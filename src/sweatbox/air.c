@@ -1,0 +1,772 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Scenarios: the document, and TWRTrainer's aircraft files (.air). Places and
+ * checks are in place.c. */
+#include "sweatbox/air.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sweatbox/text.h"
+
+#define DELAY_MAX 86400
+
+/* ---- the document ---------------------------------------------------------- */
+
+void sbx_acdef_init(sbx_acdef *d)
+{
+    memset(d, 0, sizeof *d);
+    sbxt_copy(d->type, sizeof d->type, slice_cstr("C172"));
+    d->engine = 'P';
+    d->rules = 'V';
+    d->squawk = 1200;
+    d->mode = 'S';
+    d->heading = 360;
+}
+
+void sbx_acdef_free(sbx_acdef *d)
+{
+    size_t i;
+    for (i = 0; i < d->ncmd; i++)
+        free(d->cmd[i]);
+    free(d->extra);
+    d->ncmd = 0;
+    d->extra = NULL;
+}
+
+int sbx_acdef_copy(sbx_acdef *dst, const sbx_acdef *src)
+{
+    size_t i;
+    *dst = *src;
+    dst->ncmd = 0;
+    dst->extra = NULL;
+    for (i = 0; i < src->ncmd; i++) {
+        dst->cmd[i] = sbxt_dup(src->cmd[i], strlen(src->cmd[i]));
+        if (dst->cmd[i] == NULL)
+            goto fail;
+        dst->ncmd++;
+    }
+    if (src->extra != NULL && (dst->extra = sbxt_dup(src->extra, strlen(src->extra))) == NULL)
+        goto fail;
+    return 0;
+fail:
+    sbx_acdef_free(dst);
+    return -1;
+}
+
+int sbx_acdef_add_cmd(sbx_acdef *d, const char *line)
+{
+    char text[SBX_LINE_MAX + 1];
+    slice s = sbxt_trim(slice_cstr(line));
+    if (d->ncmd >= SBX_AIR_MAX_DO || s.n == 0 || s.n > SBX_LINE_MAX)
+        return -1;
+    sbxt_copy(text, sizeof text, s);
+    d->cmd[d->ncmd] = sbxt_dup(text, strlen(text));
+    if (d->cmd[d->ncmd] == NULL)
+        return -1;
+    d->ncmd++;
+    return 0;
+}
+
+void sbx_acdef_remove_cmd(sbx_acdef *d, size_t i)
+{
+    if (i >= d->ncmd)
+        return;
+    free(d->cmd[i]);
+    memmove(&d->cmd[i], &d->cmd[i + 1u], (d->ncmd - i - 1u) * sizeof *d->cmd);
+    d->ncmd--;
+}
+
+static int same_num(double a, double b) { return sbxt_round(a, SBX_DEC_NUM) == sbxt_round(b, SBX_DEC_NUM); }
+
+static int same_place(const sbx_acdef *a, const sbx_acdef *b)
+{
+    if (a->at != b->at)
+        return 0;
+    if (a->at == SBX_AT_POSITION) {
+        sbx_pt p = sbxt_round_pt(a->pos), q = sbxt_round_pt(b->pos);
+        int alt = a->resolved || a->have_alt, spd = a->resolved || a->have_speed;
+        if (p.lat != q.lat || p.lon != q.lon || !same_num(a->heading, b->heading) ||
+            alt != (b->resolved || b->have_alt) || spd != (b->resolved || b->have_speed))
+            return 0;
+        return (!alt || same_num(a->alt_ft, b->alt_ft)) && (!spd || same_num(a->speed_kt, b->speed_kt));
+    }
+    if (a->at != SBX_AT_RADIAL && sbxt_icmp(a->at_name, b->at_name) != 0)
+        return 0;
+    if (a->at == SBX_AT_PARKING)
+        return 1;
+    if (sbxt_round(a->at_nm, SBX_DEC_NM) != sbxt_round(b->at_nm, SBX_DEC_NM) ||
+        (a->at == SBX_AT_RADIAL && !same_num(a->at_bearing, b->at_bearing)))
+        return 0;
+    return a->have_alt == b->have_alt && a->have_speed == b->have_speed &&
+           (!a->have_alt || same_num(a->alt_ft, b->alt_ft)) && (!a->have_speed || same_num(a->speed_kt, b->speed_kt));
+}
+
+static int same_ac(const sbx_acdef *a, const sbx_acdef *b)
+{
+    size_t i;
+    if (strcmp(a->callsign, b->callsign) != 0 || strcmp(a->type, b->type) != 0 || a->engine != b->engine ||
+        a->rules != b->rules || strcmp(a->dep, b->dep) != 0 || strcmp(a->arr, b->arr) != 0 ||
+        a->cruise_ft != b->cruise_ft || strcmp(a->route, b->route) != 0 || strcmp(a->remarks, b->remarks) != 0 ||
+        a->squawk != b->squawk || a->mode != b->mode || a->delay_s != b->delay_s || a->ncmd != b->ncmd ||
+        strcmp(a->note, b->note) != 0 || !sbxt_same(a->extra, b->extra))
+        return 0;
+    for (i = 0; i < a->ncmd; i++)
+        if (strcmp(a->cmd[i], b->cmd[i]) != 0)
+            return 0;
+    return same_place(a, b);
+}
+
+void sbx_air_init(sbx_air *a) { memset(a, 0, sizeof *a); }
+
+static void entry_free(sbx_air_entry *e)
+{
+    if (e->is_ac)
+        sbx_acdef_free(&e->ac);
+    free(e->text);
+}
+
+void sbx_air_free(sbx_air *a)
+{
+    size_t i;
+    for (i = 0; i < a->n; i++)
+        entry_free(&a->e[i]);
+    free(a->e);
+    free(a->briefing);
+    free(a->extra);
+    if (a->own_airport != NULL) {
+        sbx_apt_free(a->own_airport);
+        free(a->own_airport);
+    }
+    sbx_air_init(a);
+}
+
+/* Room for one entry before `at`, all zero. NULL: full, or no memory. */
+static sbx_air_entry *open_entry(sbx_air *a, size_t at)
+{
+    if (a->n >= SBX_AIR_MAX_ENTRIES || at > a->n)
+        return NULL;
+    if (a->n == a->cap) {
+        size_t cap = a->cap ? 2u * a->cap : 16u;
+        sbx_air_entry *e = realloc(a->e, cap * sizeof *e);
+        if (e == NULL)
+            return NULL;
+        a->e = e;
+        a->cap = cap;
+    }
+    memmove(&a->e[at + 1u], &a->e[at], (a->n - at) * sizeof *a->e);
+    memset(&a->e[at], 0, sizeof *a->e);
+    a->n++;
+    return &a->e[at];
+}
+
+int sbx_air_insert(sbx_air *a, size_t at, const sbx_acdef *d)
+{
+    sbx_acdef copy; /* first: d may be one of a's own */
+    sbx_air_entry *e;
+    if (sbx_acdef_copy(&copy, d) != 0)
+        return -1;
+    e = open_entry(a, at);
+    if (e == NULL) {
+        sbx_acdef_free(&copy);
+        return -1;
+    }
+    e->is_ac = 1;
+    e->ac = copy;
+    return 0;
+}
+
+int sbx_air_insert_text(sbx_air *a, size_t at, const char *text)
+{
+    char *t = sbxt_dup(text, strlen(text));
+    sbx_air_entry *e = t != NULL ? open_entry(a, at) : NULL;
+    if (e == NULL) {
+        free(t);
+        return -1;
+    }
+    e->text = t;
+    return 0;
+}
+
+void sbx_air_remove(sbx_air *a, size_t i)
+{
+    if (i >= a->n)
+        return;
+    entry_free(&a->e[i]);
+    memmove(&a->e[i], &a->e[i + 1u], (a->n - i - 1u) * sizeof *a->e);
+    a->n--;
+}
+
+int sbx_air_move(sbx_air *a, size_t from, size_t to)
+{
+    sbx_air_entry e;
+    if (from >= a->n || to >= a->n)
+        return -1;
+    e = a->e[from];
+    if (from < to)
+        memmove(&a->e[from], &a->e[from + 1u], (to - from) * sizeof *a->e);
+    else
+        memmove(&a->e[to + 1u], &a->e[to], (from - to) * sizeof *a->e);
+    a->e[to] = e;
+    return 0;
+}
+
+size_t sbx_air_count(const sbx_air *a)
+{
+    size_t i, n = 0;
+    for (i = 0; i < a->n; i++)
+        n += a->e[i].is_ac != 0;
+    return n;
+}
+
+int sbx_air_copy(sbx_air *dst, const sbx_air *src)
+{
+    size_t i;
+    sbx_air_init(dst);
+    memcpy(dst->title, src->title, sizeof dst->title);
+    memcpy(dst->airport, src->airport, sizeof dst->airport);
+    if ((src->briefing != NULL && (dst->briefing = sbxt_dup(src->briefing, strlen(src->briefing))) == NULL) ||
+        (src->extra != NULL && (dst->extra = sbxt_dup(src->extra, strlen(src->extra))) == NULL))
+        goto fail;
+    if (src->own_airport != NULL) {
+        dst->own_airport = malloc(sizeof *dst->own_airport);
+        if (dst->own_airport == NULL)
+            goto fail;
+        if (sbx_apt_copy(dst->own_airport, src->own_airport) != 0) {
+            free(dst->own_airport);
+            dst->own_airport = NULL;
+            goto fail;
+        }
+    }
+    for (i = 0; i < src->n; i++) {
+        const sbx_air_entry *e = &src->e[i];
+        if ((e->is_ac ? sbx_air_insert(dst, i, &e->ac) : sbx_air_insert_text(dst, i, e->text ? e->text : "")) != 0)
+            goto fail;
+        dst->e[i].line = e->line;
+    }
+    return 0;
+fail:
+    sbx_air_free(dst);
+    return -1;
+}
+
+int sbx_air_equal(const sbx_air *a, const sbx_air *b)
+{
+    size_t i;
+    if (a->n != b->n || strcmp(a->title, b->title) != 0 || strcmp(a->airport, b->airport) != 0 ||
+        !sbxt_same(a->briefing, b->briefing) || !sbxt_same(a->extra, b->extra) ||
+        (a->own_airport == NULL) != (b->own_airport == NULL) ||
+        (a->own_airport != NULL && !sbx_apt_equal(a->own_airport, b->own_airport)))
+        return 0;
+    for (i = 0; i < a->n; i++) {
+        const sbx_air_entry *x = &a->e[i], *y = &b->e[i];
+        if (x->is_ac != y->is_ac || (x->is_ac ? !same_ac(&x->ac, &y->ac) : !sbxt_same(x->text, y->text)))
+            return 0;
+    }
+    return 1;
+}
+
+/* ---- reading an .air -------------------------------------------------------- */
+
+typedef struct {
+    sbx_air *a;
+    sbx_issues *is;
+    int line, full;
+    int odd, odd_line;
+    buf text;                /* comment lines not yet an entry */
+    int text_line, have_text;
+    sbx_acdef add;           /* additions for the next aircraft: only delay_s and cmd */
+    int have_add;
+} reader;
+
+static void flush_text(reader *r)
+{
+    sbx_air_entry *e;
+    if (!r->have_text)
+        return;
+    r->have_text = 0;
+    if (r->text.len > 0)
+        r->text.len--; /* the last LF */
+    buf_putc(&r->text, '\0');
+    e = r->text.err ? NULL : open_entry(r->a, r->a->n);
+    if (e == NULL) {
+        r->full = 1;
+    } else {
+        e->line = r->text_line;
+        e->text = sbxt_dup(r->text.p, r->text.len - 1u);
+        if (e->text == NULL) {
+            r->a->n--;
+            r->full = 1;
+        }
+    }
+    buf_reset(&r->text);
+}
+
+static void add_text(reader *r, slice s)
+{
+    if (!r->have_text)
+        r->text_line = r->line;
+    r->have_text = 1;
+    buf_put_slice(&r->text, s);
+    buf_putc(&r->text, '\n');
+}
+
+static void odd(reader *r)
+{
+    if (r->odd_line != r->line)
+        r->odd++;
+    if (r->odd == 1)
+        r->odd_line = r->line;
+}
+
+enum { ADD_NONE, ADD_DELAY, ADD_DO };
+
+/* Is the comment s ("@ delay=120") one of our additions, and what does it say? */
+static int addition(slice s, slice *value)
+{
+    slice key;
+    const char *eq;
+    if (s.n == 0 || s.p[0] != '@')
+        return ADD_NONE;
+    s = sbxt_trim(slice_drop(s, 1));
+    eq = s.n > 0 ? memchr(s.p, '=', s.n) : NULL;
+    if (eq == NULL)
+        return ADD_NONE;
+    key = sbxt_trim(slice_make(s.p, (size_t)(eq - s.p)));
+    *value = sbxt_trim(slice_drop(s, (size_t)(eq - s.p) + 1u));
+    return sbxt_ieq(key, "delay") ? ADD_DELAY : sbxt_ieq(key, "do") ? ADD_DO : ADD_NONE;
+}
+
+/* 1: it was one. */
+static int read_addition(reader *r, slice s)
+{
+    char line[SBX_LINE_MAX + 1];
+    slice v;
+    switch (addition(s, &v)) {
+    case ADD_DELAY:
+        if (slice_to_int(v, 0, DELAY_MAX, &r->add.delay_s) != 0) {
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "A delay is a number of seconds, up to %d.", DELAY_MAX);
+            return 0;
+        }
+        break;
+    case ADD_DO:
+        if (v.n == 0 || v.n > SBX_LINE_MAX || r->add.ncmd >= SBX_AIR_MAX_DO) {
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1,
+                          v.n == 0 ? "There is no command after do=." :
+                          v.n > SBX_LINE_MAX ? "This command is too long." : "An aircraft can have %u first commands.",
+                          SBX_AIR_MAX_DO);
+            return 0;
+        }
+        sbxt_copy(line, sizeof line, v);
+        if (sbx_acdef_add_cmd(&r->add, line) != 0)
+            r->full = 1;
+        break;
+    default: return 0;
+    }
+    r->have_add = 1;
+    return 1;
+}
+
+/* The number a field begins with, as Visual Basic's Val reads it; *rest: what
+ * follows. 0, or -1 without a number. */
+static int leading_number(slice s, double *out, slice *rest)
+{
+    size_t i = 0, digits = 0;
+    s = sbxt_trim(s);
+    if (i < s.n && (s.p[i] == '-' || s.p[i] == '+'))
+        i++;
+    for (; i < s.n && ((s.p[i] >= '0' && s.p[i] <= '9') || s.p[i] == '.'); i++)
+        digits += s.p[i] != '.';
+    *rest = sbxt_trim(slice_drop(s, i));
+    if (digits == 0 || slice_to_double(slice_make(s.p, i), out) != 0)
+        return -1;
+    return 0;
+}
+
+/* A whole number in lo..hi from field s. */
+static int whole(reader *r, slice s, double lo, double hi, double *out)
+{
+    slice rest;
+    double d;
+    if (leading_number(s, &d, &rest) != 0 || !(d >= lo && d <= hi))
+        return -1;
+    if (rest.n > 0 || d != floor(d))
+        odd(r);
+    *out = floor(d + 0.5);
+    return 0;
+}
+
+static int valid_callsign(const char *s)
+{
+    size_t n = strlen(s);
+    return n >= 2 && n <= SBX_CALLSIGN_MAX && strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == n;
+}
+
+#define FIELDS 16
+
+/* One aircraft. Returns NULL, or why the line cannot be used. */
+static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
+{
+    slice f[FIELDS], rest, s;
+    char cs[2 * SBX_CALLSIGN_MAX];
+    size_t n, i, k;
+    double v;
+    int cut = 0;
+    for (n = 0; n + 1u < FIELDS; n++) {
+        const char *colon = line.n > 0 ? memchr(line.p, ':', line.n) : NULL;
+        if (colon == NULL)
+            break;
+        f[n] = sbxt_trim(slice_make(line.p, (size_t)(colon - line.p)));
+        line = slice_drop(line, (size_t)(colon - line.p) + 1u);
+    }
+    f[n++] = sbxt_trim(line);
+    if (n != FIELDS)
+        return "an aircraft has 16 fields separated by colons";
+    for (i = k = 0; i < f[0].n && k + 1u < sizeof cs; i++)
+        if (f[0].p[i] != ' ' && f[0].p[i] != '\t')
+            cs[k++] = sbxt_up(f[0].p[i]);
+    cs[k] = '\0';
+    if (!valid_callsign(cs))
+        return "the callsign needs 2 to 10 letters or digits";
+    if (k != f[0].n)
+        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "The callsign is %s now, without the blank.", cs);
+    memcpy(d->callsign, cs, k + 1u);
+    cut |= sbxt_copy_up(d->type, sizeof d->type, f[1]);
+    if (f[2].n != 1 || memchr("PTJH", sbxt_up(f[2].p[0]), 4) == NULL)
+        return "the engine is P, T, J or H";
+    d->engine = sbxt_up(f[2].p[0]);
+    if (f[3].n != 1 || memchr("VIDS", sbxt_up(f[3].p[0]), 4) == NULL)
+        return "the flight rules are V, I, D or S";
+    d->rules = sbxt_up(f[3].p[0]);
+    cut |= sbxt_copy_up(d->dep, sizeof d->dep, f[4]);
+    cut |= sbxt_copy_up(d->arr, sizeof d->arr, f[5]);
+    s = f[6];
+    if (sbxt_iprefix(s, "fl")) {
+        odd(r);
+        if (whole(r, slice_drop(s, 2), 0, 1000, &v) != 0)
+            return "the cruise altitude is not a number";
+        d->cruise_ft = (int)v * 100;
+    } else if (s.n == 0) {
+        odd(r);
+    } else if (whole(r, s, 0, 100000, &v) != 0) { /* "NONE" */
+        char q[48];
+        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "%s: the cruise altitude \"%s\" is taken as 0.", cs,
+                      sbxt_quote(s, q, sizeof q));
+    } else {
+        d->cruise_ft = (int)v;
+    }
+    cut |= sbxt_copy(d->route, sizeof d->route, f[7]);
+    cut |= sbxt_copy(d->remarks, sizeof d->remarks, f[8]);
+    if (f[9].n == 0 || f[9].n > 4 || slice_to_int(f[9], 0, 9999, &d->squawk) != 0)
+        return "the squawk has four digits";
+    if (f[9].n != 4)
+        odd(r);
+    if (f[10].n != 1 || memchr("NS", sbxt_up(f[10].p[0]), 2) == NULL)
+        return "the transponder's mode is N or S";
+    d->mode = sbxt_up(f[10].p[0]);
+    if (leading_number(f[11], &d->pos.lat, &rest) != 0 || rest.n > 0 || !(fabs(d->pos.lat) <= 90) ||
+        leading_number(f[12], &d->pos.lon, &rest) != 0 || rest.n > 0 || !(fabs(d->pos.lon) <= 180))
+        return "this is not a latitude and longitude";
+    d->pos = sbxt_round_pt(d->pos);
+    if (whole(r, f[13], -2000, 100000, &d->alt_ft) != 0)
+        return "the altitude is not a number of feet";
+    if (whole(r, f[14], 0, 2000, &d->speed_kt) != 0)
+        return "the speed is not a number of knots";
+    if (leading_number(f[15], &v, &rest) != 0 || !(v >= 0 && v <= 360))
+        return "the heading is not a number from 0 to 360";
+    d->heading = floor(v + 0.5);
+    if (d->heading < 1)
+        d->heading = 360;
+    if (rest.n > 0 && rest.p[0] == ';')
+        rest = sbxt_trim(slice_drop(rest, 1));
+    else if (rest.n > 0)
+        odd(r);
+    cut |= sbxt_copy(d->note, sizeof d->note, rest);
+    if (cut)
+        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "%s: some of the text was too long and was cut.", cs);
+    d->have_alt = d->have_speed = d->resolved = 1;
+    return NULL;
+}
+
+static void read_line(reader *r, slice raw)
+{
+    slice line = sbxt_trim(raw);
+    sbx_air_entry *e;
+    const char *why;
+    sbx_acdef d;
+    if (line.n == 0) {
+        flush_text(r);
+        /* one blank line for several, none at the top */
+        if (r->a->n > 0 && (r->a->e[r->a->n - 1u].is_ac || r->a->e[r->a->n - 1u].text[0] != '\0') &&
+            sbx_air_insert_text(r->a, r->a->n, "") != 0)
+            r->full = 1;
+        return;
+    }
+    if (line.p[0] == ';') {
+        slice s = sbxt_comment(line);
+        if (line.n < 2 || line.p[1] != '@' || !read_addition(r, s))
+            add_text(r, s);
+        return;
+    }
+    sbx_acdef_init(&d);
+    why = read_aircraft(r, line, &d);
+    if (why != NULL) {
+        char q[48];
+        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "Left out \"%s\": %s.", sbxt_quote(line, q, sizeof q), why);
+        add_text(r, line);
+        return;
+    }
+    flush_text(r);
+    e = r->full ? NULL : open_entry(r->a, r->a->n);
+    if (e == NULL) {
+        r->full = 1;
+        return;
+    }
+    d.delay_s = r->add.delay_s;
+    memcpy(d.cmd, r->add.cmd, sizeof d.cmd); /* they are its now */
+    d.ncmd = r->add.ncmd;
+    sbx_acdef_init(&r->add);
+    r->have_add = 0;
+    e->is_ac = 1;
+    e->line = r->line;
+    e->ac = d;
+}
+
+int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues)
+{
+    reader r;
+    slice rest, line;
+    size_t n;
+    char *mem;
+    sbx_air_init(a);
+    mem = sbxt_load(text, &n, issues);
+    if (mem == NULL)
+        return -1;
+    memset(&r, 0, sizeof r);
+    r.a = a;
+    r.is = issues;
+    buf_init(&r.text, 4u * SBX_FILE_MAX);
+    sbx_acdef_init(&r.add);
+    rest = slice_make(mem, n);
+    while (!r.full && sbxt_line(&rest, &line)) {
+        r.line++;
+        read_line(&r, line);
+    }
+    if (r.have_add && !r.full) {
+        size_t i;
+        sbx_issue_add(issues, SBX_WARN, r.line, -1, -1, "There is no aircraft after the last delay= or do=.");
+        for (i = 0; i < r.add.ncmd; i++) {
+            add_text(&r, slice_cstr(r.add.cmd[i]));
+        }
+    }
+    if (!r.full)
+        flush_text(&r);
+    while (a->n > 0 && !a->e[a->n - 1u].is_ac && a->e[a->n - 1u].text[0] == '\0')
+        sbx_air_remove(a, a->n - 1u);
+    if (r.full)
+        sbx_issue_add(issues, SBX_ERROR, r.line, -1, -1,
+                      a->n >= SBX_AIR_MAX_ENTRIES ? "There are more than %u aircraft and comments: the rest was left out." :
+                      "There is not enough memory for all of it (%u entries at most).", SBX_AIR_MAX_ENTRIES);
+    if (r.odd > 0)
+        sbx_issue_add(issues, SBX_WARN, r.odd_line, -1, -1,
+                      "%d lines, the first is line %d, are written in a way TWRTrainer may refuse. They were read all the same.",
+                      r.odd, r.odd_line);
+    sbx_acdef_free(&r.add);
+    buf_free(&r.text);
+    free(mem);
+    return 0;
+}
+
+/* ---- writing an .air ---------------------------------------------------------- */
+
+#define EOL "\r\n"
+
+/* Text of a field: no colon, no control characters. Returns 1 when it had to change. */
+static int put_field(buf *b, const char *s)
+{
+    int changed = 0;
+    for (; *s; s++) {
+        int bad = *s == ':' || (unsigned char)*s < 0x20;
+        buf_putc(b, bad ? ' ' : *s);
+        changed |= bad;
+    }
+    buf_putc(b, ':');
+    return changed;
+}
+
+static void put_whole(buf *b, double v)
+{
+    buf_put_i64(b, (long long)floor(v + 0.5));
+}
+
+static int put_aircraft(const sbx_acdef *d, buf *b)
+{
+    double hdg = floor(d->heading + 0.5);
+    int changed;
+    if (!(d->alt_ft > -100000 && d->alt_ft < 1000000 && d->speed_kt >= 0 && d->speed_kt < 100000 && hdg >= 0 &&
+          hdg <= 360 && fabs(d->pos.lat) <= 90 && fabs(d->pos.lon) <= 180) || d->squawk < 0 || d->squawk > 9999) {
+        b->err = 1;
+        return 0;
+    }
+    changed = put_field(b, d->callsign);
+    changed |= put_field(b, d->type);
+    buf_putc(b, d->engine);
+    buf_putc(b, ':');
+    buf_putc(b, d->rules);
+    buf_putc(b, ':');
+    changed |= put_field(b, d->dep);
+    changed |= put_field(b, d->arr);
+    buf_put_i64(b, d->cruise_ft);
+    buf_putc(b, ':');
+    changed |= put_field(b, d->route);
+    changed |= put_field(b, d->remarks);
+    buf_putc(b, (char)('0' + d->squawk / 1000));
+    buf_putc(b, (char)('0' + d->squawk / 100 % 10));
+    buf_putc(b, (char)('0' + d->squawk / 10 % 10));
+    buf_putc(b, (char)('0' + d->squawk % 10));
+    buf_putc(b, ':');
+    buf_putc(b, d->mode);
+    buf_putc(b, ':');
+    sbxt_put_num(b, d->pos.lat, 5, SBX_DEC_PT);
+    buf_putc(b, ':');
+    sbxt_put_num(b, d->pos.lon, 5, SBX_DEC_PT);
+    buf_putc(b, ':');
+    put_whole(b, d->alt_ft);
+    buf_putc(b, ':');
+    put_whole(b, d->speed_kt);
+    buf_putc(b, ':');
+    put_whole(b, hdg < 1 ? 360 : hdg);
+    return changed;
+}
+
+int sbx_acdef_write(const sbx_acdef *d, buf *out)
+{
+    size_t start = out->len;
+    if (!d->resolved)
+        return -1;
+    put_aircraft(d, out);
+    if (!out->err)
+        return 0;
+    if (out->len > start)
+        out->len = start;
+    return -1;
+}
+
+/* A comment, so that no line of it is taken for one of our additions. */
+static void put_text(buf *b, const char *text)
+{
+    slice rest = slice_cstr(text), line, v;
+    size_t n = rest.n;
+    if (n == 0) {
+        buf_puts(b, EOL);
+        return;
+    }
+    while (sbxt_line(&rest, &line)) {
+        if (line.n > 0 && line.p[0] == '@' && addition(line, &v) == ADD_NONE) {
+            buf_putc(b, ';'); /* of a later version: as it was */
+            buf_put_slice(b, line);
+            buf_puts(b, EOL);
+        } else {
+            sbxt_put_comment_line(b, line, EOL);
+        }
+    }
+    if (text[n - 1u] == '\n')
+        buf_puts(b, ";" EOL);
+}
+
+typedef struct {
+    int callsign, airport, below, named, extra, changed;
+    const char *first_callsign, *first_airport;
+} losses;
+
+static void look_at(const sbx_acdef *d, losses *l)
+{
+    size_t n = strlen(d->callsign), dep = strlen(d->dep), arr = strlen(d->arr);
+    if ((n < 4 || n > 7) && l->callsign++ == 0)
+        l->first_callsign = d->callsign;
+    if ((dep < 3 || dep > 5 || arr < 3 || arr > 5) && l->airport++ == 0)
+        l->first_airport = d->callsign;
+    l->below += d->alt_ft < 0;
+    l->named += d->at != SBX_AT_POSITION;
+    l->extra += d->extra != NULL;
+}
+
+int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
+{
+    size_t i, k, start = out->len;
+    losses l;
+    memset(&l, 0, sizeof l);
+    for (i = 0; i < a->n; i++) {
+        if (a->e[i].is_ac && !a->e[i].ac.resolved) {
+            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, "The place of %s is not known.", a->e[i].ac.callsign);
+            return -1;
+        }
+    }
+    if (a->title[0] != '\0')
+        put_text(out, a->title);
+    if (a->briefing != NULL && a->briefing[0] != '\0')
+        put_text(out, a->briefing);
+    if (out->len > start) {
+        buf_puts(out, EOL);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The title and the briefing are comments in the .air.");
+    }
+    for (i = 0; i < a->n && !out->err; i++) {
+        const sbx_air_entry *e = &a->e[i];
+        const sbx_acdef *d = &e->ac;
+        if (!e->is_ac) {
+            put_text(out, e->text ? e->text : "");
+            continue;
+        }
+        if (d->delay_s > 0) {
+            buf_puts(out, ";@ delay=");
+            buf_put_i64(out, d->delay_s);
+            buf_puts(out, EOL);
+        }
+        for (k = 0; k < d->ncmd; k++) {
+            buf_puts(out, ";@ do=");
+            buf_puts(out, d->cmd[k]);
+            buf_puts(out, EOL);
+        }
+        l.changed += put_aircraft(d, out);
+        if (out->err)
+            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, "%s has a value an .air cannot have.", d->callsign);
+        if (d->note[0] != '\0') {
+            slice s = slice_cstr(d->note);
+            buf_puts(out, " ; ");
+            for (; s.n > 0; s = slice_drop(s, 1))
+                buf_putc(out, s.p[0] == '\n' || s.p[0] == '\r' ? ' ' : s.p[0]);
+        }
+        buf_puts(out, EOL);
+        look_at(d, &l);
+    }
+    if (l.callsign)
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1,
+                      "TWRTrainer leaves out %d aircraft, the first is %s: it wants callsigns of 4 to 7 characters.", l.callsign,
+                      l.first_callsign);
+    if (l.airport)
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1,
+                      "TWRTrainer leaves out %d aircraft, the first is %s: it wants a departure and a destination of 3 to 5 characters.",
+                      l.airport, l.first_airport);
+    if (l.below)
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, "TWRTrainer leaves out %d aircraft: they are below sea level.", l.below);
+    if (l.changed)
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The text of %d aircraft had colons, which are blanks in the .air.", l.changed);
+    if (l.named)
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The places of %d aircraft are coordinates in the .air, not names.", l.named);
+    if (l.extra || a->extra != NULL)
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: things this version does not know, in %d places.",
+                      l.extra + (a->extra != NULL));
+    if (a->own_airport != NULL)
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: the airport, which is a file of its own.");
+    if (out->len - start > SBX_FILE_MAX) {
+        sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, "The .air would be larger than %u kB.", SBX_FILE_MAX / 1024u);
+        out->err = 1;
+    }
+    if (!out->err)
+        return 0;
+    if (out->len > start)
+        out->len = start;
+    return -1;
+}

@@ -63,13 +63,14 @@ typedef struct {
     int at;                          /* SBX_AT_* */
     char at_name[SBX_NAME_MAX + 1];  /* the parking space, or the runway of the final */
     double at_nm, at_bearing;        /* final, radial: distance; radial: magnetic bearing from the field */
-    int have_alt, have_speed;        /* final, radial: alt_ft, speed_kt are given, not worked out */
+    int have_alt, have_speed;        /* final, radial: alt_ft, speed_kt are given, not worked out.
+                                      * Position: only looked at while it is not resolved */
     int resolved;                    /* pos, alt_ft, speed_kt, heading are valid */
     char *extra;                     /* members this version does not know, as JSON text, kept */
 } sbx_acdef;
 
 typedef struct {
-    int is_ac;                       /* 1: ac. 0: text, a comment or blank line */
+    int is_ac;                       /* 1: ac. 0: text: a comment without its ';', lines separated by LF. "": a blank line */
     int line;                        /* in the file read, 0: new */
     sbx_acdef ac;
     char *text;
