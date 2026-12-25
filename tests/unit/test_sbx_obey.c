@@ -954,6 +954,59 @@ static void test_none_forgotten(void)
     }
 }
 
+/* docs/sweatbox-commands.md has every command under its group, in the order of
+ * the table, with the same syntax, names and example, and no other. */
+static void test_docs(void)
+{
+    static char doc[60000];
+    FILE *f = fopen("docs/sweatbox-commands.md", "rb");
+    const char *p = doc, *q;
+    size_t i, n;
+    int group = 0;
+    T_CASE("the page about the commands");
+    n = f != NULL ? fread(doc, 1, sizeof doc - 1u, f) : 0;
+    if (f != NULL)
+        fclose(f);
+    T_ASSERT(n > 0 && n < sizeof doc - 1u);
+    doc[n] = '\0';
+    for (i = 0; i < sbx_cmd_count(); i++) {
+        const sbx_cmd *c = sbx_cmd_at(i);
+        const char *a = c->aliases, *end;
+        char want[400];
+        if (c->flags & SBX_C_HIDDEN)
+            continue;
+        t_checks++;
+        q = strstr(p, "\n- **`");
+        if (c->group != group) {
+            snprintf(want, sizeof want, "\n## %s\n", sbx_group_name(c->group));
+            group = c->group;
+            p = strstr(p, want);
+            if (p == NULL || q == NULL || q < p) {
+                t_fail(__FILE__, __LINE__, "want the group \"%s\" before %s", sbx_group_name(c->group), c->name);
+                return;
+            }
+        }
+        snprintf(want, sizeof want, "- **`%s%s%s`**", c->name, c->params[0] != '\0' ? " " : "", c->params);
+        for (n = 0; *a != '\0'; n++) {
+            size_t k = strcspn(a, " ");
+            snprintf(want + strlen(want), sizeof want - strlen(want), "%s`%.*s`", n == 0 ? ", also " : ", ", (int)k, a);
+            a += k + (a[k] == ' ');
+        }
+        snprintf(want + strlen(want), sizeof want - strlen(want), "%s: ", c->flags & SBX_C_EXT ? " (*new*)" : "");
+        if (q == NULL || strncmp(q + 1, want, strlen(want)) != 0) {
+            t_fail(__FILE__, __LINE__, "want \"%s\", there is \"%.80s\"", want, q != NULL ? q + 1 : "nothing");
+            return;
+        }
+        p = q + 1;
+        end = strstr(p, "\n- **`");
+        snprintf(want, sizeof want, "Example: `%s`.", c->example);
+        q = strstr(p, want);
+        if (q == NULL || (end != NULL && q > end))
+            t_fail(__FILE__, __LINE__, "%s: want \"%s\"", c->name, want);
+    }
+    T_ASSERT(strstr(p, "\n- **`") == NULL);
+}
+
 void suite_sbx_obey(void)
 {
     memset(play_done, 0, sizeof play_done);
@@ -968,4 +1021,5 @@ void suite_sbx_obey(void)
     test_right_away();
     test_others();
     test_none_forgotten();
+    test_docs();
 }

@@ -77,7 +77,8 @@ The student does nothing special: they log in as `EIDW_GND` and find aircraft on
 
 ## Commands
 
-`help` says how to begin. `help GROUP` lists the commands of a group, `help COMMAND` explains one with an example.
+[All commands](sweatbox-commands.md) are on a page of their own. `help` says how to begin, `help GROUP` lists the commands of a
+group, and `help COMMAND` explains one with an example.
 
 - A callsign with a comma comes first: `EIN123, taxi b 28l`. Without one, a command is for the aircraft you wrote to, or for
   none (`un`, `list`).
