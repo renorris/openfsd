@@ -862,6 +862,236 @@ void plat_register_links(void)
         (void)reg_put(cmd, NULL, want);
 }
 
+/* ---- the terminal ---- */
+
+static struct {
+    HANDLE in, out, err, tty; /* tty: the console's screen, NULL none */
+    int typed, own;
+    DWORD in_mode, out_mode;
+    int have_in, have_out, raw, end;
+    wchar_t high;             /* the first half of a character that came in two */
+    char left[64];            /* read, and not yet taken */
+    size_t nleft;
+} term;
+static volatile LONG term_stop;
+
+static BOOL WINAPI term_ctrl(DWORD what)
+{
+    InterlockedExchange(&term_stop, 1);
+    if (what == CTRL_CLOSE_EVENT || what == CTRL_LOGOFF_EVENT || what == CTRL_SHUTDOWN_EVENT)
+        Sleep(2000); /* the process ends when this returns: time to log off */
+    return TRUE;
+}
+
+/* A pipe or a file, given by whoever started us. */
+static int given(HANDLE h)
+{
+    DWORD m;
+    return h != NULL && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN && !GetConsoleMode(h, &m);
+}
+
+static HANDLE console(const wchar_t *name)
+{
+    HANDLE h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+
+unsigned plat_term_open(int typed)
+{
+    unsigned r = 0;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
+    memset(&term, 0, sizeof term);
+    term.in = given(in) ? in : NULL;
+    term.out = given(out) ? out : NULL;
+    term.err = given(err) ? err : NULL;
+    term.typed = typed && term.in == NULL;
+    if (term.typed) {
+        term.own = AllocConsole() != 0;
+        if (term.own)
+            (void)SetConsoleTitleW(L"openfsd sweatbox");
+    } else
+        (void)AttachConsole(ATTACH_PARENT_PROCESS);
+    term.tty = console(L"CONOUT$");
+    if (term.typed && term.tty != NULL)
+        term.in = console(L"CONIN$");
+    if (term.typed && term.in != NULL && GetConsoleMode(term.in, &term.in_mode))
+        term.have_in = 1;
+    if (term.tty != NULL && GetConsoleMode(term.tty, &term.out_mode)) {
+        term.have_out = 1;
+        if (!SetConsoleMode(term.tty, term.out_mode | ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT | 0x0004 /* VT */))
+            r |= PLAT_TERM_PLAIN; /* before Windows 10 */
+    }
+    if (term.out == NULL && term.tty != NULL) {
+        term.out = term.tty;
+        r |= PLAT_TERM_OUT;
+    }
+    if (term.err == NULL && term.tty != NULL) {
+        term.err = term.tty;
+        r |= PLAT_TERM_ERR;
+    }
+    (void)SetConsoleCtrlHandler(term_ctrl, TRUE);
+    return r | (term.have_in ? PLAT_TERM_IN : 0u) | (term.own ? PLAT_TERM_OWN : 0u);
+}
+
+void plat_term_close(void)
+{
+    if (term.have_in)
+        (void)SetConsoleMode(term.in, term.in_mode);
+    if (term.have_out)
+        (void)SetConsoleMode(term.tty, term.out_mode);
+    if (term.typed && term.in != NULL)
+        CloseHandle(term.in);
+    if (term.tty != NULL)
+        CloseHandle(term.tty);
+    memset(&term, 0, sizeof term);
+    (void)FreeConsole();
+}
+
+int plat_term_raw(int on)
+{
+    DWORD m;
+    if (!term.have_in)
+        return -1;
+    /* what the user set stays (selecting with the mouse); lines, echo and Ctrl+C go */
+    m = on ? term.in_mode & ~(DWORD)(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_MOUSE_INPUT |
+                                     ENABLE_WINDOW_INPUT | 0x0200 /* VT input: the keys are put into words here */)
+           : term.in_mode;
+    term.raw = on;
+    return SetConsoleMode(term.in, m) ? 0 : -1;
+}
+
+static void left_put(const char *z, size_t n)
+{
+    if (term.nleft + n <= sizeof term.left) {
+        memcpy(term.left + term.nleft, z, n);
+        term.nleft += n;
+    }
+}
+
+static void key_down(const KEY_EVENT_RECORD *k)
+{
+    static const struct {
+        WORD vk;
+        const char *plain, *ctrl;
+    } keys[] = {{VK_UP, "\x1b[A", "\x1b[A"},      {VK_DOWN, "\x1b[B", "\x1b[B"},     {VK_RIGHT, "\x1b[C", "\x1b[1;5C"},
+                {VK_LEFT, "\x1b[D", "\x1b[1;5D"}, {VK_HOME, "\x1b[H", "\x1b[H"},     {VK_END, "\x1b[F", "\x1b[F"},
+                {VK_DELETE, "\x1b[3~", "\x1b" "d"}};
+    int ctrl = (k->dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+    wchar_t w[2];
+    char z[8];
+    int n = 0, i;
+    if (k->uChar.UnicodeChar == 0) {
+        for (i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++)
+            if (keys[i].vk == k->wVirtualKeyCode)
+                left_put(ctrl ? keys[i].ctrl : keys[i].plain, strlen(ctrl ? keys[i].ctrl : keys[i].plain));
+        return;
+    }
+    if (k->uChar.UnicodeChar == 0x7f) { /* Ctrl+Backspace */
+        left_put("\x1b\x7f", 2);
+        return;
+    }
+    if (k->uChar.UnicodeChar >= 0xD800 && k->uChar.UnicodeChar < 0xDC00) {
+        term.high = k->uChar.UnicodeChar;
+        return;
+    }
+    if (k->uChar.UnicodeChar >= 0xDC00 && k->uChar.UnicodeChar < 0xE000)
+        w[n++] = term.high;
+    w[n++] = k->uChar.UnicodeChar;
+    n = WideCharToMultiByte(CP_UTF8, 0, w, n, z, (int)sizeof z, NULL, NULL);
+    if (n > 0)
+        left_put(z, (size_t)n);
+}
+
+static int term_take(char *out, size_t cap)
+{
+    size_t n = term.nleft < cap ? term.nleft : cap;
+    memcpy(out, term.left, n);
+    memmove(term.left, term.left + n, term.nleft - n);
+    term.nleft -= n;
+    return (int)n;
+}
+
+int plat_term_read(char *out, size_t cap)
+{
+    DWORD n = 0;
+    if (term.nleft > 0)
+        return term_take(out, cap);
+    if (term.in == NULL || term.end)
+        return -1;
+    if (term.typed) {
+        while (term.nleft + 16u < sizeof term.left && GetNumberOfConsoleInputEvents(term.in, &n) && n > 0) {
+            INPUT_RECORD r;
+            DWORD got = 0;
+            WORD i;
+            if (!ReadConsoleInputW(term.in, &r, 1, &got) || got == 0)
+                break;
+            /* Alt and digits: the character comes when Alt is let go */
+            if (r.EventType == KEY_EVENT && (r.Event.KeyEvent.bKeyDown ||
+                                             (r.Event.KeyEvent.wVirtualKeyCode == VK_MENU && r.Event.KeyEvent.uChar.UnicodeChar != 0)))
+                for (i = 0; i < r.Event.KeyEvent.wRepeatCount && i < 4; i++)
+                    key_down(&r.Event.KeyEvent);
+        }
+        return term_take(out, cap);
+    }
+    if (GetFileType(term.in) == FILE_TYPE_PIPE) {
+        if (!PeekNamedPipe(term.in, NULL, 0, NULL, &n, NULL)) {
+            term.end = 1;
+            return -1;
+        }
+        if (n == 0)
+            return 0;
+        cap = cap < n ? cap : n;
+    }
+    if (!ReadFile(term.in, out, (DWORD)(cap < 65536u ? cap : 65536u), &n, NULL) || n == 0) {
+        term.end = 1;
+        return -1;
+    }
+    return (int)n;
+}
+
+int plat_term_write(int to, const char *p, size_t n)
+{
+    HANDLE h = to == PLAT_TERM_IN ? term.tty : to == PLAT_TERM_ERR ? term.err : term.out;
+    DWORD done;
+    if (h == NULL)
+        return to == PLAT_TERM_OUT ? -1 : 0;
+    if (h == term.tty) {
+        int k = n > 0 && n < 0x1000000u ? MultiByteToWideChar(CP_UTF8, 0, p, (int)n, NULL, 0) : 0, at = 0;
+        wchar_t *w = k > 0 ? malloc((size_t)k * sizeof *w) : NULL;
+        if (w == NULL)
+            return n > 0 ? -1 : 0;
+        (void)MultiByteToWideChar(CP_UTF8, 0, p, (int)n, w, k);
+        while (at < k) {
+            DWORD part = (DWORD)(k - at < 8000 ? k - at : 8000);
+            if (!WriteConsoleW(h, w + at, part, &done, NULL) || done == 0)
+                break;
+            at += (int)done;
+        }
+        free(w);
+        return at == k ? 0 : -1;
+    }
+    while (n > 0) {
+        if (!WriteFile(h, p, (DWORD)(n < 65536u ? n : 65536u), &done, NULL) || done == 0)
+            return -1;
+        p += done;
+        n -= done;
+    }
+    return 0;
+}
+
+void plat_term_size(int *w, int *h)
+{
+    CONSOLE_SCREEN_BUFFER_INFO i;
+    *w = 80;
+    *h = 25;
+    if (term.tty != NULL && GetConsoleScreenBufferInfo(term.tty, &i)) {
+        *w = i.srWindow.Right - i.srWindow.Left + 1;
+        *h = i.srWindow.Bottom - i.srWindow.Top + 1;
+    }
+}
+
+int plat_term_stopped(void) { return InterlockedCompareExchange(&term_stop, 0, 0) != 0; }
+
 #else /* POSIX */
 
 #include <dirent.h>
@@ -869,9 +1099,12 @@ void plat_register_links(void)
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -1316,6 +1549,138 @@ void plat_register_links(void)
 }
 
 #endif
+
+/* ---- the terminal ---- */
+
+static struct {
+    struct termios was;
+    int have, raw, tty, end, typed;
+} term;
+static volatile sig_atomic_t term_stop;
+
+static void term_signal(int s)
+{
+    (void)s;
+    term_stop = 1;
+}
+
+unsigned plat_term_open(int typed)
+{
+    static const int stops[] = {SIGINT, SIGTERM, SIGHUP};
+    struct sigaction sa;
+    const char *t = getenv("TERM");
+    unsigned r = 0;
+    size_t i;
+    memset(&term, 0, sizeof term);
+    memset(&sa, 0, sizeof sa);
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = term_signal;
+    for (i = 0; i < sizeof stops / sizeof stops[0]; i++)
+        (void)sigaction(stops[i], &sa, NULL);
+    sa.sa_handler = SIG_IGN;
+    (void)sigaction(SIGPIPE, &sa, NULL); /* a write says so */
+    r |= isatty(1) ? PLAT_TERM_OUT : 0u;
+    r |= isatty(2) ? PLAT_TERM_ERR : 0u;
+    term.tty = -1;
+    if (isatty(0) && tcgetattr(0, &term.was) == 0) {
+        term.have = 1;
+        term.typed = typed;
+        r |= PLAT_TERM_IN;
+        term.tty = open("/dev/tty", O_WRONLY);
+        if (t == NULL || strcmp(t, "dumb") == 0)
+            r |= PLAT_TERM_PLAIN;
+    }
+    return r;
+}
+
+void plat_term_close(void)
+{
+    (void)plat_term_raw(0);
+    if (term.tty >= 0)
+        (void)close(term.tty);
+    term.tty = -1;
+}
+
+int plat_term_raw(int on)
+{
+    struct termios t = term.was;
+    if (!term.have)
+        return -1;
+    if (term.raw == on)
+        return 0;
+    if (on) {
+        t.c_iflag &= ~(tcflag_t)(IXON | ICRNL | INLCR | IGNCR | ISTRIP | BRKINT);
+        t.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN | ISIG);
+        t.c_cc[VMIN] = 1;
+        t.c_cc[VTIME] = 0;
+    }
+    if (tcsetattr(0, on ? TCSADRAIN : TCSAFLUSH, &t) != 0)
+        return -1;
+    term.raw = on;
+    return 0;
+}
+
+int plat_term_read(char *out, size_t cap)
+{
+    fd_set f;
+    struct timeval now;
+    ssize_t n;
+    if (term.end)
+        return -1;
+    FD_ZERO(&f);
+    FD_SET(0, &f);
+    now.tv_sec = 0;
+    now.tv_usec = 0;
+    if (select(1, &f, NULL, NULL, &now) <= 0)
+        return 0;
+    n = read(0, out, cap);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN))
+        return 0;
+    if (n <= 0) {
+        term.end = 1;
+        return -1;
+    }
+    return (int)n;
+}
+
+int plat_term_write(int to, const char *p, size_t n)
+{
+    int fd = to == PLAT_TERM_OUT ? 1 : to == PLAT_TERM_ERR || term.tty < 0 ? 2 : term.tty;
+    while (n > 0) {
+        ssize_t k = write(fd, p, n);
+        if (k < 0 && errno == EINTR)
+            continue;
+        if (k < 0 && errno == EAGAIN) { /* someone made it so: wait for room */
+            fd_set f;
+            FD_ZERO(&f);
+            FD_SET(fd, &f);
+            (void)select(fd + 1, NULL, &f, NULL, NULL);
+            continue;
+        }
+        if (k <= 0)
+            return -1;
+        p += k;
+        n -= (size_t)k;
+    }
+    return 0;
+}
+
+void plat_term_size(int *w, int *h)
+{
+    *w = 80;
+    *h = 24;
+#ifdef TIOCGWINSZ
+    {
+        struct winsize s;
+        if (ioctl(term.tty >= 0 ? term.tty : 0, TIOCGWINSZ, &s) == 0 && s.ws_col > 0 && s.ws_row > 0) {
+            *w = s.ws_col;
+            *h = s.ws_row;
+        }
+    }
+#endif
+}
+
+int plat_term_stopped(void) { return term_stop != 0; }
 
 /* ---- the OS key store ---- */
 

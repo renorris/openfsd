@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "gui/model.h"
+#include "sweatbox/native.h"
 #include "sweatbox/sim.h"
 #include "sweatbox/types.h"
 
@@ -830,4 +831,52 @@ int sct_next(const char **at, char to[16], char *cmd, size_t cap, char *err, siz
         return 1;
     }
     return 0;
+}
+
+/* ---- names ----------------------------------------------------------------------------------- */
+
+void sct_file_name(const char *path, char *out, size_t cap)
+{
+    static const char *const ext[] = {SBX_AIRPORT_EXT, SBX_SCENARIO_EXT, ".apt", ".air", ".json", NULL};
+    const char *base = path;
+    size_t n, i;
+    int e;
+    for (i = 0; path[i] != '\0'; i++)
+        if (path[i] == '/' || path[i] == '\\')
+            base = path + i + 1;
+    n = strlen(base);
+    for (e = 0; ext[e] != NULL; e++) {
+        size_t m = strlen(ext[e]);
+        if (n > m && same(ext[e], base + n - m, m)) {
+            n -= m;
+            break;
+        }
+    }
+    n = n < cap ? n : cap - 1u;
+    for (i = 0; i < n; i++) {
+        char c = base[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("._-() ", c) != NULL;
+        out[i] = ok && c != '\0' ? c : '-';
+    }
+    while (n > 0 && (out[n - 1u] == ' ' || out[n - 1u] == '.'))
+        n--;
+    for (i = 0; i < n && (out[i] == ' ' || out[i] == '.'); i++)
+        out[i] = '-';
+    out[n] = '\0';
+    if (n == 0)
+        copy(out, cap, "file");
+}
+
+void sct_rating(uint32_t r, char out[SCT_RATING])
+{
+    static const char *const names[] = {"OBS", "S1", "S2", "S3", "C1", "C2", "C3", "I1", "I2", "I3", "SUP", "ADM"};
+    gm_str s;
+    gm_str_init(&s, out, SCT_RATING);
+    if (r >= 1u && r <= 12u) {
+        gm_str_puts(&s, names[r - 1u]);
+        gm_str_puts(&s, " (");
+    }
+    gm_str_zpad(&s, r, 1);
+    if (r >= 1u && r <= 12u)
+        gm_str_putc(&s, ')');
 }

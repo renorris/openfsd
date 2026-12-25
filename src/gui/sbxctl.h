@@ -107,4 +107,11 @@ int sct_next(const char **at, char to[16], char *cmd, size_t cap, char *err, siz
 /* Does a command go to the server with the aircraft? (`in 30 cto` does.) */
 int sct_for_aircraft(const char *cmd);
 
+/* ---- names -------------------------------------------------------------------------------- */
+
+/* "/x/KMIA (new).apt" as a name that the server takes: "KMIA (new)". */
+void sct_file_name(const char *path, char *out, size_t cap);
+#define SCT_RATING 16
+void sct_rating(uint32_t rating, char out[SCT_RATING]); /* "I1 (8)" */
+
 #endif

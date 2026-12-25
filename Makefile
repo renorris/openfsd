@@ -98,6 +98,8 @@ GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 GUI_CORE_SRC += src/gui/input.c
 # the sweatbox window, the pure half: its map's geometry, file names
 GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c
+# the sweatbox terminal, the pure half: its words and lines, the line being typed
+GUI_CORE_SRC += src/gui/sbxterm.c src/gui/lineedit.c
 # its editors without their screens
 GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
@@ -430,13 +432,15 @@ adapters-native-stub-x64:
 # BSDs; needs the X11 and GL headers) or windows (Win32, WGL).
 CLIENT_BIN ?= openfsd-client
 GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/backend_glfw.c src/gui/fonts.c \
-              src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
+              src/gui/main.c src/gui/app.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
               src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
               src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
+# the sweatbox terminal
+GUI_UI_SRC += src/gui/sbxcli.c src/gui/sbxfiles.c
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
@@ -544,13 +548,19 @@ $(BUILD)/sbxlive: $(BUILD)/tests/gui/live.o $(BUILD)/tests/gui/bench.o $(SBX_UI_
                   $(BUILD)/src/gui/input.o $(BUILD)/src/gui/fetch.o $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
+# The sweatbox terminal alone (tests/gui/cli.py); no OpenGL needed.
+$(BUILD)/sbxcli: $(patsubst %,$(BUILD)/%.o,tests/gui/cli src/gui/app src/gui/sbxcli src/gui/sbxfiles src/gui/platform) \
+                 $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+
 sbx-check: $(BUILD)/sbxui
 	$(BUILD)/sbxui
 
-clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui $(BUILD)/sbxlive $(BIN)
+clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui $(BUILD)/sbxlive $(BUILD)/sbxcli $(BIN)
 	$(BUILD)/input-test
 	$(BUILD)/sbxui
 	BUILD=$(abspath $(BUILD)) bash tests/gui/live.sh
+	python3 tests/gui/cli.py $(BUILD)/sbxcli ./$(BIN)
 	bash tests/gui/clients.sh
 
 # The overview page's script, run by node against a stand-in for the page, the

@@ -62,47 +62,6 @@ static const v2_sbx_file *file_of(const ctl *t, int kind, const char *name)
     return NULL;
 }
 
-static int same(const char *a, const char *b)
-{
-    for (; *a && *b; a++, b++)
-        if ((*a >= 'A' && *a <= 'Z' ? *a - 'A' + 'a' : *a) != *b)
-            return 0;
-    return *a == *b;
-}
-
-/* "/x/KMIA (new).apt" as a name the server takes. */
-static void name_of_path(const char *path, char *out, size_t cap)
-{
-    static const char *const ext[] = {SBX_AIRPORT_EXT, SBX_SCENARIO_EXT, ".apt", ".air", ".json", NULL};
-    const char *base = path;
-    size_t n, i;
-    int e;
-    for (i = 0; path[i] != '\0'; i++)
-        if (path[i] == '/' || path[i] == '\\')
-            base = path + i + 1;
-    n = strlen(base);
-    for (e = 0; ext[e] != NULL; e++) {
-        size_t m = strlen(ext[e]);
-        if (n > m && same(base + n - m, ext[e])) {
-            n -= m;
-            break;
-        }
-    }
-    n = n < cap ? n : cap - 1u;
-    for (i = 0; i < n; i++) {
-        char c = base[i];
-        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr("._-() ", c) != NULL;
-        out[i] = ok && c != '\0' ? c : '-';
-    }
-    while (n > 0 && (out[n - 1u] == ' ' || out[n - 1u] == '.'))
-        n--;
-    for (i = 0; i < n && (out[i] == ' ' || out[i] == '.'); i++)
-        out[i] = '-';
-    out[n] = '\0';
-    if (n == 0)
-        gw_copy(out, cap, "file");
-}
-
 static void put_file(ctl *t)
 {
     uint32_t n;
@@ -174,7 +133,7 @@ static void picked(void *ud, const char *path)
         sbw_say(t->w, SBW_ERROR, "Out of memory.");
         return;
     }
-    name_of_path(path, t->up_name, sizeof t->up_name);
+    sct_file_name(path, t->up_name, sizeof t->up_name);
     old = file_of(t, t->up_kind, t->up_name);
     if (old != NULL) {
         sbw_question q;
@@ -290,14 +249,9 @@ void ctl_edit(ctl *t)
 /* A rating as controllers and administrators know it: "S1 (2)". */
 static void rating_put(gm_str *s, uint32_t r)
 {
-    static const char *const names[] = {"OBS", "S1", "S2", "S3", "C1", "C2", "C3", "I1", "I2", "I3", "SUP", "ADM"};
-    if (r >= 1 && r <= 12) {
-        gm_str_puts(s, names[r - 1u]);
-        gm_str_puts(s, " (");
-    }
-    gm_str_zpad(s, r, 1);
-    if (r >= 1 && r <= 12)
-        gm_str_putc(s, ')');
+    char z[SCT_RATING];
+    sct_rating(r, z);
+    gm_str_puts(s, z);
 }
 
 /* "2026-12-03", of a time in seconds since 1970. */
