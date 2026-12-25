@@ -155,14 +155,24 @@ static void add_some(sbx_sim *s, sbx_sim *twin, rnd *r, unsigned n)
     }
 }
 
+/* As much of it as there is room for, which may end in the middle of a character. */
+static void cut(char *out, size_t cap, const char *text)
+{
+    size_t n = strlen(text);
+    if (n >= cap)
+        n = cap - 1u;
+    memcpy(out, text, n);
+    out[n] = '\0';
+}
+
 /* A text that nobody has looked at yet. */
 static const char *wild(rnd *r, char *out, size_t cap)
 {
     static const char *const bit[] = {"DCT ", "\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x9b\xa9", "\xff", "\xc3", "\xed\xa0\x80", "\n",
                                       "\x01", "\x7f", "%s", "\"", "\\", "=", ";", "A320", "x"};
-    size_t n = 0, want = any(r, 3) == 0 ? cap : any(r, 30);
+    size_t n = 0, len = any(r, 3) == 0 ? cap : any(r, 30);
     out[0] = '\0';
-    while (n < want) {
+    while (n < len) {
         const char *b = bit[any(r, sizeof bit / sizeof bit[0])];
         size_t k = strlen(b);
         if (n + k >= cap)
@@ -215,9 +225,9 @@ static void outside(sbx_sim *s, sbx_sim *twin, rnd *r)
         sbx_acdef_init(&e.ac);
         snprintf(e.ac.callsign, sizeof e.ac.callsign, "SCN%u", any(r, 100));
         snprintf(e.ac.type, sizeof e.ac.type, "%s", any(r, 3) ? "A320" : "C172");
-        snprintf(e.ac.route, sizeof e.ac.route, "%s", route);
-        snprintf(e.ac.remarks, sizeof e.ac.remarks, "%s", rem);
-        snprintf(e.ac.dep, sizeof e.ac.dep, "%s", b);
+        cut(e.ac.route, sizeof e.ac.route, route);
+        cut(e.ac.remarks, sizeof e.ac.remarks, rem);
+        cut(e.ac.dep, sizeof e.ac.dep, b);
         snprintf(e.ac.at_name, sizeof e.ac.at_name, "%s", surface(s, r, SBX_PARKING));
         e.ac.at = SBX_AT_PARKING;
         e.ac.cruise_ft = wild_number(r);

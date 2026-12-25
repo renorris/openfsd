@@ -1001,6 +1001,30 @@ static void test_store(void)
 }
 
 /* The button in the session's bar; the chip before the command line has the same word on it. */
+/* A grey button of the file dialog: it says why when the mouse rests on it, and above the buttons when it is clicked. */
+static void grey_file(const char *label, const char *why)
+{
+    bn_text x;
+    int n = bn_count(label);
+    bn_check(n > 0, __FILE__, __LINE__, label);
+    if (n == 0)
+        return;
+    (void)bn_find(label, 1, n - 1, &x);
+    bn_move(x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f);
+    bn_wait(0.3);
+    bn_check(bn_count(why) == 0, __FILE__, __LINE__, label);
+    bn_wait(0.4);
+    bn_check(bn_count(why) == 1, __FILE__, __LINE__, label);
+    CHECK(bn_cut_text() == 0);
+    if (strcmp(label, "Up") == 0)
+        shot("grey-file");
+    bn_click(x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f);
+    bn_move(1.0f, 1.0f);
+    bn_wait(0.2);
+    bn_check(bn_count(why) == 1, __FILE__, __LINE__, label);
+    CHECK(bn_sees("Use an airport from a file")); /* still open */
+}
+
 static void open_desk(void)
 {
     bn_text x;
@@ -1086,6 +1110,13 @@ static void test_files(void)
     n = desk_sent();
     bn_chord(GK_ESC, 0);
     CHECK(desk_sent() == n);
+    /* what is grey in the dialog says why */
+    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on("Recent files");
+    grey_file("Up", "These are the files you used last. Choose a folder on the left.");
+    grey_file("By name", "The files you used last are in that order.");
+    grey_file("Open", "Choose a file first.");
+    bn_chord(GK_ESC, 0);
     /* a file that is something else is not sent */
     bn_click_on("From a file\xe2\x80\xa6");
     here("two.scenario.json", path, sizeof path);
