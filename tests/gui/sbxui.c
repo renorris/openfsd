@@ -24,6 +24,8 @@ static const char *shots;
 static void shot(const char *name)
 {
     char z[600];
+    const ctl *t = bn_w != NULL && sbw_tab_shown(bn_w) == SBW_CONTROL ? sbw_tab_state(bn_w, SBW_CONTROL) : NULL;
+    CHECK(t == NULL || t->unsaid == 0); /* every grey button says why */
     if (shots == NULL)
         return;
     snprintf(z, sizeof z, "%.500s/%.80s.png", shots, name);
@@ -1116,6 +1118,127 @@ static void test_files(void)
     bn_close();
 }
 
+/* A grey thing with its middle at x, y: what it says when the mouse rests on it, and when it is clicked all the same. */
+static int nshot;
+static void grey_at(const char *label, float x, float y, const char *why)
+{
+    int was = desk_sent();
+    bn_text z;
+    bn_move(1.0f, 1.0f);
+    sbw_say(bn_w, SBW_NOTE, "-");
+    bn_wait(0.1);
+    bn_check(!bn_sees(why), __FILE__, __LINE__, label);
+    bn_move(x, y);
+    bn_wait(0.3);
+    bn_check(!bn_sees(why), __FILE__, __LINE__, label); /* not on the way to another one */
+    bn_wait(0.4);
+    bn_check(bn_sees(why), __FILE__, __LINE__, label);
+    CHECK(bn_cut_text() == 0);
+    if (nshot < 20) {
+        char n[40];
+        snprintf(n, sizeof n, "grey-card-%02d", nshot++);
+        shot(n);
+    }
+    bn_click(x, y);
+    bn_move(1.0f, 1.0f); /* no card any more: it is the status line */
+    bn_wait(0.2);
+    bn_check(bn_find(why, 0, 0, &z) && z.r.y > 860.0f - 26.0f, __FILE__, __LINE__, label);
+    bn_check(desk_sent() == was, __FILE__, __LINE__, label);
+}
+
+static void grey(const char *label, int nth, const char *why)
+{
+    bn_text x;
+    int n = bn_count(label);
+    nth = nth < 0 ? n - 1 : nth;
+    bn_check(nth >= 0 && nth < n, __FILE__, __LINE__, label);
+    if (nth >= 0 && nth < n && bn_find(label, 1, nth, &x))
+        grey_at(label, x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f, why);
+}
+
+static void clear_in(const char *label)
+{
+    write_in(label, 24.0f, "1");
+    bn_key(NK_KEY_BACKSPACE);
+}
+
+static void test_grey(void)
+{
+    bn_text x;
+    control(1360, 860, 1.0f, 16);
+    desk_session[0].rewind_s = 0;
+    desk_tell();
+    bn_wait(0.5);
+    grey("\xe2\x88\x92" "1 min", -1, "There is nothing to go back to yet.");
+    grey("Send", -1, "Write a command first.");
+    bn_click_on("EIN12A"); /* on the ground */
+    bn_wait(0.5);
+    grey("L", -1, "Only for an aircraft that flies.");
+    (void)bn_find("HDG", 1, 0, &x);
+    grey_at("HDG", x.r.x + 10.0f, x.r.y + 7.0f, "Only for an aircraft that flies.");
+    bn_move(x.r.x + 10.0f, x.r.y + 7.0f);
+    bn_wait(0.8);
+    shot("grey");
+    bn_click_on("EIXYZ");
+    bn_wait(0.5);
+    grey("R", -1, "Write the heading first.");
+    /* adding */
+    bn_click_on("Add");
+    bn_click_on("On final");
+    clear_in("Miles out");
+    shot("grey-add");
+    grey("Add", -1, "Write how many miles out first.");
+    bn_click_on("Inbound");
+    grey("Add", -1, "Write the bearing, the miles and the altitude first.");
+    clear_in("Arrivals");
+    clear_in("Departures");
+    grey("Add arrivals", -1, "Write how many first.");
+    grey("Add departures", -1, "Write how many first.");
+    bn_chord(GK_ESC, 0);
+    /* files and settings */
+    bn_chord('D', GK_MOD_CMD);
+    bn_click_on("Airports");
+    grey("Delete", 0, /* somebody else's */
+         "Only who stored it or an administrator can delete it.");
+    bn_click_on("Saved");
+    grey("Save", -1, "Give it a name first.");
+    write_in("Name for this session", 6.0f, ".x/y");
+    grey("Save", -1, "A name has letters");
+    bn_click_on("Settings");
+    grey("Set frequency", -1, "Write the new value first.");
+    shot("grey-settings");
+    /* another operator's session: to watch */
+    desk_session[0].mine = 0;
+    desk_tell();
+    bn_wait(0.3);
+    grey("Set frequency", -1, "Another operator steers");
+    bn_click_on("Scenarios");
+    grey("Use", -1, "Another operator steers");
+    bn_click_on("Back to the map");
+    bn_wait(0.3);
+    grey("Pause", -1, "Another operator steers");
+    shot("grey-watch");
+    /* no aircraft */
+    desk_session[0].mine = 1;
+    desk_session[0].waiting = 0;
+    desk_nac = 0;
+    desk_scene(0);
+    desk_session[0].waiting = 0;
+    desk_tell();
+    bn_wait(0.5);
+    if (tab()->side != SIDE_ADD)
+        bn_click_on("Add");
+    grey("Delete all", -1, "The session has no aircraft.");
+    /* none joined */
+    desk_current = 0;
+    desk_tell();
+    bn_wait(0.5);
+    bn_click_on("Saved");
+    grey("Save", -1, "Join a session first, or begin one.");
+    shot("grey-none");
+    bn_close();
+}
+
 /* What takes several steps goes on while another tab is in front, and leaves the user there. */
 static void test_away(void)
 {
@@ -1614,6 +1737,7 @@ int main(int argc, char **argv)
     test_states();
     test_add();
     test_files();
+    test_grey();
     test_away();
     test_glide();
     test_settings();
