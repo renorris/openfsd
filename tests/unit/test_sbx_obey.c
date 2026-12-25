@@ -635,6 +635,51 @@ static void test_pattern(void)
     sbx_sim_free(s);
 }
 
+/* The answer to a command already says what it does now, before the next step. */
+static void test_right_away(void)
+{
+    static const struct {
+        const char *cmd, *status;
+    } now[] = {
+        {"cto", "Lining up on 28L, cleared for takeoff"},
+        {"hs", "Holding short of 28L"},
+        {"pos", "Lining up on 28L"},
+        {"hs", "Holding short of 28L"},
+        {"ctomlt", "Lining up on 28L, cleared, left traffic"},
+        {"ctoc", "Holding short of 28L"},
+    };
+    sbx_sim *s = play_start(16);
+    uint32_t id = play_add(s, "v s p @GA1 C172"), other;
+    unsigned i;
+    T_CASE("the status right after a command");
+    OK(id, "taxi g1 m f b b7 28l");
+    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    play_run(s, 30);
+    OK(id, "hold");
+    T_EQ_STR(play_at(s, id)->status, "Taxiing, stopping");
+    play_run(s, 10);
+    T_EQ_STR(play_at(s, id)->status, "Holding position");
+    OK(id, "res");
+    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    UNTIL(id, SBX_ST_HOLD_SHORT, 900);
+    for (i = 0; i < sizeof now / sizeof now[0]; i++) {
+        OK(id, now[i].cmd);
+        T_EQ_STR(play_at(s, id)->status, now[i].status);
+    }
+    /* somebody stands behind it: no word of taxiing */
+    other = play_add(s, "v s p @GA1 C172");
+    OK(other, "taxi g1 m f b b7 28l");
+    UNTIL(other, SBX_ST_FOLLOW, 900);
+    OK(other, "cto");
+    T_ASSERT(strncmp(play_at(s, other)->status, "Waiting behind ", 15) == 0);
+    T_ASSERT(strstr(play_at(s, other)->status, ", cleared for takeoff on 28L") != NULL);
+    OK(other, "taxi b b7 28l");
+    T_ASSERT(strncmp(play_at(s, other)->status, "Waiting behind ", 15) == 0);
+    OK(other, "pass");
+    T_EQ_STR(play_at(s, other)->status, "Taxiing");
+    sbx_sim_free(s);
+}
+
 static void test_landing(void)
 {
     sbx_sim *s = play_start(15);
@@ -857,6 +902,7 @@ void suite_sbx_obey(void)
     test_entries();
     test_pattern();
     test_landing();
+    test_right_away();
     test_others();
     test_none_forgotten();
 }
