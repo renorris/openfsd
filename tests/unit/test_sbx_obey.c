@@ -303,6 +303,27 @@ static void test_air(void)
     T_ASSERT(play_at(s, id)->gs_kt < 170.0);
     OK(id, "spd 100");
 
+    T_CASE("direct to a point anywhere around it");
+    for (i = 0; i < 48; i++) {
+        double v, away = (i / 16 == 0 ? 0.3 : i / 16 == 1 ? 1.0 : 4.0) * NM_FT;
+        char line[80];
+        const ac *c = sim_get(s, id);
+        sbx_pt q;
+        unsigned k;
+        to = xy_go(c->p, (i % 16) * 22.5, away);
+        q = sbx_from_xy(&s->g.pl, to);
+        play_heard[0] = '\0';
+        snprintf(line, sizeof line, "dct %.6f %.6f", q.lat, q.lon);
+        OK(id, line);
+        for (k = 0; k < 3000 && strstr(play_heard, "Passed the point") == NULL; k++)
+            play_step(s);
+        c = sim_get(s, id);
+        v = ac_fps(c);
+        t_checks++;
+        if (k == 3000 || sbx_xy_dist(c->p, to) > 4.1 * v)
+            t_fail(__FILE__, __LINE__, "%s: after %.0f s %.0f ft away, %.0f ft/s", line, k / 5.0, sbx_xy_dist(c->p, to), v);
+    }
+
     T_CASE("direct, orbit");
     NO(id, "dct 99", "Invalid runway.");
     NO(id, "dct @nope", "Unknown parking space.");
