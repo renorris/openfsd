@@ -171,6 +171,7 @@ static int doc_load(void *ud, slice text, const char *path, int saved, char *why
         sbx_issues_free(&bad);
         return -1;
     }
+    edd_read_issues(&bad, why, cap);
     sbx_issues_free(&bad);
     ape_reset(&t->e, &a, saved);
     ape_set_tool(&t->e, APE_T_SELECT);

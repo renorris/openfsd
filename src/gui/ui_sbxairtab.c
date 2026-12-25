@@ -181,7 +181,10 @@ static void edit(airtab *t, const char *start)
     } else if (!x->is_ac) {
         if (strchr(x->text, '\n') != NULL) { /* more than fits into a row */
             t->panel = AIR_ONE;
-            edk_focus(&t->k, AF_HEADING_TEXT);
+            if (start == NULL)
+                edk_focus(&t->k, AF_HEADING_TEXT);
+            else /* typed over, as any other cell */
+                edk_edit(&t->k, AF_HEADING_TEXT, (unsigned long)air_id(t, e->cur) * 2ul, x->text, start);
             return;
         }
         edk_edit(&t->k, AF_CELL, about_cell(air_id(t, e->cur), 0), x->text, start);
@@ -451,7 +454,7 @@ static void context(airtab *t, struct nk_rect at)
     edk_item it[24];
     size_t n = 0, i;
     static char label[4][80];
-    int ac = air_chosen(t) > 0, any = !t->at_new && (e->cur < e->nview);
+    int ac = air_chosen(t) > 0, any = !t->at_new && (e->cur < e->nview), empty = e->col > (int)AED_C_RULES && e->col != (int)AED_C_ENGINE;
     memset(it, 0, sizeof it);
     t->menu_issues = 0;
 #define ITEM(z, nt, w, fl) (it[n].text = (z), it[n].note = (nt), it[n].id = (w), it[n].flags = (fl), n++)
@@ -464,6 +467,8 @@ static void context(airtab *t, struct nk_rect at)
         }
     ITEM("Change the cell", "Enter", AM_EDIT, n ? EDK_LINE : 0);
     ITEM("Fill down", e->nmark > 1 ? "Ctrl+D" : "choose rows first", AM_FILL, e->nmark > 1 ? 0 : EDK_OFF);
+    ITEM(e->nmark > 1 ? "Empty the cells" : "Empty the cell", empty ? e->nmark > 1 ? "" : "Del" : "they have to be something", AM_CLEAR,
+         any && empty ? 0 : EDK_OFF);
     ITEM("Copy", "Ctrl+C", AM_COPY, EDK_LINE | (any ? 0 : EDK_OFF));
     ITEM("Cut", "Ctrl+X", AM_CUT, any ? 0 : EDK_OFF);
     ITEM("Paste", "Ctrl+V", AM_PASTE, 0);
@@ -610,10 +615,29 @@ static const sbx_issue *issue_of(const airtab *t, size_t entry, int col)
     return best;
 }
 
-static void draw_cell(airtab *t, struct nk_rect q, const char *z, const struct nk_user_font *f, struct nk_color c)
+/* right: where the table ends. A column that is only begun there shows what fits. */
+static void draw_cell(airtab *t, struct nk_rect q, float right, const char *z, const struct nk_user_font *f, struct nk_color c)
 {
-    if (z[0])
+    q.w = minf(q.w, right - q.x);
+    if (z[0] && q.w > 28.0f)
         edk_label(&t->k, nk_rect(q.x + 7.0f, q.y, q.w - 12.0f, q.h), z, f, c, 0);
+}
+
+/* Coordinates in short, as nobody reads five places: the tip and the field have them all. */
+static void short_place(const aed *e, const sbx_acdef *d, char *z, size_t cap)
+{
+    gm_str s;
+    if (d == NULL || d->at != SBX_AT_POSITION)
+        return;
+    gm_str_init(&s, z, cap);
+    gm_str_fixed(&s, d->pos.lat, 3);
+    gm_str_putc(&s, ' ');
+    gm_str_fixed(&s, d->pos.lon, 3);
+    if (e->apt == NULL || d->alt_ft > e->apt->field_ft + 50.0) {
+        gm_str_putc(&s, ' ');
+        gm_str_fixed(&s, d->alt_ft, 0);
+        gm_str_puts(&s, " ft");
+    }
 }
 
 static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
@@ -623,10 +647,11 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
     const gui_fonts *f = k->f.f;
     const sbx_air_entry *x = aed_row(e, row);
     int c, from = fixed ? 0 : 1, to = fixed ? 1 : AED_COLS;
+    float right = g->all.x + g->all.w;
     char z[AED_CELL];
     if (x == NULL) { /* the empty one */
         if (fixed)
-            draw_cell(t, cell_rect(t, g, row, 0), "New", f->ui, GW_FAINT);
+            draw_cell(t, cell_rect(t, g, row, 0), right, "New", f->ui, GW_FAINT);
         return;
     }
     if (!x->is_ac) {
@@ -643,6 +668,7 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
         return;
     }
     for (c = from; c < to; c++) {
+        char full[AED_CELL];
         struct nk_rect q = cell_rect(t, g, row, c);
         const sbx_issue *bad;
         const edk_kept *no;
@@ -650,9 +676,12 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
             continue;
         no = k->nkept > 0 ? edk_refused(k, AF_CELL, about_cell(e->id[e->view[row]], c)) : NULL;
         aed_get(e, row, (aed_col)c, z, sizeof z);
-        draw_cell(t, q, no != NULL ? no->text : z, f->ui, no != NULL ? GW_ERR : c == 0 || c == AED_C_PLACE ? GW_TEXT : GW_DIM);
-        if (gw_text_w(f->ui, z) > q.w - 12.0f)
-            edk_tip(k, q, z);
+        gw_copy(full, sizeof full, z);
+        if (c == AED_C_PLACE)
+            short_place(e, aed_aircraft(e, row), z, sizeof z);
+        draw_cell(t, q, right, no != NULL ? no->text : z, f->ui, no != NULL ? GW_ERR : c == 0 || c == AED_C_PLACE ? GW_TEXT : GW_DIM);
+        if (gw_text_w(f->ui, z) > minf(q.w, right - q.x) - 12.0f || strcmp(z, full) != 0)
+            edk_tip(k, q, full);
         bad = issue_of(t, e->view[row], c);
         if (bad != NULL || no != NULL) {
             struct nk_color col = no != NULL || bad->severity == SBX_ERROR ? GW_ERR : GW_WARN;
@@ -710,11 +739,13 @@ static void draw_head(airtab *t, const grid *g)
             nk_push_scissor(k->cv, clip);
         for (c = pass ? 0 : 1; c < (pass ? 1 : AED_COLS); c++) {
             struct nk_rect q = cell_rect(t, g, 0, c);
-            float room = q.w - 12.0f - (e->sort == c ? 12.0f : 0.0f);
-            if (hidden(t, c))
+            const char *name = aed_col_name((aed_col)c);
+            float room = q.w - 12.0f - (e->sort == c ? 12.0f : 0.0f), end = g->all.x + g->all.w;
+            if (hidden(t, c) || q.x > end)
                 continue;
             q = nk_rect(q.x, r.y, q.w, HEAD);
-            edk_label(k, nk_rect(q.x + 7.0f, q.y, room, q.h), aed_col_name((aed_col)c), k->f.f->small, e->sort == c ? GW_TEXT : GW_DIM, 0);
+            if (q.x + q.w <= end || q.x + 7.0f + gw_text_w(k->f.f->small, name) <= end) /* a name is there or not, never half */
+                edk_label(k, nk_rect(q.x + 7.0f, q.y, room, q.h), name, k->f.f->small, e->sort == c ? GW_TEXT : GW_DIM, 0);
             if (e->sort == c) {
                 float x = q.x + q.w - 12.0f, y = q.y + HEAD / 2.0f, d = e->sort_down ? 3.0f : -3.0f;
                 nk_fill_triangle(k->cv, x - 4.0f, y - d / 1.5f, x + 4.0f, y - d / 1.5f, x, y + d, GW_ACCENT);
@@ -1147,7 +1178,7 @@ void air_low(airtab *t, struct nk_rect r)
         t->reveal = 2;
     }
     k->about = 0;
-    (void)edk_field(k, AF_FIND, nk_rect(x, y, 116.0f, h), t->find, "Find", 0);
+    (void)edk_field(k, AF_FIND, nk_rect(x, y, minf(116.0f, right - 302.0f - x), h), t->find, "Find", 0);
     x += 124.0f;
     if (count_w > 0.0f) {
         gm_str_init(&g, z, sizeof z);

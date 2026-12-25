@@ -560,6 +560,28 @@ static void library(void)
 }
 
 /* The file dialog, and what TWRTrainer's format loses. */
+/* An airport with something that cannot be read says so when it opens. */
+static void what_is_told(void)
+{
+    static const char APT[] = "icao=EIZZ\r\n\r\n[TAXIWAY Q]\r\n53.41 -6.27\r\nhere and there\r\n53.42 -6.28\r\n";
+    char z[600];
+    FILE *f;
+    bn_open(1360, 860, 1.0f, "");
+    snprintf(z, sizeof z, "%s/odd.apt", dir);
+    f = fopen(z, "wb");
+    CHECK(f != NULL);
+    if (f != NULL) {
+        CHECK(fwrite(APT, 1, sizeof APT - 1u, f) == sizeof APT - 1u);
+        fclose(f);
+    }
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(named(SBX_TAXIWAY, "Q") != NULL);
+    CHECK(bn_sees("odd.apt is open, but not all of it could be read: line 5, "));
+    shot("told");
+    bn_close();
+}
+
 static void files(void)
 {
     char z[600];
@@ -837,6 +859,7 @@ static void long_names(void)
     buf_free(&b);
     bn_wait(0.5);
     CHECK(bn_dots() > 0);
+    CHECK(bn_sees("An airport with a name t\xe2\x80\xa6 top.airport.json is open, but "));
     CHECK(bn_click_on("Airport"));
     bn_frames(3);
     shot("long-names");
@@ -950,6 +973,7 @@ void airport_tab(const char *to)
     unsaved();
     library();
     files();
+    what_is_told();
     problems();
     long_names();
     if (getenv("OPENFSD_SWEATBOX_CORPUS") != NULL)

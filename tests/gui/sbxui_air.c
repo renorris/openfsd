@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The scenario editor's screen, used like a person does (bench.h). */
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,13 +23,29 @@ static const char *shots;
 static char dir[400];
 static int others_text; /* names in it are not the test's: they may be too long */
 
+/* Texts that end in dots, but for cells of a column that only begins at the end of the table. */
+static int dots(void)
+{
+    const struct nk_rect c = ((const airtab *)sbw_tab_state(bn_w, SBW_SCENARIO))->cells;
+    const float right = c.x + c.w;
+    bn_text t;
+    int i, n = 0;
+    for (i = 0; bn_find("\xe2\x80\xa6", 0, i, &t); i++) {
+        if (t.r.y >= c.y && t.r.y < c.y + c.h && t.r.x < right && t.r.x + t.r.w > right - 24.0f)
+            continue;
+        fprintf(stderr, "ends in dots: \"%s\" at %.0f,%.0f\n", t.text, (double)t.r.x, (double)t.r.y);
+        n++;
+    }
+    return n;
+}
+
 static void shot(const char *name)
 {
     char z[600];
     CHECK(bn_cut_text() == 0);
     CHECK(sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO))->unsaid == 0); /* every grey button says why */
     if (!others_text)
-        CHECK(bn_dots() == 0);
+        CHECK(dots() == 0);
     if (shots == NULL)
         return;
     snprintf(z, sizeof z, "%s/air-%s.png", shots, name);
@@ -201,7 +218,6 @@ static void open_change_save(void)
     CHECK(aed_count(model()) == 2 && model()->d.n == 4);
     CHECK(model()->apt != NULL); /* found beside it, by where the flights go */
     CHECK(!aed_dirty(model()));
-    others_text = 1; /* coordinates may be longer than their column */
     shot("open-1");
     /* moved to another stand with the mouse */
     at(-2050, -1200 + 220 * 4, &x1, &y1);
@@ -231,7 +247,6 @@ static void open_change_save(void)
     bn_chord('S', GK_MOD_CMD);
     bn_wait(0.2);
     shot("open-3-save");
-    others_text = 0;
     bn_key(NK_KEY_TEXT_SELECT_ALL);
     snprintf(z, sizeof z, "%s/evening", dir);
     bn_type(z);
@@ -252,17 +267,27 @@ static void open_change_save(void)
     bn_close();
 }
 
-/* Where a cell is on the screen (the table is not scrolled sideways). */
+/* Where a cell is on the screen. */
 static airtab *tab(void) { return sbw_tab_state(bn_w, SBW_SCENARIO); }
 
 static void click_cell(size_t r, aed_col c)
 {
     const airtab *t = tab();
-    float x = t->cells.x + 40.0f, y = t->cells.y + 24.0f * (float)r + 12.0f - t->ty;
+    float x, y = 0.0f;
     int i;
+    for (i = 0; i < 40; i++) { /* as people do: with the wheel until it is seen */
+        y = t->cells.y + 24.0f * (float)r + 12.0f - t->ty;
+        if (y > t->cells.y + 8.0f && y < t->cells.y + t->cells.h - 8.0f)
+            break;
+        bn_move(t->cells.x + 100.0f, t->cells.y + t->cells.h / 2.0f);
+        bn_wheel(y < t->cells.y + 8.0f ? 1.0f : -1.0f);
+        bn_frames(2);
+    }
+    CHECK(i < 40);
+    x = t->cells.x + 40.0f - (c == AED_C_CALLSIGN ? 0.0f : t->tx);
     for (i = 0; i < (int)c; i++)
-        x += t->wide[i];
-    CHECK(y > t->cells.y && y < t->cells.y + t->cells.h);
+        x += t->now[i];
+    CHECK(x > t->cells.x + 39.0f && x + 10.0f < t->cells.x + t->cells.w);
     bn_click(x + 10.0f, y);
     bn_wait(0.6); /* the next click is another one */
 }
@@ -436,7 +461,7 @@ static void menus(void)
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(cell_of(1, AED_C_TYPE), "B77W") == 0);
     /* the head of a column: sorted, and then the file as well */
-    bn_move(tab()->cells.x + 40.0f + tab()->wide[0] + 20.0f, tab()->cells.y - 12.0f);
+    bn_move(tab()->cells.x + 40.0f + tab()->now[0] + 20.0f, tab()->cells.y - 12.0f);
     bn_press(NK_BUTTON_RIGHT, 1);
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
@@ -444,7 +469,7 @@ static void menus(void)
     CHECK(bn_click_on("Sort, largest first"));
     bn_wait(0.6);
     CHECK(model()->sort == AED_C_TYPE && model()->sort_down && strcmp(cell_of(0, AED_C_TYPE), "B77W") == 0);
-    bn_move(tab()->cells.x + 40.0f + tab()->wide[0] + 20.0f, tab()->cells.y - 12.0f);
+    bn_move(tab()->cells.x + 40.0f + tab()->now[0] + 20.0f, tab()->cells.y - 12.0f);
     bn_press(NK_BUTTON_RIGHT, 1);
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
@@ -467,7 +492,7 @@ static void menus(void)
             all += tab()->now[c];
         CHECK(fabsf(all + 40.0f - tab()->cells.w) < 1.0f); /* the last one has what is left */
     }
-    bn_move(tab()->cells.x + 40.0f + tab()->wide[0] + 20.0f, tab()->cells.y - 12.0f);
+    bn_move(tab()->cells.x + 40.0f + tab()->now[0] + 20.0f, tab()->cells.y - 12.0f);
     bn_press(NK_BUTTON_RIGHT, 1);
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
@@ -528,19 +553,344 @@ static void clipboard(void)
     bn_clip_put("not a type at all");
     bn_key(NK_KEY_PASTE);
     CHECK(strcmp(cell_of(row_of("SAS7"), AED_C_TYPE), "A333") == 0);
-    others_text = 1; /* SAS7 has only coordinates */
     shot("clip-refused");
     {
         bn_text w;
         CHECK(bn_find("An aircraft type, as in", 0, 0, &w) && fabsf(w.r.y - tab()->cursor.y) < 60.0f); /* where it happened */
     }
-    others_text = 0;
     /* cut */
     click_cell(0, AED_C_CALLSIGN);
     bn_key(NK_KEY_CUT);
     CHECK(aed_count(model()) == 2 && strncmp(bn_clip(), "EIN101:", 7) == 0);
     bn_key(NK_KEY_TEXT_UNDO);
     CHECK(aed_count(model()) == 3 && strcmp(cell_of(0, AED_C_CALLSIGN), "EIN101") == 0);
+    bn_close();
+}
+
+/* ---- what is in the file after each kind of change ------------------------------------------- */
+
+/* A scenario with some of everything, one row a line, as said() has it. */
+static const char KEEP[] =
+    "{\"format\": \"openfsd scenario\", \"version\": 1, \"title\": \"Kept\", \"airport\": \"EIZZ\",\n"
+    " \"briefing\": [\"First line\", \"Second line\"], \"x-made-by\": {\"tool\": 7},\n"
+    " \"aircraft\": [\n"
+    "  {\"notes\": \"Departures\"},\n"
+    "  {\"callsign\": \"EIN101\", \"type\": \"A320\", \"at\": {\"stand\": \"101\"}, \"squawk\": \"2000\",\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EIZZ\", \"to\": \"EGLL\", \"altitude\": 24000, \"route\": \"PESIT UN16\", \"remarks\": \"/v/ first\"},\n"
+    "   \"do\": [\"pushback\", \"taxi A 10L\"], \"notes\": \"slow crew\", \"x-colour\": \"red\"},\n"
+    "  {\"callsign\": \"RYR202\", \"type\": \"B738\", \"at\": {\"stand\": \"102\"}, \"squawk\": \"4321\", \"after\": 60,\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EIZZ\", \"to\": \"LEMD\", \"altitude\": 36000, \"route\": \"DCT\"}},\n"
+    "  {\"callsign\": \"BAW303\", \"type\": \"A319\", \"at\": {\"stand\": \"103\"}, \"squawk\": \"2000\", \"after\": 180,\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EIZZ\", \"to\": \"EGKK\", \"altitude\": 26000}},\n"
+    "  {\"notes\": \"Arrivals\\nfrom the east\"},\n"
+    "  {\"callsign\": \"DLH404\", \"type\": \"A321\", \"at\": {\"final\": \"28R\", \"distance\": 8}, \"squawk\": \"2000\",\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EDDF\", \"to\": \"EIZZ\", \"altitude\": 38000}, \"do\": [\"land 28R\"]},\n"
+    "  {\"callsign\": \"EIABC\", \"type\": \"C172\", \"at\": {\"radial\": 340, \"distance\": 6.5, \"altitude\": 1500}, \"squawk\": \"7000\", \"after\": 300,\n"
+    "   \"plan\": {\"rules\": \"VFR\", \"from\": \"EIWT\", \"to\": \"EIZZ\", \"altitude\": 1500}}\n"
+    " ]}\n";
+#define K_DEP "# Departures\n"
+#define K_EIN "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+#define K_RYR "RYR202 B738 stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n"
+#define K_BAW "BAW303 A319 stand 103 I EIZZ-EGKK 26000 [] [] 2000 +180\n"
+#define K_ARR "# Arrivals|from the east\n"
+#define K_DLH "DLH404 A321 final 28R 8.0 I EDDF-EIZZ 38000 [] [] 2000 +0 do land 28R;\n"
+#define K_ABC "EIABC C172 radial 340 6.5 at 1500 V EIWT-EIZZ 1500 [] [] 7000 +300\n"
+#define K_ALL K_DEP K_EIN K_RYR K_BAW K_ARR K_DLH K_ABC
+
+static void bytes_of(const char *name, buf *b)
+{
+    char z[600];
+    snprintf(z, sizeof z, "%s/%s", dir, name);
+    buf_init(b, SBX_FILE_MAX);
+    CHECK(gft_read(z, SBX_FILE_MAX, b) == 0);
+}
+
+/* The file, in words of this test: read again, and nothing of the editor's in it. */
+static void said(const char *name, char *z, size_t cap)
+{
+    sbx_air a;
+    size_t i, k, n = 0;
+    z[0] = '\0';
+    if (read_air(name, &a, NULL) != 0) {
+        CHECK(0);
+        return;
+    }
+    CHECK(strcmp(a.title, "Kept") == 0 && strcmp(a.airport, "EIZZ") == 0 && a.own_airport == NULL);
+    CHECK(a.briefing != NULL && strcmp(a.briefing, "First line\nSecond line") == 0);
+    CHECK(a.extra != NULL && strstr(a.extra, "x-made-by") != NULL);
+#define SAY(...) (n += (size_t)snprintf(z + n, n < cap ? cap - n : 0, __VA_ARGS__), n = n < cap ? n : cap - 1u)
+    for (i = 0; i < a.n; i++) {
+        const sbx_acdef *d = &a.e[i].ac;
+        if (!a.e[i].is_ac) {
+            SAY("# ");
+            for (k = 0; a.e[i].text[k] != '\0'; k++)
+                SAY("%c", a.e[i].text[k] == '\n' ? '|' : a.e[i].text[k]);
+            SAY("\n");
+            continue;
+        }
+        SAY("%s %s ", d->callsign, d->type);
+        switch (d->at) {
+        case SBX_AT_PARKING: SAY("stand %s", d->at_name); break;
+        case SBX_AT_FINAL: SAY("final %s %.1f", d->at_name, d->at_nm); break;
+        case SBX_AT_RADIAL: SAY("radial %.0f %.1f", d->at_bearing, d->at_nm); break;
+        default: SAY("free %.5f %.5f %.0f", d->pos.lat, d->pos.lon, d->heading); break;
+        }
+        if (d->at != SBX_AT_POSITION && d->have_alt)
+            SAY(" at %.0f", d->alt_ft);
+        SAY(" %c %s-%s %d [%s] [%s] %04d +%d", d->rules, d->dep, d->arr, d->cruise_ft, d->route, d->remarks, d->squawk, d->delay_s);
+        for (k = 0; k < d->ncmd; k++)
+            SAY(" do %s;", d->cmd[k]);
+        if (d->note[0])
+            SAY(" note %s", d->note);
+        if (d->extra != NULL)
+            SAY(" extra");
+        SAY("\n");
+    }
+#undef SAY
+    sbx_air_free(&a);
+}
+
+static int equal(const buf *a, const buf *b) { return a->len == b->len && memcmp(a->p, b->p, a->len) == 0; }
+
+static void store(void)
+{
+    CHECK(aed_dirty(model()));
+    bn_chord('S', GK_MOD_CMD);
+    bn_wait(0.2);
+    CHECK(!aed_dirty(model()));
+}
+
+/* What was just done is `steps` steps. Saved, it is `want`; undone and saved, the
+ * file is what it was, byte for byte; done again, it is what it was before that. */
+static void kept(const char *what, int steps, const char *want)
+{
+    static const char NAME[] = "kept.scenario.json";
+    static char z[8000];
+    static buf first; /* until the end of the program */
+    buf did, back, again;
+    int i, before = bn_fails;
+    if (want == NULL) { /* the first time: only as it is written by us */
+        buf_free(&first);
+        bytes_of(NAME, &first);
+        return;
+    }
+    store();
+    bytes_of(NAME, &did);
+    said(NAME, z, sizeof z);
+    CHECK(strcmp(z, want) == 0);
+    if (strcmp(z, want) != 0)
+        fprintf(stderr, "%s: the file has\n%swhere it should have\n%s", what, z, want);
+    for (i = 0; i < steps; i++)
+        bn_key(NK_KEY_TEXT_UNDO);
+    store();
+    bytes_of(NAME, &back);
+    CHECK(equal(&back, &first));
+    for (i = 0; i < steps; i++)
+        bn_key(NK_KEY_TEXT_REDO);
+    store();
+    bytes_of(NAME, &again);
+    CHECK(equal(&again, &did));
+    for (i = 0; i < steps; i++)
+        bn_key(NK_KEY_TEXT_UNDO);
+    store();
+    if (bn_fails != before)
+        fprintf(stderr, "that was: %s\n", what);
+    buf_free(&did);
+    buf_free(&back);
+    buf_free(&again);
+}
+
+static void in_all(void) /* Ctrl+Enter */
+{
+    bn_hold(NK_KEY_CTRL, 1);
+    bn_key(NK_KEY_ENTER);
+    bn_hold(NK_KEY_CTRL, 0);
+}
+
+static void head_menu(aed_col c, const char *entry)
+{
+    float x = tab()->cells.x + 40.0f;
+    int i;
+    for (i = 0; i < (int)c; i++)
+        x += tab()->now[i];
+    bn_move(x + 20.0f, tab()->cells.y - 12.0f);
+    bn_press(NK_BUTTON_RIGHT, 1);
+    bn_press(NK_BUTTON_RIGHT, 0);
+    bn_frames(0);
+    CHECK(bn_click_on(entry));
+    bn_wait(0.6);
+}
+
+/* A button of the panel at the right, not a cell that says the same. */
+static void in_panel(const char *name)
+{
+    bn_text t;
+    int i;
+    for (i = 0; bn_find(name, 1, i, &t); i++)
+        if (t.r.x > tab()->cells.x + tab()->cells.w && t.r.y > 120.0f) {
+            bn_click(t.r.x + 4.0f, t.r.y + 4.0f);
+            bn_wait(0.6);
+            return;
+        }
+    CHECK(0);
+}
+
+static void the_file(void)
+{
+    char z[600];
+    size_t r;
+    buf b;
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(desk_apt(1), &b) == 0);
+    write_in("EIZZ.airport.json", b.p, b.len);
+    buf_free(&b);
+    write_in("kept.scenario.json", KEEP, sizeof KEEP - 1u);
+    snprintf(z, sizeof z, "%s/kept.conf", dir);
+    bn_open(1360, 860, 1.0f, z);
+    snprintf(z, sizeof z, "%s/kept.scenario.json", dir);
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(aed_count(model()) == 5 && model()->apt != NULL && !aed_dirty(model()));
+    /* written once by us, and nothing is lost by that */
+    click_cell(row_of("RYR202"), AED_C_SQUAWK);
+    bn_type("4322");
+    bn_key(NK_KEY_ENTER);
+    store();
+    bn_key(NK_KEY_TEXT_UNDO);
+    store();
+    {
+        char all[8000];
+        said("kept.scenario.json", all, sizeof all);
+        CHECK(strcmp(all, K_ALL) == 0);
+        if (strcmp(all, K_ALL) != 0)
+            fprintf(stderr, "%s", all);
+    }
+    kept("as it was", 0, NULL);
+
+    /* a cell */
+    click_cell(row_of("RYR202"), AED_C_TYPE);
+    bn_type("B38M");
+    bn_key(NK_KEY_ENTER);
+    kept("a cell", 1, K_DEP K_EIN "RYR202 B38M stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
+
+    /* rows copied and pasted here: they lose nothing, the callsign and only that is another */
+    click_cell(row_of("EIN101"), AED_C_CALLSIGN);
+    rows_down(1);
+    bn_key(NK_KEY_COPY);
+    click_cell(row_of("DLH404"), AED_C_CALLSIGN);
+    bn_key(NK_KEY_PASTE);
+    kept("rows pasted", 1, K_DEP K_EIN K_RYR K_BAW K_ARR K_DLH
+         "EIN102 A320 stand 101 I EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR203 B738 stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n" K_ABC);
+
+    /* lines of another program, with a comment */
+    bn_clip_put("; from elsewhere\r\nSAS7:A20N:J:I:EKCH:EIZZ:36000:DCT:/v/:2000:N:53.42500:-5.98000:2900:170:280\r\n");
+    click_cell(row_of("EIABC"), AED_C_CALLSIGN);
+    bn_key(NK_KEY_PASTE);
+    kept("lines pasted", 1, K_ALL "# from elsewhere\nSAS7 A20N free 53.42500 -5.98000 280 I EKCH-EIZZ 36000 [DCT] [/v/] 2000 +0\n");
+
+    /* one word into several cells */
+    click_cell(row_of("EIN101"), AED_C_ARR);
+    rows_down(2);
+    click_cell(row_of("EIN101"), AED_C_ARR);
+    rows_down(2);
+    bn_clip_put("EHAM");
+    bn_key(NK_KEY_PASTE);
+    kept("a word pasted into several", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EHAM 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 I EIZZ-EHAM 36000 [DCT] [] 4321 +60\n"
+         "BAW303 A319 stand 103 I EIZZ-EHAM 26000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+
+    /* cut, with the heading between them, and pasted at the end: two steps */
+    click_cell(row_of("BAW303"), AED_C_CALLSIGN);
+    rows_down(2);
+    bn_key(NK_KEY_CUT);
+    CHECK(aed_count(model()) == 3);
+    click_cell(row_of("EIABC"), AED_C_CALLSIGN);
+    bn_key(NK_KEY_PASTE);
+    kept("cut and pasted", 2, K_DEP K_EIN K_RYR K_ABC K_BAW K_ARR K_DLH);
+
+    /* filled down: the type */
+    click_cell(row_of("EIN101"), AED_C_TYPE);
+    rows_down(2);
+    bn_chord('D', GK_MOD_CMD);
+    kept("types filled down", 1, K_DEP K_EIN "RYR202 A320 stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n"
+         "BAW303 A320 stand 103 I EIZZ-EGKK 26000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+    /* over a heading: it stays what it is. Times go on in the step of the first two */
+    click_cell(row_of("EIN101"), AED_C_AFTER);
+    rows_down(5);
+    CHECK(bn_click_on("Fill down"));
+    bn_wait(0.6);
+    kept("times filled down", 1, K_DEP K_EIN K_RYR "BAW303 A319 stand 103 I EIZZ-EGKK 26000 [] [] 2000 +120\n" K_ARR
+         "DLH404 A321 final 28R 8.0 I EDDF-EIZZ 38000 [] [] 2000 +180 do land 28R;\n"
+         "EIABC C172 radial 340 6.5 at 1500 V EIWT-EIZZ 1500 [] [] 7000 +240\n");
+    /* stands: each the next free one */
+    click_cell(row_of("RYR202"), AED_C_PLACE);
+    bn_type("201");
+    bn_key(NK_KEY_ENTER);
+    bn_key(NK_KEY_UP);
+    rows_down(1);
+    bn_chord('D', GK_MOD_CMD);
+    kept("stands filled down", 2, K_DEP K_EIN "RYR202 B738 stand 201 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n"
+         "BAW303 A319 stand 202 I EIZZ-EGKK 26000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+
+    /* sorted: the file does not change, and what is changed then goes where it belongs */
+    head_menu(AED_C_CALLSIGN, "Sort, smallest first");
+    CHECK(!aed_dirty(model()) && strcmp(cell_of(0, AED_C_CALLSIGN), "BAW303") == 0);
+    click_cell(0, AED_C_CRUISE);
+    bn_type("FL280");
+    bn_key(NK_KEY_ENTER);
+    kept("changed while sorted", 1, K_DEP K_EIN K_RYR "BAW303 A319 stand 103 I EIZZ-EGKK 28000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+    CHECK(model()->sort == AED_C_CALLSIGN); /* undo and saving leave the view alone */
+    /* several beside each other in the view, apart in the file */
+    r = row_of("EIABC");
+    click_cell(r, AED_C_SQUAWK);
+    rows_down(1);
+    CHECK(aed_marked(model(), row_of("EIABC")) && aed_marked(model(), row_of("EIN101")));
+    bn_type("5501");
+    in_all();
+    kept("several while sorted", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 5501 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         K_RYR K_BAW K_ARR K_DLH "EIABC C172 radial 340 6.5 at 1500 V EIWT-EIZZ 1500 [] [] 5501 +300\n");
+    /* the order is given to the file: headings first, as it is said there */
+    head_menu(AED_C_CALLSIGN, "Give the file this order");
+    kept("the order of the view", 1, K_DEP K_ARR K_BAW K_DLH K_ABC K_EIN K_RYR);
+    CHECK(model()->sort == -1);
+
+    /* several at once: typed and Ctrl+Enter, the panel, and what may be empty is emptied */
+    click_cell(row_of("EIN101"), AED_C_ROUTE);
+    rows_down(2);
+    bn_type("dct pesit");
+    in_all();
+    kept("routes of several", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [DCT PESIT] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 I EIZZ-LEMD 36000 [DCT PESIT] [] 4321 +60\n"
+         "BAW303 A319 stand 103 I EIZZ-EGKK 26000 [DCT PESIT] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+    click_cell(row_of("EIN101"), AED_C_CALLSIGN);
+    rows_down(1);
+    in_panel("VFR");
+    kept("rules of several", 1, K_DEP "EIN101 A320 stand 101 V EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 V EIZZ-LEMD 36000 [DCT] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
+    click_cell(row_of("EIN101"), AED_C_ROUTE);
+    rows_down(1);
+    menu("Empty the cells");
+    kept("routes emptied", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 I EIZZ-LEMD 36000 [] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
+
+    /* rows: away, moved, doubled; a heading is another text */
+    click_cell(row_of("RYR202"), AED_C_CALLSIGN);
+    rows_down(1);
+    CHECK(bn_click_on("Delete"));
+    bn_wait(0.6);
+    kept("two deleted", 1, K_DEP K_EIN K_ARR K_DLH K_ABC);
+    click_cell(row_of("BAW303"), AED_C_CALLSIGN);
+    menu("Move down");
+    kept("moved below the heading", 1, K_DEP K_EIN K_RYR K_ARR K_BAW K_DLH K_ABC);
+    click_cell(row_of("DLH404"), AED_C_CALLSIGN);
+    CHECK(bn_click_on("Duplicate"));
+    bn_wait(0.6);
+    kept("doubled", 1, K_DEP K_EIN K_RYR K_BAW K_ARR K_DLH "DLH405 A321 final 28R 13.0 I EDDF-EIZZ 38000 [] [] 2000 +0 do land 28R;\n" K_ABC);
+    click_cell(0, AED_C_CALLSIGN);
+    bn_type("Out");
+    bn_key(NK_KEY_ENTER);
+    kept("a heading", 1, "# Out\n" K_EIN K_RYR K_BAW K_ARR K_DLH K_ABC);
     bn_close();
 }
 
@@ -618,7 +968,6 @@ static void on_the_map(void)
     /* somewhere else, and there turned with the handle; on a stand it has none */
     bn_wait(0.6);
     where("EIN101", &x, &y);
-    others_text = 1; /* coordinates may be longer than their column */
     at(1200, 600, &x1, &y1);
     drag(x, y, x1, y1, NULL);
     CHECK(aed_current(model())->at == SBX_AT_POSITION && strcmp(aed_current(model())->callsign, "EIN101") == 0);
@@ -654,7 +1003,6 @@ static void on_the_map(void)
     shot("map-5-menu");
     CHECK(bn_click_on("New aircraft here"));
     CHECK(aed_count(model()) == 4 && aed_current(model())->at == SBX_AT_POSITION);
-    others_text = 0;
     bn_close();
 }
 
@@ -763,6 +1111,87 @@ static void fill(const char *label, const char *text)
     CHECK(0);
 }
 
+/* A click into the field after a label in the panel at the right. */
+static void in_field(const char *label)
+{
+    bn_text t;
+    int i;
+    for (i = 0; bn_find(label, 1, i, &t); i++)
+        if (t.r.x > tab()->cells.x + tab()->cells.w) {
+            bn_click(t.r.x + 100.0f, t.r.y + 8.0f);
+            bn_wait(0.6);
+            return;
+        }
+    CHECK(0);
+}
+
+/* A file with something that cannot be read, or that is changed in reading, says so when it opens. */
+static void what_is_told(void)
+{
+    static const char ONE_LINE[] = "EIN 12:A320:J:I:EIZZ:EGLL:24000:DCT:/v/:2000:N:53.41672:-6.27984:240:0:273\n",
+                      THREE[] = "nonsense\nEIN12:A320:J:I:EIZZ:EGLL:24000:DCT:/v/:2000:N:53.41672:-6.27984:240:0:273\nmore of it\n";
+    char z[600];
+    bn_open(1360, 860, 1.0f, "");
+    write_in("odd.air", ONE_LINE, sizeof ONE_LINE - 1u);
+    snprintf(z, sizeof z, "%s/odd.air", dir);
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(aed_count(model()) == 1);
+    CHECK(bn_sees("odd.air is open, but it was changed in reading: line 1, The callsign is EIN12 now, without the blank."));
+    write_in("odd2.air", THREE, sizeof THREE - 1u);
+    snprintf(z, sizeof z, "%s/odd2.air", dir);
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(aed_count(model()) == 1);
+    CHECK(bn_sees("odd2.air is open, but not all of it could be read: line 1, "));
+    CHECK(bn_sees(" And 1 more."));
+    shot("told");
+    bn_close();
+}
+
+/* The keyboard goes where the last click was. */
+static void the_keyboard(void)
+{
+    static const char *const LABEL[] = {"Callsign", "Type", "Cruise", "Remarks"};
+    size_t i, arr;
+    begin_eizz(1360, 860, 1.0f);
+    sbw_open_text(bn_w, SBW_SCENARIO, "Kept", slice_make(KEEP, sizeof KEEP - 1u));
+    bn_wait(0.5);
+    for (i = 0; i < 4; i++) { /* a field of the panel, and back to the row it is about */
+        click_cell(row_of("RYR202"), AED_C_CALLSIGN);
+        in_field(LABEL[i]);
+        CHECK(tab()->k.ed != 0);
+        click_cell(row_of("RYR202"), AED_C_CALLSIGN);
+        CHECK(tab()->k.ed == 0);
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        CHECK(model()->nmark == model()->nview);
+        click_cell(row_of("RYR202"), AED_C_CALLSIGN);
+    }
+    /* a heading of two lines: what is typed on its row is not lost, and Esc brings the old one back */
+    for (arr = 0; aed_row(model(), arr)->is_ac || strstr(aed_row(model(), arr)->text, "east") == NULL; arr++)
+        ;
+    click_cell(arr, AED_C_CALLSIGN);
+    bn_type("I");
+    bn_type("n");
+    CHECK(tab()->k.ed == AF_HEADING_TEXT && strcmp(tab()->k.text, "In") == 0);
+    shot("heading-typed");
+    click_cell(arr, AED_C_CALLSIGN);
+    CHECK(tab()->k.ed == 0 && strcmp(aed_row(model(), arr)->text, "In") == 0);
+    bn_key(NK_KEY_TEXT_UNDO);
+    CHECK(strcmp(aed_row(model(), arr)->text, "Arrivals\nfrom the east") == 0 && !aed_dirty(model()));
+    bn_type("x");
+    bn_chord(GK_ESC, 0);
+    CHECK(tab()->k.ed == 0 && !aed_dirty(model()));
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.1);
+    CHECK(tab()->k.ed == AF_HEADING_TEXT);
+    click_cell(arr, AED_C_CALLSIGN);
+    CHECK(tab()->k.ed == 0);
+    bn_key(NK_KEY_DOWN);
+    CHECK(model()->cur == arr + 1u);
+    bn_close();
+}
+
 static const char *const ONE[] = {"EIN101", "A320", "104", "IFR", "", "EGLL", "FL240", "PESIT UN16", NULL};
 
 /* The panel of one aircraft: every field, headings, the first commands. */
@@ -795,12 +1224,10 @@ static void details(void)
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_RADIAL);
     shot("one-radial");
-    others_text = 1;
     CHECK(bn_click_on("Free"));
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_POSITION);
     shot("one-free");
-    others_text = 0;
     CHECK(bn_click_on("Stand"));
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_PARKING);
@@ -1043,7 +1470,7 @@ static void library(void)
     CHECK(aed_count(model()) == (size_t)desk_nac && aed_dirty(model()));
     for (i = 0; i < desk_nac; i++)
         CHECK(row_of(desk_ac[i].callsign) < model()->nview);
-    others_text = 1;
+    others_text = 1; /* routes as people file them */
     shot("library-taken");
     others_text = 0;
     /* there is work now: taking them once more asks */
@@ -1135,6 +1562,7 @@ static void look(void)
         snprintf(z, sizeof z, "%u chosen", (unsigned)ac);
         CHECK(bn_count(z) == 1 && !bn_sees("3 chosen"));
         snprintf(z, sizeof z, "%u aircraft chosen", (unsigned)ac);
+        CHECK(bn_count(z) == 1);
     }
     CHECK(bn_click_on("Time line"));
     bn_wait(0.5);
@@ -1145,6 +1573,313 @@ static void look(void)
     CHECK(bn_click_on("Problems"));
     bn_wait(0.5);
     shot("problems");
+    bn_close();
+}
+
+/* Every panel, list and menu at every size there may be: nothing is cut. */
+static void sizes(void)
+{
+    static const struct {
+        int w, h;
+        float scale;
+        const char *name;
+    } SIZES[] = {{1360, 860, 1.0f, "1360"}, {1000, 700, 1.0f, "1000"}, {1000, 700, 2.0f, "1000x2"}, {900, 560, 1.0f, "900"},
+                 {900, 560, 1.25f, "900x1.25"}, {900, 560, 1.5f, "900x1.5"}, {900, 560, 1.75f, "900x1.75"}, {1099, 600, 1.0f, "1099"},
+                 {2400, 1300, 1.0f, "2400"}};
+    static const char *const PANEL[] = {"Aircraft", "Add many", "Scenario", "Problems"};
+    static const char *const MANY[] = {"Departures", "Arrivals", "Circuits"};
+    static const char *const PLACE[] = {"Stand", "Final", "Radial", "Free"};
+    size_t i, k;
+    int down;
+    char z[80];
+    for (i = 0; i < sizeof SIZES / sizeof SIZES[0]; i++) {
+#define PICTURE(...) (snprintf(z, sizeof z, __VA_ARGS__), shot(z))
+#define ALL_DOWN() \
+    for (bn_move((float)SIZES[i].w - 60.0f, (float)SIZES[i].h - 90.0f), down = 0; down < 8; down++) \
+    bn_wheel(-4.0f), bn_frames(2), CHECK(bn_cut_text() == 0 && dots() == 0)
+        bn_open(SIZES[i].w, SIZES[i].h, SIZES[i].scale, "");
+        sbw_go(bn_w, SBW_SCENARIO);
+        bn_frames(3);
+        PICTURE("%s-0-begin", SIZES[i].name);
+        {
+            buf b;
+            buf_init(&b, SBX_FILE_MAX);
+            CHECK(sbx_airport_write(desk_apt(1), &b) == 0);
+            sbw_open_text(bn_w, SBW_AIRPORT, "EIZZ", buf_slice(&b));
+            buf_free(&b);
+        }
+        bn_wait(0.3);
+        sbw_go(bn_w, SBW_SCENARIO);
+        sbw_open_text(bn_w, SBW_SCENARIO, "Kept", slice_make(KEEP, sizeof KEEP - 1u));
+        bn_wait(0.5);
+        CHECK(aed_count(model()) == 5 && model()->apt != NULL);
+        for (k = 0; k < 4; k++) {
+            size_t j;
+            panel(PANEL[k]);
+            bn_wait(0.6);
+            PICTURE("%s-1-%s", SIZES[i].name, PANEL[k]);
+            ALL_DOWN();
+            for (j = 0; k == 1 && j < 3; j++) {
+                in_panel(MANY[j]);
+                PICTURE("%s-2-%s", SIZES[i].name, MANY[j]);
+                ALL_DOWN();
+                bn_wheel(99.0f);
+                bn_frames(2);
+            }
+        }
+        panel("Aircraft");
+        bn_wait(0.6);
+        /* one of each place, and several */
+        for (k = 0; k < 4; k++) {
+            static const char *const WHO[] = {"EIN101", "DLH404", "EIABC", "BAW303"};
+            click_cell(row_of(WHO[k]), AED_C_CALLSIGN);
+            in_panel(PLACE[k]);
+            PICTURE("%s-3-%s", SIZES[i].name, PLACE[k]);
+            ALL_DOWN();
+            bn_wheel(99.0f);
+            bn_frames(2);
+        }
+        click_cell(row_of("EIN101"), AED_C_CALLSIGN);
+        rows_down(2);
+        PICTURE("%s-3-several", SIZES[i].name);
+        ALL_DOWN();
+        bn_wheel(99.0f);
+        /* the menus */
+        CHECK(bn_click_on("More"));
+        bn_frames(2);
+        PICTURE("%s-4-more", SIZES[i].name);
+        bn_chord(GK_ESC, 0);
+        bn_wait(0.6);
+        CHECK(bn_click_on("File"));
+        bn_frames(2);
+        PICTURE("%s-4-file", SIZES[i].name);
+        bn_chord(GK_ESC, 0);
+        bn_wait(0.6);
+        CHECK(bn_click_on("Show"));
+        bn_frames(2);
+        PICTURE("%s-4-show", SIZES[i].name);
+        bn_chord(GK_ESC, 0);
+        bn_wait(0.6);
+        bn_move(tab()->cells.x + 60.0f, tab()->cells.y - 12.0f);
+        bn_press(NK_BUTTON_RIGHT, 1);
+        bn_press(NK_BUTTON_RIGHT, 0);
+        bn_frames(2);
+        PICTURE("%s-4-head", SIZES[i].name);
+        bn_chord(GK_ESC, 0);
+        bn_wait(0.6);
+        CHECK(bn_click_on("Time line"));
+        bn_wait(0.6);
+        PICTURE("%s-5-times", SIZES[i].name);
+        bn_close();
+#undef PICTURE
+#undef ALL_DOWN
+    }
+}
+
+/* ---- files of others, only on this machine: OPENFSD_SWEATBOX_CORPUS ------------------------------ */
+
+static slice trimmed(slice s)
+{
+    while (s.n > 0 && ((unsigned char)s.p[0] <= ' '))
+        s = slice_make(s.p + 1, s.n - 1u);
+    while (s.n > 0 && ((unsigned char)s.p[s.n - 1u] <= ' '))
+        s.n--;
+    return s;
+}
+
+/* The fields of the nth line with an aircraft, or the nth with a comment that says something. */
+static size_t line_of(const buf *b, int comment, size_t nth, slice out[20])
+{
+    size_t i = 0;
+    while (i < b->len) {
+        size_t from = i, n;
+        slice l;
+        while (i < b->len && b->p[i] != '\n')
+            i++;
+        l = trimmed(slice_make((const char *)b->p + from, i - from));
+        i++;
+        if (l.n == 0 || (l.p[0] == ';') != comment)
+            continue;
+        if (comment) {
+            while (l.n > 0 && l.p[0] == ';')
+                l = trimmed(slice_make(l.p + 1, l.n - 1u));
+            if (l.n == 0)
+                continue;
+        }
+        if (nth-- > 0)
+            continue;
+        for (n = 0, from = 0; n < 20u; n++) {
+            size_t to = from;
+            while (to < l.n && (comment || l.p[to] != ':'))
+                to++;
+            out[n] = trimmed(slice_make(l.p + from, to - from));
+            if (to >= l.n)
+                return n + 1u;
+            from = to + 1u;
+        }
+        return n;
+    }
+    return 0;
+}
+
+static int same_field(slice a, slice b)
+{
+    double x, y;
+    size_t i;
+    for (i = 0; a.n == b.n && i < a.n && toupper((unsigned char)a.p[i]) == toupper((unsigned char)b.p[i]); i++)
+        ;
+    if (a.n == b.n && i == a.n)
+        return 1;
+    return slice_to_double(a, &x) == 0 && slice_to_double(b, &y) == 0 && fabs(x - y) < 0.000006;
+}
+
+/* Two .air files say the same: read here, without the reader they are made with. */
+static int same_air(const char *name, const buf *a, const buf *b, int unblanked)
+{
+    slice x[20], y[20];
+    size_t i, k, n, m, bad = 0, lines = 0;
+    int comment;
+    for (comment = 0; comment < 2; comment++)
+        for (i = 0;; i++) {
+            n = line_of(a, comment, i, x);
+            m = line_of(b, comment, i, y);
+            if (n == 0 && m == 0)
+                break;
+            lines++;
+            if (n != m && bad++ < 5u)
+                fprintf(stderr, "%s: %s %u has %u fields, then %u\n", name, comment ? "comment" : "aircraft", (unsigned)i + 1u, (unsigned)n, (unsigned)m);
+            for (k = 0; k < n && k < m; k++)
+                if (!same_field(x[k], y[k]) && !(k == 0 && !comment && unblanked && x[k].n == y[k].n + 1u && memchr(x[k].p, ' ', x[k].n) != NULL) && !(k == 15u && !comment && slice_eq_cstr(x[k], "0") && slice_eq_cstr(y[k], "360")) &&
+                    !(k == 6u && !comment && slice_eq_cstr(x[k], "NONE")) && bad++ < 5u)
+                    fprintf(stderr, "%s: %s %u, field %u: \"%.*s\" is \"%.*s\"\n", name, comment ? "comment" : "aircraft", (unsigned)i + 1u,
+                            (unsigned)k + 1u, (int)x[k].n, x[k].p, (int)y[k].n, y[k].p);
+        }
+    printf("%s: %u lines compared, %u differences\n", name, (unsigned)lines, (unsigned)bad);
+    return bad == 0;
+}
+
+static void corpus_airports(void *ud, const char *name, int is_dir, uint64_t size, int64_t mtime)
+{
+    char z[900];
+    buf b;
+    (void)size, (void)mtime;
+    snprintf(z, sizeof z, "%s/%s", (const char *)ud, name);
+    if (is_dir) {
+        if (name[0] != '.')
+            (void)plat_list(z, corpus_airports, z);
+        return;
+    }
+    if (!fl_ext(name, ".apt"))
+        return;
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(gft_read(z, SBX_FILE_MAX, &b) == 0);
+    write_in(name, b.p, b.len);
+    buf_free(&b);
+}
+
+/* A copy of it is opened, saved, exported, opened again, and all of it is changed and undone. */
+static void corpus_file(void *ud, const char *name, int is_dir, uint64_t size, int64_t mtime)
+{
+    static int number;
+    char z[900], own[40], out[60], old[60];
+    buf b, e;
+    sbx_air a, d;
+    sbx_format fmt = SBX_FMT_UNKNOWN;
+    size_t n, i;
+    int k, told;
+    (void)mtime;
+    snprintf(z, sizeof z, "%s/%s", (const char *)ud, name);
+    if (is_dir) {
+        if (name[0] != '.')
+            (void)plat_list(z, corpus_file, z);
+        return;
+    }
+    if (!fl_ext(name, ".air"))
+        return;
+    number++;
+    snprintf(own, sizeof own, "corpus%d.air", number);
+    snprintf(out, sizeof out, "corpus%d.scenario.json", number);
+    snprintf(old, sizeof old, "corpus%d-out.air", number);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(gft_read(z, SBX_FILE_MAX, &b) == 0);
+    write_in(own, b.p, b.len);
+    bn_open(1360, 860, 1.0f, "");
+    bn_frames(2);
+    snprintf(z, sizeof z, "%s/%s", dir, own);
+    sbw_drop(bn_w, z);
+    bn_wait(0.6);
+    if (size == 0) { /* nothing in it: that is said */
+        CHECK(bn_sees("is neither an airport nor a scenario"));
+        bn_close();
+        buf_free(&b);
+        return;
+    }
+    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
+    told = bn_sees(", without the blank."); /* a blank in a callsign goes, and that is said */
+    n = aed_count(model());
+    CHECK(n > 0 && !aed_dirty(model()));
+    printf("%s: %u aircraft, %u problems, airport %s\n", name, (unsigned)n, (unsigned)model()->issues.n, model()->apt != NULL ? model()->apt->icao : "none");
+    snprintf(z, sizeof z, "corpus-%d", number);
+    shot(z);
+    panel("Problems");
+    bn_wait(0.6);
+    snprintf(z, sizeof z, "corpus-%d-problems", number);
+    shot(z);
+    panel("Aircraft");
+    bn_wait(0.6);
+    /* saved in our own format */
+    bn_chord('S', GK_MOD_CMD);
+    bn_wait(0.3);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    snprintf(z, sizeof z, "%s/%s", dir, out);
+    bn_type(z);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.4);
+    CHECK(read_air(out, &a, &fmt) == 0 && fmt == SBX_FMT_SCENARIO && sbx_air_count(&a) == n);
+    buf_init(&e, SBX_FILE_MAX);
+    CHECK(sbx_air_write(&a, &e, NULL) == 0);
+    CHECK(same_air(name, &b, &e, told));
+    buf_free(&e);
+    /* and exported */
+    CHECK(bn_click_on("File"));
+    CHECK(bn_click_on("Export for TWRTrainer"));
+    bn_wait(0.4);
+    if (bn_sees("Its format cannot hold everything"))
+        CHECK(bn_click_on("Export"));
+    bn_wait(0.4);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    snprintf(z, sizeof z, "%s/%s", dir, old);
+    bn_type(z);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.4);
+    bytes_of(old, &e);
+    CHECK(same_air(name, &b, &e, told));
+    buf_free(&e);
+    /* everything is done to all of it, and undone */
+    CHECK(aed_document(model(), &d) == 0);
+    click_cell(0, AED_C_TYPE);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_type("A320");
+    in_all();
+    click_cell(0, AED_C_CALLSIGN);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    menu("Duplicate");
+    CHECK(aed_count(model()) == 2u * n);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    if (bn_sees("Name their stands"))
+        CHECK(bn_click_on("Name their stands"));
+    bn_wait(0.6);
+    menu("Delete");
+    for (k = 0; k < 50 && model()->npast > 0; k++)
+        bn_key(NK_KEY_TEXT_UNDO);
+    CHECK(aed_document(model(), &a) == 0);
+    CHECK(same(&a, &d) && !aed_dirty(model()));
+    for (i = 0; i < 50 && model()->nfuture > 0; i++)
+        bn_key(NK_KEY_TEXT_REDO);
+    CHECK(aed_count(model()) == 0);
+    sbx_air_free(&a);
+    sbx_air_free(&d);
+    buf_free(&b);
     bn_close();
 }
 
@@ -1161,13 +1896,25 @@ void scenario_tab(const char *to)
     twenty_five();
     menus();
     clipboard();
+    the_file();
     on_the_map();
     time_line();
+    what_is_told();
+    the_keyboard();
     details();
     trouble();
     unsaved();
     library();
     grey();
     look();
+    sizes();
+    if (getenv("OPENFSD_SWEATBOX_CORPUS") != NULL) {
+        char z[900];
+        snprintf(z, sizeof z, "%s", getenv("OPENFSD_SWEATBOX_CORPUS"));
+        others_text = 1;
+        (void)plat_list(z, corpus_airports, z);
+        (void)plat_list(z, corpus_file, z);
+        others_text = 0;
+    }
     (void)plat_remove_tree(dir);
 }
