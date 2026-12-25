@@ -643,7 +643,8 @@ static void test_render(void)
                                         V2_MSG_SECTOR_CLAIM, V2_MSG_SECTOR_RELEASE, V2_MSG_SECTOR_RESULT,
                                         V2_MSG_DEVICE_KEY_REGISTER, V2_MSG_DEVICE_KEY_RESULT,
                                         V2_MSG_P2P_PREFS, V2_MSG_PEER_TICKET_REQUEST, V2_MSG_PEER_TICKET,
-                                        V2_MSG_PEER_TICKET_REVOKE, V2_MSG_RENDEZVOUS, 0x60};
+                                        V2_MSG_PEER_TICKET_REVOKE, V2_MSG_RENDEZVOUS, V2_MSG_SWEATBOX_COMMAND,
+                                        V2_MSG_SWEATBOX_REPLY, V2_MSG_SWEATBOX_FILE, V2_MSG_SWEATBOX_STATE, 0x60};
         size_t i;
         for (i = 0; i < sizeof none / sizeof none[0]; i++) {
             v2_msg_init(&m, none[i]);

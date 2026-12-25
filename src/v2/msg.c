@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "v2/msg.h"
+#include "v2/sweatbox.h"
 
 /* ---- field descriptors ------------------------------------------------------- */
 
@@ -433,6 +434,30 @@ static const field f_user_block[] = {
     D_U64(v2_user_block, subject),
     D_U8(v2_user_block, block, 0, 1),
 };
+/* SWEATBOX_* */
+static const field f_sbx_command[] = {
+    D_VU(v2_sweatbox_command, id, 1, 0xFFFFFFFFu),
+    D_U64(v2_sweatbox_command, aircraft),
+    D_STR(v2_sweatbox_command, line, C_TEXT, 1, V2_SBX_LINE_MAX),
+};
+static const field f_sbx_reply[] = {
+    D_VU(v2_sweatbox_reply, id, 0, 0xFFFFFFFFu),
+    D_U8(v2_sweatbox_reply, kind, V2_SBX_R_LINE, V2_SBX_R_COMMAND),
+    D_U64(v2_sweatbox_reply, aircraft),
+    D_STR(v2_sweatbox_reply, text, C_TEXT, 0, V2_SBX_LINE_MAX),
+};
+static const field f_sbx_file[] = {
+    D_VU(v2_sweatbox_file, id, 0, 0xFFFFFFFFu),
+    D_U8(v2_sweatbox_file, op, V2_SBX_OP_PUT, V2_SBX_OP_LIVE),
+    D_U8(v2_sweatbox_file, kind, V2_SBX_F_AIRPORT, V2_SBX_F_SAVED),
+    D_STR(v2_sweatbox_file, name, C_TEXT, 0, V2_SBX_FILENAME_MAX),
+    D_VU(v2_sweatbox_file, total, 0, V2_SBX_FILE_MAX),
+    D_VU(v2_sweatbox_file, offset, 0, V2_SBX_FILE_MAX),
+    D_BYTES(v2_sweatbox_file, data, 0, V2_SBX_BODY_MAX),
+};
+static const field f_sbx_state[] = {
+    D_BYTES(v2_sweatbox_state, body, 1, V2_SBX_BODY_MAX),
+};
 
 /* ---- cross-field rules --------------------------------------------------------- */
 
@@ -482,6 +507,14 @@ static int check_p2p_prefs(const void *u)
 {
     const v2_p2p_prefs *m = u;
     return m->mode != V2_P2P_GROUP || m->group.n > 0;
+}
+
+static int check_sbx_file(const void *u)
+{
+    const v2_sweatbox_file *m = u;
+    if (m->op == V2_SBX_OP_GET)
+        return m->total == 0 && m->offset == 0 && m->data.n == 0;
+    return m->offset <= m->total && m->data.n <= m->total - m->offset;
 }
 
 static int check_tunnel(const void *u)
@@ -546,6 +579,10 @@ static const msg_desc CATALOG[] = {
     MSG(PEER_STATUS, C2S, f_peer_status, NULL),
     MSG(PEER_SAMPLE, C2S, f_peer_sample, NULL),
     MSG(USER_BLOCK, C2S, f_user_block, NULL),
+    MSG(SWEATBOX_COMMAND, C2S, f_sbx_command, NULL),
+    MSG(SWEATBOX_REPLY, S2C, f_sbx_reply, NULL),
+    MSG(SWEATBOX_FILE, BOTH, f_sbx_file, check_sbx_file),
+    MSG(SWEATBOX_STATE, S2C, f_sbx_state, NULL),
     MSG(TUNNEL, BOTH, f_tunnel, check_tunnel),
 };
 #define NCATALOG (sizeof CATALOG / sizeof CATALOG[0])
