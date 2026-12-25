@@ -44,6 +44,7 @@
     X(cluster)      \
     X(world)        \
     X(v2srv)        \
+    X(sbx_server)   \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \
