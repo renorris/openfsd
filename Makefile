@@ -44,6 +44,8 @@
 #   make web-check  the overview page's script against a stand-in for the page and the stream (node)
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
+#   make sweatbox-check  the sweatbox over loopback: ./openfsd, an instructor on the adapter library and a
+#                   student on a plaintext client, a restart, 200 aircraft (python3, standard library only)
 #   make clean
 #
 #   PG=1            add the PostgreSQL-wire storage backend (links libpq, found with pg_config,
@@ -150,7 +152,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -642,6 +644,9 @@ schemas-check:
 
 crash-test: $(BIN)
 	python3 tests/crash/crash_restart.py ./$(BIN)
+
+sweatbox-check: $(BIN) $(BUILD)/adapter-probe
+	python3 tests/sweatbox/e2e.py ./$(BIN) $(BUILD)/adapter-probe
 
 # The Linux server bundle install.sh installs (the release workflow builds it
 # statically in Alpine): dist/openfsd-linux-ARCH.tar.gz.

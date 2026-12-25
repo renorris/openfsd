@@ -1147,7 +1147,8 @@ static void on_message(v2s_sess *s, const v2_msg *m)
 static void on_closed(v2s_sess *s, const char *why)
 {
     sb_plane *p = s->owner;
-    log_info("sweatbox: %s was removed: %s", s->label, why ? why : "");
+    if (!s->srv->stopping) /* someone's doing, not the end of everything */
+        log_info("sweatbox: %s was removed: %s", s->label, why ? why : "");
     sb_gone(&p->ss->gone, ++p->ss->seq, V2_SBX_K_GONE, s->id, 0, "");
     p->s = NULL; /* the next sync takes it out of the simulation */
     p->ss->more = 1;
@@ -1195,7 +1196,8 @@ static void desk_message(v2s_sess *s, const v2_msg *m)
 static void desk_closed(v2s_sess *s, const char *why)
 {
     sbox *b = s->owner;
-    log_info("sweatbox: %s was removed (%s); back in %u s", s->label, why ? why : "", DESK_AGAIN_MS / 1000u);
+    if (!s->srv->stopping)
+        log_info("sweatbox: %s was removed (%s); back in %u s", s->label, why ? why : "", DESK_AGAIN_MS / 1000u);
     b->desk = NULL;
     b->desk_again = b->v->now_ms + DESK_AGAIN_MS;
 }
