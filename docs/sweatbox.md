@@ -120,7 +120,10 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
   text it is the session's frequency.
 - **Nobody there**: when all its operators are offline, a session is paused after two minutes, and closed after an hour. If it had
   aircraft it is saved first, as `NAME autosave`. Come back in time and you are in it again.
-- **The server restarts**: sessions are kept and there again afterwards, paused.
+- **The server restarts**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.
+  After a crash they are there as they were at the last such stop, and those opened since are gone. A session you close is
+  gone for good. One that cannot be brought back, because it is damaged or there are too many now, stays in the database,
+  and the server's log names it and says why.
 
 ## Files
 
