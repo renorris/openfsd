@@ -99,9 +99,11 @@ $triple-g++ -shared -static -static-libgcc -static-libstdc++ -Wl,--kill-at -o "$
 $triple-gcc -static -static-libgcc -mwindows -municode -o "$obj/openfsd-$id.exe" \
     "$nat/adapters/native/launch.o" "$nat/launch-res.o" "$obj/product.c.o" "$nat/liblaunch.a" \
     -lshell32 -ladvapi32 -luser32 -lole32 -luuid -lbcrypt
-$triple-strip -o "$out/openfsd-$id.dll" "$obj/openfsd-$id.dll"
-$triple-strip -o "$out/openfsd-$id.exe" "$obj/openfsd-$id.exe"
-$triple-strip -o "$out/openfsd_adapter.dll" "$lib/openfsd_adapter.dll" # the stand-in has symbols
+# not strip: some versions leave a string table for the one long section name
+strip() { $triple-objcopy --strip-all --long-section-names=disable "$1" "$2"; }
+strip "$obj/openfsd-$id.dll" "$out/openfsd-$id.dll"
+strip "$obj/openfsd-$id.exe" "$out/openfsd-$id.exe"
+strip "$lib/openfsd_adapter.dll" "$out/openfsd_adapter.dll" # the stand-in has symbols
 cp "$root/LICENSE" "$out/LICENSE.txt"
 cp "$root/third_party/minhook/LICENSE.txt" "$out/LICENSE-MinHook.txt"
 cp "$root/third_party/monocypher/LICENCE.md" "$out/LICENSE-Monocypher.txt"

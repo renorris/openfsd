@@ -317,7 +317,7 @@ $(BUILD)/$(ADAPTER_SHARED): $(ADAPTER_LIB_OBJ)
 $(BUILD)/openfsd_adapter.dll: $(ADAPTER_LIB_OBJ)
 	@mkdir -p $(BUILD)/symbols
 	$(CC) $(LDFLAGS) -shared -static-libgcc -o $(BUILD)/symbols/$(@F) $^ -Wl,--out-implib,$(BUILD)/libopenfsd_adapter.dll.a $(ADAPTER_WIN_LIBS)
-	$(CC:gcc=strip) -o $@ $(BUILD)/symbols/$(@F)
+	$(CC:gcc=objcopy) --strip-all --long-section-names=disable $(BUILD)/symbols/$(@F) $@
 
 $(BUILD)/adapter-probe $(BUILD)/adapter-probe.exe: $(BUILD)/tests/adapter/probe.o $(ADAPTER_LIB_OBJ)
 	$(CC) $(LDFLAGS) $(ADAPTER_PROBE_FLAGS) -o $@ $^ $(ADAPTER_LIBS)
