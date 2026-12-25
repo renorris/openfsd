@@ -437,7 +437,7 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
               src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
-              src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c
+              src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c src/gui/ui_sbxaptxp.c src/gui/xpdata.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 # the sweatbox terminal
 GUI_UI_SRC += src/gui/sbxcli.c src/gui/sbxfiles.c
@@ -532,7 +532,7 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
-SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_lost sbxui_any bench desk)
+SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_lost sbxui_any sbxui_xp bench desk)
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute \

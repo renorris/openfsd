@@ -1738,6 +1738,8 @@ int main(int argc, char **argv)
             nothing_lost(shots);
         else if (strcmp(getenv("SBXUI_ONLY"), "any") == 0)
             anything();
+        else if (strcmp(getenv("SBXUI_ONLY"), "xp") == 0)
+            xplane_page(shots);
         else
             airport_tab(shots);
         printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
@@ -1769,6 +1771,7 @@ int main(int argc, char **argv)
     airport_tab(shots);
     scenario_tab(shots);
     nothing_lost(shots);
+    xplane_page(shots);
     anything();
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;
