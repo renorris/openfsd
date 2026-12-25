@@ -361,7 +361,15 @@ namespace Openfsd.Adapters
             protected override bool ReleaseHandle()
             {
                 oa_free(handle);
-                Freed.Set();
+                try
+                {
+                    Freed.Set();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The process ends, and the finalizers come in any order: nobody waits any more. Thrown from here
+                    // it would end as a crash.
+                }
                 return true;
             }
         }
