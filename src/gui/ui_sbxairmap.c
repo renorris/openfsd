@@ -525,8 +525,12 @@ static int arrow(airtab *t, double x, double y, const char *z, struct nk_color c
     f = sqrt(dx * dx + dy * dy);
     dx = f > 0.0 ? dx / f : 1.0;
     dy = f > 0.0 ? dy / f : 0.0;
-    nk_fill_triangle(k->cv, ax + (float)(dx * 7.0), ay + (float)(dy * 7.0), ax + (float)(-dx * 5.0 - dy * 5.0), ay + (float)(-dy * 5.0 + dx * 5.0),
-                     ax + (float)(-dx * 5.0 + dy * 5.0), ay + (float)(-dy * 5.0 - dx * 5.0), c);
+    { /* a dart, so that nobody takes another corner for its point */
+        float px = ax + (float)(dx * 8.0), py = ay + (float)(dy * 8.0), nx = ax - (float)(dx * 3.0), ny = ay - (float)(dy * 3.0);
+        int side;
+        for (side = -1; side <= 1; side += 2)
+            nk_fill_triangle(k->cv, px, py, nx, ny, ax + (float)(-dx * 7.0 - side * dy * 6.0), ay + (float)(-dy * 7.0 + side * dx * 6.0), c);
+    }
     edk_tip(k, b, tip);
     return edk_pressed(k, b);
 }

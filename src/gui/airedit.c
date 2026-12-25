@@ -2749,6 +2749,30 @@ static void free_place(const aed *e, sbx_acdef *d, sbx_pt at)
     d->resolved = 1;
 }
 
+int aed_place_free(aed *e, char *why, size_t cap)
+{
+    size_t n, i;
+    size_t *v;
+    aed_update(e);
+    v = targets(e, 0, &n);
+    for (i = 0; v != NULL && i < n; i++)
+        if (!e->d.e[v[i]].ac.resolved) {
+            const char *who = e->d.e[v[i]].ac.callsign;
+            refuse(why, cap, e->apt == NULL ? "The airport is needed for that: it says where " : "It is not known where ", who[0] ? who : "it", " is now.");
+            free(v);
+            return -1;
+        }
+    if (v == NULL || n == 0 || begin(e, "change a place", K_PLACE) != 0) {
+        free(v);
+        return refuse(why, cap, "Choose an aircraft first.", NULL, NULL);
+    }
+    for (i = 0; i < n; i++)
+        free_place(e, &e->d.e[v[i]].ac, e->d.e[v[i]].ac.pos);
+    free(v);
+    done(e);
+    return 0;
+}
+
 int aed_place_at(aed *e, sbx_pt at)
 {
     size_t n, i;

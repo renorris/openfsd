@@ -218,7 +218,8 @@ int aed_place_stand(aed *e, const char *stand, char *why, size_t cap);
 /* The first of them so far out, each other one `every` nm behind. Typing: one step. */
 int aed_place_final(aed *e, const char *runway, double nm, double every, char *why, size_t cap);
 int aed_place_radial(aed *e, double bearing, double nm, double alt_ft, char *why, size_t cap);
-int aed_place_at(aed *e, sbx_pt at);
+int aed_place_at(aed *e, sbx_pt at);                          /* one */
+int aed_place_free(aed *e, char *why, size_t cap);            /* each stays where it is now, as coordinates */
 /* Altitude, speed, heading of a free place; altitude and speed of the others,
  * where < 0 leaves them to be worked out. */
 int aed_set_alt(aed *e, double ft);

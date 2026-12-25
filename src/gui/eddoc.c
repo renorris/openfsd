@@ -40,6 +40,25 @@ void edd_free(edd *d)
     d->text = d->old_text = NULL;
 }
 
+/* A long name of a file keeps its two ends, so that there is room for what is said of it. */
+static const char *in_short(const char *name, char out[64])
+{
+    size_t n = strlen(name), from;
+    gm_str s;
+    if (n <= 44u)
+        return name;
+    gm_str_init(&s, out, 64);
+    for (from = 24; from > 0 && ((unsigned char)name[from] & 0xc0) == 0x80;)
+        from--;
+    for (n = 0; n < from; n++)
+        gm_str_putc(&s, name[n]);
+    gm_str_puts(&s, "\xe2\x80\xa6");
+    for (from = strlen(name) - 17u; ((unsigned char)name[from] & 0xc0) == 0x80;)
+        from++;
+    gm_str_puts(&s, name + from);
+    return out;
+}
+
 static void say(edd *d, int level, const char *a, const char *b, const char *c)
 {
     char z[300];
@@ -135,9 +154,11 @@ static void load(edd *d, const char *path, const char *name, slice text, int lef
 {
     char why[EDK_WHY];
     int saved = !left;
+    char brief[64];
+    const char *called = in_short(name, brief);
     why[0] = '\0';
     if (d->o->load(d->ud, text, path, saved, why, sizeof why) != 0) {
-        say(d, SBW_ERROR, name, why[0] ? ": " : " cannot be opened", why);
+        say(d, SBW_ERROR, called, why[0] ? ": " : " cannot be opened", why);
         return;
     }
     edk_drop(d->k);
@@ -148,13 +169,41 @@ static void load(edd *d, const char *path, const char *name, slice text, int lef
         d->home = 1;
     }
     if (why[0])
-        say(d, SBW_WARN, name, " is open, but not all of it could be read: ", why);
+        say(d, SBW_WARN, called, " is open, but ", why);
     else if (left)
-        say(d, SBW_GOOD, name[0] ? name : "Your work", " is back as it was. It is not saved yet", ".");
+        say(d, SBW_GOOD, name[0] ? called : "Your work", " is back as it was. It is not saved yet", ".");
     else if (fl_ext(name, d->o->old_ext) > 0)
-        say(d, SBW_NOTE, name, " is open. It stays as it is: saving makes a new file ending in ", d->o->ext);
+        say(d, SBW_NOTE, called, " is open. It stays as it is: saving makes a new file ending in ", d->o->ext);
     else
-        say(d, SBW_NOTE, name, " is open", ".");
+        say(d, SBW_NOTE, called, " is open", ".");
+}
+
+void edd_read_issues(const sbx_issues *bad, char *why, size_t cap)
+{
+    size_t i, n[2] = {0, 0}, first[2] = {0, 0};
+    int k;
+    gm_str s;
+    for (i = 0; i < bad->n; i++) {
+        k = bad->v[i].severity == SBX_ERROR ? 0 : bad->v[i].severity == SBX_WARN ? 1 : 2;
+        if (k < 2 && n[k]++ == 0)
+            first[k] = i;
+    }
+    k = n[0] > 0 ? 0 : 1; /* what is lost comes first */
+    if (n[k] == 0)
+        return;
+    gm_str_init(&s, why, cap);
+    gm_str_puts(&s, k == 0 ? "not all of it could be read: " : "it was changed in reading: ");
+    if (bad->v[first[k]].line > 0) {
+        gm_str_puts(&s, "line ");
+        gm_str_u64(&s, (uint64_t)bad->v[first[k]].line);
+        gm_str_puts(&s, ", ");
+    }
+    gm_str_puts(&s, bad->v[first[k]].text);
+    if (n[0] + n[1] > 1u) {
+        gm_str_puts(&s, " And ");
+        gm_str_u64(&s, (uint64_t)(n[0] + n[1] - 1u));
+        gm_str_puts(&s, " more.");
+    }
 }
 
 static void go_on(edd *d)
