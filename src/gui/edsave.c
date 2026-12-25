@@ -11,6 +11,7 @@
 #include "gui/model.h" /* on Windows its sockets have to come before core/thread.h */
 #include "core/thread.h"
 #include "gui/platform.h"
+#include "sweatbox/native.h"
 
 #define SLOTS 8
 #define WAIT_S 1.5             /* after a change ... */
@@ -194,12 +195,13 @@ int eds_now(eds *s, unsigned long rev, int (*write)(void *ud, buf *out), void *u
     buf_puts(&b, more);
     buf_puts(&b, "}\n");
     part_path(s, ".autosave", 0, z, sizeof z);
-    bad = write(ud, &b) != 0 || store(z, &b) != 0;
+    b.limit = b.len + SBX_COPY_MAX; /* no more than can be read again */
+    bad = write(ud, &b) != 0 ? EDS_NOT_MADE : store(z, &b) != 0 ? -1 : 0;
     buf_free(&b);
     s->rev = rev;
     s->since = -1.0;
     s->there = 1;
-    return bad ? -1 : 0;
+    return bad;
 }
 
 int eds_poll(eds *s, double now, unsigned long rev, int dirty, int busy, int (*write)(void *ud, buf *out), void *ud,

@@ -24,7 +24,7 @@ v2_sbx_aircraft desk_ac[DESK_AC];
 int desk_nac;
 v2_sbx_file desk_file[32];
 int desk_files;
-int desk_retries, desk_supported, desk_silent, desk_slow, desk_hold;
+int desk_retries, desk_supported, desk_silent, desk_slow, desk_hold, desk_flood;
 static int aircraft_in;       /* frames until they are sent */
 
 static struct v2c client;
@@ -115,6 +115,8 @@ static int on_shelf(int kind, slice name)
     return -1;
 }
 
+static unsigned saves;
+
 void desk_shelve(int kind, const char *name, const char *p, size_t n)
 {
     int i = on_shelf(kind, slice_cstr(name));
@@ -141,6 +143,7 @@ void desk_shelve(int kind, const char *name, const char *p, size_t n)
         desk_files++;
     }
     desk_file[i].size = (uint32_t)n;
+    desk_file[i].changed = 1798700000u + 60u * ++saves; /* a minute later than the last one */
     tell = 1;
 }
 
@@ -654,6 +657,14 @@ void desk_step(sbw *w, int first)
         e.msg = &m;
         sbw_event(w, &client, &e);
     }
+    for (; noutbox > 0 && desk_flood > 0; desk_flood--) {
+        v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
+        m.u.sbx_reply.kind = V2_SBX_R_REPORT;
+        m.u.sbx_reply.text = slice_cstr("ready to taxi");
+        e.type = V2C_EV_MESSAGE;
+        e.msg = &m;
+        sbw_event(w, &client, &e);
+    }
     noutbox = 0;
 }
 
@@ -676,7 +687,7 @@ void desk_reset(void)
     ninbox = noutbox = nsent = ngone = 0;
     refuse_why[0] = '\0';
     tell = reset_ac = 1;
-    nwanted = desk_slow = desk_hold = aircraft_in = 0;
+    nwanted = desk_slow = desk_hold = desk_flood = aircraft_in = 0;
     sbx_sim_free(sim);
     sim = NULL;
     desk_airport(NULL);

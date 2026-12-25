@@ -188,6 +188,11 @@ static void edit(airtab *t, const char *start)
             return;
         }
         edk_edit(&t->k, AF_CELL, about_cell(air_id(t, e->cur), 0), x->text, start);
+    } else if (!aed_fits(e, e->cur, (aed_col)e->col)) {
+        t->panel = AIR_ONE;
+        t->reveal = 1;
+        air_refuse(t, t->cursor, "This list is longer than a cell. The panel has it line by line.");
+        return;
     } else {
         aed_get(e, e->cur, (aed_col)e->col, z, sizeof z);
         edk_edit(&t->k, AF_CELL, about_cell(air_id(t, e->cur), e->col), z, start);

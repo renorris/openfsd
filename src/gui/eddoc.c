@@ -10,6 +10,7 @@
 #include "core/json.h"
 #include "gui/fetch.h"
 #include "gui/platform.h"
+#include "sweatbox/native.h"
 
 enum { OWNER_FILE = 900, OWNER_LIB = 901 };
 enum { M_NEW = 1, M_OPEN, M_LIBRARY, M_SAVE, M_SAVE_AS, M_SERVER, M_USE, M_EXPORT };
@@ -111,9 +112,9 @@ static int keep_copy(edd *d, double now, int busy, int when)
     buf_put(&more, "", 1);
     gw_copy(name, sizeof name, d->name);
     if (more.err)
-        rc = 1;
+        rc = EDS_NOT_MADE;
     else if (when != ED_IN_TIME)
-        rc = eds_now(&d->save, rev * 31ul + t.sum, d->o->write, d->ud, d->path, name, (const char *)more.p) != 0;
+        rc = eds_now(&d->save, rev * 31ul + t.sum, d->o->write, d->ud, d->path, name, (const char *)more.p);
     else
         rc = eds_poll(&d->save, now, rev * 31ul + t.sum, dirty, busy, d->o->write, d->ud, d->path, name, (const char *)more.p);
     buf_free(&more);
@@ -448,7 +449,7 @@ static void go_on(edd *d)
                 if (keep_copy(d, 0.0, 0, ED_NOW) == 0)
                     eds_drop(&d->save);
                 else
-                    sbw_say(d->w, SBW_WARN, "Your work is back. It cannot be kept for a crash now, as the settings directory is not writable: save it.");
+                    sbw_say(d->w, SBW_WARN, "Your work is back. It cannot be kept for a crash now: save it.");
             }
         } else
             sbw_say(d->w, SBW_ERROR, "The file with that work cannot be read.");
@@ -548,18 +549,22 @@ int edd_unsaved(edd *d, char *name, size_t cap)
 /* ---- saving -------------------------------------------------------------------------------- */
 
 /* It cannot be written as it is. */
-static void too_large(edd *d, const char *what)
+static void not_made(edd *d, const char *what, int rc)
 {
-    say(d, SBW_ERROR, what, ": it would be larger than 1 MB. ", d->o->shrink);
+    if (rc == SBX_TOO_LARGE)
+        say(d, SBW_ERROR, what, ": it would be larger than 1 MB. ", d->o->shrink);
+    else
+        say(d, SBW_ERROR, what, ": there is not enough memory.", "");
 }
 
 static int save_to(edd *d, const char *path)
 {
     buf b;
-    int rc = -1;
+    int rc = -1, made;
     buf_init(&b, SBX_FILE_MAX);
-    if (d->o->write(d->ud, &b) != 0)
-        too_large(d, "It is not saved");
+    made = d->o->write(d->ud, &b);
+    if (made != 0)
+        not_made(d, "It is not saved", made);
     else if (sbw_store(d->w, path, b.p, b.len) == 0) {
         rc = 0;
         d->o->saved(d->ud);
@@ -847,6 +852,7 @@ void edd_library(edd *d, struct nk_rect at)
 static void upload(edd *d, int use)
 {
     buf b;
+    int made;
     if (d->up) {
         sbw_say(d->w, SBW_WARN, "The last one is still on its way.");
         return;
@@ -854,8 +860,9 @@ static void upload(edd *d, int use)
     (void)edk_flush(d->k);
     buf_init(&b, SBX_FILE_MAX);
     server_name(d, d->up_name);
-    if ((use && d->o->send != NULL ? d->o->send : d->o->write)(d->ud, &b) != 0)
-        too_large(d, "It is not sent");
+    made = (use && d->o->send != NULL ? d->o->send : d->o->write)(d->ud, &b);
+    if (made != 0)
+        not_made(d, "It is not sent", made);
     else {
         d->up = sbw_upload(d->w, d->o->kind, d->up_name, b.p, b.len);
         d->use_after = use;
@@ -916,6 +923,8 @@ static void to_server(edd *d, int use)
 }
 
 /* How a command ended: 1 done, -1 refused (text: why), 0 not yet. */
+enum { ED_NO_ANSWER = -2 }; /* there was one, or none: it is not among the lines that are kept */
+
 static int ended(const edd *d, uint32_t cmd, const char **text)
 {
     const sbxc *x = sbw_box(d->w);
@@ -929,8 +938,7 @@ static int ended(const edd *d, uint32_t cmd, const char **text)
             *text = l[i]->text;
             return l[i]->kind == V2_SBX_R_OK ? 1 : -1;
         }
-    *text = "its answer did not arrive. Look into its library before you send it again.";
-    return -1;
+    return ED_NO_ANSWER;
 }
 
 void edd_transfers(edd *d)
@@ -956,7 +964,9 @@ void edd_transfers(edd *d)
             sbx_issues_free(&d->lost);
             sbx_issues_init(&d->lost);
         }
-        if (r < 0)
+        if (r == ED_NO_ANSWER)
+            say(d, SBW_ERROR, "The server's answer did not arrive. Look into its library before you send ", d->up_name, " again.");
+        else if (r < 0)
             say(d, SBW_ERROR, "The server did not take it: ", z, "");
         else if (d->use_after) {
             char line[V2_SBX_FILENAME_MAX + 16];
@@ -974,7 +984,9 @@ void edd_transfers(edd *d)
     r = ended(d, d->use, &z);
     if (r != 0) {
         d->use = 0;
-        if (r < 0)
+        if (r == ED_NO_ANSWER)
+            say(d, SBW_ERROR, d->up_name, " is on the server, but its answer did not arrive. The tab Control shows whether the session has it.", "");
+        else if (r < 0)
             say(d, SBW_ERROR, "It is on the server, but the session did not take it: ", z, "");
         else {
             say(d, SBW_GOOD, d->up_name, " is in the session", ".");
@@ -993,9 +1005,12 @@ void edd_transfers(edd *d)
         d->down = 0;
         (void)edd_file(d, "", d->down_name, slice_make(data, n));
         free(data);
-    } else if (ended(d, d->down, &z) < 0) {
+    } else if ((r = ended(d, d->down, &z)) != 0) {
         d->down = 0;
-        say(d, SBW_ERROR, "The server did not send it: ", z, "");
+        if (r == -1)
+            say(d, SBW_ERROR, "The server did not send it: ", z, "");
+        else
+            say(d, SBW_ERROR, d->down_name, " did not arrive. Open it once more.", "");
     }
 }
 
@@ -1052,8 +1067,10 @@ void edd_server(edd *d, int id)
 
 void edd_poll(edd *d, int busy)
 {
-    if (keep_copy(d, d->k->f.now, busy, ED_IN_TIME))
-        sbw_say(d->w, SBW_WARN, "Your unsaved work cannot be kept for a crash: the settings directory is not writable. Save often.");
+    int rc = keep_copy(d, d->k->f.now, busy, ED_IN_TIME);
+    if (rc < 0)
+        sbw_say(d->w, SBW_WARN, rc == EDS_NOT_MADE ? "Your unsaved work cannot be kept for a crash: it is too large. Save often."
+                                                   : "Your unsaved work cannot be kept for a crash: the settings directory is not writable. Save often.");
     edd_transfers(d);
 }
 
