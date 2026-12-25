@@ -12,6 +12,8 @@
  *   run.exe server OPENFSD.EXE FILES
  *                               the window with the real library (in adapter-real/) and a server that
  *                               this starts on 127.0.0.1 and ends again; FILES has EIDW.apt and EIDW.air
+ *   run.exe ... managed         either of the last two for the .NET sample client and its adapter, which
+ *                               tests/adapter/sweatbox-pack.sh puts beside it in the same way
  *
  * The sweatbox's window needs a desktop. Its pictures are in state/, beside
  * what the client wrote down. */
@@ -87,6 +89,7 @@ static void no_text(const char *text, const char *part, const char *where)
 /* What the launcher is given; the server's case changes it. */
 static const char *adapter_dir = "adapter", *join = "openfsd://127.0.0.1:1#key", *cid = "1000001";
 static DWORD patience = 40000;
+static int managed; /* the .NET sample client (adapters/managed/tests), whose own exit code is 7 */
 
 static HANDLE begin(const char *client, const char *mode, const char *password, const char *more, const char *name)
 {
@@ -714,7 +717,7 @@ static void looks(const char *name, const char *mode, const char *password, DWOR
     const char *p, *end;
     int n = 0;
     patience = 400000;
-    run_case(name, "client", mode, password, code);
+    run_case(name, "client", mode, password, managed ? 7 : code);
     patience = 40000;
     for (p = out_text; *p != '\0'; p = *end != '\0' ? end + 1 : end) {
         const char *eq;
@@ -743,6 +746,14 @@ static void window_case(const char *name, const char *mode, const char *password
         printf("     it took long: see adapter.log\n");
 }
 
+static void ended(void)
+{
+    if (managed)
+        return;
+    want("end", 1);
+    sealed();
+}
+
 static void window_cases(void)
 {
     static const char *const ends[] = {"sweatbox-open", "sweatbox-question", "sweatbox-quit"};
@@ -750,28 +761,36 @@ static void window_cases(void)
     ULONGLONG t0;
     size_t i;
     window_case("sweatbox", "sweatbox", "test-password", 0, 70);
-    window_case("sweatbox-system", "sweatbox-open --dpi system", "test-password", 0, 1);
-    window_case("sweatbox-monitor", "sweatbox-open --dpi monitor", "test-password", 0, 1);
+    if (managed) {
+        window_case("sweatbox-classic", "sweatbox-classic", "test-password", 0, 1);
+        window_case("sweatbox-restart", "sweatbox-restart", "test-password", 0, 1);
+        no_text(log_text, "did not end cleanly", "adapter.log");
+        want_text(log_text, "the client starts again", "adapter.log");
+    } else {
+        window_case("sweatbox-system", "sweatbox-open --dpi system", "test-password", 0, 1);
+        window_case("sweatbox-monitor", "sweatbox-open --dpi monitor", "test-password", 0, 1);
+    }
     window_case("sweatbox-fault", "sweatbox-fault", "test-password", 4, 3);
-    want("end", 1);
+    if (!managed)
+        want("end", 1);
     for (i = 0; i < sizeof ends / sizeof ends[0]; i++) { /* the client ends with the window open */
         window_case(ends[i], ends[i], "test-password", 0, 1);
-        sealed();
+        if (!managed)
+            sealed();
     }
     for (i = 0; i < 20; i++) { /* or a file dialog, that has just appeared or been there for a while */
         (void)snprintf(name, sizeof name, "sweatbox-dialog%u", (unsigned)i * 50u);
         window_case(name, name, "test-password", 0, 2);
-        sealed();
-        want("end", 1);
+        ended();
     }
     /* the window's thread does not end, whatever is done: the client does, a little later and in order */
     t0 = GetTickCount64();
     looks("sweatbox-stuck", "sweatbox-stuck", "test-password", 0, 3);
     want_text(log_text, "sweatbox: its window does not close: it is in a dialog", "adapter.log");
-    want("end", 1);
-    sealed();
+    ended();
     check(GetTickCount64() - t0 < 15000, "the client took long to end");
-    looks("sweatbox-quits", "sweatbox-quits", "test-password", 0, 2);
+    if (!managed) /* a question to Windows: once is enough */
+        looks("sweatbox-quits", "sweatbox-quits", "test-password", 0, 2);
 }
 
 /* After `label` in the server's log, up to a blank. */
@@ -857,6 +876,10 @@ int main(int argc, char **argv)
     GetModuleFileNameA(NULL, dir, sizeof dir);
     if ((s = strrchr(dir, '\\')) != NULL)
         *s = '\0';
+    if (argc > 2 && strcmp(argv[argc - 1], "managed") == 0) {
+        managed = 1;
+        argc--;
+    }
     if (argc == 2 && strcmp(argv[1], "sweatbox") == 0) {
         window_cases();
         return summary();
