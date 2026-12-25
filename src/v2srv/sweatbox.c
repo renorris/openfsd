@@ -194,6 +194,68 @@ static int identify(sbox *b, uint64_t id, sb_client *c)
     return 1;
 }
 
+static sb_account *account_of(sbox *b, int cid)
+{
+    sb_account *a;
+    size_t i;
+    for (i = 0; i < b->nacc; i++)
+        if (b->acc[i]->cid == cid)
+            return b->acc[i];
+    if (b->nacc == b->capacc) {
+        size_t cap = b->capacc ? b->capacc * 2u : 16u;
+        sb_account **n = realloc(b->acc, cap * sizeof *n);
+        if (n == NULL)
+            return NULL;
+        b->acc = n;
+        b->capacc = cap;
+    }
+    if ((a = calloc(1, sizeof *a)) == NULL)
+        return NULL;
+    a->cid = cid;
+    a->cmd_us = SB_CMD_US_BURST;
+    a->cmd_n = SB_CMDS_BURST;
+    a->store_bytes = SB_STORE_BURST;
+    a->t = v2s_wall_ms(b->v);
+    return b->acc[b->nacc++] = a;
+}
+
+static double refill(double have, double seconds, double per_s, double most)
+{
+    have += seconds * per_s;
+    return have < most ? have : most;
+}
+
+void sb_accounts_refill(sbox *b)
+{
+    long long now = v2s_wall_ms(b->v);
+    size_t i;
+    for (i = 0; i < b->nacc; i++) {
+        sb_account *a = b->acc[i];
+        double s = (double)(now - a->t) / 1000.0;
+        a->t = now;
+        a->cmd_us = refill(a->cmd_us, s, SB_CMD_US_PER_S, SB_CMD_US_BURST);
+        a->cmd_n = refill(a->cmd_n, s, SB_CMDS_PER_S, SB_CMDS_BURST);
+        a->store_bytes = refill(a->store_bytes, s, SB_STORE_PER_S, SB_STORE_BURST);
+    }
+}
+
+/* Accounts nobody is online from, with all they may have: as good as new ones. */
+static void accounts_forget(sbox *b)
+{
+    size_t i, k;
+    for (i = b->nacc; i > 0; i--) {
+        sb_account *a = b->acc[i - 1u];
+        if (a->cmd_us < SB_CMD_US_BURST || a->cmd_n < SB_CMDS_BURST || a->store_bytes < SB_STORE_BURST)
+            continue;
+        for (k = 0; k < b->ncl && b->cl[k]->acct != a; k++) {
+        }
+        if (k < b->ncl)
+            continue;
+        free(a);
+        b->acc[i - 1u] = b->acc[--b->nacc];
+    }
+}
+
 sb_client *sb_client_get(sbox *b, uint64_t id)
 {
     sb_client *c = sb_client_find(b, id);
@@ -204,12 +266,10 @@ sb_client *sb_client_get(sbox *b, uint64_t id)
     if ((c = calloc(1, sizeof *c)) == NULL)
         return NULL;
     c->id = id;
-    c->cmd_us = SB_CMD_US_BURST;
     c->piece_tokens = SB_PIECES_PER_S;
-    c->store_bytes = 8.0 * 1024.0 * 1024.0;
-    c->cmd_t = c->piece_t = c->store_t = v2s_wall_ms(b->v);
+    c->piece_t = v2s_wall_ms(b->v);
     c->full = 1;
-    if (!identify(b, id, c)) {
+    if (!identify(b, id, c) || (c->acct = account_of(b, c->cid)) == NULL) {
         free(c);
         return NULL;
     }
@@ -1447,6 +1507,9 @@ void v2s_sbx_free(v2srv *v)
         l->first = j->next;
         sb_job_free(j);
     }
+    while (b->nacc > 0)
+        free(b->acc[--b->nacc]);
+    free(b->acc);
     free(b->cl);
     free(b->files);
     buf_free(&b->body);
@@ -1600,6 +1663,7 @@ static void each_second(sbox *b)
                 sb_join(b, c, NULL); /* no longer allowed */
         }
     }
+    accounts_forget(b);
     sb_uploads_expire(b);
     for (ss = b->ss; ss; ss = next) {
         int32_t idle = v2_time_diff(now, ss->used_ms);
