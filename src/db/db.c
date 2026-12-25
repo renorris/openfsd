@@ -11,8 +11,11 @@
 #include "core/buf.h"
 #include "core/compat.h"
 #include "core/log.h"
+#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "db/internal.h"
+
+#define BUSY_MS 5000 /* how long a statement waits for another process's write */
 
 #define D(s) ((db *)(void *)(s))
 #define LOCK(d) mutex_lock(&(d)->mu)
@@ -325,19 +328,26 @@ int db_schema_for_level(int level)
 int db_migrate(db *d)
 {
     int v = user_version(d), n = d->target > 0 ? d->target : DB_SCHEMA_VERSION;
-    if (v < 0)
-        return -1;
-    if (v > DB_SCHEMA_VERSION) {
-        log_error("db: schema version %d is newer than this binary (%d)", v, DB_SCHEMA_VERSION);
-        return -1;
-    }
-    if (d->readonly)
-        return 0;
-    for (; v < n; v++) {
+    for (;;) {
         buf pragma;
         int bad;
+        if (v < 0)
+            return -1;
+        if (v > DB_SCHEMA_VERSION) {
+            log_error("db: schema version %d is newer than this binary (%d)", v, DB_SCHEMA_VERSION);
+            return -1;
+        }
+        if (d->readonly || v >= n)
+            return 0;
         if (exec(d, "BEGIN IMMEDIATE") != 0)
             return -1;
+        /* Again, now that nobody else can write: another server starting on
+         * the same file may have migrated it since. */
+        if (user_version(d) != v) {
+            v = user_version(d);
+            exec(d, "ROLLBACK");
+            continue;
+        }
         buf_init(&pragma, 64);
         buf_puts(&pragma, "PRAGMA user_version = ");
         buf_put_i64(&pragma, v + 1);
@@ -350,9 +360,8 @@ int db_migrate(db *d)
         }
         if (exec(d, "COMMIT") != 0)
             return -1;
-        log_info("db: migrated schema to version %d", v + 1);
+        log_info("db: migrated schema to version %d", ++v);
     }
-    return 0;
 }
 
 /* A database from an earlier release (Go openfsd) has tables but no
@@ -371,11 +380,31 @@ static int refuse_legacy(db *d, const char *path)
     }
     found = sqlite3_step(st) == SQLITE_ROW;
     sqlite3_finalize(st);
-    if (!found)
+    /* Tables and version come in one commit: with a version now, they are from
+     * another server that has just made this database. */
+    if (!found || user_version(d) != 0)
         return 0;
     log_error("db: %s was written by an earlier openfsd release and was left unchanged; convert it with "
               "\"openfsd migrate --db NEW.db %s\"",
               path, path);
+    return -1;
+}
+
+/* Switching a new file to WAL needs it alone, and SQLite does not wait for
+ * that (the busy timeout does not apply): of several servers starting on one
+ * file, the others try again for as long as the timeout. */
+static int use_wal(db *d)
+{
+    int left;
+    for (left = BUSY_MS / 10; left > 0; left--) {
+        int rc = sqlite3_exec(d->h, "PRAGMA journal_mode = WAL", NULL, NULL, NULL);
+        if (rc == SQLITE_OK)
+            return 0;
+        if ((rc & 0xff) != SQLITE_BUSY)
+            break;
+        thread_sleep_ms(10);
+    }
+    log_error("db: cannot switch to WAL: %s", sqlite3_errmsg(d->h));
     return -1;
 }
 
@@ -406,7 +435,7 @@ store *sqlite_store_open(const store_options *o)
         return NULL;
     }
     mutex_init(&d->mu);
-    sqlite3_busy_timeout(d->h, 5000);
+    sqlite3_busy_timeout(d->h, BUSY_MS);
     if (refuse_legacy(d, path) != 0) {
         sq_close(&d->base);
         return NULL;
@@ -427,7 +456,7 @@ store *sqlite_store_open(const store_options *o)
      * changes) is on disk before the call returns, so a crash or power loss
      * never loses an acknowledged write. All of this runs on workers; the
      * cost is one WAL fsync per write transaction. */
-    if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = FULL") != 0 ||
+    if (use_wal(d) != 0 || exec(d, "PRAGMA synchronous = FULL") != 0 ||
         exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || db_migrate(d) != 0) {
         sq_close(&d->base);
         return NULL;

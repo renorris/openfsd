@@ -788,9 +788,54 @@ static void run_round_trip(void)
     tstore_close(&b);
 }
 
+/* Servers started together on one new file: one makes the tables, the others wait and use them. */
+typedef struct {
+    thread_t t;
+    int ok;
+} opener;
+static const char OPEN_RACE[] = "build/unit-open-race.db";
+
+static void open_run(void *arg)
+{
+    opener *o = arg;
+    store *s = store_open(OPEN_RACE);
+    store_user u = mkuser(0, 1);
+    o->ok = s != NULL && store_user_create(s, &u) == 0;
+    if (s != NULL)
+        store_close(s);
+}
+
+static void test_open_race(void)
+{
+    static const char *const SUFFIX[] = {"", "-wal", "-shm"};
+    int round, i, failed = 0;
+    size_t k;
+    char path[64];
+    T_CASE("store: many open one new database at once");
+    for (round = 0; round < 10; round++) {
+        opener o[6];
+        for (k = 0; k < 3; k++) {
+            snprintf(path, sizeof path, "%s%s", OPEN_RACE, SUFFIX[k]);
+            remove(path);
+        }
+        for (i = 0; i < 6; i++)
+            T_EQ_INT(thread_start(&o[i].t, open_run, &o[i]), 0);
+        for (i = 0; i < 6; i++) {
+            thread_join(o[i].t);
+            failed += !o[i].ok;
+        }
+    }
+    T_EQ_INT(failed, 0);
+    for (k = 0; k < 3; k++) {
+        snprintf(path, sizeof path, "%s%s", OPEN_RACE, SUFFIX[k]);
+        remove(path);
+    }
+}
+
 void suite_store(void)
 {
     int i;
+    test_open_race();
     for (i = 0; i < tstore_backends(); i++)
         run_backend(i);
     if (tstore_backends() > 1)
