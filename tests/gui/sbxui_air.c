@@ -1487,6 +1487,131 @@ static void library(void)
     bn_close();
 }
 
+/* EIZZ under another code, as a file. */
+static void as_code(const char *icao, const char *file, int shelf)
+{
+    sbx_apt a;
+    buf b;
+    CHECK(sbx_apt_copy(&a, desk_apt(1)) == 0);
+    gw_copy(a.icao, sizeof a.icao, icao);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(&a, &b) == 0);
+    if (file != NULL)
+        write_in(file, (const char *)b.p, b.len);
+    if (shelf) {
+        int i;
+        desk_shelve(V2_SBX_F_AIRPORT, icao, (const char *)b.p, b.len);
+        for (i = 0; i < desk_files; i++)
+            if (strcmp(desk_file[i].name, icao) == 0)
+                gw_copy(desk_file[i].icao, sizeof desk_file[i].icao, icao);
+    }
+    if (file == NULL && !shelf)
+        sbw_open_text(bn_w, SBW_AIRPORT, icao, buf_slice(&b));
+    buf_free(&b);
+    sbx_apt_free(&a);
+}
+
+static void other(const char *entry)
+{
+    panel("Scenario");
+    bn_frames(3);
+    CHECK(bn_click_on("Other"));
+    bn_wait(0.2);
+    if (entry != NULL)
+        CHECK(bn_click_on(entry));
+    bn_wait(0.5);
+}
+
+static int at_airport(const char *icao, int src)
+{
+    int ok = model()->apt != NULL && strcmp(model()->apt->icao, icao) == 0 && tab()->src == src && strcmp(model()->head.airport, icao) == 0;
+    if (!ok)
+        fprintf(stderr, "at %s (%s) from %d, not at %s from %d\n", model()->apt != NULL ? model()->apt->icao : "none", model()->head.airport, tab()->src, icao, src);
+    return ok;
+}
+
+/* The airport of a scenario from each place that can have it, and kept in the file: the session gets both in one. */
+static void sources(void)
+{
+    static const char *const R1[] = {"EIN101", "A320", "104", NULL};
+    sbx_air d;
+    char z[600];
+    size_t n;
+    const char *q;
+    as_code("EIAA", "EIAA.airport.json", 0);
+    begin_eizz(1360, 860, 1.0f);
+    row(R1);
+    CHECK(at_airport("EIZZ", AIR_FROM_EDITOR));
+    other(NULL);
+    CHECK(bn_sees("none")); /* there is no session */
+    shot("sources-alone");
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.2);
+    other("The one of the session"); /* grey: nothing happens */
+    CHECK(at_airport("EIZZ", AIR_FROM_EDITOR));
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.2);
+    other("A file");
+    snprintf(z, sizeof z, "%s/EIAA.airport.json", dir);
+    bn_type(z);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(at_airport("EIAA", AIR_FROM_FILE) && bn_sees("EIAA.airport.json"));
+    shot("sources-file");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(3);
+    as_code("EIBB", NULL, 1);
+    bn_wait(0.3);
+    CHECK(at_airport("EIAA", AIR_FROM_FILE)); /* what comes later does not take its place */
+    other("The one of the session");
+    CHECK(at_airport("EIZZ", AIR_FROM_SESSION));
+    other("EIBB");
+    CHECK(at_airport("EIBB", AIR_FROM_SERVER) && bn_sees("EIBB, from the server"));
+    other(NULL);
+    shot("sources-server");
+    CHECK(bn_click_on("The one in the Airport tab"));
+    bn_wait(0.3);
+    CHECK(at_airport("EIZZ", AIR_FROM_EDITOR));
+    /* a step like any other */
+    CHECK(bn_click_on("Undo"));
+    bn_wait(0.5);
+    CHECK(strcmp(model()->head.airport, "EIBB") == 0 && at_airport("EIBB", AIR_FROM_SERVER)); /* looked for where it can be had */
+    CHECK(bn_click_on("Redo"));
+    bn_wait(0.5);
+    CHECK(at_airport("EIZZ", AIR_FROM_EDITOR));
+    /* one that is no airport */
+    desk_shelve(V2_SBX_F_AIRPORT, "EICC", "nothing of the kind", 19);
+    bn_wait(0.3);
+    other("EICC");
+    CHECK(at_airport("EIZZ", AIR_FROM_EDITOR) && bn_sees("cannot be read as an airport"));
+    /* the stand is the same one at all of them */
+    CHECK(strcmp(cell_of(0, AED_C_PLACE), "104") == 0 && model()->issues.errors == 0);
+    other("EIBB");
+    CHECK(bn_click_on("Keep the airport in the file"));
+    bn_wait(0.3);
+    CHECK(model()->head.embed);
+    CHECK(bn_click_on("Load into session"));
+    bn_wait(0.5);
+    q = desk_shelf(V2_SBX_F_SCENARIO, desk_last() + 9, &n);
+    CHECK(q != NULL && sbx_scenario_read(slice_make(q, n), &d, NULL, NULL) == 0);
+    if (q != NULL) {
+        CHECK(d.own_airport != NULL && strcmp(d.own_airport->icao, "EIBB") == 0 && d.own_airport->ns == desk_apt(1)->ns && strcmp(d.airport, "EIBB") == 0);
+        write_in("alone.scenario.json", q, n);
+        sbx_air_free(&d);
+    }
+    bn_close();
+    /* and it works alone, where nobody has that airport */
+    bn_open(1360, 860, 1.0f, "");
+    snprintf(z, sizeof z, "%s/alone.scenario.json", dir);
+    sbw_open(bn_w, z);
+    bn_wait(0.5);
+    CHECK(at_airport("EIBB", AIR_OWN) && model()->head.embed && !aed_dirty(model()) && strcmp(cell_of(0, AED_C_PLACE), "104") == 0);
+    panel("Scenario");
+    bn_wait(0.3);
+    CHECK(bn_sees("in the scenario's file"));
+    bn_close();
+}
+
 static void look(void)
 {
     int i;
@@ -1907,6 +2032,7 @@ void scenario_tab(const char *to)
     trouble();
     unsaved();
     library();
+    sources();
     grey();
     look();
     sizes();
