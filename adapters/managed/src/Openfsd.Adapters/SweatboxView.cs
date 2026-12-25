@@ -206,7 +206,8 @@ namespace Openfsd.Adapters
             May(true, SbxPart.SavedLoad); // it opens a session of its own if there is none
             if (cur == null)
             {
-                Clock = "Open a session, or join one.";
+                May(Can[(int)SbxPart.New], SbxPart.AirportLoad, SbxPart.ScenarioLoad); // they open one, too
+                Clock = "Load an airport or a scenario, or join a session.";
                 return;
             }
             Joined = true;
@@ -214,9 +215,9 @@ namespace Openfsd.Adapters
             Paused = cur.Paused;
             Clock = SessionLine(cur);
             May(true, SbxPart.Leave);
-            May(Steer, SbxPart.Close, SbxPart.Pause, SbxPart.Skip, SbxPart.AirportLoad, SbxPart.SavedSave, SbxPart.SavedLoad);
+            May(Steer, SbxPart.Close, SbxPart.Pause, SbxPart.Skip, SbxPart.AirportLoad, SbxPart.ScenarioLoad, SbxPart.SavedSave,
+                SbxPart.SavedLoad);
             May(Steer && cur.RewindS > 0, SbxPart.Back);
-            May(Steer && cur.Icao.Length > 0, SbxPart.ScenarioLoad);
             for (var p = SbxPart.Action; p <= SbxPart.ActionLast; p++)
                 May(Steer, p);
         }

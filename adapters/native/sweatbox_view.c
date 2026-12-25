@@ -272,7 +272,7 @@ void osw_state_of(const oa_sbx_status *st, const oa_sbx_session *cur, uint32_t c
     static const int ready[] = {OSW_SESSION, OSW_NEW,       OSW_LOG,           OSW_LINE,           OSW_SEND,
                                 OSW_AIRPORT, OSW_SCENARIO,  OSW_SAVED,         OSW_AIRPORT_UPLOAD, OSW_SCENARIO_UPLOAD,
                                 OSW_LIST,    OSW_SAVED_MORE, OSW_AIRPORT_MORE, OSW_SCENARIO_MORE};
-    static const int steers[] = {OSW_CLOSE, OSW_PAUSE, OSW_SKIP, OSW_AIRPORT_LOAD, OSW_SAVED_SAVE};
+    static const int steers[] = {OSW_CLOSE, OSW_PAUSE, OSW_SKIP, OSW_AIRPORT_LOAD, OSW_SCENARIO_LOAD, OSW_SAVED_SAVE};
     size_t i;
     int k;
     memset(out, 0, sizeof *out);
@@ -290,7 +290,8 @@ void osw_state_of(const oa_sbx_status *st, const oa_sbx_session *cur, uint32_t c
     out->can[OSW_JOIN] = chosen != 0 && (cur == NULL || cur->id != chosen);
     out->can[OSW_SAVED_LOAD] = 1; /* it opens a session of its own if there is none */
     if (cur == NULL) {
-        put(out->clock, sizeof out->clock, "Open a session, or join one.");
+        out->can[OSW_AIRPORT_LOAD] = out->can[OSW_SCENARIO_LOAD] = out->can[OSW_NEW]; /* they open one, too */
+        put(out->clock, sizeof out->clock, "Load an airport or a scenario, or join a session.");
         return;
     }
     out->joined = 1;
@@ -301,7 +302,6 @@ void osw_state_of(const oa_sbx_status *st, const oa_sbx_session *cur, uint32_t c
     for (i = 0; i < sizeof steers / sizeof steers[0]; i++)
         out->can[steers[i]] = out->steer;
     out->can[OSW_BACK] = out->steer && cur->rewind_s > 0;
-    out->can[OSW_SCENARIO_LOAD] = out->steer && cur->icao[0] != '\0';
     out->can[OSW_SAVED_LOAD] = out->steer;
     for (k = OSW_ACTION; k <= OSW_ACTION_LAST; k++)
         out->can[k] = out->steer;
