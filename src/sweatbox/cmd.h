@@ -25,15 +25,19 @@ enum { /* flags */
     SBX_C_AIRCRAFT = 1,  /* needs an aircraft */
     SBX_C_DESK = 2,      /* obeyed by the server (sessions, files, access), not by a session's simulation */
     SBX_C_EXT = 4,       /* openfsd's, not TWRTrainer's */
-    SBX_C_ADMIN = 8      /* administrators */
+    SBX_C_ADMIN = 8,     /* administrators */
+    SBX_C_HIDDEN = 16    /* sent by programs: not for help, menus or completion */
 };
+
+#define SBX_HELP_MAX 120
 
 typedef struct {
     const char *name;     /* "taxi" */
     const char *aliases;  /* "ph" or "ds is slow sl speed", "" */
-    const char *params;   /* "path [hs points]", "" */
-    const char *help;     /* one line */
-    const char *example;  /* "taxi k c d 27 hs 33l", "" */
+    const char *params;   /* "PATH [hs POINTS]", "": capitals stand for a value, the rest is typed as it is, */
+                          /* [ ] can be left out, | is one or the other */
+    const char *help;     /* one line, at most SBX_HELP_MAX bytes of ASCII */
+    const char *example;  /* "taxi k c d 27 hs 33l": a whole command. Never empty */
     unsigned char group, flags;
 } sbx_cmd;
 
@@ -43,11 +47,17 @@ const sbx_cmd *sbx_cmd_at(size_t i);
 const sbx_cmd *sbx_cmd_find(const char *word, size_t n);
 const char *sbx_group_name(int group); /* "On the ground" */
 
-/* "CALLSIGN, rest" -> 1, cs filled and *rest set; 0: no callsign there. As
- * controller clients send to a selected aircraft. */
+/* "CALLSIGN, rest" -> 1, cs filled (capitals) and *rest set to what follows,
+ * perhaps nothing; 0: no callsign there. As controller clients send to a
+ * selected aircraft. A callsign is 2 to 10 letters, digits, '-' and '_'. */
 int sbx_cmd_address(const char *line, char *cs, size_t cap, const char **rest);
-/* The next of several commands separated by ';' (not inside `say`, `remarks`,
- * `fp`, `vp`): copies it trimmed to out, returns what is left or NULL at the end. */
+/* The first of several commands separated by ';', trimmed, into out. Returns
+ * what comes after it, NULL after the last one. Text to the end of the line
+ * belongs to `say`, `remarks`, `fp` and `vp`, also behind a callsign or `in 30`.
+ * out can be "" (nothing between two ';'): go on with the next. It is "" too
+ * when the command does not fit: make out as long as the line may be.
+ * A callsign before the first command is not repeated: it is up to the caller
+ * that the others are for the same aircraft. */
 const char *sbx_cmd_split(const char *line, char *out, size_t cap);
 
 #endif
