@@ -32,6 +32,14 @@
  *   plan file KEY=VALUE ... | plan amend CS KEY=VALUE ...   keys as in oa_plan; route= takes the rest of the line
  *   plan-request CS | metar STATION | kill CS REASON
  *   pose CS | peers | find CS | status
+ *   sbx enable 0|1      the sweatbox (before connect). Its lines are then printed as they come ("sweatbox-line"),
+ *                       and "wait sweatbox STATE" waits for off, forbidden, ready or unsupported
+ *   sbx status | sbx sessions | sbx aircraft | sbx files
+ *   sbx do LINE | sbx for CS LINE               a command of the sweatbox's, the rest of the line
+ *   sbx upload KIND NAME PATH | sbx download KIND NAME PATH    KIND: airport, scenario or saved
+ *   sbx end [SECONDS]   until the newest of these is done (10 s): "sweatbox-done", and the file is written
+ *   sbx cancel          the newest upload or download
+ *   sbx actions CS | sbx complete LINE          what a window would offer
  *   sleep MS
  *   wait EVENT [CS] [SECONDS]   until such an event came since the last wait (10 s); EVENT: the "ev" of
  *                       the output, or "text", "query", ... for a message. Not seen: "wait-timeout", exit 1.
@@ -57,7 +65,10 @@
 #define DEG (3.14159265358979323846 / 180.0)
 
 static const char *const ev_names[] = {"",       "connecting", "online",  "reconnecting", "offline", "appear",
-                                       "renamed", "changed",   "leave",   "position",     "message"};
+                                       "renamed", "changed",   "leave",   "position",     "message", "sweatbox"};
+static const char *const sbx_states[] = {"unknown", "unsupported", "off", "forbidden", "ready"};
+static const char *const sbx_kinds[] = {"", "airport", "scenario", "saved"};
+static const char *const sbx_lines[] = {"sent", "text", "ok", "error", "report", "notice", "other"};
 static const char *const msg_names[] = {"",         "text",    "notice",     "error",        "query",
                                         "reply",    "plane-request", "plane-info", "atis",   "atc-config",
                                         "handoff",  "pointout", "atc-data",  "squawk",       "plan",
@@ -78,6 +89,9 @@ static double turn_dps, gs_ms, pressure_ft;
 static int flying, done;
 static unsigned hz = 20;
 static int failed;
+static uint64_t sbx_line;       /* the newest line printed */
+static uint32_t sbx_cmd;        /* the newest number */
+static char sbx_path[1024];     /* where the file of it goes, "" */
 
 /* ---- output ------------------------------------------------------------------ */
 
@@ -249,10 +263,12 @@ static void remember(const char *ev, const char *cs)
     ring_n++;
 }
 
+static const char *sbx_name(const char *const *names, int n, int i) { return i >= 0 && i < n ? names[i] : "?"; }
+
 static void print_event(const oa_event *e)
 {
     buf b;
-    begin(&b, e->type > 0 && e->type <= OA_EV_MESSAGE ? ev_names[e->type] : "?");
+    begin(&b, e->type > 0 && e->type <= OA_EV_SWEATBOX ? ev_names[e->type] : "?");
     switch (e->type) {
     case OA_EV_ONLINE:
         put_id(&b, "id", e->session);
@@ -284,14 +300,230 @@ static void print_event(const oa_event *e)
         put_pose(&b, &e->pose);
         break;
     case OA_EV_MESSAGE: put_msg(&b, &e->msg); break;
+    case OA_EV_SWEATBOX:
+        put_s(&b, "state", sbx_name(sbx_states, 5, e->code));
+        put_i(&b, "may_operate", (e->flags & OA_SBX_MAY_OPERATE) != 0);
+        put_i(&b, "may_admin", (e->flags & OA_SBX_MAY_ADMIN) != 0);
+        break;
     default: break;
     }
     mutex_lock(&mu);
     end(&b);
     if (e->type == OA_EV_MESSAGE)
         remember(e->msg.type > 0 && e->msg.type <= OA_MSG_KILL ? msg_names[e->msg.type] : "?", e->msg.from_name);
+    else if (e->type == OA_EV_SWEATBOX)
+        remember("sweatbox", sbx_name(sbx_states, 5, e->code));
     else if (e->type > 0 && e->type < OA_EV_MESSAGE)
         remember(ev_names[e->type], e->peer.callsign);
+    mutex_unlock(&mu);
+}
+
+/* ---- the sweatbox ---------------------------------------------------------------- */
+
+/* The lines since last time; under mu. */
+static void sbx_print_lines(void)
+{
+    static oa_sbx_line l[16];
+    size_t i, n;
+    while ((n = oa_sweatbox_lines(K, sbx_line, l, sizeof l[0], 16)) > 0)
+        for (i = 0; i < n; i++) {
+            buf b;
+            sbx_line = l[i].seq;
+            begin(&b, "sweatbox-line");
+            put_i(&b, "cmd", l[i].cmd);
+            put_s(&b, "kind", sbx_name(sbx_lines, 7, l[i].kind));
+            if (l[i].callsign[0])
+                put_s(&b, "callsign", l[i].callsign);
+            put_s(&b, "text", l[i].text);
+            end(&b);
+        }
+}
+
+static void sbx_show_status(void)
+{
+    oa_sbx_status s;
+    buf b;
+    s.size = sizeof s;
+    oa_sweatbox_status(K, &s);
+    begin(&b, "sweatbox-status");
+    put_s(&b, "state", sbx_name(sbx_states, 5, s.state));
+    put_i(&b, "enabled", s.enabled);
+    put_i(&b, "forced", s.forced);
+    put_i(&b, "may_operate", s.may_operate);
+    put_i(&b, "may_admin", s.may_admin);
+    put_i(&b, "min_rating", s.min_rating);
+    put_i(&b, "max_sessions", s.max_sessions);
+    put_i(&b, "max_aircraft", s.max_aircraft);
+    put_i(&b, "session", s.session);
+    put_i(&b, "sessions", s.sessions);
+    put_i(&b, "aircraft", s.aircraft);
+    put_i(&b, "files", s.files);
+    end(&b);
+}
+
+static void sbx_show_sessions(void)
+{
+    static oa_sbx_session s[64];
+    size_t i, n = oa_sweatbox_sessions(K, s, sizeof s[0], 64);
+    for (i = 0; i < n && i < 64u; i++) {
+        buf b;
+        begin(&b, "sweatbox-session");
+        put_i(&b, "id", s[i].id);
+        put_s(&b, "name", s[i].name);
+        put_s(&b, "icao", s[i].icao);
+        put_s(&b, "airport", s[i].airport);
+        put_s(&b, "owner", s[i].owner);
+        put_s(&b, "operators", s[i].operators);
+        put_i(&b, "mine", s[i].mine);
+        put_i(&b, "paused", s[i].paused);
+        put_i(&b, "elapsed_s", s[i].elapsed_s);
+        put_i(&b, "rewind_s", s[i].rewind_s);
+        put_i(&b, "khz", s[i].freq_khz);
+        put_i(&b, "aircraft", s[i].aircraft);
+        put_i(&b, "waiting", s[i].waiting);
+        put_i(&b, "spacing", s[i].spacing);
+        put_i(&b, "delete_parked", s[i].delete_parked);
+        put_i(&b, "reports", s[i].reports);
+        end(&b);
+    }
+}
+
+static void sbx_show_aircraft(void)
+{
+    static oa_sbx_aircraft a[512];
+    size_t i, n = oa_sweatbox_aircraft(K, a, sizeof a[0], 512);
+    for (i = 0; i < n && i < 512u; i++) {
+        buf b;
+        begin(&b, "sweatbox-aircraft");
+        put_s(&b, "callsign", a[i].callsign);
+        put_id(&b, "id", a[i].session);
+        put_s(&b, "type", a[i].type);
+        put_i(&b, "st", a[i].st);
+        put_s(&b, "status", a[i].status);
+        put_s(&b, "todo", a[i].todo);
+        put_s(&b, "on", a[i].on);
+        put_s(&b, "runway", a[i].runway);
+        put_s(&b, "hold_short", a[i].hold_short);
+        put_d(&b, "lat", a[i].lat, 7);
+        put_d(&b, "lon", a[i].lon, 7);
+        put_i(&b, "alt_ft", a[i].alt_ft);
+        put_i(&b, "gs_kt", a[i].gs_kt);
+        put_i(&b, "hdg", a[i].hdg);
+        put_i(&b, "on_ground", a[i].on_ground);
+        put_i(&b, "squawk", a[i].squawk);
+        put_s(&b, "dep", a[i].dep);
+        put_s(&b, "arr", a[i].arr);
+        end(&b);
+    }
+}
+
+static void sbx_show_files(void)
+{
+    static oa_sbx_file f[256];
+    size_t i, n = oa_sweatbox_files(K, f, sizeof f[0], 256);
+    for (i = 0; i < n && i < 256u; i++) {
+        buf b;
+        begin(&b, "sweatbox-file");
+        put_s(&b, "kind", sbx_name(sbx_kinds, 4, f[i].kind));
+        put_s(&b, "name", f[i].name);
+        put_s(&b, "icao", f[i].icao);
+        put_s(&b, "owner", f[i].owner);
+        put_i(&b, "mine", f[i].mine);
+        put_i(&b, "bytes", f[i].bytes);
+        put_i(&b, "aircraft", f[i].aircraft);
+        end(&b);
+    }
+}
+
+static void sbx_upload(int kind, const char *name, const char *path)
+{
+    static char data[OA_SBX_FILE_MAX + 1u];
+    FILE *f = fopen(path, "rb");
+    size_t n = f != NULL ? fread(data, 1, sizeof data, f) : 0u;
+    if (f != NULL)
+        (void)fclose(f);
+    sbx_path[0] = '\0';
+    sbx_cmd = n > 0 && n <= OA_SBX_FILE_MAX ? oa_sweatbox_upload(K, kind, name, data, n) : 0;
+}
+
+/* The help with commands: for the aircraft called cs, or with a line. */
+static void sbx_show_actions(const char *cs)
+{
+    static oa_sbx_aircraft a[512];
+    oa_sbx_action q[32];
+    size_t i, k, n = oa_sweatbox_aircraft(K, a, sizeof a[0], 512);
+    for (i = 0; i < n && i < 512u && strcmp(a[i].callsign, cs) != 0; i++) {
+    }
+    if (i == n || i == 512u) {
+        complain("sbx actions", cs);
+        return;
+    }
+    n = oa_sweatbox_actions(&a[i], sizeof a[i], q, sizeof q[0], 32);
+    for (k = 0; k < n && k < 32u; k++) {
+        buf b;
+        begin(&b, "sweatbox-action");
+        put_s(&b, "label", q[k].label);
+        put_s(&b, "line", q[k].line);
+        put_i(&b, "more", q[k].more);
+        put_i(&b, "danger", q[k].danger);
+        end(&b);
+    }
+}
+
+static void sbx_show_completions(const char *line)
+{
+    oa_sbx_completion c[16];
+    size_t i, n = oa_sweatbox_complete(K, 0, line, strlen(line), c, sizeof c[0], 16);
+    for (i = 0; i < n; i++) {
+        buf b;
+        begin(&b, "sweatbox-completion");
+        put_i(&b, "at", c[i].at);
+        put_i(&b, "kind", c[i].kind);
+        put_s(&b, "text", c[i].text);
+        put_s(&b, "hint", c[i].hint);
+        end(&b);
+    }
+}
+
+/* Wait for the end of the newest command and the lines before it. */
+static void sbx_end(double secs)
+{
+    static char data[OA_SBX_FILE_MAX];
+    static const char *const ends[] = {"unknown", "timeout", "done", "refused"};
+    oa_sbx_progress p;
+    oa_sbx_status s;
+    double waited = 0.0;
+    size_t n = 0;
+    int written = 0;
+    buf b;
+    p.size = sizeof p;
+    s.size = sizeof s;
+    for (;; waited += 0.01) {
+        int behind;
+        oa_sweatbox_progress(K, sbx_cmd, &p);
+        oa_sweatbox_status(K, &s);
+        mutex_lock(&mu);
+        behind = sbx_line < s.last_line;
+        mutex_unlock(&mu);
+        if ((p.state != OA_SBX_P_RUNNING && !behind) || waited > secs)
+            break;
+        thread_sleep_ms(10);
+    }
+    if (p.state == OA_SBX_P_DONE && sbx_path[0] != '\0' && oa_sweatbox_take(K, sbx_cmd, data, sizeof data, &n) == 1) {
+        FILE *f = fopen(sbx_path, "wb");
+        written = f != NULL && fwrite(data, 1, n, f) == n;
+        if (f != NULL && fclose(f) != 0)
+            written = 0;
+    }
+    mutex_lock(&mu);
+    begin(&b, "sweatbox-done");
+    put_i(&b, "cmd", sbx_cmd);
+    put_s(&b, "state", sbx_name(ends, 4, p.state));
+    put_i(&b, "bytes", p.done);
+    put_i(&b, "written", written);
+    end(&b);
+    if (p.state == OA_SBX_P_RUNNING || (p.state == OA_SBX_P_DONE && sbx_path[0] != '\0' && !written))
+        failed = 1;
     mutex_unlock(&mu);
 }
 
@@ -330,6 +562,7 @@ static void pump(void *arg)
         while (oa_next(K, &e))
             print_event(&e);
         mutex_lock(&mu);
+        sbx_print_lines();
         now = loop_now_us(); /* a pass takes longer than its sleep: fly as far as the speed says */
         if (flying)
             frame((double)(now - last) / 1e6);
@@ -699,6 +932,55 @@ static int message_command(char **a, int n, const char *rest)
     return 1;
 }
 
+/* "sbx ...", but `end`; 0 if there is no such command. rest: from the third word on. */
+static int sbx_command(char **a, int n, const char *rest)
+{
+    const char *c = n > 1 ? a[1] : "";
+    int kind = n > 2 ? index_of(a[2], sbx_kinds, 4) : -1;
+    if (strcmp(c, "enable") == 0 && n == 3) {
+        oa_sweatbox_enable(K, whole(a[2]));
+        return 1;
+    }
+    if (strcmp(c, "status") == 0) {
+        sbx_show_status();
+    } else if (strcmp(c, "sessions") == 0) {
+        sbx_show_sessions();
+    } else if (strcmp(c, "aircraft") == 0) {
+        sbx_show_aircraft();
+    } else if (strcmp(c, "files") == 0) {
+        sbx_show_files();
+    } else if (strcmp(c, "actions") == 0 && n == 3) {
+        sbx_show_actions(a[2]);
+    } else if (strcmp(c, "complete") == 0) {
+        sbx_show_completions(rest);
+    } else if (strcmp(c, "cancel") == 0) {
+        oa_sweatbox_cancel(K, sbx_cmd);
+    } else {
+        sbx_path[0] = '\0';
+        if (strcmp(c, "do") == 0 && n > 2) {
+            sbx_cmd = oa_sweatbox_command(K, 0, rest);
+        } else if (strcmp(c, "for") == 0 && n > 3) {
+            oa_peer p;
+            const char *line = strchr(rest, ' ');
+            if (oa_find(K, a[2], &p) != 0 || line == NULL) {
+                complain("sbx for", a[2]);
+                return 1;
+            }
+            sbx_cmd = oa_sweatbox_command(K, p.session, line + 1);
+        } else if (strcmp(c, "upload") == 0 && n == 5 && kind > 0) {
+            sbx_upload(kind, a[3], a[4]);
+        } else if (strcmp(c, "download") == 0 && n == 5 && kind > 0 && strlen(a[4]) < sizeof sbx_path) {
+            memcpy(sbx_path, a[4], strlen(a[4]) + 1u);
+            sbx_cmd = oa_sweatbox_download(K, kind, a[3]);
+        } else {
+            return 0;
+        }
+        if (sbx_cmd == 0)
+            complain("sbx", "refused: no sweatbox there, or nothing it could be");
+    }
+    return 1;
+}
+
 /* Split a line in place; rest: from the third word on as it was written
  * (the fifth for connect), for texts. */
 static int split(char *line, char **a, const char **rest, char *copy, size_t cap)
@@ -757,6 +1039,10 @@ static int command(char *line)
         do_wait(a, n);
         return 1;
     }
+    if (strcmp(c, "sbx") == 0 && n > 1 && strcmp(a[1], "end") == 0) {
+        sbx_end(n > 2 ? num(a[2]) : 10.0);
+        return 1;
+    }
     mutex_lock(&mu);
     known = 1;
     if (strcmp(c, "connect") == 0) {
@@ -780,6 +1066,8 @@ static int command(char *line)
         }
         if (oa_set_controller(K, &t) != 0)
             complain("controller", "refused");
+    } else if (strcmp(c, "sbx") == 0) {
+        known = sbx_command(a, n, rest);
     } else if (strcmp(c, "status") == 0) {
         show_status();
     } else if (strcmp(c, "peers") == 0) {

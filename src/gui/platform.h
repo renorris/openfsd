@@ -90,6 +90,14 @@ int plat_tree_held(const char *path);
 int plat_exists(const char *path, uint64_t *size);
 /* A directory that may be created (and its parents' existence assumed). */
 int plat_mkdir(const char *path);
+/* What is in a directory: fn for each entry (not "." and ".."), in no order.
+ * 0, or -1 if it cannot be read. */
+int plat_list(const char *path, void (*fn)(void *ud, const char *name, int is_dir, uint64_t size, int64_t mtime),
+              void *ud);
+/* Where a file dialog can start: the user's home, documents, desktop and
+ * downloads, and on Windows every drive ("C:\\"); those that are there. fn
+ * gets a name for people and the path. */
+void plat_places(void (*fn)(void *ud, const char *name, const char *path), void *ud);
 /* Mark a file executable (POSIX 0755; nothing on Windows). */
 int plat_make_exec(const char *path);
 FILE *plat_fopen(const char *path, const char *mode);

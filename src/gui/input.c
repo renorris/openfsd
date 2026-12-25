@@ -37,6 +37,7 @@ static int fits(const gin *g, const gin_event *e)
     case GIN_REPEAT: return !e->down || (g->keys == 0 && g->text == 0 && !g->pressed);
     case GIN_MOD: return g->keys == 0;
     case GIN_TEXT: return g->keys == 0 && !g->pressed && g->text + utf8_len(e->code) <= GIN_TEXT_BYTES;
+    case GIN_CHORD: return g->keys == 0 && g->text == 0 && !g->pressed;
     }
     return 1;
 }
@@ -59,6 +60,11 @@ int gin_next(gin *g, gin_event *e)
     case GIN_KEY:
     case GIN_REPEAT: g->keys += e->down != 0; break;
     case GIN_TEXT: g->text += utf8_len(e->code); break;
+    case GIN_CHORD: /* what is typed after it may be for another field */
+        g->chord = e->code;
+        g->mods = e->down;
+        g->keys++;
+        break;
     }
     return 1;
 }
@@ -67,4 +73,5 @@ void gin_frame(gin *g)
 {
     g->buttons = 0;
     g->pressed = g->keys = g->text = 0;
+    g->chord = g->mods = 0;
 }

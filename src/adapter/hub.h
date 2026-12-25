@@ -12,7 +12,9 @@
  *     so the client gets the newest;
  *   - a peer that leaves before the client was told of it leaves no trace,
  *     and one that comes back before the client was told it left never left;
- *   - messages are limited in number and bytes: the oldest go first.
+ *   - messages are limited in number and bytes: the oldest go first;
+ *   - of the sweatbox at most one event is queued. The rest about it is
+ *     polled, and kept in sbxhub.h's part.
  *
  * Locks, in the order they may be taken: process_lock (the state directory,
  * one-time setup), the hub's mutex, process_log_lock (inside every log_*
@@ -29,6 +31,7 @@
 
 #include "adapter/adapter.h"
 #include "adapter/convert.h"
+#include "adapter/sbxhub.h"
 #include "client/client.h"
 #include "v2/motion.h"
 
@@ -83,7 +86,8 @@ typedef struct {
     size_t password_n;
 } hub_login;
 
-enum { HUB_CONNECT = 1, HUB_DISCONNECT, HUB_ABANDON, HUB_SEND };
+enum { HUB_CONNECT = 1, HUB_DISCONNECT, HUB_ABANDON, HUB_SEND,
+       HUB_SBX_COMMAND, HUB_SBX_PUT, HUB_SBX_GET, HUB_SBX_CANCEL };
 
 typedef struct hub_cmd {
     struct hub_cmd *next;
@@ -95,6 +99,11 @@ typedef struct hub_cmd {
     conv_ref to, target;
     uint64_t t;                        /* free for the library's thread */
     unsigned tries;
+    /* SBX_*: bytes are the line or the file, with a NUL after them */
+    uint32_t num;                      /* given to the client */
+    uint64_t aircraft;
+    int kind;
+    char name[OA_SBX_NAME_MAX + 1];
     size_t n;
     unsigned char bytes[1];
 } hub_cmd;
@@ -116,6 +125,20 @@ int hub_pose(hub *h, uint64_t id, uint64_t now, oa_pose *out);
 size_t hub_peers(hub *h, oa_peer *out, size_t cap);
 int hub_find(hub *h, const char *callsign, oa_peer *out);
 void hub_get_status(hub *h, oa_status *out);
+void hub_sbx_enable(hub *h, int on);
+void hub_sbx_status(hub *h, oa_sbx_status *out);
+size_t hub_sbx_sessions(hub *h, oa_sbx_session *out, size_t item, size_t cap);
+size_t hub_sbx_aircraft(hub *h, oa_sbx_aircraft *out, size_t item, size_t cap);
+size_t hub_sbx_files(hub *h, oa_sbx_file *out, size_t item, size_t cap);
+size_t hub_sbx_lines(hub *h, uint64_t after, oa_sbx_line *out, size_t item, size_t cap);
+uint32_t hub_sbx_command(hub *h, uint64_t aircraft, const char *line);
+uint32_t hub_sbx_upload(hub *h, int kind, const char *name, const void *data, size_t n);
+uint32_t hub_sbx_download(hub *h, int kind, const char *name);
+void hub_sbx_cancel(hub *h, uint32_t cmd);
+void hub_sbx_progress(hub *h, uint32_t cmd, oa_sbx_progress *out);
+int hub_sbx_take(hub *h, uint32_t cmd, void *out, size_t cap, size_t *n);
+size_t hub_sbx_complete(hub *h, uint64_t aircraft, const char *line, size_t cursor, oa_sbx_completion *out, size_t item,
+                        size_t cap);
 
 /* ---- the library's thread -------------------------------------------------- */
 
@@ -158,6 +181,14 @@ void hub_peer_drop(hub *h, hub_peer *p, int code);
 /* atc_of: the controller whose ATC_CONFIG this is (the newest replaces one
  * not taken yet), else NULL. */
 void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of);
+
+/* The sweatbox (sbxlink.c). wanted: the next login asks for it. A view
+ * (taken over, NULL: none) or a line that is new, and how a file gets on. */
+int hub_sbx_wanted(hub *h);
+void hub_sbx_view(hub *h, sbxsnap *s);
+void hub_sbx_line(hub *h, const oa_sbx_line *l);
+void hub_sbx_moved(hub *h, uint32_t cmd, size_t done, size_t all);
+void hub_sbx_fetched(hub *h, uint32_t cmd, char *data, size_t n);
 
 /* Events wait and the client has not been woken for them lately. */
 int hub_wake_due(hub *h, uint64_t now);

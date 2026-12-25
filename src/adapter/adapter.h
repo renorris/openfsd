@@ -64,6 +64,10 @@
  *     grow. A new field takes the place of reserved ones, which are 0 until
  *     then, so 0 has to mean "not known" in it.
  *   - oa_plan never changes.
+ *   - The oa_sbx_* structs of a list have no size of their own: the caller
+ *     says how large one of its own is, and they grow at the end.
+ *   - An event of a type the adapter does not know is to be ignored. A new
+ *     type comes only to an adapter that asked for what it is about.
  * Strings are UTF-8. Only the oa_* functions are exported.
  */
 #ifndef OPENFSD_ADAPTER_ADAPTER_H
@@ -336,7 +340,9 @@ typedef enum {
     OA_EV_PEER_CHANGED,    /* peer: its type, name, rating or verified flag */
     OA_EV_PEER_LEAVE,      /* peer; code: 1 out of view 2 logged off 3 killed 4 timed out */
     OA_EV_POSITION,        /* peer, pose: aircraft every cfg.position_ms, controllers on a change */
-    OA_EV_MESSAGE          /* msg */
+    OA_EV_MESSAGE,         /* msg */
+    OA_EV_SWEATBOX         /* only after oa_sweatbox_enable: oa_sbx_status.state (code) or what this account may do
+                            * (flags: OA_SBX_MAY_*) is not what it was. Not for what goes on in it: poll that */
 } oa_event_type;
 
 enum { OA_ONLINE_AGAIN = 1 };  /* back after RECONNECTING: the client was connected all along */
@@ -371,6 +377,172 @@ typedef struct {
     uint64_t events, messages_in, messages_out, states_in, states_out, reconnects, resumes;
     char callsign[16];
 } oa_status;
+
+/* ---- the sweatbox -------------------------------------------------------- */
+
+/* Training aircraft that the server flies (docs/sweatbox.md), steered from
+ * the client: everything a window for their operator shows and does.
+ *
+ * It is polled, so that it fits the thread of a window. Ask
+ * oa_sweatbox_status a few times a second; when gen (or the one of a list)
+ * is another number than last time, copy the lists again; and take the lines
+ * after the last one seen. Everything is copied into the caller's memory.
+ *
+ * Nothing about it is asked of a server or kept before oa_sweatbox_enable. */
+
+enum { /* oa_sbx_status.state */
+    OA_SBX_UNKNOWN = 0,        /* not online, or the server has not said yet */
+    OA_SBX_UNSUPPORTED = 1,    /* this server has none: offer nothing */
+    OA_SBX_OFF = 2,            /* it is switched off (may_admin: this account can switch it on) */
+    OA_SBX_FORBIDDEN = 3,      /* it is on, but not for this account */
+    OA_SBX_READY = 4
+};
+enum { OA_SBX_MAY_OPERATE = 1, OA_SBX_MAY_ADMIN = 2 }; /* OA_EV_SWEATBOX.flags */
+enum { OA_SBX_AIRPORT = 1, OA_SBX_SCENARIO = 2, OA_SBX_SAVED = 3 }; /* kinds of files */
+#define OA_SBX_LINE_MAX 1024u  /* bytes of a command line */
+#define OA_SBX_NAME_MAX 48u    /* of a file's name: letters, digits, blanks and . _ - ( ) */
+#define OA_SBX_FILE_MAX (1024u * 1024u)
+
+typedef struct {
+    uint32_t size;             /* sizeof(oa_sbx_status) */
+    int32_t state;             /* OA_SBX_* */
+    int32_t enabled, forced;   /* on there; forced: by the server's own settings, nobody can switch it */
+    int32_t may_operate, may_admin;
+    int32_t min_rating;        /* to operate */
+    uint32_t max_sessions, max_aircraft;
+    uint32_t session;          /* the one joined, 0: none */
+    uint32_t sessions, aircraft, files; /* how many there are */
+    /* Another number whenever something changed: anywhere, or in one list. */
+    uint32_t gen, gen_sessions, gen_aircraft, gen_files;
+    uint32_t reserved;
+    uint64_t last_line;        /* the newest line's seq, 0: none yet */
+} oa_sbx_status;
+
+typedef struct {
+    uint32_t id;               /* 1.. */
+    uint32_t owner_cid;
+    int32_t mine;              /* this account may steer it */
+    int32_t paused;
+    int32_t delete_parked, spacing, reports; /* its switches: autodel, spacing, reports */
+    uint32_t elapsed_s;
+    uint32_t rewind_s;         /* how far `back` can go */
+    uint32_t arrivals, departures;
+    uint32_t aircraft, waiting; /* waiting: aircraft of the scenario still to come, the next in next_s */
+    uint32_t next_s;
+    uint32_t freq_khz;         /* commands are heard on it */
+    uint32_t reserved;
+    char name[40];
+    char icao[8];              /* "" before it has an airport */
+    char airport[56];          /* the file */
+    char owner[16];
+    char operators[160];       /* callsigns, a blank between them */
+} oa_sbx_session;
+
+enum { /* oa_sbx_aircraft.st */
+    OA_SBX_ST_PARKED = 1, OA_SBX_ST_TAXI, OA_SBX_ST_HOLD, OA_SBX_ST_HOLD_SHORT, OA_SBX_ST_FOLLOW, OA_SBX_ST_POSITION,
+    OA_SBX_ST_TAKEOFF, OA_SBX_ST_DEPARTING, OA_SBX_ST_FLYING, OA_SBX_ST_UPWIND, OA_SBX_ST_CROSSWIND, OA_SBX_ST_DOWNWIND,
+    OA_SBX_ST_BASE, OA_SBX_ST_FINAL, OA_SBX_ST_LANDING, OA_SBX_ST_STOPPED, OA_SBX_ST_CLEARING, OA_SBX_ST_CLEAR
+};
+
+typedef struct {               /* an aircraft of the session joined */
+    uint64_t session;          /* its id on the network, the same as in oa_peer */
+    double lat, lon;
+    int32_t alt_ft, vs_fpm, gs_kt;
+    int32_t hdg, track;        /* whole degrees; hdg magnetic, track true */
+    int32_t on_ground;
+    int32_t squawk, xpdr;      /* as in oa_pose */
+    int32_t st;                /* OA_SBX_ST_*; a newer server may have more */
+    int32_t want_hdg, want_alt, want_kt; /* what it was told; -1: nothing */
+    int32_t landing;           /* 0 full stop 1 touch and go 2 stop and go 3 low approach */
+    int32_t cleared_takeoff;
+    int32_t traffic;           /* pattern: -1 left 1 right 0 none */
+    int32_t helo;
+    int32_t cruise_ft;
+    int32_t reserved;
+    char engine[4], weight[4], rules[4]; /* one letter: P T J H, S M L H, V I */
+    char callsign[16];
+    char type[20];
+    char dep[8], arr[8];
+    char status[64];           /* "Holding short of 28", for people */
+    char todo[96];             /* what it was told: "Taxi to 28 via B H" */
+    char runway[16];           /* it departs from or lands on */
+    char hold_short[16];       /* it waits there now */
+    char on[16];               /* the parking space, taxiway or runway it is on */
+    char route[256];
+    char remarks[128];
+} oa_sbx_aircraft;
+
+typedef struct {               /* a file of the server's library */
+    int32_t kind;              /* OA_SBX_AIRPORT, _SCENARIO, _SAVED */
+    int32_t mine;              /* this account may replace and delete it */
+    uint32_t bytes;
+    uint32_t aircraft;         /* scenarios: how many */
+    uint32_t owner_cid;
+    uint32_t reserved;
+    int64_t changed;           /* Unix time */
+    char name[56];
+    char icao[8];
+    char owner[40];
+} oa_sbx_file;
+
+enum { /* oa_sbx_line.kind */
+    OA_SBX_L_SENT = 0,         /* a command of this session's, as it went out */
+    OA_SBX_L_TEXT = 1,         /* an answer; more follows */
+    OA_SBX_L_OK = 2,           /* done: the last line of an answer, may be empty */
+    OA_SBX_L_ERROR = 3,        /* refused, and why: the last line too */
+    OA_SBX_L_REPORT = 4,       /* a pilot's report */
+    OA_SBX_L_NOTICE = 5,       /* from the training session */
+    OA_SBX_L_OTHER = 6         /* what another operator did */
+};
+typedef struct {
+    uint64_t seq;              /* 1.., rising as long as the oa lives */
+    uint64_t aircraft;         /* the session id of the aircraft it is about, 0 */
+    int64_t at;                /* Unix time */
+    uint32_t cmd;              /* the number of the command it answers, 0 */
+    int32_t kind;              /* OA_SBX_L_* */
+    char callsign[16];         /* of that aircraft, then */
+    char text[1032];
+} oa_sbx_line;
+
+enum { OA_SBX_P_UNKNOWN = 0, OA_SBX_P_RUNNING = 1, OA_SBX_P_DONE = 2, OA_SBX_P_REFUSED = 3 };
+typedef struct {
+    uint32_t size;             /* sizeof(oa_sbx_progress) */
+    int32_t state;             /* OA_SBX_P_*; UNKNOWN: no such number, or long ago */
+    uint32_t done, all;        /* bytes of a file; 0 of a command */
+} oa_sbx_progress;
+
+/* The command language (docs/sweatbox.md) as data, for help and menus. The
+ * strings stay as they are as long as the library is loaded. */
+enum {
+    OA_SBX_C_AIRCRAFT = 1,     /* it is for an aircraft */
+    OA_SBX_C_DESK = 2,         /* about sessions, files and who may what; the others are about the simulation */
+    OA_SBX_C_EXT = 4,          /* TWRTrainer has no such command */
+    OA_SBX_C_ADMIN = 8         /* administrators only */
+};
+typedef struct {
+    const char *name, *aliases, *params, *help, *example;
+    const char *group_name;
+    int32_t group;
+    int32_t flags;             /* OA_SBX_C_* */
+} oa_sbx_command;
+
+/* A button for an aircraft. */
+typedef struct {
+    int32_t more;              /* 1: the line is only the beginning; put it where the user writes commands */
+    int32_t danger;            /* 1: ask before sending it */
+    char label[24];
+    char line[72];             /* the command it sends */
+    char tip[128];
+} oa_sbx_action;
+
+/* What a line could go on with. */
+typedef struct {
+    uint32_t at;               /* text goes in place of the bytes of the line from here to the cursor */
+    int32_t kind;              /* 0 a command, 1 an aircraft, 2 a file, 3 a training session, 4 another word,
+                                * 5 nothing to put in: hint says what is expected here */
+    char text[64];
+    char hint[200];
+} oa_sbx_completion;
 
 /* ---- functions ----------------------------------------------------------- */
 
@@ -434,6 +606,57 @@ OA_API int oa_find(oa *k, const char *callsign, oa_peer *out);
 
 OA_API void oa_get_status(oa *k, oa_status *out);
 OA_API const char *oa_version(void); /* "openfsd-adapter <version>" */
+
+/* The sweatbox. Say once that the adapter has a window for it, before
+ * oa_connect: it counts from the next login on. Only then does the server
+ * learn that this client can show it, and OA_EV_SWEATBOX comes. */
+OA_API void oa_sweatbox_enable(oa *k, int32_t on);
+OA_API void oa_sweatbox_status(oa *k, oa_sbx_status *out);
+/* Copies of the lists: fill up to cap items and return how many there are.
+ * item: sizeof of the caller's struct. Sessions by id, aircraft by callsign,
+ * files by kind and name. */
+OA_API size_t oa_sweatbox_sessions(oa *k, oa_sbx_session *out, size_t item, size_t cap);
+OA_API size_t oa_sweatbox_aircraft(oa *k, oa_sbx_aircraft *out, size_t item, size_t cap);
+OA_API size_t oa_sweatbox_files(oa *k, oa_sbx_file *out, size_t item, size_t cap);
+/* The oldest lines after that seq: fills up to cap and returns how many it
+ * filled. The newest 1000 are kept, over a reconnect too; oa_connect forgets
+ * them. */
+OA_API size_t oa_sweatbox_lines(oa *k, uint64_t after, oa_sbx_line *out, size_t item, size_t cap);
+
+/* Send a command line, for an aircraft (its session id) or for none (0).
+ * Returns its number, which is that of the lines about it: one as it was sent
+ * and then the answer, whose last line is OK or ERROR, whatever happens. 0:
+ * not sent (not online, no sweatbox there, too long or empty, too many wait).
+ * Nothing waits for a lost connection to come back: it is refused. */
+OA_API uint32_t oa_sweatbox_command(oa *k, uint64_t aircraft, const char *line);
+/* Store a file in the server's library (data is copied, and goes as it is:
+ * the server knows the formats apart), or fetch one, which comes in openfsd's
+ * own format. The numbers are like a command's; the answer to a file the
+ * server does not take says what is wrong with it, a line for each problem.
+ * The name is without an extension. */
+OA_API uint32_t oa_sweatbox_upload(oa *k, int32_t kind, const char *name, const void *data, size_t n);
+OA_API uint32_t oa_sweatbox_download(oa *k, int32_t kind, const char *name);
+/* Give up a file on its way: its last line says so. Nothing happens when it
+ * is not on its way (any more). */
+OA_API void oa_sweatbox_cancel(oa *k, uint32_t cmd);
+/* How far one of these numbers is. Of the newest 64. */
+OA_API void oa_sweatbox_progress(oa *k, uint32_t cmd, oa_sbx_progress *out);
+/* A file that was fetched, once its progress is DONE: 1, copied to out and
+ * forgotten here; 0, not there; -1, cap is too small. *n is its size. The
+ * newest four wait. */
+OA_API int oa_sweatbox_take(oa *k, uint32_t cmd, void *out, size_t cap, size_t *n);
+
+/* The commands: 0 and *out, or -1 when i is past the last one. */
+OA_API int oa_sweatbox_help(size_t i, oa_sbx_command *out, size_t item);
+/* What an instructor is likely to tell this aircraft now, the likeliest
+ * first: fills up to cap and returns how many there are. */
+OA_API size_t oa_sweatbox_actions(const oa_sbx_aircraft *ac, size_t ac_size, oa_sbx_action *out, size_t item,
+                                  size_t cap);
+/* Ways to go on with a line at the byte `cursor`, the likeliest first: fills
+ * up to cap and returns how many it filled. aircraft: the one the line would
+ * be sent for, 0. */
+OA_API size_t oa_sweatbox_complete(oa *k, uint64_t aircraft, const char *line, size_t cursor,
+                                   oa_sbx_completion *out, size_t item, size_t cap);
 
 #ifdef __cplusplus
 }

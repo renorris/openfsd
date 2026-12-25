@@ -71,7 +71,8 @@ namespace Openfsd.Adapters
 
     public enum OaEventType
     {
-        Connecting = 1, Online, Reconnecting, Offline, PeerAppear, PeerRenamed, PeerChanged, PeerLeave, Position, Message
+        Connecting = 1, Online, Reconnecting, Offline, PeerAppear, PeerRenamed, PeerChanged, PeerLeave, Position, Message,
+        Sweatbox // Code: OaSbxState; Flags: 1 this account may operate, 2 administer
     }
 
     public static class OaOffline
@@ -179,6 +180,7 @@ namespace Openfsd.Adapters
         public OaEventType Type;
         public int Code;
         public int Error;
+        public int Flags;
         public bool Again;       // Online after Reconnecting: the client was connected all along
         public ulong Session;
         public OaPeer Peer;      // peer events and Position

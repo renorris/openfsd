@@ -31,6 +31,7 @@
     X(v2_fsdmap)    \
     X(v2_sweatbox)  \
     X(sbx_cmd)      \
+    X(sbx_files)    \
     X(v2)           \
     X(transport)    \
     X(udp)          \
@@ -55,9 +56,12 @@
     X(gui_update)   \
     X(gui_clients)  \
     X(gui_input)    \
+    X(gui_sbxview)  \
+    X(gui_filelist) \
     X(gui_icon)     \
     X(adapter)          \
     X(adapter_start)    \
+    X(adapter_sweatbox) \
     X(adapter_native)
 
 #define X(name) void suite_##name(void);
