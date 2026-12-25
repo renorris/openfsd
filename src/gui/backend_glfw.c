@@ -51,6 +51,8 @@ struct vtx_align { /* for the vertex's alignment, as NK_ALIGNOF finds it */
     struct vtx v;
 };
 
+#define DROPS 16
+
 struct gb {
     GLFWwindow *win;
     struct nk_context ctx;
@@ -69,6 +71,8 @@ struct gb {
     unsigned events;
     gin in;
     char *clip; /* the last copied text */
+    char *drop[DROPS]; /* files dropped on the window, oldest first */
+    int ndrop;
 };
 
 static float window_scale(gb *b)
@@ -187,6 +191,36 @@ static void key(gb *b, enum nk_keys k, int action)
     put(b, kind, (int)k, action != GLFW_RELEASE, 0, 0);
 }
 
+/* A shortcut (input.h), or 0: letters by what is on the key, not where it is. */
+static int chord_of(int k, int scancode, int cmd)
+{
+    const char *z;
+    if (k == GLFW_KEY_ESCAPE)
+        return GK_ESC;
+    if (k == GLFW_KEY_PAUSE)
+        return GK_PAUSE;
+    if (k == GLFW_KEY_INSERT)
+        return GK_INSERT;
+    if (k >= GLFW_KEY_F1 && k <= GLFW_KEY_F12)
+        return GK_F1 + (k - GLFW_KEY_F1);
+    if (!cmd)
+        return 0;
+    if (k >= GLFW_KEY_0 && k <= GLFW_KEY_9)
+        return '0' + (k - GLFW_KEY_0);
+    if (k >= GLFW_KEY_KP_0 && k <= GLFW_KEY_KP_9)
+        return '0' + (k - GLFW_KEY_KP_0);
+    if (k == GLFW_KEY_SPACE)
+        return ' ';
+    z = glfwGetKeyName(k, scancode);
+    if (z != NULL && z[0] != '\0' && z[1] == '\0') {
+        if (z[0] >= 'a' && z[0] <= 'z')
+            return z[0] - 'a' + 'A';
+        if (z[0] > ' ' && z[0] < 0x7F)
+            return z[0];
+    }
+    return 0;
+}
+
 static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
 {
     gb *b = glfwGetWindowUserPointer(w);
@@ -195,8 +229,14 @@ static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
 #else
     int cmd = (mods & GLFW_MOD_CONTROL) != 0;
 #endif
-    (void)scancode;
     b->events++;
+    if (action != GLFW_RELEASE) {
+        int c = chord_of(k, scancode, cmd);
+        /* copy, paste, cut, select all and undo are the widgets' */
+        if (c != 0 && c != 'C' && c != 'V' && c != 'X' && c != 'A' && c != 'Z')
+            put(b, GIN_CHORD, c, (cmd ? GK_MOD_CMD : 0) | (mods & GLFW_MOD_SHIFT ? GK_MOD_SHIFT : 0) |
+                                     (mods & GLFW_MOD_ALT ? GK_MOD_ALT : 0), 0, 0);
+    }
     switch (k) {
     case GLFW_KEY_DELETE: key(b, NK_KEY_DEL, action); break;
     case GLFW_KEY_ENTER:
@@ -308,6 +348,21 @@ static void on_scale(GLFWwindow *w, float xs, float ys)
     gb *b = glfwGetWindowUserPointer(w);
     (void)xs;
     (void)ys;
+    b->events++;
+}
+
+static void on_drop(GLFWwindow *w, int n, const char **paths)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    int i;
+    for (i = 0; i < n && b->ndrop < DROPS; i++) {
+        size_t len = strlen(paths[i]);
+        char *z = malloc(len + 1u);
+        if (z == NULL)
+            break;
+        memcpy(z, paths[i], len + 1u);
+        b->drop[b->ndrop++] = z;
+    }
     b->events++;
 }
 
@@ -442,6 +497,7 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
     glfwSetWindowRefreshCallback(b->win, on_refresh);
     glfwSetWindowFocusCallback(b->win, on_focus);
     glfwSetWindowContentScaleCallback(b->win, on_scale);
+    glfwSetDropCallback(b->win, on_drop);
     nk_input_begin(&b->ctx);
     b->events = 1;
     return b;
@@ -478,12 +534,37 @@ void gb_close(gb *b)
         glfwDestroyWindow(b->win);
     glfwTerminate();
     free(b->clip);
+    while (b->ndrop > 0)
+        free(b->drop[--b->ndrop]);
     free(b);
 }
 
 struct nk_context *gb_nk(gb *b) { return &b->ctx; }
 
 int gb_should_close(const gb *b) { return glfwWindowShouldClose(b->win); }
+void gb_keep_open(gb *b) { glfwSetWindowShouldClose(b->win, GLFW_FALSE); }
+
+int gb_chord(const gb *b, int *mods)
+{
+    *mods = b->in.mods;
+    return b->in.chord;
+}
+
+int gb_dropped(gb *b, char *out, size_t cap)
+{
+    size_t n;
+    int ok;
+    if (b->ndrop == 0)
+        return 0;
+    n = strlen(b->drop[0]);
+    ok = n + 1u <= cap;
+    if (ok)
+        memcpy(out, b->drop[0], n + 1u);
+    free(b->drop[0]);
+    b->ndrop--;
+    memmove(&b->drop[0], &b->drop[1], (size_t)b->ndrop * sizeof b->drop[0]);
+    return ok ? 1 : gb_dropped(b, out, cap);
+}
 
 const struct nk_user_font *gb_font(const gb *b, int which)
 {

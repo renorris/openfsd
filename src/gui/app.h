@@ -2,10 +2,11 @@
 /* SPDX-License-Identifier: MIT */
 
 /* openfsd-client's kinds of process (docs/client.md): the launcher
- * (launcher.c), a map window (mapwin.c) and the sign-in check (signin.c).
+ * (launcher.c), a map window (mapwin.c), the sweatbox window (sbxwin.c) and
+ * the sign-in check (signin.c).
  * main.c reads the command line into gopts and runs one of them. The
  * launcher starts the others as processes of their own: this binary with
- * --map or --sign-in, the password on stdin.
+ * --map, --sweatbox or --sign-in, the password on stdin.
  */
 #ifndef OPENFSD_GUI_APP_H
 #define OPENFSD_GUI_APP_H
@@ -44,10 +45,16 @@ typedef struct {
     int have_center, have_range;
     double lat, lon, range;
     const char *select, *tune;
+    /* the sweatbox window (sbxwin.h) */
+    int sweatbox;
+    int tab;                 /* SBW_*, or -1: the one it had */
+    const char *file[8];     /* to open */
+    int nfile;
 } gopts;
 
 int launcher_run(const gopts *o);
 int mapwin_run(const gopts *o);
+int sbxwin_run(const gopts *o);
 enum { SIGNIN_REFUSED = 1, SIGNIN_UNREACHABLE = 4 }; /* its exit codes, besides 0 and 2 (usage) */
 int signin_run(const gopts *o);
 int look_run(const gopts *o); /* 0, or SIGNIN_UNREACHABLE */

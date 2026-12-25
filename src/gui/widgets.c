@@ -363,6 +363,15 @@ nk_flags gw_edit(struct nk_context *ctx, char *text, int cap, nk_plugin_filter f
     return fl;
 }
 
+void gw_edit_focus(struct nk_context *ctx, const char *text, size_t select)
+{
+    struct nk_window *w = ctx->current;
+    nk_edit_focus(ctx, 0);
+    w->edit.cursor = w->edit.sel_start = w->edit.sel_end = nk_utf_len(text, (int)(select ? select : strlen(text)));
+    if (select)
+        w->edit.sel_start = 0;
+}
+
 /* The text Nuklear edits is all stars; the change tells where characters
  * went in (the first non-star) or came out (at the cursor), and the same
  * change is made to the password. */
@@ -488,6 +497,59 @@ float gw_pill(struct nk_command_buffer *cv, float x, float y, const char *z, con
     return w;
 }
 
+void gw_at(struct nk_context *ctx, struct nk_rect r)
+{
+    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, r));
+}
+
+int gw_part_begin(struct nk_context *ctx, const char *id, struct nk_rect r, struct nk_color bg, float pad, int scroll)
+{
+    gw_at(ctx, r);
+    gw_push_bg(ctx, bg);
+    nk_style_push_vec2(ctx, &ctx->style.window.group_padding, nk_vec2(pad, pad));
+    if (nk_group_begin(ctx, id, scroll ? 0 : NK_WINDOW_NO_SCROLLBAR))
+        return 1;
+    nk_style_pop_vec2(ctx);
+    gw_pop_bg(ctx);
+    return 0;
+}
+
+void gw_part_end(struct nk_context *ctx)
+{
+    nk_group_end(ctx);
+    nk_style_pop_vec2(ctx);
+    gw_pop_bg(ctx);
+}
+
+void gw_mute_begin(struct nk_context *ctx, gw_mute *m, int all)
+{
+    struct nk_input *in = &ctx->input;
+    int i;
+    m->in = *in;
+    m->used = 1;
+    for (i = 0; i < NK_BUTTON_MAX; i++) {
+        in->mouse.buttons[i].down = nk_false;
+        in->mouse.buttons[i].clicked = 0;
+        in->mouse.buttons[i].clicked_pos = nk_vec2(-1e4f, -1e4f);
+    }
+    in->mouse.pos = in->mouse.prev = nk_vec2(-1e4f, -1e4f);
+    in->mouse.delta = in->mouse.scroll_delta = nk_vec2(0.0f, 0.0f);
+    if (!all)
+        return;
+    for (i = 0; i < NK_KEY_MAX; i++) {
+        in->keyboard.keys[i].down = nk_false;
+        in->keyboard.keys[i].clicked = 0;
+    }
+    in->keyboard.text_len = 0;
+}
+
+void gw_mute_end(struct nk_context *ctx, gw_mute *m)
+{
+    if (m->used)
+        ctx->input = m->in;
+    m->used = 0;
+}
+
 void gw_push_bg(struct nk_context *ctx, struct nk_color c)
 {
     nk_style_push_style_item(ctx, &ctx->style.window.fixed_background, nk_style_item_color(c));
@@ -529,6 +591,7 @@ void gw_input(struct nk_context *ctx, gin *g)
         case GIN_KEY:
         case GIN_MOD: nk_input_key(ctx, (enum nk_keys)e.code, e.down != 0); break;
         case GIN_TEXT: nk_input_unicode(ctx, (nk_rune)e.code); break;
+        case GIN_CHORD: break; /* the window asks for it (gin.chord) */
         }
     }
 }
