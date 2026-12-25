@@ -294,4 +294,8 @@ void es_ui_init(void)
         oan_log("ui: the connect dialog stays as it is");
     if (oan_title_add("#32770", "EuroScope v", net[0] ? net : "openfsd") != 0)
         oan_log("ui: the window title stays as it is");
+    /* It has no menu bar. Its main window has the title bar's menu, also while that bar is hidden (Alt+Space). */
+    oan_sweatbox_use();
+    if (oan_sweatbox_entry("#32770", "EuroScope v", OAN_MENU_SYSTEM) != 0)
+        oan_log("ui: no entry for the sweatbox");
 }

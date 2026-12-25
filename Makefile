@@ -95,12 +95,8 @@ GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 GUI_CORE_SRC += src/gui/input.c
 # the sweatbox window, the pure half: its map's geometry, file names
 GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c
-# its editors without their screens; edstub.c stands in for the route planner while that is not there (also below)
+# its editors without their screens
 GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
-ED_WAY = $(wildcard src/sweatbox/way.c)
-ifeq ($(ED_WAY),)
-GUI_CORE_SRC += src/gui/edstub.c
-endif
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
@@ -153,7 +149,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -360,7 +356,9 @@ NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/c
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
                 $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/gate.o $(BUILD)/adapters/native/scan.o \
-                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o
+                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o \
+                $(BUILD)/adapters/native/sweatbox.o $(BUILD)/adapters/native/sweatbox_win.o \
+                $(BUILD)/adapters/native/sweatbox_file.o $(BUILD)/adapters/native/sweatbox_view.o
 NATIVE_LAUNCH = $(NATIVE_COMMON) $(BUILD)/adapters/native/find.o $(BUILD)/adapters/native/inject.o
 NATIVE_OBJ    = $(sort $(NATIVE_HOST) $(NATIVE_LAUNCH) $(BUILD)/adapters/native/launch.o)
 $(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isystem third_party/minhook/include
@@ -383,7 +381,11 @@ $(BUILD)/launch-res.o: adapters/native/launch.rc adapters/native/launch.manifest
 	@mkdir -p $(dir $@)
 	$(WINDRES) -I adapters/native -o $@ $<
 
-native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o
+$(BUILD)/sweatbox-res.o: adapters/native/sweatbox.rc adapters/native/sweatbox.manifest
+	@mkdir -p $(dir $@)
+	$(WINDRES) -I adapters/native -o $@ $<
+
+native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o $(BUILD)/sweatbox-res.o
 
 # SSE arithmetic: a client may run its threads with the x87 unit in single
 # precision. The stack is realigned: the client's compiler keeps it at 4 bytes.
@@ -422,14 +424,10 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
               src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c
 # the sweatbox window
-SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c \
-              src/gui/filebox.c
+SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
+              src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
-$(BUILD)/tests/unit/test_gui_aptedit.o: $(ED_WAY)
-ifeq ($(ED_WAY),)
-$(BUILD)/tests/unit/test_gui_aptedit.o: ALL_CFLAGS += -DSBX_NO_WAY
-endif
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
 ifeq ($(GUI_OS),)
@@ -524,7 +522,6 @@ SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui bench desk)
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute) \
-                $(filter $(BUILD)/src/gui/edstub.o,$(GUI_CORE_OBJ)) \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
@@ -629,6 +626,10 @@ $(BUILD)/%.o: %.c
 
 contract: $(BIN)
 	python3 tests/contract/openapi_check.py ./$(BIN)
+
+# The schemas of the sweatbox's files (docs/schemas/) against the unit tests' files. Needs jsonschema (pip).
+schemas-check:
+	python3 tests/contract/schema_check.py
 
 crash-test: $(BIN)
 	python3 tests/crash/crash_restart.py ./$(BIN)

@@ -15,6 +15,7 @@
 #include "gate.h"
 #include "guard.h"
 #include "hook.h"
+#include "sweatbox_int.h"
 #include "ui_int.h"
 #include "wire.h"
 
@@ -115,6 +116,7 @@ void oan_disable(const char *why)
         oan_log("adapter: turned off: %s", why);
         InterlockedExchange(&why_done, 1);
         oan_ui_off();
+        oan_sweatbox_off();
         if (kick_event != NULL)
             SetEvent(kick_event);
         nudge();
@@ -357,13 +359,15 @@ static void drain(void)
     post p;
     int more = 1;
     InterlockedExchange(&wake_pending, 0);
+    if (t0 - ui_last >= 1000u && off != 3) {
+        ui_last = t0;
+        if (off == 0)
+            oan_ui_home();
+        oan_sweatbox_home();
+    }
     if (off != 0) {
         tell_disabled();
         return;
-    }
-    if (t0 - ui_last >= 1000u) {
-        ui_last = t0;
-        oan_ui_home();
     }
     if (!started) {
         started = 1;
@@ -543,6 +547,7 @@ static VOID WINAPI on_exit_process(LONG status)
         InterlockedExchange(&ending, 1); /* nobody is told anything now */
         oan_gates_close(); /* what the client still saves on its way out must not be the account */
         InterlockedExchange(&off, 3); /* passes behave like the originals from here on */
+        oan_sweatbox_end(); /* before the session is */
         SetEvent(quit_event);
         /* Done is not enough: when Windows has to kill a thread of ours that is
          * just starting or ending, it can leave out the last call to every DLL
