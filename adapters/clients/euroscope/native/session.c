@@ -707,6 +707,12 @@ void es_on_event(const oa_event *ev)
     case OA_EV_OFFLINE:
         on_offline(ev);
         return;
+    case OA_EV_SWEATBOX: {
+        const char *news = oan_sweatbox_news();
+        if (news != NULL)
+            es_say(news);
+        return;
+    }
     default: break;
     }
     if (g.state != S_ON)

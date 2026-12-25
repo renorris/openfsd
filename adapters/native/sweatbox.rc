@@ -1,0 +1,7 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
+// Version 6 of the common controls for the sweatbox's window alone (sweatbox_win.c asks for it by this
+// number). Windows does not look at it by itself: the client keeps the controls it was made with.
+#include <winuser.h>
+101 RT_MANIFEST "sweatbox.manifest"
