@@ -2479,6 +2479,11 @@ An aircraft's pitch, bank, and heading are encoded into a single unsigned 32-bit
 
 - Callsign reserved for some flightplan transactions.
 
+#### `SWEATBOX`
+
+- Callsign reserved for the desk of the [sweatbox](sweatbox.md): private messages to it are commands. It is online
+  while the sweatbox is switched on.
+
 #### `@94835`
 
 - Special frequency telling the server to broadcast to all in-range ATC clients.
