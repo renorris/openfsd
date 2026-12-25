@@ -615,13 +615,35 @@ void edd_transfers(edd *d)
     }
 }
 
-static const char OFF_LINE[] = "This window has no connection to a server, or no right to use its sweatbox.";
+/* Why nothing can go to the server now, or into the session. "": it can. */
+static const char *why_not(const edd *d, int session)
+{
+    const sbxc_view *v = sbxc_get(sbw_box(d->w));
+    if (d->up || d->use)
+        return "The last one is still on its way.";
+    switch (sbw_net(d->w, NULL)) {
+    case SBW_NO_NET: return "This window was opened without a network.";
+    case SBW_CONNECTING: return "There is no connection to the server yet.";
+    case SBW_ONLINE: break;
+    default: return "There is no connection to the server.";
+    }
+    switch (v->state) {
+    case SBXC_READY: break;
+    case SBXC_UNSUPPORTED: return "This server has no sweatbox.";
+    case SBXC_OFF: return "The sweatbox of this server is switched off.";
+    case SBXC_FORBIDDEN: return "Your account may not use the sweatbox of this server.";
+    default: return "The server has not answered yet.";
+    }
+    if (!sbw_can_send(d->w))
+        return "There is no connection to the server.";
+    return session && sbxc_current(sbw_box(d->w)) == NULL ? "Join a session first, in the tab Control." : "";
+}
 
 void edd_use_button(edd *d, struct nk_rect r, const char *label)
 {
-    int on = sbw_can_send(d->w);
-    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading" : label, EDK_PRIMARY, on && !d->up && !d->use,
-                   on ? "Save it there and load it into the session in one step" : OFF_LINE))
+    const char *why = why_not(d, 1);
+    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading" : label, EDK_PRIMARY, why[0] == '\0',
+                   why[0] ? why : "Save it there and load it into the session in one step"))
         to_server(d, 1);
 }
 
@@ -629,15 +651,15 @@ void edd_server(edd *d, int id)
 {
     edk *k = d->k;
     struct nk_rect r;
-    int on = sbw_can_send(d->w);
+    const char *why = why_not(d, 0);
     char name[V2_SBX_FILENAME_MAX + 1];
     edk_head(k, "On the server");
     server_name(d, name);
     r = edk_row(k, "Name there");
     (void)edk_field(k, id, r, name, "", 0);
     r = edk_line(k, 28.0f);
-    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving" : "Save there", EDK_PLAIN, on && !d->up,
-                   on ? "Into the server's library, for everyone who may use its sweatbox" : OFF_LINE))
+    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving" : "Save there", EDK_PLAIN, why[0] == '\0',
+                   why[0] ? why : "Into the server's library, for everyone who may use its sweatbox"))
         to_server(d, 0);
     edd_use_button(d, edk_part(r, 1, 2), "Use in session");
 }

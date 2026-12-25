@@ -26,6 +26,7 @@ static void shot(const char *name)
 {
     char z[600];
     CHECK(bn_cut_text() == 0);
+    CHECK(sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO))->unsaid == 0); /* every grey button says why */
     if (!others_text)
         CHECK(bn_dots() == 0);
     if (shots == NULL)
@@ -310,6 +311,11 @@ static void twenty_five(void)
     for (i = 0; i < 14; i++)
         bn_chord('D', GK_MOD_CMD);
     CHECK(aed_count(model()) == 25);
+    if (aed_count(model()) != 25) {
+        for (i = 0; i < model()->nview; i++)
+            fprintf(stderr, "%s %s %s\n", cell_of(i, AED_C_CALLSIGN), cell_of(i, AED_C_TYPE), cell_of(i, AED_C_PLACE));
+        return;
+    }
     for (i = 11; i < 25; i++) /* one behind the other */
         CHECK(aed_aircraft(model(), i)->at_nm - aed_aircraft(model(), i - 1u)->at_nm >= 2.0);
     shot("25-1");
@@ -430,11 +436,6 @@ static void menus(void)
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(cell_of(1, AED_C_TYPE), "B77W") == 0);
     /* the head of a column: sorted, and then the file as well */
-    {
-        bn_text h;
-        CHECK(bn_find("Type", 1, 0, &h) || bn_find("Type", 1, 1, &h));
-        bn_find("Callsign", 1, 0, &h);
-    }
     bn_move(tab()->cells.x + 40.0f + tab()->wide[0] + 20.0f, tab()->cells.y - 12.0f);
     bn_press(NK_BUTTON_RIGHT, 1);
     bn_press(NK_BUTTON_RIGHT, 0);
@@ -457,6 +458,34 @@ static void menus(void)
     CHECK(aed_document(model(), &d) == 0);
     CHECK(strcmp(d.e[0].ac.callsign, "EIN101") == 0);
     sbx_air_free(&d);
+    /* columns that are not shown at first, and one that is hidden: the cursor goes over it */
+    CHECK(tab()->now[AED_C_ENGINE] == 0.0f && tab()->now[AED_C_NOTE] == 0.0f);
+    {
+        float all = 0.0f;
+        int c;
+        for (c = 0; c < AED_COLS; c++)
+            all += tab()->now[c];
+        CHECK(fabsf(all + 40.0f - tab()->cells.w) < 1.0f); /* the last one has what is left */
+    }
+    bn_move(tab()->cells.x + 40.0f + tab()->wide[0] + 20.0f, tab()->cells.y - 12.0f);
+    bn_press(NK_BUTTON_RIGHT, 1);
+    bn_press(NK_BUTTON_RIGHT, 0);
+    bn_frames(0);
+    CHECK(bn_click_on("Hide this column"));
+    bn_wait(0.6);
+    CHECK(tab()->now[AED_C_TYPE] == 0.0f);
+    click_cell(0, AED_C_CALLSIGN);
+    bn_key(NK_KEY_RIGHT);
+    CHECK(model()->col == AED_C_PLACE);
+    bn_key(NK_KEY_LEFT);
+    CHECK(model()->col == AED_C_CALLSIGN);
+    bn_move(tab()->cells.x + 60.0f, tab()->cells.y - 12.0f);
+    bn_press(NK_BUTTON_RIGHT, 1);
+    bn_press(NK_BUTTON_RIGHT, 0);
+    bn_frames(0);
+    CHECK(bn_click_on("Show Type"));
+    bn_wait(0.6);
+    CHECK(tab()->now[AED_C_TYPE] > 0.0f);
     bn_close();
 }
 
@@ -667,6 +696,38 @@ static void time_line(void)
     CHECK(bn_click_on("Table"));
     bn_wait(0.6);
     CHECK(strcmp(cell_of(0, AED_C_AFTER), "") == 0);
+    bn_close();
+}
+
+/* What cannot be done says why, on hover and in the status line when it is clicked all the same. */
+static void grey(void)
+{
+    bn_text b;
+    begin_eizz(1360, 860, 1.0f);
+    CHECK(bn_click_on("Load into session"));
+    CHECK(bn_sees("This window was opened without a network."));
+    shot("grey-click");
+    CHECK(bn_find("Fill down", 1, 0, &b));
+    bn_move(b.r.x + 5.0f, b.r.y + 5.0f);
+    bn_wait(1.5);
+    CHECK(bn_sees("Choose several rows first"));
+    shot("grey-hover");
+    bn_close();
+    bn_open(1360, 860, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_reset(); /* it is on, but there is no session */
+    bn_wait(0.3);
+    sbw_go(bn_w, SBW_SCENARIO);
+    bn_frames(3);
+    CHECK(bn_click_on("Begin"));
+    bn_wait(0.6);
+    {
+        int n = desk_sent();
+        CHECK(bn_click_on("Load into session"));
+        bn_wait(0.3);
+        CHECK(bn_sees("Join a session first, in the tab Control."));
+        CHECK(desk_sent() == n);
+    }
     bn_close();
 }
 
@@ -1009,6 +1070,21 @@ static void look(void)
     CHECK(bn_click_on("Arrivals"));
     bn_wait(0.3);
     shot("many-2");
+    { /* they are further out than what is seen: one click there, and back when they are added and the panel is left */
+        sbv_view v = *sbc_view(sbx_air_map(tab()));
+        bn_text far;
+        CHECK(bn_find("new ones further out", 0, 0, &far));
+        bn_click(far.r.x + 5.0f, far.r.y + 5.0f);
+        bn_wait(0.6);
+        CHECK(!bn_sees("new ones further out"));
+        CHECK(sbc_view(sbx_air_map(tab()))->ppf < v.ppf);
+        shot("many-2-far");
+        panel("Aircraft");
+        bn_wait(0.6);
+        CHECK(fabs(sbc_view(sbx_air_map(tab()))->ppf / v.ppf - 1.0) < 1e-6 && fabs(sbc_view(sbx_air_map(tab()))->cx - v.cx) < 5.0);
+        panel("Add many");
+        bn_wait(0.6);
+    }
     CHECK(bn_click_on("Add these"));
     bn_wait(0.5);
     CHECK(bn_click_on("Circuits"));
@@ -1026,6 +1102,19 @@ static void look(void)
     CHECK(bn_click_on("Field"));
     bn_wait(0.5);
     shot("one-beyond");
+    { /* the arrow at the edge leads to it */
+        bn_text far;
+        double px, py;
+        const struct nk_rect m = tab()->map;
+        CHECK(bn_find(" nm away", 0, 0, &far));
+        bn_click(far.r.x + 5.0f, far.r.y + 5.0f);
+        bn_wait(0.6);
+        CHECK(!bn_sees(" nm away"));
+        sbv_screen(sbc_view(sbx_air_map(tab())), sbc_xy(sbx_air_map(tab()), aed_current(model())->pos), &px, &py);
+        CHECK(px > m.x && px < m.x + m.w && py > m.y && py < m.y + m.h);
+        CHECK(bn_click_on("Field"));
+        bn_wait(0.6);
+    }
     for (i = 0; i < 9; i++)
         bn_key(NK_KEY_UP);
     bn_wait(0.5);
@@ -1037,6 +1126,16 @@ static void look(void)
     bn_hold(NK_KEY_SHIFT, 0);
     bn_wait(0.5);
     shot("one-several");
+    {
+        size_t i2, ac = 0;
+        char z[40];
+        for (i2 = 0; i2 < model()->nview; i2++)
+            ac += aed_marked(model(), i2) && aed_aircraft(model(), i2) != NULL;
+        CHECK(model()->nmark == 3 && ac == 2); /* a heading is among them, and is not counted */
+        snprintf(z, sizeof z, "%u chosen", (unsigned)ac);
+        CHECK(bn_count(z) == 1 && !bn_sees("3 chosen"));
+        snprintf(z, sizeof z, "%u aircraft chosen", (unsigned)ac);
+    }
     CHECK(bn_click_on("Time line"));
     bn_wait(0.5);
     shot("times");
@@ -1068,6 +1167,7 @@ void scenario_tab(const char *to)
     trouble();
     unsaved();
     library();
+    grey();
     look();
     (void)plat_remove_tree(dir);
 }

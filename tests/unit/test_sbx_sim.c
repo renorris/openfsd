@@ -169,7 +169,7 @@ static void test_types(void)
             if (colon != NULL)
                 *colon = '\0';
             t = sbx_type_find(one);
-            if (t == NULL || strcmp(t->icao, one) != 0 || fleet_share(line, t) == 0)
+            if (t == NULL || strcmp(t->icao, one) != 0 || sbx_type_share(line, t) == 0)
                 t_fail(__FILE__, __LINE__, "%s of %s", one, line);
         }
     }
@@ -192,7 +192,7 @@ static void test_types(void)
             n++;
             narrow += strcmp(t->icao, "A320") == 0 || strcmp(t->icao, "B738") == 0;
             if (t->engine == 'J' || t->engine == 'T')
-                T_ASSERT(fleet_share(al, t) > 0 && !type_private(t));
+                T_ASSERT(sbx_type_share(al, t) > 0 && !type_private(t));
         }
     }
     T_ASSERT(n > 200 && narrow > n / 8u);
