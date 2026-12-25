@@ -290,6 +290,11 @@ namespace Openfsd.Adapters
                         ((int*)m.LParam)[7] = s.Height;
                     }
                     return;
+                case SbxNative.WM_ACTIVATE:
+                    base.WndProc(ref m);
+                    if (((long)m.WParam & 0xFFFF) != 0 && place.OnTop && !IsOnTop)
+                        KeepOnTop(true);
+                    return;
                 case SbxNative.WM_DPICHANGED:
                     var r = *(SbxNative.RECT*)m.LParam;
                     NewDpi((int)((long)m.WParam >> 16 & 0xFFFF));
@@ -315,12 +320,15 @@ namespace Openfsd.Adapters
             bold?.Dispose();
         }
 
+        private bool IsOnTop { get { return (SbxNative.GetWindowLongW(Handle, -20) & 8) != 0; } } // WS_EX_TOPMOST
+
+        // Windows may refuse it to a program that is not in front: once more when the window is activated.
         private void KeepOnTop(bool on)
         {
             place.OnTop = on;
             TopMost = on;
             SbxNative.SetWindowPos(Handle, (IntPtr)(on ? -1 : -2), 0, 0, 0, 0, 0x13); // NOSIZE, NOMOVE, NOACTIVATE
-            if ((SbxNative.GetWindowLongW(Handle, -20) & 8) != 0 != on)
+            if (IsOnTop != on)
                 host.Log.Write("sweatbox: Windows does not " + (on ? "keep" : "stop keeping") + " the window on top");
         }
 

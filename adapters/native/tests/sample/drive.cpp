@@ -692,14 +692,21 @@ static void sizes(void)
 
 static bool topmost(HWND h) { return (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
 
+// What Windows does here with any window: it refuses this to a program that is not in front, which another
+// program on the desktop can bring about at any moment. It is not the adapter's fault then.
+static bool any_on_top(void)
+{
+    HWND any = CreateWindowExW(0, L"Static", L"any", WS_POPUP | WS_VISIBLE, 0, 0, 40, 40, NULL, NULL, NULL, NULL);
+    SetWindowPos(any, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    bool is = topmost(any);
+    DestroyWindow(any);
+    return is;
+}
+
 static void again(void)
 {
     RECT was = {}, now = {};
-    // First what Windows does here with any window: it is not the adapter's fault if that is no.
-    HWND any = CreateWindowExW(0, L"Static", L"any", WS_POPUP | WS_VISIBLE, 0, 0, 40, 40, NULL, NULL, NULL, NULL);
-    BOOL done = SetWindowPos(any, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    say("Windows keeps any window on top", topmost(any), std::to_string(done) + " " + std::to_string(GetLastError()));
-    DestroyWindow(any);
+    say("Windows keeps any window on top", any_on_top());
     SendMessageW(part(OSW_ON_TOP), BM_CLICK, 0, 0);
     if (SendMessageW(part(OSW_ON_TOP), BM_GETCHECK, 0, 0) != BST_CHECKED) { // it does that only in a window that is active
         SendMessageW(part(OSW_ON_TOP), BM_SETCHECK, BST_CHECKED, 0);
@@ -714,7 +721,10 @@ static void again(void)
     say("the menu bar opens it too", until([] { return win() != NULL && part(OSW_HINT) != NULL; }));
     until([&] { return GetWindowRect(win(), &now) && EqualRect(&was, &now); }, 2000);
     say("where it was", EqualRect(&was, &now), std::to_string(now.left) + " " + std::to_string(now.top) + " " + std::to_string(now.right));
-    say("on top as before", until([] { return topmost(win()); }), std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
+    say("on top as before", until([] { return topmost(win()); }) || !any_on_top(), std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
+    SetWindowPos(win(), HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SendMessageW(win(), WM_ACTIVATE, WA_ACTIVE, 0);
+    say("on top again when it is used", topmost(win()) || !any_on_top(), std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
     HWND h = win();
     open_window();
     say("a second time it is the same window", win() == h);
