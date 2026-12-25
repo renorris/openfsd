@@ -1746,3 +1746,15 @@ void sbc_end(sbc *c)
 }
 
 sbc_stats sbc_stat(const sbc *c) { return c->stat; }
+
+void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col),
+                   void *ud)
+{
+    size_t i;
+    for (i = 0; i < c->it.n; i++) {
+        const item *it = &ITEM(c)[i];
+        if (it->kind == I_TEXT)
+            fn(ud, DP(c)[it->n].x, DP(c)[it->n].y, DP(c)[it->n + 1u].x, DP(c)[it->n + 1u].y,
+               (const char *)c->text.v + it->first, it->col);
+    }
+}

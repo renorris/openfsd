@@ -1,0 +1,66 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The sweatbox window without a display: the real screens (gui/sbxwin.h), the
+ * real fonts and widgets, input as the window's queue delivers it, and frames
+ * drawn by the processor when a picture is wanted. The server is played by
+ * desk.c. tests/gui/sbxui.c has the tests.
+ *
+ * One bench at a time: it is static.
+ */
+#ifndef OPENFSD_TESTS_GUI_BENCH_H
+#define OPENFSD_TESTS_GUI_BENCH_H
+
+#include "gui/sbxwin.h"
+
+/* ---- checks ---- */
+extern int bn_checks, bn_fails;
+void bn_check(int ok, const char *file, int line, const char *what);
+#define CHECK(x) bn_check((x) != 0, __FILE__, __LINE__, #x)
+
+/* ---- the window ---- */
+extern sbw *bn_w;                 /* the window */
+extern struct nk_context bn_ctx;
+extern double bn_now;             /* its clock, seconds */
+
+/* A new window of w x h units at a scale, offline; conf: its settings file or "". */
+void bn_open(int w, int h, float scale, const char *conf);
+void bn_close(void);
+void bn_resize(int w, int h);
+void bn_net(int net, const char *reason); /* SBW_*; online: the desk answers */
+/* Draw frames of 1/60 s: with n == 0, until all input is used up and two more. */
+void bn_frames(int n);
+void bn_wait(double seconds);     /* frames for that long */
+void bn_frame_s(double s);        /* the time between frames, 1/60 at first: a slow machine */
+/* A picture of the last frame. 0 or -1. */
+int bn_shot(const char *path);
+
+/* ---- a person ---- */
+void bn_move(float x, float y);
+void bn_press(int button, int down);  /* 0 left, 1 right (NK_BUTTON_*) */
+void bn_click(float x, float y);      /* move, press, let go; then bn_frames(0) */
+void bn_drag(float x0, float y0, float x1, float y1);
+void bn_wheel(float by);
+void bn_type(const char *z);          /* characters; then bn_frames(0) */
+void bn_key(int nk_key);              /* NK_KEY_* */
+void bn_chord(int code, int mods);    /* GK_* */
+
+/* ---- what is on the screen: the text of the last frame ---- */
+typedef struct {
+    struct nk_rect r;   /* where */
+    struct nk_rect clip;
+    char text[256];
+    struct nk_color col;
+} bn_text;
+/* The nth text that is exactly z (exact 0: has z in it) and in view. 1 or 0. */
+int bn_find(const char *z, int exact, int nth, bn_text *out);
+int bn_sees(const char *z);           /* has it somewhere, on a part or on the map */
+int bn_count(const char *z);          /* how many texts are exactly z */
+int bn_click_on(const char *z);       /* the last text that is exactly z: 1, or 0 and a failed check */
+/* Text cut off at the side of what it is in, of the last frame: how many (they are printed). */
+int bn_cut_text(void);
+/* A sum over everything the last frame would draw: the same picture, the same number. */
+uint64_t bn_hash(void);
+size_t bn_vertices(void);
+
+#endif

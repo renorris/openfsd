@@ -157,5 +157,7 @@ typedef struct {
     size_t items, points, labels, shown;
 } sbc_stats;
 sbc_stats sbc_stat(const sbc *c);
+void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col),
+                   void *ud);
 
 #endif
