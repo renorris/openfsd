@@ -469,6 +469,7 @@ static void test_virtual(void)
     store_flightplan fp;
     char line[512];
     uint64_t id1, id2;
+    uint32_t slot;
     v2_msg m;
     int i;
     T_CASE("virtual sessions: they are online like anyone");
@@ -613,6 +614,26 @@ static void test_virtual(void)
     v2srv_get_stats(w->v, &st);
     T_EQ_INT(st.sessions, 3);
     T_EQ_INT(fsd_peer_count(w->e.srv), 3);
+
+    T_CASE("virtual sessions: one that cannot be freed yet is taken out once");
+    s1 = v_open(w, &o1, "SIM105", 53.4275, -6.2441);
+    s1->pending_jobs = 1;
+    slot = s1->slot;
+    v2s_virtual_close(s1, V2_UNBIND_LOGOFF, "done");
+    run(w, 1000);
+    T_ASSERT(world_get(w->v->wd, slot) == NULL && fsd_find(w->e.srv, slice_cstr("SIM105"), &on) != 0);
+    run(w, 10000);
+    s2 = v_open(w, &o2, "SIM105", 53.4275, -6.2441); /* the same name, and the place in the world that is free now */
+    T_EQ_INT(s2->slot, slot);
+    run(w, 1000);
+    s1->pending_jobs = 0;
+    run(w, 1000);
+    T_EQ_INT(w->v->nvirtual, 1);
+    T_ASSERT(world_get(w->v->wd, slot) != NULL && v2s_find(w->v, s2->id) == s2);
+    T_EQ_INT(fsd_find(w->e.srv, slice_cstr("SIM105"), &on), 0);
+    v2s_virtual_close(s2, V2_UNBIND_LOGOFF, "done");
+    run(w, 1000);
+    T_EQ_INT(w->v->nvirtual, 0);
 
     T_CASE("virtual sessions: the server stops");
     s1 = v_open(w, &o1, "SIM101", 53.4275, -6.2441);
