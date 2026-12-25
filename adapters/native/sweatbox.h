@@ -18,6 +18,8 @@
 #endif
 #include <windows.h>
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -45,7 +47,8 @@ typedef struct {
     int width, height;
     int taken;                           /* the bar's own cells need this much from the left: in a narrower window
                                           * the button is one row further down, so that it covers none of them */
-    COLORREF face, over, light, dark, text; /* over: under the mouse; light, dark: its left and upper, right and lower edge */
+    uint32_t face, over, light, dark, text; /* as RGB() makes them. over: under the mouse; light, dark: its left
+                                             * and upper, right and lower edge */
 } oan_sweatbox_look;
 int oan_sweatbox_button(const char *cls, const char *begins, const oan_sweatbox_look *look);
 
