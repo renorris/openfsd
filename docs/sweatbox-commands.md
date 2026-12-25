@@ -34,15 +34,16 @@ A command that cannot be done is refused with the reason, and the aircraft goes 
   and the first must meet where the aircraft is. At the end there may be a departure runway, a stand with `@`, or
   nothing: then it stops where the last one ends. After `hs` come runways, taxiways and hold points to stop at on the
   way. Before the departure runway it stops by itself, before other runways it does **not**, unless they are in the
-  list. Parked at a stand, it is deleted ([`autodel`](#simulation)). During the landing roll the command is kept for
-  when the runway is clear. Example: `taxi k c d 27 hs 33l`.
+  list. Parked at a stand, it is deleted ([`autodel`](#simulation)). Given on the landing roll or while it leaves the
+  runway, it stops clear of the runway first and goes on after `res`. With `nostop` it does not stop there.
+  Example: `taxi k c d 27 hs 33l`.
 - **`hold`**, also `stop`: stop taxiing, right here. Example: `hold`.
 - **`res`**: taxi on after `hold`, or cross what it holds short of. For the departure runway use `pos` or `cto`.
   Example: `res`.
 - **`cross RUNWAY|TAXIWAY`**: cross what it holds short of. Given before it is there, it does not stop at all.
   Example: `cross 27`.
-- **`nostop`**, also `nohold`: after landing, do not stop clear of the runway. It needs taxi instructions by then, given
-  on the landing roll. Example: `nostop`.
+- **`nostop`**, also `nohold`: after landing, do not stop clear of the runway, but taxi on. It needs taxi instructions
+  by then. Example: `nostop`.
 - **`pass`** (*new*): taxi on past the aircraft in the way, as if it were not there. Aircraft wait behind others by
   themselves ([`spacing`](#simulation)). Two that meet nose to nose say so, and one of them needs this or another way.
   Example: `pass`.

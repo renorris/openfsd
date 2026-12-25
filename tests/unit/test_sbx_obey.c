@@ -747,6 +747,7 @@ static void test_landing(void)
     sbx_sim *s = play_start(15);
     uint32_t id = play_add(s, "v s p 10R 6 C172");
     rwview rv;
+    unsigned i;
     T_CASE("land and hold short");
     T_EQ_INT(rw_find(&s->g, "10R", &rv), 0);
     NO(id, "lahso", "Must specify runway to hold short of.");
@@ -757,6 +758,30 @@ static void test_landing(void)
     UNTIL(id, SBX_ST_LANDING, 600);
     OK(id, "taxi b2 b f m g1 @GA1");
     play_run(s, 1);
+    sbx_sim_delete_all(s);
+    sbx_check_init(&play_check);
+    id = play_add(s, "v s p 10R 6 C172");
+    UNTIL(id, SBX_ST_CLEARING, 600);
+    OK(id, "taxi b2 b f m g1 @GA1");
+    T_EQ_STR(play_at(s, id)->status, "Leaving 10R");
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_CLEAR, 60);
+    T_ASSERT(strstr(play_heard, "Clear of runway 10R on B2.") != NULL);
+    play_run(s, 60);
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_CLEAR); /* until told */
+    OK(id, "res");
+    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    sbx_sim_delete_all(s);
+    sbx_check_init(&play_check);
+    id = play_add(s, "v s p 10R 6 C172");
+    UNTIL(id, SBX_ST_CLEARING, 600);
+    OK(id, "taxi b f m g1 @GA1");
+    OK(id, "nostop");
+    play_heard[0] = '\0';
+    for (i = 0; i < 300 && play_heard[0] == '\0'; i++)
+        play_step(s);
+    T_ASSERT(strstr(play_heard, "Clear of runway 10R on B2.") != NULL);
+    UNTIL(id, SBX_ST_TAXI, 10);
     sbx_sim_delete_all(s);
     sbx_check_init(&play_check);
     id = play_add(s, "i l j 28L 6 B738");
