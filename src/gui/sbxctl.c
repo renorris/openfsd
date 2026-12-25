@@ -799,7 +799,12 @@ int sct_next(const char **at, char to[16], char *cmd, size_t cap, char *err, siz
     const char *rest;
     while (*at != NULL) {
         size_t n;
+        const char *from = *at + strspn(*at, " \t");
         *at = sbx_cmd_split(*at, one, sizeof one);
+        if (one[0] == '\0' && from[0] != '\0' && from[0] != ';') { /* it did not fit */
+            copy(err, ecap, "That is too long.");
+            return -1;
+        }
         rest = one;
         if (sbx_cmd_address(one, cs, sizeof cs, &rest)) {
             copy(to, 16, cs);
