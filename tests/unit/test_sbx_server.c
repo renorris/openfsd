@@ -1517,6 +1517,82 @@ static void test_operators(void)
     w_free(w);
 }
 
+static void test_autosave(void)
+{
+    sw *w = w_new(30);
+    ucl *ins, *in2, *sup;
+    const sb_file *f;
+    sbx_sim_state st;
+    char line[64];
+    int i;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    in2 = w_client(w, CID_INS2, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, ins);
+    T_CASE("sweatbox autosave: the name is somebody else's already, or another session's");
+    T_EQ_INT(cmd(w, in2, "scenario eidw morning; save EIDW morning autosave; close"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "open EIDW morning; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "open \xc3\x9c" "bung 1/2; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+    v2c_stop(ins->c, w->sm.now);
+    run(w, 3590000);
+    T_EQ_INT((long long)w->v->sbx->nss, 3);
+    run(w, 20000);
+    T_EQ_INT((long long)w->v->sbx->nss, 0);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave");
+    T_ASSERT(f != NULL && f->cid == CID_INS2);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 2");
+    T_ASSERT(f != NULL && f->cid == CID_INS);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 3");
+    T_ASSERT(f != NULL && f->cid == CID_INS && f->aircraft == 1);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "bung 1_2 autosave");
+    T_ASSERT(f != NULL && f->cid == CID_INS);
+    T_EQ_INT(cmd(w, in2, "resume bung 1_2 autosave; close"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox autosave: with no name left the session stays, paused, until there is one");
+    T_EQ_INT(cmd(w, in2, "scenario eidw morning"), V2_SBX_R_OK);
+    for (i = 4; i <= 9; i++) {
+        snprintf(line, sizeof line, "save EIDW morning autosave %d", i);
+        T_EQ_INT(cmd(w, in2, line), V2_SBX_R_OK);
+    }
+    sup = w_client(w, CID_ADMIN, "ADM", V2_ROLE_ATC, 12, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, sup, "rm saved EIDW morning autosave 2; rm saved EIDW morning autosave 3"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, in2, "save EIDW morning autosave 2; save EIDW morning autosave 3; close"), V2_SBX_R_OK);
+    ins = w_client(w, CID_INS, "EIDW_I3", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "scenario EIDW morning; un"), V2_SBX_R_OK);
+    v2c_stop(ins->c, w->sm.now);
+    run(w, 3700000);
+    T_EQ_INT((long long)w->v->sbx->nss, 1);
+    if (w->v->sbx->ss != NULL) {
+        sbx_sim_get_state(w->v->sbx->ss->sim, &st);
+        T_ASSERT(st.paused && sbx_sim_find(w->v->sbx->ss->sim, "EIN123") != NULL);
+    }
+    T_EQ_INT(cmd(w, sup, "rm saved EIDW morning autosave 7"), V2_SBX_R_OK);
+    run(w, 700000);
+    T_EQ_INT((long long)w->v->sbx->nss, 0);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 7");
+    T_ASSERT(f != NULL && f->cid == CID_INS);
+
+    T_CASE("sweatbox autosave: the library is full; and one's own oldest gives way");
+    ins = w_client(w, CID_INS, "EIDW_I4", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "scenario EIDW morning"), V2_SBX_R_OK);
+    v2c_stop(ins->c, w->sm.now);
+    i = (int)w->v->cfg.sweatbox_lib_mb;
+    w->v->cfg.sweatbox_lib_mb = 0;
+    run(w, 3700000);
+    T_EQ_INT((long long)w->v->sbx->nss, 1);
+    w->v->cfg.sweatbox_lib_mb = (unsigned)i;
+    run(w, 700000);
+    T_EQ_INT((long long)w->v->sbx->nss, 0);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 7");
+    T_ASSERT(f != NULL && f->cid == CID_INS);
+    w_free(w);
+}
+
 /* One SWEATBOX_FILE as a program of someone else's might send it. */
 static void piece(ucl *t, int op, int kind, uint32_t id, const char *name, uint32_t total, uint32_t off, const char *p,
                   size_t n)
@@ -2259,6 +2335,7 @@ void suite_sbx_server(void)
     test_operators();
     test_files();
     test_restart();
+    test_autosave();
     test_kept();
     test_table();
     test_hostile();

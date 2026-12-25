@@ -684,8 +684,8 @@ static void on_kept(void *ctx, const char *key, const char *value)
     kept *k = ctx;
     size_t n = strlen(key);
     int slot;
-    if (*value == '\0' || n != sizeof RUN_KEY - 1u + 8u || slice_to_int(slice_make(key + n - 2u, 2), 0, 99, &slot) != 0 ||
-        slot >= (int)RUN_SLOTS)
+    if (*value == '\0' || n != sizeof RUN_KEY - 1u + 8u ||
+        slice_to_int(slice_make(key + n - 2u, 2), 0, 99, &slot) != 0 || slot >= (int)RUN_SLOTS)
         return;
     k->area[slot] = value[0] >= '1' && value[0] <= '2' && value[1] == '\t' ? (uint8_t)(value[0] - '0') : 3;
     if (!k->want)
@@ -1187,7 +1187,9 @@ static void write_done(sbox *b, sb_job *j)
             sbt_cat(&t, "Stored ", sb_kind_name(j->kind), " ", j->name, ".", (const char *)NULL);
             up_line(b, c, j->id, V2_SBX_R_OK, t.s);
         }
-    } else if (j->client != 0) {
+    } else if (j->client == 0) {
+        sb_autosaved(b, j->ss, j->rc == 0, j->err);
+    } else {
         if (j->rc == 0 && c != NULL) {
             sbt_init(&t);
             sbt_cat(&t, "Saved as ", j->name, ". Go on with it by: resume ", j->name, (const char *)NULL);
@@ -1489,6 +1491,7 @@ int sb_lib_save(sbox *b, sb_client *c, const char *name, const sb_sess *ss, char
         return -1;
     }
     j->client = c != NULL ? c->id : 0;
+    j->ss = ss->id;
     j->kind = V2_SBX_F_SAVED;
     j->text = p;
     j->n = n;
@@ -1503,6 +1506,65 @@ int sb_lib_save(sbox *b, sb_client *c, const char *name, const sb_sess *ss, char
         return -1;
     }
     return 0;
+}
+
+#define AUTOSAVES 9 /* of sessions with the same name */
+
+/* "NAME autosave", "NAME autosave 2"...: the first that no file has, also none
+ * on its way; if all are taken, the owner's own oldest. -1: they are all others'. */
+static int autosave_name(const sbox *b, const sb_sess *ss, char out[V2_SBX_FILENAME_MAX + 1])
+{
+    char base[sizeof ss->name], name[V2_SBX_FILENAME_MAX + 1];
+    int64_t oldest = 0;
+    size_t i, n = 0;
+    unsigned k;
+    int found = -1;
+    for (i = 0; ss->name[i] != '\0' && n < sizeof base - 1u; i++) { /* a session's name may have any letters */
+        char c = v2_sbx_filename_ok(slice_make(ss->name + i, 1)) || (n > 0 && (ss->name[i] == ' ' || ss->name[i] == '.'))
+                     ? ss->name[i] : '_';
+        if (n > 0 || c != '_')
+            base[n++] = c;
+    }
+    base[n] = '\0';
+    for (k = 1; k <= AUTOSAVES; k++) {
+        const sb_file *f = NULL;
+        v2s_strcpy(name, sizeof name, n > 0 ? base : "Session");
+        v2s_strcpy(name + strlen(name), sizeof name - strlen(name), " autosave");
+        if (k > 1) {
+            size_t e = strlen(name);
+            name[e] = ' ';
+            name[e + 1u] = (char)('0' + k);
+            name[e + 2u] = '\0';
+        }
+        for (i = 0; i < SB_SLOTS && f == NULL; i++)
+            if (b->files[i].used && b->files[i].kind == V2_SBX_F_SAVED && sb_same(b->files[i].name, name))
+                f = &b->files[i];
+        if (f == NULL || (f->used == 1 && f->cid == ss->owner_cid && (found != 0 || f->changed < oldest))) {
+            memcpy(out, name, sizeof name);
+            found = 0;
+            if (f == NULL)
+                return 0;
+            oldest = f->changed;
+        }
+    }
+    return found;
+}
+
+int sb_lib_autosave(sbox *b, sb_sess *ss, char *err, size_t cap)
+{
+    char name[V2_SBX_FILENAME_MAX + 1];
+    buf out;
+    if (autosave_name(b, ss, name) != 0) {
+        v2s_strcpy(err, cap, "Files of others have all the names it could take.");
+        return -1;
+    }
+    buf_init(&out, V2_SBX_FILE_MAX);
+    if (sbx_sim_save(ss->sim, &out) != 0 || out.err) {
+        buf_free(&out);
+        v2s_strcpy(err, cap, "It is too large for a file.");
+        return -1;
+    }
+    return sb_lib_save(b, NULL, name, ss, out.p, out.len, err, cap);
 }
 
 int sb_lib_remove(sbox *b, sb_client *c, sb_file *f, char *err, size_t cap)

@@ -1520,6 +1520,51 @@ static int listening(const sbox *b, const sb_sess *ss)
     return 0;
 }
 
+static void idle_close(sbox *b, sb_sess *ss)
+{
+    sb_lib_forget(b, ss);
+    sb_sess_close(b, ss, "Closed: nobody was here for an hour.");
+}
+
+static void not_saved(sbox *b, sb_sess *ss, const char *err)
+{
+    if (!ss->save_failed) /* said once: it is tried again and again */
+        log_warn("sweatbox: session %u (%s) of %s stays, paused: nobody is here, and it cannot be saved: %s",
+                 (unsigned)ss->id, ss->name, ss->owner, err);
+    ss->save_failed = 1;
+    ss->save_at = b->v->now_ms + SB_SAVE_AGAIN_MS;
+}
+
+/* Nobody was there for an hour. It is not lost: it closes when it is in its
+ * owner's library, and stays as long as it is not. 1: it is closed. */
+static int idle_over(sbox *b, sb_sess *ss)
+{
+    char err[200];
+    if (sbx_sim_count(ss->sim) == 0) {
+        idle_close(b, ss);
+        return 1;
+    }
+    if (ss->saving || (ss->save_failed && v2_time_diff(b->v->now_ms, ss->save_at) < 0))
+        return 0;
+    if (sb_lib_autosave(b, ss, err, sizeof err) == 0)
+        ss->saving = 1;
+    else
+        not_saved(b, ss, err);
+    return 0;
+}
+
+void sb_autosaved(sbox *b, uint32_t id, int ok, const char *err)
+{
+    sb_sess *ss = sb_sess_find(b, id);
+    if (ss == NULL || b->stopping)
+        return;
+    ss->saving = 0;
+    if (!ok)
+        not_saved(b, ss, err);
+    else if (v2_time_diff(b->v->now_ms, ss->used_ms) >= SB_IDLE_CLOSE_MS) /* nobody came in the meantime */
+        idle_close(b, ss);
+}
+
 static void each_second(sbox *b)
 {
     v2srv *v = b->v;
@@ -1564,26 +1609,12 @@ static void each_second(sbox *b)
             ss->unsaid = 0;
             sb_tell(ss, V2_SBX_R_NOTICE, NULL, t.s);
         }
-        if (idle >= SB_IDLE_CLOSE_MS) {
-            buf out;
-            char err[200];
-            buf_init(&out, V2_SBX_FILE_MAX);
-            /* Not lost: a saved session of its owner's, if there is room. */
-            if (sbx_sim_count(ss->sim) == 0) {
-                buf_free(&out);
-            } else if (sbx_sim_save(ss->sim, &out) == 0 && !out.err) {
-                char name[V2_SBX_FILENAME_MAX + 1];
-                v2s_strcpy(name, sizeof name, ss->name);
-                v2s_strcpy(name + strlen(name), sizeof name - strlen(name), " autosave");
-                if (sb_lib_save(b, NULL, name, ss, out.p, out.len, err, sizeof err) != 0)
-                    log_info("sweatbox: session %u is not kept: %s", (unsigned)ss->id, err);
-            } else {
-                log_info("sweatbox: session %u is not kept: it cannot be saved", (unsigned)ss->id);
-                buf_free(&out);
-            }
-            sb_sess_close(b, ss, "Closed: nobody was here for an hour.");
+        if (idle >= SB_IDLE_CLOSE_MS && idle_over(b, ss))
             continue;
-        }
+        if (idle >= 2 * SB_IDLE_CLOSE_MS) /* the clock of milliseconds goes round after weeks */
+            ss->used_ms = now - (uint32_t)SB_IDLE_CLOSE_MS;
+        if (idle < SB_IDLE_PAUSE_MS)
+            ss->save_failed = 0;
         if (idle < SB_IDLE_PAUSE_MS && ss->idle_paused && listening(b, ss)) {
             ss->idle_paused = 0;
             if (st.paused)
