@@ -528,7 +528,9 @@ FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
              $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
                       $(BUILD)/src/v2/% $(BUILD)/src/transport/% \
-                      $(BUILD)/src/cluster/raft_wire.o,$(LIB_OBJ))) $(MONO_OBJ)
+                      $(BUILD)/src/cluster/raft_wire.o,$(LIB_OBJ))) $(MONO_OBJ) \
+           $(BUILD)/src/client/stun.o $(BUILD)/src/net/portmap_wire.o $(BUILD)/src/net/udp.o $(BUILD)/src/net/xdp.o \
+           $(BUILD)/src/net/sock.o
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)

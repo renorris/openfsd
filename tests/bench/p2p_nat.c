@@ -10,10 +10,13 @@
  *       accounts 1..1000, any of them with the secret "bench". Prints the
  *       join link.
  *
+ *   p2p_nat stun IP...
+ *       Stands in for the public STUN servers, on all their ports.
+ *
  *   p2p_nat peer LINK --cid N [--lat D --lon D] [--wait S] [--hold S] [--verbose]
  *       One pilot with P2P "nearby", parked at lat/lon and weaving at 30 Hz
- *       frames, until its first peer link settles (direct or relayed) and
- *       then --hold seconds more (default 5), or --wait seconds in all
+ *       frames, until its first peer link is direct and then --hold seconds
+ *       more (default 5), or relayed for 12 s, or --wait seconds in all
  *       (default 30). Prints one line:
  *         result cid=N path=direct|relayed|none ticket_ms=T path_ms=P addr=A rx=R tx=X rejected=J
  *       path_ms is the time from the ticket to the settled path.
@@ -26,6 +29,7 @@
 #include <string.h>
 
 #include "client/client.h"
+#include "client/stun.h"
 #include "core/log.h"
 #include "core/slice.h"
 #include "crypto/aead.h"
@@ -129,6 +133,73 @@ static int serve(int argc, char **argv)
     }
 }
 
+/* ---- STUN ------------------------------------------------------------------------------------- */
+
+static void stun_ready(loop *l, sock_t fd, unsigned events, void *ud)
+{
+    static uint8_t dg[UDP_BATCH][64];
+    udp_sock *u = ud;
+    udp_msg m[UDP_BATCH];
+    int i, k, n;
+    (void)l;
+    (void)fd;
+    (void)events;
+    memset(m, 0, sizeof m);
+    for (i = 0; i < UDP_BATCH; i++) {
+        m[i].buf = dg[i];
+        m[i].cap = sizeof dg[i];
+    }
+    n = udp_recv_batch(u, m, UDP_BATCH);
+    for (i = 0; i < n; i++) {
+        uint8_t *p = dg[i];
+        const udp_addr *a = &m[i].addr;
+        if (m[i].len < 20 || p[0] != 0 || p[1] != 1 || a->family != 4)
+            continue;
+        p[0] = 1;
+        p[2] = 0;
+        p[3] = 12;
+        memcpy(p + 20, "\x00\x20\x00\x08\x00\x01", 6);
+        p[26] = (uint8_t)(a->port >> 8 ^ 0x21);
+        p[27] = (uint8_t)((a->port & 0xffu) ^ 0x12u);
+        for (k = 0; k < 4; k++)
+            p[28 + k] = (uint8_t)(a->ip[k] ^ p[4 + k]);
+        m[i].len = 32;
+        (void)udp_send_batch(u, &m[i], 1);
+    }
+}
+
+/* Every port of the list on every address, each with a socket of its own: a
+ * redirection would make the kernel change the source ports we report. */
+static int stun(int argc, char **argv)
+{
+    static udp_sock u[1024];
+    loop *l = loop_new();
+    size_t i, k, n = 0;
+    int a;
+    if (l == NULL)
+        return 1;
+    for (a = 2; a < argc; a++) {
+        size_t first = n;
+        for (i = 0; i < stun_nservers; i++) {
+            int port = 0;
+            if (slice_to_int(slice_cstr(strrchr(stun_servers[i], ':') + 1), 1, 65535, &port) != 0)
+                return 1;
+            for (k = first; k < n && udp_local_port(&u[k]) != port; k++)
+                ;
+            if (k < n)
+                continue;
+            if (n == sizeof u / sizeof u[0] || udp_open(&u[n], argv[a], (uint16_t)port, 0) != 0 ||
+                loop_add(l, u[n].fd, LOOP_READ, stun_ready, &u[n]) != 0)
+                return 1;
+            n++;
+        }
+    }
+    printf("%lu sockets\n", (unsigned long)n);
+    fflush(stdout);
+    for (;;)
+        loop_run_once(l, 1000);
+}
+
 /* ---- peer ------------------------------------------------------------------------------------- */
 
 static struct {
@@ -147,8 +218,9 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
             P.t_ticket = now;
             P.peer = ev->session;
         }
-        if ((ev->code == V2_PATH_DIRECT || ev->code == V2_PATH_RELAYED) && P.t_path == 0 &&
-            ev->session == P.peer) {
+        /* relayed after 5 s, and the attempt may still find a way */
+        if ((ev->code == V2_PATH_DIRECT || ev->code == V2_PATH_RELAYED) && ev->session == P.peer &&
+            (P.t_path == 0 || (P.path == V2_PATH_RELAYED && ev->code == V2_PATH_DIRECT))) {
             P.t_path = now;
             P.path = ev->code;
         }
@@ -236,7 +308,8 @@ static int peer(int argc, char **argv)
     end = P.t0 + (uint64_t)(wait_s * 1e6);
     for (;;) {
         uint64_t now = tp_driver_now();
-        if (now >= end || (P.t_path != 0 && now >= P.t_path + (uint64_t)(hold_s * 1e6)))
+        if (now >= end || (P.t_path != 0 &&
+                           now >= P.t_path + (P.path == V2_PATH_DIRECT ? (uint64_t)(hold_s * 1e6) : 12u * SEC)))
             break;
         if (v2c_online(c) && now >= next_frame) {
             v2_motion m;
@@ -274,6 +347,11 @@ static int peer(int argc, char **argv)
         fflush(stdout);
     }
     v2c_stop(c, tp_driver_now());
+    v2c_service(c);
+    while (v2c_finishing(c)) {
+        loop_run_once(l, v2c_timeout_ms(c, 5));
+        v2c_service(c);
+    }
     v2c_free(c);
     loop_free(l);
     return 0;
@@ -284,9 +362,11 @@ int main(int argc, char **argv)
     log_set_level(LOG_WARN);
     if (argc >= 2 && strcmp(argv[1], "serve") == 0)
         return serve(argc, argv);
+    if (argc >= 3 && strcmp(argv[1], "stun") == 0)
+        return stun(argc, argv);
     if (argc >= 3 && strcmp(argv[1], "peer") == 0)
         return peer(argc, argv);
-    fprintf(stderr, "usage: p2p_nat serve [--listen ADDR] | p2p_nat peer LINK --cid N [--lat D --lon D] [--wait S] "
+    fprintf(stderr, "usage: p2p_nat serve [--listen ADDR] | p2p_nat stun IP... | p2p_nat peer LINK --cid N [--lat D --lon D] [--wait S] "
                     "[--hold S]\n");
     return 2;
 }
