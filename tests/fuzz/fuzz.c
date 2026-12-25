@@ -1148,19 +1148,15 @@ static const char SWEATBOX_APT[] =
 
 static sbx_sim *sweatbox_new(void)
 {
-    static sbx_apt apt;
-    static int have;
     sbx_sim_config cfg;
     sbx_sim *s;
     char err[200];
-    if (!have)
-        CHECK(sbx_apt_read(slice_cstr(SWEATBOX_APT), &apt, NULL) == 0);
-    have = 1;
     memset(&cfg, 0, sizeof cfg);
     cfg.seed = 7;
     cfg.max_aircraft = 40;
     s = sbx_sim_new(&cfg);
-    CHECK(s != NULL && sbx_sim_set_airport(s, &apt, err, sizeof err) == 0);
+    /* As the server does it: with the file, which a saved session then has as it is. */
+    CHECK(s != NULL && sbx_sim_set_airport_file(s, slice_cstr(SWEATBOX_APT), err, sizeof err) == 0);
     return s;
 }
 
