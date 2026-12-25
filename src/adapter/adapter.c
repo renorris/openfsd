@@ -11,6 +11,7 @@
 
 #include "adapter/core.h"
 #include "adapter/hub.h"
+#include "adapter/sbxhelp.h"
 #include "adapter/state.h"
 #include "core/buf.h"
 #include "core/log.h"
@@ -18,6 +19,7 @@
 #include "crypto/crypto.h"
 #include "net/loop.h"
 #include "net/sock.h"
+#include "sweatbox/cmd.h"
 #include "transport/driver.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
@@ -462,3 +464,82 @@ int oa_pose_now(oa *k, uint64_t session, oa_pose *out) { return hub_pose(k->h, s
 size_t oa_peers(oa *k, oa_peer *out, size_t cap) { return hub_peers(k->h, out, cap); }
 int oa_find(oa *k, const char *callsign, oa_peer *out) { return hub_find(k->h, callsign, out); }
 void oa_get_status(oa *k, oa_status *out) { hub_get_status(k->h, out); }
+
+/* ---- the sweatbox -------------------------------------------------------------------------- */
+
+void oa_sweatbox_enable(oa *k, int32_t on) { hub_sbx_enable(k->h, on != 0); }
+void oa_sweatbox_status(oa *k, oa_sbx_status *out) { hub_sbx_status(k->h, out); }
+size_t oa_sweatbox_sessions(oa *k, oa_sbx_session *out, size_t item, size_t cap)
+{
+    return hub_sbx_sessions(k->h, out, item, cap);
+}
+size_t oa_sweatbox_aircraft(oa *k, oa_sbx_aircraft *out, size_t item, size_t cap)
+{
+    return hub_sbx_aircraft(k->h, out, item, cap);
+}
+size_t oa_sweatbox_files(oa *k, oa_sbx_file *out, size_t item, size_t cap)
+{
+    return hub_sbx_files(k->h, out, item, cap);
+}
+size_t oa_sweatbox_lines(oa *k, uint64_t after, oa_sbx_line *out, size_t item, size_t cap)
+{
+    return hub_sbx_lines(k->h, after, out, item, cap);
+}
+uint32_t oa_sweatbox_command(oa *k, uint64_t aircraft, const char *line)
+{
+    return hub_sbx_command(k->h, aircraft, line);
+}
+uint32_t oa_sweatbox_upload(oa *k, int32_t kind, const char *name, const void *data, size_t n)
+{
+    return hub_sbx_upload(k->h, kind, name, data, n);
+}
+uint32_t oa_sweatbox_download(oa *k, int32_t kind, const char *name) { return hub_sbx_download(k->h, kind, name); }
+void oa_sweatbox_cancel(oa *k, uint32_t cmd) { hub_sbx_cancel(k->h, cmd); }
+void oa_sweatbox_progress(oa *k, uint32_t cmd, oa_sbx_progress *out) { hub_sbx_progress(k->h, cmd, out); }
+int oa_sweatbox_take(oa *k, uint32_t cmd, void *out, size_t cap, size_t *n)
+{
+    return hub_sbx_take(k->h, cmd, out, cap, n);
+}
+size_t oa_sweatbox_complete(oa *k, uint64_t aircraft, const char *line, size_t cursor, oa_sbx_completion *out,
+                            size_t item, size_t cap)
+{
+    return hub_sbx_complete(k->h, aircraft, line, cursor, out, item, cap);
+}
+
+int oa_sweatbox_help(size_t i, oa_sbx_command *out, size_t item)
+{
+    oa_sbx_command c;
+    const sbx_cmd *t = NULL;
+    size_t k, n = sbx_cmd_count();
+    for (k = 0; k < n; k++)
+        if ((sbx_cmd_at(k)->flags & SBX_C_HIDDEN) == 0 && i-- == 0) {
+            t = sbx_cmd_at(k);
+            break;
+        }
+    if (t == NULL || out == NULL)
+        return -1;
+    memset(&c, 0, sizeof c);
+    c.name = t->name;
+    c.aliases = t->aliases;
+    c.params = t->params;
+    c.help = t->help;
+    c.example = t->example;
+    c.group_name = sbx_group_name(t->group);
+    c.group = t->group;
+    c.flags = t->flags;
+    (void)sbx_copy_out(out, item, 1, &c, sizeof c, 1);
+    return 0;
+}
+
+size_t oa_sweatbox_actions(const oa_sbx_aircraft *ac, size_t ac_size, oa_sbx_action *out, size_t item, size_t cap)
+{
+    oa_sbx_action a[SBXHELP_ACTIONS_MAX];
+    oa_sbx_aircraft x;
+    size_t n;
+    if (ac == NULL)
+        return 0;
+    memset(&x, 0, sizeof x);
+    memcpy(&x, ac, ac_size == 0 || ac_size > sizeof x ? sizeof x : ac_size);
+    n = sbxhelp_actions(&x, a);
+    return sbx_copy_out(out, item, cap, a, sizeof a[0], n);
+}

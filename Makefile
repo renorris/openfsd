@@ -295,7 +295,7 @@ CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD
 # The adapter library (src/adapter/adapter.h, docs/adapters.md). Only the oa_*
 # functions are exported from the shared library. The Windows DLLs need
 # nothing that Windows does not have (no mingw runtime DLLs).
-ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/%,$(LIB_OBJ)) \
+ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/% $(BUILD)/src/sweatbox/cmd.o,$(LIB_OBJ)) \
                   $(filter-out $(BUILD)/src/sweatbox/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ))
 ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
 ADAPTER_LIBS ?= -lm -lpthread
