@@ -23,7 +23,7 @@
 #define V2_SBX_BODY_MAX 7168u    /* of one SWEATBOX_STATE, and the data of one SWEATBOX_FILE */
 #define V2_SBX_LINE_MAX 1024u    /* a command or reply line */
 #define V2_SBX_FILENAME_MAX 48u  /* letters, digits, space and . _ - ( ), not first or last a space or '.' */
-#define V2_SBX_FILE_MAX (512u * 1024u)
+#define V2_SBX_FILE_MAX (1024u * 1024u)
 
 /* SWEATBOX_FILE.kind, v2_sbx_file.kind */
 enum { V2_SBX_F_AIRPORT = 1, V2_SBX_F_SCENARIO = 2, V2_SBX_F_SAVED = 3 };

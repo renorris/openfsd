@@ -43,7 +43,7 @@ typedef struct {
     uint32_t current;        /* the session joined, 0 none */
     v2_sbx_aircraft *ac; size_t nac;    /* of the session joined, by callsign */
     v2_sbx_file *files; size_t nfiles;  /* by kind and name */
-    char *airport; size_t airport_len;  /* the .apt text of the session joined, NULL: none */
+    char *airport; size_t airport_len;  /* the airport file of the session joined (sbx_airport_read), NULL: none */
     uint32_t airport_gen;    /* +1 when airport changes */
     uint32_t gen;            /* +1 when anything here changes */
 } sbxc_view;
