@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "crypto_util.h"
 #include "gui_world.h"
 #include "harness.h"
 #include "sim.h"
@@ -4346,6 +4347,234 @@ static void test_no_sweatbox(void)
     h_free(&h);
 }
 
+/* What a window does to a command: it waits for its end, as the library tells it. */
+static int sbx_end(at *t, uint32_t cmd, unsigned s)
+{
+    oa_sbx_progress p;
+    unsigned i;
+    memset(&p, 0, sizeof p);
+    p.size = sizeof p;
+    for (i = 0; i <= 10u * s; i++) {
+        hub_sbx_progress(t->hb, cmd, &p);
+        if (p.state != OA_SBX_P_RUNNING)
+            break;
+        h_run(t->h, 100 * MS);
+    }
+    return p.state;
+}
+
+static int sbx_do(at *t, uint64_t aircraft, const char *cmd)
+{
+    uint32_t n = hub_sbx_command(t->hb, aircraft, cmd);
+    T_ASSERT(n != 0);
+    return sbx_end(t, n, 10);
+}
+
+/* Is there a line with this text, of this kind (-1: any)? */
+static int sbx_said(at *t, int kind, const char *text)
+{
+    oa_sbx_line l[8];
+    uint64_t after = 0;
+    size_t n, i;
+    while ((n = hub_sbx_lines(t->hb, after, l, sizeof l[0], 8)) > 0)
+        for (i = 0; i < n; after = l[i++].seq)
+            if ((kind < 0 || l[i].kind == kind) && strstr(l[i].text, text) != NULL)
+                return 1;
+    return 0;
+}
+
+static oa_sbx_aircraft *sbx_find(at *t, oa_sbx_aircraft *ac, size_t cap, size_t *n, const char *cs)
+{
+    size_t i;
+    *n = hub_sbx_aircraft(t->hb, ac, sizeof *ac, cap);
+    for (i = 0; i < *n; i++)
+        if (strcmp(ac[i].callsign, cs) == 0)
+            return &ac[i];
+    return NULL;
+}
+
+/* An instructor in a controller client, with the window and with text, and a student in another one: against
+ * the server's sweatbox as it is. */
+static void test_sweatbox(void)
+{
+    static oa_sbx_aircraft ac[32];
+    static char got[OA_SBX_FILE_MAX];
+    ah h;
+    at *a, *b;
+    oa_sbx_status st;
+    oa_sbx_session se[4];
+    oa_sbx_file f[8];
+    oa_sbx_aircraft *one;
+    oa_peer peer;
+    oa_msg m;
+    uint32_t cmd;
+    uint64_t id = 0;
+    size_t n = 0, nac = 0, mark, len = 0, got_len = 0;
+    int pressed = 0;
+    char *file;
+    T_CASE("adapter sweatbox: a server's own, switched on by an administrator");
+    h_init(&h, 32);
+    server_down(&h);
+    h.cfg.sweatbox = V2SRV_SBX_AUTO;
+    server_up(&h);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    hub_sbx_enable(a->hb, 1);
+    hub_sbx_enable(b->hb, 1);
+    a->pr.sweatbox = b->pr.sweatbox = 1;
+    a_atc(a, "EIDW_I", 1000);
+    a_atc(b, "EIDW_TWR", 1005);
+    a_place(a, 4, 199997, LAT0, LON0);
+    a_place(b, 4, 118600, LAT0, LON0);
+    h_run(&h, 5 * SEC);
+    memset(&st, 0, sizeof st);
+    st.size = sizeof st;
+    hub_sbx_status(a->hb, &st);
+    T_EQ_INT(st.state, OA_SBX_OFF);
+    T_EQ_INT(st.may_admin, 1);
+    T_EQ_INT(sbx_do(a, 0, "sweatbox on"), OA_SBX_P_DONE);
+    h_run(&h, 1 * SEC);
+    hub_sbx_status(a->hb, &st);
+    T_ASSERT(st.state == OA_SBX_READY && st.may_operate);
+    hub_sbx_status(b->hb, &st);
+    T_EQ_INT(st.state, OA_SBX_FORBIDDEN); /* rated 5 */
+
+    T_CASE("adapter sweatbox: files go there, and come back in the server's format");
+    file = t_read_file("tests/fixtures/sweatbox/EIDW.apt", &len);
+    T_ASSERT(file != NULL && len > 0);
+    cmd = hub_sbx_upload(a->hb, OA_SBX_AIRPORT, "EIDW", file, len);
+    free(file);
+    T_EQ_INT(sbx_end(a, cmd, 30), OA_SBX_P_DONE);
+    file = t_read_file("tests/fixtures/sweatbox/EIDW.air", &len);
+    T_ASSERT(file != NULL && len > 0);
+    cmd = hub_sbx_upload(a->hb, OA_SBX_SCENARIO, "EIDW morning", file, len);
+    free(file);
+    T_EQ_INT(sbx_end(a, cmd, 30), OA_SBX_P_DONE);
+    cmd = hub_sbx_upload(a->hb, OA_SBX_AIRPORT, "Nonsense", "no airport\n", 11);
+    T_EQ_INT(sbx_end(a, cmd, 30), OA_SBX_P_REFUSED);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT((int)hub_sbx_files(a->hb, f, sizeof f[0], 8), 2);
+    cmd = hub_sbx_download(a->hb, OA_SBX_AIRPORT, "EIDW");
+    T_EQ_INT(sbx_end(a, cmd, 30), OA_SBX_P_DONE);
+    T_EQ_INT(hub_sbx_take(a->hb, cmd, got, sizeof got, &got_len), 1);
+    T_ASSERT(got_len > 0 && got[0] == '{');
+
+    T_CASE("adapter sweatbox: a scenario brings its aircraft, the same ones as the traffic");
+    T_EQ_INT(sbx_do(a, 0, "airport EIDW"), OA_SBX_P_DONE);
+    T_EQ_INT(sbx_do(a, 0, "scenario EIDW morning"), OA_SBX_P_DONE);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT((int)hub_sbx_sessions(a->hb, se, sizeof se[0], 4), 1);
+    T_ASSERT(se[0].paused && se[0].mine && se[0].freq_khz == 199997);
+    T_EQ_STR(se[0].icao, "EIDW");
+    one = sbx_find(a, ac, 32, &nac, "EIN123");
+    T_ASSERT(one != NULL && nac >= 2);
+    if (one == NULL)
+        goto done;
+    id = one->session;
+    T_EQ_INT(one->st, OA_SBX_ST_PARKED);
+    T_ASSERT(hub_find(a->hb, "EIN123", &peer) == 0 && peer.session == id);
+    T_ASSERT(hub_find(b->hb, "EIN123", &peer) == 0 && peer.session == id); /* the student has them, too */
+    T_EQ_INT((int)hub_sbx_aircraft(b->hb, ac, sizeof ac[0], 32), 0);        /* but no list of them */
+
+    T_EQ_INT(sbx_do(a, 0, "un"), OA_SBX_P_DONE);
+
+    T_CASE("adapter sweatbox: a command from the client's own chat, on the frequency");
+    mark = a->nev;
+    m = msg(OA_MSG_TEXT, OA_TO_FREQUENCY, NULL, "EIN123, sq 3401");
+    m.nfreq = 1;
+    m.freq_khz[0] = 199997;
+    T_EQ_INT(hub_send(a->hb, &m), 0);
+    h_run(&h, 3 * SEC);
+    one = sbx_find(a, ac, 32, &nac, "EIN123");
+    T_ASSERT(one != NULL && one->squawk == 3401);
+    T_ASSERT(find_msg(a, mark, OA_MSG_TEXT, "EIN123") != NULL); /* and it answers there */
+
+    T_CASE("adapter sweatbox: in a private message to an aircraft, and to the desk");
+    mark = a->nev;
+    T_EQ_INT(a_text(a, "EIN123", "sq 3402"), 0);
+    h_run(&h, 3 * SEC);
+    one = sbx_find(a, ac, 32, &nac, "EIN123");
+    T_ASSERT(one != NULL && one->squawk == 3402);
+    T_ASSERT(find_msg(a, mark, OA_MSG_TEXT, "EIN123") != NULL);
+    mark = a->nev;
+    T_EQ_INT(a_text(a, "SWEATBOX", "EIN123, sq 3403"), 0);
+    T_EQ_INT(a_text(a, "SWEATBOX", "help taxi"), 0);
+    h_run(&h, 3 * SEC);
+    one = sbx_find(a, ac, 32, &nac, "EIN123");
+    T_ASSERT(one != NULL && one->squawk == 3403);
+    T_ASSERT(find_msg(a, mark, OA_MSG_TEXT, "SWEATBOX") != NULL);
+    T_EQ_INT(a_text(b, "EIN123", "sq 7000"), 0); /* a student's is only read */
+    h_run(&h, 3 * SEC);
+    one = sbx_find(a, ac, 32, &nac, "EIN123");
+    T_ASSERT(one != NULL && one->squawk == 3403);
+    T_ASSERT(sbx_said(a, OA_SBX_L_NOTICE, "sq 7000"));
+
+    T_CASE("adapter sweatbox: the window's line, its answers and a refusal");
+    T_EQ_INT(sbx_do(a, id, "sq 3404"), OA_SBX_P_DONE);
+    h_run(&h, 1 * SEC);
+    one = sbx_find(a, ac, 32, &nac, "EIN123");
+    T_ASSERT(one != NULL && one->squawk == 3404);
+    T_EQ_INT(sbx_do(a, id, "qwertz"), OA_SBX_P_REFUSED);
+    T_ASSERT(sbx_said(a, OA_SBX_L_ERROR, "qwertz"));
+
+    T_CASE("adapter sweatbox: saved, an aircraft goes, and it is all there again");
+    T_EQ_INT(sbx_do(a, 0, "save Runner"), OA_SBX_P_DONE);
+    T_EQ_INT(sbx_do(a, id, "del"), OA_SBX_P_DONE);
+    h_run(&h, 1 * SEC);
+    T_ASSERT(sbx_find(a, ac, 32, &n, "EIN123") == NULL);
+    T_ASSERT(hub_find(b->hb, "EIN123", &peer) != 0);
+    T_EQ_INT(sbx_do(a, 0, "resume Runner"), OA_SBX_P_DONE);
+    h_run(&h, 3 * SEC);
+    one = sbx_find(a, ac, 32, &n, "EIN123");
+    T_ASSERT(one != NULL && one->squawk == 3404);
+    T_ASSERT(hub_find(b->hb, "EIN123", &peer) == 0);
+
+    T_CASE("adapter sweatbox: the server takes every button that is offered");
+    T_EQ_INT(sbx_do(a, 0, "un"), OA_SBX_P_DONE);
+    T_EQ_INT(sbx_do(a, 0, "skip 200"), OA_SBX_P_DONE); /* the arrivals are in the air */
+    for (n = 0; n < hub_sbx_aircraft(a->hb, ac, sizeof ac[0], 32); n++) {
+        size_t k, nbtn;
+        for (k = 0; k < 12; k++) { /* each may change what is offered next */
+            oa_sbx_action btn[12];
+            uint64_t who;
+            h_run(&h, 1 * SEC);
+            if (n >= hub_sbx_aircraft(a->hb, ac, sizeof ac[0], 32))
+                break;
+            nbtn = oa_sweatbox_actions(&ac[n], sizeof ac[n], btn, sizeof btn[0], 12);
+            who = ac[n].session;
+            T_ASSERT(nbtn > 0);
+            if (k >= nbtn)
+                break;
+            if (btn[k].more || btn[k].danger)
+                continue;
+            pressed++;
+            if (sbx_do(a, who, btn[k].line) != OA_SBX_P_DONE)
+                t_fail(__FILE__, __LINE__, "%s, %s: \"%s\" (%s) was refused", ac[n].callsign, ac[n].status, btn[k].label, btn[k].line);
+        }
+    }
+    T_ASSERT(pressed >= 6); /* on the ground and in the air */
+
+    T_CASE("adapter sweatbox: closed, and switched off");
+    T_EQ_INT(sbx_do(a, 0, "close"), OA_SBX_P_DONE);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT((int)hub_sbx_aircraft(a->hb, ac, sizeof ac[0], 32), 0);
+    T_EQ_INT((int)hub_sbx_sessions(a->hb, se, sizeof se[0], 4), 1); /* the one from before the resume */
+    T_EQ_INT(sbx_do(a, 0, "join 1"), OA_SBX_P_DONE);
+    T_EQ_INT(sbx_do(a, 0, "close"), OA_SBX_P_DONE);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT((int)hub_sbx_sessions(a->hb, se, sizeof se[0], 4), 0);
+    T_ASSERT(hub_find(b->hb, "EIN123", &peer) != 0);
+    T_EQ_INT(sbx_do(a, 0, "sweatbox off"), OA_SBX_P_DONE);
+    h_run(&h, 1 * SEC);
+    hub_sbx_status(a->hb, &st);
+    T_EQ_INT(st.state, OA_SBX_OFF);
+    hub_sbx_status(b->hb, &st);
+    T_ASSERT(st.state == OA_SBX_OFF && !st.may_admin);
+done:
+    T_EQ_INT(rejected(&h), 0);
+    h_free(&h);
+}
+
 static void test_abi(void)
 {
     static const uint32_t others[] = {0, 1, OA_ABI + 1, 0xffffffffu};
@@ -4516,6 +4745,7 @@ void suite_adapter(void)
     test_resume_file();
     test_ground();
     test_no_sweatbox();
+    test_sweatbox();
     test_abi();
     test_library();
 }

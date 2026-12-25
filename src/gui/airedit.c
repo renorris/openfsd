@@ -1534,6 +1534,8 @@ static int cell(const aed *e, size_t entry, aed_col c, const char *text, sbx_acd
                 return refuse(why, cap, "An aircraft type, as in A320, H/B763 or C172/G.", NULL, NULL);
         put(d->type, sizeof d->type, z, NULL, NULL);
         engine_of_type(d);
+        if (entry >= e->d.n || (e->fresh != 0 && e->id[entry] == e->fresh))
+            d->rules = d->engine == 'J' || d->engine == 'T' ? 'I' : 'V'; /* as the server does */
         return 0;
     case AED_C_PLACE: return aed_parse_place(e, text, d, why, cap);
     case AED_C_RULES:
@@ -1682,6 +1684,8 @@ int aed_set(aed *e, size_t row, aed_col c, const char *text, char *why, size_t c
         sbx_acdef_free(&d);
         return -1;
     }
+    if (c == AED_C_RULES && e->id[e->view[row]] == e->fresh)
+        e->fresh = 0;
     put_def(e, e->view[row], &d);
     done(e);
     return 0;
@@ -1927,6 +1931,20 @@ static int stand_taken(const aed *e, const char *stand)
     return 0;
 }
 
+int aed_stand_use(const sbx_surface *s)
+{
+    char z[4];
+    int i;
+    if (s->use != 0)
+        return s->use;
+    for (i = 0; i < 3 && s->name[i]; i++)
+        z[i] = (char)(s->name[i] >= 'a' && s->name[i] <= 'z' ? s->name[i] - 32 : s->name[i]);
+    z[i] = '\0';
+    if (z[0] == 'G' && z[1] == 'A' && !(z[2] >= 'A' && z[2] <= 'Z'))
+        return SBX_USE_GA;
+    return strcmp(z, "CAR") == 0 ? SBX_USE_CARGO : strcmp(z, "HEL") == 0 ? SBX_USE_HELICOPTER : strcmp(z, "MIL") == 0 ? SBX_USE_MILITARY : 0;
+}
+
 void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1])
 {
     size_t i, n;
@@ -1945,8 +1963,8 @@ void aed_next_stand(const aed *e, const char *after, const char *type, char out[
             if (s->kind != SBX_PARKING || stand_taken(e, s->name))
                 continue;
             if (pass == 0 && t != NULL &&
-                ((s->size != 0 && s->size < sbx_type_size(t)) || (s->use == SBX_USE_HELICOPTER) != (t->engine == 'H') ||
-                 (s->use == SBX_USE_AIRLINE && t->weight == 'S') || (s->use == SBX_USE_GA && t->weight != 'S' && t->weight != 'M')))
+                ((s->size != 0 && s->size < sbx_type_size(t)) || (aed_stand_use(s) == SBX_USE_HELICOPTER) != (t->engine == 'H') ||
+                 (aed_stand_use(s) == SBX_USE_AIRLINE && t->weight == 'S') || (aed_stand_use(s) == SBX_USE_GA && t->weight != 'S' && t->weight != 'M')))
                 continue;
             put(out, SBX_NAME_MAX + 1u, s->name, NULL, NULL);
             return;
@@ -2040,6 +2058,8 @@ int aed_new(aed *e)
     int rc;
     like(e, &d, 0);
     rc = aed_insert(e, &d, "add an aircraft");
+    if (rc == 0)
+        e->fresh = cur_id(e);
     sbx_acdef_free(&d);
     return rc;
 }
@@ -2059,6 +2079,8 @@ int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t c
         rc = aed_insert(e, &d, "add an aircraft");
         if (rc != 0)
             (void)refuse(why, cap, "There is no room for more.", NULL, NULL);
+        else if (c != AED_C_RULES)
+            e->fresh = cur_id(e);
     }
     sbx_acdef_free(&d);
     return rc;
@@ -2117,6 +2139,26 @@ int aed_new_heading(aed *e, const char *text)
     return 0;
 }
 
+/* On final behind the last one that is there at the same time, as far as that is behind the one before it. */
+static double behind(const aed *e, const sbx_acdef *d)
+{
+    double last = d->at_nm, before = -1.0, step;
+    size_t i;
+    for (i = 0; i < e->d.n; i++) {
+        const sbx_acdef *x = &e->d.e[i].ac;
+        if (!e->d.e[i].is_ac || x->at != SBX_AT_FINAL || x->delay_s != d->delay_s || !same(x->at_name, d->at_name))
+            continue;
+        if (x->at_nm > last) {
+            before = last;
+            last = x->at_nm;
+        } else if (x->at_nm < last && x->at_nm > before)
+            before = x->at_nm;
+    }
+    step = before >= 0.0 ? last - before : 5.0;
+    step = step < 2.0 || step > 20.0 ? 5.0 : step;
+    return last + step <= 100.0 ? last + step : d->at_nm;
+}
+
 int aed_duplicate(aed *e)
 {
     size_t n, i, last = 0;
@@ -2152,7 +2194,8 @@ int aed_duplicate(aed *e)
                 aed_next_stand(e, w[i].ac.at_name, w[i].ac.type, stand);
                 if (stand[0])
                     put(w[i].ac.at_name, sizeof w[i].ac.at_name, stand, NULL, NULL);
-            }
+            } else if (w[i].ac.at == SBX_AT_FINAL)
+                w[i].ac.at_nm = behind(e, &w[i].ac);
         }
         if (add_entries(e, last + i, &w[i], 1) != 0) {
             give_up(e);

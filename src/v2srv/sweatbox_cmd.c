@@ -1634,6 +1634,8 @@ void sb_commands(sbox *b)
             one(b, c);
             t1 = loop_now_us();
             c->cmd_us -= (double)(t1 - before);
+            if (c->cmd_us < -SB_CMD_US_BURST) /* the machine stood still: not the client's doing */
+                c->cmd_us = -SB_CMD_US_BURST;
             c->cmd_n -= 1.0;
             again = 1;
             if (t1 - t0 >= SB_CMD_BUDGET_US) {

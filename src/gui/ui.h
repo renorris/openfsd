@@ -24,6 +24,7 @@
 #include "gui/adapters.h"
 #include "gui/clistat.h"
 #include "gui/geo.h"
+#include "gui/mapstat.h"
 #include "gui/model.h"
 #include "gui/nk.h"
 #include "gui/session.h"
@@ -95,16 +96,16 @@ enum {
     GUI_LREQ_ADD,
     GUI_LREQ_REMOVE,    /* the selected network */
     GUI_LREQ_FORGET,    /* its saved password */
-    GUI_LREQ_MAP,       /* open a map window on it */
-    GUI_LREQ_MAP_SHOW,  /* bring its map window to the front */
-    GUI_LREQ_MAP_CLOSE, /* close its map window */
+    GUI_LREQ_OPEN,      /* open window req_index (GUI_WIN_*) on it */
+    GUI_LREQ_SHOW,      /* bring that window to the front */
+    GUI_LREQ_CLOSE,     /* close it */
     GUI_LREQ_SIGNIN,    /* check the account */
     GUI_LREQ_CLIENT,    /* start client req_index (adapters.h) on it */
     GUI_LREQ_DIR,       /* client req_index is in dir_text ("" to look for it again) */
     GUI_LREQ_JOIN,      /* the join page: yes */
     GUI_LREQ_JOIN_NO
 };
-/* A network's map window, as its status file says (mapstat.h). */
+/* One of a network's windows (GUI_WIN_*), as its status file says (mapstat.h). */
 enum { GUI_MAP_NONE = 0, GUI_MAP_STARTING, GUI_MAP_CONNECTING, GUI_MAP_ONLINE, GUI_MAP_RECONNECTING,
        GUI_MAP_FAILED };
 /* Whether the selected network's account works. */
@@ -123,12 +124,12 @@ typedef struct {
 typedef struct {
     char title[GUI_NETS][49];
     char where[GUI_NETS][GSET_WHERE_MAX]; /* its address, when another has the same title */
-    int map[GUI_NETS]; /* GUI_MAP_* of each network's map window */
+    int win[GUI_WINS][GUI_NETS]; /* GUI_MAP_* of each network's windows */
     int nnet, sel;
     int page;          /* GUI_PAGE_* */
     char store[48];    /* the OS key store's name, "" if there is none */
     int saved;         /* a password is saved for the selected network's account */
-    char map_text[160]; /* the selected network's map window, in words */
+    char win_text[GUI_WINS][160]; /* the selected network's windows, in words */
     int sign;          /* GUI_SIGN_* */
     char sign_text[200]; /* FAILED: why */
     gui_client cl[GAD_COUNT];

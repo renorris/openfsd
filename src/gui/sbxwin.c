@@ -120,7 +120,6 @@ static void disconnect(sbxwin *w)
     memset(&l, 0, sizeof l);
     l.net = SBW_FAILED;
     l.name = w->title;
-    l.m = w->m;
     sbw_link_set(w->w, &l); /* before the client core it points to is gone */
     gs_free(w->s);
     w->s = NULL;
@@ -146,7 +145,6 @@ static void tell(sbxwin *w)
         l.name = w->title[0] ? w->title : w->m->st.network;
         l.label = w->label;
         l.c = w->s != NULL ? gs_client(w->s) : NULL;
-        l.m = w->m;
     }
     sbw_link_set(w->w, &l);
 }
@@ -405,13 +403,8 @@ int sbxwin_run(const gopts *o)
         if (shoot || (due && now - last_draw >= gm_pace_gap(&w.pace, FRAME_S)) || now - last_draw >= IDLE_S) {
             buf shot;
             int chord, mods;
-            if (w.s != NULL) {
-                double lat, lon, nm;
-                gm_view v;
-                sbw_watching(w.w, &lat, &lon, &nm);
-                gm_view_init(&v, lat, lon, nm > 1.0 ? nm : 1.0, 800.0f, 800.0f);
-                gs_frame(w.s, &v);
-            }
+            if (w.s != NULL)
+                gs_frame(w.s, NULL); /* the aircraft come with the session, not from the traffic in view */
             gb_input_end(w.b);
             chord = gb_chord(w.b, &mods);
             fonts(&w, &f);

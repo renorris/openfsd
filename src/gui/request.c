@@ -8,6 +8,7 @@
 
 #include "core/slice.h"
 #include "gui/adapters.h"
+#include "gui/mapstat.h"
 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
@@ -59,6 +60,11 @@ static int put(char *out, size_t cap, size_t *at, const char *z)
     return 0;
 }
 
+int greq_window(const char *id)
+{
+    return strcmp(id, "map") == 0 ? GUI_WIN_MAP : strcmp(id, "sweatbox") == 0 ? GUI_WIN_SWEATBOX : -1;
+}
+
 int greq_format(const greq *r, char *out, size_t cap)
 {
     size_t at = 0;
@@ -87,7 +93,7 @@ int greq_parse(greq *r, const char *text, size_t n)
     } else if (strncmp(z, "join ", 5) == 0) {
         r->kind = GREQ_JOIN;
         (void)greq_link(z + 5, r->link); /* "": shown as a link that does not work */
-    } else if (strncmp(z, "launch ", 7) == 0 && gad_find(z + 7) != NULL) {
+    } else if (strncmp(z, "launch ", 7) == 0 && (gad_find(z + 7) != NULL || greq_window(z + 7) >= 0)) {
         r->kind = GREQ_LAUNCH;
         memcpy(r->id, z + 7, strlen(z + 7) + 1u);
     } else {

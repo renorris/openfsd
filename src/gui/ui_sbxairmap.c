@@ -47,6 +47,7 @@ static int use(airtab *t, const sbx_apt *a, int src, const char *path, const cha
     t->src_gen = gen;
     gw_copy(t->src_path, sizeof t->src_path, path);
     gw_copy(t->src_name, sizeof t->src_name, leaf);
+    gw_copy(t->src_code, sizeof t->src_code, t->e.head.airport);
     if (other)
         t->fit = 1;
     return 0;
@@ -212,6 +213,14 @@ void air_source(airtab *t)
     const sbx_apt *a;
     char *data;
     size_t n;
+    if (t->src > AIR_OWN && t->e.head.airport[0] && strcmp(t->src_code, t->e.head.airport) != 0) {
+        /* it says it is for another one now (typed, or undone) */
+        if (t->e.apt == NULL || !same_code(t->e.apt->icao, t->e.head.airport)) {
+            (void)aed_set_airport(&t->e, NULL);
+            t->src = AIR_NOWHERE;
+        }
+        gw_copy(t->src_code, sizeof t->src_code, t->e.head.airport);
+    }
     if (t->src == AIR_FROM_EDITOR || t->src == AIR_FROM_SESSION) { /* it goes with what is done to it there */
         a = sbw_apt(t->w, t->src == AIR_FROM_EDITOR ? SBW_APT_EDITOR : SBW_APT_SESSION, &gen);
         if (a != NULL && gen != t->src_gen && t->e.apt != NULL && same_code(a->icao, t->e.apt->icao) && t->e.drag == AED_D_NONE)
@@ -269,7 +278,7 @@ void air_source_menu(airtab *t, struct nk_rect at)
     size_t n = 0, i, first;
     if (it == NULL)
         return;
-    it[n].text = "A file...", it[n].note = ".airport.json, .apt", it[n++].id = SRC_FILE;
+    it[n].text = "A file", it[n].note = ".airport.json, .apt", it[n++].id = SRC_FILE;
     it[n].text = "The one in the Airport tab", it[n].note = ed != NULL ? ed->icao : "nothing is open", it[n].flags = ed != NULL ? 0 : EDK_OFF;
     it[n++].id = SRC_EDITOR;
     it[n].text = "The one of the session", it[n].note = ss != NULL ? ss->icao : "none", it[n].flags = ss != NULL ? 0 : EDK_OFF;
@@ -355,6 +364,11 @@ static void fit(airtab *t, int what)
     free(p);
 }
 
+static int ground(const airtab *t, const sbx_acdef *d)
+{
+    return d->at == SBX_AT_PARKING || (d->speed_kt <= 30.0 && d->alt_ft < (t->e.apt != NULL ? t->e.apt->field_ft : 0.0) + 100.0);
+}
+
 void air_see(airtab *t, size_t row, int close)
 {
     const sbx_acdef *d;
@@ -363,8 +377,8 @@ void air_see(airtab *t, size_t row, int close)
     if (d == NULL || !d->resolved || t->map.w <= 0.0f)
         return;
     if (close)
-        sbc_look(t->c, d->pos, d->alt_ft > (t->e.apt != NULL ? t->e.apt->field_ft : 0.0) + 100.0 ? 4.0 : 0.3);
-    else
+        sbc_look(t->c, d->pos, ground(t, d) ? 0.3 : 4.0);
+    else if (ground(t, d)) /* one far out would take the airport away: an arrow says where it is */
         sbc_reveal(t->c, d->pos, 50.0f);
 }
 
@@ -404,6 +418,7 @@ static void finals(airtab *t)
 
 static void draw(airtab *t)
 {
+    int taken = 0;
     aed *e = &t->e;
     size_t i;
     int moving = e->drag == AED_D_MOVE;
@@ -451,6 +466,7 @@ static void draw(airtab *t)
             aed_put_place(d, place, sizeof place);
             if (dragged && e->spot.at == SBX_AT_PARKING && (who = aed_on_stand(e, e->spot.name, (long)i)) >= 0) {
                 air_words(two, sizeof two, "taken by ", aed_aircraft(e, (size_t)who)->callsign, "");
+                taken = 1;
                 g.line[2] = two;
                 g.col[2] = GW_WARN;
             } else if (d->delay_s && !dragged) {
@@ -465,7 +481,7 @@ static void draw(airtab *t)
         sbc_tag(t->c, &g);
     }
     if (moving && e->spot.at == SBX_AT_PARKING)
-        sbc_symbol(t->c, SBC_TOP, sbc_xy(t->c, e->spot.pos), SBC_RING, 18.0f, 2.0f, GW_OK);
+        sbc_symbol(t->c, SBC_TOP, sbc_xy(t->c, e->spot.pos), SBC_RING, 18.0f, 2.0f, taken ? GW_WARN : GW_OK);
     if (!moving && !t->at_new && e->nmark < 2 && aed_handle(e, feet(t, GRAB), &h)) { /* it is turned with this */
         const sbx_acdef *d = aed_current(e);
         sbv_xy l[2];
@@ -473,6 +489,55 @@ static void draw(airtab *t)
         l[1] = sbc_xy(t->c, h);
         sbc_line(t->c, SBC_OVER, l, 2, 1.5f, 0.0f, GW_ACCENT);
         sbc_symbol(t->c, SBC_TOP, l[1], SBC_DOT, 5.0f, 1.0f, GW_ACCENT);
+    }
+}
+
+/* The current one is outside of what is seen: where, at the edge. A click goes there. */
+static void beyond(airtab *t)
+{
+    edk *k = &t->k;
+    const sbx_acdef *d = t->at_new ? NULL : aed_current(&t->e);
+    struct nk_rect m = t->map, b;
+    double x, y, cx = m.x + m.w / 2.0f, cy = m.y + m.h / 2.0f, dx, dy, f;
+    float w, ax, ay;
+    char z[60];
+    gm_str s;
+    if (d == NULL || !d->resolved || t->e.drag != AED_D_NONE)
+        return;
+    sbv_screen(sbc_view(t->c), sbc_xy(t->c, d->pos), &x, &y);
+    if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h)
+        return;
+    dx = x - cx;
+    dy = y - cy;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_puts(&s, d->callsign);
+    gm_str_puts(&s, "  ");
+    if (t->e.apt != NULL) {
+        sbx_pt c;
+        if (sbx_apt_centre(t->e.apt, &c) == 0) {
+            gm_str_fixed(&s, sbx_dist_nm(c, d->pos), 0);
+            gm_str_puts(&s, " nm away");
+        }
+    }
+    w = gw_text_w(k->f.f->small, z) + 38.0f;
+    f = fmin(fabs(dx) > 1.0 ? (m.w / 2.0 - w / 2.0 - 8.0) / fabs(dx) : 1e9, fabs(dy) > 1.0 ? (m.h / 2.0 - 22.0) / fabs(dy) : 1e9);
+    b = nk_rect((float)floor(cx + dx * f - w / 2.0), (float)floor(cy + dy * f - 13.0), w, 26.0f);
+    if (b.x + b.w > m.x + m.w - 156.0f && b.y + b.h > m.y + m.h - 134.0f) /* not on the buttons */
+        b.y = m.y + m.h - 134.0f - b.h;
+    nk_fill_rect(k->cv, b, 6.0f, edk_over(k, b) ? GW_HOVER : GW_CARD);
+    nk_stroke_rect(k->cv, b, 6.0f, 1.0f, GW_ACCENT);
+    edk_label(k, nk_rect(b.x + 28.0f, b.y, b.w - 32.0f, b.h), z, k->f.f->small, GW_TEXT, 0);
+    ax = b.x + 14.0f;
+    ay = b.y + 13.0f;
+    f = sqrt(dx * dx + dy * dy);
+    dx /= f;
+    dy /= f;
+    nk_fill_triangle(k->cv, ax + (float)(dx * 7.0), ay + (float)(dy * 7.0), ax + (float)(-dx * 5.0 - dy * 5.0), ay + (float)(-dy * 5.0 + dx * 5.0),
+                     ax + (float)(-dx * 5.0 + dy * 5.0), ay + (float)(-dy * 5.0 - dx * 5.0), GW_ACCENT);
+    edk_tip(k, b, "It is outside of this part of the map. Click to see it with the airport.");
+    if (edk_pressed(k, b)) {
+        t->fit = 2;
+        k->again = 1;
     }
 }
 
@@ -542,9 +607,10 @@ static void pointer(airtab *t)
             sbc_grab(t->c);
             t->at_new = 0;
         }
-    } else if (m.drag && m.moved)
+    } else if (m.drag && m.moved) {
         (void)aed_drag(e, at, tol, m.ctrl);
-    else if (m.drop) {
+        t->k.again = 1; /* the panel was drawn before */
+    } else if (m.drop) {
         (void)aed_drag(e, at, tol, m.ctrl);
         aed_release(e);
         t->reveal = 1;
@@ -599,6 +665,34 @@ static void no_airport(airtab *t, struct nk_rect r)
         air_source_menu(t, q);
 }
 
+/* An .air has only coordinates, and what they are is known: a card on the map, so that nothing moves when it
+ * goes. Not in the middle of a drag. */
+static int offered(airtab *t)
+{
+    if (t->offer && t->e.drag == AED_D_NONE && aed_unnamed(&t->e) == 0)
+        t->offer = 0;
+    return t->offer && t->e.apt != NULL;
+}
+
+static void offer(airtab *t, struct nk_rect r)
+{
+    edk *k = &t->k;
+    char z[120];
+    gm_str s;
+    int n = aed_unnamed(&t->e);
+    gm_str_init(&s, z, sizeof z);
+    gm_str_u64(&s, (uint64_t)n);
+    gm_str_puts(&s, n == 1 ? " aircraft stands at coordinates." : " aircraft stand at coordinates.");
+    nk_fill_rect(k->cv, r, 8.0f, GW_CARD);
+    nk_stroke_rect(k->cv, r, 8.0f, 1.0f, GW_LINE);
+    edk_label(k, nk_rect(r.x + 14.0f, r.y, r.w - 256.0f, r.h), z, k->f.f->ui, GW_TEXT, 0);
+    if (edk_button(k, nk_rect(r.x + r.w - 240.0f, r.y + 6.0f, 150.0f, 28.0f), "Name their stands", EDK_PRIMARY, 1,
+                   "Stands and finals by their names: they then stay right when the airport is corrected. Undo takes it back."))
+        air_name_places(t);
+    if (edk_button(k, nk_rect(r.x + r.w - 84.0f, r.y + 6.0f, 78.0f, 28.0f), "Not now", EDK_PLAIN, 1, "It is also in the panel Scenario"))
+        t->offer = 0;
+}
+
 /* ---- the map -------------------------------------------------------------------------------------------------- */
 
 void air_map(airtab *t, struct nk_rect r)
@@ -610,10 +704,12 @@ void air_map(airtab *t, struct nk_rect r)
              {"Stands", SBC_SHOW_STANDS}, {"Hold points", SBC_SHOW_HOLDS}, {"Names", SBC_SHOW_NAMES}, {"Coast", SBC_SHOW_COAST}};
     static const struct {
         const char *z, *tip;
-    } Z[4] = {{"+", "Closer"}, {"-", "Farther"}, {"Airport", "All of the airport"}, {"Aircraft", "The airport and all aircraft"}};
+    } Z[4] = {{"+", "Closer"}, {"-", "Farther"}, {"Field", "All of the airport"}, {"All", "The airport and all aircraft"}};
     edk *k = &t->k;
-    struct nk_rect zr = nk_rect(r.x + r.w - 76.0f, r.y + r.h - 128.0f, 66.0f, 118.0f), sr = nk_rect(r.x + r.w - 162.0f, r.y + r.h - 38.0f, 78.0f, 28.0f);
-    int i, live = k->f.live && !k->mute.used && k->hold == 0;
+    struct nk_rect zr = nk_rect(r.x + r.w - 62.0f, r.y + r.h - 128.0f, 52.0f, 118.0f), sr = nk_rect(r.x + r.w - 148.0f, r.y + r.h - 38.0f, 78.0f, 28.0f);
+    float ow = r.w - 20.0f < 500.0f ? r.w - 20.0f : 500.0f;
+    struct nk_rect or = nk_rect((float)(int)(r.x + (r.w - ow) / 2.0f), r.y + 10.0f, ow, 40.0f);
+    int has = offered(t), i, live = k->f.live && !k->mute.used && k->hold == 0;
     const sbv_view *v = sbc_view(t->c);
     if (r.h < 40.0f)
         return;
@@ -630,6 +726,8 @@ void air_map(airtab *t, struct nk_rect r)
     sbc_show(t->c, t->show);
     sbc_block(t->c, zr);
     sbc_block(t->c, sr);
+    if (has)
+        sbc_block(t->c, or);
     sbc_begin(t->c, k->ctx, r, k->f.f, k->f.scale, k->f.now, live);
     if (t->fit) {
         aed_update(&t->e);
@@ -641,10 +739,13 @@ void air_map(airtab *t, struct nk_rect r)
     pointer(t);
     draw(t);
     sbc_end(t->c);
+    beyond(t);
+    if (has)
+        offer(t, or);
     nk_fill_rect(k->cv, zr, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, zr, 8.0f, 1.0f, GW_LINE);
     for (i = 0; i < 4; i++)
-        if (edk_button(k, nk_rect(zr.x + 2.0f, zr.y + 2.0f + 28.5f * (float)i, 62.0f, 28.5f), Z[i].z, EDK_QUIET, 1, Z[i].tip)) {
+        if (edk_button(k, nk_rect(zr.x + 2.0f, zr.y + 2.0f + 28.5f * (float)i, 48.0f, 28.5f), Z[i].z, EDK_QUIET, 1, Z[i].tip)) {
             if (i < 2)
                 sbc_step(t->c, i == 0 ? 1 : -1);
             else

@@ -1767,7 +1767,7 @@ static void begin(tab *t, struct nk_rect r)
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), "A file", k->f.f->bold, GW_TEXT, 0);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), "openfsd's own (.airport.json) or TWRTrainer's (.apt). You can also drop it on this window.", k->f.f->small, GW_DIM, 0);
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file...", EDK_PRIMARY, 1, "Open an airport (Ctrl+O)")) {
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file", EDK_PRIMARY, 1, "Open an airport (Ctrl+O)")) {
         filebox_ask a;
         memset(&a, 0, sizeof a);
         a.title = "Open an airport";
@@ -1957,10 +1957,12 @@ static int save(void *p)
     return rc;
 }
 
+static void poll(void *p) { edd_transfers(&((tab *)p)->d); }
+
 static const char *const HELP[] = {"V", "Select", "T", "Draw a taxiway", "R", "Draw a runway", "P", "Put stands", "H", "Put hold points",
                                    "W", "Try a route", "Enter", "End the line being drawn", "F2", "Rename what is chosen",
                                    "Del", "Delete what is chosen", "Ctrl+D", "Duplicate it", "Ctrl+A", "Choose everything",
                                    "Arrows", "Move it by a foot, with Shift by ten", "F", "See what is chosen close up", "0 + -", "All, closer, farther",
                                    "Ctrl+Z", "Undo, with Shift do again", "Ctrl+S", "Save, with Shift under a new name", "Ctrl+N", "A new airport", NULL};
 
-const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, NULL};
+const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll};

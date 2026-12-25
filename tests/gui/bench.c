@@ -31,7 +31,7 @@ static float W, H, S, mx, my;
 static double dt = 1.0 / 60.0;
 static struct nk_buffer cmds, verts, idx;
 static int converted;
-static gm_model *model;
+gm_model *bn_model;
 static int net;
 static char reason[160];
 static int leftover;
@@ -105,6 +105,29 @@ static void retry(void *ud)
     desk_retries++;
 }
 
+static char *board;
+
+static void clip_copy(nk_handle ud, const char *z, int n)
+{
+    (void)ud;
+    free(board);
+    board = malloc((size_t)n + 1u);
+    if (board != NULL) {
+        memcpy(board, z, (size_t)n);
+        board[n] = '\0';
+    }
+}
+
+static void clip_paste(nk_handle ud, struct nk_text_edit *to)
+{
+    (void)ud;
+    if (board != NULL)
+        (void)nk_textedit_paste(to, board, (int)strlen(board));
+}
+
+void bn_clip_put(const char *z) { clip_copy(nk_handle_ptr(NULL), z, (int)strlen(z)); }
+const char *bn_clip(void) { return board != NULL ? board : ""; }
+
 void bn_open(int w, int h, float scale, const char *conf)
 {
     sbw_host host;
@@ -118,12 +141,14 @@ void bn_open(int w, int h, float scale, const char *conf)
     host.ud = NULL;
     memset(&in, 0, sizeof in);
     nk_init_default(&bn_ctx, &font[0]->handle);
+    bn_ctx.clip.copy = clip_copy;
+    bn_ctx.clip.paste = clip_paste;
     nk_buffer_init_default(&cmds);
     nk_buffer_init_default(&verts);
     nk_buffer_init_default(&idx);
     gw_style(&bn_ctx);
     nk_input_begin(&bn_ctx);
-    model = gm_new();
+    bn_model = gm_new();
     net = SBW_NO_NET;
     dt = 1.0 / 60.0;
     bn_w = sbw_new(&host, conf);
@@ -136,7 +161,7 @@ void bn_close(void)
 {
     sbw_free(bn_w);
     bn_w = NULL;
-    gm_free(model);
+    gm_free(bn_model);
     nk_buffer_free(&cmds);
     nk_buffer_free(&verts);
     nk_buffer_free(&idx);
@@ -199,7 +224,6 @@ static void one(void)
     l.reason = reason;
     l.name = net == SBW_NO_NET ? "" : "Test network";
     l.c = net == SBW_ONLINE ? desk_client() : NULL;
-    l.m = model;
     sbw_link_set(bn_w, &l);
     if (net == SBW_ONLINE)
         desk_step(bn_w, !was_online);

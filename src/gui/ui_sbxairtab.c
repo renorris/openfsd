@@ -23,7 +23,7 @@
 #define LEAST_W 40.0f
 #define TWICE_S 0.4
 
-static const float WIDE[AED_COLS] = {88, 62, 140, 52, 52, 52, 62, 190, 64, 56, 190, 140, 84, 80, 120};
+static const float WIDE[AED_COLS] = {88, 62, 168, 52, 52, 52, 62, 190, 64, 56, 190, 140, 84, 80, 120};
 
 typedef struct {
     struct nk_rect all, rows; /* the table without its bars; the rows of it */
@@ -233,7 +233,7 @@ void air_keys(airtab *t)
     aed *e = &t->e;
     struct nk_input *in = &k->ctx->input;
     int shift = air_shift(t), page = (int)(t->cells.h / ROW) - 1;
-    struct nk_rect at = nk_rect(t->cells.x + 60.0f, t->cells.y, 1.0f, 1.0f);
+    struct nk_rect at = t->low == AIR_TABLE ? t->cursor : nk_rect(t->cells.x + 60.0f, t->cells.y, 1.0f, 1.0f);
     int cols = 0;
     long rows = 0;
     page = page < 1 ? 1 : page;
@@ -576,14 +576,18 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
     char z[AED_CELL];
     if (x == NULL) { /* the empty one */
         if (fixed)
-            draw_cell(t, cell_rect(t, g, row, 0), "New ...", f->ui, GW_FAINT);
+            draw_cell(t, cell_rect(t, g, row, 0), "New", f->ui, GW_FAINT);
         return;
     }
     if (!x->is_ac) {
-        const char *nl = strchr(x->text, '\n');
-        gw_copy(z, sizeof z, x->text);
-        if (nl != NULL && (size_t)(nl - x->text) + 6u < sizeof z)
-            gw_copy(z + (nl - x->text), 6, " ...");
+        const char *q;
+        gm_str h;
+        gm_str_init(&h, z, sizeof z);
+        for (q = x->text; *q; q++) /* its lines after another */
+            if (*q == '\n')
+                gm_str_puts(&h, "  /  ");
+            else
+                gm_str_putc(&h, *q);
         if (!fixed) /* over all columns, and it does not go with them */
             edk_label(k, nk_rect(g->all.x + NUM + 7.0f, cell_rect(t, g, row, 0).y, g->all.w - NUM - 14.0f, ROW), z, f->bold, GW_TEXT, 0);
         return;
@@ -597,6 +601,8 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
         no = k->nkept > 0 ? edk_refused(k, AF_CELL, about_cell(e->id[e->view[row]], c)) : NULL;
         aed_get(e, row, (aed_col)c, z, sizeof z);
         draw_cell(t, q, no != NULL ? no->text : z, f->ui, no != NULL ? GW_ERR : c == 0 || c == AED_C_PLACE ? GW_TEXT : GW_DIM);
+        if (gw_text_w(f->ui, z) > q.w - 12.0f)
+            edk_tip(k, q, z);
         bad = issue_of(t, e->view[row], c);
         if (bad != NULL || no != NULL) {
             struct nk_color col = no != NULL || bad->severity == SBX_ERROR ? GW_ERR : GW_WARN;
@@ -709,8 +715,12 @@ static void see_cursor(airtab *t, const grid *g)
     if (e->col > 0) {
         for (c = 1; c < e->col; c++)
             x += t->wide[c];
-        if (x + t->wide[e->col] > t->tx + room)
-            t->tx = x + t->wide[e->col] - room;
+        if (x + t->wide[e->col] > t->tx + room) {
+            float at = 0.0f, to = x + t->wide[e->col] - room;
+            for (c = 1; c < e->col && at < to; c++) /* a column is seen as a whole or not at all */
+                at += t->wide[c];
+            t->tx = minf(at < to ? to : at, x);
+        }
         if (x < t->tx)
             t->tx = x;
     }
@@ -782,6 +792,10 @@ static void table(airtab *t, struct nk_rect r)
         if (row <= e->nview && k->ed != AF_CELL)
             nk_stroke_rect(k->cv, nk_rect(q.x, q.y, q.w - 1.0f, ROW - 1.0f), 2.0f, 1.5f, GW_ACCENT);
         nk_push_scissor(k->cv, g.rows);
+        t->cursor.x = maxf(g.rows.x, minf(q.x, g.rows.x + g.rows.w - 40.0f));
+        t->cursor.y = maxf(g.rows.y, minf(q.y, g.rows.y + g.rows.h - ROW));
+        t->cursor.w = minf(q.w, g.rows.x + g.rows.w - t->cursor.x);
+        t->cursor.h = ROW;
     }
     if (t->going && e->sort < 0) {
         float y = g.rows.y + ROW * (float)t->drop - t->ty;
@@ -878,6 +892,7 @@ static void times(airtab *t, struct nk_rect r)
     char z[80];
     int down = m->buttons[NK_BUTTON_LEFT].down != 0;
     size_t hit = (size_t)-1;
+    t->cells = body;
     if (e->d.n + 1u > t->lane_cap) {
         int *p = realloc(t->lane, (e->d.n + 1u) * sizeof *p);
         if (p != NULL) {
@@ -901,6 +916,7 @@ static void times(airtab *t, struct nk_rect r)
             int fine = k->ctx->input.keyboard.keys[NK_KEY_CTRL].down != 0, to = m->pos.x < axis.x ? 0 : (int)(at < 0.0 ? 0.0 : at);
             to = fine ? to : (to + 15) / 30 * 30;
             (void)aed_shift_time(e, row, to);
+            k->again = 1; /* the panel and the map were drawn before */
         }
         if (!down) {
             t->chip = 0;
@@ -1041,9 +1057,18 @@ void air_low(airtab *t, struct nk_rect r)
     struct nk_rect s = nk_rect(r.x, r.y, r.w, STRIP), q;
     const char *typed;
     float x = s.x + 8.0f, y = s.y + 4.0f, h = 28.0f, right = s.x + s.w - 8.0f, count_w = r.w >= 700.0f ? 120.0f : 0.0f;
-    int i, any = !t->at_new && e->cur < e->nview, many = e->nmark > 1;
+    int i, any, many;
     char z[80];
     gm_str g;
+    i = edk_picked(k, AO_CONTEXT);
+    i = i > 0 ? i : edk_picked(k, AO_HEAD);
+    if (i == AM_EDIT) {
+        t->low = AIR_TABLE;
+        edit(t, NULL);
+    } else if (i > 0)
+        air_do(t, i, t->low == AIR_TABLE ? t->cursor : s);
+    any = !t->at_new && e->cur < e->nview;
+    many = e->nmark > 1;
     nk_fill_rect(k->cv, s, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, s.x, s.y + STRIP - 0.5f, s.x + s.w, s.y + STRIP - 0.5f, 1.0f, GW_LINE);
     i = edk_choices(k, nk_rect(x, y, 168.0f, h), LOW, 2, t->low);
@@ -1070,7 +1095,7 @@ void air_low(airtab *t, struct nk_rect r)
     if (count_w > 0.0f) {
         gm_str_init(&g, z, sizeof z);
         gm_str_u64(&g, many ? (uint64_t)e->nmark : (uint64_t)aed_count(e));
-        gm_str_puts(&g, many ? " chosen" : aed_count(e) == 1 ? " aircraft" : " aircraft");
+        gm_str_puts(&g, many ? " chosen" : " aircraft");
         edk_label(k, nk_rect(x + 4.0f, y, count_w - 8.0f, h), z, k->f.f->small, many ? GW_ACCENT : GW_DIM, 0);
     }
     right -= 64.0f;

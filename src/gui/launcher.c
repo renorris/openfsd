@@ -46,7 +46,7 @@
 #define CMD_S 0.25        /* requests from other starts: this often */
 #define MAP_START_S 15.0  /* how long a new map window may take to write its first status */
 
-#define WANT_MAP ((int)GAD_COUNT) /* launcher.want: the traffic map */
+#define WANT_WINDOW ((int)GAD_COUNT) /* launcher.want: this and GUI_WIN_*, a window of our own */
 
 typedef struct {
     const gopts *o;
@@ -68,10 +68,12 @@ typedef struct {
     int locked;         /* this is the running launcher: it takes requests */
     char url[JOINLINK_MAX + 1]; /* macOS: a clicked link, for the main loop */
     int url_come;
-    /* map windows */
-    double map_started[GSET_NETS]; /* when one was started for network i (gb_time), 0 never */
-    int map_seen[GSET_NETS];       /* GMS_* last read */
-    plat_proc *child[GSET_NETS];   /* started here: reaped when they end */
+    /* the map and sweatbox windows of each network */
+    struct {
+        double started; /* when it was started (gb_time), 0 never */
+        int seen;       /* GMS_* last read */
+        plat_proc *p;   /* started here: reaped when it ends */
+    } win[GUI_WINS][GSET_NETS];
     /* the sign-in check */
     plat_proc *sign;
     int sign_net;       /* the network it is for, -1 none */
@@ -83,7 +85,7 @@ typedef struct {
     /* the password in use where the key store does not keep it: until the launcher closes */
     char pw[128];
     char pw_acct[80];   /* the account it is for (gset_secret_account) */
-    int want;           /* a client to start once signed in and its adapter is here, WANT_MAP, -1 none */
+    int want;           /* a client to start once signed in and its adapter is here, WANT_WINDOW + .., -1 none */
 } launcher;
 
 static void sink(void *ud, log_level lvl, const char *line)
@@ -575,25 +577,25 @@ static int sign_poll(launcher *a)
 
 /* ---- map windows ------------------------------------------------------------------------- */
 
-static int map_file(const launcher *a, int i, const char *suffix, char *out, size_t cap)
+static int win_file(const launcher *a, int w, int i, const char *suffix, char *out, size_t cap)
 {
     char net[65];
     if (!a->o->have_dir || i < 0 || (size_t)i >= a->set.nnet || a->set.net[i].cid == 0 ||
         gset_network_of(a->set.net[i].link, net) != 0)
         return -1;
-    return gms_path(a->o->dir, net, a->set.net[i].cid, suffix, out, cap);
+    return (w == GUI_WIN_MAP ? gms_path : gms_path_sbx)(a->o->dir, net, a->set.net[i].cid, suffix, out, cap);
 }
 
-/* Network i's map window as its status file says: GMS_*, GMS_NONE when
+/* Network i's window w as its status file says: GMS_*, GMS_NONE when
  * there is none (or it stopped writing). */
-static int map_read(const launcher *a, int i, gms_status *st)
+static int win_read(const launcher *a, int w, int i, gms_status *st)
 {
     char path[1100], text[GMS_MAX];
     double age = 0.0;
     FILE *f;
     size_t n;
     memset(st, 0, sizeof *st);
-    if (map_file(a, i, ".json", path, sizeof path) != 0 || plat_age_s(path, &age) != 0 || age > GMS_STALE_S)
+    if (win_file(a, w, i, ".json", path, sizeof path) != 0 || plat_age_s(path, &age) != 0 || age > GMS_STALE_S)
         return GMS_NONE;
     f = plat_fopen(path, "rb");
     if (f == NULL)
@@ -605,17 +607,17 @@ static int map_read(const launcher *a, int i, gms_status *st)
     return st->state;
 }
 
-static int map_command(launcher *a, int i, int cmd)
+static int win_command(launcher *a, int w, int i, int cmd)
 {
     char path[1100];
     const char *z = gms_cmd_name(cmd);
-    if (map_file(a, i, ".cmd", path, sizeof path) != 0)
+    if (win_file(a, w, i, ".cmd", path, sizeof path) != 0)
         return -1;
     return keys_private_write(path, z, strlen(z));
 }
 
-/* Start a map window on the selected network. */
-static int open_map(launcher *a, char *why, size_t cap)
+/* Start a window of ours on the selected network. */
+static int open_window(launcher *a, int w, char *why, size_t cap)
 {
     gui_form *f = &a->g.form;
     char self[1100], cidz[16], pw[130];
@@ -634,18 +636,18 @@ static int open_map(launcher *a, char *why, size_t cap)
     else
         gui_map_label(f->cid, label);
     if (plat_self_path(self, sizeof self) != 0) {
-        app_copy(why, cap, "Cannot find this program to start the map.");
+        app_copy(why, cap, "Cannot find this program to start its window.");
         return -1;
     }
     form_to_settings(a);
     save_settings(a);
     i = a->set.sel;
-    if (i >= 0 && (a->map_seen[i] == GMS_FAILED || a->map_seen[i] == GMS_SLOW))
-        (void)map_command(a, i, GMS_CMD_CLOSE); /* its window gave up: this one takes its place */
+    if (i >= 0 && (a->win[w][i].seen == GMS_FAILED || a->win[w][i].seen == GMS_SLOW))
+        (void)win_command(a, w, i, GMS_CMD_CLOSE); /* its window gave up: this one takes its place */
     gm_str_init(&s, cidz, sizeof cidz);
     gm_str_u64(&s, cid);
     argv[k++] = self;
-    argv[k++] = "--map";
+    argv[k++] = w == GUI_WIN_MAP ? "--map" : "--sweatbox";
     argv[k++] = "--quiet";
     if (a->o->have_dir) {
         argv[k++] = "--config";
@@ -655,8 +657,10 @@ static int open_map(launcher *a, char *why, size_t cap)
     argv[k++] = f->link;
     argv[k++] = "--cid";
     argv[k++] = cidz;
-    argv[k++] = "--label";
-    argv[k++] = label;
+    if (w == GUI_WIN_MAP) { /* the sweatbox has a callsign of its own */
+        argv[k++] = "--label";
+        argv[k++] = label;
+    }
     if (f->name[0]) {
         argv[k++] = "--name";
         argv[k++] = f->name;
@@ -668,11 +672,13 @@ static int open_map(launcher *a, char *why, size_t cap)
         argv[k++] = "--title";
         argv[k++] = title;
     }
-    argv[k++] = "--p2p";
-    argv[k++] = gset_p2p_name(f->p2p);
-    if (f->p2p == V2_P2P_GROUP) {
-        argv[k++] = "--group";
-        argv[k++] = f->group;
+    if (w == GUI_WIN_MAP) {
+        argv[k++] = "--p2p";
+        argv[k++] = gset_p2p_name(f->p2p);
+        if (f->p2p == V2_P2P_GROUP) {
+            argv[k++] = "--group";
+            argv[k++] = f->group;
+        }
     }
     if (a->o->scale > 0.0) {
         static char sc[16];
@@ -690,102 +696,110 @@ static int open_map(launcher *a, char *why, size_t cap)
     p = plat_spawn_input(argv, pw, n + 1u);
     crypto_wipe_mem(pw, sizeof pw);
     if (p == NULL) {
-        app_copy(why, cap, "Cannot start the map window.");
+        app_copy(why, cap, w == GUI_WIN_MAP ? "Cannot start the map window." : "Cannot start the sweatbox window.");
         return -1;
     }
     if (i >= 0 && i < (int)GSET_NETS) {
-        if (a->child[i] != NULL)
-            plat_release(a->child[i]);
-        a->child[i] = p;
-        a->map_started[i] = gb_time();
-        a->map_seen[i] = GMS_NONE;
+        if (a->win[w][i].p != NULL)
+            plat_release(a->win[w][i].p);
+        a->win[w][i].p = p;
+        a->win[w][i].started = gb_time();
+        a->win[w][i].seen = GMS_NONE;
     } else {
         plat_release(p);
     }
-    log_msg(LOG_INFO, "client: opened a map on %s as %s", title[0] ? title : f->link, label);
+    log_msg(LOG_INFO, "client: opened a %s on %s", w == GUI_WIN_MAP ? "map" : "sweatbox", title[0] ? title : f->link);
     return 0;
 }
 
-/* Every map window's state into the list, the selected one's in words, and
- * what a login said about the password waiting for it. */
-static void map_poll(launcher *a, double now)
+/* What window w does, in words for its line on the launcher. */
+static void win_text(gm_str *s, int w, int shown, int state, const gms_status *st)
+{
+    const char *what = w == GUI_WIN_MAP ? "map" : "sweatbox";
+    switch (shown) {
+    case GUI_MAP_STARTING:
+        gm_str_puts(s, "Opening the ");
+        gm_str_puts(s, what);
+        gm_str_puts(s, "\xe2\x80\xa6");
+        break;
+    case GUI_MAP_CONNECTING:
+        gm_str_puts(s, "Connecting\xe2\x80\xa6");
+        break;
+    case GUI_MAP_ONLINE:
+        gm_str_puts(s, "Online as ");
+        gm_str_puts(s, st->label);
+        gm_str_puts(s, st->auth == V2_AUTH_DEVICE ? ", signed in with this computer's key" : "");
+        if (w == GUI_WIN_MAP) {
+            gm_str_puts(s, "  \xc2\xb7  ");
+            gm_str_u64(s, st->traffic);
+            gm_str_puts(s, " in view");
+        }
+        break;
+    case GUI_MAP_RECONNECTING:
+    case GUI_MAP_FAILED:
+        if (state == GMS_SLOW) {
+            gm_str_puts(s, "The ");
+            gm_str_puts(s, what);
+            gm_str_puts(s, " is too slow here without a graphics driver");
+            break;
+        }
+        gm_str_puts(s, shown == GUI_MAP_FAILED ? "Couldn't connect" : "Reconnecting");
+        if (st->reason[0]) {
+            gm_str_puts(s, ": ");
+            gm_str_puts(s, st->reason);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* Every window's state into the list, those of the selected network in words,
+ * and what a login said about the password waiting for it. */
+static void win_poll(launcher *a, double now)
 {
     gui_launcher *l = &a->g.launch;
     size_t i;
-    int changed = 0;
-    for (i = 0; i < a->set.nnet && i < GUI_NETS; i++) {
-        gms_status st;
-        int state = map_read(a, (int)i, &st), shown;
-        int code;
-        if (a->child[i] != NULL && plat_poll(a->child[i], &code))
-            a->child[i] = NULL; /* it ended (and plat_poll freed it) */
-        if (state != GMS_NONE)
-            a->map_started[i] = 0.0;
-        shown = state == GMS_ONLINE         ? GUI_MAP_ONLINE
-                : state == GMS_CONNECTING   ? GUI_MAP_CONNECTING
-                : state == GMS_RECONNECTING ? GUI_MAP_RECONNECTING
-                : state == GMS_FAILED || state == GMS_SLOW ? GUI_MAP_FAILED
-                : a->map_started[i] > 0.0 && now - a->map_started[i] < MAP_START_S && a->child[i] != NULL
-                    ? GUI_MAP_STARTING
-                    : GUI_MAP_NONE;
-        if (state != a->map_seen[i])
-            changed = 1;
-        a->map_seen[i] = state;
-        l->map[i] = shown;
-        if (state == GMS_ONLINE) {
-            p2p_known(a, (int)i, st.p2p_offered);
-            server_named(a, (int)i, st.network);
-        }
-        if ((int)i == a->set.sel) {
-            gm_str s;
-            gm_str_init(&s, l->map_text, sizeof l->map_text);
-            switch (shown) {
-            case GUI_MAP_STARTING:
-                gm_str_puts(&s, "Opening the map\xe2\x80\xa6");
-                break;
-            case GUI_MAP_CONNECTING:
-                gm_str_puts(&s, "Connecting\xe2\x80\xa6");
-                break;
-            case GUI_MAP_ONLINE:
-                gm_str_puts(&s, "Online as ");
-                gm_str_puts(&s, st.label);
-                gm_str_puts(&s, st.auth == V2_AUTH_DEVICE ? ", signed in with this computer's key" : "");
-                gm_str_puts(&s, "  \xc2\xb7  ");
-                gm_str_u64(&s, st.traffic);
-                gm_str_puts(&s, " in view");
-                break;
-            case GUI_MAP_RECONNECTING:
-                gm_str_puts(&s, "Reconnecting");
-                if (st.reason[0]) {
-                    gm_str_puts(&s, ": ");
-                    gm_str_puts(&s, st.reason);
-                }
-                break;
-            case GUI_MAP_FAILED:
-                if (state == GMS_SLOW) {
-                    gm_str_puts(&s, "The map is too slow here without a graphics driver");
-                    break;
-                }
-                gm_str_puts(&s, "Couldn't connect");
-                if (st.reason[0]) {
-                    gm_str_puts(&s, ": ");
-                    gm_str_puts(&s, st.reason);
-                }
-                break;
-            default:
-                break;
+    int w, changed = 0;
+    for (w = 0; w < GUI_WINS; w++) {
+        for (i = 0; i < a->set.nnet && i < GUI_NETS; i++) {
+            gms_status st;
+            int state = win_read(a, w, (int)i, &st), shown, code;
+            if (a->win[w][i].p != NULL && plat_poll(a->win[w][i].p, &code))
+                a->win[w][i].p = NULL; /* it ended (and plat_poll freed it) */
+            if (state != GMS_NONE)
+                a->win[w][i].started = 0.0;
+            shown = state == GMS_ONLINE         ? GUI_MAP_ONLINE
+                    : state == GMS_CONNECTING   ? GUI_MAP_CONNECTING
+                    : state == GMS_RECONNECTING ? GUI_MAP_RECONNECTING
+                    : state == GMS_FAILED || state == GMS_SLOW ? GUI_MAP_FAILED
+                    : a->win[w][i].started > 0.0 && now - a->win[w][i].started < MAP_START_S && a->win[w][i].p != NULL
+                        ? GUI_MAP_STARTING
+                        : GUI_MAP_NONE;
+            if (state != a->win[w][i].seen)
+                changed = 1;
+            a->win[w][i].seen = state;
+            l->win[w][i] = shown;
+            if (state == GMS_ONLINE) {
+                p2p_known(a, (int)i, st.p2p_offered);
+                server_named(a, (int)i, st.network);
+            }
+            if ((int)i == a->set.sel) {
+                gm_str s;
+                gm_str_init(&s, l->win_text[w], sizeof l->win_text[w]);
+                win_text(&s, w, shown, state, &st);
             }
         }
+        for (; i < GUI_NETS; i++)
+            l->win[w][i] = GUI_MAP_NONE;
     }
-    for (; i < GUI_NETS; i++)
-        l->map[i] = GUI_MAP_NONE;
     if (changed)
         reload_devices(a); /* a login may have registered the device key */
 }
 
 /* ---- the user's clients (clients.h) ------------------------------------------------------ */
 
-/* Go on with what the user wants: sign in, then open the map, or get the
+/* Go on with what the user wants: sign in, then open a window of ours, or get the
  * client's adapter and start it.
  * Each step that takes time leaves the rest for the next poll. */
 static void want_step(launcher *a, double now)
@@ -796,7 +810,7 @@ static void want_step(launcher *a, double now)
     int i = a->want;
     if (i < 0 || a->sign != NULL || a->set.sel < 0)
         return;
-    if (i != WANT_MAP && a->cl == NULL) {
+    if (i < WANT_WINDOW && a->cl == NULL) {
         a->want = -1;
         return;
     }
@@ -808,9 +822,9 @@ static void want_step(launcher *a, double now)
         }
         return;
     }
-    if (i == WANT_MAP) {
+    if (i >= WANT_WINDOW) {
         a->want = -1;
-        if (open_map(a, why, sizeof why) != 0)
+        if (open_window(a, i - WANT_WINDOW, why, sizeof why) != 0)
             app_copy(g->form_error, sizeof g->form_error, why);
         return;
     }
@@ -1023,8 +1037,8 @@ static void take_request(launcher *a, const greq *r)
         join_link(a, r->link);
     else if (r->kind == GREQ_LAUNCH) {
         a->g.launch.page = GUI_PAGE_NET;
-        a->g.launch.request = GUI_LREQ_CLIENT;
-        a->g.launch.req_index = gad_index(r->id);
+        a->g.launch.request = greq_window(r->id) >= 0 ? GUI_LREQ_OPEN : GUI_LREQ_CLIENT;
+        a->g.launch.req_index = greq_window(r->id) >= 0 ? greq_window(r->id) : gad_index(r->id);
     }
 }
 
@@ -1097,10 +1111,10 @@ static int poll(launcher *a, double now)
     }
     app_copy(l->store, sizeof l->store, secret_store() != NULL ? secret_store() : "");
     l->saved = a->set.sel >= 0 && a->set.net[a->set.sel].saved;
-    map_poll(a, now);
+    win_poll(a, now);
     a->g.p2p_there = a->set.sel >= 0 ? a->set.net[a->set.sel].p2p_there : 0;
-    if (a->want == WANT_MAP && a->sign != NULL)
-        app_copy(l->map_text, sizeof l->map_text, "Signing in\xe2\x80\xa6");
+    if (a->want >= WANT_WINDOW && a->sign != NULL)
+        app_copy(l->win_text[a->want - WANT_WINDOW], sizeof l->win_text[0], "Signing in\xe2\x80\xa6");
     device_ready(a);
     clients_poll(a, now);
     want_step(a, now);
@@ -1147,23 +1161,22 @@ static void launcher_request(launcher *a)
     }
     case GUI_LREQ_REMOVE:
         if (a->set.sel >= 0) {
-            int i = a->set.sel;
+            int i = a->set.sel, w;
             sign_stop(a);
             a->want = -1;
-            if (a->map_seen[i] != GMS_NONE)
-                (void)map_command(a, i, GMS_CMD_CLOSE);
+            for (w = 0; w < GUI_WINS; w++)
+                if (a->win[w][i].seen != GMS_NONE)
+                    (void)win_command(a, w, i, GMS_CMD_CLOSE);
             if (a->set.net[i].saved && net_account(a, i, acct) == 0)
                 (void)plat_secret_delete(acct);
             gset_net_remove(&a->set, (size_t)i);
             /* the per-network slots follow the list */
-            if (a->child[i] != NULL)
-                plat_release(a->child[i]);
-            memmove(&a->child[i], &a->child[i + 1], (GSET_NETS - (size_t)i - 1u) * sizeof a->child[0]);
-            memmove(&a->map_started[i], &a->map_started[i + 1], (GSET_NETS - (size_t)i - 1u) * sizeof a->map_started[0]);
-            memmove(&a->map_seen[i], &a->map_seen[i + 1], (GSET_NETS - (size_t)i - 1u) * sizeof a->map_seen[0]);
-            a->child[GSET_NETS - 1u] = NULL;
-            a->map_started[GSET_NETS - 1u] = 0.0;
-            a->map_seen[GSET_NETS - 1u] = GMS_NONE;
+            for (w = 0; w < GUI_WINS; w++) {
+                if (a->win[w][i].p != NULL)
+                    plat_release(a->win[w][i].p);
+                memmove(&a->win[w][i], &a->win[w][i + 1], (GSET_NETS - (size_t)i - 1u) * sizeof a->win[w][0]);
+                memset(&a->win[w][GSET_NETS - 1u], 0, sizeof a->win[w][0]);
+            }
             net_to_form(a);
             save_settings(a);
         }
@@ -1199,19 +1212,19 @@ static void launcher_request(launcher *a)
         crypto_wipe_mem(g->join.password, sizeof g->join.password);
         l->page = GUI_PAGE_NET;
         break;
-    case GUI_LREQ_MAP:
+    case GUI_LREQ_OPEN:
         g->form_error[0] = '\0';
         if (a->o->have_dir) {
-            a->want = WANT_MAP;
+            a->want = WANT_WINDOW + l->req_index;
             want_step(a, gb_time());
-        } else if (open_map(a, why, sizeof why) != 0) { /* nowhere to check the account from */
+        } else if (open_window(a, l->req_index, why, sizeof why) != 0) { /* nowhere to check the account from */
             app_copy(g->form_error, sizeof g->form_error, why);
         }
         break;
-    case GUI_LREQ_MAP_SHOW:
-    case GUI_LREQ_MAP_CLOSE:
-        if (map_command(a, a->set.sel, req == GUI_LREQ_MAP_SHOW ? GMS_CMD_SHOW : GMS_CMD_CLOSE) != 0)
-            app_copy(g->form_error, sizeof g->form_error, "Cannot reach the map window.");
+    case GUI_LREQ_SHOW:
+    case GUI_LREQ_CLOSE:
+        if (win_command(a, l->req_index, a->set.sel, req == GUI_LREQ_SHOW ? GMS_CMD_SHOW : GMS_CMD_CLOSE) != 0)
+            app_copy(g->form_error, sizeof g->form_error, "Cannot reach its window.");
         break;
     default:
         break;
@@ -1577,9 +1590,10 @@ int launcher_run(const gopts *o)
     form_to_settings(&a);
     save_settings(&a);
     {
-        size_t k;
-        for (k = 0; k < GSET_NETS; k++)
-            plat_release(a.child[k]);
+        size_t k, w;
+        for (w = 0; w < GUI_WINS; w++)
+            for (k = 0; k < GSET_NETS; k++)
+                plat_release(a.win[w][k].p);
     }
     sign_stop(&a);
     if (a.look != NULL)
