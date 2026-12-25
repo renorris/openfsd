@@ -77,6 +77,8 @@ enum {
     CT_P2P_END = 18,   /* u64 ticket, u64 other, u8 reason (V2_REVOKE_* for the other) */
     CT_P2P_BLOCKS = 19,/* u32 req, i32 cid: the accounts cid blocked */
     CT_P2P_BLOCK = 20, /* u32 req, i32 cid, i32 blocked, u8 on */
+    CT_KILLED = 21,    /* u16 n, n x u64 session: killed there, so that no edge may take its resume tokens
+                          (an older core ignores it) */
     /* core -> edge */
     CT_WELCOME = 32,   /* u64 term, u32 lease_ms, u16 id, u8 nkeys, nkeys x fix32 token key, u8 writable */
     CT_DIR = 33,       /* u32 serial, u8 n, n x dir entry */
@@ -102,6 +104,8 @@ enum {
                           edge stays until the core has compared it with the one it knows) */
     CT_NETWORK = 51,   /* str: the network's name for the edge's clients, after CT_WELCOME and when it
                           changes (an older edge ignores it and says none) */
+    CT_VOID = 52,      /* as CT_KILLED: sessions killed on any edge; the ones still remembered at registration
+                          (an older edge ignores it) */
     /* edge <-> edge, inside CT_E2E */
     CT_E2E = 64,       /* u32 inc32, u32 seq, u32 ack, inner message */
     CT_RELAY = 65,     /* u16 edge (to the relay: destination; from it: source), payload */

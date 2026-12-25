@@ -129,6 +129,39 @@ static void each_local_up(void *ctx, const v2srv_session_view *s)
     edge_session(e, V2SRV_SESSION_UP, &si);
 }
 
+/* A session was killed here. */
+static void h_killed(void *ud, uint64_t id)
+{
+    ctl_edge *e = ((ctl *)ud)->edge;
+    buf *b = &e->c->mb;
+    buf_reset(b);
+    cw_u8(b, CT_KILLED);
+    cw_u16(b, 1);
+    cw_u64(b, id);
+    core_send(e, b);
+}
+
+/* All that are remembered here, for a core that is new or was away. */
+static void tell_killed(ctl_edge *e)
+{
+    size_t i;
+    uint64_t id;
+    for (i = 0; (id = v2srv_killed_at(e->v, i)) != 0; i++)
+        h_killed(e->c, id);
+}
+
+static void on_void(ctl_edge *e, cr *r)
+{
+    unsigned n = cr_u16(r), i;
+    for (i = 0; i < n; i++) {
+        uint64_t id = cr_u64(r);
+        if (r->err)
+            break;
+        if (id != 0 && e->v != NULL)
+            v2srv_session_killed(e->v, id);
+    }
+}
+
 static void on_welcome(ctl_edge *e, cr *r)
 {
     uint64_t term = cr_u64(r);
@@ -158,8 +191,10 @@ static void on_welcome(ctl_edge *e, cr *r)
         return;
     /* Rebuild the core's soft state: sessions, subscriptions, then the
      * requests that waited. */
-    if (e->v)
+    if (e->v) {
         v2srv_each_local(e->v, each_local_up, e);
+        tell_killed(e);
+    }
     edge_subs_full(e);
     pending_send_all(e);
     e->next_load_ms = 0;
@@ -865,6 +900,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
 {
     e->remote_core = remote_core;
     vc->hooks.session = h_session;
+    vc->hooks.killed = h_killed;
     vc->hooks.route = h_route;
     vc->hooks.broadcast = h_broadcast;
     vc->hooks.name = h_name;
@@ -1090,6 +1126,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     case CT_MOVED: on_moved(e, &r, 1); break;
     case CT_MOVED_ALL: on_moved(e, &r, 0); break;
     case CT_KILL: on_kill(e, &r); break;
+    case CT_VOID: on_void(e, &r); break;
     case CT_P2P_TICKET: on_p2p_ticket(e, &r); break;
     case CT_P2P_REVOKE: {
         uint64_t t = cr_u64(&r);
