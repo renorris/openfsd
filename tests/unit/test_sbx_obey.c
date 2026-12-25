@@ -74,7 +74,7 @@ static void test_adding(void)
 
     T_CASE("arrivals, departures");
     sbx_sim_delete_all(s);
-    SAYS(0, "arrivals 28r 4 6 jt", "4 arrivals for 28r, ");
+    SAYS(0, "arrivals 28r 4 6 jt", "4 arrivals for 28R, ");
     T_EQ_INT(sbx_sim_count(s), 4);
     NO(0, "arrivals", "Which runway, and how many?");
     NO(0, "arrivals 99 4", "Runway not found in airport file.");

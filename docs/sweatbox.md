@@ -50,11 +50,15 @@ editors.
 |---|---|---|
 | a private message | `SWEATBOX`, the *desk*, which is online while the sweatbox is on | `airport EIDW` or `EIN123, taxi f b4 28l` |
 | a private message | an aircraft: the command is for it | `taxi f b4 28l` |
-| on the session's frequency, 199.997 for the first session | the aircraft named at the beginning | `EIN123, taxi f b4 28l` |
+| on the session's frequency, 136.975 for the first session | the aircraft named at the beginning | `EIN123, taxi f b4 28l` |
 
 Answers come back the same way. Long ones are cut to a few lines there. On the frequency, other instructors tuned to it
 read along; nobody else does. The frequency works from every client connected to the server, also from one connected
 over plaintext FSD, which is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
+
+The answer to `open` names the session's frequency, and so does `sessions`. It is the first free one from 136.975 downwards,
+in steps of 25 kHz: every controller client can tune these, and nobody controls on them. `freq 136.500` takes another.
+Outside 118.000 to 136.975, some clients cannot tune it.
 
 If the desk is not there because the sweatbox is off, an administrator writes to `SWEATBOX` all the same: it comes, answers,
 and leaves again after ten minutes. With `--sweatbox off` it does not come.
