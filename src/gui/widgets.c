@@ -497,6 +497,45 @@ float gw_pill(struct nk_command_buffer *cv, float x, float y, const char *z, con
     return w;
 }
 
+float gw_lines(struct nk_command_buffer *cv, const struct nk_user_font *f, const char *z, float x, float y, float w,
+               struct nk_color c, int draw)
+{
+    float at = 0.0f;
+    while (*z) {
+        char l[400];
+        size_t n = 0, good = 0;
+        while (z[n] && z[n] != '\n' && n + 1u < sizeof l) {
+            l[n] = z[n];
+            l[n + 1u] = '\0';
+            if ((z[n + 1u] == ' ' || z[n + 1u] == '\0' || z[n + 1u] == '\n')) {
+                if (gw_text_w(f, l) > w && good > 0)
+                    break;
+                good = n + 1u;
+            }
+            n++;
+        }
+        if (good == 0)
+            good = n;
+        memcpy(l, z, good);
+        l[good] = '\0';
+        if (gw_text_w(f, l) > w) { /* one word wider than the line: cut in it */
+            while (good > 1u && gw_text_w(f, l) > w)
+                l[--good] = '\0';
+            while (good > 1u && ((unsigned char)z[good] & 0xC0u) == 0x80u)
+                good--;
+        }
+        memcpy(l, z, good);
+        l[good] = '\0';
+        if (draw)
+            gw_text(cv, x, y + at, l, f, c);
+        at += f->height + 5.0f;
+        z += good;
+        while (*z == ' ' || *z == '\n')
+            z++;
+    }
+    return at;
+}
+
 void gw_at(struct nk_context *ctx, struct nk_rect r)
 {
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, r));

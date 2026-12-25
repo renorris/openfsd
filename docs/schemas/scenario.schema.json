@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "openfsd scenario",
+  "description": "The aircraft of a training session, NAME.scenario.json (docs/sweatbox-files.md). Altitudes are in feet above sea level, speeds in knots, distances in nautical miles, headings and bearings magnetic, as they are spoken. A member that is not described here is kept when openfsd writes the file.",
+  "type": "object",
+  "required": ["format", "version"],
+  "properties": {
+    "format": {"const": "openfsd scenario"},
+    "version": {"description": "Of this format. An openfsd that is older than the version refuses the file.", "const": 1},
+    "title": {"type": "string", "maxLength": 79},
+    "airport": {
+      "description": "The airport it is for: its code, or the airport itself (airport.schema.json), so that one file is enough. Missing: the airport that is loaded.",
+      "anyOf": [
+        {"type": "string", "maxLength": 15},
+        {"type": "object", "required": ["format"], "properties": {"format": {"const": "openfsd airport"}}}
+      ]
+    },
+    "briefing": {"description": "For the instructor.", "$ref": "#/$defs/notes"},
+    "aircraft": {
+      "description": "In the order they are listed. An entry that has only \"notes\" is a heading.",
+      "type": "array",
+      "maxItems": 4000,
+      "items": {
+        "if": {"required": ["notes"], "maxProperties": 1},
+        "then": {"type": "object", "properties": {"notes": {"$ref": "#/$defs/notes"}}},
+        "else": {"$ref": "#/$defs/aircraft"}
+      }
+    }
+  },
+  "$defs": {
+    "aircraft": {
+      "type": "object",
+      "required": ["callsign", "at"],
+      "properties": {
+        "callsign": {"type": "string", "pattern": "^[A-Za-z0-9_-]{2,10}$", "examples": ["EIN123"]},
+        "type": {"description": "ICAO's code. Missing: C172, with a warning.", "type": "string", "maxLength": 15, "examples": ["A320"]},
+        "engine": {
+          "description": "Needed only for a type openfsd does not know, or to say otherwise. Missing: by the type.",
+          "enum": ["piston", "turboprop", "jet", "helicopter"]
+        },
+        "at": {"$ref": "#/$defs/place"},
+        "plan": {
+          "description": "The flight plan. Missing: VFR, and nothing else filed.",
+          "type": "object",
+          "properties": {
+            "rules": {"enum": ["VFR", "IFR", "DVFR", "SVFR"], "default": "VFR"},
+            "from": {"type": "string", "maxLength": 7},
+            "to": {"type": "string", "maxLength": 7},
+            "altitude": {"description": "Cruise, ft. Missing: none filed.", "type": "number", "minimum": 0, "maximum": 100000},
+            "route": {"type": "string", "maxLength": 511},
+            "remarks": {"type": "string", "maxLength": 255}
+          }
+        },
+        "squawk": {"description": "Four digits, in quotes. Missing: 1200.", "type": "string", "pattern": "^[0-9]{4}$", "default": "1200"},
+        "transponder": {
+          "description": "Missing: \"standby\" on a stand and at a position without an altitude, \"normal\" everywhere else.",
+          "enum": ["normal", "standby"]
+        },
+        "after": {"description": "Seconds from the start of the session until it appears.", "type": "number", "minimum": 0, "maximum": 86400, "default": 0},
+        "do": {
+          "description": "What it does as soon as it is there: the commands an instructor would type.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {"type": "string", "maxLength": 511},
+          "examples": [["ef 16", "tg"]]
+        },
+        "notes": {"description": "For the instructor, one line.", "type": "string", "maxLength": 63}
+      }
+    },
+    "place": {
+      "description": "Where it is when it appears: by one of \"stand\", \"final\", \"radial\" and \"position\".",
+      "type": "object",
+      "oneOf": [
+        {
+          "title": "On a stand",
+          "required": ["stand"],
+          "properties": {
+            "stand": {"description": "Its name in the airport.", "type": "string", "maxLength": 15},
+            "heading": {"description": "Missing: as aircraft park on that stand.", "$ref": "#/$defs/heading"}
+          }
+        },
+        {
+          "title": "On final",
+          "required": ["final", "distance"],
+          "properties": {
+            "final": {"description": "The runway.", "type": "string", "maxLength": 15},
+            "distance": {"description": "From the landing threshold, nm.", "$ref": "#/$defs/distance"},
+            "altitude": {"description": "Missing: on a glide path of 3 degrees, at most 10000 ft above the field for jets and turboprops and 3000 ft for others.", "$ref": "#/$defs/altitude"},
+            "speed": {"description": "Missing: by engine and distance, for a jet 140 kt up to 4 miles and 210 kt from 12 miles on.", "$ref": "#/$defs/speed"}
+          }
+        },
+        {
+          "title": "Around the field, flying towards it",
+          "required": ["radial", "distance"],
+          "properties": {
+            "radial": {"description": "The magnetic bearing from the field to the aircraft.", "type": "number", "minimum": 0, "maximum": 360},
+            "distance": {"description": "From the middle of the field, nm.", "$ref": "#/$defs/distance"},
+            "altitude": {"description": "Missing: the altitude of the traffic pattern.", "$ref": "#/$defs/altitude"},
+            "speed": {"description": "Missing: by engine: jet 220, turboprop 180, piston 100, helicopter 90 kt.", "$ref": "#/$defs/speed"}
+          }
+        },
+        {
+          "title": "At coordinates",
+          "required": ["position"],
+          "properties": {
+            "position": {
+              "description": "[latitude, longitude]: degrees, north and east positive.",
+              "type": "array",
+              "prefixItems": [{"type": "number", "minimum": -90, "maximum": 90}, {"type": "number", "minimum": -180, "maximum": 180}],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "altitude": {"description": "Missing: on the ground.", "$ref": "#/$defs/altitude"},
+            "speed": {"description": "Missing: by engine as on a radial when \"altitude\" is more than 100 ft above the field, else 0.", "$ref": "#/$defs/speed"},
+            "heading": {"description": "Missing: 360.", "$ref": "#/$defs/heading"}
+          }
+        }
+      ]
+    },
+    "distance": {"type": "number", "minimum": 0.001, "maximum": 500},
+    "altitude": {"type": "number", "minimum": -2000, "maximum": 100000},
+    "speed": {"type": "number", "minimum": 0, "maximum": 2000},
+    "heading": {"type": "number", "minimum": 0, "maximum": 360},
+    "notes": {
+      "description": "For people: text, or a list of lines.",
+      "type": ["string", "array"],
+      "items": {"type": "string"}
+    }
+  }
+}

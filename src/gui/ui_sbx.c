@@ -36,7 +36,8 @@ struct sbw {
     filebox *fb;
     /* the question */
     int asking;
-    char q_title[120], q_text[400], q_answer[3][32];
+    char q_title[120], q_text[4096], q_answer[3][32];
+    nk_uint q_x, q_y;     /* how far a long text is scrolled */
     int q_n, q_danger;
     void (*q_done)(void *ud, int answer);
     void *q_ud;
@@ -253,6 +254,32 @@ void sbw_file(sbw *w, const filebox_ask *a)
     w->changes++;
 }
 
+/* A text that has no room is cut after a line, and says how many more there are. */
+static void question_text(sbw *w, const char *z)
+{
+    size_t cap = sizeof w->q_text, n = strlen(z), cut, i;
+    uint64_t more = 0;
+    gm_str s;
+    gw_copy(w->q_text, cap, z);
+    if (n < cap)
+        return;
+    for (cut = cap - 32u; cut > 0 && z[cut] != '\n'; cut--) {}
+    if (cut == 0) { /* no lines: a word less, and it goes on */
+        for (cut = cap - 32u; cut > 0 && z[cut] != ' '; cut--) {}
+        w->q_text[cut] = '\0';
+        gm_str_init(&s, w->q_text + cut, cap - cut);
+        gm_str_puts(&s, " \xe2\x80\xa6");
+        return;
+    }
+    for (i = cut; z[i] != '\0'; i++)
+        more += z[i] == '\n' && z[i + 1u] != '\n' && z[i + 1u] != '\0';
+    w->q_text[cut] = '\0';
+    gm_str_init(&s, w->q_text + cut, cap - cut);
+    gm_str_puts(&s, "\nand ");
+    gm_str_zpad(&s, more, 1);
+    gm_str_puts(&s, " more");
+}
+
 void sbw_ask(sbw *w, const sbw_question *q)
 {
     int i;
@@ -264,7 +291,8 @@ void sbw_ask(sbw *w, const sbw_question *q)
     w->help = 0;
     w->asking = 1;
     gw_copy(w->q_title, sizeof w->q_title, q->title);
-    gw_copy(w->q_text, sizeof w->q_text, q->text != NULL ? q->text : "");
+    question_text(w, q->text != NULL ? q->text : "");
+    w->q_x = w->q_y = 0;
     w->q_n = 0;
     for (i = 0; i < 3 && q->answer[i] != NULL; i++)
         gw_copy(w->q_answer[w->q_n++], sizeof w->q_answer[0], q->answer[i]);
@@ -806,50 +834,48 @@ static void status(sbw *w, struct nk_context *ctx, const gui_fonts *f, float wid
     nk_style_pop_font(ctx);
 }
 
-/* Text over several lines, cut between words: the height it takes. draw 0: only that. */
-static float lines(struct nk_command_buffer *cv, const struct nk_user_font *f, const char *z, float x, float y, float w,
-                   struct nk_color c, int draw)
-{
-    float at = 0.0f;
-    while (*z) {
-        char l[400];
-        size_t n = 0, good = 0;
-        while (z[n] && z[n] != '\n' && n + 1u < sizeof l) {
-            l[n] = z[n];
-            l[n + 1u] = '\0';
-            if ((z[n + 1u] == ' ' || z[n + 1u] == '\0' || z[n + 1u] == '\n')) {
-                if (gw_text_w(f, l) > w && good > 0)
-                    break;
-                good = n + 1u;
-            }
-            n++;
-        }
-        if (good == 0)
-            good = n;
-        memcpy(l, z, good);
-        l[good] = '\0';
-        if (draw)
-            gw_text(cv, x, y + at, l, f, c);
-        at += f->height + 5.0f;
-        z += good;
-        while (*z == ' ' || *z == '\n')
-            z++;
-    }
-    return at;
-}
-
 static void draw_question(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height, int chord, int ripe)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     const struct nk_input *in = &ctx->input;
-    float pw = width - 40.0f < 480.0f ? width - 40.0f : 480.0f, th = lines(cv, f->ui, w->q_text, 0, 0, pw - 48.0f, GW_DIM, 0),
-          tt = lines(cv, f->bold, w->q_title, 0, 0, pw - 48.0f, GW_TEXT, 0), ph = tt + th + 110.0f, x;
-    struct nk_rect r = nk_rect((float)(int)((width - pw) / 2.0f), (float)(int)((height - ph) / 2.0f), pw, ph);
-    int i, hit = -2;
+    float pw = width - 40.0f < 480.0f ? width - 40.0f : 480.0f, th = gw_lines(cv, f->ui, w->q_text, 0, 0, pw - 48.0f, GW_DIM, 0),
+          tt = gw_lines(cv, f->bold, w->q_title, 0, 0, pw - 48.0f, GW_TEXT, 0), most = height - 60.0f - tt - 110.0f, x, ph;
+    struct nk_rect r;
+    int i, hit = -2, scroll = th > most;
+    if (scroll) /* the bar takes room */
+        th = gw_lines(cv, f->ui, w->q_text, 0, 0, pw - 66.0f, GW_DIM, 0);
+    most = most < 40.0f ? 40.0f : most;
+    ph = tt + (scroll ? most : th) + 110.0f;
+    r = nk_rect((float)(int)((width - pw) / 2.0f), (float)(int)((height - ph) / 2.0f), pw, ph);
     nk_fill_rect(cv, r, 10.0f, GW_CARD);
     nk_stroke_rect(cv, r, 10.0f, 1.0f, GW_LINE);
-    (void)lines(cv, f->bold, w->q_title, r.x + 24.0f, r.y + 22.0f, pw - 48.0f, GW_TEXT, 1);
-    (void)lines(cv, f->ui, w->q_text, r.x + 24.0f, r.y + 28.0f + tt, pw - 48.0f, GW_DIM, 1);
+    (void)gw_lines(cv, f->bold, w->q_title, r.x + 24.0f, r.y + 22.0f, pw - 48.0f, GW_TEXT, 1);
+    if (!scroll)
+        (void)gw_lines(cv, f->ui, w->q_text, r.x + 24.0f, r.y + 28.0f + tt, pw - 48.0f, GW_DIM, 1);
+    else {
+        struct nk_rect view = nk_rect(r.x + 24.0f, r.y + 28.0f + tt, pw - 36.0f, most);
+        float page = most - 2.0f * (f->ui->height + 5.0f), end = th - most;
+        if (nk_input_is_key_pressed(in, NK_KEY_SCROLL_UP))
+            w->q_y = (float)w->q_y > page ? (nk_uint)((float)w->q_y - page) : 0;
+        if (nk_input_is_key_pressed(in, NK_KEY_SCROLL_DOWN))
+            w->q_y = (nk_uint)((float)w->q_y + page < end ? (float)w->q_y + page : end);
+        ctx->input.keyboard.keys[NK_KEY_SCROLL_UP].clicked = ctx->input.keyboard.keys[NK_KEY_SCROLL_DOWN].clicked = 0; /* not twice */
+        ctx->input.keyboard.keys[NK_KEY_SCROLL_UP].down = ctx->input.keyboard.keys[NK_KEY_SCROLL_DOWN].down = nk_false;
+        gw_at(ctx, view);
+        gw_push_bg(ctx, GW_CARD);
+        nk_style_push_vec2(ctx, &ctx->style.window.group_padding, nk_vec2(0, 0));
+        if (nk_group_scrolled_offset_begin(ctx, &w->q_x, &w->q_y, "sbx-question", 0)) {
+            struct nk_vec2 o;
+            nk_layout_space_begin(ctx, NK_STATIC, th, INT_MAX);
+            o = nk_layout_space_to_screen(ctx, nk_vec2(0, 0));
+            (void)gw_lines(nk_window_get_canvas(ctx), f->ui, w->q_text, o.x, o.y, pw - 66.0f, GW_DIM, 1);
+            nk_layout_space_end(ctx);
+            nk_group_end(ctx);
+        }
+        nk_style_pop_vec2(ctx);
+        gw_pop_bg(ctx);
+        nk_stroke_line(cv, r.x + 24.0f, view.y + most + 6.0f, r.x + pw - 24.0f, view.y + most + 6.0f, 1.0f, GW_LINE);
+    }
     x = r.x + pw - 24.0f;
     for (i = 0; i < w->q_n; i++) { /* the first, which Enter takes, at the right */
         float bw = gw_text_w(f->ui, w->q_answer[i]) + 34.0f;
@@ -865,7 +891,7 @@ static void draw_question(sbw *w, struct nk_context *ctx, const gui_fonts *f, fl
     }
     if (chord == GK_ESC)
         hit = -1;
-    else if (ripe && in->keyboard.keys[NK_KEY_ENTER].down && in->keyboard.keys[NK_KEY_ENTER].clicked)
+    else if (ripe && nk_input_is_key_pressed(in, NK_KEY_ENTER))
         hit = 0;
     if (hit > -2)
         answer(w, hit);
@@ -927,7 +953,7 @@ static void draw_help(sbw *w, struct nk_context *ctx, const gui_fonts *f, float 
         y += 24.0f;
     }
     if (chord != 0 || (ripe && (nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT) ||
-                                (ctx->input.keyboard.keys[NK_KEY_ENTER].down && ctx->input.keyboard.keys[NK_KEY_ENTER].clicked))))
+                                nk_input_is_key_pressed(&ctx->input, NK_KEY_ENTER))))
         w->help = 0;
 }
 

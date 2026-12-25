@@ -550,7 +550,6 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     float w = in.w - 32.0f < 860.0f ? in.w - 32.0f : 860.0f, h = in.h - 32.0f < 560.0f ? in.h - 32.0f : 560.0f, side = 150.0f, y;
     struct nk_rect r = nk_rect((float)(int)(in.x + (in.w - w) / 2.0f), (float)(int)(in.y + (in.h - h) / 2.0f), w, h);
-    const struct nk_keyboard *kb = &ctx->input.keyboard;
     char z[FL_PATH];
     nk_flags fl;
     int i, enter, ok, hit;
@@ -594,15 +593,15 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
             nk_fill_rect(cv, nk_rect(q.x, q.y + 6.0f, 3.0f, 14.0f), 1.5f, GW_ACCENT);
     }
     /* keys that are not text; the field gets the rest */
-    if (kb->keys[NK_KEY_DOWN].down && kb->keys[NK_KEY_DOWN].clicked)
+    if (nk_input_is_key_pressed(&ctx->input, NK_KEY_DOWN))
         step(b, 1);
-    if (kb->keys[NK_KEY_UP].down && kb->keys[NK_KEY_UP].clicked)
+    if (nk_input_is_key_pressed(&ctx->input, NK_KEY_UP))
         step(b, -1);
-    if (kb->keys[NK_KEY_SCROLL_DOWN].down && kb->keys[NK_KEY_SCROLL_DOWN].clicked)
+    if (nk_input_is_key_pressed(&ctx->input, NK_KEY_SCROLL_DOWN))
         step(b, 12);
-    if (kb->keys[NK_KEY_SCROLL_UP].down && kb->keys[NK_KEY_SCROLL_UP].clicked)
+    if (nk_input_is_key_pressed(&ctx->input, NK_KEY_SCROLL_UP))
         step(b, -12);
-    if (kb->keys[NK_KEY_TAB].down && kb->keys[NK_KEY_TAB].clicked)
+    if (nk_input_is_key_pressed(&ctx->input, NK_KEY_TAB))
         complete(b);
     draw_list(b, ctx, nk_rect(r.x + side + 20.0f, r.y + 86.0f, w - side - 40.0f, h - 86.0f - 118.0f), f);
     if (!b->open)
