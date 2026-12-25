@@ -50,6 +50,8 @@ typedef struct {
     double dir, alt_ft, gs_kt; /* true heading */
 } ctl_pose;
 
+#define CTL_POSES 500       /* SBX_SIM_MAX_AIRCRAFT */
+
 /* When a line came, by the session's clock. */
 typedef struct {
     uint64_t seq;
@@ -74,7 +76,8 @@ typedef struct {
     /* aircraft */
     uint64_t sel;            /* 0 none */
     char sel_cs[11];
-    ctl_pose pose[200];
+    double sel_miss;         /* since when it is not there, < 0: it is */
+    ctl_pose pose[CTL_POSES];
     int npose;
     int moving;              /* something moves: draw on */
     sct_list list;
@@ -102,7 +105,6 @@ typedef struct {
     int nhist, hist_at;      /* hist_at == nhist: not in the history */
     sct_hint hint;
     int offer, offer_shut;   /* the one chosen; Esc closed the offers until the line changes */
-    int cursor_to;           /* put it there, bytes; -1 */
     char hint_line[V2_SBX_LINE_MAX + 1]; /* what the hint was worked out for */
     size_t hint_cursor;
     char tip[200];           /* the command of the button under the mouse, for the hint line */
@@ -172,7 +174,7 @@ void ctl_forgive(ctl *t, uint64_t ac);         /* its error was seen */
 int ctl_taxiing(const ctl *t);                 /* the command line is a taxi instruction for the aircraft selected */
 /* A button: what it says, and the command it stands for. look: SCT_*. Between
  * nk_layout_space_begin and _end, r in the window. */
-enum { LOOK_DANGER = 8, LOOK_OFF = 16 };       /* or'ed to look: red; it cannot be pressed */
+enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32 }; /* or'ed to look: red; it cannot be pressed; a dialog follows ("…") */
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look);
 void ctl_text(ctl *t, float x, float y, float w, const char *z, const struct nk_user_font *f, struct nk_color c);
 void ctl_text_right(ctl *t, float right, float y, const char *z, const struct nk_user_font *f, struct nk_color c);

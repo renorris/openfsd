@@ -1205,7 +1205,12 @@ int v2s_sbx_message(v2s_sess *s, const v2_msg *m)
 
 int v2s_sbx_piece(const v2s_sess *s, const v2_msg *m)
 {
-    return s->srv->sbx != NULL && m->type == V2_MSG_SWEATBOX_FILE && m->u.sbx_file.op == V2_SBX_OP_PUT;
+    sbox *b = s->srv->sbx;
+    sb_client *c;
+    if (b == NULL || b->stopping || m->type != V2_MSG_SWEATBOX_FILE || m->u.sbx_file.op != V2_SBX_OP_PUT)
+        return 0;
+    c = sb_client_find(b, s->id);
+    return c != NULL && sb_may_operate(b, c) && sb_piece_take(b, c);
 }
 
 /* ---- on and off ------------------------------------------------------------------------------- */
@@ -1320,9 +1325,10 @@ void v2s_sbx_free(v2srv *v)
         b->ss = ss->next;
         sb_sess_free(ss);
     }
-    while (b->writes != NULL) { /* never begun */
-        sb_job *j = b->writes;
-        b->writes = j->next;
+    while (b->writes.first != NULL || b->reads.first != NULL) { /* never begun */
+        sb_lane *l = b->writes.first != NULL ? &b->writes : &b->reads;
+        sb_job *j = l->first;
+        l->first = j->next;
         sb_job_free(j);
     }
     free(b->cl);
@@ -1392,6 +1398,17 @@ static void sess_run(sbox *b, sb_sess *ss, long long until)
     }
 }
 
+/* Is there an operator who hears what it says? One who just came back may
+ * not have been told yet which session this is. */
+static int listening(const sbox *b, const sb_sess *ss)
+{
+    size_t i;
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i]->cur == ss->id && b->cl[i]->q == NULL)
+            return 1;
+    return 0;
+}
+
 static void each_second(sbox *b)
 {
     v2srv *v = b->v;
@@ -1455,7 +1472,7 @@ static void each_second(sbox *b)
             sb_sess_close(b, ss, "Closed: nobody was here for an hour.");
             continue;
         }
-        if (idle < SB_IDLE_PAUSE_MS && ss->idle_paused) {
+        if (idle < SB_IDLE_PAUSE_MS && ss->idle_paused && listening(b, ss)) {
             ss->idle_paused = 0;
             if (st.paused)
                 sb_tell(ss, V2_SBX_R_NOTICE, NULL, "The session was paused while nobody was here. Go on with: un");

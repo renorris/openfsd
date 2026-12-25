@@ -375,11 +375,17 @@ static void command_named(const char *word, const char *name)
     (void)command(0, t);
 }
 
-/* A question with "no" as the answer that a careless Enter gives. */
-static int sure(const wchar_t *what)
+static int box(const wchar_t *what, UINT kind)
 {
-    return MessageBoxW(W.h, what, L"openfsd sweatbox", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    int r;
+    osw_asking(1);
+    r = MessageBoxW(W.h, what, L"openfsd sweatbox", kind);
+    osw_asking(-1);
+    return r;
 }
+
+/* A question with "no" as the answer that a careless Enter gives. */
+static int sure(const wchar_t *what) { return box(what, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES; }
 
 /* The beginning of a command, for the user to finish. */
 static void begin_line(const char *s)
@@ -449,7 +455,7 @@ static void send_line(void)
 
 static void say(const wchar_t *what)
 {
-    (void)MessageBoxW(W.h, what, L"openfsd sweatbox", MB_OK | MB_ICONWARNING);
+    (void)box(what, MB_OK | MB_ICONWARNING);
 }
 
 static void new_transfer(uint32_t cmd, int up, int kind, const char *name, wchar_t *to)

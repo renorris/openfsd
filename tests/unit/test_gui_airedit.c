@@ -509,20 +509,20 @@ static void places(void)
         size_t n;
         aed_seal(&e);
         n = e.npast;
-        T_EQ_INT(aed_place_final(&e, "27", 6, why, sizeof why), 0);
-        T_EQ_INT(aed_place_final(&e, "27", 7, why, sizeof why), 0);
-        T_EQ_INT(aed_place_final(&e, "27", 8, why, sizeof why), 0);
+        T_EQ_INT(aed_place_final(&e, "27", 6, 0, why, sizeof why), 0);
+        T_EQ_INT(aed_place_final(&e, "27", 7, 0, why, sizeof why), 0);
+        T_EQ_INT(aed_place_final(&e, "27", 8, 0, why, sizeof why), 0);
         aed_seal(&e);
         T_EQ_INT((long long)e.npast, (long long)n + 1);
         T_EQ_INT(aed_set_alt(&e, 4000), 0);
         T_EQ_INT(aed_set_speed(&e, 200), 0);
         T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 8 nm 4000 ft 200 kt");
-        T_EQ_INT(aed_place_final(&e, "27", 9, why, sizeof why), 0);
+        T_EQ_INT(aed_place_final(&e, "27", 9, 0, why, sizeof why), 0);
         T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 9 nm 4000 ft 200 kt");
         T_EQ_INT(aed_set_alt(&e, -1), 0);
         T_EQ_INT(aed_set_speed(&e, -1), 0);
         T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 9 nm");
-        T_EQ_INT(aed_place_final(&e, "30", 9, why, sizeof why), -1);
+        T_EQ_INT(aed_place_final(&e, "30", 9, 0, why, sizeof why), -1);
         T_EQ_INT(aed_place_radial(&e, 180, 5, 2000, why, sizeof why), 0);
         T_EQ_STR(get(&e, 0, AED_C_PLACE), "radial 180 5 nm 2000 ft");
         there_and_back(&e, "change a place");
@@ -989,6 +989,88 @@ static unsigned rnd(unsigned n)
     return n ? (seed >> 8) % n : 0;
 }
 
+/* What the screen has of its own: the empty row at the end, places on the map, the time line. */
+static void on_screen(void)
+{
+    aed e;
+    aed_spot sp;
+    size_t n;
+    some(&e, 3);
+    T_CASE("the empty row at the end becomes an aircraft with what was typed in it");
+    n = e.d.n;
+    why[0] = '\0';
+    T_EQ_INT(aed_add(&e, AED_C_CALLSIGN, "x", 0, why, sizeof why), -1);
+    T_ASSERT(why[0] != '\0');
+    T_EQ_INT(aed_add(&e, AED_C_CALLSIGN, "ryr77", 0, why, sizeof why), 0);
+    T_EQ_INT((long long)e.d.n, (long long)n); /* only asked */
+    aed_go(&e, 0, 0, 0);
+    T_EQ_INT(aed_add(&e, AED_C_CALLSIGN, "ryr77", 1, why, sizeof why), 0);
+    T_EQ_INT((long long)e.d.n, (long long)n + 1);
+    T_EQ_INT((long long)e.cur, (long long)e.nview - 1);
+    T_EQ_STR(get(&e, e.cur, AED_C_CALLSIGN), "RYR77");
+    T_ASSERT(aed_aircraft(&e, e.cur)->at == SBX_AT_PARKING);
+    there_and_back(&e, "add an aircraft");
+    aed_sort(&e, AED_C_CALLSIGN, 1);
+    T_EQ_INT(aed_add(&e, AED_C_TYPE, "B738", 1, why, sizeof why), 0);
+    T_ASSERT(e.sort < 0 && e.cur == e.nview - 1u);
+    T_EQ_STR(get(&e, e.cur, AED_C_CALLSIGN), "RYR78"); /* like the last one */
+    T_EQ_STR(get(&e, e.cur, AED_C_TYPE), "B738");
+    there_and_back(&e, "add an aircraft");
+    T_CASE("a new one where the map was clicked");
+    sp = aed_spot_at(&e, ft(-1200, -1000 + 250 * 6), TOL, 0);
+    T_EQ_INT(sp.at, SBX_AT_PARKING);
+    T_EQ_STR(sp.name, "107");
+    T_EQ_INT(aed_new_at(&e, &sp), 0);
+    T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "107");
+    sp = aed_spot_at(&e, ft(10, 4000 + 6076 * 5), TOL, 0);
+    T_EQ_INT(sp.at, SBX_AT_FINAL);
+    T_EQ_INT(aed_new_at(&e, &sp), 0);
+    T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 5 nm");
+    T_EQ_STR(get(&e, e.cur, AED_C_ARR), "EITT");
+    T_EQ_STR(get(&e, e.cur, AED_C_DEP), "");
+    sp = aed_spot_at(&e, ft(10, 4000 + 6076 * 5), TOL, 1);
+    T_EQ_INT(sp.at, SBX_AT_POSITION);
+    T_EQ_INT(aed_new_at(&e, &sp), 0);
+    T_EQ_INT(aed_aircraft(&e, e.cur)->at, SBX_AT_POSITION);
+    there_and_back(&e, "add an aircraft");
+    aed_free(&e);
+    T_CASE("a stream on final");
+    some(&e, 3);
+    aed_mark_all(&e);
+    T_EQ_INT(aed_place_final(&e, "27", 5, 4, why, sizeof why), 0);
+    T_EQ_INT(aed_place_final(&e, "27", 6, 4, why, sizeof why), 0); /* typing */
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 6 nm");
+    T_EQ_STR(get(&e, 1, AED_C_PLACE), "final 27 10 nm");
+    T_EQ_STR(get(&e, 2, AED_C_PLACE), "final 27 14 nm");
+    T_EQ_INT(aed_place_final(&e, "27", 90, 40, why, sizeof why), -1);
+    there_and_back(&e, "change a place");
+    T_CASE("the time line: all that are chosen move together, and come back whole");
+    aed_mark_all(&e);
+    T_EQ_INT(aed_spread(&e, 60, 90), 3);
+    T_EQ_INT(aed_spread(&e, 60, 120), 3);
+    T_EQ_STR(get(&e, 2, AED_C_AFTER), "5:00");
+    there_and_back(&e, "change when aircraft join");
+    aed_mark_all(&e);
+    T_EQ_INT(aed_shift_time(&e, 1, 0), 0);
+    T_EQ_STR(get(&e, 0, AED_C_AFTER), ""); /* it cannot come before the start */
+    T_EQ_STR(get(&e, 2, AED_C_AFTER), "2:00");
+    T_EQ_INT(aed_shift_time(&e, 1, 240), 0);
+    T_EQ_STR(get(&e, 0, AED_C_AFTER), "2:00"); /* and has kept its distance */
+    T_EQ_STR(get(&e, 1, AED_C_AFTER), "4:00");
+    T_EQ_STR(get(&e, 2, AED_C_AFTER), "6:00");
+    there_and_back(&e, "change when aircraft join");
+    aed_mark_none(&e);
+    aed_go(&e, 1, 0, 0);
+    T_EQ_INT(aed_shift_time(&e, 1, 30), 0);
+    T_EQ_STR(get(&e, 0, AED_C_AFTER), "2:00");
+    T_EQ_STR(get(&e, 1, AED_C_AFTER), "0:30");
+    T_CASE("which cell a problem is about");
+    T_EQ_INT(aed_issue_col(SBX_I_CALLSIGN_TWICE), AED_C_CALLSIGN);
+    T_EQ_INT(aed_issue_col(SBX_I_COMMAND), AED_C_DO);
+    T_EQ_INT(aed_issue_col(SBX_I_SAME_SPOT), AED_C_PLACE);
+    aed_free(&e);
+}
+
 static void any_step(aed *e, buf *clip)
 {
     static const char *const vals[] = {"EIN7",  "A320", "101", "final 27 9", "IFR", "EGLL", "FL330", "2201", "3:00", "",
@@ -998,7 +1080,7 @@ static void any_step(aed *e, buf *clip)
     const char *v = vals[rnd(20)];
     sbx_air a;
     aed_gen g;
-    switch (rnd(34)) {
+    switch (rnd(38)) {
     case 0: case 1: case 2: case 3: case 4: (void)aed_set(e, row, c, v, why, sizeof why); break;
     case 5: (void)aed_set_marked(e, c, v, why, sizeof why); break;
     case 6: (void)aed_clear(e, c); break;
@@ -1018,7 +1100,7 @@ static void any_step(aed *e, buf *clip)
     case 23: aed_mark_all(e); break;
     case 24: aed_mark_none(e); break;
     case 25: (void)aed_place_stand(e, v, why, sizeof why); break;
-    case 26: (void)aed_place_final(e, rnd(2) ? "27" : "09", (double)rnd(20), why, sizeof why); break;
+    case 26: (void)aed_place_final(e, rnd(2) ? "27" : "09", (double)rnd(20), (double)rnd(5), why, sizeof why); break;
     case 27: (void)aed_place_radial(e, (double)rnd(360), (double)rnd(20), 3000.0, why, sizeof why); break;
     case 28: (void)aed_place_at(e, ft((double)rnd(9000), (double)rnd(9000))); break;
     case 29: (void)aed_set_alt(e, (double)rnd(9000) - 100.0); (void)aed_set_speed(e, (double)rnd(300) - 9.0);
@@ -1038,6 +1120,15 @@ static void any_step(aed *e, buf *clip)
         break;
     }
     case 31: aed_check(e); (void)aed_fix_all(e); break;
+    case 33: if (e->d.n < 60) (void)aed_add(e, c, v, (int)rnd(4), why, sizeof why); break;
+    case 34: {
+        aed_spot s = aed_spot_at(e, ft((double)rnd(5000) - 2500.0, (double)rnd(5000) - 2500.0), TOL, (int)rnd(2));
+        if (e->d.n < 60)
+            (void)aed_new_at(e, &s);
+        break;
+    }
+    case 35: (void)aed_shift_time(e, row, (int)rnd(900) - 60); if (rnd(2)) aed_seal(e); break;
+    case 36: (void)aed_spread(e, (int)rnd(300), (int)rnd(300)); break;
     case 32: (void)aed_set_command(e, row, rnd(3), v, why, sizeof why); break;
     default:
         aed_gen_defaults(e, (aed_gen_kind)rnd(3), &g);
@@ -1165,5 +1256,6 @@ void suite_gui_airedit(void)
     dozens();
     files();
     rest();
+    on_screen();
     random_steps();
 }

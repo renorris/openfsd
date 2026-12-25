@@ -1329,7 +1329,7 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
         ac = x->ac != 0 ? sbx_sim_get(ss->sim, x->ac) : NULL;
         if (ac != NULL && ac->todo[0] && strcmp(ac->todo, todo) != 0)
             say(x->b, ac->todo);
-        else if (x->a->way == SB_WAY_DESK)
+        else
             say(x->b, "Done.");
     }
     return DONE;

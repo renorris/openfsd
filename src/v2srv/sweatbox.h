@@ -91,6 +91,11 @@ typedef struct {
     size_t n;                /* ever written */
 } sb_tombs;
 
+typedef struct {             /* jobs done one after another */
+    struct sb_job *first, *last; /* waiting */
+    uint8_t busy;
+} sb_lane;
+
 struct sb_sess {             /* a training session */
     sbox *b;                 /* NULL while a worker reads it */
     uint32_t id;
@@ -194,6 +199,7 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     uint32_t up_dead;        /* the last upload refused or finished: its late pieces are nobody's */
     uint8_t storing;         /* an upload is being checked or stored */
     double piece_tokens;
+    uint8_t piece_paid;      /* this piece took its token already */
     long long piece_t;
     double store_bytes;      /* bytes it may still write to the store */
     long long store_t;
@@ -234,8 +240,8 @@ struct v2s_sweatbox {
     uint8_t index_job, index_again, restored;
     sb_file *files;          /* SB_SLOTS of them, or NULL */
     size_t up_bytes;
-    struct sb_job *writes, *writes_last; /* one at a time */
-    uint8_t writing;
+    sb_lane writes;          /* what changes the store */
+    sb_lane reads;           /* what works out an airport: seconds of a worker's time for a made-up one */
     uint64_t hush;           /* sb_tell leaves out this client: it hears it another way */
     buf body;                /* records for one client */
     buf lines;               /* what a command says */
@@ -313,6 +319,7 @@ void sb_view_free(sb_client *c);
 void sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name);
 void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r);
 void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f);
+int sb_piece_take(sbox *b, sb_client *c); /* 0: more pieces than an upload may have in this time */
 void sb_send_file(sbox *b, sb_client *c, uint32_t id, uint8_t kind, const char *name, sb_blob *blob);
 void sb_upload_drop(sbox *b, sb_client *c);
 void sb_uploads_expire(sbox *b);

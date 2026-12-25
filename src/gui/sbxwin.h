@@ -88,6 +88,7 @@ nk_flags sbw_edit(const sbw_frame *f, int id, char *text, int cap, nk_plugin_fil
 /* Give a field the keyboard the next time it is drawn (also later in this
  * frame), all of its text selected or the cursor at its end; id 0: no field has it. */
 void sbw_focus(sbw *w, int id, int select);
+void sbw_focus_at(sbw *w, int id, size_t cursor); /* as sbw_focus, the cursor at this byte of its text */
 int sbw_focused(const sbw *w); /* which field has it, 0 none */
 
 /* The status line: errors stay until something else is said or 20 s have gone. */

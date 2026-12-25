@@ -656,20 +656,30 @@ static void refuse_upload(sbox *b, sb_client *c, uint32_t id, const char *why)
     v2_reply(b, c, id, V2_SBX_R_ERROR, 0, why);
 }
 
-static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
+int sb_piece_take(sbox *b, sb_client *c)
 {
     long long now = v2s_wall_ms(b->v);
-    char name[V2_SBX_FILENAME_MAX + 1];
     c->piece_tokens += (double)(now - c->piece_t) * SB_PIECES_PER_S / 1000.0;
     c->piece_t = now;
     if (c->piece_tokens > SB_PIECES_PER_S)
         c->piece_tokens = SB_PIECES_PER_S;
-    if (c->piece_tokens < 1.0) {
+    if (c->piece_tokens < 1.0)
+        return 0;
+    c->piece_tokens -= 1.0;
+    c->piece_paid = 1;
+    return 1;
+}
+
+static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
+{
+    char name[V2_SBX_FILENAME_MAX + 1];
+    int paid = c->piece_paid || sb_piece_take(b, c);
+    c->piece_paid = 0;
+    if (!paid) {
         if (f->id != c->up_dead)
             refuse_upload(b, c, f->id, "Too fast: at most 40 pieces of a file a second.");
         return;
     }
-    c->piece_tokens -= 1.0;
     if (f->offset != 0) {
         /* The next piece of the one that is coming; anything else is late,
          * doubled or of one that is over, and changes nothing. */

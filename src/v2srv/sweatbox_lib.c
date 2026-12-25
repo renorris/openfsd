@@ -756,32 +756,35 @@ static void submit(sbox *b, sb_job *j)
     v2s_submit(b->v, &j->j);
 }
 
-/* Writes to the library, one after another. */
-static void submit_write(sbox *b, sb_job *j)
+/* Jobs one after another: at most one worker is taken. */
+static void submit_to(sbox *b, sb_lane *l, sb_job *j)
 {
     j->next = NULL;
-    if (b->writing && !b->v->stopping) {
-        if (b->writes_last)
-            b->writes_last->next = j;
+    if (l->busy && !b->v->stopping) {
+        if (l->last)
+            l->last->next = j;
         else
-            b->writes = j;
-        b->writes_last = j;
+            l->first = j;
+        l->last = j;
         return;
     }
-    b->writing = 1;
+    l->busy = 1;
     submit(b, j);
 }
 
-static void next_write(sbox *b)
+static void next_of(sbox *b, sb_lane *l)
 {
-    sb_job *j = b->writes;
-    b->writing = 0;
+    sb_job *j = l->first;
+    l->busy = 0;
     if (j == NULL)
         return;
-    if ((b->writes = j->next) == NULL)
-        b->writes_last = NULL;
-    submit_write(b, j);
+    if ((l->first = j->next) == NULL)
+        l->last = NULL;
+    submit_to(b, l, j);
 }
+
+static void submit_write(sbox *b, sb_job *j) { submit_to(b, &b->writes, j); }
+static void next_write(sbox *b) { next_of(b, &b->writes); }
 
 static int same_file(const sb_file *a, const sb_file *b)
 {
@@ -822,7 +825,7 @@ static void index_done(sbox *b, sb_job *j)
                 }
                 j->files[k].used = 0;
             }
-    if (!b->writing) /* else what is being written now would be lost sight of: again later */
+    if (!b->writes.busy) /* else what is being written now would be lost sight of: again later */
         for (i = 0; i < SB_SLOTS; i++) {
             sb_file *f = &b->files[i];
             if (f->used == 2 || (f->used == j->files[i].used && (!f->used || same_file(f, &j->files[i]))))
@@ -1164,9 +1167,13 @@ static void job_done(v2s_job *vj)
     }
     switch (j->what) {
     case J_INDEX: index_done(b, j); break;
-    case J_CHECK: check_done(b, j); return;
+    case J_CHECK:
+        next_of(b, &b->reads);
+        check_done(b, j);
+        return;
     case J_READ:
         if (j->why != SB_FOR_GET) {
+            next_of(b, &b->reads);
             sb_load_done(b, j); /* takes it over */
             return;
         }
@@ -1249,7 +1256,10 @@ int sb_lib_read(sbox *b, sb_client *c, int why, uint32_t id, int kind, const cha
     j->kind = (uint8_t)kind;
     j->f = *f;
     v2s_strcpy(j->name, sizeof j->name, f->name);
-    submit(b, j);
+    if (why == SB_FOR_GET)
+        submit(b, j);
+    else
+        submit_to(b, &b->reads, j);
     return 0;
 }
 
@@ -1267,7 +1277,7 @@ int sb_lib_read_airport(sbox *b, sb_job *j, const char *name, char *err, size_t 
     }
     j->old = *f;
     v2s_strcpy(j->apt_name, sizeof j->apt_name, f->name);
-    submit(b, j);
+    submit_to(b, &b->reads, j);
     return 0;
 }
 
@@ -1302,7 +1312,7 @@ void sb_lib_upload(sbox *b, sb_client *c, uint32_t id, int kind, const char *nam
         if (f != NULL)
             j->old = *f;
     }
-    submit(b, j);
+    submit_to(b, &b->reads, j);
 }
 
 int sb_lib_save(sbox *b, sb_client *c, const char *name, const sb_sess *ss, char *p, size_t n, char *err, size_t cap)

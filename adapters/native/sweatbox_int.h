@@ -34,6 +34,8 @@ void osw_run(HINSTANCE self);
 void osw_window(HWND h);
 /* A fault closed the window: there is none any more. */
 int osw_broken(void);
+/* The window's thread is in a dialog, whose messages are not ours to handle. Counted around each. */
+void osw_asking(int by);
 
 /* ---- sweatbox_file.c ----------------------------------------------------- */
 
