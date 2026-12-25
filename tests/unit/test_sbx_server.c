@@ -1517,6 +1517,61 @@ static void test_operators(void)
     w_free(w);
 }
 
+static void test_desk(void)
+{
+    sw *w = w_new(31);
+    ucl *adm, *imp;
+    tclient fs, f;
+    v2s_sess *s;
+    char line[1024];
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    w_server(w);
+    adm = w_client(w, CID_ADMIN, "ADM", V2_ROLE_ATC, 12, 1);
+    T_CASE("sweatbox desk: nobody logs in with its name, also while it is off");
+    tc_connect(&w->e, &f);
+    tc_send(&w->e, &f, "$IDSWEATBOX:SERVER:88e4:vatSys:3:2:1005:123");
+    tc_send(&w->e, &f, "#AASWEATBOX:SERVER:Mallory:1005:pw:5:100");
+    T_ASSERT(f_expect(w, &f, "$ERserver:", line, sizeof line) && strstr(line, "Callsign invalid") != NULL);
+    tc_close(&f);
+    imp = w_client(w, CID_STU, "SWEATBOX", V2_ROLE_ATC, 5, 0);
+    T_ASSERT(imp->failed && !imp->online);
+    T_ASSERT(desk_of(w) == 0);
+    imp = w_client(w, CID_STU, "SWEATBOX_2", V2_ROLE_ATC, 5, 0);
+    T_ASSERT(imp->online);
+    {   /* nor later */
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_LABEL_SET);
+        m.u.label_set.label = slice_cstr("SWEATBOX");
+        T_EQ_INT(v2c_send(imp->c, &m), 0);
+        run(w, 500);
+        T_ASSERT(imp->online && imp->last_error == V2_EC_LABEL_INVALID);
+        T_EQ_INT(strcmp(v2s_find(w->v, imp->session)->label, "SWEATBOX_2"), 0);
+    }
+    T_EQ_INT(cmd(w, adm, "sweatbox on"), V2_SBX_R_OK);
+    run(w, 500);
+    s = v2s_find(w->v, desk_of(w));
+    T_ASSERT(s != NULL && s->virt != NULL && strcmp(s->label, "SWEATBOX") == 0);
+
+    T_CASE("sweatbox desk: kicked, it is away for a minute, whoever writes to it");
+    login_atc(&w->e, &fs, "EIDW_TWR", CID_STU2, 5);
+    run(w, 500);
+    if (s != NULL)
+        v2s_close(s, V2_UNBIND_LOGOFF, "kicked");
+    run(w, 200);
+    T_ASSERT(desk_of(w) == 0);
+    f_text(w, &fs, "EIDW_TWR", "SWEATBOX", "hello");
+    run(w, 1000);
+    T_ASSERT(desk_of(w) == 0);
+    run(w, 57000);
+    f_text(w, &fs, "EIDW_TWR", "SWEATBOX", "");
+    run(w, 200);
+    T_ASSERT(desk_of(w) == 0);
+    run(w, 5000);
+    T_ASSERT(desk_of(w) != 0);
+    f_close(&fs);
+    w_free(w);
+}
+
 static void test_autosave(void)
 {
     sw *w = w_new(30);
@@ -2335,6 +2390,7 @@ void suite_sbx_server(void)
     test_operators();
     test_files();
     test_restart();
+    test_desk();
     test_autosave();
     test_kept();
     test_table();

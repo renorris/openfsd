@@ -765,6 +765,10 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
         return;
     }
     s->label_t = now;
+    if (!v2s_label_ok(m->u.label_set.label)) {
+        refuse(s, V2_EC_LABEL_INVALID, m->type, 0, "Label invalid");
+        return;
+    }
     /* The plan stays stored under the old label (its window starts now);
      * the session takes the plan of its new label, if there is one. */
     v2s_fp_detach(s);

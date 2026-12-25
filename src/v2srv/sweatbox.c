@@ -1193,13 +1193,19 @@ static void desk_message(v2s_sess *s, const v2_msg *m)
         sb_private(b, s, c->id, "Too much at once.");
 }
 
+static void desk_away(sbox *b)
+{
+    b->desk_away = 1;
+    b->desk_again = b->v->now_ms + DESK_AGAIN_MS;
+}
+
 static void desk_closed(v2s_sess *s, const char *why)
 {
     sbox *b = s->owner;
     if (!s->srv->stopping)
         log_info("sweatbox: %s was removed (%s); back in %u s", s->label, why ? why : "", DESK_AGAIN_MS / 1000u);
     b->desk = NULL;
-    b->desk_again = b->v->now_ms + DESK_AGAIN_MS;
+    desk_away(b);
 }
 
 int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text)
@@ -1207,7 +1213,7 @@ int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text)
     sbox *b = v->sbx;
     sb_client who, *c;
     sb_ask a;
-    if (b == NULL || b->stopping || b->desk != NULL || !sb_same_n(label.p, SB_DESK_LABEL, label.n) ||
+    if (b == NULL || b->stopping || b->desk != NULL || b->desk_away || !sb_same_n(label.p, SB_DESK_LABEL, label.n) ||
         v->cfg.sweatbox == V2SRV_SBX_OFF)
         return 0;
     memset(&who, 0, sizeof who);
@@ -1215,7 +1221,6 @@ int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text)
         return 0;
     b->desk_called = 1;
     b->desk_until = v->now_ms + DESK_CALLED_MS;
-    b->desk_again = v->now_ms;
     if (text.n == 0) { /* a v2 client looks for it: it has to be there now */
         desk_open(b);
         return 0;
@@ -1341,7 +1346,7 @@ static void apply(sbox *b)
         return;
     if (want) {
         b->on = 1;
-        b->desk_again = b->v->now_ms;
+        b->desk_away = 0;
         log_info("sweatbox: on, for accounts rated %d and up (%u sessions, %u aircraft at most)", b->min_rating,
                  b->v->cfg.sweatbox_sessions, b->v->cfg.sweatbox_total);
         sb_lib_bring_back(b);
@@ -1641,10 +1646,12 @@ void v2s_sbx_step(v2srv *v)
     size_t i;
     if (b == NULL || b->stopping)
         return;
-    if (b->desk == NULL && (b->on || b->desk_called) && v2_time_diff(v->now_ms, b->desk_again) >= 0) {
+    if (b->desk_away && v2_time_diff(v->now_ms, b->desk_again) >= 0)
+        b->desk_away = 0;
+    if (b->desk == NULL && (b->on || b->desk_called) && !b->desk_away) {
         desk_open(b);
         if (b->desk == NULL)
-            b->desk_again = v->now_ms + DESK_AGAIN_MS;
+            desk_away(b);
     }
     b->desk_called = 0;
     sb_commands(b);

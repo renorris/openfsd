@@ -1332,10 +1332,12 @@ static void resume(v2s_sess *s, const v2_login *lg)
         log_info("v2: %s resumed (%016llx) on a new connection", old->label, (unsigned long long)old->id);
         return;
     }
-    if (s->role == V2_ROLE_PILOT && lg->label.n > 0 && v2_label_valid(lg->label))
+    if (s->role == V2_ROLE_PILOT && lg->label.n > 0 && v2s_label_ok(lg->label))
         copy_slice(s->label, sizeof s->label, lg->label);
     go_online(s, 1);
 }
+
+int v2s_label_ok(slice label) { return v2_label_valid(label) && !slice_eq_cstr(label, FSD_DESK_CALLSIGN); }
 
 void v2s_login(v2s_sess *s, const v2_msg *m)
 {
@@ -1355,7 +1357,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         login_fail(s, V2_EC_SYNTAX, "Invalid login");
         return;
     }
-    if (!v2_label_valid(lg->label)) {
+    if (!v2s_label_ok(lg->label)) {
         login_fail(s, V2_EC_LABEL_INVALID, "Label invalid");
         return;
     }

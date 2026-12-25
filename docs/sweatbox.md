@@ -188,3 +188,4 @@ once and 64 KB a second after that. More, and what limits a client that sends to
 - Files are rows of the settings table, so backups, copies to another database and [clusters](clustering.md) have them. On a
   cluster the servers share the files, and each runs its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.
+  Nobody else can take that name: the server refuses it at every login, also while the sweatbox is off.
