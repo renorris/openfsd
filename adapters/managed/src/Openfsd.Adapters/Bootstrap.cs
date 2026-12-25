@@ -360,6 +360,7 @@ namespace Openfsd.Adapters
                 host.Log.Write("stopping: " + e);
             }
             host.Ending = true;
+            host.CloseWindows();
             // The client gave the session up without its user asking, and now it ends, as some do when their
             // simulator crashed. Logging off would end the session; left alone, a new start goes on with it. Not
             // when only the client's domain goes: the library would call into what is no longer there.

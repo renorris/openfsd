@@ -86,7 +86,27 @@ static HWND top(const wchar_t *cls, HWND owner = NULL)
     return f.found;
 }
 
-static HWND win(void) { return top(L"openfsd-sweatbox"); }
+// The window by its title: its class is another one in every kind of client, and a question has the title too.
+static BOOL CALLBACK find_window(HWND h, LPARAM l)
+{
+    wchar_t cls[64] = L"", title[64] = L"";
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != NULL)
+        return TRUE;
+    GetClassNameW(h, cls, 64);
+    InternalGetWindowText(h, title, 64);
+    if (wcscmp(title, L"openfsd sweatbox") != 0 || wcscmp(cls, L"#32770") == 0)
+        return TRUE;
+    *(HWND *)l = h;
+    return FALSE;
+}
+static HWND win(void)
+{
+    HWND h = NULL;
+    EnumWindows(find_window, (LPARAM)&h);
+    return h;
+}
 static HWND part(int i) { return GetDlgItem(win(), OSW_ID + i); }
 static str text(HWND h)
 {
@@ -185,7 +205,10 @@ static bool command(const char *s, const char *answer = NULL, DWORD ms = 5000)
 }
 static void open_from(UINT message)
 {
-    PostMessageW(D->main, message, 0x6FB0, 0);
+    if (D->open != NULL)
+        D->open();
+    else
+        PostMessageW(D->main, message, 0x6FB0, 0);
 }
 static bool open_window(void)
 {
@@ -211,6 +234,8 @@ static int entry(HMENU m)
 }
 static HMENU system_menu(void) { return GetSystemMenu(D->main, FALSE); }
 static HMENU bar(void) { return GetMenu(D->main); }
+static bool offered_now(void) { return D->entry != NULL ? D->entry() != 0 : entry(system_menu()) >= 0; }
+static bool offered_in_bar(void) { return D->entry != NULL ? D->entry() != 0 : entry(bar()) >= 0; }
 
 static void picture(const char *name, HWND h = win())
 {
@@ -467,12 +492,15 @@ static void fake(int state)
 
 static void offered(void)
 {
-    say("no entry without a sweatbox", !until([] { return entry(system_menu()) >= 0 || entry(bar()) >= 0; }, 2500));
-    open_from(WM_SYSCOMMAND); // nor does its number do anything
+    say("no entry without a sweatbox", !until([] { return offered_now() || offered_in_bar(); }, 2500));
+    if (D->open == NULL)
+        open_from(WM_SYSCOMMAND); // nor does its number do anything
     say("no window without a sweatbox", !until([] { return win() != NULL; }, 700));
     fake(OA_SBX_OFF);
-    say("an entry in the system menu", until([] { return entry(system_menu()) >= 0; }));
-    say("an entry in the menu bar", until([] { return entry(bar()) >= 0; }));
+    say("an entry", until(offered_now));
+    say("an entry in the menu bar", until(offered_in_bar));
+    if (D->entry != NULL)
+        return;
     int at = entry(system_menu()), n = GetMenuItemCount(system_menu());
     say("close stays the last entry", at >= 0 && GetMenuItemID(system_menu(), n - 1) == SC_CLOSE);
     Sleep(2200);
@@ -545,15 +573,15 @@ static void crowd(void)
 
 static void writing(void)
 {
-    HWND box = GetDlgItem(win(), OSW_ID + OSW_PARTS);
+    auto box = [] { return GetDlgItem(win(), OSW_ID + OSW_PARTS); }; // it may not exist before it is needed
     select(row_of("EIN123"));
     SendMessageA(part(OSW_LINE), WM_SETTEXT, 0, (LPARAM) "");
     type("t");
-    say("completions", until([&] { return IsWindowVisible(box) && SendMessageW(box, LB_GETCOUNT, 0, 0) == 2; }));
+    say("completions", until([&] { return IsWindowVisible(box()) && SendMessageW(box(), LB_GETCOUNT, 0, 0) == 2; }));
     picture("4-completion");
     key(VK_TAB);
     say("the tab key takes one", until([] { return text(OSW_LINE) == "taxi "; }), text(OSW_LINE));
-    say("then the parameters are said", until([&] { return !IsWindowVisible(box) && has(text(OSW_HINT), "taxiways"); }), text(OSW_HINT));
+    say("then the parameters are said", until([&] { return !IsWindowVisible(box()) && has(text(OSW_HINT), "taxiways"); }), text(OSW_HINT));
     type("b a");
     key(VK_RETURN);
     say("enter sends it to the one that is chosen", until([] { return has(text(OSW_LOG), "> EIN123, taxi b a") && text(OSW_LINE).empty(); }), text(OSW_LINE));
@@ -707,9 +735,9 @@ static void turned_off(void)
     say("off is asked first", press(OSW_SWITCH) && answer(IDNO, &said) && has(said, "for everyone"), said);
     say("no is no", rows() > 0 && !until([] { return has(text(OSW_SWITCH), "Turn on"); }, 800));
     say("yes is yes", press(OSW_SWITCH) && answer(IDYES) && until([] { return has(text(OSW_SWITCH), "Turn on") && rows() == 0; }), text(OSW_STATUS));
-    say("the entry stays for the administrator", entry(system_menu()) >= 0);
+    say("the entry stays for the administrator", offered_now());
     fake(OA_SBX_UNSUPPORTED);
-    say("another server has none: the entries go", until([] { return entry(system_menu()) < 0 && entry(bar()) < 0; }, 3000));
+    say("another server has none: the entries go", until([] { return !offered_now() && !offered_in_bar(); }, 3000));
 }
 
 static bool dialog_open(void)
@@ -768,7 +796,7 @@ static bool file_there(int upload_part, int list_part, const char *file, const c
 
 static void server(void)
 {
-    say("an entry once it is online", until([] { return entry(system_menu()) >= 0; }, 20000));
+    say("an entry once it is online", until(offered_now, 20000));
     say("it opens", open_window(), "no window");
     if (until([] { return has(text(OSW_SWITCH), "Turn on") && on(OSW_SWITCH); }, 3000))
         press(OSW_SWITCH);
@@ -834,14 +862,14 @@ DWORD WINAPI drive_run(void *arg)
         server();
     } else { // it is open when something else happens
         fake(OA_SBX_READY);
-        until([] { return entry(system_menu()) >= 0; });
+        until(offered_now);
         say("it opens", open_window() && until([] { return rows() == 3; }));
         if (strncmp(D->mode, "sweatbox-dialog", 15) != 0)
             picture("open");
         if (strcmp(D->mode, "sweatbox-fault") == 0) {
             D->fail();
             say("the adapter fails: it closes", until([] { return win() == NULL; }, 2000));
-            say("and the entries go", until([] { return entry(system_menu()) < 0 && entry(bar()) < 0; }, 4000));
+            say("and the entries go", until([] { return !offered_now() && !offered_in_bar(); }, 4000));
         } else if (strcmp(D->mode, "sweatbox-quits") == 0) {
             quits();
         } else if (strncmp(D->mode, "sweatbox-dialog", 15) == 0) { // and after it how long, in ms
