@@ -360,6 +360,7 @@ char upper(char c);
 /* ---- ground.c ------------------------------------------------------------- */
 
 void ground_step(sbx_sim *s, ac *c);
+void ground_told(sbx_sim *s, ac *c);     /* after a command: pub.st already says what it does now */
 void ground_spacing(sbx_sim *s);         /* who has to stop behind whom */
 void ground_drive(sbx_sim *s, ac *c, way *w); /* takes the reference; goes on from where it is */
 void ground_no_way(ac *c);

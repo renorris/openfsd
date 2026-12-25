@@ -805,6 +805,10 @@ static void maneuver(txt *t, const ac *c)
         put_s(t, ", 270 to this leg");
     else if (c->want_270)
         put_s(t, ", then a 270");
+    if (c->turn_now && c->leg != SBX_ST_FINAL) {
+        put_s(t, ", turning ");
+        put_s(t, c->leg == SBX_ST_UPWIND ? "crosswind" : c->leg == SBX_ST_CROSSWIND ? "downwind" : c->leg == SBX_ST_DOWNWIND ? "base" : "final");
+    }
     if (c->extend)
         put_s(t, ", extending");
     if (c->short_app)
@@ -828,6 +832,15 @@ static void landing_word(txt *t, const ac *c)
     }
 }
 
+/* It stands, but knows already what to do at its runway. */
+static void for_later(txt *t, const ac *c)
+{
+    if (c->rw_surf < 0 || !(c->pub.cleared_takeoff || c->line_up))
+        return;
+    put_s(t, c->pub.cleared_takeoff ? ", cleared for takeoff on " : ", then line up on ");
+    put_s(t, c->pub.runway);
+}
+
 static void write_status(sbx_sim *s, ac *c)
 {
     txt t = text_in(c->pub.status, sizeof c->pub.status);
@@ -837,11 +850,13 @@ static void write_status(sbx_sim *s, ac *c)
     case SBX_ST_HOLD_SHORT:
         put_s(&t, "Holding short of ");
         put_s(&t, c->pub.hold_short);
+        for_later(&t, c);
         return;
     case SBX_ST_FOLLOW: {
         const ac *o = sim_get(s, c->behind);
         put_s(&t, "Waiting behind ");
         put_s(&t, o != NULL ? o->pub.callsign : "traffic");
+        for_later(&t, c);
         return;
     }
     case SBX_ST_PARKED:
@@ -920,12 +935,17 @@ static void write_status(sbx_sim *s, ac *c)
     case SBX_ST_CLEARING:
         put_s(&t, "Leaving ");
         put_s(&t, rw);
+        break;
+    default:
+        put_s(&t, sbx_status_name((int)st));
+        for_later(&t, c);
         return;
-    default: put_s(&t, sbx_status_name((int)st)); return;
     }
+    if (c->stop && c->way != NULL)
+        put_s(&t, ", stopping");
     if (c->pub.cleared_takeoff)
         put_s(&t, c->pub.traffic < 0 ? ", cleared, left traffic" : c->pub.traffic > 0 ? ", cleared, right traffic" : ", cleared for takeoff");
-    else if (c->line_up)
+    else if (c->line_up && st != SBX_ST_POSITION)
         put_s(&t, ", line up and wait");
 }
 
