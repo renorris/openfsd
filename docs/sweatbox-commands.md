@@ -157,7 +157,7 @@ Jets fly wider, because they cannot turn that tightly.
   refused then, you get a notice. Example: `in 30 cto`.
 - **`back SECONDS`** (*new*): go back in time and pause there, at most 15 minutes and in steps of 10 seconds.
   Example: `back 60`.
-- **`skip SECONDS`** (*new*): go forward at once, at most 10 minutes. Example: `skip 120`.
+- **`skip SECONDS`** (*new*): go forward at once, at most 30 minutes. Example: `skip 120`.
 - **`spacing on|off`** (*new*): on at first: aircraft on the ground wait behind others by themselves.
   Example: `spacing off`.
 - **`autodel on|off`** (*new*): on at first: arrivals are deleted once they are parked. Example: `autodel off`.

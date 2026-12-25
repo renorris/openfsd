@@ -922,7 +922,7 @@ static void test_others(void)
     T_EQ_INT(play_at(s, id)->squawk, 1234);
     play_run(s, 5);
     T_EQ_INT(play_at(s, id)->squawk, 4321);
-    NO(0, "skip", "How many seconds? 1 to 600.");
+    NO(0, "skip", "How many seconds? 1 to 1800.");
     x = s->st.ms;
     SAYS(0, "skip 100", "Went on 100 seconds.");
     NEAR((double)s->st.ms, x + 100000.0, 0.0);
