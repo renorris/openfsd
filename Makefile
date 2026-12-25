@@ -422,8 +422,8 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
               src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c
 # the sweatbox window
-SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c \
-              src/gui/filebox.c
+SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
+              src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c
 ifeq ($(wildcard src/sweatbox/native.c),)
 SBX_UI_SRC += src/gui/sbxstub.c
 endif
