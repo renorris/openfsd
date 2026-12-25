@@ -38,7 +38,7 @@ typedef struct {
     unsigned long sum;
 } texts;
 
-static void put_text(void *ud, int id, unsigned long about, const char *text)
+static void put_text(void *ud, int id, unsigned long about, const char *text, const char *refused)
 {
     texts *t = ud;
     const edd_ops *o = t->d->o;
@@ -50,12 +50,17 @@ static void put_text(void *ud, int id, unsigned long about, const char *text)
     buf_put_u64(t->b, about & 0xffffffffu);
     buf_puts(t->b, ",\"text\":");
     json_put_string(t->b, text);
+    if (refused[0]) {
+        buf_puts(t->b, ",\"why\":");
+        json_put_string(t->b, refused);
+    }
     buf_puts(t->b, "}");
 }
 
-static void sum_text(void *ud, int id, unsigned long about, const char *text)
+static void sum_text(void *ud, int id, unsigned long about, const char *text, const char *refused)
 {
     texts *t = ud;
+    (void)refused;
     t->sum = t->sum * 31ul + (unsigned long)id + about + (unsigned long)hash_of(text, strlen(text));
 }
 
@@ -151,7 +156,10 @@ static void take_more(edd *d, slice head)
         about = (unsigned long)of;
         if (d->o->about_in != NULL && about != 0 && (about = d->o->about_in(d->ud, (int)id, about)) == 0)
             continue;
-        edk_retype(d->k, (int)id, about, text);
+        c = json_get(t, x, "why");
+        if (c < 0 || json_string(&t[c], z, sizeof z) != 0)
+            z[0] = '\0';
+        edk_retype(d->k, (int)id, about, text, z);
     }
 }
 

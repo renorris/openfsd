@@ -356,9 +356,19 @@ static void hint(struct nk_context *ctx, struct nk_rect r, const char *z, nk_fla
 
 nk_flags gw_edit(struct nk_context *ctx, char *text, int cap, nk_plugin_filter filter, const char *z, nk_flags flags)
 {
+    static const int MOVES[] = {NK_KEY_UP, NK_KEY_DOWN, NK_KEY_TEXT_LINE_START, NK_KEY_TEXT_LINE_END};
     struct nk_rect r = nk_widget_bounds(ctx);
-    nk_flags fl = nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | flags, text, cap,
-                                                 filter != NULL ? filter : nk_filter_default);
+    struct nk_key *keys = ctx->input.keyboard.keys, was[sizeof MOVES / sizeof MOVES[0]];
+    size_t i, empty = text[0] == '\0';
+    nk_flags fl;
+    for (i = 0; empty && i < sizeof MOVES / sizeof MOVES[0]; i++) { /* it would look for a line where there is no text at all */
+        was[i] = keys[MOVES[i]];
+        keys[MOVES[i]].down = 0;
+        keys[MOVES[i]].clicked = 0;
+    }
+    fl = nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | flags, text, cap, filter != NULL ? filter : nk_filter_default);
+    for (i = 0; empty && i < sizeof MOVES / sizeof MOVES[0]; i++)
+        keys[MOVES[i]] = was[i];
     hint(ctx, r, z, fl, text);
     return fl;
 }
