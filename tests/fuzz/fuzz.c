@@ -30,6 +30,9 @@
  * "acconfig" reads arbitrary bytes as an aircraft configuration (the JSON of
  * FSD's ACC queries): refused ones change nothing, and what is written back,
  * whole or as a change, must read as the same configuration.
+ * "stun" reads answers of STUN servers; "router" reads what a home router
+ * may say when asked for a port: PCP, NAT-PMP, and UPnP's search replies, HTTP
+ * responses (in two pieces, cut anywhere) and XML.
  *
  * "sweatbox" gives command lines, one a line, to the aircraft of a small
  * airport with time between them; "session" reads bytes as a saved sweatbox
@@ -61,6 +64,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "client/stun.h"
 #include "cluster/raft.h"
 #include "core/buf.h"
 #include "core/json.h"
@@ -69,6 +73,7 @@
 #include "crypto/aead.h"
 #include "crypto/keytext.h"
 #include "crypto/noise.h"
+#include "net/portmap_wire.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
 #include "sweatbox/aptdat.h"
@@ -99,12 +104,12 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
-    T_V2DEMAND, T_RAFT, T_ACCONFIG, T_SWEATBOX, T_SESSION, T_APT, T_AIR,
+    T_V2DEMAND, T_RAFT, T_ACCONFIG, T_STUN, T_ROUTER, T_SWEATBOX, T_SESSION, T_APT, T_AIR,
     T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
-                                                  "v2demand", "raft", "acconfig", "sweatbox", "session",
+                                                  "v2demand", "raft", "acconfig", "stun", "router", "sweatbox", "session",
                                                   "apt",   "air",   "airport",  "scenario", "aptdat",  "aptindex"};
 
 typedef struct {
@@ -789,6 +794,72 @@ static void fuzz_link(const char *data, size_t n)
         key_text_format(kt, key);
         CHECK(n == KEY_TEXT_LEN && memcmp(kt, data, n) == 0);
     }
+}
+
+/* ---- targets: STUN and home routers ------------------------------------------- */
+
+static void fuzz_stun(const char *data, size_t n)
+{
+    uint8_t id[STUN_TXID_LEN], ip[16], family = 0;
+    uint16_t port = 0;
+    if (stun_read_response((const uint8_t *)data, n, id, &family, ip, &port)) {
+        g_accept[T_STUN]++;
+        CHECK(n >= 20 && (family == 4 || family == 6) && memcmp(id, data + 8, sizeof id) == 0);
+    }
+}
+
+static void check_url(const pmw_url *u)
+{
+    size_t i, n = strlen(u->path);
+    CHECK(u->port > 0 && n > 0 && n < PMW_PATH_MAX && u->path[0] == '/');
+    for (i = 0; i < n; i++) /* nothing that could end the request line */
+        CHECK(u->path[i] > ' ' && u->path[i] < 0x7f);
+}
+
+static void fuzz_router(const char *data, size_t n)
+{
+    static const char *const names[] = {"NewExternalIPAddress", "NewLeaseDuration", "errorCode", "URLBase"};
+    slice in = slice_make(data, n), out;
+    pmw_reply r;
+    pmw_url u, base;
+    pmw_service s[PMW_SERVICE_TYPES];
+    pmw_http h;
+    udp_addr a;
+    size_t cut = rnd(n + 1u);
+    int i, k;
+    if (pmw_reply_parse(&r, (const uint8_t *)data, n) != PMW_NOTHING)
+        g_accept[T_ROUTER]++;
+    CHECK(r.kind >= PMW_NOTHING && r.kind <= PMW_PMP_ADDRESS);
+    if (pmw_search_location(in, &out) == 0)
+        CHECK(within(out, data, n));
+    if (pmw_url_parse(&u, in) == 0)
+        check_url(&u);
+    CHECK(pmw_url_parse(&base, slice_cstr("http://192.168.1.1:5000/a/b.xml")) == 0);
+    if (pmw_url_resolve(&u, &base, in) == 0)
+        check_url(&u);
+    k = pmw_services(in, &base, s, PMW_SERVICE_TYPES);
+    CHECK(k >= 0 && k <= PMW_SERVICE_TYPES);
+    for (i = 0; i < k; i++) {
+        CHECK(s[i].type >= 0 && s[i].type < PMW_SERVICE_TYPES);
+        check_url(&s[i].control);
+    }
+    for (i = 0; i < 4; i++)
+        if (pmw_xml_text(in, names[i], &out) == 0)
+            CHECK(within(out, data, n));
+    (void)pmw_ip4_parse(&a, in);
+    pmw_http_init(&h);
+    buf_put(&h.in, data, cut);
+    i = pmw_http_step(&h, 0);
+    if (i == 0) {
+        buf_put(&h.in, data + cut, n - cut);
+        i = pmw_http_step(&h, 1);
+    }
+    if (i == 1) {
+        g_accept[T_ROUTER]++;
+        CHECK(within(h.body, h.in.p, h.in.len));
+        (void)pmw_call_result(h.status, h.body, "AddPortMapping");
+    }
+    pmw_http_free(&h);
 }
 
 /* ---- targets: v2 messages and the FSD mapping ------------------------------ */
@@ -1813,6 +1884,37 @@ static size_t mutate_rows(char *p, size_t n, int target)
     return rnd(4) == 0 ? mutate(p, n, target) : n;
 }
 
+static void seed_net(void)
+{
+    static const uint8_t v4[] = {1, 1, 0, 12, 0x21, 0x12, 0xa4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8,
+                                 9, 10, 11, 12, 0, 0x20, 0, 8, 0, 1, 0xa1, 0x47, 0xe1, 0x12, 0xa6, 0x43};
+    static const uint8_t old[] = {1, 1, 0, 24, 0x21, 0x12, 0xa4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                  0x80, 0x22, 0, 5, 'a', 'b', 'c', 'd', 'e', 0, 0, 0, 0, 1, 0, 8, 0, 1, 1, 2, 3, 4, 5, 6};
+    static const uint8_t pmp[] = {0, 129, 0, 0, 0, 0, 1, 0, 0x9c, 0x40, 0x9c, 0x40, 0, 0, 0x1c, 0x20};
+    static const uint8_t addr[] = {0, 128, 0, 0, 0, 0, 1, 0, 198, 51, 100, 7};
+    uint8_t pcp[60] = {2, 0x81, 0, 0, 0, 0, 0x1c, 0x20, 0, 0, 1, 0};
+    memset(pcp + 24, 7, 12);
+    pcp[36] = 17;
+    pcp[40] = pcp[42] = 0x9c;
+    pcp[41] = pcp[43] = 0x40;
+    pcp[54] = pcp[55] = 0xff;
+    pcp[56] = 198;
+    add_seed(T_STUN, (const char *)v4, sizeof v4);
+    add_seed(T_STUN, (const char *)old, sizeof old);
+    add_seed(T_ROUTER, (const char *)pmp, sizeof pmp);
+    add_seed(T_ROUTER, (const char *)addr, sizeof addr);
+    add_seed(T_ROUTER, (const char *)pcp, sizeof pcp);
+    add_seed_cstr(T_ROUTER, "HTTP/1.1 200 OK\r\nST: upnp:rootdevice\r\nLOCATION: http://192.168.1.1:5000/rootDesc.xml\r\n\r\n");
+    add_seed_cstr(T_ROUTER, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;x=y\r\n world\r\n0\r\n\r\n");
+    add_seed_cstr(T_ROUTER, "HTTP/1.1 500 Error\r\nContent-Length: 66\r\n\r\n<s:Fault><detail><errorCode>725</errorCode></detail></s:Fault>");
+    add_seed_cstr(T_ROUTER, "<root><URLBase>http://192.168.1.1:80/</URLBase><service><serviceType>urn:schemas-upnp-org:service:"
+                            "WANIPConnection:1</serviceType><controlURL>/ctl/IPConn</controlURL></service><service>"
+                            "<serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType>"
+                            "<controlURL>ctl?x=1</controlURL></service></root>");
+    add_seed_cstr(T_ROUTER, "<u:R xmlns:u=\"x\"><NewExternalIPAddress>198.51.100.7</NewExternalIPAddress></u:R>");
+    add_seed_cstr(T_ROUTER, "http://192.168.1.1:5000/ctl/IPConn");
+}
+
 static void raft_seeds(void)
 {
     static const unsigned char payload[] = "0123456789abcdef";
@@ -1874,7 +1976,7 @@ static void raft_seeds(void)
 
 /* ---- v2 transport ------------------------------------------------------------ */
 
-static const tp_addr FZ_SRV = {4, {10, 0, 0, 1}, 1}, FZ_CLI = {4, {10, 0, 0, 2}, 2};
+static const tp_addr FZ_SRV = {4, {10, 0, 0, 1}, 1, 0}, FZ_CLI = {4, {10, 0, 0, 2}, 2, 0};
 static tp_endpoint *g_fsrv, *g_fcli;
 static tp_conn *g_fconn[2]; /* [0] server side, [1] client side */
 static uint64_t g_fnow, g_frng = 1;
@@ -2357,6 +2459,7 @@ static void builtin_seeds(void)
     add_seed_cstr(T_V2FSD, "#TMN1:N2:caf\xe9");
     v2_seeds();
     raft_seeds();
+    seed_net();
     sweatbox_seeds();
     file_seeds();
 }
@@ -2464,6 +2567,8 @@ static void run_target(int target, const char *p, size_t n)
     case T_NOISE: fuzz_noise(p, n); break;
     case T_AEAD: fuzz_aead(p, n); break;
     case T_LINK: fuzz_link(p, n); break;
+    case T_STUN: fuzz_stun(p, n); break;
+    case T_ROUTER: fuzz_router(p, n); break;
     case T_V2MSG: fuzz_v2msg(p, n); break;
     case T_V2FSD: fuzz_v2fsd(p, n); break;
     case T_V2PKT: fuzz_v2packet(p, n); break;
@@ -2502,7 +2607,7 @@ static int replay(const char *target, const char *path)
             break;
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
-                        "v2state|v2demand|raft|acconfig|sweatbox|session|"
+                        "v2state|v2demand|raft|acconfig|stun|router|sweatbox|session|"
                         "apt|air|airport|scenario|aptdat|aptindex <file>\n");
         if (fp)
             fclose(fp);

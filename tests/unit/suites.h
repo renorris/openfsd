@@ -52,6 +52,8 @@
     X(sbx_server)   \
     X(roles)        \
     X(p2p)          \
+    X(nat)          \
+    X(portmap)      \
     X(gui_model)    \
     X(gui_geo)      \
     X(gui_mapstat)  \

@@ -501,7 +501,7 @@ user takes part (a client set to Off sends nothing for P2P)."""),
         S("ticket_id", "u64", "Ticket id."),
         S("reason", "u8", "0 ended (no reason given: what the other peer did is never disclosed), 1 expired, 2 out of range, 3 you blocked the peer, 4 you were banned, 5 your setting changed."),
     ]),
-    Msg(0x56, "RENDEZVOUS", "both", "Candidate addresses: a client reports its local ones (ticket 0), the server sends each peer the other's.", [
+    Msg(0x56, "RENDEZVOUS", "both", "Candidate addresses: a client reports its own (ticket 0), the server sends each peer the other's.", [
         S("ticket_id", "u64", "Ticket the addresses are for, 0 for the client's own report."),
         S("addrs", "list:0:4", "Addresses, IPv6 first:", [
             S("family", "u8", "4 or 6."),

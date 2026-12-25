@@ -18,6 +18,8 @@ typedef struct {
 
 #ifdef _WIN32
 
+static const char thread_pin = 0; /* an address in this program or library */
+
 static DWORD WINAPI thread_trampoline(LPVOID p)
 {
     thread_start_ctx ctx = *(thread_start_ctx *)p;
@@ -44,6 +46,16 @@ int thread_start(thread_t *t, thread_fn fn, void *arg)
 void thread_join(thread_t t)
 {
     WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+}
+
+void thread_detach(thread_t t)
+{
+    /* It may outlive the library it runs in (the adapter library in another
+     * program), so that one stays loaded. */
+    HMODULE m;
+    (void)GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                             (LPCWSTR)(const void *)&thread_pin, &m);
     CloseHandle(t);
 }
 
@@ -114,6 +126,7 @@ int thread_start(thread_t *t, thread_fn fn, void *arg)
 }
 
 void thread_join(thread_t t) { pthread_join(t, NULL); }
+void thread_detach(thread_t t) { pthread_detach(t); }
 void mutex_init(mutex_t *m) { pthread_mutex_init(m, NULL); }
 void mutex_destroy(mutex_t *m) { pthread_mutex_destroy(m); }
 void mutex_lock(mutex_t *m) { pthread_mutex_lock(m); }

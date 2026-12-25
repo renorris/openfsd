@@ -956,6 +956,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
             c->token_len = 0; /* a fatal error ends the session: no resume */
             c->cfg.reconnect = 0;
         }
+        (void)v2c_p2p_on_message(c, &m, now);
         break;
     case V2_MSG_LABEL_SET:
         copy_slice(c->label, sizeof c->label, m.u.label_set.label);
@@ -1200,6 +1201,7 @@ void v2c_free(v2c *c)
     free(c->ac);
     free(c->hk);
     free(c->names);
+    v2c_net_free(c);
     if (c->drv)
         tp_driver_free(c->drv);
     if (c->own_ep)
@@ -1382,65 +1384,4 @@ int v2c_conn_stats(const v2c *c, tp_conn_stats *out)
         return -1;
     tp_conn_get_stats(c->conn, out);
     return 0;
-}
-
-/* ---- real sockets ---------------------------------------------------------------------- */
-
-static int attach_admit(void *ud, const tp_addr *from) { return v2c_admit(ud, from); }
-
-int v2c_attach(v2c *c, loop *l)
-{
-    udp_sock s;
-    if (!c->own_ep || c->drv != NULL || c->cfg.nservers == 0)
-        return -1;
-    if (udp_open(&s, c->cfg.servers[0].addr.family == 6 ? "::" : "0.0.0.0", 0, 0) != 0)
-        return -1;
-    c->drv = tp_driver_new(l, s, c->ep);
-    if (c->drv == NULL) {
-        udp_close(&s);
-        return -1;
-    }
-    {
-        /* Strangers get no answer (only servers and ticketed peers get
-         * through); peers are offered the LAN address too. */
-        char ip[64];
-        udp_addr ua;
-        tp_driver_set_filter(c->drv, attach_admit, c);
-        if (c->cfg.servers[0].addr.family == 4 && udp_guess_local_ip(ip, sizeof ip) == 0 &&
-            udp_addr_parse(&ua, ip, udp_local_port(tp_driver_socket(c->drv))) == 0) {
-            tp_addr la;
-            tp_addr_from_udp(&la, &ua);
-            (void)v2c_p2p_set_local(c, &la, 1);
-        }
-    }
-    return 0;
-}
-
-void v2c_service(v2c *c)
-{
-    uint64_t now = tp_driver_now();
-    if (c->drv == NULL)
-        return;
-    tp_driver_service(c->drv);
-    (void)v2c_poll(c, now);
-    tp_driver_flush(c->drv);
-}
-
-int v2c_timeout_ms(v2c *c, int max_ms)
-{
-    int t = c->drv ? tp_driver_timeout_ms(c->drv) : max_ms;
-    if (c->state == C_WAIT) {
-        uint64_t now = tp_driver_now();
-        int w = c->retry_at <= now ? 0 : (int)((c->retry_at - now + 999u) / 1000u);
-        if (w < t)
-            t = w;
-    }
-    if (c->next_poll != UINT64_MAX && c->next_poll != 0) {
-        /* reconnect retries, peer attempts' deadlines */
-        uint64_t now = tp_driver_now();
-        uint64_t w = c->next_poll <= now ? 0u : (c->next_poll - now + 999u) / 1000u;
-        if (w < (uint64_t)t)
-            t = (int)w;
-    }
-    return t < max_ms ? t : max_ms;
 }

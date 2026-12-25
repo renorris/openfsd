@@ -65,7 +65,7 @@ static size_t prologue(uint8_t out[PROLOGUE_MAX], uint32_t version, const uint8_
 
 int tp_addr_eq(const tp_addr *a, const tp_addr *b)
 {
-    return a->family == b->family && a->port == b->port && memcmp(a->ip, b->ip, 16) == 0;
+    return a->family == b->family && a->port == b->port && a->via == b->via && memcmp(a->ip, b->ip, 16) == 0;
 }
 
 void tp_config_default(tp_config *c)
@@ -423,6 +423,16 @@ static void stateless_push(tp_endpoint *ep, const tp_addr *to, const uint8_t *b,
     ep->stl_n++;
 }
 
+int tp_endpoint_send_raw(tp_endpoint *ep, const tp_addr *to, const void *data, size_t len)
+{
+    if (len == 0 || len > TP_MAX_RAW || ep->stl_n >= TP_RAW_QUEUE)
+        return -1;
+    stateless_push(ep, to, data, len);
+    return 0;
+}
+
+size_t tp_endpoint_raw_room(const tp_endpoint *ep) { return TP_RAW_QUEUE - ep->stl_n; }
+
 /* ---- cookies -------------------------------------------------------------------------- */
 
 static void cookie_rotate(tp_endpoint *ep, uint64_t now)
@@ -703,6 +713,17 @@ void tp_conn_migrate(tp_conn *c, uint64_t now)
     if (c == NULL || !c->initiator)
         return;
     ep_client_failover(c, now);
+}
+
+void tp_conn_kick(tp_conn *c, uint64_t now)
+{
+    if (c == NULL || c->state != CS_CLIENT_INITIAL)
+        return;
+    if (now > c->ep->now)
+        c->ep->now = now;
+    c->hs_rto = 0;
+    c->hs_send_now = 1;
+    ep_update(c);
 }
 
 tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *servers, size_t nservers,

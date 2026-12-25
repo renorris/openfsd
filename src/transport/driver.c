@@ -64,6 +64,13 @@ struct hs_wrap {
     hs_wrap *prev, *next;
 };
 
+/* One of the endpoint's more sockets (tp_driver_sock_add). */
+typedef struct {
+    tp_driver *d;
+    udp_sock sock;
+    uint16_t via;
+} more_sock;
+
 struct tp_driver {
     loop *l;
     udp_sock sock;
@@ -87,8 +94,11 @@ struct tp_driver {
     int rx_last; /* datagrams the last receive pass found: few, and the loop reads alone */
     fjpool *rxpool;
     tp_driver_stats st;
-    int (*admit)(void *ud, const tp_addr *from);
+    tp_filter_fn admit;
     void *admit_ud;
+    more_sock **more; /* TP_DRIVER_SOCKS slots, a socket at its id modulo that; NULL until one is added */
+    unsigned nmore;
+    uint16_t next_via;
 };
 
 uint64_t tp_driver_now(void) { return (uint64_t)loop_now_us(); }
@@ -99,6 +109,30 @@ void tp_addr_from_udp(tp_addr *t, const udp_addr *u)
     t->family = u->family;
     memcpy(t->ip, u->ip, sizeof t->ip);
     t->port = u->port;
+}
+
+static more_sock *find_more(const tp_driver *d, uint16_t via)
+{
+    more_sock *m = d->more != NULL && via != 0 ? d->more[via % TP_DRIVER_SOCKS] : NULL;
+    return m != NULL && m->via == via ? m : NULL;
+}
+
+/* Send one datagram through the socket its address names. */
+static void send_more(tp_driver *d, const tp_addr *to, uint8_t *p, size_t n)
+{
+    more_sock *ms = find_more(d, to->via);
+    udp_msg m;
+    if (ms == NULL)
+        return; /* the socket is gone, and the path with it */
+    memset(&m, 0, sizeof m);
+    m.buf = p;
+    m.cap = m.len = n;
+    tp_addr_to_udp(&m.addr, to);
+    d->st.tx_batches++;
+    if (udp_send_batch(&ms->sock, &m, 1) == 1)
+        d->st.tx_datagrams++;
+    else
+        d->st.tx_blocked++;
 }
 
 void tp_addr_to_udp(udp_addr *u, const tp_addr *t)
@@ -180,6 +214,10 @@ void tp_driver_flush(tp_driver *d)
             size_t n = tp_endpoint_send(d->ep, now, d->txbuf[d->out_n], V2_MAX_PACKET, &to);
             if (n == 0)
                 break;
+            if (to.via != 0) {
+                send_more(d, &to, d->txbuf[d->out_n], n);
+                continue;
+            }
             m->buf = d->txbuf[d->out_n];
             m->cap = V2_MAX_PACKET;
             m->len = n;
@@ -446,7 +484,8 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
                     size_t n = m[i].len - off < seg ? m[i].len - off : seg;
                     d->st.rx_datagrams++;
                     total++;
-                    if (n <= V2_MAX_PACKET && (d->admit == NULL || d->admit(d->admit_ud, &from)))
+                    if (n <= V2_MAX_PACKET &&
+                        (d->admit == NULL || d->admit(d->admit_ud, now, &from, m[i].buf + off, n)))
                         tp_endpoint_receive(d->ep, now, &from, m[i].buf + off, n);
                     off += n;
                 }
@@ -462,6 +501,86 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
     /* Replies (acks, handshakes) and anything the events queued; also
      * drains the pending batch when this was a writable callback. */
     tp_driver_service(d);
+}
+
+/* ---- more sockets --------------------------------------------------------------------------- */
+
+static void on_more(loop *l, sock_t s, unsigned events, void *ud)
+{
+    more_sock *ms = ud;
+    tp_driver *d = ms->d;
+    uint16_t via = ms->via;
+    int total = 0;
+    (void)l;
+    (void)s;
+    (void)events;
+    /* A datagram may make the owner drop this socket: look it up again. */
+    while (total < RX_PER_CALLBACK && (ms = find_more(d, via)) != NULL) {
+        udp_msg m[UDP_BATCH];
+        uint64_t now;
+        int i, got;
+        for (i = 0; i < UDP_BATCH; i++) {
+            m[i].buf = d->rxbuf[i];
+            m[i].cap = sizeof d->rxbuf[i];
+        }
+        got = udp_recv_batch(&ms->sock, m, UDP_BATCH);
+        if (got <= 0)
+            break;
+        d->st.rx_batches++;
+        now = tp_driver_now();
+        for (i = 0; i < got; i++) {
+            tp_addr from;
+            tp_addr_from_udp(&from, &m[i].addr);
+            from.via = via;
+            d->st.rx_datagrams++;
+            if (m[i].len <= V2_MAX_PACKET &&
+                (d->admit == NULL || d->admit(d->admit_ud, now, &from, m[i].buf, m[i].len)))
+                tp_endpoint_receive(d->ep, now, &from, m[i].buf, m[i].len);
+        }
+        total += got;
+        tp_driver_flush(d);
+        if (got < UDP_BATCH)
+            break;
+    }
+    tp_driver_service(d);
+}
+
+int tp_driver_sock_add(tp_driver *d, udp_sock s)
+{
+    more_sock *ms;
+    if (d->more == NULL)
+        d->more = calloc(TP_DRIVER_SOCKS, sizeof *d->more);
+    if (d->more == NULL || d->nmore >= TP_DRIVER_SOCKS || (ms = malloc(sizeof *ms)) == NULL) {
+        udp_close(&s);
+        return -1;
+    }
+    /* Ids go up, so one is not used again soon after its socket closed. */
+    do
+        d->next_via++;
+    while (d->next_via == 0 || d->more[d->next_via % TP_DRIVER_SOCKS] != NULL);
+    ms->d = d;
+    ms->sock = s;
+    ms->via = d->next_via;
+    if (loop_add(d->l, s.fd, LOOP_READ, on_more, ms) != 0) {
+        udp_close(&s);
+        free(ms);
+        return -1;
+    }
+    d->more[ms->via % TP_DRIVER_SOCKS] = ms;
+    d->nmore++;
+    return ms->via;
+}
+
+void tp_driver_sock_drop(tp_driver *d, int via)
+{
+    more_sock *ms = via > 0 && via <= 0xFFFF ? find_more(d, (uint16_t)via) : NULL;
+    if (ms == NULL)
+        return;
+    d->more[ms->via % TP_DRIVER_SOCKS] = NULL;
+    d->nmore--;
+    loop_remove(d->l, ms->sock.fd);
+    udp_close(&ms->sock);
+    free(ms);
 }
 
 tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep)
@@ -627,6 +746,13 @@ void tp_driver_free(tp_driver *d)
     if (d == NULL)
         return;
     shards_free(d);
+    if (d->more != NULL) {
+        unsigned i;
+        for (i = 0; i < TP_DRIVER_SOCKS; i++)
+            if (d->more[i] != NULL)
+                tp_driver_sock_drop(d, d->more[i]->via);
+        free(d->more);
+    }
     /* Jobs still out finish without us: they free themselves. */
     for (w = d->hs_out; w != NULL; w = w->next)
         w->d = NULL;
@@ -649,7 +775,7 @@ int tp_driver_timeout_ms(const tp_driver *d)
     return ms > 1000u ? 1000 : (int)ms;
 }
 
-void tp_driver_set_filter(tp_driver *d, int (*admit)(void *ud, const tp_addr *from), void *ud)
+void tp_driver_set_filter(tp_driver *d, tp_filter_fn admit, void *ud)
 {
     d->admit = admit;
     d->admit_ud = ud;

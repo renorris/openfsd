@@ -275,7 +275,8 @@ static void run(void *arg)
         if (hub_wake_due(k->h, tp_driver_now()) && k->cfg.wake)
             k->cfg.wake(k->cfg.ud);
     }
-    /* Log off, and stay until the server has it (or a moment). */
+    /* Log off, and stay until the server has it (or a moment), and the home
+     * router has taken back the port it forwards. */
     acore_logoff(k->core, tp_driver_now());
     service(k);
     end = tp_driver_now() + LOGOFF_US;
@@ -283,7 +284,7 @@ static void run(void *arg)
         tp_conn_stats cs;
         size_t i, busy = 0;
         for (i = 0; i < k->nv2; i++)
-            busy += v2c_conn_stats(k->v2[i], &cs) == 0 && cs.bytes_in_flight > 0;
+            busy += (v2c_conn_stats(k->v2[i], &cs) == 0 && cs.bytes_in_flight > 0) || v2c_finishing(k->v2[i]);
         if (busy == 0)
             break;
         (void)pass(k, tp_driver_now() + 10000u);

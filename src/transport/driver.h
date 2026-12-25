@@ -80,9 +80,22 @@ void tp_driver_service(tp_driver *d);
 void tp_driver_flush(tp_driver *d);
 
 const udp_sock *tp_driver_socket(const tp_driver *d);
-/* Drop received datagrams before the endpoint sees them unless admit(ud,
- * from) returns nonzero (a client that accepts only its peers). NULL: all. */
-void tp_driver_set_filter(tp_driver *d, int (*admit)(void *ud, const tp_addr *from), void *ud);
+/* Drop received datagrams before the endpoint sees them unless admit
+ * returns nonzero (a client that accepts only its servers and peers, and
+ * reads what is not for the transport itself). NULL: all. */
+typedef int (*tp_filter_fn)(void *ud, uint64_t now, const tp_addr *from, const uint8_t *data, size_t len);
+void tp_driver_set_filter(tp_driver *d, tp_filter_fn admit, void *ud);
+
+/* More sockets for the same endpoint, each with ports of its own (a client's,
+ * for peer to peer: the other address family, and one per NAT mapping it
+ * needs). What arrives on one has tp_addr.via set to the socket's id, and
+ * what is sent to an address with that via goes out through it, at once and
+ * alone: a full socket buffer drops it. Takes ownership of the socket, also
+ * on failure. The id (1..65535), or -1. */
+#define TP_DRIVER_SOCKS 512u /* at most this many at a time */
+int tp_driver_sock_add(tp_driver *d, udp_sock s);
+/* Close one. Connections that still use it lose their path. */
+void tp_driver_sock_drop(tp_driver *d, int via);
 void tp_driver_get_stats(const tp_driver *d, tp_driver_stats *st);
 
 /* Address conversions (the two structs have the same fields). */

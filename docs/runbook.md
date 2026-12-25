@@ -416,8 +416,10 @@ its capacity.
 **Meaning.** With 20 or more live peering tickets, more than half the peer directions are not
 direct, so the server carries their traffic. Informational.
 
-**Check.** Expected for clients behind symmetric NAT ([P2P](p2p.md)). A sudden change at one
-time points at a client release or a network change.
+**Check.** Expected where both clients are behind a symmetric NAT and neither has IPv6 or a router
+that forwards a port, and with older clients where one has a symmetric NAT
+([NAT matrix](p2p.md#nat-matrix)). A sudden change at one time points at a client release or a
+network change.
 
 **Act.** Nothing on the server; it relays as it would without P2P.
 

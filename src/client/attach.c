@@ -1,0 +1,441 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The client core on real sockets: the one it talks to its server with, and
+ * what peer to peer takes besides (direct.c), from when the user takes part
+ * on a network that offers it: a socket of the other address family, this
+ * host's addresses, a port the router forwards, the addresses of a few public
+ * STUN servers, and sockets for hard NATs.
+ *
+ * All on the client's thread, except that a thread of its own looks up the
+ * STUN servers' names (the system's resolver blocks, for many seconds when
+ * there is no DNS). It shares nothing but the lookup it was started for, and
+ * nobody waits for it: a client that goes away leaves it to end by itself. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "client/internal.h"
+#include "client/nat.h"
+#include "client/stun.h"
+#include "core/log.h"
+#include "core/thread.h"
+#include "crypto/crypto.h"
+#include "net/netif.h"
+#include "net/portmap.h"
+
+#define LOOK_US 10000000u    /* how often to see whether this host's addresses changed */
+#define LOOKUP_POLL_US 50000u
+#define LOOKUP_NAMES 12u     /* picked at random from stun_servers, looked up until STUN_ASK are found */
+#define STUN_ASK 6u
+#define HUNT_SOCK_BUF 65536  /* a hunt's sockets get a datagram or two each */
+#define SPARE_FDS 64u        /* descriptors a hunt leaves to the rest of the program */
+
+typedef struct {
+    mutex_t mu;
+    int refs, done, cancel;
+    const char *name[LOOKUP_NAMES];
+    unsigned nnames, n;
+    tp_addr a[STUN_ASK];
+} lookup;
+
+struct v2c_net {
+    loop *l;
+    int on;                /* peer to peer has what it takes */
+    int alt;               /* via of the socket for the other address family, 0: none */
+    uint8_t family;        /* of the main socket */
+    uint16_t port[2];      /* IPv4's and IPv6's, 0: no socket */
+    udp_addr v4;           /* the address towards the internet, family 0: none */
+    uint64_t look_at, next;
+    portmap *pm;
+    int pm_stopping;
+    int looked;       /* v4 is what look_around saw last (family 0: none) */
+    int want_stun;
+    lookup *look;
+};
+
+/* ---- STUN servers' addresses ------------------------------------------------------------- */
+
+static void lookup_unref(lookup *k)
+{
+    int left;
+    mutex_lock(&k->mu);
+    left = --k->refs;
+    mutex_unlock(&k->mu);
+    if (left == 0) {
+        mutex_destroy(&k->mu);
+        free(k);
+    }
+}
+
+static int resolve(const char *name, tp_addr *out)
+{
+    const char *colon = strrchr(name, ':');
+    char host[256];
+    udp_addr ua;
+    size_t n;
+    int port;
+    if (colon == NULL || (n = (size_t)(colon - name)) >= sizeof host ||
+        slice_to_int(slice_cstr(colon + 1), 1, 65535, &port) != 0)
+        return -1;
+    memcpy(host, name, n);
+    host[n] = '\0';
+    if (udp_resolve(&ua, host, (uint16_t)port) != 0 || ua.family != 4 || netif_kind(&ua) != NETIF_GLOBAL)
+        return -1; /* some resolvers answer everything with an address of their own */
+    tp_addr_from_udp(out, &ua);
+    return 0;
+}
+
+static void lookup_run(void *arg)
+{
+    lookup *k = arg;
+    unsigned i, j;
+    int stop = 0;
+    for (i = 0; i < k->nnames && !stop; i++) {
+        tp_addr a;
+        int ok = resolve(k->name[i], &a) == 0;
+        mutex_lock(&k->mu);
+        /* Two names of one server would only see the same twice. */
+        for (j = 0; ok && j < k->n; j++)
+            if (memcmp(k->a[j].ip, a.ip, sizeof a.ip) == 0)
+                ok = 0;
+        if (ok)
+            k->a[k->n++] = a;
+        stop = k->cancel || k->n == STUN_ASK;
+        mutex_unlock(&k->mu);
+    }
+    mutex_lock(&k->mu);
+    k->done = 1;
+    mutex_unlock(&k->mu);
+    lookup_unref(k);
+}
+
+static void lookup_start(struct v2c_net *n)
+{
+    lookup *k = calloc(1, sizeof *k);
+    thread_t t;
+    if (k == NULL)
+        return;
+    while (k->nnames < LOOKUP_NAMES && k->nnames < stun_nservers) {
+        uint32_t r = 0;
+        const char *z;
+        unsigned i;
+        if (crypto_random(&r, sizeof r) != 0)
+            break;
+        z = stun_servers[r % stun_nservers];
+        for (i = 0; i < k->nnames && k->name[i] != z; i++)
+            ;
+        if (i == k->nnames)
+            k->name[k->nnames++] = z;
+    }
+    mutex_init(&k->mu);
+    k->refs = 2;
+    if (thread_start(&t, lookup_run, k) != 0) {
+        mutex_destroy(&k->mu);
+        free(k);
+        return;
+    }
+    thread_detach(t);
+    n->look = k;
+}
+
+static void lookup_drop(struct v2c_net *n)
+{
+    if (n->look == NULL)
+        return;
+    mutex_lock(&n->look->mu);
+    n->look->cancel = 1;
+    mutex_unlock(&n->look->mu);
+    lookup_unref(n->look);
+    n->look = NULL;
+}
+
+static void lookup_check(v2c *c)
+{
+    struct v2c_net *n = c->net;
+    tp_addr a[STUN_ASK];
+    unsigned k;
+    int done;
+    mutex_lock(&n->look->mu);
+    done = n->look->done;
+    k = n->look->n;
+    memcpy(a, n->look->a, sizeof a);
+    mutex_unlock(&n->look->mu);
+    if (!done)
+        return;
+    lookup_drop(n);
+    log_debug("v2: p2p: %u STUN servers to ask", k);
+    (void)v2c_p2p_set_stun(c, a, k);
+}
+
+/* ---- sockets ----------------------------------------------------------------------------------- */
+
+static int more_open(void *ud, uint8_t family)
+{
+    v2c *c = ud;
+    udp_sock s;
+    size_t limit = sock_fd_limit();
+    if (udp_open(&s, family == 6 ? "::" : "0.0.0.0", 0, family == 6 ? UDP_V6ONLY : 0) != 0)
+        return -1;
+    if (limit != 0 && (size_t)s.fd + SPARE_FDS >= limit) {
+        udp_close(&s);
+        return -1;
+    }
+    (void)udp_set_buffers(&s, HUNT_SOCK_BUF, HUNT_SOCK_BUF, NULL, NULL);
+    return tp_driver_sock_add(c->drv, s);
+}
+
+static void more_close(void *ud, int via)
+{
+    v2c *c = ud;
+    tp_driver_sock_drop(c->drv, via);
+}
+
+static void want_stun(void *ud)
+{
+    v2c *c = ud;
+    c->net->want_stun = 1;
+}
+
+/* ---- the port a router forwards ----------------------------------------------------------------- */
+
+static void on_mapped(void *ud, const udp_addr *ext, const char *how)
+{
+    v2c *c = ud;
+    tp_addr a;
+    if (ext != NULL) {
+        tp_addr_from_udp(&a, ext);
+        log_info("v2: p2p: the router forwards a port to us (%s)", how);
+    }
+    if (c->net->on)
+        (void)v2c_p2p_set_mapped(c, ext != NULL ? &a : NULL);
+}
+
+static void pm_random(void *ud, void *out, size_t n)
+{
+    (void)ud;
+    (void)crypto_random(out, n);
+}
+
+static int may_map(const v2c *c)
+{
+    const char *no = getenv("OPENFSD_NO_PORTMAP");
+    return !c->cfg.p2p_no_portmap && (no == NULL || no[0] == '\0');
+}
+
+/* ---- this host's addresses ----------------------------------------------------------------------- */
+
+static void look_around(v2c *c, uint64_t now)
+{
+    struct v2c_net *n = c->net;
+    netif_addr ifs[32];
+    tp_addr l[32];
+    int k = netif_addrs(ifs, 32), i, pass, nl = 0;
+    udp_addr v4;
+    unsigned v4kind = 0;
+    uint8_t other = n->family == 4 ? 6 : 4;
+    memset(&v4, 0, sizeof v4);
+    for (i = 0; i < k; i++) {
+        if (ifs[i].addr.family == 4 && v4.family == 0) {
+            v4 = ifs[i].addr;
+            v4kind = ifs[i].flags;
+        }
+        if (ifs[i].addr.family == other && n->alt == 0) {
+            udp_sock s;
+            if (udp_open(&s, other == 6 ? "::" : "0.0.0.0", 0, other == 6 ? UDP_V6ONLY : 0) == 0) {
+                uint16_t port = udp_local_port(&s);
+                int via = tp_driver_sock_add(c->drv, s);
+                n->alt = via > 0 ? via : 0;
+                n->port[other == 6] = via > 0 ? port : 0;
+            }
+        }
+    }
+    /* The best first: the IPv6 address our packets leave with (no NAT, only
+     * firewalls), the local network's IPv4 address, then the others (more
+     * networks, VPNs). */
+    for (pass = 0; pass < 3; pass++) {
+        int first = 1;
+        for (i = 0; i < k && nl < 32; i++) {
+            const netif_addr *a = &ifs[i];
+            int v6 = a->addr.family == 6, which;
+            if (n->port[v6] == 0 || (a->flags & NETIF_DEPRECATED))
+                continue;
+            which = v6 && (a->flags & NETIF_GLOBAL) ? 0 : !v6 ? 1 : 2;
+            if (pass < 2 ? which != pass || !first : 0)
+                continue;
+            if (which == pass)
+                first = 0;
+            tp_addr_from_udp(&l[nl], &a->addr);
+            l[nl].port = n->port[v6];
+            l[nl].via = (uint16_t)(a->addr.family == n->family ? 0 : n->alt);
+            if (pass == 2) { /* not again */
+                int j;
+                for (j = 0; j < nl && !tp_addr_eq(&l[j], &l[nl]); j++)
+                    ;
+                if (j < nl)
+                    continue;
+            }
+            nl++;
+        }
+    }
+    if (n->looked && memcmp(&n->v4, &v4, sizeof v4) != 0) { /* also: none before, or none now */
+        log_info("v2: p2p: this host's address changed");
+        v2c_p2p_network_changed(c);
+        if (n->pm != NULL && !n->pm_stopping)
+            portmap_renew(n->pm, now);
+    }
+    n->v4 = v4;
+    n->looked = 1;
+    (void)v2c_p2p_set_local(c, l, (size_t)nl);
+    if (n->pm == NULL && n->port[0] != 0 && v4.family == 4 && !(v4kind & NETIF_GLOBAL) && may_map(c)) {
+        portmap_config pc;
+        memset(&pc, 0, sizeof pc);
+        pc.local_port = n->port[0];
+        pc.fn = on_mapped;
+        pc.random = pm_random;
+        pc.ud = c;
+        n->pm = portmap_new(n->l, &pc, now);
+    }
+}
+
+/* ---- life ------------------------------------------------------------------------------------------ */
+
+static void net_off(v2c *c, uint64_t now)
+{
+    struct v2c_net *n = c->net;
+    n->on = 0;
+    n->want_stun = 0;
+    lookup_drop(n);
+    if (n->pm != NULL && !n->pm_stopping) {
+        n->pm_stopping = 1;
+        portmap_stop(n->pm, now);
+    }
+    (void)v2c_p2p_set_mapped(c, NULL);
+    (void)v2c_p2p_set_local(c, NULL, 0);
+    if (n->alt != 0)
+        tp_driver_sock_drop(c->drv, n->alt);
+    n->port[n->family == 4] = 0;
+    n->alt = 0;
+    memset(&n->v4, 0, sizeof n->v4);
+    n->looked = 0;
+}
+
+static void net_poll(v2c *c, uint64_t now)
+{
+    struct v2c_net *n = c->net;
+    int may = v2c_p2p_mode(c) != V2_P2P_OFF && c->have_dev && c->state != C_STOPPED;
+    n->next = UINT64_MAX;
+    if (n->pm_stopping && portmap_poll(n->pm, now) == UINT64_MAX) {
+        portmap_free(n->pm);
+        n->pm = NULL;
+        n->pm_stopping = 0;
+    }
+    if (n->on && !may)
+        net_off(c, now);
+    /* Nothing before the user takes part, on a network that offers it. */
+    if (!n->on && may && c->p2p_offered == 1 && v2c_online(c)) {
+        n->on = 1;
+        n->look_at = now;
+    }
+    if (n->on) {
+        if (now >= n->look_at) {
+            look_around(c, now);
+            n->look_at = now + LOOK_US;
+        }
+        n->next = n->look_at;
+        if (n->look != NULL)
+            lookup_check(c);
+        if (n->want_stun && n->look == NULL) {
+            n->want_stun = 0;
+            lookup_start(n);
+            if (n->look == NULL)
+                (void)v2c_p2p_set_stun(c, NULL, 0); /* it will ask again */
+        }
+        if (n->look != NULL && now + LOOKUP_POLL_US < n->next)
+            n->next = now + LOOKUP_POLL_US;
+    }
+    if (n->pm != NULL) {
+        uint64_t t = portmap_poll(n->pm, now);
+        if (n->pm_stopping && t == UINT64_MAX)
+            t = now; /* free it in the next pass */
+        if (t < n->next)
+            n->next = t;
+    }
+}
+
+int v2c_attach(v2c *c, loop *l)
+{
+    v2c_sockets so;
+    udp_sock s;
+    if (!c->own_ep || c->drv != NULL || c->cfg.nservers == 0)
+        return -1;
+    c->net = calloc(1, sizeof *c->net);
+    if (c->net == NULL)
+        return -1;
+    c->net->l = l;
+    c->net->next = UINT64_MAX;
+    c->net->family = c->cfg.servers[0].addr.family;
+    if (udp_open(&s, c->net->family == 6 ? "::" : "0.0.0.0", 0, 0) != 0) {
+        v2c_net_free(c);
+        return -1;
+    }
+    c->drv = tp_driver_new(l, s, c->ep);
+    if (c->drv == NULL) {
+        udp_close(&s);
+        v2c_net_free(c);
+        return -1;
+    }
+    c->net->port[c->net->family == 6] = udp_local_port(tp_driver_socket(c->drv));
+    /* Strangers get no answer: only servers and ticketed peers get through. */
+    tp_driver_set_filter(c->drv, v2c_filter, c);
+    so.open = more_open;
+    so.close = more_close;
+    so.stun = want_stun;
+    so.ud = c;
+    v2c_p2p_set_sockets(c, &so);
+    return 0;
+}
+
+void v2c_net_free(v2c *c)
+{
+    if (c->net == NULL)
+        return;
+    lookup_drop(c->net);
+    if (c->net->pm != NULL)
+        portmap_free(c->net->pm);
+    free(c->net);
+    c->net = NULL;
+}
+
+void v2c_service(v2c *c)
+{
+    uint64_t now = tp_driver_now();
+    if (c->drv == NULL)
+        return;
+    tp_driver_service(c->drv);
+    net_poll(c, now);
+    (void)v2c_poll(c, now);
+    tp_driver_flush(c->drv);
+}
+
+int v2c_finishing(const v2c *c) { return c->net != NULL && c->net->pm != NULL && c->state == C_STOPPED; }
+
+static int wait_ms(uint64_t at, uint64_t now, int max_ms)
+{
+    uint64_t w = at <= now ? 0u : (at - now + 999u) / 1000u;
+    return w < (uint64_t)max_ms ? (int)w : max_ms;
+}
+
+int v2c_timeout_ms(v2c *c, int max_ms)
+{
+    int t = c->drv ? tp_driver_timeout_ms(c->drv) : max_ms;
+    uint64_t now = tp_driver_now();
+    if (t > max_ms)
+        t = max_ms;
+    if (c->state == C_WAIT)
+        t = wait_ms(c->retry_at, now, t);
+    if (c->next_poll != 0) /* reconnect retries, peer to peer */
+        t = wait_ms(c->next_poll, now, t);
+    if (c->net != NULL)
+        t = wait_ms(c->net->next, now, t);
+    return t;
+}

@@ -127,7 +127,7 @@ the line says that, and the button opens the window's editors. *The sweatbox win
 |---|---|
 | Join link | `openfsd://host:port#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
 | Name | what the launcher, the maps and the clients started from it call the network (*A network's name* below). Type your own, or leave it empty for the network's |
-| Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept |
+| Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept. With *Group* or *Nearby* the client also asks a few public STUN servers for its address and the home router for a port ([what choosing it sends](p2p.md#the-users-choice)) |
 
 *Remove this network* is at the bottom; it closes the network's map and sweatbox and forgets its password.
 
