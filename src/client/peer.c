@@ -443,6 +443,7 @@ int v2c_p2p_set(v2c *c, uint8_t mode, const char *group)
 
 int v2c_p2p_offered(const v2c *c) { return c->p2p_offered; }
 const char *v2c_network_name(const v2c *c) { return c->network; }
+uint64_t v2c_server_caps(const v2c *c) { return c->server_caps; }
 
 uint8_t v2c_p2p_mode(const v2c *c) { return c->p2p ? c->p2p->mode : V2_P2P_OFF; }
 

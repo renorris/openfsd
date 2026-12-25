@@ -122,6 +122,11 @@ typedef enum {
     V2_MSG_PEER_STATUS = 0x57,
     V2_MSG_PEER_SAMPLE = 0x58,
     V2_MSG_USER_BLOCK = 0x59,
+    /* sweatbox 0x70-0x73 (records and values: v2/sweatbox.h) */
+    V2_MSG_SWEATBOX_COMMAND = 0x70,
+    V2_MSG_SWEATBOX_REPLY = 0x71,
+    V2_MSG_SWEATBOX_FILE = 0x72,
+    V2_MSG_SWEATBOX_STATE = 0x73,
     /* legacy tunnel */
     V2_MSG_TUNNEL = 0x7F
 } v2_msg_type;
@@ -196,6 +201,7 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_CAP_PRESSURE_DELTA (1u << 9) /* PRESSURE_DELTA */
 #define V2_CAP_AIRCRAFT_CONFIG (1u << 10) /* lights, gear... of plaintext pilots are in STATE, both ways */
 #define V2_CAP_GROUND (1u << 11) /* GROUND */
+#define V2_CAP_SWEATBOX (1u << 16) /* SWEATBOX_*: a server that has a sweatbox (also switched off); an operator's client */
 /* A server repeats a SESSION_NAME only once it has told a client this many
  * others since; a client remembers at least as many. */
 #define V2_SESSION_NAMES 64u
@@ -638,6 +644,33 @@ typedef struct {
     uint8_t block;
 } v2_user_block;
 
+/* The sweatbox: training aircraft the server flies (docs/sweatbox.md). */
+typedef struct {
+    uint32_t id;       /* 1..: the answer carries it */
+    uint64_t aircraft; /* the aircraft it is for (its session), 0 none */
+    slice line;
+} v2_sweatbox_command;
+
+typedef struct {
+    uint32_t id;       /* the command answered, 0: not an answer */
+    uint8_t kind;      /* V2_SBX_R_* */
+    uint64_t aircraft; /* the aircraft it is about, 0 none */
+    slice text;
+} v2_sweatbox_reply;
+
+typedef struct {
+    uint32_t id;       /* the transfer's, numbered with the commands; 0: LIVE */
+    uint8_t op;        /* V2_SBX_OP_* */
+    uint8_t kind;      /* V2_SBX_F_* */
+    slice name;
+    uint32_t total, offset; /* bytes of the whole file, and where data goes; both 0 in a GET */
+    slice data;
+} v2_sweatbox_file;
+
+typedef struct {
+    slice body;        /* records: v2_sbx_next */
+} v2_sweatbox_state;
+
 typedef struct {
     uint8_t flags;
     uint64_t from;
@@ -696,6 +729,10 @@ typedef struct {
         v2_peer_status peer_status;
         v2_peer_sample peer_sample;
         v2_user_block user_block;
+        v2_sweatbox_command sbx_command;
+        v2_sweatbox_reply sbx_reply;
+        v2_sweatbox_file sbx_file;
+        v2_sweatbox_state sbx_state;
         v2_tunnel tunnel;
     } u;
 } v2_msg;

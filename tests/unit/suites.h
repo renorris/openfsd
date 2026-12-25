@@ -29,6 +29,8 @@
     X(ops)          \
     X(v2_msg)       \
     X(v2_fsdmap)    \
+    X(v2_sweatbox)  \
+    X(sbx_cmd)      \
     X(v2)           \
     X(transport)    \
     X(udp)          \

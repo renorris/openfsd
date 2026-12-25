@@ -24,6 +24,8 @@ by blank lines, one `key value` per line:
     dir      both (default) | to-fsd (only v2 -> FSD is checked) | none
     hex      the encoded message (may repeat; concatenated)
 Sessions: tests/fixtures/v2/sessions.txt maps callsigns to session ids.
+The records inside SWEATBOX_STATE: tests/fixtures/v2/sweatbox.tsv, and their
+section of the document.
 """
 import hashlib
 import os
@@ -519,6 +521,29 @@ user takes part (a client set to Off sends nothing for P2P)."""),
         S("subject", "u64", "Session whose account is blocked."),
         S("block", "u8", "1 block, 0 unblock."),
     ]),
+    Msg(0x70, "SWEATBOX_COMMAND", "C→S", "A command for the server's sweatbox (see [Sweatbox](#sweatbox)). Capability `SWEATBOX`.", [
+        S("id", "vu", "The command's number, 1..: the answers carry it."),
+        S("aircraft", "u64", "The simulated aircraft it is for (its session id), 0 for none."),
+        S("line", T(1, 1024), "The command line, as typed."),
+    ]),
+    Msg(0x71, "SWEATBOX_REPLY", "S→C", "A line of the answer to a command or transfer, or something an operator should know. Only to clients that set the capability `SWEATBOX`.", [
+        S("id", "vu", "The command or transfer answered; 0: not an answer."),
+        S("kind", "u8", "1 a line, more follows; 2 done (the last line, may be empty); 3 refused, and why (the last line); with id 0: 4 a pilot's report, 5 a notice from the session, 6 a command another operator gave."),
+        S("aircraft", "u64", "The aircraft it is about, 0 for none."),
+        S("text", T(0, 1024), "The line."),
+    ]),
+    Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
+        S("id", "vu", "The transfer's number, counted with the commands; 0 in LIVE."),
+        S("op", "u8", "1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C)."),
+        S("kind", "u8", "1 airport, 2 scenario, 3 saved session."),
+        S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library."),
+        S("total", "vu", "Bytes in the whole file, 0..1048576; 0 in a GET. LIVE with 0: there is no airport."),
+        S("offset", "vu", "Where `data` goes: the pieces come in order, without gaps. 0 in a GET."),
+        S("data", "bytes:0:7168", "The piece; `offset` and its length are at most `total` together."),
+    ]),
+    Msg(0x73, "SWEATBOX_STATE", "S→C", "What an operator's client is told about the sweatbox: [records](#sweatbox-records). Only to clients that set the capability `SWEATBOX`.", [
+        S("body", "bytes:1:7168", "Records, one after another."),
+    ]),
     Msg(0x7F, "TUNNEL", "both", "Legacy tunnel: an FSD line the catalog does not model, carried verbatim.", [
         S("flags", "flags8", "Bit 0 header mode (from/to taken out of the line), bit 1 the line had fields after `to`."),
         S("from", "u64", SID_FROM),
@@ -528,6 +553,124 @@ user takes part (a client set to Off sends nothing for P2P)."""),
     ], "Any line not modelled, or modelled but not reproduced byte for byte."),
 ]
 BY_NAME = {m.name: m for m in CATALOG}
+
+# ---------------------------------------------------------------------------
+# the records inside SWEATBOX_STATE: u8 kind, vu length, fields
+
+FLAG = "u8"
+
+
+class Record:
+    def __init__(self, num, name, purpose, fields):
+        self.num, self.name, self.purpose, self.fields = num, name, purpose, fields
+
+
+SBX_FILE_ID = [
+    S("kind", "u8", "1 airport, 2 scenario, 3 saved session."),
+    S("name", T(0, 48), "Name in the library."),
+]
+SBX_RECORDS = [
+    Record(1, "SERVER", "What this operator may do here. The first record a client gets, and again when it changes.", [
+        S("enabled", FLAG, "1: the sweatbox is on."),
+        S("forced", FLAG, "1: the server's options decide that; nobody can switch it."),
+        S("may_operate", FLAG, "1: this account may run sessions."),
+        S("may_admin", FLAG, "1: it may switch the sweatbox on and off."),
+        S("min_rating", "u8", "The rating it takes to run sessions."),
+        S("max_sessions", "vu", "Sessions at once."),
+        S("max_aircraft", "vu", "Aircraft in one session."),
+    ]),
+    Record(2, "SESSION", "One of the training sessions running: new, or changed.", [
+        S("id", "vu", "Its number, 1.."),
+        S("name", T(0, 32), "Its name."),
+        S("icao", T(0, 7), "Airport, empty before one is loaded."),
+        S("airport", T(0, 48), "That airport's name in the library, empty if it is not from there."),
+        S("owner", T(0, 10), "Callsign of the operator who opened it."),
+        S("owner_cid", "vu", "Account."),
+        S("paused", FLAG, "1: nothing moves."),
+        S("mine", FLAG, "1: this operator may steer it."),
+        S("delete_parked", FLAG, "1: arrivals leave when they reach their parking space."),
+        S("spacing", FLAG, "1: taxiing aircraft stop behind others."),
+        S("reports", FLAG, "1: pilots report on the command frequency."),
+        S("elapsed_s", "vu", "Seconds it has run, pauses not counted."),
+        S("arrivals", "vu", "Landings so far."),
+        S("departures", "vu", "Takeoffs so far."),
+        S("aircraft", "vu", "Aircraft there now."),
+        S("waiting", "vu", "Aircraft of the scenario still to come."),
+        S("next_s", "vu", "Seconds to the next of them."),
+        S("freq_khz", "vu", "The command frequency, kHz."),
+        S("rewind_s", "vu", "How many seconds it can go back."),
+        S("operators", T(0, 159), "Callsigns of the operators in it, a blank between."),
+    ]),
+    Record(3, "CURRENT", "The session this operator is in now.", [
+        S("id", "vu", "Its number, 0: none."),
+    ]),
+    Record(4, "SESSION_GONE", "A session was closed.", [
+        S("id", "vu", "Its number."),
+    ]),
+    Record(5, "AIRCRAFT", "An aircraft of the session the operator is in: new, or changed (its position once a second).", [
+        S("session", "u64", "Its session id on the network, as in `HANDLE_BIND`."),
+        S("callsign", T(0, 10), "Callsign."),
+        S("type", T(0, 15), "Type as filed, with prefix and equipment suffix."),
+        S("engine", "u8", "`P` piston, `T` turboprop, `J` jet, `H` helicopter (ASCII)."),
+        S("weight", "u8", "`S` small, `M` small+, `L` large, `H` heavy."),
+        S("rules", "u8", "Flight rules: `V`, `I`, `D`, `S`."),
+        S("dep", T(0, 7), "Departure aerodrome."),
+        S("arr", T(0, 7), "Destination aerodrome."),
+        S("cruise_ft", "vu", "Cruise altitude, feet."),
+        S("route", T(0, 255), "Route (cut to fit)."),
+        S("remarks", T(0, 127), "Remarks (cut to fit)."),
+        S("squawk", "vu", "Transponder code, its four digits read as a decimal number."),
+        S("xpdr", "u8", "0 standby, 1 normal, 2 identing."),
+        S("lat_e7", "i32", "Latitude, degrees × 10^7."),
+        S("lon_e7", "i32", "Longitude, degrees × 10^7."),
+        S("alt_ft", "i32", "Altitude above mean sea level, feet."),
+        S("vs_fpm", "i32", "Vertical speed, feet a minute."),
+        S("gs_kt", "vu", "Ground speed, knots."),
+        S("hdg", "vu", "Heading, magnetic, whole degrees."),
+        S("track", "vu", "Track, true, whole degrees."),
+        S("on_ground", FLAG, "1: on the ground."),
+        S("st", "u8", "What it is doing: 1 parked, 2 taxiing, 3 holding, 4 holding short, 5 stopped behind someone, 6 lining up or lined up, 7 taking off, 8 departing, 9 flying where it was sent, 10 upwind, 11 crosswind, 12 downwind, 13 base, 14 final, 15 landing, 16 stopped on the runway, 17 leaving the runway, 18 clear of the runway."),
+        S("status", T(0, 63), "The same for people: `Holding short of 28L`."),
+        S("todo", T(0, 95), "Its instruction."),
+        S("runway", T(0, 15), "Runway it departs from or lands on, or empty."),
+        S("hold_short", T(0, 15), "What it holds short of now, or empty."),
+        S("on", T(0, 15), "Parking space, taxiway or runway it is on, or empty."),
+        S("want_hdg", "i32", "Heading it was given, magnetic; -1: none."),
+        S("want_alt", "i32", "Altitude it was given, feet; -1: none."),
+        S("want_kt", "i32", "Speed it was given, knots; -1: none."),
+        S("landing", "u8", "0 full stop, 1 touch and go, 2 stop and go, 3 low approach."),
+        S("cleared_takeoff", FLAG, "1: cleared for takeoff."),
+        S("traffic", "i32", "Pattern: -1 left, 1 right, 0 not in it."),
+        S("helo", FLAG, "1: a helicopter."),
+    ]),
+    Record(6, "GONE", "An aircraft of that session is gone.", [
+        S("session", "u64", "Its session id."),
+    ]),
+    Record(7, "FILE", "A file of the server's library: new, or changed.", SBX_FILE_ID + [
+        S("icao", T(0, 7), "Airport it is, or is for."),
+        S("owner", T(0, 32), "Name of who stored it."),
+        S("owner_cid", "vu", "Account."),
+        S("mine", FLAG, "1: this operator may replace or delete it."),
+        S("size", "vu", "Bytes."),
+        S("aircraft", "vu", "Aircraft in it (scenario, saved session)."),
+        S("changed", "vu64", "Unix time, seconds."),
+    ]),
+    Record(8, "FILE_GONE", "A file was deleted.", SBX_FILE_ID),
+    Record(9, "RESET", "Forget the aircraft; all of them follow (the operator joined another session, or it went back in time).", []),
+]
+SBX_BY_NAME = {r.name: r for r in SBX_RECORDS}
+SBX_FIXTURES = []
+
+
+def sbx_record(record, values):
+    """One record, as bytes."""
+    r = SBX_BY_NAME[record]
+    body = encode_fields(r.fields, values)
+    return bytes([r.num]) + varint(len(body)) + body
+
+
+def sbx_fx(fixture, desc, record, values):
+    SBX_FIXTURES.append((fixture, sbx_record(record, values), desc))
 
 
 def fx(msg, name, desc, values, fsd=None, fsd_out=None, self=None, di=None, direction="both"):
@@ -899,6 +1042,103 @@ def build_fixtures():
        dict(flags=1, **{"from": "N172SP"}, to="N7938C", tag="$PI", body=""),
        fsd="$PIN172SP:N7938C", self="N172SP")
 
+    build_sweatbox_fixtures()
+
+
+def build_sweatbox_fixtures():
+    apt = b"[INFO]\r\nicao = EIDW\r\nmagnetic variation = 1.5\r\n"
+    own = b'{\n  "format": "openfsd airport",\n  "version": 1,\n  "icao": "EIDW"\n}\n'
+    fx("SWEATBOX_COMMAND", "sweatbox-taxi", "An operator sends a simulated aircraft to the runway.",
+       dict(id=7, aircraft="AAL123", line="taxi a b 28l"))
+    fx("SWEATBOX_COMMAND", "sweatbox-watch", "The first command of an operator's client: tell me everything from now on.",
+       dict(id=1, aircraft=0, line="watch"))
+    fx("SWEATBOX_REPLY", "sweatbox-done", "The command was obeyed.",
+       dict(id=7, kind=2, aircraft="AAL123", text="Taxi to 28L via A B."))
+    fx("SWEATBOX_REPLY", "sweatbox-refused", "Another was not.",
+       dict(id=8, kind=3, aircraft="AAL123", text="A and C do not intersect."))
+    fx("SWEATBOX_REPLY", "sweatbox-report", "What a pilot says without being asked: id 0.",
+       dict(id=0, kind=4, aircraft="AAL123", text="Holding short of 28L."))
+    fx("SWEATBOX_REPLY", "sweatbox-done-silent", "Done, with nothing to say.",
+       dict(id=9, kind=2, aircraft=0, text=""))
+    fx("SWEATBOX_FILE", "sweatbox-put", "The first piece of an airport on its way to the library, here in TWRTrainer's format.",
+       dict(id=10, op=1, kind=1, name="EIDW", total=4096, offset=0, data=apt))
+    fx("SWEATBOX_FILE", "sweatbox-get", "Asking for a scenario.",
+       dict(id=11, op=2, kind=2, name="EIDW morning (2)", total=0, offset=0, data=b""))
+    fx("SWEATBOX_FILE", "sweatbox-data", "Its last piece.",
+       dict(id=11, op=3, kind=2, name="EIDW morning (2)", total=7178, offset=7168, data=b";@ delay=\n"))
+    fx("SWEATBOX_FILE", "sweatbox-live", "The airport of the session the operator just joined.",
+       dict(id=0, op=4, kind=1, name="EIDW", total=len(own), offset=0, data=own))
+    fx("SWEATBOX_FILE", "sweatbox-live-none", "The session has no airport yet.",
+       dict(id=0, op=4, kind=1, name="", total=0, offset=0, data=b""))
+
+    sbx_fx("server-on", "An instructor on a network where the sweatbox is on.", "SERVER", dict(
+           enabled=1, forced=0, may_operate=1, may_admin=0, min_rating=8, max_sessions=16, max_aircraft=200))
+    sbx_fx("server-off", "An administrator; the server's options keep it off.", "SERVER", dict(
+           enabled=0, forced=1, may_operate=0, may_admin=1, min_rating=12, max_sessions=0, max_aircraft=0))
+    sbx_fx("session-dublin", "A session at Dublin with two operators.", "SESSION", dict(
+           id=1, name="Evening class", icao="EIDW", airport="EIDW", owner="EIDW_I_TWR", owner_cid=1000001, paused=0,
+           mine=1, delete_parked=1, spacing=1, reports=0, elapsed_s=754, arrivals=3, departures=5, aircraft=12,
+           waiting=4, next_s=46, freq_khz=199997, rewind_s=750, operators="EIDW_I_TWR ABC_SUP"))
+    sbx_fx("session-new", "Just opened, paused, no airport.", "SESSION", dict(
+           id=300, name="x", icao="", airport="", owner="ABC_SUP", owner_cid=2147483647, paused=1, mine=0,
+           delete_parked=1, spacing=1, reports=1, elapsed_s=0, arrivals=0, departures=0, aircraft=0, waiting=0,
+           next_s=0, freq_khz=199997, rewind_s=0, operators=""))
+    sbx_fx("current", "The operator is in session 1.", "CURRENT", dict(id=1))
+    sbx_fx("current-none", "In none.", "CURRENT", dict(id=0))
+    sbx_fx("session-gone", "Session 300 was closed.", "SESSION_GONE", dict(id=300))
+    sbx_fx("aircraft-holding", "Holding short at Dublin.", "AIRCRAFT", dict(
+           session="AAL123", callsign="AAL123", type="H/B772/L", engine=ord("J"), weight=ord("H"), rules=ord("I"),
+           dep="EIDW", arr="KJFK", cruise_ft=35000, route="SUROX DCT 54N015W", remarks="/V/", squawk=2137, xpdr=1,
+           lat_e7=534213000, lon_e7=-62701000, alt_ft=242, vs_fpm=0, gs_kt=0, hdg=103, track=101, on_ground=1, st=4,
+           status="Holding short of 28L", todo="Taxi to 28L via A B", runway="28L", hold_short="28L", on="B",
+           want_hdg=-1, want_alt=-1, want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0))
+    sbx_fx("aircraft-pattern", "A trainer in the left pattern, descending; the remarks are not ASCII.", "AIRCRAFT", dict(
+           session="GBOZI", callsign="GBOZI", type="C172/G", engine=ord("P"), weight=ord("S"), rules=ord("V"),
+           dep="EIDW", arr="EIDW", cruise_ft=0, route="", remarks="Pilot Séan, 1º solo", squawk=1200, xpdr=2,
+           lat_e7=-1, lon_e7=-1800000000, alt_ft=-11, vs_fpm=-700, gs_kt=65, hdg=360, track=278, on_ground=0, st=13,
+           status="Left base for 28R", todo="", runway="28R", hold_short="", on="", want_hdg=250, want_alt=1000,
+           want_kt=70, landing=1, cleared_takeoff=0, traffic=-1, helo=0))
+    sbx_fx("gone", "The first of them left.", "GONE", dict(session="AAL123"))
+    sbx_fx("file-scenario", "A scenario in the library.", "FILE", dict(
+           kind=2, name="EIDW morning (2)", icao="EIDW", owner="Jane Roe", owner_cid=1000001, mine=1, size=7178,
+           aircraft=23, changed=1798000000))
+    sbx_fx("file-gone", "It was deleted.", "FILE_GONE", dict(kind=2, name="EIDW morning (2)"))
+    sbx_fx("reset", "Another session: forget the aircraft.", "RESET", {})
+    by = {n: b for n, b, _ in SBX_FIXTURES}
+    fx("SWEATBOX_STATE", "sweatbox-state-off", "One record: the sweatbox is off, and the server's options say so.",
+       dict(body=by["server-off"]))
+    fx("SWEATBOX_STATE", "sweatbox-state-joined", "Joined session 1: which one, forget the others, its aircraft.",
+       dict(body=by["session-dublin"] + by["current"] + by["reset"] + by["aircraft-holding"] + by["aircraft-pattern"]))
+
+
+def sweatbox_text():
+    out = ["# The records of SWEATBOX_STATE (docs/protocol-v2.md, \"Sweatbox records\"): name<TAB>hex<TAB>description.",
+           "# Generated by tests/fixtures/v2/gen.py; do not edit."]
+    out += ["%s\t%s\t%s" % (n, b.hex(), d) for n, b, d in SBX_FIXTURES]
+    return "\n".join(out) + "\n"
+
+
+def sweatbox_markdown():
+    out = ["| Kind | Name | Purpose |", "|---|---|---|"]
+    for r in SBX_RECORDS:
+        out.append("| %d | [%s](#record-%d-%s) | %s |" % (r.num, r.name, r.num, r.name.lower(), md_escape(r.purpose)))
+    out.append("")
+    ex = {}
+    for n, b, d in SBX_FIXTURES:
+        ex.setdefault(b[0], (n, b, d))
+    for r in SBX_RECORDS:
+        out += ["#### Record %d %s" % (r.num, r.name), "", r.purpose, ""]
+        if r.fields:
+            out += ["| # | Field | Wire type | Meaning |", "|---|---|---|---|"]
+            for i, f in enumerate(r.fields):
+                out.append("| %d | `%s` | %s | %s |" % (i + 1, f.name, wire_type(f), md_escape(f.desc)))
+            out.append("")
+        n, b, d = ex[r.num]
+        out += ["Example (`sweatbox.tsv`, `%s`): %s" % (n, d), "", "```text"]
+        out += ["hex " + h for h in hex_lines(b, 24)]
+        out += ["```", ""]
+    return "\n".join(out)
+
 
 # ---------------------------------------------------------------------------
 # output
@@ -1044,13 +1284,16 @@ def main():
         assert m.fixtures, "no fixture for " + m.name
         fn = "%02x-%s.txt" % (m.num, m.name.lower().replace("_", "-"))
         files[os.path.join(HERE, "messages", fn)] = fixture_text(m)
+    files[os.path.join(HERE, "sweatbox.tsv")] = sweatbox_text()
     if os.path.exists(DOC):
         doc = open(DOC, encoding="utf-8").read()
-        b, e = "<!-- catalog:begin (generated by tests/fixtures/v2/gen.py) -->", "<!-- catalog:end -->"
-        if b in doc and e in doc:
-            pre, rest = doc.split(b, 1)
-            _, post = rest.split(e, 1)
-            files[DOC] = pre + b + "\n\n" + catalog_markdown() + "\n" + e + post
+        for part, text in (("catalog", catalog_markdown()), ("sweatbox", sweatbox_markdown())):
+            b, e = "<!-- %s:begin (generated by tests/fixtures/v2/gen.py) -->" % part, "<!-- %s:end -->" % part
+            if b in doc and e in doc:
+                pre, rest = doc.split(b, 1)
+                _, post = rest.split(e, 1)
+                doc = pre + b + "\n\n" + text + "\n" + e + post
+        files[DOC] = doc
     changed = []
     for path, text in files.items():
         old = open(path, encoding="utf-8").read() if os.path.exists(path) else None

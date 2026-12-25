@@ -117,7 +117,7 @@ static void test_catalog(void)
             T_ASSERT(strcmp(v2_msg_name(v2_msg_type_at(j)), v2_msg_name(t)) != 0);
         }
     }
-    T_EQ_INT(i, 48);
+    T_EQ_INT(i, 52);
     T_ASSERT(!v2_msg_known(0));
     T_ASSERT(!v2_msg_known(0x60));
     T_ASSERT(!v2_msg_known(0x80));
