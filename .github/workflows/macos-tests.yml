@@ -8,8 +8,8 @@ name: macos-tests
 #
 #   gh workflow run macos-tests.yml --ref beta
 #
-# GitHub starts a workflow by hand only when the default branch has it too: not
-# before v2 is on main. Until then, the same on a Mac: make test, make macos-check.
+# GitHub starts a workflow by hand only when the default branch has it too (beta,
+# until v2.0.0 is released). The same on a Mac: make test, make macos-check.
 
 on:
   workflow_dispatch:

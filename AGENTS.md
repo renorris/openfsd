@@ -184,7 +184,8 @@ branches, one for each update channel (`docs/install.md`, "Releases"):
 - `beta`: every green push publishes the next release candidate (`v2.1.0-rc.N`). It is only ever moved
   up to a commit of `dev`: `git push origin origin/dev:beta`.
 - `main`: stable releases only. It is moved up to `beta` for a release, which is a tag on it (`v2.1.0`).
-  It stays at the last version before v2 until v2.0.0 is released.
+  It stays at the last version before v2 until v2.0.0 is released. Until then `beta` is the default branch
+  on GitHub, so open pull requests against `dev` by hand; with that release, `main` becomes the default again.
 
 Move `beta` or `main` up, or tag a release, only when the owner asks for it. The version in progress is
 `version` in `deploy/release.conf`. When it is released and no candidate of a newer version is out, ask
