@@ -9,7 +9,6 @@
 #include <math.h>
 #include <string.h>
 
-#define TIP_S 0.5         /* the mouse rests that long before a hint comes */
 #define BUBBLE_S 8.0
 #define MENU_ROW 26.0f
 #define MENU_FIND 14u     /* from so many entries on, typing narrows a menu */
@@ -1088,13 +1087,13 @@ static void suggestions_draw(edk *k)
 }
 
 /* A small card beside r with text in it. */
-static void card(edk *k, struct nk_rect r, const char *z, struct nk_color edge, int above)
+void edk_card(struct nk_command_buffer *cv, const struct nk_user_font *f, struct nk_rect a, struct nk_rect r, const char *z,
+              struct nk_color edge, int above)
 {
-    const struct nk_user_font *f = k->f.f->small;
-    struct nk_rect a = k->f.area, q;
+    struct nk_rect q;
     float w = gw_text_w(f, z), h;
     w = strchr(z, '\n') != NULL || w > 300.0f ? 300.0f : w;
-    h = edk_wrap(k->cv, f, z, 0, 0, w + 1.0f, 0, GW_TEXT, 0) + 11.0f;
+    h = edk_wrap(cv, f, z, 0, 0, w + 1.0f, 0, GW_TEXT, 0) + 11.0f;
     q = nk_rect(minf(r.x, a.x + a.w - w - 28.0f), r.y + r.h + 4.0f, w + 20.0f, h);
     if (above || q.y + q.h > a.y + a.h - 4.0f)
         q.y = r.y - h - 4.0f;
@@ -1102,10 +1101,15 @@ static void card(edk *k, struct nk_rect r, const char *z, struct nk_color edge, 
         q.y = r.y + r.h + 4.0f;
     q.x = whole(maxf(q.x, a.x + 6.0f));
     q.y = whole(q.y);
-    nk_fill_rect(k->cv, nk_rect(q.x + 1.0f, q.y + 3.0f, q.w, q.h), 6.0f, nk_rgba(0, 0, 0, 90));
-    nk_fill_rect(k->cv, q, 6.0f, GW_CARD);
-    nk_stroke_rect(k->cv, q, 6.0f, 1.0f, edge);
-    (void)edk_wrap(k->cv, f, z, q.x + 10.0f, q.y + 8.0f, w + 1.0f, 0, GW_TEXT, 1);
+    nk_fill_rect(cv, nk_rect(q.x + 1.0f, q.y + 3.0f, q.w, q.h), 6.0f, nk_rgba(0, 0, 0, 90));
+    nk_fill_rect(cv, q, 6.0f, GW_CARD);
+    nk_stroke_rect(cv, q, 6.0f, 1.0f, edge);
+    (void)edk_wrap(cv, f, z, q.x + 10.0f, q.y + 8.0f, w + 1.0f, 0, GW_TEXT, 1);
+}
+
+static void card(edk *k, struct nk_rect r, const char *z, struct nk_color edge, int above)
+{
+    edk_card(k->cv, k->f.f->small, k->f.area, r, z, edge, above);
 }
 
 void edk_tip(edk *k, struct nk_rect r, const char *text)
@@ -1187,7 +1191,7 @@ void edk_end(edk *k)
         menu_draw(k);
     else if (!k->tip_seen)
         k->tip[0] = '\0';
-    else if (k->tip[0] && k->f.now - k->tip_since >= TIP_S && !k->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down)
+    else if (k->tip[0] && k->f.now - k->tip_since >= EDK_TIP_S && !k->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down)
         card(k, k->tip_rect, k->tip, GW_LINE, 0);
     if (!k->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down)
         k->hold = 0;
@@ -1200,8 +1204,8 @@ double edk_next(const edk *k, double now)
     double t = -1.0;
     if (k->again)
         return now;
-    if (k->tip[0] && now - k->tip_since < TIP_S)
-        t = k->tip_since + TIP_S;
+    if (k->tip[0] && now - k->tip_since < EDK_TIP_S)
+        t = k->tip_since + EDK_TIP_S;
     if (k->ed && k->bad && !bad_now(k) && (t < 0.0 || k->typed_at + SAY_S < t))
         t = k->typed_at + SAY_S;
     if (k->bubble[0] && now < k->bubble_until && (t < 0.0 || k->bubble_until < t))

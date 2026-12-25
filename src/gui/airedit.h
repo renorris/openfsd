@@ -44,7 +44,7 @@ typedef enum {
 
 /* What is said once for the whole file. */
 typedef struct {
-    char title[80];
+    char title[SBX_TITLE_MAX + 1];
     char airport[SBX_NAME_MAX + 1];
     char *briefing;
     int embed;           /* the airport goes into the file */

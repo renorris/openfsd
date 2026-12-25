@@ -567,7 +567,7 @@ void desk_step(sbw *w, int first)
     v2_sbx_record r;
     v2c_event e;
     v2_msg m;
-    int i;
+    int i, due;
     memset(&e, 0, sizeof e);
     if (first) {
         e.type = V2C_EV_ONLINE;
@@ -579,6 +579,8 @@ void desk_step(sbw *w, int first)
     }
     if (desk_hold)
         return;
+    due = tell;
+    tell = 0;
     for (i = 0; i < ninbox; i++)
         obey(&inbox[i]);
     ninbox = 0;
@@ -600,8 +602,27 @@ void desk_step(sbw *w, int first)
     nwanted = 0;
     if (aircraft_in > 0 && --aircraft_in == 0)
         tell = 1;
-    if (tell && desk_supported) {
-        tell = 0;
+    /* as the server does it: the answers at once, and what they changed a moment later */
+    for (i = 0; i < noutbox; i++) {
+        v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
+        m.u.sbx_reply.id = outbox[i].id;
+        m.u.sbx_reply.kind = (uint8_t)outbox[i].kind;
+        m.u.sbx_reply.aircraft = outbox[i].aircraft;
+        m.u.sbx_reply.text = slice_cstr(outbox[i].text);
+        e.type = V2C_EV_MESSAGE;
+        e.msg = &m;
+        sbw_event(w, &client, &e);
+    }
+    for (; noutbox > 0 && desk_flood > 0; desk_flood--) {
+        v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
+        m.u.sbx_reply.kind = V2_SBX_R_REPORT;
+        m.u.sbx_reply.text = slice_cstr("ready to taxi");
+        e.type = V2C_EV_MESSAGE;
+        e.msg = &m;
+        sbw_event(w, &client, &e);
+    }
+    noutbox = 0;
+    if (due && desk_supported) {
         if (body.p == NULL)
             buf_init(&body, V2_SBX_BODY_MAX);
         memset(&r, 0, sizeof r);
@@ -647,25 +668,6 @@ void desk_step(sbw *w, int first)
             file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, "", live.p, desk_current ? live.len : 0);
         tell_live = 0;
     }
-    for (i = 0; i < noutbox; i++) {
-        v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
-        m.u.sbx_reply.id = outbox[i].id;
-        m.u.sbx_reply.kind = (uint8_t)outbox[i].kind;
-        m.u.sbx_reply.aircraft = outbox[i].aircraft;
-        m.u.sbx_reply.text = slice_cstr(outbox[i].text);
-        e.type = V2C_EV_MESSAGE;
-        e.msg = &m;
-        sbw_event(w, &client, &e);
-    }
-    for (; noutbox > 0 && desk_flood > 0; desk_flood--) {
-        v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
-        m.u.sbx_reply.kind = V2_SBX_R_REPORT;
-        m.u.sbx_reply.text = slice_cstr("ready to taxi");
-        e.type = V2C_EV_MESSAGE;
-        e.msg = &m;
-        sbw_event(w, &client, &e);
-    }
-    noutbox = 0;
 }
 
 void desk_reset(void)
@@ -738,6 +740,7 @@ static void ring(sbx_apt *a, const double *xy, size_t n, int hole)
     a->ring[a->nring].pt = malloc(n * sizeof(sbx_pt));
     a->ring[a->nring].npt = n;
     a->ring[a->nring].hole = hole;
+    a->ring[a->nring].extra = NULL;
     for (i = 0; i < n; i++)
         a->ring[a->nring].pt[i] = desk_at(xy[2u * i], xy[2u * i + 1u]);
     a->nring++;

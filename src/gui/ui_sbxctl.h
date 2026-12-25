@@ -114,6 +114,10 @@ typedef struct {
     char hint_line[V2_SBX_LINE_MAX + 1]; /* what the hint was worked out for */
     size_t hint_cursor;
     char tip[200];           /* the command of the button under the mouse, for the hint line */
+    int why, why_next;       /* the grey thing under the mouse: OFF_*, 0 none */
+    struct nk_rect why_at, why_at_next;
+    double why_since;
+    int unsaid;              /* grey things of this frame that do not say why: a mistake */
     char tip_next[200];
     /* taxi by clicking */
     sbr *ways;
@@ -185,6 +189,14 @@ int ctl_taxiing(const ctl *t);                 /* the command line is a taxi ins
 /* A button: what it says, and the command it stands for. look: SCT_*. Between
  * nk_layout_space_begin and _end, r in the window. */
 enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32 }; /* or'ed to look: red; it cannot be pressed; a dialog follows ("…") */
+/* A button that is grey says why, on hover and in the status line when it is clicked all the same: LOOK_WHY(OFF_*) in its
+ * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
+enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_GROUND, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
+       OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_MILES, OFF_WHERE, OFF_COUNT, OFF_EMPTY, OFF_REASONS };
+#define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
+int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
+int ctl_off_net(const ctl *t); /* 0, or why the server takes none */
+void ctl_grey(ctl *t, struct nk_rect r, int look); /* something else that is grey, for the same reasons */
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look);
 void ctl_text(ctl *t, float x, float y, float w, const char *z, const struct nk_user_font *f, struct nk_color c);
 void ctl_text_right(ctl *t, float right, float y, const char *z, const struct nk_user_font *f, struct nk_color c);

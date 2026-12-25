@@ -154,12 +154,30 @@ typedef struct {                   /* pavement, for drawing only */
     sbx_pt *pt;
     size_t npt;
     int hole;                      /* a hole in the outline before it */
+    char *extra;                   /* of an outline, with its holes: as in sbx_surface */
 } sbx_ring;
 
 typedef struct {
     char name[32];                 /* "Tower" */
     unsigned khz;
+    char *extra;                   /* as in sbx_surface */
 } sbx_freq;
+
+/* What a file did not say about an airport: the value here is what its absence
+ * means, and is not written for as long as it is that (sbx_apt_unsaid). */
+enum {
+    SBX_APT_UNSAID_ICAO = 1,
+    SBX_APT_UNSAID_ELEVATION = 2,
+    SBX_APT_UNSAID_VARIATION = 4,  /* what the magnetic model says */
+    SBX_APT_UNSAID_PATTERN_FT = 8, /* 1000 ft above the field */
+    SBX_APT_UNSAID_PATTERN_NM = 16,
+    SBX_APT_UNSAID_CLIMB_PROPS = 32,
+    SBX_APT_UNSAID_CLIMB_JETS = 64,
+    SBX_APT_UNSAID_JETS = 128,
+    SBX_APT_UNSAID_TURBOPROPS = 256,
+    SBX_APT_UNSAID_REGISTRATION = 512,
+    SBX_APT_UNSAID = 1023
+};
 
 typedef struct {
     char icao[SBX_NAME_MAX + 1];   /* four characters in a file TWRTrainer reads */
@@ -180,6 +198,7 @@ typedef struct {
     char *extra;                   /* as in sbx_surface */
     sbx_surface *s;                /* in file order */
     size_t ns, caps;
+    int unsaid;                    /* SBX_APT_UNSAID_*: whoever sets such a value takes its bit off */
 } sbx_apt;
 
 /* A new airport: TWRTrainer's defaults and nothing on the ground. */
@@ -187,6 +206,8 @@ void sbx_apt_init(sbx_apt *a);
 void sbx_apt_free(sbx_apt *a);                 /* and init */
 int sbx_apt_copy(sbx_apt *dst, const sbx_apt *src); /* dst uninitialised. 0 or -1 (no memory) */
 int sbx_apt_equal(const sbx_apt *a, const sbx_apt *b);
+/* Which of `what` (SBX_APT_UNSAID_*) the file left open, and nobody has set since. */
+int sbx_apt_unsaid(const sbx_apt *a, int what);
 
 /* Read an .apt into *a (uninitialised). 0: an airport, perhaps with issues.
  * -1: none at all (not text, too large, no memory), a is empty. issues may be

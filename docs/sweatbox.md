@@ -119,8 +119,13 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
 - **Everybody in it sees what the others do**: commands, reports of the pilots, and notices. In a window that is the log, as
   text it is the session's frequency.
 - **Nobody there**: when all its operators are offline, a session is paused after two minutes, and closed after an hour. If it had
-  aircraft it is saved first, as `NAME autosave`. Come back in time and you are in it again.
-- **The server restarts**: sessions are kept and there again afterwards, paused.
+  aircraft it is saved first, among its owner's files, as `NAME autosave`, or `NAME autosave 2` and so on up to 9 if there
+  is such a file already; then the owner's oldest of them gives way. A session that cannot be saved, because the library is
+  full for example, stays open and paused, and the log says so. Come back in time and you are in it again.
+- **The server restarts**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.
+  After a crash they are there as they were at the last such stop, and those opened since are gone. A session you close is
+  gone for good. One that cannot be brought back, because it is damaged or there are too many now, stays in the database,
+  and the server's log names it and says why.
 
 ## Files
 
@@ -183,3 +188,4 @@ once and 64 KB a second after that. More, and what limits a client that sends to
 - Files are rows of the settings table, so backups, copies to another database and [clusters](clustering.md) have them. On a
   cluster the servers share the files, and each runs its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.
+  Nobody else can take that name: the server refuses it at every login, also while the sweatbox is off.

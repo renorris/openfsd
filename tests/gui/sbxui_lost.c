@@ -674,6 +674,19 @@ static void figures(void)
             CHECK(fabs(d->alt_ft - T[i].a) < 0.5);
         bn_chord(GK_ESC, 0);
     }
+    /* emptied: nobody gave a height, and it is not 0 that stands there then */
+    {
+        edk *k = (edk *)(uintptr_t)sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO));
+        edk_focus(k, AF_ALT);
+        bn_frames(3);
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        bn_key(NK_KEY_DEL);
+        bn_key(NK_KEY_ENTER);
+        bn_frames(3);
+        shot("figures-open");
+        CHECK(bn_sees("ground") && sbx_acdef_unsaid(aed_aircraft(air(), 0), SBX_AC_UNSAID_ALT));
+        CHECK(edk_typing(k, AF_ALT) == NULL || edk_typing(k, AF_ALT)[0] == '\0');
+    }
     bn_close();
 }
 

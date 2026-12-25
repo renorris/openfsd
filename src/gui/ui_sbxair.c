@@ -415,7 +415,7 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
             rc = aed_place_radial(e, v, d->at_nm, d->alt_ft, why, cap);
         break;
     case AF_ALT:
-        if (dflt && (d->at == SBX_AT_FINAL || d->at == SBX_AT_RADIAL))
+        if (dflt)
             v = AED_AUTO;
         else if (aed_parse_alt(e, text, &v, why, cap) != 0)
             return -1;
@@ -423,7 +423,7 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
             (void)aed_set_alt(e, v);
         break;
     case AF_SPEED:
-        if (dflt && (d->at == SBX_AT_FINAL || d->at == SBX_AT_RADIAL))
+        if (dflt)
             v = AED_AUTO;
         else if (numeric(text, 0, 600, &v, "Knots, up to 600.", why, cap) != 0)
             return -1;
@@ -1117,11 +1117,11 @@ static void place(airtab *t)
             (void)edk_field(k, AF_POS, r, z, "53.42 -6.27", 0);
         }
         r = edk_row(k, "Height");
-        number(z, sizeof z, d->alt_ft, 0);
-        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), z, "0", 0);
+        number(z, sizeof z, d->alt_ft, 0); /* what nobody gave is only worked out, or not known yet */
+        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) ? "" : z, "ground", 0);
         unit(t, nk_rect(r.x + 66.0f, r.y, 20.0f, r.h), "ft");
         number(z, sizeof z, d->speed_kt, 0);
-        (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), z, "0", 0);
+        (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) ? "" : z, z, 0);
         unit(t, nk_rect(r.x + 142.0f, r.y, r.w - 142.0f, r.h), "kt");
         r = edk_row(k, "Heading");
         number(z, sizeof z, d->heading, 0);

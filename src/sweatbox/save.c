@@ -269,7 +269,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     static const char *const cmd[SBX_AIR_MAX_DO] = {"do0", "do1", "do2",  "do3",  "do4",  "do5",  "do6",  "do7",
                                                     "do8", "do9", "do10", "do11", "do12", "do13", "do14", "do15"};
     size_t i;
-    int n = (int)d->ncmd;
+    int n = (int)d->ncmd, unsaid = sbx_acdef_unsaid(d, SBX_AC_UNSAID);
     f_u32(f, "at", &w->at_ms, UINT32_MAX);
     f_int(f, "told", &w->told, 0, 1);
     f_str(f, "callsign", d->callsign, sizeof d->callsign);
@@ -296,6 +296,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     f_int(f, "have.speed", &d->have_speed, 0, 1);
     f_int(f, "have.heading", &d->have_heading, 0, 1);
     f_str(f, "note", d->note, sizeof d->note);
+    f_int(f, "unsaid", &unsaid, 0, SBX_AC_UNSAID); /* older ones have none: then all was said */
     f_dyn(f, "extra", &d->extra, 1);
     f_int(f, "do", &n, 0, (int)SBX_AIR_MAX_DO);
     for (i = 0; i < (size_t)n; i++) {
@@ -309,6 +310,10 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
             }
             d->ncmd = i + 1u;
         }
+    }
+    if (f->out == NULL) {
+        d->unsaid = unsaid | SBX_AC_WORKED_OUT;
+        sbx_acdef_leave_open(d, unsaid);
     }
     d->resolved = 1;
 }

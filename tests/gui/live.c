@@ -106,6 +106,20 @@ static int files(int kind, const char *name)
     return 0;
 }
 
+static int answered(const char *begins)
+{
+    const sbxc_line *l[32];
+    uint64_t from = 0;
+    size_t n, i;
+    int yes = 0;
+    while ((n = sbxc_lines(box(), from, l, 32)) > 0)
+        for (i = 0; i < n; i++) {
+            from = l[i]->seq;
+            yes |= strncmp(l[i]->text, begins, strlen(begins)) == 0;
+        }
+    return yes;
+}
+
 static void from_file(const char *page, const char *path)
 {
     if (tab()->desk == DESK_SHUT)
@@ -215,11 +229,22 @@ int main(int argc, char **argv)
 
     /* kept on the server, closed, and gone on with */
     line("save exam 4");
+    UNTIL(answered("Saved as exam 4"));
+    began = loop_now_ms();
     UNTIL(files(V2_SBX_F_SAVED, "exam 4"));
+    CHECK(loop_now_ms() - began < 500); /* the list follows the answer: before a hand can be there */
     line("close");
     UNTIL(tab()->s == NULL);
     shot("closed");
-    line("resume exam 4");
+    /* what was just stored is there for the next click */
+    if (tab()->desk == DESK_SHUT)
+        bn_chord('D', GK_MOD_CMD);
+    CHECK(bn_click_on("Saved"));
+    CHECK(bn_sees("exam 4"));
+    CHECK(bn_click_on("exam 4"));
+    bn_wait(0.6);
+    shot("saved");
+    CHECK(bn_click_on("Go on"));
     UNTIL(tab()->s != NULL && ac("EIN123") != NULL && !ac("EIN123")->on_ground);
     UNTIL(strcmp(tab()->s->icao, "EIDW") == 0 && tab()->apt != NULL);
     bn_wait(0.5);

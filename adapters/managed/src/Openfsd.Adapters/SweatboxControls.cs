@@ -127,7 +127,7 @@ namespace Openfsd.Adapters
         {
             public int height, width, escapement, orientation, weight;
             public byte italic, underline, strikeOut, charSet, outPrecision, clipPrecision, quality, pitch;
-            public fixed char face[32];
+            public fixed ushort face[32]; // of char, .NET would not pass a pointer to it
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -263,7 +263,7 @@ namespace Openfsd.Adapters
             const uint get = 0x29; // SPI_GETNONCLIENTMETRICS
             bool ok = Newer(() => SystemParametersInfoForDpi(get, (uint)sizeof(NONCLIENTMETRICS), p, 0, (uint)dpi),
                 () => SystemParametersInfoW(get, (uint)sizeof(NONCLIENTMETRICS), p, 0));
-            string face = ok ? new string(m.message.face) : "Segoe UI";
+            string face = ok ? new string((char*)m.message.face) : "Segoe UI";
             int px = ok && m.message.height < 0 ? -m.message.height : 12 * dpi / 96;
             return new Font(face, px, FontStyle.Regular, GraphicsUnit.Pixel);
         }

@@ -638,7 +638,7 @@ static void short_place(const aed *e, const sbx_acdef *d, char *z, size_t cap)
     gm_str_fixed(&s, d->pos.lat, 3);
     gm_str_putc(&s, ' ');
     gm_str_fixed(&s, d->pos.lon, 3);
-    if (e->apt == NULL || d->alt_ft > e->apt->field_ft + 50.0) {
+    if (!sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) && (e->apt == NULL || d->alt_ft > e->apt->field_ft + 50.0)) {
         gm_str_putc(&s, ' ');
         gm_str_fixed(&s, d->alt_ft, 0);
         gm_str_puts(&s, " ft");

@@ -197,6 +197,10 @@ int edk_choices(edk *k, struct nk_rect r, const char *const *names, int n, int n
 /* Tabs above a panel, as wide as their names; dots: a mark on one (a == 0: none), or NULL. The one clicked, -1. */
 int edk_tabs(edk *k, struct nk_rect r, const char *const *names, const struct nk_color *dots, int n, int now);
 void edk_tip(edk *k, struct nk_rect r, const char *text);
+#define EDK_TIP_S 0.5 /* the mouse rests that long before a hint comes */
+/* The card of a hint: under r, or above it where there is no room, and all of it in area. */
+void edk_card(struct nk_command_buffer *cv, const struct nk_user_font *f, struct nk_rect area, struct nk_rect r, const char *z,
+              struct nk_color edge, int above);
 /* A reason beside something, for a few seconds. */
 void edk_say_at(edk *k, struct nk_rect r, const char *why);
 int edk_over(const edk *k, struct nk_rect r);     /* the mouse is on it, and nothing is above it */

@@ -13,9 +13,9 @@
 /* ---- words -------------------------------------------------------------------------- */
 
 static const st_word words[ST_WORDS] = {
-    {"put", "", "FILE [as NAME]", "Send an airport or scenario file to the server."},
-    {"use", "", "FILE [as NAME]", "Send it, and load it into the session."},
-    {"get", "", "airport|scenario|saved NAME [as FILE]", "Fetch a file from the server. An .apt or .air is written when FILE ends so."},
+    {"put", "upload send", "FILE [as NAME]", "Send an airport or scenario file to the server."},
+    {"use", "load", "FILE [as NAME]", "Send it, and load it into the session."},
+    {"get", "download", "airport|scenario|saved NAME [as FILE]", "Fetch a file from the server. An .apt or .air is written when FILE ends so."},
     {"watch", "", "[WORD|off]", "The aircraft, live, all of them or those with this word."},
     {"wait", "", "SECONDS [for WORD]", "Wait, at most until an aircraft has all these words (for no: until none has)."},
     {"run", "", "FILE", "Give the commands in a file, one line after the other."},
@@ -48,9 +48,17 @@ static int begins(const char *z, const char *p, size_t n)
 int st_word_find(const char *s, size_t n)
 {
     int i;
-    for (i = 0; i < ST_WORDS && n > 0; i++)
-        if (same(words[i].name, s, n) || (words[i].also[0] != '\0' && same(words[i].also, s, n)))
+    for (i = 0; i < ST_WORDS && n > 0; i++) {
+        const char *p = words[i].also;
+        if (same(words[i].name, s, n))
             return i;
+        while (*p != '\0') {
+            size_t k = strcspn(p, " ");
+            if (k == n && begins(p, s, n))
+                return i;
+            p += k + (p[k] == ' ');
+        }
+    }
     return -1;
 }
 

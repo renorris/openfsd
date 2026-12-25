@@ -751,6 +751,100 @@ static void test_large(void)
     }
 }
 
+/* On the ground, as nobody said how high it is: where that is depends on the airport. */
+static void test_left_open(void)
+{
+    static const char text[] = "{\n  \"format\": \"openfsd scenario\",\n  \"version\": 1,\n  \"aircraft\": [\n    {\"callsign\": \"EIN1\", "
+                               "\"type\": \"A320\", \"at\": {\"position\": [53.42, -6.27]}},\n    {\"callsign\": \"EIN2\", \"type\": \"A320\", "
+                               "\"at\": {\"position\": [53.43, -6.27], \"altitude\": 3000}}\n  ]\n}\n";
+    sbx_air s, t;
+    sbx_apt a;
+    sbx_issues is;
+    buf out;
+    T_CASE("the altitude and speed of a position, left open");
+    buf_init(&out, SBX_FILE_MAX);
+    sbx_issues_init(&is);
+    sbx_apt_init(&a);
+    T_EQ_INT(sbx_scenario_read(slice_cstr(text), &s, &is, NULL), 0);
+    T_ASSERT(sbx_acdef_unsaid(&s.e[0].ac, SBX_AC_UNSAID) == (SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED));
+    a.field_ft = 242;
+    T_EQ_INT(sbx_air_resolve(&s, &a, &is), 0);
+    T_ASSERT(s.e[0].ac.alt_ft == 242 && s.e[0].ac.speed_kt == 0 && s.e[1].ac.alt_ft == 3000 && s.e[1].ac.speed_kt == 220);
+    a.field_ft = 2950; /* another airport */
+    T_EQ_INT(sbx_air_resolve(&s, &a, &is), 0);
+    T_ASSERT(s.e[0].ac.alt_ft == 2950 && s.e[1].ac.alt_ft == 3000 && s.e[1].ac.speed_kt == 0);
+    T_EQ_INT(sbx_scenario_write(&s, &out), 0);
+    buf_putc(&out, '\0');
+    T_EQ_STR(out.p, text);
+    buf_reset(&out);
+    T_EQ_INT(sbx_air_write(&s, &out, &is), 0);
+    T_ASSERT(!has_text(&is, "on the ground"));
+    s.e[1].ac.alt_ft = 0; /* set by somebody who does not know of all this */
+    s.e[1].ac.speed_kt = 90;
+    buf_reset(&out);
+    T_EQ_INT(sbx_scenario_write(&s, &out), 0);
+    buf_putc(&out, '\0');
+    T_ASSERT(strstr(out.p, "\"altitude\": 0, \"speed\": 90}") != NULL);
+    sbx_air_free(&s);
+    T_CASE("an .air from it without the airport");
+    T_EQ_INT(sbx_scenario_read(slice_cstr(text), &t, &is, NULL), 0);
+    t.e[0].ac.resolved = t.e[1].ac.resolved = 1;
+    buf_reset(&out);
+    T_EQ_INT(sbx_air_write(&t, &out, &is), 0);
+    T_ASSERT(has_text(&is, "1 aircraft are on the ground at 0 ft"));
+    sbx_air_free(&t);
+    sbx_issues_free(&is);
+    buf_free(&out);
+}
+
+/* Found by the fuzzer: names with more zeros than one, and parts of a taxiway one on the other, which get names of
+ * their own in an .apt and so another order. */
+static void test_found(void)
+{
+    static const char zeros[] = "{\"format\": \"openfsd airport\", \"version\": 1, \"elevation\": 0, \"icao\": \"ZZZZ\", \"runways\": "
+                                "[{\"ends\": [{\"name\": \"0009\", \"at\": [53, -6]}, {\"name\": \"0027\", \"at\": [53, -5.98]}]}]}";
+    static const char final[] = "{\"format\": \"openfsd scenario\", \"version\": 1, \"aircraft\": [{\"callsign\": \"EIN1\", \"type\": "
+                                "\"C172\", \"at\": {\"final\": \"00009\", \"distance\": 5}}]}";
+    sbx_apt a, b;
+    sbx_air s;
+    buf out;
+    size_t i, k;
+    unsigned seed;
+    T_CASE("leading zeros");
+    buf_init(&out, SBX_FILE_MAX);
+    T_EQ_INT(sbx_airport_read(slice_cstr(zeros), &a, NULL, NULL), 0);
+    T_ASSERT(a.ns == 1);
+    T_EQ_STR(a.ns ? a.s[0].name : "", "9");
+    T_EQ_STR(a.ns ? a.s[0].name2 : "", "27");
+    sbx_apt_free(&a);
+    T_EQ_INT(sbx_scenario_read(slice_cstr(final), &s, NULL, NULL), 0);
+    T_EQ_STR(s.n ? s.e[0].ac.at_name : "", "9");
+    sbx_air_free(&s);
+    T_CASE("an .apt of parts that lie on each other");
+    for (seed = 1; seed <= 60; seed++) {
+        unsigned r = seed * 2654435761u;
+        sbx_apt_init(&a);
+        for (i = 0; i < 12; i++) { /* zigzags over the same few places */
+            sbx_surface *x = sbx_apt_add(&a, SBX_TAXIWAY, i % 3 == 1 ? "M" : i % 3 ? "B" : "N", "");
+            T_ASSERT(x != NULL);
+            for (k = 0; x != NULL && k < 5; k++) {
+                sbx_pt p;
+                r = r * 1103515245u + 12345u;
+                p.lat = 53.42 + 0.0011 * (double)((r >> 16) % 4u);
+                p.lon = -6.27 + 0.0017 * (double)((r >> 20) % 4u);
+                T_EQ_INT(sbx_surface_insert(x, k, p), 0);
+            }
+        }
+        buf_reset(&out);
+        T_EQ_INT(sbx_apt_write(&a, &out, NULL), 0);
+        T_EQ_INT(sbx_apt_read(buf_slice(&out), &b, NULL), 0);
+        T_EQ_INT(sbx_apt_join(&b, -1), 0);
+        sbx_apt_free(&a);
+        sbx_apt_free(&b);
+    }
+    buf_free(&out);
+}
+
 /* The most points a surface can have, and one more. */
 static void test_most_points(void)
 {
@@ -852,6 +946,8 @@ void suite_sbx_native(void)
     test_refused();
     test_unknown();
     test_details();
+    test_left_open();
+    test_found();
     test_large();
     test_most_points();
     test_limits();
