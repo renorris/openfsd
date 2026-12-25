@@ -273,6 +273,12 @@ void bn_click(float x, float y)
     bn_frames(0);
 }
 
+void bn_hold(int k, int down)
+{
+    ev(GIN_MOD, k, down);
+    bn_frames(0);
+}
+
 void bn_drag(float x0, float y0, float x1, float y1)
 {
     int i;

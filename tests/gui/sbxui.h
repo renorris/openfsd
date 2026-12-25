@@ -1,0 +1,11 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The parts of the sweatbox window's test (sbxui.c), a file for each tab with
+ * an editor. shots: a directory for pictures, or NULL. */
+#ifndef OPENFSD_TESTS_GUI_SBXUI_H
+#define OPENFSD_TESTS_GUI_SBXUI_H
+
+void airport_tab(const char *shots); /* sbxui_apt.c */
+
+#endif

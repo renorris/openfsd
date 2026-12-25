@@ -1,0 +1,18 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Inside the sweatbox window's editor tabs, for the tests: the documents and
+ * the maps behind what is on the screen. t: sbw_tab_state. */
+#ifndef OPENFSD_GUI_SBXEDS_H
+#define OPENFSD_GUI_SBXEDS_H
+
+#include "gui/airedit.h"
+#include "gui/aptedit.h"
+#include "gui/sbxcanvas.h"
+
+const ape *sbx_apt_model(const void *t); /* ui_sbxapt.c */
+const sbc *sbx_apt_map(const void *t);
+const aed *sbx_air_model(const void *t); /* ui_sbxair.c */
+const sbc *sbx_air_map(const void *t);
+
+#endif
