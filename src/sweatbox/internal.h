@@ -418,6 +418,8 @@ int sim_surface_at(const sbx_sim *s, xy p, double within, int kind); /* the near
 int sim_later(sbx_sim *s, uint32_t id, uint32_t at_ms, const char *line, int first); /* 0, or -1: too many */
 int sim_first_lines(sbx_sim *s, uint32_t id); /* those of that aircraft that are due: 0, or -1 when they take too long */
 int sim_wait_for(sbx_sim *s, waitdef *d, uint32_t at_ms); /* takes the reference; 0 or -1 */
+#define MS_MAX 3000000000u /* the longest a session runs: 34 days */
+#define TOO_OLD "This session has run for 34 days, as long as one can. Open a new one."
 int sim_advance(sbx_sim *s, sbx_more_fn more, void *ctx, int paused_too); /* sbx_sim_step_some */
 void state_clear(state *st);
 void ac_set_type(ac *c, const char *type, char engine, char weight);
