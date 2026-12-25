@@ -727,6 +727,7 @@ static void ring(sbx_apt *a, const double *xy, size_t n, int hole)
     a->ring[a->nring].pt = malloc(n * sizeof(sbx_pt));
     a->ring[a->nring].npt = n;
     a->ring[a->nring].hole = hole;
+    a->ring[a->nring].extra = NULL;
     for (i = 0; i < n; i++)
         a->ring[a->nring].pt[i] = desk_at(xy[2u * i], xy[2u * i + 1u]);
     a->nring++;

@@ -2040,6 +2040,18 @@ static int all_codes(const char *z)
 
 int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
 {
+    static const int unsaid[APE_FIELDS] = {
+        [APE_F_ICAO] = SBX_APT_UNSAID_ICAO,
+        [APE_F_MAGVAR] = SBX_APT_UNSAID_VARIATION,
+        [APE_F_FIELD] = SBX_APT_UNSAID_ELEVATION,
+        [APE_F_PATTERN] = SBX_APT_UNSAID_PATTERN_FT,
+        [APE_F_PATTERN_NM] = SBX_APT_UNSAID_PATTERN_NM,
+        [APE_F_PROPS] = SBX_APT_UNSAID_CLIMB_PROPS,
+        [APE_F_JETS] = SBX_APT_UNSAID_CLIMB_JETS,
+        [APE_F_AIR_JETS] = SBX_APT_UNSAID_JETS,
+        [APE_F_AIR_PROPS] = SBX_APT_UNSAID_TURBOPROPS,
+        [APE_F_REGISTRATION] = SBX_APT_UNSAID_REGISTRATION,
+    };
     char z[SBX_AIRLINES_MAX + 1], label[APE_LABEL];
     double v = 0.0;
     int ok;
@@ -2075,6 +2087,7 @@ int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
     case APE_F_AIR_PROPS: put(e->now.d.turboprops, sizeof e->now.d.turboprops, z, NULL, NULL); break;
     default: *field_num(&e->now.d, f) = v; break;
     }
+    e->now.d.unsaid &= ~unsaid[f];
     done(e);
     return 0;
 }
@@ -2086,6 +2099,7 @@ int ape_set_magvar(ape *e, double west)
     e->now.d.magvar = floor(west * 10.0 + 0.5) / 10.0;
     if (e->now.d.magvar == 0.0)
         e->now.d.magvar = 0.0;
+    e->now.d.unsaid &= ~SBX_APT_UNSAID_VARIATION;
     done(e);
     return 0;
 }
@@ -2741,6 +2755,7 @@ int ape_drop_freq(ape *e, int i)
 {
     if (i < 0 || (size_t)i >= e->now.d.nfreq || step(e, "remove a frequency", 0) != 0)
         return -1;
+    free(e->now.d.freq[i].extra);
     memmove(&e->now.d.freq[i], &e->now.d.freq[i + 1], (e->now.d.nfreq - (size_t)i - 1u) * sizeof e->now.d.freq[0]);
     memset(&e->now.d.freq[--e->now.d.nfreq], 0, sizeof e->now.d.freq[0]);
     done(e);
@@ -2769,8 +2784,11 @@ int ape_drop_pavement(ape *e, int ring)
                     continue;
                 p->ring[n] = was[i];
                 p->ring[n].pt = malloc((was[i].npt ? was[i].npt : 1u) * sizeof(sbx_pt));
+                p->ring[n].extra = NULL;
                 p->nring = n + 1u;
-                if (p->ring[n].pt == NULL) {
+                if (was[i].extra != NULL && (p->ring[n].extra = malloc(strlen(was[i].extra) + 1u)) != NULL)
+                    memcpy(p->ring[n].extra, was[i].extra, strlen(was[i].extra) + 1u);
+                if (p->ring[n].pt == NULL || (was[i].extra != NULL && p->ring[n].extra == NULL)) {
                     pave_drop(p);
                     return -1;
                 }

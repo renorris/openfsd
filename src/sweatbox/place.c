@@ -111,6 +111,20 @@ static void put_on_radial(sbx_acdef *d, const sbx_apt *a, sbx_pt centre)
     d->resolved = 1;
 }
 
+/* What nobody gave, also when it was worked out before: for another airport, or none. */
+static void put_on_position(sbx_acdef *d, const sbx_apt *a)
+{
+    int alt = (!d->resolved && !d->have_alt) || sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT);
+    int speed = (!d->resolved && !d->have_speed) || sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED);
+    if (alt)
+        d->alt_ft = a->field_ft;
+    if (speed)
+        d->speed_kt = !alt && d->alt_ft > a->field_ft + 100 ? area_speed(d->engine) : 0;
+    sbx_acdef_leave_open(d, (alt ? SBX_AC_UNSAID_ALT : 0) | (speed ? SBX_AC_UNSAID_SPEED : 0));
+    d->unsaid |= SBX_AC_WORKED_OUT;
+    d->resolved = 1;
+}
+
 static int fail(char *err, size_t cap, const char *text, const char *name)
 {
     char q[48];
@@ -129,6 +143,7 @@ static void name_place(sbx_acdef *d, int at, const char *name, double nm, double
     d->at_nm = sbxt_round(nm, SBX_DEC_NM);
     d->at_bearing = bearing;
     d->have_alt = d->have_speed = d->have_heading = d->resolved = 0;
+    d->unsaid &= ~(SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
 }
 
 int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, char *err, size_t cap)
@@ -228,11 +243,7 @@ int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
             put_on_radial(d, apt, centre);
             break;
         default:
-            if (!d->resolved && !d->have_alt)
-                d->alt_ft = apt->field_ft;
-            if (!d->resolved && !d->have_speed)
-                d->speed_kt = d->have_alt && d->alt_ft > apt->field_ft + 100 ? area_speed(d->engine) : 0;
-            d->resolved = 1;
+            put_on_position(d, apt);
             break;
         }
     }

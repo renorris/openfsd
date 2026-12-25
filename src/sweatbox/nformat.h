@@ -29,6 +29,11 @@ int nf_read_scenario(nj_doc *d, sbx_air *a);
 /* Can this version read the object at tok? Else 0 and an issue. */
 int nf_version_ok(nj_doc *d, int tok);
 
+/* Is there more in its plan than the rules? */
+int nf_filed(const sbx_acdef *d);
+/* What the magnetic model says for an airport. */
+double nf_model_variation(const sbx_apt *a);
+
 /* As plain JSON, an element of whatever b has open. 0 or -1. */
 int nf_put_airport(const sbx_apt *a, buf *b);
 int nf_put_scenario(const sbx_air *a, buf *b);

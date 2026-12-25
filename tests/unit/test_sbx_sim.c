@@ -263,7 +263,13 @@ static sbx_sim *busy(void)
     sbx_acdef_add_cmd(&d, "tg");
     T_EQ_INT(sbx_air_insert(&air, 0, &d), 0);
     sbx_acdef_free(&d);
-    T_EQ_INT(sbx_sim_add_scenario(s, &air, &is), 1);
+    sbx_acdef_init(&d); /* nobody said how high this one is */
+    copy_str(d.callsign, sizeof d.callsign, "EIOPEN");
+    d.pos = sbx_sim_airport(s)->s[0].pt[0];
+    d.delay_s = 86000;
+    sbx_acdef_leave_open(&d, SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
+    T_EQ_INT(sbx_air_insert(&air, 1, &d), 0);
+    T_EQ_INT(sbx_sim_add_scenario(s, &air, &is), 2);
     T_EQ_INT(is.n, 0);
     sbx_issues_free(&is);
     sbx_air_free(&air);
@@ -276,6 +282,7 @@ static void test_save(void)
     sbx_sim *s = busy(), *t;
     sbx_sim_config cfg;
     sbx_sim_state st;
+    sbx_air air;
     buf x, y, z;
     char err[200], *p;
     size_t i, n;
@@ -297,6 +304,10 @@ static void test_save(void)
         T_EQ_INT(sbx_sim_waiting(t, &next), sbx_sim_waiting(s, NULL));
         T_EQ_STR(sbx_sim_airport(t)->icao, "EIDW");
         T_EQ_INT(sbx_apt_equal(sbx_sim_airport(t), sbx_sim_airport(s)), 1);
+        T_EQ_INT(sbx_sim_to_scenario(t, &air), 0);
+        T_EQ_INT(sbx_acdef_unsaid(&air.e[air.n - 1u].ac, SBX_AC_UNSAID), SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
+        T_EQ_INT(air.e[air.n - 1u].ac.alt_ft, sbx_sim_airport(s)->field_ft);
+        sbx_air_free(&air);
         T_EQ_INT(sbx_sim_rewind(t, 10), -1); /* it has no past */
         if (k == 0) { /* a fresh simulation keeps the ids, a used one gives new ones */
             T_EQ_INT(sbx_sim_at(t, 0)->id, sbx_sim_at(s, 0)->id);
