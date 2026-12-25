@@ -257,7 +257,7 @@ static void put_end(const sbx_surface *s, int e, buf *b)
         nj_put_text(b, "exit", s->turnoff == SBX_TURNOFF_LEFT ? "left" : "right");
     if (s->have_displaced && s->displaced_ft[e] > 0)
         nj_put_number(b, "displaced", s->displaced_ft[e], 0);
-    nj_put_extra_of(b, s->extra, "ends", name);
+    nj_put_extra_of(b, s->extra, "ends", e ? "1" : "0");
     buf_putc(b, '}');
 }
 

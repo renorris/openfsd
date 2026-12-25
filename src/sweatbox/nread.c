@@ -178,7 +178,7 @@ static void read_runway(airport *r, int tok)
             s->have_displaced |= v > 0;
             s->displaced_ft[k] = (int)v;
         }
-        nj_nest(&ends, name[k], &inner[k]);
+        nj_nest(&ends, k ? "1" : "0", &inner[k]); /* not by name: that may change */
     }
     nj_number(d, at[2], "\"width\"", 0, 2000, SBX_DEC_NUM, &s->width_ft);
     s->lead = nj_lines(d, at[3], "\"notes\"");

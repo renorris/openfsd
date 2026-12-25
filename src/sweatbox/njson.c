@@ -508,6 +508,34 @@ void nj_put_extra_of(buf *b, const char *extra, const char *section, const char 
     free(t);
 }
 
+void nj_swap_ends(char **extra)
+{
+    json_tok *t = extra_tokens(*extra);
+    int k, ends = t != NULL ? json_get(t, 0, "ends") : -1;
+    char *s;
+    if (ends >= 0) {
+        buf x, both, one;
+        buf_init(&x, SBX_FILE_MAX);
+        buf_init(&both, SBX_FILE_MAX);
+        buf_init(&one, SBX_FILE_MAX);
+        put_members(&x, t, 0, "ends");
+        for (k = 0; k < 2; k++) {
+            buf_reset(&one);
+            put_members(&one, t, json_get(t, ends, k ? "0" : "1"), NULL);
+            nj_nest(&both, k ? "1" : "0", &one);
+        }
+        nj_nest(&x, "ends", &both);
+        if (!both.err && !one.err && (s = nj_extra(&x)) != NULL) {
+            free(*extra);
+            *extra = s;
+        }
+        buf_free(&x);
+        buf_free(&both);
+        buf_free(&one);
+    }
+    free(t);
+}
+
 /* ---- the layout --------------------------------------------------------------- */
 
 typedef struct {

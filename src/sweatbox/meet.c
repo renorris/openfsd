@@ -162,16 +162,54 @@ static void span(const sbx_xy *a, const sbx_xy *b, const sbx_xy *c, const sbx_xy
     }
 }
 
+/* Where a and b lie one on the other: both ends of that, as t[] along a and u[]
+ * along b. 0 if they do not, or only touch or cross. */
+static int overlap(const sbx_seg *a, const sbx_seg *b, double la, double lb, double *t, double *u)
+{
+    double at[4], bt[4];
+    int k, n = 0, lo = 0, hi = 0;
+    sbx_xy q;
+    at[0] = 0, at[1] = 1, bt[2] = 0, bt[3] = 1;
+    for (k = 0; k < 4; k++) {
+        double ft = k < 2 ? sbx_seg_near(b->a, b->b, k ? a->b : a->a, &bt[k], &q)
+                          : sbx_seg_near(a->a, a->b, k > 2 ? b->b : b->a, &at[k], &q);
+        if (!(ft <= SBX_SAME_FT))
+            continue;
+        if (n == 0 || at[k] < at[lo])
+            lo = k;
+        if (n == 0 || at[k] > at[hi])
+            hi = k;
+        n++;
+    }
+    if (n < 2 || (at[hi] - at[lo]) * la <= TOUCH_FT || fabs(bt[hi] - bt[lo]) * lb <= TOUCH_FT)
+        return 0;
+    t[0] = at[lo], t[1] = at[hi];
+    u[0] = bt[lo], u[1] = bt[hi];
+    return 1;
+}
+
+static int before(const sbx_seg *a, const sbx_seg *b)
+{
+    double d = a->a.x != b->a.x ? a->a.x - b->a.x : a->a.y != b->a.y ? a->a.y - b->a.y : a->b.x != b->b.x ? a->b.x - b->b.x : a->b.y - b->b.y;
+    return d <= 0;
+}
+
+/* What is found must not depend on which of the two comes first: a file may
+ * have them in another order after it was written. */
 static int on_pair(void *ctx, const sbx_seg *a, const sbx_seg *b)
 {
     finder *f = ctx;
     sbx_meets *m = f->m;
     sbx_meet x;
-    double la, lb, lo, hi;
+    double la, lb, lo, hi, t[2], u[2];
+    int k, n = 1;
     if (f->only >= 0 && a->s != f->only && b->s != f->only)
         return 0;
     memset(&x, 0, sizeof x);
-    x.ft = sbx_seg_seg(a->a, a->b, b->a, b->b, &x.ta, &x.tb);
+    if (before(a, b))
+        x.ft = sbx_seg_seg(a->a, a->b, b->a, b->b, &x.ta, &x.tb);
+    else
+        x.ft = sbx_seg_seg(b->a, b->b, a->a, a->b, &x.tb, &x.ta);
     if (!(x.ft <= f->reach))
         return 0;
     if (m->n >= MEETS_RAW)
@@ -182,17 +220,25 @@ static int on_pair(void *ctx, const sbx_seg *a, const sbx_seg *b)
     x.ib = b->i;
     la = m->along[x.sa][x.ia + 1] - m->along[x.sa][x.ia];
     lb = m->along[x.sb][x.ib + 1] - m->along[x.sb][x.ib];
-    x.la = m->along[x.sa][x.ia] + x.ta * la;
-    x.lb = m->along[x.sb][x.ib] + x.tb * lb;
     span(&a->a, &a->b, &b->a, &b->b, x.ta, f->reach, &lo, &hi);
     x.a0 = m->along[x.sa][x.ia] + lo * la;
     x.a1 = m->along[x.sa][x.ia] + hi * la;
     span(&b->a, &b->b, &a->a, &a->b, x.tb, f->reach, &lo, &hi);
     x.b0 = m->along[x.sb][x.ib] + lo * lb;
     x.b1 = m->along[x.sb][x.ib] + hi * lb;
-    if (add_meet(m, &x) != 0) {
-        f->err = 1;
-        return -1;
+    t[0] = x.ta;
+    u[0] = x.tb;
+    if (x.ft <= SBX_SAME_FT && overlap(a, b, la, lb, t, u))
+        n = 2;
+    for (k = 0; k < n; k++) {
+        x.ta = t[k];
+        x.tb = u[k];
+        x.la = m->along[x.sa][x.ia] + x.ta * la;
+        x.lb = m->along[x.sb][x.ib] + x.tb * lb;
+        if (add_meet(m, &x) != 0) {
+            f->err = 1;
+            return -1;
+        }
     }
     return 0;
 }
@@ -208,7 +254,9 @@ static int by_stretch(const void *pa, const void *pb)
         return a->a0 < b->a0 ? -1 : 1;
     if (a->ia != b->ia)
         return a->ia - b->ia;
-    return a->ib - b->ib;
+    if (a->ib != b->ib)
+        return a->ib - b->ib;
+    return a->ta < b->ta ? -1 : a->ta > b->ta;
 }
 
 static int by_place(const void *pa, const void *pb)
@@ -521,15 +569,38 @@ static int join_once(sbx_apt *a, int only)
 
 int sbx_apt_join(sbx_apt *a, int only)
 {
-    int k, r, n = 0;
+    int k = 0, r = 0, n = 0, *order;
+    sbx_surface *v;
+    size_t i;
     if (only >= 0 && (size_t)only >= a->ns)
         return -1;
-    for (k = 0; k < JOIN_ROUNDS && (r = join_once(a, only)) != 0; k++) {
-        if (r < 0)
-            return -1;
-        n += r;
+    if (a->ns == 0)
+        return 0;
+    /* In an order of their own: where two lines are one on the other, the first
+     * decides which points they get, and a file may have them in another order. */
+    v = malloc(a->ns * sizeof *v);
+    order = malloc(a->ns * sizeof *order);
+    if (v == NULL || order == NULL || sbxt_order(a, order) != 0) {
+        free(v);
+        free(order);
+        return -1;
     }
-    return n;
+    for (i = 0; i < a->ns; i++) {
+        v[i] = a->s[order[i]];
+        if (order[i] == only)
+            k = (int)i;
+    }
+    memcpy(a->s, v, a->ns * sizeof *v);
+    if (only >= 0)
+        only = k;
+    for (k = 0; k < JOIN_ROUNDS && (r = join_once(a, only)) > 0; k++)
+        n += r;
+    for (i = 0; i < a->ns; i++)
+        v[order[i]] = a->s[i];
+    memcpy(a->s, v, a->ns * sizeof *v);
+    free(v);
+    free(order);
+    return r < 0 ? -1 : n;
 }
 
 /* ---- the points two surfaces have in common -------------------------------- */

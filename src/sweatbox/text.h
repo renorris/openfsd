@@ -29,7 +29,8 @@ int sbxt_ieq(slice a, const char *b);           /* equal in any case (ASCII) */
 int sbxt_iprefix(slice a, const char *lower);
 int sbxt_icmp(const char *a, const char *b);
 char sbxt_up(char c);
-/* Copy s to dst: control characters become blanks, cut at a whole character.
+/* Copy s to dst: control characters become blanks, those at the ends are left
+ * out, and it is cut at a whole character.
  * Returns 1 when it was cut. */
 int sbxt_copy(char *dst, size_t cap, slice s);
 int sbxt_copy_up(char *dst, size_t cap, slice s);   /* and in capitals (ASCII) */
