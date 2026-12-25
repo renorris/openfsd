@@ -632,6 +632,37 @@ static void test_join(void)
     sbx_apt_free(&a);
 }
 
+/* So many stands of one long name: each has its own in the .apt, which has room for 15 letters. */
+static void test_same_names(void)
+{
+    sbx_apt a, b;
+    sbx_issues is;
+    buf out;
+    int i;
+    T_CASE("1,500 stands of the same name");
+    sbx_apt_init(&a);
+    for (i = 0; i < 1500; i++) {
+        sbx_surface *s = sbx_apt_add(&a, SBX_PARKING, "GENERALAVI9", "");
+        sbx_pt p;
+        p.lat = 53.4 + i * 1e-4;
+        p.lon = -6.3;
+        T_ASSERT(s != NULL && sbx_surface_insert(s, 0, p) == 0);
+    }
+    sbx_issues_init(&is);
+    buf_init(&out, 4u << 20);
+    T_EQ_INT(sbx_apt_write(&a, &out, &is), 0);
+    T_EQ_INT(sbx_apt_read(buf_slice(&out), &b, NULL), 0);
+    T_EQ_INT(b.ns, 1500);
+    for (i = 0; i < (int)b.ns; i++) /* the name leads to this one, not to another */
+        if (sbx_apt_find(&b, SBX_PARKING, b.s[i].name, NULL) != i)
+            break;
+    T_EQ_INT(i, 1500);
+    buf_free(&out);
+    sbx_issues_free(&is);
+    sbx_apt_free(&a);
+    sbx_apt_free(&b);
+}
+
 /* As large as an airport can be: a grid where everything crosses, and one
  * where everything lies in one place. Neither may take long. */
 static void test_big(void)
@@ -1188,6 +1219,7 @@ void suite_sbx_files(void)
     test_apt_export();
     test_join();
     test_big();
+    test_same_names();
     test_apt_codes();
     test_air();
     test_place();

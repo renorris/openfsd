@@ -640,11 +640,13 @@ static int apt_names(const sbx_apt *a, name_buf *out, sbx_issues *lost)
             num = 0;
         }
         do {
+            const char *mid = s->kind == SBX_PARKING && base[n - 1u] >= '0' && base[n - 1u] <= '9' ? "_" : "";
             if (num == 0)
                 memcpy(try, base, n + 1u);
-            else
-                snprintf(try, sizeof try, "%s%s%d", base, s->kind == SBX_PARKING && base[n - 1u] >= '0' && base[n - 1u] <= '9' ? "_" : "",
-                         num);
+            else if (num < 1000)
+                snprintf(try, sizeof try, "%.11s%s%u", base, mid, (unsigned)num % 1000u);
+            else /* 15 letters in all */
+                snprintf(try, sizeof try, "%.10s%s%u", base, mid, (unsigned)num % 10000u);
             num++;
             sbxt_copy_up(up, sizeof up, slice_cstr(try));
         } while (num < 9999 && !set_add(s->kind == SBX_PARKING ? &park : &way, up));
