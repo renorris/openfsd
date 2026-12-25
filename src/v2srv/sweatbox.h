@@ -76,6 +76,7 @@ typedef struct {
     v2_sbx_aircraft rec;     /* as told last */
     uint64_t chg;            /* sb_sess.seq when rec changed */
     uint32_t told_ms;
+    uint32_t spoken_khz;     /* where a controller spoke to it last, 0 */
 } sb_plane;
 
 #define SB_TOMBS 128u
@@ -90,6 +91,11 @@ typedef struct {
     sb_tomb t[SB_TOMBS];
     size_t n;                /* ever written */
 } sb_tombs;
+
+typedef struct {             /* jobs done one after another */
+    struct sb_job *first, *last; /* waiting */
+    uint8_t busy;
+} sb_lane;
 
 struct sb_sess {             /* a training session */
     sbox *b;                 /* NULL while a worker reads it */
@@ -145,8 +151,17 @@ struct sb_line {             /* a command line waiting, or half done */
     const char *at;          /* what is left of it */
     uint32_t ac, ss;         /* the aircraft named last: the simulation's number, in session ss */
     uint8_t begun;
+    /* for the answer in a chat, about the aircraft (or session) told last */
+    uint8_t did;             /* SB_DID_*: what was done */
+    uint8_t said;            /* and there was a word about it */
+    uint32_t did_ac, did_ss;
+    int did_alt;             /* the altitude told, 0: none */
     sb_line *next;
 };
+#define SB_DID 1u
+#define SB_DID_XPDR 2u       /* the transponder too */
+#define SB_DID_PLAN 4u       /* the flight plan too */
+#define SB_DID_AIR 8u        /* where to fly to */
 
 typedef struct sb_out sb_out;
 struct sb_out {              /* a file on its way to a client */
@@ -194,6 +209,7 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     uint32_t up_dead;        /* the last upload refused or finished: its late pieces are nobody's */
     uint8_t storing;         /* an upload is being checked or stored */
     double piece_tokens;
+    uint8_t piece_paid;      /* this piece took its token already */
     long long piece_t;
     double store_bytes;      /* bytes it may still write to the store */
     long long store_t;
@@ -234,12 +250,13 @@ struct v2s_sweatbox {
     uint8_t index_job, index_again, restored;
     sb_file *files;          /* SB_SLOTS of them, or NULL */
     size_t up_bytes;
-    struct sb_job *writes, *writes_last; /* one at a time */
-    uint8_t writing;
+    sb_lane writes;          /* what changes the store */
+    sb_lane reads;           /* what works out an airport: seconds of a worker's time for a made-up one */
     uint64_t hush;           /* sb_tell leaves out this client: it hears it another way */
     buf body;                /* records for one client */
     buf lines;               /* what a command says */
     v2srv_sweatbox_stats st;
+    uint32_t said_khz;       /* the last thing a pilot said by a command went out here */
 };
 
 /* A little text, cut to fit. */
@@ -269,6 +286,9 @@ sb_sess *sb_sess_find(sbox *b, uint32_t id);
 sb_plane *sb_plane_find(sbox *b, uint64_t session);        /* by its session on the network */
 sb_plane *sb_plane_named(const sb_sess *ss, const char *callsign);
 sb_plane *sb_plane_of(const sb_sess *ss, uint32_t id);     /* by the simulation's number */
+/* Where its pilot talks when nobody said on which frequency: where a controller
+ * spoke to it last, else the only controller's near it. 0: not known. */
+uint32_t sb_say_khz(sb_sess *ss, const sb_plane *p);
 /* A new session, or one a worker made (ss != NULL: taken over, freed on failure). NULL with why in err. */
 sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, char *err, size_t cap);
 sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft); /* not linked yet; a worker may do it */
@@ -313,6 +333,7 @@ void sb_view_free(sb_client *c);
 void sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name);
 void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r);
 void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f);
+int sb_piece_take(sbox *b, sb_client *c); /* 0: more pieces than an upload may have in this time */
 void sb_send_file(sbox *b, sb_client *c, uint32_t id, uint8_t kind, const char *name, sb_blob *blob);
 void sb_upload_drop(sbox *b, sb_client *c);
 void sb_uploads_expire(sbox *b);
@@ -383,5 +404,13 @@ struct sb_job {              /* on a worker: it touches nothing else */
     char err[200];
 };
 void sb_job_free(sb_job *j);
+
+/* ---- sweatbox_hint.c ---- */
+typedef struct {
+    const char *words;       /* with blanks between them */
+    const char *what, *cmd, *more; /* "what: cmd more" */
+} sb_hint_row;
+const sb_hint_row *sb_hint_at(size_t i); /* NULL after the last */
+void sb_hint(const char *w, sb_text *t);  /* " For one aircraft: info", " Did you mean taxi?", " See: help" */
 
 #endif

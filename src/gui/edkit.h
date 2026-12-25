@@ -197,14 +197,17 @@ float edk_wrap(struct nk_command_buffer *cv, const struct nk_user_font *f, const
 /* ---- problems ------------------------------------------------------------------------------ */
 
 typedef struct {
-    int (*fix)(void *ud, const sbx_issue *i, char *label, size_t cap); /* what a click would do: 0 nothing */
+    /* What a click on its button would do: 0 there is none, 1 that is all, 2 it leads to where the user does it. */
+    int (*fix)(void *ud, const sbx_issue *i, char *label, size_t cap);
     void *ud;
     const char *none;        /* "Nothing is wrong." */
     float scroll;
+    unsigned char open[128]; /* by SBX_I_*: the single ones of that kind are shown */
 } edk_problems;
-enum { EDK_SHOW = 1, EDK_FIX, EDK_FIX_ALL };
-/* 1.. and which one, when something was clicked. can_all: how many a click on
- * "Fix all" would do. */
+enum { EDK_SHOW = 1, EDK_FIX, EDK_FIX_KIND, EDK_FIX_ALL };
+/* 1.. and which one, when something was clicked (EDK_FIX_KIND: all of that
+ * one's code). Three or more of a kind are one row that opens to them.
+ * can_all: how many a click on "Fix all" would do. */
 int edk_issues(edk *k, int owner, struct nk_rect r, edk_problems *p, const sbx_issues *l, int can_all, size_t *which);
 
 #endif

@@ -64,8 +64,9 @@ static const column TABLE[] = {{SCT_BY_WAITS, "!", 20, 0}, {SCT_BY_CALLSIGN, "Ca
                                {SCT_BY_RULES, "R", 20, 0}, {SCT_BY_STATUS, "Status", -0.45f, 0}, {SCT_BY_TODO, "Instruction", -0.55f, 0},
                                {SCT_BY_ALT, "Alt", 50, 1}, {SCT_BY_SPEED, "Spd", 36, 1}, {SCT_BY_HEADING, "Hdg", 36, 1},
                                {SCT_BY_SQUAWK, "Sqwk", 44, 1}};
-static const column SMALL_LIST[] = {{SCT_BY_WAITS, "!", 20, 0}, {SCT_BY_CALLSIGN, "Callsign", 80, 0}, {SCT_BY_TYPE, "Type", 44, 0},
-                                    {SCT_BY_RULES, "Rules", 42, 0}, {SCT_BY_STATUS, "Status", -1.0f, 0}, {SCT_BY_ALT, "Alt", 46, 1}, {SCT_BY_SPEED, "Spd", 38, 1}};
+/* Two lines to an aircraft: the second has what it does. */
+static const column SMALL_LIST[] = {{SCT_BY_WAITS, "!", 20, 0}, {SCT_BY_CALLSIGN, "Callsign", 80, 0}, {SCT_BY_TYPE, "Type", 50, 0},
+                                    {SCT_BY_RULES, "Rules", 48, 0}, {-1, "", -1.0f, 0}, {SCT_BY_ALT, "Alt", 50, 1}, {SCT_BY_SPEED, "Spd", 42, 1}};
 #define COLUMNS 10
 
 static int widths(const column *c, int n, float w, float x[COLUMNS + 1])
@@ -81,39 +82,44 @@ static int widths(const column *c, int n, float w, float x[COLUMNS + 1])
     return n;
 }
 
-static void header(ctl *t, struct nk_rect r, const column *c, int n, const float *x)
+/* A word over the list: a click sorts by it, a second one the other way round. */
+static void head(ctl *t, struct nk_rect q, int by, const char *name, int right)
 {
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     const struct nk_user_font *f = t->f->f->small;
+    struct nk_style_button b = ctx->style.button;
+    int on = t->list.by == by, mark = on && by != SCT_BY_WAITS;
+    float w = gw_text_w(f, name) + (mark ? 13.0f : 0.0f), x = right ? q.x + q.w - 4.0f - w : q.x + 5.0f, y = q.y + (q.h - f->height) / 2.0f;
+    b.normal = nk_style_item_color(C_NONE);
+    b.hover = b.active = nk_style_item_color(GW_HOVER);
+    b.border = 0.0f;
+    b.rounding = 3.0f;
+    gw_at(ctx, q);
+    if (nk_button_label_styled(ctx, &b, "")) {
+        t->list.down = on ? !t->list.down : by >= SCT_BY_ALT && by <= SCT_BY_SPEED;
+        t->list.by = by;
+        t->list_y = 0;
+        t->list_top = 0;
+    }
+    gw_text(cv, x, y, name, f, on ? GW_TEXT : GW_DIM);
+    if (mark) { /* which way */
+        float ax = x + w - 4.0f, ay = q.y + q.h / 2.0f, d = t->list.down ? 2.5f : -2.5f;
+        nk_fill_triangle(cv, ax - 4.0f, ay - d, ax + 4.0f, ay - d, ax, ay + d + (d > 0.0f ? 1.0f : -1.0f), GW_TEXT);
+    }
+}
+
+static void header(ctl *t, struct nk_rect r, const column *c, int n, const float *x)
+{
     int i;
-    nk_fill_rect(cv, r, 0.0f, GW_PANEL);
-    for (i = 0; i < n; i++) {
-        struct nk_rect q = nk_rect(r.x + x[i], r.y, x[i + 1] - x[i], r.h);
-        struct nk_style_button b = ctx->style.button;
-        int on = t->list.by == c[i].by;
-        char z[32];
-        gm_str s;
-        b.normal = nk_style_item_color(C_NONE);
-        b.hover = b.active = nk_style_item_color(GW_HOVER);
-        b.border = 0.0f;
-        b.rounding = 3.0f;
-        gw_at(ctx, q);
-        if (nk_button_label_styled(ctx, &b, "")) {
-            t->list.down = on ? !t->list.down : c[i].by >= SCT_BY_ALT && c[i].by <= SCT_BY_SPEED;
-            t->list.by = c[i].by;
-            t->list_y = 0;
-            t->list_top = 0;
-        }
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, c[i].name);
-        if (on && c[i].by != SCT_BY_WAITS)
-            gm_str_puts(&s, t->list.down ? "\xe2\x96\xbc" : "\xe2\x96\xb2");
-        if (c[i].right) {
-            gw_fit(f, z, q.w - 4.0f, z, sizeof z);
-            ctl_text_right(t, q.x + q.w - 4.0f, q.y + 4.0f, z, f, on ? GW_TEXT : GW_DIM);
-        } else
-            ctl_text(t, q.x + 5.0f, q.y + 4.0f, q.w - 6.0f, z, f, on ? GW_TEXT : GW_DIM);
+    nk_fill_rect(nk_window_get_canvas(t->f->ctx), r, 0.0f, GW_PANEL);
+    for (i = 0; i < n; i++)
+        if (c[i].by >= 0)
+            head(t, nk_rect(r.x + x[i], r.y, x[i + 1] - x[i], r.h > 30.0f && c[i].by != SCT_BY_WAITS ? r.h / 2.0f : r.h), c[i].by, c[i].name,
+                 c[i].right);
+    if (r.h > 30.0f) { /* as the rows below: what it does is in the second line */
+        head(t, nk_rect(r.x + x[1], r.y + r.h / 2.0f, 58.0f, r.h / 2.0f), SCT_BY_STATUS, "Status", 0);
+        head(t, nk_rect(r.x + x[1] + 58.0f, r.y + r.h / 2.0f, 84.0f, r.h / 2.0f), SCT_BY_TODO, "Instruction", 0);
     }
 }
 
@@ -194,7 +200,7 @@ void ctl_list(ctl *t, struct nk_rect r)
     const gui_fonts *f = t->f->f;
     int table = r.w >= TABLE_W, at, i, n;
     const column *c = table ? TABLE : SMALL_LIST;
-    float x[COLUMNS + 1], h = table ? ROW1_H : ROW2_H, width = r.w, y = r.y + 6.0f;
+    float x[COLUMNS + 1], h = table ? ROW1_H : ROW2_H, hh = table ? 22.0f : 36.0f, width = r.w, y = r.y + 6.0f;
     struct nk_rect body;
     struct nk_vec2 o;
     char z[40];
@@ -217,7 +223,7 @@ void ctl_list(ctl *t, struct nk_rect r)
     }
     ctl_text_right(t, r.x + r.w - 8.0f, y + 7.0f, z, f->small, GW_DIM);
     y += 32.0f;
-    body = nk_rect(r.x, y + 22.0f, r.w, r.y + r.h - y - 22.0f);
+    body = nk_rect(r.x, y + hh, r.w, r.y + r.h - y - hh);
     t->list_over = t->f->live && gw_in_rect(body, ctx->input.mouse.pos.x, ctx->input.mouse.pos.y);
     gw_copy(t->list.filter, sizeof t->list.filter, t->filter);
     (void)sct_list_update(&t->list, t->v->ac, t->v->nac, t->list_over);
@@ -234,7 +240,7 @@ void ctl_list(ctl *t, struct nk_rect r)
     if ((float)t->list.n * h > body.h)
         width -= ctx->style.window.scrollbar_size.x + 2.0f;
     (void)widths(c, n, width, x);
-    header(t, nk_rect(r.x, y, r.w, 22.0f), c, n, x);
+    header(t, nk_rect(r.x, y, r.w, hh), c, n, x);
     if (t->list.n == 0) {
         const char *none = t->filter[0] ? "No aircraft matches." : "No aircraft yet. Add puts some on the map; Session has scenarios.";
         (void)gw_lines(nk_window_get_canvas(ctx), f->ui, none, r.x + 14.0f, body.y + 16.0f, r.w - 28.0f, GW_FAINT, 1);
@@ -264,16 +270,23 @@ void ctl_runway_ends(const sbx_apt *a, char names[][SBX_NAME_MAX + 1], int cap, 
 }
 
 /* A row of choices, one of them on: 1 when another was taken. */
-static int choices(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel)
+/* snug: each as wide as its word wants, for little room. */
+static int pick_one(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel, int snug)
 {
     struct nk_context *ctx = t->f->ctx;
     int i, hit = 0;
-    float each = (w - 3.0f * (float)(n - 1)) / (float)n;
+    const struct nk_user_font *f = t->f->f->small;
+    float each = (w - 3.0f * (float)(n - 1)) / (float)n, spare = w - 3.0f * (float)(n - 1);
+    for (i = 0; i < n && snug; i++)
+        spare -= gw_text_w(f, name[i]);
     for (i = 0; i < n; i++) {
         struct nk_style_button b = ctx->style.button;
-        struct nk_rect r = nk_rect(x + (each + 3.0f) * (float)i, y, each, 25.0f);
-        const struct nk_user_font *f = t->f->f->small;
         float tw = gw_text_w(f, name[i]);
+        struct nk_rect r;
+        if (snug)
+            each = tw + spare / (float)n;
+        r = nk_rect(x, y, each, 25.0f);
+        x += each + 3.0f;
         b.normal = nk_style_item_color(i == *sel ? GW_ACCENT_DIM : GW_FIELD);
         b.hover = b.active = nk_style_item_color(i == *sel ? GW_ACCENT_DIM : GW_HOVER);
         b.border = 1.0f;
@@ -287,6 +300,11 @@ static int choices(ctl *t, float x, float y, float w, const char *const *name, i
         ctl_text(t, r.x + (tw + 6.0f < each ? (each - tw) / 2.0f : 3.0f), y + 6.0f, each - 5.0f, name[i], f, i == *sel ? GW_TEXT : GW_DIM);
     }
     return hit;
+}
+
+static int choices(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel)
+{
+    return pick_one(t, x, y, w, name, n, sel, 0);
 }
 
 /* All runway ends, six in a row: the height it takes. */
@@ -315,6 +333,7 @@ static nk_flags number(ctl *t, int id, struct nk_rect r, const char *label, char
     r.h = 27.0f;
     if (!on) {
         nk_stroke_rect(cv, r, 4.0f, 1.0f, nk_rgb(32, 39, 49));
+        ctl_text(t, r.x + 9.0f, r.y + 6.0f, r.w - 12.0f, hint, t->f->f->ui, nk_rgb(74, 84, 98));
         return 0;
     }
     gw_at(t->f->ctx, r);
@@ -336,15 +355,13 @@ static void tell(ctl *t, uint64_t ac, const char *cmd, char *value)
     ctl_say(t, ac, z);
 }
 
-/* "HDG 273 → 120": what it has, and what it was told. */
-static void now_want(char *out, size_t cap, const char *name, long long now, long long want, int width)
+/* Over a field, "273 -> 120": what it has, and what it was told if that is something else. */
+static void now_want(char *out, size_t cap, long long now, long long want, int width)
 {
     gm_str s;
     gm_str_init(&s, out, cap);
-    gm_str_puts(&s, name);
-    gm_str_putc(&s, ' ');
     gm_str_zpad(&s, (uint64_t)(now < 0 ? 0 : now), width ? width : 1);
-    if (want >= 0) {
+    if (want >= 0 && want != now) {
         gm_str_puts(&s, "\xe2\x86\x92");
         gm_str_zpad(&s, (uint64_t)want, width ? width : 1);
     }
@@ -376,18 +393,18 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
         t->guard_st = what;
         t->guard_at = t->f->now;
     }
-    now_want(z, sizeof z, "HDG", a->hdg == 0 ? 360 : a->hdg, a->want_hdg, 3);
-    if (number(t, EDIT_HDG, nk_rect(x, y, 66.0f, 0), z, t->hdg, (int)sizeof t->hdg, "", on) & NK_EDIT_COMMITED)
+    now_want(z, sizeof z, a->hdg == 0 ? 360 : a->hdg, a->want_hdg == 0 ? 360 : a->want_hdg, 3);
+    if (number(t, EDIT_HDG, nk_rect(x, y, 66.0f, 0), z, t->hdg, (int)sizeof t->hdg, "HDG", on) & NK_EDIT_COMMITED)
         tell(t, a->session, "fh", t->hdg);
     if (ctl_button(t, nk_rect(x + 69.0f, y + 16.0f, 27.0f, 27.0f), "L", "", on && t->hdg[0] && t->can ? SCT_PLAIN : LOOK_OFF))
         tell(t, a->session, "tl", t->hdg);
     if (ctl_button(t, nk_rect(x + 99.0f, y + 16.0f, 27.0f, 27.0f), "R", "", on && t->hdg[0] && t->can ? SCT_PLAIN : LOOK_OFF))
         tell(t, a->session, "tr", t->hdg);
-    now_want(z, sizeof z, "ALT", a->alt_ft, a->want_alt, 0);
-    if (number(t, EDIT_ALT, nk_rect(x + 134.0f, y, 74.0f, 0), z, t->alt, (int)sizeof t->alt, "", on) & NK_EDIT_COMMITED)
+    now_want(z, sizeof z, a->alt_ft, a->want_alt, 0);
+    if (number(t, EDIT_ALT, nk_rect(x + 134.0f, y, 74.0f, 0), z, t->alt, (int)sizeof t->alt, "ALT", on) & NK_EDIT_COMMITED)
         tell(t, a->session, "cm", t->alt);
-    now_want(z, sizeof z, "SPD", a->gs_kt, a->want_kt, 0);
-    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, "", on) & NK_EDIT_COMMITED)
+    now_want(z, sizeof z, a->gs_kt, a->want_kt, 0);
+    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, "SPD", on) & NK_EDIT_COMMITED)
         tell(t, a->session, "spd", t->spd);
     y += 53.0f;
     if (a->st == SBX_ST_FLYING) {
@@ -579,7 +596,8 @@ static float side_add(ctl *t, float x, float y, float w)
     gm_str_init(&s, where, sizeof where);
     if (t->add_how == ADD_STAND) {
         stand = free_stand(t);
-        ctl_text(t, x, y + 5.0f, w, "Click a stand on the map, or take the next free one:", f->small, GW_DIM);
+        ctl_text(t, x, y + 53.0f, w, stand != NULL ? "Click a stand on the map, or take the next free one:"
+                                                   : "No stand is free.", f->small, GW_DIM);
         y += 28.0f;
         if (stand != NULL) {
             gm_str_putc(&s, '@');
@@ -689,7 +707,7 @@ void ctl_side(ctl *t, struct nk_rect r)
         }
         y = r.y + r.h - foot;
         nk_stroke_line(cv, r.x + 1.0f, y, r.x + r.w, y, 1.0f, GW_LINE);
-        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Scenario", "scenario ", SCT_ASK | (t->can ? 0 : LOOK_OFF)))
+        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Scenario", "", LOOK_ASK | (t->can ? 0 : LOOK_OFF)))
             t->desk = DESK_SCENARIOS;
         if (ctl_button(t, nk_rect(x + (w + 6.0f) / 2.0f, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Delete all", "delall",
                        LOOK_DANGER | (t->can && t->v->nac + t->s->waiting > 0 ? 0 : LOOK_OFF))) {
@@ -726,8 +744,9 @@ void ctl_side(ctl *t, struct nk_rect r)
             const v2_sbx_aircraft *q = &t->v->ac[i];
             if (sct_waits(q) != 2)
                 continue;
-            if (ctl_button(t, nk_rect(x, y, w, 26.0f), q->callsign, "", SCT_PLAIN))
+            if (ctl_button(t, nk_rect(x, y, w, 26.0f), "", "", SCT_PLAIN))
                 ctl_select(t, q->session, 1);
+            ctl_text(t, x + 10.0f, y + 5.0f, 82.0f, q->callsign, f->ui, GW_TEXT);
             ctl_text(t, x + 96.0f, y + 6.0f, w - 104.0f, q->status, f->small, GW_WARN);
             y += 29.0f;
         }
@@ -773,7 +792,8 @@ void ctl_log(ctl *t, struct nk_rect r)
     float inner = r.w - ctx->style.window.scrollbar_size.x - 2.0f, text_x = 128.0f, total = 6.0f, y, width;
     struct nk_vec2 o;
     nk_fill_rect(cv, r, 0.0f, GW_BG);
-    if (choices(t, r.x + 8.0f, r.y + 3.0f, r.w - 100.0f < 330.0f ? r.w - 100.0f : 330.0f, names, LOG_FILTERS, &t->log))
+    if (pick_one(t, r.x + 8.0f, r.y + 3.0f, r.w - 98.0f < 330.0f ? r.w - 98.0f < 190.0f ? 190.0f : r.w - 98.0f : 330.0f, names, LOG_FILTERS,
+                 &t->log, r.w < 430.0f))
         t->log_follow = 1;
     for (i = 0; i < n; i++) {
         size_t k = (size_t)(l[i]->seq % SBXC_LINES);

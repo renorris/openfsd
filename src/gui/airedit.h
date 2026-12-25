@@ -134,6 +134,8 @@ int aed_set_airport(aed *e, const sbx_apt *a);
 /* A document to write: a copy with head, and the airport if it goes along. */
 int aed_document(const aed *e, sbx_air *out);
 int aed_dirty(const aed *e);
+/* How many steps it is away from what is saved; -1: nothing is, or it is too long ago. */
+int aed_changes(const aed *e);
 void aed_mark_saved(aed *e);
 int aed_blank(const aed *e);
 size_t aed_count(const aed *e);              /* aircraft */
@@ -187,6 +189,9 @@ int aed_fill_down(aed *e, aed_col c, char *why, size_t cap);
 
 /* Below the cursor; the new row is current. 0 or -1. */
 int aed_new(aed *e);
+/* One more at the end, like the last, with a cell as it was typed: one step.
+ * commit 0: could it be that? */
+int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t cap);
 int aed_new_heading(aed *e, const char *text);
 int aed_insert(aed *e, const sbx_acdef *d, const char *label);
 int aed_duplicate(aed *e);
@@ -208,7 +213,8 @@ int aed_move_command(aed *e, size_t row, size_t i, int down);
 /* The rows chosen (or the current one). Stands: the first gets that one, the
  * others the next free ones. */
 int aed_place_stand(aed *e, const char *stand, char *why, size_t cap);
-int aed_place_final(aed *e, const char *runway, double nm, char *why, size_t cap); /* typing: one step */
+/* The first of them so far out, each other one `every` nm behind. Typing: one step. */
+int aed_place_final(aed *e, const char *runway, double nm, double every, char *why, size_t cap);
 int aed_place_radial(aed *e, double bearing, double nm, double alt_ft, char *why, size_t cap);
 int aed_place_at(aed *e, sbx_pt at);
 /* Altitude, speed, heading of a free place; altitude and speed of the others,
@@ -221,6 +227,16 @@ long aed_on_stand(const aed *e, const char *stand, long except);
 /* Name the places of an imported file (sbx_scenario_name_places): how many. */
 int aed_name_places(aed *e);
 int aed_unnamed(const aed *e);                                /* how many have only coordinates and are on the ground */
+
+/* What a place on the map is near to: a stand, the final of a runway, or
+ * neither (freely: whatever it is). A new aircraft there, below the cursor. */
+aed_spot aed_spot_at(const aed *e, sbx_pt at, double tol_ft, int freely);
+int aed_new_at(aed *e, const aed_spot *s);
+
+/* When they join. The one in the row gets that time and all others chosen move
+ * by as much, from where they were when it began: one step until aed_seal. */
+int aed_shift_time(aed *e, size_t row, int seconds);
+int aed_spread(aed *e, int first_s, int every_s);              /* those chosen, one after another; typing: one step */
 
 /* On the map. */
 enum { AED_D_NONE = 0, AED_D_WAIT, AED_D_MOVE, AED_D_TURN, AED_D_PAN };
@@ -266,6 +282,8 @@ void aed_check(aed *e);
 int aed_fix_label(const aed *e, const sbx_issue *i, char *label, size_t cap); /* 0 nothing, 1 does it, 2 leads there */
 int aed_fix(aed *e, const sbx_issue *i);
 int aed_fix_all(aed *e);
+int aed_fix_kind(aed *e, int code); /* those of one kind, SBX_I_* */
+int aed_issue_col(int code);        /* the cell a problem is about: AED_C_* */
 
 /* ---- names and numbers ----------------------------------------------------------------------- */
 

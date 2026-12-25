@@ -113,6 +113,15 @@ void sbx_sim_free(sbx_sim *s);
 /* Load (or replace, only while there are no aircraft) the airport: copied.
  * 0, or -1 with a reason in err. */
 int sbx_sim_set_airport(sbx_sim *s, const sbx_apt *a, char *err, size_t cap);
+/* The same from the airport's file, in either format (native.h). Its bytes are
+ * kept: a session is saved with them. Without them (sbx_sim_set_airport)
+ * sbx_sim_save writes the airport anew, which takes long for a large one. */
+int sbx_sim_set_airport_file(sbx_sim *s, slice file, char *err, size_t cap);
+/* Move the airport of `from`, with its file, into s: no copying, so that another
+ * thread can prepare it in a simulation of its own. Refused while s has
+ * aircraft. s keeps everything else; `from` has no airport and no aircraft
+ * afterwards. 0, or -1 with a reason in err, and nothing has changed. */
+int sbx_sim_take_airport(sbx_sim *s, sbx_sim *from, char *err, size_t cap);
 const sbx_apt *sbx_sim_airport(const sbx_sim *s);   /* NULL: none yet */
 /* Add a scenario's aircraft to those there and pause, as TWRTrainer does.
  * Those with a delay come once it has passed. Returns how many were added
@@ -161,8 +170,12 @@ void sbx_sim_set_paused(sbx_sim *s, int paused);
 #define SBX_REWIND_S 900
 int sbx_sim_rewind(sbx_sim *s, int seconds);
 
-/* The whole session as text, airport included, and back: a session goes on
- * exactly where it was (paused). 0, or -1 (err: why). */
+/* The whole session as text, airport included, and back: it goes on exactly
+ * where it was, paused, without a past to rewind to. (With an airport that was
+ * not given as a file, taxi routes may be some centimetres off.) Loading checks
+ * everything first: -1 (err: why) and nothing has changed. Aircraft get new ids
+ * when s has given some already; those whose callsign is no longer free are
+ * left out, with a notice. */
 int sbx_sim_save(const sbx_sim *s, buf *out);
 int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap);
 

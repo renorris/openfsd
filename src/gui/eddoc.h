@@ -32,6 +32,7 @@ typedef struct {
     int (*dirty)(void *ud);
     unsigned long (*rev)(void *ud);
     void (*saved)(void *ud);
+    int (*changes)(void *ud);                                /* steps since then, -1 not known */
     const char *(*label)(void *ud, int redo);                /* what undo or redo would do, NULL */
     void (*undo)(void *ud, int redo);
     void (*suggest)(void *ud, char *out, size_t cap);        /* a name for a file of it: "EIDW" */
@@ -55,8 +56,13 @@ typedef struct {
     size_t ntext;
     char from[FL_PATH], from_name[FL_NAME];
     int asked_save;          /* the dialog open now is for the window's close */
+    int home;                /* it was opened from the server's library: saving puts it back there */
+    int saving;              /* ... and that is under way: what waits for it goes on after the answer */
+    unsigned long up_rev;    /* what of it was sent */
+    unsigned doc, up_doc;    /* counts the documents: an answer may come when another one is open */
     /* the server */
     char server[V2_SBX_FILENAME_MAX + 1]; /* its name there, "" as suggested */
+    char there[V2_SBX_FILENAME_MAX + 1];  /* the file in the library that is this document, "" none */
     uint32_t up, down, use;  /* commands on their way */
     int use_after;           /* the session gets it once it is there */
     char up_name[V2_SBX_FILENAME_MAX + 1], down_name[V2_SBX_FILENAME_MAX + 1];
@@ -88,7 +94,7 @@ float edd_offer(edd *d, struct nk_rect r);
 /* The window's side (sbw_tab). */
 int edd_file(edd *d, const char *path, const char *name, slice text);
 int edd_unsaved(edd *d, char *name, size_t cap);
-int edd_save(edd *d);        /* 0 saved, -1 not, 1 a dialog is open */
+int edd_save(edd *d);        /* 0 saved, -1 not, 1 a dialog is open, or the server has yet to answer */
 
 /* Do it when nothing would be lost by that: asks first if there are changes. */
 void edd_then(edd *d, void (*fn)(void *ud));

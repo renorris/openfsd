@@ -19,6 +19,7 @@
 
 static const char *shots;
 static char dir[400];
+static int others_text; /* names in it are not the test's: they may be too long */
 
 static void corpus_dir(const char *path);
 
@@ -26,6 +27,8 @@ static void shot(const char *name)
 {
     char z[600];
     CHECK(bn_cut_text() == 0);
+    if (!others_text)
+        CHECK(bn_dots() == 0);
     if (shots == NULL)
         return;
     snprintf(z, sizeof z, "%s/apt-%s.png", shots, name);
@@ -122,6 +125,15 @@ static void fill(const char *label, const char *text)
         bn_key(NK_KEY_BACKSPACE);
 }
 
+static int slice_find(slice in, const char *z)
+{
+    size_t i, n = strlen(z);
+    for (i = 0; i + n <= in.n; i++)
+        if (memcmp(in.p + i, z, n) == 0)
+            return 1;
+    return 0;
+}
+
 static void conf(char *out, size_t cap) { snprintf(out, cap, "%s/sweatbox.conf", dir); }
 
 /* ---- the workflows -------------------------------------------------------------------------- */
@@ -133,6 +145,8 @@ static void from_nothing(void)
     float x, y;
     sbx_apt a;
     const sbx_surface *q;
+    const sbv_view *v;
+    sbv_view seen;
     size_t n;
     conf(z, sizeof z);
     bn_open(1360, 860, 1.0f, z);
@@ -157,6 +171,7 @@ static void from_nothing(void)
     CHECK(bn_click_on("Begin"));
     CHECK(strcmp(doc()->icao, "EIYY") == 0);
     CHECK(model()->tool == APE_T_RUNWAY);
+    CHECK(bn_sees("New airport") && bn_sees("not saved yet"));
     shot("new-1-empty");
     click_at(-3000, 800);
     at(3000, 800, &x, &y);
@@ -166,6 +181,9 @@ static void from_nothing(void)
     CHECK(bn_sees("ft at 090\xc2\xb0 true"));
     click_at(3000, 800);
     CHECK(doc()->ns == 1 && doc()->s[0].kind == SBX_RUNWAY);
+    seen = *sbc_view(sbx_apt_map(sbw_tab_state(bn_w, SBW_AIRPORT)));
+    CHECK(seen.ppf * 6000.0 > 600.0); /* it fills the map */
+    shot("new-2b-fitted");
     CHECK(strcmp(doc()->s[0].name, "9") == 0 || strcmp(doc()->s[0].name, "09") == 0);
     /* a parallel taxiway with an end on the runway, and a stub across */
     bn_type("t");
@@ -182,6 +200,8 @@ static void from_nothing(void)
     bn_key(NK_KEY_ENTER);
     q = named(SBX_TAXIWAY, "A");
     CHECK(q != NULL && q->npt == 4);
+    v = sbc_view(sbx_apt_map(sbw_tab_state(bn_w, SBW_AIRPORT)));
+    CHECK(fabs(v->ppf / seen.ppf - 1.0) < 1e-6 && fabs(v->cx - seen.cx) < 1.0 && fabs(v->cy - seen.cy) < 1.0); /* and stays */
     CHECK(q != NULL && sbx_dist_ft(q->pt[3], doc()->s[0].pt[1]) < 1.0);
     click_at(0, 800);
     click_at(0, -200);
@@ -236,6 +256,7 @@ static void from_nothing(void)
     bn_key(NK_KEY_ENTER);
     bn_wait(0.3);
     CHECK(!ape_dirty(model()));
+    CHECK(bn_count("saved") == 1 && bn_count("EIYY.airport.json") == 1);
     CHECK(read_file("EIYY.airport.json", &a) == 0 && same(&a, doc()));
     sbx_apt_free(&a);
     CHECK(sbw_closed(bn_w) == 0);
@@ -258,6 +279,7 @@ static void panel_fields(void)
     fill("Name", "B");
     bn_key(NK_KEY_ENTER);
     CHECK(named(SBX_TAXIWAY, "A") == NULL); /* now a part of B */
+    CHECK(bn_count("1 change") == 1);
     bn_key(NK_KEY_TEXT_UNDO);
     CHECK(named(SBX_TAXIWAY, "A") != NULL);
     fill("Name", "10L");
@@ -467,34 +489,361 @@ static void unsaved(void)
     bn_close();
 }
 
-/* All panels at several sizes and scales. */
+/* The library: open from it, save back to it, close, and into the session. */
+static void library(void)
+{
+    buf b;
+    size_t n;
+    const char *z;
+    bn_open(1360, 860, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(3);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(desk_apt(1), &b) == 0);
+    desk_shelve(V2_SBX_F_AIRPORT, "EIZZ", b.p, b.len);
+    buf_free(&b);
+    bn_frames(3);
+    sbw_go(bn_w, SBW_AIRPORT);
+    bn_frames(3);
+    shot("library-begin");
+    CHECK(bn_click_on("From the server"));
+    CHECK(bn_sees("EICK"));
+    shot("library-menu");
+    CHECK(bn_click_on("EIZZ"));
+    bn_wait(0.5);
+    CHECK(doc()->ns == desk_apt(1)->ns && !ape_dirty(model()));
+    CHECK(bn_click_on("Airport"));
+    CHECK(bn_click_on("Made-up International"));
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_type("Changed here");
+    bn_chord('S', GK_MOD_CMD); /* back to where it is from, with what is still being typed */
+    bn_wait(0.5);
+    CHECK(strcmp(desk_last(), "(put) airport EIZZ") == 0);
+    CHECK(!ape_dirty(model()));
+    z = desk_shelf(V2_SBX_F_AIRPORT, "EIZZ", &n);
+    CHECK(z != NULL && slice_find(slice_make(z, n), "Changed here"));
+    /* the server says no: it is still unsaved, and says why */
+    CHECK(bn_click_on("Changed here"));
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_type("Again");
+    desk_refuse("(put)", "The library is full.");
+    CHECK(bn_click_on("Save"));
+    bn_wait(0.5);
+    CHECK(ape_dirty(model()) && bn_sees("The library is full."));
+    shot("library-refused");
+    /* closing: Save, and it closes once the server has it */
+    sbw_close(bn_w);
+    bn_wait(0.5);
+    CHECK(!sbw_closed(bn_w));
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(sbw_closed(bn_w));
+    z = desk_shelf(V2_SBX_F_AIRPORT, "EIZZ", &n);
+    CHECK(z != NULL && slice_find(slice_make(z, n), "Again"));
+    bn_close();
+    /* into the session in one step, under a name of its own */
+    bn_open(1360, 860, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(3);
+    sbw_go(bn_w, SBW_AIRPORT);
+    bn_frames(3);
+    eizz();
+    CHECK(bn_click_on("File"));
+    shot("file-menu");
+    CHECK(bn_click_on("Use in the session"));
+    bn_wait(0.5);
+    CHECK(bn_sees("Replace the file on the server?") == 0); /* it is from there */
+    CHECK(strcmp(desk_line(-2), "(put) airport EIZZ") == 0 && strcmp(desk_last(), "airport EIZZ") == 0);
+    CHECK(sbw_tab_shown(bn_w) == SBW_CONTROL);
+    bn_close();
+}
+
+/* The file dialog, and what TWRTrainer's format loses. */
+static void files(void)
+{
+    char z[600];
+    buf b;
+    sbx_apt a;
+    sbx_apt was;
+    conf(z, sizeof z);
+    bn_open(1000, 700, 1.0f, z);
+    sbw_go(bn_w, SBW_AIRPORT);
+    bn_frames(3);
+    if (bn_sees("Throw away")) {
+        CHECK(bn_click_on("Throw away"));
+        bn_wait(0.5);
+        bn_key(NK_KEY_ENTER);
+        bn_frames(3);
+    }
+    CHECK(!bn_sees("Bring it back"));
+    eizz();
+    sbx_apt_init(&was);
+    CHECK(sbx_apt_copy(&was, doc()) == 0);
+    CHECK(bn_click_on("File"));
+    CHECK(bn_click_on("Export for TWRTrainer..."));
+    CHECK(bn_sees("Your own file stays as it is."));
+    bn_wait(0.5);
+    shot("export-lost");
+    bn_key(NK_KEY_ENTER);
+    bn_frames(3);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    snprintf(z, sizeof z, "%s/old", dir);
+    bn_type(z);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.3);
+    CHECK(same(doc(), &was));
+    CHECK(read_file("old.apt", &a) == 0 && a.ns == was.ns && a.nring == 0);
+    sbx_apt_free(&a);
+    /* open that one with the dialog: saving it makes a new file beside it */
+    bn_chord('O', GK_MOD_CMD);
+    bn_frames(3);
+    others_text = 1; /* TWRTrainer's airlines are more than the field shows */
+    snprintf(z, sizeof z, "%s/old.apt", dir);
+    bn_type(z);
+    shot("open-dialog");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(doc()->nring == 0 && doc()->ns == was.ns);
+    CHECK(bn_sees("old.apt"));
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(gft_read(z, SBX_FILE_MAX, &b) == 0);
+    bn_click_on("Airport");
+    fill("Name", "New name");
+    bn_chord('S', GK_MOD_CMD);
+    bn_frames(3);
+    shot("saved-beside");
+    CHECK(bn_sees("Save the airport") && bn_sees("EIYY.airport.json")); /* never over the .apt */
+    bn_wait(0.5);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.3);
+    CHECK(bn_sees("old.airport.json"));
+    CHECK(read_file("old.airport.json", &a) == 0 && strcmp(a.name, "New name") == 0);
+    sbx_apt_free(&a);
+    {
+        buf c;
+        buf_init(&c, SBX_FILE_MAX);
+        CHECK(gft_read(z, SBX_FILE_MAX, &c) == 0 && c.len == b.len && memcmp(c.p, b.p, b.len) == 0);
+        buf_free(&c);
+    }
+    others_text = 0;
+    buf_free(&b);
+    sbx_apt_free(&was);
+    bn_close();
+}
+
+/* Leave out the points of a section of an .apt between its first and its last. */
+static void thin_out(buf *b, const char *section)
+{
+    char *p = b->p, *end = b->p + b->len, *from, *to, *line;
+    size_t n = strlen(section);
+    while (p + n < end && memcmp(p, section, n) != 0)
+        p++;
+    CHECK(p + n < end);
+    if (p + n >= end)
+        return;
+    from = memchr(p + n, '\n', (size_t)(end - p) - n); /* the first point */
+    from = from != NULL ? memchr(from + 1, '\n', (size_t)(end - from) - 1u) : NULL;
+    CHECK(from != NULL);
+    if (from == NULL)
+        return;
+    for (to = line = ++from; line < end && *line != '\r' && *line != '\n';) {
+        to = line; /* the last one so far */
+        while (line < end && *line++ != '\n')
+            ;
+    }
+    memmove(from, to, (size_t)(end - to));
+    b->len -= (size_t)(to - from);
+}
+
+/* The list of problems: a click shows where, a button repairs. */
+static void problems(void)
+{
+    char z[200];
+    buf b;
+    size_t before;
+    sbx_apt a;
+    sbx_apt_init(&a);
+    CHECK(sbx_apt_copy(&a, desk_apt(1)) == 0);
+    a.magvar = -3.0; /* the wrong way round */
+    for (before = 0; before < a.ns; before++)
+        if (strcmp(a.s[before].name2, "01") == 0)
+            gw_copy(a.s[before].name2, sizeof a.s[before].name2, "1"); /* as this format wants it */
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_apt_write(&a, &b, NULL) == 0);
+    sbx_apt_free(&a);
+    thin_out(&b, "[TAXIWAY A]"); /* no points where the others meet it: only an .apt can be so */
+    bn_open(1000, 700, 1.0f, "");
+    sbw_go(bn_w, SBW_AIRPORT);
+    bn_frames(3);
+    sbw_open_text(bn_w, SBW_AIRPORT, "EIZZ.apt", buf_slice(&b));
+    buf_free(&b);
+    bn_wait(0.5);
+    CHECK(bn_click_on("Problems"));
+    bn_frames(3);
+    before = model()->issues.n;
+    CHECK(before > 0);
+    shot("problems-1");
+    { /* one row for all of a kind, which opens, and a button for them all that leaves the others alone */
+        int crossings = 0, others = 0, after = 0;
+        size_t i;
+        bn_text t;
+        for (i = 0; i < model()->issues.n; i++) {
+            crossings += model()->issues.v[i].code == SBX_I_CROSSING;
+            others += model()->issues.v[i].code != SBX_I_CROSSING;
+        }
+        CHECK(crossings >= 3 && others > 0);
+        snprintf(z, sizeof z, "%d crossings without a point", crossings);
+        CHECK(bn_find(z, 1, 0, &t));
+        CHECK(bn_count("Connect") == 0);
+        CHECK(bn_click_on(z));
+        bn_frames(3);
+        CHECK(bn_count("Connect") > 0);
+        shot("problems-open");
+        CHECK(bn_click_on(z));
+        bn_frames(3);
+        CHECK(bn_count("Connect") == 0);
+        CHECK(bn_click_on("Connect all"));
+        bn_wait(0.5);
+        for (i = 0; i < model()->issues.n; i++)
+            after += model()->issues.v[i].code == SBX_I_CROSSING;
+        CHECK(after == 0 && doc()->magvar == -3.0 && model()->npast == 1);
+        bn_key(NK_KEY_TEXT_UNDO);
+        bn_wait(0.5);
+    }
+    CHECK(bn_click_on("Fix all"));
+    bn_wait(0.5);
+    CHECK(model()->issues.n < before);
+    CHECK(model()->npast == 1); /* one step */
+    shot("problems-2");
+    bn_key(NK_KEY_TEXT_UNDO);
+    bn_wait(0.5);
+    CHECK(model()->issues.n == before);
+    bn_close();
+}
+
+static void click_on(sbx_kind k, const char *name)
+{
+    const sbx_surface *q = named(k, name);
+    double x, y, x1, y1;
+    const sbc *c = sbx_apt_map(sbw_tab_state(bn_w, SBW_AIRPORT));
+    CHECK(q != NULL);
+    if (q == NULL)
+        return;
+    sbv_screen(sbc_view(c), sbc_xy(c, q->pt[0]), &x, &y);
+    sbv_screen(sbc_view(c), sbc_xy(c, q->pt[q->npt > 1 ? 1 : 0]), &x1, &y1);
+    bn_click((float)(x + 0.35 * (x1 - x)), (float)(y + 0.35 * (y1 - y)));
+    bn_wait(0.6);
+    CHECK(ape_touched(model(), (int)(named(k, name) - doc()->s)) != 0);
+    if (!ape_touched(model(), (int)(named(k, name) - doc()->s)))
+        fprintf(stderr, "  %s was not chosen by a click at %.0f,%.0f in %.0f x %.0f\n", name, x, y, sbc_view(c)->w, sbc_view(c)->h);
+}
+
+/* Every panel and every tool at every size and scale a window can have: no label is cut or ends in dots. */
 static void pictures(void)
 {
     static const struct {
         int w, h;
         float scale;
         const char *name;
-    } SIZES[] = {{1360, 860, 1.0f, "1360"}, {1000, 700, 1.0f, "1000"}, {1000, 700, 2.0f, "1000x2"}, {900, 560, 1.0f, "900"}};
+    } SIZES[] = {{1360, 860, 1.0f, "1360"}, {1000, 700, 1.0f, "1000"}, {1000, 700, 2.0f, "1000x2"}, {900, 560, 1.0f, "900"},
+                 {900, 560, 1.25f, "900x1.25"}, {900, 560, 1.5f, "900x1.5"}, {900, 560, 1.75f, "900x1.75"}, {1099, 600, 1.0f, "1099"},
+                 {2400, 1300, 1.0f, "2400"}};
     static const char *const PANEL[] = {"Airport", "List", "Problems", "Chosen"};
+    static const struct {
+        sbx_kind kind;
+        const char *name;
+    } CHOOSE[] = {{SBX_RUNWAY, "10L"}, {SBX_TAXIWAY, "K"}, {SBX_PARKING, "205"}, {SBX_HOLD, ""}};
     size_t i, k;
     for (i = 0; i < sizeof SIZES / sizeof SIZES[0]; i++) {
-        char z[60];
+        char z[80];
         bn_open(SIZES[i].w, SIZES[i].h, SIZES[i].scale, "");
         sbw_go(bn_w, SBW_AIRPORT);
         bn_frames(3);
         snprintf(z, sizeof z, "%s-0-begin", SIZES[i].name);
         shot(z);
         eizz();
-        snprintf(z, sizeof z, "%s-1-open", SIZES[i].name);
-        shot(z);
         for (k = 0; k < 4; k++) {
+            int down;
             bn_click_on(PANEL[k]);
             bn_frames(3);
-            snprintf(z, sizeof z, "%s-2-%s", SIZES[i].name, PANEL[k]);
+            snprintf(z, sizeof z, "%s-1-%s", SIZES[i].name, PANEL[k]);
+            shot(z);
+            bn_move((float)SIZES[i].w - 100.0f, (float)SIZES[i].h - 100.0f);
+            for (down = 0; down < 8; down++) { /* what is further down as well */
+                bn_wheel(-4.0f);
+                bn_frames(2);
+                CHECK(bn_cut_text() == 0 && bn_dots() == 0);
+            }
+        }
+        for (k = 0; k < 4; k++) {
+            const char *name = CHOOSE[k].name;
+            size_t j;
+            for (j = 0; j < doc()->ns && name[0] == '\0'; j++)
+                if (doc()->s[j].kind == CHOOSE[k].kind)
+                    name = doc()->s[j].name;
+            if (name[0] == '\0')
+                continue;
+            click_on(CHOOSE[k].kind, name);
+            snprintf(z, sizeof z, "%s-2-chosen-%u", SIZES[i].name, (unsigned)CHOOSE[k].kind);
+            shot(z);
+            if (k == 2) {
+                bn_hold(NK_KEY_SHIFT, 1);
+                click_on(SBX_PARKING, "105");
+                bn_hold(NK_KEY_SHIFT, 0);
+                snprintf(z, sizeof z, "%s-2-chosen-two", SIZES[i].name);
+                shot(z);
+            }
+        }
+        for (k = 0; k < 6; k++) {
+            static const char *const TOOL[] = {"t", "r", "p", "h", "w", "v"};
+            bn_type(TOOL[k]);
+            snprintf(z, sizeof z, "%s-3-tool-%s", SIZES[i].name, TOOL[k]);
             shot(z);
         }
+        bn_click_on("File");
+        snprintf(z, sizeof z, "%s-4-file", SIZES[i].name);
+        shot(z);
         bn_close();
     }
+}
+
+/* Names longer than their place are cut with an ellipsis, nowhere without. */
+static void long_names(void)
+{
+    buf b;
+    sbx_apt a;
+    size_t i;
+    sbx_apt_init(&a);
+    CHECK(sbx_apt_copy(&a, desk_apt(1)) == 0);
+    memset(a.name, 'W', sizeof a.name - 1u);
+    a.name[sizeof a.name - 1u] = '\0';
+    for (i = 0; i < a.ns; i++)
+        if (a.s[i].kind == SBX_PARKING) {
+            gw_copy(a.s[i].name, sizeof a.s[i].name, i % 2 ? "WWWWWWWWWWWWWWW" : a.s[i].name);
+            memset(a.s[i].airlines, 'W', sizeof a.s[i].airlines - 1u);
+            a.s[i].airlines[3] = ',';
+            a.s[i].airlines[sizeof a.s[i].airlines - 1u] = '\0';
+            break;
+        }
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(&a, &b) == 0);
+    sbx_apt_free(&a);
+    bn_open(900, 560, 1.0f, "");
+    others_text = 1;
+    sbw_go(bn_w, SBW_AIRPORT);
+    bn_frames(3);
+    sbw_open_text(bn_w, SBW_AIRPORT, "An airport with a name that is much longer than there is any room for in the bar at the top.airport.json", buf_slice(&b));
+    buf_free(&b);
+    bn_wait(0.5);
+    CHECK(bn_dots() > 0);
+    CHECK(bn_click_on("Airport"));
+    bn_frames(3);
+    shot("long-names");
+    CHECK(bn_click_on("List"));
+    bn_frames(3);
+    shot("long-list");
+    others_text = 0;
+    bn_close();
 }
 
 /* Every .apt and .airport.json of a directory (OPENFSD_SWEATBOX_CORPUS; not in
@@ -580,7 +929,9 @@ static void corpus_dir(const char *path)
 {
     char z[900];
     snprintf(z, sizeof z, "%s", path);
+    others_text = 1;
     (void)plat_list(z, corpus_file, z);
+    others_text = 0;
 }
 
 void airport_tab(const char *to)
@@ -595,6 +946,10 @@ void airport_tab(const char *to)
     panel_fields();
     by_hand();
     unsaved();
+    library();
+    files();
+    problems();
+    long_names();
     if (getenv("OPENFSD_SWEATBOX_CORPUS") != NULL)
         corpus_dir(getenv("OPENFSD_SWEATBOX_CORPUS"));
     (void)plat_remove_tree(dir);

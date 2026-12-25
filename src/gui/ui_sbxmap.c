@@ -459,7 +459,7 @@ static void add_at(ctl *t, const char *where, const char *label)
 static void half_miles(gm_str *s, double nm)
 {
     double v = floor(nm * 2.0 + 0.5) / 2.0;
-    v = v < 0.5 ? 0.5 : v;
+    v = v < 1.0 ? 1.0 : v; /* `add` takes no less */
     gm_str_fixed(s, v, v == floor(v) ? 0 : 1);
 }
 
@@ -522,7 +522,7 @@ static void add_mode(ctl *t)
                     continue;
                 best = d;
                 nm = floor(u * FINAL_NM * 2.0 + 0.5) / 2.0;
-                nm = nm < 0.5 ? 0.5 : nm;
+                nm = nm < 1.0 ? 1.0 : nm; /* `add` takes no less */
                 at.x = a.x + nm * NM * ux;
                 at.y = a.y + nm * NM * uy;
                 gw_copy(end, sizeof end, e ? r->name2 : r->name);
@@ -579,12 +579,17 @@ static void add_mode(ctl *t)
 
 /* ---- the map ------------------------------------------------------------------------------------ */
 
-static void banner(ctl *t, struct nk_rect r, const char *z, struct nk_color back, struct nk_color text)
+/* brief: the same in few words, for a small map. */
+static void banner(ctl *t, struct nk_rect r, const char *z, const char *brief, struct nk_color back, struct nk_color text)
 {
     const struct nk_user_font *f = t->f->f->small;
     float w = gw_text_w(f, z) + 24.0f;
     struct nk_rect b;
     char o[200];
+    if (w > r.w - 186.0f) {
+        z = brief;
+        w = gw_text_w(f, z) + 24.0f;
+    }
     w = w > r.w - 186.0f ? r.w - 186.0f : w;
     b = nk_rect(r.x + 10.0f, r.y + 10.0f, w, 24.0f);
     gw_fit(f, z, w - 20.0f, o, sizeof o);
@@ -722,17 +727,20 @@ void ctl_map(ctl *t, struct nk_rect r)
         sbc_fill(t->c, SBC_TOP, nk_rect(r.x + r.w - k, r.y, k, r.h), 0.0f, c);
     }
     if (taxi)
-        banner(t, r, "Taxi: click the way, a runway or a stand", nk_rgb(26, 54, 96), GW_TEXT);
+        banner(t, r, "Taxi: click the way, a runway or a stand", "Click the way", nk_rgb(26, 54, 96), GW_TEXT);
     else if (add)
         banner(t, r, t->add_how == ADD_STAND ? "Add: click a stand" : t->add_how == ADD_FINAL ? "Add: click a final"
-               : "Add: click where it comes in", nk_rgb(26, 54, 96), GW_TEXT);
+               : "Add: click where it comes in", t->add_how == ADD_STAND ? "Click a stand" : t->add_how == ADD_FINAL ? "Click a final"
+               : "Click where", nk_rgb(26, 54, 96), GW_TEXT);
     else if (t->apt == NULL)
-        banner(t, r, "No airport is loaded: Session, Airports", nk_rgb(60, 48, 20), GW_TEXT);
+        banner(t, r, "No airport is loaded: Session, Airports", "No airport", nk_rgb(60, 48, 20), GW_TEXT);
     else if (t->s->paused)
-        banner(t, r, "Paused: nothing moves", nk_rgb(70, 54, 18), GW_TEXT);
+        banner(t, r, "Paused: nothing moves", "Paused", nk_rgb(70, 54, 18), GW_TEXT);
     sbc_end(t->c);
     if (away.w > 0.0f)
         draw_away(t, r, away, away_z);
+    nk_fill_rect(nk_window_get_canvas(ctx), nk_rect(tools.x - 4.0f, tools.y - 4.0f, tools.w + 8.0f, tools.h + 8.0f), 6.0f,
+                 nk_rgba(12, 16, 22, 215));
     if (ctl_button(t, nk_rect(tools.x, tools.y, 58.0f, 26.0f), "Airport", "", SCT_PLAIN))
         sbc_fit_airport(t->c);
     if (ctl_button(t, nk_rect(tools.x + 62.0f, tools.y, 34.0f, 26.0f), "All", "", SCT_PLAIN))

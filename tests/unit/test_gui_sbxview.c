@@ -301,27 +301,27 @@ static void test_labels(void)
     sbv_placer_free(&p);
 }
 
-/* Labels that are shown together or not at all, and what is shown instead. */
-static void test_groups(void)
+/* A label that stays where it is: over what is there, and the others go around it. */
+static void test_fixed(void)
 {
     sbv_placer p;
-    sbv_label l[4];
-    sbv_rect view = {0, 0, 400, 300}, keep = {190, 90, 150, 60};
+    sbv_label l[3];
+    sbv_rect view = {0, 0, 400, 300}, keep = {90, 90, 80, 60};
     int i;
     sbv_placer_init(&p);
-    for (i = 0; i < 2; i++) {
-        int k;
-        for (k = 0; k < 3; k++) {
-            label(&l[k], (uint64_t)k + 1, 40, 60.0f + 90.0f * (float)k, 120);
-            l[k].group = 1;
+    for (i = 0; i < 3; i++) {
+        label(&l[0], 1, 1000, 100, 120); /* more important, but not fixed */
+        label(&l[1], 2, 2000, 100, 120);
+        l[1].fixed = 1;
+        label(&l[2], 3, 10, 300, 120);
+        sbv_place(&p, l, 3, view, &keep, 1);
+        T_ASSERT(l[1].slot == 0);
+        T_ASSERT(l[2].slot >= 0);
+        if (l[0].slot >= 0) {
+            float x = l[0].place[l[0].slot].x, y = l[0].place[l[0].slot].y;
+            T_ASSERT(x >= l[1].place[0].x + l[1].w || x + l[0].w <= l[1].place[0].x || y >= l[1].place[0].y + l[1].h ||
+                     y + l[0].h <= l[1].place[0].y);
         }
-        label(&l[3], 9, 41, 100, 250);
-        l[3].instead = 1;
-        sbv_place(&p, l, 4, view, &keep, i == 0 ? 0 : 1);
-        T_ASSERT((l[0].slot >= 0) == (i == 0));
-        T_ASSERT((l[1].slot >= 0) == (i == 0));
-        T_ASSERT((l[2].slot >= 0) == (i == 0));
-        T_ASSERT((l[3].slot >= 0) == (i == 1));
     }
     sbv_placer_free(&p);
 }
@@ -350,8 +350,8 @@ void suite_gui_sbxview(void)
     test_triangles();
     T_CASE("sbxview: labels");
     test_labels();
-    T_CASE("sbxview: groups of labels");
-    test_groups();
+    T_CASE("sbxview: a label that stays");
+    test_fixed();
     T_CASE("sbxview: bands");
     test_bands();
 }
