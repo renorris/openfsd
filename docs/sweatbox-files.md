@@ -81,7 +81,7 @@ Only `format` and `version` have to be there. The rest can be left out, and this
 | `pattern.altitude` | of the traffic pattern | 1000 ft above the field |
 | `pattern.size` | from the runway to the downwind leg | 1 |
 | `climb.props`, `climb.jets` | what departures climb to until they are told another altitude | 3000, 5000 |
-| `callsigns.jets`, `callsigns.turboprops` | airlines that fly here, for aircraft that the sweatbox makes up | a list of airlines from all over the world |
+| `callsigns.jets`, `callsigns.turboprops` | airlines that fly here, up to 128, for aircraft that the sweatbox makes up | a list of airlines from all over the world |
 | `callsigns.registration` | what the registrations of light aircraft begin with | `N` |
 | `frequencies` | up to 24 of `{"name": "Tower", "mhz": "118.600"}`, for information. `mhz` is text, so that no zero is lost | none |
 | `runways`, `taxiways`, `holds`, `stands` | the ground, below | none |
@@ -126,7 +126,7 @@ from the runway.
 | `heading` | where the nose points, true | away from the nearest taxiway |
 | `size` | the largest aircraft that fits, by ICAO's code letter, `A` to `F` | any |
 | `use` | `airline`, `cargo`, `general aviation`, `military` or `helicopter` | anybody's |
-| `airlines` | who parks here | anybody |
+| `airlines` | who parks here, up to 16 | anybody |
 | `notes` | for people | none |
 
 `size`, `use` and `airlines` decide where [`departures`](sweatbox-commands.md#adding-aircraft) puts aircraft. An
@@ -193,10 +193,10 @@ they are spoken.
 | Member | | When it is missing |
 |---|---|---|
 | `format`, `version` | `openfsd scenario` and `1`, as for airports | as for airports |
-| `title` | for people | none |
+| `title` | for people, up to 255 characters | none |
 | `airport` | the airport it is for: its code, or a whole airport (`{"format": "openfsd airport", ...}`), so that one file is enough | the airport that is loaded |
 | `briefing` | for the instructor: text, or a list of lines | none |
-| `aircraft` | up to 4000, in the order they are listed. An entry with nothing but `notes` is a heading | none |
+| `aircraft` | up to 4000, in the order they are listed. An entry with `notes`, and nothing that belongs to an aircraft, is a heading | none |
 
 An aircraft:
 
@@ -213,7 +213,7 @@ An aircraft:
 | `transponder` | `normal` or `standby` | `standby` on a stand and at a position without an altitude, `normal` everywhere else |
 | `after` | seconds after the scenario was added until it appears. While the session is paused they do not pass | 0: it is there at once |
 | `do` | up to 16 [commands](sweatbox-commands.md) that it gets as soon as it is there, as an instructor would type them | none |
-| `notes` | for the instructor, one line | none |
+| `notes` | for the instructor, one line of up to 511 characters | none |
 
 ### Places
 
@@ -265,13 +265,15 @@ older openfsd loses nothing of what a newer one wrote. `version` goes up only wh
 wrong.
 
 **openfsd always writes a file in the same way**, with a stand or a hold on one line, in the order they were in. A
-small change to an airport is a small diff, which makes these files good to keep under version control. What says
-nothing is not written: a displacement of 0, or squawk 1200.
+small change to an airport is a small diff, which makes these files good to keep under version control. What was left
+out stays out: openfsd works out an altitude or a heading that a file does not have, but never writes it as if somebody
+had said it. What says nothing is not written either: a displacement of 0, or squawk 1200. Only when a file would be
+larger than 1 MB like that, it gets one aircraft, stand or taxiway to a line, and no blanks between the values.
 
 ## What is checked
 
-Reading is lenient. An entry that cannot be used is left out, and the answer says why, with its line. Then the
-whole is checked, and what is doubtful is a warning: the file is used as it is.
+Reading is lenient. An entry that cannot be used is left out, a text that is too long is cut, and the answer says so,
+with the line. Then the whole is checked, and what is doubtful is a warning: the file is used as it is.
 
 - **Airports**: names that are there twice or cannot be said in a command; taxiways and runways that meet nothing, or
   end just short of another; a runway whose number does not fit its direction, or whose ends are not opposite; a
@@ -372,6 +374,7 @@ When openfsd writes one of TWRTrainer's files, it says what did not fit. Aircraf
 | `title`, `briefing` | comments at the top |
 | A place by name | coordinates, altitude, speed and heading |
 | `after`, `do` | the two additions, which only openfsd understands |
+| An aircraft whose altitude was left out | the field's altitude, or 0 if its airport is not there |
 | Colons in routes and remarks | blanks |
 | Members openfsd does not know | left out |
 

@@ -467,9 +467,12 @@ static DWORD WINAPI watch(void *arg)
 {
     DWORD tid = (DWORD)(ULONG_PTR)arg, moved = GetTickCount();
     HANDLE t = OpenThread(SYNCHRONIZE, FALSE, tid);
+    HWND at = win();
     FILE *to = fopen(beside("stuck.txt").c_str(), "w");
     int seen = *D->ticks;
-    while (to != NULL && t != NULL && WaitForSingleObject(t, 20) == WAIT_TIMEOUT)
+    while (to != NULL && t != NULL && WaitForSingleObject(t, 5) == WAIT_TIMEOUT) {
+        if (D->open == NULL) // its timer, which may come at any moment of the end, comes at all of them
+            PostMessageW(at, WM_TIMER, 1, 0);
         if (*D->ticks != seen) {
             seen = *D->ticks;
             moved = GetTickCount();
@@ -477,6 +480,7 @@ static DWORD WINAPI watch(void *arg)
             where_all_are(tid, to);
             break;
         }
+    }
     if (to != NULL)
         fclose(to);
     return 0;
@@ -748,43 +752,6 @@ static bool dialog_open(void)
     return press(OSW_AIRPORT_UPLOAD) && until([] { return top(L"#32770", win()) != NULL; }, 20000);
 }
 
-// How a file dialog takes a message that ends its thread, sent once and sent again and again: a question to
-// Windows, not to the adapter, which does not do that. So these are notes, and nothing here is a failure.
-static void quits(void)
-{
-    int stuck = 0;
-    for (int i = 0; i < 40; i++) {
-        bool again = i % 2 != 0;
-        DWORD delay = (DWORD)(i / 2) * 50;
-        if (!until([] { return win() != NULL && rows() == 3; }, 1000) && !(open_window() && until([] { return rows() == 3; })))
-            break;
-        if (!dialog_open())
-            break;
-        Sleep(delay);
-        DWORD tid = GetWindowThreadProcessId(win(), NULL), t0 = GetTickCount(), took;
-        HANDLE t = OpenThread(SYNCHRONIZE, FALSE, tid);
-        PostThreadMessageW(tid, WM_QUIT, 0, 0);
-        while (WaitForSingleObject(t, 10) == WAIT_TIMEOUT && GetTickCount() - t0 < 1500)
-            if (again)
-                PostThreadMessageW(tid, WM_QUIT, 0, 0);
-        took = GetTickCount() - t0;
-        if (WaitForSingleObject(t, 0) == WAIT_TIMEOUT) {
-            fprintf(D->out, "note.stuck, quit %s after %lu ms\n", again ? "again and again" : "once", delay);
-            if (stuck++ < 2)
-                where_all_are(tid, D->out);
-            else
-                where_is(tid, D->out);
-            WaitForSingleObject(t, 8000);
-            took = GetTickCount() - t0;
-        }
-        fprintf(D->out, "note.quit %s after %lu ms: %s, %lu ms\n", again ? "again and again" : "once", delay,
-                WaitForSingleObject(t, 0) == WAIT_OBJECT_0 ? "it ended" : "IT DID NOT END", took);
-        fflush(D->out);
-        CloseHandle(t);
-    }
-    say("asked", true);
-}
-
 // ---- with a server -----------------------------------------------------------
 
 static bool file_there(int upload_part, int list_part, const char *file, const char *name)
@@ -873,8 +840,6 @@ DWORD WINAPI drive_run(void *arg)
             D->fail();
             say("the adapter fails: it closes", until([] { return win() == NULL; }, 2000));
             say("and the entries go", until([] { return !offered_now() && !offered_in_bar(); }, 4000));
-        } else if (strcmp(D->mode, "sweatbox-quits") == 0) {
-            quits();
         } else if (strncmp(D->mode, "sweatbox-dialog", 15) == 0) { // and after it how long, in ms
             say("a file dialog is open when the client ends", dialog_open());
             CloseHandle(CreateThread(NULL, 0, watch, (void *)(ULONG_PTR)GetWindowThreadProcessId(win(), NULL), 0, NULL));

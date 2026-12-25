@@ -32,7 +32,7 @@
 
 #define SAVE_HEAD "openfsd sweatbox session "
 #define SAVE_VERSION 1
-#define FAR_OUT (2.0 * FAR_FT)
+#define FAR_OUT 1e9 /* ft: more than all the way round. An airport's file can have a point anywhere */
 #define MS_MAX 3000000000u /* 34 days */
 #define ID_MAX 1000000000u
 
@@ -269,7 +269,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     static const char *const cmd[SBX_AIR_MAX_DO] = {"do0", "do1", "do2",  "do3",  "do4",  "do5",  "do6",  "do7",
                                                     "do8", "do9", "do10", "do11", "do12", "do13", "do14", "do15"};
     size_t i;
-    int n = (int)d->ncmd;
+    int n = (int)d->ncmd, unsaid = sbx_acdef_unsaid(d, SBX_AC_UNSAID);
     f_u32(f, "at", &w->at_ms, UINT32_MAX);
     f_int(f, "told", &w->told, 0, 1);
     f_str(f, "callsign", d->callsign, sizeof d->callsign);
@@ -296,6 +296,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     f_int(f, "have.speed", &d->have_speed, 0, 1);
     f_int(f, "have.heading", &d->have_heading, 0, 1);
     f_str(f, "note", d->note, sizeof d->note);
+    f_int(f, "unsaid", &unsaid, 0, SBX_AC_UNSAID); /* older ones have none: then all was said */
     f_dyn(f, "extra", &d->extra, 1);
     f_int(f, "do", &n, 0, (int)SBX_AIR_MAX_DO);
     for (i = 0; i < (size_t)n; i++) {
@@ -309,6 +310,10 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
             }
             d->ncmd = i + 1u;
         }
+    }
+    if (f->out == NULL) {
+        d->unsaid = unsaid | SBX_AC_WORKED_OUT;
+        sbx_acdef_leave_open(d, unsaid);
     }
     d->resolved = 1;
 }
@@ -338,9 +343,9 @@ static void rec_dubins(io *f, dubins *d)
     f_int(f, "path.d1", &d->d1, -1, 1);
     f_int(f, "path.d2", &d->d2, -1, 1);
     f_dbl(f, "path.a1", &d->a1, 0.0, 720.0);
-    f_dbl(f, "path.len", &d->len, 0.0, 2.0 * FAR_OUT);
+    f_dbl(f, "path.len", &d->len, 0.0, 4.0 * FAR_OUT);
     f_dbl(f, "path.a2", &d->a2, 0.0, 720.0);
-    f_dbl(f, "path.total", &d->total, 0.0, 1e8);
+    f_dbl(f, "path.total", &d->total, 0.0, 4.0 * FAR_OUT);
 }
 
 /* What the aircraft is, was told, and does. What others read is worked out from it. */
@@ -427,7 +432,7 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_int(f, "spot", &c->spot, -1, ns - 1);
     if (c->nav == NAV_PATH)
         rec_dubins(f, &c->path);
-    f_dbl(f, "path.s", &c->path_s, 0.0, 1e8);
+    f_dbl(f, "path.s", &c->path_s, 0.0, 4.0 * FAR_OUT);
     f_int(f, "man", &c->man, MAN_NONE, MAN_S);
     f_int(f, "man.dir", &c->man_dir, -1, 1);
     f_dbl(f, "man.left", &c->man_left, -360.0, 1e6);
@@ -621,9 +626,12 @@ static const char *check_ac(const sbx_sim *s, const ac *c)
     const net *g = &s->g;
     const sbx_ac *p = &c->pub;
     size_t i, n = strlen(p->callsign);
+    sbx_pt at = sbx_from_xy(&g->pl, c->p);
     int air = p->st == SBX_ST_DEPARTING || p->st == SBX_ST_FLYING || (p->st >= SBX_ST_UPWIND && p->st <= SBX_ST_FINAL);
     if (p->id == 0 || (s->st.n > 1u && p->id <= s->st.a[s->st.n - 2u].pub.id))
         return "id";
+    if (fabs(at.lat) > 90.0 || fabs(at.lon) > 360.0)
+        return "x";
     if (n < 2)
         return "callsign";
     for (i = 0; i < n; i++)

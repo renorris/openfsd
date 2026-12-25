@@ -60,6 +60,7 @@ struct sbw {
     double conf_at;
     int conf_tries;
     char *used[FILEBOX_RECENT]; /* files used since it was written, the last one first */
+    char *gone[FILEBOX_RECENT]; /* files to forget when it is written next, the last one first */
     /* closing */
     int closing, closing_tab, closed;
     /* airports */
@@ -141,7 +142,8 @@ static int read_file(const char *path, buf *out)
 }
 
 /* A file was opened or saved: it is the first of the recent ones. */
-static void used(sbw *w, const char *path)
+/* path to the front of the list, or out of it. */
+static void path_put(char *list[FILEBOX_RECENT], const char *path)
 {
     size_t n = strlen(path);
     char *z = n > 0 && n < FL_PATH ? malloc(n + 1u) : NULL;
@@ -149,12 +151,31 @@ static void used(sbw *w, const char *path)
     if (z == NULL)
         return;
     memcpy(z, path, n + 1u);
-    for (i = 0; i < FILEBOX_RECENT - 1 && w->used[i] != NULL && strcmp(w->used[i], path) != 0; i++)
+    for (i = 0; i < FILEBOX_RECENT - 1 && list[i] != NULL && strcmp(list[i], path) != 0; i++)
         ;
-    free(w->used[i]);
+    free(list[i]);
     for (; i > 0; i--)
-        w->used[i] = w->used[i - 1];
-    w->used[0] = z;
+        list[i] = list[i - 1];
+    list[0] = z;
+}
+
+static void path_drop(char *list[FILEBOX_RECENT], const char *path)
+{
+    int i, k = 0;
+    for (i = 0; i < FILEBOX_RECENT; i++) {
+        char *z = list[i];
+        list[i] = NULL;
+        if (z != NULL && strcmp(z, path) == 0)
+            free(z);
+        else if (z != NULL)
+            list[k++] = z;
+    }
+}
+
+static void used(sbw *w, const char *path)
+{
+    path_put(w->used, path);
+    path_drop(w->gone, path);
     filebox_recent_add(w->fb, path);
     sbw_conf_set(w, "dir", filebox_dir(w->fb));
     w->conf_dirty = 1;
@@ -216,6 +237,9 @@ static int conf_read(const char *path, conf *c, int *n, char *recent[FILEBOX_REC
 static void recents(sbw *w, char *recent[FILEBOX_RECENT])
 {
     int i;
+    for (i = 0; i < FILEBOX_RECENT; i++)
+        if (w->gone[i] != NULL)
+            path_drop(recent, w->gone[i]);
     for (i = FILEBOX_RECENT - 1; i >= 0; i--)
         if (recent[i] != NULL)
             filebox_recent_add(w->fb, recent[i]);
@@ -272,6 +296,9 @@ static int conf_write(sbw *w, int whole)
             (void)conf_put(c, &n, w->c[i].key, w->c[i].value);
     /* the dialog's own list stays as it is: it may be open, and its rows are numbers in it */
     for (i = 0; i < FILEBOX_RECENT; i++)
+        if (w->gone[i] != NULL)
+            path_drop(recent, w->gone[i]);
+    for (i = 0; i < FILEBOX_RECENT; i++)
         nl = listed(list, nl, w->used[i]);
     for (i = 0; i < FILEBOX_RECENT; i++)
         nl = listed(list, nl, there == 1 ? recent[i] : filebox_recent(w->fb, i));
@@ -314,7 +341,8 @@ static void conf_save(sbw *w)
         w->c[i].mine = 0;
     for (i = 0; i < FILEBOX_RECENT; i++) {
         free(w->used[i]);
-        w->used[i] = NULL;
+        free(w->gone[i]);
+        w->used[i] = w->gone[i] = NULL;
     }
 }
 
@@ -428,6 +456,14 @@ int sbw_load(sbw *w, const char *path, buf *out)
     return 0;
 }
 
+void sbw_forget(sbw *w, const char *path)
+{
+    path_drop(w->used, path);
+    path_put(w->gone, path);
+    filebox_recent_drop(w->fb, path);
+    w->conf_dirty = 1;
+}
+
 int sbw_store(sbw *w, const char *path, const char *data, size_t n)
 {
     int rc = plat_save(path, data, n);
@@ -470,9 +506,10 @@ static void open_path(sbw *w, const char *path, int dropped)
     if (sbw_load(w, path, &b) == 0) {
         slice text = slice_make(b.p != NULL ? b.p : "", b.len);
         tab = tab_of(text);
-        if (tab < 0)
+        if (tab < 0) {
+            sbw_forget(w, path);
             say_file(w, SBW_ERROR, "", path, " is neither an airport nor a scenario.");
-        else if (!(dropped && w->tab == SBW_CONTROL && sbw_can_send(w) && tabs[SBW_CONTROL]->file != NULL &&
+        } else if (!(dropped && w->tab == SBW_CONTROL && sbw_can_send(w) && tabs[SBW_CONTROL]->file != NULL &&
                    tabs[SBW_CONTROL]->file(w->t[SBW_CONTROL], path, fl_leaf(path, plat_is_windows()), text)))
             open_in(w, tab, path, fl_leaf(path, plat_is_windows()), text);
     }
@@ -787,6 +824,24 @@ const char *sbw_dir(const sbw *w) { return w->dir; }
 
 /* ---- the window ----------------------------------------------------------------------- */
 
+/* What a crash left is in a tab that may not be the one in front. */
+static void say_waits(sbw *w)
+{
+    char z[200];
+    gm_str s;
+    int i, n = 0;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_puts(&s, "This window did not close properly the last time. What was not saved then is in the tab ");
+    for (i = 0; i < SBW_TABS; i++)
+        if (tabs[i]->waits != NULL && tabs[i]->waits(w->t[i])) {
+            gm_str_puts(&s, n++ > 0 ? " and in " : "");
+            gm_str_puts(&s, tabs[i]->name);
+        }
+    gm_str_putc(&s, '.');
+    if (n > 0)
+        sbw_say(w, SBW_WARN, z);
+}
+
 sbw *sbw_new(const sbw_host *h, const char *conf_path)
 {
     sbw *w = calloc(1, sizeof *w);
@@ -812,6 +867,7 @@ sbw *sbw_new(const sbw_host *h, const char *conf_path)
         sbw_free(w);
         return NULL;
     }
+    say_waits(w);
     return w;
 }
 
@@ -829,6 +885,7 @@ void sbw_free(sbw *w)
         conf_save(w);
     }
     conf_free(w->c, w->nc, w->used);
+    conf_free(NULL, 0, w->gone);
     if (w->have_session_apt)
         sbx_apt_free(&w->session_apt);
     filebox_free(w->fb);
@@ -884,6 +941,8 @@ static void bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
             sbw_go(w, i);
         if (tabs[i]->unsaved != NULL && tabs[i]->unsaved(w->t[i], u, sizeof u))
             gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 3.0f, GW_WARN); /* not saved */
+        if (tabs[i]->waits != NULL && tabs[i]->waits(w->t[i]))
+            gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 4.0f, GW_ERR);
         x += tw + 4.0f;
     }
     switch (w->l.net) {

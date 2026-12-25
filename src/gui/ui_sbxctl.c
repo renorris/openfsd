@@ -1106,4 +1106,4 @@ static const char *const help[] = {
     "Ctrl+0, Ctrl+9", "Show the airport, or all aircraft",
     NULL};
 
-const sbw_tab sbx_tab_control = {"Control", ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll};
+const sbw_tab sbx_tab_control = {"Control", ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll, NULL};

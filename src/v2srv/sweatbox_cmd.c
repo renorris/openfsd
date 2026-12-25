@@ -858,6 +858,7 @@ static int d_close(ctx *x)
     sbt_init(&t);
     sbt_cat(&t, x->c->label, " closed the session.", (const char *)NULL);
     x->b->hush = x->c->id;
+    sb_lib_forget(x->b, x->ss);
     sb_sess_close(x->b, x->ss, t.s);
     x->b->hush = 0;
     x->ss = NULL;

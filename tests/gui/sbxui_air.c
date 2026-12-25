@@ -1363,6 +1363,8 @@ static void unsaved(void)
     CHECK(bn_click_on("Bring it back"));
     bn_wait(0.3);
     CHECK(aed_dirty(model()));
+    CHECK(aed_count(model()) == 2 && row_of("EIN555") == 1); /* also what was only being typed */
+    bn_key(NK_KEY_TEXT_UNDO);
     CHECK(aed_document(model(), &now) == 0);
     CHECK(same(&was, &now));
     sbx_air_free(&was);

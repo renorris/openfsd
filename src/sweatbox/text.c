@@ -31,15 +31,15 @@ static size_t seq_len(const unsigned char *p, size_t avail)
     return need;
 }
 
-char *sbxt_load(slice in, size_t *n, sbx_issues *issues)
+char *sbxt_load(slice in, size_t max, size_t *n, sbx_issues *issues)
 {
     const unsigned char *p = (const unsigned char *)in.p;
     size_t i, o = 0;
     char *out;
     *n = 0;
-    if (in.n > SBX_FILE_MAX) {
+    if (in.n > max) {
         sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "The file is too large: at most %u kB are read.",
-                      SBX_FILE_MAX / 1024u);
+                      (unsigned)(max / 1024u));
         return NULL;
     }
     if (in.n > 0 && memchr(in.p, '\0', in.n) != NULL) {

@@ -533,7 +533,7 @@ user takes part (a client set to Off sends nothing for P2P)."""),
         S("text", T(0, 1024), "The line."),
     ]),
     Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
-        S("id", "vu", "The transfer's number, counted with the commands; 0 in LIVE."),
+        S("id", "vu", "The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE."),
         S("op", "u8", "1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C)."),
         S("kind", "u8", "1 airport, 2 scenario, 3 saved session."),
         S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library."),

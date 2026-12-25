@@ -38,6 +38,7 @@
 #define SB_CMD_US_BURST 250000.0
 #define SB_IDLE_PAUSE_MS 120000   /* without any of its operators a session is paused */
 #define SB_IDLE_CLOSE_MS 3600000  /* and closed */
+#define SB_SAVE_AGAIN_MS 600000u /* one that nobody is in and that could not be saved: tried again */
 #define SB_CHAT_LINES 12u         /* of a long answer in a text window */
 #define SB_CHAT_WIDTH 180u        /* bytes of such a line */
 #define SB_SLOTS 1000u            /* places for files in the store, taken again after a file was deleted */
@@ -129,6 +130,10 @@ struct sb_sess {             /* a training session */
     v2_sbx_session rec;      /* as told last, for the first operator */
     uint64_t chg;            /* sbox.seq when rec changed */
     int was[16];             /* accounts that were in it, newest last */
+    uint8_t saving;          /* nobody is here any more: it is on its way to the library, then it closes */
+    uint8_t save_failed;     /* it did not get there: not before save_at again */
+    uint32_t save_at;
+    int kept;                /* 1 + the row it has in the database since a stop, 0: none */
     sb_sess *next;
 };
 
@@ -199,10 +204,10 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     unsigned nout;
     unsigned gets;           /* downloads being read from the store */
     struct {
-        uint32_t id;         /* 0: none */
+        uint32_t id;
         uint8_t kind;
         char name[V2_SBX_FILENAME_MAX + 1];
-        char *p;
+        char *p;             /* NULL: no upload is under way */
         size_t n, total;
         uint32_t t;
     } up;
@@ -233,6 +238,7 @@ struct v2s_sweatbox {
     v2srv *v;
     uint8_t ready;           /* the store was read */
     uint8_t on, stored_on;
+    uint32_t on_n;           /* how often it was switched on: what is read for the time before is dropped */
     uint8_t stopping;
     int min_rating;
     v2s_sess *desk;
@@ -360,6 +366,11 @@ void sb_lib_config(sbox *b, sb_client *c, const char *key, const char *value); /
 /* Running sessions at a stop, and back. */
 void sb_lib_put_away(sbox *b);
 void sb_lib_bring_back(sbox *b);
+/* Into its owner's library because nobody is here any more; sb_autosaved when
+ * it is there. -1: err has why not. */
+int sb_lib_autosave(sbox *b, sb_sess *ss, char *err, size_t cap);
+void sb_autosaved(sbox *b, uint32_t id, int ok, const char *err);
+void sb_lib_forget(sbox *b, sb_sess *ss); /* somebody closed it: its row goes too */
 size_t sb_lib_count(const sbox *b, size_t *bytes);
 
 typedef struct sb_job sb_job;
@@ -398,8 +409,15 @@ struct sb_job {              /* on a worker: it touches nothing else */
         sb_sess *made;
         char *apt;
         size_t apt_n;
+        int slot;            /* its row, -1: none yet */
+        int rc;
+        char name[33];
+        char err[200];
     } *put;
-    size_t nput, capput;
+    size_t nput;
+    unsigned slot;           /* the row that is to go */
+    unsigned max_sessions;
+    uint32_t on_n;
     int rc;
     char err[200];
 };

@@ -107,7 +107,8 @@ server:
   written on worker threads.
 - **The desk**, a session labelled `SWEATBOX`, takes commands as private messages. Clients with the capability `SWEATBOX`
   use [messages of their own](protocol-v2.md#sweatbox).
-- **Stopping the server** keeps the running sessions in the database. They come back paused. `--sweatbox off` leaves them there.
+- **Stopping the server** keeps the running sessions in the database. They come back paused, and their rows
+  stay until the session is closed or kept anew, so that a crash finds them too. `--sweatbox off` leaves them there.
 
 ### Plaintext FSD: officially unsupported
 

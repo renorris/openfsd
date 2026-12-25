@@ -557,6 +557,11 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
     w = way_plan(&s->g, &r, err, sizeof err);
     if (w == NULL)
         return -1;
+    /* Too fast for it, or not on that runway at all: a damaged session can do that. */
+    if (stop_ft(ac_fps(c), 7.0) > w->len + 20.0 || sbx_xy_dist(c->p, w->p[0].p) > 500.0) {
+        way_drop(w);
+        return -1;
+    }
     ground_drive(s, c, w);
     return 0;
 }
