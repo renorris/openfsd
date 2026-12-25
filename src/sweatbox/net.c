@@ -11,6 +11,7 @@
 
 #define NEAR_MAX 24      /* surfaces one point can meet */
 #define SCAN_MAX 600     /* neighbours looked at: an airport with more is nonsense */
+#define LEAF 4u          /* pieces in a leaf of the tree */
 
 typedef struct {
     double y;
@@ -107,35 +108,48 @@ static double near_ft(const nearest *n, int surf)
     return 1e9;
 }
 
+/* Where a surface passes close to another, its nearest point is the meeting
+ * point. Looks at the points in order with what the one before and the one
+ * after have near them. */
 static int make_links(net *g)
 {
     by_y *o = malloc((g->np + 1) * sizeof *o);
-    nearest *nr = malloc((g->np + 1) * sizeof *nr);
+    size_t *at = malloc((g->np + 1) * sizeof *at); /* where each point is in o */
     pairof *pr = NULL;
     size_t i, n = 0, cap = 0, m;
-    int k, rc = -1;
-    if (o == NULL || nr == NULL)
+    nearest three[3];
+    int k, rc = NET_NO_MEMORY;
+    if (o == NULL || at == NULL)
         goto out;
     for (i = 0; i < g->np; i++) {
         o[i].y = g->p[i].y;
         o[i].i = (uint32_t)i;
-        nr[i].n = 0;
     }
     qsort(o, g->np, sizeof *o, cmp_y);
     for (i = 0; i < g->np; i++)
-        if (paved(&g->apt->s[g->surf[o[i].i]]))
-            find_near(g, o, i, &nr[o[i].i]);
-    /* Where a surface passes close by, its nearest point is the meeting point. */
-    for (i = 0; i < g->np; i++)
-        for (k = 0; k < nr[i].n; k++) {
-            int t = nr[i].surf[k];
-            double ft = nr[i].ft[k];
-            if (i > g->first[g->surf[i]] && near_ft(&nr[i - 1], t) <= ft)
+        at[o[i].i] = i;
+    for (i = 0; i < g->np; i++) {
+        int s = g->surf[i];
+        nearest *is = &three[i % 3u], *before = &three[(i + 2u) % 3u], *after = &three[(i + 1u) % 3u];
+        if (!paved(&g->apt->s[s]))
+            continue;
+        if (i == g->first[s])
+            find_near(g, o, at[i], is);
+        if (i + 1 < g->first[s + 1])
+            find_near(g, o, at[i + 1], after);
+        for (k = 0; k < is->n; k++) {
+            int t = is->surf[k];
+            double ft = is->ft[k];
+            if (i > g->first[s] && near_ft(before, t) <= ft)
                 continue;
-            if (i + 1 < g->first[g->surf[i] + 1] && near_ft(&nr[i + 1], t) < ft)
+            if (i + 1 < g->first[s + 1] && near_ft(after, t) < ft)
                 continue;
             if (n + 2 > cap) {
                 pairof *q;
+                if (n >= 2u * NET_LINKS_MAX) {
+                    rc = NET_TOO_MUCH;
+                    goto out;
+                }
                 cap = cap ? cap * 2 : 256;
                 q = realloc(pr, cap * sizeof *pr);
                 if (q == NULL)
@@ -143,12 +157,13 @@ static int make_links(net *g)
                 pr = q;
             }
             pr[n].a = (uint32_t)i;
-            pr[n].b = nr[i].to[k];
+            pr[n].b = is->to[k];
             pr[n++].ft = ft;
-            pr[n].a = nr[i].to[k];
+            pr[n].a = is->to[k];
             pr[n].b = (uint32_t)i;
             pr[n++].ft = ft;
         }
+    }
     if (n > 0)
         qsort(pr, n, sizeof *pr, cmp_pair);
     for (i = 0, m = 0; i < n; i++)
@@ -168,19 +183,313 @@ static int make_links(net *g)
     rc = 0;
 out:
     free(o);
-    free(nr);
+    free(at);
     free(pr);
     return rc;
 }
 
+/* ---- what is near a place ---------------------------------------------------- */
+
+/* The pieces of all surfaces, neighbours together, and a tree of the boxes
+ * around them: node 0 has them all, 2k + 1 and 2k + 2 the halves of node k. */
+
+typedef struct {
+    uint32_t key, p;
+} by_place;
+
+static int cmp_place(const void *a, const void *b)
+{
+    const by_place *p = a, *q = b;
+    if (p->key != q->key)
+        return p->key < q->key ? -1 : 1;
+    return p->p < q->p ? -1 : p->p > q->p;
+}
+
+static uint32_t spread_bits(uint32_t v)
+{
+    v = (v | (v << 8)) & 0x00ff00ffu;
+    v = (v | (v << 4)) & 0x0f0f0f0fu;
+    v = (v | (v << 2)) & 0x33333333u;
+    return (v | (v << 1)) & 0x55555555u;
+}
+
+static net_box box_of(const net *g, uint32_t p)
+{
+    int s = g->surf[p];
+    xy a = g->p[p], b = p + 1u < g->first[s + 1] ? g->p[p + 1u] : a;
+    net_box r;
+    r.x0 = fmin(a.x, b.x);
+    r.x1 = fmax(a.x, b.x);
+    r.y0 = fmin(a.y, b.y);
+    r.y1 = fmax(a.y, b.y);
+    r.kinds = 1u << g->apt->s[s].kind;
+    return r;
+}
+
+static net_box box_both(net_box a, net_box b)
+{
+    a.x0 = fmin(a.x0, b.x0);
+    a.x1 = fmax(a.x1, b.x1);
+    a.y0 = fmin(a.y0, b.y0);
+    a.y1 = fmax(a.y1, b.y1);
+    a.kinds |= b.kinds;
+    return a;
+}
+
+static net_box tree_fill(net *g, uint32_t k, uint32_t lo, uint32_t hi)
+{
+    net_box r;
+    if (hi - lo <= LEAF) {
+        r = g->pbox[lo];
+        while (++lo < hi)
+            r = box_both(r, g->pbox[lo]);
+    } else {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        r = tree_fill(g, 2u * k + 1u, lo, mid);
+        r = box_both(r, tree_fill(g, 2u * k + 2u, mid, hi));
+    }
+    g->box[k] = r;
+    return r;
+}
+
+static int make_tree(net *g)
+{
+    by_place *o = malloc((g->np + 1) * sizeof *o);
+    size_t i, n = 0, nodes = 1;
+    xy lo = {0, 0}, hi = {0, 0};
+    double k;
+    for (i = 0; i < g->np; i++) {
+        lo.x = i == 0 ? g->p[i].x : fmin(lo.x, g->p[i].x);
+        lo.y = i == 0 ? g->p[i].y : fmin(lo.y, g->p[i].y);
+        hi.x = i == 0 ? g->p[i].x : fmax(hi.x, g->p[i].x);
+        hi.y = i == 0 ? g->p[i].y : fmax(hi.y, g->p[i].y);
+    }
+    k = 65535.0 / fmax(fmax(hi.x - lo.x, hi.y - lo.y), 1.0);
+    g->piece = malloc((g->np + 1) * sizeof *g->piece);
+    g->pbox = malloc((g->np + 1) * sizeof *g->pbox);
+    g->hbox = malloc((g->apt->ns + 1) * sizeof *g->hbox);
+    if (o == NULL || g->piece == NULL || g->pbox == NULL || g->hbox == NULL) {
+        free(o);
+        return NET_NO_MEMORY;
+    }
+    for (i = 0; i < g->np; i++) {
+        size_t a = g->first[g->surf[i]], b = g->first[g->surf[i] + 1];
+        net_box x;
+        if (i + 1 == b && b - a > 1u)
+            continue; /* the last one: no piece begins there */
+        x = box_of(g, (uint32_t)i);
+        o[n].p = (uint32_t)i;
+        o[n++].key = spread_bits((uint32_t)(k * ((x.x0 + x.x1) / 2.0 - lo.x))) |
+                     (spread_bits((uint32_t)(k * ((x.y0 + x.y1) / 2.0 - lo.y))) << 1);
+    }
+    if (n > 0)
+        qsort(o, n, sizeof *o, cmp_place);
+    for (i = 0; i < g->apt->ns; i++) { /* nothing */
+        g->hbox[i].x0 = g->hbox[i].y0 = 1e30;
+        g->hbox[i].x1 = g->hbox[i].y1 = -1e30;
+        g->hbox[i].kinds = 0;
+    }
+    for (i = 0; i < n; i++) {
+        net_box *h = &g->hbox[g->head[g->surf[o[i].p]]];
+        g->piece[i] = o[i].p;
+        g->pbox[i] = box_of(g, o[i].p);
+        *h = box_both(*h, g->pbox[i]);
+    }
+    free(o);
+    g->npiece = (uint32_t)n;
+    for (i = n; i > LEAF; i = (i + 1u) / 2u)
+        nodes = 2u * nodes + 1u;
+    g->box = malloc(nodes * sizeof *g->box);
+    if (g->box == NULL)
+        return NET_NO_MEMORY;
+    if (n > 0)
+        tree_fill(g, 0, 0, (uint32_t)n);
+    return 0;
+}
+
+void net_look(net_iter *it, xy a, xy b, double reach, unsigned kinds, long *work)
+{
+    it->x0 = fmin(a.x, b.x) - reach;
+    it->x1 = fmax(a.x, b.x) + reach;
+    it->y0 = fmin(a.y, b.y) - reach;
+    it->y1 = fmax(a.y, b.y) + reach;
+    it->kinds = kinds;
+    it->work = work;
+    it->n = -1; /* not begun */
+    it->at = it->end = 0;
+    it->head = -1;
+}
+
+void net_look_at(const net *g, net_iter *it, int head, xy a, xy b, double reach, long *work)
+{
+    const net_box *h = &g->hbox[head];
+    net_look(it, a, b, reach, NET_WAYS, work);
+    it->head = head;
+    if (h->x0 > it->x1 || h->x1 < it->x0 || h->y0 > it->y1 || h->y1 < it->y0)
+        it->n = 0; /* nowhere near */
+}
+
+void net_closer(net_iter *it, xy p, double reach)
+{
+    it->x0 = p.x - reach;
+    it->x1 = p.x + reach;
+    it->y0 = p.y - reach;
+    it->y1 = p.y + reach;
+}
+
+static int box_meets(const net_box *b, const net_iter *it)
+{
+    return (b->kinds & it->kinds) != 0 && b->x0 <= it->x1 && b->x1 >= it->x0 && b->y0 <= it->y1 && b->y1 >= it->y0;
+}
+
+int net_next(const net *g, net_iter *it, uint32_t *p)
+{
+    if (it->n < 0) {
+        it->n = 0;
+        if (g->npiece > 0) {
+            it->todo[0].k = it->todo[0].lo = 0;
+            it->todo[0].hi = g->npiece;
+            it->n = 1;
+        }
+    }
+    for (;;) {
+        net_node t;
+        while (it->at < it->end) {
+            uint32_t i = it->at++;
+            if (it->work != NULL && --*it->work < 0)
+                return 0;
+            if (box_meets(&g->pbox[i], it) && (it->head < 0 || g->head[g->surf[g->piece[i]]] == it->head)) {
+                *p = g->piece[i];
+                return 1;
+            }
+        }
+        if (it->n == 0)
+            return 0;
+        t = it->todo[--it->n];
+        if (it->work != NULL && --*it->work < 0)
+            return 0;
+        if (!box_meets(&g->box[t.k], it))
+            continue;
+        if (t.hi - t.lo <= LEAF) {
+            it->at = t.lo;
+            it->end = t.hi;
+        } else {
+            uint32_t mid = t.lo + (t.hi - t.lo) / 2u;
+            net_node *q = &it->todo[it->n];
+            q[0].k = 2u * t.k + 2u;
+            q[0].lo = mid;
+            q[0].hi = t.hi;
+            q[1].k = 2u * t.k + 1u;
+            q[1].lo = t.lo;
+            q[1].hi = mid;
+            it->n += 2;
+        }
+    }
+}
+
+/* ---- ways off a runway ----------------------------------------------------- */
+
+static size_t find_exits(const net *g, const rwview *rv, rw_exit *out, size_t cap)
+{
+    size_t i, k, n = 0, a, b;
+    int dir;
+    if (cap == 0)
+        return 0;
+    a = g->first[rv->surf];
+    b = g->first[rv->surf + 1];
+    for (i = a; i < b; i++)
+        for (k = g->lat[i]; k < g->lat[i + 1]; k++) {
+            uint32_t j = g->link[k].to;
+            int s = g->surf[j];
+            if (g->apt->s[s].kind != SBX_TAXIWAY)
+                continue;
+            for (dir = -1; dir <= 1; dir += 2) {
+                size_t q = j;
+                double w = rw_w(rv, g->p[j]), turn, r;
+                rw_exit e;
+                /* does the taxiway lead away from the runway that way? */
+                while (fabs(w) < rv->half + 40.0) {
+                    if (dir < 0 ? q == g->first[s] : q + 1 >= g->first[s + 1])
+                        break;
+                    q = dir < 0 ? q - 1 : q + 1;
+                    w = rw_w(rv, g->p[q]);
+                }
+                if (fabs(w) < rv->half + 40.0 || q == j)
+                    continue;
+                e.point = j;
+                e.step = dir;
+                e.surf = s;
+                e.side = w > 0.0 ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT;
+                e.u = rw_u(rv, g->p[j]);
+                turn = fabs(sbx_angle(rv->course, xy_bearing(g->p[j], g->p[q])));
+                if (turn > 150.0)
+                    continue;
+                e.turn = turn;
+                r = corner_radius(turn, 60.0);
+                e.lead = fmin(r * tan(turn * 0.5 * RAD), 700.0);
+                e.v = sqrt(r * 4.5);
+                if (e.v < 14.0)
+                    e.v = 14.0;
+                /* in order along the runway */
+                {
+                    size_t at = n, m;
+                    while (at > 0 && out[at - 1].u > e.u)
+                        at--;
+                    if (n == cap) {
+                        if (at == n)
+                            continue;
+                        n--;
+                    }
+                    for (m = n; m > at; m--)
+                        out[m] = out[m - 1];
+                    out[at] = e;
+                    n++;
+                }
+            }
+        }
+    return n;
+}
+
+static int make_exits(net *g)
+{
+    size_t i;
+    int end;
+    for (i = 0; i < g->nrw; i++)
+        for (end = 0; end < 2; end++) {
+            net_rwy *r = &g->rw[i];
+            rw_exit e[EXITS_MAX];
+            rwview rv;
+            if (rw_view(g, r->surf, end, &rv) != 0)
+                continue;
+            r->nexit[end] = find_exits(g, &rv, e, EXITS_MAX);
+            r->exit[end] = malloc((r->nexit[end] + 1u) * sizeof *e);
+            if (r->exit[end] == NULL)
+                return NET_NO_MEMORY;
+            memcpy(r->exit[end], e, r->nexit[end] * sizeof *e);
+        }
+    return 0;
+}
+
+size_t net_exits(const net *g, const rwview *rv, const rw_exit **out)
+{
+    const net_rwy *r = net_runway(g, rv->surf);
+    *out = r != NULL ? r->exit[rv->end] : NULL;
+    return r != NULL ? r->nexit[rv->end] : 0;
+}
+
+/* ---- the whole ---------------------------------------------------------------- */
+
 int net_make(net *g, const sbx_apt *a)
 {
     size_t i, j, n = 0;
+    int rc = NET_NO_MEMORY;
     sbx_pt o;
     memset(g, 0, sizeof *g);
     g->apt = a;
     for (i = 0; i < a->ns; i++)
         n += a->s[i].npt;
+    if (n > NET_POINTS_MAX)
+        return NET_TOO_MUCH;
     if (sbx_apt_centre(a, &o) != 0)
         o.lat = o.lon = 0.0;
     sbx_plane_init(&g->pl, o);
@@ -191,9 +500,10 @@ int net_make(net *g, const sbx_apt *a)
     g->first = malloc((a->ns + 1) * sizeof *g->first);
     g->head = malloc((a->ns + 1) * sizeof *g->head);
     g->hcount = calloc(a->ns + 1, sizeof *g->hcount);
+    g->hold_rw = malloc((a->ns + 1) * sizeof *g->hold_rw);
     g->rw = malloc((a->ns + 1) * sizeof *g->rw);
     if (g->p == NULL || g->surf == NULL || g->hpos == NULL || g->first == NULL || g->head == NULL || g->hcount == NULL ||
-        g->rw == NULL)
+        g->hold_rw == NULL || g->rw == NULL)
         goto fail;
     n = 0;
     for (i = 0; i < a->ns; i++) {
@@ -206,6 +516,12 @@ int net_make(net *g, const sbx_apt *a)
                     g->head[i] = g->head[j];
                     break;
                 }
+        g->hold_rw[i] = -1;
+        if (s->kind == SBX_HOLD && s->hold_runway[0] != '\0' && s->npt > 0 && s->hold != SBX_HOLD_INTERMEDIATE) {
+            g->hold_rw[i] = sbx_apt_find(a, SBX_RUNWAY, s->hold_runway, NULL);
+            if (g->hold_rw[i] >= 0)
+                g->nhold++;
+        }
         for (j = 0; j < s->npt; j++) {
             g->p[n] = sbx_to_xy(&g->pl, s->pt[j]);
             g->surf[n] = (int)i;
@@ -214,6 +530,7 @@ int net_make(net *g, const sbx_apt *a)
         }
         if (s->kind == SBX_RUNWAY && s->npt >= 2) {
             net_rwy *r = &g->rw[g->nrw];
+            memset(r, 0, sizeof *r);
             r->surf = (int)i;
             r->a = g->p[g->first[i]];
             r->b = g->p[n - 1];
@@ -227,23 +544,38 @@ int net_make(net *g, const sbx_apt *a)
         }
     }
     g->first[a->ns] = n;
-    if (make_links(g) == 0)
+    if ((rc = make_links(g)) == 0 && (rc = make_tree(g)) == 0 && (rc = make_exits(g)) == 0)
         return 0;
 fail:
     net_free(g);
-    return -1;
+    return rc;
+}
+
+const char *net_error(int rc)
+{
+    return rc == NET_TOO_MUCH ? "This airport has more points, or more places where taxiways meet, than can be used." : "Out of memory.";
 }
 
 void net_free(net *g)
 {
+    size_t i;
+    for (i = 0; g->rw != NULL && i < g->nrw; i++) {
+        free(g->rw[i].exit[0]);
+        free(g->rw[i].exit[1]);
+    }
     free(g->p);
     free(g->surf);
     free(g->hpos);
     free(g->hcount);
+    free(g->hold_rw);
     free(g->first);
     free(g->head);
     free(g->lat);
     free(g->link);
+    free(g->piece);
+    free(g->pbox);
+    free(g->box);
+    free(g->hbox);
     free(g->rw);
     memset(g, 0, sizeof *g);
 }
@@ -305,65 +637,3 @@ const char *rw_name(const net *g, int surf, int end)
     return end ? g->apt->s[surf].name2 : g->apt->s[surf].name;
 }
 
-/* ---- ways off a runway ----------------------------------------------------- */
-
-size_t net_exits(const net *g, const rwview *rv, rw_exit *out, size_t cap)
-{
-    size_t i, k, n = 0, a, b;
-    int dir;
-    if (cap == 0)
-        return 0;
-    a = g->first[rv->surf];
-    b = g->first[rv->surf + 1];
-    for (i = a; i < b; i++)
-        for (k = g->lat[i]; k < g->lat[i + 1]; k++) {
-            uint32_t j = g->link[k].to;
-            int s = g->surf[j];
-            if (g->apt->s[s].kind != SBX_TAXIWAY)
-                continue;
-            for (dir = -1; dir <= 1; dir += 2) {
-                size_t q = j;
-                double w = rw_w(rv, g->p[j]), turn, r;
-                rw_exit e;
-                /* does the taxiway lead away from the runway that way? */
-                while (fabs(w) < rv->half + 40.0) {
-                    if (dir < 0 ? q == g->first[s] : q + 1 >= g->first[s + 1])
-                        break;
-                    q = dir < 0 ? q - 1 : q + 1;
-                    w = rw_w(rv, g->p[q]);
-                }
-                if (fabs(w) < rv->half + 40.0 || q == j)
-                    continue;
-                e.point = j;
-                e.step = dir;
-                e.surf = s;
-                e.side = w > 0.0 ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT;
-                e.u = rw_u(rv, g->p[j]);
-                turn = fabs(sbx_angle(rv->course, xy_bearing(g->p[j], g->p[q])));
-                if (turn > 150.0)
-                    continue;
-                e.turn = turn;
-                r = corner_radius(turn, 60.0);
-                e.lead = fmin(r * tan(turn * 0.5 * RAD), 700.0);
-                e.v = sqrt(r * 4.5);
-                if (e.v < 14.0)
-                    e.v = 14.0;
-                /* in order along the runway */
-                {
-                    size_t at = n, m;
-                    while (at > 0 && out[at - 1].u > e.u)
-                        at--;
-                    if (n == cap) {
-                        if (at == n)
-                            continue;
-                        n--;
-                    }
-                    for (m = n; m > at; m--)
-                        out[m] = out[m - 1];
-                    out[at] = e;
-                    n++;
-                }
-            }
-        }
-    return n;
-}

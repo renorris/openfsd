@@ -155,8 +155,8 @@ Jets fly wider, because they cannot turn that tightly.
 - **`delall`** (*new*): delete all aircraft, those of a scenario that are still to come too. Example: `delall`.
 - **`in SECONDS COMMAND`** (*new*): give a command later, up to a day. It can be for an aircraft or for none. If it is
   refused then, you get a notice. Example: `in 30 cto`.
-- **`back SECONDS`** (*new*): go back in time and pause there, at most 15 minutes and in steps of 10 seconds.
-  Example: `back 60`.
+- **`back SECONDS`** (*new*): go back in time and pause there, at most 15 minutes and in steps of 10 seconds. With
+  several hundred aircraft it is less: a session keeps 32 MB of its past. Example: `back 60`.
 - **`skip SECONDS`** (*new*): go forward at once, at most 30 minutes. Example: `skip 120`.
 - **`spacing on|off`** (*new*): on at first: aircraft on the ground wait behind others by themselves.
   Example: `spacing off`.
