@@ -84,6 +84,11 @@ size_t sbv_clip_poly(const sbv_box *b, const sbv_xy *in, size_t n, sbv_xy *out);
 /* The distance of p from the line a-b; *t where, 0 at a, 1 at b. */
 double sbv_dist(sbv_xy p, sbv_xy a, sbv_xy b, double *t);
 int sbv_inside(const sbv_xy *ring, size_t n, sbv_xy p);
+typedef struct {
+    float x, y, w, h;
+} sbv_rect;
+/* Does a band, `half` to each side of the line a-b, touch a rectangle? */
+int sbv_band_meets(double ax, double ay, double bx, double by, double half, sbv_rect r);
 
 /* An outline and its holes as triangles. pt are the points of all of them, one
  * after another; ring[i] is where ring i begins, ring[0] == 0 the outline, the
@@ -103,6 +108,7 @@ int sbv_triangulate(const sbv_xy *pt, size_t n, const size_t *ring, size_t nring
  * last frame keeps its place as long as that is free; one that did not needs
  * a little more room than it covers, so nothing blinks at the edge of fitting. */
 #define SBV_PLACES 9
+#define SBV_GRID 40
 typedef struct {
     uint64_t key; /* the same thing from one frame to the next */
     int prio;     /* higher first */
@@ -111,11 +117,10 @@ typedef struct {
     struct {
         float x, y; /* the top left corner */
     } place[SBV_PLACES];
+    int group;    /* not 0: all labels of this group are shown, or none (they need the same prio) */
+    int instead;  /* not 0: only shown when that group is not */
     int slot;     /* out: which one, or -1: no room */
 } sbv_label;
-typedef struct {
-    float x, y, w, h;
-} sbv_rect;
 typedef struct {
     struct sbv_seen {
         uint64_t key;
@@ -124,12 +129,18 @@ typedef struct {
     size_t nseen, cap;
     uint32_t *order;
     size_t order_cap;
-    sbv_rect *taken;
-    size_t taken_cap;
+    /* what is taken, by the cells of a grid over the view */
+    struct sbv_cell {
+        sbv_rect r;
+        int32_t next;
+    } *cell;
+    size_t ncell, cell_cap;
+    int32_t head[SBV_GRID][SBV_GRID];
 } sbv_placer;
 void sbv_placer_init(sbv_placer *p);
 void sbv_placer_free(sbv_placer *p);
-/* view: labels stay whole inside it. keep: places that are taken already. */
+/* view: labels stay whole inside it. keep: what they must not cover either. A
+ * place that cannot be used now is one outside the view, so that the others keep their numbers. */
 void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_rect *keep, size_t nkeep);
 
 #endif
