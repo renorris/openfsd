@@ -354,6 +354,57 @@ static void test_waiting(void)
     sbx_sim_free(s);
 }
 
+/* ---- the end of time --------------------------------------------------------------- */
+
+static void test_old(void)
+{
+    sbx_sim *s = play_start(5), *t;
+    int i;
+    T_CASE("a session that has run for as long as one can");
+    (void)play_add(s, "i s j @101");
+    s->st.ms = MS_MAX - 400u;
+    NO(0, "skip 1", "This session has run for 34 days");
+    OK(0, "un");
+    play_heard[0] = '\0';
+    for (i = 0; i < 10; i++)
+        sbx_sim_step(s);
+    T_ASSERT(s->st.ms == MS_MAX && s->st.paused);
+    T_ASSERT(strstr(play_heard, "This session has run for 34 days") != NULL);
+    T_ASSERT(strlen(play_heard) < 120u); /* said once */
+    NO(0, "un", "Open a new one.");
+    t = again(s); /* it can still be saved and loaded */
+    SAME(s, t);
+    sbx_sim_free(s);
+    sbx_sim_free(t);
+}
+
+/* A session made by hand, with ids that leave no room for more aircraft. */
+static void test_ids(void)
+{
+    sbx_sim *s = play_start(5), *t, *u;
+    uint32_t a, b;
+    T_CASE("ids near the limit become small ones");
+    a = play_add(s, "v s p @GA2 C152");
+    b = play_add(s, "v s p @GA1 C172");
+    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "in 60 remarks later");
+    T_ASSERT(a == 1 && b == 2 && s->st.n == 2 && s->st.nl == 1);
+    s->st.a[0].pub.id = 999999998u;
+    s->st.a[1].pub.id = s->st.l[0].id = 999999999u;
+    s->st.a[1].behind = s->st.a[1].pass[0] = 999999998u;
+    s->next_id = 1000000000u;
+    t = again(s);
+    T_ASSERT(t->st.n == 2 && t->st.a[0].pub.id == 1 && t->st.a[1].pub.id == 2 && t->next_id == 3);
+    T_ASSERT(t->st.a[1].behind == 1 && t->st.a[1].pass[0] == 1 && t->st.a[1].pass[1] == 0 && t->st.a[0].behind == 0);
+    T_ASSERT(t->st.nl == 1 && t->st.l[0].id == 2);
+    T_EQ_INT(play_add(t, "v s p @GA3 C172"), 3);
+    u = again(t);
+    SAME(t, u);
+    sbx_sim_free(s);
+    sbx_sim_free(t);
+    sbx_sim_free(u);
+}
+
 /* ---- airports that cost too much ----------------------------------------------- */
 
 /* Taxiways A and B in so many parts, all over a square of `wide` 1/100000
@@ -737,6 +788,8 @@ void suite_sbx_due(void)
     test_many();
     test_unplaced();
     test_waiting();
+    test_old();
+    test_ids();
     test_airports();
     test_past();
     test_names();
