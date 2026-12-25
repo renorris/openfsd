@@ -583,7 +583,8 @@ fuzz:
 	$(MAKE) BUILD=build/fuzz OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
 	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
 	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv) \
-	    $(wildcard tests/fixtures/v2/messages/*.txt) $(wildcard tests/fixtures/v2/state/*.tsv)
+	    $(wildcard tests/fixtures/v2/messages/*.txt) $(wildcard tests/fixtures/v2/state/*.tsv) \
+	    $(wildcard $(addprefix tests/fixtures/sweatbox/*,.apt .air .apt.dat .json))
 
 # Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC
 # stays the native compiler when CC is a cross compiler.

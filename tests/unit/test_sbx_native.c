@@ -501,6 +501,15 @@ static void test_unknown(void)
     T_EQ_INT(sbx_airport_read(slice_make(out.p, out.len - 1u), &a, &is, NULL), 0);
     T_EQ_INT(sbx_airport_write(&a, &two), 0);
     T_ASSERT(two.len == out.len - 1u && memcmp(two.p, out.p, two.len) == 0);
+    /* those of a runway's end go with it, whatever it is called now */
+    sbx_surface_reverse(&a.s[0]);
+    memcpy(a.s[0].name, "28", 3);
+    buf_reset(&two);
+    T_EQ_INT(sbx_airport_write(&a, &two), 0);
+    buf_putc(&two, '\0');
+    T_ASSERT(strstr(two.p, "\"name\": \"28\", \"at\": [53.42, -6.25], \"papi\": \"right\"") != NULL);
+    T_ASSERT(strstr(two.p, "\"name\": \"9\", \"at\": [53.42, -6.29], \"papi\": \"left\"") != NULL);
+    T_ASSERT(strstr(two.p, "\"surface\": \"asphalt\"") != NULL);
     buf_reset(&two);
     T_EQ_INT(sbx_apt_write(&a, &two, &is), 0);
     T_ASSERT(has_text(&is, "does not know"));
@@ -512,6 +521,12 @@ static void test_unknown(void)
     for (i = 0; i < sizeof kept2 / sizeof kept2[0]; i++)
         if (strstr(out.p, kept2[i]) == NULL)
             t_fail(__FILE__, __LINE__, "%s is not in\n%s", kept2[i], out.p);
+    sbx_issues_free(&is);
+    /* also of an end whose name is no runway's */
+    buf_reset(&out);
+    read_members("\"runways\": [{\"ends\": [{\"name\": \"t-1\", \"at\": [53.42, -6.29], \"papi\": \"left\"},"
+                 "{\"name\": \"19\", \"at\": [53.42, -6.25]}]}]", 0, &is, &out);
+    T_ASSERT(strstr(out.p, "\"papi\": \"left\"") != NULL);
     sbx_issues_free(&is);
     buf_free(&out);
     buf_free(&two);
@@ -550,6 +565,11 @@ static void test_details(void)
     T_EQ_STR(b.jets, "");
     T_EQ_STR(b.lead, "one\n\n\ttwo \xE2\x82\xAC\n");
     T_ASSERT(b.magvar == -13.15);
+    sbx_apt_free(&b);
+    /* what cannot be seen is not part of a text, least of all at its ends */
+    T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"openfsd airport\", \"version\": 1, \"icao\": \"EIDW\","
+                                         "\"name\": \"\\u0001 a\\tb \\u007f\\n\"}"), &b, NULL, NULL), 0);
+    T_EQ_STR(b.name, "a b");
     sbx_apt_free(&b);
     /* a taxiway not drawn yet is not written; duplicates are, for whoever made them to see */
     T_ASSERT(sbx_apt_add(&a, SBX_TAXIWAY, "Z", "") != NULL);

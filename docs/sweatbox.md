@@ -129,8 +129,8 @@ Whoever stored a file, or an administrator, can replace or delete it.
 
 - Files may be openfsd's own (`NAME.airport.json`, `NAME.scenario.json`) or TWRTrainer's (`.apt`, `.air`). The server tells
   them apart by what is in them, checks them, and keeps openfsd's format. The answer says what a file was read as and what
-  is doubtful in it. The formats are described by the schemas in
-  [docs/schemas](https://github.com/renorris/openfsd/tree/beta/docs/schemas).
+  is doubtful in it. [Sweatbox files](sweatbox-files.md) describes the formats, and how to make an airport from X-Plane's
+  data.
 - The name is the file's name without the extension, up to 48 letters.
 - A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its airport if none is
   loaded. An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`),

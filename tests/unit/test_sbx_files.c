@@ -561,7 +561,9 @@ static void test_join(void)
 {
     sbx_apt a, b;
     sbx_join_at at[4];
+    sbx_issues is;
     size_t n;
+    int k;
     T_CASE("join");
     T_EQ_INT(read_apt("icao=EIDW\n"
                       "[RUNWAY 9/27]\n53.4200 -6.2900\n53.4200 -6.2500\n"
@@ -594,6 +596,39 @@ static void test_join(void)
     T_EQ_INT(sbx_apt_join(&b, 0), 1);
     T_ASSERT(sbx_apt_equal(&a, &b));
     sbx_apt_free(&b);
+    sbx_apt_free(&a);
+
+    T_CASE("lines that lie one on the other");
+    for (k = 0; k < 2; k++) { /* the same points, whichever comes first */
+        static const char *const line[2] = {"53.4200 -6.2700\n53.4160 -6.2600\n",
+                                            "53.4200 -6.2700\n53.4180 -6.2650\n53.4170 -6.2625\n53.4150 -6.2575\n"};
+        char text[256];
+        snprintf(text, sizeof text, "icao=EIDW\n[TAXIWAY A]\n%s[TAXIWAY B]\n%s", line[k], line[!k]);
+        T_EQ_INT(read_apt(text, &a, NULL), 0);
+        T_EQ_INT(sbx_apt_join(&a, -1), 3);
+        T_EQ_INT(a.s[k].npt, 4);
+        T_EQ_INT(a.s[!k].npt, 5);
+        T_ASSERT(near(a.s[k].pt[1].lat, 53.418, 1e-7) && near(a.s[k].pt[2].lat, 53.417, 1e-7));
+        T_ASSERT(near(a.s[!k].pt[3].lat, 53.416, 1e-7));
+        T_EQ_INT(sbx_apt_join(&a, -1), 0);
+        sbx_apt_free(&a);
+    }
+    /* one that goes back and forth over itself does not grow */
+    T_EQ_INT(read_apt("icao=EIDW\n[TAXIWAY A]\n53.418 -6.28\n53.418 -6.27\n53.418 -6.26\n"
+                      "[TAXIWAY B]\n53.42 -6.27\n53.416 -6.26\n53.418 -6.265\n53.416 -6.26\n"
+                      "[TAXIWAY C]\n53.42 -6.27\n53.416 -6.26\n", &a, NULL), 0);
+    T_ASSERT(sbx_apt_join(&a, -1) > 0);
+    T_EQ_INT(sbx_apt_join(&a, -1), 0);
+    T_EQ_INT(a.s[1].npt, 5);
+    T_EQ_INT(a.s[2].npt, 3);
+    sbx_apt_free(&a);
+
+    T_CASE("a runway's number of many digits");
+    T_EQ_INT(read_apt("icao=EIDW\n[RUNWAY 99999999999999/27]\n53.4200 -6.2900\n53.4200 -6.2500\n", &a, NULL), 0);
+    sbx_issues_init(&is);
+    sbx_apt_check(&a, &is);
+    T_ASSERT(is.n > 0);
+    sbx_issues_free(&is);
     sbx_apt_free(&a);
 }
 

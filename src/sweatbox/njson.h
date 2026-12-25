@@ -69,6 +69,8 @@ void nj_put_list(buf *b, const char *name, const char *list);  /* "AAL,ACA" as a
 void nj_put_extra(buf *b, const char *extra, const char *section, const char *nested);
 /* Those of `name` in the object `section`. */
 void nj_put_extra_of(buf *b, const char *extra, const char *section, const char *name);
+/* Those of a runway's ends ("0" and "1" in "ends") change places. */
+void nj_swap_ends(char **extra);
 int nj_has_extra(const char *extra, const char *section);
 
 /* Then in the one layout. compact is JSON written by the functions above. 0 or -1. */

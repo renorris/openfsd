@@ -1652,8 +1652,6 @@ static int put_header(conv *c)
         if (k < a->nfreq)
             continue;
         sbxt_copy(f->name, sizeof f->name, slice_cstr(name));
-        for (k = strlen(f->name); k > 0 && f->name[k - 1u] == ' '; k--) /* where it was cut */
-            f->name[k - 1u] = '\0';
         f->khz = q->khz;
         a->nfreq++;
     }
