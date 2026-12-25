@@ -337,6 +337,8 @@ static void render_sweatbox(web *w, buf *b)
     prom_gauge1(b, "openfsd_sweatbox_on", "1 while the sweatbox (training aircraft) is switched on.", s.on);
     prom_gauge1(b, "openfsd_sweatbox_sessions", "Training sessions.", (double)s.sessions);
     prom_gauge1(b, "openfsd_sweatbox_sessions_running", "Training sessions that are not paused.", (double)s.running);
+    prom_gauge1(b, "openfsd_sweatbox_due", "Commands and aircraft of training sessions waiting for their turn.",
+                (double)s.due);
     prom_gauge1(b, "openfsd_sweatbox_aircraft", "Training aircraft on the network (not in openfsd_v2_sessions).",
                 (double)s.aircraft);
     prom_gauge1(b, "openfsd_sweatbox_clients", "v2 clients of operators that follow the sweatbox.", (double)s.clients);

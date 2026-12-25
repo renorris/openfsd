@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "fsd_client.h"
 #include "harness.h"
@@ -69,7 +70,38 @@ typedef struct sw {
     ucl cl[MAXCL];
     int ncl;
     long long unix_ms;
+    double worst_ms;    /* the longest the loop worked at one time */
 } sw;
+
+#if defined(__SANITIZE_ADDRESS__)
+#define SLOW 10.0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SLOW 10.0
+#endif
+#endif
+#ifndef SLOW
+#define SLOW 1.0
+#endif
+
+/* What this thread, the loop's, has worked so far. Not the time on the clock:
+ * that would count what else the machine does. */
+static double w_worked(void)
+{
+#if defined(CLOCK_THREAD_CPUTIME_ID) && !defined(_WIN32)
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0)
+        return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+#endif
+    return (double)clock() * 1e3 / (double)CLOCKS_PER_SEC;
+}
+
+static void w_busy(sw *w, double since)
+{
+    double ms = w_worked() - since;
+    if (ms > w->worst_ms)
+        w->worst_ms = ms;
+}
 
 static void auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
 {
@@ -94,8 +126,12 @@ static void w_emit(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
 static uint64_t w_pump(sim *s, sim_node *n, uint64_t now)
 {
     sw *w = n->ud;
+    uint64_t next;
+    double t = w_worked();
     (void)s;
-    return w->v ? v2srv_poll(w->v, now) : UINT64_MAX;
+    next = w->v ? v2srv_poll(w->v, now) : UINT64_MAX;
+    w_busy(w, t);
+    return next;
 }
 
 static uint64_t c_pump(sim *s, sim_node *n, uint64_t now)
@@ -201,9 +237,14 @@ static void on_ev(void *ud, v2c *c, const v2c_event *ev)
 static void turn(sw *w)
 {
     long long until = loop_now_ms() + 10000;
+    double t = w_worked();
     loop_run_once(w->e.l, 0);
-    while (w->v != NULL && w->v->jobs > 0 && loop_now_ms() < until)
+    w_busy(w, t);
+    while (w->v != NULL && w->v->jobs > 0 && loop_now_ms() < until) {
+        t = w_worked();
         loop_run_once(w->e.l, 1);
+        w_busy(w, t);
+    }
     fsd_server_flush(w->e.srv);
 }
 
@@ -2245,6 +2286,284 @@ static void test_library(void)
     w_free(w);
 }
 
+/* An airport to be slow with: taxiways A and B in so many parts, all over a
+ * square of `wide` 1/100000 degrees, so that a route has very many ways to go. */
+static char *dense_airport(int parts, int points, unsigned wide, size_t *n)
+{
+    buf b;
+    char line[40];
+    unsigned x = 7;
+    int i, k;
+    buf_init(&b, V2_SBX_FILE_MAX);
+    buf_puts(&b, "icao=ZZZZ\nfield elevation=0\n[RUNWAY 09/27]\n1 1.1\n1 1.13\n[PARKING P]\n1.001 1.001\n");
+    for (i = 0; i < parts; i++) {
+        buf_puts(&b, i % 2 ? "[TAXIWAY B]\n" : "[TAXIWAY A]\n");
+        for (k = 0; k < points; k++) {
+            x = x * 1103515245u + 12345u;
+            snprintf(line, sizeof line, "1.%05u 1.%05u\n", (x >> 8) % wide, (x >> 18) % wide);
+            buf_puts(&b, line);
+        }
+    }
+    T_ASSERT(!b.err);
+    *n = b.len;
+    return b.p;
+}
+
+#define DENSE_AC (SLOW > 1.0 ? 40 : 200)
+
+/* Aircraft on stand P, each with 16 long routes to begin with. */
+static char *dense_scenario(size_t *n)
+{
+    buf b;
+    int i, k;
+    buf_init(&b, V2_SBX_FILE_MAX);
+    buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"ZZZZ\", \"aircraft\": [");
+    for (i = 0; i < DENSE_AC; i++) {
+        buf_puts(&b, i > 0 ? ",\n{\"callsign\": \"XX" : "\n{\"callsign\": \"XX");
+        buf_put_i64(&b, i);
+        buf_puts(&b, "\", \"type\": \"A320\", \"rules\": \"IFR\", \"at\": {\"stand\": \"P\"}, \"do\": [");
+        for (k = 0; k < 16; k++)
+            buf_puts(&b, k > 0 ? ", \"taxi A B A B A\"" : "\"taxi A B A B A\"");
+        buf_puts(&b, "]}");
+    }
+    buf_puts(&b, "]}\n");
+    T_ASSERT(!b.err);
+    *n = b.len;
+    return b.p;
+}
+
+/* Notices to an operator with these words in them; *more: what they add to
+ * "N more like it". */
+static int notices(const ucl *t, const char *what, long *more)
+{
+    const sbxc_line *l[SBXC_LINES];
+    size_t n = sbxc_lines(t->s, 0, l, SBXC_LINES), i;
+    int k = 0;
+    *more = 0;
+    for (i = 0; i < n; i++)
+        if (l[i]->kind == V2_SBX_R_NOTICE && strstr(l[i]->text, what) != NULL) {
+            k++;
+            if (strstr(l[i]->text, " more like it") != NULL)
+                *more += strtol(l[i]->text, NULL, 10);
+        }
+    return k;
+}
+
+/* How many lines the conversation had so far, its own commands included. */
+static int said(const ucl *t)
+{
+    const sbxc_line *l[SBXC_LINES];
+    size_t n = sbxc_lines(t->s, 0, l, SBXC_LINES);
+    return n > 0 ? (int)l[n - 1u]->seq : 0;
+}
+
+/* 500 aircraft with 16 commands each that nobody can obey; all the same, or
+ * each another. */
+static void refused_scenario(sw *w, ucl *ins, int same)
+{
+    buf b;
+    int i, k;
+    buf_init(&b, V2_SBX_FILE_MAX);
+    buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [");
+    for (i = 0; i < 500; i++) {
+        buf_puts(&b, i > 0 ? ",\n{\"callsign\": \"BAD" : "\n{\"callsign\": \"BAD");
+        buf_put_i64(&b, i);
+        buf_puts(&b, "\", \"type\": \"A320\", \"at\": {\"position\": [53.4229, -6.");
+        buf_put_i64(&b, 2300 + i);
+        buf_puts(&b, "], \"altitude\": 242, \"heading\": 90, \"speed\": 0}, \"do\": [");
+        for (k = 0; k < 16; k++) {
+            buf_puts(&b, k > 0 ? ", \"taxi QQ" : "\"taxi QQ");
+            if (!same) {
+                buf_put_i64(&b, i);
+                buf_puts(&b, "X");
+                buf_put_i64(&b, k);
+            } else if (k % 2)
+                buf_puts(&b, " 28L");
+            buf_puts(&b, "\"");
+        }
+        buf_puts(&b, "]}");
+    }
+    buf_puts(&b, "]}\n");
+    T_ASSERT(!b.err);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "bad.scenario.json", b.p, b.len), V2_SBX_R_OK);
+    buf_free(&b);
+    T_EQ_INT(cmd(w, ins, "delall; scenario bad"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "500 aircraft. ") != NULL && strstr(ans, "The first commands follow. It is paused") != NULL);
+}
+
+static void test_refused(void)
+{
+    sw *w = w_new(34);
+    ucl *ins;
+    int i, k, before;
+    long more;
+    T_CASE("sweatbox: what goes wrong with a scenario's first commands is a few lines");
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w->cfg.sweatbox_aircraft = 500;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, ins);
+    T_ASSERT(strstr(ans, "first commands follow") != NULL);
+
+    before = said(ins);
+    refused_scenario(w, ins, 1);
+    for (i = 0; i < 60 && sbx_sim_due(w->v->sbx->ss->sim) > 0; i++)
+        run(w, 1000);
+    run(w, 7000);
+    k = notices(ins, "QQ", &more);
+    T_ASSERT(k >= 2 && k <= 8);
+    T_EQ_INT(more, 500 * 16 - 1); /* the first is told as it is */
+    T_EQ_INT(notices(ins, " more like it (BAD", &more), k - 1);
+    T_EQ_INT(notices(ins, "left out", &more), 0);
+    T_ASSERT(said(ins) - before < 20);
+
+    before = said(ins);
+    refused_scenario(w, ins, 0);
+    for (i = 0; i < 60 && sbx_sim_due(w->v->sbx->ss->sim) > 0; i++)
+        run(w, 1000);
+    run(w, 7000);
+    T_ASSERT(notices(ins, "QQ0X0", &more) > 0);
+    T_ASSERT(notices(ins, "left out", &more) > 0);
+    T_ASSERT(said(ins) - before < 60);
+    if (getenv("OPENFSD_SBX_TIMES"))
+        printf("8000 refusals, each another: %d lines\n", said(ins) - before);
+    w_free(w);
+}
+
+#define TURN_MS (20.0 * SLOW)
+
+static sb_sess *owned(sw *w, int cid)
+{
+    sb_sess *ss;
+    for (ss = w->v->sbx->ss; ss && ss->owner_cid != cid; ss = ss->next) {
+    }
+    return ss;
+}
+
+/* 300 commands that will be due at the same time, for the one aircraft there. */
+static void dense_wait(sw *w, ucl *ins)
+{
+    char line[160];
+    const sb_sess *z = owned(w, CID_INS);
+    int i;
+    T_EQ_INT(cmd(w, ins, "delall; add i s j @P; p"), V2_SBX_R_OK);
+    if (z == NULL || sbx_sim_count(z->sim) != 1) {
+        T_EQ_INT(0, 1);
+        return;
+    }
+    for (i = 0; i < 300; i += 3) {
+        snprintf(line, sizeof line, "%s, in 5 taxi A B A B A; in 5 taxi A B A B A; in 5 taxi A B A B A",
+                 sbx_sim_at(z->sim, 0)->callsign);
+        if (cmd(w, ins, line) != V2_SBX_R_OK)
+            break;
+    }
+    T_EQ_INT(i, 300);
+}
+
+static void test_dense(void)
+{
+    sw *w = w_new(33);
+    ucl *ins, *two, *sup;
+    size_t na, ns;
+    char *apt = dense_airport(1000, 28, 60000, &na), *sc = dense_scenario(&ns), line[80];
+    int times = getenv("OPENFSD_SBX_TIMES") != NULL, i, k, n = 0;
+    uint32_t id, waits;
+    uint64_t t0, worst = 0;
+    sb_sess *ss, *z;
+    T_CASE("sweatbox: no command holds up the loop, whatever the airport");
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    two = w_client(w, CID_INS2, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    sup = w_client(w, CID_SUP, "EIDW_S", V2_ROLE_ATC, 11, 1);
+    run(w, 500);
+    /* As large as a file may be: refused, by a worker. */
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Z", apt, na), V2_SBX_R_ERROR);
+    T_ASSERT(w->worst_ms < TURN_MS);
+    free(apt);
+    /* About the slowest for routes that is taken. */
+    apt = dense_airport(4, 40, 2500, &na);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Z", apt, na), V2_SBX_R_OK);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "S", sc, ns), V2_SBX_R_OK);
+    free(apt);
+    free(sc);
+    T_EQ_INT(cmd(w, two, "open y; airport Z; add i s j @P; allow EIDW_I1"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "open z; airport Z; allow EIDW_I2"), V2_SBX_R_OK);
+    if ((z = owned(w, CID_INS)) == NULL) {
+        T_EQ_INT(0, 1);
+        return;
+    }
+
+    w->worst_ms = 0.0;
+    T_EQ_INT(cmd(w, ins, "scenario S"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, SLOW > 1.0 ? "40 aircraft. " : "200 aircraft. ") != NULL && strstr(ans, "The first commands follow. It is paused") != NULL);
+    T_ASSERT(sbx_sim_due(z->sim) > 0);
+    /* Meanwhile everybody goes on: another session with commands as slow, one
+     * after another, and those for this session. */
+    for (i = 0; i < 300 && sbx_sim_due(z->sim) > 0; i++) {
+        for (k = 0; k < 8; k++)
+            (void)sbxc_command(two->s, two->c, 0, "in 2 info", w_ms(w));
+        t0 = w->sm.now;
+        T_EQ_INT(cmd(w, ins, i % 3 == 0 ? "list" : i % 3 == 1 ? "XX39, info" : "autodel off"), V2_SBX_R_OK);
+        if (w->sm.now - t0 > worst)
+            worst = w->sm.now - t0;
+        run(w, 200);
+        n++;
+    }
+    T_EQ_INT((long long)sbx_sim_due(z->sim), 0);
+    T_ASSERT(n > 5 || SLOW > 1.0);
+    T_ASSERT(worst <= 500 * 1000u);
+    if (times)
+        printf("%d aircraft with 16 first commands: a turn of the loop at most %.1f ms, a command answered in %.0f ms "
+               "at most\n", (int)DENSE_AC, w->worst_ms, (double)worst / 1e3);
+    T_ASSERT(w->worst_ms < TURN_MS);
+
+    dense_wait(w, ins);
+    w->worst_ms = 0.0;
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+    run(w, 8000);
+    if (times)
+        printf("300 commands due: a turn of the loop at most %.1f ms\n", w->worst_ms);
+    T_ASSERT(w->worst_ms < TURN_MS);
+
+    dense_wait(w, ins);
+    w->worst_ms = 0.0;
+    id = sbxc_command(ins->s, ins->c, 0, "skip 60", w_ms(w));
+    for (i = 0; i < 100 && sbxc_pending(ins->s, id); i++)
+        run(w, 1000);
+    T_EQ_INT(answer(w, ins, id, 1000), V2_SBX_R_OK);
+    if (times)
+        printf("skip over 300 commands: a turn of the loop at most %.1f ms\n", w->worst_ms);
+    T_ASSERT(w->worst_ms < TURN_MS);
+
+    T_CASE("sweatbox: many sessions with a queue have their turns, and hold up nobody");
+    T_EQ_INT(cmd(w, ins, "delall; close"), V2_SBX_R_OK);
+    for (i = 0; i < 14; i++) {
+        snprintf(line, sizeof line, "open s%d; airport Z; add i s j @P", i);
+        T_EQ_INT(cmd(w, sup, line), V2_SBX_R_OK);
+    }
+    run(w, 5000);
+    w->worst_ms = 0.0;
+    for (ss = w->v->sbx->ss, waits = 0; ss; ss = ss->next)
+        if (sbx_sim_count(ss->sim) == 1)
+            for (k = 0, id = sbx_sim_at(ss->sim, 0)->id; k < 100; k++)
+                waits += sbx_sim_command(ss->sim, id, "in 1 taxi A B A B A", NULL, NULL) == 0;
+    T_ASSERT(waits >= 1400);
+    for (ss = w->v->sbx->ss; ss; ss = ss->next)
+        sbx_sim_set_paused(ss->sim, 0);
+    for (i = 0; i < 60 && waits > 0; i++) {
+        run(w, 1000);
+        for (ss = w->v->sbx->ss, waits = 0; ss; ss = ss->next)
+            waits += (uint32_t)sbx_sim_due(ss->sim);
+    }
+    T_EQ_INT(waits, 0);
+    if (times)
+        printf("15 sessions with 100 commands due: a turn of the loop at most %.1f ms\n", w->worst_ms);
+    T_ASSERT(w->worst_ms < TURN_MS);
+    w_free(w);
+}
+
 static void test_table(void)
 {
     sw *w = w_new(26);
@@ -2529,6 +2848,8 @@ void suite_sbx_server(void)
     test_desk();
     test_autosave();
     test_kept();
+    test_dense();
+    test_refused();
     test_table();
     test_busy();
     test_hostile();

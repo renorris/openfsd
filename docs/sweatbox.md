@@ -142,9 +142,11 @@ Whoever stored a file, or an administrator, can replace or delete it.
   is doubtful in it. [Sweatbox files](sweatbox-files.md) describes the formats, and how to make an airport from X-Plane's
   data.
 - The name is the file's name without the extension, up to 48 letters.
-- A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its airport if none is
-  loaded. An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`),
-  that of your session, or the one most of its flights go from or to.
+- A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its
+  airport if none is loaded. Commands that its aircraft begin with follow at once, also while it is paused. If some are
+  refused, you get a notice, and one line for all others of the same kind (`39 more like it (EIN1, EIN2, EIN3, ...): ...`).
+  An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`), that
+  of your session, or the one most of its flights go from or to.
 - A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft.
 - Sending files needs a window or the terminal. Everything else works as text.
 

@@ -396,6 +396,7 @@ typedef struct {
     int on, forced, min_rating;
     size_t sessions, running;    /* running: not paused */
     size_t aircraft, clients;    /* clients: that watch or gave commands */
+    size_t due;                  /* commands and aircraft of all sessions that wait for their turn (sbx_sim_due) */
     size_t files, file_bytes;
     unsigned long long commands, refused; /* commands obeyed and not */
     unsigned long long steps, late_ms;    /* steps done; simulated time dropped because the server was busy */
