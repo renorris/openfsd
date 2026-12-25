@@ -51,6 +51,8 @@ typedef struct {
     char find[40], prefix[SBX_NAME_MAX + 1], first[8];
     char new_code[8], new_place[60];
     edk_problems problems;
+    unsigned long can_of;    /* the check that `can` counts the fixes of */
+    int can;
     /* what the canvas and the other tabs have */
     unsigned long shown, told;
     int marked;
@@ -62,6 +64,7 @@ typedef struct {
     sbx_pt menu_at;
     int looked;              /* the map was put where the airport is */
     struct nk_rect map;      /* where it is in the window */
+    int follow;              /* a new airport: its first runway is brought to a good size, once */
     int drawing;             /* a new airport was begun: the map and not the page with the ways to begin */
     int fitted;              /* all of the airport is shown, also when the window changes its size */
     sbv_view fit;            /* and this is how */
@@ -171,7 +174,7 @@ static int doc_load(void *ud, slice text, const char *path, int saved, char *why
     sbx_issues_free(&bad);
     ape_reset(&t->e, &a, saved);
     ape_set_tool(&t->e, APE_T_SELECT);
-    t->looked = 0;
+    t->looked = t->follow = 0;
     t->panel = P_CHOSEN;
     t->shown = 0;
     return 0;
@@ -186,12 +189,13 @@ static void doc_fresh(void *ud)
     ape_set_tool(&t->e, APE_T_SELECT);
     t->looked = 0;
     t->shown = 0;
-    t->drawing = 0;
+    t->drawing = t->follow = 0;
 }
 
 static int doc_dirty(void *ud) { return ape_dirty(&((tab *)ud)->e); }
 static unsigned long doc_rev(void *ud) { return ((tab *)ud)->e.now.rev; }
 static void doc_saved(void *ud) { ape_mark_saved(&((tab *)ud)->e); }
+static int doc_changes(void *ud) { return ape_changes(&((tab *)ud)->e); }
 static const char *doc_label(void *ud, int redo) { return redo ? ape_redo_label(&((tab *)ud)->e) : ape_undo_label(&((tab *)ud)->e); }
 
 static void doc_undo(void *ud, int redo)
@@ -208,7 +212,7 @@ static void doc_suggest(void *ud, char *out, size_t cap)
 }
 
 static const edd_ops OPS = {"airport", "An airport", V2_SBX_F_AIRPORT, "Airports", SBW_EXT_AIRPORT, SBX_AIRPORT_EXT, ".apt",
-                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_label, doc_undo, doc_suggest};
+                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest};
 
 /* ---- fields --------------------------------------------------------------------------------- */
 
@@ -509,17 +513,37 @@ static void tag(tab *t, uint64_t key, sbx_pt at, const char *a, const char *b, s
     sbc_tag(t->c, &g);
 }
 
-/* Which surfaces aircraft could turn to from a place, in words. */
-static void meets(const tab *t, sbx_pt at, int skip, char *out, size_t cap)
+/* Which surfaces aircraft could turn to from where a click would land, in words; how many. A line that is
+ * snapped to between two of its points gets one there with the click. */
+static size_t meets(const tab *t, int skip, char *out, size_t cap)
 {
-    ape_near n[4];
-    size_t k = ape_near_at(&t->e, at, skip, n, 4), i;
+    const ape *e = &t->e;
+    ape_near n[5];
+    size_t k = ape_near_at(e, e->snap.at, skip, n + 1, 4), i, from = 1, end;
     gm_str s;
     gm_str_init(&s, out, cap);
+    if (e->tool == APE_T_HOLD) {
+        int on = (e->snap.kind == APE_S_LINE || e->snap.kind == APE_S_POINT) && (size_t)e->snap.s < e->now.d.ns;
+        gm_str_puts(&s, on ? "on " : "not on a taxiway");
+        gm_str_puts(&s, on ? e->now.d.s[e->snap.s].name : "");
+        return on ? 1u : 0u;
+    }
+    if (e->snap.kind == APE_S_LINE && e->snap.s != skip) {
+        for (i = 1; i <= k && n[i].s != e->snap.s; i++)
+            ;
+        if (i > k) {
+            n[0].s = e->snap.s;
+            n[0].p = -1;
+            n[0].ft = 0.0;
+            from = 0;
+        }
+    }
+    end = k + 1u;
+    k = end - from;
     gm_str_puts(&s, k ? "meets " : "meets nothing within 100 ft");
-    for (i = 0; i < k && i < 4u; i++) {
-        const sbx_surface *q = &t->e.now.d.s[n[i].s];
-        gm_str_puts(&s, i ? ", " : "");
+    for (i = from; i < end && i < from + 4u; i++) {
+        const sbx_surface *q = &e->now.d.s[n[i].s];
+        gm_str_puts(&s, i > from ? ", " : "");
         gm_str_puts(&s, q->name);
         if (q->kind == SBX_RUNWAY) {
             gm_str_putc(&s, '/');
@@ -531,6 +555,7 @@ static void meets(const tab *t, sbx_pt at, int skip, char *out, size_t cap)
             gm_str_puts(&s, " ft)");
         }
     }
+    return k;
 }
 
 static int marks_any(const sbx_surface *q) { return q->kind == SBX_PARKING || q->kind == SBX_HOLD; }
@@ -609,9 +634,7 @@ static void draw_drawing(tab *t)
     }
     if ((drawing && m.over) || (moving && e->grab.kind == APE_H_POINT && prime(t) != NULL && !marks_any(prime(t)))) {
         int skip = moving ? e->grab.s : -1;
-        ape_near n[1];
-        int joined = ape_near_at(e, e->snap.at, skip, n, 1) > 0;
-        meets(t, e->snap.at, skip, a, sizeof a);
+        int joined = meets(t, skip, a, sizeof a) > 0;
         b[0] = '\0';
         if (ape_draft_measure(e, &all, &leg, &course) == 0) {
             gm_str_init(&s, b, sizeof b);
@@ -787,7 +810,11 @@ static void show_doc(tab *t)
     t->looked = 1;
     t->shown = t->e.now.rev;
     t->marked = 0;
-    if (fit)
+    if (t->follow && t->e.now.d.ns > 0) {
+        t->follow = 0;
+        all_of_it(t);
+        t->fitted = 0;
+    } else if (fit)
         all_of_it(t);
 }
 
@@ -1199,7 +1226,7 @@ static void chosen_stand(tab *t, int s, const sbx_surface *q)
     r = edk_row(k, "Heading, true");
     (void)edk_field(k, F_HEADING, edk_part(r, 0, 2), z, "not said", 0);
     b = edk_part(r, 1, 2);
-    if (edk_button(k, b, "From taxiway", EDK_PLAIN, 1, "Turn the nose away from the nearest taxiway"))
+    if (edk_button(k, b, "Nose in", EDK_PLAIN, 1, "Turn it with the nose away from the nearest taxiway"))
         do_it(t, M_AWAY, b);
     r = edk_row(k, "Largest type");
     memset(it, 0, sizeof it);
@@ -1407,16 +1434,16 @@ static void panel_airport(tab *t)
     if (ape_model_variation(e, &west) == 0) {
         double off = fabs(west - e->now.d.magvar);
         variation(west, y, sizeof y);
-        words(z, sizeof z, "Use ", y, " of the magnetic model");
+        words(z, sizeof z, "Use ", y, " (model)");
         if (edk_button(k, edk_row(k, ""), z, off > 1.0 ? EDK_PRIMARY : EDK_PLAIN, off >= 0.05,
-                       off >= 0.05 ? "What the World Magnetic Model has for this place today" : "It is what the World Magnetic Model has for this place today"))
+                       off >= 0.05 ? "What the World Magnetic Model has for this place" : "It is what the World Magnetic Model has for this place"))
             (void)ape_set_magvar(e, west);
     } else
         (void)edk_button(k, edk_row(k, ""), "Use the magnetic model", EDK_PLAIN, 0, "Draw something first: it depends on the place");
     edk_words(k, "W: the compass needle points west of true north there, and headings on the compass are larger than true ones. In Ireland it is W, in most of "
                  "Florida too; in California it is E.", GW_DIM, 0);
     edk_head(k, "Flying here");
-    head_field(t, APE_F_PATTERN, "Pattern", "1200", "ft above the sea");
+    head_field(t, APE_F_PATTERN, "Pattern", "1200", "ft MSL");
     head_field(t, APE_F_PATTERN_NM, "Its size", "1", "nm away");
     head_field(t, APE_F_JETS, "Jets climb to", "5000", "ft after take-off");
     head_field(t, APE_F_PROPS, "Others climb to", "3000", "ft after take-off");
@@ -1614,14 +1641,21 @@ static void panel_problems(tab *t, struct nk_rect r)
 {
     ape *e = &t->e;
     size_t which = 0, i;
-    int can = 0, did;
+    int did;
     char z[80];
-    for (i = 0; i < e->issues.n; i++)
-        can += e->issues.v[i].code != SBX_I_FAR_AWAY && ape_fix_label(e, &e->issues.v[i], z, sizeof z) == APE_FIX_DO;
-    did = edk_issues(&t->k, O_ISSUE_BAR, r, &t->problems, &e->issues, can, &which);
-    if (did == EDK_FIX_ALL) {
-        int n = ape_fix_all(e);
+    if (t->can_of != e->checked) { /* how many "Fix all" would do: once for each check */
+        t->can_of = e->checked;
+        t->can = 0;
+        for (i = 0; i < e->issues.n; i++)
+            t->can += e->issues.v[i].code != SBX_I_FAR_AWAY && ape_fix_label(e, &e->issues.v[i], z, sizeof z) == APE_FIX_DO;
+    }
+    did = edk_issues(&t->k, O_ISSUE_BAR, r, &t->problems, &e->issues, t->can, &which);
+    if (did == EDK_FIX_ALL || did == EDK_FIX_KIND) {
+        size_t had = e->issues.n;
+        int n = did == EDK_FIX_ALL ? ape_fix_all(e) : ape_fix_kind(e, e->issues.v[which].code);
         gm_str s;
+        ape_check(e);
+        n = n <= 0 ? n : had > e->issues.n ? (int)(had - e->issues.n) : 1; /* a point can settle several */
         gm_str_init(&s, z, sizeof z);
         gm_str_u64(&s, (uint64_t)(n > 0 ? n : 0));
         gm_str_puts(&s, n == 1 ? " problem fixed." : " problems fixed.");
@@ -1633,8 +1667,11 @@ static void panel_problems(tab *t, struct nk_rect r)
             int rc = ape_fix(e, &x);
             if (rc < 0)
                 sbw_say(t->w, SBW_WARN, "That problem is gone already, or it cannot be fixed this way.");
-            else if (rc == 1 && x.surface < 0)
+            else if (rc == 1 && x.surface < 0) {
                 t->panel = P_AIRPORT;
+                if (x.code == SBX_I_ICAO)
+                    sbw_focus(t->w, F_HEAD + (int)APE_F_ICAO, 1);
+            }
         }
         if (x.surface >= 0 && (size_t)x.surface < e->now.d.ns) {
             const sbx_surface *q = &e->now.d.s[x.surface];
@@ -1698,14 +1735,14 @@ static void begin_empty(void *ud)
     doc_fresh(t);
     edd_made(&t->d);
     sbx_apt_init(&a);
-    a.magvar = floor(sbx_magvar_west(p.lat, p.lon, 0.0, t->e.year) * 10.0 + 0.5) / 10.0;
+    a.magvar = floor(sbx_magvar_west(p.lat, p.lon, 0.0, APE_MODEL_YEAR) * 10.0 + 0.5) / 10.0;
     if (t->new_code[0] && ape_set(&t->e, APE_F_ICAO, t->new_code, why, sizeof why) == 0)
         gw_copy(a.icao, sizeof a.icao, t->e.now.d.icao); /* as the editor writes it */
     ape_reset(&t->e, &a, 1); /* so far there is nothing to lose, or to undo */
     sbc_look(t->c, p, 3.0);
     t->looked = 1;
     t->fitted = 0;
-    t->drawing = 1;
+    t->drawing = t->follow = 1;
     t->panel = P_CHOSEN;
     ape_set_tool(&t->e, APE_T_RUNWAY);
 }
@@ -1888,7 +1925,6 @@ static void *open_tab(sbw *w)
         return NULL;
     }
     ape_init(&t->e);
-    t->e.year = 1970.0 + (double)time(NULL) / 31556952.0;
     t->show = SBC_SHOW_ALL;
     t->problems.fix = fix_label;
     t->problems.ud = t;

@@ -134,6 +134,8 @@ int aed_set_airport(aed *e, const sbx_apt *a);
 /* A document to write: a copy with head, and the airport if it goes along. */
 int aed_document(const aed *e, sbx_air *out);
 int aed_dirty(const aed *e);
+/* How many steps it is away from what is saved; -1: nothing is, or it is too long ago. */
+int aed_changes(const aed *e);
 void aed_mark_saved(aed *e);
 int aed_blank(const aed *e);
 size_t aed_count(const aed *e);              /* aircraft */
@@ -266,6 +268,7 @@ void aed_check(aed *e);
 int aed_fix_label(const aed *e, const sbx_issue *i, char *label, size_t cap); /* 0 nothing, 1 does it, 2 leads there */
 int aed_fix(aed *e, const sbx_issue *i);
 int aed_fix_all(aed *e);
+int aed_fix_kind(aed *e, int code); /* those of one kind, SBX_I_* */
 
 /* ---- names and numbers ----------------------------------------------------------------------- */
 

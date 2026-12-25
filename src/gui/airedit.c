@@ -903,6 +903,23 @@ int aed_dirty(const aed *e)
     return !(e->open && e->before_rev == e->saved && !changed(e));
 }
 
+int aed_changes(const aed *e)
+{
+    size_t i;
+    int open = e->open && changed(e);
+    if (!aed_dirty(e))
+        return 0;
+    if (open && e->before_rev == e->saved)
+        return 1;
+    for (i = e->npast; i > 0; i--)
+        if (e->past[i - 1u].was_rev == e->saved)
+            return (int)(e->npast - i + 1u) + open;
+    for (i = e->nfuture; i > 0; i--)
+        if (e->future[i - 1u].is_rev == e->saved)
+            return (int)(e->nfuture - i + 1u);
+    return -1;
+}
+
 void aed_mark_saved(aed *e)
 {
     aed_seal(e);
@@ -3084,7 +3101,7 @@ int aed_fix(aed *e, const sbx_issue *i)
     return -1;
 }
 
-int aed_fix_all(aed *e)
+static int fix_many(aed *e, int code)
 {
     int n = 0, did, round;
     size_t first;
@@ -3096,7 +3113,7 @@ int aed_fix_all(aed *e)
         did = 0;
         aed_check(e);
         for (k = 0; k < e->issues.n && !did; k++)
-            if (e->issues.v[k].code != SBX_I_AIRPORT && aed_fix_label(e, &e->issues.v[k], z, sizeof z) == 1) {
+            if ((code ? e->issues.v[k].code == code : e->issues.v[k].code != SBX_I_AIRPORT) && aed_fix_label(e, &e->issues.v[k], z, sizeof z) == 1) {
                 sbx_issue i = e->issues.v[k];
                 did = fix_now(e, &i) == 0;
             }
@@ -3131,3 +3148,6 @@ int aed_fix_all(aed *e)
     }
     return n;
 }
+
+int aed_fix_all(aed *e) { return fix_many(e, 0); }
+int aed_fix_kind(aed *e, int code) { return code > 0 ? fix_many(e, code) : -1; }

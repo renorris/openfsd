@@ -664,6 +664,14 @@ static void problems(void)
     {
         size_t n;
         aed_seal(&e);
+        aed_mark_saved(&e);
+        T_EQ_INT(aed_changes(&e), 0);
+        T_EQ_INT(aed_fix_kind(&e, SBX_I_SPEED), 0);
+        T_EQ_INT(aed_changes(&e), 0);
+        T_EQ_INT(aed_fix_kind(&e, SBX_I_SAME_SPOT), 2);
+        T_EQ_INT(aed_changes(&e), 1);
+        T_EQ_INT(aed_undo(&e), 0);
+        T_EQ_INT(aed_changes(&e), 0);
         n = e.npast;
         T_EQ_INT(aed_fix_all(&e), 2);
         T_EQ_INT((long long)e.npast, (long long)n + 1);
