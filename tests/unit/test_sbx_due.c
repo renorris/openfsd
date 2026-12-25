@@ -306,6 +306,54 @@ static void test_unplaced(void)
     }
 }
 
+/* Aircraft that come later, with all the commands there can be. */
+static void test_waiting(void)
+{
+    sbx_sim *s = play_start(5);
+    sbx_air air;
+    sbx_air_entry e;
+    sbx_issues is;
+    char line[SBX_LINE_MAX + 1];
+    size_t i, n = 0, text = 0;
+    int rc;
+    T_CASE("what waits has a limit in bytes too");
+    memset(line, 'x', sizeof line);
+    memcpy(line, "remarks ", 8);
+    line[SBX_LINE_MAX] = '\0';
+    sbx_air_init(&air);
+    memset(&e, 0, sizeof e);
+    e.is_ac = 1;
+    sbx_acdef_init(&e.ac);
+    snprintf(e.ac.type, sizeof e.ac.type, "A320");
+    snprintf(e.ac.at_name, sizeof e.ac.at_name, "101");
+    e.ac.at = SBX_AT_PARKING;
+    e.ac.delay_s = 1000;
+    for (i = 0; i < SBX_AIR_MAX_DO; i++)
+        e.ac.cmd[i] = line;
+    e.ac.ncmd = SBX_AIR_MAX_DO;
+    air.e = &e;
+    air.n = 1;
+    do {
+        snprintf(e.ac.callsign, sizeof e.ac.callsign, "W%zu", n);
+        sbx_issues_init(&is);
+        rc = sbx_sim_add_scenario(s, &air, &is);
+        if (rc == 0)
+            T_ASSERT(is.n == 1 && strcmp(is.v[0].text, "Too many aircraft with commands are waiting.") == 0);
+        sbx_issues_free(&is);
+        n += rc == 1;
+    } while (rc == 1 && n < SBX_AIR_MAX_ENTRIES);
+    T_EQ_INT(sbx_sim_waiting(s, NULL), n);
+    for (i = 0; i < s->st.nw; i++)
+        text += waitdef_text(s->st.w[i].def);
+    T_ASSERT(text <= WAIT_TEXT_MAX && text > WAIT_TEXT_MAX - SBX_AIR_MAX_DO * SBX_LINE_MAX);
+    e.ac.ncmd = 0; /* one without commands still fits */
+    snprintf(e.ac.callsign, sizeof e.ac.callsign, "WLAST");
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_sim_add_scenario(s, &air, &is), 1);
+    sbx_issues_free(&is);
+    sbx_sim_free(s);
+}
+
 /* ---- airports that cost too much ----------------------------------------------- */
 
 /* Taxiways A and B in so many parts, all over a square of `wide` 1/100000
@@ -688,6 +736,7 @@ void suite_sbx_due(void)
     test_pieces();
     test_many();
     test_unplaced();
+    test_waiting();
     test_airports();
     test_past();
     test_names();

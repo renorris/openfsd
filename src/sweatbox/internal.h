@@ -521,5 +521,7 @@ int type_private(const sbx_type *t);  /* not an airliner */
 int callsign_ok(sbx_sim *s, const char *cs);      /* well formed and nobody has it */
 int gen_next(sbx_sim *s);                         /* the next whose time has come: 0 if there is none */
 void waitdef_drop(waitdef *d);
+size_t waitdef_text(const waitdef *d);            /* bytes of its commands and the like */
+#define WAIT_TEXT_MAX (2u * 1024u * 1024u)        /* of all that wait: twice the largest file */
 
 #endif

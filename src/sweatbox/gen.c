@@ -957,13 +957,15 @@ int gen_next(sbx_sim *s)
 
 int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
 {
-    size_t i, work = 0;
+    size_t i, work = 0, text = 0;
     int added = 0;
     if (!s->have_apt) {
         sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "No airport loaded.");
         return 0;
     }
     s->st.paused = 1;
+    for (i = 0; i < s->st.nw; i++)
+        text += waitdef_text(s->st.w[i].def);
     for (i = 0; i < air->n; i++) {
         const sbx_air_entry *e = &air->e[i];
         waitdef *q;
@@ -991,6 +993,12 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
             continue;
         }
         if (q->d.delay_s > 0 || !q->d.resolved) {
+            text += waitdef_text(q);
+            if (text > WAIT_TEXT_MAX) {
+                waitdef_drop(q);
+                sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "Too many aircraft with commands are waiting.");
+                break;
+            }
             if (sim_wait_for(s, q, s->st.ms + (uint32_t)(q->d.delay_s < 1000000 ? q->d.delay_s : 1000000) * 1000u) != 0) {
                 sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "Too many aircraft are waiting.");
                 break;
