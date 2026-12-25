@@ -576,14 +576,18 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
     char z[AED_CELL];
     if (x == NULL) { /* the empty one */
         if (fixed)
-            draw_cell(t, cell_rect(t, g, row, 0), "New ...", f->ui, GW_FAINT);
+            draw_cell(t, cell_rect(t, g, row, 0), "New", f->ui, GW_FAINT);
         return;
     }
     if (!x->is_ac) {
-        const char *nl = strchr(x->text, '\n');
-        gw_copy(z, sizeof z, x->text);
-        if (nl != NULL && (size_t)(nl - x->text) + 6u < sizeof z)
-            gw_copy(z + (nl - x->text), 6, " ...");
+        const char *q;
+        gm_str h;
+        gm_str_init(&h, z, sizeof z);
+        for (q = x->text; *q; q++) /* its lines after another */
+            if (*q == '\n')
+                gm_str_puts(&h, "  /  ");
+            else
+                gm_str_putc(&h, *q);
         if (!fixed) /* over all columns, and it does not go with them */
             edk_label(k, nk_rect(g->all.x + NUM + 7.0f, cell_rect(t, g, row, 0).y, g->all.w - NUM - 14.0f, ROW), z, f->bold, GW_TEXT, 0);
         return;
@@ -597,6 +601,8 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
         no = k->nkept > 0 ? edk_refused(k, AF_CELL, about_cell(e->id[e->view[row]], c)) : NULL;
         aed_get(e, row, (aed_col)c, z, sizeof z);
         draw_cell(t, q, no != NULL ? no->text : z, f->ui, no != NULL ? GW_ERR : c == 0 || c == AED_C_PLACE ? GW_TEXT : GW_DIM);
+        if (gw_text_w(f->ui, z) > q.w - 12.0f)
+            edk_tip(k, q, z);
         bad = issue_of(t, e->view[row], c);
         if (bad != NULL || no != NULL) {
             struct nk_color col = no != NULL || bad->severity == SBX_ERROR ? GW_ERR : GW_WARN;

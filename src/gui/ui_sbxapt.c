@@ -1957,10 +1957,12 @@ static int save(void *p)
     return rc;
 }
 
+static void poll(void *p) { edd_transfers(&((tab *)p)->d); }
+
 static const char *const HELP[] = {"V", "Select", "T", "Draw a taxiway", "R", "Draw a runway", "P", "Put stands", "H", "Put hold points",
                                    "W", "Try a route", "Enter", "End the line being drawn", "F2", "Rename what is chosen",
                                    "Del", "Delete what is chosen", "Ctrl+D", "Duplicate it", "Ctrl+A", "Choose everything",
                                    "Arrows", "Move it by a foot, with Shift by ten", "F", "See what is chosen close up", "0 + -", "All, closer, farther",
                                    "Ctrl+Z", "Undo, with Shift do again", "Ctrl+S", "Save, with Shift under a new name", "Ctrl+N", "A new airport", NULL};
 
-const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, NULL};
+const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll};

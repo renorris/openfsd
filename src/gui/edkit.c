@@ -287,8 +287,14 @@ void edk_say_at(edk *k, struct nk_rect r, const char *why)
 }
 
 /* Could it be what is typed? */
+#define SAY_S 0.8 /* a text that cannot be so far may only not be finished */
+
+static int bad_now(const edk *k) { return k->bad && (k->sure || k->f.now - k->typed_at >= SAY_S); }
+
 static void test(edk *k)
 {
+    k->typed_at = k->f.now;
+    k->sure = 0;
     k->why[0] = '\0';
     k->bad = strcmp(k->text, k->was) != 0 && k->apply(k->ud, k->ed, k->ed_about, k->text, 0, k->why, sizeof k->why) != 0;
     gw_copy(k->tried, EDK_TEXT, k->text);
@@ -304,7 +310,7 @@ static int commit(edk *k, int stay)
         return 0;
     if (!same && k->apply(k->ud, id, k->ed_about, k->text, 1, why, sizeof why) != 0) {
         gw_copy(k->why, sizeof k->why, why);
-        k->bad = 1;
+        k->bad = k->sure = 1;
         if (stay)
             return -1;
         keep(k, id, k->ed_about, k->text, why);
@@ -549,7 +555,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
         else
             gw_fit(font, z, r.w - 2.0f * pad - 1.0f, text, EDK_TEXT);
     }
-    ctx->style.edit.border_color = (mine ? k->bad : no != NULL) ? GW_ERR : mine ? GW_ACCENT : over ? GW_FAINT : GW_LINE;
+    ctx->style.edit.border_color = (mine ? bad_now(k) : no != NULL) ? GW_ERR : mine ? GW_ACCENT : over ? GW_FAINT : GW_LINE;
     ctx->style.edit.padding.y = maxf(0.0f, (r.h - font->height) / 2.0f - 1.0f);
     if (flags & EDK_MULTI) {
         ctx->style.edit.padding.y = 6.0f;
@@ -598,7 +604,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
     k->ed_flags = flags;
     k->ed_rect = r;
     k->drawn = 1;
-    if (k->bad)
+    if (bad_now(k))
         k->bubble_now = 1;
     return 1;
 }
@@ -939,6 +945,8 @@ double edk_next(const edk *k, double now)
         return now;
     if (k->tip[0] && now - k->tip_since < TIP_S)
         t = k->tip_since + TIP_S;
+    if (k->ed && k->bad && !bad_now(k) && (t < 0.0 || k->typed_at + SAY_S < t))
+        t = k->typed_at + SAY_S;
     if (k->bubble[0] && now < k->bubble_until && (t < 0.0 || k->bubble_until < t))
         t = k->bubble_until;
     return t;

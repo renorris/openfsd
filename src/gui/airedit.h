@@ -293,6 +293,8 @@ void aed_next_callsign(const aed *e, const char *like, char out[SBX_CALLSIGN_MAX
 /* The next stand that is free after `after` ("": from the first) that fits
  * the use and size a type wants; "" when there is none. */
 void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1]);
+/* What a stand is for: SBX_USE_*, as it says or as its name does ("GA 3", "Cargo 12"). */
+int aed_stand_use(const sbx_surface *s);
 /* A place in words, and back: "101", "final 28R 8 nm", "radial 200 6 nm 1500 ft",
  * "53.4211 -6.2700 1500 ft 90 kt 270". */
 void aed_put_place(const sbx_acdef *d, char *out, size_t cap);

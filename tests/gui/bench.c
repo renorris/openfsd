@@ -105,6 +105,29 @@ static void retry(void *ud)
     desk_retries++;
 }
 
+static char *board;
+
+static void clip_copy(nk_handle ud, const char *z, int n)
+{
+    (void)ud;
+    free(board);
+    board = malloc((size_t)n + 1u);
+    if (board != NULL) {
+        memcpy(board, z, (size_t)n);
+        board[n] = '\0';
+    }
+}
+
+static void clip_paste(nk_handle ud, struct nk_text_edit *to)
+{
+    (void)ud;
+    if (board != NULL)
+        (void)nk_textedit_paste(to, board, (int)strlen(board));
+}
+
+void bn_clip_put(const char *z) { clip_copy(nk_handle_ptr(NULL), z, (int)strlen(z)); }
+const char *bn_clip(void) { return board != NULL ? board : ""; }
+
 void bn_open(int w, int h, float scale, const char *conf)
 {
     sbw_host host;
@@ -118,6 +141,8 @@ void bn_open(int w, int h, float scale, const char *conf)
     host.ud = NULL;
     memset(&in, 0, sizeof in);
     nk_init_default(&bn_ctx, &font[0]->handle);
+    bn_ctx.clip.copy = clip_copy;
+    bn_ctx.clip.paste = clip_paste;
     nk_buffer_init_default(&cmds);
     nk_buffer_init_default(&verts);
     nk_buffer_init_default(&idx);

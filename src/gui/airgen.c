@@ -151,7 +151,7 @@ static int fits(const sbx_surface *s, const sbx_type *t, group g)
         return 1;
     if (s->size != 0 && sbx_type_size(t) > s->size)
         return 0;
-    switch (s->use) {
+    switch (aed_stand_use(s)) {
     case SBX_USE_AIRLINE: return g == G_HEAVY || g == G_NARROW || g == G_TURBO;
     case SBX_USE_CARGO: return g == G_HEAVY || g == G_NARROW || g == G_TURBO;
     case SBX_USE_GA: return g == G_BIZ || g == G_PROP;
@@ -185,9 +185,9 @@ static const sbx_type *pick_type(maker *m, const sbx_surface *s, group *g)
         const sbx_type *t;
         group want = x < m->g->jets ? (rnd(m, 6) == 0 ? G_HEAVY : G_NARROW)
                      : x < m->g->jets + m->g->turboprops ? G_TURBO : G_PROP;
-        if (s != NULL && s->use == SBX_USE_GA && want != G_PROP)
+        if (s != NULL && aed_stand_use(s) == SBX_USE_GA && want != G_PROP)
             want = G_BIZ;
-        if (s != NULL && s->use == SBX_USE_HELICOPTER)
+        if (s != NULL && aed_stand_use(s) == SBX_USE_HELICOPTER)
             want = G_HELI;
         list_at(usual[want], rnd(m, (uint32_t)list_count(usual[want])), w, sizeof w);
         t = sbx_type_find(w);
@@ -332,15 +332,14 @@ static int cruise(maker *m, group g, double nm, double course)
     return fl * 100;
 }
 
-static void next_squawk(maker *m, sbx_acdef *d, int vfr, int in_air)
+static void next_squawk(maker *m, sbx_acdef *d, int in_air)
 {
     if (m->squawk > 0) {
         unsigned v = m->squawk - 1u; /* kept as a number, one more than the code */
         d->squawk = (int)(((v >> 9) & 7u) * 1000u + ((v >> 6) & 7u) * 100u + ((v >> 3) & 7u) * 10u + (v & 7u));
         m->squawk = v + 1u < 4096u ? m->squawk + 1u : 1u;
-    } else if (in_air || vfr) {
+    } else
         d->squawk = aed_vfr_code(m->e);
-    }
     d->mode = in_air ? 'N' : 'S';
 }
 
@@ -430,7 +429,7 @@ static int departures(maker *m, char *why, size_t cap)
             put_type(&d, t);
             callsign(m, g, s, d.callsign);
             plan(m, &d, g, 1);
-            next_squawk(m, &d, d.rules == 'V', 0);
+            next_squawk(m, &d, 0);
             d.delay_s = m->g->first_s + (int)m->out->n * m->g->every_s;
             if (d.delay_s > 86399)
                 d.delay_s = 86399;
@@ -470,7 +469,7 @@ static int arrivals(maker *m, char *why, size_t cap)
         put_type(&d, t);
         callsign(m, gr, NULL, d.callsign);
         plan(m, &d, gr, 0);
-        next_squawk(m, &d, d.rules == 'V', 1);
+        next_squawk(m, &d, 1);
         rc = sbx_place_final(&d, m->e->apt, g->runway, nm, why, cap);
         d.have_alt = d.have_speed = 0;
         if (!g->all_there) {
@@ -514,7 +513,7 @@ static int pattern(maker *m, char *why, size_t cap)
         memcpy(d.dep, a->icao, strlen(a->icao) + 1u);
         memcpy(d.arr, a->icao, strlen(a->icao) + 1u);
         d.cruise_ft = (int)a->pattern_ft;
-        next_squawk(m, &d, 1, 1);
+        next_squawk(m, &d, 1);
         b = sbx_norm360(r.course + (g->right ? 45.0 : -45.0) + a->magvar);
         b = floor(b + 0.5);
         rc = sbx_place_radial(&d, a, b > 0.0 ? b : 360.0, nm, a->pattern_ft, why, cap);

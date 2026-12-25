@@ -26,7 +26,8 @@ typedef struct {
     const char *exts, *ext, *old_ext; /* ".airport.json .apt", ".airport.json", ".apt" */
     int (*write)(void *ud, buf *out);                        /* openfsd's format. 0, -1 */
     int (*old)(void *ud, buf *out, sbx_issues *lost);        /* TWRTrainer's */
-    /* Another document. saved: it is on disk as it is. 0, or -1 with why. */
+    /* Another document. saved: it is on disk as it is. 0, or -1 with why;
+     * 0 with something in why: that was left out. */
     int (*load)(void *ud, slice text, const char *path, int saved, char *why, size_t cap);
     void (*fresh)(void *ud);                                 /* an empty one */
     int (*dirty)(void *ud);
@@ -77,6 +78,7 @@ void edd_free(edd *d);       /* when the tab closes */
 /* In every frame, between edk_begin and edk_end: transfers and the copy for a
  * crash (busy: not in the middle of a drag); then the shortcuts. */
 void edd_poll(edd *d, int busy);
+void edd_transfers(edd *d);  /* what is on its way to the server and back: also from sbw_tab.poll */
 void edd_keys(edd *d);
 double edd_next(const edd *d);
 /* File, Undo, Redo and the name at the left of the bar, Save at its right. more:
