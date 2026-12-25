@@ -27,6 +27,7 @@ static void shot(const char *name)
 {
     char z[600];
     CHECK(bn_cut_text() == 0);
+    CHECK(sbx_apt_kit(sbw_tab_state(bn_w, SBW_AIRPORT))->unsaid == 0); /* every grey button says why */
     if (!others_text)
         CHECK(bn_dots() == 0);
     if (shots == NULL)

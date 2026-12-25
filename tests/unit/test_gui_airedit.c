@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #include "gui/airedit.h"
+#include "sweatbox/internal.h"
 #include "harness.h"
 #include "suites.h"
 #include "sweatbox/native.h"
@@ -1009,6 +1010,44 @@ static void rest(void)
             T_ASSERT(a.e[j].ac.callsign[0] != '\0' && a.e[j].ac.delay_s == 60 * (int)j);
         }
         sbx_air_free(&a);
+    }
+    T_CASE("every airline flies what it is given");
+    {
+        int kind, seed, lines = 0;
+        size_t j;
+
+        for (kind = AED_G_DEPARTURES; kind <= AED_G_ARRIVALS; kind++)
+            for (seed = 0; seed < 40; seed++) {
+                aed_gen_defaults(&e, (aed_gen_kind)kind, &g);
+                g.seed = (uint32_t)seed;
+                g.count = 8;
+                g.all_there = 0;
+                if (seed >= 20)
+                    memcpy(g.airlines, "EZY RYR", 8);
+                if (seed >= 30)
+                    g.turboprops = 20; /* they have none: they fly what they have */
+                if (aed_generate(&e, &g, &a, why, sizeof why) != 0)
+                    continue;
+                for (j = 0; j < a.n; j++) {
+                    char al[4];
+                    const char *cs = a.e[j].ac.callsign;
+                    const sbx_type *ty = sbx_type_find(a.e[j].ac.type);
+                    T_ASSERT(ty != NULL);
+                    if (ty == NULL || strlen(cs) < 4 || cs[3] < '0' || cs[3] > '9' || cs[0] < 'A' || cs[1] < 'A' || cs[2] < 'A') {
+                        T_ASSERT(ty != NULL && (type_private(ty) || strcmp(ty->icao, "C208") == 0)); /* a registration */
+                        continue;
+                    }
+                    memcpy(al, cs, 3);
+                    al[3] = '\0';
+                    lines++;
+                    if (sbx_type_share(al, ty) == 0)
+                        printf("%s flies no %s\n", cs, a.e[j].ac.type);
+                    T_ASSERT(sbx_type_share(al, ty) > 0);
+                    T_ASSERT(seed < 20 || strcmp(al, "EZY") == 0 || strcmp(al, "RYR") == 0);
+                }
+                sbx_air_free(&a);
+            }
+        T_ASSERT(lines > 200);
     }
     T_CASE("the pattern on the right, all at once, landing");
     aed_gen_defaults(&e, AED_G_PATTERN, &g);

@@ -148,7 +148,7 @@ static const char *fleet(const char *airline)
     return NULL;
 }
 
-unsigned fleet_share(const char *airline, const sbx_type *t)
+unsigned sbx_type_share(const char *airline, const sbx_type *t)
 {
     const char *p = fleet(airline);
     size_t n = strlen(t->icao);

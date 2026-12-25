@@ -351,7 +351,7 @@ static void test_files(void)
     uint32_t up[SBXHUB_UPLOADS], down[SBXHUB_TAKE + 1u];
     hub_cmd *c, *q;
     oa_sbx_progress p;
-    char buf[32];
+    char got[32];
     size_t i, n = 0;
     char *big = calloc(1, OA_SBX_FILE_MAX + 1u);
     T_ASSERT(big != NULL);
@@ -408,11 +408,11 @@ static void test_files(void)
         hub_sbx_fetched(h, down[i], text_of("scenario"), 8);
         line(h, down[i], OA_SBX_L_OK, "");
     }
-    T_EQ_INT(hub_sbx_take(h, down[0], buf, sizeof buf, &n), 0); /* the oldest made room */
-    T_ASSERT(hub_sbx_take(h, down[1], buf, 7, &n) == -1 && n == 8);
-    T_ASSERT(hub_sbx_take(h, down[1], buf, sizeof buf, &n) == 1 && n == 8 && memcmp(buf, "scenario", 8) == 0);
-    T_EQ_INT(hub_sbx_take(h, down[1], buf, sizeof buf, &n), 0);
-    T_EQ_INT(hub_sbx_take(h, down[2], buf, sizeof buf, NULL), 1);
+    T_EQ_INT(hub_sbx_take(h, down[0], got, sizeof got, &n), 0); /* the oldest made room */
+    T_ASSERT(hub_sbx_take(h, down[1], got, 7, &n) == -1 && n == 8);
+    T_ASSERT(hub_sbx_take(h, down[1], got, sizeof got, &n) == 1 && n == 8 && memcmp(got, "scenario", 8) == 0);
+    T_EQ_INT(hub_sbx_take(h, down[1], got, sizeof got, &n), 0);
+    T_EQ_INT(hub_sbx_take(h, down[2], got, sizeof got, NULL), 1);
     hub_free(h); /* with two of them */
     free(big);
 }

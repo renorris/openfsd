@@ -28,6 +28,8 @@ typedef struct {
 /* A type by its designator, with or without a prefix and suffix ("H/B763/L"),
  * or NULL. */
 const sbx_type *sbx_type_find(const char *name);
+/* How large a part of an airline's fleet it is (fleet.c). 0: it has none. An airline not known: the usual ones. */
+unsigned sbx_type_share(const char *airline, const sbx_type *t);
 /* What flies like it: the type itself, or a typical one of that engine (and
  * weight, 0: any). Never NULL. */
 const sbx_type *sbx_type_like(const char *name, char engine, char weight);

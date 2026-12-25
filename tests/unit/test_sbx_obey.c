@@ -972,37 +972,37 @@ static void test_docs(void)
     for (i = 0; i < sbx_cmd_count(); i++) {
         const sbx_cmd *c = sbx_cmd_at(i);
         const char *a = c->aliases, *end;
-        char want[400];
+        char entry[400];
         if (c->flags & SBX_C_HIDDEN)
             continue;
         t_checks++;
         q = strstr(p, "\n- **`");
         if (c->group != group) {
-            snprintf(want, sizeof want, "\n## %s\n", sbx_group_name(c->group));
+            snprintf(entry, sizeof entry, "\n## %s\n", sbx_group_name(c->group));
             group = c->group;
-            p = strstr(p, want);
+            p = strstr(p, entry);
             if (p == NULL || q == NULL || q < p) {
                 t_fail(__FILE__, __LINE__, "want the group \"%s\" before %s", sbx_group_name(c->group), c->name);
                 return;
             }
         }
-        snprintf(want, sizeof want, "- **`%s%s%s`**", c->name, c->params[0] != '\0' ? " " : "", c->params);
+        snprintf(entry, sizeof entry, "- **`%s%s%s`**", c->name, c->params[0] != '\0' ? " " : "", c->params);
         for (n = 0; *a != '\0'; n++) {
             size_t k = strcspn(a, " ");
-            snprintf(want + strlen(want), sizeof want - strlen(want), "%s`%.*s`", n == 0 ? ", also " : ", ", (int)k, a);
+            snprintf(entry + strlen(entry), sizeof entry - strlen(entry), "%s`%.*s`", n == 0 ? ", also " : ", ", (int)k, a);
             a += k + (a[k] == ' ');
         }
-        snprintf(want + strlen(want), sizeof want - strlen(want), "%s: ", c->flags & SBX_C_EXT ? " (*new*)" : "");
-        if (q == NULL || strncmp(q + 1, want, strlen(want)) != 0) {
-            t_fail(__FILE__, __LINE__, "want \"%s\", there is \"%.80s\"", want, q != NULL ? q + 1 : "nothing");
+        snprintf(entry + strlen(entry), sizeof entry - strlen(entry), "%s: ", c->flags & SBX_C_EXT ? " (*new*)" : "");
+        if (q == NULL || strncmp(q + 1, entry, strlen(entry)) != 0) {
+            t_fail(__FILE__, __LINE__, "want \"%s\", there is \"%.80s\"", entry, q != NULL ? q + 1 : "nothing");
             return;
         }
         p = q + 1;
         end = strstr(p, "\n- **`");
-        snprintf(want, sizeof want, "Example: `%s`.", c->example);
-        q = strstr(p, want);
+        snprintf(entry, sizeof entry, "Example: `%s`.", c->example);
+        q = strstr(p, entry);
         if (q == NULL || (end != NULL && q > end))
-            t_fail(__FILE__, __LINE__, "%s: want \"%s\"", c->name, want);
+            t_fail(__FILE__, __LINE__, "%s: want \"%s\"", c->name, entry);
     }
     T_ASSERT(strstr(p, "\n- **`") == NULL);
 }
