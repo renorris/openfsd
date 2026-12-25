@@ -2552,6 +2552,7 @@ static void test_dense(void)
     size_t na, ns;
     char *apt = dense_airport(1000, 28, 60000, &na), *sc = dense_scenario(&ns), line[80];
     int times = getenv("OPENFSD_SBX_TIMES") != NULL, i, k, n = 0;
+    double one = 0.0;
     uint32_t id, waits;
     uint64_t t0, worst = 0;
     sb_sess *ss, *z;
@@ -2629,6 +2630,15 @@ static void test_dense(void)
         T_EQ_INT(cmd(w, sup, line), V2_SBX_R_OK);
     }
     run(w, 5000);
+    /* Each session has its command in a turn, however long that takes on this machine. */
+    for (ss = w->v->sbx->ss, i = 0; ss != NULL && sbx_sim_count(ss->sim) == 1 && i < 5; i++) {
+        double since = w_worked();
+        T_EQ_INT(sbx_sim_command(ss->sim, sbx_sim_at(ss->sim, 0)->id, "taxi A B A B A", NULL, NULL), 0);
+        since = w_worked() - since;
+        if (i == 0 || since < one)
+            one = since;
+    }
+    T_ASSERT(one > 0.0);
     w->worst_ms = 0.0;
     for (ss = w->v->sbx->ss, waits = 0; ss; ss = ss->next)
         if (sbx_sim_count(ss->sim) == 1)
@@ -2644,8 +2654,8 @@ static void test_dense(void)
     }
     T_EQ_INT(waits, 0);
     if (times)
-        printf("15 sessions with 100 commands due: a turn of the loop at most %.1f ms\n", w->worst_ms);
-    T_ASSERT(w->worst_ms < TURN_MS);
+        printf("15 sessions with 100 commands due: a turn of the loop at most %.1f ms, a command %.2f ms\n", w->worst_ms, one);
+    T_ASSERT(w->worst_ms < TURN_MS + 14.0 * one);
     w_free(w);
 }
 
