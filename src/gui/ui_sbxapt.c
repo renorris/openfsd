@@ -212,7 +212,7 @@ static void doc_suggest(void *ud, char *out, size_t cap)
 }
 
 static const edd_ops OPS = {"airport", "An airport", V2_SBX_F_AIRPORT, "Airports", SBW_EXT_AIRPORT, SBX_AIRPORT_EXT, ".apt",
-                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest};
+                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest, NULL};
 
 /* ---- fields --------------------------------------------------------------------------------- */
 
