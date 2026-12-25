@@ -120,8 +120,68 @@ static void test_full(void)
     T_EQ_INT(e.x, 999);
 }
 
+/* The keys Q W E ... of a layout, in the order of a US keyboard's three rows. */
+static void layout(const char *keys[26], const char *const row[26])
+{
+    static const char us[] = "QWERTYUIOPASDFGHJKLZXCVBNM";
+    int i;
+    for (i = 0; i < 26; i++)
+        keys[us[i] - 'A'] = row[i];
+}
+
+static void test_layouts(void)
+{
+    static const char *const azerty[26] = {"a", "z", "e", "r", "t", "y", "u", "i", "o", "p", "q", "s", "d",
+                                           "f", "g", "h", "j", "k", "l", "w", "x", "c", "v", "b", "n", ","};
+    static const char *const dvorak[26] = {"'", ",", ".", "p", "y", "f", "g", "c", "r", "l", "a", "o", "e",
+                                           "u", "i", "d", "h", "t", "n", ";", "q", "j", "k", "x", "b", "m"};
+    static const char *const turkish_f[26] = {"f", "g", "ğ", "ı", "o", "d", "r", "n", "h", "p", "u", "i", "e",
+                                              "a", "ü", "t", "k", "m", "l", "j", "ö", "v", "c", "ç", "z", "s"};
+    static const char *const russian[26] = {"й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "ф", "ы", "в",
+                                            "а", "п", "р", "о", "л", "д", "я", "ч", "с", "м", "и", "т", "ь"};
+    static const char *const greek[26] = {";", "ς", "ε", "ρ", "τ", "υ", "θ", "ι", "ο", "π", "α", "σ", "δ",
+                                          "φ", "γ", "η", "ξ", "κ", "λ", "ζ", "χ", "ψ", "ω", "β", "ν", "μ"};
+    static const char *const hebrew[26] = {"/", "'", "ק", "ר", "א", "ט", "ו", "ן", "ם", "פ", "ש", "ד", "ג",
+                                           "כ", "ע", "י", "ח", "ל", "ך", "ז", "ס", "ב", "ה", "נ", "מ", "צ"};
+    static const char *const arabic[26] = {"ض", "ص", "ث", "ق", "ف", "غ", "ع", "ه", "خ", "ح", "ش", "س", "ي",
+                                           "ب", "ل", "ا", "ت", "ن", "م", "ئ", "ء", "ؤ", "ر", "لا", "ى", "ة"};
+    static const char *const *const others[4] = {russian, greek, hebrew, arabic};
+    const char *k[26], *none[26];
+    int i, j;
+    T_CASE("gui_input layouts");
+    layout(k, azerty);
+    T_ASSERT(gin_latin(k));
+    T_EQ_INT(gin_key_char('Q', k['Q' - 'A'], 1), 'A');
+    T_EQ_INT(gin_key_char('W', k['W' - 'A'], 1), 'Z');
+    T_EQ_INT(gin_key_char('Z', k['Z' - 'A'], 1), 'W');
+    T_EQ_INT(gin_key_char(';', "m", 1), 'M');
+    layout(k, dvorak);
+    T_ASSERT(gin_latin(k));
+    T_EQ_INT(gin_key_char('S', k['S' - 'A'], 1), 'O');
+    T_EQ_INT(gin_key_char(';', "s", 1), 'S');
+    T_EQ_INT(gin_key_char('Q', k['Q' - 'A'], 1), '\'');
+    layout(k, turkish_f); /* a Latin letter we have no use for is not the one of a US keyboard */
+    T_ASSERT(gin_latin(k));
+    T_EQ_INT(gin_key_char('X', k['X' - 'A'], 1), 0);
+    T_EQ_INT(gin_key_char('E', k['E' - 'A'], 1), 0);
+    for (i = 0; i < 4; i++) {
+        layout(k, others[i]);
+        T_ASSERT(!gin_latin(k));
+        for (j = 0; j < 26; j++)
+            T_EQ_INT(gin_key_char('A' + j, k[j], 0), 'A' + j);
+        T_EQ_INT(gin_key_char(',', "б", 0), ',');
+    }
+    memset(none, 0, sizeof none); /* the system does not say */
+    T_ASSERT(gin_latin(none));
+    T_EQ_INT(gin_key_char('S', NULL, 1), 'S');
+    T_EQ_INT(gin_key_char(';', NULL, 1), 0);
+    T_EQ_INT(gin_key_char(300, NULL, 0), 0);
+    T_EQ_INT(gin_key_char(334, "+", 0), '+'); /* on the number pad */
+}
+
 void suite_gui_input(void)
 {
+    test_layouts();
     test_frames();
     test_repeat();
     test_full();

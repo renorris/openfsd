@@ -27,6 +27,7 @@ extern gm_model *bn_model;        /* what its session knows of the network */
 /* A new window of w x h units at a scale, offline; conf: its settings file or "". */
 void bn_open(int w, int h, float scale, const char *conf);
 void bn_close(void);
+sbw *bn_second(const char *conf); /* another window beside it, never drawn; sbw_free ends it */
 void bn_resize(int w, int h);
 void bn_net(int net, const char *reason); /* SBW_*; online: the desk answers */
 /* Draw frames of 1/60 s: with n == 0, until all input is used up and two more. */
