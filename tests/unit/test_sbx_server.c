@@ -2093,6 +2093,32 @@ static void test_hostile(void)
         T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
         T_ASSERT(ins->online);
     }
+
+    T_CASE("sweatbox: an upload without a number is refused and holds nothing");
+    {
+        size_t na;
+        char *apt = fixture("EIDW.airport.json", &na);
+        ucl *raw = w_client(w, CID_SUP, "RAW", V2_ROLE_ATC, 11, 0);
+        unsigned long long ref = w->v->sbx->st.uploads_refused;
+        run(w, 500);
+        for (i = 0; i < 40; i++) {
+            if (i % 5 == 0) /* another number is over: 0 is not the last one that was */
+                PUT(raw, (uint32_t)i + 7u, "bad/name", 100, 0, line, 100);
+            PUT(raw, 0, "x", V2_SBX_FILE_MAX, 0, "", 0);
+            PUT(raw, 0, "x", 200, 0, line, 200);
+            run(w, 100);
+        }
+        T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
+        T_ASSERT(w->v->sbx->st.uploads_refused - ref >= 16 && raw->online);
+        PUT(raw, 99, "x", 1000, 0, line, 100); /* and one that is left in the middle */
+        run(w, 100);
+        T_EQ_INT((long long)w->v->sbx->up_bytes, 1000);
+        v2c_stop(raw->c, w->sm.now);
+        run(w, 1000);
+        T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
+        T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "EIDW", apt, na), V2_SBX_R_OK);
+        free(apt);
+    }
     w_free(w);
 }
 

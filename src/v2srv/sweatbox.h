@@ -199,10 +199,10 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     unsigned nout;
     unsigned gets;           /* downloads being read from the store */
     struct {
-        uint32_t id;         /* 0: none */
+        uint32_t id;
         uint8_t kind;
         char name[V2_SBX_FILENAME_MAX + 1];
-        char *p;
+        char *p;             /* NULL: no upload is under way */
         size_t n, total;
         uint32_t t;
     } up;
