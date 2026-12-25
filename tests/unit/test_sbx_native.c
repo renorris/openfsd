@@ -615,6 +615,13 @@ static void test_details(void)
     buf_putc(&out, '\0');
     T_EQ_STR(out.p, "; one\r\n\r\n; two\r\n; three\r\n\r\n; BAD\r\n");
     sbx_air_free(&s);
+    sbx_air_init(&s);
+    T_EQ_INT(sbx_air_insert_text(&s, 0, " "), 0); /* nothing but that: no list, as when it is read again */
+    buf_reset(&out);
+    T_EQ_INT(sbx_scenario_write(&s, &out), 0);
+    buf_putc(&out, '\0');
+    T_ASSERT(strstr(out.p, "aircraft") == NULL);
+    sbx_air_free(&s);
 
     T_CASE("one record, one line");
     T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"openfsd airport\", \"version\": 1, \"icao\": \"EIDW\", \"elevation\": 242,"
