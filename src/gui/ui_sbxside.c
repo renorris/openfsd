@@ -323,17 +323,18 @@ static float runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MA
     return 28.0f * (float)row;
 }
 
-static nk_flags number(ctl *t, int id, struct nk_rect r, const char *label, char *text, int cap, const char *hint, int on)
+static nk_flags number(ctl *t, int id, struct nk_rect r, const char *label, char *text, int cap, const char *hint, int off)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const struct nk_user_font *f = t->f->f->small;
     nk_flags fl;
-    ctl_text(t, r.x + 1.0f, r.y, r.w, label, f, on ? GW_DIM : nk_rgb(74, 84, 98));
+    ctl_text(t, r.x + 1.0f, r.y, r.w, label, f, !off ? GW_DIM : nk_rgb(74, 84, 98));
     r.y += 16.0f;
     r.h = 27.0f;
-    if (!on) {
+    if (off) {
         nk_stroke_rect(cv, r, 4.0f, 1.0f, nk_rgb(32, 39, 49));
         ctl_text(t, r.x + 9.0f, r.y + 6.0f, r.w - 12.0f, hint, t->f->f->ui, nk_rgb(74, 84, 98));
+        ctl_grey(t, r, off);
         return 0;
     }
     gw_at(t->f->ctx, r);
@@ -384,7 +385,7 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
     const gui_fonts *f = t->f->f;
     sct_action v[SCT_ACTIONS];
     char names[24][SBX_NAME_MAX + 1], z[40];
-    int n = 0, on = sct_flies(a), i, rw = -1, off = t->can ? 0 : LOOK_OFF;
+    int n = 0, ground = sct_flies(a) ? 0 : LOOK_WHY(OFF_GROUND), i, rw = -1, off = ctl_off(t), turn;
     size_t k, na;
     float half = (w - 6.0f) / 2.0f, y0 = y;
     int what = a->st | (a->cleared_takeoff ? 0x100 : 0) | (a->traffic + 1) << 9;
@@ -393,18 +394,19 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
         t->guard_st = what;
         t->guard_at = t->f->now;
     }
+    turn = off ? off : ground ? ground : t->hdg[0] == '\0' ? LOOK_WHY(OFF_HDG) : SCT_PLAIN;
     now_want(z, sizeof z, a->hdg == 0 ? 360 : a->hdg, a->want_hdg == 0 ? 360 : a->want_hdg, 3);
-    if (number(t, EDIT_HDG, nk_rect(x, y, 66.0f, 0), z, t->hdg, (int)sizeof t->hdg, "HDG", on) & NK_EDIT_COMMITED)
+    if (number(t, EDIT_HDG, nk_rect(x, y, 66.0f, 0), z, t->hdg, (int)sizeof t->hdg, "HDG", ground) & NK_EDIT_COMMITED)
         tell(t, a->session, "fh", t->hdg);
-    if (ctl_button(t, nk_rect(x + 69.0f, y + 16.0f, 27.0f, 27.0f), "L", "", on && t->hdg[0] && t->can ? SCT_PLAIN : LOOK_OFF))
+    if (ctl_button(t, nk_rect(x + 69.0f, y + 16.0f, 27.0f, 27.0f), "L", "", turn))
         tell(t, a->session, "tl", t->hdg);
-    if (ctl_button(t, nk_rect(x + 99.0f, y + 16.0f, 27.0f, 27.0f), "R", "", on && t->hdg[0] && t->can ? SCT_PLAIN : LOOK_OFF))
+    if (ctl_button(t, nk_rect(x + 99.0f, y + 16.0f, 27.0f, 27.0f), "R", "", turn))
         tell(t, a->session, "tr", t->hdg);
     now_want(z, sizeof z, a->alt_ft, a->want_alt, 0);
-    if (number(t, EDIT_ALT, nk_rect(x + 134.0f, y, 74.0f, 0), z, t->alt, (int)sizeof t->alt, "ALT", on) & NK_EDIT_COMMITED)
+    if (number(t, EDIT_ALT, nk_rect(x + 134.0f, y, 74.0f, 0), z, t->alt, (int)sizeof t->alt, "ALT", ground) & NK_EDIT_COMMITED)
         tell(t, a->session, "cm", t->alt);
     now_want(z, sizeof z, a->gs_kt, a->want_kt, 0);
-    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, "SPD", on) & NK_EDIT_COMMITED)
+    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, "SPD", ground) & NK_EDIT_COMMITED)
         tell(t, a->session, "spd", t->spd);
     y += 53.0f;
     if (a->st == SBX_ST_FLYING) {
@@ -445,7 +447,7 @@ static void side_foot(ctl *t, const v2_sbx_aircraft *a, float x, float y, float 
         const char *label, *line;
     } B[6] = {{"Ident", "id"}, {"Squawk", "sq "}, {"Say", "say "}, {"Plan", "fp "}, {"Rename", "rename "}, {"Delete", "del"}};
     float third = (w - 12.0f) / 3.0f;
-    int i, off = t->can ? 0 : LOOK_OFF;
+    int i, off = ctl_off(t);
     for (i = 0; i < 6; i++) {
         const char *line = i == 3 && a->rules != 'I' ? "vp " : B[i].line;
         if (ctl_button(t, nk_rect(x + (third + 6.0f) * (float)(i % 3), y + 32.0f * (float)(i / 3), third, 28.0f), B[i].label, line,
@@ -576,11 +578,13 @@ static float side_add(ctl *t, float x, float y, float w)
     const gui_fonts *f = t->f->f;
     char names[24][SBX_NAME_MAX + 1], where[48], line[80];
     float y0 = y, third = (w - 12.0f) / 3.0f;
-    int n, off = t->can ? 0 : LOOK_OFF, fits = sbx_type_combination("SMLH"[t->add_weight], "PTJH"[t->add_engine]);
+    int n, off = ctl_off(t), none = 0, fits = sbx_type_combination("SMLH"[t->add_weight], "PTJH"[t->add_engine]);
     gm_str s;
     const char *stand;
     ctl_runway_ends(t->apt, names, 24, &n);
     t->add_runway = t->add_runway < n ? t->add_runway : 0;
+    if (n == 0)
+        none = LOOK_WHY(t->apt == NULL ? OFF_AIRPORT : OFF_RUNWAY);
     (void)choices(t, x, y, w, how, 3, &t->add_how);
     y += 33.0f;
     (void)choices(t, x, y, w * 0.4f, rules, 2, &t->add_rules);
@@ -605,7 +609,7 @@ static float side_add(ctl *t, float x, float y, float w)
         }
         y += 49.0f; /* as high as the others, so that the button stays where it is */
     } else if (t->add_how == ADD_FINAL) {
-        (void)number(t, EDIT_ADD_MILES, nk_rect(x, y, third, 0), "Miles out", t->add_miles, (int)sizeof t->add_miles, "8", 1);
+        (void)number(t, EDIT_ADD_MILES, nk_rect(x, y, third, 0), "Miles out", t->add_miles, (int)sizeof t->add_miles, "8", 0);
         ctl_text(t, x + third + 6.0f, y + 23.0f, w - third - 6.0f, "or click a final on the map", f->small, GW_DIM);
         y += 77.0f;
         if (n > 0 && t->add_miles[0]) {
@@ -614,9 +618,9 @@ static float side_add(ctl *t, float x, float y, float w)
             gm_str_puts(&s, t->add_miles);
         }
     } else {
-        (void)number(t, EDIT_ADD_BEARING, nk_rect(x, y, third, 0), "From bearing", t->add_bearing, (int)sizeof t->add_bearing, "360", 1);
-        (void)number(t, EDIT_ADD_MILES, nk_rect(x + third + 6.0f, y, third, 0), "Miles out", t->add_miles, (int)sizeof t->add_miles, "8", 1);
-        (void)number(t, EDIT_ADD_ALT, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), "Altitude, ft", t->add_alt, (int)sizeof t->add_alt, "2500", 1);
+        (void)number(t, EDIT_ADD_BEARING, nk_rect(x, y, third, 0), "From bearing", t->add_bearing, (int)sizeof t->add_bearing, "360", 0);
+        (void)number(t, EDIT_ADD_MILES, nk_rect(x + third + 6.0f, y, third, 0), "Miles out", t->add_miles, (int)sizeof t->add_miles, "8", 0);
+        (void)number(t, EDIT_ADD_ALT, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), "Altitude, ft", t->add_alt, (int)sizeof t->add_alt, "2500", 0);
         ctl_text(t, x, y + 53.0f, w, "Magnetic. Or click on the map where it is.", f->small, GW_DIM);
         y += 77.0f;
         if (t->add_bearing[0] && t->add_miles[0] && t->add_alt[0]) {
@@ -630,7 +634,10 @@ static float side_add(ctl *t, float x, float y, float w)
     }
     ctl_add_line(t, where, line, sizeof line);
     if (fits) {
-        if (ctl_button(t, nk_rect(x, y, w, 30.0f), "Add", line, where[0] ? SCT_FIRST | off : LOOK_OFF))
+        int why = off ? off : t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : where[0] != '\0' ? 0
+                  : t->add_how == ADD_STAND ? LOOK_WHY(OFF_STAND) : t->add_how != ADD_FINAL ? LOOK_WHY(OFF_WHERE)
+                  : none ? none : LOOK_WHY(OFF_MILES);
+        if (ctl_button(t, nk_rect(x, y, w, 30.0f), "Add", where[0] ? line : "", why ? why : SCT_FIRST))
             ctl_say(t, 0, line);
     } else
         ctl_text(t, x, y + 8.0f, w, "There is no type of that weight and engine.", f->small, GW_WARN);
@@ -644,9 +651,9 @@ static float side_add(ctl *t, float x, float y, float w)
     y += 10.0f;
     gw_text(cv, x, y, "MANY AT ONCE", f->small, GW_FAINT);
     y += 19.0f;
-    (void)number(t, EDIT_ARR_N, nk_rect(x, y, third, 0), "Arrivals", t->arr_n, (int)sizeof t->arr_n, "5", 1);
-    (void)number(t, EDIT_ARR_NM, nk_rect(x + third + 6.0f, y, third, 0), "Miles apart", t->arr_nm, (int)sizeof t->arr_nm, "5", 1);
-    (void)number(t, EDIT_ARR_MIX, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), "Mix: j t p h", t->arr_mix, (int)sizeof t->arr_mix, "jjt", 1);
+    (void)number(t, EDIT_ARR_N, nk_rect(x, y, third, 0), "Arrivals", t->arr_n, (int)sizeof t->arr_n, "5", 0);
+    (void)number(t, EDIT_ARR_NM, nk_rect(x + third + 6.0f, y, third, 0), "Miles apart", t->arr_nm, (int)sizeof t->arr_nm, "5", 0);
+    (void)number(t, EDIT_ARR_MIX, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), "Mix: j t p h", t->arr_mix, (int)sizeof t->arr_mix, "jjt", 0);
     y += 48.0f;
     gm_str_init(&s, line, sizeof line);
     gm_str_puts(&s, "arrivals ");
@@ -664,11 +671,12 @@ static float side_add(ctl *t, float x, float y, float w)
     }
     for (n = 0; line[n] != '\0'; n++)
         line[n] = line[n] >= 'A' && line[n] <= 'Z' ? (char)(line[n] - 'A' + 'a') : line[n];
-    if (ctl_button(t, nk_rect(x, y, w, 28.0f), "Add arrivals", line, t->arr_n[0] && t->apt != NULL ? SCT_PLAIN | off : LOOK_OFF))
+    if (ctl_button(t, nk_rect(x, y, w, 28.0f), "Add arrivals", line,
+                   off ? off : none ? none : t->arr_n[0] == '\0' ? LOOK_WHY(OFF_COUNT) : SCT_PLAIN))
         ctl_say(t, 0, line);
     y += 38.0f;
-    (void)number(t, EDIT_DEP_N, nk_rect(x, y, third, 0), "Departures", t->dep_n, (int)sizeof t->dep_n, "5", 1);
-    (void)number(t, EDIT_DEP_MIX, nk_rect(x + third + 6.0f, y, third, 0), "Mix: j t p h", t->dep_mix, (int)sizeof t->dep_mix, "jjt", 1);
+    (void)number(t, EDIT_DEP_N, nk_rect(x, y, third, 0), "Departures", t->dep_n, (int)sizeof t->dep_n, "5", 0);
+    (void)number(t, EDIT_DEP_MIX, nk_rect(x + third + 6.0f, y, third, 0), "Mix: j t p h", t->dep_mix, (int)sizeof t->dep_mix, "jjt", 0);
     y += 48.0f;
     gm_str_init(&s, line, sizeof line);
     gm_str_puts(&s, "departures ");
@@ -677,7 +685,8 @@ static float side_add(ctl *t, float x, float y, float w)
         gm_str_putc(&s, ' ');
         gm_str_puts(&s, t->dep_mix);
     }
-    if (ctl_button(t, nk_rect(x, y, w, 28.0f), "Add departures", line, t->dep_n[0] && t->apt != NULL ? SCT_PLAIN | off : LOOK_OFF))
+    if (ctl_button(t, nk_rect(x, y, w, 28.0f), "Add departures", line,
+                   off ? off : t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : t->dep_n[0] == '\0' ? LOOK_WHY(OFF_COUNT) : SCT_PLAIN))
         ctl_say(t, 0, line);
     return y + 34.0f - y0;
 }
@@ -707,10 +716,10 @@ void ctl_side(ctl *t, struct nk_rect r)
         }
         y = r.y + r.h - foot;
         nk_stroke_line(cv, r.x + 1.0f, y, r.x + r.w, y, 1.0f, GW_LINE);
-        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Scenario", "", LOOK_ASK | (t->can ? 0 : LOOK_OFF)))
+        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Scenario", "", LOOK_ASK | ctl_off(t)))
             t->desk = DESK_SCENARIOS;
         if (ctl_button(t, nk_rect(x + (w + 6.0f) / 2.0f, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Delete all", "delall",
-                       LOOK_DANGER | (t->can && t->v->nac + t->s->waiting > 0 ? 0 : LOOK_OFF))) {
+                       LOOK_DANGER | (ctl_off(t) ? ctl_off(t) : t->v->nac + t->s->waiting > 0 ? 0 : LOOK_WHY(OFF_EMPTY)))) {
             sbw_question q;
             memset(&q, 0, sizeof q);
             q.title = "Delete all aircraft?";

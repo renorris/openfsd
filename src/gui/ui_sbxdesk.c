@@ -294,7 +294,7 @@ static float page_sessions(ctl *t, float x, float y, float w)
     const gui_fonts *f = t->f->f;
     float y0 = y;
     size_t i;
-    int online = sbw_can_send(t->w), off = online ? 0 : LOOK_OFF;
+    int off = ctl_off_net(t);
     char z[160], q[16];
     gm_str s;
     heading(t, x, &y, w, "Sessions", "A session is one exercise: an airport, its aircraft and its clock. Several can run side by side.");
@@ -365,9 +365,8 @@ static float page_files(ctl *t, float x, float y, float w, int k)
     const gui_fonts *f = t->f->f;
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     float y0 = y;
-    int kind = FILES[k].kind, saved = kind == V2_SBX_F_SAVED, off = sbw_can_send(t->w) ? 0 : LOOK_OFF, any = 0;
-    int use_off = off | (saved || (t->s != NULL && t->s->mine) || (kind == V2_SBX_F_AIRPORT && t->s == NULL) ||
-                         (kind == V2_SBX_F_SCENARIO && t->s == NULL) ? 0 : LOOK_OFF);
+    int kind = FILES[k].kind, saved = kind == V2_SBX_F_SAVED, off = ctl_off_net(t), any = 0;
+    int use_off = off ? off : saved || t->s == NULL || t->s->mine ? 0 : LOOK_WHY(OFF_WATCH);
     size_t i, done, all;
     char z[200], line[120];
     gm_str s;
@@ -376,14 +375,15 @@ static float page_files(ctl *t, float x, float y, float w, int k)
             : kind == V2_SBX_F_AIRPORT ? "The airports on this server. Using one begins the session with it."
                                        : "Aircraft for an exercise. Using one adds them and pauses, so that you can look first.");
     if (saved) {
-        int can = t->can && t->save_name[0] != '\0' && v2_sbx_filename_ok(slice_cstr(t->save_name));
+        int why = ctl_off(t) ? ctl_off(t) : t->save_name[0] == '\0' ? LOOK_WHY(OFF_NAME)
+                  : !v2_sbx_filename_ok(slice_cstr(t->save_name)) ? LOOK_WHY(OFF_BAD_NAME) : 0;
         float ew = w - 154.0f > 320.0f ? 320.0f : w - 154.0f;
         nk_flags fl;
         gw_at(t->f->ctx, nk_rect(x, y, ew, 30.0f));
         fl = sbw_edit(t->f, EDIT_SAVE_NAME, t->save_name, (int)sizeof t->save_name, nk_filter_default,
                       t->s != NULL ? "Name for this session" : "No session to save", (nk_flags)NK_EDIT_FIELD | (nk_flags)NK_EDIT_SIG_ENTER);
-        if (ctl_button(t, nk_rect(x + ew + 6.0f, y, 148.0f, 30.0f), "Save", "save", can ? SCT_FIRST : LOOK_OFF) ||
-            ((fl & NK_EDIT_COMMITED) && can)) {
+        if (ctl_button(t, nk_rect(x + ew + 6.0f, y, 148.0f, 30.0f), "Save", "save", why ? why : SCT_FIRST) ||
+            ((fl & NK_EDIT_COMMITED) && !why)) {
             say2(t, "save ", t->save_name);
             t->save_name[0] = '\0';
         }
@@ -437,7 +437,7 @@ static float page_files(ctl *t, float x, float y, float w, int k)
                 (void)ctl_send(t, 0, "", FOR_EDIT, kind, e->name);
         }
         bx -= 74.0f;
-        if (ctl_button(t, nk_rect(bx, y + 7.0f, 68.0f, 30.0f), "Delete", "", LOOK_DANGER | (e->mine ? off : LOOK_OFF)))
+        if (ctl_button(t, nk_rect(bx, y + 7.0f, 68.0f, 30.0f), "Delete", "", LOOK_DANGER | (off ? off : e->mine ? 0 : LOOK_WHY(OFF_OWNER))))
             ask_remove(t, FILES[k].name, e->name);
         ctl_text(t, x + 14.0f, y + 6.0f, bx - x - 24.0f, e->name, f->bold, GW_TEXT);
         gm_str_init(&s, z, sizeof z);
@@ -490,7 +490,7 @@ static float setting(ctl *t, float x, float y, float w, int id, char *text, int 
     gm_str_puts(&s, text);
     gw_at(t->f->ctx, nk_rect(x, y, 170.0f, 30.0f));
     fl = sbw_edit(t->f, id, text, cap, nk_filter_ascii, hint, (nk_flags)NK_EDIT_FIELD | (nk_flags)NK_EDIT_SIG_ENTER);
-    if (ctl_button(t, nk_rect(x + 176.0f, y, 150.0f, 30.0f), button, word, text[0] ? SCT_PLAIN | off : LOOK_OFF) ||
+    if (ctl_button(t, nk_rect(x + 176.0f, y, 150.0f, 30.0f), button, word, off ? off : text[0] ? SCT_PLAIN : LOOK_WHY(OFF_VALUE)) ||
         ((fl & NK_EDIT_COMMITED) && text[0] && !off)) {
         ctl_say(t, 0, line);
         text[0] = '\0';
@@ -505,7 +505,7 @@ static float page_settings(ctl *t, float x, float y, float w)
     const gui_fonts *f = t->f->f;
     const v2_sbx_server *g = &t->v->server;
     float y0 = y;
-    int off = t->can ? 0 : LOOK_OFF;
+    int off = ctl_off(t), net = ctl_off_net(t);
     char z[400];
     gm_str s;
     size_t i;
@@ -550,12 +550,12 @@ static float page_settings(ctl *t, float x, float y, float w)
             gw_text(cv, x, y, "The server's own settings say whether the sweatbox is on.", f->ui, GW_DIM);
             y += 26.0f;
         } else
-            y += toggle(t, x, y, w, "Sweatbox", "Off: all sessions close, and nobody can open one.", "sweatbox", g->enabled, 0);
+            y += toggle(t, x, y, w, "Sweatbox", "Off: all sessions close, and nobody can open one.", "sweatbox", g->enabled, net);
         gm_str_init(&s, z, sizeof z);
         gm_str_puts(&s, "Operators need rating ");
         rating_put(&s, g->min_rating);
         gm_str_puts(&s, " or higher now.");
-        y += setting(t, x, y, w, EDIT_RATING, t->rating, (int)sizeof t->rating, "2", "Set rating", "sweatbox rating", z, 0);
+        y += setting(t, x, y, w, EDIT_RATING, t->rating, (int)sizeof t->rating, "2", "Set rating", "sweatbox rating", z, net);
     }
     gm_str_init(&s, z, sizeof z);
     gm_str_puts(&s, "At most ");
