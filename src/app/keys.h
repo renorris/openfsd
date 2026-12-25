@@ -45,14 +45,34 @@ int keys_load_or_create_identity(const char *path, uint8_t pub[32], uint8_t secr
 int keys_format(char *out, size_t cap, const char *kind, const uint8_t key[32], const uint8_t pub[32]);
 int keys_parse(const char *text, size_t n, const char *kind, uint8_t key[32]);
 
+/* Paths on Windows. The server's (the static key) are text in the computer's
+ * code page, as its command line and environment have them. Those of the
+ * device key and the private files are UTF-8: they come from the GUI client
+ * and the adapter library. Releases up to 2.0.0-rc.1 took them in the code page
+ * all the same, so with an accent in the path a file may lie under another
+ * name. keys_names (pure; for tests) says how to look for path, best first,
+ * and returns how many ways there are: a new file gets the first name whose
+ * folder is there, and one that lies under the second counts, so nobody gets a
+ * new key. What
+ * is not valid UTF-8 can only be in the code page. Known limit: a path in the
+ * code page that happens to be valid UTF-8 is read as UTF-8 first. */
+typedef enum { KEYS_UTF8, KEYS_CODE_PAGE } keys_name;
+size_t keys_names(const char *path, keys_name out[2]);
+
 /* Small private files beside the keys (an adapter's resume state): the same
  * owner-only rules. read: 0 and *n, 1 if the file does not exist, -1 on
  * error (logged; also too open, or n would reach cap). write: replaces the
  * file atomically (written beside it, flushed, renamed over it), 0 or
  * -1. remove: overwrites the file with zeros, flushes, deletes it; 0, also
- * when there was none, or -1. */
+ * when there was none, or -1.
+ * write and remove wait for the disk, seconds if it is busy: not for a thread
+ * that has something else to do. write_cached replaces the file atomically
+ * too, but does not wait until it is on the disk: after a power cut there may be
+ * the file from before, or one that is empty or damaged, so it is for what is
+ * checked when it is read and can be done without. */
 int keys_private_read(const char *path, char *buf, size_t cap, size_t *n);
 int keys_private_write(const char *path, const char *data, size_t n);
+int keys_private_write_cached(const char *path, const char *data, size_t n);
 int keys_private_remove(const char *path);
 
 #endif

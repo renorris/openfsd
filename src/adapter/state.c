@@ -80,7 +80,7 @@ int astate_load(astate *s, const char *dir)
     memcpy(s->dir, dir, n + 1u);
     if (astate_path(s, "link.conf", path, sizeof path) != 0)
         return -1;
-    f = fopen(path, "rb");
+    f = file_open(path, "rb");
     if (f == NULL)
         return 0;
     n = fread(data, 1, sizeof data, f);
@@ -125,10 +125,10 @@ int astate_save(const astate *s)
     char path[600], tmp[620];
     FILE *f;
     int ok;
-    if (fs_mkdir(s->dir) != 0 || astate_path(s, "link.conf", path, sizeof path) != 0 ||
+    if (fs_mkdir_utf8(s->dir) != 0 || astate_path(s, "link.conf", path, sizeof path) != 0 ||
         astate_path(s, "link.conf.new", tmp, sizeof tmp) != 0)
         return -1;
-    f = fopen(tmp, "wb");
+    f = file_open(tmp, "wb");
     if (f == NULL) {
         log_error("adapter: cannot write %s", tmp);
         return -1;
@@ -143,9 +143,9 @@ int astate_save(const astate *s)
     ok = ok && file_sync(f) == 0;
     if (fclose(f) != 0)
         ok = 0;
-    if (!ok || file_replace(tmp, path) != 0) {
+    if (!ok || file_move(tmp, path) != 0) {
         log_error("adapter: cannot write %s", path);
-        (void)remove(tmp);
+        (void)file_remove(tmp);
         return -1;
     }
     return 0;
@@ -217,7 +217,7 @@ int astate_device_key(const astate *s, uint8_t secret[64])
     char path[600];
     uint8_t pub[32];
     int created = 0;
-    if (fs_mkdir(s->dir) != 0) {
+    if (fs_mkdir_utf8(s->dir) != 0) {
         log_error("adapter: cannot create %s", s->dir);
         return -1;
     }

@@ -3,6 +3,7 @@
 
 #include "net/fs.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -17,6 +18,7 @@
 #endif
 
 #include "core/buf.h"
+#include "core/thread.h"
 
 int fs_list_dir(const char *dir, void (*fn)(void *ctx, const char *name), void *ctx)
 {
@@ -65,6 +67,18 @@ int fs_mkdir(const char *dir)
     if (mkdir(dir, 0700) == 0 || errno == EEXIST)
         return 0;
     return -1;
+#endif
+}
+
+int fs_mkdir_utf8(const char *dir)
+{
+#ifdef _WIN32
+    wchar_t *w = file_wide(dir);
+    BOOL ok = w != NULL && (CreateDirectoryW(w, NULL) || GetLastError() == ERROR_ALREADY_EXISTS);
+    free(w);
+    return ok ? 0 : -1;
+#else
+    return fs_mkdir(dir);
 #endif
 }
 

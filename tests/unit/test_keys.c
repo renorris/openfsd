@@ -3,11 +3,14 @@
 
 /* Public key text, join links (src/crypto/keytext.c) and key files
  * (src/app/keys.c). */
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #ifndef _WIN32
 #include <dirent.h>
 #include <sys/stat.h>
+#else
+#include <windows.h>
 #endif
 
 #include "harness.h"
@@ -18,6 +21,7 @@
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "crypto/noise.h"
+#include "net/fs.h"
 
 static void test_keytext(void)
 {
@@ -358,9 +362,151 @@ static void test_key_race(void)
 #endif
 }
 
+/* Which names a path has on Windows: as UTF-8, in the code page, or both. */
+static void test_key_names(void)
+{
+    static const struct {
+        const char *path;
+        size_t n;
+        keys_name first;
+    } c[] = {
+        {"C:\\Users\\Zoe\\device.key", 1, KEYS_UTF8},
+        {"", 1, KEYS_UTF8},
+        {"C:\\Users\\Zo\xc3\xab\\device.key", 2, KEYS_UTF8},           /* UTF-8 */
+        {"C:\\Users\\Zo\xeb\\device.key", 1, KEYS_CODE_PAGE},          /* Windows-1252 */
+        {"C:\\Users\\Zo\xeb", 1, KEYS_CODE_PAGE},                       /* cut short at the end */
+        {"D:\\\xd0\x98\xd0\xb2\xd0\xb0\xd0\xbd", 2, KEYS_UTF8},
+        {"D:\\\xc8\xe2\xe0\xed", 1, KEYS_CODE_PAGE},                    /* Windows-1251 */
+        {"D:\\\xe2\x82\xac", 2, KEYS_UTF8},
+        {"D:\\\xf0\x9f\x9b\xa9", 2, KEYS_UTF8},
+        {"D:\\\xc0\xaf", 1, KEYS_CODE_PAGE},                            /* overlong */
+        {"D:\\\xe0\x80\xaf", 1, KEYS_CODE_PAGE},
+        {"D:\\\xf0\x80\x80\xaf", 1, KEYS_CODE_PAGE},
+        {"D:\\\xed\xa0\x80", 1, KEYS_CODE_PAGE},                        /* a surrogate */
+        {"D:\\\xf4\x90\x80\x80", 1, KEYS_CODE_PAGE},                    /* above U+10FFFF */
+        {"D:\\\xe2\x82", 1, KEYS_CODE_PAGE},
+        {"D:\\\x80", 1, KEYS_CODE_PAGE},
+        {"D:\\\xc3\xab\\\xeb", 1, KEYS_CODE_PAGE},                      /* both kinds: not UTF-8 */
+    };
+    size_t i;
+    T_CASE("key files: a path as UTF-8 or in the code page");
+    for (i = 0; i < sizeof c / sizeof c[0]; i++) {
+        keys_name as[2] = {KEYS_CODE_PAGE, KEYS_UTF8};
+        T_EQ_INT((long long)keys_names(c[i].path, as), (long long)c[i].n);
+        T_EQ_INT((int)as[0], (int)c[i].first);
+        if (c[i].n == 2)
+            T_EQ_INT((int)as[1], (int)KEYS_CODE_PAGE);
+    }
+}
+
+#define ZOE "build/unit Zo\xc3\xab"
+
+static void zoe_clean(void)
+{
+    static const char *const leaf[] = {"/device.key", "/note", "/moved"};
+    char path[80];
+    size_t i;
+    for (i = 0; i < sizeof leaf / sizeof leaf[0]; i++) {
+        snprintf(path, sizeof path, "%s%s", ZOE, leaf[i]);
+        (void)file_remove(path);
+        (void)remove(path); /* on Windows: the same bytes in the code page */
+    }
+#ifdef _WIN32
+    (void)RemoveDirectoryW(L"build/unit Zo\x00eb");
+    (void)RemoveDirectoryA(ZOE);
+#else
+    (void)remove(ZOE);
+#endif
+}
+
+/* A folder whose name has an accent, by its UTF-8 path. */
+static void test_accent(void)
+{
+    uint8_t pub[32], secret[64], again[64];
+    char back[16];
+    size_t n = 0;
+    int created = 0;
+    FILE *f;
+    T_CASE("files by UTF-8 path: open, move, remove, a device key");
+    zoe_clean();
+    T_EQ_INT(fs_mkdir_utf8(ZOE), 0);
+    T_EQ_INT(fs_mkdir_utf8(ZOE), 0); /* there already */
+    f = file_open(ZOE "/note", "wb");
+    T_ASSERT(f != NULL);
+    if (f != NULL) {
+        T_EQ_INT((long long)fwrite("EIDW", 1, 4, f), 4);
+        T_EQ_INT(fclose(f), 0);
+    }
+    T_EQ_INT(file_move(ZOE "/note", ZOE "/moved"), 0);
+    errno = 0;
+    T_ASSERT(file_open(ZOE "/note", "rb") == NULL);
+    T_EQ_INT(errno, ENOENT);
+    f = file_open(ZOE "/moved", "rb");
+    T_ASSERT(f != NULL);
+    if (f != NULL) {
+        T_EQ_INT((long long)fread(back, 1, sizeof back, f), 4);
+        fclose(f);
+    }
+    T_EQ_INT(keys_load_or_create_identity(ZOE "/device.key", pub, secret, &created), 0);
+    T_EQ_INT(created, 1);
+    T_EQ_INT(keys_load_or_create_identity(ZOE "/device.key", pub, again, &created), 0);
+    T_ASSERT(created == 0 && memcmp(secret, again, 64) == 0);
+#ifdef _WIN32
+    T_CASE("files by UTF-8 path on Windows: the folder has the right name");
+    T_ASSERT(GetFileAttributesW(L"build/unit Zo\x00eb/device.key") != INVALID_FILE_ATTRIBUTES);
+    T_ASSERT(GetFileAttributesW(L"build/unit Zo\x00eb/moved") != INVALID_FILE_ATTRIBUTES);
+    if (GetACP() != CP_UTF8) {
+        T_CASE("a device key an earlier release made in the code page is found, not made anew");
+        T_ASSERT(GetFileAttributesA(ZOE) == INVALID_FILE_ATTRIBUTES);
+        T_ASSERT(CreateDirectoryA(ZOE, NULL) != 0);
+        T_ASSERT(MoveFileExW(L"build/unit Zo\x00eb/device.key", L"build/unit key", MOVEFILE_REPLACE_EXISTING) != 0);
+        T_ASSERT(MoveFileExA("build/unit key", ZOE "/device.key", 0) != 0);
+        memset(again, 0, sizeof again);
+        T_EQ_INT(keys_load_or_create_identity(ZOE "/device.key", pub, again, &created), 0);
+        T_ASSERT(created == 0 && memcmp(secret, again, 64) == 0);
+        T_EQ_INT(keys_private_read(ZOE "/device.key", back, sizeof back, &n), -1); /* there, and too long */
+        T_EQ_INT(keys_private_remove(ZOE "/device.key"), 0);
+        T_EQ_INT(keys_private_read(ZOE "/device.key", back, sizeof back, &n), 1);
+        T_CASE("the server's key stays in the code page");
+        {
+            noise_keypair kp;
+            T_EQ_INT(keys_load_or_create_static(ZOE "/device.key", &kp, &created), 0);
+            T_EQ_INT(created, 1);
+            T_ASSERT(GetFileAttributesA(ZOE "/device.key") != INVALID_FILE_ATTRIBUTES);
+            T_ASSERT(GetFileAttributesW(L"build/unit Zo\x00eb/device.key") == INVALID_FILE_ATTRIBUTES);
+        }
+    }
+    T_CASE("files by UTF-8 path on Windows: an error, never another file");
+    errno = 0;
+    T_ASSERT(file_open("build/unit Zo\xeb", "wb") == NULL && errno == EINVAL);
+    T_EQ_INT(file_remove("build/unit Zo\xeb"), -1);
+    T_EQ_INT(file_move(ZOE "/moved", "build/unit Zo\xeb"), -1);
+    T_EQ_INT(fs_mkdir_utf8("build/unit Zo\xeb"), -1);
+    {
+        char lng[400];
+        memset(lng, 'a', sizeof lng);
+        memcpy(lng, "build/", 6);
+        lng[sizeof lng - 1] = '\0';
+        errno = 0;
+        T_ASSERT(file_open(lng, "wb") == NULL && errno != 0);
+        T_EQ_INT(keys_private_write(lng, "x", 1), -1);
+        lng[100] = '/'; /* a folder that is not there either */
+        errno = 0;
+        T_ASSERT(file_open(lng, "rb") == NULL && errno == ENAMETOOLONG);
+        T_EQ_INT(keys_private_read(lng, back, sizeof back, &n), -1);
+        T_EQ_INT(keys_load_or_create_identity(lng, pub, secret, &created), -1);
+    }
+#else
+    (void)n;
+#endif
+    zoe_clean();
+}
+
 void suite_keys(void)
 {
     test_keytext();
     test_key_files();
     test_key_race();
+    test_key_names();
+    test_accent();
 }

@@ -8,6 +8,7 @@
 
 #include "core/thread.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -83,6 +84,57 @@ unsigned thread_cpu_count(void)
 
 #include <io.h>
 
+wchar_t *file_wide(const char *path)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    wchar_t *w = n > 0 ? malloc((size_t)n * sizeof *w) : NULL;
+    if (w != NULL && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, n) != n) {
+        free(w);
+        w = NULL;
+    }
+    return w;
+}
+
+FILE *file_open(const char *path, const char *mode)
+{
+    wchar_t *w = file_wide(path), m[8];
+    size_t i, n = strlen(mode);
+    FILE *f;
+    int e;
+    if (w == NULL || n >= sizeof m / sizeof m[0]) {
+        free(w);
+        errno = EINVAL;
+        return NULL;
+    }
+    for (i = 0; i <= n; i++)
+        m[i] = (wchar_t)(unsigned char)mode[i];
+    f = _wfopen(w, m);
+    e = errno;
+    /* Windows calls a path that is too long "not found". */
+    if (f == NULL && e == ENOENT && _doserrno != ERROR_FILE_NOT_FOUND && wcslen(w) >= MAX_PATH)
+        e = ENAMETOOLONG;
+    free(w);
+    errno = e;
+    return f;
+}
+
+int file_remove(const char *path)
+{
+    wchar_t *w = file_wide(path);
+    int r = w != NULL ? _wremove(w) : -1;
+    free(w);
+    return r == 0 ? 0 : -1;
+}
+
+int file_move(const char *from, const char *to)
+{
+    wchar_t *a = file_wide(from), *b = file_wide(to);
+    BOOL ok = a != NULL && b != NULL && MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    free(a);
+    free(b);
+    return ok ? 0 : -1;
+}
+
 int file_sync(FILE *f)
 {
     if (fflush(f) != 0)
@@ -99,7 +151,6 @@ void thread_sleep_ms(unsigned ms) { Sleep(ms); }
 
 #else
 
-#include <errno.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -154,6 +205,10 @@ unsigned thread_cpu_count(void)
 }
 
 #include <fcntl.h>
+
+FILE *file_open(const char *path, const char *mode) { return fopen(path, mode); }
+int file_remove(const char *path) { return remove(path) == 0 ? 0 : -1; }
+int file_move(const char *from, const char *to) { return file_replace(from, to); }
 
 int file_sync(FILE *f)
 {

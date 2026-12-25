@@ -14,6 +14,8 @@
 int fs_list_dir(const char *dir, void (*fn)(void *ctx, const char *name), void *ctx);
 /* Create dir (owner-only on POSIX) unless it exists. 0 if it exists now. */
 int fs_mkdir(const char *dir);
+/* The same for a path that is UTF-8 on Windows too (core/thread.h, file_open). */
+int fs_mkdir_utf8(const char *dir);
 /* Make a rename in dir durable (fsync the directory; a no-op on Windows,
  * where NTFS journals renames). 0 on success. */
 int fs_sync_dir(const char *dir);

@@ -2,8 +2,8 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Minimal threads: POSIX threads or Win32. Used by the worker pool and the
- * socket write pool (net/). Also the two durable-file calls that need the
- * platform (fsync and atomic replace), since platform code lives here. */
+ * socket write pool (net/). Also the few file calls that need the platform
+ * (by path, fsync and atomic replace), since platform code lives here. */
 #ifndef OPENFSD_CORE_THREAD_H
 #define OPENFSD_CORE_THREAD_H
 
@@ -25,7 +25,9 @@ typedef void (*thread_fn)(void *arg);
 
 int thread_start(thread_t *t, thread_fn fn, void *arg);
 void thread_join(thread_t t);
-/* Never join it: it ends by itself, and may outlive who started it. */
+/* Nobody will join it. It may outlive the caller's wish to be gone, so on
+ * Windows the DLL whose code it runs then stays loaded until the process
+ * ends. Elsewhere a library that does this must not be unloaded. */
 void thread_detach(thread_t t);
 
 void mutex_init(mutex_t *m);
@@ -52,13 +54,29 @@ void cond_broadcast(cond_t *c);
 /* Processors this process may run on (at least 1). */
 unsigned thread_cpu_count(void);
 
+/* Files whose path is UTF-8 on every system: what the adapter library and the
+ * GUI client have. Windows' own fopen takes a path as text in the computer's
+ * code page, and finds nothing in the folder of a user whose name has an
+ * accent. The path is taken as UTF-8 or not at all: one that is not valid, or
+ * longer than the system takes, is an error (errno says so), never another
+ * file. The server's paths come from its command line and environment, in the
+ * code page: those stay with fopen and file_replace. */
+FILE *file_open(const char *path, const char *mode);
+int file_remove(const char *path);                 /* 0 ok, -1 on error */
+int file_move(const char *from, const char *to);   /* as file_replace */
+#ifdef _WIN32
+/* The path for the ...W calls, for platform code elsewhere; free() it after
+ * GetLastError was read. NULL: not valid UTF-8, or out of memory. */
+wchar_t *file_wide(const char *path);
+#endif
+
 /* Flush stdio buffers and force the file's data to stable storage
  * (fsync / _commit). 0 ok, -1 on error. */
 int file_sync(FILE *f);
 
 /* Atomically replace `to` with `from` (rename over an existing file), then
  * make the rename itself durable (POSIX: fsync the containing directory).
- * `from` must already be synced. 0 ok, -1 on error. */
+ * `from` must already be synced. Paths as fopen takes them. 0 ok, -1 on error. */
 int file_replace(const char *from, const char *to);
 
 /* Block the calling thread for about ms milliseconds (worker threads only:
