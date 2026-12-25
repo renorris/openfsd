@@ -254,7 +254,7 @@ def lesson(txt, gnd):
 
     ok("chat: a session with an airport and aircraft", any("EIDW: runways 10L/28R" in x for x in
                                                            txt.chat("SWEATBOX", "scenario morning; un", 1.5)), txt.lines)
-    f = "@" + re.search(r"199\.(\d+)", " ".join(txt.chat("SWEATBOX", "freq"))).group(1).join(("99", ""))
+    f = "@" + "".join(re.search(r" on 1(\d\d)\.(\d{3})\.", " ".join(txt.chat("SWEATBOX", "freq"))).groups())
     same("taxi on the frequency", txt.chat(f, "EIN123, taxi f b4 28l"), "EIN123: Taxiing. Taxi to 28L via F B4")
     same("a clearance", txt.chat(f, "EIN123, cto"), "cleared for takeoff")
     same("two at once, one answer", txt.chat("EIN123", "sq 4321; id"), "Squawk 4321, ident")

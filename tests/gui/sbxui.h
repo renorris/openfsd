@@ -9,6 +9,7 @@
 void airport_tab(const char *shots);  /* sbxui_apt.c */
 void scenario_tab(const char *shots); /* sbxui_air.c */
 void nothing_lost(const char *shots); /* sbxui_lost.c */
+void xplane_page(const char *shots);   /* sbxui_xp.c */
 void anything(void);                  /* sbxui_any.c */
 
 #endif

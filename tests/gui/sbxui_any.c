@@ -13,10 +13,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "bench.h"
 #include "desk.h"
+#include "gui/fetch.h"
 #include "gui/input.h"
 #include "gui/platform.h"
 #include "gui/sbxeds.h"
@@ -309,6 +311,29 @@ static void step(void)
         begin();
     }
     stay_here();
+    { /* X-Plane's data is read by a thread: the same every time only if it is waited for */
+        sxp *page = sbx_apt_xplane(sbw_tab_state(bn_w, SBW_AIRPORT));
+        for (n = 0; page != NULL && n < 5000 && (xpd_state(sxp_data(page)) == XPD_LISTING || xpd_busy(sxp_data(page))); n++) {
+            struct timespec ms = {0, 1000000};
+            (void)nanosleep(&ms, NULL);
+            (void)xpd_poll(sxp_data(page));
+        }
+    }
+}
+
+/* An X-Plane in the home directory, with our made-up airports. */
+static void xplane(void)
+{
+    static const char *const D[] = {"X-Plane 12", "X-Plane 12/Global Scenery", "X-Plane 12/Global Scenery/Global Airports",
+                                    "X-Plane 12/Global Scenery/Global Airports/Earth nav data"};
+    size_t i;
+    buf b;
+    for (i = 0; i < sizeof D / sizeof D[0]; i++)
+        CHECK(plat_mkdir(at(D[i])) == 0);
+    buf_init(&b, 1u << 20);
+    CHECK(gft_read("tests/fixtures/sweatbox/made-up.apt.dat", 1u << 20, &b) == 0);
+    put("X-Plane 12/Global Scenery/Global Airports/Earth nav data/apt.dat", b.p, b.len);
+    buf_free(&b);
 }
 
 static void session(unsigned seed, int steps)
@@ -329,6 +354,7 @@ static void session(unsigned seed, int steps)
     put("EIZZ.airport.json", b.p, b.len);
     buf_free(&b);
     put("e.air", TWO, sizeof TWO - 1u);
+    xplane();
     begin();
     sbw_open(bn_w, at("EIZZ.airport.json"));
     bn_wait(0.3);

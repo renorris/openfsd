@@ -231,8 +231,8 @@ namespace Openfsd.Adapters
             IntPtr f = font.ToHfont(), was = SelectObject(dc, f);
             SetBkMode(dc, 1);
             SetTextColor(dc, ColorTranslator.ToWin32(color));
-            // DT_SINGLELINE | NOPREFIX | VCENTER, and CALCRECT or END_ELLIPSIS
-            DrawTextW(dc, text, text.Length, ref r, 0x20u | 0x800 | 4 | (measure ? 0x400u : 0x8000));
+            // DT_SINGLELINE | NOPREFIX, and CALCRECT, or VCENTER | END_ELLIPSIS: to measure what is centred gives half the height
+            DrawTextW(dc, text, text.Length, ref r, 0x20u | 0x800 | (measure ? 0x400u : 4 | 0x8000));
             SelectObject(dc, was);
             DeleteObject(f);
             return new Size(r.right - r.left, r.bottom - r.top);

@@ -5,6 +5,7 @@
 #include "gui/edsave.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/json.h"
@@ -176,40 +177,110 @@ static int store(const char *path, const buf *b)
     return 0;
 }
 
-int eds_now(eds *s, unsigned long rev, int (*write)(void *ud, buf *out), void *ud, const char *path, const char *name, const char *more)
-{
-    char z[FL_PATH];
+/* One copy and the thread that writes it. The window touches only `done`, under the mutex, until that is 1. */
+struct eds_job {
+    char path[FL_PATH];
     buf b;
-    int bad;
-    if (claim(s) != 0) {
-        s->rev = rev; /* asked again at the next change */
-        s->since = -1.0;
-        s->there = 1;
-        return -1;
-    }
-    buf_init(&b, EDS_MAX);
-    buf_puts(&b, "{\"name\":");
-    json_put_string(&b, name);
-    buf_puts(&b, ",\"path\":");
-    json_put_string(&b, path);
-    buf_puts(&b, more);
-    buf_puts(&b, "}\n");
-    part_path(s, ".autosave", 0, z, sizeof z);
-    b.limit = b.len + SBX_COPY_MAX; /* no more than can be read again */
-    bad = write(ud, &b) != 0 ? EDS_NOT_MADE : store(z, &b) != 0 ? -1 : 0;
-    buf_free(&b);
-    s->rev = rev;
+    thread_t thread;
+    mutex_t m;
+    int bad, done;
+};
+
+static void work(void *arg)
+{
+    struct eds_job *j = arg;
+    int bad = store(j->path, &j->b);
+    mutex_lock(&j->m);
+    j->bad = bad;
+    j->done = 1;
+    mutex_unlock(&j->m);
+}
+
+static void job_free(struct eds_job *j)
+{
+    buf_free(&j->b);
+    mutex_destroy(&j->m);
+    free(j);
+}
+
+/* The copy that is being written: 0 it is there, or there was none, -1 it could not be written, 1 not done yet. */
+static int job_end(eds *s, int wait)
+{
+    struct eds_job *j = s->job;
+    int done, bad;
+    if (j == NULL)
+        return 0;
+    mutex_lock(&j->m);
+    done = j->done;
+    mutex_unlock(&j->m);
+    if (!done && !wait)
+        return 1;
+    thread_join(j->thread);
+    bad = j->bad;
+    job_free(j);
+    s->job = NULL;
+    return bad;
+}
+
+void eds_end(eds *s) { (void)job_end(s, 1); }
+
+/* The copy as text. NULL and why: EDS_NOT_MADE, or -1. */
+static struct eds_job *made(eds *s, unsigned long rev, int (*write)(void *ud, buf *out), void *ud, const char *path, const char *name,
+                            const char *more, int *why)
+{
+    struct eds_job *j = NULL;
+    int ok = claim(s) == 0;
+    s->rev = rev; /* if it cannot be, that is asked again at the next change */
     s->since = -1.0;
     s->there = 1;
+    *why = -1;
+    if (!ok || (j = calloc(1, sizeof *j)) == NULL)
+        return NULL;
+    mutex_init(&j->m);
+    buf_init(&j->b, EDS_MAX);
+    buf_puts(&j->b, "{\"name\":");
+    json_put_string(&j->b, name);
+    buf_puts(&j->b, ",\"path\":");
+    json_put_string(&j->b, path);
+    buf_puts(&j->b, more);
+    buf_puts(&j->b, "}\n");
+    part_path(s, ".autosave", 0, j->path, sizeof j->path);
+    j->b.limit = j->b.len + SBX_COPY_MAX; /* no more than can be read again */
+    if (write(ud, &j->b) != 0) {
+        *why = EDS_NOT_MADE;
+        job_free(j);
+        return NULL;
+    }
+    return j;
+}
+
+int eds_now(eds *s, unsigned long rev, int (*write)(void *ud, buf *out), void *ud, const char *path, const char *name, const char *more)
+{
+    struct eds_job *j;
+    int bad;
+    (void)job_end(s, 1);
+    j = made(s, rev, write, ud, path, name, more, &bad);
+    if (j == NULL)
+        return bad;
+    bad = store(j->path, &j->b);
+    job_free(j);
     return bad;
 }
 
 int eds_poll(eds *s, double now, unsigned long rev, int dirty, int busy, int (*write)(void *ud, buf *out), void *ud,
              const char *path, const char *name, const char *more)
 {
-    int first;
+    struct eds_job *j;
+    int first, bad, had = s->job != NULL;
     if (s->dir[0] == '\0')
         return 0;
+    bad = job_end(s, 0);
+    if (bad == 1 && dirty)
+        return 0; /* what is new is written after it */
+    if (bad < 0 && dirty)
+        goto failed;
+    if (had && bad == 0)
+        s->failed = 0;
     if (!dirty) {
         eds_clear(s);
         s->rev = s->seen = rev;
@@ -227,18 +298,31 @@ int eds_poll(eds *s, double now, unsigned long rev, int dirty, int busy, int (*w
     }
     if ((now - s->wrote < WAIT_S || busy) && now - s->since < MOST_S)
         return 0;
-    if (eds_now(s, rev, write, ud, path, name, more) == 0) {
-        s->failed = 0;
-        return 0;
+    j = made(s, rev, write, ud, path, name, more, &bad);
+    if (j != NULL) {
+        if (thread_start(&j->thread, work, j) == 0) {
+            s->job = j;
+            s->began = now;
+            return 0;
+        }
+        bad = store(j->path, &j->b);
+        job_free(j);
+        if (bad == 0) {
+            s->failed = 0;
+            return 0;
+        }
     }
+failed:
     first = !s->failed;
     s->failed = 1;
-    return first;
+    return first ? bad : 0;
 }
 
 double eds_next(const eds *s)
 {
     double a, b;
+    if (s->job != NULL)
+        return s->began + 0.1;
     if (s->dir[0] == '\0' || s->since < 0.0)
         return -1.0;
     a = s->wrote + WAIT_S;
@@ -249,6 +333,7 @@ double eds_next(const eds *s)
 void eds_clear(eds *s)
 {
     char z[FL_PATH];
+    (void)job_end(s, 1);
     s->since = -1.0;
     if (!s->there || s->base[0] == '\0') {
         s->there = 0;

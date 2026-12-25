@@ -2581,7 +2581,8 @@ static void test_dense(void)
 
     w->worst_ms = 0.0;
     T_EQ_INT(cmd(w, ins, "scenario S"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, SLOW > 1.0 ? "40 aircraft. " : "200 aircraft. ") != NULL && strstr(ans, "The first commands follow. It is paused") != NULL);
+    T_ASSERT(strstr(ans, SLOW > 1.0 ? "40 aircraft. " : "200 aircraft. ") != NULL);
+    T_ASSERT(strstr(ans, "The first commands follow. It is paused") != NULL);
     T_ASSERT(sbx_sim_due(z->sim) > 0);
     /* Meanwhile everybody goes on: another session with commands as slow, one
      * after another, and those for this session. */

@@ -513,6 +513,12 @@ const sbv_view *sbc_view(const sbc *c) { return &c->v; }
 void sbc_look(sbc *c, sbx_pt at, double across_nm)
 {
     sbv_xy p = sbc_xy(c, at);
+    if (c->pt.n == 0 && c->rpt.n == 0 && p.x * p.x + p.y * p.y > 1e10) { /* nothing is drawn yet: true to scale around there */
+        sbv_plane_at(&c->plane, at);
+        c->have_plane = 1;
+        c->coast_done = 0;
+        p.x = p.y = 0.0;
+    }
     if (!c->placed) {
         c->asked = 1;
         c->ask_at[0] = at;
