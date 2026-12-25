@@ -121,7 +121,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
     }
     ctl_text(t, r.w < 46.0f ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z, ui, text);
     room -= lw + 10.0f;
-    if (cw > 0.0f && room >= (cw < 28.0f ? cw : 28.0f)) {
+    if (cw > 0.0f && (room >= cw || room >= 80.0f)) { /* cut only when much of it is there */
         gw_fit(mono, cmd, room, q, sizeof q);
         ctl_text_right(t, r.x + r.w - 9.0f, r.y + (r.h - mono->height) / 2.0f, q, mono, dim);
     }
@@ -602,9 +602,11 @@ static void command_line(ctl *t, struct nk_rect r)
     fl = sbw_edit(t->f, EDIT_CMD, t->line, (int)sizeof t->line, nk_filter_default,
                   t->sel_cs[0] ? "What should it do?" : "Command", (nk_flags)NK_EDIT_FIELD | (nk_flags)NK_EDIT_SIG_ENTER);
     nk_style_pop_font(ctx);
-    if (t->cursor_to >= 0 && t->cursor_to < (int)strlen(t->line)) /* a new focus puts it at the end */
-        ctx->current->edit.cursor = ctx->current->edit.sel_start = ctx->current->edit.sel_end = nk_utf_len(t->line, t->cursor_to);
-    t->cursor_to = -1;
+    if (fl & NK_EDIT_ACTIVE) {
+        if (t->cursor_to >= 0 && t->cursor_to < (int)strlen(t->line)) /* a new focus puts it at the end */
+            ctx->current->edit.cursor = ctx->current->edit.sel_start = ctx->current->edit.sel_end = nk_utf_len(t->line, t->cursor_to);
+        t->cursor_to = -1;
+    }
     if (strcmp(t->line, t->hint_line) != 0 && t->hist_at < t->nhist && strcmp(t->line, t->hist[t->hist_at]) != 0)
         t->hist_at = t->nhist; /* changed: it is a line of its own now */
     if (ctl_button(t, nk_rect(r.x + r.w - 88.0f, y, 78.0f, 28.0f), "Send", "",

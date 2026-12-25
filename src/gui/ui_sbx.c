@@ -437,7 +437,9 @@ nk_flags sbw_edit(const sbw_frame *f, int id, char *text, int cap, nk_plugin_fil
     struct nk_window *me = f->ctx->current;
     nk_flags r;
     me->edit.seq = (unsigned)id;
-    if (w->focus == id && id > 0) {
+    if (w->focus == id && id > 0 && nk_input_is_mouse_pressed(&f->ctx->input, NK_BUTTON_LEFT))
+        w->changes++; /* a press beside a field takes the keyboard from it: in the next frame */
+    else if (w->focus == id && id > 0) {
         gw_edit_focus(f->ctx, text, w->focus_select ? strlen(text) : 0);
         w->focus = -1;
     }
