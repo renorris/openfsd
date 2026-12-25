@@ -1,13 +1,11 @@
 name: c
 
-# Only main: dev is pushed without a run, and main when its work is to be
-# built, tested and published. Pull requests into main are tested, and
-# publish nothing.
+# Every push to dev and main and every pull request is built and tested. Only
+# a push to main publishes (prerelease, at the end).
 on:
   push:
-    branches: [main]
+    branches: [dev, main]
   pull_request:
-    branches: [main]
 
 # Read-only token for every job; the one that publishes (prerelease, at the
 # end) asks for more.

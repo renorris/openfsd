@@ -176,8 +176,8 @@ change to `install.sh` too, in the same commit, and `make ctl-check` must pass. 
 setting goes into its catalog (`catalog()`, with a type and help, or group `-` when the Network
 screens own it). Bump `CTL_PROTO` when a node command or its output changes incompatibly.
 
-CI runs on `main` only: work goes to `dev`, and `main` is moved up to it when it is to be built, tested
-and published. Every green build of `main` publishes a development build (`v2.1.0-dev.N`, the `dev`
+CI builds and tests every push to `dev` and `main` and every pull request. Work goes to `dev`, and `main`
+is moved up to it when it is to be published: every green build of `main` publishes a development build (`v2.1.0-dev.N`, the `dev`
 update channel). Release candidates (`v2.1.0-rc.1`) and releases (`v2.1.0`) are tags on `main`,
 made only when the owner asks for one. No Mac tests a push (GitHub often has none to give): before a
 release, `make test` and `make macos-check` on a Mac, or `gh workflow run macos-tests.yml --ref main`.

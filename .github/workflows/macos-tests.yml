@@ -3,7 +3,7 @@ name: macos-tests
 # The unit tests on a Mac, and the declarations that the macOS client is built
 # with on Linux (tools/macos/) against Apple's SDK. Only by hand, before a
 # release: GitHub often has no macOS runner to give, and a run that never got
-# one would mark the commit as failed. Every push to main builds all of it for macOS on
+# one would mark the commit as failed. Every push builds all of it for macOS on
 # Linux (macos-cross in c.yml).
 #
 #   gh workflow run macos-tests.yml --ref main
