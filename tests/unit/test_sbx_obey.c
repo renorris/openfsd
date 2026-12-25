@@ -701,6 +701,47 @@ static void test_right_away(void)
     sbx_sim_free(s);
 }
 
+/* Two runways and one way off, behind the crossing. */
+static const char crossing[] =
+    "icao=XCRS\nmagnetic variation=0\nfield elevation=100\npattern elevation=1100\npattern size=1\n"
+    "initial climb props=3000\ninitial climb jets=5000\nregistration=E\n"
+    "[RUNWAY 9/27]\n53.0 -6.0\n53.0 -5.978\n53.0 -5.971\n53.0 -5.97\n"
+    "[RUNWAY 18/36]\n53.01 -5.978\n53.0 -5.978\n52.99 -5.978\n"
+    "[TAXIWAY Z]\n53.0 -5.971\n53.004 -5.971\n";
+
+static void test_lahso(void)
+{
+    static const char *const on[] = {"res", "cross 36"};
+    unsigned i;
+    T_CASE("holds short of the other runway after landing");
+    for (i = 0; i < 2; i++) {
+        sbx_sim *s;
+        sbx_apt a;
+        uint32_t id;
+        rwview rv;
+        double left;
+        T_EQ_INT(sbx_apt_read(slice_cstr(crossing), &a, NULL), 0);
+        s = play_start_on(&a, 3);
+        id = play_add(s, "v s p 9 5 C172");
+        T_EQ_INT(rw_find(&s->g, "9", &rv), 0);
+        OK(id, "lahso 36");
+        T_ASSERT(strstr(play_at(s, id)->todo, "hold short of ") != NULL);
+        UNTIL(id, SBX_ST_STOPPED, 600);
+        T_ASSERT(strstr(play_heard, "Holding short of ") != NULL);
+        left = sbx_xy_dist(rw_at(&rv, 0.0, 0.0), sbx_to_xy(&s->g.pl, (sbx_pt){53.0, -5.978})) - rw_u(&rv, sim_get(s, id)->p);
+        T_ASSERT(left > 150.0 && left < 400.0);
+        play_run(s, 60);
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_STOPPED); /* until told */
+        NO(id, "go", "Not stopping on runway.");
+        OK(id, on[i]);
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_LANDING);
+        UNTIL(id, SBX_ST_CLEAR, 300);
+        T_EQ_STR(play_at(s, id)->on, "Z");
+        sbx_sim_free(s);
+        sbx_apt_free(&a);
+    }
+}
+
 static void test_landing(void)
 {
     sbx_sim *s = play_start(15);
@@ -923,6 +964,7 @@ void suite_sbx_obey(void)
     test_entries();
     test_pattern();
     test_landing();
+    test_lahso();
     test_right_away();
     test_others();
     test_none_forgotten();
