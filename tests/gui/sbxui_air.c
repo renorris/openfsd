@@ -1149,6 +1149,30 @@ static void what_is_told(void)
     bn_close();
 }
 
+/* A long list of suggestions that was scrolled, then a short one: it begins at its top. */
+static void short_list(void)
+{
+    int i;
+    begin_eizz(1360, 860, 1.0f);
+    sbw_open_text(bn_w, SBW_SCENARIO, "Kept", slice_make(KEEP, sizeof KEEP - 1u));
+    bn_wait(0.5);
+    click_cell(row_of("EIN101"), AED_C_PLACE);
+    bn_type("1");
+    bn_frames(2);
+    CHECK(bn_sees("then how many miles out") || bn_sees("free"));
+    for (i = 0; i < 11; i++)
+        bn_key(NK_KEY_DOWN);
+    CHECK(tab()->k.sg_top > 1);
+    bn_chord(GK_ESC, 0);
+    bn_chord(GK_ESC, 0);
+    click_cell(row_of("RYR202"), AED_C_PLACE);
+    bn_type("r"); /* in the first frame already */
+    CHECK(tab()->k.nsg == 1 && tab()->k.sg_top == 0);
+    CHECK(bn_sees("then bearing, miles, altitude"));
+    bn_chord(GK_ESC, 0);
+    bn_close();
+}
+
 /* The keyboard goes where the last click was. */
 static void the_keyboard(void)
 {
@@ -2027,6 +2051,7 @@ void scenario_tab(const char *to)
     on_the_map();
     time_line();
     what_is_told();
+    short_list();
     the_keyboard();
     details();
     trouble();

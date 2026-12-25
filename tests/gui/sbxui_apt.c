@@ -291,6 +291,22 @@ static void panel_fields(void)
     fill("Width, ft", "75");
     bn_click(700.0f, 800.0f); /* what is typed is kept when the mouse goes elsewhere */
     CHECK(named(SBX_TAXIWAY, "A") != NULL && named(SBX_TAXIWAY, "A")->width_ft == 75.0);
+    { /* its notes are chosen, and then the field is about another taxiway, which has none */
+        bn_text t;
+        size_t ns = doc()->ns;
+        click_at(-2000, 1700);
+        CHECK(bn_find("Notes", 1, 0, &t));
+        bn_click(t.r.x + 30.0f, t.r.y + 34.0f);
+        bn_type("closed at night");
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        bn_chord('D', GK_MOD_CMD);
+        CHECK(doc()->ns == ns + 1u && doc()->s[ns].lead == NULL);
+        CHECK(named(SBX_TAXIWAY, "A") != NULL && strcmp(named(SBX_TAXIWAY, "A")->lead, "closed at night") == 0);
+        bn_type("wide");
+        bn_chord(GK_ESC, 0);
+        while (doc()->ns > ns)
+            bn_key(NK_KEY_TEXT_UNDO);
+    }
     click_at(0, 2600);
     CHECK(bn_sees("Runway 10L/28R"));
     shot("panel-runway");
