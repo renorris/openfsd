@@ -2722,17 +2722,22 @@ int ape_set_freq(ape *e, int i, const char *name, const char *mhz, char *why, si
     size_t most = sizeof e->now.d.freq / sizeof e->now.d.freq[0];
     if (i < 0 || (size_t)i > e->now.d.nfreq || (size_t)i >= most)
         return refuse(why, cap, "There is no room for more.", NULL, NULL);
-    if (gm_parse_freq(mhz, &khz) != 0 || khz < 108000u || khz > 137000u)
+    if (mhz == NULL && (size_t)i < e->now.d.nfreq)
+        khz = e->now.d.freq[i].khz;
+    else if (mhz == NULL || gm_parse_freq(mhz, &khz) != 0 || khz < 108000u || khz > 137000u)
         return refuse(why, cap, "A frequency from 108 to 137 MHz, as in 118.6.", NULL, NULL);
-    if (strlen(name) >= sizeof e->now.d.freq[0].name)
+    if (name != NULL && strlen(name) >= sizeof e->now.d.freq[0].name)
         return refuse(why, cap, "At most 31 characters.", NULL, NULL);
     if (step(e, (size_t)i == e->now.d.nfreq ? "add a frequency" : "change a frequency", K_FREQ + (unsigned)i) != 0)
         return refuse(why, cap, "Out of memory.", NULL, NULL);
     f = &e->now.d.freq[i];
-    put(f->name, sizeof f->name, name, NULL, NULL);
-    f->khz = khz;
-    if ((size_t)i == e->now.d.nfreq)
+    if ((size_t)i == e->now.d.nfreq) {
+        memset(f, 0, sizeof *f);
         e->now.d.nfreq++;
+    }
+    if (name != NULL)
+        put(f->name, sizeof f->name, name, NULL, NULL);
+    f->khz = khz;
     done(e);
     return 0;
 }

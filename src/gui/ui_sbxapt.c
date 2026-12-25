@@ -31,7 +31,8 @@ enum { P_CHOSEN = 0, P_AIRPORT, P_LIST, P_PROBLEMS, PANELS };
 enum { O_MORE = 1, O_CONTEXT, O_SIZE, O_USE, O_HOLD, O_HOLD_RWY, O_SHOW, O_LIST_BAR, O_ISSUE_BAR, O_FROM, O_LIBRARY };
 /* fields */
 enum { F_HEAD = 1 /* + ape_field */, F_NAME = 20, F_DISP0, F_DISP1, F_WIDTH, F_NOTES, F_HEADING, F_AIRLINES, F_POINT, F_PREFIX,
-       F_FIRST, F_FIND, F_NEXT, F_WAY, F_SERVER, F_APT_NOTES, F_NEW_CODE, F_NEW_PLACE, F_FREQ = 40, F_MHZ = 70, F_FREQS = 25 };
+       F_FIRST, F_FIND, F_NEXT, F_WAY, F_SERVER, F_APT_NOTES, F_NEW_CODE, F_NEW_PLACE, F_FREQ = 40, F_MHZ = 70, F_FREQS = 25,
+       F_FREQ_NEW = 96, F_MHZ_NEW };
 enum { M_EXTEND0 = 1, M_EXTEND1, M_BRANCH, M_SPLIT, M_SPLIT_NEW, M_JOIN, M_REVERSE, M_STRAIGHTEN, M_SIMPLIFY, M_CONNECT, M_DUPLICATE,
        M_DELETE, M_PARTS, M_ALL, M_FIT, M_AWAY, M_NUMBER, M_TRY };
 
@@ -66,6 +67,7 @@ typedef struct {
     struct nk_rect map;      /* where it is in the window */
     int follow;              /* a new airport: its first runway is brought to a good size, once */
     int drawing;             /* a new airport was begun: the map and not the page with the ways to begin */
+    int freq_added;          /* the next one can be typed */
     int fitted;              /* all of the airport is shown, also when the window changes its size */
     sbv_view fit;            /* and this is how */
 } tab;
@@ -285,6 +287,22 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
     /* the rest is of a surface */
     s = surface_of(t, of);
     if (s < 0) {
+    if (id == F_FREQ_NEW) {
+        if (text[strspn(text, " ")] == '\0' || !commit)
+            return strlen(text) < sizeof e->now.d.freq[0].name ? 0 : ape_set_freq(e, (int)e->now.d.nfreq, text, "118", why, cap);
+        words(why, cap, text, " is added with its number.", "");
+        return EDK_WAITS;
+    }
+    if (id == F_MHZ_NEW) {
+        const edk_kept *name = edk_refused(&t->k, F_FREQ_NEW, 0);
+        if (!commit || text[strspn(text, " ")] == '\0')
+            return 0;
+        if (ape_set_freq(e, (int)e->now.d.nfreq, name != NULL ? name->text : "", text, why, cap) != 0)
+            return -1;
+        edk_forget(&t->k, F_FREQ_NEW, 0);
+        t->freq_added = 1;
+        return 0;
+    }
         gw_copy(why, cap, "What this was for is not there any more.");
         return -1;
     }
@@ -1425,6 +1443,7 @@ static void panel_airport(tab *t)
     gm_str g;
     struct nk_rect r;
     k->about = 0;
+    int n;
     edk_head(k, "Airport");
     head_field(t, APE_F_ICAO, "Code", "EIDW", NULL);
     head_field(t, APE_F_NAME, "Name", "Dublin", NULL);
@@ -1451,19 +1470,16 @@ static void panel_airport(tab *t)
     head_field(t, APE_F_AIR_JETS, "Airlines, jets", "EIN,RYR", NULL);
     head_field(t, APE_F_AIR_PROPS, "Turboprops", "EAI", NULL);
     edk_head(k, "Frequencies");
-    for (i = 0; i < e->now.d.nfreq + 1u && i < (size_t)F_FREQS - 1u; i++) {
-        int is = i < e->now.d.nfreq;
-        struct nk_rect a;
+    for (i = 0; i < e->now.d.nfreq && i < (size_t)F_FREQS; i++) {
         r = edk_line(k, 28.0f);
-        a = nk_rect(r.x, r.y, r.w - 116.0f, r.h);
-        (void)edk_field(k, F_FREQ + (int)i, a, is ? e->now.d.freq[i].name : "", is ? "Name" : "Add: Tower", 0);
-        z[0] = '\0';
-        if (is && e->now.d.freq[i].khz) {
-            gm_str_init(&g, z, sizeof z);
-            gm_str_fixed(&g, (double)e->now.d.freq[i].khz / 1000.0, 3);
-        }
+        (void)edk_field(k, F_FREQ + (int)i, nk_rect(r.x, r.y, r.w - 116.0f, r.h), e->now.d.freq[i].name, "Name", 0);
+        number(z, sizeof z, (double)e->now.d.freq[i].khz / 1000.0, 3);
         (void)edk_field(k, F_MHZ + (int)i, nk_rect(r.x + r.w - 110.0f, r.y, 78.0f, r.h), z, "118.600", 0);
-        if (is && edk_button(k, nk_rect(r.x + r.w - 26.0f, r.y, 26.0f, r.h), "x", EDK_QUIET, 1, "Remove it")) {
+        if (edk_button(k, nk_rect(r.x + r.w - 26.0f, r.y, 26.0f, r.h), "x", EDK_QUIET, 1, "Remove it")) {
+            for (n = 0; n < F_FREQS; n++) { /* what was refused is of rows that move up now */
+                edk_forget(k, F_FREQ + n, 0);
+                edk_forget(k, F_MHZ + n, 0);
+            }
             (void)ape_drop_freq(e, (int)i);
             break;
         }
@@ -1471,6 +1487,14 @@ static void panel_airport(tab *t)
     edd_server(&t->d, F_SERVER);
     edk_head(k, "Pavement");
     gm_str_init(&g, z, sizeof z);
+    if (e->now.d.nfreq < sizeof e->now.d.freq / sizeof e->now.d.freq[0]) {
+        r = edk_line(k, 28.0f);
+        if (t->freq_added)
+            edk_focus(k, F_FREQ_NEW);
+        (void)edk_field(k, F_FREQ_NEW, nk_rect(r.x, r.y, r.w - 116.0f, r.h), "", "Add: Tower", 0);
+        (void)edk_field(k, F_MHZ_NEW, nk_rect(r.x + r.w - 110.0f, r.y, 78.0f, r.h), "", "118.600", 0);
+    }
+    t->freq_added = 0;
     gm_str_u64(&g, (uint64_t)e->now.d.nring);
     gm_str_puts(&g, e->now.d.nring == 1 ? " outline" : " outlines");
     r = edk_line(k, 28.0f);
