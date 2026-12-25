@@ -104,7 +104,8 @@ can only ask whether it is on, and for `help`.
 | First commands of a scenario, commands of `in` | in the time of the simulations: each session has an equal share of it for them, and they take turns when there are many | const `SB_STEP_BUDGET_US` | `src/v2srv/sweatbox.c:sess_run`, `src/sweatbox/sim.c:sim_advance` | the time of that session stands still until they are done |
 | Notices of the simulation | 12 different ones of a session at a time; the same for other aircraft is counted and told in one line | const `SB_KINDS` | `src/v2srv/sweatbox.c:on_sim_say` | counted: "N more messages were left out." |
 | Commands that wait | 16 first ones for each aircraft, 1000 of `in` in a session | const `SBX_AIR_MAX_DO`, `SIM_MAX_LATER` | `src/sweatbox/sim.c:sim_later` | refused |
-| Work for one command | 800,000 pieces of taxiway and the like looked at: 3 to 6 ms | const `WAY_WORK_MAX` | `src/sweatbox/way.c`, `src/sweatbox/gen.c:gen_departures` | refused with a sentence |
+| Aircraft that come later | 4000 in a session, with 2 MB of commands | const `SBX_AIR_MAX_ENTRIES`, `WAIT_TEXT_MAX` | `src/sweatbox/gen.c:sbx_sim_add_scenario` | not added, with a sentence |
+| Work for one command | 800,000 pieces of taxiway and the like looked at: 3 to 5 ms | const `WAY_WORK_MAX` | `src/sweatbox/way.c`, `src/sweatbox/gen.c:gen_departures` | refused with a sentence |
 | Airport of a session | 10,000 points of runways and taxiways together, those where they meet included | const `SBX_APT_MAX_WAY_POINTS`, and behind it `NET_POINTS_MAX`, `NET_LINKS_MAX` | the readers of `.airport.json` and `.apt`; `src/sweatbox/net.c:net_make` | refused with a sentence |
 | Taxi routes of a session | 32 MB | const `WAYS_BYTES` | `src/sweatbox/ground.c:ground_taxi` | refused |
 | Past of a session (`back`) | 15 minutes, 32 MB | const `SBX_REWIND_S`, `SBX_HISTORY_BYTES` | `src/sweatbox/sim.c:snap_push` | the oldest is forgotten |

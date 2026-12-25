@@ -412,7 +412,7 @@ an aircraft or its data block to select it.
 
 *Open sweatbox* in the launcher opens the window from which an instructor steers the
 [sweatbox](sweatbox.md)'s aircraft. What the sweatbox is, and all of its commands, are described there;
-this is about the window. It has three tabs:
+this is about the window. [The manual](sweatbox-manual.md) shows it step by step. It has three tabs:
 
 - **Control**: a session with its aircraft, for the instructor.
 - **Scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.
@@ -441,8 +441,8 @@ The buttons show the command they stand for, and the log has it afterwards. So y
 and type what you do often. A button that is grey says why when the pointer rests on it.
 
 **To taxi**, select an aircraft, press *Taxi* and click where it is to go: a runway, a stand, or taxiways one
-after the other. The way is drawn on the map with the places where it holds short, and a right-click adds one. Nothing happens until you press
-Enter or *Send*.
+after the other. A taxiway clicked right before the runway is where it enters that. The way is drawn on the map
+with the places where it holds short, and a right-click adds one. Nothing happens until you press Enter or *Send*.
 
 **To add aircraft**, press *Add*, choose what it is, and click a free stand, or choose a runway and how far out it is on
 final, or a bearing and distance. *Many at once* makes a stream of arrivals or departures.
@@ -510,7 +510,7 @@ while the session is paused.
 | Option | Meaning |
 |---|---|
 | `-c 'CMD; CMD'` | give these commands and end |
-| `-k` | go on after a command that was refused. Without it a script ends there |
+| `-k` | go on with the next line after a refused command. Without it a script ends there. The rest of the same line, after a `;`, is never done |
 | `--json` | every event as one line of JSON |
 | `--network TITLE` | another of the launcher's networks |
 | `--link URL`, `--cid N` | a network and account that the launcher does not have |

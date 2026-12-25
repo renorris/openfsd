@@ -338,6 +338,39 @@ static void way(sbx_apt *a, sbx_kind kind, const char *name, const char *name2, 
         T_EQ_INT(sbx_surface_insert(s, i, grid(xy[2u * i], xy[2u * i + 1u])), 0);
 }
 
+/* Three taxiways that meet in one place, as F, B and B4 do at Dublin. */
+static void test_route_onto(void)
+{
+    static const double rw[] = {4200, 500, -4600, 500}, f[] = {0, -2000, 0, 0}, b[] = {-3000, 0, 0, 0, 4000, 0}, b7[] = {4000, 0, 4000, 500},
+                        b4[] = {0, 0, -700, 500}, st[] = {200, -1000};
+    sbx_apt a;
+    sbr *g;
+    sbr_route r;
+    sbx_apt_init(&a);
+    way(&a, SBX_RUNWAY, "28L", "10R", rw, 2);
+    way(&a, SBX_TAXIWAY, "F", "", f, 2);
+    way(&a, SBX_TAXIWAY, "B", "", b, 3);
+    way(&a, SBX_TAXIWAY, "B7", "", b7, 2);
+    way(&a, SBX_TAXIWAY, "B4", "", b4, 2);
+    way(&a, SBX_PARKING, "200", "", st, 1);
+    (void)sbx_apt_join(&a, -1);
+    g = sbr_new(&a);
+    T_ASSERT(g != NULL);
+    sbr_begin(&r, grid(200, -1000), "200", "taxi ");
+    T_EQ_INT(sbr_click(g, &r, 0, grid(4200, 500)), 0);
+    T_EQ_STR(r.line, "taxi f b b7 28l"); /* all of the runway */
+    sbr_undo(g, &r);
+    T_EQ_INT(sbr_click(g, &r, 4, grid(-350, 250)), 0);
+    T_EQ_STR(r.line, "taxi f b4");
+    T_EQ_INT(sbr_click(g, &r, 0, grid(4200, 500)), 0);
+    T_EQ_STR(r.line, "taxi f b4 28l");   /* onto it there, not onto B4 and back */
+    sbr_undo(g, &r);
+    T_EQ_INT(sbr_click(g, &r, 2, grid(3000, 0)), 0);
+    T_EQ_STR(r.line, "taxi f b4 b");     /* on a taxiway that is what was clicked */
+    sbr_free(g);
+    sbx_apt_free(&a);
+}
+
 static void test_route(void)
 {
     /*   09 ======+=========+====== 27      runway at 1000
@@ -405,4 +438,5 @@ void suite_gui_sbxroute(void)
 {
     T_CASE("sbxroute: clicks");
     test_route();
+    test_route_onto();
 }

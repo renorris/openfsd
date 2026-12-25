@@ -851,10 +851,11 @@ static void tidy(corners *c, double least, long *work)
     }
 }
 
-/* A corner too sharp for the usual arc: the best way round with the tightest
- * turn, a little wide before it, a little wide after it. room: feet of both
- * pieces it may use. Leaves in *after how far beyond the corner it ends. */
-static dubins sharp_corner(const manners *m, xy turn, double h1, double h2, double room, double *after)
+#define ROUND_WORK 4000u /* one round_corner, 16 us: as much as so many looks at a link */
+
+/* The best way round a corner with turns of that radius, a little wide before
+ * it, a little wide after it. */
+static dubins round_corner(double radius, xy turn, double h1, double h2, double room, double *after)
 {
     dubins best, d;
     double cost = FAR;
@@ -869,12 +870,15 @@ static dubins sharp_corner(const manners *m, xy turn, double h1, double h2, doub
             from.h = h1;
             to.p = xy_go(turn, h2, room * j / 6.0);
             to.h = h2;
-            dubins_plan(from, to, m->radius, &d);
+            dubins_plan(from, to, radius, &d);
+            q = (d.a1 + d.a2) * RAD * radius + 0.2 * room * (i + j) / 6.0;
+            if (q >= cost)
+                continue;
             for (k = 1; k < 8; k++) {
                 xy p = dubins_at(&d, d.total * k / 8.0).p;
                 off = fmax(off, fmin(seg_dist(p, before, turn, NULL), seg_dist(p, turn, beyond, NULL)));
             }
-            q = 3.0 * off + (d.a1 + d.a2) * RAD * m->radius + 0.2 * room * (i + j) / 6.0;
+            q += 3.0 * off;
             if (q < cost) {
                 cost = q;
                 best = d;
@@ -882,6 +886,23 @@ static dubins sharp_corner(const manners *m, xy turn, double h1, double h2, doub
             }
         }
     return best;
+}
+
+/* A corner too sharp for the usual arc. room: feet of both pieces it may use.
+ * Leaves in *after how far beyond the corner it ends. */
+static dubins sharp_corner(const manners *m, xy turn, double h1, double h2, double room, double *after, long *work)
+{
+    dubins d = round_corner(m->radius, turn, h1, h2, room, after), q;
+    double r, there, least = fabs(sbx_angle(h1, h2)) + 60.0;
+    /* No room but for turning the other way round or in a circle: tighter. */
+    for (r = 0.9; r > 0.5 && d.a1 + d.a2 > least && !spent(work, ROUND_WORK); r -= 0.1) {
+        q = round_corner(r * m->radius, turn, h1, h2, room, &there);
+        if (q.a1 + q.a2 < d.a1 + d.a2 - 30.0) {
+            d = q;
+            *after = there;
+        }
+    }
+    return d;
 }
 
 /* The driven line along corners. */
@@ -936,13 +957,13 @@ static void curve_corners(curve *c, const corners *k, const manners *m, long *wo
     for (i = 1; i + 1 < k->n; i++) {
         double h1 = xy_bearing(k->v[i - 1].p, k->v[i].p), h2 = xy_bearing(k->v[i].p, k->v[i + 1].p);
         double a = sbx_angle(h1, h2);
-        if (spent(work, sharp[i] ? 1500u : 40u))
+        if (spent(work, sharp[i] ? ROUND_WORK : 40u))
             break;
         if (fabs(a) <= 0.05) {
             curve_add(c, k->v[i].p, h2, m->most, k->v[i].surf);
         } else if (sharp[i]) {
             double after = 0.0;
-            dubins d = sharp_corner(m, k->v[i].p, h1, h2, t[i], &after);
+            dubins d = sharp_corner(m, k->v[i].p, h1, h2, t[i], &after, work);
             curve_dubins(c, &d, m->side, m->most, k->v[i].surf);
             curve_add(c, xy_go(k->v[i].p, h2, after), h2, m->most, k->v[i].surf);
         } else if (t[i] > 0.0) {
@@ -1011,28 +1032,59 @@ static void curve_part(curve *out, const curve *c, double s0, double s1)
     curve_add(out, q.p, q.h, c->p[seg].v, c->p[seg].surf);
 }
 
-/* The best way from a pose onto a curve: where it joins, and how. */
-static double join_curve(pose from, const curve *c, double r, double most_s, dubins *best)
+/* The best way from a pose onto a curve: where it joins, how, and what that
+ * costs in feet. Each foot beside the curve costs `beside` more than one on it. */
+static double join_curve(pose from, const curve *c, double r, double beside, double least_s, double most_s, dubins *best,
+                         double *feet)
 {
-    double s, at = 0.0, cost = FAR, len = c->p[c->n - 1].s;
+    double s, at = least_s, cost = FAR, len = c->p[c->n - 1].s, every;
     int i;
     if (most_s > len)
         most_s = len;
-    for (i = 0; i <= 32; i++) {
+    every = fmax(0.33 * r, (most_s - least_s) / 150.0);
+    for (i = 0; i <= 152; i++) {
         dubins d;
         double q;
-        s = r * 0.33 * i;
+        s = least_s + every * i;
         if (s > most_s) {
-            if (i > 0 && r * 0.33 * (i - 1) >= most_s)
+            if (i > 0 && least_s + every * (i - 1) >= most_s)
                 break;
             s = most_s;
         }
         dubins_plan(from, curve_at(c, s, NULL), r, &d);
-        q = d.total + 0.4 * (d.a1 + d.a2) * RAD * r - s;
+        q = (1.0 + beside) * d.total + 0.4 * (d.a1 + d.a2) * RAD * r - s;
+        if (d.a1 + d.a2 > 330.0)
+            q += 12.0 * r; /* a circle */
         if (q < cost - 0.01) {
             cost = q;
             at = s;
             *best = d;
+        }
+    }
+    *feet = cost;
+    return at;
+}
+
+/* The same with a way ahead: it joins the first taxiway it was told, unless
+ * that takes a loop. It skips the first `past` feet. The way may begin
+ * behind it: it looks 11 radii beyond where it is itself. */
+static double join_way(pose from, const curve *d, double radius, double beside, double past, dubins *j, double *feet)
+{
+    double reach = fmin(d->p[d->n - 1].s, past + sbx_xy_dist(from.p, d->p[0].p) + 11.0 * radius), end = reach, at, at2, feet2;
+    dubins further;
+    size_t i;
+    for (i = 0; i < d->n && past <= 0.0 && d->p[i].s < reach; i++)
+        if (d->p[i].surf != d->p[0].surf) {
+            end = d->p[i].s;
+            break;
+        }
+    at = join_curve(from, d, radius, beside, past, end, j, feet);
+    if (end < reach && j->a1 + j->a2 > 200.0) {
+        at2 = join_curve(from, d, radius, beside, past, reach, &further, &feet2);
+        if (further.a1 + further.a2 < j->a1 + j->a2 - 60.0) {
+            *j = further;
+            *feet = feet2;
+            return at2;
         }
     }
     return at;
@@ -1389,13 +1441,34 @@ static int finish(way *w, curve *c)
     return 0;
 }
 
+#define FIRM 2.5 /* so much harder than usual it brakes and turns when it is told late */
+
+/* It taxies onto d with speed v. Is there a turn that it cannot slow down for?
+ * Returns the feet to the end of that turn, or -1. */
+static double too_fast(const curve *d, double v)
+{
+    size_t i;
+    double end = -1.0;
+    if (v > 40.0) /* on the landing roll: the exits were chosen for that */
+        return end;
+    for (i = 0; i < d->n; i++) {
+        double left = v * v - 2.0 * FIRM * TAXI_SLOW_FT * d->p[i].s, most = d->p[i].v;
+        if (left > FIRM * most * most * 1.1)
+            end = d->p[i + 1u < d->n ? i + 1u : i].s;
+        else if (left <= 0.0)
+            break;
+    }
+    return end;
+}
+
 /* Out of a parking space or from wherever it is onto the curve d; leaves in
  * *at how much of d it skips. Returns -1 out of memory. */
 static int drive_on(way *w, curve *out, const curve *d, const manners *m, const sbx_type *t, double *at)
 {
     const wayreq *r = &w->req;
     pose first = curve_at(d, 0.0, NULL);
-    double off = sbx_xy_dist(r->from.p, first.p), radius = m->radius;
+    double off = sbx_xy_dist(r->from.p, first.p), radius = m->radius, past = 0.0, feet;
+    double beside = r->v > 1.0 && r->v <= 40.0 ? 0.3 : 0.0;
     dubins j;
     *at = 0.0;
     if (r->any_heading) {
@@ -1405,27 +1478,26 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
         }
         return 0;
     }
-    if (off < 3.0 && fabs(sbx_angle(r->from.h, first.h)) < 6.0)
-        return 0; /* on it already */
-    if (r->v > 1.0)
+    if (off < 3.0 && fabs(sbx_angle(r->from.h, first.h)) < 6.0) {
+        past = too_fast(d, r->v);
+        if (past < 0.0)
+            return 0; /* on it already */
+        radius = clampd(r->v * r->v / (FIRM * m->side), radius, 600.0);
+    } else if (r->v > 1.0)
         radius = clampd(r->v * r->v / m->side, radius, 600.0);
-    {
-        /* It joins the first taxiway it was told, unless that takes a loop. */
-        dubins further;
-        double reach = fmin(d->p[d->n - 1].s, 11.0 * radius), end = reach, s2;
-        size_t i;
-        for (i = 0; i < d->n && d->p[i].s < reach; i++)
-            if (d->p[i].surf != d->p[0].surf) {
-                end = d->p[i].s;
-                break;
-            }
-        *at = join_curve(r->from, d, radius, end, &j);
-        if (end < reach && j.a1 + j.a2 > 200.0) {
-            s2 = join_curve(r->from, d, radius, reach, &further);
-            if (further.a1 + further.a2 < j.a1 + j.a2 - 60.0) {
-                *at = s2;
-                j = further;
-            }
+    *at = join_way(r->from, d, radius, beside, past, &j, &feet);
+    if (radius > 1.05 * m->radius && r->v <= 40.0) {
+        /* Rather slow down straight ahead and turn there than a wide curve over the grass? */
+        double v = turn_speed(m->radius, m->side, m->most), feet2, at2;
+        double ahead = fmax(0.0, r->v * r->v - v * v) / (2.0 * 1.5 * TAXI_SLOW_FT);
+        pose slow = r->from;
+        dubins tight;
+        slow.p = xy_go(slow.p, slow.h, ahead);
+        at2 = join_way(slow, d, m->radius, beside, past, &tight, &feet2);
+        if (ahead + feet2 < 0.8 * feet - 40.0) {
+            curve_add(out, r->from.p, r->from.h, m->most, r->surf);
+            *at = at2;
+            j = tight;
         }
     }
     if (r->parked && j.a1 + j.a2 > 135.0 && (t->engine == 'J' || t->engine == 'T') && t->weight != 'S') {

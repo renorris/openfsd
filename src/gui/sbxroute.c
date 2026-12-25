@@ -219,9 +219,11 @@ static heapent pop(search *q)
 static double dist(sbv_xy a, sbv_xy b) { return hypot(a.x - b.x, a.y - b.y); }
 
 /* From everything pushed so far to everywhere. `to` is the runway it goes to: along that it may
- * have to go back, but not without need. It is on `on`, and came there from `came` (NONE: neither). */
-static void run(const sbr *g, search *q, uint32_t to, uint32_t on, uint32_t came)
+ * have to go back, but not without need. It came onto a way at `last`, from `came` (NONE: neither): off it
+ * again onto that is turning back, and on the way to a runway so is leaving it right there onto any other. */
+static void run(const sbr *g, search *q, uint32_t to, uint32_t last, uint32_t came)
 {
+    uint32_t on = last != NONE ? g->v[last].surf : NONE;
     while (q->n > 0 && !q->bad) {
         heapent e = pop(q);
         const node *v = &g->v[e.v];
@@ -235,9 +237,10 @@ static void run(const sbr *g, search *q, uint32_t to, uint32_t on, uint32_t came
         if (e.v + 1u < s->first + s->n)
             push(q, e.v + 1u, e.d + k * dist(v->p, g->v[e.v + 1u].p), e.v);
         for (i = 0; i < v->njoin; i++) {
-            uint32_t w = g->join[v->join + i];
-            push(q, w, e.d + dist(v->p, g->v[w].p) + (same(g->s[g->v[w].surf].name, s->name) ? 0.0 : TURN_FT) +
-                           (v->surf == on && g->v[w].surf == came ? TURN_BACK : 0.0), e.v);
+            uint32_t w = g->join[v->join + i], onto = g->v[w].surf;
+            int back = v->surf == on && onto != on &&
+                       (onto == came || (to != NONE && onto != to && dist(v->p, g->v[last].p) < 50.0));
+            push(q, w, e.d + dist(v->p, g->v[w].p) + (same(g->s[onto].name, s->name) ? 0.0 : TURN_FT) + (back ? TURN_BACK : 0.0), e.v);
         }
     }
 }
@@ -364,7 +367,7 @@ static int build(const sbr *g, sbr_route *r)
                 if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && off(g, (uint32_t)i, me) < 1.5 * nearest + 60.0)
                     push_on(g, &q, (uint32_t)i, me, 0.0, 2.0);
         }
-        run(g, &q, t->kind == SBX_RUNWAY ? (uint32_t)r->click[k].surface : NONE, last != NONE ? g->v[last].surf : NONE, came);
+        run(g, &q, t->kind == SBX_RUNWAY ? (uint32_t)r->click[k].surface : NONE, last, came);
         if (q.bad)
             goto out;
         if (t->kind == SBX_RUNWAY) { /* to the end that is nearer, along as little of it as can be */

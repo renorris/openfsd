@@ -129,6 +129,22 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "turns on the spot by %.2f", dh);
     if (a->on_ground && fabs(a->turn_dps) > 40.0)
         bad(k, s, c, "turns %.1f degrees a second on the ground", a->turn_dps);
+    if (a->on_ground && fabs(a->turn_dps) * RAD * v1 > (a->gs_kt > 60.0 ? 16.0 : 12.0)) /* fast: it lines up as it touches down */
+        bad(k, s, c, "turns %.1f degrees a second at %.0f kt on the ground", a->turn_dps, a->gs_kt);
+    /* In a circle, back to where the turn began? Two sharp turns one after the other are none. */
+    if (!a->on_ground || c->way != o->way || (fabs(dh) > 0.05 && dh * o->round < 0.0) || o->round_s > 60.0)
+        o->round = o->round_s = 0.0;
+    if (fabs(dh) > 0.05) {
+        if (o->round == 0.0)
+            o->round_at = b->pos;
+        o->round += dh;
+        o->round_s = 0.0;
+        if (fabs(o->round) > 330.0 && sbx_dist_ft(a->pos, o->round_at) < 1.2 * turn_radius_ft(c->t)) {
+            k->circles++;
+            o->round = 0.0;
+        }
+    } else
+        o->round_s += moved;
     da = a->alt_ft - b->alt_ft;
     if (fabs(da - (a->vs_fpm + b->vs_fpm) / 120.0 * DT) > 0.6)
         bad(k, s, c, "altitude changed %.2f at %.0f to %.0f ft/min", da, b->vs_fpm, a->vs_fpm);
@@ -176,6 +192,7 @@ void sbx_check_step(sbx_check *k, sbx_sim *s)
         next.id = c->pub.id;
         next.jumps = c->pub.jumps;
         next.was = c->pub;
+        next.way = c->way; /* only compared, never looked into */
         k->v[n++] = next; /* never past j, both are in order of ids, unless new ones came */
     }
     k->n = n;

@@ -7,6 +7,7 @@
  * loaded. */
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "sbx_play.h"
@@ -169,45 +170,275 @@ static void test_pieces(void)
     sbx_sim_free(s);
 }
 
+/* More aircraft than are worked out at once: the others come as work for the
+ * step, and are the same as if they had been first. */
+static void test_many(void)
+{
+    enum { N = 400 };
+    sbx_sim *s = play_start(5), *t;
+    sbx_issues is;
+    sbx_air air, back;
+    buf b;
+    unsigned asked = 0;
+    size_t i, late;
+    T_CASE("a scenario with many aircraft");
+    buf_init(&b, 1u << 20);
+    buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [\n");
+    for (i = 0; i < N; i++) {
+        static const char *const at[] = {
+            "{\"position\": [53.5, -6.2], \"altitude\": 4321, \"heading\": 77, \"speed\": 211}",
+            "{\"position\": [53.45, -6.2], \"heading\": 77}",
+            "{\"radial\": 90, \"distance\": 12, \"altitude\": 3000}",
+            "{\"stand\": \"nowhere\"}",
+            "{\"final\": \"28L\", \"distance\": 7}"
+        };
+        char line[300];
+        snprintf(line, sizeof line, "%s{\"callsign\": \"MNY%zu\", \"type\": \"A320\", \"at\": %s, \"do\": [\"sq %04zu\"]}", i > 0 ? ",\n" : "", i,
+                 at[i % 5u], i % 8u + i / 8u % 8u * 10u + i / 64u * 100u);
+        buf_puts(&b, line);
+    }
+    buf_puts(&b, "]}\n");
+    buf_putc(&b, '\0');
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_scenario_read(slice_make(b.p, b.len - 1u), &air, &is, NULL), 0);
+    T_EQ_INT(is.errors, 0);
+    T_EQ_INT(air.n, N);
+    (void)sbx_sim_add_scenario(s, &air, &is);
+    late = sbx_sim_waiting(s, NULL);
+    T_ASSERT(late > 20 && sbx_sim_count(s) > 20);
+    T_ASSERT(strstr(play_heard, "nowhere") == NULL && is.errors > 5); /* at once: an issue */
+    sbx_issues_free(&is);
+    t = again(s);
+    SAME(s, t);
+    T_EQ_INT(sbx_sim_to_scenario(s, &back), 0);
+    T_EQ_INT(back.n, sbx_sim_count(s) + late);
+    for (i = 0; i < back.n; i++)
+        T_ASSERT(back.e[i].ac.ncmd == 1 && back.e[i].ac.delay_s == 0);
+    sbx_air_free(&back);
+    while (!sbx_sim_step_some(t, stop_now, &asked)) {}
+    sbx_sim_step(s);
+    SAME(s, t);
+    T_ASSERT(s->st.ms == 0 && sbx_sim_waiting(s, NULL) == 0);
+    T_ASSERT(strstr(play_heard, "nowhere") != NULL); /* later: a notice */
+    T_EQ_INT(sbx_sim_count(s), N / 5 * 4);
+    for (i = 0; i < sbx_sim_count(s); i++) {
+        const sbx_ac *a = sbx_sim_at(s, i);
+        int n = 0;
+        T_EQ_INT(slice_to_int(slice_cstr(a->callsign + 3), 0, N, &n), 0);
+        T_EQ_INT(a->squawk, n % 8 + n / 8 % 8 * 10 + n / 64 * 100);
+        if (n % 5 == 0)
+            T_ASSERT(a->alt_ft == 4321 && fabs(a->gs_kt - 211) < 1);
+        else if (n % 5 == 1)
+            T_ASSERT(a->on_ground && a->gs_kt == 0);
+        else if (n % 5 == 2)
+            T_ASSERT(a->alt_ft == 3000 && a->gs_kt > 100);
+        else
+            T_ASSERT(!a->on_ground && a->gs_kt > 100);
+    }
+    sbx_air_free(&air);
+    buf_free(&b);
+    sbx_sim_free(s);
+    sbx_sim_free(t);
+}
+
+/* Aircraft still to come, their places worked out or not, saved and loaded. */
+static void test_unplaced(void)
+{
+    static const char TEXT[] =
+        "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [\n"
+        "{\"callsign\": \"OPEN1\", \"type\": \"A320\", \"after\": 5, \"at\": {\"position\": [53.45, -6.2], \"heading\": 77}},\n"
+        "{\"callsign\": \"GIVEN1\", \"type\": \"A320\", \"after\": 5, \"at\": {\"position\": [53.5, -6.2], \"altitude\": 4321, "
+        "\"heading\": 77, \"speed\": 211}},\n"
+        "{\"callsign\": \"STAND1\", \"type\": \"A320\", \"after\": 5, \"at\": {\"stand\": \"101\"}}]}\n";
+    int placed;
+    T_CASE("aircraft still to come, saved and loaded before and after their places are worked out");
+    for (placed = 0; placed < 2; placed++) {
+        sbx_sim *s = play_start(5), *t;
+        sbx_issues is;
+        sbx_air air;
+        size_t i;
+        const sbx_ac *a;
+        sbx_issues_init(&is);
+        T_EQ_INT(sbx_scenario_read(slice_make(TEXT, sizeof TEXT - 1u), &air, &is, NULL), 0);
+        T_EQ_INT(sbx_sim_add_scenario(s, &air, &is), 3);
+        T_EQ_INT(is.n, 0);
+        sbx_issues_free(&is);
+        sbx_air_free(&air);
+        T_EQ_INT(sbx_sim_waiting(s, NULL), 3);
+        for (i = 0; i < s->st.nw && !placed; i++) { /* as when there are too many to work out at once */
+            sbx_acdef *d = &s->st.w[i].def->d;
+            if (d->at == SBX_AT_POSITION) {
+                d->have_alt = !sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT);
+                d->have_speed = !sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED);
+            }
+            d->resolved = 0;
+            d->unsaid &= ~SBX_AC_WORKED_OUT;
+        }
+        t = again(s);
+        SAME(s, t);
+        T_EQ_INT(sbx_sim_waiting(t, NULL), 3);
+        for (i = 0; i < t->st.nw; i++) {
+            const sbx_acdef *d = &t->st.w[i].def->d;
+            int open = strcmp(d->callsign, "OPEN1") == 0;
+            T_EQ_INT(d->resolved, placed);
+            T_EQ_INT((d->unsaid & SBX_AC_WORKED_OUT) != 0, placed); /* never said of a place that is not worked out */
+            T_EQ_INT(sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) != 0, open);
+            T_EQ_INT(sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) != 0, open);
+        }
+        sbx_sim_set_paused(s, 0);
+        sbx_sim_set_paused(t, 0);
+        for (i = 0; i < 26; i++) {
+            sbx_sim_step(s);
+            sbx_sim_step(t);
+        }
+        SAME(s, t);
+        T_EQ_INT(sbx_sim_waiting(t, NULL), 0);
+        T_EQ_INT(sbx_sim_count(t), 3);
+        for (i = 0; i < sbx_sim_count(t); i++) {
+            a = sbx_sim_at(t, i);
+            if (strcmp(a->callsign, "GIVEN1") == 0)
+                T_ASSERT(!a->on_ground && fabs(a->alt_ft - 4321) < 50 && fabs(a->gs_kt - 211) < 15);
+            else
+                T_ASSERT(a->on_ground && a->gs_kt == 0 && a->alt_ft == t->apt.field_ft);
+        }
+        sbx_sim_free(s);
+        sbx_sim_free(t);
+    }
+}
+
+/* Aircraft that come later, with all the commands there can be. */
+static void test_waiting(void)
+{
+    sbx_sim *s = play_start(5);
+    sbx_air air;
+    sbx_air_entry e;
+    sbx_issues is;
+    char line[SBX_LINE_MAX + 1];
+    size_t i, n = 0, text = 0;
+    int rc;
+    T_CASE("what waits has a limit in bytes too");
+    memset(line, 'x', sizeof line);
+    memcpy(line, "remarks ", 8);
+    line[SBX_LINE_MAX] = '\0';
+    sbx_air_init(&air);
+    memset(&e, 0, sizeof e);
+    e.is_ac = 1;
+    sbx_acdef_init(&e.ac);
+    snprintf(e.ac.type, sizeof e.ac.type, "A320");
+    snprintf(e.ac.at_name, sizeof e.ac.at_name, "101");
+    e.ac.at = SBX_AT_PARKING;
+    e.ac.delay_s = 1000;
+    for (i = 0; i < SBX_AIR_MAX_DO; i++)
+        e.ac.cmd[i] = line;
+    e.ac.ncmd = SBX_AIR_MAX_DO;
+    air.e = &e;
+    air.n = 1;
+    do {
+        snprintf(e.ac.callsign, sizeof e.ac.callsign, "W%zu", n);
+        sbx_issues_init(&is);
+        rc = sbx_sim_add_scenario(s, &air, &is);
+        if (rc == 0)
+            T_ASSERT(is.n == 1 && strcmp(is.v[0].text, "Too many aircraft with commands are waiting.") == 0);
+        sbx_issues_free(&is);
+        n += rc == 1;
+    } while (rc == 1 && n < SBX_AIR_MAX_ENTRIES);
+    T_EQ_INT(sbx_sim_waiting(s, NULL), n);
+    for (i = 0; i < s->st.nw; i++)
+        text += waitdef_text(s->st.w[i].def);
+    T_ASSERT(text <= WAIT_TEXT_MAX && text > WAIT_TEXT_MAX - SBX_AIR_MAX_DO * SBX_LINE_MAX);
+    e.ac.ncmd = 0; /* one without commands still fits */
+    snprintf(e.ac.callsign, sizeof e.ac.callsign, "WLAST");
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_sim_add_scenario(s, &air, &is), 1);
+    sbx_issues_free(&is);
+    sbx_sim_free(s);
+}
+
 /* ---- airports that cost too much ----------------------------------------------- */
 
-/* Taxiways A and B in so many parts, all over a square of `wide` 1/100000 degrees. */
-static buf tangle(int parts, int points, unsigned wide)
+/* Taxiways A and B in so many parts, all over a square of `wide` 1/100000
+ * degrees: from anywhere to anywhere, or (piece) short pieces of 100 ft. */
+static void tangle(sbx_apt *a, int parts, int points, unsigned wide, int piece)
 {
-    buf b;
-    char line[40];
     int i, k;
     unsigned x = 7;
-    buf_init(&b, 1u << 23);
-    buf_puts(&b, "icao=ZZZZ\nfield elevation=0\n[RUNWAY 09/27]\n1 1.1\n1 1.13\n[PARKING P]\n1.001 1.001\n");
-    for (i = 0; i < parts; i++) {
-        buf_puts(&b, i % 2 ? "[TAXIWAY B]\n" : "[TAXIWAY A]\n");
-        for (k = 0; k < points; k++) {
+    sbx_surface *s;
+    sbx_apt_init(a);
+    snprintf(a->icao, sizeof a->icao, "ZZZZ");
+    for (i = -2; i < parts; i++) {
+        sbx_pt from = {1.0, 1.1};
+        s = i == -2 ? sbx_apt_add(a, SBX_RUNWAY, "09", "27") : i == -1 ? sbx_apt_add(a, SBX_PARKING, "P", "")
+                                                                : sbx_apt_add(a, SBX_TAXIWAY, i % 2 ? "B" : "A", "");
+        T_ASSERT(s != NULL);
+        if (s == NULL)
+            return;
+        s->npt = s->cappt = i == -2 ? 2u : i == -1 ? 1u : (size_t)points;
+        s->pt = calloc(s->npt, sizeof *s->pt);
+        for (k = 0; (size_t)k < s->npt; k++) {
+            sbx_pt *q = &s->pt[k];
             x = x * 1103515245u + 12345u;
-            snprintf(line, sizeof line, "1.%05u 1.%05u\n", (x >> 8) % wide, (x >> 18) % wide);
+            if (i < 0) {
+                q->lat = i == -2 ? 1.0 : 1.0001;
+                q->lon = i == -2 ? 1.1 + 0.03 * k : 1.0001;
+            } else if (piece && k > 0) {
+                q->lat = from.lat + 0.00003 * k;
+                q->lon = from.lon + (k % 2 ? 0.0003 : 0.0);
+            } else {
+                q->lat = 1.0 + 1e-5 * (double)((x >> 8) % wide);
+                q->lon = 1.0 + 1e-5 * (double)((x >> 18) % wide);
+                from = *q;
+            }
+        }
+    }
+}
+
+/* Does a reader take it? */
+static int readable(const sbx_apt *a)
+{
+    sbx_apt back;
+    sbx_issues is;
+    buf b;
+    size_t i;
+    int rc, too_much = 0;
+    buf_init(&b, 1u << 23);
+    buf_puts(&b, "icao=ZZZZ\n");
+    for (i = 0; i < a->ns; i++) {
+        const sbx_surface *s = &a->s[i];
+        char line[80];
+        size_t k;
+        snprintf(line, sizeof line, "[%s %s%s%s]\n", s->kind == SBX_RUNWAY ? "RUNWAY" : s->kind == SBX_PARKING ? "PARKING" : "TAXIWAY",
+                 s->name, s->name2[0] ? "/" : "", s->name2);
+        buf_puts(&b, line);
+        for (k = 0; k < s->npt; k++) {
+            snprintf(line, sizeof line, "%.5f %.5f\n", s->pt[k].lat, s->pt[k].lon);
             buf_puts(&b, line);
         }
     }
-    return b;
+    T_ASSERT(!b.err);
+    sbx_issues_init(&is);
+    rc = sbx_apt_read(buf_slice(&b), &back, &is);
+    for (i = 0; i < is.n; i++)
+        too_much |= is.v[i].code == SBX_I_TOO_MUCH;
+    T_ASSERT((rc != 0) == too_much);
+    if (rc == 0)
+        sbx_apt_free(&back);
+    sbx_issues_free(&is);
+    buf_free(&b);
+    return rc == 0;
 }
 
-static sbx_sim *start_tangle(int parts, int points, unsigned wide, char *err, size_t cap)
+static sbx_sim *start_on(const sbx_apt *a, char *err, size_t cap)
 {
     sbx_sim_config cfg;
     sbx_sim *s;
-    sbx_apt a;
-    buf b = tangle(parts, points, wide);
     memset(&cfg, 0, sizeof cfg);
     cfg.say = play_hear;
     s = sbx_sim_new(&cfg);
     err[0] = '\0';
-    T_EQ_INT(sbx_apt_read(buf_slice(&b), &a, NULL), 0);
-    if (sbx_sim_set_airport(s, &a, err, cap) != 0) {
+    if (sbx_sim_set_airport(s, a, err, cap) != 0) {
         sbx_sim_free(s);
         s = NULL;
     }
-    sbx_apt_free(&a);
-    buf_free(&b);
     play_heard[0] = '\0';
     return s;
 }
@@ -217,25 +448,39 @@ static void test_airports(void)
     static const char TOO_MANY[] = "This airport has more points, or more places where taxiways meet, than can be used.";
     char err[200];
     sbx_sim *s;
-    T_CASE("an airport with too many points, or too many that meet, is not taken");
-    T_ASSERT(start_tangle(11, 2000, 60000, err, sizeof err) == NULL);
-    T_EQ_STR(err, TOO_MANY);
-    T_ASSERT(start_tangle(120, 30, 300, err, sizeof err) == NULL);
-    T_EQ_STR(err, TOO_MANY);
+    sbx_apt a;
+    int i;
+    T_CASE("an airport with too many points, or too many that meet, is not taken: no reader does, nor the simulation");
+    for (i = 0; i < 2; i++) {
+        if (i == 0)
+            tangle(&a, 11, 2000, 60000, 0);
+        else
+            tangle(&a, 120, 30, 300, 0);
+        T_ASSERT(!readable(&a));
+        T_ASSERT(start_on(&a, err, sizeof err) == NULL); /* as an editor has it, that no reader has seen */
+        T_EQ_STR(err, TOO_MANY);
+        sbx_apt_free(&a);
+    }
 
+    /* The worst that a reader takes, of 550 such airports with up to 10,000
+     * points: 400 pieces of two taxiways on one spot, where one command reaches
+     * the limit. That is 3.3 ms on an Apple M4 Pro. */
     T_CASE("a way that takes too long to work out is refused, and costs no more than the limit");
-    s = start_tangle(120, 30, 3000, err, sizeof err);
+    tangle(&a, 400, 2, 200, 1);
+    T_ASSERT(readable(&a));
+    s = start_on(&a, err, sizeof err);
+    sbx_apt_free(&a);
     T_EQ_STR(err, "");
     if (s != NULL) {
         uint32_t id = play_add(s, "i s j @P");
         char line[SBX_LINE_MAX + 1] = "taxi";
-        size_t n = 4, i;
-        while (n + 5u < sizeof line && n < 4u + 90u * 2u)
+        size_t n = 4, k;
+        while (n < 4u + 95u * 2u)
             n += (size_t)snprintf(line + n, sizeof line - n, "%s", n % 4u ? " B" : " A");
         NO(id, line, "takes too long to work out");
-        T_ASSERT(s->work > -100000);
+        T_ASSERT(s->work <= 0 && s->work > -WAY_WORK_MAX / 8);
         T_CASE("first commands that take long make an operator's wait");
-        for (i = 0; i < 16; i++)
+        for (k = 0; k < 16; k++)
             T_EQ_INT(sim_later(s, id, s->st.ms, line, 1), 0);
         T_EQ_INT(sim_later(s, id, s->st.ms, line, 1), -1);
         NO(id, "remarks x", "Its first commands are still being carried out. Try again in a moment.");
@@ -489,6 +734,9 @@ static void test_runway_name(void)
 void suite_sbx_due(void)
 {
     test_pieces();
+    test_many();
+    test_unplaced();
+    test_waiting();
     test_airports();
     test_past();
     test_names();

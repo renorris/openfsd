@@ -13,6 +13,8 @@ typedef struct {
     double s;            /* along its way */
     const way *way;
     double still_s;      /* seconds without moving although nothing stops it */
+    double round, round_s; /* degrees it has turned the same way on the ground, and the feet since it last did */
+    sbx_pt round_at;       /* where that began */
     double air_s;        /* it takes too long to get into the pattern: said already */
 } sbx_seen;
 
@@ -20,6 +22,7 @@ typedef struct {
     sbx_seen v[SBX_SIM_MAX_AIRCRAFT];
     size_t n;
     unsigned bad;        /* violations so far */
+    unsigned circles;    /* turns on the ground that led back to where they began: only for a way that asks for one */
     char first[900];     /* the first one */
     double most_turn, most_decel, most_vs;
 } sbx_check;

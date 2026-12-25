@@ -299,14 +299,23 @@ int pattern_enter(sbx_sim *s, ac *c, const rwview *rv, int side, int leg)
     return 0;
 }
 
-/* On its present heading, if that meets the final far enough out. */
+/* To the final after vectors: at the altitude it was told until the glide path, not down to the pattern's. */
+static int vectored(sbx_sim *s, ac *c, const rwview *rv)
+{
+    double told = c->hold_alt;
+    if (pattern_enter(s, c, rv, c->pub.traffic, SBX_ST_FINAL) != 0)
+        return -1;
+    c->hold_alt = told;
+    return 1;
+}
+
+/* On its present heading, if that meets the final far enough out: 0. Else straight there: 1. */
 int pattern_app(sbx_sim *s, ac *c, const rwview *rv)
 {
     double u = rw_u(rv, c->p), w = rw_w(rv, c->p), turn = sbx_angle(c->pub.hdg, rv->course), out, r, x, kt;
     pose me, to;
-    int side = c->pub.traffic;
     if (fabs(turn) > 100.0)
-        return pattern_enter(s, c, rv, side, SBX_ST_FINAL);
+        return vectored(s, c, rv);
     kt = c->pub.gs_kt > c->t->downwind_kt ? 0.5 * (c->pub.gs_kt + c->t->downwind_kt) : c->t->downwind_kt;
     r = turn_radius_air(c, kt, 0.8) * 1.05;
     me.p = xy_go(c->p, c->pub.hdg, ac_fps(c) * 1.0);
@@ -318,16 +327,16 @@ int pattern_app(sbx_sim *s, ac *c, const rwview *rv)
     } else {
         double sn = sin(turn * RAD); /* a heading right of the course (turn < 0) goes to larger w */
         if (fabs(sn) < 0.05 || (w > 0.0) != (sn > 0.0))
-            return pattern_enter(s, c, rv, side, SBX_ST_FINAL);
+            return vectored(s, c, rv);
         x = u + fabs(w / sn) * cos(turn * RAD); /* where the lines meet */
         if (fabs(w / sn) < r * tan(fabs(turn) * 0.5 * RAD))
-            return pattern_enter(s, c, rv, side, SBX_ST_FINAL);
+            return vectored(s, c, rv);
         x += r * tan(fabs(turn) * 0.5 * RAD);
     }
     out = rv->thr - x;
     if (out < fmax(2.2 * NM_FT * (c->t->weight == 'S' ? 0.4 : 1.0), 0.6 * (rv->thr - c->u_base)) || out > 60.0 * NM_FT)
-        return pattern_enter(s, c, rv, side, SBX_ST_FINAL);
-    if (pattern_enter(s, c, rv, side, SBX_ST_FINAL) != 0)
+        return vectored(s, c, rv);
+    if (vectored(s, c, rv) < 0)
         return -1;
     to.p = rw_at(rv, x, 0.0);
     to.h = rv->course;
