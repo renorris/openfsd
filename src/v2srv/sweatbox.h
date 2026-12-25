@@ -91,6 +91,11 @@ typedef struct {
     size_t n;                /* ever written */
 } sb_tombs;
 
+typedef struct {             /* jobs done one after another */
+    struct sb_job *first, *last; /* waiting */
+    uint8_t busy;
+} sb_lane;
+
 struct sb_sess {             /* a training session */
     sbox *b;                 /* NULL while a worker reads it */
     uint32_t id;
@@ -234,8 +239,8 @@ struct v2s_sweatbox {
     uint8_t index_job, index_again, restored;
     sb_file *files;          /* SB_SLOTS of them, or NULL */
     size_t up_bytes;
-    struct sb_job *writes, *writes_last; /* one at a time */
-    uint8_t writing;
+    sb_lane writes;          /* what changes the store */
+    sb_lane reads;           /* what works out an airport: seconds of a worker's time for a made-up one */
     uint64_t hush;           /* sb_tell leaves out this client: it hears it another way */
     buf body;                /* records for one client */
     buf lines;               /* what a command says */
