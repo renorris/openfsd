@@ -477,7 +477,7 @@ on for a public network. Check these points:
     never the host. Both parsers are fuzzed (`make fuzz`, targets `stun` and `router`).
 12. **A wrong STUN answer** can make a client report a wrong port of an address, or take its NAT for
     another kind. That costs a direct connection, never more: the peer link needs the key in the
-    ticket.
+    ticket. A link that a client ended for refused datagrams does not come back with the same ticket.
 13. **The forwarded port** leads to the one socket that the filter guards. Nothing else on the host
     becomes reachable.
 

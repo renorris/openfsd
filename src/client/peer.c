@@ -347,7 +347,8 @@ int v2c_p2p_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t 
         return -1;
     p = peer_by_ticket(c, get_u64(info->payload));
     /* No trust on first use: the key must be the one the ticket names. */
-    if (p == NULL || !crypto_ct_equal(info->remote_static, p->key, 32) || p->ntries >= P2P_MAX_TRIES)
+    if (p == NULL || !crypto_ct_equal(info->remote_static, p->key, 32) || p->ntries >= P2P_MAX_TRIES ||
+        p->retry_at == UINT64_MAX) /* we ended this link for good */
         return -1;
     *user = p;
     return 0;
@@ -409,7 +410,7 @@ void v2c_p2p_event(v2c *c, const tp_event *ev, uint64_t now)
     case TP_EV_ESTABLISHED:
         if (ti < 0) {
             /* An incoming connection the accept callback let in. */
-            if (p->ntries >= P2P_MAX_TRIES) {
+            if (p->ntries >= P2P_MAX_TRIES || p->retry_at == UINT64_MAX) {
                 tp_conn_set_user(ev->conn, NULL);
                 tp_conn_close(ev->conn, TP_CLOSE_BUSY, "too many");
                 return;

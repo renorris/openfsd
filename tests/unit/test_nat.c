@@ -959,6 +959,7 @@ static void test_limits(void)
     static nh h;
     tp_addr in, ext;
     v2srv_stats st, st2;
+    v2c_peer_info x;
     nat *t;
     int i;
     T_CASE("nat: Off and On again in a moment: the server still gets the addresses, and refuses none");
@@ -999,6 +1000,23 @@ static void test_limits(void)
     T_ASSERT(h.cl[0].c->p2p->mapped.family == 4);
     v2c_p2p_network_changed(h.cl[0].c);
     T_EQ_INT(h.cl[0].c->p2p->mapped.family, 0);
+    h_free(&h);
+
+    T_CASE("nat: a link ended for refused datagrams does not come back with the same ticket");
+    h_init(&h, 146);
+    for (i = 0; i < 2; i++) {
+        t = home(&h, i, 0, &in);
+        (void)h_client(&h, i, t, &in);
+    }
+    h_go(&h);
+    T_ASSERT(h_run(&h, 10 * SEC, both_direct));
+    (void)h_run(&h, 3 * SEC, NULL);
+    h.cl[0].c->p2p->peers[0]->rejected = 1000; /* as if it had sent garbage */
+    (void)h_run(&h, 30 * SEC, NULL); /* a parked aircraft sends seldom, and this counts when it does */
+    T_ASSERT(info(&h.cl[0], &x) == 0 && x.path == V2_PATH_RELAYED);
+    i = h.cl[0].direct;
+    (void)h_run(&h, 120 * SEC, NULL);
+    T_ASSERT(info(&h.cl[0], &x) == 0 && x.path == V2_PATH_RELAYED && h.cl[0].direct == i);
     h_free(&h);
 }
 
