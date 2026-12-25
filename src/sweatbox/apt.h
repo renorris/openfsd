@@ -67,6 +67,13 @@ enum {
     SBX_I_RUNWAY_NUMBER,    /* does not fit the course */
     SBX_I_FAR_AWAY,         /* point: far from the field */
     SBX_I_HOLD_RUNWAY,      /* a hold line for a runway that is not there */
+    SBX_I_VALUE,            /* an altitude or size of the airport that can hardly be right */
+    SBX_I_NO_RUNWAY,
+    SBX_I_RUNWAY_ENDS,      /* its two names are not opposite */
+    SBX_I_DISPLACED,        /* thresholds displaced by more than the runway has */
+    SBX_I_ORDER,            /* point: the line doubles back there, or leaves the runway */
+    SBX_I_HOLD_ALONE,       /* a hold point that is on no taxiway */
+    SBX_I_TOO_MUCH,         /* so many points in one place that not all of it was looked at */
     /* scenario: surface and other are entries */
     SBX_I_CALLSIGN_BAD = 100,
     SBX_I_CALLSIGN_TWICE,   /* other: the first with it */
@@ -199,7 +206,8 @@ int sbx_apt_write(const sbx_apt *a, buf *out, sbx_issues *lost);
  * SBX_JOIN_FT), crossings without a point, runways off by more than 12
  * degrees from their number (and whether the other sign of the variation
  * would fit), points far from the field. Each names its surface and point, so
- * that an editor can show it. */
+ * that an editor can show it. SBX_ERROR is what aircraft cannot use; the rest is
+ * SBX_WARN. */
 void sbx_apt_check(const sbx_apt *a, sbx_issues *issues);
 
 /* ---- editing (the caller keeps the undo copies) --------------------------- */

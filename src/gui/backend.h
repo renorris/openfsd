@@ -36,6 +36,8 @@ void gb_close(gb *b);
 
 struct nk_context *gb_nk(gb *b);
 int gb_should_close(const gb *b);
+/* Not yet: the user is asked about unsaved changes first. */
+void gb_keep_open(gb *b);
 /* A font (GB_FONT_*). Valid until the next gb_input_end: a move to a screen
  * of another density bakes them again. */
 const struct nk_user_font *gb_font(const gb *b, int which);
@@ -51,6 +53,12 @@ unsigned gb_wait(gb *b, int timeout_ms);
 void gb_size(const gb *b, float *w, float *h, float *scale);
 /* Seconds since gb_open. */
 double gb_time(void);
+
+/* The shortcut pressed for this frame (input.h: GK_*, a letter, a digit),
+ * with the keys held (GK_MOD_*), or 0. After gb_input_end. */
+int gb_chord(const gb *b, int *mods);
+/* The next file the user dropped on the window (its path, UTF-8): 1, or 0. */
+int gb_dropped(gb *b, char *out, size_t cap);
 
 /* End the input of this frame: call before building the UI. */
 void gb_input_end(gb *b);

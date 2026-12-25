@@ -38,7 +38,8 @@ static int put(char *out, size_t cap, size_t *at, const char *z)
     return 0;
 }
 
-int gms_path(const char *dir, const char *network, uint32_t cid, const char *suffix, char *out, size_t cap)
+static int path_of(const char *kind, const char *dir, const char *network, uint32_t cid, const char *suffix, char *out,
+                   size_t cap)
 {
     size_t at = 0;
     char num[12], tail[24];
@@ -57,7 +58,7 @@ int gms_path(const char *dir, const char *network, uint32_t cid, const char *suf
     do
         num[k++] = (char)('0' + cid % 10u);
     while ((cid /= 10u) != 0u && k < 11);
-    if (put(out, cap, &at, SEP "map-") != 0 || put(out, cap, &at, tail) != 0 || put(out, cap, &at, "-") != 0)
+    if (put(out, cap, &at, SEP) != 0 || put(out, cap, &at, kind) != 0 || put(out, cap, &at, tail) != 0 || put(out, cap, &at, "-") != 0)
         return -1;
     for (i = k - 1; i >= 0; i--) {
         char d[2] = {num[i], '\0'};
@@ -65,6 +66,16 @@ int gms_path(const char *dir, const char *network, uint32_t cid, const char *suf
             return -1;
     }
     return put(out, cap, &at, suffix);
+}
+
+int gms_path(const char *dir, const char *network, uint32_t cid, const char *suffix, char *out, size_t cap)
+{
+    return path_of("map-", dir, network, cid, suffix, out, cap);
+}
+
+int gms_path_sbx(const char *dir, const char *network, uint32_t cid, const char *suffix, char *out, size_t cap)
+{
+    return path_of("sbx-", dir, network, cid, suffix, out, cap);
 }
 
 const char *gms_state_name(int state)

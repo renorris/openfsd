@@ -1,0 +1,161 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The sweatbox's map, used by every tab: an airport true to scale, from the
+ * whole region around it down to a few feet, and what a tab draws on it.
+ *
+ * A frame of a tab:
+ *
+ *     sbc_block(c, r);                  parts of the map a panel covers
+ *     sbc_begin(c, ctx, area, f, scale, now, live);
+ *     m = sbc_mouse_of(c);              what the mouse does on the map
+ *     sbc_line / sbc_symbol / sbc_tag   in places on the plane (sbc_xy)
+ *     sbc_end(c);                       draws all of it into the window
+ *
+ * Everything is kept as floats and drawn by one Nuklear command (Nuklear's
+ * own are whole units, which would make slow aircraft and zooming jerk). The
+ * list is read when the frame is rendered: the canvas has to live until then.
+ *
+ * The mouse: the wheel zooms about the cursor; dragging with any button moves
+ * the map, the left one only if the tab did not take the press (sbc_grab). A
+ * click is a press and a release at the same place.
+ */
+#ifndef OPENFSD_GUI_SBXCANVAS_H
+#define OPENFSD_GUI_SBXCANVAS_H
+
+#include "gui/sbxview.h"
+#include "gui/widgets.h"
+
+typedef struct sbc sbc;
+
+sbc *sbc_new(void); /* NULL: no memory */
+void sbc_free(sbc *c);
+
+/* ---- what it shows -------------------------------------------------------------------- */
+
+/* The airport to draw (copied; NULL: none). Call it when the document has
+ * changed, as often as an editor likes: outlines of pavement are cut into
+ * triangles again only if they changed. The view stays where it is, unless it is another
+ * airport than before: then all of it is shown. 0, or -1 (no memory). */
+int sbc_airport(sbc *c, const sbx_apt *a);
+
+/* What of the airport is drawn (all of it at first). */
+enum {
+    SBC_SHOW_PAVEMENT = 1, SBC_SHOW_RUNWAYS = 2, SBC_SHOW_TAXIWAYS = 4, SBC_SHOW_STANDS = 8, SBC_SHOW_HOLDS = 16,
+    SBC_SHOW_NAMES = 32, SBC_SHOW_COAST = 64, SBC_SHOW_ALL = 127,
+    SBC_SHOW_POINTS = 128 /* every point of runways and taxiways, for editing */
+};
+void sbc_show(sbc *c, unsigned what);
+
+/* A stand or hold drawn in another colour, by its surface: taken, selected.
+ * Kept until sbc_airport or sbc_mark_none. */
+enum { SBC_MARK_NONE = 0, SBC_MARK_TAKEN, SBC_MARK_SELECTED, SBC_MARK_WRONG };
+void sbc_mark(sbc *c, int surface, int mark);
+void sbc_mark_none(sbc *c);
+
+/* ---- the view ------------------------------------------------------------------------- */
+
+sbv_xy sbc_xy(const sbc *c, sbx_pt at);    /* a place on the plane that is drawn */
+sbx_pt sbc_pt(const sbc *c, sbv_xy at);
+double sbc_dir(const sbc *c, sbx_pt at, double true_deg); /* a true heading as one on the plane */
+const sbv_view *sbc_view(const sbc *c);
+void sbc_look(sbc *c, sbx_pt at, double across_nm); /* the middle, and how much is seen (<= 0: as now) */
+void sbc_fit_airport(sbc *c);
+void sbc_fit_points(sbc *c, const sbx_pt *p, size_t n);
+void sbc_step(sbc *c, int in); /* one step closer (1) or farther (-1), for keys and buttons */
+/* Bring a place into view if it is not: moves the map as little as needed. */
+void sbc_reveal(sbc *c, sbx_pt at, float margin);
+
+/* ---- a frame -------------------------------------------------------------------------- */
+
+void sbc_block(sbc *c, struct nk_rect r); /* before sbc_begin, every frame */
+/* now: seconds, for double clicks. live: 0 when a question or a dialog is over
+ * the window: the mouse does nothing. */
+void sbc_begin(sbc *c, struct nk_context *ctx, struct nk_rect area, const gui_fonts *f, float scale, double now,
+               int live);
+void sbc_end(sbc *c);
+
+typedef struct {
+    int over;        /* the mouse is on the map, not on something above it */
+    float x, y;      /* where, in the window */
+    sbv_xy at;       /* and on the plane */
+    int press;       /* the left button went down on the map: sbc_grab if it is on something of yours */
+    int click;       /* it was let go where it went down (x, y and at are that place) */
+    int twice;       /* the second click of two */
+    int menu;        /* a click of the right button */
+    int drag;        /* grabbed and held; from_x, from_y where it was pressed */
+    int moved;       /* ... and it has moved since: not a click any more */
+    int drop;        /* grabbed and let go in this frame, after moving */
+    float from_x, from_y;
+    sbv_xy from;
+    int shift, ctrl;
+} sbc_mouse;
+sbc_mouse sbc_mouse_of(const sbc *c);
+/* The press belongs to the tab: the map does not move with it. */
+void sbc_grab(sbc *c);
+
+/* ---- what is under the mouse ---------------------------------------------------------- */
+
+enum { SBC_ON_STAND = 1, SBC_ON_HOLD = 2, SBC_ON_TAXIWAY = 4, SBC_ON_RUNWAY = 8, SBC_ON_ANY = 15 };
+typedef struct {
+    int on;           /* SBC_ON_* */
+    int surface;
+    int point;        /* a point of it that is as near as `within`, or -1 */
+    int seg;          /* runway, taxiway: between point seg and seg + 1 */
+    double t;         /* how far along that */
+    sbv_xy at;        /* the nearest place on it */
+    double units;     /* how far that is on the screen; 0 on a runway's pavement */
+} sbc_hit;
+/* The best thing of the airport within so many units of (x, y): stands and
+ * holds before lines, taxiways before runways. 1, or 0. */
+int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_hit *out);
+
+/* ---- drawing on it -------------------------------------------------------------------- */
+
+/* From the bottom up. The airport is in the first two, names and tags are above SBC_OVER. */
+enum { SBC_GROUND = 0, SBC_LINES, SBC_UNDER, SBC_OVER, SBC_NAMES, SBC_TOP, SBC_LAYERS };
+
+/* Widths in units; dash: length of a dash and of the gap, 0 a full line. */
+void sbc_line(sbc *c, int layer, const sbv_xy *p, size_t n, float width, float dash, struct nk_color col);
+/* A band `feet` wide, never thinner than least units. */
+void sbc_band(sbc *c, int layer, const sbv_xy *p, size_t n, double feet, float least, struct nk_color col);
+/* Dots, rings and squares of a size on the screen (r: half of it), at a place. */
+enum { SBC_DOT = 0, SBC_RING, SBC_SQUARE, SBC_BOX, SBC_DIAMOND, SBC_CROSS };
+void sbc_symbol(sbc *c, int layer, sbv_xy at, int shape, float r, float width, struct nk_color col);
+void sbc_circle(sbc *c, int layer, sbv_xy at, double feet, float width, float dash, struct nk_color col);
+/* An aircraft from above: as large as it is, but at least `least` units long.
+ * dir on the plane (sbc_dir). engine: 'p', 't', 'j', 'h'; edge: an outline
+ * around it that keeps it readable on pavement. */
+void sbc_aircraft(sbc *c, int layer, sbv_xy at, double dir, char engine, double feet, float least,
+                  struct nk_color col, struct nk_color edge);
+/* Text at a place in the window. */
+void sbc_text(sbc *c, int layer, float x, float y, const char *z, const struct nk_user_font *f, struct nk_color col);
+void sbc_fill(sbc *c, int layer, struct nk_rect r, float rounding, struct nk_color col);
+
+/* A label placed so that it covers no other (sbv_place): around a place, gap
+ * units from it. key: the same thing in every frame, not 0, below 1 << 48.
+ * prio: 0..99 before those with less; the airport's own names are 10..40.
+ * must: always shown, over others if there is no room (the selection). */
+#define SBC_TAG_LINES 3
+typedef struct {
+    uint64_t key;
+    int prio, must;
+    sbv_xy at;
+    float gap;
+    const char *line[SBC_TAG_LINES]; /* copied; NULL: no more */
+    struct nk_color col[SBC_TAG_LINES];
+    struct nk_color back, edge;      /* a == 0: none */
+    int leader;                      /* a thin line from the place to it */
+    int below;                       /* a name of something fixed: below it first */
+} sbc_tag_def;
+void sbc_tag(sbc *c, const sbc_tag_def *t);
+/* The tag under a point of the window, as they were drawn last: its key, or 0. */
+uint64_t sbc_tag_at(const sbc *c, float x, float y);
+
+/* How many things the last frame drew, for the tests. */
+typedef struct {
+    size_t items, points, labels, shown;
+} sbc_stats;
+sbc_stats sbc_stat(const sbc *c);
+
+#endif
