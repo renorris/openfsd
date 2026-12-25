@@ -74,6 +74,13 @@ typedef struct {
     int (*file)(void *t, const char *path, const char *name, slice text);
     /* Lines of help for F1: key, what it does, ..., NULL. May be NULL. */
     const char *const *help;
+    /* Called for every tab, shown or not, before each frame and whenever the
+     * network may have said something: go on with what takes several steps (a
+     * file sent, then used). There is no frame here: nothing is drawn, and a
+     * tab that is not in front (sbw_tab_shown) neither asks (sbw_ask) nor
+     * brings another one up (sbw_go, sbw_open_text): the user is busy there.
+     * sbw_say is fine. May be NULL. */
+    void (*poll)(void *t);
 } sbw_tab;
 
 extern const sbw_tab sbx_tab_control, sbx_tab_scenario, sbx_tab_airport;

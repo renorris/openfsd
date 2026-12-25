@@ -479,7 +479,7 @@ static void upload(edd *d, int use)
     (void)edk_flush(d->k);
     buf_init(&b, SBX_FILE_MAX);
     server_name(d, d->up_name);
-    if (d->o->write(d->ud, &b) != 0)
+    if ((use && d->o->send != NULL ? d->o->send : d->o->write)(d->ud, &b) != 0)
         sbw_say(d->w, SBW_ERROR, "It cannot be sent: it would be larger than 1 MB. Simplify or remove the pavement.");
     else {
         d->up = sbw_upload(d->w, d->o->kind, d->up_name, b.p, b.len);
@@ -610,24 +610,31 @@ static void transfers(edd *d)
     }
 }
 
+static const char OFF_LINE[] = "This window has no connection to a server, or no right to use its sweatbox.";
+
+void edd_use_button(edd *d, struct nk_rect r, const char *label)
+{
+    int on = sbw_can_send(d->w);
+    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading..." : label, EDK_PRIMARY, on && !d->up && !d->use,
+                   on ? "Save it there and load it into the session in one step" : OFF_LINE))
+        to_server(d, 1);
+}
+
 void edd_server(edd *d, int id)
 {
     edk *k = d->k;
     struct nk_rect r;
     int on = sbw_can_send(d->w);
     char name[V2_SBX_FILENAME_MAX + 1];
-    static const char off[] = "This window has no connection to a server, or no right to use its sweatbox.";
     edk_head(k, "On the server");
     server_name(d, name);
     r = edk_row(k, "Name there");
     (void)edk_field(k, id, r, name, "", 0);
     r = edk_line(k, 28.0f);
     if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving..." : "Save there", EDK_PLAIN, on && !d->up,
-                   on ? "Into the server's library, for everyone who may use its sweatbox" : off))
+                   on ? "Into the server's library, for everyone who may use its sweatbox" : OFF_LINE))
         to_server(d, 0);
-    if (edk_button(k, edk_part(r, 1, 2), d->use || (d->up && d->use_after) ? "Loading..." : "Use in session", EDK_PRIMARY,
-                   on && !d->up && !d->use, on ? "Save it there and load it into the session in one step" : off))
-        to_server(d, 1);
+    edd_use_button(d, edk_part(r, 1, 2), "Use in session");
 }
 
 /* ---- the frame ----------------------------------------------------------------------------------- */

@@ -36,6 +36,7 @@ typedef struct {
     const char *(*label)(void *ud, int redo);                /* what undo or redo would do, NULL */
     void (*undo)(void *ud, int redo);
     void (*suggest)(void *ud, char *out, size_t cap);        /* a name for a file of it: "EIDW" */
+    int (*send)(void *ud, buf *out);                         /* what the session gets, NULL: as `write` */
 } edd_ops;
 
 enum { EDD_NOTHING = 0, EDD_NEW, EDD_LOAD, EDD_LEFT, EDD_OTHER };
@@ -101,6 +102,9 @@ void edd_then(edd *d, void (*fn)(void *ud));
 void edd_new(edd *d);
 /* The document came from somewhere else (X-Plane's data): it has no file yet. */
 void edd_made(edd *d);
+/* Save it in the server's library and load it into the session: the button for
+ * that, in r. */
+void edd_use_button(edd *d, struct nk_rect r, const char *label);
 /* Files of the library as a menu. */
 void edd_library(edd *d, struct nk_rect at);
 int edd_has_library(const edd *d);

@@ -229,7 +229,7 @@ static void briefing_of(ctl *t, const char *line)
             (void)ctl_send(t, 0, "", FOR_BRIEFING, V2_SBX_F_SCENARIO, name);
 }
 
-/* Lines that came since the last frame. */
+/* Lines that came since the last time. Also while another tab is in front. */
 static void news(ctl *t)
 {
     const sbxc_line *l[64];
@@ -253,6 +253,18 @@ static void news(ctl *t)
             if (q->cmd != 0)
                 t->result[q->cmd % sizeof t->result] = q->kind == V2_SBX_R_OK ? 1 : 2;
             if (q->kind == V2_SBX_R_ERROR) {
+                int away = sbw_tab_shown(t->w) != SBW_CONTROL;
+                if (away && s.cmd == 0 && q->cmd != 0)
+                    continue; /* another tab's: it says so itself */
+                if (away && s.why != FOR_BRIEFING) {
+                    char z[320];
+                    gm_str o;
+                    gm_str_init(&o, z, sizeof z);
+                    gm_str_puts(&o, q->callsign);
+                    gm_str_puts(&o, q->callsign[0] != '\0' ? ": " : "");
+                    gm_str_puts(&o, q->text);
+                    sbw_say(t->w, SBW_ERROR, z);
+                }
                 if (s.why != FOR_BRIEFING)
                     refused(t, q->aircraft != 0 ? q->aircraft : s.ac, q->callsign, q->text, s.why == FOR_NOTHING ? s.line : "");
                 continue;
@@ -714,6 +726,7 @@ static void ctl_close(void *p)
         free(t->hist[i]);
     free(t->brief);
     free(t->up_text);
+    free(t->edit_text);
     free(t);
 }
 
@@ -877,6 +890,14 @@ static void toast(ctl *t, struct nk_rect map)
     nk_push_scissor(cv, clip);
 }
 
+static void ctl_poll(void *p)
+{
+    ctl *t = p;
+    t->v = sbxc_get(sbw_box(t->w));
+    t->s = sbxc_current(sbw_box(t->w));
+    news(t);
+}
+
 static void ctl_frame(void *p, const sbw_frame *f)
 {
     ctl *t = p;
@@ -901,7 +922,8 @@ static void ctl_frame(void *p, const sbw_frame *f)
         t->planned = 0;
         t->marks_gen = 0;
     }
-    news(t);
+    if (f->live)
+        ctl_edit(t);
     lost = t->s != NULL && (sbw_net(t->w, NULL) != SBW_ONLINE || t->v->state == SBXC_UNKNOWN);
     if (ctl_sel(t) != NULL) {
         gw_copy(t->sel_cs, sizeof t->sel_cs, ctl_sel(t)->callsign);
@@ -1008,4 +1030,4 @@ static const char *const help[] = {
     "Ctrl+0, Ctrl+9", "Show the airport, or all aircraft",
     NULL};
 
-const sbw_tab sbx_tab_control = {"Control", ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help};
+const sbw_tab sbx_tab_control = {"Control", ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll};

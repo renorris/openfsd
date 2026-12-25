@@ -1,0 +1,184 @@
+# The sweatbox
+
+A sweatbox trains air traffic controllers. The server flies aircraft that nobody sits in, an instructor tells them what
+to do, and a student works them like real traffic, on the controller client they always use. openfsd has one built in:
+there is nothing to install, and no computer of the instructor's has to send the aircraft.
+
+- [Switching it on](#switching-it-on)
+- [Ways in](#ways-in)
+- [A first session](#a-first-session)
+- [Commands](#commands)
+- [Sessions](#sessions)
+- [Files](#files)
+- [What students see](#what-students-see)
+- [Limits and settings](#limits-and-settings)
+- [For administrators](#for-administrators)
+
+## Switching it on
+
+It is off on a new server. An administrator switches it on with the command `sweatbox on`, in any of the
+[ways in](#ways-in). It stays on over restarts until someone writes `sweatbox off`.
+
+Who may steer the aircraft is a matter of the account's rating: 8 (I1) and higher at first. `sweatbox rating 5` lets
+accounts rated 5 (C1) and higher do it. Ratings are given on the website, as always.
+
+Whoever runs the server can also decide it there: `--sweatbox on` or `--sweatbox off` ([settings](#limits-and-settings))
+wins over the command.
+
+It needs a server that does everything itself (an *all-in-one* server). An edge or a core of a
+[network of several servers](deployment.md) has none.
+
+## Ways in
+
+The commands are the same everywhere. Use what you like, also several at once.
+
+**The openfsd client.** Its sweatbox window has a map of the airport, a list of the aircraft, buttons for what an aircraft
+can do now, and a line to type commands in. It also has editors for airports and scenarios. Each button shows the
+command it stands for, so you learn them on the way.
+
+**The window in a controller client.** The openfsd [adapters](adapters.md#training-aircraft-in-a-controller-client) add
+a sweatbox window to EuroScope, vatSys and VRC, so that an instructor needs no other program. *openfsd sweatbox...* in the
+client's menu opens it. It has the sessions, files, aircraft with their buttons, and a line for commands, but no map and no
+editors.
+
+**Text, from any controller client.** Everything can be done with text alone, in three ways:
+
+| Write | To | For example |
+|---|---|---|
+| a private message | `SWEATBOX`, the *desk*, which is online while the sweatbox is on | `airport EIDW` or `EIN123, taxi f b4 28l` |
+| a private message | an aircraft: the command is for it | `taxi f b4 28l` |
+| on the session's frequency, 199.997 for the first session | the aircraft named at the beginning | `EIN123, taxi f b4 28l` |
+
+Answers come back the same way. Long ones are cut to a few lines there. On the frequency, other instructors tuned to it
+read along; nobody else does. The frequency works from every client connected to the server, also from one connected
+over plaintext FSD, which is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
+
+If the desk is not there because the sweatbox is off, an administrator writes to `SWEATBOX` all the same: it comes, answers,
+and leaves again after ten minutes.
+
+## A first session
+
+This uses text from a controller client. In a window, type the same lines without the callsign of the desk.
+
+1. As an administrator, once: a private message `sweatbox on` to `SWEATBOX`.
+2. Bring an airport. The windows send files from your computer, openfsd's own and those of
+   TWRTrainer (`.apt`, `.air`). `files` shows what is on the server.
+3. `airport EIDW` opens a session with that airport. The answer names its runways and stands.
+4. `add i l j @101` puts a large IFR jet on stand 101. `add i l j 28l 10` puts one on a 10 mile final for runway 28L. The answer
+   comes from the new aircraft, so you know its callsign, say `EIN123`.
+5. `p` pauses everything, and `un` lets it go on. After `scenario NAME` a session is always paused.
+6. `EIN123, taxi f b4 28l`: it taxies along F and B4 to runway 28L and says when it holds short.
+7. `EIN123, pos` lines it up. `EIN123, cto 280` clears it for takeoff, then heading 280. `EIN123, cm 5000` lets it climb
+   to 5000 feet.
+8. `EIN123, del` takes it away.
+9. `save first try` keeps everything as it is now, and `close` ends the session. `resume first try` brings it back, paused.
+
+The student does nothing special: they log in as `EIDW_GND` and find aircraft on the stands.
+
+## Commands
+
+`help` says how to begin. `help GROUP` lists the commands of a group, `help COMMAND` explains one with an example.
+
+- A callsign with a comma comes first: `EIN123, taxi b 28l`. Without one, a command is for the aircraft you wrote to, or for
+  none (`un`, `list`).
+- Several commands go in one line with `;` between them: `EIN123, sq 2345; cm 5000; RYR45P, hold`. A callsign holds until the
+  next one. When one is refused, the rest is not done, and the answer says how many that were.
+- Every line written as text is answered: with what the aircraft does now (`Departing, heading 180, 680 ft. Climb to 6000 ft`),
+  or how long the session has run. A word that is no command leads to the right one: `Unknown command: status. For one
+  aircraft: info`.
+- Headings are magnetic, altitudes are feet, speeds are knots.
+- `say 118.600 TEXT` is the pilot's voice in text. Without a frequency it goes out where a controller last called this aircraft by its
+  callsign in text, else on the frequency of the only controller within 60 nautical miles. If neither tells, you are asked.
+- Commands of TWRTrainer mean the same here.
+
+| Group | Some of it |
+|---|---|
+| `adding` | `add`, `arrivals 28l 6 5` (six, five miles apart), `departures 8` |
+| `ground` | `taxi F B4 28L hs 34` (hold short of 34), `hold`, `res`, `cross 34`, `pass` |
+| `takeoff` | `pos`, `cto 280`, `ctomlt` (left closed traffic), `ctoc` |
+| `air` | `fh 120`, `cm 14000`, `spd 210`, `app 28r` |
+| `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `lahso 34` |
+| `radio` | `sq 3401`, `id`, `say 118.600 ready for departure` |
+| `plan` | `fp`, `vp`, `remarks`, `rename` |
+| `simulation` | `p`, `un`, `in 30 cto`, `back 60`, `skip 120`, `autodel off` |
+| `session` | `list`, `info`, `stands free`, `sessions`, `join 2`, `allow EIDW_I_GND`, `who` |
+| `files` | `files`, `airport`, `scenario`, `save`, `resume`, `rm` |
+
+`back 60` is worth knowing: it takes the whole session a minute back (15 at most) and pauses, so that a student can try
+again.
+
+## Sessions
+
+A session is one airport with its aircraft, and one or more instructors, called operators. Several run at the same time,
+each with a frequency of its own for commands. `airport` or `scenario` opens one if you are in none, `open NAME` opens an empty one.
+
+- **Yours are the ones you opened**, and those whose operator let you in: `allow EIDW_I_GND` lets that person `join`. Accounts
+  rated 11 (SUP) and higher may join every session.
+- An account has four sessions open at most.
+- **Everybody in it sees what the others do**: commands, reports of the pilots, and notices. In a window that is the log, as
+  text it is the session's frequency.
+- **Nobody there**: when all its operators are offline, a session is paused after two minutes, and closed after an hour. If it had
+  aircraft it is saved first, as `NAME autosave`. Come back in time and you are in it again.
+- **The server restarts**: sessions are kept and there again afterwards, paused.
+
+## Files
+
+Airports, scenarios and saved sessions are kept in the server's database, and everybody who may use the sweatbox sees them.
+Whoever stored a file, or an administrator, can replace or delete it.
+
+- Files may be openfsd's own (`NAME.airport.json`, `NAME.scenario.json`) or TWRTrainer's (`.apt`, `.air`). The server tells
+  them apart by what is in them, checks them, and keeps openfsd's format. The answer says what a file was read as and what
+  is doubtful in it. The formats are described by the schemas in
+  [docs/schemas](https://github.com/renorris/openfsd/tree/beta/docs/schemas).
+- The name is the file's name without the extension, up to 48 letters.
+- A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its airport if none is
+  loaded. An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`),
+  that of your session, or the one most of its flights go from or to.
+- A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft.
+- Sending files needs a window. Everything else works as text.
+
+## What students see
+
+Aircraft like all others. They have a callsign, a type, a flight plan and a transponder. They move smoothly, with lights, gear and
+flaps, on every client.
+
+- **Assigning a squawk** changes nothing by itself, as with a real pilot who has not been told yet. The operators get a
+  notice, and one of them sets it: `EIN123, sq 3401`.
+- **Changing the flight plan** changes it, and the operators get a notice.
+- **A private message to an aircraft** reaches the operators as a notice, with the student's callsign. The aircraft itself does not answer:
+  that is for the instructor, with `say`.
+- **Handoffs and point-outs** are between controllers, as always.
+- **Commands** of a student are refused, and the commands of instructors are not shown to students, unless they are tuned to
+  the session's frequency.
+
+The aircraft are also on the website's map and in the lists of who is online, under the name *Sweatbox*.
+
+## Limits and settings
+
+| Flag | Environment | Default | |
+|---|---|---|---|
+| `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | `auto`: as an administrator switched it, off at first |
+| `--sweatbox-min-rating N` | `OPENFSD_SWEATBOX_MIN_RATING` | as set with `sweatbox rating`, 8 at first | the account rating it takes to steer aircraft, 1–12 |
+| `--sweatbox-sessions N` | `OPENFSD_SWEATBOX_SESSIONS` | `16` | sessions at once, 1–64 |
+| `--sweatbox-aircraft N` | `OPENFSD_SWEATBOX_AIRCRAFT` | `200` | aircraft in one session, 1–500 |
+| `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all sessions, 1–2000 |
+| `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | size of all files together, 1–1024 |
+
+A file may be 1 MB. An account may use an eighth of the library, and a quarter of its 1000 places. It may store 8 MB at
+once and 64 KB a second after that. More, and what limits a client that sends too much, is in
+[abuse limits](abuse-limits.md#sweatbox).
+
+`sudo openfsdctl` has these settings under **Configuration**.
+
+## For administrators
+
+- At startup the log says `sweatbox: on, for accounts rated 8 and up` or `sweatbox: off`. It also names whoever
+  opens and closes sessions, and stores and deletes files.
+- `/readyz` has a `sweatbox` object, and `/metrics` has [`openfsd_sweatbox_*`](operations.md#metrics). Training
+  aircraft are not in `openfsd_v2_sessions` and do not count against the limits of sessions and logins.
+- The simulations run on the server's event loop, in steps of 200 ms, for at most 12 ms of each tick. When the server is
+  too busy to keep up, the simulated time falls behind and `openfsd_sweatbox_dropped_seconds_total` counts it: the network
+  comes first.
+- Files are rows of the settings table, so backups, copies to another database and [clusters](clustering.md) have them. On a
+  cluster the servers share the files, and each runs its own sessions.
+- Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.

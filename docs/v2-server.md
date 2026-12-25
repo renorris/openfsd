@@ -62,6 +62,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h` | how long after its last use a stored flight plan is attached again when its account connects with its label ([flight plans](#flight-plans)); `90m`, `24h`, `2d`, at least `1m`. Give the core and every edge the same value |
 | `--demo-pilots N` | `OPENFSD_DEMO_PILOTS` | `0` | [demo traffic](#demo-traffic): N simulated aircraft (1–1000) the server flies itself. All-in-one servers only |
 | `--demo-center LAT,LON` | `OPENFSD_DEMO_CENTER` | `53.42,-6.27` | where the demo traffic flies (EIDW, Dublin Airport); latitude within ±80 |
+| `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | the [sweatbox](#sweatbox): training aircraft steered by instructors. `auto`: as an administrator switched it, off at first. All-in-one servers only. [More options](sweatbox.md#limits-and-settings) |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
 | `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
@@ -90,6 +91,23 @@ online and every 30 s otherwise.
   bandwidth until someone is near it.
 
 The server logs at startup: `v2: demo traffic: N aircraft around LAT,LON`.
+
+### Sweatbox
+
+An all-in-one server can fly training aircraft that instructors steer ([the guide](sweatbox.md)). This is how it fits into the
+server:
+
+- **Each aircraft is a session without a connection**: it has a session id, a label, a flight plan, an FSD peer and an entry in
+  the world, so everything that works with a pilot works with it. It has no resume token, no peer-to-peer, and nothing of it is
+  written to the database. It counts against no limit of sessions, logins or addresses, and is not in `openfsd_v2_sessions`.
+- **Its motion** goes through the same [sender filter](protocol-v2-motion.md) as a client's own aircraft, so it moves just as smoothly.
+  Where it is moved at once (`back`, `moveto`), its state says so and clients do not glide there.
+- **It answers** the queries a pilot's client answers (capabilities, COM1, real name, plane type, configuration, flight plan).
+- **The simulations** run on the event loop in steps of 200 ms, for 12 ms of a tick at most. Files are read, checked and
+  written on worker threads.
+- **The desk**, a session labelled `SWEATBOX`, takes commands as private messages. Clients with the capability `SWEATBOX`
+  use [messages of their own](protocol-v2.md#sweatbox).
+- **Stopping the server** keeps the running sessions in the database. They come back paused. `--sweatbox off` leaves them there.
 
 ### Plaintext FSD: officially unsupported
 

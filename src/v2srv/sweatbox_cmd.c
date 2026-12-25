@@ -160,6 +160,96 @@ void sb_lines_free(sb_client *c)
         line_over(c);
 }
 
+static void put_doing(sb_text *t, const sbx_ac *ac);
+static void put_xpdr(sb_text *t, const sbx_ac *ac);
+static void put_plan(sb_text *t, const sbx_ac *ac);
+
+/* "6000 ft", "210 kt", unless the line has it already. */
+static void put_told(sb_text *t, double v, const char *unit)
+{
+    sb_text w;
+    if (v < 0)
+        return;
+    sbt_init(&w);
+    sbt_num(&w, (long long)(v + 0.5));
+    sbt_cat(&w, unit, (const char *)NULL);
+    if (strstr(t->s, w.s) == NULL)
+        sbt_cat(t, ". Told ", w.s, (const char *)NULL);
+}
+
+/* "0:02:00, running" */
+static void put_clock(sb_text *t, const sb_sess *ss)
+{
+    sbx_sim_state st;
+    unsigned s;
+    char d[6];
+    sbx_sim_get_state(ss->sim, &st);
+    s = st.elapsed_ms / 1000u;
+    d[0] = (char)('0' + s / 600u % 6u);
+    d[1] = (char)('0' + s / 60u % 10u);
+    d[2] = ':';
+    d[3] = (char)('0' + s / 10u % 6u);
+    d[4] = (char)('0' + s % 10u);
+    d[5] = '\0';
+    sbt_num(t, (long long)(s / 3600u));
+    sbt_cat(t, ":", d, st.paused ? ", paused" : ", running", (const char *)NULL);
+}
+
+/* In a chat something always comes back, or nobody could tell whether it was
+ * heard. Commands that said nothing themselves are answered together, once:
+ * with what the aircraft does now, or how the session is. */
+static void answer_quiet(sbox *b, sb_client *c)
+{
+    sb_line *l = c->q;
+    unsigned did = l->did;
+    const sb_sess *ss = sb_sess_find(b, l->did_ss);
+    const sbx_ac *ac = ss != NULL && l->did_ac != 0 ? sbx_sim_get(ss->sim, l->did_ac) : NULL;
+    const sb_plane *p = ac != NULL ? sb_plane_of(ss, ac->id) : NULL;
+    int said = l->said;
+    sb_text t;
+    l->did = l->said = 0;
+    if (l->ask.way == SB_WAY_V2 || said)
+        return;
+    sbt_init(&t);
+    if (did == 0) {
+        sbt_cat(&t, "That is no command. See: help", (const char *)NULL);
+    } else if (ac != NULL) {
+        put_doing(&t, ac);
+        if (did & SB_DID_AIR) { /* it may do something else first: roll, turn */
+            put_told(&t, ac->want_alt >= 0 ? ac->want_alt : l->did_alt > 0 ? l->did_alt : -1.0, " ft");
+            put_told(&t, ac->want_kt, " kt");
+        }
+        if (did & SB_DID_XPDR) {
+            sbt_cat(&t, ". ", (const char *)NULL);
+            put_xpdr(&t, ac);
+        }
+        if (did & SB_DID_PLAN) {
+            sbt_cat(&t, ". ", (const char *)NULL);
+            put_plan(&t, ac);
+            if (ac->remarks[0])
+                sbt_cat(&t, ". Remarks: ", ac->remarks, (const char *)NULL);
+        }
+    } else if (ss != NULL && l->did_ac != 0) {
+        sbt_cat(&t, "Deleted.", (const char *)NULL);
+    } else if (ss != NULL) {
+        put_clock(&t, ss);
+    } else {
+        sbt_cat(&t, "Done.", (const char *)NULL);
+    }
+    sb_reply(b, c, &l->ask, V2_SBX_R_LINE, p != NULL && p->s != NULL ? p->s->id : 0, t.s);
+    l->said = 0;
+}
+
+/* Something was done, to this aircraft (0: the session). */
+static void did(sb_line *l, uint32_t ss, uint32_t ac, unsigned what)
+{
+    if (!l->did || ac != 0) {
+        l->did_ss = ss;
+        l->did_ac = ac;
+    }
+    l->did |= (uint8_t)(SB_DID | what);
+}
+
 /* The command the line is at was obeyed (err NULL) or not. */
 static void command_over(sbox *b, sb_client *c, const char *err, uint64_t plane)
 {
@@ -190,6 +280,7 @@ static void command_over(sbox *b, sb_client *c, const char *err, uint64_t plane)
     }
     b->st.commands++;
     if (l->at == NULL) {
+        answer_quiet(b, c);
         if (l->ask.way == SB_WAY_V2)
             sb_reply(b, c, &l->ask, V2_SBX_R_OK, plane, "");
         line_over(c);
@@ -361,6 +452,18 @@ static void put_ft(sb_text *t, double ft)
     sbt_cat(t, " ft", (const char *)NULL);
 }
 
+/* "Departing, heading 180, 680 ft. Climb to 6000 ft" */
+static void put_doing(sb_text *t, const sbx_ac *ac)
+{
+    sbt_cat(t, ac->status, (const char *)NULL);
+    if (!ac->on_ground) {
+        sbt_cat(t, ", ", (const char *)NULL);
+        put_ft(t, ac->alt_ft);
+    }
+    if (ac->todo[0])
+        sbt_cat(t, ". ", ac->todo, (const char *)NULL);
+}
+
 static int d_list(ctx *x)
 {
     size_t n = sbx_sim_count(x->ss->sim), i, all = 0, shown = 0, max = x->a->way == SB_WAY_V2 ? OUT_LINES - 2u : 12u;
@@ -378,13 +481,8 @@ static int d_list(ctx *x)
             continue;
         shown++;
         sbt_init(&t);
-        sbt_cat(&t, ac->callsign, " ", ac->type, ": ", ac->status, (const char *)NULL);
-        if (!ac->on_ground) {
-            sbt_cat(&t, ", ", (const char *)NULL);
-            put_ft(&t, ac->alt_ft);
-        }
-        if (ac->todo[0])
-            sbt_cat(&t, ". ", ac->todo, (const char *)NULL);
+        sbt_cat(&t, ac->callsign, " ", ac->type, ": ", (const char *)NULL);
+        put_doing(&t, ac);
         say_text(x->b, &t);
     }
     sbt_init(&t);
@@ -429,6 +527,25 @@ static void put_squawk(sb_text *t, int q)
     sbt_cat(t, d, (const char *)NULL);
 }
 
+static void put_xpdr(sb_text *t, const sbx_ac *ac)
+{
+    sbt_cat(t, "Squawk ", (const char *)NULL);
+    put_squawk(t, ac->squawk);
+    sbt_cat(t, ac->xpdr == SBX_XPDR_STANDBY ? ", standby" : ac->xpdr == SBX_XPDR_IDENT ? ", ident" : ", mode C",
+            (const char *)NULL);
+}
+
+static void put_plan(sb_text *t, const sbx_ac *ac)
+{
+    if (!ac->dep[0] && !ac->arr[0] && !ac->route[0]) {
+        sbt_cat(t, "No flight plan", (const char *)NULL);
+        return;
+    }
+    sbt_cat(t, ac->rules == 'I' ? "IFR " : ac->rules == 'V' ? "VFR " : ac->rules == 'D' ? "DVFR " : "SVFR ",
+            ac->dep[0] ? ac->dep : "?", " to ", ac->arr[0] ? ac->arr : "?", ", ", (const char *)NULL);
+    put_ft(t, ac->cruise_ft);
+}
+
 static int d_info(ctx *x)
 {
     const sbx_ac *ac = sbx_sim_get(x->ss->sim, x->ac);
@@ -469,17 +586,9 @@ static int d_info(ctx *x)
     }
     say_text(b, &t);
     sbt_init(&t);
-    sbt_cat(&t, "Squawk ", (const char *)NULL);
-    put_squawk(&t, ac->squawk);
-    sbt_cat(&t, ac->xpdr == SBX_XPDR_STANDBY ? ", standby" : ac->xpdr == SBX_XPDR_IDENT ? ", ident" : ", mode C",
-            (const char *)NULL);
-    if (ac->dep[0] || ac->arr[0] || ac->route[0]) {
-        sbt_cat(&t, ". ", ac->rules == 'I' ? "IFR " : ac->rules == 'V' ? "VFR " : ac->rules == 'D' ? "DVFR " : "SVFR ",
-                ac->dep[0] ? ac->dep : "?", " to ", ac->arr[0] ? ac->arr : "?", ", ", (const char *)NULL);
-        put_ft(&t, ac->cruise_ft);
-    } else {
-        sbt_cat(&t, ". No flight plan", (const char *)NULL);
-    }
+    put_xpdr(&t, ac);
+    sbt_cat(&t, ". ", (const char *)NULL);
+    put_plan(&t, ac);
     say_text(b, &t);
     sbt_init(&t);
     if (ac->route[0])
@@ -1036,7 +1145,7 @@ static int loaded_airport(ctx *x, sb_job *j)
     if (ss == NULL && (ss = open_one(x, j->name, NULL)) == NULL)
         return REFUSED;
     err[0] = '\0';
-    if (sbx_sim_set_airport(ss->sim, &j->apt, err, sizeof err) != 0) {
+    if (j->made == NULL || sbx_sim_take_airport(ss->sim, j->made->sim, err, sizeof err) != 0) {
         if (x->ss == NULL)
             sb_sess_close(x->b, ss, NULL);
         return refuse(x, err[0] ? err : "This airport cannot be used.", "", "");
@@ -1054,11 +1163,10 @@ static int loaded_scenario(ctx *x, sb_job *j)
     sb_sess *ss = x->ss;
     int have = ss != NULL && sbx_sim_airport(ss->sim) != NULL, opened = 0, added;
     size_t want = sbx_air_count(&j->air), room = sb_room(b), i, k;
-    const sbx_apt *own = j->have_apt ? &j->apt : j->air.own_airport;
     char err[200];
     sbx_issues issues;
     sb_text t;
-    if (!have && own == NULL) {
+    if (!have && j->made == NULL) {
         if (j->air.airport[0] == '\0')
             return refuse(x, "The scenario does not say which airport it is for. Load one first: airport NAME", "", "");
         if (sb_lib_read_airport(b, j, j->air.airport, err, sizeof err) == 0)
@@ -1085,16 +1193,16 @@ static int loaded_scenario(ctx *x, sb_job *j)
     x->ss = ss;
     if (!have) {
         err[0] = '\0';
-        if (sbx_sim_set_airport(ss->sim, own, err, sizeof err) != 0) {
+        if (sbx_sim_take_airport(ss->sim, j->made->sim, err, sizeof err) != 0) {
             if (opened) {
                 sb_sess_close(b, ss, NULL);
                 x->ss = NULL;
             }
             return refuse(x, err[0] ? err : "Its airport cannot be used.", "", "");
         }
-        sb_sess_airport(ss, j->have_apt ? j->apt_name : own->icao, sb_blob_take(j->apt_text, j->apt_n));
+        sb_sess_airport(ss, j->apt_name[0] ? j->apt_name : sbx_sim_airport(ss->sim)->icao, sb_blob_take(j->apt_text, j->apt_n));
         j->apt_text = NULL;
-        if (!j->have_apt)
+        if (j->apt_name[0] == '\0')
             say(b, "The airport is the one in the scenario's own file.");
         put_airport(b, ss);
     } else if (j->air.airport[0] && !sb_same(j->air.airport, sbx_sim_airport(ss->sim)->icao)) {
@@ -1283,6 +1391,7 @@ static int skip(ctx *x)
         sbx_sim_set_paused(x->ss->sim, 0);
     x->c->job = 1;
     x->c->wait_skip = x->ss->id;
+    did(x->c->q, x->ss->id, 0, 0);
     return WAIT;
 }
 
@@ -1292,7 +1401,6 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
     sb_sess *ss = x->ss;
     const sbx_ac *ac = x->ac != 0 ? sbx_sim_get(ss->sim, x->ac) : NULL;
     size_t before = sbx_sim_count(ss->sim), i, n;
-    char todo[sizeof ((sbx_ac *)0)->todo];
     sb_plane *p;
     if (cmd->flags & SBX_C_AIRCRAFT && ac == NULL)
         return refuse(x, "Which aircraft? Put its callsign in front: EIN123, ", line, "");
@@ -1300,7 +1408,16 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
         return skip(x);
     if (cmd->group == SBX_G_ADD && sb_room(x->b) == 0)
         return refuse(x, "This server has no room for more aircraft now.", "", "");
-    v2s_strcpy(todo, sizeof todo, ac != NULL ? ac->todo : "");
+    if (strcmp(cmd->name, "land") == 0 && ac->engine != 'H')
+        return refuse(x, "Not a helo. To land: app RUNWAY, or fs in the pattern", "", "");
+    if (strcmp(cmd->name, "say") == 0 && *x->arg != '\0') {
+        char f[16];
+        (void)word(x->arg, f, sizeof f);
+        p = sb_plane_of(ss, x->ac);
+        if ((strchr(f, '.') == NULL || khz_of(f) == 0) && p != NULL && sb_say_khz(ss, p) == 0)
+            return refuse(x, "On which frequency? say 118.600 TEXT", "", "");
+    }
+    x->b->said_khz = 0;
     if (sbx_sim_command(ss->sim, x->ac, line, on_out, x->b) != 0) {
         /* The last line is the reason. */
         const char *q = x->b->lines.p, *last = NULL;
@@ -1324,13 +1441,26 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
         if (n == before + 1u && (p = sb_plane_of(ss, sbx_sim_at(ss->sim, n - 1u)->id)) != NULL && p->s != NULL)
             *plane = p->s->id;
     }
-    if (x->b->lines.len == 0 && x->a->way != SB_WAY_V2) {
-        /* In a chat something should come back: what it is to do now. */
-        ac = x->ac != 0 ? sbx_sim_get(ss->sim, x->ac) : NULL;
-        if (ac != NULL && ac->todo[0] && strcmp(ac->todo, todo) != 0)
-            say(x->b, ac->todo);
-        else
-            say(x->b, "Done.");
+    if (x->b->said_khz != 0) {
+        sb_text t;
+        sbt_init(&t);
+        sbt_cat(&t, "Said on ", (const char *)NULL);
+        sbt_khz(&t, x->b->said_khz);
+        say_text(x->b, &t);
+    }
+    if (x->b->lines.len == 0 && x->a->way != SB_WAY_V2 && ac != NULL) {
+        /* What the state of the aircraft would not tell. */
+        sb_text t;
+        sbt_init(&t);
+        ac = sbx_sim_get(ss->sim, x->ac);
+        if (ac != NULL && strcmp(cmd->name, "rename") == 0) {
+            sbt_cat(&t, "The callsign is ", ac->callsign, " now.", (const char *)NULL);
+        } else if (strcmp(cmd->name, "in") == 0) {
+            char s[12];
+            const char *what = word(x->arg, s, sizeof s);
+            sbt_cat(&t, "In ", s, " s: ", what, (const char *)NULL);
+        }
+        say_text(x->b, &t);
     }
     return DONE;
 }
@@ -1395,8 +1525,14 @@ static void one(sbox *b, sb_client *c)
             command_over(b, c, t.s, 0);
             return;
         }
+        if (l->did && (l->did_ac != ac->id || l->did_ss != c->cur)) {
+            answer_quiet(b, c); /* the one before it answers for itself */
+            l->did_alt = 0;
+        }
         l->ac = ac->id;
         l->ss = c->cur;
+        if (*rest == '\0')
+            did(l, c->cur, ac->id, 0); /* its name alone: what does it do? */
     }
     x.ac = l->ac;
     if (*rest == '\0') { /* nothing between two ';', or a callsign alone */
@@ -1405,10 +1541,22 @@ static void one(sbox *b, sb_client *c)
     }
     x.arg = word(rest, w, sizeof w);
     cmd = sbx_cmd_find(w, strlen(w));
+    if (cmd != NULL && strcmp(cmd->name, "go") == 0 && sb_same_n(x.arg, "around", 6)) {
+        cmd = NULL; /* `go` ends a stop and go */
+        v2s_strcpy(w, sizeof w, "go-around");
+    }
     was = c->cur;
     if (cmd == NULL) {
+        sb_text t;
+        sbt_init(&t);
+        if (x.ss != NULL && sbx_sim_find(x.ss->sim, w) != NULL)
+            sbt_cat(&t, " For one aircraft: ", w, ", info", (const char *)NULL);
+        else
+            sb_hint(w, &t);
         rc = !sb_may_operate(b, c) ? may_not(&x)
-                                   : refuse(&x, "Unknown command: ", w[0] ? w : "a very long word", ". See: help");
+                                   : refuse(&x, "Unknown command: ", w[0] ? w : "a very long word", ".");
+        if (sb_may_operate(b, c))
+            sbt_cat(&x.err, t.s, (const char *)NULL);
     } else if (cmd->flags & SBX_C_DESK) {
         for (i = 0; i < sizeof desk / sizeof desk[0] && strcmp(desk[i].name, cmd->name) != 0; i++) {
         }
@@ -1442,6 +1590,12 @@ static void one(sbox *b, sb_client *c)
     }
     if (rc == WAIT) /* it ends in sb_job_over, or did so already */
         return;
+    if (rc == DONE && strcmp(cmd->name, "cm") == 0)
+        (void)slice_to_int(slice_cstr(x.arg), 1, 60000, &l->did_alt); /* on the runway it only makes a note */
+    if (rc == DONE)
+        did(l, c->cur, cmd->flags & SBX_C_AIRCRAFT || strcmp(cmd->name, "in") == 0 ? x.ac : 0,
+            cmd->group == SBX_G_XPDR && strcmp(cmd->name, "say") != 0 ? SB_DID_XPDR
+            : cmd->group == SBX_G_PLAN ? SB_DID_PLAN : cmd->group == SBX_G_AIR ? SB_DID_AIR : 0);
     if (rc == DONE && cmd != NULL && (cmd->flags & SBX_C_DESK) && (desk[i].flags & F_ECHO) && c->cur == was &&
         x.ss != NULL)
         sb_echo(x.ss, c, rest);

@@ -172,6 +172,8 @@ void sb_reply(sbox *b, sb_client *c, const sb_ask *a, int kind, uint64_t plane, 
     }
     if (*text == '\0')
         return; /* done without a word */
+    if (c->q != NULL && a == &c->q->ask)
+        c->q->said = 1;
     /* The aircraft itself answers, as long as it is there. */
     if ((p = sb_plane_find(b, plane != 0 ? plane : a->plane)) != NULL)
         from = p->s;

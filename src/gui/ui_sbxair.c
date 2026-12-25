@@ -28,4 +28,4 @@ static void air_frame(void *t, const sbw_frame *f)
             f->area.y + f->area.h / 2.0f, z, f->f->ui, GW_DIM);
 }
 
-const sbw_tab sbx_tab_scenario = {"Scenario", air_open, air_close, air_frame, NULL, NULL, NULL, NULL, NULL};
+const sbw_tab sbx_tab_scenario = {"Scenario", air_open, air_close, air_frame, NULL, NULL, NULL, NULL, NULL, NULL};

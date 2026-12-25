@@ -24,6 +24,8 @@
 #define DESK_AGAIN_MS 60000u      /* a desk that was kicked comes back */
 #define DESK_CALLED_MS 600000u    /* and one an administrator called up stays this long */
 #define MIN_RATING 8              /* I1 */
+#define SAY_NEAR_NM 60.0          /* a controller this close may be the one a pilot talks to */
+#define SPOKEN_WORDS 6u           /* of a text in which a callsign is looked for */
 
 /* ---- a little text ------------------------------------------------------------ */
 
@@ -316,6 +318,107 @@ int sb_callsign_taken(const sbox *b, const char *callsign)
     return s == NULL || s->virt == NULL;
 }
 
+/* A frequency controllers work on: none that takes commands, and not 199.998,
+ * where those are who have none. */
+static int working_khz(const sbox *b, uint32_t khz)
+{
+    const sb_sess *x;
+    if (khz < 118000u || khz / 1000u == 199u)
+        return 0;
+    for (x = b->ss; x; x = x->next)
+        if (x->khz == khz)
+            return 0;
+    return 1;
+}
+
+/* One more controller, here, with this frequency: *khz is the only one so far
+ * (0 none), *many: there are several. */
+static void one_more(const sbox *b, const sbx_ac *ac, uint32_t slot, const uint32_t *f, unsigned n, uint32_t *khz,
+                     int *many)
+{
+    const v2_motion *m = world_latest(b->v->wd, slot);
+    unsigned i;
+    sbx_pt at;
+    if (m == NULL)
+        return;
+    at.lat = (double)m->lat * (360.0 / TWO32) - 90.0;
+    at.lon = (double)(m->lon >= 0x80000000u ? (double)m->lon - TWO32 : (double)m->lon) * (360.0 / TWO32);
+    if (sbx_dist_nm(at, ac->pos) > SAY_NEAR_NM)
+        return;
+    for (i = 0; i < n && !working_khz(b, f[i]); i++) {
+    }
+    if (i == n)
+        return;
+    *many |= *khz != 0 && *khz != f[i];
+    *khz = f[i];
+}
+
+uint32_t sb_say_khz(sb_sess *ss, const sb_plane *p)
+{
+    sbox *b = ss->b;
+    v2srv *v = b->v;
+    const sbx_ac *ac = sbx_sim_get(ss->sim, p->id);
+    const v2s_sess *s;
+    uint32_t khz = 0;
+    int many = 0;
+    size_t i;
+    if (p->spoken_khz != 0 && working_khz(b, p->spoken_khz))
+        return p->spoken_khz;
+    if (ac == NULL)
+        return 0;
+    for (s = v->all; s; s = s->all_next)
+        if (s->virt == NULL && s->state == VS_ONLINE && s->role == V2_ROLE_ATC && s->facility > 0 &&
+            s->slot != WORLD_NONE)
+            one_more(b, ac, s->slot, s->freq_khz, s->nfreq, &khz, &many);
+    for (i = 0; i < v->fsdc.cap; i++) {
+        const v2s_fsdc *f = v->fsdc.k[i] > 1u ? v->fsdc.v[i] : NULL;
+        const world_ent *e = f != NULL ? world_get(v->wd, f->slot) : NULL;
+        if (e != NULL && e->info.kind == V2_ROLE_ATC && e->scope.facility > 0)
+            one_more(b, ac, f->slot, f->freq_khz, f->nfreq, &khz, &many);
+    }
+    return many ? 0 : khz;
+}
+
+/* A controller says something on a frequency. To an aircraft of the sweatbox,
+ * by its callsign? Then its pilot talks there from now on. */
+static void spoken_to(sbox *b, uint64_t from, const uint32_t *khz, size_t n, slice text)
+{
+    const v2s_sess *s = v2s_find(b->v, from);
+    const v2s_fsdc *f = s == NULL ? v2s_idmap_get(&b->v->fsdc, from) : NULL;
+    const world_ent *e = f != NULL ? world_get(b->v->wd, f->slot) : NULL;
+    size_t i, at = 0;
+    unsigned words;
+    if (!(s != NULL ? s->role == V2_ROLE_ATC : e != NULL && e->info.kind == V2_ROLE_ATC))
+        return;
+    for (i = 0; i < n && !working_khz(b, khz[i]); i++) {
+    }
+    if (i == n)
+        return;
+    for (words = 0; words < SPOKEN_WORDS && at < text.n; words++) { /* "Good morning EIN123, ..." */
+        char cs[V2_LABEL_MAX + 1];
+        size_t k = 0;
+        sb_sess *ss;
+        while (at < text.n && strchr(" ,:;.!?", text.p[at]) != NULL && text.p[at] != '\0')
+            at++;
+        while (at < text.n && strchr(" ,:;.!?", text.p[at]) == NULL) {
+            if (k < sizeof cs)
+                cs[k++] = text.p[at];
+            at++;
+        }
+        if (k < 2 || k >= sizeof cs)
+            continue;
+        cs[k] = '\0';
+        for (ss = b->ss; ss; ss = ss->next) {
+            const sbx_ac *ac = sbx_sim_find(ss->sim, cs);
+            sb_plane *p = ac != NULL ? sb_plane_of(ss, ac->id) : NULL;
+            if (p != NULL) {
+                p->spoken_khz = khz[i];
+                return;
+            }
+        }
+    }
+}
+
 /* The simulation says something nobody asked for. */
 static void on_say(void *ud, int kind, uint32_t id, uint32_t khz, const char *text)
 {
@@ -329,6 +432,11 @@ static void on_say(void *ud, int kind, uint32_t id, uint32_t khz, const char *te
         v2_msg m;
         if (p == NULL || p->s == NULL)
             return;
+        if (khz == 0 && (khz = sb_say_khz(ss, p)) == 0) { /* of `in SECONDS say`: a command alone is refused */
+            sb_tell(ss, V2_SBX_R_NOTICE, p, "On which frequency? say 118.600 TEXT");
+            return;
+        }
+        ss->b->said_khz = khz;
         v2_msg_init(&m, V2_MSG_TEXT);
         m.u.text.from = p->s->id;
         m.u.text.to.kind = V2_DEST_FREQUENCY;
@@ -1039,7 +1147,8 @@ static void on_message(v2s_sess *s, const v2_msg *m)
 static void on_closed(v2s_sess *s, const char *why)
 {
     sb_plane *p = s->owner;
-    log_info("sweatbox: %s was removed: %s", s->label, why ? why : "");
+    if (!s->srv->stopping) /* someone's doing, not the end of everything */
+        log_info("sweatbox: %s was removed: %s", s->label, why ? why : "");
     sb_gone(&p->ss->gone, ++p->ss->seq, V2_SBX_K_GONE, s->id, 0, "");
     p->s = NULL; /* the next sync takes it out of the simulation */
     p->ss->more = 1;
@@ -1087,7 +1196,8 @@ static void desk_message(v2s_sess *s, const v2_msg *m)
 static void desk_closed(v2s_sess *s, const char *why)
 {
     sbox *b = s->owner;
-    log_info("sweatbox: %s was removed (%s); back in %u s", s->label, why ? why : "", DESK_AGAIN_MS / 1000u);
+    if (!s->srv->stopping)
+        log_info("sweatbox: %s was removed (%s); back in %u s", s->label, why ? why : "", DESK_AGAIN_MS / 1000u);
     b->desk = NULL;
     b->desk_again = b->v->now_ms + DESK_AGAIN_MS;
 }
@@ -1131,6 +1241,7 @@ int v2s_sbx_radio(v2srv *v, uint64_t from, const uint32_t *khz, size_t n, slice 
     int to_plane;
     if (b == NULL || !b->on || b->ss == NULL || text.n == 0 || text.n > V2_SBX_LINE_MAX)
         return 0;
+    spoken_to(b, from, khz, n, text);
     for (i = 0; i < n && on == 0; i++)
         for (x = b->ss; x; x = x->next)
             if (x->khz == khz[i])

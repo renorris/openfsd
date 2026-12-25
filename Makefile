@@ -15,6 +15,7 @@
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
 #                         or server/client on two machines)
 #   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
+#   make build/aptdat-check  every airport of an X-Plane apt.dat through the converter (tests/bench/aptdat-check.c)
 #   make build/p2p_nat    peer-to-peer NAT drill (tests/bench/p2p_nat.c; run by tests/bench/p2p_nat.sh)
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
@@ -43,6 +44,8 @@
 #   make web-check  the overview page's script against a stand-in for the page and the stream (node)
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
+#   make sweatbox-check  the sweatbox over loopback: ./openfsd, an instructor on the adapter library and a
+#                   student on a plaintext client, a restart, 200 aircraft (python3, standard library only)
 #   make clean
 #
 #   PG=1            add the PostgreSQL-wire storage backend (links libpq, found with pg_config,
@@ -149,7 +152,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -236,6 +239,12 @@ $(BUILD)/bench_v2load: $(V2LOAD_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 bench-v2load: $(BUILD)/bench_v2load
+
+# The airports of an apt.dat of one's own, converted and checked: see tests/bench/aptdat-check.c.
+APTDAT_OBJ = $(BUILD)/tests/bench/aptdat-check.o
+
+$(BUILD)/aptdat-check: $(APTDAT_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # Peer-to-peer NAT drill: a server and single peers on real sockets (tests/bench/p2p_nat.c, p2p_nat.sh).
 P2PNAT_OBJ = $(BUILD)/tests/bench/p2p_nat.o
@@ -636,6 +645,9 @@ schemas-check:
 crash-test: $(BIN)
 	python3 tests/crash/crash_restart.py ./$(BIN)
 
+sweatbox-check: $(BIN) $(BUILD)/adapter-probe
+	python3 tests/sweatbox/e2e.py ./$(BIN) $(BUILD)/adapter-probe
+
 # The Linux server bundle install.sh installs (the release workflow builds it
 # statically in Alpine): dist/openfsd-linux-ARCH.tar.gz.
 DIST_ARCH ?= $(shell uname -m | sed 's/arm64/aarch64/; s/amd64/x86_64/')
@@ -663,6 +675,6 @@ hooks:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d) $(BUILD)/adapters/native/tests/stub.d

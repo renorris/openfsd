@@ -76,6 +76,7 @@ typedef struct {
     v2_sbx_aircraft rec;     /* as told last */
     uint64_t chg;            /* sb_sess.seq when rec changed */
     uint32_t told_ms;
+    uint32_t spoken_khz;     /* where a controller spoke to it last, 0 */
 } sb_plane;
 
 #define SB_TOMBS 128u
@@ -150,8 +151,17 @@ struct sb_line {             /* a command line waiting, or half done */
     const char *at;          /* what is left of it */
     uint32_t ac, ss;         /* the aircraft named last: the simulation's number, in session ss */
     uint8_t begun;
+    /* for the answer in a chat, about the aircraft (or session) told last */
+    uint8_t did;             /* SB_DID_*: what was done */
+    uint8_t said;            /* and there was a word about it */
+    uint32_t did_ac, did_ss;
+    int did_alt;             /* the altitude told, 0: none */
     sb_line *next;
 };
+#define SB_DID 1u
+#define SB_DID_XPDR 2u       /* the transponder too */
+#define SB_DID_PLAN 4u       /* the flight plan too */
+#define SB_DID_AIR 8u        /* where to fly to */
 
 typedef struct sb_out sb_out;
 struct sb_out {              /* a file on its way to a client */
@@ -246,6 +256,7 @@ struct v2s_sweatbox {
     buf body;                /* records for one client */
     buf lines;               /* what a command says */
     v2srv_sweatbox_stats st;
+    uint32_t said_khz;       /* the last thing a pilot said by a command went out here */
 };
 
 /* A little text, cut to fit. */
@@ -275,6 +286,9 @@ sb_sess *sb_sess_find(sbox *b, uint32_t id);
 sb_plane *sb_plane_find(sbox *b, uint64_t session);        /* by its session on the network */
 sb_plane *sb_plane_named(const sb_sess *ss, const char *callsign);
 sb_plane *sb_plane_of(const sb_sess *ss, uint32_t id);     /* by the simulation's number */
+/* Where its pilot talks when nobody said on which frequency: where a controller
+ * spoke to it last, else the only controller's near it. 0: not known. */
+uint32_t sb_say_khz(sb_sess *ss, const sb_plane *p);
 /* A new session, or one a worker made (ss != NULL: taken over, freed on failure). NULL with why in err. */
 sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, char *err, size_t cap);
 sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft); /* not linked yet; a worker may do it */
@@ -371,7 +385,7 @@ struct sb_job {              /* on a worker: it touches nothing else */
     sbx_issues issues;
     sbx_format fmt;
     int named;               /* places of a scenario that got their name */
-    sb_sess *made;           /* a saved session, as it was */
+    sb_sess *made;           /* a saved session, as it was; or with nothing but the airport to load */
     unsigned edge;
     uint64_t seed;           /* of sessions made on the worker */
     unsigned max_aircraft;
@@ -390,5 +404,13 @@ struct sb_job {              /* on a worker: it touches nothing else */
     char err[200];
 };
 void sb_job_free(sb_job *j);
+
+/* ---- sweatbox_hint.c ---- */
+typedef struct {
+    const char *words;       /* with blanks between them */
+    const char *what, *cmd, *more; /* "what: cmd more" */
+} sb_hint_row;
+const sb_hint_row *sb_hint_at(size_t i); /* NULL after the last */
+void sb_hint(const char *w, sb_text *t);  /* " For one aircraft: info", " Did you mean taxi?", " See: help" */
 
 #endif

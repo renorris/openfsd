@@ -213,7 +213,8 @@ static void check_runway(const sbx_apt *a, int i, int wrong_sign, double model, 
     other = fabs(sbx_angle(na * 10.0, course + model));
     if (off > NUMBER_OFF_DEG && !(wrong_sign && other <= NUMBER_OFF_DEG)) { /* that was said once, for all */
         double back = fabs(sbx_angle(na * 10.0, course + 180.0 + a->magvar));
-        double sign = fabs(sbx_angle(na * 10.0, course - a->magvar));
+        /* worth saying only if the model does not say that the sign is right */
+        double sign = fabs(-a->magvar - model) < fabs(a->magvar - model) ? fabs(sbx_angle(na * 10.0, course - a->magvar)) : 180;
         sbx_issue_add_code(is, SBX_I_RUNWAY_NUMBER, SBX_WARN, 0, i, -1, -1,
                            "Runway %s/%s runs along %03.0f magnetic, %.0f degrees off its number%s.", s->name, s->name2,
                            sbx_norm360(course + a->magvar), off,
@@ -393,7 +394,7 @@ void sbx_apt_check(const sbx_apt *a, sbx_issues *is)
     if (is == NULL)
         return;
     check_values(a, is);
-    have_mid = sbx_apt_median(a, &mid) == 0 && is_point(mid);
+    have_mid = sbx_apt_median(a, 0, &mid) == 0 && is_point(mid);
     if (have_mid)
         wrong_sign = check_variation(a, mid, &model, is);
     w = calloc(a->ns + 1u, sizeof *w);

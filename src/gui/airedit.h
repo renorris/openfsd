@@ -81,6 +81,7 @@ typedef struct {
     unsigned long apt_gen;
     unsigned next_id;
     unsigned long rev, clock, saved;
+    unsigned long saved_gen; /* the airport that was in the file saved */
     /* the view: which entries show, in which order */
     size_t *view;        /* indices of entries */
     size_t nview, capview;
@@ -133,7 +134,7 @@ void aed_reset(aed *e, sbx_air *d, int saved);
 int aed_set_airport(aed *e, const sbx_apt *a);
 /* A document to write: a copy with head, and the airport if it goes along. */
 int aed_document(const aed *e, sbx_air *out);
-int aed_dirty(const aed *e);
+int aed_dirty(const aed *e);                 /* also when the airport in the file is another one than saved */
 /* How many steps it is away from what is saved; -1: nothing is, or it is too long ago. */
 int aed_changes(const aed *e);
 void aed_mark_saved(aed *e);

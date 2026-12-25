@@ -471,29 +471,44 @@ static void apt_file(const sbx_apt *a, char **p, size_t *n)
     *n = out.len;
 }
 
+/* The airport, worked out here in a simulation of its own: the loop only moves
+ * it into the session's (sbx_sim_take_airport). A made-up one within the size
+ * limit takes a second. */
+static void ready_airport(sb_job *j, const char *text, size_t n, const sbx_apt *own)
+{
+    j->rc = -1;
+    if ((j->made = sb_sess_make(j->seed, j->max_aircraft)) == NULL)
+        v2s_strcpy(j->err, sizeof j->err, "The server is out of memory.");
+    else if (text != NULL ? sbx_sim_set_airport_file(j->made->sim, slice_make(text, n), j->err, sizeof j->err) == 0
+                          : sbx_sim_set_airport(j->made->sim, own, j->err, sizeof j->err) == 0)
+        j->rc = 0;
+    else if (j->err[0] == '\0')
+        v2s_strcpy(j->err, sizeof j->err, "This airport cannot be used.");
+}
+
 static void run_read(sb_job *j, store *db)
 {
     if (j->have_air) { /* the airport for a scenario that is read already */
-        if (file_read(db, &j->old, &j->apt_text, &j->apt_n, j->err, sizeof j->err) != 0 ||
-            sbx_airport_read(slice_make(j->apt_text, j->apt_n), &j->apt, &j->issues, NULL) != 0) {
-            if (j->err[0] == '\0')
-                first_issue(j, "The airport in the store cannot be read.");
+        if (file_read(db, &j->old, &j->apt_text, &j->apt_n, j->err, sizeof j->err) != 0)
             j->rc = -1;
-            return;
-        }
-        j->have_apt = 1;
+        else
+            ready_airport(j, j->apt_text, j->apt_n, NULL);
         return;
     }
     if (file_read(db, &j->f, &j->text, &j->n, j->err, sizeof j->err) != 0) {
         j->rc = -1;
         return;
     }
-    if (j->why == SB_FOR_AIRPORT || j->why == SB_FOR_SCENARIO) {
+    if (j->why == SB_FOR_AIRPORT) {
+        ready_airport(j, j->text, j->n, NULL);
+    } else if (j->why == SB_FOR_SCENARIO) {
         parse(j);
-        if (j->rc != 0)
+        if (j->rc != 0) {
             first_issue(j, "The file in the store cannot be read.");
-        else if (j->have_air)
+        } else if (j->air.own_airport != NULL) {
             apt_file(j->air.own_airport, &j->apt_text, &j->apt_n);
+            ready_airport(j, j->apt_text, j->apt_n, j->air.own_airport);
+        }
     } else if (j->why == SB_FOR_RESUME) {
         j->made = sb_sess_make(j->seed, j->max_aircraft);
         if (j->made == NULL || sbx_sim_load(j->made->sim, slice_make(j->text, j->n), j->err, sizeof j->err) != 0) {
