@@ -251,6 +251,11 @@ term**, so an older owner's claim cannot win. Each token works once on a given s
 for the client that used it: if the answer to its resume (with the next token) was lost, it asks
 again with the same token from the same transport key, and gets its session.
 
+A session that is **killed** loses its tokens: a supervisor kicked it, or the account got a new password or a lower rating, or was
+deleted. A token says what its account might do when the token was made, so it could bring back a rating that has been
+taken away. Whoever was kicked can log in again with the password, and gets a new session with what the account may do now.
+The server keeps this in memory for as long as a token lasts. A server that restarts within that time has forgotten it.
+
 ### In a cluster
 
 On a node of a cluster (see [clustering](clustering.md)), the v2 server uses the group:
@@ -263,7 +268,8 @@ On a node of a cluster (see [clustering](clustering.md)), the v2 server uses the
   unique across the group.
 
 Single-use tokens are tracked per node, so a stolen token could be replayed once on each node
-within its 2-minute lifetime.
+within its 2-minute lifetime. Killed sessions are known to the node that killed them, and to all [edges](deployment.md) of a
+core, but not to the other members of a group.
 
 ## Flight plans
 

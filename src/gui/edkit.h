@@ -84,6 +84,7 @@ typedef struct {
     unsigned long ed_about;
     char *text, *was, *tried; /* EDK_TEXT each */
     char *shown;
+    char *wrapped, *as_is;    /* a field with several lines: with breaks, and without them */
     char why[EDK_WHY];
     int bad, drawn;
     double typed_at;          /* while it is being typed nothing is said against it, only after a moment */
@@ -161,9 +162,10 @@ void edk_leave(edk *k);
 void edk_drop(edk *k);  /* forget the field and refused texts: another document */
 /* What is typed and not in the document: the field in use, refused texts. fn
  * gets each of the ids that `ours` is 1 for (NULL: all). How many. */
-int edk_pending(edk *k, int (*ours)(int id), void (*fn)(void *ud, int id, unsigned long about, const char *text), void *ud);
+typedef void (*edk_each)(void *ud, int id, unsigned long about, const char *text, const char *refused); /* why, or "" */
+int edk_pending(edk *k, int (*ours)(int id), edk_each fn, void *ud);
 /* Such a text again, after a crash: into the document, or into its field if it is refused. */
-void edk_retype(edk *k, int id, unsigned long about, const char *text);
+void edk_retype(edk *k, int id, unsigned long about, const char *text, const char *refused);
 void edk_forget(edk *k, int id, unsigned long about); /* a refused text that is not needed any more */
 /* How the last field was left in this frame: EDK_*, once. 0: none was. */
 int edk_left(edk *k, int *id);

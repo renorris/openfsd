@@ -295,6 +295,10 @@ struct v2srv {
     struct { uint64_t nonce; long long until; uint8_t key[32]; uint8_t have_key; } *nonces; /* key: the
                                  transport key of the client that used it */
     size_t nnonces, capnonces;
+    /* Sessions that were killed, here or on another edge: their tokens are
+     * refused until the last of them has expired (until, Unix s). */
+    struct { uint64_t id; long long until; } *killed;
+    size_t nkilled, capkilled;
     v2s_addr *addrs;
     size_t naddrs, capaddrs;
     /* Open-addressing indexes of the two arrays (entry + 1, 0 empty; a
@@ -519,6 +523,7 @@ long long v2s_unix_ms(const v2srv *v);
  * terminate; v2s_strcpy truncates. v2s_putu appends v in base 10 or 16
  * (lowercase) at dst + len and returns the new length. */
 void v2s_strcpy(char *dst, size_t cap, const char *src);
+int v2s_label_ok(slice label); /* a client may have it: valid, and not the sweatbox's desk */
 size_t v2s_putu(char *dst, size_t cap, size_t len, unsigned long long v, unsigned base);
 store *v2s_db(const v2srv *v);
 /* devkey.c: device keys. check runs on a worker (the LOGIN auth 3 job):

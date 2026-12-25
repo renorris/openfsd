@@ -11,6 +11,7 @@
 
 #include "core/buf.h"
 #include "sweatbox/native.h"
+#include "sweatbox/text.h"
 #include "sweatbox/sim.h"
 
 #define DIR_FIX "tests/fixtures/sweatbox/"
@@ -923,7 +924,7 @@ static void test_limits(void)
                 sbx_air_free(&a);
             } else {
                 sbx_apt a;
-                T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, &is, NULL), 0);
+                T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, &is, NULL), i == 4 ? -1 : 0); /* one line 2000 times */
                 T_ASSERT(a.ns <= SBX_APT_MAX_SURFACES && a.nring <= SBX_APT_MAX_RINGS);
                 sbx_airport_write(&a, &out);
                 sbx_apt_free(&a);
@@ -934,6 +935,94 @@ static void test_limits(void)
             buf_free(&out);
         }
     }
+}
+
+/* An airport of n points in either format: lines of `per` with `ft` feet between their points and `apart` between the
+ * lines; across: every other line goes the other way. */
+static void ways(buf *b, int apt, int n, int per, double ft, double apart, int across)
+{
+    int i, k;
+    buf_puts(b, apt ? "icao=ZZZZ\r\nfield elevation=0\r\n" : "{\"format\":\"openfsd airport\",\"version\":1,\"stands\":[{}],\"taxiways\":[");
+    for (i = 0; i * per < n; i++) {
+        buf_puts(b, apt ? "[TAXIWAY " : i ? ",{\"name\":\"" : "{\"name\":\"");
+        buf_putc(b, (char)('A' + i % 26));
+        buf_puts(b, apt ? "]\r\n" : "\",\"lines\":[[");
+        for (k = 0; k < per && i * per + k < n; k++) {
+            double x = k * ft / 364567.0, y = (across ? i / 2 : i) * apart / 364567.0;
+            if (!apt)
+                buf_puts(b, k ? ",[" : "[");
+            sbxt_put_num(b, 1 + (across && i % 2 ? y : x), 1, 7);
+            buf_putc(b, apt ? ' ' : ',');
+            sbxt_put_num(b, 1 + (across && i % 2 ? x : y), 1, 7);
+            buf_puts(b, apt ? "\r\n" : "]");
+        }
+        buf_puts(b, apt ? "" : "]]}");
+    }
+    buf_puts(b, apt ? "" : "]}");
+}
+
+static void refused(slice text, const char *why)
+{
+    sbx_apt a;
+    sbx_issues is;
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_airport_read(text, &a, &is, NULL), -1);
+    T_ASSERT(a.ns == 0 && a.s == NULL);
+    T_EQ_INT((long long)is.n, 1); /* and nothing about what does not matter now */
+    T_ASSERT(is.n > 0 && is.v[0].severity == SBX_ERROR && is.v[0].code == SBX_I_TOO_MUCH && strstr(is.v[0].text, why) != NULL);
+    sbx_issues_free(&is);
+}
+
+/* An airport is refused before it costs anybody much time. */
+static void test_too_much(void)
+{
+    int apt;
+    sbx_apt a;
+    buf b, out;
+    buf_init(&b, SBX_COPY_MAX);
+    buf_init(&out, SBX_FILE_MAX);
+    for (apt = 0; apt < 2; apt++) {
+        T_CASE("as many points as all runways and taxiways can have");
+        buf_reset(&b);
+        ways(&b, apt, (int)SBX_APT_MAX_WAY_POINTS, 1000, 200.0, 200.0, 0);
+        T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, NULL, NULL), 0);
+        T_EQ_INT((long long)a.ns, 10);
+        buf_reset(&out);
+        T_EQ_INT(sbx_airport_write(&a, &out), 0);
+        T_CASE("one more, drawn in the editor");
+        T_EQ_INT(sbx_surface_insert(&a.s[0], 0, a.s[0].pt[1]), 0);
+        T_EQ_INT(sbx_airport_write(&a, &out), SBX_TOO_LARGE);
+        sbx_apt_free(&a);
+        T_CASE("and in a file");
+        buf_reset(&b);
+        ways(&b, apt, (int)SBX_APT_MAX_WAY_POINTS + 1, 1000, 200.0, 200.0, 0);
+        refused(buf_slice(&b), "more than 10000 points");
+        T_CASE("more of them where they cross");
+        buf_reset(&b);
+        ways(&b, apt, 300, 2, 20000.0, 200.0, 1); /* 75 by 75 */
+        refused(buf_slice(&b), "too many places");
+        T_CASE("all in one place");
+        buf_reset(&b);
+        ways(&b, apt, 9000, 1000, 0.5, 0.5, 1);
+        refused(buf_slice(&b), "too many places");
+    }
+    T_CASE("in a scenario");
+    buf_reset(&out);
+    buf_puts(&out, "{\"format\":\"openfsd scenario\",\"version\":1,\"airport\":");
+    buf_reset(&b);
+    ways(&b, 0, 9000, 1000, 0.5, 0.5, 1);
+    buf_put_slice(&out, buf_slice(&b));
+    buf_putc(&out, '}');
+    {
+        sbx_air s;
+        sbx_issues is;
+        sbx_issues_init(&is);
+        T_EQ_INT(sbx_scenario_read(buf_slice(&out), &s, &is, NULL), -1);
+        T_ASSERT(s.own_airport == NULL && s.n == 0 && is.n == 1 && is.v[0].code == SBX_I_TOO_MUCH);
+        sbx_issues_free(&is);
+    }
+    buf_free(&b);
+    buf_free(&out);
 }
 
 void suite_sbx_native(void)
@@ -951,4 +1040,5 @@ void suite_sbx_native(void)
     test_large();
     test_most_points();
     test_limits();
+    test_too_much();
 }

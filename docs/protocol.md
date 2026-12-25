@@ -46,6 +46,7 @@ the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules
 | Rule | Server behavior |
 |---|---|
 | A CR or NUL inside a line (one trailing NUL is tolerated) | `$ER` 004 "Invalid character in packet"; the line is dropped. A bare CR would let a client forge packets to clients that frame on CR. |
+| Callsign at a login | 2 to 10 characters of `A`–`Z`, `0`–`9`, `-` and `_`, but not `SERVER`, `CLIENT`, `FP` or `SWEATBOX` ([the sweatbox's desk](sweatbox.md)): anything else gets `$ER` 002 and is closed |
 | Line longer than the input limit | `$ER` 004 "Line too long", then disconnect |
 | `$CQ`/`$CR` addressed to `*` | Controllers only (VRC uses it for `NEWINFO`); pilots get `$ER` 014 |
 | `$CQ`/`$CR` of type `ATC` or `IP` | Answered by the server only, never relayed between clients |
@@ -2477,6 +2478,11 @@ An aircraft's pitch, bank, and heading are encoded into a single unsigned 32-bit
 #### `FP`
 
 - Callsign reserved for some flightplan transactions.
+
+#### `SWEATBOX`
+
+- Callsign reserved for the desk of the [sweatbox](sweatbox.md): private messages to it are commands. It is online
+  while the sweatbox is switched on.
 
 #### `@94835`
 

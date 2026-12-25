@@ -69,10 +69,18 @@ typedef struct {
     double **along;          /* and the way to each, feet */
     size_t ns;
     int partial;             /* there was too much to look at: some may be missing */
+    size_t pairs;            /* of segments that were near each other: what it took */
 } sbx_meets;
 /* All of them, or only those of surface i (>= 0). 0, or -1 (no memory). */
 int sbx_meets_find(const sbx_apt *a, int i, double reach, sbx_meets *out);
 void sbx_meets_free(sbx_meets *m);
+size_t sbx_way_points(const sbx_apt *a);  /* of all runways and taxiways */
+/* sbx_apt_join; the pairs of all its sweeps are added to *pairs. */
+int sbx_join_pairs(sbx_apt *a, int i, size_t *pairs);
+/* Why an airport is not taken: SBX_APT_MAX_WAY_POINTS, or (points 0) what
+ * sbx_apt_join says. refuse: by a reader, which has nothing else to say then. */
+void sbx_say_too_much(sbx_issues *is, int line, int points);
+void sbx_refuse_too_much(sbx_issues *is, int line, int points);
 
 /* Middle of all points in a robust way (the median): one wrong point does not
  * move it. ways != 0: only of runways and taxiways. */

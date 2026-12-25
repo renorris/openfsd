@@ -15,6 +15,7 @@
 #define SG_ROW 24.0f
 #define SG_SEEN 8
 #define LABEL_W 92.0f
+#define WRAP_LEFT 14.0f   /* a line is broken before the next character would push it out of the box */
 
 /* ---- small things ---------------------------------------------------------------------- */
 
@@ -80,9 +81,11 @@ int edk_init(edk *k, edk_apply apply, void *ud)
     k->was = calloc(1, EDK_TEXT);
     k->tried = calloc(1, EDK_TEXT);
     k->shown = calloc(1, EDK_TEXT);
+    k->wrapped = calloc(1, EDK_TEXT);
+    k->as_is = calloc(1, EDK_TEXT);
     k->sg_sel = -1;
     k->tip_x = -1.0f;
-    if (k->text == NULL || k->was == NULL || k->tried == NULL || k->shown == NULL) {
+    if (k->text == NULL || k->was == NULL || k->tried == NULL || k->shown == NULL || k->wrapped == NULL || k->as_is == NULL) {
         edk_free(k);
         return -1;
     }
@@ -152,6 +155,8 @@ void edk_free(edk *k)
     free(k->was);
     free(k->tried);
     free(k->shown);
+    free(k->wrapped);
+    free(k->as_is);
     memset(k, 0, sizeof *k);
 }
 
@@ -428,7 +433,7 @@ void edk_drop(edk *k)
     k->bubble_until = 0.0;
 }
 
-int edk_pending(edk *k, int (*ours)(int id), void (*fn)(void *ud, int id, unsigned long about, const char *text), void *ud)
+int edk_pending(edk *k, int (*ours)(int id), edk_each fn, void *ud)
 {
     char why[EDK_WHY];
     int i, n = 0;
@@ -439,27 +444,31 @@ int edk_pending(edk *k, int (*ours)(int id), void (*fn)(void *ud, int id, unsign
         else
             i++;
     }
-#define EACH(i_, about_, text_)                      \
+#define EACH(i_, about_, text_, why_)                \
     if (ours == NULL || ours(i_)) {                  \
         n++;                                         \
         if (fn != NULL)                              \
-            fn(ud, (i_), (about_), (text_));         \
+            fn(ud, (i_), (about_), (text_), (why_)); \
     }
     for (i = 0; i < k->nkept; i++)
         if (!(k->ed == k->kept[i].id && k->ed_about == k->kept[i].about)) /* else it is being put right */
-            EACH(k->kept[i].id, k->kept[i].about, k->kept[i].text)
+            EACH(k->kept[i].id, k->kept[i].about, k->kept[i].text, k->kept[i].waits ? "" : k->kept[i].why)
     for (i = 0; i < k->nlate; i++)
-        EACH(k->late[i].id, k->late[i].about, k->late[i].text)
+        EACH(k->late[i].id, k->late[i].about, k->late[i].text, "")
     if (k->ed && (strcmp(k->text, k->was) != 0 || kept_find(k, k->ed, k->ed_about) >= 0))
-        EACH(k->ed, k->ed_about, k->text)
+        EACH(k->ed, k->ed_about, k->text, k->bad ? k->why : "")
 #undef EACH
     return n;
 }
 
-void edk_retype(edk *k, int id, unsigned long about, const char *text)
+void edk_retype(edk *k, int id, unsigned long about, const char *text, const char *refused)
 {
     char why[EDK_WHY];
     int rc;
+    if (refused[0]) { /* it could be taken now, as something else is not there yet: that was not what was wanted */
+        keep(k, id, about, text, refused, 0);
+        return;
+    }
     why[0] = '\0';
     rc = k->apply(k->ud, id, about, text, 1, why, sizeof why);
     if (rc != 0 && strcmp(why, EDK_GONE) != 0)
@@ -656,6 +665,94 @@ static void field_keys(edk *k)
     }
 }
 
+/* Lines that are longer than the box go on in the next one: the blank there becomes a break, so that every
+ * character keeps its place. The break is only for the eye: unwrap takes it back. */
+static void wrap(const struct nk_user_font *f, char *z, float most)
+{
+    size_t i = 0, blank = 0;
+    float w = 0.0f, after = 0.0f; /* of the line, and of what follows its last blank */
+    int have = 0;
+    while (z[i]) {
+        size_t n = 1;
+        float c;
+        while (((unsigned char)z[i + n] & 0xc0u) == 0x80u)
+            n++;
+        if (z[i] == '\n') {
+            w = after = 0.0f;
+            have = 0;
+            i++;
+            continue;
+        }
+        c = f->width(f->userdata, f->height, z + i, (int)n);
+        w += c;
+        after += c;
+        if (z[i] == ' ') {
+            blank = i;
+            have = 1;
+            after = 0.0f;
+        }
+        if (w > most && have) {
+            z[blank] = '\n';
+            w = after;
+            have = 0;
+        }
+        i += n;
+    }
+}
+
+static const char ELL[] = "\xe2\x80\xa6"; /* ... as one glyph */
+
+/* What has no room below is not left out without a word: the last line that is seen ends in dots. */
+static int over_full(const struct nk_user_font *f, char *z, float most, int rows)
+{
+    char *line = z, *next;
+    int i;
+    for (i = 1; i < rows && (next = strchr(line, '\n')) != NULL; i++)
+        line = next + 1;
+    if (i < rows || (next = strchr(line, '\n')) == NULL)
+        return 0;
+    *next = '\0';
+    while (next > line && (gw_text_w(f, line) + gw_text_w(f, ELL) > most || (size_t)(next - z) + sizeof ELL > EDK_TEXT)) {
+        do
+            next--;
+        while (next > line && ((unsigned char)*next & 0xc0u) == 0x80u);
+        *next = '\0';
+    }
+    if ((size_t)(next - z) + sizeof ELL <= EDK_TEXT)
+        memcpy(next, ELL, sizeof ELL);
+    return 1;
+}
+
+/* z was `was` before the field changed it, and that was `text` with breaks: what was not typed gets its blanks back. */
+static void unwrap(char *z, const char *was, const char *text)
+{
+    size_t n = strlen(z), m = strlen(was), i, k;
+    for (i = 0; i < n && i < m && z[i] == was[i]; i++)
+        z[i] = text[i];
+    for (k = 0; k < n - i && k < m - i && z[n - 1u - k] == was[m - 1u - k]; k++)
+        z[n - 1u - k] = text[m - 1u - k];
+}
+
+/* What is copied from such a field has its blanks, too. */
+typedef struct {
+    struct nk_clipboard was;
+    const char *z, *wrapped, *as_is;
+} blanks;
+
+static void copy_blanks(nk_handle h, const char *z, int n)
+{
+    const blanks *b = h.ptr;
+    size_t at = z >= b->z && z < b->z + EDK_TEXT ? (size_t)(z - b->z) : EDK_TEXT;
+    int same = n > 0 && at + (size_t)n < EDK_TEXT && memcmp(b->wrapped + at, z, (size_t)n) == 0;
+    b->was.copy(b->was.userdata, same ? b->as_is + at : z, n);
+}
+
+static void paste_blanks(nk_handle h, struct nk_text_edit *e)
+{
+    const blanks *b = h.ptr;
+    b->was.paste(b->was.userdata, e);
+}
+
 int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *hint, int flags)
 {
     struct nk_context *ctx = k->ctx;
@@ -663,6 +760,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
     const struct nk_user_font *font = flags & EDK_MONO ? k->f.f->mono : k->f.f->ui;
     const edk_kept *no;
     char *text = k->shown;
+    blanks bl;
     int mine = k->ed == id && k->ed_about == k->about, over = edk_over(k, r);
     float pad = ctx->style.edit.padding.x + 1.0f;
     nk_flags fl, how = NK_EDIT_SIG_ENTER;
@@ -703,7 +801,27 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
     }
     nk_style_push_font(ctx, font);
     gw_at(ctx, r);
+    if (flags & EDK_MULTI) {
+        float most = r.w - 2.0f * (ctx->style.edit.padding.x + ctx->style.edit.border) - ctx->style.edit.scrollbar_size.x - WRAP_LEFT;
+        gw_copy(k->as_is, EDK_TEXT, text);
+        wrap(font, text, most);
+        if (!mine && k->to != id && over_full(font, text, most, (int)((r.h - 12.0f) / (font->height + ctx->style.edit.row_padding))))
+            edk_tip(k, r, value);
+        gw_copy(k->wrapped, EDK_TEXT, text);
+        bl.was = ctx->clip;
+        bl.z = text;
+        bl.wrapped = k->wrapped;
+        bl.as_is = k->as_is;
+        ctx->clip.userdata = nk_handle_ptr(&bl);
+        ctx->clip.copy = bl.was.copy != NULL ? copy_blanks : NULL;
+        ctx->clip.paste = bl.was.paste != NULL ? paste_blanks : NULL;
+    }
     fl = sbw_edit(&k->f, id, text, (int)EDK_TEXT, NULL, hint, how);
+    if (flags & EDK_MULTI) {
+        ctx->clip = bl.was;
+        k->again |= strcmp(text, k->wrapped) != 0; /* its lines can be others now */
+        unwrap(text, k->wrapped, k->as_is);
+    }
     nk_style_pop_font(ctx);
     ctx->style.edit = was;
     if (!(fl & NK_EDIT_ACTIVE)) {

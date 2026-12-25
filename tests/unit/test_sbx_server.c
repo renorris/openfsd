@@ -23,7 +23,7 @@
 #include "v2srv/sweatbox.h"
 
 #define SEC 1000000u
-#define MAXCL 8
+#define MAXCL 32
 
 /* CIDs and what their accounts may do: 1000 administrator, 1011 supervisor,
  * 1008 and 1009 instructors, the rest students. */
@@ -1517,6 +1517,61 @@ static void test_operators(void)
     w_free(w);
 }
 
+static void test_desk(void)
+{
+    sw *w = w_new(31);
+    ucl *adm, *imp;
+    tclient fs, f;
+    v2s_sess *s;
+    char line[1024];
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    w_server(w);
+    adm = w_client(w, CID_ADMIN, "ADM", V2_ROLE_ATC, 12, 1);
+    T_CASE("sweatbox desk: nobody logs in with its name, also while it is off");
+    tc_connect(&w->e, &f);
+    tc_send(&w->e, &f, "$IDSWEATBOX:SERVER:88e4:vatSys:3:2:1005:123");
+    tc_send(&w->e, &f, "#AASWEATBOX:SERVER:Mallory:1005:pw:5:100");
+    T_ASSERT(f_expect(w, &f, "$ERserver:", line, sizeof line) && strstr(line, "Callsign invalid") != NULL);
+    tc_close(&f);
+    imp = w_client(w, CID_STU, "SWEATBOX", V2_ROLE_ATC, 5, 0);
+    T_ASSERT(imp->failed && !imp->online);
+    T_ASSERT(desk_of(w) == 0);
+    imp = w_client(w, CID_STU, "SWEATBOX_2", V2_ROLE_ATC, 5, 0);
+    T_ASSERT(imp->online);
+    {   /* nor later */
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_LABEL_SET);
+        m.u.label_set.label = slice_cstr("SWEATBOX");
+        T_EQ_INT(v2c_send(imp->c, &m), 0);
+        run(w, 500);
+        T_ASSERT(imp->online && imp->last_error == V2_EC_LABEL_INVALID);
+        T_EQ_INT(strcmp(v2s_find(w->v, imp->session)->label, "SWEATBOX_2"), 0);
+    }
+    T_EQ_INT(cmd(w, adm, "sweatbox on"), V2_SBX_R_OK);
+    run(w, 500);
+    s = v2s_find(w->v, desk_of(w));
+    T_ASSERT(s != NULL && s->virt != NULL && strcmp(s->label, "SWEATBOX") == 0);
+
+    T_CASE("sweatbox desk: kicked, it is away for a minute, whoever writes to it");
+    login_atc(&w->e, &fs, "EIDW_TWR", CID_STU2, 5);
+    run(w, 500);
+    if (s != NULL)
+        v2s_close(s, V2_UNBIND_LOGOFF, "kicked");
+    run(w, 200);
+    T_ASSERT(desk_of(w) == 0);
+    f_text(w, &fs, "EIDW_TWR", "SWEATBOX", "hello");
+    run(w, 1000);
+    T_ASSERT(desk_of(w) == 0);
+    run(w, 57000);
+    f_text(w, &fs, "EIDW_TWR", "SWEATBOX", "");
+    run(w, 200);
+    T_ASSERT(desk_of(w) == 0);
+    run(w, 5000);
+    T_ASSERT(desk_of(w) != 0);
+    f_close(&fs);
+    w_free(w);
+}
+
 static void test_autosave(void)
 {
     sw *w = w_new(30);
@@ -1843,6 +1898,13 @@ static void test_files(void)
         sb_client *c = sb_client_find(w->v->sbx, ins->session);
         T_ASSERT(c != NULL && !c->storing);
     }
+    ins = w_client(w, CID_INS, "EIDW_I3", V2_ROLE_ATC, 8, 1); /* the same person's next client */
+    run(w, 500);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Big", big, n), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, "too much was stored in a short time") != NULL);
+    T_EQ_INT(put_file(w, in2, V2_SBX_F_AIRPORT, "In time", apt, na), V2_SBX_R_OK); /* another's */
+    run(w, 60000);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Big", big, n), V2_SBX_R_OK);
     free(big);
     free(q);
     free(apt);
@@ -2040,7 +2102,7 @@ static void test_kept(void)
     w_stop(w);
     T_ASSERT(kept_row(w, 0) && kept_row(w, 1) && kept_row(w, 2) && !kept_row(w, 3));
     T_EQ_INT(store_config_get(w->db, "sweatbox.run.00001.00", was, sizeof was), 0);
-    snprintf(now, sizeof now, "sweatbox.rund.00001.%02d.0000", was[0] == '2' ? 50 : 0);
+    snprintf(now, sizeof now, "sweatbox.run%c.00001.00.0000", was[0] == '2' ? 'e' : 'd');
     T_EQ_INT(store_config_set(w->db, now, "{\"format\": 1}"), 0); /* the first is damaged */
     w->cfg.sweatbox_sessions = 1;
     w_server(w);
@@ -2062,11 +2124,24 @@ static void test_kept(void)
     T_ASSERT(!kept_row(w, 1) && kept_row(w, 0) && kept_row(w, 2));
     n = 0;
     T_EQ_INT(store_config_prefix(w->db, "sweatbox.rund.00001.01.", count_rows, &n), 0);
-    T_EQ_INT(store_config_prefix(w->db, "sweatbox.rund.00001.51.", count_rows, &n), 0);
+    T_EQ_INT(store_config_prefix(w->db, "sweatbox.rune.00001.01.", count_rows, &n), 0);
     T_EQ_INT(n, 0);
     T_EQ_INT(cmd(w, ins, "open fourth; airport EIDW Dublin"), V2_SBX_R_OK);
     restart(w);
     T_ASSERT(sessions(w, 2) && kept_row(w, 1) && !kept_row(w, 3));
+
+    T_CASE("sweatbox kept: as many as may run, and a damaged one besides");
+    w->cfg.sweatbox_sessions = V2SRV_SBX_MAX_SESSIONS;
+    restart(w);
+    adm = w_client(w, CID_ADMIN, "ADM3", V2_ROLE_ATC, 12, 1);
+    run(w, 1000);
+    for (i = 2; i < (int)V2SRV_SBX_MAX_SESSIONS; i++) {
+        T_EQ_INT(cmd(w, adm, "open; airport EIDW Dublin"), V2_SBX_R_OK);
+        run(w, 100);
+    }
+    T_EQ_INT((long long)w->v->sbx->nss, V2SRV_SBX_MAX_SESSIONS);
+    restart(w);
+    T_ASSERT(sessions(w, V2SRV_SBX_MAX_SESSIONS) && kept_row(w, 0) && kept_row(w, (int)V2SRV_SBX_MAX_SESSIONS));
     w_free(w);
 }
 
@@ -2200,6 +2275,81 @@ static void test_table(void)
     w_free(w);
 }
 
+/* A scenario whose aircraft all begin with 15 taxi routes. */
+static char *busy(size_t *n)
+{
+    buf b;
+    int i, k;
+    buf_init(&b, V2_SBX_FILE_MAX);
+    buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [");
+    for (i = 0; i < 100; i++) {
+        buf_puts(&b, i > 0 ? ",\n{\"callsign\": \"BSY" : "\n{\"callsign\": \"BSY");
+        buf_put_i64(&b, i);
+        buf_puts(&b, "\", \"type\": \"A320\", \"at\": {\"position\": [53.4229, -6.");
+        buf_put_i64(&b, 2650 + i * 2);
+        buf_puts(&b, "], \"altitude\": 242, \"heading\": 90, \"speed\": 0}, \"do\": [");
+        for (k = 0; k < 15; k++)
+            buf_puts(&b, "\"taxi b a 10r\", ");
+        buf_puts(&b, "\"remarks done\"]}");
+    }
+    buf_puts(&b, "]}\n");
+    T_ASSERT(!b.err);
+    *n = b.len;
+    return b.p;
+}
+
+static void test_busy(void)
+{
+    sw *w = w_new(31);
+    ucl *ins, *two;
+    sb_sess *a, *b;
+    sbx_sim_state st;
+    size_t n, i, left;
+    uint32_t before;
+    char *p = busy(&n);
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    two = w_client(w, CID_INS2, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, two);
+    T_EQ_INT(cmd(w, two, "un"), V2_SBX_R_OK);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "busy.scenario.json", p, n), V2_SBX_R_OK);
+    free(p);
+    T_CASE("sweatbox: the first commands of a large scenario hold up no other session");
+    T_EQ_INT(cmd(w, ins, "open busy; airport eidw; scenario busy"), V2_SBX_R_OK);
+    b = w->v->sbx->ss;
+    a = b->next;
+    T_ASSERT(a != NULL && a->next == NULL);
+    if (sbx_sim_count(a->sim) == 100) {
+        sb_sess *x = a;
+        a = b;
+        b = x;
+    }
+    T_EQ_INT(sbx_sim_count(b->sim), 100);
+    sbx_sim_get_state(a->sim, &st);
+    before = st.elapsed_ms;
+    left = sbx_sim_due(b->sim);
+    for (i = 0; i < 600 && sbx_sim_due(b->sim) > 0; i++) {
+        run(w, 50);
+        T_ASSERT(sbx_sim_due(b->sim) < left || left == 0);
+        left = sbx_sim_due(b->sim);
+    }
+    T_EQ_INT(left, 0);
+    run(w, 1000);
+    sbx_sim_get_state(a->sim, &st);
+    T_ASSERT(st.elapsed_ms - before >= (uint32_t)i * 50u); /* it never stood still */
+    sbx_sim_get_state(b->sim, &st);
+    T_ASSERT(st.paused && st.elapsed_ms == 0);
+    for (i = 0; i < sbx_sim_count(b->sim); i++)
+        T_EQ_STR(sbx_sim_at(b->sim, i)->remarks, "done");
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+    run(w, 2000);
+    sbx_sim_get_state(b->sim, &st);
+    T_ASSERT(st.elapsed_ms >= 1500);
+    w_free(w);
+}
+
 static void test_hostile(void)
 {
     sw *w = w_new(27);
@@ -2299,6 +2449,47 @@ static void test_hostile(void)
         T_ASSERT(ins->online);
     }
 
+    T_CASE("sweatbox: what an account may do is not more with several clients, or after a new login");
+    {
+        ucl *x[3];
+        unsigned long long was = w->v->sbx->st.commands;
+        unsigned k, round;
+        for (round = 0; round < 3; round++) {
+            for (k = 0; k < 3; k++)
+                x[k] = w_client(w, CID_SUP, "MANY", V2_ROLE_ATC, 11, 0);
+            for (i = 0; i < 60; i++)
+                for (k = 0; k < 3; k++) {
+                    v2_msg_init(&m, V2_MSG_SWEATBOX_COMMAND);
+                    m.u.sbx_command.id = (uint32_t)i + 1u;
+                    m.u.sbx_command.line = slice_cstr("sweatbox");
+                    (void)v2c_send(x[k]->c, &m);
+                }
+            run(w, 300);
+            for (k = 0; k < 3; k++)
+                v2c_stop(x[k]->c, w->sm.now);
+        }
+        run(w, 100);
+        T_ASSERT(w->v->sbx->st.commands - was >= 120);
+        T_ASSERT(w->v->sbx->st.commands - was <= 220); /* 120 at once, 30 a second */
+        run(w, 10000);
+        T_ASSERT(w->v->sbx->nacc <= w->v->sbx->ncl); /* and it is not remembered for ever */
+        /* The time they take, too: one client's commands used it up. */
+        x[0] = w_client(w, CID_SUP, "SUP_A", V2_ROLE_ATC, 11, 1);
+        x[1] = w_client(w, CID_SUP, "SUP_B", V2_ROLE_ATC, 11, 1);
+        run(w, 500);
+        T_EQ_INT(cmd(w, x[0], "sweatbox"), V2_SBX_R_OK);
+        T_EQ_INT(cmd(w, x[1], "sweatbox"), V2_SBX_R_OK);
+        T_ASSERT(sb_client_find(w->v->sbx, x[0]->session)->acct == sb_client_find(w->v->sbx, x[1]->session)->acct);
+        sb_client_find(w->v->sbx, x[0]->session)->acct->cmd_us = -SB_CMD_US_BURST;
+        v2c_stop(x[0]->c, w->sm.now);
+        run(w, 100);
+        x[0] = w_client(w, CID_SUP, "SUP_C", V2_ROLE_ATC, 11, 1);
+        k = sbxc_command(x[0]->s, x[0]->c, 0, "sweatbox", w_ms(w));
+        T_EQ_INT(answer(w, x[0], k, 3000), -1);
+        T_EQ_INT(cmd(w, ins, "sweatbox"), V2_SBX_R_OK);
+        T_EQ_INT(answer(w, x[0], k, 3000), V2_SBX_R_OK);
+    }
+
     T_CASE("sweatbox: an upload without a number is refused and holds nothing");
     {
         size_t na;
@@ -2335,9 +2526,11 @@ void suite_sbx_server(void)
     test_operators();
     test_files();
     test_restart();
+    test_desk();
     test_autosave();
     test_kept();
     test_table();
+    test_busy();
     test_hostile();
     test_chat();
     test_library();

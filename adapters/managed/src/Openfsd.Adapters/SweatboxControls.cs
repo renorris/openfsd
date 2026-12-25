@@ -13,7 +13,7 @@ namespace Openfsd.Adapters
 {
     internal static unsafe class SbxNative
     {
-        public const int WM_DESTROY = 2, WM_NOTIFY = 0x4E, WM_COMMAND = 0x111, WM_CONTEXTMENU = 0x7B, WM_GETOBJECT = 0x3D, WM_GETMINMAXINFO = 0x24, WM_SETREDRAW = 0xB, WM_QUIT = 0x12,
+        public const int WM_DESTROY = 2, WM_ACTIVATE = 6, WM_NOTIFY = 0x4E, WM_COMMAND = 0x111, WM_CONTEXTMENU = 0x7B, WM_GETOBJECT = 0x3D, WM_GETMINMAXINFO = 0x24, WM_SETREDRAW = 0xB, WM_QUIT = 0x12,
             WM_LBUTTONDOWN = 0x201, WM_LBUTTONDBLCLK = 0x203, WM_DPICHANGED = 0x2E0, WM_REFLECT = 0x2000;
 
         [StructLayout(LayoutKind.Sequential)]

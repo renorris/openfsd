@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "sweatbox/aptdat.h"
+#include "sweatbox/geom.h"
 #include "sweatbox/nformat.h"
 #include "sweatbox/types.h"
 
@@ -92,6 +93,8 @@ typedef struct {
     sbx_apt *a;
     int memory;              /* there was not enough */
     int full;
+    int much, much_line;     /* more than an airport may have: it is not taken */
+    size_t points;           /* of runways and taxiways */
 } airport;
 
 static sbx_surface *add(airport *r, int tok, sbx_kind kind, const char *name, const char *name2)
@@ -120,6 +123,11 @@ static void add_points(airport *r, sbx_surface *s, int tok, const char *what)
             continue;
         if (s->npt >= max) {
             nj_say(r->d, SBX_ERROR, i, "it has more than %u points: the rest was left out.", SBX_APT_MAX_POINTS);
+            return;
+        }
+        if (++r->points > SBX_APT_MAX_WAY_POINTS) {
+            r->much_line = nj_line(r->d, i);
+            r->much = r->full = 1;
             return;
         }
         if (sbx_surface_insert(s, s->npt, p) != 0)
@@ -519,12 +527,13 @@ int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
             if (is_object(d, i, lists[k].what))
                 lists[k].read(&r, i);
     }
-    if (at[PAVEMENT] >= 0 && !r.memory)
+    if (at[PAVEMENT] >= 0 && !r.memory && !r.much)
         read_pavement(&r, at[PAVEMENT]);
     snprintf(d->where, sizeof d->where, "airport");
     /* where they meet is not in the file */
-    if (!r.memory && sbx_apt_join(a, -1) < 0)
-        r.memory = 1;
+    k = r.memory || r.much ? 0 : sbx_apt_join(a, -1);
+    r.much |= k == SBX_TOO_LARGE ? 2 : 0;
+    r.memory |= k == -1;
     if (at[VARIATION] < 0 || read_variation(d, at[VARIATION], &a->magvar) != 0)
         a->magvar = nf_model_variation(a);
     else
@@ -535,9 +544,12 @@ out:
         r.memory = 1;
     buf_free(&x);
     buf_free(&inner);
-    if (!r.memory)
+    if (!r.memory && !r.much)
         return 0;
-    ISSUE_MEMORY(d->is);
+    if (r.memory)
+        ISSUE_MEMORY(d->is);
+    else
+        sbx_refuse_too_much(d->is, r.much_line, r.much == 1);
     sbx_apt_free(a);
     return -1;
 }

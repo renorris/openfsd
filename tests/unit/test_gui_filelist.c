@@ -68,6 +68,10 @@ static void test_paths(void)
     T_EQ_INT((int)fl_dir_part("sub\\di", 1), 4);
     T_ASSERT(fl_name_ok("EIDW easy.scenario.json") && !fl_name_ok("a/b") && !fl_name_ok("") && !fl_name_ok("x.") &&
           !fl_name_ok("NUL") && !fl_name_ok("con.apt") && fl_name_ok("cone.apt") && !fl_name_ok("what?"));
+    T_EQ_INT(fl_fit("tower.scenario.json", "tower.scenario.json", ".scenario.json .air"), 3);
+    T_EQ_INT(fl_fit("tower.scenario.json", "TOWER", ".scenario.json .air"), 2);
+    T_EQ_INT(fl_fit("tower 2.scenario.json", "tower", ".scenario.json .air"), 1);
+    T_EQ_INT(fl_fit("my-tower.scenario.json", "tower", ".scenario.json .air"), 0);
     T_ASSERT(fl_has("EIDW.apt", "idw") && fl_has("x", "") && !fl_has("EIDW", "idwx"));
 }
 

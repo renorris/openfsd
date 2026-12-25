@@ -13,6 +13,7 @@
 #include "sweatbox/types.h"
 
 #define ROUNDS 16
+#define PAIRS 100000u /* nor after that many pairs (sbx_join_pairs); the most that a real airport needs is 38000 */
 
 /* ---- points that need not be said ---------------------------------------------- */
 
@@ -137,9 +138,10 @@ static int keep_beside(lean *l, size_t i, size_t k, int step)
 }
 
 /* Compare what reading would make of it, and keep what did not come back. Where
- * two lines cross depends on their points, so those are tried first. Returns how
- * many surfaces are not the same yet. */
-static int restore(lean *l, const sbx_apt *back)
+ * two lines cross depends on their points, so those are tried first; whole: a
+ * line that is not the same keeps all of its points. Returns how many surfaces
+ * are not the same yet. */
+static int restore(lean *l, const sbx_apt *back, int whole)
 {
     size_t i, k, n, at = 0;
     int differ = 0, kept = 0;
@@ -164,7 +166,7 @@ static int restore(lean *l, const sbx_apt *back)
                 break;
             }
         }
-        if ((other || n < b->npt || k < s->npt) && !missing) {
+        if (missing ? whole : other || n < b->npt || k < s->npt) {
             memset(l->drop[i], 0, s->npt);
             kept++;
             missing = 1;
@@ -190,11 +192,12 @@ static int restore(lean *l, const sbx_apt *back)
     return differ;
 }
 
-/* 0 or -1. */
+/* 0, SBX_TOO_LARGE or -1. */
 static int lean_make(lean *l, const sbx_apt *a)
 {
     size_t i, k;
-    int round, differ = 1;
+    int round, added, differ = 1, rc = -1;
+    size_t pairs = 0;
     memset(l, 0, sizeof *l);
     if (sbx_apt_copy(&l->a, a) != 0)
         return -1;
@@ -203,8 +206,9 @@ static int lean_make(lean *l, const sbx_apt *a)
             l->a.s[i].pt[k] = sbxt_round_pt(l->a.s[i].pt[k]);
     l->drop = calloc(l->a.ns + 1u, sizeof *l->drop);
     l->state = calloc(l->a.ns + 1u, sizeof *l->state);
-    if (l->drop == NULL || l->state == NULL || sbx_apt_join(&l->a, -1) < 0)
+    if (l->drop == NULL || l->state == NULL || (rc = sbx_apt_join(&l->a, -1)) < 0)
         goto fail;
+    rc = -1;
     for (i = 0; i < l->a.ns; i++) {
         if (!is_way(&l->a.s[i]))
             continue;
@@ -215,13 +219,17 @@ static int lean_make(lean *l, const sbx_apt *a)
     }
     if (find_crossings(l) != 0)
         goto fail;
-    for (round = 0; round < ROUNDS && differ > 0; round++) {
+    for (round = 0; round < ROUNDS && differ > 0 && pairs < PAIRS; round++) {
         sbx_apt back;
         if (without(l, &back) != 0)
             goto fail;
-        differ = sbx_apt_join(&back, -1) < 0 ? -1 : restore(l, &back);
+        added = sbx_join_pairs(&back, -1, &pairs);
+        if (added >= 0)
+            differ = restore(l, &back, round >= ROUNDS / 3);
         sbx_apt_free(&back);
-        if (differ < 0)
+        if (added == SBX_TOO_LARGE)
+            break;
+        if (added < 0)
             goto fail;
     }
     if (differ > 0) /* all of them, then */
@@ -231,7 +239,7 @@ static int lean_make(lean *l, const sbx_apt *a)
     return 0;
 fail:
     lean_free(l);
-    return -1;
+    return rc;
 }
 
 /* ---- airport ------------------------------------------------------------------ */
@@ -407,8 +415,9 @@ int nf_put_airport(const sbx_apt *a, buf *b)
     lean l;
     int *order;
     size_t i, k, from;
-    if (lean_make(&l, a) != 0)
-        return -1;
+    int rc = lean_make(&l, a);
+    if (rc != 0)
+        return rc;
     order = malloc((l.a.ns + 1u) * sizeof *order);
     if (order == NULL || sbxt_order(&l.a, order) != 0) {
         free(order);
@@ -624,6 +633,7 @@ static void put_aircraft(const sbx_acdef *d, buf *b)
 int nf_put_scenario(const sbx_air *a, buf *b)
 {
     size_t i;
+    int rc;
     nj_open_in(b, '{');
     nj_put_text(b, "format", NF_SCENARIO);
     nj_put_number(b, "version", SBX_NATIVE_VERSION, 0);
@@ -631,8 +641,8 @@ int nf_put_scenario(const sbx_air *a, buf *b)
         nj_put_text(b, "title", a->title);
     if (a->own_airport != NULL) {
         nj_key(b, "airport");
-        if (nf_put_airport(a->own_airport, b) != 0)
-            return -1;
+        if ((rc = nf_put_airport(a->own_airport, b)) != 0)
+            return rc;
     } else if (a->airport[0] != '\0') {
         nj_put_text(b, "airport", a->airport);
     }

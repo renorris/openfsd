@@ -604,6 +604,18 @@ static void go_back(airtab *t)
     t->wide_view = 0;
 }
 
+static void new_here(airtab *t, const aed_spot *s, struct nk_rect at)
+{
+    char why[AED_WHY];
+    if (aed_new_at(&t->e, s, why, sizeof why) != 0) {
+        air_refuse(t, at, why);
+        return;
+    }
+    t->at_new = 0;
+    t->reveal = 1;
+    t->panel = AIR_ONE;
+}
+
 /* ---- the mouse --------------------------------------------------------------------------------------- */
 
 static void menu_on_map(airtab *t, const sbc_mouse *m)
@@ -616,6 +628,7 @@ static void menu_on_map(airtab *t, const sbc_mouse *m)
     gm_str g;
     long row = aed_hit(e, sbc_pt(t->c, m->at), feet(t, GRAB));
     t->menu_at = sbc_pt(t->c, m->at);
+    t->menu_xy = nk_rect((float)m->at.x, (float)m->at.y, 1.0f, 1.0f);
     memset(it, 0, sizeof it);
     if (row >= 0) {
         if (!aed_marked(e, (size_t)row))
@@ -684,11 +697,8 @@ static void pointer(airtab *t)
             if (aed_hit(e, at, tol) >= 0) {
                 t->panel = AIR_ONE;
                 edk_focus(&t->k, AF_ONE + AED_C_CALLSIGN);
-            } else if (e->apt != NULL && aed_new_at(e, &s) == 0) {
-                t->at_new = 0;
-                t->reveal = 1;
-                t->panel = AIR_ONE;
-            }
+            } else if (e->apt != NULL)
+                new_here(t, &s, nk_rect((float)m.at.x, (float)m.at.y, 1.0f, 1.0f));
         } else if (aed_hit(e, at, tol) >= 0) {
             t->back_col = -1;
             if (t->panel != AIR_MANY && t->panel != AIR_PROBLEMS)
@@ -842,21 +852,20 @@ void air_map(airtab *t, struct nk_rect r)
     i = edk_picked(k, AO_MAP);
     if (i == AM_NEW_HERE) {
         aed_spot s = aed_spot_at(&t->e, t->menu_at, feet(t, GRAB), 0);
-        if (aed_new_at(&t->e, &s) == 0) {
-            t->at_new = 0;
-            t->reveal = 1;
-            t->panel = AIR_ONE;
-        }
+        new_here(t, &s, t->menu_xy);
     } else if (i == AM_PASTE) {
-        char why[AED_WHY];
+        char why[AED_WHY] = "Only one aircraft can be put there.";
         aed_spot s = aed_spot_at(&t->e, t->menu_at, feet(t, GRAB), 0);
+        int no;
         aed_seal(&t->e);
         if (s.at == SBX_AT_PARKING)
-            (void)aed_place_stand(&t->e, s.name, why, sizeof why);
+            no = aed_place_stand(&t->e, s.name, why, sizeof why);
         else if (s.at == SBX_AT_FINAL)
-            (void)aed_place_final(&t->e, s.name, s.nm, 0.0, why, sizeof why);
+            no = aed_place_final(&t->e, s.name, s.nm, 0.0, why, sizeof why);
         else
-            (void)aed_place_at(&t->e, t->menu_at);
+            no = aed_place_at(&t->e, t->menu_at);
+        if (no != 0)
+            air_refuse(t, t->menu_xy, why);
         aed_seal(&t->e);
     } else if (i > 0) {
         if (i == AM_EDIT) {

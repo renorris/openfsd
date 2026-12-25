@@ -267,3 +267,14 @@ int fl_has(const char *name, const char *typed)
     }
     return 0;
 }
+
+int fl_fit(const char *name, const char *typed, const char *exts)
+{
+    size_t n = strlen(typed), len = strlen(name), i;
+    if (n > len)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (low(name[i]) != low(typed[i]))
+            return 0;
+    return n == len ? 3 : fl_ext(name, exts) == len - n ? 2 : 1;
+}
