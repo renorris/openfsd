@@ -11,6 +11,7 @@
 #include "core/buf.h"
 #include "gui/adapters.h"
 #include "gui/clistat.h"
+#include "gui/mapstat.h"
 #include "gui/request.h"
 #include "gui/settings.h"
 #include "gui/update.h"
@@ -378,6 +379,13 @@ static void test_requests(void)
     T_ASSERT(n > 0 && greq_parse(&q, z, (size_t)n) == 0 && q.kind == GREQ_LAUNCH);
     T_EQ_STR(q.id, "vrc");
     T_EQ_INT(greq_format(&r, z, 5), -1);
+    /* the client's own windows */
+    T_ASSERT(request(&q, "launch sweatbox\n") == 0 && q.kind == GREQ_LAUNCH);
+    T_EQ_STR(q.id, "sweatbox");
+    T_EQ_INT(greq_window(q.id), GUI_WIN_SWEATBOX);
+    T_EQ_INT(request(&q, "launch map\n"), 0);
+    T_EQ_INT(greq_window(q.id), GUI_WIN_MAP);
+    T_EQ_INT(greq_window("vrc"), -1);
     /* a link that does not work still opens the page that says so */
     T_EQ_INT(request(&q, "join https://x"), 0);
     T_ASSERT(q.kind == GREQ_JOIN && q.link[0] == '\0');
