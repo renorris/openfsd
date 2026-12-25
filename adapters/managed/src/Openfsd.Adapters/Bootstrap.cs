@@ -230,6 +230,8 @@ namespace Openfsd.Adapters
             if (gate == null || Interlocked.Exchange(ref lost, 1) != 0)
                 return;
             error = NetText.TakenOut(host.ClientName);
+            var ui = host.Session.Ui;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             host.Log.Write("something else in this process took the hooks of " + gate + " away; the client ends");
             try
             {
@@ -245,7 +247,11 @@ namespace Openfsd.Adapters
                 System.Diagnostics.Process.GetCurrentProcess().Kill();
             }
             host.Fail("a gate was taken away");
-            Leave("the client ends", restarter, 1000, () => restarter.End(error));
+            Leave("the client ends", restarter, 1000, () =>
+            {
+                Heard(ui, 1000 - (int)clock.ElapsedMilliseconds);
+                restarter.End(error);
+            });
             // Whoever took them may not be done yet. Until the process is gone:
             for (bool noted = false; ; Thread.Sleep(100))
                 try
@@ -260,6 +266,24 @@ namespace Openfsd.Adapters
                 catch (Exception e) when (!(e is ThreadAbortException))
                 {
                 }
+        }
+
+        // The glue has told the client that it is offline, by a message to the thread of its windows. Until that
+        // has been handled, or for so long: the thread may be busy, or stuck.
+        private void Heard(SynchronizationContext ui, int ms)
+        {
+            if (ui == null || ms <= 0)
+                return;
+            var heard = new ManualResetEventSlim(); // not disposed: its turn may come later
+            try
+            {
+                ui.Post(_ => heard.Set(), null);
+                heard.Wait(ms);
+            }
+            catch (Exception e) // the thread has ended, for one; whatever it is, the client ends
+            {
+                host.Log.Write("the client's windows: " + e.Message);
+            }
         }
 
         private void Restart(ClientRestarter restarter)

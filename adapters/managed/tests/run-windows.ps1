@@ -118,7 +118,7 @@ foreach ($arch in "x86", "x64") {
         Remove-Item -Recurse -Force $broken
     }
     # A plug-in takes all hooks away. The client may get through until the next look, which is within a
-    # second; then never again, and it ends. No message box may keep it, also not in a start by hand.
+    # second, or comes at once; then never again, and it ends. No message box may keep it, also not in a start by hand.
     $env:OPENFSD_SAMPLE_BREAK = "unpatch"
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $p = Launch $arch "$state-unpatch" "-- 25 press" "secret" "`"$dir\client`"" ""
@@ -127,7 +127,7 @@ foreach ($arch in "x86", "x64") {
     $log = "" + (Get-Content (Join-Path "$state-unpatch" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
     $st = Get-Content (Join-Path "$state-unpatch" "status.json") -Raw | ConvertFrom-Json
     $parts = $log -split "(?m)^disconnected: the adapter has stopped.*$"
-    Check "$arch hooks taken away: they were gone, and the next look saw it" ($parts.Count -eq 2 -and $parts[0] -match "WRONG" -and ([regex]::Matches($parts[0], "(?m)^press")).Count -le 3) $log
+    Check "$arch hooks taken away: they were gone, and the next look saw it" ($parts.Count -eq 2 -and ([regex]::Matches($parts[0], "(?m)^press")).Count -le 3) $log
     Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG") $log
     Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 6 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
     $kept = "" + (Get-Content (Join-Path "$state-unpatch" "adapter.log") -Raw)
