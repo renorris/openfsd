@@ -67,7 +67,7 @@ static void read_airlines(nj_doc *d, int tok, const char *what, char *out, size_
     int i, bad = 0;
     if (nj_array(d, tok, what) != 0)
         return;
-    buf_init(&b, SBX_FILE_MAX);
+    buf_init(&b, NJ_TEXT_MAX);
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
         if (d->t[i].kind != JSON_STRING) {
             bad++;
@@ -137,10 +137,10 @@ static void read_runway(airport *r, int tok)
     sbx_surface *s;
     double v;
     buf x, inner[2], ends;
-    buf_init(&x, SBX_FILE_MAX);
-    buf_init(&ends, SBX_FILE_MAX);
-    buf_init(&inner[0], SBX_FILE_MAX);
-    buf_init(&inner[1], SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
+    buf_init(&ends, NJ_TEXT_MAX);
+    buf_init(&inner[0], NJ_TEXT_MAX);
+    buf_init(&inner[1], NJ_TEXT_MAX);
     where(d, "runway", "");
     nj_members(d, tok, "a runway", names, COUNT(names), at, &x);
     if (at[0] < 0 || d->t[at[0]].kind != JSON_ARRAY || d->t[at[0]].size != 2) {
@@ -199,7 +199,7 @@ static void read_taxiway(airport *r, int tok)
     char name[SBX_NAME_MAX + 1];
     double width = 0;
     buf x;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "taxiway", "");
     nj_members(d, tok, "a taxiway", names, COUNT(names), at, &x);
     if (read_name(d, at[0], tok, "taxiway", name, sizeof name) != 0)
@@ -243,7 +243,7 @@ static void read_hold(airport *r, int tok)
     sbx_pt p;
     sbx_surface *s;
     buf x;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "hold", "");
     nj_members(d, tok, "a hold", names, COUNT(names), at, &x);
     if (read_name(d, at[0], tok, "hold", name, sizeof name) == 0) {
@@ -274,7 +274,7 @@ static void read_stand(airport *r, int tok)
     sbx_pt p;
     sbx_surface *s;
     buf x;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "stand", "");
     nj_members(d, tok, "a stand", names, COUNT(names), at, &x);
     if (read_name(d, at[0], tok, "stand", name, sizeof name) == 0) {
@@ -446,8 +446,8 @@ int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
     r.d = d;
     r.a = a;
     sbx_apt_init(a);
-    buf_init(&x, SBX_FILE_MAX);
-    buf_init(&inner, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
+    buf_init(&inner, NJ_TEXT_MAX);
     snprintf(d->where, sizeof d->where, "airport");
     if (nj_members(d, root, "it", names, COUNT_, at, &x) != 0)
         goto out;
@@ -533,7 +533,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         nj_say(d, SBX_ERROR, obj, "\"at\" is missing: left out.");
         return -1;
     }
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     if (nj_members(d, tok, "\"at\"", names, COUNT(names), at, &x) != 0)
         return -1;
     nj_nest(extra, "at", &x);
@@ -605,7 +605,7 @@ static void read_plan(nj_doc *d, int tok, sbx_acdef *a, buf *extra)
     buf x;
     if (tok < 0)
         return;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     if (nj_members(d, tok, "\"plan\"", names, COUNT(names), at, &x) == 0) {
         if (nj_word(d, at[0], "\"rules\"", nf_rules, NF_RULES, &k) == 0)
             a->rules = nf_rule_letters[k];
@@ -675,7 +675,7 @@ static void read_aircraft(nj_doc *d, int tok, sbx_air *s, int *full)
     double v;
     buf x;
     sbx_acdef_init(&a);
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "aircraft", "");
     nj_members(d, tok, "an aircraft", names, COUNT_, at, &x);
     if (read_heading(d, tok, at, COUNT_, s, full))
@@ -738,7 +738,7 @@ int nf_read_scenario(nj_doc *d, sbx_air *a)
     int at[COUNT_], i, full = 0;
     buf x;
     sbx_air_init(a);
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     snprintf(d->where, sizeof d->where, "scenario");
     nj_members(d, 0, "it", names, COUNT_, at, &x);
     nj_text(d, at[TITLE], "\"title\"", a->title, sizeof a->title);

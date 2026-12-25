@@ -27,6 +27,11 @@
 #define SBX_NATIVE_VERSION 1
 #define SBX_AIRPORT_EXT ".airport.json"
 #define SBX_SCENARIO_EXT ".scenario.json"
+/* What the functions here read of openfsd's formats. More than a file can have
+ * (SBX_FILE_MAX, which whoever opens or receives one checks), so that a copy of
+ * unsaved work comes back whatever its size. */
+#define SBX_COPY_MAX (8u * SBX_FILE_MAX)
+#define SBX_TOO_LARGE (-2)
 
 typedef enum {
     SBX_FMT_UNKNOWN = 0,
@@ -40,9 +45,13 @@ sbx_format sbx_format_of(slice text);
 /* An airport from either format. As sbx_apt_read; -1 also for a newer version
  * than this reader's (the issue says so). *fmt may be NULL. */
 int sbx_airport_read(slice text, sbx_apt *a, sbx_issues *issues, sbx_format *fmt);
-/* openfsd's format, canonical. 0, or -1 (no memory, over SBX_FILE_MAX). A runway
- * or taxiway with fewer than two points, or a stand without a place, is not
- * written: it is not there yet. */
+/* openfsd's format, canonical. 0, SBX_TOO_LARGE when it is more than `out` can
+ * take (its limit: SBX_FILE_MAX for a file, SBX_COPY_MAX for a copy), or -1: no
+ * memory, nothing else. When not 0, out is as long as it was and has its error
+ * set. What would be larger than SBX_FILE_MAX in the usual layout is written with
+ * one aircraft, stand or taxiway to a line and without blanks between the values.
+ * A runway or taxiway with fewer than two points, or a stand without a place, is
+ * not written: it is not there yet. */
 int sbx_airport_write(const sbx_apt *a, buf *out);
 
 /* A scenario from either format, not resolved yet (sbx_air_resolve) as far as

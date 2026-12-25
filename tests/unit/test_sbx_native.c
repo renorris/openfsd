@@ -652,12 +652,103 @@ static void test_details(void)
         free(s.briefing);
         s.briefing = big;
         out.len = 5;
-        T_EQ_INT(sbx_scenario_write(&s, &out), -1);
+        T_EQ_INT(sbx_scenario_write(&s, &out), SBX_TOO_LARGE);
         T_EQ_INT(out.len, 5);
     }
     sbx_air_free(&s);
     sbx_issues_free(&is);
     buf_free(&out);
+}
+
+/* What does not fit in the usual layout, and what does not fit in a file at all. */
+static void test_large(void)
+{
+    static const char *const plan = "\"plan\": {\"rules\": \"IFR\", \"from\": \"EIDW\", \"to\": \"EGLL\", \"altitude\": 24000, "
+                                    "\"route\": \"NUGRA1A NUGRA L10 HON UL9 STRUMBLE UN14 VAPID M17 VATRY\", \"remarks\": \"/V/ student one\"}";
+    int round;
+    T_CASE("one record to a line when it is large");
+    for (round = 0; round < 3; round++) {
+        /* 2: more than a file can hold, as a copy of unsaved work may be */
+        const int n = round == 0 ? 2000 : 3990, times = round == 2 ? 6 : 1;
+        buf b, out, again;
+        sbx_air a, c;
+        sbx_issues is;
+        size_t k, lines = 0, longest = 0, from = 0;
+        int i, j;
+        sbx_issues_init(&is);
+        buf_init(&b, SBX_COPY_MAX);
+        buf_init(&out, SBX_FILE_MAX);
+        buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"title\": \"Many, so: many\", \"airport\": {\"format\": "
+                     "\"openfsd airport\", \"version\": 1, \"icao\": \"EIDW\", \"elevation\": 242, \"taxiways\": [{\"name\": \"A\", "
+                     "\"lines\": [[[53.42, -6.27], [53.43, -6.28]], [[53.44, -6.27], [53.45, -6.28]]]}], \"stands\": [{\"name\": "
+                     "\"1\", \"at\": [53.42, -6.27]}, {\"name\": \"2\", \"at\": [53.421, -6.27]}]}, \"aircraft\": [");
+        for (i = 0; i < n; i++) {
+            char z[64];
+            snprintf(z, sizeof z, "%s{\"callsign\": \"EIN%04d\", \"type\": \"A320\", ", i ? ", " : "", i);
+            buf_puts(&b, z);
+            snprintf(z, sizeof z, "\"at\": {\"stand\": \"%d\"}, ", i % 2 + 1);
+            buf_puts(&b, z);
+            buf_puts(&b, plan);
+            for (j = 1; j < times; j++) { /* longer than a file by what it does not know */
+                snprintf(z, sizeof z, ", \"x%d\": \"", j);
+                buf_puts(&b, z);
+                buf_puts(&b, "one, two: three and more of that, up to a hundred characters or so, so that it all gets larger, and so on");
+                buf_putc(&b, '"');
+            }
+            buf_putc(&b, '}');
+        }
+        buf_puts(&b, "]}");
+        T_ASSERT(!b.err && (round != 2 || b.len > 2u * SBX_FILE_MAX));
+        T_EQ_INT(sbx_scenario_read(buf_slice(&b), &a, &is, NULL), 0);
+        T_EQ_INT(is.n, 0);
+        if (round == 2) {
+            T_EQ_INT(sbx_scenario_write(&a, &out), SBX_TOO_LARGE);
+            T_ASSERT(out.len == 0 && out.err);
+            buf_free(&out);
+            buf_init(&out, SBX_COPY_MAX);
+        }
+        T_EQ_INT(sbx_scenario_write(&a, &out), 0);
+        T_ASSERT(out.len > 0 && out.len <= out.limit);
+        for (k = 0; k < out.len; k++) {
+            if (out.p[k] == '\n') {
+                longest = k - from > longest ? k - from : longest;
+                from = k + 1u;
+                lines++;
+            }
+        }
+        if (round == 0)
+            T_ASSERT(lines > 3u * (size_t)n && memcmp(out.p, "{\n  \"format\": ", 14) == 0);
+        else
+        T_ASSERT(lines > (size_t)n + 10u && lines < (size_t)n + 40u && longest < 1000u);
+        T_EQ_INT(sbx_scenario_read(buf_slice(&out), &c, &is, NULL), 0);
+        T_ASSERT(is.n == 0 && sbx_air_equal(&a, &c));
+        buf_init(&again, out.limit);
+        T_EQ_INT(sbx_scenario_write(&c, &again), 0);
+        T_ASSERT(again.len == out.len && memcmp(again.p, out.p, out.len) == 0);
+        sbx_air_free(&a);
+        sbx_air_free(&c);
+        buf_free(&b);
+        buf_free(&out);
+        buf_free(&again);
+        sbx_issues_free(&is);
+    }
+    T_CASE("larger than anything that is read");
+    {
+        char *big = malloc(SBX_COPY_MAX + 1u);
+        sbx_issues is;
+        sbx_air a;
+        sbx_issues_init(&is);
+        if (big != NULL) {
+            memset(big, ' ', SBX_COPY_MAX + 1u);
+            memcpy(big, "{\"format\": \"openfsd scenario\"}", 30);
+            T_EQ_INT(sbx_scenario_read(slice_make(big, SBX_COPY_MAX), &a, &is, NULL), 0);
+            sbx_air_free(&a);
+            T_EQ_INT(sbx_scenario_read(slice_make(big, SBX_COPY_MAX + 1u), &a, &is, NULL), -1);
+            T_ASSERT(has_text(&is, "too large"));
+        }
+        free(big);
+        sbx_issues_free(&is);
+    }
 }
 
 /* The most points a surface can have, and one more. */
@@ -761,6 +852,7 @@ void suite_sbx_native(void)
     test_refused();
     test_unknown();
     test_details();
+    test_large();
     test_most_points();
     test_limits();
 }

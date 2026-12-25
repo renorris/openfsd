@@ -488,7 +488,7 @@ int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
     int rc = 0;
     char *mem;
     sbx_apt_init(a);
-    mem = sbxt_load(text, &n, issues);
+    mem = sbxt_load(text, SBX_FILE_MAX, &n, issues);
     if (mem == NULL)
         return -1;
     memset(&r, 0, sizeof r);
