@@ -1320,9 +1320,10 @@ void v2s_sbx_free(v2srv *v)
         b->ss = ss->next;
         sb_sess_free(ss);
     }
-    while (b->writes != NULL) { /* never begun */
-        sb_job *j = b->writes;
-        b->writes = j->next;
+    while (b->writes.first != NULL || b->reads.first != NULL) { /* never begun */
+        sb_lane *l = b->writes.first != NULL ? &b->writes : &b->reads;
+        sb_job *j = l->first;
+        l->first = j->next;
         sb_job_free(j);
     }
     free(b->cl);

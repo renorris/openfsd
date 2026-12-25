@@ -1494,6 +1494,17 @@ static void test_files(void)
     }
     T_EQ_INT((long long)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->used, 1);
 
+    T_CASE("sweatbox files: two at the same time");
+    {
+        uint32_t a1 = sbxc_upload(ins->s, ins->c, V2_SBX_F_AIRPORT, "One", big, n, w_ms(w)), a2;
+        a2 = sbxc_upload(in2->s, in2->c, V2_SBX_F_AIRPORT, "Two", apt, na, w_ms(w));
+        T_EQ_INT(answer(w, in2, a2, 20000), V2_SBX_R_OK);
+        T_EQ_INT(answer(w, ins, a1, 20000), V2_SBX_R_OK);
+        T_ASSERT(w->v->sbx->reads.first == NULL && !w->v->sbx->reads.busy && !w->v->sbx->writes.busy);
+        T_EQ_INT(cmd(w, ins, "rm airport one"), V2_SBX_R_OK);
+        T_EQ_INT(cmd(w, in2, "rm airport two"), V2_SBX_R_OK);
+    }
+
     T_CASE("sweatbox files: the share of an account, and of everyone");
     w->v->cfg.sweatbox_lib_mb = 1;
     T_EQ_INT(put_file(w, in2, V2_SBX_F_AIRPORT, "Q1", apt, na), V2_SBX_R_ERROR);
