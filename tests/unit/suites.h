@@ -73,6 +73,7 @@
     X(sbx_obey)          \
     X(sbx_fly)          \
     X(sbx_life)        \
+    X(sbx_due)         \
     X(adapter_window)   \
     X(adapter_native)
 

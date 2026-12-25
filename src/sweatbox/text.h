@@ -22,6 +22,13 @@
  * in issues: over SBX_FILE_MAX, a NUL in it (not text), or no memory. */
 char *sbxt_load(slice in, size_t *n, sbx_issues *issues);
 
+/* Bytes of the UTF-8 character at s, 0 when there is none (RFC 3629). */
+size_t sbxt_char(slice s);
+/* UTF-8, and no control characters but tabs and line ends. */
+int sbxt_is_text(slice s);
+/* After snprintf into cap bytes: no part of a character is left at the end. */
+void sbxt_mend(char *text, size_t cap);
+
 /* The next line, also an empty one, without its end (LF, CRLF or CR). 0: none left. */
 int sbxt_line(slice *rest, slice *line);
 slice sbxt_trim(slice s);                       /* blanks and tabs at both ends */

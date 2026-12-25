@@ -31,7 +31,7 @@
 #include "sweatbox/internal.h"
 
 #define SAVE_HEAD "openfsd sweatbox session "
-#define SAVE_VERSION 1
+#define SAVE_VERSION 2 /* 1 was never in a release */
 #define FAR_OUT 1e9 /* ft: more than all the way round. An airport's file can have a point anywhere */
 #define MS_MAX 3000000000u /* 34 days */
 #define ID_MAX 1000000000u
@@ -205,6 +205,8 @@ static void take_text(io *f, const char *key, slice s, char *v, size_t cap, int 
         v[n++] = (char)(unsigned char)b;
     }
     v[n] = '\0';
+    if (!sbxt_is_text(slice_make(v, n))) /* what was written as %E9 */
+        wrong(f, key);
 }
 
 static void f_str(io *f, const char *key, char *v, size_t cap)
@@ -254,6 +256,7 @@ static void f_pt(io *f, const char *lat, const char *lon, sbx_pt *p)
 static void rec_state(io *f, state *st, uint32_t *next_id)
 {
     f_u32(f, "ms", &st->ms, MS_MAX);
+    f_int(f, "open", &st->open, 0, 1);
     f_u64(f, "rng", &st->rng);
     f_u32(f, "next", next_id, ID_MAX);
     f_int(f, "autodel", &st->delete_parked, 0, 1);
@@ -284,6 +287,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     f_int(f, "squawk", &d->squawk, 0, 7777);
     f_chr(f, "mode", &d->mode, "NS");
     f_pt(f, "lat", "lon", &d->pos);
+    f_int(f, "resolved", &d->resolved, 0, 1);
     f_dbl(f, "alt", &d->alt_ft, -5000.0, 100000.0);
     f_dbl(f, "speed", &d->speed_kt, 0.0, 2000.0);
     f_dbl(f, "heading", &d->heading, -360.0, 720.0);
@@ -310,7 +314,6 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
             d->ncmd = i + 1u;
         }
     }
-    d->resolved = 1;
 }
 
 static void rec_way(io *f, wayreq *r, const net *g)
@@ -457,6 +460,13 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_uns(f, "way.holds", way_holds, SBX_MAX_HOLDS + 1u);
 }
 
+static void rec_later(io *f, later *l)
+{
+    f_u32(f, "at", &l->at_ms, UINT32_MAX);
+    f_u32(f, "id", &l->id, ID_MAX);
+    f_int(f, "first", &l->first, 0, 1);
+}
+
 /* ---- writing ------------------------------------------------------------------------- */
 
 /* An airport without its file is written anew, and what is read from that has
@@ -591,9 +601,8 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
     for (i = 0; i < s->st.nl; i++) {
         later l = s->st.l[i];
         buf_puts(out, "\nlater");
-        f_u32(&f, "at", &l.at_ms, UINT32_MAX);
-        f_u32(&f, "id", &l.id, ID_MAX);
-        f_str(&f, "line", l.line, sizeof l.line);
+        rec_later(&f, &l);
+        put_text(&f, "line", l.line->text);
     }
     buf_puts(out, "\nend\n");
     if (n.have) {
@@ -620,19 +629,15 @@ static const char *check_ac(const sbx_sim *s, const ac *c)
 {
     const net *g = &s->g;
     const sbx_ac *p = &c->pub;
-    size_t i, n = strlen(p->callsign);
+    size_t i;
     sbx_pt at = sbx_from_xy(&g->pl, c->p);
     int air = p->st == SBX_ST_DEPARTING || p->st == SBX_ST_FLYING || (p->st >= SBX_ST_UPWIND && p->st <= SBX_ST_FINAL);
     if (p->id == 0 || (s->st.n > 1u && p->id <= s->st.a[s->st.n - 2u].pub.id))
         return "id";
     if (fabs(at.lat) > 90.0 || fabs(at.lon) > 360.0)
         return "x";
-    if (n < 2)
+    if (!callsign_form(p->callsign))
         return "callsign";
-    for (i = 0; i < n; i++)
-        if (!((p->callsign[i] >= 'A' && p->callsign[i] <= 'Z') || (p->callsign[i] >= '0' && p->callsign[i] <= '9') ||
-              p->callsign[i] == '-' || p->callsign[i] == '_'))
-            return "callsign";
     for (i = 0; i + 1u < s->st.n; i++)
         if (strcmp(s->st.a[i].pub.callsign, p->callsign) == 0)
             return "callsign";
@@ -668,9 +673,10 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
     char err[160];
     way *w = NULL;
     waypt q;
+    long work = WAY_WORK_MAX;
     int ok = 0;
     if (r->kind != 0) {
-        w = way_plan(&s->g, r, err, sizeof err);
+        w = way_plan(&s->g, r, &work, err, sizeof err);
         if (w != NULL && c->pub.on_ground && fabs(w->len - len) < 1.0 && w->nhold == holds && c->s <= w->len + 1.0) {
             way_at(w, c->s, &c->wi, &q);
             ok = sbx_xy_dist(q.p, c->p) < 1500.0 && (r->rw_surf < 0 || c->rw_surf >= 0 || c->s > w->s_off) &&
@@ -745,7 +751,7 @@ static int read_wait(sbx_sim *s, io *f)
         wrong(f, "memory");
         return -1;
     }
-    q->refs = 1;
+    q->by.refs = 1;
     rec_wait(f, &w, &q->d);
     if (f->bad != NULL) {
         waitdef_drop(q);
@@ -762,13 +768,13 @@ static int read_wait(sbx_sim *s, io *f)
 static int read_later(sbx_sim *s, io *f)
 {
     later l;
+    char line[SBX_LINE_MAX + 1];
     memset(&l, 0, sizeof l);
-    f_u32(f, "at", &l.at_ms, UINT32_MAX);
-    f_u32(f, "id", &l.id, ID_MAX);
-    f_str(f, "line", l.line, sizeof l.line);
+    rec_later(f, &l);
+    f_str(f, "line", line, sizeof line);
     if (f->bad == NULL && l.id != 0 && sim_get(s, l.id) == NULL)
         wrong(f, "id");
-    if (f->bad == NULL && sim_later(s, l.id, l.at_ms, l.line) != 0)
+    if (f->bad == NULL && sim_later(s, l.id, l.at_ms, line, l.first) != 0)
         wrong(f, "too many");
     return f->bad == NULL ? 0 : -1;
 }
@@ -800,7 +806,7 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t ca
 {
     slice line = {"", 0}, rest;
     char name[16];
-    int version = 0, seen_state = 0, records = 1;
+    int version = 0, seen_state = 0, records = 1, rc;
     sbx_apt a;
     buf own;
     uint64_t bytes = 0;
@@ -809,9 +815,14 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t ca
         copy_str(err, cap, "This is not a saved sweatbox session.");
         return -1;
     }
+    if (!sbxt_is_text(text)) {
+        copy_str(err, cap, "This session is damaged: there are characters in it that are no text.");
+        return -1;
+    }
     rest = slice_drop(line, strlen(SAVE_HEAD) - strlen("openfsd "));
-    if (slice_to_int(rest, 1, 1000000, &version) != 0 || version > SAVE_VERSION) {
-        copy_str(err, cap, "This session was saved by a newer version of openfsd.");
+    if (slice_to_int(rest, 1, 1000000, &version) != 0 || version != SAVE_VERSION) {
+        copy_str(err, cap, version > 0 && version < SAVE_VERSION ? "This session was saved by an old version of openfsd and cannot be used any more."
+                                                                 : "This session was saved by a newer version of openfsd.");
         return -1;
     }
     if (!next_record(&text, name, &line) || strcmp(name, "airport") != 0 || !slice_has_prefix(line, "bytes=") ||
@@ -825,8 +836,9 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t ca
     }
     buf_init(&own, SBX_FILE_MAX);
     buf_put(&own, text.p, (size_t)bytes);
-    if (sim_use_airport(t, &a, &own) != 0 || t->apt_text.err) {
-        copy_str(err, cap, "Out of memory.");
+    rc = sim_use_airport(t, &a, &own);
+    if (rc != 0 || t->apt_text.err) {
+        copy_str(err, cap, net_error(rc));
         return -1;
     }
     text = slice_drop(text, (size_t)bytes + 1u);

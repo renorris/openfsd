@@ -89,6 +89,7 @@ void nj_say(nj_doc *d, int severity, int tok, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
+    sbxt_mend(text, sizeof text);
     /* the line costs a walk: not for those that are only counted */
     sbx_issue_add(d->is, severity, d->is->n < 500 ? nj_line(d, tok) : 0, -1, -1, "%s%s%s", d->where, d->where[0] ? ": " : "",
                   text);

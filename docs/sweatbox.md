@@ -179,7 +179,8 @@ once and 64 KB a second after that. More, and what limits a client that sends to
   aircraft are not in `openfsd_v2_sessions` and do not count against the limits of sessions and logins.
 - The simulations run on the server's event loop, in steps of 200 ms, for at most 12 ms of each tick. When the server is
   too busy to keep up, the simulated time falls behind and `openfsd_sweatbox_dropped_seconds_total` counts it: the network
-  comes first. 200 flying aircraft took 0.3 % of one core of an Apple M4 Pro, with an instructor and a student watching.
+  comes first. The same holds while a session has many commands to carry out at once, such as the first ones of a large
+  scenario: its time stands still until they are done, and the other sessions go on. 200 flying aircraft took 0.3 % of one core of an Apple M4 Pro, with an instructor and a student watching.
 - Files are rows of the settings table, so backups, copies to another database and [clusters](clustering.md) have them. On a
   cluster the servers share the files, and each runs its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.

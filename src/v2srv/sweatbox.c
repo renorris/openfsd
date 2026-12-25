@@ -1452,21 +1452,33 @@ void v2s_sbx_free(v2srv *v)
 
 /* ---- time ------------------------------------------------------------------------------------ */
 
+/* For sbx_sim_step_some: u is the time (us) to stop at. */
+static int time_left(void *u)
+{
+    return loop_now_us() < *(const long long *)u;
+}
+
 /* One session's steps that are due; until (us) is the end of this tick's
- * time for all of them. */
+ * time for all of them. Commands that are due come before a step: each session
+ * has a share of the time for them, so that one with many of them (a scenario
+ * that just came) does not hold up the others. While there are more its time
+ * stands still. */
 static void sess_run(sbox *b, sb_sess *ss, long long until)
 {
     v2srv *v = b->v;
     uint32_t now = v->now_ms;
     sbx_sim_state st;
+    long long own = loop_now_us() + SB_STEP_BUDGET_US / (long long)(b->nss > 0 ? b->nss : 1);
     int32_t late;
     size_t i;
     unsigned n = 0;
+    int stands = 0;
     sbx_sim_get_state(ss->sim, &st);
     if (ss->skip_steps > 0) {
         /* Forward in time, as fast as there is time for it. */
         while (ss->skip_steps > 0 && (n == 0 || loop_now_us() < until)) {
-            sbx_sim_step(ss->sim);
+            if (!sbx_sim_step_some(ss->sim, time_left, &own))
+                break;
             ss->skip_steps--;
             b->st.steps++;
             n++;
@@ -1488,23 +1500,29 @@ static void sess_run(sbox *b, sb_sess *ss, long long until)
         return;
     }
     if (late > MAX_LATE_MS) {
-        b->st.late_ms += (unsigned)late;
+        if (!st.paused)
+            b->st.late_ms += (unsigned)late;
         ss->due = now;
+        stands = 1;
     }
     for (n = 0; n < 3u && v2_time_diff(now, ss->due) >= 0; n++) {
+        int done;
         if (n > 0 && loop_now_us() >= until)
             break; /* the next tick catches up */
-        if (!st.paused) {
-            sbx_sim_step(ss->sim);
+        done = sbx_sim_step_some(ss->sim, time_left, &own);
+        if (done && !st.paused)
             b->st.steps++;
-        }
         sbx_sim_get_state(ss->sim, &st);
         sb_sync(ss);
+        if (!done && !stands)
+            break;
         for (i = 0; i < ss->npl; i++) {
             const sbx_ac *ac = ss->pl[i]->s != NULL ? sbx_sim_get(ss->sim, ss->pl[i]->id) : NULL;
             if (ac != NULL)
-                plane_motion(ss->pl[i], ac, ss->due, st.paused);
+                plane_motion(ss->pl[i], ac, ss->due, st.paused || !done);
         }
+        if (!done)
+            break;
         ss->due += SBX_STEP_MS;
     }
 }

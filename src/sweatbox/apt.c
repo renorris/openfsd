@@ -49,18 +49,6 @@ static sbx_issue *next_issue(sbx_issues *l, int severity)
     return &l->v[l->n++];
 }
 
-/* A text that filled its room was perhaps cut: not in the middle of a character. */
-static void mend_end(sbx_issue *is)
-{
-    size_t n = strlen(is->text);
-    if (n < sizeof is->text - 1u)
-        return;
-    while (n > 0 && ((unsigned char)is->text[n - 1u] & 0xC0) == 0x80)
-        n--;
-    if (n > 0 && (unsigned char)is->text[n - 1u] >= 0xC0)
-        is->text[n - 1u] = '\0';
-}
-
 #if defined(__GNUC__)
 __attribute__((format(printf, 7, 0)))
 #endif
@@ -72,7 +60,7 @@ static void set_issue(sbx_issue *is, int code, int line, int surface, int point,
     is->point = point;
     is->other = other;
     vsnprintf(is->text, sizeof is->text, fmt, ap);
-    mend_end(is);
+    sbxt_mend(is->text, sizeof is->text);
 }
 
 void sbx_issue_add(sbx_issues *l, int severity, int line, int surface, int point, const char *fmt, ...)

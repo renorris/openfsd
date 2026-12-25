@@ -1995,6 +1995,81 @@ static void test_table(void)
     w_free(w);
 }
 
+/* A scenario whose aircraft all begin with 15 taxi routes. */
+static char *busy(size_t *n)
+{
+    buf b;
+    int i, k;
+    buf_init(&b, V2_SBX_FILE_MAX);
+    buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [");
+    for (i = 0; i < 100; i++) {
+        buf_puts(&b, i > 0 ? ",\n{\"callsign\": \"BSY" : "\n{\"callsign\": \"BSY");
+        buf_put_i64(&b, i);
+        buf_puts(&b, "\", \"type\": \"A320\", \"at\": {\"position\": [53.4229, -6.");
+        buf_put_i64(&b, 2650 + i * 2);
+        buf_puts(&b, "], \"altitude\": 242, \"heading\": 90, \"speed\": 0}, \"do\": [");
+        for (k = 0; k < 15; k++)
+            buf_puts(&b, "\"taxi b a 10r\", ");
+        buf_puts(&b, "\"remarks done\"]}");
+    }
+    buf_puts(&b, "]}\n");
+    T_ASSERT(!b.err);
+    *n = b.len;
+    return b.p;
+}
+
+static void test_busy(void)
+{
+    sw *w = w_new(31);
+    ucl *ins, *two;
+    sb_sess *a, *b;
+    sbx_sim_state st;
+    size_t n, i, left;
+    uint32_t before;
+    char *p = busy(&n);
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    two = w_client(w, CID_INS2, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, two);
+    T_EQ_INT(cmd(w, two, "un"), V2_SBX_R_OK);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "busy.scenario.json", p, n), V2_SBX_R_OK);
+    free(p);
+    T_CASE("sweatbox: the first commands of a large scenario hold up no other session");
+    T_EQ_INT(cmd(w, ins, "open busy; airport eidw; scenario busy"), V2_SBX_R_OK);
+    b = w->v->sbx->ss;
+    a = b->next;
+    T_ASSERT(a != NULL && a->next == NULL);
+    if (sbx_sim_count(a->sim) == 100) {
+        sb_sess *x = a;
+        a = b;
+        b = x;
+    }
+    T_EQ_INT(sbx_sim_count(b->sim), 100);
+    sbx_sim_get_state(a->sim, &st);
+    before = st.elapsed_ms;
+    left = sbx_sim_due(b->sim);
+    for (i = 0; i < 600 && sbx_sim_due(b->sim) > 0; i++) {
+        run(w, 50);
+        T_ASSERT(sbx_sim_due(b->sim) < left || left == 0);
+        left = sbx_sim_due(b->sim);
+    }
+    T_EQ_INT(left, 0);
+    run(w, 1000);
+    sbx_sim_get_state(a->sim, &st);
+    T_ASSERT(st.elapsed_ms - before >= (uint32_t)i * 50u); /* it never stood still */
+    sbx_sim_get_state(b->sim, &st);
+    T_ASSERT(st.paused && st.elapsed_ms == 0);
+    for (i = 0; i < sbx_sim_count(b->sim); i++)
+        T_EQ_STR(sbx_sim_at(b->sim, i)->remarks, "done");
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+    run(w, 2000);
+    sbx_sim_get_state(b->sim, &st);
+    T_ASSERT(st.elapsed_ms >= 1500);
+    w_free(w);
+}
+
 static void test_hostile(void)
 {
     sw *w = w_new(27);
@@ -2105,6 +2180,7 @@ void suite_sbx_server(void)
     test_files();
     test_restart();
     test_table();
+    test_busy();
     test_hostile();
     test_chat();
     test_library();
