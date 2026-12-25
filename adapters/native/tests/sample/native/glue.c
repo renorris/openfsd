@@ -343,7 +343,14 @@ static int on_loaded(void)
     (void)oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof dialogs[0]);
     (void)oan_title_add("sample", "Sample Client", oan_get_settings()->network);
     oan_sweatbox_use();
-    (void)oan_sweatbox_entry("sample", "Sample Client", OAN_MENU_SYSTEM);
+    if (strcmp(mode, "sweatbox-button") == 0) { /* as in a client without menus of Windows' */
+        static const oan_sweatbox_look look = {.right = 40, .width = 84, .height = 24, .taken = 200, .face = RGB(0, 64, 48),
+                                               .over = RGB(0, 96, 72), .light = RGB(96, 160, 144), .dark = RGB(0, 24, 16),
+                                               .text = RGB(255, 255, 255)};
+        (void)oan_sweatbox_button("sample", "Sample Client", &look);
+    } else {
+        (void)oan_sweatbox_entry("sample", "Sample Client", OAN_MENU_SYSTEM);
+    }
     if (strcmp(mode, "slow-load") == 0)
         Sleep(4000);
     memcpy(before_dial, oan_address("dial"), sizeof before_dial);
@@ -363,7 +370,7 @@ static int on_loaded(void)
 static BOOL CALLBACK with_menu(HWND h, LPARAM l)
 {
     (void)l;
-    if (GetMenu(h) != NULL)
+    if (GetMenu(h) != NULL && strcmp(mode, "sweatbox-button") != 0)
         (void)oan_sweatbox_entry_in(h, OAN_MENU_BAR);
     return TRUE;
 }

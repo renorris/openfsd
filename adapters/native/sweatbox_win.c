@@ -45,6 +45,7 @@ static struct {
     int dpi, text_h;
     osw_box box[OSW_PARTS];
     osw_place place;
+    char seen_place[400], stored_place[400]; /* its text at the last look, and in the file */
     /* what the library had at the last look */
     oa_sbx_status st;
     oa_sbx_session *sessions;
@@ -1038,7 +1039,8 @@ static void show_state(void)
     W.state.can[OSW_SAVED_MORE] &= chosen_file(OSW_SAVED) != NULL;
     set_text(OSW_STATUS, W.state.status);
     set_text(OSW_CLOCK, W.state.clock);
-    set_button(OSW_SWITCH, W.state.button[0] ? W.state.button : "Turn on");
+    if (W.state.button[0]) /* no switch for who may not use it */
+        set_button(OSW_SWITCH, W.state.button);
     set_text(OSW_PAUSE, W.state.paused ? "&Go on" : "&Pause");
     for (i = 0; i < OSW_PARTS; i++) {
         int can = W.state.can[i];
@@ -1050,6 +1052,8 @@ static void show_state(void)
             (void)SetFocus(W.part[W.state.can[OSW_LINE] && i != OSW_LINE ? OSW_LINE : OSW_ON_TOP]);
         (void)EnableWindow(W.part[i], can);
     }
+    if (((GetWindowLongPtrW(W.part[OSW_SWITCH], GWL_STYLE) & WS_VISIBLE) != 0) != (W.state.button[0] != '\0'))
+        (void)ShowWindow(W.part[OSW_SWITCH], W.state.button[0] ? SW_SHOWNA : SW_HIDE); /* after the focus has left it */
 }
 
 /* How far the file is. */
@@ -1418,7 +1422,7 @@ static void create(HWND h, HINSTANCE self)
     (void)SetTimer(h, 1, POLL_MS, NULL);
 }
 
-static void store_place(void);
+static void store_place(int now);
 
 static LRESULT handle(HWND h, UINT m, WPARAM w, LPARAM l, int *done)
 {
@@ -1454,7 +1458,10 @@ static LRESULT handle(HWND h, UINT m, WPARAM w, LPARAM l, int *done)
         (void)InvalidateRect(h, NULL, TRUE);
         return 0;
     }
-    case WM_TIMER: look(); return 0;
+    case WM_TIMER:
+        look();
+        store_place(0);
+        return 0;
     case WM_DRAWITEM: draw_label((const DRAWITEMSTRUCT *)l); return TRUE;
     case WM_CTLCOLORSTATIC:
         if ((HWND)l == W.part[OSW_LOG]) { /* read-only, but there to be read */
@@ -1509,7 +1516,7 @@ static LRESULT handle(HWND h, UINT m, WPARAM w, LPARAM l, int *done)
         return 0;
     case WM_CLOSE:
         osw_window(NULL); /* who wants it from now on wants a new one */
-        store_place();
+        store_place(1);
         (void)DestroyWindow(h);
         return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -1560,13 +1567,14 @@ static void load_place(void)
     free(path);
 }
 
-static void store_place(void)
+/* While the window is open, too, once nothing of it moves: a client can end without letting it close. */
+static void store_place(int now)
 {
     WINDOWPLACEMENT p;
     RECT r;
     wchar_t *path;
     char t[400];
-    int n;
+    int n, still;
     DWORD done;
     HANDLE h;
     memset(&p, 0, sizeof p);
@@ -1585,7 +1593,13 @@ static void store_place(void)
     W.place.col = W.table.col;
     W.place.down = W.table.down;
     columns(1);
+    memset(t, 0, sizeof t);
     n = osw_place_write(&W.place, t, sizeof t);
+    still = memcmp(t, W.seen_place, sizeof t) == 0;
+    memcpy(W.seen_place, t, sizeof t);
+    if (memcmp(t, W.stored_place, sizeof t) == 0 || (!now && !still))
+        return;
+    memcpy(W.stored_place, t, sizeof t);
     path = place_path();
     h = path != NULL ? CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
     if (h != INVALID_HANDLE_VALUE) {
@@ -1618,6 +1632,15 @@ static void go_there(HWND h)
     } else {
         osw_smallest(W.dpi, W.text_h, &cw, &ch);
         (void)SetWindowPos(h, NULL, 0, 0, cw + px(120), ch + px(140), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (GetWindowRect(h, &r) && GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi)) {
+            p->x = r.left; /* where Windows puts it, but all of it on the screen */
+            p->y = r.top;
+            p->w = r.right - r.left;
+            p->h = r.bottom - r.top;
+            p->dpi = W.dpi;
+            osw_place_fit(p, mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
+            (void)SetWindowPos(h, NULL, p->x, p->y, p->w, p->h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 }
 
@@ -1712,7 +1735,7 @@ static HWND open_it(HINSTANCE self)
 static void close_it(HWND h)
 {
     if (h != NULL && IsWindow(h)) {
-        store_place();
+        store_place(1);
         (void)DestroyWindow(h);
     }
     forget();

@@ -22,6 +22,7 @@ namespace Openfsd.Adapters
         public const int WM_SHOW_AGAIN = 0x8001; // WM_APP + 1: come to the front
         private const string Title = "openfsd sweatbox";
         private const string PlaceFile = "sweatbox-window.txt";
+        private string seenPlace, storedPlace;
         private const int FirstId = 100;         // of the parts, as in the native window: one test uses both
         private const int PollMs = 250, FileShownMs = 12000; // how a file's way ended stays to be seen
         private const int HoldMs = 3000;         // buttons under the mouse stay as they are this long at most
@@ -182,7 +183,11 @@ namespace Openfsd.Adapters
             line.LostFocus += (o, e) => choices.Visible = false;
             line.GotFocus += (o, e) => choices.Visible = completions.Length > 0;
             choices.Picked = Accept;
-            timer.Tick += (o, e) => Look();
+            timer.Tick += (o, e) =>
+            {
+                Look();
+                StorePlace(false);
+            };
         }
 
         private Control P(SbxPart p)
@@ -304,7 +309,7 @@ namespace Openfsd.Adapters
                     return;
                 case SbxNative.WM_DESTROY: // also when the thread is told to end
                     timer.Stop();
-                    StorePlace();
+                    StorePlace(true);
                     break;
             }
             base.WndProc(ref m);
@@ -884,7 +889,8 @@ namespace Openfsd.Adapters
             can[(int)SbxPart.SavedMore] &= ChosenFile(OaSbxKind.Saved) != null;
             SetText(SbxPart.Status, state.Status);
             SetText(SbxPart.Clock, state.Clock);
-            SetText(SbxPart.Switch, state.Button.Length > 0 ? state.Button : "Turn on");
+            if (state.Button.Length > 0) // no switch for who may not use it
+                SetText(SbxPart.Switch, state.Button);
             SetText(SbxPart.Pause, state.Paused ? "&Go on" : "&Pause");
             for (int i = 0; i < part.Length; i++)
             {
@@ -895,6 +901,7 @@ namespace Openfsd.Adapters
                     (can[(int)SbxPart.Line] && c != line ? (Control)line : onTop).Select();
                 c.Enabled = can[i];
             }
+            part[(int)SbxPart.Switch].Visible = state.Button.Length > 0; // after the focus has left it
         }
 
         private void Look()
@@ -1052,7 +1059,8 @@ namespace Openfsd.Adapters
             return new SbxPlace();
         }
 
-        private void StorePlace()
+        // While the window is open, too, once nothing of it moves: a client that ends takes it away without a message.
+        private void StorePlace(bool now)
         {
             var p = new SbxNative.WINDOWPLACEMENT { length = (uint)sizeof(SbxNative.WINDOWPLACEMENT) };
             if (dpi == 0 || !looked || !SbxNative.GetWindowPlacement(Handle, ref p))
@@ -1069,9 +1077,15 @@ namespace Openfsd.Adapters
             place.Col = table.Col;
             place.Down = table.Down;
             ReadColumns();
+            string text = place.ToString();
+            bool still = text == seenPlace;
+            seenPlace = text;
+            if (text == storedPlace || !now && !still)
+                return;
+            storedPlace = text;
             try
             {
-                File.WriteAllText(PlacePath, place.ToString());
+                File.WriteAllText(PlacePath, text);
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
@@ -1082,14 +1096,24 @@ namespace Openfsd.Adapters
         private void GoThere()
         {
             const uint still = 0x14; // SWP_NOZORDER | SWP_NOACTIVATE
-            if (place.W == 0)
+            var mi = new SbxNative.MONITORINFO { size = sizeof(SbxNative.MONITORINFO) };
+            if (place.W == 0) // the first time: where Windows puts it, but all of it on the screen
             {
                 var s = Smallest();
+                SbxNative.RECT at;
                 SbxNative.SetWindowPos(Handle, IntPtr.Zero, 0, 0, s.Width + Px(120), s.Height + Px(140), still | 2); // NOMOVE
+                if (!SbxNative.GetWindowRect(Handle, out at) || !SbxNative.GetMonitorInfoW(SbxNative.MonitorFromRect(ref at, 2), ref mi))
+                    return;
+                place.X = at.left;
+                place.Y = at.top;
+                place.W = at.right - at.left;
+                place.H = at.bottom - at.top;
+                place.Dpi = dpi;
+                place.Fit(mi.work.left, mi.work.top, mi.work.right, mi.work.bottom);
+                SbxNative.SetWindowPos(Handle, IntPtr.Zero, place.X, place.Y, place.W, place.H, still);
                 return;
             }
             var r = new SbxNative.RECT { left = place.X, top = place.Y, right = place.X + place.W, bottom = place.Y + place.H };
-            var mi = new SbxNative.MONITORINFO { size = sizeof(SbxNative.MONITORINFO) };
             if (!SbxNative.GetMonitorInfoW(SbxNative.MonitorFromRect(ref r, 2), ref mi)) // the nearest
                 return;
             // First there, so that the scaling is that monitor's.
