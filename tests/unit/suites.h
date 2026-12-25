@@ -64,6 +64,7 @@
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_sweatbox) \
+    X(adapter_window)   \
     X(adapter_native)
 
 #define X(name) void suite_##name(void);
