@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.IL/8.0.0">
+  <!-- One of the .il files here as a library, to compile the glue against (../package.sh): -p:StandIn=NAME.
+       refgen (../tools) writes them; they have declarations and no code, and are never shipped. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>$(StandIn)</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(StandIn).il" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

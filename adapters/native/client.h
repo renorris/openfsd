@@ -1,14 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* What the private part of a native client adapter implements, and what it may
+/* What the own part of a native client adapter implements, and what it may
  * call. The generic part (this directory) finds, checks and starts the
  * client's official program, loads the adapter DLL into it before its first
  * instruction runs, resolves the targets, installs the hooks, runs the
  * openfsd session (adapter/adapter.h) and hands its events to the client's
  * own user-interface thread. Nothing here knows any client.
  *
- * The private part is compiled by build.sh (see there) and defines
+ * That part is compiled by build.sh (see there) and defines
  *   const oan_product oan_product_info;   product.c: in the launcher and the DLL
  *   const oan_client oan_client_glue;     the DLL
  *

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TEST ONLY: a simulator for vPilot where none is installed. Never in a package. -->
+  <Import Project="$(OpenfsdManaged)/Glue.props" />
+  <PropertyGroup>
+    <AssemblyName>vpilot.testsim</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="vPilot"><HintPath>$(VpilotStandIn)/vPilot.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.FlightSimulator.SimConnect"><HintPath>$(VpilotStandIn)/Microsoft.FlightSimulator.SimConnect.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

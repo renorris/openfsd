@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TEST ONLY. Runs commands in the client's process (see Module.cs). Built by package.sh with
+       VATSYS_TEST_MODULE set; never in a package. -->
+  <Import Project="$(OpenfsdManaged)/Glue.props" />
+  <PropertyGroup>
+    <AssemblyName>Openfsd.Vatsys.Test</AssemblyName>
+  </PropertyGroup>
+</Project>

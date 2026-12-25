@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The vPilot glue. Built by adapters/managed/build.sh (see ../package.sh). VpilotStandIn is the directory
+       with the built stand-ins (../standin): compiled against, never copied. -->
+  <Import Project="$(OpenfsdManaged)/Glue.props" />
+  <ItemGroup>
+    <Reference Include="vPilot"><HintPath>$(VpilotStandIn)/vPilot.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="abacus"><HintPath>$(VpilotStandIn)/abacus.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.FlightSimulator.SimConnect"><HintPath>$(VpilotStandIn)/Microsoft.FlightSimulator.SimConnect.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="RossCarlson.Vatsim.Vpilot.Plugins"><HintPath>$(VpilotStandIn)/RossCarlson.Vatsim.Vpilot.Plugins.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

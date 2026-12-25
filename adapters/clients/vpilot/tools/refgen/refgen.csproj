@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Reads the client's assemblies as data (never runs them).
+         refgen strip IN.dll OUT.dll    metadata only: every method body becomes "throw null", no resources
+         refgen check IN.exe Targets.cs verify the private members named in the glue's table -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup><PackageReference Include="Mono.Cecil" Version="0.11.6" /></ItemGroup>
+</Project>

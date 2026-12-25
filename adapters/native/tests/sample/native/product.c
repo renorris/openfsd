@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The sample client as a product: what a client's private part has in its
+/* The sample client as a product: what a client's own part has in its
  * product.c. The hashes come from the build (adapters/native/tests/build.sh). */
 #include <stdlib.h>
 

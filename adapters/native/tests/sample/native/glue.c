@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The glue for the sample client: an example of a client's private part, and
+/* The glue for the sample client: an example of a client's own part, and
  * the test of every kind of target and hook. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

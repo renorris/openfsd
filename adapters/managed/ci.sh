@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Reese Norris
 # SPDX-License-Identifier: MIT
 
-# Build and test the shared part of the .NET client adapters, without any client and without
-# OPENFSD_ADAPTERS_PRIVATE. Needs a C compiler, mingw-w64 and the .NET SDK 8 or later. What needs
+# Build and test the shared part of the .NET client adapters, without any client.
+# Needs a C compiler, mingw-w64 and the .NET SDK 8 or later. What needs
 # Windows (the launcher, the windows' helpers) is built here and run by tests/run-windows.ps1.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)

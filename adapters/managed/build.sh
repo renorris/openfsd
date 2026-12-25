@@ -15,8 +15,8 @@
 #   --test-module  also build this test module into OUTDIR/test; never for a package
 #   --symbols   build and keep the .pdb files; never for a package
 #
-# The glue project imports $(OpenfsdManaged)/Glue.props and nothing else of this directory. It may lie
-# outside the repository: everything built goes to build/managed/ID here. Needs the .NET SDK 8 or later,
+# The glue project (adapters/clients/ID/glue/) imports $(OpenfsdManaged)/Glue.props and nothing else of this
+# directory. Everything built goes to build/managed/ID here. Needs the .NET SDK 8 or later,
 # and mingw-w64 when it has to build the library.
 set -euo pipefail
 

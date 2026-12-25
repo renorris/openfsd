@@ -21,7 +21,7 @@ for arch in ${1:-x86 x64}; do
     esac
     out=$root/build/adapters-native/tests/$arch
     rm -rf "$out"
-    mkdir -p "$out/client" "$out/private/sample/native"
+    mkdir -p "$out/client" "$out/clients/sample/native"
     $triple-g++ -std=c++17 -O2 -Wall -Wextra -shared -static -o "$out/client/sample-lib.dll" "$here/sample/lib.cpp" \
         -Wl,--out-implib,"$out/libsample.a"
     $triple-windres -o "$out/sample-res.o" "$here/sample/client.rc"
@@ -39,12 +39,12 @@ for arch in ${1:-x86 x64}; do
     cp "$out/client/sample.exe" "$out/client-otherlib/"
     { cat "$out/client/sample-lib.dll"; printf x; } > "$out/client-otherlib/sample-lib.dll"
 
-    p=$out/private/sample/native
+    p=$out/clients/sample/native
     cp "$here"/sample/native/*.c "$p/"
     python3 "$here/gen.py" $triple-nm "$out/client" > "$p/sample_gen.h"
     echo "ARCH=$arch" > "$p/adapter.conf"
     echo "CFLAGS=-Werror" >> "$p/adapter.conf"
-    OPENFSD_ADAPTERS_PRIVATE=$out/private "$root/adapters/native/build.sh" --stub --test-faults sample "$out/adapter" test
+    OPENFSD_ADAPTERS_DIR=$out/clients "$root/adapters/native/build.sh" --stub --test-faults sample "$out/adapter" test
     $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -I"$root/src" -I"$root/adapters/native" -o "$out/run.exe" \
         "$here/run.c" "$root/build/adapters-native/$arch/liblaunch.a" -ladvapi32 -lshell32 -lole32 -luuid -lbcrypt
 done

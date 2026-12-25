@@ -4,7 +4,7 @@
 
 # Builds one native client adapter for Windows with mingw-w64:
 #
-#   OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] [--test-faults] ID [OUTDIR [VERSION]]
+#   adapters/native/build.sh [--stub] [--test-faults] ID [OUTDIR [VERSION]]
 #
 # puts exactly the files to ship into OUTDIR (dist/adapters/ID), without debug symbols:
 #   openfsd-ID.exe        the launcher
@@ -12,7 +12,8 @@
 #   openfsd_adapter.dll   the adapter library (src/adapter/)
 #   LICENSE*.txt          openfsd's licence and those of the third-party code in them
 #
-# The client's private part is $OPENFSD_ADAPTERS_PRIVATE/ID/native/:
+# The client's own part is adapters/clients/ID/native/ (OPENFSD_ADAPTERS_DIR: another directory than
+# adapters/clients, for tests):
 #   adapter.conf   ARCH=x86|x64, and optionally LIBS=... and CFLAGS=... (one KEY=VALUE per line)
 #   product.c      defines oan_product_info: goes into the launcher and the DLL
 #   *.c *.cpp      everything else, oan_client_glue among it: the DLL only
@@ -38,12 +39,11 @@ while :; do
     shift
 done
 [ $# -ge 1 ] && [ $# -le 3 ] ||
-    die "usage: OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] [--test-faults] ID [OUTDIR [VERSION]]"
+    die "usage: adapters/native/build.sh [--stub] [--test-faults] ID [OUTDIR [VERSION]]"
 id=$1 out=${2:-$root/dist/adapters/$1}
 version=${3:-$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)}
 case $id in '' | *[!a-z0-9]*) die "a client id is a-z and 0-9" ;; esac
-[ -n "${OPENFSD_ADAPTERS_PRIVATE:-}" ] || die "OPENFSD_ADAPTERS_PRIVATE is not set"
-src=$OPENFSD_ADAPTERS_PRIVATE/$id/native
+src=${OPENFSD_ADAPTERS_DIR:-$root/adapters/clients}/$id/native
 [ -f "$src/product.c" ] || die "no $src/product.c"
 [ -f "$src/adapter.conf" ] || die "no $src/adapter.conf"
 
@@ -68,8 +68,8 @@ nat=$root/build/adapters-native/$arch
 obj=$nat/client-$id
 rm -rf "$obj"
 mkdir -p "$obj"
-# Neither where this checkout is nor where the private part is shows in what is built; the last match
-# wins, and the private part may be below the checkout.
+# Neither where this checkout is nor where the client's part is shows in what is built; the last match
+# wins, and the client's part is below the checkout.
 maps="-ffile-prefix-map=$root=. -ffile-prefix-map=$src=$id"
 cflags="-O2 -g $maps -Wall -Wextra $archflags -I$root/src -I$root/adapters/native -DOA_USE_DLL $(conf CFLAGS)"
 objs=''

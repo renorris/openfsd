@@ -1,5 +1,5 @@
 <Project>
-  <!-- For a client's glue project, which lives in OPENFSD_ADAPTERS_PRIVATE and is built by build.sh:
+  <!-- For a client's glue project, adapters/clients/ID/glue/, built by build.sh:
 
          <Project Sdk="Microsoft.NET.Sdk">
            <Import Project="$(OpenfsdManaged)/Glue.props" />

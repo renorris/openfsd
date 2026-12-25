@@ -8,7 +8,7 @@
 
 A signature is the first bytes of a function, with the bytes that Windows
 changes when it loads the program at another address (the base relocations)
-as wildcards: what a private part for a real client is written from.
+as wildcards: what the part for a real client is written from.
 """
 import hashlib
 import struct

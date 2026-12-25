@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // What a client's glue DLL provides. The glue is the only part that knows the client; it is built
-// from OPENFSD_ADAPTERS_PRIVATE and named Openfsd.Adapter.<id>.dll, beside the launcher. It has two
+// from adapters/clients and named Openfsd.Adapter.<id>.dll, beside the launcher. It has two
 // classes, named by one assembly attribute:
 //
 //   [assembly: ClientAdapter(typeof(MyClientInfo), typeof(MyClientGlue))]

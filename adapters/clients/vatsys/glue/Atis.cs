@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
+// An ATIS station: vatSys logs it in as a user of its own, on a connection of its own, up to four at a
+// time. Each has a session of its own here, with the launcher's account; the network checks that this
+// account may have it, as for any login.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using Openfsd.Adapters;
+using RossCarlson.Vatsim.Network;
+using RossCarlson.Vatsim.Network.PDU;
+
+namespace Openfsd.Vatsys
+{
+    internal sealed class AtisLink : Link
+    {
+        private static AdapterHost host;
+        private static EventThread events;
+
+        private readonly object atis;
+        private readonly string callsign;
+        private OaSession session;     // made and ended on the event thread
+        private volatile bool closed;
+        private int gone;
+        private static readonly List<AtisLink> live = new List<AtisLink>(); // on the event thread
+        private static readonly Stopwatch looked = Stopwatch.StartNew();
+
+        // As for the controller's own session.
+        public static void Watch()
+        {
+            if (live.Count == 0 || looked.ElapsedMilliseconds < MainLink.LookMs)
+                return;
+            looked.Restart();
+            foreach (var a in live.ToArray())
+            {
+                a.gone = a.Connected && a.session.Status().State == OaState.Offline ? a.gone + 1 : 0;
+                if (a.gone >= 2)
+                    a.Over(Fsd.Stopped);
+            }
+        }
+
+        // The adapter has failed.
+        public static void Failed()
+        {
+            events.Post(() =>
+            {
+                foreach (var a in live.ToArray())
+                    a.Over(Fsd.Stopped);
+            });
+        }
+
+        public static void Install(AdapterHost h, EventThread thread)
+        {
+            host = h;
+            events = thread;
+            // Whoever asks for one: the ATIS window, a plug-in.
+            h.GateWindow(Targets.Method("vatsys.Network::ConnectATIS(System.String)"));
+            h.GateWindow(Targets.Method("vatsys.Network::ConnectATIS(System.Int32,System.String,System.String,System.Int32,vatsys.Coordinate)"));
+        }
+
+        public AtisLink(FSDSession fsd) : base(fsd)
+        {
+            atis = Client.AtisOf(fsd);
+            callsign = Client.AtisCallsign(atis).ToUpperInvariant();
+        }
+
+        public override void Open()
+        {
+            events.Post(Start);
+        }
+
+        public override void Close()
+        {
+            bool was = Connected;
+            Connected = false;
+            closed = true;
+            events.Post(() =>
+            {
+                if (session != null)
+                    session.Disconnect();
+            });
+            if (was)
+                RaiseDisconnected();
+        }
+
+        private void Start()
+        {
+            if (closed || session != null)
+                return;
+            try
+            {
+                Begin();
+            }
+            catch (Exception e)
+            {
+                host.Log.Write("ATIS " + callsign + ": " + e);
+                Over(Fsd.Stopped);
+            }
+        }
+
+        private void Begin()
+        {
+            // Stations named AAAA_D_ATIS are common elsewhere; the network takes ten characters.
+            if (callsign.Length > 10)
+            {
+                Over("This network takes callsigns of up to 10 characters.");
+                return;
+            }
+            var o = host.Options;
+            session = new OaSession(new OaSettings
+            {
+                JoinLink = o.JoinLink,
+                StateDir = o.StateDir,
+                ClientName = "vatSys " + o.ClientVersion + " ATIS",
+                P2P = o.P2P, // as the controller's own: the library remembers the choice in StateDir
+                P2PGroup = o.P2PGroup,
+                HoldSeconds = o.HoldSeconds,
+            }, (level, line) => host.Log.Library(level, callsign + ": " + line));
+            live.Add(this);
+            session.Handler = OnEvent;
+            session.Pump(events);
+            if (!session.Connect(new OaLogin
+            {
+                Role = OaRole.Atc,
+                Callsign = callsign,
+                Password = o.Password ?? "",
+                RealName = o.RealName ?? "",
+                Cid = o.Cid,
+                Rating = Client.Rating,
+            }))
+                Over("The callsign " + callsign + " is not valid.");
+        }
+
+        private void OnEvent(OaEvent e)
+        {
+            switch (e.Type)
+            {
+                case OaEventType.Online:
+                    if (closed || e.Again)
+                        return;
+                    Connected = true;
+                    RaiseConnected();
+                    if (Connected && Client.AtisHasPosition(atis))
+                        Raise(new PDUServerIdentification(Outgoing.Server, callsign, "openfsd", ""));
+                    break;
+                case OaEventType.Offline:
+                    Over(closed ? null : NetText.Offline(e, host.Options.NetworkName));
+                    break;
+                case OaEventType.Message:
+                    if (closed)
+                        return;
+                    Fsd.Trace("in " + callsign, e.Message);
+                    // The rest is the controller's own connection's business: this one sees it too.
+                    if (e.Message.Type != OaMessageType.Query)
+                        return;
+                    foreach (var p in Incoming.Map(e.Message, this).Objects)
+                        Raise(p);
+                    break;
+            }
+        }
+
+        // Also when it never came online: the client's ATIS window waits for an answer.
+        private void Over(string why)
+        {
+            var s = session;
+            live.Remove(this);
+            if (s != null)
+                events.Post(() => s.Dispose()); // not from within its own event
+            if (closed)
+                return;
+            Connected = false;
+            closed = true;
+            host.Log.Write("ATIS " + callsign + ": " + why);
+            Client.Error("ATIS " + callsign + ": " + why);
+            RaiseDisconnected();
+        }
+
+        protected override OaSession Session { get { return session; } }
+        public override string Callsign { get { return callsign; } }
+        public override int Rating { get { return Client.Rating; } }
+
+        protected override void Later(Action a)
+        {
+            events.Post(a);
+        }
+
+        public override OaPeer Peer(string name)
+        {
+            return session.Find(name);
+        }
+
+        public override bool TrackedByMe(string acid)
+        {
+            return false;
+        }
+
+        // Its own place: what the position itself says.
+        public override void Centres(out double[] lat, out double[] lon)
+        {
+            lat = lon = null;
+        }
+    }
+}

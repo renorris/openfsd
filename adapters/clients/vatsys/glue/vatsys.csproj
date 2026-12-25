@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The vatSys glue. Built by adapters/managed/build.sh (see ../package.sh). VatsysNetwork is the
+       directory with the stand-in for the client's network library (../standin): compiled against, never
+       copied. -->
+  <Import Project="$(OpenfsdManaged)/Glue.props" />
+  <ItemGroup>
+    <Reference Include="RossCarlson.Vatsim.Network">
+      <HintPath>$(VatsysNetwork)/RossCarlson.Vatsim.Network.dll</HintPath>
+      <Private>false</Private>
+      <SpecificVersion>false</SpecificVersion>
+    </Reference>
+    <Reference Include="System.Configuration" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+</Project>

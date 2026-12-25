@@ -186,26 +186,26 @@ afterwards is from this start.
 
 ## Building
 
-What all adapters share is in this repository, and CI builds and tests it (`adapters/*/ci.sh`):
+The adapters are built from this repository, and every release has them
+([The adapters of a release](client.md#the-adapters-of-a-release)):
 
 | Path | Is |
 |---|---|
 | `src/adapter/` | [the adapter library](#the-adapter-library): a v2 session in typed calls and events |
 | `adapters/native/` | the launcher and glue for native Windows clients |
 | `adapters/managed/` | the same for .NET clients |
+| `adapters/clients/ID/` | what is specific to one client |
 
-What is specific to one client is not in the repository. Its maintainer keeps it in a directory of
-its own, named by `OPENFSD_ADAPTERS_PRIVATE`, with one folder per adapter:
+`tools/adapters-build.sh VERSION DIR [ID...]` builds the packages into `DIR` on Linux or macOS. It needs mingw-w64,
+python3 and the .NET SDK 8 or later, and nothing of the clients. `adapters/clients/ci.sh` runs the tests that
+need no client. Each folder in `adapters/clients/` has:
 
 | File | Is |
 |---|---|
-| `ID/package.sh OUTDIR VERSION` | builds the adapter's files into `OUTDIR`; run from the root of a clean checkout |
-| `ID/supports` | the client versions it works with, separated by spaces |
-| `ID/builds` | optional, for a client whose program file does not say the version its users know: `VERSION=WHAT` for each, where `WHAT` is the version the file says, or `#` and the file's size in bytes when it says none. The launcher shows `VERSION` |
-| `ID/ships` | optional: further file names the package may have |
-
-`tools/adapters-release.sh` runs these, checks what they built and publishes it: see
-[Publishing adapters](client.md#publishing-adapters).
+| `package.sh OUTDIR VERSION` | builds the adapter's files into `OUTDIR` |
+| `supports` | the client versions it works with, separated by spaces |
+| `builds` | optional, for a client whose program file does not say the version its users know: `VERSION=WHAT` for each, where `WHAT` is the version the file says, or `#` and the file's size in bytes when it says none. The launcher shows `VERSION` |
+| `ships` | optional: further file names the package may have |
 
 ## The adapter library
 
@@ -308,8 +308,8 @@ on. It prints its join link; the password of its accounts is `demo`.
 
 [`adapters/native/`](../adapters/native) is what every adapter for a native Windows program (x86 or
 x64) has in common. It knows no client. A client's own part (which builds it supports, what to hook,
-and the code that connects the client to the [adapter library](../src/adapter/adapter.h)) is kept
-outside this repository and is compiled in by the build script. [`client.h`](../adapters/native/client.h)
+and the code that connects the client to the [adapter library](../src/adapter/adapter.h)) is in
+`adapters/clients/ID/native/` and is compiled in by the build script. [`client.h`](../adapters/native/client.h)
 is the interface between the two, [`ui.h`](../adapters/native/ui.h) the helpers for the client's windows.
 
 An adapter is one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd-ID.dll`, the library
@@ -377,7 +377,7 @@ where the client is installed) and the hooks with their code; the top of
 
 ```bash
 make adapters-native                                              # the generic part, x86 and x64
-OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh ID OUTDIR VERSION   # one adapter (after make adapter-windows)
+adapters/native/build.sh ID OUTDIR VERSION   # one adapter (after make adapter-windows)
 adapters/native/ci.sh                                             # all that can be tested without Windows
 ```
 
@@ -388,7 +388,7 @@ the adapter library and need no network.
 
 To see how a client behaves when its adapter fails, build with `build.sh --test-faults` and set
 `OPENFSD_TEST_FAULT` to `before-ready`, `online` or `after-logoff`. Such a build, and one with the stand-in
-(`--stub`), is marked, and the publishing scripts refuse it.
+(`--stub`), is marked, and `tools/adapter-check.py` refuses it for a release.
 
 ## .NET clients: the generic part
 
