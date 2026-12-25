@@ -426,6 +426,25 @@ static int obey_sim(const asked *a)
     return 1;
 }
 
+/* A session of ours, joined. */
+static v2_sbx_session *begin_session(const char *name)
+{
+    v2_sbx_session *s;
+    if (desk_sessions == 8)
+        return NULL;
+    s = &desk_session[desk_sessions++];
+    memset(s, 0, sizeof *s);
+    s->id = (uint32_t)desk_sessions + 10u;
+    s->freq_khz = 199998 - (uint32_t)desk_sessions;
+    gw_copy(s->name, sizeof s->name, name[0] != '\0' ? name : "Session");
+    gw_copy(s->owner, sizeof s->owner, "SBX1");
+    s->mine = 1;
+    desk_current = s->id;
+    desk_nac = 0;
+    reset_ac = 1;
+    return s;
+}
+
 static void obey(const asked *a)
 {
     v2_sbx_session *s = current();
@@ -447,17 +466,9 @@ static void obey(const asked *a)
         desk_server.enabled = 1;
     else if (strcmp(a->line, "sweatbox off") == 0)
         desk_server.enabled = 0, desk_current = 0, desk_sessions = 0, desk_nac = 0, reset_ac = 1;
-    else if (begins(a->line, "open") && desk_sessions < 8) {
-        s = &desk_session[desk_sessions++];
-        memset(s, 0, sizeof *s);
-        s->id = (uint32_t)desk_sessions + 10u;
-        gw_copy(s->name, sizeof s->name, a->line[4] ? a->line + 5 : "Session");
-        gw_copy(s->owner, sizeof s->owner, "SBX1");
-        s->mine = 1;
-        s->paused = 1;
-        desk_current = s->id;
-        desk_nac = 0;
-        reset_ac = 1;
+    else if (begins(a->line, "open")) {
+        if (begin_session(a->line[4] ? a->line + 5 : "") != NULL)
+            say(a->id, V2_SBX_R_LINE, 0, "Session 11 is open: Session. Its frequency is 199.997. Next: airport NAME");
     } else if (begins(a->line, "join")) {
         desk_current = (uint32_t)(a->line[5] - '0') + (a->line[6] ? 0u : 0u);
         reset_ac = 1;
@@ -466,10 +477,19 @@ static void obey(const asked *a)
     else if (strcmp(a->line, "close") == 0 && s != NULL) {
         *s = desk_session[--desk_sessions];
         desk_current = 0, desk_nac = 0, reset_ac = 1;
-    } else if (begins(a->line, "airport") && a->line[7] && s != NULL) {
-        gw_copy(s->airport, sizeof s->airport, a->line + 8);
-        gw_copy(s->icao, sizeof s->icao, "EIZZ");
-        desk_airport(desk_apt(1));
+    } else if ((begins(a->line, "airport") || begins(a->line, "scenario") || begins(a->line, "resume")) &&
+               strchr(a->line, ' ') != NULL &&
+               (s != NULL || (s = begin_session(strchr(a->line, ' ') + 1)) != NULL)) { /* each opens one if there is none */
+        const char *name = strchr(a->line, ' ') + 1;
+        if (a->line[0] == 'a' || s->icao[0] == '\0') {
+            gw_copy(s->airport, sizeof s->airport, a->line[0] == 'a' ? name : "EIZZ");
+            gw_copy(s->icao, sizeof s->icao, "EIZZ");
+            desk_airport(desk_apt(1));
+        }
+        if (a->line[0] != 'a') {
+            s->paused = 1;
+            say(a->id, V2_SBX_R_LINE, 0, "It is paused; go on with: un");
+        }
     } else if (begins(a->line, "rm")) {
         const char *name = strchr(a->line + 3, ' ');
         rm(kind_of_word(a->line + 3), name != NULL ? name + 1 : "");
@@ -889,7 +909,7 @@ void desk_scene(int n)
     s->waiting = 2;
     s->next_s = 45;
     s->rewind_s = 900;
-    s->freq_khz = 199998;
+    s->freq_khz = 199997;
     s = &desk_session[1];
     s->id = 2;
     gw_copy(s->name, sizeof s->name, "Ground practice");

@@ -22,6 +22,7 @@ void bn_check(int ok, const char *file, int line, const char *what);
 extern sbw *bn_w;                 /* the window */
 extern struct nk_context bn_ctx;
 extern double bn_now;             /* its clock, seconds */
+extern gm_model *bn_model;        /* what its session knows of the network */
 
 /* A new window of w x h units at a scale, offline; conf: its settings file or "". */
 void bn_open(int w, int h, float scale, const char *conf);

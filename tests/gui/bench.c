@@ -31,7 +31,7 @@ static float W, H, S, mx, my;
 static double dt = 1.0 / 60.0;
 static struct nk_buffer cmds, verts, idx;
 static int converted;
-static gm_model *model;
+gm_model *bn_model;
 static int net;
 static char reason[160];
 static int leftover;
@@ -123,7 +123,7 @@ void bn_open(int w, int h, float scale, const char *conf)
     nk_buffer_init_default(&idx);
     gw_style(&bn_ctx);
     nk_input_begin(&bn_ctx);
-    model = gm_new();
+    bn_model = gm_new();
     net = SBW_NO_NET;
     dt = 1.0 / 60.0;
     bn_w = sbw_new(&host, conf);
@@ -136,7 +136,7 @@ void bn_close(void)
 {
     sbw_free(bn_w);
     bn_w = NULL;
-    gm_free(model);
+    gm_free(bn_model);
     nk_buffer_free(&cmds);
     nk_buffer_free(&verts);
     nk_buffer_free(&idx);
@@ -199,7 +199,6 @@ static void one(void)
     l.reason = reason;
     l.name = net == SBW_NO_NET ? "" : "Test network";
     l.c = net == SBW_ONLINE ? desk_client() : NULL;
-    l.m = model;
     sbw_link_set(bn_w, &l);
     if (net == SBW_ONLINE)
         desk_step(bn_w, !was_online);

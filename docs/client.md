@@ -551,6 +551,12 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   no client behind it. `make adapters-check` tests how the adapters of a release are built: packages that must be refused,
   signatures and changed files, and the client installing them from a release server on
   loopback. CI runs both.
+- `make sbx-check` drives the sweatbox window's real screens without a display: real fonts and widgets,
+  scripted mouse and keys, a stand-in for the server. It checks what is sent and what is shown, that no text
+  is cut or written over another, and that nothing is lost at a low frame rate, at several sizes and scales.
+  `build/sbxui DIR` leaves the pictures in `DIR`. `tests/gui/live.sh [DIR]` does an instructor's work in the
+  same window against a real server on this computer: an airport and a scenario from files, an aircraft from
+  its stand into the air, the session saved, closed and resumed. `make clients-check` runs both.
 - `tests/gui/launcher.sh DIR` (by hand: it opens windows) walks through the launcher against a real
   server and leaves a screenshot of each step in `DIR/shots`.
 - `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with

@@ -158,8 +158,6 @@ int sbw_net(const sbw *w, const char **reason); /* reason: why it failed or was 
 const char *sbw_net_name(const sbw *w);
 int sbw_can_send(const sbw *w);                 /* online, and the sweatbox is ours to use */
 const sbxc *sbw_box(const sbw *w);              /* always there; its state says what can be done */
-/* The traffic in view of the session, for smooth positions (gm_traffic.session), or NULL. */
-const gm_model *sbw_model(const sbw *w);
 /* Send a command line: its number for sbxc_pending and the lines that answer
  * it, or 0 after saying why not. */
 uint32_t sbw_send(sbw *w, uint64_t aircraft, const char *line);
@@ -168,9 +166,6 @@ uint32_t sbw_download(sbw *w, int kind, const char *name);
 int sbw_take(sbw *w, uint32_t cmd, char **data, size_t *n);
 /* Try to connect again now (SBW_LOST, SBW_FAILED). */
 void sbw_retry(sbw *w);
-/* Where the session's aircraft are watched: the server sends smooth positions
- * for what is near (sbxwin.c passes it on). */
-void sbw_watch(sbw *w, double lat, double lon, double range_nm);
 
 /* ---- the window's own side: sbxwin.c and the tests -------------------------------------- */
 
@@ -185,7 +180,6 @@ typedef struct {
     int net;                 /* SBW_NO_NET.. */
     const char *reason, *name, *label;
     v2c *c;                  /* NULL while there is none */
-    const gm_model *m;
 } sbw_link;
 
 sbw *sbw_new(const sbw_host *h, const char *conf_path); /* conf_path "": nothing is kept */
@@ -204,7 +198,6 @@ void sbw_close(sbw *w);
 int sbw_closed(const sbw *w);
 int sbw_tab_shown(const sbw *w);
 void sbw_title(const sbw *w, char *out, size_t cap);    /* the window's title */
-void sbw_watching(const sbw *w, double *lat, double *lon, double *range_nm);
 void *sbw_tab_state(const sbw *w, int tab);
 
 #endif
