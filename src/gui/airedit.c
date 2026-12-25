@@ -848,6 +848,7 @@ void aed_reset(aed *e, sbx_air *d, int saved)
     view_again(e, NULL, 0);
     touch(e);
     e->saved = saved ? e->rev : 0;
+    e->saved_gen = e->apt_gen;
     e->last[0] = '\0';
     e->drag = AED_D_NONE;
 }
@@ -898,6 +899,8 @@ fail:
 
 int aed_dirty(const aed *e)
 {
+    if (e->head.embed && e->apt_gen != e->saved_gen)
+        return 1;
     if (e->rev == e->saved)
         return 0;
     return !(e->open && e->before_rev == e->saved && !changed(e));
@@ -909,6 +912,8 @@ int aed_changes(const aed *e)
     int open = e->open && changed(e);
     if (!aed_dirty(e))
         return 0;
+    if (e->head.embed && e->apt_gen != e->saved_gen)
+        return -1;
     if (open && e->before_rev == e->saved)
         return 1;
     for (i = e->npast; i > 0; i--)
@@ -924,6 +929,7 @@ void aed_mark_saved(aed *e)
 {
     aed_seal(e);
     e->saved = e->rev;
+    e->saved_gen = e->apt_gen;
 }
 
 int aed_blank(const aed *e) { return e->d.n == 0 && e->npast == 0 && e->nfuture == 0 && !changed(e); }

@@ -1064,6 +1064,23 @@ static void on_screen(void)
     T_EQ_INT(aed_shift_time(&e, 1, 30), 0);
     T_EQ_STR(get(&e, 0, AED_C_AFTER), "2:00");
     T_EQ_STR(get(&e, 1, AED_C_AFTER), "0:30");
+    T_CASE("another airport in the file is a change of the file");
+    {
+        sbx_apt a;
+        airport(&a);
+        aed_seal(&e);
+        aed_mark_saved(&e);
+        T_EQ_INT(aed_set_airport(&e, &a), 0);
+        T_ASSERT(!aed_dirty(&e)); /* it is not in it */
+        T_EQ_INT(aed_set_embed(&e, 1), 0);
+        aed_mark_saved(&e);
+        T_ASSERT(!aed_dirty(&e) && aed_changes(&e) == 0);
+        T_EQ_INT(aed_set_airport(&e, &a), 0);
+        T_ASSERT(aed_dirty(&e) && aed_changes(&e) == -1);
+        aed_mark_saved(&e);
+        T_ASSERT(!aed_dirty(&e));
+        sbx_apt_free(&a);
+    }
     T_CASE("which cell a problem is about");
     T_EQ_INT(aed_issue_col(SBX_I_CALLSIGN_TWICE), AED_C_CALLSIGN);
     T_EQ_INT(aed_issue_col(SBX_I_COMMAND), AED_C_DO);
