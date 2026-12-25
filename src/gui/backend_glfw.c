@@ -19,6 +19,7 @@
 
 #include <GLFW/glfw3.h>
 
+#include "core/log.h"
 #include "gui/fonts.h"
 #include "gui/model.h"
 #include "gui/png.h"
@@ -73,6 +74,7 @@ struct gb {
     char *clip; /* the last copied text */
     char *drop[DROPS]; /* files dropped on the window, oldest first */
     int ndrop;
+    const char *press; /* gb_press: for the next frame */
 };
 
 static float window_scale(gb *b)
@@ -611,6 +613,44 @@ static GLint clampi(float v, GLint lo, GLint hi)
     return (GLint)v;
 }
 
+/* ---- a click by a test ---- */
+
+void gb_press(gb *b, const char *text)
+{
+    b->press = text;
+    b->events++;
+}
+
+/* The middle of the text that b->press names, on the frame that Nuklear has. 1, or 0: none in view. */
+static int press_at(const gb *b, float *x, float *y)
+{
+    struct nk_rect clip = nk_rect(0, 0, 0, 0);
+    const struct nk_command *c;
+    const char *z = b->press;
+    int nth = 1;
+    size_t n;
+    if (z[0] >= '1' && z[0] <= '9' && z[1] == ':') {
+        nth = z[0] - '0';
+        z += 2;
+    }
+    n = strlen(z);
+    for (c = nk__begin((struct nk_context *)(uintptr_t)&b->ctx); c != NULL; c = nk__next((struct nk_context *)(uintptr_t)&b->ctx, c)) {
+        if (c->type == NK_COMMAND_SCISSOR) {
+            const struct nk_command_scissor *s = (const struct nk_command_scissor *)c;
+            clip = nk_rect(s->x, s->y, s->w, s->h);
+        } else if (c->type == NK_COMMAND_TEXT) {
+            const struct nk_command_text *t = (const struct nk_command_text *)c;
+            if ((size_t)t->length != n || memcmp(t->string, z, n) != 0)
+                continue;
+            *x = (float)t->x + t->font->width(t->font->userdata, t->height, t->string, t->length) / 2.0f;
+            *y = (float)t->y + t->height / 2.0f;
+            if (*x >= clip.x && *x < clip.x + clip.w && *y >= clip.y && *y < clip.y + clip.h && --nth == 0)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 int gb_render(gb *b, buf *shot)
 {
     static const struct nk_draw_vertex_layout_element layout[] = {
@@ -622,8 +662,8 @@ int gb_render(gb *b, buf *shot)
     const struct nk_draw_command *cmd;
     const struct vtx *v;
     const nk_draw_index *off;
-    int fw = 0, fh = 0, rc = 0;
-    float lw, lh;
+    int fw = 0, fh = 0, rc = 0, press = 0;
+    float lw, lh, px = 0, py = 0;
     double t0 = glfwGetTime();
     glfwGetFramebufferSize(b->win, &fw, &fh);
     lw = (float)fw / b->scale;
@@ -685,6 +725,14 @@ int gb_render(gb *b, buf *shot)
     } else {
         rc = -1;
     }
+    if (b->press != NULL) {
+        press = press_at(b, &px, &py);
+        if (press)
+            log_info("client: pressed %s", b->press);
+        else
+            log_msg(LOG_ERROR, "client: cannot press %s: it is not in view", b->press);
+        b->press = NULL;
+    }
     nk_clear(&b->ctx);
 
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -697,22 +745,22 @@ int gb_render(gb *b, buf *shot)
     glPopAttrib();
 
     if (shot != NULL && fw > 0 && fh > 0) {
-        uint8_t *px = malloc((size_t)fw * (size_t)fh * 4u);
-        if (px == NULL) {
+        uint8_t *rgba = malloc((size_t)fw * (size_t)fh * 4u);
+        if (rgba == NULL) {
             rc = -1;
         } else {
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glReadBuffer(GL_BACK);
-            glReadPixels(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            glReadPixels(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
             {
                 /* the window is opaque: blending leaves partial alpha in the buffer */
                 size_t k, n = (size_t)fw * (size_t)fh;
                 for (k = 0; k < n; k++)
-                    px[4u * k + 3u] = 255;
+                    rgba[4u * k + 3u] = 255;
             }
-            if (gpng_encode(shot, px, (uint32_t)fw, (uint32_t)fh, 1) != 0)
+            if (gpng_encode(shot, rgba, (uint32_t)fw, (uint32_t)fh, 1) != 0)
                 rc = -1;
-            free(px);
+            free(rgba);
         }
     }
     glfwSwapBuffers(b->win);
@@ -722,6 +770,11 @@ int gb_render(gb *b, buf *shot)
     gin_frame(&b->in);
     b->events = b->in.n; /* what waited wants a frame of its own */
     gw_input(&b->ctx, &b->in);
+    if (press) {
+        put(b, GIN_MOVE, 0, 0, px, py);
+        put(b, GIN_BUTTON, NK_BUTTON_LEFT, 1, px, py);
+        put(b, GIN_BUTTON, NK_BUTTON_LEFT, 0, px, py);
+    }
     return rc;
 }
 

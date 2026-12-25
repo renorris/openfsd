@@ -400,14 +400,26 @@ static int folded(gui_lwin *g, struct nk_context *ctx, const char *title, const 
 static void state_line(gui_lwin *g, struct nk_context *ctx, const char *z, struct nk_color c)
 {
     struct nk_rect r;
+    char fit[400];
     if (z[0] == '\0')
         return;
     nk_layout_row_dynamic(ctx, g->f.small->height + 8.0f, 1);
     r = nk_widget_bounds(ctx);
     gw_skip(ctx, 1);
+    gw_fit(g->f.small, z, r.w - 14.0f, fit, sizeof fit);
     gw_dot(nk_window_get_canvas(ctx), r.x + 4.0f, r.y + r.h / 2.0f, 3.5f, c);
-    gw_text(nk_window_get_canvas(ctx), r.x + 14.0f, r.y + 3.0f, z, g->f.small,
+    gw_text(nk_window_get_canvas(ctx), r.x + 14.0f, r.y + 3.0f, fit, g->f.small,
             c.r == GW_FAINT.r && c.g == GW_FAINT.g && c.b == GW_FAINT.b ? GW_DIM : c);
+}
+
+/* What window w of ours does. Its line is always there, so that nothing below it moves when the window opens. */
+static void window_line(gui_lwin *g, struct nk_context *ctx, int w, int state)
+{
+    const char *z = g->launch.win_text[w];
+    if (z[0] == '\0')
+        gw_space(ctx, g->f.small->height + 8.0f);
+    else
+        state_line(g, ctx, z, map_color(state));
 }
 
 static void draw_account(gui_lwin *g, struct nk_context *ctx, int configured)
@@ -634,21 +646,31 @@ static void draw_map(gui_lwin *g, struct nk_context *ctx, int ready)
         if (gw_button(ctx, "Close", 1))
             ask_window(l, GUI_LREQ_CLOSE, GUI_WIN_MAP);
     }
-    state_line(g, ctx, l->win_text[GUI_WIN_MAP], map_color(map));
+    window_line(g, ctx, GUI_WIN_MAP, map);
 }
 
 static void draw_sweatbox(gui_lwin *g, struct nk_context *ctx, int ready)
 {
-    static const float r[] = {0.62f, 0.38f}, rr[] = {0.62f, 0.19f, 0.19f};
+    static const float r[] = {0.44f, 0.18f, 0.38f}, rr[] = {0.44f, 0.18f, 0.19f, 0.19f}; /* the map's columns */
     gui_launcher *l = &g->launch;
+    struct nk_rect b, end;
     int st = l->sel >= 0 && l->sel < l->nnet ? l->win[GUI_WIN_SWEATBOX][l->sel] : GUI_MAP_NONE;
-    int open = st != GUI_MAP_NONE && st != GUI_MAP_FAILED;
+    int open = st != GUI_MAP_NONE && st != GUI_MAP_FAILED, none = g->sbx_there < 0;
+    char z[100];
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     gw_label(ctx, "Sweatbox", g->f.bold, GW_TEXT, NK_TEXT_LEFT);
-    nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, open ? 3 : 2, open ? rr : r);
-    gw_label(ctx, "Steer simulated aircraft, to train controllers", g->f.small, GW_DIM, NK_TEXT_LEFT);
+    nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, open ? 4 : 3, open ? rr : r);
+    b = nk_widget_bounds(ctx);
+    gw_skip(ctx, 1);
+    end = nk_widget_bounds(ctx);
+    gw_skip(ctx, 1);
+    gw_fit(g->f.small,
+           none ? "This network has no sweatbox. You can still write scenarios"
+                : "Steer simulated aircraft, to train controllers",
+           end.x + end.w - b.x, z, sizeof z);
+    gw_text(nk_window_get_canvas(ctx), b.x, b.y + (b.h - g->f.small->height) / 2.0f, z, g->f.small, GW_DIM);
     if (!open) {
-        if (gw_button(ctx, "Open sweatbox", ready))
+        if (gw_button(ctx, none ? "Open the editors" : "Open sweatbox", ready))
             ask_window(l, GUI_LREQ_OPEN, GUI_WIN_SWEATBOX);
     } else {
         if (gw_button(ctx, "Show", 1))
@@ -656,7 +678,7 @@ static void draw_sweatbox(gui_lwin *g, struct nk_context *ctx, int ready)
         if (gw_button(ctx, "Close", 1))
             ask_window(l, GUI_LREQ_CLOSE, GUI_WIN_SWEATBOX);
     }
-    state_line(g, ctx, l->win_text[GUI_WIN_SWEATBOX], map_color(st));
+    window_line(g, ctx, GUI_WIN_SWEATBOX, st);
 }
 
 static void draw_connection(gui_lwin *g, struct nk_context *ctx, int configured)
@@ -735,7 +757,6 @@ static void draw_network(gui_lwin *g, struct nk_context *ctx)
     gw_space(ctx, 6.0f);
     separator(ctx);
     draw_map(g, ctx, ready);
-    gw_space(ctx, 6.0f);
     draw_sweatbox(g, ctx, ready);
     separator(ctx);
     draw_connection(g, ctx, 1);

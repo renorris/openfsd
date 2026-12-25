@@ -27,6 +27,7 @@ typedef struct {
     int win_w, win_h;    /* > 0: the window's size */
     const char *shot;    /* --screenshot FILE */
     double exit_after;   /* > 0: seconds */
+    const char *press;   /* --press TEXT: click on it half way to exit_after (gb_press) */
     /* the account and network (the launcher's form, or the map's session) */
     const char *link, *label, *name, *group, *title;
     uint64_t cid;

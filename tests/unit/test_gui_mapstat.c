@@ -56,6 +56,7 @@ static void test_round_trip(void)
     T_EQ_STR(r.reason, "the server said \"wait\"\n");
     T_EQ_STR(gms_state_name(GMS_RECONNECTING), "reconnecting");
     T_EQ_INT(r.p2p_offered, 0);
+    T_EQ_INT(r.sweatbox, 0);
     T_ASSERT(r.draw_ms == 0);
     T_EQ_STR(r.network, "");
     { /* the longest name there can be, whatever it is made of */
@@ -79,15 +80,19 @@ static void test_round_trip(void)
     s.draw_ms = 0;
     s.state = GMS_ONLINE;
     s.auth = -1; /* no login yet */
-    s.p2p_offered = -1; /* nor word about peer to peer */
+    s.p2p_offered = s.sweatbox = -1; /* nor word about what the network has */
     n = gms_format(&s, text, sizeof text);
     T_ASSERT(n > 0);
     T_EQ_INT(gms_parse(&r, text, (size_t)n), 0);
     T_EQ_INT(r.auth, -1);
     T_EQ_INT(r.p2p_offered, -1);
+    T_EQ_INT(r.sweatbox, -1);
     s.p2p_offered = 1;
     n = gms_format(&s, text, sizeof text);
-    T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0 && r.p2p_offered == 1);
+    T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0 && r.p2p_offered == 1 && r.sweatbox == -1);
+    s.sweatbox = 1;
+    n = gms_format(&s, text, sizeof text);
+    T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0 && r.p2p_offered == 1 && r.sweatbox == 1);
     T_EQ_INT(gms_format(&s, text, 20), -1); /* does not fit */
 }
 

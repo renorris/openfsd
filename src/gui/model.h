@@ -267,6 +267,7 @@ typedef struct {
     /* peer to peer */
     uint8_t p2p_mode;
     int p2p_offered;         /* whether the network has it: 1, 0, -1 not known yet */
+    int sweatbox;            /* the same for a sweatbox, also one that is switched off */
     char network[V2_NETWORK_MAX + 1]; /* what the server calls it, as it came (gset_net_named cleans it) */
     size_t p2p_peers, p2p_direct;
     int device_registered;

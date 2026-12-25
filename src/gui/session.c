@@ -55,6 +55,7 @@ static void server_said(gs *s)
 {
     const char *z = v2c_network_name(s->c);
     s->m->st.p2p_offered = v2c_p2p_offered(s->c);
+    s->m->st.sweatbox = s->m->st.p2p_offered < 0 ? -1 : (v2c_server_caps(s->c) & V2_CAP_SWEATBOX) != 0;
     memcpy(s->m->st.network, z, strlen(z) + 1u);
 }
 
@@ -213,7 +214,7 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     gm_str_u64(&srv, jl.port);
     gm_connecting(m, server, s->label);
     m->st.p2p_mode = cfg->p2p_mode;
-    m->st.p2p_offered = -1;
+    m->st.p2p_offered = m->st.sweatbox = -1;
     m->st.network[0] = '\0';
     if (v2c_start(s->c, tp_driver_now()) != 0) {
         gm_str_puts(&e, "cannot connect");

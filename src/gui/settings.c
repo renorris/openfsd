@@ -513,6 +513,9 @@ static void parse_line(gset *s, slice line)
         } else if (slice_eq_cstr(k, "p2p-offered")) {
             if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
                 n->p2p_there = slice_eq_cstr(rest, "on") ? 1 : -1;
+        } else if (slice_eq_cstr(k, "sweatbox")) {
+            if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
+                n->sbx_there = slice_eq_cstr(rest, "on") ? 1 : -1;
         } else if (slice_eq_cstr(k, "signed")) {
             if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
                 n->signed_in = slice_eq_cstr(rest, "on") ? 1 : -1;
@@ -671,6 +674,8 @@ int gset_format(const gset *s, char *out, size_t cap)
             NET_LINE("signed", n->signed_in > 0 ? "on" : "off");
         if (n->p2p_there)
             NET_LINE("p2p-offered", n->p2p_there > 0 ? "on" : "off");
+        if (n->sbx_there)
+            NET_LINE("sweatbox", n->sbx_there > 0 ? "on" : "off");
 #undef NET_LINE
     }
     if (s->sel >= 0 && (size_t)s->sel < s->nnet) {
