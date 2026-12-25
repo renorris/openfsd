@@ -354,7 +354,9 @@ NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/c
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
                 $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/gate.o $(BUILD)/adapters/native/scan.o \
-                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o
+                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o \
+                $(BUILD)/adapters/native/sweatbox.o $(BUILD)/adapters/native/sweatbox_win.o \
+                $(BUILD)/adapters/native/sweatbox_file.o $(BUILD)/adapters/native/sweatbox_view.o
 NATIVE_LAUNCH = $(NATIVE_COMMON) $(BUILD)/adapters/native/find.o $(BUILD)/adapters/native/inject.o
 NATIVE_OBJ    = $(sort $(NATIVE_HOST) $(NATIVE_LAUNCH) $(BUILD)/adapters/native/launch.o)
 $(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isystem third_party/minhook/include
@@ -377,7 +379,11 @@ $(BUILD)/launch-res.o: adapters/native/launch.rc adapters/native/launch.manifest
 	@mkdir -p $(dir $@)
 	$(WINDRES) -I adapters/native -o $@ $<
 
-native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o
+$(BUILD)/sweatbox-res.o: adapters/native/sweatbox.rc adapters/native/sweatbox.manifest
+	@mkdir -p $(dir $@)
+	$(WINDRES) -I adapters/native -o $@ $<
+
+native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o $(BUILD)/sweatbox-res.o
 
 # SSE arithmetic: a client may run its threads with the x87 unit in single
 # precision. The stack is realigned: the client's compiler keeps it at 4 bytes.
