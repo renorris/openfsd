@@ -35,6 +35,7 @@ static gm_model *model;
 static int net;
 static char reason[160];
 static int leftover;
+static float wheel;
 
 static bn_text texts[4096];
 static int ntext;
@@ -154,24 +155,39 @@ void bn_frame_s(double s) { dt = s; }
 
 static void gather(void);
 
+static void all_fonts(gui_fonts *f)
+{
+    f->ui = &font[0]->handle;
+    f->bold = &font[1]->handle;
+    f->title = &font[2]->handle;
+    f->small = &font[3]->handle;
+    f->mono = &font[4]->handle;
+}
+
+/* The next frame's input. */
+static void begin(void)
+{
+    if (leftover) { /* what the last frame drew has been looked at */
+        nk_clear(&bn_ctx);
+        nk_input_begin(&bn_ctx);
+    }
+    gin_frame(&in);
+    gw_input(&bn_ctx, &in);
+    if (wheel != 0.0f)
+        nk_input_scroll(&bn_ctx, nk_vec2(0, wheel));
+    wheel = 0.0f;
+    bn_now += dt;
+    leftover = 1;
+}
+
 static void one(void)
 {
     static gui_fonts f;
     static int was_online;
     sbw_link l;
     int chord, mods;
-    if (leftover) { /* what the last frame drew has been looked at */
-        nk_clear(&bn_ctx);
-        nk_input_begin(&bn_ctx);
-        gin_frame(&in);
-        gw_input(&bn_ctx, &in);
-    }
-    bn_now += dt;
-    f.ui = &font[0]->handle;
-    f.bold = &font[1]->handle;
-    f.title = &font[2]->handle;
-    f.small = &font[3]->handle;
-    f.mono = &font[4]->handle;
+    begin();
+    all_fonts(&f);
     memset(&l, 0, sizeof l);
     l.net = net;
     l.reason = reason;
@@ -188,7 +204,21 @@ static void one(void)
     mods = in.mods;
     sbw_draw(bn_w, &bn_ctx, &f, W, H, S, bn_now, chord, mods);
     converted = 0;
-    leftover = 1;
+    gather();
+}
+
+void bn_canvas(struct sbc *c)
+{
+    gui_fonts f;
+    begin();
+    all_fonts(&f);
+    nk_input_end(&bn_ctx);
+    if (nk_begin(&bn_ctx, "canvas", nk_rect(0, 0, W, H), NK_WINDOW_NO_SCROLLBAR)) {
+        sbc_begin(c, &bn_ctx, nk_rect(0, 0, W, H), &f, S, bn_now, 1);
+        sbc_end(c);
+    }
+    nk_end(&bn_ctx);
+    converted = 0;
     gather();
 }
 
@@ -224,7 +254,6 @@ static void ev(gin_kind kind, int code, int down)
     e.x = (int)mx;
     e.y = (int)my;
     gin_put(&in, &e);
-    gw_input(&bn_ctx, &in);
 }
 
 void bn_move(float x, float y)
@@ -260,7 +289,7 @@ void bn_drag(float x0, float y0, float x1, float y1)
 
 void bn_wheel(float by)
 {
-    nk_input_scroll(&bn_ctx, nk_vec2(0, by));
+    wheel += by;
     bn_frames(1);
 }
 

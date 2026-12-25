@@ -32,6 +32,9 @@ void bn_net(int net, const char *reason); /* SBW_*; online: the desk answers */
 void bn_frames(int n);
 void bn_wait(double seconds);     /* frames for that long */
 void bn_frame_s(double s);        /* the time between frames, 1/60 at first: a slow machine */
+/* One frame of nothing but this canvas, over all of the window. */
+struct sbc;
+void bn_canvas(struct sbc *c);
 /* A picture of the last frame. 0 or -1. */
 int bn_shot(const char *path);
 

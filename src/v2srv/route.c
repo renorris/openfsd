@@ -121,7 +121,7 @@ static void to_remote_all(v2srv *v, int who, const v2_msg *m)
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m)
 {
     v2s_sess *t = v2s_find(v, to);
-    if (t == NULL || !v2s_online(t))
+    if (t == NULL || !v2s_reachable(t))
         return -1;
     return v2s_send(t, m);
 }
@@ -488,6 +488,8 @@ static void on_flight_plan(v2s_sess *s, v2_msg *m)
             subj->fp_len = v->mb.len;
             v2s_fp_changed(subj);
             v2s_fp_store(subj);
+            if (subj->virt != NULL)
+                v2s_virtual_amended(subj, s->id);
         }
     }
     if (subj->slot != WORLD_NONE) {
@@ -565,7 +567,7 @@ static void on_kill(v2s_sess *s, v2_msg *m)
         return;
     }
     t = v2s_find(v, k->target);
-    if (t != NULL && v2s_online(t)) {
+    if (t != NULL && v2s_reachable(t)) {
         log_info("v2: %s (%016llx) killed %s (%016llx)", s->label, (unsigned long long)s->id, t->label,
                  (unsigned long long)t->id);
         (void)v2s_send(t, m);
@@ -1053,7 +1055,7 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
         return 0;
     }
     t = v2s_find(v, to);
-    if (t == NULL || !v2s_online(t))
+    if (t == NULL || !v2s_reachable(t))
         return -1;
     switch (m.type) {
     case V2_MSG_FLIGHT_PLAN_QUERY:
@@ -1078,6 +1080,8 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
                     t->fp_len = v->mb.len;
                     v2s_fp_changed(t);
                     v2s_fp_store(t);
+                    if (t->virt != NULL)
+                        v2s_virtual_amended(t, fp->from);
                 }
             }
             deliver_local(v, fp->from, &m, ALL_ATC);
