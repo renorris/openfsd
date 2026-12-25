@@ -843,7 +843,8 @@ static void too_much(void)
     bn_close();
 }
 
-/* A disk that cannot be written is told once, and when it can be again the work is kept. */
+/* A copy that cannot be written is told once, and when it can be again the work is kept. A folder is in its way:
+ * unlike a folder without the right to write, that stops root as well. */
 static void disk(void)
 {
     int i, told = 0;
@@ -853,7 +854,8 @@ static void disk(void)
     change(SBW_SCENARIO);
     bn_wait(8.0);
     CHECK(kept("scenario-1.autosave"));
-    CHECK(chmod(dir, 0500) == 0 && remove(at("scenario-1.autosave")) != 0);
+    CHECK(remove(at("scenario-1.autosave")) == 0 && mkdir(at("scenario-1.autosave"), 0700) == 0);
+    put_z("scenario-1.autosave/full", "x");
     bn_key(NK_KEY_TEXT_UNDO);
     change(SBW_SCENARIO);
     for (i = 0; i < 3000 && !told; i++) {
@@ -863,7 +865,7 @@ static void disk(void)
         told = bn_sees("cannot be kept for a crash");
     }
     CHECK(told);
-    CHECK(chmod(dir, 0700) == 0 && remove(at("scenario-1.autosave")) == 0);
+    CHECK(remove(at("scenario-1.autosave/full")) == 0 && remove(at("scenario-1.autosave")) == 0);
     bn_key(NK_KEY_TEXT_UNDO);
     change(SBW_SCENARIO);
     bn_wait(8.0);

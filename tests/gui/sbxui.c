@@ -953,7 +953,7 @@ static int has(const char *path, const char *want)
 /* Two windows with the same settings file, the first one open all the time. */
 static void test_two_windows(void)
 {
-    char conf[800], a[800], c[800], old[800], z[900];
+    char conf[800], a[800], c[800], old[800], z[3 * 800 + 60];
     sbw *w1, *w2;
     buf b;
     (void)mkdir(TMP, 0755);
