@@ -200,3 +200,5 @@ void oa_get_status(oa *k, oa_status *out)
 }
 
 const char *oa_version(void) { return "openfsd-adapter stub"; }
+
+#include "../../../tests/adapter/fake_sweatbox.h"

@@ -24,7 +24,7 @@ namespace Openfsd.Adapters
         public int LogLevel = OaNative.OA_LOG_INFO;
     }
 
-    public sealed unsafe class OaSession : IDisposable
+    public sealed unsafe partial class OaSession : IDisposable
     {
         // Events wait in the library until this many milliseconds of the UI thread are used up, then
         // the rest is posted again: a burst (a login in a busy area) must not freeze the client.
@@ -169,6 +169,7 @@ namespace Openfsd.Adapters
                 Type = (OaEventType)e.type,
                 Code = e.code,
                 Error = e.error,
+                Flags = e.flags,
                 Again = (e.flags & 1) != 0,
                 Session = e.session,
                 Text = Clean(e.text),
