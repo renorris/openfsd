@@ -6,6 +6,7 @@
 
 #include <limits.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 #define TIP_S 0.5         /* the mouse rests that long before a hint comes */
@@ -1081,7 +1082,8 @@ void edk_scroll(edk *k, int owner, struct nk_rect bar, int across, float total, 
         g.y += 2.0f, g.h -= 4.0f;
     else
         g.x += 2.0f, g.w -= 4.0f;
-    nk_fill_rect(k->cv, g, 3.0f, k->hold == owner || edk_over(k, bar) ? GW_FAINT : GW_LINE);
+    g.x = floorf(g.x + 0.5f), g.y = floorf(g.y + 0.5f), g.w = floorf(g.w + 0.5f), g.h = floorf(g.h + 0.5f);
+    nk_fill_rect(k->cv, g, 2.0f, k->hold == owner || edk_over(k, bar) ? GW_FAINT : GW_LINE);
 }
 
 int edk_split(edk *k, int owner, struct nk_rect r, int across, float *pos, float lo, float hi)
@@ -1170,14 +1172,82 @@ void edk_words(edk *k, const char *z, struct nk_color c, int lines)
 
 /* ---- problems ----------------------------------------------------------------------------------- */
 
+/* Several of a kind, in words after their number, and what repairs them all. */
+static const struct {
+    int code;
+    const char *many, *fix;
+} KIND[] = {
+    {SBX_I_NAME_BAD, "names that cannot be used", "Rename all"},
+    {SBX_I_NAME_TWICE, "names that are used twice", "Rename all"},
+    {SBX_I_FEW_POINTS, "lines with a single point", "Remove all"},
+    {SBX_I_ALONE, "lines that meet no other", "Connect all"},
+    {SBX_I_NEAR_MISS, "lines that end just short of another", "Extend all"},
+    {SBX_I_CROSSING, "crossings without a point", "Connect all"},
+    {SBX_I_RUNWAY_NUMBER, "runway numbers that do not fit the course", "Rename all"},
+    {SBX_I_FAR_AWAY, "points far away from the airport", "Remove all"},
+    {SBX_I_HOLD_RUNWAY, "hold points for a runway that is not there", "Set all"},
+    {SBX_I_VALUE, "values that can hardly be right", "Fix all of them"},
+    {SBX_I_RUNWAY_ENDS, "runways with two numbers that do not belong together", "Fix all of them"},
+    {SBX_I_DISPLACED, "thresholds displaced too far", "Fix all of them"},
+    {SBX_I_ORDER, "places where a line doubles back", "Fix all of them"},
+    {SBX_I_HOLD_ALONE, "hold points that are on no taxiway", "Fix all of them"},
+    {SBX_I_CALLSIGN_BAD, "callsigns that cannot be used", "Rename all"},
+    {SBX_I_CALLSIGN_TWICE, "callsigns that are used twice", "Rename all"},
+    {SBX_I_SAME_SPOT, "aircraft where another one stands", "Move all"},
+    {SBX_I_BELOW_FIELD, "aircraft below the ground", "Put all on the ground"},
+    {SBX_I_NO_SURFACE, "aircraft on the ground, away from any surface", "Move all"},
+    {SBX_I_SPEED, "speeds that can hardly be right", "Fix all of them"},
+    {SBX_I_COMMAND, "first commands that do not exist", "Fix all of them"},
+    {SBX_I_PLACE, "places that this airport does not have", "Fix all of them"},
+};
+
+#define ALIKE 3u /* so many of a kind are one row */
+
+/* A row of the list: a dot, text, and a button under it. group: 0 a single one, 1 closed, 2 open; in: one of an
+ * open group. Returns EDK_SHOW or EDK_FIX when it was clicked. */
+static int issue_row(edk *k, struct nk_rect list, float *y, int severity, const char *text, const char *fix, int group, int in)
+{
+    const gui_fonts *f = k->f.f;
+    float left = in ? 34.0f : 24.0f, w = list.w - 18.0f - left - 10.0f;
+    float th = edk_wrap(k->cv, f->small, text, 0, 0, w, 0, GW_TEXT, 0), h = th + 13.0f + (fix[0] ? 30.0f : 0.0f);
+    struct nk_rect q = nk_rect(list.x + 6.0f, *y, list.w - 18.0f, h), b;
+    int did = 0, on_fix;
+    *y += h + 2.0f;
+    if (q.y + q.h < list.y || q.y > list.y + list.h)
+        return 0;
+    b = nk_rect(q.x + left, q.y + th + 7.0f, minf(w, gw_text_w(f->ui, fix) + 26.0f), 24.0f);
+    on_fix = fix[0] && edk_over(k, b);
+    if (edk_over(k, q) && !on_fix)
+        nk_fill_rect(k->cv, q, 6.0f, GW_HOVER);
+    gw_dot(k->cv, q.x + (in ? 24.0f : 12.0f), q.y + 13.0f, in ? 2.5f : 3.5f,
+           severity == SBX_ERROR ? GW_ERR : severity == SBX_WARN ? GW_WARN : GW_DIM);
+    if (group) { /* a mark that says it opens */
+        float cx = q.x + q.w - 13.0f, cy = q.y + 13.0f, d = group == 2 ? 3.0f : -3.0f;
+        if (group == 2) {
+            nk_stroke_line(k->cv, cx - 4.0f, cy - 2.0f, cx, cy + 2.0f, 1.5f, GW_DIM);
+            nk_stroke_line(k->cv, cx, cy + 2.0f, cx + 4.0f, cy - 2.0f, 1.5f, GW_DIM);
+        } else {
+            nk_stroke_line(k->cv, cx - 2.0f, cy + d - 1.0f, cx + 2.0f, cy, 1.5f, GW_DIM);
+            nk_stroke_line(k->cv, cx + 2.0f, cy, cx - 2.0f, cy - d + 1.0f, 1.5f, GW_DIM);
+        }
+    }
+    (void)edk_wrap(k->cv, f->small, text, q.x + left, q.y + 7.0f, w, 0, GW_TEXT, 1);
+    if (fix[0] && edk_button(k, b, fix, EDK_PLAIN, 1, NULL))
+        did = EDK_FIX;
+    else if (!on_fix && edk_pressed(k, q))
+        did = EDK_SHOW;
+    return did;
+}
+
 int edk_issues(edk *k, int owner, struct nk_rect r, edk_problems *p, const sbx_issues *l, int can_all, size_t *which)
 {
     const gui_fonts *f = k->f.f;
-    char z[120];
+    char z[160], fix[80];
     gm_str s;
-    float y = r.y + 40.0f, w = r.w - 28.0f, all = 0.0f, room = r.h - 44.0f;
-    struct nk_rect clip = k->cv->clip, list = nk_rect(r.x, y, r.w, room);
-    size_t i;
+    unsigned count[sizeof p->open] = {0};
+    float y = r.y + 40.0f, all;
+    struct nk_rect clip = k->cv->clip, list = nk_rect(r.x, y, r.w, r.h - 44.0f);
+    size_t i, j, g;
     int did = 0;
     gm_str_init(&s, z, sizeof z);
     if (l->n == 0)
@@ -1197,37 +1267,64 @@ int edk_issues(edk *k, int owner, struct nk_rect r, edk_problems *p, const sbx_i
     if (can_all > 0 && edk_button(k, nk_rect(r.x + r.w - 98.0f, r.y + 7.0f, 84.0f, 26.0f), "Fix all", EDK_PLAIN, 1,
                                   "Everything below with a button that needs no decision, as one step to undo"))
         did = EDK_FIX_ALL;
+    for (i = 0; i < l->n; i++)
+        if (l->v[i].code > 0 && (size_t)l->v[i].code < sizeof p->open)
+            count[l->v[i].code]++;
     nk_push_scissor(k->cv, list);
     if (edk_over(k, list)) {
         p->scroll -= k->ctx->input.mouse.scroll_delta.y * 40.0f;
         k->ctx->input.mouse.scroll_delta.y = 0.0f;
     }
     y -= p->scroll;
+    all = y;
     for (i = 0; i < l->n; i++) {
         const sbx_issue *x = &l->v[i];
-        char fix[80];
-        int can = p->fix(p->ud, x, fix, sizeof fix);
-        float th = edk_wrap(k->cv, f->small, x->text, 0, 0, w - 18.0f, 0, GW_TEXT, 0), h = th + 13.0f + (can ? 30.0f : 0.0f);
-        struct nk_rect q = nk_rect(r.x + 6.0f, y, r.w - 18.0f, h);
-        if (q.y + q.h >= list.y && q.y <= list.y + list.h) {
-            struct nk_rect b = nk_rect(q.x + 24.0f, q.y + th + 7.0f, minf(q.w - 32.0f, gw_text_w(f->ui, fix) + 26.0f), 24.0f);
-            int on_fix = can && edk_over(k, b);
-            if (edk_over(k, q) && !on_fix)
-                nk_fill_rect(k->cv, q, 6.0f, GW_HOVER);
-            gw_dot(k->cv, q.x + 12.0f, q.y + 13.0f, 3.5f, x->severity == SBX_ERROR ? GW_ERR : x->severity == SBX_WARN ? GW_WARN : GW_DIM);
-            (void)edk_wrap(k->cv, f->small, x->text, q.x + 24.0f, q.y + 7.0f, w - 18.0f, 0, GW_TEXT, 1);
-            if (can && edk_button(k, b, fix, EDK_PLAIN, 1, NULL)) {
-                did = EDK_FIX;
-                *which = i;
-            } else if (!on_fix && edk_pressed(k, q)) {
-                did = EDK_SHOW;
+        unsigned c = x->code > 0 && (size_t)x->code < sizeof p->open ? (unsigned)x->code : 0u;
+        int hit, can = 0;
+        for (g = 0; g < sizeof KIND / sizeof KIND[0] && KIND[g].code != (int)c; g++)
+            ;
+        if (c == 0 || count[c] < ALIKE || g == sizeof KIND / sizeof KIND[0]) {
+            fix[0] = '\0';
+            (void)p->fix(p->ud, x, fix, sizeof fix);
+            hit = issue_row(k, list, &y, x->severity, x->text, fix, 0, 0);
+            if (hit) {
+                did = hit;
                 *which = i;
             }
+            continue;
         }
-        y += h + 2.0f;
-        all += h + 2.0f;
+        for (j = 0; j < i && l->v[j].code != (int)c; j++)
+            ;
+        if (j < i)
+            continue; /* its group is above */
+        for (j = i; j < l->n && can != 1; j++)
+            if (l->v[j].code == (int)c)
+                can = p->fix(p->ud, &l->v[j], fix, sizeof fix);
+        gm_str_init(&s, z, sizeof z);
+        gm_str_u64(&s, count[c]);
+        gm_str_putc(&s, ' ');
+        gm_str_puts(&s, KIND[g].many);
+        hit = issue_row(k, list, &y, x->severity, z, can == 1 ? KIND[g].fix : "", p->open[c] ? 2 : 1, 0);
+        if (hit == EDK_FIX) {
+            did = EDK_FIX_KIND;
+            *which = i;
+        } else if (hit == EDK_SHOW) {
+            p->open[c] = !p->open[c];
+            k->again = 1;
+        }
+        for (j = i; j < l->n && p->open[c]; j++) {
+            if (l->v[j].code != (int)c)
+                continue;
+            fix[0] = '\0';
+            (void)p->fix(p->ud, &l->v[j], fix, sizeof fix);
+            hit = issue_row(k, list, &y, l->v[j].severity, l->v[j].text, fix, 0, 1);
+            if (hit) {
+                did = hit;
+                *which = j;
+            }
+        }
     }
-    edk_scroll(k, owner, nk_rect(r.x + r.w - 10.0f, list.y, 9.0f, list.h), 0, all + 8.0f, room, &p->scroll);
+    edk_scroll(k, owner, nk_rect(r.x + r.w - 10.0f, list.y, 9.0f, list.h), 0, y - all + 8.0f, list.h, &p->scroll);
     nk_push_scissor(k->cv, clip);
     return did;
 }

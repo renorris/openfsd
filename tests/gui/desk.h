@@ -50,5 +50,8 @@ const char *desk_last(void);
 const sbx_apt *desk_apt(int rich);
 sbx_pt desk_at(double east_ft, double north_ft); /* from its middle */
 v2_sbx_aircraft *desk_find(const char *callsign);
+/* Files in its library, with what is in them. What the window sends goes there too. */
+void desk_shelve(int kind, const char *name, const char *p, size_t n);
+const char *desk_shelf(int kind, const char *name, size_t *n); /* NULL: there is none */
 
 #endif
