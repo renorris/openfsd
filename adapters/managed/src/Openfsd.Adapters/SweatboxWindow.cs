@@ -335,15 +335,24 @@ namespace Openfsd.Adapters
 
         private void NewDpi(int d)
         {
-            Font oldFont = font, oldBold = bold;
+            Font oldFont = null, oldBold = null, now = SbxNative.MessageFont(d);
             if (dpi != 0)
                 ReadColumns();
             dpi = d;
-            font = SbxNative.MessageFont(dpi);
-            bold = new Font(font, FontStyle.Bold);
+            if (now.Equals(font)) // a control keeps the one it has then, which must not go
+            {
+                now.Dispose();
+            }
+            else
+            {
+                oldFont = font;
+                oldBold = bold;
+                font = now;
+                bold = new Font(font, FontStyle.Bold);
+                Font = font;
+                P(SbxPart.Chosen).Font = P(SbxPart.Clock).Font = bold;
+            }
             textH = SbxNative.Measure(Handle, font, "Ag").Height;
-            Font = font;
-            P(SbxPart.Chosen).Font = P(SbxPart.Clock).Font = bold;
             for (int i = 0; i < place.Width.Length; i++)
                 list.SetWidth(i, Px(place.Width[i]));
             for (int i = 0; i < at.Length; i++)
