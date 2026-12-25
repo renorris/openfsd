@@ -325,7 +325,7 @@ static ncl *h_client(nh *h, int i, nat *at, const tp_addr *addr)
     t->n = sim_add(&h->sm, v2c_endpoint(t->c), addr, off);
     t->n->pump = h_cl_pump;
     t->n->ud = t;
-    t->n->out.delay_us = (uint64_t)(10 + 15 * i) * MS;
+    t->n->out.delay_us = (10u + 15u * (uint64_t)i) * MS;
     t->n->out.jitter_us = 2 * MS;
     t->host = ns_add(&h->ns, t->n, addr, at);
     so.open = so_open;
