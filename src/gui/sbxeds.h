@@ -8,11 +8,14 @@
 
 #include "gui/airedit.h"
 #include "gui/aptedit.h"
+#include "gui/edkit.h"
 #include "gui/sbxcanvas.h"
 
 const ape *sbx_apt_model(const void *t); /* ui_sbxapt.c */
 const sbc *sbx_apt_map(const void *t);
 const aed *sbx_air_model(const void *t); /* ui_sbxair.c */
 const sbc *sbx_air_map(const void *t);
+const edk *sbx_apt_kit(const void *t);
+const edk *sbx_air_kit(const void *t);
 
 #endif

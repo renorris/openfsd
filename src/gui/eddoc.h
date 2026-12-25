@@ -95,6 +95,8 @@ int edd_server_name(edd *d, const char *text, int commit, char *why, size_t cap)
 float edd_offer(edd *d, struct nk_rect r);
 
 /* The window's side (sbw_tab). */
+/* For load(): what of the file is lost or was changed in reading it, in words. "": nothing. */
+void edd_read_issues(const sbx_issues *bad, char *why, size_t cap);
 int edd_file(edd *d, const char *path, const char *name, slice text);
 int edd_unsaved(edd *d, char *name, size_t cap);
 int edd_save(edd *d);        /* 0 saved, -1 not, 1 a dialog is open, or the server has yet to answer */

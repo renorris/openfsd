@@ -278,7 +278,7 @@ void air_source_menu(airtab *t, struct nk_rect at)
     size_t n = 0, i, first;
     if (it == NULL)
         return;
-    it[n].text = "A file...", it[n].note = ".airport.json, .apt", it[n++].id = SRC_FILE;
+    it[n].text = "A file", it[n].note = ".airport.json, .apt", it[n++].id = SRC_FILE;
     it[n].text = "The one in the Airport tab", it[n].note = ed != NULL ? ed->icao : "nothing is open", it[n].flags = ed != NULL ? 0 : EDK_OFF;
     it[n++].id = SRC_EDITOR;
     it[n].text = "The one of the session", it[n].note = ss != NULL ? ss->icao : "none", it[n].flags = ss != NULL ? 0 : EDK_OFF;
@@ -344,7 +344,7 @@ static void fit(airtab *t, int what)
 {
     const aed *e = &t->e;
     sbx_pt *p;
-    size_t i, k, n = 0, cap = e->d.n;
+    size_t i, k, n = 0, cap = e->d.n + (t->have_made ? t->made.n : 0u);
     if (e->apt != NULL)
         for (i = 0; i < e->apt->ns; i++)
             cap += e->apt->s[i].npt;
@@ -359,6 +359,9 @@ static void fit(airtab *t, int what)
     for (i = 0; i < e->d.n; i++)
         if (e->d.e[i].is_ac && e->d.e[i].ac.resolved)
             p[n++] = e->d.e[i].ac.pos;
+    for (i = 0; what == 3 && t->have_made && i < t->made.n; i++)
+        if (t->made.e[i].is_ac && t->made.e[i].ac.resolved)
+            p[n++] = t->made.e[i].ac.pos;
     if (n > 0)
         sbc_fit_points(t->c, p, n);
     free(p);
@@ -418,6 +421,7 @@ static void finals(airtab *t)
 
 static void draw(airtab *t)
 {
+    int taken = 0;
     aed *e = &t->e;
     size_t i;
     int moving = e->drag == AED_D_MOVE;
@@ -465,6 +469,7 @@ static void draw(airtab *t)
             aed_put_place(d, place, sizeof place);
             if (dragged && e->spot.at == SBX_AT_PARKING && (who = aed_on_stand(e, e->spot.name, (long)i)) >= 0) {
                 air_words(two, sizeof two, "taken by ", aed_aircraft(e, (size_t)who)->callsign, "");
+                taken = 1;
                 g.line[2] = two;
                 g.col[2] = GW_WARN;
             } else if (d->delay_s && !dragged) {
@@ -479,7 +484,7 @@ static void draw(airtab *t)
         sbc_tag(t->c, &g);
     }
     if (moving && e->spot.at == SBX_AT_PARKING)
-        sbc_symbol(t->c, SBC_TOP, sbc_xy(t->c, e->spot.pos), SBC_RING, 18.0f, 2.0f, GW_OK);
+        sbc_symbol(t->c, SBC_TOP, sbc_xy(t->c, e->spot.pos), SBC_RING, 18.0f, 2.0f, taken ? GW_WARN : GW_OK);
     if (!moving && !t->at_new && e->nmark < 2 && aed_handle(e, feet(t, GRAB), &h)) { /* it is turned with this */
         const sbx_acdef *d = aed_current(e);
         sbv_xy l[2];
@@ -490,53 +495,113 @@ static void draw(airtab *t)
     }
 }
 
-/* The current one is outside of what is seen: where, at the edge. A click goes there. */
-static void beyond(airtab *t)
+static int seen(const airtab *t, sbx_pt p, double *x, double *y)
+{
+    const struct nk_rect m = t->map;
+    sbv_screen(sbc_view(t->c), sbc_xy(t->c, p), x, y);
+    return *x >= m.x && *x <= m.x + m.w && *y >= m.y && *y <= m.y + m.h;
+}
+
+/* Something is outside of what is seen: an arrow at the edge, that way. 1: clicked. `other`: not on that one. */
+static int arrow(airtab *t, double x, double y, const char *z, struct nk_color c, struct nk_rect *other, const char *tip)
 {
     edk *k = &t->k;
-    const sbx_acdef *d = t->at_new ? NULL : aed_current(&t->e);
     struct nk_rect m = t->map, b;
-    double x, y, cx = m.x + m.w / 2.0f, cy = m.y + m.h / 2.0f, dx, dy, f;
-    float w, ax, ay;
-    char z[60];
-    gm_str s;
-    if (d == NULL || !d->resolved || t->e.drag != AED_D_NONE)
-        return;
-    sbv_screen(sbc_view(t->c), sbc_xy(t->c, d->pos), &x, &y);
-    if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h)
-        return;
-    dx = x - cx;
-    dy = y - cy;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, d->callsign);
-    gm_str_puts(&s, "  ");
-    if (t->e.apt != NULL) {
-        sbx_pt c;
-        if (sbx_apt_centre(t->e.apt, &c) == 0) {
-            gm_str_fixed(&s, sbx_dist_nm(c, d->pos), 0);
-            gm_str_puts(&s, " nm away");
-        }
-    }
-    w = gw_text_w(k->f.f->small, z) + 38.0f;
+    double cx = m.x + m.w / 2.0f, cy = m.y + m.h / 2.0f, dx = x - cx, dy = y - cy, f;
+    float w = gw_text_w(k->f.f->small, z) + 38.0f, ax, ay;
     f = fmin(fabs(dx) > 1.0 ? (m.w / 2.0 - w / 2.0 - 8.0) / fabs(dx) : 1e9, fabs(dy) > 1.0 ? (m.h / 2.0 - 22.0) / fabs(dy) : 1e9);
     b = nk_rect((float)floor(cx + dx * f - w / 2.0), (float)floor(cy + dy * f - 13.0), w, 26.0f);
     if (b.x + b.w > m.x + m.w - 156.0f && b.y + b.h > m.y + m.h - 134.0f) /* not on the buttons */
         b.y = m.y + m.h - 134.0f - b.h;
+    if (other->w > 0.0f && b.x < other->x + other->w && b.x + b.w > other->x && b.y < other->y + other->h && b.y + b.h > other->y)
+        b.y = other->y - b.h - 4.0f > m.y + 8.0f ? other->y - b.h - 4.0f : other->y + other->h + 4.0f;
+    *other = b;
+    t->arrow[t->arrows++ & 1] = b;
     nk_fill_rect(k->cv, b, 6.0f, edk_over(k, b) ? GW_HOVER : GW_CARD);
-    nk_stroke_rect(k->cv, b, 6.0f, 1.0f, GW_ACCENT);
+    nk_stroke_rect(k->cv, b, 6.0f, 1.0f, c);
     edk_label(k, nk_rect(b.x + 28.0f, b.y, b.w - 32.0f, b.h), z, k->f.f->small, GW_TEXT, 0);
     ax = b.x + 14.0f;
     ay = b.y + 13.0f;
     f = sqrt(dx * dx + dy * dy);
-    dx /= f;
-    dy /= f;
-    nk_fill_triangle(k->cv, ax + (float)(dx * 7.0), ay + (float)(dy * 7.0), ax + (float)(-dx * 5.0 - dy * 5.0), ay + (float)(-dy * 5.0 + dx * 5.0),
-                     ax + (float)(-dx * 5.0 + dy * 5.0), ay + (float)(-dy * 5.0 - dx * 5.0), GW_ACCENT);
-    edk_tip(k, b, "It is outside of this part of the map. Click to see it with the airport.");
-    if (edk_pressed(k, b)) {
-        t->fit = 2;
-        k->again = 1;
+    dx = f > 0.0 ? dx / f : 1.0;
+    dy = f > 0.0 ? dy / f : 0.0;
+    { /* a dart, so that nobody takes another corner for its point */
+        float px = ax + (float)(dx * 8.0), py = ay + (float)(dy * 8.0), nx = ax - (float)(dx * 3.0), ny = ay - (float)(dy * 3.0);
+        int side;
+        for (side = -1; side <= 1; side += 2)
+            nk_fill_triangle(k->cv, px, py, nx, ny, ax + (float)(-dx * 7.0 - side * dy * 6.0), ay + (float)(-dy * 7.0 + side * dx * 6.0), c);
     }
+    edk_tip(k, b, tip);
+    return edk_pressed(k, b);
+}
+
+/* The current one, and those of a preview, that are outside of what is seen. */
+static void beyond(airtab *t)
+{
+    const sbx_acdef *d = t->at_new ? NULL : aed_current(&t->e);
+    struct nk_rect at = nk_rect(0, 0, 0, 0);
+    double x, y, sx = 0.0, sy = 0.0;
+    char z[60];
+    gm_str s;
+    size_t i, n = 0;
+    sbx_pt c;
+    t->arrows = 0;
+    if (t->e.drag != AED_D_NONE)
+        return;
+    if (d != NULL && d->resolved && !seen(t, d->pos, &x, &y)) {
+        gm_str_init(&s, z, sizeof z);
+        gm_str_puts(&s, d->callsign);
+        if (t->e.apt != NULL && sbx_apt_centre(t->e.apt, &c) == 0) {
+            gm_str_puts(&s, "  ");
+            gm_str_fixed(&s, sbx_dist_nm(c, d->pos), 0);
+            gm_str_puts(&s, " nm away");
+        }
+        if (arrow(t, x, y, z, GW_ACCENT, &at, "It is outside of this part of the map. Click to see it with the airport.")) {
+            t->fit = 2;
+            t->k.again = 1;
+        }
+    }
+    if (t->panel != AIR_MANY || !t->have_made)
+        return;
+    for (i = 0; i < t->made.n; i++)
+        if (t->made.e[i].is_ac && t->made.e[i].ac.resolved && !seen(t, t->made.e[i].ac.pos, &x, &y)) {
+            n++;
+            sx += x;
+            sy += y;
+        }
+    if (n == 0)
+        return;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_u64(&s, (uint64_t)n);
+    gm_str_puts(&s, n == 1 ? " new one further out" : " new ones further out");
+    if (arrow(t, sx / (double)n, sy / (double)n, z, GW_OK, &at, "Click to see them on the map, before you add them. Afterwards the map goes back.")) {
+        const sbv_view *v = sbc_view(t->c);
+        sbv_xy mid;
+        if (!t->wide_view) {
+            mid.x = v->cx;
+            mid.y = v->cy;
+            t->back_at = sbc_pt(t->c, mid);
+            t->back_nm = (double)(v->w < v->h ? v->w : v->h) / v->ppf / SBV_FT_PER_NM;
+            t->back_fit = t->fitted;
+        }
+        t->wide_view = 1;
+        t->fit = 3;
+        t->k.again = 1;
+    }
+}
+
+/* The preview is gone: the map as it was, unless the user has moved it since. */
+static void go_back(airtab *t)
+{
+    const sbv_view *v = sbc_view(t->c);
+    if (t->wide_view != 2 || (t->panel == AIR_MANY && t->have_made))
+        return;
+    if (v->cx == t->out_view.cx && v->cy == t->out_view.cy && v->ppf == t->out_view.ppf) {
+        sbc_look(t->c, t->back_at, t->back_nm);
+        t->fit = t->back_fit;
+        t->k.again = 1;
+    }
+    t->wide_view = 0;
 }
 
 /* ---- the mouse --------------------------------------------------------------------------------------- */
@@ -605,9 +670,10 @@ static void pointer(airtab *t)
             sbc_grab(t->c);
             t->at_new = 0;
         }
-    } else if (m.drag && m.moved)
+    } else if (m.drag && m.moved) {
         (void)aed_drag(e, at, tol, m.ctrl);
-    else if (m.drop) {
+        t->k.again = 1; /* the panel was drawn before */
+    } else if (m.drop) {
         (void)aed_drag(e, at, tol, m.ctrl);
         aed_release(e);
         t->reveal = 1;
@@ -666,9 +732,10 @@ static void no_airport(airtab *t, struct nk_rect r)
  * goes. Not in the middle of a drag. */
 static int offered(airtab *t)
 {
-    if (t->offer && t->e.drag == AED_D_NONE && aed_unnamed(&t->e) == 0)
+    int left = t->offer && t->e.apt != NULL ? aed_unnamed(&t->e) : 0;
+    if (t->offer && t->e.apt != NULL && t->e.drag == AED_D_NONE && left == 0)
         t->offer = 0;
-    return t->offer && t->e.apt != NULL;
+    return left > 0;
 }
 
 static void offer(airtab *t, struct nk_rect r)
@@ -725,6 +792,8 @@ void air_map(airtab *t, struct nk_rect r)
     sbc_block(t->c, sr);
     if (has)
         sbc_block(t->c, or);
+    for (i = 0; i < t->arrows && i < 2; i++)
+        sbc_block(t->c, t->arrow[i]);
     sbc_begin(t->c, k->ctx, r, k->f.f, k->f.scale, k->f.now, live);
     if (t->fit) {
         aed_update(&t->e);
@@ -732,12 +801,18 @@ void air_map(airtab *t, struct nk_rect r)
         t->fitted = t->fit;
         t->fit = 0;
         t->fit_view = *sbc_view(t->c);
+        if (t->fitted == 3) { /* only as long as the preview is there */
+            t->fitted = 0;
+            t->wide_view = 2;
+            t->out_view = t->fit_view;
+        }
     }
+    go_back(t);
     pointer(t);
     draw(t);
     sbc_end(t->c);
     beyond(t);
-    if (has)
+    if (has && offered(t)) /* the last one can just have got its name */
         offer(t, or);
     nk_fill_rect(k->cv, zr, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, zr, 8.0f, 1.0f, GW_LINE);

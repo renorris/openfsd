@@ -103,6 +103,9 @@ typedef struct {
     float mn_wide;
     char mn_find[40];
     int picked_owner, picked;
+    /* what cannot be done now: why, said once after a click; and how many buttons of this frame do not say why */
+    char grey[EDK_WHY];
+    int unsaid;
     /* a hint */
     char tip[320];
     struct nk_rect tip_rect;
@@ -160,6 +163,10 @@ int edk_picked(edk *k, int owner);
 
 enum { EDK_PLAIN = 0, EDK_PRIMARY, EDK_QUIET /* text only */, EDK_DANGER, EDK_ON /* a choice that is made */ };
 /* tip: what it does, and its key; for one that is off, why. */
+enum { EDK_UP_ARROW = 0, EDK_DOWN_ARROW, EDK_CROSS };
+int edk_icon_button(edk *k, struct nk_rect r, int icon, int enabled, const char *tip);
+/* A button that is off says why: in its tip, and after a click here, once ("": nothing). */
+const char *edk_grey(edk *k, char out[EDK_WHY]);
 int edk_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip);
 /* A button that opens a menu: 1 when clicked, call edk_menu then. */
 int edk_drop_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip);

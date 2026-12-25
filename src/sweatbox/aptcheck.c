@@ -187,7 +187,7 @@ static void check_line(const sbx_apt *a, int i, sbx_issues *is)
 static int end_number(const char *name)
 {
     int n = 0;
-    for (; *name >= '0' && *name <= '9'; name++)
+    for (; *name >= '0' && *name <= '9' && n < 1000; name++)
         n = 10 * n + (*name - '0');
     return n;
 }

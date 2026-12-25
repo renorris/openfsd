@@ -1219,6 +1219,8 @@ static void place_holds(const net *g, way *w, const words *k, const sbx_type *t)
     }
 }
 
+#define WAY_MAX_FT (100.0 * NM_FT) /* further: a point of the airport's file is wrong */
+
 /* ---- the whole --------------------------------------------------------------------- */
 
 way *way_keep(way *w)
@@ -1745,14 +1747,14 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
             add_hold(w, hold_place(g, w, w->dep_surf, q, t), q, w->dep_surf, H_DEPARTURE, last->name);
     }
     place_holds(g, w, &k, t);
-    if (r->rw_surf >= 0 && r->surf == r->rw_surf && w->dep_surf != r->rw_surf) {
+    if (r->rw_surf >= 0 && w->dep_surf != r->rw_surf) {
         /* It has landed: clear of the runway it waits for a word (`nostop` or `res`). */
         rwview rv;
         if (rw_view(g, r->rw_surf, r->rw_end, &rv) == 0) {
             size_t i;
-            for (i = 0; i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
+            for (i = 0; r->surf == r->rw_surf && i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
                 ;
-            w->s_off = i < w->n ? w->p[i].s : w->len;
+            w->s_off = i < w->n ? w->p[i].s : w->len; /* 0: on its way off already */
             add_hold(w, clear_of(g, w, &rv, t, w->s_off, fmin(w->len, w->s_off + 1200.0)), w->s_off, -1, H_CLEAR, "");
         }
     }
@@ -1793,6 +1795,10 @@ way *way_plan(const net *g, const wayreq *r, char *err, size_t cap)
         rc = plan_exit(g, w, &m, t, err, cap);
     } else
         rc = plan_taxi(g, w, &m, t, err, cap);
+    if (rc == 0 && w->len > WAY_MAX_FT) {
+        snprintf(err, cap, "Too far to taxi.");
+        rc = -1;
+    }
     if (rc != 0) {
         way_drop(w);
         return NULL;

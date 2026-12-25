@@ -11,7 +11,7 @@
 #include "sweatbox/internal.h"
 
 #define IDENT_S 20.0
-#define SKIP_MAX_S 600
+#define SKIP_MAX_S 1800
 
 typedef struct {
     sbx_sim *s;
@@ -692,8 +692,8 @@ static int do_go(call *k)
     ac *c = k->c;
     if (airborne(c) || c->pub.st != SBX_ST_STOPPED || c->pub.landing != SBX_LAND_STOP_GO)
         return no(k, "Not stopping on runway.");
-    c->waiting_go = 0;
     c->pause_s = 0.0;
+    ground_begin_roll(k->s, c);
     return 0;
 }
 
@@ -1406,8 +1406,11 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
     s->depth--;
     if (s->depth == 0) {
         ac *c = id != 0 ? sim_get(s, id) : NULL;
-        if (c != NULL)
+        if (c != NULL) { /* the answer already says what it does now */
+            if (rc == 0)
+                ground_told(s, c);
             ac_refresh(s, c);
+        }
         sim_remove_dead(s);
     }
     return rc;

@@ -171,28 +171,13 @@ static int doc_load(void *ud, slice text, const char *path, int saved, char *why
     sbx_air a;
     sbx_issues bad;
     sbx_format fmt = SBX_FMT_UNKNOWN;
-    size_t i;
-    int out = 0;
     sbx_issues_init(&bad);
     if (sbx_scenario_read(text, &a, &bad, &fmt) != 0) {
         gw_copy(why, cap, bad.n > 0 ? bad.v[bad.n - 1u].text : "this is not a scenario.");
         sbx_issues_free(&bad);
         return -1;
     }
-    for (i = 0; i < bad.n; i++) {
-        if (bad.v[i].severity != SBX_ERROR)
-            continue;
-        if (out++ == 0) {
-            gm_str s;
-            gm_str_init(&s, why, cap);
-            if (bad.v[i].line > 0) {
-                gm_str_puts(&s, "line ");
-                gm_str_u64(&s, (uint64_t)bad.v[i].line);
-                gm_str_puts(&s, ": ");
-            }
-            gm_str_puts(&s, bad.v[i].text);
-        }
-    }
+    edd_read_issues(&bad, why, cap);
     sbx_issues_free(&bad);
     no_source(t);
     aed_reset(&t->e, &a, saved);
@@ -750,6 +735,7 @@ static void paste(airtab *t, struct nk_rect at)
         return;
     }
     nk_textedit_init_fixed(&ed, mem, SBX_FILE_MAX);
+    ed.mode = NK_TEXT_EDIT_MODE_INSERT; /* it takes nothing as it begins */
     ctx->clip.paste(ctx->clip.userdata, &ed);
     if (ed.string.buffer.allocated == 0)
         air_refuse(t, at, "There is no text in the clipboard, or it is larger than 1 MB.");
@@ -873,12 +859,15 @@ void air_do(airtab *t, int what, struct nk_rect at)
             t->reveal = 1;
         }
         break;
+    case AM_HIDE: air_column(t, t->menu_col, 0); break;
     case AM_CENTRE:
         if (!t->at_new)
             air_see(t, e->cur, 1);
         break;
     default:
-        if (what >= AM_FIX && what < AM_FIX + t->menu_issues) {
+        if (what >= AM_SHOW)
+            air_column(t, what - AM_SHOW, 1);
+        else if (what >= AM_FIX && what < AM_FIX + t->menu_issues) {
             aed_check(e);
             if (aed_fix(e, &t->menu_issue[what - AM_FIX]) < 0)
                 air_refuse(t, at, "That problem is gone already, or it cannot be fixed this way.");
@@ -1015,7 +1004,7 @@ static void place(airtab *t)
     why[0] = '\0';
     if (i >= 0 && e->apt == NULL && i != 3)
         air_refuse(t, r, "The airport is needed for that. Choose it on the map.");
-    else if (i >= 0) {
+    else if (i >= 0 && (i != now || many)) {
         aed_seal(e);
         if (i == 0) {
             char s[SBX_NAME_MAX + 1];
@@ -1029,8 +1018,8 @@ static void place(airtab *t)
         } else if (i == 2) {
             if (aed_place_radial(e, 360.0, 10.0, e->apt->pattern_ft > 0.0 ? e->apt->pattern_ft + 1000.0 : e->apt->field_ft + 2500.0, why, sizeof why) != 0)
                 air_refuse(t, r, why);
-        } else
-            (void)aed_place_at(e, d->pos);
+        } else if (aed_place_free(e, why, sizeof why) != 0)
+            air_refuse(t, r, why);
         aed_seal(e);
         t->reveal = 2;
         aed_update(e);
@@ -1055,7 +1044,7 @@ static void place(airtab *t)
         r = edk_row(k, "Heading");
         number(z, sizeof z, d->heading, 0);
         (void)edk_field(k, AF_HDG, edk_part(r, 0, 2), d->have_heading ? z : "", z, 0);
-        unit(t, edk_part(r, 1, 2), d->have_heading ? "\xc2\xb0 magnetic" : "as the stand has it");
+        unit(t, edk_part(r, 1, 2), d->have_heading ? "\xc2\xb0 magnetic" : "of the stand");
         r = edk_row(k, "");
         unit(t, r, many ? "The others: next free ones" : "It stands there, ready to go");
     } else if (now == 1) {
@@ -1078,7 +1067,7 @@ static void place(airtab *t)
         } else {
             number(z, sizeof z, d->speed_kt, 0);
             (void)edk_field(k, AF_SPEED, nk_rect(r.x, r.y, 62.0f, r.h), d->have_speed ? z : "", z, 0);
-            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_speed ? "kt" : "kt, usual for the type");
+            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_speed ? "kt" : "kt, as usual");
         }
     } else {
         char lat[24];
@@ -1155,11 +1144,11 @@ static void commands(airtab *t)
         if (d == NULL || d->ncmd != n)
             break;
         if (is) {
-            if (edk_button(k, nk_rect(r.x + r.w - 74.0f, r.y, 24.0f, r.h), "^", EDK_QUIET, i > 0, "Earlier") && aed_move_command(e, subject(t), i, 0) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 74.0f, r.y, 24.0f, r.h), EDK_UP_ARROW, i > 0, "Earlier") && aed_move_command(e, subject(t), i, 0) == 0)
                 break;
-            if (edk_button(k, nk_rect(r.x + r.w - 49.0f, r.y, 24.0f, r.h), "v", EDK_QUIET, i + 1u < n, "Later") && aed_move_command(e, subject(t), i, 1) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 49.0f, r.y, 24.0f, r.h), EDK_DOWN_ARROW, i + 1u < n, "Later") && aed_move_command(e, subject(t), i, 1) == 0)
                 break;
-            if (edk_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), "x", EDK_QUIET, 1, "Remove it")) {
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), EDK_CROSS, 1, "Remove it")) {
                 char why[AED_WHY];
                 (void)aed_set_command(e, subject(t), i, "", why, sizeof why);
                 break;
@@ -1411,7 +1400,7 @@ static void panel_many(airtab *t)
         g->right = i >= 0 ? i : g->right;
         i = edk_choices(k, edk_line(k, 28.0f), LAND, 2, g->land);
         g->land = i >= 0 ? i : g->land;
-            gap += 34.0f;
+        gap += 34.0f;
     }
     if (g->kind == AED_G_ARRIVALS) {
         i = edk_choices(k, edk_line(k, 28.0f), HOW, 2, g->all_there ? 0 : 1);
@@ -1457,7 +1446,6 @@ static void panel_many(airtab *t)
         if (aed_take(&t->e, &t->made, t->g_heading) == 0) {
             t->at_new = 0;
             t->reveal = 1;
-            t->fit = g->kind == AED_G_DEPARTURES ? t->fit : 2;
             t->g.seed++;
             count_words(z, sizeof z, (long)n, " aircraft added.", " aircraft added.");
             sbw_say(t->w, SBW_GOOD, z);
@@ -1745,7 +1733,7 @@ static void begin(airtab *t, struct nk_rect r)
         edd_then(&t->d, begin_new);
     }
     CARD(92.0f, "A file", "openfsd's own (.scenario.json) or TWRTrainer's (.air). You can also drop it on this window.");
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file...", EDK_PLAIN, 1, "Open a scenario (Ctrl+O)")) {
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file", EDK_PLAIN, 1, "Open a scenario (Ctrl+O)")) {
         filebox_ask f;
         memset(&f, 0, sizeof f);
         f.title = "Open a scenario";
@@ -1784,6 +1772,7 @@ static void keys(airtab *t)
 
 static void frame(void *p, const sbw_frame *f)
 {
+    char grey[EDK_WHY];
     airtab *t = p;
     edk *k = &t->k;
     struct nk_rect a = f->area, bar = nk_rect(a.x, a.y, a.w, BAR), rest, left, q;
@@ -1847,6 +1836,8 @@ static void frame(void *p, const sbw_frame *f)
     }
     edd_poll(&t->d, t->e.drag != AED_D_NONE || t->chip != 0);
     edk_end(k);
+    if (edk_grey(k, grey)[0])
+        sbw_say(t->w, SBW_NOTE, grey);
 }
 
 static double next(void *p, double now)
@@ -1900,6 +1891,7 @@ static void close_tab(void *p)
 }
 
 const aed *sbx_air_model(const void *t) { return &((const airtab *)t)->e; }
+const edk *sbx_air_kit(const void *t) { return &((const airtab *)t)->k; }
 const sbc *sbx_air_map(const void *t) { return ((const airtab *)t)->c; }
 
 static int file(void *p, const char *path, const char *name, slice text) { return edd_file(&((airtab *)p)->d, path, name, text); }

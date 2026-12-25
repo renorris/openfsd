@@ -25,7 +25,8 @@ enum { AO_MORE = 1, AO_CONTEXT, AO_HEAD, AO_STAND, AO_RUNWAY, AO_SOURCE, AO_SHOW
        AO_LVBAR, AO_COL, AO_MAP, AO_ROWS, AO_CELLS, AO_CHIP, AO_LIBRARY };
 /* What the buttons and menus do (air_do). */
 enum { AM_NEW = 1, AM_HEADING, AM_DUPLICATE, AM_DELETE, AM_FILL, AM_UP, AM_DOWN, AM_COPY, AM_CUT, AM_PASTE, AM_ALL, AM_SORT_FILE,
-       AM_SORT_KEEP, AM_SORT_UP, AM_SORT_DOWN, AM_NEW_HERE, AM_CENTRE, AM_EDIT, AM_CLEAR, AM_FIX = 100, AM_FIX_END = 110 };
+       AM_SORT_KEEP, AM_SORT_UP, AM_SORT_DOWN, AM_NEW_HERE, AM_CENTRE, AM_EDIT, AM_CLEAR, AM_HIDE, AM_FIX = 100, AM_FIX_END = 110,
+       AM_SHOW = 200 /* + AED_C_* */ };
 
 /* Where the airport the places are for comes from. */
 enum { AIR_NOWHERE = 0, AIR_OWN /* it is in the file */, AIR_FROM_FILE, AIR_FROM_EDITOR, AIR_FROM_SESSION, AIR_FROM_SERVER };
@@ -51,9 +52,12 @@ typedef struct {
     /* below the map */
     int low;              /* AIR_TABLE, AIR_TIMES */
     float split;          /* how high it is */
-    float wide[AED_COLS]; /* the columns */
+    float wide[AED_COLS]; /* the columns, as they were set */
+    unsigned hidden;      /* bits: those that are not shown */
+    float now[AED_COLS];  /* how wide they are on the screen: 0 a hidden one, and the last one has what is left */
     float tx, ty, ly;     /* scrolled away: the table, the time line */
     struct nk_rect cells; /* where the rows are, of the last frame */
+    struct nk_rect cursor; /* ... and the cursor's cell, the part that is seen: what is refused is said there */
     int reveal;           /* bring the cursor's cell into view: 1 what is needed, 2 also its row on the map */
     int at_new;           /* the cursor is in the empty row at the end */
     int back_col;         /* the column Enter returns to after Tab, -1 */
@@ -90,8 +94,15 @@ typedef struct {
     int fit, fitted;      /* show all of it: 1 the airport, 2 the aircraft too */
     sbv_view fit_view;
     struct nk_rect map;
+    struct nk_rect arrow[2]; /* those at its edge, of the last frame: a press there is not the map's */
+    int arrows;
     unsigned show;
     int over;             /* the row under the mouse on the map, -1 */
+    int wide_view;        /* the map went out to show a preview, from here: */
+    int back_fit;         /* what it showed all of then */
+    sbx_pt back_at;
+    double back_nm;
+    sbv_view out_view;
 
     /* many at once */
     aed_gen g;
@@ -133,5 +144,6 @@ void air_keys(airtab *t);
 void air_table_left(airtab *t);                       /* what comes after a cell was left with a key */
 int air_cell_apply(airtab *t, unsigned long about, const char *text, int commit, char *why, size_t cap);
 void air_columns_load(airtab *t);
+void air_column(airtab *t, int col, int on);          /* shown or not */
 
 #endif

@@ -67,10 +67,9 @@ typedef enum { G_HEAVY = 0, G_NARROW, G_BIZ, G_TURBO, G_PROP, G_HELI } group;
 
 /* Usual ones, the most usual more than once. */
 static const char *const usual[] = {
-    "B77W B789 A333 A359 B763 B788 A332",
-    "A320 A320 B738 B738 A321 A319 A20N B38M B737 E190 E75L CRJ9",
+    "", "", /* what airlines fly is in sweatbox/fleet.c, for the server and here */
     "C56X E55P CL60 GLF5 LJ45 C25B F2TH",
-    "AT76 DH8D AT76 AT75 SF34 DH8C",
+    "",
     "C172 C172 P28A C182 DA40 SR22 BE36 C152 PA44",
     "EC35 B407 AS50 R44",
 };
@@ -161,44 +160,6 @@ static int fits(const sbx_surface *s, const sbx_type *t, group g)
     }
 }
 
-/* A type for that stand (NULL: anywhere), of the types asked for or by the mix. */
-static const sbx_type *pick_type(maker *m, const sbx_surface *s, group *g)
-{
-    char w[SBX_TYPE_MAX + 1];
-    int tries;
-    if (list_count(m->g->types) > 0) {
-        size_t n = list_count(m->g->types), k = rnd(m, (uint32_t)n), i;
-        for (i = 0; i < n; i++) {
-            const sbx_type *t;
-            list_at(m->g->types, (k + i) % n, w, sizeof w);
-            t = sbx_type_find(w);
-            if (t != NULL && fits(s, t, group_of(t))) {
-                *g = group_of(t);
-                return t;
-            }
-        }
-        return NULL;
-    }
-    for (tries = 0; tries < 24; tries++) {
-        int sum = m->g->jets + m->g->turboprops + m->g->props;
-        int x = (int)rnd(m, sum > 0 ? (uint32_t)sum : 1u);
-        const sbx_type *t;
-        group want = x < m->g->jets ? (rnd(m, 6) == 0 ? G_HEAVY : G_NARROW)
-                     : x < m->g->jets + m->g->turboprops ? G_TURBO : G_PROP;
-        if (s != NULL && aed_stand_use(s) == SBX_USE_GA && want != G_PROP)
-            want = G_BIZ;
-        if (s != NULL && aed_stand_use(s) == SBX_USE_HELICOPTER)
-            want = G_HELI;
-        list_at(usual[want], rnd(m, (uint32_t)list_count(usual[want])), w, sizeof w);
-        t = sbx_type_find(w);
-        if (t != NULL && fits(s, t, want)) {
-            *g = want;
-            return t;
-        }
-    }
-    return NULL;
-}
-
 static const char *region_airlines(const char *icao)
 {
     switch (icao[0]) {
@@ -215,6 +176,118 @@ static const char *region_airlines(const char *icao)
     case 'M': return "TAM GLO AVA CMP";
     default: return "SIA CPA JAL ANA UAE DLH";
     }
+}
+
+/* One of the types that airline flies, by its share of them. engine 0: any. */
+static const sbx_type *of_fleet(maker *m, const sbx_surface *s, const char *airline, char engine)
+{
+    uint32_t sum = 0, k = 0;
+    size_t i;
+    int pass;
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < sbx_type_count(); i++) {
+            const sbx_type *t = sbx_type_at(i);
+            uint32_t n = (engine == 0 || t->engine == engine) && fits(s, t, group_of(t)) ? sbx_type_share(airline, t) : 0u;
+            if (pass == 0)
+                sum += n;
+            else if (k < n)
+                return t;
+            else
+                k -= n;
+        }
+        if (sum == 0)
+            return NULL;
+        k = pass == 0 ? rnd(m, sum) : k;
+    }
+    return NULL;
+}
+
+/* Whose it can be: those asked for, those of the stand, of the airport, of that part of the world. */
+static const char *airlines_for(const maker *m, const sbx_surface *s, char engine)
+{
+    const sbx_apt *a = m->e->apt;
+    const char *l = m->g->airlines;
+    if (list_count(l) == 0)
+        l = s != NULL && s->airlines[0] ? s->airlines : engine == 'T' ? a->turboprops : a->jets;
+    return list_count(l) == 0 ? region_airlines(a->icao) : l;
+}
+
+/* The airline for a type somebody asked for: one that flies it; "": it goes by its registration. */
+static void flown_by(maker *m, const sbx_surface *s, const sbx_type *t, char al[8])
+{
+    const char *l = airlines_for(m, s, t->engine);
+    size_t n = list_count(l), k, i;
+    al[0] = '\0';
+    if (group_of(t) == G_BIZ || group_of(t) == G_PROP || group_of(t) == G_HELI)
+        return; /* people and companies fly these */
+    k = rnd(m, (uint32_t)n);
+    for (i = 0; i < n; i++) {
+        list_at(l, (k + i) % n, al, 8);
+        if (sbx_type_share(al, t) > 0)
+            return;
+    }
+    if (list_count(m->g->airlines) > 0)
+        return; /* both were asked for */
+    al[0] = '\0';
+}
+
+/* A type for that stand (NULL: anywhere), of the types asked for or by the
+ * mix, and an airline that flies it ("": none). */
+static const sbx_type *pick_type(maker *m, const sbx_surface *s, group *g, char al[8])
+{
+    char w[SBX_TYPE_MAX + 1];
+    const sbx_type *t;
+    int tries;
+    al[0] = '\0';
+    if (list_count(m->g->types) > 0) {
+        size_t n = list_count(m->g->types), k = rnd(m, (uint32_t)n), i;
+        for (i = 0; i < n; i++) {
+            list_at(m->g->types, (k + i) % n, w, sizeof w);
+            t = sbx_type_find(w);
+            if (t != NULL && fits(s, t, group_of(t))) {
+                *g = group_of(t);
+                flown_by(m, s, t, al);
+                return t;
+            }
+        }
+        return NULL;
+    }
+    for (tries = 0; tries < 24; tries++) {
+        int sum = m->g->jets + m->g->turboprops + m->g->props;
+        int x = (int)rnd(m, sum > 0 ? (uint32_t)sum : 1u);
+        char engine = x < m->g->jets ? 'J' : x < m->g->jets + m->g->turboprops ? 'T' : 'P';
+        group own = engine == 'P' ? G_PROP : G_BIZ;
+        if (s != NULL && aed_stand_use(s) == SBX_USE_HELICOPTER)
+            own = G_HELI;
+        if (engine == 'P' || (s != NULL && (aed_stand_use(s) == SBX_USE_GA || own == G_HELI))) {
+            list_at(usual[own], rnd(m, (uint32_t)list_count(usual[own])), w, sizeof w);
+            t = sbx_type_find(w);
+        } else {
+            const char *l = airlines_for(m, s, engine);
+            size_t n = list_count(l), k = rnd(m, (uint32_t)n), i;
+            int any;
+            t = NULL;
+            /* an airline asked for that has none of that kind: what it has */
+            for (any = 0; t == NULL && any < (list_count(m->g->airlines) > 0 ? 2 : 1); any++)
+                for (i = 0; t == NULL && i < n; i++) {
+                    list_at(l, (k + i) % n, al, 8);
+                    t = of_fleet(m, s, al, any ? '\0' : engine);
+                }
+            if (t == NULL) {
+                al[0] = '\0';
+                if (engine == 'T') { /* nobody there: a private one, as on the server */
+                    static const char OWN_T[] = "PC12 TBM9 BE20 C208";
+                    list_at(OWN_T, rnd(m, (uint32_t)list_count(OWN_T)), w, sizeof w);
+                    t = sbx_type_find(w);
+                }
+            }
+        }
+        if (t != NULL && fits(s, t, group_of(t))) {
+            *g = group_of(t);
+            return t;
+        }
+    }
+    return NULL;
 }
 
 static int north_america(const char *icao) { return icao[0] == 'K' || icao[0] == 'P' || icao[0] == 'C' || icao[0] == 'M'; }
@@ -236,14 +309,14 @@ static int is_free(const maker *m, const char *cs)
     return strcmp(next, cs) == 0;
 }
 
-static void callsign(maker *m, group g, const sbx_surface *s, char out[SBX_CALLSIGN_MAX + 1])
+static void callsign(maker *m, const char *airline, char out[SBX_CALLSIGN_MAX + 1])
 {
     const sbx_apt *a = m->e->apt;
     int tries;
     for (tries = 0; tries < 200; tries++) {
         gm_str z;
         gm_str_init(&z, out, SBX_CALLSIGN_MAX + 1u);
-        if (g == G_PROP || g == G_BIZ || g == G_HELI) {
+        if (airline[0] == '\0') {
             const char *reg = a->registration[0] ? a->registration : north_america(a->icao) ? "N" : "G";
             size_t i, n = strlen(reg);
             gm_str_puts(&z, reg);
@@ -256,14 +329,7 @@ static void callsign(maker *m, group g, const sbx_surface *s, char out[SBX_CALLS
                     gm_str_putc(&z, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[rnd(m, 26)]);
             }
         } else {
-            const char *l = m->g->airlines;
-            char w[8];
-            if (list_count(l) == 0)
-                l = s != NULL && s->airlines[0] ? s->airlines : g == G_TURBO ? a->turboprops : a->jets;
-            if (list_count(l) == 0)
-                l = region_airlines(a->icao);
-            list_at(l, rnd(m, (uint32_t)list_count(l)), w, sizeof w);
-            gm_str_puts(&z, w);
+            gm_str_puts(&z, airline);
             gm_str_u64(&z, rnd(m, 4) == 0 ? 1000u + rnd(m, 8000) : 100u + rnd(m, 900));
         }
         if (is_free(m, out))
@@ -411,7 +477,7 @@ static int departures(maker *m, char *why, size_t cap)
             const sbx_type *t;
             sbx_acdef d;
             group g = G_NARROW;
-            char w[8];
+            char w[8], al[8];
             size_t k, want = list_count(m->g->airlines);
             int ours = want == 0;
             if (s == NULL)
@@ -422,12 +488,12 @@ static int departures(maker *m, char *why, size_t cap)
             }
             if (pass == 0 && !ours)
                 continue;
-            t = pick_type(m, s, &g);
+            t = pick_type(m, s, &g, al);
             if (t == NULL)
                 continue;
             sbx_acdef_init(&d);
             put_type(&d, t);
-            callsign(m, g, s, d.callsign);
+            callsign(m, al, d.callsign);
             plan(m, &d, g, 1);
             next_squawk(m, &d, 0);
             d.delay_s = m->g->first_s + (int)m->out->n * m->g->every_s;
@@ -460,14 +526,15 @@ static int arrivals(maker *m, char *why, size_t cap)
     for (i = 0; i < g->count; i++) {
         sbx_acdef d;
         group gr = G_NARROW;
-        const sbx_type *t = pick_type(m, NULL, &gr);
+        char al[8];
+        const sbx_type *t = pick_type(m, NULL, &gr, al);
         double nm = g->all_there ? g->first_nm + g->every_nm * i : g->first_nm;
         int rc;
         if (t == NULL)
-            return fail(why, cap, "There is no such aircraft type: ", g->types, "");
+            return fail(why, cap, "No aircraft of that mix was found.", "", "");
         sbx_acdef_init(&d);
         put_type(&d, t);
-        callsign(m, gr, NULL, d.callsign);
+        callsign(m, al, d.callsign);
         plan(m, &d, gr, 0);
         next_squawk(m, &d, 1);
         rc = sbx_place_final(&d, m->e->apt, g->runway, nm, why, cap);
@@ -497,18 +564,18 @@ static int pattern(maker *m, char *why, size_t cap)
         sbx_acdef d;
         const sbx_type *t;
         group gr = G_PROP;
-        char line[32];
+        char line[32], al[8];
         gm_str s;
         double nm = 5.0 + (g->every_s > 0 ? 0.0 : 1.5 * i), b;
         int rc;
-        t = pick_type(m, NULL, &gr);
+        t = pick_type(m, NULL, &gr, al);
         if (t == NULL)
-            return fail(why, cap, "There is no such aircraft type: ", g->types, "");
+            return fail(why, cap, "No aircraft of that mix was found.", "", "");
         if (nm > 60.0)
             return fail(why, cap, "So many at once would begin too far out: let them come one after another.", "", "");
         sbx_acdef_init(&d);
         put_type(&d, t);
-        callsign(m, gr, NULL, d.callsign);
+        callsign(m, al, d.callsign);
         d.rules = 'V';
         memcpy(d.dep, a->icao, strlen(a->icao) + 1u);
         memcpy(d.arr, a->icao, strlen(a->icao) + 1u);

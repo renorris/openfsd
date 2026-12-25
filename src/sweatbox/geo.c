@@ -116,7 +116,8 @@ double sbx_seg_seg(sbx_xy a, sbx_xy b, sbx_xy c, sbx_xy d, double *t, double *u)
     double rx = b.x - a.x, ry = b.y - a.y, sx = d.x - c.x, sy = d.y - c.y, den = rx * sy - ry * sx;
     double best, x, k;
     sbx_xy q;
-    if (den != 0) {
+    /* on one line, den is what rounding left of 0, and so would be tt and uu */
+    if (fabs(den) > 1e-7 * hypot(rx, ry) * hypot(sx, sy)) {
         double tt = ((c.x - a.x) * sy - (c.y - a.y) * sx) / den, uu = ((c.x - a.x) * ry - (c.y - a.y) * rx) / den;
         if (tt >= 0 && tt <= 1 && uu >= 0 && uu <= 1) {
             *t = tt;

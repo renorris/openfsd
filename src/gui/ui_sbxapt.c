@@ -171,6 +171,7 @@ static int doc_load(void *ud, slice text, const char *path, int saved, char *why
         sbx_issues_free(&bad);
         return -1;
     }
+    edd_read_issues(&bad, why, cap);
     sbx_issues_free(&bad);
     ape_reset(&t->e, &a, saved);
     ape_set_tool(&t->e, APE_T_SELECT);
@@ -1767,7 +1768,7 @@ static void begin(tab *t, struct nk_rect r)
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), "A file", k->f.f->bold, GW_TEXT, 0);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), "openfsd's own (.airport.json) or TWRTrainer's (.apt). You can also drop it on this window.", k->f.f->small, GW_DIM, 0);
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file...", EDK_PRIMARY, 1, "Open an airport (Ctrl+O)")) {
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file", EDK_PRIMARY, 1, "Open an airport (Ctrl+O)")) {
         filebox_ask a;
         memset(&a, 0, sizeof a);
         a.title = "Open an airport";
@@ -1865,6 +1866,7 @@ static void keys(tab *t)
 
 static void frame(void *p, const sbw_frame *f)
 {
+    char grey[EDK_WHY];
     tab *t = p;
     edk *k = &t->k;
     struct nk_rect a = f->area, bar = nk_rect(a.x, a.y, a.w, BAR), rest;
@@ -1900,6 +1902,8 @@ static void frame(void *p, const sbw_frame *f)
     }
     edd_poll(&t->d, t->e.drag != APE_D_NONE);
     edk_end(k);
+    if (edk_grey(k, grey)[0])
+        sbw_say(t->w, SBW_NOTE, grey);
 }
 
 static double next(void *p, double now)
@@ -1946,6 +1950,7 @@ static void close_tab(void *p)
 }
 
 const ape *sbx_apt_model(const void *t) { return &((const tab *)t)->e; }
+const edk *sbx_apt_kit(const void *t) { return &((const tab *)t)->k; }
 const sbc *sbx_apt_map(const void *t) { return ((const tab *)t)->c; }
 
 static int file(void *p, const char *path, const char *name, slice text) { return edd_file(&((tab *)p)->d, path, name, text); }

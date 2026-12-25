@@ -97,7 +97,7 @@ static int fits(const wish *w, const sbx_type *t)
 static unsigned share(const sbx_type *t, const char *airline, int pass)
 {
     switch (pass) {
-    case 0: return airline[0] != '\0' ? fleet_share(airline, t) : 0u;
+    case 0: return airline[0] != '\0' ? sbx_type_share(airline, t) : 0u;
     case 1: return (airline[0] == '\0') == type_private(t) ? t->common : 0u;
     case 2: return t->common;
     default: return 1u;
@@ -132,7 +132,7 @@ static int flies(const char *airline, const wish *w)
 {
     size_t i;
     for (i = 0; i < sbx_type_count(); i++)
-        if (fits(w, sbx_type_at(i)) && fleet_share(airline, sbx_type_at(i)) > 0)
+        if (fits(w, sbx_type_at(i)) && sbx_type_share(airline, sbx_type_at(i)) > 0)
             return 1;
     return 0;
 }

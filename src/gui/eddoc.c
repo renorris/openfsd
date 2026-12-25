@@ -40,6 +40,25 @@ void edd_free(edd *d)
     d->text = d->old_text = NULL;
 }
 
+/* A long name of a file keeps its two ends, so that there is room for what is said of it. */
+static const char *in_short(const char *name, char out[64])
+{
+    size_t n = strlen(name), from;
+    gm_str s;
+    if (n <= 44u)
+        return name;
+    gm_str_init(&s, out, 64);
+    for (from = 24; from > 0 && ((unsigned char)name[from] & 0xc0) == 0x80;)
+        from--;
+    for (n = 0; n < from; n++)
+        gm_str_putc(&s, name[n]);
+    gm_str_puts(&s, "\xe2\x80\xa6");
+    for (from = strlen(name) - 17u; ((unsigned char)name[from] & 0xc0) == 0x80;)
+        from++;
+    gm_str_puts(&s, name + from);
+    return out;
+}
+
 static void say(edd *d, int level, const char *a, const char *b, const char *c)
 {
     char z[300];
@@ -135,9 +154,11 @@ static void load(edd *d, const char *path, const char *name, slice text, int lef
 {
     char why[EDK_WHY];
     int saved = !left;
+    char brief[64];
+    const char *called = in_short(name, brief);
     why[0] = '\0';
     if (d->o->load(d->ud, text, path, saved, why, sizeof why) != 0) {
-        say(d, SBW_ERROR, name, why[0] ? ": " : " cannot be opened", why);
+        say(d, SBW_ERROR, called, why[0] ? ": " : " cannot be opened", why);
         return;
     }
     edk_drop(d->k);
@@ -148,13 +169,41 @@ static void load(edd *d, const char *path, const char *name, slice text, int lef
         d->home = 1;
     }
     if (why[0])
-        say(d, SBW_WARN, name, " is open, but not all of it could be read: ", why);
+        say(d, SBW_WARN, called, " is open, but ", why);
     else if (left)
-        say(d, SBW_GOOD, name[0] ? name : "Your work", " is back as it was. It is not saved yet", ".");
+        say(d, SBW_GOOD, name[0] ? called : "Your work", " is back as it was. It is not saved yet", ".");
     else if (fl_ext(name, d->o->old_ext) > 0)
-        say(d, SBW_NOTE, name, " is open. It stays as it is: saving makes a new file ending in ", d->o->ext);
+        say(d, SBW_NOTE, called, " is open. It stays as it is: saving makes a new file ending in ", d->o->ext);
     else
-        say(d, SBW_NOTE, name, " is open", ".");
+        say(d, SBW_NOTE, called, " is open", ".");
+}
+
+void edd_read_issues(const sbx_issues *bad, char *why, size_t cap)
+{
+    size_t i, n[2] = {0, 0}, first[2] = {0, 0};
+    int k;
+    gm_str s;
+    for (i = 0; i < bad->n; i++) {
+        k = bad->v[i].severity == SBX_ERROR ? 0 : bad->v[i].severity == SBX_WARN ? 1 : 2;
+        if (k < 2 && n[k]++ == 0)
+            first[k] = i;
+    }
+    k = n[0] > 0 ? 0 : 1; /* what is lost comes first */
+    if (n[k] == 0)
+        return;
+    gm_str_init(&s, why, cap);
+    gm_str_puts(&s, k == 0 ? "not all of it could be read: " : "it was changed in reading: ");
+    if (bad->v[first[k]].line > 0) {
+        gm_str_puts(&s, "line ");
+        gm_str_u64(&s, (uint64_t)bad->v[first[k]].line);
+        gm_str_puts(&s, ", ");
+    }
+    gm_str_puts(&s, bad->v[first[k]].text);
+    if (n[0] + n[1] > 1u) {
+        gm_str_puts(&s, " And ");
+        gm_str_u64(&s, (uint64_t)(n[0] + n[1] - 1u));
+        gm_str_puts(&s, " more.");
+    }
 }
 
 static void go_on(edd *d)
@@ -615,13 +664,35 @@ void edd_transfers(edd *d)
     }
 }
 
-static const char OFF_LINE[] = "This window has no connection to a server, or no right to use its sweatbox.";
+/* Why nothing can go to the server now, or into the session. "": it can. */
+static const char *why_not(const edd *d, int session)
+{
+    const sbxc_view *v = sbxc_get(sbw_box(d->w));
+    if (d->up || d->use)
+        return "The last one is still on its way.";
+    switch (sbw_net(d->w, NULL)) {
+    case SBW_NO_NET: return "This window was opened without a network.";
+    case SBW_CONNECTING: return "There is no connection to the server yet.";
+    case SBW_ONLINE: break;
+    default: return "There is no connection to the server.";
+    }
+    switch (v->state) {
+    case SBXC_READY: break;
+    case SBXC_UNSUPPORTED: return "This server has no sweatbox.";
+    case SBXC_OFF: return "The sweatbox of this server is switched off.";
+    case SBXC_FORBIDDEN: return "Your account may not use the sweatbox of this server.";
+    default: return "The server has not answered yet.";
+    }
+    if (!sbw_can_send(d->w))
+        return "There is no connection to the server.";
+    return session && sbxc_current(sbw_box(d->w)) == NULL ? "Join a session first, in the tab Control." : "";
+}
 
 void edd_use_button(edd *d, struct nk_rect r, const char *label)
 {
-    int on = sbw_can_send(d->w);
-    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading..." : label, EDK_PRIMARY, on && !d->up && !d->use,
-                   on ? "Save it there and load it into the session in one step" : OFF_LINE))
+    const char *why = why_not(d, 1);
+    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading" : label, EDK_PRIMARY, why[0] == '\0',
+                   why[0] ? why : "Save it there and load it into the session in one step"))
         to_server(d, 1);
 }
 
@@ -629,15 +700,15 @@ void edd_server(edd *d, int id)
 {
     edk *k = d->k;
     struct nk_rect r;
-    int on = sbw_can_send(d->w);
+    const char *why = why_not(d, 0);
     char name[V2_SBX_FILENAME_MAX + 1];
     edk_head(k, "On the server");
     server_name(d, name);
     r = edk_row(k, "Name there");
     (void)edk_field(k, id, r, name, "", 0);
     r = edk_line(k, 28.0f);
-    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving..." : "Save there", EDK_PLAIN, on && !d->up,
-                   on ? "Into the server's library, for everyone who may use its sweatbox" : OFF_LINE))
+    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving" : "Save there", EDK_PLAIN, why[0] == '\0',
+                   why[0] ? why : "Into the server's library, for everyone who may use its sweatbox"))
         to_server(d, 0);
     edd_use_button(d, edk_part(r, 1, 2), "Use in session");
 }
@@ -738,13 +809,13 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         ITEM("New", "Ctrl+N", M_NEW, 0);
         for (; nmore > 0 && n < 16u; nmore--)
             it[n++] = *more++;
-        ITEM("Open...", "Ctrl+O", M_OPEN, 0);
-        ITEM("Open from the server...", !on ? "no connection" : edd_has_library(d) ? "" : "nothing there", M_LIBRARY, edd_has_library(d) ? 0 : EDK_OFF);
+        ITEM("Open", "Ctrl+O", M_OPEN, 0);
+        ITEM("Open from the server", !on ? "no connection" : edd_has_library(d) ? "" : "nothing there", M_LIBRARY, edd_has_library(d) ? 0 : EDK_OFF);
         ITEM("Save", "Ctrl+S", M_SAVE, EDK_LINE | (d->open ? 0 : EDK_OFF));
-        ITEM("Save as a file...", "Ctrl+Shift+S", M_SAVE_AS, d->open ? 0 : EDK_OFF);
+        ITEM("Save as a file", "Ctrl+Shift+S", M_SAVE_AS, d->open ? 0 : EDK_OFF);
         ITEM("Save on the server", on ? "" : "no connection", M_SERVER, d->open && on ? EDK_LINE : EDK_LINE | EDK_OFF);
         ITEM("Use in the session", on ? "" : "no connection", M_USE, d->open && on ? 0 : EDK_OFF);
-        ITEM("Export for TWRTrainer...", d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
+        ITEM("Export for TWRTrainer", d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
 #undef ITEM
         edk_menu(k, OWNER_FILE, b, it, n, 240.0f);
     }
@@ -814,7 +885,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         gw_copy(d->down_name, sizeof d->down_name, sbxc_get(sbw_box(d->w))->files[id - 1].name);
         d->down = sbw_download(d->w, d->o->kind, d->down_name);
         if (d->down)
-            say(d, SBW_NOTE, "Fetching ", d->down_name, " from the server...");
+            say(d, SBW_NOTE, "Fetching ", d->down_name, " from the server.");
     }
     return nk_rect(x, r.y, right - 8.0f - x, r.h);
 }

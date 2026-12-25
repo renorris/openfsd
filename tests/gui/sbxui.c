@@ -26,7 +26,7 @@ static void shot(const char *name)
     char z[600];
     if (shots == NULL)
         return;
-    snprintf(z, sizeof z, "%s/%s.png", shots, name);
+    snprintf(z, sizeof z, "%.500s/%.80s.png", shots, name);
     (void)bn_shot(z);
 }
 

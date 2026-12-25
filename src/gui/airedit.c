@@ -1534,6 +1534,8 @@ static int cell(const aed *e, size_t entry, aed_col c, const char *text, sbx_acd
                 return refuse(why, cap, "An aircraft type, as in A320, H/B763 or C172/G.", NULL, NULL);
         put(d->type, sizeof d->type, z, NULL, NULL);
         engine_of_type(d);
+        if (entry >= e->d.n || (e->fresh != 0 && e->id[entry] == e->fresh))
+            d->rules = d->engine == 'J' || d->engine == 'T' ? 'I' : 'V'; /* as the server does */
         return 0;
     case AED_C_PLACE: return aed_parse_place(e, text, d, why, cap);
     case AED_C_RULES:
@@ -1682,6 +1684,8 @@ int aed_set(aed *e, size_t row, aed_col c, const char *text, char *why, size_t c
         sbx_acdef_free(&d);
         return -1;
     }
+    if (c == AED_C_RULES && e->id[e->view[row]] == e->fresh)
+        e->fresh = 0;
     put_def(e, e->view[row], &d);
     done(e);
     return 0;
@@ -1941,30 +1945,47 @@ int aed_stand_use(const sbx_surface *s)
     return strcmp(z, "CAR") == 0 ? SBX_USE_CARGO : strcmp(z, "HEL") == 0 ? SBX_USE_HELICOPTER : strcmp(z, "MIL") == 0 ? SBX_USE_MILITARY : 0;
 }
 
+/* May it stand there? */
+static int stand_fits(const sbx_surface *s, const sbx_type *t)
+{
+    int use = aed_stand_use(s);
+    if (t == NULL)
+        return 1;
+    return (s->size == 0 || s->size >= sbx_type_size(t)) && (use == SBX_USE_HELICOPTER) == (t->engine == 'H') &&
+           !(use == SBX_USE_AIRLINE && t->weight == 'S') && !(use == SBX_USE_GA && t->weight != 'S' && t->weight != 'M');
+}
+
+/* The next by its name, as people count: 201 goes on to 202, in whatever order the airport has them. */
 void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1])
 {
-    size_t i, n;
-    int from = -1, pass;
+    size_t i;
+    int pass;
     const sbx_type *t = type != NULL ? sbx_type_find(type) : NULL;
     out[0] = '\0';
     if (e->apt == NULL)
         return;
-    n = e->apt->ns;
-    if (after != NULL && after[0])
-        from = sbx_apt_find(e->apt, SBX_PARKING, after, NULL);
+    if (after == NULL)
+        after = "";
     /* one that fits, then any */
-    for (pass = 0; pass < 2; pass++)
-        for (i = 1; i <= n; i++) {
-            const sbx_surface *s = &e->apt->s[((size_t)(from + 1) + i - 1u) % n];
-            if (s->kind != SBX_PARKING || stand_taken(e, s->name))
+    for (pass = 0; pass < 2 && out[0] == '\0'; pass++) {
+        const sbx_surface *next = NULL, *first = NULL; /* after it; and the first of all, to begin again */
+        for (i = 0; i < e->apt->ns; i++) {
+            const sbx_surface *s = &e->apt->s[i];
+            if (s->kind != SBX_PARKING || s->name[0] == '\0' || (pass == 0 && !stand_fits(s, t)))
                 continue;
-            if (pass == 0 && t != NULL &&
-                ((s->size != 0 && s->size < sbx_type_size(t)) || (aed_stand_use(s) == SBX_USE_HELICOPTER) != (t->engine == 'H') ||
-                 (aed_stand_use(s) == SBX_USE_AIRLINE && t->weight == 'S') || (aed_stand_use(s) == SBX_USE_GA && t->weight != 'S' && t->weight != 'M')))
+            if ((first != NULL && aed_natural(s->name, first->name) >= 0) &&
+                (aed_natural(s->name, after) <= 0 || (next != NULL && aed_natural(s->name, next->name) >= 0)))
+                continue; /* no better than what there is */
+            if (stand_taken(e, s->name))
                 continue;
-            put(out, SBX_NAME_MAX + 1u, s->name, NULL, NULL);
-            return;
+            if (first == NULL || aed_natural(s->name, first->name) < 0)
+                first = s;
+            if (aed_natural(s->name, after) > 0 && (next == NULL || aed_natural(s->name, next->name) < 0))
+                next = s;
         }
+        if (next != NULL || first != NULL)
+            put(out, SBX_NAME_MAX + 1u, (next != NULL ? next : first)->name, NULL, NULL);
+    }
 }
 
 /* ---- rows ------------------------------------------------------------------------------------------------ */
@@ -2054,6 +2075,8 @@ int aed_new(aed *e)
     int rc;
     like(e, &d, 0);
     rc = aed_insert(e, &d, "add an aircraft");
+    if (rc == 0)
+        e->fresh = cur_id(e);
     sbx_acdef_free(&d);
     return rc;
 }
@@ -2073,6 +2096,8 @@ int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t c
         rc = aed_insert(e, &d, "add an aircraft");
         if (rc != 0)
             (void)refuse(why, cap, "There is no room for more.", NULL, NULL);
+        else if (c != AED_C_RULES)
+            e->fresh = cur_id(e);
     }
     sbx_acdef_free(&d);
     return rc;
@@ -2131,6 +2156,26 @@ int aed_new_heading(aed *e, const char *text)
     return 0;
 }
 
+/* On final behind the last one that is there at the same time, as far as that is behind the one before it. */
+static double behind(const aed *e, const sbx_acdef *d)
+{
+    double last = d->at_nm, before = -1.0, step;
+    size_t i;
+    for (i = 0; i < e->d.n; i++) {
+        const sbx_acdef *x = &e->d.e[i].ac;
+        if (!e->d.e[i].is_ac || x->at != SBX_AT_FINAL || x->delay_s != d->delay_s || !same(x->at_name, d->at_name))
+            continue;
+        if (x->at_nm > last) {
+            before = last;
+            last = x->at_nm;
+        } else if (x->at_nm < last && x->at_nm > before)
+            before = x->at_nm;
+    }
+    step = before >= 0.0 ? last - before : 5.0;
+    step = step < 2.0 || step > 20.0 ? 5.0 : step;
+    return last + step <= 100.0 ? last + step : d->at_nm;
+}
+
 int aed_duplicate(aed *e)
 {
     size_t n, i, last = 0;
@@ -2166,7 +2211,8 @@ int aed_duplicate(aed *e)
                 aed_next_stand(e, w[i].ac.at_name, w[i].ac.type, stand);
                 if (stand[0])
                     put(w[i].ac.at_name, sizeof w[i].ac.at_name, stand, NULL, NULL);
-            }
+            } else if (w[i].ac.at == SBX_AT_FINAL)
+                w[i].ac.at_nm = behind(e, &w[i].ac);
         }
         if (add_entries(e, last + i, &w[i], 1) != 0) {
             give_up(e);
@@ -2701,6 +2747,30 @@ static void free_place(const aed *e, sbx_acdef *d, sbx_pt at)
     d->have_alt = d->have_speed = 0;
     d->pos = at;
     d->resolved = 1;
+}
+
+int aed_place_free(aed *e, char *why, size_t cap)
+{
+    size_t n, i;
+    size_t *v;
+    aed_update(e);
+    v = targets(e, 0, &n);
+    for (i = 0; v != NULL && i < n; i++)
+        if (!e->d.e[v[i]].ac.resolved) {
+            const char *who = e->d.e[v[i]].ac.callsign;
+            refuse(why, cap, e->apt == NULL ? "The airport is needed for that: it says where " : "It is not known where ", who[0] ? who : "it", " is now.");
+            free(v);
+            return -1;
+        }
+    if (v == NULL || n == 0 || begin(e, "change a place", K_PLACE) != 0) {
+        free(v);
+        return refuse(why, cap, "Choose an aircraft first.", NULL, NULL);
+    }
+    for (i = 0; i < n; i++)
+        free_place(e, &e->d.e[v[i]].ac, e->d.e[v[i]].ac.pos);
+    free(v);
+    done(e);
+    return 0;
 }
 
 int aed_place_at(aed *e, sbx_pt at)

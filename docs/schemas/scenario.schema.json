@@ -56,7 +56,7 @@
           "description": "Missing: \"standby\" on a stand and at a position without an altitude, \"normal\" everywhere else.",
           "enum": ["normal", "standby"]
         },
-        "after": {"description": "Seconds from the start of the session until it appears.", "type": "number", "minimum": 0, "maximum": 86400, "default": 0},
+        "after": {"description": "Seconds after the scenario was added until it appears. While the session is paused they do not pass.", "type": "number", "minimum": 0, "maximum": 86400, "default": 0},
         "do": {
           "description": "What it does as soon as it is there: the commands an instructor would type.",
           "type": "array",

@@ -21,6 +21,8 @@ nav:
   - 'protocol-v2-transport.md'
   - 'v2-server.md'
   - 'sweatbox.md'
+  - 'sweatbox-commands.md'
+  - 'sweatbox-files.md'
   - 'client.md'
   - 'p2p.md'
   - 'adapters.md'

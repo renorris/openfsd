@@ -63,6 +63,9 @@ template <class F> static bool until(F f, DWORD ms = 5000)
     }
 }
 
+// Not GetCurrentProcessId: the sample adapter hooks that one (native/glue.c), and it answers with another number.
+static DWORD own_pid(void) { return GetProcessId(GetCurrentProcess()); }
+
 struct finder {
     const wchar_t *cls;
     HWND owner, found;
@@ -74,7 +77,7 @@ static BOOL CALLBACK find_one(HWND h, LPARAM l)
     DWORD pid = 0;
     GetWindowThreadProcessId(h, &pid);
     GetClassNameW(h, cls, 64);
-    if (pid == GetProcessId(GetCurrentProcess()) && wcscmp(cls, f->cls) == 0 && IsWindowVisible(h) &&
+    if (pid == own_pid() && wcscmp(cls, f->cls) == 0 && IsWindowVisible(h) &&
         (f->owner == NULL || GetWindow(h, GW_OWNER) == f->owner))
         f->found = h;
     return f->found == NULL;
@@ -92,7 +95,7 @@ static BOOL CALLBACK find_window(HWND h, LPARAM l)
     wchar_t cls[64] = L"", title[64] = L"";
     DWORD pid = 0;
     GetWindowThreadProcessId(h, &pid);
-    if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != NULL)
+    if (pid != own_pid() || !IsWindowVisible(h) || GetWindow(h, GW_OWNER) != NULL)
         return TRUE;
     GetClassNameW(h, cls, 64);
     InternalGetWindowText(h, title, 64);
@@ -452,7 +455,7 @@ static void where_all_are(DWORD first, FILE *to)
     fprintf(to, "the window's thread %lu\n", first);
     where_is(first, to);
     for (BOOL more = Thread32First(s, &e); more; more = Thread32Next(s, &e))
-        if (e.th32OwnerProcessID == GetCurrentProcessId() && e.th32ThreadID != first && e.th32ThreadID != GetCurrentThreadId()) {
+        if (e.th32OwnerProcessID == own_pid() && e.th32ThreadID != first && e.th32ThreadID != GetCurrentThreadId()) {
             fprintf(to, "thread %lu%s\n", e.th32ThreadID, e.th32ThreadID == GetWindowThreadProcessId(D->main, NULL) ? ", the client's" : "");
             where_is(e.th32ThreadID, to);
         }
