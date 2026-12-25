@@ -33,7 +33,6 @@
 #define SAVE_HEAD "openfsd sweatbox session "
 #define SAVE_VERSION 2 /* 1 was never in a release */
 #define FAR_OUT 1e9 /* ft: more than all the way round. An airport's file can have a point anywhere */
-#define MS_MAX 3000000000u /* 34 days */
 #define ID_MAX 1000000000u
 
 typedef struct {

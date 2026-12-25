@@ -1308,6 +1308,11 @@ int sim_advance(sbx_sim *s, sbx_more_fn more, void *ctx, int paused_too)
             break;
         if (st->paused && !paused_too)
             return 1;
+        if (st->ms >= MS_MAX) {
+            st->paused = 1;
+            sim_say(s, SBX_SAY_NOTICE, NULL, TOO_OLD);
+            return 1;
+        }
         if (st->ms % SNAP_MS == 0 || s->nsnap == 0) /* the beginning too, whenever that was */
             snap_push(s);
         st->ms += SBX_STEP_MS;

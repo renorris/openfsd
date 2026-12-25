@@ -1056,6 +1056,8 @@ static int do_p(call *k)
 
 static int do_un(call *k)
 {
+    if (k->s->st.ms >= MS_MAX)
+        return no(k, TOO_OLD);
     k->s->st.paused = 0;
     tell(k, "Unpaused.");
     return 0;
@@ -1150,6 +1152,8 @@ static int do_skip(call *k)
         return -1;
     if (k->s->queued)
         return no(k, "\"skip\" cannot wait.");
+    if ((uint32_t)secs * 1000u > MS_MAX - k->s->st.ms)
+        return no(k, TOO_OLD);
     k->s->depth--;
     for (i = 0; i < secs * 1000 / (int)SBX_STEP_MS; i++)
         sim_advance(k->s, NULL, NULL, 1);

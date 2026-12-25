@@ -354,6 +354,30 @@ static void test_waiting(void)
     sbx_sim_free(s);
 }
 
+/* ---- the end of time --------------------------------------------------------------- */
+
+static void test_old(void)
+{
+    sbx_sim *s = play_start(5), *t;
+    int i;
+    T_CASE("a session that has run for as long as one can");
+    (void)play_add(s, "i s j @101");
+    s->st.ms = MS_MAX - 400u;
+    NO(0, "skip 1", "This session has run for 34 days");
+    OK(0, "un");
+    play_heard[0] = '\0';
+    for (i = 0; i < 10; i++)
+        sbx_sim_step(s);
+    T_ASSERT(s->st.ms == MS_MAX && s->st.paused);
+    T_ASSERT(strstr(play_heard, "This session has run for 34 days") != NULL);
+    T_ASSERT(strlen(play_heard) < 120u); /* said once */
+    NO(0, "un", "Open a new one.");
+    t = again(s); /* it can still be saved and loaded */
+    SAME(s, t);
+    sbx_sim_free(s);
+    sbx_sim_free(t);
+}
+
 /* ---- airports that cost too much ----------------------------------------------- */
 
 /* Taxiways A and B in so many parts, all over a square of `wide` 1/100000
@@ -737,6 +761,7 @@ void suite_sbx_due(void)
     test_many();
     test_unplaced();
     test_waiting();
+    test_old();
     test_airports();
     test_past();
     test_names();
