@@ -4,8 +4,7 @@
 /* Making airport files from X-Plane's airport data (apt.dat, versions 1000 to
  * 1200): an index of the file, one airport's layout, and its conversion to an
  * sbx_apt that aircraft can taxi on. openfsd ships none of that data: the user
- * points at their X-Plane, or the client fetches one airport from the X-Plane
- * Scenery Gateway (src/gui).
+ * points at their X-Plane, or at a file of theirs (src/gui/xpdata.h).
  *
  * PURE: text in, structures out. The index is fed the file in pieces, so that
  * 400 MB never have to be in memory.

@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -70,6 +71,20 @@ static void shot(const char *name)
     snprintf(z, sizeof z, "%s/lost-%s.png", shots, name);
     (void)bn_shot(z);
 }
+
+/* The copy for a crash is written by a thread, in real time: is it there, within 5 s? */
+static int kept_with(const char *name, const char *text)
+{
+    struct timespec ms = {0, 1000000};
+    int i;
+    for (i = 0; i < 5000 && strstr(get(name), text) == NULL; i++) {
+        (void)nanosleep(&ms, NULL);
+        bn_frames(1);
+    }
+    return strstr(get(name), text) != NULL;
+}
+
+static int kept(const char *name) { return kept_with(name, "{"); }
 
 static void begin(void) { bn_open(1360, 860, 1.0f, at("sweatbox.conf")); }
 
@@ -308,7 +323,7 @@ static void typed(void)
                 bn_type("EIN 1?"); /* no callsign */
             }
             bn_wait(8.0);
-            CHECK(strstr(get("scenario-1.autosave"), k == 3 ? "EIN 1?" : "Just typed") != NULL);
+            CHECK(kept_with("scenario-1.autosave", k == 3 ? "EIN 1?" : "Just typed"));
             put_z("kept", get("scenario-1.autosave"));
             bn_close();
             CHECK(rename(at("kept"), at("scenario-1.autosave")) == 0);
@@ -424,8 +439,8 @@ static void left(void)
     change(SBW_SCENARIO);
     sbw_go(bn_w, SBW_CONTROL);
     bn_wait(8.0);
+    CHECK(kept_with("scenario-1.autosave", "B738"));
     snprintf(was, sizeof was, "%s", get("scenario-1.autosave"));
-    CHECK(strstr(was, "B738") != NULL);
     bn_close(); /* not closed by its user: the copy stays */
     CHECK(strstr(get("scenario-1.autosave"), "B738") != NULL);
     begin();
@@ -751,7 +766,7 @@ static void large(void)
     CHECK(aed_count(air()) == 4000);
     change(SBW_SCENARIO);
     bn_wait(8.0);
-    CHECK(plat_exists(at("scenario-1.autosave"), NULL) && !bn_sees("cannot be kept"));
+    CHECK(kept("scenario-1.autosave") && !bn_sees("cannot be kept"));
     bn_chord('S', GK_MOD_CMD);
     bn_wait(0.5);
     bn_key(NK_KEY_ENTER); /* the name beside the old one */
@@ -766,6 +781,34 @@ static void large(void)
     CHECK(bn_click_on("Bring it back"));
     bn_wait(0.5);
     CHECK(aed_count(air()) == 4000 && strcmp(aed_aircraft(air(), 0)->type, "B738") == 0 && strcmp(aed_aircraft(air(), 3999)->callsign, "EIN3999") == 0);
+    bn_close();
+}
+
+/* A disk that cannot be written is told once, and when it can be again the work is kept. */
+static void disk(void)
+{
+    int i, told = 0;
+    put_z("e.air", "EIN1:A320:J:I:EIDW:EGLL:24000:DCT:/v/:2000:S:53.42000:-6.26762:242:0:357\r\n");
+    begin();
+    open_it("e.air");
+    change(SBW_SCENARIO);
+    bn_wait(8.0);
+    CHECK(kept("scenario-1.autosave"));
+    CHECK(chmod(dir, 0500) == 0 && remove(at("scenario-1.autosave")) != 0);
+    bn_key(NK_KEY_TEXT_UNDO);
+    change(SBW_SCENARIO);
+    for (i = 0; i < 3000 && !told; i++) {
+        struct timespec ms = {0, 1000000};
+        (void)nanosleep(&ms, NULL);
+        bn_frames(1);
+        told = bn_sees("cannot be kept for a crash");
+    }
+    CHECK(told);
+    CHECK(chmod(dir, 0700) == 0 && remove(at("scenario-1.autosave")) == 0);
+    bn_key(NK_KEY_TEXT_UNDO);
+    change(SBW_SCENARIO);
+    bn_wait(8.0);
+    CHECK(kept("scenario-1.autosave"));
     bn_close();
 }
 
@@ -891,7 +934,7 @@ void nothing_lost(const char *to)
         void (*run)(void);
     } CASES[] = {{"frequency", frequency}, {"half_read", half_read}, {"typed", typed}, {"meanwhile", meanwhile}, {"refused_tab", refused_tab}, {"left", left},
                  {"library", library}, {"no_answer", no_answer}, {"dialog", dialog}, {"menu_and_tabs", menu_and_tabs}, {"figures", figures},
-                 {"long_list", long_list}, {"many_rows", many_rows}, {"long_lines", long_lines}, {"briefing", briefing}, {"large", large}};
+                 {"long_list", long_list}, {"many_rows", many_rows}, {"long_lines", long_lines}, {"briefing", briefing}, {"large", large}, {"disk", disk}};
     const char *tmp = getenv("TMPDIR"), *only = getenv("SBXUI_CASE");
     size_t i;
     shots = to;

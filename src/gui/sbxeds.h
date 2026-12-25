@@ -10,9 +10,12 @@
 #include "gui/aptedit.h"
 #include "gui/edkit.h"
 #include "gui/sbxcanvas.h"
+#include "gui/ui_sbxaptxp.h"
 
 const ape *sbx_apt_model(const void *t); /* ui_sbxapt.c */
 const sbc *sbx_apt_map(const void *t);
+const sxb *sbx_apt_behind(const void *t); /* X-Plane's data behind it */
+sxp *sbx_apt_xplane(const void *t);       /* ... and the page with it, NULL: never looked at */
 const aed *sbx_air_model(const void *t); /* ui_sbxair.c */
 const sbc *sbx_air_map(const void *t);
 const edk *sbx_apt_kit(const void *t);

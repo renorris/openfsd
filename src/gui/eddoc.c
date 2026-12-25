@@ -94,7 +94,7 @@ static void put_more(edd *d, buf *b)
 }
 
 /* The document's state with what is typed, and the copy of it: when it is time,
- * at once, or at once if there is none of this state. 1: it cannot be kept (said once). */
+ * at once, or at once if there is none of this state. 0, or EDS_NOT_MADE or -1: it cannot be kept, said once. */
 enum { ED_IN_TIME = 0, ED_NOW, ED_IF_NONE };
 static int keep_copy(edd *d, double now, int busy, int when)
 {
@@ -184,6 +184,7 @@ void edd_free(edd *d)
         eds_clear(&d->save);
     else
         (void)keep_copy(d, 0.0, 0, ED_NOW);
+    eds_end(&d->save);
     sbx_issues_free(&d->lost);
     free(d->lib);
     d->lib = NULL;
