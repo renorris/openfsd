@@ -1161,7 +1161,7 @@ static int loaded_scenario(ctx *x, sb_job *j)
     sbox *b = x->b;
     sb_sess *ss = x->ss;
     int have = ss != NULL && sbx_sim_airport(ss->sim) != NULL, opened = 0, added;
-    size_t want = sbx_air_count(&j->air), room = sb_room(b), i, k;
+    size_t want = sbx_air_count(&j->air), room = sb_room(b), i, k, first, waiting;
     char err[200];
     sbx_issues issues;
     sb_text t;
@@ -1215,12 +1215,22 @@ static int loaded_scenario(ctx *x, sb_job *j)
     sbt_init(&t);
     sbt_num(&t, added);
     sbt_cat(&t, " aircraft", (const char *)NULL);
-    k = sbx_sim_waiting(ss->sim, NULL);
+    for (i = 0, k = 0, first = 0; i < j->air.n; i++)
+        if (j->air.e[i].is_ac && j->air.e[i].ac.delay_s > 0)
+            k++;
+        else if (j->air.e[i].is_ac && j->air.e[i].ac.ncmd > 0)
+            first++;
+    waiting = sbx_sim_waiting(ss->sim, NULL);
+    if (k > waiting)
+        k = waiting; /* some were refused */
     if (k > 0) {
         sbt_cat(&t, " (", (const char *)NULL);
         sbt_num(&t, (long long)k);
         sbt_cat(&t, " come later)", (const char *)NULL);
     }
+    if (sbx_sim_due(ss->sim) > 0)
+        sbt_cat(&t, waiting > k ? ". Some of them appear in the next seconds" : "",
+                first > 0 ? ". The first commands follow" : "", (const char *)NULL);
     sbt_cat(&t, ". It is paused; go on with: un", (const char *)NULL);
     say_text(b, &t);
     for (i = 0, k = 0; i < issues.n && k < 3u; i++)

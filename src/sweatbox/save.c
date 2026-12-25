@@ -316,7 +316,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
         }
     }
     if (f->out == NULL) {
-        d->unsaid = unsaid | SBX_AC_WORKED_OUT;
+        d->unsaid = unsaid | (d->resolved ? SBX_AC_WORKED_OUT : 0);
         sbx_acdef_leave_open(d, unsaid);
     }
 }
