@@ -160,21 +160,16 @@ static void refuse(tab *t, struct nk_rect at, const char *why)
 static int doc_write(void *ud, buf *out) { return sbx_airport_write(&((tab *)ud)->e.now.d, out); }
 static int doc_old(void *ud, buf *out, sbx_issues *lost) { return sbx_apt_write(&((tab *)ud)->e.now.d, out, lost); }
 
-static int doc_load(void *ud, slice text, const char *path, int saved, char *why, size_t cap)
+static int doc_load(void *ud, slice text, const char *path, int saved, sbx_issues *bad, char *why, size_t cap)
 {
     tab *t = ud;
     sbx_apt a;
-    sbx_issues bad;
     sbx_format fmt = SBX_FMT_UNKNOWN;
     (void)path;
-    sbx_issues_init(&bad);
-    if (sbx_airport_read(text, &a, &bad, &fmt) != 0) {
-        gw_copy(why, cap, bad.n > 0 ? bad.v[bad.n - 1u].text : "this is not an airport.");
-        sbx_issues_free(&bad);
+    if (sbx_airport_read(text, &a, bad, &fmt) != 0) {
+        gw_copy(why, cap, bad->n > 0 ? bad->v[bad->n - 1u].text : "this is not an airport.");
         return -1;
     }
-    edd_read_issues(&bad, why, cap);
-    sbx_issues_free(&bad);
     ape_reset(&t->e, &a, saved);
     ape_set_tool(&t->e, APE_T_SELECT);
     t->looked = t->follow = 0;
@@ -214,8 +209,16 @@ static void doc_suggest(void *ud, char *out, size_t cap)
     gw_copy(out, cap, strcmp(z, "DFLT") == 0 ? "" : z);
 }
 
+/* The fields that are of the airport, and not of the window. */
+static int ours(int id)
+{
+    return (id >= F_HEAD && id < F_HEAD + (int)APE_FIELDS) || (id >= F_NAME && id <= F_POINT) || id == F_APT_NOTES ||
+           (id >= F_FREQ && id < F_FREQ + F_FREQS) || (id >= F_MHZ && id < F_MHZ + F_FREQS) || id == F_FREQ_NEW || id == F_MHZ_NEW;
+}
+
 static const edd_ops OPS = {"airport", "An airport", V2_SBX_F_AIRPORT, "Airports", SBW_EXT_AIRPORT, SBX_AIRPORT_EXT, ".apt",
-                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest, NULL};
+                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest, NULL,
+                            ours, NULL, NULL, "Simplify the taxiways, or remove the pavement."};
 
 /* ---- fields --------------------------------------------------------------------------------- */
 
@@ -284,9 +287,6 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
         return commit ? ape_set_freq(e, id - F_FREQ, text, NULL, why, cap) : 0;
     if (id >= F_MHZ && id < F_MHZ + F_FREQS)
         return commit ? ape_set_freq(e, id - F_MHZ, NULL, text, why, cap) : 0;
-    /* the rest is of a surface */
-    s = surface_of(t, of);
-    if (s < 0) {
     if (id == F_FREQ_NEW) {
         if (text[strspn(text, " ")] == '\0' || !commit)
             return strlen(text) < sizeof e->now.d.freq[0].name ? 0 : ape_set_freq(e, (int)e->now.d.nfreq, text, "118", why, cap);
@@ -303,7 +303,10 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
         t->freq_added = 1;
         return 0;
     }
-        gw_copy(why, cap, "What this was for is not there any more.");
+    /* the rest is of a surface */
+    s = surface_of(t, of);
+    if (s < 0) {
+        gw_copy(why, cap, EDK_GONE);
         return -1;
     }
     switch (id) {
@@ -1440,10 +1443,10 @@ static void panel_airport(tab *t)
     char z[120], y[24];
     double west;
     size_t i;
+    int n;
     gm_str g;
     struct nk_rect r;
     k->about = 0;
-    int n;
     edk_head(k, "Airport");
     head_field(t, APE_F_ICAO, "Code", "EIDW", NULL);
     head_field(t, APE_F_NAME, "Name", "Dublin", NULL);
@@ -1484,9 +1487,6 @@ static void panel_airport(tab *t)
             break;
         }
     }
-    edd_server(&t->d, F_SERVER);
-    edk_head(k, "Pavement");
-    gm_str_init(&g, z, sizeof z);
     if (e->now.d.nfreq < sizeof e->now.d.freq / sizeof e->now.d.freq[0]) {
         r = edk_line(k, 28.0f);
         if (t->freq_added)
@@ -1495,6 +1495,9 @@ static void panel_airport(tab *t)
         (void)edk_field(k, F_MHZ_NEW, nk_rect(r.x + r.w - 110.0f, r.y, 78.0f, r.h), "", "118.600", 0);
     }
     t->freq_added = 0;
+    edd_server(&t->d, F_SERVER);
+    edk_head(k, "Pavement");
+    gm_str_init(&g, z, sizeof z);
     gm_str_u64(&g, (uint64_t)e->now.d.nring);
     gm_str_puts(&g, e->now.d.nring == 1 ? " outline" : " outlines");
     r = edk_line(k, 28.0f);
@@ -1981,11 +1984,12 @@ static int file(void *p, const char *path, const char *name, slice text) { retur
 static int unsaved(void *p, char *name, size_t cap) { return edd_unsaved(&((tab *)p)->d, name, cap); }
 static int save(void *p)
 {
-    int rc = edd_save(&((tab *)p)->d);
+    int rc = edd_save_to_close(&((tab *)p)->d);
     ((tab *)p)->d.asked_save = rc == 1;
     return rc;
 }
 
+static int waits(void *p) { return edd_waits(&((tab *)p)->d); }
 static void poll(void *p) { edd_transfers(&((tab *)p)->d); }
 
 static const char *const HELP[] = {"V", "Select", "T", "Draw a taxiway", "R", "Draw a runway", "P", "Put stands", "H", "Put hold points",
@@ -1994,4 +1998,4 @@ static const char *const HELP[] = {"V", "Select", "T", "Draw a taxiway", "R", "D
                                    "Arrows", "Move it by a foot, with Shift by ten", "F", "See what is chosen close up", "0 + -", "All, closer, farther",
                                    "Ctrl+Z", "Undo, with Shift do again", "Ctrl+S", "Save, with Shift under a new name", "Ctrl+N", "A new airport", NULL};
 
-const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll};
+const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};

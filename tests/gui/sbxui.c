@@ -1498,6 +1498,8 @@ int main(int argc, char **argv)
     if (getenv("SBXUI_ONLY") != NULL) { /* one tab, while it is worked on */
         if (strcmp(getenv("SBXUI_ONLY"), "air") == 0)
             scenario_tab(shots);
+        else if (strcmp(getenv("SBXUI_ONLY"), "lost") == 0)
+            nothing_lost(shots);
         else
             airport_tab(shots);
         printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
@@ -1525,6 +1527,7 @@ int main(int argc, char **argv)
     test_question();
     airport_tab(shots);
     scenario_tab(shots);
+    nothing_lost(shots);
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;
 }

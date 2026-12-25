@@ -165,20 +165,15 @@ static void no_source(airtab *t)
     t->src_path[0] = t->src_name[0] = '\0';
 }
 
-static int doc_load(void *ud, slice text, const char *path, int saved, char *why, size_t cap)
+static int doc_load(void *ud, slice text, const char *path, int saved, sbx_issues *bad, char *why, size_t cap)
 {
     airtab *t = ud;
     sbx_air a;
-    sbx_issues bad;
     sbx_format fmt = SBX_FMT_UNKNOWN;
-    sbx_issues_init(&bad);
-    if (sbx_scenario_read(text, &a, &bad, &fmt) != 0) {
-        gw_copy(why, cap, bad.n > 0 ? bad.v[bad.n - 1u].text : "this is not a scenario.");
-        sbx_issues_free(&bad);
+    if (sbx_scenario_read(text, &a, bad, &fmt) != 0) {
+        gw_copy(why, cap, bad->n > 0 ? bad->v[bad->n - 1u].text : "this is not a scenario.");
         return -1;
     }
-    edd_read_issues(&bad, why, cap);
-    sbx_issues_free(&bad);
     no_source(t);
     aed_reset(&t->e, &a, saved);
     if (t->e.apt != NULL)
@@ -244,9 +239,41 @@ static void doc_suggest(void *ud, char *out, size_t cap)
         out[--n] = '\0';
 }
 
+/* The fields that are of the scenario, and not of the window. */
+static int ours(int id)
+{
+    return id == AF_CELL || id == AF_TITLE || id == AF_AIRPORT || id == AF_BRIEF || id == AF_HEADING_TEXT || (id >= AF_ONE && id < AF_CMD_END);
+}
+
+/* Entries by their place in the file, for the copy for a crash: 0 none, else 1 + entry * 32 + the rest. */
+static unsigned long about_out(void *ud, int id, unsigned long about)
+{
+    const aed *e = &((airtab *)ud)->e;
+    unsigned long per = id == AF_CELL ? 32ul : 2ul;
+    unsigned long of = id == AF_CELL ? (about - 1ul) / per : about / per, rest = id == AF_CELL ? (about - 1ul) % per : 0ul;
+    size_t i;
+    if (about == 0)
+        return 0;
+    for (i = 0; i < e->d.n; i++)
+        if (e->id[i] == of)
+            return 1ul + (unsigned long)(i + 1u) * 32ul + rest;
+    return 1ul + rest; /* the empty row */
+}
+
+static unsigned long about_in(void *ud, int id, unsigned long kept)
+{
+    const aed *e = &((airtab *)ud)->e;
+    unsigned long i = (kept - 1ul) / 32ul, rest = (kept - 1ul) % 32ul, of;
+    if (i > e->d.n)
+        return 0;
+    of = i > 0 ? e->id[i - 1u] : 0ul;
+    return id == AF_CELL ? of * 32ul + rest + 1ul : of * 2ul;
+}
+
 static const edd_ops OPS = {"scenario", "A scenario", V2_SBX_F_SCENARIO, "Scenarios", SBW_EXT_SCENARIO, SBX_SCENARIO_EXT, ".air",
                             doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo,
-                            doc_suggest, doc_send};
+                            doc_suggest, doc_send, ours, about_out, about_in,
+                            "Shorten routes and remarks, take the airport out of it, or make two of it."};
 
 /* ---- fields ----------------------------------------------------------------------------------- */
 
@@ -1898,10 +1925,11 @@ static int file(void *p, const char *path, const char *name, slice text) { retur
 static int unsaved(void *p, char *name, size_t cap) { return edd_unsaved(&((airtab *)p)->d, name, cap); }
 static int save(void *p)
 {
-    int rc = edd_save(&((airtab *)p)->d);
+    int rc = edd_save_to_close(&((airtab *)p)->d);
     ((airtab *)p)->d.asked_save = rc == 1;
     return rc;
 }
+static int waits(void *p) { return edd_waits(&((airtab *)p)->d); }
 static void poll(void *p) { edd_transfers(&((airtab *)p)->d); }
 
 static const char *const HELP[] = {"Type", "Change the cell, or begin a new aircraft in the last row", "Enter", "Change it; again: down to the next",
@@ -1911,4 +1939,4 @@ static const char *const HELP[] = {"Type", "Change the cell, or begin a new airc
                                    "Ctrl+F", "Find", "Ctrl+Z", "Undo, with Shift do again", "Ctrl+S", "Save, with Shift under a new name",
                                    "Double-click", "On the map: a new aircraft there", "Ctrl+drag", "Put it anywhere, without a stand or final catching it", NULL};
 
-const sbw_tab sbx_tab_scenario = {"Scenario", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll};
+const sbw_tab sbx_tab_scenario = {"Scenario", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};
