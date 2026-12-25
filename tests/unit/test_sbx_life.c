@@ -86,7 +86,7 @@ static void answered(void *ctx, const char *line)
     snprintf(ctx, 200, "%.190s", line);
 }
 
-static int tell(tower *w, life *l, const char *line)
+static int say_to(tower *w, life *l, const char *line)
 {
     char a[200] = "";
     int rc = sbx_sim_command(w->s, l->id, line, answered, a);
@@ -212,7 +212,7 @@ static int to_runway(tower *w, life *l, const ac *c)
             say_way(w, c, (size_t)w->from[at], line, sizeof line);
             n = strlen(line);
             snprintf(line + n, sizeof line - n, " %s", rw_name(g, g->surf[at], end));
-            return tell(w, l, line);
+            return say_to(w, l, line);
         }
     }
     snprintf(l->why, sizeof l->why, "no way to a runway of %.0f ft", needs_ft(c->t));
@@ -261,7 +261,7 @@ static int to_stand(tower *w, life *l, const ac *c)
     say_way(w, c, at, line, sizeof line);
     k = strlen(line);
     snprintf(line + k, sizeof line - k, " @%s", g->apt->s[stand].name);
-    return tell(w, l, line);
+    return say_to(w, l, line);
 }
 
 /* ---- the controller ------------------------------------------------------------- */
@@ -329,20 +329,20 @@ static void look_after(tower *w, life *l, ac *c)
             return;
         }
         snprintf(line, sizeof line, "ef %s", name);
-        if (tell(w, l, line) == 0)
-            tell(w, l, "fs");
+        if (say_to(w, l, line) == 0)
+            say_to(w, l, "fs");
         return;
     }
     case SBX_ST_DOWNWIND:
         if (c->pub.landing != SBX_LAND_FULL_STOP)
-            tell(w, l, "fs");
+            say_to(w, l, "fs");
         return;
     case SBX_ST_FINAL:
         if (ground_rolling_view(w->s, c, &rv) == 0) {
             double nm = (rv.thr - rw_u(&rv, c->p)) / NM_FT;
             if (nm > 0.3 && nm < 0.8 && !runway_free(w, c->rw_surf, c, 0.0)) {
                 w->arounds++;
-                tell(w, l, "ga");
+                say_to(w, l, "ga");
             }
         }
         return;
@@ -350,7 +350,7 @@ static void look_after(tower *w, life *l, ac *c)
     case SBX_ST_HOLD:
     case SBX_ST_CLEAR:
         if (c->way != NULL && c->stop)
-            tell(w, l, "res");
+            say_to(w, l, "res");
         else if (l->landed)
             to_stand(w, l, c);
         else
@@ -358,24 +358,24 @@ static void look_after(tower *w, life *l, ac *c)
         return;
     case SBX_ST_POSITION:
         if (runway_free(w, c->rw_surf, c, 2.0))
-            tell(w, l, "ctomlt");
+            say_to(w, l, "ctomlt");
         return;
     case SBX_ST_HOLD_SHORT:
         h = at_hold(c);
         if (h < 0)
             return;
         if (c->way->hold[h].flags & H_DEPARTURE) {
-            if (runway_free(w, c->way->dep_surf, c, 2.0) && tell(w, l, "ctomlt") == 0)
-                tell(w, l, "fs");
+            if (runway_free(w, c->way->dep_surf, c, 2.0) && say_to(w, l, "ctomlt") == 0)
+                say_to(w, l, "fs");
         } else if (w->s->g.apt->s[c->way->hold[h].surf].kind != SBX_RUNWAY || runway_free(w, c->way->hold[h].surf, c, 1.0)) {
             snprintf(line, sizeof line, "cross %s", c->way->hold[h].name);
-            tell(w, l, line);
+            say_to(w, l, line);
         }
         return;
     case SBX_ST_FOLLOW:
         if (c->told_stuck) { /* nose to nose: the pilot said so */
             w->passes++;
-            tell(w, l, "pass");
+            say_to(w, l, "pass");
         }
         return;
     default:
@@ -443,7 +443,7 @@ static void fly(const char *name, const sbx_apt *a, const sbx_air *air, int tabl
             } else {
                 aloft++;
                 if (c->pub.st == SBX_ST_FLYING)
-                    tell(&w, l, "orbit r");
+                    say_to(&w, l, "orbit r");
             }
         }
         if (w.now >= next && sent < w.n) {
@@ -465,7 +465,7 @@ static void fly(const char *name, const sbx_apt *a, const sbx_air *air, int tabl
             if (w.now > l->since + (c->pub.on_ground ? GIVE_UP_S : 4.0 * GIVE_UP_S)) {
                 char was[200];
                 snprintf(was, sizeof was, "%s, %.100s", c->pub.status, l->why);
-                tell(&w, l, "del");
+                say_to(&w, l, "del");
                 snprintf(l->why, sizeof l->why, "%s", was);
                 l->gone = l->stuck = 1;
                 stuck++;

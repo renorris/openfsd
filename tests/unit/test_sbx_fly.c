@@ -95,7 +95,7 @@ static void command(const sbx_sim *s, rnd *r, const ac *c, char *out, size_t cap
         char p[SBX_LINE_MAX + 1];
         if (k < (c->way == NULL ? 60u : 8u)) {
             path(s, r, c, p, 300);
-            snprintf(out, cap, "taxi %s", p);
+            snprintf(out, cap, "taxi %.300s", p);
         } else if (k < 72)
             snprintf(out, cap, "cross %s", surface(s, r, any(r, 2) ? SBX_RUNWAY : SBX_TAXIWAY));
         else
@@ -308,7 +308,7 @@ static int alike(const sbx_sim *a, const sbx_sim *b, char *why, size_t cap)
         if (strcmp(p->status, q->status) != 0 || strcmp(p->todo, q->todo) != 0 || strcmp(p->on, q->on) != 0 ||
             strcmp(p->runway, q->runway) != 0 || strcmp(p->hold_short, q->hold_short) != 0 || p->flaps != q->flaps ||
             p->gear_down != q->gear_down || p->want_alt != q->want_alt || p->want_hdg != q->want_hdg || p->want_kt != q->want_kt) {
-            snprintf(why, cap, "%s: \"%s\", %s; \"%s\", %s", p->callsign, p->status, p->todo, q->status, q->todo);
+            snprintf(why, cap, "%.12s: \"%.50s\", %.60s; \"%.50s\", %.60s", p->callsign, p->status, p->todo, q->status, q->todo);
             return 0;
         }
     }

@@ -1361,7 +1361,7 @@ static void random_steps(void)
             if (ape_redo(&e) != 0 || !sbx_apt_equal(&trail[i], &e.now.d) || e.now.rev != revs[i] || !sound(&e))
                 bad = 6;
         if (bad)
-            t_fail(__FILE__, __LINE__, "round %u, step %zu of %zu: %d", round, i, n, bad);
+            t_fail(__FILE__, __LINE__, "round %u, step %u of %u: %d", round, (unsigned)i, (unsigned)n, bad);
         t_checks++;
         steps += n;
         for (i = 0; i < n; i++)

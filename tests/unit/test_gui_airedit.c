@@ -1471,7 +1471,7 @@ static void random_steps(void)
         }
         t_checks++;
         if (bad)
-            t_fail(__FILE__, __LINE__, "round %u, %zu steps: %d (%s)", round, n, bad, e.last);
+            t_fail(__FILE__, __LINE__, "round %u, %u steps: %d (%s)", round, (unsigned)n, bad, e.last);
         steps += n;
         for (i = 0; i < n; i++)
             sbx_air_free(&trail[i]);

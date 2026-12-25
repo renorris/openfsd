@@ -644,7 +644,7 @@ static void test_big(void)
     sbx_apt_init(&a);
     for (i = 0; i < (int)SBX_APT_MAX_SURFACES; i++) {
         sbx_surface *s;
-        char name[12];
+        char name[16];
         snprintf(name, sizeof name, "%c%d", 'A' + i % 26, i);
         s = sbx_apt_add(&a, SBX_TAXIWAY, name, "");
         T_ASSERT(s != NULL);

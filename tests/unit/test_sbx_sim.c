@@ -347,7 +347,7 @@ static void test_save(void)
     T_EQ_STR(err, "The airport is missing in this session.");
     for (n = x.len - 2u; n > 0; n -= n > 400u ? 397u : n) /* cut off anywhere */
         if (sbx_sim_load(t, slice_make(x.p, n), err, sizeof err) == 0)
-            t_fail(__FILE__, __LINE__, "%zu of %zu bytes are a session", n, x.len);
+            t_fail(__FILE__, __LINE__, "%u of %u bytes are a session", (unsigned)n, (unsigned)x.len);
     buf_putc(&x, '\0');
     x.len--;
     p = strstr(x.p, " hdg=");
