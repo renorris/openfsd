@@ -1068,8 +1068,7 @@ int tp_conn_inject_plaintext(tp_conn *c, uint64_t now, const uint8_t *pt, size_t
     uint64_t pn;
     if (c == NULL || len > V2_MAX_PACKET || !alive(c))
         return -1;
-    if (now > c->ep->now)
-        c->ep->now = now;
+    ep_clock(c->ep, now);
     pn = c->largest_rx == UINT64_MAX ? 0 : c->largest_rx + 1u;
     process_payload(c, now, &c->addr, pn, pt, len, len + 29u);
     if (alive(c))
@@ -1278,8 +1277,7 @@ void tp_conn_packet_settle(tp_conn *c)
     if (c == NULL)
         return;
     ep = c->ep;
-    if (c->mt_now > ep->now)
-        ep->now = c->mt_now;
+    ep_clock(ep, c->mt_now);
     ep->st.tx_packets += c->mt_packets;
     ep->st.tx_bytes += c->mt_bytes;
     c->mt_packets = c->mt_bytes = 0;
@@ -1296,8 +1294,8 @@ static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
     if (mt) {
         if (now > c->mt_now)
             c->mt_now = now;
-    } else if (now > c->ep->now) {
-        c->ep->now = now;
+    } else {
+        ep_clock(c->ep, now);
     }
     if (c->state != CS_ESTABLISHED && !(c->state == CS_CLOSING && c->close_send))
         return -1;
@@ -1625,6 +1623,20 @@ int conn_wants_send(tp_conn *c, uint64_t now)
     }
 }
 
+/* A peer that was last heard at `since` is given up after `limit` of
+ * silence, but not in the first moments after we were away ourselves. */
+static uint64_t given_up_at(const tp_conn *c, uint64_t since, uint64_t limit)
+{
+    uint64_t at = since + limit;
+    return c->ep->back ? max64(at, c->ep->back + min64(TP_BACK_US, limit)) : at;
+}
+
+static uint64_t silent_until(const tp_conn *c)
+{
+    const tp_config *cfg = &c->ep->cfg;
+    return given_up_at(c, c->last_rx, c->initiator ? cfg->failover_us : cfg->idle_timeout_us);
+}
+
 uint64_t conn_deadline(tp_conn *c, uint64_t now)
 {
     const tp_config *cfg = &c->ep->cfg;
@@ -1636,18 +1648,18 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
     case CS_CLIENT_INITIAL:
         if (c->hs_send_now)
             return now;
-        return min64(c->hs_next_send, c->last_rx + cfg->failover_us);
+        return min64(c->hs_next_send, silent_until(c));
     case CS_SERVER_HANDSHAKE:
         if (c->hs_send_now)
             return now;
-        return c->created + cfg->handshake_timeout_us;
+        return given_up_at(c, c->created, cfg->handshake_timeout_us);
     case CS_ESTABLISHED:
         break;
     default:
         return UINT64_MAX;
     }
     if (amp_blocked(c)) /* nothing can go out until the new path sends more or validation ends */
-        return min64(c->path_deadline, c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us));
+        return min64(c->path_deadline, silent_until(c));
     if (c->ack_pending)
         d = min64(d, c->ack_immediate ? now : c->ack_deadline);
     d = min64(d, control_at(c, now));
@@ -1656,7 +1668,7 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
     if (c->eliciting_in_flight)
         d = min64(d, c->last_eliciting_sent + (conn_pto(c) << min64(c->pto_count, PTO_MAX_SHIFT)));
     d = min64(d, keepalive_due(c, now));
-    d = min64(d, c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us));
+    d = min64(d, silent_until(c));
     if (c->initiator && c->time_reqs < TIME_BURST)
         d = min64(d, c->time_next_req);
     if (c->nlive) {
@@ -1683,11 +1695,11 @@ void conn_on_timer(tp_conn *c, uint64_t now)
             ep_kill(c);
         return;
     case CS_CLIENT_INITIAL:
-        if (now >= c->last_rx + cfg->failover_us)
+        if (now >= silent_until(c))
             ep_client_failover(c, now);
         return;
     case CS_SERVER_HANDSHAKE:
-        if (now >= c->created + cfg->handshake_timeout_us)
+        if (now >= given_up_at(c, c->created, cfg->handshake_timeout_us))
             conn_close_local(c, now, TP_CLOSE_HANDSHAKE_TIMEOUT, "handshake timeout", 17);
         return;
     case CS_ESTABLISHED:
@@ -1698,7 +1710,7 @@ void conn_on_timer(tp_conn *c, uint64_t now)
     dgq_flush_dropped(c);
     if (!alive(c))
         return;
-    if (now >= c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us)) {
+    if (now >= silent_until(c)) {
         if (c->initiator)
             ep_client_failover(c, now);
         else

@@ -432,6 +432,12 @@ application and never sent.
 - **Silence.** A client that has heard nothing for more than 1 s probes every 200 ms; after **3 s**
   of silence it fails over (below). A server closes a connection after 10 s of silence (IDLE,
   reported locally, nothing sent).
+- **Absence.** Silence counts only if somebody was there to hear it. When an endpoint's clock goes on
+  by more than 1.5 s at once (the thread waited for a slow disk, the process was stopped, the
+  computer slept), what the peer sent meanwhile is unread or never arrived. openfsd then gives nobody
+  up for another second, neither for silence nor in a handshake. In that second a client probes five
+  times, so a session survives an absence as long as the other side still has it (a server: 10 s). A
+  peer that did go is noticed at the end of it.
 
 ## Connection IDs and migration
 

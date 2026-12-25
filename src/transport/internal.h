@@ -105,6 +105,14 @@ enum {
 #define TP_DGREC_MAX 4096u
 #define TP_TIME_SAMPLES 32u /* min-RTT filter window (client side only) */
 #define TP_PATH_PROBE_US 200000u /* probe interval once the peer has been silent > keepalive */
+/* The endpoint's clock went on by more than this at once: nobody was here (a
+ * slow disk, a stopped process, a computer that slept). With a connection up
+ * it is called at least every 1.25 s, and by the driver every second. What
+ * the peer sent meanwhile has not been read yet or never came, so its silence
+ * means nothing. From then on it has TP_BACK_US to be heard: a client probes
+ * five times in that, and a client that is alive sends to its server. */
+#define TP_AWAY_US 1500000u
+#define TP_BACK_US 1000000u
 /* With less than this left of what an unvalidated address may be sent, it is
  * sent nothing. So every packet has room for 35 bytes of frames, and
  * whatever asks for a packet at once has to fit in there or wait (conn.c,
@@ -338,6 +346,7 @@ enum { TPJ_OK = 0, TPJ_AUTH = 1, TPJ_MALFORMED = 2 };
 struct tp_endpoint {
     tp_config cfg;
     uint64_t start, now;
+    uint64_t back; /* when the clock last jumped (TP_AWAY_US); 0: never */
     tp_conn **cid_tab, **eph_tab;
     size_t tab_cap;
     size_t nconns, nhalf;
@@ -366,6 +375,16 @@ struct tp_endpoint {
     size_t hs_jobs, max_hs_jobs; /* out on other threads, and the bound */
     uint64_t busy_until;
 };
+
+/* The clock goes on. Every call that is given the time comes by here first. */
+static inline void ep_clock(tp_endpoint *ep, uint64_t now)
+{
+    if (now <= ep->now)
+        return;
+    if (now - ep->now > TP_AWAY_US)
+        ep->back = now;
+    ep->now = now;
+}
 
 /* endpoint.c services used by conn.c */
 void ep_random(tp_endpoint *ep, void *out, size_t n);

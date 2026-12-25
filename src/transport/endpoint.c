@@ -734,8 +734,7 @@ tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *serve
     if (ep == NULL || servers == NULL || nservers == 0 || nservers > 64 || hello_len > TP_MAX_HELLO ||
         resume_len > TP_MAX_RESUME || ep->nconns >= ep->cfg.max_conns || tab_fit(ep) != 0)
         return NULL;
-    if (now > ep->now)
-        ep->now = now;
+    ep_clock(ep, now);
     c = conn_new(ep, 1, now);
     if (c == NULL)
         return NULL;
@@ -982,8 +981,7 @@ static void server_finish(tp_endpoint *ep, uint64_t now, tp_conn *c, tp_hs_job *
 void tp_endpoint_handshake_done(tp_endpoint *ep, uint64_t now, tp_hs_job *j)
 {
     tp_conn *c = j->conn;
-    if (now > ep->now)
-        ep->now = now;
+    ep_clock(ep, now);
     if (ep->hs_jobs > 0)
         ep->hs_jobs--;
     if (c != NULL && c->state == CS_SERVER_PENDING)
@@ -1109,8 +1107,7 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
 {
     v2_header h;
     tp_conn *c;
-    if (now > ep->now)
-        ep->now = now;
+    ep_clock(ep, now);
     ep->st.rx_packets++;
     ep->st.rx_bytes += len;
     cookie_rotate(ep, now);
@@ -1196,8 +1193,7 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
 
 size_t tp_endpoint_send(tp_endpoint *ep, uint64_t now, uint8_t *out, size_t cap, tp_addr *to)
 {
-    if (now > ep->now)
-        ep->now = now;
+    ep_clock(ep, now);
     if (cap < V2_MAX_PACKET)
         return 0;
     if (ep->stl_n) {
@@ -1272,8 +1268,7 @@ uint64_t tp_endpoint_next_timeout(const tp_endpoint *ep)
 void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
 {
     tp_conn *batch = NULL, *c;
-    if (now > ep->now)
-        ep->now = now;
+    ep_clock(ep, now);
     cookie_rotate(ep, now);
     if (ep->tw_slot != NULL) {
         uint64_t now_ms = now / TP_WHEEL_US, ms, from = ep->tw_cursor;

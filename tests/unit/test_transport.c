@@ -2118,6 +2118,180 @@ static void test_clock_jump(void)
     free(ca);
 }
 
+/* ---- the process was away ----
+ *
+ * A slow disk, a stopped process, a computer that slept: silence that nobody
+ * could have heard says nothing about the peer. The timers come first when it
+ * goes on, before anything that waits in the socket is read. */
+
+/* The node does nothing for `us`; what is sent to it waits, or is lost if it
+ * was asleep. Then its timers go off. */
+static void away(pair *p, sim_node *n, uint64_t us, int asleep)
+{
+    sim_node *peer = n == p->nc ? p->ns : p->nc;
+    n->stall_until = p->s.now + us;
+    peer->out.down = asleep;
+    sim_run(&p->s, n->stall_until - 1u, NULL, NULL);
+    peer->out.down = 0;
+    tp_endpoint_on_timeout(n->ep, sim_node_now(n) + 1u);
+}
+
+static int moved_on(void *ud)
+{
+    pair *p = ud;
+    return p->ca.failovers > 0;
+}
+
+static void test_away(void)
+{
+    static const uint64_t gone[] = {1600, 3100, 3500, 8000};
+    unsigned i, asleep;
+    uint64_t back;
+    static pair p; /* large; pair_init clears it */
+    T_CASE("away for longer than the peer may be silent: the session goes on");
+    for (i = 0; i < 4; i++)
+        for (asleep = 0; asleep < 2; asleep++) {
+            due_pair(&p, 740 + i);
+            away(&p, p.nc, gone[i] * MS, (int)asleep);
+            sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+            T_EQ_INT(p.ca.failovers + p.ca.closed + p.sa.closed, 0);
+            T_EQ_INT(p.sa.accepts, 1);
+            T_ASSERT(tp_conn_established(p.cc));
+            pair_free(&p);
+        }
+
+    T_CASE("away, and the peer went meanwhile: noticed a second later");
+    due_pair(&p, 750);
+    away(&p, p.nc, 3500 * MS, 1);
+    p.ns->out.down = 1;
+    back = p.s.now;
+    T_EQ_INT(p.ca.failovers, 0);
+    sim_run(&p.s, back + 5 * SEC, moved_on, &p);
+    T_EQ_INT(p.ca.failovers, 1);
+    T_ASSERT(p.s.now - back >= 900 * MS && p.s.now - back <= 1050 * MS);
+    pair_free(&p);
+
+    T_CASE("the peer goes and nobody was away: noticed after 3 s, as always");
+    due_pair(&p, 751);
+    p.ns->out.down = 1;
+    back = p.s.now;
+    sim_run(&p.s, back + 6 * SEC, moved_on, &p);
+    T_EQ_INT(p.ca.failovers, 1);
+    T_ASSERT(p.s.now - back >= 1900 * MS && p.s.now - back <= 3050 * MS);
+    pair_free(&p);
+
+    T_CASE("asleep for ten minutes: the server has gone on without it, a new connection is up in 1.2 s");
+    due_pair(&p, 752);
+    away(&p, p.nc, 600 * SEC, 1);
+    T_EQ_INT(p.sa.closed, 1);
+    sim_run(&p.s, p.s.now + 1200 * MS, NULL, NULL);
+    T_EQ_INT(p.ca.failovers, 1);
+    T_EQ_INT(p.ca.established, 2);
+    T_ASSERT(tp_conn_established(p.cc));
+    pair_free(&p);
+
+    T_CASE("away during the handshake: it goes on");
+    pair_init(&p, 753);
+    pair_start(&p, 0);
+    p.ns->out.delay_us = p.nc->out.delay_us = 50 * MS;
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 20 * MS, NULL, NULL);
+    away(&p, p.nc, 4 * SEC, 0);
+    sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(p.ca.failovers, 0);
+    T_ASSERT(tp_conn_established(p.cc));
+    pair_free(&p);
+    pair_init(&p, 754); /* both, with the server's answer on the way */
+    pair_start(&p, 0);
+    p.ns->out.delay_us = p.nc->out.delay_us = 50 * MS;
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 170 * MS, NULL, NULL); /* after a RETRY */
+    T_EQ_INT(p.sa.accepts, 1);
+    p.ns->clock_offset += 6 * (int64_t)SEC;
+    p.nc->clock_offset += 6 * (int64_t)SEC;
+    tp_endpoint_on_timeout(p.srv, sim_node_now(p.ns));
+    tp_endpoint_on_timeout(p.cli, sim_node_now(p.nc));
+    sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(p.ca.failovers + p.sa.closed, 0);
+    T_EQ_INT(p.sa.accepts, 1);
+    T_ASSERT(tp_conn_established(p.cc));
+    pair_free(&p);
+}
+
+/* A server and its clients on one machine that slept. */
+static void test_away_server(void)
+{
+    enum { N = 300 };
+    sim s;
+    tp_config scfg, ccfg;
+    tp_endpoint *srv, *cli[4];
+    static app sa, ca;
+    tp_conn *c[N];
+    tp_peer peer;
+    tp_endpoint_stats st;
+    uint64_t back;
+    int i, up = 0;
+    tp_addr saddr = sim_addr4(10, 1, 0, 1, 4000);
+    T_CASE("a server that was away for longer than its idle limit drops nobody who is still there");
+    sim_init(&s, 760);
+    memset(&sa, 0, sizeof sa);
+    memset(&ca, 0, sizeof ca);
+    tp_config_default(&scfg);
+    key_from(&scfg.static_key, 1);
+    scfg.accept_incoming = 1;
+    scfg.handshake_rate = scfg.handshake_burst = 1e6;
+    scfg.random = sim_random_cb;
+    scfg.random_ud = &s;
+    scfg.on_event = on_event;
+    scfg.ud = &sa;
+    srv = tp_endpoint_new(&scfg, s.now);
+    sim_add(&s, srv, &saddr, 0);
+    peer.addr = saddr;
+    memcpy(peer.pub, scfg.static_key.pub, 32);
+    ccfg = scfg;
+    ccfg.accept_incoming = 0;
+    ccfg.ud = &ca;
+    for (i = 0; i < 4; i++) {
+        tp_addr a = sim_addr4(10, 2, 0, (uint8_t)(i + 1), 5000);
+        cli[i] = tp_endpoint_new(&ccfg, s.now);
+        sim_add(&s, cli[i], &a, 0);
+    }
+    for (i = 0; i <= 4; i++)
+        s.nodes[i].out.delay_us = 10 * MS;
+    for (i = 0; i < N; i++) {
+        c[i] = tp_endpoint_connect(cli[i % 4], s.now, &peer, 1, NULL, 0, NULL, 0, NULL);
+        sim_run(&s, s.now + 3 * MS, NULL, NULL);
+    }
+    sim_run(&s, s.now + 3 * SEC, NULL, NULL);
+    T_EQ_INT(sa.established, N);
+    for (i = 0; i <= 4; i++) {
+        s.nodes[i].clock_offset += 12 * (int64_t)SEC;
+        tp_endpoint_on_timeout(s.nodes[i].ep, sim_node_now(&s.nodes[i])); /* the server first */
+    }
+    T_EQ_INT(sa.closed, 0);
+    sim_run(&s, s.now + 5 * SEC, NULL, NULL);
+    for (i = 0; i < N; i++)
+        up += tp_conn_established(c[i]);
+    T_EQ_INT(up, N);
+    T_EQ_INT(sa.closed + ca.failovers, 0);
+    T_EQ_INT(sa.established, N);
+
+    T_CASE("a server that was away: whoever left meanwhile is noticed a second later");
+    s.nodes[1].out.down = 1; /* a quarter of them */
+    sim_run(&s, s.now + 20 * MS, NULL, NULL);
+    s.nodes[0].clock_offset += 12 * (int64_t)SEC;
+    back = s.now;
+    tp_endpoint_on_timeout(srv, sim_node_now(&s.nodes[0]));
+    sim_run(&s, back + 1100 * MS, NULL, NULL);
+    T_EQ_INT(sa.closed, N / 4);
+    tp_endpoint_get_stats(srv, &st);
+    T_EQ_INT(st.conns, N - N / 4);
+    for (i = 0; i < 4; i++)
+        tp_endpoint_free(cli[i]);
+    tp_endpoint_free(srv);
+    sim_free(&s);
+}
+
 /* ---- network time ------------------------------------------------------------------------------ */
 
 static void test_time_sync(void)
@@ -2746,6 +2920,8 @@ void suite_transport(void)
     test_idle();
     test_idle_far_clock();
     test_clock_jump();
+    test_away();
+    test_away_server();
     test_time_sync();
     test_failover();
     test_close();

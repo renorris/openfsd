@@ -163,6 +163,8 @@ typedef struct {
      * cannot starve the connections already up. */
     double handshakes_per_s;
     double handshakes_burst;
+    /* After more than 1.5 s in which nobody called the endpoint (the process
+     * was away), no peer is given up for its silence for another second. */
     uint64_t idle_timeout_us;     /* server: close after this much silence (default 10 s) */
     uint64_t handshake_timeout_us;/* server: forget a half-open connection (default 5 s) */
     uint64_t keepalive_us;        /* send something at least this often (default 1 s) */
