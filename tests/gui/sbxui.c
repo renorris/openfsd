@@ -925,6 +925,22 @@ static void test_two_windows(void)
     sbw_conf_set(bn_w, "first", "4");
     bn_close();
     CHECK(has(conf, "both=3\n") && has(conf, "first=4") && !has(conf, "second"));
+    /* a file that is none is forgotten, in the file that all windows share too; until it is used again */
+    snprintf(z, sizeof z, "recent.0=%s\nrecent.1=%s\n", old, c);
+    (void)put_file(conf, z, strlen(z));
+    bn_open(1000, 700, 1.0f, conf);
+    sbw_forget(bn_w, old);
+    bn_close();
+    snprintf(z, sizeof z, "recent.0=%s\n", c);
+    CHECK(has(conf, z) && !has(conf, old));
+    bn_open(1000, 700, 1.0f, conf);
+    sbw_forget(bn_w, c);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbw_load(bn_w, c, &b) == 0);
+    buf_free(&b);
+    sbw_forget(bn_w, a); /* not in it */
+    bn_close();
+    CHECK(has(conf, z));
 }
 
 static void test_store(void)
