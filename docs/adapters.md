@@ -137,7 +137,7 @@ airports and scenarios and tells the training aircraft what to do, without anoth
 | Client | What opens it |
 |---|---|
 | EuroScope | the button **SWEATBOX** at the right of the bar at the top; one row further down if the window is narrow |
-| vatSys | **openfsd sweatbox...** at the end of the menu bar |
+| vatSys | **openfsd sweatbox...** at the end of the menu bar. If it is not there, make the window wider |
 | VRC | **openfsd sweatbox...** at the end of the menu bar |
 
 The entry is there while you are connected to a server that has a sweatbox, also when it is switched off or your account may
@@ -159,7 +159,8 @@ From top to bottom the window has:
 The window can stay open beside the client while you work, and comes back where it was. It closes with the client.
 EuroScope fills the screen, so Windows' taskbar covers its command line while another window is in front. Tick
 *Keep on top* and click into EuroScope to see both.
-Commands as text, on the session's frequency or in a private message, work too ([ways in](sweatbox.md#ways-in)).
+Commands as text, on the session's frequency or in a private message, work too ([ways in](sweatbox.md#ways-in)). vatSys tunes
+only frequencies of its profile: give the session one of them with `freq`, or write to `SWEATBOX` (*Messages*, *Send*).
 
 ## The launch contract
 
