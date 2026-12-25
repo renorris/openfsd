@@ -101,7 +101,7 @@ variation with the wrong sign, and most of that is put right with one click. *Sa
 | Tool | |
 |---|---|
 | **Select** | Click something to choose it, and drag what is chosen, a point or the whole. Shift adds to the choice, and dragging with Shift draws a box. A double-click on a line makes a new point |
-| **Taxiway** | Click point after point. Shift keeps to steps of 15° |
+| **Taxiway** | Click point after point. With Shift it turns in steps of 15° |
 | **Runway** | Click both ends |
 | **Stand** | One with each click |
 | **Hold point** | Click on a taxiway |
@@ -112,13 +112,16 @@ The panel *List* has everything by name, with a field to search it.
 
 Pavement is only a picture. Aircraft follow the lines.
 
+An airport can have 2000 runways, taxiways, stands and hold points together, and 10000 points in its runways and taxiways. The largest real
+ones are far below that. What would be more, or would lay many lines on each other, is not done, and the reason is shown.
+
 ## A scenario
 
 ### Step by step
 
 1. In the tab *Scenario*, type the code of the airport, and press *Begin*. The editor looks for that airport in the tab
-   *Airport*, in the session, in the server's library and among the files you used before. If it finds none, choose one in the panel
-   *Scenario*, *Taken from*, *Other*.
+   *Airport*, beside the scenario's file, where it was the last time, in the session and in the server's library. If it finds none, choose
+   one in the panel *Scenario*, *Taken from*, *Other*.
 2. **The first aircraft.** Type a callsign in the empty row, `EIN101`, and Tab; a type, `A320`, and Tab; a stand, `101`, and Enter. The rest is
    filled in, and can be changed.
 3. **More like it.** Press Insert: the next aircraft stands on the next free stand. Or double-click a free stand on the map.
@@ -163,7 +166,7 @@ them at the end of the table. One Undo takes all of them away again.
 
 ### The time line
 
-*Time line*, beside *Table*, shows when aircraft join. Drag one to another time, or move those chosen with Left and Right, half a minute at a time.
+*Time line*, beside *Table*, shows when aircraft join. Drag one to another time, or move those chosen with Left and Right: half a minute at a time, with Shift five.
 
 ## Into the session
 

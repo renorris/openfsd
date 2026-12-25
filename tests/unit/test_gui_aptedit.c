@@ -1168,6 +1168,127 @@ static int sound(const ape *e)
 
 #define TRAIL 60u
 
+/* Lines of n points each, side by side `apart` ft from each other. */
+static void comb(ape *e, int from, int lines, int n, double apart)
+{
+    static sbx_pt p[2000];
+    char name[16];
+    int i, k;
+    for (i = from; i < from + lines; i++) {
+        snprintf(name, sizeof name, "A%d", i + 1);
+        for (k = 0; k < n; k++)
+            p[k] = ft(apart * i, 150.0 * k);
+        T_ASSERT(ape_add(e, SBX_TAXIWAY, name, p, (size_t)n, why, sizeof why) >= 0);
+    }
+}
+
+/* What is typed is in the document as it will be in its file. */
+static void blanks(void)
+{
+    static const char *const T[] = {"  Dublin", "Dublin  ", " Dublin\t", "Dub  lin", " ", "", "Dublin\n\n", "\n\nDublin", "a  \nb ", "\xc3\xa9t\xc3\xa9 ", "\x01", "x\x01\x1b", "x\x01y", "\x7f", "\tx\ty\n\t"};
+    ape e;
+    size_t i;
+    int k;
+    ape_init(&e);
+    comb(&e, 0, 1, 3, 1000.0);
+    T_EQ_INT(ape_set(&e, APE_F_ICAO, "EIDW", why, sizeof why), 0);
+    for (i = 0; i < sizeof T / sizeof T[0]; i++)
+        for (k = 0; k < 4; k++) {
+            sbx_apt a;
+            buf b;
+            if (k == 0)
+                T_EQ_INT(ape_set(&e, APE_F_NAME, T[i], why, sizeof why), 0);
+            else if (k == 1)
+                T_EQ_INT(ape_set_freq(&e, 0, T[i], "118.6", why, sizeof why), 0);
+            else
+                T_EQ_INT(ape_set_notes(&e, k - 3, T[i]), 0);
+            buf_init(&b, SBX_FILE_MAX);
+            T_EQ_INT(sbx_airport_write(&e.now.d, &b), 0);
+            T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, NULL, NULL), 0);
+            T_CASE(k == 0 ? "a name with blanks around it" : k == 1 ? "a frequency's name" : k == 2 ? "the airport's notes" : "a taxiway's notes");
+            T_EQ_STR(a.name, e.now.d.name);
+            T_EQ_STR(a.freq[0].name, e.now.d.freq[0].name);
+            T_EQ_STR(a.lead != NULL ? a.lead : "", e.now.d.lead != NULL ? e.now.d.lead : "");
+            T_EQ_STR(a.s[0].lead != NULL ? a.s[0].lead : "", e.now.d.s[0].lead != NULL ? e.now.d.s[0].lead : "");
+            sbx_apt_free(&a);
+            buf_free(&b);
+        }
+    ape_free(&e);
+}
+
+/* What a file cannot hold is not made: so everything can be saved, and kept for a crash. */
+static void limits(void)
+{
+    ape e;
+    sbx_pt p;
+    size_t ns;
+    int i;
+    char name[16];
+    ape_init(&e);
+    T_CASE("runways and taxiways have so many points, no more");
+    comb(&e, 0, 98, 100, 1000.0);
+    T_EQ_STR(e.refused, "");
+    ns = e.now.d.ns;
+    comb(&e, 120, 1, 50, 1000.0);
+    T_EQ_INT(ape_undo(&e), 0); /* there is something to do again */
+    ape_select_range(&e, 0, 4);
+    T_EQ_INT(ape_duplicate(&e), -1);
+    T_ASSERT(strstr(e.refused, "10000 points together") != NULL);
+    T_EQ_INT((long long)e.now.d.ns, (long long)ns);
+    T_ASSERT(ape_selected(&e, 0, -1) && e.now.nsel == 5 && ape_fits(&e));
+    T_EQ_INT(ape_redo(&e), 0);
+    T_EQ_INT((long long)e.now.d.ns, (long long)ns + 1);
+    e.refused[0] = '\0';
+    T_CASE("the reason for who adds one by name");
+    {
+        static sbx_pt q[400];
+        for (i = 0; i < 400; i++)
+            q[i] = ft(-9000.0, 150.0 * i);
+        T_EQ_INT(ape_add(&e, SBX_TAXIWAY, "Z", q, 400, why, sizeof why), -1);
+        T_ASSERT(strstr(why, "10000 points together") != NULL);
+        T_EQ_INT((long long)e.now.d.ns, (long long)ns + 1);
+    }
+    ape_free(&e);
+
+    T_CASE("lines that lie on each other");
+    ape_init(&e);
+    comb(&e, 0, 8, 100, 1.0); /* so close that each point is near all the others */
+    ns = e.now.d.ns;
+    ape_select_all(&e);
+    for (i = 0; i < 6 && e.refused[0] == '\0'; i++) {
+        ns = e.now.d.ns;
+        T_EQ_INT(ape_duplicate(&e), e.refused[0] ? -1 : 0);
+        ape_select_all(&e);
+    }
+    T_ASSERT(strstr(e.refused, "lie on each other") != NULL || strstr(e.refused, "points together") != NULL);
+    T_EQ_INT((long long)e.now.d.ns, (long long)ns);
+    T_ASSERT(ape_fits(&e));
+    ape_free(&e);
+
+    T_CASE("so many things, no more");
+    ape_init(&e);
+    for (i = 0; i < (int)SBX_APT_MAX_SURFACES; i++) {
+        snprintf(name, sizeof name, "%d", i + 1);
+        p = ft(200.0 * (i / 50), 200.0 * (i % 50));
+        T_ASSERT(ape_add(&e, SBX_PARKING, name, &p, 1, why, sizeof why) >= 0);
+    }
+    T_EQ_STR(e.refused, "");
+    T_EQ_INT(ape_add(&e, SBX_PARKING, "5000", &p, 1, why, sizeof why), -1);
+    T_ASSERT(strstr(why, "an airport can have 2000 runways") != NULL);
+    e.refused[0] = '\0';
+    ape_select(&e, 0, -1, 0);
+    T_EQ_INT(ape_duplicate(&e), -1);
+    T_ASSERT(e.refused[0] != '\0');
+    e.refused[0] = '\0';
+    ape_set_tool(&e, APE_T_PARKING);
+    p = ft(-3000.0, 0.0);
+    (void)ape_press(&e, p, 20.0, 0);
+    ape_release(&e, p, 20.0, 0);
+    T_ASSERT(e.refused[0] != '\0');
+    T_EQ_INT((long long)e.now.d.ns, (long long)SBX_APT_MAX_SURFACES);
+    ape_free(&e);
+}
+
 static void random_steps(void)
 {
     unsigned round;
@@ -1264,5 +1385,7 @@ void suite_gui_aptedit(void)
     more_fields();
     more_drawing();
     more_problems();
+    limits();
+    blanks();
     random_steps();
 }

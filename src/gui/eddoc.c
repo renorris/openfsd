@@ -560,7 +560,10 @@ int edd_unsaved(edd *d, char *name, size_t cap)
 /* It cannot be written as it is. */
 static void not_made(edd *d, const char *what, int rc)
 {
-    if (rc == SBX_TOO_LARGE)
+    const char *why = rc == SBX_TOO_LARGE && d->o->too_much != NULL ? d->o->too_much(d->ud) : NULL;
+    if (why != NULL)
+        say(d, SBW_ERROR, what, ": ", why);
+    else if (rc == SBX_TOO_LARGE)
         say(d, SBW_ERROR, what, ": it would be larger than 1 MB. ", d->o->shrink);
     else
         say(d, SBW_ERROR, what, ": there is not enough memory.", "");

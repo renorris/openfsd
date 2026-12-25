@@ -167,6 +167,10 @@ static void refuse(tab *t, struct nk_rect at, const char *why)
 /* ---- the document -------------------------------------------------------------------------- */
 
 static int doc_write(void *ud, buf *out) { return sbx_airport_write(&((tab *)ud)->e.now.d, out); }
+static const char *doc_too_much(void *ud)
+{
+    return ape_fits(&((tab *)ud)->e) ? NULL : "runways and taxiways have too many points, or lie on each other. Undo what was done last.";
+}
 static int doc_old(void *ud, buf *out, sbx_issues *lost) { return sbx_apt_write(&((tab *)ud)->e.now.d, out, lost); }
 
 static int doc_load(void *ud, slice text, const char *path, int saved, sbx_issues *bad, char *why, size_t cap)
@@ -229,7 +233,7 @@ static int ours(int id)
 
 static const edd_ops OPS = {"airport", "An airport", V2_SBX_F_AIRPORT, "Airports", SBW_EXT_AIRPORT, SBX_AIRPORT_EXT, ".apt",
                             doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest, NULL,
-                            ours, NULL, NULL, "Simplify the taxiways, or remove the pavement."};
+                            ours, NULL, NULL, "Simplify the taxiways, or remove the pavement.", doc_too_much};
 
 /* ---- fields --------------------------------------------------------------------------------- */
 
@@ -2073,6 +2077,10 @@ static void frame(void *p, const sbw_frame *f)
             t->told = t->e.now.rev;
             sbw_apt_set(t->w, SBW_APT_EDITOR, &t->e.now.d);
         }
+    }
+    if (t->e.refused[0]) { /* more than an airport can have: this is the reason, whatever was tried */
+        refuse(t, nk_rect(a.x + 160.0f, a.y + BAR + 90.0f, 1.0f, 1.0f), t->e.refused);
+        t->e.refused[0] = '\0';
     }
     edd_poll(&t->d, t->e.drag != APE_D_NONE);
     edk_end(k);
