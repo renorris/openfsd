@@ -1,0 +1,172 @@
+I
+1200 Made up for openfsd's tests: none of these airports exists.
+
+1 312 1 0 ZZMA Merrow Field
+1302 city Merrow
+1302 icao_code ZZMA
+1302 faa_code MRW
+1302 datum_lat 5.000000
+1302 datum_lon 88.000000
+1302 transition_alt 18000
+100 45.72 1 0 0.25 1 3 1 09 5.0000000 88.0000000 150 60 3 0 0 1 27 5.0000000 88.0220277 0 60 3 0 0 1
+100 30.48 1 0 0.25 0 2 0 15 5.0068575 88.0151440 0 0 2 0 0 0 33 4.9949801 88.0220277 0 0 2 0 0 0
+110 1 0.25 90.0 Apron with a curve and an island
+111 5.0049374 88.0011014
+112 5.0049374 88.0093618 5.0049374 88.0101878
+111 5.0057603 88.0101878
+111 5.0079546 88.0101878
+113 5.0079546 88.0011014
+111 5.0068575 88.0041302
+111 5.0074060 88.0041302
+111 5.0074060 88.0049562
+113 5.0068575 88.0049562
+120 hold line on A1
+111 5.0006857 88.0001652 4 101
+115 5.0006857 87.9998348
+120 hold line on A2, with a bend
+111 5.0006857 88.0111790 54
+112 5.0007132 88.0110138 5.0007132 88.0109588 54
+115 5.0006857 88.0108486
+120 hold lines on A3
+111 5.0006857 88.0221929 4
+115 5.0006857 88.0218625
+120 ILS
+111 5.0010972 88.0221929 6
+115 5.0010972 88.0218625
+120 centreline, no hold line
+111 5.0016458 88.0000000 1
+115 5.0016458 88.0110138
+1200 routes
+1201 5.0016458 88.0000000 both 0 node_0
+1201 5.0016485 88.0027535 both 1 node_1
+1201 5.0016458 88.0055069 both 2 node_2
+1201 5.0016458 88.0110138 both 3 node_3
+1201 5.0016458 88.0165207 both 4 node_4
+1201 5.0016458 88.0220277 both 5 node_5
+1201 5.0000000 88.0000000 both 6 node_6
+1201 5.0000000 88.0110138 both 7 node_7
+1201 5.0000000 88.0220277 both 8 node_8
+1201 5.0002057 88.0110138 both 9 node_9
+1201 5.0041145 88.0055069 both 10 node_10
+1201 5.0060346 88.0027535 both 11 node_11
+1201 5.0060346 88.0082604 both 12 node_12
+1201 5.0060346 88.0110138 both 13 node_13
+1201 5.0041145 88.0110138 both 14 node_14
+1201 5.0041145 88.0165207 both 15 node_15
+1201 5.0000000 88.0154194 both 16 node_16
+1201 5.0065832 88.0023404 both 17 node_17
+1201 5.0082289 87.9917396 both 18 node_18
+1201 5.0082289 87.9944931 both 19 node_19
+1201 5.0016458 88.0236797 both 20 node_20
+1201 4.9991771 88.0220277 both 21 node_21
+1201 4.9980799 88.0220277 both 22 node_22
+1201 5.0016458 87.9983479 both 23 node_23
+1201 5.0030173 87.9983479 both 24 node_24
+1201 5.0030173 88.0000000 both 25 node_25
+1201 5.0068575 88.0151440 both 26 node_26
+1201 4.9949801 88.0220277 both 27 node_27
+1201 5.0000000 88.0191184 both 28 node_28
+1202 6 7 twoway runway 09/27
+1204 departure 09,27
+1204 arrival 09,27
+1202 7 16 twoway runway 09/27
+1204 departure 09,27
+1204 arrival 09,27
+1202 16 28 twoway runway 09/27
+1204 departure 09,27
+1204 arrival 09,27
+1202 28 8 twoway runway 09/27
+1204 departure 09,27
+1204 arrival 09,27
+1202 26 28 twoway runway 15/33
+1204 departure 15,33
+1204 arrival 15,33
+1202 28 27 twoway runway 15/33
+1204 departure 15,33
+1204 arrival 15,33
+1202 0 1 twoway taxiway_E A
+1202 1 2 twoway taxiway_E A
+1202 2 3 twoway taxiway_E A
+1202 3 4 twoway taxiway_E A
+1202 4 5 twoway taxiway_E A
+1202 0 6 twoway taxiway_E A1
+1204 departure 09,27
+1204 arrival 09,27
+1202 3 9 twoway taxiway_E A2
+1204 departure 09,27
+1204 arrival 09,27
+1202 5 8 twoway taxiway_E A3
+1204 departure 09,27
+1204 arrival 09,27
+1202 2 10 twoway taxiway_E B
+1202 10 11 twoway taxiway_E B
+1202 10 12 twoway taxiway_E B
+1202 13 14 twoway taxiway_E B
+1202 12 13 twoway taxiway_E
+1202 14 15 twoway taxiway_E
+1202 15 4 oneway taxiway_E
+1202 4 16 twoway taxiway_E
+1204 departure 09,27
+1204 arrival 09,27
+1202 11 17 twoway taxiway_E
+1202 18 19 twoway taxiway_E
+1202 5 20 twoway taxiway_E 09
+1202 22 21 twoway taxiway_E TWY C 1
+1202 21 8 twoway taxiway_E TWY C 1
+1204 departure 09,27
+1204 arrival 09,27
+1202 0 23 twoway taxiway_E Delta
+1202 23 24 twoway taxiway_E Delta
+1202 24 25 twoway taxiway_E Delta
+1202 25 0 twoway taxiway_E Delta
+1206 0 5 twoway Service
+1300 5.0067203 88.0024781 0.0 gate heavy|jets Gate A12
+1301 C airline aal ual
+1300 5.0067203 88.0030288 0.0 gate jets Gate 14B
+1301 C airline ual dal
+1300 5.0067203 88.0035795 10.4 gate turboprops Stand 51R
+1301 B airline egf
+1300 5.0071317 88.0035795 10.4 gate turboprops Stand 51R
+1300 5.0067203 88.0071590 180.0 tie_down props Ramp Start
+1301 A general_aviation
+1300 5.0067203 88.0074343 180.0 tie_down props Ramp Start
+1301 A general_aviation
+1300 5.0067203 88.0077097 180.0 misc props General Aviation (A) - 9
+1301 A none
+1300 5.0067203 88.0088111 270.0 hangar props|helos Hangar 1
+1300 5.0067203 88.0096371 270.0 misc heavy 
+1301 E cargo fdx
+1050 123800 MERROW ATIS
+1053 121900 Merrow Ground
+1054 118300 Merrow Tower
+1054 278800 Merrow Tower
+100 45 1 0 not a runway
+1201 95.0 10.0 both 77 not a place
+1202 0 9999 twoway taxiway_E A
+1300 here 0 gate jets Gate 99
+99999 what is this
+
+1 45 0 0 ZZSM Small Strip
+100 18.0 3 0 0 0 0 0 4 5.1645788 88.1652075 0 0 1 0 0 0 22 5.1678484 88.1679609 0 0 1 0 0 0
+1302 local_code ZSM
+51 12280 UNICOM
+1201 5.1645788 88.1652075 both 0
+1201 5.1638931 88.1660335 both 1
+1201 5.1671846 88.1687870 both 2
+1201 5.1678484 88.1679609 both 3
+1201 5.1662246 88.1701637 both 4
+1202 0 1 twoway taxiway_B
+1202 1 2 twoway taxiway_B
+1202 2 3 twoway taxiway_B
+1202 2 4 twoway taxiway_B
+1300 5.1661149 88.1703014 45 tie_down props Süd 1
+
+16 0 0 0 ZZSP [S] Merrow Lake
+101 700 1 18 5.0082289 88.2478112 36 4.9945140 88.2478112
+
+17 90 0 0 ZZHP [H] Merrow Hospital
+102 H1 4.9753132 88.0082604 0 15.24 15.24 1 0 0 0.25 0
+
+1 7 0 0
+1 nine 0 0 ZZXX No elevation
+99
