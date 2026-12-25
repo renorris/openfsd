@@ -484,7 +484,7 @@ static void add_name(names *l, const char *cs)
 
 int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
 {
-    char w[5][32], text[400], err[200];
+    char w[5][32], rw[32], text[400], err[200];
     size_t n = 0, i;
     const char *p = args, *mix = "";
     rwview rv;
@@ -586,7 +586,8 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         SAY(err);
         return -1;
     }
-    snprintf(text, sizeof text, "%u arrival%s for %s, %.0f to %.0f miles out: %s", l.n, l.n == 1u ? "" : "s", w[0], first, last_nm, l.list);
+    copy_upper(rw, sizeof rw, w[0]);
+    snprintf(text, sizeof text, "%u arrival%s for %s, %.0f to %.0f miles out: %s", l.n, l.n == 1u ? "" : "s", rw, first, last_nm, l.list);
     SAY(text);
     if ((int)l.n < count)
         SAY(err);

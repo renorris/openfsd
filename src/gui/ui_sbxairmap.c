@@ -53,6 +53,18 @@ static int use(airtab *t, const sbx_apt *a, int src, const char *path, const cha
     return 0;
 }
 
+/* The user chose it: a scenario that says it is for another airport is for this one from now on. */
+static void is_for(airtab *t)
+{
+    char why[AED_WHY];
+    const char *code = t->e.apt != NULL ? t->e.apt->icao : "";
+    if (code[0] == '\0' || t->e.head.airport[0] == '\0' || same_code(code, t->e.head.airport))
+        return;
+    aed_seal(&t->e); /* each choice is a step of its own */
+    if (aed_set_head(&t->e, AED_F_AIRPORT, code, why, sizeof why) == 0)
+        gw_copy(t->src_code, sizeof t->src_code, t->e.head.airport);
+}
+
 /* Quietly: 0, or -1 when there is none, or it is not for that code. */
 static int from_path(airtab *t, const char *path, const char *code)
 {
@@ -174,6 +186,7 @@ static int look_for(airtab *t, const char *code)
     if (f != NULL && t->want == 0) {
         gw_copy(t->src_name, sizeof t->src_name, f->name);
         t->want = sbw_download(t->w, V2_SBX_F_AIRPORT, f->name);
+        t->want_it = 0;
     }
     return t->want != 0;
 }
@@ -232,12 +245,17 @@ void air_source(airtab *t)
         t->want = 0;
         gw_copy(name, sizeof name, t->src_name);
         if (sbx_airport_read(slice_make(data, n), &got, NULL, NULL) == 0) {
-            (void)use(t, &got, AIR_FROM_SERVER, "", name, 0);
+            if (use(t, &got, AIR_FROM_SERVER, "", name, 0) == 0 && t->want_it)
+                is_for(t);
             sbx_apt_free(&got);
-        }
+        } else if (t->want_it)
+            sbw_say(t->w, SBW_ERROR, "That file on the server cannot be read as an airport.");
         free(data);
-    } else if (t->want && !sbxc_pending(sbw_box(t->w), t->want))
+    } else if (t->want && !sbxc_pending(sbw_box(t->w), t->want)) {
         t->want = 0;
+        if (t->want_it)
+            sbw_say(t->w, SBW_ERROR, "The airport did not come from the server. Try it again.");
+    }
     if (t->src == AIR_NOWHERE && t->want == 0) {
         /* Once for each code and whenever another place has something: cheap enough to ask then. */
         unsigned long mark = t->d.doc * 31ul;
@@ -303,6 +321,7 @@ static void chosen_file(void *ud, const char *path)
         sbw_say(t->w, SBW_ERROR, "That file is not an airport, or it cannot be read.");
         return;
     }
+    is_for(t);
     remember(t);
 }
 
@@ -323,11 +342,12 @@ void air_source_picked(airtab *t)
         sbw_file(t->w, &q);
     } else if (id == SRC_EDITOR || id == SRC_SESSION) {
         a = sbw_apt(t->w, id == SRC_EDITOR ? SBW_APT_EDITOR : SBW_APT_SESSION, &gen);
-        if (a != NULL)
-            (void)use(t, a, id == SRC_EDITOR ? AIR_FROM_EDITOR : AIR_FROM_SESSION, "", "", gen);
+        if (a != NULL && use(t, a, id == SRC_EDITOR ? AIR_FROM_EDITOR : AIR_FROM_SESSION, "", "", gen) == 0)
+            is_for(t);
     } else if (id >= SRC_LIB && (size_t)(id - SRC_LIB) < v->nfiles) {
         gw_copy(t->src_name, sizeof t->src_name, v->files[id - SRC_LIB].name);
         t->want = sbw_download(t->w, V2_SBX_F_AIRPORT, v->files[id - SRC_LIB].name);
+        t->want_it = 1;
     }
 }
 

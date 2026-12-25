@@ -101,7 +101,7 @@ static int tuned(const uint32_t *f, unsigned n, uint32_t khz)
 {
     unsigned i;
     for (i = 0; i < n; i++)
-        if (f[i] == khz)
+        if (sb_channel_khz(f[i]) == khz)
             return 1;
     return 0;
 }

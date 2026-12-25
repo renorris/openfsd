@@ -183,7 +183,7 @@ More about sessions is in [the guide](sweatbox.md#sessions).
 - **`close`** (*new*): close the session and delete its aircraft. Example: `close`.
 - **`allow CALLSIGN`** (*new*): let another operator steer this session. Example: `allow EIDW_I_GND`.
 - **`who`** (*new*): the operators of this session. Example: `who`.
-- **`freq [FREQUENCY]`** (*new*): the frequency on which this session takes commands. Example: `freq 199.997`.
+- **`freq [FREQUENCY]`** (*new*): the frequency on which this session takes commands. Example: `freq 136.975`.
 - **`sweatbox [status|on|off|rating NUMBER]`** (*new*): whether the sweatbox is on, and who may use it. Administrators
   change it. Example: `sweatbox on`.
 

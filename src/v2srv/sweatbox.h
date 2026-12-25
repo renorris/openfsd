@@ -27,7 +27,12 @@
 #include "v2srv/internal.h"
 
 #define SB_DESK_LABEL FSD_DESK_CALLSIGN
-#define SB_FREQ_KHZ 199997u       /* the first session's command frequency; the next ones' are below it */
+/* Command frequencies: the first session's, and the next ones' below it. Every
+ * controller client can tune them, and nobody speaks on them: up to 136.700
+ * they are for data links. Further down only when there is no other. */
+#define SB_FREQ_KHZ 136975u
+#define SB_FREQ_LOW_KHZ 118000u
+#define SB_FREQ_STEP_KHZ 25u
 #define SB_MAX_CLIENTS 1024u      /* operators and others whose client asked about the sweatbox */
 #define SB_MAX_ALLOWED 32u        /* accounts let into a session */
 #define SB_MAX_QUEUED 64u         /* command lines of one client waiting */
@@ -304,7 +309,7 @@ void sbt_cat(sb_text *t, ...);              /* const char * ..., NULL */
 void sbt_num(sb_text *t, long long v);
 /* s into dst, cut at a whole character. */
 void sb_cut(char *dst, size_t cap, slice s);
-void sbt_khz(sb_text *t, uint32_t khz);     /* 199.997 */
+void sbt_khz(sb_text *t, uint32_t khz);     /* 136.975 */
 int sb_same(const char *a, const char *b);  /* in any case */
 int sb_same_n(const char *a, const char *b, size_t n);
 
@@ -337,7 +342,8 @@ size_t sb_room(const sbox *b);                             /* aircraft that stil
 int sb_switch(sbox *b, int on);                            /* as stored: the options win */
 void sb_set_rating(sbox *b, int rating);
 void sb_started(sbox *b);                                  /* the store was read */
-uint32_t sb_free_khz(const sbox *b);
+void sb_khz_check(sbox *b, sb_sess *ss);   /* another frequency if somebody has its own by now */
+uint32_t sb_channel_khz(uint32_t khz);     /* some clients cut the last digit off: 136970 is 136975 */
 void sb_sess_changed(sb_sess *ss);                         /* its record may be another one now */
 /* Someone who is not of this sweatbox has the callsign. */
 int sb_callsign_taken(const sbox *b, const char *callsign);

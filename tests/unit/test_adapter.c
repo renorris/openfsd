@@ -4317,8 +4317,8 @@ static void test_no_sweatbox(void)
     a->pr.sweatbox = 1;
     a_atc(a, "EIDW_I", 1000);
     a_atc(b, "EIDW_TWR", 1005);
-    a_place(a, 4, 199997, LAT0, LON0);
-    a_place(b, 4, 199997, LAT0, LON0);
+    a_place(a, 4, 136975, LAT0, LON0);
+    a_place(b, 4, 136975, LAT0, LON0);
     h_run(&h, 5 * SEC);
     memset(&st, 0, sizeof st);
     st.size = sizeof st;
@@ -4335,13 +4335,13 @@ static void test_no_sweatbox(void)
     {
         oa_msg m = msg(OA_MSG_TEXT, OA_TO_FREQUENCY, NULL, "EIN123, taxi b h; hs 28L");
         m.nfreq = 1;
-        m.freq_khz[0] = 199997;
+        m.freq_khz[0] = 136975;
         T_EQ_INT(hub_send(a->hb, &m), 0);
         T_EQ_INT(a_text(a, "EIDW_TWR", "taxi  b h"), 0);
     }
     h_run(&h, 1 * SEC);
     r = find_msg(b, mark, OA_MSG_TEXT, "EIDW_I");
-    T_ASSERT(r != NULL && strcmp(r->mtext, "EIN123, taxi b h; hs 28L") == 0 && r->freq == 199997);
+    T_ASSERT(r != NULL && strcmp(r->mtext, "EIN123, taxi b h; hs 28L") == 0 && r->freq == 136975);
     T_EQ_INT(count_msg(b, mark, OA_MSG_TEXT, "taxi  b h"), 1);
     T_EQ_INT(rejected(&h), 0);
     h_free(&h);
@@ -4424,7 +4424,7 @@ static void test_sweatbox(void)
     a->pr.sweatbox = b->pr.sweatbox = 1;
     a_atc(a, "EIDW_I", 1000);
     a_atc(b, "EIDW_TWR", 1005);
-    a_place(a, 4, 199997, LAT0, LON0);
+    a_place(a, 4, 136975, LAT0, LON0);
     a_place(b, 4, 118600, LAT0, LON0);
     h_run(&h, 5 * SEC);
     memset(&st, 0, sizeof st);
@@ -4464,7 +4464,7 @@ static void test_sweatbox(void)
     T_EQ_INT(sbx_do(a, 0, "scenario EIDW morning"), OA_SBX_P_DONE);
     h_run(&h, 3 * SEC);
     T_EQ_INT((int)hub_sbx_sessions(a->hb, se, sizeof se[0], 4), 1);
-    T_ASSERT(se[0].paused && se[0].mine && se[0].freq_khz == 199997);
+    T_ASSERT(se[0].paused && se[0].mine && se[0].freq_khz == 136975);
     T_EQ_STR(se[0].icao, "EIDW");
     one = sbx_find(a, ac, 32, &nac, "EIN123");
     T_ASSERT(one != NULL && nac >= 2);
@@ -4482,7 +4482,7 @@ static void test_sweatbox(void)
     mark = a->nev;
     m = msg(OA_MSG_TEXT, OA_TO_FREQUENCY, NULL, "EIN123, sq 3401");
     m.nfreq = 1;
-    m.freq_khz[0] = 199997;
+    m.freq_khz[0] = 136975;
     T_EQ_INT(hub_send(a->hb, &m), 0);
     h_run(&h, 3 * SEC);
     one = sbx_find(a, ac, 32, &nac, "EIN123");

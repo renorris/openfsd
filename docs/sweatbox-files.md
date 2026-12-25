@@ -420,7 +420,8 @@ What is not in the data, and made up. Look at it before you use the airport:
 | `exit` | the side of the runway where the stands are |
 | `callsigns` | airlines that have stands there, and the country's letters for registrations |
 
-`make build/aptdat-check` builds a program for this, which also checks the result:
+The client's [airport editor](sweatbox-editors.md#from-x-planes-data) does this with a preview. `make build/aptdat-check`
+builds a program that does it without a window, and also checks the result:
 
 ```bash
 build/aptdat-check -v -o . apt.dat EIDW

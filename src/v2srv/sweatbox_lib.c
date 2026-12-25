@@ -785,7 +785,7 @@ static int head_read(const char *head, sb_sess *ss)
         slice_to_int(next_field(&r), 100000, 199999, &khz) != 0 ||
         copy_field(ss->airport, sizeof ss->airport, next_field(&r)) != 0)
         return -1;
-    ss->khz = (uint32_t)khz;
+    ss->khz = sb_channel_khz((uint32_t)khz);
     while (r.n > 0 && ss->nallowed < SB_MAX_ALLOWED && slice_to_int(next_field(&r), 1, 0x7fffffff, &cid) == 0)
         ss->allowed[ss->nallowed++] = cid;
     return 0;
@@ -1282,13 +1282,14 @@ void sb_lib_bring_back(sbox *b)
 static void bring_back_done(sbox *b, sb_job *j)
 {
     size_t i, n = 0;
+    sb_sess *ss;
     if (!b->on || b->stopping || j->on_n != b->on_n) /* off again: they stay where they are */
         return;
     if (j->rc != 0)
         log_warn("sweatbox: the sessions kept in the database cannot be read now");
     for (i = 0; i < j->nput; i++) {
         struct sb_put *q = &j->put[i];
-        sb_sess *ss = q->made;
+        ss = q->made;
         q->made = NULL;
         if (ss != NULL) {
             char name[V2_SBX_FILENAME_MAX + 1];
@@ -1308,6 +1309,8 @@ static void bring_back_done(sbox *b, sb_job *j)
         ss->kept = q->slot + 1;
         n++;
     }
+    for (ss = b->ss; ss; ss = ss->next) /* when all have theirs again */
+        sb_khz_check(b, ss);
     if (n > 0)
         log_info("sweatbox: %lu sessions are back, paused", (unsigned long)n);
 }

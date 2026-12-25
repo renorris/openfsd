@@ -120,7 +120,7 @@ static void test_golden(void)
     T_EQ_INT(r.u.session.aircraft, 12);
     T_EQ_INT(r.u.session.waiting, 4);
     T_EQ_INT(r.u.session.next_s, 46);
-    T_EQ_INT(r.u.session.freq_khz, 199997);
+    T_EQ_INT(r.u.session.freq_khz, 136975);
     T_EQ_INT(r.u.session.rewind_s, 750);
     T_EQ_STR(r.u.session.operators, "EIDW_I_TWR ABC_SUP");
     T_EQ_INT(rec_of("current").u.id, 1);

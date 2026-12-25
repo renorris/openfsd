@@ -624,6 +624,10 @@ static void writing(void)
     SendMessageA(part(OSW_LINE), WM_SETTEXT, 0, (LPARAM) "");
     type("t");
     say("completions", until([&] { return IsWindowVisible(box()) && SendMessageW(box(), LB_GETCOUNT, 0, 0) == 2; }));
+    RECT seen, row;
+    GetClientRect(box(), &seen);
+    say("all of them can be seen", SendMessageW(box(), LB_GETITEMRECT, 1, (LPARAM)&row) != LB_ERR && row.bottom <= seen.bottom,
+        std::to_string(row.bottom) + " of " + std::to_string(seen.bottom));
     picture("4-completion");
     key(VK_TAB);
     say("the tab key takes one", until([] { return text(OSW_LINE) == "taxi "; }), text(OSW_LINE));

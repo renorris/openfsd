@@ -1078,11 +1078,11 @@ def build_sweatbox_fixtures():
     sbx_fx("session-dublin", "A session at Dublin with two operators.", "SESSION", dict(
            id=1, name="Evening class", icao="EIDW", airport="EIDW", owner="EIDW_I_TWR", owner_cid=1000001, paused=0,
            mine=1, delete_parked=1, spacing=1, reports=0, elapsed_s=754, arrivals=3, departures=5, aircraft=12,
-           waiting=4, next_s=46, freq_khz=199997, rewind_s=750, operators="EIDW_I_TWR ABC_SUP"))
+           waiting=4, next_s=46, freq_khz=136975, rewind_s=750, operators="EIDW_I_TWR ABC_SUP"))
     sbx_fx("session-new", "Just opened, paused, no airport.", "SESSION", dict(
            id=300, name="x", icao="", airport="", owner="ABC_SUP", owner_cid=2147483647, paused=1, mine=0,
            delete_parked=1, spacing=1, reports=1, elapsed_s=0, arrivals=0, departures=0, aircraft=0, waiting=0,
-           next_s=0, freq_khz=199997, rewind_s=0, operators=""))
+           next_s=0, freq_khz=136975, rewind_s=0, operators=""))
     sbx_fx("current", "The operator is in session 1.", "CURRENT", dict(id=1))
     sbx_fx("current-none", "In none.", "CURRENT", dict(id=0))
     sbx_fx("session-gone", "Session 300 was closed.", "SESSION_GONE", dict(id=300))
