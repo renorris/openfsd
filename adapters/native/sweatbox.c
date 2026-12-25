@@ -512,7 +512,7 @@ void oan_sweatbox_home(void)
     static int had; /* some window may have the entry */
     oan_soft s __attribute__((cleanup(oan_soft_end)));
     size_t i;
-    int want;
+    volatile int want; /* used after the guard's mark */
     s.g.active = 0; /* before any return */
     if (!used)
         return;
