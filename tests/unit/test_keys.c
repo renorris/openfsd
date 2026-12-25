@@ -338,6 +338,8 @@ static void test_key_race(void)
     T_EQ_INT(torn, 0);
 #ifndef _WIN32 /* Windows may refuse to replace a file that another is replacing */
     T_EQ_INT(write_failed, 0);
+#else
+    (void)write_failed;
 #endif
     remove(RACE_KEY);
     remove(RACE_FILE);
