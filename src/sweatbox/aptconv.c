@@ -46,8 +46,6 @@
 #define STRAIGHT_COS 0.25        /* up to 75 degrees is still straight on, where there is a choice */
 #define NONE UINT32_MAX
 #define HOLD_LINE_FT 1000.0      /* a longer piece of paint is something else */
-#define MAX_POINTS 20000u        /* of runways and taxiways; the largest airports have 1200, */
-#define MAX_JOINED 100000u       /* and 1700 with those where they meet */
 #define MAX_HOLDS 1000u          /* no airport has as many */
 #define CHAIN_MAX 64u            /* edges of a dead end */
 #define PAVEMENT_BYTES 450000u   /* of the file, at most */
@@ -1707,14 +1705,6 @@ static int middle(const aptdat_airport *a, sbx_pt *out)
     return n > 0 ? 0 : -1;
 }
 
-static size_t count_points(const sbx_apt *a)
-{
-    size_t i, n = 0;
-    for (i = 0; i < a->ns; i++)
-        n += a->s[i].npt;
-    return n;
-}
-
 /* How large it is as a file; more than SBX_FILE_MAX when it does not fit in one. */
 static size_t file_bytes(const sbx_apt *a)
 {
@@ -1732,7 +1722,7 @@ int aptdat_convert(const aptdat_airport *a, const aptdat_options *o, sbx_apt *ou
     holds h;
     sbx_pt mid;
     size_t bytes, i;
-    int rc = -1;
+    int rc = -1, joined = 0;
     sbx_apt_init(out);
     memset(&h, 0, sizeof h);
     memset(&c, 0, sizeof c);
@@ -1750,17 +1740,20 @@ int aptdat_convert(const aptdat_airport *a, const aptdat_options *o, sbx_apt *ou
     if (make_runways(&c) != 0 || read_network(&c) != 0 || name_the_rest(&c) != 0 || make_lines(&c) != 0 ||
         reach_runways(&c) != 0 || find_holds(&c, &h) != 0 || put_header(&c) != 0 || put_runways(&c) != 0 || put_lines(&c) != 0)
         goto done;
-    if (count_points(out) > MAX_POINTS) { /* before the time it takes to find where they all meet */
-        sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, "The airport is larger than a file can be.");
+    if (sbx_way_points(out) > SBX_APT_MAX_WAY_POINTS) { /* before the time it takes to find where they all meet */
+        sbx_say_too_much(notes, 0, 1);
         goto done;
     }
-    if (put_stands(&c, h.n) != 0 || put_holds(&c, &h) != 0 || sbx_apt_join(out, -1) < 0)
+    if (put_stands(&c, h.n) != 0 || put_holds(&c, &h) != 0 || (joined = sbx_apt_join(out, -1)) < 0) {
+        if (joined == SBX_TOO_LARGE)
+            sbx_say_too_much(notes, 0, 0);
         goto done;
+    }
     if (out->ns == 0) {
         sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, "There is no runway and no taxiway in the data that could be used.");
         goto done;
     }
-    bytes = count_points(out) <= MAX_JOINED ? file_bytes(out) : SBX_FILE_MAX + 1u;
+    bytes = file_bytes(out);
     if (bytes > SBX_FILE_MAX) {
         sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, "The airport is larger than a file can be.");
         goto done;
