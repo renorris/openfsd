@@ -13,6 +13,7 @@
 
 #include "bench.h"
 #include "desk.h"
+#include "sbxui.h"
 #include "gui/sbxcanvas.h"
 #include "gui/ui_sbxctl.h"
 #include "sweatbox/native.h"
@@ -1350,6 +1351,7 @@ int main(int argc, char **argv)
     test_slow();
     test_sizes();
     test_question();
+    airport_tab(shots);
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;
 }

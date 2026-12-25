@@ -47,6 +47,10 @@ void handle_text(fsd_server *srv, session *s, const fsd_packet *p)
         }
         return;
     }
+    if (!s->is_peer && srv->hooks.client_text != NULL && to.n > 0 &&
+        (to.p[0] == '@' || registry_find(srv->reg, to) == NULL) &&
+        srv->hooks.client_text(srv->hooks.ud, s->id, to, fsd_rest(p, 2)))
+        return;
     if (to.n > 0 && to.p[0] == '@') { /* radio frequency */
         b = fwd(srv, p);
         route_ranged(srv, s, TO_ALL, b->p, b->len);

@@ -50,6 +50,7 @@ void bn_chord(int code, int mods);    /* GK_* */
 /* From here (1) on nothing is drawn between what the person does, until 0: a
  * slow machine and quick fingers. */
 void bn_rush(int on);
+void bn_hold(int nk_key, int down);   /* NK_KEY_SHIFT or NK_KEY_CTRL, until it is let go */
 
 /* ---- what is on the screen: the text of the last frame ---- */
 typedef struct {
@@ -67,6 +68,8 @@ int bn_click_on(const char *z);       /* the last text that is exactly z: 1, or 
 int bn_cut_text(void);
 /* Texts written over each other, on the screens or on the map: how many (they are printed). */
 int bn_crossed(void);
+/* Text shortened to fit, with an ellipsis: how many (printed). With a test's own short names there should be none. */
+int bn_dots(void);
 /* A sum over everything the last frame would draw: the same picture, the same number. */
 uint64_t bn_hash(void);
 size_t bn_vertices(void);

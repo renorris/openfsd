@@ -309,6 +309,7 @@ typedef struct {
 struct sbx_sim {
     sbx_sim_config cfg;
     sbx_apt apt;
+    buf apt_text;         /* its file, "" when it was not given */
     int have_apt;
     net g;
     state st;
@@ -348,6 +349,7 @@ double sim_field(const sbx_sim *s);
 double to_mag(const sbx_sim *s, double true_deg); /* 1..360 */
 double to_true(const sbx_sim *s, double mag_deg);
 void snaps_clear(sbx_sim *s);
+int sim_use_airport(sbx_sim *s, sbx_apt *a, buf *text); /* both taken over, also when it fails. 0 or -1 */
 #define FAR_FT (600.0 * NM_FT)           /* nobody comes back from there */
 void copy_str(char *dst, size_t cap, const char *src);
 void copy_upper(char *dst, size_t cap, const char *src);

@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "openfsd airport",
+  "description": "An airport of the sweatbox, NAME.airport.json (docs/sweatbox-files.md). Lengths of runways and heights are in feet, distances in nautical miles, places are [latitude, longitude] in degrees, north and east positive. A member that is not described here is kept when openfsd writes the file.",
+  "type": "object",
+  "required": ["format", "version"],
+  "properties": {
+    "format": {"const": "openfsd airport"},
+    "version": {"description": "Of this format. An openfsd that is older than the version refuses the file.", "const": 1},
+    "icao": {"description": "The airport's code, as in flight plans. Missing: DFLT, with a warning.", "type": "string", "maxLength": 15, "examples": ["EIDW"]},
+    "name": {"description": "For people.", "type": "string", "maxLength": 63},
+    "elevation": {"description": "Of the field, ft above sea level. Missing: 0, with a warning.", "type": "number", "minimum": -2000, "maximum": 30000},
+    "variation": {
+      "description": "Magnetic variation: degrees and the side, W or E. Missing: what the World Magnetic Model says for the place.",
+      "type": "string",
+      "pattern": "^([0-9]+(\\.[0-9]+)? ?[EWew]|0+(\\.0+)?)$",
+      "examples": ["1.5W", "13.2E"]
+    },
+    "pattern": {
+      "description": "The traffic pattern.",
+      "type": "object",
+      "properties": {
+        "altitude": {"description": "ft above sea level. Missing: 1000 ft above the field.", "type": "number", "minimum": -2000, "maximum": 60000},
+        "size": {"description": "How far the downwind leg is from the runway, nm.", "type": "number", "minimum": 0.001, "maximum": 100, "default": 1}
+      }
+    },
+    "climb": {
+      "description": "The altitude departures climb to until they are told another one, ft above sea level.",
+      "type": "object",
+      "properties": {
+        "props": {"description": "Pistons, turboprops and helicopters.", "type": "number", "minimum": 0, "maximum": 100000, "default": 3000},
+        "jets": {"type": "number", "minimum": 0, "maximum": 100000, "default": 5000}
+      }
+    },
+    "callsigns": {
+      "description": "What aircraft made up by the sweatbox are called.",
+      "type": "object",
+      "properties": {
+        "jets": {"description": "Airlines that fly jets here. Missing: a list of airlines from all over the world.", "$ref": "#/$defs/airlines"},
+        "turboprops": {"description": "Airlines that fly turboprops here. Missing: a list as well.", "$ref": "#/$defs/airlines"},
+        "registration": {"description": "What the registrations of light aircraft begin with.", "type": "string", "maxLength": 3, "default": "N", "examples": ["EI"]}
+      }
+    },
+    "frequencies": {
+      "description": "For the information of controllers.",
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "required": ["mhz"],
+        "properties": {
+          "name": {"type": "string", "maxLength": 31},
+          "mhz": {"description": "Text, so that no zero is lost.", "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]+)?$", "examples": ["118.600"]}
+        }
+      }
+    },
+    "runways": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ends"],
+        "properties": {
+          "ends": {
+            "description": "Both ends. The first one is where \"via\" begins.",
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "object",
+              "required": ["name", "at"],
+              "properties": {
+                "name": {"description": "The runway's number seen from this end.", "type": "string", "pattern": "^0?[1-9][0-9]?[LRC]?$", "examples": ["28L"]},
+                "at": {"description": "The end of the pavement. A displaced threshold lies further in.", "$ref": "#/$defs/point"},
+                "exit": {
+                  "description": "The side aircraft leave the runway to after landing from this end. One end is enough: it is the other side for the other end. Missing: the nearest exit.",
+                  "enum": ["left", "right"]
+                },
+                "displaced": {"description": "How far in the landing threshold is, ft.", "type": "number", "minimum": 0, "maximum": 30000, "default": 0}
+              }
+            }
+          },
+          "via": {"description": "Points between the ends. Missing: straight. Where taxiways meet the runway is worked out and need not be here.", "$ref": "#/$defs/points"},
+          "width": {"$ref": "#/$defs/width"},
+          "notes": {"$ref": "#/$defs/notes"}
+        }
+      }
+    },
+    "taxiways": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "lines"],
+        "properties": {
+          "name": {"description": "As in a taxi instruction.", "$ref": "#/$defs/name", "examples": ["B4"]},
+          "lines": {
+            "description": "The middle of the taxiway: a line, or several for one that forks or has a gap. Where lines cross, or pass within 100 ft of a point of each other, aircraft can turn: a common point is not needed.",
+            "type": "array",
+            "minItems": 1,
+            "items": {"$ref": "#/$defs/points", "minItems": 2}
+          },
+          "width": {"$ref": "#/$defs/width"},
+          "notes": {"$ref": "#/$defs/notes"}
+        }
+      }
+    },
+    "holds": {
+      "description": "Places where aircraft hold short.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "at"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name"},
+          "at": {"description": "On a taxiway.", "$ref": "#/$defs/point"},
+          "runway": {
+            "description": "The runway it protects, by either of its names. Aircraft that hold short of that runway on this taxiway stop here.",
+            "type": "string",
+            "maxLength": 15
+          },
+          "kind": {"description": "Missing: \"runway\" for a hold with a \"runway\"; without one it is a place like any other.", "enum": ["runway", "ils", "intermediate"]},
+          "notes": {"$ref": "#/$defs/notes"}
+        }
+      }
+    },
+    "stands": {
+      "description": "Parking spaces.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "at"],
+        "properties": {
+          "name": {"$ref": "#/$defs/name", "examples": ["101", "GA4"]},
+          "at": {"$ref": "#/$defs/point"},
+          "heading": {
+            "description": "Where the nose of a parked aircraft points, true degrees. Missing: away from the nearest taxiway.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 360
+          },
+          "size": {"description": "The largest aircraft that fits, by ICAO's code letter. Missing: any.", "enum": ["A", "B", "C", "D", "E", "F"]},
+          "use": {"description": "Missing: anybody's.", "enum": ["airline", "cargo", "general aviation", "military", "helicopter"]},
+          "airlines": {"description": "Who parks here. Missing: anybody.", "$ref": "#/$defs/airlines"},
+          "notes": {"$ref": "#/$defs/notes"}
+        }
+      }
+    },
+    "pavement": {
+      "description": "What the map draws below everything else. Nothing taxies by it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["outline"],
+        "properties": {
+          "outline": {"$ref": "#/$defs/points", "minItems": 3},
+          "holes": {"type": "array", "items": {"$ref": "#/$defs/points", "minItems": 3}}
+        }
+      }
+    },
+    "notes": {"$ref": "#/$defs/notes"}
+  },
+  "$defs": {
+    "point": {
+      "description": "[latitude, longitude]: degrees, north and east positive. Seven decimals are kept.",
+      "type": "array",
+      "prefixItems": [{"type": "number", "minimum": -90, "maximum": 90}, {"type": "number", "minimum": -180, "maximum": 180}],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "points": {"type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/point"}},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,15}$"},
+    "width": {"description": "ft, for the map. Missing: a usual one.", "type": "number", "minimum": 0, "maximum": 2000},
+    "airlines": {
+      "description": "Two or three letters each.",
+      "type": "array",
+      "items": {"type": "string", "pattern": "^[A-Za-z]{2,3}$"},
+      "examples": [["EIN", "RYR"]]
+    },
+    "notes": {
+      "description": "For people: text, or a list of lines.",
+      "type": ["string", "array"],
+      "items": {"type": "string"}
+    }
+  }
+}

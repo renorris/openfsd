@@ -149,7 +149,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -425,7 +425,8 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
-              src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c
+              src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
+              src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
@@ -518,10 +519,11 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
-SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui bench desk)
+SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt bench desk)
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
-                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute) \
+                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute \
+                                                  aptedit airedit airgen fetch) \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
@@ -554,7 +556,7 @@ FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
              $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
-                      $(BUILD)/src/v2/% $(BUILD)/src/transport/% \
+                      $(BUILD)/src/v2/% $(BUILD)/src/transport/% $(BUILD)/src/sweatbox/% \
                       $(BUILD)/src/cluster/raft_wire.o,$(LIB_OBJ))) $(MONO_OBJ)
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
@@ -626,6 +628,10 @@ $(BUILD)/%.o: %.c
 
 contract: $(BIN)
 	python3 tests/contract/openapi_check.py ./$(BIN)
+
+# The schemas of the sweatbox's files (docs/schemas/) against the unit tests' files. Needs jsonschema (pip).
+schemas-check:
+	python3 tests/contract/schema_check.py
 
 crash-test: $(BIN)
 	python3 tests/crash/crash_restart.py ./$(BIN)

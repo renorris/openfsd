@@ -6,10 +6,12 @@ Opens and uses the sweatbox's window of the client adapters, in sample programs 
     powershell -ExecutionPolicy Bypass -File sweatbox.ps1 [-NoServer]
 
 tests/adapter/sweatbox-pack.sh made the folder this is in, and says more. Needs a desktop that nobody uses
-meanwhile, and no rights. -NoServer: with the stand-in library only. What happened is in out\: log.txt, and
-for every case its pictures and logs. The exit code is 0 when every check passed.
+meanwhile, and no rights. -NoServer: with the stand-in library only, as with a pack that has no server.
+What happened is in out\: log.txt, and for every case its pictures and logs. The exit code is 0 when every
+check passed.
 #>
 param([switch]$NoServer)
+if (-not (Test-Path (Join-Path $PSScriptRoot "openfsd.exe"))) { $NoServer = $true }
 $ErrorActionPreference = "Stop"
 $dir = $PSScriptRoot
 $out = Join-Path $dir "out"
@@ -31,7 +33,7 @@ function Collect($from, $name) {
     Get-ChildItem $from -Directory | ForEach-Object {
         $to = Join-Path $out "$name-$($_.Name)"
         New-Item -ItemType Directory -Force $to | Out-Null
-        Get-ChildItem $_.FullName -File | Where-Object { $_.Extension -in ".log", ".txt", ".json" -and $_.Length -lt 200000 } | Copy-Item -Destination $to
+        Get-ChildItem $_.FullName -File | Where-Object { $_.Extension -in ".log", ".txt", ".json" -and $_.Length -gt 0 -and $_.Length -lt 1000000 } | Copy-Item -Destination $to
         Get-ChildItem $_.FullName -Filter *.bmp | ForEach-Object {
             $b = [System.Drawing.Image]::FromFile($_.FullName)
             $b.Save((Join-Path $to ($_.BaseName + ".png")), [System.Drawing.Imaging.ImageFormat]::Png)

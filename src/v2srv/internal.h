@@ -185,6 +185,9 @@ typedef struct {
     uint8_t acc_asks;        /* times the server asked for it */
     uint32_t acc_next;       /* ask again then */
     uint32_t acc_until;      /* the next position tells it, if the filter let nothing pass by then */
+    /* a controller's frequencies, from its position (the sweatbox) */
+    uint8_t nfreq;
+    uint32_t freq_khz[V2_MAX_FREQS];
 } v2s_fsdc;
 
 /* Something to do about a configuration at the next tick (acconfig.c). */
@@ -314,6 +317,7 @@ struct v2srv {
     size_t edge_list_len;
     struct v2s_p2p *p2p;    /* peer to peer (p2p.c) */
     struct v2s_demo *demo;  /* demo aircraft (demo.c), cfg.demo_pilots of them */
+    struct v2s_sweatbox *sbx; /* the sweatbox (sweatbox.c), or NULL: this server has none */
     size_t ndemo_up;        /* of those, flying now */
     double tick_ms_max;
     /* per-second rates (housekeeping) */
@@ -443,6 +447,26 @@ void v2s_demo_free(v2srv *v);
 uint64_t v2s_demo_id(const void *user);
 fsd_peer *v2s_demo_peer(v2srv *v, uint64_t id, uint32_t *slot);
 
+/* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All
+ * do nothing on a server without one. */
+int v2s_sbx_start(v2srv *v); /* 0 or -1 */
+void v2s_sbx_step(v2srv *v); /* each tick, before world_forward */
+void v2s_sbx_drain(v2srv *v);
+void v2s_sbx_free(v2srv *v);
+/* A client left (either protocol). */
+void v2s_sbx_left(v2srv *v, uint64_t id);
+/* SWEATBOX_COMMAND and SWEATBOX_FILE from a client. 0: this server has no sweatbox. */
+int v2s_sbx_message(v2s_sess *s, const v2_msg *m);
+/* 1: this piece of an upload is counted by itself, not by the general limit of messages. */
+int v2s_sbx_piece(const v2s_sess *s, const v2_msg *m);
+/* Text on frequencies, from a client of either protocol: 1 if it was a
+ * command, and nobody else is to get it. Queues only. */
+int v2s_sbx_radio(v2srv *v, uint64_t from, const uint32_t *khz, size_t n, slice text);
+/* Someone looks for this callsign, or writes to it (text, may be empty) and
+ * nobody has it. The desk of a sweatbox that is off comes for an
+ * administrator. 1: it was for the desk. Queues only. */
+int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text);
+
 /* sector.c */
 void v2s_sectors_load(v2srv *v);
 void v2s_sector_claim(v2s_sess *s, const v2_sector_claim *c);
@@ -472,6 +496,9 @@ void v2s_fp_detach(v2s_sess *s);
 void v2s_fp_lookup(v2s_sess *s);
 void v2s_fp_housekeep(v2srv *v);
 void v2s_fp_announce(v2s_sess *s);
+/* Text of a virtual aircraft on a frequency: to every client that sees it, of
+ * either protocol (route.c). */
+void v2s_virtual_radio(v2s_sess *s, const v2_msg *m);
 long long v2s_fp_touch_ms(const v2srv *v);
 /* Messages that write the store (a flight plan filed or amended, a sector
  * claimed) take a token from the session's bucket: V2S_WRITE_PER_S, burst

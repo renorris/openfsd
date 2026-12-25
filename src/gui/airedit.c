@@ -222,7 +222,7 @@ static int col_number(const sbx_acdef *d, int col, double *v)
 }
 
 /* Text with its numbers in their order: "2" before "10". */
-static int natural(const char *a, const char *b)
+int aed_natural(const char *a, const char *b)
 {
     while (*a && *b) {
         if (is_digit(*a) && is_digit(*b)) {
@@ -265,21 +265,21 @@ static int row_cmp(const aed *e, size_t a, size_t b)
         case AED_C_PLACE:
             c = x->at - y->at;
             if (c == 0 && x->at != SBX_AT_POSITION) {
-                c = natural(x->at_name, y->at_name);
+                c = aed_natural(x->at_name, y->at_name);
                 if (c == 0)
                     c = x->at_nm < y->at_nm ? -1 : x->at_nm > y->at_nm;
             }
             break;
-        case AED_C_CALLSIGN: c = natural(x->callsign, y->callsign); break;
-        case AED_C_TYPE: c = natural(x->type, y->type); break;
-        case AED_C_DEP: c = natural(x->dep, y->dep); break;
-        case AED_C_ARR: c = natural(x->arr, y->arr); break;
-        case AED_C_ROUTE: c = natural(x->route, y->route); break;
-        case AED_C_REMARKS: c = natural(x->remarks, y->remarks); break;
+        case AED_C_CALLSIGN: c = aed_natural(x->callsign, y->callsign); break;
+        case AED_C_TYPE: c = aed_natural(x->type, y->type); break;
+        case AED_C_DEP: c = aed_natural(x->dep, y->dep); break;
+        case AED_C_ARR: c = aed_natural(x->arr, y->arr); break;
+        case AED_C_ROUTE: c = aed_natural(x->route, y->route); break;
+        case AED_C_REMARKS: c = aed_natural(x->remarks, y->remarks); break;
         case AED_C_RULES: c = x->rules - y->rules; break;
         case AED_C_XPDR: c = x->mode - y->mode; break;
         case AED_C_ENGINE: c = x->engine - y->engine; break;
-        case AED_C_NOTE: c = natural(x->note, y->note); break;
+        case AED_C_NOTE: c = aed_natural(x->note, y->note); break;
         default:
             (void)aed_find_id(e, 0);
             s[0] = t[0] = '\0';
@@ -287,7 +287,7 @@ static int row_cmp(const aed *e, size_t a, size_t b)
                 put(s, sizeof s, x->cmd[0], NULL, NULL);
             if (y->ncmd > 0)
                 put(t, sizeof t, y->cmd[0], NULL, NULL);
-            c = natural(s, t);
+            c = aed_natural(s, t);
             break;
         }
     }
@@ -901,6 +901,23 @@ int aed_dirty(const aed *e)
     if (e->rev == e->saved)
         return 0;
     return !(e->open && e->before_rev == e->saved && !changed(e));
+}
+
+int aed_changes(const aed *e)
+{
+    size_t i;
+    int open = e->open && changed(e);
+    if (!aed_dirty(e))
+        return 0;
+    if (open && e->before_rev == e->saved)
+        return 1;
+    for (i = e->npast; i > 0; i--)
+        if (e->past[i - 1u].was_rev == e->saved)
+            return (int)(e->npast - i + 1u) + open;
+    for (i = e->nfuture; i > 0; i--)
+        if (e->future[i - 1u].is_rev == e->saved)
+            return (int)(e->nfuture - i + 1u);
+    return -1;
 }
 
 void aed_mark_saved(aed *e)
@@ -3084,7 +3101,7 @@ int aed_fix(aed *e, const sbx_issue *i)
     return -1;
 }
 
-int aed_fix_all(aed *e)
+static int fix_many(aed *e, int code)
 {
     int n = 0, did, round;
     size_t first;
@@ -3096,7 +3113,7 @@ int aed_fix_all(aed *e)
         did = 0;
         aed_check(e);
         for (k = 0; k < e->issues.n && !did; k++)
-            if (e->issues.v[k].code != SBX_I_AIRPORT && aed_fix_label(e, &e->issues.v[k], z, sizeof z) == 1) {
+            if ((code ? e->issues.v[k].code == code : e->issues.v[k].code != SBX_I_AIRPORT) && aed_fix_label(e, &e->issues.v[k], z, sizeof z) == 1) {
                 sbx_issue i = e->issues.v[k];
                 did = fix_now(e, &i) == 0;
             }
@@ -3131,3 +3148,6 @@ int aed_fix_all(aed *e)
     }
     return n;
 }
+
+int aed_fix_all(aed *e) { return fix_many(e, 0); }
+int aed_fix_kind(aed *e, int code) { return code > 0 ? fix_many(e, code) : -1; }

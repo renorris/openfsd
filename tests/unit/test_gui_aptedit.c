@@ -346,6 +346,30 @@ static void pointer(void)
         T_ASSERT(fabs(e.now.d.s[s].heading - 90.0) < 0.6);
         there_and_back(&e, "turn a stand");
     }
+    T_CASE("where its handle lies on another stand, a click means that one and a drag turns the first");
+    {
+        int s1 = find(&e, SBX_PARKING, "S1"), s2;
+        sbx_pt on = sbx_offset(ft(-1000, -400), 180.0, APE_HANDLE * TOL / 6076.115486);
+        ape_select(&e, s1, -1, 0);
+        T_EQ_INT(ape_set_heading(&e, 180.0), 0);
+        ape_set_tool(&e, APE_T_PARKING);
+        click(&e, on, APE_M_FREE);
+        s2 = (int)e.now.d.ns - 1;
+        T_ASSERT(s2 != s1 && e.now.d.s[s2].kind == SBX_PARKING);
+        ape_set_tool(&e, APE_T_SELECT);
+        ape_select(&e, s1, -1, 0);
+        click(&e, on, 0);
+        T_ASSERT(ape_touched(&e, s2) && !ape_touched(&e, s1));
+        ape_select(&e, s1, -1, 0);
+        click(&e, on, APE_M_ADD);
+        T_ASSERT(ape_touched(&e, s2) && ape_touched(&e, s1));
+        ape_select(&e, s1, -1, 0);
+        drag(&e, on, sbx_offset(ft(-1000, -400), 90.0, 0.1), 0);
+        T_ASSERT(fabs(e.now.d.s[s1].heading - 90.0) < 0.6 && ape_touched(&e, s1) && !ape_touched(&e, s2));
+        T_EQ_INT(ape_undo(&e), 0);
+        T_EQ_INT(ape_undo(&e), 0);
+        T_EQ_INT(ape_undo(&e), 0);
+    }
     T_CASE("a double click puts a point into a line");
     ape_double(&e, ft(-800, 3000), TOL, 0);
     T_EQ_INT((long long)surf(&e, SBX_TAXIWAY, "A")->npt, 4);
@@ -951,6 +975,24 @@ static void more_problems(void)
         T_EQ_INT(count(&e, SBX_I_NAME_TWICE), 1);
         T_ASSERT(count(&e, SBX_I_FAR_AWAY) >= 1);
         T_EQ_INT(count(&e, SBX_I_RUNWAY_NUMBER), 1);
+        T_CASE("those of one kind only, and how many steps it is from what is saved");
+        T_EQ_INT(ape_changes(&e), 0);
+        T_EQ_INT(ape_fix_kind(&e, SBX_I_NAME_TWICE), 1);
+        T_EQ_INT(count(&e, SBX_I_NAME_TWICE), 0);
+        T_EQ_INT(count(&e, SBX_I_RUNWAY_NUMBER), 1);
+        T_EQ_INT(ape_changes(&e), 1);
+        T_EQ_INT(ape_fix_kind(&e, 0), -1);
+        T_ASSERT(ape_fix_kind(&e, SBX_I_FAR_AWAY) >= 1); /* asked for by name, that goes too */
+        T_EQ_INT(ape_changes(&e), 2);
+        ape_mark_saved(&e);
+        T_EQ_INT(ape_undo(&e), 0);
+        T_EQ_INT(ape_undo(&e), 0);
+        T_EQ_INT(ape_changes(&e), 2); /* the other way */
+        T_EQ_INT(ape_set_magvar(&e, 1.0), 0);
+        T_EQ_INT(ape_changes(&e), -1); /* what was saved cannot be reached any more */
+        T_EQ_INT(ape_undo(&e), 0);
+        ape_check(&e);
+        T_CASE("all of them");
         T_ASSERT(ape_fix_all(&e) >= 2);
         T_EQ_INT((long long)e.npast, 1);
         T_EQ_INT(count(&e, SBX_I_NAME_TWICE), 0);

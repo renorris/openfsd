@@ -1319,3 +1319,13 @@ components:
             snapshot_build_ms: { type: number, description: The last tick's snapshot build and send step. }
             tick_ms: { type: number, description: The last snapshot tick, end to end. }
             resumes: { type: integer, description: Sessions resumed with a resume token since start. }
+        sweatbox:
+          type: object
+          description: >-
+            New. Only where the server can have a sweatbox (docs/sweatbox.md): an all-in-one server with the v2
+            server on. Its aircraft are not counted in `v2.sessions`.
+          required: [enabled, sessions, aircraft]
+          properties:
+            enabled: { type: boolean, description: Switched on. }
+            sessions: { type: integer, description: Training sessions. }
+            aircraft: { type: integer, description: Training aircraft on the network. }

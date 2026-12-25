@@ -150,6 +150,41 @@ static void test_fixtures(void)
     buf_free(&out);
 }
 
+/* Every member there is: read, written, and none taken for unknown. The schemas are checked against
+ * the same files (tests/contract/schema_check.py), so the three stay in step. */
+static void test_every(void)
+{
+    sbx_apt a;
+    sbx_air s;
+    sbx_issues is;
+    buf out;
+    size_t n, i;
+    char *text = slurp("every.airport.json", &n);
+    T_CASE("every member of the formats");
+    buf_init(&out, SBX_FILE_MAX);
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_airport_read(slice_make(text, n), &a, &is, NULL), 0);
+    T_ASSERT(is.n == 0 && a.extra == NULL && a.ns == 7);
+    for (i = 0; i < a.ns; i++)
+        T_ASSERT(a.s[i].extra == NULL);
+    T_ASSERT(a.s[0].displaced_ft[0] == 300 && a.s[0].displaced_ft[1] == 150 && a.s[0].turnoff == SBX_TURNOFF_LEFT);
+    T_EQ_INT(sbx_airport_write(&a, &out), 0);
+    is_file(&out, "every.airport.json");
+    sbx_apt_free(&a);
+    free(text);
+    text = slurp("every.scenario.json", &n);
+    T_EQ_INT(sbx_scenario_read(slice_make(text, n), &s, &is, NULL), 0);
+    T_ASSERT(is.n == 0 && s.extra == NULL && s.n == 5 && s.own_airport != NULL);
+    for (i = 0; i < s.n; i++)
+        T_ASSERT(s.e[i].ac.extra == NULL);
+    buf_reset(&out);
+    T_EQ_INT(sbx_scenario_write(&s, &out), 0);
+    is_file(&out, "every.scenario.json");
+    sbx_air_free(&s);
+    free(text);
+    buf_free(&out);
+}
+
 static void test_format_of(void)
 {
     static const struct {
@@ -250,6 +285,10 @@ static void test_wrong(void)
         {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\"}]", "aircraft EIN1: \"at\" is missing"},
         {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\", \"final\": \"9\"}}]", "one of"},
         {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"final\": \"9\"}}]", "\"distance\" is missing"},
+        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\", \"speed\": 5}}]",
+         "\"speed\" does not go with \"stand\""},
+        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"final\": \"9\", \"distance\": 5, \"heading\": 5}}]",
+         "\"heading\" does not go with \"final\""},
         {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"XYZ9\", \"at\": {\"stand\": \"1\"}}]", "say its \"engine\""},
         {1, 3, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\"},\n\"squawk\": 2000}]",
          "four digits in quotes"},
@@ -569,6 +608,7 @@ static void test_limits(void)
 void suite_sbx_native(void)
 {
     test_fixtures();
+    test_every();
     test_format_of();
     test_wrong();
     test_refused();

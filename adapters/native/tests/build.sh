@@ -29,7 +29,7 @@ for arch in ${1:-x86 x64}; do
     $triple-windres -o "$out/sample-res.o" "$here/sample/client.rc"
     $triple-g++ -std=c++17 -O2 -Wall -Wextra -static -mwindows -Wl,--export-all-symbols,--dynamicbase \
         -I"$root/src" -I"$root/adapters/native" \
-        -o "$out/client/sample.exe" "$here/sample/client.cpp" "$here/sample/drive.cpp" "$out/sample-res.o" "$out/libsample.a" -lgdi32
+        -o "$out/client/sample.exe" "$here/sample/client.cpp" "$here/sample/drive.cpp" "$out/sample-res.o" "$out/libsample.a" -lgdi32 -ldbghelp
     n=2
     for v in missing twice bytes; do # other builds: a byte more at the end
         mkdir "$out/client-$v"
