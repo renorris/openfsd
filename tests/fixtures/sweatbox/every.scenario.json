@@ -1,0 +1,74 @@
+{
+  "format": "openfsd scenario",
+  "version": 1,
+  "title": "Every member",
+  "airport": {
+    "format": "openfsd airport",
+    "version": 1,
+    "icao": "ZZZZ",
+    "name": "Every member",
+    "elevation": 12.5,
+    "variation": "3E",
+    "pattern": {"altitude": 1500, "size": 1.5},
+    "climb": {"props": 2500, "jets": 6000},
+    "callsigns": {"jets": ["EIN"], "turboprops": ["EAI"], "registration": "EI"},
+    "frequencies": [{"name": "Tower", "mhz": "118.605"}],
+    "runways": [
+      {
+        "ends": [
+          {"name": "9", "at": [10, 20], "exit": "left", "displaced": 300},
+          {"name": "27", "at": [10, 20.03], "displaced": 150}
+        ],
+        "via": [[10.0001, 20.01]],
+        "width": 150,
+        "notes": "Bent."
+      }
+    ],
+    "taxiways": [
+      {
+        "name": "A",
+        "lines": [[[10, 20], [10.003, 20]], [[10.003, 20.001], [10.003, 20.02]]],
+        "width": 75.5,
+        "notes": ["Has a gap,", "but a small one."]
+      }
+    ],
+    "holds": [
+      {"name": "A1", "at": [10.001, 20], "runway": "9", "kind": "ils", "notes": "For low visibility."},
+      {"name": "A2", "at": [10.002, 20], "runway": "9"},
+      {"name": "A3", "at": [10.003, 20.01], "kind": "runway"}
+    ],
+    "stands": [
+      {"name": "T-1", "at": [10.004, 20.01], "heading": 180.5, "size": "F", "use": "military", "airlines": ["RCH"], "notes": "Long."}
+    ],
+    "pavement": [
+      {
+        "outline": [[10, 20], [10.01, 20], [10.01, 20.01]],
+        "holes": [[[10.005, 20.004], [10.006, 20.004], [10.006, 20.005]]]
+      }
+    ],
+    "notes": "Every member of the format, for tests."
+  },
+  "briefing": ["For tests.", "", "Not to be flown."],
+  "aircraft": [
+    {"notes": ["A heading", "of two lines"]},
+    {
+      "callsign": "EIN1",
+      "type": "H/ZZZ9/L",
+      "engine": "helicopter",
+      "at": {"stand": "T-1", "heading": 90},
+      "plan": {"rules": "DVFR", "from": "ZZZZ", "to": "EIDW", "altitude": 4500, "route": "DCT", "remarks": "none"},
+      "squawk": "0021",
+      "transponder": "normal",
+      "after": 30,
+      "do": ["taxi a 9", "ct"],
+      "notes": "One line."
+    },
+    {"callsign": "EIN2", "type": "A320", "at": {"final": "27", "distance": 7.25, "altitude": 2000, "speed": 180}},
+    {"callsign": "EIN3", "type": "C172", "at": {"radial": 45, "distance": 3, "altitude": 900, "speed": 80}},
+    {
+      "callsign": "EIN4",
+      "type": "C172",
+      "at": {"position": [10.1, 20.1], "altitude": 1000, "speed": 95, "heading": 275}
+    }
+  ]
+}
