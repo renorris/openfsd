@@ -126,6 +126,10 @@ void sbw_saved(sbw *w, int ok);
 /* A few settings that last (sweatbox.conf): keys are a-z and '.', values one line. */
 const char *sbw_conf(const sbw *w, const char *key); /* "" when not set */
 void sbw_conf_set(sbw *w, const char *key, const char *value);
+/* The directory of the window's own files, where sweatbox.conf is; "" when
+ * nothing is kept (as in the tests): then write nothing. The same from a tab's
+ * open() until its close(). */
+const char *sbw_dir(const sbw *w);
 
 /* The clipboard is ctx->clip, as for every text field. */
 
