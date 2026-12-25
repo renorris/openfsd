@@ -43,6 +43,20 @@ static int refuse(char *why, size_t cap, const char *a, const char *b, const cha
     return -1;
 }
 
+/* Before anything is worked out for them. */
+static int no_room(const aed *e, size_t more, char *why, size_t cap)
+{
+    char z[24];
+    gm_str s;
+    if (e->d.n + more <= SBX_AIR_MAX_ENTRIES)
+        return 0;
+    if (e->d.n >= SBX_AIR_MAX_ENTRIES)
+        return refuse(why, cap, "The scenario is full: it holds 4000 rows.", NULL, NULL);
+    gm_str_init(&s, z, sizeof z);
+    gm_str_u64(&s, SBX_AIR_MAX_ENTRIES - e->d.n);
+    return refuse(why, cap, "A scenario holds 4000 rows: there is room for ", z, " more.");
+}
+
 static char up(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c; }
 static int is_digit(char c) { return c >= '0' && c <= '9'; }
 static int is_alnum(char c) { return is_digit(c) || (up(c) >= 'A' && up(c) <= 'Z'); }
@@ -1197,8 +1211,41 @@ void aed_put_place(const sbx_acdef *d, char *out, size_t cap)
 /* A number with what it is of, from a list with blanks: "8", "8nm", "8 nm". */
 typedef struct {
     double v;
-    char unit; /* 'n' 'f' 'k' 'd', 0: not said */
+    char unit;  /* 'n' 'f' 'k' 'd', 0: not said */
+    char dot;   /* "3.000": three thousand to some, three to others */
 } amount;
+
+/* A number as people write it: 3000, 3,000 and 53.42; not 53,42. */
+static int figure(const char *z, size_t n, amount *out)
+{
+    char q[32];
+    size_t i, k = 0, group = 0, first = 0, dot = 0;
+    int commas = 0;
+    for (i = 0; i < n; i++) {
+        if (z[i] == ',') {
+            if (dot || (commas ? group != 3 : group < 1 || group > 3))
+                return -1;
+            commas++;
+            group = 0;
+            continue;
+        }
+        if (k + 1u >= sizeof q)
+            return -1;
+        if (z[i] == '.') {
+            if (dot || (commas && group != 3))
+                return -1;
+            dot = i + 1u;
+            first = group;
+        } else if (is_digit(z[i])) {
+            group++;
+        }
+        q[k++] = z[i];
+    }
+    if (commas && !dot && group != 3)
+        return -1;
+    out->dot = !commas && dot && n - dot == 3u && first > 0;
+    return slice_to_double(slice_make(q, k), &out->v);
+}
 
 static int amounts(const char *z, amount *out, int most)
 {
@@ -1210,7 +1257,7 @@ static int amounts(const char *z, amount *out, int most)
             z++;
         if (*z == '\0')
             break;
-        while (is_digit(z[k]) || z[k] == '.' || (k == 0 && z[k] == '-'))
+        while (is_digit(z[k]) || z[k] == '.' || (k == 0 && z[k] == '-') || (k > 0 && z[k] == ',' && is_digit(z[k + 1u])))
             k++;
         if (up(z[k]) == 'N' && up(z[k + 1u]) == 'M')
             unit = 'n';
@@ -1225,7 +1272,7 @@ static int amounts(const char *z, amount *out, int most)
                 return -1;
             out[n - 1].unit = unit;
         } else {
-            if (n >= most || slice_to_double(slice_make(z, k), &out[n].v) != 0)
+            if (n >= most || figure(z, k, &out[n]) != 0)
                 return -1;
             out[n++].unit = unit;
         }
@@ -1252,17 +1299,76 @@ static int take(amount *v, int *n, char unit, double *out)
 }
 
 static const char HOW[] = "A stand (101), \"final 28R 8\", \"radial 200 6 1500\", or coordinates.";
+static const char HOW_POS[] = "Two numbers, with points: 53.42 -6.27. What follows them has its unit: 3000 ft 180 kt.";
+
+/* A height above sea level: none is far below this airport, or below the sea when it is not known. */
+static int height_ok(const aed *e, const amount *a, char *why, size_t cap)
+{
+    double least = e->apt == NULL ? -1500.0 : e->apt->field_ft < 50.0 ? floor(e->apt->field_ft) - 50.0 : 0.0;
+    char z[80];
+    gm_str s;
+    if (a->dot) {
+        gm_str_init(&s, z, sizeof z);
+        gm_str_fixed(&s, a->v, 0);
+        gm_str_puts(&s, " ft or ");
+        gm_str_fixed(&s, a->v * 1000.0, 0);
+        gm_str_puts(&s, " ft");
+        return refuse(why, cap, "Is that ", z, "? Write it without the point.");
+    }
+    if (a->v >= least && a->v <= 60000.0)
+        return 0;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_fixed(&s, least, 0);
+    return refuse(why, cap, "Feet above sea level, from ", z, " to 60000.");
+}
+
+int aed_parse_alt(const aed *e, const char *text, double *ft, char *why, size_t cap)
+{
+    static const char like[] = "Feet above sea level, or a flight level: 3000, FL90.";
+    char z[40];
+    const char *p = z;
+    amount a[2];
+    int level;
+    if (tidy(text, z, sizeof z, 1) != 0)
+        return refuse(why, cap, like, NULL, NULL);
+    level = p[0] == 'F' && p[1] == 'L';
+    p += level ? 2 : 0;
+    if (amounts(p, a, 2) != 1 || (a[0].unit != 0 && (level || a[0].unit != 'f')) || (level && (a[0].dot || a[0].v < 0.0)))
+        return refuse(why, cap, like, NULL, NULL);
+    a[0].v *= level ? 100.0 : 1.0;
+    if (height_ok(e, &a[0], why, cap) != 0)
+        return -1;
+    *ft = a[0].v;
+    return 0;
+}
 
 /* The altitude and speed that were typed; the others are worked out. */
-static void given(sbx_acdef *d, amount *v, int *n)
+static int given(const aed *e, sbx_acdef *d, amount *v, int *n, char *why, size_t cap)
 {
     double x;
+    int i;
+    for (i = 0; i < *n && v[i].unit != 'f' && v[i].unit != 0; i++) {}
+    if (i < *n && height_ok(e, &v[i], why, cap) != 0)
+        return -1;
     d->have_alt = take(v, n, 'f', &x);
     if (d->have_alt)
         d->alt_ft = x;
     d->have_speed = take(v, n, 'k', &x);
+    if (d->have_speed && !(x >= 0.0 && x <= 700.0))
+        return refuse(why, cap, "A speed is 0 to 700 kt.", NULL, NULL);
     if (d->have_speed)
         d->speed_kt = x;
+    return *n == 0 ? 0 : refuse(why, cap, HOW, NULL, NULL);
+}
+
+/* "53,42 -6,27": it was meant as coordinates. */
+static int like_coordinates(const char *z)
+{
+    size_t i;
+    for (i = 1; z[0] && z[i]; i++)
+        if ((z[i] == ',' || z[i] == '.') && is_digit(z[i - 1u]) && is_digit(z[i + 1u]))
+            return 1;
+    return 0;
 }
 
 int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, size_t cap)
@@ -1303,9 +1409,8 @@ int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, siz
             return refuse(why, cap, HOW, NULL, NULL);
         if (!(a >= 0.0 && a <= 360.0) || !(b > 0.0 && b <= 250.0))
             return refuse(why, cap, "A magnetic bearing up to 360 and a distance up to 250 nm.", NULL, NULL);
-        given(d, v, &n);
-        if (n > 0)
-            return refuse(why, cap, HOW, NULL, NULL);
+        if (given(e, d, v, &n, why, cap) != 0)
+            return -1;
         d->at = SBX_AT_RADIAL;
         d->at_name[0] = '\0';
         d->at_bearing = a;
@@ -1354,47 +1459,48 @@ int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, siz
             while (cut > 0 && z[cut] != ' ');
         }
         if (cut > 0) {
+            int m;
             n = amounts(z + cut, v, 8);
-            if (n < 0)
-                return refuse(why, cap, HOW, NULL, NULL);
+            /* one more without a unit could be anything ("53,42 -6,27"), but behind both others it is the heading */
+            for (m = 0; m < n && (v[m].unit != 0 || (m == 2 && n == 3 && v[0].unit + v[1].unit == 'f' + 'k')); m++) {}
+            if (n < 0 || m < n)
+                return refuse(why, cap, HOW_POS, NULL, NULL);
             d->at = SBX_AT_POSITION;
             d->at_name[0] = '\0';
             d->at_nm = d->at_bearing = 0.0;
             d->have_alt = d->have_speed = 0;
             d->pos = p;
             d->resolved = 1;
-            d->unsaid &= ~(SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
-            if (take(v, &n, 'f', &a)) {
-                d->alt_ft = a;
-            } else {
-                d->alt_ft = e->apt != NULL ? e->apt->field_ft : 0.0;
-                sbx_acdef_leave_open(d, SBX_AC_UNSAID_ALT);
-            }
-            if (take(v, &n, 'k', &a)) {
-                d->speed_kt = a;
-            } else {
-                d->speed_kt = 0.0;
-                sbx_acdef_leave_open(d, SBX_AC_UNSAID_SPEED);
-            }
             if (take(v, &n, 'd', &a)) {
                 if (!(a >= 0.0 && a <= 360.0))
                     return refuse(why, cap, "A heading is 0 to 360.", NULL, NULL);
                 d->heading = a > 0.0 ? a : 360.0;
             }
-            return n == 0 ? 0 : refuse(why, cap, HOW, NULL, NULL);
+            if (given(e, d, v, &n, why, cap) != 0)
+                return -1;
+            d->unsaid &= ~(SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
+            if (!d->have_alt) {
+                d->alt_ft = e->apt != NULL ? e->apt->field_ft : 0.0;
+                sbx_acdef_leave_open(d, SBX_AC_UNSAID_ALT);
+            }
+            if (!d->have_speed) {
+                d->speed_kt = 0.0;
+                sbx_acdef_leave_open(d, SBX_AC_UNSAID_SPEED);
+            }
+            d->have_alt = d->have_speed = 0;
+            return 0;
         }
     }
     if (e->apt == NULL || sbx_apt_find(e->apt, SBX_RUNWAY, first, &end) < 0)
-        return refuse(why, cap, HOW, NULL, NULL);
+        return refuse(why, cap, like_coordinates(z) ? HOW_POS : HOW, NULL, NULL);
 final:
     n = amounts(rest, v, 8);
     if (n < 1 || !take(v, &n, 'n', &b))
         return refuse(why, cap, HOW, NULL, NULL);
     if (!(b >= 0.1 && b <= 100.0))
         return refuse(why, cap, "A distance from 0.1 to 100 nm.", NULL, NULL);
-    given(d, v, &n);
-    if (n > 0)
-        return refuse(why, cap, HOW, NULL, NULL);
+    if (given(e, d, v, &n, why, cap) != 0)
+        return -1;
     {
         int s = e->apt != NULL ? sbx_apt_find(e->apt, SBX_RUNWAY, first, &end) : -1;
         if (s < 0 && (e->apt != NULL || !sbx_name_ok(SBX_RUNWAY, first, 0)))
@@ -1476,6 +1582,15 @@ static int text_cell(const char *text, char *out, size_t cap, int caps, char *wh
     gm_str_init(&s, most, sizeof most);
     gm_str_u64(&s, cap - 1u);
     return refuse(why, wcap, "At most ", most, " characters.");
+}
+
+int aed_fits(const aed *e, size_t row, aed_col c)
+{
+    const sbx_acdef *d = aed_aircraft(e, row);
+    size_t i, n = 0;
+    for (i = 0; c == AED_C_DO && d != NULL && i < d->ncmd; i++)
+        n += strlen(d->cmd[i]) + 2u;
+    return n < AED_CELL;
 }
 
 static int set_commands(sbx_acdef *d, const char *text, char *why, size_t cap)
@@ -1776,12 +1891,133 @@ int aed_clear(aed *e, aed_col c)
     }
 }
 
+/* Callsigns in use, for many new ones at once: a table instead of a walk through all rows for each. */
+typedef struct {
+    char (*v)[SBX_CALLSIGN_MAX + 1];
+    size_t cap; /* a power of two, more than twice of what comes in */
+    /* the last one that was looked for: all numbers after `from` up to `to` are in use */
+    char stem[SBX_CALLSIGN_MAX + 1], tail[SBX_CALLSIGN_MAX + 1];
+    size_t digits;
+    uint64_t from, to;
+} names;
+
+static char *names_slot(const names *s, const char *z)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+    for (i = 0; z[i]; i++)
+        h = (h ^ (unsigned char)up(z[i])) * 16777619u;
+    for (i = (h ^ h >> 15) & (s->cap - 1u); s->v[i][0] && !same(s->v[i], z); i = (i + 1u) & (s->cap - 1u)) {}
+    return s->v[i];
+}
+
+/* 1: it is there already. */
+static int names_add(names *s, const char *z)
+{
+    char *q;
+    if (z[0] == '\0')
+        return 0;
+    q = names_slot(s, z);
+    if (q[0])
+        return 1;
+    put(q, SBX_CALLSIGN_MAX + 1u, z, NULL, NULL);
+    return 0;
+}
+
+/* Those of the document, with room for so many more. */
+static int names_init(names *s, const aed *e, size_t more)
+{
+    size_t i;
+    memset(s, 0, sizeof *s);
+    for (s->cap = 64; s->cap < 2u * (e->d.n + more) + 2u;)
+        s->cap *= 2u;
+    s->v = calloc(s->cap, sizeof *s->v);
+    for (i = 0; s->v != NULL && i < e->d.n; i++)
+        if (e->d.e[i].is_ac)
+            (void)names_add(s, e->d.e[i].ac.callsign);
+    return s->v != NULL ? 0 : -1;
+}
+
+static int in_use(const aed *e, const names *s, const char *z)
+{
+    return s != NULL ? names_slot(s, z)[0] != '\0' : callsign_at(e, z, NONE) >= 0;
+}
+
+static void next_callsign(const aed *e, names *set, const char *like, char out[SBX_CALLSIGN_MAX + 1])
+{
+    char z[SBX_CALLSIGN_MAX + 1], tail[SBX_CALLSIGN_MAX + 1];
+    size_t n, d, t;
+    uint64_t v = 0, i;
+    int cut = 0;
+    if (tidy(like, z, sizeof z, 1) != 0 || z[0] == '\0')
+        put(z, sizeof z, e->apt != NULL && e->apt->registration[0] ? e->apt->registration : "N", "100", NULL);
+    out[0] = '\0'; /* now: out may be like */
+    if (callsign_ok(z) && !in_use(e, set, z)) {
+        put(out, SBX_CALLSIGN_MAX + 1u, z, NULL, NULL);
+        if (set != NULL)
+            (void)names_add(set, z);
+        return;
+    }
+    n = strlen(z);
+    t = n;
+    while (t > 0 && !is_digit(z[t - 1u])) /* "N123AB": the number is in the middle */
+        t--;
+    d = t;
+    while (d > 0 && is_digit(z[d - 1u]) && t - d < 6u)
+        d--;
+    if (d == t) { /* no number: one behind it */
+        t = d = n;
+    }
+    put(tail, sizeof tail, z + t, NULL, NULL);
+    if (t > d)
+        (void)slice_to_u64(slice_make(z + d, t - d), 10, &v);
+    z[d] = '\0';
+    if (set != NULL) { /* those between are in use since the last time */
+        if (same(set->stem, z) && same(set->tail, tail) && set->digits == t - d && v >= set->from && v < set->to) {
+            v = set->to;
+        } else {
+            put(set->stem, sizeof set->stem, z, NULL, NULL);
+            put(set->tail, sizeof set->tail, tail, NULL, NULL);
+            set->digits = t - d;
+            set->from = v;
+        }
+        set->to = v;
+    }
+    for (i = 1; i < 100000u; i++) {
+        char w[SBX_CALLSIGN_MAX + 8];
+        gm_str s;
+        gm_str_init(&s, w, sizeof w);
+        gm_str_puts(&s, z);
+        gm_str_zpad(&s, v + i, (int)(t - d));
+        gm_str_puts(&s, tail);
+        if (s.n > SBX_CALLSIGN_MAX) { /* no room for the number */
+            if (tail[0])
+                tail[0] = '\0';
+            else if (d > 0)
+                z[--d] = '\0';
+            v = 0;
+            cut = 1;
+            continue;
+        }
+        if (callsign_ok(w) && !in_use(e, set, w)) {
+            put(out, SBX_CALLSIGN_MAX + 1u, w, NULL, NULL);
+            if (set != NULL) {
+                set->to = cut ? set->from : v + i;
+                (void)names_add(set, w);
+            }
+            return;
+        }
+    }
+}
+
 int aed_fill_down(aed *e, aed_col c, char *why, size_t cap)
 {
     char label[AED_LABEL], text[AED_CELL], last[AED_CELL];
     size_t n, i;
     size_t *v = targets(e, 0, &n);
     int gap = 0;
+    names used;
+    memset(&used, 0, sizeof used);
     if (v == NULL || n < 2) {
         free(v);
         return refuse(why, cap, "Choose the rows to fill, the first one with what they get.", NULL, NULL);
@@ -1799,12 +2035,20 @@ int aed_fill_down(aed *e, aed_col c, char *why, size_t cap)
         for (i = 1; i < n; i++)
             if (e->d.e[v[i]].ac.at == SBX_AT_PARKING)
                 e->d.e[v[i]].ac.at_name[0] = '\0';
+    if (c == AED_C_CALLSIGN) {
+        for (i = 1; i < n; i++)
+            e->d.e[v[i]].ac.callsign[0] = '\0';
+        if (names_init(&used, e, n) != 0) {
+            free(v);
+            give_up(e);
+            return refuse(why, cap, "Out of memory.", NULL, NULL);
+        }
+    }
     for (i = 1; i < n; i++) {
         sbx_acdef d;
         if (c == AED_C_CALLSIGN) {
             char next[SBX_CALLSIGN_MAX + 1];
-            e->d.e[v[i]].ac.callsign[0] = '\0';
-            aed_next_callsign(e, last, next);
+            next_callsign(e, &used, last, next);
             put(text, sizeof text, next, NULL, NULL);
             put(last, sizeof last, next, NULL, NULL);
         } else if (c == AED_C_PLACE && e->d.e[v[0]].ac.at == SBX_AT_PARKING) {
@@ -1822,13 +2066,25 @@ int aed_fill_down(aed *e, aed_col c, char *why, size_t cap)
         }
         if (sbx_acdef_copy(&d, &e->d.e[v[i]].ac) != 0)
             break;
-        if (cell(e, v[i], c, text, &d, why, cap) != 0) {
+        if (c == AED_C_DO) { /* the list itself: it can be longer than the text of a cell */
+            const sbx_acdef *from = &e->d.e[v[0]].ac;
+            size_t j;
+            while (d.ncmd > 0)
+                sbx_acdef_remove_cmd(&d, d.ncmd - 1u);
+            for (j = 0; j < from->ncmd && sbx_acdef_add_cmd(&d, from->cmd[j]) == 0; j++) {}
+            if (j < from->ncmd) {
+                refuse(why, cap, "Out of memory.", NULL, NULL);
+                sbx_acdef_free(&d);
+                break;
+            }
+        } else if (cell(e, v[i], c, text, &d, why, cap) != 0) {
             sbx_acdef_free(&d);
             break;
         }
         put_def(e, v[i], &d);
     }
     free(v);
+    free(used.v);
     if (i < n) {
         give_up(e);
         return -1;
@@ -1879,64 +2135,7 @@ int aed_spread(aed *e, int first_s, int every_s)
 
 /* ---- names -------------------------------------------------------------------------------------------- */
 
-static int callsign_free(const aed *e, const sbx_air *also, const char *z)
-{
-    size_t i;
-    if (callsign_at(e, z, NONE) >= 0)
-        return 0;
-    for (i = 0; also != NULL && i < also->n; i++)
-        if (also->e[i].is_ac && same(also->e[i].ac.callsign, z))
-            return 0;
-    return 1;
-}
-
-void aed_next_callsign(const aed *e, const char *like, char out[SBX_CALLSIGN_MAX + 1])
-{
-    char z[SBX_CALLSIGN_MAX + 1], tail[SBX_CALLSIGN_MAX + 1];
-    size_t n, d, t;
-    uint64_t v = 0, i;
-    if (tidy(like, z, sizeof z, 1) != 0 || z[0] == '\0')
-        put(z, sizeof z, e->apt != NULL && e->apt->registration[0] ? e->apt->registration : "N", "100", NULL);
-    out[0] = '\0'; /* now: out may be like */
-    if (callsign_ok(z) && callsign_free(e, NULL, z)) {
-        put(out, SBX_CALLSIGN_MAX + 1u, z, NULL, NULL);
-        return;
-    }
-    n = strlen(z);
-    t = n;
-    while (t > 0 && !is_digit(z[t - 1u])) /* "N123AB": the number is in the middle */
-        t--;
-    d = t;
-    while (d > 0 && is_digit(z[d - 1u]) && t - d < 6u)
-        d--;
-    if (d == t) { /* no number: one behind it */
-        t = d = n;
-    }
-    put(tail, sizeof tail, z + t, NULL, NULL);
-    if (t > d)
-        (void)slice_to_u64(slice_make(z + d, t - d), 10, &v);
-    z[d] = '\0';
-    for (i = 1; i < 100000u; i++) {
-        char w[SBX_CALLSIGN_MAX + 8];
-        gm_str s;
-        gm_str_init(&s, w, sizeof w);
-        gm_str_puts(&s, z);
-        gm_str_zpad(&s, v + i, (int)(t - d));
-        gm_str_puts(&s, tail);
-        if (s.n > SBX_CALLSIGN_MAX) { /* no room for the number */
-            if (tail[0])
-                tail[0] = '\0';
-            else if (d > 0)
-                z[--d] = '\0';
-            v = 0;
-            continue;
-        }
-        if (callsign_ok(w) && callsign_free(e, NULL, w)) {
-            put(out, SBX_CALLSIGN_MAX + 1u, w, NULL, NULL);
-            return;
-        }
-    }
-}
+void aed_next_callsign(const aed *e, const char *like, char out[SBX_CALLSIGN_MAX + 1]) { next_callsign(e, NULL, like, out); }
 
 static int stand_taken(const aed *e, const char *stand)
 {
@@ -2085,10 +2284,13 @@ static void like(const aed *e, sbx_acdef *d, int at_end)
         d->alt_ft = e->apt->field_ft;
 }
 
-int aed_new(aed *e)
+int aed_new(aed *e, char *why, size_t cap)
 {
     sbx_acdef d;
     int rc;
+    if (no_room(e, 1, why, cap) != 0)
+        return -1;
+    refuse(why, cap, "Out of memory.", NULL, NULL);
     like(e, &d, 0);
     rc = aed_insert(e, &d, "add an aircraft");
     if (rc == 0)
@@ -2101,6 +2303,8 @@ int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t c
 {
     sbx_acdef d;
     int rc = 0;
+    if (no_room(e, 1, why, cap) != 0)
+        return -1;
     like(e, &d, 1);
     if (text != NULL && text[0])
         rc = cell(e, e->d.n, c, text, &d, why, cap);
@@ -2111,7 +2315,7 @@ int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t c
         e->cur = e->nview;
         rc = aed_insert(e, &d, "add an aircraft");
         if (rc != 0)
-            (void)refuse(why, cap, "There is no room for more.", NULL, NULL);
+            (void)refuse(why, cap, "Out of memory.", NULL, NULL);
         else if (c != AED_C_RULES)
             e->fresh = cur_id(e);
     }
@@ -2137,27 +2341,31 @@ static int put_spot(const aed *e, sbx_acdef *d, const aed_spot *s, char *why, si
     return 0;
 }
 
-int aed_new_at(aed *e, const aed_spot *s)
+int aed_new_at(aed *e, const aed_spot *s, char *why, size_t cap)
 {
     sbx_acdef d;
-    char why[AED_WHY];
     int rc;
+    if (no_room(e, 1, why, cap) != 0)
+        return -1;
     like(e, &d, 0);
     if (s->at != SBX_AT_PARKING) { /* it comes from somewhere */
         put(d.arr, sizeof d.arr, d.dep, NULL, NULL);
         d.dep[0] = '\0';
     }
-    rc = put_spot(e, &d, s, why, sizeof why);
-    if (rc == 0)
-        rc = aed_insert(e, &d, "add an aircraft");
+    rc = put_spot(e, &d, s, why, cap);
+    if (rc == 0 && aed_insert(e, &d, "add an aircraft") != 0)
+        rc = refuse(why, cap, "Out of memory.", NULL, NULL);
     sbx_acdef_free(&d);
     return rc;
 }
 
-int aed_new_heading(aed *e, const char *text)
+int aed_new_heading(aed *e, const char *text, char *why, size_t cap)
 {
     sbx_air_entry x;
     char z[AED_CELL];
+    if (no_room(e, 1, why, cap) != 0)
+        return -1;
+    refuse(why, cap, "Out of memory.", NULL, NULL);
     if (tidy(text, z, sizeof z, 0) != 0)
         return -1;
     memset(&x, 0, sizeof x);
@@ -2194,7 +2402,7 @@ static double behind(const aed *e, const sbx_acdef *d)
     return last + step <= 100.0 ? last + step : d->at_nm;
 }
 
-int aed_duplicate(aed *e)
+int aed_duplicate(aed *e, char *why, size_t cap)
 {
     size_t n, i, last = 0;
     size_t *v = targets(e, 1, &n);
@@ -2202,8 +2410,17 @@ int aed_duplicate(aed *e)
     char label[AED_LABEL];
     gm_str s;
     int rc = -1;
-    if (v == NULL || n == 0 || (w = calloc(n, sizeof *w)) == NULL) {
+    names used;
+    memset(&used, 0, sizeof used);
+    if (v == NULL || n == 0 || no_room(e, n, why, cap) != 0) {
         free(v);
+        return n == 0 ? refuse(why, cap, "Choose an aircraft first.", NULL, NULL) : -1;
+    }
+    refuse(why, cap, "Out of memory.", NULL, NULL);
+    w = calloc(n, sizeof *w);
+    if (w == NULL || names_init(&used, e, n) != 0) {
+        free(v);
+        free(w);
         return -1;
     }
     gm_str_init(&s, label, sizeof label);
@@ -2224,7 +2441,7 @@ int aed_duplicate(aed *e)
     for (i = 0; i < n; i++) {
         if (w[i].is_ac) {
             char stand[SBX_NAME_MAX + 1];
-            aed_next_callsign(e, w[i].ac.callsign, w[i].ac.callsign);
+            next_callsign(e, &used, w[i].ac.callsign, w[i].ac.callsign);
             if (w[i].ac.at == SBX_AT_PARKING) {
                 aed_next_stand(e, w[i].ac.at_name, w[i].ac.type, stand);
                 if (stand[0])
@@ -2243,6 +2460,7 @@ int aed_duplicate(aed *e)
     done(e);
     rc = 0;
 out:
+    free(used.v);
     ents_free(w, n);
     free(v);
     return rc;
@@ -2492,8 +2710,9 @@ int aed_paste(aed *e, slice text, char *why, size_t cap)
 {
     sbx_air got;
     int tabs = 0, own;
-    size_t i, n = 0, at;
+    size_t i, n, at;
     sbx_issues bad;
+    names used, all;
     own = e->clip_text != NULL && e->clip.n > 0 && same_text(e->clip_text, text);
     if (!own && !looks_like_rows(text, &tabs)) { /* for cells */
         char *z;
@@ -2522,7 +2741,7 @@ int aed_paste(aed *e, slice text, char *why, size_t cap)
     } else {
         int rc;
         buf b;
-        buf_init(&b, SBX_FILE_MAX);
+        buf_init(&b, SBX_COPY_MAX);
         buf_put(&b, text.p, text.n);
         for (i = 0; tabs && i < b.len; i++) /* columns become fields */
             if (b.p[i] == '\t')
@@ -2539,45 +2758,28 @@ int aed_paste(aed *e, slice text, char *why, size_t cap)
         }
         sbx_issues_free(&bad);
     }
+    if (no_room(e, got.n, why, cap) != 0) {
+        sbx_air_free(&got);
+        return -1;
+    }
     /* callsigns that are there already, here or among the new ones, go on to a free one */
+    if (names_init(&used, e, got.n) != 0 || names_init(&all, e, 2u * got.n) != 0) {
+        free(used.v);
+        sbx_air_free(&got);
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    }
+    for (i = 0; i < got.n; i++)
+        if (got.e[i].is_ac)
+            (void)names_add(&all, got.e[i].ac.callsign);
     for (i = 0; i < got.n; i++) {
-        size_t k;
-        int twice = 0;
-        sbx_acdef *d = &got.e[i].ac;
-        if (!got.e[i].is_ac)
-            continue;
-        n++;
-        for (k = 0; k < i && !twice; k++)
-            twice = got.e[k].is_ac && same(got.e[k].ac.callsign, d->callsign);
-        if (!twice && callsign_at(e, d->callsign, NONE) < 0)
-            continue;
-        {
-            char like[SBX_CALLSIGN_MAX + 1], next[SBX_CALLSIGN_MAX + 1];
-            unsigned tries;
-            put(like, sizeof like, d->callsign, NULL, NULL);
-            for (tries = 0; tries < 1000u; tries++) {
-                int clash = 0;
-                aed_next_callsign(e, like, next);
-                for (k = 0; k < got.n && !clash; k++)
-                    clash = k != i && got.e[k].is_ac && same(got.e[k].ac.callsign, next);
-                if (!clash && next[0])
-                    break;
-                { /* on from that one */
-                    size_t m = strlen(next), c = m;
-                    uint64_t v = 0;
-                    gm_str s;
-                    while (c > 0 && is_digit(next[c - 1u]))
-                        c--;
-                    (void)slice_to_u64(slice_make(next + c, m - c), 10, &v);
-                    next[c] = '\0';
-                    gm_str_init(&s, like, sizeof like);
-                    gm_str_puts(&s, next);
-                    gm_str_zpad(&s, v + 1u, (int)(m - c));
-                }
-            }
-            put(d->callsign, sizeof d->callsign, next, NULL, NULL);
+        char *z = got.e[i].ac.callsign;
+        if (got.e[i].is_ac && names_add(&used, z)) {
+            next_callsign(e, &all, z, z);
+            (void)names_add(&used, z);
         }
     }
+    free(used.v);
+    free(all.v);
     {
         char label[AED_LABEL];
         gm_str s;
@@ -2589,7 +2791,7 @@ int aed_paste(aed *e, slice text, char *why, size_t cap)
         if (begin(e, label, 0) != 0 || add_entries(e, at, got.e, got.n) != 0) {
             give_up(e);
             sbx_air_free(&got);
-            return refuse(why, cap, "That would be too many rows.", NULL, NULL);
+            return refuse(why, cap, "Out of memory.", NULL, NULL);
         }
     }
     n = got.n;
@@ -2822,24 +3024,27 @@ static int set_number(aed *e, const char *label, unsigned key, int what, double 
     }
     for (i = 0; i < n; i++) {
         sbx_acdef *d = &e->d.e[v[i]].ac;
+        int worked_out = x <= AED_AUTO;
         if (what == 2) {
             if (d->at == SBX_AT_POSITION)
                 d->heading = x > 0.0 ? x : 360.0;
         } else if (d->at == SBX_AT_PARKING) {
             continue; /* it stands there */
         } else if (what == 0) {
-            d->have_alt = d->at != SBX_AT_POSITION && (x >= 0.0 || d->at == SBX_AT_RADIAL);
-            if (x >= 0.0 || d->at == SBX_AT_POSITION)
-                d->alt_ft = x >= 0.0 || e->apt == NULL ? (x < 0.0 ? 0.0 : x) : e->apt->field_ft;
+            d->have_alt = d->at == SBX_AT_RADIAL || (d->at == SBX_AT_FINAL && !worked_out);
+            if (!worked_out)
+                d->alt_ft = x;
+            else if (d->at != SBX_AT_FINAL)
+                d->alt_ft = e->apt == NULL ? 0.0 : d->at == SBX_AT_RADIAL ? e->apt->pattern_ft : e->apt->field_ft;
             d->unsaid &= ~SBX_AC_UNSAID_ALT;
-            if (x < 0.0) /* the field is empty now: on the ground */
+            if (worked_out) /* the field is empty now: on the ground */
                 sbx_acdef_leave_open(d, SBX_AC_UNSAID_ALT);
         } else {
-            d->have_speed = d->at != SBX_AT_POSITION && x >= 0.0;
-            if (x >= 0.0 || d->at == SBX_AT_POSITION)
-                d->speed_kt = x < 0.0 ? 0.0 : x;
+            d->have_speed = d->at != SBX_AT_POSITION && !worked_out;
+            if (!worked_out || d->at == SBX_AT_POSITION)
+                d->speed_kt = worked_out ? 0.0 : x;
             d->unsaid &= ~SBX_AC_UNSAID_SPEED;
-            if (x < 0.0)
+            if (worked_out)
                 sbx_acdef_leave_open(d, SBX_AC_UNSAID_SPEED);
         }
     }

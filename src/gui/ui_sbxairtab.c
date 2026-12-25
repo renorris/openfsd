@@ -188,6 +188,11 @@ static void edit(airtab *t, const char *start)
             return;
         }
         edk_edit(&t->k, AF_CELL, about_cell(air_id(t, e->cur), 0), x->text, start);
+    } else if (!aed_fits(e, e->cur, (aed_col)e->col)) {
+        t->panel = AIR_ONE;
+        t->reveal = 1;
+        air_refuse(t, t->cursor, "This list is longer than a cell. The panel has it line by line.");
+        return;
     } else {
         aed_get(e, e->cur, (aed_col)e->col, z, sizeof z);
         edk_edit(&t->k, AF_CELL, about_cell(air_id(t, e->cur), e->col), z, start);
@@ -633,7 +638,7 @@ static void short_place(const aed *e, const sbx_acdef *d, char *z, size_t cap)
     gm_str_fixed(&s, d->pos.lat, 3);
     gm_str_putc(&s, ' ');
     gm_str_fixed(&s, d->pos.lon, 3);
-    if (e->apt == NULL || d->alt_ft > e->apt->field_ft + 50.0) {
+    if (!sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) && (e->apt == NULL || d->alt_ft > e->apt->field_ft + 50.0)) {
         gm_str_putc(&s, ' ');
         gm_str_fixed(&s, d->alt_ft, 0);
         gm_str_puts(&s, " ft");

@@ -273,7 +273,7 @@ static unsigned long about_in(void *ud, int id, unsigned long kept)
 static const edd_ops OPS = {"scenario", "A scenario", V2_SBX_F_SCENARIO, "Scenarios", SBW_EXT_SCENARIO, SBX_SCENARIO_EXT, ".air",
                             doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo,
                             doc_suggest, doc_send, ours, about_out, about_in,
-                            "Shorten routes and remarks, take the airport out of it, or make two of it."};
+                            "Make two scenarios of it (a session holds 500 aircraft at most), or take the airport out of it."};
 
 /* ---- fields ----------------------------------------------------------------------------------- */
 
@@ -415,16 +415,16 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
             rc = aed_place_radial(e, v, d->at_nm, d->alt_ft, why, cap);
         break;
     case AF_ALT:
-        if (dflt && (d->at == SBX_AT_FINAL || d->at == SBX_AT_RADIAL))
-            v = -1.0;
-        else if (numeric(text, -1000, 60000, &v, "Feet above sea level, up to 60000.", why, cap) != 0)
+        if (dflt)
+            v = AED_AUTO;
+        else if (aed_parse_alt(e, text, &v, why, cap) != 0)
             return -1;
         if (commit)
             (void)aed_set_alt(e, v);
         break;
     case AF_SPEED:
-        if (dflt && (d->at == SBX_AT_FINAL || d->at == SBX_AT_RADIAL))
-            v = -1.0;
+        if (dflt)
+            v = AED_AUTO;
         else if (numeric(text, 0, 600, &v, "Knots, up to 600.", why, cap) != 0)
             return -1;
         if (commit)
@@ -437,17 +437,13 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
             (void)aed_set_heading(e, v);
         break;
     case AF_POS: {
-        sbx_acdef x;
-        if (sbx_acdef_copy(&x, d) != 0)
-            return 0;
-        rc = aed_parse_place(e, text, &x, why, cap);
-        if (rc == 0 && x.at != SBX_AT_POSITION) {
-            gw_copy(why, cap, "Latitude and longitude, as in 53.42 -6.27.");
-            rc = -1;
+        sbx_pt at;
+        if (ape_parse_pt(text, &at) != 0) {
+            gw_copy(why, cap, "Two numbers, with points: 53.42 -6.27.");
+            return -1;
         }
-        if (rc == 0 && commit)
-            (void)aed_place_at(e, x.pos);
-        sbx_acdef_free(&x);
+        if (commit)
+            (void)aed_place_at(e, at);
         break;
     }
     default: /* AF_FIRST_S, AF_EVERY_S */
@@ -742,7 +738,7 @@ static void copy(airtab *t)
     buf b;
     char z[60];
     long n = t->e.nmark > 0 ? (long)t->e.nmark : 0;
-    buf_init(&b, 4u * SBX_FILE_MAX);
+    buf_init(&b, SBX_COPY_MAX);
     if (aed_copy(&t->e, &b) == 0 && b.len > 0 && t->k.ctx->clip.copy != NULL) {
         t->k.ctx->clip.copy(t->k.ctx->clip.userdata, b.p, (int)b.len);
         count_words(z, sizeof z, n, " row copied.", " rows copied.");
@@ -755,17 +751,17 @@ static void paste(airtab *t, struct nk_rect at)
 {
     struct nk_context *ctx = t->k.ctx;
     struct nk_text_edit ed;
-    char why[AED_WHY], z[60], *mem = malloc(SBX_FILE_MAX);
+    char why[AED_WHY], z[60], *mem = malloc(SBX_COPY_MAX);
     int n;
     if (mem == NULL || ctx->clip.paste == NULL) {
         free(mem);
         return;
     }
-    nk_textedit_init_fixed(&ed, mem, SBX_FILE_MAX);
+    nk_textedit_init_fixed(&ed, mem, SBX_COPY_MAX);
     ed.mode = NK_TEXT_EDIT_MODE_INSERT; /* it takes nothing as it begins */
     ctx->clip.paste(ctx->clip.userdata, &ed);
     if (ed.string.buffer.allocated == 0)
-        air_refuse(t, at, "There is no text in the clipboard, or it is larger than 1 MB.");
+        air_refuse(t, at, "There is no text in the clipboard, or it is larger than 8 MB.");
     else {
         why[0] = '\0';
         if (t->at_new) { /* below everything */
@@ -798,18 +794,20 @@ void air_do(airtab *t, int what, struct nk_rect at)
         if (t->at_new)
             n = aed_add(e, AED_C_CALLSIGN, "", 1, why, sizeof why);
         else
-            n = aed_new(e);
+            n = aed_new(e, why, sizeof why);
         if (n == 0) {
             t->at_new = 0;
             t->reveal = 2;
             t->panel = AIR_ONE;
         } else
-            air_refuse(t, at, why[0] ? why : "There is no room for more aircraft.");
+            air_refuse(t, at, why);
         break;
     case AM_HEADING:
         if (t->at_new && e->nview > 0)
             aed_go(e, e->nview - 1u, -1, 0);
-        if (aed_new_heading(e, "New heading") == 0) {
+        if (aed_new_heading(e, "New heading", why, sizeof why) != 0)
+            air_refuse(t, at, why);
+        else {
             t->at_new = 0;
             t->reveal = 1;
             t->low = AIR_TABLE;
@@ -818,10 +816,12 @@ void air_do(airtab *t, int what, struct nk_rect at)
         }
         break;
     case AM_DUPLICATE:
-        if (!t->at_new && aed_duplicate(e) == 0)
-            t->reveal = 2;
-        else
+        if (t->at_new)
             air_refuse(t, at, "Choose an aircraft first.");
+        else if (aed_duplicate(e, why, sizeof why) != 0)
+            air_refuse(t, at, why);
+        else
+            t->reveal = 2;
         break;
     case AM_DELETE:
         n = e->nmark > 0 ? (int)e->nmark : 1;
@@ -1117,11 +1117,11 @@ static void place(airtab *t)
             (void)edk_field(k, AF_POS, r, z, "53.42 -6.27", 0);
         }
         r = edk_row(k, "Height");
-        number(z, sizeof z, d->alt_ft, 0);
-        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), z, "0", 0);
+        number(z, sizeof z, d->alt_ft, 0); /* what nobody gave is only worked out, or not known yet */
+        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) ? "" : z, "ground", 0);
         unit(t, nk_rect(r.x + 66.0f, r.y, 20.0f, r.h), "ft");
         number(z, sizeof z, d->speed_kt, 0);
-        (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), z, "0", 0);
+        (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) ? "" : z, z, 0);
         unit(t, nk_rect(r.x + 142.0f, r.y, r.w - 142.0f, r.h), "kt");
         r = edk_row(k, "Heading");
         number(z, sizeof z, d->heading, 0);

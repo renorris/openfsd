@@ -3425,6 +3425,8 @@ int ape_parse_pt(const char *text, sbx_pt *out)
     const char *end = text + strlen(text), *cut = strchr(text, ','), *p;
     sbx_pt r;
     if (cut != NULL) {
+        if (cut > text && is_digit(cut[-1]) && is_digit(cut[1]) && strchr(text, '.') == NULL)
+            return -1; /* "53,42": one number to those who write a comma in it */
         if (parse_deg(text, cut, 0, &r.lat) != 0 || parse_deg(cut + 1, end, 1, &r.lon) != 0)
             return -1;
         *out = r;

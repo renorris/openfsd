@@ -453,6 +453,435 @@ static void left(void)
     bn_close();
 }
 
+/* ---- 14, and a file that someone else changed on the server ----------------------------------------------- */
+
+#define SHELF(title_) "{\"format\":\"openfsd scenario\",\"version\":1,\"title\":\"" title_ "\",\"airport\":\"EIZZ\",\"aircraft\":[\n" EIN1 "]}\n"
+
+static void online(void)
+{
+    begin();
+    desk_reset();
+    desk_scene(1);
+    desk_files = 0;
+    desk_shelve(V2_SBX_F_SCENARIO, "mike", SHELF("Mike"), strlen(SHELF("Mike")));
+    desk_shelve(V2_SBX_F_SCENARIO, "zulu", SHELF("Zulu"), strlen(SHELF("Zulu")));
+    bn_net(SBW_ONLINE, "");
+    bn_wait(0.5);
+    sbw_go(bn_w, SBW_SCENARIO);
+    bn_wait(0.3);
+}
+
+static void library(void)
+{
+    size_t n;
+    bn_text t;
+    int i;
+    online();
+    CHECK(bn_click_on("File"));
+    bn_frames(3);
+    CHECK(bn_click_on("Open from the server"));
+    bn_frames(3);
+    CHECK(bn_find("mike", 1, 0, &t));
+    bn_move(t.r.x + 5.0f, t.r.y + 5.0f);
+    desk_shelve(V2_SBX_F_SCENARIO, "alpha", SHELF("Alpha"), strlen(SHELF("Alpha"))); /* it moves the others down */
+    desk_tell();
+    bn_wait(0.5);
+    CHECK(bn_find("mike", 1, 0, &t));
+    bn_click(t.r.x + 5.0f, t.r.y + 5.0f);
+    bn_wait(1.0);
+    CHECK(strcmp(air()->head.title, "Mike") == 0);
+    /* saved twice: what we did ourselves is no reason to ask */
+    for (i = 0; i < 2; i++) {
+        CHECK(aed_set((aed *)(uintptr_t)air(), 0, AED_C_TYPE, i ? "B738" : "A321", (char[200]){0}, 200) == 0);
+        bn_frames(2);
+        bn_chord('S', GK_MOD_CMD);
+        bn_wait(1.0);
+        CHECK(!aed_dirty(air()) && !bn_sees("Cancel"));
+        CHECK(strstr(desk_shelf(V2_SBX_F_SCENARIO, "mike", &n), i ? "B738" : "A321") != NULL);
+    }
+    /* someone else saves it */
+    desk_shelve(V2_SBX_F_SCENARIO, "mike", SHELF("Theirs"), strlen(SHELF("Theirs")));
+    desk_tell();
+    bn_wait(0.5);
+    CHECK(aed_set((aed *)(uintptr_t)air(), 0, AED_C_TYPE, "A20N", (char[200]){0}, 200) == 0);
+    bn_chord('S', GK_MOD_CMD);
+    bn_wait(1.0);
+    CHECK(strstr(desk_shelf(V2_SBX_F_SCENARIO, "mike", &n), "Theirs") != NULL);
+    CHECK(bn_sees("changed on the server"));
+    shot("library");
+    bn_click_on("Save over it");
+    bn_wait(1.0);
+    CHECK(strstr(desk_shelf(V2_SBX_F_SCENARIO, "mike", &n), "A20N") != NULL && !aed_dirty(air()));
+    bn_close();
+}
+
+/* An answer that never comes, as there were too many other lines: nothing is said to be saved. */
+static void no_answer(void)
+{
+    size_t n;
+    online();
+    CHECK(bn_click_on("Begin"));
+    bn_wait(0.3);
+    CHECK(bn_click_on("New aircraft"));
+    bn_wait(0.6);
+    CHECK(bn_click_on("Scenario")); /* the panel's */
+    bn_wait(0.6);
+    desk_flood = 1100;
+    CHECK(bn_click_on("Save there"));
+    bn_wait(1.0);
+    shot("no-answer");
+    CHECK(desk_flood == 0 && desk_shelf(V2_SBX_F_SCENARIO, "EIZZ", &n) != NULL);
+    CHECK(bn_sees("answer did not arrive") && !bn_sees("is on the server.") && aed_dirty(air()));
+    CHECK(bn_click_on("Save there")); /* nothing hangs; and as it was there, it asks */
+    bn_wait(0.6);
+    shot("no-answer-2");
+    CHECK(bn_click_on("Replace"));
+    bn_wait(1.0);
+    CHECK(bn_sees("is on the server.") && !aed_dirty(air()));
+    /* the same with a file that is asked for */
+    CHECK(bn_click_on("File"));
+    bn_frames(3);
+    CHECK(bn_click_on("Open from the server"));
+    bn_frames(3);
+    CHECK(bn_click_on("zulu"));
+    bn_wait(1.0);
+    CHECK(strcmp(air()->head.title, "Zulu") == 0);
+    bn_close();
+}
+
+/* ---- 13, 15 and recent files: the file dialog ------------------------------------------------------------ */
+
+static void dialog(void)
+{
+    static const char OTHER[] = "{\"format\":\"openfsd scenario\",\"version\":1,\"title\":\"My tower\",\"airport\":\"EIDW\",\"aircraft\":[" EIN1 "]}\n";
+    bn_text t;
+    put_z("my-tower.scenario.json", OTHER);
+    put_z("tower.scenario.json", SHELF("Tower"));
+    put_z("tower 2.scenario.json", SHELF("Tower 2"));
+    put_z("broken.scenario.json", "{\"format\":\"openfsd scenario\",\"version\":1,\"aircraft\":[");
+    put_z("words.scenario.json", "nothing of the kind");
+    begin();
+    sbw_go(bn_w, SBW_SCENARIO);
+    bn_frames(3);
+    bn_chord('O', GK_MOD_CMD);
+    bn_wait(0.4);
+    bn_type("tower.scenario.json");
+    bn_frames(2);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.4);
+    CHECK(strcmp(air()->head.title, "Tower") == 0);
+    bn_chord('O', GK_MOD_CMD);
+    bn_wait(0.4);
+    if (bn_find("lost", 0, 0, &t)) {} /* the directory is the one of the last file */
+    bn_type("tower 2"); /* the beginning of one name, in the middle of none */
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.4);
+    CHECK(strcmp(air()->head.title, "Tower 2") == 0);
+    bn_chord('O', GK_MOD_CMD);
+    bn_wait(0.4);
+    bn_type("TOWER"); /* the shorter name is the nearer one */
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.4);
+    CHECK(strcmp(air()->head.title, "Tower") == 0);
+    /* another order while a file is chosen: it stays chosen */
+    bn_chord('O', GK_MOD_CMD);
+    bn_wait(0.4);
+    CHECK(bn_click_on("my-tower.scenario.json"));
+    bn_wait(0.6);
+    CHECK(bn_click_on("By name"));
+    bn_wait(0.6);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.4);
+    CHECK(strcmp(air()->head.title, "My tower") == 0);
+    /* what is no scenario does not stay among the recent files */
+    sbw_open(bn_w, at("broken.scenario.json"));
+    bn_wait(0.4);
+    sbw_open(bn_w, at("words.scenario.json"));
+    bn_wait(3.0);
+    CHECK(strstr(get("sweatbox.conf"), "tower.scenario.json") != NULL);
+    CHECK(strstr(get("sweatbox.conf"), "broken") == NULL && strstr(get("sweatbox.conf"), "words") == NULL);
+    bn_close();
+}
+
+/* ---- 19: menus and the tabs ------------------------------------------------------------------------------- */
+
+static void menu_and_tabs(void)
+{
+    begin();
+    sbw_go(bn_w, SBW_SCENARIO);
+    bn_frames(3);
+    CHECK(bn_click_on("File"));
+    bn_frames(3);
+    CHECK(bn_sees("Open from the server"));
+    bn_chord('3', GK_MOD_CMD);
+    bn_wait(0.3);
+    CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT && !bn_sees("Open from the server"));
+    bn_chord('2', GK_MOD_CMD);
+    bn_wait(0.3);
+    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO && !bn_sees("Open from the server"));
+    bn_close();
+}
+
+/* ---- 9: places and heights ---------------------------------------------------------------------------------- */
+
+static void figures(void)
+{
+    static const struct {
+        int id;
+        const char *text, *says; /* NULL: it is taken */
+        double a, b;
+    } T[] = {{AF_POS, "53.4 -6.2", NULL, 53.4, -6.2},
+             {AF_POS, "53,42 -6,27", "point", 0, 0},
+             {AF_POS, "53,42, -6,27", "point", 0, 0},
+             {AF_POS, "53.42, -6.27", NULL, 53.42, -6.27},
+             {AF_POS, "53.42 -6.27 300", "53.42 -6.27", 0, 0},
+             {AF_ALT, "3000", NULL, 3000, 0},
+             {AF_ALT, "3.000", "3000", 0, 0},
+             {AF_ALT, "3,500", NULL, 3500, 0},
+             {AF_ALT, "-100", "", 0, 0},
+             {AF_ALT, "FL50", NULL, 5000, 0},
+             {AF_ALT, "2500", NULL, 2500, 0}};
+    size_t i;
+    double alt = 0.0;
+    sbx_pt pos;
+    memset(&pos, 0, sizeof pos);
+    put_eizz();
+    put_z("s.scenario.json", "{\"format\":\"openfsd scenario\",\"version\":1,\"airport\":\"EIZZ\",\"aircraft\":[{\"callsign\":\"EIN1\",\"type\":\"A320\","
+                             "\"at\":{\"position\":[53.4181,-6.2797],\"altitude\":3000,\"speed\":200,\"heading\":90}}]}\n");
+    begin();
+    open_it("s.scenario.json");
+    for (i = 0; i < sizeof T / sizeof T[0]; i++) {
+        edk *k = (edk *)(uintptr_t)sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO));
+        const sbx_acdef *d = aed_aircraft(air(), 0);
+        pos = d->pos;
+        alt = d->alt_ft;
+        edk_focus(k, T[i].id);
+        bn_frames(3);
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        bn_type(T[i].text);
+        bn_key(NK_KEY_ENTER);
+        d = aed_aircraft(air(), 0);
+        if (T[i].says != NULL) {
+            int as_before = fabs(d->pos.lat - pos.lat) < 1e-9 && fabs(d->pos.lon - pos.lon) < 1e-9 && fabs(d->alt_ft - alt) < 1e-9;
+            if (!as_before || edk_typing(k, T[i].id) == NULL)
+                printf("taken all the same: %s\n", T[i].text);
+            CHECK(as_before && edk_typing(k, T[i].id) != NULL && bn_sees(T[i].says));
+            if (i == 1 || i == 6)
+                shot(i == 1 ? "figures-pos" : "figures-alt");
+        } else if (T[i].id == AF_POS)
+            CHECK(fabs(d->pos.lat - T[i].a) < 1e-6 && fabs(d->pos.lon - T[i].b) < 1e-6);
+        else
+            CHECK(fabs(d->alt_ft - T[i].a) < 0.5);
+        bn_chord(GK_ESC, 0);
+    }
+    /* emptied: nobody gave a height, and it is not 0 that stands there then */
+    {
+        edk *k = (edk *)(uintptr_t)sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO));
+        edk_focus(k, AF_ALT);
+        bn_frames(3);
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        bn_key(NK_KEY_DEL);
+        bn_key(NK_KEY_ENTER);
+        bn_frames(3);
+        shot("figures-open");
+        CHECK(bn_sees("ground") && sbx_acdef_unsaid(aed_aircraft(air(), 0), SBX_AC_UNSAID_ALT));
+        CHECK(edk_typing(k, AF_ALT) == NULL || edk_typing(k, AF_ALT)[0] == '\0');
+    }
+    bn_close();
+}
+
+/* ---- 10: first commands that are longer than a cell --------------------------------------------------------- */
+
+static void long_list(void)
+{
+    static char text[16 * 220 + 600], line[200];
+    int i;
+    size_t n;
+    snprintf(text, sizeof text, "%s{\"callsign\":\"EIN1\",\"type\":\"A320\",\"at\":{\"position\":[53.42,-6.27]},\"do\":[", HEAD);
+    for (i = 0; i < 12; i++) {
+        n = strlen(text);
+        memset(line, 'a' + i, 100);
+        line[100] = '\0';
+        snprintf(text + n, sizeof text - n, "%s\"say %s\"", i ? "," : "", line);
+    }
+    n = strlen(text);
+    snprintf(text + n, sizeof text - n, "]},\n%s,\n{\"callsign\":\"EIN3\",\"type\":\"A320\",\"at\":{\"position\":[53.42,-6.29]}}]}\n", EIN2);
+    put_z("s.scenario.json", text);
+    begin();
+    open_it("s.scenario.json");
+    CHECK(air()->d.e[0].ac.ncmd == 12);
+    /* filled down: every one of them, whole */
+    aed_go((aed *)(uintptr_t)air(), 0, (int)AED_C_DO, 0);
+    aed_go((aed *)(uintptr_t)air(), 2, (int)AED_C_DO, 1);
+    bn_frames(3);
+    bn_chord('D', GK_MOD_CMD);
+    bn_wait(0.3);
+    for (i = 1; i < 3; i++) {
+        CHECK(air()->d.e[i].ac.ncmd == 12);
+        CHECK(air()->d.e[i].ac.ncmd == 12 && strcmp(air()->d.e[i].ac.cmd[11], air()->d.e[0].ac.cmd[11]) == 0);
+    }
+    /* and in the cell they are not cut by opening and leaving it */
+    aed_go((aed *)(uintptr_t)air(), 0, (int)AED_C_DO, 0);
+    bn_frames(3);
+    bn_key(NK_KEY_ENTER);
+    bn_frames(3);
+    shot("long-list");
+    bn_type("x");
+    bn_key(NK_KEY_ENTER);
+    bn_frames(3);
+    CHECK(air()->d.e[0].ac.ncmd == 12 && strlen(air()->d.e[0].ac.cmd[11]) == 104u);
+    bn_close();
+}
+
+/* ---- 8: more than a file can have ------------------------------------------------------------------------------ */
+
+static void large(void)
+{
+    char *text = malloc(4000u * 200u);
+    size_t n = 0;
+    int i;
+    CHECK(text != NULL);
+    for (i = 0; i < 4000; i++)
+        n += (size_t)snprintf(text + n, 200, "EIN%04d:A320:J:I:EIDW:EGLL:24000:NUGRA1A NUGRA L10 HON UL9 STRUMBLE UN14 VAPID M17 VATRY DCT INKUR Q38 DOLOP:/V/ student one:2000:S:"
+                                             "53.%05d:-6.26762:242:0:357\r\n", i, 42000 + i);
+    put_z("big.air", text);
+    free(text);
+    begin();
+    open_it("big.air");
+    CHECK(aed_count(air()) == 4000);
+    change(SBW_SCENARIO);
+    bn_wait(8.0);
+    CHECK(plat_exists(at("scenario-1.autosave"), NULL) && !bn_sees("cannot be kept"));
+    bn_chord('S', GK_MOD_CMD);
+    bn_wait(0.5);
+    bn_key(NK_KEY_ENTER); /* the name beside the old one */
+    bn_wait(0.5);
+    CHECK(bn_sees("larger than 1 MB") && bn_sees("two scenarios") && !bn_sees("avement"));
+    CHECK(aed_dirty(air()) && !plat_exists(at("big.scenario.json"), NULL));
+    shot("large");
+    bn_close(); /* a crash */
+    begin();
+    sbw_go(bn_w, SBW_SCENARIO);
+    bn_wait(0.2);
+    CHECK(bn_click_on("Bring it back"));
+    bn_wait(0.5);
+    CHECK(aed_count(air()) == 4000 && strcmp(aed_aircraft(air(), 0)->type, "B738") == 0 && strcmp(aed_aircraft(air(), 3999)->callsign, "EIN3999") == 0);
+    bn_close();
+}
+
+/* ---- 19: a long text goes on in the next line ---------------------------------------------------------------- */
+
+static void long_lines(void)
+{
+    static const char ROUTE[] = "NEVRI UL975 LIFFY UL9 KONAN UL607 SPI T180 TOLGI UZ24 NOSPA L984 SULUS Z650 VEMUT DCT RIMET T170 EMPAX";
+    static char file[1200];
+    const char *q;
+    bn_text t;
+    int i;
+    snprintf(file, sizeof file, "%s{\"callsign\":\"EIN1\",\"type\":\"A320\",\"at\":{\"position\":[53.42,-6.27]},\"plan\":{\"rules\":\"IFR\",\"route\":\"%s\"}}]}\n", HEAD, ROUTE);
+    put_z("s.scenario.json", file);
+    begin();
+    open_it("s.scenario.json");
+    bn_wait(0.3);
+    CHECK(strcmp(aed_aircraft(air(), 0)->route, ROUTE) == 0);
+    /* seen without a click: the second line has what the first one has no room for */
+    shot("long-lines");
+    CHECK(bn_sees("Z650\xe2\x80\xa6"));
+    CHECK(bn_find("T180", 0, bn_find("T180", 0, 1, NULL) ? 1 : 0, &t) && t.r.x > 1040.0f && t.r.x + t.r.w < 1346.0f);
+    /* changed in the middle, and the breaks are not in it */
+    edk_focus((edk *)(uintptr_t)sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO)), AF_ONE + (int)AED_C_ROUTE);
+    bn_frames(3);
+    bn_key(NK_KEY_TEXT_END);
+    bn_type(" GOLEN DCT DIPSO");
+    bn_frames(2);
+    shot("long-lines-2");
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_key(NK_KEY_COPY);
+    CHECK(strncmp(bn_clip(), ROUTE, sizeof ROUTE - 1u) == 0 && strcmp(bn_clip() + sizeof ROUTE - 1u, " GOLEN DCT DIPSO") == 0);
+    bn_key(NK_KEY_TEXT_START);
+    bn_type("DCT ");
+    for (i = 0; i < 20; i++)
+        bn_key(NK_KEY_RIGHT);
+    bn_type("X");
+    bn_key(NK_KEY_BACKSPACE);
+    bn_key(NK_KEY_TAB);
+    bn_frames(3);
+    q = aed_aircraft(air(), 0)->route;
+    CHECK(strncmp(q, "DCT ", 4) == 0 && strncmp(q + 4, ROUTE, sizeof ROUTE - 1u) == 0 && strcmp(q + 4 + sizeof ROUTE - 1u, " GOLEN DCT DIPSO") == 0);
+    bn_close();
+}
+
+/* The briefing has lines of its own: those stay, and only those. */
+static void briefing(void)
+{
+    static const char TEXT[] = "The evening rush, with the crossing runway in use until 18:00.\n\nTwo of them ask for a direct route.";
+    put_z("s.scenario.json", HEAD EIN1 "]}\n");
+    begin();
+    open_it("s.scenario.json");
+    bn_wait(0.3);
+    CHECK(bn_click_on("Scenario"));
+    bn_wait(0.6);
+    edk_focus((edk *)(uintptr_t)sbx_air_kit(sbw_tab_state(bn_w, SBW_SCENARIO)), AF_BRIEF);
+    bn_frames(3);
+    bn_type("The evening rush, with the crossing runway in use until 18:00.");
+    bn_key(NK_KEY_ENTER);
+    bn_key(NK_KEY_ENTER);
+    bn_type("Two of them ask for a direct route.");
+    bn_frames(3);
+    shot("briefing");
+    bn_chord('S', GK_MOD_CMD);
+    bn_wait(0.3);
+    CHECK(air()->head.briefing != NULL && strcmp(air()->head.briefing, TEXT) == 0);
+    bn_close();
+}
+
+/* ---- 7: many rows ----------------------------------------------------------------------------------------------- */
+
+static void many_rows(void)
+{
+    static char *text;
+    size_t n = 0, cap = 4000u * 130u + 200u;
+    unsigned i;
+    clock_t t0;
+    double took;
+    text = malloc(cap);
+    CHECK(text != NULL);
+    n += (size_t)snprintf(text, cap, "%s", HEAD);
+    for (i = 0; i < 2000u; i++)
+        n += (size_t)snprintf(text + n, cap - n, "%s{\"callsign\":\"T%u\",\"type\":\"A320\",\"at\":{\"position\":[53.42,-6.27]}}", i ? ",\n" : "", i + 1u);
+    (void)snprintf(text + n, cap - n, "]}\n");
+    put_z("s.scenario.json", text);
+    free(text);
+    begin();
+    open_it("s.scenario.json");
+    CHECK(aed_count(air()) == 2000);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_key(NK_KEY_COPY);
+    t0 = clock();
+    bn_key(NK_KEY_PASTE);
+    took = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    printf("2,000 rows pasted in %.2f s\n", took);
+    CHECK(aed_count(air()) == 4000);
+    CHECK(took < 1.5); /* also with asan */
+    for (i = 0; i < 4000u && air()->d.e[i].is_ac; i++) {}
+    CHECK(i == 4000u);
+    {   /* no callsign twice */
+        size_t a, b, twice = 0;
+        for (a = 0; a < 4000u; a += 97u)
+            for (b = 0; b < 4000u; b++)
+                twice += a != b && strcmp(air()->d.e[a].ac.callsign, air()->d.e[b].ac.callsign) == 0;
+        CHECK(twice == 0);
+    }
+    /* it is full, and that is the reason that is given */
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    CHECK(bn_click_on("Duplicate"));
+    bn_wait(0.3);
+    CHECK(!bn_sees("Choose an aircraft first"));
+    CHECK(bn_sees("4,000") || bn_sees("4000"));
+    shot("full");
+    bn_close();
+}
+
 /* ---- all of them ------------------------------------------------------------------------------------- */
 
 void nothing_lost(const char *to)
@@ -460,7 +889,9 @@ void nothing_lost(const char *to)
     static const struct {
         const char *name;
         void (*run)(void);
-    } CASES[] = {{"frequency", frequency}, {"half_read", half_read}, {"typed", typed}, {"meanwhile", meanwhile}, {"refused_tab", refused_tab}, {"left", left}};
+    } CASES[] = {{"frequency", frequency}, {"half_read", half_read}, {"typed", typed}, {"meanwhile", meanwhile}, {"refused_tab", refused_tab}, {"left", left},
+                 {"library", library}, {"no_answer", no_answer}, {"dialog", dialog}, {"menu_and_tabs", menu_and_tabs}, {"figures", figures},
+                 {"long_list", long_list}, {"many_rows", many_rows}, {"long_lines", long_lines}, {"briefing", briefing}, {"large", large}};
     const char *tmp = getenv("TMPDIR"), *only = getenv("SBXUI_CASE");
     size_t i;
     shots = to;

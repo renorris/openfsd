@@ -22,6 +22,7 @@
 #include "gui/filelist.h"
 
 #define EDS_LEFT 9
+#define EDS_NOT_MADE (-2)          /* the document could not be written at all: too large, or no memory */
 #define EDS_MAX ((size_t)12 << 20) /* of a copy: a document may be larger than a file may be */
 #define EDS_TOKENS 320     /* of the line before it */
 
