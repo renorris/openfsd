@@ -22,6 +22,7 @@ typedef struct {
     double accel, decel;    /* in the air */
     double roll_accel, brake; /* on the runway */
     double bank;            /* degrees in a normal turn */
+    double length_ft, span_ft; /* a helicopter's span: its rotor */
 } sbx_type;
 
 /* A type by its designator, with or without a prefix and suffix ("H/B763/L"),
@@ -34,5 +35,10 @@ size_t sbx_type_count(void);
 const sbx_type *sbx_type_at(size_t i);
 /* Is there any type of that weight and engine (`add`)? */
 int sbx_type_combination(char weight, char engine);
+/* The code letter of the smallest stand it fits on, by its span: 'A'..'F'. */
+char sbx_type_size(const sbx_type *t);
+/* The fastest it flies at that altitude: max_kt high up, less where the air is
+ * dense (knots over the ground; there is no wind). */
+double sbx_type_max_kt(const sbx_type *t, double alt_ft);
 
 #endif

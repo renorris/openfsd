@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "adapter/alias.h"
+#include "adapter/sbxlink.h"
 #include "adapter/track.h"
 #include "core/buf.h"
 #include "core/log.h"
@@ -116,6 +117,7 @@ struct acore {
     oa_controller ctl;
     int have_ctl, ctl_unsent, nvis;
     uint64_t own_next;
+    sbxlink *sbx;                 /* the sweatbox of this session; NULL: the client has no window for it */
     /* hold */
     int hold;
     uint64_t hold_until;
@@ -192,6 +194,8 @@ static void stop_v2(acore *a)
         return;
     if (a->cfg.resume_save)
         a->cfg.resume_save(a->cfg.ud, a->role, a->callsign, NULL);
+    sbxlink_free(a->sbx);
+    a->sbx = NULL;
     v2c_stop(a->c, a->now);
     if (a->dying != NULL)
         free_v2c(a, a->dying);
@@ -970,6 +974,8 @@ static void reattach(acore *a)
         return; /* ONLINE when the connection is back */
     alias_set_own(&a->al, a->callsign, a->own_id);
     go_online(a, 0);
+    if (a->sbx != NULL)
+        sbxlink_again(a->sbx);
     v2c_each(a->c, rebind, a);
     send_own_plan(a);
 }
@@ -1007,6 +1013,25 @@ static void try_saved(acore *a, const hub_login *l)
     crypto_wipe_mem(&x, sizeof x);
 }
 
+static uint64_t sbx_id(void *ud, uint64_t sid) { return id_of(ud, sid); }
+static uint64_t sbx_sid(void *ud, uint64_t id) { return sid_of_id(ud, id); }
+static long long sbx_unix(void *ud) { return unix_s(ud); }
+static int sbx_may_send(void *ud)
+{
+    acore *a = ud;
+    return bucket_take(&a->msgs, a->now);
+}
+
+/* The sweatbox of a new session, if the client shows it. */
+static void start_sbx(acore *a, v2c_config *cc)
+{
+    sbxlink_config c = {sbx_id, sbx_sid, sbx_may_send, sbx_unix, NULL};
+    c.ud = a;
+    a->sbx = hub_sbx_wanted(a->h) ? sbxlink_new(&c, a->h) : NULL;
+    if (a->sbx != NULL)
+        cc->caps |= V2_CAP_SWEATBOX;
+}
+
 static int start_v2(acore *a, const hub_login *l)
 {
     v2c_config cc;
@@ -1036,9 +1061,13 @@ static int start_v2(acore *a, const hub_login *l)
         cc.device_login = registered || l->password_n == 0;
         cc.device_register = !cc.device_login;
     }
+    start_sbx(a, &cc);
     a->c = v2c_new(&cc, a->now);
-    if (a->c == NULL)
+    if (a->c == NULL) {
+        sbxlink_free(a->sbx);
+        a->sbx = NULL;
         return -1;
+    }
     if (a->cfg.v2c_created && a->cfg.v2c_created(a->cfg.ud, a->c) != 0)
         return -1;
     try_saved(a, l);
@@ -1107,6 +1136,8 @@ static void keep_own_plan(acore *a, const v2_msg *m)
 
 static void on_message(acore *a, const v2_msg *m)
 {
+    if (a->sbx != NULL && sbxlink_message(a->sbx, m, a->now))
+        return;
     switch (m->type) {
     case V2_MSG_DEVICE_KEY_RESULT:
         if (m->u.device_key_result.result == V2_EC_OK && a->cfg.dev_remember)
@@ -1176,6 +1207,8 @@ static void on_online(acore *a, const v2c_event *ev)
     if (ev->code != V2_AUTH_RESUME)
         a->device_login = ev->code == V2_AUTH_DEVICE;
     a->st.resumes += (uint64_t)ev->resumed;
+    if (a->sbx != NULL)
+        sbxlink_online(a->sbx, a->c, v2c_server_caps(a->c), a->now);
     if (a->hold) {
         own_refresh(a);
         return;
@@ -1243,13 +1276,19 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         on_state(a, ev->ac);
         break;
     case V2C_EV_OFFLINE:
+        if (a->sbx != NULL)
+            sbxlink_offline(a->sbx);
         if (ev->code)
             lost(a, text[0] ? text : "connection lost");
         else
             ended(a, OA_OFF_ERROR, a->error,
                   a->error_text[0] ? a->error_text : text[0] ? text : "The server closed the connection");
         break;
-    case V2C_EV_FAILOVER: lost(a, "changing servers"); break;
+    case V2C_EV_FAILOVER:
+        if (a->sbx != NULL)
+            sbxlink_offline(a->sbx);
+        lost(a, "changing servers");
+        break;
     case V2C_EV_KILLED: ended(a, OA_OFF_KILLED, 0, text[0] ? text : "Disconnected by a supervisor"); break;
     case V2C_EV_TOKEN: save_resume(a); break;
     case V2C_EV_PRESSURE_DELTA: on_slow(a, ev->ac); break;
@@ -1299,6 +1338,13 @@ static void calls(acore *a)
                 a->out_last = c;
                 c = NULL;
             }
+            break;
+        case HUB_SBX_COMMAND:
+        case HUB_SBX_PUT:
+        case HUB_SBX_GET:
+        case HUB_SBX_CANCEL:
+            sbxlink_call(a->state != S_IDLE && c->gen == a->gen ? a->sbx : NULL, a->h, c, unix_s(a));
+            c = NULL;
             break;
         default: break;
         }
@@ -1395,6 +1441,8 @@ uint64_t acore_poll(acore *a, uint64_t now)
     if (a->sweep_at != 0 && now >= a->sweep_at && a->state == S_ONLINE)
         sweep(a);
     send_waiting(a);
+    if (a->sbx != NULL)
+        sbxlink_poll(a->sbx, a->c, now, now >= a->next_tick && !a->hold && a->state >= S_ONLINE);
     if (now >= a->next_tick) {
         a->next_tick = now + TICK_US;
         tick(a);
@@ -1444,6 +1492,7 @@ void acore_free(acore *a)
 {
     if (a == NULL)
         return;
+    sbxlink_free(a->sbx);
     if (a->c != NULL)
         free_v2c(a, a->c);
     if (a->dying != NULL)
