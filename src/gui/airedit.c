@@ -1945,30 +1945,47 @@ int aed_stand_use(const sbx_surface *s)
     return strcmp(z, "CAR") == 0 ? SBX_USE_CARGO : strcmp(z, "HEL") == 0 ? SBX_USE_HELICOPTER : strcmp(z, "MIL") == 0 ? SBX_USE_MILITARY : 0;
 }
 
+/* May it stand there? */
+static int stand_fits(const sbx_surface *s, const sbx_type *t)
+{
+    int use = aed_stand_use(s);
+    if (t == NULL)
+        return 1;
+    return (s->size == 0 || s->size >= sbx_type_size(t)) && (use == SBX_USE_HELICOPTER) == (t->engine == 'H') &&
+           !(use == SBX_USE_AIRLINE && t->weight == 'S') && !(use == SBX_USE_GA && t->weight != 'S' && t->weight != 'M');
+}
+
+/* The next by its name, as people count: 201 goes on to 202, in whatever order the airport has them. */
 void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1])
 {
-    size_t i, n;
-    int from = -1, pass;
+    size_t i;
+    int pass;
     const sbx_type *t = type != NULL ? sbx_type_find(type) : NULL;
     out[0] = '\0';
     if (e->apt == NULL)
         return;
-    n = e->apt->ns;
-    if (after != NULL && after[0])
-        from = sbx_apt_find(e->apt, SBX_PARKING, after, NULL);
+    if (after == NULL)
+        after = "";
     /* one that fits, then any */
-    for (pass = 0; pass < 2; pass++)
-        for (i = 1; i <= n; i++) {
-            const sbx_surface *s = &e->apt->s[((size_t)(from + 1) + i - 1u) % n];
-            if (s->kind != SBX_PARKING || stand_taken(e, s->name))
+    for (pass = 0; pass < 2 && out[0] == '\0'; pass++) {
+        const sbx_surface *next = NULL, *first = NULL; /* after it; and the first of all, to begin again */
+        for (i = 0; i < e->apt->ns; i++) {
+            const sbx_surface *s = &e->apt->s[i];
+            if (s->kind != SBX_PARKING || s->name[0] == '\0' || (pass == 0 && !stand_fits(s, t)))
                 continue;
-            if (pass == 0 && t != NULL &&
-                ((s->size != 0 && s->size < sbx_type_size(t)) || (aed_stand_use(s) == SBX_USE_HELICOPTER) != (t->engine == 'H') ||
-                 (aed_stand_use(s) == SBX_USE_AIRLINE && t->weight == 'S') || (aed_stand_use(s) == SBX_USE_GA && t->weight != 'S' && t->weight != 'M')))
+            if ((first != NULL && aed_natural(s->name, first->name) >= 0) &&
+                (aed_natural(s->name, after) <= 0 || (next != NULL && aed_natural(s->name, next->name) >= 0)))
+                continue; /* no better than what there is */
+            if (stand_taken(e, s->name))
                 continue;
-            put(out, SBX_NAME_MAX + 1u, s->name, NULL, NULL);
-            return;
+            if (first == NULL || aed_natural(s->name, first->name) < 0)
+                first = s;
+            if (aed_natural(s->name, after) > 0 && (next == NULL || aed_natural(s->name, next->name) < 0))
+                next = s;
         }
+        if (next != NULL || first != NULL)
+            put(out, SBX_NAME_MAX + 1u, (next != NULL ? next : first)->name, NULL, NULL);
+    }
 }
 
 /* ---- rows ------------------------------------------------------------------------------------------------ */

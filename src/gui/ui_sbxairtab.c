@@ -451,7 +451,7 @@ static void context(airtab *t, struct nk_rect at)
     edk_item it[24];
     size_t n = 0, i;
     static char label[4][80];
-    int ac = air_chosen(t) > 0, any = !t->at_new && (e->cur < e->nview);
+    int ac = air_chosen(t) > 0, any = !t->at_new && (e->cur < e->nview), empty = e->col > (int)AED_C_RULES && e->col != (int)AED_C_ENGINE;
     memset(it, 0, sizeof it);
     t->menu_issues = 0;
 #define ITEM(z, nt, w, fl) (it[n].text = (z), it[n].note = (nt), it[n].id = (w), it[n].flags = (fl), n++)
@@ -464,6 +464,8 @@ static void context(airtab *t, struct nk_rect at)
         }
     ITEM("Change the cell", "Enter", AM_EDIT, n ? EDK_LINE : 0);
     ITEM("Fill down", e->nmark > 1 ? "Ctrl+D" : "choose rows first", AM_FILL, e->nmark > 1 ? 0 : EDK_OFF);
+    ITEM(e->nmark > 1 ? "Empty the cells" : "Empty the cell", empty ? e->nmark > 1 ? "" : "Del" : "they have to be something", AM_CLEAR,
+         any && empty ? 0 : EDK_OFF);
     ITEM("Copy", "Ctrl+C", AM_COPY, EDK_LINE | (any ? 0 : EDK_OFF));
     ITEM("Cut", "Ctrl+X", AM_CUT, any ? 0 : EDK_OFF);
     ITEM("Paste", "Ctrl+V", AM_PASTE, 0);

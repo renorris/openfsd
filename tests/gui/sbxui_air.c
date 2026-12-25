@@ -544,6 +544,333 @@ static void clipboard(void)
     bn_close();
 }
 
+/* ---- what is in the file after each kind of change ------------------------------------------- */
+
+/* A scenario with some of everything, one row a line, as said() has it. */
+static const char KEEP[] =
+    "{\"format\": \"openfsd scenario\", \"version\": 1, \"title\": \"Kept\", \"airport\": \"EIZZ\",\n"
+    " \"briefing\": [\"First line\", \"Second line\"], \"x-made-by\": {\"tool\": 7},\n"
+    " \"aircraft\": [\n"
+    "  {\"notes\": \"Departures\"},\n"
+    "  {\"callsign\": \"EIN101\", \"type\": \"A320\", \"at\": {\"stand\": \"101\"}, \"squawk\": \"2000\",\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EIZZ\", \"to\": \"EGLL\", \"altitude\": 24000, \"route\": \"PESIT UN16\", \"remarks\": \"/v/ first\"},\n"
+    "   \"do\": [\"pushback\", \"taxi A 10L\"], \"notes\": \"slow crew\", \"x-colour\": \"red\"},\n"
+    "  {\"callsign\": \"RYR202\", \"type\": \"B738\", \"at\": {\"stand\": \"102\"}, \"squawk\": \"4321\", \"after\": 60,\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EIZZ\", \"to\": \"LEMD\", \"altitude\": 36000, \"route\": \"DCT\"}},\n"
+    "  {\"callsign\": \"BAW303\", \"type\": \"A319\", \"at\": {\"stand\": \"103\"}, \"squawk\": \"2000\", \"after\": 180,\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EIZZ\", \"to\": \"EGKK\", \"altitude\": 26000}},\n"
+    "  {\"notes\": \"Arrivals\\nfrom the east\"},\n"
+    "  {\"callsign\": \"DLH404\", \"type\": \"A321\", \"at\": {\"final\": \"28R\", \"distance\": 8}, \"squawk\": \"2000\",\n"
+    "   \"plan\": {\"rules\": \"IFR\", \"from\": \"EDDF\", \"to\": \"EIZZ\", \"altitude\": 38000}, \"do\": [\"land 28R\"]},\n"
+    "  {\"callsign\": \"EIABC\", \"type\": \"C172\", \"at\": {\"radial\": 340, \"distance\": 6.5, \"altitude\": 1500}, \"squawk\": \"7000\", \"after\": 300,\n"
+    "   \"plan\": {\"rules\": \"VFR\", \"from\": \"EIWT\", \"to\": \"EIZZ\", \"altitude\": 1500}}\n"
+    " ]}\n";
+#define K_DEP "# Departures\n"
+#define K_EIN "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+#define K_RYR "RYR202 B738 stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n"
+#define K_BAW "BAW303 A319 stand 103 I EIZZ-EGKK 26000 [] [] 2000 +180\n"
+#define K_ARR "# Arrivals|from the east\n"
+#define K_DLH "DLH404 A321 final 28R 8.0 I EDDF-EIZZ 38000 [] [] 2000 +0 do land 28R;\n"
+#define K_ABC "EIABC C172 radial 340 6.5 at 1500 V EIWT-EIZZ 1500 [] [] 7000 +300\n"
+#define K_ALL K_DEP K_EIN K_RYR K_BAW K_ARR K_DLH K_ABC
+
+static void bytes_of(const char *name, buf *b)
+{
+    char z[600];
+    snprintf(z, sizeof z, "%s/%s", dir, name);
+    buf_init(b, SBX_FILE_MAX);
+    CHECK(gft_read(z, SBX_FILE_MAX, b) == 0);
+}
+
+/* The file, in words of this test: read again, and nothing of the editor's in it. */
+static void said(const char *name, char *z, size_t cap)
+{
+    sbx_air a;
+    size_t i, k, n = 0;
+    z[0] = '\0';
+    if (read_air(name, &a, NULL) != 0) {
+        CHECK(0);
+        return;
+    }
+    CHECK(strcmp(a.title, "Kept") == 0 && strcmp(a.airport, "EIZZ") == 0 && a.own_airport == NULL);
+    CHECK(a.briefing != NULL && strcmp(a.briefing, "First line\nSecond line") == 0);
+    CHECK(a.extra != NULL && strstr(a.extra, "x-made-by") != NULL);
+#define SAY(...) (n += (size_t)snprintf(z + n, n < cap ? cap - n : 0, __VA_ARGS__), n = n < cap ? n : cap - 1u)
+    for (i = 0; i < a.n; i++) {
+        const sbx_acdef *d = &a.e[i].ac;
+        if (!a.e[i].is_ac) {
+            SAY("# ");
+            for (k = 0; a.e[i].text[k] != '\0'; k++)
+                SAY("%c", a.e[i].text[k] == '\n' ? '|' : a.e[i].text[k]);
+            SAY("\n");
+            continue;
+        }
+        SAY("%s %s ", d->callsign, d->type);
+        switch (d->at) {
+        case SBX_AT_PARKING: SAY("stand %s", d->at_name); break;
+        case SBX_AT_FINAL: SAY("final %s %.1f", d->at_name, d->at_nm); break;
+        case SBX_AT_RADIAL: SAY("radial %.0f %.1f", d->at_bearing, d->at_nm); break;
+        default: SAY("free %.5f %.5f %.0f", d->pos.lat, d->pos.lon, d->heading); break;
+        }
+        if (d->at != SBX_AT_POSITION && d->have_alt)
+            SAY(" at %.0f", d->alt_ft);
+        SAY(" %c %s-%s %d [%s] [%s] %04d +%d", d->rules, d->dep, d->arr, d->cruise_ft, d->route, d->remarks, d->squawk, d->delay_s);
+        for (k = 0; k < d->ncmd; k++)
+            SAY(" do %s;", d->cmd[k]);
+        if (d->note[0])
+            SAY(" note %s", d->note);
+        if (d->extra != NULL)
+            SAY(" extra");
+        SAY("\n");
+    }
+#undef SAY
+    sbx_air_free(&a);
+}
+
+static int equal(const buf *a, const buf *b) { return a->len == b->len && memcmp(a->p, b->p, a->len) == 0; }
+
+static void store(void)
+{
+    CHECK(aed_dirty(model()));
+    bn_chord('S', GK_MOD_CMD);
+    bn_wait(0.2);
+    CHECK(!aed_dirty(model()));
+}
+
+/* What was just done is `steps` steps. Saved, it is `want`; undone and saved, the
+ * file is what it was, byte for byte; done again, it is what it was before that. */
+static void kept(const char *what, int steps, const char *want)
+{
+    static const char NAME[] = "kept.scenario.json";
+    static char z[8000];
+    static buf first; /* until the end of the program */
+    buf did, back, again;
+    int i, before = bn_fails;
+    if (want == NULL) { /* the first time: only as it is written by us */
+        buf_free(&first);
+        bytes_of(NAME, &first);
+        return;
+    }
+    store();
+    bytes_of(NAME, &did);
+    said(NAME, z, sizeof z);
+    CHECK(strcmp(z, want) == 0);
+    if (strcmp(z, want) != 0)
+        fprintf(stderr, "%s: the file has\n%swhere it should have\n%s", what, z, want);
+    for (i = 0; i < steps; i++)
+        bn_key(NK_KEY_TEXT_UNDO);
+    store();
+    bytes_of(NAME, &back);
+    CHECK(equal(&back, &first));
+    for (i = 0; i < steps; i++)
+        bn_key(NK_KEY_TEXT_REDO);
+    store();
+    bytes_of(NAME, &again);
+    CHECK(equal(&again, &did));
+    for (i = 0; i < steps; i++)
+        bn_key(NK_KEY_TEXT_UNDO);
+    store();
+    if (bn_fails != before)
+        fprintf(stderr, "that was: %s\n", what);
+    buf_free(&did);
+    buf_free(&back);
+    buf_free(&again);
+}
+
+static void in_all(void) /* Ctrl+Enter */
+{
+    bn_hold(NK_KEY_CTRL, 1);
+    bn_key(NK_KEY_ENTER);
+    bn_hold(NK_KEY_CTRL, 0);
+}
+
+static void head_menu(aed_col c, const char *entry)
+{
+    float x = tab()->cells.x + 40.0f;
+    int i;
+    for (i = 0; i < (int)c; i++)
+        x += tab()->now[i];
+    bn_move(x + 20.0f, tab()->cells.y - 12.0f);
+    bn_press(NK_BUTTON_RIGHT, 1);
+    bn_press(NK_BUTTON_RIGHT, 0);
+    bn_frames(0);
+    CHECK(bn_click_on(entry));
+    bn_wait(0.6);
+}
+
+/* A button of the panel at the right, not a cell that says the same. */
+static void in_panel(const char *name)
+{
+    bn_text t;
+    int i;
+    for (i = 0; bn_find(name, 1, i, &t); i++)
+        if (t.r.x > tab()->cells.x + tab()->cells.w && t.r.y > 120.0f) {
+            bn_click(t.r.x + 4.0f, t.r.y + 4.0f);
+            bn_wait(0.6);
+            return;
+        }
+    CHECK(0);
+}
+
+static void the_file(void)
+{
+    char z[600];
+    size_t r;
+    buf b;
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(desk_apt(1), &b) == 0);
+    write_in("EIZZ.airport.json", b.p, b.len);
+    buf_free(&b);
+    write_in("kept.scenario.json", KEEP, sizeof KEEP - 1u);
+    snprintf(z, sizeof z, "%s/kept.conf", dir);
+    bn_open(1360, 860, 1.0f, z);
+    snprintf(z, sizeof z, "%s/kept.scenario.json", dir);
+    sbw_drop(bn_w, z);
+    bn_wait(0.5);
+    CHECK(aed_count(model()) == 5 && model()->apt != NULL && !aed_dirty(model()));
+    /* written once by us, and nothing is lost by that */
+    click_cell(row_of("RYR202"), AED_C_SQUAWK);
+    bn_type("4322");
+    bn_key(NK_KEY_ENTER);
+    store();
+    bn_key(NK_KEY_TEXT_UNDO);
+    store();
+    {
+        char all[8000];
+        said("kept.scenario.json", all, sizeof all);
+        CHECK(strcmp(all, K_ALL) == 0);
+        if (strcmp(all, K_ALL) != 0)
+            fprintf(stderr, "%s", all);
+    }
+    kept("as it was", 0, NULL);
+
+    /* a cell */
+    click_cell(row_of("RYR202"), AED_C_TYPE);
+    bn_type("B38M");
+    bn_key(NK_KEY_ENTER);
+    kept("a cell", 1, K_DEP K_EIN "RYR202 B38M stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
+
+    /* rows copied and pasted here: they lose nothing, the callsign and only that is another */
+    click_cell(row_of("EIN101"), AED_C_CALLSIGN);
+    rows_down(1);
+    bn_key(NK_KEY_COPY);
+    click_cell(row_of("DLH404"), AED_C_CALLSIGN);
+    bn_key(NK_KEY_PASTE);
+    kept("rows pasted", 1, K_DEP K_EIN K_RYR K_BAW K_ARR K_DLH
+         "EIN102 A320 stand 101 I EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR203 B738 stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n" K_ABC);
+
+    /* lines of another program, with a comment */
+    bn_clip_put("; from elsewhere\r\nSAS7:A20N:J:I:EKCH:EIZZ:36000:DCT:/v/:2000:N:53.42500:-5.98000:2900:170:280\r\n");
+    click_cell(row_of("EIABC"), AED_C_CALLSIGN);
+    bn_key(NK_KEY_PASTE);
+    kept("lines pasted", 1, K_ALL "# from elsewhere\nSAS7 A20N free 53.42500 -5.98000 280 I EKCH-EIZZ 36000 [DCT] [/v/] 2000 +0\n");
+
+    /* one word into several cells */
+    click_cell(row_of("EIN101"), AED_C_ARR);
+    rows_down(2);
+    click_cell(row_of("EIN101"), AED_C_ARR);
+    rows_down(2);
+    bn_clip_put("EHAM");
+    bn_key(NK_KEY_PASTE);
+    kept("a word pasted into several", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EHAM 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 I EIZZ-EHAM 36000 [DCT] [] 4321 +60\n"
+         "BAW303 A319 stand 103 I EIZZ-EHAM 26000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+
+    /* cut, with the heading between them, and pasted at the end: two steps */
+    click_cell(row_of("BAW303"), AED_C_CALLSIGN);
+    rows_down(2);
+    bn_key(NK_KEY_CUT);
+    CHECK(aed_count(model()) == 3);
+    click_cell(row_of("EIABC"), AED_C_CALLSIGN);
+    bn_key(NK_KEY_PASTE);
+    kept("cut and pasted", 2, K_DEP K_EIN K_RYR K_ABC K_BAW K_ARR K_DLH);
+
+    /* filled down: the type */
+    click_cell(row_of("EIN101"), AED_C_TYPE);
+    rows_down(2);
+    bn_chord('D', GK_MOD_CMD);
+    kept("types filled down", 1, K_DEP K_EIN "RYR202 A320 stand 102 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n"
+         "BAW303 A320 stand 103 I EIZZ-EGKK 26000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+    /* over a heading: it stays what it is. Times go on in the step of the first two */
+    click_cell(row_of("EIN101"), AED_C_AFTER);
+    rows_down(5);
+    CHECK(bn_click_on("Fill down"));
+    bn_wait(0.6);
+    kept("times filled down", 1, K_DEP K_EIN K_RYR "BAW303 A319 stand 103 I EIZZ-EGKK 26000 [] [] 2000 +120\n" K_ARR
+         "DLH404 A321 final 28R 8.0 I EDDF-EIZZ 38000 [] [] 2000 +180 do land 28R;\n"
+         "EIABC C172 radial 340 6.5 at 1500 V EIWT-EIZZ 1500 [] [] 7000 +240\n");
+    /* stands: each the next free one */
+    click_cell(row_of("RYR202"), AED_C_PLACE);
+    bn_type("201");
+    bn_key(NK_KEY_ENTER);
+    bn_key(NK_KEY_UP);
+    rows_down(1);
+    bn_chord('D', GK_MOD_CMD);
+    kept("stands filled down", 2, K_DEP K_EIN "RYR202 B738 stand 201 I EIZZ-LEMD 36000 [DCT] [] 4321 +60\n"
+         "BAW303 A319 stand 202 I EIZZ-EGKK 26000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+
+    /* sorted: the file does not change, and what is changed then goes where it belongs */
+    head_menu(AED_C_CALLSIGN, "Sort, smallest first");
+    CHECK(!aed_dirty(model()) && strcmp(cell_of(0, AED_C_CALLSIGN), "BAW303") == 0);
+    click_cell(0, AED_C_CRUISE);
+    bn_type("FL280");
+    bn_key(NK_KEY_ENTER);
+    kept("changed while sorted", 1, K_DEP K_EIN K_RYR "BAW303 A319 stand 103 I EIZZ-EGKK 28000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+    CHECK(model()->sort == AED_C_CALLSIGN); /* undo and saving leave the view alone */
+    /* several beside each other in the view, apart in the file */
+    r = row_of("EIABC");
+    click_cell(r, AED_C_SQUAWK);
+    rows_down(1);
+    CHECK(aed_marked(model(), row_of("EIABC")) && aed_marked(model(), row_of("EIN101")));
+    bn_type("5501");
+    in_all();
+    kept("several while sorted", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 5501 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         K_RYR K_BAW K_ARR K_DLH "EIABC C172 radial 340 6.5 at 1500 V EIWT-EIZZ 1500 [] [] 5501 +300\n");
+    /* the order is given to the file: headings first, as it is said there */
+    head_menu(AED_C_CALLSIGN, "Give the file this order");
+    kept("the order of the view", 1, K_DEP K_ARR K_BAW K_DLH K_ABC K_EIN K_RYR);
+    CHECK(model()->sort == -1);
+
+    /* several at once: typed and Ctrl+Enter, the panel, and what may be empty is emptied */
+    click_cell(row_of("EIN101"), AED_C_ROUTE);
+    rows_down(2);
+    bn_type("dct pesit");
+    in_all();
+    kept("routes of several", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [DCT PESIT] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 I EIZZ-LEMD 36000 [DCT PESIT] [] 4321 +60\n"
+         "BAW303 A319 stand 103 I EIZZ-EGKK 26000 [DCT PESIT] [] 2000 +180\n" K_ARR K_DLH K_ABC);
+    click_cell(row_of("EIN101"), AED_C_CALLSIGN);
+    rows_down(1);
+    in_panel("VFR");
+    kept("rules of several", 1, K_DEP "EIN101 A320 stand 101 V EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 V EIZZ-LEMD 36000 [DCT] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
+    click_cell(row_of("EIN101"), AED_C_ROUTE);
+    rows_down(1);
+    menu("Empty the cells");
+    kept("routes emptied", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
+         "RYR202 B738 stand 102 I EIZZ-LEMD 36000 [] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
+
+    /* rows: away, moved, doubled; a heading is another text */
+    click_cell(row_of("RYR202"), AED_C_CALLSIGN);
+    rows_down(1);
+    CHECK(bn_click_on("Delete"));
+    bn_wait(0.6);
+    kept("two deleted", 1, K_DEP K_EIN K_ARR K_DLH K_ABC);
+    click_cell(row_of("BAW303"), AED_C_CALLSIGN);
+    menu("Move down");
+    kept("moved below the heading", 1, K_DEP K_EIN K_RYR K_ARR K_BAW K_DLH K_ABC);
+    click_cell(row_of("DLH404"), AED_C_CALLSIGN);
+    CHECK(bn_click_on("Duplicate"));
+    bn_wait(0.6);
+    kept("doubled", 1, K_DEP K_EIN K_RYR K_BAW K_ARR K_DLH "DLH405 A321 final 28R 13.0 I EDDF-EIZZ 38000 [] [] 2000 +0 do land 28R;\n" K_ABC);
+    click_cell(0, AED_C_CALLSIGN);
+    bn_type("Out");
+    bn_key(NK_KEY_ENTER);
+    kept("a heading", 1, "# Out\n" K_EIN K_RYR K_BAW K_ARR K_DLH K_ABC);
+    bn_close();
+}
+
 /* Aircraft on the map: where they are on the screen. */
 static void where(const char *callsign, float *x, float *y)
 {
@@ -1135,6 +1462,7 @@ static void look(void)
         snprintf(z, sizeof z, "%u chosen", (unsigned)ac);
         CHECK(bn_count(z) == 1 && !bn_sees("3 chosen"));
         snprintf(z, sizeof z, "%u aircraft chosen", (unsigned)ac);
+        CHECK(bn_count(z) == 1);
     }
     CHECK(bn_click_on("Time line"));
     bn_wait(0.5);
@@ -1161,6 +1489,7 @@ void scenario_tab(const char *to)
     twenty_five();
     menus();
     clipboard();
+    the_file();
     on_the_map();
     time_line();
     details();
