@@ -808,7 +808,7 @@ static const char *shut(const cli *c, char *z, size_t cap)
     const v2_sbx_server *g = &c->v->server;
     char r[SCT_RATING];
     switch (c->v->state) {
-    case SBXC_UNSUPPORTED: return "This server runs a version of openfsd without a sweatbox.";
+    case SBXC_UNSUPPORTED: return "This server has no sweatbox: it is an older openfsd, or one of several servers of a network.";
     case SBXC_OFF:
         return g->forced ? "The sweatbox is switched off in this server's own settings (OPENFSD_SWEATBOX)."
                : g->may_admin ? "The sweatbox is off. You are an administrator here: sweatbox on"
