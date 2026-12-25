@@ -1,0 +1,233 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The sweatbox window against a real server: the real screens (bench.h) on
+ * the session code the window has (gui/session.h), without a display. An
+ * instructor brings an airport and a scenario from files, gets an aircraft
+ * from its stand into the air by clicking, saves the session, closes it and
+ * goes on with it.
+ *
+ *   sbxlive LINK CID AIRPORT SCENARIO [PICTURES]
+ *
+ * with the password in the environment variable PW. live.sh starts the server:
+ * make clients-check. Nothing waits for an aircraft to taxi: the session skips
+ * forward. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bench.h"
+#include "core/slice.h"
+#include "desk.h"
+#include "gui/sbxcanvas.h"
+#include "gui/session.h"
+#include "gui/ui_sbxctl.h"
+
+#define PATIENCE_MS 10000 /* for any answer: the machine may be busy */
+
+/* ---- the server's side of the bench: a real one ---- */
+
+int desk_retries;
+static gs *session;
+
+static void on_event(void *ud, v2c *c, const v2c_event *ev)
+{
+    (void)ud;
+    sbw_event(bn_w, c, ev);
+}
+
+void desk_reset(void) { desk_retries = 0; }
+v2c *desk_client(void) { return session != NULL ? gs_client(session) : NULL; }
+
+/* As sbxwin.c does before a frame. */
+void desk_step(sbw *w, int first)
+{
+    (void)w;
+    (void)first;
+    CHECK(gs_pump(session, 5) == 0);
+    gs_frame(session, NULL);
+}
+
+/* ---- the test ---- */
+
+static const char *shots;
+
+static void shot(const char *name)
+{
+    char z[600];
+    if (shots == NULL)
+        return;
+    snprintf(z, sizeof z, "%s/live-%s.png", shots, name);
+    (void)bn_shot(z);
+}
+
+static ctl *tab(void) { return sbw_tab_state(bn_w, SBW_CONTROL); }
+static const sbxc *box(void) { return sbw_box(bn_w); }
+
+/* Frames until it is so; what is not so after PATIENCE_MS is a failure. */
+#define UNTIL(x)                                                        \
+    do {                                                                \
+        long long end_ = loop_now_ms() + PATIENCE_MS;                   \
+        while (!(x) && loop_now_ms() < end_)                            \
+            bn_frames(1);                                               \
+        bn_check((x) != 0, __FILE__, __LINE__, "in time: " #x);         \
+        if (!(x))                                                       \
+            gave_up();                                                  \
+        bn_frames(3);                                                   \
+    } while (0)
+
+/* What the conversation said last, and an end: what follows would only fail too. */
+static void gave_up(void)
+{
+    const sbxc_line *l[SBXC_LINES];
+    size_t n = sbxc_lines(box(), 0, l, SBXC_LINES), i;
+    for (i = n > 12 ? n - 12 : 0; i < n; i++)
+        fprintf(stderr, "  %d %s: %s\n", l[i]->kind, l[i]->callsign, l[i]->text);
+    shot("gave-up");
+    exit(1);
+}
+
+static void line(const char *z)
+{
+    ctl_write(tab(), z);
+    bn_frames(2);
+    bn_key(NK_KEY_ENTER);
+}
+
+static const v2_sbx_aircraft *ac(const char *cs) { return sbxc_by_callsign(box(), cs); }
+static int is(const char *cs, int st) { return ac(cs) != NULL && ac(cs)->st == st; }
+static int files(int kind, const char *name)
+{
+    const sbxc_view *v = sbxc_get(box());
+    size_t i;
+    for (i = 0; i < v->nfiles; i++)
+        if (v->files[i].kind == kind && strcmp(v->files[i].name, name) == 0)
+            return 1;
+    return 0;
+}
+
+static void from_file(const char *page, const char *path)
+{
+    if (tab()->desk == DESK_SHUT)
+        bn_chord('D', GK_MOD_CMD);
+    CHECK(bn_click_on(page));
+    CHECK(bn_click_on("From a file\xe2\x80\xa6"));
+    bn_type(path);
+    bn_key(NK_KEY_ENTER);
+}
+
+static void click_at(sbx_pt p)
+{
+    double x, y;
+    sbv_screen(sbc_view(tab()->c), sbc_xy(tab()->c, p), &x, &y);
+    bn_click((float)x, (float)y);
+}
+
+int main(int argc, char **argv)
+{
+    char err[200];
+    uint64_t cid;
+    gs_config c;
+    long long began;
+    sbx_pt at;
+    if (argc < 5 || slice_to_u64(slice_cstr(argv[2]), 10, &cid) != 0 || cid > 0x7FFFFFFFu) {
+        fputs("usage: sbxlive LINK CID AIRPORT SCENARIO [PICTURES]\n", stderr);
+        return 2;
+    }
+    shots = argc > 5 ? argv[5] : NULL;
+    bn_open(1360, 860, 1.0f, "");
+    bn_net(SBW_CONNECTING, "");
+    gs_config_defaults(&c);
+    c.link = argv[1];
+    c.cid = (uint32_t)cid;
+    c.password = getenv("PW");
+    c.label = "SBX1";
+    c.real_name = "Jane Doe";
+    c.on_event = on_event;
+    c.caps = V2_CAP_SWEATBOX;
+    session = gs_new(&c, bn_model, err, sizeof err);
+    if (session == NULL) {
+        fprintf(stderr, "sbxlive: %s\n", err);
+        return 1;
+    }
+    began = loop_now_ms();
+    while (!gs_online(session) && loop_now_ms() - began < PATIENCE_MS)
+        (void)gs_pump(session, 10);
+    CHECK(gs_online(session));
+    if (!gs_online(session)) {
+        fprintf(stderr, "sbxlive: %s\n", bn_model->st.reason);
+        return 1;
+    }
+    bn_net(SBW_ONLINE, NULL);
+    UNTIL(sbxc_get(box())->state != SBXC_UNKNOWN);
+    CHECK(sbxc_get(box())->state == SBXC_READY);
+    shot("sessions");
+
+    /* an airport from a file: sent, and a session with it */
+    from_file("Airports", argv[3]);
+    UNTIL(tab()->s != NULL && tab()->s->mine && strcmp(tab()->s->icao, "EIDW") == 0);
+    CHECK(files(V2_SBX_F_AIRPORT, "EIDW"));
+    from_file("Scenarios", argv[4]);
+    UNTIL(ac("EIN123") != NULL);
+    UNTIL(bn_sees("Morning departures"));
+    CHECK(tab()->desk == DESK_SHUT);
+    UNTIL(tab()->apt != NULL && tab()->apt->ns > 0);
+    CHECK(is("EIN123", SBX_ST_PARKED));
+    bn_wait(0.5);
+    shot("loaded");
+    CHECK(tab()->s->paused); /* to look at first */
+    CHECK(bn_click_on("Go on"));
+    UNTIL(!tab()->s->paused);
+
+    /* from the stand to the runway, by clicking */
+    bn_chord(GK_ESC, 0);
+    CHECK(bn_click_on("EIN123"));
+    bn_wait(0.5);
+    shot("selected");
+    CHECK(bn_click_on("Taxi\xe2\x80\xa6"));
+    at.lat = 53.42024; /* runway 28L, at its beginning */
+    at.lon = -6.24986;
+    click_at(at);
+    CHECK(strcmp(tab()->line, "taxi f b b7 28l") == 0);
+    shot("taxi");
+    CHECK(tab()->planned == 1);
+    bn_key(NK_KEY_ENTER);
+    UNTIL(is("EIN123", SBX_ST_TAXI));
+    line("skip 300");
+    UNTIL(is("EIN123", SBX_ST_HOLD_SHORT));
+    bn_wait(0.6); /* a press right after the buttons have changed is not taken */
+    shot("holding");
+
+    /* and up */
+    CHECK(bn_click_on("Take off"));
+    UNTIL(!is("EIN123", SBX_ST_HOLD_SHORT));
+    line("skip 120");
+    UNTIL(ac("EIN123") != NULL && !ac("EIN123")->on_ground && ac("EIN123")->alt_ft > 1500);
+    bn_wait(0.5);
+    shot("airborne");
+    { /* the map has it where the session says it is */
+        const ctl_pose *p = ctl_pose_of(tab(), ac("EIN123")->session);
+        sbx_pt said;
+        said.lat = ac("EIN123")->lat_e7 * 1e-7;
+        said.lon = ac("EIN123")->lon_e7 * 1e-7;
+        CHECK(p != NULL && sbx_dist_nm(p->at, said) < 0.15);
+    }
+
+    /* kept on the server, closed, and gone on with */
+    line("save exam 4");
+    UNTIL(files(V2_SBX_F_SAVED, "exam 4"));
+    line("close");
+    UNTIL(tab()->s == NULL);
+    shot("closed");
+    line("resume exam 4");
+    UNTIL(tab()->s != NULL && ac("EIN123") != NULL && !ac("EIN123")->on_ground);
+    UNTIL(strcmp(tab()->s->icao, "EIDW") == 0 && tab()->apt != NULL);
+    bn_wait(0.5);
+    shot("resumed");
+    line("close");
+    UNTIL(tab()->s == NULL && sbxc_get(box())->nsessions == 0);
+    gs_free(session);
+    session = NULL;
+    printf("sbxlive: %d checks, %d failures\n", bn_checks, bn_fails);
+    return bn_fails != 0;
+}

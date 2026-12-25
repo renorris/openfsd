@@ -39,7 +39,8 @@ static void usage(void)
           "launcher:\n"
           "  --programs          open on updates and adapters\n"
           "  --all-clients       show the clients that are not on this computer too\n"
-          "  --launch CLIENT     press that client's button: vpilot, xpilot, swift, euroscope, vatsys, vrc\n"
+          "  --launch CLIENT     press that client's button: vpilot, xpilot, swift, euroscope, vatsys, vrc,\n"
+          "                      map or sweatbox\n"
           "  --url LINK          a join link the user clicked; must come last\n"
           "map window (--map; --connect is the same):\n"
           "  --title TEXT        the network's name, for the window\n"
@@ -179,8 +180,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "openfsd-client: %s needs a value\n", a);
             return 2;
         } else if (strcmp(a, "--launch") == 0) {
-            if (gad_find(v) == NULL) {
-                fputs("openfsd-client: --launch takes vpilot, xpilot, swift, euroscope, vatsys or vrc\n", stderr);
+            if (gad_find(v) == NULL && greq_window(v) < 0) {
+                fputs("openfsd-client: --launch takes vpilot, xpilot, swift, euroscope, vatsys, vrc, map or sweatbox\n",
+                      stderr);
                 return 2;
             }
             if (o.req.kind == GREQ_NONE) {

@@ -30,7 +30,7 @@ until_ok() { for _ in $(seq 1 60); do "$@" >/dev/null 2>&1 && return 0; sleep 0.
 
 # ---- the network
 "$here/openfsd" --db "$dir/srv/openfsd.db" --http "127.0.0.1:$http" --v2-listen "127.0.0.1:$((http - 2000))" \
-    --v2-public-host 127.0.0.1 --fsd-legacy off --demo-pilots 6 >"$dir/srv/log" 2>&1 &
+    --v2-public-host 127.0.0.1 --fsd-legacy off --demo-pilots 6 --sweatbox on >"$dir/srv/log" 2>&1 &
 pids+=($!)
 until_ok grep -q 'v2 join link' "$dir/srv/log" || { tail "$dir/srv/log"; exit 1; }
 link=$(sed -n 's/.*v2 join link: //p' "$dir/srv/log" | head -1)
@@ -145,6 +145,19 @@ is "whether the network offers peer to peer is known" grep -qx 'net 1 p2p-offere
 go 2 14-no-peer-to-peer --link "$link" --cid 1 --p2p nearby
 "$here/openfsd-client" --map --config "$dir/cfg3" --link "$link" --cid 1 --label OBS2 --password-env PW --p2p nearby \
     --exit-after 5 --screenshot "$dir/shots/15-map-no-peer-to-peer.png" >>"$dir/client.log" 2>&1
+
+# the sweatbox: a window of its own, which goes on when the launcher closes
+sbx() { cat "$dir"/cfg/run/sbx-*."$1"; }
+go 8 19-sweatbox-opened "${account[@]}" --launch sweatbox
+is "the sweatbox is online" eval 'sbx json | grep -q "\"state\":\"online\""'
+is "under a callsign of its own" eval 'sbx json | grep -q "\"callsign\":\"SBX1\""'
+is "and has no password on its command line" bash -c "! ps -axo args | grep -v grep | grep -qF -- '$PW'"
+go 3 20-sweatbox-still-open
+is "the next launcher knows it, and starts no second one" test "$(pgrep -f -- "--sweatbox --quiet --config $dir/cfg" | wc -l)" -eq 1
+go 5 21-map-beside-it --launch map
+is "a map can be open beside it" eval 'grep -q "\"callsign\":\"OBS1\"" "$dir"/cfg/run/map-*.json && sbx json | grep -q online'
+for f in "$dir"/cfg/run/sbx-*.json "$dir"/cfg/run/map-*.json; do printf close >"${f%.json}.cmd"; done
+is "and both close when asked to" until_ok eval '! ls "$dir"/cfg/run/sbx-*.json "$dir"/cfg/run/map-*.json'
 
 # one launcher: a second start hands over its link and ends
 "$here/openfsd-client" --config "$dir/cfg2" --exit-after 6 >>"$dir/client.log" 2>&1 &

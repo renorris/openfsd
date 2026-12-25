@@ -30,6 +30,9 @@
 #define GMS_STALE_S 4.0
 #define GMS_MAX 2048u
 
+/* The windows a network can have, each a process of its own. */
+enum { GUI_WIN_MAP = 0, GUI_WIN_SWEATBOX, GUI_WINS };
+
 enum { GMS_NONE = 0, GMS_CONNECTING, GMS_ONLINE, GMS_RECONNECTING, GMS_FAILED, GMS_CLOSED, GMS_SLOW };
 enum { GMS_CMD_NONE = 0, GMS_CMD_SHOW, GMS_CMD_CLOSE };
 

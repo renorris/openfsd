@@ -115,6 +115,11 @@ below). The callsign is `OBS` and digits of your CID unless you type another (le
 `-`). While it is open the row has *Show* (brings its window to the front) and *Close*, and a line
 follows it as for the clients. Each network can have its own map open at the same time.
 
+**Sweatbox.** Press *Open sweatbox*: the window from which an instructor steers simulated aircraft for
+controllers in training opens beside the launcher, connected with a callsign of its own (`SBX` and digits
+of your CID). *Show* and *Close* work as for the map, and both can be open at once. Whether you may use it
+is the network's choice; the window says so if you may not.
+
 **Connection.** Folded into one line with *Change*:
 
 | Field | |
@@ -123,7 +128,7 @@ follows it as for the clients. Each network can have its own map open at the sam
 | Name | what the launcher, the maps and the clients started from it call the network (*A network's name* below). Type your own, or leave it empty for the network's |
 | Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept |
 
-*Remove this network* is at the bottom; it closes the network's map and forgets its password.
+*Remove this network* is at the bottom; it closes the network's map and sweatbox and forgets its password.
 
 #### A network's name
 
@@ -173,7 +178,7 @@ Options (`openfsd-client --help`):
 | `--p2p off\|group\|nearby`, `--group CODE` | peer-to-peer choice |
 | `--programs` | open the launcher on *Updates and adapters* |
 | `--all-clients` | show the clients that are not on this computer too |
-| `--launch CLIENT` | press that client's button: `vpilot`, `xpilot`, `swift`, `euroscope`, `vatsys` or `vrc` |
+| `--launch CLIENT` | press that client's button: `vpilot`, `xpilot`, `swift`, `euroscope`, `vatsys` or `vrc`; or *Open map* (`map`) or *Open sweatbox* (`sweatbox`) |
 | `--url LINK` | a join link the user clicked. It must come last |
 | `--config DIR` | settings directory (default `~/.openfsd-client`, `%APPDATA%\openfsd-client` on Windows) |
 | `--size WxH`, `--scale F` | window size in screen units (launcher `920x680`, map `1280x800`); interface scale (default: the screen's, 2 on a Retina display) |
@@ -230,7 +235,8 @@ in (`device`, `password`, or empty before a login); `traffic` is how many sessio
 has said whether it offers peer to peer, and `network` is what it calls itself, if it does. The map removes the file when it closes. The
 launcher reads it to show the map's state, and counts a file older than 4 s as a map that has gone.
 To ask a map to come to the front or close, the launcher writes `show` or `close` to the
-same name with `.cmd`; the map reads and removes it.
+same name with `.cmd`; the map reads and removes it. A sweatbox window does the same with
+`run/sbx-<network>-<cid>`.
 
 If the server stops accepting the key (for example, you removed the device on the web), the next
 login without a password stops with *this device is not registered for the account: enter the
@@ -402,8 +408,9 @@ an aircraft or its data block to select it.
 
 The code is in three layers under `src/gui/`. Only the window layer knows about windows or OpenGL.
 
-**Two processes.** `openfsd-client` is one program. With no `--map` it runs the launcher
-(`launcher.c`); with `--map` it runs a map window (`mapwin.c`). *Open map* starts the program again
+**A process for each window.** `openfsd-client` is one program. By itself it runs the launcher
+(`launcher.c`); with `--map` it runs a map window (`mapwin.c`), and with `--sweatbox` a sweatbox window
+(`sbxwin.c`), which the launcher starts and follows in the same way. *Open map* starts the program again
 with `--map`, the network's settings on the command line and the password on its standard input
 (never on a command line or in the environment). The launcher then follows the map through its
 status file and sends it `show` and `close` (*Settings and keys*). A map that crashes takes only
@@ -544,6 +551,12 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   no client behind it. `make adapters-check` tests how the adapters of a release are built: packages that must be refused,
   signatures and changed files, and the client installing them from a release server on
   loopback. CI runs both.
+- `make sbx-check` drives the sweatbox window's real screens without a display: real fonts and widgets,
+  scripted mouse and keys, a stand-in for the server. It checks what is sent and what is shown, that no text
+  is cut or written over another, and that nothing is lost at a low frame rate, at several sizes and scales.
+  `build/sbxui DIR` leaves the pictures in `DIR`. `tests/gui/live.sh [DIR]` does an instructor's work in the
+  same window against a real server on this computer: an airport and a scenario from files, an aircraft from
+  its stand into the air, the session saved, closed and resumed. `make clients-check` runs both.
 - `tests/gui/launcher.sh DIR` (by hand: it opens windows) walks through the launcher against a real
   server and leaves a screenshot of each step in `DIR/shots`.
 - `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with
