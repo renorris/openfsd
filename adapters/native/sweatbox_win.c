@@ -74,6 +74,8 @@ static struct {
 static volatile LONG broken;   /* a fault in here: the window closes and does not come back */
 static WNDPROC line_below;
 
+int osw_broken(void) { return broken != 0; }
+
 static const struct {
     const wchar_t *cls, *text;
     DWORD style, ex;
@@ -241,7 +243,7 @@ static void lay_out(void)
     s.h = r.bottom;
     s.dpi = W.dpi;
     s.text_h = W.text_h;
-    s.file = W.file.cmd != 0;
+    s.file = W.file.cmd == 0 ? 0 : W.file.ended == 0 ? 1 : 2;
     s.nactions = W.nactions;
     dc = GetDC(W.h);
     was = SelectObject(dc, W.font);
@@ -273,6 +275,22 @@ static void lay_out(void)
     if (d != NULL)
         (void)EndDeferWindowPos(d);
     memcpy(W.box, b, sizeof b);
+    for (i = 0; i < 4; i++) { /* the fields of the lists as high as the buttons beside them */
+        static const int lists[] = {OSW_SESSION, OSW_AIRPORT, OSW_SCENARIO, OSW_SAVED};
+        HWND h = W.part[lists[i]];
+        LRESULT inner = SendMessageW(h, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
+        if (GetWindowRect(h, &r) && r.bottom - r.top != b[lists[i]].h && inner > 0)
+            (void)SendMessageW(h, CB_SETITEMHEIGHT, (WPARAM)-1, inner + b[lists[i]].h - (r.bottom - r.top));
+    }
+}
+
+static void on_top(HWND h)
+{
+    int is;
+    (void)SetWindowPos(h, W.place.on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    is = (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    if (is != (W.place.on_top != 0))
+        oan_log("sweatbox: Windows does not %s the window on top (error %lu)", is ? "stop keeping" : "keep", GetLastError());
 }
 
 static void columns(int read)
@@ -1065,11 +1083,12 @@ static void show_transfer(void)
     W.file.ended = GetTickCount64();
     if (W.file.up && p.state == OA_SBX_P_DONE)
         (void)snprintf(W.pick[W.file.kind], sizeof W.pick[0], "%s", W.file.name);
+    lay_out();    /* the bar goes: a full one would look like success */
+    show_state(); /* the next file can go at once */
     if (got)
         store_file(data, n); /* the last thing: it may ask, and run a message loop */
     else
         free(data);
-    lay_out();
 }
 
 static void look(void)
@@ -1203,7 +1222,7 @@ static void press(int part)
     switch (part) {
     case OSW_ON_TOP:
         W.place.on_top = SendMessageW(W.part[part], BM_GETCHECK, 0, 0) == BST_CHECKED;
-        (void)SetWindowPos(W.h, W.place.on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        on_top(W.h);
         break;
     case OSW_SWITCH:
         if (!W.st.enabled)
@@ -1478,6 +1497,7 @@ static LRESULT handle(HWND h, UINT m, WPARAM w, LPARAM l, int *done)
         (void)SetForegroundWindow(h);
         return 0;
     case WM_CLOSE:
+        osw_window(NULL); /* who wants it from now on wants a new one */
         store_place();
         (void)DestroyWindow(h);
         return 0;
@@ -1588,8 +1608,6 @@ static void go_there(HWND h)
         osw_smallest(W.dpi, W.text_h, &cw, &ch);
         (void)SetWindowPos(h, NULL, 0, 0, cw + px(120), ch + px(140), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    if (p->on_top)
-        (void)SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 /* ---- the thread ---------------------------------------------------------- */
@@ -1663,7 +1681,7 @@ static HWND open_it(HINSTANCE self)
     memset(&W, 0, sizeof W);
     W.help = calloc(HELP, sizeof *W.help);
     load_place();
-    h = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT, OSW_CLASS, L"openfsd sweatbox", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    h = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT | (W.place.on_top ? WS_EX_TOPMOST : 0u), OSW_CLASS, L"openfsd sweatbox", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                         CW_USEDEFAULT, CW_USEDEFAULT, 800, 640, NULL, NULL, self, NULL);
     if (h == NULL) {
         oan_log("sweatbox: no window (error %lu)", GetLastError());
@@ -1673,6 +1691,8 @@ static HWND open_it(HINSTANCE self)
     osw_window(h);
     (void)ShowWindow(h, W.place.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     (void)SetForegroundWindow(h);
+    if (W.place.on_top)
+        on_top(h);
     oan_log("sweatbox: the window is open");
     return h;
 }

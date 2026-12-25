@@ -41,6 +41,9 @@ static SRWLOCK one = SRWLOCK_INIT;       /* the thread */
 static HANDLE thread;
 static DWORD thread_id;
 static HWND volatile window;
+static SRWLOCK turn = SRWLOCK_INIT;      /* the two below; never held for long */
+static int again;                        /* opened anew while the last window was still going */
+static int over;                         /* the thread does nothing more */
 
 /* ---- the session --------------------------------------------------------- */
 
@@ -73,7 +76,7 @@ static void look(void)
     oa_sbx_status st;
     oa *k;
     int is = 0;
-    if (used && oan_enabled() && (k = osw_session()) != NULL) {
+    if (used && !broken && !osw_broken() && oan_enabled() && (k = osw_session()) != NULL) {
         memset(&st, 0, sizeof st);
         st.size = (uint32_t)sizeof st;
         oa_sweatbox_status(k, &st);
@@ -88,7 +91,7 @@ const char *oan_sweatbox_news(void)
     static int told; /* home thread */
     oa_sbx_status st;
     oa *k;
-    if (told || !used || broken || (k = osw_session()) == NULL)
+    if (told || !used || broken || osw_broken() || (k = osw_session()) == NULL)
         return NULL;
     memset(&st, 0, sizeof st);
     st.size = (uint32_t)sizeof st;
@@ -107,14 +110,49 @@ const char *oan_sweatbox_news(void)
 
 void osw_window(HWND h)
 {
+    HWND was;
+    MSG m;
+    AcquireSRWLockExclusive(&turn);
+    was = window;
     window = h;
+    if (h != NULL)
+        again = 0;
+    ReleaseSRWLockExclusive(&turn);
+    if (h == NULL && was != NULL && PeekMessageW(&m, was, OSW_M_SHOW, OSW_M_SHOW, PM_REMOVE)) {
+        AcquireSRWLockExclusive(&turn); /* it was wanted after it had been told to close */
+        again = 1;
+        ReleaseSRWLockExclusive(&turn);
+    }
 }
 
 static DWORD WINAPI run(void *arg)
 {
-    osw_run((HINSTANCE)arg);
-    window = NULL;
+    int more;
+    MSG m;
+    do {
+        while (PeekMessageW(&m, NULL, WM_QUIT, WM_QUIT, PM_REMOVE)) { /* the last window's */
+        }
+        osw_run((HINSTANCE)arg);
+        AcquireSRWLockExclusive(&turn);
+        window = NULL;
+        more = again && !ended && oan_enabled();
+        again = 0;
+        over = !more;
+        ReleaseSRWLockExclusive(&turn);
+    } while (more);
     return 0;
+}
+
+/* The window that is open comes to the front. 0: its thread is at its end. */
+static int show_again(void)
+{
+    int r;
+    AcquireSRWLockExclusive(&turn);
+    r = !over;
+    if (window == NULL || !PostMessageW(window, OSW_M_SHOW, 0, 0))
+        again = 1; /* it is just closing, or not open yet */
+    ReleaseSRWLockExclusive(&turn);
+    return r;
 }
 
 void oan_sweatbox_open(void)
@@ -122,20 +160,18 @@ void oan_sweatbox_open(void)
     DWORD err = GetLastError();
     HMODULE self = NULL;
     AcquireSRWLockExclusive(&one);
-    if (thread != NULL && WaitForSingleObject(thread, 0) == WAIT_OBJECT_0) { /* closed */
-        CloseHandle(thread);
-        thread = NULL;
-    }
-    if (ended || !used || !oan_enabled()) {
-        /* not now */
-    } else if (thread != NULL) {
-        HWND h = window;
-        if (h != NULL) {
-            (void)AllowSetForegroundWindow(GetCurrentProcessId());
-            (void)PostMessageW(h, OSW_M_SHOW, 0, 0);
+    if (thread != NULL && !ended && used && oan_enabled()) {
+        (void)AllowSetForegroundWindow(GetCurrentProcessId());
+        if (!show_again()) {
+            CloseHandle(thread);
+            thread = NULL;
         }
+    }
+    if (thread != NULL || ended || !used || !oan_enabled()) {
+        /* it is open, or not now */
     } else if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                   (const wchar_t *)(const void *)entries, &self)) {
+        again = over = 0; /* there is no thread but this one */
         thread = CreateThread(NULL, 0, run, self, 0, &thread_id);
         if (thread == NULL)
             oan_log("sweatbox: no thread for the window (error %lu)", GetLastError());

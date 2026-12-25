@@ -42,7 +42,8 @@ static void one_layout(osw_size *s)
                 t_fail(__FILE__, __LINE__, "parts %d and %d overlap in %dx%d, dpi %d", k, i, s->w, s->h, s->dpi);
     }
     T_ASSERT(b[OSW_LIST].h >= 4 * s->text_h && b[OSW_LOG].h >= 2 * s->text_h);
-    T_ASSERT(b[OSW_FILE_BAR].shown == s->file && b[OSW_ACTION].shown == (s->nactions > 0));
+    T_ASSERT(b[OSW_FILE_TEXT].shown == (s->file != 0) && b[OSW_FILE_BAR].shown == (s->file == 1) && b[OSW_FILE_CANCEL].shown == (s->file == 1));
+    T_ASSERT(b[OSW_ACTION].shown == (s->nactions > 0));
 }
 
 static void test_layout(void)
@@ -63,7 +64,7 @@ static void test_layout(void)
             for (s.nactions = 0; s.nactions <= OSW_ACTIONS; s.nactions += 4) {
                 for (k = 0; k < s.nactions; k++)
                     s.action_w[k] = (40 + 9 * k) * s.dpi / 96;
-                s.file = (extra / 130) % 2;
+                s.file = (extra / 130) % 3;
                 s.w = w + extra;
                 s.h = h + extra / 2;
                 one_layout(&s);
@@ -83,6 +84,24 @@ static void test_layout(void)
     for (i = 0; i < OSW_PARTS; i++)
         if (b[i].shown && i != OSW_CLOCK)
             T_ASSERT(memcmp(&b[i], &c[i], sizeof b[i]) == 0);
+    T_CASE("sweatbox window: the same in the .NET clients"); /* SweatboxViewTests.cs has these numbers */
+    {
+        static const int part[] = {OSW_SWITCH,   OSW_SESSION, OSW_CLOSE,  OSW_SKIP,       OSW_SCENARIO_MORE, OSW_FILE_BAR,
+                                   OSW_LIST,     OSW_CHOSEN,  OSW_ACTION + 1, OSW_ACTION + 2, OSW_LOG,       OSW_LINE};
+        char t[400];
+        size_t n = 0;
+        s.nactions = 3;
+        s.action_w[0] = 60;
+        s.action_w[1] = 700;
+        s.action_w[2] = 30;
+        osw_layout(&s, b);
+        for (i = 0; i < 12; i++)
+            n += (size_t)snprintf(t + n, sizeof t - n, " %d,%d,%d,%d", b[part[i]].x, b[part[i]].y, b[part[i]].w, b[part[i]].h);
+        T_EQ_STR(t, " 712,8,80,25 64,39,309,25 268,70,62,25 200,101,62,25 766,70,26,25 609,137,115,15 "
+                    "8,163,784,172 8,341,784,15 8,390,718,25 732,390,48,25 8,421,784,119 98,546,626,25");
+        osw_smallest(96, 15, &w, &h);
+        T_ASSERT(w == 724 && h == 482);
+    }
 }
 
 /* ---- what can be done ---------------------------------------------------------------- */

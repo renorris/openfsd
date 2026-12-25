@@ -210,9 +210,8 @@ static int entry(HMENU m)
 static HMENU system_menu(void) { return GetSystemMenu(D->main, FALSE); }
 static HMENU bar(void) { return GetMenu(D->main); }
 
-static void picture(const char *name)
+static void picture(const char *name, HWND h = win())
 {
-    HWND h = win();
     RECT r = {};
     char path[2 * MAX_PATH];
     BITMAPINFOHEADER b = {};
@@ -271,25 +270,38 @@ static bool answer_file(const str &path)
         }, 20000))
         return false;
     Sleep(700); // it fills its field itself first
-    SendMessageA(e, WM_SETTEXT, 0, (LPARAM)path.c_str());
+    for (int i = 0; i < 3 && text(e) != path; i++) {
+        // The last letter as a key: a dialog for saving takes no notice of text that nobody has typed.
+        SendMessageA(e, WM_SETTEXT, 0, (LPARAM)path.substr(0, path.size() - 1).c_str());
+        SendMessageW(e, EM_SETSEL, path.size(), (LPARAM)path.size());
+        SendMessageW(e, WM_CHAR, (WPARAM)(unsigned char)path[path.size() - 1], 1);
+        Sleep(200);
+    }
     PostMessageW(d, WM_COMMAND, IDOK, 0);
     return until([&] { return !IsWindow(d) || !IsWindowVisible(d); }, 10000);
 }
-// A question, with yes or no.
-static bool answer(int id, str *said = NULL)
+// A question, with yes or no; or what is only said, with IDCANCEL: the number of a lone OK.
+static bool answer(int id, str *said = NULL, const char *name = NULL)
 {
     HWND d = NULL;
     if (!until([&] { return (d = top(L"#32770", win())) != NULL && GetDlgItem(d, id) != NULL; }))
         return false;
     if (said != NULL)
         *said = text(GetDlgItem(d, 0xffff));
+    if (name != NULL)
+        picture(name, d);
     PostMessageW(d, WM_COMMAND, (WPARAM)id, 0);
     return until([&] { return !IsWindow(d); });
 }
 
+static str beside(const char *name)
+{
+    str p = D->pictures;
+    return p.substr(0, p.find_last_of("\\/") + 1) + name;
+}
 static str write_file(const char *name, const char *begins, size_t n)
 {
-    str path = str(D->pictures) + "." + name;
+    str path = beside(name);
     if (FILE *f = fopen(path.c_str(), "wb")) {
         fwrite(begins, 1, strlen(begins), f);
         for (size_t i = strlen(begins); i < n; i++)
@@ -460,27 +472,36 @@ static void files(void)
     say("how far it is", until([] { return shown(OSW_FILE_TEXT) && has(text(OSW_FILE_TEXT), "EIDW east"); }), text(OSW_FILE_TEXT));
     say("tidy with a file", tidy(&why), why);
     picture("5-file");
-    say("it is chosen once it is there", until([] { return has(chosen(OSW_AIRPORT), "EIDW east"); }), chosen(OSW_AIRPORT));
+    say("it is chosen once it is there", until([] { return chosen(OSW_AIRPORT).find("EIDW east") == 0; }), chosen(OSW_AIRPORT));
     upload(OSW_SCENARIO_UPLOAD, write_file("Bad day.air", "bad\n", 3000), "a scenario with problems");
     say("its problems are in the conversation", until([] { return has(text(OSW_LOG), "Line 9: a taxiway needs two points"); }), text(OSW_LOG));
     say("and it is not in the list", entries(OSW_SCENARIO) == 1 && until([] { return has(text(OSW_FILE_TEXT), "not stored"); }), text(OSW_FILE_TEXT));
+    say("which does not look like success", !shown(OSW_FILE_BAR) && !shown(OSW_FILE_CANCEL));
+    say("and the next one can go at once", on(OSW_SCENARIO_UPLOAD) && on(OSW_AIRPORT_UPLOAD));
     picture("6-problems");
     upload(OSW_SCENARIO_UPLOAD, write_file("Long.scenario.json", "good\n", 900000), "one to give up");
     say("it can be given up", press(OSW_FILE_CANCEL, 1000) && until([] { return has(text(OSW_LOG), "Cancelled"); }), text(OSW_FILE_TEXT));
     upload(OSW_SCENARIO_UPLOAD, write_file("Huge.air", "good\n", 1100000), "one that is too large");
-    say("too large is said", answer(IDOK, &why) && has(why, "1 MB"), why);
+    say("too large is said", answer(IDCANCEL, &why, "6-too-large") && has(why, "1 MB"), why);
     upload(OSW_SCENARIO_UPLOAD, write_file("Wrong.apt", "good\n", 100), "an airport for a scenario");
-    say("the wrong kind is said", answer(IDOK, &why) && has(why, "is an airport"), why);
+    say("the wrong kind is said", answer(IDCANCEL, &why) && has(why, "is an airport"), why);
     GetCurrentDirectoryW(MAX_PATH, dir2);
     say("the client's folder is as it was", wcscmp(dir, dir2) == 0, utf8(dir2));
 
     // the little menu: the first entry fetches the file
-    str to = str(D->pictures) + ".fetched.airport.json";
+    str to = beside("fetched.airport.json");
     DeleteFileA(to.c_str());
     say("the menu of a file", press(OSW_AIRPORT_MORE) && until([] { return top(L"#32768") != NULL; }));
     PostMessageW(win(), WM_KEYDOWN, VK_DOWN, 1);
     PostMessageW(win(), WM_KEYDOWN, VK_RETURN, 1);
     say("a file is saved on this computer", answer_file(to) && until([&] { return exists(to); }), to);
+}
+
+static int height(int p)
+{
+    RECT r = {};
+    GetWindowRect(part(p), &r);
+    return r.bottom - r.top;
 }
 
 static void sizes(void)
@@ -503,6 +524,9 @@ static void sizes(void)
         Sleep(300);
         snprintf(name, sizeof name, "tidy at %d dpi", dpi);
         say(name, tidy(&why), why);
+        snprintf(name, sizeof name, "level at %d dpi", dpi);
+        say(name, height(OSW_SESSION) == height(OSW_NEW) && height(OSW_AIRPORT) == height(OSW_AIRPORT_LOAD) && height(OSW_SAVED) == height(OSW_SAVED_LOAD),
+            std::to_string(height(OSW_AIRPORT)) + " and " + std::to_string(height(OSW_AIRPORT_LOAD)));
         snprintf(name, sizeof name, "7-dpi-%d", dpi);
         picture(name);
     }
@@ -512,13 +536,23 @@ static void sizes(void)
     say("and back", EqualRect(&was, &now));
 }
 
+static bool topmost(HWND h) { return (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
+
 static void again(void)
 {
-    RECT was, now;
-    press(OSW_ON_TOP);
-    SendMessageW(part(OSW_ON_TOP), BM_SETCHECK, BST_CHECKED, 0);
-    press(OSW_ON_TOP);
-    until([] { return (GetWindowLongW(win(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; });
+    RECT was = {}, now = {};
+    // First what Windows does here with any window: it is not the adapter's fault if that is no.
+    HWND any = CreateWindowExW(0, L"Static", L"any", WS_POPUP | WS_VISIBLE, 0, 0, 40, 40, NULL, NULL, NULL, NULL);
+    BOOL done = SetWindowPos(any, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    say("Windows keeps any window on top", topmost(any), std::to_string(done) + " " + std::to_string(GetLastError()));
+    DestroyWindow(any);
+    SendMessageW(part(OSW_ON_TOP), BM_CLICK, 0, 0);
+    if (SendMessageW(part(OSW_ON_TOP), BM_GETCHECK, 0, 0) != BST_CHECKED) { // it does that only in a window that is active
+        SendMessageW(part(OSW_ON_TOP), BM_SETCHECK, BST_CHECKED, 0);
+        press(OSW_ON_TOP);
+    }
+    say("it stays on top", until([] { return topmost(win()); }), std::to_string(SendMessageW(part(OSW_ON_TOP), BM_GETCHECK, 0, 0)) + " " +
+                                                                      std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
     SetWindowPos(win(), NULL, 60, 40, 940, 760, SWP_NOZORDER | SWP_NOACTIVATE);
     GetWindowRect(win(), &was);
     say("it closes", close_window());
@@ -526,10 +560,22 @@ static void again(void)
     say("the menu bar opens it too", until([] { return win() != NULL && part(OSW_HINT) != NULL; }));
     until([&] { return GetWindowRect(win(), &now) && EqualRect(&was, &now); }, 2000);
     say("where it was", EqualRect(&was, &now), std::to_string(now.left) + " " + std::to_string(now.top) + " " + std::to_string(now.right));
-    say("on top as before", until([] { return (GetWindowLongW(win(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }));
+    say("on top as before", until([] { return topmost(win()); }), std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
     HWND h = win();
     open_window();
     say("a second time it is the same window", win() == h);
+    int lost = 0;
+    for (int i = 0; i < 20; i++) { // closed, and wanted again before it is quite gone
+        PostMessageW(win(), WM_CLOSE, 0, 0);
+        Sleep((DWORD)i * 2);
+        open_from(WM_COMMAND);
+        Sleep(200);
+        if (!until([] { return win() != NULL && rows() > 0; })) {
+            lost++;
+            open_window();
+        }
+    }
+    say("opened while it closes, it is there", lost == 0, std::to_string(lost) + " of 20 were lost");
     until([] { return rows() > 0; });
     int seen = (int)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), users = (int)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
     for (int i = 0; i < 8; i++) {
