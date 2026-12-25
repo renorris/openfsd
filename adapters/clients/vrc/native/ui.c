@@ -244,6 +244,7 @@ void OAN_THISCALL d_title(void *wnd)
         HMENU menu = GetMenu(h);
         if (menu != NULL) /* a VATSIM service that has nothing to do with this network */
             (void)RemoveMenu(menu, M_FORUMS, MF_BYCOMMAND);
+        (void)oan_sweatbox_entry_in(h, OAN_MENU_BAR);
         /* the profile's name is in the system's code page, ours is UTF-8 */
         if (GetWindowTextW(h, w, 300) > 0 && WideCharToMultiByte(CP_UTF8, 0, w, -1, t, sizeof t, NULL, NULL) > 0) {
             (void)snprintf(net, sizeof net, "%s", net_name());

@@ -5,6 +5,7 @@
 #ifndef ES_GLUE_H
 #define ES_GLUE_H
 
+#include "sweatbox.h"
 #include "targets.h"
 
 /* ---- detours (out.c, session.c, store.c) and the originals ---------------- */

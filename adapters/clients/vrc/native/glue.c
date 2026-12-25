@@ -1166,6 +1166,12 @@ static void on_event(const oa_event *ev)
         }
         break;
     case OA_EV_MESSAGE: on_message(s, &ev->msg); break;
+    case OA_EV_SWEATBOX: {
+        const char *news = oan_sweatbox_news();
+        if (news != NULL)
+            tell(s, news);
+        break;
+    }
     default: break;
     }
 }
@@ -1173,6 +1179,7 @@ static void on_event(const oa_event *ev)
 static int on_loaded(void)
 {
     profile_init();
+    oan_sweatbox_use();
     return 0;
 }
 static void on_start(void)
