@@ -161,7 +161,7 @@ static void read_runway(airport *r, int tok)
         }
         if (nj_point(d, e[k][1], "\"at\"", &p[k]) != 0)
             goto done;
-        if (name[k][0] == '0' && name[k][1] != '\0')
+        while (name[k][0] == '0' && name[k][1] != '\0')
             memmove(name[k], name[k] + 1, strlen(name[k]));
     }
     s = add(r, tok, SBX_RUNWAY, name[0], name[1]);
@@ -599,7 +599,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         bad = nj_text(d, at[1], "\"final\"", a->at_name, sizeof a->at_name);
         for (k = 0; a->at_name[k] != '\0'; k++)
             a->at_name[k] = sbxt_up(a->at_name[k]);
-        if (a->at_name[0] == '0')
+        while (a->at_name[0] == '0' && a->at_name[1] != '\0')
             memmove(a->at_name, a->at_name + 1, strlen(a->at_name));
         break;
     case 2:

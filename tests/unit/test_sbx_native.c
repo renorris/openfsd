@@ -797,6 +797,54 @@ static void test_left_open(void)
     buf_free(&out);
 }
 
+/* Found by the fuzzer: names with more zeros than one, and parts of a taxiway one on the other, which get names of
+ * their own in an .apt and so another order. */
+static void test_found(void)
+{
+    static const char zeros[] = "{\"format\": \"openfsd airport\", \"version\": 1, \"elevation\": 0, \"icao\": \"ZZZZ\", \"runways\": "
+                                "[{\"ends\": [{\"name\": \"0009\", \"at\": [53, -6]}, {\"name\": \"0027\", \"at\": [53, -5.98]}]}]}";
+    static const char final[] = "{\"format\": \"openfsd scenario\", \"version\": 1, \"aircraft\": [{\"callsign\": \"EIN1\", \"type\": "
+                                "\"C172\", \"at\": {\"final\": \"00009\", \"distance\": 5}}]}";
+    sbx_apt a, b;
+    sbx_air s;
+    buf out;
+    size_t i, k;
+    unsigned seed;
+    T_CASE("leading zeros");
+    buf_init(&out, SBX_FILE_MAX);
+    T_EQ_INT(sbx_airport_read(slice_cstr(zeros), &a, NULL, NULL), 0);
+    T_ASSERT(a.ns == 1);
+    T_EQ_STR(a.ns ? a.s[0].name : "", "9");
+    T_EQ_STR(a.ns ? a.s[0].name2 : "", "27");
+    sbx_apt_free(&a);
+    T_EQ_INT(sbx_scenario_read(slice_cstr(final), &s, NULL, NULL), 0);
+    T_EQ_STR(s.n ? s.e[0].ac.at_name : "", "9");
+    sbx_air_free(&s);
+    T_CASE("an .apt of parts that lie on each other");
+    for (seed = 1; seed <= 60; seed++) {
+        unsigned r = seed * 2654435761u;
+        sbx_apt_init(&a);
+        for (i = 0; i < 12; i++) { /* zigzags over the same few places */
+            sbx_surface *x = sbx_apt_add(&a, SBX_TAXIWAY, i % 3 == 1 ? "M" : i % 3 ? "B" : "N", "");
+            T_ASSERT(x != NULL);
+            for (k = 0; x != NULL && k < 5; k++) {
+                sbx_pt p;
+                r = r * 1103515245u + 12345u;
+                p.lat = 53.42 + 0.0011 * (double)((r >> 16) % 4u);
+                p.lon = -6.27 + 0.0017 * (double)((r >> 20) % 4u);
+                T_EQ_INT(sbx_surface_insert(x, k, p), 0);
+            }
+        }
+        buf_reset(&out);
+        T_EQ_INT(sbx_apt_write(&a, &out, NULL), 0);
+        T_EQ_INT(sbx_apt_read(buf_slice(&out), &b, NULL), 0);
+        T_EQ_INT(sbx_apt_join(&b, -1), 0);
+        sbx_apt_free(&a);
+        sbx_apt_free(&b);
+    }
+    buf_free(&out);
+}
+
 /* The most points a surface can have, and one more. */
 static void test_most_points(void)
 {
@@ -899,6 +947,7 @@ void suite_sbx_native(void)
     test_unknown();
     test_details();
     test_left_open();
+    test_found();
     test_large();
     test_most_points();
     test_limits();
