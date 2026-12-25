@@ -533,12 +533,13 @@ int osw_free_name(char name[OA_SBX_NAME_MAX + 1u], int kind, const oa_sbx_file *
     memcpy(base, name, sizeof base);
     for (k = 2; k < 100; k++) {
         char end[8];
-        size_t room;
-        (void)snprintf(end, sizeof end, " (%d)", k);
-        room = OA_SBX_NAME_MAX - strlen(end);
-        if (strlen(base) > room)
-            base[room] = '\0';
-        (void)snprintf(name, OA_SBX_NAME_MAX + 1u, "%s%s", base, end);
+        size_t len, at = strlen(base);
+        (void)snprintf(end, sizeof end, " (%d)", k % 100);
+        len = strlen(end);
+        if (at > OA_SBX_NAME_MAX - len)
+            at = OA_SBX_NAME_MAX - len;
+        memcpy(name, base, at);
+        memcpy(name + at, end, len + 1u);
         have = in_library(name, kind, f, n);
         if (have == NULL || have->mine)
             return have != NULL;
