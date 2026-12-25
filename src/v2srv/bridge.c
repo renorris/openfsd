@@ -337,6 +337,7 @@ static void on_client_logout(void *ud, uint64_t id)
     v2s_fsdc *c = v2s_idmap_get(&v->fsdc, id);
     if (c == NULL)
         return;
+    v2s_sbx_left(v, id);
     v2s_idmap_del(&v->fsdc, id, c);
     if (c->slot != WORLD_NONE)
         world_remove(v->wd, c->slot, V2_UNBIND_LOGOFF);
@@ -435,6 +436,8 @@ static void on_client_position(void *ud, uint64_t id, slice line)
         world_scope sc;
         world_scope_default(&sc, res.pos.facility, (uint32_t)res.pos.vis_range_nm * V2_NM_CM);
         world_set_scope(v->wd, c->slot, &sc);
+        c->nfreq = res.pos.nfreq;
+        memcpy(c->freq_khz, res.pos.freq_khz, sizeof c->freq_khz);
     }
     (void)client_state(v, c, e, &c->truth);
 }
@@ -442,7 +445,7 @@ static void on_client_position(void *ud, uint64_t id, slice line)
 /* A plaintext controller amended a v2 pilot's plan: FSD relayed the $AM
  * to every controller (v2 ones through their peers); the pilot's session
  * keeps the new plan and stores it. */
-static void on_peer_plan(void *ud, void *user, slice fields)
+static void on_peer_plan(void *ud, void *user, uint64_t by, slice fields)
 {
     v2s_sess *s = user;
     (void)ud;
@@ -452,7 +455,7 @@ static void on_peer_plan(void *ud, void *user, slice fields)
         return;
     v2s_fp_changed(s);
     if (s->virt != NULL) {
-        v2s_virtual_amended(s, 0);
+        v2s_virtual_amended(s, by);
         return;
     }
     /* The pilot's write allowance: a flood of amendments is stored at
@@ -463,6 +466,54 @@ static void on_peer_plan(void *ud, void *user, slice fields)
     } else {
         s->fp_store_due = 1;
     }
+}
+
+/* "@99997", "@22800&@99997": the frequencies. How many, 0: none. */
+static size_t freqs_of(slice to, uint32_t *khz, size_t cap)
+{
+    size_t i = 0, n = 0;
+    while (i < to.n) {
+        uint32_t v = 0;
+        size_t k;
+        if (to.p[i] == '&')
+            i++;
+        if (i >= to.n || to.p[i] != '@' || to.n - i < 6u || n == cap)
+            return 0;
+        for (k = 1; k <= 5u; k++) {
+            if (to.p[i + k] < '0' || to.p[i + k] > '9')
+                return 0;
+            v = v * 10u + (uint32_t)(to.p[i + k] - '0');
+        }
+        khz[n++] = 100000u + v;
+        i += 6u;
+        if (i < to.n && to.p[i] != '&')
+            return 0;
+    }
+    return n;
+}
+
+/* Text of a plaintext client that may be for the sweatbox. */
+static int on_client_text(void *ud, uint64_t id, slice to, slice text)
+{
+    v2srv *v = ud;
+    uint32_t khz[V2_MAX_FREQS];
+    size_t n = freqs_of(to, khz, V2_MAX_FREQS), i;
+    char b[2u * FSD_MAX_LINE];
+    slice u;
+    size_t k = 0;
+    if (v->sbx == NULL || text.n > FSD_MAX_LINE)
+        return 0;
+    for (i = 0; i < text.n; i++) { /* Latin-1 to UTF-8 */
+        unsigned char c = (unsigned char)text.p[i];
+        if (c >= 0x80) {
+            b[k++] = (char)(0xC0u | (c >> 6));
+            b[k++] = (char)(0x80u | (c & 0x3Fu));
+        } else {
+            b[k++] = c < 0x20 || c == 0x7F ? ' ' : (char)c;
+        }
+    }
+    u = slice_make(b, k);
+    return n > 0 ? v2s_sbx_radio(v, id, khz, n, u) : v2s_sbx_call(v, id, to, u);
 }
 
 static void add_existing(void *ctx, const fsd_online *o)
@@ -486,6 +537,7 @@ void v2s_bridge_init(v2srv *v)
     h.client_position = on_client_position;
     h.client_config = on_client_config;
     h.plan = on_peer_plan;
+    h.client_text = on_client_text;
     fsd_set_peer_hooks(v->fsd, &h);
     /* Plaintext clients already online (the v2 server started late). */
     fsd_each_online(v->fsd, add_existing, v);

@@ -83,6 +83,7 @@ static void serve_readyz(web *w, http_req *r)
     buf_putc(&b, ']');
     if (w->dep.v2) {
         v2srv_stats vs;
+        v2srv_sweatbox_stats sb;
         v2srv_get_stats(w->dep.v2, &vs);
         buf_puts(&b, ",\"v2\":{\"port\":");
         buf_put_u64(&b, v2srv_port(w->dep.v2));
@@ -105,6 +106,16 @@ static void serve_readyz(web *w, http_req *r)
         buf_puts(&b, ",\"resumes\":");
         buf_put_u64(&b, vs.resumes);
         buf_putc(&b, '}');
+        v2srv_get_sweatbox(w->dep.v2, 0, &sb);
+        if (sb.have) {
+            buf_puts(&b, ",\"sweatbox\":{\"enabled\":");
+            put_bool(&b, sb.on);
+            buf_puts(&b, ",\"sessions\":");
+            buf_put_u64(&b, sb.sessions);
+            buf_puts(&b, ",\"aircraft\":");
+            buf_put_u64(&b, sb.aircraft);
+            buf_putc(&b, '}');
+        }
     }
     buf_putc(&b, '}');
     http_respond_buf(r, rep.ready ? 200 : 503, "application/json", OPS_HEADERS, &b);
@@ -315,6 +326,39 @@ static void render_v2(web *w, buf *b)
     prom_gauge1(b, "openfsd_v2_receive_sockets", "UDP sockets the v2 port is read from.", v.rx_sockets);
 }
 
+static void render_sweatbox(web *w, buf *b)
+{
+    v2srv_sweatbox_stats s;
+    if (w->dep.v2 == NULL)
+        return;
+    v2srv_get_sweatbox(w->dep.v2, 1, &s);
+    if (!s.have)
+        return;
+    prom_gauge1(b, "openfsd_sweatbox_on", "1 while the sweatbox (training aircraft) is switched on.", s.on);
+    prom_gauge1(b, "openfsd_sweatbox_sessions", "Training sessions.", (double)s.sessions);
+    prom_gauge1(b, "openfsd_sweatbox_sessions_running", "Training sessions that are not paused.", (double)s.running);
+    prom_gauge1(b, "openfsd_sweatbox_aircraft", "Training aircraft on the network (not in openfsd_v2_sessions).",
+                (double)s.aircraft);
+    prom_gauge1(b, "openfsd_sweatbox_clients", "v2 clients of operators that follow the sweatbox.", (double)s.clients);
+    prom_gauge1(b, "openfsd_sweatbox_files", "Airports, scenarios and saved sessions in the library.", (double)s.files);
+    prom_gauge1(b, "openfsd_sweatbox_library_bytes", "Their size together.", (double)s.file_bytes);
+    prom_head(b, "openfsd_sweatbox_commands_total", "counter", "Commands of operators, by result.");
+    labeled(b, "openfsd_sweatbox_commands_total", "result", "ok", s.commands);
+    labeled(b, "openfsd_sweatbox_commands_total", "result", "refused", s.refused);
+    prom_head(b, "openfsd_sweatbox_uploads_total", "counter", "Files sent to the library, by result.");
+    labeled(b, "openfsd_sweatbox_uploads_total", "result", "ok", s.uploads);
+    labeled(b, "openfsd_sweatbox_uploads_total", "result", "refused", s.uploads_refused);
+    prom_counter1(b, "openfsd_sweatbox_steps_total", "Steps of 200 ms done, all sessions together.", s.steps);
+    prom_head(b, "openfsd_sweatbox_dropped_seconds_total", "counter",
+              "Simulated time left out because the server was too busy to keep up.");
+    prom_f64(b, "openfsd_sweatbox_dropped_seconds_total", NULL, (double)s.late_ms / 1000.0);
+    prom_head(b, "openfsd_sweatbox_busy_seconds_total", "counter", "Loop time of all steps so far.");
+    prom_f64(b, "openfsd_sweatbox_busy_seconds_total", NULL, s.busy_ms / 1000.0);
+    prom_gauge1(b, "openfsd_sweatbox_step_seconds", "Loop time of the last tick's steps, all sessions together.",
+                s.step_ms / 1000.0);
+    prom_gauge1(b, "openfsd_sweatbox_step_max_seconds", "Longest since the last scrape.", s.step_ms_max / 1000.0);
+}
+
 static void render_http(web *w, buf *b)
 {
     http_stats hs;
@@ -380,6 +424,7 @@ static void serve_metrics(web *w, http_req *r)
     prom_counter1(&b, "openfsd_worker_jobs_total", "Jobs the workers finished.", ws.completed);
     render_fsd(w, &b);
     render_v2(w, &b);
+    render_sweatbox(w, &b);
     render_http(w, &b);
     render_backup(w, &b);
     if (w->dep.metar_metrics)
