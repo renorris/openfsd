@@ -78,7 +78,7 @@ static void find_near(const net *g, const by_y *o, size_t at, nearest *r)
                 break;
             if (g->surf[q] == g->surf[i] || !paved(&g->apt->s[g->surf[q]]) || fabs(g->p[q].x - g->p[i].x) > SBX_JOIN_FT)
                 continue;
-            ft = xy_dist(g->p[i], g->p[q]);
+            ft = sbx_xy_dist(g->p[i], g->p[q]);
             if (ft > SBX_JOIN_FT)
                 continue;
             for (k = 0; k < r->n && r->surf[k] != g->surf[q]; k++)
@@ -176,12 +176,14 @@ out:
 int net_make(net *g, const sbx_apt *a)
 {
     size_t i, j, n = 0;
+    sbx_pt o;
     memset(g, 0, sizeof *g);
     g->apt = a;
     for (i = 0; i < a->ns; i++)
         n += a->s[i].npt;
-    if (sbx_apt_centre(a, &g->o) != 0)
-        g->o.lat = g->o.lon = 0.0;
+    if (sbx_apt_centre(a, &o) != 0)
+        o.lat = o.lon = 0.0;
+    sbx_plane_init(&g->pl, o);
     g->np = n;
     g->p = malloc((n + 1) * sizeof *g->p);
     g->surf = malloc((n + 1) * sizeof *g->surf);
@@ -205,7 +207,7 @@ int net_make(net *g, const sbx_apt *a)
                     break;
                 }
         for (j = 0; j < s->npt; j++) {
-            g->p[n] = to_xy(g->o, s->pt[j]);
+            g->p[n] = sbx_to_xy(&g->pl, s->pt[j]);
             g->surf[n] = (int)i;
             g->hpos[n] = g->hcount[g->head[i]]++;
             n++;
@@ -215,7 +217,7 @@ int net_make(net *g, const sbx_apt *a)
             r->surf = (int)i;
             r->a = g->p[g->first[i]];
             r->b = g->p[n - 1];
-            r->len = xy_dist(r->a, r->b);
+            r->len = sbx_xy_dist(r->a, r->b);
             r->course = xy_bearing(r->a, r->b);
             r->half = s->width_ft >= 20.0 && s->width_ft <= 500.0 ? s->width_ft / 2.0 : 75.0;
             r->disp[0] = s->have_displaced ? clampd(s->displaced_ft[0], 0.0, r->len * 0.8) : 0.0;
@@ -263,7 +265,7 @@ int rw_view(const net *g, int surf, int end, rwview *v)
     v->surf = surf;
     v->end = end ? 1 : 0;
     v->o = end ? r->b : r->a;
-    v->course = end ? norm360(r->course + 180.0) : r->course;
+    v->course = end ? sbx_norm360(r->course + 180.0) : r->course;
     v->len = r->len;
     v->thr = r->disp[v->end];
     v->half = r->half;
@@ -337,9 +339,10 @@ size_t net_exits(const net *g, const rwview *rv, rw_exit *out, size_t cap)
                 e.surf = s;
                 e.side = w > 0.0 ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT;
                 e.u = rw_u(rv, g->p[j]);
-                turn = fabs(turn_to(rv->course, xy_bearing(g->p[j], g->p[q])));
+                turn = fabs(sbx_angle(rv->course, xy_bearing(g->p[j], g->p[q])));
                 if (turn > 150.0)
                     continue;
+                e.turn = turn;
                 r = corner_radius(turn, 60.0);
                 e.lead = fmin(r * tan(turn * 0.5 * RAD), 700.0);
                 e.v = sqrt(r * 4.5);

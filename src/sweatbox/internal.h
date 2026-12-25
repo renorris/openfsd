@@ -3,7 +3,7 @@
 
 /* Inside the simulation (sim.h). Not for other modules.
  *
- *   geom.c     a flat map of the airport in feet, turns of a given radius
+ *   dubins.c   turns of a given radius on the flat map of the airport
  *   net.c      where surfaces meet, and the way a taxi instruction means
  *   way.c      the line an aircraft drives along: turns, speeds, holds
  *   ground.c   driving: taxi, spacing, takeoff roll, landing roll, exits
@@ -25,6 +25,7 @@
 #define OPENFSD_SWEATBOX_INTERNAL_H
 
 #include "sweatbox/cmd.h"
+#include "sweatbox/geom.h"
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
 
@@ -32,29 +33,21 @@
 #define PI 3.14159265358979323846
 #define RAD (PI / 180.0)
 #define NM_FT 6076.1155
-#define DEG_FT (60.0 * NM_FT)
 #define KT 1.6878099      /* ft/s in a knot */
 #define G_FT 32.174
 
-/* ---- geom.c --------------------------------------------------------------- */
+/* ---- dubins.c ------------------------------------------------------------- */
 
-typedef struct {
-    double x, y;          /* feet east and north of the origin */
-} xy;
+typedef sbx_xy xy;        /* feet east and north of the middle of the airport: geom.h */
 
 typedef struct {
     xy p;
     double h;             /* true heading */
 } pose;
 
-xy to_xy(sbx_pt o, sbx_pt p);
-sbx_pt to_pt(sbx_pt o, xy p);
 xy xy_dir(double h);                      /* one foot in that direction */
 xy xy_go(xy p, double h, double ft);
-double xy_dist(xy a, xy b);
 double xy_bearing(xy a, xy b);
-double norm360(double d);
-double turn_to(double from, double to);   /* -180 < x <= 180 */
 double clampd(double v, double lo, double hi);
 /* Nearest place on a-b: distance, and how far along it (0..1). */
 double seg_dist(xy p, xy a, xy b, double *t);
@@ -89,7 +82,7 @@ typedef struct {          /* a runway as it is driven and flown */
 
 typedef struct {
     const sbx_apt *apt;   /* not owned */
-    sbx_pt o;             /* origin of the flat map */
+    sbx_plane pl;         /* the flat map */
     size_t np;
     xy *p;                /* the points of all surfaces, one after the other */
     int *surf;            /* whose each is */
@@ -195,6 +188,7 @@ typedef struct {
     double u;             /* where the taxiway meets the runway */
     double v;             /* ft/s in the turn */
     double lead;          /* feet before `u` where the turn begins */
+    double turn;          /* degrees */
 } rw_exit;
 size_t net_exits(const net *g, const rwview *rv, rw_exit *out, size_t cap); /* by u */
 
@@ -215,6 +209,7 @@ typedef struct {
     unsigned held;        /* bit i: way->hold[i] still holds */
     int stop;             /* told to hold position */
     int surf;             /* on, or -1 */
+    int at_park;          /* the parking space it stands on, or -1 */
     int line_up;          /* told to go into position */
     int no_stop;          /* go on when clear of the runway */
     uint32_t pass;        /* overtakes that aircraft */
@@ -228,6 +223,7 @@ typedef struct {
     int rw_surf, rw_end;  /* departing from or landing on, or -1 */
     double roll_acc;      /* takeoff: ft/s2 */
     double dep_hdg;       /* true, < 0: runway heading */
+    double dep_alt;       /* told before it was airborne, < 0: the airport's */
     int exit_side;        /* SBX_TURNOFF_*, 0: the runway's */
     int lahso;            /* hold short of this runway's surface after landing, or -1 */
     int waiting_go;       /* stop and go without a time */
@@ -246,8 +242,10 @@ typedef struct {
     double path_s;
     int man;
     int man_dir;
-    double man_left;      /* degrees of the turn to go; S-turns: seconds of this piece */
-    int man_n, man_i;     /* S-turns: how many, which piece */
+    double man_left;      /* degrees of the turn to go */
+    double man_hdg, man_alt; /* a 360: heading to resume, altitude meanwhile */
+    int man_n;            /* 360s, S-turns: how many still */
+    double man_x, man_len; /* S-turns: where along the runway they began, feet for each */
     /* pattern */
     int leg;              /* the leg it is on or entering: SBX_ST_UPWIND.. */
     int turning;          /* 1: in the turn to `leg` */
@@ -257,9 +255,8 @@ typedef struct {
     double u_cross, w_down, u_base; /* where the legs are, in the runway's frame */
     int extend, turn_now, want_270, short_app;
     int midfield;         /* reported */
-    double final_nm;      /* longest straight part of the final it was planned for */
     int going_around;
-    double gen_gap_s;
+    double enter_s;       /* seconds since the way into the pattern was worked out */
     /* transponder */
     double ident_s;
     int counted;          /* bit 0: its landing is counted, bit 1: its takeoff */
@@ -273,6 +270,7 @@ typedef struct {          /* a scenario aircraft still to come: never changes */
 
 typedef struct {
     uint32_t at_ms;
+    int told;             /* that its place is taken */
     waitdef *def;         /* counted */
 } waiting;
 
@@ -295,12 +293,18 @@ typedef struct {
     uint64_t rng;
     uint32_t ms;
     int paused;
-    int delete_parked, spacing, reports, approach;
+    int delete_parked, spacing, reports;
+    char airline[4];      /* `setairline`: airliners added get it, "" the airport's lists */
     unsigned arrivals, departures;
 } state;
 
+/* A state put away: the same, without the unused room in the texts. */
 #define SNAP_MS 10000u
 #define SNAPS (SBX_REWIND_S * 1000u / SNAP_MS + 1u)
+typedef struct {
+    state st;             /* a, w and l are in mem */
+    unsigned char *mem;
+} snap;
 
 struct sbx_sim {
     sbx_sim_config cfg;
@@ -309,8 +313,8 @@ struct sbx_sim {
     net g;
     state st;
     uint32_t next_id;
-    state snap[SNAPS];
-    size_t nsnap, snap0;  /* a ring: snap0 is the oldest */
+    snap ring[SNAPS];
+    size_t nsnap, snap0;  /* snap0 is the oldest */
     int depth;            /* commands inside commands */
 };
 
@@ -330,8 +334,12 @@ void sim_report(sbx_sim *s, const ac *c, const char *fmt, ...)
 #endif
     ;                                    /* a pilot's, when they report */
 uint32_t sim_random(sbx_sim *s, uint32_t n);  /* 0 .. n - 1 */
+int sim_emit(sbx_sim *s, int kind, uint32_t id, uint32_t khz, const char *text);
+void sim_step(sbx_sim *s);               /* paused or not */
+int sim_surface_at(const sbx_sim *s, xy p, double within, int kind); /* the nearest one, kind 0: any but holds; or -1 */
+int sim_later(sbx_sim *s, uint32_t id, uint32_t at_ms, const char *line); /* 0, or -1: too many */
+int sim_wait_for(sbx_sim *s, waitdef *d, uint32_t at_ms); /* takes the reference; 0 or -1 */
 void state_clear(state *st);
-int state_copy(state *dst, const state *src); /* dst uninitialised */
 void ac_set_type(ac *c, const char *type, char engine, char weight);
 void ac_init(sbx_sim *s, ac *c);         /* nothing told, nowhere */
 void ac_place(sbx_sim *s, ac *c, sbx_pt pos, double alt_ft, double hdg_true, double kt);
@@ -340,6 +348,7 @@ double sim_field(const sbx_sim *s);
 double to_mag(const sbx_sim *s, double true_deg); /* 1..360 */
 double to_true(const sbx_sim *s, double mag_deg);
 void snaps_clear(sbx_sim *s);
+#define FAR_FT (600.0 * NM_FT)           /* nobody comes back from there */
 void copy_str(char *dst, size_t cap, const char *src);
 void copy_upper(char *dst, size_t cap, const char *src);
 char upper(char c);
@@ -360,6 +369,7 @@ void ground_touchdown(sbx_sim *s, ac *c);
 void ground_make_req(const sbx_sim *s, const ac *c, wayreq *r);
 int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap);
 void ground_begin_roll(sbx_sim *s, ac *c);
+void ground_parked(sbx_sim *s, ac *c, int park); /* arrived there */
 int ground_rolling_view(const sbx_sim *s, const ac *c, rwview *v); /* its runway: 0 or -1 */
 
 /* ---- fly.c ---------------------------------------------------------------- */
@@ -370,11 +380,15 @@ void fly_heading(ac *c, double true_deg, int dir);
 double bank_limit(const ac *c, double rate_dps);
 double turn_radius_air(const ac *c, double kt, double part); /* with that part of its usual bank */
 double fly_line(const ac *c, xy at, double course); /* bank to get onto a line and along it */
+double fly_point(const ac *c, xy to);    /* bank to pass over a point ahead */
+double look_ft(const ac *c);             /* how far ahead that point is */
+double roll_rate(const ac *c);           /* degrees a second */
+double turn_lead_ft(const ac *c, double kt, double part); /* before a corner of 90 degrees the turn begins */
 double fly_to_heading(const ac *c, double hdg, int dir, double bank_max);
 void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, double va_max);
 double vs_for_alt(const ac *c, double alt);
 void fly_direct(ac *c, xy to);
-int fly_spot(sbx_sim *s, ac *c, int parking, xy to);
+void fly_spot(sbx_sim *s, ac *c, int parking, xy to);
 void fly_lift(sbx_sim *s, ac *c, double hdg_true);
 double initial_climb(const sbx_sim *s, const ac *c);
 double speed_limits(const ac *c, double kt);
@@ -387,6 +401,13 @@ typedef struct {
     double va;            /* most vertical acceleration, ft/s2 */
 } want;
 void pattern_step(sbx_sim *s, ac *c, want *w);
+void pattern_path(sbx_sim *s, ac *c, want *w);    /* on the way into it (NAV_PATH) */
+int pattern_app(sbx_sim *s, ac *c, const rwview *rv); /* on this heading if that leads there: 1; else 0 */
+void pattern_resize(sbx_sim *s, ac *c);           /* the legs still to come, after `ps` */
+void pattern_leave(ac *c);                        /* no longer in it, nor landing */
+int pattern_s_turns(sbx_sim *s, ac *c, int dir, int n); /* 0, or -1: not enough distance */
+void fly_360(sbx_sim *s, ac *c, int dir, int n);
+double glide_ft(double dtg, double aim);          /* height above the field that far from the threshold */
 int pattern_enter(sbx_sim *s, ac *c, const rwview *rv, int side, int leg); /* fly there and go on from it */
 void pattern_final_from(sbx_sim *s, ac *c, const rwview *rv);              /* established on final where it is */
 void pattern_climb_out(sbx_sim *s, ac *c);        /* airborne from the runway, or going around */
@@ -397,17 +418,21 @@ int in_pattern(const ac *c);
 int on_final(const ac *c);
 double final_speed(const ac *c, double nm);       /* what it flies that far out */
 double aim_ft(const rwview *rv, const sbx_type *t); /* from the threshold to where the glide path ends */
-double s_turn_nm(const ac *c);
+
+/* ---- obey.c --------------------------------------------------------------- */
+
+/* The next word of a line, "" at the end. Returns what follows it. */
+const char *next_word(const char *p, char *out, size_t cap);
+int word_num(const char *w, double min, double max, double *out); /* 0 or -1 */
 
 /* ---- gen.c ---------------------------------------------------------------- */
 
 int gen_add(sbx_sim *s, const char *args, char *text, size_t cap);
 int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
-int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id);
+int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id); /* err: also what did not work of it */
 int callsign_ok(sbx_sim *s, const char *cs);      /* well formed and nobody has it */
 void gen_waiting(sbx_sim *s);                     /* those whose time has come */
 void waitdef_drop(waitdef *d);
-int parking_free(const sbx_sim *s, int surf);
 
 #endif

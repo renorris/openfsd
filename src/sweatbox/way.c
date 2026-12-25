@@ -51,7 +51,7 @@ static int runway_name(const char *s)
 }
 
 /* The next word in capitals; 0 at the end, -1 too long to be a name. */
-static int next_word(const char **p, char out[SBX_NAME_MAX + 2])
+static int path_word(const char **p, char out[SBX_NAME_MAX + 2])
 {
     size_t n = 0;
     int longer = 0;
@@ -122,7 +122,7 @@ static int read_words(const net *g, const char *path, words *out, char *err, siz
     char w[SBX_NAME_MAX + 2];
     int hold = 0, rc;
     out->n = out->nhs = 0;
-    while ((rc = next_word(&path, w)) != 0) {
+    while ((rc = path_word(&path, w)) != 0) {
         step st;
         if (rc < 0) {
             snprintf(err, cap, "Unknown step in taxi route: %s", w);
@@ -317,7 +317,7 @@ static int layer_spread(const net *g, layer *l, const rwview *ahead)
         if (p + 1 < g->first[s + 1])
             nb[m++] = p + 1;
         for (k = 0; k < m; k++) {
-            double d = t.d + xy_dist(g->p[p], g->p[nb[k]]);
+            double d = t.d + sbx_xy_dist(g->p[p], g->p[nb[k]]);
             if (ahead != NULL && rw_u(ahead, g->p[nb[k]]) < rw_u(ahead, g->p[p]))
                 continue; /* it is rolling: not back */
             q = g->hpos[nb[k]];
@@ -394,7 +394,7 @@ static int passes_hold(const net *g, const layer *l, uint32_t p, const words *w)
         unsigned k;
         size_t e;
         for (k = 0; k < w->nhs; k++) {
-            if (w->hs[k].kind == SBX_HOLD && xy_dist(g->p[p], g->p[g->first[w->hs[k].surf]]) < 200.0)
+            if (w->hs[k].kind == SBX_HOLD && sbx_xy_dist(g->p[p], g->p[g->first[w->hs[k].surf]]) < 200.0)
                 return 1;
             for (e = g->lat[p]; e < g->lat[p + 1]; e++)
                 if (g->head[g->surf[g->link[e].to]] == w->hs[k].surf)
@@ -449,9 +449,9 @@ static int find_way(const net *g, const wayreq *r, const words *w, search *s, ch
         umin = rw_u(&rv, r->from.p);
     for (k = 0; k < 2; k++) {
         uint32_t p = s->from.a + k, q = g->hpos[p];
-        double along = xy_dist(s->from.q, g->p[p]), d = 3.0 * s->from.off + along;
+        double along = sbx_xy_dist(s->from.q, g->p[p]), d = 3.0 * s->from.off + along;
         if (r->surf >= 0 && !r->parked && !r->any_heading && along > 1.0 &&
-            fabs(turn_to(r->from.h, xy_bearing(s->from.q, g->p[p]))) > 100.0) {
+            fabs(sbx_angle(r->from.h, xy_bearing(s->from.q, g->p[p]))) > 100.0) {
             if (rolling)
                 continue;
             d += 1500.0; /* turning round on a taxiway only if nothing else leads there */
@@ -533,8 +533,8 @@ static int find_way(const net *g, const wayreq *r, const words *w, search *s, ch
                 return 0;
             }
             b = s->to.a + 1;
-            da = l->d[g->hpos[s->to.a]] + xy_dist(g->p[s->to.a], s->to.q);
-            db = l->d[g->hpos[b]] + xy_dist(g->p[b], s->to.q);
+            da = l->d[g->hpos[s->to.a]] + sbx_xy_dist(g->p[s->to.a], s->to.q);
+            db = l->d[g->hpos[b]] + sbx_xy_dist(g->p[b], s->to.q);
             s->end = da <= db ? s->to.a : b;
             if (l->d[g->hpos[s->end]] >= FAR) {
                 snprintf(err, cap, "%s cannot be reached from there.", last->name);
@@ -587,19 +587,19 @@ static void search_free(search *s)
 static xy meeting(const xy *before, xy i, xy j, const xy *after)
 {
     xy m;
-    if (xy_dist(i, j) < 0.5)
+    if (sbx_xy_dist(i, j) < 0.5)
         return j;
     m.x = (i.x + j.x) / 2.0;
     m.y = (i.y + j.y) / 2.0;
-    if (before != NULL && after != NULL && xy_dist(*before, i) > 1.0 && xy_dist(j, *after) > 1.0) {
-        double h1 = xy_bearing(*before, i), h2 = xy_bearing(j, *after), t = fabs(turn_to(h1, h2));
+    if (before != NULL && after != NULL && sbx_xy_dist(*before, i) > 1.0 && sbx_xy_dist(j, *after) > 1.0) {
+        double h1 = xy_bearing(*before, i), h2 = xy_bearing(j, *after), t = fabs(sbx_angle(h1, h2));
         if (t > 15.0 && t < 165.0) {
             xy a0 = xy_go(i, h1, -400.0), a1 = xy_go(i, h1, 400.0), b0 = xy_go(j, h2, -400.0), b1 = xy_go(j, h2, 400.0), c;
             double k;
             if (seg_cross(a0, a1, b0, b1, &k)) {
                 c.x = a0.x + k * (a1.x - a0.x);
                 c.y = a0.y + k * (a1.y - a0.y);
-                if (xy_dist(c, i) < 150.0 && xy_dist(c, j) < 150.0)
+                if (sbx_xy_dist(c, i) < 150.0 && sbx_xy_dist(c, j) < 150.0)
                     return c;
             }
         }
@@ -682,7 +682,7 @@ static void curve_add(curve *c, xy p, double h, double v, int surf)
 {
     if (c->err)
         return;
-    if (c->n > 0 && xy_dist(c->p[c->n - 1].p, p) < 0.05) { /* the same place: what follows counts */
+    if (c->n > 0 && sbx_xy_dist(c->p[c->n - 1].p, p) < 0.05) { /* the same place: what follows counts */
         c->p[c->n - 1].v = v;
         c->p[c->n - 1].surf = surf;
         c->p[c->n - 1].h = h;
@@ -764,7 +764,7 @@ static void tidy(corners *c, double least)
     int again = 1, rounds = 0;
     /* points on top of each other, and spikes */
     for (i = 1; i < c->n;) {
-        if (xy_dist(c->v[i - 1].p, c->v[i].p) < 3.0) {
+        if (sbx_xy_dist(c->v[i - 1].p, c->v[i].p) < 3.0) {
             c->v[i - 1].surf = c->v[i].surf;
             memmove(&c->v[i], &c->v[i + 1], (c->n - i - 1) * sizeof c->v[0]);
             c->n--;
@@ -774,8 +774,8 @@ static void tidy(corners *c, double least)
     while (again && rounds++ < 200) {
         again = 0;
         for (i = 1; i + 1 < c->n; i++) {
-            double la = xy_dist(c->v[i - 1].p, c->v[i].p), lb = xy_dist(c->v[i].p, c->v[i + 1].p);
-            double t = fabs(turn_to(xy_bearing(c->v[i - 1].p, c->v[i].p), xy_bearing(c->v[i].p, c->v[i + 1].p)));
+            double la = sbx_xy_dist(c->v[i - 1].p, c->v[i].p), lb = sbx_xy_dist(c->v[i].p, c->v[i + 1].p);
+            double t = fabs(sbx_angle(xy_bearing(c->v[i - 1].p, c->v[i].p), xy_bearing(c->v[i].p, c->v[i + 1].p)));
             if (t > 160.0 && (la < 150.0 || lb < 150.0) && c->n > 3) {
                 c->v[i - 1].surf = c->v[i].surf;
                 memmove(&c->v[i], &c->v[i + 1], (c->n - i - 1) * sizeof c->v[0]);
@@ -790,13 +790,13 @@ static void tidy(corners *c, double least)
             corner *a = &c->v[i - 1];
             double h1, h2, h3, t1, t2, k;
             xy m;
-            if (xy_dist(a[1].p, a[2].p) >= least)
+            if (sbx_xy_dist(a[1].p, a[2].p) >= least)
                 continue;
             h1 = xy_bearing(a[0].p, a[1].p);
             h2 = xy_bearing(a[1].p, a[2].p);
             h3 = xy_bearing(a[2].p, a[3].p);
-            t1 = turn_to(h1, h2);
-            t2 = turn_to(h2, h3);
+            t1 = sbx_angle(h1, h2);
+            t2 = sbx_angle(h2, h3);
             if (fabs(t1) + fabs(t2) < 25.0)
                 continue; /* a bend that is easy to follow */
             m.x = (a[1].p.x + a[2].p.x) / 2.0;
@@ -816,54 +816,107 @@ static void tidy(corners *c, double least)
             break;
         }
     }
+    /* a turn right before the end */
+    while (c->n > 2 && sbx_xy_dist(c->v[c->n - 2].p, c->v[c->n - 1].p) < 0.6 * least &&
+           fabs(sbx_angle(xy_bearing(c->v[c->n - 3].p, c->v[c->n - 2].p), xy_bearing(c->v[c->n - 2].p, c->v[c->n - 1].p))) > 10.0) {
+        if (c->v[c->n - 1].surf < 0)
+            c->v[c->n - 2] = c->v[c->n - 1]; /* a stand: it has to be there */
+        c->n--;
+    }
+}
+
+/* A corner too sharp for the usual arc: the best way round with the tightest
+ * turn, a little wide before it, a little wide after it. room: feet of both
+ * pieces it may use. Leaves in *after how far beyond the corner it ends. */
+static dubins sharp_corner(const manners *m, xy turn, double h1, double h2, double room, double *after)
+{
+    dubins best, d;
+    double cost = FAR;
+    int i, j, k;
+    xy before = xy_go(turn, h1, -1e4), beyond = xy_go(turn, h2, 1e4);
+    memset(&best, 0, sizeof best);
+    for (i = 0; i <= 6; i++)
+        for (j = 0; j <= 6; j++) {
+            pose from, to;
+            double off = 0.0, q;
+            from.p = xy_go(turn, h1, -room * i / 6.0);
+            from.h = h1;
+            to.p = xy_go(turn, h2, room * j / 6.0);
+            to.h = h2;
+            dubins_plan(from, to, m->radius, &d);
+            for (k = 1; k < 8; k++) {
+                xy p = dubins_at(&d, d.total * k / 8.0).p;
+                off = fmax(off, fmin(seg_dist(p, before, turn, NULL), seg_dist(p, turn, beyond, NULL)));
+            }
+            q = 3.0 * off + (d.a1 + d.a2) * RAD * m->radius + 0.2 * room * (i + j) / 6.0;
+            if (q < cost) {
+                cost = q;
+                best = d;
+                *after = room * j / 6.0;
+            }
+        }
+    return best;
 }
 
 /* The driven line along corners. */
 static void curve_corners(curve *c, const corners *k, const manners *m)
 {
     size_t i;
-    double *t; /* how far before and after each corner its arc begins and ends */
+    double *t;              /* how far before and after each corner its turn may reach */
+    double *least;          /* ...and must, or it is tighter than the aircraft can turn */
+    unsigned char *sharp;
     if (k->n < 2) {
         if (k->n == 1)
             curve_add(c, k->v[0].p, 0.0, m->most, k->v[0].surf);
         return;
     }
     t = calloc(k->n + 1, sizeof *t);
-    if (t == NULL) {
+    least = calloc(k->n + 1, sizeof *least);
+    sharp = calloc(k->n + 1, 1);
+    if (t == NULL || least == NULL || sharp == NULL) {
+        free(t);
+        free(least);
+        free(sharp);
         c->err = 1;
         return;
     }
     for (i = 1; i + 1 < k->n; i++) {
-        double a = fabs(turn_to(xy_bearing(k->v[i - 1].p, k->v[i].p), xy_bearing(k->v[i].p, k->v[i + 1].p)));
-        if (a > 0.05 && a <= 150.0)
+        double a = fabs(sbx_angle(xy_bearing(k->v[i - 1].p, k->v[i].p), xy_bearing(k->v[i].p, k->v[i + 1].p)));
+        if (a <= 0.05)
+            continue;
+        least[i] = m->radius * tan(fmin(a, 100.0) * 0.5 * RAD);
+        if (a > 150.0 || corner_radius(a, m->cut) < 0.9 * m->radius) {
+            sharp[i] = 1;
+            t[i] = m->radius * fmin(3.0, tan(fmin(a, 150.0) * 0.5 * RAD));
+        } else
             t[i] = corner_radius(a, m->cut) * tan(a * 0.5 * RAD);
     }
     for (i = 0; i + 1 < k->n; i++) {
-        double l = xy_dist(k->v[i].p, k->v[i + 1].p), sum = t[i] + t[i + 1];
+        double l = sbx_xy_dist(k->v[i].p, k->v[i + 1].p), sum = t[i] + t[i + 1];
         if (sum > l) {
-            /* share the piece; nearly straight corners give way first */
-            double q = l / sum;
-            t[i] *= q;
-            t[i + 1] *= q;
+            /* both turn on this piece: what each needs at least, then the rest as each would like */
+            double n1 = fmin(t[i], least[i]), n2 = fmin(t[i + 1], least[i + 1]);
+            if (n1 + n2 >= l) {
+                t[i] = n1 * l / (n1 + n2);
+                t[i + 1] = n2 * l / (n1 + n2);
+            } else {
+                double q = (l - n1 - n2) / (sum - n1 - n2);
+                t[i] = n1 + (t[i] - n1) * q;
+                t[i + 1] = n2 + (t[i + 1] - n2) * q;
+            }
         }
     }
     curve_add(c, k->v[0].p, xy_bearing(k->v[0].p, k->v[1].p), m->most, k->v[0].surf);
     for (i = 1; i + 1 < k->n; i++) {
         double h1 = xy_bearing(k->v[i - 1].p, k->v[i].p), h2 = xy_bearing(k->v[i].p, k->v[i + 1].p);
-        double a = turn_to(h1, h2);
+        double a = sbx_angle(h1, h2);
         if (fabs(a) <= 0.05) {
             curve_add(c, k->v[i].p, h2, m->most, k->v[i].surf);
-        } else if (fabs(a) > 150.0) {
-            /* round: past the corner and back onto the line */
-            double l = xy_dist(k->v[i].p, k->v[i + 1].p);
-            dubins d;
-            pose from, to;
-            from.p = k->v[i].p;
-            from.h = h1;
-            to.p = xy_go(k->v[i].p, h2, fmin(2.0 * m->radius, l * 0.8));
-            to.h = h2;
-            dubins_plan(from, to, m->radius, &d);
+        } else if (sharp[i]) {
+            double after = 0.0;
+            dubins d = sharp_corner(m, k->v[i].p, h1, h2, t[i], &after);
             curve_dubins(c, &d, m->side, m->most, k->v[i].surf);
+            curve_add(c, xy_go(k->v[i].p, h2, after), h2, m->most, k->v[i].surf);
         } else if (t[i] > 0.0) {
             double r = t[i] / tan(fabs(a) * 0.5 * RAD), v = turn_speed(r, m->side, m->most);
             pose q;
@@ -876,6 +929,8 @@ static void curve_corners(curve *c, const corners *k, const manners *m)
     }
     curve_add(c, k->v[k->n - 1].p, xy_bearing(k->v[k->n - 2].p, k->v[k->n - 1].p), m->most, k->v[k->n - 1].surf);
     free(t);
+    free(least);
+    free(sharp);
 }
 
 static void curve_measure(curve *c)
@@ -884,7 +939,7 @@ static void curve_measure(curve *c)
     double s = 0.0;
     for (i = 0; i < c->n; i++) {
         if (i > 0)
-            s += xy_dist(c->p[i - 1].p, c->p[i].p);
+            s += sbx_xy_dist(c->p[i - 1].p, c->p[i].p);
         c->p[i].s = s;
     }
 }
@@ -907,7 +962,7 @@ static pose curve_at(const curve *c, double s, size_t *seg)
     k = l > 0.0 ? clampd((s - c->p[i].s) / l, 0.0, 1.0) : 0.0;
     q.p.x = c->p[i].p.x + k * (c->p[i + 1].p.x - c->p[i].p.x);
     q.p.y = c->p[i].p.y + k * (c->p[i + 1].p.y - c->p[i].p.y);
-    q.h = norm360(c->p[i].h + k * turn_to(c->p[i].h, c->p[i + 1].h));
+    q.h = sbx_norm360(c->p[i].h + k * sbx_angle(c->p[i].h, c->p[i + 1].h));
     return q;
 }
 
@@ -1041,7 +1096,7 @@ static double drawn_hold(const net *g, const way *w, int rw, double s, double ha
             sbx_apt_find(g->apt, SBX_RUNWAY, h->hold_runway, NULL) != rw)
             continue;
         for (q = s; q > fmax(w->back, s - 2500.0); q -= 2.0) {
-            double e = xy_dist(nose_at(w, q, half, &wi), g->p[g->first[i]]);
+            double e = sbx_xy_dist(nose_at(w, q, half, &wi), g->p[g->first[i]]);
             if (e < d) {
                 d = e;
                 at = q;
@@ -1060,7 +1115,7 @@ static double drawn_hold(const net *g, const way *w, int rw, double s, double ha
 
 static double hold_place(const net *g, const way *w, int head, double s, const sbx_type *t)
 {
-    double half = t->length_ft / 2.0, q, want, best = -1.0, at = s;
+    double half = t->length_ft / 2.0, q, clear, best = -1.0, at = s;
     int runway = g->apt->s[head].kind == SBX_RUNWAY;
     size_t wi = 0;
     if (runway) {
@@ -1068,10 +1123,10 @@ static double hold_place(const net *g, const way *w, int head, double s, const s
         if (q >= 0.0)
             return q;
     }
-    want = runway ? HOLD_RUNWAY_FT : hold_taxiway_ft(t);
+    clear = runway ? HOLD_RUNWAY_FT : hold_taxiway_ft(t);
     for (q = s; q >= w->back; q -= 3.0) {
         double d = group_dist(g, head, nose_at(w, q, half, &wi));
-        if (d >= want)
+        if (d >= clear)
             return q;
         if (d > best + 0.5) {
             best = d;
@@ -1114,7 +1169,7 @@ static void place_holds(const net *g, way *w, const words *k, const sbx_type *t)
             xy p = g->p[g->first[h->surf]];
             at = -1.0;
             for (q = w->back; q <= w->len; q += dq) {
-                double e = xy_dist(nose_at(w, q, half, &wi), p);
+                double e = sbx_xy_dist(nose_at(w, q, half, &wi), p);
                 if (e < d) {
                     d = e;
                     at = q;
@@ -1205,7 +1260,7 @@ void way_at(const way *w, double s, size_t *i, waypt *out)
     *out = *a;
     out->p.x = a->p.x + f * (b->p.x - a->p.x);
     out->p.y = a->p.y + f * (b->p.y - a->p.y);
-    out->h = norm360(a->h + f * turn_to(a->h, b->h));
+    out->h = sbx_norm360(a->h + f * sbx_angle(a->h, b->h));
     out->s = s;
 }
 
@@ -1231,7 +1286,7 @@ static int finish(way *w, curve *c)
     c->n = c->cap = 0;
     w->p[0].s = 0.0;
     for (i = 1; i < w->n; i++)
-        w->p[i].s = w->p[i - 1].s + xy_dist(w->p[i - 1].p, w->p[i].p);
+        w->p[i].s = w->p[i - 1].s + sbx_xy_dist(w->p[i - 1].p, w->p[i].p);
     w->len = w->p[w->n - 1].s;
     w->p[w->n - 1].e = 0.0;
     for (i = w->n - 1; i-- > 0;) {
@@ -1253,7 +1308,7 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
 {
     const wayreq *r = &w->req;
     pose first = curve_at(d, 0.0, NULL);
-    double off = xy_dist(r->from.p, first.p), radius = m->radius;
+    double off = sbx_xy_dist(r->from.p, first.p), radius = m->radius;
     dubins j;
     *at = 0.0;
     if (r->any_heading) {
@@ -1263,21 +1318,39 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
         }
         return 0;
     }
-    if (off < 3.0 && fabs(turn_to(r->from.h, first.h)) < 6.0)
+    if (off < 3.0 && fabs(sbx_angle(r->from.h, first.h)) < 6.0)
         return 0; /* on it already */
     if (r->v > 1.0)
         radius = clampd(r->v * r->v / m->side, radius, 600.0);
-    *at = join_curve(r->from, d, radius, fmin(d->p[d->n - 1].s, 11.0 * radius), &j);
+    {
+        /* It joins the first taxiway it was told, unless that takes a loop. */
+        dubins further;
+        double reach = fmin(d->p[d->n - 1].s, 11.0 * radius), end = reach, s2;
+        size_t i;
+        for (i = 0; i < d->n && d->p[i].s < reach; i++)
+            if (d->p[i].surf != d->p[0].surf) {
+                end = d->p[i].s;
+                break;
+            }
+        *at = join_curve(r->from, d, radius, end, &j);
+        if (end < reach && j.a1 + j.a2 > 200.0) {
+            s2 = join_curve(r->from, d, radius, reach, &further);
+            if (further.a1 + further.a2 < j.a1 + j.a2 - 60.0) {
+                *at = s2;
+                j = further;
+            }
+        }
+    }
     if (r->parked && j.a1 + j.a2 > 135.0 && (t->engine == 'J' || t->engine == 'T') && t->weight != 'S') {
         /* It stands nose in: pushed back onto the taxiway, tail away from where it will go. */
         pose tail = r->from, to;
         dubins b, best;
         double k, cost = FAR, kbest = 0.0, rb = 1.3 * m->radius;
         int i;
-        tail.h = norm360(tail.h + 180.0);
+        tail.h = sbx_norm360(tail.h + 180.0);
         for (k = 1.0; k <= 5.0; k += 0.5) {
             to.p = xy_go(first.p, first.h, -k * rb);
-            to.h = norm360(first.h + 180.0);
+            to.h = sbx_norm360(first.h + 180.0);
             dubins_plan(tail, to, rb, &b);
             if (b.total + 0.5 * (b.a1 + b.a2) * RAD * rb < cost) {
                 cost = b.total + 0.5 * (b.a1 + b.a2) * RAD * rb;
@@ -1293,7 +1366,7 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
             curve_measure(out);
             w->back = out->p[out->n - 1].s;
             for (i = (int)n0; (size_t)i < out->n; i++) {
-                out->p[i].h = norm360(out->p[i].h + 180.0);
+                out->p[i].h = sbx_norm360(out->p[i].h + 180.0);
                 out->p[i].v = 5.0;
             }
             /* and forward again: the same place, but the other way */
@@ -1386,7 +1459,7 @@ static double clear_of(const net *g, const way *w, const rwview *rv, const sbx_t
             continue;
         for (s = s0; s < fmin(w->len, s0 + 2000.0); s += 20.0) {
             way_at(w, s, &wi, &q);
-            if (xy_dist(q.p, g->p[g->first[i]]) < 30.0) {
+            if (sbx_xy_dist(q.p, g->p[g->first[i]]) < 30.0) {
                 dw = fabs(rw_w(rv, g->p[g->first[i]]));
                 if (dw > rv->half && dw < 600.0)
                     line = dw;
@@ -1453,7 +1526,7 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
                     double turn, score;
                     if (b < 0 ? j == g->first[js] : j + 1 >= g->first[js + 1])
                         continue;
-                    turn = fabs(turn_to(xy_bearing(k.v[k.n - 2].p, k.v[k.n - 1].p),
+                    turn = fabs(sbx_angle(xy_bearing(k.v[k.n - 2].p, k.v[k.n - 1].p),
                                         xy_bearing(g->p[j], g->p[b < 0 ? j - 1 : j + 1])));
                     score = 200.0 - turn + (fabs(rw_w(&rv, g->p[b < 0 ? j - 1 : j + 1])) >= fabs(rw_w(&rv, g->p[j])) - 20.0 ? 100.0 : 0.0);
                     if (turn < 150.0 && score > best) {
@@ -1476,7 +1549,7 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
             continue;
         }
         q = dir < 0 ? q - 1 : q + 1;
-        walked += xy_dist(k.v[k.n - 1].p, g->p[q]);
+        walked += sbx_xy_dist(k.v[k.n - 1].p, g->p[q]);
         corner_add(&k, g->p[q], s);
         wn = fabs(rw_w(&rv, g->p[q]));
         if (wn > HOLD_RUNWAY_FT + 400.0 + t->length_ft)
@@ -1484,7 +1557,7 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
     }
     if (k.err)
         goto nomem;
-    tidy(&k, 0.35 * m->radius + 8.0);
+    tidy(&k, 0.7 * m->radius + 8.0);
     curve_corners(&d, &k, m);
     if (d.err || d.n < 2)
         goto nomem;
@@ -1498,7 +1571,7 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
         double stop, sw;
         size_t i, wi = 0;
         waypt p;
-        for (i = 0; i < w->n && fabs(turn_to(w->p[i].h, rv.course)) < 3.0; i++)
+        for (i = 0; i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
             ;
         w->s_off = i < w->n ? w->p[i].s : w->len;
         stop = clear_of(g, w, &rv, t, w->s_off, w->len);
@@ -1536,6 +1609,30 @@ out:
     free(d.p);
     free(out.p);
     return rc;
+}
+
+/* The first corner is where the aircraft can first be, not where it is: too
+ * near to the first turn, that turn is made from further back. */
+static void room_to_turn(corners *c, const wayreq *r, const manners *m)
+{
+    double l, a, need, h;
+    if (r->any_heading || c->n < 3)
+        return;
+    l = sbx_xy_dist(c->v[0].p, c->v[1].p);
+    h = xy_bearing(c->v[0].p, c->v[1].p);
+    a = fabs(sbx_angle(h, xy_bearing(c->v[1].p, c->v[2].p)));
+    if (a < 25.0)
+        return;
+    if (l < 0.5 * m->radius + 8.0) { /* it turns onto the next one straight away */
+        memmove(&c->v[0], &c->v[1], (c->n - 1) * sizeof c->v[0]);
+        c->n--;
+        return;
+    }
+    if (sbx_xy_dist(c->v[0].p, r->from.p) < 3.0 && fabs(sbx_angle(h, r->from.h)) < 6.0)
+        return; /* that is where it is */
+    need = fmax(corner_radius(a, m->cut), m->radius) * fmin(3.0, tan(fmin(a, 150.0) * 0.5 * RAD));
+    if (l < need)
+        c->v[0].p = xy_go(c->v[0].p, h, l - need);
 }
 
 static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, char *err, size_t cap)
@@ -1608,12 +1705,13 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     }
     if (c.err)
         goto nomem;
-    tidy(&c, 0.35 * m->radius + 8.0);
+    tidy(&c, 0.7 * m->radius + 8.0);
+    room_to_turn(&c, r, m);
     curve_corners(&d, &c, m);
     if (d.err || d.n == 0)
         goto nomem;
     curve_measure(&d);
-    if (d.p[d.n - 1].s < 1.0 && xy_dist(d.p[0].p, r->from.p) < 5.0) {
+    if (d.p[d.n - 1].s < 1.0 && sbx_xy_dist(d.p[0].p, r->from.p) < 5.0) {
         snprintf(err, cap, "Already there!");
         goto out;
     }
@@ -1627,7 +1725,7 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     if (stand >= 0 && g->apt->s[stand].have_heading && s.n > 0) {
         pose q;
         q.p = g->p[g->first[stand]];
-        q.h = norm360(g->apt->s[stand].heading);
+        q.h = sbx_norm360(g->apt->s[stand].heading);
         end = into_stand(&tail, &d, at, q, m, t);
         if (tail.err)
             goto nomem;
@@ -1652,7 +1750,7 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
         rwview rv;
         if (rw_view(g, r->rw_surf, r->rw_end, &rv) == 0) {
             size_t i;
-            for (i = 0; i < w->n && fabs(turn_to(w->p[i].h, rv.course)) < 3.0; i++)
+            for (i = 0; i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
                 ;
             w->s_off = i < w->n ? w->p[i].s : w->len;
             add_hold(w, clear_of(g, w, &rv, t, w->s_off, fmin(w->len, w->s_off + 1200.0)), w->s_off, -1, H_CLEAR, "");
@@ -1716,7 +1814,7 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *o
     }
     memset(&r, 0, sizeof r);
     r.kind = W_TAXI;
-    r.from.p = to_xy(g.o, from);
+    r.from.p = sbx_to_xy(&g.pl, from);
     r.surf = r.rw_surf = -1;
     r.any_heading = 1;
     copy_str(r.type, sizeof r.type, "A320");
@@ -1744,10 +1842,10 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *o
                 copy_str(out->hold[out->nhold].name, sizeof out->hold[0].name, w->hold[h].name);
                 out->nhold++;
             }
-            out->pt[n++] = to_pt(g.o, q.p);
+            out->pt[n++] = sbx_from_xy(&g.pl, q.p);
             h++;
         }
-        out->pt[n++] = to_pt(g.o, w->p[i].p);
+        out->pt[n++] = sbx_from_xy(&g.pl, w->p[i].p);
     }
     out->npt = n;
     out->length_ft = w->len;

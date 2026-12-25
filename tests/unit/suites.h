@@ -61,6 +61,8 @@
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_sweatbox) \
+    X(sbx_sim)          \
+    X(sbx_fly)          \
     X(adapter_native)
 
 #define X(name) void suite_##name(void);

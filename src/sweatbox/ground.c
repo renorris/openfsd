@@ -87,6 +87,7 @@ void ground_drive(sbx_sim *s, ac *c, way *w)
     c->off.x = c->p.x - w->p[0].p.x;
     c->off.y = c->p.y - w->p[0].p.y;
     c->stop = 0;
+    c->at_park = -1;
     c->pause_s = 0.0;
     c->pass = 0;
     c->wait_s = 0.0;
@@ -183,8 +184,8 @@ static double toward(double v, double to, double step)
 /* Moves it by a step that ends at p, heading h, speed v (ft/s). */
 static void put(ac *c, xy p, double h, double v)
 {
-    double d = xy_dist(c->p, p);
-    c->pub.turn_dps = turn_to(c->pub.hdg, h) / DT;
+    double d = sbx_xy_dist(c->p, p);
+    c->pub.turn_dps = sbx_angle(c->pub.hdg, h) / DT;
     if (d > 1e-4)
         c->pub.track = xy_bearing(c->p, p);
     else
@@ -198,14 +199,15 @@ static void put(ac *c, xy p, double h, double v)
 
 /* ---- along a way --------------------------------------------------------------- */
 
-static void parked(sbx_sim *s, ac *c)
+void ground_parked(sbx_sim *s, ac *c, int park)
 {
-    const char *space = s->apt.s[c->way->park].name;
+    const char *space = s->apt.s[park].name;
     ground_no_way(c);
     c->surf = -1;
     c->pub.st = SBX_ST_PARKED;
     c->pub.cleared_takeoff = 0;
     c->rw_surf = c->rw_end = -1;
+    c->at_park = park;
     if (s->st.delete_parked) {
         c->dead = 1;
         sim_say(s, SBX_SAY_NOTICE, c, "Deleted: reached parking space %s.", space);
@@ -238,6 +240,8 @@ static void way_ended(sbx_sim *s, ac *c)
         c->rw_surf = c->rw_end = -1;
         c->exit_side = 0;
         c->lahso = -1;
+        c->pub.traffic = 0;
+        c->pub.landing = SBX_LAND_FULL_STOP;
         if (c->pend[0] != '\0') {
             char path[SBX_LINE_MAX + 1], err[160], note[8];
             int go = c->no_stop;
@@ -252,7 +256,7 @@ static void way_ended(sbx_sim *s, ac *c)
         }
         c->no_stop = 0;
     } else if (w->park >= 0) {
-        parked(s, c);
+        ground_parked(s, c, w->park);
     } else if (w->dep_surf >= 0) {
         ground_no_way(c);
         c->surf = c->rw_surf;
@@ -273,7 +277,7 @@ static void drive_step(sbx_sim *s, ac *c)
     unsigned k;
     size_t wi = c->wi;
     waypt q;
-    xy p, before;
+    xy p;
     rwview rv;
     int rolling = w->req.rw_surf >= 0 && c->s < w->s_off;
     sbx_status was = c->pub.st;
@@ -285,7 +289,7 @@ static void drive_step(sbx_sim *s, ac *c)
     }
     /* takeoff begins as soon as it is lined up */
     if (c->pub.cleared_takeoff && w->dep_surf >= 0 && rw_view(&s->g, w->dep_surf, w->dep_end, &rv) == 0 && c->s > w->back &&
-        fabs(turn_to(c->pub.hdg, rv.course)) < 1.5 && fabs(rw_w(&rv, c->p)) < 8.0 && (h < 0 || c->s > w->hold[h].at) &&
+        fabs(sbx_angle(c->pub.hdg, rv.course)) < 1.5 && fabs(rw_w(&rv, c->p)) < 8.0 && (h < 0 || c->s > w->hold[h].at) &&
         w->len - c->s < 90.0 + c->t->length_ft) {
         ground_begin_roll(s, c);
         ground_step(s, c);
@@ -314,12 +318,12 @@ static void drive_step(sbx_sim *s, ac *c)
         double stop = brake_to(v, d, rolling ? fmin(slow, 5.0) : TAXI_SLOW_FT);
         v2 = fmin(v + SPEED_UP_FT * DT, cap);
         if (v2 < v - slow * DT)
-            v2 = v - slow * DT;
+            v2 = fmax(v2, v - (v > cap + 1.0 ? HARD_FT : slow) * DT); /* told late: harder */
         if (stop < v2)
             v2 = fmax(stop, v - HARD_FT * DT);
     }
     ds = (v + v2) * 0.5 * DT;
-    if (d < 0.4 && v2 < 1.5 && d > -3.0) { /* there */
+    if (d < 0.05 && v < 1.0 && d > -3.0) { /* there */
         ds = fmax(d, 0.0);
         v2 = 0.0;
     }
@@ -334,14 +338,12 @@ static void drive_step(sbx_sim *s, ac *c)
     }
     p.x = q.p.x + c->off.x;
     p.y = q.p.y + c->off.y;
-    dh = turn_to(c->pub.hdg, q.h) * (1.0 - exp(-DT / 0.35));
+    dh = sbx_angle(c->pub.hdg, q.h) * (1.0 - exp(-DT / 0.35));
     most = ds / (0.45 * turn_radius_ft(c->t)) / RAD; /* wheels only turn it while they roll */
     dh = clampd(dh, -most, most);
-    before = c->p;
-    put(c, p, norm360(c->pub.hdg + dh), v2);
+    put(c, p, sbx_norm360(c->pub.hdg + dh), v2);
     if (ds < 0.02)
-        c->pub.track = w->back > c->s ? norm360(c->pub.hdg + 180.0) : c->pub.hdg;
-    (void)before;
+        c->pub.track = w->back > c->s ? sbx_norm360(c->pub.hdg + 180.0) : c->pub.hdg;
     c->surf = q.surf;
     c->pub.pitch = toward(c->pub.pitch, 0.0, 2.0 * DT);
 
@@ -409,10 +411,10 @@ static void roll(ac *c, const rwview *rv, double v, double v2)
 {
     double ds = (v + v2) * 0.5 * DT, w = rw_w(rv, c->p), h, off, most;
     off = clampd(-w / fmax(v * 3.0, 60.0) / RAD, -4.0, 4.0);
-    h = turn_to(c->pub.hdg, norm360(rv->course + off));
+    h = sbx_angle(c->pub.hdg, sbx_norm360(rv->course + off));
     most = fmin(3.0 * DT, ds / (0.45 * turn_radius_ft(c->t)) / RAD);
     h = clampd(h * 0.25, -most, most);
-    h = norm360(c->pub.hdg + h);
+    h = sbx_norm360(c->pub.hdg + h);
     put(c, xy_go(c->p, h, ds), h, v2);
     if (ds < 0.02)
         c->pub.track = c->pub.hdg;
@@ -499,7 +501,7 @@ static int exit_taken(const sbx_sim *s, const ac *c, const rwview *rv, const rw_
     for (i = 0; i < s->st.n; i++) {
         const ac *o = &s->st.a[i];
         double w;
-        if (o == c || !o->pub.on_ground || o->pub.st == SBX_ST_PARKED || xy_dist(o->p, s->g.p[e->point]) > 450.0)
+        if (o == c || !o->pub.on_ground || o->pub.st == SBX_ST_PARKED || sbx_xy_dist(o->p, s->g.p[e->point]) > 450.0)
             continue;
         w = rw_w(rv, o->p);
         if (fabs(w) > rv->half - 15.0 && (w > 0.0) == (e->side == SBX_TURNOFF_RIGHT) && o->surf >= 0 &&
@@ -534,25 +536,37 @@ static int choose_exit(sbx_sim *s, ac *c, const rwview *rv, double limit)
 {
     rw_exit e[64];
     size_t n = net_exits(&s->g, rv, e, 64), i;
-    double u = rw_u(rv, c->p), v = ac_fps(c), br = 0.8 * c->t->brake * KT;
+    double u = rw_u(rv, c->p), v = ac_fps(c), br = 0.8 * c->t->brake * KT, sharp;
     int side = c->exit_side, pass;
     if (side == 0) {
         side = s->apt.s[rv->surf].turnoff;
         if (rv->end && side != 0)
             side = side == SBX_TURNOFF_LEFT ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT;
     }
-    for (pass = 0; pass < 4; pass++) /* right side and free, right side, other side and free, other side */
-        for (i = 0; i < n; i++) {
-            double need = fmax(0.0, (v * v - e[i].v * e[i].v) / (2.0 * fmin(br, 5.0))) + v * 0.6 + e[i].lead + 10.0;
-            if (side != 0 && (pass < 2) != (e[i].side == side))
-                continue;
-            if (e[i].u < u + need || e[i].u > limit)
-                continue;
-            if (!(pass & 1) && exit_taken(s, c, rv, &e[i]))
-                continue;
-            if (take_exit(s, c, &e[i], rv->end) == 0)
+    /* That side, then the other; in each the free ones before those where
+     * someone stands. A way that leads back is taken when it saves enough of
+     * the runway: a small aircraft turns off there, an airliner rolls on. */
+    sharp = 1000.0 + 30.0 * c->t->length_ft;
+    for (pass = 0; pass < 4; pass++) {
+        unsigned char tried[64] = {0};
+        for (;;) {
+            size_t best = n;
+            for (i = 0; i < n; i++) {
+                double need = fmax(0.0, (v * v - e[i].v * e[i].v) / (2.0 * fmin(br, 5.0))) + v * 0.6 + e[i].lead + 10.0;
+                if (tried[i] || (side != 0 && (pass < 2) != (e[i].side == side)))
+                    continue;
+                if (e[i].u < u + need || e[i].u > limit || (!(pass & 1) && exit_taken(s, c, rv, &e[i])))
+                    continue;
+                if (best == n || e[i].u + (e[i].turn > 115.0 ? sharp : 0.0) < e[best].u + (e[best].turn > 115.0 ? sharp : 0.0))
+                    best = i;
+            }
+            if (best == n)
+                break;
+            if (take_exit(s, c, &e[best], rv->end) == 0)
                 return 1;
+            tried[best] = 1;
         }
+    }
     return 0;
 }
 
@@ -578,7 +592,7 @@ static int back_track(sbx_sim *s, ac *c)
 
 static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
 {
-    double v = ac_fps(c), v2, u = rw_u(rv, c->p), br = c->t->brake * KT, end = rv->len - 60.0 - c->t->length_ft / 2.0, d;
+    double v = ac_fps(c), v2, u = rw_u(rv, c->p), br = c->t->brake * KT, end = rv->len - 60.0 - c->t->length_ft / 2.0;
     c->pub.pitch = toward(c->pub.pitch, 0.0, 2.0 * DT);
     c->pause_s += DT; /* since the touchdown */
     if (c->pub.landing == SBX_LAND_TOUCH_GO || (c->pub.landing == SBX_LAND_LOW_APP)) {
@@ -592,9 +606,7 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
         return;
     }
     if (c->pub.landing == SBX_LAND_STOP_GO) {
-        d = end - u;
         v2 = fmax(0.0, c->pause_s < 1.5 ? v - 1.5 * KT * DT : fmin(v - 0.8 * br * DT, v));
-        (void)d;
         roll(c, rv, v, v2);
         if (v2 < STILL) {
             c->pub.st = SBX_ST_STOPPED;
@@ -666,17 +678,19 @@ void ground_step(sbx_sim *s, ac *c)
         }
         break;
     case SBX_ST_POSITION:
-        if (c->pub.cleared_takeoff && c->rw_surf >= 0) {
+        if (c->pub.cleared_takeoff && ground_rolling_view(s, c, &rv) == 0) {
             ground_begin_roll(s, c);
+            takeoff_step(s, c, &rv);
             return;
         }
         break;
     case SBX_ST_STOPPED:
         if (!c->waiting_go) {
             c->pause_s -= DT;
-            if (c->pause_s <= 0.0) {
+            if (c->pause_s <= 0.0 && ground_rolling_view(s, c, &rv) == 0) {
                 c->pause_s = 0.0;
                 ground_begin_roll(s, c);
+                takeoff_step(s, c, &rv);
                 return;
             }
         }
@@ -706,16 +720,15 @@ static int sees(const ac *me, const ac *o, double look, double wide, seen *r)
     size_t wi = me->wi;
     waypt q;
     int hit = 0;
-    double step = fmax(8.0, look / 40.0), e = xy_dist(me->p, o->p), first;
+    double step = fmax(8.0, look / 40.0), e = sbx_xy_dist(me->p, o->p);
     if (e > look + wide + 50.0)
         return 0;
-    first = e - wide - 20.0 > 0.0 ? 0.0 : 0.0;
-    for (d = first; d <= look; d += step) {
+    for (d = 0.0; d <= look; d += step) {
         double x;
         if (me->s + d > me->way->len)
             break;
         way_at(me->way, me->s + d, &wi, &q);
-        x = xy_dist(q.p, o->p);
+        x = sbx_xy_dist(q.p, o->p);
         if (x < best) {
             best = x;
             r->at = d;
@@ -763,13 +776,13 @@ static int ways_cross(const ac *me, const ac *o, double look, double wide, doubl
         return 0;
     for (a = 0.0; a <= look && me->s + a <= me->way->len; a += step) {
         way_at(me->way, me->s + a, &wi, &q);
-        if (xy_dist(q.p, o->p) > cl + wide)
+        if (sbx_xy_dist(q.p, o->p) > cl + wide)
             continue;
         wo = o->wi;
         for (b = 20.0; b <= cl; b += step) {
             way_at(o->way, o->s + b, &wo, &r);
-            if (xy_dist(q.p, r.p) < wide) {
-                if (fabs(turn_to(q.h, r.h)) < 30.0)
+            if (sbx_xy_dist(q.p, r.p) < wide) {
+                if (fabs(sbx_angle(q.h, r.h)) < 30.0)
                     return 0; /* one behind the other */
                 *mine = a;
                 *theirs = b;
@@ -795,7 +808,7 @@ static void space_one(sbx_sim *s, ac *c)
         if (o == c || !o->pub.on_ground || o->dead || fabs(o->p.x - c->p.x) > look + 700.0 || fabs(o->p.y - c->p.y) > look + 700.0)
             continue;
         if (o->pub.id == c->pass) {
-            if (xy_dist(o->p, c->p) > 450.0)
+            if (sbx_xy_dist(o->p, c->p) > 450.0)
                 c->pass = 0;
             continue;
         }
@@ -807,12 +820,12 @@ static void space_one(sbx_sim *s, ac *c)
             waypt q;
             if (m.at < 1.0) {
                 /* beside or behind me already: only what is ahead counts */
-                double b = fabs(turn_to(c->pub.track, xy_bearing(c->p, o->p)));
+                double b = fabs(sbx_angle(c->pub.track, xy_bearing(c->p, o->p)));
                 if (b > 75.0)
                     continue;
             }
             way_at(c->way, c->s + m.at, &wi, &q);
-            turn = fabs(turn_to(q.h, o->pub.track));
+            turn = fabs(sbx_angle(q.h, o->pub.track));
             at = m.at - room;
             if (taxiing(o) && turn < 60.0) {
                 double vo = ac_fps(o);
