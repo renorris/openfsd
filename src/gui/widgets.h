@@ -63,6 +63,10 @@ void gw_fit(const struct nk_user_font *f, const char *z, float w, char *out, siz
 /* Text on the canvas at (x, y) (its top left), in font f. */
 void gw_text(struct nk_command_buffer *cv, float x, float y, const char *z, const struct nk_user_font *f,
              struct nk_color c);
+/* Text over as many lines as it needs in width w, cut between words: the height
+ * it takes. draw 0: only that. */
+float gw_lines(struct nk_command_buffer *cv, const struct nk_user_font *f, const char *z, float x, float y, float w,
+               struct nk_color c, int draw);
 /* A label in a layout slot, in font f. */
 void gw_label(struct nk_context *ctx, const char *z, const struct nk_user_font *f, struct nk_color c,
               nk_flags align);
