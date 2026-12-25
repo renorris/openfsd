@@ -180,7 +180,8 @@ typedef struct {
     uint32_t fsd_rev;          /* LOGIN.fsd_rev: the FSD revision of a client behind an adapter, else 0 */
     const char *client_name;   /* CLIENT_INFO */
     uint32_t client_version;
-    uint64_t caps;             /* CLIENT_INFO.caps: V2C_CAPS, what the core handles */
+    uint64_t caps;             /* CLIENT_INFO.caps: V2C_CAPS, what the core handles. An owner that hands the
+                                * SWEATBOX_* messages on to client/sweatbox.h adds V2_CAP_SWEATBOX */
     /* Device key (Ed25519, docs/protocol-v2.md "Security model"): secret is
      * seed || public key, 64 bytes, copied. device_login: log in with it
      * (LOGIN auth 3, a signature over the handshake hash, no password); if
@@ -353,6 +354,8 @@ uint8_t v2c_p2p_mode(const v2c *c);
 /* Whether this network offers peer to peer at all: 1, 0 (the choice then has
  * no effect), or -1 before the server has said (it does before the login). */
 int v2c_p2p_offered(const v2c *c);
+/* What the server supports: V2_CAP_* (0 while this connection has not heard). */
+uint64_t v2c_server_caps(const v2c *c);
 /* What the server calls its network: "" before it has said (as above), or
  * when it has no name. Text from the server: at most V2_NETWORK_MAX bytes of
  * valid UTF-8 without control characters, and that is all that is known of

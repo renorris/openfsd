@@ -8,7 +8,12 @@
  *
  * No I/O, no threads: feed it every V2C_EV_MESSAGE and V2C_EV_ONLINE/OFFLINE
  * of the v2c, poll it, read its fields (they are this struct's, valid until
- * the next call). After a reconnect it asks for everything again by itself.
+ * the next call). After a reconnect it asks for everything again by itself;
+ * until the answer the view shows what was, with state SBXC_UNKNOWN.
+ *
+ * The server sends these messages only to a client that set V2_CAP_SWEATBOX in
+ * v2c_config.caps (V2C_CAPS | V2_CAP_SWEATBOX). sbxc_online wants
+ * v2c_server_caps.
  */
 #ifndef OPENFSD_CLIENT_SWEATBOX_H
 #define OPENFSD_CLIENT_SWEATBOX_H
@@ -77,5 +82,10 @@ uint32_t sbxc_download(sbxc *s, v2c *c, int kind, const char *name, long long no
 int sbxc_take(sbxc *s, uint32_t cmd, char **data, size_t *n);   /* 1, or 0: not there (yet) */
 /* Bytes done and in all of a transfer, 0 when it is not one that is running. */
 int sbxc_progress(const sbxc *s, uint32_t cmd, size_t *done, size_t *all);
+/* Give up a transfer: its last line is an error that says so, and the next one
+ * begins. What the server still says about it is ignored. 0, or -1: it is not
+ * running, or all of it has been sent and the server's answer decides. (The
+ * server forgets an upload of which the rest does not come.) */
+int sbxc_cancel(sbxc *s, uint32_t cmd, long long now_ms);
 
 #endif

@@ -399,6 +399,29 @@ local CATALOG = {
         {n="subject", t="u64"},
         {n="block", t="u8"},
     }},
+    [0x70] = {name="SWEATBOX_COMMAND", dir="C→S", fields={
+        {n="id", t="vu"},
+        {n="aircraft", t="u64"},
+        {n="line", t="str", c="TEXT", lo=1, hi=1024},
+    }},
+    [0x71] = {name="SWEATBOX_REPLY", dir="S→C", fields={
+        {n="id", t="vu"},
+        {n="kind", t="u8"},
+        {n="aircraft", t="u64"},
+        {n="text", t="str", c="TEXT", lo=0, hi=1024},
+    }},
+    [0x72] = {name="SWEATBOX_FILE", dir="both", fields={
+        {n="id", t="vu"},
+        {n="op", t="u8"},
+        {n="kind", t="u8"},
+        {n="name", t="str", c="TEXT", lo=0, hi=48},
+        {n="total", t="vu"},
+        {n="offset", t="vu"},
+        {n="data", t="bytes", lo=0, hi=7168},
+    }},
+    [0x73] = {name="SWEATBOX_STATE", dir="S→C", fields={
+        {n="body", t="bytes", lo=1, hi=7168},
+    }},
     [0x7f] = {name="TUNNEL", dir="both", fields={
         {n="flags", t="flags8"},
         {n="from", t="u64"},
