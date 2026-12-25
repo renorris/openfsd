@@ -26,6 +26,11 @@
 #include "core/slice.h"
 #include "fsd/control.h"
 
+/* The sweatbox's desk (v2srv/sweatbox.h). People trust what it says and send
+ * it commands, so nobody logs in with its name, over FSD or v2, whether or not
+ * it is there. */
+#define FSD_DESK_CALLSIGN "SWEATBOX"
+
 struct session;
 typedef struct session fsd_peer;
 

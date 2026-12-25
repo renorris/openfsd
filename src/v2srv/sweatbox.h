@@ -26,7 +26,7 @@
 #include "v2/sweatbox.h"
 #include "v2srv/internal.h"
 
-#define SB_DESK_LABEL "SWEATBOX"
+#define SB_DESK_LABEL FSD_DESK_CALLSIGN
 #define SB_FREQ_KHZ 199997u       /* the first session's command frequency; the next ones' are below it */
 #define SB_MAX_CLIENTS 1024u      /* operators and others whose client asked about the sweatbox */
 #define SB_MAX_ALLOWED 32u        /* accounts let into a session */
@@ -242,7 +242,8 @@ struct v2s_sweatbox {
     uint8_t stopping;
     int min_rating;
     v2s_sess *desk;
-    uint32_t desk_again;     /* not before this: it was ended by someone */
+    uint8_t desk_away;       /* somebody ended it: not before desk_again, whoever calls */
+    uint32_t desk_again;
     uint32_t desk_until;     /* while off: called up by an administrator until then */
     uint8_t desk_called;
     sb_sess *ss;             /* by id */
