@@ -1,0 +1,316 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The geometry of the sweatbox's map (src/gui/sbxview.c). */
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "harness.h"
+#include "suites.h"
+
+#include "gui/sbxview.h"
+
+static int near(double a, double b, double by) { return fabs(a - b) <= by; }
+
+static sbx_pt pt(double lat, double lon)
+{
+    sbx_pt p;
+    p.lat = lat;
+    p.lon = lon;
+    return p;
+}
+
+static sbv_xy xy(double x, double y)
+{
+    sbv_xy p;
+    p.x = x;
+    p.y = y;
+    return p;
+}
+
+static void test_plane(void)
+{
+    sbv_plane p;
+    sbv_xy a;
+    sbx_pt b;
+    double lat, lon;
+    int bad = 0;
+    sbv_plane_at(&p, pt(53.42, -6.27));
+    a = sbv_to(&p, pt(53.42, -6.27));
+    T_ASSERT(near(a.x, 0, 1e-6) && near(a.y, 0, 1e-6));
+    a = sbv_to(&p, pt(54.42, -6.27)); /* a degree of latitude is 60 nm */
+    T_ASSERT(near(a.x, 0, 1e-3) && near(a.y, 60 * SBV_FT_PER_NM, 1));
+    for (lat = 48; lat < 59; lat += 0.7) /* there and back */
+        for (lon = -14; lon < 2; lon += 0.9) {
+            b = sbv_from(&p, sbv_to(&p, pt(lat, lon)));
+            bad += !near(b.lat, lat, 1e-9) || !near(b.lon, lon, 1e-9);
+        }
+    T_EQ_INT(bad, 0);
+    /* across the date line */
+    sbv_plane_at(&p, pt(-17.75, 179.9));
+    a = sbv_to(&p, pt(-17.75, -179.9));
+    T_ASSERT(a.x > 0 && near(a.x, 0.2 * 60 * cos(17.75 * 3.14159265358979 / 180) * SBV_FT_PER_NM, 5));
+    b = sbv_from(&p, a);
+    T_ASSERT(near(b.lon, -179.9, 1e-9));
+    /* north leans away from the reference: more to the east of it, more to the right... and back */
+    sbv_plane_at(&p, pt(53.42, -6.27));
+    T_ASSERT(near(sbv_heading(&p, pt(53.42, -6.27), 100), 100, 1e-6));
+    T_ASSERT(sbv_heading(&p, pt(53.42, 0), 90) != 90);
+    T_ASSERT(near(sbv_true(&p, pt(53.42, 0), sbv_heading(&p, pt(53.42, 0), 271)), 271, 1e-6));
+}
+
+static void test_view(void)
+{
+    sbv_view v;
+    sbv_xy a, b;
+    sbv_bar bar;
+    double x, y, z;
+    int i, bad = 0;
+    memset(&v, 0, sizeof v);
+    v.ppf = 0.1;
+    v.x = 100;
+    v.y = 50;
+    v.w = 800;
+    v.h = 600;
+    a = sbv_world(&v, 333, 444);
+    sbv_screen(&v, a, &x, &y);
+    T_ASSERT(near(x, 333, 1e-9) && near(y, 444, 1e-9));
+    for (i = 0; i < 60; i++) { /* what is under the cursor stays there, all the way in and out */
+        sbv_zoom(&v, i < 30 ? 1.3 : 1 / 1.3, 333, 444);
+        b = sbv_world(&v, 333, 444);
+        bad += !near(a.x, b.x, 1e-3) || !near(a.y, b.y, 1e-3);
+    }
+    T_EQ_INT(bad, 0);
+    T_ASSERT(near(v.ppf, 0.1, 0.09));
+    sbv_pan(&v, 10, -20);
+    sbv_screen(&v, a, &x, &y);
+    T_ASSERT(near(x, 343, 1e-3) && near(y, 424, 1e-3));
+    sbv_zoom(&v, 1e9, 0, 0);
+    T_ASSERT(v.ppf <= SBV_PPF_MAX);
+    sbv_zoom(&v, 1e-12, 0, 0);
+    T_ASSERT(v.ppf >= SBV_PPF_MIN);
+    for (i = 0; i < 100; i++)
+        sbv_pan(&v, 5000, 5000);
+    T_ASSERT(hypot(v.cx, v.cy) <= SBV_FAR_FT * 1.0001);
+    sbv_fit(&v, xy(-1000, 0), xy(3000, 500), 20);
+    sbv_screen(&v, xy(-1000, 250), &x, &y);
+    T_ASSERT(near(x, 120, 0.01) && near(y, 350, 0.01));
+    for (z = SBV_PPF_MIN; z < SBV_PPF_MAX; z *= 1.1) {
+        bar = sbv_scale_bar(z, 130);
+        bad += (bar.units > 130 && bar.ft > 1) || (bar.units < 40 && z > 0.0003 && z < 50);
+    }
+    T_EQ_INT(bad, 0);
+    bar = sbv_scale_bar(0.02, 130);
+    T_ASSERT(bar.nm && bar.value == 1.0);
+    bar = sbv_scale_bar(0.2, 130);
+    T_ASSERT(!bar.nm && bar.value == 500.0);
+}
+
+static void test_clip(void)
+{
+    sbv_box b = {0, 0, 10, 10};
+    sbv_xy p = xy(-5, 5), q = xy(15, 5), out[SBV_CLIP_MAX], tri[3], sq[4];
+    double t;
+    T_ASSERT(sbv_clip(&b, &p, &q));
+    T_ASSERT(near(p.x, 0, 1e-12) && near(q.x, 10, 1e-12) && near(p.y, 5, 1e-12));
+    p = xy(-5, 0), q = xy(0, 20);
+    T_ASSERT(!sbv_clip(&b, &p, &q));
+    p = xy(2, 3), q = xy(4, 5);
+    T_ASSERT(sbv_clip(&b, &p, &q) && p.x == 2 && q.y == 5);
+    p = q = xy(11, 11);
+    T_ASSERT(!sbv_clip(&b, &p, &q));
+    tri[0] = xy(-10, 5), tri[1] = xy(5, 20), tri[2] = xy(5, -10);
+    T_ASSERT(sbv_clip_poly(&b, tri, 3, out) >= 4u);
+    sq[0] = xy(20, 20), sq[1] = xy(30, 20), sq[2] = xy(30, 30), sq[3] = xy(20, 30);
+    T_EQ_INT((int)sbv_clip_poly(&b, sq, 4, out), 0);
+    T_ASSERT(near(sbv_dist(xy(5, 5), xy(0, 0), xy(10, 0), &t), 5, 1e-12) && near(t, 0.5, 1e-12));
+    T_ASSERT(near(sbv_dist(xy(-3, 4), xy(0, 0), xy(10, 0), &t), 5, 1e-12) && t == 0);
+    T_ASSERT(near(sbv_dist(xy(3, 4), xy(0, 0), xy(0, 0), NULL), 5, 1e-12));
+}
+
+static double tri_area(const sbv_xy *p, const sbv_tris *t)
+{
+    double s = 0;
+    size_t i;
+    for (i = 0; i + 2 < t->n; i += 3) {
+        sbv_xy a = p[t->v[i]], b = p[t->v[i + 1]], c = p[t->v[i + 2]];
+        s += fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2;
+    }
+    return s;
+}
+
+static double ring_area(const sbv_xy *p, size_t n)
+{
+    double s = 0;
+    size_t i;
+    for (i = 0; i < n; i++)
+        s += p[i].x * p[(i + 1) % n].y - p[(i + 1) % n].x * p[i].y;
+    return fabs(s) / 2;
+}
+
+static unsigned rnd;
+static double r01(void)
+{
+    rnd = rnd * 1103515245u + 12345u;
+    return (double)(rnd >> 8 & 0xffffu) / 65536.0;
+}
+
+static void test_triangles(void)
+{
+    static sbv_xy p[4000];
+    size_t ring[8], n, i, k;
+    sbv_tris t;
+    int bad = 0, round;
+    memset(&t, 0, sizeof t);
+    ring[0] = 0;
+    p[0] = xy(0, 0), p[1] = xy(0, 10), p[2] = xy(10, 10), p[3] = xy(10, 0); /* either way round */
+    T_EQ_INT(sbv_triangulate(p, 4, ring, 1, &t), 0);
+    T_EQ_INT((int)t.n, 6);
+    T_ASSERT(near(tri_area(p, &t), 100, 1e-9));
+    /* a hole */
+    t.n = 0;
+    p[4] = xy(3, 3), p[5] = xy(6, 3), p[6] = xy(6, 6), p[7] = xy(3, 6);
+    ring[1] = 4;
+    T_EQ_INT(sbv_triangulate(p, 8, ring, 2, &t), 0);
+    T_ASSERT(near(tri_area(p, &t), 91, 1e-9));
+    for (i = 0; i + 2 < t.n; i += 3) { /* nothing in it */
+        sbv_xy m = xy((p[t.v[i]].x + p[t.v[i + 1]].x + p[t.v[i + 2]].x) / 3, (p[t.v[i]].y + p[t.v[i + 1]].y + p[t.v[i + 2]].y) / 3);
+        bad += sbv_inside(p + 4, 4, m);
+    }
+    T_EQ_INT(bad, 0);
+    /* two holes, points said twice, points in line */
+    t.n = 0;
+    p[4] = xy(1, 1), p[5] = xy(2, 1), p[6] = xy(2, 1), p[7] = xy(2, 2), p[8] = xy(1, 2);
+    p[9] = xy(5, 5), p[10] = xy(6, 5), p[11] = xy(7, 5), p[12] = xy(7, 7), p[13] = xy(5, 7), p[14] = xy(5, 5);
+    ring[2] = 9;
+    T_EQ_INT(sbv_triangulate(p, 15, ring, 3, &t), 0);
+    T_ASSERT(near(tri_area(p, &t), 100 - 1 - 4, 1e-9));
+    /* stars with a hole: the area says whether anything is missing or twice */
+    rnd = 7;
+    for (round = 0; round < 60; round++) {
+        double want;
+        n = 5 + (size_t)(r01() * 900);
+        for (i = 0; i < n; i++) {
+            double a = 6.283185307179586 * (double)i / (double)n, r = 500 + 900 * r01();
+            p[i] = xy(r * cos(a), r * sin(a));
+        }
+        want = ring_area(p, n);
+        ring[1] = n;
+        for (k = 0; k < 40; k++)
+            p[n + k] = xy(200 * cos((double)k * 0.15707963) * (0.5 + r01()), 200 * sin((double)k * 0.15707963) * 0.9);
+        if (n > 40) { /* with few points the outline may cut the hole */
+            for (k = 0; k < 40; k++) {
+                double a = (double)k * 0.15707963, r = 100 + 200 * r01();
+                p[n + k] = xy(r * cos(a), r * sin(a));
+            }
+            want -= ring_area(p + n, 40);
+        }
+        t.n = 0;
+        T_EQ_INT(sbv_triangulate(p, n > 40 ? n + 40 : n, ring, n > 40 ? 2 : 1, &t), 0);
+        bad += !near(tri_area(p, &t), want, want * 1e-9);
+    }
+    T_EQ_INT(bad, 0);
+    /* anything ends: lines that cross, all points the same, holes outside */
+    for (round = 0; round < 200; round++) {
+        n = 3 + (size_t)(r01() * 200);
+        for (i = 0; i < n; i++)
+            p[i] = xy(floor(r01() * 12), floor(r01() * 12));
+        ring[1] = n / 2;
+        ring[2] = n / 2 + n / 4;
+        t.n = 0;
+        T_EQ_INT(sbv_triangulate(p, n, ring, n > 12 ? 3 : 1, &t), 0);
+        for (i = 0; i < t.n; i++)
+            bad += t.v[i] >= n;
+    }
+    T_EQ_INT(bad, 0);
+    T_EQ_INT(sbv_triangulate(p, 0, ring, 0, &t), 0);
+    free(t.v);
+}
+
+static void label(sbv_label *l, uint64_t key, int prio, float x, float y)
+{
+    int i;
+    memset(l, 0, sizeof *l);
+    l->key = key;
+    l->prio = prio;
+    l->w = 40;
+    l->h = 12;
+    l->nplace = 4;
+    for (i = 0; i < 4; i++) {
+        l->place[i].x = x + (i & 1 ? -46.0f : 6.0f);
+        l->place[i].y = y + (i & 2 ? 4.0f : -16.0f);
+    }
+}
+
+static void test_labels(void)
+{
+    sbv_placer p;
+    sbv_label l[200];
+    sbv_rect view = {0, 0, 1000, 800}, keep = {0, 780, 200, 20};
+    int i, k, frame, bad = 0, changed = 0, was[200], blink = 0;
+    sbv_placer_init(&p);
+    label(&l[0], 5, 1, 300, 300);
+    label(&l[1], 6, 9, 300, 300); /* the same place: the important one gets the best side */
+    sbv_place(&p, l, 2, view, NULL, 0);
+    T_EQ_INT(l[1].slot, 0);
+    T_ASSERT(l[0].slot > 0);
+    label(&l[0], 5, 1, 300, 300);
+    sbv_place(&p, l, 1, view, NULL, 0); /* the other has gone: it stays where it was */
+    T_ASSERT(l[0].slot > 0);
+    label(&l[0], 7, 1, 995, 5); /* whole inside the view */
+    sbv_place(&p, l, 1, view, NULL, 0);
+    T_EQ_INT(l[0].slot, 3);
+    label(&l[0], 8, 1, 50, 775);
+    sbv_place(&p, l, 1, view, &keep, 1);
+    T_ASSERT(l[0].slot == 0 || l[0].slot == 1);
+    /* many that drift: none covers another, and none comes and goes from frame to frame */
+    rnd = 11;
+    for (i = 0; i < 200; i++)
+        was[i] = -2;
+    for (frame = 0; frame < 120; frame++) {
+        unsigned keep_rnd = rnd;
+        rnd = 99;
+        for (i = 0; i < 200; i++) {
+            float x = (float)(50 + 900 * r01()), y = (float)(50 + 700 * r01());
+            label(&l[i], (uint64_t)i + 100, i % 5, x + (float)frame * 0.01f * (float)(i % 3), y);
+        }
+        rnd = keep_rnd;
+        sbv_place(&p, l, 200, view, NULL, 0);
+        for (i = 0; i < 200; i++) {
+            if (l[i].slot < 0)
+                continue;
+            for (k = 0; k < i; k++)
+                if (l[k].slot >= 0) {
+                    float ax = l[i].place[l[i].slot].x, ay = l[i].place[l[i].slot].y, bx = l[k].place[l[k].slot].x,
+                          by = l[k].place[l[k].slot].y;
+                    bad += ax < bx + 40 && ax + 40 > bx && ay < by + 12 && ay + 12 > by;
+                }
+        }
+        for (i = 0; i < 200; i++) {
+            if (was[i] != -2 && (was[i] < 0) != (l[i].slot < 0))
+                blink++;
+            if (was[i] != -2 && was[i] != l[i].slot)
+                changed++;
+            was[i] = l[i].slot;
+        }
+    }
+    T_EQ_INT(bad, 0);
+    T_ASSERT(blink < 20);
+    T_ASSERT(changed < 40);
+    sbv_placer_free(&p);
+}
+
+void suite_gui_sbxview(void)
+{
+    T_CASE("sbxview: plane");
+    test_plane();
+    T_CASE("sbxview: view");
+    test_view();
+    T_CASE("sbxview: clip");
+    test_clip();
+    T_CASE("sbxview: triangles");
+    test_triangles();
+    T_CASE("sbxview: labels");
+    test_labels();
+}

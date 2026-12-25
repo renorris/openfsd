@@ -93,6 +93,8 @@ GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
 GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 # input between two frames, in order
 GUI_CORE_SRC += src/gui/input.c
+# the sweatbox window, the pure half: its map's geometry, file names
+GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
@@ -286,7 +288,7 @@ UNAME_S := $(shell uname -s)
 # What a v2 client is made of: the client core and what it stands on, without
 # the server. The adapter library and the GUI client link it.
 CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
-                          $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
+                          $(BUILD)/src/sweatbox/% $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
                           $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
                           $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
 
@@ -294,7 +296,7 @@ CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD
 # functions are exported from the shared library. The Windows DLLs need
 # nothing that Windows does not have (no mingw runtime DLLs).
 ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/%,$(LIB_OBJ)) \
-                  $(filter-out $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ))
+                  $(filter-out $(BUILD)/src/sweatbox/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ))
 ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
 ADAPTER_LIBS ?= -lm -lpthread
 ADAPTER_WIN_LIBS = -lws2_32 -lbcrypt -ladvapi32
@@ -412,7 +414,17 @@ CLIENT_BIN ?= openfsd-client
 GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/backend_glfw.c src/gui/fonts.c \
               src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c
+# the sweatbox window
+SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c \
+              src/gui/filebox.c
+ifeq ($(wildcard src/sweatbox/native.c),)
+SBX_UI_SRC += src/gui/sbxstub.c
+endif
+GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
+ifneq ($(wildcard src/sweatbox/apt.c),)
+$(BUILD)/src/gui/sbxstub.o: ALL_CFLAGS += -DSBX_HAVE_APT
+endif
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
 ifeq ($(GUI_OS),)

@@ -20,6 +20,8 @@ static void usage(void)
 {
     fputs("usage: openfsd-client [options]          the launcher\n"
           "       openfsd-client --map [options]    a map window on one network\n"
+          "       openfsd-client --sweatbox [options] [FILE...]\n"
+          "                                         the sweatbox: training aircraft; without --link, its editors\n"
           "  --link URL          join link openfsd://host:port#key\n"
           "  --cid N             account (CID)\n"
           "  --label CALLSIGN    callsign shown to others\n"
@@ -44,7 +46,10 @@ static void usage(void)
           "  --center LAT,LON    map centre (degrees)\n"
           "  --range NM          map radius\n"
           "  --select CALLSIGN   select this aircraft once it is in view\n"
-          "  --tune FREQ         open a frequency channel (122.800)\n",
+          "  --tune FREQ         open a frequency channel (122.800)\n"
+          "sweatbox (--sweatbox):\n"
+          "  --tab NAME          control, scenario or airport\n"
+          "  FILE                an airport or scenario to open\n",
           stderr);
 }
 
@@ -132,12 +137,19 @@ int main(int argc, char **argv)
         argc -= argc == 2 ? 1 : 2;
         break;
     }
-    o.p2p = -1;
+    o.p2p = o.tab = -1;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         int takes = 1;
         if (strcmp(a, "--map") == 0 || strcmp(a, "--connect") == 0) {
             o.map = 1;
+            takes = 0;
+        } else if (strcmp(a, "--sweatbox") == 0) {
+            o.sweatbox = 1;
+            takes = 0;
+        } else if (o.sweatbox && a[0] != '-' && a[0] != '\0') {
+            if (o.nfile < (int)(sizeof o.file / sizeof o.file[0]))
+                o.file[o.nfile++] = a;
             takes = 0;
         } else if (strcmp(a, "--quiet") == 0) {
             o.quiet = 1;
@@ -215,6 +227,12 @@ int main(int argc, char **argv)
             o.select = v;
         } else if (strcmp(a, "--tune") == 0) {
             o.tune = v;
+        } else if (strcmp(a, "--tab") == 0) {
+            o.tab = strcmp(v, "control") == 0 ? 0 : strcmp(v, "scenario") == 0 ? 1 : strcmp(v, "airport") == 0 ? 2 : -1;
+            if (o.tab < 0) {
+                fputs("openfsd-client: --tab takes control, scenario or airport\n", stderr);
+                return 2;
+            }
         } else if (strcmp(a, "--config") == 0) {
             opt_dir = v;
         } else if (strcmp(a, "--size") == 0) {
@@ -248,7 +266,7 @@ int main(int argc, char **argv)
         fputs("openfsd-client: --screenshot needs --exit-after\n", stderr);
         return 2;
     }
-    if ((o.map || o.sign_in) && (o.link == NULL || o.cid == 0)) {
+    if ((o.map || o.sign_in || (o.sweatbox && o.link != NULL)) && (o.link == NULL || o.cid == 0)) {
         fputs("openfsd-client: this needs --link and --cid\n", stderr);
         return 2;
     }
@@ -266,6 +284,9 @@ int main(int argc, char **argv)
         fputs("openfsd-client: cannot start networking\n", stderr);
         return 1;
     }
-    rc = o.sign_in ? signin_run(&o) : o.look ? look_run(&o) : o.map ? mapwin_run(&o) : launcher_run(&o);
+    rc = o.sign_in ? signin_run(&o)
+         : o.look  ? look_run(&o)
+         : o.sweatbox ? sbxwin_run(&o)
+         : o.map ? mapwin_run(&o) : launcher_run(&o);
     return rc;
 }

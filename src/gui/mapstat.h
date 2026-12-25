@@ -48,6 +48,8 @@ typedef struct {
  * directory DIR/run itself, cid ignored). 0, or -1 if it does not fit or
  * network is not 64 hex digits. */
 int gms_path(const char *dir, const char *network, uint32_t cid, const char *suffix, char *out, size_t cap);
+/* The same for the sweatbox window of a network and account: DIR/run/sbx-... */
+int gms_path_sbx(const char *dir, const char *network, uint32_t cid, const char *suffix, char *out, size_t cap);
 /* The status as JSON: its length, or -1 if it does not fit. */
 int gms_format(const gms_status *s, char *out, size_t cap);
 /* 0, or -1 (not a status). */
