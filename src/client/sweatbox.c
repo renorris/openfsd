@@ -53,6 +53,8 @@ struct sbxc {
     size_t nwait;
     transfer up[TRANSFERS_MAX], down[TRANSFERS_MAX], taken[TAKE_MAX];
     size_t nup, ndown, ntaken;
+    uint32_t dropped[2u * TRANSFERS_MAX]; /* transfers given up: what still comes about them is nobody's */
+    size_t ndropped;
     char *live;              /* the airport on its way */
     size_t live_n, live_have;
     sbxc_line *line;         /* a ring once it is SBXC_LINES long */
@@ -270,6 +272,32 @@ int sbxc_progress(const sbxc *s, uint32_t cmd, size_t *done, size_t *all)
     return 0;
 }
 
+static int was_dropped(const sbxc *s, uint32_t cmd)
+{
+    size_t i;
+    for (i = 0; cmd != 0 && i < sizeof s->dropped / sizeof s->dropped[0]; i++)
+        if (s->dropped[i] == cmd)
+            return 1;
+    return 0;
+}
+
+int sbxc_cancel(sbxc *s, uint32_t cmd, long long now)
+{
+    size_t *n = &s->nup;
+    transfer *t = s->up, *x = transfer_of(t, *n, cmd);
+    if (x == NULL) {
+        n = &s->ndown;
+        t = s->down;
+        x = transfer_of(t, *n, cmd);
+    }
+    if (x == NULL || x->complete)
+        return -1;
+    transfer_end(t, n, x);
+    s->dropped[s->ndropped++ % (sizeof s->dropped / sizeof s->dropped[0])] = cmd;
+    add_error(s, cmd, "Cancelled.", now);
+    return 0;
+}
+
 static uint32_t transfer_new(sbxc *s, transfer *t, size_t *count, int kind, const char *name)
 {
     transfer *x;
@@ -417,6 +445,8 @@ static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
             live_forget(s);
         return;
     }
+    if (f->op == V2_SBX_OP_DATA && s->ndown > 0 && was_dropped(s, f->id))
+        s->down[0].at = now; /* the rest of one given up: the next has to wait for it */
     if (f->op == V2_SBX_OP_DATA && s->ndown > 0 && s->down[0].cmd == f->id) {
         transfer *x = &s->down[0];
         int r = piece(&x->data, &x->n, &x->done, f);
@@ -531,6 +561,8 @@ static void on_reply(sbxc *s, const v2_sweatbox_reply *r, long long now)
             s->watch = 0; /* refused: asked again later */
         return;
     }
+    if (was_dropped(s, r->id))
+        return;
     if (r->id != 0 && last) {
         (void)answered(s, r->id);
         if ((x = transfer_of(s->up, s->nup, r->id)) != NULL)

@@ -695,6 +695,7 @@ static void test_transfers(void)
     char *big = malloc(V2_SBX_FILE_MAX), *got = NULL;
     size_t i, n = 0, done, all;
     uint32_t id, id2, id3;
+    uint64_t seq;
     T_CASE("sbxc: an upload");
     if (f == NULL || big == NULL) {
         free(f);
@@ -772,6 +773,62 @@ static void test_transfers(void)
     f_file(f, 12345, V2_SBX_OP_DATA, "EIDW", big, 10, 0, 10);
     f_run(f, 100);
     T_ASSERT(!sbxc_take(f->s, 12345, &got, &n));
+
+    T_CASE("sbxc: an upload is given up");
+    id = sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", big, V2_SBX_FILE_MAX, ms_of(f));
+    id2 = sbxc_upload(f->s, f->c, V2_SBX_F_SCENARIO, "Morning", "abc", 3, ms_of(f));
+    f_run(f, 1000);
+    T_EQ_INT(sbxc_cancel(f->s, id, ms_of(f)), 0);
+    T_ASSERT(!sbxc_pending(f->s, id) && newest(f)->cmd == id && newest(f)->kind == V2_SBX_R_ERROR);
+    T_EQ_INT(sbxc_cancel(f->s, id, ms_of(f)), -1);
+    seq = newest(f)->seq;
+    f_reply(f, id, V2_SBX_R_LINE, 0, "Line 3: no such thing."); /* late words about it */
+    f_reply(f, id, V2_SBX_R_ERROR, 0, "Not all of it came.");
+    f_run(f, 1000);
+    T_ASSERT(newest(f)->seq == seq && !sbxc_pending(f->s, id) && !sbxc_progress(f->s, id, &done, &all));
+    T_ASSERT(f->put_id == id2 && f->put_n == 3 && memcmp(f->put, "abc", 3) == 0); /* the next one goes, whole */
+    T_EQ_INT(sbxc_cancel(f->s, id2, ms_of(f)), -1); /* the server has it */
+    T_ASSERT(sbxc_pending(f->s, id2));
+    f_reply(f, id2, V2_SBX_R_OK, 0, "Stored.");
+    f_run(f, 100);
+    T_ASSERT(!sbxc_pending(f->s, id2) && newest(f)->cmd == id2 && newest(f)->kind == V2_SBX_R_OK);
+    /* one that has not begun */
+    id = sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", big, V2_SBX_FILE_MAX, ms_of(f));
+    id2 = sbxc_upload(f->s, f->c, V2_SBX_F_SCENARIO, "Morning", "abc", 3, ms_of(f));
+    f_run(f, 100);
+    T_EQ_INT(sbxc_cancel(f->s, id2, ms_of(f)), 0);
+    T_EQ_INT(sbxc_cancel(f->s, id, ms_of(f)), 0);
+    f_run(f, 1000);
+    T_ASSERT(f->put_id == id && !sbxc_pending(f->s, id) && !sbxc_pending(f->s, id2));
+
+    T_CASE("sbxc: a download is given up");
+    id = sbxc_download(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", ms_of(f));
+    id2 = sbxc_download(f->s, f->c, V2_SBX_F_AIRPORT, "EINN", ms_of(f));
+    f_run(f, 100);
+    f_file(f, id, V2_SBX_OP_DATA, "EIDW", big, 10000, 0, 7000);
+    f_run(f, 100);
+    T_EQ_INT(sbxc_cancel(f->s, id, ms_of(f)), 0);
+    seq = newest(f)->seq;
+    f_run(f, 14000);
+    T_EQ_INT(f->get_id, id2);
+    f_file(f, id, V2_SBX_OP_DATA, "EIDW", big, 10000, 7000, 3000); /* the rest was on its way */
+    f_run(f, 5000); /* and the next one is not late because of it */
+    T_ASSERT(sbxc_progress(f->s, id2, &done, &all) && done == 0 && all == 0);
+    f_file(f, id, V2_SBX_OP_DATA, "EIDW", big, 5, 0, 5); /* it seems to begin again */
+    f_file(f, id2, V2_SBX_OP_DATA, "EINN", big + 1, 5, 0, 3);
+    f_reply(f, id, V2_SBX_R_OK, 0, "");
+    f_file(f, id2, V2_SBX_OP_DATA, "EINN", big + 1, 5, 3, 2);
+    f_run(f, 100);
+    T_ASSERT(newest(f)->seq == seq && !sbxc_pending(f->s, id) && sbxc_pending(f->s, id2));
+    T_ASSERT(!sbxc_take(f->s, id, &got, &n));
+    f_reply(f, id2, V2_SBX_R_OK, 0, "");
+    f_run(f, 100);
+    T_ASSERT(sbxc_take(f->s, id2, &got, &n) && n == 5 && memcmp(got, big + 1, 5) == 0);
+    free(got);
+    got = NULL;
+    T_ASSERT(!sbxc_take(f->s, id, &got, &n) && !sbxc_progress(f->s, id, &done, &all));
+
+    T_CASE("sbxc: a transfer when the connection goes");
     /* one under way when the connection goes */
     id = sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", big, V2_SBX_FILE_MAX, ms_of(f));
     f_run(f, 300);
