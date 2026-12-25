@@ -28,7 +28,7 @@
 
 static int checks, failures;
 static const char *current = "";
-static char dir[MAX_PATH], out_text[65536], status_text[65536], log_text[262144];
+static char dir[MAX_PATH], out_text[1048576], status_text[65536], log_text[262144];
 
 static void check(int ok, const char *what)
 {
@@ -708,12 +708,12 @@ static void refused(const char *name, const char *client, const char *mode, DWOR
 /* ---- the sweatbox's window ----------------------------------------------- */
 
 /* What the user at the window found (sample/drive.cpp): every line that begins with "sbx.". */
-static void window_case(const char *name, const char *mode, const char *password, DWORD code, int least)
+static void looks(const char *name, const char *mode, const char *password, DWORD code, int least)
 {
     char line[1200];
     const char *p, *end;
     int n = 0;
-    patience = 240000;
+    patience = 400000;
     run_case(name, "client", mode, password, code);
     patience = 40000;
     for (p = out_text; *p != '\0'; p = *end != '\0' ? end + 1 : end) {
@@ -728,15 +728,24 @@ static void window_case(const char *name, const char *mode, const char *password
     (void)snprintf(line, sizeof line, "only %d of %d looks at the window", n, least);
     check(n >= least, line);
     want_text(log_text, "sweatbox: the window is open", "adapter.log");
-    want_text(log_text, "sweatbox: the window is closed", "adapter.log");
-    no_text(log_text, "sweatbox: its window does not close", "adapter.log");
     no_text(log_text, "that part of it is off now", "adapter.log");
     no_text(log_text, "too long", "adapter.log");
 }
 
+static void window_case(const char *name, const char *mode, const char *password, DWORD code, int least)
+{
+    looks(name, mode, password, code, least);
+    want_text(log_text, "sweatbox: the window is closed", "adapter.log");
+    no_text(log_text, "sweatbox: its window does not close", "adapter.log");
+    if (strstr(log_text, "sweatbox: its window takes long to close") != NULL) /* no failure, but good to know */
+        printf("     it took long: see adapter.log\n");
+}
+
 static void window_cases(void)
 {
-    static const char *const ends[] = {"sweatbox-open", "sweatbox-dialog", "sweatbox-question", "sweatbox-quit"};
+    static const char *const ends[] = {"sweatbox-open", "sweatbox-question", "sweatbox-quit"};
+    char name[40];
+    ULONGLONG t0;
     size_t i;
     window_case("sweatbox", "sweatbox", "test-password", 0, 70);
     window_case("sweatbox-system", "sweatbox-open --dpi system", "test-password", 0, 1);
@@ -747,6 +756,20 @@ static void window_cases(void)
         window_case(ends[i], ends[i], "test-password", 0, 1);
         sealed();
     }
+    for (i = 0; i < 20; i++) { /* or a file dialog, that has just appeared or been there for a while */
+        (void)snprintf(name, sizeof name, "sweatbox-dialog%u", (unsigned)i * 50u);
+        window_case(name, name, "test-password", 0, 2);
+        sealed();
+        want("end", 1);
+    }
+    /* the window's thread does not end, whatever is done: the client does, a little later and in order */
+    t0 = GetTickCount64();
+    looks("sweatbox-stuck", "sweatbox-stuck", "test-password", 0, 3);
+    want_text(log_text, "sweatbox: its window does not close: it is in a dialog", "adapter.log");
+    want("end", 1);
+    sealed();
+    check(GetTickCount64() - t0 < 15000, "the client took long to end");
+    looks("sweatbox-quits", "sweatbox-quits", "test-password", 0, 2);
 }
 
 /* After `label` in the server's log, up to a blank. */

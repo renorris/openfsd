@@ -7,6 +7,8 @@
 #include "drive.h"
 
 #include <commctrl.h>
+#include <dbghelp.h>
+#include <tlhelp32.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -341,6 +343,117 @@ static bool tidy(str *why)
     return true;
 }
 
+// ---- where a thread is --------------------------------------------------------
+
+static struct {
+    DWORD64 at;
+    size_t n;
+    char bytes[262144];
+} stack_copy;
+
+static BOOL CALLBACK read_copy(HANDLE, DWORD64 at, PVOID to, DWORD n, LPDWORD got)
+{
+    SIZE_T done = 0;
+    if (at >= stack_copy.at && at + n <= stack_copy.at + stack_copy.n) {
+        memcpy(to, stack_copy.bytes + (at - stack_copy.at), n);
+        done = n;
+    } else {
+        ReadProcessMemory(GetCurrentProcess(), (LPCVOID)(ULONG_PTR)at, to, n, &done);
+    }
+    *got = (DWORD)done;
+    return done == n;
+}
+
+// The thread stands still only while its stack is copied: it may hold a lock that the rest of this needs. The
+// names are those that a library exports, so the nearest one before; the library and the number are what counts.
+static void where_is(DWORD tid, FILE *to)
+{
+    static int ready = SymInitialize(GetCurrentProcess(), NULL, TRUE);
+    HANDLE t = OpenThread(THREAD_ALL_ACCESS, FALSE, tid);
+    CONTEXT c = {};
+    MEMORY_BASIC_INFORMATION m = {};
+    STACKFRAME64 f = {};
+    SIZE_T n = 0;
+    if (t == NULL || !ready)
+        return;
+    c.ContextFlags = CONTEXT_FULL;
+    SuspendThread(t);
+    BOOL ok = GetThreadContext(t, &c);
+#ifdef _WIN64
+    DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+    f.AddrPC.Offset = c.Rip;
+    f.AddrFrame.Offset = c.Rbp;
+    f.AddrStack.Offset = c.Rsp;
+#else
+    DWORD machine = IMAGE_FILE_MACHINE_I386;
+    f.AddrPC.Offset = c.Eip;
+    f.AddrFrame.Offset = c.Ebp;
+    f.AddrStack.Offset = c.Esp;
+#endif
+    if (ok && VirtualQuery((LPCVOID)(ULONG_PTR)f.AddrStack.Offset, &m, sizeof m) != 0) {
+        size_t all = (size_t)((ULONG_PTR)m.BaseAddress + m.RegionSize - (ULONG_PTR)f.AddrStack.Offset);
+        ReadProcessMemory(GetCurrentProcess(), (LPCVOID)(ULONG_PTR)f.AddrStack.Offset, stack_copy.bytes,
+                          all < sizeof stack_copy.bytes ? all : sizeof stack_copy.bytes, &n);
+    }
+    ResumeThread(t);
+    stack_copy.at = f.AddrStack.Offset;
+    stack_copy.n = n;
+    f.AddrPC.Mode = f.AddrFrame.Mode = f.AddrStack.Mode = AddrModeFlat;
+    SymRefreshModuleList(GetCurrentProcess());
+    for (int i = 0; ok && i < 60 && StackWalk64(machine, GetCurrentProcess(), t, &f, &c, read_copy, SymFunctionTableAccess64, SymGetModuleBase64, NULL) &&
+                    f.AddrPC.Offset != 0; i++) {
+        char room[sizeof(SYMBOL_INFO) + 200] = {}, name[MAX_PATH] = "?", *base = name;
+        SYMBOL_INFO *s = (SYMBOL_INFO *)room;
+        DWORD64 by = 0, in = SymGetModuleBase64(GetCurrentProcess(), f.AddrPC.Offset);
+        s->SizeOfStruct = sizeof *s;
+        s->MaxNameLen = 200;
+        if (in != 0) {
+            GetModuleFileNameA((HMODULE)(ULONG_PTR)in, name, sizeof name);
+            base = strrchr(name, '\\') != NULL ? strrchr(name, '\\') + 1 : name;
+        }
+        BOOL named = SymFromAddr(GetCurrentProcess(), f.AddrPC.Offset, &by, s);
+        fprintf(to, "  %s+0x%llx  %s+0x%llx\n", base, (unsigned long long)(f.AddrPC.Offset - in), named ? s->Name : "", (unsigned long long)by);
+    }
+    fflush(to);
+    CloseHandle(t);
+}
+
+// Of the others of this process, whose code it may be waiting for.
+static void where_all_are(DWORD first, FILE *to)
+{
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 e = {};
+    e.dwSize = sizeof e;
+    fprintf(to, "the window's thread %lu\n", first);
+    where_is(first, to);
+    for (BOOL more = Thread32First(s, &e); more; more = Thread32Next(s, &e))
+        if (e.th32OwnerProcessID == GetCurrentProcessId() && e.th32ThreadID != first && e.th32ThreadID != GetCurrentThreadId()) {
+            fprintf(to, "thread %lu%s\n", e.th32ThreadID, e.th32ThreadID == GetWindowThreadProcessId(D->main, NULL) ? ", the client's" : "");
+            where_is(e.th32ThreadID, to);
+        }
+    CloseHandle(s);
+}
+
+// The client's own thread has stopped, which is its end, and a second later the window's thread is still there.
+static DWORD WINAPI watch(void *arg)
+{
+    DWORD tid = (DWORD)(ULONG_PTR)arg, moved = GetTickCount();
+    HANDLE t = OpenThread(SYNCHRONIZE, FALSE, tid);
+    FILE *to = fopen(beside("stuck.txt").c_str(), "w");
+    int seen = *D->ticks;
+    while (to != NULL && t != NULL && WaitForSingleObject(t, 20) == WAIT_TIMEOUT)
+        if (*D->ticks != seen) {
+            seen = *D->ticks;
+            moved = GetTickCount();
+        } else if (GetTickCount() - moved > 1100) {
+            where_all_are(tid, to);
+            break;
+        }
+    if (to != NULL)
+        fclose(to);
+    return 0;
+}
+
 // ---- with the stand-in library ----------------------------------------------
 
 static void fake(int state)
@@ -599,6 +712,48 @@ static void turned_off(void)
     say("another server has none: the entries go", until([] { return entry(system_menu()) < 0 && entry(bar()) < 0; }, 3000));
 }
 
+static bool dialog_open(void)
+{
+    return press(OSW_AIRPORT_UPLOAD) && until([] { return top(L"#32770", win()) != NULL; }, 20000);
+}
+
+// How a file dialog takes a message that ends its thread, sent once and sent again and again: a question to
+// Windows, not to the adapter, which does not do that. So these are notes, and nothing here is a failure.
+static void quits(void)
+{
+    int stuck = 0;
+    for (int i = 0; i < 40; i++) {
+        bool again = i % 2 != 0;
+        DWORD delay = (DWORD)(i / 2) * 50;
+        if (!until([] { return win() != NULL && rows() == 3; }, 1000) && !(open_window() && until([] { return rows() == 3; })))
+            break;
+        if (!dialog_open())
+            break;
+        Sleep(delay);
+        DWORD tid = GetWindowThreadProcessId(win(), NULL), t0 = GetTickCount(), took;
+        HANDLE t = OpenThread(SYNCHRONIZE, FALSE, tid);
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        while (WaitForSingleObject(t, 10) == WAIT_TIMEOUT && GetTickCount() - t0 < 1500)
+            if (again)
+                PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        took = GetTickCount() - t0;
+        if (WaitForSingleObject(t, 0) == WAIT_TIMEOUT) {
+            fprintf(D->out, "note.stuck, quit %s after %lu ms\n", again ? "again and again" : "once", delay);
+            if (stuck++ < 2)
+                where_all_are(tid, D->out);
+            else
+                where_is(tid, D->out);
+            WaitForSingleObject(t, 8000);
+            took = GetTickCount() - t0;
+        }
+        fprintf(D->out, "note.quit %s after %lu ms: %s, %lu ms\n", again ? "again and again" : "once", delay,
+                WaitForSingleObject(t, 0) == WAIT_OBJECT_0 ? "it ended" : "IT DID NOT END", took);
+        fflush(D->out);
+        CloseHandle(t);
+    }
+    say("asked", true);
+}
+
 // ---- with a server -----------------------------------------------------------
 
 static bool file_there(int upload_part, int list_part, const char *file, const char *name)
@@ -674,14 +829,23 @@ DWORD WINAPI drive_run(void *arg)
         fake(OA_SBX_READY);
         until([] { return entry(system_menu()) >= 0; });
         say("it opens", open_window() && until([] { return rows() == 3; }));
-        picture("open");
+        if (strncmp(D->mode, "sweatbox-dialog", 15) != 0)
+            picture("open");
         if (strcmp(D->mode, "sweatbox-fault") == 0) {
             D->fail();
             say("the adapter fails: it closes", until([] { return win() == NULL; }, 2000));
             say("and the entries go", until([] { return entry(system_menu()) < 0 && entry(bar()) < 0; }, 4000));
-        } else if (strcmp(D->mode, "sweatbox-dialog") == 0) {
-            say("a file dialog is open when the client ends", press(OSW_AIRPORT_UPLOAD) && until([] { return top(L"#32770", win()) != NULL; }, 20000));
-            Sleep(500);
+        } else if (strcmp(D->mode, "sweatbox-quits") == 0) {
+            quits();
+        } else if (strncmp(D->mode, "sweatbox-dialog", 15) == 0) { // and after it how long, in ms
+            say("a file dialog is open when the client ends", dialog_open());
+            CloseHandle(CreateThread(NULL, 0, watch, (void *)(ULONG_PTR)GetWindowThreadProcessId(win(), NULL), 0, NULL));
+            Sleep((DWORD)atoi(D->mode + 15));
+        } else if (strcmp(D->mode, "sweatbox-stuck") == 0) { // the thread never moves again
+            say("a file dialog is open when the client ends", dialog_open());
+            Sleep(1500); // it is quiet now, and holds nothing that others need
+            HANDLE t = OpenThread(THREAD_SUSPEND_RESUME, FALSE, GetWindowThreadProcessId(win(), NULL));
+            say("its thread stands still", t != NULL && SuspendThread(t) == 0);
         } else if (strcmp(D->mode, "sweatbox-question") == 0) {
             say("a question is open when the client ends", press(OSW_CLOSE) && until([] { return top(L"#32770", win()) != NULL; }));
         } else {

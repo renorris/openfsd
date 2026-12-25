@@ -13,7 +13,9 @@
 #include "sweatbox_int.h"
 
 #define ENTRY_ID 0x6FB0u /* a system command (the low four bits are 0) and a menu's id: far from what clients use */
-#define END_MS 1500u
+#define END_MS 1500u       /* the client waits this long for the window at its end, then goes on without it */
+#define ASK_MS 1000u       /* of that, for a dialog to go by being cancelled */
+#define SLOW_MS 400u
 #define KINDS 4u
 #define WINDOWS 32u
 
@@ -44,6 +46,7 @@ static HWND volatile window;
 static SRWLOCK turn = SRWLOCK_INIT;      /* the two below; never held for long */
 static int again;                        /* opened anew while the last window was still going */
 static int over;                         /* the thread does nothing more */
+static volatile LONG asking;             /* see osw_asking */
 
 /* ---- the session --------------------------------------------------------- */
 
@@ -180,19 +183,56 @@ void oan_sweatbox_open(void)
     SetLastError(err);
 }
 
-/* A message for the thread ends every loop it is in, those of dialogs too. */
+void osw_asking(int by) { InterlockedExchangeAdd(&asking, by); }
+
+typedef struct { HWND of, found; } over_it;
+
+static BOOL CALLBACK find_dialog(HWND h, LPARAM l)
+{
+    over_it *o = (over_it *)l;
+    wchar_t cls[16];
+    if (GetWindow(h, GW_OWNER) == o->of && IsWindowVisible(h) && GetClassNameW(h, cls, 16) > 0 && wcscmp(cls, L"#32770") == 0)
+        o->found = h;
+    return o->found == NULL;
+}
+
+/* A step towards the thread's end. Its loops end by a message, but not while it is in a dialog: what one of the
+ * system's makes of that, half way through opening or closing, is not known. A dialog is cancelled, as its user
+ * would do it, and one over another first. */
+static void leave(int dialogs)
+{
+    over_it o;
+    int deep;
+    if (!dialogs || asking == 0) {
+        (void)PostThreadMessageW(thread_id, WM_QUIT, 0, 0); /* fails until it has a message queue */
+        return;
+    }
+    o.of = window;
+    o.found = NULL;
+    for (deep = 0; o.of != NULL && deep < 8; deep++) {
+        o.found = NULL;
+        (void)EnumThreadWindows(thread_id, find_dialog, (LPARAM)&o);
+        if (o.found == NULL)
+            break;
+        o.of = o.found;
+    }
+    if (deep > 0) /* one that has a "no" has no "cancel" */
+        (void)PostMessageW(o.of, WM_COMMAND, GetDlgItem(o.of, IDNO) != NULL && GetDlgItem(o.of, IDCANCEL) == NULL ? IDNO : IDCANCEL, 0);
+}
+
 void oan_sweatbox_off(void)
 {
     DWORD err = GetLastError();
     InterlockedExchange(&offered, 0);
     if (window != NULL)
-        (void)PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+        leave(1);
     SetLastError(err);
 }
 
 void oan_sweatbox_end(void)
 {
-    ULONGLONG t0 = GetTickCount64();
+    ULONGLONG t0 = GetTickCount64(), asked = 0, now;
+    int said = 0;
     InterlockedExchange(&ended, 1);
     while (!TryAcquireSRWLockExclusive(&calls)) { /* a call under way takes no time; after a fault in one it is never free */
         if (GetTickCount64() - t0 > END_MS / 3u) {
@@ -203,12 +243,24 @@ void oan_sweatbox_end(void)
     }
     AcquireSRWLockExclusive(&one);
     while (thread != NULL && thread_id != GetCurrentThreadId()) {
-        (void)PostThreadMessageW(thread_id, WM_QUIT, 0, 0); /* fails until it has a message queue */
-        if (WaitForSingleObject(thread, 10) == WAIT_OBJECT_0)
+        now = GetTickCount64();
+        if (now - asked >= 50u) {
+            asked = now;
+            leave(now - t0 < ASK_MS);
+        }
+        if (WaitForSingleObject(thread, 10) == WAIT_OBJECT_0) {
+            if (said)
+                oan_log("sweatbox: that took %u ms", (unsigned)(GetTickCount64() - t0));
             break;
-        if (GetTickCount64() - t0 > END_MS) {
-            oan_log("sweatbox: its window does not close");
+        }
+        now = GetTickCount64() - t0;
+        if (now > END_MS) { /* Windows ends the thread, and it uses nothing of ours until then: see osw_session */
+            oan_log("sweatbox: its window does not close%s", asking != 0 ? ": it is in a dialog" : "");
             break;
+        }
+        if (now > SLOW_MS && !said) {
+            said = 1;
+            oan_log("sweatbox: its window takes long to close%s", asking != 0 ? ": it is in a dialog" : "");
         }
     }
     ReleaseSRWLockExclusive(&one);
@@ -313,6 +365,8 @@ void oan_sweatbox_home(void)
     s.g.active = 0; /* before any return */
     if (!used)
         return;
+    if (!oan_enabled() && window != NULL) /* it was in a dialog that was still opening */
+        leave(1);
     look();
     want = oan_sweatbox_offered();
     if (!want && !had)
