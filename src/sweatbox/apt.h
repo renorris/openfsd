@@ -49,11 +49,43 @@ typedef struct {
 
 enum { SBX_INFO = 0, SBX_WARN = 1, SBX_ERROR = 2 };
 
+/* What an issue is about, for programs: an editor offers a fix by it. The text
+ * is for people and may change. Set by the checks and by sbx_air_resolve;
+ * 0 for everything else, such as a line that cannot be read. */
+enum {
+    SBX_I_NONE = 0,
+    /* airport */
+    SBX_I_ICAO,             /* not four letters or digits */
+    SBX_I_VARIATION,        /* far from the magnetic model's value */
+    SBX_I_VARIATION_SIGN,   /* the same, and it would fit with the other sign */
+    SBX_I_NAME_BAD,
+    SBX_I_NAME_TWICE,       /* other: the surface that has it already */
+    SBX_I_FEW_POINTS,
+    SBX_I_ALONE,            /* a taxiway or runway that meets nothing */
+    SBX_I_NEAR_MISS,        /* point: ends just short of `other` */
+    SBX_I_CROSSING,         /* crosses `other` without a point */
+    SBX_I_RUNWAY_NUMBER,    /* does not fit the course */
+    SBX_I_FAR_AWAY,         /* point: far from the field */
+    SBX_I_HOLD_RUNWAY,      /* a hold line for a runway that is not there */
+    /* scenario: surface and other are entries */
+    SBX_I_CALLSIGN_BAD = 100,
+    SBX_I_CALLSIGN_TWICE,   /* other: the first with it */
+    SBX_I_SAME_SPOT,        /* other: who stands there already */
+    SBX_I_BELOW_FIELD,
+    SBX_I_NO_SURFACE,       /* on the ground, and nowhere near a surface */
+    SBX_I_SPEED,
+    SBX_I_AIRPORT,          /* made for another airport */
+    SBX_I_COMMAND,          /* a first command that does not exist */
+    SBX_I_PLACE             /* a stand or runway by name that is not there */
+};
+
 typedef struct {
     int severity;           /* SBX_ERROR: that line or section was left out, or TWRTrainer would refuse it */
     int line;               /* 1.. in the file read; 0: none (a check of the whole) */
     int surface;            /* index into sbx_apt.s it is about, or -1; for .air the entry */
     int point;              /* index of the point it is about, or -1 */
+    int code;               /* SBX_I_* */
+    int other;              /* index of the second surface or entry it is about, or -1 */
     char text[200];         /* one sentence for the user, UTF-8 */
 } sbx_issue;
 
@@ -70,6 +102,12 @@ void sbx_issues_free(sbx_issues *l);
 __attribute__((format(printf, 6, 7)))
 #endif
 void sbx_issue_add(sbx_issues *l, int severity, int line, int surface, int point, const char *fmt, ...);
+/* The same with a code and a second index (sbx_issue_add: SBX_I_NONE and -1). */
+#if defined(__GNUC__)
+__attribute__((format(printf, 8, 9)))
+#endif
+void sbx_issue_add_code(sbx_issues *l, int code, int severity, int line, int surface, int point, int other,
+                        const char *fmt, ...);
 
 /* ---- the document --------------------------------------------------------- */
 
