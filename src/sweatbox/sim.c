@@ -35,19 +35,19 @@ void copy_str(char *dst, size_t cap, const char *src)
 
 void copy_text(char *dst, size_t cap, const char *src)
 {
-    size_t n = 0, k;
-    while (*src != '\0' && cap > 0) {
-        k = sbxt_char(slice_cstr(src));
-        if (n + (k > 0 ? k : 1u) >= cap)
+    slice s = slice_cstr(src);
+    size_t n = 0;
+    while (s.n > 0 && cap > 0) {
+        unsigned char c = (unsigned char)s.p[0];
+        size_t k = c < 0x80u ? 1u : sbxt_char(s), take = k > 0 ? k : 1u;
+        if (n + take >= cap)
             break;
-        if (k <= 1u) {
-            dst[n++] = k == 0 ? '?' : (unsigned char)*src < 0x20u || *src == 0x7f ? ' ' : *src;
-            src++;
-            continue;
-        }
-        memmove(dst + n, src, k);
-        n += k;
-        src += k;
+        if (take > 1u)
+            memmove(dst + n, s.p, take);
+        else
+            dst[n] = k == 0 ? '?' : c < 0x20u || c == 0x7fu ? ' ' : (char)c;
+        n += take;
+        s = slice_drop(s, take);
     }
     if (cap > 0)
         dst[n] = '\0';
