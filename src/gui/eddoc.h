@@ -26,7 +26,8 @@ typedef struct {
     const char *exts, *ext, *old_ext; /* ".airport.json .apt", ".airport.json", ".apt" */
     int (*write)(void *ud, buf *out);                        /* openfsd's format. 0, -1 */
     int (*old)(void *ud, buf *out, sbx_issues *lost);        /* TWRTrainer's */
-    /* Another document. saved: it is on disk as it is. 0, or -1 with why. */
+    /* Another document. saved: it is on disk as it is. 0, or -1 with why;
+     * 0 with something in why: that was left out. */
     int (*load)(void *ud, slice text, const char *path, int saved, char *why, size_t cap);
     void (*fresh)(void *ud);                                 /* an empty one */
     int (*dirty)(void *ud);
@@ -36,6 +37,7 @@ typedef struct {
     const char *(*label)(void *ud, int redo);                /* what undo or redo would do, NULL */
     void (*undo)(void *ud, int redo);
     void (*suggest)(void *ud, char *out, size_t cap);        /* a name for a file of it: "EIDW" */
+    int (*send)(void *ud, buf *out);                         /* what the session gets, NULL: as `write` */
 } edd_ops;
 
 enum { EDD_NOTHING = 0, EDD_NEW, EDD_LOAD, EDD_LEFT, EDD_OTHER };
@@ -76,6 +78,7 @@ void edd_free(edd *d);       /* when the tab closes */
 /* In every frame, between edk_begin and edk_end: transfers and the copy for a
  * crash (busy: not in the middle of a drag); then the shortcuts. */
 void edd_poll(edd *d, int busy);
+void edd_transfers(edd *d);  /* what is on its way to the server and back: also from sbw_tab.poll */
 void edd_keys(edd *d);
 double edd_next(const edd *d);
 /* File, Undo, Redo and the name at the left of the bar, Save at its right. more:
@@ -101,6 +104,9 @@ void edd_then(edd *d, void (*fn)(void *ud));
 void edd_new(edd *d);
 /* The document came from somewhere else (X-Plane's data): it has no file yet. */
 void edd_made(edd *d);
+/* Save it in the server's library and load it into the session: the button for
+ * that, in r. */
+void edd_use_button(edd *d, struct nk_rect r, const char *label);
 /* Files of the library as a menu. */
 void edd_library(edd *d, struct nk_rect at);
 int edd_has_library(const edd *d);

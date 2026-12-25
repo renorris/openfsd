@@ -212,7 +212,7 @@ static void doc_suggest(void *ud, char *out, size_t cap)
 }
 
 static const edd_ops OPS = {"airport", "An airport", V2_SBX_F_AIRPORT, "Airports", SBW_EXT_AIRPORT, SBX_AIRPORT_EXT, ".apt",
-                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest};
+                            doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest, NULL};
 
 /* ---- fields --------------------------------------------------------------------------------- */
 
@@ -1957,10 +1957,12 @@ static int save(void *p)
     return rc;
 }
 
+static void poll(void *p) { edd_transfers(&((tab *)p)->d); }
+
 static const char *const HELP[] = {"V", "Select", "T", "Draw a taxiway", "R", "Draw a runway", "P", "Put stands", "H", "Put hold points",
                                    "W", "Try a route", "Enter", "End the line being drawn", "F2", "Rename what is chosen",
                                    "Del", "Delete what is chosen", "Ctrl+D", "Duplicate it", "Ctrl+A", "Choose everything",
                                    "Arrows", "Move it by a foot, with Shift by ten", "F", "See what is chosen close up", "0 + -", "All, closer, farther",
                                    "Ctrl+Z", "Undo, with Shift do again", "Ctrl+S", "Save, with Shift under a new name", "Ctrl+N", "A new airport", NULL};
 
-const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, NULL};
+const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll};

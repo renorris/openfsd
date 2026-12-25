@@ -33,6 +33,7 @@
     X(sbx_cmd)      \
     X(sbx_files)    \
     X(sbx_native)   \
+    X(sbx_aptdat)   \
     X(v2)           \
     X(transport)    \
     X(udp)          \
@@ -68,7 +69,9 @@
     X(adapter_start)    \
     X(adapter_sweatbox) \
     X(sbx_sim)          \
+    X(sbx_obey)          \
     X(sbx_fly)          \
+    X(sbx_life)        \
     X(adapter_window)   \
     X(adapter_native)
 

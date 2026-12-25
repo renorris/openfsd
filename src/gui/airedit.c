@@ -848,6 +848,7 @@ void aed_reset(aed *e, sbx_air *d, int saved)
     view_again(e, NULL, 0);
     touch(e);
     e->saved = saved ? e->rev : 0;
+    e->saved_gen = e->apt_gen;
     e->last[0] = '\0';
     e->drag = AED_D_NONE;
 }
@@ -898,6 +899,8 @@ fail:
 
 int aed_dirty(const aed *e)
 {
+    if (e->head.embed && e->apt_gen != e->saved_gen)
+        return 1;
     if (e->rev == e->saved)
         return 0;
     return !(e->open && e->before_rev == e->saved && !changed(e));
@@ -909,6 +912,8 @@ int aed_changes(const aed *e)
     int open = e->open && changed(e);
     if (!aed_dirty(e))
         return 0;
+    if (e->head.embed && e->apt_gen != e->saved_gen)
+        return -1;
     if (open && e->before_rev == e->saved)
         return 1;
     for (i = e->npast; i > 0; i--)
@@ -924,6 +929,7 @@ void aed_mark_saved(aed *e)
 {
     aed_seal(e);
     e->saved = e->rev;
+    e->saved_gen = e->apt_gen;
 }
 
 int aed_blank(const aed *e) { return e->d.n == 0 && e->npast == 0 && e->nfuture == 0 && !changed(e); }
@@ -1921,6 +1927,20 @@ static int stand_taken(const aed *e, const char *stand)
     return 0;
 }
 
+int aed_stand_use(const sbx_surface *s)
+{
+    char z[4];
+    int i;
+    if (s->use != 0)
+        return s->use;
+    for (i = 0; i < 3 && s->name[i]; i++)
+        z[i] = (char)(s->name[i] >= 'a' && s->name[i] <= 'z' ? s->name[i] - 32 : s->name[i]);
+    z[i] = '\0';
+    if (z[0] == 'G' && z[1] == 'A' && !(z[2] >= 'A' && z[2] <= 'Z'))
+        return SBX_USE_GA;
+    return strcmp(z, "CAR") == 0 ? SBX_USE_CARGO : strcmp(z, "HEL") == 0 ? SBX_USE_HELICOPTER : strcmp(z, "MIL") == 0 ? SBX_USE_MILITARY : 0;
+}
+
 void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1])
 {
     size_t i, n;
@@ -1939,8 +1959,8 @@ void aed_next_stand(const aed *e, const char *after, const char *type, char out[
             if (s->kind != SBX_PARKING || stand_taken(e, s->name))
                 continue;
             if (pass == 0 && t != NULL &&
-                ((s->size != 0 && s->size < sbx_type_size(t)) || (s->use == SBX_USE_HELICOPTER) != (t->engine == 'H') ||
-                 (s->use == SBX_USE_AIRLINE && t->weight == 'S') || (s->use == SBX_USE_GA && t->weight != 'S' && t->weight != 'M')))
+                ((s->size != 0 && s->size < sbx_type_size(t)) || (aed_stand_use(s) == SBX_USE_HELICOPTER) != (t->engine == 'H') ||
+                 (aed_stand_use(s) == SBX_USE_AIRLINE && t->weight == 'S') || (aed_stand_use(s) == SBX_USE_GA && t->weight != 'S' && t->weight != 'M')))
                 continue;
             put(out, SBX_NAME_MAX + 1u, s->name, NULL, NULL);
             return;

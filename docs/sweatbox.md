@@ -36,8 +36,10 @@ The commands are the same everywhere. Use what you like, also several at once.
 can do now, and a line to type commands in. It also has editors for airports and scenarios. Each button shows the
 command it stands for, so you learn them on the way.
 
-**The window in a controller client.** The openfsd [adapters](adapters.md) add a sweatbox window to controller clients,
-so that an instructor needs no other program.
+**The window in a controller client.** The openfsd [adapters](adapters.md#training-aircraft-in-a-controller-client) add
+a sweatbox window to EuroScope, vatSys and VRC, so that an instructor needs no other program. *openfsd sweatbox...* in the
+client's menu opens it. It has the sessions, files, aircraft with their buttons, and a line for commands, but no map and no
+editors.
 
 **Text, from any controller client.** Everything can be done with text alone, in three ways:
 
@@ -59,7 +61,7 @@ and leaves again after ten minutes.
 This uses text from a controller client. In a window, type the same lines without the callsign of the desk.
 
 1. As an administrator, once: a private message `sweatbox on` to `SWEATBOX`.
-2. Bring an airport. The window of the openfsd client opens and sends files, its own and those of
+2. Bring an airport. The windows send files from your computer, openfsd's own and those of
    TWRTrainer (`.apt`, `.air`). `files` shows what is on the server.
 3. `airport EIDW` opens a session with that airport. The answer names its runways and stands.
 4. `add i l j @101` puts a large IFR jet on stand 101. `add i l j 28l 10` puts one on a 10 mile final for runway 28L. The answer

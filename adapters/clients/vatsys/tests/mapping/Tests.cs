@@ -109,6 +109,14 @@ internal static class Tests
         m = One(new PDURadioMessage(me, new[] { 21100, 18600 }, "EIN123, contact tower"), v, "radio text");
         Eq((m.Dest, string.Join(",", m.FreqKhz)), (OaDest.Frequency, "121100,118600"), "radio text");
         Eq(One(new PDUATCMessage(me, "x"), v, "atc chat").Dest, OaDest.AtcChat, "atc chat");
+        // Commands for the server's training aircraft: as they were written.
+        const string taxi = "AAL123, taxi a b; hs 28L";
+        m = One(new PDURadioMessage(me, new[] { 99997 }, taxi), v, "command on a frequency");
+        Eq((m.Dest, string.Join(",", m.FreqKhz), m.Text), (OaDest.Frequency, "199997", taxi), "command on a frequency");
+        m = One(new PDUTextMessage(me, "SWEATBOX", "help taxi"), v, "command to the sweatbox");
+        Eq((m.Dest, m.To, m.ToName, m.Text), (OaDest.Peer, 0ul, "SWEATBOX", "help taxi"), "command to the sweatbox");
+        m = One(new PDUTextMessage(me, "EIN123", "taxi a b; hs 28L"), v, "command to an aircraft");
+        Eq((m.Dest, m.To, m.Text), (OaDest.Peer, 7ul, "taxi a b; hs 28L"), "command to an aircraft");
         Eq(One(new PDUBroadcastMessage(me, "x"), v, "broadcast").Dest, OaDest.All, "broadcast");
         Eq(One(new PDUWallop(me, "x"), v, "wallop").Dest, OaDest.Supervisors, "wallop");
 
@@ -218,6 +226,8 @@ internal static class Tests
         In<PDUBroadcastMessage>(T(OaDest.All, "x"), v, "broadcast");
         In<PDUWallop>(T(OaDest.Supervisors, "x"), v, "wallop");
         In<PDUATCMessage>(T(OaDest.AtcChat, "x"), v, "atc chat");
+        t = In<PDUTextMessage>(T(OaDest.Peer, "taxi RUNWAY [VIA ...]; hs 28L", "SWEATBOX"), v, "from the sweatbox");
+        Eq((t.From, t.Message), ("SWEATBOX", "taxi RUNWAY [VIA ...]; hs 28L"), "from the sweatbox");
         var n = M(OaMessageType.Notice, 1, "");
         n.Text = "Welcome\nto Dublin";
         Eq(Incoming.Map(n, v).Objects.Count, 2, "notice lines");

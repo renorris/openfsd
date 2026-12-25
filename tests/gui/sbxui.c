@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L /* mkdir, getcwd */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -1388,11 +1389,29 @@ static void test_question(void)
     }
 }
 
+static char home[64];
+static void home_gone(void) { (void)rmdir(home); } /* a test that left something there keeps it */
+
 int main(int argc, char **argv)
 {
     shots = argc > 1 ? argv[1] : NULL;
+    /* The file dialog starts in the user's folder: nothing of a test may go there. */
+    snprintf(home, sizeof home, "/tmp/sbxui-home-%ld", (long)getpid());
+    if (mkdir(home, 0700) != 0 || setenv("HOME", home, 1) != 0) {
+        printf("sbxui: no folder for the tests\n");
+        return 1;
+    }
+    (void)atexit(home_gone);
     if (argc > 2) {
         airports(argc - 2, argv + 2);
+        return bn_fails != 0;
+    }
+    if (getenv("SBXUI_ONLY") != NULL) { /* one tab, while it is worked on */
+        if (strcmp(getenv("SBXUI_ONLY"), "air") == 0)
+            scenario_tab(shots);
+        else
+            airport_tab(shots);
+        printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
         return bn_fails != 0;
     }
     test_dir();
@@ -1415,6 +1434,7 @@ int main(int argc, char **argv)
     test_sizes();
     test_question();
     airport_tab(shots);
+    scenario_tab(shots);
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;
 }

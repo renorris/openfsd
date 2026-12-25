@@ -255,6 +255,11 @@ namespace Openfsd.Vatsys
                 case OaEventType.Message:
                     l.Receive(e.Message);
                     break;
+                case OaEventType.Sweatbox:
+                    string news = host.Sweatbox.News();
+                    if (news != null)
+                        l.Say(news);
+                    break;
             }
         }
 

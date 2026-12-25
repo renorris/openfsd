@@ -15,6 +15,7 @@
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
 #                         or server/client on two machines)
 #   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
+#   make build/aptdat-check  every airport of an X-Plane apt.dat through the converter (tests/bench/aptdat-check.c)
 #   make build/p2p_nat    peer-to-peer NAT drill (tests/bench/p2p_nat.c; run by tests/bench/p2p_nat.sh)
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
@@ -239,6 +240,12 @@ $(BUILD)/bench_v2load: $(V2LOAD_OBJ) $(LIB_OBJ)
 
 bench-v2load: $(BUILD)/bench_v2load
 
+# The airports of an apt.dat of one's own, converted and checked: see tests/bench/aptdat-check.c.
+APTDAT_OBJ = $(BUILD)/tests/bench/aptdat-check.o
+
+$(BUILD)/aptdat-check: $(APTDAT_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
 # Peer-to-peer NAT drill: a server and single peers on real sockets (tests/bench/p2p_nat.c, p2p_nat.sh).
 P2PNAT_OBJ = $(BUILD)/tests/bench/p2p_nat.o
 
@@ -427,7 +434,7 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
-              src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
+              src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
               src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
@@ -521,7 +528,7 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
-SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt bench desk)
+SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air bench desk)
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute \
@@ -668,6 +675,6 @@ hooks:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d) $(BUILD)/adapters/native/tests/stub.d

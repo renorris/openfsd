@@ -229,6 +229,13 @@ namespace Openfsd.Vatsys
                 m.Enabled = false;
                 m.ToolTipText = "Start vatSys without the openfsd app to update it.";
             });
+            WinUi.Try(host.Log, "sweatbox menu", () =>
+            {
+                ToolStripItem top = Get<ToolStripMenuItem>(__instance, "vatsys.MainForm::checkForUpdatesToolStripMenuItem");
+                while (top.OwnerItem != null)
+                    top = top.OwnerItem;
+                host.Sweatbox.Entry(top.Owner); // the menu bar
+            });
         }
 
         // vatSys still plays its warning tones, so the output device and their volumes stay; microphone,

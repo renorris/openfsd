@@ -7,7 +7,8 @@
 // block and stays; with "restart-com" it has COM objects that let go when it is unloaded, and with
 // "restart-stuck" a finalizer that never ends; with "press" it disconnects once online and presses Connect again and again; with
 // "crash" its simulator crashes once it is online; with
-// "settings" it only writes its user settings. SAMPLE_CLIENT_PLUGIN names a plug-in to load
+// "settings" it only writes its user settings; with "sweatbox-classic" its controls look as they did before
+// Windows XP. SAMPLE_CLIENT_PLUGIN names a plug-in to load
 // (tests/SamplePlugin).
 using System;
 using System.Collections.Generic;
@@ -186,6 +187,11 @@ namespace SampleClient
             this.log = log;
             this.Text = "Sample client";
             Name = "SampleClientForm";
+            var bar = new MenuStrip();
+            bar.Items.Add(new ToolStripMenuItem("&File", null, (o, e) => Close()));
+            bar.Items.Add(new ToolStripMenuItem("&Help"));
+            Controls.Add(bar);
+            MainMenuStrip = bar;
             int ui = Thread.CurrentThread.ManagedThreadId;
             Action<string> say = s => Say((Thread.CurrentThread.ManagedThreadId == ui ? "" : "WRONG THREAD ") + s);
             var prefs = new Prefs();
@@ -278,6 +284,8 @@ namespace SampleClient
                 if (!string.IsNullOrEmpty(plugin))
                     System.Reflection.Assembly.LoadFrom(plugin).GetType("SamplePlugin.Plugin").GetMethod("Start")
                         .Invoke(null, new object[] { (Action<string>)(s => File.AppendAllText(log, s + Environment.NewLine)) });
+                if (what != "sweatbox-classic")
+                    Application.EnableVisualStyles();
                 Application.Run(new MainForm(log, args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 20, restart, what == "press", what == "crash"));
             }
             return 7;

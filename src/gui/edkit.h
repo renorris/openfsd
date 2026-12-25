@@ -75,6 +75,8 @@ typedef struct {
     char *shown;
     char why[EDK_WHY];
     int bad, drawn;
+    double typed_at;          /* while it is being typed nothing is said against it, only after a moment */
+    int sure;                 /* ... or at once when it was to be taken */
     struct nk_rect ed_rect;
     int left, left_id;
     edk_kept kept[EDK_KEPT];

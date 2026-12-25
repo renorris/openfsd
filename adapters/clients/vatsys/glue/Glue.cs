@@ -27,6 +27,7 @@ namespace Openfsd.Vatsys
             Startup.First();
             Ui.Install(host);
             Client.Install(host);
+            host.Sweatbox.Use();
             host.Say = s =>
             {
                 Ui.State(s);

@@ -15,6 +15,9 @@
 
 #include "sweatbox/apt.h"
 
+/* The format: https://developer.x-plane.com/article/airport-data-apt-dat-12-00-file-format-specification/
+ * Written from that text alone. */
+
 /* ---- the index ------------------------------------------------------------ */
 
 typedef struct {
@@ -26,20 +29,23 @@ typedef struct {
     float lat, lon;          /* datum, or its first runway */
     float elev_ft;
     uint8_t kind;            /* 1 land, 16 sea, 17 heli */
-    uint8_t towered;         /* has a tower frequency or viewpoint */
-    uint16_t runways, taxi_edges, ramps;
+    uint8_t towered;         /* has a tower frequency (many fields without one have a viewpoint) */
+    uint16_t runways, taxi_edges, ramps; /* land and water runways; 65535 is that or more */
 } aptdat_entry;
 
 typedef struct aptdat_index aptdat_index;
 aptdat_index *aptdat_index_new(void);
 void aptdat_index_free(aptdat_index *x);
-int aptdat_index_feed(aptdat_index *x, const char *p, size_t n);  /* in file order. 0 or -1 */
+int aptdat_index_feed(aptdat_index *x, const char *p, size_t n);  /* in file order. 0, or -1 (no memory) */
 int aptdat_index_done(aptdat_index *x);                           /* the end: sorted. 0, or -1 not an apt.dat */
+/* How far it is through the file, for a progress bar: bytes fed. */
+uint64_t aptdat_index_fed(const aptdat_index *x);
 size_t aptdat_index_count(const aptdat_index *x);
 const aptdat_entry *aptdat_index_at(const aptdat_index *x, size_t i);
-/* By identifier (id, ICAO or FAA code), exactly. NULL if there is none. */
+/* By identifier (ICAO code, id or FAA code, in this order), in any case. NULL if there is none. */
 const aptdat_entry *aptdat_index_find(const aptdat_index *x, const char *id);
-/* Identifiers that begin with it, then names that contain it; best first. */
+/* Identifiers that begin with it, then names that contain it; best first. In
+ * any case, accents do not count. Returns how many are in out. */
 size_t aptdat_index_search(const aptdat_index *x, const char *text, const aptdat_entry **out, size_t cap);
 /* To keep it on disk beside the settings, with the file's size and time. */
 int aptdat_index_save(const aptdat_index *x, uint64_t file_size, int64_t file_time, buf *out);
@@ -68,7 +74,7 @@ typedef struct {
     char name[64];
     uint8_t kind;            /* 1 gate 2 tie-down 3 hangar 4 misc */
     char operation[12];      /* "airline", "general_aviation", "cargo", "military" */
-    char airlines[128];      /* "aal,ual" */
+    char airlines[128];      /* "AAL,UAL" */
     char width;              /* 'A'..'F' */
     char types[48];          /* "jets|turboprops" */
 } aptdat_ramp;
@@ -78,6 +84,8 @@ typedef struct {             /* pavement, for drawing: rings of points, curves a
     int hole;                /* a hole in the ring before it */
 } aptdat_ring;
 typedef struct { sbx_pt pt; double heading; char text[64]; } aptdat_sign;
+enum { APTDAT_HOLD_RUNWAY = 1, APTDAT_HOLD_OTHER = 2, APTDAT_HOLD_ILS = 3 };
+typedef struct { sbx_pt a, b; int kind; } aptdat_holdline; /* a piece of a painted hold line */
 typedef struct { char kind[8]; uint32_t khz; char name[32]; } aptdat_freq;
 
 typedef struct {
@@ -89,27 +97,31 @@ typedef struct {
     aptdat_ring *ring; size_t nring;
     aptdat_sign *sign; size_t nsign;
     aptdat_freq *freq; size_t nfreq;
+    aptdat_holdline *hold; size_t nhold;
     float transition_alt_ft;
 } aptdat_airport;
-/* From the airport's text (header row to the next). 0 or -1. */
+/* From the airport's text (header row to the next). Rows that make no sense are
+ * passed over. 0, or -1: no airport in it, more of it than any airport has, or
+ * no memory; then out is empty. */
 int aptdat_parse(slice text, aptdat_airport *out);
 void aptdat_free(aptdat_airport *a);
 
 /* ---- conversion ------------------------------------------------------------ */
 
+#define APTDAT_MAGVAR_MODEL 999.0
 typedef struct {
-    double magvar_west;      /* sbx_magvar_west at the airport and date */
-    int split_branches;      /* a taxiway that forks or has gaps becomes A, and A1, A2.. for the rest (1) */
-    int name_unnamed;        /* taxi routes without a name that connect something get one (1) */
-    int hold_points;         /* [HOLD] at the hold lines of taxiways (0) */
-    int ga_parking, gates, hangars; /* which ramp starts become parking spaces (1 1 1) */
+    double magvar_west;      /* to write; APTDAT_MAGVAR_MODEL, what the magnetic model has at its runways (that) */
+    int name_unnamed;        /* taxi routes without a name that lead somewhere get one (1) */
+    int hold_points;         /* holds where the hold lines are, with their runway (1) */
+    int ga_parking, gates, hangars; /* which ramp starts become stands (1 1 1) */
+    int pavement;            /* outlines for the map (1) */
     double simplify_ft;      /* leave out points that change the line by less (3) */
 } aptdat_options;
 void aptdat_options_init(aptdat_options *o);
-/* An airport that passes sbx_apt_check without errors wherever the data
- * allows. Runways get a point at every taxiway they meet, and taxiways the
- * same points, so that every exit works. What was left out, renamed or
- * guessed goes to notes. 0 or -1. */
+/* An airport that passes sbx_apt_check without errors, and fits in a file.
+ * Runways get a point at every taxiway they meet, and taxiways the same points,
+ * so that every exit works. What was left out, renamed or guessed goes to
+ * notes. 0, or -1: no memory, or no runway and no taxiway in the data. */
 int aptdat_convert(const aptdat_airport *a, const aptdat_options *o, sbx_apt *out, sbx_issues *notes);
 
 /* ---- magnetic variation ---------------------------------------------------- */

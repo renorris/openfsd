@@ -81,6 +81,7 @@ typedef struct {
     unsigned long apt_gen;
     unsigned next_id;
     unsigned long rev, clock, saved;
+    unsigned long saved_gen; /* the airport that was in the file saved */
     /* the view: which entries show, in which order */
     size_t *view;        /* indices of entries */
     size_t nview, capview;
@@ -133,7 +134,7 @@ void aed_reset(aed *e, sbx_air *d, int saved);
 int aed_set_airport(aed *e, const sbx_apt *a);
 /* A document to write: a copy with head, and the airport if it goes along. */
 int aed_document(const aed *e, sbx_air *out);
-int aed_dirty(const aed *e);
+int aed_dirty(const aed *e);                 /* also when the airport in the file is another one than saved */
 /* How many steps it is away from what is saved; -1: nothing is, or it is too long ago. */
 int aed_changes(const aed *e);
 void aed_mark_saved(aed *e);
@@ -292,6 +293,8 @@ void aed_next_callsign(const aed *e, const char *like, char out[SBX_CALLSIGN_MAX
 /* The next stand that is free after `after` ("": from the first) that fits
  * the use and size a type wants; "" when there is none. */
 void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1]);
+/* What a stand is for: SBX_USE_*, as it says or as its name does ("GA 3", "Cargo 12"). */
+int aed_stand_use(const sbx_surface *s);
 /* A place in words, and back: "101", "final 28R 8 nm", "radial 200 6 nm 1500 ft",
  * "53.4211 -6.2700 1500 ft 90 kt 270". */
 void aed_put_place(const sbx_acdef *d, char *out, size_t cap);

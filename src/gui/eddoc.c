@@ -147,7 +147,9 @@ static void load(edd *d, const char *path, const char *name, slice text, int lef
         gw_copy(d->there, sizeof d->there, name);
         d->home = 1;
     }
-    if (left)
+    if (why[0])
+        say(d, SBW_WARN, name, " is open, but not all of it could be read: ", why);
+    else if (left)
         say(d, SBW_GOOD, name[0] ? name : "Your work", " is back as it was. It is not saved yet", ".");
     else if (fl_ext(name, d->o->old_ext) > 0)
         say(d, SBW_NOTE, name, " is open. It stays as it is: saving makes a new file ending in ", d->o->ext);
@@ -479,7 +481,7 @@ static void upload(edd *d, int use)
     (void)edk_flush(d->k);
     buf_init(&b, SBX_FILE_MAX);
     server_name(d, d->up_name);
-    if (d->o->write(d->ud, &b) != 0)
+    if ((use && d->o->send != NULL ? d->o->send : d->o->write)(d->ud, &b) != 0)
         sbw_say(d->w, SBW_ERROR, "It cannot be sent: it would be larger than 1 MB. Simplify or remove the pavement.");
     else {
         d->up = sbw_upload(d->w, d->o->kind, d->up_name, b.p, b.len);
@@ -557,12 +559,12 @@ static int ended(const edd *d, uint32_t cmd, const char **text)
     return 1;
 }
 
-static void transfers(edd *d)
+void edd_transfers(edd *d)
 {
     const char *z = "";
     char *data;
     size_t n;
-    int r = ended(d, d->up, &z);
+    int r = ended(d, d->up, &z), front = sbw_tab_shown(d->w) == (d->o->kind == V2_SBX_F_AIRPORT ? SBW_AIRPORT : SBW_SCENARIO);
     if (r != 0) {
         int waits = d->saving, whole = d->up_doc == d->doc && d->up_rev == d->o->rev(d->ud);
         d->up = 0;
@@ -597,9 +599,12 @@ static void transfers(edd *d)
             say(d, SBW_ERROR, "It is on the server, but the session did not take it: ", z, "");
         else {
             say(d, SBW_GOOD, d->up_name, " is in the session", ".");
-            sbw_go(d->w, SBW_CONTROL);
+            if (front) /* else the user is somewhere else by now, and stays there */
+                sbw_go(d->w, SBW_CONTROL);
         }
     }
+    if (!front)
+        return; /* opening something can ask a question: when the user is back */
     if (d->down && sbw_take(d->w, d->down, &data, &n)) {
         d->down = 0;
         (void)edd_file(d, "", d->down_name, slice_make(data, n));
@@ -610,24 +615,31 @@ static void transfers(edd *d)
     }
 }
 
+static const char OFF_LINE[] = "This window has no connection to a server, or no right to use its sweatbox.";
+
+void edd_use_button(edd *d, struct nk_rect r, const char *label)
+{
+    int on = sbw_can_send(d->w);
+    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading..." : label, EDK_PRIMARY, on && !d->up && !d->use,
+                   on ? "Save it there and load it into the session in one step" : OFF_LINE))
+        to_server(d, 1);
+}
+
 void edd_server(edd *d, int id)
 {
     edk *k = d->k;
     struct nk_rect r;
     int on = sbw_can_send(d->w);
     char name[V2_SBX_FILENAME_MAX + 1];
-    static const char off[] = "This window has no connection to a server, or no right to use its sweatbox.";
     edk_head(k, "On the server");
     server_name(d, name);
     r = edk_row(k, "Name there");
     (void)edk_field(k, id, r, name, "", 0);
     r = edk_line(k, 28.0f);
     if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving..." : "Save there", EDK_PLAIN, on && !d->up,
-                   on ? "Into the server's library, for everyone who may use its sweatbox" : off))
+                   on ? "Into the server's library, for everyone who may use its sweatbox" : OFF_LINE))
         to_server(d, 0);
-    if (edk_button(k, edk_part(r, 1, 2), d->use || (d->up && d->use_after) ? "Loading..." : "Use in session", EDK_PRIMARY,
-                   on && !d->up && !d->use, on ? "Save it there and load it into the session in one step" : off))
-        to_server(d, 1);
+    edd_use_button(d, edk_part(r, 1, 2), "Use in session");
 }
 
 /* ---- the frame ----------------------------------------------------------------------------------- */
@@ -641,7 +653,7 @@ void edd_poll(edd *d, int busy)
         (void)edd_unsaved(d, z, sizeof z);
     if (eds_poll(&d->save, d->k->f.now, d->o->rev(d->ud), dirty, busy, d->o->write, d->ud, d->path, d->name))
         sbw_say(d->w, SBW_WARN, "Your unsaved work cannot be kept for a crash: the settings directory is not writable. Save often.");
-    transfers(d);
+    edd_transfers(d);
 }
 
 double edd_next(const edd *d) { return eds_next(&d->save); }
