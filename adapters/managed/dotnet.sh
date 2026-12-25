@@ -17,3 +17,6 @@ if [ -z "${DOTNET:-}" ]; then
     exit 1
 fi
 export DOTNET DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+# MSBuild takes an environment variable for a property of that name: a release's VERSION (v2.1.0) would be every
+# project's, and with its v it is none that NuGet accepts. --version says which one an adapter gets.
+unset VERSION
