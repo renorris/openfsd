@@ -507,6 +507,7 @@ static cl *add_client(rn *r, node *at, int cid, const char *label, uint8_t role)
 }
 
 static uint8_t g_p2p_mode; /* V2_P2P_* for the next clients */
+static const v2c_resume *g_resume; /* the token the next clients come with */
 
 static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t role, int device, const uint8_t *dev)
 {
@@ -549,6 +550,8 @@ static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t r
     t->n = sim_add(&r->sm, v2c_endpoint(t->c), &a, off);
     t->n->pump = cl_pump;
     t->n->ud = t;
+    if (g_resume != NULL)
+        T_EQ_INT(v2c_resume_set(t->c, g_resume, fake_unix(r) / 1000), 0);
     T_EQ_INT(v2c_start(t->c, sim_node_now(t->n)), 0);
     return t;
 }
@@ -1181,6 +1184,73 @@ static void test_failover(void)
     rn_free(&r);
 }
 
+/* A client that comes to an edge with a token of someone's. */
+static cl *come_with(rn *r, node *at, int cid, const char *label, const v2c_resume *tok)
+{
+    v2c_resume x = *tok;
+    cl *t;
+    x.server.addr = at->addr;
+    memcpy(x.server.pub, at->key.pub, 32);
+    g_resume = &x;
+    t = add_client(r, at, cid, label, V2_ROLE_PILOT);
+    g_resume = NULL;
+    run_for(r, 4 * SEC);
+    return t;
+}
+
+static void test_killed(void)
+{
+    rn r;
+    node *n1, *n2, *n3, *n4;
+    cl *a, *b, *c, *x;
+    v2c_resume ta, tb, tc;
+    T_CASE("roles: a killed session's tokens are good for nothing on any edge");
+    rn_init(&r, 6);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n2, 1004, "DLH1", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
+    c = add_client(&r, n2, 1006, "DLH3", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), fake_unix(&r) / 1000, &ta), 0);
+    T_EQ_INT(v2c_resume_get(b->c, sim_node_now(b->n), fake_unix(&r) / 1000, &tb), 0);
+    T_EQ_INT(v2c_resume_get(c->c, sim_node_now(c->n), fake_unix(&r) / 1000, &tc), 0);
+
+    /* From the core's website, at another edge. */
+    T_EQ_INT(v2srv_kick(n1->v, a->session, "Account changed"), 0);
+    run_for(&r, 1 * SEC);
+    T_ASSERT(!v2c_online(a->c));
+    x = come_with(&r, n3, 1004, "DLH1", &ta);
+    T_EQ_INT(x->resumed, 0);
+    T_ASSERT(x->online && x->session != a->session); /* with the password, as a new one */
+    x = come_with(&r, n1, 1004, "DLH1", &ta); /* nor at the core's own */
+    T_EQ_INT(x->resumed, 0);
+
+    /* While the core is away: known everywhere once it is back, also at an
+     * edge that comes later. */
+    node_crash(n1);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(v2srv_kick(n2->v, b->session, "Account changed"), 0);
+    run_for(&r, 1 * SEC);
+    node_restart(n1);
+    run_for(&r, 8 * SEC);
+    x = come_with(&r, n3, 1005, "DLH2", &tb);
+    T_EQ_INT(x->resumed, 0);
+    n4 = add_node(&r, NK_EDGE, 4, NULL);
+    run_for(&r, 5 * SEC);
+    x = come_with(&r, n4, 1005, "DLH2", &tb);
+    T_EQ_INT(x->resumed, 0);
+
+    /* One that was not killed goes where it likes. */
+    c->n->out.down = 1;
+    x = come_with(&r, n3, 1006, "DLH3", &tc);
+    T_EQ_INT(x->resumed, 1);
+    T_EQ_INT((long long)x->session, (long long)c->session);
+    rn_free(&r);
+}
+
 static void test_drain(void)
 {
     rn r;
@@ -1810,6 +1880,7 @@ void suite_roles(void)
     run_case("p2p", test_p2p);
     run_case("sectors", test_sectors);
     run_case("failover", test_failover);
+    run_case("killed", test_killed);
     run_case("drain", test_drain);
     run_case("core_busy", test_core_busy);
     run_case("network_name", test_network_name);
