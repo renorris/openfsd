@@ -247,9 +247,15 @@ void ctl_fetched(ctl *t, const ctl_sent *s)
     }
     if (!sbw_take(t->w, s->cmd, &data, &n))
         return;
-    if (s->why == FOR_EDIT)
-        sbw_open_text(t->w, s->file == V2_SBX_F_AIRPORT ? SBW_AIRPORT : SBW_SCENARIO, s->line, slice_make(data, n));
-    else if (s->why == FOR_BRIEFING) {
+    if (s->why == FOR_EDIT) { /* ctl_edit opens it */
+        free(t->edit_text);
+        t->edit_text = data;
+        t->edit_n = n;
+        t->edit_file = s->file;
+        gw_copy(t->edit_name, sizeof t->edit_name, s->line);
+        return;
+    }
+    if (s->why == FOR_BRIEFING) {
         sbx_air a;
         sbx_air_init(&a);
         free(t->brief);
@@ -267,6 +273,17 @@ void ctl_fetched(ctl *t, const ctl_sent *s)
         }
         sbx_air_free(&a);
     }
+    free(data);
+}
+
+void ctl_edit(ctl *t)
+{
+    char *data = t->edit_text;
+    if (data == NULL)
+        return;
+    t->edit_text = NULL;
+    sbw_open_text(t->w, t->edit_file == V2_SBX_F_AIRPORT ? SBW_AIRPORT : SBW_SCENARIO, t->edit_name,
+                  slice_make(data, t->edit_n));
     free(data);
 }
 

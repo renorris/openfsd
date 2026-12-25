@@ -27,6 +27,7 @@ extern int desk_retries;       /* how often the window asked to connect again */
 extern int desk_supported;     /* the server knows of sweatboxes (1) */
 extern int desk_slow;          /* after a reset the aircraft come that many frames later (0) */
 extern int desk_silent;        /* it does not answer (0) */
+extern int desk_hold;          /* everything takes its time: what was asked is answered once this is 0 */
 
 void desk_reset(void);         /* a server that is on, with no session */
 /* A session joined at the made-up airport of desk_apt, and n aircraft in
