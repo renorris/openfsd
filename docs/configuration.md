@@ -19,6 +19,12 @@ instead: on the website under **Settings**, or **Server settings** in `sudo open
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | v2 logins per address per minute (also the burst); `0` lifts every per-address limit, for load tests only |
+| `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | the [sweatbox](sweatbox.md): aircraft the server flies for controllers in training. `auto`: as an administrator switched it with the command `sweatbox on` or `sweatbox off`, off at first. All-in-one servers only |
+| `--sweatbox-min-rating N` | `OPENFSD_SWEATBOX_MIN_RATING` | as set with `sweatbox rating`, at first `8` (I1) | the account rating it takes to steer them, `1`–`12` |
+| `--sweatbox-sessions N` | `OPENFSD_SWEATBOX_SESSIONS` | `16` | training sessions at once, `1`–`64` |
+| `--sweatbox-aircraft N` | `OPENFSD_SWEATBOX_AIRCRAFT` | `200` | aircraft in one training session, `1`–`500` |
+| `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all training sessions, `1`–`2000` |
+| `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | airports, scenarios and saved sessions kept in the database, in all, `1`–`1024`; an account may use an eighth of it |
 | `--fsd-legacy ADDR[,ADDR...]` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809`; `:6809` when the accounts came from an older openfsd | plaintext FSD listen addresses; `off` disables. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: any non-loopback address warns |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` |  | the same as `--fsd-legacy` (kept for compatibility) |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |

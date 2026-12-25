@@ -161,6 +161,16 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_v2_receive_overload_total` | counter | receive passes that found the queues filling, so new handshakes were shed for 200 ms |
 | `openfsd_v2_receive_kernel_drops_total` | counter | datagrams the kernel dropped for a full receive queue (Linux) |
 | `openfsd_v2_receive_sockets` | gauge | UDP sockets the v2 port is read from |
+| `openfsd_sweatbox_on` | gauge | 1 while the [sweatbox](sweatbox.md) is switched on |
+| `openfsd_sweatbox_sessions`, `openfsd_sweatbox_sessions_running` | gauge | training sessions, and those that are not paused |
+| `openfsd_sweatbox_aircraft` | gauge | training aircraft on the network; they are not in `openfsd_v2_sessions` |
+| `openfsd_sweatbox_clients` | gauge | v2 clients of operators that follow the sweatbox |
+| `openfsd_sweatbox_files`, `openfsd_sweatbox_library_bytes` | gauge | airports, scenarios and saved sessions in the library, and their size |
+| `openfsd_sweatbox_commands_total{result="ok"\|"refused"}` | counter | commands of operators |
+| `openfsd_sweatbox_uploads_total{result="ok"\|"refused"}` | counter | files sent to the library |
+| `openfsd_sweatbox_steps_total`, `openfsd_sweatbox_busy_seconds_total` | counter | steps of 200 ms done, and the event-loop time they took |
+| `openfsd_sweatbox_step_seconds`, `openfsd_sweatbox_step_max_seconds` | gauge | the last tick's steps, and the longest since the last scrape |
+| `openfsd_sweatbox_dropped_seconds_total` | counter | simulated time left out because the server was too busy: should stay 0 |
 | `openfsd_metar_source_up` | gauge | 0 while [weather reports](#weather-reports) cannot be fetched: `curl` is missing or the last fetches failed |
 | `openfsd_metar_fetches_total{result="ok"\|"unknown"\|"failed"}` | counter | reports asked of the source: got one, it has none for that station, no usable answer |
 | `openfsd_metar_requests_total{result="report"\|"none"}` | counter | clients' weather requests answered, from memory or after a fetch |
@@ -205,6 +215,7 @@ empty otherwise:
 | Series | Needs |
 |---|---|
 | `openfsd_v2_*` | the v2 listener (on by default; absent with `--v2-listen off`) |
+| `openfsd_sweatbox_*` | an all-in-one server with the v2 listener on (`--sweatbox off` included: then `openfsd_sweatbox_on` is 0) |
 | `openfsd_backup*` | `--backup-dir` (SQLite store or cluster member) |
 | `openfsd_metar_*` | weather reports (on by default; absent with `--metar-url off` and on a core or relay) |
 | `openfsd_cluster_*` | cluster mode (`--cluster-id` ...) |
