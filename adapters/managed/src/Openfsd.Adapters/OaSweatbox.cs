@@ -25,6 +25,7 @@ namespace Openfsd.Adapters
         public int MinRating;
         public uint MaxSessions, MaxAircraft;
         public uint Session;             // the one joined, 0: none
+        public uint Sessions;            // how many there are
         public uint Gen, GenSessions, GenAircraft, GenFiles; // another number when something changed there
         public ulong LastLine;
     }
@@ -118,6 +119,7 @@ namespace Openfsd.Adapters
                 MaxSessions = s.max_sessions,
                 MaxAircraft = s.max_aircraft,
                 Session = s.session,
+                Sessions = s.sessions,
                 Gen = s.gen,
                 GenSessions = s.gen_sessions,
                 GenAircraft = s.gen_aircraft,

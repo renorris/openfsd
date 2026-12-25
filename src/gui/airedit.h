@@ -283,4 +283,7 @@ int aed_vfr_code(const aed *e);
 int aed_parse_time(const char *text, int *seconds);           /* "90", "1:30", "2 min" */
 void aed_put_time(int seconds, char *out, size_t cap);        /* "1:30", "" for 0 */
 
+/* Names as people sort them: 9 before 10, whatever the case. */
+int aed_natural(const char *a, const char *b);
+
 #endif

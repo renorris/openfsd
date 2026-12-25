@@ -47,6 +47,7 @@ void bn_wheel(float by);
 void bn_type(const char *z);          /* characters; then bn_frames(0) */
 void bn_key(int nk_key);              /* NK_KEY_* */
 void bn_chord(int code, int mods);    /* GK_* */
+void bn_hold(int nk_key, int down);   /* NK_KEY_SHIFT or NK_KEY_CTRL, until it is let go */
 
 /* ---- what is on the screen: the text of the last frame ---- */
 typedef struct {
