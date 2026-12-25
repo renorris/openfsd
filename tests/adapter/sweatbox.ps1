@@ -3,12 +3,13 @@
 <#
 Opens and uses the sweatbox's window of the client adapters, in sample programs of our own:
 
-    powershell -ExecutionPolicy Bypass -File sweatbox.ps1
+    powershell -ExecutionPolicy Bypass -File sweatbox.ps1 [-NoServer]
 
 tests/adapter/sweatbox-pack.sh made the folder this is in, and says more. Needs a desktop that nobody uses
-meanwhile, and no rights. What happened is in out\: log.txt, and for every case its pictures and logs. The exit
-code is 0 when every check passed.
+meanwhile, and no rights. -NoServer: with the stand-in library only. What happened is in out\: log.txt, and
+for every case its pictures and logs. The exit code is 0 when every check passed.
 #>
+param([switch]$NoServer)
 $ErrorActionPreference = "Stop"
 $dir = $PSScriptRoot
 $out = Join-Path $dir "out"
@@ -19,6 +20,7 @@ $bad = 0
 
 function Note($t) { Write-Host $t; Add-Content -Encoding UTF8 (Join-Path $out "log.txt") $t }
 function Run($name, $exe, $arguments) {
+    $ErrorActionPreference = "Continue" # a line on the error output is not the end
     Note "== $name"
     & $exe @arguments 2>&1 | ForEach-Object { Note "$_" }
     if ($LASTEXITCODE -ne 0) { $script:bad++; Note "== $name FAILED ($LASTEXITCODE)" }
@@ -47,7 +49,7 @@ foreach ($arch in "x86", "x64") {
     $state = Join-Path $dir "native\$arch\state"
     if (Test-Path $state) { Remove-Item -Recurse -Force $state }
     Run "native $arch, stand-in library" $run @("sweatbox")
-    Run "native $arch, a server" $run @("server", (Join-Path $dir "openfsd.exe"), (Join-Path $dir "files"))
+    if (-not $NoServer) { Run "native $arch, a server" $run @("server", (Join-Path $dir "openfsd.exe"), (Join-Path $dir "files")) }
     Collect $state "native-$arch"
 }
 Note $(if ($bad) { "FAILED: $bad" } else { "passed" })
