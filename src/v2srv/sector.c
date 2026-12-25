@@ -795,7 +795,8 @@ void v2s_fp_store(v2s_sess *s)
     const char *fields, *end, *c1, *c2;
     size_t n;
     s->fp_store_due = 0;
-    if (s->virt != NULL || s->fp == NULL || s->cid <= 0 || v2_msg_decode(slice_make((const char *)s->fp, s->fp_len), &m) != V2_MSG_OK)
+    if (s->virt != NULL || s->fp == NULL || s->cid <= 0 ||
+        v2_msg_decode(slice_make((const char *)s->fp, s->fp_len), &m) != V2_MSG_OK)
         return;
     /* Render as $FP<label>:<to>:<fields> and keep the fields. */
     m.u.fp.op = V2_FP_FILE;
@@ -877,7 +878,8 @@ void v2s_fp_lookup(v2s_sess *s)
 {
     v2srv *v = s->srv;
     fp_job *f;
-    if (s->virt != NULL || s->fp != NULL || s->role != V2_ROLE_PILOT || s->cid <= 0 || (v2s_db(v) == NULL && v->cfg.hooks.fp_get == NULL))
+    if (s->virt != NULL || s->fp != NULL || s->role != V2_ROLE_PILOT || s->cid <= 0 ||
+        (v2s_db(v) == NULL && v->cfg.hooks.fp_get == NULL))
         return;
     f = fp_job_new(s, FP_FIND);
     if (f == NULL)

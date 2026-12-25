@@ -523,9 +523,13 @@ static int finish_close(v2srv *v, v2s_sess *s)
         s->conn = NULL;
     }
     if (s->virt != NULL) {
-        world_remove(v->wd, s->slot, s->unbind_reason ? s->unbind_reason : V2_UNBIND_LOGOFF);
-        v2s_bridge_leave(s);
-        v2s_idmap_del(&v->ids, s->id, s);
+        if (s->logged_in) { /* once: this may run again, and the slot is somebody else's by then */
+            s->logged_in = 0;
+            world_remove(v->wd, s->slot, s->unbind_reason ? s->unbind_reason : V2_UNBIND_LOGOFF);
+            s->slot = WORLD_NONE;
+            v2s_bridge_leave(s);
+            v2s_idmap_del(&v->ids, s->id, s);
+        }
     } else if (s->logged_in) {
         log_info("v2: %s (%016llx, cid %d) left: %s", s->label, (unsigned long long)s->id, s->cid,
                  s->close_why ? s->close_why : "");
