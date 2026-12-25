@@ -193,6 +193,7 @@ typedef struct {
     int settings_for;  /* ... for this network (they fold when another is chosen) */
     int focus;         /* put the cursor in the first empty field of the account */
     int p2p_there;     /* the shown network offers peer to peer: 1, -1 no, 0 not known yet */
+    int sbx_there;     /* ... has a sweatbox */
     int tab;           /* the account field Tab goes to next frame: 1 CID, 2 password, 3 name */
 } gui_lwin;
 

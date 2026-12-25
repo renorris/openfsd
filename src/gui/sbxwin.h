@@ -81,6 +81,9 @@ typedef struct {
      * brings another one up (sbw_go, sbw_open_text): the user is busy there.
      * sbw_say is fine. May be NULL. */
     void (*poll)(void *t);
+    /* Something is waiting for the user in it: work that a crash left. A red
+     * mark on the tab, and a line at the start. May be NULL. */
+    int (*waits)(void *t);
 } sbw_tab;
 
 extern const sbw_tab sbx_tab_control, sbx_tab_scenario, sbx_tab_airport;
@@ -122,6 +125,8 @@ void sbw_ask(sbw *w, const sbw_question *q);
  * -1 after saying why. Both go into the recent files. */
 int sbw_load(sbw *w, const char *path, buf *out);
 int sbw_store(sbw *w, const char *path, const char *data, size_t n);
+/* It is no airport and no scenario after all: out of the recent files. */
+void sbw_forget(sbw *w, const char *path);
 /* Open a file in the tab for what is in it (sbx_format_of). */
 void sbw_open(sbw *w, const char *path);
 void sbw_open_text(sbw *w, int tab, const char *name, slice text); /* one that came from the server */

@@ -84,6 +84,18 @@ void filebox_recent_add(filebox *b, const char *path)
     gw_copy(b->recent[0], FL_PATH, path);
 }
 
+void filebox_recent_drop(filebox *b, const char *path)
+{
+    int i;
+    for (i = 0; i < b->nrecent && strcmp(b->recent[i], path) != 0; i++)
+        ;
+    if (i == b->nrecent)
+        return;
+    b->nrecent--;
+    for (; i < b->nrecent; i++)
+        memcpy(b->recent[i], b->recent[i + 1], FL_PATH);
+}
+
 /* ---- the list ------------------------------------------------------------------------- */
 
 static void on_entry(void *ud, const char *name, int dir, uint64_t size, int64_t mtime)
@@ -124,20 +136,24 @@ static void narrow(filebox *b, const char *keep)
         b->row[b->nrow++] = (int)i;
     }
     if (b->sel < 0 && !b->save && b->nrow > 0 && typed[0] != '\0') {
-        b->sel = 0;
-        for (i = 0; i < b->nrow; i++) /* a file rather than a directory: that is what is looked for */
-            if (!b->l.v[b->row[i]].dir) {
+        int best = -1;
+        for (i = 0; i < b->nrow; i++) { /* the name that is nearest; a file rather than a directory: that is what is looked for */
+            const fl_entry *e = &b->l.v[b->row[i]];
+            int how = 2 * fl_fit(e->name, typed, b->exts) + !e->dir;
+            if (how > best) {
+                best = how;
                 b->sel = (int)i;
-                break;
             }
+        }
     }
     b->reveal = 1;
 }
 
 static void go(filebox *b, const char *dir, const char *select)
 {
-    char to[FL_PATH];
-    gw_copy(to, sizeof to, dir); /* dir may be one of b's own */
+    char to[FL_PATH], keep[FL_PATH];
+    gw_copy(to, sizeof to, dir); /* dir may be one of b's own, and select a name of the list that goes */
+    gw_copy(keep, sizeof keep, select != NULL ? select : "");
     fl_free(&b->l);
     b->unread = 0;
     gw_copy(b->dir, sizeof b->dir, to);
@@ -152,7 +168,7 @@ static void go(filebox *b, const char *dir, const char *select)
         b->unread = plat_list(b->dir, on_entry, b) != 0;
         fl_sort(&b->l, b->by);
     }
-    narrow(b, select);
+    narrow(b, keep[0] ? keep : NULL);
 }
 
 static void none(void *ud, const char *name, int dir, uint64_t size, int64_t mtime)

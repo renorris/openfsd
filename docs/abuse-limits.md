@@ -98,21 +98,21 @@ can only ask whether it is on, and for `help`.
 | Sessions | 16; 4 of one account below rating 11 | `--sweatbox-sessions`; const `OWN_SESSIONS` | `src/v2srv/sweatbox.c:sb_sess_open`, `src/v2srv/sweatbox_cmd.c` | refused |
 | Aircraft | 200 in a session, 500 in all | `--sweatbox-aircraft`, `--sweatbox-total` | the simulation, `src/v2srv/sweatbox.c:sb_room` | not added |
 | Command line | 1024 bytes | const `V2_SBX_LINE_MAX` | the decoder | malformed, a strike |
-| Commands of one client | 30/s, burst 120; 60 ms of the event loop per second, burst 250 ms; 64 lines waiting | const `CMDS_*` (`src/v2srv/sweatbox_cmd.c`), `SB_CMD_US_*`, `SB_MAX_QUEUED` (`src/v2srv/sweatbox.h`) | `src/v2srv/sweatbox_cmd.c:sb_commands` | they wait; past 64 lines refused "Too much at once." |
+| Commands of one account, whichever of its clients sends them | 30/s, burst 120; 60 ms of the event loop per second, burst 250 ms; 64 lines waiting for each client | const `SB_CMDS_*`, `SB_CMD_US_*`, `SB_MAX_QUEUED` (`src/v2srv/sweatbox.h`) | `src/v2srv/sweatbox_cmd.c:sb_commands` | they wait; past 64 lines refused "Too much at once." |
 | Commands of all clients | 8 ms of a tick, in turn | const `SB_CMD_BUDGET_US` | `src/v2srv/sweatbox_cmd.c:sb_commands` | the rest at the next tick |
 | Simulations | 12 ms of a tick, 3 steps of a session in one | const `SB_STEP_BUDGET_US` | `src/v2srv/sweatbox.c:v2s_sbx_step` | simulated time falls behind; more than 1 s is dropped, `openfsd_sweatbox_dropped_seconds_total` |
 | First commands of a scenario, commands of `in` | in the time of the simulations: each session has an equal share of it for them | const `SB_STEP_BUDGET_US` | `src/v2srv/sweatbox.c:sess_run`, `src/sweatbox/sim.c:sim_advance` | the time of that session stands still until they are done |
 | Commands that wait | 16 first ones for each aircraft, 1000 of `in` in a session | const `SBX_AIR_MAX_DO`, `SIM_MAX_LATER` | `src/sweatbox/sim.c:sim_later` | refused |
 | Work for one command | 800,000 pieces of taxiway and the like looked at: 3 to 6 ms | const `WAY_WORK_MAX` | `src/sweatbox/way.c`, `src/sweatbox/gen.c:gen_departures` | refused with a sentence |
-| Airport of a session | 20,000 points, 20,000 places where taxiways meet | const `NET_POINTS_MAX`, `NET_LINKS_MAX` | `src/sweatbox/net.c:net_make` | refused with a sentence |
+| Airport of a session | 10,000 points of runways and taxiways together, those where they meet included | const `SBX_APT_MAX_WAY_POINTS`, and behind it `NET_POINTS_MAX`, `NET_LINKS_MAX` | the readers of `.airport.json` and `.apt`; `src/sweatbox/net.c:net_make` | refused with a sentence |
 | Taxi routes of a session | 32 MB | const `WAYS_BYTES` | `src/sweatbox/ground.c:ground_taxi` | refused |
 | Past of a session (`back`) | 15 minutes, 32 MB | const `SBX_REWIND_S`, `SBX_HISTORY_BYTES` | `src/sweatbox/sim.c:snap_push` | the oldest is forgotten |
 | File | 1 MB | const `V2_SBX_FILE_MAX` | `src/v2srv/sweatbox_view.c:on_put` | refused |
-| Upload pieces | 40/s, burst 40, for operators only and beside the limit of messages; above it each is a message like others | const `SB_PIECES_PER_S` | `src/v2srv/sweatbox.c:v2s_sbx_piece`, `src/v2srv/sweatbox_view.c:sb_piece_take` | the upload is refused; past the limit of messages RATE_LIMITED, a strike |
+| Upload pieces of one client | 40/s, burst 40, for operators only and beside the limit of messages; above it each is a message like others | const `SB_PIECES_PER_S` | `src/v2srv/sweatbox.c:v2s_sbx_piece`, `src/v2srv/sweatbox_view.c:sb_piece_take` | the upload is refused; past the limit of messages RATE_LIMITED, a strike |
 | Unfinished uploads | one per client, 32 MB of all, forgotten after 30 s without a piece | const `SB_UPLOADS_BYTES`, `SB_UPLOAD_MS` | `src/v2srv/sweatbox_view.c` | refused; forgotten |
 | Checking files, loading airports | one at a time on the server | the lane `reads` | `src/v2srv/sweatbox_lib.c:submit_to` | they wait |
-| Library | 64 MB and 1000 files; an account an eighth of the bytes and a quarter of the places | `--sweatbox-library-mb`; const `SB_SLOTS`, `MAX_FILES_SHARE` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
-| Bytes an account stores | 64 KB/s, burst 8 MB | const `STORE_BYTES_*` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
+| Library | 64 MB and 1000 files; an account below rating 12 an eighth of the bytes and a quarter of the places | `--sweatbox-library-mb`; const `SB_SLOTS`, `MAX_FILES_SHARE` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
+| Bytes an account stores, whichever of its clients sends them | 64 KB/s, burst 8 MB | const `SB_STORE_*` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
 | Files and records to a client | as fast as it takes them: 48 KB under way | const `SB_STREAM_FILL` | `src/v2srv/sweatbox_view.c` | they wait; other messages go on |
 
 Names of files are checked and never become keys of the store: a file has a numbered place there. No command or file

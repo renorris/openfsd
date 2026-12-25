@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sweatbox/geom.h"
 #include "sweatbox/text.h"
 
 /* ---- reading --------------------------------------------------------------- */
@@ -30,6 +31,8 @@ typedef struct {
     int skip;               /* in a section that was left out: its lines too */
     unsigned seen;          /* keys */
     int renamed;
+    int much;               /* more than an airport may have */
+    size_t points;          /* of runways and taxiways */
     int odd, odd_line;      /* lines TWRTrainer would not have read, with nothing wrong in them */
     buf pending, lead, top; /* comments: not yet anyone's, the section's, the airport's */
 } reader;
@@ -417,6 +420,10 @@ static void read_point(reader *r, slice line)
         r->skip = 1;
         return;
     }
+    if ((sf->kind == SBX_RUNWAY || sf->kind == SBX_TAXIWAY) && ++r->points > SBX_APT_MAX_WAY_POINTS) {
+        r->much = 1;
+        return;
+    }
     if (sbx_surface_insert(sf, sf->npt, p) != 0)
         r->pending.err = 1;
     take(&r->lead, &r->pending); /* comments between the points go to the top of the section */
@@ -480,6 +487,17 @@ static void after_reading(reader *r)
                       r->odd, r->odd_line);
 }
 
+/* Can it be joined? What was read can be written then, and used. */
+static int too_many_places(const sbx_apt *a)
+{
+    sbx_apt b;
+    int rc = -1;
+    if (sbx_apt_copy(&b, a) == 0)
+        rc = sbx_apt_join(&b, -1);
+    sbx_apt_free(&b);
+    return rc;
+}
+
 int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
 {
     reader r;
@@ -488,7 +506,7 @@ int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
     int rc = 0;
     char *mem;
     sbx_apt_init(a);
-    mem = sbxt_load(text, &n, issues);
+    mem = sbxt_load(text, SBX_FILE_MAX, &n, issues);
     if (mem == NULL)
         return -1;
     memset(&r, 0, sizeof r);
@@ -499,11 +517,14 @@ int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
     buf_init(&r.lead, 4u * SBX_FILE_MAX);
     buf_init(&r.top, 4u * SBX_FILE_MAX);
     rest = slice_make(mem, n);
-    while (sbxt_line(&rest, &line)) {
+    while (!r.much && sbxt_line(&rest, &line)) {
         r.line++;
         read_line(&r, line);
     }
-    if (r.seen == 0 && a->ns == 0) {
+    if (r.much || too_many_places(a) == SBX_TOO_LARGE) {
+        sbx_refuse_too_much(issues, r.much ? r.line : 0, r.much);
+        rc = -1;
+    } else if (r.seen == 0 && a->ns == 0) {
         sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "There is no airport in this file.");
         rc = -1;
     } else {
@@ -710,7 +731,7 @@ static void put_header(const sbx_apt *a, buf *b, sbx_issues *lost)
                       reg ? reg : '-');
 }
 
-static void put_surface(const sbx_surface *s, const char *name, buf *b)
+static void put_surface(const sbx_surface *s, buf *b)
 {
     size_t k;
     buf_puts(b, EOL);
@@ -722,7 +743,7 @@ static void put_surface(const sbx_surface *s, const char *name, buf *b)
         buf_putc(b, '/');
         buf_puts(b, s->name2);
     } else {
-        buf_puts(b, name);
+        buf_puts(b, s->name);
     }
     buf_puts(b, "]" EOL);
     if (s->kind == SBX_RUNWAY) {
@@ -817,16 +838,23 @@ int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
     if (refused(src, lost) || sbx_apt_copy(&a, src) != 0)
         return -1;
     names = calloc(a.ns + 1u, sizeof *names);
+    if (names == NULL || (a.ns > 0 && apt_names(&a, names, lost) != 0))
+        goto done;
+    for (i = 0; i < a.ns; i++) /* before joining: whoever reads the file joins them under these names */
+        if (a.s[i].kind != SBX_RUNWAY)
+            memcpy(a.s[i].name, names[i], sizeof names[i]);
     n = sbx_apt_join(&a, -1);
+    if (n == SBX_TOO_LARGE)
+        sbx_say_too_much(lost, 0, sbx_way_points(&a) > SBX_APT_MAX_WAY_POINTS);
+    if (n < 0)
+        goto done;
     if (n > 0)
         sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "%d points were added where runways and taxiways meet.", n);
-    if (names == NULL || n < 0 || (a.ns > 0 && apt_names(&a, names, lost) != 0))
-        goto done;
     if (a.lead != NULL)
         sbxt_put_comment(out, a.lead, EOL);
     put_header(&a, out, lost);
     for (i = 0; i < a.ns && !out->err; i++)
-        put_surface(&a.s[i], names[i], out);
+        put_surface(&a.s[i], out);
     say_lost(&a, lost);
     if (!out->err && out->len - start > SBX_FILE_MAX) {
         sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, "The .apt would be larger than %u kB.", SBX_FILE_MAX / 1024u);

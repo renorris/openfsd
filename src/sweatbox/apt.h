@@ -36,9 +36,13 @@
 #define SBX_NAME_MAX 15u             /* a parking space, taxiway or hold point */
 #define SBX_APT_MAX_SURFACES 2000u
 #define SBX_APT_MAX_POINTS 2000u     /* of one surface */
+/* Of all runways and taxiways together, with those where they meet. A file with
+ * more is not taken. The largest one that X-Plane knows, CYYC, has 1360. */
+#define SBX_APT_MAX_WAY_POINTS 10000u
 #define SBX_AIRLINES_MAX 511u        /* a list of airlines, as written */
 #define SBX_APT_MAX_RINGS 4000u      /* pavement */
 #define SBX_APT_MAX_RING_POINTS 60000u /* of all rings together */
+#define SBX_TOO_LARGE (-2)           /* returned: more than one of these limits */
 #define SBX_JOIN_FT 100.0            /* points of two surfaces this close are one intersection */
 
 typedef struct {
@@ -73,7 +77,7 @@ enum {
     SBX_I_DISPLACED,        /* thresholds displaced by more than the runway has */
     SBX_I_ORDER,            /* point: the line doubles back there, or leaves the runway */
     SBX_I_HOLD_ALONE,       /* a hold point that is on no taxiway */
-    SBX_I_TOO_MUCH,         /* so many points in one place that not all of it was looked at */
+    SBX_I_TOO_MUCH,         /* more points or crossings than a file may have */
     /* scenario: surface and other are entries */
     SBX_I_CALLSIGN_BAD = 100,
     SBX_I_CALLSIGN_TWICE,   /* other: the first with it */
@@ -154,12 +158,30 @@ typedef struct {                   /* pavement, for drawing only */
     sbx_pt *pt;
     size_t npt;
     int hole;                      /* a hole in the outline before it */
+    char *extra;                   /* of an outline, with its holes: as in sbx_surface */
 } sbx_ring;
 
 typedef struct {
     char name[32];                 /* "Tower" */
     unsigned khz;
+    char *extra;                   /* as in sbx_surface */
 } sbx_freq;
+
+/* What a file did not say about an airport: the value here is what its absence
+ * means, and is not written for as long as it is that (sbx_apt_unsaid). */
+enum {
+    SBX_APT_UNSAID_ICAO = 1,
+    SBX_APT_UNSAID_ELEVATION = 2,
+    SBX_APT_UNSAID_VARIATION = 4,  /* what the magnetic model says */
+    SBX_APT_UNSAID_PATTERN_FT = 8, /* 1000 ft above the field */
+    SBX_APT_UNSAID_PATTERN_NM = 16,
+    SBX_APT_UNSAID_CLIMB_PROPS = 32,
+    SBX_APT_UNSAID_CLIMB_JETS = 64,
+    SBX_APT_UNSAID_JETS = 128,
+    SBX_APT_UNSAID_TURBOPROPS = 256,
+    SBX_APT_UNSAID_REGISTRATION = 512,
+    SBX_APT_UNSAID = 1023
+};
 
 typedef struct {
     char icao[SBX_NAME_MAX + 1];   /* four characters in a file TWRTrainer reads */
@@ -180,6 +202,7 @@ typedef struct {
     char *extra;                   /* as in sbx_surface */
     sbx_surface *s;                /* in file order */
     size_t ns, caps;
+    int unsaid;                    /* SBX_APT_UNSAID_*: whoever sets such a value takes its bit off */
 } sbx_apt;
 
 /* A new airport: TWRTrainer's defaults and nothing on the ground. */
@@ -187,9 +210,12 @@ void sbx_apt_init(sbx_apt *a);
 void sbx_apt_free(sbx_apt *a);                 /* and init */
 int sbx_apt_copy(sbx_apt *dst, const sbx_apt *src); /* dst uninitialised. 0 or -1 (no memory) */
 int sbx_apt_equal(const sbx_apt *a, const sbx_apt *b);
+/* Which of `what` (SBX_APT_UNSAID_*) the file left open, and nobody has set since. */
+int sbx_apt_unsaid(const sbx_apt *a, int what);
 
 /* Read an .apt into *a (uninitialised). 0: an airport, perhaps with issues.
- * -1: none at all (not text, too large, no memory), a is empty. issues may be
+ * -1: none at all (not text, no memory, or more than the limits above allow for
+ * the whole), a is empty, and the last SBX_ERROR says why. issues may be
  * NULL. sbx_apt_check is not part of it. */
 int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues);
 /* Write an .apt: CRLF, sections in document order. What the format cannot hold
@@ -220,7 +246,9 @@ void sbx_surface_remove(sbx_surface *s, size_t at);
 void sbx_surface_reverse(sbx_surface *s);                    /* a runway: its ends, displacements and turnoff too */
 /* Insert the points missing where surface i crosses, ends on, or passes within
  * SBX_JOIN_FT of another runway or taxiway, on both of them (i < 0: all of
- * them), so that aircraft can turn there. Returns how many were added, -1. */
+ * them), so that aircraft can turn there. Returns how many were added, -1 (no
+ * memory), or SBX_TOO_LARGE for all of them: they would have more points than
+ * SBX_APT_MAX_WAY_POINTS, or meet in more places than can be looked at. */
 int sbx_apt_join(sbx_apt *a, int i);
 
 /* Is it a valid name for the kind? In an .apt (apt != 0), taxiways and holds:

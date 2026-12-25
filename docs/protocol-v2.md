@@ -58,6 +58,7 @@ connection is lost, the client reconnects (new transport session) and sends `LOG
 session ID, label, handles and sector ownership (held for resume, `SECTOR_RESULT` result 5). A token
 is single-use: every successful resume is answered with a fresh `RESUME_TOKEN`. An expired or
 reused token gets `LOGIN_RESULT` with error 38 (`RESUME_EXPIRED`), and the client logs in normally.
+So does a token of a session that ended with [`KILL`](#0x09-kill).
 One reuse is accepted: by the client that used the token, on its same transport static key. That
 client's answer and its fresh token were lost with the connection, so it asks again with the token
 it has.
@@ -67,7 +68,8 @@ it has.
 - A **label** is what FSD calls a callsign: 2 to 10 characters of `A`–`Z`, `0`–`9`, `-` and `_`,
   and not `SERVER`, `CLIENT` or `FP`. This is exactly the FSD callsign rule (see
   [Server enforcement](protocol.md#server-enforcement-openfsd)), so every label is a valid FSD
-  callsign and an FSD client can display it.
+  callsign and an FSD client can display it. The server also refuses `SWEATBOX` (`LABEL_INVALID`), the name of the
+  [sweatbox](#sweatbox)'s desk, at a login and in `LABEL_SET`, whether or not it has a sweatbox.
 - Labels are **not unique** and can change in flight ([`LABEL_SET`](#0x0b-label_set)). They are used
   for radar tags, flight plans, text display and squawk correlation, never as keys.
 - **Finding someone by name** is a search: [`LABEL_SEARCH`](#0x12-label_search) returns the
@@ -1603,7 +1605,7 @@ A piece of a file: stored in the server's library (PUT), asked for (GET), sent (
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
-| 1 | `id` | vu | The transfer's number, counted with the commands; 0 in LIVE. |
+| 1 | `id` | vu | The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE. |
 | 2 | `op` | u8 | 1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C). |
 | 3 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session. |
 | 4 | `name` | str TEXT, 0..48 bytes | Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library. |
@@ -1747,7 +1749,7 @@ can pass them through; 32 and up exist only in v2 and are rendered to FSD as the
 | Code | Name | FSD | Fatal | When |
 |---|---|---|---|---|
 | 1 | `CALLSIGN_IN_USE` | 001 | yes | never sent by v2 servers: labels are not unique |
-| 2 | `LABEL_INVALID` | 002 | yes | label outside the rule |
+| 2 | `LABEL_INVALID` | 002 | yes | label outside the [rule](#labels); not fatal after a `LABEL_SET` |
 | 3 | `ALREADY_LOGGED_IN` | 003 | yes | second `LOGIN` on one session |
 | 4 | `SYNTAX` | 004 | no | malformed message or field |
 | 5 | `SOURCE_INVALID` | 005 | no | a `from` that is not the sender's own session |

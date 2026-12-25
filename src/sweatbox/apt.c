@@ -12,8 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "sweatbox/njson.h"
-#include "sweatbox/text.h"
+#include "sweatbox/aptdat.h"
+#include "sweatbox/geom.h"
+#include "sweatbox/nformat.h"
 
 #define ISSUES_KEPT 500u
 
@@ -88,21 +89,58 @@ void sbx_issue_add_code(sbx_issues *l, int code, int severity, int line, int sur
 
 /* ---- the document --------------------------------------------------------- */
 
+#define NEW_ICAO "DFLT"
+#define NEW_JETS \
+    "AAL,ACA,AWA,BAW,BLR,BTA,CAL,CAX,COA,CVA,DAL,DLH,EAL,EIN,FDX,FFT,JAL,JBU,KAL,KLM,ML,NEA,NWA,QFA,SAC,SAS," \
+    "SWA,UAL,UPS,USA,WWA"
+#define NEW_TURBOPROPS "EGF,USA,COA,CJC,JZA"
+#define NEW_REGISTRATION "N"
+#define NEW_PATTERN_FT 1000 /* above the field */
+#define NEW_PATTERN_NM 1
+#define NEW_PROPS_FT 3000
+#define NEW_JETS_FT 5000
+
 static void set_text(char *dst, size_t cap, const char *s) { sbxt_copy(dst, cap, slice_cstr(s)); }
 
 void sbx_apt_init(sbx_apt *a)
 {
     memset(a, 0, sizeof *a);
-    set_text(a->icao, sizeof a->icao, "DFLT");
-    a->pattern_ft = 1000;
-    a->pattern_nm = 1;
-    a->climb_props_ft = 3000;
-    a->climb_jets_ft = 5000;
-    set_text(a->jets, sizeof a->jets,
-             "AAL,ACA,AWA,BAW,BLR,BTA,CAL,CAX,COA,CVA,DAL,DLH,EAL,EIN,FDX,FFT,JAL,JBU,KAL,KLM,ML,NEA,NWA,QFA,SAC,SAS,"
-             "SWA,UAL,UPS,USA,WWA");
-    set_text(a->turboprops, sizeof a->turboprops, "EGF,USA,COA,CJC,JZA");
-    set_text(a->registration, sizeof a->registration, "N");
+    set_text(a->icao, sizeof a->icao, NEW_ICAO);
+    a->pattern_ft = NEW_PATTERN_FT;
+    a->pattern_nm = NEW_PATTERN_NM;
+    a->climb_props_ft = NEW_PROPS_FT;
+    a->climb_jets_ft = NEW_JETS_FT;
+    set_text(a->jets, sizeof a->jets, NEW_JETS);
+    set_text(a->turboprops, sizeof a->turboprops, NEW_TURBOPROPS);
+    set_text(a->registration, sizeof a->registration, NEW_REGISTRATION);
+}
+
+double nf_model_variation(const sbx_apt *a)
+{
+    sbx_pt mid;
+    if (sbx_apt_centre(a, &mid) != 0)
+        return 0;
+    return sbxt_round(sbx_magvar_west(mid.lat, mid.lon, a->field_ft, NF_MODEL_YEAR), 1);
+}
+
+int sbx_apt_unsaid(const sbx_apt *a, int what)
+{
+    int not = 0;
+    what &= a->unsaid;
+    if (what == 0)
+        return 0;
+    not |= strcmp(a->icao, NEW_ICAO) != 0 ? SBX_APT_UNSAID_ICAO : 0;
+    not |= a->field_ft != 0 ? SBX_APT_UNSAID_ELEVATION : 0;
+    not |= a->pattern_ft != sbxt_round(a->field_ft + NEW_PATTERN_FT, SBX_DEC_NUM) ? SBX_APT_UNSAID_PATTERN_FT : 0;
+    not |= a->pattern_nm != NEW_PATTERN_NM ? SBX_APT_UNSAID_PATTERN_NM : 0;
+    not |= a->climb_props_ft != NEW_PROPS_FT ? SBX_APT_UNSAID_CLIMB_PROPS : 0;
+    not |= a->climb_jets_ft != NEW_JETS_FT ? SBX_APT_UNSAID_CLIMB_JETS : 0;
+    not |= strcmp(a->jets, NEW_JETS) != 0 ? SBX_APT_UNSAID_JETS : 0;
+    not |= strcmp(a->turboprops, NEW_TURBOPROPS) != 0 ? SBX_APT_UNSAID_TURBOPROPS : 0;
+    not |= strcmp(a->registration, NEW_REGISTRATION) != 0 ? SBX_APT_UNSAID_REGISTRATION : 0;
+    if ((what & SBX_APT_UNSAID_VARIATION) && a->magvar != nf_model_variation(a))
+        not |= SBX_APT_UNSAID_VARIATION;
+    return what & ~not;
 }
 
 static void surface_free(sbx_surface *s)
@@ -118,8 +156,12 @@ void sbx_apt_free(sbx_apt *a)
     size_t i;
     for (i = 0; i < a->ns; i++)
         surface_free(&a->s[i]);
-    for (i = 0; i < a->nring; i++)
+    for (i = 0; i < a->nring; i++) {
         free(a->ring[i].pt);
+        free(a->ring[i].extra);
+    }
+    for (i = 0; i < a->nfreq; i++)
+        free(a->freq[i].extra);
     free(a->s);
     free(a->ring);
     free(a->lead);
@@ -167,8 +209,13 @@ int sbx_apt_copy(sbx_apt *dst, const sbx_apt *src)
     dst->ring = NULL;
     dst->ns = dst->caps = dst->nring = 0;
     dst->lead = dst->extra = NULL;
+    for (i = 0; i < src->nfreq; i++)
+        dst->freq[i].extra = NULL;
     if (copy_text(&dst->lead, src->lead) != 0 || copy_text(&dst->extra, src->extra) != 0)
         goto fail;
+    for (i = 0; i < src->nfreq; i++)
+        if (copy_text(&dst->freq[i].extra, src->freq[i].extra) != 0)
+            goto fail;
     if (src->ns > 0) {
         if ((dst->s = malloc(src->ns * sizeof *dst->s)) == NULL)
             goto fail;
@@ -182,8 +229,13 @@ int sbx_apt_copy(sbx_apt *dst, const sbx_apt *src)
             goto fail;
         for (i = 0; i < src->nring; i++, dst->nring++) {
             dst->ring[i] = src->ring[i];
+            dst->ring[i].extra = NULL;
             if (copy_points(&dst->ring[i].pt, src->ring[i].pt, src->ring[i].npt) != 0)
                 goto fail;
+            if (copy_text(&dst->ring[i].extra, src->ring[i].extra) != 0) {
+                dst->nring++;
+                goto fail;
+            }
         }
     }
     return 0;
@@ -282,13 +334,15 @@ int sbx_apt_equal(const sbx_apt *a, const sbx_apt *b)
         !same_num(a->climb_jets_ft, b->climb_jets_ft, SBX_DEC_NUM) || strcmp(a->jets, b->jets) != 0 ||
         strcmp(a->turboprops, b->turboprops) != 0 || sbxt_icmp(a->registration, b->registration) != 0 ||
         !sbxt_same(a->lead, b->lead) || !sbxt_same(a->extra, b->extra) || strcmp(a->name, b->name) != 0 ||
-        a->nfreq != b->nfreq || a->nring != b->nring)
+        a->nfreq != b->nfreq || a->nring != b->nring ||
+        sbx_apt_unsaid(a, SBX_APT_UNSAID) != sbx_apt_unsaid(b, SBX_APT_UNSAID))
         return 0;
     for (i = 0; i < a->nfreq; i++)
-        if (a->freq[i].khz != b->freq[i].khz || strcmp(a->freq[i].name, b->freq[i].name) != 0)
+        if (a->freq[i].khz != b->freq[i].khz || strcmp(a->freq[i].name, b->freq[i].name) != 0 ||
+            !sbxt_same(a->freq[i].extra, b->freq[i].extra))
             return 0;
     for (i = 0; i < a->nring; i++)
-        if (!a->ring[i].hole != !b->ring[i].hole ||
+        if (!a->ring[i].hole != !b->ring[i].hole || !sbxt_same(a->ring[i].extra, b->ring[i].extra) ||
             !same_points(a->ring[i].pt, a->ring[i].npt, b->ring[i].pt, b->ring[i].npt))
             return 0;
     return same_surfaces(a, b);

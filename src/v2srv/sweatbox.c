@@ -194,6 +194,68 @@ static int identify(sbox *b, uint64_t id, sb_client *c)
     return 1;
 }
 
+static sb_account *account_of(sbox *b, int cid)
+{
+    sb_account *a;
+    size_t i;
+    for (i = 0; i < b->nacc; i++)
+        if (b->acc[i]->cid == cid)
+            return b->acc[i];
+    if (b->nacc == b->capacc) {
+        size_t cap = b->capacc ? b->capacc * 2u : 16u;
+        sb_account **n = realloc(b->acc, cap * sizeof *n);
+        if (n == NULL)
+            return NULL;
+        b->acc = n;
+        b->capacc = cap;
+    }
+    if ((a = calloc(1, sizeof *a)) == NULL)
+        return NULL;
+    a->cid = cid;
+    a->cmd_us = SB_CMD_US_BURST;
+    a->cmd_n = SB_CMDS_BURST;
+    a->store_bytes = SB_STORE_BURST;
+    a->t = v2s_wall_ms(b->v);
+    return b->acc[b->nacc++] = a;
+}
+
+static double refill(double have, double seconds, double per_s, double most)
+{
+    have += seconds * per_s;
+    return have < most ? have : most;
+}
+
+void sb_accounts_refill(sbox *b)
+{
+    long long now = v2s_wall_ms(b->v);
+    size_t i;
+    for (i = 0; i < b->nacc; i++) {
+        sb_account *a = b->acc[i];
+        double s = (double)(now - a->t) / 1000.0;
+        a->t = now;
+        a->cmd_us = refill(a->cmd_us, s, SB_CMD_US_PER_S, SB_CMD_US_BURST);
+        a->cmd_n = refill(a->cmd_n, s, SB_CMDS_PER_S, SB_CMDS_BURST);
+        a->store_bytes = refill(a->store_bytes, s, SB_STORE_PER_S, SB_STORE_BURST);
+    }
+}
+
+/* Accounts nobody is online from, with all they may have: as good as new ones. */
+static void accounts_forget(sbox *b)
+{
+    size_t i, k;
+    for (i = b->nacc; i > 0; i--) {
+        sb_account *a = b->acc[i - 1u];
+        if (a->cmd_us < SB_CMD_US_BURST || a->cmd_n < SB_CMDS_BURST || a->store_bytes < SB_STORE_BURST)
+            continue;
+        for (k = 0; k < b->ncl && b->cl[k]->acct != a; k++) {
+        }
+        if (k < b->ncl)
+            continue;
+        free(a);
+        b->acc[i - 1u] = b->acc[--b->nacc];
+    }
+}
+
 sb_client *sb_client_get(sbox *b, uint64_t id)
 {
     sb_client *c = sb_client_find(b, id);
@@ -204,12 +266,10 @@ sb_client *sb_client_get(sbox *b, uint64_t id)
     if ((c = calloc(1, sizeof *c)) == NULL)
         return NULL;
     c->id = id;
-    c->cmd_us = SB_CMD_US_BURST;
     c->piece_tokens = SB_PIECES_PER_S;
-    c->store_bytes = 8.0 * 1024.0 * 1024.0;
-    c->cmd_t = c->piece_t = c->store_t = v2s_wall_ms(b->v);
+    c->piece_t = v2s_wall_ms(b->v);
     c->full = 1;
-    if (!identify(b, id, c)) {
+    if (!identify(b, id, c) || (c->acct = account_of(b, c->cid)) == NULL) {
         free(c);
         return NULL;
     }
@@ -1193,13 +1253,19 @@ static void desk_message(v2s_sess *s, const v2_msg *m)
         sb_private(b, s, c->id, "Too much at once.");
 }
 
+static void desk_away(sbox *b)
+{
+    b->desk_away = 1;
+    b->desk_again = b->v->now_ms + DESK_AGAIN_MS;
+}
+
 static void desk_closed(v2s_sess *s, const char *why)
 {
     sbox *b = s->owner;
     if (!s->srv->stopping)
         log_info("sweatbox: %s was removed (%s); back in %u s", s->label, why ? why : "", DESK_AGAIN_MS / 1000u);
     b->desk = NULL;
-    b->desk_again = b->v->now_ms + DESK_AGAIN_MS;
+    desk_away(b);
 }
 
 int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text)
@@ -1207,7 +1273,7 @@ int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text)
     sbox *b = v->sbx;
     sb_client who, *c;
     sb_ask a;
-    if (b == NULL || b->stopping || b->desk != NULL || !sb_same_n(label.p, SB_DESK_LABEL, label.n) ||
+    if (b == NULL || b->stopping || b->desk != NULL || b->desk_away || !sb_same_n(label.p, SB_DESK_LABEL, label.n) ||
         v->cfg.sweatbox == V2SRV_SBX_OFF)
         return 0;
     memset(&who, 0, sizeof who);
@@ -1215,7 +1281,6 @@ int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text)
         return 0;
     b->desk_called = 1;
     b->desk_until = v->now_ms + DESK_CALLED_MS;
-    b->desk_again = v->now_ms;
     if (text.n == 0) { /* a v2 client looks for it: it has to be there now */
         desk_open(b);
         return 0;
@@ -1341,7 +1406,7 @@ static void apply(sbox *b)
         return;
     if (want) {
         b->on = 1;
-        b->desk_again = b->v->now_ms;
+        b->desk_away = 0;
         log_info("sweatbox: on, for accounts rated %d and up (%u sessions, %u aircraft at most)", b->min_rating,
                  b->v->cfg.sweatbox_sessions, b->v->cfg.sweatbox_total);
         sb_lib_bring_back(b);
@@ -1442,6 +1507,9 @@ void v2s_sbx_free(v2srv *v)
         l->first = j->next;
         sb_job_free(j);
     }
+    while (b->nacc > 0)
+        free(b->acc[--b->nacc]);
+    free(b->acc);
     free(b->cl);
     free(b->files);
     buf_free(&b->body);
@@ -1538,6 +1606,51 @@ static int listening(const sbox *b, const sb_sess *ss)
     return 0;
 }
 
+static void idle_close(sbox *b, sb_sess *ss)
+{
+    sb_lib_forget(b, ss);
+    sb_sess_close(b, ss, "Closed: nobody was here for an hour.");
+}
+
+static void not_saved(sbox *b, sb_sess *ss, const char *err)
+{
+    if (!ss->save_failed) /* said once: it is tried again and again */
+        log_warn("sweatbox: session %u (%s) of %s stays, paused: nobody is here, and it cannot be saved: %s",
+                 (unsigned)ss->id, ss->name, ss->owner, err);
+    ss->save_failed = 1;
+    ss->save_at = b->v->now_ms + SB_SAVE_AGAIN_MS;
+}
+
+/* Nobody was there for an hour. It is not lost: it closes when it is in its
+ * owner's library, and stays as long as it is not. 1: it is closed. */
+static int idle_over(sbox *b, sb_sess *ss)
+{
+    char err[200];
+    if (sbx_sim_count(ss->sim) == 0) {
+        idle_close(b, ss);
+        return 1;
+    }
+    if (ss->saving || (ss->save_failed && v2_time_diff(b->v->now_ms, ss->save_at) < 0))
+        return 0;
+    if (sb_lib_autosave(b, ss, err, sizeof err) == 0)
+        ss->saving = 1;
+    else
+        not_saved(b, ss, err);
+    return 0;
+}
+
+void sb_autosaved(sbox *b, uint32_t id, int ok, const char *err)
+{
+    sb_sess *ss = sb_sess_find(b, id);
+    if (ss == NULL || b->stopping)
+        return;
+    ss->saving = 0;
+    if (!ok)
+        not_saved(b, ss, err);
+    else if (v2_time_diff(b->v->now_ms, ss->used_ms) >= SB_IDLE_CLOSE_MS) /* nobody came in the meantime */
+        idle_close(b, ss);
+}
+
 static void each_second(sbox *b)
 {
     v2srv *v = b->v;
@@ -1556,7 +1669,7 @@ static void each_second(sbox *b)
             c->was_may = (uint8_t)may;
             c->full = 1;
         }
-        if (!c->watch && c->q == NULL && c->cur == 0 && !c->storing && c->up.id == 0 && c->gets == 0 &&
+        if (!c->watch && c->q == NULL && c->cur == 0 && !c->storing && c->up.p == NULL && c->gets == 0 &&
             c->out == NULL) {
             client_remove(b, i - 1u); /* asked something once */
             continue;
@@ -1568,6 +1681,7 @@ static void each_second(sbox *b)
                 sb_join(b, c, NULL); /* no longer allowed */
         }
     }
+    accounts_forget(b);
     sb_uploads_expire(b);
     for (ss = b->ss; ss; ss = next) {
         int32_t idle = v2_time_diff(now, ss->used_ms);
@@ -1582,26 +1696,12 @@ static void each_second(sbox *b)
             ss->unsaid = 0;
             sb_tell(ss, V2_SBX_R_NOTICE, NULL, t.s);
         }
-        if (idle >= SB_IDLE_CLOSE_MS) {
-            buf out;
-            char err[200];
-            buf_init(&out, V2_SBX_FILE_MAX);
-            /* Not lost: a saved session of its owner's, if there is room. */
-            if (sbx_sim_count(ss->sim) == 0) {
-                buf_free(&out);
-            } else if (sbx_sim_save(ss->sim, &out) == 0 && !out.err) {
-                char name[V2_SBX_FILENAME_MAX + 1];
-                v2s_strcpy(name, sizeof name, ss->name);
-                v2s_strcpy(name + strlen(name), sizeof name - strlen(name), " autosave");
-                if (sb_lib_save(b, NULL, name, ss, out.p, out.len, err, sizeof err) != 0)
-                    log_info("sweatbox: session %u is not kept: %s", (unsigned)ss->id, err);
-            } else {
-                log_info("sweatbox: session %u is not kept: it cannot be saved", (unsigned)ss->id);
-                buf_free(&out);
-            }
-            sb_sess_close(b, ss, "Closed: nobody was here for an hour.");
+        if (idle >= SB_IDLE_CLOSE_MS && idle_over(b, ss))
             continue;
-        }
+        if (idle >= 2 * SB_IDLE_CLOSE_MS) /* the clock of milliseconds goes round after weeks */
+            ss->used_ms = now - (uint32_t)SB_IDLE_CLOSE_MS;
+        if (idle < SB_IDLE_PAUSE_MS)
+            ss->save_failed = 0;
         if (idle < SB_IDLE_PAUSE_MS && ss->idle_paused && listening(b, ss)) {
             ss->idle_paused = 0;
             if (st.paused)
@@ -1628,10 +1728,12 @@ void v2s_sbx_step(v2srv *v)
     size_t i;
     if (b == NULL || b->stopping)
         return;
-    if (b->desk == NULL && (b->on || b->desk_called) && v2_time_diff(v->now_ms, b->desk_again) >= 0) {
+    if (b->desk_away && v2_time_diff(v->now_ms, b->desk_again) >= 0)
+        b->desk_away = 0;
+    if (b->desk == NULL && (b->on || b->desk_called) && !b->desk_away) {
         desk_open(b);
         if (b->desk == NULL)
-            b->desk_again = v->now_ms + DESK_AGAIN_MS;
+            desk_away(b);
     }
     b->desk_called = 0;
     sb_commands(b);

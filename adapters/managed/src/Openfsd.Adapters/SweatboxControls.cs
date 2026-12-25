@@ -13,7 +13,7 @@ namespace Openfsd.Adapters
 {
     internal static unsafe class SbxNative
     {
-        public const int WM_DESTROY = 2, WM_NOTIFY = 0x4E, WM_COMMAND = 0x111, WM_CONTEXTMENU = 0x7B, WM_GETOBJECT = 0x3D, WM_GETMINMAXINFO = 0x24, WM_SETREDRAW = 0xB, WM_QUIT = 0x12,
+        public const int WM_DESTROY = 2, WM_ACTIVATE = 6, WM_NOTIFY = 0x4E, WM_COMMAND = 0x111, WM_CONTEXTMENU = 0x7B, WM_GETOBJECT = 0x3D, WM_GETMINMAXINFO = 0x24, WM_SETREDRAW = 0xB, WM_QUIT = 0x12,
             WM_LBUTTONDOWN = 0x201, WM_LBUTTONDBLCLK = 0x203, WM_DPICHANGED = 0x2E0, WM_REFLECT = 0x2000;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -127,7 +127,7 @@ namespace Openfsd.Adapters
         {
             public int height, width, escapement, orientation, weight;
             public byte italic, underline, strikeOut, charSet, outPrecision, clipPrecision, quality, pitch;
-            public fixed char face[32];
+            public fixed ushort face[32]; // of char, .NET would not pass a pointer to it
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -263,7 +263,7 @@ namespace Openfsd.Adapters
             const uint get = 0x29; // SPI_GETNONCLIENTMETRICS
             bool ok = Newer(() => SystemParametersInfoForDpi(get, (uint)sizeof(NONCLIENTMETRICS), p, 0, (uint)dpi),
                 () => SystemParametersInfoW(get, (uint)sizeof(NONCLIENTMETRICS), p, 0));
-            string face = ok ? new string(m.message.face) : "Segoe UI";
+            string face = ok ? new string((char*)m.message.face) : "Segoe UI";
             int px = ok && m.message.height < 0 ? -m.message.height : 12 * dpi / 96;
             return new Font(face, px, FontStyle.Regular, GraphicsUnit.Pixel);
         }

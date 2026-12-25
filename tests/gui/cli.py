@@ -327,7 +327,18 @@ def scripts():
     p = run("-c", "get airport EIDW")
     ok("get: takes no file's place by itself", p.returncode == 1 and "already" in p.stderr, p.stderr)
     p = run("-c", "get airport NOWHERE")
-    ok("get: what is not there", p.returncode == 1 and "NOWHERE" in p.stderr, p.stderr)
+    ok("get: what is not there", p.returncode == 1 and "There is no airport NOWHERE" in p.stderr, p.stderr)
+    # the list of files here is younger than the answer to what changed it: many times, since it is a race
+    p = run("-c", "; ".join(f"save lesson {i}; get saved lesson {i} as s{i}.json; rm saved lesson {i}" for i in range(12)))
+    ok("what was just saved can be fetched, and removed", p.returncode == 0 and os.path.getsize(os.path.join(T, "s11.json")) > 50, p.stdout + p.stderr)
+    p = run("-c", f"put {FIX}/EIDW.airport.json as fresh; get airport fresh; airport fresh; airport EIDW; rm airport fresh; put {FIX}/EIDW.airport.json as fresh; rm airport fresh")
+    ok("and what was just sent", p.returncode == 0 and os.path.exists(os.path.join(T, "fresh.airport.json")), p.stdout + p.stderr)
+    p = run("-c", "get airport fresh as z.json")
+    ok("what was removed is not there", p.returncode == 1 and "There is no airport fresh" in p.stderr, p.stderr)
+    p = run("-c", f"upload {FIX}/EIDW.airport.json as x; send {FIX}/EIDW.airport.json as x; Load {FIX}/EIDW.airport.json as x; download airport x as x.json; airport EIDW; rm airport x")
+    said = p.stderr
+    ok("other words for put, use and get, and which it is", p.returncode == 0 and "is put here" not in p.stdout and said.count("upload is put here") == 1 and "send is" not in said
+       and "load is use here" in said and "download is get here" in said, said)
     ok("the password is in no file of the client's", S.password not in "".join(
         open(os.path.join(d, n), errors="replace").read() for d, _, ns in os.walk(CONF) for n in ns))
 

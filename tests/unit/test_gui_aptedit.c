@@ -10,6 +10,7 @@
 #include "gui/aptedit.h"
 #include "harness.h"
 #include "suites.h"
+#include "sweatbox/native.h"
 
 #define TOL 20.0 /* feet of a few pixels */
 #define FT_LAT (1.0 / (60.0 * 6076.115486))
@@ -774,6 +775,38 @@ static void pavement(void)
     ape_free(&e);
 }
 
+/* What the file did not say, and what this version does not know. */
+static void left_open(void)
+{
+    static const char text[] =
+        "{\"format\": \"openfsd airport\", \"version\": 1, \"icao\": \"EITT\", \"frequencies\": [{\"name\": \"Tower\", \"mhz\": "
+        "\"118.600\", \"x\": 1}, {\"mhz\": \"121.800\", \"x\": 2}], \"pavement\": [{\"outline\": [[53, -6], [53.01, -6], [53.01, -6.01]], "
+        "\"x\": 3}, {\"outline\": [[53.1, -6], [53.11, -6], [53.11, -6.01]], \"x\": 4}]}";
+    static const char left[] = "{\n  \"format\": \"openfsd airport\",\n  \"version\": 1,\n  \"icao\": \"EITT\",\n  \"elevation\": 0,\n"
+                               "  \"climb\": {\"jets\": 6000},\n  \"frequencies\": [{\"mhz\": \"121.800\", \"x\": 2}],\n"
+                               "  \"pavement\": [{\"outline\": [[53.1, -6], [53.11, -6], [53.11, -6.01]], \"x\": 4}]\n}\n";
+    ape e;
+    sbx_apt d;
+    buf b;
+    T_CASE("what a file leaves open stays open, what nobody knows stays there");
+    ape_init(&e);
+    buf_init(&b, 1u << 16);
+    T_EQ_INT(sbx_airport_read(slice_cstr(text), &d, NULL, NULL), 0);
+    ape_reset(&e, &d, 1);
+    T_EQ_INT(ape_set(&e, APE_F_FIELD, "0", why, sizeof why), 0); /* it is that, but now somebody said so */
+    T_EQ_INT(ape_set(&e, APE_F_JETS, "6000", why, sizeof why), 0);
+    T_EQ_INT(ape_drop_freq(&e, 0), 0);
+    T_EQ_INT(ape_drop_pavement(&e, 0), 0);
+    T_EQ_INT(sbx_airport_write(&e.now.d, &b), 0);
+    buf_putc(&b, '\0');
+    T_EQ_STR(b.p != NULL ? b.p : "", left);
+    T_EQ_INT(ape_undo(&e), 0);
+    T_EQ_INT(ape_undo(&e), 0);
+    T_ASSERT(e.now.d.nring == 2 && e.now.d.nfreq == 2 && strcmp(e.now.d.freq[0].extra, "{\"x\":1}") == 0);
+    buf_free(&b);
+    ape_free(&e);
+}
+
 static void more_fields(void)
 {
     static const struct {
@@ -1227,6 +1260,7 @@ void suite_gui_aptedit(void)
     problems();
     route();
     pavement();
+    left_open();
     more_fields();
     more_drawing();
     more_problems();

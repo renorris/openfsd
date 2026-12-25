@@ -24,6 +24,8 @@ static const char *shots;
 static void shot(const char *name)
 {
     char z[600];
+    const ctl *t = bn_w != NULL && sbw_tab_shown(bn_w) == SBW_CONTROL ? sbw_tab_state(bn_w, SBW_CONTROL) : NULL;
+    CHECK(t == NULL || t->unsaid == 0); /* every grey button says why */
     if (shots == NULL)
         return;
     snprintf(z, sizeof z, "%.500s/%.80s.png", shots, name);
@@ -69,7 +71,21 @@ static void airports(int n, char **file)
             }
             snprintf(z, sizeof z, "%s-%s", leaf, view[k].name);
             shot(z);
-            printf("%s: %u vertices\n", z, (unsigned)bn_vertices());
+            printf("%s: %u vertices", z, (unsigned)bn_vertices());
+            { /* moved a little every frame, as with the mouse */
+                sbx_pt mid = {0, 0};
+                double nm = 1280.0 / sbc_view(c)->ppf / SBV_FT_PER_NM;
+                clock_t from = clock();
+                int f60;
+                (void)sbx_apt_centre(&a, &mid);
+                for (f60 = 0; f60 < 60; f60++) {
+                    mid.lon += nm / 60.0 / 200.0;
+                    sbc_look(c, mid, nm);
+                    bn_canvas(c);
+                    (void)bn_vertices(); /* the triangles are made for it */
+                }
+                printf(", %.2f ms a frame while it moves\n", 1000.0 * (double)(clock() - from) / CLOCKS_PER_SEC / 60.0);
+            }
             bn_close();
             sbc_free(c);
             sbx_apt_free(&a);
@@ -871,6 +887,119 @@ static void here(const char *leaf, char *out, size_t cap)
     snprintf(out, cap, "%s/%s/%s", d, TMP, leaf);
 }
 
+/* ---- several windows, links, files that are not to be written ---- */
+
+static int has(const char *path, const char *want)
+{
+    static char z[20000];
+    FILE *f = fopen(path, "rb");
+    size_t n = f != NULL ? fread(z, 1, sizeof z - 1u, f) : 0;
+    z[n] = '\0';
+    if (f != NULL)
+        (void)fclose(f);
+    return f != NULL && strstr(z, want) != NULL;
+}
+
+/* Two windows with the same settings file, the first one open all the time. */
+static void test_two_windows(void)
+{
+    char conf[800], a[800], c[800], old[800], z[900];
+    sbw *w1, *w2;
+    buf b;
+    (void)mkdir(TMP, 0755);
+    here("two.conf", conf, sizeof conf);
+    here("a.scenario.json", a, sizeof a);
+    here("c.scenario.json", c, sizeof c);
+    here("old.scenario.json", old, sizeof old);
+    (void)put_file(a, SCENARIO, sizeof SCENARIO - 1u);
+    (void)put_file(c, SCENARIO, sizeof SCENARIO - 1u);
+    snprintf(z, sizeof z, "both=0\nkept=yes\nrecent.0=%s\n", old);
+    (void)put_file(conf, z, strlen(z));
+    bn_open(1000, 700, 1.0f, conf);
+    w1 = bn_w;
+    w2 = bn_second(conf);
+    if (w2 != NULL) {
+        buf_init(&b, SBX_FILE_MAX);
+        CHECK(sbw_load(w1, a, &b) == 0);
+        buf_free(&b);
+        sbw_conf_set(w1, "first", "1");
+        sbw_conf_set(w1, "both", "1");
+        buf_init(&b, SBX_FILE_MAX);
+        CHECK(sbw_load(w2, c, &b) == 0);
+        buf_free(&b);
+        sbw_conf_set(w2, "second", "2");
+        sbw_conf_set(w2, "both", "2");
+        sbw_free(w2);
+    }
+    CHECK(has(conf, "second=2") && has(conf, "both=2") && !has(conf, "first="));
+    bn_close(); /* the first: its file is on top, and nothing of the second is gone */
+    CHECK(has(conf, "first=1") && has(conf, "second=2") && has(conf, "both=1") && has(conf, "kept=yes"));
+    snprintf(z, sizeof z, "recent.0=%s\nrecent.1=%s\nrecent.2=%s\n", a, c, old);
+    CHECK(has(conf, z));
+    bn_open(1000, 700, 1.0f, conf); /* what is not changed is not written: another window's stays */
+    (void)put_file(conf, "both=3\n", 7);
+    sbw_conf_set(bn_w, "first", "4");
+    bn_close();
+    CHECK(has(conf, "both=3\n") && has(conf, "first=4") && !has(conf, "second"));
+    /* a file that is none is forgotten, in the file that all windows share too; until it is used again */
+    snprintf(z, sizeof z, "recent.0=%s\nrecent.1=%s\n", old, c);
+    (void)put_file(conf, z, strlen(z));
+    bn_open(1000, 700, 1.0f, conf);
+    sbw_forget(bn_w, old);
+    bn_close();
+    snprintf(z, sizeof z, "recent.0=%s\n", c);
+    CHECK(has(conf, z) && !has(conf, old));
+    bn_open(1000, 700, 1.0f, conf);
+    sbw_forget(bn_w, c);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbw_load(bn_w, c, &b) == 0);
+    buf_free(&b);
+    sbw_forget(bn_w, a); /* not in it */
+    bn_close();
+    CHECK(has(conf, z));
+}
+
+static void test_store(void)
+{
+    char real[800], link[800], dead[800], shut[800], other[800];
+    struct stat st;
+    (void)mkdir(TMP, 0755);
+    here("real.apt", real, sizeof real);
+    here("link.apt", link, sizeof link);
+    here("dead.apt", dead, sizeof dead);
+    here("new.apt", other, sizeof other);
+    here("shut.apt", shut, sizeof shut);
+    (void)unlink(link);
+    (void)unlink(dead);
+    (void)unlink(other);
+    (void)chmod(shut, 0644);
+    bn_open(1000, 700, 1.0f, "");
+    /* a link stays one, the file it leads to is written and keeps its mode */
+    (void)put_file(real, "old", 3);
+    CHECK(chmod(real, 0600) == 0 && symlink("real.apt", link) == 0);
+    CHECK(sbw_store(bn_w, link, "new", 3) == 0);
+    CHECK(lstat(link, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(has(real, "new") && stat(real, &st) == 0 && (st.st_mode & 0777) == 0600);
+    /* one that leads to nothing yet */
+    CHECK(symlink("new.apt", dead) == 0);
+    CHECK(sbw_store(bn_w, dead, "made", 4) == 0);
+    CHECK(has(other, "made") && lstat(dead, &st) == 0 && S_ISLNK(st.st_mode));
+    /* read-only: refused, as it was, and it says so */
+    (void)put_file(shut, "mine", 4);
+    CHECK(chmod(shut, 0440) == 0);
+    CHECK(sbw_store(bn_w, shut, "yours", 5) != 0);
+    bn_frames(3);
+    CHECK(bn_sees("shut.apt is read-only: nothing was saved"));
+    CHECK(has(shut, "mine") && stat(shut, &st) == 0 && (st.st_mode & 0777) == 0440);
+    /* somebody's file with the name we would take beside it is left alone */
+    here("real.apt.new", other, sizeof other);
+    (void)put_file(other, "not ours", 8);
+    CHECK(sbw_store(bn_w, real, "again", 5) == 0);
+    CHECK(has(real, "again") && has(other, "not ours"));
+    (void)unlink(other);
+    bn_close();
+}
+
 /* The button in the session's bar; the chip before the command line has the same word on it. */
 static void open_desk(void)
 {
@@ -1016,6 +1145,127 @@ static void test_files(void)
     CHECK(bn_click_on("taxi PATH [hs POINTS]"));
     CHECK(strcmp(cmd_line(), "taxi ") == 0);
     bn_chord(GK_ESC, 0);
+    bn_close();
+}
+
+/* A grey thing with its middle at x, y: what it says when the mouse rests on it, and when it is clicked all the same. */
+static int nshot;
+static void grey_at(const char *label, float x, float y, const char *why)
+{
+    int was = desk_sent();
+    bn_text z;
+    bn_move(1.0f, 1.0f);
+    sbw_say(bn_w, SBW_NOTE, "-");
+    bn_wait(0.1);
+    bn_check(!bn_sees(why), __FILE__, __LINE__, label);
+    bn_move(x, y);
+    bn_wait(0.3);
+    bn_check(!bn_sees(why), __FILE__, __LINE__, label); /* not on the way to another one */
+    bn_wait(0.4);
+    bn_check(bn_sees(why), __FILE__, __LINE__, label);
+    CHECK(bn_cut_text() == 0);
+    if (nshot < 20) {
+        char n[40];
+        snprintf(n, sizeof n, "grey-card-%02d", nshot++);
+        shot(n);
+    }
+    bn_click(x, y);
+    bn_move(1.0f, 1.0f); /* no card any more: it is the status line */
+    bn_wait(0.2);
+    bn_check(bn_find(why, 0, 0, &z) && z.r.y > 860.0f - 26.0f, __FILE__, __LINE__, label);
+    bn_check(desk_sent() == was, __FILE__, __LINE__, label);
+}
+
+static void grey(const char *label, int nth, const char *why)
+{
+    bn_text x;
+    int n = bn_count(label);
+    nth = nth < 0 ? n - 1 : nth;
+    bn_check(nth >= 0 && nth < n, __FILE__, __LINE__, label);
+    if (nth >= 0 && nth < n && bn_find(label, 1, nth, &x))
+        grey_at(label, x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f, why);
+}
+
+static void clear_in(const char *label)
+{
+    write_in(label, 24.0f, "1");
+    bn_key(NK_KEY_BACKSPACE);
+}
+
+static void test_grey(void)
+{
+    bn_text x;
+    control(1360, 860, 1.0f, 16);
+    desk_session[0].rewind_s = 0;
+    desk_tell();
+    bn_wait(0.5);
+    grey("\xe2\x88\x92" "1 min", -1, "There is nothing to go back to yet.");
+    grey("Send", -1, "Write a command first.");
+    bn_click_on("EIN12A"); /* on the ground */
+    bn_wait(0.5);
+    grey("L", -1, "Only for an aircraft that flies.");
+    (void)bn_find("HDG", 1, 0, &x);
+    grey_at("HDG", x.r.x + 10.0f, x.r.y + 7.0f, "Only for an aircraft that flies.");
+    bn_move(x.r.x + 10.0f, x.r.y + 7.0f);
+    bn_wait(0.8);
+    shot("grey");
+    bn_click_on("EIXYZ");
+    bn_wait(0.5);
+    grey("R", -1, "Write the heading first.");
+    /* adding */
+    bn_click_on("Add");
+    bn_click_on("On final");
+    clear_in("Miles out");
+    shot("grey-add");
+    grey("Add", -1, "Write how many miles out first.");
+    bn_click_on("Inbound");
+    grey("Add", -1, "Write the bearing, the miles and the altitude first.");
+    clear_in("Arrivals");
+    clear_in("Departures");
+    grey("Add arrivals", -1, "Write how many first.");
+    grey("Add departures", -1, "Write how many first.");
+    bn_chord(GK_ESC, 0);
+    /* files and settings */
+    bn_chord('D', GK_MOD_CMD);
+    bn_click_on("Airports");
+    grey("Delete", 0, /* somebody else's */
+         "Only who stored it or an administrator can delete it.");
+    bn_click_on("Saved");
+    grey("Save", -1, "Give it a name first.");
+    write_in("Name for this session", 6.0f, ".x/y");
+    grey("Save", -1, "A name has letters");
+    bn_click_on("Settings");
+    grey("Set frequency", -1, "Write the new value first.");
+    shot("grey-settings");
+    /* another operator's session: to watch */
+    desk_session[0].mine = 0;
+    desk_tell();
+    bn_wait(0.3);
+    grey("Set frequency", -1, "Another operator steers");
+    bn_click_on("Scenarios");
+    grey("Use", -1, "Another operator steers");
+    bn_click_on("Back to the map");
+    bn_wait(0.3);
+    grey("Pause", -1, "Another operator steers");
+    shot("grey-watch");
+    /* no aircraft */
+    desk_session[0].mine = 1;
+    desk_session[0].waiting = 0;
+    desk_nac = 0;
+    desk_scene(0);
+    desk_session[0].waiting = 0;
+    desk_tell();
+    bn_wait(0.5);
+    if (tab()->side != SIDE_ADD)
+        bn_click_on("Add");
+    grey("Delete all", -1, "The session has no aircraft.");
+    /* none joined */
+    desk_current = 0;
+    desk_tell();
+    bn_wait(0.5);
+    bn_click_on("Saved");
+    grey("Save", -1, "Join a session first, or begin one.");
+    shot("grey-none");
     bn_close();
 }
 
@@ -1249,6 +1499,54 @@ static void st_file(void)
 }
 static void st_lost(void) { bn_net(SBW_LOST, "The server does not answer."); }
 
+/* ... and what a click does there: a button can be seen and yet lie under something. */
+static int sends(const char *label, const char *line)
+{
+    int n = desk_sent();
+    return bn_click_on(label) && desk_sent() == n + 1 && strcmp(desk_last(), line) == 0;
+}
+static int do_plain(void) { return bn_click_on("BAW837") && tab()->sel == desk_find("BAW837")->session; }
+static int do_holding(void) { return sends("Line up", "EIN12A: pos"); }
+static int do_downwind(void) { return sends("Ident", "EIABC: id"); }
+static int do_flying(void) { return sends("Ident", "EIXYZ: id"); }
+static int do_taxi(void) { return sends("Send", "SAS1Q: taxi k a"); }
+static int do_add(void) { return bn_click_on("On final") && bn_sees("Miles out"); }
+static int do_add_in(void) { return sends("Add", "add i l j -360 8 2500"); }
+static int do_sessions(void) { return sends("Join", "join 2"); }
+static int do_airports(void) { return sends("Use", "airport EICK"); }
+static int do_scenarios(void) { return bn_click_on("From a file\xe2\x80\xa6") && bn_sees("Use a scenario from a file"); }
+static int do_saved(void) { return bn_click_on("Back to the map") && tab()->desk == DESK_SHUT; }
+static int do_settings(void)
+{
+    bn_text x;
+    int n = desk_sent();
+    if (!bn_find("Keep apart on the ground", 1, 0, &x))
+        return 0;
+    bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
+    return desk_sent() == n + 1 && strcmp(desk_last(), "spacing off") == 0;
+}
+static int do_commands(void) { return bn_click_on("taxi PATH [hs POINTS]") && strcmp(cmd_line(), "taxi ") == 0; }
+static int do_help(void)
+{
+    bn_click(4.0f, 300.0f); /* beside it */
+    bn_wait(0.2);
+    return !bn_sees("This help");
+}
+static int do_offers(void)
+{
+    bn_text x;
+    return bn_find("cto", 0, 0, &x) && (bn_click(x.r.x + 3.0f, x.r.y + 6.0f), strncmp(cmd_line(), "cto", 3) == 0);
+}
+static int do_error(void) { return bn_click_on("Edit again") && strcmp(cmd_line(), "cto 270") == 0; }
+static int do_question(void) { return sends("Delete all", "delall"); }
+static int do_file(void) { return bn_click_on("Cancel") && !bn_sees("Use an airport from a file"); }
+static int do_lost(void)
+{
+    int n = desk_sent();
+    bn_click_on("Go on");
+    return desk_sent() == n;
+}
+
 static void test_sizes(void)
 {
     static const struct {
@@ -1258,11 +1556,26 @@ static void test_sizes(void)
     static const struct {
         const char *name;
         void (*go)(void);
-    } state[] = {{"plain", st_plain},       {"holding", st_holding},   {"downwind", st_downwind},   {"flying", st_flying}, {"taxi", st_taxi},
-                 {"add", st_add},           {"add-in", st_add_in},     {"sessions", st_sessions},   {"airports", st_airports},
-                 {"scenarios", st_scenarios}, {"saved", st_saved},     {"settings", st_settings},   {"commands", st_commands},
-                 {"help", st_help},         {"offers", st_offers},     {"error", st_error},         {"question", st_question},
-                 {"file", st_file},         {"lost", st_lost}};
+        int (*then)(void);
+    } state[] = {{"plain", st_plain, do_plain},
+                 {"holding", st_holding, do_holding},
+                 {"downwind", st_downwind, do_downwind},
+                 {"flying", st_flying, do_flying},
+                 {"taxi", st_taxi, do_taxi},
+                 {"add", st_add, do_add},
+                 {"add-in", st_add_in, do_add_in},
+                 {"sessions", st_sessions, do_sessions},
+                 {"airports", st_airports, do_airports},
+                 {"scenarios", st_scenarios, do_scenarios},
+                 {"saved", st_saved, do_saved},
+                 {"settings", st_settings, do_settings},
+                 {"commands", st_commands, do_commands},
+                 {"help", st_help, do_help},
+                 {"offers", st_offers, do_offers},
+                 {"error", st_error, do_error},
+                 {"question", st_question, do_question},
+                 {"file", st_file, do_file},
+                 {"lost", st_lost, do_lost}};
     char z[80];
     size_t i, k;
     for (i = 0; i < sizeof size / sizeof size[0]; i++)
@@ -1281,6 +1594,7 @@ static void test_sizes(void)
             CHECK(bn_crossed() == 0);
             if (state[k].go != st_offers && state[k].go != st_taxi && state[k].go != st_file && state[k].go != st_error)
                 CHECK(still()); /* the others have a cursor that blinks, or a message that goes */
+            CHECK(state[k].then());
             if (bn_fails > fails)
                 printf("  in %s\n", z);
             bn_close();
@@ -1498,12 +1812,18 @@ int main(int argc, char **argv)
     if (getenv("SBXUI_ONLY") != NULL) { /* one tab, while it is worked on */
         if (strcmp(getenv("SBXUI_ONLY"), "air") == 0)
             scenario_tab(shots);
+        else if (strcmp(getenv("SBXUI_ONLY"), "lost") == 0)
+            nothing_lost(shots);
+        else if (strcmp(getenv("SBXUI_ONLY"), "any") == 0)
+            anything();
         else
             airport_tab(shots);
         printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
         return bn_fails != 0;
     }
     test_dir();
+    test_two_windows();
+    test_store();
     test_canvas();
     test_control();
     test_flight();
@@ -1515,6 +1835,7 @@ int main(int argc, char **argv)
     test_states();
     test_add();
     test_files();
+    test_grey();
     test_away();
     test_glide();
     test_settings();
@@ -1525,6 +1846,8 @@ int main(int argc, char **argv)
     test_question();
     airport_tab(shots);
     scenario_tab(shots);
+    nothing_lost(shots);
+    anything();
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;
 }

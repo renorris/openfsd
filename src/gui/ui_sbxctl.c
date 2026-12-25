@@ -4,6 +4,7 @@
 /* The Control tab of the sweatbox window: see ui_sbxctl.h. This file has the
  * tab itself, what was sent and answered, the session's bar and the command line. */
 #include "gui/ui_sbxctl.h"
+#include "gui/edkit.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -61,6 +62,53 @@ void ctl_time(char *out, size_t cap, unsigned long sec)
     gm_str_zpad(&s, sec % 60u, 2);
 }
 
+static const char *const why_off[OFF_REASONS] = {
+    "",
+    "There is no connection to the server.",
+    "Join a session first, or begin one.",
+    "Another operator steers this session: you can watch it. They can let you steer it, too, under Session, Settings.",
+    "Only for an aircraft that flies.",
+    "Write the heading first.",
+    "Write a command first.",
+    "There is nothing to go back to yet.",
+    "Give it a name first.",
+    "A name has letters, digits, blanks and . _ - ( ), and neither begins nor ends with a dot.",
+    "Only who stored it or an administrator can delete it.",
+    "Write the new value first.",
+    "The session needs an airport first.",
+    "This airport has no runway.",
+    "No stand is free.",
+    "Write how many miles out first.",
+    "Write the bearing, the miles and the altitude first.",
+    "Write how many first.",
+    "The session has no aircraft.",
+};
+
+int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }
+
+int ctl_off(const ctl *t)
+{
+    return !sbw_can_send(t->w) ? LOOK_WHY(OFF_NET) : t->s == NULL ? LOOK_WHY(OFF_JOIN) : !t->s->mine ? LOOK_WHY(OFF_WATCH) : 0;
+}
+
+void ctl_grey(ctl *t, struct nk_rect r, int look)
+{
+    const struct nk_input *in = &t->f->ctx->input;
+    struct nk_rect c = nk_window_get_canvas(t->f->ctx)->clip;
+    int why = look >> 8;
+    if (why <= OFF_NOTHING || why >= OFF_REASONS) {
+        t->unsaid++;
+        return;
+    }
+    /* nk_widget: whatever lies over it, or has the mouse, takes it from here, too */
+    if (!nk_input_is_mouse_hovering_rect(in, r) || !gw_in_rect(c, in->mouse.pos.x, in->mouse.pos.y))
+        return;
+    t->why_next = why;
+    t->why_at_next = r;
+    if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && nk_input_has_mouse_click_in_rect(in, NK_BUTTON_LEFT, r))
+        sbw_say(t->w, SBW_NOTE, why_off[why]);
+}
+
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look)
 {
     struct nk_context *ctx = t->f->ctx;
@@ -105,6 +153,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         nk_stroke_rect(cv, r, 5.0f, 1.0f, nk_rgb(32, 39, 49));
         ctl_text(t, r.w < 46.0f ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z, ui,
                  nk_rgb(74, 84, 98));
+        ctl_grey(t, r, look);
         return 0;
     }
     if (nk_widget_is_hovered(ctx) && cmd[0] != '\0')
@@ -615,7 +664,7 @@ static void command_line(ctl *t, struct nk_rect r)
     if (strcmp(t->line, t->hint_line) != 0 && t->hist_at < t->nhist && strcmp(t->line, t->hist[t->hist_at]) != 0)
         t->hist_at = t->nhist; /* changed: it is a line of its own now */
     if (ctl_button(t, nk_rect(r.x + r.w - 88.0f, y, 78.0f, 28.0f), "Send", "",
-                   t->line[0] == '\0' || !sbw_can_send(t->w) ? LOOK_OFF : SCT_FIRST) || (fl & NK_EDIT_COMMITED)) {
+                   ctl_off_net(t) ? ctl_off_net(t) : t->line[0] == '\0' ? LOOK_WHY(OFF_LINE) : SCT_FIRST) || (fl & NK_EDIT_COMMITED)) {
         if (sbw_can_send(t->w) || t->line[0] == '\0')
             send_line(t);
         else {
@@ -635,7 +684,7 @@ static void session_bar(ctl *t, struct nk_rect r)
     float x = r.x + 10.0f, y = r.y + 8.0f, right = r.x + r.w - 10.0f, w;
     char z[120], q[24];
     gm_str o;
-    int off = t->can ? 0 : LOOK_OFF, lost = sbw_net(t->w, NULL) != SBW_ONLINE ? LOOK_OFF : 0;
+    int off = ctl_off(t), lost = sbw_net(t->w, NULL) != SBW_ONLINE ? LOOK_WHY(OFF_NET) : 0;
     nk_fill_rect(cv, r, 0.0f, s->paused ? nk_rgb(50, 40, 20) : GW_PANEL);
     nk_stroke_line(cv, r.x, r.y + r.h - 0.5f, r.x + r.w, r.y + r.h - 0.5f, 1.0f, s->paused ? nk_rgb(120, 92, 36) : GW_LINE);
     if (ctl_button(t, nk_rect(x, y, 128.0f, 30.0f), s->paused ? "Go on" : "Pause", s->paused ? "un" : "p",
@@ -663,7 +712,7 @@ static void session_bar(ctl *t, struct nk_rect r)
     if (ctl_button(t, nk_rect(right, y, w, 30.0f), "+1 min", "skip 60", off))
         ctl_say(t, 0, "skip 60");
     right -= w + 6.0f;
-    if (ctl_button(t, nk_rect(right, y, w, 30.0f), "\xe2\x88\x92" "1 min", "back 60", s->rewind_s >= 10u ? off : LOOK_OFF))
+    if (ctl_button(t, nk_rect(right, y, w, 30.0f), "\xe2\x88\x92" "1 min", "back 60", off ? off : s->rewind_s >= 10u ? 0 : LOOK_WHY(OFF_BACK)))
         ctl_say(t, 0, "back 60");
     right -= 14.0f;
     /* what it is, and how much there was to do */
@@ -902,9 +951,8 @@ static void ctl_poll(void *p)
     news(t);
 }
 
-static void ctl_frame(void *p, const sbw_frame *f)
+static void parts(ctl *t, const sbw_frame *f)
 {
-    ctl *t = p;
     uint32_t gen;
     struct nk_rect a = f->area, list, map, log, side, cmd, pop = {0, 0, 0, 0};
     const struct nk_input *in = &f->ctx->input;
@@ -940,9 +988,12 @@ static void ctl_frame(void *p, const sbw_frame *f)
     }
     gw_copy(t->tip, sizeof t->tip, t->tip_next);
     t->tip_next[0] = '\0';
+    t->why_next = t->unsaid = 0;
     t->moving = 0;
-    if (ctl_nothing(t, a))
+    if (ctl_nothing(t, a)) {
+        t->why = 0;
         return;
+    }
     if (lost)
         gw_mute_begin(f->ctx, &off, 1);
     else
@@ -1012,10 +1063,31 @@ static void ctl_frame(void *p, const sbw_frame *f)
         draw_offers(t, pop);
 }
 
+static void ctl_frame(void *p, const sbw_frame *f)
+{
+    ctl *t = p;
+    const struct nk_mouse_button *left = &f->ctx->input.mouse.buttons[NK_BUTTON_LEFT];
+    const struct nk_rect a = t->why_at, b = t->why_at_next;
+    struct nk_command_buffer *cv;
+    parts(t, f);
+    if (t->why_next != t->why || (t->why && (a.x != b.x || a.y != b.y)) || nk_input_is_mouse_pressed(&f->ctx->input, NK_BUTTON_LEFT))
+        t->why_since = f->now;
+    t->why = t->why_next;
+    t->why_at = t->why_at_next;
+    if (t->why == OFF_NOTHING || left->down || f->now - t->why_since < EDK_TIP_S)
+        return;
+    cv = nk_window_get_canvas(f->ctx);
+    nk_push_scissor(cv, f->area);
+    edk_card(cv, f->f->small, f->area, t->why_at, why_off[t->why], GW_LINE, 0);
+}
+
 static double ctl_next(void *p, double now)
 {
     const ctl *t = p;
-    return t->moving ? now + 1.0 / 60.0 : t->s != NULL ? now + 0.5 : -1.0;
+    double at = t->moving ? now + 1.0 / 60.0 : t->s != NULL ? now + 0.5 : -1.0;
+    if (t->why != OFF_NOTHING && now - t->why_since < EDK_TIP_S && (at < 0.0 || t->why_since + EDK_TIP_S < at))
+        at = t->why_since + EDK_TIP_S;
+    return at;
 }
 
 static const char *const help[] = {
@@ -1034,4 +1106,4 @@ static const char *const help[] = {
     "Ctrl+0, Ctrl+9", "Show the airport, or all aircraft",
     NULL};
 
-const sbw_tab sbx_tab_control = {"Control", ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll};
+const sbw_tab sbx_tab_control = {"Control", ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll, NULL};

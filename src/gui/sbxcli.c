@@ -91,6 +91,7 @@ typedef struct {
     uint32_t cmd;            /* it waits for this answer, 0 none */
     int add;                 /* it adds one aircraft, which is chosen then */
     int said_some;           /* its answer had words */
+    unsigned told_word;      /* ST_PUT, ST_USE, ST_GET: a bit each */
     int help;
     char line[V2_SBX_LINE_MAX + 1];
     st_do d;
@@ -626,15 +627,6 @@ static void hear(cli *c)
 
 /* ---- doing ------------------------------------------------------------------------------------------- */
 
-static const v2_sbx_file *file_of(const cli *c, int kind, const char *name)
-{
-    size_t i;
-    for (i = 0; i < c->v->nfiles; i++)
-        if (c->v->files[i].kind == kind && strcmp(c->v->files[i].name, name) == 0)
-            return &c->v->files[i];
-    return NULL;
-}
-
 static void go_live(cli *c)
 {
     static const char on[] = "\x1b[?1049h\x1b[?25l";
@@ -687,10 +679,11 @@ static int matching(const cli *c)
     return 0;
 }
 
+/* Whether a file is on the server only the server says: the list here is as old as its last news, and the answer to
+ * the command before may be younger. */
 static void begin_put(cli *c)
 {
     char err[700];
-    const v2_sbx_file *old;
     sbx_format f;
     buf b;
     buf_init(&b, SBX_FILE_MAX);
@@ -708,12 +701,6 @@ static void begin_put(cli *c)
     }
     if (c->d.b[0] == '\0')
         sct_file_name(c->d.a, c->d.b, V2_SBX_FILENAME_MAX + 1u);
-    old = file_of(c, c->d.kind, c->d.b);
-    if (old != NULL && !old->mine) {
-        buf_free(&b);
-        failed(c, join(err, sizeof err, "The server has ", c->d.b, " already, and it is another operator's. Add: as NAME"));
-        return;
-    }
     c->cmd = sbxc_upload(c->x, gs_client(c->s), c->d.kind, c->d.b, (const char *)b.p, b.len, loop_now_ms());
     buf_free(&b);
     if (c->cmd == 0)
@@ -723,11 +710,6 @@ static void begin_put(cli *c)
 static void begin_get(cli *c)
 {
     char err[700];
-    if (file_of(c, c->d.kind, c->d.a) == NULL) {
-        failed(c, join(err, sizeof err, "The server has no ", c->d.kind == V2_SBX_F_AIRPORT ? "airport "
-                                        : c->d.kind == V2_SBX_F_SCENARIO ? "scenario " : "saved session ", c->d.a));
-        return;
-    }
     if (c->d.b[0] == '\0') { /* a name that was not chosen by hand never takes a file's place */
         (void)join(c->d.b, sizeof c->d.b, c->d.a, c->d.kind == V2_SBX_F_AIRPORT ? SBX_AIRPORT_EXT
                                           : c->d.kind == V2_SBX_F_SCENARIO ? SBX_SCENARIO_EXT : ".saved.json", "");
@@ -759,6 +741,36 @@ static void run_file(cli *c, const char *path)
     buf_free(&b);
 }
 
+/* upload, send, load and download are understood: which word it is here, once. */
+static void other_word(cli *c)
+{
+    static const char *const what[] = {
+        " is put here: the file goes to the server. use loads it into the session, too.",
+        " is use here: the file goes to the server and into the session.",
+        " is get here: the file comes from the server.",
+    };
+    char was[16], z[200];
+    size_t n = strcspn(c->line, " \t"), i;
+    if (c->d.word > ST_GET || n >= sizeof was || (c->told_word & 1u << c->d.word) != 0)
+        return;
+    for (i = 0; i < n; i++)
+        was[i] = (char)(c->line[i] >= 'A' && c->line[i] <= 'Z' ? c->line[i] + 32 : c->line[i]);
+    was[n] = '\0';
+    if (strcmp(was, st_word_at(c->d.word)->name) == 0)
+        return;
+    c->told_word |= 1u << c->d.word;
+    (void)join(z, sizeof z, was, what[c->d.word], "");
+    if (c->json) {
+        buf b;
+        buf_init(&b, 1024);
+        st_json_note(&b, "note", z);
+        put(c, PLAT_TERM_OUT, &b);
+    } else if (c->typed)
+        tell(c, z);
+    else
+        put_text(c, PLAT_TERM_ERR, z);
+}
+
 /* A word of the terminal's own. */
 static void own(cli *c)
 {
@@ -768,6 +780,7 @@ static void own(cli *c)
         return;
     }
     c->doing = c->d.word;
+    other_word(c);
     switch (c->d.word) {
     case ST_PUT:
     case ST_USE: begin_put(c); return;
@@ -795,7 +808,7 @@ static const char *shut(const cli *c, char *z, size_t cap)
     const v2_sbx_server *g = &c->v->server;
     char r[SCT_RATING];
     switch (c->v->state) {
-    case SBXC_UNSUPPORTED: return "This server runs a version of openfsd without a sweatbox.";
+    case SBXC_UNSUPPORTED: return "This server has no sweatbox: it is an older openfsd, or one of several servers of a network.";
     case SBXC_OFF:
         return g->forced ? "The sweatbox is switched off in this server's own settings (OPENFSD_SWEATBOX)."
                : g->may_admin ? "The sweatbox is off. You are an administrator here: sweatbox on"

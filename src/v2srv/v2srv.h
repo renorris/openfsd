@@ -160,6 +160,9 @@ typedef struct {
     void (*fp_get)(void *ud, int cid, const char *label, v2srv_fp_done done, void *ctx);
     /* Sessions coming, going, changing (V2SRV_SESSION_*). */
     void (*session)(void *ud, int event, const v2srv_session_info *s);
+    /* A session here was killed: no edge may take its resume tokens
+     * (v2srv_session_killed there). */
+    void (*killed)(void *ud, uint64_t id);
     /* An encoded message for a session that is not on this server: 0 if it
      * is routed (to the edge that has it), -1 if nobody knows it. */
     int (*route)(void *ud, uint64_t to, const uint8_t *msg, size_t n);
@@ -430,6 +433,13 @@ int v2srv_kick(v2srv *v, unsigned long long id, const char *reason);
 struct world;
 struct world *v2srv_world(v2srv *v);
 const v2srv_config *v2srv_cfg(const v2srv *v);
+/* A session that was killed on another edge: its resume tokens are refused
+ * here too. It is closed if it is online here: it came with one before this
+ * was known. */
+void v2srv_session_killed(v2srv *v, uint64_t id);
+/* The i-th session whose tokens are refused for that, for an edge that tells
+ * a new core; 0: no more. */
+uint64_t v2srv_killed_at(const v2srv *v, size_t i);
 /* The endpoint clock (us) and network time (ms) of the last service call. */
 uint64_t v2srv_now_us(const v2srv *v);
 /* Network time minus the clock (net_epoch), microseconds. */

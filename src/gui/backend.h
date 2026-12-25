@@ -57,6 +57,10 @@ double gb_time(void);
 /* The shortcut pressed for this frame (input.h: GK_*, a letter, a digit),
  * with the keys held (GK_MOD_*), or 0. After gb_input_end. */
 int gb_chord(const gb *b, int *mods);
+/* For tests: click on what says this on the next frame that is drawn, "2:TEXT"
+ * on the second of them from the top. Like a person: the events take the
+ * window's way, and what is out of view cannot be hit (the log says so). */
+void gb_press(gb *b, const char *text);
 /* The next file the user dropped on the window (its path, UTF-8): 1, or 0. */
 int gb_dropped(gb *b, char *out, size_t cap);
 

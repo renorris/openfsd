@@ -243,9 +243,8 @@ static void check_places(const sbx_apt *a, way *w, sbx_issues *is)
     char l[LABEL_MAX], o[LABEL_MAX];
     if (sbx_meets_find(a, -1, SBX_JOIN_FT, &m) != 0)
         return;
-    if (m.partial)
-        sbx_issue_add_code(is, SBX_I_TOO_MUCH, SBX_WARN, 0, -1, -1, -1,
-                           "There are too many points in one place: not all crossings were looked at.");
+    if (m.partial || sbx_way_points(a) > SBX_APT_MAX_WAY_POINTS)
+        sbx_say_too_much(is, 0, !m.partial);
     for (i = 0; i < m.n; i++) {
         const sbx_meet *x = &m.v[i];
         int ta = a->s[x->sa].kind == SBX_TAXIWAY || a->s[x->sb].kind != SBX_TAXIWAY; /* speak of the taxiway */

@@ -11,8 +11,10 @@
 
 #include "sweatbox/text.h"
 
-#define PAIR_WORK 60000000u  /* box comparisons of one sweep */
-#define MEETS_RAW 200000u    /* near pairs of segments kept */
+/* What one sweep looks at. The most that an airport of X-Plane's needs is
+ * 45000 comparisons and 3200 pairs. */
+#define PAIR_WORK 5000000u   /* box comparisons */
+#define MEETS_RAW 40000u     /* near pairs of segments kept */
 #define NEAR_FT 60.0         /* a point this close to a meeting place serves it */
 #define TOUCH_FT 10.0        /* two touches this close along both surfaces are one */
 #define JOIN_ROUNDS 6        /* a new point can make a new neighbour */
@@ -416,6 +418,7 @@ int sbx_meets_find(const sbx_apt *a, int only, double reach, sbx_meets *m)
     if (f.err)
         goto fail;
     free(seg);
+    m->pairs = m->n;
     for (i = 0; i < m->n; i++) {
         sbx_meet *x = &m->v[i];
         double enda = m->along[x->sa][a->s[x->sa].npt - 1u], endb = m->along[x->sb][a->s[x->sb].npt - 1u];
@@ -455,6 +458,32 @@ void sbx_meets_free(sbx_meets *m)
 }
 
 /* ---- joining --------------------------------------------------------------- */
+
+size_t sbx_way_points(const sbx_apt *a)
+{
+    size_t i, n = 0;
+    for (i = 0; i < a->ns; i++)
+        n += is_way(&a->s[i]) ? a->s[i].npt : 0;
+    return n;
+}
+
+void sbx_say_too_much(sbx_issues *is, int line, int points)
+{
+    if (points)
+        sbx_issue_add_code(is, SBX_I_TOO_MUCH, SBX_ERROR, line, -1, -1, -1,
+                           "The runways and taxiways have more than %u points together. Leave out points where they are straight.",
+                           SBX_APT_MAX_WAY_POINTS);
+    else
+        sbx_issue_add_code(is, SBX_I_TOO_MUCH, SBX_ERROR, line, -1, -1, -1,
+                           "The runways and taxiways meet in too many places, or lie on each other. Draw each taxiway once.");
+}
+
+void sbx_refuse_too_much(sbx_issues *is, int line, int points)
+{
+    if (is != NULL)
+        sbx_issues_free(is);
+    sbx_say_too_much(is, line, points);
+}
 
 typedef struct {
     int s, i;       /* into segment i of surface s */
@@ -516,7 +545,7 @@ static int put_points(sbx_surface *s, const addition *v, size_t n)
     return (int)added;
 }
 
-static int join_once(sbx_apt *a, int only)
+static int join_once(sbx_apt *a, int only, size_t *pairs)
 {
     sbx_meets m;
     addition *v;
@@ -524,6 +553,11 @@ static int join_once(sbx_apt *a, int only)
     int rc = 0, r;
     if (sbx_meets_find(a, only, SBX_JOIN_FT, &m) != 0)
         return -1;
+    *pairs += m.pairs;
+    if (m.partial && only < 0) {
+        sbx_meets_free(&m);
+        return SBX_TOO_LARGE;
+    }
     if (m.n == 0 || (v = malloc(2u * m.n * sizeof *v)) == NULL) {
         rc = m.n == 0 ? 0 : -1;
         sbx_meets_free(&m);
@@ -551,9 +585,11 @@ static int join_once(sbx_apt *a, int only)
         want(v, &n, &m, a, x->sa, x->ia, x->ta, pa);
         want(v, &n, &m, a, x->sb, x->ib, x->tb, pb);
     }
-    if (n > 0)
+    if (only < 0 && sbx_way_points(a) + n / 2u > SBX_APT_MAX_WAY_POINTS)
+        rc = SBX_TOO_LARGE; /* some of them are twice the same, but hardly most */
+    else if (n > 0)
         qsort(v, n, sizeof *v, by_segment);
-    for (i = 0; i < n; i = k) {
+    for (i = 0; i < n && rc >= 0; i = k) {
         for (k = i + 1u; k < n && v[k].s == v[i].s; k++)
             ;
         if ((r = put_points(&a->s[v[i].s], &v[i], k - i)) < 0) {
@@ -568,6 +604,12 @@ static int join_once(sbx_apt *a, int only)
 }
 
 int sbx_apt_join(sbx_apt *a, int only)
+{
+    size_t pairs = 0;
+    return sbx_join_pairs(a, only, &pairs);
+}
+
+int sbx_join_pairs(sbx_apt *a, int only, size_t *pairs)
 {
     int k = 0, r = 0, n = 0, *order;
     sbx_surface *v;
@@ -593,14 +635,16 @@ int sbx_apt_join(sbx_apt *a, int only)
     memcpy(a->s, v, a->ns * sizeof *v);
     if (only >= 0)
         only = k;
-    for (k = 0; k < JOIN_ROUNDS && (r = join_once(a, only)) > 0; k++)
+    for (k = 0; k < JOIN_ROUNDS && (r = join_once(a, only, pairs)) > 0; k++)
         n += r;
+    if (r >= 0 && only < 0 && sbx_way_points(a) > SBX_APT_MAX_WAY_POINTS)
+        r = SBX_TOO_LARGE;
     for (i = 0; i < a->ns; i++)
         v[order[i]] = a->s[i];
     memcpy(a->s, v, a->ns * sizeof *v);
     free(v);
     free(order);
-    return r < 0 ? -1 : n;
+    return r < 0 ? r : n;
 }
 
 /* ---- the points two surfaces have in common -------------------------------- */

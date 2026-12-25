@@ -71,6 +71,7 @@ typedef struct {
     double press_at;
     char find[40];
     sbx_pt menu_at;       /* where on the map a menu was opened */
+    struct nk_rect menu_xy;
     int menu_col;
     sbx_issue menu_issue[4];
     int menu_issues;

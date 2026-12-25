@@ -11,11 +11,11 @@
 #include "gui/model.h" /* on Windows its sockets have to come before core/thread.h */
 #include "core/thread.h"
 #include "gui/platform.h"
+#include "sweatbox/native.h"
 
 #define SLOTS 8
 #define WAIT_S 1.5             /* after a change ... */
 #define MOST_S 6.0             /* ... at the latest, while they go on */
-#define FILE_MAX_ ((size_t)4 << 20)
 
 static void part_path(const eds *s, const char *ext, int n, char *out, size_t cap)
 {
@@ -176,12 +176,38 @@ static int store(const char *path, const buf *b)
     return 0;
 }
 
-int eds_poll(eds *s, double now, unsigned long rev, int dirty, int busy, int (*write)(void *ud, buf *out), void *ud,
-             const char *path, const char *name)
+int eds_now(eds *s, unsigned long rev, int (*write)(void *ud, buf *out), void *ud, const char *path, const char *name, const char *more)
 {
     char z[FL_PATH];
     buf b;
     int bad;
+    if (claim(s) != 0) {
+        s->rev = rev; /* asked again at the next change */
+        s->since = -1.0;
+        s->there = 1;
+        return -1;
+    }
+    buf_init(&b, EDS_MAX);
+    buf_puts(&b, "{\"name\":");
+    json_put_string(&b, name);
+    buf_puts(&b, ",\"path\":");
+    json_put_string(&b, path);
+    buf_puts(&b, more);
+    buf_puts(&b, "}\n");
+    part_path(s, ".autosave", 0, z, sizeof z);
+    b.limit = b.len + SBX_COPY_MAX; /* no more than can be read again */
+    bad = write(ud, &b) != 0 ? EDS_NOT_MADE : store(z, &b) != 0 ? -1 : 0;
+    buf_free(&b);
+    s->rev = rev;
+    s->since = -1.0;
+    s->there = 1;
+    return bad;
+}
+
+int eds_poll(eds *s, double now, unsigned long rev, int dirty, int busy, int (*write)(void *ud, buf *out), void *ud,
+             const char *path, const char *name, const char *more)
+{
+    int first;
     if (s->dir[0] == '\0')
         return 0;
     if (!dirty) {
@@ -201,33 +227,13 @@ int eds_poll(eds *s, double now, unsigned long rev, int dirty, int busy, int (*w
     }
     if ((now - s->wrote < WAIT_S || busy) && now - s->since < MOST_S)
         return 0;
-    if (claim(s) != 0) {
-        s->rev = rev; /* asked again at the next change */
-        s->since = -1.0;
-        s->there = 1;
-        bad = !s->failed;
-        s->failed = 1;
-        return bad;
-    }
-    buf_init(&b, FILE_MAX_);
-    buf_puts(&b, "{\"name\":");
-    json_put_string(&b, name);
-    buf_puts(&b, ",\"path\":");
-    json_put_string(&b, path);
-    buf_puts(&b, "}\n");
-    part_path(s, ".autosave", 0, z, sizeof z);
-    bad = write(ud, &b) != 0 || store(z, &b) != 0;
-    buf_free(&b);
-    s->rev = rev;
-    s->since = -1.0;
-    s->there = 1;
-    if (bad && !s->failed) {
-        s->failed = 1;
-        return 1;
-    }
-    if (!bad)
+    if (eds_now(s, rev, write, ud, path, name, more) == 0) {
         s->failed = 0;
-    return 0;
+        return 0;
+    }
+    first = !s->failed;
+    s->failed = 1;
+    return first;
 }
 
 double eds_next(const eds *s)
@@ -275,13 +281,13 @@ void eds_age(double t, char *out, size_t cap)
 /* The first line of a file, and the rest. */
 static int split(const buf *b, char *path, size_t pcap, char *name, size_t ncap, size_t *at)
 {
-    json_tok t[16];
+    static json_tok t[EDS_TOKENS];
     const char *nl = b->len > 0 ? memchr(b->p, '\n', b->len) : NULL;
     int n, i;
     if (nl == NULL)
         return -1;
     *at = (size_t)(nl - b->p) + 1u;
-    n = json_parse(slice_make(b->p, (size_t)(nl - b->p)), t, 16);
+    n = json_parse(slice_make(b->p, (size_t)(nl - b->p)), t, EDS_TOKENS);
     if (n < 1 || t[0].kind != JSON_OBJECT)
         return -1;
     name[0] = path[0] = '\0';
@@ -320,14 +326,14 @@ int eds_offer(const eds *s, char *name, size_t ncap, char *age, size_t acap)
     part_path(s, ".left", s->left[0], z, sizeof z);
     (void)plat_age_s(z, &t);
     eds_age(t, age, acap);
-    buf_init(&b, FILE_MAX_);
+    buf_init(&b, EDS_MAX);
     if (load(z, &b) != 0 || split(&b, from, sizeof from, name, ncap, &at) != 0)
         name[0] = '\0';
     buf_free(&b);
     return 1;
 }
 
-int eds_take(const eds *s, buf *out, char *path, size_t pcap, char *name, size_t ncap)
+int eds_take(const eds *s, buf *out, char *path, size_t pcap, char *name, size_t ncap, buf *head)
 {
     char z[FL_PATH];
     size_t at = 0;
@@ -336,10 +342,11 @@ int eds_take(const eds *s, buf *out, char *path, size_t pcap, char *name, size_t
     if (s->nleft == 0)
         return -1;
     part_path(s, ".left", s->left[0], z, sizeof z);
-    buf_init(&b, FILE_MAX_);
+    buf_init(&b, EDS_MAX);
     if (load(z, &b) == 0 && split(&b, path, pcap, name, ncap, &at) == 0) {
         buf_put(out, b.p + at, b.len - at);
-        rc = out->err ? -1 : 0;
+        buf_put(head, b.p, at);
+        rc = out->err || head->err ? -1 : 0;
     }
     buf_free(&b);
     return rc;

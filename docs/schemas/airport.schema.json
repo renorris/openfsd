@@ -36,8 +36,8 @@
       "description": "What aircraft made up by the sweatbox are called.",
       "type": "object",
       "properties": {
-        "jets": {"description": "Airlines that fly jets here. Missing: a list of airlines from all over the world.", "$ref": "#/$defs/airlines"},
-        "turboprops": {"description": "Airlines that fly turboprops here. Missing: a list as well.", "$ref": "#/$defs/airlines"},
+        "jets": {"description": "Airlines that fly jets here. Missing: a list of airlines from all over the world.", "$ref": "#/$defs/airlines", "maxItems": 128},
+        "turboprops": {"description": "Airlines that fly turboprops here. Missing: a list as well.", "$ref": "#/$defs/airlines", "maxItems": 128},
         "registration": {"description": "What the registrations of light aircraft begin with.", "type": "string", "maxLength": 3, "default": "N", "examples": ["EI"]}
       }
     },
@@ -86,6 +86,7 @@
       }
     },
     "taxiways": {
+      "description": "Runways and taxiways have at most 10000 points together, with those where they meet.",
       "type": "array",
       "items": {
         "type": "object",
@@ -139,7 +140,7 @@
           },
           "size": {"description": "The largest aircraft that fits, by ICAO's code letter. Missing: any.", "enum": ["A", "B", "C", "D", "E", "F"]},
           "use": {"description": "Missing: anybody's.", "enum": ["airline", "cargo", "general aviation", "military", "helicopter"]},
-          "airlines": {"description": "Who parks here. Missing: anybody.", "$ref": "#/$defs/airlines"},
+          "airlines": {"description": "Who parks here. Missing: anybody.", "$ref": "#/$defs/airlines", "maxItems": 16},
           "notes": {"$ref": "#/$defs/notes"}
         }
       }

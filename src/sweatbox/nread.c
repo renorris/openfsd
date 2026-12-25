@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "sweatbox/aptdat.h"
+#include "sweatbox/geom.h"
 #include "sweatbox/nformat.h"
 #include "sweatbox/types.h"
 
@@ -60,14 +61,14 @@ static int read_name(nj_doc *d, int tok, int obj, const char *kind, char *out, s
     return 0;
 }
 
-/* A list of airlines. */
-static void read_airlines(nj_doc *d, int tok, const char *what, char *out, size_t cap)
+/* A list of airlines. 0, or -1: there is none. */
+static int read_airlines(nj_doc *d, int tok, const char *what, char *out, size_t cap)
 {
     buf b;
     int i, bad = 0;
     if (nj_array(d, tok, what) != 0)
-        return;
-    buf_init(&b, SBX_FILE_MAX);
+        return -1;
+    buf_init(&b, NJ_TEXT_MAX);
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
         if (d->t[i].kind != JSON_STRING) {
             bad++;
@@ -79,8 +80,10 @@ static void read_airlines(nj_doc *d, int tok, const char *what, char *out, size_
     }
     bad += sbxt_airlines(out, cap, buf_slice(&b));
     if (bad > 0)
-        nj_say(d, SBX_WARN, tok, "%s: %d entries were left out: a code has two or three letters.", what, bad);
+        nj_say(d, SBX_WARN, tok, "%s: %d entries were left out: a code has two or three letters, and at most %d of them fit.", what,
+               bad, (int)cap / 4);
     buf_free(&b);
+    return 0;
 }
 
 /* ---- airport ------------------------------------------------------------------ */
@@ -90,6 +93,8 @@ typedef struct {
     sbx_apt *a;
     int memory;              /* there was not enough */
     int full;
+    int much, much_line;     /* more than an airport may have: it is not taken */
+    size_t points;           /* of runways and taxiways */
 } airport;
 
 static sbx_surface *add(airport *r, int tok, sbx_kind kind, const char *name, const char *name2)
@@ -120,6 +125,11 @@ static void add_points(airport *r, sbx_surface *s, int tok, const char *what)
             nj_say(r->d, SBX_ERROR, i, "it has more than %u points: the rest was left out.", SBX_APT_MAX_POINTS);
             return;
         }
+        if (++r->points > SBX_APT_MAX_WAY_POINTS) {
+            r->much_line = nj_line(r->d, i);
+            r->much = r->full = 1;
+            return;
+        }
         if (sbx_surface_insert(s, s->npt, p) != 0)
             r->memory = 1;
     }
@@ -137,10 +147,10 @@ static void read_runway(airport *r, int tok)
     sbx_surface *s;
     double v;
     buf x, inner[2], ends;
-    buf_init(&x, SBX_FILE_MAX);
-    buf_init(&ends, SBX_FILE_MAX);
-    buf_init(&inner[0], SBX_FILE_MAX);
-    buf_init(&inner[1], SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
+    buf_init(&ends, NJ_TEXT_MAX);
+    buf_init(&inner[0], NJ_TEXT_MAX);
+    buf_init(&inner[1], NJ_TEXT_MAX);
     where(d, "runway", "");
     nj_members(d, tok, "a runway", names, COUNT(names), at, &x);
     if (at[0] < 0 || d->t[at[0]].kind != JSON_ARRAY || d->t[at[0]].size != 2) {
@@ -159,7 +169,7 @@ static void read_runway(airport *r, int tok)
         }
         if (nj_point(d, e[k][1], "\"at\"", &p[k]) != 0)
             goto done;
-        if (name[k][0] == '0' && name[k][1] != '\0')
+        while (name[k][0] == '0' && name[k][1] != '\0')
             memmove(name[k], name[k] + 1, strlen(name[k]));
     }
     s = add(r, tok, SBX_RUNWAY, name[0], name[1]);
@@ -199,7 +209,7 @@ static void read_taxiway(airport *r, int tok)
     char name[SBX_NAME_MAX + 1];
     double width = 0;
     buf x;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "taxiway", "");
     nj_members(d, tok, "a taxiway", names, COUNT(names), at, &x);
     if (read_name(d, at[0], tok, "taxiway", name, sizeof name) != 0)
@@ -243,7 +253,7 @@ static void read_hold(airport *r, int tok)
     sbx_pt p;
     sbx_surface *s;
     buf x;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "hold", "");
     nj_members(d, tok, "a hold", names, COUNT(names), at, &x);
     if (read_name(d, at[0], tok, "hold", name, sizeof name) == 0) {
@@ -274,7 +284,7 @@ static void read_stand(airport *r, int tok)
     sbx_pt p;
     sbx_surface *s;
     buf x;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "stand", "");
     nj_members(d, tok, "a stand", names, COUNT(names), at, &x);
     if (read_name(d, at[0], tok, "stand", name, sizeof name) == 0) {
@@ -348,24 +358,30 @@ static void read_pavement(airport *r, int tok)
     nj_doc *d = r->d;
     size_t points = 0, cap = 0;
     int i, k, at[2];
+    buf x;
     snprintf(d->where, sizeof d->where, "pavement");
     if (nj_array(d, tok, "\"pavement\"") != 0)
         return;
     r->full = 0;
+    buf_init(&x, NJ_TEXT_MAX);
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
         size_t was = r->a->nring;
-        if (nj_members(d, i, "a piece of it", names, COUNT(names), at, NULL) != 0)
+        buf_reset(&x);
+        if (nj_members(d, i, "a piece of it", names, COUNT(names), at, &x) != 0)
             continue;
         if (at[0] < 0) {
             nj_say(d, SBX_ERROR, i, "\"outline\" is missing: left out.");
             continue;
         }
         read_ring(r, at[0], 0, &points, &cap);
+        if (r->a->nring > was)
+            r->a->ring[was].extra = nj_extra(&x);
         if (r->a->nring == was || at[1] < 0 || nj_array(d, at[1], "\"holes\"") != 0)
             continue;
         for (k = at[1] + 1; k < d->t[at[1]].end; k = d->t[k].end)
             read_ring(r, k, 1, &points, &cap);
     }
+    buf_free(&x);
 }
 
 /* "118.605", with every figure: a frequency is text, so that no zero is lost. */
@@ -387,22 +403,28 @@ static void read_frequencies(airport *r, int tok)
     nj_doc *d = r->d;
     sbx_apt *a = r->a;
     int i, at[2];
+    buf x;
     snprintf(d->where, sizeof d->where, "frequencies");
     if (nj_array(d, tok, "\"frequencies\"") != 0)
         return;
+    buf_init(&x, NJ_TEXT_MAX);
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
         sbx_freq f;
         memset(&f, 0, sizeof f);
-        if (nj_members(d, i, "a frequency", names, COUNT(names), at, NULL) != 0)
+        buf_reset(&x);
+        if (nj_members(d, i, "a frequency", names, COUNT(names), at, &x) != 0)
             continue;
         if (a->nfreq == sizeof a->freq / sizeof a->freq[0]) {
             nj_say(d, SBX_WARN, i, "there are more than %d: the rest was left out.", COUNT(a->freq));
             break;
         }
         nj_text(d, at[0], "\"name\"", f.name, sizeof f.name);
-        if (read_mhz(d, at[1] < 0 ? i : at[1], &f.khz) == 0)
-            a->freq[a->nfreq++] = f;
+        if (read_mhz(d, at[1] < 0 ? i : at[1], &f.khz) != 0)
+            continue;
+        f.extra = nj_extra(&x);
+        a->freq[a->nfreq++] = f;
     }
+    buf_free(&x);
 }
 
 /* "2.4W": 0, or -1. */
@@ -423,6 +445,12 @@ static int read_variation(nj_doc *d, int tok, double *west)
     v = sbxt_round(v, SBX_DEC_VAR);
     *west = way == 'E' && v != 0 ? -v : v;
     return 0;
+}
+
+static void given(sbx_apt *a, int what, int rc)
+{
+    if (rc == 0)
+        a->unsaid &= ~what;
 }
 
 int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
@@ -446,39 +474,44 @@ int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
     r.d = d;
     r.a = a;
     sbx_apt_init(a);
-    buf_init(&x, SBX_FILE_MAX);
-    buf_init(&inner, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
+    buf_init(&inner, NJ_TEXT_MAX);
     snprintf(d->where, sizeof d->where, "airport");
     if (nj_members(d, root, "it", names, COUNT_, at, &x) != 0)
         goto out;
+    a->unsaid = SBX_APT_UNSAID; /* until it does say it */
     if (at[ICAO] < 0)
         nj_say(d, SBX_WARN, root, "\"icao\" is missing.");
-    else if (nj_text(d, at[ICAO], "\"icao\"", a->icao, sizeof a->icao) == 0)
+    else if (nj_text(d, at[ICAO], "\"icao\"", a->icao, sizeof a->icao) == 0) {
+        a->unsaid &= ~SBX_APT_UNSAID_ICAO;
         for (i = 0; a->icao[i] != '\0'; i++)
             a->icao[i] = sbxt_up(a->icao[i]);
+    }
     nj_text(d, at[NAME], "\"name\"", a->name, sizeof a->name);
     if (at[ELEVATION] < 0)
         nj_say(d, SBX_WARN, root, "\"elevation\" is missing: taken as 0 ft.");
-    nj_number(d, at[ELEVATION], "\"elevation\"", -2000, 30000, SBX_DEC_NUM, &a->field_ft);
+    given(a, SBX_APT_UNSAID_ELEVATION, nj_number(d, at[ELEVATION], "\"elevation\"", -2000, 30000, SBX_DEC_NUM, &a->field_ft));
     a->pattern_ft = sbxt_round(a->field_ft + 1000, SBX_DEC_NUM);
     if (at[PATTERN] >= 0 && nj_members(d, at[PATTERN], "\"pattern\"", pattern_names, 2, in, &inner) == 0) {
-        nj_number(d, in[0], "\"altitude\" of the pattern", -2000, 60000, SBX_DEC_NUM, &a->pattern_ft);
-        nj_number(d, in[1], "\"size\" of the pattern", 0.001, 100, SBX_DEC_NM, &a->pattern_nm);
+        given(a, SBX_APT_UNSAID_PATTERN_FT,
+              nj_number(d, in[0], "\"altitude\" of the pattern", -2000, 60000, SBX_DEC_NUM, &a->pattern_ft));
+        given(a, SBX_APT_UNSAID_PATTERN_NM,
+              nj_number(d, in[1], "\"size\" of the pattern", 0.001, 100, SBX_DEC_NM, &a->pattern_nm));
         nj_nest(&x, "pattern", &inner);
     }
     buf_reset(&inner);
     if (at[CLIMB] >= 0 && nj_members(d, at[CLIMB], "\"climb\"", climb_names, 2, in, &inner) == 0) {
-        nj_number(d, in[0], "\"props\"", 0, 100000, SBX_DEC_NUM, &a->climb_props_ft);
-        nj_number(d, in[1], "\"jets\"", 0, 100000, SBX_DEC_NUM, &a->climb_jets_ft);
+        given(a, SBX_APT_UNSAID_CLIMB_PROPS, nj_number(d, in[0], "\"props\"", 0, 100000, SBX_DEC_NUM, &a->climb_props_ft));
+        given(a, SBX_APT_UNSAID_CLIMB_JETS, nj_number(d, in[1], "\"jets\"", 0, 100000, SBX_DEC_NUM, &a->climb_jets_ft));
         nj_nest(&x, "climb", &inner);
     }
     buf_reset(&inner);
     if (at[CALLSIGNS] >= 0 && nj_members(d, at[CALLSIGNS], "\"callsigns\"", callsign_names, 3, in, &inner) == 0) {
-        read_airlines(d, in[0], "\"jets\"", a->jets, sizeof a->jets);
-        read_airlines(d, in[1], "\"turboprops\"", a->turboprops, sizeof a->turboprops);
-        if (nj_text(d, in[2], "\"registration\"", a->registration, sizeof a->registration) == 0)
-            for (i = 0; a->registration[i] != '\0'; i++)
-                a->registration[i] = sbxt_up(a->registration[i]);
+        given(a, SBX_APT_UNSAID_JETS, read_airlines(d, in[0], "\"jets\"", a->jets, sizeof a->jets));
+        given(a, SBX_APT_UNSAID_TURBOPROPS, read_airlines(d, in[1], "\"turboprops\"", a->turboprops, sizeof a->turboprops));
+        given(a, SBX_APT_UNSAID_REGISTRATION, nj_text(d, in[2], "\"registration\"", a->registration, sizeof a->registration));
+        for (i = 0; a->registration[i] != '\0'; i++)
+            a->registration[i] = sbxt_up(a->registration[i]);
         nj_nest(&x, "callsigns", &inner);
     }
     a->lead = nj_lines(d, at[NOTES], "\"notes\"");
@@ -494,27 +527,29 @@ int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
             if (is_object(d, i, lists[k].what))
                 lists[k].read(&r, i);
     }
-    if (at[PAVEMENT] >= 0 && !r.memory)
+    if (at[PAVEMENT] >= 0 && !r.memory && !r.much)
         read_pavement(&r, at[PAVEMENT]);
     snprintf(d->where, sizeof d->where, "airport");
-    if (at[VARIATION] < 0 || read_variation(d, at[VARIATION], &a->magvar) != 0) {
-        sbx_pt mid;
-        a->magvar = 0;
-        if (sbx_apt_centre(a, &mid) == 0)
-            a->magvar = sbxt_round(sbx_magvar_west(mid.lat, mid.lon, a->field_ft, NF_MODEL_YEAR), 1);
-    }
     /* where they meet is not in the file */
-    if (!r.memory && sbx_apt_join(a, -1) < 0)
-        r.memory = 1;
+    k = r.memory || r.much ? 0 : sbx_apt_join(a, -1);
+    r.much |= k == SBX_TOO_LARGE ? 2 : 0;
+    r.memory |= k == -1;
+    if (at[VARIATION] < 0 || read_variation(d, at[VARIATION], &a->magvar) != 0)
+        a->magvar = nf_model_variation(a);
+    else
+        a->unsaid &= ~SBX_APT_UNSAID_VARIATION;
 out:
     d->where[0] = '\0';
     if (x.err || inner.err)
         r.memory = 1;
     buf_free(&x);
     buf_free(&inner);
-    if (!r.memory)
+    if (!r.memory && !r.much)
         return 0;
-    ISSUE_MEMORY(d->is);
+    if (r.memory)
+        ISSUE_MEMORY(d->is);
+    else
+        sbx_refuse_too_much(d->is, r.much_line, r.much == 1);
     sbx_apt_free(a);
     return -1;
 }
@@ -533,7 +568,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         nj_say(d, SBX_ERROR, obj, "\"at\" is missing: left out.");
         return -1;
     }
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     if (nj_members(d, tok, "\"at\"", names, COUNT(names), at, &x) != 0)
         return -1;
     nj_nest(extra, "at", &x);
@@ -576,7 +611,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         bad = nj_text(d, at[1], "\"final\"", a->at_name, sizeof a->at_name);
         for (k = 0; a->at_name[k] != '\0'; k++)
             a->at_name[k] = sbxt_up(a->at_name[k]);
-        if (a->at_name[0] == '0')
+        while (a->at_name[0] == '0' && a->at_name[1] != '\0')
             memmove(a->at_name, a->at_name + 1, strlen(a->at_name));
         break;
     case 2:
@@ -590,6 +625,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         a->have_heading = 0; /* it always is */
         if (!a->have_alt)
             a->mode = 'S';
+        sbx_acdef_leave_open(a, (a->have_alt ? 0 : SBX_AC_UNSAID_ALT) | (a->have_speed ? 0 : SBX_AC_UNSAID_SPEED));
         a->resolved = a->have_alt && a->have_speed;
         bad = nj_point(d, at[3], "\"position\"", &a->pos);
         break;
@@ -605,10 +641,12 @@ static void read_plan(nj_doc *d, int tok, sbx_acdef *a, buf *extra)
     buf x;
     if (tok < 0)
         return;
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     if (nj_members(d, tok, "\"plan\"", names, COUNT(names), at, &x) == 0) {
         if (nj_word(d, at[0], "\"rules\"", nf_rules, NF_RULES, &k) == 0)
             a->rules = nf_rule_letters[k];
+        else
+            a->unsaid |= SBX_AC_UNSAID_RULES;
         nj_text(d, at[1], "\"from\"", a->dep, sizeof a->dep);
         nj_text(d, at[2], "\"to\"", a->arr, sizeof a->arr);
         for (k = 0; k < (int)sizeof a->dep; k++) {
@@ -632,7 +670,7 @@ static void read_do(nj_doc *d, int tok, sbx_acdef *a)
         return;
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
         if (a->ncmd >= SBX_AIR_MAX_DO) {
-            nj_say(d, SBX_ERROR, i, "it can have %u first commands: the rest was left out.", SBX_AIR_MAX_DO);
+            nj_say(d, SBX_ERROR, i, "\"do\" can have %u commands: the rest was left out.", SBX_AIR_MAX_DO);
             return;
         }
         if (nj_text(d, i, "a command", line, sizeof line) == 0 && line[0] != '\0')
@@ -641,7 +679,7 @@ static void read_do(nj_doc *d, int tok, sbx_acdef *a)
 }
 
 /* An entry that is only text: 1. */
-static int read_heading(nj_doc *d, int tok, const int *at, int names, sbx_air *s, int *full)
+static int read_heading(nj_doc *d, int tok, const int *at, int names, const buf *extra, sbx_air *s, int *full)
 {
     int k;
     char *text;
@@ -651,11 +689,13 @@ static int read_heading(nj_doc *d, int tok, const int *at, int names, sbx_air *s
     if (at[names - 1] < 0)
         return 0;
     text = nj_lines(d, at[names - 1], "\"notes\"");
-    if (!sbxt_blank(text)) {
-        if (sbx_air_insert_text(s, s->n, text) != 0)
+    if (!sbxt_blank(text) || (text != NULL && extra->len > 0)) {
+        if (sbx_air_insert_text(s, s->n, text) != 0) {
             *full = 1;
-        else
+        } else {
             s->e[s->n - 1u].line = nj_line(d, tok);
+            s->e[s->n - 1u].extra = nj_extra(extra);
+        }
     }
     free(text);
     return 1;
@@ -675,10 +715,10 @@ static void read_aircraft(nj_doc *d, int tok, sbx_air *s, int *full)
     double v;
     buf x;
     sbx_acdef_init(&a);
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     where(d, "aircraft", "");
     nj_members(d, tok, "an aircraft", names, COUNT_, at, &x);
-    if (read_heading(d, tok, at, COUNT_, s, full))
+    if (read_heading(d, tok, at, COUNT_, &x, s, full))
         goto done;
     if (at[CALLSIGN] < 0) {
         nj_say(d, SBX_ERROR, tok, "it has no \"callsign\": left out.");
@@ -694,9 +734,10 @@ static void read_aircraft(nj_doc *d, int tok, sbx_air *s, int *full)
     }
     memcpy(a.callsign, text, i + 1u);
     where(d, "aircraft", a.callsign);
-    if (at[TYPE] < 0)
+    if (at[TYPE] < 0) {
         nj_say(d, SBX_WARN, tok, "\"type\" is missing: it is a %s.", a.type);
-    else if (nj_text(d, at[TYPE], "\"type\"", a.type, sizeof a.type) == 0)
+        a.unsaid |= SBX_AC_UNSAID_TYPE;
+    } else if (nj_text(d, at[TYPE], "\"type\"", a.type, sizeof a.type) == 0)
         for (i = 0; a.type[i] != '\0'; i++)
             a.type[i] = sbxt_up(a.type[i]);
     type = sbx_type_find(a.type);
@@ -704,8 +745,12 @@ static void read_aircraft(nj_doc *d, int tok, sbx_air *s, int *full)
         a.engine = type->engine;
     if (nj_word(d, at[ENGINE], "\"engine\"", nf_engines, NF_ENGINES, &k) == 0)
         a.engine = nf_engine_letters[k];
-    else if (type == NULL && at[ENGINE] < 0)
-        nj_say(d, SBX_WARN, at[TYPE] < 0 ? tok : at[TYPE], "its \"type\" is not known, so say its \"engine\": taken as piston.");
+    else if (type == NULL) {
+        if (at[ENGINE] < 0)
+            nj_say(d, SBX_WARN, at[TYPE] < 0 ? tok : at[TYPE],
+                   "its \"type\" is not known, so say its \"engine\": taken as piston.");
+        a.unsaid |= SBX_AC_UNSAID_ENGINE;
+    }
     if (read_place(d, at[AT], tok, &a, &x) != 0)
         goto done;
     read_plan(d, at[PLAN], &a, &x);
@@ -738,7 +783,7 @@ int nf_read_scenario(nj_doc *d, sbx_air *a)
     int at[COUNT_], i, full = 0;
     buf x;
     sbx_air_init(a);
-    buf_init(&x, SBX_FILE_MAX);
+    buf_init(&x, NJ_TEXT_MAX);
     snprintf(d->where, sizeof d->where, "scenario");
     nj_members(d, 0, "it", names, COUNT_, at, &x);
     nj_text(d, at[TITLE], "\"title\"", a->title, sizeof a->title);

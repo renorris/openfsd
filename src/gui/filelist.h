@@ -57,5 +57,7 @@ int fl_name_ok(const char *name);
 size_t fl_dir_part(const char *text, int windows);
 /* Does the name contain what was typed (any case)? */
 int fl_has(const char *name, const char *typed);
+/* How well: 3 it is the name, 2 it is the name without its ending, 1 the name begins with it, 0 none of them. */
+int fl_fit(const char *name, const char *typed, const char *exts);
 
 #endif

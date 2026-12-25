@@ -9,13 +9,13 @@
 #include <math.h>
 #include <string.h>
 
-#define TIP_S 0.5         /* the mouse rests that long before a hint comes */
 #define BUBBLE_S 8.0
 #define MENU_ROW 26.0f
 #define MENU_FIND 14u     /* from so many entries on, typing narrows a menu */
 #define SG_ROW 24.0f
 #define SG_SEEN 8
 #define LABEL_W 92.0f
+#define WRAP_LEFT 14.0f   /* a line is broken before the next character would push it out of the box */
 
 /* ---- small things ---------------------------------------------------------------------- */
 
@@ -81,9 +81,11 @@ int edk_init(edk *k, edk_apply apply, void *ud)
     k->was = calloc(1, EDK_TEXT);
     k->tried = calloc(1, EDK_TEXT);
     k->shown = calloc(1, EDK_TEXT);
+    k->wrapped = calloc(1, EDK_TEXT);
+    k->as_is = calloc(1, EDK_TEXT);
     k->sg_sel = -1;
     k->tip_x = -1.0f;
-    if (k->text == NULL || k->was == NULL || k->tried == NULL || k->shown == NULL) {
+    if (k->text == NULL || k->was == NULL || k->tried == NULL || k->shown == NULL || k->wrapped == NULL || k->as_is == NULL) {
         edk_free(k);
         return -1;
     }
@@ -133,6 +135,14 @@ static void kept_clear(edk *k)
     k->nkept = 0;
 }
 
+static void late_clear(edk *k)
+{
+    while (k->nlate > 0) {
+        free(k->late[--k->nlate].text);
+        k->late[k->nlate].text = NULL;
+    }
+}
+
 void edk_free(edk *k)
 {
     entries_free(k->sg, &k->nsg);
@@ -140,10 +150,13 @@ void edk_free(edk *k)
     free(k->sg);
     free(k->mn);
     kept_clear(k);
+    late_clear(k);
     free(k->text);
     free(k->was);
     free(k->tried);
     free(k->shown);
+    free(k->wrapped);
+    free(k->as_is);
     memset(k, 0, sizeof *k);
 }
 
@@ -263,7 +276,7 @@ static void kept_drop(edk *k, int id, unsigned long about)
     memmove(&k->kept[i], &k->kept[i + 1], (size_t)(k->nkept - i) * sizeof k->kept[0]);
 }
 
-static void keep(edk *k, int id, unsigned long about, const char *text, const char *why)
+static void keep(edk *k, int id, unsigned long about, const char *text, const char *why, int waits)
 {
     edk_kept *x;
     char *t = dup_text(text);
@@ -276,6 +289,7 @@ static void keep(edk *k, int id, unsigned long about, const char *text, const ch
     x->id = id;
     x->about = about;
     x->text = t;
+    x->waits = waits;
     gw_copy(x->why, sizeof x->why, why);
 }
 
@@ -283,6 +297,7 @@ void edk_say_at(edk *k, struct nk_rect r, const char *why)
 {
     gw_copy(k->bubble, sizeof k->bubble, why);
     k->bubble_at = r;
+    k->bubble_soft = 0;
     k->bubble_until = k->f.now + BUBBLE_S;
 }
 
@@ -296,7 +311,7 @@ static void test(edk *k)
     k->typed_at = k->f.now;
     k->sure = 0;
     k->why[0] = '\0';
-    k->bad = strcmp(k->text, k->was) != 0 && k->apply(k->ud, k->ed, k->ed_about, k->text, 0, k->why, sizeof k->why) != 0;
+    k->bad = strcmp(k->text, k->was) != 0 && k->apply(k->ud, k->ed, k->ed_about, k->text, 0, k->why, sizeof k->why) < 0;
     gw_copy(k->tried, EDK_TEXT, k->text);
 }
 
@@ -304,17 +319,20 @@ static void test(edk *k)
 static int commit(edk *k, int stay)
 {
     char why[EDK_WHY];
-    int id = k->ed, same = strcmp(k->text, k->was) == 0;
+    int id = k->ed, rc;
     why[0] = '\0';
     if (id == 0)
         return 0;
-    if (!same && k->apply(k->ud, id, k->ed_about, k->text, 1, why, sizeof why) != 0) {
-        gw_copy(k->why, sizeof k->why, why);
-        k->bad = k->sure = 1;
-        if (stay)
+    rc = strcmp(k->text, k->was) == 0 ? 0 : k->apply(k->ud, id, k->ed_about, k->text, 1, why, sizeof why);
+    if (rc != 0) {
+        if (stay) {
+            gw_copy(k->why, sizeof k->why, why);
+            k->bad = k->sure = rc < 0;
             return -1;
-        keep(k, id, k->ed_about, k->text, why);
+        }
+        keep(k, id, k->ed_about, k->text, why, rc > 0);
         edk_say_at(k, k->ed_rect, why);
+        k->bubble_soft = rc > 0;
         k->ed = 0;
         return -1;
     }
@@ -327,17 +345,137 @@ static int commit(edk *k, int stay)
     return 0;
 }
 
-int edk_flush(edk *k) { return commit(k, 1); }
+/* The same for a field that is left while the tab draws, and so may hold parts
+ * of the document: it is done in edk_end. */
+static void commit_later(edk *k)
+{
+    edk_kept *x = &k->late[k->nlate];
+    if (k->ed == 0)
+        return;
+    if (strcmp(k->text, k->was) == 0) {
+        kept_drop(k, k->ed, k->ed_about);
+        k->ed = 0;
+        return;
+    }
+    if (k->nlate == (int)(sizeof k->late / sizeof k->late[0]) || (x->text = dup_text(k->text)) == NULL)
+        keep(k, k->ed, k->ed_about, k->text, "This was not taken yet. Press Enter in it.", 0);
+    else {
+        x->id = k->ed;
+        x->about = k->ed_about;
+        x->at = k->ed_rect;
+        k->nlate++;
+    }
+    k->bad = 0;
+    k->ed = 0;
+}
+
+static int commit_late(edk *k)
+{
+    int i, n = k->nlate, bad = 0;
+    k->nlate = 0;
+    for (i = 0; i < n; i++) {
+        edk_kept *x = &k->late[i];
+        int rc;
+        x->why[0] = '\0';
+        rc = k->apply(k->ud, x->id, x->about, x->text, 1, x->why, sizeof x->why);
+        if (rc != 0) {
+            keep(k, x->id, x->about, x->text, x->why, rc > 0);
+            edk_say_at(k, x->at, x->why);
+            k->bubble_soft = rc > 0;
+            bad = -1;
+        } else
+            kept_drop(k, x->id, x->about);
+        free(x->text);
+        x->text = NULL;
+        k->again = 1;
+    }
+    return bad;
+}
+
+static const char *late_text(const edk *k, int id, unsigned long about)
+{
+    int i;
+    for (i = 0; i < k->nlate; i++)
+        if (k->late[i].id == id && k->late[i].about == about)
+            return k->late[i].text;
+    return NULL;
+}
+
+int edk_flush(edk *k)
+{
+    int a = commit_late(k), b = commit(k, 1);
+    return a != 0 || b != 0 ? -1 : 0;
+}
+
+void edk_leave(edk *k)
+{
+    (void)commit_late(k);
+    if (k->ed) {
+        (void)commit(k, 0);
+        k->ed = 0;
+        k->sg_on = 0;
+    }
+    k->mn_owner = 0;
+    k->picked_owner = k->picked = 0;
+    k->bubble_until = 0.0;
+    k->tip[0] = '\0';
+    k->to = 0;
+}
 
 void edk_drop(edk *k)
 {
     kept_clear(k);
+    late_clear(k);
     if (k->ed && k->f.w != NULL)
         sbw_focus(k->f.w, 0, 0);
     k->ed = 0;
     k->sg_on = 0;
     k->bubble_until = 0.0;
 }
+
+int edk_pending(edk *k, int (*ours)(int id), edk_each fn, void *ud)
+{
+    char why[EDK_WHY];
+    int i, n = 0;
+    for (i = 0; i < k->nkept;) { /* first those that belong to nothing any more */
+        why[0] = '\0';
+        if (k->apply(k->ud, k->kept[i].id, k->kept[i].about, k->kept[i].text, 0, why, sizeof why) < 0 && strcmp(why, EDK_GONE) == 0)
+            kept_drop(k, k->kept[i].id, k->kept[i].about);
+        else
+            i++;
+    }
+#define EACH(i_, about_, text_, why_)                \
+    if (ours == NULL || ours(i_)) {                  \
+        n++;                                         \
+        if (fn != NULL)                              \
+            fn(ud, (i_), (about_), (text_), (why_)); \
+    }
+    for (i = 0; i < k->nkept; i++)
+        if (!(k->ed == k->kept[i].id && k->ed_about == k->kept[i].about)) /* else it is being put right */
+            EACH(k->kept[i].id, k->kept[i].about, k->kept[i].text, k->kept[i].waits ? "" : k->kept[i].why)
+    for (i = 0; i < k->nlate; i++)
+        EACH(k->late[i].id, k->late[i].about, k->late[i].text, "")
+    if (k->ed && (strcmp(k->text, k->was) != 0 || kept_find(k, k->ed, k->ed_about) >= 0))
+        EACH(k->ed, k->ed_about, k->text, k->bad ? k->why : "")
+#undef EACH
+    return n;
+}
+
+void edk_retype(edk *k, int id, unsigned long about, const char *text, const char *refused)
+{
+    char why[EDK_WHY];
+    int rc;
+    if (refused[0]) { /* it could be taken now, as something else is not there yet: that was not what was wanted */
+        keep(k, id, about, text, refused, 0);
+        return;
+    }
+    why[0] = '\0';
+    rc = k->apply(k->ud, id, about, text, 1, why, sizeof why);
+    if (rc != 0 && strcmp(why, EDK_GONE) != 0)
+        keep(k, id, about, text, why, rc > 0);
+}
+
+void edk_forget(edk *k, int id, unsigned long about) { kept_drop(k, id, about); }
 
 static void leave(edk *k, int how)
 {
@@ -359,8 +497,7 @@ const char *edk_typing(const edk *k, int id) { return k->ed == id && id != 0 ? k
 void edk_edit(edk *k, int id, unsigned long about, const char *value, const char *start)
 {
     int i;
-    if (k->ed)
-        (void)commit(k, 0);
+    commit_later(k); /* value may be the document's */
     k->ed = id;
     k->ed_about = about;
     k->ed_flags = 0;
@@ -403,6 +540,7 @@ static int take(edk *k, int i)
 void edk_focus(edk *k, int id)
 {
     k->to = id;
+    k->to_for = 0;
     sbw_focus(k->f.w, id, 1);
 }
 
@@ -510,8 +648,13 @@ static void field_keys(edk *k)
     (void)edk_key(k, NK_KEY_UP);
     (void)edk_key(k, NK_KEY_DOWN);
     if (how == EDK_ENTER || cell) { /* what is refused stays open, with the reason */
-        if (commit(k, 1) != 0)
+        if (commit(k, 1) != 0) {
+            if (!k->bad) { /* it is right, and waits for the next one */
+                (void)commit(k, 0);
+                to_next(k, id, 0);
+            }
             return;
+        }
         leave(k, how);
         k->ed = 0;
         sbw_focus(k->f.w, 0, 0);
@@ -522,6 +665,94 @@ static void field_keys(edk *k)
     }
 }
 
+/* Lines that are longer than the box go on in the next one: the blank there becomes a break, so that every
+ * character keeps its place. The break is only for the eye: unwrap takes it back. */
+static void wrap(const struct nk_user_font *f, char *z, float most)
+{
+    size_t i = 0, blank = 0;
+    float w = 0.0f, after = 0.0f; /* of the line, and of what follows its last blank */
+    int have = 0;
+    while (z[i]) {
+        size_t n = 1;
+        float c;
+        while (((unsigned char)z[i + n] & 0xc0u) == 0x80u)
+            n++;
+        if (z[i] == '\n') {
+            w = after = 0.0f;
+            have = 0;
+            i++;
+            continue;
+        }
+        c = f->width(f->userdata, f->height, z + i, (int)n);
+        w += c;
+        after += c;
+        if (z[i] == ' ') {
+            blank = i;
+            have = 1;
+            after = 0.0f;
+        }
+        if (w > most && have) {
+            z[blank] = '\n';
+            w = after;
+            have = 0;
+        }
+        i += n;
+    }
+}
+
+static const char ELL[] = "\xe2\x80\xa6"; /* ... as one glyph */
+
+/* What has no room below is not left out without a word: the last line that is seen ends in dots. */
+static int over_full(const struct nk_user_font *f, char *z, float most, int rows)
+{
+    char *line = z, *next;
+    int i;
+    for (i = 1; i < rows && (next = strchr(line, '\n')) != NULL; i++)
+        line = next + 1;
+    if (i < rows || (next = strchr(line, '\n')) == NULL)
+        return 0;
+    *next = '\0';
+    while (next > line && (gw_text_w(f, line) + gw_text_w(f, ELL) > most || (size_t)(next - z) + sizeof ELL > EDK_TEXT)) {
+        do
+            next--;
+        while (next > line && ((unsigned char)*next & 0xc0u) == 0x80u);
+        *next = '\0';
+    }
+    if ((size_t)(next - z) + sizeof ELL <= EDK_TEXT)
+        memcpy(next, ELL, sizeof ELL);
+    return 1;
+}
+
+/* z was `was` before the field changed it, and that was `text` with breaks: what was not typed gets its blanks back. */
+static void unwrap(char *z, const char *was, const char *text)
+{
+    size_t n = strlen(z), m = strlen(was), i, k;
+    for (i = 0; i < n && i < m && z[i] == was[i]; i++)
+        z[i] = text[i];
+    for (k = 0; k < n - i && k < m - i && z[n - 1u - k] == was[m - 1u - k]; k++)
+        z[n - 1u - k] = text[m - 1u - k];
+}
+
+/* What is copied from such a field has its blanks, too. */
+typedef struct {
+    struct nk_clipboard was;
+    const char *z, *wrapped, *as_is;
+} blanks;
+
+static void copy_blanks(nk_handle h, const char *z, int n)
+{
+    const blanks *b = h.ptr;
+    size_t at = z >= b->z && z < b->z + EDK_TEXT ? (size_t)(z - b->z) : EDK_TEXT;
+    int same = n > 0 && at + (size_t)n < EDK_TEXT && memcmp(b->wrapped + at, z, (size_t)n) == 0;
+    b->was.copy(b->was.userdata, same ? b->as_is + at : z, n);
+}
+
+static void paste_blanks(nk_handle h, struct nk_text_edit *e)
+{
+    const blanks *b = h.ptr;
+    b->was.paste(b->was.userdata, e);
+}
+
 int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *hint, int flags)
 {
     struct nk_context *ctx = k->ctx;
@@ -529,20 +760,21 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
     const struct nk_user_font *font = flags & EDK_MONO ? k->f.f->mono : k->f.f->ui;
     const edk_kept *no;
     char *text = k->shown;
+    blanks bl;
     int mine = k->ed == id && k->ed_about == k->about, over = edk_over(k, r);
     float pad = ctx->style.edit.padding.x + 1.0f;
     nk_flags fl, how = NK_EDIT_SIG_ENTER;
     if (k->norder < EDK_FIELDS)
         k->order[k->norder++] = id;
     if (k->ed == id && !mine) { /* it is about something else now */
-        (void)commit(k, 0);
+        commit_later(k);
         sbw_focus(k->f.w, 0, 0);
     }
     no = edk_refused(k, id, k->about);
     if (mine)
         text = k->text;
     else {
-        const char *z = no != NULL ? no->text : value;
+        const char *late = late_text(k, id, k->about), *z = late != NULL ? late : no != NULL ? no->text : value;
         if (strlen(z) >= EDK_TEXT) { /* longer than a field takes: to look at only */
             gw_fit(font, z, r.w - 2.0f * pad, k->shown, EDK_TEXT);
             nk_fill_rect(k->cv, r, was.rounding, GW_PANEL);
@@ -555,7 +787,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
         else
             gw_fit(font, z, r.w - 2.0f * pad - 1.0f, text, EDK_TEXT);
     }
-    ctx->style.edit.border_color = (mine ? bad_now(k) : no != NULL) ? GW_ERR : mine ? GW_ACCENT : over ? GW_FAINT : GW_LINE;
+    ctx->style.edit.border_color = !mine && no != NULL && no->waits ? GW_WARN : (mine ? bad_now(k) : no != NULL) ? GW_ERR : mine ? GW_ACCENT : over ? GW_FAINT : GW_LINE;
     ctx->style.edit.padding.y = maxf(0.0f, (r.h - font->height) / 2.0f - 1.0f);
     if (flags & EDK_MULTI) {
         ctx->style.edit.padding.y = 6.0f;
@@ -569,29 +801,53 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
     }
     nk_style_push_font(ctx, font);
     gw_at(ctx, r);
+    if (flags & EDK_MULTI) {
+        float most = r.w - 2.0f * (ctx->style.edit.padding.x + ctx->style.edit.border) - ctx->style.edit.scrollbar_size.x - WRAP_LEFT;
+        gw_copy(k->as_is, EDK_TEXT, text);
+        wrap(font, text, most);
+        if (!mine && k->to != id && over_full(font, text, most, (int)((r.h - 12.0f) / (font->height + ctx->style.edit.row_padding))))
+            edk_tip(k, r, value);
+        gw_copy(k->wrapped, EDK_TEXT, text);
+        bl.was = ctx->clip;
+        bl.z = text;
+        bl.wrapped = k->wrapped;
+        bl.as_is = k->as_is;
+        ctx->clip.userdata = nk_handle_ptr(&bl);
+        ctx->clip.copy = bl.was.copy != NULL ? copy_blanks : NULL;
+        ctx->clip.paste = bl.was.paste != NULL ? paste_blanks : NULL;
+    }
     fl = sbw_edit(&k->f, id, text, (int)EDK_TEXT, NULL, hint, how);
+    if (flags & EDK_MULTI) {
+        ctx->clip = bl.was;
+        k->again |= strcmp(text, k->wrapped) != 0; /* its lines can be others now */
+        unwrap(text, k->wrapped, k->as_is);
+    }
     nk_style_pop_font(ctx);
     ctx->style.edit = was;
     if (!(fl & NK_EDIT_ACTIVE)) {
         if (mine && sbw_focused(k->f.w) == id) { /* something else took the keyboard */
             leave(k, EDK_AWAY);
-            (void)commit(k, 0);
+            commit_later(k);
         }
-        if (no != NULL && over && !mine)
+        if (no != NULL && over && !mine) {
             edk_say_at(k, r, no->why);
+            k->bubble_soft = no->waits;
+        }
         return 0;
     }
+    if (!mine && k->to != 0 && k->to != id)
+        return 0; /* it was left in this frame, and the keyboard goes to another one that is still to be drawn */
     if (!mine) {
-        if (k->ed)
-            (void)commit(k, 0);
-        no = edk_refused(k, id, k->about); /* committing may have changed the list */
+        commit_later(k);
+        no = edk_refused(k, id, k->about);
         k->ed = id;
         k->ed_about = k->about;
         gw_copy(k->was, EDK_TEXT, value);
         gw_copy(k->text, EDK_TEXT, no != NULL ? no->text : value);
         k->sg_on = 0;
         k->sg_sel = -1;
-        k->bubble_until = 0.0;
+        if (k->f.now - (k->bubble_until - BUBBLE_S) > 0.2) /* else it is about the field that was just left */
+            k->bubble_until = 0.0;
         test(k);
     } else if (strcmp(k->text, k->tried) != 0) {
         test(k);
@@ -600,7 +856,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
         k->sg_top = 0;
     }
     if (k->to == id)
-        k->to = 0;
+        k->to = k->to_for = 0;
     k->ed_flags = flags;
     k->ed_rect = r;
     k->drawn = 1;
@@ -835,13 +1091,13 @@ static void suggestions_draw(edk *k)
 }
 
 /* A small card beside r with text in it. */
-static void card(edk *k, struct nk_rect r, const char *z, struct nk_color edge, int above)
+void edk_card(struct nk_command_buffer *cv, const struct nk_user_font *f, struct nk_rect a, struct nk_rect r, const char *z,
+              struct nk_color edge, int above)
 {
-    const struct nk_user_font *f = k->f.f->small;
-    struct nk_rect a = k->f.area, q;
+    struct nk_rect q;
     float w = gw_text_w(f, z), h;
     w = strchr(z, '\n') != NULL || w > 300.0f ? 300.0f : w;
-    h = edk_wrap(k->cv, f, z, 0, 0, w + 1.0f, 0, GW_TEXT, 0) + 11.0f;
+    h = edk_wrap(cv, f, z, 0, 0, w + 1.0f, 0, GW_TEXT, 0) + 11.0f;
     q = nk_rect(minf(r.x, a.x + a.w - w - 28.0f), r.y + r.h + 4.0f, w + 20.0f, h);
     if (above || q.y + q.h > a.y + a.h - 4.0f)
         q.y = r.y - h - 4.0f;
@@ -849,10 +1105,15 @@ static void card(edk *k, struct nk_rect r, const char *z, struct nk_color edge, 
         q.y = r.y + r.h + 4.0f;
     q.x = whole(maxf(q.x, a.x + 6.0f));
     q.y = whole(q.y);
-    nk_fill_rect(k->cv, nk_rect(q.x + 1.0f, q.y + 3.0f, q.w, q.h), 6.0f, nk_rgba(0, 0, 0, 90));
-    nk_fill_rect(k->cv, q, 6.0f, GW_CARD);
-    nk_stroke_rect(k->cv, q, 6.0f, 1.0f, edge);
-    (void)edk_wrap(k->cv, f, z, q.x + 10.0f, q.y + 8.0f, w + 1.0f, 0, GW_TEXT, 1);
+    nk_fill_rect(cv, nk_rect(q.x + 1.0f, q.y + 3.0f, q.w, q.h), 6.0f, nk_rgba(0, 0, 0, 90));
+    nk_fill_rect(cv, q, 6.0f, GW_CARD);
+    nk_stroke_rect(cv, q, 6.0f, 1.0f, edge);
+    (void)edk_wrap(cv, f, z, q.x + 10.0f, q.y + 8.0f, w + 1.0f, 0, GW_TEXT, 1);
+}
+
+static void card(edk *k, struct nk_rect r, const char *z, struct nk_color edge, int above)
+{
+    edk_card(k->cv, k->f.f->small, k->f.area, r, z, edge, above);
 }
 
 void edk_tip(edk *k, struct nk_rect r, const char *text)
@@ -917,6 +1178,9 @@ void edk_end(edk *k)
         leave(k, EDK_AWAY);
         (void)commit(k, 0);
     }
+    (void)commit_late(k);
+    if (k->to != 0 && ++k->to_for > 2) /* it is nowhere */
+        k->to = k->to_for = 0;
     if (!k->sg_offered)
         entries_free(k->sg, &k->nsg);
     gw_mute_end(k->ctx, &k->mute);
@@ -926,12 +1190,12 @@ void edk_end(edk *k)
     if (k->bubble_now && k->why[0])
         card(k, k->ed_rect, k->why, GW_ERR, suggesting(k) && k->sg_rect.y > k->ed_rect.y);
     else if (k->bubble[0] && k->f.now < k->bubble_until)
-        card(k, k->bubble_at, k->bubble, GW_ERR, 0);
+        card(k, k->bubble_at, k->bubble, k->bubble_soft ? GW_WARN : GW_ERR, 0);
     if (k->mn_owner)
         menu_draw(k);
     else if (!k->tip_seen)
         k->tip[0] = '\0';
-    else if (k->tip[0] && k->f.now - k->tip_since >= TIP_S && !k->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down)
+    else if (k->tip[0] && k->f.now - k->tip_since >= EDK_TIP_S && !k->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down)
         card(k, k->tip_rect, k->tip, GW_LINE, 0);
     if (!k->ctx->input.mouse.buttons[NK_BUTTON_LEFT].down)
         k->hold = 0;
@@ -944,8 +1208,8 @@ double edk_next(const edk *k, double now)
     double t = -1.0;
     if (k->again)
         return now;
-    if (k->tip[0] && now - k->tip_since < TIP_S)
-        t = k->tip_since + TIP_S;
+    if (k->tip[0] && now - k->tip_since < EDK_TIP_S)
+        t = k->tip_since + EDK_TIP_S;
     if (k->ed && k->bad && !bad_now(k) && (t < 0.0 || k->typed_at + SAY_S < t))
         t = k->typed_at + SAY_S;
     if (k->bubble[0] && now < k->bubble_until && (t < 0.0 || k->bubble_until < t))

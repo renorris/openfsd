@@ -1315,6 +1315,65 @@ static void test_resume_reuse(void)
     h_free(&h);
 }
 
+/* An account's rating is taken away on the website: its session is kicked.
+ * The token it had says what the account might do before. */
+static void test_killed_token(void)
+{
+    h2 h;
+    tcl *a, *b, *x;
+    v2c_resume old, tok, other;
+    uint8_t priv[32];
+    uint64_t as;
+    int i;
+    T_CASE("v2srv a killed session's tokens are good for nothing");
+    h_init(&h, 19);
+    memset(priv, 0x5b, sizeof priv);
+    client_priv = priv; /* as good a thief as there is: with its transport key */
+    a = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    client_priv = NULL;
+    b = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), fake_unix(&h) / 1000, &old), 0);
+    T_EQ_INT(v2c_resume_get(b->c, sim_node_now(b->n), fake_unix(&h) / 1000, &other), 0);
+    run_for(&h, 70 * SEC); /* it has a newer one by now, and the older is still good */
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), fake_unix(&h) / 1000, &tok), 0);
+    T_ASSERT(tok.len != old.len || memcmp(tok.token, old.token, tok.len) != 0);
+    as = a->session;
+    T_EQ_INT(v2srv_kick(h.v, as, "Account changed"), 0);
+    client_priv = priv;
+    for (i = 0; i < 4; i++) { /* at once, with either token, and later */
+        client_resume = i % 2 ? &old : &tok;
+        x = h_client(&h, 1004, "wrong", "DLH1", V2_ROLE_PILOT, 1);
+        run_for(&h, i == 0 ? 100 * MS : 5 * SEC);
+        T_ASSERT(!v2c_online(x->c));
+        T_EQ_INT(x->resumed, 0);
+        v2c_stop(x->c, sim_node_now(x->n));
+    }
+    T_EQ_INT(a->killed, 1);
+    /* With the password it is a new session. */
+    client_resume = &tok;
+    x = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    client_priv = NULL;
+    run_for(&h, 5 * SEC);
+    T_ASSERT(v2c_online(x->c));
+    T_EQ_INT(x->resumed, 0);
+    T_ASSERT(x->session != as);
+    /* Everybody else's are as before. */
+    b->n->out.down = b->n->in_down = 1;
+    run_for(&h, 1 * SEC);
+    client_resume = &other;
+    x = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
+    client_resume = NULL;
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(x->resumed, 1);
+    T_EQ_INT((long long)x->session, (long long)b->session);
+    /* Remembered no longer than a token lasts. */
+    T_ASSERT(v2srv_killed_at(h.v, 0) == as);
+    run_for(&h, 300 * SEC);
+    T_ASSERT(v2srv_killed_at(h.v, 0) == 0);
+    h_free(&h);
+}
+
 /* ---- what a host keeps over its own restart (v2c_resume_get, v2c_resume_set) --------------- */
 
 static void test_client_token(void)
@@ -3494,6 +3553,7 @@ void suite_v2srv(void)
     run_case("net_epoch", test_net_epoch);
     run_case("time", test_time);
     run_case("resume reuse", test_resume_reuse);
+    run_case("killed token", test_killed_token);
     run_case("client token", test_client_token);
     run_case("client time", test_client_time);
     run_case("admin notice", test_admin_notice);

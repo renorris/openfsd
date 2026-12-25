@@ -7,12 +7,163 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/json.h"
+#include "gui/fetch.h"
 #include "gui/platform.h"
+#include "sweatbox/native.h"
 
 enum { OWNER_FILE = 900, OWNER_LIB = 901 };
 enum { M_NEW = 1, M_OPEN, M_LIBRARY, M_SAVE, M_SAVE_AS, M_SERVER, M_USE, M_EXPORT };
 
 #define LOST_SHOWN 16u
+#define LOST_ASKED 8u      /* of what was not read, in the question */
+#define LOST_KEPT 40u      /* ... in the copy for a crash */
+enum { ED_LOST = 1, ED_OTHER = 2 }; /* why saving over the file has to be asked about */
+
+/* ---- the copy for a crash --------------------------------------------------------------------- */
+
+static uint64_t hash_of(const char *p, size_t n)
+{
+    uint64_t h = 14695981039346656037ull;
+    size_t i;
+    for (i = 0; i < n; i++)
+        h = (h ^ (unsigned char)p[i]) * 1099511628211ull;
+    return h;
+}
+
+typedef struct {
+    const edd *d;
+    buf *b;
+    int n;
+    unsigned long sum;
+} texts;
+
+static void put_text(void *ud, int id, unsigned long about, const char *text, const char *refused)
+{
+    texts *t = ud;
+    const edd_ops *o = t->d->o;
+    if (o->about_out != NULL)
+        about = o->about_out(t->d->ud, id, about);
+    buf_puts(t->b, t->n++ > 0 ? ",{\"id\":" : "{\"id\":");
+    buf_put_i64(t->b, id);
+    buf_puts(t->b, ",\"of\":");
+    buf_put_u64(t->b, about & 0xffffffffu);
+    buf_puts(t->b, ",\"text\":");
+    json_put_string(t->b, text);
+    if (refused[0]) {
+        buf_puts(t->b, ",\"why\":");
+        json_put_string(t->b, refused);
+    }
+    buf_puts(t->b, "}");
+}
+
+static void sum_text(void *ud, int id, unsigned long about, const char *text, const char *refused)
+{
+    texts *t = ud;
+    (void)refused;
+    t->sum = t->sum * 31ul + (unsigned long)id + about + (unsigned long)hash_of(text, strlen(text));
+}
+
+/* What else there is to know of the document, as members for the copy's first line. */
+static void put_more(edd *d, buf *b)
+{
+    texts t;
+    size_t i, n;
+    int k;
+    memset(&t, 0, sizeof t);
+    t.d = d;
+    t.b = b;
+    if (d->have_disk) {
+        buf_puts(b, ",\"disk\":\"");
+        buf_put_u64(b, d->disk);
+        buf_puts(b, "\"");
+    }
+    for (k = 0; k < 2; k++) {
+        buf_puts(b, k ? ",\"changed\":[" : ",\"lost\":[");
+        for (i = n = 0; i < d->lost.n && n < LOST_KEPT / 2u; i++)
+            if ((d->lost.v[i].severity == SBX_ERROR) == (k == 0)) {
+                if (n++ > 0)
+                    buf_puts(b, ",");
+                json_put_string(b, d->lost.v[i].text);
+            }
+        buf_puts(b, "]");
+    }
+    buf_puts(b, ",\"texts\":[");
+    (void)edk_pending(d->k, d->o->ours, put_text, &t);
+    buf_puts(b, "]");
+}
+
+/* The document's state with what is typed, and the copy of it: when it is time,
+ * at once, or at once if there is none of this state. 1: it cannot be kept (said once). */
+enum { ED_IN_TIME = 0, ED_NOW, ED_IF_NONE };
+static int keep_copy(edd *d, double now, int busy, int when)
+{
+    texts t;
+    char name[FL_NAME];
+    unsigned long rev = d->o->rev(d->ud);
+    int typed, dirty, rc;
+    buf more;
+    memset(&t, 0, sizeof t);
+    typed = d->open ? edk_pending(d->k, d->o->ours, sum_text, &t) : 0;
+    dirty = d->open && (typed > 0 || d->o->dirty(d->ud));
+    if (when == ED_IF_NONE && !dirty)
+        eds_clear(&d->save);
+    if (when == ED_IF_NONE && (!dirty || (d->save.there && d->save.rev == rev * 31ul + t.sum)))
+        return 0;
+    if (when == ED_IN_TIME && (!dirty || (d->save.since < 0.0 && d->save.there && d->save.rev == rev * 31ul + t.sum)))
+        return eds_poll(&d->save, now, rev * 31ul + t.sum, dirty, busy, d->o->write, d->ud, d->path, d->name, "");
+    buf_init(&more, 1u << 20);
+    put_more(d, &more);
+    buf_put(&more, "", 1);
+    gw_copy(name, sizeof name, d->name);
+    if (more.err)
+        rc = EDS_NOT_MADE;
+    else if (when != ED_IN_TIME)
+        rc = eds_now(&d->save, rev * 31ul + t.sum, d->o->write, d->ud, d->path, name, (const char *)more.p);
+    else
+        rc = eds_poll(&d->save, now, rev * 31ul + t.sum, dirty, busy, d->o->write, d->ud, d->path, name, (const char *)more.p);
+    buf_free(&more);
+    return rc;
+}
+
+/* The copy's first line again, once its document is open. */
+static void take_more(edd *d, slice head)
+{
+    static json_tok t[EDS_TOKENS];
+    static char text[EDK_TEXT];
+    char z[sizeof ((sbx_issue *)0)->text];
+    int n = json_parse(head, t, EDS_TOKENS), i, j, k;
+    int64_t id, of;
+    if (n < 1 || t[0].kind != JSON_OBJECT)
+        return;
+    i = json_get(t, 0, "disk");
+    if (i >= 0 && json_string(&t[i], z, sizeof z) == 0 && slice_to_u64(slice_cstr(z), 10, &d->disk) == 0)
+        d->have_disk = 1;
+    for (k = 0; k < 2; k++) {
+        i = json_get(t, 0, k ? "changed" : "lost");
+        for (j = 0; i >= 0 && t[i].kind == JSON_ARRAY && j < t[i].size; j++)
+            if (json_string(&t[json_at(t, i, j)], z, sizeof z) == 0)
+                sbx_issue_add(&d->lost, k ? SBX_WARN : SBX_ERROR, 0, -1, -1, "%s", z);
+    }
+    i = json_get(t, 0, "texts");
+    for (j = 0; i >= 0 && t[i].kind == JSON_ARRAY && j < t[i].size; j++) {
+        int x = json_at(t, i, j), a, b, c;
+        unsigned long about;
+        if (t[x].kind != JSON_OBJECT || (a = json_get(t, x, "id")) < 0 || (b = json_get(t, x, "of")) < 0 || (c = json_get(t, x, "text")) < 0 ||
+            json_int(&t[a], 1, 250, &id) != 0 || json_int(&t[b], 0, 0xffffffff, &of) != 0 || json_string(&t[c], text, sizeof text) != 0 ||
+            !d->o->ours((int)id))
+            continue;
+        about = (unsigned long)of;
+        if (d->o->about_in != NULL && about != 0 && (about = d->o->about_in(d->ud, (int)id, about)) == 0)
+            continue;
+        c = json_get(t, x, "why");
+        if (c < 0 || json_string(&t[c], z, sizeof z) != 0)
+            z[0] = '\0';
+        edk_retype(d->k, (int)id, about, text, z);
+    }
+}
+
+int edd_waits(const edd *d) { return d->save.nleft > 0; }
 
 void edd_init(edd *d, sbw *w, edk *k, const edd_ops *o, void *ud)
 {
@@ -21,20 +172,21 @@ void edd_init(edd *d, sbw *w, edk *k, const edd_ops *o, void *ud)
     d->k = k;
     d->o = o;
     d->ud = ud;
+    sbx_issues_init(&d->lost);
     eds_open(&d->save, sbw_dir(w), o->what);
 }
 
 void edd_free(edd *d)
 {
+    char z[FL_NAME];
     /* the window asked about unsaved changes before it closed; if it did not, they stay for the next start */
-    if (sbw_closed(d->w) || !d->open || !d->o->dirty(d->ud))
+    if (sbw_closed(d->w) || !edd_unsaved(d, z, sizeof z))
         eds_clear(&d->save);
-    else {
-        char z[FL_NAME];
-        (void)edd_unsaved(d, z, sizeof z);
-        (void)eds_poll(&d->save, 1e9, d->o->rev(d->ud), 1, 0, d->o->write, d->ud, d->path, z);
-        (void)eds_poll(&d->save, 2e9, d->o->rev(d->ud), 1, 0, d->o->write, d->ud, d->path, z);
-    }
+    else
+        (void)keep_copy(d, 0.0, 0, ED_NOW);
+    sbx_issues_free(&d->lost);
+    free(d->lib);
+    d->lib = NULL;
     free(d->text);
     free(d->old_text);
     d->text = d->old_text = NULL;
@@ -145,64 +297,141 @@ static void set_from(edd *d, const char *path, const char *name)
     gw_copy(d->path, sizeof d->path, old ? "" : path);
     gw_copy(d->name, sizeof d->name, name);
     d->server[0] = d->there[0] = '\0';
+    sbx_issues_free(&d->lost);
+    sbx_issues_init(&d->lost);
+    d->have_disk = d->sure = 0;
+    d->there_changed = 0;
     d->doc++;
     d->open = 1;
     d->home = 0;
 }
 
-static void load(edd *d, const char *path, const char *name, slice text, int left)
+/* What is known of its file in the server's library: its place in the list, or -1. */
+static int shelved(const edd *d, const char *name)
+{
+    const sbxc_view *v = sbxc_get(sbw_box(d->w));
+    size_t i;
+    for (i = 0; name[0] && i < v->nfiles; i++)
+        if (v->files[i].kind == d->o->kind && strcmp(v->files[i].name, name) == 0)
+            return (int)i;
+    return -1;
+}
+
+static void in_words(const sbx_issues *bad, char *why, size_t cap);
+
+static void load(edd *d, const char *path, const char *name, slice text, const buf *left)
 {
     char why[EDK_WHY];
-    int saved = !left;
+    int saved = left == NULL;
     char brief[64];
     const char *called = in_short(name, brief);
+    sbx_issues bad;
     why[0] = '\0';
-    if (d->o->load(d->ud, text, path, saved, why, sizeof why) != 0) {
+    sbx_issues_init(&bad);
+    if (d->o->load(d->ud, text, path, saved, &bad, why, sizeof why) != 0) {
         say(d, SBW_ERROR, called, why[0] ? ": " : " cannot be opened", why);
+        sbx_issues_free(&bad);
+        if (path[0] && saved)
+            sbw_forget(d->w, path);
         return;
     }
     edk_drop(d->k);
     set_from(d, path, name);
-    if (path[0] == '\0' && !left) { /* from the server: there it is, and there it is saved */
+    sbx_issues_free(&d->lost);
+    d->lost = bad; /* moved */
+    if (saved && path[0]) {
+        d->disk = hash_of(text.p, text.n);
+        d->have_disk = 1;
+    }
+    if (path[0] == '\0' && saved) { /* from the server: there it is, and there it is saved */
         gw_copy(d->server, sizeof d->server, name);
         gw_copy(d->there, sizeof d->there, name);
+        d->there_size = text.n;
         d->home = 1;
     }
-    if (why[0])
-        say(d, SBW_WARN, called, " is open, but ", why);
-    else if (left)
+    in_words(&d->lost, why, sizeof why);
+    if (left != NULL)
+        take_more(d, buf_slice(left));
+    if (left != NULL)
         say(d, SBW_GOOD, name[0] ? called : "Your work", " is back as it was. It is not saved yet", ".");
+    else if (why[0])
+        say(d, SBW_WARN, called, " is open, but ", why);
     else if (fl_ext(name, d->o->old_ext) > 0)
         say(d, SBW_NOTE, called, " is open. It stays as it is: saving makes a new file ending in ", d->o->ext);
     else
         say(d, SBW_NOTE, called, " is open", ".");
 }
 
-void edd_read_issues(const sbx_issues *bad, char *why, size_t cap)
+/* How many parts of a file were not read [0], and how many were changed in reading it [1]. */
+static void count_lost(const sbx_issues *bad, size_t n[2], size_t first[2])
 {
-    size_t i, n[2] = {0, 0}, first[2] = {0, 0};
-    int k;
-    gm_str s;
+    size_t i;
+    n[0] = n[1] = first[0] = first[1] = 0;
     for (i = 0; i < bad->n; i++) {
-        k = bad->v[i].severity == SBX_ERROR ? 0 : bad->v[i].severity == SBX_WARN ? 1 : 2;
+        int k = bad->v[i].severity == SBX_ERROR ? 0 : bad->v[i].severity == SBX_WARN ? 1 : 2;
         if (k < 2 && n[k]++ == 0)
             first[k] = i;
     }
+}
+
+static void put_lost(gm_str *s, const sbx_issue *i)
+{
+    if (i->line > 0) {
+        gm_str_puts(s, "line ");
+        gm_str_u64(s, (uint64_t)i->line);
+        gm_str_puts(s, ", ");
+    }
+    gm_str_puts(s, i->text);
+}
+
+static void in_words(const sbx_issues *bad, char *why, size_t cap)
+{
+    size_t n[2], first[2];
+    int k;
+    gm_str s;
+    count_lost(bad, n, first);
+    why[0] = '\0';
     k = n[0] > 0 ? 0 : 1; /* what is lost comes first */
     if (n[k] == 0)
         return;
     gm_str_init(&s, why, cap);
     gm_str_puts(&s, k == 0 ? "not all of it could be read: " : "it was changed in reading: ");
-    if (bad->v[first[k]].line > 0) {
-        gm_str_puts(&s, "line ");
-        gm_str_u64(&s, (uint64_t)bad->v[first[k]].line);
-        gm_str_puts(&s, ", ");
-    }
-    gm_str_puts(&s, bad->v[first[k]].text);
+    put_lost(&s, &bad->v[first[k]]);
     if (n[0] + n[1] > 1u) {
         gm_str_puts(&s, " And ");
         gm_str_u64(&s, (uint64_t)(n[0] + n[1] - 1u));
         gm_str_puts(&s, " more.");
+    }
+}
+
+/* "3 parts of this file could not be read." and what they are. more: at the end of the first sentence. */
+static void lost_list(const edd *d, const char *of, const char *more_lost, const char *more_changed, char *out, size_t cap)
+{
+    size_t n[2], first[2], i, shown = 0;
+    gm_str s;
+    int k;
+    count_lost(&d->lost, n, first);
+    gm_str_init(&s, out, cap);
+    for (k = 0; k < 2; k++) {
+        if (n[k] == 0)
+            continue;
+        gm_str_u64(&s, (uint64_t)n[k]);
+        gm_str_puts(&s, n[k] == 1 ? " part of " : " parts of ");
+        gm_str_puts(&s, of);
+        gm_str_puts(&s, k == 0 ? " could not be read" : n[k] == 1 ? " was changed in reading it" : " were changed in reading it");
+        gm_str_puts(&s, k == 0 ? more_lost : more_changed);
+        for (i = 0; i < d->lost.n && shown < LOST_ASKED; i++)
+            if ((d->lost.v[i].severity == SBX_ERROR && k == 0) || (d->lost.v[i].severity == SBX_WARN && k == 1)) {
+                gm_str_puts(&s, "- ");
+                put_lost(&s, &d->lost.v[i]);
+                gm_str_putc(&s, '\n');
+                shown++;
+            }
+    }
+    if (n[0] + n[1] > shown) {
+        gm_str_puts(&s, "- and ");
+        gm_str_u64(&s, (uint64_t)(n[0] + n[1] - shown));
+        gm_str_puts(&s, " more.\n");
     }
 }
 
@@ -213,23 +442,27 @@ static void go_on(edd *d)
     if (then == EDD_NEW) {
         edk_drop(d->k);
         d->o->fresh(d->ud);
-        d->path[0] = d->name[0] = d->server[0] = d->there[0] = '\0';
-        d->doc++;
-        d->open = 1;
-        d->home = 0;
+        set_from(d, "", "");
     } else if (then == EDD_LOAD)
-        load(d, d->from, d->from_name, slice_make(d->text, d->ntext), 0);
+        load(d, d->from, d->from_name, slice_make(d->text, d->ntext), NULL);
     else if (then == EDD_LEFT) {
-        buf b;
+        buf b, head;
+        unsigned was = d->doc;
         char path[FL_PATH], name[FL_NAME];
-        buf_init(&b, 4u * SBX_FILE_MAX);
-        if (eds_take(&d->save, &b, path, sizeof path, name, sizeof name) == 0) {
-            load(d, path, name, buf_slice(&b), 1);
-            if (d->open && d->o->dirty(d->ud))
-                eds_drop(&d->save); /* it is this window's unsaved work now */
+        buf_init(&b, EDS_MAX);
+        buf_init(&head, EDS_MAX);
+        if (eds_take(&d->save, &b, path, sizeof path, name, sizeof name, &head) == 0) {
+            load(d, path, name, buf_slice(&b), &head);
+            if (d->doc != was) { /* it is this window's unsaved work now: the old copy goes when there is a new one */
+                if (keep_copy(d, 0.0, 0, ED_NOW) == 0)
+                    eds_drop(&d->save);
+                else
+                    sbw_say(d->w, SBW_WARN, "Your work is back. It cannot be kept for a crash now: save it.");
+            }
         } else
             sbw_say(d->w, SBW_ERROR, "The file with that work cannot be read.");
         buf_free(&b);
+        buf_free(&head);
     } else if (then == EDD_OTHER && d->other != NULL)
         d->other(d->ud);
     free(d->text);
@@ -239,14 +472,14 @@ static void go_on(edd *d)
 static void answered(void *ud, int a)
 {
     edd *d = ud;
-    if (a == 1)
+    int rc = a == 1 ? 0 : a != 0 ? -1 : edd_save_to_close(d);
+    if (rc == 0)
         go_on(d);
-    else if (a != 0 || edd_save(d) < 0) {
+    else if (rc < 0) {
         d->then = EDD_NOTHING;
         free(d->text);
         d->text = NULL;
-    } else if (d->path[0] && !d->o->dirty(d->ud))
-        go_on(d); /* else the dialog goes on with it (saved_as) */
+    } /* else the dialog goes on with it (save_ended) */
 }
 
 static void when_safe(edd *d, int then)
@@ -287,10 +520,7 @@ void edd_new(edd *d) { when_safe(d, EDD_NEW); }
 void edd_made(edd *d)
 {
     edk_drop(d->k);
-    d->path[0] = d->name[0] = d->server[0] = d->there[0] = '\0';
-    d->doc++;
-    d->open = 1;
-    d->home = 0;
+    set_from(d, "", "");
 }
 
 int edd_file(edd *d, const char *path, const char *name, slice text)
@@ -311,7 +541,7 @@ int edd_file(edd *d, const char *path, const char *name, slice text)
 
 int edd_unsaved(edd *d, char *name, size_t cap)
 {
-    if (!d->open || !d->o->dirty(d->ud))
+    if (!d->open || (!d->o->dirty(d->ud) && edk_pending(d->k, d->o->ours, NULL, NULL) == 0))
         return 0;
     if (d->name[0])
         gw_copy(name, cap, d->name);
@@ -326,31 +556,57 @@ int edd_unsaved(edd *d, char *name, size_t cap)
 
 /* ---- saving -------------------------------------------------------------------------------- */
 
+/* It cannot be written as it is. */
+static void not_made(edd *d, const char *what, int rc)
+{
+    if (rc == SBX_TOO_LARGE)
+        say(d, SBW_ERROR, what, ": it would be larger than 1 MB. ", d->o->shrink);
+    else
+        say(d, SBW_ERROR, what, ": there is not enough memory.", "");
+}
+
 static int save_to(edd *d, const char *path)
 {
     buf b;
-    int rc = -1;
+    int rc = -1, made;
     buf_init(&b, SBX_FILE_MAX);
-    if (d->o->write(d->ud, &b) != 0)
-        sbw_say(d->w, SBW_ERROR, "It cannot be written: it would be larger than 1 MB. Simplify or remove the pavement.");
+    made = d->o->write(d->ud, &b);
+    if (made != 0)
+        not_made(d, "It is not saved", made);
     else if (sbw_store(d->w, path, b.p, b.len) == 0) {
         rc = 0;
         d->o->saved(d->ud);
         gw_copy(d->path, sizeof d->path, path);
         gw_copy(d->name, sizeof d->name, fl_leaf(path, plat_is_windows()));
         d->home = 0;
-        if (d->k->nkept > 0)
-            say(d, SBW_WARN, "Saved ", d->name, ", without the fields that are red.");
+        d->disk = hash_of((const char *)b.p, b.len);
+        d->have_disk = 1;
+        d->sure = 0;
+        sbx_issues_free(&d->lost); /* the file is what is here now */
+        sbx_issues_init(&d->lost);
+        if (edk_pending(d->k, d->o->ours, NULL, NULL) > 0)
+            say(d, SBW_WARN, "Saved ", d->name, ", but not what is typed in the marked field.");
     }
     buf_free(&b);
     return rc;
+}
+
+/* 1: what is typed in some field is in no file, and would be gone. */
+static int left_behind(edd *d)
+{
+    if (edk_pending(d->k, d->o->ours, NULL, NULL) == 0)
+        return 0;
+    sbw_say(d->w, SBW_WARN, "The rest is saved, but what is typed in the marked field is not: put it right, or go on without saving it.");
+    return 1;
 }
 
 /* A save that took its time has ended: what waited for it goes on, or not. */
 static void save_ended(edd *d, int ok)
 {
     int closing = d->asked_save;
-    d->asked_save = d->saving = 0;
+    d->asked_save = d->saving = d->sure = 0;
+    if (ok && (closing || d->then != EDD_NOTHING) && left_behind(d))
+        ok = 0;
     if (closing)
         sbw_saved(d->w, ok);
     else if (d->then != EDD_NOTHING) {
@@ -389,9 +645,83 @@ static void save_as(edd *d)
 
 static void to_server(edd *d, int use);
 
+static void over_it(void *ud, int a)
+{
+    edd *d = ud;
+    if (a == 0)
+        save_as(d);
+    else if (a == 1) {
+        int rc;
+        d->sure |= d->asking;
+        rc = edd_save(d);
+        if (rc != 1)
+            save_ended(d, rc == 0);
+    } else
+        save_ended(d, 0);
+}
+
+/* Is there something in the file that saving would destroy? Asks, once for each reason. 1: asked. */
+static int asks_first(edd *d)
+{
+    sbw_question q;
+    char title[FL_NAME + 60], z[2400];
+    gm_str s;
+    size_t n[2], first[2];
+    count_lost(&d->lost, n, first);
+    memset(&q, 0, sizeof q);
+    gm_str_init(&s, title, sizeof title);
+    if (n[0] + n[1] > 0 && !(d->sure & ED_LOST)) {
+        d->asking = ED_LOST;
+        gm_str_puts(&s, "Save over ");
+        lost_list(d, "this file", " and will be gone:\n", " and will stay changed:\n", z, sizeof z);
+        q.answer[1] = "Save anyway";
+    } else if (d->path[0] && d->have_disk && !(d->sure & ED_OTHER) && plat_exists(d->path, NULL)) {
+        buf b;
+        int same;
+        buf_init(&b, 16u * SBX_FILE_MAX);
+        same = gft_read(d->path, 16u * SBX_FILE_MAX, &b) == 0 && hash_of((const char *)b.p, b.len) == d->disk;
+        buf_free(&b);
+        if (same)
+            return 0;
+        d->asking = ED_OTHER;
+        gm_str_puts(&s, "Save over ");
+        gw_copy(z, sizeof z, "Since it was opened here, another program or another window has changed this file. If you save over it, what was changed there is gone.");
+        q.answer[1] = "Save over it";
+    } else if (!d->path[0] && d->there_changed != 0 && !(d->sure & ED_OTHER)) {
+        const sbxc_view *v = sbxc_get(sbw_box(d->w));
+        int i = shelved(d, d->there);
+        if (i < 0 || (v->files[i].changed == d->there_changed && v->files[i].size == d->there_size))
+            return 0;
+        d->asking = ED_OTHER;
+        gm_str_puts(&s, "Save over ");
+        gw_copy(z, sizeof z, "Since you opened it, this file was changed on the server. If you save over it, what was changed there is gone.");
+        q.answer[1] = "Save over it";
+    } else
+        return 0;
+    gm_str_puts(&s, d->name);
+    gm_str_putc(&s, '?');
+    q.title = title;
+    q.text = z;
+    q.answer[0] = "Save as another file";
+    q.answer[2] = "Cancel";
+    q.danger = 1;
+    q.done = over_it;
+    q.ud = d;
+    sbw_ask(d->w, &q);
+    return 1;
+}
+
+int edd_save_to_close(edd *d)
+{
+    int rc = edd_save(d);
+    return rc == 0 && left_behind(d) ? -1 : rc;
+}
+
 int edd_save(edd *d)
 {
     (void)edk_flush(d->k);
+    if ((d->path[0] || d->home) && asks_first(d))
+        return 1;
     if (d->path[0])
         return save_to(d, d->path);
     if (d->home && sbw_can_send(d->w)) {
@@ -508,13 +838,20 @@ void edd_library(edd *d, struct nk_rect at)
     const sbxc_view *v = sbxc_get(sbw_box(d->w));
     edk_item *it = calloc(v->nfiles + 1u, sizeof *it);
     size_t i, n = 0;
-    if (it == NULL)
+    free(d->lib); /* the names: the list can change while the menu is open */
+    d->lib = calloc(v->nfiles + 1u, sizeof *d->lib);
+    d->nlib = 0;
+    if (it == NULL || d->lib == NULL) {
+        free(it);
         return;
+    }
     for (i = 0; i < v->nfiles; i++)
         if (v->files[i].kind == d->o->kind) {
+            memcpy(d->lib[d->nlib++], v->files[i].name, sizeof d->lib[0]);
             it[n].text = v->files[i].name;
             it[n].note = v->files[i].owner;
-            it[n++].id = (int)i + 1;
+            it[n].id = (int)n + 1;
+            n++;
         }
     edk_menu(d->k, OWNER_LIB, at, it, n, 260.0f);
     free(it);
@@ -523,6 +860,7 @@ void edd_library(edd *d, struct nk_rect at)
 static void upload(edd *d, int use)
 {
     buf b;
+    int made;
     if (d->up) {
         sbw_say(d->w, SBW_WARN, "The last one is still on its way.");
         return;
@@ -530,13 +868,15 @@ static void upload(edd *d, int use)
     (void)edk_flush(d->k);
     buf_init(&b, SBX_FILE_MAX);
     server_name(d, d->up_name);
-    if ((use && d->o->send != NULL ? d->o->send : d->o->write)(d->ud, &b) != 0)
-        sbw_say(d->w, SBW_ERROR, "It cannot be sent: it would be larger than 1 MB. Simplify or remove the pavement.");
+    made = (use && d->o->send != NULL ? d->o->send : d->o->write)(d->ud, &b);
+    if (made != 0)
+        not_made(d, "It is not sent", made);
     else {
         d->up = sbw_upload(d->w, d->o->kind, d->up_name, b.p, b.len);
         d->use_after = use;
         d->up_rev = d->o->rev(d->ud);
         d->up_doc = d->doc;
+        d->up_size = b.len;
     }
     if (d->up == 0)
         d->saving = 0;
@@ -591,6 +931,8 @@ static void to_server(edd *d, int use)
 }
 
 /* How a command ended: 1 done, -1 refused (text: why), 0 not yet. */
+enum { ED_NO_ANSWER = -2 }; /* there was one, or none: it is not among the lines that are kept */
+
 static int ended(const edd *d, uint32_t cmd, const char **text)
 {
     const sbxc *x = sbw_box(d->w);
@@ -604,8 +946,7 @@ static int ended(const edd *d, uint32_t cmd, const char **text)
             *text = l[i]->text;
             return l[i]->kind == V2_SBX_R_OK ? 1 : -1;
         }
-    *text = "";
-    return 1;
+    return ED_NO_ANSWER;
 }
 
 void edd_transfers(edd *d)
@@ -613,20 +954,27 @@ void edd_transfers(edd *d)
     const char *z = "";
     char *data;
     size_t n;
-    int r = ended(d, d->up, &z), front = sbw_tab_shown(d->w) == (d->o->kind == V2_SBX_F_AIRPORT ? SBW_AIRPORT : SBW_SCENARIO);
+    int i, r = ended(d, d->up, &z), front = sbw_tab_shown(d->w) == (d->o->kind == V2_SBX_F_AIRPORT ? SBW_AIRPORT : SBW_SCENARIO);
     if (r != 0) {
         int waits = d->saving, whole = d->up_doc == d->doc && d->up_rev == d->o->rev(d->ud);
         d->up = 0;
-        if (r > 0 && d->up_doc == d->doc)
+        if (r > 0 && d->up_doc == d->doc) {
             gw_copy(d->there, sizeof d->there, d->up_name);
+            d->there_size = d->up_size;
+            d->there_changed = 0; /* as the next list has it */
+        }
         if (r > 0 && d->up_doc == d->doc && d->path[0] == '\0') { /* the library is where it is kept */
             d->home = 1;
             gw_copy(d->name, sizeof d->name, d->up_name);
             gw_copy(d->server, sizeof d->server, d->up_name);
             if (whole)
                 d->o->saved(d->ud);
+            sbx_issues_free(&d->lost);
+            sbx_issues_init(&d->lost);
         }
-        if (r < 0)
+        if (r == ED_NO_ANSWER)
+            say(d, SBW_ERROR, "The server's answer did not arrive. Look into its library before you send ", d->up_name, " again.");
+        else if (r < 0)
             say(d, SBW_ERROR, "The server did not take it: ", z, "");
         else if (d->use_after) {
             char line[V2_SBX_FILENAME_MAX + 16];
@@ -644,7 +992,9 @@ void edd_transfers(edd *d)
     r = ended(d, d->use, &z);
     if (r != 0) {
         d->use = 0;
-        if (r < 0)
+        if (r == ED_NO_ANSWER)
+            say(d, SBW_ERROR, d->up_name, " is on the server, but its answer did not arrive. The tab Control shows whether the session has it.", "");
+        else if (r < 0)
             say(d, SBW_ERROR, "It is on the server, but the session did not take it: ", z, "");
         else {
             say(d, SBW_GOOD, d->up_name, " is in the session", ".");
@@ -652,15 +1002,23 @@ void edd_transfers(edd *d)
                 sbw_go(d->w, SBW_CONTROL);
         }
     }
-    if (!front)
+    if (d->there_changed == 0 && d->up == 0 && (i = shelved(d, d->there)) >= 0 && sbxc_get(sbw_box(d->w))->files[i].size == d->there_size)
+        d->there_changed = sbxc_get(sbw_box(d->w))->files[i].changed;
+    if (!front) {
+        edk_leave(d->k);
+        (void)keep_copy(d, 0.0, 0, ED_IF_NONE); /* it has no frames now in which that would be done in time */
         return; /* opening something can ask a question: when the user is back */
+    }
     if (d->down && sbw_take(d->w, d->down, &data, &n)) {
         d->down = 0;
         (void)edd_file(d, "", d->down_name, slice_make(data, n));
         free(data);
-    } else if (ended(d, d->down, &z) < 0) {
+    } else if ((r = ended(d, d->down, &z)) != 0) {
         d->down = 0;
-        say(d, SBW_ERROR, "The server did not send it: ", z, "");
+        if (r == -1)
+            say(d, SBW_ERROR, "The server did not send it: ", z, "");
+        else
+            say(d, SBW_ERROR, d->down_name, " did not arrive. Open it once more.", "");
     }
 }
 
@@ -717,13 +1075,10 @@ void edd_server(edd *d, int id)
 
 void edd_poll(edd *d, int busy)
 {
-    int dirty = d->open && d->o->dirty(d->ud);
-    char z[FL_NAME];
-    z[0] = '\0';
-    if (dirty)
-        (void)edd_unsaved(d, z, sizeof z);
-    if (eds_poll(&d->save, d->k->f.now, d->o->rev(d->ud), dirty, busy, d->o->write, d->ud, d->path, d->name))
-        sbw_say(d->w, SBW_WARN, "Your unsaved work cannot be kept for a crash: the settings directory is not writable. Save often.");
+    int rc = keep_copy(d, d->k->f.now, busy, ED_IN_TIME);
+    if (rc < 0)
+        sbw_say(d->w, SBW_WARN, rc == EDS_NOT_MADE ? "Your unsaved work cannot be kept for a crash: it is too large. Save often."
+                                                   : "Your unsaved work cannot be kept for a crash: the settings directory is not writable. Save often.");
     edd_transfers(d);
 }
 
@@ -788,6 +1143,19 @@ void edd_keys(edd *d)
         f->chord = c;
 }
 
+static void show_lost(edd *d)
+{
+    sbw_question q;
+    char z[2400];
+    memset(&q, 0, sizeof q);
+    lost_list(d, "the file", ":\n", ":\n", z, sizeof z);
+    q.title = "Not as it is in the file";
+    q.text = z;
+    q.answer[0] = "Close";
+    q.danger = -1;
+    sbw_ask(d->w, &q);
+}
+
 struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nmore)
 {
     edk *k = d->k;
@@ -841,8 +1209,9 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     /* What is open, and whether it is safe: set apart from the buttons, and always as wide. */
     room = r.w < 1000.0f ? 300.0f : 420.0f;
     if (d->open) {
-        char state[48];
+        char state[96];
         int n = dirty ? d->o->changes(d->ud) : 0;
+        size_t bad[2], first[2];
         float sw, nw;
         gm_str_init(&s, state, sizeof state);
         if (!d->path[0] && !d->home && !d->name[0])
@@ -852,6 +1221,13 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
             gm_str_puts(&s, n == 1 ? " change" : " changes");
         } else
             gm_str_puts(&s, dirty ? "changed" : d->path[0] ? "saved" : "no changes");
+        count_lost(&d->lost, bad, first);
+        if (bad[0] + bad[1] > 0) { /* for as long as it is so */
+            gm_str_puts(&s, ", ");
+            gm_str_u64(&s, (uint64_t)(bad[0] > 0 ? bad[0] : bad[1]));
+            gm_str_puts(&s, bad[0] + (bad[0] > 0 ? 0 : bad[1]) == 1 ? " part" : " parts");
+            gm_str_puts(&s, bad[0] > 0 ? " not read" : " read differently");
+        }
         gm_str_init(&s, z, sizeof z);
         gm_str_puts(&s, d->name[0] ? d->name : "New ");
         gm_str_puts(&s, d->name[0] ? "" : d->o->what);
@@ -862,8 +1238,16 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         nw = gw_text_w(k->f.f->bold, z) + 1.0f;
         nw = nw < room - sw ? nw : room - sw;
         edk_label(k, nk_rect(x, y, nw, h), z, k->f.f->bold, GW_TEXT, 0);
-        edk_label(k, nk_rect(x + nw + 10.0f, y + 1.0f, sw, h), state, k->f.f->small, dirty ? GW_WARN : GW_DIM, 0);
-        edk_tip(k, nk_rect(x, y, room, h), d->path[0] ? d->path : d->home ? "In the server's library" : "It has no file yet");
+        b = nk_rect(x + nw + 10.0f, y + 1.0f, sw, h);
+        if (bad[0] + bad[1] > 0 && edk_over(k, b))
+            nk_stroke_line(k->cv, b.x, b.y + h / 2.0f + 8.0f, b.x + sw - 12.0f, b.y + h / 2.0f + 8.0f, 1.0f, GW_ERR);
+        edk_label(k, b, state, k->f.f->small, bad[0] > 0 ? GW_ERR : bad[1] > 0 || dirty ? GW_WARN : GW_DIM, 0);
+        if (bad[0] + bad[1] > 0) {
+            edk_tip(k, b, "What of the file is not here as it was. Click to see it.");
+            if (edk_pressed(k, b))
+                show_lost(d);
+        }
+        edk_tip(k, nk_rect(x, y, bad[0] + bad[1] > 0 ? nw : room, h), d->path[0] ? d->path : d->home ? "In the server's library" : "It has no file yet");
     }
     x += room + 10.0f;
     id = edk_picked(k, OWNER_FILE);
@@ -881,8 +1265,8 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     default: break;
     }
     id = edk_picked(k, OWNER_LIB);
-    if (id > 0 && (size_t)id <= sbxc_get(sbw_box(d->w))->nfiles) {
-        gw_copy(d->down_name, sizeof d->down_name, sbxc_get(sbw_box(d->w))->files[id - 1].name);
+    if (id > 0 && (size_t)id <= d->nlib) {
+        gw_copy(d->down_name, sizeof d->down_name, d->lib[id - 1]);
         d->down = sbw_download(d->w, d->o->kind, d->down_name);
         if (d->down)
             say(d, SBW_NOTE, "Fetching ", d->down_name, " from the server.");

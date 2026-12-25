@@ -139,7 +139,7 @@ int sbx_airport_read(slice text, sbx_apt *a, sbx_issues *issues, sbx_format *fmt
     if (f == SBX_FMT_APT)
         return sbx_apt_read(text, a, issues);
     sbx_apt_init(a);
-    if ((mem = sbxt_load(text, &n, issues)) == NULL)
+    if ((mem = sbxt_load(text, SBX_COPY_MAX, &n, issues)) == NULL)
         return -1;
     if (f != SBX_FMT_AIRPORT) {
         wrong_format(text, f, 0, issues);
@@ -178,14 +178,14 @@ int sbx_scenario_read(slice text, sbx_air *a, sbx_issues *issues, sbx_format *fm
     char *mem;
     size_t n;
     int rc = -1;
-    if (f == SBX_FMT_UNKNOWN && text.n <= SBX_FILE_MAX && only_comments(text))
+    if (f == SBX_FMT_UNKNOWN && text.n <= SBX_COPY_MAX && only_comments(text))
         f = SBX_FMT_AIR;
     if (fmt != NULL)
         *fmt = f;
     if (f == SBX_FMT_AIR)
         return sbx_air_read(text, a, issues);
     sbx_air_init(a);
-    if ((mem = sbxt_load(text, &n, issues)) == NULL)
+    if ((mem = sbxt_load(text, SBX_COPY_MAX, &n, issues)) == NULL)
         return -1;
     if (f != SBX_FMT_SCENARIO) {
         wrong_format(text, f, 1, issues);
@@ -198,32 +198,57 @@ int sbx_scenario_read(slice text, sbx_air *a, sbx_issues *issues, sbx_format *fm
     return rc;
 }
 
+/* Why b has an error: SBX_TOO_LARGE for its limit, or -1 for the memory. */
+static int why_full(buf *b)
+{
+    b->err = 0;
+    return buf_reserve(b, b->limit - b->len) == 0 ? SBX_TOO_LARGE : -1;
+}
+
 /* rc of the plain text, which becomes the file in out. */
 static int finish(int rc, buf *plain, buf *out)
 {
-    size_t start = out->len;
-    if (rc == 0 && !plain->err)
-        rc = nj_layout(buf_slice(plain), out);
-    if (rc == 0 && out->len - start > SBX_FILE_MAX)
-        rc = -1;
-    if (rc != 0 && out->len > start)
+    const size_t start = out->len, limit = out->limit;
+    if (plain->err)
+        rc = why_full(plain);
+    if (rc == 0) {
+        if (limit - start > SBX_FILE_MAX)
+            out->limit = start + SBX_FILE_MAX;
+        rc = nj_layout(buf_slice(plain), 0, out);
+        out->limit = limit;
+        if (rc != 0) { /* too large like that: the same with less around it */
+            out->len = start;
+            out->err = 0;
+            rc = nj_layout(buf_slice(plain), 1, out);
+        }
+        if (rc != 0)
+            rc = out->err ? why_full(out) : -1;
+    }
+    if (rc != 0) {
         out->len = start;
+        out->err = 1;
+    }
     buf_free(plain);
     return rc;
+}
+
+/* The text before its layout: never longer than after it. */
+static int plain_for(buf *plain, const buf *out)
+{
+    buf_init(plain, out->limit - out->len);
+    return out->err ? -1 : 0;
 }
 
 int sbx_airport_write(const sbx_apt *a, buf *out)
 {
     buf plain;
-    buf_init(&plain, 2u * SBX_FILE_MAX);
-    return finish(nf_put_airport(a, &plain), &plain, out);
+    return plain_for(&plain, out) != 0 ? -1 : finish(nf_put_airport(a, &plain), &plain, out);
 }
 
 int sbx_scenario_write(const sbx_air *a, buf *out)
 {
     buf plain;
-    buf_init(&plain, 2u * SBX_FILE_MAX);
-    return finish(nf_put_scenario(a, &plain), &plain, out);
+    return plain_for(&plain, out) != 0 ? -1 : finish(nf_put_scenario(a, &plain), &plain, out);
 }
 
 /* ---- names for places ---------------------------------------------------------------- */

@@ -11,6 +11,7 @@
 
 #include "core/buf.h"
 #include "sweatbox/native.h"
+#include "sweatbox/text.h"
 #include "sweatbox/sim.h"
 
 #define DIR_FIX "tests/fixtures/sweatbox/"
@@ -652,11 +653,196 @@ static void test_details(void)
         free(s.briefing);
         s.briefing = big;
         out.len = 5;
-        T_EQ_INT(sbx_scenario_write(&s, &out), -1);
+        T_EQ_INT(sbx_scenario_write(&s, &out), SBX_TOO_LARGE);
         T_EQ_INT(out.len, 5);
     }
     sbx_air_free(&s);
     sbx_issues_free(&is);
+    buf_free(&out);
+}
+
+/* What does not fit in the usual layout, and what does not fit in a file at all. */
+static void test_large(void)
+{
+    static const char *const plan = "\"plan\": {\"rules\": \"IFR\", \"from\": \"EIDW\", \"to\": \"EGLL\", \"altitude\": 24000, "
+                                    "\"route\": \"NUGRA1A NUGRA L10 HON UL9 STRUMBLE UN14 VAPID M17 VATRY\", \"remarks\": \"/V/ student one\"}";
+    int round;
+    T_CASE("one record to a line when it is large");
+    for (round = 0; round < 3; round++) {
+        /* 2: more than a file can hold, as a copy of unsaved work may be */
+        const int n = round == 0 ? 2000 : 3990, times = round == 2 ? 6 : 1;
+        buf b, out, again;
+        sbx_air a, c;
+        sbx_issues is;
+        size_t k, lines = 0, longest = 0, from = 0;
+        int i, j;
+        sbx_issues_init(&is);
+        buf_init(&b, SBX_COPY_MAX);
+        buf_init(&out, SBX_FILE_MAX);
+        buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"title\": \"Many, so: many\", \"airport\": {\"format\": "
+                     "\"openfsd airport\", \"version\": 1, \"icao\": \"EIDW\", \"elevation\": 242, \"taxiways\": [{\"name\": \"A\", "
+                     "\"lines\": [[[53.42, -6.27], [53.43, -6.28]], [[53.44, -6.27], [53.45, -6.28]]]}], \"stands\": [{\"name\": "
+                     "\"1\", \"at\": [53.42, -6.27]}, {\"name\": \"2\", \"at\": [53.421, -6.27]}]}, \"aircraft\": [");
+        for (i = 0; i < n; i++) {
+            char z[64];
+            snprintf(z, sizeof z, "%s{\"callsign\": \"EIN%04d\", \"type\": \"A320\", ", i ? ", " : "", i);
+            buf_puts(&b, z);
+            snprintf(z, sizeof z, "\"at\": {\"stand\": \"%d\"}, ", i % 2 + 1);
+            buf_puts(&b, z);
+            buf_puts(&b, plan);
+            for (j = 1; j < times; j++) { /* longer than a file by what it does not know */
+                snprintf(z, sizeof z, ", \"x%d\": \"", j);
+                buf_puts(&b, z);
+                buf_puts(&b, "one, two: three and more of that, up to a hundred characters or so, so that it all gets larger, and so on");
+                buf_putc(&b, '"');
+            }
+            buf_putc(&b, '}');
+        }
+        buf_puts(&b, "]}");
+        T_ASSERT(!b.err && (round != 2 || b.len > 2u * SBX_FILE_MAX));
+        T_EQ_INT(sbx_scenario_read(buf_slice(&b), &a, &is, NULL), 0);
+        T_EQ_INT(is.n, 0);
+        if (round == 2) {
+            T_EQ_INT(sbx_scenario_write(&a, &out), SBX_TOO_LARGE);
+            T_ASSERT(out.len == 0 && out.err);
+            buf_free(&out);
+            buf_init(&out, SBX_COPY_MAX);
+        }
+        T_EQ_INT(sbx_scenario_write(&a, &out), 0);
+        T_ASSERT(out.len > 0 && out.len <= out.limit);
+        for (k = 0; k < out.len; k++) {
+            if (out.p[k] == '\n') {
+                longest = k - from > longest ? k - from : longest;
+                from = k + 1u;
+                lines++;
+            }
+        }
+        if (round == 0)
+            T_ASSERT(lines > 3u * (size_t)n && memcmp(out.p, "{\n  \"format\": ", 14) == 0);
+        else
+        T_ASSERT(lines > (size_t)n + 10u && lines < (size_t)n + 40u && longest < 1000u);
+        T_EQ_INT(sbx_scenario_read(buf_slice(&out), &c, &is, NULL), 0);
+        T_ASSERT(is.n == 0 && sbx_air_equal(&a, &c));
+        buf_init(&again, out.limit);
+        T_EQ_INT(sbx_scenario_write(&c, &again), 0);
+        T_ASSERT(again.len == out.len && memcmp(again.p, out.p, out.len) == 0);
+        sbx_air_free(&a);
+        sbx_air_free(&c);
+        buf_free(&b);
+        buf_free(&out);
+        buf_free(&again);
+        sbx_issues_free(&is);
+    }
+    T_CASE("larger than anything that is read");
+    {
+        char *big = malloc(SBX_COPY_MAX + 1u);
+        sbx_issues is;
+        sbx_air a;
+        sbx_issues_init(&is);
+        if (big != NULL) {
+            memset(big, ' ', SBX_COPY_MAX + 1u);
+            memcpy(big, "{\"format\": \"openfsd scenario\"}", 30);
+            T_EQ_INT(sbx_scenario_read(slice_make(big, SBX_COPY_MAX), &a, &is, NULL), 0);
+            sbx_air_free(&a);
+            T_EQ_INT(sbx_scenario_read(slice_make(big, SBX_COPY_MAX + 1u), &a, &is, NULL), -1);
+            T_ASSERT(has_text(&is, "too large"));
+        }
+        free(big);
+        sbx_issues_free(&is);
+    }
+}
+
+/* On the ground, as nobody said how high it is: where that is depends on the airport. */
+static void test_left_open(void)
+{
+    static const char text[] = "{\n  \"format\": \"openfsd scenario\",\n  \"version\": 1,\n  \"aircraft\": [\n    {\"callsign\": \"EIN1\", "
+                               "\"type\": \"A320\", \"at\": {\"position\": [53.42, -6.27]}},\n    {\"callsign\": \"EIN2\", \"type\": \"A320\", "
+                               "\"at\": {\"position\": [53.43, -6.27], \"altitude\": 3000}}\n  ]\n}\n";
+    sbx_air s, t;
+    sbx_apt a;
+    sbx_issues is;
+    buf out;
+    T_CASE("the altitude and speed of a position, left open");
+    buf_init(&out, SBX_FILE_MAX);
+    sbx_issues_init(&is);
+    sbx_apt_init(&a);
+    T_EQ_INT(sbx_scenario_read(slice_cstr(text), &s, &is, NULL), 0);
+    T_ASSERT(sbx_acdef_unsaid(&s.e[0].ac, SBX_AC_UNSAID) == (SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED));
+    a.field_ft = 242;
+    T_EQ_INT(sbx_air_resolve(&s, &a, &is), 0);
+    T_ASSERT(s.e[0].ac.alt_ft == 242 && s.e[0].ac.speed_kt == 0 && s.e[1].ac.alt_ft == 3000 && s.e[1].ac.speed_kt == 220);
+    a.field_ft = 2950; /* another airport */
+    T_EQ_INT(sbx_air_resolve(&s, &a, &is), 0);
+    T_ASSERT(s.e[0].ac.alt_ft == 2950 && s.e[1].ac.alt_ft == 3000 && s.e[1].ac.speed_kt == 0);
+    T_EQ_INT(sbx_scenario_write(&s, &out), 0);
+    buf_putc(&out, '\0');
+    T_EQ_STR(out.p, text);
+    buf_reset(&out);
+    T_EQ_INT(sbx_air_write(&s, &out, &is), 0);
+    T_ASSERT(!has_text(&is, "on the ground"));
+    s.e[1].ac.alt_ft = 0; /* set by somebody who does not know of all this */
+    s.e[1].ac.speed_kt = 90;
+    buf_reset(&out);
+    T_EQ_INT(sbx_scenario_write(&s, &out), 0);
+    buf_putc(&out, '\0');
+    T_ASSERT(strstr(out.p, "\"altitude\": 0, \"speed\": 90}") != NULL);
+    sbx_air_free(&s);
+    T_CASE("an .air from it without the airport");
+    T_EQ_INT(sbx_scenario_read(slice_cstr(text), &t, &is, NULL), 0);
+    t.e[0].ac.resolved = t.e[1].ac.resolved = 1;
+    buf_reset(&out);
+    T_EQ_INT(sbx_air_write(&t, &out, &is), 0);
+    T_ASSERT(has_text(&is, "1 aircraft are on the ground at 0 ft"));
+    sbx_air_free(&t);
+    sbx_issues_free(&is);
+    buf_free(&out);
+}
+
+/* Found by the fuzzer: names with more zeros than one, and parts of a taxiway one on the other, which get names of
+ * their own in an .apt and so another order. */
+static void test_found(void)
+{
+    static const char zeros[] = "{\"format\": \"openfsd airport\", \"version\": 1, \"elevation\": 0, \"icao\": \"ZZZZ\", \"runways\": "
+                                "[{\"ends\": [{\"name\": \"0009\", \"at\": [53, -6]}, {\"name\": \"0027\", \"at\": [53, -5.98]}]}]}";
+    static const char final[] = "{\"format\": \"openfsd scenario\", \"version\": 1, \"aircraft\": [{\"callsign\": \"EIN1\", \"type\": "
+                                "\"C172\", \"at\": {\"final\": \"00009\", \"distance\": 5}}]}";
+    sbx_apt a, b;
+    sbx_air s;
+    buf out;
+    size_t i, k;
+    unsigned seed;
+    T_CASE("leading zeros");
+    buf_init(&out, SBX_FILE_MAX);
+    T_EQ_INT(sbx_airport_read(slice_cstr(zeros), &a, NULL, NULL), 0);
+    T_ASSERT(a.ns == 1);
+    T_EQ_STR(a.ns ? a.s[0].name : "", "9");
+    T_EQ_STR(a.ns ? a.s[0].name2 : "", "27");
+    sbx_apt_free(&a);
+    T_EQ_INT(sbx_scenario_read(slice_cstr(final), &s, NULL, NULL), 0);
+    T_EQ_STR(s.n ? s.e[0].ac.at_name : "", "9");
+    sbx_air_free(&s);
+    T_CASE("an .apt of parts that lie on each other");
+    for (seed = 1; seed <= 60; seed++) {
+        unsigned r = seed * 2654435761u;
+        sbx_apt_init(&a);
+        for (i = 0; i < 12; i++) { /* zigzags over the same few places */
+            sbx_surface *x = sbx_apt_add(&a, SBX_TAXIWAY, i % 3 == 1 ? "M" : i % 3 ? "B" : "N", "");
+            T_ASSERT(x != NULL);
+            for (k = 0; x != NULL && k < 5; k++) {
+                sbx_pt p;
+                r = r * 1103515245u + 12345u;
+                p.lat = 53.42 + 0.0011 * (double)((r >> 16) % 4u);
+                p.lon = -6.27 + 0.0017 * (double)((r >> 20) % 4u);
+                T_EQ_INT(sbx_surface_insert(x, k, p), 0);
+            }
+        }
+        buf_reset(&out);
+        T_EQ_INT(sbx_apt_write(&a, &out, NULL), 0);
+        T_EQ_INT(sbx_apt_read(buf_slice(&out), &b, NULL), 0);
+        T_EQ_INT(sbx_apt_join(&b, -1), 0);
+        sbx_apt_free(&a);
+        sbx_apt_free(&b);
+    }
     buf_free(&out);
 }
 
@@ -738,7 +924,7 @@ static void test_limits(void)
                 sbx_air_free(&a);
             } else {
                 sbx_apt a;
-                T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, &is, NULL), 0);
+                T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, &is, NULL), i == 4 ? -1 : 0); /* one line 2000 times */
                 T_ASSERT(a.ns <= SBX_APT_MAX_SURFACES && a.nring <= SBX_APT_MAX_RINGS);
                 sbx_airport_write(&a, &out);
                 sbx_apt_free(&a);
@@ -751,6 +937,94 @@ static void test_limits(void)
     }
 }
 
+/* An airport of n points in either format: lines of `per` with `ft` feet between their points and `apart` between the
+ * lines; across: every other line goes the other way. */
+static void ways(buf *b, int apt, int n, int per, double ft, double apart, int across)
+{
+    int i, k;
+    buf_puts(b, apt ? "icao=ZZZZ\r\nfield elevation=0\r\n" : "{\"format\":\"openfsd airport\",\"version\":1,\"stands\":[{}],\"taxiways\":[");
+    for (i = 0; i * per < n; i++) {
+        buf_puts(b, apt ? "[TAXIWAY " : i ? ",{\"name\":\"" : "{\"name\":\"");
+        buf_putc(b, (char)('A' + i % 26));
+        buf_puts(b, apt ? "]\r\n" : "\",\"lines\":[[");
+        for (k = 0; k < per && i * per + k < n; k++) {
+            double x = k * ft / 364567.0, y = (across ? i / 2 : i) * apart / 364567.0;
+            if (!apt)
+                buf_puts(b, k ? ",[" : "[");
+            sbxt_put_num(b, 1 + (across && i % 2 ? y : x), 1, 7);
+            buf_putc(b, apt ? ' ' : ',');
+            sbxt_put_num(b, 1 + (across && i % 2 ? x : y), 1, 7);
+            buf_puts(b, apt ? "\r\n" : "]");
+        }
+        buf_puts(b, apt ? "" : "]]}");
+    }
+    buf_puts(b, apt ? "" : "]}");
+}
+
+static void refused(slice text, const char *why)
+{
+    sbx_apt a;
+    sbx_issues is;
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_airport_read(text, &a, &is, NULL), -1);
+    T_ASSERT(a.ns == 0 && a.s == NULL);
+    T_EQ_INT((long long)is.n, 1); /* and nothing about what does not matter now */
+    T_ASSERT(is.n > 0 && is.v[0].severity == SBX_ERROR && is.v[0].code == SBX_I_TOO_MUCH && strstr(is.v[0].text, why) != NULL);
+    sbx_issues_free(&is);
+}
+
+/* An airport is refused before it costs anybody much time. */
+static void test_too_much(void)
+{
+    int apt;
+    sbx_apt a;
+    buf b, out;
+    buf_init(&b, SBX_COPY_MAX);
+    buf_init(&out, SBX_FILE_MAX);
+    for (apt = 0; apt < 2; apt++) {
+        T_CASE("as many points as all runways and taxiways can have");
+        buf_reset(&b);
+        ways(&b, apt, (int)SBX_APT_MAX_WAY_POINTS, 1000, 200.0, 200.0, 0);
+        T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, NULL, NULL), 0);
+        T_EQ_INT((long long)a.ns, 10);
+        buf_reset(&out);
+        T_EQ_INT(sbx_airport_write(&a, &out), 0);
+        T_CASE("one more, drawn in the editor");
+        T_EQ_INT(sbx_surface_insert(&a.s[0], 0, a.s[0].pt[1]), 0);
+        T_EQ_INT(sbx_airport_write(&a, &out), SBX_TOO_LARGE);
+        sbx_apt_free(&a);
+        T_CASE("and in a file");
+        buf_reset(&b);
+        ways(&b, apt, (int)SBX_APT_MAX_WAY_POINTS + 1, 1000, 200.0, 200.0, 0);
+        refused(buf_slice(&b), "more than 10000 points");
+        T_CASE("more of them where they cross");
+        buf_reset(&b);
+        ways(&b, apt, 300, 2, 20000.0, 200.0, 1); /* 75 by 75 */
+        refused(buf_slice(&b), "too many places");
+        T_CASE("all in one place");
+        buf_reset(&b);
+        ways(&b, apt, 9000, 1000, 0.5, 0.5, 1);
+        refused(buf_slice(&b), "too many places");
+    }
+    T_CASE("in a scenario");
+    buf_reset(&out);
+    buf_puts(&out, "{\"format\":\"openfsd scenario\",\"version\":1,\"airport\":");
+    buf_reset(&b);
+    ways(&b, 0, 9000, 1000, 0.5, 0.5, 1);
+    buf_put_slice(&out, buf_slice(&b));
+    buf_putc(&out, '}');
+    {
+        sbx_air s;
+        sbx_issues is;
+        sbx_issues_init(&is);
+        T_EQ_INT(sbx_scenario_read(buf_slice(&out), &s, &is, NULL), -1);
+        T_ASSERT(s.own_airport == NULL && s.n == 0 && is.n == 1 && is.v[0].code == SBX_I_TOO_MUCH);
+        sbx_issues_free(&is);
+    }
+    buf_free(&b);
+    buf_free(&out);
+}
+
 void suite_sbx_native(void)
 {
     test_fixtures();
@@ -761,6 +1035,10 @@ void suite_sbx_native(void)
     test_refused();
     test_unknown();
     test_details();
+    test_left_open();
+    test_found();
+    test_large();
     test_most_points();
     test_limits();
+    test_too_much();
 }

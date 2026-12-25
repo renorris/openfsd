@@ -19,8 +19,8 @@
 /* A file as UTF-8 text without a byte order mark: bytes that are not UTF-8 are
  * taken as Latin-1, control characters are blanks (not tabs and line ends).
  * malloc'd, NUL-terminated; *n its length. NULL with a reason
- * in issues: over SBX_FILE_MAX, a NUL in it (not text), or no memory. */
-char *sbxt_load(slice in, size_t *n, sbx_issues *issues);
+ * in issues: more than max bytes, a NUL in it (not text), or no memory. */
+char *sbxt_load(slice in, size_t max, size_t *n, sbx_issues *issues);
 
 /* Bytes of the UTF-8 character at s, 0 when there is none (RFC 3629). */
 size_t sbxt_char(slice s);
