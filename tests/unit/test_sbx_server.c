@@ -752,22 +752,6 @@ static int heard(ucl *t, int kind, const char *text)
     return 0;
 }
 
-/* 0 until the simulation can write a session down (sbx_sim_save). */
-static int can_save(void)
-{
-    sbx_sim_config c;
-    sbx_sim *s;
-    buf b;
-    int rc;
-    memset(&c, 0, sizeof c);
-    s = sbx_sim_new(&c);
-    buf_init(&b, V2_SBX_FILE_MAX);
-    rc = s != NULL && sbx_sim_save(s, &b) == 0;
-    buf_free(&b);
-    sbx_sim_free(s);
-    return rc;
-}
-
 /* Until so many sessions run: files come from the store on a worker's time. */
 static int sessions(sw *w, size_t n)
 {
@@ -946,11 +930,6 @@ static void test_session(void)
     T_EQ_INT(cmd(w, ins, "add i l j @101; add i l j 28r 10; un"), V2_SBX_R_OK);
     run(w, 500);
     snprintf(cs, sizeof cs, "%s", ac_at(ins, 0)->callsign);
-    if (!can_save()) {
-        T_EQ_INT(cmd(w, ins, "save exam 3"), V2_SBX_R_ERROR);
-        T_EQ_INT((long long)sbxc_get(ins->s)->nac, 2);
-        goto out;
-    }
     T_EQ_INT(cmd(w, ins, "save exam 3"), V2_SBX_R_OK);
     T_EQ_INT(cmd(w, ins, "close"), V2_SBX_R_OK);
     run(w, 1000);
@@ -1117,8 +1096,6 @@ static void test_text(void)
         T_ASSERT(strstr(line, ", res") != NULL);
     }
     T_CASE("sweatbox by text: save, close, resume, off");
-    if (!can_save())
-        goto rating;
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "save day one");
     T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:Saved as day one", line, sizeof line));
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "close");
@@ -1129,7 +1106,6 @@ static void test_text(void)
     f_text(w, &fi, "EIDW_I", "SWEATBOX", b);
     snprintf(b, sizeof b, "#TM%s:EIDW_I:%s ", cs, cs);
     T_ASSERT(f_expect(w, &fi, "#TM", line, sizeof line));
-rating:
     c_say(adm, id, 0, "sweatbox rating 11");
     run(w, 500);
     T_ASSERT(strstr(adm->texts, "Operators need rating 11 (SUP) or higher now") != NULL);
@@ -1287,7 +1263,7 @@ static void test_operators(void)
     run(w, 20000);
     T_EQ_INT((long long)w->v->sbx->nss, 0);
     T_EQ_INT(w->v->nvirtual, 1);
-    T_ASSERT(!can_save() || sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave") != NULL);
+    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave") != NULL);
     w_free(w);
 }
 
@@ -1573,8 +1549,6 @@ static void test_restart(void)
     snprintf(cs[0], sizeof cs[0], "EIN123");
     lat = sbxc_by_callsign(ins->s, "EIN123")->lat_e7;
     i = (int)sbxc_get(ins->s)->nac;
-    if (!can_save())
-        goto options;
     v2srv_drain(w->v, "restarting");
     run(w, 1500);
     T_EQ_INT(cmd(w, ins, "delall"), -1); /* nothing is obeyed any more */
@@ -1613,7 +1587,6 @@ static void test_restart(void)
     run(w, 1000);
     T_ASSERT(sbxc_get(adm->s)->state == SBXC_READY && sbxc_get(adm->s)->nsessions == 2);
 
-options:
     T_CASE("sweatbox: the options win over what is stored");
     w_stop(w);
     w->cfg.sweatbox = V2SRV_SBX_OFF;
