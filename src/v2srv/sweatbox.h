@@ -385,7 +385,7 @@ struct sb_job {              /* on a worker: it touches nothing else */
     sbx_issues issues;
     sbx_format fmt;
     int named;               /* places of a scenario that got their name */
-    sb_sess *made;           /* a saved session, as it was */
+    sb_sess *made;           /* a saved session, as it was; or with nothing but the airport to load */
     unsigned edge;
     uint64_t seed;           /* of sessions made on the worker */
     unsigned max_aircraft;

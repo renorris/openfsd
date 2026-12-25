@@ -74,8 +74,9 @@ typedef struct {
 int sbx_meets_find(const sbx_apt *a, int i, double reach, sbx_meets *out);
 void sbx_meets_free(sbx_meets *m);
 
-/* Middle of all points in a robust way (the median): one wrong point does not move it. */
-int sbx_apt_median(const sbx_apt *a, sbx_pt *out);
+/* Middle of all points in a robust way (the median): one wrong point does not
+ * move it. ways != 0: only of runways and taxiways. */
+int sbx_apt_median(const sbx_apt *a, int ways, sbx_pt *out);
 
 /* Leave out points that move the line by less than ft; those with keep[i] (may
  * be NULL) and the ends stay. drop[i] is set for the ones to leave out. 0 or -1. */

@@ -86,19 +86,21 @@ static int by_value(const void *pa, const void *pb)
     return *a < *b ? -1 : *a > *b;
 }
 
-int sbx_apt_median(const sbx_apt *a, sbx_pt *out)
+static int is_way(const sbx_surface *s);
+
+int sbx_apt_median(const sbx_apt *a, int ways, sbx_pt *out)
 {
     size_t i, k, n = 0, m = 0;
     double *v, lon0;
     for (i = 0; i < a->ns; i++)
-        n += a->s[i].npt;
+        n += !ways || is_way(&a->s[i]) ? a->s[i].npt : 0;
     if (n == 0 || (v = malloc(2u * n * sizeof *v)) == NULL)
         return -1;
-    for (i = 0; a->s[i].npt == 0; i++)
+    for (i = 0; a->s[i].npt == 0 || (ways && !is_way(&a->s[i])); i++)
         ;
     lon0 = a->s[i].pt[0].lon;
     for (i = 0; i < a->ns; i++) {
-        for (k = 0; k < a->s[i].npt; k++, m++) {
+        for (k = 0; k < a->s[i].npt && (!ways || is_way(&a->s[i])); k++, m++) {
             v[m] = a->s[i].pt[k].lat;
             v[n + m] = sbx_angle(0, a->s[i].pt[k].lon - lon0);
         }
@@ -322,7 +324,8 @@ int sbx_meets_find(const sbx_apt *a, int only, double reach, sbx_meets *m)
     memset(m, 0, sizeof *m);
     for (i = 0; i < a->ns; i++)
         n += is_way(&a->s[i]) ? a->s[i].npt : 0;
-    if (n == 0 || sbx_apt_median(a, &mid) != 0)
+    /* without the stands: the writer of a file tries this without them, too */
+    if (n == 0 || sbx_apt_median(a, 1, &mid) != 0)
         return n == 0 ? 0 : -1;
     sbx_plane_init(&m->pl, mid);
     m->ns = a->ns;
