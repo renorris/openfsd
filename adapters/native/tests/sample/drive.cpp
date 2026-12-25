@@ -879,6 +879,15 @@ static void own_dpi(void) // pictures and places in the window's own pixels
         set((HANDLE)(LONG_PTR)-4);
 }
 
+static bool on_screen(void)
+{
+    MONITORINFO m = {};
+    RECT r = {}, both;
+    m.cbSize = sizeof m;
+    GetWindowRect(win(), &r);
+    return GetMonitorInfoW(MonitorFromWindow(win(), MONITOR_DEFAULTTONEAREST), &m) && UnionRect(&both, &r, &m.rcWork) && EqualRect(&both, &m.rcWork);
+}
+
 DWORD WINAPI drive_run(void *arg)
 {
     D = (drive *)arg;
@@ -900,6 +909,7 @@ DWORD WINAPI drive_run(void *arg)
         fake(OA_SBX_READY);
         until(offered_now);
         say("it opens", open_window() && until([] { return rows() == 3; }));
+        say("all of it is on the screen", on_screen());
         if (strncmp(D->mode, "sweatbox-dialog", 15) != 0)
             picture("open");
         if (strcmp(D->mode, "sweatbox-fault") == 0) {

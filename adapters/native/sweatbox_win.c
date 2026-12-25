@@ -1632,6 +1632,15 @@ static void go_there(HWND h)
     } else {
         osw_smallest(W.dpi, W.text_h, &cw, &ch);
         (void)SetWindowPos(h, NULL, 0, 0, cw + px(120), ch + px(140), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (GetWindowRect(h, &r) && GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi)) {
+            p->x = r.left; /* where Windows puts it, but all of it on the screen */
+            p->y = r.top;
+            p->w = r.right - r.left;
+            p->h = r.bottom - r.top;
+            p->dpi = W.dpi;
+            osw_place_fit(p, mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
+            (void)SetWindowPos(h, NULL, p->x, p->y, p->w, p->h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 }
 

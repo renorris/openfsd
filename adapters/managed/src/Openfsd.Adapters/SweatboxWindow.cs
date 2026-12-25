@@ -1096,14 +1096,24 @@ namespace Openfsd.Adapters
         private void GoThere()
         {
             const uint still = 0x14; // SWP_NOZORDER | SWP_NOACTIVATE
-            if (place.W == 0)
+            var mi = new SbxNative.MONITORINFO { size = sizeof(SbxNative.MONITORINFO) };
+            if (place.W == 0) // the first time: where Windows puts it, but all of it on the screen
             {
                 var s = Smallest();
+                SbxNative.RECT at;
                 SbxNative.SetWindowPos(Handle, IntPtr.Zero, 0, 0, s.Width + Px(120), s.Height + Px(140), still | 2); // NOMOVE
+                if (!SbxNative.GetWindowRect(Handle, out at) || !SbxNative.GetMonitorInfoW(SbxNative.MonitorFromRect(ref at, 2), ref mi))
+                    return;
+                place.X = at.left;
+                place.Y = at.top;
+                place.W = at.right - at.left;
+                place.H = at.bottom - at.top;
+                place.Dpi = dpi;
+                place.Fit(mi.work.left, mi.work.top, mi.work.right, mi.work.bottom);
+                SbxNative.SetWindowPos(Handle, IntPtr.Zero, place.X, place.Y, place.W, place.H, still);
                 return;
             }
             var r = new SbxNative.RECT { left = place.X, top = place.Y, right = place.X + place.W, bottom = place.Y + place.H };
-            var mi = new SbxNative.MONITORINFO { size = sizeof(SbxNative.MONITORINFO) };
             if (!SbxNative.GetMonitorInfoW(SbxNative.MonitorFromRect(ref r, 2), ref mi)) // the nearest
                 return;
             // First there, so that the scaling is that monitor's.
