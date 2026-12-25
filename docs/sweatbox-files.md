@@ -202,7 +202,7 @@ An aircraft:
 
 | Member | | When it is missing |
 |---|---|---|
-| `callsign` | 2 to 10 letters, digits, `-` and `_` | the aircraft is left out |
+| `callsign` | 2 to 10 letters, digits, `-` and `_`, but not `SERVER`, `CLIENT` or `FP` | the aircraft is left out |
 | `at` | [where it is](#places) | the aircraft is left out |
 | `type` | ICAO's code | `C172`, with a warning |
 | `engine` | `piston`, `turboprop`, `jet` or `helicopter` | as the type has it. Needed only for a type openfsd does not know |
@@ -212,7 +212,7 @@ An aircraft:
 | `squawk` | four digits, in quotes | `1200` |
 | `transponder` | `normal` or `standby` | `standby` on a stand and at a position without an altitude, `normal` everywhere else |
 | `after` | seconds after the scenario was added until it appears. While the session is paused they do not pass | 0: it is there at once |
-| `do` | up to 16 [commands](sweatbox-commands.md) that it gets as soon as it is there, as an instructor would type them | none |
+| `do` | up to 16 [commands](sweatbox-commands.md) that it gets as soon as it is there, as an instructor would type them, also while the session is paused. If one is refused, the instructors get a notice | none |
 | `notes` | for the instructor, one line of up to 511 characters | none |
 
 ### Places
@@ -281,6 +281,9 @@ with the line. Then the whole is checked, and what is doubtful is a warning: the
   the field.
 - **Scenarios**: a callsign that is there twice, a stand or runway the airport does not have, two aircraft on one
   spot, one on the ground but not on any surface, speeds and altitudes that cannot be, commands that do not exist.
+
+An airport may have 20,000 points, and 20,000 places where taxiways and runways meet. The largest real ones have a tenth
+of that. No session takes one with more.
 
 ## TWRTrainer's files
 

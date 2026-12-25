@@ -7,11 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Length of the UTF-8 sequence at p (RFC 3629), 0 if it is not one. */
-static size_t seq_len(const unsigned char *p, size_t avail)
+size_t sbxt_char(slice s)
 {
-    unsigned char c = p[0], lo = 0x80, hi = 0xBF;
+    const unsigned char *p = (const unsigned char *)s.p;
+    unsigned char c, lo = 0x80, hi = 0xBF;
     size_t need, k;
+    if (s.n == 0)
+        return 0;
+    c = p[0];
     if (c < 0x80)
         return 1;
     need = c >= 0xC2 && c <= 0xDF ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
@@ -23,12 +26,35 @@ static size_t seq_len(const unsigned char *p, size_t avail)
         lo = 0x90;
     else if (c == 0xF4)
         hi = 0x8F;
-    if (need == 0 || avail < need || p[1] < lo || p[1] > hi)
+    if (need == 0 || s.n < need || p[1] < lo || p[1] > hi)
         return 0;
     for (k = 2; k < need; k++)
         if ((p[k] & 0xC0) != 0x80)
             return 0;
     return need;
+}
+
+int sbxt_is_text(slice s)
+{
+    while (s.n > 0) {
+        size_t k = sbxt_char(s);
+        char c = s.p[0];
+        if (k == 0 || (k == 1 && ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F)))
+            return 0;
+        s = slice_drop(s, k);
+    }
+    return 1;
+}
+
+void sbxt_mend(char *text, size_t cap)
+{
+    size_t n = strlen(text), k = n;
+    if (cap == 0 || n + 1u < cap)
+        return;
+    while (k > 0 && ((unsigned char)text[k - 1u] & 0xC0) == 0x80)
+        k--;
+    if (k > 0 && (unsigned char)text[k - 1u] >= 0xC0 && sbxt_char(slice_make(text + k - 1u, n - k + 1u)) == 0)
+        text[k - 1u] = '\0'; /* the last character begins there */
 }
 
 char *sbxt_load(slice in, size_t max, size_t *n, sbx_issues *issues)
@@ -54,7 +80,7 @@ char *sbxt_load(slice in, size_t max, size_t *n, sbx_issues *issues)
     }
     i = in.n >= 3 && memcmp(in.p, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;
     while (i < in.n) {
-        size_t k = seq_len(p + i, in.n - i);
+        size_t k = sbxt_char(slice_drop(in, i));
         if (k == 0) {
             out[o++] = (char)(0xC0 | (p[i] >> 6));
             out[o++] = (char)(0x80 | (p[i] & 0x3F));
