@@ -6,12 +6,13 @@
  * convention, a library. It knows nothing of the adapter; it writes what
  * its own functions return to the file --out names, and the tests compare.
  *
- *   sample.exe --out FILE [--mode MODE] [--font POINTS] [--dpi unaware|system|monitor]
+ *   sample.exe --out FILE [--mode MODE] [--font POINTS] [--dpi unaware|system|monitor] [--files DIR]
  *
  * Mode "dialog" opens its connect dialog twice and an about box, writes down
  * what is in them, and saves a picture of each beside FILE. --font makes the
  * dialogs larger the way a higher scaling does: all their measures follow
- * the font. */
+ * the font. Mode "sweatbox" and the like use the sweatbox's window (drive.h),
+ * and the client ends when that is done. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -19,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "drive.h"
 #include "lib.h"
 
 /* noipa: called as written, never a specialised copy */
@@ -27,7 +29,8 @@
 static FILE *out;
 static char mode[32] = "normal";
 static DWORD ui_thread;
-static int connected, received, ticks;
+static int connected, received;
+static volatile int ticks;
 static char out_path[MAX_PATH];
 static int font_points = 9;
 
@@ -493,20 +496,39 @@ static INT_PTR CALLBACK box(HWND h, UINT m, WPARAM, LPARAM)
 {
     if (m == WM_INITDIALOG)
         SetTimer(h, 1, 100, NULL);
-    if (m == WM_TIMER && (received || ++ticks > 100))
+    if (m == WM_TIMER && (received || (ticks = ticks + 1) > 100))
         EndDialog(h, 1);
     return m == WM_INITDIALOG;
 }
 
+static int sweatbox(void) { return strncmp(mode, "sweatbox", 8) == 0; }
+static char files[MAX_PATH] = ".";
+static void fail_now(void) { radio->tune(121500); }
+
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     static int said, hung;
+    static drive d;
     if (m == WM_KEYDOWN && w == VK_F5) { /* the user presses Connect */
         sample_dial("own.example", 6809);
         return 0;
     }
     if (m == WM_TIMER) {
-        ticks++;
+        ticks = ticks + 1;
+        if (sweatbox() && !d.done) {
+            if (d.main == NULL && connected) {
+                d.main = h;
+                d.out = out;
+                d.pictures = out_path;
+                d.mode = mode;
+                d.files = files;
+                d.ticks = &ticks;
+                d.fail = fail_now;
+                CloseHandle(CreateThread(NULL, 0, drive_run, &d, 0, NULL));
+            }
+            if (d.main != NULL || ticks < 600)
+                return 0;
+        }
         if (strcmp(mode, "fault-box") == 0) {
             if (ticks % 4 == 0)
                 close_box();
@@ -526,7 +548,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
             SetWindowTextA(h, back);
             write_title(h, "title_set_back");
         }
-        if (!said && (connected || ticks > 30)) {
+        if (!said && (connected || ticks > 30 || sweatbox())) {
             said = 1;
             say_line("say", radio->say("hello from the client"));
             if (strcmp(mode, "fault-race") == 0)
@@ -552,7 +574,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
             use_network("late");
             if (strcmp(mode, "terminate") == 0)
                 TerminateProcess(GetCurrentProcess(), 7);
-            if (strcmp(mode, "exitprocess") == 0)
+            if (strcmp(mode, "exitprocess") == 0 || strcmp(mode, "sweatbox-quit") == 0)
                 CloseHandle(CreateThread(NULL, 0, quitter, NULL, 0, NULL));
             else
                 DestroyWindow(h);
@@ -586,6 +608,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
             font_points = atoi(__argv[++i]);
         else if (strcmp(__argv[i], "--dpi") == 0)
             declare_dpi(__argv[++i]);
+        else if (strcmp(__argv[i], "--files") == 0)
+            snprintf(files, sizeof files, "%s", __argv[++i]);
         else if (strcmp(__argv[i], "--mode") == 0)
             snprintf(mode, sizeof mode, "%s", __argv[++i]);
     }
@@ -614,7 +638,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
     c.hInstance = inst;
     c.lpszClassName = L"sample";
     RegisterClassW(&c);
-    HWND h = CreateWindowW(L"sample", L"Sample Client", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, inst, NULL);
+    HMENU bar = NULL;
+    if (sweatbox()) {
+        HMENU file = CreatePopupMenu();
+        bar = CreateMenu();
+        AppendMenuW(file, MF_STRING, 1, L"E&xit");
+        AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"&File");
+    }
+    HWND h = CreateWindowW(L"sample", L"Sample Client", WS_OVERLAPPEDWINDOW, 0, 0, bar != NULL ? 400 : 200, bar != NULL ? 200 : 100, NULL,
+                           bar, inst, NULL);
     ShowWindow(h, SW_SHOWNA);
     SetTimer(h, 1, 50, NULL);
     while (GetMessageW(&m, NULL, 0, 0) > 0) {

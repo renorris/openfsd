@@ -1,0 +1,59 @@
+{
+  "format": "openfsd scenario",
+  "version": 1,
+  "title": "Morning departures",
+  "airport": "EIDW",
+  "briefing": ["Runway 28L for departures, 16 for traffic in the pattern.", "RYR45P asks for the full length."],
+  "aircraft": [
+    {"notes": "First wave"},
+    {
+      "callsign": "EIN123",
+      "type": "A320",
+      "at": {"stand": "200"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "EGLL", "altitude": 24000, "route": "NUGRA1A NUGRA L10 HON", "remarks": "/V/"},
+      "squawk": "2000"
+    },
+    {
+      "callsign": "RYR45P",
+      "type": "B738",
+      "at": {"stand": "103", "heading": 90},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "LEMD", "altitude": 36000, "route": "PESIT2B PESIT UN20"},
+      "squawk": "2000",
+      "notes": "pushed back"
+    },
+    {
+      "callsign": "EAI31K",
+      "type": "AT76",
+      "at": {"stand": "201"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "EGPH", "altitude": 16000},
+      "squawk": "2000",
+      "after": 120
+    },
+    {"notes": "Arrivals"},
+    {
+      "callsign": "BAW834",
+      "type": "A319",
+      "at": {"final": "28L", "distance": 8},
+      "plan": {"rules": "IFR", "from": "EGLL", "to": "EIDW", "altitude": 30000},
+      "squawk": "6312",
+      "after": 60
+    },
+    {
+      "callsign": "EIABC",
+      "type": "C172",
+      "at": {"radial": 340, "distance": 6.5, "altitude": 1500},
+      "plan": {"rules": "VFR", "from": "EIWT", "to": "EIDW", "altitude": 1500, "remarks": "/T/ student"},
+      "squawk": "7000",
+      "after": 300,
+      "do": ["ef 16", "tg"]
+    },
+    {"notes": "On taxiway M"},
+    {
+      "callsign": "EIDEF",
+      "type": "C172",
+      "at": {"position": [53.42606, -6.25883], "heading": 100},
+      "plan": {"rules": "VFR", "from": "EIDW", "to": "EIWT", "altitude": 1500},
+      "do": ["taxi m k 16"]
+    }
+  ]
+}

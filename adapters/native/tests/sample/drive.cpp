@@ -1,0 +1,647 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
+// TEST ONLY: a user at the sweatbox's window (drive.h). It presses by message what a user presses, reads
+// what the controls show, and takes pictures. With the stand-in library ("sweatbox...") every part of the
+// window is used; with the real one and a server ("sweatbox-server") a session is run from end to end.
+#include "drive.h"
+
+#include <commctrl.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <string>
+#include <vector>
+
+#include "sweatbox_view.h" // the numbers of the parts
+
+typedef std::string str;
+
+static drive *D;
+static DWORD worst_gap; // of the client's own thread, in ms
+
+// ---- looking ---------------------------------------------------------------
+
+static str utf8(const wchar_t *w)
+{
+    char t[8192] = "";
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, t, sizeof t, NULL, NULL);
+    return t;
+}
+
+static void say(const char *what, bool ok, const str &detail = "")
+{
+    str d = detail;
+    for (char &c : d)
+        if (c == '\r' || c == '\n')
+            c = '/';
+    fprintf(D->out, "sbx.%s=%d%s%s%s\n", what, ok, ok ? "" : " (", ok ? "" : d.c_str(), ok ? "" : ")");
+    fflush(D->out);
+}
+
+// Until it is so. The client's own thread is watched meanwhile.
+template <class F> static bool until(F f, DWORD ms = 5000)
+{
+    DWORD t0 = GetTickCount(), moved = t0;
+    int seen = *D->ticks;
+    for (;;) {
+        if (f())
+            return true;
+        DWORD now = GetTickCount();
+        if (*D->ticks != seen) {
+            seen = *D->ticks;
+            moved = now;
+        } else if (now - moved > worst_gap) {
+            worst_gap = now - moved;
+        }
+        if (now - t0 > ms)
+            return false;
+        Sleep(20);
+    }
+}
+
+struct finder {
+    const wchar_t *cls;
+    HWND owner, found;
+};
+static BOOL CALLBACK find_one(HWND h, LPARAM l)
+{
+    finder *f = (finder *)l;
+    wchar_t cls[64] = L"";
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    GetClassNameW(h, cls, 64);
+    if (pid == GetProcessId(GetCurrentProcess()) && wcscmp(cls, f->cls) == 0 && IsWindowVisible(h) &&
+        (f->owner == NULL || GetWindow(h, GW_OWNER) == f->owner))
+        f->found = h;
+    return f->found == NULL;
+}
+static HWND top(const wchar_t *cls, HWND owner = NULL)
+{
+    finder f = {cls, owner, NULL};
+    EnumWindows(find_one, (LPARAM)&f);
+    return f.found;
+}
+
+static HWND win(void) { return top(L"openfsd-sweatbox"); }
+static HWND part(int i) { return GetDlgItem(win(), OSW_ID + i); }
+static str text(HWND h)
+{
+    static wchar_t w[70000];
+    w[0] = L'\0';
+    SendMessageW(h, WM_GETTEXT, 70000, (LPARAM)w);
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    str s((size_t)(n > 0 ? n : 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, NULL, NULL);
+    s.resize(strlen(s.c_str()));
+    return s;
+}
+static str text(int p) { return text(part(p)); }
+static bool has(const str &s, const char *t) { return s.find(t) != str::npos; }
+static bool on(int p) { return IsWindowEnabled(part(p)) != 0; }
+static bool shown(int p) { return (GetWindowLongW(part(p), GWL_STYLE) & WS_VISIBLE) != 0; }
+
+static LRESULT list(UINT m, WPARAM w = 0, LPARAM l = 0) { return SendMessageW(part(OSW_LIST), m, w, l); }
+static int rows(void) { return (int)list(LVM_GETITEMCOUNT); }
+static str cell(int row, int col)
+{
+    wchar_t w[200] = L"";
+    LVITEMW i = {};
+    i.iSubItem = col;
+    i.pszText = w;
+    i.cchTextMax = 200;
+    list(LVM_GETITEMTEXTW, (WPARAM)row, (LPARAM)&i);
+    return utf8(w);
+}
+static int row_of(const char *cs)
+{
+    for (int i = 0; i < rows(); i++)
+        if (cell(i, OSW_C_CALLSIGN) == cs)
+            return i;
+    return -1;
+}
+static int selected(void) { return (int)list(LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED); }
+
+static str combo(int p, int i)
+{
+    wchar_t w[300] = L"";
+    if (i >= 0 && SendMessageW(part(p), CB_GETLBTEXTLEN, (WPARAM)i, 0) < 300)
+        SendMessageW(part(p), CB_GETLBTEXT, (WPARAM)i, (LPARAM)w);
+    return utf8(w);
+}
+static str chosen(int p) { return combo(p, (int)SendMessageW(part(p), CB_GETCURSEL, 0, 0)); }
+static int entries(int p) { return (int)SendMessageW(part(p), CB_GETCOUNT, 0, 0); }
+
+// ---- doing -----------------------------------------------------------------
+
+static bool press(int p, DWORD ms = 4000)
+{
+    if (!until([&] { return part(p) != NULL && on(p) && shown(p); }, ms))
+        return false;
+    PostMessageW(win(), WM_COMMAND, MAKEWPARAM(OSW_ID + p, BN_CLICKED), (LPARAM)part(p));
+    return true;
+}
+static bool action(const char *label)
+{
+    int at = -1;
+    until([&] {
+        for (int i = 0; i < OSW_ACTIONS && at < 0; i++)
+            if (shown(OSW_ACTION + i) && on(OSW_ACTION + i) && has(text(OSW_ACTION + i), label))
+                at = OSW_ACTION + i;
+        return at >= 0;
+    }, 3000);
+    return at >= 0 && press(at);
+}
+static void select(int row)
+{
+    LVITEMW v = {};
+    v.stateMask = v.state = LVIS_SELECTED | LVIS_FOCUSED;
+    list(LVM_SETITEMSTATE, (WPARAM)row, (LPARAM)&v);
+}
+static void key(WPARAM vk) { PostMessageW(part(OSW_LINE), WM_KEYDOWN, vk, 1); }
+static void type(const char *s)
+{
+    for (; *s != '\0'; s++)
+        PostMessageW(part(OSW_LINE), WM_CHAR, (WPARAM)(unsigned char)*s, 1);
+}
+static bool command(const char *s, const char *answer = NULL, DWORD ms = 5000)
+{
+    size_t before = text(OSW_LOG).size();
+    if (!until([] { return on(OSW_LINE); }))
+        return false;
+    SendMessageA(part(OSW_LINE), WM_SETTEXT, 0, (LPARAM) "");
+    type(s);
+    if (!until([&] { return text(OSW_LINE) == s; }, 2000))
+        return false;
+    key(VK_RETURN);
+    return until([&] {
+        str t = text(OSW_LOG);
+        size_t from = before < t.size() ? before : 0;
+        return text(OSW_LINE).empty() && t.find(answer != NULL ? answer : s, from) != str::npos;
+    }, ms);
+}
+static void open_from(UINT message)
+{
+    PostMessageW(D->main, message, 0x6FB0, 0);
+}
+static bool open_window(void)
+{
+    open_from(WM_SYSCOMMAND);
+    return until([] { return win() != NULL && part(OSW_HINT) != NULL && IsWindowVisible(win()); });
+}
+static bool close_window(void)
+{
+    PostMessageW(win(), WM_CLOSE, 0, 0);
+    return until([] { return win() == NULL; });
+}
+
+// The entry's place in a menu, or -1.
+static int entry(HMENU m)
+{
+    for (int i = 0; m != NULL && i < GetMenuItemCount(m); i++) {
+        wchar_t w[80] = L"";
+        GetMenuStringW(m, (UINT)i, w, 80, MF_BYPOSITION);
+        if (wcscmp(w, L"openfsd sweatbox...") == 0)
+            return i;
+    }
+    return -1;
+}
+static HMENU system_menu(void) { return GetSystemMenu(D->main, FALSE); }
+static HMENU bar(void) { return GetMenu(D->main); }
+
+static void picture(const char *name)
+{
+    HWND h = win();
+    RECT r = {};
+    char path[2 * MAX_PATH];
+    BITMAPINFOHEADER b = {};
+    BITMAPFILEHEADER f = {};
+    void *bits = NULL;
+    if (h == NULL || !GetWindowRect(h, &r))
+        return;
+    b.biSize = sizeof b;
+    b.biWidth = r.right - r.left;
+    b.biHeight = r.bottom - r.top;
+    b.biPlanes = 1;
+    b.biBitCount = 32;
+    b.biSizeImage = (DWORD)(b.biWidth * b.biHeight * 4);
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm = CreateDIBSection(dc, (BITMAPINFO *)&b, DIB_RGB_COLORS, &bits, NULL, 0);
+    HGDIOBJ old = SelectObject(dc, bm);
+    PrintWindow(h, dc, 2 /* PW_RENDERFULLCONTENT */);
+    GdiFlush();
+    f.bfType = 0x4d42;
+    f.bfOffBits = sizeof f + sizeof b;
+    f.bfSize = f.bfOffBits + b.biSizeImage;
+    snprintf(path, sizeof path, "%s.%s.bmp", D->pictures, name);
+    if (FILE *o = fopen(path, "wb")) {
+        fwrite(&f, sizeof f, 1, o);
+        fwrite(&b, sizeof b, 1, o);
+        fwrite(bits, b.biSizeImage, 1, o);
+        fclose(o);
+    }
+    SelectObject(dc, old);
+    DeleteObject(bm);
+    DeleteDC(dc);
+}
+
+// The first field to write in that is to be seen, as deep as it may be.
+static BOOL CALLBACK find_edit(HWND h, LPARAM l)
+{
+    wchar_t cls[32] = L"";
+    GetClassNameW(h, cls, 32);
+    if (wcscmp(cls, L"Edit") != 0 || !IsWindowVisible(h))
+        return TRUE;
+    GetClassNameW(GetParent(h), cls, 32);
+    if (wcscmp(cls, L"ComboBox") != 0)
+        return TRUE;
+    *(HWND *)l = h;
+    return FALSE;
+}
+// A file in the system's dialog.
+static bool answer_file(const str &path)
+{
+    HWND d = NULL, e = NULL;
+    if (!until([&] {
+            d = top(L"#32770", win());
+            if (d != NULL)
+                EnumChildWindows(d, find_edit, (LPARAM)&e);
+            return e != NULL;
+        }, 20000))
+        return false;
+    Sleep(700); // it fills its field itself first
+    SendMessageA(e, WM_SETTEXT, 0, (LPARAM)path.c_str());
+    PostMessageW(d, WM_COMMAND, IDOK, 0);
+    return until([&] { return !IsWindow(d) || !IsWindowVisible(d); }, 10000);
+}
+// A question, with yes or no.
+static bool answer(int id, str *said = NULL)
+{
+    HWND d = NULL;
+    if (!until([&] { return (d = top(L"#32770", win())) != NULL && GetDlgItem(d, id) != NULL; }))
+        return false;
+    if (said != NULL)
+        *said = text(GetDlgItem(d, 0xffff));
+    PostMessageW(d, WM_COMMAND, (WPARAM)id, 0);
+    return until([&] { return !IsWindow(d); });
+}
+
+static str write_file(const char *name, const char *begins, size_t n)
+{
+    str path = str(D->pictures) + "." + name;
+    if (FILE *f = fopen(path.c_str(), "wb")) {
+        fwrite(begins, 1, strlen(begins), f);
+        for (size_t i = strlen(begins); i < n; i++)
+            fputc(i % 64 == 63 ? '\n' : 'x', f);
+        fclose(f);
+    }
+    return path;
+}
+
+static bool exists(const str &path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+// Parts overlap, or are outside: what the layout promises, on the real window.
+static bool tidy(str *why)
+{
+    std::vector<RECT> r;
+    std::vector<int> id;
+    RECT c;
+    GetClientRect(win(), &c);
+    for (int i = 0; i < OSW_PARTS; i++) {
+        RECT x, both;
+        if (!shown(i))
+            continue;
+        GetWindowRect(part(i), &x);
+        MapWindowPoints(NULL, win(), (POINT *)&x, 2);
+        if (x.left < 0 || x.top < 0 || x.right > c.right || x.bottom > c.bottom) {
+            *why = "part " + std::to_string(i) + " is outside";
+            return false;
+        }
+        for (size_t k = 0; k < r.size(); k++)
+            if (IntersectRect(&both, &r[k], &x)) {
+                *why = "parts " + std::to_string(id[k]) + " and " + std::to_string(i) + " overlap";
+                return false;
+            }
+        r.push_back(x);
+        id.push_back(i);
+    }
+    return true;
+}
+
+// ---- with the stand-in library ----------------------------------------------
+
+static void fake(int state)
+{
+    void (*f)(int);
+    FARPROC p = GetProcAddress(GetModuleHandleW(L"openfsd_adapter.dll"), "fake_sweatbox");
+    memcpy(&f, &p, sizeof f);
+    if (f != NULL)
+        f(state);
+}
+
+static void offered(void)
+{
+    say("no entry without a sweatbox", !until([] { return entry(system_menu()) >= 0 || entry(bar()) >= 0; }, 2500));
+    open_from(WM_SYSCOMMAND); // nor does its number do anything
+    say("no window without a sweatbox", !until([] { return win() != NULL; }, 700));
+    fake(OA_SBX_OFF);
+    say("an entry in the system menu", until([] { return entry(system_menu()) >= 0; }));
+    say("an entry in the menu bar", until([] { return entry(bar()) >= 0; }));
+    int at = entry(system_menu()), n = GetMenuItemCount(system_menu());
+    say("close stays the last entry", at >= 0 && GetMenuItemID(system_menu(), n - 1) == SC_CLOSE);
+    Sleep(2200);
+    say("one entry only", n == GetMenuItemCount(system_menu()));
+}
+
+static void switching(void)
+{
+    say("it opens", open_window(), "no window");
+    say("on a thread of its own", GetWindowThreadProcessId(win(), NULL) != GetWindowThreadProcessId(D->main, NULL));
+    say("without an owner", GetWindow(win(), GW_OWNER) == NULL);
+    say("it is off", until([] { return has(text(OSW_SWITCH), "Turn on"); }), text(OSW_STATUS));
+    say("nothing to press while it is off", !on(OSW_NEW) && !on(OSW_LINE) && !on(OSW_AIRPORT_UPLOAD) && on(OSW_SWITCH));
+    picture("1-off");
+    say("the administrator turns it on", press(OSW_SWITCH) && until([] { return rows() == 3; }), text(OSW_STATUS));
+    say("and may turn it off", until([] { return has(text(OSW_SWITCH), "Turn off"); }));
+    say("the session is chosen", until([] { return has(chosen(OSW_SESSION), "Fake class"); }), chosen(OSW_SESSION));
+    say("the files are there", until([] { return has(chosen(OSW_AIRPORT), "EIDW Dublin") && has(chosen(OSW_SCENARIO), "Morning") &&
+                                                 has(chosen(OSW_SAVED), "Before lunch"); }), chosen(OSW_AIRPORT));
+    say("the conversation is there", until([] { return has(text(OSW_LOG), "BAW456: Dublin Tower, final 28L"); }), text(OSW_LOG));
+}
+
+static void aircraft(void)
+{
+    str why;
+    say("sorted by callsign", cell(0, 0) == "BAW456" && cell(1, 0) == "EIN123" && cell(2, 0) == "RYR9", cell(0, 0) + cell(1, 0));
+    say("status and instruction", cell(1, OSW_C_STATUS) == "Holding short of 28L" && cell(1, OSW_C_TODO) == "Taxi to 28L via B", cell(1, 2));
+    select(row_of("EIN123"));
+    say("the one that is chosen", until([] { return has(text(OSW_CHOSEN), "EIN123") && has(text(OSW_LINE_LABEL), "EIN123"); }), text(OSW_CHOSEN));
+    say("its actions are buttons", until([] { return shown(OSW_ACTION) && text(OSW_ACTION) == "Take off" && on(OSW_ACTION); }), text(OSW_ACTION));
+    say("tidy", tidy(&why), why);
+    picture("2-chosen");
+    say("a button gives its command", action("Take off") && until([] { return has(text(OSW_LOG), "> EIN123, cto"); }), text(OSW_LOG));
+    say("one with a gap begins the line", action("Heading") && until([] { return text(OSW_LINE) == "fh "; }), text(OSW_LINE));
+    select(row_of("RYR9"));
+    say("other actions for another one", until([] { return text(OSW_ACTION) == "Taxi..." && !shown(OSW_ACTION + 2); }), text(OSW_ACTION));
+
+    NMLISTVIEW click = {};
+    click.hdr.hwndFrom = part(OSW_LIST);
+    click.hdr.idFrom = OSW_ID + OSW_LIST;
+    click.hdr.code = (UINT)LVN_COLUMNCLICK;
+    SendMessageW(win(), WM_NOTIFY, click.hdr.idFrom, (LPARAM)&click);
+    say("a click on a heading turns it round", cell(0, 0) == "RYR9" && cell(2, 0) == "BAW456", cell(0, 0));
+    say("the same one stays chosen", selected() == row_of("RYR9"), std::to_string(selected()));
+    click.iSubItem = OSW_C_STATUS;
+    SendMessageW(win(), WM_NOTIFY, click.hdr.idFrom, (LPARAM)&click);
+    say("by status, from the stand to the sky", cell(0, 0) == "RYR9", cell(0, 0));
+    click.iSubItem = OSW_C_CALLSIGN;
+    SendMessageW(win(), WM_NOTIFY, click.hdr.idFrom, (LPARAM)&click);
+}
+
+static void crowd(void)
+{
+    select(row_of("EIN123"));
+    say("200 aircraft", command("crowd") && until([] { return rows() == 200; }), std::to_string(rows()));
+    say("still the one that was chosen", selected() == row_of("EIN123") && has(text(OSW_CHOSEN), "EIN123"));
+    list(LVM_ENSUREVISIBLE, 150, FALSE);
+    int at = (int)list(LVM_GETTOPINDEX);
+    str first = cell(at, 0);
+    select(at + 2);
+    str second = cell(at + 2, 0);
+    until([] { return has(text(OSW_CHOSEN), "TST"); });
+    say("one of them goes", action("Delete") && answer(IDYES) && until([] { return rows() == 199; }), std::to_string(rows()));
+    say("the list stays where it was", cell((int)list(LVM_GETTOPINDEX), 0) == first, first + " " + cell((int)list(LVM_GETTOPINDEX), 0));
+    say("nothing is chosen in its stead", selected() == -1 && row_of(second.c_str()) == -1, std::to_string(selected()));
+    Sleep(1500); // rows change all the time
+    say("and it still stays", cell((int)list(LVM_GETTOPINDEX), 0) == first, cell((int)list(LVM_GETTOPINDEX), 0));
+    picture("3-crowd");
+}
+
+static void writing(void)
+{
+    HWND box = GetDlgItem(win(), OSW_ID + OSW_PARTS);
+    select(row_of("EIN123"));
+    SendMessageA(part(OSW_LINE), WM_SETTEXT, 0, (LPARAM) "");
+    type("t");
+    say("completions", until([&] { return IsWindowVisible(box) && SendMessageW(box, LB_GETCOUNT, 0, 0) == 2; }));
+    picture("4-completion");
+    key(VK_TAB);
+    say("the tab key takes one", until([] { return text(OSW_LINE) == "taxi "; }), text(OSW_LINE));
+    say("then the parameters are said", until([&] { return !IsWindowVisible(box) && has(text(OSW_HINT), "taxiways"); }), text(OSW_HINT));
+    type("b a");
+    key(VK_RETURN);
+    say("enter sends it to the one that is chosen", until([] { return has(text(OSW_LOG), "> EIN123, taxi b a") && text(OSW_LINE).empty(); }), text(OSW_LINE));
+    say("a session command goes to the session", command("p", "> p"));
+    say("paused", until([] { return has(text(OSW_PAUSE), "Go on"); }), text(OSW_PAUSE));
+    say("go on", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), "Pause"); }), text(OSW_PAUSE));
+    key(VK_UP);
+    say("the last line comes back", until([] { return text(OSW_LINE) == "p"; }), text(OSW_LINE));
+    key(VK_UP);
+    say("and the one before", until([] { return text(OSW_LINE) == "taxi b a"; }), text(OSW_LINE));
+    key(VK_ESCAPE);
+    say("escape empties it", until([] { return text(OSW_LINE).empty(); }), text(OSW_LINE));
+    say("an error is said", command("nonsense", "Error: nonsense: there is no such command"), text(OSW_LOG));
+}
+
+static void upload(int part_no, const str &path, const char *what)
+{
+    int before = *D->ticks;
+    say((str("the dialog opens: ") + what).c_str(), press(part_no) && answer_file(path));
+    say((str("the client goes on under it: ") + what).c_str(), *D->ticks > before + 5, std::to_string(*D->ticks - before));
+}
+
+static void files(void)
+{
+    wchar_t dir[MAX_PATH], dir2[MAX_PATH];
+    str why;
+    GetCurrentDirectoryW(MAX_PATH, dir);
+    upload(OSW_AIRPORT_UPLOAD, write_file("EIDW east.apt", "good\n", 40000), "an airport");
+    say("how far it is", until([] { return shown(OSW_FILE_TEXT) && has(text(OSW_FILE_TEXT), "EIDW east"); }), text(OSW_FILE_TEXT));
+    say("tidy with a file", tidy(&why), why);
+    picture("5-file");
+    say("it is chosen once it is there", until([] { return has(chosen(OSW_AIRPORT), "EIDW east"); }), chosen(OSW_AIRPORT));
+    upload(OSW_SCENARIO_UPLOAD, write_file("Bad day.air", "bad\n", 3000), "a scenario with problems");
+    say("its problems are in the conversation", until([] { return has(text(OSW_LOG), "Line 9: a taxiway needs two points"); }), text(OSW_LOG));
+    say("and it is not in the list", entries(OSW_SCENARIO) == 1 && until([] { return has(text(OSW_FILE_TEXT), "not stored"); }), text(OSW_FILE_TEXT));
+    picture("6-problems");
+    upload(OSW_SCENARIO_UPLOAD, write_file("Long.scenario.json", "good\n", 900000), "one to give up");
+    say("it can be given up", press(OSW_FILE_CANCEL, 1000) && until([] { return has(text(OSW_LOG), "Cancelled"); }), text(OSW_FILE_TEXT));
+    upload(OSW_SCENARIO_UPLOAD, write_file("Huge.air", "good\n", 1100000), "one that is too large");
+    say("too large is said", answer(IDOK, &why) && has(why, "1 MB"), why);
+    upload(OSW_SCENARIO_UPLOAD, write_file("Wrong.apt", "good\n", 100), "an airport for a scenario");
+    say("the wrong kind is said", answer(IDOK, &why) && has(why, "is an airport"), why);
+    GetCurrentDirectoryW(MAX_PATH, dir2);
+    say("the client's folder is as it was", wcscmp(dir, dir2) == 0, utf8(dir2));
+
+    // the little menu: the first entry fetches the file
+    str to = str(D->pictures) + ".fetched.airport.json";
+    DeleteFileA(to.c_str());
+    say("the menu of a file", press(OSW_AIRPORT_MORE) && until([] { return top(L"#32768") != NULL; }));
+    PostMessageW(win(), WM_KEYDOWN, VK_DOWN, 1);
+    PostMessageW(win(), WM_KEYDOWN, VK_RETURN, 1);
+    say("a file is saved on this computer", answer_file(to) && until([&] { return exists(to); }), to);
+}
+
+static void sizes(void)
+{
+    static const int dpis[] = {96, 120, 144, 168, 192};
+    str why;
+    RECT was;
+    GetWindowRect(win(), &was);
+    int real = 96;
+    UINT(WINAPI * get)(HWND);
+    FARPROC p = GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+    memcpy(&get, &p, sizeof get);
+    if (get != NULL)
+        real = (int)get(win());
+    say("it has the monitor's size, not the client's", get == NULL || real == GetDeviceCaps(GetDC(NULL), LOGPIXELSX), std::to_string(real));
+    for (int dpi : dpis) { // as if it came to a monitor with that scaling, at its smallest
+        char name[40];
+        RECT r = {20, 20, 20 + 100, 20 + 100};
+        SendMessageW(win(), WM_DPICHANGED, MAKEWPARAM(dpi, dpi), (LPARAM)&r);
+        Sleep(300);
+        snprintf(name, sizeof name, "tidy at %d dpi", dpi);
+        say(name, tidy(&why), why);
+        snprintf(name, sizeof name, "7-dpi-%d", dpi);
+        picture(name);
+    }
+    SendMessageW(win(), WM_DPICHANGED, MAKEWPARAM(real, real), (LPARAM)&was);
+    RECT now;
+    GetWindowRect(win(), &now);
+    say("and back", EqualRect(&was, &now));
+}
+
+static void again(void)
+{
+    RECT was, now;
+    press(OSW_ON_TOP);
+    SendMessageW(part(OSW_ON_TOP), BM_SETCHECK, BST_CHECKED, 0);
+    press(OSW_ON_TOP);
+    until([] { return (GetWindowLongW(win(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; });
+    SetWindowPos(win(), NULL, 60, 40, 940, 760, SWP_NOZORDER | SWP_NOACTIVATE);
+    GetWindowRect(win(), &was);
+    say("it closes", close_window());
+    open_from(WM_COMMAND);
+    say("the menu bar opens it too", until([] { return win() != NULL && part(OSW_HINT) != NULL; }));
+    until([&] { return GetWindowRect(win(), &now) && EqualRect(&was, &now); }, 2000);
+    say("where it was", EqualRect(&was, &now), std::to_string(now.left) + " " + std::to_string(now.top) + " " + std::to_string(now.right));
+    say("on top as before", until([] { return (GetWindowLongW(win(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }));
+    HWND h = win();
+    open_window();
+    say("a second time it is the same window", win() == h);
+    until([] { return rows() > 0; });
+    int seen = (int)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), users = (int)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    for (int i = 0; i < 8; i++) {
+        close_window();
+        Sleep(150);
+        open_window();
+        until([] { return rows() > 0; });
+    }
+    int g = (int)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), u = (int)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    say("nothing is left behind", g <= seen + 6 && u <= users + 6, std::to_string(seen) + ">" + std::to_string(g) + " " + std::to_string(users) + ">" + std::to_string(u));
+}
+
+static void turned_off(void)
+{
+    str said;
+    say("off is asked first", press(OSW_SWITCH) && answer(IDNO, &said) && has(said, "for everyone"), said);
+    say("no is no", rows() > 0 && !until([] { return has(text(OSW_SWITCH), "Turn on"); }, 800));
+    say("yes is yes", press(OSW_SWITCH) && answer(IDYES) && until([] { return has(text(OSW_SWITCH), "Turn on") && rows() == 0; }), text(OSW_STATUS));
+    say("the entry stays for the administrator", entry(system_menu()) >= 0);
+    fake(OA_SBX_UNSUPPORTED);
+    say("another server has none: the entries go", until([] { return entry(system_menu()) < 0 && entry(bar()) < 0; }, 3000));
+}
+
+// ---- with a server -----------------------------------------------------------
+
+static bool file_there(int upload_part, int list_part, const char *file, const char *name)
+{
+    if (!press(upload_part) || !answer_file(str(D->files) + "\\" + file))
+        return false;
+    HWND d = NULL; // from an earlier run
+    if (until([&] { return (d = top(L"#32770", win())) != NULL || has(text(OSW_FILE_TEXT), "Sending"); }, 1500) && d != NULL)
+        answer(IDYES);
+    return until([&] { return has(text(OSW_FILE_TEXT), "is on the server") && has(chosen(list_part), name); }, 20000);
+}
+
+static void server(void)
+{
+    say("an entry once it is online", until([] { return entry(system_menu()) >= 0; }, 20000));
+    say("it opens", open_window(), "no window");
+    if (until([] { return has(text(OSW_SWITCH), "Turn on") && on(OSW_SWITCH); }, 3000))
+        press(OSW_SWITCH);
+    say("it is on", until([] { return on(OSW_NEW); }, 10000), text(OSW_STATUS));
+    picture("1-on");
+    say("a new session", press(OSW_NEW) && until([] { return on(OSW_PAUSE) && on(OSW_CLOSE); }, 10000), text(OSW_LOG));
+    say("an airport goes there", file_there(OSW_AIRPORT_UPLOAD, OSW_AIRPORT, "EIDW.apt", "EIDW"), text(OSW_FILE_TEXT) + " " + text(OSW_LOG));
+    say("it is loaded", press(OSW_AIRPORT_LOAD) && until([] { return on(OSW_SCENARIO_UPLOAD) && has(chosen(OSW_SESSION), "EIDW"); }, 10000), text(OSW_LOG));
+    say("a scenario goes there", file_there(OSW_SCENARIO_UPLOAD, OSW_SCENARIO, "EIDW.air", "EIDW"), text(OSW_FILE_TEXT) + " " + text(OSW_LOG));
+    say("its aircraft come", press(OSW_SCENARIO_LOAD) && until([] { return rows() > 0; }, 15000), text(OSW_LOG));
+    Sleep(1500);
+    picture("2-loaded");
+    select(0);
+    say("an aircraft has actions", until([] { return shown(OSW_ACTION) && on(OSW_ACTION); }), text(OSW_CHOSEN));
+    picture("3-chosen");
+    say("paused", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), "Go on"); }, 5000), text(OSW_LOG));
+    say("go on", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), "Pause"); }, 5000), text(OSW_LOG));
+    say("help is answered", command("help taxi", "taxi", 5000), text(OSW_LOG));
+    say("nonsense is refused", command("qwertz", "Error", 5000), text(OSW_LOG));
+    say("saved", command("save Runner") && until([] { return has(chosen(OSW_SAVED), "Runner"); }, 10000), text(OSW_LOG));
+    picture("4-saved");
+    int n = rows();
+    say("an aircraft goes", action("Delete") && answer(IDYES) && until([&] { return rows() == n - 1; }, 5000), std::to_string(rows()));
+    say("the saved session comes back", press(OSW_SAVED_LOAD) && until([&] { return rows() == n; }, 15000), std::to_string(rows()));
+    say("closed", press(OSW_CLOSE) && answer(IDYES) && until([] { return rows() == 0 && !on(OSW_CLOSE); }, 10000), text(OSW_LOG));
+    picture("5-closed");
+}
+
+// ---- all of it ---------------------------------------------------------------
+
+static void own_dpi(void) // pictures and places in the window's own pixels
+{
+    HANDLE(WINAPI * set)(HANDLE);
+    FARPROC p = GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext");
+    memcpy(&set, &p, sizeof set);
+    if (set != NULL)
+        set((HANDLE)(LONG_PTR)-4);
+}
+
+DWORD WINAPI drive_run(void *arg)
+{
+    D = (drive *)arg;
+    own_dpi();
+    if (strcmp(D->mode, "sweatbox") == 0) {
+        offered();
+        switching();
+        aircraft();
+        writing();
+        crowd();
+        files();
+        sizes();
+        again();
+        turned_off();
+        say("the client's own thread was never held up", worst_gap < 700, std::to_string(worst_gap) + " ms");
+    } else if (strcmp(D->mode, "sweatbox-server") == 0) {
+        server();
+    } else { // it is open when something else happens
+        fake(OA_SBX_READY);
+        until([] { return entry(system_menu()) >= 0; });
+        say("it opens", open_window() && until([] { return rows() == 3; }));
+        picture("open");
+        if (strcmp(D->mode, "sweatbox-fault") == 0) {
+            D->fail();
+            say("the adapter fails: it closes", until([] { return win() == NULL; }, 2000));
+            say("and the entries go", until([] { return entry(system_menu()) < 0 && entry(bar()) < 0; }, 4000));
+        } else if (strcmp(D->mode, "sweatbox-dialog") == 0) {
+            say("a file dialog is open when the client ends", press(OSW_AIRPORT_UPLOAD) && until([] { return top(L"#32770", win()) != NULL; }, 20000));
+            Sleep(500);
+        } else if (strcmp(D->mode, "sweatbox-question") == 0) {
+            say("a question is open when the client ends", press(OSW_CLOSE) && until([] { return top(L"#32770", win()) != NULL; }));
+        } else {
+            command("crowd"); // the client ends while it is busy
+        }
+    }
+    InterlockedExchange(&D->done, 1);
+    return 0;
+}

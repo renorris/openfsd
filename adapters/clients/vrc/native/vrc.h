@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "client.h"
+#include "sweatbox.h"
 
 /* ---- the client's own types ---------------------------------------------- */
 
