@@ -880,6 +880,7 @@ void edk_begin(edk *k, const sbw_frame *f)
     k->left = 0;
     k->mute.used = 0;
     k->norder = 0;
+    k->unsaid = 0;
     k->bubble_now = 0;
     k->tip_seen = 0;
     k->about = 0;
@@ -954,6 +955,22 @@ double edk_next(const edk *k, double now)
 
 /* ---- what is clicked ------------------------------------------------------------------------ */
 
+/* What is off says why, on hover and when it is clicked all the same. */
+static void off(edk *k, struct nk_rect r, const char *tip)
+{
+    if (tip == NULL || tip[0] == '\0')
+        k->unsaid++;
+    else if (edk_pressed(k, r))
+        gw_copy(k->grey, sizeof k->grey, tip);
+}
+
+const char *edk_grey(edk *k, char out[EDK_WHY])
+{
+    gw_copy(out, EDK_WHY, k->grey);
+    k->grey[0] = '\0';
+    return out;
+}
+
 int edk_icon_button(edk *k, struct nk_rect r, int icon, int enabled, const char *tip)
 {
     int hit = edk_button(k, r, "", EDK_QUIET, enabled, tip);
@@ -988,6 +1005,8 @@ int edk_button(edk *k, struct nk_rect r, const char *label, int look, int enable
           : look == EDK_DANGER && enabled ? gw_button_danger(ctx, z)
           : look == EDK_QUIET ? (gw_button_flat(ctx, z, GW_FAINT), 0) : gw_button(ctx, z, enabled);
     ctx->style.button = was;
+    if (!enabled)
+        off(k, r, tip);
     edk_tip(k, r, tip);
     return hit;
 }
@@ -1036,6 +1055,8 @@ int edk_drop_button(edk *k, struct nk_rect r, const char *label, int look, int e
     edk_label(k, nk_rect(r.x + 10.0f, r.y, r.w - 32.0f, r.h), label, k->f.f->ui, c, 0);
     nk_stroke_line(k->cv, x - 4.0f, y - 2.0f, x, y + 2.0f, 1.5f, GW_DIM);
     nk_stroke_line(k->cv, x, y + 2.0f, x + 4.0f, y - 2.0f, 1.5f, GW_DIM);
+    if (!enabled)
+        off(k, r, tip);
     edk_tip(k, r, tip);
     return hit;
 }

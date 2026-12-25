@@ -874,12 +874,15 @@ void air_do(airtab *t, int what, struct nk_rect at)
             t->reveal = 1;
         }
         break;
+    case AM_HIDE: air_column(t, t->menu_col, 0); break;
     case AM_CENTRE:
         if (!t->at_new)
             air_see(t, e->cur, 1);
         break;
     default:
-        if (what >= AM_FIX && what < AM_FIX + t->menu_issues) {
+        if (what >= AM_SHOW)
+            air_column(t, what - AM_SHOW, 1);
+        else if (what >= AM_FIX && what < AM_FIX + t->menu_issues) {
             aed_check(e);
             if (aed_fix(e, &t->menu_issue[what - AM_FIX]) < 0)
                 air_refuse(t, at, "That problem is gone already, or it cannot be fixed this way.");
@@ -1458,7 +1461,6 @@ static void panel_many(airtab *t)
         if (aed_take(&t->e, &t->made, t->g_heading) == 0) {
             t->at_new = 0;
             t->reveal = 1;
-            t->fit = g->kind == AED_G_DEPARTURES ? t->fit : 2;
             t->g.seed++;
             count_words(z, sizeof z, (long)n, " aircraft added.", " aircraft added.");
             sbw_say(t->w, SBW_GOOD, z);
@@ -1785,6 +1787,7 @@ static void keys(airtab *t)
 
 static void frame(void *p, const sbw_frame *f)
 {
+    char grey[EDK_WHY];
     airtab *t = p;
     edk *k = &t->k;
     struct nk_rect a = f->area, bar = nk_rect(a.x, a.y, a.w, BAR), rest, left, q;
@@ -1848,6 +1851,8 @@ static void frame(void *p, const sbw_frame *f)
     }
     edd_poll(&t->d, t->e.drag != AED_D_NONE || t->chip != 0);
     edk_end(k);
+    if (edk_grey(k, grey)[0])
+        sbw_say(t->w, SBW_NOTE, grey);
 }
 
 static double next(void *p, double now)
@@ -1901,6 +1906,7 @@ static void close_tab(void *p)
 }
 
 const aed *sbx_air_model(const void *t) { return &((const airtab *)t)->e; }
+const edk *sbx_air_kit(const void *t) { return &((const airtab *)t)->k; }
 const sbc *sbx_air_map(const void *t) { return ((const airtab *)t)->c; }
 
 static int file(void *p, const char *path, const char *name, slice text) { return edd_file(&((airtab *)p)->d, path, name, text); }

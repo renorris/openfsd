@@ -23,7 +23,8 @@
 #define LEAST_W 40.0f
 #define TWICE_S 0.4
 
-static const float WIDE[AED_COLS] = {88, 62, 168, 52, 52, 52, 62, 190, 64, 56, 190, 140, 84, 80, 120};
+static const float WIDE[AED_COLS] = {84, 58, 156, 50, 50, 50, 60, 130, 62, 52, 130, 90, 84, 80, 120};
+#define SELDOM (1u << AED_C_XPDR | 1u << AED_C_ENGINE | 1u << AED_C_NOTE) /* not shown at first: they are in the panel */
 
 typedef struct {
     struct nk_rect all, rows; /* the table without its bars; the rows of it */
@@ -45,8 +46,9 @@ static struct nk_color faded(struct nk_color c, int a)
 
 void air_columns_load(airtab *t)
 {
-    const char *z = sbw_conf(t->w, "air.columns");
-    int i;
+    const char *z = sbw_conf(t->w, "air.columns"), *off = sbw_conf(t->w, "air.hidden");
+    int i, bits;
+    t->hidden = off[0] && slice_to_int(slice_cstr(off), 0, (1 << AED_COLS) - 1, &bits) == 0 ? (unsigned)bits & ~1u : SELDOM;
     memcpy(t->wide, WIDE, sizeof t->wide);
     for (i = 0; i < AED_COLS && *z; i++) {
         size_t n = strcspn(z, " ");
@@ -57,6 +59,8 @@ void air_columns_load(airtab *t)
         z += *z == ' ';
     }
 }
+
+static int hidden(const airtab *t, int col) { return (t->hidden >> (unsigned)col & 1u) != 0; }
 
 static void columns_save(airtab *t)
 {
@@ -72,16 +76,45 @@ static void columns_save(airtab *t)
     sbw_conf_set(t->w, "air.columns", z);
 }
 
+void air_column(airtab *t, int col, int on)
+{
+    char z[24];
+    gm_str s;
+    if (col <= 0 || col >= AED_COLS)
+        return;
+    t->hidden = on ? t->hidden & ~(1u << (unsigned)col) : t->hidden | 1u << (unsigned)col;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_u64(&s, t->hidden);
+    sbw_conf_set(t->w, "air.hidden", z);
+    while (t->e.col > 0 && hidden(t, t->e.col))
+        t->e.col--;
+    t->reveal = 1;
+}
+
+/* What each one gets of the room there is. */
+static void columns(airtab *t, float room)
+{
+    int c, last = 0;
+    float all = 0.0f;
+    for (c = 0; c < AED_COLS; c++) {
+        t->now[c] = hidden(t, c) ? 0.0f : t->wide[c];
+        all += t->now[c];
+        last = hidden(t, c) ? last : c;
+    }
+    if (all < room)
+        t->now[last] += room - all;
+}
+
 static struct nk_rect cell_rect(const airtab *t, const grid *g, size_t row, int col)
 {
     float x = g->all.x + NUM, y = g->rows.y + ROW * (float)row - t->ty;
     int c;
     if (col > 0) {
-        x += t->wide[0] - t->tx;
+        x += t->now[0] - t->tx;
         for (c = 1; c < col; c++)
-            x += t->wide[c];
+            x += t->now[c];
     }
-    return nk_rect(whole(x), whole(y), t->wide[col], ROW);
+    return nk_rect(whole(x), whole(y), t->now[col], ROW);
 }
 
 static int col_at(const airtab *t, const grid *g, float x)
@@ -90,11 +123,11 @@ static int col_at(const airtab *t, const grid *g, float x)
     int c;
     if (x < at)
         return -1;
-    if (x < at + t->wide[0])
+    if (x < at + t->now[0])
         return 0;
-    at += t->wide[0] - t->tx;
+    at += t->now[0] - t->tx;
     for (c = 1; c < AED_COLS; c++) {
-        at += t->wide[c];
+        at += t->now[c];
         if (x < at)
             return c;
     }
@@ -164,10 +197,16 @@ static void edit(airtab *t, const char *start)
 static void step(airtab *t, long rows, int cols, int extend)
 {
     aed *e = &t->e;
-    int c = e->col + cols;
+    int c = e->col + cols, by = cols < 0 ? -1 : 1;
     t->reveal = 2;
+    while (cols != 0 && c > 0 && c < AED_COLS && hidden(t, c))
+        c += by;
+    while (c >= AED_COLS || (c > 0 && hidden(t, c))) /* none on that side: the last there is */
+        c--;
+    c = c < 0 ? 0 : c;
+    cols = c - e->col;
     if (e->nview == 0 || t->at_new) {
-        e->col = c < 0 ? 0 : c >= AED_COLS ? AED_COLS - 1 : c;
+        e->col = c;
         if (rows < 0 && e->nview > 0) {
             t->at_new = 0;
             aed_go(e, e->nview - 1u, -1, 0);
@@ -322,7 +361,10 @@ static int button(const airtab *t, enum nk_buttons b, struct nk_rect r)
 
 static void head_menu(airtab *t, struct nk_rect at, int col)
 {
-    edk_item it[4];
+    edk_item it[6 + AED_COLS];
+    static char label[AED_COLS][40];
+    size_t n = 4;
+    int c;
     const aed *e = &t->e;
     memset(it, 0, sizeof it);
     t->menu_col = col;
@@ -330,7 +372,13 @@ static void head_menu(airtab *t, struct nk_rect at, int col)
     it[1].text = "Sort, largest first", it[1].id = AM_SORT_DOWN;
     it[2].text = "In the order of the file", it[2].id = AM_SORT_FILE, it[2].flags = EDK_LINE | (e->sort < 0 ? EDK_OFF : 0);
     it[3].text = "Give the file this order", it[3].id = AM_SORT_KEEP, it[3].flags = e->sort < 0 ? EDK_OFF : 0;
-    edk_menu(&t->k, AO_HEAD, at, it, 4, 0.0f);
+    it[n].text = "Hide this column", it[n].id = AM_HIDE, it[n++].flags = EDK_LINE | (col == 0 ? EDK_OFF : 0);
+    for (c = 1; c < AED_COLS; c++)
+        if (hidden(t, c)) {
+            air_words(label[c], sizeof label[c], "Show ", aed_col_name((aed_col)c), "");
+            it[n].text = label[c], it[n++].id = AM_SHOW + c;
+        }
+    edk_menu(&t->k, AO_HEAD, at, it, n, 0.0f);
 }
 
 /* How wide a column would have to be for all it has. */
@@ -363,6 +411,8 @@ static void head_mouse(airtab *t, const grid *g)
         return;
     for (c = 0; c < AED_COLS; c++) {
         struct nk_rect q = cell_rect(t, g, 0, c);
+        if (hidden(t, c))
+            continue;
         if (fabsf(m->pos.x - (q.x + q.w)) <= 4.0f && (c == 0 || q.x + q.w > g->fixed))
             edge = c;
     }
@@ -380,7 +430,7 @@ static void head_mouse(airtab *t, const grid *g)
             t->press_at = k->f.now;
             k->hold = AO_COL;
             k->hold_from = m->pos.x;
-            k->hold_was = t->wide[edge];
+            k->hold_was = t->now[edge];
             t->size_col = edge;
         } else if (col >= 0 && col < AED_COLS) {
             t->menu_col = col;
@@ -596,7 +646,7 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
         struct nk_rect q = cell_rect(t, g, row, c);
         const sbx_issue *bad;
         const edk_kept *no;
-        if (q.x + q.w < (fixed ? g->all.x : g->fixed) || q.x > g->all.x + g->all.w)
+        if (hidden(t, c) || q.x + q.w < (fixed ? g->all.x : g->fixed) || q.x > g->all.x + g->all.w)
             continue;
         no = k->nkept > 0 ? edk_refused(k, AF_CELL, about_cell(e->id[e->view[row]], c)) : NULL;
         aed_get(e, row, (aed_col)c, z, sizeof z);
@@ -621,6 +671,7 @@ static void draw_numbers(airtab *t, const grid *g, size_t row)
     const sbx_air_entry *x = aed_row(e, row);
     const sbx_issue *bad = x != NULL ? issue_of(t, e->view[row], -1) : NULL;
     char z[24];
+    size_t i, n;
     gm_str s;
     q = nk_rect(g->all.x, q.y, NUM, ROW);
     if (x == NULL) {
@@ -634,7 +685,9 @@ static void draw_numbers(airtab *t, const grid *g, size_t row)
     if (!x->is_ac)
         return;
     gm_str_init(&s, z, sizeof z);
-    gm_str_u64(&s, (uint64_t)e->view[row] + 1u);
+    for (i = 0, n = 0; i <= e->view[row]; i++)
+        n += e->d.e[i].is_ac != 0;
+    gm_str_u64(&s, (uint64_t)n); /* aircraft: headings have none */
     edk_label(k, nk_rect(q.x, q.y, NUM - 9.0f, ROW), z, k->f.f->small, edk_over(k, q) ? GW_TEXT : GW_FAINT, 1);
     if (bad != NULL) {
         gw_dot(k->cv, q.x + 8.0f, q.y + ROW / 2.0f, 3.0f, bad->severity == SBX_ERROR ? GW_ERR : GW_WARN);
@@ -658,6 +711,8 @@ static void draw_head(airtab *t, const grid *g)
         for (c = pass ? 0 : 1; c < (pass ? 1 : AED_COLS); c++) {
             struct nk_rect q = cell_rect(t, g, 0, c);
             float room = q.w - 12.0f - (e->sort == c ? 12.0f : 0.0f);
+            if (hidden(t, c))
+                continue;
             q = nk_rect(q.x, r.y, q.w, HEAD);
             edk_label(k, nk_rect(q.x + 7.0f, q.y, room, q.h), aed_col_name((aed_col)c), k->f.f->small, e->sort == c ? GW_TEXT : GW_DIM, 0);
             if (e->sort == c) {
@@ -714,11 +769,11 @@ static void see_cursor(airtab *t, const grid *g)
         t->ty = y + ROW - g->rows.h;
     if (e->col > 0) {
         for (c = 1; c < e->col; c++)
-            x += t->wide[c];
-        if (x + t->wide[e->col] > t->tx + room) {
-            float at = 0.0f, to = x + t->wide[e->col] - room;
+            x += t->now[c];
+        if (x + t->now[e->col] > t->tx + room) {
+            float at = 0.0f, to = x + t->now[e->col] - room;
             for (c = 1; c < e->col && at < to; c++) /* a column is seen as a whole or not at all */
-                at += t->wide[c];
+                at += t->now[c];
             t->tx = minf(at < to ? to : at, x);
         }
         if (x < t->tx)
@@ -736,14 +791,16 @@ static void table(airtab *t, struct nk_rect r)
     int c;
     g.all = nk_rect(r.x, r.y, r.w - BAR, r.h - BAR);
     g.rows = nk_rect(r.x, r.y + HEAD, r.w - BAR, r.h - BAR - HEAD);
-    g.fixed = g.all.x + NUM + t->wide[0];
+    g.fixed = g.all.x + NUM + t->now[0];
     t->cells = g.rows;
+    columns(t, g.all.w - NUM);
     head_mouse(t, &g);
     rows_mouse(t, &g);
-    g.fixed = g.all.x + NUM + t->wide[0];
+    columns(t, g.all.w - NUM);
+    g.fixed = g.all.x + NUM + t->now[0];
     g.across = 0.0f;
     for (c = 1; c < AED_COLS; c++)
-        g.across += t->wide[c];
+        g.across += t->now[c];
     g.high = ROW * (float)rows_of(t);
     if (t->reveal) {
         see_cursor(t, &g);
@@ -1094,7 +1151,7 @@ void air_low(airtab *t, struct nk_rect r)
     x += 124.0f;
     if (count_w > 0.0f) {
         gm_str_init(&g, z, sizeof z);
-        gm_str_u64(&g, many ? (uint64_t)e->nmark : (uint64_t)aed_count(e));
+        gm_str_u64(&g, many ? (uint64_t)air_chosen(t) : (uint64_t)aed_count(e));
         gm_str_puts(&g, many ? " chosen" : " aircraft");
         edk_label(k, nk_rect(x + 4.0f, y, count_w - 8.0f, h), z, k->f.f->small, many ? GW_ACCENT : GW_DIM, 0);
     }
