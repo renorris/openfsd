@@ -18,7 +18,7 @@ make hygiene    # no binaries or .research/ tracked; every source file has its S
 make hooks      # once per clone: the pre-commit hook adds those headers to staged files
 make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
 make adapter-lib      # the adapter library for this host; make adapter-windows: openfsd_adapter.dll, x86 and x64
-make clients-check adapters-check   # the launcher and the adapter channel against fake adapters
+make clients-check adapters-check   # the launcher, and how a release's adapters are built and installed, with fake ones
 make web-check  # the overview page's script (live.js) against a stand-in for the page and the stream; needs node
 make pixelformat-check  # the one change to the vendored GLFW: nothing differs where there is a graphics driver
 make adapter-probe    # build/adapter-probe: another pilot or controller, scripted (tests/adapter/probe.c)
@@ -58,7 +58,7 @@ overview page or its script).
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `install.sh` | the installer and **openfsdctl** (`docs/install.md`): one bash script that installs the server, asks the setup questions, and manages it and every other server of the network over SSH (console, settings, updates and rolling updates, backups, adding and removing servers). Functions only; `main "$@"` is the last line | bash 4+, curl, jq, ssh, systemd |
-| `tools/` | build-time host tools (`embed.c`; `icon.c` draws the GUI client's icon, `.ico` and `.icns`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `dev-version.sh` (a development build's version), `image-tags.sh` (the container image's tags; never the two of the older release), `legacy-export.sh` for `openfsd migrate`, `ci-apt.sh` (packages on CI machines: a stalled download is tried again; use it in workflows, not `apt-get`), `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract), the GUI client's release packaging (`client-dist.sh`, `client-setup.nsi` for NSIS, `client-verify.sh`, `client-notes.sh`) and its signed manifests (`release-sign.c`), the adapter channel (`adapters-release.sh`: the maintainer builds, checks and publishes adapters; `adapters-publish.sh`: what `adapters.yml` runs; `adapter-check.py`: what a package may hold), `naturalearth.py` (packs `third_party/naturalearth/geo.bin`; run by hand) | libc only; `motion-replay.c` also `core/` and `v2/`; `release-sign.c` also `core/slice` and `crypto/`; `naturalearth.py` and `adapter-check.py` python3 |
+| `tools/` | build-time host tools (`embed.c`; `icon.c` draws the GUI client's icon, `.ico` and `.icns`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `dev-version.sh` (a development build's version), `image-tags.sh` (the container image's tags; never the two of the older release), `legacy-export.sh` for `openfsd migrate`, `ci-apt.sh` (packages on CI machines: a stalled download is tried again; use it in workflows, not `apt-get`), `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract), the GUI client's release packaging (`client-dist.sh`, `client-setup.nsi` for NSIS, `client-verify.sh`, `client-notes.sh`) and its signed manifests (`release-sign.c`), the adapters of a release (`adapters-build.sh`: builds, checks and lists them; `adapter-check.py`: what a package may hold), `naturalearth.py` (packs `third_party/naturalearth/geo.bin`; run by hand) | libc only; `motion-replay.c` also `core/` and `v2/`; `release-sign.c` also `core/slice` and `crypto/`; `naturalearth.py` and `adapter-check.py` python3 |
 | `tools/macos/` | the macOS client without a Mac (`make client-macos`, on Linux; what releases have): our own declarations of the parts of Apple's frameworks in use (`include/`), which library has each symbol (`stubs.txt`, `stubs.py`), the pinned compiler and signing tool (`tools.sh`), the build (`build.sh`), a look at the result (`macho.py`) and the disk image (`dmg.py`). `check.sh` (`make macos-check`, on a Mac) compares the declarations with Apple's SDK: never copy from the SDK. New use of macOS in the client needs its declaration here | python3 |
 | `tools/wireshark/` | `openfsd.lua`, a Wireshark dissector for v2 that decrypts with an `OPENFSD_KEYLOG` key log; its message catalog is generated from `tests/fixtures/v2/gen.py` by `gen_catalog.py` (run it after a catalog change; `--check` must pass) | Lua (Wireshark 4.6+), python3 |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
@@ -69,7 +69,7 @@ overview page or its script).
 | `third_party/naturalearth/` | Natural Earth 5.1.2 coastlines and land borders for the GUI client's map, packed by `tools/naturalearth.py` (see its README); public domain | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
 | `tests/sim/` | deterministic Raft cluster simulation and linearizability checker (`make sim`) | anything |
-| `tests/gui/` | `gui-demo`: a loopback v2 server with simulated traffic for the GUI client (`make gui-demo`); the launcher and the adapter channel against fake adapters (`make clients-check`, `make adapters-check`), the change to the vendored GLFW (`make pixelformat-check`), and by hand `launcher.sh` (screenshots) and `windows.ps1` (the whole way in on a Windows desktop; `windows-pack.sh` makes what it needs) | anything |
+| `tests/gui/` | `gui-demo`: a loopback v2 server with simulated traffic for the GUI client (`make gui-demo`); the launcher, and how a release's adapters are built and installed, with fake ones (`make clients-check`, `make adapters-check`), the change to the vendored GLFW (`make pixelformat-check`), and by hand `launcher.sh` (screenshots) and `windows.ps1` (the whole way in on a Windows desktop; `windows-pack.sh` makes what it needs) | anything |
 | `tests/adapter/` | `adapter-probe` (`make adapter-probe`): another pilot or controller on the adapter library, commands on stdin, events as JSON on stdout | `adapter/adapter.h`, `core/`, `net/loop.h` (its clock) |
 | `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
 | `tests/store/` | storage drills: failover write loop, migration round trip | anything |
@@ -82,8 +82,9 @@ overview page or its script).
 | `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (`min_upgrade_from` for the release workflow) | — |
 | `tests/ctl/` | `check.sh` (`make ctl-check`): lints `install.sh`, tests its helpers, and checks every setting, API path and field, log line, CLI command and bundle file it relies on against this tree | bash |
 | `tests/upgrade/` | upgrade drills with real older servers, there and back: `convert.sh` (the server on an old database), `compose.sh` (Docker Compose), `installer.sh` (install.sh, on a machine that can be thrown away: it takes the ports and `/etc/openfsd`), with `probe.py` (what users see before and after) and `screens.py` (a person at a terminal) | bash, python3, docker, the older release's programs |
-| `adapters/native/` | the generic part of adapters for native Windows clients, x86 and x64 (`make adapters-native`): the launcher (`launch.c`, `find.c`, `inject.c`), and in the client's process the target resolver (`scan.c`: pure), hooks (`hook.c` on MinHook), gates that stay closed once the adapter is off (`gate.c`), fault guard (`guard.c`), session, home thread and status (`host.c`); `wire.c` (pure): command line, settings pipe, status.json. `client.h` is the interface a client's private part implements; `build.sh` makes an adapter from the two. Windows-only outside the pure files, GNU C where marked; `tests/` has a sample client and the runner for Windows | `core/`, `crypto/crypto.h`, `adapter/adapter.h`; `third_party/minhook` from `hook.c` only |
-| `adapters/managed/` | the generic part of adapters for .NET Framework clients, x86 and x64 (`adapters/managed/ci.sh`): the binding of `adapter.h` (`OaTypes.cs`; `abi/layout.py` checks it against the header), the launcher, the bootstrap in the client's AppDomain, gates and passes (`Gates.cs`), account windows, status, IL and reflection helpers. `build.sh` makes an adapter from it and a client's private glue; `tests/` has a sample client, its glue and `run-windows.ps1`. C# for .NET Framework 4.7.2, not C99 | `adapter/adapter.h` through P/Invoke; Harmony (NuGet, pinned, locked) under a name of our own (`harmony/`) |
+| `adapters/native/` | the generic part of adapters for native Windows clients, x86 and x64 (`make adapters-native`): the launcher (`launch.c`, `find.c`, `inject.c`), and in the client's process the target resolver (`scan.c`: pure), hooks (`hook.c` on MinHook), gates that stay closed once the adapter is off (`gate.c`), fault guard (`guard.c`), session, home thread and status (`host.c`); `wire.c` (pure): command line, settings pipe, status.json. `client.h` is the interface a client's own part implements; `build.sh` makes an adapter from the two. Windows-only outside the pure files, GNU C where marked; `tests/` has a sample client and the runner for Windows | `core/`, `crypto/crypto.h`, `adapter/adapter.h`; `third_party/minhook` from `hook.c` only |
+| `adapters/managed/` | the generic part of adapters for .NET Framework clients, x86 and x64 (`adapters/managed/ci.sh`): the binding of `adapter.h` (`OaTypes.cs`; `abi/layout.py` checks it against the header), the launcher, the bootstrap in the client's AppDomain, gates and passes (`Gates.cs`), account windows, status, IL and reflection helpers. `build.sh` makes an adapter from it and a client's own glue; `tests/` has a sample client, its glue and `run-windows.ps1`. C# for .NET Framework 4.7.2, not C99 | `adapter/adapter.h` through P/Invoke; Harmony (NuGet, pinned, locked) under a name of our own (`harmony/`) |
+| `adapters/clients/ID/` | what is specific to one client: `package.sh`, `supports`, `builds`; the glue (`native/`, or `glue/` with `standin/`: declarations to compile against, no code of the client's); `tools/` for its tables, `tests/`. `ci.sh` runs the tests that need no client (`make adapters-check` tests the packaging) | what `adapters/native/` and `adapters/managed/` offer |
 
 ## C rules
 
@@ -175,10 +176,11 @@ change to `install.sh` too, in the same commit, and `make ctl-check` must pass. 
 setting goes into its catalog (`catalog()`, with a type and help, or group `-` when the Network
 screens own it). Bump `CTL_PROTO` when a node command or its output changes incompatibly.
 
-Releases: every green CI build of `dev` publishes a development build (`v2.1.0-dev.N`, the `dev`
+CI runs on `main` only: work goes to `dev`, and `main` is moved up to it when it is to be built, tested
+and published. Every green build of `main` publishes a development build (`v2.1.0-dev.N`, the `dev`
 update channel). Release candidates (`v2.1.0-rc.1`) and releases (`v2.1.0`) are tags on `main`,
 made only when the owner asks for one. No Mac tests a push (GitHub often has none to give): before a
-release, `make test` and `make macos-check` on a Mac, or `gh workflow run macos-tests.yml --ref dev`.
+release, `make test` and `make macos-check` on a Mac, or `gh workflow run macos-tests.yml --ref main`.
 Keep a rolling update working (servers of the previous
 release run beside the new one; clients never have to update with the servers). A change that
 cannot sets `min_upgrade_from` in `deploy/release.conf` and says how to update in the release notes.
@@ -193,9 +195,9 @@ fields; never bump a strict format byte (`RSM_VERSION`, `SNAP_VERSION`, `HELLO_V
 The GUI client updates itself from releases (`docs/client.md`): never change the release key in
 `src/gui/update_key.h` (clients built with the old one would stop updating), and keep the asset
 names `tools/client-dist.sh` gives (`openfsd-client-PLATFORM.manifest` and the file it names).
-Adapters update apart from it: the release `adapters` holds the signed list and is no client release
-(`docs/client.md`, "Publishing adapters"). A client's row in `docs/adapters.md` and `README.md` says
-"not yet" until its adapter is verified and published.
+The adapters are files of every release, and a client takes those of its own release (`docs/client.md`,
+"The adapters of a release"): never a release or tag of their own. A client's row in `docs/adapters.md` and
+`README.md` says "not yet" until its adapter is verified.
 
 ## Plaintext FSD is officially unsupported
 
@@ -217,9 +219,9 @@ swift are open source, so read their source rather than a binary. Never commit b
 or `.research/`. Describe what decompiled code does in our own words; don't paste it. Notes on a client's
 internals (its classes, hook points, private endpoints, data formats) go only in the gitignored
 `docs/research/`, never in tracked docs or commit messages: those say what openfsd does and how to use it.
-The same goes for adapter code: what is specific to a client (hook targets, the glue that calls into it) is
-kept outside the repository, in the directory `OPENFSD_ADAPTERS_PRIVATE` names; `adapters/` has only the
-generic parts.
+Adapter code that is specific to a client (hook targets, the glue that calls into it) is in
+`adapters/clients/ID/`: code of our own, with the names and patterns it needs, and never a client's files,
+assemblies made from them or decompiled code. Survey notes and what was extracted from a client stay out.
 
 Never run client binaries or installers, with one exception the owner approved (2026-12-12 for vPilot,
 2026-12-23 for the rest): vPilot, vatSys, EuroScope, VRC, swift and xPilot, and the adapters for them, may

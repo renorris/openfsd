@@ -19,20 +19,17 @@
  *                                         (tools/release-sign.c)
  *
  * PLATFORM is macos (universal), windows-x86_64, linux-x86_64 or
- * linux-aarch64. Adapter lines are from before the adapter channel below:
- * releases no longer have them, and the reader still takes them. Readers
- * skip lines they do not know, so later releases may add kinds of line.
+ * linux-aarch64. Adapter lines are from before the list below: releases no
+ * longer have them, and the reader still takes them. Readers skip lines they
+ * do not know, so later releases may add kinds of line.
  *
- * Client adapters (adapters.h) have a channel of their own, because their
- * clients change on their own schedule: one release on GitHub under the
- * fixed tag GUP_ADAPTERS_TAG (not a version, so clients from before the
- * channel and servers pass over it), with the adapters' zips and one signed
- * list of the newest of each:
+ * A release also carries the client adapters (adapters.h) that were built
+ * and tested with it: their zips and one signed list of them. A client takes
+ * the adapters of its own release, so they change when it updates:
  *
  *   openfsd-adapters.manifest
  *       openfsd-adapters-manifest 1
- *       serial 7                       one more with every publication; a
- *                                      client never goes back to a lower one
+ *       version v2.1.0                 the release; no other client takes it
  *       adapter ID PLATFORM VERSION <file name> <sha256 hex> <size>
  *       supports ID PLATFORM <version of the client>...   (for people)
  *       builds ID PLATFORM <version>=<what its program file says>...
@@ -40,13 +37,10 @@
  *                                      not say the version its users know:
  *                                      the file's version, or "#" and its
  *                                      size in bytes when it has none
- *       needs ID PLATFORM <version>    the lowest openfsd client for it
  *   openfsd-adapters.manifest.sig      as above, by the same key
  *
  * The first line keeps the two kinds of manifest apart: neither passes for
- * the other, though one key signs both. A client installs the version
- * listed, higher or lower than what it has, so a bad one can be taken back
- * by listing the one before it under a higher serial.
+ * the other, though one key signs both.
  *
  * The client trusts a manifest only under the release key compiled into it
  * (update_key.h), and a download only if its SHA-256 and size match. The
@@ -129,9 +123,8 @@ int gup_adapter_id_ok(const char *id);
 int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_manifest *out,
                       char *why, size_t why_cap);
 
-/* ---- the adapter channel ---- */
+/* ---- the release's adapters ---- */
 
-#define GUP_ADAPTERS_TAG "adapters"
 #define GUP_ADAPTERS_NAME "openfsd-adapters.manifest"
 #define GUP_ADAPTERS_SIG "openfsd-adapters.manifest.sig"
 #define GUP_LIST_MAX 16384u
@@ -145,11 +138,10 @@ typedef struct {
     gup_file file;
     char supports[GUP_SUPPORTS_MAX]; /* the client's versions it works with, space separated; "" not said */
     char builds[GUP_BUILDS_MAX];     /* "VERSION=WHAT ..." (gad_version_shown); "" none */
-    char needs[GUP_VERSION_MAX];     /* the lowest openfsd client; "" any */
 } gup_listed;
 
 typedef struct {
-    uint64_t serial;
+    char version[GUP_VERSION_MAX]; /* the release it belongs to */
     gup_listed ad[GUP_LISTED]; /* this platform's */
     size_t n;
 } gup_list;

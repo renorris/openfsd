@@ -32,7 +32,7 @@ typedef struct {
     char title[GSET_TITLE_MAX + 1]; /* that network's name when it started */
     /* after "not supported" */
     int looking;       /* for a newer adapter */
-    unsigned checks;   /* the channel's count when that began */
+    unsigned checks;   /* gadc_checks when that began */
     int retried;
     char tried[GUP_VERSION_MAX]; /* the adapter that said so */
 } one;
@@ -201,7 +201,7 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
         argv[m++] = gadc_runner();
     argv[m++] = prog;
     m += gcs_args(argv + m, sizeof argv / sizeof argv[0] - m, n, cid, state,
-                  /* adapters released with a client, before the channel, have a version
+                  /* adapters released with a client, before the list, have a version
                      with a v and do not know these */
                   v.installed[0] != 'v' ? name : "",
                   v.installed[0] != 'v' && k->found.found ? k->found.dir : "");
@@ -251,7 +251,7 @@ static int look_newer(gcl *c, int i, const gadc_view *v)
     one *k = &c->cl[i];
     if (!k->looking || gadc_checks(c->ch) == k->checks)
         return 0;
-    if (v->listed != 1 || v->needs_update || v->state == GADC_FAILED || strcmp(v->offered, k->tried) == 0) {
+    if (v->listed != 1 || v->state == GADC_FAILED || strcmp(v->offered, k->tried) == 0) {
         k->looking = 0; /* there is none (or it cannot be had now) */
         return 0;
     }
@@ -308,7 +308,6 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
         in.installed = v.installed;
         in.listed = v.listed;
         in.supports = v.supports;
-        in.needs_update = v.needs_update;
         in.working = v.state == GADC_WORKING;
         in.percent = v.percent;
         in.why = v.state == GADC_FAILED ? v.why : "";

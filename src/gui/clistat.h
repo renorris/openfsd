@@ -73,7 +73,6 @@ typedef struct {
     const char *installed;   /* the adapter's version here, "" none */
     int listed;              /* GCS_LIST_*: the adapter list has one for this computer */
     const char *supports;    /* the client versions the listed adapter works with, "" unknown */
-    int needs_update;        /* the listed adapter needs a newer openfsd client */
     int working, percent;    /* a download for it runs; -1 unknown */
     const char *why;         /* the last install failed: why, else "" */
     gcs_file file;

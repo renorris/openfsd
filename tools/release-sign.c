@@ -9,11 +9,10 @@
  *       "public BASE64", and the C array for src/gui/update_key.h
  *   release-sign manifest VERSION PLATFORM FILE > openfsd-client-PLATFORM.manifest
  *       the manifest naming FILE (its base name, SHA-256 and size)
- *   release-sign adapters LINES [OLD-LIST] > openfsd-adapters.manifest
- *       the adapter channel's next list: OLD-LIST (none: the first one) with
- *       the adapters of LINES put in or replaced, one serial on. LINES is a
- *       file of "adapter", "supports", "builds", "needs" and "remove ID
- *       PLATFORM" lines (tools/adapters-release.sh prints them)
+ *   release-sign adapters VERSION LINES > openfsd-adapters.manifest
+ *       the list of the adapters of release VERSION. LINES is a file of
+ *       "adapter", "supports" and "builds" lines (tools/adapters-build.sh
+ *       writes them)
  *   release-sign sign MANIFEST > MANIFEST.sig
  *       the signature, with the secret key from $OPENFSD_RELEASE_SIGNING_KEY
  *   release-sign verify MANIFEST SIG PUBLIC-BASE64
@@ -31,7 +30,7 @@
 
 static int usage(void)
 {
-    fputs("usage: release-sign keygen | manifest VERSION PLATFORM FILE | adapters LINES [OLD-LIST] | sign MANIFEST |"
+    fputs("usage: release-sign keygen | manifest VERSION PLATFORM FILE | adapters VERSION LINES | sign MANIFEST |"
           " verify MANIFEST SIG PUBLIC\n",
           stderr);
     return 2;
@@ -117,22 +116,19 @@ static int manifest(const char *version, const char *platform, const char *path)
     return file_words(path) == 0 ? 0 : 1;
 }
 
-/* ---- the adapter channel's list ---------------------------------------------------- */
+/* ---- the list of adapters ----------------------------------------------------------- */
 
-#define LIST_HEAD "openfsd-adapters-manifest 1"
 #define ENTRIES 64u /* adapters and platforms */
 
 typedef struct {
     slice id, platform;
     slice version, file, sha, size; /* the adapter line */
-    slice supports, builds, needs;
-    int gone;
+    slice supports, builds;
 } entry;
 
 typedef struct {
     entry e[ENTRIES];
     size_t n;
-    uint64_t serial;
 } list;
 
 static slice word(slice *line)
@@ -203,10 +199,9 @@ static int list_bad(const char *what, slice line)
     return -1;
 }
 
-/* Read a list (old: it has the head and a serial) or the lines to put in. */
-static int list_read(list *l, const unsigned char *text, size_t n, int old)
+static int list_read(list *l, const unsigned char *text, size_t n)
 {
-    size_t at = 0, lineno = 0;
+    size_t at = 0;
     while (at < n) {
         size_t e = at, i;
         slice line, whole, key, id, platform;
@@ -215,23 +210,12 @@ static int list_read(list *l, const unsigned char *text, size_t n, int old)
             e++;
         whole = line = trimmed(slice_make((const char *)text + at, e - at));
         at = e + 1u;
-        lineno++;
         for (i = 0; i < line.n; i++)
             if ((unsigned char)line.p[i] < 0x20 || (unsigned char)line.p[i] > 0x7e)
                 return list_bad("not plain text", slice_make("", 0));
-        if (old && lineno == 1) {
-            if (!slice_eq_cstr(line, LIST_HEAD))
-                return list_bad("the old list does not start as one", whole);
-            continue;
-        }
         if (line.n == 0)
             continue;
         key = word(&line);
-        if (old && slice_eq_cstr(key, "serial")) {
-            if (slice_to_u64(trimmed(line), 10, &l->serial) != 0 || l->serial == 0)
-                return list_bad("not a serial", whole);
-            continue;
-        }
         id = word(&line);
         platform = word(&line);
         if (!plain(id) || !plain(platform))
@@ -247,67 +231,55 @@ static int list_read(list *l, const unsigned char *text, size_t n, int old)
             if (!plain(v.version) || !plain(v.file) || !hex64(v.sha) || slice_to_u64(v.size, 10, &size) != 0 ||
                 size == 0 || trimmed(line).n != 0)
                 return list_bad("not an adapter line", whole);
+            if (entry_of(l, id, platform, 0) != NULL)
+                return list_bad("on the list twice", whole);
             x = entry_of(l, id, platform, 1);
             if (x == NULL)
                 return list_bad("too many adapters", whole);
             v.id = id;
             v.platform = platform;
-            *x = v; /* what its last version supports and needs goes with it */
-        } else if (slice_eq_cstr(key, "supports") || slice_eq_cstr(key, "builds") ||
-                   slice_eq_cstr(key, "needs")) {
+            *x = v;
+        } else if (slice_eq_cstr(key, "supports") || slice_eq_cstr(key, "builds")) {
             x = entry_of(l, id, platform, 0);
-            if (x == NULL || x->gone || trimmed(line).n == 0)
+            if (x == NULL || trimmed(line).n == 0)
                 return list_bad("comes after its adapter line, with a value", whole);
             if (slice_eq_cstr(key, "supports"))
                 x->supports = trimmed(line);
-            else if (slice_eq_cstr(key, "builds"))
-                x->builds = trimmed(line);
             else
-                x->needs = trimmed(line);
-        } else if (!old && slice_eq_cstr(key, "remove")) {
-            x = entry_of(l, id, platform, 0);
-            if (x == NULL || trimmed(line).n != 0)
-                return list_bad("not on the list", whole);
-            x->gone = 1;
+                x->builds = trimmed(line);
         } else {
             return list_bad("not a line of an adapter list", whole);
         }
     }
-    return old && l->serial == 0 ? list_bad("the old list has no serial", slice_make("", 0)) : 0;
+    return l->n == 0 ? list_bad("no adapter", slice_make("", 0)) : 0;
 }
 
 #define W(s) (int)(s).n, (s).p
 
-static int adapters(const char *lines, const char *old)
+static int adapters(const char *version, const char *lines)
 {
     static list l;
-    unsigned char *a = NULL, *b;
-    size_t an = 0, bn = 0, i;
+    size_t n = 0, i;
+    unsigned char *text = slurp(lines, &n);
     int rc = 1;
-    b = slurp(lines, &bn);
-    if (old != NULL)
-        a = slurp(old, &an);
-    if (b == NULL || (old != NULL && a == NULL)) {
-        fprintf(stderr, "release-sign: cannot read %s\n", b == NULL ? lines : old);
-    } else if ((old == NULL || list_read(&l, a, an, 1) == 0) && list_read(&l, b, bn, 0) == 0) {
-        printf(LIST_HEAD "\nserial %lu\n", (unsigned long)(l.serial + 1u));
+    if (text == NULL) {
+        fprintf(stderr, "release-sign: cannot read %s\n", lines);
+    } else if (!plain(slice_cstr(version))) {
+        fprintf(stderr, "release-sign: not a version: %s\n", version);
+    } else if (list_read(&l, text, n) == 0) {
+        printf("openfsd-adapters-manifest 1\nversion %s\n", version);
         for (i = 0; i < l.n; i++) {
             const entry *e = &l.e[i];
-            if (e->gone)
-                continue;
             printf("adapter %.*s %.*s %.*s %.*s %.*s %.*s\n", W(e->id), W(e->platform), W(e->version), W(e->file),
                    W(e->sha), W(e->size));
             if (e->supports.n > 0)
                 printf("supports %.*s %.*s %.*s\n", W(e->id), W(e->platform), W(e->supports));
             if (e->builds.n > 0)
                 printf("builds %.*s %.*s %.*s\n", W(e->id), W(e->platform), W(e->builds));
-            if (e->needs.n > 0)
-                printf("needs %.*s %.*s %.*s\n", W(e->id), W(e->platform), W(e->needs));
         }
         rc = 0;
     }
-    free(a);
-    free(b);
+    free(text);
     return rc;
 }
 
@@ -356,8 +328,8 @@ int main(int argc, char **argv)
         return keygen();
     if (argc == 5 && strcmp(argv[1], "manifest") == 0)
         return manifest(argv[2], argv[3], argv[4]);
-    if ((argc == 3 || argc == 4) && strcmp(argv[1], "adapters") == 0)
-        return adapters(argv[2], argc == 4 ? argv[3] : NULL);
+    if (argc == 4 && strcmp(argv[1], "adapters") == 0)
+        return adapters(argv[2], argv[3]);
     if (argc == 3 && strcmp(argv[1], "sign") == 0)
         return sign(argv[2]);
     if (argc == 5 && strcmp(argv[1], "verify") == 0)

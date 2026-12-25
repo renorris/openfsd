@@ -7,8 +7,8 @@
  * the words for a client's row are clistat.h's.
  *
  * An adapter that says the client's build is not supported (exit code 3) may
- * just be old: the channel is asked for a newer one at once, and when there
- * is one it is installed and gcl_poll asks for the start again, once.
+ * just be old (this client was updated, its adapter not yet): the release's
+ * list is asked for a newer one at once, and when there is one it is installed and gcl_poll asks for the start again, once.
  *
  * OPENFSD_CLIENT_FIND (tests, and Windows clients under Wine) names a file
  * with what to find instead of looking: "ID DIRECTORY|VERSION" lines.

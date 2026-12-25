@@ -5,8 +5,7 @@
  * (docs/adapters.md, docs/client.md "Your clients"): what each is called,
  * its adapter's program, and where it is usually installed. Which of them
  * have an adapter, and for which computers, is not here: the signed list of
- * the adapter channel says that (update.h, adman.h), so one can be switched
- * on without a release of this client.
+ * the release's adapters says that (update.h, adchan.h).
  *
  * Looking for a client uses the places its installer puts it, and nothing
  * else about it: Windows' list of installed programs, the directory its

@@ -6,6 +6,11 @@
  * changes, until the adapter has ended:
  *
  *   build/clients-test DIR ID LINK CID [SECONDS] < password
+ *   build/clients-test --install DIR ID VERSION
+ *
+ * The second installs ID's adapter, or brings it up to date, as an openfsd
+ * client of release VERSION does, and says how that went: from GitHub, or
+ * from OPENFSD_CLIENT_UPDATE_URL (src/gui/fetch.h).
  *
  * DIR is a settings directory of its own. The adapter is the one installed
  * for ID (OPENFSD_CLIENT_ADAPTERS, src/gui/adchan.h) and the client the one
@@ -42,6 +47,30 @@ static const char *state_name(int st)
     }
 }
 
+static int install(const char *dir, int i, const char *version)
+{
+    long long t0 = loop_now_ms();
+    gadc *ch = gadc_new(dir, version, 1);
+    gadc_view v;
+    if (ch == NULL)
+        return 1;
+    gadc_install(ch, i);
+    for (;;) {
+        double now = (double)(loop_now_ms() - t0) / 1000.0;
+        gadc_step(ch, now);
+        gadc_view_get(ch, i, &v);
+        if (v.state != GADC_WORKING || now > 300.0)
+            break;
+        thread_sleep_ms(20);
+    }
+    if (v.state == GADC_IDLE)
+        printf("installed %s, works with %s\n", v.installed, v.supports);
+    else
+        printf("not installed: %s\n", v.state == GADC_FAILED ? v.why : "it takes too long");
+    gadc_free(ch);
+    return v.state == GADC_IDLE ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     static gset s;
@@ -53,11 +82,13 @@ int main(int argc, char **argv)
     gadc *ch;
     gcl *c;
     int i, which, begun = 0, busy, tried = -1;
+    if (argc == 5 && strcmp(argv[1], "--install") == 0 && (i = gad_index(argv[3])) >= 0)
+        return install(argv[2], i, argv[4]);
     if (argc < 5 || (i = gad_index(argv[2])) < 0 || slice_to_u64(slice_cstr(argv[4]), 10, &cid) != 0 ||
         (argc > 5 && slice_to_u64(slice_cstr(argv[5]), 10, &most) != 0) ||
         (argc > 6 && slice_to_u64(slice_cstr(argv[6]), 10, &speed) != 0)) {
         /* SPEED: the launcher's clock runs that much faster, to try its time limits */
-        fputs("usage: clients-test DIR ID LINK CID [SECONDS [SPEED]] < password\n", stderr);
+        fputs("usage: clients-test DIR ID LINK CID [SECONDS [SPEED]] < password | --install DIR ID VERSION\n", stderr);
         return 2;
     }
     pw[0] = '\0';

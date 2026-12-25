@@ -472,9 +472,6 @@ static void test_rows(void)
     in.listed = GCS_LIST_UNKNOWN; /* before the list is here */
     ROW(GCS_READY, 1, "");
     in = row("vpilot");
-    in.needs_update = 1;
-    ROW(GCS_NONE, 0, "Its adapter needs a newer openfsd client: update this one first");
-    in = row("vpilot");
     in.version = "3.13.0";
     in.supports = "3.11.2 3.12.0 3.12.1";
     ROW(GCS_READY, 1, "vPilot 3.13.0 may not work yet: openfsd knows vPilot 3.11.2, 3.12.0 and 3.12.1");

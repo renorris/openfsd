@@ -1272,9 +1272,7 @@ static int programs_poll(launcher *a, double now)
         app_copy(d->title, sizeof d->title, gad_at((size_t)i)->name);
         app_copy(d->installed, sizeof d->installed, v.installed);
         gm_str_init(&s, d->about, sizeof d->about);
-        if (v.needs_update) {
-            gm_str_puts(&s, "A newer one needs a newer openfsd client.");
-        } else if (v.supports[0]) {
+        if (v.supports[0]) {
             gm_str_puts(&s, "Works with ");
             gm_str_puts(&s, d->title);
             gm_str_putc(&s, ' ');

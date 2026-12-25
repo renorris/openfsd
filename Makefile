@@ -345,7 +345,7 @@ adapter-probe-windows:
 # The native client adapters (adapters/native/, docs/adapters.md): what is
 # generic, for Windows x86 and x64. libhost.a goes into an adapter's DLL,
 # launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
-# them with a client's private part. scan.c, wire.c and layout.c are pure and in the
+# them with a client's own part. scan.c, wire.c and layout.c are pure and in the
 # unit tests (NATIVE_PURE_OBJ, above).
 NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
@@ -518,8 +518,8 @@ web-check:
 pixelformat-check:
 	CC="$(CC)" bash tests/gui/pixelformat.sh $(BUILD)/pixelformat
 
-# The adapter channel's publishing scripts, with made-up packages.
-adapters-check: $(BUILD)/release-sign
+# The adapters of a release: how they are built, checked, signed and installed, with made-up ones.
+adapters-check: $(BUILD)/release-sign $(BUILD)/clients-test
 	bash tests/gui/adapters-release.sh
 
 FUZZ_SECONDS ?= 60
@@ -615,7 +615,7 @@ ctl-check:
 	bash tests/ctl/check.sh
 
 hygiene:
-	@! git ls-files | grep -E '\.(exe|dll|nupkg|pdb|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|^adapters/private|(^|/)\.env(\..*)?$$' || \
+	@! git ls-files | grep -E '\.(exe|dll|nupkg|pdb|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|(^|/)\.env(\..*)?$$' || \
 	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
 	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c $(wildcard src/gui/*.c) || \
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)

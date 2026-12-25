@@ -8,8 +8,8 @@
 #
 #   tools/client-dist.sh PLATFORM VERSION BINARY OUTDIR
 #
-# Client adapters are not in it: they are published on their own
-# (tools/adapters-release.sh), and the client gets them when they are wanted.
+# Client adapters are not in it: they are files of the same release
+# (tools/adapters-build.sh), and the client gets them when they are wanted.
 #
 # PLATFORM is macos, windows-x86_64, linux-x86_64 or linux-aarch64. OUTDIR gets:
 #   macos           openfsd-client-macos.zip (the .app; what updates download)

@@ -7,7 +7,7 @@
 # a test key, and the fake adapter (fake-adapter.sh) in place of clients.
 # Every step leaves a screenshot in DIR/shots to look at.
 #
-#   make client openfsd build/release-sign && tests/gui/launcher.sh DIR
+#   make VERSION=v2.0.0-test.1 client && make openfsd build/release-sign && tests/gui/launcher.sh DIR
 #
 # macOS and Linux with a display. It has settings of its own (DIR/cfg) and
 # leaves the user's key store alone.
@@ -17,7 +17,10 @@ dir=${1:?usage: tests/gui/launcher.sh DIR}
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
 rm -rf "$dir/cfg" "$dir/cfg2" "$dir/cfg3" "$dir/shots" "$dir/www" "$dir/fake" "$dir/srv" "$dir/adapters" "$dir/pk"
-mkdir -p "$dir/shots" "$dir/www/download/adapters" "$dir/fake" "$dir/srv" "$dir/pk"
+v=$("$here/openfsd-client" --version | grep -oE ' v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' | tr -d ' ') ||
+    { echo "launcher.sh: the client needs a release's version to have adapters: make VERSION=v2.0.0-test.1 client" >&2; exit 2; }
+www=$dir/www/download/$v
+mkdir -p "$dir/shots" "$www" "$dir/fake" "$dir/srv" "$dir/pk"
 http=${LAUNCHER_TEST_PORT:-8951}
 pids=()
 trap 'for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done' EXIT
@@ -34,28 +37,27 @@ link=$(sed -n 's/.*v2 join link: //p' "$dir/srv/log" | head -1)
 PW=$(sed -n 's/.*created administrator: CID 1, password \([^ ]*\).*/\1/p' "$dir/srv/log")
 export PW
 
-# ---- the releases: no client release, and the adapter channel
+# ---- the releases: no newer client, and this one's adapters
 eval "$("$here/build/release-sign" keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
 echo '[]' >"$dir/www/releases"
 : >"$dir/pk/lines"
-# adapter ID PROGRAM VERSION SUPPORTS [BUILDS]: into the next list
+# adapter ID PROGRAM VERSION SUPPORTS [BUILDS]: on the list, in place of an earlier one
 adapter() {
     rm -rf "$dir/pk/files" && mkdir "$dir/pk/files"
     cp "$here/tests/gui/fake-adapter.sh" "$dir/pk/files/$2"
-    z=openfsd-adapter-$1-$3-windows-x86_64.zip
-    python3 -I "$here/tools/adapter-check.py" pack "$dir/pk/files" "$dir/www/download/adapters/$z"
+    z=openfsd-adapter-$1-windows-x86_64.zip
+    sed -i.bak "/^[a-z]* $1 /d" "$dir/pk/lines"
+    python3 -I "$here/tools/adapter-check.py" pack "$dir/pk/files" "$www/$z"
     echo "adapter $1 windows-x86_64 $3 $z $(python3 -I -c 'import hashlib,sys
 d=open(sys.argv[1],"rb").read()
-print(hashlib.sha256(d).hexdigest(),len(d))' "$dir/www/download/adapters/$z")" >>"$dir/pk/lines"
+print(hashlib.sha256(d).hexdigest(),len(d))' "$www/$z")" >>"$dir/pk/lines"
     echo "supports $1 windows-x86_64 $4" >>"$dir/pk/lines"
     [ -z "${5:-}" ] || echo "builds $1 windows-x86_64 $5" >>"$dir/pk/lines"
 }
 publish() {
-    l=$dir/www/download/adapters/openfsd-adapters.manifest
-    if [ -f "$l" ]; then mv "$l" "$dir/pk/old"; "$here/build/release-sign" adapters "$dir/pk/lines" "$dir/pk/old" >"$l"
-    else "$here/build/release-sign" adapters "$dir/pk/lines" >"$l"; fi
+    l=$www/openfsd-adapters.manifest
+    "$here/build/release-sign" adapters "$v" "$dir/pk/lines" >"$l"
     OPENFSD_RELEASE_SIGNING_KEY=$sec "$here/build/release-sign" sign "$l" >"$l.sig"
-    : >"$dir/pk/lines"
 }
 adapter vpilot OpenfsdVpilot.exe 1.0.0 "3.12.0 3.12.1"
 adapter euroscope openfsd-euroscope.exe 1.0.0 "3.2.14"

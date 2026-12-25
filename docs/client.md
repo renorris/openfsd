@@ -272,8 +272,8 @@ every Linux. It can update only where it can write: the installers put it where 
 in a folder it cannot write to (`/usr/local/bin`, say) says so and points to the download page.
 
 Which releases it takes follows the client's own: a release takes releases (the stable channel),
-a release candidate takes release candidates and releases (beta), and a development build of
-`dev` takes development builds too (dev). Builds made with `make client` have no release version
+a release candidate takes release candidates and releases (beta), and a development build
+takes development builds too (dev). Builds made with `make client` have no release version
 and never update. Settings in `client.conf`:
 
 | Line | Means |
@@ -291,18 +291,21 @@ also checks in `--exit-after` runs.
 
 ### Adapters
 
-An [adapter](adapters.md) comes when you first press its client's button, and then updates by itself,
-**apart from the client**: when a pilot or controller client publishes a new version, the adapter that
-works with it does not wait for a release of the openfsd client. *Updates and adapters*, at the bottom
-of the launcher's left bar (or `openfsd-client --programs`), lists the installed ones with *Remove*.
+An [adapter](adapters.md) comes when you first press its client's button. Every openfsd release has the
+adapters that were built and tested with it, and a client takes those of **its own release**: when the
+client has updated itself, it brings the installed adapters up to date in the background. *Updates and
+adapters*, at the bottom of the launcher's left bar (or `openfsd-client --programs`), lists the installed
+ones with *Remove*.
 
-The client fetches the **adapter list** shortly after it starts and then every hour, from the release
-named `adapters`. The list is one file, `openfsd-adapters.manifest`, signed with the same release key
-as the client's own manifests. It names each adapter's version, file, size and SHA-256, the client
-versions it works with and, where the client's program file does not say its version, how to tell them.
-It is used only if the signature holds and its serial number is not lower than
-the last one seen, so an old list cannot be replayed to bring back an old adapter. A new version is
+The client fetches the **list of adapters** shortly after it starts and then every hour. The list is a file
+of the release, `openfsd-adapters.manifest`, signed with the same release key as the client's own manifests.
+It names the release, each adapter's file, size and SHA-256, the client versions it works with and, where the
+client's program file does not say its version, how to tell them. It is used only if the signature holds and it
+names this client's own release, so the list of another release cannot take its place. A new version is
 downloaded, checked and unpacked beside the one in use, and the next start of the client takes it.
+
+A client built from source has no release to take adapters from, and says so. `make VERSION=v2.1.0 client`
+builds one that takes those of that release.
 
 | Path | Holds |
 |---|---|
@@ -314,38 +317,23 @@ The `adapters` folder is beside the client on Windows and in the settings direct
 unpacked only if every entry is stored, unencrypted, matches its CRC-32 and has a plain relative name
 (no `..`, no absolute path, no drive, no backslash).
 
-Clients released before the adapter list keep updating themselves as before. They ignore the
-`adapters` release.
+### The adapters of a release
 
-### Publishing adapters
+What is specific to a client is in `adapters/clients/ID/`. An adapter has no version of its own: it is built
+with every release and has the release's version.
 
-What is specific to a client is not in this repository, so CI cannot build adapters. The maintainer
-builds them, and a workflow checks, signs and publishes them:
+`tools/adapters-build.sh VERSION DIR [ID...]` builds the packages from a copy of the tracked files and checks
+each one (`tools/adapter-check.py`): only files an adapter may have, no debug symbols, nothing named like a file
+of the client's own, no path in anyone's home directory, no test build, and the licence texts of openfsd and of
+each library that is inside. It writes the list, and signs it when it has the release key.
 
-```sh
-export OPENFSD_ADAPTERS_PRIVATE=~/adapters-private
-tools/adapters-release.sh --out DIR vrc=1.0.2 vpilot=1.3.0    # build and check
-tools/adapters-release.sh --publish --from DIR                # publish exactly those files
-tools/adapters-release.sh --publish --remove vrc              # take one off the list
-```
+- **Every release** (`release.yml`), development builds included, builds and signs all six and has them beside
+  the client: `openfsd-adapter-ID-windows-x86_64.zip`, `openfsd-adapters.manifest` and its `.sig`. Without
+  them nothing is published.
+- **Every CI run**, also of a pull request, has the packages on its page as `openfsd-adapters`, to test with
+  the real clients.
 
-1. The script runs each adapter's `package.sh` in a fresh copy of the commit and checks the result
-   (`tools/adapter-check.py`): only files an adapter may have, no debug symbols, nothing named like a
-   file of the client's own, no path in anyone's home directory, not the private directory's name, no
-   test build, and the licence texts of openfsd and of each library that is inside. `DIR` gets the zips,
-   `adapters.lines` with each file's SHA-256 and size, and `adapters.built` with the commit.
-2. Test the zips in `DIR`. Building again would give other bytes, so `--from` builds nothing. It refuses
-   a `DIR` where something is missing, extra or changed, and files built from a commit that is not this
-   checkout's or one before it. Without `--publish` it only checks.
-3. With `--publish` it uploads the zips to the release `adapters` and pushes an annotated tag
-   `adapters-N`, whose message has the lines and the commit. `--publish ID=VERSION...` builds and
-   publishes at once.
-4. `.github/workflows/adapters.yml` downloads the zips, checks them against those lines, adds them to
-   the published list, signs it with the release key and publishes it. It refuses a serial that does
-   not follow the last one, and other bytes under a version already published.
-
-`--needs vX.Y.Z` says which openfsd client an adapter needs at least. An older one says that it has to
-update first.
+To publish a fix of an adapter, make a release.
 
 ### Trying it without a network
 
@@ -440,7 +428,7 @@ password in the key store if the network says so.
 | `signin.c` | one login to check an account, in a process of its own (`--sign-in`) | `tests/gui/launcher.sh` |
 | `adapters.c`, `clistat.c` | the six clients and how each is found; a client's row: its state, words and button. No I/O | `tests/unit/test_gui_clients.c` |
 | `clients.c` | finds the clients, starts their adapters and reads what they say | `make clients-check` |
-| `adchan.c`, `fetch.c` | the adapter list and the adapters on this computer; downloads with `curl` | `make clients-check`, `make adapters-check` |
+| `adchan.c`, `fetch.c` | the release's list of adapters and the adapters on this computer; downloads with `curl` | `make clients-check`, `make adapters-check` |
 | `mapwin.c` | a map window: its session, its status file, the main loop | |
 | `update.c` | updates, the pure half: version order, channels, picking the release from GitHub's list, reading and checking a signed manifest | `tests/unit/test_gui_update.c` |
 | `updater.c`, `platform.c` | updates, the rest: runs `curl` as a child process polled from the main loop (no threads), checks the download, swaps the program; `platform.c` has the processes, files and paths for POSIX and Win32 | the update drills below |
@@ -553,9 +541,9 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   a start, status files, join links and command lines (quotes, extra arguments, control characters,
   near misses), requests between two starts, and the settings for all of it.
 - `make clients-check` runs the code that starts adapters against one that follows the contract with
-  no client behind it, and installs adapters from a local release server with a list signed by a test
-  key. `make adapters-check` tests the publishing scripts: packages that must be refused, serials,
-  signatures and changed files. CI runs both.
+  no client behind it. `make adapters-check` tests how the adapters of a release are built: packages that must be refused,
+  signatures and changed files, and the client installing them from a release server on
+  loopback. CI runs both.
 - `tests/gui/launcher.sh DIR` (by hand: it opens windows) walks through the launcher against a real
   server and leaves a screenshot of each step in `DIR/shots`.
 - `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with
@@ -564,8 +552,8 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   a link, the client closed and started again without a download, and the uninstaller. `times.txt`,
   beside the pictures, says when each step showed.
   `tests/gui/windows-pack.sh DIR [ID=DIRECTORY]` makes what it needs, with stand-ins for the adapters
-  or with built ones; `DIR --from DIRECTORY` takes exactly the files that `tools/adapters-release.sh`
-  left in `DIRECTORY`.
+  or with built ones; `DIR --from DIRECTORY` takes exactly the zips that `tools/adapters-build.sh`
+  left in `DIRECTORY`, or those of a CI run or a release.
 - `make pixelformat-check` compares the choice the vendored GLFW makes on Windows with the original's
   (`third_party/glfw/README.md`).
 - **Update drills** (by hand, with a local release server and a test key): a `v8.0.0` client finds

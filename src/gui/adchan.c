@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The adapters on this computer and their channel (adchan.h). */
+/* The adapters on this computer and those of the release (adchan.h). */
 #include "gui/adchan.h"
 
 #include <stdio.h>
@@ -119,7 +119,7 @@ static int drop_tree(const char *path)
     return 0;
 }
 
-/* Remove the versions in ROOT/ID/old (and, from clients before the channel,
+/* Remove the versions in ROOT/ID/old (and, from clients before the list,
  * ROOT/ID/previous) that nothing runs; keep the rest listed. */
 static void tidy(gadc *c, int i)
 {
@@ -314,10 +314,15 @@ static int load_list(const gadc *c, const char *tail, gup_list *out, char *why, 
     snprintf(why, cap, "it is not there");
     buf_init(&m, GUP_LIST_MAX);
     buf_init(&s, 1024);
+    memset(out, 0, sizeof *out);
     if (platform != NULL && work_path(c, GUP_ADAPTERS_NAME, tail, mp, sizeof mp) == 0 &&
         work_path(c, GUP_ADAPTERS_SIG, tail, sp, sizeof sp) == 0 && gft_read(mp, GUP_LIST_MAX, &m) == 0 &&
         gft_read(sp, 1024, &s) == 0)
         r = gup_list_read(slice_make(m.p, m.len), slice_make(s.p, s.len), c->src.key, platform, out, why, cap);
+    if (r == 0 && strcmp(out->version, c->version) != 0) {
+        snprintf(why, cap, "it belongs to %s", out->version);
+        r = -1;
+    }
     buf_free(&m);
     buf_free(&s);
     return r;
@@ -334,7 +339,8 @@ static void give_up(gadc *c, const char *why)
     }
 }
 
-static void check_done(gadc *c, int ok, const char *what)
+/* say: what the user hears who waits for an adapter; NULL: the usual reason */
+static void check_done(gadc *c, int ok, const char *what, const char *say)
 {
     c->step = S_IDLE;
     c->checks++;
@@ -343,7 +349,7 @@ static void check_done(gadc *c, int ok, const char *what)
     if (!ok) {
         log_msg(LOG_INFO, "client: the list of adapters: %s; trying again in a few minutes", what);
         if (!c->have_list)
-            give_up(c, "openfsd's downloads cannot be reached. Try again in a moment");
+            give_up(c, say != NULL ? say : "openfsd's downloads cannot be reached. Try again in a moment");
     }
 }
 
@@ -354,11 +360,11 @@ static void start_check(gadc *c)
     if (work_path(c, GUP_ADAPTERS_NAME, ".new", mp, sizeof mp) != 0 ||
         work_path(c, GUP_ADAPTERS_SIG, ".new", sp, sizeof sp) != 0 ||
         work_path(c, "adapters.err", "", err, sizeof err) != 0) {
-        check_done(c, 0, "the path is too long");
+        check_done(c, 0, "the path is too long", NULL);
         return;
     }
-    gft_url(&c->src, GUP_ADAPTERS_TAG, GUP_ADAPTERS_NAME, mu, sizeof mu);
-    gft_url(&c->src, GUP_ADAPTERS_TAG, GUP_ADAPTERS_SIG, su, sizeof su);
+    gft_url(&c->src, c->version, GUP_ADAPTERS_NAME, mu, sizeof mu);
+    gft_url(&c->src, c->version, GUP_ADAPTERS_SIG, su, sizeof su);
     pairs[0] = mp;
     pairs[1] = mu;
     pairs[2] = sp;
@@ -366,7 +372,7 @@ static void start_check(gadc *c)
     pairs[4] = NULL;
     c->proc = gft_curl(&c->src, 60, err, pairs);
     if (c->proc == NULL) {
-        check_done(c, 0, "cannot run curl");
+        check_done(c, 0, "cannot run curl", NULL);
         return;
     }
     c->step = S_LIST;
@@ -379,7 +385,7 @@ static void want_updates(gadc *c)
     for (i = 0; i < GAD_COUNT; i++) {
         gadc_view v;
         gadc_view_get(c, i, &v);
-        if (v.installed[0] && v.listed == 1 && !v.needs_update && strcmp(v.installed, v.offered) != 0)
+        if (v.installed[0] && v.listed == 1 && strcmp(v.installed, v.offered) != 0)
             c->want[i] = 1;
     }
 }
@@ -388,6 +394,7 @@ static void list_fetched(gadc *c, int code)
 {
     char p[GFT_PATH], q[GFT_PATH], why[200];
     static const char *const names[] = {GUP_ADAPTERS_NAME, GUP_ADAPTERS_SIG};
+    const char *say = NULL;
     gup_list fresh;
     size_t k;
     int ok = 0;
@@ -396,12 +403,12 @@ static void list_fetched(gadc *c, int code)
             gft_curl_error(p, why, sizeof why);
         else
             why[0] = '\0';
-    } else if (load_list(c, ".new", &fresh, why, sizeof why) == 0) {
-        if (c->have_list && fresh.serial < c->list.serial)
-            snprintf(why, sizeof why, "it is older than the one here (%llu, not %llu)",
-                     (unsigned long long)fresh.serial, (unsigned long long)c->list.serial);
-        else
-            ok = 1;
+        if (strstr(why, "404") != NULL) /* GitHub was reached: this is not the network */
+            say = "this release of the openfsd client has no adapters";
+    } else {
+        ok = load_list(c, ".new", &fresh, why, sizeof why) == 0;
+        if (!ok)
+            say = "the release's list of adapters is damaged. Try again in a moment";
     }
     for (k = 0; k < 2; k++)
         if (work_path(c, names[k], ".new", p, sizeof p) == 0 && work_path(c, names[k], "", q, sizeof q) == 0 &&
@@ -412,7 +419,7 @@ static void list_fetched(gadc *c, int code)
         c->have_list = 1;
         want_updates(c);
     }
-    check_done(c, ok, why);
+    check_done(c, ok, why, say);
 }
 
 /* ---- downloads --------------------------------------------------------------------- */
@@ -489,7 +496,7 @@ static void start_zip(gadc *c, int i)
         zip_here(c);
         return;
     }
-    gft_url(&c->src, GUP_ADAPTERS_TAG, l->file.name, url, sizeof url);
+    gft_url(&c->src, c->version, l->file.name, url, sizeof url);
     pairs[0] = c->zip;
     pairs[1] = url;
     pairs[2] = NULL;
@@ -563,7 +570,10 @@ void gadc_install(gadc *c, int i)
     c->why[i][0] = '\0';
     c->serial++;
     if (!c->online) {
-        snprintf(c->why[i], sizeof c->why[i], "updates are turned off");
+        snprintf(c->why[i], sizeof c->why[i], "%s",
+                 gup_is_version(c->version) ? "updates are turned off"
+                                            : "adapters come with a release of the openfsd client, and this one was "
+                                              "built from source");
         return;
     }
     c->want[i] = c->asked[i] = 1;
@@ -591,8 +601,6 @@ void gadc_view_get(const gadc *c, int i, gadc_view *v)
         memcpy(v->offered, l->version, sizeof v->offered);
         memcpy(v->supports, l->supports, sizeof v->supports);
         memcpy(v->builds, l->builds, sizeof v->builds);
-        /* a build from source has no version to compare: taken as new enough */
-        v->needs_update = l->needs[0] && gup_is_version(c->version) && gup_ver_cmp(c->version, l->needs) < 0;
     }
     /* an update of one that works stays quiet */
     if (c->want[i] && c->asked[i]) {
@@ -628,10 +636,10 @@ gadc *gadc_new(const char *dir, const char *version, int online)
     int i;
     if (dir == NULL || dir[0] == '\0' || (c = calloc(1, sizeof *c)) == NULL)
         return NULL;
-    c->online = online && gadc_platform() != NULL;
     c->next_check = -1.0;
     if (gft_join(c->version, sizeof c->version, version, "", "") != 0)
         c->version[0] = '\0';
+    c->online = online && gadc_platform() != NULL && gup_is_version(c->version);
     if (gft_source_get(&c->src) != 0) { /* what is installed still works */
         log_msg(LOG_WARN, "client: no updates: OPENFSD_CLIENT_UPDATE_URL needs OPENFSD_CLIENT_UPDATE_KEY");
         c->online = 0;

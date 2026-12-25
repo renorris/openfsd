@@ -5,8 +5,9 @@ name: release
 # install.sh, SHA256SUMS and release.json; and the GUI client for Windows
 # (installer and exe), macOS (universal: .dmg and .zip) and Linux (x86_64,
 # aarch64), each with the signed manifest its updates check (docs/client.md).
+# And the client adapters (Windows) with their signed list, which the GUI
+# client of that release installs.
 # Nothing is published until every one of them is built, all of them on Linux.
-# Client adapters are not part of a release (adapters.yml).
 # The container image for x86_64 and aarch64, ghcr.io/OWNER/openfsd, goes out
 # with it, from the same binaries; tools/image-tags.sh decides its tags.
 #
@@ -15,7 +16,7 @@ name: release
 #
 #     git tag -s v2.1.0 && git push origin v2.1.0
 #
-# - Every green CI build of dev (c.yml calls this with dev: true): a
+# - Every green CI build of main (c.yml calls this with dev: true): a
 #   development build, a pre-release named by tools/dev-version.sh
 #   (v2.1.0-dev.42) that only servers on the dev channel take. The newest
 #   20 are kept.
@@ -226,6 +227,32 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The adapters of the six pilot and controller clients: an openfsd client of
+  # this release takes them from here (docs/client.md).
+  adapters:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci-apt.sh mingw-w64
+      - name: Build, check and sign
+        env:
+          VERSION: ${{ needs.version.outputs.tag }}
+          OPENFSD_RELEASE_SIGNING_KEY: ${{ secrets.OPENFSD_RELEASE_SIGNING_KEY }}
+          MAKEFLAGS: -j4
+          JOBS: 4
+        run: |
+          [ -n "$OPENFSD_RELEASE_SIGNING_KEY" ] || { echo "::error::no OPENFSD_RELEASE_SIGNING_KEY secret"; exit 1; }
+          tools/adapters-build.sh "$VERSION" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-adapters
+          path: dist/*
+          if-no-files-found: error
+
   ctl-check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -328,7 +355,7 @@ jobs:
           docker buildx imagetools inspect "${args[1]}"
 
   publish:
-    needs: [version, linux, windows, client-linux, client-windows, client-macos, ctl-check]
+    needs: [version, linux, windows, client-linux, client-windows, client-macos, adapters, ctl-check]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -351,7 +378,8 @@ jobs:
             openfsd-client-setup-windows-x86_64.exe openfsd-client-windows-x86_64.exe \
             openfsd-client-macos.dmg openfsd-client-macos.zip \
             openfsd-client-linux-{x86_64,aarch64} openfsd-client-linux-{x86_64,aarch64}.tar.gz \
-            openfsd-client-{windows-x86_64,macos,linux-x86_64,linux-aarch64}.manifest{,.sig}; do
+            openfsd-client-{windows-x86_64,macos,linux-x86_64,linux-aarch64}.manifest{,.sig} \
+            openfsd-adapter-{vpilot,xpilot,swift,euroscope,vatsys,vrc}-windows-x86_64.zip openfsd-adapters.manifest{,.sig}; do
             [ -s "dist/$f" ] || { echo "::error::the release would go out without $f"; exit 1; }
           done
           . deploy/release.conf
@@ -369,7 +397,7 @@ jobs:
             echo '```'
             echo
             if [ "$DEV" = 1 ]; then
-              echo "A development build of dev at $GITHUB_SHA: only servers on the dev channel take it (openfsdctl auto-update-config --channel dev)."
+              echo "A development build of main at $GITHUB_SHA: only servers on the dev channel take it (openfsdctl auto-update-config --channel dev)."
             else
               echo "Servers with automatic updates take this release by themselves after their wait (24 h by default), one server of a network at a time."
             fi

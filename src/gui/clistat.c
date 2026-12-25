@@ -345,11 +345,6 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
             gm_str_puts(&s, in->windows ? " is not supported yet" : " is not supported on this kind of computer yet");
             return;
         }
-        if (in->needs_update) {
-            out->state = GCS_NONE;
-            gm_str_puts(&s, "Its adapter needs a newer openfsd client: update this one first");
-            return;
-        }
     }
     out->state = GCS_READY;
     out->enabled = 1;

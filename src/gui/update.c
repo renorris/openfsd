@@ -465,7 +465,7 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
     return 0;
 }
 
-/* ---- the adapter channel's list ------------------------------------------- */
+/* ---- the list of adapters -------------------------------------------------- */
 
 const gup_listed *gup_list_find(const gup_list *l, const char *id)
 {
@@ -553,8 +553,6 @@ static int list_line(gup_list *l, slice key, slice id, slice rest)
     }
     if (a == NULL)
         return -1; /* what it speaks of comes first */
-    if (slice_eq_cstr(key, "needs"))
-        return version_word(word(&rest), a->needs);
     if (slice_eq_cstr(key, "builds"))
         return words(rest, build_word, a->builds, sizeof a->builds);
     return words(rest, plain_word, a->supports, sizeof a->supports);
@@ -584,11 +582,10 @@ int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *
                 return -1;
             }
             header = 1;
-        } else if (slice_eq_cstr(key, "serial")) {
-            if (slice_to_u64(word(&rest), 10, &out->serial) != 0)
+        } else if (slice_eq_cstr(key, "version")) {
+            if (version_word(word(&rest), out->version) != 0)
                 break;
-        } else if (slice_eq_cstr(key, "adapter") || slice_eq_cstr(key, "needs") || slice_eq_cstr(key, "supports") ||
-                   slice_eq_cstr(key, "builds")) {
+        } else if (slice_eq_cstr(key, "adapter") || slice_eq_cstr(key, "supports") || slice_eq_cstr(key, "builds")) {
             slice id = word(&rest), plat = word(&rest);
             if (!slice_eq_cstr(plat, platform))
                 continue;
@@ -599,9 +596,9 @@ int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *
             }
         }
     }
-    if (!header || out->serial == 0) {
+    if (!header || !gup_is_version(out->version)) {
         memset(out, 0, sizeof *out);
-        say(why, why_cap, "the list of adapters has no serial");
+        say(why, why_cap, "the list of adapters does not say its release");
         return -1;
     }
     return 0;

@@ -8,8 +8,6 @@
   adapter-check.py pack DIR ZIP
       DIR as a zip the openfsd client unpacks itself (stored entries, sorted,
       fixed times: the same files give the same zip)
-  adapter-check.py zip ZIP ID
-      a downloaded package: its entries, then the same checks
 
 An adapter ships its own program and libraries, and licence texts: openfsd's,
 and that of each of Harmony, MinHook and Monocypher (the adapter library has
@@ -17,8 +15,7 @@ it inside) that is in one of its files.
 Refused: anything else (FILE may allow more names, one per line), anything
 named like one of the six clients' own files or equal to a file under the
 --clients directory, debug symbols (separate, or still inside a program),
-a path below anyone's home directory or the name of the private directory
-($OPENFSD_ADAPTERS_PRIVATE) anywhere in a file, and what only a test build has
+a path below anyone's home directory anywhere in a file, and what only a test build has
 (adapters/native/build.sh --stub and --test-faults).
 """
 import argparse
@@ -26,7 +23,6 @@ import os
 import re
 import struct
 import sys
-import tempfile
 import zipfile
 
 LAUNCHER = {"vpilot": "OpenfsdVpilot.exe"}  # the others: openfsd-ID.exe
@@ -108,9 +104,6 @@ def leaks():
     home = os.path.expanduser("~")
     if len(home) > 3:
         names.append((home, "this computer's home directory (build with paths mapped)"))
-    private = os.path.basename(os.path.normpath(os.environ.get("OPENFSD_ADAPTERS_PRIVATE") or ""))
-    if len(private) > 3:
-        names.append((private, "the name of the private directory (build with paths mapped)"))
     for text, what in names:
         for form in (text.encode(), wide(text)):
             out.append((re.compile(re.escape(form), re.I), what))
@@ -205,32 +198,6 @@ def pack(root, dst):
                     z.writestr(info, f.read())
 
 
-def check_zip(path, ident):
-    seen = set()
-    with zipfile.ZipFile(path) as z, tempfile.TemporaryDirectory() as tmp:
-        entries = z.infolist()
-        if len(entries) > MOST_FILES or sum(e.file_size for e in entries) > MOST_BYTES:
-            raise Refused("too much for an adapter")
-        for e in entries:
-            parts = e.filename.split("/")
-            if (not re.fullmatch(r"[A-Za-z0-9._ -]+(/[A-Za-z0-9._ -]+)*", e.filename) or
-                    any(p in (".", "..") or p.endswith((".", " ")) for p in parts) or len(e.filename) > 190):
-                raise Refused(f"{e.filename!r}: not a name to unpack")
-            if e.filename.lower() in seen:
-                raise Refused(f"{e.filename}: twice")
-            seen.add(e.filename.lower())
-            if e.compress_type != zipfile.ZIP_STORED or e.flag_bits & 1:
-                raise Refused(f"{e.filename}: compressed or encrypted (the client reads stored entries)")
-            if (e.external_attr >> 16) & 0o170000 not in (0, 0o100000):
-                raise Refused(f"{e.filename}: not a plain file")
-            to = os.path.join(tmp, *parts)
-            os.makedirs(os.path.dirname(to), exist_ok=True)
-            with open(to, "wb") as f:
-                f.write(z.read(e))
-        return check_dir(tmp, ident, allow=[os.path.basename(e.filename) for e in entries
-                                            if not e.filename.lower().endswith(SYMBOLS)])
-
-
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -242,23 +209,17 @@ def main():
     k = sub.add_parser("pack")
     k.add_argument("dir")
     k.add_argument("zip")
-    c = sub.add_parser("zip")
-    c.add_argument("zip")
-    c.add_argument("id")
     a = ap.parse_args()
     try:
         if a.cmd == "pack":
             pack(a.dir, a.zip)
             return 0
-        if a.cmd == "dir":
-            allow = []
-            if a.allow and os.path.isfile(a.allow):
-                with open(a.allow, encoding="utf-8") as f:
-                    allow = [x.strip() for x in f if x.strip()]
-            n, size = check_dir(a.dir, a.id, allow, a.clients)
-        else:
-            n, size = check_zip(a.zip, a.id)
-    except (Refused, OSError, zipfile.BadZipFile) as e:
+        allow = []
+        if a.allow and os.path.isfile(a.allow):
+            with open(a.allow, encoding="utf-8") as f:
+                allow = [x.strip() for x in f if x.strip()]
+        n, size = check_dir(a.dir, a.id, allow, a.clients)
+    except (Refused, OSError) as e:
         for line in str(e).splitlines():
             print(f"adapter-check: {line}", file=sys.stderr)
         return 1

@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The adapters on this computer and the channel they come from
+/* The adapters on this computer, and those of this client's release
  * (docs/client.md "Adapters"; update.h has the signed list's format).
  *
  *   ROOT/ID/VERSION/   an adapter, unpacked
@@ -12,13 +12,14 @@
  * settings directory elsewhere (an update replaces the whole app there);
  * OPENFSD_CLIENT_ADAPTERS names another.
  *
- * The list is fetched shortly after the start and every hour, apart from the
- * client's own updates. When it has another version of an installed adapter,
- * that is downloaded, checked and unpacked beside the one in use, and the
- * next start of the client takes it: a program that runs keeps its files.
- * The last list that checked out is kept, so the launcher knows what there
- * is before it has reached GitHub, and a list with a lower serial than it is
- * refused.
+ * The release this client is from has a list of its adapters, fetched shortly
+ * after the start and every hour. When it has another version of an installed
+ * adapter (the client was updated), that is downloaded, checked and unpacked
+ * beside the one in use, and the next start of the client takes it: a program
+ * that runs keeps its files. The last list that checked out is kept, so the
+ * launcher knows what there is before it has reached GitHub. A list of another
+ * release is refused. A client built from source has no release, and only the
+ * adapters that are here.
  *
  * No threads: like updater.h, a step never blocks and curl does the work.
  */
@@ -48,11 +49,10 @@ typedef struct {
     int state;     /* GADC_*: FAILED: the install the user asked for did not work out */
     int percent;   /* WORKING: 0..100, -1 unknown */
     char why[160]; /* FAILED */
-    int listed;    /* the channel has one for this computer: 1, 0, or -1 while no list is known */
+    int listed;    /* the release has one for this computer: 1, 0, or -1 while no list is known */
     char offered[GUP_VERSION_MAX];
     char supports[GUP_SUPPORTS_MAX];
     char builds[GUP_BUILDS_MAX];
-    int needs_update; /* it needs a newer openfsd client */
 } gadc_view;
 
 /* i: the client's index in adapters.h. */
