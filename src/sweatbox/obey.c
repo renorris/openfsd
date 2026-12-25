@@ -557,14 +557,18 @@ static int do_app(call *k)
 {
     rwview rv;
     ac *c = k->c;
+    int rc;
     if (!airborne(c))
         return no(k, "Not airborne.");
     if (find_runway(k, &rv) != 0)
         return -1;
     c->dep_hdg = -1.0;
     c->lahso = -1;
-    if (pattern_app(k->s, c, &rv) != 0)
+    rc = pattern_app(k->s, c, &rv);
+    if (rc < 0)
         return no(k, "Unable.");
+    if (rc > 0)
+        tell(k, "This heading does not lead to the final. Turning to it now.");
     return 0;
 }
 

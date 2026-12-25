@@ -79,7 +79,9 @@ These work at any time from taxiing on. The aircraft remembers them.
 - **`dct RUNWAY|@STAND|LAT LON`** (*new*): fly straight to the threshold of a runway, a stand, or coordinates in
   degrees, and on from there on the same heading. Too close beside the point to turn to it, it flies on a little first.
   Example: `dct 53.35 -6.1`.
-- **`app RUNWAY`** (*new*): fly this heading until the final, turn onto it, descend and land, as after radar vectors.
+- **`app RUNWAY`** (*new*): fly this heading until the final, turn onto it, and land, as after radar vectors. It keeps
+  the altitude it was told until it is on the glide path. A heading that does not lead to the final is answered with that,
+  and it turns there at once.
   Example: `app 28r`.
 - **`orbit l|r`** (*new*): circle to the left or right until told something else. Example: `orbit l`.
 - **`land [@STAND]`**: a helicopter lands ahead of where it is, or on a stand. From high above, it circles down.

@@ -486,7 +486,7 @@ typedef struct {
 } want;
 void pattern_step(sbx_sim *s, ac *c, want *w);
 void pattern_path(sbx_sim *s, ac *c, want *w);    /* on the way into it (NAV_PATH) */
-int pattern_app(sbx_sim *s, ac *c, const rwview *rv); /* on this heading if that leads there: 1; else 0 */
+int pattern_app(sbx_sim *s, ac *c, const rwview *rv); /* on this heading: 0; that does not lead there, so straight to it: 1; no way: -1 */
 void pattern_resize(sbx_sim *s, ac *c);           /* the legs still to come, after `ps` */
 void pattern_leave(ac *c);                        /* no longer in it, nor landing */
 int pattern_s_turns(sbx_sim *s, ac *c, int dir, int n); /* 0, or -1: not enough distance */

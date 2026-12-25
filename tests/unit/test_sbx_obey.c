@@ -365,6 +365,36 @@ static void test_air(void)
     UNTIL(j, SBX_ST_FINAL, 900);
     UNTIL(j, SBX_ST_LANDING, 900);
 
+    T_CASE("app: the altitude it was told, until the glide path");
+    for (i = 0; i < 2; i++) { /* a heading that leads to the final, and one that leads away from it */
+        rwview rv;
+        double lowest = 1e9, hdg = i == 0 ? 250.0 : 330.0;
+        j = play_add(s, "i l j -80 18 5000 A320");
+        T_EQ_INT(rw_find(&s->g, "28R", &rv), 0);
+        OK(j, i == 0 ? "fh 250" : "fh 330");
+        OK(j, "cm 3000");
+        play_run(s, 45);
+        if (i == 0) {
+            OK(j, "app 28r");
+            T_ASSERT(play_lines == 0);
+            play_run(s, 20);
+            NEAR(mag(s, j), hdg, 2.0);
+        } else {
+            SAYS(j, "app 28r", "This heading does not lead to the final.");
+        }
+        for (last = 0.0; last < 900.0 && sim_get(s, j) != NULL && play_at(s, j)->st != SBX_ST_LANDING; last += 0.2) {
+            double out = rv.thr - rw_u(&rv, sim_get(s, j)->p), above = play_at(s, j)->alt_ft - s->apt.field_ft;
+            play_step(s);
+            /* 3 degrees are 318 feet a mile */
+            lowest = fmin(lowest, above - fmin(3000.0 - s->apt.field_ft, out / NM_FT * 318.0));
+        }
+        T_ASSERT(sim_get(s, j) != NULL && play_at(s, j)->st == SBX_ST_LANDING);
+        if (lowest < -250.0)
+            t_fail(__FILE__, __LINE__, "%g ft below its altitude or the glide path", -lowest);
+        t_checks++;
+        sbx_sim_delete(s, j);
+    }
+
     T_CASE("helicopters");
     h = play_add(s, "v s h @GA3 R44");
     SAYS(h, "ctopp 400", "Invalid heading, using due north.");
