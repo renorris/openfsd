@@ -373,13 +373,18 @@ int sbx_sim_set_airport(sbx_sim *s, const sbx_apt *a, char *err, size_t cap)
 int sbx_sim_set_airport_file(sbx_sim *s, slice file, char *err, size_t cap)
 {
     sbx_apt a;
+    sbx_issues is;
     buf text;
+    int rc;
     if (no_aircraft(s, err, cap) != 0)
         return -1;
-    if (sbx_airport_read(file, &a, NULL, NULL) != 0) {
-        copy_str(err, cap, "This is not an airport file.");
+    sbx_issues_init(&is);
+    rc = sbx_airport_read(file, &a, &is, NULL);
+    if (rc != 0)
+        copy_str(err, cap, is.n > 0 ? is.v[is.n - 1u].text : "This is not an airport file.");
+    sbx_issues_free(&is);
+    if (rc != 0)
         return -1;
-    }
     buf_init(&text, SBX_FILE_MAX);
     buf_put_slice(&text, file);
     if (text.err) {

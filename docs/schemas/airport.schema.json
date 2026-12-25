@@ -86,6 +86,7 @@
       }
     },
     "taxiways": {
+      "description": "Runways and taxiways have at most 10000 points together, with those where they meet.",
       "type": "array",
       "items": {
         "type": "object",

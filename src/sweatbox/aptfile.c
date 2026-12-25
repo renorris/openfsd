@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sweatbox/geom.h"
 #include "sweatbox/text.h"
 
 /* ---- reading --------------------------------------------------------------- */
@@ -30,6 +31,8 @@ typedef struct {
     int skip;               /* in a section that was left out: its lines too */
     unsigned seen;          /* keys */
     int renamed;
+    int much;               /* more than an airport may have */
+    size_t points;          /* of runways and taxiways */
     int odd, odd_line;      /* lines TWRTrainer would not have read, with nothing wrong in them */
     buf pending, lead, top; /* comments: not yet anyone's, the section's, the airport's */
 } reader;
@@ -417,6 +420,10 @@ static void read_point(reader *r, slice line)
         r->skip = 1;
         return;
     }
+    if ((sf->kind == SBX_RUNWAY || sf->kind == SBX_TAXIWAY) && ++r->points > SBX_APT_MAX_WAY_POINTS) {
+        r->much = 1;
+        return;
+    }
     if (sbx_surface_insert(sf, sf->npt, p) != 0)
         r->pending.err = 1;
     take(&r->lead, &r->pending); /* comments between the points go to the top of the section */
@@ -480,6 +487,17 @@ static void after_reading(reader *r)
                       r->odd, r->odd_line);
 }
 
+/* Can it be joined? What was read can be written then, and used. */
+static int too_many_places(const sbx_apt *a)
+{
+    sbx_apt b;
+    int rc = -1;
+    if (sbx_apt_copy(&b, a) == 0)
+        rc = sbx_apt_join(&b, -1);
+    sbx_apt_free(&b);
+    return rc;
+}
+
 int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
 {
     reader r;
@@ -499,11 +517,14 @@ int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
     buf_init(&r.lead, 4u * SBX_FILE_MAX);
     buf_init(&r.top, 4u * SBX_FILE_MAX);
     rest = slice_make(mem, n);
-    while (sbxt_line(&rest, &line)) {
+    while (!r.much && sbxt_line(&rest, &line)) {
         r.line++;
         read_line(&r, line);
     }
-    if (r.seen == 0 && a->ns == 0) {
+    if (r.much || too_many_places(a) == SBX_TOO_LARGE) {
+        sbx_refuse_too_much(issues, r.much ? r.line : 0, r.much);
+        rc = -1;
+    } else if (r.seen == 0 && a->ns == 0) {
         sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "There is no airport in this file.");
         rc = -1;
     } else {
@@ -823,6 +844,8 @@ int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
         if (a.s[i].kind != SBX_RUNWAY)
             memcpy(a.s[i].name, names[i], sizeof names[i]);
     n = sbx_apt_join(&a, -1);
+    if (n == SBX_TOO_LARGE)
+        sbx_say_too_much(lost, 0, sbx_way_points(&a) > SBX_APT_MAX_WAY_POINTS);
     if (n < 0)
         goto done;
     if (n > 0)
