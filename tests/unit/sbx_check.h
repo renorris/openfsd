@@ -26,5 +26,7 @@ typedef struct {
 
 void sbx_check_init(sbx_check *k);
 void sbx_check_step(sbx_check *k, sbx_sim *s); /* after each sbx_sim_step */
+/* What is said about an aircraft: also true right after a command, before any step. */
+void sbx_check_text(sbx_check *k, const sbx_sim *s, uint32_t id);
 
 #endif

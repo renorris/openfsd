@@ -303,6 +303,27 @@ static void test_air(void)
     T_ASSERT(play_at(s, id)->gs_kt < 170.0);
     OK(id, "spd 100");
 
+    T_CASE("direct to a point anywhere around it");
+    for (i = 0; i < 48; i++) {
+        double v, away = (i / 16 == 0 ? 0.3 : i / 16 == 1 ? 1.0 : 4.0) * NM_FT;
+        char line[80];
+        const ac *c = sim_get(s, id);
+        sbx_pt q;
+        unsigned k;
+        to = xy_go(c->p, (i % 16) * 22.5, away);
+        q = sbx_from_xy(&s->g.pl, to);
+        play_heard[0] = '\0';
+        snprintf(line, sizeof line, "dct %.6f %.6f", q.lat, q.lon);
+        OK(id, line);
+        for (k = 0; k < 3000 && strstr(play_heard, "Passed the point") == NULL; k++)
+            play_step(s);
+        c = sim_get(s, id);
+        v = ac_fps(c);
+        t_checks++;
+        if (k == 3000 || sbx_xy_dist(c->p, to) > 4.1 * v)
+            t_fail(__FILE__, __LINE__, "%s: after %.0f s %.0f ft away, %.0f ft/s", line, k / 5.0, sbx_xy_dist(c->p, to), v);
+    }
+
     T_CASE("direct, orbit");
     NO(id, "dct 99", "Invalid runway.");
     NO(id, "dct @nope", "Unknown parking space.");
@@ -635,6 +656,92 @@ static void test_pattern(void)
     sbx_sim_free(s);
 }
 
+/* The answer to a command already says what it does now, before the next step. */
+static void test_right_away(void)
+{
+    static const struct {
+        const char *cmd, *status;
+    } now[] = {
+        {"cto", "Lining up on 28L, cleared for takeoff"},
+        {"hs", "Holding short of 28L"},
+        {"pos", "Lining up on 28L"},
+        {"hs", "Holding short of 28L"},
+        {"ctomlt", "Lining up on 28L, cleared, left traffic"},
+        {"ctoc", "Holding short of 28L"},
+    };
+    sbx_sim *s = play_start(16);
+    uint32_t id = play_add(s, "v s p @GA1 C172"), other;
+    unsigned i;
+    T_CASE("the status right after a command");
+    OK(id, "taxi g1 m f b b7 28l");
+    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    play_run(s, 30);
+    OK(id, "hold");
+    T_EQ_STR(play_at(s, id)->status, "Taxiing, stopping");
+    play_run(s, 10);
+    T_EQ_STR(play_at(s, id)->status, "Holding position");
+    OK(id, "res");
+    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    UNTIL(id, SBX_ST_HOLD_SHORT, 900);
+    for (i = 0; i < sizeof now / sizeof now[0]; i++) {
+        OK(id, now[i].cmd);
+        T_EQ_STR(play_at(s, id)->status, now[i].status);
+    }
+    /* somebody stands behind it: no word of taxiing */
+    other = play_add(s, "v s p @GA1 C172");
+    OK(other, "taxi g1 m f b b7 28l");
+    UNTIL(other, SBX_ST_FOLLOW, 900);
+    OK(other, "cto");
+    T_ASSERT(strncmp(play_at(s, other)->status, "Waiting behind ", 15) == 0);
+    T_ASSERT(strstr(play_at(s, other)->status, ", cleared for takeoff on 28L") != NULL);
+    OK(other, "taxi b b7 28l");
+    T_ASSERT(strncmp(play_at(s, other)->status, "Waiting behind ", 15) == 0);
+    OK(other, "pass");
+    T_EQ_STR(play_at(s, other)->status, "Taxiing");
+    sbx_sim_free(s);
+}
+
+/* Two runways and one way off, behind the crossing. */
+static const char crossing[] =
+    "icao=XCRS\nmagnetic variation=0\nfield elevation=100\npattern elevation=1100\npattern size=1\n"
+    "initial climb props=3000\ninitial climb jets=5000\nregistration=E\n"
+    "[RUNWAY 9/27]\n53.0 -6.0\n53.0 -5.978\n53.0 -5.971\n53.0 -5.97\n"
+    "[RUNWAY 18/36]\n53.01 -5.978\n53.0 -5.978\n52.99 -5.978\n"
+    "[TAXIWAY Z]\n53.0 -5.971\n53.004 -5.971\n";
+
+static void test_lahso(void)
+{
+    static const char *const on[] = {"res", "cross 36"};
+    unsigned i;
+    T_CASE("holds short of the other runway after landing");
+    for (i = 0; i < 2; i++) {
+        sbx_sim *s;
+        sbx_apt a;
+        uint32_t id;
+        rwview rv;
+        double left;
+        T_EQ_INT(sbx_apt_read(slice_cstr(crossing), &a, NULL), 0);
+        s = play_start_on(&a, 3);
+        id = play_add(s, "v s p 9 5 C172");
+        T_EQ_INT(rw_find(&s->g, "9", &rv), 0);
+        OK(id, "lahso 36");
+        T_ASSERT(strstr(play_at(s, id)->todo, "hold short of ") != NULL);
+        UNTIL(id, SBX_ST_STOPPED, 600);
+        T_ASSERT(strstr(play_heard, "Holding short of ") != NULL);
+        left = sbx_xy_dist(rw_at(&rv, 0.0, 0.0), sbx_to_xy(&s->g.pl, (sbx_pt){53.0, -5.978})) - rw_u(&rv, sim_get(s, id)->p);
+        T_ASSERT(left > 150.0 && left < 400.0);
+        play_run(s, 60);
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_STOPPED); /* until told */
+        NO(id, "go", "Not stopping on runway.");
+        OK(id, on[i]);
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_LANDING);
+        UNTIL(id, SBX_ST_CLEAR, 300);
+        T_EQ_STR(play_at(s, id)->on, "Z");
+        sbx_sim_free(s);
+        sbx_apt_free(&a);
+    }
+}
+
 static void test_landing(void)
 {
     sbx_sim *s = play_start(15);
@@ -847,6 +954,59 @@ static void test_none_forgotten(void)
     }
 }
 
+/* docs/sweatbox-commands.md has every command under its group, in the order of
+ * the table, with the same syntax, names and example, and no other. */
+static void test_docs(void)
+{
+    static char doc[60000];
+    FILE *f = fopen("docs/sweatbox-commands.md", "rb");
+    const char *p = doc, *q;
+    size_t i, n;
+    int group = 0;
+    T_CASE("the page about the commands");
+    n = f != NULL ? fread(doc, 1, sizeof doc - 1u, f) : 0;
+    if (f != NULL)
+        fclose(f);
+    T_ASSERT(n > 0 && n < sizeof doc - 1u);
+    doc[n] = '\0';
+    for (i = 0; i < sbx_cmd_count(); i++) {
+        const sbx_cmd *c = sbx_cmd_at(i);
+        const char *a = c->aliases, *end;
+        char entry[400];
+        if (c->flags & SBX_C_HIDDEN)
+            continue;
+        t_checks++;
+        q = strstr(p, "\n- **`");
+        if (c->group != group) {
+            snprintf(entry, sizeof entry, "\n## %s\n", sbx_group_name(c->group));
+            group = c->group;
+            p = strstr(p, entry);
+            if (p == NULL || q == NULL || q < p) {
+                t_fail(__FILE__, __LINE__, "want the group \"%s\" before %s", sbx_group_name(c->group), c->name);
+                return;
+            }
+        }
+        snprintf(entry, sizeof entry, "- **`%s%s%s`**", c->name, c->params[0] != '\0' ? " " : "", c->params);
+        for (n = 0; *a != '\0'; n++) {
+            size_t k = strcspn(a, " ");
+            snprintf(entry + strlen(entry), sizeof entry - strlen(entry), "%s`%.*s`", n == 0 ? ", also " : ", ", (int)k, a);
+            a += k + (a[k] == ' ');
+        }
+        snprintf(entry + strlen(entry), sizeof entry - strlen(entry), "%s: ", c->flags & SBX_C_EXT ? " (*new*)" : "");
+        if (q == NULL || strncmp(q + 1, entry, strlen(entry)) != 0) {
+            t_fail(__FILE__, __LINE__, "want \"%s\", there is \"%.80s\"", entry, q != NULL ? q + 1 : "nothing");
+            return;
+        }
+        p = q + 1;
+        end = strstr(p, "\n- **`");
+        snprintf(entry, sizeof entry, "Example: `%s`.", c->example);
+        q = strstr(p, entry);
+        if (q == NULL || (end != NULL && q > end))
+            t_fail(__FILE__, __LINE__, "%s: want \"%s\"", c->name, entry);
+    }
+    T_ASSERT(strstr(p, "\n- **`") == NULL);
+}
+
 void suite_sbx_obey(void)
 {
     memset(play_done, 0, sizeof play_done);
@@ -857,6 +1017,9 @@ void suite_sbx_obey(void)
     test_entries();
     test_pattern();
     test_landing();
+    test_lahso();
+    test_right_away();
     test_others();
     test_none_forgotten();
+    test_docs();
 }

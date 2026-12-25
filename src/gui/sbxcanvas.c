@@ -1186,7 +1186,7 @@ static void draw_runway(sbc *c, const surf *s, int index)
                 o[i].x = x;
                 o[i].y = y;
             }
-            if (own_label(c, 1ull << 40 | (uint64_t)index << 8 | (uint64_t)e, RUNWAY_PRIO, end, name, c->f->bold, C_RUNWAY_NAME,
+            if (own_label(c, (uint64_t)1 << 40 | (uint64_t)index << 8 | (uint64_t)e, RUNWAY_PRIO, end, name, c->f->bold, C_RUNWAY_NAME,
                           C_RUNWAY_BACK, o, 9) != NULL)
                 c->num_n++;
         }
@@ -1286,7 +1286,7 @@ static void draw_stand(sbc *c, const surf *s, int index)
     } else
         sbc_symbol(c, SBC_LINES, at, SBC_DOT, 1.5f, 0.0f, fade(col, ppf, LOD_STAND * 0.8, LOD_STAND * 1.6));
     if ((c->show & SBC_SHOW_NAMES) && (ppf > LOD_STAND_NAME || s->mark == SBC_MARK_SELECTED))
-        (void)own_label(c, 3ull << 40 | (uint64_t)index, s->mark ? 25 : 12, at, s->name, c->f->small,
+        (void)own_label(c, (uint64_t)3 << 40 | (uint64_t)index, s->mark ? 25 : 12, at, s->name, c->f->small,
                         s->mark ? col : C_STAND_NAME, nk_rgba(0, 0, 0, 0), o, 4);
 }
 
@@ -1329,7 +1329,7 @@ static void draw_hold(sbc *c, const surf *s, int index)
             ry = (float)(fabs(sin(s->dir * RAD)) * half * ppf) + 2.0f;
         }
         around(o, rx, ry);
-        (void)own_label(c, 4ull << 40 | (uint64_t)index, s->mark ? 26 : 14, at, s->name, c->f->small, col, C_NAME_BACK, o, 4);
+        (void)own_label(c, (uint64_t)4 << 40 | (uint64_t)index, s->mark ? 26 : 14, at, s->name, c->f->small, col, C_NAME_BACK, o, 4);
     }
 }
 

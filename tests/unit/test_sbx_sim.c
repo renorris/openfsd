@@ -425,8 +425,8 @@ static void test_airport(void)
     play_airport(EIDW, &a);
     for (i = 0; i < a.ns; i++) /* more digits than a file has */
         for (k = 0; k < a.s[i].npt; k++) {
-            a.s[i].pt[k].lat += 3e-8 * ((i * 7u + k) % 3u);
-            a.s[i].pt[k].lon -= 3e-8 * ((i + k * 5u) % 3u);
+            a.s[i].pt[k].lat += 3e-8 * (double)((i * 7u + k) % 3u);
+            a.s[i].pt[k].lon -= 3e-8 * (double)((i + k * 5u) % 3u);
         }
     sbx_apt_move(&a, 0, a.ns - 1u);
     s = play_start_on(&a, 3);

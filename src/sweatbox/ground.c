@@ -272,22 +272,68 @@ static void way_ended(sbx_sim *s, ac *c)
     }
 }
 
+/* What it is doing on its way, as it stands or rolls now. */
+static void way_state(sbx_sim *s, ac *c)
+{
+    const way *w = c->way;
+    sbx_status was = c->pub.st;
+    int still = ac_fps(c) < STILL, i;
+    unsigned k;
+    if (still && c->stop) {
+        c->pub.st = was == SBX_ST_CLEAR ? SBX_ST_CLEAR : SBX_ST_HOLD;
+        return;
+    }
+    i = at_hold(c);
+    if (i >= 0) {
+        if (w->hold[i].flags & H_CLEAR) {
+            c->pub.st = SBX_ST_CLEAR;
+            if (was != SBX_ST_CLEAR)
+                say_clear(s, c, w->req.rw_surf, w->req.rw_end);
+        } else {
+            c->pub.st = SBX_ST_HOLD_SHORT;
+            if (was != SBX_ST_HOLD_SHORT)
+                sim_report(s, c, "Holding short of %s.", w->hold[i].name);
+        }
+        return;
+    }
+    if (still && c->gap_s >= 0.0 && c->gap_s - c->s < 1.0) {
+        c->pub.st = SBX_ST_FOLLOW;
+        return;
+    }
+    if (w->req.rw_surf >= 0 && c->s < w->s_off) {
+        c->pub.st = SBX_ST_LANDING;
+    } else if (w->req.kind == W_EXIT) {
+        c->pub.st = SBX_ST_CLEARING;
+    } else {
+        c->pub.st = SBX_ST_TAXI;
+        for (k = 0; k < w->nhold; k++) {
+            if ((w->hold[k].flags & H_CLEAR) && (c->held & (1u << k)))
+                c->pub.st = SBX_ST_CLEARING;
+            /* at the line and free to go, or past it */
+            if ((w->hold[k].flags & H_DEPARTURE) && c->s > w->hold[k].s + (holds(c, k) ? 1.0 : -1.0))
+                c->pub.st = SBX_ST_POSITION;
+        }
+        if (w->dep_surf >= 0 && c->surf == w->dep_surf && w->req.surf == w->dep_surf)
+            c->pub.st = SBX_ST_POSITION;
+    }
+}
+
 static void drive_step(sbx_sim *s, ac *c)
 {
     way *w = c->way;
     double v = ac_fps(c), slow, v2, cap, ds, d = w->len - c->s, dh, most;
-    int h = next_hold(c), i;
+    int h = next_hold(c);
     unsigned k;
     size_t wi = c->wi;
     waypt q;
     xy p;
     rwview rv;
     int rolling = w->req.rw_surf >= 0 && c->s < w->s_off;
-    sbx_status was = c->pub.st;
 
     if (c->pause_s > 0.0) {
         c->pause_s -= DT;
         put(c, c->p, c->pub.hdg, 0.0);
+        way_state(s, c);
         return;
     }
     /* takeoff begins as soon as it is lined up */
@@ -328,7 +374,9 @@ static void drive_step(sbx_sim *s, ac *c)
             v2 = fmax(stop, v - HARD_FT * DT);
     }
     ds = (v + v2) * 0.5 * DT;
-    if (d < 0.05 && v < 1.0 && d > -3.0) { /* there */
+    if (v < STILL && h >= 0 && at_hold(c) == h) { /* stands there */
+        ds = v2 = 0.0;
+    } else if (d < 0.05 && v < 1.0 && d > -3.0) { /* there */
         ds = fmax(d, 0.0);
         v2 = 0.0;
     }
@@ -356,6 +404,10 @@ static void drive_step(sbx_sim *s, ac *c)
         c->pushed = 1;
         c->pause_s = 8.0; /* the tug leaves */
         c->s = w->back + 0.01;
+        way_at(w, c->s, &c->wi, &q);
+        c->off.x = c->p.x - q.p.x; /* it has not moved */
+        c->off.y = c->p.y - q.p.y;
+        way_state(s, c);
         return;
     }
     /* holds it has passed */
@@ -378,43 +430,7 @@ static void drive_step(sbx_sim *s, ac *c)
         way_ended(s, c);
         return;
     }
-    /* what it is doing */
-    if (v2 < STILL && c->stop) {
-        c->pub.st = was == SBX_ST_CLEAR ? SBX_ST_CLEAR : SBX_ST_HOLD;
-        return;
-    }
-    i = at_hold(c);
-    if (i >= 0) {
-        if (w->hold[i].flags & H_CLEAR) {
-            c->pub.st = SBX_ST_CLEAR;
-            if (was != SBX_ST_CLEAR)
-                say_clear(s, c, w->req.rw_surf, w->req.rw_end);
-        } else {
-            c->pub.st = SBX_ST_HOLD_SHORT;
-            if (was != SBX_ST_HOLD_SHORT)
-                sim_report(s, c, "Holding short of %s.", w->hold[i].name);
-        }
-        return;
-    }
-    if (v2 < STILL && c->gap_s >= 0.0) {
-        c->pub.st = SBX_ST_FOLLOW;
-        return;
-    }
-    if (rolling && c->s < w->s_off)
-        c->pub.st = SBX_ST_LANDING;
-    else if (w->req.kind == W_EXIT)
-        c->pub.st = SBX_ST_CLEARING;
-    else {
-        c->pub.st = SBX_ST_TAXI;
-        for (k = 0; k < w->nhold; k++) {
-            if ((w->hold[k].flags & H_CLEAR) && (c->held & (1u << k)))
-                c->pub.st = SBX_ST_CLEARING;
-            if ((w->hold[k].flags & H_DEPARTURE) && c->s > w->hold[k].s + 1.0)
-                c->pub.st = SBX_ST_POSITION;
-        }
-        if (w->dep_surf >= 0 && c->surf == w->dep_surf && w->req.surf == w->dep_surf)
-            c->pub.st = SBX_ST_POSITION;
-    }
+    way_state(s, c);
 }
 
 /* ---- along a runway --------------------------------------------------------------- */
@@ -917,6 +933,18 @@ static void stuck(sbx_sim *s, ac *c, double secs)
         c->told_stuck = 1;
         sim_report(s, c, "Stopped behind %s, who is not moving.", o->pub.callsign);
     }
+}
+
+/* A command has let it go, stopped it or given it another way: what it does now. */
+void ground_told(sbx_sim *s, ac *c)
+{
+    if (!c->pub.on_ground || c->way == NULL)
+        return;
+    if (s->st.spacing && taxiing(c) && ac_fps(c) < STILL) {
+        c->gap_s = c->s; /* it stands: it wants some room to begin */
+        space_one(s, c);
+    }
+    way_state(s, c);
 }
 
 void ground_spacing(sbx_sim *s)

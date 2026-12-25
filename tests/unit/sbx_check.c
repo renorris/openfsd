@@ -41,6 +41,31 @@ static int fine(double v)
     return v == v && fabs(v) < 1e9;
 }
 
+/* No name missing in it, so no blank or comma too many. */
+static int whole(const char *p)
+{
+    size_t n = strlen(p);
+    return p[0] != ' ' && p[0] != ',' && (n == 0 || (p[n - 1u] != ' ' && p[n - 1u] != ',')) && strstr(p, "  ") == NULL &&
+           strstr(p, " ,") == NULL && strstr(p, ",,") == NULL && strstr(p, ", ,") == NULL && strstr(p, " .") == NULL;
+}
+
+static void said(sbx_check *k, const sbx_sim *s, const ac *c)
+{
+    const sbx_ac *a = &c->pub;
+    if (a->status[0] == '\0' || !whole(a->status) || !whole(a->todo))
+        bad(k, s, c, "status \"%s\", to do \"%s\"", a->status, a->todo);
+    if ((a->st == SBX_ST_HOLD_SHORT) != (a->hold_short[0] != '\0') && a->st != SBX_ST_STOPPED)
+        bad(k, s, c, "status \"%s\", holds short of \"%s\"", a->status, a->hold_short);
+}
+
+void sbx_check_text(sbx_check *k, const sbx_sim *s, uint32_t id)
+{
+    size_t i;
+    for (i = 0; i < s->st.n; i++)
+        if (s->st.a[i].pub.id == id)
+            said(k, s, &s->st.a[i]);
+}
+
 static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
 {
     const sbx_ac *a = &c->pub, *b = &o->was;
@@ -143,6 +168,7 @@ void sbx_check_step(sbx_check *k, sbx_sim *s)
         while (j < k->n && k->v[j].id < c->pub.id)
             j++;
         next = none;
+        said(k, s, c);
         if (j < k->n && k->v[j].id == c->pub.id) {
             next = k->v[j++];
             one(k, s, c, &next);

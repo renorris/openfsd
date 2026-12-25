@@ -119,6 +119,26 @@ static void test_index(const char *text, size_t n)
         T_ASSERT(same_index(x, y));
         aptdat_index_free(y);
     }
+    T_CASE("rows longer than those that count");
+    for (k = 0; k < 2; k++) { /* what is behind byte 512 is not looked at, however the file comes */
+        buf_init(&b, 100000);
+        buf_puts(&b, "I\n1200 made up\n1 12 0 0 ZZLG Long Rows\n1302 icao_code ");
+        for (i = 0; i < (k ? 600u : 450u); i++)
+            buf_putc(&b, ' ');
+        buf_puts(&b, "ZZLO\n100 45 2 0 0.25 0 0 0 09 5 88 0 0 1 0 0 0 27 5 88.02 0 0 1 0 0 0\n99\n");
+        y = feed(b.p, b.len, b.len);
+        T_EQ_INT(aptdat_index_done(y), 0);
+        T_EQ_INT(aptdat_index_count(y), 1);
+        T_ASSERT((strcmp(aptdat_index_at(y, 0)->icao, "ZZLO") == 0) == (k == 0));
+        for (i = 0; i < 3; i++) {
+            aptdat_index *z = feed(b.p, b.len, pieces[i] * 7u);
+            T_EQ_INT(aptdat_index_done(z), 0);
+            T_ASSERT(same_index(y, z));
+            aptdat_index_free(z);
+        }
+        aptdat_index_free(y);
+        buf_free(&b);
+    }
     T_CASE("lines that end in CR LF");
     crlf = malloc(2u * n);
     for (i = k = 0; crlf != NULL && i < n; i++) {

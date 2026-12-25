@@ -45,6 +45,7 @@ typedef struct {
     double *d;
     int64_t *from;
     char *done;
+    sbx_check *k;
 } tower;
 
 static life *of(tower *w, uint32_t id)
@@ -94,6 +95,8 @@ static int tell(tower *w, life *l, const char *line)
     if (rc != 0) {
         snprintf(l->why, sizeof l->why, "\"%.80s\": %.100s", line, a);
         w->refused++;
+    } else {
+        sbx_check_text(w->k, w->s, l->id); /* before any step */
     }
     return rc;
 }
@@ -395,6 +398,7 @@ static void fly(const char *name, const sbx_apt *a, const sbx_air *air, int tabl
     cfg.seed = 1;
     cfg.say = heard;
     cfg.ud = &w;
+    w.k = &k;
     w.tell = getenv("SBX_LIFE_TELL");
     w.s = sbx_sim_new(&cfg);
     T_EQ_INT(sbx_sim_set_airport(w.s, a, err, sizeof err), 0);

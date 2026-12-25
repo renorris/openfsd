@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sweatbox/njson.h"
 #include "sweatbox/text.h"
 
 #define ISSUES_KEPT 500u
@@ -468,6 +469,7 @@ void sbx_surface_reverse(sbx_surface *s)
     d = s->displaced_ft[0];
     s->displaced_ft[0] = s->displaced_ft[1];
     s->displaced_ft[1] = d;
+    nj_swap_ends(&s->extra);
     /* the same side of the runway, seen from the other end */
     if (s->turnoff != SBX_TURNOFF_NONE)
         s->turnoff = s->turnoff == SBX_TURNOFF_LEFT ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT;

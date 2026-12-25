@@ -118,12 +118,18 @@ int sbxt_icmp(const char *a, const char *b)
 
 int sbxt_copy(char *dst, size_t cap, slice s)
 {
-    size_t i, n = s.n < cap ? s.n : cap - 1u;
-    int cut = n < s.n;
+    size_t i, n;
+    int cut;
+    while (s.n > 0 && ((unsigned char)s.p[0] <= ' ' || s.p[0] == 0x7f))
+        s = slice_drop(s, 1);
+    n = s.n < cap ? s.n : cap - 1u;
+    cut = n < s.n;
     while (cut && n > 0 && ((unsigned char)s.p[n] & 0xC0) == 0x80)
         n--;
     for (i = 0; i < n; i++)
         dst[i] = (unsigned char)s.p[i] < 0x20 || s.p[i] == 0x7f ? ' ' : s.p[i];
+    while (n > 0 && dst[n - 1u] == ' ')
+        n--;
     dst[n] = '\0';
     return cut;
 }

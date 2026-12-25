@@ -52,6 +52,15 @@ static void note(uint32_t id, const char *line, int rc)
     }
 }
 
+static void play_told(sbx_sim *s, uint32_t id, const char *line)
+{
+    unsigned before = play_check.bad;
+    sbx_check_text(&play_check, s, id);
+    t_checks++;
+    if (play_check.bad > 0 && before == 0)
+        t_fail(__FILE__, __LINE__, "after \"%s\": %s", line, play_check.first);
+}
+
 int play_cmd(sbx_sim *s, uint32_t id, const char *line)
 {
     int rc;
@@ -59,6 +68,8 @@ int play_cmd(sbx_sim *s, uint32_t id, const char *line)
     play_lines = 0;
     rc = sbx_sim_command(s, id, line, on_line, NULL);
     note(id, line, rc);
+    if (rc == 0 && id != 0)
+        play_told(s, id, line);
     return rc;
 }
 
