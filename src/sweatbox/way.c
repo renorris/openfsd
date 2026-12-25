@@ -727,9 +727,11 @@ static void curve_add(curve *c, xy p, double h, double v, int surf)
     c->n++;
 }
 
+#define TURN_RATE 0.6 /* radians a second: a small aircraft in its tightest turn would spin round faster */
+
 static double turn_speed(double r, double side, double most)
 {
-    return clampd(sqrt(side * r), 5.0, most);
+    return clampd(fmin(sqrt(side * r), TURN_RATE * r), 3.0, most);
 }
 
 double corner_radius(double turn_deg, double cut_ft)

@@ -127,7 +127,7 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "slides: nose %.1f, moves %.1f", a->hdg, a->track);
     if (a->on_ground && moved < 0.02 && fabs(dh) > 0.5)
         bad(k, s, c, "turns on the spot by %.2f", dh);
-    if (a->on_ground && fabs(a->turn_dps) > 40.0)
+    if (a->on_ground && fabs(a->turn_dps) > 36.0)
         bad(k, s, c, "turns %.1f degrees a second on the ground", a->turn_dps);
     if (a->on_ground && fabs(a->turn_dps) * RAD * v1 > (a->gs_kt > 60.0 ? 16.0 : 12.0)) /* fast: it lines up as it touches down */
         bad(k, s, c, "turns %.1f degrees a second at %.0f kt on the ground", a->turn_dps, a->gs_kt);
