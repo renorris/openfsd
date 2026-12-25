@@ -436,7 +436,6 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id); /* err: also what did not work of it */
 double needs_ft(const sbx_type *t);      /* of a runway, to land and to take off again */
-unsigned fleet_share(const char *airline, const sbx_type *t); /* 0: it has none. An airline not known: the usual ones */
 const char *fleet_at(size_t i, const char **types); /* NULL: no more */
 int type_private(const sbx_type *t);  /* not an airliner */
 int callsign_ok(sbx_sim *s, const char *cs);      /* well formed and nobody has it */
