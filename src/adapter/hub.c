@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "adapter/sbxhelp.h"
 #include "adapter/track.h"
 #include "core/buf.h"
 #include "core/log.h"
@@ -80,6 +81,11 @@ struct hub {
     v2c_clock clk;
     uint64_t rx_at;        /* the last datagram; 0: none in this session */
     oa_status st;
+    /* the sweatbox */
+    int sbx_on;
+    sbxhub *sbx;           /* from the first hub_sbx_enable on */
+    int sbx_told, sbx_state, sbx_flags; /* what the newest OA_EV_SWEATBOX says; told 0: none in this session */
+    hub_node *n_sbx;       /* one that is not taken yet */
 };
 
 hub *hub_new(void (*poke)(void *ud), void *ud)
@@ -500,9 +506,14 @@ void hub_session(hub *h, int type, int flags, uint64_t session, const char *text
 void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
 {
     hub_node *e = node_new(OA_EV_OFFLINE, text);
+    sbxsnap *old = NULL;
     hub_peer *p;
     size_t i;
     mutex_lock(&h->mu);
+    cancel(h, &h->n_sbx);
+    h->sbx_told = 0;
+    if (h->sbx != NULL)
+        old = sbxhub_view(h->sbx, NULL);
     while (h->last != NULL)
         drop(h, h->last, V2_UNBIND_OUT_OF_VIEW);
     for (i = 0; i < BUCKETS; i++)
@@ -526,6 +537,7 @@ void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
             h->mine = 0;
     }
     mutex_unlock(&h->mu);
+    sbxsnap_free(old);
 }
 
 /* ---- messages to the client ------------------------------------------------------ */
@@ -782,6 +794,8 @@ static int take(hub *h, uint64_t now, oa_event *ev, pose_src *ps, int *with_pose
         break;
     default: break;
     }
+    if (e == h->n_sbx)
+        h->n_sbx = NULL;
     if (e == h->link_down)
         h->link_down = NULL;
     if (e == h->link_up)
@@ -959,6 +973,8 @@ int hub_connect(hub *h, const oa_login *in)
         h->ctl_new = h->ctl_new && h->ctl_gen == 0;
         h->own_gen = h->ctl_gen = h->gen;
         set_callsign(h, l.callsign);
+        if (h->sbx != NULL)
+            sbxhub_forget(h->sbx);
         cmd_push(h, c);
         c = NULL;
         r = 0;
@@ -1122,6 +1138,269 @@ void hub_get_status(hub *h, oa_status *out)
     mutex_unlock(&h->mu);
 }
 
+/* ---- the sweatbox ------------------------------------------------------------------------------ */
+
+void hub_sbx_enable(hub *h, int on)
+{
+    sbxhub *x = on ? sbxhub_new() : NULL;
+    mutex_lock(&h->mu);
+    if (h->sbx == NULL) {
+        h->sbx = x;
+        x = NULL;
+    }
+    h->sbx_on = on && h->sbx != NULL;
+    mutex_unlock(&h->mu);
+    sbxhub_free(x);
+}
+
+int hub_sbx_wanted(hub *h)
+{
+    int r;
+    mutex_lock(&h->mu);
+    r = h->sbx_on;
+    mutex_unlock(&h->mu);
+    return r;
+}
+
+void hub_sbx_view(hub *h, sbxsnap *s)
+{
+    sbxsnap *old = s;
+    int state = s ? s->state : OA_SBX_UNKNOWN;
+    int flags = (s && s->server.may_operate ? OA_SBX_MAY_OPERATE : 0) | (s && s->server.may_admin ? OA_SBX_MAY_ADMIN : 0);
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        old = sbxhub_view(h->sbx, s);
+    /* Not known again for a moment after a reconnect: that is nothing to tell. */
+    if (h->sbx != NULL && state != OA_SBX_UNKNOWN && (!h->sbx_told || state != h->sbx_state || flags != h->sbx_flags)) {
+        hub_node *e = h->n_sbx;
+        if (e == NULL && (e = node_new(OA_EV_SWEATBOX, NULL)) != NULL) {
+            push(h, e);
+            h->n_sbx = e;
+        }
+        if (e != NULL) {
+            e->code = h->sbx_state = state;
+            e->flags = h->sbx_flags = flags;
+            h->sbx_told = 1;
+        } /* else: at the next change of anything */
+    }
+    mutex_unlock(&h->mu);
+    sbxsnap_free(old);
+}
+
+void hub_sbx_line(hub *h, const oa_sbx_line *l)
+{
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        sbxhub_line(h->sbx, l);
+    mutex_unlock(&h->mu);
+}
+
+void hub_sbx_moved(hub *h, uint32_t cmd, size_t done, size_t all)
+{
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        sbxhub_moved(h->sbx, cmd, done, all);
+    mutex_unlock(&h->mu);
+}
+
+void hub_sbx_fetched(hub *h, uint32_t cmd, char *data, size_t n)
+{
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL) {
+        sbxhub_fetched(h->sbx, cmd, data, n);
+        data = NULL;
+    }
+    mutex_unlock(&h->mu);
+    free(data);
+}
+
+void hub_sbx_status(hub *h, oa_sbx_status *out)
+{
+    size_t n = theirs(out->size, HUB_FIRST(oa_sbx_status, last_line), sizeof *out);
+    oa_sbx_status s;
+    memset(&s, 0, sizeof s);
+    s.size = (uint32_t)n;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        sbxhub_status(h->sbx, &s);
+    mutex_unlock(&h->mu);
+    memcpy(out, &s, n);
+}
+
+size_t hub_sbx_sessions(hub *h, oa_sbx_session *out, size_t item, size_t cap)
+{
+    size_t n = 0;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        n = sbxhub_sessions(h->sbx, out, item, cap);
+    mutex_unlock(&h->mu);
+    return n;
+}
+
+size_t hub_sbx_aircraft(hub *h, oa_sbx_aircraft *out, size_t item, size_t cap)
+{
+    size_t n = 0;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        n = sbxhub_aircraft(h->sbx, out, item, cap);
+    mutex_unlock(&h->mu);
+    return n;
+}
+
+size_t hub_sbx_files(hub *h, oa_sbx_file *out, size_t item, size_t cap)
+{
+    size_t n = 0;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        n = sbxhub_files(h->sbx, out, item, cap);
+    mutex_unlock(&h->mu);
+    return n;
+}
+
+size_t hub_sbx_lines(hub *h, uint64_t after, oa_sbx_line *out, size_t item, size_t cap)
+{
+    size_t n = 0;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        n = sbxhub_lines(h->sbx, after, out, item, cap);
+    mutex_unlock(&h->mu);
+    return n;
+}
+
+void hub_sbx_progress(hub *h, uint32_t cmd, oa_sbx_progress *out)
+{
+    size_t n = theirs(out->size, HUB_FIRST(oa_sbx_progress, all), sizeof *out);
+    oa_sbx_progress p;
+    memset(&p, 0, sizeof p);
+    p.size = (uint32_t)n;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        sbxhub_progress(h->sbx, cmd, &p);
+    mutex_unlock(&h->mu);
+    memcpy(out, &p, n);
+}
+
+int hub_sbx_take(hub *h, uint32_t cmd, void *out, size_t cap, size_t *n)
+{
+    size_t have = 0;
+    int r = 0;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL)
+        r = sbxhub_take(h->sbx, cmd, out, cap, &have);
+    mutex_unlock(&h->mu);
+    if (n != NULL)
+        *n = have;
+    return r;
+}
+
+/* Hand c over under a number: the number, or 0 and c is gone. */
+static uint32_t sbx_push(hub *h, hub_cmd *c)
+{
+    const sbxsnap *s;
+    uint32_t num = 0;
+    if (c == NULL)
+        return 0;
+    mutex_lock(&h->mu);
+    s = h->sbx != NULL ? sbxhub_now(h->sbx) : NULL;
+    if (h->up && h->st.state == 2 && s != NULL && s->state >= OA_SBX_OFF)
+        num = c->type == HUB_SBX_PUT   ? sbxhub_number(h->sbx, 1, c->n)
+              : c->type == HUB_SBX_GET ? sbxhub_number(h->sbx, 2, 0)
+                                       : sbxhub_number(h->sbx, 0, 0);
+    if (num != 0) {
+        c->num = num;
+        c->gen = h->gen;
+        cmd_push(h, c);
+        c = NULL;
+    }
+    mutex_unlock(&h->mu);
+    hub_cmd_free(h, c);
+    return num;
+}
+
+uint32_t hub_sbx_command(hub *h, uint64_t aircraft, const char *line)
+{
+    slice l = slice_cstr(line ? line : "");
+    hub_cmd *c;
+    while (l.n > 0 && l.p[0] == ' ')
+        l = slice_drop(l, 1);
+    while (l.n > 0 && l.p[l.n - 1u] == ' ')
+        l.n--;
+    if (l.n == 0 || l.n > OA_SBX_LINE_MAX || !v2_text_valid(l) || (c = cmd_new(HUB_SBX_COMMAND, l.n)) == NULL)
+        return 0;
+    memcpy(c->bytes, l.p, l.n);
+    c->aircraft = aircraft;
+    return sbx_push(h, c);
+}
+
+static hub_cmd *file_cmd(int type, int kind, const char *name, size_t n)
+{
+    slice s = slice_cstr(name ? name : "");
+    hub_cmd *c;
+    if (kind < OA_SBX_AIRPORT || kind > OA_SBX_SAVED || s.n > OA_SBX_NAME_MAX || !v2_sbx_filename_ok(s) ||
+        (c = cmd_new(type, n)) == NULL)
+        return NULL;
+    c->kind = kind;
+    memcpy(c->name, s.p, s.n);
+    return c;
+}
+
+uint32_t hub_sbx_upload(hub *h, int kind, const char *name, const void *data, size_t n)
+{
+    hub_cmd *c = data != NULL && n > 0 && n <= OA_SBX_FILE_MAX ? file_cmd(HUB_SBX_PUT, kind, name, n) : NULL;
+    if (c != NULL)
+        memcpy(c->bytes, data, n);
+    return sbx_push(h, c);
+}
+
+uint32_t hub_sbx_download(hub *h, int kind, const char *name)
+{
+    return sbx_push(h, file_cmd(HUB_SBX_GET, kind, name, 0));
+}
+
+void hub_sbx_cancel(hub *h, uint32_t cmd)
+{
+    hub_cmd *c = cmd_new(HUB_SBX_CANCEL, 0);
+    if (c == NULL)
+        return;
+    c->num = cmd;
+    mutex_lock(&h->mu);
+    if (h->sbx != NULL && sbxhub_running(h->sbx, cmd) == 2) {
+        c->gen = h->gen;
+        cmd_push(h, c);
+        c = NULL;
+    }
+    mutex_unlock(&h->mu);
+    hub_cmd_free(h, c);
+}
+
+size_t hub_sbx_complete(hub *h, uint64_t aircraft, const char *line, size_t cursor, oa_sbx_completion *out, size_t item,
+                        size_t cap)
+{
+    oa_sbx_completion got[32];
+    sbxhelp_ctx x;
+    const sbxsnap *s;
+    size_t n;
+    if (line == NULL || out == NULL)
+        return 0;
+    n = strlen(line);
+    memset(&x, 0, sizeof x);
+    x.have_aircraft = aircraft != 0;
+    mutex_lock(&h->mu);
+    s = h->sbx != NULL ? sbxhub_now(h->sbx) : NULL;
+    if (s != NULL) {
+        x.sessions = s->sessions;
+        x.nsessions = s->nsessions;
+        x.ac = s->ac;
+        x.nac = s->nac;
+        x.files = s->files;
+        x.nfiles = s->nfiles;
+        x.admin = s->server.may_admin != 0;
+    }
+    n = sbxhelp_complete(&x, line, cursor < n ? cursor : n, got, cap < 32u ? cap : 32u);
+    mutex_unlock(&h->mu);
+    return sbx_copy_out(out, item, cap, got, sizeof got[0], n);
+}
+
 /* ---- the end ------------------------------------------------------------------------------- */
 
 void hub_free(hub *h)
@@ -1146,6 +1425,7 @@ void hub_free(hub *h)
             h->bucket[i] = p->hnext;
             free(p);
         }
+    sbxhub_free(h->sbx);
     mutex_destroy(&h->mu);
     free(h);
 }

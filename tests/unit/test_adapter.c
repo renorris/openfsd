@@ -71,6 +71,7 @@ typedef struct {
     uint64_t gone[64];         /* whose session has ended */
     unsigned ngone;
     int renames;               /* the test changes callsigns out of view */
+    int sweatbox, sbx_state, sbx_flags; /* asked for; what the newest event said */
 } promised;
 
 static oa_peer *there(promised *p, uint64_t id)
@@ -128,12 +129,20 @@ static void promises(promised *p, const oa_event *ev)
         T_ASSERT(p->state != 0);
         T_EQ_INT((int)p->nthere, 0); /* everyone left before */
         p->state = 0;
+        p->sbx_state = 0;
         p->offlines++;
         p->nearly = p->ngone = 0;
         return;
     default: break;
     }
     T_ASSERT(p->state >= 2); /* everything else belongs to a session that was online */
+    if (ev->type == OA_EV_SWEATBOX) {
+        T_ASSERT(p->sweatbox && ev->code > OA_SBX_UNKNOWN && ev->code <= OA_SBX_READY);
+        T_ASSERT(ev->code != p->sbx_state || ev->flags != p->sbx_flags); /* something is new */
+        p->sbx_state = ev->code;
+        p->sbx_flags = ev->flags;
+        return;
+    }
     if (ev->type == OA_EV_MESSAGE) {
         const oa_msg *m = &ev->msg;
         T_ASSERT(m->from_name && m->to_name && m->target_name && m->name && m->text);
@@ -4289,6 +4298,54 @@ static void *theirs_of(size_t n)
     return p;
 }
 
+/* ---- the sweatbox ------------------------------------------------------------------------- */
+
+/* What a window for it sees of a server that has none. test_adapter_sweatbox.c has the rest. */
+static void test_no_sweatbox(void)
+{
+    ah h;
+    at *a, *b;
+    oa_sbx_status st;
+    const rec *r;
+    size_t mark;
+    T_CASE("adapter sweatbox: a server without one");
+    h_init(&h, 31);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    hub_sbx_enable(a->hb, 1);
+    a->pr.sweatbox = 1;
+    a_atc(a, "EIDW_I", 1000);
+    a_atc(b, "EIDW_TWR", 1005);
+    a_place(a, 4, 199997, LAT0, LON0);
+    a_place(b, 4, 199997, LAT0, LON0);
+    h_run(&h, 5 * SEC);
+    memset(&st, 0, sizeof st);
+    st.size = sizeof st;
+    hub_sbx_status(a->hb, &st);
+    T_EQ_INT(st.state, OA_SBX_UNSUPPORTED);
+    T_EQ_INT(count(a, 0, OA_EV_SWEATBOX, NULL), 1);
+    T_EQ_INT(count(b, 0, OA_EV_SWEATBOX, NULL), 0); /* did not ask */
+    hub_sbx_status(b->hb, &st);
+    T_EQ_INT(st.state, OA_SBX_UNKNOWN);
+    T_EQ_INT(hub_sbx_command(a->hb, 0, "who"), 0);
+
+    T_CASE("adapter: a command typed as text arrives as it is");
+    mark = b->nev;
+    {
+        oa_msg m = msg(OA_MSG_TEXT, OA_TO_FREQUENCY, NULL, "EIN123, taxi b h; hs 28L");
+        m.nfreq = 1;
+        m.freq_khz[0] = 199997;
+        T_EQ_INT(hub_send(a->hb, &m), 0);
+        T_EQ_INT(a_text(a, "EIDW_TWR", "taxi  b h"), 0);
+    }
+    h_run(&h, 1 * SEC);
+    r = find_msg(b, mark, OA_MSG_TEXT, "EIDW_I");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "EIN123, taxi b h; hs 28L") == 0 && r->freq == 199997);
+    T_EQ_INT(count_msg(b, mark, OA_MSG_TEXT, "taxi  b h"), 1);
+    T_EQ_INT(rejected(&h), 0);
+    h_free(&h);
+}
+
 static void test_abi(void)
 {
     static const uint32_t others[] = {0, 1, OA_ABI + 1, 0xffffffffu};
@@ -4458,6 +4515,7 @@ void suite_adapter(void)
     test_state();
     test_resume_file();
     test_ground();
+    test_no_sweatbox();
     test_abi();
     test_library();
 }
