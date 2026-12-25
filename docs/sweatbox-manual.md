@@ -201,9 +201,15 @@ You do not have to use our window.
 
 ### The window in EuroScope, vatSys and VRC
 
-Start your client from the openfsd client, as you would to control. When you are connected to a server with a sweatbox, there is an entry for it in your
-client: [where it is](adapters.md#training-aircraft-in-a-controller-client). It opens a small window beside your scope, with
-the sessions, the files, the list of aircraft with their buttons, and a line for commands.
+Start your client from the openfsd client, as you would to control, and connect to a server with a sweatbox. Then open the window:
+
+| Client | Where |
+|---|---|
+| EuroScope | the button **SWEATBOX** at the right of the bar at the top |
+| vatSys, VRC | **openfsd sweatbox...** at the end of the menu bar. If it is not there, make the window wider |
+
+It is a small window beside your scope, with the sessions, the files, the list of aircraft with their buttons, and a line for commands
+([more about it](adapters.md#training-aircraft-in-a-controller-client)).
 
 ### Text alone
 
@@ -218,7 +224,9 @@ EIN123, cto                     cleared for takeoff
 help taxi                       what a command does
 ```
 
-You can also write to the aircraft itself, and leave out its callsign: a private message `taxi f b4 28l` to `EIN123` does the same.
+You can also write to the aircraft itself, and leave out its callsign: a private message `taxi f b4 28l` to `EIN123` does the same. Or
+tune the session's own frequency, which `sessions` tells you, and write there. In vatSys you cannot tune just any frequency: give the session
+one that your profile has, such as `freq 119.550`.
 
 The files have to be on the server for this. Our window, the window in your client, and the [terminal](#the-terminal) can send them.
 

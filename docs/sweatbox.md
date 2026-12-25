@@ -60,7 +60,8 @@ read along; nobody else does. The frequency works from every client connected to
 over plaintext FSD, which is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
 
 The answer to `open` names the session's frequency, and so does `sessions`. It is the first free one from 136.975 downwards,
-in steps of 25 kHz: every controller client can tune these, and nobody controls on them. `freq 136.500` takes another.
+in steps of 25 kHz, where nobody controls. `freq 136.500` takes another. vatSys tunes only frequencies of its profile: give the
+session one of those, or write to `SWEATBOX`.
 Outside 118.000 to 136.975, some clients cannot tune it.
 
 If the desk is not there because the sweatbox is off, an administrator writes to `SWEATBOX` all the same: it comes, answers,
