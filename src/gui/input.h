@@ -16,8 +16,15 @@ typedef enum {
     GIN_KEY,    /* key `code` went down or up */
     GIN_REPEAT, /* key `code` is held: a press again, left out when others wait */
     GIN_MOD,    /* Shift, Control: a key that changes what others mean */
-    GIN_TEXT    /* the character `code` */
+    GIN_TEXT,   /* the character `code` */
+    GIN_CHORD   /* a shortcut: `code` is GK_*, a capital letter or a digit, `down` the GK_MOD_* held */
 } gin_kind;
+
+/* Shortcuts: keys that never write anything. A letter or a digit is one only
+ * with Control (Command on a Mac) held; what the widgets know themselves
+ * (arrows, Enter, Tab, copy and paste) is a GIN_KEY. */
+enum { GK_ESC = 0x100, GK_PAUSE, GK_INSERT, GK_F1, GK_F12 = GK_F1 + 11 };
+enum { GK_MOD_CMD = 1, GK_MOD_SHIFT = 2, GK_MOD_ALT = 4 };
 
 typedef struct {
     gin_kind kind;
@@ -35,6 +42,7 @@ typedef struct {
     /* this frame's */
     unsigned buttons; /* those that changed, a bit each */
     int pressed, keys, text;
+    int chord, mods; /* the shortcut, 0: none */
 } gin;
 
 /* Add an event. When too many wait, presses, moves and text are dropped. */

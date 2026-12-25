@@ -157,6 +157,190 @@ namespace Openfsd.Adapters
             public fixed byte callsign[16];
         }
 
+        // ---- the sweatbox ----
+
+        public const int OA_SBX_LINE_MAX = 1024, OA_SBX_NAME_MAX = 48, OA_SBX_FILE_MAX = 1024 * 1024;
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_status
+        {
+            public uint size;
+            public int state;
+            public int enabled, forced;
+            public int may_operate, may_admin;
+            public int min_rating;
+            public uint max_sessions, max_aircraft;
+            public uint session;
+            public uint sessions, aircraft, files;
+            public uint gen, gen_sessions, gen_aircraft, gen_files;
+            public uint reserved;
+            public ulong last_line;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_session
+        {
+            public uint id;
+            public uint owner_cid;
+            public int mine;
+            public int paused;
+            public int delete_parked, spacing, reports;
+            public uint elapsed_s;
+            public uint rewind_s;
+            public uint arrivals, departures;
+            public uint aircraft, waiting;
+            public uint next_s;
+            public uint freq_khz;
+            public uint reserved;
+            public fixed byte name[40];
+            public fixed byte icao[8];
+            public fixed byte airport[56];
+            public fixed byte owner[16];
+            public fixed byte operators[160];
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_aircraft
+        {
+            public ulong session;
+            public double lat, lon;
+            public int alt_ft, vs_fpm, gs_kt;
+            public int hdg, track;
+            public int on_ground;
+            public int squawk, xpdr;
+            public int st;
+            public int want_hdg, want_alt, want_kt;
+            public int landing;
+            public int cleared_takeoff;
+            public int traffic;
+            public int helo;
+            public int cruise_ft;
+            public int reserved;
+            public fixed byte engine[4];
+            public fixed byte weight[4];
+            public fixed byte rules[4];
+            public fixed byte callsign[16];
+            public fixed byte type[20];
+            public fixed byte dep[8];
+            public fixed byte arr[8];
+            public fixed byte status[64];
+            public fixed byte todo[96];
+            public fixed byte runway[16];
+            public fixed byte hold_short[16];
+            public fixed byte on[16];
+            public fixed byte route[256];
+            public fixed byte remarks[128];
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_file
+        {
+            public int kind;
+            public int mine;
+            public uint bytes;
+            public uint aircraft;
+            public uint owner_cid;
+            public uint reserved;
+            public long changed;
+            public fixed byte name[56];
+            public fixed byte icao[8];
+            public fixed byte owner[40];
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_line
+        {
+            public ulong seq;
+            public ulong aircraft;
+            public long at;
+            public uint cmd;
+            public int kind;
+            public fixed byte callsign[16];
+            public fixed byte text[1032];
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_progress
+        {
+            public uint size;
+            public int state;
+            public uint done, all;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_command
+        {
+            public IntPtr name, aliases, @params, help, example;
+            public IntPtr group_name;
+            public int group;
+            public int flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_action
+        {
+            public int more;
+            public int danger;
+            public fixed byte label[24];
+            public fixed byte line[72];
+            public fixed byte tip[128];
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct oa_sbx_completion
+        {
+            public uint at;
+            public int kind;
+            public fixed byte text[64];
+            public fixed byte hint[200];
+        }
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void oa_sweatbox_enable(Handle k, int on);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void oa_sweatbox_status(Handle k, oa_sbx_status* st);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern UIntPtr oa_sweatbox_sessions(Handle k, oa_sbx_session* o, UIntPtr item, UIntPtr cap);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern UIntPtr oa_sweatbox_aircraft(Handle k, oa_sbx_aircraft* o, UIntPtr item, UIntPtr cap);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern UIntPtr oa_sweatbox_files(Handle k, oa_sbx_file* o, UIntPtr item, UIntPtr cap);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern UIntPtr oa_sweatbox_lines(Handle k, ulong after, oa_sbx_line* o, UIntPtr item, UIntPtr cap);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern uint oa_sweatbox_command(Handle k, ulong aircraft, byte* line);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern uint oa_sweatbox_upload(Handle k, int kind, byte* name, byte* data, UIntPtr n);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern uint oa_sweatbox_download(Handle k, int kind, byte* name);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void oa_sweatbox_cancel(Handle k, uint cmd);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void oa_sweatbox_progress(Handle k, uint cmd, oa_sbx_progress* p);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int oa_sweatbox_take(Handle k, uint cmd, byte* buf, UIntPtr cap, UIntPtr* n);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int oa_sweatbox_help(UIntPtr i, oa_sbx_command* o, UIntPtr item);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern UIntPtr oa_sweatbox_actions(oa_sbx_aircraft* ac, UIntPtr acSize, oa_sbx_action* o, UIntPtr item, UIntPtr cap);
+
+        [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern UIntPtr oa_sweatbox_complete(Handle k, ulong aircraft, byte* line, UIntPtr cursor,
+            oa_sbx_completion* o, UIntPtr item, UIntPtr cap);
+
         // The library's session. Every call holds a reference, so oa_free runs when the last one
         // returns, however the threads interleave.
         internal sealed class Handle : SafeHandle

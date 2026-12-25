@@ -40,6 +40,10 @@ typedef struct {
     loop *l;                     /* NULL: the session runs its own */
     /* the device key became registered (1) or was refused (0): remember it */
     void (*on_device)(void *ud, int registered);
+    /* every event of the client core, after the model has it, and what else
+     * the owner can do with them (V2_CAP_*): the sweatbox window's */
+    void (*on_event)(void *ud, v2c *c, const v2c_event *ev);
+    uint64_t caps;
     void *ud;
 } gs_config;
 

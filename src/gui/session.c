@@ -100,6 +100,8 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
     default: break;
     }
     gm_on_event(s->m, ev, t);
+    if (s->cfg.on_event != NULL)
+        s->cfg.on_event(s->cfg.ud, c, ev);
     if (ev->type == V2C_EV_LOGIN_FAILED && s->device_refused_nopw) {
         s->m->st.need_password = 1;
         {
@@ -178,6 +180,8 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     }
     vc.p2p_mode = cfg->p2p_mode;
     vc.p2p_group = cfg->p2p_group;
+    if (cfg->caps)
+        vc.caps = V2C_CAPS | cfg->caps;
     vc.on_event = on_event;
     vc.ud = s;
     if (cfg->l != NULL) {

@@ -89,6 +89,9 @@ int gw_button_danger(struct nk_context *ctx, const char *label);
 /* A text field with a hint shown while it is empty and not focused. */
 nk_flags gw_edit(struct nk_context *ctx, char *text, int cap, nk_plugin_filter filter, const char *hint,
                  nk_flags flags);
+/* The field drawn next gets the keyboard, the cursor at the end of its text,
+ * or, with select > 0, after its first `select` bytes, which are selected. */
+void gw_edit_focus(struct nk_context *ctx, const char *text, size_t select);
 /* A password field (stars), hint as for gw_edit. */
 nk_flags gw_password(struct nk_context *ctx, char *pw, size_t cap, const char *hint);
 
@@ -106,6 +109,23 @@ void gw_dot(struct nk_command_buffer *cv, float cx, float cy, float r, struct nk
 /* A rounded pill with text, at (x, y): its width. */
 float gw_pill(struct nk_command_buffer *cv, float x, float y, const char *z, const struct nk_user_font *f,
               struct nk_color bg, struct nk_color fg);
+
+/* A part of the window at r (in the window), for content laid out in rows: a
+ * group with its own scrolling, `pad` inside. Between nk_layout_space_begin and
+ * _end. 1: shown, then call gw_part_end. */
+int gw_part_begin(struct nk_context *ctx, const char *id, struct nk_rect r, struct nk_color bg, float pad, int scroll);
+void gw_part_end(struct nk_context *ctx);
+/* The widget drawn next is at r (in the window), also there. */
+void gw_at(struct nk_context *ctx, struct nk_rect r);
+
+/* What is drawn between these sees no input (all: neither mouse nor keys;
+ * else no mouse): something is above it. */
+typedef struct {
+    struct nk_input in;
+    int used;
+} gw_mute;
+void gw_mute_begin(struct nk_context *ctx, gw_mute *m, int all);
+void gw_mute_end(struct nk_context *ctx, gw_mute *m);
 
 /* Window backgrounds: push before nk_begin, pop after nk_end. */
 void gw_push_bg(struct nk_context *ctx, struct nk_color c);

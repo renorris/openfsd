@@ -372,3 +372,5 @@ const char *oa_version(void)
 {
     return "openfsd-adapter fake";
 }
+
+#include "../../../../tests/adapter/fake_sweatbox.h"
