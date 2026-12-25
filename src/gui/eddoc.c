@@ -529,7 +529,8 @@ int edd_file(edd *d, const char *path, const char *name, slice text)
     char *t = malloc(text.n + 1u);
     if (t == NULL)
         return 0;
-    memcpy(t, text.p, text.n);
+    if (text.n > 0)
+        memcpy(t, text.p, text.n);
     t[text.n] = '\0';
     free(d->text);
     d->text = t;

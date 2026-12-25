@@ -2745,7 +2745,8 @@ int aed_paste(aed *e, slice text, char *why, size_t cap)
             free(z);
             return refuse(why, cap, "That is no aircraft, and too long for a cell.", NULL, NULL);
         }
-        memcpy(z, text.p, text.n);
+        if (text.n > 0)
+            memcpy(z, text.p, text.n);
         z[text.n] = '\0';
         if (e->nview == 0)
             rc = refuse(why, cap, "That is no aircraft: lines of an aircraft file, or rows with tabs between.", NULL, NULL);
