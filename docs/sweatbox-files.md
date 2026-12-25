@@ -266,7 +266,8 @@ wrong.
 
 **openfsd always writes a file in the same way**, with a stand or a hold on one line, in the order they were in. A
 small change to an airport is a small diff, which makes these files good to keep under version control. What says
-nothing is not written: a displacement of 0, or squawk 1200.
+nothing is not written: a displacement of 0, or squawk 1200. Only when a file would be larger than 1 MB like that, it
+gets one aircraft, stand or taxiway to a line, and no blanks between the values.
 
 ## What is checked
 

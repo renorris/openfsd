@@ -334,6 +334,8 @@ int sbf_as(slice in, const char *path, const sbx_apt *apt, buf *out, sbx_issues 
     if (doc_of(in, &d, lost, err, cap) != 0)
         return -1;
     old = fl_ext(path, ".apt .air") > 0;
+    if (!old && out->limit > SBX_FILE_MAX)
+        out->limit = SBX_FILE_MAX; /* what is larger cannot be opened again */
     if (fl_ext(path, SBX_AIRPORT_EXT " .apt " SBX_SCENARIO_EXT " .air .json") == 0)
         rc = no(err, cap, "The new file's name has to end in .airport.json, .apt, .scenario.json or .air.", "", "");
     else if (d.is_apt ? fl_ext(path, SBX_SCENARIO_EXT " .air") > 0 : fl_ext(path, SBX_AIRPORT_EXT " .apt") > 0)
@@ -582,6 +584,8 @@ static int airport(const sbf *f, const char *id)
         (void)refuse(f, f->aptdat, "Its data is not enough for an airport.");
         goto end;
     }
+    if (fl_ext(f->out, ".apt") <= 0)
+        out.limit = SBX_FILE_MAX;
     rc = fl_ext(f->out, ".apt") > 0 ? sbx_apt_write(&a, &out, &notes) : sbx_airport_write(&a, &out);
     say_issues(f, f->out, &notes);
     if (rc != 0)

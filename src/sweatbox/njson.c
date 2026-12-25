@@ -327,7 +327,7 @@ char *nj_lines(nj_doc *d, int tok, const char *what)
     int i, ok = 1;
     if (tok < 0)
         return NULL;
-    buf_init(&b, 4u * SBX_FILE_MAX);
+    buf_init(&b, NJ_TEXT_MAX);
     if (d->t[tok].kind == JSON_ARRAY) {
         for (i = tok + 1; ok && i < d->t[tok].end; i = d->t[i].end) {
             s = decoded(d, i, &n);
@@ -403,7 +403,7 @@ void nj_put_lines(buf *b, const char *name, const char *text)
     int many;
     if (text == NULL)
         return;
-    buf_init(&c, 4u * SBX_FILE_MAX);
+    buf_init(&c, NJ_TEXT_MAX);
     clean_lines(&c, slice_cstr(text));
     s = buf_slice(&c);
     many = s.n > 0 && memchr(s.p, '\n', s.n) != NULL;
@@ -515,9 +515,9 @@ void nj_swap_ends(char **extra)
     char *s;
     if (ends >= 0) {
         buf x, both, one;
-        buf_init(&x, SBX_FILE_MAX);
-        buf_init(&both, SBX_FILE_MAX);
-        buf_init(&one, SBX_FILE_MAX);
+        buf_init(&x, NJ_TEXT_MAX);
+        buf_init(&both, NJ_TEXT_MAX);
+        buf_init(&one, NJ_TEXT_MAX);
         put_members(&x, t, 0, "ends");
         for (k = 0; k < 2; k++) {
             buf_reset(&one);
@@ -541,6 +541,7 @@ void nj_swap_ends(char **extra)
 typedef struct {
     const json_tok *t;
     int *w;                  /* how wide each token is on one line */
+    int dense;               /* no blanks between the values */
     int *flat;               /* 1: only plain values in it; or of an array: 2, only lists of those (points).
                               * 3: an object of plain values and lists of them */
     buf *out;
@@ -603,10 +604,10 @@ static void put_line(layout *l, int i)
         buf_putc(l->out, t->kind == JSON_OBJECT ? '{' : '[');
         for (k = i + 1; k < t->end;) {
             if (k > i + 1)
-                buf_puts(l->out, ", ");
+                buf_puts(l->out, l->dense ? "," : ", ");
             if (t->kind == JSON_OBJECT) {
                 put_line(l, k++);
-                buf_puts(l->out, ": ");
+                buf_puts(l->out, l->dense ? ":" : ": ");
             }
             put_line(l, k);
             k = l->t[k].end;
@@ -665,18 +666,50 @@ static void put_value(layout *l, int i, int in, int col, int after, int whole)
     buf_putc(l->out, t->kind == JSON_OBJECT ? '}' : ']');
 }
 
-int nj_layout(slice compact, buf *out)
+/* Each record on a line of its own, whatever its length. */
+static void put_records(layout *l, int i)
+{
+    const json_tok *t = &l->t[i];
+    int k, v;
+    buf_putc(l->out, '{');
+    for (k = i + 1; k < t->end; k = l->t[k + 1].end) {
+        if (k > i + 1)
+            buf_puts(l->out, ",\n");
+        put_line(l, k);
+        buf_putc(l->out, ':');
+        if (l->t[k + 1].kind == JSON_ARRAY && l->flat[k + 1] == 0) {
+            buf_puts(l->out, "[\n");
+            for (v = k + 2; v < l->t[k + 1].end; v = l->t[v].end) {
+                if (v > k + 2)
+                    buf_puts(l->out, ",\n");
+                put_line(l, v);
+            }
+            buf_puts(l->out, "\n]");
+        } else if (l->t[k + 1].kind == JSON_OBJECT && l->flat[k + 1] == 0 && i == 0) {
+            put_records(l, k + 1); /* the airport of a scenario: no deeper */
+        } else {
+            put_line(l, k + 1);
+        }
+    }
+    buf_putc(l->out, '}');
+}
+
+int nj_layout(slice compact, int dense, buf *out)
 {
     int cap = most_tokens(compact), n, rc = -1;
     json_tok *t = malloc((size_t)cap * sizeof *t);
     layout l;
     l.t = t;
     l.out = out;
+    l.dense = dense;
     l.w = malloc((size_t)cap * sizeof *l.w);
     l.flat = malloc((size_t)cap * sizeof *l.flat);
     if (t != NULL && l.w != NULL && l.flat != NULL && (n = json_parse(compact, t, cap)) > 0) {
         measure(&l, n);
-        put_value(&l, 0, 0, 0, 0, 1);
+        if (dense)
+            put_records(&l, 0);
+        else
+            put_value(&l, 0, 0, 0, 0, 1);
         buf_putc(out, '\n');
         rc = out->err ? -1 : 0;
     }
