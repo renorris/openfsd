@@ -45,6 +45,15 @@ typedef struct {
     int chord, mods; /* the shortcut, 0: none */
 } gin;
 
+/* What a key means with Control held: a capital letter, a digit or a sign, 0
+ * for nothing. key is GLFW's (where it is, as on a US keyboard), name what the
+ * layout writes on it (NULL: not known). A Latin layout, AZERTY or Dvorak, goes
+ * by the name. One that writes other letters (Cyrillic, Greek, Hebrew, Arabic)
+ * goes by the place, as everywhere on such a computer. Which of the two it is
+ * all its letter keys say together: Hebrew has a / where Q is. */
+int gin_latin(const char *const name[26]); /* of the keys A to Z */
+int gin_key_char(int key, const char *name, int latin);
+
 /* Add an event. When too many wait, presses, moves and text are dropped. */
 void gin_put(gin *g, const gin_event *e);
 /* The next event this frame can take into e: 1, or 0 when it has all it can. */
