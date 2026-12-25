@@ -295,6 +295,10 @@ struct v2srv {
     struct { uint64_t nonce; long long until; uint8_t key[32]; uint8_t have_key; } *nonces; /* key: the
                                  transport key of the client that used it */
     size_t nnonces, capnonces;
+    /* Sessions that were killed, here or on another edge: their tokens are
+     * refused until the last of them has expired (until, Unix s). */
+    struct { uint64_t id; long long until; } *killed;
+    size_t nkilled, capkilled;
     v2s_addr *addrs;
     size_t naddrs, capaddrs;
     /* Open-addressing indexes of the two arrays (entry + 1, 0 empty; a

@@ -84,6 +84,8 @@ struct ctl_core {
     size_t npairs, cappairs;
     ctl_map pair_by_key;
     unsigned long long p2p_issued, p2p_renewed, p2p_ended;
+    struct { uint64_t id; long long until; } *killed; /* sessions whose resume tokens no edge may take */
+    size_t nkilled, capkilled;
 };
 
 static long long now_ms(ctl_core *k) { return (long long)(ctl_now_us(k->c) / 1000u); }
@@ -533,6 +535,76 @@ static void edge_died(ctl_core *k, core_edge *e, const char *why)
     k->el_dirty = 1;
 }
 
+/* ---- killed sessions: their resume tokens count nowhere ------------------------------------ */
+
+#define KILLED_KEEP_MS 600000 /* longer than a token lasts */
+
+static void put_killed(buf *b, const uint64_t *id, unsigned n)
+{
+    unsigned i;
+    buf_reset(b);
+    cw_u8(b, CT_VOID);
+    cw_u16(b, n);
+    for (i = 0; i < n; i++)
+        cw_u64(b, id[i]);
+}
+
+static void on_killed(ctl_core *k, core_edge *from, cr *r)
+{
+    unsigned n = cr_u16(r), i;
+    size_t j, m;
+    for (i = 0; i < n; i++) {
+        uint64_t id = cr_u64(r);
+        if (r->err || id == 0)
+            break;
+        for (j = 0, m = 0; j < k->nkilled; j++)
+            if (k->killed[j].until > now_ms(k))
+                k->killed[m++] = k->killed[j];
+        k->nkilled = m;
+        for (j = 0; j < k->nkilled && k->killed[j].id != id; j++) {
+        }
+        if (j < k->nkilled)
+            continue; /* everybody was told */
+        if (k->nkilled == k->capkilled) {
+            size_t cap = k->capkilled ? k->capkilled * 2u : 16u;
+            void *p = realloc(k->killed, cap * sizeof *k->killed);
+            if (p != NULL) {
+                k->killed = p;
+                k->capkilled = cap;
+            }
+        }
+        if (k->nkilled < k->capkilled) { /* else: told now, but not to an edge that comes later */
+            k->killed[k->nkilled].id = id;
+            k->killed[k->nkilled++].until = now_ms(k) + KILLED_KEEP_MS;
+        }
+        put_killed(&k->c->mb2, &id, 1);
+        for (j = 0; j < k->ne; j++)
+            if (k->e[j].used && &k->e[j] != from && k->e[j].link != NULL && k->e[j].role == CTL_ROLE_EDGE)
+                (void)link_send_buf(k->e[j].link, &k->c->mb2);
+    }
+}
+
+static void send_killed(ctl_core *k, ctl_link *l)
+{
+    uint64_t id[500];
+    unsigned n = 0;
+    size_t i;
+    for (i = 0; i < k->nkilled; i++) {
+        if (k->killed[i].until <= now_ms(k))
+            continue;
+        id[n++] = k->killed[i].id;
+        if (n == sizeof id / sizeof id[0]) {
+            put_killed(&k->c->mb2, id, n);
+            (void)link_send_buf(l, &k->c->mb2);
+            n = 0;
+        }
+    }
+    if (n > 0) {
+        put_killed(&k->c->mb2, id, n);
+        (void)link_send_buf(l, &k->c->mb2);
+    }
+}
+
 static void on_register(ctl_core *k, ctl_link *l, cr *r)
 {
     uint16_t id = (uint16_t)cr_u16(r);
@@ -660,6 +732,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
         send_edge_list(k, l);
         send_subs_full(k, l);
         send_moved_full(k, l);
+        send_killed(k, l);
     }
 }
 
@@ -1380,6 +1453,7 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         return;
     switch (type) {
     case CT_SESSION: on_session(k, e, &r); break;
+    case CT_KILLED: on_killed(k, e, &r); break;
     case CT_POS: on_pos(k, e, &r); break;
     case CT_SUBS: on_subs(k, e, &r); break;
     case CT_LOAD:
@@ -1697,6 +1771,7 @@ void core_free(ctl_core *k)
     ctl_map_free(&k->by_id);
     ctl_map_free(&k->pair_by_key);
     free(k->pairs);
+    free(k->killed);
     buf_free(&k->subs_push);
     buf_free(&k->moved);
     crypto_wipe_mem(k->ed_secret, sizeof k->ed_secret);
