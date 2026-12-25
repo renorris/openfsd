@@ -557,8 +557,10 @@ static int splice(aed *e, size_t at, size_t nold, const sbx_air_entry *v, const 
     memmove(e->d.e + at + n, e->d.e + at + nold, (e->d.n - at - nold) * sizeof *e->d.e);
     memmove(e->id + at + n, e->id + at + nold, (e->d.n - at - nold) * sizeof *e->id);
     memmove(e->mark + at + n, e->mark + at + nold, e->d.n - at - nold);
-    memcpy(e->d.e + at, w, n * sizeof *w);
-    memcpy(e->id + at, id, n * sizeof *id);
+    if (n > 0) {
+        memcpy(e->d.e + at, w, n * sizeof *w);
+        memcpy(e->id + at, id, n * sizeof *id);
+    }
     memset(e->mark + at, 0, n);
     e->d.n = total;
     free(w);
