@@ -4,6 +4,9 @@ A sweatbox trains air traffic controllers. The server flies aircraft that nobody
 to do, and a student works them like real traffic, on the controller client they always use. openfsd has one built in:
 there is nothing to install, and no computer of the instructor's has to send the aircraft.
 
+**New here? [The manual](sweatbox-manual.md)** takes you through a first lesson step by step, with pictures. This page is for
+looking things up.
+
 - [Switching it on](#switching-it-on)
 - [Ways in](#ways-in)
 - [A first session](#a-first-session)

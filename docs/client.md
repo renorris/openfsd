@@ -412,7 +412,7 @@ an aircraft or its data block to select it.
 
 *Open sweatbox* in the launcher opens the window from which an instructor steers the
 [sweatbox](sweatbox.md)'s aircraft. What the sweatbox is, and all of its commands, are described there;
-this is about the window. It has three tabs:
+this is about the window. [The manual](sweatbox-manual.md) shows it step by step. It has three tabs:
 
 - **Control**: a session with its aircraft, for the instructor.
 - **Scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.

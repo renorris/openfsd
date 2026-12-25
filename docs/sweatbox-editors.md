@@ -4,7 +4,8 @@
 aircraft an exercise starts with. The openfsd client has an editor for each, in the tabs **Airport** and **Scenario** of its
 [sweatbox window](client.md#the-sweatbox-window).
 
-They work without a network too: `openfsd-client --sweatbox` opens the window with them alone.
+They work without a network too: `openfsd-client --sweatbox` opens the window with them alone. If you have never used the sweatbox,
+begin with [the manual](sweatbox-manual.md).
 
 - [What both have in common](#what-both-have-in-common)
 - [Your work is safe](#your-work-is-safe)

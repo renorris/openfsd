@@ -1,0 +1,320 @@
+# The sweatbox manual
+
+This manual takes you from nothing to your first training session, one step at a time. It needs no experience with
+simulators for instructors, and none with openfsd.
+
+**In a sweatbox, the server flies the aircraft.** An instructor tells them what to do, and a student works them as
+air traffic control, on the client they always use.
+
+| You are | Read |
+|---|---|
+| an **instructor** and new here | [What you need](#what-you-need), then [your first lesson](#your-first-lesson): about 15 minutes |
+| an instructor who has done that | [Exercises to try](#exercises-to-try), [your own airport](#your-own-airport), [your own scenario](#your-own-scenario) |
+| at home in **EuroScope, vatSys or VRC** | [Staying in your controller client](#staying-in-your-controller-client) |
+| a **student** | [For students](#for-students): it is short |
+| an **administrator** | [Switching it on](#switching-it-on) |
+| looking for one thing | [When something does not work](#when-something-does-not-work), [cheat sheet](#cheat-sheet) |
+
+## What you need
+
+- **A server** running openfsd, with the sweatbox [switched on](#switching-it-on).
+- **An account** on it with the rating I1 or higher. The administrator can ask for another rating.
+- **The openfsd client**, on Windows, macOS or Linux ([getting it](client.md)). The sweatbox is part of it: there is nothing else to
+  install.
+- **An airport.** The first lesson uses a small practice version of Dublin. Later you [make your own](#your-own-airport), or use
+  the `.apt` files you have from TWRTrainer.
+
+### Switching it on
+
+*For administrators, once.*
+
+1. Start the openfsd client, sign in with your administrator account, and press **Open sweatbox**.
+2. The window says *The sweatbox is off*. Press **Switch it on**.
+
+It stays on when the server restarts. Who may use it is under **Session > Settings**: type a rating's number, such as 8 for I1, and press
+**Set rating**.
+
+## Your first lesson
+
+You will send one aircraft from its stand into the air, and bring another one in.
+
+### 1. Get the practice files
+
+Download these two, and remember where you saved them:
+
+- the airport: [EIDW.airport.json](../tests/fixtures/sweatbox/EIDW.airport.json)
+- the aircraft: [EIDW.scenario.json](../tests/fixtures/sweatbox/EIDW.scenario.json)
+
+On GitHub, open the link and press *Download raw file*, at the top right of the file.
+
+### 2. Open the sweatbox
+
+Start the openfsd client and press **Open sweatbox**. A new window opens. It has three tabs: **Control** is where you
+teach, **Scenario** and **Airport** are where you prepare.
+
+### 3. Load both files
+
+1. In the tab **Control**, press **Airports** at the left, then **From a file...**, and choose `EIDW.airport.json`.
+2. Press **Session** at the top right, **Scenarios**, **From a file...**, and choose `EIDW.scenario.json`.
+
+Your aircraft are there, and everything is **paused**: the bar at the top is amber. Nothing moves until you want it to, so take your time
+to look around.
+
+![The Control tab: the list of aircraft, the map, and the buttons for the aircraft that is selected](images/sweatbox/control.png)
+
+- **Left:** all aircraft, and what each one is doing.
+- **Middle:** the airport. Turn the wheel to zoom, and drag to move.
+- **Right:** the aircraft you clicked, with buttons for what it can do now.
+- **Bottom:** what was said, and a line to type in. You can leave that line alone for now.
+
+**Amber means "waiting for you".** F2 goes to the next aircraft that waits.
+
+### 4. Let it taxi
+
+1. Press **Go on** at the top left. The clock runs.
+2. Click **EIN123**, on the list or on the map. It is parked at stand 200.
+3. Press **Taxi...**, and click the way on the map: taxiway **F**, then **B4**, then runway **28L**. The way turns blue.
+4. Press **Send**.
+
+![Drawing the way to the runway: it is blue, and shows where the aircraft will stop](images/sweatbox/taxi.png)
+
+EIN123 taxies by itself and stops before the runway. It never enters a departure runway without being told. After a minute or two
+it turns amber: *Holding short of 28L*.
+
+*Too slow for you?* **+1 min** moves everything a minute on.
+
+### 5. Let it take off
+
+1. Press **Line up**. It rolls onto the runway and waits there. That takes half a minute or so.
+2. Press **Take off**.
+3. When it is in the air, type `5000` in the field **ALT** and press Enter. It climbs to 5000 feet.
+
+You can also press **Take off** at once: then it lines up and goes without stopping.
+
+### 6. Bring one in
+
+1. Press **Add** at the top.
+2. Choose **On final**, then **28R** as the runway. Leave the rest as it is.
+3. Press the blue button **Add**.
+
+![Adding aircraft: choose what it is and where it begins](images/sweatbox/add.png)
+
+A new aircraft appears on the approach. It lands by itself, leaves the runway and waits, amber, for you to say where to park. Press
+**Taxi...** and click a stand. Once it has parked it disappears, and its stand is free again.
+
+### 7. Go back in time
+
+Press **-1 min**. Everything is as it was a minute ago, and paused. This is the best thing about a sweatbox: when a student makes a
+mistake, go back, talk about it, and let them try again. You can go back up to 15 minutes.
+
+### 8. Save, or end it
+
+- **To go on another day:** press **Session > Saved**, type a name and save. The same page brings it back, exactly as it was.
+- **To end it:** press **Session > Sessions**, and **Close**. All its aircraft disappear.
+
+If you just close the window, the session waits for you: it pauses after two minutes, and after an hour it is saved by itself and closed.
+
+That was everything you need to teach. The rest is practice.
+
+## With a student
+
+1. Ask the student to connect as always, for example as `EIDW_GND`. They see your aircraft like any others.
+2. Agree on how you talk. Most instructors play the pilots by voice. In text, press **Say...**: the student reads it as if the pilot had written
+   it.
+3. The student speaks, and you do it: *"Shamrock one two three, taxi F, B4, holding point 28L"* becomes your click on **Taxi...**.
+4. If you need a moment, press **Pause**. Ctrl+P does the same (Cmd+P on a Mac).
+
+**Two instructors** can share the work. In **Session > Settings**, type the callsign of the other one and press **Let steer**. They then find your session under
+**Sessions** and press **Join**. Both see what the other does.
+
+**Several classes** can run at the same time, each in a session of its own.
+
+## Exercises to try
+
+You can click all of this. Typed, it is quicker: the line at the bottom of the window is always ready, and completes what you type
+with Tab. Every button also shows the command it stands for, so you learn them as you go.
+
+| To practise | Do this |
+|---|---|
+| **a busy ground** | `departures 6` puts six aircraft on free stands, ready to taxi |
+| **a stream of arrivals** | `arrivals 28l 6 5` brings six aircraft for runway 28L, 5 miles apart |
+| **the traffic pattern** | `add v s p @GA1 c172` puts a small aircraft on stand GA1. Select it: `taxi k 16`, then `ctomlt` (take off, left traffic) and `tg` (touch and go, round after round) |
+| **sequencing in the pattern** | select one on downwind and press **Extend downwind**, **Short approach** or **Left 360** |
+| **radar vectors** | `add i l j -90 20 5000` puts a jet 20 miles east at 5000 feet. Select it: `cm 3000`, `fh 260`, and when you like where it is heading, `app 28l` |
+| **going around** | select one on final and press **Go around** |
+| **a runway that is taken** | tell one to line up while another is on final, and see whether the student notices |
+| **an emergency** | select an aircraft: `sq 7700`, then `say 118.600 mayday, engine failure, request immediate return` |
+| **something that happens later** | `in 120 ga`: the selected aircraft goes around in two minutes, if it is on final then |
+
+What the letters after `add` mean: `v` or `i` for VFR or IFR, then small, small+ (a little larger), large or heavy (`s m l h`), then
+piston, turboprop, jet or helicopter (`p t j h`), then where. The button **Add** writes this for you.
+
+[All commands](sweatbox-commands.md) have a page of their own, and `help` lists them where you are.
+
+## Your own airport
+
+Open the tab **Airport**. There are three ways to begin:
+
+| You have | Do this |
+|---|---|
+| **an `.apt` file** from TWRTrainer | drop it on the window |
+| **X-Plane** 11 or 12, or its file `apt.dat` | press **Find an airport** and type the code. Nearly every airport in the world is in there |
+| **neither** | type the code and position of the airport, press **Begin**, and draw it |
+
+![The airport editor: tools at the left, what is chosen at the right](images/sweatbox/airport.png)
+
+Drawing one goes like this. Every tool has a key.
+
+1. **Runway** (R): click both ends.
+2. **Taxiway** (T): click along it, and press Enter at the end. A **green dot** shows that aircraft can turn there.
+3. **Stand** (P): click where aircraft park.
+4. **Try a route** (W): click a stand and then the way to the runway. Green means it works.
+5. Look at **Problems** at the right. Most of them have a button that puts them right.
+6. **Save**.
+
+You cannot break anything: **Undo** takes back every step, and the window keeps a copy of your work if the computer crashes.
+
+[The guide to the editors](sweatbox-editors.md) goes through this in more detail.
+
+## Your own scenario
+
+A scenario is the list of aircraft a lesson starts with. Open the tab **Scenario**, type the airport's code and press **Begin**.
+
+![The scenario editor: a map, and a table with one row for each aircraft](images/sweatbox/scenario.png)
+
+It works like a spreadsheet, one row for each aircraft.
+
+1. Type a **callsign**, a **type** and a **place** in the empty row, with Tab between them. The rest is filled in for you.
+2. The place is a stand (`101`) or a final (`final 28L 8`, for 8 miles out). You can also drag the aircraft on the map.
+3. Under **After**, write when it should appear: `5:00` is five minutes into the lesson.
+4. In a hurry? **Add many** makes a whole wave of departures or arrivals.
+5. **Load into session** starts it, paused.
+
+Your `.air` files from TWRTrainer open here too. Drop one on the window.
+
+## Staying in your controller client
+
+You do not have to use our window.
+
+### The window in EuroScope, vatSys and VRC
+
+Start your client from the openfsd client, as you would to control. When you are connected to a server with a sweatbox, there is an entry for it in your
+client: [where it is](adapters.md#training-aircraft-in-a-controller-client). It opens a small window beside your scope, with
+the sessions, the files, the list of aircraft with their buttons, and a line for commands.
+
+### Text alone
+
+Any controller client can do it all by text. Send a **private message to `SWEATBOX`**:
+
+```text
+airport EIDW                    load an airport
+scenario EIDW                   load a scenario: it is paused
+un                              go on ("p" pauses again)
+EIN123, taxi f b4 28l           tell an aircraft something: its callsign, a comma, the command
+EIN123, cto                     cleared for takeoff
+help taxi                       what a command does
+```
+
+You can also write to the aircraft itself, and leave out its callsign: a private message `taxi f b4 28l` to `EIN123` does the same.
+
+The files have to be on the server for this. Our window, the window in your client, and the [terminal](#the-terminal) can send them.
+
+### The terminal
+
+`openfsd-client --sweatbox-cli` takes the same commands in a terminal, and runs whole lessons from a file
+([more](client.md#the-sweatbox-in-a-terminal)):
+
+```text
+$ openfsd-client --sweatbox-cli
+use EIDW.airport.json
+use EIDW.scenario.json
+un
+EIN123, taxi f b4 28l
+```
+
+## For students
+
+- **Connect as always**, with your own client and callsign. The training aircraft look and behave like all others.
+- **Your instructor is the pilot.** Aircraft do what the instructor tells them. If you write to one, the instructor reads it.
+- **Squawk codes and flight plans** work as always. When you assign a code, the "pilot" sets it once the instructor has heard you.
+- **Everything stops for a moment, or jumps back?** Your instructor has paused, or gone back to let you try again.
+
+## Coming from TWRTrainer
+
+- **Your files work.** Open `.apt` and `.air` files anywhere a file is asked for. They are never changed: when you save, a new file appears beside them.
+- **Your commands work**, with the same names and meanings.
+- **What is new:** the server does the flying, so nobody's computer has to; several instructors in one session; going back in
+  time; `arrivals` and `departures` for many aircraft at once; saved sessions; and editors for both kinds of files.
+- **For friends who still use TWRTrainer**, both editors have **File > Export for TWRTrainer**. They tell you what the old format cannot
+  hold.
+
+## When something does not work
+
+| You see | It means | Do this |
+|---|---|---|
+| *This server has no sweatbox* | the server is too old, or part of a network of several servers | ask the administrator. The tabs Scenario and Airport work all the same |
+| *The sweatbox is off* | nobody has switched it on | an administrator [switches it on](#switching-it-on) |
+| *Not for this account* | your rating is too low | an administrator changes your rating, or the one it takes |
+| nothing moves, and the bar is amber | the session is paused | press **Go on** |
+| an aircraft is amber | it waits for you | select it, and choose one of its buttons |
+| a button is grey | it cannot be done now | rest the pointer on it: it says why |
+| *Not on final*, *Not airborne* and the like | this aircraft cannot do that now | look at what it is doing, on the list |
+| *F and B2 do not intersect* | these taxiways do not meet | take another way, or connect them in the tab Airport |
+| *EIN123: the callsign is taken* | somebody online has this name: often an aircraft of an older session of yours that still runs | **Session > Sessions**, and close the old one |
+| two aircraft stand nose to nose | neither can get past the other | select one and type `pass`, or give it another way |
+| an arrival disappeared | it reached its stand | that is meant to be. `autodel off` keeps them |
+| the connection is gone | the session goes on, on the server | wait: the window comes back by itself |
+| you made a mistake | | **-1 min** |
+
+## Cheat sheet
+
+Select an aircraft and type. For another one, put its callsign and a comma in front: `EIN123, hold`.
+
+| On the ground | |
+|---|---|
+| `taxi f b4 28l` | taxi along F and B4 to runway 28L |
+| `taxi m f b4 28l hs 16` | the same from the other side, and stop before runway 16 on the way |
+| `taxi n f @101` | taxi along N and F to stand 101 |
+| `hold`, `res` | stop, go on |
+| `cross 16` | cross runway 16 |
+| `pos` | line up and wait |
+| `cto`, `cto 280` | cleared for takeoff, and then heading 280 |
+| `ctoc` | cancel that |
+
+| In the air | |
+|---|---|
+| `fh 280`, `tl 280`, `tr 280` | heading 280: the short way, left, right |
+| `cm 5000` | climb or descend to 5000 feet |
+| `spd 210` | fly 210 knots |
+| `app 28l` | turn onto the final of 28L from this heading, and land |
+| `eld 28l`, `erd 28l` | join the left or right downwind |
+| `ga` | go around |
+| `tg`, `fs` | touch and go, full stop |
+| `ext`, `tb` | extend this leg, turn base now |
+
+| The lesson | |
+|---|---|
+| `p`, `un` | pause, go on |
+| `back 60`, `skip 60` | a minute back, a minute on |
+| `departures 6`, `arrivals 28l 6 5` | many aircraft at once |
+| `sq 2345`, `id` | squawk, ident |
+| `say 118.600 TEXT` | the pilot says this on 118.600 |
+| `del`, `delall` | delete this aircraft, or all of them |
+| `save NAME`, `resume NAME` | keep the lesson, bring it back |
+
+| Keys | (on a Mac Cmd in place of Ctrl) |
+|---|---|
+| F1 | all keys |
+| F2 | the next aircraft that waits for you |
+| Ctrl+P | pause, go on |
+| Ctrl+T | taxi |
+| Ctrl+N | add aircraft |
+| Esc | close, clear, let go |
+
+## More
+
+- [The sweatbox](sweatbox.md): how sessions, files and frequencies work, limits, and settings for the server
+- [All commands](sweatbox-commands.md)
+- [The airport and scenario editors](sweatbox-editors.md)
+- [The window and the terminal](client.md#the-sweatbox-window)
+- [The file formats](sweatbox-files.md)
