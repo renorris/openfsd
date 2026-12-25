@@ -212,6 +212,7 @@ typedef struct {
     uint8_t *cells;              /* their subscribed cells (CTL_CELLS bits) */
     uint64_t down_since_us;      /* no path answers (0: up) */
     uint32_t gen;                /* times we started over with it (see my_inc) */
+    int broken;                  /* its backlog overflowed: start over at the next tick */
 } ctl_peer;
 
 /* An aircraft of another edge seen here. */

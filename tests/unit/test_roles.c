@@ -23,6 +23,7 @@
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "ctl/ctl.h"
+#include "ctl/edge.h"
 #include "net/gate.h"
 #include "store/store.h"
 #include "transport/driver.h"
@@ -1604,6 +1605,60 @@ static void test_pressure_move(void)
     rn_free(&r);
 }
 
+/* Two edges cannot reach each other for so long that what one keeps for the
+ * other is more than it may keep. Once they can again, everything works. */
+static void test_backlog(void)
+{
+    rn r;
+    node *n2, *n3;
+    cl *a, *b;
+    ctl_peer *p = NULL;
+    size_t k;
+    int i, had;
+    T_CASE("roles: the backlog to another edge overflows; both start over when they meet again");
+    rn_init(&r, 25);
+    (void)add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n2, 1005, "BIG1", V2_ROLE_PILOT);
+    b = add_client(&r, n3, 1006, "BIG2", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    fly(a, 53.42, -6.27, 1000.0, 0.0);
+    fly(b, 53.44, -6.27, 1000.0, 0.0);
+    run_for(&r, 5 * SEC);
+    T_ASSERT(sees(a, b) && sees(b, a));
+    for (i = 0; i < 30; i++) {
+        T_EQ_INT(send_text(a, b->session, "one of many"), 0);
+        run_for(&r, 1 * SEC);
+    }
+    T_EQ_INT(b->ntexts, 30);
+    for (k = 0; k < n2->c->edge->npeers; k++)
+        if (n2->c->edge->peers[k]->id == 3)
+            p = n2->c->edge->peers[k];
+    T_ASSERT(p != NULL);
+    if (p != NULL)
+        p->unacked.limit = 512; /* instead of 8 MiB */
+    g_cut_a = &n2->addr;
+    g_cut_b = &n3->addr;
+    r.sm.pass = cut_pass;
+    for (i = 0; i < 12; i++) {
+        (void)send_text(a, b->session, "this one goes into the backlog, which is far too small for all twelve of them");
+        run_for(&r, 1 * SEC);
+    }
+    r.sm.pass = NULL;
+    g_cut_a = g_cut_b = NULL;
+    run_for(&r, 10 * SEC);
+    T_ASSERT(sees(a, b) && sees(b, a));
+    had = b->ntexts;
+    T_EQ_INT(send_text(a, b->session, "again"), 0);
+    T_EQ_INT(send_text(b, a->session, "and back"), 0);
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(b->ntexts, had + 1);
+    T_EQ_INT(a->ntexts, 1);
+    rn_free(&r);
+}
+
 static void test_partition(void)
 {
     rn r;
@@ -2007,6 +2062,7 @@ void suite_roles(void)
     run_case("core_restart", test_core_restart);
     run_case("partition", test_partition);
     run_case("relay", test_relay);
+    run_case("backlog", test_backlog);
     run_case("sim", test_sim);
     log_set_level(LOG_INFO);
 }

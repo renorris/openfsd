@@ -356,7 +356,7 @@ static void e2e_send(ctl_edge *e, ctl_peer *p, const buf *inner)
 {
     uint8_t h[6];
     uint32_t seq;
-    if (!p->have_inc || inner->err || inner->len > CTL_MSG_MAX - 64u)
+    if (!p->have_inc || p->broken || inner->err || inner->len > CTL_MSG_MAX - 64u)
         return;
     seq = ++p->tx_seq;
     h[0] = (uint8_t)(seq >> 24);
@@ -370,9 +370,11 @@ static void e2e_send(ctl_edge *e, ctl_peer *p, const buf *inner)
     buf_put(&p->unacked, h, 6);
     buf_put(&p->unacked, inner->p, inner->len);
     if (p->unacked.err) {
-        /* The peer is not taking anything: start over with it. */
+        /* The peer is not taking anything: start over with it, both ways, and
+         * from the tick (the v2 server may be in the middle of something). */
         log_warn("ctl: edge %u: backlog to edge %u overflowed; resetting", (unsigned)e->c->cfg.id, (unsigned)p->id);
         tx_reset(e, p);
+        p->broken = 1;
         return;
     }
     e2e_transmit(e, p, seq, (const uint8_t *)inner->p, inner->len);
@@ -1584,6 +1586,10 @@ void plane_tick(ctl_edge *e, uint64_t now)
                      (unsigned)p->id);
             p->dp_keep = 0;
             peer_close_links(p);
+            peer_forget(e, p);
+        }
+        if (p->broken) {
+            p->broken = 0;
             peer_forget(e, p);
         }
         if (!alive(p) || p->role != CTL_ROLE_EDGE)
