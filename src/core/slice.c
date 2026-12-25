@@ -47,6 +47,22 @@ slice slice_drop(slice a, size_t k)
     return a;
 }
 
+int slice_next_line(slice *rest, slice *line)
+{
+    while (rest->n > 0) {
+        const char *nl = memchr(rest->p, '\n', rest->n);
+        size_t i, n = nl ? (size_t)(nl - rest->p) : rest->n;
+        *line = slice_make(rest->p, n);
+        *rest = slice_drop(*rest, n + (nl ? 1u : 0u));
+        if (line->n > 0 && line->p[line->n - 1u] == '\r')
+            line->n--;
+        for (i = 0; i < line->n; i++)
+            if (line->p[i] != ' ' && line->p[i] != '\t')
+                return 1;
+    }
+    return 0;
+}
+
 static int digit_value(char c, unsigned base)
 {
     unsigned v;

@@ -152,10 +152,10 @@ with bcrypt run on worker threads. Failed logins are rate-limited per address. A
 gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connection closes.
 
 **Welcome text.** After a login (not a resume) the server sends the welcome message, one
-`SERVER_NOTICE` (kind MOTD) per line, or "Connected to openfsd" when none is set. Accounts that
-hold the Administrator rating (12), whatever rating they log in with, then get one more line when
-a newer release is waiting (`--update-notice`, written by openfsdctl's hourly check;
-[install guide](install.md#updates)):
+`SERVER_NOTICE` (kind MOTD) per line (blank lines are left out), or "Connected to openfsd" when none
+is set. Accounts that hold the Administrator rating (12), whatever rating they log in with, then get
+one more line when a newer release is waiting (`--update-notice`, written by openfsdctl's hourly
+check; [install guide](install.md#updates)):
 
 ```text
 Administrators: openfsd v2.1.0 is available (this server runs v2.0.3). Update with: sudo openfsdctl

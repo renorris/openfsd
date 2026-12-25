@@ -603,30 +603,30 @@ static void auth_run(job *j)
     memset(a->secret, 0, sizeof a->secret);
 }
 
+static void send_server_line(session *s, slice line)
+{
+    fsd_server *srv = s->srv;
+    buf_reset(&srv->scratch);
+    fsd_build_text(&srv->scratch, slice_cstr("server"), slice_make(s->callsign, s->callsign_len), line);
+    sess_send_buf(s, &srv->scratch);
+}
+
+/* One message for each line; clients show an empty one for a blank line, so
+ * those are left out. */
 static void send_motd(session *s)
 {
     fsd_server *srv = s->srv;
     const char *motd = srv->cfg.motd ? srv->cfg.motd(srv->cfg.motd_ctx) : NULL;
-    const char *p, *end;
-    if (motd == NULL || *motd == '\0')
-        motd = DEFAULT_MOTD;
-    for (p = motd; *p; p = end + (*end ? 1 : 0)) {
-        end = strchr(p, '\n');
-        if (end == NULL)
-            end = p + strlen(p);
-        buf_reset(&srv->scratch);
-        fsd_build_text(&srv->scratch, slice_cstr("server"), slice_make(s->callsign, s->callsign_len),
-                       slice_make(p, (size_t)(end - p)));
-        sess_send_buf(s, &srv->scratch);
-    }
+    slice rest = slice_cstr(motd ? motd : ""), line;
+    if (!slice_next_line(&rest, &line))
+        line = slice_cstr(DEFAULT_MOTD);
+    do
+        send_server_line(s, line);
+    while (slice_next_line(&rest, &line));
     if (s->max_rating >= FSD_RATING_ADMINISTRATOR && srv->cfg.admin_notice != NULL) {
         const char *n = srv->cfg.admin_notice(srv->cfg.admin_notice_ctx);
-        if (n != NULL && *n != '\0' && strchr(n, '\n') == NULL) {
-            buf_reset(&srv->scratch);
-            fsd_build_text(&srv->scratch, slice_cstr("server"), slice_make(s->callsign, s->callsign_len),
-                           slice_cstr(n));
-            sess_send_buf(s, &srv->scratch);
-        }
+        if (n != NULL && *n != '\0' && strchr(n, '\n') == NULL)
+            send_server_line(s, slice_cstr(n));
     }
 }
 

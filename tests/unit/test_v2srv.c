@@ -1443,6 +1443,36 @@ static void test_admin_notice(void)
     h_free(&h);
 }
 
+static const char *motd_text(void *ctx) { return *(const char **)ctx; }
+
+static void test_motd_blank_lines(void)
+{
+    static const char *const CASES[][2] = {
+        {"\nWelcome\n\n \t\n  Second line\n\n\n", "Welcome|  Second line|"},
+        {"Welcome\r\n\r\nSecond line\r\n", "Welcome|Second line|"},
+        {"\n \r\n\n", "Connected to openfsd|"}, /* nothing but blank lines: as if none is set */
+        {"", "Connected to openfsd|"},
+    };
+    size_t i;
+    T_CASE("v2srv MOTD: blank lines are not sent");
+    for (i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        h2 h;
+        tcl *p;
+        const char *text = CASES[i][0];
+        h_init(&h, 43);
+        h.sn->ep = NULL;
+        v2srv_stop(h.v);
+        h.cfg.motd = motd_text;
+        h.cfg.motd_ctx = &text;
+        h_server(&h);
+        p = h_client(&h, 1003, "pw", "EIN1", V2_ROLE_PILOT, 1);
+        run_for(&h, 3 * SEC);
+        T_ASSERT(v2c_online(p->c));
+        T_EQ_STR(p->notices, CASES[i][1]);
+        h_free(&h);
+    }
+}
+
 static void test_restart(void)
 {
     h2 h;
@@ -3467,6 +3497,7 @@ void suite_v2srv(void)
     run_case("client token", test_client_token);
     run_case("client time", test_client_time);
     run_case("admin notice", test_admin_notice);
+    run_case("motd blank lines", test_motd_blank_lines);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_pressure", test_fsd_pressure);

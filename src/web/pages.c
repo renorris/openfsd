@@ -916,7 +916,7 @@ static const struct {
     {SETTINGS_KEY_LOCATION, "Location", "Shown in the server list.", "must not contain a colon"},
     {SETTINGS_KEY_BASE_URL, "Public web URL", "e.g. https://fsd.example.org. Empty: taken from each request.",
      "needs an address that starts with https:// or http://, or nothing"},
-    {SETTINGS_KEY_WELCOME, "Welcome message", "Sent to every client at login, one line per row.",
+    {SETTINGS_KEY_WELCOME, "Welcome message", "Sent to every client at login, one line per row. Blank rows are left out.",
      "contains characters that are not allowed"},
 };
 #define N_SETTING_FIELDS (sizeof setting_fields / sizeof setting_fields[0])

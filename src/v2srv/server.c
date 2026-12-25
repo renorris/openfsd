@@ -651,29 +651,23 @@ static void send_admin_notice(v2s_sess *s)
         (void)v2s_send(s, &m);
 }
 
+/* One notice for each line; clients show an empty one for a blank line, so
+ * those are left out. */
 static void send_motd(v2s_sess *s)
 {
     v2srv *v = s->srv;
     const char *text = v->cfg.motd ? v->cfg.motd(v->cfg.motd_ctx) : NULL;
+    slice rest = slice_cstr(text ? text : ""), line;
     v2_msg m;
     v2_msg_init(&m, V2_MSG_SERVER_NOTICE);
     m.u.notice.kind = V2_NOTICE_MOTD;
-    if (text == NULL || *text == '\0') {
-        m.u.notice.text = slice_cstr("Connected to openfsd");
-        (void)v2s_send(s, &m);
-        send_admin_notice(s);
-        return;
-    }
-    while (*text) {
-        const char *nl = strchr(text, '\n');
-        size_t n = nl ? (size_t)(nl - text) : strlen(text);
-        if (n > 1024)
-            n = 1024;
-        m.u.notice.text = slice_make(text, n);
+    if (!slice_next_line(&rest, &line))
+        line = slice_cstr("Connected to openfsd");
+    do {
+        m.u.notice.text = slice_make(line.p, line.n > 1024 ? 1024 : line.n);
         if (v2_text_valid(m.u.notice.text))
             (void)v2s_send(s, &m);
-        text += nl ? (size_t)(nl - text) + 1u : strlen(text);
-    }
+    } while (slice_next_line(&rest, &line));
     send_admin_notice(s);
 }
 

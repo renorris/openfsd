@@ -114,8 +114,8 @@ typedef struct {
     fsd_metar_fn metar;          /* may be NULL: METAR requests get $ER 9 */
     void *metar_ctx;
     fsd_plans plans;
-    /* Welcome text (lines separated by \n), read on the loop thread at login.
-     * NULL or empty sends "Connected to openfsd". */
+    /* Welcome text (lines separated by \n; blank ones are not sent), read on the
+     * loop thread at login. NULL or empty sends "Connected to openfsd". */
     const char *(*motd)(void *ctx);
     void *motd_ctx;
     /* One more line for administrators (rating ADM) after the welcome text,

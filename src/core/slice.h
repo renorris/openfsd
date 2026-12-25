@@ -27,6 +27,10 @@ int slice_eq_cstr(slice a, const char *s);
 int slice_has_prefix(slice a, const char *prefix);
 slice slice_drop(slice a, size_t k);     /* drop k leading bytes (clamped) */
 
+/* The next line of `rest` that is not blank (spaces and tabs only), without its
+ * LF or CRLF; `rest` moves past it. Returns 0 when there is none left. */
+int slice_next_line(slice *rest, slice *line);
+
 /* Strict decimal integer: optional leading '-' (and '+'), digits only, no
  * whitespace, must fit. Returns 0 on success, -1 otherwise. */
 int slice_to_i64(slice s, int64_t *out);

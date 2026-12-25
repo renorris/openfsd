@@ -245,6 +245,54 @@ static void admin_notice_case(void)
     env_stop(&e);
 }
 
+static const char *motd_text(void *ctx) { return *(const char **)ctx; }
+
+/* What `text` as the welcome text makes the server send, each line after
+ * its "#TMserver:EIN1:" and ended with '|'. */
+static void motd_case(const char *text, const char *want)
+{
+    static const char pre[] = "#TMserver:EIN1:";
+    char got[256];
+    size_t i, start = 0, n = 0, plen = sizeof pre - 1u;
+    env e;
+    fsd_config c;
+    tclient p;
+    env_config(&c);
+    c.motd = motd_text;
+    c.motd_ctx = &text;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &p, "EIN1", 1001, 101);
+    for (i = 0; i < 400 && fsd_count(e.srv) == 0; i++)
+        pump(&e, 1);
+    T_ASSERT(tc_none(&e, &p, "$ER")); /* reads what has come, and leaves it there */
+    for (i = 0; i + 1 < p.n; i++) {
+        if (p.in[i] != '\r' || p.in[i + 1] != '\n')
+            continue;
+        if (i - start >= plen && memcmp(p.in + start, pre, plen) == 0 && n + (i - start - plen) + 2u < sizeof got) {
+            memcpy(got + n, p.in + start + plen, i - start - plen);
+            n += i - start - plen;
+            got[n++] = '|';
+        }
+        start = i + 2;
+    }
+    got[n] = '\0';
+    T_EQ_STR(got, want);
+    tc_close(&p);
+    env_stop(&e);
+}
+
+static void motd_blank_lines(void)
+{
+    T_CASE("MOTD: blank lines are not sent");
+    motd_case("\nWelcome\n\n \t\n  Second line\n\n\n", "Welcome|  Second line|");
+    motd_case("Welcome\r\n\r\nSecond line\r\n", "Welcome|Second line|");
+    motd_case("\n \r\n\n", "Connected to openfsd|"); /* nothing but blank lines: as if none is set */
+    motd_case("", "Connected to openfsd|");
+}
+
 void suite_fsd(void)
 {
     env e;
@@ -456,6 +504,7 @@ void suite_fsd(void)
     tc_close(&a1);
     env_stop(&e);
     admin_notice_case();
+    motd_blank_lines();
 }
 
 /* Broadcasts wait for the coalesced flush; anything addressed to one client

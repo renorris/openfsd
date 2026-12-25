@@ -24,6 +24,22 @@ void suite_slice(void)
     T_ASSERT(!slice_has_prefix(slice_cstr("#A"), "#AP"));
     T_EQ_SLICE(slice_drop(slice_cstr("abc"), 5), "");
 
+    T_CASE("slice_next_line");
+    {
+        slice rest = slice_cstr("\n \t\r\n one\r\n\ntwo \n\r\nthree"), line;
+        T_ASSERT(slice_next_line(&rest, &line));
+        T_EQ_SLICE(line, " one");
+        T_ASSERT(slice_next_line(&rest, &line));
+        T_EQ_SLICE(line, "two ");
+        T_ASSERT(slice_next_line(&rest, &line));
+        T_EQ_SLICE(line, "three");
+        T_ASSERT(!slice_next_line(&rest, &line));
+        rest = slice_cstr("");
+        T_ASSERT(!slice_next_line(&rest, &line));
+        rest = slice_cstr("\n \n");
+        T_ASSERT(!slice_next_line(&rest, &line));
+    }
+
     T_CASE("slice_to_int");
     T_EQ_INT(slice_to_int(slice_cstr("101"), 0, 200, &i), 0);
     T_EQ_INT(i, 101);
