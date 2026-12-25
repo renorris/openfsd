@@ -52,6 +52,11 @@ void v2srv_config_defaults(v2srv_config *c)
     c->p2p_ticket_s = 300;
     c->demo_lat = 53.42; /* EIDW, Dublin Airport */
     c->demo_lon = -6.27;
+    c->sweatbox = V2SRV_SBX_NONE; /* main turns it on for an all-in-one server */
+    c->sweatbox_sessions = 16;
+    c->sweatbox_aircraft = 200;
+    c->sweatbox_total = 500;
+    c->sweatbox_lib_mb = 64;
 }
 
 /* ---- clocks ----------------------------------------------------------------- */
@@ -534,6 +539,7 @@ static int finish_close(v2srv *v, v2s_sess *s)
         log_info("v2: %s (%016llx, cid %d) left: %s", s->label, (unsigned long long)s->id, s->cid,
                  s->close_why ? s->close_why : "");
         s->logged_in = 0;
+        v2s_sbx_left(v, s->id);
         v2s_p2p_leave(s);
         if (s->slot != WORLD_NONE)
             world_remove(v->wd, s->slot, s->unbind_reason ? s->unbind_reason : V2_UNBIND_TIMEOUT);
@@ -1600,7 +1606,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
                                     V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA |
                                     V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND |
-                                    (v->cfg.p2p ? V2_CAP_P2P : 0u);
+                                    (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v->sbx ? V2_CAP_SWEATBOX : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = network_name(v);
     (void)v2s_send(s, &m);
@@ -1967,6 +1973,11 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         v2srv_stop(v);
         return NULL;
     }
+    if (v2s_sbx_start(v) != 0) {
+        log_error("v2: cannot start the sweatbox");
+        v2srv_stop(v);
+        return NULL;
+    }
     log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads, %u handshake threads, %u receive sockets)",
              (unsigned)v->port, v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads, v->rx_sockets);
     return v;
@@ -1977,6 +1988,7 @@ void v2srv_drain(v2srv *v, const char *text)
     v2s_sess *s;
     if (v == NULL || v->draining)
         return;
+    v2s_sbx_drain(v); /* its sessions are put away, and stand still */
     v->draining = 1;
     for (s = v->all; s; s = s->all_next) {
         if (s->state == VS_ONLINE && text && *text) {
@@ -1995,6 +2007,7 @@ void v2srv_stop(v2srv *v)
     if (v == NULL)
         return;
     v->stopping = 1;
+    v2s_sbx_drain(v); /* after stopping: its jobs run here now, the workers may be gone */
     /* Password checks that never reached a worker: done() unrun. */
     jobgate_cancel(v->gate, v, 1);
     /* Handshakes still out finish first (refused: we are stopping). */
@@ -2009,6 +2022,7 @@ void v2srv_stop(v2srv *v)
         /* Sessions are held for resume: they may come back after a restart. */
         v2s_close(s, V2_UNBIND_TIMEOUT, "server stopping");
     }
+    v2s_sbx_free(v);
     v2s_close_pending(v);
     /* Sessions still waiting for a credential check are freed by its done(). */
     v2s_demo_free(v);

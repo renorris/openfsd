@@ -77,6 +77,15 @@ typedef struct {
 #define V2SRV_FOREIGN_MAGIC 0x4f464354u /* "OFCT" */
 #define V2SRV_DEMO_MAX 1000u            /* v2srv_config.demo_pilots at most */
 
+/* v2srv_config.sweatbox. NONE: this server has none (a role that cannot). AUTO: on
+ * if an administrator switched it on (kept in the store). ON, OFF: whatever
+ * the store says. */
+enum { V2SRV_SBX_NONE = 0, V2SRV_SBX_AUTO, V2SRV_SBX_ON, V2SRV_SBX_OFF };
+#define V2SRV_SBX_MAX_SESSIONS 64u
+#define V2SRV_SBX_MAX_AIRCRAFT 500u     /* of one session */
+#define V2SRV_SBX_MAX_TOTAL 2000u
+#define V2SRV_SBX_MAX_LIB_MB 1024u
+
 typedef struct {
     int cid;
     const uint8_t *secret;
@@ -300,6 +309,14 @@ typedef struct {
      * plaintext clients and the web view like anyone else. 0: none. */
     unsigned demo_pilots;        /* at most V2SRV_DEMO_MAX */
     double demo_lat, demo_lon;   /* degrees (default 53.42, -6.27: EIDW, Dublin Airport) */
+    /* The sweatbox (sweatbox.c, docs/sweatbox.md): training aircraft that
+     * instructors steer. */
+    int sweatbox;                /* V2SRV_SBX_*, NONE by default */
+    int sweatbox_min_rating;     /* the highest rating an account needs to operate it; 0: as stored (8, I1) */
+    unsigned sweatbox_sessions;  /* at once (16) */
+    unsigned sweatbox_aircraft;  /* of one session (200) */
+    unsigned sweatbox_total;     /* of all of them (500) */
+    unsigned sweatbox_lib_mb;    /* files in the store in all (64); an account's share is an eighth */
     /* Tests: every reliable message the server sends, encoded, with the
      * session it goes to (loop thread, before it is queued). */
     void (*msg_tap)(void *ud, uint64_t session, const uint8_t *msg, size_t n);
@@ -369,6 +386,25 @@ typedef struct {
     size_t virtual_sessions;              /* the sweatbox's aircraft and desk (not in sessions, pilots ...) */
     unsigned long long virtual_dropped;   /* messages for them dropped: too many waiting */
 } v2srv_stats;
+
+/* The sweatbox, for the metrics and the readiness page. */
+typedef struct {
+    int have;                    /* this server has one */
+    int on, forced, min_rating;
+    size_t sessions, running;    /* running: not paused */
+    size_t aircraft, clients;    /* clients: that watch or gave commands */
+    size_t files, file_bytes;
+    unsigned long long commands, refused; /* commands obeyed and not */
+    unsigned long long steps, late_ms;    /* steps done; simulated time dropped because the server was busy */
+    double step_ms, step_ms_max;          /* the last tick's steps of all sessions; the largest since the last scrape */
+    double busy_ms;                       /* loop time of all steps so far */
+    unsigned long long uploads, uploads_refused;
+} v2srv_sweatbox_stats;
+/* scrape: for the metrics; the largest step starts again. */
+void v2srv_get_sweatbox(v2srv *v, int scrape, v2srv_sweatbox_stats *out);
+/* A row of the store's settings changed behind this server's back (another
+ * member of its group): key NULL for any. The sweatbox reads its files again. */
+void v2srv_config_changed(v2srv *v, const char *key);
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);
 

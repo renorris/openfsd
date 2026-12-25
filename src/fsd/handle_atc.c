@@ -275,7 +275,7 @@ void handle_fp_amendment(fsd_server *srv, session *s, const fsd_packet *p)
     if (!t->is_peer)
         plan_changed(t);
     else if (!s->is_peer && srv->hooks.plan)
-        srv->hooks.plan(srv->hooks.ud, t->peer_user, plan);
+        srv->hooks.plan(srv->hooks.ud, t->peer_user, s->id, plan);
     fsd_emit(srv, FSD_EVENT_UPDATE, t);
     buf_reset(&srv->scratch);
     fsd_build_fp_amendment(&srv->scratch, self_cs(s), slice_cstr("*A"), target, plan);
