@@ -359,8 +359,15 @@ nk_flags gw_edit(struct nk_context *ctx, char *text, int cap, nk_plugin_filter f
     static const int MOVES[] = {NK_KEY_UP, NK_KEY_DOWN, NK_KEY_TEXT_LINE_START, NK_KEY_TEXT_LINE_END};
     struct nk_rect r = nk_widget_bounds(ctx);
     struct nk_key *keys = ctx->input.keyboard.keys, was[sizeof MOVES / sizeof MOVES[0]];
+    struct nk_window *w = ctx->current;
     size_t i, empty = text[0] == '\0';
     nk_flags fl;
+    if (w->edit.active && w->edit.name == w->edit.seq) { /* it may have been changed from outside, as by undo, and be shorter */
+        int n = nk_utf_len(text, (int)strlen(text));
+        w->edit.cursor = w->edit.cursor < n ? w->edit.cursor : n;
+        w->edit.sel_start = w->edit.sel_start < n ? w->edit.sel_start : n;
+        w->edit.sel_end = w->edit.sel_end < n ? w->edit.sel_end : n;
+    }
     for (i = 0; empty && i < sizeof MOVES / sizeof MOVES[0]; i++) { /* it would look for a line where there is no text at all */
         was[i] = keys[MOVES[i]];
         keys[MOVES[i]].down = 0;

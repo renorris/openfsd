@@ -507,6 +507,7 @@ void edk_edit(edk *k, int id, unsigned long about, const char *value, const char
     k->bubble_until = 0.0;
     k->sg_on = start != NULL;
     k->sg_sel = -1;
+    k->sg_top = 0;
     k->drawn = 1;
     test(k);
     sbw_focus(k->f.w, id, start == NULL);
@@ -518,6 +519,8 @@ void edk_offer(edk *k, const edk_item *it, size_t n)
     k->sg_offered = 1;
     if (k->sg_sel >= (int)k->nsg)
         k->sg_sel = -1;
+    if (k->sg_top > (int)k->nsg - SG_SEEN) /* it was scrolled, and is shorter now */
+        k->sg_top = (int)k->nsg > SG_SEEN ? (int)k->nsg - SG_SEEN : 0;
 }
 
 static int suggesting(const edk *k)
@@ -846,6 +849,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
         gw_copy(k->text, EDK_TEXT, no != NULL ? no->text : value);
         k->sg_on = 0;
         k->sg_sel = -1;
+        k->sg_top = 0;
         if (k->f.now - (k->bubble_until - BUBBLE_S) > 0.2) /* else it is about the field that was just left */
             k->bubble_until = 0.0;
         test(k);

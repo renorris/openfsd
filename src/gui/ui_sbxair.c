@@ -273,7 +273,7 @@ static unsigned long about_in(void *ud, int id, unsigned long kept)
 static const edd_ops OPS = {"scenario", "A scenario", V2_SBX_F_SCENARIO, "Scenarios", SBW_EXT_SCENARIO, SBX_SCENARIO_EXT, ".air",
                             doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo,
                             doc_suggest, doc_send, ours, about_out, about_in,
-                            "Make two scenarios of it (a session holds 500 aircraft at most), or take the airport out of it."};
+                            "Make two scenarios of it (a session holds 500 aircraft at most), or take the airport out of it.", NULL};
 
 /* ---- fields ----------------------------------------------------------------------------------- */
 

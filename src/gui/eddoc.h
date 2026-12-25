@@ -43,6 +43,7 @@ typedef struct {
     unsigned long (*about_out)(void *ud, int id, unsigned long about);
     unsigned long (*about_in)(void *ud, int id, unsigned long kept); /* 0 it is gone */
     const char *shrink;                                      /* how to make a file smaller: "Remove the pavement." */
+    const char *(*too_much)(void *ud);                       /* why it cannot be written when it is not that. NULL */
 } edd_ops;
 
 enum { EDD_NOTHING = 0, EDD_NEW, EDD_LOAD, EDD_LEFT, EDD_OTHER };

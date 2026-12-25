@@ -10,6 +10,7 @@
 
 #include "gui/model.h"
 #include "sweatbox/aptdat.h"
+#include "sweatbox/geom.h"
 
 #define PI 3.14159265358979323846
 #define DEG (PI / 180.0)
@@ -261,11 +262,60 @@ static void give_up(ape *e)
     e->open_key = 0;
 }
 
-void ape_seal(ape *e)
+#define FEW_WAYS 280u /* no more points than this meet too often, whatever they do (sbx_meets) */
+
+/* 1: it can be written, and read again: not too many points, with those where
+ * lines meet, and not too many of these places. */
+static int fits(const sbx_apt *d, int *points)
+{
+    size_t n = sbx_way_points(d);
+    sbx_apt a;
+    int rc;
+    *points = n > SBX_APT_MAX_WAY_POINTS;
+    if (*points || n < FEW_WAYS)
+        return !*points;
+    if (sbx_apt_copy(&a, d) != 0)
+        return 1; /* no memory for it: whoever writes it says so */
+    rc = sbx_apt_join(&a, -1);
+    *points = rc == SBX_TOO_LARGE && sbx_way_points(&a) > SBX_APT_MAX_WAY_POINTS;
+    sbx_apt_free(&a);
+    return rc != SBX_TOO_LARGE;
+}
+
+int ape_fits(const ape *e)
+{
+    int points;
+    return fits(&e->now.d, &points);
+}
+
+/* Why a step is not taken: "Not done: A 2000 B". */
+static void too_many(ape *e, const char *a, unsigned n, const char *b)
+{
+    gm_str z;
+    gm_str_init(&z, e->refused, sizeof e->refused);
+    gm_str_puts(&z, "Not done: ");
+    gm_str_puts(&z, a);
+    if (n > 0)
+        gm_str_u64(&z, n);
+    gm_str_puts(&z, b);
+}
+
+/* 1: there is room for n more things. */
+static int room_for(ape *e, size_t n)
+{
+    if (e->now.d.ns + n <= SBX_APT_MAX_SURFACES)
+        return 1;
+    too_many(e, "an airport can have ", SBX_APT_MAX_SURFACES, " runways, taxiways, stands and hold points together.");
+    return 0;
+}
+
+/* The step that is open is over. 0, or -1: it was too much and is taken back. */
+static int seal(ape *e)
 {
     size_t bytes = 0, i;
+    int points, before;
     if (!e->open || e->nest)
-        return;
+        return 0;
     if (e->npast > 0 && same_doc(&e->past[e->npast - 1u], &e->now)) {
         /* nothing came of it: the state is the one before, the selection stays */
         ape_state *p = &e->past[--e->npast];
@@ -273,7 +323,15 @@ void ape_seal(ape *e)
         state_free(p);
         e->open = 0;
         e->open_key = 0;
-        return;
+        return 0;
+    }
+    if (e->npast > 0 && !fits(&e->now.d, &points) && fits(&e->past[e->npast - 1u].d, &before)) {
+        give_up(e);
+        if (points)
+            too_many(e, "runways and taxiways can have ", SBX_APT_MAX_WAY_POINTS, " points together, and this would be more.");
+        else
+            too_many(e, "runways and taxiways would meet in too many places, or lie on each other.", 0, "");
+        return -1;
     }
     e->open = 0;
     e->open_key = 0;
@@ -290,7 +348,10 @@ void ape_seal(ape *e)
         memmove(e->past, e->past + i, (e->npast - i) * sizeof *e->past);
         e->npast -= i;
     }
+    return 0;
 }
+
+void ape_seal(ape *e) { (void)seal(e); }
 
 /* Before a change: remember the state, unless it goes on with the group. */
 static int step(ape *e, const char *label, unsigned key)
@@ -312,11 +373,11 @@ static int step(ape *e, const char *label, unsigned key)
 }
 
 /* After it: a change without a key is a whole step. */
-static void done(ape *e)
+/* The step is made. 0, or -1: it was too much and is taken back. */
+static int done(ape *e)
 {
     touch(e);
-    if (e->open_key == 0)
-        ape_seal(e);
+    return e->open_key == 0 ? seal(e) : 0;
 }
 
 /* ---- selection ---------------------------------------------------------------------------- */
@@ -646,7 +707,7 @@ int ape_replace(ape *e, sbx_apt *d, const char *label)
     ape_select_none(e);
     doc_free(&e->now);
     adopt(&e->now, d);
-    done(e);
+    (void)done(e); /* what is opened fits */
     forget(e);
     return 0;
 }
@@ -1571,8 +1632,11 @@ static void draft_add(ape *e, ape_snap s)
 {
     if (e->ndraft > 0 && same_place(e->draft[e->ndraft - 1u].at, s.at))
         return;
-    if (e->ndraft >= SBX_APT_MAX_POINTS - 1u ||
-        grow((void **)&e->draft, &e->capdraft, e->ndraft + 1u, sizeof *e->draft) != 0)
+    if (e->ndraft >= SBX_APT_MAX_POINTS - 1u) {
+        too_many(e, "a line can have ", SBX_APT_MAX_POINTS, " points. End this one, and go on with another.");
+        return;
+    }
+    if (grow((void **)&e->draft, &e->capdraft, e->ndraft + 1u, sizeof *e->draft) != 0)
         return;
     e->draft[e->ndraft++] = s;
 }
@@ -1609,7 +1673,7 @@ static void click_parking(ape *e, ape_snap s, sbx_kind kind)
     char title[APE_LABEL];
     sbx_surface *f;
     ape_next_name(e, kind, e->next[t], name);
-    if (name[0] == '\0' || e->now.d.ns >= SBX_APT_MAX_SURFACES)
+    if (name[0] == '\0' || !room_for(e, 1))
         return;
     put(title, sizeof title, kind == SBX_HOLD ? "add hold point " : "add stand ", name, NULL);
     if (step(e, title, 0) != 0)
@@ -1627,8 +1691,8 @@ static void click_parking(ape *e, ape_snap s, sbx_kind kind)
     if (kind == SBX_HOLD)
         guess_hold(e, (int)e->now.d.ns - 1);
     ape_select(e, (int)e->now.d.ns - 1, -1, 0);
-    done(e);
-    put(e->next[t], sizeof e->next[t], name, NULL, NULL); /* the next one counts on from it */
+    if (done(e) == 0)
+        put(e->next[t], sizeof e->next[t], name, NULL, NULL); /* the next one counts on from it */
 }
 
 void ape_release(ape *e, sbx_pt at, double tol, int mods)
@@ -1732,7 +1796,7 @@ static int finish_runway(ape *e)
     if (runway_ends(name, a, b) != 0)
         return -1;
     put(z, sizeof z, "draw runway ", name, NULL);
-    if (step(e, z, 0) != 0)
+    if (!room_for(e, 1) || step(e, z, 0) != 0)
         return -1;
     s = sbx_apt_add(&e->now.d, SBX_RUNWAY, a, b);
     if (s == NULL || sbx_surface_insert(s, 0, p0) != 0 || sbx_surface_insert(s, 1, p1) != 0) {
@@ -1745,8 +1809,7 @@ static int finish_runway(ape *e)
         return -1;
     }
     ape_select(e, i, -1, 0);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 /* A new taxiway, right behind the other parts of that name in the file. Its index, or -1. */
@@ -1786,7 +1849,7 @@ static int finish_taxiway(ape *e)
         if (tidy(e->next[APE_T_TAXIWAY], name, sizeof name) != 0 || ape_name_check(e, SBX_TAXIWAY, name, -1, NULL, 0) < 0)
             ape_next_name(e, SBX_TAXIWAY, e->next[APE_T_TAXIWAY], name);
         put(z, sizeof z, "draw taxiway ", name, NULL);
-        if (name[0] == '\0' || e->now.d.ns >= SBX_APT_MAX_SURFACES || step(e, z, 0) != 0)
+        if (name[0] == '\0' || !room_for(e, 1) || step(e, z, 0) != 0)
             return -1;
         i = add_taxiway(e, name);
         if (i < 0)
@@ -1804,7 +1867,8 @@ static int finish_taxiway(ape *e)
     if (e->connect && sbx_apt_join(&e->now.d, i) < 0)
         goto fail;
     ape_select(e, i, -1, 0);
-    done(e);
+    if (done(e) != 0)
+        return -1;
     e->next[APE_T_TAXIWAY][0] = '\0';
     return 0;
 fail:
@@ -2038,6 +2102,24 @@ static int all_codes(const char *z)
     return *z == '\0';
 }
 
+static int blank(char c) { return (unsigned char)c <= ' ' || c == 0x7F; } /* and what cannot be seen */
+
+/* A name as its file will have it: one line, without blanks around it. 0, or -1: too long. */
+static int one_line(const char *z, char *out, size_t cap)
+{
+    size_t n = strlen(z), i;
+    while (n > 0 && blank(*z))
+        z++, n--;
+    while (n > 0 && blank(z[n - 1u]))
+        n--;
+    if (n >= cap)
+        return -1;
+    for (i = 0; i < n; i++)
+        out[i] = blank(z[i]) ? ' ' : z[i];
+    out[n] = '\0';
+    return 0;
+}
+
 int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
 {
     static const int unsaid[APE_FIELDS] = {
@@ -2052,14 +2134,14 @@ int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
         [APE_F_AIR_PROPS] = SBX_APT_UNSAID_TURBOPROPS,
         [APE_F_REGISTRATION] = SBX_APT_UNSAID_REGISTRATION,
     };
-    char z[SBX_AIRLINES_MAX + 1], label[APE_LABEL];
+    char z[SBX_AIRLINES_MAX + 1], label[APE_LABEL], name[sizeof e->now.d.name];
     double v = 0.0;
     int ok;
     if (tidy(text, z, sizeof z) != 0)
         return refuse(why, cap, FIELD[f].why, NULL, NULL);
     switch (f) {
     case APE_F_ICAO: ok = strlen(z) == 4 && all_codes(z); break;
-    case APE_F_NAME: ok = strlen(text) < sizeof e->now.d.name; break;
+    case APE_F_NAME: ok = one_line(text, name, sizeof name) == 0; break;
     case APE_F_REGISTRATION: ok = strlen(z) >= 1 && strlen(z) < sizeof e->now.d.registration && all_codes(z); break;
     case APE_F_AIR_JETS:
     case APE_F_AIR_PROPS: {
@@ -2081,15 +2163,14 @@ int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
         return refuse(why, cap, "Out of memory.", NULL, NULL);
     switch (f) {
     case APE_F_ICAO: put(e->now.d.icao, sizeof e->now.d.icao, z, NULL, NULL); break;
-    case APE_F_NAME: put(e->now.d.name, sizeof e->now.d.name, text, NULL, NULL); break;
+    case APE_F_NAME: put(e->now.d.name, sizeof e->now.d.name, name, NULL, NULL); break;
     case APE_F_REGISTRATION: put(e->now.d.registration, sizeof e->now.d.registration, z, NULL, NULL); break;
     case APE_F_AIR_JETS: put(e->now.d.jets, sizeof e->now.d.jets, z, NULL, NULL); break;
     case APE_F_AIR_PROPS: put(e->now.d.turboprops, sizeof e->now.d.turboprops, z, NULL, NULL); break;
     default: *field_num(&e->now.d, f) = v; break;
     }
     e->now.d.unsaid &= ~unsaid[f];
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_magvar(ape *e, double west)
@@ -2100,8 +2181,7 @@ int ape_set_magvar(ape *e, double west)
     if (e->now.d.magvar == 0.0)
         e->now.d.magvar = 0.0;
     e->now.d.unsaid &= ~SBX_APT_UNSAID_VARIATION;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 /* ---- changes: surfaces ---------------------------------------------------------------------------- */
@@ -2117,8 +2197,10 @@ int ape_add(ape *e, sbx_kind kind, const char *name, const sbx_pt *pt, size_t n,
     if (ape_name_check(e, kind, name, -1, why, cap) < 0)
         return -1;
     if (n < (kind == SBX_RUNWAY || kind == SBX_TAXIWAY ? 2u : 1u) || n > SBX_APT_MAX_POINTS ||
-        ((kind == SBX_PARKING || kind == SBX_HOLD) && n != 1u) || e->now.d.ns >= SBX_APT_MAX_SURFACES)
+        ((kind == SBX_PARKING || kind == SBX_HOLD) && n != 1u))
         return refuse(why, cap, "That is not a line.", NULL, NULL);
+    if (!room_for(e, 1))
+        return refuse(why, cap, e->refused, NULL, NULL);
     if (kind == SBX_RUNWAY)
         (void)runway_ends(name, a, b);
     else
@@ -2135,8 +2217,7 @@ int ape_add(ape *e, sbx_kind kind, const char *name, const sbx_pt *pt, size_t n,
         return refuse(why, cap, "Out of memory.", NULL, NULL);
     }
     ape_select(e, (int)e->now.d.ns - 1, -1, 0);
-    done(e);
-    return (int)e->now.d.ns - 1;
+    return done(e) == 0 ? (int)e->now.d.ns - 1 : refuse(why, cap, e->refused, NULL, NULL);
 }
 
 int ape_delete(ape *e)
@@ -2161,8 +2242,7 @@ int ape_delete(ape *e)
             sbx_apt_remove(&e->now.d, (size_t)r.s);
     }
     ape_select_none(e);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_move(ape *e, double north, double east)
@@ -2178,8 +2258,7 @@ int ape_move(ape *e, double north, double east)
     for (i = 0; i < e->nheld; i++)
         e->now.d.s[e->held[i].s].pt[e->held[i].p] = unflat(e->was[i], east, north);
     e->nheld = 0;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_point(ape *e, int s, int p, sbx_pt at)
@@ -2188,8 +2267,7 @@ int ape_set_point(ape *e, int s, int p, sbx_pt at)
         step(e, "change coordinates", K_POINT + (unsigned)(s * 64 + p)) != 0)
         return -1;
     e->now.d.s[s].pt[p] = at;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_insert(ape *e, int s, int before, sbx_pt at)
@@ -2202,8 +2280,7 @@ int ape_insert(ape *e, int s, int before, sbx_pt at)
         return -1;
     }
     ape_select(e, s, before, 0);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_split(ape *e, int s, int p, int rename)
@@ -2211,8 +2288,7 @@ int ape_split(ape *e, int s, int p, int rename)
     char base[SBX_NAME_MAX + 1], name[SBX_NAME_MAX + 1], z[APE_LABEL];
     size_t k;
     sbx_surface *a, *b;
-    if (bad(e, s) || e->now.d.s[s].kind != SBX_TAXIWAY || p < 1 || (size_t)p + 1u >= e->now.d.s[s].npt ||
-        e->now.d.ns >= SBX_APT_MAX_SURFACES)
+    if (bad(e, s) || e->now.d.s[s].kind != SBX_TAXIWAY || p < 1 || (size_t)p + 1u >= e->now.d.s[s].npt || !room_for(e, 1))
         return -1;
     put(base, sizeof base, e->now.d.s[s].name, NULL, NULL);
     k = strlen(base);
@@ -2242,8 +2318,7 @@ int ape_split(ape *e, int s, int p, int rename)
     if (sbx_apt_move(&e->now.d, e->now.d.ns - 1u, (size_t)s + 1u) != 0) /* behind the first in the file */
         goto fail;
     ape_select(e, s + 1, -1, 0);
-    done(e);
-    return 0;
+    return done(e);
 fail:
     give_up(e);
     return -1;
@@ -2300,8 +2375,7 @@ int ape_join_lines(ape *e, char *why, size_t cap)
     }
     sbx_apt_remove(&e->now.d, (size_t)b);
     ape_select(e, a, -1, 0);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_reverse(ape *e)
@@ -2322,8 +2396,7 @@ int ape_reverse(ape *e)
     /* the points chosen are at the other end now */
     if (e->now.nsel > 0 && ape_selected_whole(e) != e->now.nsel)
         ape_select(e, e->now.prime.s, e->now.prime.p < 0 ? -1 : (int)e->now.d.s[e->now.prime.s].npt - 1 - e->now.prime.p, 0);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 /* The points a selection has of one surface, first and last: 0, or -1 if there
@@ -2359,8 +2432,7 @@ int ape_straighten(ape *e)
         q = nearest(flat(f->pt[k], f->pt[p0]), flat(f->pt[k], f->pt[p1]), &t);
         f->pt[k] = unflat(f->pt[k], q.x, q.y);
     }
-    done(e);
-    return 0;
+    return done(e);
 }
 
 /* Which points of a line are needed (Douglas and Peucker). */
@@ -2417,15 +2489,14 @@ int ape_simplify(ape *e, double ft)
             }
         free(keep);
     }
-    done(e);
-    return any ? 0 : -1;
+    return done(e) == 0 && any ? 0 : -1;
 }
 
 int ape_duplicate(ape *e)
 {
     size_t i, n = e->now.nsel, first;
     char z[APE_LABEL];
-    if (n == 0 || ape_selected_whole(e) != n || e->now.d.ns + n > SBX_APT_MAX_SURFACES)
+    if (n == 0 || ape_selected_whole(e) != n || !room_for(e, n))
         return -1;
     sel_words(e, "duplicate", z, sizeof z);
     if (step(e, z, 0) != 0)
@@ -2467,8 +2538,7 @@ int ape_duplicate(ape *e)
         s->width_ft = f->width_ft;
     }
     ape_select_range(e, (int)first, (int)e->now.d.ns - 1);
-    done(e);
-    return 0;
+    return done(e);
 fail:
     give_up(e);
     return -1;
@@ -2488,8 +2558,7 @@ int ape_reorder(ape *e, int from, int to)
         ape_select(e, to, -1, 0);
     else
         ape_select_none(e);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_rename(ape *e, int s, const char *name, int parts, char *why, size_t cap)
@@ -2528,8 +2597,7 @@ int ape_rename(ape *e, int s, const char *name, int parts, char *why, size_t cap
     }
     put(f->name, sizeof f->name, a, NULL, NULL);
     put(f->name2, sizeof f->name2, b, NULL, NULL);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_displaced(ape *e, int s, int end, int ft, char *why, size_t cap)
@@ -2549,8 +2617,7 @@ int ape_set_displaced(ape *e, int s, int end, int ft, char *why, size_t cap)
     f = &e->now.d.s[s];
     f->displaced_ft[end != 0] = ft;
     f->have_displaced = f->displaced_ft[0] != 0 || f->displaced_ft[1] != 0;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_turnoff(ape *e, int s, int turnoff)
@@ -2559,8 +2626,7 @@ int ape_set_turnoff(ape *e, int s, int turnoff)
         step(e, "change the turnoff side", 0) != 0)
         return -1;
     e->now.d.s[s].turnoff = turnoff;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_width(ape *e, int s, double ft)
@@ -2569,8 +2635,7 @@ int ape_set_width(ape *e, int s, double ft)
         step(e, "change a width", K_WIDTH + (unsigned)s) != 0)
         return -1;
     e->now.d.s[s].width_ft = ft;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_notes(ape *e, int s, const char *text)
@@ -2579,16 +2644,19 @@ int ape_set_notes(ape *e, int s, const char *text)
     size_t n = strlen(text);
     if (s >= 0 && bad(e, s))
         return -1;
-    while (n > 0 && (text[n - 1u] == '\n' || text[n - 1u] == ' '))
+    while (n > 0 && blank(text[n - 1u]))
         n--;
     if (n > 0) {
         size_t i, k = 0;
         z = malloc(n + 1u);
         if (z == NULL)
             return -1;
-        for (i = 0; i < n; i++)
+        for (i = 0; i < n; i++) {
+            while (text[i] == '\n' && k > 0 && z[k - 1u] != '\n' && blank(z[k - 1u]))
+                k--; /* no blanks at the end of a line: the file has none */
             if (text[i] != '\r')
-                z[k++] = text[i];
+                z[k++] = blank(text[i]) && text[i] != '\n' && text[i] != '\t' ? ' ' : text[i];
+        }
         z[k] = '\0';
     }
     if (step(e, "change notes", K_NOTES + (unsigned)(s + 1)) != 0) {
@@ -2598,8 +2666,7 @@ int ape_set_notes(ape *e, int s, const char *text)
     to = s < 0 ? &e->now.d.lead : &e->now.d.s[s].lead;
     free(*to);
     *to = z;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 /* The next surface of a kind in the selection after *i, each once. NULL at the end. */
@@ -2632,8 +2699,7 @@ int ape_set_heading(ape *e, double heading)
         s->heading = heading >= 0.0 ? sbx_norm360(heading) : 0.0;
     }
     e->stand_heading = heading >= 0.0 ? sbx_norm360(heading) : -1.0;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_face_away(ape *e)
@@ -2663,8 +2729,7 @@ int ape_face_away(ape *e)
             s->heading = sbx_norm360(floor(atan2(-to.x, -to.y) / DEG + 0.5));
         }
     }
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_size(ape *e, char size)
@@ -2676,8 +2741,7 @@ int ape_set_size(ape *e, char size)
         return -1;
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL)
         s->size = size;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_use(ape *e, int use)
@@ -2688,8 +2752,7 @@ int ape_set_use(ape *e, int use)
         return -1;
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL)
         s->use = use;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_airlines(ape *e, const char *text, char *why, size_t cap)
@@ -2703,8 +2766,7 @@ int ape_set_airlines(ape *e, const char *text, char *why, size_t cap)
         return refuse(why, cap, "Choose stands first.", NULL, NULL);
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL)
         memcpy(s->airlines, list, sizeof list);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_hold(ape *e, int kind, const char *runway, char *why, size_t cap)
@@ -2725,13 +2787,13 @@ int ape_set_hold(ape *e, int kind, const char *runway, char *why, size_t cap)
         s->hold = kind;
         put(s->hold_runway, sizeof s->hold_runway, name, NULL, NULL);
     }
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_set_freq(ape *e, int i, const char *name, const char *mhz, char *why, size_t cap)
 {
     uint32_t khz = 0;
+    char called[sizeof e->now.d.freq[0].name];
     sbx_freq *f;
     size_t most = sizeof e->now.d.freq / sizeof e->now.d.freq[0];
     if (i < 0 || (size_t)i > e->now.d.nfreq || (size_t)i >= most)
@@ -2740,7 +2802,7 @@ int ape_set_freq(ape *e, int i, const char *name, const char *mhz, char *why, si
         khz = e->now.d.freq[i].khz;
     else if (mhz == NULL || gm_parse_freq(mhz, &khz) != 0 || khz < 108000u || khz > 137000u)
         return refuse(why, cap, "A frequency from 108 to 137 MHz, as in 118.6.", NULL, NULL);
-    if (name != NULL && strlen(name) >= sizeof e->now.d.freq[0].name)
+    if (name != NULL && one_line(name, called, sizeof called) != 0)
         return refuse(why, cap, "At most 31 characters.", NULL, NULL);
     if (step(e, (size_t)i == e->now.d.nfreq ? "add a frequency" : "change a frequency", K_FREQ + (unsigned)i) != 0)
         return refuse(why, cap, "Out of memory.", NULL, NULL);
@@ -2750,10 +2812,9 @@ int ape_set_freq(ape *e, int i, const char *name, const char *mhz, char *why, si
         e->now.d.nfreq++;
     }
     if (name != NULL)
-        put(f->name, sizeof f->name, name, NULL, NULL);
+        put(f->name, sizeof f->name, called, NULL, NULL);
     f->khz = khz;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_drop_freq(ape *e, int i)
@@ -2763,8 +2824,7 @@ int ape_drop_freq(ape *e, int i)
     free(e->now.d.freq[i].extra);
     memmove(&e->now.d.freq[i], &e->now.d.freq[i + 1], (e->now.d.nfreq - (size_t)i - 1u) * sizeof e->now.d.freq[0]);
     memset(&e->now.d.freq[--e->now.d.nfreq], 0, sizeof e->now.d.freq[0]);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_drop_pavement(ape *e, int ring)
@@ -2812,8 +2872,7 @@ int ape_drop_pavement(ape *e, int ring)
     e->now.d.ring = p != NULL ? p->ring : NULL;
     e->now.d.nring = p != NULL ? p->nring : 0;
     e->ring = -1;
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_renumber(ape *e, const char *prefix, int first, char *why, size_t cap)
@@ -2889,8 +2948,7 @@ int ape_renumber(ape *e, const char *prefix, int first, char *why, size_t cap)
         put(e->now.d.s[order[i]].name, SBX_NAME_MAX + 1u, name, NULL, NULL);
     }
     free(order);
-    done(e);
-    return 0;
+    return done(e);
 }
 
 int ape_connect(ape *e, int s)
@@ -2912,8 +2970,7 @@ int ape_connect(ape *e, int s)
         ape_select(e, keep.s, p, 0);
     }
     sel_repair(e);
-    done(e);
-    return n;
+    return done(e) == 0 ? n : -1;
 }
 
 /* ---- a route -------------------------------------------------------------------------------- */
@@ -3152,8 +3209,7 @@ static int reach(ape *e, int s, int p, int other)
         give_up(e);
         return -1;
     }
-    done(e);
-    return 0;
+    return done(e);
 }
 
 /* What the document has there now is what the issue is about: its indices are valid. */
@@ -3277,8 +3333,7 @@ static int fix_now(ape *e, const sbx_issue *i)
         if (step(e, "change a hold point", 0) != 0)
             return -1;
         guess_hold(e, s);
-        done(e);
-        return 0;
+        return done(e);
     default: return -1;
     }
 }
@@ -3357,8 +3412,7 @@ static int fix_many(ape *e, int code)
     }
     e->nest--;
     ape_select_none(e);
-    done(e);
-    return n;
+    return done(e) == 0 ? n : -1;
 }
 
 int ape_fix_all(ape *e) { return fix_many(e, 0); }

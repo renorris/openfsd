@@ -172,7 +172,7 @@ Drawing one goes like this. Every tool has a key.
 2. **Taxiway** (T): click along it, and press Enter at the end. A **green dot** shows that aircraft can turn there.
 3. **Stand** (P): click where aircraft park.
 4. **Try a route** (W): click a stand and then the way to the runway. Green means it works.
-5. Look at **Problems** at the right. Most of them have a button that puts them right.
+5. Look at **Problems** at the right. Many of them have a button that puts them right.
 6. **Save**.
 
 You cannot break anything: **Undo** takes back every step, and the window keeps a copy of your work if the computer crashes.

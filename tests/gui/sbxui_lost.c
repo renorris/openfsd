@@ -19,6 +19,7 @@
 #include "gui/sbxeds.h"
 #include "gui/ui_sbxair.h"
 #include "sbxui.h"
+#include "sweatbox/geom.h"
 #include "sweatbox/native.h"
 
 #define HEAD "{\"format\":\"openfsd scenario\",\"version\":1,\"airport\":\"EIDW\",\"aircraft\":[\n"
@@ -784,6 +785,64 @@ static void large(void)
     bn_close();
 }
 
+/* An airport can have only so many points and places where they meet. What would be more is refused where it is done, so
+ * that everything in the window can be saved, and is kept for a crash. */
+static void too_much(void)
+{
+    static char file[200000];
+    gm_str z;
+    int i, k, told = 0;
+    size_t ways;
+    buf b;
+    sbx_apt back;
+    gm_str_init(&z, file, sizeof file);
+    gm_str_puts(&z, "{\"format\":\"openfsd airport\",\"version\":1,\"icao\":\"EIDW\",\"elevation\":242,\"taxiways\":[");
+    for (i = 0; i < 60; i++) { /* a comb of 60 lines */
+        char q[60];
+        gm_str_puts(&z, i ? "," : "");
+        snprintf(q, sizeof q, "{\"name\":\"%c%d\",\"lines\":[[", 'A' + i / 20, i % 20 + 1);
+        gm_str_puts(&z, q);
+        for (k = 0; k < 20; k++) {
+            snprintf(q, sizeof q, "%s[%.5f,%.5f]", k ? "," : "", 53.40 + 0.001 * i, -6.30 + 0.003 * k + (k % 2 ? 0.0004 : 0.0));
+            gm_str_puts(&z, q);
+        }
+        gm_str_puts(&z, "]]}");
+    }
+    gm_str_puts(&z, "]}\n");
+    put_z("comb.airport.json", file);
+    begin();
+    sbw_go(bn_w, SBW_AIRPORT);
+    open_it("comb.airport.json");
+    CHECK(sbx_way_points(&apt()->now.d) == 1200);
+    bn_wait(0.3);
+    for (i = 0; i < 12 && !told; i++) {
+        bn_key(NK_KEY_TEXT_SELECT_ALL);
+        ways = sbx_way_points(&apt()->now.d);
+        bn_chord('D', GK_MOD_CMD);
+        bn_frames(2);
+        told = bn_sees("would meet in too many");
+        CHECK(told == (sbx_way_points(&apt()->now.d) == ways));
+        CHECK(sbx_way_points(&apt()->now.d) <= SBX_APT_MAX_WAY_POINTS);
+        buf_init(&b, SBX_COPY_MAX);
+        CHECK(sbx_airport_write(&apt()->now.d, &b) == 0 && sbx_airport_read(buf_slice(&b), &back, NULL, NULL) == 0);
+        sbx_apt_free(&back);
+        buf_free(&b);
+    }
+    CHECK(told);
+    shot("too-much");
+    bn_wait(8.0);
+    CHECK(kept("airport-1.autosave") && !bn_sees("cannot be kept"));
+    ways = apt()->now.d.ns;
+    bn_close(); /* a crash */
+    begin();
+    sbw_go(bn_w, SBW_AIRPORT);
+    bn_wait(0.2);
+    CHECK(bn_click_on("Bring it back"));
+    bn_wait(0.5);
+    CHECK(apt()->now.d.ns == ways);
+    bn_close();
+}
+
 /* A disk that cannot be written is told once, and when it can be again the work is kept. */
 static void disk(void)
 {
@@ -934,7 +993,7 @@ void nothing_lost(const char *to)
         void (*run)(void);
     } CASES[] = {{"frequency", frequency}, {"half_read", half_read}, {"typed", typed}, {"meanwhile", meanwhile}, {"refused_tab", refused_tab}, {"left", left},
                  {"library", library}, {"no_answer", no_answer}, {"dialog", dialog}, {"menu_and_tabs", menu_and_tabs}, {"figures", figures},
-                 {"long_list", long_list}, {"many_rows", many_rows}, {"long_lines", long_lines}, {"briefing", briefing}, {"large", large}, {"disk", disk}};
+                 {"long_list", long_list}, {"many_rows", many_rows}, {"long_lines", long_lines}, {"briefing", briefing}, {"large", large}, {"too_much", too_much}, {"disk", disk}};
     const char *tmp = getenv("TMPDIR"), *only = getenv("SBXUI_CASE");
     size_t i;
     shots = to;

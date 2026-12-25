@@ -630,9 +630,12 @@ static void put_aircraft(const sbx_acdef *d, buf *b)
     buf_putc(b, '}');
 }
 
+/* An aircraft, or a heading with something in it. */
+static int is_said(const sbx_air_entry *e) { return e->is_ac || !sbxt_blank(e->text) || e->extra != NULL; }
+
 int nf_put_scenario(const sbx_air *a, buf *b)
 {
-    size_t i;
+    size_t i, first = 0;
     int rc;
     nj_open_in(b, '{');
     nj_put_text(b, "format", NF_SCENARIO);
@@ -648,21 +651,23 @@ int nf_put_scenario(const sbx_air *a, buf *b)
     }
     if (a->briefing != NULL && a->briefing[0] != '\0')
         nj_put_lines(b, "briefing", a->briefing);
-    if (a->n > 0) {
+    while (first < a->n && !is_said(&a->e[first]))
+        first++;
+    if (first < a->n) {
         nj_key(b, "aircraft");
         buf_putc(b, '[');
     }
-    for (i = 0; i < a->n && !b->err; i++) {
+    for (i = first; i < a->n && !b->err; i++) {
         if (a->e[i].is_ac) {
             put_aircraft(&a->e[i].ac, b);
-        } else if (!sbxt_blank(a->e[i].text) || a->e[i].extra != NULL) {
+        } else if (is_said(&a->e[i])) {
             nj_open_in(b, '{');
             nj_put_lines(b, "notes", a->e[i].text != NULL ? a->e[i].text : "");
             nj_put_extra(b, a->e[i].extra, NULL, NULL);
             buf_putc(b, '}');
         }
     }
-    if (a->n > 0)
+    if (first < a->n)
         buf_putc(b, ']');
     nj_put_extra(b, a->extra, NULL, NULL);
     buf_putc(b, '}');

@@ -874,6 +874,42 @@ static void written(const aed *e, buf *b)
 }
 
 /* What a file did not say, it does not say after another aircraft was changed, with or without its airport. */
+/* Whatever is typed anywhere, and taken: the document is as it will be read from its file. */
+static void typed_texts(void)
+{
+    static const char *const T[] = {"  x", "x  ", " x\t", "a  b", " ", "", "x\n\n", "\n\nx", "a  \nb ", "\xc3\xa9t\xc3\xa9 ", "\x01", "x\x01\x1b", "x\x01y", "\x7f", "\tx\ty\n\t", "a:b", "; x", ";", "\"q\\", "a;b; ;c",
+                                    "taxi a ;; hold", "[x]", "{\"a\":1}", "0", "-1", "00012", "1200 ", "EIN1 ", "n/a", "/v/", "  /v/  x"};
+    aed e;
+    size_t i, row;
+    int c;
+    begin(&e);
+    T_EQ_INT(aed_new(&e, no_why, sizeof no_why), 0);
+    T_EQ_INT(aed_new_heading(&e, "Heading", no_why, sizeof no_why), 0);
+    for (i = 0; i < sizeof T / sizeof T[0]; i++)
+        for (c = 0; c < (int)AED_COLS + 3; c++) {
+            sbx_air d, back;
+            buf b;
+            for (row = 0; row < e.nview; row++)
+                if (c < (int)AED_COLS && (e.d.e[row].is_ac || strspn(T[i], " \x01\x7f") < strlen(T[i]))) /* an empty heading is in the table only */
+                    (void)aed_set(&e, row, (aed_col)c, T[i], no_why, sizeof no_why);
+            if (c >= (int)AED_COLS)
+                (void)aed_set_head(&e, (aed_field)(c - (int)AED_COLS), T[i], no_why, sizeof no_why);
+            aed_update(&e);
+            T_EQ_INT(aed_document(&e, &d), 0);
+            buf_init(&b, SBX_FILE_MAX);
+            T_EQ_INT(sbx_scenario_write(&d, &b), 0);
+            T_EQ_INT(sbx_scenario_read(buf_slice(&b), &back, NULL, NULL), 0);
+            T_CASE("a text as typed, column by column, then the scenario's own");
+            t_checks++;
+            if (!sbx_air_equal(&d, &back))
+                t_fail(__FILE__, __LINE__, "\"%s\" in column %d is another one in the file", T[i], c);
+            sbx_air_free(&d);
+            sbx_air_free(&back);
+            buf_free(&b);
+        }
+    aed_free(&e);
+}
+
 static void left_open(void)
 {
     static const char text[] =
@@ -923,6 +959,37 @@ static void left_open(void)
         written(&e, &b);
         T_ASSERT(strstr(b.p, "\"type\": \"C172\", \"at\"") != NULL && strstr(b.p, "{\"rules\": \"VFR\", \"to\"") != NULL);
         buf_free(&b);
+        aed_free(&e);
+    }
+    T_CASE("nobody says where a new one is, nor how high: the file does not either, whenever the airport comes");
+    for (with = 0; with < 2; with++) {
+        aed e;
+        buf b, c;
+        if (with)
+            begin(&e);
+        else
+            aed_init(&e);
+        T_EQ_INT(aed_new(&e, no_why, sizeof no_why), 0);
+        aed_update(&e);
+        buf_init(&b, 1u << 16);
+        buf_init(&c, 1u << 16);
+        written(&e, &b);
+        T_ASSERT(b.p != NULL && strstr(b.p, "altitude") == NULL && strstr(b.p, "speed") == NULL);
+        T_EQ_INT(aed_undo(&e), 0);
+        T_EQ_INT(aed_redo(&e), 0);
+        aed_update(&e);
+        written(&e, &c);
+        T_ASSERT(c.p != NULL && strcmp(b.p, c.p) == 0);
+        if (!with) {
+            sbx_apt airp;
+            airport(&airp);
+            T_EQ_INT(aed_set_airport(&e, &airp), 0);
+            sbx_apt_free(&airp);
+        }
+        aed_update(&e);
+        T_ASSERT(e.d.e[0].ac.alt_ft == 200.0); /* on the ground, wherever that is */
+        buf_free(&b);
+        buf_free(&c);
         aed_free(&e);
     }
 }
@@ -1655,6 +1722,7 @@ void suite_gui_airedit(void)
     dozens();
     files();
     left_open();
+    typed_texts();
     rest();
     on_screen();
     random_steps();

@@ -75,7 +75,7 @@ static int same(const char *a, const char *b)
 static int tidy(const char *z, char *out, size_t cap, int caps)
 {
     size_t n = 0;
-    while (*z == ' ' || *z == '\t' || *z == '\n' || *z == '\r')
+    while (*z != '\0' && ((unsigned char)*z <= ' ' || *z == 0x7F))
         z++;
     for (; *z; z++) {
         if (n + 1u >= cap)
@@ -968,14 +968,17 @@ int aed_set_head(aed *e, aed_field f, const char *text, char *why, size_t cap)
             if (!is_alnum(z[i]))
                 return refuse(why, cap, "Four letters or digits, as in EIDW.", NULL, NULL);
     }
-    if (f == AED_F_BRIEFING) { /* as a file has it: no blanks at the end, nothing that cannot be seen */
+    if (f == AED_F_BRIEFING) { /* as a file has it: no blanks at the end of a line, nothing that cannot be seen */
         size_t i, n = 0;
         b = dup(text);
         if (b == NULL)
             return refuse(why, cap, "Out of memory.", NULL, NULL);
-        for (i = 0; b[i]; i++)
-            if ((unsigned char)b[i] >= ' ' || b[i] == '\n')
+        for (i = 0; b[i]; i++) {
+            while (b[i] == '\n' && n > 0 && b[n - 1u] == ' ')
+                n--;
+            if (((unsigned char)b[i] >= ' ' && b[i] != 0x7F) || b[i] == '\n')
                 b[n++] = b[i];
+        }
         while (n > 0 && (b[n - 1u] == ' ' || b[n - 1u] == '\n'))
             n--;
         b[n] = '\0';
@@ -3379,9 +3382,14 @@ void aed_update(aed *e)
     if (e->apt != NULL)
         (void)sbx_air_resolve(&e->d, e->apt, NULL);
     else
-        for (i = 0; i < e->d.n; i++)
-            if (e->d.e[i].is_ac)
-                e->d.e[i].ac.resolved = e->d.e[i].ac.at == SBX_AT_POSITION;
+        for (i = 0; i < e->d.n; i++) {
+            sbx_acdef *d = &e->d.e[i].ac;
+            if (!e->d.e[i].is_ac)
+                continue;
+            if (d->at == SBX_AT_POSITION && !d->resolved) /* what is there now, nobody said: the airport will tell */
+                sbx_acdef_leave_open(d, (d->have_alt ? 0 : SBX_AC_UNSAID_ALT) | (d->have_speed ? 0 : SBX_AC_UNSAID_SPEED));
+            d->resolved = d->at == SBX_AT_POSITION;
+        }
     e->resolved = e->rev;
     e->resolved_gen = e->apt_gen;
 }

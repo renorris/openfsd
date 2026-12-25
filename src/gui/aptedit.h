@@ -123,6 +123,7 @@ typedef struct {
     unsigned long clock; /* the last rev given out */
     unsigned long saved; /* the rev on disk; 0: none is */
     char last[APE_LABEL]; /* what the last undo or redo was about, for the status line */
+    char refused[APE_WHY]; /* why a step was not taken, for the screen to say; it empties this. "" */
     /* tools */
     ape_tool tool;
     int linked;          /* points on one spot move together (1) */
@@ -182,6 +183,9 @@ const char *ape_undo_label(const ape *e); /* NULL: nothing to undo */
 const char *ape_redo_label(const ape *e);
 /* The group of changes with one key ends: the next one is a step of its own. */
 void ape_seal(ape *e);
+/* 1: it can be written and read again. A step after which it could not is not
+ * taken (refused); a group of steps that goes on is looked at when it ends. */
+int ape_fits(const ape *e);
 
 
 /* ---- selection -------------------------------------------------------------------------- */
