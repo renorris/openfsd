@@ -1,8 +1,10 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Airport files of the sweatbox (.apt, docs/sweatbox-files.md): the format of
- * TWRTrainer, read, checked, edited and written.
+/* Airports of the sweatbox (docs/sweatbox-files.md): one document in memory for
+ * both file formats. openfsd's own (NAME.airport.json, native.h) is what the
+ * editors write and the server keeps; TWRTrainer's (.apt, here) is read
+ * wherever an airport is read, and written on request.
  *
  * PURE module: no I/O, no globals. An airport is a document that can be edited:
  * everything in it is allocated, sbx_apt_free frees it, sbx_apt_copy copies
@@ -12,8 +14,10 @@
  * Coordinates are degrees (WGS84), altitudes feet above mean sea level,
  * displaced thresholds feet. Magnetic variation is positive to the WEST, as
  * TWRTrainer has it: magnetic = true + variation, true = magnetic - variation.
+ * Many .apt files in use have the sign the wrong way round. They are taken as
+ * they are, and sbx_apt_check says so (it knows the real variation).
  *
- * Reading is lenient, writing strict. What TWRTrainer reads, this reads; on
+ * Reading .apt is lenient, writing strict. What TWRTrainer reads, this reads; on
  * top of that keys and section names in any case, leading zeros of runways,
  * coordinates without a decimal point, tabs and trailing blanks, comments
  * (lines that begin with ';') and byte order marks. What it had to put right
@@ -28,11 +32,13 @@
 #include "core/buf.h"
 #include "core/slice.h"
 
-#define SBX_FILE_MAX (512u * 1024u)  /* bytes of an .apt or .air file */
+#define SBX_FILE_MAX (1024u * 1024u) /* bytes of an airport or scenario file, any format */
 #define SBX_NAME_MAX 15u             /* a parking space, taxiway or hold point */
 #define SBX_APT_MAX_SURFACES 2000u
 #define SBX_APT_MAX_POINTS 2000u     /* of one surface */
 #define SBX_AIRLINES_MAX 511u        /* a list of airlines, as written */
+#define SBX_APT_MAX_RINGS 4000u      /* pavement */
+#define SBX_APT_MAX_RING_POINTS 60000u /* of all rings together */
 #define SBX_JOIN_FT 100.0            /* points of two surfaces this close are one intersection */
 
 typedef struct {
@@ -70,6 +76,13 @@ void sbx_issue_add(sbx_issues *l, int severity, int line, int surface, int point
 typedef enum { SBX_PARKING = 1, SBX_RUNWAY = 2, SBX_TAXIWAY = 3, SBX_HOLD = 4 } sbx_kind;
 enum { SBX_TURNOFF_NONE = 0, SBX_TURNOFF_LEFT = 1, SBX_TURNOFF_RIGHT = 2 };
 
+/* What a parking space is for, and what a hold point is. 0: not said. */
+enum { SBX_USE_AIRLINE = 1, SBX_USE_CARGO = 2, SBX_USE_GA = 3, SBX_USE_MILITARY = 4, SBX_USE_HELICOPTER = 5 };
+enum { SBX_HOLD_RUNWAY = 1, SBX_HOLD_ILS = 2, SBX_HOLD_INTERMEDIATE = 3 };
+
+/* A taxiway that forks or has gaps is several surfaces of the same kind and
+ * name, its parts: "A" means all of them (sbx_apt_find, sbx_apt_next_part).
+ * An .apt cannot say that, so there the parts become A, A1, A2... */
 typedef struct {
     sbx_kind kind;
     char name[SBX_NAME_MAX + 1];   /* "GA1", "F"; a runway's first end: "33" (points run from it) */
@@ -79,8 +92,29 @@ typedef struct {
     int turnoff;                   /* SBX_TURNOFF_*, of the first end: the other's is opposite */
     sbx_pt *pt;                    /* parking, hold: one. Runway, taxiway: two or more, in order */
     size_t npt, cappt;
-    char *lead;                    /* comment lines right before the section (LF, no final one), or NULL */
+    char *lead;                    /* notes: comment lines right before the section (LF, no final one), or NULL */
+    /* only in openfsd's format; 0 or "" when not known */
+    int have_heading;
+    double heading;                /* parking: which way the nose points, TRUE */
+    char size;                     /* parking: largest aircraft, ICAO code letter 'A'..'F' */
+    int use;                       /* parking: SBX_USE_* */
+    char airlines[64];             /* parking: "RYR,EIN" */
+    int hold;                      /* hold: SBX_HOLD_*. Aircraft told to hold short of hold_runway on the */
+    char hold_runway[SBX_NAME_MAX + 1]; /* taxiway it lies on stop here: "10L", either end */
+    double width_ft;               /* runway, taxiway */
+    char *extra;                   /* members this version does not know, as JSON text, kept */
 } sbx_surface;
+
+typedef struct {                   /* pavement, for drawing only */
+    sbx_pt *pt;
+    size_t npt;
+    int hole;                      /* a hole in the outline before it */
+} sbx_ring;
+
+typedef struct {
+    char name[32];                 /* "Tower" */
+    unsigned khz;
+} sbx_freq;
 
 typedef struct {
     char icao[SBX_NAME_MAX + 1];   /* four characters in a file TWRTrainer reads */
@@ -90,8 +124,15 @@ typedef struct {
     double climb_props_ft, climb_jets_ft;
     char jets[SBX_AIRLINES_MAX + 1];        /* "AAL,ACA" */
     char turboprops[SBX_AIRLINES_MAX + 1];
-    char registration;             /* 'N' */
-    char *lead;                    /* comments at the top, or NULL */
+    char registration[4];          /* "N", "EI"; an .apt has one letter */
+    char *lead;                    /* notes: comments at the top, or NULL */
+    /* only in openfsd's format */
+    char name[64];                 /* "Dublin" */
+    sbx_ring *ring;
+    size_t nring;
+    sbx_freq freq[24];
+    size_t nfreq;
+    char *extra;                   /* as in sbx_surface */
     sbx_surface *s;                /* in file order */
     size_t ns, caps;
 } sbx_apt;
@@ -102,13 +143,17 @@ void sbx_apt_free(sbx_apt *a);                 /* and init */
 int sbx_apt_copy(sbx_apt *dst, const sbx_apt *src); /* dst uninitialised. 0 or -1 (no memory) */
 int sbx_apt_equal(const sbx_apt *a, const sbx_apt *b);
 
-/* Read a file into *a (uninitialised). 0: an airport, perhaps with issues.
+/* Read an .apt into *a (uninitialised). 0: an airport, perhaps with issues.
  * -1: none at all (not text, too large, no memory), a is empty. issues may be
  * NULL. sbx_apt_check is not part of it. */
 int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues);
-/* Write the file: CRLF, sections in document order. 0, or -1 (no memory, or
+/* Write an .apt: CRLF, sections in document order. What the format cannot hold
+ * is put into its terms (parts of a taxiway get names of their own, names
+ * become valid ones, missing intersection points are inserted) or left out,
+ * and `lost` (may be NULL) says so. Aircraft taxi the same way on the result.
+ * An airport that was read from an .apt loses nothing. 0, or -1 (no memory, or
  * the document has an error that TWRTrainer would refuse: see check). */
-int sbx_apt_write(const sbx_apt *a, buf *out);
+int sbx_apt_write(const sbx_apt *a, buf *out, sbx_issues *lost);
 
 /* What is wrong or doubtful in the airport as a whole: header values, names
  * and duplicates, surfaces with too few points, taxiways that meet nothing,
@@ -132,15 +177,19 @@ void sbx_surface_reverse(sbx_surface *s);                    /* a runway: its en
  * them), so that aircraft can turn there. Returns how many were added, -1. */
 int sbx_apt_join(sbx_apt *a, int i);
 
-/* Is it a valid name for the kind? Taxiways and holds: letters, then digits.
- * Parking: letters, digits, '_'. A runway end: 1..36 and L, R or C. */
-int sbx_name_ok(sbx_kind kind, const char *name);
+/* Is it a valid name for the kind? In an .apt (apt != 0), taxiways and holds:
+ * letters, then digits; parking: letters, digits, '_'. In openfsd's format
+ * they are one word of letters, digits, '-' and '_' that a command can name.
+ * A runway end, in both: 1..36 and L, R or C. */
+int sbx_name_ok(sbx_kind kind, const char *name, int apt);
 
 /* ---- finding -------------------------------------------------------------- */
 
 /* A surface by kind and name in any case, a runway by either end (*end: 0 the
  * first, 1 the other; may be NULL). kind 0: any. -1 if there is none. */
 int sbx_apt_find(const sbx_apt *a, int kind, const char *name, int *end);
+/* The next part of the same taxiway after surface i, or -1. */
+int sbx_apt_next_part(const sbx_apt *a, int i);
 
 typedef struct {
     int surface, end;

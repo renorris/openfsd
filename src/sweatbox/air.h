@@ -1,8 +1,11 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Aircraft (scenario) files of the sweatbox (.air, docs/sweatbox-files.md):
- * TWRTrainer's sixteen fields a line, read, checked, edited and written.
+/* Scenarios of the sweatbox (docs/sweatbox-files.md): one document in memory
+ * for both file formats. openfsd's own (NAME.scenario.json, native.h) is what
+ * the editors write and the server keeps; TWRTrainer's aircraft file (.air,
+ * here) is read wherever a scenario is read, and written on request: sixteen
+ * fields a line.
  *
  * PURE module, a document like sbx_apt (apt.h): comments and blank lines stay
  * where they are, so that a file someone keeps by hand survives the editor.
@@ -32,6 +35,12 @@
 #define SBX_REMARKS_MAX 255u
 #define SBX_LINE_MAX 511u     /* a command line */
 
+/* How the place of an aircraft is given. An .air has coordinates only.
+ * openfsd's format can name the place, so a scenario still fits after the
+ * airport was corrected: sbx_air_resolve works out pos, altitude, heading and
+ * speed from it and the airport. */
+enum { SBX_AT_POSITION = 0, SBX_AT_PARKING = 1, SBX_AT_FINAL = 2, SBX_AT_RADIAL = 3 };
+
 typedef struct {
     char callsign[SBX_CALLSIGN_MAX + 1];
     char type[SBX_TYPE_MAX + 1];     /* as in the file, with prefix and equipment suffix */
@@ -51,6 +60,12 @@ typedef struct {
     char *cmd[SBX_AIR_MAX_DO];
     size_t ncmd;
     char note[64];                   /* text after the heading, without the ';' */
+    int at;                          /* SBX_AT_* */
+    char at_name[SBX_NAME_MAX + 1];  /* the parking space, or the runway of the final */
+    double at_nm, at_bearing;        /* final, radial: distance; radial: magnetic bearing from the field */
+    int have_alt, have_speed;        /* final, radial: alt_ft, speed_kt are given, not worked out */
+    int resolved;                    /* pos, alt_ft, speed_kt, heading are valid */
+    char *extra;                     /* members this version does not know, as JSON text, kept */
 } sbx_acdef;
 
 typedef struct {
@@ -63,6 +78,12 @@ typedef struct {
 typedef struct {
     sbx_air_entry *e;
     size_t n, cap;
+    /* only in openfsd's format */
+    char title[80];
+    char airport[SBX_NAME_MAX + 1];  /* "EIDW", "" */
+    char *briefing;                  /* for the instructor, UTF-8, or NULL */
+    sbx_apt *own_airport;            /* the airport travels in the same file, or NULL */
+    char *extra;
 } sbx_air;
 
 void sbx_air_init(sbx_air *a);
@@ -76,7 +97,13 @@ int sbx_acdef_copy(sbx_acdef *dst, const sbx_acdef *src);
 /* 0, perhaps with issues (lines with an error are left out, as TWRTrainer
  * does; issue.surface is the entry's index), or -1 as sbx_apt_read. */
 int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues);
-int sbx_air_write(const sbx_air *a, buf *out);       /* CRLF */
+/* Work out the places given by name. Entries that do not fit the airport stay
+ * unresolved, with an issue. Returns how many those are. */
+int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues);
+/* CRLF. Everything must be resolved (-1). What the format has no field for goes
+ * into comments or is left out, and `lost` (may be NULL) says so. A scenario
+ * that was read from an .air loses nothing. */
+int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost);
 /* One aircraft's line, without the line end and additions. */
 int sbx_acdef_write(const sbx_acdef *d, buf *out);
 /* Against each other and an airport (may be NULL): callsigns twice, two on
@@ -94,7 +121,8 @@ int sbx_acdef_add_cmd(sbx_acdef *d, const char *line);
 void sbx_acdef_remove_cmd(sbx_acdef *d, size_t i);
 
 /* Put a definition on a parking space, on final, or on a radial (magnetic
- * bearing from the field): position, altitude, heading, speed. What `add`
+ * bearing from the field): the place by name (at...) and position, altitude,
+ * heading, speed. What `add`
  * does and what the editor's "place" does. 0, or -1 with a reason in err. */
 int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, char *err, size_t cap);
 int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, char *err, size_t cap);

@@ -1,0 +1,54 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* openfsd's own airport and scenario files (docs/sweatbox-files.md), and the
+ * one way in for every file: these functions tell the formats apart by what is
+ * in the file, never by its name. PURE.
+ *
+ * NAME.airport.json, NAME.scenario.json: JSON (RFC 8259), UTF-8, described by
+ * the schemas in docs/schemas/. Principles:
+ *   - It says what it means: "3.1W" and not a number with a sign to guess,
+ *     {"stand": "101"} and not coordinates to look up, names instead of codes.
+ *   - What can be worked out is not written: where surfaces meet, the engine of
+ *     a known type, the altitude on a final. What is written wins.
+ *   - Made for version control: one canonical layout, points on one line,
+ *     order kept, so that a small change is a small diff, and reading and
+ *     writing a file gives the same bytes.
+ *   - Room to grow: "version" goes up only when an older reader would get it
+ *     wrong. Members a reader does not know are kept and written back.
+ */
+#ifndef OPENFSD_SWEATBOX_NATIVE_H
+#define OPENFSD_SWEATBOX_NATIVE_H
+
+#include "sweatbox/air.h"
+#include "sweatbox/apt.h"
+
+#define SBX_NATIVE_VERSION 1
+#define SBX_AIRPORT_EXT ".airport.json"
+#define SBX_SCENARIO_EXT ".scenario.json"
+
+typedef enum {
+    SBX_FMT_UNKNOWN = 0,
+    SBX_FMT_AIRPORT,        /* openfsd's */
+    SBX_FMT_SCENARIO,
+    SBX_FMT_APT,            /* TWRTrainer's */
+    SBX_FMT_AIR
+} sbx_format;
+sbx_format sbx_format_of(slice text);
+
+/* An airport from either format. As sbx_apt_read; -1 also for a newer version
+ * than this reader's (the issue says so). *fmt may be NULL. */
+int sbx_airport_read(slice text, sbx_apt *a, sbx_issues *issues, sbx_format *fmt);
+/* openfsd's format, canonical. 0, or -1 (no memory, over SBX_FILE_MAX). */
+int sbx_airport_write(const sbx_apt *a, buf *out);
+
+/* A scenario from either format, not resolved yet (sbx_air_resolve) as far as
+ * places are given by name. */
+int sbx_scenario_read(slice text, sbx_air *a, sbx_issues *issues, sbx_format *fmt);
+int sbx_scenario_write(const sbx_air *a, buf *out);
+/* A scenario read from an .air has coordinates: name the places that are a
+ * parking space, or on a final, of this airport. Nothing moves by more than a
+ * few feet. Returns how many were named. */
+int sbx_scenario_name_places(sbx_air *a, const sbx_apt *apt);
+
+#endif
