@@ -391,9 +391,9 @@ finals they are at, and names them.
 
 X-Plane comes with a file of all its airports, `apt.dat`, with runways, taxi routes, hold lines and stands of about
 32,000 airports. openfsd can make an airport from it. It knows the versions 1000 to 1200 of the format, and also takes
-the file of a single airport from the [X-Plane Scenery Gateway](https://gateway.x-plane.com).
+a file with a single airport.
 
-**openfsd contains none of this data.** You need a copy of your own. The airports of the Gateway are free software
+**openfsd contains none of this data.** You need a copy of your own. X-Plane's airports are free software
 under the GNU General Public License, version 2 or later. Treat an airport made from them the same
 way. A line in its `notes` says where it comes from: keep it there when you pass the airport on.
 
