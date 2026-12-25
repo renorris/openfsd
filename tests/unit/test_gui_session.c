@@ -222,6 +222,7 @@ static void test_observer(void)
     T_EQ_INT(f.dev_registered, 1);
     T_EQ_INT(f.m->st.device_registered, 1);
     T_EQ_INT(f.m->st.p2p_offered, 0); /* this server has it off, as they do by default */
+    T_EQ_INT(f.m->st.sweatbox, 0);    /* and no sweatbox */
     T_EQ_STR(f.m->st.network, "openfsd demo");
 
     /* the traffic: every pilot, with its type (from its flight plan), moving */

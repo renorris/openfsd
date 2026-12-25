@@ -115,6 +115,8 @@ int gms_format(const gms_status *s, char *out, size_t cap)
     }
     if (s->p2p_offered >= 0)
         buf_puts(&b, s->p2p_offered ? ",\"p2p_offered\":true" : ",\"p2p_offered\":false");
+    if (s->sweatbox >= 0)
+        buf_puts(&b, s->sweatbox ? ",\"sweatbox\":true" : ",\"sweatbox\":false");
     if (s->network[0]) {
         buf_puts(&b, ",\"network\":");
         json_put_string(&b, s->network);
@@ -139,7 +141,7 @@ int gms_parse(gms_status *s, const char *text, size_t n)
     char z[24];
     int nt, k, i;
     memset(s, 0, sizeof *s);
-    s->auth = s->p2p_offered = -1;
+    s->auth = s->p2p_offered = s->sweatbox = -1;
     nt = json_parse(slice_make(text, n), t, (int)(sizeof t / sizeof t[0]));
     if (nt <= 0 || (k = json_get(t, 0, "state")) < 0 || json_string(&t[k], z, sizeof z) != 0)
         return -1;
@@ -166,6 +168,11 @@ int gms_parse(gms_status *s, const char *text, size_t n)
         int on = 0;
         if (json_bool(&t[k], &on) == 0)
             s->p2p_offered = on;
+    }
+    if ((k = json_get(t, 0, "sweatbox")) >= 0) {
+        int on = 0;
+        if (json_bool(&t[k], &on) == 0)
+            s->sweatbox = on;
     }
     if ((k = json_get(t, 0, "network")) >= 0 && json_string(&t[k], s->network, sizeof s->network) != 0)
         s->network[0] = '\0';

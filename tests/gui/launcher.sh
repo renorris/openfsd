@@ -16,14 +16,14 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 dir=${1:?usage: tests/gui/launcher.sh DIR}
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
-rm -rf "$dir/cfg" "$dir/cfg2" "$dir/cfg3" "$dir/shots" "$dir/www" "$dir/fake" "$dir/srv" "$dir/adapters" "$dir/pk"
+rm -rf "$dir/cfg" "$dir/cfg2" "$dir/cfg3" "$dir/client.log" "$dir/shots" "$dir/www" "$dir/fake" "$dir/srv" "$dir/adapters" "$dir/pk"
 v=$("$here/openfsd-client" --version | grep -oE ' v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' | tr -d ' ') ||
     { echo "launcher.sh: the client needs a release's version to have adapters: make VERSION=v2.0.0-test.1 client" >&2; exit 2; }
 www=$dir/www/download/$v
 mkdir -p "$dir/shots" "$www" "$dir/fake" "$dir/srv" "$dir/pk"
 http=${LAUNCHER_TEST_PORT:-8951}
 pids=()
-trap 'for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done' EXIT
+trap 'for p in "${pids[@]}" $(pgrep -f -- "--quiet --config $dir/cfg --link"); do kill "$p" 2>/dev/null || true; done' EXIT
 fails=0 checks=0
 is() { checks=$((checks + 1)); if "${@:2}" >/dev/null 2>&1; then :; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 until_ok() { for _ in $(seq 1 60); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
@@ -156,8 +156,41 @@ go 3 20-sweatbox-still-open
 is "the next launcher knows it, and starts no second one" test "$(pgrep -f -- "--sweatbox --quiet --config $dir/cfg" | wc -l)" -eq 1
 go 5 21-map-beside-it --launch map
 is "a map can be open beside it" eval 'grep -q "\"callsign\":\"OBS1\"" "$dir"/cfg/run/map-*.json && sbx json | grep -q online'
-for f in "$dir"/cfg/run/sbx-*.json "$dir"/cfg/run/map-*.json; do printf close >"${f%.json}.cmd"; done
-is "and both close when asked to" until_ok eval '! ls "$dir"/cfg/run/sbx-*.json "$dir"/cfg/run/map-*.json'
+is "the launcher knows that the network has one" grep -qx 'net 1 sweatbox on' "$dir/cfg/client.conf"
+
+# ... and what the launcher's buttons do with them. press SHOT TEXT: a click on it half way through the launcher's
+# 5 seconds; 2:TEXT is the second on the screen, the sweatbox's after the map's
+window() { pgrep -f -- "--$1 --quiet --config $dir/cfg --link"; }
+press() { go 5 "$1" --size 920x860 --press "$2" & sleep 4; }
+front() { [ "$(uname)" != Darwin ] || [ "$(lsappinfo info -only pid "$(lsappinfo front)")" = "\"pid\"=$(window "$1")" ]; }
+press 22-show-sweatbox 2:Show
+is "Show brings the sweatbox to the front" front sweatbox
+wait $! || true
+press 23-show-map Show
+is "and the map" front map
+wait $! || true
+press 24-close-sweatbox 2:Close
+is "Close ends the sweatbox" eval '! window sweatbox'
+is "whose files go with it" eval '! ls "$dir"/cfg/run/sbx-*'
+is "and leaves the map" window map
+wait $! || true
+press 25-close-map Close
+is "Close ends the map" eval '! window map'
+wait $! || true
+# a network that is known to have none; its window finds out when that is no longer so
+sed -i.bak 's/^net 1 sweatbox on$/net 1 sweatbox off/' "$dir/cfg/client.conf"
+press 26-no-sweatbox "Open the editors"
+is "the editors open where there is no sweatbox" window sweatbox
+wait $! || true
+go 4 27-sweatbox-after-all --size 920x860 --launch map
+is "and the launcher learns from its window that there is one now" grep -qx 'net 1 sweatbox on' "$dir/cfg/client.conf"
+press 28-remove "Remove this network"
+is "a network that is removed takes its map along" eval '! window map'
+is "and its sweatbox" eval '! window sweatbox'
+is "and their files" eval '! ls "$dir"/cfg/run/sbx-* "$dir"/cfg/run/map-*'
+wait $! || true
+is "and is gone from the settings" bash -c "! grep -q '^net 1 link' '$dir/cfg/client.conf'"
+is "every button was there to be pressed" bash -c "! grep -q 'cannot press' '$dir/client.log'"
 
 # one launcher: a second start hands over its link and ends
 "$here/openfsd-client" --config "$dir/cfg2" --exit-after 6 >>"$dir/client.log" 2>&1 &

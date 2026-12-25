@@ -755,8 +755,8 @@ int ctl_nothing(ctl *t, struct nk_rect r)
     }
     if (state == SBXC_UNSUPPORTED) {
         gm_str_puts(&s, name[0] ? name : "This network");
-        gm_str_puts(&s, " runs a version of openfsd without a sweatbox. Whoever runs it can update it. The Scenario and Airport tabs work "
-                        "all the same.");
+        gm_str_puts(&s, " has none. It takes a recent openfsd that does everything on one server; a network of several servers has no "
+                        "sweatbox. The Scenario and Airport tabs work all the same.");
         (void)card(t, r, GW_FAINT, "This server has no sweatbox", z, NULL, "");
         return 1;
     }
@@ -765,7 +765,7 @@ int ctl_nothing(ctl *t, struct nk_rect r)
         if (card(t, r, GW_FAINT, "The sweatbox is off",
                  g->forced ? "It is switched off in this server's own settings (OPENFSD_SWEATBOX), where it can be switched on."
                  : g->may_admin ? "You are an administrator here, so you can switch it on. Operators then need the rating it is set to."
-                                : "An administrator of this network can switch it on: in this window, or on the server's web page.",
+                                : "An administrator of this network can switch it on, for example in this window.",
                  g->may_admin && !g->forced ? "Switch it on" : NULL, "sweatbox on"))
             (void)sbw_send(t->w, 0, "sweatbox on");
         return 1;
