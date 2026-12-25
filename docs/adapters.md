@@ -132,14 +132,13 @@ start from the openfsd client it saves them.
 ## Training aircraft in a controller client
 
 On a network with a [sweatbox](sweatbox.md), EuroScope, vatSys and VRC have a window for it: an instructor opens
-airports and scenarios and tells the training aircraft what to do, without another program. The entry
-**openfsd sweatbox...** opens it:
+airports and scenarios and tells the training aircraft what to do, without another program. To open it:
 
-| Client | Where the entry is |
+| Client | What opens it |
 |---|---|
-| EuroScope | right-click the title bar of the main window, or press Alt+Space |
-| vatSys | at the end of the menu bar |
-| VRC | at the end of the menu bar |
+| EuroScope | the button **SWEATBOX** at the right of the bar at the top; one row further down if the window is narrow |
+| vatSys | **openfsd sweatbox...** at the end of the menu bar |
+| VRC | **openfsd sweatbox...** at the end of the menu bar |
 
 The entry is there while you are connected to a server that has a sweatbox, also when it is switched off or your account may
 not use it: the window says so. If you may use it, or switch it on, a message in the client tells you about it once.
@@ -158,6 +157,8 @@ From top to bottom the window has:
   and the arrow keys bring back earlier lines. A command is for the chosen aircraft unless you name another one.
 
 The window can stay open beside the client while you work, and comes back where it was. It closes with the client.
+EuroScope fills the screen, so Windows' taskbar covers its command line while another window is in front. Tick
+*Keep on top* and click into EuroScope to see both.
 Commands as text, on the session's frequency or in a private message, work too ([ways in](sweatbox.md#ways-in)).
 
 ## The launch contract
@@ -408,7 +409,7 @@ A change to a window that does not fit what is found there is logged and skipped
 
 [`sweatbox.h`](../adapters/native/sweatbox.h) is a complete window for
 [training aircraft](#training-aircraft-in-a-controller-client). A client's own part says that it wants it and which of
-the client's menus gets the entry. The window runs on a thread of its own and touches nothing of the client, so the
+the client's menus gets the entry, or where a button for it goes in a client without menus of Windows'. The window runs on a thread of its own and touches nothing of the client, so the
 client goes on while a file dialog is open. A fault in it closes this window and nothing else.
 
 ### Building and testing one
