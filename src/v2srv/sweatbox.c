@@ -1538,7 +1538,8 @@ static void each_second(sbox *b)
             c->was_may = (uint8_t)may;
             c->full = 1;
         }
-        if (!c->watch && c->q == NULL && c->cur == 0 && !c->storing && c->up.id == 0) {
+        if (!c->watch && c->q == NULL && c->cur == 0 && !c->storing && c->up.id == 0 && c->gets == 0 &&
+            c->out == NULL) {
             client_remove(b, i - 1u); /* asked something once */
             continue;
         }

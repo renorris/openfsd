@@ -241,7 +241,7 @@ text alone. A client made for operators uses four messages instead, if the serve
   [`SWEATBOX_REPLY`](#0x71-sweatbox_reply) with the command's `id`; the last one has kind 2 (done) or 3 (refused).
 - **Files.** A client stores a file with PUT pieces, in order, and gets the last `SWEATBOX_REPLY` once it is stored or
   refused. It asks for one with GET and gets DATA pieces, then the `SWEATBOX_REPLY`. One transfer at a time each way. A PUT may
-  hold any of the four formats of [the files](sweatbox-files.md); the server tells them apart by what is in them, and stores and
+  hold any of the four formats of [the files](sweatbox.md#files); the server tells them apart by what is in them, and stores and
   sends openfsd's own. The pieces have a rate limit of their own: 40 a second, 40 at once. A client that sends them at
   32 a second and never has more than a few in flight stays below it, and commands go out in between.
 - **Not trusted.** The server checks every message against the account's rating and the session's owner; the `may_operate`,
