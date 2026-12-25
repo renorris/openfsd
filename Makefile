@@ -95,6 +95,12 @@ GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 GUI_CORE_SRC += src/gui/input.c
 # the sweatbox window, the pure half: its map's geometry, file names
 GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c
+# its editors without their screens; edstub.c stands in for the sweatbox files they need that are not there yet (below)
+GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
+ED_NEEDS = $(wildcard src/sweatbox/way.c src/sweatbox/native.c)
+ifneq ($(words $(ED_NEEDS)),2)
+GUI_CORE_SRC += src/gui/edstub.c
+endif
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
@@ -424,6 +430,16 @@ GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
 ifneq ($(wildcard src/sweatbox/apt.c),)
 $(BUILD)/src/gui/sbxstub.o: ALL_CFLAGS += -DSBX_HAVE_APT
+endif
+# edstub.c: only the halves that are missing, compiled again when one of them has come. Goes with sbxstub.c.
+ifneq ($(words $(ED_NEEDS)),2)
+$(BUILD)/src/gui/edstub.o: $(ED_NEEDS)
+$(BUILD)/src/gui/edstub.o: ALL_CFLAGS += $(if $(filter %/way.c,$(ED_NEEDS)),-DSBX_HAVE_WAY) \
+                                         $(if $(filter %/native.c,$(ED_NEEDS)),-DSBX_HAVE_NATIVE)
+endif
+$(BUILD)/tests/unit/test_gui_aptedit.o: $(filter %/way.c,$(ED_NEEDS))
+ifeq ($(filter %/way.c,$(ED_NEEDS)),)
+$(BUILD)/tests/unit/test_gui_aptedit.o: ALL_CFLAGS += -DSBX_NO_WAY
 endif
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
