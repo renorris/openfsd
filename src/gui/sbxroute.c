@@ -312,7 +312,7 @@ static int runway_of(const sbr *g, const char *name)
 /* From the clicks to the line. 0, or -1: there is no way, the line is as it was. */
 static int build(const sbr *g, sbr_route *r)
 {
-    char buf[SBR_NAMES][SBX_NAME_MAX + 2];
+    char text[SBR_NAMES][SBX_NAME_MAX + 2];
     names w;
     search q;
     size_t i;
@@ -320,7 +320,7 @@ static int build(const sbr *g, sbr_route *r)
     uint32_t last = NONE, came = NONE; /* where it came onto what was clicked before, and from what */
     gm_str s;
     char line[sizeof r->line];
-    w.name = buf;
+    w.name = text;
     w.n = 0;
     memset(&q, 0, sizeof q);
     q.d = malloc((g->nv + 1u) * sizeof *q.d);
@@ -349,7 +349,7 @@ static int build(const sbr *g, sbr_route *r)
             }
         } else {
             sbv_xy me = sbv_to(&g->pl, r->from);
-            double near = 1e30;
+            double nearest = 1e30;
             int on = 0;
             for (i = 0; i < g->ns; i++) /* what it stands on, if that is known */
                 if (is_way(&g->s[i]) && r->on[0] != '\0' && (same(g->s[i].name, r->on) || same(g->s[i].name2, r->on)) &&
@@ -358,10 +358,10 @@ static int build(const sbr *g, sbr_route *r)
                     on = 1;
                 }
             for (i = 0; i < g->ns && !on; i++)
-                if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && (d = off(g, (uint32_t)i, me)) < near)
-                    near = d;
+                if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && (d = off(g, (uint32_t)i, me)) < nearest)
+                    nearest = d;
             for (i = 0; i < g->ns && !on; i++) /* else the ways next to it; getting there counts more */
-                if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && off(g, (uint32_t)i, me) < 1.5 * near + 60.0)
+                if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && off(g, (uint32_t)i, me) < 1.5 * nearest + 60.0)
                     push_on(g, &q, (uint32_t)i, me, 0.0, 2.0);
         }
         run(g, &q, t->kind == SBX_RUNWAY ? (uint32_t)r->click[k].surface : NONE, last != NONE ? g->v[last].surf : NONE, came);
