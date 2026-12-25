@@ -128,7 +128,7 @@ void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, do
     if (c->t->engine == 'H' && f < 60.0)
         w = c->pub.bank / 20.0 * 12.0; /* pedals */
     else
-        w = G_FT * tan(c->pub.bank * RAD) / f / RAD;
+        w = G_FT * tan(c->pub.bank * RAD) / fmax(f, 50.0) / RAD;
     c->pub.turn_dps = w;
     c->pub.hdg = sbx_norm360(h0 + w * DT);
     c->pub.gs_kt = v2;
