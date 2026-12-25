@@ -1711,6 +1711,31 @@ static void test_hostile(void)
     run(w, 2000);
     T_ASSERT(sbxc_get(ins->s)->nac <= 200 && w->v->sbx->planes == sbxc_get(ins->s)->nac);
     T_ASSERT(sbxc_get(ins->s)->nac > 10);
+
+    T_CASE("sweatbox: pieces of files without end count as messages, whoever sends them");
+    {
+        ucl *stu = w_client(w, CID_STU, "FLOOD", V2_ROLE_ATC, 2, 0);
+        unsigned long long lim = w->v->st.rate_limited, ref = w->v->sbx->st.uploads_refused;
+        run(w, 500);
+        for (i = 0; i < 300; i++)
+            piece(stu, V2_SBX_OP_PUT, V2_SBX_F_AIRPORT, (uint32_t)i + 1u, "x", 1000, 0, line, 100);
+        run(w, 1000);
+        T_ASSERT(w->v->st.rate_limited - lim > 40);
+        T_ASSERT(w->v->sbx->st.uploads_refused - ref <= 130);
+        run(w, 2000);
+        T_ASSERT(!stu->online);
+        /* An operator has the pieces of an upload besides, but no more. */
+        run(w, 5000);
+        T_ASSERT(bad->online);
+        lim = w->v->st.rate_limited;
+        for (i = 0; i < 300; i++)
+            piece(bad, V2_SBX_OP_PUT, V2_SBX_F_AIRPORT, (uint32_t)i + 1u, "x", 1000, 0, line, 100);
+        run(w, 1000);
+        T_ASSERT(w->v->st.rate_limited - lim > 40);
+        run(w, 32000); /* what was begun is forgotten */
+        T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
+        T_ASSERT(ins->online);
+    }
     w_free(w);
 }
 
