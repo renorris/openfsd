@@ -1,0 +1,3133 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The scenario editor's model: see airedit.h. Aircraft by the dozen are made
+ * in airgen.c. */
+#include "gui/airedit.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gui/aptedit.h"
+#include "gui/model.h"
+#include "sweatbox/cmd.h"
+#include "sweatbox/native.h"
+#include "sweatbox/types.h"
+
+#define NONE ((size_t)-1)
+#define FT_PER_NM 6076.115486
+#define PI 3.14159265358979323846
+#define DEG (PI / 180.0)
+
+enum { K_HEAD = 1, K_PLACE = 0x100, K_ALT, K_SPEED, K_HEADING, K_DRAG };
+
+/* ---- small things ------------------------------------------------------------------------ */
+
+static void put(char *out, size_t cap, const char *a, const char *b, const char *c)
+{
+    gm_str s;
+    if (out == NULL || cap == 0)
+        return;
+    gm_str_init(&s, out, cap);
+    gm_str_puts(&s, a);
+    if (b != NULL)
+        gm_str_puts(&s, b);
+    if (c != NULL)
+        gm_str_puts(&s, c);
+}
+
+static int refuse(char *why, size_t cap, const char *a, const char *b, const char *c)
+{
+    put(why, cap, a, b, c);
+    return -1;
+}
+
+static char up(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c; }
+static int is_digit(char c) { return c >= '0' && c <= '9'; }
+static int is_alnum(char c) { return is_digit(c) || (up(c) >= 'A' && up(c) <= 'Z'); }
+
+static int same(const char *a, const char *b)
+{
+    while (*a && up(*a) == up(*b)) {
+        a++;
+        b++;
+    }
+    return up(*a) == up(*b);
+}
+
+/* Without blanks around it; caps: in capitals; control characters become
+ * blanks. 0, or -1: too long. */
+static int tidy(const char *z, char *out, size_t cap, int caps)
+{
+    size_t n = 0;
+    while (*z == ' ' || *z == '\t' || *z == '\n' || *z == '\r')
+        z++;
+    for (; *z; z++) {
+        if (n + 1u >= cap)
+            return -1;
+        out[n++] = (unsigned char)*z < 0x20u || *z == 0x7F ? ' ' : caps ? up(*z) : *z;
+    }
+    while (n > 0 && out[n - 1u] == ' ')
+        n--;
+    out[n] = '\0';
+    return 0;
+}
+
+static char *dup(const char *z)
+{
+    size_t n = strlen(z) + 1u;
+    char *p = malloc(n);
+    if (p != NULL)
+        memcpy(p, z, n);
+    return p;
+}
+
+static const char *or_empty(const char *z) { return z != NULL ? z : ""; }
+
+static int grow(void **v, size_t *cap, size_t need, size_t size)
+{
+    size_t c = *cap ? *cap : 16u;
+    void *p;
+    if (need <= *cap)
+        return 0;
+    while (c < need)
+        c *= 2u;
+    p = realloc(*v, c * size);
+    if (p == NULL)
+        return -1;
+    *v = p;
+    *cap = c;
+    return 0;
+}
+
+static void put_num(gm_str *s, double v, int most)
+{
+    int d;
+    for (d = 0; d < most; d++) {
+        double k = pow(10.0, d);
+        if (fabs(floor(v * k + 0.5) / k - v) < 1e-7)
+            break;
+    }
+    gm_str_fixed(s, v, d);
+}
+
+/* ---- entries ------------------------------------------------------------------------------- */
+
+static void ent_free(sbx_air_entry *x)
+{
+    if (x->is_ac)
+        sbx_acdef_free(&x->ac);
+    free(x->text);
+    memset(x, 0, sizeof *x);
+}
+
+static int ent_copy(sbx_air_entry *out, const sbx_air_entry *x)
+{
+    memset(out, 0, sizeof *out);
+    out->is_ac = x->is_ac;
+    out->line = x->line;
+    if (x->is_ac && sbx_acdef_copy(&out->ac, &x->ac) != 0) {
+        memset(out, 0, sizeof *out);
+        return -1;
+    }
+    if (x->text != NULL && (out->text = dup(x->text)) == NULL) {
+        ent_free(out);
+        return -1;
+    }
+    return 0;
+}
+
+static void ents_free(sbx_air_entry *v, size_t n)
+{
+    while (n > 0)
+        ent_free(&v[--n]);
+    free(v);
+}
+
+static int near_same(double a, double b) { return a == b; }
+
+/* What the user gave, not what is worked out from it. */
+static int def_equal(const sbx_acdef *a, const sbx_acdef *b)
+{
+    size_t i;
+    if (strcmp(a->callsign, b->callsign) != 0 || strcmp(a->type, b->type) != 0 || a->engine != b->engine ||
+        a->rules != b->rules || strcmp(a->dep, b->dep) != 0 || strcmp(a->arr, b->arr) != 0 ||
+        a->cruise_ft != b->cruise_ft || strcmp(a->route, b->route) != 0 || strcmp(a->remarks, b->remarks) != 0 ||
+        a->squawk != b->squawk || a->mode != b->mode || a->delay_s != b->delay_s || a->ncmd != b->ncmd ||
+        strcmp(a->note, b->note) != 0 || a->at != b->at || a->have_alt != b->have_alt ||
+        a->have_speed != b->have_speed || strcmp(or_empty(a->extra), or_empty(b->extra)) != 0)
+        return 0;
+    for (i = 0; i < a->ncmd; i++)
+        if (strcmp(a->cmd[i], b->cmd[i]) != 0)
+            return 0;
+    if (a->at == SBX_AT_POSITION)
+        return near_same(a->pos.lat, b->pos.lat) && near_same(a->pos.lon, b->pos.lon) &&
+               near_same(a->alt_ft, b->alt_ft) && near_same(a->speed_kt, b->speed_kt) &&
+               near_same(a->heading, b->heading);
+    return strcmp(a->at_name, b->at_name) == 0 && near_same(a->at_nm, b->at_nm) &&
+           near_same(a->at_bearing, b->at_bearing) && (!a->have_alt || near_same(a->alt_ft, b->alt_ft)) &&
+           (!a->have_speed || near_same(a->speed_kt, b->speed_kt));
+}
+
+static int ent_equal(const sbx_air_entry *a, const sbx_air_entry *b)
+{
+    if (a->is_ac != b->is_ac)
+        return 0;
+    return a->is_ac ? def_equal(&a->ac, &b->ac) : strcmp(or_empty(a->text), or_empty(b->text)) == 0;
+}
+
+static size_t ent_bytes(const sbx_air_entry *x)
+{
+    size_t n = sizeof *x + sizeof(unsigned), i;
+    if (x->text != NULL)
+        n += strlen(x->text);
+    if (x->is_ac)
+        for (i = 0; i < x->ac.ncmd; i++)
+            n += strlen(x->ac.cmd[i]) + 16u;
+    return n;
+}
+
+static void head_free(aed_head *h)
+{
+    free(h->briefing);
+    memset(h, 0, sizeof *h);
+}
+
+static int head_copy(aed_head *out, const aed_head *h)
+{
+    *out = *h;
+    out->briefing = h->briefing != NULL ? dup(h->briefing) : NULL;
+    return h->briefing != NULL && out->briefing == NULL ? -1 : 0;
+}
+
+static int head_equal(const aed_head *a, const aed_head *b)
+{
+    return strcmp(a->title, b->title) == 0 && strcmp(a->airport, b->airport) == 0 && a->embed == b->embed &&
+           strcmp(or_empty(a->briefing), or_empty(b->briefing)) == 0;
+}
+
+/* ---- the view ------------------------------------------------------------------------------- */
+
+static unsigned cur_id(const aed *e) { return e->cur < e->nview ? e->id[e->view[e->cur]] : 0u; }
+
+static int col_number(const sbx_acdef *d, int col, double *v)
+{
+    switch (col) {
+    case AED_C_CRUISE: *v = d->cruise_ft; return 1;
+    case AED_C_SQUAWK: *v = d->squawk; return 1;
+    case AED_C_AFTER: *v = d->delay_s; return 1;
+    default: return 0;
+    }
+}
+
+/* Text with its numbers in their order: "2" before "10". */
+static int natural(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (is_digit(*a) && is_digit(*b)) {
+            size_t i = 0, j = 0, k;
+            while (*a == '0' && is_digit(a[1]))
+                a++;
+            while (*b == '0' && is_digit(b[1]))
+                b++;
+            while (is_digit(a[i]))
+                i++;
+            while (is_digit(b[j]))
+                j++;
+            if (i != j)
+                return i < j ? -1 : 1;
+            for (k = 0; k < i; k++)
+                if (a[k] != b[k])
+                    return a[k] < b[k] ? -1 : 1;
+            a += i;
+            b += j;
+            continue;
+        }
+        if (up(*a) != up(*b))
+            return (unsigned char)up(*a) < (unsigned char)up(*b) ? -1 : 1;
+        a++;
+        b++;
+    }
+    return *a ? 1 : *b ? -1 : 0;
+}
+
+static int row_cmp(const aed *e, size_t a, size_t b)
+{
+    const sbx_acdef *x = &e->d.e[a].ac, *y = &e->d.e[b].ac;
+    double p, q;
+    int c;
+    if (col_number(x, e->sort, &p) && col_number(y, e->sort, &q)) {
+        c = p < q ? -1 : p > q;
+    } else {
+        char s[AED_CELL], t[AED_CELL];
+        switch (e->sort) {
+        case AED_C_PLACE:
+            c = x->at - y->at;
+            if (c == 0 && x->at != SBX_AT_POSITION) {
+                c = natural(x->at_name, y->at_name);
+                if (c == 0)
+                    c = x->at_nm < y->at_nm ? -1 : x->at_nm > y->at_nm;
+            }
+            break;
+        case AED_C_CALLSIGN: c = natural(x->callsign, y->callsign); break;
+        case AED_C_TYPE: c = natural(x->type, y->type); break;
+        case AED_C_DEP: c = natural(x->dep, y->dep); break;
+        case AED_C_ARR: c = natural(x->arr, y->arr); break;
+        case AED_C_ROUTE: c = natural(x->route, y->route); break;
+        case AED_C_REMARKS: c = natural(x->remarks, y->remarks); break;
+        case AED_C_RULES: c = x->rules - y->rules; break;
+        case AED_C_XPDR: c = x->mode - y->mode; break;
+        case AED_C_ENGINE: c = x->engine - y->engine; break;
+        case AED_C_NOTE: c = natural(x->note, y->note); break;
+        default:
+            (void)aed_find_id(e, 0);
+            s[0] = t[0] = '\0';
+            if (x->ncmd > 0)
+                put(s, sizeof s, x->cmd[0], NULL, NULL);
+            if (y->ncmd > 0)
+                put(t, sizeof t, y->cmd[0], NULL, NULL);
+            c = natural(s, t);
+            break;
+        }
+    }
+    if (e->sort_down)
+        c = -c;
+    return c != 0 ? c : a < b ? -1 : a > b; /* equal ones as in the file */
+}
+
+/* Merge sort: qsort has no way to tell it the editor. */
+static void sort_rows(const aed *e, size_t *v, size_t *t, size_t n)
+{
+    size_t m = n / 2u, i = 0, j = m, k = 0;
+    if (n < 2)
+        return;
+    sort_rows(e, v, t, m);
+    sort_rows(e, v + m, t, n - m);
+    while (i < m || j < n)
+        t[k++] = j >= n || (i < m && row_cmp(e, v[i], v[j]) <= 0) ? v[i++] : v[j++];
+    memcpy(v, t, n * sizeof *v);
+}
+
+static int view_room(aed *e) { return grow((void **)&e->view, &e->capview, e->d.n + 1u, sizeof *e->view); }
+
+/* Entries came, went or moved: the rows there were stay in their order (order:
+ * their ids), new ones come behind the one they follow. */
+static void view_again(aed *e, const unsigned *order, size_t n)
+{
+    size_t i, k = 0;
+    size_t *where;
+    if (view_room(e) != 0)
+        return;
+    if (e->sort < 0) {
+        for (i = 0; i < e->d.n; i++)
+            e->view[i] = i;
+        e->nview = e->d.n;
+        return;
+    }
+    where = malloc(((size_t)e->next_id + 1u) * sizeof *where);
+    if (where == NULL) {
+        e->sort = -1;
+        view_again(e, NULL, 0);
+        return;
+    }
+    for (i = 0; i <= e->next_id; i++)
+        where[i] = NONE;
+    for (i = 0; i < e->d.n; i++)
+        where[e->id[i]] = i;
+    for (i = 0; i < n; i++) {
+        size_t at = where[order[i]];
+        if (at != NONE && e->d.e[at].is_ac) {
+            e->view[k++] = at;
+            where[order[i]] = NONE;
+        }
+    }
+    for (i = 0; i < e->d.n; i++) { /* the new ones */
+        size_t j, to = k;
+        if (where[e->id[i]] == NONE || !e->d.e[i].is_ac)
+            continue;
+        for (j = 0; i > 0 && j < k; j++)
+            if (e->view[j] == i - 1u)
+                to = j + 1u;
+        memmove(e->view + to + 1u, e->view + to, (k - to) * sizeof *e->view);
+        e->view[to] = i;
+        k++;
+    }
+    e->nview = k;
+    free(where);
+}
+
+static unsigned *view_ids(const aed *e)
+{
+    unsigned *v = malloc((e->nview + 1u) * sizeof *v);
+    size_t i;
+    if (v != NULL)
+        for (i = 0; i < e->nview; i++)
+            v[i] = e->id[e->view[i]];
+    return v;
+}
+
+size_t aed_find_id(const aed *e, unsigned id)
+{
+    size_t i;
+    for (i = 0; id != 0 && i < e->nview; i++)
+        if (e->id[e->view[i]] == id)
+            return i;
+    return e->nview;
+}
+
+size_t aed_row_of(const aed *e, size_t entry)
+{
+    size_t i;
+    if (e->sort < 0)
+        return entry < e->nview ? entry : e->nview;
+    for (i = 0; i < e->nview; i++)
+        if (e->view[i] == entry)
+            return i;
+    return e->nview;
+}
+
+const sbx_air_entry *aed_row(const aed *e, size_t row) { return row < e->nview ? &e->d.e[e->view[row]] : NULL; }
+
+const sbx_acdef *aed_aircraft(const aed *e, size_t row)
+{
+    const sbx_air_entry *x = aed_row(e, row);
+    return x != NULL && x->is_ac ? &x->ac : NULL;
+}
+
+const sbx_acdef *aed_current(const aed *e) { return aed_aircraft(e, e->cur); }
+
+static void clamp(aed *e, unsigned id, size_t row)
+{
+    size_t r = id != 0 ? aed_find_id(e, id) : e->nview;
+    e->cur = r < e->nview ? r : row < e->nview ? row : e->nview > 0 ? e->nview - 1u : 0u;
+}
+
+void aed_sort(aed *e, int col, int down)
+{
+    size_t i, k = 0;
+    unsigned id = cur_id(e);
+    size_t *t;
+    if (view_room(e) != 0)
+        return;
+    e->sort = col >= 0 && col < AED_COLS ? col : -1;
+    e->sort_down = down != 0;
+    for (i = 0; i < e->d.n; i++)
+        if (e->sort < 0 || e->d.e[i].is_ac)
+            e->view[k++] = i;
+    e->nview = k;
+    if (e->sort >= 0) {
+        t = malloc((k + 1u) * sizeof *t);
+        if (t != NULL)
+            sort_rows(e, e->view, t, k);
+        free(t);
+    }
+    clamp(e, id, 0);
+}
+
+/* ---- steps ------------------------------------------------------------------------------------ */
+
+static void step_free(aed_step *s)
+{
+    ents_free(s->was, s->nwas);
+    ents_free(s->is, s->nis);
+    free(s->was_id);
+    free(s->is_id);
+    if (s->was_head != NULL)
+        head_free(s->was_head);
+    if (s->is_head != NULL)
+        head_free(s->is_head);
+    free(s->was_head);
+    free(s->is_head);
+    free(s->was_sel);
+    free(s->is_sel);
+    memset(s, 0, sizeof *s);
+}
+
+static void drop_future(aed *e)
+{
+    while (e->nfuture > 0)
+        step_free(&e->future[--e->nfuture]);
+}
+
+static void drop_before(aed *e)
+{
+    sbx_air_free(&e->before);
+    free(e->before_id);
+    e->before_id = NULL;
+    head_free(&e->before_head);
+    free(e->before_sel);
+    e->before_sel = NULL;
+    e->nbefore_sel = 0;
+    e->open = 0;
+    e->open_key = 0;
+}
+
+static unsigned *marked_ids(const aed *e, size_t *n)
+{
+    unsigned *v = malloc((e->nmark + 1u) * sizeof *v);
+    size_t i;
+    *n = 0;
+    if (v != NULL)
+        for (i = 0; i < e->d.n; i++)
+            if (e->mark[i])
+                v[(*n)++] = e->id[i];
+    return v;
+}
+
+static void mark_ids(aed *e, const unsigned *v, size_t n)
+{
+    size_t i, k;
+    e->nmark = 0;
+    for (i = 0, k = 0; i < e->d.n; i++) { /* both in the order of the file, as far as it is the same */
+        size_t j = k;
+        e->mark[i] = 0;
+        while (j < n && v[j] != e->id[i])
+            j++;
+        if (j == n)
+            for (j = 0; j < k && v[j] != e->id[i]; j++)
+                ;
+        if (j < n && v[j] == e->id[i]) {
+            e->mark[i] = 1;
+            e->nmark++;
+            k = j + 1u;
+        }
+    }
+}
+
+static int room(aed *e, size_t need)
+{
+    size_t cap = e->capid, was = cap;
+    if (need <= cap)
+        return 0;
+    if (grow((void **)&e->id, &cap, need, sizeof *e->id) != 0)
+        return -1;
+    {
+        unsigned char *m = realloc(e->mark, cap);
+        if (m == NULL)
+            return -1; /* id is larger than capid says: harmless */
+        memset(m + was, 0, cap - was);
+        e->mark = m;
+    }
+    e->capid = cap;
+    return 0;
+}
+
+static void touch(aed *e) { e->rev = ++e->clock; }
+
+/* Entries [at, at + nold) become copies of these. */
+static int splice(aed *e, size_t at, size_t nold, const sbx_air_entry *v, const unsigned *id, size_t n)
+{
+    sbx_air_entry *w = malloc((n + 1u) * sizeof *w);
+    size_t i, total = e->d.n - nold + n;
+    if (w == NULL)
+        return -1;
+    for (i = 0; i < n; i++)
+        if (ent_copy(&w[i], &v[i]) != 0) {
+            ents_free(w, i);
+            return -1;
+        }
+    if (room(e, total + 1u) != 0 || grow((void **)&e->d.e, &e->d.cap, total + 1u, sizeof *e->d.e) != 0) {
+        ents_free(w, n);
+        return -1;
+    }
+    for (i = 0; i < nold; i++) {
+        ent_free(&e->d.e[at + i]);
+        e->nmark -= e->mark[at + i] != 0;
+    }
+    memmove(e->d.e + at + n, e->d.e + at + nold, (e->d.n - at - nold) * sizeof *e->d.e);
+    memmove(e->id + at + n, e->id + at + nold, (e->d.n - at - nold) * sizeof *e->id);
+    memmove(e->mark + at + n, e->mark + at + nold, e->d.n - at - nold);
+    memcpy(e->d.e + at, w, n * sizeof *w);
+    memcpy(e->id + at, id, n * sizeof *id);
+    memset(e->mark + at, 0, n);
+    e->d.n = total;
+    free(w);
+    return 0;
+}
+
+static int begin(aed *e, const char *label, unsigned key)
+{
+    if (e->open && key != 0 && key == e->open_key) {
+        touch(e);
+        return 0;
+    }
+    aed_seal(e);
+    if (sbx_air_copy(&e->before, &e->d) != 0)
+        return -1;
+    e->before_id = malloc((e->d.n + 1u) * sizeof *e->before_id);
+    e->before_sel = marked_ids(e, &e->nbefore_sel);
+    if (e->before_id == NULL || e->before_sel == NULL || head_copy(&e->before_head, &e->head) != 0) {
+        drop_before(e);
+        return -1;
+    }
+    memcpy(e->before_id, e->id, e->d.n * sizeof *e->id);
+    e->before_cur = cur_id(e);
+    e->before_rev = e->rev;
+    put(e->open_label, sizeof e->open_label, label, NULL, NULL);
+    e->open = 1;
+    e->open_key = key;
+    touch(e);
+    return 0;
+}
+
+/* Back to where the step began, as if it had not. */
+static void give_up(aed *e)
+{
+    unsigned *order;
+    size_t n = e->nview;
+    if (!e->open)
+        return;
+    order = view_ids(e);
+    if (splice(e, 0, e->d.n, e->before.e, e->before_id, e->before.n) != 0) {
+        free(order);
+        return;
+    }
+    head_free(&e->head);
+    e->head = e->before_head;
+    memset(&e->before_head, 0, sizeof e->before_head);
+    view_again(e, order, order != NULL ? n : 0);
+    mark_ids(e, e->before_sel, e->nbefore_sel);
+    clamp(e, e->before_cur, e->cur);
+    e->rev = e->before_rev;
+    /* the places are not worked out for what was copied before that */
+    e->resolved = e->checked = 0;
+    free(order);
+    drop_before(e);
+}
+
+void aed_seal(aed *e)
+{
+    aed_step s;
+    size_t a = 0, b = 0, n0 = e->before.n, n1 = e->d.n, i, bytes = 0;
+    if (!e->open)
+        return;
+    while (a < n0 && a < n1 && e->before_id[a] == e->id[a] && ent_equal(&e->before.e[a], &e->d.e[a]))
+        a++;
+    while (b < n0 - a && b < n1 - a && e->before_id[n0 - 1u - b] == e->id[n1 - 1u - b] &&
+           ent_equal(&e->before.e[n0 - 1u - b], &e->d.e[n1 - 1u - b]))
+        b++;
+    memset(&s, 0, sizeof s);
+    if (a + b == n0 && a + b == n1 && head_equal(&e->before_head, &e->head)) {
+        e->rev = e->before_rev; /* nothing came of it */
+        e->resolved = e->checked = 0;
+        drop_before(e);
+        return;
+    }
+    memcpy(s.label, e->open_label, sizeof s.label);
+    s.at = a;
+    s.was_rev = e->before_rev;
+    s.is_rev = e->rev;
+    s.was_cur = e->before_cur;
+    s.is_cur = cur_id(e);
+    s.was_sel = e->before_sel;
+    s.nwas_sel = e->nbefore_sel;
+    e->before_sel = NULL;
+    s.is_sel = marked_ids(e, &s.nis_sel);
+    s.was = calloc(n0 - a - b + 1u, sizeof *s.was);
+    s.is = calloc(n1 - a - b + 1u, sizeof *s.is);
+    s.was_id = malloc((n0 - a - b + 1u) * sizeof *s.was_id);
+    s.is_id = malloc((n1 - a - b + 1u) * sizeof *s.is_id);
+    if (s.was == NULL || s.is == NULL || s.was_id == NULL || s.is_id == NULL || s.is_sel == NULL ||
+        grow((void **)&e->past, &e->cappast, e->npast + 1u, sizeof *e->past) != 0)
+        goto lost;
+    for (i = a; i < n0 - b; i++) { /* moved over: before is not needed any more */
+        s.was[s.nwas] = e->before.e[i];
+        memset(&e->before.e[i], 0, sizeof e->before.e[i]);
+        s.bytes += ent_bytes(&s.was[s.nwas]);
+        s.was_id[s.nwas++] = e->before_id[i];
+    }
+    for (i = a; i < n1 - b; i++) {
+        if (ent_copy(&s.is[s.nis], &e->d.e[i]) != 0)
+            goto lost;
+        s.bytes += ent_bytes(&s.is[s.nis]);
+        s.is_id[s.nis++] = e->id[i];
+    }
+    if (!head_equal(&e->before_head, &e->head)) {
+        s.was_head = malloc(sizeof *s.was_head);
+        s.is_head = calloc(1, sizeof *s.is_head);
+        if (s.was_head == NULL || s.is_head == NULL || head_copy(s.is_head, &e->head) != 0)
+            goto lost;
+        *s.was_head = e->before_head;
+        memset(&e->before_head, 0, sizeof e->before_head);
+        s.bytes += 2u * sizeof *s.was_head;
+    }
+    s.bytes += sizeof s + (s.nwas_sel + s.nis_sel) * sizeof *s.was_sel;
+    drop_before(e);
+    drop_future(e);
+    e->past[e->npast++] = s;
+    for (i = e->npast; i > 0; i--) {
+        bytes += e->past[i - 1u].bytes;
+        if (bytes > AED_UNDO_BYTES || e->npast - i + 1u > AED_UNDO_MAX)
+            break;
+    }
+    if (i > 0) {
+        size_t k;
+        if (i == e->npast) /* one step larger than all that is kept: that one stays */
+            i--;
+        for (k = 0; k < i; k++)
+            step_free(&e->past[k]);
+        memmove(e->past, e->past + i, (e->npast - i) * sizeof *e->past);
+        e->npast -= i;
+    }
+    return;
+lost: /* no memory for the step: the change stays, what came before it cannot be undone */
+    step_free(&s);
+    drop_before(e);
+    drop_future(e);
+    while (e->npast > 0)
+        step_free(&e->past[--e->npast]);
+}
+
+static void done(aed *e)
+{
+    touch(e);
+    if (e->open_key == 0)
+        aed_seal(e);
+}
+
+static int travel(aed *e, const aed_step *s, int back)
+{
+    const sbx_air_entry *to = back ? s->was : s->is;
+    unsigned *order = view_ids(e);
+    size_t n = e->nview, row = e->cur;
+    aed_head h;
+    int rc = -1;
+    const aed_head *from = back ? s->was_head : s->is_head;
+    memset(&h, 0, sizeof h);
+    if (order == NULL || (from != NULL && head_copy(&h, from) != 0))
+        goto out;
+    if (splice(e, s->at, back ? s->nis : s->nwas, to, back ? s->was_id : s->is_id, back ? s->nwas : s->nis) != 0) {
+        head_free(&h);
+        goto out;
+    }
+    if (from != NULL) {
+        head_free(&e->head);
+        e->head = h;
+    }
+    view_again(e, order, n);
+    mark_ids(e, back ? s->was_sel : s->is_sel, back ? s->nwas_sel : s->nis_sel);
+    clamp(e, back ? s->was_cur : s->is_cur, row);
+    e->rev = back ? s->was_rev : s->is_rev;
+    e->resolved = e->checked = 0;
+    put(e->last, sizeof e->last, s->label, NULL, NULL);
+    e->drag = AED_D_NONE;
+    rc = 0;
+out:
+    free(order);
+    return rc;
+}
+
+int aed_undo(aed *e)
+{
+    if (e->drag == AED_D_MOVE || e->drag == AED_D_TURN)
+        return aed_cancel(e) ? 0 : -1;
+    aed_seal(e);
+    if (e->npast == 0 || grow((void **)&e->future, &e->capfuture, e->nfuture + 1u, sizeof *e->future) != 0 ||
+        travel(e, &e->past[e->npast - 1u], 1) != 0)
+        return -1;
+    e->future[e->nfuture++] = e->past[--e->npast];
+    return 0;
+}
+
+int aed_redo(aed *e)
+{
+    aed_seal(e);
+    if (e->nfuture == 0 || grow((void **)&e->past, &e->cappast, e->npast + 1u, sizeof *e->past) != 0 ||
+        travel(e, &e->future[e->nfuture - 1u], 0) != 0)
+        return -1;
+    e->past[e->npast++] = e->future[--e->nfuture];
+    return 0;
+}
+
+static int changed(const aed *e)
+{
+    size_t i;
+    if (!e->open)
+        return 0;
+    if (e->before.n != e->d.n || !head_equal(&e->before_head, &e->head))
+        return 1;
+    for (i = 0; i < e->d.n; i++)
+        if (e->before_id[i] != e->id[i] || !ent_equal(&e->before.e[i], &e->d.e[i]))
+            return 1;
+    return 0;
+}
+
+const char *aed_undo_label(const aed *e)
+{
+    if (changed(e))
+        return e->open_label;
+    return e->npast > 0 ? e->past[e->npast - 1u].label : NULL;
+}
+
+const char *aed_redo_label(const aed *e)
+{
+    return e->nfuture > 0 && !changed(e) ? e->future[e->nfuture - 1u].label : NULL;
+}
+
+/* ---- the document as a whole ---------------------------------------------------------------------- */
+
+void aed_init(aed *e)
+{
+    memset(e, 0, sizeof *e);
+    sbx_air_init(&e->d);
+    sbx_air_init(&e->before);
+    sbx_air_init(&e->clip);
+    sbx_issues_init(&e->issues);
+    e->rev = e->clock = e->saved = 1;
+    e->next_id = 1;
+    e->sort = -1;
+    (void)room(e, 16);
+    (void)view_room(e);
+}
+
+static void drop_all(aed *e)
+{
+    drop_before(e);
+    drop_future(e);
+    while (e->npast > 0)
+        step_free(&e->past[--e->npast]);
+}
+
+void aed_free(aed *e)
+{
+    drop_all(e);
+    sbx_air_free(&e->d);
+    sbx_air_free(&e->clip);
+    head_free(&e->head);
+    sbx_issues_free(&e->issues);
+    if (e->apt != NULL)
+        sbx_apt_free(e->apt);
+    free(e->apt);
+    free(e->id);
+    free(e->mark);
+    free(e->view);
+    free(e->past);
+    free(e->future);
+    free(e->clip_text);
+    memset(e, 0, sizeof *e);
+}
+
+void aed_reset(aed *e, sbx_air *d, int saved)
+{
+    size_t i;
+    drop_all(e);
+    sbx_air_free(&e->d);
+    head_free(&e->head);
+    e->d = *d;
+    sbx_air_init(d);
+    memcpy(e->head.title, e->d.title, sizeof e->head.title);
+    memcpy(e->head.airport, e->d.airport, sizeof e->head.airport);
+    e->head.briefing = e->d.briefing;
+    e->d.briefing = NULL;
+    e->d.title[0] = e->d.airport[0] = '\0';
+    if (e->d.own_airport != NULL) {
+        if (e->apt != NULL)
+            sbx_apt_free(e->apt);
+        free(e->apt);
+        e->apt = e->d.own_airport;
+        e->d.own_airport = NULL;
+        e->head.embed = 1;
+        e->apt_gen++;
+        if (e->head.airport[0] == '\0')
+            memcpy(e->head.airport, e->apt->icao, sizeof e->head.airport);
+    }
+    if (room(e, e->d.n + 1u) != 0 || view_room(e) != 0) { /* no memory: an empty one */
+        sbx_air_free(&e->d);
+        sbx_air_init(&e->d);
+    }
+    for (i = 0; i < e->d.n; i++) {
+        e->id[i] = e->next_id++;
+        e->mark[i] = 0;
+    }
+    e->nmark = 0;
+    e->sort = -1;
+    e->cur = 0;
+    e->col = AED_C_CALLSIGN;
+    e->anchor = 0;
+    view_again(e, NULL, 0);
+    touch(e);
+    e->saved = saved ? e->rev : 0;
+    e->last[0] = '\0';
+    e->drag = AED_D_NONE;
+}
+
+int aed_set_airport(aed *e, const sbx_apt *a)
+{
+    sbx_apt *n = NULL;
+    if (a != NULL) {
+        n = malloc(sizeof *n);
+        if (n == NULL || sbx_apt_copy(n, a) != 0) {
+            free(n);
+            return -1;
+        }
+    }
+    if (e->apt != NULL)
+        sbx_apt_free(e->apt);
+    free(e->apt);
+    e->apt = n;
+    e->apt_gen++;
+    if (n != NULL && e->head.airport[0] == '\0' && e->d.n == 0 && e->npast == 0 && !e->open)
+        memcpy(e->head.airport, n->icao, sizeof e->head.airport); /* a new scenario is for it */
+    return 0;
+}
+
+int aed_document(const aed *e, sbx_air *out)
+{
+    if (sbx_air_copy(out, &e->d) != 0)
+        return -1;
+    memcpy(out->title, e->head.title, sizeof out->title);
+    memcpy(out->airport, e->head.airport, sizeof out->airport);
+    if (e->head.briefing != NULL && (out->briefing = dup(e->head.briefing)) == NULL)
+        goto fail;
+    if (e->head.embed && e->apt != NULL) {
+        out->own_airport = malloc(sizeof *out->own_airport);
+        if (out->own_airport == NULL)
+            goto fail;
+        if (sbx_apt_copy(out->own_airport, e->apt) != 0) {
+            free(out->own_airport);
+            out->own_airport = NULL;
+            goto fail;
+        }
+    }
+    return 0;
+fail:
+    sbx_air_free(out);
+    return -1;
+}
+
+int aed_dirty(const aed *e)
+{
+    if (e->rev == e->saved)
+        return 0;
+    return !(e->open && e->before_rev == e->saved && !changed(e));
+}
+
+void aed_mark_saved(aed *e)
+{
+    aed_seal(e);
+    e->saved = e->rev;
+}
+
+int aed_blank(const aed *e) { return e->d.n == 0 && e->npast == 0 && e->nfuture == 0 && !changed(e); }
+size_t aed_count(const aed *e) { return sbx_air_count(&e->d); }
+
+int aed_set_head(aed *e, aed_field f, const char *text, char *why, size_t cap)
+{
+    static const char *const what[] = {"change the title", "change the airport", "change the briefing"};
+    char z[sizeof e->head.title], *b = NULL;
+    if (f == AED_F_TITLE && tidy(text, z, sizeof z, 0) != 0)
+        return refuse(why, cap, "At most 79 characters.", NULL, NULL);
+    if (f == AED_F_AIRPORT) {
+        size_t i;
+        if (tidy(text, z, sizeof e->head.airport, 1) != 0)
+            return refuse(why, cap, "Four letters or digits, as in EIDW.", NULL, NULL);
+        for (i = 0; z[i]; i++)
+            if (!is_alnum(z[i]))
+                return refuse(why, cap, "Four letters or digits, as in EIDW.", NULL, NULL);
+    }
+    if (f == AED_F_BRIEFING && text[0] != '\0' && (b = dup(text)) == NULL)
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    if (begin(e, what[f], K_HEAD + (unsigned)f) != 0) {
+        free(b);
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    }
+    if (f == AED_F_TITLE)
+        put(e->head.title, sizeof e->head.title, z, NULL, NULL);
+    else if (f == AED_F_AIRPORT)
+        put(e->head.airport, sizeof e->head.airport, z, NULL, NULL);
+    else {
+        free(e->head.briefing);
+        e->head.briefing = b;
+    }
+    done(e);
+    return 0;
+}
+
+int aed_set_embed(aed *e, int on)
+{
+    if ((on != 0) == (e->head.embed != 0))
+        return 0;
+    if (begin(e, on ? "keep the airport in the file" : "leave the airport out of the file", 0) != 0)
+        return -1;
+    e->head.embed = on != 0;
+    done(e);
+    return 0;
+}
+
+/* ---- cursor and selection -------------------------------------------------------------------------- */
+
+static void marks_none(aed *e)
+{
+    if (e->nmark > 0)
+        memset(e->mark, 0, e->d.n);
+    e->nmark = 0;
+}
+
+static void mark_one(aed *e, size_t entry, int on)
+{
+    if ((e->mark[entry] != 0) == (on != 0))
+        return;
+    e->mark[entry] = on != 0;
+    e->nmark = on ? e->nmark + 1u : e->nmark - 1u;
+}
+
+void aed_go(aed *e, size_t row, int col, int extend)
+{
+    if (e->nview == 0) {
+        e->cur = 0;
+        return;
+    }
+    if (extend && (e->anchor == 0 || aed_find_id(e, e->anchor) >= e->nview))
+        e->anchor = cur_id(e);
+    e->cur = row < e->nview ? row : e->nview - 1u;
+    if (col >= 0 && col < AED_COLS)
+        e->col = col;
+    marks_none(e);
+    if (extend) {
+        size_t a = aed_find_id(e, e->anchor), b = e->cur, i;
+        if (a > b) {
+            i = a;
+            a = b;
+            b = i;
+        }
+        for (i = a; i <= b && i < e->nview; i++)
+            mark_one(e, e->view[i], 1);
+    } else {
+        e->anchor = cur_id(e);
+    }
+}
+
+void aed_step_by(aed *e, long rows, int cols, int extend)
+{
+    long r = (long)e->cur + rows;
+    int c = e->col + cols;
+    if (e->nview == 0)
+        return;
+    r = r < 0 ? 0 : r >= (long)e->nview ? (long)e->nview - 1 : r;
+    c = c < 0 ? 0 : c >= AED_COLS ? AED_COLS - 1 : c;
+    aed_go(e, (size_t)r, c, extend);
+}
+
+void aed_mark(aed *e, size_t row, int on)
+{
+    if (row >= e->nview)
+        return;
+    mark_one(e, e->view[row], on);
+    if (on) {
+        e->cur = row;
+        e->anchor = cur_id(e);
+    }
+}
+
+int aed_marked(const aed *e, size_t row) { return row < e->nview && e->mark[e->view[row]]; }
+
+void aed_mark_all(aed *e)
+{
+    size_t i;
+    marks_none(e);
+    for (i = 0; i < e->nview; i++)
+        mark_one(e, e->view[i], 1);
+}
+
+void aed_mark_none(aed *e) { marks_none(e); }
+
+static int contains(const char *hay, const char *needle)
+{
+    size_t i, k;
+    for (i = 0; hay[i]; i++) {
+        for (k = 0; needle[k] && up(hay[i + k]) == up(needle[k]); k++)
+            ;
+        if (needle[k] == '\0')
+            return 1;
+    }
+    return 0;
+}
+
+int aed_search(aed *e, const char *text, int back)
+{
+    char z[AED_CELL];
+    size_t i;
+    int c;
+    if (e->nview == 0 || text[0] == '\0')
+        return 0;
+    for (i = 1; i <= e->nview; i++) {
+        size_t r = back ? (e->cur + e->nview - i % e->nview) % e->nview : (e->cur + i) % e->nview;
+        for (c = 0; c < AED_COLS; c++) {
+            aed_get(e, r, (aed_col)c, z, sizeof z);
+            if (contains(z, text)) {
+                aed_go(e, r, aed_aircraft(e, r) != NULL ? c : e->col, 0);
+                return 1;
+            }
+            if (aed_aircraft(e, r) == NULL)
+                break;
+        }
+    }
+    return 0;
+}
+
+/* ---- cells ------------------------------------------------------------------------------------------ */
+
+const char *aed_col_name(aed_col c)
+{
+    static const char *const n[AED_COLS] = {"Callsign", "Type", "Place", "Rules", "From", "To", "Cruise", "Route",
+                                            "Squawk", "After", "First commands", "Remarks", "Transponder", "Engine", "Note"};
+    return c < AED_COLS ? n[c] : "";
+}
+
+int aed_parse_time(const char *text, int *seconds)
+{
+    char z[24];
+    int m = 0, s = 0;
+    size_t n;
+    char *colon;
+    if (tidy(text, z, sizeof z, 0) != 0)
+        return -1;
+    n = strlen(z);
+    if (n == 0) {
+        *seconds = 0;
+        return 0;
+    }
+    colon = strchr(z, ':');
+    if (colon != NULL) {
+        if (slice_to_int(slice_make(z, (size_t)(colon - z)), 0, 1439, &m) != 0 ||
+            slice_to_int(slice_cstr(colon + 1), 0, 59, &s) != 0)
+            return -1;
+        *seconds = 60 * m + s;
+        return 0;
+    }
+    while (n > 0 && !is_digit(z[n - 1u]))
+        n--;
+    if (slice_to_int(slice_make(z, n), 0, 86399, &s) != 0)
+        return -1;
+    while (z[n] == ' ')
+        n++;
+    if (z[n] == '\0' || same(z + n, "s") || same(z + n, "sec")) {
+        *seconds = s;
+        return 0;
+    }
+    if ((!same(z + n, "m") && !same(z + n, "min")) || s > 1439)
+        return -1;
+    *seconds = 60 * s;
+    return 0;
+}
+
+void aed_put_time(int seconds, char *out, size_t cap)
+{
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    if (seconds <= 0)
+        return;
+    gm_str_u64(&s, (uint64_t)(seconds / 60));
+    gm_str_putc(&s, ':');
+    gm_str_zpad(&s, (uint64_t)(seconds % 60), 2);
+}
+
+void aed_put_place(const sbx_acdef *d, char *out, size_t cap)
+{
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    switch (d->at) {
+    case SBX_AT_PARKING: gm_str_puts(&s, d->at_name); return;
+    case SBX_AT_FINAL:
+        gm_str_puts(&s, "final ");
+        gm_str_puts(&s, d->at_name);
+        gm_str_putc(&s, ' ');
+        put_num(&s, d->at_nm, 2);
+        gm_str_puts(&s, " nm");
+        break;
+    case SBX_AT_RADIAL:
+        gm_str_puts(&s, "radial ");
+        put_num(&s, d->at_bearing, 1);
+        gm_str_putc(&s, ' ');
+        put_num(&s, d->at_nm, 2);
+        gm_str_puts(&s, " nm");
+        break;
+    default:
+        gm_str_fixed(&s, d->pos.lat, 5);
+        gm_str_putc(&s, ' ');
+        gm_str_fixed(&s, d->pos.lon, 5);
+        break;
+    }
+    if (d->at == SBX_AT_POSITION || d->have_alt) {
+        gm_str_putc(&s, ' ');
+        put_num(&s, d->alt_ft, 1);
+        gm_str_puts(&s, " ft");
+    }
+    if (d->at == SBX_AT_POSITION || d->have_speed) {
+        gm_str_putc(&s, ' ');
+        put_num(&s, d->speed_kt, 1);
+        gm_str_puts(&s, " kt");
+    }
+    if (d->at == SBX_AT_POSITION) {
+        gm_str_putc(&s, ' ');
+        put_num(&s, d->heading, 1);
+        gm_str_puts(&s, "\xc2\xb0");
+    }
+}
+
+/* A number with what it is of, from a list with blanks: "8", "8nm", "8 nm". */
+typedef struct {
+    double v;
+    char unit; /* 'n' 'f' 'k' 'd', 0: not said */
+} amount;
+
+static int amounts(const char *z, amount *out, int most)
+{
+    int n = 0;
+    while (*z) {
+        size_t k = 0;
+        char unit = 0;
+        while (*z == ' ' || *z == ',')
+            z++;
+        if (*z == '\0')
+            break;
+        while (is_digit(z[k]) || z[k] == '.' || (k == 0 && z[k] == '-'))
+            k++;
+        if (up(z[k]) == 'N' && up(z[k + 1u]) == 'M')
+            unit = 'n';
+        else if (up(z[k]) == 'F' && up(z[k + 1u]) == 'T')
+            unit = 'f';
+        else if (up(z[k]) == 'K' && up(z[k + 1u]) == 'T')
+            unit = 'k';
+        else if (z[k] == '\xc2' && z[k + 1u] == '\xb0')
+            unit = 'd';
+        if (k == 0) { /* a unit by itself belongs to the number before it */
+            if (unit == 0 || n == 0 || out[n - 1].unit != 0)
+                return -1;
+            out[n - 1].unit = unit;
+        } else {
+            if (n >= most || slice_to_double(slice_make(z, k), &out[n].v) != 0)
+                return -1;
+            out[n++].unit = unit;
+        }
+        z += k + (unit ? 2u : 0u);
+        if (*z != '\0' && *z != ' ' && *z != ',')
+            return -1;
+    }
+    return n;
+}
+
+/* The next amount that is of that unit or does not say, taken out of the list. */
+static int take(amount *v, int *n, char unit, double *out)
+{
+    int i, k;
+    for (i = 0; i < *n; i++)
+        if (v[i].unit == unit || v[i].unit == 0) {
+            *out = v[i].v;
+            for (k = i + 1; k < *n; k++)
+                v[k - 1] = v[k];
+            (*n)--;
+            return 1;
+        }
+    return 0;
+}
+
+static const char HOW[] = "A stand (101), \"final 28R 8\", \"radial 200 6 1500\", or coordinates.";
+
+/* The altitude and speed that were typed; the others are worked out. */
+static void given(sbx_acdef *d, amount *v, int *n)
+{
+    double x;
+    d->have_alt = take(v, n, 'f', &x);
+    if (d->have_alt)
+        d->alt_ft = x;
+    d->have_speed = take(v, n, 'k', &x);
+    if (d->have_speed)
+        d->speed_kt = x;
+}
+
+int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, size_t cap)
+{
+    char z[AED_CELL], first[SBX_NAME_MAX + 1], *rest;
+    amount v[8];
+    size_t k = 0;
+    int n, end = 0;
+    double a = 0.0, b = 0.0;
+    if (tidy(text, z, sizeof z, 0) != 0 || z[0] == '\0')
+        return refuse(why, cap, HOW, NULL, NULL);
+    while (z[k] && z[k] != ' ')
+        k++;
+    rest = z + k;
+    while (*rest == ' ')
+        rest++;
+    if (k < sizeof first) {
+        memcpy(first, z, k);
+        first[k] = '\0';
+    } else {
+        first[0] = '\0';
+    }
+    if ((same(first, "stand") || same(first, "parking") || same(first, "gate")) && *rest)
+        put(first, sizeof first, rest, NULL, NULL), rest = z + strlen(z);
+    else if (same(first, "final")) {
+        k = 0;
+        while (rest[k] && rest[k] != ' ')
+            k++;
+        if (k == 0 || k >= sizeof first)
+            return refuse(why, cap, HOW, NULL, NULL);
+        memcpy(first, rest, k);
+        first[k] = '\0';
+        rest += k;
+        goto final;
+    } else if (same(first, "radial")) {
+        n = amounts(rest, v, 8);
+        if (n < 2 || !take(v, &n, 'd', &a) || !take(v, &n, 'n', &b))
+            return refuse(why, cap, HOW, NULL, NULL);
+        if (!(a >= 0.0 && a <= 360.0) || !(b > 0.0 && b <= 250.0))
+            return refuse(why, cap, "A magnetic bearing up to 360 and a distance up to 250 nm.", NULL, NULL);
+        given(d, v, &n);
+        if (n > 0)
+            return refuse(why, cap, HOW, NULL, NULL);
+        d->at = SBX_AT_RADIAL;
+        d->at_name[0] = '\0';
+        d->at_bearing = a;
+        d->at_nm = b;
+        d->resolved = 0;
+        if (e->apt != NULL && !d->have_alt) {
+            int hs = d->have_speed;
+            double kt = d->speed_kt;
+            if (sbx_place_radial(d, e->apt, a, b, e->apt->pattern_ft, why, cap) != 0)
+                return -1;
+            d->have_alt = 1;
+            d->have_speed = hs;
+            if (hs)
+                d->speed_kt = kt;
+        }
+        return 0;
+    }
+    if (*rest == '\0' && first[0]) {
+        int s = e->apt != NULL ? sbx_apt_find(e->apt, SBX_PARKING, first, NULL) : -1;
+        if (s < 0 && (e->apt != NULL || !sbx_name_ok(SBX_PARKING, first, 0)))
+            return e->apt != NULL ? refuse(why, cap, "There is no stand ", first, " at this airport.")
+                                  : refuse(why, cap, HOW, NULL, NULL);
+        d->at = SBX_AT_PARKING;
+        put(d->at_name, sizeof d->at_name, s >= 0 ? e->apt->s[s].name : first, NULL, NULL);
+        d->have_alt = d->have_speed = d->resolved = 0;
+        d->at_nm = d->at_bearing = 0.0;
+        return 0;
+    }
+    {
+        /* coordinates, then altitude, speed and heading */
+        sbx_pt p;
+        size_t cut = strlen(z), i, spaces = 0;
+        for (i = 0; z[i]; i++) /* the longest beginning that is a place: at most four words */
+            if (z[i] == ' ' && z[i + 1u] != ' ' && ++spaces > 4u)
+                break;
+        cut = i;
+        while (cut > 0) {
+            char c = z[cut];
+            z[cut] = '\0';
+            i = (size_t)(ape_parse_pt(z, &p) == 0);
+            z[cut] = c;
+            if (i)
+                break;
+            do
+                cut--;
+            while (cut > 0 && z[cut] != ' ');
+        }
+        if (cut > 0) {
+            n = amounts(z + cut, v, 8);
+            if (n < 0)
+                return refuse(why, cap, HOW, NULL, NULL);
+            d->at = SBX_AT_POSITION;
+            d->at_name[0] = '\0';
+            d->at_nm = d->at_bearing = 0.0;
+            d->have_alt = d->have_speed = 0;
+            d->pos = p;
+            d->resolved = 1;
+            if (take(v, &n, 'f', &a))
+                d->alt_ft = a;
+            else
+                d->alt_ft = e->apt != NULL ? e->apt->field_ft : 0.0;
+            d->speed_kt = take(v, &n, 'k', &a) ? a : 0.0;
+            if (take(v, &n, 'd', &a)) {
+                if (!(a >= 0.0 && a <= 360.0))
+                    return refuse(why, cap, "A heading is 0 to 360.", NULL, NULL);
+                d->heading = a > 0.0 ? a : 360.0;
+            }
+            return n == 0 ? 0 : refuse(why, cap, HOW, NULL, NULL);
+        }
+    }
+    if (e->apt == NULL || sbx_apt_find(e->apt, SBX_RUNWAY, first, &end) < 0)
+        return refuse(why, cap, HOW, NULL, NULL);
+final:
+    n = amounts(rest, v, 8);
+    if (n < 1 || !take(v, &n, 'n', &b))
+        return refuse(why, cap, HOW, NULL, NULL);
+    if (!(b >= 0.1 && b <= 100.0))
+        return refuse(why, cap, "A distance from 0.1 to 100 nm.", NULL, NULL);
+    given(d, v, &n);
+    if (n > 0)
+        return refuse(why, cap, HOW, NULL, NULL);
+    {
+        int s = e->apt != NULL ? sbx_apt_find(e->apt, SBX_RUNWAY, first, &end) : -1;
+        if (s < 0 && (e->apt != NULL || !sbx_name_ok(SBX_RUNWAY, first, 0)))
+            return refuse(why, cap, "There is no runway ", first, " at this airport.");
+        d->at = SBX_AT_FINAL;
+        put(d->at_name, sizeof d->at_name, s < 0 ? first : end ? e->apt->s[s].name2 : e->apt->s[s].name, NULL, NULL);
+        d->at_nm = b;
+        d->at_bearing = 0.0;
+        d->resolved = 0;
+    }
+    return 0;
+}
+
+/* Commands with ';' between, as they are typed anywhere else. */
+static void put_commands(const sbx_acdef *d, char *out, size_t cap)
+{
+    gm_str s;
+    size_t i;
+    gm_str_init(&s, out, cap);
+    for (i = 0; i < d->ncmd; i++) {
+        if (i > 0)
+            gm_str_puts(&s, "; ");
+        gm_str_puts(&s, d->cmd[i]);
+    }
+}
+
+static const char *rules_name(char r) { return r == 'I' ? "IFR" : r == 'V' ? "VFR" : r == 'D' ? "DVFR" : r == 'S' ? "SVFR" : ""; }
+static const char *engine_name(char c) { return c == 'J' ? "Jet" : c == 'T' ? "Turboprop" : c == 'P' ? "Piston" : c == 'H' ? "Helicopter" : ""; }
+
+void aed_get(const aed *e, size_t row, aed_col c, char *out, size_t cap)
+{
+    const sbx_air_entry *x = aed_row(e, row);
+    const sbx_acdef *d;
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    if (x == NULL)
+        return;
+    if (!x->is_ac) {
+        put(out, cap, or_empty(x->text), NULL, NULL);
+        return;
+    }
+    d = &x->ac;
+    switch (c) {
+    case AED_C_CALLSIGN: gm_str_puts(&s, d->callsign); break;
+    case AED_C_TYPE: gm_str_puts(&s, d->type); break;
+    case AED_C_PLACE: aed_put_place(d, out, cap); break;
+    case AED_C_RULES: gm_str_puts(&s, rules_name(d->rules)); break;
+    case AED_C_DEP: gm_str_puts(&s, d->dep); break;
+    case AED_C_ARR: gm_str_puts(&s, d->arr); break;
+    case AED_C_CRUISE:
+        if (d->cruise_ft >= 18000 && d->cruise_ft % 100 == 0) {
+            gm_str_puts(&s, "FL");
+            gm_str_u64(&s, (uint64_t)(d->cruise_ft / 100));
+        } else if (d->cruise_ft > 0) {
+            gm_str_i64(&s, d->cruise_ft);
+        }
+        break;
+    case AED_C_ROUTE: gm_str_puts(&s, d->route); break;
+    case AED_C_SQUAWK: gm_str_zpad(&s, (uint64_t)(d->squawk < 0 ? 0 : d->squawk), 4); break;
+    case AED_C_AFTER: aed_put_time(d->delay_s, out, cap); break;
+    case AED_C_DO: put_commands(d, out, cap); break;
+    case AED_C_REMARKS: gm_str_puts(&s, d->remarks); break;
+    case AED_C_XPDR: gm_str_puts(&s, d->mode == 'S' ? "Standby" : "Normal"); break;
+    case AED_C_ENGINE: gm_str_puts(&s, engine_name(d->engine)); break;
+    case AED_C_NOTE: gm_str_puts(&s, d->note); break;
+    default: break;
+    }
+}
+
+static int text_cell(const char *text, char *out, size_t cap, int caps, char *why, size_t wcap)
+{
+    char most[8];
+    gm_str s;
+    if (tidy(text, out, cap, caps) == 0) {
+        if (strchr(out, ':') == NULL)
+            return 0;
+        return refuse(why, wcap, "Without a colon: aircraft files have one between their fields.", NULL, NULL);
+    }
+    gm_str_init(&s, most, sizeof most);
+    gm_str_u64(&s, cap - 1u);
+    return refuse(why, wcap, "At most ", most, " characters.");
+}
+
+static int set_commands(sbx_acdef *d, const char *text, char *why, size_t cap)
+{
+    char one[SBX_LINE_MAX + 1], all[AED_CELL];
+    const char *p = all;
+    size_t n = 0;
+    if (tidy(text, all, sizeof all, 0) != 0)
+        return refuse(why, cap, "That is too long for one aircraft.", NULL, NULL);
+    while (d->ncmd > 0)
+        sbx_acdef_remove_cmd(d, d->ncmd - 1u);
+    while (p != NULL && *p) {
+        p = sbx_cmd_split(p, one, sizeof one);
+        if (one[0] == '\0')
+            continue;
+        if (++n > SBX_AIR_MAX_DO)
+            return refuse(why, cap, "At most 16 commands.", NULL, NULL);
+        if (sbx_acdef_add_cmd(d, one) != 0)
+            return refuse(why, cap, "Out of memory.", NULL, NULL);
+    }
+    return 0;
+}
+
+/* Is there a type of that name? Then its engine is known. */
+static void engine_of_type(sbx_acdef *d)
+{
+    const sbx_type *t = sbx_type_find(d->type);
+    if (t != NULL)
+        d->engine = t->engine;
+}
+
+static long callsign_at(const aed *e, const char *callsign, size_t except)
+{
+    size_t i;
+    for (i = 0; i < e->d.n; i++)
+        if (i != except && e->d.e[i].is_ac && same(e->d.e[i].ac.callsign, callsign))
+            return (long)i;
+    return -1;
+}
+
+static int callsign_ok(const char *z)
+{
+    size_t n = strlen(z), i;
+    for (i = 0; i < n; i++)
+        if (!is_alnum(z[i]) && z[i] != '-' && z[i] != '_')
+            return 0;
+    return n >= 2 && n <= SBX_CALLSIGN_MAX;
+}
+
+/* A cell's text into the definition. 0, or -1 and why; d may be half changed then. */
+static int cell(const aed *e, size_t entry, aed_col c, const char *text, sbx_acdef *d, char *why, size_t cap)
+{
+    char z[AED_CELL];
+    int v = 0;
+    size_t i;
+    switch (c) {
+    case AED_C_CALLSIGN:
+        if (tidy(text, z, sizeof z, 1) != 0 || !callsign_ok(z))
+            return refuse(why, cap, "2 to 10 letters and digits, as in EIN123.", NULL, NULL);
+        if (callsign_at(e, z, entry) >= 0)
+            return refuse(why, cap, "There is another ", z, " already.");
+        put(d->callsign, sizeof d->callsign, z, NULL, NULL);
+        return 0;
+    case AED_C_TYPE:
+        if (tidy(text, z, SBX_TYPE_MAX + 1u, 1) != 0 || strlen(z) < 2)
+            return refuse(why, cap, "An aircraft type, as in A320, H/B763 or C172/G.", NULL, NULL);
+        for (i = 0; z[i]; i++)
+            if (!is_alnum(z[i]) && z[i] != '/' && z[i] != '-')
+                return refuse(why, cap, "An aircraft type, as in A320, H/B763 or C172/G.", NULL, NULL);
+        put(d->type, sizeof d->type, z, NULL, NULL);
+        engine_of_type(d);
+        return 0;
+    case AED_C_PLACE: return aed_parse_place(e, text, d, why, cap);
+    case AED_C_RULES:
+        if (tidy(text, z, sizeof z, 1) != 0 || (!same(z, "IFR") && !same(z, "VFR") && !same(z, "DVFR") &&
+                                                !same(z, "SVFR") && (strlen(z) != 1 || strchr("IVDS", z[0]) == NULL)))
+            return refuse(why, cap, "IFR or VFR (or SVFR, DVFR).", NULL, NULL);
+        d->rules = z[0];
+        return 0;
+    case AED_C_DEP:
+    case AED_C_ARR:
+        if (tidy(text, z, 5, 1) != 0)
+            return refuse(why, cap, "An airport's code, as in EIDW.", NULL, NULL);
+        for (i = 0; z[i]; i++)
+            if (!is_alnum(z[i]))
+                return refuse(why, cap, "An airport's code, as in EIDW.", NULL, NULL);
+        put(c == AED_C_DEP ? d->dep : d->arr, sizeof d->dep, z, NULL, NULL);
+        return 0;
+    case AED_C_CRUISE: {
+        const char *p = z;
+        int hundreds = 0;
+        if (tidy(text, z, 16, 1) != 0)
+            return refuse(why, cap, "Feet or a flight level: 4500, FL340.", NULL, NULL);
+        if (z[0] == '\0') {
+            d->cruise_ft = 0;
+            return 0;
+        }
+        if (p[0] == 'F' && p[1] == 'L') {
+            p += 2;
+            hundreds = 1;
+        } else if (p[0] == 'A' || p[0] == 'F') {
+            p++;
+            hundreds = 1;
+        }
+        while (*p == ' ')
+            p++;
+        if (slice_to_int(slice_cstr(p), 0, 60000, &v) != 0 || ((hundreds || strlen(p) <= 3) && v > 600))
+            return refuse(why, cap, "Feet or a flight level: 4500, FL340.", NULL, NULL);
+        d->cruise_ft = hundreds || strlen(p) <= 3 ? 100 * v : v;
+        return 0;
+    }
+    case AED_C_ROUTE: return text_cell(text, d->route, sizeof d->route, 1, why, cap);
+    case AED_C_REMARKS: return text_cell(text, d->remarks, sizeof d->remarks, 0, why, cap);
+    case AED_C_SQUAWK:
+        if (tidy(text, z, sizeof z, 0) != 0 || strlen(z) != 4 || strspn(z, "01234567") != 4 ||
+            slice_to_int(slice_cstr(z), 0, 7777, &v) != 0)
+            return refuse(why, cap, "Four digits from 0 to 7, as in 2000.", NULL, NULL);
+        d->squawk = v;
+        return 0;
+    case AED_C_AFTER:
+        if (aed_parse_time(text, &v) != 0)
+            return refuse(why, cap, "Minutes and seconds after the start: 2:00, or 2 min.", NULL, NULL);
+        d->delay_s = v;
+        return 0;
+    case AED_C_DO: return set_commands(d, text, why, cap);
+    case AED_C_XPDR:
+        if (tidy(text, z, sizeof z, 1) != 0 || (!same(z, "N") && !same(z, "NORMAL") && !same(z, "ON") &&
+                                                !same(z, "S") && !same(z, "STANDBY") && !same(z, "SBY")))
+            return refuse(why, cap, "Normal or standby.", NULL, NULL);
+        d->mode = z[0] == 'S' ? 'S' : 'N';
+        return 0;
+    case AED_C_ENGINE:
+        if (tidy(text, z, sizeof z, 1) != 0 || z[0] == '\0' || strchr("PTJH", z[0]) == NULL)
+            return refuse(why, cap, "Piston, turboprop, jet or helicopter.", NULL, NULL);
+        d->engine = z[0];
+        return 0;
+    case AED_C_NOTE: return text_cell(text, d->note, sizeof d->note, 0, why, cap);
+    default: return -1;
+    }
+}
+
+int aed_test(const aed *e, size_t row, aed_col c, const char *text, char *why, size_t cap)
+{
+    const sbx_air_entry *x = aed_row(e, row);
+    sbx_acdef d;
+    int rc;
+    if (x == NULL)
+        return refuse(why, cap, "It is not there any more.", NULL, NULL);
+    if (!x->is_ac)
+        return 0;
+    if (sbx_acdef_copy(&d, &x->ac) != 0)
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    rc = cell(e, e->view[row], c, text, &d, why, cap);
+    sbx_acdef_free(&d);
+    return rc;
+}
+
+/* An entry gets a new definition (moved in). */
+static void put_def(aed *e, size_t entry, sbx_acdef *d)
+{
+    sbx_acdef_free(&e->d.e[entry].ac);
+    e->d.e[entry].ac = *d;
+    memset(d, 0, sizeof *d);
+}
+
+static const char *change_label(aed_col c, size_t n, char *z, size_t cap)
+{
+    static const char *const what[AED_COLS] = {
+        "a callsign", "a type", "a place", "the flight rules", "a departure", "a destination", "a cruise altitude",
+        "a route", "a squawk", "a time", "first commands", "remarks", "a transponder", "an engine", "a note"};
+    gm_str s;
+    gm_str_init(&s, z, cap);
+    gm_str_puts(&s, "change ");
+    gm_str_puts(&s, what[c]);
+    if (n > 1) {
+        gm_str_puts(&s, " in ");
+        gm_str_u64(&s, n);
+        gm_str_puts(&s, " rows");
+    }
+    return z;
+}
+
+static int set_text(aed *e, size_t entry, const char *text)
+{
+    char *z = dup(text);
+    if (z == NULL)
+        return -1;
+    free(e->d.e[entry].text);
+    e->d.e[entry].text = z;
+    return 0;
+}
+
+int aed_set(aed *e, size_t row, aed_col c, const char *text, char *why, size_t cap)
+{
+    const sbx_air_entry *x = aed_row(e, row);
+    char label[AED_LABEL];
+    sbx_acdef d;
+    if (x == NULL)
+        return refuse(why, cap, "It is not there any more.", NULL, NULL);
+    if (!x->is_ac) {
+        char z[AED_CELL];
+        if (tidy(text, z, sizeof z, 0) != 0)
+            return refuse(why, cap, "That is too long.", NULL, NULL);
+        if (begin(e, "change a heading", 0) != 0)
+            return refuse(why, cap, "Out of memory.", NULL, NULL);
+        if (set_text(e, e->view[row], z) != 0) {
+            give_up(e);
+            return refuse(why, cap, "Out of memory.", NULL, NULL);
+        }
+        done(e);
+        return 0;
+    }
+    if (sbx_acdef_copy(&d, &x->ac) != 0)
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    if (cell(e, e->view[row], c, text, &d, why, cap) != 0 ||
+        begin(e, change_label(c, 1, label, sizeof label), 0) != 0) {
+        sbx_acdef_free(&d);
+        return -1;
+    }
+    put_def(e, e->view[row], &d);
+    done(e);
+    return 0;
+}
+
+/* The entries a command is for: those chosen, in the order of the view, or
+ * the current one. malloc'd; aircraft only unless all. */
+static size_t *targets(const aed *e, int all, size_t *n)
+{
+    size_t *v = malloc((e->nview + 1u) * sizeof *v), i;
+    *n = 0;
+    if (v == NULL)
+        return NULL;
+    if (e->nmark == 0) {
+        if (e->cur < e->nview && (all || e->d.e[e->view[e->cur]].is_ac))
+            v[(*n)++] = e->view[e->cur];
+        return v;
+    }
+    for (i = 0; i < e->nview; i++)
+        if (e->mark[e->view[i]] && (all || e->d.e[e->view[i]].is_ac))
+            v[(*n)++] = e->view[i];
+    return v;
+}
+
+int aed_set_marked(aed *e, aed_col c, const char *text, char *why, size_t cap)
+{
+    char label[AED_LABEL];
+    size_t n, i;
+    size_t *v = targets(e, 0, &n);
+    sbx_acdef d;
+    if (v == NULL || n == 0) {
+        free(v);
+        return refuse(why, cap, "Choose aircraft first.", NULL, NULL);
+    }
+    if (c == AED_C_CALLSIGN && n > 1) {
+        free(v);
+        return refuse(why, cap, "Two aircraft cannot have one callsign.", NULL, NULL);
+    }
+    if (begin(e, change_label(c, n, label, sizeof label), 0) != 0) {
+        free(v);
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    }
+    for (i = 0; i < n; i++) {
+        if (sbx_acdef_copy(&d, &e->d.e[v[i]].ac) != 0)
+            break;
+        if (cell(e, v[i], c, text, &d, why, cap) != 0) {
+            sbx_acdef_free(&d);
+            break;
+        }
+        put_def(e, v[i], &d);
+    }
+    free(v);
+    if (i < n) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return (int)n;
+}
+
+int aed_clear(aed *e, aed_col c)
+{
+    switch (c) {
+    case AED_C_CALLSIGN:
+    case AED_C_TYPE:
+    case AED_C_PLACE:
+    case AED_C_RULES:
+    case AED_C_ENGINE: return -1; /* they have to be something */
+    case AED_C_SQUAWK: return aed_set_marked(e, c, "0000", NULL, 0);
+    case AED_C_XPDR: return aed_set_marked(e, c, "S", NULL, 0);
+    default: return aed_set_marked(e, c, "", NULL, 0);
+    }
+}
+
+int aed_fill_down(aed *e, aed_col c, char *why, size_t cap)
+{
+    char label[AED_LABEL], text[AED_CELL], last[AED_CELL];
+    size_t n, i;
+    size_t *v = targets(e, 0, &n);
+    int gap = 0;
+    if (v == NULL || n < 2) {
+        free(v);
+        return refuse(why, cap, "Choose the rows to fill, the first one with what they get.", NULL, NULL);
+    }
+    if (begin(e, change_label(c, n, label, sizeof label), 0) != 0) {
+        free(v);
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    }
+    aed_get(e, aed_row_of(e, v[0]), c, text, sizeof text);
+    put(last, sizeof last, text, NULL, NULL);
+    if (c == AED_C_AFTER && n > 2)
+        gap = e->d.e[v[1]].ac.delay_s - e->d.e[v[0]].ac.delay_s;
+    /* what is to be filled does not stand in the way */
+    if (c == AED_C_PLACE && e->d.e[v[0]].ac.at == SBX_AT_PARKING)
+        for (i = 1; i < n; i++)
+            if (e->d.e[v[i]].ac.at == SBX_AT_PARKING)
+                e->d.e[v[i]].ac.at_name[0] = '\0';
+    for (i = 1; i < n; i++) {
+        sbx_acdef d;
+        if (c == AED_C_CALLSIGN) {
+            char next[SBX_CALLSIGN_MAX + 1];
+            e->d.e[v[i]].ac.callsign[0] = '\0';
+            aed_next_callsign(e, last, next);
+            put(text, sizeof text, next, NULL, NULL);
+            put(last, sizeof last, next, NULL, NULL);
+        } else if (c == AED_C_PLACE && e->d.e[v[0]].ac.at == SBX_AT_PARKING) {
+            char next[SBX_NAME_MAX + 1];
+            aed_next_stand(e, last, e->d.e[v[i]].ac.type, next);
+            if (next[0] == '\0') {
+                refuse(why, cap, "There are not enough free stands.", NULL, NULL);
+                break;
+            }
+            put(text, sizeof text, next, NULL, NULL);
+            put(last, sizeof last, next, NULL, NULL);
+        } else if (gap != 0) {
+            int t = e->d.e[v[0]].ac.delay_s + gap * (int)i;
+            aed_put_time(t < 0 ? 0 : t > 86399 ? 86399 : t, text, sizeof text);
+        }
+        if (sbx_acdef_copy(&d, &e->d.e[v[i]].ac) != 0)
+            break;
+        if (cell(e, v[i], c, text, &d, why, cap) != 0) {
+            sbx_acdef_free(&d);
+            break;
+        }
+        put_def(e, v[i], &d);
+    }
+    free(v);
+    if (i < n) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return (int)n - 1;
+}
+
+/* ---- names -------------------------------------------------------------------------------------------- */
+
+static int callsign_free(const aed *e, const sbx_air *also, const char *z)
+{
+    size_t i;
+    if (callsign_at(e, z, NONE) >= 0)
+        return 0;
+    for (i = 0; also != NULL && i < also->n; i++)
+        if (also->e[i].is_ac && same(also->e[i].ac.callsign, z))
+            return 0;
+    return 1;
+}
+
+void aed_next_callsign(const aed *e, const char *like, char out[SBX_CALLSIGN_MAX + 1])
+{
+    char z[SBX_CALLSIGN_MAX + 1], tail[SBX_CALLSIGN_MAX + 1];
+    size_t n, d, t;
+    uint64_t v = 0, i;
+    if (tidy(like, z, sizeof z, 1) != 0 || z[0] == '\0')
+        put(z, sizeof z, e->apt != NULL && e->apt->registration[0] ? e->apt->registration : "N", "100", NULL);
+    out[0] = '\0'; /* now: out may be like */
+    if (callsign_ok(z) && callsign_free(e, NULL, z)) {
+        put(out, SBX_CALLSIGN_MAX + 1u, z, NULL, NULL);
+        return;
+    }
+    n = strlen(z);
+    t = n;
+    while (t > 0 && !is_digit(z[t - 1u])) /* "N123AB": the number is in the middle */
+        t--;
+    d = t;
+    while (d > 0 && is_digit(z[d - 1u]) && t - d < 6u)
+        d--;
+    if (d == t) { /* no number: one behind it */
+        t = d = n;
+    }
+    put(tail, sizeof tail, z + t, NULL, NULL);
+    if (t > d)
+        (void)slice_to_u64(slice_make(z + d, t - d), 10, &v);
+    z[d] = '\0';
+    for (i = 1; i < 100000u; i++) {
+        char w[SBX_CALLSIGN_MAX + 8];
+        gm_str s;
+        gm_str_init(&s, w, sizeof w);
+        gm_str_puts(&s, z);
+        gm_str_zpad(&s, v + i, (int)(t - d));
+        gm_str_puts(&s, tail);
+        if (s.n > SBX_CALLSIGN_MAX) { /* no room for the number */
+            if (tail[0])
+                tail[0] = '\0';
+            else if (d > 0)
+                z[--d] = '\0';
+            v = 0;
+            continue;
+        }
+        if (callsign_ok(w) && callsign_free(e, NULL, w)) {
+            put(out, SBX_CALLSIGN_MAX + 1u, w, NULL, NULL);
+            return;
+        }
+    }
+}
+
+static int stand_taken(const aed *e, const char *stand)
+{
+    size_t i;
+    for (i = 0; i < e->d.n; i++)
+        if (e->d.e[i].is_ac && e->d.e[i].ac.at == SBX_AT_PARKING && same(e->d.e[i].ac.at_name, stand))
+            return 1;
+    return 0;
+}
+
+void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1])
+{
+    size_t i, n;
+    int from = -1, pass;
+    const sbx_type *t = type != NULL ? sbx_type_find(type) : NULL;
+    out[0] = '\0';
+    if (e->apt == NULL)
+        return;
+    n = e->apt->ns;
+    if (after != NULL && after[0])
+        from = sbx_apt_find(e->apt, SBX_PARKING, after, NULL);
+    /* one that fits, then any */
+    for (pass = 0; pass < 2; pass++)
+        for (i = 1; i <= n; i++) {
+            const sbx_surface *s = &e->apt->s[((size_t)(from + 1) + i - 1u) % n];
+            if (s->kind != SBX_PARKING || stand_taken(e, s->name))
+                continue;
+            if (pass == 0 && t != NULL &&
+                ((s->size != 0 && s->size < sbx_type_size(t)) || (s->use == SBX_USE_HELICOPTER) != (t->engine == 'H') ||
+                 (s->use == SBX_USE_AIRLINE && t->weight == 'S') || (s->use == SBX_USE_GA && t->weight != 'S' && t->weight != 'M')))
+                continue;
+            put(out, SBX_NAME_MAX + 1u, s->name, NULL, NULL);
+            return;
+        }
+}
+
+/* ---- rows ------------------------------------------------------------------------------------------------ */
+
+/* Behind which entry new ones go: the last one chosen, or the current one. */
+static size_t below(const aed *e)
+{
+    size_t i;
+    if (e->nmark > 0)
+        for (i = e->d.n; i > 0; i--)
+            if (e->mark[i - 1u])
+                return i;
+    return e->cur < e->nview ? e->view[e->cur] + 1u : e->d.n;
+}
+
+/* Entries (copied) go in at `at` and are chosen; the first is current. */
+static int add_entries(aed *e, size_t at, const sbx_air_entry *v, size_t n)
+{
+    unsigned *id = malloc((n + 1u) * sizeof *id), *order = view_ids(e);
+    size_t i, shown = e->nview;
+    int rc = -1;
+    if (id == NULL || order == NULL || e->d.n + n > SBX_AIR_MAX_ENTRIES)
+        goto out;
+    for (i = 0; i < n; i++)
+        id[i] = e->next_id++;
+    if (splice(e, at, 0, v, id, n) != 0)
+        goto out;
+    view_again(e, order, shown);
+    marks_none(e);
+    if (n > 1)
+        for (i = 0; i < n; i++)
+            mark_one(e, at + i, 1);
+    clamp(e, id[0], e->cur);
+    e->anchor = id[0];
+    rc = 0;
+out:
+    free(id);
+    free(order);
+    return rc;
+}
+
+int aed_insert(aed *e, const sbx_acdef *d, const char *label)
+{
+    sbx_air_entry x;
+    memset(&x, 0, sizeof x);
+    x.is_ac = 1;
+    x.ac = *d; /* borrowed: add_entries copies */
+    if (begin(e, label, 0) != 0)
+        return -1;
+    if (add_entries(e, below(e), &x, 1) != 0) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return 0;
+}
+
+int aed_new(aed *e)
+{
+    sbx_acdef d;
+    const sbx_acdef *was = aed_current(e);
+    char why[AED_WHY], name[SBX_NAME_MAX + 1];
+    size_t i;
+    int rc;
+    if (was == NULL) /* on a heading: like the last aircraft before it */
+        for (i = below(e); i > 0 && was == NULL; i--)
+            if (e->d.e[i - 1u].is_ac)
+                was = &e->d.e[i - 1u].ac;
+    sbx_acdef_init(&d);
+    if (was != NULL) {
+        memcpy(d.type, was->type, sizeof d.type);
+        d.engine = was->engine;
+        d.rules = was->rules;
+    }
+    aed_next_callsign(e, was != NULL ? was->callsign : "", d.callsign);
+    put(d.dep, 5, e->head.airport, NULL, NULL);
+    d.squawk = aed_vfr_code(e);
+    aed_next_stand(e, was != NULL && was->at == SBX_AT_PARKING ? was->at_name : "", d.type, name);
+    if (name[0] && e->apt != NULL)
+        (void)sbx_place_parking(&d, e->apt, name, why, sizeof why);
+    else if (e->apt != NULL && sbx_apt_centre(e->apt, &d.pos) == 0)
+        d.alt_ft = e->apt->field_ft;
+    rc = aed_insert(e, &d, "add an aircraft");
+    sbx_acdef_free(&d);
+    return rc;
+}
+
+int aed_new_heading(aed *e, const char *text)
+{
+    sbx_air_entry x;
+    char z[AED_CELL];
+    if (tidy(text, z, sizeof z, 0) != 0)
+        return -1;
+    memset(&x, 0, sizeof x);
+    x.text = z;
+    if (e->sort >= 0)
+        aed_sort(e, -1, 0); /* headings have their place only in the file's order */
+    if (begin(e, "add a heading", 0) != 0)
+        return -1;
+    if (add_entries(e, below(e), &x, 1) != 0) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return 0;
+}
+
+int aed_duplicate(aed *e)
+{
+    size_t n, i, last = 0;
+    size_t *v = targets(e, 1, &n);
+    sbx_air_entry *w;
+    char label[AED_LABEL];
+    gm_str s;
+    int rc = -1;
+    if (v == NULL || n == 0 || (w = calloc(n, sizeof *w)) == NULL) {
+        free(v);
+        return -1;
+    }
+    gm_str_init(&s, label, sizeof label);
+    gm_str_puts(&s, "duplicate ");
+    gm_str_u64(&s, n);
+    gm_str_puts(&s, n == 1 ? " row" : " rows");
+    if (begin(e, label, 0) != 0)
+        goto out;
+    for (i = 0; i < n; i++) {
+        if (ent_copy(&w[i], &e->d.e[v[i]]) != 0) {
+            give_up(e);
+            goto out;
+        }
+        last = v[i] >= last ? v[i] + 1u : last;
+    }
+    /* one by one, so that each name and stand is taken for the next */
+    marks_none(e);
+    for (i = 0; i < n; i++) {
+        if (w[i].is_ac) {
+            char stand[SBX_NAME_MAX + 1];
+            aed_next_callsign(e, w[i].ac.callsign, w[i].ac.callsign);
+            if (w[i].ac.at == SBX_AT_PARKING) {
+                aed_next_stand(e, w[i].ac.at_name, w[i].ac.type, stand);
+                if (stand[0])
+                    put(w[i].ac.at_name, sizeof w[i].ac.at_name, stand, NULL, NULL);
+            }
+        }
+        if (add_entries(e, last + i, &w[i], 1) != 0) {
+            give_up(e);
+            goto out;
+        }
+    }
+    marks_none(e);
+    for (i = 0; n > 1 && i < n; i++)
+        mark_one(e, last + i, 1);
+    done(e);
+    rc = 0;
+out:
+    ents_free(w, n);
+    free(v);
+    return rc;
+}
+
+int aed_delete(aed *e)
+{
+    size_t n, i, row = e->nview;
+    size_t *v = targets(e, 1, &n);
+    unsigned char *gone;
+    unsigned *order, after = 0;
+    size_t shown = e->nview;
+    char label[AED_LABEL];
+    gm_str s;
+    if (v == NULL || n == 0) {
+        free(v);
+        return -1;
+    }
+    gm_str_init(&s, label, sizeof label);
+    if (n == 1) {
+        gm_str_puts(&s, "delete ");
+        gm_str_puts(&s, e->d.e[v[0]].is_ac ? e->d.e[v[0]].ac.callsign : "a heading");
+    } else {
+        gm_str_puts(&s, "delete ");
+        gm_str_u64(&s, n);
+        gm_str_puts(&s, " rows");
+    }
+    gone = calloc(e->d.n + 1u, 1);
+    order = view_ids(e);
+    if (gone == NULL || order == NULL || begin(e, label, 0) != 0) {
+        free(gone);
+        free(order);
+        free(v);
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        size_t r = aed_row_of(e, v[i]);
+        gone[v[i]] = 1;
+        row = r < row ? r : row;
+    }
+    /* the cursor goes to the row that comes to where the first one was */
+    for (i = row; i < e->nview && after == 0; i++)
+        if (!gone[e->view[i]])
+            after = e->id[e->view[i]];
+    marks_none(e);
+    for (i = e->d.n; i > 0; i--)
+        if (gone[i - 1u])
+            (void)splice(e, i - 1u, 1, NULL, NULL, 0);
+    view_again(e, order, shown);
+    clamp(e, after, row);
+    e->anchor = cur_id(e);
+    free(gone);
+    free(order);
+    free(v);
+    done(e);
+    return 0;
+}
+
+/* An entry moves in the file, with its id and mark. */
+static int move_entry(aed *e, size_t from, size_t to)
+{
+    unsigned id = e->id[from];
+    unsigned char m = e->mark[from];
+    if (sbx_air_move(&e->d, from, to) != 0)
+        return -1;
+    if (from < to) {
+        memmove(e->id + from, e->id + from + 1u, (to - from) * sizeof *e->id);
+        memmove(e->mark + from, e->mark + from + 1u, to - from);
+    } else {
+        memmove(e->id + to + 1u, e->id + to, (from - to) * sizeof *e->id);
+        memmove(e->mark + to + 1u, e->mark + to, from - to);
+    }
+    e->id[to] = id;
+    e->mark[to] = m;
+    return 0;
+}
+
+int aed_move(aed *e, int down)
+{
+    size_t n, i;
+    size_t *v;
+    unsigned id = cur_id(e);
+    if (e->sort >= 0) /* a sorted view shows no order to move in */
+        return -1;
+    v = targets(e, 1, &n);
+    if (v == NULL || n == 0 || (down ? v[n - 1u] + 1u >= e->d.n : v[0] == 0) ||
+        begin(e, n == 1 ? "move a row" : "move rows", 0) != 0) {
+        free(v);
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        size_t from = down ? v[n - 1u - i] : v[i];
+        if (move_entry(e, from, down ? from + 1u : from - 1u) != 0) {
+            give_up(e);
+            free(v);
+            return -1;
+        }
+    }
+    free(v);
+    view_again(e, NULL, 0);
+    clamp(e, id, e->cur);
+    done(e);
+    return 0;
+}
+
+int aed_move_to(aed *e, size_t row, size_t before)
+{
+    size_t to;
+    if (e->sort >= 0 || row >= e->nview || before > e->nview || before == row || before == row + 1u)
+        return -1;
+    to = before > row ? before - 1u : before;
+    if (begin(e, "move a row", 0) != 0)
+        return -1;
+    if (move_entry(e, row, to) != 0) {
+        give_up(e);
+        return -1;
+    }
+    view_again(e, NULL, 0);
+    e->cur = to;
+    e->anchor = cur_id(e);
+    done(e);
+    return 0;
+}
+
+int aed_sort_apply(aed *e)
+{
+    unsigned *order;
+    size_t i, k, n = e->nview, to = 0;
+    unsigned id = cur_id(e);
+    if (e->sort < 0 || (order = view_ids(e)) == NULL)
+        return -1;
+    if (begin(e, "sort the rows", 0) != 0) {
+        free(order);
+        return -1;
+    }
+    /* headings stay in front, where they said something about the whole */
+    for (i = 0; i < e->d.n; i++)
+        if (!e->d.e[i].is_ac) {
+            if (i != to && move_entry(e, i, to) != 0)
+                break;
+            to++;
+        }
+    for (k = 0; k < n; k++) {
+        for (i = to; i < e->d.n && e->id[i] != order[k]; i++)
+            ;
+        if (i < e->d.n && (i == to || move_entry(e, i, to) == 0))
+            to++;
+    }
+    free(order);
+    e->sort = -1;
+    view_again(e, NULL, 0);
+    clamp(e, id, 0);
+    done(e);
+    return 0;
+}
+
+int aed_copy(aed *e, buf *out)
+{
+    size_t n, i, start = out->len;
+    size_t *v;
+    if (e->nmark == 0) { /* a cell */
+        char z[AED_CELL];
+        if (e->cur >= e->nview)
+            return -1;
+        aed_get(e, e->cur, (aed_col)e->col, z, sizeof z);
+        buf_puts(out, z);
+        return out->err ? -1 : 0;
+    }
+    v = targets(e, 1, &n);
+    if (v == NULL)
+        return -1;
+    aed_update(e);
+    sbx_air_free(&e->clip);
+    sbx_air_init(&e->clip);
+    for (i = 0; i < n; i++) {
+        const sbx_air_entry *x = &e->d.e[v[i]];
+        sbx_air one;
+        if ((x->is_ac ? sbx_air_insert(&e->clip, e->clip.n, &x->ac)
+                      : sbx_air_insert_text(&e->clip, e->clip.n, or_empty(x->text))) != 0)
+            break;
+        /* row by row: one that has no place yet does not keep the others back */
+        sbx_air_init(&one);
+        one.e = &e->clip.e[e->clip.n - 1u];
+        one.n = one.cap = 1;
+        if (!x->is_ac || x->ac.resolved || x->ac.at == SBX_AT_POSITION)
+            (void)sbx_air_write(&one, out, NULL);
+    }
+    free(v);
+    free(e->clip_text);
+    e->clip_text = NULL;
+    if (out->err || i < n)
+        return -1;
+    e->clip_text = malloc(out->len - start + 1u);
+    if (e->clip_text != NULL) {
+        memcpy(e->clip_text, out->p + start, out->len - start);
+        e->clip_text[out->len - start] = '\0';
+    }
+    return 0;
+}
+
+/* The same text, whatever the line ends became on their way. */
+static int same_text(const char *a, slice b)
+{
+    size_t i = 0;
+    for (;; a++) {
+        while (*a == '\r')
+            a++;
+        while (i < b.n && b.p[i] == '\r')
+            i++;
+        if (*a == '\0' || i >= b.n)
+            break;
+        if (*a != b.p[i++])
+            return 0;
+    }
+    while (*a == '\n' || *a == '\r')
+        a++;
+    while (i < b.n && (b.p[i] == '\n' || b.p[i] == '\r'))
+        i++;
+    return *a == '\0' && i >= b.n;
+}
+
+/* Rows from a spreadsheet, or aircraft lines? *tabs: the first. */
+static int looks_like_rows(slice t, int *tabs)
+{
+    slice line;
+    *tabs = 0;
+    while (slice_next_line(&t, &line)) {
+        size_t i, colon = 0, tab = 0;
+        if (line.p[0] == ';')
+            continue;
+        if (line.p[0] == '{')
+            return 1;
+        for (i = 0; i < line.n; i++) {
+            colon += line.p[i] == ':';
+            tab += line.p[i] == '\t';
+        }
+        if (tab >= 13 && tab > colon) {
+            *tabs = 1;
+            return 1;
+        }
+        return colon >= 13;
+    }
+    return 0;
+}
+
+int aed_paste(aed *e, slice text, char *why, size_t cap)
+{
+    sbx_air got;
+    int tabs = 0, own;
+    size_t i, n = 0, at;
+    sbx_issues bad;
+    own = e->clip_text != NULL && e->clip.n > 0 && same_text(e->clip_text, text);
+    if (!own && !looks_like_rows(text, &tabs)) { /* for cells */
+        char *z;
+        int rc;
+        while (text.n > 0 && (text.p[text.n - 1u] == '\n' || text.p[text.n - 1u] == '\r'))
+            text.n--;
+        z = malloc(text.n + 1u);
+        if (z == NULL || text.n >= AED_CELL) {
+            free(z);
+            return refuse(why, cap, "That is no aircraft, and too long for a cell.", NULL, NULL);
+        }
+        memcpy(z, text.p, text.n);
+        z[text.n] = '\0';
+        if (e->nview == 0)
+            rc = refuse(why, cap, "That is no aircraft: lines of an aircraft file, or rows with tabs between.", NULL, NULL);
+        else if (e->nmark == 0)
+            rc = aed_set(e, e->cur, (aed_col)e->col, z, why, cap) == 0 ? 1 : -1;
+        else
+            rc = aed_set_marked(e, (aed_col)e->col, z, why, cap);
+        free(z);
+        return rc;
+    }
+    if (own) {
+        if (sbx_air_copy(&got, &e->clip) != 0)
+            return refuse(why, cap, "Out of memory.", NULL, NULL);
+    } else {
+        int rc;
+        buf b;
+        buf_init(&b, SBX_FILE_MAX);
+        buf_put(&b, text.p, text.n);
+        for (i = 0; tabs && i < b.len; i++) /* columns become fields */
+            if (b.p[i] == '\t')
+                b.p[i] = ':';
+        sbx_issues_init(&bad);
+        rc = b.err ? -1 : sbx_scenario_read(buf_slice(&b), &got, &bad, NULL);
+        buf_free(&b);
+        if (rc != 0 || got.n == 0) {
+            refuse(why, cap, bad.n > 0 ? bad.v[0].text : "That is no aircraft.", NULL, NULL);
+            sbx_issues_free(&bad);
+            if (rc == 0)
+                sbx_air_free(&got);
+            return -1;
+        }
+        sbx_issues_free(&bad);
+    }
+    /* callsigns that are there already, here or among the new ones, go on to a free one */
+    for (i = 0; i < got.n; i++) {
+        size_t k;
+        int twice = 0;
+        sbx_acdef *d = &got.e[i].ac;
+        if (!got.e[i].is_ac)
+            continue;
+        n++;
+        for (k = 0; k < i && !twice; k++)
+            twice = got.e[k].is_ac && same(got.e[k].ac.callsign, d->callsign);
+        if (!twice && callsign_at(e, d->callsign, NONE) < 0)
+            continue;
+        {
+            char like[SBX_CALLSIGN_MAX + 1], next[SBX_CALLSIGN_MAX + 1];
+            unsigned tries;
+            put(like, sizeof like, d->callsign, NULL, NULL);
+            for (tries = 0; tries < 1000u; tries++) {
+                int clash = 0;
+                aed_next_callsign(e, like, next);
+                for (k = 0; k < got.n && !clash; k++)
+                    clash = k != i && got.e[k].is_ac && same(got.e[k].ac.callsign, next);
+                if (!clash && next[0])
+                    break;
+                { /* on from that one */
+                    size_t m = strlen(next), c = m;
+                    uint64_t v = 0;
+                    gm_str s;
+                    while (c > 0 && is_digit(next[c - 1u]))
+                        c--;
+                    (void)slice_to_u64(slice_make(next + c, m - c), 10, &v);
+                    next[c] = '\0';
+                    gm_str_init(&s, like, sizeof like);
+                    gm_str_puts(&s, next);
+                    gm_str_zpad(&s, v + 1u, (int)(m - c));
+                }
+            }
+            put(d->callsign, sizeof d->callsign, next, NULL, NULL);
+        }
+    }
+    {
+        char label[AED_LABEL];
+        gm_str s;
+        gm_str_init(&s, label, sizeof label);
+        gm_str_puts(&s, "paste ");
+        gm_str_u64(&s, got.n);
+        gm_str_puts(&s, got.n == 1 ? " row" : " rows");
+        at = below(e);
+        if (begin(e, label, 0) != 0 || add_entries(e, at, got.e, got.n) != 0) {
+            give_up(e);
+            sbx_air_free(&got);
+            return refuse(why, cap, "That would be too many rows.", NULL, NULL);
+        }
+    }
+    n = got.n;
+    sbx_air_free(&got);
+    done(e);
+    return (int)n;
+}
+
+int aed_set_command(aed *e, size_t row, size_t i, const char *line, char *why, size_t cap)
+{
+    const sbx_acdef *was = aed_aircraft(e, row);
+    sbx_acdef d;
+    char z[SBX_LINE_MAX + 1], *all[SBX_AIR_MAX_DO];
+    size_t n = 0, k;
+    int bad = 0;
+    if (was == NULL || i > was->ncmd || sbx_acdef_copy(&d, was) != 0)
+        return refuse(why, cap, "It is not there any more.", NULL, NULL);
+    if (tidy(line, z, sizeof z, 0) != 0) {
+        sbx_acdef_free(&d);
+        return refuse(why, cap, "That is too long.", NULL, NULL);
+    }
+    if (i == was->ncmd && z[0] && was->ncmd >= SBX_AIR_MAX_DO) {
+        sbx_acdef_free(&d);
+        return refuse(why, cap, "At most 16 commands.", NULL, NULL);
+    }
+    for (k = 0; k < was->ncmd; k++)
+        all[n++] = was->cmd[k];
+    while (d.ncmd > 0)
+        sbx_acdef_remove_cmd(&d, d.ncmd - 1u);
+    for (k = 0; k < n; k++)
+        if (k != i)
+            bad |= sbx_acdef_add_cmd(&d, all[k]) != 0;
+        else if (z[0])
+            bad |= sbx_acdef_add_cmd(&d, z) != 0;
+    if (i == n && z[0])
+        bad |= sbx_acdef_add_cmd(&d, z) != 0;
+    if (bad || begin(e, "change first commands", 0) != 0) {
+        sbx_acdef_free(&d);
+        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    }
+    put_def(e, e->view[row], &d);
+    done(e);
+    return 0;
+}
+
+int aed_move_command(aed *e, size_t row, size_t i, int down)
+{
+    const sbx_acdef *d = aed_aircraft(e, row);
+    size_t j = down ? i + 1u : i - 1u;
+    char *t;
+    sbx_acdef *w;
+    if (d == NULL || i >= d->ncmd || (!down && i == 0) || j >= d->ncmd || begin(e, "change first commands", 0) != 0)
+        return -1;
+    w = &e->d.e[e->view[row]].ac;
+    t = w->cmd[i];
+    w->cmd[i] = w->cmd[j];
+    w->cmd[j] = t;
+    done(e);
+    return 0;
+}
+
+/* ---- places ------------------------------------------------------------------------------------------------- */
+
+int aed_place_stand(aed *e, const char *stand, char *why, size_t cap)
+{
+    size_t n, i;
+    size_t *v = targets(e, 0, &n);
+    char name[SBX_NAME_MAX + 1];
+    int s;
+    if (e->apt == NULL || (s = sbx_apt_find(e->apt, SBX_PARKING, stand, NULL)) < 0) {
+        free(v);
+        return refuse(why, cap, "There is no stand ", stand, " at this airport.");
+    }
+    if (v == NULL || n == 0 || begin(e, "change a place", 0) != 0) {
+        free(v);
+        return refuse(why, cap, "Choose aircraft first.", NULL, NULL);
+    }
+    put(name, sizeof name, e->apt->s[s].name, NULL, NULL);
+    for (i = 0; i < n; i++) /* they leave where they are first */
+        if (n > 1 && e->d.e[v[i]].ac.at == SBX_AT_PARKING)
+            e->d.e[v[i]].ac.at_name[0] = '\0';
+    for (i = 0; i < n; i++) {
+        sbx_acdef *d = &e->d.e[v[i]].ac;
+        if (i > 0) {
+            char next[SBX_NAME_MAX + 1];
+            aed_next_stand(e, name, d->type, next);
+            if (next[0] == '\0') {
+                refuse(why, cap, "There are not enough free stands.", NULL, NULL);
+                break;
+            }
+            put(name, sizeof name, next, NULL, NULL);
+        }
+        if (sbx_place_parking(d, e->apt, name, why, cap) != 0)
+            break;
+        d->have_alt = d->have_speed = 0;
+    }
+    free(v);
+    if (i < n) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return 0;
+}
+
+int aed_place_final(aed *e, const char *runway, double nm, char *why, size_t cap)
+{
+    size_t n, i;
+    size_t *v = targets(e, 0, &n);
+    if (e->apt == NULL || v == NULL || n == 0 || !(nm >= 0.1 && nm <= 100.0) || begin(e, "change a place", K_PLACE) != 0) {
+        free(v);
+        return refuse(why, cap, e->apt == NULL ? "This needs the airport." : "A distance from 0.1 to 100 nm.", NULL, NULL);
+    }
+    for (i = 0; i < n; i++) {
+        sbx_acdef *d = &e->d.e[v[i]].ac;
+        int alt = d->at == SBX_AT_FINAL && d->have_alt, kt = d->at == SBX_AT_FINAL && d->have_speed;
+        double a = d->alt_ft, s = d->speed_kt;
+        if (sbx_place_final(d, e->apt, runway, nm, why, cap) != 0)
+            break;
+        d->have_alt = alt; /* what was said about altitude and speed stays */
+        d->have_speed = kt;
+        d->alt_ft = alt ? a : d->alt_ft;
+        d->speed_kt = kt ? s : d->speed_kt;
+    }
+    free(v);
+    if (i < n) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return 0;
+}
+
+int aed_place_radial(aed *e, double bearing, double nm, double alt, char *why, size_t cap)
+{
+    size_t n, i;
+    size_t *v = targets(e, 0, &n);
+    if (e->apt == NULL || v == NULL || n == 0 || !(nm > 0.0 && nm <= 250.0) || !(bearing >= 0.0 && bearing <= 360.0) ||
+        begin(e, "change a place", K_PLACE) != 0) {
+        free(v);
+        return refuse(why, cap, e->apt == NULL ? "This needs the airport."
+                                               : "A magnetic bearing up to 360 and a distance up to 250 nm.", NULL, NULL);
+    }
+    for (i = 0; i < n; i++) {
+        sbx_acdef *d = &e->d.e[v[i]].ac;
+        int kt = d->at == SBX_AT_RADIAL && d->have_speed;
+        double s = d->speed_kt;
+        if (sbx_place_radial(d, e->apt, bearing, nm, alt, why, cap) != 0)
+            break;
+        d->have_alt = 1;
+        d->have_speed = kt;
+        d->speed_kt = kt ? s : d->speed_kt;
+    }
+    free(v);
+    if (i < n) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return 0;
+}
+
+static void free_place(const aed *e, sbx_acdef *d, sbx_pt at)
+{
+    if (d->at != SBX_AT_POSITION && !d->resolved) {
+        d->alt_ft = e->apt != NULL ? e->apt->field_ft : 0.0;
+        d->speed_kt = 0.0;
+        d->heading = 360.0;
+    }
+    d->at = SBX_AT_POSITION;
+    d->at_name[0] = '\0';
+    d->at_nm = d->at_bearing = 0.0;
+    d->have_alt = d->have_speed = 0;
+    d->pos = at;
+    d->resolved = 1;
+}
+
+int aed_place_at(aed *e, sbx_pt at)
+{
+    size_t n, i;
+    size_t *v;
+    aed_update(e); /* the altitude and speed it has now stay */
+    v = targets(e, 0, &n);
+    if (v == NULL || n != 1 || begin(e, "change a place", K_PLACE) != 0) {
+        free(v);
+        return -1;
+    }
+    for (i = 0; i < n; i++)
+        free_place(e, &e->d.e[v[i]].ac, at);
+    free(v);
+    done(e);
+    return 0;
+}
+
+static int set_number(aed *e, const char *label, unsigned key, int what, double x)
+{
+    size_t n, i;
+    size_t *v;
+    aed_update(e);
+    v = targets(e, 0, &n);
+    if (v == NULL || n == 0 || begin(e, label, key) != 0) {
+        free(v);
+        return -1;
+    }
+    for (i = 0; i < n; i++) {
+        sbx_acdef *d = &e->d.e[v[i]].ac;
+        if (what == 2) {
+            if (d->at == SBX_AT_POSITION)
+                d->heading = x > 0.0 ? x : 360.0;
+        } else if (d->at == SBX_AT_PARKING) {
+            continue; /* it stands there */
+        } else if (what == 0) {
+            d->have_alt = d->at != SBX_AT_POSITION && (x >= 0.0 || d->at == SBX_AT_RADIAL);
+            if (x >= 0.0 || d->at == SBX_AT_POSITION)
+                d->alt_ft = x >= 0.0 || e->apt == NULL ? (x < 0.0 ? 0.0 : x) : e->apt->field_ft;
+        } else {
+            d->have_speed = d->at != SBX_AT_POSITION && x >= 0.0;
+            if (x >= 0.0 || d->at == SBX_AT_POSITION)
+                d->speed_kt = x < 0.0 ? 0.0 : x;
+        }
+    }
+    free(v);
+    done(e);
+    return 0;
+}
+
+int aed_set_alt(aed *e, double ft) { return ft <= 60000.0 ? set_number(e, "change an altitude", K_ALT, 0, ft) : -1; }
+int aed_set_speed(aed *e, double kt) { return kt <= 700.0 ? set_number(e, "change a speed", K_SPEED, 1, kt) : -1; }
+int aed_set_heading(aed *e, double h)
+{
+    return h >= 0.0 && h <= 360.0 ? set_number(e, "turn an aircraft", K_HEADING, 2, h) : -1;
+}
+
+long aed_on_stand(const aed *e, const char *stand, long except)
+{
+    size_t i;
+    for (i = 0; i < e->nview; i++)
+        if ((long)i != except && e->d.e[e->view[i]].is_ac && e->d.e[e->view[i]].ac.at == SBX_AT_PARKING &&
+            same(e->d.e[e->view[i]].ac.at_name, stand))
+            return (long)i;
+    return -1;
+}
+
+int aed_unnamed(const aed *e)
+{
+    size_t i;
+    int n = 0;
+    for (i = 0; i < e->d.n; i++)
+        n += e->d.e[i].is_ac && e->d.e[i].ac.at == SBX_AT_POSITION && e->d.e[i].ac.speed_kt <= 0.0;
+    return n;
+}
+
+int aed_name_places(aed *e)
+{
+    int n;
+    if (e->apt == NULL || begin(e, "name the places", 0) != 0)
+        return -1;
+    n = sbx_scenario_name_places(&e->d, e->apt);
+    if (n < 0) {
+        give_up(e);
+        return -1;
+    }
+    done(e);
+    return n;
+}
+
+/* ---- on the map ------------------------------------------------------------------------------------------------ */
+
+typedef struct {
+    double x, y;
+} xy;
+
+static xy flat(sbx_pt o, sbx_pt p)
+{
+    xy v;
+    v.x = (p.lon - o.lon) * 60.0 * FT_PER_NM * cos(o.lat * DEG);
+    v.y = (p.lat - o.lat) * 60.0 * FT_PER_NM;
+    return v;
+}
+
+static int placed(const sbx_acdef *d) { return d->at == SBX_AT_POSITION || d->resolved; }
+
+long aed_hit(const aed *e, sbx_pt at, double tol)
+{
+    size_t i;
+    long best = -1;
+    double bd = tol;
+    for (i = 0; i < e->nview; i++) {
+        const sbx_air_entry *x = &e->d.e[e->view[i]];
+        double d;
+        if (!x->is_ac || !placed(&x->ac))
+            continue;
+        d = hypot(flat(at, x->ac.pos).x, flat(at, x->ac.pos).y);
+        if (i == e->cur)
+            d *= 0.5; /* of two on one spot, the current one */
+        if (d <= bd) {
+            bd = d;
+            best = (long)i;
+        }
+    }
+    return best;
+}
+
+int aed_handle(const aed *e, double tol, sbx_pt *at)
+{
+    const sbx_acdef *d = aed_current(e);
+    if (d == NULL || d->at != SBX_AT_POSITION || e->nmark > 1)
+        return 0;
+    *at = sbx_offset(d->pos, sbx_norm360(d->heading - (e->apt != NULL ? e->apt->magvar : 0.0)), AED_HANDLE * tol / FT_PER_NM);
+    return 1;
+}
+
+int aed_press(aed *e, sbx_pt at, double tol, int add)
+{
+    long r;
+    sbx_pt h;
+    e->grab_turn = 0;
+    aed_update(e);
+    if (!add && aed_handle(e, tol, &h) && hypot(flat(at, h).x, flat(at, h).y) <= tol) {
+        e->grab = cur_id(e);
+        e->grab_turn = 1;
+        e->drag = AED_D_WAIT;
+        return e->drag;
+    }
+    r = aed_hit(e, at, tol);
+    if (r < 0) {
+        e->drag = AED_D_PAN;
+        return e->drag;
+    }
+    if (add) {
+        aed_mark(e, (size_t)r, !aed_marked(e, (size_t)r));
+        e->drag = AED_D_PAN;
+        return e->drag;
+    }
+    if ((size_t)r != e->cur || e->nmark > 0)
+        aed_go(e, (size_t)r, -1, 0);
+    e->grab = cur_id(e);
+    e->drag = AED_D_WAIT;
+    return e->drag;
+}
+
+/* What a place is near to: a stand, the final of a runway, or nothing. */
+static aed_spot spot_at(const aed *e, sbx_pt at, double tol, int freely, const sbx_acdef *was)
+{
+    aed_spot s;
+    size_t i;
+    int end;
+    double best = tol;
+    memset(&s, 0, sizeof s);
+    s.at = SBX_AT_POSITION;
+    s.pos = at;
+    if (e->apt == NULL || freely)
+        return s;
+    for (i = 0; i < e->apt->ns; i++) {
+        const sbx_surface *f = &e->apt->s[i];
+        double d;
+        if (f->kind != SBX_PARKING)
+            continue;
+        d = hypot(flat(at, f->pt[0]).x, flat(at, f->pt[0]).y);
+        if (d <= best) {
+            best = d;
+            s.at = SBX_AT_PARKING;
+            put(s.name, sizeof s.name, f->name, NULL, NULL);
+            s.pos = f->pt[0];
+        }
+    }
+    if (s.at == SBX_AT_PARKING)
+        return s;
+    best = tol;
+    for (i = 0; i < e->apt->ns; i++)
+        for (end = 0; end < 2; end++) {
+            sbx_runway r;
+            xy v;
+            double c, along, off;
+            if (e->apt->s[i].kind != SBX_RUNWAY ||
+                sbx_apt_runway(e->apt, end ? e->apt->s[i].name2 : e->apt->s[i].name, &r) != 0)
+                continue;
+            v = flat(r.threshold, at);
+            c = (r.course + 180.0) * DEG;
+            along = (v.x * sin(c) + v.y * cos(c)) / FT_PER_NM;
+            off = fabs(v.x * cos(c) - v.y * sin(c));
+            if (along < 0.5 || along > 40.0 || off > best)
+                continue;
+            best = off;
+            s.at = SBX_AT_FINAL;
+            put(s.name, sizeof s.name, end ? e->apt->s[i].name2 : e->apt->s[i].name, NULL, NULL);
+            s.nm = floor(along * 10.0 + 0.5) / 10.0;
+            s.pos = sbx_offset(r.threshold, sbx_norm360(r.course + 180.0), s.nm);
+        }
+    if (s.at == SBX_AT_FINAL)
+        return s;
+    if (was->at == SBX_AT_RADIAL) { /* it stays one */
+        sbx_pt c;
+        if (sbx_apt_centre(e->apt, &c) == 0) {
+            s.nm = floor(sbx_dist_nm(c, at) * 10.0 + 0.5) / 10.0;
+            s.bearing = floor(sbx_norm360(sbx_bearing(c, at) + e->apt->magvar) + 0.5);
+            if (s.bearing <= 0.0)
+                s.bearing = 360.0;
+            if (s.nm >= 0.1) {
+                s.at = SBX_AT_RADIAL;
+                s.pos = sbx_offset(c, sbx_norm360(s.bearing - e->apt->magvar), s.nm);
+            }
+        }
+    }
+    return s;
+}
+
+int aed_drag(aed *e, sbx_pt at, double tol, int freely)
+{
+    size_t row = aed_find_id(e, e->grab);
+    sbx_acdef *d;
+    char why[AED_WHY];
+    if (e->drag == AED_D_PAN || e->drag == AED_D_NONE)
+        return e->drag;
+    if (row >= e->nview || !e->d.e[e->view[row]].is_ac) {
+        e->drag = AED_D_NONE;
+        return e->drag;
+    }
+    if (e->drag == AED_D_WAIT) {
+        aed_seal(e);
+        aed_update(e);
+        e->drag = e->grab_turn ? AED_D_TURN : AED_D_MOVE;
+    }
+    d = &e->d.e[e->view[row]].ac;
+    if (e->drag == AED_D_TURN) {
+        double h = sbx_norm360(sbx_bearing(d->pos, at) + (e->apt != NULL ? e->apt->magvar : 0.0));
+        if (begin(e, "turn an aircraft", K_DRAG) != 0)
+            return e->drag;
+        if (!freely)
+            h = floor(h + 0.5);
+        d = &e->d.e[e->view[row]].ac;
+        d->heading = h > 0.0 ? h : 360.0;
+        touch(e);
+        return e->drag;
+    }
+    if (begin(e, "move an aircraft", K_DRAG) != 0)
+        return e->drag;
+    e->spot = spot_at(e, at, tol, freely, d);
+    if (e->spot.at == SBX_AT_PARKING)
+        (void)sbx_place_parking(d, e->apt, e->spot.name, why, sizeof why);
+    else if (e->spot.at == SBX_AT_FINAL)
+        (void)sbx_place_final(d, e->apt, e->spot.name, e->spot.nm, why, sizeof why);
+    else if (e->spot.at == SBX_AT_RADIAL)
+        (void)sbx_place_radial(d, e->apt, e->spot.bearing, e->spot.nm, d->alt_ft, why, sizeof why);
+    else
+        free_place(e, d, at);
+    touch(e);
+    return e->drag;
+}
+
+void aed_release(aed *e)
+{
+    int was = e->drag;
+    e->drag = AED_D_NONE;
+    if (was == AED_D_MOVE || was == AED_D_TURN) {
+        touch(e);
+        aed_seal(e);
+    }
+}
+
+int aed_cancel(aed *e)
+{
+    int was = e->drag;
+    e->drag = AED_D_NONE;
+    if (was == AED_D_MOVE || was == AED_D_TURN) {
+        give_up(e);
+        return 1;
+    }
+    if (e->nmark > 0) {
+        marks_none(e);
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- made by the dozen --------------------------------------------------------------------------------------------- */
+
+int aed_take(aed *e, const sbx_air *made, const char *heading)
+{
+    sbx_air_entry *v;
+    size_t n = 0, i, first;
+    char label[AED_LABEL], text[128];
+    gm_str s;
+    int rc = -1;
+    if (made->n == 0 || (v = calloc(made->n + 1u, sizeof *v)) == NULL)
+        return -1;
+    if (heading != NULL && heading[0]) {
+        put(text, sizeof text, heading, NULL, NULL);
+        v[n++].text = text; /* borrowed, as all of them */
+    }
+    for (i = 0; i < made->n; i++)
+        v[n++] = made->e[i];
+    gm_str_init(&s, label, sizeof label);
+    gm_str_puts(&s, "add ");
+    gm_str_u64(&s, sbx_air_count(made));
+    gm_str_puts(&s, " aircraft");
+    first = e->d.n;
+    if (e->sort >= 0)
+        aed_sort(e, -1, 0);
+    if (begin(e, label, 0) == 0) {
+        rc = add_entries(e, first, v, n);
+        if (rc != 0) {
+            give_up(e);
+        } else {
+            if (heading != NULL && heading[0] && n > 1) { /* the aircraft are chosen, not what stands above them */
+                mark_one(e, first, 0);
+                e->cur = aed_row_of(e, first + 1u);
+                e->anchor = cur_id(e);
+            }
+            done(e);
+        }
+    }
+    free(v);
+    return rc;
+}
+
+/* ---- worked out -------------------------------------------------------------------------------------------------------- */
+
+void aed_update(aed *e)
+{
+    size_t i;
+    if (e->resolved == e->rev && e->resolved_gen == e->apt_gen)
+        return;
+    if (e->apt != NULL)
+        (void)sbx_air_resolve(&e->d, e->apt, NULL);
+    else
+        for (i = 0; i < e->d.n; i++)
+            if (e->d.e[i].is_ac)
+                e->d.e[i].ac.resolved = e->d.e[i].ac.at == SBX_AT_POSITION;
+    e->resolved = e->rev;
+    e->resolved_gen = e->apt_gen;
+}
+
+void aed_check(aed *e)
+{
+    sbx_air doc;
+    if (e->checked == e->rev && e->checked_gen == e->apt_gen)
+        return;
+    sbx_issues_free(&e->issues);
+    sbx_issues_init(&e->issues);
+    /* as it would be written: with title and airport */
+    doc = e->d;
+    memcpy(doc.title, e->head.title, sizeof doc.title);
+    memcpy(doc.airport, e->head.airport, sizeof doc.airport);
+    doc.briefing = e->head.briefing;
+    if (e->apt != NULL)
+        (void)sbx_air_resolve(&doc, e->apt, &e->issues);
+    sbx_air_check(&doc, e->apt, &e->issues);
+    e->checked = e->rev;
+    e->checked_gen = e->apt_gen;
+}
+
+/* The free stand nearest to a place: a surface, or -1. */
+static int nearest_stand(const aed *e, sbx_pt at)
+{
+    size_t i;
+    int best = -1;
+    double bd = 0.0;
+    for (i = 0; e->apt != NULL && i < e->apt->ns; i++) {
+        double d;
+        if (e->apt->s[i].kind != SBX_PARKING || stand_taken(e, e->apt->s[i].name))
+            continue;
+        d = sbx_dist_ft(at, e->apt->s[i].pt[0]);
+        if (best < 0 || d < bd) {
+            best = (int)i;
+            bd = d;
+        }
+    }
+    return best;
+}
+
+int aed_fix_label(const aed *e, const sbx_issue *i, char *label, size_t cap)
+{
+    const sbx_acdef *d;
+    char z[32];
+    int s;
+    put(label, cap, "", NULL, NULL);
+    if (i->code == SBX_I_AIRPORT && i->surface < 0) {
+        if (e->apt == NULL)
+            return 0;
+        put(label, cap, "Make it for ", e->apt->icao, NULL);
+        return 1;
+    }
+    if (i->surface < 0 || (size_t)i->surface >= e->d.n || !e->d.e[i->surface].is_ac)
+        return 0;
+    d = &e->d.e[i->surface].ac;
+    switch (i->code) {
+    case SBX_I_CALLSIGN_TWICE:
+        aed_next_callsign(e, d->callsign, z);
+        put(label, cap, "Call it ", z, NULL);
+        return z[0] ? 1 : 2;
+    case SBX_I_SAME_SPOT:
+    case SBX_I_NO_SURFACE:
+        if (d->at == SBX_AT_PARKING) {
+            aed_next_stand(e, d->at_name, d->type, z);
+        } else {
+            s = nearest_stand(e, d->pos);
+            put(z, sizeof z, s >= 0 ? e->apt->s[s].name : "", NULL, NULL);
+        }
+        if (z[0] == '\0') {
+            put(label, cap, "Move it", NULL, NULL);
+            return 2;
+        }
+        put(label, cap, i->code == SBX_I_SAME_SPOT ? "Move to " : "Put on ", z, NULL);
+        return 1;
+    case SBX_I_BELOW_FIELD: {
+        gm_str t;
+        if (e->apt == NULL)
+            return 0;
+        gm_str_init(&t, label, cap);
+        gm_str_puts(&t, "Set ");
+        put_num(&t, e->apt->field_ft, 1);
+        gm_str_puts(&t, " ft");
+        return 1;
+    }
+    case SBX_I_PLACE: put(label, cap, "Choose a place", NULL, NULL); return 2;
+    case SBX_I_CALLSIGN_BAD:
+    case SBX_I_SPEED:
+    case SBX_I_COMMAND: put(label, cap, "Change it", NULL, NULL); return 2;
+    default: return 0;
+    }
+}
+
+/* Where the cursor goes for one the user has to do. */
+static int col_of(int code)
+{
+    return code == SBX_I_CALLSIGN_BAD || code == SBX_I_CALLSIGN_TWICE ? AED_C_CALLSIGN : code == SBX_I_COMMAND ? AED_C_DO
+                                                                                                             : AED_C_PLACE;
+}
+
+static int fix_now(aed *e, const sbx_issue *i)
+{
+    char label[64], z[32], why[AED_WHY];
+    int how = aed_fix_label(e, i, label, sizeof label), s;
+    size_t at = (size_t)i->surface;
+    sbx_acdef d;
+    if (how == 0)
+        return -1;
+    if (i->code == SBX_I_AIRPORT)
+        return aed_set_head(e, AED_F_AIRPORT, e->apt->icao, NULL, 0);
+    if (how == 2) {
+        aed_go(e, aed_row_of(e, at), col_of(i->code), 0);
+        return 1;
+    }
+    if (sbx_acdef_copy(&d, &e->d.e[at].ac) != 0)
+        return -1;
+    switch (i->code) {
+    case SBX_I_CALLSIGN_TWICE:
+        aed_next_callsign(e, d.callsign, z);
+        put(d.callsign, sizeof d.callsign, z, NULL, NULL);
+        break;
+    case SBX_I_SAME_SPOT:
+    case SBX_I_NO_SURFACE:
+        if (d.at == SBX_AT_PARKING) {
+            aed_next_stand(e, d.at_name, d.type, z);
+        } else {
+            s = nearest_stand(e, d.pos);
+            put(z, sizeof z, s >= 0 ? e->apt->s[s].name : "", NULL, NULL);
+        }
+        if (sbx_place_parking(&d, e->apt, z, why, sizeof why) != 0) {
+            sbx_acdef_free(&d);
+            return -1;
+        }
+        break;
+    case SBX_I_BELOW_FIELD:
+        d.alt_ft = e->apt->field_ft;
+        if (d.at != SBX_AT_POSITION)
+            d.have_alt = 0; /* worked out, it is right */
+        break;
+    default: sbx_acdef_free(&d); return -1;
+    }
+    if (begin(e, "fix a problem", 0) != 0) {
+        sbx_acdef_free(&d);
+        return -1;
+    }
+    put_def(e, at, &d);
+    done(e);
+    return 0;
+}
+
+int aed_fix(aed *e, const sbx_issue *i)
+{
+    sbx_issue want = *i;
+    size_t k;
+    aed_seal(e);
+    aed_check(e);
+    for (k = 0; k < e->issues.n; k++)
+        if (e->issues.v[k].code == want.code && strcmp(e->issues.v[k].text, want.text) == 0) {
+            want = e->issues.v[k];
+            return fix_now(e, &want);
+        }
+    return -1;
+}
+
+int aed_fix_all(aed *e)
+{
+    int n = 0, did, round;
+    size_t first;
+    aed_seal(e);
+    first = e->npast;
+    for (round = 0; round < 200; round++) { /* one at a time: a stand that is taken now is not free for the next */
+        size_t k;
+        char z[64];
+        did = 0;
+        aed_check(e);
+        for (k = 0; k < e->issues.n && !did; k++)
+            if (e->issues.v[k].code != SBX_I_AIRPORT && aed_fix_label(e, &e->issues.v[k], z, sizeof z) == 1) {
+                sbx_issue i = e->issues.v[k];
+                did = fix_now(e, &i) == 0;
+            }
+        if (!did)
+            break;
+        n++;
+    }
+    /* one step out of them all: the whole range is taken back and done again as one */
+    if (e->npast > first + 1u) {
+        sbx_air after;
+        unsigned *ids = malloc((e->d.n + 1u) * sizeof *ids);
+        size_t m = e->d.n;
+        if (ids != NULL && sbx_air_copy(&after, &e->d) == 0) {
+            memcpy(ids, e->id, m * sizeof *ids);
+            while (e->npast > first && aed_undo(e) == 0)
+                ;
+            if (begin(e, "fix problems", 0) == 0) {
+                size_t shown = e->nview, nsel;
+                unsigned *order = view_ids(e), *sel = marked_ids(e, &nsel);
+                if (splice(e, 0, e->d.n, after.e, ids, m) == 0) {
+                    view_again(e, order, order != NULL ? shown : 0);
+                    if (sel != NULL)
+                        mark_ids(e, sel, nsel);
+                }
+                free(order);
+                free(sel);
+                done(e);
+            }
+            sbx_air_free(&after);
+        }
+        free(ids);
+    }
+    return n;
+}

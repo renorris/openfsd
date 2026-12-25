@@ -95,9 +95,16 @@ GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 GUI_CORE_SRC += src/gui/input.c
 # the sweatbox window, the pure half: its map's geometry, file names
 GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c
+# its editors without their screens; edstub.c stands in for the sweatbox files they need that are not there yet (below)
+GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
+ED_NEEDS = $(wildcard src/sweatbox/way.c src/sweatbox/native.c)
+ifneq ($(words $(ED_NEEDS)),2)
+GUI_CORE_SRC += src/gui/edstub.c
+endif
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
-NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
+NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
+                  $(BUILD)/adapters/native/sweatbox_view.o
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -347,8 +354,8 @@ adapter-probe-windows:
 # The native client adapters (adapters/native/, docs/adapters.md): what is
 # generic, for Windows x86 and x64. libhost.a goes into an adapter's DLL,
 # launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
-# them with a client's own part. scan.c, wire.c and layout.c are pure and in the
-# unit tests (NATIVE_PURE_OBJ, above).
+# them with a client's own part. scan.c, wire.c, layout.c and sweatbox_view.c are pure
+# and in the unit tests (NATIVE_PURE_OBJ, above).
 NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
@@ -424,6 +431,16 @@ GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
 ifneq ($(wildcard src/sweatbox/apt.c),)
 $(BUILD)/src/gui/sbxstub.o: ALL_CFLAGS += -DSBX_HAVE_APT
+endif
+# edstub.c: only the halves that are missing, compiled again when one of them has come. Goes with sbxstub.c.
+ifneq ($(words $(ED_NEEDS)),2)
+$(BUILD)/src/gui/edstub.o: $(ED_NEEDS)
+$(BUILD)/src/gui/edstub.o: ALL_CFLAGS += $(if $(filter %/way.c,$(ED_NEEDS)),-DSBX_HAVE_WAY) \
+                                         $(if $(filter %/native.c,$(ED_NEEDS)),-DSBX_HAVE_NATIVE)
+endif
+$(BUILD)/tests/unit/test_gui_aptedit.o: $(filter %/way.c,$(ED_NEEDS))
+ifeq ($(filter %/way.c,$(ED_NEEDS)),)
+$(BUILD)/tests/unit/test_gui_aptedit.o: ALL_CFLAGS += -DSBX_NO_WAY
 endif
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
@@ -519,6 +536,7 @@ SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui bench desk)
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute) \
+                $(filter $(BUILD)/src/gui/edstub.o,$(GUI_CORE_OBJ)) \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
