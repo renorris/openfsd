@@ -206,6 +206,12 @@ static bool command(const char *s, const char *answer = NULL, DWORD ms = 5000)
         return text(OSW_LINE).empty() && t.find(answer != NULL ? answer : s, from) != str::npos;
     }, ms);
 }
+static int resources(DWORD kind)
+{
+    if (D->settle != NULL)
+        D->settle();
+    return (int)GetGuiResources(GetCurrentProcess(), kind);
+}
 static void open_from(UINT message)
 {
     if (D->open != NULL)
@@ -725,14 +731,14 @@ static void again(void)
     }
     say("opened while it closes, it is there", lost == 0, std::to_string(lost) + " of 20 were lost");
     until([] { return rows() > 0; });
-    int seen = (int)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), users = (int)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    int seen = resources(GR_GDIOBJECTS), users = resources(GR_USEROBJECTS);
     for (int i = 0; i < 8; i++) {
         close_window();
         Sleep(150);
         open_window();
         until([] { return rows() > 0; });
     }
-    int g = (int)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), u = (int)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    int g = resources(GR_GDIOBJECTS), u = resources(GR_USEROBJECTS);
     say("nothing is left behind", g <= seen + 6 && u <= users + 6, std::to_string(seen) + ">" + std::to_string(g) + " " + std::to_string(users) + ">" + std::to_string(u));
 }
 

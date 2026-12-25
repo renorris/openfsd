@@ -23,6 +23,7 @@ struct drive {
     // Only a .NET client, whose menu bar is not one of Windows' own: is the entry there; it is clicked.
     int (*entry)(void);
     void (*open)(void);
+    void (*settle)(void); // what waits for .NET's garbage collection is gone when it returns
 };
 
 // On a thread of its own; it sets done.

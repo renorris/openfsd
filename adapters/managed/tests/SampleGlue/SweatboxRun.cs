@@ -24,7 +24,7 @@ namespace SampleGlue
 
         [DllImport("sweatbox-drive.dll", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
         private static extern int drive_start(IntPtr main, [MarshalAs(UnmanagedType.LPWStr)] string file, string mode, string files, int* ticks,
-            Do fail, Ask entry, Do open);
+            Do fail, Ask entry, Do open, Do settle);
 
         [DllImport("sweatbox-drive.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int drive_done();
@@ -33,7 +33,7 @@ namespace SampleGlue
         private static extern IntPtr LoadLibraryW(string path);
 
         private const string Variable = "OPENFSD_SAMPLE_RUN_";
-        private static Do fail, open; // the driver has them as long as it runs
+        private static Do fail, open, settle; // the driver has them as long as it runs
         private static Ask entry;
 
         private static string Get(string name)
@@ -62,7 +62,15 @@ namespace SampleGlue
             fail = () => host.Fail("a fault for the test: sweatbox");
             entry = () => item.Available ? 1 : 0;
             open = () => main.BeginInvoke((Action)item.PerformClick);
-            if (drive_start(main.Handle, Get("OUT"), Mode, Get("FILES"), ticks, fail, entry, open) != 0)
+            settle = () =>
+            {
+                for (int i = 0; i < 2; i++) // what a finalizer lets go of goes with the second
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                }
+            };
+            if (drive_start(main.Handle, Get("OUT"), Mode, Get("FILES"), ticks, fail, entry, open, settle) != 0)
                 throw new InvalidOperationException("the driver does not start");
             var t = new System.Windows.Forms.Timer { Interval = 50 };
             t.Tick += (o, e) =>
