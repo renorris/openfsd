@@ -1,0 +1,423 @@
+# Sweatbox files
+
+[The sweatbox](sweatbox.md) flies aircraft at an airport, and both come from files: the airport with its runways,
+taxiways and stands, and the scenario with its aircraft. This page describes them, for those who write such files by
+hand, with a program, or want to know what a window does with them.
+
+| File | Holds | |
+|---|---|---|
+| `NAME.airport.json` | an airport | openfsd's own format, the one to use |
+| `NAME.scenario.json` | the aircraft of a session | the same |
+| `NAME.apt`, `NAME.air` | an airport, its aircraft | [TWRTrainer's files](#twrtrainers-files), read and written as well |
+| `apt.dat` | every airport of X-Plane | [airports can be made from it](#airports-from-x-planes-data) |
+
+What a file is, openfsd sees by what is in it, not by its name. It may be 1 MB.
+
+- [Airports](#airports)
+- [Where taxiways meet](#where-taxiways-meet)
+- [Scenarios](#scenarios)
+- [Schemas](#schemas)
+- [What is checked](#what-is-checked)
+- [TWRTrainer's files](#twrtrainers-files)
+- [Airports from X-Plane's data](#airports-from-x-planes-data)
+
+## Airports
+
+`NAME.airport.json` is JSON in UTF-8. This one is made up, like Dublin but not a chart of it:
+
+```json
+{
+  "format": "openfsd airport",
+  "version": 1,
+  "icao": "EIDW",
+  "name": "Dublin",
+  "elevation": 242,
+  "variation": "1.5W",
+  "pattern": {"altitude": 1200, "size": 1},
+  "climb": {"props": 3000, "jets": 4000},
+  "callsigns": {"jets": ["EIN", "RYR", "BAW", "DLH", "FDX"], "turboprops": ["EAI", "EUK"], "registration": "EI"},
+```
+
+It goes on with the ground:
+
+```json
+    {
+      "ends": [
+        {"name": "10R", "at": [53.42242, -6.29004], "exit": "left"},
+        {"name": "28L", "at": [53.42024, -6.24986], "displaced": 330}
+      ],
+      "width": 148
+    },
+```
+
+```json
+    {"name": "B4", "lines": [[[53.42289, -6.26859], [53.4215, -6.27176], [53.42147, -6.27251]]], "width": 75},
+```
+
+```json
+    {"name": "HA", "at": [53.42325, -6.28998], "runway": "10R"},
+```
+
+```json
+    {"name": "101", "at": [53.42759, -6.26784], "heading": 176, "size": "C", "use": "airline", "airlines": ["RYR"]},
+```
+
+Units are the same everywhere in the file:
+
+- Places are `[latitude, longitude]` in degrees, north and east positive. Seven decimals are kept.
+- Altitudes are feet above sea level, runways and widths are in feet, the size of the pattern is in nautical miles.
+- Headings of stands are **true**. (Those in a scenario are magnetic.)
+
+Only `format` and `version` have to be there. The rest can be left out, and this is what it then stands for:
+
+| Member | | When it is missing |
+|---|---|---|
+| `format` | always `openfsd airport` | it is not an airport |
+| `version` | always `1`. An openfsd that is older than the version refuses the file | read as 1, with a warning |
+| `icao` | the airport's code, as in flight plans | `DFLT`, with a warning |
+| `name` | for people | none |
+| `elevation` | of the field | 0, with a warning |
+| `variation` | magnetic variation, degrees and side: `1.5W`, `13.2E` | what the World Magnetic Model says for the place |
+| `pattern.altitude` | of the traffic pattern | 1000 ft above the field |
+| `pattern.size` | from the runway to the downwind leg | 1 |
+| `climb.props`, `climb.jets` | what departures climb to until they are told another altitude | 3000, 5000 |
+| `callsigns.jets`, `callsigns.turboprops` | airlines that fly here, for aircraft that the sweatbox makes up | a list of airlines from all over the world |
+| `callsigns.registration` | what the registrations of light aircraft begin with | `N` |
+| `frequencies` | up to 24 of `{"name": "Tower", "mhz": "118.600"}`, for information. `mhz` is text, so that no zero is lost | none |
+| `runways`, `taxiways`, `holds`, `stands` | the ground, below | none |
+| `pavement` | outlines for the map, each with its `holes`. Nothing taxies by them | none |
+| `notes` | for people: text, or a list of lines | none |
+
+**Runways** (`runways`):
+
+| Member | | When it is missing |
+|---|---|---|
+| `ends` | both ends. Each has a `name` (`28L`), and `at`, the end of the pavement | the runway is left out |
+| `ends[].displaced` | how far in the landing threshold is | 0 |
+| `ends[].exit` | `left` or `right`: the side to leave the runway to after landing from this end. One end is enough, it is the other side for the other end | the nearest exit |
+| `via` | points between the ends, the first end's first | it is straight |
+| `width`, `notes` | for the map and for people | a usual width, none |
+
+**Taxiways** (`taxiways`):
+
+| Member | | When it is missing |
+|---|---|---|
+| `name` | as in a taxi instruction | the taxiway is left out |
+| `lines` | the middle of the taxiway: one line of two or more points, or several for one that forks or has a gap | the taxiway is left out |
+| `width`, `notes` | as for runways | the same |
+
+**Holds** (`holds`) are places to hold short at. They are optional: without one, aircraft stop at the usual distance
+from the runway.
+
+| Member | | When it is missing |
+|---|---|---|
+| `name` | as in `hs HA` | the hold is left out |
+| `at` | on a taxiway | the hold is left out |
+| `runway` | the runway it protects, by either end. Who holds short of that runway on this taxiway stops here | it is a place like any other |
+| `kind` | `runway`, `ils` (used only where there is no other line for that runway) or `intermediate` | `runway` if it has a `runway` |
+| `notes` | for people | none |
+
+**Stands** (`stands`) are parking spaces:
+
+| Member | | When it is missing |
+|---|---|---|
+| `name` | as in `@101` | the stand is left out |
+| `at` | where aircraft stand | the stand is left out |
+| `heading` | where the nose points, true | away from the nearest taxiway |
+| `size` | the largest aircraft that fits, by ICAO's code letter, `A` to `F` | any |
+| `use` | `airline`, `cargo`, `general aviation`, `military` or `helicopter` | anybody's |
+| `airlines` | who parks here | anybody |
+| `notes` | for people | none |
+
+`size`, `use` and `airlines` decide where [`departures`](sweatbox-commands.md#adding-aircraft) puts aircraft. An
+instructor may put any aircraft on any stand.
+
+**Names** are up to 15 letters, digits, `-` and `_`, and capital and small letters are the same. A taxiway or a hold
+is not called like a runway, because `taxi b 28l` must leave no doubt. That rules out `9`, `09` and `27R`, and also
+`HS`, the word for "hold short".
+
+An airport has at most 2000 runways, lines of taxiways, holds and stands together, and a line at most 2000 points.
+
+## Where taxiways meet
+
+An aircraft can turn from one line to another where they meet. That is worked out, and you do not have to do anything
+for it:
+
+- Two lines meet where they **cross**, and where one passes **within 100 feet** of the other. So a taxiway that ends
+  at the edge of a runway, and not in its middle, still leads onto it.
+- Lines need no point in common. openfsd puts one into both of them when it reads the file, and leaves it out again
+  when it writes one: what can be worked out is not in the file.
+- All lines of a taxiway are one name. `taxi f 16` finds the branch of F that leads there.
+- A gap of more than 100 feet is a gap. The [checks](#what-is-checked) name taxiways that end just short of another
+  one.
+
+## Scenarios
+
+`NAME.scenario.json` is the list of aircraft of a session:
+
+```json
+{
+  "format": "openfsd scenario",
+  "version": 1,
+  "title": "Morning departures",
+  "airport": "EIDW",
+  "briefing": ["Runway 28L for departures, 16 for traffic in the pattern.", "RYR45P asks for the full length."],
+  "aircraft": [
+    {"notes": "First wave"},
+    {
+      "callsign": "EIN123",
+      "type": "A320",
+      "at": {"stand": "200"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "EGLL", "altitude": 24000, "route": "NUGRA1A NUGRA L10 HON", "remarks": "/V/"},
+      "squawk": "2000"
+    },
+```
+
+One that comes five minutes later, and gets its first commands by itself:
+
+```json
+    {
+      "callsign": "EIABC",
+      "type": "C172",
+      "at": {"radial": 340, "distance": 6.5, "altitude": 1500},
+      "plan": {"rules": "VFR", "from": "EIWT", "to": "EIDW", "altitude": 1500, "remarks": "/T/ student"},
+      "squawk": "7000",
+      "after": 300,
+      "do": ["ef 16", "tg"]
+    },
+```
+
+Altitudes are feet above sea level, speeds knots, distances nautical miles. Headings and bearings are **magnetic**, as
+they are spoken.
+
+| Member | | When it is missing |
+|---|---|---|
+| `format`, `version` | `openfsd scenario` and `1`, as for airports | as for airports |
+| `title` | for people | none |
+| `airport` | the airport it is for: its code, or a whole airport (`{"format": "openfsd airport", ...}`), so that one file is enough | the airport that is loaded |
+| `briefing` | for the instructor: text, or a list of lines | none |
+| `aircraft` | up to 4000, in the order they are listed. An entry with nothing but `notes` is a heading | none |
+
+An aircraft:
+
+| Member | | When it is missing |
+|---|---|---|
+| `callsign` | 2 to 10 letters, digits, `-` and `_` | the aircraft is left out |
+| `at` | [where it is](#places) | the aircraft is left out |
+| `type` | ICAO's code | `C172`, with a warning |
+| `engine` | `piston`, `turboprop`, `jet` or `helicopter` | as the type has it. Needed only for a type openfsd does not know |
+| `plan` | the flight plan: `rules`, `from`, `to`, `altitude`, `route`, `remarks` | VFR, and nothing else filed |
+| `plan.rules` | `VFR`, `IFR`, `DVFR` or `SVFR` | `VFR` |
+| `plan.altitude` | the cruise altitude | none filed |
+| `squawk` | four digits, in quotes | `1200` |
+| `transponder` | `normal` or `standby` | `standby` on a stand and at a position without an altitude, `normal` everywhere else |
+| `after` | seconds after the scenario was added until it appears. While the session is paused they do not pass | 0: it is there at once |
+| `do` | up to 16 [commands](sweatbox-commands.md) that it gets as soon as it is there, as an instructor would type them | none |
+| `notes` | for the instructor, one line | none |
+
+### Places
+
+`at` is one of these four:
+
+| `at` | Where that is |
+|---|---|
+| `{"stand": "101"}` | on that stand |
+| `{"final": "28L", "distance": 8}` | on the final of that runway, so far from the landing threshold. It lands by itself |
+| `{"radial": 340, "distance": 6.5}` | so far from the middle of the field, on that magnetic bearing, flying towards it |
+| `{"position": [53.42606, -6.25883]}` | at these coordinates |
+
+Because the first three name a place, a scenario still fits when the airport was corrected.
+
+Each may have an `altitude`, a `speed` and a `heading` where the table has something for it. Without them it is this:
+
+| | `altitude` | `speed` | `heading` |
+|---|---|---|---|
+| `stand` | the field's | 0 | as aircraft park there; may be given |
+| `final` | on a glide path of 3 degrees, at most 10000 ft above the field for jets and turboprops, 3000 ft for others | by engine and distance, below | the runway's |
+| `radial` | that of the traffic pattern | by engine, below | towards the field |
+| `position` | on the ground | by engine if `altitude` is more than 100 ft above the field, else 0 | 360 |
+
+| Engine | On final, up to 4 miles | On final, from 12 miles on | `radial`, or `position` in the air |
+|---|---|---|---|
+| jet | 140 | 210 | 220 |
+| turboprop | 115 | 170 | 180 |
+| piston | 70 | 100 | 100 |
+| helicopter | 60 | 90 | 90 |
+
+Between 4 and 12 miles the speed goes up evenly.
+
+## Schemas
+
+Both formats have a JSON Schema (2020-12), with everything this page says about members and what a missing one stands
+for:
+
+- [`airport.schema.json`](https://github.com/renorris/openfsd/blob/beta/docs/schemas/airport.schema.json)
+- [`scenario.schema.json`](https://github.com/renorris/openfsd/blob/beta/docs/schemas/scenario.schema.json)
+
+An editor that knows schemas completes and checks such a file while you write. Many look for this member:
+
+```
+"$schema": "https://raw.githubusercontent.com/renorris/openfsd/beta/docs/schemas/airport.schema.json"
+```
+
+**Members openfsd does not know are kept** when it writes a file, that one too. So a program may add its own, and an
+older openfsd loses nothing of what a newer one wrote. `version` goes up only when an older openfsd would get a file
+wrong.
+
+**openfsd always writes a file in the same way**, with a stand or a hold on one line, in the order they were in. A
+small change to an airport is a small diff, which makes these files good to keep under version control. What says
+nothing is not written: a displacement of 0, or squawk 1200.
+
+## What is checked
+
+Reading is lenient. An entry that cannot be used is left out, and the answer says why, with its line. Then the
+whole is checked, and what is doubtful is a warning: the file is used as it is.
+
+- **Airports**: names that are there twice or cannot be said in a command; taxiways and runways that meet nothing, or
+  end just short of another; a runway whose number does not fit its direction, or whose ends are not opposite; a
+  magnetic variation far from the real one; holds for a runway that is not there, or on no taxiway; points far from
+  the field.
+- **Scenarios**: a callsign that is there twice, a stand or runway the airport does not have, two aircraft on one
+  spot, one on the ground but not on any surface, speeds and altitudes that cannot be, commands that do not exist.
+
+## TWRTrainer's files
+
+openfsd reads TWRTrainer's airports (`.apt`) and aircraft files (`.air`), and writes them for those who train with
+both. What was read from one can be written back without loss, comments included. The server keeps everything in
+[openfsd's format](sweatbox.md#files).
+
+### Airport files (.apt)
+
+```ini
+icao=EIDW
+magnetic variation=1.5
+field elevation=242
+pattern elevation=1200
+pattern size=1
+initial climb props=3000
+initial climb jets=4000
+jet airlines=EIN,RYR,BAW,DLH,FDX
+turboprop airlines=EAI,EUK
+registration=E
+```
+
+```ini
+[RUNWAY 10R/28L]
+displaced threshold=0/330
+turnoff=left
+53.42242 -6.29004
+```
+
+After the header come sections: `[RUNWAY 10R/28L]`, `[TAXIWAY B4]`, `[HOLD HA]` and `[PARKING 101]`, each with its
+points, one on a line. `displaced threshold` has a value for each end, `turnoff` is `left` or `right` as seen from the
+first end. Lines that begin with `;` are comments.
+
+**The sign of the variation**: `magnetic variation` is positive to the **west**, so 1.5 is 1.5° W, and 13.2° E is
+`-13.2`. Many files that are in use have it the wrong way round, and all headings at such an airport are off by twice
+the variation. openfsd takes the number as it is, but compares it with the real variation and says when the other sign
+would fit. Its own format has the letter, `1.5W`, and leaves no doubt.
+
+**Intersections**: TWRTrainer needs a point in both lines where a taxiway meets another or a runway. openfsd does not,
+and puts these points in when it writes an `.apt`.
+
+openfsd is not strict about what it reads: capital and small letters, leading zeros of runways, tabs and blanks do
+not matter. What it writes keeps to TWRTrainer's rules for names and numbers.
+
+### Aircraft files (.air)
+
+One aircraft is one line of sixteen fields with colons between them:
+
+```
+EIN123:A320:J:I:EIDW:EGLL:24000:NUGRA1A NUGRA L10 HON:/V/:2000:S:53.42552:-6.26762:242:0:357
+```
+
+| Fields | |
+|---|---|
+| 1–4 | callsign, type, engine (`P` piston, `T` turboprop, `J` jet, `H` helicopter), rules (`V`, `I`, `D`, `S`) |
+| 5–9 | from, to, cruise altitude, route, remarks |
+| 10, 11 | squawk, transponder (`N` normal, `S` standby) |
+| 12–16 | latitude, longitude, altitude, speed, **magnetic** heading |
+
+Lines that begin with `;` are comments, and openfsd shows them as headings between the aircraft. Text after the
+heading (` ; pushed back`) is the note of that aircraft.
+
+**Two additions of openfsd** are comments to TWRTrainer, so a file with them still loads there. They are about the
+next aircraft in the file:
+
+```
+;@ delay=300
+;@ do=ef 16
+;@ do=tg
+```
+
+| Line | Same as | |
+|---|---|---|
+| `;@ delay=300` | `"after": 300` | it appears after so many seconds |
+| `;@ do=tg` | `"do": ["tg"]` | a command it gets as soon as it is there. Up to 16 lines, done in order |
+
+### What an export cannot hold
+
+When openfsd writes one of TWRTrainer's files, it says what did not fit. Aircraft taxi the same way on the result.
+
+| In openfsd's format | In an `.apt` or `.air` |
+|---|---|
+| A taxiway of several lines | each line is a taxiway of its own: `F`, `F1`, ... |
+| Names of taxiways and holds | letters, then digits: `A-1` and `1A` become `A1`. In names of stands `-` becomes `_` |
+| Lines that meet without a common point | the points are added |
+| The ICAO code | four characters: a shorter one gets `X` in front |
+| `callsigns.registration` | its first letter |
+| `name`, `frequencies`, `pavement`, `width` | left out |
+| `heading`, `size`, `use`, `airlines` of stands | left out |
+| `runway` and `kind` of holds | left out: name the hold in the taxi command to have aircraft stop there |
+| `title`, `briefing` | comments at the top |
+| A place by name | coordinates, altitude, speed and heading |
+| `after`, `do` | the two additions, which only openfsd understands |
+| Colons in routes and remarks | blanks |
+| Members openfsd does not know | left out |
+
+TWRTrainer itself leaves out aircraft with a callsign that is not 4 to 7 characters long, with a departure or
+destination that is not 3 to 5 characters long, or below sea level. openfsd writes them and says so.
+
+The other way round, an `.air` has coordinates only. When its airport is there, openfsd finds the stands and
+finals they are at, and names them.
+
+## Airports from X-Plane's data
+
+X-Plane comes with a file of all its airports, `apt.dat`, with runways, taxi routes, hold lines and stands of about
+32,000 airports. openfsd can make an airport from it. It knows the versions 1000 to 1200 of the format, and also takes
+the file of a single airport from the [X-Plane Scenery Gateway](https://gateway.x-plane.com).
+
+**openfsd contains none of this data.** You need a copy of your own. The airports of the Gateway are free software
+under the GNU General Public License, version 2 or later. Treat an airport made from them the same
+way. A line in its `notes` says where it comes from: keep it there when you pass the airport on.
+
+What you get:
+
+- **Runways** with their displaced thresholds and widths, and **taxiways** by their names in the data. A name that
+  cannot be said in a command is changed: `Delta` becomes `D`, `TWY C 1` becomes `C1`, and a taxiway called `09`
+  becomes `T09`.
+- **Taxi routes without a name** that lead somewhere are called `EXIT1` at a runway and `LINK1` between taxiways.
+  Short ways into a stand, or to nowhere, are left out. Where no taxiway has a name, all of them get letters.
+- **Holds** where the hold lines are painted. Where none are, at the edge of the area that the data says belongs to
+  the runway.
+- **Stands** from the gates, tie-downs and hangars, with heading, size, use and airlines. Names are made short and
+  different, but so that you know them.
+- **Pavement** for the map, and the frequencies.
+
+What is not in the data, and made up. Look at it before you use the airport:
+
+| | |
+|---|---|
+| `pattern.altitude` | 1000 ft above the field, 1500 ft where a runway has 8000 ft or more, in full hundreds |
+| `climb` | 2500 ft above the field for propellers and 4500 ft for jets, rounded up to full thousands |
+| `variation` | from the World Magnetic Model |
+| `exit` | the side of the runway where the stands are |
+| `callsigns` | airlines that have stands there, and the country's letters for registrations |
+
+`make build/aptdat-check` builds a program for this, which also checks the result:
+
+```bash
+build/aptdat-check -v -o . apt.dat EIDW
+```
+
+It writes `EIDW.airport.json` to the folder given with `-o`. Without an airport it goes through all of the file.
