@@ -215,6 +215,164 @@ uint64_t v2s_new_session_id(v2srv *v)
 }
 
 int v2s_online(const v2s_sess *s) { return s->state == VS_ONLINE && s->conn != NULL; }
+int v2s_reachable(const v2s_sess *s) { return s->state == VS_ONLINE && (s->conn != NULL || s->virt != NULL); }
+
+/* ---- virtual sessions ------------------------------------------------------------------ */
+
+/* The messages a client would act on or answer. The rest is about others (their
+ * radio, weather, plans) or for the screen. */
+static int virtual_takes(const v2_msg *m)
+{
+    switch (m->type) {
+    case V2_MSG_TEXT: return m->u.text.to.kind == V2_DEST_SESSION;
+    case V2_MSG_QUERY: return m->u.query.to.kind == V2_DEST_SESSION;
+    case V2_MSG_FLIGHT_PLAN: return m->u.fp.op == V2_FP_AMEND;
+    case V2_MSG_PLANE_INFO_REQUEST:
+    case V2_MSG_SQUAWK_ASSIGN:
+    case V2_MSG_HANDOFF:
+    case V2_MSG_POINTOUT: return 1;
+    default: return 0;
+    }
+}
+
+/* Queued, because the sender may be inside FSD's handlers or use the
+ * server's buffers for m. */
+static int virtual_send(v2s_sess *s, const v2_msg *m)
+{
+    v2srv *v = s->srv;
+    unsigned char head[12];
+    size_t at = v->vq.len, n;
+    unsigned i;
+    if (s->state != VS_ONLINE)
+        return -1;
+    if (!virtual_takes(m))
+        return 0;
+    memset(head, 0, sizeof head);
+    buf_put(&v->vq, head, sizeof head);
+    if (v->vq.err || v2_msg_encode(&v->vq, m) != V2_MSG_OK || v->vq.err) {
+        v->vq.err = 0;
+        v->vq.len = at;
+        v->st.virtual_dropped++;
+        return -1;
+    }
+    n = v->vq.len - at - sizeof head;
+    for (i = 0; i < 8; i++)
+        v->vq.p[at + i] = (char)(unsigned char)(s->id >> (56u - 8u * i));
+    for (i = 0; i < 4; i++)
+        v->vq.p[at + 8u + i] = (char)(unsigned char)(n >> (24u - 8u * i));
+    return 0;
+}
+
+void v2s_virtual_run(v2srv *v)
+{
+    unsigned k;
+    for (k = 0; k < V2S_VIRTUAL_PER_TICK && v->vq_off < v->vq.len; k++) {
+        const unsigned char *p = (const unsigned char *)v->vq.p + v->vq_off;
+        uint8_t b[V2_MSG_MAX]; /* a copy: what it brings about may queue more */
+        uint64_t id = 0;
+        size_t n = 0;
+        unsigned i;
+        v2s_sess *s;
+        v2_msg m;
+        for (i = 0; i < 8; i++)
+            id = id << 8 | p[i];
+        for (i = 8; i < 12; i++)
+            n = n << 8 | p[i];
+        v->vq_off += 12u + n;
+        if (n > sizeof b)
+            continue;
+        memcpy(b, p + 12, n);
+        s = v2s_find(v, id);
+        if (s != NULL && s->virt != NULL && s->owner != NULL && s->state == VS_ONLINE &&
+            v2_msg_decode(slice_make((const char *)b, n), &m) == V2_MSG_OK)
+            s->virt->message(s, &m);
+    }
+    if (v->vq_off > 0) {
+        memmove(v->vq.p, v->vq.p + v->vq_off, v->vq.len - v->vq_off);
+        v->vq.len -= v->vq_off;
+        v->vq_off = 0;
+    }
+}
+
+static void link_sess(v2srv *v, v2s_sess *s)
+{
+    s->all_next = v->all;
+    if (v->all)
+        v->all->all_prev = s;
+    v->all = s;
+}
+
+v2s_sess *v2s_virtual_open(v2srv *v, const v2s_virtual *ops, void *owner, const world_info *in)
+{
+    v2s_sess *s;
+    if (v->stopping || v->draining || (s = calloc(1, sizeof *s)) == NULL)
+        return NULL;
+    s->magic = V2S_SESS_MAGIC;
+    s->srv = v;
+    s->virt = ops;
+    s->owner = owner;
+    s->created_ms = v2s_wall_ms(v);
+    s->id = v2s_new_session_id(v);
+    s->role = in->kind;
+    v2s_strcpy(s->label, sizeof s->label, in->label);
+    s->cid = (int)in->cid;
+    s->rating = s->max_rating = in->rating;
+    s->sim_type = in->sim_type;
+    v2s_strcpy(s->real_name, sizeof s->real_name, in->real_name);
+    v2s_strcpy(s->aircraft, sizeof s->aircraft, in->aircraft);
+    v2s_strcpy(s->client_name, sizeof s->client_name, "openfsd sweatbox");
+    s->client_caps = V2_CAP_AIRCRAFT_CONFIG; /* its state has one, for plaintext clients that ask (acconfig.c) */
+    s->slot = s->id != 0 ? world_add(v->wd, s->id, 0, in, s) : WORLD_NONE; /* observes nothing */
+    if (s->slot == WORLD_NONE || v2s_idmap_add(&v->ids, s->id, s) != 0) {
+        if (s->slot != WORLD_NONE)
+            world_remove(v->wd, s->slot, V2_UNBIND_LOGOFF);
+        free(s);
+        return NULL;
+    }
+    s->state = VS_ONLINE;
+    s->logged_in = 1;
+    link_sess(v, s);
+    v->nvirtual++;
+    v2s_bridge_join(s);
+    return s;
+}
+
+void v2s_virtual_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
+{
+    s->owner = NULL;
+    v2s_close(s, unbind_reason, why);
+}
+
+void v2s_virtual_relabel(v2s_sess *s, const char *label)
+{
+    world_info in;
+    v2s_strcpy(s->label, sizeof s->label, label);
+    v2s_world_info(s, &in);
+    world_set_info(s->srv->wd, s->slot, &in);
+    if (s->peer)
+        (void)fsd_peer_relabel(s->peer, s->label);
+    s->acc_told = 0; /* someone new for plaintext clients */
+}
+
+void v2s_virtual_amended(v2s_sess *s, uint64_t by)
+{
+    uint8_t b[V2_MSG_MAX];
+    v2_msg m;
+    if (s->fp == NULL || s->fp_len > sizeof b)
+        return;
+    memcpy(b, s->fp, s->fp_len);
+    if (v2_msg_decode(slice_make((const char *)b, s->fp_len), &m) != V2_MSG_OK)
+        return;
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.from = by;
+    (void)v2s_send(s, &m);
+    if (s->peer != NULL && fsd_real_online(s->srv->fsd) == 0) {
+        /* FSD did not see the amendment: the plan the web pages show. */
+        m.u.fp.op = V2_FP_FILE;
+        m.u.fp.from = s->id;
+        v2s_bridge_send(s, &m);
+    }
+}
 
 /* ---- sending ---------------------------------------------------------------------- */
 
@@ -223,6 +381,8 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
     v2srv *v = s->srv;
     size_t before;
     int r;
+    if (s->virt != NULL)
+        return virtual_send(s, m);
     if (s->conn == NULL)
         return -1;
     v2s_names_before(s, m);
@@ -313,8 +473,14 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
     s->closing_queued = 1;
     s->unbind_reason = unbind_reason;
     s->close_why = why ? why : "closed";
-    if (s->state == VS_ONLINE && v->nonline)
+    if (s->virt != NULL) {
+        v->nvirtual -= s->state == VS_ONLINE;
+        if (s->owner != NULL)
+            s->virt->closed(s, s->close_why);
+        s->owner = NULL;
+    } else if (s->state == VS_ONLINE && v->nonline) {
         v->nonline--;
+    }
     count_online(s, 0);
     s->state = VS_CLOSING;
     s->created_ms = v2s_wall_ms(v); /* now the close deadline's start */
@@ -333,7 +499,7 @@ static void unlink_sess(v2srv *v, v2s_sess *s)
     if (s->all_next)
         s->all_next->all_prev = s->all_prev;
     s->all_prev = s->all_next = NULL;
-    v->nsess--;
+    v->nsess -= s->virt == NULL;
 }
 
 static void sess_free(v2s_sess *s)
@@ -356,7 +522,11 @@ static int finish_close(v2srv *v, v2s_sess *s)
         tp_conn_close(s->conn, TP_CLOSE_APP, s->close_why ? s->close_why : "closed");
         s->conn = NULL;
     }
-    if (s->logged_in) {
+    if (s->virt != NULL) {
+        world_remove(v->wd, s->slot, s->unbind_reason ? s->unbind_reason : V2_UNBIND_LOGOFF);
+        v2s_bridge_leave(s);
+        v2s_idmap_del(&v->ids, s->id, s);
+    } else if (s->logged_in) {
         log_info("v2: %s (%016llx, cid %d) left: %s", s->label, (unsigned long long)s->id, s->cid,
                  s->close_why ? s->close_why : "");
         s->logged_in = 0;
@@ -1056,6 +1226,10 @@ static void resume(v2s_sess *s, const v2_login *lg)
         return;
     }
     old = v2s_find(v, ti.id);
+    if (old != NULL && old->virt != NULL) { /* no token names one */
+        login_fail(s, V2_EC_RESUME_EXPIRED, "Resume token expired or invalid");
+        return;
+    }
     /* Taking over a session still online here adds nothing; anything else
      * is a new session here and meets the limits (before the token is used
      * up, so it still works elsewhere). */
@@ -1392,10 +1566,7 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
         }
     }
     count_session(s, 1);
-    s->all_next = v->all;
-    if (v->all)
-        v->all->all_prev = s;
-    v->all = s;
+    link_sess(v, s);
     v->nsess++;
     *user = s;
     return 0;
@@ -1656,6 +1827,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     buf_init(&v->lb, FSD_MAX_LINE + 64u);
     buf_init(&v->vb, FSD_MAX_LINE + 64u);
     buf_init(&v->hb, V2_MSG_MAX + 64u);
+    buf_init(&v->vq, V2S_VIRTUAL_QUEUE);
     hmac_sha256(v->cfg.key.priv, sizeof v->cfg.key.priv, label, sizeof label - 1u, v->resume_key);
     v->now_us = clock_us(v);
     if (v->cfg.net_epoch) /* to the microsecond: whole seconds would move network time at every restart */
@@ -1868,6 +2040,7 @@ void v2srv_stop(v2srv *v)
     buf_free(&v->lb);
     buf_free(&v->vb);
     buf_free(&v->hb);
+    buf_free(&v->vq);
     free(v->edge_list);
     crypto_wipe_mem(v->resume_key, sizeof v->resume_key);
     jobgate_free(v->own_gate);
@@ -1933,9 +2106,10 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     *out = v->st;
     out->sessions = v->nonline;
     out->demo_pilots = v->ndemo_up;
+    out->virtual_sessions = v->nvirtual;
     out->pilots = out->controllers = out->observers = 0;
     for (s = v->all; s; s = s->all_next) {
-        if (s->state != VS_ONLINE)
+        if (s->state != VS_ONLINE || s->virt != NULL)
             continue;
         if (s->role == V2_ROLE_PILOT)
             out->pilots++;
