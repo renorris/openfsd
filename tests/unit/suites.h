@@ -69,6 +69,7 @@
     X(adapter_start)    \
     X(adapter_sweatbox) \
     X(sbx_sim)          \
+    X(sbx_obey)          \
     X(sbx_fly)          \
     X(sbx_life)        \
     X(adapter_window)   \

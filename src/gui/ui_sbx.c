@@ -63,7 +63,6 @@ struct sbw {
     sbx_apt session_apt;
     int have_session_apt;
     uint32_t seen_airport;
-    double watch_lat, watch_lon, watch_nm;
     unsigned long long changes;
     uint32_t seen_gen;
     /* text fields */
@@ -571,7 +570,6 @@ int sbw_net(const sbw *w, const char **reason)
 
 const char *sbw_net_name(const sbw *w) { return w->l.name != NULL ? w->l.name : ""; }
 const sbxc *sbw_box(const sbw *w) { return w->x; }
-const gm_model *sbw_model(const sbw *w) { return w->l.m; }
 int sbw_can_send(const sbw *w) { return w->l.net == SBW_ONLINE && w->l.c != NULL && sbxc_get(w->x)->state == SBXC_READY; }
 
 static int online(sbw *w)
@@ -612,20 +610,6 @@ void sbw_retry(sbw *w)
 {
     if (w->h.retry != NULL)
         w->h.retry(w->h.ud);
-}
-
-void sbw_watch(sbw *w, double lat, double lon, double range_nm)
-{
-    w->watch_lat = lat;
-    w->watch_lon = lon;
-    w->watch_nm = range_nm;
-}
-
-void sbw_watching(const sbw *w, double *lat, double *lon, double *range_nm)
-{
-    *lat = w->watch_lat;
-    *lon = w->watch_lon;
-    *range_nm = w->watch_nm;
 }
 
 const sbx_apt *sbw_apt(const sbw *w, int which, uint32_t *gen)

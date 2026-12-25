@@ -537,12 +537,20 @@ $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
+# ... and against a real server (tests/gui/live.sh).
+$(BUILD)/tests/gui/live.o: ALL_CFLAGS += -isystem third_party/nuklear
+$(BUILD)/sbxlive: $(BUILD)/tests/gui/live.o $(BUILD)/tests/gui/bench.o $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
+                  $(BUILD)/src/gui/widgets.o $(BUILD)/src/gui/fonts.o $(BUILD)/src/gui/platform.o \
+                  $(BUILD)/src/gui/input.o $(BUILD)/src/gui/fetch.o $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+
 sbx-check: $(BUILD)/sbxui
 	$(BUILD)/sbxui
 
-clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui
+clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui $(BUILD)/sbxlive $(BIN)
 	$(BUILD)/input-test
 	$(BUILD)/sbxui
+	BUILD=$(abspath $(BUILD)) bash tests/gui/live.sh
 	bash tests/gui/clients.sh
 
 # The overview page's script, run by node against a stand-in for the page, the

@@ -41,11 +41,16 @@ typedef struct {
 } ctl_error;
 #define ERRORS_MAX 32
 
-/* Where an aircraft is drawn: smooth, whatever comes from the server when. */
+/* Where an aircraft is drawn. The session tells where each is once a second:
+ * from there it flies on by itself, and what the next word corrects is made
+ * good over a moment. (Its state on the network would come smoothly too, but
+ * to an observer as a radar has it: many seconds late.) */
 typedef struct {
     uint64_t id;
-    int32_t lat_e7, lon_e7;
-    double since;            /* when the server said so */
+    int32_t lat_e7, lon_e7, rec_alt;
+    uint32_t rec_hdg;
+    double age;              /* seconds flown since the server's word */
+    double off_lat, off_lon, off_dir, off_alt; /* still to be made good */
     sbx_pt at;
     double dir, alt_ft, gs_kt; /* true heading */
 } ctl_pose;
@@ -79,6 +84,7 @@ typedef struct {
     double sel_miss;         /* since when it is not there, < 0: it is */
     ctl_pose pose[CTL_POSES];
     int npose;
+    double pose_at;          /* of the frame before */
     int moving;              /* something moves: draw on */
     sct_list list;
     nk_uint list_x, list_y;

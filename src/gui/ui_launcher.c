@@ -116,8 +116,9 @@ static void draw_nav(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
                 }
             }
             cv = nk_window_get_canvas(ctx);
-            if (l->map[i] != GUI_MAP_NONE)
-                gw_dot(cv, rr.x + 14.0f, rr.y + rr.h / 2.0f, 4.0f, map_color(l->map[i]));
+            if (l->win[GUI_WIN_MAP][i] != GUI_MAP_NONE || l->win[GUI_WIN_SWEATBOX][i] != GUI_MAP_NONE)
+                gw_dot(cv, rr.x + 14.0f, rr.y + rr.h / 2.0f, 4.0f,
+                       map_color(l->win[l->win[GUI_WIN_MAP][i] != GUI_MAP_NONE ? GUI_WIN_MAP : GUI_WIN_SWEATBOX][i]));
             else
                 nk_stroke_circle(cv, nk_rect(rr.x + 10.0f, rr.y + rr.h / 2.0f - 4.0f, 8.0f, 8.0f), 1.0f, GW_FAINT);
             gw_fit(g->f.ui, l->title[i][0] ? l->title[i] : "Untitled network", rr.w - 40.0f, fit, sizeof fit);
@@ -594,12 +595,18 @@ void gui_map_label(const char *cid, char out[V2_LABEL_MAX + 1u])
     gm_str_puts(&s, n == 0 ? "1" : n > most ? cid + (n - most) : cid);
 }
 
+static void ask_window(gui_launcher *l, int request, int window)
+{
+    l->request = request;
+    l->req_index = window;
+}
+
 static void draw_map(gui_lwin *g, struct nk_context *ctx, int ready)
 {
     gui_form *f = &g->form;
     gui_launcher *l = &g->launch;
     int sel = l->sel >= 0 && l->sel < l->nnet ? l->sel : -1;
-    int map = sel >= 0 ? l->map[sel] : GUI_MAP_NONE;
+    int map = sel >= 0 ? l->win[GUI_WIN_MAP][sel] : GUI_MAP_NONE;
     static const float r[] = {0.44f, 0.18f, 0.38f};
     char label[V2_LABEL_MAX + 1u];
     gui_map_label(f->cid, label);
@@ -615,7 +622,7 @@ static void draw_map(gui_lwin *g, struct nk_context *ctx, int ready)
         fl = gw_edit(ctx, f->label, (int)sizeof f->label, gw_filter_label, label, NK_EDIT_SIG_ENTER);
         gw_upper(f->label);
         if (gw_button(ctx, "Open map", ready) || (ready && (fl & NK_EDIT_COMMITED)))
-            l->request = GUI_LREQ_MAP;
+            ask_window(l, GUI_LREQ_OPEN, GUI_WIN_MAP);
     } else {
         /* its window is open: bring it up, or close it */
         static const float rr[] = {0.44f, 0.18f, 0.19f, 0.19f};
@@ -623,11 +630,33 @@ static void draw_map(gui_lwin *g, struct nk_context *ctx, int ready)
         gw_label(ctx, "Watch the network live, as an observer", g->f.small, GW_DIM, NK_TEXT_LEFT);
         gw_label(ctx, f->label[0] ? f->label : label, g->f.bold, GW_TEXT, NK_TEXT_LEFT);
         if (gw_button(ctx, "Show", 1))
-            l->request = GUI_LREQ_MAP_SHOW;
+            ask_window(l, GUI_LREQ_SHOW, GUI_WIN_MAP);
         if (gw_button(ctx, "Close", 1))
-            l->request = GUI_LREQ_MAP_CLOSE;
+            ask_window(l, GUI_LREQ_CLOSE, GUI_WIN_MAP);
     }
-    state_line(g, ctx, l->map_text, map_color(map));
+    state_line(g, ctx, l->win_text[GUI_WIN_MAP], map_color(map));
+}
+
+static void draw_sweatbox(gui_lwin *g, struct nk_context *ctx, int ready)
+{
+    static const float r[] = {0.62f, 0.38f}, rr[] = {0.62f, 0.19f, 0.19f};
+    gui_launcher *l = &g->launch;
+    int st = l->sel >= 0 && l->sel < l->nnet ? l->win[GUI_WIN_SWEATBOX][l->sel] : GUI_MAP_NONE;
+    int open = st != GUI_MAP_NONE && st != GUI_MAP_FAILED;
+    nk_layout_row_dynamic(ctx, 20.0f, 1);
+    gw_label(ctx, "Sweatbox", g->f.bold, GW_TEXT, NK_TEXT_LEFT);
+    nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, open ? 3 : 2, open ? rr : r);
+    gw_label(ctx, "Steer simulated aircraft, to train controllers", g->f.small, GW_DIM, NK_TEXT_LEFT);
+    if (!open) {
+        if (gw_button(ctx, "Open sweatbox", ready))
+            ask_window(l, GUI_LREQ_OPEN, GUI_WIN_SWEATBOX);
+    } else {
+        if (gw_button(ctx, "Show", 1))
+            ask_window(l, GUI_LREQ_SHOW, GUI_WIN_SWEATBOX);
+        if (gw_button(ctx, "Close", 1))
+            ask_window(l, GUI_LREQ_CLOSE, GUI_WIN_SWEATBOX);
+    }
+    state_line(g, ctx, l->win_text[GUI_WIN_SWEATBOX], map_color(st));
 }
 
 static void draw_connection(gui_lwin *g, struct nk_context *ctx, int configured)
@@ -706,6 +735,8 @@ static void draw_network(gui_lwin *g, struct nk_context *ctx)
     gw_space(ctx, 6.0f);
     separator(ctx);
     draw_map(g, ctx, ready);
+    gw_space(ctx, 6.0f);
+    draw_sweatbox(g, ctx, ready);
     separator(ctx);
     draw_connection(g, ctx, 1);
 

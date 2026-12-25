@@ -277,8 +277,12 @@ static void news(ctl *t)
                 t->toast_on = 0; /* it was put right */
             if (s.why == FOR_NOTHING) {
                 const sbx_cmd *c = sbx_cmd_find(s.line, strcspn(s.line, " "));
-                if (c != NULL && strcmp(c->name, "scenario") == 0)
+                if (c != NULL && strcmp(c->name, "scenario") == 0) {
                     briefing_of(t, s.line);
+                    if (t->desk == DESK_SCENARIOS) /* the aircraft and the briefing are on the map */
+                        t->desk = DESK_SHUT;
+                } else if (c != NULL && strcmp(c->name, "resume") == 0 && t->desk == DESK_SAVED)
+                    t->desk = DESK_SHUT;
             } else
                 ctl_fetched(t, &s);
         }

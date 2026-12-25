@@ -699,6 +699,15 @@ static void test_states(void)
     bn_wait(0.5);
     CHECK(tab()->desk == DESK_AIRPORTS);
     shot("state-airports");
+    /* or without: an airport opens one by itself, and there is the map */
+    ctl_write(tab(), "close");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.3);
+    CHECK(tab()->s == NULL);
+    ctl_write(tab(), "airport EIZZ");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(tab()->s != NULL && tab()->desk == DESK_SHUT && tab()->apt != NULL);
     bn_close();
     bn_open(1000, 640, 1.0f, "");
     desk_server.may_operate = desk_server.may_admin = 0;
@@ -963,16 +972,17 @@ static void test_files(void)
     bn_key(NK_KEY_ENTER);
     bn_wait(0.8);
     CHECK(strcmp(desk_line(-2), "scenario two") == 0 || strcmp(desk_line(-1), "scenario two") == 0);
-    if (tab()->desk != DESK_SHUT)
-        bn_click_on("Back to the map");
-    bn_wait(0.3);
+    CHECK(tab()->desk == DESK_SHUT); /* from the page it was chosen on to the map */
     CHECK(bn_sees("Two in the pattern") && bn_sees("Both ask for taxi at once."));
     shot("briefing");
     CHECK(bn_cut_text() == 0);
     {
-        bn_text x;
+        bn_text x, shut;
+        int i;
         CHECK(bn_find("Two in the pattern", 1, 0, &x));
-        bn_click(ctl_briefing_at(tab(), nk_rect(320, 84, 740, 519)).x + 430.0f - 20.0f, x.r.y + 6.0f);
+        for (i = 0; bn_find("x", 1, i, &shut) && fabsf(shut.r.y - x.r.y) > 8.0f; i++) {
+        }
+        bn_click(shut.r.x + 3.0f, shut.r.y + 6.0f);
         CHECK(!bn_sees("Both ask for taxi at once."));
         bn_click_on("Briefing"); /* and again when it is wanted */
         CHECK(bn_sees("Both ask for taxi at once."));
@@ -1071,6 +1081,85 @@ static void test_away(void)
     bn_close();
 }
 
+/* Where an aircraft is drawn while the server says it once a second, now and then late: it glides,
+ * never backwards, never by leaps; paused it stands; put elsewhere it is there at once. */
+static void test_glide(void)
+{
+    const double KT = 160.0, FT_S = KT * 6076.12 / 3600.0;
+    static const double late[] = {0.0, 0.15, -0.1, 0.3, 0.0, 0.05, -0.2, 0.1}; /* sent */
+    static const double old[] = {0.0, 0.1, 0.4, 0.0, 0.05, 0.35, 0.1, 0.0};     /* on its way */
+    v2_sbx_aircraft *a;
+    const ctl_pose *p;
+    sbx_pt from = desk_at(0, 0), was, stood;
+    double t0, east = 0.0, next, most = 0.0, least = 1e9;
+    int k, n = 0;
+    control(1360, 860, 1.0f, 16);
+    a = desk_find("EIXYZ");
+    CHECK(a != NULL);
+    if (a == NULL)
+        return;
+    a->on_ground = 0;
+    a->gs_kt = (uint32_t)KT;
+    a->track = 90;
+    a->vs_fpm = 0;
+    a->lat_e7 = (int32_t)lround(from.lat * 1e7);
+    a->lon_e7 = (int32_t)lround(from.lon * 1e7);
+    desk_tell();
+    bn_wait(1.0);
+    t0 = bn_now;
+    a->lat_e7 += 1; /* a word at t0: it is at the beginning */
+    desk_tell();
+    bn_frames(1);
+    p = ctl_pose_of(tab(), a->session);
+    CHECK(p != NULL);
+    was = p->at;
+    next = 1.0;
+    for (k = 0; k < 60 * 10; k++) {
+        double step, t = bn_now - t0;
+        if (t >= next + late[n % 8]) {
+            sbx_pt q = desk_at((t - old[n % 8]) * FT_S, 0);
+            a->lon_e7 = (int32_t)lround(q.lon * 1e7);
+            desk_tell();
+            n++;
+            next += 1.0;
+        }
+        bn_frames(1);
+        p = ctl_pose_of(tab(), a->session);
+        step = sbx_dist_nm(was, p->at) * 6076.12 * (p->at.lon >= was.lon ? 1.0 : -1.0);
+        if (k > 60) {
+            most = step > most ? step : most;
+            least = step < least ? step : least;
+        }
+        was = p->at;
+    }
+    east = sbx_dist_nm(from, was) * 6076.12;
+    printf("gliding at %.1f ft a frame: %.1f to %.1f\n", FT_S / 60.0, least, most);
+    CHECK(n >= 8);
+    CHECK(least > 0.0 && most < 2.0 * FT_S / 60.0);
+    CHECK(fabs(east - (bn_now - t0) * FT_S) < 0.45 * FT_S);
+    /* paused: it stands where it was, and goes on from there */
+    desk_session[0].paused = 1;
+    desk_tell();
+    bn_wait(4.0); /* what was still to be made good */
+    stood = ctl_pose_of(tab(), a->session)->at;
+    CHECK(sbx_dist_nm(was, stood) * 6076.12 < 0.45 * FT_S);
+    bn_wait(3.0);
+    CHECK(sbx_dist_nm(stood, ctl_pose_of(tab(), a->session)->at) * 6076.12 < 0.1);
+    /* no word for long: it does not fly away */
+    desk_session[0].paused = 0;
+    desk_tell();
+    bn_wait(20.0);
+    CHECK(sbx_dist_nm(stood, ctl_pose_of(tab(), a->session)->at) * 6076.12 < 2.5 * FT_S);
+    /* moved by hand: at once */
+    stood = desk_at(-9000, 4000);
+    a->lat_e7 = (int32_t)lround(stood.lat * 1e7);
+    a->lon_e7 = (int32_t)lround(stood.lon * 1e7);
+    desk_tell();
+    bn_frames(2);
+    CHECK(sbx_dist_nm(stood, ctl_pose_of(tab(), a->session)->at) * 6076.12 < 30.0);
+    bn_close();
+}
+
 /* What the settings page changes, each with the command it shows. */
 static void test_settings(void)
 {
@@ -1084,7 +1173,7 @@ static void test_settings(void)
     bn_wait(0.3);
     bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
     CHECK(strcmp(desk_last(), "spacing on") == 0);
-    write_in("199.998", 6.0f, "123.450");
+    write_in("199.997", 6.0f, "123.450");
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "freq 123.450") == 0);
     write_in("EIDW_I_GND", 6.0f, "eick_i_twr");
@@ -1389,9 +1478,19 @@ static void test_question(void)
     }
 }
 
+static char home[64];
+static void home_gone(void) { (void)rmdir(home); } /* a test that left something there keeps it */
+
 int main(int argc, char **argv)
 {
     shots = argc > 1 ? argv[1] : NULL;
+    /* The file dialog starts in the user's folder: nothing of a test may go there. */
+    snprintf(home, sizeof home, "/tmp/sbxui-home-%ld", (long)getpid());
+    if (mkdir(home, 0700) != 0 || setenv("HOME", home, 1) != 0) {
+        printf("sbxui: no folder for the tests\n");
+        return 1;
+    }
+    (void)atexit(home_gone);
     if (argc > 2) {
         airports(argc - 2, argv + 2);
         return bn_fails != 0;
@@ -1417,6 +1516,7 @@ int main(int argc, char **argv)
     test_add();
     test_files();
     test_away();
+    test_glide();
     test_settings();
     test_long();
     test_many();

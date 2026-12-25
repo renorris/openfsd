@@ -568,7 +568,7 @@ static float page_settings(ctl *t, float x, float y, float w)
         gm_str_putc(&s, '.');
         gm_str_zpad(&s, t->s->freq_khz % 1000u, 3);
         gm_str_puts(&s, ".");
-        y += setting(t, x, y, w, EDIT_FREQ, t->freq, (int)sizeof t->freq, "199.998", "Set frequency", "freq", z, off);
+        y += setting(t, x, y, w, EDIT_FREQ, t->freq, (int)sizeof t->freq, "199.997", "Set frequency", "freq", z, off);
         y += setting(t, x, y, w, EDIT_ALLOW, t->allow, (int)sizeof t->allow, "EIDW_I_GND", "Let steer", "allow",
                      "Another operator may give commands here too.", off);
         gm_str_init(&s, z, sizeof z);
@@ -712,10 +712,18 @@ void ctl_desk(ctl *t, struct nk_rect r)
 
 /* ---- the scenario's briefing -------------------------------------------------------------------- */
 
+/* The height of a briefing's text in a panel w wide. */
+static float brief_tall(const ctl *t, float w)
+{
+    return gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->ui, t->brief, 0, 0, w - 44.0f, GW_TEXT, 0) + 8.0f;
+}
+
+/* As small as its text allows: the map is under it. */
 struct nk_rect ctl_briefing_at(const ctl *t, struct nk_rect map)
 {
-    float w = map.w - 20.0f > 430.0f ? 430.0f : map.w - 20.0f, h = map.h - 60.0f > 250.0f ? 250.0f : map.h - 60.0f;
-    (void)t;
+    float w = map.w - 20.0f > 430.0f ? 430.0f : map.w - 20.0f, most = map.h - 60.0f > 250.0f ? 250.0f : map.h - 60.0f,
+          h = brief_tall(t, w) + 42.0f;
+    h = h > most ? most : h;
     return nk_rect(map.x + 10.0f, map.y + 42.0f, w, h);
 }
 
@@ -725,7 +733,7 @@ void ctl_briefing(ctl *t, struct nk_rect r)
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     const gui_fonts *f = t->f->f;
     struct nk_vec2 o;
-    float w, tall;
+    float w, tall = brief_tall(t, r.w);
     nk_fill_rect(cv, r, 6.0f, GW_CARD);
     nk_stroke_rect(cv, r, 6.0f, 1.0f, nk_rgb(58, 70, 86));
     ctl_text(t, r.x + 14.0f, r.y + 10.0f, r.w - 60.0f, t->brief_title, f->bold, GW_TEXT);
@@ -733,7 +741,6 @@ void ctl_briefing(ctl *t, struct nk_rect r)
     if (gw_button_flat(ctx, "x", GW_TEXT))
         t->brief_open = 0;
     r = nk_rect(r.x + 2.0f, r.y + 36.0f, r.w - 4.0f, r.h - 40.0f);
-    tall = gw_lines(cv, f->ui, t->brief, 0, 0, r.w - 40.0f, GW_TEXT, 0) + 8.0f;
     if (!ctl_scroll_begin(t, "sbx-brief", r, &t->brief_x, &t->brief_y, tall, GW_CARD, &o, &w))
         return;
     (void)gw_lines(nk_window_get_canvas(ctx), f->ui, t->brief, o.x + 12.0f, o.y, r.w - 40.0f, GW_TEXT, 1);

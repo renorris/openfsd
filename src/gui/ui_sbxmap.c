@@ -11,6 +11,10 @@
 #define NM SBV_FT_PER_NM
 #define RAD (3.14159265358979323846 / 180.0)
 #define FINAL_NM 20.0     /* how far out a final is drawn */
+#define POSE_SETTLE_S 0.5 /* a correction is made good in about three times this; a word that came later
+                           * than this would draw an aircraft backwards */
+#define POSE_ALONE_S 2.0  /* so long an aircraft goes on without a word from the server */
+#define POSE_JUMP_NM 0.2  /* moved farther than that: it was put there */
 
 static const struct nk_color C_AC = {206, 215, 228, 255};
 static const struct nk_color C_AC_GROUND = {150, 172, 200, 255};
@@ -30,42 +34,68 @@ const ctl_pose *ctl_pose_of(const ctl *t, uint64_t id)
     return NULL;
 }
 
-/* The client core knows the aircraft in view many times a second (its motion
- * models); the others are carried on from what the server says once a second. */
+/* The shortest way from b to a, -180 to 180. */
+static double turn(double a, double b)
+{
+    double d = fmod(a - b, 360.0);
+    return d > 180.0 ? d - 360.0 : d < -180.0 ? d + 360.0 : d;
+}
+
 void ctl_poses(ctl *t)
 {
     static ctl_pose next[sizeof t->pose / sizeof t->pose[0]];
-    const gm_model *m = sbw_model(t->w);
     size_t i;
     int n = 0;
-    double now = t->f->now;
+    double now = t->f->now, dt = now - t->pose_at, var = t->apt != NULL ? t->apt->magvar : 0.0, keep;
+    dt = dt < 0.0 ? 0.0 : dt;
+    keep = exp(-dt / POSE_SETTLE_S);
+    t->pose_at = now;
     for (i = 0; i < t->v->nac && n < (int)(sizeof next / sizeof next[0]); i++) {
         const v2_sbx_aircraft *a = &t->v->ac[i];
         const ctl_pose *was = (int)i < t->npose && t->pose[i].id == a->session ? &t->pose[i] : ctl_pose_of(t, a->session);
-        const gm_traffic *g = m != NULL ? gm_find(m, a->session) : NULL;
         ctl_pose *p = &next[n++];
-        double var = t->apt != NULL ? t->apt->magvar : 0.0, age;
+        int word = was == NULL || was->lat_e7 != a->lat_e7 || was->lon_e7 != a->lon_e7 || was->rec_alt != a->alt_ft ||
+                   was->rec_hdg != a->hdg;
+        double dir = a->hdg - var, alt; /* west variation is positive */
+        sbx_pt at;
+        memset(p, 0, sizeof *p);
         p->id = a->session;
         p->lat_e7 = a->lat_e7;
         p->lon_e7 = a->lon_e7;
-        p->since = was != NULL && was->lat_e7 == a->lat_e7 && was->lon_e7 == a->lon_e7 ? was->since : now;
-        if (g != NULL && g->have_pose) {
-            p->at.lat = g->lat;
-            p->at.lon = g->lon;
-            p->dir = g->hdg_deg;
-            p->alt_ft = g->alt_ft;
-            p->gs_kt = g->gs_kt;
-        } else {
-            age = t->s->paused ? 0.0 : now - p->since;
-            age = age > 2.0 ? 2.0 : age;
-            p->at.lat = a->lat_e7 * 1e-7;
-            p->at.lon = a->lon_e7 * 1e-7;
-            gm_destination(p->at.lat, p->at.lon, a->track, a->gs_kt * age / 3600.0, &p->at.lat, &p->at.lon);
-            p->dir = a->hdg - var; /* west variation is positive */
-            p->alt_ft = a->alt_ft + a->vs_fpm * age / 60.0;
-            p->gs_kt = a->gs_kt;
+        p->rec_alt = a->alt_ft;
+        p->rec_hdg = a->hdg;
+        p->gs_kt = a->gs_kt;
+        p->age = word ? 0.0 : t->s->paused ? was->age : was->age + dt;
+        p->age = p->age > POSE_ALONE_S ? POSE_ALONE_S : p->age;
+        at.lat = a->lat_e7 * 1e-7;
+        at.lon = a->lon_e7 * 1e-7;
+        gm_destination(at.lat, at.lon, a->track, a->gs_kt * p->age / 3600.0, &at.lat, &at.lon);
+        alt = a->alt_ft + a->vs_fpm * p->age / 60.0;
+        if (word && was != NULL) {
+            sbx_pt had = was->at; /* and it would be here now */
+            if (!t->s->paused)
+                gm_destination(had.lat, had.lon, a->track, a->gs_kt * dt / 3600.0, &had.lat, &had.lon);
+            if (sbx_dist_nm(had, at) < POSE_JUMP_NM) {
+                p->off_lat = had.lat - at.lat;
+                p->off_lon = had.lon - at.lon;
+                p->off_dir = turn(was->dir, dir);
+                p->off_alt = was->alt_ft - alt;
+            }
+        } else if (was != NULL) {
+            p->off_lat = was->off_lat;
+            p->off_lon = was->off_lon;
+            p->off_dir = was->off_dir;
+            p->off_alt = was->off_alt;
         }
-        if (a->gs_kt > 0 && !t->s->paused)
+        p->off_lat *= keep;
+        p->off_lon *= keep;
+        p->off_dir *= keep;
+        p->off_alt *= keep;
+        p->at.lat = at.lat + p->off_lat;
+        p->at.lon = at.lon + p->off_lon;
+        p->dir = dir + p->off_dir;
+        p->alt_ft = alt + p->off_alt;
+        if ((a->gs_kt > 0 && !t->s->paused) || fabs(p->off_dir) > 0.5 || fabs(p->off_lat) + fabs(p->off_lon) > 1e-6)
             t->moving = 1;
     }
     memcpy(t->pose, next, (size_t)n * sizeof next[0]);
@@ -685,10 +715,7 @@ void ctl_map(ctl *t, struct nk_rect r)
     struct nk_rect tools = nk_rect(r.x + r.w - 166.0f, r.y + 10.0f, 156.0f, 26.0f);
     sbc_mouse m;
     uint64_t hover = 0;
-    const sbv_view *v;
     int taxi = ctl_taxiing(t), add = t->side == SIDE_ADD && !taxi;
-    sbx_pt mid;
-    double lat = 53.42, lon = -6.27, range;
     struct nk_rect away = {0, 0, 0, 0};
     char away_z[40];
     mark_stands(t);
@@ -699,7 +726,6 @@ void ctl_map(ctl *t, struct nk_rect r)
         sbc_block(t->c, away);
     sbc_begin(t->c, ctx, r, t->f->f, t->f->scale, t->f->now, t->f->live && t->split == 0);
     m = sbc_mouse_of(t->c);
-    v = sbc_view(t->c);
     if (m.over)
         hover = aircraft_at(t, m.x, m.y);
     if (taxi)
@@ -749,9 +775,4 @@ void ctl_map(ctl *t, struct nk_rect r)
         sbc_step(t->c, 1);
     if (ctl_button(t, nk_rect(tools.x + 130.0f, tools.y, 26.0f, 26.0f), "\xe2\x88\x92", "", SCT_PLAIN))
         sbc_step(t->c, -1);
-    mid = sbc_pt(t->c, sbv_world(v, (double)(v->x + v->w / 2.0f), (double)(v->y + v->h / 2.0f)));
-    lat = mid.lat;
-    lon = mid.lon;
-    range = hypot((double)v->w, (double)v->h) / 2.0 / v->ppf / NM;
-    sbw_watch(t->w, lat, lon, range < 5.0 ? 5.0 : range > 100.0 ? 100.0 : range);
 }
