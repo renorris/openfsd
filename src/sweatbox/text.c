@@ -147,6 +147,8 @@ char *sbxt_dup(const char *s, size_t n)
     return p;
 }
 
+int sbxt_blank(const char *text) { return text == NULL || text[strspn(text, " \t\r\n")] == '\0'; }
+
 int sbxt_same(const char *a, const char *b) { return strcmp(a ? a : "", b ? b : "") == 0; }
 
 double sbxt_round(double v, int decimals)
