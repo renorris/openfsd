@@ -119,7 +119,7 @@ static void command(const sbx_sim *s, rnd *r, const ac *c, char *out, size_t cap
 }
 
 typedef struct {
-    unsigned commands, done, landings, takeoffs, parked, stuck;
+    unsigned commands, done, landings, takeoffs, parked, stuck, circles;
     char last[8][120];
     unsigned nlast;
 } tally;
@@ -369,6 +369,7 @@ static int fly(sbx_sim *s, rnd *r, tally *t, double minutes, unsigned keep, cons
     }
     sbx_sim_free(twin);
     t->landings += s->st.arrivals;
+    t->circles += k.circles;
     t->takeoffs += s->st.departures;
     if (k.bad > 0 || why[0] != '\0') {
         unsigned j;
@@ -458,7 +459,8 @@ static void corpus(const char *dir, int depth, double minutes, tally *t)
             unsigned i;
             a = load_file(p);
             for (i = 1; i <= env("SBX_FLY_SEEDS", 3); i++)
-                one_seed(buf_slice(&a), i, minutes, e->d_name, t);
+                if (env("SBX_FLY_SEED", i) == i)
+                    one_seed(buf_slice(&a), i, minutes, e->d_name, t);
             buf_free(&a);
         } else if (depth < 6 && strchr(e->d_name, '.') == NULL)
             corpus(p, depth + 1, minutes, t);
@@ -485,7 +487,8 @@ void suite_sbx_fly(void)
     if (dir != NULL)
         corpus(dir, 0, minutes, &t);
     if (dir != NULL || getenv("SBX_FLY_SEEDS") != NULL)
-        fprintf(stderr, "sbx_fly: %u commands, %u done, %u landings, %u takeoffs, %u parked\n", t.commands, t.done, t.landings,
-                t.takeoffs, t.parked);
+        fprintf(stderr, "sbx_fly: %u commands, %u done, %u landings, %u takeoffs, %u parked, %u circles\n", t.commands, t.done, t.landings,
+                t.takeoffs, t.parked, t.circles);
     T_ASSERT(only != 0 || (t.landings > 20 && t.takeoffs > 20));
+    T_ASSERT(t.circles <= 1u + t.done / 2000u); /* there and back on short taxiways, as random routes go */
 }

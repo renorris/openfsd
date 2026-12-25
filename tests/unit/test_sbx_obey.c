@@ -228,6 +228,56 @@ static void test_ground(void)
 
 /* ---- in the air ------------------------------------------------------------------ */
 
+/* It rolls along B at taxi speed and is told F shortly before, at or after the
+ * corner: it takes the corner when it can still slow down for it, else a wider
+ * way. The checks of every step see to it that it does not swerve. */
+static void test_late(void)
+{
+    static const char *const TYPES[] = {"i s h @101 EC55", "i s p @101 C172", "i l j @101 A320", "i h j @101 B77W"};
+    const sbx_pt corner = {53.42289, -6.26859}, further = {53.42687, -6.26905}; /* the first part of F */
+    size_t i;
+    int ft;
+    for (i = 0; i < sizeof TYPES / sizeof *TYPES; i++) {
+        T_CASE(TYPES[i]);
+        for (ft = -90; ft <= 210; ft += 15) {
+            sbx_sim *s = play_start(3); /* checks from the start */
+            uint32_t id = play_add(s, TYPES[i]);
+            double from = 0.0, most = 0.0, beside = 1e9, turned = 0.0;
+            int k;
+            OK(id, "moveto 53.42340 -6.27793");
+            OK(id, "taxi b b7");
+            for (k = 0; k < 600; k++) {
+                const ac *c;
+                play_step(s);
+                c = (const ac *)play_at(s, id);
+                from = sbx_to_xy(&s->g.pl, corner).x - c->p.x;
+                if (from < ft)
+                    break;
+            }
+            T_ASSERT(k < 600 && play_at(s, id)->gs_kt > 5.0);
+            OK(id, "taxi f");
+            for (k = 0; k < 1500 && play_at(s, id)->pos.lat < 53.4255; k++) {
+                const sbx_ac *a;
+                play_step(s);
+                a = play_at(s, id);
+                most = fmax(most, fabs(a->turn_dps) * RAD * a->gs_kt * KT);
+                turned += fabs(a->turn_dps) * 0.2;
+            }
+            {
+                xy p = ((const ac *)play_at(s, id))->p, a = sbx_to_xy(&s->g.pl, corner);
+                xy b = sbx_to_xy(&s->g.pl, further);
+                beside = fabs(p.x - a.x - (b.x - a.x) * (p.y - a.y) / (b.y - a.y));
+            }
+            t_checks++;
+            if (k == 1500 || beside > 3.0 || most > 9.0 || turned > (ft >= 30 ? 200.0 : 330.0)) /* no loop on the spot */
+                t_fail(__FILE__, __LINE__, "told %d ft before the corner: %.0f ft beside F, %.1f ft/s2 sideways, turned %.0f degrees",
+                       ft, beside, most, turned);
+            T_EQ_INT(play_check.circles, 0);
+            sbx_sim_free(s);
+        }
+    }
+}
+
 static void test_air(void)
 {
     static const char *const slower[] = {"spd 100", "ds 95", "is 105", "slow 90", "sl 92", "speed 100"};
@@ -1066,6 +1116,7 @@ void suite_sbx_obey(void)
     memset(play_refused, 0, sizeof play_refused);
     test_adding();
     test_ground();
+    test_late();
     test_air();
     test_entries();
     test_pattern();
