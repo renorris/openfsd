@@ -24,7 +24,7 @@ v2_sbx_aircraft desk_ac[DESK_AC];
 int desk_nac;
 v2_sbx_file desk_file[32];
 int desk_files;
-int desk_retries, desk_supported, desk_silent, desk_slow;
+int desk_retries, desk_supported, desk_silent, desk_slow, desk_hold;
 static int aircraft_in;       /* frames until they are sent */
 
 static struct v2c client;
@@ -554,6 +554,8 @@ void desk_step(sbw *w, int first)
         ninbox = 0;
         return;
     }
+    if (desk_hold)
+        return;
     for (i = 0; i < ninbox; i++)
         obey(&inbox[i]);
     ninbox = 0;
@@ -654,7 +656,7 @@ void desk_reset(void)
     ninbox = noutbox = nsent = ngone = 0;
     refuse_why[0] = '\0';
     tell = reset_ac = 1;
-    nwanted = desk_slow = aircraft_in = 0;
+    nwanted = desk_slow = desk_hold = aircraft_in = 0;
     sbx_sim_free(sim);
     sim = NULL;
     desk_airport(NULL);

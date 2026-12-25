@@ -153,6 +153,10 @@ typedef struct {
     char *up_text;           /* chosen, and waiting for an answer about its name */
     size_t up_n;
     char up_name[V2_SBX_FILENAME_MAX + 1], rm_line[80];
+    char *edit_text;         /* fetched for an editor, which opens with this tab in front */
+    size_t edit_n;
+    int edit_file;
+    char edit_name[V2_SBX_FILENAME_MAX + 1];
     char new_name[33], save_name[V2_SBX_FILENAME_MAX + 1], freq[12], allow[12], rating[4];
     /* the scenario's briefing */
     char brief_title[80];
@@ -208,6 +212,7 @@ void ctl_add_line(const ctl *t, const char *where, char *out, size_t cap);
 int ctl_nothing(ctl *t, struct nk_rect r);
 void ctl_desk(ctl *t, struct nk_rect r);
 void ctl_fetched(ctl *t, const ctl_sent *s);   /* a file that was asked for has come */
+void ctl_edit(ctl *t);                         /* one for an editor opens there, if it has come */
 struct nk_rect ctl_briefing_at(const ctl *t, struct nk_rect map);
 void ctl_briefing(ctl *t, struct nk_rect r);
 void ctl_lost(ctl *t, struct nk_rect r);       /* over what was, while there is no connection */
