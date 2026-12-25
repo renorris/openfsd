@@ -628,7 +628,7 @@ files:
 
 void sb_upload_drop(sbox *b, sb_client *c)
 {
-    if (c->up.id == 0)
+    if (c->up.p == NULL)
         return;
     b->up_bytes -= c->up.total;
     free(c->up.p);
@@ -640,7 +640,7 @@ void sb_uploads_expire(sbox *b)
     size_t i;
     for (i = 0; i < b->ncl; i++) {
         sb_client *c = b->cl[i];
-        if (c->up.id != 0 && v2_time_diff(b->v->now_ms, c->up.t) >= SB_UPLOAD_MS) {
+        if (c->up.p != NULL && v2_time_diff(b->v->now_ms, c->up.t) >= SB_UPLOAD_MS) {
             uint32_t id = c->up.id;
             sb_upload_drop(b, c);
             c->up_dead = id;
@@ -651,9 +651,10 @@ void sb_uploads_expire(sbox *b)
 
 static void refuse_upload(sbox *b, sb_client *c, uint32_t id, const char *why)
 {
-    if (c->up.id == id)
+    if (c->up.p != NULL && c->up.id == id)
         sb_upload_drop(b, c);
-    c->up_dead = id;
+    if (id != 0)
+        c->up_dead = id;
     b->st.uploads_refused++;
     v2_reply(b, c, id, V2_SBX_R_ERROR, 0, why);
 }
@@ -677,6 +678,11 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
     char name[V2_SBX_FILENAME_MAX + 1];
     int paid = c->piece_paid || sb_piece_take(b, c);
     c->piece_paid = 0;
+    if (f->id == 0) { /* lines that answer nothing have this number: nobody could be told what came of it */
+        if (paid && f->offset == 0)
+            refuse_upload(b, c, 0, "An upload needs a number that is not 0.");
+        return;
+    }
     if (!paid) {
         if (f->id != c->up_dead)
             refuse_upload(b, c, f->id, "Too fast: at most 40 pieces of a file a second.");
@@ -685,10 +691,10 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
     if (f->offset != 0) {
         /* The next piece of the one that is coming; anything else is late,
          * doubled or of one that is over, and changes nothing. */
-        if (f->id != c->up.id || f->offset != c->up.n || f->total != c->up.total)
+        if (c->up.p == NULL || f->id != c->up.id || f->offset != c->up.n || f->total != c->up.total)
             return;
     } else {
-        if (f->id == c->up_dead || (f->id == c->up.id && c->up.n > 0))
+        if (f->id == c->up_dead || (c->up.p != NULL && f->id == c->up.id && c->up.n > 0))
             return;
         sb_upload_drop(b, c); /* a new one takes the place of one that is not finished */
         if (!sb_may_operate(b, c)) {
@@ -720,6 +726,7 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
         c->up.kind = f->kind;
         c->up.total = f->total;
         c->up.n = 0;
+        c->up.t = b->v->now_ms;
         v2s_strcpy(c->up.name, sizeof c->up.name, name);
     }
     if (f->data.n == 0 || f->data.n > c->up.total - c->up.n)
@@ -733,8 +740,8 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
         uint32_t id = c->up.id;
         uint8_t kind = c->up.kind;
         v2s_strcpy(name, sizeof name, c->up.name);
-        c->up.p = NULL;
-        sb_upload_drop(b, c);
+        b->up_bytes -= c->up.total; /* the job has it from here on */
+        memset(&c->up, 0, sizeof c->up);
         c->up_dead = id;
         c->storing = 1;
         sb_lib_upload(b, c, id, kind, name, p, n);
@@ -750,7 +757,9 @@ void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f)
     }
     if (f->op != V2_SBX_OP_GET)
         return;
-    if (!sb_may_operate(b, c))
+    if (f->id == 0)
+        v2_reply(b, c, 0, V2_SBX_R_ERROR, 0, "A download needs a number that is not 0.");
+    else if (!sb_may_operate(b, c))
         v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0,
                  b->on ? "This account may not read files here." : "The sweatbox is off.");
     else if (sb_lib_name(f->name, name) != 0)
