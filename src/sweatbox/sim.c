@@ -1,0 +1,1105 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The simulation as a whole: who is there, the step, going back in time, and
+ * what others read. */
+#include <math.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sweatbox/internal.h"
+
+/* ---- small things ------------------------------------------------------------- */
+
+char upper(char c)
+{
+    return c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c;
+}
+
+void copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+    if (cap == 0)
+        return;
+    if (n >= cap)
+        n = cap - 1u;
+    memmove(dst, src, n);
+    dst[n] = '\0';
+}
+
+void copy_upper(char *dst, size_t cap, const char *src)
+{
+    copy_str(dst, cap, src);
+    for (; cap > 0 && *dst != '\0'; dst++)
+        *dst = upper(*dst);
+}
+
+double sim_field(const sbx_sim *s)
+{
+    return s->apt.field_ft;
+}
+
+double to_mag(const sbx_sim *s, double true_deg)
+{
+    double m = sbx_norm360(true_deg + s->apt.magvar);
+    return m < 0.5 ? 360.0 : m;
+}
+
+double to_true(const sbx_sim *s, double mag_deg)
+{
+    return sbx_norm360(mag_deg - s->apt.magvar);
+}
+
+uint32_t sim_random(sbx_sim *s, uint32_t n)
+{
+    uint64_t z = (s->st.rng += UINT64_C(0x9e3779b97f4a7c15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94d049bb133111eb);
+    z ^= z >> 31;
+    return n == 0 ? 0 : (uint32_t)((z >> 32) % n);
+}
+
+const char *sbx_status_name(int st)
+{
+    static const char *const name[SBX_ST_COUNT] = {
+        "",         "Parked",    "Taxiing", "Holding position", "Holding short", "Waiting",  "In position",
+        "Takeoff",  "Departing", "Flying",  "Upwind",           "Crosswind",     "Downwind", "Base",
+        "Final",    "Landing",   "Stopped", "Leaving the runway", "Clear of the runway"};
+    return st > 0 && st < SBX_ST_COUNT ? name[st] : "";
+}
+
+/* ---- talking -------------------------------------------------------------------- */
+
+int sim_emit(sbx_sim *s, int kind, uint32_t id, uint32_t khz, const char *text)
+{
+    if (s->cfg.say == NULL)
+        return 0;
+    s->cfg.say(s->cfg.ud, kind, id, khz, text);
+    return 1;
+}
+
+void sim_say(sbx_sim *s, int kind, const ac *c, const char *fmt, ...)
+{
+    char text[400];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    sim_emit(s, kind, c != NULL ? c->pub.id : 0, 0, text);
+}
+
+void sim_report(sbx_sim *s, const ac *c, const char *fmt, ...)
+{
+    char text[400];
+    va_list ap;
+    if (!s->st.reports)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    sim_emit(s, SBX_SAY_REPORT, c->pub.id, 0, text);
+}
+
+/* ---- states ------------------------------------------------------------------------ */
+
+void waitdef_drop(waitdef *d)
+{
+    if (d == NULL || --d->refs > 0)
+        return;
+    sbx_acdef_free(&d->d);
+    free(d);
+}
+
+void state_clear(state *st)
+{
+    size_t i;
+    for (i = 0; i < st->n; i++)
+        way_drop(st->a[i].way);
+    for (i = 0; i < st->nw; i++)
+        waitdef_drop(st->w[i].def);
+    free(st->a);
+    free(st->w);
+    free(st->l);
+    st->a = NULL;
+    st->w = NULL;
+    st->l = NULL;
+    st->n = st->cap = st->nw = st->capw = st->nl = st->capl = 0;
+}
+
+/* The long texts of an aircraft, in the order they have in the struct. */
+typedef struct {
+    size_t at, cap;
+} hole;
+static const hole AC_TEXT[] = {
+    {offsetof(ac, pub) + offsetof(sbx_ac, route), SBX_ROUTE_MAX + 1u},
+    {offsetof(ac, pub) + offsetof(sbx_ac, remarks), SBX_REMARKS_MAX + 1u},
+    {offsetof(ac, pend), SBX_LINE_MAX + 1u},
+};
+static const hole LATER_TEXT[] = {{offsetof(later, line), SBX_LINE_MAX + 1u}};
+
+/* Struct to packed bytes (out may be NULL: only the length) or back. */
+static size_t pack(unsigned char *out, const void *src, size_t size, const hole *h, size_t nh)
+{
+    const unsigned char *b = src;
+    size_t at = 0, n = 0, i, k;
+    for (i = 0; i <= nh; i++) {
+        k = (i < nh ? h[i].at : size) - at;
+        if (out != NULL)
+            memcpy(out + n, b + at, k);
+        n += k;
+        at += k;
+        if (i == nh)
+            break;
+        k = strlen((const char *)b + at) + 1u;
+        if (out != NULL)
+            memcpy(out + n, b + at, k);
+        n += k;
+        at += h[i].cap;
+    }
+    return n;
+}
+
+static size_t unpack(void *dst, const unsigned char *in, size_t size, const hole *h, size_t nh)
+{
+    unsigned char *b = dst;
+    size_t at = 0, n = 0, i, k;
+    for (i = 0; i <= nh; i++) {
+        k = (i < nh ? h[i].at : size) - at;
+        memcpy(b + at, in + n, k);
+        n += k;
+        at += k;
+        if (i == nh)
+            break;
+        k = strlen((const char *)in + n) + 1u;
+        memcpy(b + at, in + n, k);
+        memset(b + at + k, 0, h[i].cap - k);
+        n += k;
+        at += h[i].cap;
+    }
+    return n;
+}
+
+static void snap_free(snap *p)
+{
+    size_t i;
+    for (i = 0; i < p->st.n; i++) {
+        way *w;
+        memcpy(&w, p->mem + i * sizeof w, sizeof w);
+        way_drop(w);
+    }
+    for (i = 0; i < p->st.nw; i++) {
+        waiting w;
+        memcpy(&w, p->mem + p->st.n * sizeof(way *) + i * sizeof w, sizeof w);
+        waitdef_drop(w.def);
+    }
+    free(p->mem);
+    memset(p, 0, sizeof *p);
+}
+
+static int snap_make(snap *p, const state *st)
+{
+    size_t i, n = st->n * sizeof(way *) + st->nw * sizeof(waiting);
+    unsigned char *m;
+    for (i = 0; i < st->n; i++)
+        n += pack(NULL, &st->a[i], sizeof(ac), AC_TEXT, 3);
+    for (i = 0; i < st->nl; i++)
+        n += pack(NULL, &st->l[i], sizeof(later), LATER_TEXT, 1);
+    m = malloc(n + 1u);
+    if (m == NULL)
+        return -1;
+    p->st = *st;
+    p->st.a = NULL;
+    p->st.w = NULL;
+    p->st.l = NULL;
+    p->mem = m;
+    for (i = 0; i < st->n; i++) {
+        way *w = way_keep(st->a[i].way);
+        memcpy(m, &w, sizeof w);
+        m += sizeof w;
+    }
+    for (i = 0; i < st->nw; i++) {
+        st->w[i].def->refs++;
+        memcpy(m, &st->w[i], sizeof(waiting));
+        m += sizeof(waiting);
+    }
+    for (i = 0; i < st->n; i++)
+        m += pack(m, &st->a[i], sizeof(ac), AC_TEXT, 3);
+    for (i = 0; i < st->nl; i++)
+        m += pack(m, &st->l[i], sizeof(later), LATER_TEXT, 1);
+    return 0;
+}
+
+static int snap_open(const snap *p, state *st)
+{
+    const unsigned char *m = p->mem;
+    size_t i;
+    state o = p->st;
+    o.a = calloc(o.n + 1u, sizeof *o.a);
+    o.w = calloc(o.nw + 1u, sizeof *o.w);
+    o.l = calloc(o.nl + 1u, sizeof *o.l);
+    if (o.a == NULL || o.w == NULL || o.l == NULL) {
+        free(o.a);
+        free(o.w);
+        free(o.l);
+        return -1;
+    }
+    o.cap = o.n + 1u;
+    o.capw = o.nw + 1u;
+    o.capl = o.nl + 1u;
+    m += o.n * sizeof(way *);
+    for (i = 0; i < o.nw; i++) {
+        memcpy(&o.w[i], m, sizeof(waiting));
+        o.w[i].def->refs++;
+        m += sizeof(waiting);
+    }
+    for (i = 0; i < o.n; i++) {
+        m += unpack(&o.a[i], m, sizeof(ac), AC_TEXT, 3);
+        way_keep(o.a[i].way);
+    }
+    for (i = 0; i < o.nl; i++)
+        m += unpack(&o.l[i], m, sizeof(later), LATER_TEXT, 1);
+    *st = o;
+    return 0;
+}
+
+static snap *snap_at(sbx_sim *s, size_t i)
+{
+    return &s->ring[(s->snap0 + i) % SNAPS];
+}
+
+void snaps_clear(sbx_sim *s)
+{
+    size_t i;
+    for (i = 0; i < s->nsnap; i++)
+        snap_free(snap_at(s, i));
+    s->nsnap = s->snap0 = 0;
+}
+
+static void snap_push(sbx_sim *s)
+{
+    snap *p;
+    if (s->nsnap > 0 && snap_at(s, s->nsnap - 1u)->st.ms == s->st.ms) {
+        s->nsnap--; /* back again, or commands since */
+        snap_free(snap_at(s, s->nsnap));
+    }
+    if (s->nsnap == SNAPS) {
+        snap_free(snap_at(s, 0));
+        s->snap0 = (s->snap0 + 1u) % SNAPS;
+        s->nsnap--;
+    }
+    p = snap_at(s, s->nsnap);
+    if (snap_make(p, &s->st) == 0)
+        s->nsnap++;
+}
+
+/* ---- a simulation -------------------------------------------------------------------- */
+
+sbx_sim *sbx_sim_new(const sbx_sim_config *cfg)
+{
+    sbx_sim *s = calloc(1, sizeof *s);
+    if (s == NULL)
+        return NULL;
+    s->cfg = *cfg;
+    if (s->cfg.max_aircraft == 0 || s->cfg.max_aircraft > SBX_SIM_MAX_AIRCRAFT)
+        s->cfg.max_aircraft = SBX_SIM_MAX_AIRCRAFT;
+    s->st.rng = cfg->seed;
+    s->st.delete_parked = s->st.spacing = s->st.reports = 1;
+    s->next_id = 1;
+    sbx_apt_init(&s->apt);
+    return s;
+}
+
+void sbx_sim_free(sbx_sim *s)
+{
+    if (s == NULL)
+        return;
+    snaps_clear(s);
+    state_clear(&s->st);
+    if (s->have_apt)
+        net_free(&s->g);
+    sbx_apt_free(&s->apt);
+    free(s);
+}
+
+int sbx_sim_set_airport(sbx_sim *s, const sbx_apt *a, char *err, size_t cap)
+{
+    sbx_apt copy;
+    if (s->st.n > 0 || s->st.nw > 0) {
+        copy_str(err, cap, "There are aircraft: delete them first.");
+        return -1;
+    }
+    if (sbx_apt_copy(&copy, a) != 0) {
+        copy_str(err, cap, "Out of memory.");
+        return -1;
+    }
+    snaps_clear(s);
+    if (s->have_apt)
+        net_free(&s->g);
+    sbx_apt_free(&s->apt);
+    s->apt = copy;
+    s->have_apt = 0;
+    s->st.nl = 0;
+    if (net_make(&s->g, &s->apt) != 0) {
+        copy_str(err, cap, "Out of memory.");
+        return -1;
+    }
+    s->have_apt = 1;
+    return 0;
+}
+
+const sbx_apt *sbx_sim_airport(const sbx_sim *s)
+{
+    return s->have_apt ? &s->apt : NULL;
+}
+
+ac *sim_get(sbx_sim *s, uint32_t id)
+{
+    size_t lo = 0, hi = s->st.n; /* they are in the order of their ids */
+    while (lo < hi) {
+        size_t m = (lo + hi) / 2u;
+        if (s->st.a[m].pub.id < id)
+            lo = m + 1u;
+        else
+            hi = m;
+    }
+    return lo < s->st.n && s->st.a[lo].pub.id == id && id != 0 && !s->st.a[lo].dead ? &s->st.a[lo] : NULL;
+}
+
+static int same_name(const char *a, const char *b)
+{
+    while (*a != '\0' && upper(*a) == upper(*b)) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+ac *sim_find(sbx_sim *s, const char *callsign)
+{
+    size_t i;
+    for (i = 0; i < s->st.n; i++)
+        if (!s->st.a[i].dead && same_name(s->st.a[i].pub.callsign, callsign))
+            return &s->st.a[i];
+    return NULL;
+}
+
+size_t sbx_sim_count(const sbx_sim *s)
+{
+    return s->st.n;
+}
+
+const sbx_ac *sbx_sim_at(const sbx_sim *s, size_t i)
+{
+    return i < s->st.n ? &s->st.a[i].pub : NULL;
+}
+
+const sbx_ac *sbx_sim_get(const sbx_sim *s, uint32_t id)
+{
+    size_t lo = 0, hi = s->st.n;
+    while (lo < hi) {
+        size_t m = (lo + hi) / 2u;
+        if (s->st.a[m].pub.id < id)
+            lo = m + 1u;
+        else
+            hi = m;
+    }
+    return lo < s->st.n && s->st.a[lo].pub.id == id ? &s->st.a[lo].pub : NULL;
+}
+
+const sbx_ac *sbx_sim_find(const sbx_sim *s, const char *callsign)
+{
+    size_t i;
+    for (i = 0; i < s->st.n; i++)
+        if (same_name(s->st.a[i].pub.callsign, callsign))
+            return &s->st.a[i].pub;
+    return NULL;
+}
+
+void ac_init(sbx_sim *s, ac *c)
+{
+    (void)s;
+    c->t = sbx_type_like("C172", 'P', 'S');
+    c->surf = c->at_park = c->rw_surf = c->rw_end = c->spot = c->lahso = -1;
+    c->gap_s = -1.0;
+    c->dep_hdg = c->dep_alt = -1.0;
+    c->sg_s = -1.0;
+    c->nav = NAV_HEADING;
+    c->pub.squawk = 1200;
+    c->pub.xpdr = SBX_XPDR_NORMAL;
+    c->pub.rules = 'V';
+    c->pub.plan_rev = 1;
+    c->pub.st = SBX_ST_HOLD;
+}
+
+ac *sim_new_ac(sbx_sim *s)
+{
+    state *st = &s->st;
+    ac *c;
+    if (st->n >= s->cfg.max_aircraft)
+        return NULL;
+    if (st->n == st->cap) {
+        size_t cap = st->cap < 8u ? 16u : st->cap * 2u;
+        ac *a = realloc(st->a, cap * sizeof *a);
+        if (a == NULL)
+            return NULL;
+        st->a = a;
+        st->cap = cap;
+    }
+    c = &st->a[st->n++];
+    memset(c, 0, sizeof *c);
+    c->pub.id = s->next_id++;
+    ac_init(s, c);
+    return c;
+}
+
+int sim_later(sbx_sim *s, uint32_t id, uint32_t at_ms, const char *line)
+{
+    state *st = &s->st;
+    if (st->nl >= SIM_MAX_LATER || strlen(line) > SBX_LINE_MAX)
+        return -1;
+    if (st->nl == st->capl) {
+        size_t cap = st->capl < 8u ? 16u : st->capl * 2u;
+        later *l = realloc(st->l, cap * sizeof *l);
+        if (l == NULL)
+            return -1;
+        st->l = l;
+        st->capl = cap;
+    }
+    memset(&st->l[st->nl], 0, sizeof *st->l);
+    st->l[st->nl].at_ms = at_ms;
+    st->l[st->nl].id = id;
+    copy_str(st->l[st->nl].line, sizeof st->l[st->nl].line, line);
+    st->nl++;
+    return 0;
+}
+
+int sim_wait_for(sbx_sim *s, waitdef *d, uint32_t at_ms)
+{
+    state *st = &s->st;
+    if (st->nw >= SBX_AIR_MAX_ENTRIES) {
+        waitdef_drop(d);
+        return -1;
+    }
+    if (st->nw == st->capw) {
+        size_t cap = st->capw < 8u ? 16u : st->capw * 2u;
+        waiting *w = realloc(st->w, cap * sizeof *w);
+        if (w == NULL) {
+            waitdef_drop(d);
+            return -1;
+        }
+        st->w = w;
+        st->capw = cap;
+    }
+    st->w[st->nw].at_ms = at_ms;
+    st->w[st->nw].def = d;
+    st->nw++;
+    return 0;
+}
+
+void sim_remove_dead(sbx_sim *s)
+{
+    state *st = &s->st;
+    size_t i, k = 0, j, m;
+    for (i = 0; i < st->n; i++) {
+        if (st->a[i].dead) {
+            for (j = m = 0; j < st->nl; j++)
+                if (st->l[j].id != st->a[i].pub.id) {
+                    if (m != j)
+                        st->l[m] = st->l[j];
+                    m++;
+                }
+            st->nl = m;
+            way_drop(st->a[i].way);
+        } else {
+            if (k != i)
+                st->a[k] = st->a[i];
+            k++;
+        }
+    }
+    st->n = k;
+}
+
+int sbx_sim_delete(sbx_sim *s, uint32_t id)
+{
+    ac *c = sim_get(s, id);
+    if (c == NULL)
+        return -1;
+    c->dead = 1;
+    if (s->depth == 0)
+        sim_remove_dead(s);
+    return 0;
+}
+
+void sbx_sim_delete_all(sbx_sim *s)
+{
+    size_t i;
+    for (i = 0; i < s->st.n; i++)
+        s->st.a[i].dead = 1;
+    for (i = 0; i < s->st.nw; i++)
+        waitdef_drop(s->st.w[i].def);
+    s->st.nw = 0;
+    if (s->depth == 0)
+        sim_remove_dead(s);
+}
+
+size_t sbx_sim_waiting(const sbx_sim *s, int *next_s)
+{
+    size_t i;
+    uint32_t next = 0;
+    for (i = 0; i < s->st.nw; i++)
+        if (i == 0 || s->st.w[i].at_ms < next)
+            next = s->st.w[i].at_ms;
+    if (next_s != NULL)
+        *next_s = s->st.nw == 0 ? 0 : next <= s->st.ms ? 0 : (int)((next - s->st.ms + 999u) / 1000u);
+    return s->st.nw;
+}
+
+void sbx_sim_get_state(const sbx_sim *s, sbx_sim_state *out)
+{
+    out->paused = s->st.paused;
+    out->elapsed_ms = s->st.ms;
+    out->arrivals = s->st.arrivals;
+    out->departures = s->st.departures;
+    out->delete_parked = s->st.delete_parked;
+    out->spacing = s->st.spacing;
+    out->reports = s->st.reports;
+}
+
+void sbx_sim_set_paused(sbx_sim *s, int paused)
+{
+    s->st.paused = paused != 0;
+}
+
+/* ---- an aircraft ------------------------------------------------------------------------ */
+
+void ac_set_type(ac *c, const char *type, char engine, char weight)
+{
+    copy_upper(c->pub.type, sizeof c->pub.type, type);
+    c->t = sbx_type_like(type, engine, weight);
+    c->pub.engine = c->t->engine;
+    c->pub.weight = c->t->weight;
+}
+
+int sim_surface_at(const sbx_sim *s, xy p, double within, int kind)
+{
+    double best = within;
+    size_t i, k;
+    int at = -1;
+    if (!s->have_apt)
+        return -1;
+    for (i = 0; i < s->apt.ns; i++) {
+        sbx_kind is = s->apt.s[i].kind;
+        if (kind == 0 ? is == SBX_HOLD : (int)is != kind)
+            continue;
+        for (k = s->g.first[i]; k < s->g.first[i + 1u]; k++) {
+            double d = k + 1u < s->g.first[i + 1u] ? seg_dist(p, s->g.p[k], s->g.p[k + 1u], NULL) : sbx_xy_dist(p, s->g.p[k]);
+            if (d < best) {
+                best = d;
+                at = (int)i;
+            }
+        }
+    }
+    return at;
+}
+
+void ac_place(sbx_sim *s, ac *c, sbx_pt pos, double alt_ft, double hdg_true, double kt)
+{
+    c->pub.pos = pos;
+    c->p = sbx_to_xy(&s->g.pl, pos);
+    c->pub.alt_ft = alt_ft;
+    c->pub.hdg = c->pub.track = sbx_norm360(hdg_true);
+    c->pub.gs_kt = kt;
+    c->pub.vs_fpm = 0.0;
+    c->pub.bank = c->pub.pitch = c->pub.turn_dps = 0.0;
+}
+
+static int change(char *dst, size_t cap, const char *src, int up)
+{
+    char before[SBX_ROUTE_MAX + 1];
+    if (src == NULL)
+        return 0;
+    copy_str(before, sizeof before, dst);
+    if (up)
+        copy_upper(dst, cap, src);
+    else
+        copy_str(dst, cap, src);
+    return strcmp(before, dst) != 0;
+}
+
+int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, const char *arr, int cruise_ft, char rules,
+                  const char *route, const char *remarks)
+{
+    ac *c = sim_get(s, id);
+    int n = 0;
+    if (c == NULL)
+        return -1;
+    if (type != NULL && type[0] != '\0' && !same_name(type, c->pub.type)) {
+        /* It flies like the new one from the next time it stands somewhere. */
+        const sbx_type *t = sbx_type_find(type);
+        if (t != NULL && c->pub.on_ground && c->way == NULL && c->pub.gs_kt < 0.1)
+            ac_set_type(c, type, 0, 0);
+        else
+            copy_upper(c->pub.type, sizeof c->pub.type, type);
+        n++;
+    }
+    n += change(c->pub.dep, sizeof c->pub.dep, dep, 1);
+    n += change(c->pub.arr, sizeof c->pub.arr, arr, 1);
+    n += change(c->pub.route, sizeof c->pub.route, route, 0);
+    n += change(c->pub.remarks, sizeof c->pub.remarks, remarks, 0);
+    if (cruise_ft >= 0 && cruise_ft != c->pub.cruise_ft) {
+        c->pub.cruise_ft = cruise_ft;
+        n++;
+    }
+    if (rules != 0 && upper(rules) != c->pub.rules) {
+        c->pub.rules = upper(rules);
+        n++;
+    }
+    if (n > 0)
+        c->pub.plan_rev++;
+    return 0;
+}
+
+/* ---- what others read ---------------------------------------------------------------------- */
+
+typedef struct {
+    char *p;
+    size_t n, cap;
+} txt;
+
+static void put_s(txt *t, const char *s)
+{
+    while (*s != '\0' && t->n + 1u < t->cap)
+        t->p[t->n++] = *s++;
+    t->p[t->n] = '\0';
+}
+
+static void put_n(txt *t, int v, int digits)
+{
+    char d[12];
+    int i = 0;
+    if (v < 0) {
+        put_s(t, "-");
+        v = -v;
+    }
+    do {
+        d[i++] = (char)('0' + v % 10);
+        v /= 10;
+    } while ((v > 0 || i < digits) && i < 11);
+    while (i > 0 && t->n + 1u < t->cap)
+        t->p[t->n++] = d[--i];
+    t->p[t->n] = '\0';
+}
+
+static txt text_in(char *p, size_t cap)
+{
+    txt t;
+    t.p = p;
+    t.n = 0;
+    t.cap = cap;
+    p[0] = '\0';
+    return t;
+}
+
+static int degrees(const sbx_sim *s, double true_deg)
+{
+    int d = (int)floor(to_mag(s, true_deg) + 0.5);
+    return d <= 0 ? 360 : d > 360 ? d - 360 : d;
+}
+
+static const char *side_of(const ac *c)
+{
+    return c->pub.traffic < 0 ? "Left " : c->pub.traffic > 0 ? "Right " : "";
+}
+
+static const char *leg_word(int leg)
+{
+    switch (leg) {
+    case SBX_ST_UPWIND: return "upwind";
+    case SBX_ST_CROSSWIND: return "crosswind";
+    case SBX_ST_DOWNWIND: return "downwind";
+    case SBX_ST_BASE: return "base";
+    default: return "final";
+    }
+}
+
+static void maneuver(txt *t, const ac *c)
+{
+    if (c->man == MAN_360)
+        put_s(t, c->man_dir < 0 ? ", left 360" : ", right 360");
+    else if (c->man == MAN_ORBIT)
+        put_s(t, c->man_dir < 0 ? ", circling left" : ", circling right");
+    else if (c->man == MAN_S)
+        put_s(t, ", S-turns");
+    else if (c->turn_270)
+        put_s(t, ", 270 to this leg");
+    else if (c->want_270)
+        put_s(t, ", then a 270");
+    if (c->extend)
+        put_s(t, ", extending");
+    if (c->short_app)
+        put_s(t, ", short approach");
+}
+
+static void landing_word(txt *t, const ac *c)
+{
+    switch (c->pub.landing) {
+    case SBX_LAND_TOUCH_GO: put_s(t, "Touch and go"); break;
+    case SBX_LAND_STOP_GO:
+        put_s(t, "Stop and go");
+        if (c->sg_s >= 0.0) {
+            put_s(t, ", ");
+            put_n(t, (int)c->sg_s, 1);
+            put_s(t, " s");
+        }
+        break;
+    case SBX_LAND_LOW_APP: put_s(t, "Low approach"); break;
+    default: put_s(t, "Full stop"); break;
+    }
+}
+
+static void write_status(sbx_sim *s, ac *c)
+{
+    txt t = text_in(c->pub.status, sizeof c->pub.status);
+    const char *rw = c->pub.runway;
+    sbx_status st = c->pub.st;
+    switch (st) {
+    case SBX_ST_HOLD_SHORT:
+        put_s(&t, "Holding short of ");
+        put_s(&t, c->pub.hold_short);
+        return;
+    case SBX_ST_FOLLOW: {
+        const ac *o = sim_get(s, c->behind);
+        put_s(&t, "Waiting behind ");
+        put_s(&t, o != NULL ? o->pub.callsign : "traffic");
+        return;
+    }
+    case SBX_ST_PARKED:
+        put_s(&t, "Parked");
+        if (c->pub.on[0] != '\0') {
+            put_s(&t, " at ");
+            put_s(&t, c->pub.on);
+        }
+        return;
+    case SBX_ST_TAXI:
+        put_s(&t, c->way != NULL && c->way->back > c->s ? "Pushing back" : "Taxiing");
+        break;
+    case SBX_ST_POSITION:
+        put_s(&t, c->way != NULL || c->pub.gs_kt > 0.1 ? "Lining up on " : "In position on ");
+        put_s(&t, rw);
+        break;
+    case SBX_ST_TAKEOFF:
+        put_s(&t, c->abort ? "Rejected takeoff, " : "Takeoff ");
+        put_s(&t, rw);
+        return;
+    case SBX_ST_DEPARTING:
+        put_s(&t, "Departing, heading ");
+        put_n(&t, degrees(s, c->dep_hdg >= 0.0 ? c->dep_hdg : c->want), 3);
+        return;
+    case SBX_ST_FLYING:
+        if (c->nav == NAV_PATH) {
+            put_s(&t, "Entering ");
+            if (c->leg != SBX_ST_FINAL)
+                put_s(&t, c->pub.traffic < 0 ? "left " : "right ");
+            put_s(&t, leg_word(c->leg));
+            put_s(&t, ", runway ");
+            put_s(&t, rw);
+        } else if (c->nav == NAV_DIRECT) {
+            put_s(&t, "Flying direct");
+        } else {
+            put_s(&t, "Flying heading ");
+            put_n(&t, degrees(s, c->want), 3);
+        }
+        maneuver(&t, c);
+        return;
+    case SBX_ST_UPWIND:
+    case SBX_ST_CROSSWIND:
+    case SBX_ST_DOWNWIND:
+    case SBX_ST_BASE:
+        put_s(&t, side_of(c));
+        put_s(&t, leg_word((int)st));
+        put_s(&t, " ");
+        put_s(&t, rw);
+        if (c->going_around)
+            put_s(&t, ", going around");
+        maneuver(&t, c);
+        return;
+    case SBX_ST_FINAL:
+        if (c->nav == NAV_SPOT) {
+            put_s(&t, "Landing");
+            if (c->spot >= 0) {
+                put_s(&t, " at ");
+                put_s(&t, s->apt.s[c->spot].name);
+            }
+            return;
+        }
+        put_s(&t, "Final ");
+        put_s(&t, rw);
+        maneuver(&t, c);
+        return;
+    case SBX_ST_LANDING:
+        put_s(&t, "Landing on ");
+        put_s(&t, rw);
+        return;
+    case SBX_ST_STOPPED:
+        put_s(&t, "Stopped on ");
+        put_s(&t, rw);
+        if (c->waiting_go && c->lahso < 0)
+            put_s(&t, ", waiting for go");
+        return;
+    case SBX_ST_CLEARING:
+        put_s(&t, "Leaving ");
+        put_s(&t, rw);
+        return;
+    default: put_s(&t, sbx_status_name((int)st)); return;
+    }
+    if (c->pub.cleared_takeoff)
+        put_s(&t, c->pub.traffic < 0 ? ", cleared, left traffic" : c->pub.traffic > 0 ? ", cleared, right traffic" : ", cleared for takeoff");
+    else if (c->line_up)
+        put_s(&t, ", line up and wait");
+}
+
+static void write_todo(sbx_sim *s, ac *c)
+{
+    txt t = text_in(c->pub.todo, sizeof c->pub.todo);
+    if (c->pub.on_ground) {
+        if (c->way != NULL && c->way->todo[0] != '\0')
+            put_s(&t, c->way->todo);
+        else if (c->pend[0] != '\0') {
+            put_s(&t, "Then taxi ");
+            put_s(&t, c->pend);
+        } else if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED)
+            landing_word(&t, c);
+        if ((c->pub.cleared_takeoff || c->pub.st == SBX_ST_TAKEOFF) && c->dep_hdg >= 0.0) {
+            put_s(&t, t.n > 0 ? ", then heading " : "Heading ");
+            put_n(&t, degrees(s, c->dep_hdg), 3);
+        }
+        return;
+    }
+    if (c->nav == NAV_LEG || c->nav == NAV_PATH) {
+        landing_word(&t, c);
+        if (c->lahso >= 0) {
+            put_s(&t, ", hold short of ");
+            put_s(&t, rw_name(&s->g, c->lahso, 0));
+        }
+        if (c->ps_nm > 0.0) {
+            put_s(&t, ", pattern ");
+            put_n(&t, (int)c->ps_nm, 1);
+            put_s(&t, ".");
+            put_n(&t, (int)floor((c->ps_nm - floor(c->ps_nm)) * 10.0 + 0.01), 1);
+            put_s(&t, " NM");
+        }
+        if (c->exit_side != 0)
+            put_s(&t, c->exit_side == SBX_TURNOFF_LEFT ? ", exit left" : ", exit right");
+        return;
+    }
+    if (c->nav == NAV_SPOT)
+        return;
+    put_s(&t, fabs(c->hold_alt - c->pub.alt_ft) < 50.0 ? "Maintain " : c->hold_alt > c->pub.alt_ft ? "Climb to " : "Descend to ");
+    put_n(&t, (int)floor(c->hold_alt + 0.5), 1);
+    put_s(&t, " ft");
+    if (c->hold_kt > 0.0) {
+        put_s(&t, ", ");
+        put_n(&t, (int)floor(c->hold_kt + 0.5), 1);
+        put_s(&t, " kt");
+    }
+}
+
+/* Gear, flaps, lights: what a pilot would have set by now. */
+static void write_config(sbx_sim *s, ac *c)
+{
+    double agl = c->pub.alt_ft - sim_field(s);
+    sbx_status st = c->pub.st;
+    int on_rwy = st == SBX_ST_POSITION || st == SBX_ST_TAKEOFF || st == SBX_ST_LANDING || st == SBX_ST_STOPPED;
+    int fixed = c->t->engine == 'H' || (c->t->engine == 'P' && c->t->weight == 'S' && c->t->cruise_kt < 135.0);
+    int low = st == SBX_ST_FINAL || st == SBX_ST_BASE;
+    c->pub.engines_on = !(st == SBX_ST_PARKED);
+    c->pub.lights_landing = on_rwy || (!c->pub.on_ground && agl < 10000.0 && (low || st == SBX_ST_DOWNWIND || st == SBX_ST_UPWIND || st == SBX_ST_DEPARTING || agl < 3000.0));
+    c->pub.lights_strobe = on_rwy || !c->pub.on_ground;
+    c->pub.gear_down = fixed || c->pub.on_ground || agl < 60.0 || (low && agl < 2200.0) ||
+                       (st == SBX_ST_DOWNWIND && agl < 2200.0 && c->pub.vs_fpm < -100.0) || c->nav == NAV_SPOT;
+    if (c->t->engine == 'H')
+        c->pub.flaps = 0;
+    else if (st == SBX_ST_FINAL && c->pub.gs_kt < c->t->base_kt + 8.0)
+        c->pub.flaps = agl < 1500.0 || c->t->weight == 'S' ? 100 : 60;
+    else if (st == SBX_ST_BASE)
+        c->pub.flaps = 50;
+    else if (st == SBX_ST_DOWNWIND)
+        c->pub.flaps = 20;
+    else if (st == SBX_ST_LANDING || st == SBX_ST_STOPPED)
+        c->pub.flaps = c->pub.landing == SBX_LAND_FULL_STOP ? 100 : 20;
+    else if (st == SBX_ST_POSITION || st == SBX_ST_TAKEOFF || st == SBX_ST_HOLD_SHORT || (!c->pub.on_ground && agl < 1000.0))
+        c->pub.flaps = 20;
+    else if (st == SBX_ST_TAXI && c->way != NULL && c->way->dep_surf >= 0)
+        c->pub.flaps = 20;
+    else
+        c->pub.flaps = 0;
+}
+
+void ac_refresh(sbx_sim *s, ac *c)
+{
+    int h = at_hold(c);
+    if (c->pub.on_ground) {
+        c->pub.pos = sbx_from_xy(&s->g.pl, c->p);
+        c->pub.alt_ft = sim_field(s);
+        c->pub.vs_fpm = 0.0;
+    }
+    copy_str(c->pub.runway, sizeof c->pub.runway, c->rw_surf >= 0 ? rw_name(&s->g, c->rw_surf, c->rw_end) : "");
+    c->pub.hold_short[0] = '\0';
+    if (h >= 0 && !(c->way->hold[h].flags & H_CLEAR))
+        copy_str(c->pub.hold_short, sizeof c->pub.hold_short, c->way->hold[h].name);
+    else if (c->pub.st == SBX_ST_STOPPED && c->lahso >= 0)
+        copy_str(c->pub.hold_short, sizeof c->pub.hold_short, rw_name(&s->g, c->lahso, 0));
+    if (c->pub.on_ground && c->at_park >= 0)
+        copy_str(c->pub.on, sizeof c->pub.on, s->apt.s[c->at_park].name);
+    else if (c->pub.on_ground && c->surf >= 0)
+        copy_str(c->pub.on, sizeof c->pub.on, s->apt.s[c->surf].name);
+    else
+        c->pub.on[0] = '\0';
+    c->pub.want_hdg = !c->pub.on_ground && c->nav == NAV_HEADING ? to_mag(s, c->want) : c->dep_hdg >= 0.0 ? to_mag(s, c->dep_hdg) : -1.0;
+    c->pub.want_alt = c->pub.on_ground ? -1.0 : c->hold_alt;
+    c->pub.want_kt = c->hold_kt > 0.0 ? c->hold_kt : -1.0;
+    write_config(s, c);
+    write_status(s, c);
+    write_todo(s, c);
+}
+
+/* ---- the step ---------------------------------------------------------------------------------- */
+
+static void later_out(void *ctx, const char *line)
+{
+    copy_str(ctx, 300, line);
+}
+
+static void run_later(sbx_sim *s)
+{
+    state *st = &s->st;
+    size_t i = 0, end = st->nl;
+    while (i < end) {
+        later l;
+        char text[300];
+        if (st->l[i].at_ms > st->ms) {
+            i++;
+            continue;
+        }
+        l = st->l[i];
+        memmove(&st->l[i], &st->l[i + 1u], (st->nl - i - 1u) * sizeof *st->l);
+        st->nl--;
+        end--;
+        text[0] = '\0';
+        s->depth++;
+        sbx_sim_command(s, l.id, l.line, later_out, text);
+        s->depth--;
+        if (text[0] != '\0')
+            sim_say(s, SBX_SAY_NOTICE, sim_get(s, l.id), "%s: %s", l.line, text);
+        if (end > st->nl)
+            end = st->nl;
+    }
+}
+
+void sim_step(sbx_sim *s)
+{
+    state *st = &s->st;
+    size_t i;
+    if (st->ms % SNAP_MS == 0)
+        snap_push(s);
+    st->ms += SBX_STEP_MS;
+    s->depth++;
+    if (st->nw > 0)
+        gen_waiting(s);
+    if (st->nl > 0)
+        run_later(s);
+    s->depth--;
+    if (s->have_apt)
+        ground_spacing(s);
+    for (i = 0; i < st->n; i++) {
+        ac *c = &st->a[i];
+        int ground = c->pub.on_ground;
+        if (c->dead)
+            continue;
+        if (ground)
+            ground_step(s, c);
+        else
+            fly_step(s, c);
+        if (ground)
+            c->pub.pos = sbx_from_xy(&s->g.pl, c->p);
+        if (c->ident_s > 0.0) {
+            c->ident_s -= DT;
+            if (c->ident_s <= 0.0 && c->pub.xpdr == SBX_XPDR_IDENT)
+                c->pub.xpdr = SBX_XPDR_NORMAL;
+        }
+        if (!c->pub.on_ground && (fabs(c->p.x) > FAR_FT || fabs(c->p.y) > FAR_FT)) {
+            c->dead = 1;
+            sim_say(s, SBX_SAY_NOTICE, c, "Deleted: far away.");
+        }
+        if (!c->dead)
+            ac_refresh(s, c);
+    }
+    sim_remove_dead(s);
+}
+
+void sbx_sim_step(sbx_sim *s)
+{
+    if (!s->st.paused)
+        sim_step(s);
+}
+
+/* ---- back in time -------------------------------------------------------------------------------- */
+
+static int plan_same(const sbx_ac *a, const sbx_ac *b)
+{
+    return strcmp(a->type, b->type) == 0 && a->rules == b->rules && strcmp(a->dep, b->dep) == 0 && strcmp(a->arr, b->arr) == 0 &&
+           a->cruise_ft == b->cruise_ft && strcmp(a->route, b->route) == 0 && strcmp(a->remarks, b->remarks) == 0;
+}
+
+int sbx_sim_rewind(sbx_sim *s, int seconds)
+{
+    size_t i, best = 0;
+    uint32_t to, now = s->st.ms;
+    state old, st;
+    double off = 1e18;
+    if (seconds < 0)
+        seconds = 0;
+    to = (uint32_t)seconds < now / 1000u ? now - (uint32_t)seconds * 1000u : 0;
+    for (i = 0; i < s->nsnap; i++) {
+        double d = fabs((double)snap_at(s, i)->st.ms - (double)to);
+        if (snap_at(s, i)->st.ms < now && d < off) {
+            off = d;
+            best = i;
+        }
+    }
+    if (off > 1e17 || snap_open(snap_at(s, best), &st) != 0)
+        return -1;
+    while (s->nsnap > best + 1u) {
+        s->nsnap--;
+        snap_free(snap_at(s, s->nsnap));
+    }
+    old = s->st;
+    s->st = st;
+    s->st.paused = 1;
+    for (i = 0; i < s->st.n; i++) {
+        ac *c = &s->st.a[i];
+        const ac *was = NULL, *holder = NULL;
+        size_t k;
+        for (k = 0; k < old.n; k++) {
+            if (old.a[k].pub.id == c->pub.id)
+                was = &old.a[k];
+            if (same_name(old.a[k].pub.callsign, c->pub.callsign))
+                holder = &old.a[k];
+        }
+        if (was != NULL) {
+            c->pub.jumps = was->pub.jumps + 1u;
+            c->pub.plan_rev = was->pub.plan_rev + (plan_same(&c->pub, &was->pub) ? 0u : 1u);
+        } else
+            c->pub.jumps++;
+        if (holder == NULL && s->cfg.callsign_free != NULL && !s->cfg.callsign_free(s->cfg.ud, c->pub.callsign)) {
+            c->dead = 1;
+            sim_say(s, SBX_SAY_NOTICE, c, "%s does not come back: somebody else has that callsign now.", c->pub.callsign);
+        }
+    }
+    sim_remove_dead(s);
+    state_clear(&old);
+    return (int)((now - s->st.ms + 500u) / 1000u);
+}

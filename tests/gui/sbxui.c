@@ -9,6 +9,7 @@
 
 #include "bench.h"
 #include "desk.h"
+#include "sbxui.h"
 #include "gui/sbxcanvas.h"
 #include "sweatbox/native.h"
 
@@ -157,6 +158,93 @@ static void test_dir(void)
     bn_close();
 }
 
+/* ---- the Control tab ---- */
+
+static void control(int w, int h, float scale, int n)
+{
+    bn_open(w, h, scale, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(n);
+    bn_frames(8);
+}
+
+static void test_control(void)
+{
+    int n;
+    control(1360, 860, 1.0f, 16);
+    shot("control");
+    CHECK(bn_sees("4 aircraft wait for you"));
+    /* an aircraft is selected and told something by a click */
+    CHECK(bn_click_on("EIN12A"));
+    bn_wait(0.5);
+    shot("holding");
+    n = desk_sent();
+    CHECK(bn_click_on("Take off"));
+    CHECK(desk_sent() == n + 1);
+    CHECK(strcmp(desk_last(), "EIN12A: cto") == 0);
+    /* on downwind, out of the map's view: a pointer at its edge goes there */
+    bn_click_on("EIABC");
+    bn_wait(0.5);
+    shot("downwind");
+    CHECK(bn_sees("EIABC 1.") && bn_sees(" nm"));
+    bn_click_on("EIXYZ");
+    bn_wait(0.5);
+    shot("flying");
+    CHECK(bn_cut_text() == 0);
+    bn_close();
+}
+
+static void nothing(void *ud, int a) { *(int *)ud = a; }
+
+/* A question with a long text: the buttons are always in view. */
+static void test_question(void)
+{
+    static const struct {
+        int w, h;
+        float scale;
+    } SIZE[] = {{1000, 700, 1.0f}, {1000, 700, 2.0f}, {900, 560, 1.0f}};
+    char z[9000];
+    size_t i, k, n = 0;
+    for (k = 0; k < 3; k++) {
+        int got = -2;
+        sbw_question q;
+        bn_text a, b, c;
+        bn_open(SIZE[k].w, SIZE[k].h, SIZE[k].scale, "");
+        for (i = 0, n = 0; i < (k == 2 ? 300u : 40u); i++)
+            n += (size_t)snprintf(z + n, sizeof z - n, "%sEIN%03dA: the remarks", i ? "\n" : "", (int)i);
+        memset(&q, 0, sizeof q);
+        q.title = "Export for TWRTrainer?";
+        q.text = z;
+        q.answer[0] = "Export";
+        q.answer[1] = "Cancel";
+        q.danger = -1;
+        q.done = nothing;
+        q.ud = &got;
+        sbw_ask(bn_w, &q);
+        bn_wait(0.5);
+        CHECK(bn_find("Export for TWRTrainer?", 1, 0, &c) && c.r.y > 0);
+        CHECK(bn_find("Export", 1, 0, &a) && a.r.y + a.r.h < (float)SIZE[k].h - 20.0f);
+        CHECK(bn_find("Cancel", 1, 0, &b) && b.r.y + b.r.h < (float)SIZE[k].h - 20.0f);
+        CHECK(bn_sees("EIN000A") && !bn_sees("EIN039A"));
+        shot(k == 1 ? "question-2x" : k == 2 ? "question-cut" : "question");
+        for (i = 0; i < 12; i++)
+            bn_key(NK_KEY_SCROLL_DOWN);
+        CHECK(!bn_sees("EIN000A"));
+        CHECK(bn_sees(k == 2 ? " more" : "EIN039A"));
+        for (i = 0; i < 12; i++)
+            bn_key(NK_KEY_SCROLL_UP);
+        CHECK(bn_sees("EIN000A"));
+        bn_move((float)SIZE[k].w / 2.0f, (float)SIZE[k].h / 2.0f);
+        for (i = 0; i < 40; i++)
+            bn_wheel(-3.0f);
+        CHECK(!bn_sees("EIN000A"));
+        CHECK(bn_click_on(k == 1 ? "Cancel" : "Export"));
+        CHECK(got == (k == 1 ? 1 : 0));
+        CHECK(!bn_sees("Export for TWRTrainer?"));
+        bn_close();
+    }
+}
+
 int main(int argc, char **argv)
 {
     shots = argc > 1 ? argv[1] : NULL;
@@ -166,13 +254,9 @@ int main(int argc, char **argv)
     }
     test_dir();
     test_canvas();
-    bn_open(1360, 860, 1.0f, "");
-    bn_net(SBW_ONLINE, NULL);
-    desk_scene(16);
-    bn_frames(5);
-    shot("control");
-    CHECK(bn_cut_text() == 0);
-    bn_close();
+    test_control();
+    test_question();
+    airport_tab(shots);
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;
 }

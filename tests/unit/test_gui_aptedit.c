@@ -651,31 +651,6 @@ static void problems(void)
     ape_free(&e);
 }
 
-#ifdef SBX_NO_WAY
-/* src/sweatbox/way.c is not there yet and gui/edstub.c refuses every way
- * (Makefile): only what the editor does itself. Goes with that file. */
-static void route(void)
-{
-    ape e;
-    field(&e);
-    T_ASSERT(ape_connect(&e, -1) >= 1);
-    T_CASE("a way from a stand: the reason why not");
-    T_EQ_INT(ape_route_from(&e, "nowhere"), -1);
-    T_EQ_INT(ape_route_from(&e, "s1"), 0);
-    ape_route_path(&e, "a b 27");
-    ape_route_update(&e);
-    T_ASSERT(!e.route.ok && e.route.err[0] != '\0');
-    ape_route_clear(&e);
-    T_CASE("by clicks");
-    ape_set_tool(&e, APE_T_ROUTE);
-    click(&e, ft(-1000, -400), 0);
-    T_EQ_STR(e.route.from, "S1");
-    click(&e, ft(-800, -1000), 0);
-    click(&e, ft(-400, 0), 0);
-    T_EQ_STR(e.route.path, "A B");
-    ape_free(&e);
-}
-#else
 static void route(void)
 {
     ape e;
@@ -716,7 +691,6 @@ static void route(void)
         t_fail(__FILE__, __LINE__, "\"%s\": %s", e.route.path, e.route.err);
     ape_free(&e);
 }
-#endif
 
 /* Pavement: two outlines, the first with a hole. */
 static void ring(sbx_apt *d, int i, double n0, double e0, double n1, double e1, int hole)

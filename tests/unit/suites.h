@@ -32,6 +32,7 @@
     X(v2_sweatbox)  \
     X(sbx_cmd)      \
     X(sbx_files)    \
+    X(sbx_native)   \
     X(v2)           \
     X(transport)    \
     X(udp)          \
@@ -66,6 +67,8 @@
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_sweatbox) \
+    X(sbx_sim)          \
+    X(sbx_fly)          \
     X(adapter_window)   \
     X(adapter_native)
 

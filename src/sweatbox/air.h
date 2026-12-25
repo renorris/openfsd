@@ -7,8 +7,9 @@
  * here) is read wherever a scenario is read, and written on request: sixteen
  * fields a line.
  *
- * PURE module, a document like sbx_apt (apt.h): comments and blank lines stay
- * where they are, so that a file someone keeps by hand survives the editor.
+ * PURE module, a document like sbx_apt (apt.h): comments stay where they are, as
+ * headings between the aircraft, so that a file someone keeps by hand survives
+ * the editor. Blank lines are not kept: writing puts one before each heading.
  *
  *   0 callsign  1 type        2 engine PTJH   3 plan VIDS    4 departure  5 destination
  *   6 cruise ft 7 route       8 remarks       9 squawk      10 mode NS
@@ -65,12 +66,13 @@ typedef struct {
     double at_nm, at_bearing;        /* final, radial: distance; radial: magnetic bearing from the field */
     int have_alt, have_speed;        /* final, radial: alt_ft, speed_kt are given, not worked out.
                                       * Position: only looked at while it is not resolved */
+    int have_heading;                /* parking: heading is given, not as the space says */
     int resolved;                    /* pos, alt_ft, speed_kt, heading are valid */
     char *extra;                     /* members this version does not know, as JSON text, kept */
 } sbx_acdef;
 
 typedef struct {
-    int is_ac;                       /* 1: ac. 0: text: a comment without its ';', lines separated by LF. "": a blank line */
+    int is_ac;                       /* 1: ac. 0: text: a heading, that is comments without the ';', lines separated by LF */
     int line;                        /* in the file read, 0: new */
     sbx_acdef ac;
     char *text;

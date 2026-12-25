@@ -222,7 +222,7 @@ static int col_number(const sbx_acdef *d, int col, double *v)
 }
 
 /* Text with its numbers in their order: "2" before "10". */
-static int natural(const char *a, const char *b)
+int aed_natural(const char *a, const char *b)
 {
     while (*a && *b) {
         if (is_digit(*a) && is_digit(*b)) {
@@ -265,21 +265,21 @@ static int row_cmp(const aed *e, size_t a, size_t b)
         case AED_C_PLACE:
             c = x->at - y->at;
             if (c == 0 && x->at != SBX_AT_POSITION) {
-                c = natural(x->at_name, y->at_name);
+                c = aed_natural(x->at_name, y->at_name);
                 if (c == 0)
                     c = x->at_nm < y->at_nm ? -1 : x->at_nm > y->at_nm;
             }
             break;
-        case AED_C_CALLSIGN: c = natural(x->callsign, y->callsign); break;
-        case AED_C_TYPE: c = natural(x->type, y->type); break;
-        case AED_C_DEP: c = natural(x->dep, y->dep); break;
-        case AED_C_ARR: c = natural(x->arr, y->arr); break;
-        case AED_C_ROUTE: c = natural(x->route, y->route); break;
-        case AED_C_REMARKS: c = natural(x->remarks, y->remarks); break;
+        case AED_C_CALLSIGN: c = aed_natural(x->callsign, y->callsign); break;
+        case AED_C_TYPE: c = aed_natural(x->type, y->type); break;
+        case AED_C_DEP: c = aed_natural(x->dep, y->dep); break;
+        case AED_C_ARR: c = aed_natural(x->arr, y->arr); break;
+        case AED_C_ROUTE: c = aed_natural(x->route, y->route); break;
+        case AED_C_REMARKS: c = aed_natural(x->remarks, y->remarks); break;
         case AED_C_RULES: c = x->rules - y->rules; break;
         case AED_C_XPDR: c = x->mode - y->mode; break;
         case AED_C_ENGINE: c = x->engine - y->engine; break;
-        case AED_C_NOTE: c = natural(x->note, y->note); break;
+        case AED_C_NOTE: c = aed_natural(x->note, y->note); break;
         default:
             (void)aed_find_id(e, 0);
             s[0] = t[0] = '\0';
@@ -287,7 +287,7 @@ static int row_cmp(const aed *e, size_t a, size_t b)
                 put(s, sizeof s, x->cmd[0], NULL, NULL);
             if (y->ncmd > 0)
                 put(t, sizeof t, y->cmd[0], NULL, NULL);
-            c = natural(s, t);
+            c = aed_natural(s, t);
             break;
         }
     }

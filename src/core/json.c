@@ -3,6 +3,8 @@
 
 #include "core/json.h"
 
+#include <float.h>
+#include <math.h>
 #include <string.h>
 
 typedef struct {
@@ -189,20 +191,25 @@ static int parse_value(parser *ps, int depth)
     }
 }
 
-int json_parse(slice in, json_tok *toks, int cap)
+int json_parse(slice in, json_tok *toks, int cap) { return json_parse_at(in, toks, cap, NULL); }
+
+int json_parse_at(slice in, json_tok *toks, int cap, size_t *bad)
 {
     parser ps;
+    int ok;
     ps.p = in.p;
-    ps.end = in.p + in.n;
+    ps.end = in.n > 0 ? in.p + in.n : in.p; /* p may be NULL then */
     ps.toks = toks;
     ps.cap = cap;
     ps.n = 0;
-    if (parse_value(&ps, 0) < 0)
-        return -1;
-    skip_ws(&ps);
-    if (ps.p != ps.end)
-        return -1;
-    return ps.n;
+    ok = parse_value(&ps, 0) >= 0;
+    if (ok)
+        skip_ws(&ps);
+    if (ok && ps.p == ps.end)
+        return ps.n;
+    if (bad != NULL)
+        *bad = ps.p == NULL ? 0 : (size_t)((ps.p < ps.end ? ps.p : ps.end) - in.p);
+    return -1;
 }
 
 int json_get(const json_tok *toks, int obj, const char *key)
@@ -318,6 +325,36 @@ int json_int(const json_tok *t, int64_t min, int64_t max, int64_t *out)
     int64_t v;
     if (t->kind != JSON_NUMBER || slice_to_i64(t->raw, &v) != 0 || v < min || v > max)
         return -1;
+    *out = v;
+    return 0;
+}
+
+int json_double(const json_tok *t, double *out)
+{
+    size_t i;
+    double v, scale = 1;
+    int down, e = 0;
+    if (t->kind != JSON_NUMBER)
+        return -1;
+    for (i = 0; i < t->raw.n && t->raw.p[i] != 'e' && t->raw.p[i] != 'E'; i++)
+        ;
+    if (slice_to_double(slice_make(t->raw.p, i), &v) != 0)
+        return -1;
+    if (i < t->raw.n) {
+        i++;
+        down = t->raw.p[i] == '-';
+        if (t->raw.p[i] == '-' || t->raw.p[i] == '+')
+            i++;
+        for (; i < t->raw.n; i++)
+            if (e < 1000)
+                e = 10 * e + (t->raw.p[i] - '0');
+        while (e-- > 0 && scale <= DBL_MAX / 10)
+            scale *= 10;
+        if (v != 0)
+            v = e >= 0 ? (down ? 0 : HUGE_VAL) : down ? v / scale : v * scale;
+        if (!(v >= -DBL_MAX && v <= DBL_MAX))
+            return -1;
+    }
     *out = v;
     return 0;
 }

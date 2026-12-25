@@ -35,6 +35,7 @@ int sbxt_copy(char *dst, size_t cap, slice s);
 int sbxt_copy_up(char *dst, size_t cap, slice s);   /* and in capitals (ASCII) */
 char *sbxt_dup(const char *s, size_t n);            /* malloc'd, or NULL */
 int sbxt_same(const char *a, const char *b);        /* NULL is "" */
+int sbxt_blank(const char *text);                   /* nothing in it but blanks and line ends, or NULL */
 
 /* v as it will be written with that many decimals: every reader rounds with
  * this, so reading what was written gives the same number again. */
