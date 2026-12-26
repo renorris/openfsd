@@ -1094,14 +1094,17 @@ static void test_docs(void)
     static char doc[60000];
     FILE *f = fopen("docs/sweatbox-commands.md", "rb");
     const char *p = doc, *q;
-    size_t i, n;
+    size_t i, k, n;
     int group = 0;
     T_CASE("the page about the commands");
     n = f != NULL ? fread(doc, 1, sizeof doc - 1u, f) : 0;
     if (f != NULL)
         fclose(f);
     T_ASSERT(n > 0 && n < sizeof doc - 1u);
-    doc[n] = '\0';
+    for (i = 0, k = 0; i < n; i++) /* git on Windows ends lines with CR LF */
+        if (doc[i] != '\r')
+            doc[k++] = doc[i];
+    doc[k] = '\0';
     for (i = 0; i < sbx_cmd_count(); i++) {
         const sbx_cmd *c = sbx_cmd_at(i);
         const char *a = c->aliases, *end;
@@ -1121,7 +1124,7 @@ static void test_docs(void)
         }
         snprintf(entry, sizeof entry, "- **`%s%s%s`**", c->name, c->params[0] != '\0' ? " " : "", c->params);
         for (n = 0; *a != '\0'; n++) {
-            size_t k = strcspn(a, " ");
+            k = strcspn(a, " ");
             snprintf(entry + strlen(entry), sizeof entry - strlen(entry), "%s`%.*s`", n == 0 ? ", also " : ", ", (int)k, a);
             a += k + (a[k] == ' ');
         }
