@@ -284,7 +284,8 @@ one_key() { # WHAT [WEB]
     exec 9<>/dev/tcp/127.0.0.1/6809
     python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Port 6809=>q' -- "$CTL" >/dev/null || fail "the console"
     exec 9>&-
-    grep 'Port 6809 (officially unsupported) is open.* 1 connected' "$work/screens" || { cat "$work/screens"; fail "the console does not say that the old port is open"; }
+    tr -s ' \r\n' ' ' <"$work/screens" | grep -o 'Port 6809 is open for plaintext FSD.\{0,60\}officially unsupported.\{0,20\} 1 connected' ||
+        { cat "$work/screens"; fail "the console does not say that the old port is open"; }
     "$CTL" set OPENFSD_FSD_LEGACY=127.0.0.1:6809 >/dev/null 2>&1 || fail "the command to close it"
     ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "the port is still open"
     python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Running since=>q' -- "$CTL" >/dev/null || fail "the console"
@@ -352,7 +353,7 @@ s_questions() {
     wipe
     install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' \
         'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Ready=>enter' -- || fail "install"
-    grep -q 'Updates  *manual' "$work/screens" || fail "the list does not show the answers"
+    grep -q 'Updates  *by hand' "$work/screens" || fail "the list does not show the answers"
     curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"cid":1,"password":"long enough"}' "$WEB/api/v1/auth/login" >/dev/null || fail "the password chosen does not work"
     ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "a new server opened port 6809 and nobody chose that"
 }
@@ -400,7 +401,7 @@ s_mysql() {
     install_new || fail "install"
     no_secrets 'ecret"pass'
     check_new http://127.0.0.1:8080
-    grep -q 'Of the two passwords' "$work/install.out" || fail "it does not say which password counts"
+    grep -q 'with the FSD password' "$work/install.out" || fail "it does not say which password counts"
     grep -q '^Our server was updated.*password you use in your pilot or controller client' "$work/install.out" || fail "there is no sentence for the members, on a line of its own"
     [ "$(sqlite3 /var/lib/openfsd/openfsd.db "SELECT value FROM config WHERE key='WELCOME_MESSAGE'")" = $'Welcome: hello\nDublin' ] || fail "the message of the day did not come over"
     step "back"

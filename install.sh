@@ -75,18 +75,80 @@ ctl_consts() {
     SVC_USER=openfsd
     CLUSTER_PORT=7100
 
-    # said in more than one place
-    UPDATE_TELL="The server restarts; everyone online is connected again within seconds. If the new version does not work, the old one comes back by itself."
-    NEEDS_TERMINAL="the setup needs a terminal. Without one: sudo openfsdctl install --yes with options, or sudo openfsdctl set NAME=VALUE"
-    APPLIES_LATER="it applies from the next restart: sudo openfsdctl restart"
-    UPDATE_BUSY="openfsd is being updated right now. Try again in a few minutes"
-
     if [ -w /etc ] || [ -d "$ETC" ] || [ "$(id -u)" = 0 ]; then
         FLEET=$ETC/fleet.conf
     else
         FLEET=${XDG_CONFIG_HOME:-$HOME/.config}/openfsdctl/fleet.conf
     fi
+    LANG_CONF=${FLEET%/*}/openfsdctl.conf # $CONF, or the user's own where openfsdctl only manages other servers
+    lang_pick
+    lang_use "$R"
 }
+
+# ----------------------------------------------------------------------------
+# Texts
+# ----------------------------------------------------------------------------
+
+# What people read is in locale/en.toml under [ctl...], and at the end of this file (`make text` puts it there): the
+# text users.title is $T_users_title. One with placeholders is a format: tf T_users_made "$name" "$cid" prints it, and
+# tf_ leaves it in R, without a subshell. One with forms for numbers: tn T_servers "$n" "$n" (locale/README.md).
+text_load() { # [LANGUAGE]: English first, so that a text without a translation is there
+    texts_list
+    texts_en
+    case " $TEXT_LANGS " in *" ${1:-en} "*) [ "${1:-en}" = en ] || "texts_${1//-/_}" ;; esac
+}
+# lang_find TAG -> R: the language offered for it, as the server finds it (text_lang_find): "de_AT.UTF-8" finds "de", "pt"
+# finds "pt-BR". Status 1 when there is none.
+lang_find() {
+    local t=${1%%[.@]*} l p
+    t=${t//_/-} t=${t,,} R=''
+    case $t in c | posix) t=en ;; esac
+    p=$t
+    while [ -n "$p" ]; do
+        for l in $TEXT_LANGS; do [ "${l,,}" != "$p" ] || { R=$l; return 0; }; done
+        case $p in *-*) p=${p%-*} ;; *) p='' ;; esac
+    done
+    [ -n "$t" ] || return 1
+    for l in $TEXT_LANGS; do case ${l,,} in "${t%%-*}" | "${t%%-*}"-*) R=$l; return 0 ;; esac; done
+    return 1
+}
+lang_terminal() { lang_find "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" || R=en; } # -> R
+# The first of these: OPENFSDCTL_LANG (for one run, and how it goes to the other servers), the one chosen in the console,
+# the terminal's.
+lang_pick() { # -> R
+    texts_list
+    lang_find "${OPENFSDCTL_LANG:-}" || lang_find "$(kv_get "$LANG_CONF" LANGUAGE)" || lang_terminal
+}
+lang_use() { # LANGUAGE, one of TEXT_LANGS: from now on
+    CTL_LANG=$1
+    text_load "$1"
+    # said in more than one place
+    UPDATE_TELL=$T_common_update_tell
+    NEEDS_TERMINAL=$T_common_needs_terminal
+    APPLIES_LATER=$T_common_applies_later
+    UPDATE_BUSY=$T_common_update_busy
+}
+# in_lang COMMAND...: openfsd's words in the same language
+in_lang() { env "LC_ALL=$CTL_LANG" "$@"; }
+tf_() { # NAME ARG... -> R
+    local f=${!1} o=$1_o i
+    shift
+    if [ -n "${!o:-}" ]; then # a translation with its arguments in another order
+        local -a a=()
+        for i in ${!o}; do a+=("${@:i:1}"); done
+        set -- "${a[@]}"
+    fi
+    # shellcheck disable=SC2059 # the texts are the formats
+    printf -v R -- "$f" "$@"
+}
+tf() { local R; tf_ "$@"; printf '%s' "$R"; }
+tn_() { # NAME NUMBER ARG... -> R: in the form for NUMBER
+    local n=$1 form=other
+    case $TEXT_PLURAL in one_other) [ "$2" != 1 ] || form=one ;; esac
+    shift 2
+    tf_ "${n}_$form" "$@"
+}
+tn() { local R; tn_ "$@"; printf '%s' "$R"; }
 
 # ----------------------------------------------------------------------------
 # Small utilities
@@ -97,12 +159,15 @@ have() { command -v "$1" >/dev/null 2>&1; }
 now() { date +%s; }
 span() { # SECONDS in words: 90 s, 5 min, 3 h, 2 days
     local s=$1
-    if [ "$s" -lt 100 ]; then printf '%s s' "$s"; elif [ "$s" -lt 6000 ]; then printf '%s min' $((s / 60)); elif [ "$s" -lt 172800 ]; then printf '%s h' $((s / 3600)); else printf '%s days' $((s / 86400)); fi
+    if [ "$s" -lt 100 ]; then tf T_common_seconds "$s"; elif [ "$s" -lt 6000 ]; then tf T_common_minutes $((s / 60)); elif [ "$s" -lt 172800 ]; then tf T_common_hours $((s / 3600)); else tn T_common_days $((s / 86400)) $((s / 86400)); fi
 }
 when() { # SECONDS SINCE 1970: this machine's time, "25 Dec 15:26" (with the year when it is another one)
-    local f='%-d %b %H:%M'
-    [ "$(date +%Y)" = "$(date -d "@$1" +%Y 2>/dev/null || date -r "$1" +%Y 2>/dev/null)" ] || f='%-d %b %Y %H:%M'
-    LC_ALL=C date -d "@$1" "+$f" 2>/dev/null || LC_ALL=C date -r "$1" "+$f" 2>/dev/null # GNU, or macOS
+    local d m y t f='%-d %-m %Y %H:%M'
+    local -a months
+    IFS=' ' read -r d m y t < <(LC_ALL=C date -d "@$1" "+$f" 2>/dev/null || LC_ALL=C date -r "$1" "+$f" 2>/dev/null) || return 1 # GNU, or macOS
+    IFS=' ' read -ra months <<<"$T_common_months"
+    m=${months[m - 1]}
+    if [ "$y" = "$(date +%Y)" ]; then tf T_common_when "$d" "$m" "$t"; else tf T_common_when_year "$d" "$m" "$y" "$t"; fi
 }
 epoch() { [ -n "$1" ] && date -d "$1" +%s 2>/dev/null; } # any date text of systemd or ours; status 1 when it is none
 
@@ -127,7 +192,7 @@ run_dir() { # [new]
         pid=${d#/tmp/openfsdctl-run.} pid=${pid%%.*}
         [ -d /proc/self ] && [ -O "$d" ] && [ ! -d "/proc/$pid" ] && rm -rf "$d"
     done
-    RUN=$(mktemp -d "/tmp/openfsdctl-run.$$.XXXXXX") || die "cannot write to /tmp"
+    RUN=$(mktemp -d "/tmp/openfsdctl-run.$$.XXXXXX") || die "$T_common_no_tmp"
 }
 # $RUN_LOG: what the steps of this run print. It is for finding out what went wrong, so it goes at the end of a
 # console session in which nothing did (LOG_KEEP), and stays otherwise.
@@ -157,7 +222,7 @@ prog_dir() {
         fi
         rm -rf "$d"
     done
-    log "no program can be started from /tmp or $PROG_TMP on this machine (is the disk full, or are both mounted noexec?)"
+    log "$(tf T_common_no_program_folder "$PROG_TMP")"
     return 1
 }
 
@@ -174,7 +239,7 @@ held() {
         # (in braces: exec itself would send everything we say from here on to /dev/null)
         { exec {fd}> >(
             exec 9>&- # the lock of the updates is ours, and it can outlive us by a moment
-            trap 'trap "" INT; printf "\n%s\n" "One moment: this goes on to its end, or the server would be left half changed." >>"$TTY_DEV"' INT
+            trap 'trap "" INT; printf "\n%s\n" "$T_common_one_moment" >>"$TTY_DEV"' INT
             while read -r -t 1 _ || [ $? -gt 128 ]; do :; done
         ); } 2>/dev/null
     fi
@@ -200,7 +265,9 @@ apart() {
 wrong() { DIE_RC=2 die "$@"; } # a name or a value that cannot be: status 2, as for wrong options
 die() {
     [ "${UI_ACTIVE:-0}" = 1 ] && [ "$BASHPID" = "$$" ] && ui_stop # a step that fails leaves the screen alone
-    printf '%serror:%s %s\n' "${C_ERR:-}" "${C_0:-}" "$*" >&2
+    local R
+    tf_ T_common_error "${C_ERR:-}" "${C_0:-}" "$*"
+    printf '%s\n' "$R" >&2
     exit "${DIE_RC:-1}"
 }
 
@@ -215,7 +282,7 @@ as_root() {
         sudo -n "$@"
     elif [ "${UI_ACTIVE:-0}" = 1 ]; then
         ui_suspend
-        printf 'openfsdctl needs administrator rights for this.\n'
+        printf '%s\n' "$T_common_needs_rights"
         sudo -v
         ui_resume
         sudo -n "$@"
@@ -226,9 +293,9 @@ as_root() {
 
 need_root() {
     [ "$(id -u)" = 0 ] && return 0
-    have sudo || die "run this as root (sudo is not installed)"
+    have sudo || die "$T_common_no_sudo"
     # sudo -v asks for a password also where none is needed
-    if [ "${UI_ACTIVE:-0}" != 1 ]; then sudo -n true 2>/dev/null || sudo -v || die "administrator rights are needed"; fi
+    if [ "${UI_ACTIVE:-0}" != 1 ]; then sudo -n true 2>/dev/null || sudo -v || die "$T_common_no_rights"; fi
 }
 
 # Run a command as the service user (for files under /var/lib/openfsd).
@@ -426,7 +493,7 @@ kv_unset() {
 kv_done() {
     if [ "$3" = 0 ] && chmod "${KV_MODE:-0640}" "$1" && mv -f "$1" "$2"; then return 0; fi
     rm -f "$1"
-    echo "cannot write $2 (is the disk full?): it is as it was" >&2
+    printf '%s\n' "$(tf T_common_not_saved "$2")" >&2
     return 1
 }
 
@@ -481,7 +548,7 @@ ui_glyphs() {
     else
         G_H='-' G_V='|' G_TL='+' G_TR='+' G_BL='+' G_BR='+' G_SEL='>' G_OK='+' G_NO='x' G_DOT='*'
         G_ODOT='o' G_ON='[x]' G_OFF='[ ]' G_WARN='!' G_ELL='...' G_DIAMOND='*' G_ARROW='>' G_CUT='>' G_BULLET='*' G_NL='|'
-        K_UD='up/down' K_EN='enter'
+        K_UD=$T_common_key_arrows K_EN=$T_common_key_enter
         G_SPIN=('|' '/' '-' '\')
     fi
 }
@@ -713,7 +780,8 @@ ui_draw() { # writes the rows that changed since the last frame, in one write
     local -a rows=()
     local left right lw rw i avail=$UI_AVAIL out=''
     if [ "$ROWS" -lt 12 ] || [ "$COLS" -lt 40 ]; then
-        printf '\e[H\e[2J%s' "Make the window larger: 40x12 or more (now ${COLS}x$ROWS)." >&3
+        tf_ T_ui_window_small "$COLS" "$ROWS"
+        printf '\e[H\e[2J%s' "$R" >&3
         UI_LAST=()
         return
     fi
@@ -899,11 +967,12 @@ ui_menu() {
             done
             if [ $top -gt 0 ] || [ $end -lt $n ]; then UI_BODY+=("     $C_D$((sel + 1))/$n$C_0"); elif [ $gap = 1 ]; then UI_BODY+=(""); fi
             for line in "${dl[@]}"; do UI_BODY+=("     $C_D$line$C_0"); done
-            UI_HINT="$K_UD move  $K_EN select"
-            [ "$M_CHECKMODE" = 1 ] && UI_HINT="$K_UD move  space on/off  $K_EN continue"
-            if [ "${M_TOP:-0}" = 1 ]; then UI_HINT+="  q quit"; else UI_HINT+="  esc back"; fi
-            [ $n -gt $avail ] && UI_HINT+="  / find"
-            [ -n "$M_REFRESH" ] && UI_HINT+="  r refresh"
+            tf_ T_common_hint_move "$K_UD"; UI_HINT=$R
+            if [ "$M_CHECKMODE" = 1 ]; then tf_ T_common_hint_continue "$K_EN"; UI_HINT+="  $T_common_hint_tick  $R"
+            else tf_ T_common_hint_select "$K_EN"; UI_HINT+="  $R"; fi
+            if [ "${M_TOP:-0}" = 1 ]; then UI_HINT+="  $T_common_hint_quit"; else UI_HINT+="  $T_common_hint_back"; fi
+            [ $n -gt $avail ] && UI_HINT+="  $T_common_hint_find"
+            [ -n "$M_REFRESH" ] && UI_HINT+="  $T_common_hint_refresh"
             ui_draw
         fi
         [ $moved = 1 ] && was=${M_KEYS[sel]:-} moved=0
@@ -946,7 +1015,8 @@ ui_menu() {
 ui_ask() { # VAR: one line at the foot of the screen
     local __v=''
     while :; do
-        UI_HINT="/${__v}_   $K_EN find  esc cancel"
+        tf_ T_common_hint_find_now "$K_EN"
+        UI_HINT="/${__v}_   $R  $T_common_hint_cancel"
         ui_draw
         ui_key
         case $KEY in
@@ -995,7 +1065,8 @@ ui_input() {
             [ $off -gt 0 ] && line="$C_D$G_CUT$C_0" || line=' '
             UI_BODY+=("  $C_ACC$G_TL$rule$G_TR$C_0" "  $C_ACC$G_V$C_0$line$R $C_ACC $G_V$C_0" "  $C_ACC$G_BL$rule$G_BR$C_0")
             if [ -n "$err" ]; then UI_BODY+=("  $C_ERR$G_NO ${el[0]}$C_0"); for line in "${el[@]:1}"; do UI_BODY+=("    $C_ERR$line$C_0"); done; fi
-            UI_HINT="$K_EN continue  esc back  ctrl-u clear"
+            tf_ T_common_hint_continue "$K_EN"
+            UI_HINT="$R  $T_common_hint_back  $T_common_hint_clear"
             ui_draw
         fi
         ui_key
@@ -1024,8 +1095,8 @@ ui_input() {
 # ui_confirm TITLE TEXT [yes|no default] [YES_LABEL] [NO_LABEL]
 ui_confirm() {
     menu_reset
-    menu_add yes "${4:-Yes}"
-    menu_add no "${5:-No}"
+    menu_add yes "${4:-$T_common_yes}"
+    menu_add no "${5:-$T_common_no}"
     local M_YESNO=1
     ui_menu "$1" "$2" "${3:-yes}" || return 1
     [ "$REPLY_KEY" = yes ]
@@ -1043,8 +1114,8 @@ ui_msg() { # TITLE TEXT [ok|warn|err] [keep]: keep = only Enter closes it (a pas
     if [ ${#VIEW_LINES[@]} -gt "$UI_AVAIL" ]; then mapfile -t VIEW_LINES <<<"$icon$2"; ui_view "$1" '' '' "${4:-}"; return 0; fi
     ui_flush
     while :; do
-        UI_TITLE=$1 UI_BODY=("${VIEW_LINES[@]}") UI_HINT="press any key"
-        [ "${4:-}" = keep ] && UI_HINT="$K_EN when you have it  p print to copy"
+        UI_TITLE=$1 UI_BODY=("${VIEW_LINES[@]}") UI_HINT=$T_common_hint_any_key
+        [ "${4:-}" = keep ] && { tf_ T_common_hint_have_it "$K_EN"; UI_HINT="$R  $T_common_hint_print"; }
         ui_draw
         ui_key
         case ${4:-}:$KEY in *:resize) ui_msg "$@"; return 0 ;; keep:enter) return 0 ;; keep:p) mapfile -t VIEW_LINES <<<"$2"; ui_print; ui_msg "$@"; return 0 ;; keep:*) ;; *) return 0 ;; esac
@@ -1090,10 +1161,10 @@ ui_view() {
                 [ "$N" -gt "$W" ] && { fit_ "${UI_BODY[i]}" "$W"; UI_BODY[i]=$R; }
                 [ -n "$find" ] && [[ ${UI_BODY[i],,} == *"${find,,}"* ]] && UI_BODY[i]="$C_SEL${UI_BODY[i]//$'\e'\[*([0-9;])m/}$C_0"
             done
-            UI_HINT="${VIEW_HINT:+$VIEW_HINT  }esc back  p print to copy"
-            [ "${4:-}" = keep ] && UI_HINT="$K_EN when you have it  p print to copy"
-            [ $n -gt $avail ] && UI_HINT="$K_UD scroll  / find  $UI_HINT"
-            [ -n "$refresh" ] && UI_HINT+="  r refresh"
+            UI_HINT="${VIEW_HINT:+$VIEW_HINT  }$T_common_hint_back  $T_common_hint_print"
+            [ "${4:-}" = keep ] && { tf_ T_common_hint_have_it "$K_EN"; UI_HINT="$R  $T_common_hint_print"; }
+            [ $n -gt $avail ] && { tf_ T_common_hint_scroll "$K_UD"; UI_HINT="$R  $T_common_hint_find  $UI_HINT"; }
+            [ -n "$refresh" ] && UI_HINT+="  $T_common_hint_refresh"
             UI_STEP="$((n > 0 ? top + 1 : 0))-$((top + ${#UI_BODY[@]}))/$n"
             ui_draw
             UI_STEP=''
@@ -1129,7 +1200,7 @@ ui_print() { # VIEW_LINES on the plain terminal, each in one piece, to be copied
     ui_stop
     local i
     for i in "${VIEW_LINES[@]}"; do clean_ "$i"; printf '%s\n' "$R"; done >&3
-    printf '\n%s' "Enter goes back to openfsdctl. " >&3
+    printf '\n%s ' "$T_ui_print_back" >&3
     IFS='' read -r _ <&3
     ui_start
 }
@@ -1160,7 +1231,7 @@ steps_after() { # TITLE INTRO STEP
     (trap '' INT HUP TERM PIPE; IN_STEP=1; ui_stop() { :; }; QUIET=1; eval "$S_AFTER") >>"$RUN_LOG" 2>&1 </dev/null &
     pid=$!
     [ "${UI_ACTIVE:-0}" != 1 ] || while kill -0 "$pid" 2>/dev/null && [ "$S_STOP" != hup ]; do
-        S_NOTE="putting things in order$G_ELL"
+        S_NOTE=$T_ui_putting_back$G_ELL
         steps_draw "$1" "$2" "$3" "$spin"
         spin=$(((spin + 1) % ${#G_SPIN[@]}))
         ui_key 0.12 || true
@@ -1194,7 +1265,7 @@ steps_draw() { # TITLE INTRO CURRENT SPIN
         skip) mark="$C_D-$C_0" ;;
         *) mark="$C_D$G_ODOT$C_0" ;;
         esac
-        [ -n "$t" ] && if [ $t -ge 60 ]; then t="$((t / 60)) min $((t % 60)) s"; elif [ $t -ge 3 ]; then t="$t s"; else t=''; fi
+        [ -n "$t" ] && if [ $t -ge 60 ]; then tf_ T_common_minutes_seconds $((t / 60)) $((t % 60)); t=$R; elif [ $t -ge 3 ]; then tf_ T_common_seconds "$t"; t=$R; else t=''; fi
         case ${S_STATE[i]} in run) UI_BODY+=("  $mark $C_B${S_LABELS[i]}$C_0  $C_D$t$C_0") ;; todo) UI_BODY+=("  $mark $C_D${S_LABELS[i]}$C_0") ;; *) UI_BODY+=("  $mark ${S_LABELS[i]}") ;; esac
     done
     if [ "$cur" -ge 0 ] && last=$(tail -c 400 "$RUN_LOG" 2>/dev/null); then
@@ -1202,7 +1273,7 @@ steps_draw() { # TITLE INTRO CURRENT SPIN
         fit_ "$R" $((W - 6))
         UI_BODY+=("" "    $C_D$R$C_0")
     fi
-    UI_HINT=${S_NOTE:-"working$G_ELL"}
+    UI_HINT=${S_NOTE:-$T_ui_working$G_ELL}
     ui_draw
 }
 steps_run() {
@@ -1213,7 +1284,7 @@ steps_run() {
     LOG_KEEP=1 # until the steps are through: cut short, their log is wanted
     old=$(trap -p INT HUP TERM)
     S_STOP='' S_NOTE='' S_RUNNING=1
-    trap 'S_STOP=int S_NOTE="Stops after this step: half a step would be worse. One moment."' INT
+    trap 'S_STOP=int S_NOTE=$T_ui_stops_after' INT
     trap 'S_STOP=hup' HUP TERM
     for ((i = 0; i < ${#S_LABELS[@]}; i++)); do
         [ -z "$S_STOP" ] || break
@@ -1234,15 +1305,15 @@ steps_run() {
         case $rc in 0) S_STATE[i]=ok ;; 3) S_STATE[i]=skip ;; *) S_STATE[i]=fail; break ;; esac
     done
     if [ $i -lt ${#S_LABELS[@]} ]; then
-        if [ "${S_STATE[i]}" = fail ]; then S_SAID=$(step_said); else S_SAID="Stopped before: ${S_LABELS[i]}."; fi
+        if [ "${S_STATE[i]}" = fail ]; then S_SAID=$(step_said); else S_SAID=$(tf T_ui_stopped_before "${S_LABELS[i]}"); fi
         steps_after "$title" "$intro" "$i"
     fi
     eval "${old:-trap - INT HUP TERM}"
     S_NOTE='' S_RUNNING=''
     # (after the last step there is nothing left to stop: that was the whole of it)
-    if [ "$S_STOP" = hup ] && [ $i -lt ${#S_LABELS[@]} ]; then log "the terminal went away during: $last (it was finished; the steps after it were not started)"; exit 130; fi
+    if [ "$S_STOP" = hup ] && [ $i -lt ${#S_LABELS[@]} ]; then log "$(tf T_ui_terminal_gone "$last")"; exit 130; fi
     if [ $i -lt ${#S_LABELS[@]} ]; then
-        if [ "${S_STATE[i]}" = fail ]; then k="${S_LABELS[i]} failed."; else k=$S_SAID; fi
+        if [ "${S_STATE[i]}" = fail ]; then k=$(tf T_ui_step_failed "${S_LABELS[i]}"); else k=$S_SAID; fi
         log "$k"
         [ "${S_QUIET:-0}" = 0 ] || return 1
         steps_log "$k"
@@ -1254,14 +1325,16 @@ steps_run() {
 }
 steps_log() { # TITLE: the end of the log of the steps
     mapfile -t VIEW_LINES < <(tail -n 200 "$RUN_LOG" | log_hide)
-    VIEW_LINES+=("" "Log: $RUN_LOG")
+    VIEW_LINES+=("" "$(tf T_ui_log_file "$RUN_LOG")")
     ui_view "$C_ERR$G_NO $1$C_0" "" "" end
 }
 step_said() { # the last thing the last step said, as a sentence
-    local l
-    l=$(awk '/^== /{l=""; next} NF{l=$0} END{print l}' "$RUN_LOG" | sed -E $'s/\e\\[[0-9;]*m//g; s/^[0-9]{4}-[0-9-]+T[0-9:]+ //; s/^(error|openfsd [a-z]+): //')
+    local l R
+    l=$(awk '/^== /{l=""; next} NF{l=$0} END{print l}' "$RUN_LOG" | sed -E $'s/\e\\[[0-9;]*m//g; s/^[0-9]{4}-[0-9-]+T[0-9:]+ //')
+    tf_ T_common_error '' '' '' # "error: " (die), or the name of the program that says it
+    if [ -n "$R" ] && [ "${l#"$R"}" != "$l" ]; then l=${l#"$R"}; elif [[ $l =~ ^openfsd\ [a-z]+:\  ]]; then l=${l#"${BASH_REMATCH[0]}"}; fi
     [ -n "$l" ] || return 0
-    case $l in openfsd*) ;; *) l=${l^} ;; esac # its name is written small
+    case " openfsd $(fleet_names | paste -sd' ' -) " in *" ${l%% *} "*) ;; *) l=${l^} ;; esac # its name and a server's are as they are
     case $l in *[.!?]) ;; *) l+=. ;; esac
     printf '%s' "$l"
 }
@@ -1271,11 +1344,11 @@ steps_run_plain() { # without a screen: one line for each step
     LOG_KEEP=1
     S_STOP='' old=$(trap -p INT HUP TERM PIPE)
     if [ -n "$S_AFTER" ]; then
-        trap 'S_STOP=int; echo "Stopping: half a step would be worse." >&2' INT TERM
+        trap 'S_STOP=int; printf "%s\n" "$T_ui_stopping" >&2' INT TERM
         trap 'S_STOP=hup; exec >>"$RUN_LOG" 2>&1' HUP PIPE # nobody reads what we say any more
     fi
     for ((i = 0; i < ${#S_LABELS[@]}; i++)); do
-        [ -z "$S_STOP" ] || { log "stopped before: ${S_LABELS[i]}"; break; }
+        [ -z "$S_STOP" ] || { log "$(tf T_ui_stopped_before_line "${S_LABELS[i]}")"; break; }
         printf '%s %s%s%s\n' "${C_ACC}${G_ARROW}${C_0}" "$C_B" "${S_LABELS[i]}" "$C_0" >&2
         printf '\n== %s\n' "${S_LABELS[i]}" >>"$RUN_LOG"
         # what log says goes there anyway
@@ -1284,8 +1357,8 @@ steps_run_plain() { # without a screen: one line for each step
         case $rc in 0) S_STATE[i]=ok; continue ;; 3) S_STATE[i]=skip; continue ;; esac
         S_STATE[i]=fail
         S_SAID=$(step_said)
-        log "step failed: ${S_LABELS[i]} (exit $rc)"
-        printf '%s %s failed; the end of the log (%s):\n' "${C_ERR}${G_NO}${C_0}" "${S_LABELS[i]}" "$RUN_LOG" >&2
+        log "$(tf T_ui_step_failed_line "${S_LABELS[i]}" "$rc")"
+        printf '%s %s\n' "${C_ERR}${G_NO}${C_0}" "$(tf T_ui_step_failed_log "${S_LABELS[i]}" "$RUN_LOG")" >&2
         break
     done
     if [ $i -lt ${#S_LABELS[@]} ]; then
@@ -1339,7 +1412,7 @@ pkg_install() { # generic names: curl jq tar build ssh ufw caddy
         *) names+=("$n") ;;
         esac
     done
-    log "installing packages: ${names[*]}"
+    log "$(tf T_machine_installing "${names[*]}")"
     case $PKG in
     apt-get)
         as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${names[@]}" ||
@@ -1349,7 +1422,7 @@ pkg_install() { # generic names: curl jq tar build ssh ufw caddy
     zypper) as_root zypper -n -q install "${names[@]}" ;;
     pacman) as_root pacman -S --noconfirm --needed "${names[@]}" ;;
     apk) as_root apk add -q "${names[@]}" ;;
-    *) log "no package manager found: install ${names[*]} yourself"; return 1 ;;
+    *) log "$(tf T_machine_no_package_manager "${names[*]}")"; return 1 ;;
     esac
 }
 
@@ -1424,11 +1497,11 @@ rel_json() { # HEADERS-FILE: the answer, then a line with the HTTP status
     curl -sSL -m 20 -D "$1" -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' "$GH_API/releases?per_page=100" 2>/dev/null
 }
 rel_ask() {
-    local h out rc code reset
+    local h out rc code reset R
     REL_ERR='' REL_KIND=''
     [ -n "${REL_JSON_CACHE:-}" ] && [ $(($(now) - ${REL_JSON_AT:-$(now)})) -lt 300 ] && return 0
     REL_JSON_CACHE='' REL_KIND=offline
-    h=$(mktemp) || { REL_ERR="This server cannot write to /tmp"; return 1; }
+    h=$(mktemp) || { REL_ERR=$T_release_no_tmp; return 1; }
     out=$(rel_json "$h")
     rc=$?
     reset=$(tr -d '\r' <"$h" | awk 'tolower($1) == "x-ratelimit-reset:" { r = $2 } END { print r }')
@@ -1440,16 +1513,16 @@ rel_ask() {
             REL_JSON_CACHE=$out REL_JSON_AT=$(now) REL_KIND=''
             return 0
         fi
-        REL_ERR="GitHub answered, but not with a list of releases. Try again later"
+        REL_ERR=$T_release_no_list
         ;;
     0:403 | 0:429)
         REL_KIND=limit
-        REL_ERR="GitHub answers one address only so many times an hour, and this server's address has used that up. Try again $([ -n "$reset" ] && echo "after $(when "$reset")" || echo "in an hour")"
+        if [ -n "$reset" ]; then tf_ T_release_limit_until "$(when "$reset")"; REL_ERR=$R; else REL_ERR=$T_release_limit; fi
         ;;
-    0:404) REL_ERR="There is no $REPO on GitHub (HTTP 404)" ;;
-    0:*) REL_ERR="GitHub has a problem of its own (HTTP $code). Try again later" ;;
-    6:*) REL_ERR="GitHub could not be reached: this server cannot look up names on the internet (DNS)" ;;
-    *) REL_ERR="GitHub could not be reached: no connection from this server to api.github.com (curl error $rc)" ;;
+    0:404) tf_ T_release_no_repository "$REPO"; REL_ERR=$R ;;
+    0:*) tf_ T_release_github_down "$code"; REL_ERR=$R ;;
+    6:*) REL_ERR=$T_release_no_dns ;;
+    *) tf_ T_release_no_connection "$rc"; REL_ERR=$R ;;
     esac
     return 1
 }
@@ -1484,11 +1557,12 @@ rel_newest() {
 #   REL_KIND  the same in a word: new, newest, ahead (of the channel), none (nothing on the channel yet), held (younger
 #             than SOAK_HOURS), refused (this server went back from it), first (needs another version before it),
 #             offline, limit
+#   REL_OUT   the release that REL_WHY says is held back, or empty
 # Status 0: there is one; 1: nothing to move to; 2: GitHub could not be asked, so nobody knows.
 # "The newest release" is said only when GitHub answered.
 rel_look() {
-    local cur=$1 ch=${2:-stable} soak=${3:-0} tag pub min kind bad newest='' top='' t_pub='' t_min='' t_kind=''
-    REL_TAG='' REL_WHY='' REL_PUB=''
+    local cur=$1 ch=${2:-stable} soak=${3:-0} tag pub min kind bad newest='' top='' t_pub='' t_min='' t_kind='' R
+    REL_TAG='' REL_WHY='' REL_PUB='' REL_OUT=''
     rel_ask || { REL_WHY=$REL_ERR; return 2; }
     bad=$(conf_or BAD_VERSIONS "")
     while IFS=$'\t' read -r tag pub min; do
@@ -1506,24 +1580,26 @@ rel_look() {
     done < <(rel_list "$ch")
     if [ -n "$top" ] && { [ -z "$REL_TAG" ] || ver_lt "$REL_TAG" "$top"; }; then
         case $t_kind in
-        refused) REL_WHY="openfsd $top is out, but this server went back from it before, so it is not offered again. To install it all the same: sudo openfsdctl update --version $top" ;;
-        held) REL_WHY="openfsd $top is out since $(when "$t_pub"); automatic updates wait until it is $soak h old, $(when $((t_pub + soak * 3600)))" ;;
-        first)
-            if [ -n "$REL_TAG" ]; then REL_WHY="openfsd $top is out too; it can be installed after $REL_TAG"
-            else REL_WHY="openfsd $top is out, but not for a server on $cur: it needs $t_min or newer first, and there is none to go to on the channel $ch"; fi
-            ;;
+        refused) tf_ T_release_refused "$top" "$top" ;;
+        held) tf_ T_release_held "$top" "$(when "$t_pub")" "$soak" "$(when $((t_pub + soak * 3600)))" ;;
+        first) if [ -n "$REL_TAG" ]; then tf_ T_release_after_another "$top" "$REL_TAG"; else tf_ T_release_needs_another "$top" "$cur" "$t_min" "$ch"; fi ;;
         esac
+        # shellcheck disable=SC2034 # for the callers
+        REL_WHY=$R REL_OUT=$top
     fi
     if [ -n "$REL_TAG" ]; then REL_KIND=new; return 0; fi
     if [ -n "$top" ]; then REL_KIND=$t_kind; return 1; fi
     if [ -z "$newest" ]; then
-        REL_KIND=none REL_WHY="There is no release on the channel $ch yet for this kind of machine (linux-$ARCH)"
-        [ -z "$cur" ] || REL_WHY+=": it stays on openfsd $cur until there is one"
+        REL_KIND=none
+        if [ -z "$cur" ]; then tf_ T_release_none "$ch" "$ARCH"; else tf_ T_release_none_stays "$ch" "$ARCH" "$cur"; fi
     elif [ "$(ver_cmp "$cur" "$newest")" = 0 ]; then
-        REL_KIND=newest REL_WHY="openfsd $cur is the newest release$([ "$ch" = stable ] || echo " on the channel $ch")"
+        REL_KIND=newest
+        if [ "$ch" = stable ]; then tf_ T_release_newest "$cur"; else tf_ T_release_newest_on_channel "$cur" "$ch"; fi
     else
-        REL_KIND=ahead REL_WHY="openfsd $cur is newer than every release on the channel $ch (the newest there is $newest)"
+        REL_KIND=ahead
+        tf_ T_release_ahead "$cur" "$ch" "$newest"
     fi
+    REL_WHY=$R
     return 1
 }
 rel_pick() { rel_look "$@"; [ -n "$REL_TAG" ] && printf '%s\n' "$REL_TAG"; } # REL_TAG, for a $(...)
@@ -1558,15 +1634,15 @@ rel_fetch() {
         fetch "$base/$f" "$dir/$f" 2>/dev/null
         case $? in
         0) ;;
-        22 | 8) log "there is no openfsd $tag for this kind of machine (linux-$2) to download"; return 1 ;; # curl, wget: the address has nothing
-        23 | 3) log "openfsd $tag could not be saved in $dir: is the disk full?"; return 1 ;;
-        *) log "openfsd $tag could not be downloaded: no connection to github.com, or it broke off. Try again"; return 1 ;;
+        22 | 8) log "$(tf T_release_not_there "$tag" "$2")"; return 1 ;; # curl, wget: the address has nothing
+        23 | 3) log "$(tf T_release_no_room "$tag" "$dir")"; return 1 ;;
+        *) log "$(tf T_release_broke_off "$tag")"; return 1 ;;
         esac
     done
     want=$(awk -v a="$asset" '$2 == a || $2 == "*" a {print $1}' "$dir/SHA256SUMS")
     got=$(sha256_of "$dir/$asset")
     if [ -z "$want" ] || [ "$want" != "$got" ]; then
-        log "the download of openfsd $tag is damaged and was thrown away (checksum $got, expected ${want:-none}). Try again"
+        if [ -n "$want" ]; then log "$(tf T_release_damaged "$tag" "$got" "$want")"; else log "$(tf T_release_damaged_unknown "$tag" "$got")"; fi
         rm -f "$dir/$asset"
         return 1
     fi
@@ -1578,12 +1654,12 @@ src_bundle() { # DIR OUT [REF]
     local src=$1 out=$2 ref=${3:-} tmp jobs ver
     tmp=$(prog_dir openfsd-build) || return 1
     if [ -n "$src" ]; then
-        log "building from $src"
+        log "$(tf T_release_building "$src")"
         (cd "$src" && tar -cf - --exclude=./build --exclude=./.git .) | (cd "$tmp" && tar -xf -) || return 1
         ver=$(cd "$src" && git describe --tags --always --dirty 2>/dev/null || echo source)
     else
-        log "downloading the source of $REPO@$ref"
-        fetch "https://codeload.github.com/$REPO/tar.gz/$ref" "$tmp/src.tgz" || { log "the source of openfsd ($ref) could not be downloaded from github.com"; return 1; }
+        log "$(tf T_release_downloading_source "$REPO@$ref")"
+        fetch "https://codeload.github.com/$REPO/tar.gz/$ref" "$tmp/src.tgz" || { log "$(tf T_release_no_source "$ref")"; return 1; }
         tar -xzf "$tmp/src.tgz" -C "$tmp" --strip-components=1 || return 1
         ver="source-$ref"
     fi
@@ -1619,12 +1695,12 @@ bundle_unpack() {
     # always in a folder of its own: callers remove the folder above it when they are done
     if [ ! -x "$d/openfsd/openfsd" ] || [ ! -f "$d/openfsd/install.sh" ]; then
         rm -rf "$d"
-        log "$b is not an openfsd bundle"
+        log "$(tf T_node_no_bundle "$b")"
         return 1
     fi
     d=$d/openfsd
-    v=$("$d/openfsd" --version 2>/dev/null) || { log "the server in $b does not run on this machine"; return 1; }
-    log "bundle: $v"
+    v=$("$d/openfsd" --version 2>/dev/null) || { log "$(tf T_node_does_not_run "$b")"; return 1; }
+    log "$(tf T_node_bundle "$v")"
     printf '%s\n' "$d"
 }
 
@@ -1695,7 +1771,7 @@ bundle_install() {
         ctl_install_file "$d/install.sh" || return 1
         env_file_init
         rm -rf "$(dirname "$d")"
-        log "openfsd $v is ready; it takes its place when the older server there is stopped"
+        log "$(tf T_node_waits "$v")"
         return 0
     fi
     as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA"
@@ -1719,7 +1795,7 @@ bundle_install() {
         write_units "$d/openfsd.service" || return 1
     fi
     rm -rf "$(dirname "$d")"
-    log "installed openfsd $v"
+    log "$(tf T_node_installed "$v")"
 }
 
 version_note() { # which version this is, for when its program is damaged (ins_newer)
@@ -1736,7 +1812,7 @@ ctl_install_file() {
     if [ -f "$CTL" ]; then
         theirs=$(sed -n 's/^    CTL_PROTO=\([0-9]*\).*/\1/p' "$CTL" | head -n1)
         if [ -n "$theirs" ] && [ -n "$ours" ] && [ "$theirs" -gt "$ours" ]; then
-            log "keeping $CTL (interface $theirs, newer than $ours)"
+            log "$(tf T_node_ctl_kept "$CTL" "$theirs" "$ours")"
             return 0
         fi
     fi
@@ -1804,8 +1880,8 @@ ocluster() {
     node=$(env_or OPENFSD_CLUSTER_NODE_ID "")
     peers=$(env_or OPENFSD_CLUSTER_PEERS "")
     dir=$(cluster_dir)
-    [ -n "$id" ] || { log "this node is not in a cluster"; return 1; }
-    as_svc "$BIN" cluster "$@" --cluster-id "$id" --node-id "$node" --peers "$peers" --cluster-dir "$dir"
+    [ -n "$id" ] || { log "$T_service_no_cluster"; return 1; }
+    as_svc env "LC_ALL=$CTL_LANG" "$BIN" cluster "$@" --cluster-id "$id" --node-id "$node" --peers "$peers" --cluster-dir "$dir"
 }
 
 # srv_unit: what systemd knows about the service, in U_ACTIVE (active, inactive, failed, activating, ...), U_TRIES
@@ -1837,27 +1913,31 @@ srv_log() { # LINES: the newest lines the server and systemd wrote about it, old
           awk '/^[0-9-]+T[0-9:]+[^ ]* [^ ]+ [^ ]+: / { t = substr($0, 1, 19); sub(/^[^ ]+ [^ ]+ [^ ]+: /, "") } { print t "\t" $0 }'
     } | LC_ALL=C sort -s -t "$(printf '\t')" -k1,1 | cut -f2-
 }
-# srv_why: why the server does not start, in one line: the last error of its last try, and who has the port it wants.
-srv_why() {
+# srv_why_: why the server does not start, in one line, in R: the last error of its last try, and who has the port it
+# wants. WHY_KIND is port (a program, WHY_BY, has that port), ends (nothing is known but that it ends), or empty.
+# shellcheck disable=SC2034 # WHY_BY: for the console
+srv_why_() {
     local e port proto who listen='cannot listen on [^ ]*:([0-9]+)'
+    WHY_KIND='' WHY_BY=''
     # an error from before a start that worked has nothing to do with it
     e=$(srv_log 120 | awk '/ starting$/{if(ok)p="";else if(e!="")p=e; e="";ok=0} /^Started /{ok=1} / ERROR /{sub(/^[^ ]* +ERROR +/,"");e=$0} /^openfsd: cannot /{sub(/^openfsd: /,"");e=$0} END{if(e=="" && !ok)e=p; print e}')
     if [ -z "$e" ]; then
         case ${U_RESULT:-} in
-        oom-kill) e="the machine ran out of memory" ;;
-        watchdog) e="it hung and was ended" ;;
-        timeout) e="it took too long to start" ;;
-        signal | core-dump) e="the program crashed" ;;
-        *) e="it stops right after it starts" ;;
+        oom-kill) e=$T_service_why_memory ;;
+        watchdog) e=$T_service_why_hung ;;
+        timeout) e=$T_service_why_slow ;;
+        signal | core-dump) e=$T_service_why_crashed ;;
+        *) e=$T_service_why_unknown WHY_KIND=ends ;;
         esac
     elif [[ $e =~ $listen ]]; then
         port=${BASH_REMATCH[1]} proto=tcp
         case $e in v2:* | relay:* | cluster:*) proto=udp ;; esac
-        read -r who _ <<<"$(port_holder $proto "$port")"
-        if [ -n "$who" ] && [ "$who" != openfsd ]; then e="port $port is used by $who"
-        elif [ "$port" -lt 1024 ]; then e+=" (ports below 1024 are for system services)"; fi
+        who=$(port_holder $proto "$port")
+        if [ "${who##* }" = 0 ]; then tf_ T_service_why_port_unknown "$port"; e=$R WHY_KIND=port WHY_BY=${who% *}
+        elif [ -n "$who" ] && [ "${who%% *}" != openfsd ]; then tf_ T_service_why_port "$port" "${who%% *}"; e=$R WHY_KIND=port WHY_BY=${who%% *}
+        elif [ "$port" -lt 1024 ]; then tf_ T_service_why_low_port "$e"; e=$R; fi
     fi
-    printf '%s' "$e"
+    R=$e
 }
 
 # A relay says in its log whether the core knows it. What counts is the last word since it was started; when the log
@@ -1866,30 +1946,49 @@ relay_health() {
     local last
     last=$(srv_log 2000 | awk '/ starting$/{r="new"} / registered with the core/{r="ok"} / lost the core/{r="lost"} END{print r}')
     case $last in
-    new) HEALTH="not registered with the core yet" ;;
-    lost) HEALTH="it lost the core and tries to reach it again" ;;
+    new) health_is others "$T_service_not_registered" ;;
+    lost) health_is others "$T_service_core_lost" ;;
     *) return 0 ;;
     esac
     return 1
 }
 
-# health: 0 when this node serves; HEALTH says why not.
+# health: 0 when this node serves; HEALTH says why not, and for the script HEALTH_KIND: start (it does not start),
+# stopped, starting, others (it waits for the others of its network), or empty. HEALTH_WHY is HEALTH without the words
+# "it does not start". A manager on another machine looks for those words (target_runs), and for the end of
+# "it stops right after it starts": it gets both as they are here, in every language.
+health_is() { HEALTH_KIND=$1 HEALTH=$2 HEALTH_WHY=${3:-$2}; } # KIND TEXT [WHY]
+health_start() { # it does not start
+    local R why
+    srv_why_
+    why=$R
+    tf_ T_service_does_not_start "$why"
+    if [ -n "${OPENFSD_CTL_CALLER:-}" ]; then
+        R="it does not start: $why"
+        [ "$WHY_KIND" != ends ] || R="it does not start: it stops right after it starts"
+    fi
+    health_is start "$R" "$why"
+}
 health() {
-    HEALTH=''
+    local R
+    health_is '' ''
     if [ "$HAS_SYSTEMD" = 1 ] && ! systemctl is-active --quiet openfsd; then
         srv_unit
-        if [ "$U_ACTIVE" = failed ] || [ "$U_SUB" = auto-restart ] || { [ "$U_ACTIVE" = activating ] && [ "$U_TRIES" -gt 0 ]; }; then HEALTH="it does not start: $(srv_why)"
-        elif [ "$U_ACTIVE" = inactive ]; then HEALTH="stopped${U_STOPPED:+ since $(when "$U_STOPPED")}"
-        elif [ "$U_ACTIVE" = activating ]; then HEALTH="starting"
-        else HEALTH="the service is $U_ACTIVE"; fi
+        if [ "$U_ACTIVE" = failed ] || [ "$U_SUB" = auto-restart ] || { [ "$U_ACTIVE" = activating ] && [ "$U_TRIES" -gt 0 ]; }; then health_start
+        elif [ "$U_ACTIVE" = inactive ]; then
+            R=$T_service_stopped
+            [ -z "$U_STOPPED" ] || tf_ T_service_stopped_since "$(when "$U_STOPPED")"
+            health_is stopped "$R"
+        elif [ "$U_ACTIVE" = activating ]; then health_is starting "$T_service_starting"
+        else tf_ T_service_other_state "$U_ACTIVE"; health_is '' "$R"; fi
         return 1
     fi
     if is_witness; then
         local l
         l=$(ocluster status 2>/dev/null | jq -r '.leader // 0' 2>/dev/null)
         case $l in
-        '') HEALTH="the cluster does not answer" ;;
-        0) HEALTH="it reaches no core server that leads" ;;
+        '') health_is '' "$T_service_cluster_silent" ;;
+        0) health_is others "$T_service_no_core_leads" ;;
         *) return 0 ;;
         esac
         return 1
@@ -1897,28 +1996,29 @@ health() {
     if [ "$(node_role)" = relay ]; then relay_health; return; fi # it has no web server to ask
     local j
     if j=$(env_get OPENFSD_HTTP_ADDR) && [ -z "$j" ]; then
-        HEALTH="its website is turned off (OPENFSD_HTTP_ADDR is empty), so openfsdctl cannot see whether it is well. To turn it on for this machine only: sudo openfsdctl set http_addr=127.0.0.1:8000"
+        health_is '' "$T_service_no_website"
         return 1
     fi
     j=$(readyz) || {
-        HEALTH="no answer on $(http_base 2>/dev/null)/readyz"
-        [ -z "${NO_ROOT:-}" ] || HEALTH+=" (only root can read which address the website has: sudo openfsdctl health)"
+        j=$(http_base 2>/dev/null)/readyz
+        if [ -z "${NO_ROOT:-}" ]; then tf_ T_service_no_answer "$j"; else tf_ T_service_no_answer_rights "$j"; fi
+        health_is '' "$R"
         return 1
     }
     if [ "$(printf '%s' "$j" | jq -r '.ready' 2>/dev/null)" = true ]; then
         if [ "$(node_role)" = edge ] && [ "$(printf '%s' "$j" | jq -r '.roles.registered')" = false ]; then
-            HEALTH="not registered with the core yet"
+            health_is others "$T_service_not_registered"
             return 1
         fi
         return 0
     fi
-    HEALTH=$(printf '%s' "$j" | jq -r '(.reasons // []) | join("; ")' 2>/dev/null)
-    [ -z "$HEALTH" ] && HEALTH="not ready"
+    R=$(printf '%s' "$j" | jq -r '(.reasons // []) | join("; ")' 2>/dev/null)
+    health_is '' "${R:-$T_service_not_ready}"
     return 1
 }
 
-# srv_state: how this server is, for people. ST_KIND: ok, warn or err. ST_WORD: one or two words. ST_WHY: what is wrong,
-# a sentence without a full stop, or empty.
+# srv_state: how this server is. ST_KIND: ok, warn or err. ST_WORD: one of the words below, the same in every language
+# (a manager reads it as `state`). ST_WHY: what is wrong, for people, a sentence without a full stop, or empty.
 # ST_SINCE: since when (seconds since 1970), or empty.
 DISK_LOW_MB=500
 srv_state() {
@@ -1932,8 +2032,8 @@ srv_state() {
         active) ST_KIND=warn ST_WORD="running, with a problem" ST_WHY=$HEALTH ;;
         inactive) ST_KIND=err ST_WORD=stopped ST_SINCE=$U_STOPPED ;;
         *)
-            if [ "$HEALTH" = starting ]; then ST_KIND=warn ST_WORD=starting ST_SINCE=''
-            else ST_KIND=err ST_WORD="does not start" ST_WHY=${HEALTH#it does not start: } ST_SINCE=''; fi
+            if [ "${HEALTH_KIND:-}" = starting ]; then ST_KIND=warn ST_WORD=starting ST_SINCE=''
+            else ST_KIND=err ST_WORD="does not start" ST_WHY=${HEALTH_WHY:-$HEALTH} ST_SINCE=''; fi
             ;;
         esac
         return 0
@@ -1941,7 +2041,7 @@ srv_state() {
     ST_HEALTHY=1
     free=$(df -Pm "$DATA" 2>/dev/null | awk 'NR==2{print $4}')
     if [ -n "$free" ] && [ "$free" -lt $DISK_LOW_MB ]; then
-        ST_KIND=warn ST_WORD="running, disk nearly full" ST_WHY="only $free MB are free for the database and backups in $DATA"
+        ST_KIND=warn ST_WORD="running, disk nearly full" ST_WHY=$(tf T_service_disk_low "$free" "$DATA")
     fi
     return 0
 }
@@ -1952,20 +2052,20 @@ wait_healthy() { # [SECONDS]
     while [ "$(now)" -lt "$deadline" ]; do
         health && return 0
         i=$((i + 1))
-        [ $i != 5 ] || log "waiting for openfsd, up to $(span "${1:-90}"): $HEALTH"
-        if sys_stopping; then HEALTH="this machine is shutting down"; return 1; fi
+        [ $i != 5 ] || log "$(tf T_service_waiting "$(span "${1:-90}")" "$HEALTH")"
+        if sys_stopping; then health_is '' "$T_service_shutting_down"; return 1; fi
         # it gave up, or stops again each time it is started: waiting does not help
         if [ "$HAS_SYSTEMD" = 1 ] && ! systemctl is-active --quiet openfsd; then
             srv_unit
             if [ "$U_ACTIVE" = failed ] || { [ "$U_ACTIVE" != active ] && [ "$U_TRIES" -ge 2 ]; }; then
-                HEALTH="it does not start: $(srv_why)"
-                log "openfsd does not start: ${HEALTH#*: }"
+                health_start
+                log "$(tf T_service_not_starting "$HEALTH_WHY")"
                 return 1
             fi
         fi
         sleep 1
     done
-    log "not healthy after ${1:-90}s: $HEALTH"
+    log "$(tf T_service_unhealthy_after "${1:-90}" "$HEALTH")"
     return 1
 }
 
@@ -1974,7 +2074,10 @@ svc() { # start|stop|restart
     if [ "$HAS_SYSTEMD" = 1 ]; then
         [ "$1" = stop ] || as_root systemctl reset-failed openfsd 2>/dev/null
         as_root systemctl "$1" openfsd
-    else log "no systemd: $1 the server yourself"; return 1; fi
+    else
+        case $1 in start) log "$T_service_no_systemd_start" ;; stop) log "$T_service_no_systemd_stop" ;; *) log "$T_service_no_systemd_restart" ;; esac
+        return 1
+    fi
 }
 
 # Configuration changes are transactions: cfg_begin keeps a copy of the
@@ -1987,7 +2090,7 @@ cfg_begin() { # [FILE]: a file of the history that is about to be put back, and 
     if as_root test -f "$ENVF"; then root_fn put_file "$ENVF" "$CFG_SNAP"; else as_root touch "$CFG_SNAP"; fi || {
         as_root rm -f "$CFG_SNAP"
         CFG_SNAP=''
-        log "nothing was changed: no copy of the settings could be kept in $ETC/history (is the disk full?)"
+        log "$(tf T_service_no_copy "$ETC/history")"
         return 1
     }
     # the newest 30 stay, by the time in their names: a file that was put back has the date from back then
@@ -2000,7 +2103,7 @@ cfg_undo() { # the settings as cfg_begin found them. On a full disk a copy fails
 }
 cfg_unwritten() { # a value could not be written: none of them counts
     cfg_undo
-    log "nothing was changed: the settings could not be written (is the disk full?)"
+    log "$T_service_not_written"
     return 1
 }
 cfg_set() { KV_MODE=0640 as_root_kv set "$ENVF" "$1" "$2"; }
@@ -2017,15 +2120,15 @@ cfg_commit() { held cfg_try; }
 cfg_try() {
     svc restart 2>/dev/null || true # wait_healthy says what is wrong, in the server's words
     if wait_healthy "${CFG_WAIT:-120}"; then
-        log "configuration applied"
+        log "$T_service_applied"
         return 0
     fi
-    log "the server is not healthy with the new settings ($HEALTH): putting the old ones back"
-    CFG_WHY=$HEALTH
-    if ! cfg_undo; then log "the old settings could not be put back: their copy in $ETC/history is gone. The server stays down until the setting is right: sudo openfsdctl set"
+    log "$(tf T_service_unhealthy_new "$HEALTH")"
+    CFG_WHY=${HEALTH_WHY:-$HEALTH}
+    if ! cfg_undo; then log "$(tf T_service_no_way_back "$ETC/history")"
     else
         svc restart || true
-        if wait_healthy 60; then log "nothing has changed: ${CFG_WHY#it does not start: }. The server runs with the settings it had before"; else log "still not healthy after the rollback: $HEALTH"; fi
+        if wait_healthy 60; then log "$(tf T_service_undone "$CFG_WHY")"; else log "$(tf T_service_unhealthy_still "$HEALTH")"; fi
     fi
     return 1
 }
@@ -2138,7 +2241,7 @@ fw_open() {
         if [ -n "$from" ]; then
             as_root ufw allow proto "$proto" from "$from" to any port "$port" comment openfsd >/dev/null
         else
-            grep -qE "^ufw allow $pp( |\$)" < <(as_root ufw show added 2>/dev/null) && { log "firewall: $pp is open already"; return 0; }
+            grep -qE "^ufw allow $pp( |\$)" < <(as_root ufw show added 2>/dev/null) && { log "$(tf T_firewall_already_open "$pp")"; return 0; }
             fw_note "$pp" || return 1
             as_root ufw allow "$pp" comment openfsd >/dev/null || return 1
         fi
@@ -2147,7 +2250,7 @@ fw_open() {
         if [ -n "$from" ]; then
             as_root firewall-cmd -q --permanent --add-rich-rule="$rule"
         else
-            as_root firewall-cmd -q --permanent --query-port="$pp" && { log "firewall: $pp is open already"; return 0; }
+            as_root firewall-cmd -q --permanent --query-port="$pp" && { log "$(tf T_firewall_already_open "$pp")"; return 0; }
             fw_note "$pp" || return 1
             as_root firewall-cmd -q --permanent --add-port="$pp" || return 1
         fi
@@ -2156,7 +2259,7 @@ fw_open() {
         ;;
     *) return 0 ;;
     esac
-    log "firewall: opened $pp${from:+ from $from}"
+    if [ -n "$from" ]; then log "$(tf T_firewall_opened_from "$pp" "$from")"; else log "$(tf T_firewall_opened "$pp")"; fi
 }
 # fw_note PORT/PROTO: it is about to be opened. A setup or a move that is undone closes it again (setup_back, legacy_back).
 fw_note() {
@@ -2191,7 +2294,7 @@ fw_close() { # PORT/PROTO[@FROM_IP]: take out a rule of ours
         KV_MODE=0640 as_root_kv set "$CONF" FIREWALL_PORTS "$(list_del "$(conf_or FIREWALL_PORTS "")" "$1")"
         ;;
     esac
-    log "firewall: closed $1"
+    log "$(tf T_firewall_closed "$1")"
 }
 
 # The ports this node's settings need open.
@@ -2211,17 +2314,17 @@ cmd_firewall() { # opens what this server needs, and says what a firewall elsewh
     local p
     no_args "$@"
     for p in $(fw_ports); do fw_open "$p"; done
-    if [ "$(fw_kind)" = none ]; then echo "There is no firewall to change on this machine (no ufw or firewalld is running)."
-    else echo "The firewall of this machine ($(fw_kind)) lets these in."; fi
-    echo "A firewall elsewhere, such as your hosting company's, has to let them in too:"
+    if [ "$(fw_kind)" = none ]; then printf '%s\n' "$T_firewall_none_here"
+    else printf '%s\n' "$(tf T_firewall_lets_in "$(fw_kind)")"; fi
+    printf '%s\n' "$T_firewall_elsewhere"
     fw_ports | while read -r p; do
         case $p in
-        */udp) printf '  %-9s %s\n' "$p" "the openfsd client: pilots and controllers" ;;
-        80/tcp | 443/tcp) printf '  %-9s %s\n' "$p" "the website, with HTTPS" ;;
-        *) if list_has "$(fsd_public_ports | paste -sd, -)" "${p%/*}"; then printf '  %-9s %s\n' "$p" "classic clients (port ${p%/*}): officially unsupported"; else printf '  %-9s %s\n' "$p" "the website"; fi ;;
+        */udp) printf '  %-9s %s\n' "$p" "$T_firewall_for_client" ;;
+        80/tcp | 443/tcp) printf '  %-9s %s\n' "$p" "$T_firewall_for_https" ;;
+        *) if list_has "$(fsd_public_ports | paste -sd, -)" "${p%/*}"; then printf '  %-9s %s\n' "$p" "$(tf T_firewall_for_unsupported "${p%/*}")"; else printf '  %-9s %s\n' "$p" "$T_firewall_for_website"; fi ;;
         esac
     done
-    if in_cluster; then printf '  %-9s %s\n' "$CLUSTER_PORT/udp" "only from the other servers of the cluster"; fi
+    if in_cluster; then printf '  %-9s %s\n' "$CLUSTER_PORT/udp" "$T_firewall_for_cluster"; fi
 }
 
 # HTTPS through Caddy: certificates from Let's Encrypt, renewed by Caddy. The
@@ -2251,11 +2354,11 @@ caddy_install() {
 caddy_setup() {
     local had=1 ran=0 was f cf=$CADDY_DIR/Caddyfile
     have caddy || had=0
-    caddy_install || { HTTPS_WHY="Caddy, the web server for it, could not be installed"; return 1; }
+    caddy_install || { HTTPS_WHY=$T_firewall_caddy_not_installed; return 1; }
     [ $had = 1 ] || KV_MODE=0640 as_root_kv set "$CONF" CADDY ours
     ! systemctl is-active -q caddy 2>/dev/null || ran=1
     as_root install -d -m 0755 "$CADDY_DIR"
-    was=$(mktemp -d "${RUN:-/tmp}/caddy.XXXXXX") || { HTTPS_WHY="there is no room for Caddy's settings"; return 1; }
+    was=$(mktemp -d "${RUN:-/tmp}/caddy.XXXXXX") || { HTTPS_WHY=$T_firewall_caddy_no_room; return 1; }
     for f in "$CADDY_DIR/openfsd.caddy" "$cf" "$cf.openfsdctl-orig"; do [ ! -f "$f" ] || as_root cp -p "$f" "$was/"; done
     if caddy_site "$1" "$2"; then rm -rf "$was"; return 0; fi
     for f in "$CADDY_DIR/openfsd.caddy" "$cf" "$cf.openfsdctl-orig"; do
@@ -2284,10 +2387,10 @@ caddy_site() { # DOMAIN PORT (of caddy_setup)
     if ! out=$(as_root caddy validate --config "$cf" --adapter caddyfile 2>&1); then
         printf '%s\n' "$out" | tail -n 3
         out=${out##*$'\n'}
-        HTTPS_WHY="Caddy does not accept the website in $cf (${out#Error: }). That file is as it was"
+        HTTPS_WHY=$(tf T_firewall_caddy_refuses "$cf" "${out#Error: }")
         return 1
     fi
-    as_root systemctl reload-or-restart caddy || { HTTPS_WHY="Caddy does not start with the website in $cf (sudo journalctl -u caddy). That file is as it was"; return 1; }
+    as_root systemctl reload-or-restart caddy || { HTTPS_WHY=$(tf T_firewall_caddy_does_not_start "$cf"); return 1; }
     as_root systemctl enable caddy >/dev/null 2>&1
     return 0
 }
@@ -2327,7 +2430,7 @@ caddy_remove() {
 # server is usually two parts (fsd and fsdweb). What it finds is in
 # LG["N|FIELD"], N from 0 to LG_N - 1:
 #
-#   title   for people
+#   title   for people (legacy_title makes it from who: "ENGINE NAME", "unit NAME", "process PID NAME", one per line)
 #   parts   one per line: "container ENGINE NAME", "unit NAME", "process PID"
 #   src     sqlite, postgres, mysql or none (it kept everything in memory)
 #   db      the SQLite file on this machine
@@ -2547,10 +2650,9 @@ legacy_group() {
             | if .role == "web" then .fsd = [] elif .role == "fsd" then .web = [] else . end)
         | group_by(.group) | to_entries[] | .key as $n | .value
         | ([.[] | select(.src == "sqlite" or .src == "postgres" or .src == "mysql")] | sort_by(.role)[0]) as $d
-        | (if .[0].kind == "container" then (if .[0].eng == "docker" then "Docker" else "Podman" end) + " container" + (if length > 1 then "s " else " " end)
-               + (map(.name) | join(" and "))
-           else map(if .kind == "unit" then "the service " + (.id | sub("\\.service$"; "")) else "the program " + .name + " (process " + .id + ")" end) | join(" and ") end) as $title
-        | {title: $title, parts: (map(.kind + " " + .id) | unique | join("\n")), src: ($d.src // "none"), db: ($d.db // ""), cp: ($d.cp // ""),
+        | (map(if .kind == "container" then (if .eng == "docker" then "Docker" else "Podman" end) + " " + .name
+               elif .kind == "unit" then "unit " + (.id | sub("\\.service$"; "")) else "process " + .id + " " + .name end) | join("\n")) as $who
+        | {who: $who, parts: (map(.kind + " " + .id) | unique | join("\n")), src: ($d.src // "none"), db: ($d.db // ""), cp: ($d.cp // ""),
            dsn: ($d.dsn // ""), via: ($d.via // ""), fsd: (map(.fsd[]) | addrs), web: (map(.web[]) | addrs | split(",")[0] // ""),
            idle: (map(.env.CONNECTION_TIMEOUT_SECONDS // empty)[0] // ""), host: (map(.env.FSD_DOMAIN_NAME // .env.DOMAIN_NAME // empty)[0] // ""),
            url: (map(select(.role == "v0.1" and ((.env.TLS_ENABLED // "") | test("^(1|t|true)$"; "i"))) | .env.HTTP_DOMAIN_NAME // .env.DOMAIN_NAME // empty | "https://" + .)[0] // ""),
@@ -2560,6 +2662,20 @@ legacy_group() {
         | to_entries[] | [$n, .key, .value] | @tsv'
 }
 
+legacy_title() { # N: what people read of server N, from its field who
+    local kind a b count=0 engine='' all='' R
+    while read -r kind a b; do
+        case $kind in
+        unit) tf_ T_legacy_service "$a" ;;
+        process) tf_ T_legacy_program "$b" "$a" ;;
+        *) engine=$kind R=$a ;;
+        esac
+        [ -z "$all" ] || tf_ T_legacy_and "$all" "$R"
+        all=$R count=$((count + 1))
+    done <<<"${LG["$1|who"]}"
+    [ -z "$engine" ] || { tn_ T_legacy_containers "$count" "$engine" "$all"; all=$R; }
+    LG["$1|title"]=$all
+}
 legacy_scan() {
     local n k v f
     declare -gA LG=()
@@ -2568,6 +2684,7 @@ legacy_scan() {
     while IFS=$'\t' read -r n k v; do
         printf -v v '%b' "$v"
         LG["$n|$k"]=$v
+        [ "$k" != who ] || legacy_title "$n"
         LG_N=$((n + 1))
     done < <({ root_fn legacy_parts_containers; root_fn legacy_parts_host; } 2>/dev/null | legacy_group)
     # databases of servers that are gone or were started by hand
@@ -2605,12 +2722,12 @@ legacy_pick() {
     case $1 in
     postgres://* | postgresql://*)
         n=$LG_N LG_N=$((LG_N + 1)) REPLY=$n
-        LG["$n|title"]="its PostgreSQL database" LG["$n|src"]=postgres LG["$n|dsn"]=$1 LG["$n|active"]=0
+        LG["$n|title"]=$T_legacy_postgres LG["$n|src"]=postgres LG["$n|dsn"]=$1 LG["$n|active"]=0
         # a password in the address would stay in the shell's history: it can be left out
         if ! grep -q '^PGPASSWORD=' <<<"$(dsn_pg_env "$1")"; then
             LG["$n|pw"]=${PGPASSWORD:-}
             if [ -z "${LG["$n|pw"]}" ] && [ "${UI_ACTIVE:-0}" = 0 ] && [ -t 0 ]; then
-                read -rsp "Password of that database (empty for none): " f && echo >&2
+                read -rsp "$T_legacy_ask_password " f && echo >&2
                 LG["$n|pw"]=$f
             fi
         fi
@@ -2618,7 +2735,7 @@ legacy_pick() {
         ;;
     esac
     f=$(as_root readlink -f "$1" 2>/dev/null)
-    as_root test -f "$f" || { log "no such file: $1"; return 1; }
+    as_root test -f "$f" || { log "$(tf T_legacy_no_file "$1")"; return 1; }
     for ((n = 0; n < LG_N; n++)); do
         if [ "$(as_root readlink -f "${LG["$n|db"]:-/}" 2>/dev/null)" = "$f" ]; then REPLY=$n; return 0; fi
     done
@@ -2637,13 +2754,13 @@ legacy_source() {
     case ${LG["$n|src"]} in
     sqlite)
         if [ -n "${LG["$n|db"]}" ]; then
-            [ -f "${LG["$n|db"]}" ] || { log "the old server's database ${LG["$n|db"]} is not there"; return 1; }
+            [ -f "${LG["$n|db"]}" ] || { log "$(tf T_legacy_no_database "${LG["$n|db"]}")"; return 1; }
             printf '%s\n' "${LG["$n|db"]}"
             return 0
         fi
         read -r eng name path <<<"${LG["$n|cp"]}"
         out=$(mktemp -d "$RUN/old.XXXXXX") || return 1
-        $eng cp "$name:$path" "$out/openfsd.db" >/dev/null || { log "cannot copy $path out of the container $name"; return 1; }
+        $eng cp "$name:$path" "$out/openfsd.db" >/dev/null || { log "$(tf T_legacy_no_copy_out "$path" "$name")"; return 1; }
         $eng cp "$name:$path-wal" "$out/openfsd.db-wal" >/dev/null 2>&1
         printf '%s\n' "$out/openfsd.db"
         ;;
@@ -2652,7 +2769,7 @@ legacy_source() {
         legacy_export "$n" "$out" || return 1
         printf '%s\n' "$out"
         ;;
-    *) log "this old server kept its accounts in memory only: there is nothing to bring over"; return 1 ;;
+    *) log "$T_legacy_nothing_there"; return 1 ;;
     esac
 }
 
@@ -2772,7 +2889,7 @@ legacy_export_with() { # N OUT ENVFILE ERRFILE
     local n=$1 out=$2 ef=$3 err=$4 src=${LG["$1|src"]} host port eng='' via='' net c img tool
     if [ "$src" = postgres ]; then
         tool=psql img=docker.io/library/postgres:17-alpine
-        dsn_pg_env "${LG["$n|dsn"]}" >"$ef" || { log "cannot make out the old server's DATABASE_SOURCE_NAME (its form, not shown here)"; return 1; }
+        dsn_pg_env "${LG["$n|dsn"]}" >"$ef" || { log "$T_legacy_bad_source"; return 1; }
         [ -n "${LG["$n|pw"]:-}" ] && printf 'PGPASSWORD=%s\n' "${LG["$n|pw"]}" >>"$ef"
         host=$(sed -n 's/^PGHOST=//p' "$ef" | tail -n1) port=$(sed -n 's/^PGPORT=//p' "$ef" | tail -n1)
         port=${port:-5432}
@@ -2813,8 +2930,10 @@ legacy_export_with() { # N OUT ENVFILE ERRFILE
         fi
         legacy_export_run "$src" "$ef" "$out" "$err" "$port" "$tool" && return 0
     fi
-    log "cannot read the old server's $src database${host:+ on $host}: $(tail -n 2 "$err" | tr '\n' ' ')"
-    log "is the database running? If it needs something this script cannot do: $SHARE/legacy-export.sh, then openfsdctl migrate-legacy EXPORT"
+    c=$(tail -n 2 "$err" | tr '\n' ' ')
+    if [ "$src" = postgres ]; then src=PostgreSQL; else src=MySQL; fi # for people
+    if [ -n "$host" ]; then log "$(tf T_legacy_unreadable_on "$src" "$host" "$c")"; else log "$(tf T_legacy_unreadable "$src" "$c")"; fi
+    log "$(tf T_legacy_export_yourself "$SHARE/legacy-export.sh")"
     return 1
 }
 # (root) legacy_export_run KIND ENVFILE OUT ERR PORT CLIENT...: status 0 with a complete export in OUT
@@ -2844,7 +2963,7 @@ port_holder() {
     have ss || return 0
     l=$(as_root ss -H -l -n -p $fl "sport = :$2" 2>/dev/null | head -n1)
     [ -n "$l" ] || return 0
-    if [[ $l =~ \(\(\"([^\"]+)\",pid=([0-9]+) ]]; then printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else echo "another program 0"; fi
+    if [[ $l =~ \(\(\"([^\"]+)\",pid=([0-9]+) ]]; then printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else printf '%s 0\n' "$T_legacy_another_program"; fi
 }
 # The ports the new server will listen on, "tcp 8000" lines, from the answers (W_*)
 want_ports() {
@@ -2875,8 +2994,9 @@ ports_free() {
     local proto port bad=0
     while read -r proto port; do
         port_taken "$proto" "$port" "${1:-}" || continue
-        [ -n "${PORTS_QUIET:-}" ] || log "port $port is in use by $PORT_NAME$([ "$PORT_PID" = 0 ] || echo " (process $PORT_PID)"). Stop that program, or choose another port"
         bad=1
+        [ -z "${PORTS_QUIET:-}" ] || continue
+        if [ "$PORT_PID" = 0 ]; then log "$(tf T_legacy_port_used_unknown "$port")"; else log "$(tf T_legacy_port_used "$port" "$PORT_NAME" "$PORT_PID")"; fi
     done < <(want_ports)
     return $bad
 }
@@ -2932,7 +3052,7 @@ note() {
     local l=$1 f
     shift
     for f in "$@"; do
-        case $f in *$'\t'* | *$'\n'*) log "cannot handle a name with a tab or a line break: $f"; return 1 ;; esac
+        case $f in *$'\t'* | *$'\n'*) log "$(tf T_legacy_bad_name "$f")"; return 1 ;; esac
         l+=$'\t'$f
     done
     if { cat "$OLDD/parts" && printf '%s\n' "$l"; } >"$OLDD/parts.new" && sync "$OLDD/parts.new" &&
@@ -2940,7 +3060,7 @@ note() {
         return 0
     fi
     rm -f "$OLDD/parts.new"
-    log "cannot write to $OLDD (is the disk full?)"
+    log "$(tf T_legacy_cannot_write "$OLDD")"
     return 1
 }
 legacy_unfinished() { [ -f "$OLDD/parts" ] && ! grep -qx 'done' "$OLDD/parts"; }
@@ -2952,7 +3072,7 @@ db_aside() {
     for s in -wal -shm ''; do
         at "aside${s:--db}" || return 1
         exists "$1$s" || continue
-        if exists "$2$s"; then log "$2$s is there already: not touching it"; return 1; fi
+        if exists "$2$s"; then log "$(tf T_legacy_in_the_way "$2$s")"; return 1; fi
         mv "$1$s" "$2$s" || return 1
     done
 }
@@ -2968,7 +3088,7 @@ db_putback() {
     for s in -wal -shm; do
         at "put$s" || return 1
         exists "$2$s" || continue
-        if exists "$1$s"; then log "both $1$s and $2$s are there: not touching them"; return 1; fi
+        if exists "$1$s"; then log "$(tf T_legacy_both_there "$1$s" "$2$s")"; return 1; fi
         mv "$2$s" "$1$s" || return 1
     done
 }
@@ -2978,19 +3098,19 @@ db_putback() {
 # (root) db_replace DB FILE KEPT: a copy of FILE becomes the database; the one that was there is at KEPT
 db_replace() {
     if ! db_ready "$2" "$1.restore"; then
-        log "cannot copy $2 to $1.restore (is the disk full?); the database is as it was"
+        log "$(tf T_legacy_no_copy "$2" "$1.restore")"
         return 1
     fi
     if db_swap "$1" "$1.restore" "$3"; then return 0; fi
     rm -f "$1.restore"
-    log "cannot put $2 in the place of $1 (is the disk full?); the database is as it was"
+    log "$(tf T_legacy_not_replaced "$2" "$1")"
     return 1
 }
 # (root) db_swap DB NEW KEPT: NEW, a file beside it, becomes the database; the one that was there is at KEPT
 db_swap() {
     local s how="ln"
     db_twins "$1"
-    if exists "$3" || exists "$3-wal"; then log "$3 is there already: not touching it"; return 1; fi
+    if exists "$3" || exists "$3-wal"; then log "$(tf T_legacy_in_the_way "$3")"; return 1; fi
     db_fold "$1" || how="cp" # it is damaged, or there is no room: it keeps its -wal
     for s in '' -wal; do
         ! exists "$1$s" || db_second $how "$1$s" "$3$s" || { rm -f "$3" "$3-wal"; return 1; }
@@ -3033,7 +3153,7 @@ db_copy() { # FROM TO: a database kept aside after a crash has its last changes 
 put_file() {
     if cp -p "$1" "$2.new" && cmp -s "$1" "$2.new" && mv -f "$2.new" "$2"; then return 0; fi
     rm -f "$2.new"
-    log "cannot write $2 (is the disk full?)"
+    log "$(tf T_common_cannot_write "$2")"
     return 1
 }
 # (root) keep_files FILE...: during a move, a copy of each settings file as it is, before we change it
@@ -3076,7 +3196,7 @@ legacy_record() {
             install -d -m 0700 "$d"
             cat "/proc/$a/environ" >"$d/environ" && cat "/proc/$a/cmdline" >"$d/cmdline" && readlink "/proc/$a/cwd" >"$d/cwd" &&
                 awk '/^Uid:/{u=$2} /^Gid:/{g=$2} END{print u, g}' "/proc/$a/status" >"$d/ids" && cp "/proc/$a/exe" "$d/exe" &&
-                readlink "/proc/$a/exe" >"$d/path" || { log "cannot see enough of process $a to start it again later: not stopping it"; return 1; }
+                readlink "/proc/$a/exe" >"$d/path" || { log "$(tf T_legacy_unknown_process "$a")"; return 1; }
             printf 'process\t%s\n' "$OLDD/process-$a" || return 1
             ;;
         esac
@@ -3094,18 +3214,18 @@ legacy_record() {
 # (root) legacy_stop N: stop old server N, and this one if it runs
 legacy_stop() {
     local n=$1 kind a b i
-    legacy_record "$n" || { log "nothing was stopped"; return 1; }
+    legacy_record "$n" || { log "$T_legacy_nothing_stopped"; return 1; }
     at recorded || return 1
     if grep -q $'^ours\t' "$OLDD/parts"; then systemctl stop openfsd.service || return 1; fi
     while read -r kind a b; do
         case $kind in
-        container) $a stop "$b" >/dev/null || return 1; log "stopped the container $b" ;;
-        unit) systemctl stop "$a" || return 1; log "stopped the service $a" ;;
+        container) $a stop "$b" >/dev/null || return 1; log "$(tf T_legacy_stopped_container "$b")" ;;
+        unit) systemctl stop "$a" || return 1; log "$(tf T_legacy_stopped_service "$a")" ;;
         process)
             kill "$a" 2>/dev/null
             for ((i = 0; i < 100; i++)); do kill -0 "$a" 2>/dev/null || break; sleep 0.1; done
             kill -0 "$a" 2>/dev/null && kill -9 "$a"
-            log "stopped the program $(cat "$OLDD/process-$a/path") (process $a)"
+            log "$(tf T_legacy_stopped_program "$(cat "$OLDD/process-$a/path")" "$a")"
             ;;
         esac
     done <<<"${LG["$n|parts"]:-}"
@@ -3116,7 +3236,7 @@ legacy_stop() {
     done
     sleep 1
     PORTS_STRICT=1 ports_free || {
-        log "something started the old server again, or took its port. Stop what starts it (a supervisor, a script with a loop), then try again"
+        log "$T_legacy_starts_again"
         return 1
     }
     at stopped || return 1
@@ -3170,16 +3290,14 @@ ours_away() { # PATH KEPT STAMP
 # database and settings stay; before that they were this move's, and everything is put back.
 legacy_back() {
     local r=$OLDD/parts kind a b c d i ok=1 undo=1 up=1 stamp line prev
-    [ -f "$r" ] || { log "no older server was replaced on this machine, or it is back already"; return 1; }
+    [ -f "$r" ] || { log "$T_legacy_nothing_to_undo"; return 1; }
     trap '' INT TERM HUP PIPE # not to be cut short in turn
     grep -qx 'done' "$r" && undo=0
     stamp=$(rec stamp) prev=$(rec before)
-    line='everything as it was'
-    grep -qE $'^(container|unit|process)\t' "$r" && line=$(cat "$OLDD/title" 2>/dev/null)
-    log "bringing back $line"
+    if grep -qE $'^(container|unit|process)\t' "$r"; then log "$(tf T_legacy_back_server "$(cat "$OLDD/title" 2>/dev/null)")"; else log "$T_legacy_back_everything"; fi
     if [ "$HAS_SYSTEMD" = 1 ]; then
         if unit_is_ours "$UNIT"; then
-            systemctl stop openfsd.service || { log "the new server does not stop"; return 1; }
+            systemctl stop openfsd.service || { log "$T_legacy_does_not_stop"; return 1; }
             systemctl disable openfsd.service >/dev/null 2>&1
             systemctl reset-failed openfsd.service >/dev/null 2>&1
         fi
@@ -3193,12 +3311,12 @@ legacy_back() {
         case $kind in
         olddb) # both servers' databases had the same place
             db_putback "$a" "$b" "$a.new-server.$stamp" || ok=0
-            exists "$a.new-server.$stamp" && log "the new server's database is kept: $a.new-server.$stamp"
+            exists "$a.new-server.$stamp" && log "$(tf T_legacy_new_database_kept "$a.new-server.$stamp")"
             ;;
         owndb)
             [ $undo = 1 ] || continue
             if [ "$b" = - ]; then db_aside "$a" "$a.new-server.$stamp" || ok=0; else db_putback "$a" "$b" "$a.new-server.$stamp" || ok=0; fi
-            exists "$a.new-server.$stamp" && log "the database this move made is kept: $a.new-server.$stamp"
+            exists "$a.new-server.$stamp" && log "$(tf T_legacy_made_database_kept "$a.new-server.$stamp")"
             ;;
         file)
             [ $undo = 1 ] || continue
@@ -3208,7 +3326,7 @@ legacy_back() {
         esac
     done <"$r"
     if [ $ok = 0 ]; then
-        log "not everything could be put back, so nothing was started. Free some space or see $r, then: openfsdctl legacy-rollback"
+        log "$(tf T_legacy_back_failed "$r")"
         return 1
     fi
     at back-files || return 1
@@ -3218,7 +3336,7 @@ legacy_back() {
         if { bin_is_ours "$BIN" && ! put_file "$BIN" "$SHARE/staged/openfsd"; } ||
             { unit_is_ours "$UNIT" && ! put_file "$UNIT" "$SHARE/staged/openfsd.service"; }; then
             rm -rf "$SHARE/staged" # half of it is of no use
-            log "there was no room to keep the new server's program: to try it again, install openfsd again"
+            log "$T_legacy_no_room_for_new"
         fi
         while IFS=$'\t' read -r kind a b _; do
             [ "$kind" = place ] || continue
@@ -3251,22 +3369,24 @@ legacy_back() {
         esac
     done <"$r"
     at back-started || return 1
-    [ $ok = 1 ] || { log "not everything could be started again (see above); to try once more: openfsdctl legacy-rollback"; return 1; }
+    [ $ok = 1 ] || { log "$T_legacy_back_not_started"; return 1; }
     # it answers again
     line=$(cat "$OLDD/fsd" 2>/dev/null)
     line=${line%%,*}
     if [ -n "$line" ] && grep -qE $'^(container\t.*\ttrue(\t|$)|unit\t[^\t]*\tactive|process)' "$r"; then
         for ((i = 0; i < 60; i++)); do fsd_answers "$line" && break; sleep 0.5; done
         if fsd_answers "$line"; then
-            log "the old server runs again, with its own data as it was"
+            log "$T_legacy_back_runs"
         else
-            log "the old server has its data and was started, but does not answer on $line yet: look at its own log"
+            log "$(tf T_legacy_back_silent "$line")"
             up=0
         fi
     elif [ $up = 1 ]; then
-        log "everything is as it was before"
+        log "$T_legacy_back_as_before"
+    elif [ -n "${HEALTH:-}" ]; then
+        log "$(tf T_legacy_back_not_running "$HEALTH")"
     else
-        log "everything is in its place again, but the server does not run: ${HEALTH:-it does not start} (is the disk full?). When that is fixed: sudo openfsdctl start"
+        log "$T_legacy_back_not_running_unknown"
     fi
     sync # what was put back, on every disk, before the record of it is closed
     mv "$r" "$OLDD/parts.done" && sync "$OLDD" || return 1
@@ -3284,10 +3404,10 @@ legacy_settle() {
     legacy_unfinished || return 0
     IFS=$'\t' read -r _ pid start < <(grep $'^by\t' "$OLDD/parts")
     if [ "${pid:-0}" != "${W_MOVER:-$$}" ] && [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]; then
-        log "another openfsdctl (process $pid) is moving this machine's server right now"
+        log "$(tf T_legacy_busy "$pid")"
         return 1
     fi
-    log "an earlier move was cut short: putting everything back first"
+    log "$T_legacy_cut_short"
     legacy_back
 }
 # fsd_answers ADDR: an FSD server greets there
@@ -3324,7 +3444,7 @@ legacy_process_start() {
     fi
     disown
     sleep 0.5
-    log "started $path again (its output: $log)"
+    log "$(tf T_legacy_started_again "$path" "$log")"
 }
 
 # (root) The new server is healthy: the old one must not start by itself again. This ends the move.
@@ -3341,8 +3461,8 @@ legacy_retire() {
     sync
     note 'done' || return 1
     if grep -qE $'^(container|unit|process|place|olddb)\t' "$OLDD/parts"; then
-        log "the old server is stopped and does not start by itself any more; nothing of it was deleted"
-        grep -q $'^process\t' "$OLDD/parts" && log "if a script or a cron job started it at boot, take it out there"
+        log "$T_legacy_retired"
+        grep -q $'^process\t' "$OLDD/parts" && log "$T_legacy_retired_program"
     else
         # only a database was brought over: there is no server to go back to, except one replaced earlier
         stamp=$(rec stamp) prev=$(rec before)
@@ -3358,20 +3478,20 @@ legacy_import() {
     shift
     local -a sets=()
     for s in "$@"; do sets+=(--set "$s"); done
-    legacy_unfinished || { log "no record of this move in $OLDD"; return 1; }
+    legacy_unfinished || { log "$(tf T_legacy_no_record "$OLDD")"; return 1; }
     stamp=$(rec stamp)
     src=$(legacy_source "$n") || return 1
     db=$(env_or OPENFSD_STORE "$(env_or OPENFSD_DB "$DATA/openfsd.db")")
     case $db in
     postgres://* | postgresql://*) # it must be empty (migrate checks); the address has a password: not an argument
-        OPENFSD_STORE=$db "$BIN" migrate "${sets[@]}" "$src"
+        OPENFSD_STORE=$db in_lang "$BIN" migrate "${sets[@]}" "$src"
         return
         ;;
     esac
     new=$db.incoming
     rm -f "$new" "$new-wal" "$new-shm" # an import that was cut short: never in use
     at import || return 1
-    "$BIN" migrate --db "$new" "${sets[@]}" "$src" || return 1
+    in_lang "$BIN" migrate --db "$new" "${sets[@]}" "$src" || return 1
     chown "$SVC_USER:$SVC_USER" "$new" && chmod 0600 "$new" && sync "$new" || return 1
     at import-done || return 1
     if exists "$db"; then
@@ -3385,7 +3505,7 @@ legacy_import() {
     at db-recorded || return 1
     if [ "$kept" != - ]; then
         db_aside "$db" "$kept" || return 1
-        log "the $([ $kind = olddb ] && echo "old server's database" || echo "database this server had") is kept: $kept"
+        if [ $kind = olddb ]; then log "$(tf T_legacy_old_database_kept "$kept")"; else log "$(tf T_legacy_own_database_kept "$kept")"; fi
     fi
     at new-db || return 1
     mv "$new" "$db" || return 1
@@ -3404,11 +3524,11 @@ legacy_undo() {
 move_failed() {
     [ -e "$RUN/old-stopped" ] || return 0
     ui_stop
-    echo "The move did not work out. Putting everything back..."
+    printf '%s\n' "$T_legacy_move_failed"
     if legacy_undo; then
-        echo "Nothing was lost: everything runs as before. The log: $RUN_LOG"
+        printf '%s\n' "$(tf T_legacy_move_undone "$RUN_LOG")"
     else
-        echo "Your data is untouched, but the server is not running as before yet. The log: $RUN_LOG" >&2
+        printf '%s\n' "$(tf T_legacy_move_half_undone "$RUN_LOG")" >&2
     fi
 }
 
@@ -3443,15 +3563,19 @@ group_heard() {
 }
 
 # cluster_caught_up: every member is connected and has the leader's log (a
-# spare may lag). CLUSTER_WHY says why not.
+# spare may lag). CLUSTER_WHY says why not. A manager on another machine looks for "member ID " in it
+# (cluster-caught-up), so it gets that as it is here, in every language.
 cluster_caught_up() {
-    local s
+    local s id R
     CLUSTER_WHY=''
-    s=$(cluster_status_leader) || { CLUSTER_WHY="no leader"; return 1; }
-    CLUSTER_WHY=$(printf '%s' "$s" | jq -r '
-        .commit as $c | [.members[] | select(.role != "spare")
-        | select((.connected | not) or ((.match // $c) < $c) or ((.last_ack_ms // 0) > 3000))
-        | "member \(.id) behind or away"] | join("; ")')
+    s=$(cluster_status_leader) || { CLUSTER_WHY=$T_member_no_leader; return 1; }
+    while read -r id; do
+        tf_ T_member_behind "$id"
+        [ -z "${OPENFSD_CTL_CALLER:-}" ] || R="member $id behind or away"
+        CLUSTER_WHY+="${CLUSTER_WHY:+; }$R"
+    done < <(printf '%s' "$s" | jq -r '
+        .commit as $c | .members[] | select(.role != "spare")
+        | select((.connected | not) or ((.match // $c) < $c) or ((.last_ack_ms // 0) > 3000)) | .id')
     [ -z "$CLUSTER_WHY" ]
 }
 
@@ -3459,14 +3583,14 @@ cluster_caught_up() {
 # majority? The other voting members (voters and witnesses) that answer the
 # leader must be a majority by themselves. CLUSTER_WHY says why not.
 cluster_spare_me() {
-    local s me l i
+    local s me l i id R count=0
     CLUSTER_WHY=''
     in_cluster || return 0
     if [ "$HAS_SYSTEMD" = 1 ] && ! systemctl is-active --quiet openfsd; then return 0; fi # it is down already
     me=$(env_or OPENFSD_CLUSTER_NODE_ID "")
     for i in 1 2 3 4 5; do
         s=$(ocluster status 2>/dev/null) && l=$(jq -r '.leader // 0' <<<"$s" 2>/dev/null) && [ -n "$l" ] || {
-            CLUSTER_WHY="member $me does not say how the group is, so nobody knows whether the others can do without it"
+            CLUSTER_WHY=$(tf T_member_silent "$me")
             return 1
         }
         [ "$l" = 0 ] || break
@@ -3474,21 +3598,24 @@ cluster_spare_me() {
         sleep 1
     done
     s=$(group_heard cluster_status_leader) && jq -e '.members | length > 0' >/dev/null 2>&1 <<<"$s" || {
-        CLUSTER_WHY="member $l, which leads the group, does not say how the others are, so nobody knows whether they can do without member $me"
+        CLUSTER_WHY=$(tf T_member_leader_silent "$l" "$me")
         return 1
     }
     printf '%s' "$s" | jq -e --arg me "$me" '
         [.members[] | select(.raft == "voter" or .raft == "witness")] as $v
         | ([$v[] | select((.id|tostring) != $me and .connected and ((.last_ack_ms // 0) < 3000))] | length)
           >= (($v | length) / 2 | floor) + 1' >/dev/null && return 0
-    CLUSTER_WHY=$(printf '%s' "$s" | jq -r --arg me "$me" '[.members[] | select((.raft == "voter" or .raft == "witness")
-        and (.id|tostring) != $me and ((.connected | not) or ((.last_ack_ms // 0) >= 3000))) | "member \(.id)"]
-        | join(", ") | if . == "" then "" else . + " down: restarting member " + $me + " would leave the group without a majority" end')
-    [ -n "$CLUSTER_WHY" ] && return 1
+    l=''
+    while read -r id; do
+        tf_ T_member_name "$id"
+        l+="${l:+, }$R" count=$((count + 1))
+    done < <(printf '%s' "$s" | jq -r --arg me "$me" '.members[] | select((.raft == "voter" or .raft == "witness")
+        and (.id|tostring) != $me and ((.connected | not) or ((.last_ack_ms // 0) >= 3000))) | .id')
+    [ -z "$l" ] || { CLUSTER_WHY=$(tn T_member_no_majority "$count" "$l" "$me"); return 1; }
     # everyone is well, there are just too few of them: with two members this is the only way to ever restart one
     case $(jq '[.members[] | select(.raft == "voter" or .raft == "witness")] | length' <<<"$s") in
-    1) log "this is the only server of the core: nobody can log in for the seconds that it restarts" ;;
-    *) log "the core has only two members: nobody can log in for the seconds that this one restarts" ;;
+    1) log "$T_member_only_one" ;;
+    *) log "$T_member_only_two" ;;
     esac
     return 0
 }
@@ -3509,10 +3636,10 @@ cmd_cluster() { # 'openfsd cluster' with this server's settings
     set -- "${args[@]}"
     if [ "$cmd" = remove ] && [[ $id =~ ^[0-9]{1,18}$ ]]; then
         id=$((10#$id))
-        s=$(group_heard cluster_status_leader) || die "nobody leads the group now: more than half of its members have to be there, or it takes no change. Nothing was changed"
+        s=$(group_heard cluster_status_leader) || die "$T_member_remove_no_leader"
         off=$(group_short "$s" "$id")
         s=$(group_names <<<"$off")
-        [ -z "$off" ] || die "nothing was changed: $s $(are_ "$s") away. Without member $id as well, too few members would be left, and nobody could log in. Take out the one that is away first: openfsdctl cluster remove ${off%% *}"
+        [ -z "$off" ] || die "$(tn T_member_remove_others_away "$(grep -c '' <<<"$off")" "$s" "$id" "${off%% *}")"
     fi
     ocluster "$@"
 }
@@ -3525,8 +3652,8 @@ cluster_step_down() {
     [ "$l" = "$me" ] || return 0
     to=$(printf '%s' "$s" | jq -r --arg me "$me" '.commit as $c | [.members[]
         | select((.id|tostring) != $me and .raft == "voter" and .connected and ((.match // 0) >= $c))][0].id // empty')
-    [ -n "$to" ] || { [ "$(jq '.members | length' <<<"$s")" = 1 ] || log "no caught-up voter to hand leadership to"; return 0; }
-    log "handing leadership from $me to $to"
+    [ -n "$to" ] || { [ "$(jq '.members | length' <<<"$s")" = 1 ] || log "$T_member_nobody_to_lead"; return 0; }
+    log "$(tf T_member_hands_over "$me" "$to")"
     ocluster transfer "$to" >/dev/null 2>&1 || true
     local i
     for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -3549,7 +3676,7 @@ update_lock() { # [SECONDS TO WAIT]
     have flock || return 0
     { exec 9>"$UPD_LOCK"; } 2>/dev/null || return 1
     if ! flock -n 9; then
-        [ "${1:-0}" = 0 ] || log "openfsd is looking for an update or installing one: waiting for that"
+        [ "${1:-0}" = 0 ] || log "$T_update_lock_waits"
         [ "${1:-0}" != 0 ] && flock -w "$1" 9 || { exec 9>&-; return 1; }
     fi
     UPD_LOCKED=1
@@ -3573,7 +3700,7 @@ upd_undone() {
     local at v why
     read -r at v why <<<"$(conf_or UPDATE_FAILED "")"
     [ -n "$v" ] || return 0
-    printf 'openfsd %s was installed on %s and taken back: %s' "$v" "$(when "$(epoch "$at")")" "$why"
+    tf T_update_undone "$v" "$(when "$(epoch "$at")")" "$why"
 }
 
 # What "rollback" goes by, put aside during an update: the program from before, its version, and the name of the database's
@@ -3649,35 +3776,35 @@ update_unfinished() { [ -f "$SHARE/$UPD_MARK" ]; }
 update_apply() {
     local b=$1 d new old min
     UPDATE_WHY=''
-    update_lock || { UPDATE_WHY="another update is running"; log "not updating: $UPDATE_WHY"; return 1; }
+    update_lock || { UPDATE_WHY=$T_update_why_running; log "$(tf T_update_not "$UPDATE_WHY")"; return 1; }
     update_settle
-    [ $? != 1 ] || { log "not updating: $UPDATE_WHY"; return 1; }
+    [ $? != 1 ] || { log "$(tf T_update_not "$UPDATE_WHY")"; return 1; }
     old=$(bin_version)
-    d=$(bundle_unpack "$b") || { UPDATE_WHY="the file $b cannot be used"; return 1; }
+    d=$(bundle_unpack "$b") || { UPDATE_WHY=$(tf T_update_why_file "$b"); return 1; }
     new=$(bin_version "$d/openfsd")
     min=$(jq -r '.min_upgrade_from // empty' "$d/release.json" 2>/dev/null)
     rm -rf "$(dirname "$d")"
     if [ -n "$min" ] && [ "${UPDATE_FORCE:-0}" != 1 ] && [ "$new" != "$old" ] && ver_is_release "$old" && ver_lt "$old" "$min"; then
-        UPDATE_WHY="openfsd $new can be installed only over $min or newer, and $old runs here"
-        log "not updating: $UPDATE_WHY. First: sudo openfsdctl update --version $min"
+        UPDATE_WHY=$(tf T_update_why_too_old "$new" "$min" "$old")
+        log "$(tf T_update_not_yet "$UPDATE_WHY" "$min")"
         return 1
     fi
     if [ "$new" = "$old" ]; then
-        log "openfsd $new runs here already"
+        log "$(tf T_update_runs_already "$new")"
         ctl_install_from_bundle "$b"
         return 0
     fi
     if in_cluster && [ "${UPDATE_FORCE:-0}" != 1 ] && ! cluster_spare_me; then
         UPDATE_WHY=$CLUSTER_WHY
-        log "not updating: $CLUSTER_WHY (bring it back first, or --force)"
+        log "$(tf T_update_not_cluster "$CLUSTER_WHY")"
         return 1
     fi
     if ! pre_update_backup "$old" && [ "${UPDATE_FORCE:-0}" != 1 ]; then
-        UPDATE_WHY="the backup before it failed"
-        log "not updating: the backup before it failed (--force to update anyway)"
+        UPDATE_WHY=$T_update_why_backup
+        log "$T_update_not_backup"
         return 1
     fi
-    log "updating $old -> $new"
+    log "$(tf T_update_starts "$old" "$new")"
     held update_swap "$b" "$old" "$new" || return
     update_unlock # the update is finished, whatever comes of the rest, and nobody has to wait for a download
     terrain_step || true
@@ -3685,25 +3812,25 @@ update_apply() {
 update_swap() { # BUNDLE OLD NEW (of update_apply): from the first change until the new version is checked, or the old one is back
     local b=$1 old=$2 new=$3 kind say
     if in_cluster; then
-        cluster_caught_up || log "warning: the cluster is not fully caught up ($CLUSTER_WHY)"
+        cluster_caught_up || log "$(tf T_update_cluster_behind "$CLUSTER_WHY")"
         cluster_step_down
     fi
     if ! upd_begin "$old" "$new"; then
-        UPDATE_WHY="there is no room for it on the disk"
-        log "openfsd $new was not installed: $UPDATE_WHY. This server stays on $old"
+        UPDATE_WHY=$T_update_why_room
+        log "$(tf T_update_not_installed "$new" "$UPDATE_WHY" "$old")"
         return 1
     fi
     kind=$(conf_or UPDATE_KIND "") say=$(conf_or UPDATE_STATUS "")
-    upd_say unfinished "the update from $old to $new, begun on $(when "$(now)"), is not finished. If it was cut short, it is finished within the hour, or now with: sudo openfsdctl update"
+    upd_say unfinished "$(tf T_update_status_unfinished "$old" "$new" "$(when "$(now)")")"
     if ! { prev_aside && pre_update_named && upd_step STEP files && bundle_install "$b"; }; then
-        UPDATE_WHY="its files could not be put in place (is the disk full?)"
+        UPDATE_WHY=$T_update_why_files
         as_root rm -f "$BIN.new" "$CTL.new"
         if [ "$(bin_version)" = "$old" ] || prog_put "$SHARE/openfsd.prev"; then
             if [ "$(upd_mark STEP)" = aside ]; then prev_return; else prev_back; fi
             version_note
-            log "openfsd $new was not installed: $UPDATE_WHY. This server stays on $old"
+            log "$(tf T_update_not_installed "$new" "$UPDATE_WHY" "$old")"
         else
-            log "openfsd $new was not installed: $UPDATE_WHY. The program of $old could not be put back either: make room, then run the installer again"
+            log "$(tf T_update_not_installed_lost "$new" "$UPDATE_WHY" "$old")"
         fi
         upd_say "$kind" "$say"
         upd_end
@@ -3723,7 +3850,7 @@ update_check() { # OLD NEW: the new version was started just now. It runs, or th
     if wait_healthy "${UPDATE_WAIT:-180}"; then update_good "$old" "$new"; return 0; fi
     if sys_stopping; then update_later; return 1; fi
     upd_step WHY "$HEALTH"
-    log "openfsd $new does not work here ($HEALTH): going back to $old"
+    log "$(tf T_update_goes_back "$new" "$HEALTH" "$old")"
     rollback_binary
     update_undone $? "$old" "$new"
 }
@@ -3731,26 +3858,26 @@ update_good() { # OLD NEW: the new version runs
     local i=0
     if in_cluster && ! is_witness; then
         while ! cluster_caught_up && [ $i -lt 60 ]; do
-            [ $((i % 10)) != 1 ] || log "waiting until this server has what the others of the core have: $CLUSTER_WHY"
+            [ $((i % 10)) != 1 ] || log "$(tf T_update_waits_core "$CLUSTER_WHY")"
             sleep 2; i=$((i + 1))
         done
     fi
     upd_conf LAST_UPDATE "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1 -> $2"
     KV_MODE=0640 as_root_kv unset "$CONF" UPDATE_FAILED
     upd_good "$2"
-    upd_say updated "updated from $1 to $2"
+    upd_say updated "$(tf T_update_status_updated "$1" "$2")"
     upd_end
     notice_settle "$2"
-    log "updated to $2"
+    log "$(tf T_update_updated "$2")"
 }
-update_later() { UPDATE_WHY="this machine is shutting down"; log "this machine is shutting down: the update is finished after its next start"; }
+update_later() { UPDATE_WHY=$T_update_why_shutdown; log "$T_update_later"; }
 update_undone() { # STATUS OLD NEW: what is known when the way back is through (WHY in the record: what was wrong with NEW)
     if [ "$1" != 0 ] && sys_stopping; then update_later; return 1; fi
     UPDATE_WHY=$(upd_mark WHY)
-    UPDATE_WHY=${UPDATE_WHY:-the update was cut short}
-    if [ "$1" = 0 ]; then log "openfsd $2 runs again"
-    elif [ "$(bin_version)" = "$2" ]; then log "openfsd $2 is in its place again, but does not run well either ($HEALTH). See: sudo openfsdctl status"
-    else log "openfsd $2 could not be put back (see above). See: sudo openfsdctl status"; fi
+    UPDATE_WHY=${UPDATE_WHY:-$T_update_why_cut}
+    if [ "$1" = 0 ]; then log "$(tf T_update_runs_again "$2")"
+    elif [ "$(bin_version)" = "$2" ]; then log "$(tf T_update_back_unwell "$2" "$HEALTH")"
+    else log "$(tf T_update_back_failed "$2")"; fi
     [ "$(bin_version)" != "$2" ] || prev_back
     upd_bad "$3" # also when there was no way back
     upd_conf UPDATE_FAILED "$(date -u +%Y-%m-%dT%H:%M:%SZ) $3 $UPDATE_WHY"
@@ -3778,13 +3905,13 @@ update_settle_now() {
     fi
     # (on the way back we stop it too, so there it counts only when somebody did: srv_halt)
     if { [ "$cur" != "$old" ] || [ -n "$why" ]; } && srv_stopped && { [ -z "$why" ] || [ -n "$(upd_mark STOPPED)" ]; }; then
-        upd_waits "on $(when "$(now)") openfsd was not running, so the update from $old to $new could not be finished. Start it (sudo openfsdctl start): the rest is done within the hour"
+        upd_waits "$(tf T_update_waits_stopped "$(when "$(now)")" "$old" "$new")"
         return
     fi
-    log "the update from openfsd $old to $new was cut short: finishing it"
+    log "$(tf T_update_settles "$old" "$new")"
     as_root rm -f "$BIN.new" "$CTL.new"
     if [ "$cur" = "$old" ] && [ -z "$why" ]; then # the new program never got to its place
-        srv_stopped || { srv_fresh; settle_wait || log "openfsd $old has a problem: $HEALTH"; }
+        srv_stopped || { srv_fresh; settle_wait || log "$(tf T_update_has_problem "$old" "$HEALTH")"; }
         if [ "$step" = aside ]; then prev_return; else prev_back; fi
         settle_held "$old" "$new"
         return 0
@@ -3792,34 +3919,35 @@ update_settle_now() {
     if [ "$cur" != "$old" ]; then
         upd_ran "$new"; ran=$?
         HEALTH=''
-        if [ -z "$cur" ]; then HEALTH="its program is damaged"
+        if [ -z "$cur" ]; then HEALTH=$T_update_why_damaged
         elif [ "$step" = check ] || [ $ran = 0 ] || srv_runs_it; then
             srv_fresh
             if settle_wait; then update_good "$old" "$new"; return 0; fi
             if sys_stopping; then update_later; return 1; fi
             if health_others; then
-                upd_waits "whether openfsd $new works here is not known yet: this server does not reach its core, or too few members of the core answer$([ ! -x "$SHARE/openfsd.prev" ] || echo ". When the others are well and it stays like this, $new can be the reason. To go back to $old: sudo openfsdctl rollback")"
+                if [ -x "$SHARE/openfsd.prev" ]; then upd_waits "$(tf T_update_waits_others_back "$new" "$new" "$old")"; else upd_waits "$(tf T_update_waits_others "$new")"; fi
                 return
             fi
             upd_ran "$new"; ran=$?
         fi
         why=$HEALTH
-        [ -n "$why" ] || if [ $ran = 1 ]; then why="it has not run yet"; else why="the update was cut short"; fi
+        [ -n "$why" ] || if [ $ran = 1 ]; then why=$T_update_why_not_run; else why=$T_update_why_cut; fi
         if [ -z "$cur" ] && { [ $ran = 0 ] || [ ! -x "$SHARE/openfsd.prev" ]; }; then
-            upd_waits "the program of openfsd here is damaged. To repair it, run the installer again"
+            upd_waits "$T_update_waits_damaged"
             return
         elif [ "$(upd_mark UP)" = neither ]; then settle_neither "$old" "$new"; return
         elif [ $ran = 0 ]; then
-            upd_waits "openfsd $new had a problem on $(when "$(now)"): $why. It ran here before, so it is not taken back by itself$([ ! -x "$SHARE/openfsd.prev" ] || echo ". To go back to $old: sudo openfsdctl rollback")"
+            if [ -x "$SHARE/openfsd.prev" ]; then upd_waits "$(tf T_update_waits_problem_back "$new" "$(when "$(now)")" "$why" "$old")"; else upd_waits "$(tf T_update_waits_problem "$new" "$(when "$(now)")" "$why")"; fi
             return
         fi
         upd_step WHY "$why"
-        if [ -n "$HEALTH" ]; then log "openfsd $new does not work here ($why): going back to $old"
-        else log "openfsd $new was not put in place completely, and $([ $ran = 1 ] && echo "never ran" || echo "nothing tells whether it ran"): going back to $old"; fi
+        if [ -n "$HEALTH" ]; then log "$(tf T_update_goes_back "$new" "$why" "$old")"
+        elif [ $ran = 1 ]; then log "$(tf T_update_incomplete_never_ran "$new" "$old")"
+        else log "$(tf T_update_incomplete "$new" "$old")"; fi
         ROLL_BAD=0 ROLL_DB=$ran rollback_binary || rc=1 up=1
         if [ "$(bin_version)" != "$old" ]; then
             upd_unstep WHY
-            upd_waits "openfsd $new does not work here ($why), and $old could not be put back. The reason is in $LOGF"
+            upd_waits "$(tf T_update_waits_back_failed "$new" "$why" "$old" "$LOGF")"
             return
         fi
     else # it was on its way back
@@ -3838,7 +3966,7 @@ update_settle_now() {
     if [ $rc != 0 ] && ! health_others; then update_forth "$old" "$new" "$why"; return; fi
     if [ "$step" = check ]; then update_undone $up "$old" "$new"
     else
-        [ $up = 0 ] || log "openfsd $old has a problem: $HEALTH"
+        [ $up = 0 ] || log "$(tf T_update_has_problem "$old" "$HEALTH")"
         prev_back
         settle_held "$old" "$new"
     fi
@@ -3846,9 +3974,9 @@ update_settle_now() {
 }
 settle_held() { # OLD NEW
     version_note
-    upd_say held "the update from $1 to $2 was cut short. This server is on $1"
+    upd_say held "$(tf T_update_status_cut "$1" "$2" "$1")"
     upd_end
-    log "openfsd $2 was not installed. This server stays on $1"
+    log "$(tf T_update_held "$2" "$1")"
 }
 settle_wait() { # what has just been started gets the time an update gives it; what runs for longer has had it
     local s=${UPDATE_WAIT:-180} up=0
@@ -3868,7 +3996,7 @@ upd_waits() { # SENTENCE: why the update stays as it is until the next run. It i
 update_forth() {
     local old=$1 new=$2 why=$3 rc
     if [ "$(bin_version "$SHARE/openfsd.prev")" != "$new" ]; then update_undone 1 "$old" "$new"; return; fi
-    log "openfsd $old does not run here either ($HEALTH): putting $new back"
+    log "$(tf T_update_goes_forth "$old" "$HEALTH" "$new")"
     upd_step UP neither
     live_back
     ROLL_BAD=0 ROLL_DB=0 rollback_binary
@@ -3878,7 +4006,7 @@ update_forth() {
     if sys_stopping; then update_later; return 1; fi
     settle_neither "$old" "$new"
 }
-settle_neither() { upd_waits "openfsd $2 did not run on $(when "$(now)") ($HEALTH), and $1 did not either. Nothing goes back by itself now. To try $1 again: sudo openfsdctl rollback"; }
+settle_neither() { upd_waits "$(tf T_update_waits_neither "$2" "$(when "$(now)")" "$HEALTH" "$1" "$1")"; }
 # upd_ran VERSION: did it run here since the update began, so that people may have worked with it? 0: yes. 1: never. 2: nobody
 # knows, because the journal does not go back that far (on some systems it is gone after a restart)
 upd_ran() {
@@ -3903,7 +4031,8 @@ upd_ran() {
 # health_others: what HEALTH says is about the others of the network. This server runs, and waits for its core, or for
 # enough members of it
 health_others() {
-    case $HEALTH in
+    [ "${HEALTH_KIND:-}" != others ] || return 0
+    case $HEALTH in # what the server says in /readyz, in English
     *"; "*) return 1 ;;
     *"not registered with "* | "it lost the core"* | "it reaches no core server"* | "cluster: no leader"* | "cluster: leader without a majority"* | "cluster: catching up"*) return 0 ;;
     esac
@@ -3985,12 +4114,12 @@ pre_update_restore() {
     # (HEALTH: from its last start; what an earlier version said is still in the log)
     case $HEALTH in *"is newer than this binary"*) ;; *) return 1 ;; esac
     aside="$db.from-$(date +%Y%m%d-%H%M%S)"
-    log "openfsd $(bin_version) cannot read the database the update migrated: restoring the copy from before it"
+    log "$(tf T_update_db_restores "$(bin_version)")"
     svc_pause
     ! update_unfinished || upd_step ASIDE "$aside"
     root_fn db_replace "$db" "$f" "$aside" || { svc start 2>/dev/null; return 1; }
     ROLL_ASIDE=$aside
-    log "restored $f; the database as the update left it is in $aside (changes made since the update are only there)"
+    log "$(tf T_update_db_restored "$f" "$aside")"
     svc start 2>/dev/null
     wait_healthy 120
 }
@@ -4004,11 +4133,11 @@ live_back() { # the database that pre_update_restore put aside, in its place aga
     db=$(db_sqlite_path) bad=$db.unused.$(date +%Y%m%d-%H%M%S)
     svc_pause
     if root_fn db_swap "$db" "$ROLL_ASIDE" "$bad"; then
-        log "the database is the one from before again, with every change"
+        log "$T_update_db_live"
         # the copy is still in the backups; only when somebody worked with this one, there is more in it
         if ! as_root test -s "$bad-wal" && as_root cmp -s "$bad" "$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)"; then as_root rm -f "$bad" "$bad-wal" "$bad-shm"
-        else log "what was in its place until now is kept in $bad"; fi
-    else log "the database from before could not be put back: it is in $ROLL_ASIDE"; fi
+        else log "$(tf T_update_db_kept "$bad")"; fi
+    else log "$(tf T_update_db_lost "$ROLL_ASIDE")"; fi
 }
 # back_tells OLD: what going back to OLD can do to the accounts, before anybody agrees to it. One sentence or nothing.
 back_tells() {
@@ -4017,13 +4146,13 @@ back_tells() {
     f=$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)
     [ -n "$f" ] && as_root test -f "$f" || return 0
     backup_words "$f" "$(as_root stat -c %Y "$f")"
-    printf 'If openfsd %s cannot read the database any more, the copy from before the update (%s) takes its place: accounts, passwords and settings that changed since then are not in it. They are kept in a file.' "$1" "$(when "$T")"
+    tf T_update_back_tells "$1" "$(when "$T")"
 }
 
 # Back to the version from before the last update (and forward again, when it is called twice). What it leaves is marked
 # bad when it goes back, so that the next automatic update does not bring it again.
 rollback_binary() {
-    [ -x "$SHARE/openfsd.prev" ] || { log "there is no earlier version on this machine to go back to"; return 1; }
+    [ -x "$SHARE/openfsd.prev" ] || { log "$T_update_no_earlier"; return 1; }
     local cur old level hi gone=$SHARE/openfsd.rolledback
     ROLL_ASIDE=''
     cur=$(bin_version)
@@ -4034,8 +4163,8 @@ rollback_binary() {
     if in_cluster && level=$(ocluster status 2>/dev/null | jq -er '.level // empty' 2>/dev/null); then
         hi=$(bin_compat "$SHARE/openfsd.prev" | cut -d' ' -f1)
         if [ "$level" -gt "$hi" ]; then
-            log "not rolling back: the cluster runs at compatibility level $level and openfsd ${old:-(previous)}" \
-                "supports up to $hi; update to a fixed release instead"
+            if [ -n "$old" ]; then log "$(tf T_update_back_level "$level" "$old" "$hi")"
+            else log "$(tf T_update_back_level_unknown "$level" "$hi")"; fi
             return 1
         fi
     fi
@@ -4045,13 +4174,13 @@ rollback_binary() {
     elif ! as_root ln "$BIN" "$gone" 2>/dev/null && ! as_root cp -p "$BIN" "$gone" 2>/dev/null; then
         as_root rm -f "$gone"
         if [ "${ROLL_SAFE:-0}" = 1 ]; then
-            log "not going back: there is no room on the disk to keep openfsd $cur, which runs. Make room first"
+            log "$(tf T_update_back_room "$cur")"
             return 1
         fi
-        log "there is no room on the disk to keep openfsd $cur: going back without it"
+        log "$(tf T_update_back_no_copy "$cur")"
     fi
     if ! prog_put "$SHARE/openfsd.prev"; then
-        log "the program of openfsd ${old:-(previous)} could not be put in place (is the disk full?)"
+        if [ -n "$old" ]; then log "$(tf T_update_back_not_placed "$old")"; else log "$T_update_back_not_placed_unknown"; fi
         [ -e "$BIN" ] || prog_put "$gone"
         return 1
     fi
@@ -4069,7 +4198,7 @@ rollback_binary() {
     svc restart 2>/dev/null || true
     wait_healthy 120 || pre_update_restore || return 1
     upd_conf LAST_UPDATE "$(date -u +%Y-%m-%dT%H:%M:%SZ) $cur -> $old"
-    upd_say updated "went from $cur to $old"
+    upd_say updated "$(tf T_update_status_went "$cur" "$old")"
 }
 # rollback_try: rollback_binary, and back again when that version does not work and the one before did
 rollback_try() { held rollback_swap; }
@@ -4077,24 +4206,20 @@ rollback_swap() {
     local cur old was=0 why first
     cur=$(bin_version)
     health && was=1
-    ! update_unfinished || upd_step WHY "somebody went back from it" # this is how that update ends
+    ! update_unfinished || upd_step WHY "$T_update_why_somebody" # this is how that update ends
     ROLL_SAFE=$was rollback_binary && { upd_end; return 0; }
     why=$HEALTH
     if [ "$(bin_version)" = "$cur" ]; then ! update_unfinished || upd_unstep WHY; return 1; fi # it was refused, nothing has changed
     old=$(bin_version) first=$why
-    if [ $was = 0 ] && [ -z "$ROLL_ASIDE" ]; then upd_end; log "openfsd $old does not work here either ($why). See: sudo openfsdctl status"; return 1; fi
-    why="openfsd $old does not work here ($why)"
-    log "$why: going back to $cur"
+    if [ $was = 0 ] && [ -z "$ROLL_ASIDE" ]; then upd_end; log "$(tf T_update_back_neither "$old" "$why")"; return 1; fi
+    log "$(tf T_update_goes_back "$old" "$why" "$cur")"
     # the copy from before the update did not help: with $cur comes the database that was live until now
     [ $was = 1 ] || ! update_unfinished || upd_step UP neither # and nothing goes back by itself any more
     live_back
-    if rollback_binary; then log "$why. openfsd $cur runs again"
-    elif [ $was = 1 ]; then log "$why, and openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"
-    else
-        if [ "$HEALTH" = "$first" ]; then why="neither openfsd $old nor $cur runs here, so the version is not the reason: $HEALTH"
-        else why="neither openfsd $old ($first) nor $cur ($HEALTH) runs here"; fi
-        log "$why. openfsd $cur is in its place again, with all its data. See: sudo openfsdctl status"
-    fi
+    if rollback_binary; then log "$(tf T_update_back_undone "$old" "$why" "$cur")"
+    elif [ $was = 1 ]; then log "$(tf T_update_back_lost "$old" "$why" "$cur" "$HEALTH")"
+    elif [ "$HEALTH" = "$first" ]; then log "$(tf T_update_back_same "$old" "$cur" "$HEALTH" "$cur")"
+    else log "$(tf T_update_back_both "$old" "$first" "$cur" "$HEALTH" "$cur")"; fi
     ! update_unfinished || upd_unstep WHY
     return 1
 }
@@ -4106,14 +4231,14 @@ rollback_ready() {
     [ "$(bin_version)" != "$(upd_mark TO)" ] || return 0
     update_lock 60 || { log "$UPDATE_BUSY"; return 1; }
     update_settle || return 1
-    log "openfsd $(bin_version) is installed now. To go back further, do this again"
+    log "$(tf T_update_back_settled "$(bin_version)")"
     return 2
 }
 # rollback_same NOW BEFORE: (with the lock) the two versions are still those that somebody was asked about. An update can have
 # begun or gone back while the question was open
 rollback_same() {
     [ "$(bin_version)" = "$1" ] && { [ "$(cat "$SHARE/openfsd.prev.version" 2>/dev/null)" = "$2" ] || [ "$(bin_version "$SHARE/openfsd.prev")" = "$2" ]; } && return 0
-    log "nothing was done: openfsd was updated in the meantime, or went back by itself. $(bin_version) is installed now. Look again before you go back"
+    log "$(tf T_update_back_changed "$(bin_version)")"
     return 1
 }
 # rollback_go NOW BEFORE [FORCE]: (with the lock) what somebody agreed to, on the command line or in the console. It is a
@@ -4125,25 +4250,25 @@ rollback_go() {
 }
 cmd_rollback() { # [--force] [--yes]
     local a cur old back force=0
-    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; --force) force=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; --force) force=1 ;; *) bad_use "$(tf T_update_bad_argument "$a")" ;; esac; done
     rollback_ready
     case $? in 1) return 1 ;; 2) health; return ;; esac
-    [ -x "$SHARE/openfsd.prev" ] || die "there is no earlier version on this machine to go back to"
+    [ -x "$SHARE/openfsd.prev" ] || die "$T_update_no_earlier"
     cur=$(bin_version)
     old=$(bin_version "$SHARE/openfsd.prev")
-    if ver_lt "$old" "$cur"; then back="Go back from openfsd $cur to $old? $(back_tells "$old")"; else back="Go on to openfsd $old again (this server went back from it)?"; fi
-    ask_first "$back The server restarts; everyone online is connected again within seconds." if-asked
-    update_lock || die "another update is running"
+    if ver_lt "$old" "$cur"; then back="$(tf T_update_ask_back "$cur" "$old") $(back_tells "$old")"; else back=$(tf T_update_ask_forth "$old"); fi
+    ask_first "$back $T_update_ask_restarts" if-asked
+    update_lock || die "$T_update_running"
     rollback_go "$cur" "$old" $force || return 1
-    log "openfsd $old runs now"
-    ver_lt "$old" "$cur" && log "openfsd $cur is not installed again by itself. To install it all the same: sudo openfsdctl update --version $cur"
+    log "$(tf T_update_runs_now "$old")"
+    ver_lt "$old" "$cur" && log "$(tf T_update_not_again "$cur" "$cur")"
     return 0
 }
 
 # update_to VERSION: download and install it
 update_to() {
     local b
-    b=$(rel_fetch "$1" "$ARCH" "$CACHE/$1") || { UPDATE_WHY="it could not be downloaded"; return 1; }
+    b=$(rel_fetch "$1" "$ARCH" "$CACHE/$1") || { UPDATE_WHY=$T_update_why_download; return 1; }
     update_apply "$b"
 }
 
@@ -4156,7 +4281,7 @@ update_look() {
     rel_look "$cur" "$U_CHANNEL" 0
     rc=$?
     say=$REL_WHY
-    [ $rc != 0 ] || say="openfsd $REL_TAG is out${REL_WHY:+. $REL_WHY}"
+    [ $rc != 0 ] || say=$(tf T_update_is_out "$REL_TAG")${REL_WHY:+. $REL_WHY}
     if [ $rc != 2 ]; then
         upd_conf LAST_CHECK "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         # a build from source is not reminded of releases, some of which are older
@@ -4179,11 +4304,12 @@ cmd_update() {
         --force) force=1 ;;
         --yes | -y) ASSUME_YES=1 ;;
         --check) check=1 ;;
-        *) bad_use "unknown argument: $1$(case $1 in v[0-9]* | [0-9]*) echo " (a version goes after --version)" ;; esac)" ;;
+        v[0-9]* | [0-9]*) bad_use "$(tf T_update_bad_argument_version "$1")" ;;
+        *) bad_use "$(tf T_update_bad_argument "$1")" ;;
         esac
         shift
     done
-    installed || die "openfsd is not installed on this machine"
+    installed || die "$T_update_none_here"
     if [ $check = 0 ] && update_unfinished; then
         update_lock 60 || die "$UPDATE_BUSY"
         update_settle
@@ -4193,19 +4319,19 @@ cmd_update() {
     if [ $check = 1 ]; then
         update_look
         case $? in
-        0) printf 'openfsd %s is out; this server runs %s. To install it: sudo openfsdctl update\n' "$REL_TAG" "$cur"; [ -z "$REL_WHY" ] || printf '%s\n' "$REL_WHY" ;;
+        0) printf '%s\n' "$(tf T_update_check_new "$REL_TAG" "$cur")"; [ -z "$REL_WHY" ] || printf '%s\n' "$REL_WHY" ;;
         1) printf '%s\n' "$REL_WHY" ;;
         *) die "$REL_WHY" ;;
         esac
         return 0
     fi
-    [ -z "$bundle" ] || [ -f "$bundle" ] || wrong "there is no file $bundle"
+    [ -z "$bundle" ] || [ -f "$bundle" ] || wrong "$(tf T_update_no_file "$bundle")"
     UPDATE_FORCE=$force
     if [ $force = 0 ] && ! health; then
-        die "not updating: this server has a problem that an update may make worse ($HEALTH). Put that right first, or update all the same with --force"
+        die "$(tf T_update_not_unwell "$HEALTH")"
     fi
     if [ -n "$bundle" ]; then
-        ask_first "Install openfsd from $(basename "$bundle") in place of $cur? $UPDATE_TELL" if-asked
+        ask_first "$(tf T_update_ask_bundle "$(basename "$bundle")" "$cur") $UPDATE_TELL" if-asked
         update_apply "$bundle"
         return
     fi
@@ -4220,8 +4346,8 @@ cmd_update() {
         *) die "$REL_WHY" ;;
         esac
     fi
-    [ "$version" != "$cur" ] || { log "openfsd $cur runs here already"; return 0; }
-    ask_first "Update openfsd from $cur to $version? $UPDATE_TELL" if-asked
+    [ "$version" != "$cur" ] || { log "$(tf T_update_runs_already "$cur")"; return 0; }
+    ask_first "$(tf T_update_ask "$cur" "$version") $UPDATE_TELL" if-asked
     update_to "$version" || return 1
     [ -z "$REL_WHY" ] || log "$REL_WHY"
 }
@@ -4232,11 +4358,11 @@ update_may() {
     [ "$cur" != "$v" ] || return 0
     rel_ask || return 0 # then the download says whether there is one
     min=$(rel_list dev | awk -F'\t' -v t="$v" '$1 == t { print $3 " "; exit }')
-    [ -n "$min" ] || die "there is no openfsd $v for this kind of machine (linux-$ARCH). What there is: https://github.com/$REPO/releases"
+    [ -n "$min" ] || die "$(tf T_update_no_version "$v" "linux-$ARCH" "https://github.com/$REPO/releases")"
     [ "${UPDATE_FORCE:-0}" = 0 ] || return 0
     min=${min% }
-    if [ -n "$min" ] && ver_is_release "$cur" && ver_lt "$cur" "$min"; then die "openfsd $v cannot be installed over $cur: $min or newer has to come first (sudo openfsdctl update)"; fi
-    if ver_is_release "$cur" && ver_lt "$v" "$cur"; then die "openfsd $v is older than $cur, which runs here, and may not be able to read its database. Back to the version before the last update: sudo openfsdctl rollback. To install $v all the same: sudo openfsdctl update --version $v --force"; fi
+    if [ -n "$min" ] && ver_is_release "$cur" && ver_lt "$cur" "$min"; then die "$(tf T_update_too_old "$v" "$cur" "$min")"; fi
+    if ver_is_release "$cur" && ver_lt "$v" "$cur"; then die "$(tf T_update_older "$v" "$cur" "$v" "$v")"; fi
 }
 
 # The fleet's update order: relays, edges, then cluster members (a witness
@@ -4278,27 +4404,27 @@ notice_settle() { # VERSION now running: drop a notice that is not newer
 
 # The settings of automatic updates in U_CHANNEL, U_WINDOW, U_SOAK, U_STAGGER. One that nobody can understand (an older
 # openfsdctl took anything, and the file can be edited) counts as the default, and U_NOTE says so.
-v_channel() { ch_valid "$1" || { echo "stable, beta or dev"; return 1; }; }
+v_channel() { ch_valid "$1" || { echo "$T_update_takes_channel"; return 1; }; }
 v_window() { # HH-HH: from the first hour until the second one begins; or any
     [ "$1" = any ] && return 0
     [[ $1 =~ ^([0-9]{1,2})-([0-9]{1,2})$ ]] && [ $((10#${BASH_REMATCH[1]})) -le 23 ] && [ $((10#${BASH_REMATCH[2]})) -le 24 ] &&
         [ $((10#${BASH_REMATCH[1]} % 24)) != $((10#${BASH_REMATCH[2]} % 24)) ] && return 0
-    [ "$1" = 0-24 ] || [ "$1" = 00-24 ] || { echo "two hours of the day such as 02-05, or any"; return 1; }
+    [ "$1" = 0-24 ] || [ "$1" = 00-24 ] || { echo "$T_update_takes_window"; return 1; }
 }
-v_soak() { case $1 in "" | *[!0-9]* | ?????*) ;; *) [ $((10#$1)) -le 720 ] && return 0 ;; esac; echo "a number of hours from 0 to 720"; return 1; }
-v_stagger() { case $1 in "" | *[!0-9]* | ?????*) ;; *) [ $((10#$1)) -le 720 ] && return 0 ;; esac; echo "a number of minutes from 0 to 720"; return 1; }
+v_soak() { case $1 in "" | *[!0-9]* | ?????*) ;; *) [ $((10#$1)) -le 720 ] && return 0 ;; esac; echo "$T_update_takes_soak"; return 1; }
+v_stagger() { case $1 in "" | *[!0-9]* | ?????*) ;; *) [ $((10#$1)) -le 720 ] && return 0 ;; esac; echo "$T_update_takes_stagger"; return 1; }
 update_settings() {
-    local k d fn what v
+    local k d fn note v
     U_NOTE=''
-    while read -r k d fn what; do
+    while read -r k d fn note; do
         v=$(conf_or "$k" "$d")
-        "$fn" "$v" >/dev/null || { U_NOTE+=". The $what of automatic updates is set to \"$v\", which does not count: it has to be $("$fn" "$v")"; v=$d; }
+        "$fn" "$v" >/dev/null || { U_NOTE+=". $(tf "$note" "$v" "$d")"; v=$d; }
         case $k in CHANNEL) U_CHANNEL=$v ;; WINDOW) U_WINDOW=$v ;; SOAK_HOURS) U_SOAK=$((10#$v)) ;; *) U_STAGGER=$((10#$v)) ;; esac
     done <<'LIST'
-CHANNEL stable v_channel channel
-WINDOW any v_window update window
-SOAK_HOURS 24 v_soak waiting time
-STAGGER_MIN 30 v_stagger time between servers
+CHANNEL stable v_channel T_update_note_channel
+WINDOW any v_window T_update_note_window
+SOAK_HOURS 24 v_soak T_update_note_soak
+STAGGER_MIN 30 v_stagger T_update_note_stagger
 LIST
 }
 in_window() { # HOUR WINDOW
@@ -4317,26 +4443,26 @@ cmd_auto_update() {
     local cur target at
     installed || return 0
     terrain_due # before the lock: it may take minutes, and nobody has to wait for it
-    update_lock || { log "another update is running"; return 0; }
-    auto_say() { upd_say "$1" "$2$U_NOTE"; log "auto-update: $2$U_NOTE"; }
+    update_lock || { log "$T_update_running"; return 0; }
+    auto_say() { upd_say "$1" "$2$U_NOTE"; log "$(tf T_update_auto "$2$U_NOTE")"; }
     update_settle
     case $? in 0) ;; 2) return 0 ;; *) return 1 ;; esac
     cur=$(bin_version)
-    update_look || { log "auto-update: $(conf_or UPDATE_STATUS "")"; return 0; }
-    if [ "$(conf_or AUTO_UPDATE on)" != on ]; then log "auto-update: $(conf_or UPDATE_STATUS ""); automatic updates are off"; return 0; fi
-    if ! ver_is_release "$cur"; then auto_say held "openfsd $cur was built from source, so it is not updated by itself. The newest release is $REL_TAG"; return 0; fi
+    update_look || { log "$(tf T_update_auto "$(conf_or UPDATE_STATUS "")")"; return 0; }
+    if [ "$(conf_or AUTO_UPDATE on)" != on ]; then log "$(tf T_update_auto_off "$(conf_or UPDATE_STATUS "")")"; return 0; fi
+    if ! ver_is_release "$cur"; then auto_say held "$(tf T_update_held_source "$cur" "$REL_TAG")"; return 0; fi
     # now only what has been out long enough
     rel_look "$cur" "$U_CHANNEL" "$U_SOAK" || { auto_say "$REL_KIND" "$REL_WHY"; return 0; }
     target=$REL_TAG
-    if ! in_window "$(date +%H)" "$U_WINDOW"; then auto_say held "openfsd $target is out; it is installed in the update window, $U_WINDOW h"; return 0; fi
+    if ! in_window "$(date +%H)" "$U_WINDOW"; then auto_say held "$(tf T_update_held_window "$target" "$U_WINDOW")"; return 0; fi
     at=$((REL_PUB + (U_SOAK * 60 + $(fleet_order_index) * U_STAGGER) * 60))
-    if [ "$(now)" -lt $at ]; then auto_say held "openfsd $target is out; this server's turn in the network is after $(when $at)"; return 0; fi
-    if ! health; then auto_say held "openfsd $target is out; it is not installed while this server has a problem ($HEALTH)"; return 0; fi
-    if in_cluster && ! cluster_caught_up; then auto_say held "openfsd $target is out; it is installed when the whole cluster is up to date ($CLUSTER_WHY)"; return 0; fi
-    log "auto-update: installing $target"
+    if [ "$(now)" -lt $at ]; then auto_say held "$(tf T_update_held_turn "$target" "$(when $at)")"; return 0; fi
+    if ! health; then auto_say held "$(tf T_update_held_problem "$target" "$HEALTH")"; return 0; fi
+    if in_cluster && ! cluster_caught_up; then auto_say held "$(tf T_update_held_cluster "$target" "$CLUSTER_WHY")"; return 0; fi
+    log "$(tf T_update_auto_installs "$target")"
     UPDATE_FORCE=0
-    if update_to "$target"; then log "auto-update: updated to $target"; return 0; fi
-    case $(conf_or UPDATE_KIND "") in undone) log "auto-update: $(upd_undone)" ;; *) auto_say held "openfsd $target is out; it could not be installed: $UPDATE_WHY. The next try is in an hour" ;; esac
+    if update_to "$target"; then log "$(tf T_update_auto_updated "$target")"; return 0; fi
+    case $(conf_or UPDATE_KIND "") in undone) log "$(tf T_update_auto "$(upd_undone)")" ;; *) auto_say held "$(tf T_update_held_failed "$target" "$UPDATE_WHY")" ;; esac
     return 1
 }
 
@@ -4394,8 +4520,8 @@ terrain_download() { # FILE
 # lock ends with it.
 terrain_get() ( # [PACKED-FILE]
     gz=${1:-}
-    no() {
-        why="Hills do not block radio yet, because the terrain file $*. openfsdctl tries again in a day; to try now: sudo openfsdctl terrain"
+    no() { # WHY
+        why=$(tf T_terrain_failed "$1" "sudo openfsdctl terrain")
         log "$why"
         [ ! -d "${RUN:-/nonexistent}" ] || printf '%s\n' "$why" >"$RUN/terrain-failed"
         exit 1
@@ -4403,26 +4529,26 @@ terrain_get() ( # [PACKED-FILE]
     terrain_wanted && ! terrain_is "$T_AT" || exit 3
     install -d -m 0755 "$CACHE"
     exec 8>"$CACHE/terrain.lock"
-    if have flock && ! flock -n 8; then log "another openfsdctl is fetching the terrain file"; exit 4; fi
+    if have flock && ! flock -n 8; then log "$T_terrain_busy"; exit 4; fi
     clean() { rm -f "$CACHE/terrain.gz"; as_svc rm -f "$T_AT.part"; }
     clean # what an attempt that was killed has left takes room, too
     trap clean EXIT
     need=$((T_PACKED + T_SIZE / 1000000 + 200)) # and some room for the server
     for d in "$CACHE" "${T_AT%/*}"; do
         free=$(terrain_free_mb "$d")
-        [ "${free:-$need}" -ge "$need" ] || no "needs $need MB of free disk space, and $d has $free"
+        [ "${free:-$need}" -ge "$need" ] || no "$(tf T_terrain_no_space "$need" "$d" "$free")"
     done
     if [ -z "$gz" ]; then
         gz=$CACHE/terrain.gz
-        log "fetching the terrain file ($T_PACKED MB)"
-        terrain_download "$gz" || no "could not be downloaded"
+        log "$(tf T_terrain_fetching "$T_PACKED")"
+        terrain_download "$gz" || no "$T_terrain_no_download"
     fi
     # written as the server's user: the folder is that user's. Never more than its size, whatever arrived
     gzip -dc "$gz" 2>/dev/null | head -c "$T_SIZE" | as_svc sh -c 'umask 077; cat >"$1"' sh "$T_AT.part"
-    [ "${PIPESTATUS[2]}" = 0 ] || no "could not be written to ${T_AT%/*}"
-    terrain_is "$T_AT.part" || no "arrived damaged"
-    as_svc mv -f "$T_AT.part" "$T_AT" || no "could not be put in its place"
-    log "terrain file: $T_AT. The server takes it within a minute, without a restart"
+    [ "${PIPESTATUS[2]}" = 0 ] || no "$(tf T_terrain_not_written "${T_AT%/*}")"
+    terrain_is "$T_AT.part" || no "$T_terrain_damaged"
+    as_svc mv -f "$T_AT.part" "$T_AT" || no "$T_terrain_not_placed"
+    log "$(tf T_terrain_there "$T_AT")"
 )
 
 # After an update, and after a change of the settings: 0, or 3 when nothing changed. Never a failure, and never one of the
@@ -4465,7 +4591,7 @@ terrain_due() {
         return 0
     fi
     if [ "$(terrain_started "$v")" -lt 3 ]; then terrain_step || true; return 0; fi
-    log "Hills do not block radio yet, because fetching the terrain file was cut short three times; the next update tries again, and so does: sudo openfsdctl terrain"
+    log "$(tf T_terrain_cut_short "sudo openfsdctl terrain")"
     KV_MODE=0640 as_root_kv unset "$CONF" TERRAIN_AGAIN
     KV_MODE=0640 as_root_kv set "$CONF" TERRAIN_TRIED "$v"
 }
@@ -4498,18 +4624,18 @@ terrain_remove() {
 }
 cmd_terrain() { # [need | take PACKED-FILE]
     local rc
-    installed || die "openfsd is not installed here"
+    installed || die "$T_update_none_here"
     run_dir
     case ${1:-} in
     need) root_fn terrain_need; return ;;
     take) root_fn terrain_get "$2"; rc=$?; as_root rm -f "$2" ;;
     "") root_fn terrain_get; rc=$? ;;
-    *) bad_use "unknown argument: $1" ;;
+    *) bad_use "$(tf T_nodecmd_unknown_argument "$1")" ;;
     esac
     terrain_ended $rc
     [ $rc != 4 ] || return 0
     [ $rc = 3 ] || return $rc
-    log "nothing to do: the terrain file is here already, or this server uses none (OPENFSD_VOICE, OPENFSD_TERRAIN)"
+    log "$(tf T_terrain_nothing "OPENFSD_VOICE, OPENFSD_TERRAIN")"
 }
 
 # A packed copy on this machine, for servers that do not reach GitHub: made from this server's own file, or fetched.
@@ -4544,17 +4670,17 @@ fs_terrain_one() {
     case $need in yes | tried) ;; *) return 3 ;; esac # it lacks none, or its openfsdctl does not know of terrain
     if [ "$need" = yes ] && node_ctl "$1" terrain; then return 0; fi
     [ "$1" != "$(fleet_self)" ] || return 3
-    log "giving $1 the terrain file from here"
+    log "$(tf T_terrain_giving "$1")"
     gz=$(terrain_packed) && push_file "$(fleet_field "$1" 2)" "$gz" "$to" 0644 && node_ctl "$1" terrain take "$to" && return 0
-    log "$1 has no terrain file yet, so hills do not block radio there; the next update of the network tries again"
+    log "$(tf T_terrain_not_given "$1")"
     return 3
 }
 # After a change of the network that is finished: not one of its steps, for stopping one of those takes all of it back.
 terrain_nodes() { # NAME...
     [ $# -gt 0 ] || return 0
     steps_reset
-    step_add "See that $(printf '%s\n' "$@" | paste -sd, - | sed 's/,/, /g') $([ $# = 1 ] && echo has its terrain file || echo have their terrain files)" fs_terrain "$@"
-    steps_run "Terrain" "Hills block radio on a server that has it." || true
+    step_add "$(tn T_terrain_step $# "$(printf '%s\n' "$@" | paste -sd, - | sed 's/,/, /g')")" fs_terrain "$@"
+    steps_run "$T_terrain_step_title" "$T_terrain_step_intro" || true
 }
 
 # ----------------------------------------------------------------------------
@@ -4588,23 +4714,27 @@ api_err() { # why the last call did not work, for people
     e=$(jq -r '.err // empty' <<<"$API_BODY" 2>/dev/null)
     case $API_CODE:$e in
     2*) ;;
-    401:*CID*) echo "Wrong CID or password." ;;
-    401:*) echo "You are not signed in any more, so nothing was changed." ;;
-    403:forbidden) echo "This account may not do that${API_CID:+: you are signed in as CID $API_CID$([ -z "$API_RATING" ] || echo " ($(rating_name "$API_RATING"))")}." ;;
-    403:*suspended*) echo "This account is suspended or inactive, so it cannot sign in." ;;
-    403:*"higher than your own"*) echo "Nobody can give a higher rating than their own." ;;
-    403:*"equal or higher"*) echo "Only an administrator can do that to somebody with the same rating or a higher one." ;;
-    400:*"delete yourself"*) echo "Nobody can delete the account they are signed in with." ;;
-    400:*"too long"*) echo "That is too long." ;;
-    400:*"invalid JSON"*) echo "The server cannot use one of these values. Perhaps it is too long." ;;
-    400:*"not allowed"*) echo "The server does not take this value: a ':' or another character in it is not allowed here." ;;
-    404:*allsign*) echo "They are not online any more." ;;
-    404:*) echo "That is not there any more." ;;
-    429:*) echo "Too many attempts. Wait a minute, then try again." ;;
-    503:*) echo "The server is busy, or its database does not answer. Try again in a moment.${e:+ ($e)}" ;;
-    [1-9]*:?*) echo "The server says: $e." ;;
-    [1-9]*) echo "The server answered with an error ($API_CODE). The logs may say more." ;;
-    *) echo "The server does not answer, so nothing was changed." ;;
+    401:*CID*) echo "$T_api_wrong_password" ;;
+    401:*) echo "$T_api_signed_out" ;;
+    403:forbidden)
+        if [ -z "$API_CID" ]; then echo "$T_api_forbidden"
+        elif [ -z "$API_RATING" ]; then echo "$(tf T_api_forbidden_cid "$API_CID")"
+        else echo "$(tf T_api_forbidden_rating "$API_CID" "$(rating_name "$API_RATING")")"; fi
+        ;;
+    403:*suspended*) echo "$T_api_suspended" ;;
+    403:*"higher than your own"*) echo "$T_api_rating_too_high" ;;
+    403:*"equal or higher"*) echo "$T_api_same_rating" ;;
+    400:*"delete yourself"*) echo "$T_api_delete_self" ;;
+    400:*"too long"*) echo "$T_api_too_long" ;;
+    400:*"invalid JSON"*) echo "$T_api_bad_value" ;;
+    400:*"not allowed"*) echo "$T_api_bad_character" ;;
+    404:*allsign*) echo "$T_api_not_online" ;;
+    404:*) echo "$T_api_gone" ;;
+    429:*) echo "$T_api_too_many" ;;
+    503:*) echo "$T_api_busy${e:+ ($e)}" ;;
+    [1-9]*:?*) echo "$(tf T_api_other "$e")" ;;
+    [1-9]*) echo "$(tf T_api_other_code "$API_CODE")" ;;
+    *) echo "$T_api_no_answer" ;;
     esac
 }
 
@@ -4638,7 +4768,7 @@ api() { # METHOD PATH [JSON]: in the console, a sign-in that has expired is aske
     api_call "$@" && return 0
     [ "$API_CODE" = 401 ] && [ "${UI_ACTIVE:-0}" = 1 ] && [ -n "$API_TOKEN" ] || return 1
     api_forget
-    need_api "Your sign-in is not valid any more (it expired, the password was changed, or everyone was signed out)." || { API_CODE=401 API_BODY=''; return 1; }
+    need_api "$T_api_expired" || { API_CODE=401 API_BODY=''; return 1; }
     api_raw "$@"
 }
 
@@ -4671,7 +4801,7 @@ fleet_self() { cat "$ETC/node-name" 2>/dev/null; }
 fleet_write() { # [HIGHEST-MEMBER-NUMBER]: writes stdin (node lines) as the new inventory, newer than every list we have seen
     local serial name s k m nodes gone
     nodes=$(cat)
-    [ -n "$nodes" ] || [ "$(fleet_count)" = 0 ] || { log "the list of servers would be empty: it stays as it is"; return 1; }
+    [ -n "$nodes" ] || [ "$(fleet_count)" = 0 ] || { log "$T_fleet_list_empty"; return 1; }
     serial=$(fleet_serial)
     for k in "${!FACTS[@]}"; do
         case $k in *'|fleet_serial') s=${FACTS[$k]}; ! [ "${s:-0}" -gt "$serial" ] 2>/dev/null || serial=$s ;; esac
@@ -4709,7 +4839,7 @@ fleet_put_list() { # LIST
         mkdir -p "$(dirname "$FLEET")" && (umask 077; printf '%s\n' "$new" >"$FLEET.new") && [ "$(cat "$FLEET.new")" = "$new" ] && mv -f "$FLEET.new" "$FLEET" && return 0
         rm -f "$FLEET.new"
     fi
-    log "the list of servers could not be written: it is as it was before (is the disk full?)"
+    log "$T_fleet_list_unwritten"
     return 1
 }
 
@@ -4777,33 +4907,33 @@ ssh_why() {
     SSH_FIX=''
     case $e in
     *"HOST IDENTIFICATION HAS CHANGED"* | *"Host key verification failed"* | *"Host key for "*" has changed"*)
-        SSH_KIND=changed SSH_SHORT="another machine at its address?"
-        SSH_WHY="The machine at $h is not the one that was there before (its SSH host key is another one). Either it was installed again, or somebody else answers at this address."
-        SSH_FIX="If you installed it again, forget the old key, then try once more:"$'\n'"  ssh-keygen -R $(ssh_known_as "$1")"
+        SSH_KIND=changed SSH_SHORT=$T_fleet_ssh_changed
+        SSH_WHY=$(tf T_fleet_ssh_changed_why "$h")
+        SSH_FIX=$T_fleet_ssh_changed_fix$'\n'"  ssh-keygen -R $(ssh_known_as "$1")"
         ;;
     *"Permission denied ("* | *"Too many authentication failures"* | *"no such identity"*)
-        SSH_KIND=key SSH_SHORT="does not accept our SSH key"
-        SSH_WHY="$h does not accept the SSH key of this machine for the user $user."
+        SSH_KIND=key SSH_SHORT=$T_fleet_ssh_key
+        SSH_WHY=$(tf T_fleet_ssh_key_why "$h" "$user")
         SSH_FIX=$(ssh_key_fix "$1" "$user")
         ;;
     *"a password is required"* | *"a terminal is required"* | *"must have a tty"* | *"not in the sudoers"* | *"not allowed to execute"*)
-        SSH_KIND=sudo SSH_SHORT="sudo wants a password"
-        SSH_WHY="The login on $h works, but $user may use sudo only with a password, and nobody is there to type it."
-        SSH_FIX="Use root@$h instead, or allow it there:"$'\n'"  echo '$user ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/openfsdctl"
+        SSH_KIND=sudo SSH_SHORT=$T_fleet_ssh_sudo
+        SSH_WHY=$(tf T_fleet_ssh_sudo_why "$h" "$user")
+        SSH_FIX=$(tf T_fleet_ssh_sudo_fix "root@$h")$'\n'"  echo '$user ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/openfsdctl"
         ;;
     *"sudo: not found"* | *"sudo: command not found"*)
-        SSH_KIND=sudo SSH_SHORT="sudo is missing there"
-        SSH_WHY="$user is not root on $h, and sudo is not installed there. Use root@$h instead."
+        SSH_KIND=sudo SSH_SHORT=$T_fleet_ssh_no_sudo
+        SSH_WHY=$(tf T_fleet_ssh_no_sudo_why "$user" "$h" "root@$h")
         ;;
-    *"bash: not found"* | *"bash: command not found"*) SSH_KIND=other SSH_SHORT="bash is missing there" SSH_WHY="$h has no bash, which openfsdctl needs there." ;;
-    *"Could not resolve hostname"* | *"ame or service not known"*) SSH_KIND=name SSH_SHORT="address not found" SSH_WHY="There is no machine called $h: check the spelling." ;;
-    *"Connection refused"*) SSH_KIND=away SSH_SHORT="SSH is refused" SSH_WHY="$h is there, but nothing answers to SSH (is sshd running, and is it another port? USER@HOST:PORT)." ;;
-    *"No route to host"* | *"Network is unreachable"*) SSH_KIND=away SSH_SHORT="no answer" SSH_WHY="There is no way to $h from here (no route to it): is it switched on, and is the address right?" ;;
+    *"bash: not found"* | *"bash: command not found"*) SSH_KIND=other SSH_SHORT=$T_fleet_ssh_no_bash SSH_WHY=$(tf T_fleet_ssh_no_bash_why "$h") ;;
+    *"Could not resolve hostname"* | *"ame or service not known"*) SSH_KIND=name SSH_SHORT=$T_fleet_ssh_name SSH_WHY=$(tf T_fleet_ssh_name_why "$h") ;;
+    *"Connection refused"*) SSH_KIND=away SSH_SHORT=$T_fleet_ssh_refused SSH_WHY=$(tf T_fleet_ssh_refused_why "$h") ;;
+    *"No route to host"* | *"Network is unreachable"*) SSH_KIND=away SSH_SHORT=$T_fleet_ssh_away SSH_WHY=$(tf T_fleet_ssh_no_route_why "$h") ;;
     '' | *"timed out"* | *"not responding"* | *"onnection closed"* | *"onnection reset"* | *"roken pipe"*)
-        SSH_KIND=away SSH_SHORT="no answer"
-        SSH_WHY="$h does not answer: it is off, or a firewall between here and there stops SSH."
+        SSH_KIND=away SSH_SHORT=$T_fleet_ssh_away
+        SSH_WHY=$(tf T_fleet_ssh_away_why "$h")
         ;;
-    *"openfsdctl: No such file"* | *"openfsdctl: not found"*) SSH_KIND=other SSH_SHORT="openfsdctl is missing there" SSH_WHY="openfsdctl is not installed on $h any more." ;;
+    *"openfsdctl: No such file"* | *"openfsdctl: not found"*) SSH_KIND=other SSH_SHORT=$T_fleet_ssh_no_ctl SSH_WHY=$(tf T_fleet_ssh_no_ctl_why "$h") ;;
     *)
         SSH_KIND=other SSH_WHY=$(printf '%s\n' "$e" | sed '/^[[:space:]]*$/d' | tail -n 1)
         SSH_SHORT=$SSH_WHY
@@ -4824,12 +4954,12 @@ ssh_key_fix() { # TARGET USER: how its key gets there
     local f home=/home/$2 port=''
     [ "$2" != root ] || home=/root
     if ! f=$(ssh_pubkey); then
-        printf 'This machine has no SSH key yet. Make one, then try again:\n  ssh-keygen -t ed25519\n'
+        printf '%s\n  ssh-keygen -t ed25519\n' "$T_fleet_ssh_key_make"
         return
     fi
     case $1 in *@*:*[0-9]) port=" -p ${1##*:}" ;; esac
-    printf 'With its password once:\n  ssh-copy-id -i %s%s %s\n' "$f" "$port" "$SSH_DEST"
-    printf 'Or add this line to %s/.ssh/authorized_keys there:\n  %s\n' "$home" "$(cat "$f")"
+    printf '%s\n  ssh-copy-id -i %s%s %s\n' "$T_fleet_ssh_key_copy" "$f" "$port" "$SSH_DEST"
+    printf '%s\n  %s\n' "$(tf T_fleet_ssh_key_add "$home/.ssh/authorized_keys")" "$(cat "$f")"
 }
 
 # How this computer logs in at a server: with an address of its own (fleet connect: a name from its SSH settings, say, that
@@ -4850,7 +4980,7 @@ fleet_ssh_here() { # NAME [TARGET]: from now on, on this computer; without TARGE
     [ -n "$old${2:-}" ] || return 0
     { awk -F'\t' -v k="${k:-$1}" 'NF && $1!=k' <<<"$old"; [ -z "${2:-}" ] || printf '%s\t%s\n' "${k:-$1}" "$2"; } >"$FLEET.here.new" && mv -f "$FLEET.here.new" "$FLEET.here" && return 0
     rm -f "$FLEET.here.new"
-    log "the address of $1 could not be written down (is the disk full?)"
+    log "$(tf T_fleet_address_unwritten "$1")"
     return 1
 }
 fs_note_ssh() { fleet_set_field "$1" 2 "$2" && fleet_ssh_here "$1"; } # NAME TARGET
@@ -4863,7 +4993,7 @@ node_ssh() {
     fi
     local t
     t=$(fleet_ssh "$1")
-    [ -n "$t" ] || { log "no SSH address for $1"; return 1; }
+    [ -n "$t" ] || { log "$(tf T_fleet_no_address "$1")"; return 1; }
     ssh_to "$t" "$2"
 }
 
@@ -4872,13 +5002,13 @@ node_ctl() {
     local n=$1 q
     shift
     q=$(printf '%q ' "$@")
-    node_ssh "$n" "OPENFSD_CTL_CALLER=1 $CTL $q"
+    node_ssh "$n" "OPENFSD_CTL_CALLER=1 OPENFSDCTL_LANG=$CTL_LANG $CTL $q"
 }
 target_ctl() { # TARGET ARGS... (a machine not in the inventory yet)
     local t=$1 q
     shift
     q=$(printf '%q ' "$@")
-    ssh_to "$t" "OPENFSD_CTL_CALLER=1 $CTL $q"
+    ssh_to "$t" "OPENFSD_CTL_CALLER=1 OPENFSDCTL_LANG=$CTL_LANG $CTL $q"
 }
 
 # Copy a local file to TARGET as root (PATH there); checks its sha256.
@@ -4888,7 +5018,7 @@ push_file() { # TARGET LOCAL REMOTE MODE
     ssh_args "$1"
     own_group ssh "${SSH_ARGS[@]}" "$SSH_DEST" "$(ssh_sudo "$1")bash -c $(printf '%q' "cat > $3.part && chmod $4 $3.part && mv -f $3.part $3")" <"$2" || return 1
     got=$(ssh_to "$1" "sha256sum $3 | cut -d' ' -f1")
-    [ "$want" = "$got" ] || { log "copy of $2 to $1 is damaged"; return 1; }
+    [ "$want" = "$got" ] || { log "$(tf T_fleet_copy_damaged "$2" "$1")"; return 1; }
 }
 
 self_script() { self_file || { [ -f "$CTL" ] && echo "$CTL"; }; }
@@ -4899,7 +5029,7 @@ push_ctl() {
     me=$(self_script) || return 1
     theirs=$(ssh_to "$t" "sed -n 's/^    CTL_PROTO=\\([0-9]*\\).*/\\1/p' $CTL 2>/dev/null | head -n1")
     if [ -n "$theirs" ] && [ "$theirs" -gt "$CTL_PROTO" ]; then
-        log "$t has a newer openfsdctl (interface $theirs > $CTL_PROTO): update this one first"
+        log "$(tf T_fleet_ctl_newer "$t" "$theirs" "$CTL_PROTO")"
         return 1
     fi
     [ "$theirs" = "$CTL_PROTO" ] && [ -z "${FORCE_PUSH:-}" ] && return 0
@@ -4928,15 +5058,15 @@ bundle_make() { # OUT (bundle_for runs it as root on its own: it may use only th
 cmd_bundle() { # [FILE]
     local a out=''
     for a in "$@"; do
-        case $a in -*) bad_use "unknown option: $a" ;; esac
-        [ -z "$out" ] || bad_use "one FILE, please"
+        case $a in -*) bad_use "$(tf T_fleet_bundle_bad_option "$a")" ;; esac
+        [ -z "$out" ] || bad_use "$T_fleet_bundle_one_file"
         out=$a
     done
     out=${out:-/tmp/openfsd-$(bin_version)-linux-$ARCH.tar.gz}
-    [ -d "$(dirname -- "$out")" ] || wrong "there is no folder $(dirname -- "$out")"
-    [ ! -d "$out" ] || wrong "$out is a folder; give the name of a file"
-    bundle_make "$out" || die "$out could not be written: is the disk full?"
-    log "to install it on another machine, copy the file there and run: tar -xzf $(basename -- "$out") && sudo bash openfsd/install.sh install --bundle $(basename -- "$out")"
+    [ -d "$(dirname -- "$out")" ] || wrong "$(tf T_fleet_bundle_no_folder "$(dirname -- "$out")")"
+    [ ! -d "$out" ] || wrong "$(tf T_fleet_bundle_is_folder "$out")"
+    bundle_make "$out" || die "$(tf T_fleet_bundle_unwritten "$out")"
+    log "$(tf T_fleet_bundle_made "tar -xzf $(basename -- "$out") && sudo bash openfsd/install.sh install --bundle $(basename -- "$out")")"
 }
 
 # bundle_for VERSION ARCH: a bundle to give a node (prints its path). A
@@ -4962,7 +5092,7 @@ bundle_for() {
             mv "$cdir/$ver/part" "$cdir/$ver/openfsd-linux-$tarch.tar.gz" && { printf '%s\n' "$cdir/$ver/openfsd-linux-$tarch.tar.gz"; return 0; }
         rm -f "$cdir/$ver/part"
     done
-    log "no openfsd $ver for $tarch: it is no release, and no server of that kind runs it"
+    log "$(tf T_fleet_bundle_none "$ver" "$tarch")"
     return 1
 }
 
@@ -5031,7 +5161,7 @@ fleet_heard() {
     return $new
 }
 fleet_refresh() { # [NAME...]
-    local n i=0
+    local n i=0 R
     fleet_ask "$@"
     [ $# -gt 0 ] || FACTS=()
     while :; do
@@ -5039,7 +5169,10 @@ fleet_refresh() { # [NAME...]
         [ "$ASK_OPEN" -gt 0 ] || return 0
         if [ "${UI_ACTIVE:-0}" = 1 ]; then
             i=$((i + 1))
-            UI_BODY=("" "  $C_ACC${G_SPIN[i % ${#G_SPIN[@]}]}$C_0 Asking the servers how they are$G_ELL") UI_HINT="waiting for $(printf '%s, ' "${!ASK_PID[@]}" | sed 's/, $//')"
+            tf_ T_fleet_asking "$G_ELL"
+            UI_BODY=("" "  $C_ACC${G_SPIN[i % ${#G_SPIN[@]}]}$C_0 $R")
+            tf_ T_fleet_asking_hint "$(printf '%s, ' "${!ASK_PID[@]}" | sed 's/, $//')"
+            UI_HINT=$R
             ui_draw
             ui_key 0.12 || true
         else
@@ -5080,7 +5213,7 @@ declare -A TF 2>/dev/null
 machine_mark() { printf '%s/%s/%s' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" "$(hostname 2>/dev/null)" "$(primary_ip)"; }
 target_ask() { # TARGET: the lines for facts_target
     local me
-    me=$(self_script) || { log "openfsdctl cannot find its own file"; return 1; }
+    me=$(self_script) || { log "$T_fleet_no_script"; return 1; }
     {
         cat "$me"
         printf '\nOPENFSD_NO_IP_LOOKUP=%q\n' "${OPENFSD_NO_IP_LOOKUP:-}"
@@ -5097,7 +5230,7 @@ facts_target() { # < facts
 }
 
 # May the machine in TF join as NAME with ROLE? VET_NO: why not. VET_ASK: what to ask first, because something is there.
-v_node() { case $1 in "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) echo "a short name of letters, digits, dots and dashes"; return 1 ;; esac; [ ${#1} -le 40 ] || { echo "40 characters at most"; return 1; }; }
+v_node() { case $1 in "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) echo "$T_fleet_name_takes"; return 1 ;; esac; [ ${#1} -le 40 ] || { echo "$T_fleet_name_takes_length"; return 2; }; } # status 2: too long
 group_ours() { # is the machine in TF a member of our own group? Its name does not say it: two networks can have the same one
     local mine p
     mine=$( (fleet_nodes | awk -F'\t' '$11!="-"{print $11}'; ! in_cluster || env_or OPENFSD_CLUSTER_PEERS "" | tr ',' '\n' | sed 's/^[^#]*#//;s,/.*,,') | grep .)
@@ -5109,18 +5242,21 @@ group_ours() { # is the machine in TF a member of our own group? Its name does n
 fleet_vet() { # NAME ROLE
     local n k=${TF[v2_key]:-} v why
     VET_NO='' VET_ASK='' VET_GHOST=''
-    if ! why=$(v_node "$1"); then VET_NO="\"$1\" cannot be its name: it takes $why."
-    elif [ "${TF[systemd]:-0}" != 1 ]; then VET_NO="That machine (${TF[os]:-unknown system}) has no systemd, which starts openfsd: it takes an ordinary Linux such as Debian, Ubuntu or Fedora."
-    elif installed && [ "${TF[mark]:-}" = "$(machine_mark)" ]; then VET_NO="That is this server itself. Another machine is needed."
+    v_node "$1" >/dev/null
+    why=$?
+    if [ $why = 1 ]; then VET_NO=$(tf T_fleet_vet_name "$1")
+    elif [ $why = 2 ]; then VET_NO=$(tf T_fleet_vet_name_length "$1")
+    elif [ "${TF[systemd]:-0}" != 1 ]; then if [ -n "${TF[os]:-}" ]; then VET_NO=$(tf T_fleet_vet_system "${TF[os]}"); else VET_NO=$T_fleet_vet_system_unknown; fi
+    elif installed && [ "${TF[mark]:-}" = "$(machine_mark)" ]; then VET_NO=$T_fleet_vet_self
     elif [ -n "$k" ] && n=$(fleet_nodes | awk -F'\t' -v k="$k" '$10==k{print $1}') && [ -n "$n" ]; then
-        VET_NO="That machine is in the network already: it is $n. Its address, name and region are changed with: openfsdctl fleet edit $n. To give it another role, take it out first: openfsdctl fleet remove $n"
-    elif [ -n "$(fleet_field "$1" 1)" ]; then VET_NO="There is a server called $1 in the network already ($(fleet_field "$1" 2)). Give this one another name."
+        VET_NO=$(tf T_fleet_vet_member "$n" "$n" "$n")
+    elif [ -n "$(fleet_field "$1" 1)" ]; then VET_NO=$(tf T_fleet_vet_name_taken "$1" "$(fleet_field "$1" 2)")
     fi
     [ -z "$VET_NO" ] || return 1
     [ "${TF[installed]:-0}" = 1 ] || return 0
     v=$(fleet_version)
     if ver_is_release "$v" && ver_is_release "${TF[version]:-}" && ver_lt "$v" "${TF[version]}"; then
-        VET_NO="openfsd ${TF[version]} is installed there, which is newer than $v here. Update the network first (openfsdctl fleet update), or take openfsd off that machine (openfsdctl uninstall)."
+        VET_NO=$(tf T_fleet_vet_newer "${TF[version]}" "$v")
         return 1
     fi
     if [ "${TF[active]:-}" = active ]; then
@@ -5129,13 +5265,20 @@ fleet_vet() { # NAME ROLE
             # an addition that did not finish: it has the network's own data
             case $2 in voter | witness | spare) return 0 ;; esac
             VET_GHOST=$(tr ',' '\n' <<<"${TF[cluster_members]:-}" | awk -F= -v i="${TF[cluster_node]:-}" '$1==i{print $2}')
-            VET_ASK="openfsd runs there already, as a member of the core of this network: adding it as one did not finish. It is taken out of the core first."
+            VET_ASK=$T_fleet_vet_unfinished
             return 0
         fi
-        VET_ASK="openfsd runs there already, $(case ${k:+group}${TF[role]:-all} in group*) echo "as a member of the group \"$k\"" ;; edge | relay) echo "as the ${TF[role]} of a network" ;; *) echo "as a server of its own" ;; esac)$([ "${TF[fsd_clients]:-0}" = 0 ] || echo " with ${TF[fsd_clients]} clients online")."
-    elif [ "${TF[own_data]:-}" = 1 ] && [ "${TF[role]:-all}" = all ]; then VET_ASK="There is an openfsd there already that is stopped, with accounts of its own."
+        v=${TF[fsd_clients]:-0}
+        case ${k:+group}${TF[role]:-all} in
+        group*) if [ "$v" = 0 ]; then VET_ASK=$(tf T_fleet_vet_runs_group "$k"); else VET_ASK=$(tn T_fleet_vet_runs_group_clients "$v" "$k" "$v"); fi ;;
+        edge) if [ "$v" = 0 ]; then VET_ASK=$T_fleet_vet_runs_edge; else VET_ASK=$(tn T_fleet_vet_runs_edge_clients "$v" "$v"); fi ;;
+        relay) if [ "$v" = 0 ]; then VET_ASK=$T_fleet_vet_runs_relay; else VET_ASK=$(tn T_fleet_vet_runs_relay_clients "$v" "$v"); fi ;;
+        *) if [ "$v" = 0 ]; then VET_ASK=$T_fleet_vet_runs_own; else VET_ASK=$(tn T_fleet_vet_runs_own_clients "$v" "$v"); fi ;;
+        esac
+    elif [ "${TF[own_data]:-}" = 1 ] && [ "${TF[role]:-all}" = all ]; then VET_ASK=$T_fleet_vet_stopped
     fi
-    [ -z "$VET_ASK" ] || VET_ASK+=" In this network it uses the accounts of this network: its own accounts and settings are out of use then (the files stay there)$([ "${TF[active]:-}" != active ] || [ "${TF[fsd_clients]:-0}" = 0 ] || echo ", and the clients are disconnected")."
+    [ -n "$VET_ASK" ] || return 0
+    if [ "${TF[active]:-}" != active ] || [ "${TF[fsd_clients]:-0}" = 0 ]; then VET_ASK+=" $T_fleet_vet_takes"; else VET_ASK+=" $T_fleet_vet_takes_clients"; fi
 }
 
 fleet_cores() { fleet_nodes | awk -F'\t' '$3=="all"||$3=="core"{print $1}'; }
@@ -5222,9 +5365,9 @@ fleet_push() {
         elif [ -n "$s" ]; then FACTS["$n|fleet_serial"]=$s FACTS["$n|fleet_sum"]=$(sed -n 's/^fleet_sum=//p' "$RUN/got.$n"); fi
         rm -f "$RUN/got.$n"
     done
-    [ -z "$newer" ] || { log "the list on ${newer#, } is newer than the one here, so this one was not taken there. To get the newest one: openfsdctl fleet sync"; return 1; }
+    [ -z "$newer" ] || { log "$(tf T_fleet_list_newer_there "${newer#, }")"; return 1; }
     [ ${#pids[@]} = 0 ] && return 0
-    log "no answer from $(printf '%s, ' "${pids[@]}" | sed 's/, $//'): the list there is updated by the next 'openfsdctl fleet sync', when it is back"
+    log "$(tn T_fleet_list_not_sent ${#pids[@]} "$(printf '%s, ' "${pids[@]}" | sed 's/, $//')")"
     return 3
 }
 cmd_fleet_receive() { # stdin: an inventory; kept when its serial is higher. Says which one is here now
@@ -5247,7 +5390,7 @@ fleet_adopt() {
     done
     [ ${#SYNC_CLASH[@]} = 0 ] || return 1
     [ -n "$best" ] || return 0
-    fleet_take "$best" && log "took over the newer list of servers from $best"
+    fleet_take "$best" && log "$(tf T_fleet_list_taken "$best")"
 }
 fleet_take() { # NAME: its list becomes ours
     run_dir
@@ -5258,25 +5401,37 @@ fleet_take() { # NAME: its list becomes ours
 }
 # What the lists of two servers do not agree on, one line each ("here": the list on this machine).
 fleet_differences() { # NAME NAME
-    local n i=0
+    local n i=0 what ours theirs
+    # the columns 3 to 10 of the list
+    local -a texts=(T_fleet_differs_ssh T_fleet_differs_role T_fleet_differs_host T_fleet_differs_number T_fleet_differs_region T_fleet_differs_member T_fleet_differs_kind T_fleet_differs_cluster)
+    [ "$1" != here ] || texts=(T_fleet_differs_here_ssh T_fleet_differs_here_role T_fleet_differs_here_host T_fleet_differs_here_number T_fleet_differs_here_region T_fleet_differs_here_member T_fleet_differs_here_kind T_fleet_differs_here_cluster)
     run_dir
     for n in "$1" "$2"; do
         i=$((i + 1))
         if [ "$n" = here ]; then cat "$FLEET"; else SSH_QUICK=1 node_ssh "$n" "cat $ETC/fleet.conf" </dev/null 2>/dev/null; fi | grep '^node' >"$RUN/list.$i"
     done
-    awk -F'\t' -v a="$1" -v b="$2" '
-        BEGIN{split("name,SSH address,role,address,number,region,member,member kind,cluster address,key,cluster key", what, ","); if(a=="here")a="this machine"; if(b=="here")b="this machine"}
+    awk -F'\t' '
         NR==FNR{one[$2]=$0; next}
-        {if(!($2 in one)){print $2 " is only in the list of " b; next}
-         split(one[$2], o, "\t"); for(i=3;i<=NF;i++) if(o[i]!=$i && i<11) print $2 ": " what[i-1] " " o[i] " in the list of " a ", " $i " in that of " b; delete one[$2]}
-        END{for(n in one) print n " is only in the list of " a}' "$RUN/list.1" "$RUN/list.2"
+        {if(!($2 in one)){print "second\t" $2; next}
+         split(one[$2], o, "\t"); for(i=3;i<=NF;i++) if(o[i]!=$i && i<11) print i "\t" $2 "\t" o[i] "\t" $i; delete one[$2]}
+        END{for(n in one) print "first\t" n}' "$RUN/list.1" "$RUN/list.2" |
+        while IFS=$'\t' read -r what n ours theirs; do
+            case $what:$1 in
+            second:*) tf T_fleet_differs_only "$n" "$2" ;;
+            first:here) tf T_fleet_differs_here_only "$n" ;;
+            first:*) tf T_fleet_differs_only "$n" "$1" ;;
+            *:here) tf "${texts[what - 3]}" "$n" "$ours" "$theirs" "$2" ;;
+            *) tf "${texts[what - 3]}" "$n" "$ours" "$1" "$theirs" "$2" ;;
+            esac
+            echo
+        done
 }
 # Before the list is changed: is it the newest one?
 fleet_newest() {
     local n
     fleet_refresh
     if ! fleet_adopt; then
-        log "${SYNC_CLASH[0]/#here/this machine} and ${SYNC_CLASH[1]} have different lists of the servers: two people changed it at the same time. Decide first which one is right: openfsdctl fleet sync"
+        if [ "${SYNC_CLASH[0]}" = here ]; then log "$(tf T_fleet_list_clash_here "${SYNC_CLASH[1]}")"; else log "$(tf T_fleet_list_clash "${SYNC_CLASH[@]}")"; fi
         return 1
     fi
     for n in $(fleet_names); do [ -n "$(fleet_fact "$n" seen)$(fleet_fact "$n" unreachable)" ] || fleet_refresh "$n"; done # new to us
@@ -5306,26 +5461,26 @@ fs_mend() { # NAME
     role=$(fleet_field "$n" 3)
     case $role in
     all | core)
-        cur=$(node_ctl "$n" get OPENFSD_EDGE_KEYS) || { log "the settings of $n cannot be read"; return 1; }
+        cur=$(node_ctl "$n" get OPENFSD_EDGE_KEYS) || { log "$(tf T_fleet_settings_unread "$n")"; return 1; }
         want=$cur
         [ "$cur" = any ] || {
             for k in $(fleet_edge_keys | tr ',' ' '); do want=$(list_add "$want" "$k"); done
             for k in $(awk -F'\t' '$1=="gone"{print $2}' "$FLEET" | tr ',' ' '); do want=$(list_del "$want" "$k"); done
         }
-        [ "$want" = "$cur" ] || { echo "$n: it accepts the keys of all edges now, and of no other"; set+=(OPENFSD_EDGE_KEYS="$want"); }
+        [ "$want" = "$cur" ] || { echo "$(tf T_fleet_mend_keys "$n")"; set+=(OPENFSD_EDGE_KEYS="$want"); }
         ;;
     edge | relay)
-        cur=$(node_ctl "$n" get OPENFSD_CORE) || { log "the settings of $n cannot be read"; return 1; }
+        cur=$(node_ctl "$n" get OPENFSD_CORE) || { log "$(tf T_fleet_settings_unread "$n")"; return 1; }
         want=$(fleet_core_links)
-        [ "$(same_list "$cur")" = "$(same_list "$want")" ] || { echo "$n: it knows every core server now"; set+=(OPENFSD_CORE="$want"); }
+        [ "$(same_list "$cur")" = "$(same_list "$want")" ] || { echo "$(tf T_fleet_mend_core "$n")"; set+=(OPENFSD_CORE="$want"); }
         ;;
     esac
     if [ -n "$(fleet_field "$n" 7)" ]; then
-        cur=$(node_ctl "$n" get OPENFSD_CLUSTER_PEERS) || { log "the settings of $n cannot be read"; return 1; }
+        cur=$(node_ctl "$n" get OPENFSD_CLUSTER_PEERS) || { log "$(tf T_fleet_settings_unread "$n")"; return 1; }
         want=$(fleet_peers)
         # the group keeps its members itself: this is for the next start. Not from a list that has gaps
         case $want in *@-* | *'#-'* | "") want=$cur ;; esac
-        [ "$(same_list "$cur")" = "$(same_list "$want")" ] || { echo "$n: it knows every member of the group now"; node_ctl "$n" set --no-restart OPENFSD_CLUSTER_PEERS="$want" || return 1; }
+        [ "$(same_list "$cur")" = "$(same_list "$want")" ] || { echo "$(tf T_fleet_mend_members "$n")"; node_ctl "$n" set --no-restart OPENFSD_CLUSTER_PEERS="$want" || return 1; }
     fi
     [ ${#set[@]} = 0 ] || { node_ctl "$n" set "${set[@]}"; return; }
     return 3
@@ -5339,7 +5494,7 @@ fleet_sync() {
     run_dir
     fleet_refresh
     if [ -n "${1:-}" ]; then
-        { [ "$1" = here ] || fleet_take "$1"; } && fleet_nodes >"$RUN/keep" && fleet_write <"$RUN/keep" || { log "cannot read the list on $1"; return 1; }
+        { [ "$1" = here ] || fleet_take "$1"; } && fleet_nodes >"$RUN/keep" && fleet_write <"$RUN/keep" || { log "$(tf T_fleet_list_unread "$1")"; return 1; }
     else fleet_adopt || return 2; fi
     for n in $(fleet_names); do [ -n "$(fleet_fact "$n" seen)$(fleet_fact "$n" unreachable)" ] || fleet_refresh "$n"; done
     rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
@@ -5347,27 +5502,27 @@ fleet_sync() {
     # the group is in the list: what was kept to undo it would only undo later settings
     ! fleet_has_cluster || ! installed || ! as_root test -e "$ENVF.before-group" || group_forget
     steps_reset
-    S_AFTER="now_ 'Not every server is up to date yet. Do the same again for the rest: openfsdctl fleet sync'"
+    S_AFTER="now_ $(printf '%q' "$T_fleet_sync_stopped")"
     while IFS=$'\t' read -r num n other; do
         i=$((i + 1))
-        step_add "Give $n an edge number of its own ($other has $num too)" fs_roll "$n" fs_renumber "$n" "$(next_edge_id $i)"
+        step_add "$(tf T_fleet_step_number "$n" "$other" "$num")" fs_roll "$n" fs_renumber "$n" "$(next_edge_id $i)"
     done < <(fleet_clashes)
     while read -r n num other; do
-        [ "$other" = true ] || step_add "Take member $n ($num) out of the core: it is not in the list" fs_ghost_drop "$num" "$num"
+        [ "$other" = true ] || step_add "$(tf T_fleet_step_ghost "$n" "$num")" fs_ghost_drop "$num" "$num"
     done < <(fleet_ghosts)
-    for n in $(fleet_names); do step_add "Bring $n up to date" fs_mend "$n"; done
-    step_add "Copy the list to every server" fleet_push
-    steps_run "Sync the servers" "Every server gets the same list, and what it missed while it was off. One that needs new keys or addresses restarts; its clients resume." || return 1
+    for n in $(fleet_names); do step_add "$(tf T_fleet_step_mend "$n")" fs_mend "$n"; done
+    step_add "$T_fleet_step_copy_list" fleet_push
+    steps_run "$T_fleet_sync_title" "$T_fleet_sync_intro" || return 1
     fleet_refresh
     ROLL_SAID=''
     for n in $(fleet_names); do
         fleet_state "$n"
-        [ "$(fleet_fact "$n" unreachable)" = 1 ] || case $NS_KIND in ok | '') ;; *) ROLL_SAID+=" $n is not well: ${NS_WHY:-$NS_WORD}" ;; esac
+        [ "$(fleet_fact "$n" unreachable)" = 1 ] || case $NS_KIND in ok | '') ;; *) ROLL_SAID+=" $(tf T_fleet_sync_unwell "$n" "${NS_WHY:-$NS_WORD}")"; ROLL_SAID=${ROLL_SAID%.}. ;; esac
     done
     while read -r n num other; do ROLL_SAID+=" $(ghost_text "$n" "$num" "$other")"; done < <(fleet_ghosts)
-    [ -z "$ROLL_SAID" ] || { ROLL_SAID="All servers that answer have the same list, but:$ROLL_SAID"; return 1; }
-    ROLL_SAID="All servers have the same list and know each other."
-    [ ! -s "$RUN/left" ] || { ROLL_SAID="Done, but $(roll_names left) did not answer: sync again when it is back."; return 1; }
+    [ -z "$ROLL_SAID" ] || { ROLL_SAID=$(tf T_fleet_sync_but "${ROLL_SAID# }"); return 1; }
+    ROLL_SAID=$T_fleet_sync_done
+    [ ! -s "$RUN/left" ] || { n=$(roll_names left) ROLL_SAID=$(tn T_fleet_sync_left "$(names_count "$n")" "$n"); return 1; }
 }
 
 # The local node in the inventory (first use of the fleet on a server). The others are told how to log in here; its page on
@@ -5379,7 +5534,7 @@ fleet_ensure_self() { # [SSH_TARGET_FOR_OTHERS]
     [ -n "$me" ] && [ -n "$(fleet_field "$me" 1)" ] && return 0
     me=${me:-$(hostname -s)}
     v_node "$me" >/dev/null || me=$(printf '%s' "$me" | tr -c 'A-Za-z0-9.-' - | cut -c1-40)
-    [ -n "$t" ] || { t=root@$(primary_ip); log "this server is in the list as $me, $t: that is how the others and your own computer log in here. To change it: openfsdctl fleet edit $me --ssh USER@HOST"; }
+    [ -n "$t" ] || { t=root@$(primary_ip); log "$(tf T_fleet_self_listed "$me" "$t" "$me")"; }
     printf '%s\n' "$me" | as_root tee "$ETC/node-name" >/dev/null
     role=$(node_role)
     cnode=$(env_or OPENFSD_CLUSTER_NODE_ID "")
@@ -5398,7 +5553,7 @@ fleet_ensure_self() { # [SSH_TARGET_FOR_OTHERS]
 # Log in to TARGET as root; when that does not work, say why and what to do.
 fs_connect() { # TARGET
     local e
-    e=$(mktemp) || { log "cannot write to /tmp"; return 1; }
+    e=$(mktemp) || { log "$T_fleet_no_tmp"; return 1; }
     if ssh_root "$1" "$e"; then rm -f "$e"; return 0; fi
     rm -f "$e"
     log "$SSH_WHY"
@@ -5412,9 +5567,9 @@ ssh_root() { # TARGET FILE-FOR-WHAT-SSH-SAYS: are we root there, and is an answe
     [ "$out" != 0 ] || return 0
     ssh_why "$1" "$(cat "$2")"
     case $'\n'"$out"$'\n' in *$'\n0\n'*)
-        SSH_KIND=noise SSH_SHORT="its shell prints text"
-        SSH_WHY="The login on ${SSH_DEST#*@} works, but the shell there prints text of its own first (\"$(grep . <<<"$out" | head -n 1 | cut -c1-40)\"). It would get into every answer and every file, so nothing was changed there."
-        SSH_FIX="Let it print only for people. In ~/.bashrc there (or /etc/bash.bashrc), above what prints:"$'\n'"  [ -t 1 ] || return"
+        SSH_KIND=noise SSH_SHORT=$T_fleet_ssh_noise
+        SSH_WHY=$(tf T_fleet_ssh_noise_why "${SSH_DEST#*@}" "$(grep . <<<"$out" | head -n 1 | cut -c1-40)")
+        SSH_FIX=$T_fleet_ssh_noise_fix$'\n'"  [ -t 1 ] || return"
         ;;
     esac
     return 1
@@ -5425,7 +5580,7 @@ fs_install() { # TARGET NAME
     a=$(ssh_to "$t" "uname -m")
     case $a in x86_64 | amd64) a=x86_64 ;; aarch64 | arm64) a=aarch64 ;; esac
     v=$(fleet_version)
-    [ -n "$v" ] || { log "no server of the network says which version it runs"; return 1; }
+    [ -n "$v" ] || { log "$T_fleet_version_unknown"; return 1; }
     b=$(bundle_for "$v" "$a") || return 1
     ssh_to "$t" "install -d -m 0755 $CACHE" && push_file "$t" "$b" "$there" 0644 || return 1
     fs_aside "$t" "$n" || return 1
@@ -5438,7 +5593,7 @@ fs_install() { # TARGET NAME
 # shellcheck disable=SC2016 # for the other machine
 fs_aside() { # TARGET NAME
     ssh_to "$1" "ETC=$ETC DATA=$DATA; $(declare -f aside_sh); aside_sh" >"$RUN/$2.aside" && : >"$RUN/$2.installed" && return 0
-    log "what is on $2 now could not be kept (is the disk full?), so nothing was changed there"
+    log "$(tf T_fleet_aside_failed "$2")"
     return 1
 }
 aside_sh() { # runs there; says the folder, or nothing on a machine without openfsd
@@ -5479,21 +5634,21 @@ fs_uninstall() { # TARGET NAME: openfsd there is what it was before
     local d ran
     [ -e "$RUN/$2.installed" ] || return 0
     d=$(cat "$RUN/$2.aside" 2>/dev/null)
-    if [ -z "$d" ]; then target_ctl "$1" stop-disable && now_ "openfsd is stopped on $2."; return; fi
+    if [ -z "$d" ]; then target_ctl "$1" stop-disable && now_ "$(tf T_fleet_release_stopped "$2")"; return; fi
     if ran=$(ssh_to "$1" "ETC=$ETC DATA=$DATA; $(declare -f aside_back_sh); aside_back_sh $d"); then
         if [ "$ran" != ran ]; then
-            target_ctl "$1" stop-disable && ssh_to "$1" "rm -rf $d" && now_ "openfsd on $2 is stopped, with its old settings, as it was before." && return
-            now_ "The old settings are back on $2, but openfsd could not be stopped there. See there: sudo openfsdctl status"
+            target_ctl "$1" stop-disable && ssh_to "$1" "rm -rf $d" && now_ "$(tf T_fleet_release_as_before "$2")" && return
+            now_ "$(tf T_fleet_release_not_stopped "$2")"
             return 1
         fi
         ssh_to "$1" "systemctl enable -q openfsd; systemctl is-active -q openfsd" || target_ctl "$1" restart >/dev/null
         ran=$?
         ssh_to "$1" "rm -rf $d" || ran=1
-        [ $ran != 0 ] || { now_ "The server that ran on $2 before runs again with its old settings and data."; return 0; }
-        now_ "The old settings and data are back on $2, but openfsd does not run there as before. See there: sudo openfsdctl status"
+        [ $ran != 0 ] || { now_ "$(tf T_fleet_release_runs "$2")"; return 0; }
+        now_ "$(tf T_fleet_release_not_running "$2")"
         return 1
     fi
-    now_ "openfsd on $2 is not as before: its old settings are in $d there."
+    now_ "$(tf T_fleet_release_failed "$2" "$d")"
     return 1
 }
 fs_key() { target_ctl "$1" key >"$RUN/$2.v2key" && [ -s "$RUN/$2.v2key" ]; }
@@ -5510,24 +5665,24 @@ fleet_add_ask() { # ROLE: what adding it means for the people online, when a ser
     FLEET_ASK=''
     case $1 in edge | relay) ;; *) return 0 ;; esac
     for n in $(fleet_members); do [ "$(fleet_fact "$n" unreachable)" != 1 ] && [ "$(fleet_fact "$n" healthy)" != 0 ] || off+=", $n"; done
-    [ -z "$off" ] || FLEET_ASK="The core is not complete: ${off#, } $(case ${off#, } in *,*) echo "are not well" ;; *) echo "is not well" ;; esac) now. Its servers restart to let the new one in, and nobody can log in for those seconds."
+    [ -z "$off" ] || FLEET_ASK=$(tn T_fleet_add_ask "$(names_count "${off#, }")" "${off#, }")
 }
 fs_cores_accept() { # KEY. CORE_FORCE=1: also while a server of the core is off (fleet_add_ask)
     local n got=''
     for n in $(fleet_cores); do
-        node_there "$n" || { fs_left_out "$n" "It gets the key from the next 'openfsdctl fleet sync', when it is back"; continue; }
-        log "core $n: accepting the new key"
+        node_there "$n" || { fs_left_out "$n" "$T_fleet_left_key"; continue; }
+        log "$(tf T_fleet_key_accepts "$n")"
         node_ctl "$n" list-add OPENFSD_EDGE_KEYS "$1" ${CORE_FORCE:+--force} || return 1
         got=1
     done
-    [ -n "$got" ] || { log "no core server answers"; return 1; }
+    [ -n "$got" ] || { log "$T_fleet_core_away"; return 1; }
 }
 fs_cores_forget() { # KEY [now]: from the next restart of the core on. now: they restart, one at a time, when all of them are there
     local n now=${2:-}
     for n in $(fleet_members); do node_there "$n" || now=''; done
     [ -n "$now" ] || : >"$RUN/key-open"
     for n in $(fleet_cores); do
-        node_there "$n" || { fs_left_out "$n" "It accepts the key until the next 'openfsdctl fleet sync', when it is back"; continue; }
+        node_there "$n" || { fs_left_out "$n" "$T_fleet_left_old_key"; continue; }
         if [ -n "$now" ]; then node_ctl "$n" list-del OPENFSD_EDGE_KEYS "$1"; else node_ctl "$n" list-del OPENFSD_EDGE_KEYS "$1" --no-restart; fi || return 1
     done
 }
@@ -5554,7 +5709,7 @@ shared_from() {
         *) setting_shared "$k" || continue; v=$(kv_get "$RUN/env.network" "$k") ;;
         esac
         [ "$v" != "$(kv_get "$RUN/env.new" "$k")" ] || continue
-        if is_secret "$k" "$v" && ! takes_stdin "$2" /; then log "$k is not copied: it is a secret, and the older openfsdctl there would show it to everybody on that machine"; echo "${k#OPENFSD_}" >>"$RUN/unsent"; continue; fi
+        if is_secret "$k" "$v" && ! takes_stdin "$2" /; then log "$(tf T_fleet_secret_not_copied "$k")"; echo "${k#OPENFSD_}" >>"$RUN/unsent"; continue; fi
         SHARED+=("$k=$v")
     done < <(catalog)
     return 0
@@ -5580,7 +5735,7 @@ set_through() {
         return
     fi
     for kv in "${pairs[@]}"; do
-        ! is_secret "${kv%%=*}" "${kv#*=}" || { log "${kv%%=*} is a secret, and the older openfsdctl on $n would show it to everybody on that machine: update $n first (openfsdctl fleet update)"; return 1; }
+        ! is_secret "${kv%%=*}" "${kv#*=}" || { log "$(tf T_fleet_secret_refused "${kv%%=*}" "$n" "$n")"; return 1; }
     done
     target_ctl "$t" set "${opts[@]}" "${pairs[@]}"
 }
@@ -5606,7 +5761,7 @@ target_set() {
 # target_runs TARGET NAME: 0 healthy, 2 not yet (TARGET_HEALTH), 1 it does not start: says the server's own reason
 target_runs() {
     TARGET_HEALTH=$(target_ctl "$1" health 2>/dev/null </dev/null) && return 0
-    case $TARGET_HEALTH in "it does not start"*) log "openfsd does not start on $2${TARGET_HEALTH#it does not start}"; return 1 ;; esac
+    case $TARGET_HEALTH in "it does not start"*) log "$(tf T_fleet_no_start "$2" "${TARGET_HEALTH#it does not start: }")"; return 1 ;; esac
     return 2
 }
 target_wait() { # TARGET NAME: until it is healthy, 20 s at most
@@ -5616,14 +5771,14 @@ target_wait() { # TARGET NAME: until it is healthy, 20 s at most
         [ $? = 2 ] || return 1
         sleep 1
     done
-    log "$2 is not healthy: $TARGET_HEALTH"
+    log "$(tf T_fleet_not_healthy "$2" "$TARGET_HEALTH")"
     return 1
 }
 fs_start_edge() { # TARGET ROLE EDGE_ID REGION HOST NAME
     local links i port
     links=$(fleet_core_links)
-    [ -n "$links" ] || { log "no core join link known"; return 1; }
-    shared_from "$(member_to_ask || fleet_cores | head -n1)" "$1" || { log "the settings of the core cannot be read"; return 1; }
+    [ -n "$links" ] || { log "$T_fleet_no_link"; return 1; }
+    shared_from "$(member_to_ask || fleet_cores | head -n1)" "$1" || { log "$T_fleet_core_unread"; return 1; }
     # the empty ones: settings of what it may have been before
     target_set "$1" "$6" OPENFSD_ROLE="$2" OPENFSD_CORE="$links" OPENFSD_EDGE_ID="$3" OPENFSD_REGION="$4" \
         OPENFSD_V2_PUBLIC_HOST="$5" OPENFSD_CLUSTER_ID= OPENFSD_CLUSTER_NODE_ID= \
@@ -5631,24 +5786,24 @@ fs_start_edge() { # TARGET ROLE EDGE_ID REGION HOST NAME
     for ((i = 0; i < ${EDGE_WAIT:-25}; i++)); do
         target_runs "$1" "$6" && return 0
         [ $? = 2 ] || return 1
-        [ $i != 3 ] || log "waiting until the core knows it"
+        [ $i != 3 ] || log "$T_fleet_edge_waits"
         sleep 1
     done
     links=$(tr ',' '\n' <<<"$links" | sed 's|^openfsd://||;s|#.*||' | paste -sd, - | sed 's/,/, /g') port=${links##*:}
-    log "$6 runs, but it is not part of the network after ${EDGE_WAIT:-25} s ($TARGET_HEALTH). It has to reach the core at $links with UDP."
-    log "Open UDP port $port on $(fleet_cores | paste -sd, - | sed 's/,/, /g'): in its firewall, and in that of its hosting provider. If $6 cannot reach that address at all, give the core another one: openfsdctl fleet edit $(fleet_cores | head -n1) --host ADDRESS"
+    log "$(tf T_fleet_edge_outside "$6" "${EDGE_WAIT:-25}" "$TARGET_HEALTH" "$links")"
+    log "$(tf T_fleet_edge_port "$port" "$(fleet_cores | paste -sd, - | sed 's/,/, /g')" "$6" "$(fleet_cores | head -n1)")"
     return 1
 }
 
 # Restart the edges and relays one at a time with new core links.
-edges_wait() { [ -z "$(fleet_edges)" ] || printf ' (they restart, one at a time)'; }
-edges_text() { [ -z "$(fleet_edges)" ] || printf ' The edges and relays restart too, one at a time, to learn which core servers there are; clients resume.'; }
+edges_pick() { if [ -z "$(fleet_edges)" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; } # TEXT TEXT-WHEN-EDGES-RESTART
+edges_text() { [ -z "$(fleet_edges)" ] || printf ' %s' "$T_fleet_edges_restart"; }
 fs_edges_relink() {
     local n links
     links=$(fleet_core_links)
     for n in $(fleet_edges); do
-        node_there "$n" || { fs_left_out "$n" "It gets the core's addresses from the next 'openfsdctl fleet sync', when it is back"; continue; }
-        log "edge $n: core links"
+        node_there "$n" || { fs_left_out "$n" "$T_fleet_left_links"; continue; }
+        log "$(tf T_fleet_edge_links "$n")"
         node_ctl "$n" set OPENFSD_CORE="$links" || return 1
     done
 }
@@ -5658,47 +5813,54 @@ fs_edges_relink() {
 # core group; the group must exist: see fleet_make_group). When a step fails,
 # what was done is taken back, so that it can simply be tried again.
 fleet_add() {
-    local t=$1 n=$2 role=$3 host=$4 region=$5 caddr=${6:-} id='' num num2
+    local t=$1 n=$2 role=$3 host=$4 region=$5 caddr=${6:-} id='' num num2 start intro
     run_dir
     rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
     num=$(next_edge_id)
     steps_reset
-    step_add "Connect to $t" fs_connect "$t"
-    [ -z "${caddr:-${VET_GHOST:-}}" ] || step_add "See whether it is in the group already" fs_ghost_drop "${caddr:-$VET_GHOST}" "$n"
-    step_add "Install openfsd $(fleet_version) on $n" fs_install "$t" "$n"
-    step_add "Read its keys" fs_key "$t" "$n"
+    step_add "$(tf T_fleet_step_connect "$t")" fs_connect "$t"
+    [ -z "${caddr:-${VET_GHOST:-}}" ] || step_add "$T_fleet_step_ghost_look" fs_ghost_drop "${caddr:-$VET_GHOST}" "$n"
+    step_add "$(tf T_fleet_step_install_version "$(fleet_version)" "$n")" fs_install "$t" "$n"
+    step_add "$T_fleet_step_keys" fs_key "$t" "$n"
     case $role in
     edge | relay)
-        step_add "Let the core accept $n (it restarts, its clients resume)" fs_add_edge_accept "$n"
-        step_add "Start $n as $role $num" fs_start_edge "$t" "$role" "$num" "$region" "$host" "$n"
-        step_add "Open its firewall" target_ctl "$t" firewall
-        step_add "Add $n to the list" fs_record "$n" "$t" "$role" "$host" "$num" "$region" "" "" ""
+        if [ "$role" = edge ]; then start=$(tf T_fleet_step_start_edge "$n" "$num") intro=$(tf T_fleet_add_intro_edge "$t")
+        else start=$(tf T_fleet_step_start_relay "$n" "$num") intro=$(tf T_fleet_add_intro_relay "$t"); fi
+        step_add "$(tf T_fleet_step_accept "$n")" fs_add_edge_accept "$n"
+        step_add "$start" fs_start_edge "$t" "$role" "$num" "$region" "$host" "$n"
+        step_add "$T_fleet_step_firewall" target_ctl "$t" firewall
+        step_add "$(tf T_fleet_step_list "$n")" fs_record "$n" "$t" "$role" "$host" "$num" "$region" "" "" ""
         ;;
     voter | witness | spare)
-        fleet_has_cluster || { log "the core is one server: make it redundant first (openfsdctl fleet make-group)"; return 1; }
+        fleet_has_cluster || { log "$T_fleet_add_no_group"; return 1; }
         id=$(next_cluster_node) num2=$(member_to_ask) && num2=$(group_ids "$num2" | sort -n | tail -n 1 | cut -d' ' -f1)
         [ "${num2:-0}" -lt "$id" ] || id=$((num2 + 1))
-        step_add "Read its cluster key" fs_cluster_key "$t" "$n"
-        step_add "Open the ports between the members" fs_cluster_firewall "$t" "$caddr"
-        step_add "Keep the number $id for it" fs_claim_member "$id"
-        step_add "Start $n as member $id ($role)" fs_member_start "$t" "$n" "$id" "$role" "$caddr" "$host" "$num"
-        step_add "Add member $id to the group" fs_member_add "$n" "$id" "$role" "$caddr" "$t"
-        [ "$role" = witness ] || step_add "Open its firewall" target_ctl "$t" firewall
-        step_add "Add $n to the list" fs_record "$n" "$t" "$( [ "$role" = witness ] && echo witness || fleet_field "$(fleet_members | head -n1)" 3)" "$host" "$num" "" "$id" "$role" "$caddr"
-        [ "$role" = voter ] && step_add "Tell the edges about the new core server$(edges_wait)" fs_edges_relink
+        case $role in
+        voter) start=$(tf T_fleet_step_start_voter "$n" "$id") intro=$(tf T_fleet_add_intro_voter "$t") ;;
+        witness) start=$(tf T_fleet_step_start_witness "$n" "$id") intro=$(tf T_fleet_add_intro_witness "$t") ;;
+        *) start=$(tf T_fleet_step_start_spare "$n" "$id") intro=$(tf T_fleet_add_intro_spare "$t") ;;
+        esac
+        step_add "$T_fleet_step_cluster_key" fs_cluster_key "$t" "$n"
+        step_add "$T_fleet_step_member_ports" fs_cluster_firewall "$t" "$caddr"
+        step_add "$(tf T_fleet_step_claim "$id")" fs_claim_member "$id"
+        step_add "$start" fs_member_start "$t" "$n" "$id" "$role" "$caddr" "$host" "$num"
+        step_add "$(tf T_fleet_step_join "$id")" fs_member_add "$n" "$id" "$role" "$caddr" "$t"
+        [ "$role" = witness ] || step_add "$T_fleet_step_firewall" target_ctl "$t" firewall
+        step_add "$(tf T_fleet_step_list "$n")" fs_record "$n" "$t" "$( [ "$role" = witness ] && echo witness || fleet_field "$(fleet_members | head -n1)" 3)" "$host" "$num" "" "$id" "$role" "$caddr"
+        [ "$role" = voter ] && step_add "$(edges_pick "$T_fleet_step_tell_new" "$T_fleet_step_tell_new_restart")" fs_edges_relink
         ;;
-    *) log "unknown role $role"; return 1 ;;
+    *) log "$(tf T_fleet_add_bad_role "$role")"; return 1 ;;
     esac
-    step_add "Copy the list to every server" fleet_push
+    step_add "$T_fleet_step_copy_list" fleet_push
     S_AFTER="fs_add_undo $(printf '%q ' "$t" "$n" "$role" "$id" "$caddr")"
-    steps_run "Add $n" "Adding $t to the network as $role." || return 1
+    steps_run "$(tf T_fleet_add_title "$n")" "$intro" || return 1
     terrain_nodes "$n"
-    ROLL_SAID="$n is part of the network and healthy."
+    ROLL_SAID=$(tf T_fleet_add_done "$n")
     said_missing
 }
 fs_add_undo() { # TARGET NAME ROLE MEMBER-ID CLUSTER_ADDR
     local m
-    if [ -n "$(fleet_field "$2" 1)" ]; then now_ "$2 is part of the network. What was left to do is done by: openfsdctl fleet sync"; return; fi
+    if [ -n "$(fleet_field "$2" 1)" ]; then now_ "$(tf T_fleet_add_undo_member "$2")"; return; fi
     case $3 in
     edge | relay)
         if [ -e "$RUN/$2.accepted" ]; then
@@ -5709,15 +5871,16 @@ fs_add_undo() { # TARGET NAME ROLE MEMBER-ID CLUSTER_ADDR
     *)
         if [ -e "$RUN/$2.member" ]; then # before it stops: its vote may be needed
             if ! m=$(member_to_ask) || ! group_drop "$m" "$4" "$2"; then
-                now_ "$2 is member $4 of the group now, and could not be taken out again. It keeps running, because the group counts its vote. When the core is well, do the same again: it is taken out first, and then added anew."
+                now_ "$(tf T_fleet_add_undo_stays "$2" "$4")"
                 return
             fi
             fs_peers_drop "$4"
         fi
         ;;
     esac
-    if [ ! -e "$RUN/$2.installed" ]; then now_ "$2 was not added, and nothing was changed."; return; fi
-    fs_uninstall "$1" "$2" && now_ "$2 was not added, and nothing is left half done.$([ ! -e "$RUN/key-open" ] || echo " (Its key still opens the core until that restarts.)") When the reason above is out of the way, just try again."
+    if [ ! -e "$RUN/$2.installed" ]; then now_ "$(tf T_fleet_add_undo_nothing "$2")"; return; fi
+    fs_uninstall "$1" "$2" || return
+    if [ -e "$RUN/key-open" ]; then now_ "$(tf T_fleet_add_undone_key "$2")"; else now_ "$(tf T_fleet_add_undone "$2")"; fi
 }
 fs_add_edge_accept() { : >"$RUN/$1.accepted"; fs_cores_accept "$(cat "$RUN/$1.v2key")"; }
 fs_record() { # NAME SSH ROLE HOST EDGE REGION CNODE CROLE CADDR
@@ -5728,13 +5891,13 @@ fs_record() { # NAME SSH ROLE HOST EDGE REGION CNODE CROLE CADDR
 
 fs_member_start() { # TARGET NAME ID ROLE CADDR HOST EDGE-NUMBER
     local t=$1 n=$2 id=$3 role=$4 caddr=$5 host=$6 num=$7 peers suffix first cid erole ekeys
-    first=$(member_to_ask) || { log "no healthy member of the core answers"; return 1; }
+    first=$(member_to_ask) || { log "$T_fleet_no_member"; return 1; }
     cid=$(node_ctl "$first" get OPENFSD_CLUSTER_ID) && [ -n "$cid" ] && erole=$(node_ctl "$first" get OPENFSD_ROLE) &&
-        ekeys=$(node_ctl "$first" get OPENFSD_EDGE_KEYS) || { log "the settings of $first cannot be read"; return 1; }
+        ekeys=$(node_ctl "$first" get OPENFSD_EDGE_KEYS) || { log "$(tf T_fleet_settings_unread "$first")"; return 1; }
     suffix=''
     [ "$role" != voter ] && suffix="/$role"
     peers=$(list_add "$(fleet_peers)" "$id@$caddr#$(cat "$RUN/$n.ckey")$suffix")
-    shared_from "$first" "$t" || { log "the settings of $first cannot be read"; return 1; }
+    shared_from "$first" "$t" || { log "$(tf T_fleet_settings_unread "$first")"; return 1; }
     target_set "$t" "$n" OPENFSD_CLUSTER_ID="$cid" OPENFSD_CLUSTER_NODE_ID="$id" OPENFSD_CLUSTER_PEERS="$peers" \
         OPENFSD_CLUSTER_DIR="$DATA/cluster" OPENFSD_CLUSTER_LISTEN="0.0.0.0:${caddr##*:}" \
         ${erole:+OPENFSD_ROLE="$erole"} ${ekeys:+OPENFSD_EDGE_KEYS="$ekeys"} OPENFSD_V2_PUBLIC_HOST="$host" \
@@ -5749,21 +5912,21 @@ member_to_ask() { # [EXCEPT]: a healthy full member of the group
 }
 fs_member_add() { # NAME ID ROLE CADDR TARGET
     local first spec m i why
-    first=$(member_to_ask) || { log "no healthy member of the core answers"; return 1; }
+    first=$(member_to_ask) || { log "$T_fleet_no_member"; return 1; }
     spec="$2@$4#$(cat "$RUN/$1.ckey")/$3"
     group_has "$first" "$2" # adding a number again would replace that member's address and key
     case $? in
-    0) log "the group has a member $2 already: somebody else added one at the same time. Nothing was changed in the group: try again"; return 1 ;;
-    2) log "$first does not say who is in the group: try again in a minute"; return 1 ;;
+    0) log "$(tf T_fleet_member_taken "$2")"; return 1 ;;
+    2) log "$(tf T_fleet_member_unknown "$first")"; return 1 ;;
     esac
     : >"$RUN/$1.member"
     node_ctl "$first" cluster add "$spec" || return 1
     # every member keeps the full list for its next start
     for m in $(fleet_members); do
-        node_there "$m" || { fs_left_out "$m" "It knows the new member after the next 'openfsdctl fleet sync', when it is back"; continue; }
+        node_there "$m" || { fs_left_out "$m" "$T_fleet_left_member"; continue; }
         node_ctl "$m" list-add OPENFSD_CLUSTER_PEERS "${spec%/voter}" --no-restart || return 1
     done
-    log "waiting for member $2 to catch up"
+    log "$(tf T_fleet_member_waits "$2")"
     for i in $(seq 1 90); do
         if group_connected "$first" "$2"; then
             if why=$(node_ctl "$first" cluster-caught-up 2>/dev/null); then why=''; fi
@@ -5772,12 +5935,12 @@ fs_member_add() { # NAME ID ROLE CADDR TARGET
         elif [ "$i" -gt 20 ]; then
             # one that never reaches the group is stopped and started again by systemd: that is not the reason
             target_runs "$5" "$1" >/dev/null 2>&1
-            case $TARGET_HEALTH in *"stops right after it starts") group_blocked "$1" "$4" ;; "it does not start"*) log "openfsd does not start on $1${TARGET_HEALTH#it does not start}" ;; *) group_blocked "$1" "$4" ;; esac
+            case $TARGET_HEALTH in *"stops right after it starts") group_blocked "$1" "$4" ;; "it does not start"*) log "$(tf T_fleet_no_start "$1" "${TARGET_HEALTH#it does not start: }")" ;; *) group_blocked "$1" "$4" ;; esac
             return 1
         fi
         sleep 2
     done
-    log "member $2 did not catch up in 3 minutes"
+    log "$(tf T_fleet_member_slow "$2")"
     return 1
 }
 group_status() { # NAME: the group as the one that leads sees it, asked through NAME. Status 1: nobody leads, or it does not say
@@ -5808,17 +5971,18 @@ group_names() { # < "ID IP:PORT" lines: by name, or as "member 4 at 10.0.0.4"
     local id addr n said=''
     while read -r id addr; do
         n=$(fleet_nodes | awk -F'\t' -v i="$id" '$7==i{print $1; exit}')
-        said+=", ${n:-member $id at ${addr%:*}}"
+        said+=", ${n:-$(tf T_fleet_member_at "$id" "${addr%:*}")}"
     done
     printf '%s' "${said#, }"
 }
 group_no_text() { # NAME AWAY (a, b): why NAME stays, and what can be done
-    printf '%s cannot leave the core now, because %s %s away. Without %s too few members would be left, and nobody could log in anywhere. Bring %s back first, or, if %s gone for good, take that out first: openfsdctl fleet %s' \
-        "$1" "$2" "$(are_ "$2")" "$1" "$2" "$(case $2 in *,*) echo "they are" ;; *) echo "it is" ;; esac)" "$(case $2 in member\ *) echo "sync" ;; *) echo "remove ${2%%, *} --force" ;; esac)"
+    local first=${2%%, *}
+    if [ -z "$(fleet_field "$first" 1)" ]; then tn T_fleet_member_needed_sync "$(names_count "$2")" "$1" "$2" "$1" "$2" # no name: no list has it
+    else tn T_fleet_member_needed "$(names_count "$2")" "$1" "$2" "$1" "$2" "$first"; fi
 }
-are_() { case $1 in *,*) echo are ;; *) echo is ;; esac; } # NAMES (a, b)
+names_count() { local c=${1//[!,]/}; echo $((${#c} + 1)); } # NAMES (a, b)
 group_blocked() { # NAME IP:PORT
-    log "$1 runs, but the other members of the core do not reach it at $2. They talk to each other over UDP port ${2##*:}, in both directions: open it on every one of them, in its firewall and in that of its hosting provider."
+    log "$(tf T_fleet_member_blocked "$1" "$2" "${2##*:}")"
 }
 # The members of the core talk to each other on their cluster port, and only to each other: each opens its own to the rest.
 fs_cluster_firewall() { # TARGET CADDR: a new member, not in the list yet
@@ -5861,7 +6025,7 @@ group_works() { # it was cut short, but all three are there and agree
     in_cluster && group_plan_read && cluster_caught_up && [ "$(readyz | jq -r '.cluster.writable' 2>/dev/null)" = true ]
 }
 group_back_text() { # what going back to one server means, for the people online too
-    printf 'This server runs alone again, with the accounts as they are now.%s' "$(! group_plan_read || echo " openfsd on ${GP[3]} and ${GP[7]} is stopped, or runs again as it did before they were taken; clients there are disconnected.")"
+    printf '%s%s' "$T_fleet_cancel_accounts" "$(! group_plan_read || echo " $(tf T_fleet_cancel_others "${GP[3]}" "${GP[7]}")")"
 }
 # Can this server's core become a group? FLEET_NO: why not.
 fleet_group_may() {
@@ -5870,15 +6034,15 @@ fleet_group_may() {
     core=$(fleet_cores | head -n1)
     if group_cut; then return 0; fi # fleet_make_group begins with the way back
     if in_cluster && ! fleet_has_cluster; then
-        FLEET_NO="This server is member $(env_or OPENFSD_CLUSTER_NODE_ID "?") of the group \"$(env_or OPENFSD_CLUSTER_ID "")\", which was not made with openfsdctl: the list of servers does not know it, so openfsdctl cannot look after it."
+        FLEET_NO=$(tf T_fleet_group_foreign "$(env_or OPENFSD_CLUSTER_NODE_ID "?")" "$(env_or OPENFSD_CLUSTER_ID "")")
         return 1
     fi
-    if in_cluster || fleet_has_cluster; then FLEET_NO="The core is redundant already. Another member is added with \"Add a server\" (openfsdctl fleet add)."
-    elif ! installed; then FLEET_NO="This is done on ${core:-the core server} itself, because its data is the start of the group: run openfsdctl there."
+    if in_cluster || fleet_has_cluster; then FLEET_NO=$T_fleet_group_already
+    elif ! installed; then if [ -n "$core" ]; then FLEET_NO=$(tf T_fleet_group_on_core "$core"); else FLEET_NO=$T_fleet_group_on_core_unnamed; fi
     else
         case $(node_role) in
         all | core) ;;
-        *) FLEET_NO="This server is an edge: the accounts of the network are on ${core:-the core server}. Do this there." ;;
+        *) if [ -n "$core" ]; then FLEET_NO=$(tf T_fleet_group_not_edge "$core"); else FLEET_NO=$T_fleet_group_not_edge_unnamed; fi ;;
         esac
     fi
     [ -z "$FLEET_NO" ]
@@ -5891,32 +6055,33 @@ fleet_group_may() {
 # When a step fails before the group works, this server is a single one again:
 # alone in a group of three it could not log in anybody.
 fleet_make_group() {
-    local cid=$1 a1=$2 t2=$3 n2=$4 a2=$5 h2=$6 t3=$7 n3=$8 a3=$9 h3=${10} r3=${11:-voter} me e2 e3
+    local cid=$1 a1=$2 t2=$3 n2=$4 a2=$5 h2=$6 t3=$7 n3=$8 a3=$9 h3=${10} r3=${11:-voter} me e2 e3 start
     run_dir
     rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped,stays}
     me=$(fleet_self)
     e2=$(next_edge_id) e3=$(next_edge_id 2)
     steps_reset
-    ! group_cut || step_add "Go back to one server: the last try was cut short" fs_group_giveup
-    step_add "Connect to $t2 and $t3" fs_connect2 "$t2" "$t3"
-    step_add "Install openfsd on $n2" fs_install "$t2" "$n2"
-    step_add "Install openfsd on $n3" fs_install "$t3" "$n3"
-    step_add "Read the members' keys" fs_group_keys "$me" "$t2" "$n2" "$t3" "$n3"
-    step_add "Open the ports between the members" fs_group_firewall "$a1" "$t2" "$a2" "$t3" "$a3"
-    step_add "Back up this server's database" cmd_backup
-    step_add "Start the group with this server's data" fs_group_seed "$cid" "$me" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" "$e2" "$e3"
-    step_add "Restart this server as member 1" fs_group_start_first "$cid" "$a1"
-    step_add "Start $n2 as member 2" fs_group_start_other "$t2" "$cid" 2 "$h2" "$a2" "$e2" "$n2"
-    step_add "Start $n3 as member 3 ($r3)" fs_group_start_other "$t3" "$cid" 3 "$h3" "$a3" "$e3" "$n3"
-    step_add "Wait until every member has all data" fs_group_wait "2=$n2=$a2" "3=$n3=$a3"
-    step_add "Open the ports for clients" fs_group_ports "$t2" "$t3" "$r3"
-    step_add "Add the group to the list" fs_group_record "$me" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" "$e2" "$e3"
-    step_add "Tell the edges about every core server$(edges_wait)" fs_edges_relink
-    step_add "Copy the list to every server" fleet_push
+    if [ "$r3" = witness ]; then start=$(tf T_fleet_step_start_witness "$n3" 3); else start=$(tf T_fleet_step_start_voter "$n3" 3); fi
+    ! group_cut || step_add "$T_fleet_step_giveup" fs_group_giveup
+    step_add "$(tf T_fleet_step_connect_two "$t2" "$t3")" fs_connect2 "$t2" "$t3"
+    step_add "$(tf T_fleet_step_install "$n2")" fs_install "$t2" "$n2"
+    step_add "$(tf T_fleet_step_install "$n3")" fs_install "$t3" "$n3"
+    step_add "$T_fleet_step_member_keys" fs_group_keys "$me" "$t2" "$n2" "$t3" "$n3"
+    step_add "$T_fleet_step_member_ports" fs_group_firewall "$a1" "$t2" "$a2" "$t3" "$a3"
+    step_add "$T_fleet_step_backup" cmd_backup
+    step_add "$T_fleet_step_seed" fs_group_seed "$cid" "$me" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" "$e2" "$e3"
+    step_add "$T_fleet_step_first" fs_group_start_first "$cid" "$a1"
+    step_add "$(tf T_fleet_step_second "$n2")" fs_group_start_other "$t2" "$cid" 2 "$h2" "$a2" "$e2" "$n2"
+    step_add "$start" fs_group_start_other "$t3" "$cid" 3 "$h3" "$a3" "$e3" "$n3"
+    step_add "$T_fleet_step_group_wait" fs_group_wait "2=$n2=$a2" "3=$n3=$a3"
+    step_add "$T_fleet_step_client_ports" fs_group_ports "$t2" "$t3" "$r3"
+    step_add "$T_fleet_step_list_group" fs_group_record "$me" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" "$e2" "$e3"
+    step_add "$(edges_pick "$T_fleet_step_tell_every" "$T_fleet_step_tell_every_restart")" fs_edges_relink
+    step_add "$T_fleet_step_copy_list" fleet_push
     S_AFTER="fs_group_undo $(printf '%q ' "$t2" "$n2" "$t3" "$n3")"
-    steps_run "Make the core redundant" "This server becomes member 1 of group $cid; its clients resume within seconds. If anything goes wrong, it is a single server again with all its data, unless the other two could go on without it." || return 1
+    steps_run "$T_fleet_group_title" "$(tf T_fleet_group_intro "$cid")" || return 1
     terrain_nodes "$n2" "$n3"
-    ROLL_SAID="The core is a group of three now: $me, $n2 and $n3. Any one of them can fail without taking the network down."
+    ROLL_SAID=$(tf T_fleet_group_done "$me" "$n2" "$n3")
     said_missing
 }
 fs_connect2() { fs_connect "$1" && fs_connect "$2"; }
@@ -5970,7 +6135,7 @@ fs_group_wait() { # ID=NAME=ADDR...
         done
         sleep 2
     done
-    log "the group did not catch up in 4 minutes: $CLUSTER_WHY"
+    log "$(tf T_fleet_group_slow "$CLUSTER_WHY")"
     return 1
 }
 fs_group_record() { # ME A1 T2 N2 A2 H2 T3 N3 A3 H3 R3 EDGE-NUMBER2 EDGE-NUMBER3
@@ -5994,7 +6159,7 @@ fs_group_firewall() { # A1 T2 A2 T3 A3: each opens its own port to the other two
 }
 fs_group_ports() { target_ctl "$1" firewall; [ "$3" = witness ] || target_ctl "$2" firewall; } # T2 T3 ROLE3
 fs_group_undo() { # T2 N2 T3 N3
-    if [ -e "$RUN/recorded" ]; then now_ "The group works and is in the list. What was left to do is done by: openfsdctl fleet sync"; return; fi
+    if [ -e "$RUN/recorded" ]; then now_ "$T_fleet_group_listed"; return; fi
     if [ -e "$RUN/seeded" ]; then
         fs_group_back undo
         [ $? != 2 ] || return 1 # the group stays, and said why
@@ -6003,27 +6168,28 @@ fs_group_undo() { # T2 N2 T3 N3
     fs_uninstall "$3" "$4"
     if as_root test -e "$ENVF.before-group" && [ ! -e "$RUN/alone" ]; then
         [ ! -e "$RUN/stays" ] || return 1
-        now_ "This server is not back as it was. When the reason above is out of the way: openfsdctl fleet make-group --cancel"
+        now_ "$T_fleet_group_not_undone"
         return 1
     fi
     group_forget
-    now_ "The core is one server, as before. When the reason above is out of the way, just try again."
+    now_ "$T_fleet_group_undone"
 }
 fleet_group_cancel() {
     run_dir
     rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,alone,stays}
     steps_reset
-    step_add "Go back to one server" fs_group_back
+    step_add "$T_fleet_step_back" fs_group_back
     if group_plan_read; then
-        step_add "Give ${GP[3]} back" fs_group_release "${GP[2]}" "${GP[3]}" "${GP[17]}"
-        step_add "Give ${GP[7]} back" fs_group_release "${GP[6]}" "${GP[7]}" "${GP[19]}"
+        step_add "$(tf T_fleet_step_release "${GP[3]}")" fs_group_release "${GP[2]}" "${GP[3]}" "${GP[17]}"
+        step_add "$(tf T_fleet_step_release "${GP[7]}")" fs_group_release "${GP[6]}" "${GP[7]}" "${GP[19]}"
     fi
-    step_add "Forget the group" group_forget
+    step_add "$T_fleet_step_forget" group_forget
     S_AFTER="group_back_stopped"
-    steps_run "Go back to one server" "The accounts stay as they are now." || return 1
-    ROLL_SAID="This server runs alone again, with the accounts as they are now.$([ ! -s "$RUN/left" ] || echo " $(roll_names left) did not answer. Where openfsd still runs, stop it for good: sudo openfsdctl stop-disable")"
+    steps_run "$T_fleet_cancel_title" "$T_fleet_cancel_intro" || return 1
+    ROLL_SAID=$T_fleet_cancel_accounts
+    [ ! -s "$RUN/left" ] || ROLL_SAID+=" $(tf T_fleet_cancel_left "$(roll_names left)")"
 }
-group_back_stopped() { [ -e "$RUN/stays" ] || now_ 'It is not finished. When the reason above is out of the way, do the same again: openfsdctl fleet make-group --cancel'; }
+group_back_stopped() { [ -e "$RUN/stays" ] || now_ "$T_fleet_cancel_stopped"; }
 fs_group_giveup() { # all of that as one step, before another try
     fs_group_back || return 1
     if group_plan_read; then
@@ -6035,10 +6201,10 @@ fs_group_giveup() { # all of that as one step, before another try
 }
 fs_group_release() { # TARGET NAME FOLDER: openfsd there is what it was before the group
     local rc
-    (SSH_QUICK=1; ssh_to "$1" true) </dev/null >/dev/null 2>&1 || { fs_left_out "$2" "openfsd was not stopped there$([ -z "$3" ] || echo ", and what it was before is in $3 there")"; return 3; }
+    (SSH_QUICK=1; ssh_to "$1" true) </dev/null >/dev/null 2>&1 || { if [ -z "$3" ]; then fs_left_out "$2" "$T_fleet_left_running"; else fs_left_out "$2" "$(tf T_fleet_left_running_folder "$3")"; fi; return 3; }
     printf '%s\n' "$3" | grep . >"$RUN/$2.aside"
     if [ -z "$3" ] || ssh_to "$1" "test -d $3" </dev/null; then : >"$RUN/$2.installed"; fs_uninstall "$1" "$2"; rc=$?
-    else now_ "$2 is what it was before already."; rc=0; fi # (in an earlier try: the folder goes last)
+    else now_ "$(tf T_fleet_release_already "$2")"; rc=0; fi # (in an earlier try: the folder goes last)
     rm -f "$RUN/$2.installed" "$RUN/$2.aside"
     return $rc
 }
@@ -6046,23 +6212,23 @@ fs_group_release() { # TARGET NAME FOLDER: openfsd there is what it was before t
 fleet_group_finish() {
     run_dir
     rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,recorded}
-    group_plan_read || { log "this server does not know any more how the group was made: go back to one server, and make it again"; return 1; }
+    group_plan_read || { log "$T_fleet_group_forgotten"; return 1; }
     steps_reset
-    step_add "Start openfsd with the machine on ${GP[3]} and ${GP[7]}" fs_group_on # (going back may have been tried)
-    step_add "Open the ports for clients" fs_group_ports "${GP[2]}" "${GP[6]}" "${GP[10]}"
-    step_add "Add the group to the list" fs_group_record "$(fleet_self)" "${GP[@]:1:12}"
-    step_add "Tell the edges about every core server$(edges_wait)" fs_edges_relink
-    step_add "Copy the list to every server" fleet_push
+    step_add "$(tf T_fleet_step_group_on "${GP[3]}" "${GP[7]}")" fs_group_on # (going back may have been tried)
+    step_add "$T_fleet_step_client_ports" fs_group_ports "${GP[2]}" "${GP[6]}" "${GP[10]}"
+    step_add "$T_fleet_step_list_group" fs_group_record "$(fleet_self)" "${GP[@]:1:12}"
+    step_add "$(edges_pick "$T_fleet_step_tell_every" "$T_fleet_step_tell_every_restart")" fs_edges_relink
+    step_add "$T_fleet_step_copy_list" fleet_push
     S_AFTER="fs_group_finish_stopped"
     cp "$RUN/${GP[0]}.ckey" "$RUN/$(fleet_self).ckey" 2>/dev/null # it may have another name by now
-    steps_run "Make the core redundant" "The group works already. What was left to do is done now." || return 1
+    steps_run "$T_fleet_group_title" "$T_fleet_group_finish_intro" || return 1
     terrain_nodes "${GP[3]}" "${GP[7]}"
-    ROLL_SAID="The core is a group of three now: $(fleet_self), ${GP[3]} and ${GP[7]}. Any one of them can fail without taking the network down."
+    ROLL_SAID=$(tf T_fleet_group_done "$(fleet_self)" "${GP[3]}" "${GP[7]}")
     said_missing
 }
 fs_group_finish_stopped() {
-    if [ -e "$RUN/recorded" ]; then now_ "The group works and is in the list. What was left to do is done by: openfsdctl fleet sync"
-    else now_ "The group works, but it is not in the list yet. Do the same again: openfsdctl fleet make-group"; fi
+    if [ -e "$RUN/recorded" ]; then now_ "$T_fleet_group_listed"
+    else now_ "$T_fleet_group_unlisted"; fi
 }
 # This server is alone again, with the accounts as they are now. What the group took since it began, minutes or weeks ago,
 # is only in its own store: that becomes the database, and the one from before is kept beside it. "undo": the group began
@@ -6074,45 +6240,45 @@ fs_group_back() { # [undo]
     old=$(cluster_dir).failed.$ts
     if ! in_cluster; then # it was cut short before that: the settings in use are its own, and can be newer than their copy
         ! as_root test -d "$(cluster_dir)" || as_root mv "$(cluster_dir)" "$old"
-        health || { svc start; wait_healthy 60; } || { now_ "This server does not run alone again yet: $HEALTH. See: sudo openfsdctl status"; return 1; }
+        health || { svc start; wait_healthy 60; } || { now_ "$(tf T_fleet_back_unwell "$HEALTH")"; return 1; }
         : >"$RUN/alone"
-        now_ "This server runs alone again."
+        now_ "$T_fleet_back_done"
         return 0
     fi
     group_plan_read || true
     if as_root test -d "$(cluster_dir)"; then # (not there: a try that was cut short got past all of this)
         db=$(db_sqlite_path) || db=''
         if [ -z "$db$undo" ] && [ "$(readyz | jq -r '.cluster.writable' 2>/dev/null)" = true ]; then
-            log "this server had its accounts in PostgreSQL before the group, and what the group took since then cannot be put back there. Nothing was changed. To keep the group, finish it: openfsdctl fleet make-group"
+            log "$T_fleet_back_postgresql"
             return 2
         fi
         group_apart || { group_stays; return 2; }
         b=$DATA/backups/openfsd-cluster-$ts.db # named here: what cmd_backup says goes to the log
         cmd_backup "$b" || b=''
-        [ -n "$b$undo" ] || { fs_group_on; log "the accounts of the group could not be copied (is the disk full?), so nothing was changed"; return 2; }
+        [ -n "$b$undo" ] || { fs_group_on; log "$T_fleet_back_no_copy"; return 2; }
         svc stop
         # once more, now that nothing can be added to it
-        [ -z "$b" ] || cmd_backup "$b" || log "the copy of the accounts is from a moment before the group was stopped"
+        [ -z "$b" ] || cmd_backup "$b" || log "$T_fleet_back_copy_older"
         if [ -n "$b" ] && [ -n "$db" ]; then
             kept=$db.before-group.$ts
             if ! root_fn db_replace "$db" "$b" "$kept"; then
                 svc start
                 fs_group_on
-                now_ "The accounts of the group could not be put in place, so the group goes on. They are also in $b. When the reason above is out of the way, go on with: openfsdctl fleet make-group. Or go back to one server: openfsdctl fleet make-group --cancel"
+                now_ "$(tf T_fleet_back_not_placed "$b")"
                 return 2
             fi
         fi
     fi
     svc stop
     ! as_root test -d "$(cluster_dir)" || as_root mv "$(cluster_dir)" "$old"
-    root_fn group_env_back || { now_ "The settings from before the group could not be put back (is the disk full?)"; return 1; }
+    root_fn group_env_back || { now_ "$T_fleet_back_settings"; return 1; }
     svc start
-    wait_healthy 60 || { now_ "This server does not run alone again yet: $HEALTH. See: sudo openfsdctl status.${kept:+ It has the accounts of the group. The database from before that is $kept}"; return 1; }
+    wait_healthy 60 || { now_ "$(tf T_fleet_back_unwell "$HEALTH").${kept:+ $(tf T_fleet_back_unwell_kept "$kept")}"; return 1; }
     : >"$RUN/alone"
-    if [ -n "$kept" ]; then said="This server runs alone again, with the accounts as they are now. The database from before the group is kept as $kept"
-    elif [ -n "$b" ]; then said="This server runs alone again, with the accounts from before the group. Those that were changed since then are only in this backup: $b"
-    elif as_root test -e "$old/store.db"; then said="This server runs alone again, with the accounts from before the group. Those that were changed since then could not be copied: they are only in $old"
-    else said="This server runs alone again, with all its data."; fi
+    if [ -n "$kept" ]; then said=$(tf T_fleet_back_done_kept "$kept")
+    elif [ -n "$b" ]; then said=$(tf T_fleet_back_done_backup "$b")
+    elif as_root test -e "$old/store.db"; then said=$(tf T_fleet_back_done_store "$old")
+    else said=$T_fleet_back_done_all; fi
     now_ "$said"
 }
 group_env_back() { # (root) only what the group put into the settings goes back: what was changed since then stays
@@ -6144,7 +6310,7 @@ group_lead_here() { # this server leads, so that its store has every change ther
 group_apart() {
     local i n r s max='' known=0 never=''
     GROUP_WHY=''
-    [ ${#GP[@]} != 0 ] || { GROUP_WHY="this server does not know any more which servers those are"; return 1; }
+    [ ${#GP[@]} != 0 ] || { GROUP_WHY=$T_fleet_stays_why_forgotten; return 1; }
     for i in 2 6; do
         ! as_root test -e "$ETC/group-started" || as_root grep -qxF -- "${GP[i + 1]}" "$ETC/group-started" || never+=" $i"
     done
@@ -6152,9 +6318,9 @@ group_apart() {
     group_here >/dev/null || { svc start 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do group_here >/dev/null && break; sleep 1; done; }
     if ! group_lead_here; then
         s=$(group_here)
-        if [ -z "$s" ]; then GROUP_WHY="openfsd does not answer on this server, so nobody can say which accounts it has"
-        elif [ "$(jq -r '.leader // 0' <<<"$s")" != 0 ]; then GROUP_WHY="this server is behind the others, which have newer accounts"
-        elif ! jq -e '.applied >= .last_index' >/dev/null <<<"$s"; then GROUP_WHY="this server has changes that it could not agree on with the others yet"; fi
+        if [ -z "$s" ]; then GROUP_WHY=$T_fleet_stays_why_silent_here
+        elif [ "$(jq -r '.leader // 0' <<<"$s")" != 0 ]; then GROUP_WHY=$T_fleet_stays_why_behind
+        elif ! jq -e '.applied >= .last_index' >/dev/null <<<"$s"; then GROUP_WHY=$T_fleet_stays_why_open; fi
         max=$(jq -r '.applied // 0' <<<"${s:-null}")
     fi
     [ -n "$GROUP_WHY" ] || for i in 2 6; do
@@ -6171,13 +6337,13 @@ group_apart() {
         case $r in
         'off '[0-9]*)
             s=$(group_here | jq -r '.applied // 0' 2>/dev/null)
-            if [ "${r#off }" -le "${s:-0}" ]; then known=1; else GROUP_WHY+="; $n has newer accounts than this server"; fi
+            if [ "${r#off }" -le "${s:-0}" ]; then known=1; else GROUP_WHY+="; $(tf T_fleet_stays_why_newer "$n")"; fi
             ;;
-        newer) GROUP_WHY+="; $n has newer accounts than this server"; known=0; break ;; # the other two may work: leave them alone
-        'off ?' | silent) GROUP_WHY+="; openfsd does not answer on $n, so nobody can say which accounts it has" ;;
-        on) GROUP_WHY+="; openfsd on $n could not be stopped" ;;
-        other) GROUP_WHY+="; $n is no member of this group any more, so nobody can say which accounts it had" ;;
-        *) GROUP_WHY+="; $n does not answer over SSH" ;;
+        newer) GROUP_WHY+="; $(tf T_fleet_stays_why_newer "$n")"; known=0; break ;; # the other two may work: leave them alone
+        'off ?' | silent) GROUP_WHY+="; $(tf T_fleet_stays_why_silent "$n")" ;;
+        on) GROUP_WHY+="; $(tf T_fleet_stays_why_runs "$n")" ;;
+        other) GROUP_WHY+="; $(tf T_fleet_stays_why_left "$n")" ;;
+        *) GROUP_WHY+="; $(tf T_fleet_stays_why_away "$n")" ;;
         esac
     done
     GROUP_WHY=${GROUP_WHY#; }
@@ -6190,9 +6356,13 @@ group_here() { # the group as this server itself sees it. Status 1: it does not 
     s=$(ocluster status --node "$(env_or OPENFSD_CLUSTER_NODE_ID 1)" 2>/dev/null) && [ -n "$s" ] && printf '%s' "$s"
 }
 group_stays() { # after group_apart: what is so now, and what comes next
-    local b=${GP[3]:-the second server} c=${GP[7]:-the third server}
+    local b=${GP[3]:-} c=${GP[7]:-} port said next
     : >"$RUN/stays"
-    now_ "This server stays a member of the group, because $b and $c may go on as the core without it, with newer accounts: $GROUP_WHY.$([ "$(readyz | jq -r '.cluster.writable' 2>/dev/null)" = true ] || echo " Until it reaches one of them, nobody can log in here.") Start $b and $c, and let all three reach each other (SSH from here, and UDP port $(port_of "${GP[1]:-}") in both directions). Then finish the group: openfsdctl fleet make-group. Or go back to one server: openfsdctl fleet make-group --cancel. If $b and $c are gone for good: docs/runbook.md"
+    port=$(port_of "${GP[1]:-}")
+    if [ -n "$b" ]; then said=$(tf T_fleet_stays "$b" "$c" "$GROUP_WHY") next=$(tf T_fleet_stays_next "$b" "$c" "$port" "$b" "$c")
+    else said=$(tf T_fleet_stays_unnamed "$GROUP_WHY") next=$(tf T_fleet_stays_next_unnamed "$port"); fi
+    [ "$(readyz | jq -r '.cluster.writable' 2>/dev/null)" = true ] || said+=" $T_fleet_stays_no_logins"
+    now_ "$said $next"
     log "$GROUP_WHY" # the reason of the step
 }
 fs_group_on() { # [again]: openfsd runs on the other two, and starts with the machine. again: only where we stopped it
@@ -6200,7 +6370,7 @@ fs_group_on() { # [again]: openfsd runs on the other two, and starts with the ma
     [ ${#GP[@]} != 0 ] || return 0
     for i in 2 6; do
         (SSH_QUICK=1; ssh_to "${GP[i]}" true) </dev/null >/dev/null 2>&1 && target_ctl "${GP[i]}" group-on "${GP[13]}" "$@" </dev/null && continue
-        [ -n "${1:-}" ] || log "${GP[i + 1]} does not answer. If openfsd does not run there: sudo systemctl enable --now openfsd"
+        [ -n "${1:-}" ] || log "$(tf T_fleet_group_on_away "${GP[i + 1]}")"
         rc=3
     done
     return $rc
@@ -6258,41 +6428,47 @@ cmd_group_on() { # KEY [again]: again: only when group-off stopped it
 # What it means to take NAME out (after fleet_refresh). FLEET_NO: why it cannot be done. FLEET_ASK: what will happen, for
 # the question before it; the same words in the console and on the command line.
 fleet_remove_look() { # NAME
-    local n=$1 role cnode clients others voters serving
+    local n=$1 role cnode clients others voters serving seen
     FLEET_NO='' FLEET_ASK=''
     role=$(fleet_field "$n" 3) cnode=$(fleet_field "$n" 7)
-    if [ "$(fleet_count)" -lt 2 ]; then FLEET_NO="$n is the only server of this network: there is nothing to take it out of."; return 1; fi
+    if [ "$(fleet_count)" -lt 2 ]; then FLEET_NO=$(tf T_fleet_remove_only "$n"); return 1; fi
     case $role in all | core | witness)
         others=$(fleet_nodes | awk -F'\t' -v n="$n" '$1!=n && ($3=="all" || $3=="core") && $8!="spare"' | grep -c .)
         if [ "$others" = 0 ] && [ "$role" != witness ]; then
-            FLEET_NO="$n is the only server with the accounts and logins of the network: without it nobody can log in anywhere. Make the core redundant first, or take the other servers out first."
+            FLEET_NO=$(tf T_fleet_remove_core "$n")
             return 1
         fi
         ;;
     esac
     clients=$(fleet_fact "$n" fsd_clients) serving=$(fleet_nodes | awk -F'\t' -v n="$n" '$1!=n && ($3=="all" || $3=="edge")' | grep -c .)
     if [ "$(fleet_fact "$n" unreachable)" = 1 ]; then
-        FLEET_ASK="$n does not answer$(seen_text "$n"), so openfsd cannot be stopped there: it is only taken off the list$([ -z "$cnode" ] || echo " and out of the core"). If it comes back it still runs openfsd: then \"sudo openfsdctl stop-disable\" there stops it."
+        seen=$(fleet_fact "$n" seen)
+        [ -z "$seen" ] || seen=$(when "$seen")
+        if [ -n "$seen" ] && [ -n "$cnode" ]; then FLEET_ASK=$(tf T_fleet_remove_away_seen_core "$n" "$seen")
+        elif [ -n "$seen" ]; then FLEET_ASK=$(tf T_fleet_remove_away_seen "$n" "$seen")
+        elif [ -n "$cnode" ]; then FLEET_ASK=$(tf T_fleet_remove_away_core "$n")
+        else FLEET_ASK=$(tf T_fleet_remove_away "$n"); fi
+        FLEET_ASK+=" $T_fleet_remove_away_returns"
         case $role in edge | relay)
-            if fleet_has_cluster; then FLEET_ASK+=" So that its key opens nothing any more, the core servers restart, one at a time; their clients resume."
-            else FLEET_ASK+=" Its key works until $(fleet_cores | head -n 1) restarts the next time."; fi
+            if fleet_has_cluster; then FLEET_ASK+=" $T_fleet_remove_key_restart"
+            else FLEET_ASK+=" $(tf T_fleet_remove_key_open "$(fleet_cores | head -n 1)")"; fi
             ;;
         esac
     else
-        FLEET_ASK="openfsd stops on $n for good; its files stay there."
+        FLEET_ASK=$(tf T_fleet_remove_stops "$n")
         case $role in all | edge)
-            if [ "$serving" = 0 ]; then FLEET_ASK+=" It is the only server that clients connect to: nobody can connect after this."
-            elif [ "${clients:-0}" -gt 0 ] 2>/dev/null; then FLEET_ASK+=" $(clients_text "$clients") told to move to another server."; fi
+            if [ "$serving" = 0 ]; then FLEET_ASK+=" $T_fleet_remove_last_for_clients"
+            elif [ "${clients:-0}" -gt 0 ] 2>/dev/null; then FLEET_ASK+=" $(tn T_fleet_remove_clients "$clients" "$clients")"; fi
             ;;
         esac
-        case $role in edge | relay) FLEET_ASK+=" The core takes its key back when it restarts the next time." ;; esac
+        case $role in edge | relay) FLEET_ASK+=" $T_fleet_remove_key_later" ;; esac
     fi
-    [ "$role" != relay ] || FLEET_ASK+=" The edges it served talk to each other directly."
+    [ "$role" != relay ] || FLEET_ASK+=" $T_fleet_remove_relay"
     if [ -n "$cnode" ] && [ "$(fleet_field "$n" 8)" != spare ]; then
         # (the group itself is asked again before anything is done: group_drop)
         voters=$(fleet_nodes | awk -F'\t' '$8=="voter" || $8=="witness"' | grep -c .) others=$(member_off)
         if [ $((voters - $(grep -c . <<<"$others"))) -le $((voters / 2)) ]; then
-            FLEET_NO="More than half of the servers of the core have to be there before one can be taken out, and $(paste -sd, - <<<"$others" | sed 's/,/, /g') $(are_ "$(paste -sd, - <<<"$others")") away. Bring one back first. If they are gone for good, the way out is in docs/runbook.md (a majority lost)."
+            FLEET_NO=$(tn T_fleet_remove_no_majority "$(grep -c . <<<"$others")" "$(paste -sd, - <<<"$others" | sed 's/,/, /g')")
             return 1
         fi
         others=$(member_off "$n")
@@ -6305,31 +6481,32 @@ fleet_remove_look() { # NAME
     voters=$(fleet_nodes | awk -F'\t' '$8=="voter" || $8=="witness"' | grep -c .)
     if [ -n "$cnode" ] && [ "$(fleet_field "$n" 8)" != spare ]; then
         case $voters in
-        3) FLEET_ASK+=" The core is left with two members. When either of them is off or restarts, nobody can log in: add another member soon." ;;
-        2) FLEET_ASK+=" The core is one server again: when it is off, nobody can log in." ;;
+        3) FLEET_ASK+=" $T_fleet_remove_two_left" ;;
+        2) FLEET_ASK+=" $T_fleet_remove_one_left" ;;
         esac
     fi
     [ -z "$cnode" ] || FLEET_ASK+=$(edges_text)
-    [ "$n" != "$(fleet_self)" ] || FLEET_ASK+=" This is the server you are on: manage the network from another one after this."
+    [ "$n" != "$(fleet_self)" ] || FLEET_ASK+=" $T_fleet_remove_self"
 }
 # How NAME is, for people (after fleet_refresh). NS_KIND: ok, warn, err, or empty while nothing is known. NS_WORD: a few
 # words. NS_WHY: what is wrong, a sentence, or empty. NS_CLIENTS: how many are connected to it.
 fleet_state() { # NAME
-    local n=$1 h
-    NS_KIND='' NS_WORD="asking$G_ELL" NS_WHY='' NS_CLIENTS=''
+    local n=$1 h R
+    tf_ T_fleet_state_asking "$G_ELL"
+    NS_KIND='' NS_WORD=$R NS_WHY='' NS_CLIENTS=''
     if [ "$(fleet_fact "$n" unreachable)" = 1 ]; then
         NS_KIND=err NS_WORD=$(fleet_fact "$n" short) NS_WHY=$(fleet_fact "$n" why)
         h=$(fleet_fact "$n" seen)
-        [ -z "$h" ] || NS_WORD+=", last seen $(when "$h")"
+        [ -z "$h" ] || { tf_ T_fleet_state_last_seen "$NS_WORD" "$(when "$h")"; NS_WORD=$R; }
         return 0
     fi
     [ -n "$(fleet_fact "$n" ctl_proto)" ] || return 0
     [ -z "$(fleet_fact "$n" old)" ] || return 0
-    if [ "$(fleet_fact "$n" installed)" = 0 ]; then NS_KIND=err NS_WORD="openfsd is not installed"; return 0; fi
+    if [ "$(fleet_fact "$n" installed)" = 0 ]; then NS_KIND=err NS_WORD=$T_fleet_state_not_installed; return 0; fi
     case $(fleet_field "$n" 3) in relay | witness) ;; *) NS_CLIENTS=$(fleet_fact "$n" fsd_clients) ;; esac
     h=$(fleet_fact "$n" health)
     if [ "$(fleet_fact "$n" healthy)" = 1 ]; then
-        NS_KIND=ok NS_WORD=healthy
+        NS_KIND=ok NS_WORD=$T_fleet_state_healthy
         if [ "$(fleet_fact "$n" state_kind)" = warn ]; then NS_KIND=warn NS_WORD=$(fleet_fact "$n" state) NS_WHY=$(fleet_fact "$n" problem); fi
         return 0
     fi
@@ -6337,9 +6514,9 @@ fleet_state() { # NAME
     NS_KIND=$(fleet_fact "$n" state_kind) # empty from an older openfsdctl
     [ -n "$NS_KIND" ] || { NS_KIND=warn; [ "$(fleet_fact "$n" active)" = active ] || NS_KIND=err; }
     NS_WORD=$(fleet_fact "$n" state) NS_WHY=$(fleet_fact "$n" problem)
-    [ -n "$NS_WORD" ] || { NS_WORD=${h:-not healthy}; return 0; }
+    [ -n "$NS_WORD" ] || { NS_WORD=${h:-$T_fleet_state_not_healthy}; return 0; }
     [ -z "$NS_WHY" ] || NS_WORD="$NS_WORD: $NS_WHY"
-    [ "$(fleet_fact "$n" state)" != stopped ] || NS_WORD=${h:-stopped}
+    [ "$(fleet_fact "$n" state)" != stopped ] || NS_WORD=${h:-$(fleet_fact "$n" state)}
 }
 
 # fleet_edit NAME SSH HOST REGION NEW-NAME: change what is not empty ("-": no region).
@@ -6349,39 +6526,38 @@ fleet_edit() {
     rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
     [ "$new" != "$n" ] || new=''
     steps_reset
-    S_AFTER="now_ $(printf '%q' "$n is changed only in part. Do the same again for the rest.")"
+    S_AFTER="now_ $(printf '%q' "$(tf T_fleet_edit_stopped "$n")")"
     [ -z "$ssh" ] || [ "$ssh" = "$(fleet_field "$n" 2)" ] || {
-        [ "$n" = "$(fleet_self)" ] || step_add "Log in at $ssh" fs_same_server "$n" "$ssh"
-        step_add "Note its SSH address" fs_note_ssh "$n" "$ssh"
+        [ "$n" = "$(fleet_self)" ] || step_add "$(tf T_fleet_step_edit_login "$ssh")" fs_same_server "$n" "$ssh"
+        step_add "$T_fleet_step_edit_ssh" fs_note_ssh "$n" "$ssh"
     }
     [ -z "$region" ] || [ "${region#-}" = "$(fleet_field "$n" 6)" ] || {
-        step_add "Set its region (it restarts)" node_ctl "$n" set OPENFSD_REGION="${region#-}"
-        step_add "Note its region" fleet_set_field "$n" 6 "$region"
+        step_add "$T_fleet_step_edit_region" node_ctl "$n" set OPENFSD_REGION="${region#-}"
+        step_add "$T_fleet_step_edit_region_list" fleet_set_field "$n" 6 "$region"
     }
     [ -z "$host" ] || [ "$host" = "$(fleet_field "$n" 4)" ] || {
-        step_add "Set its address for clients (it restarts)" node_ctl "$n" set OPENFSD_V2_PUBLIC_HOST="$host"
-        step_add "Note its address" fleet_set_field "$n" 4 "$host"
-        case $(fleet_field "$n" 3) in all | core) step_add "Tell the edges the core's new address" fs_edges_relink_fresh "$n" ;; esac
+        step_add "$T_fleet_step_edit_host" node_ctl "$n" set OPENFSD_V2_PUBLIC_HOST="$host"
+        step_add "$T_fleet_step_edit_host_list" fleet_set_field "$n" 4 "$host"
+        case $(fleet_field "$n" 3) in all | core) step_add "$T_fleet_step_tell_address" fs_edges_relink_fresh "$n" ;; esac
     }
     [ -z "$new" ] || {
-        step_add "Call it $new there" node_ssh "$n" "printf '%s\\n' $(printf '%q' "$new") >$ETC/node-name"
-        step_add "Call it $new in the list" fleet_set_field "$n" 1 "$new"
+        step_add "$(tf T_fleet_step_edit_name "$new")" node_ssh "$n" "printf '%s\\n' $(printf '%q' "$new") >$ETC/node-name"
+        step_add "$(tf T_fleet_step_edit_name_list "$new")" fleet_set_field "$n" 1 "$new"
     }
-    ROLL_SAID="Nothing to change."
+    ROLL_SAID=$T_fleet_edit_nothing
     [ ${#S_LABELS[@]} -gt 0 ] || return 0
-    step_add "Copy the list to every server" fleet_push
-    steps_run "Change $n" || return 1
-    ROLL_SAID="${new:-$n} is changed."
+    step_add "$T_fleet_step_copy_list" fleet_push
+    steps_run "$(tf T_fleet_edit_title "$n")" || return 1
+    ROLL_SAID=$(tf T_fleet_edit_done "${new:-$n}")
 }
 fs_same_server() { # NAME TARGET
     fs_connect "$2" || return 1
     local k
-    k=$(target_ctl "$2" key) || { echo "openfsd is not installed there"; return 1; }
-    [ -z "$(fleet_field "$1" 10)" ] || [ "$k" = "$(fleet_field "$1" 10)" ] || { echo "The machine at ${2#*@} is not $1: it has another server key. Nothing was changed."; return 1; }
+    k=$(target_ctl "$2" key) || { echo "$T_fleet_edit_not_installed"; return 1; }
+    [ -z "$(fleet_field "$1" 10)" ] || [ "$k" = "$(fleet_field "$1" 10)" ] || { echo "$(tf T_fleet_edit_other_server "${2#*@}" "$1")"; return 1; }
 }
 fs_edges_relink_fresh() { unset "FACTS[$1|join_link]"; fs_edges_relink; } # NAME: its link has just changed
 
-clients_text() { if [ "$1" = 1 ]; then printf '1 client is'; else printf '%s clients are' "$1"; fi; }
 member_off() { # [EXCEPT]: the names of the members that vote and are away, as far as was seen
     local m n l seen=''
     for m in $(fleet_members); do
@@ -6394,7 +6570,7 @@ member_off() { # [EXCEPT]: the names of the members that vote and are away, as f
         case $l in true) ;; false) echo "$n" ;; *) [ "$(fleet_fact "$n" unreachable)" != 1 ] && [ "$(fleet_fact "$n" active)" != inactive ] || echo "$n" ;; esac
     done < <(fleet_nodes | awk -F'\t' '($8=="voter" || $8=="witness") && $7!="-"{print $1 "\t" $7}')
 }
-seen_text() { local t; t=$(fleet_fact "$1" seen); [ -z "$t" ] || printf ' (it last did on %s)' "$(when "$t")"; }
+seen_text() { local t; t=$(fleet_fact "$1" seen); [ -z "$t" ] || printf ' %s' "$(tf T_fleet_last_answer "$(when "$t")")"; }
 
 # fleet_remove_node NAME [force]: take a node out of the network (its files stay). force: also when it does not answer;
 # then it is only taken off the list, out of the group and off the core.
@@ -6406,33 +6582,33 @@ fleet_remove_node() {
     cnode=$(fleet_field "$n" 7)
     key=$(fleet_field "$n" 10)
     if ! node_there "$n"; then
-        [ "${2:-}" = force ] || { log "$n does not answer, so it cannot be stopped"; return 1; }
+        [ "${2:-}" = force ] || { log "$(tf T_fleet_remove_no_answer "$n")"; return 1; }
         away=1
     fi
     steps_reset
     S_AFTER="fs_remove_stopped $(printf '%q' "$n")"
-    [ -z "$cnode" ] || step_add "Take $n out of the group" fs_member_remove "$n" "$cnode"
-    [ -n "$away" ] || [ "$n" = "$(fleet_self)" ] || step_add "Stop openfsd on $n" fs_leave "$n"
+    [ -z "$cnode" ] || step_add "$(tf T_fleet_step_member_out "$n")" fs_member_remove "$n" "$cnode"
+    [ -n "$away" ] || [ "$n" = "$(fleet_self)" ] || step_add "$(tf T_fleet_step_stop "$n")" fs_leave "$n"
     case $role in
     edge | relay)
         # one that is off comes back with its key: it stays out only when the core has restarted
-        if [ -n "$away" ] && fleet_has_cluster; then step_add "Take its key off the core (its servers restart, one at a time)" fs_cores_forget "$key" now
-        else step_add "Take its key off the core" fs_cores_forget "$key"; fi
+        if [ -n "$away" ] && fleet_has_cluster; then step_add "$T_fleet_step_key_restart" fs_cores_forget "$key" now
+        else step_add "$T_fleet_step_key" fs_cores_forget "$key"; fi
         ;;
     esac
-    step_add "Take $n off the list" fs_list_drop "$n" "$([ -n "$cnode" ] || echo "$key")"
-    [ -z "$cnode" ] || step_add "Tell the edges which core servers are left$(edges_wait)" fs_edges_relink
-    step_add "Copy the list to every server" fleet_push
-    [ -n "$away" ] || [ "$n" != "$(fleet_self)" ] || step_add "Stop openfsd on $n" fs_leave "$n" # we: at the very end
-    steps_run "Remove $n" || return 1
-    ROLL_SAID="$n left the network."
-    [ -z "$away" ] || ROLL_SAID+=" It did not answer, so openfsd was not stopped there. If it comes back, stop it there: sudo openfsdctl stop-disable"
-    [ ! -e "$RUN/key-open" ] || ROLL_SAID+="${away:+.} Its key still opens the core until that restarts: openfsdctl fleet restart $(fleet_cores | paste -sd' ' -)"
+    step_add "$(tf T_fleet_step_unlist "$n")" fs_list_drop "$n" "$([ -n "$cnode" ] || echo "$key")"
+    [ -z "$cnode" ] || step_add "$(edges_pick "$T_fleet_step_tell_left" "$T_fleet_step_tell_left_restart")" fs_edges_relink
+    step_add "$T_fleet_step_copy_list" fleet_push
+    [ -n "$away" ] || [ "$n" != "$(fleet_self)" ] || step_add "$(tf T_fleet_step_stop "$n")" fs_leave "$n" # we: at the very end
+    steps_run "$(tf T_fleet_remove_title "$n")" || return 1
+    ROLL_SAID=$(tf T_fleet_remove_done "$n")
+    [ -z "$away" ] || ROLL_SAID+=" $T_fleet_remove_done_away"
+    [ ! -e "$RUN/key-open" ] || ROLL_SAID+="${away:+.} $(tf T_fleet_remove_done_key "$(fleet_cores | paste -sd' ' -)")"
 }
 fs_remove_stopped() { # NAME
-    if [ -n "$(fleet_field "$1" 7)" ] && [ "${S_STATE[0]:-}" = fail ] && [ ! -e "$RUN/dropped" ]; then now_ "$1 is still part of the network, and runs as before."
-    elif [ -n "$(fleet_field "$1" 1)" ]; then now_ "$1 is taken out only in part. Do the same again for the rest: openfsdctl fleet remove $1"
-    else now_ "$1 is out of the network. The other servers are told by: openfsdctl fleet sync"; fi
+    if [ -n "$(fleet_field "$1" 7)" ] && [ "${S_STATE[0]:-}" = fail ] && [ ! -e "$RUN/dropped" ]; then now_ "$(tf T_fleet_remove_stopped_nothing "$1")"
+    elif [ -n "$(fleet_field "$1" 1)" ]; then now_ "$(tf T_fleet_remove_stopped_part "$1" "$1")"
+    else now_ "$(tf T_fleet_remove_stopped_out "$1")"; fi
 }
 fs_leave() { # NAME: it stops for good, and no longer knows the network
     node_ctl "$1" stop-disable && node_ssh "$1" "rm -f $ETC/fleet.conf"
@@ -6467,16 +6643,16 @@ group_wait() { # NAME ID [gone]
 # a group of two whose leader simply goes is left without anybody who may lead, and nobody can log in any more.
 fs_member_remove() { # NAME ID
     local n=$1 id=$2 stay
-    stay=$(member_to_ask "$n") || { log "no other full member of the core is healthy, so $n has to stay for now. Nothing was changed"; return 1; }
+    stay=$(member_to_ask "$n") || { log "$(tf T_fleet_member_last "$n")"; return 1; }
     group_drop "$stay" "$id" "$n" || return 1
     fs_peers_drop "$id" "$n"
     return 0
 }
 group_can_drop() { # MEMBER-THAT-STAYS ID NAME: are there enough others, now? Says why not
     local s off
-    s=$(group_heard group_status "$1") || { log "nobody leads the group now: more than half of its members have to be there, or it takes no change. Nothing was changed. If they are gone for good, the way out is in docs/runbook.md (a majority lost)"; return 1; }
+    s=$(group_heard group_status "$1") || { log "$T_fleet_member_no_leader"; return 1; }
     off=$(group_short "$s" "$2")
-    [ -z "$off" ] || { log "nothing was changed. $(group_no_text "$3" "$(group_names <<<"$off")")"; return 1; }
+    [ -z "$off" ] || { log "$T_fleet_nothing_changed $(group_no_text "$3" "$(group_names <<<"$off")")"; return 1; }
 }
 group_drop() { # MEMBER-THAT-STAYS ID NAME: 0 only when the group works without ID
     local stay=$1 id=$2 n=$3
@@ -6485,26 +6661,26 @@ group_drop() { # MEMBER-THAT-STAYS ID NAME: 0 only when the group works without 
     0)
         group_can_drop "$stay" "$id" "$n" || return 1
         if [ "$(group_leader "$(node_ctl "$stay" facts 2>/dev/null)")" = "$id" ]; then
-            log "$n leads the group: it hands over to $stay first"
-            node_ctl "$stay" cluster transfer "$(fleet_field "$stay" 7)" || { log "$stay could not take over. Nothing was changed"; return 1; }
-            group_wait "$stay" "$id" || { log "$stay did not take over. Nothing was stopped: try again in a minute"; return 1; }
+            log "$(tf T_fleet_member_leads "$n" "$stay")"
+            node_ctl "$stay" cluster transfer "$(fleet_field "$stay" 7)" || { log "$(tf T_fleet_member_not_led "$stay")"; return 1; }
+            group_wait "$stay" "$id" || { log "$(tf T_fleet_member_not_led_yet "$stay")"; return 1; }
             group_can_drop "$stay" "$id" "$n" || return 1
         fi
         node_ctl "$stay" cluster remove "$id" || return 1
         : >"$RUN/dropped"
         ;;
-    1) log "$n is not a member of the group any more" ;;
-    *) log "$stay does not say who is in the group. Nothing was changed: try again in a minute"; return 1 ;;
+    1) log "$(tf T_fleet_member_gone "$n")" ;;
+    *) log "$(tf T_fleet_member_unknown_unchanged "$stay")"; return 1 ;;
     esac
-    log "checking that the group works without $n"
-    group_wait "$stay" "$id" gone || { log "the group does not work without $n yet, so nothing was stopped: $n keeps running. See whether the others run (openfsdctl fleet status), then do the same again"; return 1; }
+    log "$(tf T_fleet_member_checks "$n")"
+    group_wait "$stay" "$id" gone || { log "$(tf T_fleet_member_still_needed "$n" "$n")"; return 1; }
 }
 fs_peers_drop() { # ID [NAME]: no member (but NAME, which leaves) expects it at its next start
     local m cur new
     for m in $(fleet_members); do
         [ "$m" != "${2:-}" ] || continue
-        node_there "$m" || { fs_left_out "$m" "It hears of this from the next 'openfsdctl fleet sync', when it is back"; continue; }
-        cur=$(node_ctl "$m" get OPENFSD_CLUSTER_PEERS) || { log "the settings of $m cannot be read"; return 1; }
+        node_there "$m" || { fs_left_out "$m" "$T_fleet_left_peers"; continue; }
+        cur=$(node_ctl "$m" get OPENFSD_CLUSTER_PEERS) || { log "$(tf T_fleet_settings_unread "$m")"; return 1; }
         new=$(tr ',' '\n' <<<"$cur" | grep -v "^$1@" | paste -sd, -)
         [ "$new" = "$cur" ] || node_ctl "$m" set --no-restart OPENFSD_CLUSTER_PEERS="$new" || return 1
     done
@@ -6513,10 +6689,10 @@ fs_peers_drop() { # ID [NAME]: no member (but NAME, which leaves) expects it at 
 # CADDR: the one at this address, before it is added anew.
 fs_ghost_drop() { # CADDR NAME
     local first id addr rc=3
-    first=$(member_to_ask) || { log "no healthy member of the core answers"; return 1; }
+    first=$(member_to_ask) || { log "$T_fleet_no_member"; return 1; }
     while read -r id addr _; do
         [ "$addr" = "$1" ] && [ -z "$(fleet_nodes | awk -F'\t' -v i="$id" '$7==i')" ] || continue
-        log "$2 is member $id of the group already, from a try that did not finish: it is taken out first"
+        log "$(tf T_fleet_member_ghost "$2" "$id")"
         group_drop "$first" "$id" "$2" && fs_peers_drop "$id" || return 1
         rc=0
     done < <(group_ids "$first")
@@ -6562,7 +6738,7 @@ fs_roll() { # NAME COMMAND...: one server's turn
 }
 now_() { printf '%s\n' "$1"; [ -z "${RUN:-}" ] || printf '%s\n' "$1" >>"$RUN/now"; } # how things are now: after steps that stopped, for the log and the screen
 fs_left_out() { # NAME [what it misses]
-    echo "$1 does not answer: left out${2:+. $2}"
+    echo "$(tf T_roll_left_out "$1")${2:+. $2}"
     grep -qxF -- "$1" "$RUN/left" 2>/dev/null || echo "$1" >>"$RUN/left"
 }
 roll_names() { # FILE: a, b, c
@@ -6584,42 +6760,47 @@ fs_core_ready() {
         off=$(group_short "$s" "$id" restart "${back#,}")
         [ -n "$off" ] || continue
         s=$(group_names <<<"$off") m=$(group_names <<<"$id -")
-        log "$s $(are_ "$s") away, so $m cannot restart now: too few servers of the core would be left, and nobody could log in. Nothing was changed. Bring $s back first, or, if $(case $s in *,*) echo "they are" ;; *) echo "it is" ;; esac) gone for good, take that out: openfsdctl fleet remove ${s%%, *} --force"
+        log "$(tn T_roll_core_short "$(names_count "$s")" "$s" "$m" "$s" "${s%%, *}")"
         return 1
     done
 }
-core_ready_step() { ! fleet_has_cluster || step_add "See whether the core can spare each of its servers for a moment" fs_core_ready; }
+core_ready_step() { ! fleet_has_cluster || step_add "$T_roll_step_core" fs_core_ready; }
 roll_rest() { # planned, not done
     { sed 's/^/-/' "$RUN"/{done,left} 2>/dev/null; sed 's/^/+/' "$RUN/plan" 2>/dev/null; } | awk '{n=substr($0,2)} /^-/{gone[n]} /^[+]/ && !(n in gone)' | cut -c2-
 }
 roll_plan() { rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}; fleet_rolling_order >"$RUN/plan"; }
 # After a failure in the middle (S_AFTER): which servers are done, which are not, and how to go on.
-fs_roll_stopped() { # WORD COMMAND-TO-GO-ON
+fs_roll_stopped() { # NAME-OF-TEXT (which servers are done) COMMAND-TO-GO-ON
     local rest failed
     failed=$(roll_names failed)
-    [ -s "$RUN/done" ] || [ -s "$RUN/left" ] || [ -n "$failed" ] || { now_ "No server was touched."; return; } # it did not even begin
+    [ -s "$RUN/done" ] || [ -s "$RUN/left" ] || [ -n "$failed" ] || { now_ "$T_roll_stopped_untouched"; return; } # it did not even begin
     rest=$(roll_rest | grep -vxF -- "${failed:-/}" | paste -sd, - | sed 's/,/, /g')
-    [ ! -s "$RUN/done" ] || now_ "$1: $(roll_names 'done')."
-    [ -z "$failed" ] || now_ "Failed: $failed. The reason is above."
-    [ -z "$rest" ] || now_ "Not touched: $rest."
-    [ ! -s "$RUN/left" ] || now_ "Left out, no answer: $(roll_names left)."
-    if [ -s "$RUN/broken" ]; then now_ "Do not go on with $(cat "$RUN/broken"), which does not work there. When a newer version is out: openfsdctl fleet update"
-    else now_ "$([ -n "$failed" ] && echo "When the reason above is out of the way, go on with" || echo "To go on"): openfsdctl ${2% } $(roll_rest | paste -sd' ' -)"; fi
+    [ ! -s "$RUN/done" ] || now_ "$(tf "$1" "$(roll_names 'done')")"
+    [ -z "$failed" ] || now_ "$(tf T_roll_stopped_failed "$failed")"
+    [ -z "$rest" ] || now_ "$(tf T_roll_stopped_rest "$rest")"
+    [ ! -s "$RUN/left" ] || now_ "$(tf T_roll_stopped_left "$(roll_names left)")"
+    rest="openfsdctl ${2% } $(roll_rest | paste -sd' ' -)"
+    if [ -s "$RUN/broken" ]; then now_ "$(tf T_roll_stopped_broken "$(cat "$RUN/broken")")"
+    elif [ -n "$failed" ]; then now_ "$(tf T_roll_go_on_failed "$rest")"
+    else now_ "$(tf T_roll_go_on "$rest")"; fi
 }
 # At the end: ROLL_SAID says how many servers were done; status 1 when one was left out.
-roll_done() { # WORD
-    local n left
+roll_done() { # NAMES-OF-TEXTS (one server, all, some) [VERSION]
+    local n all left one=$1 every=$2 some=$3
+    shift 3
     n=$(grep -c . "$RUN/done" 2>/dev/null)
     left=$(roll_names left)
-    ROLL_SAID="$1 ${n:-0} of $(grep -c . "$RUN/plan" 2>/dev/null) servers."
-    if [ -z "$left" ]; then [ "${n:-0}" = 1 ] && ROLL_SAID="$1 $(roll_names 'done')." || ROLL_SAID="$1 all ${n:-0} servers."; return 0; fi
-    ROLL_SAID+=" $left $(case $left in *,*) echo "do not answer and were" ;; *) echo "does not answer and was" ;; esac) left out: do this again when $(case $left in *,*) echo "they are" ;; *) echo "it is" ;; esac) back."
+    if [ -z "$left" ] && [ "${n:-0}" = 1 ]; then ROLL_SAID=$(tf "$one" "$@" "$(roll_names 'done')"); return 0; fi
+    if [ -z "$left" ]; then ROLL_SAID=$(tn "$every" "${n:-0}" "$@" "${n:-0}"); return 0; fi
+    all=$(grep -c . "$RUN/plan" 2>/dev/null)
+    ROLL_SAID="$(tn "$some" "${all:-0}" "$@" "${n:-0}" "$all") $(tn T_roll_done_left "$(names_count "$left")" "$left")"
     return 1
 }
 
 said_missing() { # what an addition did not reach
-    [ ! -s "$RUN/unsent" ] || ROLL_SAID+=" Not copied to it: $(sort -u "$RUN/unsent" | tr 'A-Z' 'a-z' | paste -sd, - | sed 's/,/, /g'). That is a secret, and the older openfsdctl there would show it to everybody on that machine. Set it there: sudo openfsdctl set --stdin"
-    [ ! -s "$RUN/left" ] || ROLL_SAID+=" $(roll_names left) did not answer and learns about it later: openfsdctl fleet sync"
+    local s
+    [ ! -s "$RUN/unsent" ] || { s=$(sort -u "$RUN/unsent" | tr 'A-Z' 'a-z' | paste -sd, - | sed 's/,/, /g'); ROLL_SAID+=" $(tn T_fleet_add_unsent "$(names_count "$s")" "$s")"; }
+    [ ! -s "$RUN/left" ] || { s=$(roll_names left); ROLL_SAID+=" $(tn T_fleet_add_left "$(names_count "$s")" "$s")"; }
 }
 # fleet_update VERSION: rolling update, one node at a time, each checked
 # before the next. Stops at the first node that does not come back (that
@@ -6630,20 +6811,20 @@ fleet_update() {
     run_dir
     roll_plan
     steps_reset
-    S_AFTER="fs_roll_stopped Updated 'fleet update $v'"
-    step_add "Get openfsd $v, and see whether every server can take it" fs_can_take "$v"
+    S_AFTER="fs_roll_stopped T_roll_stopped_updated 'fleet update $v'"
+    step_add "$(tf T_roll_step_get "$v")" fs_can_take "$v"
     core_ready_step
     before_n=${#S_LABELS[@]}
     while IFS= read -r n; do
         [ "$(fleet_fact "$n" version)" = "$v" ] && { echo "$n" >>"$RUN/done"; continue; }
-        [ -z "$before" ] || step_add "Watch $before before the next one" fs_settle "$before"
-        step_add "Update $n to $v" fs_roll "$n" fs_update_node "$n" "$v"
+        [ -z "$before" ] || step_add "$(tf T_roll_step_watch "$before")" fs_settle "$before"
+        step_add "$(tf T_roll_step_update "$n" "$v")" fs_roll "$n" fs_update_node "$n" "$v"
         before=$n news+=("$n")
     done <"$RUN/plan"
-    if [ ${#S_LABELS[@]} = "$before_n" ]; then ROLL_SAID="Every server runs $v already."; log "$ROLL_SAID"; return 0; fi
-    steps_run "Update the network to $v" "One server at a time; each must be healthy before the next. Clients of a server that restarts resume on it or move to another." || return 1
+    if [ ${#S_LABELS[@]} = "$before_n" ]; then ROLL_SAID=$(tf T_roll_update_nothing "$v"); log "$ROLL_SAID"; return 0; fi
+    steps_run "$(tf T_roll_update_title "$v")" "$T_roll_update_intro" || return 1
     terrain_nodes "${news[@]}"
-    roll_done "openfsd $v runs on"
+    roll_done T_roll_updated_single T_roll_updated_all T_roll_updated_some "$v"
 }
 fs_can_take() { # VERSION: every server that is to be updated is new enough for it (min_upgrade_from of the release)
     local a b n min cur old=''
@@ -6653,7 +6834,8 @@ fs_can_take() { # VERSION: every server that is to be updated is new enough for 
         if [ -n "$min" ]; then min=$(jq -r '.min_upgrade_from // empty' <<<"$min" 2>/dev/null)
         elif ver_is_release "$1"; then # the bundle does not say it: the release notes do
             if rel_ask; then min=$(rel_list dev | awk -F'\t' -v v="$1" '$1==v{print $3; exit}')
-            else log "whether openfsd $1 needs another version first is not known: ${REL_ERR:-GitHub does not answer}"; fi
+            elif [ -n "${REL_ERR:-}" ]; then log "$(tf T_roll_min_unknown "$1" "$REL_ERR")"
+            else log "$(tf T_roll_min_unknown_github "$1")"; fi
         fi
         [ -n "$min" ] || continue
         while IFS= read -r n; do
@@ -6661,7 +6843,7 @@ fs_can_take() { # VERSION: every server that is to be updated is new enough for 
             [ "$(fleet_fact "$n" arch)" = "$a" ] && ver_is_release "$cur" && ver_lt "$cur" "$min" && old+=", $n ($cur)"
         done <"$RUN/plan"
     done
-    [ -z "$old" ] || { log "openfsd $1 can be installed only over $min or newer, and there is an older one on ${old#, }. Nothing was changed. First: openfsdctl fleet update $min"; return 1; }
+    [ -z "$old" ] || { log "$(tf T_roll_too_old "$1" "$min" "${old#, }" "$min")"; return 1; }
 }
 fs_update_node() { # NAME VERSION
     local t a b
@@ -6673,7 +6855,7 @@ fs_update_node() { # NAME VERSION
     # a node that is down already is updated anyway (a healthy one is
     # updated only while healthy, and rolled back if it does not come back)
     local force=''
-    [ "$(fleet_fact "$1" healthy)" = 1 ] || { force=--force; log "$1 was not healthy before the update: updating it anyway"; }
+    [ "$(fleet_fact "$1" healthy)" = 1 ] || { force=--force; log "$(tf T_roll_update_unwell "$1")"; }
     if [ "$1" = "$(fleet_self)" ]; then
         UPDATE_FORCE=$([ -n "$force" ] && echo 1 || echo 0) update_apply "$b"
     else
@@ -6682,15 +6864,20 @@ fs_update_node() { # NAME VERSION
     # the last line is what the user reads: not only that the version from before runs again, but why
     a=$(node_ctl "$1" facts 2>/dev/null </dev/null)
     b=$(sed -n 's/^update_undone=//p' <<<"$a")
-    case $b in "openfsd $2 "*) echo "openfsd $2" >"$RUN/broken"; log "$1: $b. openfsd $(sed -n 's/^version=//p' <<<"$a") $(grep -qx healthy=1 <<<"$a" && echo "runs there again" || echo "is back, but it is not healthy either")" ;; esac
+    case "$b " in *" $2"[!0-9-]*)
+        echo "openfsd $2" >"$RUN/broken"
+        if grep -qx healthy=1 <<<"$a"; then log "$(tf T_roll_undone "$1" "$b" "$(sed -n 's/^version=//p' <<<"$a")")"
+        else log "$(tf T_roll_undone_unwell "$1" "$b" "$(sed -n 's/^version=//p' <<<"$a")")"; fi
+        ;;
+    esac
     return 1
 }
 fs_settle() { # NAME: a version that crashes after some seconds must not reach the next server
     local i why
     grep -qxF -- "$1" "$RUN/left" 2>/dev/null && return 3
-    echo "$1 is healthy. The next one follows when it still is after ${SETTLE_SECONDS:-20} s"
+    echo "$(tf T_roll_settles "$1" "${SETTLE_SECONDS:-20}")"
     for ((i = ${SETTLE_SECONDS:-20}; i > 0; i -= 5)); do sleep $((i < 5 ? i : 5)); done
-    why=$(node_ctl "$1" health) || { echo "$1 is not healthy any more: $why"; echo "$1" >"$RUN/failed"; return 1; }
+    why=$(node_ctl "$1" health) || { echo "$(tf T_roll_settle_failed "$1" "$why")"; echo "$1" >"$RUN/failed"; return 1; }
 }
 
 fleet_restart() {
@@ -6698,11 +6885,11 @@ fleet_restart() {
     run_dir
     roll_plan
     steps_reset
-    S_AFTER="fs_roll_stopped Restarted 'fleet restart'"
+    S_AFTER="fs_roll_stopped T_roll_stopped_restarted 'fleet restart'"
     core_ready_step
-    while IFS= read -r n; do step_add "Restart $n" fs_roll "$n" node_ctl "$n" restart; done <"$RUN/plan"
-    steps_run "Restart the servers" "One at a time, each healthy before the next. Clients resume within seconds." || return 1
-    roll_done "Restarted"
+    while IFS= read -r n; do step_add "$(tf T_roll_step_restart "$n")" fs_roll "$n" node_ctl "$n" restart; done <"$RUN/plan"
+    steps_run "$T_roll_restart_title" "$T_roll_restart_intro" || return 1
+    roll_done T_roll_restarted_single T_roll_restarted_all T_roll_restarted_some
 }
 
 # fleet_set_all KEY=VALUE...: settings on every node, rolling. "KEY=" puts KEY back to its default.
@@ -6714,16 +6901,16 @@ fleet_set_all() {
     for kv in "$@"; do # before the first server is changed
         is_secret "${kv%%=*}" "${kv#*=}" || continue
         while IFS= read -r n; do
-            [ "$(fleet_fact "$n" unreachable)" = 1 ] || [ "$n" = "$(fleet_self)" ] || [ -n "$(fleet_fact "$n" ctl_can)" ] || { log "${kv%%=*} is a secret, and the older openfsdctl on $n would show it to everybody on that machine: update $n first (openfsdctl fleet update). Nothing was changed"; return 1; }
+            [ "$(fleet_fact "$n" unreachable)" = 1 ] || [ "$n" = "$(fleet_self)" ] || [ -n "$(fleet_fact "$n" ctl_can)" ] || { log "$(tf T_roll_secret_refused "${kv%%=*}" "$n" "$n")"; return 1; }
         done <"$RUN/plan"
     done
     steps_reset
     for kv in "$@"; do if is_secret "${kv%%=*}" "${kv#*=}"; then said+=("${kv%%=*}=..."); else said+=("$kv"); fi; done
-    S_AFTER="fs_roll_stopped Changed $(printf '%q' "fleet set $(printf '%q ' "${said[@]}")")"
+    S_AFTER="fs_roll_stopped T_roll_stopped_changed $(printf '%q' "fleet set $(printf '%q ' "${said[@]}")")"
     core_ready_step
     while IFS= read -r n; do step_add "$n: $(printf '%s ' "${@%%=*}" | sed 's/OPENFSD_//g;s/ $//' | tr 'A-Z' 'a-z')" fs_roll "$n" node_set "$n" "$@"; done <"$RUN/plan"
-    steps_run "Change a setting everywhere" "One server at a time; each restarts with it and must be healthy before the next." || return 1
-    roll_done "Changed on"
+    steps_run "$T_roll_set_title" "$T_roll_set_intro" || return 1
+    roll_done T_roll_changed_single T_roll_changed_all T_roll_changed_some
 }
 
 # ----------------------------------------------------------------------------
@@ -6733,76 +6920,76 @@ fleet_set_all() {
 # TYPE: text, int, num, dur (these with :MIN-MAX, dur in seconds, MAX may be left out), addr, addrs, host, ip,
 # latlon, metar, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c. DEFAULT is for people:
 # what applies while the setting is not set. A setting whose GROUP is "-" is managed by openfsdctl (roles,
-# clusters) and shown read-only.
+# clusters) and shown read-only. The words are in locale/ under [ctl.setting]: none of them may have a |.
 # ----------------------------------------------------------------------------
 
 catalog() {
-    cat <<'CATALOG'
-OPENFSD_V2_PUBLIC_HOST|Network|host|Public address|The name or IP address clients connect to; it is part of the join link.|this machine's address
-OPENFSD_V2_LISTEN|Network|addr|Client port (encrypted)|Where the openfsd client connects (UDP). off: nobody can.|0.0.0.0:6810
-OPENFSD_HTTP_ADDR|Network|addr|Website address and port|Website and API. 127.0.0.1:8000: only for a reverse proxy on this machine.|:8000
-OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD (officially unsupported)|Plaintext FSD for unmodified clients. Officially unsupported: unencrypted, no help with it, and it may go away in any release (docs/v2-server.md). 127.0.0.1:6809: this machine only, the default of a new server. 0.0.0.0:6809: everyone, the default after moving from an older openfsd, until your users have changed over. off: nobody. Several addresses with commas between them.|127.0.0.1:6809
-OPENFSD_FSD_ADDR|Network|addr|Classic FSD, old name (officially unsupported)|The same as the classic FSD listen address, officially unsupported like it; kept for older setups.|
-OPENFSD_TRUSTED_PROXY|Network|ip|Trusted reverse proxy|The address of a reverse proxy whose X-Forwarded-For is believed (127.0.0.1 with HTTPS through Caddy).|
-OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (not yet reviewed by outside security experts).|off
-OPENFSD_P2P_RANGE_NM|Network|num:0.5-50|Peer-to-peer range (nm)|Pilots closer than this may peer.|5
-OPENFSD_P2P_PEERS|Network|int:1-16|Peers per pilot|Direct peers per pilot at most.|8
-OPENFSD_VOICE|Voice|onoff|Voice|Pilots, controllers and observers talk over their radios through this server.|on
-OPENFSD_TERRAIN|Voice|text|Terrain file|The heights of the earth, so that hills block radio. Leave it empty for the file openfsdctl fetches (76 MB, once), or enter the path of a file of your own; off: no terrain, and nothing is fetched.|the file openfsdctl fetches
-OPENFSD_VOICE_SUNSPOTS|Voice|int:0-200|Sunspot number|How active the sun is, which decides how far shortwave (HF) radio reaches.|100
-OPENFSD_FLIGHT_PLAN_RELINK|Network|dur:60-|Flight plan memory|A stored flight plan is attached again when its pilot reconnects with the same callsign within this time.|24h
-OPENFSD_METAR_URL|Network|metar|Weather reports|Where weather reports (METARs) come from: a URL with {station} for the airport's code, or off.|US National Weather Service
-OPENFSD_DEMO_PILOTS|Network|int:0-1000|Demo traffic|Simulated aircraft the server flies itself, so you can see it working. 0: none.|0
-OPENFSD_DEMO_CENTER|Network|latlon|Demo traffic centre|Where demo aircraft fly: LAT,LON.|53.42,-6.27
-OPENFSD_SWEATBOX|Network|enum:auto,on,off|Sweatbox|Aircraft the server flies for controllers in training, steered by instructors (docs/sweatbox.md). auto: as an administrator switched it with the command "sweatbox on", off at first.|auto
-OPENFSD_SWEATBOX_MIN_RATING|Network|int:1-12|Sweatbox: rating of instructors|The account rating it takes to steer the aircraft. Set here, it wins over the command "sweatbox rating".|8 (I1), or as set by command
-OPENFSD_SWEATBOX_SESSIONS|Limits|int:1-64|Sweatbox sessions|Training sessions at once.|16
-OPENFSD_SWEATBOX_AIRCRAFT|Limits|int:1-500|Sweatbox aircraft per session|In one training session at most.|200
-OPENFSD_SWEATBOX_TOTAL|Limits|int:1-2000|Sweatbox aircraft in all|All training sessions together.|500
-OPENFSD_SWEATBOX_LIBRARY_MB|Limits|int:1-1024|Sweatbox library (MB)|Airports, scenarios and saved sessions kept in the database, in all. An account may use an eighth of it.|64
-OPENFSD_V2_MAX_SESSIONS|Limits|int:0-10000000|Clients online at most|More logins are refused as full. 0: no limit.|20000
-OPENFSD_V2_MAX_PER_IP|Limits|int:0-1000000|Clients per address|Raise it for events where many people share one address. 0: no limit.|16
-OPENFSD_V2_LOGINS_PER_MIN|Limits|int:0-100000|Logins per address per minute|Also how many at once. 0 lifts every per-address limit: for load tests only.|10
-OPENFSD_V2_HANDSHAKES_PER_S|Limits|int:0-1000000|New connections per second|For everyone together, so that a rush of reconnects cannot starve the people already online.|500 per thread
-OPENFSD_FSD_MAX_CLIENTS|Limits|int:0-1000000|Classic FSD connections (officially unsupported)|Connecting this way is officially unsupported.|1024
-OPENFSD_FSD_MAX_PER_IP|Limits|int:0-1000000|Classic FSD per address (officially unsupported)|Connections. IPv6: per /64. Connecting this way is officially unsupported.|16
-OPENFSD_FSD_LOGINS_PER_MIN|Limits|int:0-100000|Classic FSD logins a minute (officially unsupported)|Per address. Connecting this way is officially unsupported.|10
-OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur:30-86400|Classic FSD idle time (officially unsupported)|A client that sends nothing for this long is disconnected. Connecting this way is officially unsupported.|5m
-OPENFSD_AUTH_QUEUE|Limits|int:0-100000|Password checks waiting|More logins are refused as busy.|256
-OPENFSD_FSD_FLUSH_MS|Performance|int:0-1000|Write batching (ms)|Relayed positions wait up to this long to share one write per client. 0: written at once.|25
-OPENFSD_FSD_FLUSH_LEADING|Performance|01|Leading write|1: a client written nothing for that long gets its next line at once.|1
-OPENFSD_FSD_TIERS|Performance|tiers|Fast position tiers|default, off, or NM:MS,...,*:MS (see openfsd --help).|default
-OPENFSD_FSD_WRITE_THREADS|Performance|int:0-63|Write threads|Threads that share the writing to clients: one per CPU beyond the first, 7 at most, unless set. 0: none.|one per CPU
-OPENFSD_OVERLOAD_LOOP_LAG_MS|Health|int:0-600000|Overload: event loop lag (ms)|Above this the server counts as overloaded. 0: not looked at.|500
-OPENFSD_OVERLOAD_STORE_MS|Health|int:0-600000|Overload: database deadline (ms)|When the database takes longer to answer, the server counts as overloaded. 0: not looked at.|2000
-OPENFSD_OVERLOAD_QUEUE|Health|int:0-1000000|Overload: jobs waiting|With more database and password jobs waiting, the server counts as overloaded. 0: not looked at.|256
-OPENFSD_OVERLOAD_BACKLOG_MB|Health|int:0-1000000|Overload: output queued (MB)|With more output waiting for slow clients, the server counts as overloaded. 0: not looked at.|256
-OPENFSD_OVERLOAD_SHED|Health|onoff|Refuse logins while overloaded|on: people cannot sign in while the server is overloaded; those online stay.|on
-OPENFSD_SHUTDOWN_GRACE_MS|Health|int:0-600000|Shutdown grace (ms)|On stop, how long clients are given to be told and flushed.|5000
-OPENFSD_METRICS_TOKEN|Health|secret|Metrics token|Bearer token for /metrics; without it, /metrics answers this machine only.|none
-OPENFSD_BACKUP_DIR|Backups|text|Backup folder|Where the regular copies of the database go.|/var/lib/openfsd/backups
-OPENFSD_BACKUP_INTERVAL|Backups|dur:60-|Backup interval|How often the database is copied: 30m, 6h, 1d; off: never.|6h
-OPENFSD_BACKUP_KEEP|Backups|int:1-100000|Backups kept|The newest are kept, older ones deleted.|12
-OPENFSD_DB|Storage|text|Database|A SQLite file, or postgres://... with a PostgreSQL build.|/var/lib/openfsd/openfsd.db
-OPENFSD_STORE|Storage|text|Database (wins over the above)|The same as the database setting.|
-OPENFSD_UPDATE_NOTICE|-|text|Update notice file|The file naming a newer release, for the notice administrators get at login. openfsdctl writes it.|beside the database
-OPENFSD_V2_KEY|Storage|text|Server key file|The v2 static key; clients pin it, so keep it with the database.|beside the database
-OPENFSD_LOG_FILE|Storage|text|Log file|Append the log to a file instead of the journal. It has to be in /var/lib/openfsd: systemd lets the server write nowhere else.|the journal
-OPENFSD_ROLE|-|enum:all,core,edge,relay|Role|all-in-one, core, edge or relay (managed from Network).|all
-OPENFSD_CORE|-|list|Core links|Edges and relays: the core's join links.|
-OPENFSD_EDGE_KEYS|-|list|Edge keys|Core: keys of the edges and relays that may register.|
-OPENFSD_EDGE_ID|-|int:1-65535|Edge number|Unique in the network.|1
-OPENFSD_REGION|-|text|Region|A relay serves the edges of its region.|
-OPENFSD_RELAY_POLICY|Network|enum:auto,always,never|Relay policy|Edges: use relays for other regions (auto), always, or never.|auto
-OPENFSD_MARGIN_NM|Network|int:0-1000|Edge margin (nm)|Edges subscribe this far beyond what clients see.|30
-OPENFSD_CANARY|-|text|Canary|Synthetic probe clients.|off
-OPENFSD_CLUSTER_ID|-|text|Cluster|The replicated group this node belongs to.|
-OPENFSD_CLUSTER_NODE_ID|-|int|Cluster member id|Never reused.|
-OPENFSD_CLUSTER_PEERS|-|list|Cluster members|id@ip:port#key[/role],...|
-OPENFSD_CLUSTER_LISTEN|-|addr|Cluster listen address|UDP, for cluster traffic.|the member list
-OPENFSD_CLUSTER_DIR|-|text|Cluster directory|Raft log, snapshots and keys.|/var/lib/openfsd/cluster
-OPENFSD_CLUSTER_KEY|-|text|Cluster key file|This member's private key.|in the cluster directory
-OPENFSD_CLUSTER_SPARE_AFTER|Cluster|dur|Spare takes over after|A silent member's vote goes to a spare after this long. off: never.|5m
+    cat <<CATALOG
+OPENFSD_V2_PUBLIC_HOST|Network|host|${T_setting_v2_public_host_label}|${T_setting_v2_public_host_help}|${T_setting_v2_public_host_default}
+OPENFSD_V2_LISTEN|Network|addr|${T_setting_v2_listen_label}|${T_setting_v2_listen_help}|0.0.0.0:6810
+OPENFSD_HTTP_ADDR|Network|addr|${T_setting_http_addr_label}|${T_setting_http_addr_help}|:8000
+OPENFSD_FSD_LEGACY|Network|addrs|${T_setting_fsd_legacy_label}|${T_setting_fsd_legacy_help}|127.0.0.1:6809
+OPENFSD_FSD_ADDR|Network|addr|${T_setting_fsd_addr_label}|${T_setting_fsd_addr_help}|
+OPENFSD_TRUSTED_PROXY|Network|ip|${T_setting_trusted_proxy_label}|${T_setting_trusted_proxy_help}|
+OPENFSD_P2P|Network|onoff|${T_setting_p2p_label}|${T_setting_p2p_help}|off
+OPENFSD_P2P_RANGE_NM|Network|num:0.5-50|${T_setting_p2p_range_nm_label}|${T_setting_p2p_range_nm_help}|5
+OPENFSD_P2P_PEERS|Network|int:1-16|${T_setting_p2p_peers_label}|${T_setting_p2p_peers_help}|8
+OPENFSD_VOICE|Voice|onoff|${T_setting_voice_label}|${T_setting_voice_help}|on
+OPENFSD_TERRAIN|Voice|text|${T_setting_terrain_label}|${T_setting_terrain_help}|${T_setting_terrain_default}
+OPENFSD_VOICE_SUNSPOTS|Voice|int:0-200|${T_setting_voice_sunspots_label}|${T_setting_voice_sunspots_help}|100
+OPENFSD_FLIGHT_PLAN_RELINK|Network|dur:60-|${T_setting_flight_plan_relink_label}|${T_setting_flight_plan_relink_help}|24h
+OPENFSD_METAR_URL|Network|metar|${T_setting_metar_url_label}|${T_setting_metar_url_help}|${T_setting_metar_url_default}
+OPENFSD_DEMO_PILOTS|Network|int:0-1000|${T_setting_demo_pilots_label}|${T_setting_demo_pilots_help}|0
+OPENFSD_DEMO_CENTER|Network|latlon|${T_setting_demo_center_label}|${T_setting_demo_center_help}|53.42,-6.27
+OPENFSD_SWEATBOX|Network|enum:auto,on,off|${T_setting_sweatbox_label}|${T_setting_sweatbox_help}|auto
+OPENFSD_SWEATBOX_MIN_RATING|Network|int:1-12|${T_setting_sweatbox_min_rating_label}|${T_setting_sweatbox_min_rating_help}|${T_setting_sweatbox_min_rating_default}
+OPENFSD_SWEATBOX_SESSIONS|Limits|int:1-64|${T_setting_sweatbox_sessions_label}|${T_setting_sweatbox_sessions_help}|16
+OPENFSD_SWEATBOX_AIRCRAFT|Limits|int:1-500|${T_setting_sweatbox_aircraft_label}|${T_setting_sweatbox_aircraft_help}|200
+OPENFSD_SWEATBOX_TOTAL|Limits|int:1-2000|${T_setting_sweatbox_total_label}|${T_setting_sweatbox_total_help}|500
+OPENFSD_SWEATBOX_LIBRARY_MB|Limits|int:1-1024|${T_setting_sweatbox_library_mb_label}|${T_setting_sweatbox_library_mb_help}|64
+OPENFSD_V2_MAX_SESSIONS|Limits|int:0-10000000|${T_setting_v2_max_sessions_label}|${T_setting_v2_max_sessions_help}|20000
+OPENFSD_V2_MAX_PER_IP|Limits|int:0-1000000|${T_setting_v2_max_per_ip_label}|${T_setting_v2_max_per_ip_help}|16
+OPENFSD_V2_LOGINS_PER_MIN|Limits|int:0-100000|${T_setting_v2_logins_per_min_label}|${T_setting_v2_logins_per_min_help}|10
+OPENFSD_V2_HANDSHAKES_PER_S|Limits|int:0-1000000|${T_setting_v2_handshakes_per_s_label}|${T_setting_v2_handshakes_per_s_help}|${T_setting_v2_handshakes_per_s_default}
+OPENFSD_FSD_MAX_CLIENTS|Limits|int:0-1000000|${T_setting_fsd_max_clients_label}|${T_setting_fsd_max_clients_help}|1024
+OPENFSD_FSD_MAX_PER_IP|Limits|int:0-1000000|${T_setting_fsd_max_per_ip_label}|${T_setting_fsd_max_per_ip_help}|16
+OPENFSD_FSD_LOGINS_PER_MIN|Limits|int:0-100000|${T_setting_fsd_logins_per_min_label}|${T_setting_fsd_logins_per_min_help}|10
+OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur:30-86400|${T_setting_fsd_idle_timeout_label}|${T_setting_fsd_idle_timeout_help}|5m
+OPENFSD_AUTH_QUEUE|Limits|int:0-100000|${T_setting_auth_queue_label}|${T_setting_auth_queue_help}|256
+OPENFSD_FSD_FLUSH_MS|Performance|int:0-1000|${T_setting_fsd_flush_ms_label}|${T_setting_fsd_flush_ms_help}|25
+OPENFSD_FSD_FLUSH_LEADING|Performance|01|${T_setting_fsd_flush_leading_label}|${T_setting_fsd_flush_leading_help}|1
+OPENFSD_FSD_TIERS|Performance|tiers|${T_setting_fsd_tiers_label}|${T_setting_fsd_tiers_help}|default
+OPENFSD_FSD_WRITE_THREADS|Performance|int:0-63|${T_setting_fsd_write_threads_label}|${T_setting_fsd_write_threads_help}|${T_setting_fsd_write_threads_default}
+OPENFSD_OVERLOAD_LOOP_LAG_MS|Health|int:0-600000|${T_setting_overload_loop_lag_ms_label}|${T_setting_overload_loop_lag_ms_help}|500
+OPENFSD_OVERLOAD_STORE_MS|Health|int:0-600000|${T_setting_overload_store_ms_label}|${T_setting_overload_store_ms_help}|2000
+OPENFSD_OVERLOAD_QUEUE|Health|int:0-1000000|${T_setting_overload_queue_label}|${T_setting_overload_queue_help}|256
+OPENFSD_OVERLOAD_BACKLOG_MB|Health|int:0-1000000|${T_setting_overload_backlog_mb_label}|${T_setting_overload_backlog_mb_help}|256
+OPENFSD_OVERLOAD_SHED|Health|onoff|${T_setting_overload_shed_label}|${T_setting_overload_shed_help}|on
+OPENFSD_SHUTDOWN_GRACE_MS|Health|int:0-600000|${T_setting_shutdown_grace_ms_label}|${T_setting_shutdown_grace_ms_help}|5000
+OPENFSD_METRICS_TOKEN|Health|secret|${T_setting_metrics_token_label}|${T_setting_metrics_token_help}|${T_setting_metrics_token_default}
+OPENFSD_BACKUP_DIR|Backups|text|${T_setting_backup_dir_label}|${T_setting_backup_dir_help}|/var/lib/openfsd/backups
+OPENFSD_BACKUP_INTERVAL|Backups|dur:60-|${T_setting_backup_interval_label}|${T_setting_backup_interval_help}|6h
+OPENFSD_BACKUP_KEEP|Backups|int:1-100000|${T_setting_backup_keep_label}|${T_setting_backup_keep_help}|12
+OPENFSD_DB|Storage|text|${T_setting_db_label}|${T_setting_db_help}|/var/lib/openfsd/openfsd.db
+OPENFSD_STORE|Storage|text|${T_setting_store_label}|${T_setting_store_help}|
+OPENFSD_UPDATE_NOTICE|-|text|${T_setting_update_notice_label}|${T_setting_update_notice_help}|${T_setting_update_notice_default}
+OPENFSD_V2_KEY|Storage|text|${T_setting_v2_key_label}|${T_setting_v2_key_help}|${T_setting_v2_key_default}
+OPENFSD_LOG_FILE|Storage|text|${T_setting_log_file_label}|${T_setting_log_file_help}|${T_setting_log_file_default}
+OPENFSD_ROLE|-|enum:all,core,edge,relay|${T_setting_role_label}|${T_setting_role_help}|all
+OPENFSD_CORE|-|list|${T_setting_core_label}|${T_setting_core_help}|
+OPENFSD_EDGE_KEYS|-|list|${T_setting_edge_keys_label}|${T_setting_edge_keys_help}|
+OPENFSD_EDGE_ID|-|int:1-65535|${T_setting_edge_id_label}|${T_setting_edge_id_help}|1
+OPENFSD_REGION|-|text|${T_setting_region_label}|${T_setting_region_help}|
+OPENFSD_RELAY_POLICY|Network|enum:auto,always,never|${T_setting_relay_policy_label}|${T_setting_relay_policy_help}|auto
+OPENFSD_MARGIN_NM|Network|int:0-1000|${T_setting_margin_nm_label}|${T_setting_margin_nm_help}|30
+OPENFSD_CANARY|-|text|${T_setting_canary_label}|${T_setting_canary_help}|off
+OPENFSD_CLUSTER_ID|-|text|${T_setting_cluster_id_label}|${T_setting_cluster_id_help}|
+OPENFSD_CLUSTER_NODE_ID|-|int|${T_setting_cluster_node_id_label}|${T_setting_cluster_node_id_help}|
+OPENFSD_CLUSTER_PEERS|-|list|${T_setting_cluster_peers_label}|id@ip:port#key[/role],...|
+OPENFSD_CLUSTER_LISTEN|-|addr|${T_setting_cluster_listen_label}|${T_setting_cluster_listen_help}|${T_setting_cluster_listen_default}
+OPENFSD_CLUSTER_DIR|-|text|${T_setting_cluster_dir_label}|${T_setting_cluster_dir_help}|/var/lib/openfsd/cluster
+OPENFSD_CLUSTER_KEY|-|text|${T_setting_cluster_key_label}|${T_setting_cluster_key_help}|${T_setting_cluster_key_default}
+OPENFSD_CLUSTER_SPARE_AFTER|Cluster|dur|${T_setting_cluster_spare_after_label}|${T_setting_cluster_spare_after_help}|5m
 CATALOG
 }
 
@@ -6829,22 +7016,22 @@ is_tiers() { # as fsd_tiers_parse in src/fsd/tiers.c
 
 # validate KEY VALUE: prints what is expected and fails when VALUE does not fit. An empty value is the default.
 validate() {
-    local k=$1 v=$2 t min='' max='' n
+    local k=$1 v=$2 t min='' max='' n R
     local -a list=()
     t=$(cat_field "$k" 3)
-    case $v in *$'\n'*) echo "one line"; return 1 ;; esac
+    case $v in *$'\n'*) echo "$T_validate_one_line"; return 1 ;; esac
     [ -z "$v" ] && return 0
     case $t in int:* | num:* | dur:*) min=${t#*:} max=${min#*-} min=${min%-*} t=${t%%:*} ;; esac
     case $t in
     int)
         if [[ ! $v =~ ^[0-9]{1,9}$ ]] || { [ -n "$min" ] && [ $((10#$v)) -lt "$min" ]; } || { [ -n "$max" ] && [ $((10#$v)) -gt "$max" ]; }; then
-            echo "a whole number${max:+ from $min to $max}"
+            if [ -n "$max" ]; then tf_ T_validate_whole_number_range "$min" "$max"; echo "$R"; else echo "$T_validate_whole_number"; fi
             return 1
         fi
         ;;
-    num) if ! in_range "$v" "$min" "$max"; then echo "a number from $min to $max"; return 1; fi ;;
-    01) case $v in 0 | 1) ;; *) echo "0 or 1"; return 1 ;; esac ;;
-    onoff) case $v in on | off) ;; *) echo "on or off"; return 1 ;; esac ;;
+    num) if ! in_range "$v" "$min" "$max"; then tf_ T_validate_number_range "$min" "$max"; echo "$R"; return 1; fi ;;
+    01) case $v in 0 | 1) ;; *) echo "$T_validate_zero_or_one"; return 1 ;; esac ;;
+    onoff) case $v in on | off) ;; *) echo "$T_validate_on_or_off"; return 1 ;; esac ;;
     dur)
         if [ "$v" = off ] || [ "$v" = 0 ]; then
             # for these the server has no "off"
@@ -6853,38 +7040,39 @@ validate() {
             n=$((10#${BASH_REMATCH[1]}))
             case ${BASH_REMATCH[2]} in m) n=$((n * 60)) ;; h) n=$((n * 3600)) ;; d) n=$((n * 86400)) ;; esac
         else
-            echo "a time such as 90s, 30m, 6h or 1d"
+            echo "$T_validate_duration"
             return 1
         fi
-        if [ -n "$min" ] && [ "$n" -lt "$min" ]; then echo "at least $(span "$min")"; return 1; fi
-        if [ -n "$max" ] && [ "$n" -gt "$max" ]; then echo "at most $(span "$max")"; return 1; fi
+        if [ -n "$min" ] && [ "$n" -lt "$min" ]; then tf_ T_validate_at_least "$(span "$min")"; echo "$R"; return 1; fi
+        if [ -n "$max" ] && [ "$n" -gt "$max" ]; then tf_ T_validate_at_most "$(span "$max")"; echo "$R"; return 1; fi
         ;;
     addr | addrs)
         if [ "$k" = OPENFSD_HTTP_ADDR ] && [ "$v" = off ]; then
-            echo "an address: openfsdctl needs the website to see whether the server is well. 127.0.0.1:8000 hides it from everyone else"
+            echo "$T_validate_website_needed"
             return 1
         fi
         [ "$v" = off ] && return 0
         read -ra list <<<"${v//,/ }"
-        if [ ${#list[@]} -gt 8 ]; then echo "8 addresses at most"; return 1; fi
-        if [[ $v =~ [^,\ ]\ +[^,\ ] ]]; then echo "commas between the addresses"; return 1; fi
+        if [ ${#list[@]} -gt 8 ]; then echo "$T_validate_eight_addresses"; return 1; fi
+        if [[ $v =~ [^,\ ]\ +[^,\ ] ]]; then echo "$T_validate_commas"; return 1; fi
         for n in ${v//,/ }; do
             if [ "$t" = addr ] && [ "$n" != "$v" ] || ! is_listen "$n"; then
-                if [ "$t" = addr ]; then echo "an address and port such as 0.0.0.0:6810 or :8000$([ "$k" = OPENFSD_HTTP_ADDR ] || echo ", or off")"
-                else echo "an address and port such as 127.0.0.1:6809 (officially unsupported), several with commas between them, or off"; fi
+                if [ "$t" != addr ]; then echo "$T_validate_listen_fsd"
+                elif [ "$k" = OPENFSD_HTTP_ADDR ]; then echo "$T_validate_listen"
+                else echo "$T_validate_listen_or_off"; fi
                 return 1
             fi
         done
         ;;
-    host) if ! is_host "$v"; then echo "a name or an IP address, without a port, such as fsd.example.org"; return 1; fi ;;
-    ip) if ! is_ip "$v"; then echo "an IP address such as 127.0.0.1"; return 1; fi ;;
+    host) if ! is_host "$v"; then echo "$T_validate_host"; return 1; fi ;;
+    ip) if ! is_ip "$v"; then echo "$T_validate_ip"; return 1; fi ;;
     latlon)
         n=${v#*,}
-        if [ "$n" = "$v" ] || ! in_range "${v%%,*}" -80 80 || ! in_range "$n" -180 180; then echo "LAT,LON in degrees, such as 53.42,-6.27"; return 1; fi
+        if [ "$n" = "$v" ] || ! in_range "${v%%,*}" -80 80 || ! in_range "$n" -180 180; then echo "$T_validate_latlon"; return 1; fi
         ;;
-    metar) [ "$v" = off ] || is_metar "$v" || { echo "off, or an address with {station} in it once, after the host name, such as https://example.org/metar/{station}"; return 1; } ;;
-    tiers) is_tiers "$v" || { echo "default, off, or up to 8 pairs of nautical miles and milliseconds, both growing and with * for the last distance, such as 5:400,15:1200,*:2400"; return 1; } ;;
-    enum:*) list_has "${t#enum:}" "$v" || { echo "one of ${t#enum:}"; return 1; } ;;
+    metar) [ "$v" = off ] || is_metar "$v" || { echo "$T_validate_metar"; return 1; } ;;
+    tiers) is_tiers "$v" || { echo "$T_validate_tiers"; return 1; } ;;
+    enum:*) list_has "${t#enum:}" "$v" || { tf_ T_validate_one_of "${t#enum:}"; echo "$R"; return 1; } ;;
     esac
     return 0
 }
@@ -6911,7 +7099,7 @@ is_listen() { # [ADDRESS]:PORT
 }
 # A value as people may see it: secrets hidden, also the password inside a database's address.
 show_value() { # KEY VALUE
-    if [ -n "$2" ] && [ "$(cat_field "$1" 3)" = secret ]; then printf '(hidden)'; return; fi
+    if [ -n "$2" ] && [ "$(cat_field "$1" 3)" = secret ]; then printf '%s' "$T_nodecmd_settings_hidden"; return; fi
     hide_ "$2"
     printf '%s' "$R"
 }
@@ -6920,12 +7108,12 @@ hide_() { # VALUE -> R: without the passwords in a database's address, however i
     if [[ $v =~ ^(pg:)?[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
         h=${BASH_REMATCH[0]} re='^(.*[?&])([A-Za-z_]*password=)([^&]*)(.*)$' n=4
         v=${v:${#h}}
-        [[ ! $v =~ ^([^:@/]*:)[^@/]*(@.*)$ ]] || v="${BASH_REMATCH[1]}(hidden)${BASH_REMATCH[2]}"
+        [[ ! $v =~ ^([^:@/]*:)[^@/]*(@.*)$ ]] || v="${BASH_REMATCH[1]}$T_nodecmd_settings_hidden${BASH_REMATCH[2]}"
     fi
     # from the last one to the first
-    while [[ $v =~ $re ]]; do v=${BASH_REMATCH[1]} t="${BASH_REMATCH[2]}(hidden)${BASH_REMATCH[n]}$t"; done
+    while [[ $v =~ $re ]]; do v=${BASH_REMATCH[1]} t="${BASH_REMATCH[2]}$T_nodecmd_settings_hidden${BASH_REMATCH[n]}$t"; done
     # a password with / or @ in it as it is: everything up to the last @ goes
-    if [ -n "$h" ] && [[ $v =~ ^([^:@/?]*:).*(@[^@]*)$ ]]; then v="${BASH_REMATCH[1]}(hidden)${BASH_REMATCH[2]}"; fi
+    if [ -n "$h" ] && [[ $v =~ ^([^:@/?]*:).*(@[^@]*)$ ]]; then v="${BASH_REMATCH[1]}$T_nodecmd_settings_hidden${BASH_REMATCH[2]}"; fi
     R=$h$v$t
 }
 
@@ -6937,7 +7125,11 @@ hide_() { # VALUE -> R: without the passwords in a database's address, however i
 # transaction (restart, health check, rollback on failure).
 # A member of a group restarts only when the others can do without it, and never as the one that leads. FORCE=1: it does.
 cluster_let_go() { # FORCE
-    [ "${1:-0}" = 1 ] || cluster_spare_me || { log "nothing was changed, because it needs a restart: $CLUSTER_WHY$([ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "${UI_ACTIVE:-0}" = 1 ] || echo " (--force to do it anyway)")"; return 1; }
+    [ "${1:-0}" = 1 ] || cluster_spare_me || {
+        # a manager and the console have no --force to offer here
+        if [ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "${UI_ACTIVE:-0}" = 1 ]; then log "$(tf T_nodecmd_needs_restart "$CLUSTER_WHY")"; else log "$(tf T_nodecmd_needs_restart_force "$CLUSTER_WHY")"; fi
+        return 1
+    }
 }
 cmd_set() {
     local restart=1 wait=1 kv k v any=0 force=0
@@ -6948,21 +7140,21 @@ cmd_set() {
         --no-restart) restart=0 ;;
         --no-wait) wait=0 ;;
         --force) force=1 ;;
-        --stdin) while IFS= read -r k; do case $k in *=*) setting "${k%%=*}"; pairs+=("$REPLY=${k#*=}") ;; '') ;; *) bad_use "expected NAME=VALUE in each line" ;; esac; done ;;
-        -*) bad_use "unknown option: $kv" ;;
+        --stdin) while IFS= read -r k; do case $k in *=*) setting "${k%%=*}"; pairs+=("$REPLY=${k#*=}") ;; '') ;; *) bad_use "$T_nodecmd_set_expected_lines" ;; esac; done ;;
+        -*) bad_use "$(tf T_nodecmd_unknown_option "$kv")" ;;
         *=*) setting "${kv%%=*}"; pairs+=("$REPLY=${kv#*=}") ;;
-        *) bad_use "expected NAME=VALUE, got: $kv" ;;
+        *) bad_use "$(tf T_nodecmd_set_expected_pair "$kv")" ;;
         esac
     done
-    [ ${#pairs[@]} -gt 0 ] || bad_use "nothing to set"
+    [ ${#pairs[@]} -gt 0 ] || bad_use "$T_nodecmd_set_nothing"
     for kv in "${pairs[@]}"; do
         k=${kv%%=*} v=${kv#*=}
-        case $k in OPENFSD_*) ;; *) wrong "not a server setting: $k" ;; esac
+        case $k in OPENFSD_*) ;; *) wrong "$(tf T_nodecmd_set_not_a_setting "$k")" ;; esac
         local why
         # empty is the default for every setting but this one: the server takes it for "no website"
         [ "$k=$v" != OPENFSD_HTTP_ADDR= ] || v=off
-        why=$(validate "$k" "$v") || wrong "$k: expected $why"
-        [ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "$(cat_field "$k" 2)" != - ] || log "warning: $k is set by openfsdctl itself when servers become a network (Network, or openfsdctl fleet). A wrong value keeps this server out of it"
+        why=$(validate "$k" "$v") || wrong "$(tf T_nodecmd_set_expected "$k" "$why")"
+        [ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "$(cat_field "$k" 2)" != - ] || log "$(tf T_nodecmd_set_managed "$k")"
     done
     if [ $restart = 1 ]; then
         for kv in "${pairs[@]}"; do
@@ -6977,8 +7169,8 @@ cmd_set() {
             any+=" $k"
         fi
     done
-    [ "$any" = 0 ] && { as_root rm -f "$CFG_SNAP"; log "no change"; return 0; }
-    for k in ${any#0}; do log "set $k"; done
+    [ "$any" = 0 ] && { as_root rm -f "$CFG_SNAP"; log "$T_nodecmd_set_no_change"; return 0; }
+    for k in ${any#0}; do log "$(tf T_nodecmd_set_done "$k")"; done
     [ $restart = 0 ] && { log "$APPLIES_LATER"; return 0; }
     cluster_step_down
     if [ $wait = 0 ]; then svc restart; return; fi
@@ -6990,15 +7182,15 @@ cmd_unset() {
     local -a keys=()
     CHANGED='' # for terrain_chosen
     for k in "$@"; do
-        case $k in --no-restart) restart=0 ;; --force) force=1; continue ;; -*) bad_use "unknown option: $k" ;; *) setting "$k"; env_get "$REPLY" >/dev/null && keys+=("$REPLY") ;; esac
+        case $k in --no-restart) restart=0 ;; --force) force=1; continue ;; -*) bad_use "$(tf T_nodecmd_unknown_option "$k")" ;; *) setting "$k"; env_get "$REPLY" >/dev/null && keys+=("$REPLY") ;; esac
         [ "$k" = --no-restart ] || any=1
     done
-    [ "${any:-0}" = 1 ] || bad_use "which setting?"
-    [ ${#keys[@]} -gt 0 ] || { log "no change: not set, the default applies already"; return 0; }
+    [ "${any:-0}" = 1 ] || bad_use "$T_nodecmd_set_unset_which"
+    [ ${#keys[@]} -gt 0 ] || { log "$T_nodecmd_set_unset_no_change"; return 0; }
     [ $restart = 0 ] || cluster_let_go $force || return 1
     cfg_begin || return 1
     for k in "${keys[@]}"; do cfg_unset "$k" || { cfg_unwritten; return 1; }; done
-    for k in "${keys[@]}"; do log "$k is back to its default"; done
+    for k in "${keys[@]}"; do log "$(tf T_nodecmd_set_unset_done "$k")"; done
     if [ $restart = 0 ]; then log "$APPLIES_LATER"; else CHANGED=${keys[*]}; cluster_step_down; cfg_commit; fi
 }
 cmd_list_edit() { # add|del KEY ITEM [--no-restart|--force]
@@ -7011,9 +7203,9 @@ cmd_list_edit() { # add|del KEY ITEM [--no-restart|--force]
 
 cmd_start() {
     no_args "$@"
-    if health; then log "openfsd runs already"; return 0; fi
+    if health; then log "$T_nodecmd_service_runs_already"; return 0; fi
     svc start 2>/dev/null # wait_healthy says what is wrong, in the server's words
-    wait_healthy 120 && log "openfsd runs"
+    wait_healthy 120 && log "$T_nodecmd_service_runs"
 }
 srv_halt() { # somebody wants it stopped
     svc stop || return 1
@@ -7024,21 +7216,21 @@ srv_halt() { # somebody wants it stopped
 }
 cmd_stop() {
     no_args "$@"
-    srv_halt || die "openfsd could not be stopped. What systemd says: sudo systemctl status openfsd"
-    if systemctl is-enabled --quiet openfsd 2>/dev/null; then log "openfsd is stopped. It starts again with this machine, or with: sudo openfsdctl start"
-    else log "openfsd is stopped. To start it again: sudo openfsdctl start"; fi
+    srv_halt || die "$T_nodecmd_service_not_stopped"
+    if systemctl is-enabled --quiet openfsd 2>/dev/null; then log "$T_nodecmd_service_stopped_enabled"
+    else log "$T_nodecmd_service_stopped"; fi
 }
 cmd_restart() { # [--force]
     local a force=0
-    for a in "$@"; do case $a in --force) force=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
-    if [ $force = 0 ] && ! cluster_spare_me; then die "not restarting: $CLUSTER_WHY (--force to restart anyway)"; fi
+    for a in "$@"; do case $a in --force) force=1 ;; *) bad_use "$(tf T_nodecmd_unknown_argument "$a")" ;; esac; done
+    if [ $force = 0 ] && ! cluster_spare_me; then die "$(tf T_nodecmd_service_not_restarting "$CLUSTER_WHY")"; fi
     cluster_step_down
     svc restart 2>/dev/null
-    wait_healthy 120 && log "openfsd runs again"
+    wait_healthy 120 && log "$T_nodecmd_service_runs_again"
 }
 cmd_get() { # NAME
-    [ $# = 1 ] || bad_use "get takes one NAME"
-    case $1 in -*) bad_use "unknown option: $1" ;; esac
+    [ $# = 1 ] || bad_use "$T_nodecmd_set_get_one"
+    case $1 in -*) bad_use "$(tf T_nodecmd_unknown_option "$1")" ;; esac
     setting "$1"
     env_get "$REPLY"
     echo
@@ -7046,33 +7238,33 @@ cmd_get() { # NAME
 cmd_logs() { # [-f] [-n N]
     local follow=0 n=200 f
     while [ $# -gt 0 ]; do
-        case $1 in -f | --follow) follow=1 ;; -n | --lines) need_val "$@"; n=$2; shift ;; -n[0-9]*) n=${1#-n} ;; *) bad_use "unknown argument: $1" ;; esac
+        case $1 in -f | --follow) follow=1 ;; -n | --lines) need_val "$@"; n=$2; shift ;; -n[0-9]*) n=${1#-n} ;; *) bad_use "$(tf T_nodecmd_unknown_argument "$1")" ;; esac
         shift
     done
-    case $n in *[!0-9]*) bad_use "-n takes a number of lines" ;; esac
+    case $n in *[!0-9]*) bad_use "$T_nodecmd_service_logs_number" ;; esac
     f=$(env_or OPENFSD_LOG_FILE "")
     if [ -n "$f" ] && as_root test -f "$f"; then
-        [ ! -t 2 ] || log "from $f. What systemd says about the service: sudo journalctl -u openfsd"
+        [ ! -t 2 ] || log "$(tf T_nodecmd_service_logs_from "$f")"
         if [ $follow = 1 ]; then as_root tail -n "$n" -F "$f"; else as_root tail -n "$n" "$f"; fi
         return
     fi
-    [ -z "$f" ] || log "the server has not written its log file $f yet. What systemd knows:"
+    [ -z "$f" ] || log "$(tf T_nodecmd_service_logs_no_file "$f")"
     if [ $follow = 1 ]; then as_root journalctl -u openfsd -o cat -f -n "$n"; else as_root journalctl -u openfsd --no-pager -o short-iso -n "$n"; fi
 }
 
 cmd_backup() { # [FILE]
     local f=${1:-} out='' db name rc
-    [ $# -le 1 ] || bad_use "one FILE, please"
-    case $f in -*) bad_use "unknown option: $f" ;; esac
-    if in_cluster; then db=$(cluster_dir)/store.db; else db=$(db_sqlite_path) || die "this server's database is PostgreSQL: back it up with its own tools (pg_dump)"; fi
+    [ $# -le 1 ] || bad_use "$T_nodecmd_backup_one_file"
+    case $f in -*) bad_use "$(tf T_nodecmd_unknown_option "$f")" ;; esac
+    if in_cluster; then db=$(cluster_dir)/store.db; else db=$(db_sqlite_path) || die "$T_nodecmd_backup_postgres"; fi
     as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA/backups"
     name=openfsd-$(in_cluster && echo cluster-)$(date +%Y%m%d-%H%M%S).db
     f=${f:-$DATA/backups/$name}
-    case $f in */) as_root test -d "$f" || wrong "there is no folder ${f%/}" ;; esac
+    case $f in */) as_root test -d "$f" || wrong "$(tf T_nodecmd_backup_no_folder "${f%/}")" ;; esac
     if as_root test -d "$f"; then f=${f%/}/$name; fi
-    as_root test -d "$(dirname -- "$f")" || wrong "there is no folder $(dirname -- "$f")"
+    as_root test -d "$(dirname -- "$f")" || wrong "$(tf T_nodecmd_backup_no_folder "$(dirname -- "$f")")"
     if as_root test -L "$f"; then f=$(as_root readlink -f -- "$f"); fi
-    ! as_root test -e "$f" || as_root test -f "$f" || wrong "$f is not a file"
+    ! as_root test -e "$f" || as_root test -f "$f" || wrong "$(tf T_nodecmd_backup_not_a_file "$f")"
     backup_place "$f" "$db" || wrong "$BK_NOT"
     case $f in "$DATA"/*) ;; *) out=1 ;; esac
     # beside the one that has this name already, which stays until the new one is whole. The service user cannot write to
@@ -7085,36 +7277,36 @@ cmd_backup() { # [FILE]
     rc=$?
     backup_clean
     if [ $rc != 0 ]; then
-        log "no backup was made$(as_root test -e "$f" && echo "; $f is the one from before")"
+        if as_root test -e "$f"; then log "$(tf T_nodecmd_backup_failed_kept "$f")"; else log "$T_nodecmd_backup_failed"; fi
         return 1
     fi
-    log "backup: $f"
+    log "backup: $f" # no text: other parts of openfsdctl read it (said_backup)
 }
 real_place() { printf '%s/%s' "$(as_root readlink -f -- "$(dirname -- "$1")")" "${1##*/}"; } # FILE, there or not: without links on the way
 # backup_place FILE [DATABASE]: may a copy of the database be put there? Not in the place of the database itself or of what
 # belongs to it, by whatever name, and of no other file that is not a backup: a key, the settings, somebody's letters.
 # BK_NOT: why not
 backup_place() {
-    local f=$1 real d s
+    local f=$1 real d s R
     BK_NOT=''
     real=$(real_place "$f")
     for d in "${2:-}" "$(db_sqlite_path)" "$(cluster_dir)/store.db"; do
         [ -n "$d" ] || continue
         for s in '' -wal -shm -journal; do
             [ "$real" != "$(real_place "$d")$s" ] && ! as_root test "$f" -ef "$d$s" && continue
-            BK_NOT="$f is the server's database itself, not a place for a copy of it. Nothing was changed: choose another name"
+            tf_ T_nodecmd_backup_is_database "$f"; BK_NOT=$R
             return 1
         done
         case ${real#"$(real_place "$d")"} in
         .before-restore.* | .before-import.* | .from-* | .new-server.* | .old-server.* | .unused.* | .restore | .whole)
-            BK_NOT="$f is a name that openfsdctl uses for a database it keeps aside. Nothing was changed: choose another name"
+            tf_ T_nodecmd_backup_is_kept_aside "$f"; BK_NOT=$R
             return 1
             ;;
         esac
     done
     as_root test -s "$f" || return 0
     [ "$(as_root head -c 15 -- "$f" 2>/dev/null | tr -d '\0')" != "SQLite format 3" ] || return 0
-    BK_NOT="there is a file $f already, and it is not a backup. Nothing was changed: choose another name"
+    tf_ T_nodecmd_backup_is_no_backup "$f"; BK_NOT=$R
     return 1
 }
 BK_TMP=()
@@ -7147,19 +7339,19 @@ backup_words() { # FILE SECONDS -> R: what kind of copy it is; T: when it was ma
     if [[ $n =~ ([0-9]{4})([0-9]{2})([0-9]{2})[T-]([0-9]{2})([0-9]{2})([0-9]{2})(Z?)(\.db)?$ ]]; then
         T=$(epoch "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}${BASH_REMATCH[7]}") || T=$2
         case $n in
-        openfsd.db.*) R="kept aside by a restore or an update" ;;
-        openfsd-*Z.db) R="scheduled" ;;
-        openfsd-cluster-*) R="by hand (the group's data)" ;;
-        openfsd-*) R="by hand" ;;
-        before-restore-*) R="before a restore" ;;
-        whole-*) R="a copy to fetch from another computer" ;;
-        pre-update-*) R=${n#pre-update-} R="before the update from ${R%-*-*.db}" ;;
+        openfsd.db.*) R=$T_nodecmd_backup_kind_aside ;;
+        openfsd-*Z.db) R=$T_nodecmd_backup_kind_scheduled ;;
+        openfsd-cluster-*) R=$T_nodecmd_backup_kind_by_hand_group ;;
+        openfsd-*) R=$T_nodecmd_backup_kind_by_hand ;;
+        before-restore-*) R=$T_nodecmd_backup_kind_before_restore ;;
+        whole-*) R=$T_nodecmd_backup_kind_to_fetch ;;
+        pre-update-*) R=${n#pre-update-}; tf_ T_nodecmd_backup_kind_before_update "${R%-*-*.db}" ;;
         esac
     fi
 }
 size_() { # BYTES -> R
-    if [ "$1" -lt 1024000 ]; then R="$((($1 + 1023) / 1024)) KB"; elif [ "$1" -lt 1048576000 ]; then R="$(($1 / 1048576)).$(($1 % 1048576 * 10 / 1048576)) MB"
-    else R="$(($1 / 1073741824)).$(($1 % 1073741824 / 1024 * 10 / 1048576)) GB"; fi
+    if [ "$1" -lt 1024000 ]; then tf_ T_nodecmd_backup_size_kb "$((($1 + 1023) / 1024))"; elif [ "$1" -lt 1048576000 ]; then tf_ T_nodecmd_backup_size_mb "$(($1 / 1048576)).$(($1 % 1048576 * 10 / 1048576))"
+    else tf_ T_nodecmd_backup_size_gb "$(($1 / 1073741824)).$(($1 % 1073741824 / 1024 * 10 / 1048576))"; fi
 }
 cmd_backups() { # one a line, newest first: DATE, SIZE, FILE; on a terminal also what it is. Programs read the file as the rest of the line
     local t s f w n=0
@@ -7169,20 +7361,20 @@ cmd_backups() { # one a line, newest first: DATE, SIZE, FILE; on a terminal also
         printf '%s\t%s\t%s\n' "$(date -d "@$t" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$R" "$f${w:+$'\t'$w}"
         n=1
     done < <(backup_list)
-    [ $n = 1 ] || [ ! -t 1 ] || echo "There is no backup yet. To make one: sudo openfsdctl backup"
+    [ $n = 1 ] || [ ! -t 1 ] || echo "$T_nodecmd_backup_none"
 }
 
 # restore FILE: replace the database with a backup (single server only).
 # Status 0 means that the server runs with it. Otherwise it runs with the data it had before, as far as that is possible.
 cmd_restore() {
     local f=$1 db kept copy bad why stamp
-    in_cluster && die "a cluster member is restored by seeding a new group (docs/runbook.md)"
-    db=$(db_sqlite_path) || die "this server's database is PostgreSQL: restore it with its own tools (pg_restore)"
+    in_cluster && die "$T_nodecmd_restore_group"
+    db=$(db_sqlite_path) || die "$T_nodecmd_restore_postgres"
     case $f in */*) ;; *) as_root test -f "$f" || f=$DATA/backups/$f ;; esac
-    as_root test -f "$f" || wrong "there is no backup $1. 'openfsdctl backups' lists them"
-    as_root "$BIN" backup --check "$f" >&2 || die "$(basename "$f") is damaged, or not a database. Nothing was changed"
-    as_root grep -aq password_hash "$f" || die "$(basename "$f") is not a database of openfsd. Nothing was changed"
-    ask_first "Replace the database with $(basename "$f")? Everyone is disconnected, and what changed since then is lost: new accounts, passwords, ratings, flight plans, the server's name and welcome message."
+    as_root test -f "$f" || wrong "$(tf T_nodecmd_restore_no_backup "$1")"
+    as_root env "LC_ALL=$CTL_LANG" "$BIN" backup --check "$f" >&2 || die "$(tf T_nodecmd_restore_damaged "$(basename "$f")")"
+    as_root grep -aq password_hash "$f" || die "$(tf T_nodecmd_restore_not_ours "$(basename "$f")")"
+    ask_first "$(tf T_nodecmd_restore_question "$(basename "$f")")"
     update_lock 60 || die "$UPDATE_BUSY"
     stamp=$(date +%Y%m%d-%H%M%S)
     copy=$DATA/backups/before-restore-$stamp.db
@@ -7195,18 +7387,18 @@ restore_swap() { # (with cmd_restore's f, db, stamp and copy)
     if ! root_fn db_replace "$db" "$f" "$kept"; then
         svc start 2>/dev/null
         wait_healthy 90 || true
-        log "nothing was restored: the backup could not be put in place (is the disk full?). The server has the data it had before"
+        log "$T_nodecmd_restore_not_placed"
         return 1
     fi
     svc start 2>/dev/null
     if ! wait_healthy 90; then
-        why=${HEALTH#it does not start: } bad=$db.unused.$stamp
-        log "the server is not well with this backup ($why): putting the data from before back"
+        why=${HEALTH_WHY:-$HEALTH} bad=$db.unused.$stamp
+        log "$(tf T_nodecmd_restore_undoing "$why")"
         svc stop
         root_fn db_swap "$db" "$kept" "$bad" && as_root rm -f "$bad" "$bad-wal" "$bad-shm"
         svc start 2>/dev/null
-        if wait_healthy 90; then log "nothing was restored: the server does not run with this backup ($why). It runs again with the data it had before"
-        else log "nothing was restored: the server did not run with this backup ($why), and it does not run with the data it had before either: ${HEALTH#it does not start: }"; fi
+        if wait_healthy 90; then log "$(tf T_nodecmd_restore_undone "$why")"
+        else log "$(tf T_nodecmd_restore_undone_broken "$why" "${HEALTH_WHY:-$HEALTH}")"; fi
         return 1
     fi
     if [ -n "$copy" ]; then
@@ -7214,13 +7406,13 @@ restore_swap() { # (with cmd_restore's f, db, stamp and copy)
         as_root sh -c "ls -1t '$DATA/backups'/before-restore-*.db 2>/dev/null | tail -n +4 | xargs -r rm -f"
         kept=$copy
     fi
-    log "restored: the server runs with the data of $(basename "$f"). The data from before is kept as $kept"
+    log "$(tf T_nodecmd_restore_done "$(basename "$f")" "$kept")"
 }
 
 cmd_uninstall() { # [--purge] [--yes]
     local left='' data=0 purge=0 a
-    for a in "$@"; do case $a in --purge) purge=1 ;; --yes | -y) ASSUME_YES=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
-    [ -e "$CTL" ] || [ -e "$BIN" ] || [ -d "$ETC" ] || [ -d "$DATA" ] || die "there is no openfsd on this machine"
+    for a in "$@"; do case $a in --purge) purge=1 ;; --yes | -y) ASSUME_YES=1 ;; *) bad_use "$(tf T_nodecmd_unknown_argument "$a")" ;; esac; done
+    [ -e "$CTL" ] || [ -e "$BIN" ] || [ -d "$ETC" ] || [ -d "$DATA" ] || die "$T_nodecmd_uninstall_nothing_here"
     ask_first "$(uninstall_text $purge)"
     update_lock 60 || die "$UPDATE_BUSY"
     held uninstall_go
@@ -7228,9 +7420,9 @@ cmd_uninstall() { # [--purge] [--yes]
 uninstall_go() { # (with cmd_uninstall's left, data and purge)
     local mine=0
     ! unit_is_ours "$UNIT" || mine=1 # then its program is ours too, however damaged
-    root_fn legacy_settle || die "a move from an older server is not finished; see above"
+    root_fn legacy_settle || die "$T_nodecmd_uninstall_move_open"
     if as_root test -f "$OLDD/parts"; then
-        log "the older server this one replaced stays stopped, with its files where they are. To have it back, install openfsd again and run: openfsdctl legacy-rollback"
+        log "$T_nodecmd_uninstall_old_stays"
     fi
     root_fn data_is_theirs && data=1 # looked at first: what it goes by is removed below
     # after legacy-rollback the unit and the program of these names can be the older server's
@@ -7240,64 +7432,65 @@ uninstall_go() { # (with cmd_uninstall's left, data and purge)
         as_root rm -f "$UNIT" "$DROPIN" "$DROPIN_DIR/20-low-ports.conf"
         as_root rmdir "$DROPIN_DIR" 2>/dev/null
     elif unit_taken; then
-        left+="  the service openfsd.service: it is an older server's"$'\n'
+        left+="  $T_nodecmd_uninstall_left_service"$'\n'
     fi
     # what lets people in, while $CONF still says which of it is ours
     while IFS= read -r a; do [ -z "$a" ] || fw_close "$a"; done < <(fw_ours)
-    [ "$(conf_or CADDY "")" = ours ] && have caddy && left+="  the web server Caddy, which was installed for HTTPS (your package manager removes it)"$'\n'
-    caddy_remove && log "took the website out of Caddy"
+    [ "$(conf_or CADDY "")" = ours ] && have caddy && left+="  $T_nodecmd_uninstall_left_caddy"$'\n'
+    caddy_remove && log "$T_nodecmd_uninstall_website_gone"
     as_root systemctl disable --now openfsd-update.timer >/dev/null 2>&1
     as_root systemctl stop openfsd-update.service >/dev/null 2>&1 # no update is going on, but terrain may be fetched
-    if [ $mine = 1 ] || bin_is_ours "$BIN"; then as_root rm -f "$BIN"; elif [ -e "$BIN" ]; then left+="  $BIN: an older server's program"$'\n'; fi
+    if [ $mine = 1 ] || bin_is_ours "$BIN"; then as_root rm -f "$BIN"; elif [ -e "$BIN" ]; then left+="  $(tf T_nodecmd_uninstall_left_program "$BIN")"$'\n'; fi
     as_root rm -f "$UPD_SERVICE" "$UPD_TIMER" "$CTL" "$COMPLETION"
     [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl daemon-reload
     root_fn terrain_remove
     if [ $purge = 0 ]; then
-        purge_dir "$SHARE" "programs and tools"
+        purge_dir "$SHARE" T_nodecmd_uninstall_left_programs
         as_root rm -rf "$CACHE"
-        log "openfsd is removed. Kept: the accounts and backups in $DATA, the settings in $ETC, and the log $LOGF. Installing openfsd again finds them"
-        [ -n "$left" ] && log "left as it is:"$'\n'"${left%$'\n'}"
+        log "$(tf T_nodecmd_uninstall_done "$DATA" "$ETC" "$LOGF")"
+        [ -n "$left" ] && log "$T_nodecmd_uninstall_left"$'\n'"${left%$'\n'}"
         return 0
     fi
     if [ $data = 1 ]; then
-        left+="  $DATA: an older server's data is or was in it (this server's own files there: openfsd-v2.key, backups, *.new-server.*)"$'\n'
+        left+="  $(tf T_nodecmd_uninstall_left_data "$DATA")"$'\n'
     else
-        purge_dir "$DATA" "an older server's database"
+        purge_dir "$DATA" T_nodecmd_uninstall_left_old_database
     fi
     if ! id "$SVC_USER" >/dev/null 2>&1; then
         :
     elif [ $data = 0 ] && as_root test -f "$NOT_OURS" && ! not_ours "user $SVC_USER"; then
         as_root userdel "$SVC_USER" 2>/dev/null
     else
-        left+="  the user $SVC_USER: it was here before, or nothing says that it was not"$'\n'
+        left+="  $(tf T_nodecmd_uninstall_left_user "$SVC_USER")"$'\n'
     fi
-    purge_dir "$SHARE" "programs and tools"
-    purge_dir "$ETC" "the settings, and what is kept of an older server"
+    purge_dir "$SHARE" T_nodecmd_uninstall_left_programs
+    purge_dir "$ETC" T_nodecmd_uninstall_left_settings
     as_root rm -rf "$CACHE"
     if [ -f "$LOGF" ]; then as_root rm -f "$LOGF"; LOGF=/dev/null; fi
-    log "openfsd is removed, with its accounts, backups and settings"
-    [ -n "$left" ] && log "left as it is:"$'\n'"${left%$'\n'}"
+    log "$T_nodecmd_uninstall_done_purged"
+    [ -n "$left" ] && log "$T_nodecmd_uninstall_left"$'\n'"${left%$'\n'}"
     return 0
 }
 uninstall_text() { # PURGE: what goes and what stays, before the question
-    local n fw some="the accounts"
+    local n fw
     say() { wrap_ 78 "$1" "${2:-}"; printf '%s\n' "${WRAP[@]}"; }
     site_read >/dev/null 2>&1
-    case ${IS_COUNT:-} in '') ;; 1) some="1 account" ;; *) some="$IS_COUNT accounts" ;; esac
     n=$(curl -s -m 3 "$(http_base)/api/v1/online" 2>/dev/null | jq '.clients | length' 2>/dev/null)
     fw=$(fw_ours | paste -sd' ' -)
-    echo "This removes openfsd from this machine:"
-    say "  - the server stops$([ "${n:-0}" = 0 ] || echo " (clients connected now: $n)")" "    "
-    say "  - its program, its service and openfsdctl are deleted" "    "
-    [ -z "$fw" ] || say "  - the ports it opened in the firewall are closed again: $fw" "    "
-    if as_root test -f "$CADDY_DIR/openfsd.caddy"; then say "  - its website is taken out of Caddy (HTTPS)" "    "; fi
-    [ "$1" = 0 ] || say "  - ALL ITS DATA IS DELETED: $some, every backup in $DATA/backups, the settings, and the server's key, so that its join link never works again" "    "
-    [ "$1" = 1 ] || say "It keeps $some and the backups in $DATA, and the settings in $ETC. Installing openfsd again brings it back as it was."
-    if in_cluster || [ "$(fleet_count)" -gt 1 ]; then say "It belongs to the network $(fleet_network). Take it out there first (in the console: Network), or the others go on looking for it."; fi
+    echo "$T_nodecmd_uninstall_intro"
+    if [ "${n:-0}" = 0 ]; then say "  - $T_nodecmd_uninstall_stops" "    "; else say "  - $(tf T_nodecmd_uninstall_stops_online "$n")" "    "; fi
+    say "  - $T_nodecmd_uninstall_deletes" "    "
+    [ -z "$fw" ] || say "  - $(tf T_nodecmd_uninstall_closes_ports "$fw")" "    "
+    if as_root test -f "$CADDY_DIR/openfsd.caddy"; then say "  - $T_nodecmd_uninstall_website" "    "; fi
+    if [ "$1" = 0 ]; then
+        if [ -z "${IS_COUNT:-}" ]; then say "$(tf T_nodecmd_uninstall_keeps "$DATA" "$ETC")"; else say "$(tn T_nodecmd_uninstall_keeps_count "$IS_COUNT" "$IS_COUNT" "$DATA" "$ETC")"; fi
+    elif [ -z "${IS_COUNT:-}" ]; then say "  - $(tf T_nodecmd_uninstall_data "$DATA/backups")" "    "
+    else say "  - $(tn T_nodecmd_uninstall_data_count "$IS_COUNT" "$IS_COUNT" "$DATA/backups")" "    "; fi
+    if in_cluster || [ "$(fleet_count)" -gt 1 ]; then say "$(tf T_nodecmd_uninstall_in_network "$(fleet_network)")"; fi
     if [ "$1" = 1 ]; then
-        printf 'There is no way back. To keep a copy, answer n and run:\n  sudo openfsdctl backup FILE\nDelete everything?'
+        printf '%s' "$T_nodecmd_uninstall_question_purge"
     else
-        printf 'Remove openfsd?'
+        printf '%s' "$T_nodecmd_uninstall_question"
     fi
 }
 not_ours() { as_root grep -qxF "$1" "$NOT_OURS" 2>/dev/null; }
@@ -7311,223 +7504,231 @@ data_is_theirs() {
     # put back there by legacy-rollback, or after a move that failed
     [ ! -f "$OLDD/parts" ] && grep -qsE $'^(olddb|owner|place)\t' "$OLDD/parts.done"
 }
-purge_dir() { # DIR WHAT: everything in it but an older server's database and the record of it (cmd_uninstall's left)
+purge_dir() { # DIR TEXT: everything in it but an older server's database and the record of it (cmd_uninstall's left)
     as_root test -d "$1" || return 0
     if not_ours "folder $1"; then
-        left+="  $1: it was here before openfsd was installed"$'\n'
+        left+="  $(tf T_nodecmd_uninstall_left_from_before "$1")"$'\n'
         return 0
     fi
     as_root find "$1" -mindepth 1 -maxdepth 1 ! -name '*.old-server.*' ! -name 'old-server*' ! -name not-ours -exec rm -rf {} +
     # the list of what is not ours goes last, with the folder
     if [ "$(as_root ls -A "$1")" = not-ours ]; then as_root rm -f "$1/not-ours"; fi
-    as_root rmdir "$1" 2>/dev/null || left+="  $1: $2"$'\n'
+    as_root rmdir "$1" 2>/dev/null || left+="  $(tf "$2" "$1")"$'\n'
 }
 
 # ---- the command line: help, checks, questions ---------------------------------
 
+# The help of every command: after @COMMAND its usage, then what it says. The names of commands and options are here, and
+# the code and tab completion read them; what they do is said by the texts named T_help_... (help_lines has the layout).
 cli_help_text() {
     cat <<'CLIHELP'
 @status
 status [--json]
-Whether the server runs, who is online, the join link, version and updates.
-Exit status: 0 healthy, 3 not. --json: the same for scripts.
-Without root it leaves out what only root can read.
+T_help_status
+T_help_status_exit
+T_help_status_no_root
 @logs
 logs [-f] [-n LINES]
-What the server wrote: the last 200 lines, oldest first. With the setting
-log_file they come from that file.
-  -f, --follow      keep printing new lines (ctrl-c ends it, not the server)
-  -n, --lines N     how many lines
+T_help_logs
+  -f, --follow      T_help_logs_follow
+  -n, --lines N     T_help_logs_lines
 @link
 link
-The join link: your users open it, or paste it into the openfsd client.
+T_help_link
 @health
 health
-For monitoring: "healthy" and exit status 0, or what is wrong and 1.
-It needs no root, unless the website has another address than port 8000.
+T_help_health
+T_help_health_no_root
 @version
 version
-The version of the server. 'openfsdctl --version' also says openfsdctl's own.
+T_help_version
 @start
 start
-Start the server and wait until it is healthy. It also starts by itself
-with the machine.
+T_help_start
 @stop
 stop
-Stop the server. Everyone online is disconnected. It stays stopped until
-'openfsdctl start' or the next start of the machine.
+T_help_stop
 @restart
 restart [--force]
-Restart the server and wait until it is healthy. Clients come back by
-themselves within seconds.
-  --force           also when the servers it shares its data with cannot
-                    spare it
+T_help_restart
+  --force           T_help_restart_force
 @settings
 settings [WORD] [--changed] [--json]
-Every setting with its value. With a WORD: the settings about it, explained.
-  --changed         only those that are not at their default
-Examples:  openfsdctl settings demo
-           openfsdctl settings --changed
+T_help_settings
+  --changed         T_help_settings_changed
+T_help_examples > openfsdctl settings demo
+                > openfsdctl settings --changed
 @get
 get NAME
-The value of one setting, for scripts. An empty line: it is not set, and the
-default applies.
-Example:   openfsdctl get demo_pilots
+T_help_get
+T_help_example > openfsdctl get demo_pilots
 @set
 set NAME=VALUE... [--no-restart] [--stdin] [--force]
-Change settings. All values are checked first. Then the server restarts, and
-if it does not come up healthy, the old settings are put back.
-  --no-restart      only write them: they apply from the next restart
-  --stdin           read lines of NAME=VALUE from standard input: a password
-                    or token does not show in the list of programs then
-  --force           also when the servers it shares its data with cannot
-                    do without it now
-Examples:  openfsdctl set demo_pilots=0
-           openfsdctl set v2_max_per_ip=50 backup_interval=1h
+T_help_set
+  --no-restart      T_help_set_no_restart
+  --stdin           T_help_set_stdin
+  --force           T_help_set_force
+T_help_examples > openfsdctl set demo_pilots=0
+                > openfsdctl set v2_max_per_ip=50 backup_interval=1h
 @unset
 unset NAME... [--no-restart] [--force]
-Put settings back to their defaults. Restarts the server, like set.
+T_help_unset
 @setup
 setup
-Go through the answers of the installation again: name, address, website,
-HTTPS, backups, updates. It starts from how the server is set up now, and
-changes only what you change. HTTPS, firewall and service are put right too.
+T_help_setup
 @backup
 backup [FILE]
-Copy the database while the server runs, without FILE into
-/var/lib/openfsd/backups. FILE can also be a folder, such as a USB drive's.
-It holds your users and their password hashes: keep copies on another machine,
-in a safe place.
+T_help_backup
+T_help_backup_keep
 @backups
 backups
-The backups on this machine, newest first.
+T_help_backups
 @restore
 restore FILE [--yes]
-Replace the database with a backup: a name from 'openfsdctl backups', or a
-path. Users and changes since that backup are lost; the present database is
-kept beside it. The server restarts. Asks first; --yes does not.
+T_help_restore
 @update
 update [--check] [--version V|--bundle FILE] [--force] [--yes]
-Install the newest release. The database is copied first, and the old version
-comes back by itself if the new one does not come up healthy.
-  --check           only say whether there is one
-  --version V       this release, such as v2.1.0
-  --bundle FILE     from a file, without downloading
-  --force           also when the server is not healthy now
+T_help_update
+  --check           T_help_update_check
+  --version V       T_help_update_version
+  --bundle FILE     T_help_update_bundle
+  --force           T_help_update_force
 @rollback
 rollback [--force] [--yes]
-Go back to the version from before the last update. Asks first; --yes does
-not. --force: also while another core server is off (nobody can log in then).
+T_help_rollback
 @auto-update
 auto-update [on|off] [OPTIONS]
-Automatic updates: show how they are set, or change it.
-  --channel C       stable: releases. beta: release candidates too.
-                    dev: every development build
-  --window 02-05    only between these hours, this machine's time
-  --window any      at any time
-  --soak 24         hours to wait after a release is published
-  --stagger 30      minutes between the servers of a network
-The timer looks every hour. To have it look, and update, now:
+T_help_auto_update
+  --channel C       T_help_auto_update_channel
+  --window 02-05    T_help_auto_update_window
+  --window any      T_help_auto_update_window_any
+  --soak 24         T_help_auto_update_soak
+  --stagger 30      T_help_auto_update_stagger
+T_help_auto_update_now
   sudo systemctl start openfsd-update
 @firewall
 firewall
-Open the ports this server needs in ufw or firewalld, and list them for a
-firewall elsewhere (your hosting company's, for example).
+T_help_firewall
 @terrain
 terrain
-Fetch the terrain file now, if this server lacks it: the heights of the earth,
-so that hills block radio. The setup and updates do that by themselves.
+T_help_terrain
 @fleet
 fleet COMMAND
-Several servers as one network, managed from here over SSH (key, no password).
-  list [--json]         the servers
-  status [--json]       how they are. Status 1 when one is not healthy
+T_help_fleet
+  list [--json]         T_help_fleet_list
+  status [--json]       T_help_fleet_status
   add USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G]
       [--cluster-addr IP:PORT] [--replace] [--force]
-                        R: edge (takes clients; the default), relay (passes
-                        traffic on between regions), or a member of a core on
-                        several servers: voter, witness (only votes), spare
+                        T_help_fleet_add
   edit NAME [--ssh USER@HOST] [--host ADDRESS] [--region G] [--name NEW]
-  remove NAME [--force] take it out and stop it; --force: it does not answer
-  restart [NAME...]     one at a time
+  remove NAME [--force] T_help_fleet_remove
+  restart [NAME...]     T_help_fleet_restart
   update [VERSION] [NAME...]
-                        to the newest release or VERSION, one at a time
+                        T_help_fleet_update
   set NAME=VALUE... [SERVER...] [--stdin]
-                        settings of all of them, or of these servers
+                        T_help_fleet_set
   make-group USER@HOST USER@HOST [voter|witness] [--id ID] [--addr IP:PORT]
-                        the accounts on three servers: this and two new ones.
-                        --cancel: back to one, after a try that was cut short
-  sync [--from NAME]    the newest list for all, and what each missed while it
-                        was off. --from: which is right when two are different
-  push                  this server's list for all
-  connect USER@HOST     manage a network from a machine that is no server
-  --yes                 does not ask first (--replace is a question of its own:
-                        take a machine where openfsd runs already; and so is
-                        add --force: while a server of the core is off)
-A server that does not answer is left out and named at the end (status 1).
+                        T_help_fleet_make_group
+                        --cancel: T_help_fleet_make_group_cancel
+  sync [--from NAME]    T_help_fleet_sync
+  push                  T_help_fleet_push
+  connect USER@HOST     T_help_fleet_connect
+  --yes                 T_help_fleet_yes
+T_help_fleet_away
 @cluster
 cluster ARGUMENTS
-'openfsd cluster' with this server's settings: status, add, remove, ...
-(docs/runbook.md).
+T_help_cluster
 @key
 key
-This server's public key, which clients pin.
+T_help_key
 @bundle
 bundle [FILE]
-Pack what is installed here, to install the same on a machine without
-internet access.
+T_help_bundle
 @install
 install [OPTIONS]
-Install openfsd on this machine. On a terminal it asks what it needs to know.
-Where it is installed and runs, it is updated: a version that does not run
-well is taken back.
-  --yes                 no questions: the defaults, and the options below
-  --host ADDRESS        the name or address your users connect to
+T_help_install
+  --yes                 T_help_install_yes
+  --host ADDRESS        T_help_install_host
   --server-name NAME, --location PLACE
-                        the name and the place they see
-  --domain DOMAIN       the website with HTTPS on this domain
+                        T_help_install_server_name
+  --domain DOMAIN       T_help_install_domain
   --web-port N, --client-port N
-                        other ports than 8000 (TCP) and 6810 (UDP)
-  --demo N              N simulated aircraft
-  --name NAME           what this server is called in its network
+                        T_help_install_ports
+  --demo N              T_help_install_demo
+  --name NAME           T_help_install_name
   --version V, --channel stable|beta|dev, --bundle FILE, --source DIR|REF
-                        what to install
-  --migrate DATABASE    bring over an older server's accounts
-  --fresh               leave an older server alone
+                        T_help_install_what
+  --migrate DATABASE    T_help_install_migrate
+  --fresh               T_help_install_fresh
   --no-start, --no-firewall, --no-https, --no-backups, --no-auto-update
-                        leave that out
+                        T_help_install_without
   --legacy-fsd, --no-legacy-fsd
-                        port 6809, classic clients: OFFICIALLY UNSUPPORTED
+                        T_help_install_legacy_fsd
 @migrate-legacy
 migrate-legacy [DATABASE]
-Bring over the accounts of an older openfsd: from its openfsd.db, an export
-or a postgres:// address. Without one: the older server on this machine.
+T_help_migrate_legacy
 @legacy-rollback
 legacy-rollback [--yes]
-Stop this server and start the older one it replaced again.
+T_help_legacy_rollback
 @uninstall
 uninstall [--purge] [--yes]
-Remove openfsd from this machine. The database, backups and settings stay.
-With --purge they go too: users, backups and the server's key are gone for
-good. The ports it opened in the firewall are closed, and its website is taken
-out of Caddy. Asks first and says what goes; --yes does not ask.
+T_help_uninstall
 @completion
 completion bash
-Complete commands and settings with the tab key. Installed with openfsd;
-elsewhere:  source <(openfsdctl completion bash)
+T_help_completion
 @console
 console
-The menus: the same as openfsdctl without a command.
+T_help_console
 CLIHELP
 }
 # The options of COMMAND, and the words after it (of fleet), as its help has them. Tab completion lives on this.
 cli_options() { cli_section "$1" | awk 'NR==1 || /^ +/ && !/openfsdctl/' | grep -oE -- '(^|[^[:alnum:]-])--?[a-z][a-z-]*' | sed 's/^[^-]//' | sort -u; }
 cli_words() { cli_section "$1" | sed -n 's/^  \([a-z][a-z-]*\).*/\1/p'; }
 cli_section() { cli_help_text | awk -v c="@$1" '/^@/{on=$0==c; next} on'; }
-cli_help() { # COMMAND: its section of cli_help_text, the first line as usage
-    cli_help_text | awk -v c="@$1" '$0==c{on=1; n=0; next} /^@/{on=0} on{n++; if(n==1) print "Usage: openfsdctl " $0 "\n"; else print; f=1} END{exit !f}'
+cli_help() { # COMMAND: its section of cli_help_text, the first line as usage. Status 1: there is none
+    local use
+    {
+        IFS= read -r use || return 1
+        tf T_help_usage "openfsdctl $use"
+        printf '\n\n'
+        help_lines
+    } < <(cli_section "$1")
 }
 cli_commands() { cli_help_text | sed -n 's/^@//p'; }
+# Lines of a help on stdin, with their texts: a text alone is a paragraph, one after an option is a column beside it, a
+# second one after "|" is a column more, and one before ">" is a label with commands after it.
+help_lines() {
+    local l k pre rest i more N R
+    local -a WRAP
+    while IFS= read -r l; do
+        case $l in
+        *T_help_*) ;;
+        *'> '*) printf '%*s%s\n' "$more" '' "${l#*> }"; continue ;; # another command, below the first
+        *) printf '%s\n' "$l"; continue ;;
+        esac
+        pre=${l%%T_help_*}
+        k=${l#"$pre"}
+        rest=${k#"${k%% *}"} k=${k%% *}
+        case $rest in
+        ' > '*)
+            vlen_ "${!k}"
+            more=$((N < 10 ? 11 : N + 1))
+            printf '%s%*s%s\n' "${!k}" $((more - N)) '' "${rest# > }"
+            continue
+            ;;
+        ' | '*)
+            rest=${rest# | }
+            case $rest in T_help_*) rest=${!rest} ;; esac
+            vlen_ "${!k}"
+            printf '%s%s%*s%s\n' "$pre" "${!k}" $((N < 26 ? 27 - N : 1)) '' "$rest"
+            continue
+            ;;
+        esac
+        wrap_ $(((${#pre} ? 79 : 78) - ${#pre})) "${!k}"
+        printf '%s%s\n' "$pre" "${WRAP[0]}"
+        for i in "${WRAP[@]:1}"; do printf '%*s%s\n' ${#pre} '' "$i"; done
+    done
+}
 
 # The nearest of the words on stdin to WORD, when one is near enough.
 nearest() {
@@ -7539,28 +7740,28 @@ nearest() {
     {x=dist(w,$0); if(index($0,w)==1)x=min(x,1); if(best==""||x<bx){best=$0;bx=x}} END{if(best!=""&&bx<=(length(w)+1)/3)print best; else exit 1}'
 }
 bad_use() { # MESSAGE: wrong arguments; says how it is meant. Status 2
-    printf '%serror:%s %s\n' "${C_ERR:-}" "${C_0:-}" "$1" >&2
+    printf '%s\n' "$(tf T_nodecmd_error "${C_ERR:-}" "${C_0:-}" "$1")" >&2
     if [ -n "${CLI_CMD:-}" ]; then
-        printf 'Usage: openfsdctl %s\n' "$(cli_help_text | awk -v c="@$CLI_CMD" 'p{print;exit} $0==c{p=1}')" >&2
-        printf "More: openfsdctl help %s\n" "$CLI_CMD" >&2
+        printf '%s\n' "$(tf T_nodecmd_usage "$(cli_help_text | awk -v c="@$CLI_CMD" 'p{print;exit} $0==c{p=1}')")" >&2
+        printf '%s\n' "$(tf T_nodecmd_more "$CLI_CMD")" >&2
     else
-        echo "All commands: openfsdctl help" >&2
+        echo "$T_nodecmd_all_commands" >&2
     fi
     exit 2
 }
 # need_val "$@": the option $1 has a value after it
-need_val() { [ $# -ge 2 ] && [ -n "$2" ] && case $2 in --*) false ;; esac || bad_use "$1 needs a value"; }
-no_args() { [ $# = 0 ] || [ -n "${OPENFSD_CTL_CALLER:-}" ] || bad_use "unknown argument: $1"; }
+need_val() { [ $# -ge 2 ] && [ -n "$2" ] && case $2 in --*) false ;; esac || bad_use "$(tf T_nodecmd_needs_value "$1")"; }
+no_args() { [ $# = 0 ] || [ -n "${OPENFSD_CTL_CALLER:-}" ] || bad_use "$(tf T_nodecmd_unknown_argument "$1")"; }
 
 # ask_first QUESTION: before something that cannot be undone. --yes, a manager and the console have asked already.
 ask_first() { # QUESTION [if-asked]: with if-asked, no terminal to ask on is a yes (updates by a script)
     local a
     [ "${ASSUME_YES:-0}" = 1 ] || [ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "${UI_ACTIVE:-0}" = 1 ] && return 0
-    [ -t 0 ] && [ -t 2 ] || { [ "${2:-}" = if-asked ] && return 0; die "nothing was changed: without a terminal to ask on, this needs --yes"; }
-    printf '%s [y/N] ' "$1" >&2
+    [ -t 0 ] && [ -t 2 ] || { [ "${2:-}" = if-asked ] && return 0; die "$T_nodecmd_ask_no_terminal"; }
+    printf '%s ' "$(tf T_nodecmd_ask "$1")" >&2
     read -r a
     case $a in y* | Y*) return 0 ;; esac
-    echo "Nothing was changed." >&2
+    echo "$T_nodecmd_ask_no" >&2
     exit 1
 }
 # Everything that reads /etc/openfsd or changes something runs as root as a whole: one password, no half answers.
@@ -7575,7 +7776,7 @@ cli_elevate() { # ARG...
         if [ -t 2 ] && [ "$1" != health ] && sudo -v; then exec sudo -- "$me" "$@"; fi
     fi
     # monitoring and people without the right to be root: these answer all the same, with what everyone can see
-    [ $look = 1 ] || { have sudo || die "run this as root (sudo is not installed)"; die "this needs root: sudo openfsdctl $*"; }
+    [ $look = 1 ] || { have sudo || die "$T_nodecmd_no_sudo"; die "$(tf T_nodecmd_needs_root "$*")"; }
     NO_ROOT=1
 }
 
@@ -7588,13 +7789,13 @@ setting() {
     [ -n "${OPENFSD_CTL_CALLER:-}" ] && { case $k in *[!A-Z0-9_]*) ;; *) return 0 ;; esac; } # a newer manager may know more
     local n
     n=${k#OPENFSD_}
-    n=$(catalog | cut -d'|' -f1 | sed 's/^OPENFSD_//' | tr A-Z a-z | nearest "${n,,}") && n=" Did you mean $n?" || n=''
-    wrong "there is no setting $1.$n All of them: openfsdctl settings"
+    n=$(catalog | cut -d'|' -f1 | sed 's/^OPENFSD_//' | tr A-Z a-z | nearest "${n,,}") || wrong "$(tf T_nodecmd_no_setting "$1")"
+    wrong "$(tf T_nodecmd_no_setting_nearest "$1" "$n")"
 }
 cmd_settings() {
     local w='' changed=0 json=0 g k grp t label help def cur n=0 last=''
     while [ $# -gt 0 ]; do
-        case $1 in --changed) changed=1 ;; --json) json=1 ;; -*) bad_use "unknown option: $1" ;; *) [ -z "$w" ] || bad_use "one word, please"; w=${1,,} w=${w#openfsd_} ;; esac
+        case $1 in --changed) changed=1 ;; --json) json=1 ;; -*) bad_use "$(tf T_nodecmd_unknown_option "$1")" ;; *) [ -z "$w" ] || bad_use "$T_nodecmd_settings_one_word"; w=${1,,} w=${w#openfsd_} ;; esac
         shift
     done
     if [ $json = 1 ]; then
@@ -7609,18 +7810,18 @@ cmd_settings() {
             [ "$grp" = "$g" ] || continue
             [ -z "$w" ] || case ${k,,}${label,,} in *"$w"*) ;; *) continue ;; esac
             if cur=$(env_get "$k"); then cur=$(show_value "$k" "$cur"); else [ $changed = 1 ] && continue; cur=; fi
-            [ "$g" = "$last" ] || { [ $n = 0 ] || echo; printf '%s%s%s\n' "$C_B" "$([ "$g" = - ] && echo "Set by openfsdctl itself (roles, clusters)" || echo "$g")" "$C_0"; last=$g; }
+            [ "$g" = "$last" ] || { [ $n = 0 ] || echo; cat_group_ "$g"; [ "$g" != - ] || R=$T_nodecmd_settings_group_managed; printf '%s%s%s\n' "$C_B" "$R" "$C_0"; last=$g; }
             k=${k#OPENFSD_} n=$((n + 1))
-            printf '  %-24s %s%-22s%s %s\n' "${k,,}" "$([ -n "$cur" ] || printf %s "$C_D")" "${cur:-${def:-not set}}" "$C_0" "$label"
+            printf '  %-24s %s%-22s%s %s\n' "${k,,}" "$([ -n "$cur" ] || printf %s "$C_D")" "${cur:-${def:-$T_nodecmd_settings_not_set}}" "$C_0" "$label"
             if [ -n "$w" ]; then local -a L; wrap_into L 72 "$help"; printf '      %s\n' "${L[@]}"; fi
         done < <(catalog)
     done
     if [ $n = 0 ]; then
-        [ -n "$w" ] && wrong "no setting about \"$w\". All of them: openfsdctl settings"
-        echo "Every setting is at its default."
+        [ -n "$w" ] && wrong "$(tf T_nodecmd_settings_none "$w")"
+        echo "$T_nodecmd_settings_all_default"
         return 0
     fi
-    [ -n "$w" ] || [ ! -t 1 ] || printf '\nExplained: openfsdctl settings WORD    Change: openfsdctl set NAME=VALUE\n'
+    [ -n "$w" ] || [ ! -t 1 ] || printf '\n%s\n' "$T_nodecmd_settings_hint"
 }
 
 out_width() { # OUT_W: the columns of the terminal the output goes to; 0: a file or a pipe. Not for $(...), which is one
@@ -7642,7 +7843,7 @@ st_row() { # LABEL TEXT [COLOUR]: on a terminal, long text goes on below itself
 cmd_status() { # [--json]
     local -A F=()
     local k v b word a json=0
-    for a in "$@"; do case $a in --json) json=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+    for a in "$@"; do case $a in --json) json=1 ;; *) bad_use "$(tf T_nodecmd_unknown_argument "$a")" ;; esac; done
     if [ $json = 1 ]; then
         v=$(cmd_facts)
         jq -Rn '[inputs | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries
@@ -7653,49 +7854,52 @@ cmd_status() { # [--json]
     fi
     while IFS='=' read -r k v; do F[$k]=$v; done < <(cmd_facts 2>/dev/null)
     if [ "${F[installed]}" != 1 ]; then
-        echo "openfsd is not installed on this machine. To install it: sudo openfsdctl install"
+        echo "$T_nodecmd_status_not_installed"
         return 3
     fi
     case ${F[state_kind]} in ok) k=$C_OK ;; warn) k=$C_WARN ;; *) k=$C_ERR ;; esac
     word="$k$G_DOT ${F[state]}$C_0"
-    [ -n "${F[since_epoch]}" ] && word+=" since $(when "${F[since_epoch]}")"
-    printf '%sopenfsd%s on %s: %s\n\n' "$C_B" "$C_0" "${F[node_name]:-${F[hostname]}}" "$word"
-    [ -z "${F[problem]}" ] || st_row Problem "${F[problem]}"
+    if [ -n "${F[since_epoch]}" ]; then word=$(tf T_nodecmd_status_head_since "$C_B" "$C_0" "${F[node_name]:-${F[hostname]}}" "$word" "$(when "${F[since_epoch]}")")
+    else word=$(tf T_nodecmd_status_head "$C_B" "$C_0" "${F[node_name]:-${F[hostname]}}" "$word"); fi
+    printf '%s\n\n' "$word"
+    [ -z "${F[problem]}" ] || st_row "$T_nodecmd_status_row_problem" "${F[problem]}"
     if [ "${F[healthy]}" = 1 ]; then
-        st_row Online "${F[fsd_clients]:-0} clients"
+        st_row "$T_nodecmd_status_row_online" "$(tn T_nodecmd_status_online "${F[fsd_clients]:-0}" "${F[fsd_clients]:-0}")"
     else
-        [ "${F[active]}" = active ] || st_row "Start it" "sudo openfsdctl start"
-        st_row "Find out" "sudo openfsdctl logs -n 30"
+        [ "${F[active]}" = active ] || st_row "$T_nodecmd_status_row_start" "sudo openfsdctl start"
+        st_row "$T_nodecmd_status_row_find_out" "sudo openfsdctl logs -n 30"
     fi
-    [ "${F[role]:-all}" = all ] || st_row Role "${F[role]}${F[edge_id]:+ (edge ${F[edge_id]})}"
-    [ -z "${F[cluster_id]}" ] || st_row Cluster "${F[cluster_id]}, member ${F[cluster_node]}, $([ "${F[cluster_writable]:-}" = true ] && echo "in order" || echo "cannot write: too few members answer")"
-    for k in $(fsd_public_ports); do st_row "Port $k" "open to classic clients: officially unsupported, unencrypted"; done
+    [ "${F[role]:-all}" = all ] || st_row "$T_nodecmd_status_row_role" "$([ -n "${F[edge_id]}" ] && tf T_nodecmd_status_role_edge "${F[role]}" "${F[edge_id]}" || echo "${F[role]}")"
+    if [ -n "${F[cluster_id]}" ]; then
+        if [ "${F[cluster_writable]:-}" = true ]; then v=$(tf T_nodecmd_status_cluster_ok "${F[cluster_id]}" "${F[cluster_node]}"); else v=$(tf T_nodecmd_status_cluster_bad "${F[cluster_id]}" "${F[cluster_node]}"); fi
+        st_row "$T_nodecmd_status_row_cluster" "$v"
+    fi
+    for k in $(fsd_public_ports); do st_row "$(tf T_nodecmd_status_row_port "$k")" "$T_nodecmd_status_port_open"; done
     v="${F[version]}"
-    if [ -n "${F[update_available]}" ]; then v+=", ${C_WARN}${F[update_available]} is out${C_0}: sudo openfsdctl update"
+    if [ -n "${F[update_available]}" ]; then v=$(tf T_nodecmd_status_version_out "$v" "$C_WARN" "${F[update_available]}" "$C_0")
     elif [ "${F[update_kind]}" = newest ]; then
-        v+=", the newest release"
-        k=$(epoch "${F[last_check]}") && [ $(($(now) - k)) -gt 172800 ] && v+=" when it last looked, $(when "$k")"
+        if k=$(epoch "${F[last_check]}") && [ $(($(now) - k)) -gt 172800 ]; then v=$(tf T_nodecmd_status_version_newest_when "$v" "$(when "$k")"); else v=$(tf T_nodecmd_status_version_newest "$v"); fi
     fi
-    st_row Version "$v"
+    st_row "$T_nodecmd_status_row_version" "$v"
     if [ -n "${NO_ROOT:-}" ]; then
-        st_row "" "Settings, updates and backups are left out: only root can read them (sudo openfsdctl status)"
+        st_row "" "$T_nodecmd_status_not_root"
     else
-        st_row Updates "$([ "${F[auto_update]}" = on ] && echo "automatic (${F[channel]})" || echo "by hand; automatic: sudo openfsdctl auto-update on")"
+        st_row "$T_nodecmd_status_row_updates" "$([ "${F[auto_update]}" = on ] && tf T_nodecmd_status_updates_on "${F[channel]}" || echo "$T_nodecmd_status_updates_off")"
         case ${F[update_kind]}:${F[update_status]} in new:* | newest:* | updated:* | undone:* | :*) ;; *) st_row "" "${F[update_status]}" ;; esac
-        [ -z "${F[update_undone]}" ] || st_row Undone "${F[update_undone]}" "$C_WARN"
+        [ -z "${F[update_undone]}" ] || st_row "$T_nodecmd_status_row_undone" "${F[update_undone]}" "$C_WARN"
         b=$(cmd_backups | head -n1)
-        if [ -n "$b" ]; then st_row Backup "newest from ${b%%$'\t'*}"; else st_row Backup "${C_WARN}none yet${C_0}: sudo openfsdctl backup"; fi
+        if [ -n "$b" ]; then st_row "$T_nodecmd_status_row_backup" "$(tf T_nodecmd_status_backup_newest "${b%%$'\t'*}")"; else st_row "$T_nodecmd_status_row_backup" "$(tf T_nodecmd_status_backup_none "$C_WARN" "$C_0")"; fi
     fi
-    [ "${F[disk_free_mb]:-9999}" -ge 1024 ] || st_row Disk "${C_WARN}${F[disk_free_mb]} MB left${C_0}"
-    [ "${F[clock_synced]}" != no ] || st_row Clock "${C_WARN}not synchronized${C_0}: sudo timedatectl set-ntp true"
+    [ "${F[disk_free_mb]:-9999}" -ge 1024 ] || st_row "$T_nodecmd_status_row_disk" "$(tf T_nodecmd_status_disk_low "$C_WARN" "${F[disk_free_mb]}" "$C_0")"
+    [ "${F[clock_synced]}" != no ] || st_row "$T_nodecmd_status_row_clock" "$(tf T_nodecmd_status_clock_wrong "$C_WARN" "$C_0")"
     [ "${F[healthy]}" = 1 ] || return 3
     # last and on a line of its own: it is long, and people copy it
-    [ -z "${F[join_link]}" ] || printf '\n  Join link, for your users:\n%s\n' "${F[join_link]}"
+    [ -z "${F[join_link]}" ] || printf '\n  %s\n%s\n' "$T_nodecmd_status_join_link" "${F[join_link]}"
 }
 
 cmd_completion() {
     local c
-    [ "$#:${1:-}" = 1:bash ] || bad_use "which shell? bash"
+    [ "$#:${1:-}" = 1:bash ] || bad_use "$T_nodecmd_which_shell"
     printf '# tab completion for openfsdctl, written by: openfsdctl completion bash\n_openfsdctl() {\n'
     printf '    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} keys="%s" words=""\n' "$(catalog | cut -d'|' -f1 | sed 's/^OPENFSD_//' | tr 'A-Z\n' 'a-z ')"
     echo '    COMPREPLY=()'
@@ -7733,29 +7937,31 @@ completion_install() { # where bash looks for it when somebody presses tab, if t
 }
 
 usage() {
-    cat <<'USAGE'
-Usage: sudo openfsdctl [COMMAND]       without a command: the console (menus)
-
-  status                 is it running, who is online, the join link
-  logs [-f]              what the server wrote; -f keeps following
-  link                   the join link for your users
+    local R
+    tf_ T_help_usage "sudo openfsdctl [COMMAND]"
+    fit_ "$R" 38
+    printf '%s %s\n\n' "$R" "$T_help_all_console"
+    help_lines <<'USAGE'
+  status                 T_help_all_status
+  logs [-f]              T_help_all_logs
+  link                   T_help_all_link
 
   start  stop  restart
-  settings [WORD]        all settings and what they do, or those about WORD
-  set NAME=VALUE ...     change settings            (get NAME, unset NAME)
-  setup                  the questions of the installation again
+  settings [WORD]        T_help_all_settings
+  set NAME=VALUE ...     T_help_all_set | (get NAME, unset NAME)
+  setup                  T_help_all_setup
 
-  backup [FILE]          copy the database          (backups: list them)
-  restore FILE           go back to a backup
-  update                 install the newest release (update --check: only look)
-  rollback               go back to the version before
-  auto-update [on|off]   automatic updates
+  backup [FILE]          T_help_all_backup | T_help_all_backups
+  restore FILE           T_help_all_restore
+  update                 T_help_all_update
+  rollback               T_help_all_rollback
+  auto-update [on|off]   T_help_all_auto_update
 
-  fleet                  several servers as one network
+  fleet                  T_help_all_fleet
   firewall  key  bundle  cluster  health  version  terrain  completion
   install  uninstall  migrate-legacy  legacy-rollback
 
-openfsdctl help COMMAND explains one.  Guide: github.com/renorris/openfsd
+T_help_all_more
 USAGE
 }
 
@@ -7775,16 +7981,16 @@ logo_lines() {
 wiz_welcome() {
     local i text
     logo_lines
-    text="${C_B}Welcome.${C_0} openfsd is a shared world for flight simulators and air traffic control clients. This machine becomes a server for it."
-    text+=$'\n\n'"A few questions, about two minutes. The server is installed, but does not run yet: it starts when you say so after the last question. Every answer can be changed later with ${C_ACC}sudo openfsdctl${C_0}."
+    text=$(tf T_setup_welcome_intro "$C_B" "$C_0")
+    text+=$'\n\n'$(tf T_setup_welcome_questions "${C_ACC}sudo openfsdctl${C_0}")
     while :; do
         ui_size
         UI_TITLE='' UI_STEP='' UI_BODY=("")
         if [ "$ROWS" -ge 22 ]; then for i in "${LOGO[@]}"; do UI_BODY+=("  $C_ACC$C_B$i$C_0"); done; UI_BODY+=(""); fi
         wrap_ $((W - 4)) "$text"
         for i in "${WRAP[@]}"; do UI_BODY+=("  $i"); done
-        UI_BODY+=("" "  ${C_D}openfsd $(bin_version) on $OS_NAME$C_0")
-        UI_HINT="$K_EN start  esc quit"
+        UI_BODY+=("" "  $C_D$(tf T_setup_welcome_version "$(bin_version)" "$OS_NAME")$C_0")
+        tf_ T_setup_welcome_keys "$K_EN"; UI_HINT=$R
         ui_draw
         ui_key
         case $KEY in enter | space | right) return 0 ;; esc | q) return 1 ;; esac
@@ -7792,9 +7998,9 @@ wiz_welcome() {
 }
 
 v_name() {
-    [ -n "$(trim "$1")" ] || { echo "Give it a name."; return 1; }
-    case $1 in *:* | *[[:cntrl:]]*) echo "A name without a colon."; return 1 ;; esac
-    [ ${#1} -le 63 ] || { echo "At most 63 characters."; return 1; }
+    [ -n "$(trim "$1")" ] || { echo "$T_setup_check_no_name"; return 1; }
+    case $1 in *:* | *[[:cntrl:]]*) echo "$T_setup_check_no_colon"; return 1 ;; esac
+    [ ${#1} -le 63 ] || { echo "$T_setup_check_name_long"; return 1; }
 }
 # A name or address as people paste it: without spaces, http:// and what comes after the name
 norm_host() {
@@ -7804,21 +8010,21 @@ norm_host() {
     h=${h%%/*}
     printf '%s' "${h,,}"
 }
-v_host() { is_host "$(norm_host "$1")" || { echo "A name or an IP address, without a port, such as fsd.example.org or 203.0.113.10."; return 1; }; }
+v_host() { is_host "$(norm_host "$1")" || { echo "$T_setup_check_host"; return 1; }; }
 v_pw() { # bcrypt takes 72 bytes, not characters
     local LC_ALL=C
-    [ ${#1} -ge 8 ] && [ ${#1} -le 72 ] || { echo "8 to 72 characters, please."; return 1; }
+    [ ${#1} -ge 8 ] && [ ${#1} -le 72 ] || { echo "$T_setup_check_password"; return 1; }
 }
 v_pw_opt() { [ -z "$1" ] || v_pw "$1"; }
 v_domain() {
     local d
     d=$(norm_host "$1")
-    if is_ip "$d"; then echo "That is an IP address, not a name."; return 1; fi
+    if is_ip "$d"; then echo "$T_setup_check_domain_is_ip"; return 1; fi
     case $d in *.*) is_host "$d" && return 0 ;; esac
-    echo "A full domain name, such as fsd.example.org."
+    echo "$T_setup_check_domain"
     return 1
 }
-v_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && [ $((10#$1)) -ge 1 ] && [ $((10#$1)) -le 65535 ] || { echo "A number from 1 to 65535."; return 1; }; }
+v_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && [ $((10#$1)) -ge 1 ] && [ $((10#$1)) -le 65535 ] || { echo "$T_setup_check_port"; return 1; }; }
 
 # ---- what is here already ----
 
@@ -7894,34 +8100,34 @@ wiz_given() { # keep|back
 fsd_port_list() { printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g'; }
 wiz_where() { # N: where that server's data is, for people
     case ${LG["$1|src"]} in
-    postgres) printf 'its PostgreSQL database' ;;
-    mysql) printf 'its MySQL database' ;;
-    *) printf '%s' "${LG["$1|db"]:-its container}" ;;
+    postgres) printf '%s' "$T_setup_old_pick_data_postgres" ;;
+    mysql) printf '%s' "$T_setup_old_pick_data_mysql" ;;
+    *) if [ -n "${LG["$1|db"]:-}" ]; then tf T_setup_old_pick_data "${LG["$1|db"]}"; else printf '%s' "$T_setup_old_pick_data_container"; fi ;;
     esac
 }
 wiz_move_text() { # what was found, and what the new server will do with it: short, the choices are below it
     local n=$W_MIGRATE new fwk
-    printf 'Found: %s, with %s account%s. ' "${LG["$n|title"]}" "${LG["$n|accounts"]}" "$([ "${LG["$n|accounts"]}" = 1 ] || echo s)"
+    printf '%s ' "$(tn T_setup_old_found "${LG["$n|accounts"]}" "${LG["$n|title"]}" "${LG["$n|accounts"]}")"
     if [ "${LG["$n|src"]}" = mysql ]; then
-        echo "All come over; the FSD password then opens the website too."
+        echo "$T_setup_old_all_come_mysql"
     else
-        echo "All come over, with their passwords."
+        echo "$T_setup_old_all_come"
     fi
-    printf 'Name: %s. Address: %s%s, website %s\n' "$W_NAME" "$W_HOST" "$([ -n "${LG["$n|host"]:-}" ] || echo " (this machine's)")" "$(web_url)"
+    if [ -n "${LG["$n|host"]:-}" ]; then echo "$(tf T_setup_old_answers "$W_NAME" "$W_HOST" "$(web_url)")"; else echo "$(tf T_setup_old_answers_own_address "$W_NAME" "$W_HOST" "$(web_url)")"; fi
     if [ "$W_LEGACY" = 1 ]; then
-        echo "Port $(fsd_port_list) stays open, so nobody is cut off. Connecting there is officially unsupported."
+        echo "$(tf T_setup_old_port_stays "$(fsd_port_list)")"
     else
-        echo "Encrypted only: the clients people have now CANNOT connect any more."
+        echo "$T_setup_old_port_closed"
     fi
-    new=", encryption (UDP ${W_V2##*:})"
-    [ "$W_BACKUPS" = 1 ] && new+=", a backup every $(backup_every)"
-    [ "$W_AUTOUPD" = 1 ] && new+=", automatic updates"
+    new=", $(tf T_setup_old_new_encryption "${W_V2##*:}")"
+    [ "$W_BACKUPS" = 1 ] && new+=", $(tf T_setup_old_new_backups "$(backup_every)")"
+    [ "$W_AUTOUPD" = 1 ] && new+=", $T_setup_old_new_updates"
     fwk=$(fw_kind)
-    [ "$W_FIREWALL" = 1 ] && [ "$fwk" != none ] && new+=", its ports opened in $fwk"
-    [ "$W_HTTPS" = caddy ] && new+=", HTTPS for $W_DOMAIN with a free certificate"
-    echo "New: ${new#, }."
+    [ "$W_FIREWALL" = 1 ] && [ "$fwk" != none ] && new+=", $(tf T_setup_old_new_firewall "$fwk")"
+    [ "$W_HTTPS" = caddy ] && new+=", $(tf T_setup_old_new_https "$W_DOMAIN")"
+    echo "$(tf T_setup_old_new "${new#, }")"
 }
-backup_every() { local v; v=$(env_or OPENFSD_BACKUP_INTERVAL 6h); case $v in off | 0) v=6h ;; esac; case $v in 1h) printf hour ;; *h) printf '%s hours' "${v%h}" ;; *m) printf '%s minutes' "${v%m}" ;; *) printf '%s' "$v" ;; esac; }
+backup_every() { local v; v=$(env_or OPENFSD_BACKUP_INTERVAL 6h); case $v in off | 0) v=6h ;; esac; case $v in 1h) printf '%s' "$T_setup_extras_every_hour" ;; *h) tn T_setup_extras_every_hours "${v%h}" "${v%h}" ;; *m) tn T_setup_extras_every_minutes "${v%m}" "${v%m}" ;; *) tf T_setup_extras_every_other "$v" ;; esac; } # "every 6 hours"
 
 # Answers not given yet get their defaults: the older server's own, when one is replaced (W_MIGRATE: its index in LG),
 # else what this server is set to, else what fits this machine.
@@ -7967,7 +8173,9 @@ wiz_defaults() { # PUBLIC-IP
     W_FSD=${W_FSD:-0.0.0.0:6809} W_IDLE=${W_IDLE:-}
 }
 # The website's address as people type it
-dns_value() { if is_private_ip "$W_PUB"; then echo "of its public address"; else echo "$W_PUB"; fi; } # no lookup: not known
+# dns_text TEXT TEXT-UNKNOWN ARG...: a text about the DNS record this server needs, whose last argument is the server's
+# public address; the second one when that is not known (no lookup)
+dns_text() { if is_private_ip "$W_PUB"; then tf "$2" "${@:3}"; else tf "$1" "${@:3}" "$W_PUB"; fi; }
 web_local() { [ "$W_HTTPS" = none ] && case $W_WEB in 127.* | localhost:* | "[::1]:"*) ;; *) false ;; esac; } # behind the operator's own web server
 web_url() {
     local p=${W_WEB##*:}
@@ -7984,7 +8192,7 @@ web_url() {
 # back. So the list of the answers (wiz_ready) can call any of them again.
 
 wiz_name() {
-    ui_input "Name your server" "Pilots and controllers see it in their client and on the website. For example DUBLIN or VIRTUAL-OPS." "$W_NAME" "" v_name || return 1
+    ui_input "$T_setup_name_title" "$T_setup_name_hint" "$W_NAME" "" v_name || return 1
     W_NAME=$(trim "$REPLY")
 }
 
@@ -7998,18 +8206,18 @@ wiz_addr() {
     def=${W_ADDR:-$def}
     while :; do
         menu_reset
-        [ -z "$keep" ] || menu_add keep "Keep the address it has: $keep" "Nobody has to change anything. $([ -n "$W_MIGRATE" ] && echo "The website stays at $(W_HTTPS=keep W_HOST=$keep web_url).")"
-        menu_add domain "A domain name, such as fsd.example.org" "Best when you have one: easy to remember, it stays the same when the server moves, and the website gets HTTPS with a free certificate."
+        [ -z "$keep" ] || menu_add keep "$(tf T_setup_addr_keep "$keep")" "$T_setup_addr_keep_hint $([ -n "$W_MIGRATE" ] && tf T_setup_addr_keep_website "$(W_HTTPS=keep W_HOST=$keep web_url)")"
+        menu_add domain "$T_setup_addr_domain" "$T_setup_addr_domain_hint"
         if is_private_ip "$W_PUB"; then
-            menu_add ip "This machine's address: $W_PUB" "Only people in the same home or club network can use it. For people on the internet, take the first answer, or type your router's public address."
+            menu_add ip "$(tf T_setup_addr_private "$W_PUB")" "$T_setup_addr_private_hint"
         elif behind_nat; then
-            menu_add ip "The internet address: $W_PUB" "This machine is behind it, as $W_LAN. At home, forward the server's ports in your router; at a cloud provider, open them in its firewall. The list comes at the end."
-            menu_add lan "Only the local network: $W_LAN" "For people in the same home or club network. Nobody else can connect."
+            menu_add ip "$(tf T_setup_addr_internet "$W_PUB")" "$(tf T_setup_addr_internet_router_hint "$W_LAN")"
+            menu_add lan "$(tf T_setup_addr_local "$W_LAN")" "$T_setup_addr_local_hint"
         else
-            menu_add ip "The internet address: $W_PUB" "Works at once. The website is plain http: a password typed there can be read on the way."
+            menu_add ip "$(tf T_setup_addr_internet "$W_PUB")" "$T_setup_addr_internet_hint"
         fi
-        menu_add other "Another address" "You type a name or an IP address."
-        ui_menu "How will people reach this server?" "The address becomes part of the join link you send them." "$def" || return 1
+        menu_add other "$T_setup_addr_other" "$T_setup_addr_other_hint"
+        ui_menu "$T_setup_addr_title" "$T_setup_addr_hint" "$def" || return 1
         k=$REPLY_KEY def=$REPLY_KEY dom='' https=none
         case $k in
         keep)
@@ -8025,13 +8233,13 @@ wiz_addr() {
         ip) host=$W_PUB ;;
         lan) host=$W_LAN ;;
         other)
-            ui_input "The address people use" "A name or an IP address, without a port." "$([ "$W_HOST" = "$W_PUB" ] || echo "$W_HOST")" "" v_host || continue
+            ui_input "$T_setup_addr_other_title" "$T_setup_addr_other_text" "$([ "$W_HOST" = "$W_PUB" ] || echo "$W_HOST")" "" v_host || continue
             host=$(norm_host "$REPLY")
             ;;
         esac
-        wiz_port tcp "${W_WEB##*:}" "the website" || continue
+        wiz_port tcp "${W_WEB##*:}" || continue
         web=$REPLY
-        [ "$W_V2" = off ] || wiz_port udp "${W_V2##*:}" "the openfsd client" || continue
+        [ "$W_V2" = off ] || wiz_port udp "${W_V2##*:}" || continue
         [ "$W_V2" = off ] || [ "$REPLY" = "${W_V2##*:}" ] || W_V2=0.0.0.0:$REPLY
         [ "$web" = "${W_WEB##*:}" ] || W_WEB=:$web
         W_ADDR=$k W_HOST=$host W_DOMAIN=$dom W_HTTPS=$https
@@ -8043,16 +8251,16 @@ wiz_domain() {
     local dns dom=$W_DOMAIN
     [ -n "$dom" ] || is_ip "$W_HOST" || dom=$W_HOST
     while :; do
-        ui_input "Your domain name" "The name people will use, for example fsd.example.org. It has to lead to this machine: where you manage the domain, add a DNS record of type A with this name and the value $(dns_value). That can also be done after the setup." "$dom" "" v_domain || return 1
+        ui_input "$T_setup_domain_title" "$(dns_text T_setup_domain_hint T_setup_domain_hint_unknown)" "$dom" "" v_domain || return 1
         dom=$(norm_host "$REPLY")
-        busy "Looking up $dom$G_ELL"
+        busy "$(tf T_setup_domain_looking_up "$dom")$G_ELL"
         dns=$(resolve_host "$dom")
         case $dns in
         "$W_PUB" | "$W_LAN" | 127.*) ;; # 127: only this machine's own list of names says so
         '')
-            ui_confirm "That name leads nowhere yet" "$dom has no address in DNS. That is fine when you add the record now (type A, value $(dns_value)): it takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works." yes "Go on" "Type another name" || continue ;;
+            ui_confirm "$T_setup_domain_nowhere" "$(dns_text T_setup_domain_nowhere_text T_setup_domain_nowhere_text_unknown "$dom")" yes "$T_setup_domain_go_on" "$T_setup_domain_again" || continue ;;
         *)
-            ui_confirm "That name leads to another machine" "$dom leads to $dns, and this server is at $W_PUB. Nobody finds the server by that name until its DNS record says $W_PUB. With a proxy such as Cloudflare's in between, switch that off for this name: the openfsd client uses UDP, and that does not pass it." no "Use it anyway" "Type another name" || continue ;;
+            ui_confirm "$T_setup_domain_elsewhere" "$(tf T_setup_domain_elsewhere_text "$dom" "$dns" "$W_PUB" "$W_PUB")" no "$T_setup_domain_use_anyway" "$T_setup_domain_again" || continue ;;
         esac
         REPLY=$dom
         return 0
@@ -8063,17 +8271,17 @@ wiz_https() { # DOMAIN: caddy or none, in REPLY
     [ "$W_HTTPS" = none ] && [ "$1" = "$W_DOMAIN" ] && def=none
     while :; do
         menu_reset
-        menu_add caddy "Yes (recommended)" "https://$1, with a free certificate. A small web server, Caddy, is installed for it. Ports 80 and 443 must be open to the internet."
-        menu_add none "No, plain http" "The website is then http://$1:${W_WEB##*:}. Passwords typed there can be read on the way. To add HTTPS later, run the setup again."
-        ui_menu "HTTPS for the website?" "People type their passwords on the website. HTTPS keeps them private." "$def" || return 1
+        menu_add caddy "$T_setup_https_yes" "$(tf T_setup_https_yes_hint "$1")"
+        menu_add none "$T_setup_https_no" "$(tf T_setup_https_no_hint "$1" "${W_WEB##*:}")"
+        ui_menu "$T_setup_https_title" "$T_setup_https_hint" "$def" || return 1
         def=$REPLY_KEY
         while [ "$def" = caddy ]; do
             p=80
             port_taken tcp 80 "$W_MIGRATE" || { p=443; port_taken tcp 443 "$W_MIGRATE"; } || break
             menu_reset
-            menu_add again "Look again" "After you have stopped $PORT_NAME, or given it another port."
-            menu_add none "Go on without HTTPS" "The website is then http://$1:${W_WEB##*:}. $PORT_NAME can also pass the website on, with its own HTTPS: see \"Behind your own web server\" in docs/install.md."
-            ui_menu "Port $p is in use" "$(port_who) has port $p. HTTPS needs 80 and 443 for Caddy." again || continue 2
+            menu_add again "$T_setup_https_again" "$T_setup_https_again_hint"
+            menu_add none "$T_setup_https_without" "$(tf T_setup_https_without_hint "$1" "${W_WEB##*:}")"
+            ui_menu "$(tf T_setup_port_used "$p")" "$(port_text T_setup_https_used T_setup_https_used_process "$p")" again || continue 2
             def=caddy
             [ "$REPLY_KEY" = none ] && def=none
         done
@@ -8081,7 +8289,8 @@ wiz_https() { # DOMAIN: caddy or none, in REPLY
         return 0
     done
 }
-port_who() { printf 'The program %s%s' "$PORT_NAME" "$([ "$PORT_PID" = 0 ] || echo " (process $PORT_PID)")"; }
+# port_text TEXT TEXT-PROCESS PORT: a text about the program that has PORT (port_taken); the first one when nobody knows which
+port_text() { if [ "$PORT_PID" = 0 ]; then tf "$1" "$3"; else tf "$2" "$PORT_NAME" "$PORT_PID" "$3"; fi; }
 free_port() { # PROTO PORT: the first free one of the usual others
     local p=$2 c
     [ "$1" = udp ] || set -- "$1" $((p + 79)) # 8080 before 8001
@@ -8090,20 +8299,21 @@ free_port() { # PROTO PORT: the first free one of the usual others
     done
     printf '%s' $((p + 10))
 }
-# wiz_port tcp|udp PORT WHO: a free port in REPLY; asks only when another program has PORT. Status 1: back
+# wiz_port tcp|udp PORT: a free port for the website (tcp) or the openfsd client (udp) in REPLY; asks only when another
+# program has PORT. Status 1: back
 wiz_port() {
-    local p=$2 alt who
+    local p=$2 alt used
     while port_taken "$1" "$p" "$W_MIGRATE"; do
-        who=$(port_who)
+        if [ "$1" = tcp ]; then used=$(port_text T_setup_port_used_website T_setup_port_used_website_process "$p"); else used=$(port_text T_setup_port_used_client T_setup_port_used_client_process "$p"); fi
         alt=$(free_port "$1" "$p")
         menu_reset
-        menu_add alt "Use port $alt instead" "$([ "$1" = tcp ] && echo "The website's address then ends in :$alt." || echo "It becomes part of the join link: nobody has to type it.")"
-        menu_add type "Type another port"
-        menu_add again "Look again" "After you have stopped that program."
-        ui_menu "Port $p is in use" "$who has port $p, and $3 needs one of its own." alt || return 1
+        menu_add alt "$(tf T_setup_port_use "$alt")" "$([ "$1" = tcp ] && tf T_setup_port_use_website_hint "$alt" || echo "$T_setup_port_use_client_hint")"
+        menu_add type "$T_setup_port_type"
+        menu_add again "$T_setup_port_again" "$T_setup_port_again_hint"
+        ui_menu "$(tf T_setup_port_used "$p")" "$used" alt || return 1
         case $REPLY_KEY in
         alt) p=$alt ;;
-        type) ui_input "The port for $3" "A number from 1 to 65535. The usual ones for web servers besides 80 are 8000 and 8080." "$alt" "" v_port && p=$((10#$REPLY)) ;;
+        type) ui_input "$([ "$1" = tcp ] && echo "$T_setup_port_type_website" || echo "$T_setup_port_type_client")" "$T_setup_port_type_hint" "$alt" "" v_port && p=$((10#$REPLY)) ;;
         esac
     done
     REPLY=$p
@@ -8117,28 +8327,28 @@ wiz_web() {
         if [ "$REPLY" = caddy ]; then W_HTTPS=caddy W_DOMAIN=$dom; return 0; fi
         [ "$W_HTTPS" != caddy ] || W_HTTPS=none
     fi
-    ui_input "The website's port" "People open the website at http://$W_HOST:PORT. Without a reason to change it, leave it at ${W_WEB##*:}." "${W_WEB##*:}" "" v_port || return 1
+    ui_input "$T_setup_port_website" "$(tf T_setup_port_website_hint "$W_HOST" "${W_WEB##*:}")" "${W_WEB##*:}" "" v_port || return 1
     p=$((10#$REPLY))
-    wiz_port tcp "$p" "the website" || return 1
+    wiz_port tcp "$p" || return 1
     [ "$REPLY" = "${W_WEB##*:}" ] || W_WEB=:$REPLY
 }
 
 wiz_cport() { # the row "Client port"
-    ui_input "The port for the openfsd client" "It is UDP, and part of the join link: after a change everybody needs the new link. The usual one is 6810." "${W_V2##*:}" "" v_port || return 1
-    wiz_port udp "$((10#$REPLY))" "the openfsd client" || return 1
+    ui_input "$T_setup_port_type_client" "$T_setup_port_client_hint" "${W_V2##*:}" "" v_port || return 1
+    wiz_port udp "$((10#$REPLY))" || return 1
     W_V2=${W_V2%:*}:$REPLY
 }
 wiz_clients() {
     menu_reset
     if [ -n "$W_MIGRATE" ]; then
         # closing it cuts off everyone the old server has
-        menu_add 1 "Keep the old port open for now" "Port $(fsd_port_list) stays open so that nobody is cut off today. Connecting that way is officially unsupported: it is unencrypted and may go away in any release. Move people to the openfsd client, then close it."
-        menu_add 0 "Encrypted only" "The clients your users have now cannot connect any more until each of them has changed over."
-        ui_menu "How should clients connect?" "Your old server's users connect directly." "$W_LEGACY" || return 1
+        menu_add 1 "$T_setup_clients_keep" "$(tf T_setup_clients_keep_hint "$(fsd_port_list)")"
+        menu_add 0 "$T_setup_clients_encrypted" "$T_setup_clients_encrypted_hint"
+        ui_menu "$T_setup_clients_title" "$T_setup_clients_hint" "$W_LEGACY" || return 1
     else
-        menu_add 0 "Close it: encrypted only" "Pilots and controllers use the openfsd client."
-        menu_add 1 "Leave it open (officially unsupported)" "It is unencrypted: anyone on the way can read passwords. There is no help with it, and it may go away in any release."
-        ui_menu "The old port $(fsd_port_list) (officially unsupported)" "Clients can connect there without the openfsd client." "$W_LEGACY" || return 1
+        menu_add 0 "$T_setup_clients_close" "$T_setup_clients_close_hint"
+        menu_add 1 "$T_setup_clients_leave" "$T_setup_clients_leave_hint"
+        ui_menu "$(tf T_setup_clients_port_title "$(fsd_port_list)")" "$T_setup_clients_port_hint" "$W_LEGACY" || return 1
     fi
     W_LEGACY=$REPLY_KEY
 }
@@ -8146,12 +8356,12 @@ wiz_clients() {
 wiz_admin() {
     local first err=''
     while :; do
-        ui_input "Administrator password" "${err}You sign in on the website with it, as CID 1 (a CID is an account's number). 8 to 72 characters. Leave it empty to $([ "$IS_SET" = 1 ] && echo "keep the first one" || echo "get a random one"), shown at the end." "$W_ADMIN_PW" secret v_pw_opt || return 1
+        ui_input "$T_setup_admin_title" "$err$([ "$IS_SET" = 1 ] && echo "$T_setup_admin_hint_keep" || echo "$T_setup_admin_hint_random")" "$W_ADMIN_PW" secret v_pw_opt || return 1
         if [ -z "$REPLY" ] || [ "$REPLY" = "$W_ADMIN_PW" ]; then W_ADMIN_PW=$REPLY; return 0; fi
         first=$REPLY err=''
-        ui_input "Administrator password, again" "Once more, to be sure it was typed right." "" secret || continue
+        ui_input "$T_setup_admin_again" "$T_setup_admin_again_hint" "" secret || continue
         if [ "$REPLY" = "$first" ]; then W_ADMIN_PW=$first; return 0; fi
-        W_ADMIN_PW='' err="The two were not the same: please type both again."$'\n\n'
+        W_ADMIN_PW='' err=$T_setup_admin_different$'\n\n'
     done
 }
 
@@ -8160,13 +8370,15 @@ wiz_extras() { # [ITEM]
     fwk=$(fw_kind)
     menu_reset
     M_CHECKMODE=1
-    menu_tick backups "Automatic backups" "A copy of the database every $(backup_every); the newest $(env_or OPENFSD_BACKUP_KEEP 12) are kept, in $DATA/backups." "$W_BACKUPS"
-    menu_tick autoupd "Automatic updates" "A new release is installed about a day after it came out. If the server does not run well with it, the version before comes back by itself." "$W_AUTOUPD"
+    menu_tick backups "$T_setup_extras_backups" "$(tf T_setup_extras_backups_hint "$(backup_every)" "$(env_or OPENFSD_BACKUP_KEEP 12)" "$DATA/backups")" "$W_BACKUPS"
+    menu_tick autoupd "$T_setup_extras_updates" "$T_setup_extras_updates_hint" "$W_AUTOUPD"
     if [ "$fwk" != none ]; then
-        menu_tick firewall "Open its ports in the firewall ($fwk)" "That is this machine's own firewall. Without that nobody can connect. A router or a cloud provider's firewall in front of it is yours to open." "$W_FIREWALL"
+        menu_tick firewall "$(tf T_setup_extras_firewall "$fwk")" "$T_setup_extras_firewall_hint" "$W_FIREWALL"
     fi
-    menu_tick demo "Demo traffic" "$([ "${W_DEMO:-0}" -gt 0 ] && echo "$W_DEMO" || echo 20) simulated aircraft fly around Dublin Airport, so that you can see it all working. Every user sees them." "$([ "$W_DEMO" != 0 ] && echo 1 || echo 0)"
-    ui_menu "Extras" "Space switches one on or off." "${1:-}" || return 1
+    i=20
+    [ "${W_DEMO:-0}" -gt 0 ] && i=$W_DEMO
+    menu_tick demo "$T_setup_extras_demo" "$(tn T_setup_extras_demo_hint "$i" "$i")" "$([ "$W_DEMO" != 0 ] && echo 1 || echo 0)"
+    ui_menu "$T_setup_extras_title" "$T_setup_extras_hint" "${1:-}" || return 1
     for i in "${!M_KEYS[@]}"; do
         case ${M_KEYS[i]}:${M_CHECK[i]} in
         backups:*) W_BACKUPS=${M_CHECK[i]} ;;
@@ -8181,41 +8393,44 @@ wiz_extras() { # [ITEM]
 wiz_row() { row_ 15 "$2" 0 "$3"; menu_add "$1" "$R" "${4:-}"; } # KEY LABEL VALUE [DESCRIPTION]
 # The answers, one in a row. Choosing one asks its question again and comes back here.
 wiz_ready() {
-    local v fwk go="Install and start" text="Choose an answer to change it."
+    local v fwk go=$T_setup_ready_install text=$T_setup_ready_hint
     menu_reset
     if [ -n "$W_MIGRATE" ]; then
-        v="The new server takes the old one's place."
-        [ "${LG["$W_MIGRATE|active"]}" = 1 ] && v="The old server is stopped for less than a minute, not deleted, and started again if anything fails."
-        go="Move over now"
+        v=$T_setup_ready_move_hint
+        [ "${LG["$W_MIGRATE|active"]}" = 1 ] && v=$T_setup_ready_move_hint_active
+        go=$T_setup_ready_move
     elif [ "$IS_SET" = 1 ]; then
-        go="Apply" text="How it is set up now. $text"
-        v="Only what differs is changed. If a setting needs it, the server restarts, and clients are back within seconds. HTTPS, firewall and service are checked again."
+        go=$T_setup_ready_apply text="$T_setup_ready_now $text"
+        v=$T_setup_ready_apply_hint
     else
-        v="The server starts with these answers. If something fails, everything is put back."
+        v=$T_setup_ready_install_hint
     fi
     menu_add go "$go" "$v"
-    wiz_row name Name "$W_NAME"
-    wiz_row addr Address "$W_HOST" "$([ "$W_HOST" = "$W_PUB" ] && behind_nat && echo "Its ports must be forwarded to this machine ($W_LAN), or opened at the cloud provider.")"
+    wiz_row name "$T_setup_ready_row_name" "$W_NAME"
+    wiz_row addr "$T_setup_ready_row_address" "$W_HOST" "$([ "$W_HOST" = "$W_PUB" ] && behind_nat && tf T_setup_ready_address_router "$W_LAN")"
     v=$(web_url)
-    if [ "$W_HTTPS" = caddy ] && addr_same && ! caddy_works "$W_DOMAIN"; then v+=" (no certificate yet)"; fi
-    wiz_row web Website "$v" "$(if web_local; then echo "Only this machine reaches it: a web server of your own passes it on."; elif [ "$W_HTTPS" = none ] && [ "${v#https}" = "$v" ]; then echo "Plain http. With a domain name it can have HTTPS."; fi)"
-    [ "${W_V2##*:}" = 6810 ] || wiz_row cport "Client port" "UDP ${W_V2##*:}" "Part of the join link."
+    if [ "$W_HTTPS" = caddy ] && addr_same && ! caddy_works "$W_DOMAIN"; then v=$(tf T_setup_ready_website_no_certificate "$v"); fi
+    wiz_row web "$T_setup_ready_row_website" "$v" "$(if web_local; then echo "$T_setup_ready_website_local"; elif [ "$W_HTTPS" = none ] && [ "${v#https}" = "$v" ]; then echo "$T_setup_ready_website_http"; fi)"
+    [ "${W_V2##*:}" = 6810 ] || wiz_row cport "$T_setup_ready_row_client_port" "UDP ${W_V2##*:}" "$T_setup_ready_client_port_hint"
     if [ -n "$W_MIGRATE" ] || [ "$W_LEGACY" = 1 ]; then
-        wiz_row clients "Old port" "$([ "$W_LEGACY" = 1 ] && echo "$(fsd_port_list) stays open (officially unsupported)" || echo "closed: encrypted only")"
+        wiz_row clients "$T_setup_ready_row_old_port" "$([ "$W_LEGACY" = 1 ] && tf T_setup_ready_old_port_open "$(fsd_port_list)" || echo "$T_setup_ready_old_port_closed")"
     fi
     if [ -n "$W_MIGRATE" ]; then
-        wiz_row "$([ -n "${W_MIGRATE_ARG:-}" ] && echo go || echo old)" Accounts "all ${LG["$W_MIGRATE|accounts"]} of the old server" "From ${LG["$W_MIGRATE|title"]}."
+        wiz_row "$([ -n "${W_MIGRATE_ARG:-}" ] && echo go || echo old)" "$T_setup_ready_row_accounts" "$(tn T_setup_ready_accounts_all "${LG["$W_MIGRATE|accounts"]}" "${LG["$W_MIGRATE|accounts"]}")" "$(tf T_setup_ready_accounts_from "${LG["$W_MIGRATE|title"]}")"
     elif [ "$W_ASK_PW" = 1 ]; then
-        wiz_row admin Administrator "CID 1, $([ -n "$W_ADMIN_PW" ] && echo "the password you chose" || { [ "$IS_SET" = 1 ] && echo "still with its first password" || echo "a random password, shown at the end"; })"
+        v=$T_setup_ready_admin_random
+        [ "$IS_SET" = 0 ] || v=$T_setup_ready_admin_first
+        [ -z "$W_ADMIN_PW" ] || v=$T_setup_ready_admin_chosen
+        wiz_row admin "$T_setup_ready_row_administrator" "$v"
     fi
-    wiz_row extras:backups Backups "$([ "$W_BACKUPS" = 1 ] && echo "every $(backup_every)" || echo off)"
-    wiz_row extras:autoupd Updates "$([ "$W_AUTOUPD" = 1 ] && echo automatic || echo manual)"
+    wiz_row extras:backups "$T_setup_ready_row_backups" "$([ "$W_BACKUPS" = 1 ] && backup_every || echo "$T_setup_ready_backups_off")"
+    wiz_row extras:autoupd "$T_setup_ready_row_updates" "$([ "$W_AUTOUPD" = 1 ] && echo "$T_setup_ready_updates_on" || echo "$T_setup_ready_updates_off")"
     fwk=$(fw_kind)
-    [ "$fwk" = none ] || wiz_row extras:firewall Firewall "$([ "$W_FIREWALL" = 1 ] && echo "opens its ports in $fwk" || echo "not changed ($fwk): nobody can connect until you open the ports")"
-    wiz_row extras:demo "Demo traffic" "$([ "$W_DEMO" != 0 ] && echo "$W_DEMO aircraft" || echo off)"
-    if [ "$IS_SET" = 1 ] && [ -z "$W_MIGRATE" ] && [ "$LG_N" -gt 0 ]; then menu_add old "Bring over the accounts of an older server" "${LG["0|title"]}. They replace this server's accounts, which are kept in a file."; fi
-    menu_add quit "Quit" "$([ "$IS_SET" = 1 ] && echo "Nothing is changed." || echo "The server stays installed, but does not run.")"
-    ui_menu "Ready" "$text" go
+    [ "$fwk" = none ] || wiz_row extras:firewall "$T_setup_ready_row_firewall" "$([ "$W_FIREWALL" = 1 ] && tf T_setup_ready_firewall_on "$fwk" || tf T_setup_ready_firewall_off "$fwk")" "$([ "$W_FIREWALL" = 1 ] || echo "$T_setup_extras_firewall_hint")"
+    wiz_row extras:demo "$T_setup_ready_row_demo" "$([ "$W_DEMO" != 0 ] && tn T_setup_ready_demo_on "$W_DEMO" "$W_DEMO" || echo "$T_setup_ready_demo_off")"
+    if [ "$IS_SET" = 1 ] && [ -z "$W_MIGRATE" ] && [ "$LG_N" -gt 0 ]; then menu_add old "$T_setup_ready_bring" "$(tf T_setup_ready_bring_hint "${LG["0|title"]}")"; fi
+    menu_add quit "$T_setup_ready_quit" "$([ "$IS_SET" = 1 ] && echo "$T_setup_ready_quit_hint_set" || echo "$T_setup_ready_quit_hint_new")"
+    ui_menu "$T_setup_ready_title" "$text" go
 }
 
 # Name and web address are in the server's database, with the accounts: they take an administrator's sign-in. Asked
@@ -8226,21 +8441,21 @@ wiz_sign_in() {
     site_changes
     [ ${#CH[@]} -gt 0 ] || return 0
     [ -z "${API_TOKEN:-}" ] || [ "${API_RATING:-0}" -lt 12 ] || { W_SIGNED=1; return 0; } # signed in already, in the console
-    for v in "${CH[@]}"; do case $v in *IDENT=*) what+=", name ${v#*=}" ;; *HOSTNAME=*) what+=", address ${v#*=}" ;; *LOCATION=*) what+=", location ${v#*=}" ;; esac; done
+    for v in "${CH[@]}"; do case $v in *IDENT=*) what+=", $(tf T_setup_sign_in_change_name "${v#*=}")" ;; *HOSTNAME=*) what+=", $(tf T_setup_sign_in_change_address "${v#*=}")" ;; *LOCATION=*) what+=", $(tf T_setup_sign_in_change_location "${v#*=}")" ;; esac; done
     menu_reset
-    menu_add yes "Sign in"
-    menu_add no "Go on without" "The rest is applied. These can be changed later on the website, under Settings."
-    ui_menu "Sign in to change the name or address" "The server keeps these in its database, so changing them takes an administrator's password.${what:+ To change: ${what#, }.}" yes || return 1
+    menu_add yes "$T_setup_sign_in_yes"
+    menu_add no "$T_setup_sign_in_no" "$T_setup_sign_in_no_hint"
+    ui_menu "$T_setup_sign_in_title" "$T_setup_sign_in_hint${what:+ $(tf T_setup_sign_in_to_change "${what#, }")}" yes || return 1
     [ "$REPLY_KEY" = yes ] || return 0
     if health; then
-        need_admin "Setup" || return 1
+        need_admin "$T_setup_title" || return 1
         W_SIGNED=1
         return 0
     fi
     # it cannot be asked now: this is tried when it runs
-    ui_input "Administrator" "Your CID, the number of your account." "1" "" v_cid || return 1
+    ui_input "$T_setup_sign_in_cid" "$T_setup_sign_in_cid_hint" "1" "" v_cid || return 1
     W_SIGN_CID=$REPLY
-    ui_input "Password of CID $W_SIGN_CID" "The one you use on the website." "" secret || return 1
+    ui_input "$(tf T_setup_sign_in_password "$W_SIGN_CID")" "$T_setup_sign_in_password_hint" "" secret || return 1
     W_SIGN_PW=$REPLY
 }
 
@@ -8253,30 +8468,30 @@ wiz_pick() { # [again]
         k=${movable[0]}
     else
         menu_reset
-        own_db_exists && ! went_back && menu_add own "Keep the accounts this server has" "The older server is left alone."
+        own_db_exists && ! went_back && menu_add own "$T_setup_old_keep_own" "$T_setup_old_keep_own_hint"
         for ((n = 0; n < LG_N; n++)); do
             if [ "${LG["$n|src"]}" = none ]; then
-                menu_add "none$n" "${LG["$n|title"]}: nothing to bring over" "It kept its accounts in memory only."
+                menu_add "none$n" "$(tf T_setup_old_pick_empty "${LG["$n|title"]}")" "$T_setup_old_pick_empty_hint"
             else
-                menu_add "$n" "Move over from ${LG["$n|title"]}" "With its data from $(wiz_where "$n")."
+                menu_add "$n" "$(tf T_setup_old_pick_move "${LG["$n|title"]}")" "$(wiz_where "$n")"
             fi
         done
-        own_db_exists && went_back && menu_add own "Go on with the accounts the new server had" "As they were when you went back to the older one. Stop that one yourself first: they use the same ports."
-        own_db_exists || menu_add none "Start fresh" "Leave the old server alone. Stop it yourself before starting this one: they use the same ports."
-        ui_menu "An older openfsd server is on this machine" "Its users can go on with the new server as they are." "$([ ${#movable[@]} -gt 0 ] || echo none)" || return 1
+        own_db_exists && went_back && menu_add own "$T_setup_old_go_on" "$T_setup_old_go_on_hint"
+        own_db_exists || menu_add none "$T_setup_old_fresh" "$T_setup_old_fresh_hint"
+        ui_menu "$T_setup_old_pick" "$T_setup_old_pick_hint" "$([ ${#movable[@]} -gt 0 ] || echo none)" || return 1
         k=$REPLY_KEY
     fi
     case $k in
     none?*)
-        ui_msg "Nothing to bring over" "That server kept its accounts in memory only: they are gone when it stops. Start fresh, and stop it yourself first, because both use the same ports."
+        ui_msg "$T_setup_old_empty" "$T_setup_old_empty_text"
         wiz_pick again
         return
         ;;
     own | none) W_MIGRATE='' ;;
     *)
-        busy "Reading the old server's accounts$G_ELL"
+        busy "$T_setup_old_reading$G_ELL"
         if ! legacy_look "$k"; then
-            ui_msg "Cannot read the old data" "Nothing was changed. $(tail -n 3 "$RUN_LOG")" err
+            ui_msg "$T_setup_old_unreadable" "$(tf T_setup_old_unreadable_text "$(tail -n 3 "$RUN_LOG")")" err
             wiz_pick again
             return
         fi
@@ -8289,23 +8504,23 @@ wiz_pick() { # [again]
 wiz_move() { # the one screen of a move; the key is in REPLY_KEY
     local v=''
     menu_reset
-    [ "${LG["$W_MIGRATE|active"]}" = 1 ] && v="The old server is stopped, not deleted, and started again if anything fails. "
-    menu_add go "Move over now" "${v}You can go back later."
-    menu_add change "Change something first" "Name, address, HTTPS, ports, backups and updates."
-    [ -n "${W_MIGRATE_ARG:-}" ] || menu_add old "Something else" "Start fresh, or use another server's accounts."
-    menu_add quit "Quit" "The old server goes on as it is."
-    ui_menu "Move your server to the new openfsd" "$(wiz_move_text)" go
+    [ "${LG["$W_MIGRATE|active"]}" = 1 ] && v="$T_setup_old_move_now_safe "
+    menu_add go "$T_setup_old_move_now" "$v$T_setup_old_move_now_hint"
+    menu_add change "$T_setup_old_change" "$T_setup_old_change_hint"
+    [ -n "${W_MIGRATE_ARG:-}" ] || menu_add old "$T_setup_old_other" "$T_setup_old_other_hint"
+    menu_add quit "$T_setup_old_quit" "$T_setup_old_quit_hint"
+    ui_menu "$T_setup_old_move" "$(wiz_move_text)" go
 }
 wiz_look() { # this machine's addresses, how this server is set up, older servers
     local n
-    busy "Looking at this machine$G_ELL"
+    busy "$T_setup_looking$G_ELL"
     W_PUB=$(public_ip) W_LAN=$(primary_ip) W_MIGRATE=''
     setup_read
     legacy_scan
     if [ -n "${W_MIGRATE_ARG:-}" ]; then
-        legacy_pick "$W_MIGRATE_ARG" || { ui_msg "No old database there" "$W_MIGRATE_ARG is not a file. Give --migrate the path of the older server's openfsd.db, or nothing: an older server on this machine is found by itself." err; return 1; }
+        legacy_pick "$W_MIGRATE_ARG" || { ui_msg "$T_setup_old_no_database" "$(tf T_setup_old_no_database_text "$W_MIGRATE_ARG")" err; return 1; }
         n=$REPLY
-        legacy_look "$n" || { ui_msg "Cannot read the old data" "$(tail -n 3 "$RUN_LOG")" err; return 1; }
+        legacy_look "$n" || { ui_msg "$T_setup_old_unreadable" "$(tf T_setup_old_unreadable_text "$(tail -n 3 "$RUN_LOG")")" err; return 1; }
         W_MIGRATE=$n
     fi
     wiz_given back
@@ -8346,7 +8561,7 @@ wizard() {
             [ "$W_ASK_PW" = 0 ] || ask=(name addr admin extras)
             [ $i -ge 0 ] || { at=$from; continue; }
             [ $i -lt ${#ask[@]} ] || { at=ready; continue; }
-            UI_STEP="step $((i + 1)) of ${#ask[@]}"
+            tf_ T_setup_step_of "$((i + 1))" "${#ask[@]}"; UI_STEP=$R
             if "wiz_${ask[i]}"; then i=$((i + 1)); else i=$((i - 1)); fi
             ;;
         ready)
@@ -8377,8 +8592,8 @@ setup_apply() {
     local rc had=${UPD_LOCKED:-}
     run_dir
     rm -f "$RUN/old-stopped" "$RUN/https-why" "$RUN/https-none" "$RUN/site-why" "$RUN/admin_pw" "$RUN/now" "$RUN/ports-before" "$RUN/fw-new" # of an earlier try
-    [ "${UI_ACTIVE:-0}" != 1 ] || busy "Starting$G_ELL"
-    update_lock 60 || { SETUP_WHY="$UPDATE_BUSY."; return 1; }
+    [ "${UI_ACTIVE:-0}" != 1 ] || busy "$T_setup_failed_starting$G_ELL"
+    update_lock 60 || { SETUP_WHY=$T_setup_failed_busy_updating; return 1; }
     setup_steps
     rc=$?
     [ -n "$had" ] || update_unlock
@@ -8387,33 +8602,33 @@ setup_apply() {
 }
 setup_steps() {
     trap 'exit 130' PIPE # so that the EXIT trap puts things back when nobody reads our output any more
-    STOP_NOTE="Stopped."
+    STOP_NOTE=$T_setup_failed_stopped
     steps_reset
     if [ -n "$W_MIGRATE" ]; then
-        step_add "Try the move with a copy of the old server's data" sa_old_try "$W_MIGRATE"
-        step_add "Check that the ports are free" ports_free "$W_MIGRATE"
-        step_add "Stop the old server (it is not deleted)" root_fn legacy_stop "$W_MIGRATE"
-        step_add "Bring over its accounts and settings" sa_old_import "$W_MIGRATE"
+        step_add "$T_setup_step_try_move" sa_old_try "$W_MIGRATE"
+        step_add "$T_setup_step_ports_free" ports_free "$W_MIGRATE"
+        step_add "$T_setup_step_stop_old" root_fn legacy_stop "$W_MIGRATE"
+        step_add "$T_setup_step_bring_over" sa_old_import "$W_MIGRATE"
     else
-        root_fn setup_keep || { SETUP_WHY="cannot write to $RUN (is the disk full?)"; return 1; }
-        step_add "Check that the ports are free" ports_free
-        [ -d "$SHARE/staged" ] && step_add "Put the new server in place" root_fn legacy_take_places
+        root_fn setup_keep || { SETUP_WHY=$(tf T_setup_failed_no_room "$RUN"); return 1; }
+        step_add "$T_setup_step_ports_free" ports_free
+        [ -d "$SHARE/staged" ] && step_add "$T_setup_step_new_in_place" root_fn legacy_take_places
         # first, so that the settings can say what is true: without a certificate the website stays on plain http
-        [ "$W_HTTPS" = caddy ] && step_add "Set up HTTPS for $W_DOMAIN" sa_https
+        [ "$W_HTTPS" = caddy ] && step_add "$(tf T_setup_step_https "$W_DOMAIN")" sa_https
     fi
-    step_add "Write the settings" sa_settings
-    [ "$W_FIREWALL" = 1 ] && [ "$(fw_kind)" != none ] && step_add "Open the firewall" sa_firewall
-    step_add "Start openfsd" sa_start
+    step_add "$T_setup_step_settings" sa_settings
+    [ "$W_FIREWALL" = 1 ] && [ "$(fw_kind)" != none ] && step_add "$T_setup_step_firewall" sa_firewall
+    step_add "$T_setup_step_start" sa_start
     if [ -n "$W_MIGRATE" ]; then
-        step_add "Check that it answers" sa_answers
-        step_add "Keep the old server from starting again" sa_old_retire
+        step_add "$T_setup_step_answers" sa_answers
+        step_add "$T_setup_step_retire_old" sa_old_retire
         # last: the old server may have had the ports for it
-        [ "$W_HTTPS" = caddy ] && step_add "Set up HTTPS for $W_DOMAIN" sa_https
+        [ "$W_HTTPS" = caddy ] && step_add "$(tf T_setup_step_https "$W_DOMAIN")" sa_https
     else
-        step_add "$([ "$W_ASK_PW" = 0 ] && echo "Save the name and address" || echo "Name the server and secure the administrator")" sa_server_settings
-        [ -d "$SHARE/staged" ] && step_add "Finish" root_fn legacy_retire
+        step_add "$([ "$W_ASK_PW" = 0 ] && echo "$T_setup_step_name_address" || echo "$T_setup_step_name_admin")" sa_server_settings
+        [ -d "$SHARE/staged" ] && step_add "$T_setup_step_finish" root_fn legacy_retire
     fi
-    if S_QUIET=1 steps_run "Setting up" "openfsd $(bin_version) on $(hostname)"; then
+    if S_QUIET=1 steps_run "$T_setup_step_title" "$(tf T_setup_step_hint "$(bin_version)" "$(hostname)")"; then
         rm -f "$RUN/setup-open"
         STOP_NOTE=''
         W_SIGN_PW=''
@@ -8422,7 +8637,7 @@ setup_steps() {
     fi
     setup_why
     move_failed
-    [ "${UI_ACTIVE:-0}" = 1 ] && busy "Putting everything back as it was$G_ELL"
+    [ "${UI_ACTIVE:-0}" = 1 ] && busy "$T_setup_failed_putting_back$G_ELL"
     QUIET=1 setup_undo # said below, with the rest
     STOP_NOTE=''
     return 1
@@ -8430,9 +8645,10 @@ setup_steps() {
 # SETUP_WHY: the step that failed, with the last thing it said
 setup_why() {
     local i
-    SETUP_WHY="It was stopped."
+    SETUP_WHY=$T_setup_failed_was_stopped
     for ((i = 0; i < ${#S_LABELS[@]}; i++)); do
-        [ "${S_STATE[i]}" != fail ] || SETUP_WHY="${S_LABELS[i]} failed${S_SAID:+: ${S_SAID%.}}."
+        [ "${S_STATE[i]}" = fail ] || continue
+        if [ -n "${S_SAID:-}" ]; then SETUP_WHY=$(tf T_setup_failed_step_reason "${S_LABELS[i]}" "${S_SAID%.}"); else SETUP_WHY=$(tf T_setup_failed_step "${S_LABELS[i]}"); fi
     done
 }
 
@@ -8481,17 +8697,17 @@ setup_back() {
     if [ "$(kv_get "$d/state" active)" = active ]; then
         # what never got the new settings needs no restart, and a member of a core has one only when the others can do without it
         if { [ $((env + low)) != 0 ] && [ -e "$RUN/setup-restarted" ]; } || ! health; then
-            if cluster_spare_me; then cluster_step_down; svc restart 2>/dev/null; else log "openfsd was not restarted: $CLUSTER_WHY"; late=" It takes them at its next restart, when every server of the core runs: sudo openfsdctl restart"; fi
+            if cluster_spare_me; then cluster_step_down; svc restart 2>/dev/null; else log "$(tf T_setup_failed_not_restarted "$CLUSTER_WHY")"; late=1; fi
         fi
-        if [ -n "$late" ]; then was="The settings are as they were.$late"
-        elif wait_healthy 60; then was="The server runs as before, with the settings it had"; else was="The settings are as they were, but the server does not run: $HEALTH"; fi
+        if [ -n "$late" ]; then was="$T_setup_failed_settings_back $T_setup_failed_settings_back_late"
+        elif wait_healthy 60; then was=$T_setup_failed_runs_as_before; else was=$(tf T_setup_failed_settings_back_broken "$HEALTH"); fi
     else
         svc stop 2>/dev/null
         [ "$(kv_get "$d/state" enabled)" = enabled ] || systemctl disable openfsd >/dev/null 2>&1
-        was="Everything is as it was before the setup; the server does not run yet"
+        was=$T_setup_failed_not_running
     fi
-    log "$was"
-    printf '%s.\n' "$was" >"$RUN/now"
+    log "${was%.}"
+    printf '%s\n' "$was" >"$RUN/now"
 }
 # After Ctrl-C or a lost terminal: what became of the machine (the traps in main)
 ins_clean() { [ "${INS_OPEN:-0}" = 0 ] || as_root rm -f "$BIN.new" "$CTL.new"; } # half a program
@@ -8499,7 +8715,7 @@ stop_note() {
     local v
     if [ -n "${STOP_WAS:-}" ]; then # an update was one of the steps: did it get that far?
         v=$(bin_version)
-        [ "$v" = "$STOP_WAS" ] || STOP_NOTE="Stopped after the update from openfsd $STOP_WAS to $v. How the server is: sudo openfsdctl status"
+        [ "$v" = "$STOP_WAS" ] || STOP_NOTE=$(tf T_setup_failed_stopped_updated "$STOP_WAS" "$v")
     fi
     [ -z "${STOP_NOTE:-}" ] || printf '%s\n' "$STOP_NOTE" >&2
 }
@@ -8515,7 +8731,7 @@ sa_old_try_root() {
     "$(new_bin)" migrate --db "$t/openfsd.db" "$src"
     rc=$?
     rm -rf "$t"
-    [ $rc = 0 ] || log "the old server's data cannot be brought over; nothing was changed"
+    [ $rc = 0 ] || log "$T_setup_said_old_unreadable"
     return $rc
 }
 # The settings that differ from the old server's
@@ -8542,7 +8758,7 @@ sa_answers() {
     [ "$W_LEGACY" = 1 ] || return 0
     for a in ${W_FSD//,/ }; do
         for ((i = 0; i < 20; i++)); do fsd_answers "$a" && break; sleep 0.5; done
-        fsd_answers "$a" || { log "no FSD server answers on $a"; return 1; }
+        fsd_answers "$a" || { log "$(tf T_setup_said_old_no_answer "$a")"; return 1; }
     done
 }
 # A certificate can wait (DNS, port 80); the server cannot: without one the website stays reachable over plain http, and
@@ -8556,21 +8772,21 @@ sa_https() {
         [ -z "$W_MIGRATE" ] || as_root_kv set "$CONF" HTTPS none
     else
         dns=$(resolve_host "$W_DOMAIN")
-        [ -z "$dns" ] || log "waiting for the certificate"
+        [ -z "$dns" ] || log "$T_setup_https_waiting"
         caddy_works "$W_DOMAIN" "$([ -n "$dns" ] && echo 40 || echo 5)" && return 0
         case $dns in
-        '') HTTPS_WHY="$W_DOMAIN leads nowhere yet: it needs a DNS record of type A with the value $(dns_value)" ;;
-        "$W_PUB" | "$W_LAN" | 127.*) HTTPS_WHY="the certificate did not come. Ports 80 and 443 of this machine must be open to the internet$(behind_nat && echo ", through the router or cloud firewall too")" ;;
+        '') HTTPS_WHY=$(dns_text T_setup_https_why_nowhere T_setup_https_why_nowhere_unknown "$W_DOMAIN") ;;
+        "$W_PUB" | "$W_LAN" | 127.*) if behind_nat; then HTTPS_WHY=$T_setup_https_why_ports_router; else HTTPS_WHY=$T_setup_https_why_ports; fi ;;
         *)
-            if is_private_ip "$W_PUB"; then HTTPS_WHY="the certificate did not come. $W_DOMAIN leads to $dns: that must be this server, with ports 80 and 443 open to the internet"
-            else HTTPS_WHY="$W_DOMAIN leads to $dns, and this server is at $W_PUB: its DNS record must say $W_PUB"; fi
+            if is_private_ip "$W_PUB"; then HTTPS_WHY=$(tf T_setup_https_why_which "$W_DOMAIN" "$dns")
+            else HTTPS_WHY=$(tf T_setup_https_why_elsewhere "$W_DOMAIN" "$dns" "$W_PUB" "$W_PUB"); fi
             ;;
         esac
         # what Caddy was told, for the log
         as_root journalctl -u caddy -n 40 --no-pager -o cat 2>/dev/null | jq -rR 'fromjson? | select(.level == "error") | .error // .msg' | tail -n 2
     fi
     printf '%s\n' "$HTTPS_WHY" >"$RUN/https-why"
-    log "no HTTPS yet: $HTTPS_WHY"
+    log "$(tf T_setup_https_none_yet "$HTTPS_WHY")"
     return 3
 }
 sa_put() { # KEY VALUE DEFAULT: change a server setting that is not that already
@@ -8601,7 +8817,7 @@ sa_settings() {
         cfg_set OPENFSD_FSD_LEGACY 127.0.0.1:6809 || return 1 # said outright: with old accounts the server's own default is open
     elif [ "$(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809)" = 127.0.0.1:6809 ] && port_taken tcp 6809; then
         # an older server that stays, for example: ours would not start, for a port that nobody asked for
-        log "port 6809 (officially unsupported) is used by $PORT_NAME: openfsd does without it"
+        log "$(tf T_setup_said_port_6809_used "$PORT_NAME")"
         cfg_set OPENFSD_FSD_LEGACY off || return 1
     fi
     case $W_IDLE in '' | *[!0-9]*) ;; *) cfg_set OPENFSD_FSD_IDLE_TIMEOUT "$([ "$W_IDLE" -lt 30 ] && echo 30 || echo "$W_IDLE")s" ;; esac
@@ -8648,8 +8864,8 @@ low_ports() {
 sa_start() {
     as_root systemctl enable openfsd >/dev/null 2>&1
     as_root systemctl enable --now openfsd-update.timer >/dev/null 2>&1
-    if [ -z "$W_MIGRATE" ] && root_fn sa_same && health; then log "no setting changed that needs a restart"; return 3; fi
-    cluster_spare_me || { log "nothing was changed, because it needs a restart: $CLUSTER_WHY"; return 1; }
+    if [ -z "$W_MIGRATE" ] && root_fn sa_same && health; then log "$T_setup_said_no_restart"; return 3; fi
+    cluster_spare_me || { log "$(tf T_nodecmd_needs_restart "$CLUSTER_WHY")"; return 1; }
     cluster_step_down
     [ -z "${RUN:-}" ] || : >"$RUN/setup-restarted"
     svc restart 2>/dev/null # wait_healthy says what is wrong, in the server's words
@@ -8694,26 +8910,26 @@ sa_server_settings() {
         same=1
     else
         [ -z "$IS_NAME" ] || as_root_kv set "$CONF" SERVER_NAME "$IS_NAME"
-        [ ${#CH[@]} = 0 ] && [ -z "$W_ADMIN_PW" ] && { log "nothing to change there"; return 3; }
+        [ ${#CH[@]} = 0 ] && [ -z "$W_ADMIN_PW" ] && { log "$T_setup_said_nothing_there"; return 3; }
         for kv in "${CH[@]}"; do
             case $kv in
-            FSD_SERVER_IDENT=*) echo "the name ($W_NAME)" ;;
-            FSD_SERVER_HOSTNAME=*) echo "the address in the server list ($W_HOST)" ;;
-            API_SERVER_BASE_URL=*) echo "the web address" ;;
-            FSD_SERVER_LOCATION=*) echo "the location ($W_LOCATION)" ;;
+            FSD_SERVER_IDENT=*) echo "$(tf T_setup_said_not_changed_name "$W_NAME")" ;;
+            FSD_SERVER_HOSTNAME=*) echo "$(tf T_setup_said_not_changed_address "$W_HOST")" ;;
+            API_SERVER_BASE_URL=*) echo "$T_setup_said_not_changed_url" ;;
+            FSD_SERVER_LOCATION=*) echo "$(tf T_setup_said_not_changed_location "$W_LOCATION")" ;;
             esac
         done >"$RUN/site-why"
-        [ -z "$W_ADMIN_PW" ] || echo "the administrator's password" >>"$RUN/site-why"
-        log "not changed, because that takes an administrator's sign-in: $(paste -sd, "$RUN/site-why")"
+        [ -z "$W_ADMIN_PW" ] || echo "$T_setup_said_not_changed_password" >>"$RUN/site-why"
+        log "$(tf T_setup_said_not_changed "$(paste -sd, "$RUN/site-why")")"
         return 3
     fi
     if [ ${#CH[@]} -gt 0 ]; then
         body=$(for kv in "${CH[@]}"; do jq -cn --arg k "${kv%%=*}" --arg v "${kv#*=}" '{key: $k, value: $v}'; done | jq -cs '{key_value_pairs: .}')
-        api POST /api/v1/config/update "$body" || { log "the server does not take the name or address: $(api_err)"; return 1; }
+        api POST /api/v1/config/update "$body" || { log "$(tf T_setup_said_name_refused "$(api_err)")"; return 1; }
     fi
     as_root_kv set "$CONF" SERVER_NAME "$W_NAME"
     if [ -n "$W_ADMIN_PW" ] && [ -z "$same" ]; then
-        api PATCH /api/v1/user/update "$(P=$W_ADMIN_PW jq -cn '{cid:1,password:env.P}')" || { log "the server does not take the password: $(api_err)"; return 1; }
+        api PATCH /api/v1/user/update "$(P=$W_ADMIN_PW jq -cn '{cid:1,password:env.P}')" || { log "$(tf T_setup_said_password_refused "$(api_err)")"; return 1; }
         first=chosen
     fi
     [ -z "$first" ] || { printf '%s' "$first" >"$RUN/admin_pw" && chmod 600 "$RUN/admin_pw"; }
@@ -8723,9 +8939,9 @@ sa_server_settings() {
 
 moved_passwords() {
     if [ "${LG["$W_MIGRATE|src"]}" = mysql ]; then # version 0.1; the new server has one password an account
-        printf '%s\n' "all ${LG["$W_MIGRATE|accounts"]} accounts came over." "Of the two passwords version 0.1 had, the FSD one (in people's clients)" "now works everywhere, on the website too"
+        echo "$(tn T_setup_done_moved_mysql "${LG["$W_MIGRATE|accounts"]}" "${LG["$W_MIGRATE|accounts"]}")"
     else
-        echo "as before: all ${LG["$W_MIGRATE|accounts"]} accounts came over with their passwords"
+        echo "$(tn T_setup_done_moved "${LG["$W_MIGRATE|accounts"]}" "${LG["$W_MIGRATE|accounts"]}")"
     fi
 }
 # The ports that must be open in front of this machine, for people
@@ -8734,12 +8950,12 @@ ports_words() {
     v2=$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810) web=$(http_addr)
     for p in $(fw_ports); do
         case $p in
-        "${v2##*:}/udp") w="clients" ;;
-        80/tcp) w="certificate" ;;
-        443/tcp | "${web##*:}/tcp") w="website" ;;
-        *) w="old port, officially unsupported" ;;
+        "${v2##*:}/udp") w=T_setup_done_port_clients ;;
+        80/tcp) w=T_setup_done_port_certificate ;;
+        443/tcp | "${web##*:}/tcp") w=T_setup_done_port_website ;;
+        *) w=T_setup_done_port_old ;;
         esac
-        out+=", $([ "${p#*/}" = udp ] && echo UDP || echo TCP) ${p%/*} ($w)"
+        out+=", $(tf "$w" "$([ "${p#*/}" = udp ] && echo UDP || echo TCP)" "${p%/*}")"
     done
     printf '%s' "${out#, }"
 }
@@ -8763,68 +8979,69 @@ setup_summary_text() {
     pw=$(cat "$RUN/admin_pw" 2>/dev/null)
     [ -n "$W_MIGRATE" ] && [ -f "$OLDD/parts" ] && old=1
     [ "${IS_SET:-0}" = 1 ] && [ -z "$W_MIGRATE" ] && [ "$W_HOST" != "$WAS_HOST" ] && moved_addr=1
-    out "$C_OK$G_OK$C_0 ${C_B}Your server is running.$C_0"
+    out "$(tf T_setup_done_runs "$C_OK$G_OK$C_0" "$C_B" "$C_0")"
     if [ -e "$RUN/https-why" ]; then
         out ""
-        out "  $C_WARN$G_WARN No HTTPS yet$C_0: $(cat "$RUN/https-why")." "    "
-        if [ -e "$RUN/https-none" ]; then out "    Until then the website is plain http. To try again: ${C_ACC}sudo openfsdctl setup$C_0, Apply." "    "
-        else out "    Until then the website is plain http. When that is done, HTTPS starts by itself; then run ${C_ACC}sudo openfsdctl setup$C_0 and choose Apply, which closes plain http." "    "; fi
+        out "  $(tf T_setup_done_no_https "$C_WARN$G_WARN " "$C_0" "$(cat "$RUN/https-why")")" "    "
+        if [ -e "$RUN/https-none" ]; then out "    $(tf T_setup_done_no_https_again "${C_ACC}sudo openfsdctl setup$C_0")" "    "
+        else out "    $(tf T_setup_done_no_https_later "${C_ACC}sudo openfsdctl setup$C_0")" "    "; fi
     fi
     if [ -s "$RUN/site-why" ]; then
         out ""
-        out "  $C_WARN$G_WARN Not changed$C_0, because it takes an administrator's sign-in: $(paste -sd, "$RUN/site-why" | sed 's/,/, /g'). Change it on the website, or with ${C_ACC}sudo openfsdctl$C_0." "    "
+        out "  $(tf T_setup_done_not_changed "$C_WARN$G_WARN " "$C_0" "$(paste -sd, "$RUN/site-why" | sed 's/,/, /g')" "${C_ACC}sudo openfsdctl$C_0")" "    "
     fi
     if [ -e "$RUN/terrain-soon" ]; then
         terrain_pin
         out ""
-        out "  The heights of the earth, so that hills block radio, are being fetched in the background ($T_PACKED MB)." "  "
+        out "  $(tf T_terrain_in_background "$T_PACKED")" "  "
     fi
     out ""
     if [ "${IS_SET:-0}" = 1 ] && [ -z "$W_MIGRATE" ] && [ -z "$pw" ]; then
-        out "  Website: $C_ACC$web$C_0 (sign in as before)" "    "
+        out "  $(tf T_setup_done_website "$C_ACC$web$C_0")" "    "
         out ""
-        if [ -n "$moved_addr" ]; then out "  The address has changed: send your members this new join link." "  "; else out "  The join link for your members:"; fi
+        if [ -n "$moved_addr" ]; then out "  $T_setup_done_new_link" "  "; else out "  $T_setup_done_link"; fi
     else
-        out "  Next:"
-        out "  $((n++)). Sign in on the website: $C_ACC$web$C_0" "     "
+        out "  $T_setup_done_next"
+        out "  $((n++)). $(tf T_setup_done_sign_in "$C_ACC$web$C_0")" "     "
         if [ -n "$W_MIGRATE" ]; then while IFS= read -r v; do out "     $v" "     "; done < <(moved_passwords)
-        elif [ "$pw" = chosen ]; then out "     CID 1, with the password you chose"
+        elif [ "$pw" = chosen ]; then out "     $T_setup_done_password_chosen"
         elif [ -n "$pw" ]; then
-            out "     CID 1, password $C_B$pw$C_0 "
-            out "     Write it down, or change it there under Account: it is not shown again." "     "
+            out "     $(tf T_setup_done_password "$C_B$pw$C_0") "
+            out "     $T_setup_done_password_note" "     "
         fi
-        if [ -z "$W_MIGRATE" ]; then out "  $((n++)). Make an account for each member: on the website, or with ${C_ACC}sudo openfsdctl$C_0, Users." "     "; fi
-        out "  $((n++)). Send your members the openfsd client, https://github.com/$REPO/releases, and this join link. They open it, or paste it into the client:" "     "
+        if [ -z "$W_MIGRATE" ]; then out "  $((n++)). $(tf T_setup_done_accounts "${C_ACC}sudo openfsdctl$C_0")" "     "; fi
+        out "  $((n++)). $(tf T_setup_done_send_link "https://github.com/$REPO/releases")" "     "
     fi
-    printf '\n%s\n\n' "$C_B${link:-(the join link is not there yet: sudo openfsdctl link)}$C_0"
+    printf '\n%s\n\n' "$C_B${link:-$T_setup_done_no_link}$C_0"
     if [ -n "$nodns" ]; then
-        out "  $C_WARN$G_WARN$C_0 $W_HOST leads nowhere yet. The link works as soon as the name has a DNS record of type A with the value $(dns_value)." "    "
+        out "  $(dns_text T_setup_done_no_dns T_setup_done_no_dns_unknown "$C_WARN$G_WARN$C_0" "$W_HOST")" "    "
         out ""
     fi
     if is_private_ip "$W_HOST"; then
-        out "  $C_WARN$G_WARN$C_0 $W_HOST is a private address: only people in the same network can use this link. For others, run ${C_ACC}sudo openfsdctl setup$C_0 and choose a domain name or your public address." "    "
+        out "  $(tf T_setup_done_private "$C_WARN$G_WARN$C_0" "$W_HOST" "${C_ACC}sudo openfsdctl setup$C_0")" "    "
     elif behind_nat; then
-        out "  $C_WARN$G_WARN$C_0 This machine is behind the address ${W_PUB}, as $W_LAN. The link works from outside only when these ports are forwarded to $W_LAN in your router, or opened in your cloud provider's firewall:" "    "
+        out "  $(tf T_setup_done_router "$C_WARN$G_WARN$C_0" "$W_PUB" "$W_LAN" "$W_LAN")" "    "
         out "      $(ports_words)" "      "
     else
-        out "  Ports to open, if a router or a cloud provider's firewall is in front of this machine: $(ports_words)" "  "
+        out "  $(tf T_setup_done_ports "$(ports_words)")" "  "
     fi
     if [ "$W_LEGACY" = 1 ]; then
         out ""
-        out "  Port $(fsd_port_list) $([ -n "$W_MIGRATE" ] && echo "stays open, so nobody is cut off today" || echo "is open"). Connecting there is ${C_WARN}officially unsupported$C_0: it is unencrypted, there is no help with it, and it may go away in any release. When your members have changed to the openfsd client, close it:" "  "
+        v=T_setup_done_old_port_open
+        [ -z "$W_MIGRATE" ] || v=T_setup_done_old_port_stays
+        out "  $(tf "$v" "$(fsd_port_list)" "$C_WARN" "$C_0")" "  "
         printf '  %s\n' "${C_ACC}sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809$C_0"
     fi
     if [ -n "$old" ]; then
         out ""
-        out "  The old server is stopped, with its data as it was. Back to it:"
+        out "  $T_setup_done_old_server"
         printf '  %s\n' "${C_ACC}sudo openfsdctl legacy-rollback$C_0"
     fi
     if [ -n "$W_MIGRATE" ] && [ "${LG["$W_MIGRATE|src"]}" = mysql ]; then # on one line, to copy
-        printf '\n  %s\n\n%s\n' "${C_WARN}Tell your members$C_0, whose separate website password no longer works. For example:" \
-            "Our server was updated. On its website, please sign in with your CID and the password you use in your pilot or controller client. The separate website password no longer works. Nothing else changes for you."
+        printf '\n  %s\n\n%s\n' "$(tf T_setup_done_tell "$C_WARN" "$C_0")" "$T_setup_done_tell_message"
     fi
     out ""
-    out "  Manage the server, or see the link again: ${C_ACC}sudo openfsdctl$C_0"
+    out "  $(tf T_setup_done_manage "${C_ACC}sudo openfsdctl$C_0")"
 }
 
 # setup_run [welcome]: the questions and the steps, until they are through or the user gives up. Status 0: done; 1: the
@@ -8834,7 +9051,9 @@ setup_run() {
     SETUP_WHY=''
     r=$(node_role)
     if [ "$r" = edge ] || [ "$r" = relay ] || is_witness; then
-        ui_msg "Setup" "This machine is part of the network $(fleet_network), as its $(is_witness && echo witness || echo "$r"). The setup is for a server with accounts of its own. To change this machine, use Network or Server settings in the console: sudo openfsdctl"
+        case $r in edge) r=T_setup_failed_is_edge ;; relay) r=T_setup_failed_is_relay ;; esac
+        ! is_witness || r=T_setup_failed_is_witness
+        ui_msg "$T_setup_title" "$(tf "$r" "$(fleet_network)") $T_setup_failed_is_member_hint"
         return 1
     fi
     wiz_given keep
@@ -8843,36 +9062,36 @@ setup_run() {
         setup_apply && return 0
         [ "${UI_ACTIVE:-0}" = 1 ] || return 2 # a move: what happened is on the terminal
         menu_reset
-        menu_add ready "Change an answer" "They are all still there."
-        menu_add again "Try again" "With the same answers, when you have fixed the cause."
-        menu_add log "Show the log" "What each step said."
-        menu_add quit "Quit" "To try again later: sudo openfsdctl setup"
+        menu_add ready "$T_setup_failed_change" "$T_setup_failed_change_hint"
+        menu_add again "$T_setup_failed_again" "$T_setup_failed_again_hint"
+        menu_add log "$T_setup_failed_log" "$T_setup_failed_log_hint"
+        menu_add quit "$T_setup_failed_quit" "$T_setup_failed_quit_hint"
         while :; do
-            ui_menu "The setup did not work out" "$SETUP_WHY"$'\n\n'"$(cat "$RUN/now" 2>/dev/null)" "${REPLY_KEY:-}" || return 2
+            ui_menu "$T_setup_failed_title" "$SETUP_WHY"$'\n\n'"$(cat "$RUN/now" 2>/dev/null)" "${REPLY_KEY:-}" || return 2
             [ "$REPLY_KEY" = log ] || break
-            steps_log "The setup did not work out"
+            steps_log "$T_setup_failed_title"
         done
         at=$REPLY_KEY
         [ "$at" != quit ] || return 2
     done
 }
 setup_failed_text() { # after status 2 of setup_run, on the normal terminal
-    printf '%s\n' "${C_ERR}$G_NO$C_0 The setup did not work out. $SETUP_WHY"
+    printf '%s\n' "$(tf T_setup_failed_line "$C_ERR$G_NO$C_0" "$SETUP_WHY")"
     [ ! -s "$RUN/now" ] || echo "  $(cat "$RUN/now")"
-    echo "  Details: $RUN_LOG"
-    if [ "$UI_TTY" = 1 ]; then echo "  To try again: ${C_ACC}sudo openfsdctl setup$C_0"
-    else echo "  To try again, run the same command. Another port for the website: --web-port N, for the openfsd client: --client-port N"; fi
+    echo "  $(tf T_setup_failed_details "$RUN_LOG")"
+    if [ "$UI_TTY" = 1 ]; then echo "  $(tf T_setup_failed_again_command "${C_ACC}sudo openfsdctl setup$C_0")"
+    else echo "  $T_setup_failed_again_options"; fi
 }
 cmd_setup() { # the interactive setup on an installed server
     ui_start || die "$NEEDS_TERMINAL"
     run_dir
-    STOP_NOTE="Stopped. Nothing was changed."
+    STOP_NOTE=$T_setup_failed_stopped_nothing
     if ! root_fn legacy_settle >"$RUN/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
     log_start
     setup_run welcome
     case $? in
     0) ui_stop; setup_summary_text ;;
-    1) ui_stop; echo "Nothing was changed."; is_set_up || echo "openfsd is installed, but not set up yet: sudo openfsdctl setup"; return 1 ;;
+    1) ui_stop; echo "$T_setup_failed_nothing_changed"; is_set_up || echo "$T_setup_failed_not_set_up"; return 1 ;;
     *) ui_stop; setup_failed_text; return 1 ;;
     esac
 }
@@ -8881,7 +9100,7 @@ setup_console() { # the same from the console: the summary is printed, to be rea
     setup_run
     case $? in
     0) mapfile -t VIEW_LINES < <(setup_summary_text "$COLS"); ui_print ;;
-    2) [ "${UI_ACTIVE:-0}" = 1 ] || { ui_start; ui_msg "The setup did not work out" "$SETUP_WHY $(cat "$RUN/now" 2>/dev/null) Details: $RUN_LOG" err; } ;; # a move
+    2) [ "${UI_ACTIVE:-0}" = 1 ] || { ui_start; ui_msg "$T_setup_failed_title" "$SETUP_WHY $(cat "$RUN/now" 2>/dev/null) $(tf T_setup_failed_details "$RUN_LOG")" err; } ;; # a move
     esac
 }
 
@@ -8909,8 +9128,8 @@ old_port_note() {
     ports=$(fsd_public_ports | paste -sd, -)
     [ -n "$ports" ] || return 0
     n=$(old_port_users)
-    printf 'Port %s is open to classic clients%s. That is officially unsupported: unencrypted, and it may go away in any release. Close it: %s' \
-        "$ports" "${n:+ ($n connected now)}" "sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
+    if [ -n "$n" ]; then tf T_join_old_port_used "$ports" "$n" "sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
+    else tf T_join_old_port "$ports" "sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"; fi
 }
 old_port_users() { curl -s -m 2 -H @<(printf 'Authorization: Bearer %s\n' "$(env_or OPENFSD_METRICS_TOKEN "")") "$(http_base)/metrics" 2>/dev/null | sed -n 's/^openfsd_fsd_connections \([0-9]*\).*/\1/p'; }
 
@@ -8919,7 +9138,7 @@ hdr_set() { # from the last srv_state: one word, the sentence is on Home
     local c=$C_OK w=$ST_WORD net me
     if [ -n "${NET_TOP:-}" ]; then HDR_CONTEXT=$(fleet_network) HDR_STATUS=''; return; fi # no server on this machine
     case $ST_KIND in warn) c=$C_WARN ;; err) c=$C_ERR ;; esac
-    case $w in "running, "*) w="needs attention" ;; esac
+    case $w in running) w=$T_state_word_running ;; "running, "*) w=$T_state_word_attention ;; stopped) w=$T_state_word_stopped ;; "does not start") w=$T_state_word_no_start ;; starting) w=$T_state_word_starting ;; "not installed") w=$T_state_word_not_installed ;; esac
     net=$(fleet_network) me=$(fleet_self)
     HDR_CONTEXT="${net:+$net $G_ARROW }${me:-$(hostname -s)}"
     HDR_STATUS="$c$G_DOT $w$C_0  $C_D${H_VERSION:-}$C_0"
@@ -8936,14 +9155,15 @@ online_look() {
 }
 # who_notices: what a restart means for the people online, as a sentence in R (empty: nobody is there)
 who_notices() {
-    local n
+    local n t
     R=''
     online_look || return 0
     n=$((ON_ALL - ON_DEMO))
-    if [ $n = 0 ]; then R="Nobody is online."; return 0; fi
-    if [ $n = 1 ]; then R="One person is online."; else R="$n people are online."; fi
-    if [ "$ON_OLD" -lt $n ]; then R+=" With the openfsd client they are back by themselves within seconds."; fi
-    if [ "$ON_OLD" -gt 0 ]; then R+=" $ON_OLD on classic clients (officially unsupported) have to connect again by hand."; fi
+    if [ $n = 0 ]; then R=$T_power_online_none; return 0; fi
+    tn_ T_power_online $n $n; t=$R
+    if [ "$ON_OLD" -lt $n ]; then t+=" $T_power_back_alone"; fi
+    if [ "$ON_OLD" -gt 0 ]; then tn_ T_power_online_old "$ON_OLD" "$ON_OLD"; t+=" $R"; fi
+    R=$t
 }
 
 # scr_do TITLE DONE CMD...: runs a change as one step and says what came of it. DONE is the sentence for when it worked,
@@ -8955,62 +9175,65 @@ scr_do() {
     step_add "$title" "$@"
     if S_QUIET=1 steps_run "$title"; then
         hdr_refresh
-        case $good in *' '* | *.) ;; *) good=$("$good") ;; esac
+        ! declare -F -- "$good" >/dev/null || good=$("$good")
         ui_msg "$title" "$good" ok
         return 0
     fi
     hdr_refresh
-    said=${S_SAID:-It did not work.}
-    if [ "$ST_KIND" = err ]; then state_text; said+=$'\n\n'"Now: $R"; fi
+    said=${S_SAID:-$T_screen_failed}
+    if [ "$ST_KIND" = err ]; then state_text; said+=$'\n\n'"$(tf T_screen_now "$R")"; fi
     while :; do
         menu_reset
-        menu_add ok "Back"
-        menu_add log "Show what it did, line by line"
-        ui_menu "$C_ERR$G_NO $title: this did not work$C_0" "$said" ok || return 1
+        menu_add ok "$T_screen_back"
+        menu_add log "$T_screen_show_log"
+        ui_menu "$C_ERR$G_NO $(tf T_screen_failed_title "$title")$C_0" "$said" ok || return 1
         [ "$REPLY_KEY" = log ] || return 1
         mapfile -t VIEW_LINES < <(tail -n 300 "$RUN_LOG" | log_hide)
-        VIEW_LINES+=("" "All of it: $RUN_LOG")
-        ui_view "What it did" "" "" end
+        VIEW_LINES+=("" "$(tf T_screen_log_all "$RUN_LOG")")
+        ui_view "$T_screen_log_title" "" "" end
     done
 }
-scr_apply() { local t=$1; shift; scr_do "$t" "Done." "$@"; } # TITLE CMD...
+scr_apply() { local t=$1; shift; scr_do "$t" "$T_screen_done" "$@"; } # TITLE CMD...
 
 # ---- starting, stopping, signing in ----------------------------------------------
 
 state_text() { # -> R: how the server is, in sentences (from the last srv_state)
     local since=''
-    [ -z "$ST_SINCE" ] || since=" since $(when "$ST_SINCE")"
+    [ -z "$ST_SINCE" ] || since=$(when "$ST_SINCE")
     case $ST_WORD in
-    running) R="Running$since." ;;
-    "running, disk nearly full") R="Running$since, but the disk is nearly full: $ST_WHY." ;;
+    running) if [ -n "$since" ]; then tf_ T_state_running_since "$since"; else R=$T_state_running; fi ;;
+    "running, disk nearly full") if [ -n "$since" ]; then tf_ T_state_disk_since "$since" "$ST_WHY"; else tf_ T_state_disk "$ST_WHY"; fi ;;
     "running, with a problem") case $ST_WHY in
-        "event loop lag"* | "worker queue"* | "output backlog"*) R="Running$since, but overloaded: $ST_WHY. People may see delays." ;;
-        store:*) R="Running$since, but its database is slow or does not answer ($ST_WHY)." ;;
-        *) R="Running$since, with a problem: $ST_WHY." ;;
+        "event loop lag"* | "worker queue"* | "output backlog"*) if [ -n "$since" ]; then tf_ T_state_overloaded_since "$since" "$ST_WHY"; else tf_ T_state_overloaded "$ST_WHY"; fi ;;
+        store:*) if [ -n "$since" ]; then tf_ T_state_database_since "$since" "$ST_WHY"; else tf_ T_state_database "$ST_WHY"; fi ;;
+        *) if [ -n "$since" ]; then tf_ T_state_problem_since "$since" "$ST_WHY"; else tf_ T_state_problem "$ST_WHY"; fi ;;
         esac ;;
-    stopped) R="Stopped$since. Nobody can connect, and the website is off." ;;
-    "does not start") R="The server does not start: $ST_WHY. Nobody can connect." ;;
-    starting) R="Starting$G_ELL" ;;
-    *) R="${ST_WORD^}$since${ST_WHY:+: $ST_WHY}." ;;
+    stopped) if [ -n "$since" ]; then tf_ T_state_stopped_since "$since"; else R=$T_state_stopped; fi ;;
+    "does not start") tf_ T_state_no_start "$ST_WHY" ;;
+    starting) R="$T_state_starting$G_ELL" ;;
+    "not installed") R=$T_state_not_installed ;;
+    *) R="${ST_WORD^}${ST_WHY:+: $ST_WHY}." ;;
     esac
 }
 sh_start() { svc start 2>/dev/null; wait_healthy 120; } # wait_healthy says what is wrong, in the server's words
 sh_restart() { cluster_step_down; svc restart 2>/dev/null; wait_healthy 120; }
 sh_stop() { cluster_step_down; srv_halt; }
-srv_start() { scr_do "Start the server" "The server runs. People can connect." sh_start; }
+srv_start() { scr_do "$T_power_start" "$T_power_started" sh_start; }
 srv_restart() {
     local t
     if ! cluster_spare_me; then
-        ui_confirm "Restart all the same?" "Better not now: $CLUSTER_WHY." no "Restart" "Leave it running" || return 1
+        ui_confirm "$T_power_restart_anyway" "$(tf T_power_restart_not_now "$CLUSTER_WHY")" no "$T_power_restart_button" "$T_power_leave_running" || return 1
     fi
     who_notices; t=$R
-    ui_confirm "Restart the server?" "${t:-Everybody is disconnected for a few seconds.}" yes "Restart" "Cancel" || return 1
-    scr_do "Restart the server" "The server runs again." sh_restart
+    ui_confirm "$T_power_restart_title" "${t:-$T_power_restart_text}" yes "$T_power_restart_button" "$T_screen_cancel" || return 1
+    scr_do "$T_power_restart" "$T_power_restarted" sh_restart
 }
 srv_stop() {
+    local t=''
     online_look
-    ui_confirm "Stop the server?" "$([ "${ON_ALL:-0}" -gt "${ON_DEMO:-0}" ] && echo "$((ON_ALL - ON_DEMO)) people are online now and are disconnected. ")Until you start it again nobody can connect, and the website is off. It also starts when this machine is restarted." no "Stop it" "Leave it running" || return 1
-    scr_do "Stop the server" "The server is stopped. To start it again: Home, or sudo openfsdctl start." sh_stop
+    [ "${ON_ALL:-0}" -le "${ON_DEMO:-0}" ] || t="$(tn T_power_stop_online $((ON_ALL - ON_DEMO)) $((ON_ALL - ON_DEMO))) "
+    ui_confirm "$T_power_stop_title" "$t$T_power_stop_text" no "$T_power_stop_button" "$T_power_leave_running" || return 1
+    scr_do "$T_power_stop" "$T_power_stopped" sh_stop
 }
 
 # need_server TITLE: the server answers; if not, the user is told why and can start it. Status 1: it still does not.
@@ -9020,33 +9243,33 @@ need_server() {
         [ "$ST_KIND" = err ] || return 0
         hdr_set
         state_text
-        ui_confirm "$1" "$R This screen needs the running server." yes "Start the server" "Back" || return 1
+        ui_confirm "$1" "$R $T_screen_need_server" yes "$T_power_start" "$T_screen_back" || return 1
         srv_start || return 1
     done
 }
-v_cid() { case $1 in "" | *[!0-9]* | ??????????*) echo "A CID is a number. The first administrator has 1."; return 1 ;; esac; }
+v_cid() { case $1 in "" | *[!0-9]* | ??????????*) echo "$T_signin_bad_cid"; return 1 ;; esac; }
 
 # need_api [WHY]: signed in, or asked for it until it works. Status 1: the user went back.
 need_api() {
     local cid=${API_CID:-1} err=${1:-}
     [ -n "$API_TOKEN" ] && return 0
-    need_server "Sign in" || return 1
+    need_server "$T_signin_title" || return 1
     while :; do
-        ui_input "$(crumb "Sign in" "Your CID")" "${err:+$C_WARN$G_WARN$C_0 $err$'\n\n'}Users and the server's name are changed by somebody with an account on this server: a supervisor or an administrator. The first administrator is CID 1; its password was shown when openfsd was installed." "$cid" "" v_cid || return 1
+        ui_input "$(crumb "$T_signin_title" "$T_signin_cid")" "${err:+$C_WARN$G_WARN$C_0 $err$'\n\n'}$T_signin_about" "$cid" "" v_cid || return 1
         cid=$((10#$REPLY)) err=''
-        while ui_input "$(crumb "Sign in" "Password for CID $cid")" "${err:+$C_ERR$G_NO $err$C_0}" "" secret; do
-            [ -n "$REPLY" ] || { err="Type the password, or go back with esc."; continue; }
-            busy "Signing in$G_ELL"
+        while ui_input "$(crumb "$T_signin_title" "$(tf T_signin_password "$cid")")" "${err:+$C_ERR$G_NO $err$C_0}" "" secret; do
+            [ -n "$REPLY" ] || { err=$T_signin_no_password; continue; }
+            busy "$T_signin_busy$G_ELL"
             if ! api_login "$cid" "$REPLY"; then
                 err=$(api_err)
-                [ "$API_CODE" != 000 ] || need_server "Sign in" || return 1
+                [ "$API_CODE" != 000 ] || need_server "$T_signin_title" || return 1
                 continue
             fi
             # the password was right; who is it?
             api_raw POST /api/v1/user/load "{\"cid\":$cid}" &&
                 IFS=$'\x1f' read -r API_RATING API_NAME < <(jq -r '.data | [(.network_rating | tostring), ((.first_name // "") + " " + (.last_name // "") | gsub("[[:cntrl:]]"; " ") | sub(" +$"; ""))] | join("\u001f")' <<<"$API_BODY")
             [ "${API_RATING:-12}" -lt 11 ] || return 0
-            err="CID $cid is $(rating_name "$API_RATING"). This needs a supervisor or an administrator."
+            err="$(tf T_signin_low_rating "$cid" "$(rating_name "$API_RATING")")"
             api_forget
             break
         done
@@ -9055,17 +9278,17 @@ need_api() {
 need_admin() { # TITLE
     need_api || return 1
     while [ "${API_RATING:-12}" -lt 12 ]; do
-        ui_confirm "$1" "Only an administrator can change this. You are signed in as $API_NAME (CID $API_CID, $(rating_name "$API_RATING"))." yes "Sign in as somebody else" "Back" || return 1
+        ui_confirm "$1" "$(tf T_signin_admin_only "$API_NAME" "$API_CID" "$(rating_name "$API_RATING")")" yes "$T_signin_other" "$T_screen_back" || return 1
         api_forget
         need_api || return 1
     done
 }
-item_signout() { menu_add signout "Sign out" "Or sign in as somebody else: the console asks again when it needs to know." "$C_D${API_NAME:0:24} (CID $API_CID)$C_0"; }
+item_signout() { menu_add signout "$T_signin_out" "$T_signin_out_help" "$C_D${API_NAME:0:24} (CID $API_CID)$C_0"; }
 
 # On an edge or a relay the accounts and the name are somewhere else
 at_core() { # TITLE
     case $(node_role) in edge | relay) ;; *) return 0 ;; esac
-    ui_msg "$1" "This server is $(node_role | sed 's/^edge/an edge/; s/^relay/a relay/') of a network. Accounts, the name and the backups are kept by the network's core server: open the console there (sudo openfsdctl)." warn
+    ui_msg "$1" "$(case $(node_role) in relay) echo "$T_screen_at_core_relay" ;; *) echo "$T_screen_at_core_edge" ;; esac)" warn
     return 1
 }
 
@@ -9082,43 +9305,45 @@ scr_clients_fill() { # (was: the item the bar is on, of ui_menu)
         CL_ROWS=(); for r in "${rows[@]}"; do [ "$r" = end ] || CL_ROWS+=("$r"); done
         t=''
     else
-        t="$C_ERR$G_NO The server does not answer.$C_0 This is who was online before."$'\n' # not "nobody is online"
+        t="$C_ERR$G_NO $T_clients_no_answer$C_0 $T_clients_before"$'\n' # not "nobody is online"
         hdr_refresh
     fi
     menu_reset
     M_REFRESH=scr_clients_fill M_TICK=5 M_FIT=scr_clients_fit
-    [ ${#CL_ROWS[@]} = 0 ] || menu_add bc "Message everyone"
+    [ ${#CL_ROWS[@]} = 0 ] || menu_add bc "$T_clients_message_all"
     wn=$((W - 6 - 12 - 9 - 12 - 10)) # a name gets what the others leave (each column is followed by a space)
-    row_ 11 CALLSIGN 8 CID $((wn - 1)) NAME 11 "" 0 ""
+    row_ 11 "$T_clients_col_callsign" 8 CID $((wn - 1)) "$T_clients_col_name" 11 "" 0 ""
     menu_sep "   $R"
     for r in "${CL_ROWS[@]}"; do
         IFS=$'\x1f' read -r id cs cid name kind where client <<<"$r"
         n=$((n + 1)); [ "$kind" = controller ] && atc=$((atc + 1))
-        row_ 11 "$cs" 8 "$cid" $((wn - 1)) "$name" 11 "$kind" 0 "$where"
+        kind_ "$kind"; row_ 11 "$cs" 8 "$cid" $((wn - 1)) "$name" 11 "$R" 0 "$where"
         menu_add "c:$id" "$R"
     done
     # the bar is on somebody else now: said until the next key
-    [ -z "$CL_WAS" ] || [[ " ${M_KEYS[*]} " == *" $sel_id "* ]] || t+="$C_WARN$CL_WAS has left.$C_0 "
-    if [ $n = 0 ]; then t+="Nobody is online."; else t+="$n online: $((n - atc)) pilots, $atc controllers. Choose one to send a message or to disconnect."; fi
+    [ -z "$CL_WAS" ] || [[ " ${M_KEYS[*]} " == *" $sel_id "* ]] || t+="$C_WARN$(tf T_clients_left "$CL_WAS")$C_0 "
+    if [ $n = 0 ]; then t+="$T_clients_none";
+    else t+=$(tf T_clients_online "$n" "$(tn T_clients_pilots $((n - atc)) $((n - atc)))" "$(tn T_clients_controllers "$atc" "$atc")"); fi
     M_INTRO="$NOTE$t"
 }
+kind_() { case $1 in pilot) R=$T_clients_pilot ;; controller) R=$T_clients_controller ;; *) R=$1 ;; esac; } # KIND -> R
 scr_clients_fit() { local was=$k; scr_clients_fill; } # (k: the item the bar is on, of ui_menu)
-v_text() { [ -n "${1// /}" ] || { echo "Type the message first."; return 1; }; [ ${#1} -le 1000 ] || { echo "At most 1000 characters."; return 1; }; }
+v_text() { [ -n "${1// /}" ] || { echo "$T_clients_message_empty"; return 1; }; [ ${#1} -le 1000 ] || { echo "$T_clients_message_long"; return 1; }; }
 scr_clients() {
     local def='' next=''
-    need_server "Who is online" || return 0
+    need_server "$T_clients_title" || return 0
     while :; do
-        busy "Looking who is online$G_ELL"
+        busy "$T_clients_busy$G_ELL"
         scr_clients_fill
         NOTE=''
         [[ " ${M_KEYS[*]} " == *" $def "* ]] || def=$next
-        ui_menu "Who is online" "" "$def" || return 0
+        ui_menu "$T_clients_title" "" "$def" || return 0
         def=$REPLY_KEY
         case $def in
         bc)
             need_api || continue
-            ui_input "$(crumb "Who is online" "Message everyone")" "Everybody who is online gets it, as a message from the server." "" "" v_text || continue
-            if api POST /api/v1/fsdconn/broadcast "$(jq -cn --arg t "$REPLY" '{text:$t}')"; then say_ok "Sent to everyone."; else ui_msg "Not sent" "$(api_err)" err; fi
+            ui_input "$(crumb "$T_clients_title" "$T_clients_message_all")" "$T_clients_message_all_text" "" "" v_text || continue
+            if api POST /api/v1/fsdconn/broadcast "$(jq -cn --arg t "$REPLY" '{text:$t}')"; then say_ok "$T_clients_sent_all"; else ui_msg "$T_clients_not_sent" "$(api_err)" err; fi
             ;;
         c:*)
             next=$(printf '%s\n' "${M_KEYS[@]}" | grep -A1 -xF "$def" | tail -n1) # when they are gone, the bar is on the one after them
@@ -9130,24 +9355,30 @@ scr_clients() {
 scr_client() { # SESSION-ID
     local id cs cid name kind where client r t
     for r in "${CL_ROWS[@]}"; do IFS=$'\x1f' read -r id cs cid name kind where client <<<"$r"; [ "$id" != "$1" ] || break; done
-    t=$(crumb "Who is online" "$cs")
+    t=$(crumb "$T_clients_title" "$cs")
     menu_reset
-    menu_add msg "Send a message"
-    menu_add kick "Disconnect" "They can connect again at once. To keep somebody out, suspend the account."
+    menu_add msg "$T_clients_message"
+    menu_add kick "$T_clients_kick" "$T_clients_kick_help"
     if [ "$client" != "openfsd demo" ]; then
-        menu_add suspend "Suspend the account" "CID $cid is disconnected and cannot sign in until you lift it. The rating is remembered."
-        menu_add account "Open the account" "Name, rating, password."
+        menu_add suspend "$T_clients_suspend" "$(tf T_clients_suspend_help "$cid")"
+        menu_add account "$T_clients_account" "$T_clients_account_help"
     fi
-    ui_menu "$t" "$name, CID $cid, $kind, $where$([ "$client" = "openfsd demo" ] && echo ". Simulated by the server's demo traffic" || echo "${client:+, with $client}")." msg || return 0
+    kind_ "$kind"
+    case $client in
+    "") tf_ T_clients_who "$name" "$cid" "$R" "$where" ;;
+    "openfsd demo") tf_ T_clients_who_demo "$name" "$cid" "$R" "$where" ;;
+    *) tf_ T_clients_who_client "$name" "$cid" "$R" "$where" "$client" ;;
+    esac
+    ui_menu "$t" "$R" msg || return 0
     need_api || return 0
     case $REPLY_KEY in
     msg)
-        ui_input "$t" "The message for $name. They see it as a message from the server." "" "" v_text || return 0
-        if api POST /api/v1/fsdconn/message "$(jq -cn --arg i "$id" --arg t "$REPLY" '{id:$i,text:$t}')"; then say_ok "Sent to $cs."; else ui_msg "Not sent" "$(api_err)" err; fi
+        ui_input "$t" "$(tf T_clients_message_text "$name")" "" "" v_text || return 0
+        if api POST /api/v1/fsdconn/message "$(jq -cn --arg i "$id" --arg t "$REPLY" '{id:$i,text:$t}')"; then say_ok "$(tf T_clients_sent "$cs")"; else ui_msg "$T_clients_not_sent" "$(api_err)" err; fi
         ;;
     kick)
-        ui_input "$t" "Disconnect $name (CID $cid). This is the reason they are shown; change it if you like." "Disconnected by a supervisor" || return 0
-        if api POST /api/v1/fsdconn/kickuser "$(jq -cn --arg i "$id" --arg r "$REPLY" '{id:$i,reason:$r}')"; then say_ok "$cs is disconnected."; else ui_msg "Not disconnected" "$(api_err)" err; fi
+        ui_input "$t" "$(tf T_clients_kick_text "$name" "$cid")" "$T_clients_kick_reason" || return 0
+        if api POST /api/v1/fsdconn/kickuser "$(jq -cn --arg i "$id" --arg r "$REPLY" '{id:$i,reason:$r}')"; then say_ok "$(tf T_clients_kicked "$cs")"; else ui_msg "$T_clients_not_kicked" "$(api_err)" err; fi
         ;;
     suspend) user_suspend "$cid" "$name" ;;
     account) scr_user "$cid" ;;
@@ -9156,72 +9387,81 @@ scr_client() { # SESSION-ID
 
 # ---- users -----------------------------------------------------------------------
 
-RATINGS=("-1 Inactive" "0 Suspended" "1 Observer" "2 Student 1" "3 Student 2" "4 Student 3" "5 Controller 1" "6 Controller 2" "7 Controller 3" "8 Instructor 1" "9 Instructor 2" "10 Instructor 3" "11 Supervisor" "12 Administrator")
-rating_() { local r; R=$1; for r in "${RATINGS[@]}"; do [ "${r%% *}" != "$1" ] || R=${r#* }; done; } # NUMBER -> R
+RATINGS=(-1 0 1 2 3 4 5 6 7 8 9 10 11 12)
+rating_() { # NUMBER -> R
+    case $1 in
+    -1) R=$T_ratings_inactive ;; 0) R=$T_ratings_suspended ;; 1) R=$T_ratings_observer ;;
+    2) R=$T_ratings_student1 ;; 3) R=$T_ratings_student2 ;; 4) R=$T_ratings_student3 ;;
+    5) R=$T_ratings_controller1 ;; 6) R=$T_ratings_controller2 ;; 7) R=$T_ratings_controller3 ;;
+    8) R=$T_ratings_instructor1 ;; 9) R=$T_ratings_instructor2 ;; 10) R=$T_ratings_instructor3 ;;
+    11) R=$T_ratings_supervisor ;; 12) R=$T_ratings_administrator ;;
+    *) R=$1 ;;
+    esac
+}
 rating_name() { rating_ "$1"; printf '%s' "$R"; }
 pick_rating() { # TITLE DEFAULT [MORE] -> REPLY: up to one's own
     local r t
     menu_reset
     for r in "${RATINGS[@]}"; do
-        case ${r%% *} in
-        -1) t="Cannot sign in: an account that is not used any more." ;;
-        0) t="Cannot sign in." ;;
-        1) t="The usual one: pilots, and controllers who only watch." ;;
-        11) t="May also message and disconnect people, and manage the accounts below supervisor." ;;
-        12) t="May do everything, also change the server's name and settings on the website." ;;
+        case $r in
+        -1) t=$T_ratings_inactive_help ;;
+        0) t=$T_ratings_suspended_help ;;
+        1) t=$T_ratings_observer_help ;;
+        11) t=$T_ratings_supervisor_help ;;
+        12) t=$T_ratings_administrator_help ;;
         *) t='' ;;
         esac
-        [ "${r%% *}" -gt "${API_RATING:-12}" ] || menu_add "${r%% *}" "${r#* }" "$t"
+        [ "$r" -gt "${API_RATING:-12}" ] || { rating_ "$r"; menu_add "$r" "$R" "$t"; }
     done
-    ui_menu "$1" "What this person may do.${3:+ $3}" "$2" || return 1
+    ui_menu "$1" "$T_ratings_about${3:+ $3}" "$2" || return 1
     REPLY=$REPLY_KEY
 }
 
-v_long() { [ "$(bytes "$1")" -le "$2" ] || { echo "That is too long: $2 letters at most, and a letter such as ü or Я counts as two."; return 1; }; } # TEXT BYTES
+v_long() { [ "$(bytes "$1")" -le "$2" ] || { tf T_users_too_long "$2"; return 1; }; } # TEXT BYTES
 v_name_opt() { v_long "$1" 63; }
-v_person() { [ -n "${1// /}" ] || { echo "Type a name."; return 1; }; v_name_opt "$1"; }
-v_email() { case $1 in "") ;; *" "* | *@*@*) echo "An address like name@example.org, or nothing."; return 1 ;; ?*@?*) v_long "$1" 127 || return 1 ;; *) echo "An address like name@example.org, or nothing."; return 1 ;; esac; }
-v_pilot() { [[ $1 =~ ^[0-9]{1,3}$ ]] && [ $((10#$1)) -le 255 ] || { echo "A whole number from 0 to 255. Most servers leave it at 0."; return 1; }; }
+v_person() { [ -n "${1// /}" ] || { echo "$T_users_name_missing"; return 1; }; v_name_opt "$1"; }
+v_email() { case $1 in "") ;; *" "* | *@*@*) echo "$T_users_email_wrong"; return 1 ;; ?*@?*) v_long "$1" 127 || return 1 ;; *) echo "$T_users_email_wrong"; return 1 ;; esac; }
+v_pilot() { [[ $1 =~ ^[0-9]{1,3}$ ]] && [ $((10#$1)) -le 255 ] || { echo "$T_users_pilot_wrong"; return 1; }; }
 
 scr_users() {
     local q='' page=1 total def=search c f l r e wn t
-    at_core "Users" || return 0
+    at_core "$T_users_title" || return 0
     need_api || return 0
     while :; do
-        busy "Loading the users$G_ELL"
-        api GET "/api/v1/users?page=$page&query=$(jq -rn --arg q "$q" '$q|@uri')" || { ui_msg "Users" "$(api_err)" err; return 0; }
+        busy "$T_users_busy$G_ELL"
+        api GET "/api/v1/users?page=$page&query=$(jq -rn --arg q "$q" '$q|@uri')" || { ui_msg "$T_users_title" "$(api_err)" err; return 0; }
         total=$(jq -r '.data.total // 0' <<<"$API_BODY")
         [ "$page" = 1 ] || [ $(((page - 1) * 50)) -lt "$total" ] || { page=$((page - 1)); continue; } # the last one on a page was deleted
         menu_reset
-        menu_add search "Find somebody$G_ELL" "By CID, or part of a name or email address."
-        [ -z "$q" ] || menu_add all "Show everybody again"
-        menu_add new "+ Create an account"
+        menu_add search "$T_users_find$G_ELL" "$T_users_find_help"
+        [ -z "$q" ] || menu_add all "$T_users_show_all"
+        menu_add new "+ $T_users_create"
         item_signout
-        [ "$page" = 1 ] || menu_add prev "Previous 50"
+        [ "$page" = 1 ] || menu_add prev "$T_users_previous"
         wn=$((W - 6 - 9 - 14 - 1)); [ "$W" -lt 90 ] || wn=$((wn - 32))
-        row_ 8 CID $wn NAME 13 RATING 0 "$([ "$W" -lt 90 ] || echo EMAIL)"
+        row_ 8 CID $wn "$T_users_col_name" 13 "$T_users_col_rating" 0 "$([ "$W" -lt 90 ] || echo "$T_users_col_email")"
         M_FIT="return" # the columns are made for this width
         [ "$total" = 0 ] || menu_sep "   $R"
         while IFS=$'\x1f' read -r c f l r e; do # \x1f, not a tab: read makes one of several empty fields
-            t="$f $l"; [ -n "${t// /}" ] || t="$C_D(no name)$C_0"
+            t="$f $l"; [ -n "${t// /}" ] || t="$C_D$T_users_no_name$C_0"
             rating_ "$r"; [ "$r" -gt 0 ] || R="$C_WARN$R$C_0"
             row_ 8 "$c" $wn "$t" 13 "$R" 0 "$([ "$W" -lt 90 ] || printf %s "$e")"
             menu_add "u$c" "$R"
         done < <(jq -r '.data.users[] | [.cid, .first_name // "", .last_name // "", .network_rating, .email // ""] | map(tostring | gsub("[[:cntrl:]]"; " ")) | join("\u001f")' <<<"$API_BODY")
-        [ $((page * 50)) -ge "$total" ] || menu_add next "Next 50"
-        if [ "$total" = 0 ]; then t="Nobody matches \"$q\"."
+        [ $((page * 50)) -ge "$total" ] || menu_add next "$T_users_next"
+        if [ "$total" = 0 ]; then t="$(tf T_users_no_match "$q")"
+        elif [ "$total" = 1 ]; then t=$([ -n "$q" ] && tf T_users_one_query "$q" || echo "$T_users_one")
+        elif [ "$total" -le 50 ]; then t=$([ -n "$q" ] && tn T_users_count_query "$total" "$total" "$q" || tn T_users_count "$total" "$total")
         else
-            t="$total users"; [ "$total" != 1 ] || t="One user"
-            [ -z "$q" ] || t+=" with \"$q\""
-            [ "$total" -le 50 ] || t+=", here $(((page - 1) * 50 + 1)) to $((page * 50 < total ? page * 50 : total))"
-            t+=.
+            c=$(((page - 1) * 50 + 1)) l=$((page * 50 < total ? page * 50 : total))
+            t=$([ -n "$q" ] && tn T_users_count_query_page "$total" "$total" "$q" $c $l || tn T_users_count_page "$total" "$total" $c $l)
         fi
         t=$NOTE$t NOTE=''
-        ui_menu "Users" "$t" "$def" || return 0
+        ui_menu "$T_users_title" "$t" "$def" || return 0
         def=$REPLY_KEY
         case $def in
         new) scr_user_create ;;
-        search) ui_input "$(crumb Users "Find somebody")" "A CID, or part of a name or email address." "$q" && { q=$REPLY; page=1; } ;;
+        search) ui_input "$(crumb "$T_users_title" "$T_users_find")" "$T_users_find_text" "$q" && { q=$REPLY; page=1; } ;;
         all) q='' page=1 def=search ;;
         prev) page=$((page - 1)); [ $page -gt 1 ] || def=next ;;
         next) page=$((page + 1)); [ $((page * 50)) -lt "$total" ] || def=prev ;;
@@ -9247,37 +9487,37 @@ web_addr() {
 show_login() { # TITLE CID NAME PASSWORD: what to send to somebody, in one piece
     local w l
     w=$(web_addr) l=$(join_link)
-    ui_msg "$1" "The password is not shown again. Send this to $3:"$'\n\n'"CID: $2"$'\n'"Password: $4${w:+$'\n'Website: $w}${l:+$'\n'Join link: $l}" ok keep
+    ui_msg "$1" "$(tf T_users_login "$3")"$'\n\n'"$(tf T_users_login_cid "$2")"$'\n'"$(tf T_users_login_password "$4")${w:+$'\n'$(tf T_users_login_website "$w")}${l:+$'\n'$(tf T_users_login_join "$l")}" ok keep
 }
 scr_user_create() {
     local f='' l='' e='' r=1 p='' pw err='' def=first cid
     while :; do # a form: what was typed stays until it is created or left
         menu_reset
-        row_ 14 "First name" 0 "$f"; menu_add first "$R"
-        row_ 14 "Last name" 0 "$l"; menu_add last "$R"
-        row_ 14 "Email" 0 "${e:-${C_D}none$C_0}"; menu_add email "$R" "Only supervisors and administrators see it."
-        rating_ "$r"; row_ 14 "Rating" 0 "$R"; menu_add rating "$R"
-        row_ 14 "Password" 0 "$([ -n "$p" ] && echo "chosen" || echo "${C_D}a random one$C_0")"; menu_add pw "$R"
-        menu_add create "Create the account"
-        ui_menu "$(crumb Users "Create an account")" "${err:+$C_ERR$G_NO $err$C_0$'\n'}The server gives out the CID, the number they sign in with." "$def" || {
+        row_ 14 "$T_users_first_name" 0 "$f"; menu_add first "$R"
+        row_ 14 "$T_users_last_name" 0 "$l"; menu_add last "$R"
+        row_ 14 "$T_users_email" 0 "${e:-$C_D$T_users_nothing$C_0}"; menu_add email "$R" "$T_users_email_help"
+        rating_ "$r"; row_ 14 "$T_users_rating" 0 "$R"; menu_add rating "$R"
+        row_ 14 "$T_users_password" 0 "$([ -n "$p" ] && echo "$T_users_password_chosen" || echo "$C_D$T_users_password_random$C_0")"; menu_add pw "$R"
+        menu_add create "$T_users_create_button"
+        ui_menu "$(crumb "$T_users_title" "$T_users_create")" "${err:+$C_ERR$G_NO $err$C_0$'\n'}$T_users_create_text" "$def" || {
             [ -z "$f$l$e$p" ] && return
-            ui_confirm "Leave without creating the account?" "What you typed is not kept." no "Leave" "Go on" && return
+            ui_confirm "$T_users_create_leave" "$T_users_create_leave_text" no "$T_users_create_leave_yes" "$T_users_create_leave_no" && return
             continue
         }
         def=$REPLY_KEY err=''
         case $def in
-        first) ui_input "First name" "" "$f" "" v_person && { f=$REPLY; def=last; } ;;
-        last) ui_input "Last name" "" "$l" "" v_name_opt && { l=$REPLY; def=create; } ;;
-        email) ui_input "Email" "Not needed. It helps to find somebody." "$e" "" v_email && { e=$REPLY; def=create; } ;;
-        rating) pick_rating "Rating" "$r" && { r=$REPLY; def=create; } ;;
-        pw) ui_input "Password" "8 to 72 characters. Leave it empty for a random one." "" secret v_pw_opt && { p=$REPLY; def=create; } ;;
+        first) ui_input "$T_users_first_name" "" "$f" "" v_person && { f=$REPLY; def=last; } ;;
+        last) ui_input "$T_users_last_name" "" "$l" "" v_name_opt && { l=$REPLY; def=create; } ;;
+        email) ui_input "$T_users_email" "$T_users_email_text" "$e" "" v_email && { e=$REPLY; def=create; } ;;
+        rating) pick_rating "$T_users_rating" "$r" && { r=$REPLY; def=create; } ;;
+        pw) ui_input "$T_users_password" "$T_users_password_text" "" secret v_pw_opt && { p=$REPLY; def=create; } ;;
         create)
-            [ -n "${f// /}" ] || { err="A first name, please."; def=first; continue; }
+            [ -n "${f// /}" ] || { err=$T_users_first_name_missing; def=first; continue; }
             pw=${p:-$(rand_pw)}
             if ! api POST /api/v1/user/create "$(P=$pw jq -cn --arg f "$f" --arg l "$l" --arg e "$e" --argjson r "$r" '{first_name:$f,last_name:$l,email:$e,network_rating:$r,password:env.P}')"; then err=$(api_err); continue; fi
             cid=$(jq -r '.data.cid' <<<"$API_BODY")
-            show_login "Account created" "$cid" "$f${l:+ $l}" "$pw"
-            say_ok "$f${l:+ $l} has CID $cid."
+            show_login "$T_users_created" "$cid" "$f${l:+ $l}" "$pw"
+            say_ok "$(tf T_users_created_note "$f${l:+ $l}" "$cid")"
             return
             ;;
         esac
@@ -9319,86 +9559,86 @@ rating_kept() { # CID -> KEPT KEPT_AT; status 1 and nothing when it is not known
 not_me() { # CID NAME: status 1, and why, when it is
     [ "$1" = "$API_CID" ] || return 0
     if [ "${API_RATING:-12}" -ge 12 ]; then
-        ui_msg "This is your own account" "You are signed in as $2, so this account keeps its rating and cannot be suspended or deleted. If it were the last administrator, nobody could make another one."$'\n\n'"To change it, sign in as another administrator. If there is none yet, first give somebody you trust the rating Administrator." warn
-    else ui_msg "This is your own account" "You are signed in as $2, so this account keeps its rating and cannot be suspended or deleted here. An administrator can do that." warn; fi
+        ui_msg "$T_users_own_title" "$(tf T_users_own_admin "$2")"$'\n\n'"$(tf T_users_own_admin_help "$T_ratings_administrator")" warn
+    else ui_msg "$T_users_own_title" "$(tf T_users_own "$2")" warn; fi
     return 1
 }
 user_lower() { # CID NAME OLD NEW DONE [MORE]: a rating of 0 or -1 locks them out, and the old one is kept for later
     local kept=''
-    user_patch "$1" network_rating "$4" || { ui_msg "Not changed" "$(api_err)" err; return 1; }
+    user_patch "$1" network_rating "$4" || { ui_msg "$T_screen_not_changed" "$(api_err)" err; return 1; }
     if [ "$4" -lt 1 ] && [ "$3" -ge 1 ]; then
-        if rating_keep "$1" "$3"; then kept=" Before: $(rating_name "$3"), remembered here."; else kept=" Note it, it is kept nowhere: the rating before was $(rating_name "$3")."; fi
+        if rating_keep "$1" "$3"; then kept=" $(tf T_users_rating_kept "$(rating_name "$3")")"; else kept=" $(tf T_users_rating_lost "$(rating_name "$3")")"; fi
     fi
     say_ok "$5$kept${6:+ $6}"
 }
 user_suspend() { # CID NAME
     not_me "$1" "$2" || return 1
-    user_get "$1" || { ui_msg "Not suspended" "$(api_err)" err; return 1; }
-    [ "$A_RATING" -ge 1 ] || { ui_msg "$2" "This account cannot sign in already: it is $(rating_name "$A_RATING")." ok; return 1; }
-    ui_confirm "Suspend $2 (CID $1)?" "They are disconnected and cannot sign in until you lift it. Their rating is $(rating_name "$A_RATING") now; it is remembered, and offered when you lift the suspension. Nothing else changes." no "Suspend" "Cancel" || return 1
-    user_lower "$1" "$2" "$A_RATING" 0 "$2 is suspended." "To lift it: Users, CID $1."
+    user_get "$1" || { ui_msg "$T_users_not_suspended" "$(api_err)" err; return 1; }
+    [ "$A_RATING" -ge 1 ] || { ui_msg "$2" "$(tf T_users_locked_already "$(rating_name "$A_RATING")")" ok; return 1; }
+    ui_confirm "$(tf T_users_suspend_title "$2" "$1")" "$(tf T_users_suspend_text "$(rating_name "$A_RATING")")" no "$T_users_suspend" "$T_screen_cancel" || return 1
+    user_lower "$1" "$2" "$A_RATING" 0 "$(tf T_users_suspended "$2")" "$(tf T_users_suspended_help "$1")"
 }
 scr_user() { # CID
     local cid=$1 def=first t p me=0 v above
     [ "$cid" = "$API_CID" ] && me=1
     while :; do
-        user_get "$cid" || { [ "$API_CODE" != 404 ] || API_BODY='{"err":"x"}'; ui_msg "$(crumb Users "CID $cid")" "$([ "$API_CODE" = 404 ] && echo "There is no account with CID $cid." || api_err)" err; return; }
-        t=$(crumb Users "$A_NAME")
+        user_get "$cid" || { [ "$API_CODE" != 404 ] || API_BODY='{"err":"x"}'; ui_msg "$(crumb "$T_users_title" "CID $cid")" "$([ "$API_CODE" = 404 ] && tf T_users_no_account "$cid" || api_err)" err; return; }
+        t=$(crumb "$T_users_title" "$A_NAME")
         menu_reset
-        row_ 14 "First name" 0 "$A_FIRST"; menu_add first "$R"
-        row_ 14 "Last name" 0 "${A_LAST:-${C_D}none$C_0}"; menu_add last "$R"
-        row_ 14 "Email" 0 "${A_EMAIL:-${C_D}none$C_0}"; menu_add email "$R"
+        row_ 14 "$T_users_first_name" 0 "$A_FIRST"; menu_add first "$R"
+        row_ 14 "$T_users_last_name" 0 "${A_LAST:-$C_D$T_users_nothing$C_0}"; menu_add last "$R"
+        row_ 14 "$T_users_email" 0 "${A_EMAIL:-$C_D$T_users_nothing$C_0}"; menu_add email "$R"
         rating_ "$A_RATING"
-        if [ "$A_RATING" -lt 1 ]; then v=$R; R="$C_WARN$v$C_0 (cannot sign in$(rating_kept "$cid" && echo ", was $(rating_name "$KEPT")"))"; fi
-        row_ 14 "Rating" 0 "$R"; menu_add rating "$R"
-        row_ 14 "Pilot rating" 0 "$A_PILOT"; menu_add pilot "$R"
+        if [ "$A_RATING" -lt 1 ]; then v=$R; R="$C_WARN$v$C_0 $(if rating_kept "$cid"; then tf T_users_locked_was "$(rating_name "$KEPT")"; else echo "$T_users_locked"; fi)"; fi
+        row_ 14 "$T_users_rating" 0 "$R"; menu_add rating "$R"
+        row_ 14 "$T_users_pilot_rating" 0 "$A_PILOT"; menu_add pilot "$R"
         # a supervisor changes only accounts below their own
         above=0; [ $me = 1 ] || [ "$API_RATING" -ge 12 ] || [ "$A_RATING" -lt "$API_RATING" ] || above=1
-        [ $above = 1 ] || menu_add password "Set a new password" "For somebody who forgot theirs. They are signed out everywhere and disconnected."
+        [ $above = 1 ] || menu_add password "$T_users_password_new" "$T_users_password_new_help"
         if [ $above = 1 ]; then :
-        elif [ "$A_RATING" -lt 1 ]; then menu_add lift "$([ "$A_RATING" = 0 ] && echo "Lift the suspension" || echo "Let them sign in again")" "They can sign in again, with the rating you choose."
-        elif [ $me = 0 ]; then menu_add suspend "Suspend" "They are disconnected and cannot sign in until you lift it. The rating is remembered."; fi
-        [ $((me + above)) -gt 0 ] || menu_add delete "Delete the account"
-        v="CID $cid$([ $me = 1 ] && echo ", the account you are signed in with")."
-        [ -z "$A_CREATED" ] || v+=" Created $(when "$(epoch "$A_CREATED")"), last changed $(when "$(epoch "$A_CHANGED")")."
-        [ $above = 0 ] || v+=" Only an administrator can change this account: its rating is not below yours."
+        elif [ "$A_RATING" -lt 1 ]; then menu_add lift "$([ "$A_RATING" = 0 ] && echo "$T_users_lift" || echo "$T_users_lift_inactive")" "$T_users_lift_help"
+        elif [ $me = 0 ]; then menu_add suspend "$T_users_suspend" "$T_users_suspend_help"; fi
+        [ $((me + above)) -gt 0 ] || menu_add delete "$T_users_delete"
+        v=$([ $me = 1 ] && tf T_users_yours "$cid" || echo "CID $cid.")
+        [ -z "$A_CREATED" ] || v+=" $(tf T_users_dates "$(when "$(epoch "$A_CREATED")")" "$(when "$(epoch "$A_CHANGED")")")"
+        [ $above = 0 ] || v+=" $T_users_above"
         v=$NOTE$v NOTE=''
         ui_menu "$t" "$v" "$def" || return
         def=$REPLY_KEY
         [ $above = 0 ] || continue
         case $def in
-        first) ui_input "$(crumb "$t" "First name")" "" "$A_FIRST" "" v_person && user_field "$cid" first_name "$A_FIRST" "The first name is now $REPLY." ;;
-        last) ui_input "$(crumb "$t" "Last name")" "" "$A_LAST" "" v_name_opt && user_field "$cid" last_name "$A_LAST" "The last name is now ${REPLY:-empty}." ;;
-        email) ui_input "$(crumb "$t" "Email")" "" "$A_EMAIL" "" v_email && user_field "$cid" email "$A_EMAIL" "The email address is now ${REPLY:-empty}." ;;
-        pilot) ui_input "$(crumb "$t" "Pilot rating")" "A number from 0 to 255 that other programs can show. It gives no rights here." "$A_PILOT" "" v_pilot && REPLY=$((10#$REPLY)) && user_field "$cid" pilot_rating "$A_PILOT" "The pilot rating is now $REPLY." ;;
+        first) ui_input "$(crumb "$t" "$T_users_first_name")" "" "$A_FIRST" "" v_person && user_field "$cid" first_name "$A_FIRST" "$(tf T_users_first_name_now "$REPLY")" ;;
+        last) ui_input "$(crumb "$t" "$T_users_last_name")" "" "$A_LAST" "" v_name_opt && user_field "$cid" last_name "$A_LAST" "$([ -n "$REPLY" ] && tf T_users_last_name_now "$REPLY" || echo "$T_users_last_name_gone")" ;;
+        email) ui_input "$(crumb "$t" "$T_users_email")" "" "$A_EMAIL" "" v_email && user_field "$cid" email "$A_EMAIL" "$([ -n "$REPLY" ] && tf T_users_email_now "$REPLY" || echo "$T_users_email_gone")" ;;
+        pilot) ui_input "$(crumb "$t" "$T_users_pilot_rating")" "$T_users_pilot_text" "$A_PILOT" "" v_pilot && REPLY=$((10#$REPLY)) && user_field "$cid" pilot_rating "$A_PILOT" "$(tf T_users_pilot_now "$REPLY")" ;;
         rating | lift)
             not_me "$cid" "$A_NAME" || { def=rating; continue; }
             v=''
             if [ "$A_RATING" -lt 1 ]; then
-                if rating_kept "$cid"; then v="Until $(when "$KEPT_AT"): $(rating_name "$KEPT")."; else v="Which rating they had before is not known on this server."; KEPT=1; fi
+                if rating_kept "$cid"; then v="$(tf T_users_rating_until "$(when "$KEPT_AT")" "$(rating_name "$KEPT")")"; else v=$T_users_rating_unknown; KEPT=1; fi
                 [ "$KEPT" -le "${API_RATING:-12}" ] || KEPT=1
             fi
-            pick_rating "$(crumb "$t" "Rating")" "$([ "$def" = lift ] && echo "$KEPT" || echo "$A_RATING")" "$v" || continue
+            pick_rating "$(crumb "$t" "$T_users_rating")" "$([ "$def" = lift ] && echo "$KEPT" || echo "$A_RATING")" "$v" || continue
             def=rating
             [ "$REPLY" != "$A_RATING" ] || continue
             if [ "$REPLY" -lt "$A_RATING" ]; then
                 v=$REPLY
-                ui_confirm "Make $A_NAME $(rating_name "$v")?" "That is less than $(rating_name "$A_RATING"), which they are now. They are signed out and disconnected once." no "Make them $(rating_name "$v")" "Cancel" || continue
-                user_lower "$cid" "$A_NAME" "$A_RATING" "$v" "$A_NAME is now $(rating_name "$v")."
-            else user_field "$cid" network_rating "$A_RATING" "$A_NAME is now $(rating_name "$REPLY")."; fi
+                ui_confirm "$(tf T_users_lower_title "$A_NAME" "$(rating_name "$v")")" "$(tf T_users_lower_text "$(rating_name "$A_RATING")")" no "$(tf T_users_lower_button "$(rating_name "$v")")" "$T_screen_cancel" || continue
+                user_lower "$cid" "$A_NAME" "$A_RATING" "$v" "$(tf T_users_rating_now "$A_NAME" "$(rating_name "$v")")"
+            else user_field "$cid" network_rating "$A_RATING" "$(tf T_users_rating_now "$A_NAME" "$(rating_name "$REPLY")")"; fi
             ;;
         password)
-            ui_input "$(crumb "$t" "New password")" "8 to 72 characters. Leave it empty for a random one." "" secret v_pw_opt || continue
+            ui_input "$(crumb "$t" "$T_users_password_title")" "$T_users_password_text" "" secret v_pw_opt || continue
             v=$REPLY p=${REPLY:-$(rand_pw)}
-            if ! user_patch "$cid" password "$(json_str "$p")"; then ui_msg "Not changed" "$(api_err)" err; continue; fi
+            if ! user_patch "$cid" password "$(json_str "$p")"; then ui_msg "$T_screen_not_changed" "$(api_err)" err; continue; fi
             [ $me = 0 ] || api_login "$cid" "$p" || api_forget # the change signed us out as well
-            if [ $me = 1 ] && [ -n "$v" ]; then say_ok "Your password is changed."; else show_login "New password for $A_NAME" "$cid" "$A_NAME" "$p"; fi
+            if [ $me = 1 ] && [ -n "$v" ]; then say_ok "$T_users_password_yours"; else show_login "$(tf T_users_password_for "$A_NAME")" "$cid" "$A_NAME" "$p"; fi
             ;;
         suspend) user_suspend "$cid" "$A_NAME"; def=lift ;;
         delete)
             not_me "$cid" "$A_NAME" || continue
-            ui_confirm "Delete $A_NAME (CID $cid)?" "The account and its flight plans are removed, and they are disconnected. There is no undo; only an earlier backup still has it. To keep somebody out for a while, suspend them instead." no "Delete" "Keep" || continue
-            if api DELETE "/api/v1/user/$cid"; then say_ok "$A_NAME (CID $cid) was deleted."; return; else ui_msg "Not deleted" "$(api_err)" err; fi
+            ui_confirm "$(tf T_users_delete_title "$A_NAME" "$cid")" "$T_users_delete_text" no "$T_users_delete_button" "$T_users_delete_keep" || continue
+            if api DELETE "/api/v1/user/$cid"; then say_ok "$(tf T_users_deleted "$A_NAME" "$cid")"; return; else ui_msg "$T_users_not_deleted" "$(api_err)" err; fi
             ;;
         esac
     done
@@ -9407,7 +9647,7 @@ user_field() { # CID FIELD OLD DONE: saves REPLY, when it is something new
     local v
     [ "$REPLY" != "$3" ] || return 0
     case $2 in *_rating) v=$REPLY ;; *) v=$(jq -cn --arg v "$REPLY" '$v') ;; esac
-    if user_patch "$1" "$2" "$v"; then say_ok "$4"; else ui_msg "Not saved" "$(api_err)" err; fi
+    if user_patch "$1" "$2" "$v"; then say_ok "$4"; else ui_msg "$T_screen_not_saved" "$(api_err)" err; fi
 }
 
 # ---- name and welcome message (stored in the database) ----------------------------
@@ -9415,11 +9655,11 @@ user_field() { # CID FIELD OLD DONE: saves REPLY, when it is something new
 declare -A SITE=()
 site_label() {
     case $1 in
-    FSD_SERVER_IDENT) echo "Name" ;;
-    WELCOME_MESSAGE) echo "Welcome message" ;;
-    FSD_SERVER_LOCATION) echo "Location" ;;
-    API_SERVER_BASE_URL) echo "Website address" ;;
-    FSD_SERVER_HOSTNAME) echo "Host in the server list" ;;
+    FSD_SERVER_IDENT) echo "$T_site_name" ;;
+    WELCOME_MESSAGE) echo "$T_site_welcome" ;;
+    FSD_SERVER_LOCATION) echo "$T_site_location" ;;
+    API_SERVER_BASE_URL) echo "$T_site_url" ;;
+    FSD_SERVER_HOSTNAME) echo "$T_site_host" ;;
     *) echo "$1" ;;
     esac
 }
@@ -9443,43 +9683,44 @@ bytes() { local LC_ALL=C; printf '%s' ${#1}; } # the server counts bytes; called
 v_site() { # the validator for SITE_KEY
     local max=127
     case $SITE_KEY in
-    FSD_SERVER_IDENT) max=63; [ -n "${1// /}" ] || { echo "The server needs a name."; return 1; } ;;
-    FSD_SERVER_HOSTNAME) case $1 in *[[:space:]/]*) echo "Only the host, such as fsd.example.org: no address with http:// and no spaces."; return 1 ;; esac ;;
+    FSD_SERVER_IDENT) max=63; [ -n "${1// /}" ] || { echo "$T_site_name_missing"; return 1; } ;;
+    FSD_SERVER_HOSTNAME) case $1 in *[[:space:]/]*) echo "$T_site_host_wrong"; return 1 ;; esac ;;
     API_SERVER_BASE_URL)
-        [ -z "$1" ] || [[ $1 =~ ^https?://[A-Za-z0-9.:@%~_-]|^https?://\[ ]] && [[ ! $1 =~ [^]A-Za-z0-9.:@%~_/[-] ]] || { echo "An address such as https://fsd.example.org, or nothing."; return 1; }
+        [ -z "$1" ] || [[ $1 =~ ^https?://[A-Za-z0-9.:@%~_-]|^https?://\[ ]] && [[ ! $1 =~ [^]A-Za-z0-9.:@%~_/[-] ]] || { echo "$T_site_url_wrong"; return 1; }
         return 0
         ;;
     esac
-    case $1 in *:*) echo "A ':' is not possible here: it separates fields in what the server sends."; return 1 ;; esac
-    [ "$(bytes "$1")" -le $max ] || { echo "That is too long: $max letters at most."; return 1; }
+    case $1 in *:*) echo "$T_site_colon"; return 1 ;; esac
+    [ "$(bytes "$1")" -le $max ] || { tf T_site_too_long "$max"; return 1; }
 }
-one_line() { # TEXT -> R: its first line, and how many there are
+one_line() { # TEXT [lines] -> R: its first line, and how many there are
     local n=${1//[!$'\n']/}
-    R=${1%%$'\n'*}
-    [ -z "$n" ] || R+=" $C_D(${#n} more)$C_0"
+    if [ "${2:-}" = lines ]; then tn_ T_site_more_lines ${#n} ${#n}; else tf_ T_site_more ${#n}; fi
+    n=${n:+ $C_D$R$C_0}
+    R=${1%%$'\n'*}$n
 }
 scr_site() {
-    local k def=FSD_SERVER_IDENT t help typed title="Name and welcome message"
+    local k def=FSD_SERVER_IDENT t help typed title=$T_site_title
     at_core "$title" || return 0
     need_admin "$title" || return 0
     while :; do
         site_load || { ui_msg "$title" "$(api_err)" err; return; }
         menu_reset
         for k in FSD_SERVER_IDENT WELCOME_MESSAGE FSD_SERVER_LOCATION API_SERVER_BASE_URL FSD_SERVER_HOSTNAME; do
-            one_line "${SITE[$k]:-}"
+            one_line "${SITE[$k]:-}" "$([ $k != WELCOME_MESSAGE ] || echo lines)"
             case $k in
-            FSD_SERVER_IDENT) help="People see it on the website and in their client." ;;
-            WELCOME_MESSAGE) help="Everybody who connects gets it, one message a line."; R=${R/ more)/ more lines)} R=${R/(1 more lines)/(1 more line)} ;;
-            FSD_SERVER_LOCATION) help="Where the server is, for lists of servers: a town or a country." ;;
-            API_SERVER_BASE_URL) help="How people reach the website, such as https://fsd.example.org. Empty: the address each of them used." ;;
-            FSD_SERVER_HOSTNAME) help="For programs that read lists of servers. It is not the address in the join link; that one is in Server settings, Network." ;;
+            FSD_SERVER_IDENT) help=$T_site_name_about ;;
+            WELCOME_MESSAGE) help=$T_site_welcome_about ;;
+            FSD_SERVER_LOCATION) help=$T_site_location_about ;;
+            API_SERVER_BASE_URL) help=$T_site_url_help ;;
+            FSD_SERVER_HOSTNAME) help=$T_site_host_about ;;
             esac
-            row_ 25 "$(site_label "$k")" 0 "${R:-${C_D}empty$C_0}"
+            row_ 25 "$(site_label "$k")" 0 "${R:-$C_D$T_site_empty$C_0}"
             menu_add "$k" "$R" "$help"
         done
-        as_root test -s "$(SITE_HISTORY)" && menu_add history "What was changed, and undo" "The changes made with openfsdctl."
+        as_root test -s "$(SITE_HISTORY)" && menu_add history "$T_site_history" "$T_site_history_about"
         item_signout
-        t="$NOTE"'A change is there at once; nothing is restarted. All servers of a network share it.' NOTE=''
+        t=$NOTE$T_site_about NOTE=''
         ui_menu "$title" "$t" "$def" || return
         def=$REPLY_KEY
         case $def in
@@ -9491,8 +9732,12 @@ scr_site() {
             while ui_input "$(crumb "$title" "$(site_label "$def")")" "$(site_help "$def")" "$typed" "" v_site; do
                 typed=$REPLY
                 [ "$typed" != "${SITE[$def]:-}" ] || break
-                if site_save "$def" "$typed"; then say_ok "$(site_label "$def") is now ${typed:-empty}."; break; fi
-                ui_msg "Not saved" "$(api_err)" err # and again, with what was typed
+                if site_save "$def" "$typed"; then
+                    if [ -n "$typed" ]; then tf_ T_site_now "$(site_label "$def")" "$typed"; else tf_ T_site_now_empty "$(site_label "$def")"; fi
+                    say_ok "$R"
+                    break
+                fi
+                ui_msg "$T_screen_not_saved" "$(api_err)" err # and again, with what was typed
             done
             ;;
         esac
@@ -9500,55 +9745,55 @@ scr_site() {
 }
 site_help() {
     case $1 in
-    FSD_SERVER_IDENT) echo "The name of your server, as people see it on the website and in their client." ;;
-    FSD_SERVER_LOCATION) echo "A town or a country, for lists of servers." ;;
-    API_SERVER_BASE_URL) echo "How people reach the website, such as https://fsd.example.org. Empty: the address each of them used." ;;
-    *) echo "The host for lists of servers, such as fsd.example.org." ;;
+    FSD_SERVER_IDENT) echo "$T_site_name_help" ;;
+    FSD_SERVER_LOCATION) echo "$T_site_location_help" ;;
+    API_SERVER_BASE_URL) echo "$T_site_url_help" ;;
+    *) echo "$T_site_host_help" ;;
     esac
 }
-v_welcome() { [ "$(bytes "$1")" -le 500 ] || { echo "That is too long for one line. Make two of it."; return 1; }; }
+v_welcome() { [ "$(bytes "$1")" -le 500 ] || { echo "$T_site_line_long"; return 1; }; }
 scr_welcome() { # line by line; the server sends each as a message of its own, and no empty ones
     local -a L=() R0=()
     local t i def=add dirty=0 v title
-    title=$(crumb "Name and welcome message" "Welcome message")
+    title=$(crumb "$T_site_title" "$T_site_welcome")
     mapfile -t R0 <<<"${SITE[WELCOME_MESSAGE]:-}"
     for t in "${R0[@]}"; do [ -z "${t//[[:space:]]/}" ] || L+=("$t"); done
     while :; do
         menu_reset
         for i in "${!L[@]}"; do menu_add "l$i" "${L[i]}"; done
-        menu_add add "+ Add a line"
-        [ $dirty = 0 ] || menu_add save "Save"
-        t="Everybody who connects gets these lines, from top to bottom."
-        [ ${#L[@]} -gt 0 ] || t="There is no welcome message. Add a line to have one."
-        [ $dirty = 0 ] || t+=" ${C_WARN}Not saved yet.$C_0"
+        menu_add add "+ $T_site_line_add"
+        [ $dirty = 0 ] || menu_add save "$T_site_save"
+        t=$T_site_welcome_text
+        [ ${#L[@]} -gt 0 ] || t=$T_site_welcome_none
+        [ $dirty = 0 ] || t+=" ${C_WARN}$T_site_unsaved$C_0"
         if ! ui_menu "$title" "$t" "$def"; then
             [ $dirty = 1 ] || return 0
-            menu_reset; menu_add save "Save"; menu_add drop "Throw the changes away"; menu_add on "Go on editing"
-            ui_menu "$title" "The changes are not saved yet." save || continue
+            menu_reset; menu_add save "$T_site_save"; menu_add drop "$T_site_drop"; menu_add on "$T_site_go_on"
+            ui_menu "$title" "$T_site_unsaved_text" save || continue
             case $REPLY_KEY in drop) return 0 ;; on) continue ;; esac
         fi
         def=$REPLY_KEY
         case $def in
-        add) ui_input "$(crumb "$title" "New line")" "" "" "" v_welcome && [ -n "${REPLY// /}" ] && { L+=("$REPLY"); dirty=1; } ;;
+        add) ui_input "$(crumb "$title" "$T_site_line_new")" "" "" "" v_welcome && [ -n "${REPLY// /}" ] && { L+=("$REPLY"); dirty=1; } ;;
         l*)
             i=${def#l}
             menu_reset
-            menu_add edit "Change it"
-            menu_add above "Add a line above it"
-            menu_add del "Remove it"
-            ui_menu "$(crumb "$title" "Line $((i + 1))")" "${L[i]}" || continue
+            menu_add edit "$T_site_line_edit"
+            menu_add above "$T_site_line_above"
+            menu_add del "$T_site_line_remove"
+            ui_menu "$(crumb "$title" "$(tf T_site_line "$((i + 1))")")" "${L[i]}" || continue
             case $REPLY_KEY in
-            edit) ui_input "$(crumb "$title" "Line $((i + 1))")" "" "${L[i]}" "" v_welcome && [ "$REPLY" != "${L[i]}" ] && { dirty=1; if [ -n "${REPLY// /}" ]; then L[i]=$REPLY; else L=("${L[@]:0:i}" "${L[@]:i+1}"); fi; } ;;
-            above) ui_input "$(crumb "$title" "New line")" "It goes above: ${L[i]}" "" "" v_welcome && [ -n "${REPLY// /}" ] && { L=("${L[@]:0:i}" "$REPLY" "${L[@]:i}"); dirty=1; } ;;
+            edit) ui_input "$(crumb "$title" "$(tf T_site_line "$((i + 1))")")" "" "${L[i]}" "" v_welcome && [ "$REPLY" != "${L[i]}" ] && { dirty=1; if [ -n "${REPLY// /}" ]; then L[i]=$REPLY; else L=("${L[@]:0:i}" "${L[@]:i+1}"); fi; } ;;
+            above) ui_input "$(crumb "$title" "$T_site_line_new")" "$(tf T_site_line_above_text "${L[i]}")" "" "" v_welcome && [ -n "${REPLY// /}" ] && { L=("${L[@]:0:i}" "$REPLY" "${L[@]:i}"); dirty=1; } ;;
             del) L=("${L[@]:0:i}" "${L[@]:i+1}"); dirty=1 ;;
             esac
             [ -n "${L[i]+x}" ] || def=add
             ;;
         save)
             v=$(printf '%s\n' "${L[@]}")
-            if [ "$(bytes "$v")" -gt 2000 ]; then ui_msg "Not saved" "The welcome message is too long: 2000 letters at most, now $(bytes "$v"). Remove or shorten a line." err; continue; fi
-            if site_save WELCOME_MESSAGE "$v"; then say_ok "The welcome message is saved (${#L[@]} $([ ${#L[@]} = 1 ] && echo line || echo lines))."; return 0; fi
-            ui_msg "Not saved" "$(api_err)" err
+            if [ "$(bytes "$v")" -gt 2000 ]; then ui_msg "$T_screen_not_saved" "$(tf T_site_welcome_long "$(bytes "$v")")" err; continue; fi
+            if site_save WELCOME_MESSAGE "$v"; then say_ok "$(tn T_site_welcome_saved ${#L[@]} ${#L[@]})"; return 0; fi
+            ui_msg "$T_screen_not_saved" "$(api_err)" err
             ;;
         esac
     done
@@ -9556,18 +9801,18 @@ scr_welcome() { # line by line; the server sends each as a message of its own, a
 scr_site_history() {
     local -a T=() WHAT=() FROM=() TO=()
     local t k o v i title
-    title=$(crumb "Name and welcome message" "What was changed")
+    title=$(crumb "$T_site_title" "$T_site_changes")
     while IFS=$'\x1f' read -r -d $'\x1e' t k o v; do T+=("$t") WHAT+=("$k") FROM+=("$o") TO+=("$v"); done < <(as_root cat "$(SITE_HISTORY)" | jq -rj '"\(.at)\u001f\(.key)\u001f\(.old)\u001f\(.new)\u001e"' 2>/dev/null)
     menu_reset
     for ((i = ${#T[@]} - 1; i >= 0; i--)); do
-        one_line "${TO[i]}"; v=${R:-empty}; one_line "${FROM[i]}"
-        row_ 14 "$(when "${T[i]}")" 0 "$(site_label "${WHAT[i]}"): from ${R:-empty} to $v"
+        one_line "${TO[i]}"; v=${R:-$T_site_empty}; one_line "${FROM[i]}"
+        row_ 14 "$(when "${T[i]}")" 0 "$(tf T_site_change "$(site_label "${WHAT[i]}")" "${R:-$T_site_empty}" "$v")"
         menu_add "$i" "$R"
     done
-    ui_menu "$title" "Choose a change to put back what was there before it." || return 0
+    ui_menu "$title" "$T_site_changes_text" || return 0
     i=$REPLY_KEY
-    ui_confirm "Put this back?" "$(site_label "${WHAT[i]}"):"$'\n\n'"${FROM[i]:-(empty)}" yes "Put it back" "Cancel" || return 0
-    if site_save "${WHAT[i]}" "${FROM[i]}"; then say_ok "$(site_label "${WHAT[i]}") is as it was before $(when "${T[i]}")."; else ui_msg "Not changed" "$(api_err)" err; fi
+    ui_confirm "$T_site_restore_title" "$(site_label "${WHAT[i]}"):"$'\n\n'"${FROM[i]:-($T_site_empty)}" yes "$T_site_restore_button" "$T_screen_cancel" || return 0
+    if site_save "${WHAT[i]}" "${FROM[i]}"; then say_ok "$(tf T_site_restored "$(site_label "${WHAT[i]}")" "$(when "${T[i]}")")"; else ui_msg "$T_screen_not_changed" "$(api_err)" err; fi
 }
 
 # ---- server settings (the server's environment) -----------------------------------
@@ -9582,9 +9827,9 @@ cat_load() {
 }
 declare -A CAT_G=() CAT_T=() CAT_L=() CAT_H=() CAT_D=()
 set_() { # KEY VALUE IS-SET(1|0)
-    if [ "$3" = 0 ] || [ -z "$2" ]; then R="${CAT_D[$1]:-not set}"; [ "$R" = "not set" ] || R+=" (default)"; return; fi
-    if [ "${CAT_T[$1]:-}" = secret ]; then R="(hidden)"; else hide_ "$2"; fi
-    case ${CAT_T[$1]:-}:$R in 01:1) R=on ;; 01:0) R=off ;; esac
+    if [ "$3" = 0 ] || [ -z "$2" ]; then if [ -n "${CAT_D[$1]:-}" ]; then tf_ T_settings_default "${CAT_D[$1]}"; else R=$T_settings_not_set; fi; return; fi
+    if [ "${CAT_T[$1]:-}" = secret ]; then R=$T_screen_hidden; else hide_ "$2"; fi
+    case ${CAT_T[$1]:-}:$R in 01:1 | onoff:on) R=$T_settings_on ;; 01:0 | onoff:off) R=$T_settings_off ;; esac
 }
 env_all() { # FILE...: every setting in them, unquoted: FILE-NUMBER \x1f KEY \x1f VALUE
     local f
@@ -9598,38 +9843,51 @@ env_all() { # FILE...: every setting in them, unquoted: FILE-NUMBER \x1f KEY \x1
         }'
 }
 
-CAT_GROUPS=("Network|Addresses and ports, peer to peer, weather, demo traffic." "Voice|Talking over the radios, and the hills that block them." "Limits|How many people, and how many logins from one address."
-    "Backups|Where to, how often, and how many are kept." "Health|When the server counts as overloaded, and what it does then."
-    "Performance|How positions are written to classic clients (officially unsupported)." "Storage|The database, the server's key, the log file." "Cluster|A core of several servers.")
+CAT_GROUPS=(Network Voice Limits Backups Health Performance Storage Cluster -)
+cat_group_() { # GROUP -> R: its name, CAT_ABOUT: what it is about
+    case $1 in
+    Network) R=$T_settings_group_network CAT_ABOUT=$T_settings_group_network_help ;;
+    Voice) R=$T_settings_group_voice CAT_ABOUT=$T_settings_group_voice_help ;;
+    Limits) R=$T_settings_group_limits CAT_ABOUT=$T_settings_group_limits_help ;;
+    Backups) R=$T_settings_group_backups CAT_ABOUT=$T_settings_group_backups_help ;;
+    Health) R=$T_settings_group_health CAT_ABOUT=$T_settings_group_health_help ;;
+    Performance) R=$T_settings_group_performance CAT_ABOUT=$T_settings_group_performance_help ;;
+    Storage) R=$T_settings_group_storage CAT_ABOUT=$T_settings_group_storage_help ;;
+    Cluster) R=$T_settings_group_cluster CAT_ABOUT=$T_settings_group_cluster_help ;;
+    -) R=$T_settings_group_other CAT_ABOUT=$T_settings_group_other_help ;;
+    *) R=$1 CAT_ABOUT='' ;;
+    esac
+}
 scr_config() {
-    local g l n k def=Network title="Server settings" _
+    local g l n k def=Network title=$T_settings_title _
     local -A NOW=()
     cat_load
     while :; do
         NOW=()
         while IFS=$'\x1f' read -r _ k l; do NOW[$k]=$l; done < <(env_all "$ENVF")
         menu_reset
-        for l in "${CAT_GROUPS[@]}" "-|Set by the Network screens and the setup. Only to look at."; do
-            g=${l%%|*} n=0
+        for g in "${CAT_GROUPS[@]}"; do
+            n=0
             for k in "${CAT_KEYS[@]}"; do [ "${CAT_G[$k]}" != "$g" ] || [ -z "${NOW[$k]:-}" ] || [ "${NOW[$k]}" = "${CAT_D[$k]}" ] || n=$((n + 1)); done
             case $g in
-            -) [ $n -gt 0 ] || continue; g="Roles and groups" ;;
+            -) [ $n -gt 0 ] || continue ;;
             Cluster) in_cluster || [ $n -gt 0 ] || continue ;;
             esac
-            [ $n = 0 ] && n='' || n="$C_D$n changed$C_0"
-            menu_add "${l%%|*}" "$g" "${l#*|}" "$n"
+            if [ $n = 0 ]; then n=''; else tn_ T_settings_changed $n $n; n="$C_D$R$C_0"; fi
+            cat_group_ "$g"
+            menu_add "$g" "$R" "$CAT_ABOUT" "$n"
         done
-        menu_add history "What was changed, and undo" "Every change of these settings, with the way back."
-        ui_menu "$title" "$NOTE"'Ports, limits, backups and the like. A change restarts the server; people with the openfsd client are back within seconds. If the server does not start with it, the old setting is put back by itself.' "$def" || return
+        menu_add history "$T_settings_history" "$T_settings_history_help"
+        ui_menu "$title" "$NOTE$T_settings_about" "$def" || return
         NOTE='' def=$REPLY_KEY
         if [ "$def" = history ]; then scr_config_history; else scr_config_group "$def"; fi
     done
 }
 scr_config_group() { # GROUP
-    local g=$1 k l lw=0 def='' name=$1 set _
+    local g=$1 k l lw=0 def='' name set _
     local -A NOW=()
     cat_load
-    [ "$g" = - ] && name="Roles and groups"
+    cat_group_ "$g"; name=$R
     for k in "${CAT_KEYS[@]}"; do [ "${CAT_G[$k]}" != "$g" ] || [ "${#CAT_L[$k]}" -le $lw ] || lw=${#CAT_L[$k]}; done
     while :; do
         NOW=()
@@ -9648,9 +9906,9 @@ scr_config_group() { # GROUP
             menu_add "$k" "$R" "${CAT_H[$k]} (${k#OPENFSD_})"
         done
         l=$NOTE NOTE=''
-        ui_menu "$(crumb "Server settings" "$name")" "$l" "$def" || return
+        ui_menu "$(crumb "$T_settings_title" "$name")" "$l" "$def" || return
         def=$REPLY_KEY
-        if [ "$g" = - ]; then ui_msg "${CAT_L[$def]}" "The Network screens and the setup set this one, so that the servers of a network fit together. If you know what you are doing: sudo openfsdctl set ${def#OPENFSD_}=VALUE" warn; continue; fi
+        if [ "$g" = - ]; then ui_msg "${CAT_L[$def]}" "$(tf T_settings_not_here "${def#OPENFSD_}")" warn; continue; fi
         scr_config_edit "$def"
     done
 }
@@ -9664,14 +9922,14 @@ cfg_ask() {
     onoff | 01 | enum:*)
         menu_reset
         case $t in onoff) opts=(on off) ;; 01) opts=(1 0) ;; *) IFS=, read -ra opts <<<"${t#enum:}" ;; esac
-        for o in "${opts[@]}"; do set_ "$k" "$o" 1; menu_add "$o" "$R" "" "$C_D$([ "$o" != "$def" ] || echo default)$C_0"; done
+        for o in "${opts[@]}"; do set_ "$k" "$o" 1; menu_add "$o" "$R" "" "$C_D$([ "$o" != "$def" ] || echo "$T_settings_default_mark")$C_0"; done
         [ $set = 1 ] && [ -n "$cur" ] || cur=$def
         ui_menu "$title" "${CAT_H[$k]}$say" "$cur" || return 1
         NEW=$REPLY_KEY
         [ "$NEW" != "$cur" ] || [ "$set" = 2 ] || return 1
         ;;
     *)
-        ui_input "$title" "${CAT_H[$k]}"$'\n'"Default: ${def:-not set}. Leave it empty for the default.$say" "$cur" "$([ "$t" = secret ] && echo secret)" v_cfg || return 1
+        ui_input "$title" "${CAT_H[$k]}"$'\n'"$([ -n "$def" ] && tf T_settings_default_is "$def" || echo "$T_settings_default_none")$say" "$cur" "$([ "$t" = secret ] && echo secret)" v_cfg || return 1
         NEW=$REPLY
         [ "$NEW" != "$cur" ] || [ "$set" = 2 ] || return 1
         ;;
@@ -9682,23 +9940,24 @@ scr_config_edit() { # KEY
     local k=$1 t cur title set=1 new say
     cat_load
     t=${CAT_T[$k]}
-    title=$(crumb "Server settings" "${CAT_L[$k]}")
+    title=$(crumb "$T_settings_title" "${CAT_L[$k]}")
     cur=$(env_get "$k") || set=0
-    say=" Enter saves it and restarts the server$(online_look && [ "$ON_ALL" -gt "$ON_DEMO" ] && echo " ($((ON_ALL - ON_DEMO)) people online; with the openfsd client they are back within seconds)")."
+    say=" $T_settings_enter"
+    if online_look && [ "$ON_ALL" -gt "$ON_DEMO" ]; then say=" $(tn T_settings_enter_online $((ON_ALL - ON_DEMO)) $((ON_ALL - ON_DEMO)))"; fi
     cfg_ask "$title" "$k" "$cur" $set "$say" || return
     new=$NEW
     set_ "$k" "$new" 1
-    say="${CAT_L[$k]} is now $R."
-    [ "$t" != secret ] || [ -z "$new" ] || say="${CAT_L[$k]}: the new value is saved."
-    case $k in OPENFSD_V2_LISTEN | OPENFSD_HTTP_ADDR) say+=" If this machine has a firewall: sudo openfsdctl firewall opens the port there. Your router or hoster may need to know too." ;;
-    OPENFSD_V2_PUBLIC_HOST) say+=" The join link has changed with it: give people the new one." ;; esac
+    say="$(tf T_settings_now "${CAT_L[$k]}" "$R")"
+    [ "$t" != secret ] || [ -z "$new" ] || say="$(tf T_settings_now_secret "${CAT_L[$k]}")"
+    case $k in OPENFSD_V2_LISTEN | OPENFSD_HTTP_ADDR) say+=" $T_settings_now_port" ;;
+    OPENFSD_V2_PUBLIC_HOST) say+=" $T_settings_now_address" ;; esac
     local -a how=(cmd_set "$k=$new")
     [ -n "$new" ] || how=(cmd_unset "$k")
     case $k in OPENFSD_VOICE | OPENFSD_TERRAIN) SAY=$say say=terrain_said how=(terrain_with "${how[@]}") ;; esac
-    scr_do "Change: ${CAT_L[$k]}" "$say" "${how[@]}"
+    scr_do "$(tf T_settings_change "${CAT_L[$k]}")" "$say" "${how[@]}"
 }
 # the validator for the setting being edited (CFG_KEY)
-v_cfg() { local w; w=$(validate "$CFG_KEY" "$1") || { echo "Expected: $w"; return 1; }; }
+v_cfg() { local w; w=$(validate "$CFG_KEY" "$1") || { tf T_settings_expected "$w"; return 1; }; }
 
 # hist_load: every change of the settings, newest first. Each file in the history is what was there before a change, so a
 # change is the difference to the next file. HI_AT time, HI_FILE the file, HI_N how many, and for each change
@@ -9731,25 +9990,25 @@ hist_words() { # KEY OLD NEW -> R
     if [ "${2:0:1}" = $'\x1d' ]; then set_ "$1" "" 0; else set_ "$1" "$2" 1; fi
     o=$R
     if [ "${3:0:1}" = $'\x1d' ]; then set_ "$1" "" 0; else set_ "$1" "$3" 1; fi
-    if [ "$o" = "$R" ]; then R="${CAT_L[$1]:-$1}: another value, $R"; else R="${CAT_L[$1]:-$1}: from $o to $R"; fi
+    if [ "$o" = "$R" ]; then tf_ T_changes_hidden "${CAT_L[$1]:-$1}" "$R"; else tf_ T_changes_change "${CAT_L[$1]:-$1}" "$o" "$R"; fi
 }
 scr_config_history() {
     local c n t def='' title k v later
     local -a pairs keys
-    title=$(crumb "Server settings" "What was changed")
+    title=$(crumb "$T_settings_title" "$T_changes_title")
     cat_load
     while :; do
-        busy "Looking through the changes$G_ELL"
+        busy "$T_changes_busy$G_ELL"
         hist_load
-        [ ${#HI_N[@]} -gt 0 ] || { ui_msg "$title" "Nothing has been changed yet."; return; }
+        [ ${#HI_N[@]} -gt 0 ] || { ui_msg "$title" "$T_changes_none"; return; }
         menu_reset
         for c in "${!HI_N[@]}"; do
             hist_words "${HI_K[$c.0]}" "${HI_OLD[$c.0]}" "${HI_NEW[$c.0]}"
-            [ "${HI_N[c]}" = 1 ] || R+=", and $((HI_N[c] - 1)) more"
+            [ "${HI_N[c]}" = 1 ] || tn_ T_changes_more $((HI_N[c] - 1)) "$R" $((HI_N[c] - 1))
             row_ 14 "$(when "${HI_AT[c]}")" 0 "$R"
             menu_add "${HI_FILE[c]}" "$R"
         done
-        ui_menu "$title" "$NOTE"'Newest first. Choose a change to see all of it, or to undo it.' "$def" || return
+        ui_menu "$title" "$NOTE$T_changes_about" "$def" || return
         NOTE='' def=$REPLY_KEY
         for c in "${!HI_N[@]}"; do [ "${HI_FILE[c]}" != "$def" ] || break; done
         t='' pairs=() keys=() later=''
@@ -9763,16 +10022,16 @@ scr_config_history() {
         done
         menu_reset
         if hist_managed 0 "$c"; then # only the Network screens know what else belongs to it
-            t+=$'\n'"This, or a change after it, was made for the network (roles, groups). Such changes are undone in Network, not here."
+            t+=$'\n'"$T_changes_managed"
         else
-            menu_add undo "Undo this change" "Only what is shown here; what was changed after it stays.$([ -z "$later" ] || echo " It was changed again since then; that is undone with it.")"
-            [ "$c" = 0 ] || menu_add all "Put everything back as it was before $(when "${HI_AT[c]}")" "This change and the $c after it are undone."
+            menu_add undo "$T_changes_undo" "$T_changes_undo_help$([ -z "$later" ] || echo " $T_changes_undo_again")"
+            [ "$c" = 0 ] || menu_add all "$(tf T_changes_restore "$(when "${HI_AT[c]}")")" "$(tn T_changes_restore_help "$c" "$c")"
         fi
-        menu_add back "Back"
+        menu_add back "$T_screen_back"
         ui_menu "$(crumb "$title" "$(when "${HI_AT[c]}")")" "$t" || continue
         case $REPLY_KEY in
-        undo) scr_do "Undo the change" "Undone. The server runs with the setting it had before." sh_undo "${#keys[@]}" "${keys[@]}" "${pairs[@]}" ;;
-        all) scr_do "Put the settings back" "The settings are as they were before $(when "${HI_AT[c]}"). What was there until now is in this list too." sh_restore_env "$def" ;;
+        undo) scr_do "$T_changes_undoing" "$T_changes_undone" sh_undo "${#keys[@]}" "${keys[@]}" "${pairs[@]}" ;;
+        all) scr_do "$T_changes_restoring" "$(tf T_changes_restored "$(when "${HI_AT[c]}")")" sh_restore_env "$def" ;;
         esac
     done
 }
@@ -9795,7 +10054,7 @@ sh_restore_env() { cluster_let_go && cfg_begin "$1" || return 1; root_fn put_fil
 # ---- backups ---------------------------------------------------------------------------
 
 free_mb() { df -Pm "$DATA" 2>/dev/null | awk 'NR==2{print $4}'; }
-mb_() { if [ "$1" -lt 1024 ]; then R="$1 MB"; else R="$(($1 / 1024)).$(($1 % 1024 * 10 / 1024)) GB"; fi; } # MB -> R
+mb_() { if [ "$1" -lt 1024 ]; then tf_ T_screen_mb "$1"; else tf_ T_screen_gb $(($1 / 1024)) $(($1 % 1024 * 10 / 1024)); fi; } # MB -> R
 dur_s() { # 90s, 30m, 6h, 1d -> seconds; 0: off
     case $1 in off | 0 | "") echo 0 ;; *s) echo "${1%s}" ;; *m) echo $((${1%m} * 60)) ;; *h) echo $((${1%h} * 3600)) ;; *d) echo $((${1%d} * 86400)) ;; *) echo "$1" ;; esac
 }
@@ -9807,23 +10066,23 @@ backup_age() {
     case $(node_role) in edge | relay) return 0 ;; esac
     IFS=$'\t' read -r BK_AT _ < <(backup_list)
     every=$(dur_s "$(env_or OPENFSD_BACKUP_INTERVAL 6h)")
-    if [ -z "$BK_AT" ]; then BK_DUE=1 BK_WHY="There is no backup yet"; return 0; fi
+    if [ -z "$BK_AT" ]; then BK_DUE=1 BK_WHY="$T_backups_none"; return 0; fi
     t=$(($(now) - BK_AT))
     if [ "$every" = 0 ]; then every=604800; fi # by hand only: once a week is not too much
-    [ $t -le $((every * 2 + 600)) ] || BK_DUE=1 BK_WHY="The newest backup is $(span $t) old"
+    [ $t -le $((every * 2 + 600)) ] || BK_DUE=1 BK_WHY="$(tf T_backups_old "$(span $t)")"
 }
 scr_backups() {
     local t s f w wn def=now free head every keep
-    at_core Backups || return 0
-    db_sqlite_path >/dev/null || { ui_msg "Backups" "This server's database is PostgreSQL: back it up with its own tools (pg_dump)." warn; return 0; }
+    at_core "$T_backups_title" || return 0
+    db_sqlite_path >/dev/null || { ui_msg "$T_backups_title" "$T_backups_postgres" warn; return 0; }
     while :; do
         every=$(env_or OPENFSD_BACKUP_INTERVAL 6h) keep=$(env_or OPENFSD_BACKUP_KEEP 12)
         backup_age
         menu_reset
-        menu_add now "Back up now"
-        menu_add plan "How often, and how many are kept" "Restarts the server when you change it." "$C_D$([ "$(dur_s "$every")" = 0 ] && echo "only by hand" || echo "every $every, $keep kept")$C_0"
+        menu_add now "$T_backups_make"
+        menu_add plan "$T_backups_plan" "$T_backups_plan_help" "$C_D$([ "$(dur_s "$every")" = 0 ] && echo "$T_backups_plan_none" || tf T_backups_plan_now "$every" "$keep")$C_0"
         wn=$((W - 6 - 14 - 10 - 9))
-        row_ 13 "MADE" 9 "" $((wn - 1)) "KIND" 0 SIZE; head=$R
+        row_ 13 "$T_backups_col_made" 9 "" $((wn - 1)) "$T_backups_col_kind" 0 "$T_backups_col_size"; head=$R
         M_FIT="return" # the columns are made for this width
         [ -z "$BK_AT" ] || menu_sep "   $head"
         while IFS=$'\t' read -r t s f w; do
@@ -9832,49 +10091,49 @@ scr_backups() {
             menu_add "f:$f" "$R"
         done < <(backup_list)
         free=$(free_mb); mb_ "${free:-0}"
-        t="Copies of the accounts, passwords, flight plans, the server's name and welcome message. $R are free on the disk. Keep a copy on another computer too."
+        t="$(tf T_backups_about "$R")"
         [ $BK_DUE = 0 ] || t="$C_WARN$G_WARN $BK_WHY.$C_0"$'\n'"$t"
         t=$NOTE$t NOTE=''
-        ui_menu "Backups" "$t" "$def" || return
+        ui_menu "$T_backups_title" "$t" "$def" || return
         def=$REPLY_KEY
         case $def in
-        now) scr_do "Back up now" said_backup cmd_backup ;;
+        now) scr_do "$T_backups_make" said_backup cmd_backup ;;
         plan) scr_config_group Backups ;;
         f:*) scr_backup "${def#f:}" || true ;;
         esac
     done
 }
-said_backup() { local f; f=$(sed -n 's/.* backup: //p' "$RUN_LOG" | tail -n1); size_ "$(as_root stat -c %s "$f" 2>/dev/null || echo 0)"; echo "Saved as $(basename "$f") ($R). It is on this machine; choose it to copy it to your computer."; }
+said_backup() { local f; f=$(sed -n 's/.* backup: //p' "$RUN_LOG" | tail -n1); size_ "$(as_root stat -c %s "$f" 2>/dev/null || echo 0)"; tf T_backups_made "$(basename "$f")" "$R"; }
 scr_backup() { # FILE
     local f=$1 t s p w title made n
     while IFS=$'\t' read -r t s p w; do [ "$p" != "$f" ] || break; done < <(backup_list)
     [ "$p" = "$f" ] || return 0
     made=$(when "$t"); size_ "$s"
-    title=$(crumb Backups "$made")
+    title=$(crumb "$T_backups_title" "$made")
     menu_reset
-    menu_add restore "Go back to this backup$G_ELL" "Asks first."
-    menu_add computer "Copy it to your computer" "Shows the command for it."
-    menu_add folder "Copy it to a folder on this machine" "A USB disk, or a network drive."
-    menu_add delete "Delete it"
-    ui_menu "$title" "From $made ($(span $(($(now) - t))) ago), $w, $R."$'\n'"$C_D$f$C_0" || return 0
+    menu_add restore "$T_backups_restore$G_ELL" "$T_backups_restore_help"
+    menu_add computer "$T_backups_computer" "$T_backups_computer_help"
+    menu_add folder "$T_backups_folder" "$T_backups_folder_help"
+    menu_add delete "$T_backups_delete"
+    ui_menu "$title" "$(tf T_backups_from "$made" "$(span $(($(now) - t)))" "$w" "$R")"$'\n'"$C_D$f$C_0" || return 0
     case $REPLY_KEY in
     restore)
-        in_cluster && { ui_msg "$title" "This server is a member of a group: its data comes back by making a new group from the backup (docs/runbook.md)." warn; return 0; }
-        n='' && online_look && [ "$ON_ALL" -gt "$ON_DEMO" ] && n=" $((ON_ALL - ON_DEMO)) people are online and are disconnected."
-        ui_confirm "Go back to $made?" "Everything that changed since then is lost: accounts that were created, new passwords and ratings, flight plans, the server's name and welcome message.$n"$'\n\n'"The data as it is now is kept as a backup first, and if the server does not run with the old data, it is put back by itself." no "Go back to $made" "Cancel" || return 0
-        scr_do "Go back to $made" "The server runs with the data of $made. The data from before is in Backups, as \"before a restore\"." cmd_restore "$f"
+        in_cluster && { ui_msg "$title" "$T_backups_group" warn; return 0; }
+        n='' && online_look && [ "$ON_ALL" -gt "$ON_DEMO" ] && n=" $(tn T_backups_restore_online $((ON_ALL - ON_DEMO)) $((ON_ALL - ON_DEMO)))"
+        ui_confirm "$(tf T_backups_restore_title "$made")" "$T_backups_restore_text$n"$'\n\n'"$T_backups_restore_safe" no "$(tf T_backups_restoring "$made")" "$T_screen_cancel" || return 0
+        scr_do "$(tf T_backups_restoring "$made")" "$(tf T_backups_restored "$made")" cmd_restore "$f"
         ;;
     computer) backup_to_computer "$f" ;;
     folder)
-        ui_input "$title" "The folder it goes to. It has to be there already." "" "" v_dir || return 0
+        ui_input "$title" "$T_backups_folder_text" "" "" v_dir || return 0
         s=${REPLY%/}/$(basename "$f")
-        backup_place "$s" || { ui_msg "Not copied" "${BK_NOT^}." err; return 0; }
-        if as_root test -e "$s" && ! ui_confirm "Replace it?" "There is a file $s already." no "Replace it" "Cancel"; then return 0; fi
-        scr_do "Copy the backup" "It is there: $s" root_fn backup_copy "$f" "$s"
+        backup_place "$s" || { ui_msg "$T_backups_not_copied" "${BK_NOT^}." err; return 0; }
+        if as_root test -e "$s" && ! ui_confirm "$T_backups_replace_title" "$(tf T_backups_replace_text "$s")" no "$T_backups_replace_button" "$T_screen_cancel"; then return 0; fi
+        scr_do "$T_backups_copying" "$(tf T_backups_copied "$s")" root_fn backup_copy "$f" "$s"
         ;;
     delete)
-        ui_confirm "Delete the backup of $made?" "$(basename "$f"), $w. It cannot be brought back." no "Delete" "Keep" || return 0
-        if as_root rm -f "$f" "$f-wal" "$f-shm"; then say_ok "The backup of $made is deleted."; else ui_msg "Not deleted" "The file could not be removed: $f" err; fi
+        ui_confirm "$(tf T_backups_delete_title "$made")" "$(tf T_backups_delete_text "$(basename "$f")" "$w")" no "$T_backups_delete_button" "$T_backups_delete_keep" || return 0
+        if as_root rm -f "$f" "$f-wal" "$f-shm"; then say_ok "$(tf T_backups_deleted "$made")"; else ui_msg "$T_backups_not_deleted" "$(tf T_backups_not_deleted_text "$f")" err; fi
         ;;
     esac
 }
@@ -9884,7 +10143,7 @@ backup_copy() {
     rm -f "$2.new.$$" "$2.new.$$.tmp"
     return 1
 }
-v_dir() { case $1 in /*) as_root test -d "$1" || { echo "There is no folder $1."; return 1; } ;; *) echo "The whole path of a folder, such as /mnt/usb."; return 1 ;; esac; }
+v_dir() { case $1 in /*) as_root test -d "$1" || { tf T_backups_no_folder "$1"; return 1; } ;; *) echo "$T_backups_folder_wrong"; return 1 ;; esac; }
 backup_to_computer() { # FILE: a command to run over there. Only root can read our folder, so somebody else gets a copy at home
     local f=$1 u=${SUDO_USER:-root} home host key t made=0
     host=$(env_or OPENFSD_V2_PUBLIC_HOST "$(primary_ip)")
@@ -9894,15 +10153,15 @@ backup_to_computer() { # FILE: a command to run over there. Only root can read o
         [ -d "${home:-/nonexistent}" ] || { u=root home=''; }
     fi
     if [ "$u" != root ]; then
-        ui_confirm "Copy it to your computer" "Only root can read the backups. A copy goes to $home, for $u alone, and you fetch it from there." yes "Make the copy" "Cancel" || return 0
-        root_fn backup_copy "$f" "$home/$(basename "$f")" "$u" || { ui_msg "Not copied" "$home could not be written to." err; return 0; }
+        ui_confirm "$T_backups_computer" "$(tf T_backups_home_text "$home" "$u")" yes "$T_backups_home_button" "$T_screen_cancel" || return 0
+        root_fn backup_copy "$f" "$home/$(basename "$f")" "$u" || { ui_msg "$T_backups_not_copied" "$(tf T_backups_home_failed "$home")" err; return 0; }
         f=$home/$(basename "$f") made=1
     elif as_root test -s "$f-wal"; then # its last changes are in a file of their own: one command fetches one file
         t=$DATA/backups/whole-$(basename "$f").db
-        root_fn backup_copy "$f" "$t" || { ui_msg "Not copied" "There is no room for a copy in $DATA/backups." err; return 0; }
+        root_fn backup_copy "$f" "$t" || { ui_msg "$T_backups_not_copied" "$(tf T_backups_no_room "$DATA/backups")" err; return 0; }
         f=$t made=1
     fi
-    ui_msg "Copy it to your computer" "Run this on your computer, in a terminal (Windows, macOS and Linux have scp):"$'\n\n'"scp $u@$host:$f ."$'\n\n'"It holds everybody's password (scrambled) and email address, so keep it safe.$([ $made = 0 ] || echo " Then delete the copy here: rm $f")"$'\n\n'"For a whole new machine you also need the server's key, or the join link changes: $key" ok keep
+    ui_msg "$T_backups_computer" "$T_backups_scp"$'\n\n'"scp $u@$host:$f ."$'\n\n'"$T_backups_scp_safe$([ $made = 0 ] || echo " $(tf T_backups_scp_delete "rm $f")")"$'\n\n'"$(tf T_backups_scp_key "$key")" ok keep
 }
 
 # ---- logs ---------------------------------------------------------------------------------
@@ -9911,7 +10170,7 @@ backup_to_computer() { # FILE: a command to run over there. Only root can read o
 # that the message is what is seen.
 # The server says the first administrator's password once, in its log. The screens show logs to whoever looks on, and
 # "p" prints them to be passed on, so there it is hidden; "openfsdctl logs" has it, for root.
-log_hide() { sed 's/\(created administrator: CID [0-9]*, password \)[^ ]*/\1(hidden)/'; }
+log_hide() { sed "s/\\(created administrator: CID [0-9]*, password \\)[^ ]*/\\1$(sed 's/[&/\]/\\&/g' <<<"$T_screen_hidden")/"; }
 scr_logs_build() {
     local f n=2000 k
     f=$(env_or OPENFSD_LOG_FILE "")
@@ -9934,14 +10193,14 @@ scr_logs_build() {
                 a[++n] = s
             }
             END { for (i = (n > max ? n - max + 1 : 1); i <= n; i++) if (i > 1 || a[i] != "") print a[i] }')
-    [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("$([ "${LOG_ONLY:-0}" = 1 ] && echo "No warnings and no errors." || echo "Nothing yet.")")
+    [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("$([ "${LOG_ONLY:-0}" = 1 ] && echo "$T_logs_no_errors" || echo "$T_logs_nothing")")
     if [ -n "${LOG_NODE:-}" ]; then
         k=$(cat "$RUN/logs.$LOG_NODE.why" 2>/dev/null)
-        VIEW_LINES=("${k:+$C_WARN$k What it said last:$C_0}" "${VIEW_LINES[@]}")
+        VIEW_LINES=("${k:+$C_WARN$k $T_logs_last$C_0}" "${VIEW_LINES[@]}")
         [ -n "$k" ] || VIEW_LINES=("${VIEW_LINES[@]:1}")
         return
     fi
-    VIEW_LINES=("${C_D}The newest lines. All of them: sudo openfsdctl logs -n 100000$C_0" "${VIEW_LINES[@]}")
+    VIEW_LINES=("$C_D$(tf T_logs_newest "sudo openfsdctl logs -n 100000")$C_0" "${VIEW_LINES[@]}")
 }
 # shellcheck disable=SC2034 # title, VIEW_HINT: ui_view's
 logs_key() { # e: everything, or warnings and errors only
@@ -9952,13 +10211,13 @@ logs_key() { # e: everything, or warnings and errors only
     scr_logs_build
 }
 logs_title() {
-    local t=${LOG_NODE:+$(crumb Network "$LOG_NODE" "")}Logs
-    if [ "${LOG_ONLY:-0}" = 1 ]; then R=$(crumb "$t" "warnings and errors") VIEW_HINT="e everything"; else R=$t VIEW_HINT="e errors only"; fi
+    local t=${LOG_NODE:+$(crumb "$T_servers_title" "$LOG_NODE" "")}$T_logs_title
+    if [ "${LOG_ONLY:-0}" = 1 ]; then R=$(crumb "$t" "$T_logs_title_errors") VIEW_HINT="e $T_logs_everything"; else R=$t VIEW_HINT="e $T_logs_errors"; fi
 }
 scr_logs() { # [errors]
     LOG_ONLY=0
     [ "${1:-}" != errors ] || LOG_ONLY=1
-    busy "Reading the logs$G_ELL"
+    busy "$T_logs_busy$G_ELL"
     scr_logs_build
     logs_title
     VIEW_KEYFN=logs_key
@@ -9970,29 +10229,29 @@ scr_logs() { # [errors]
 
 scr_share() {
     local link web p old
-    need_server "Join link" || return 0
-    busy "Looking up the link$G_ELL"
+    need_server "$T_join_title" || return 0
+    busy "$T_join_busy$G_ELL"
     link=$(join_link)
     web=$(web_addr)
     old=$(fsd_public_ports | paste -sd, -)
-    VIEW_LINES=("${C_B}Join link$C_0" "${link:-The server has none: its client port is off (Server settings, Network).}" "")
-    VIEW_LINES+=("Pilots and controllers paste it into the openfsd client.${web:+ Or they open the website and click \"Join this network\".} Everybody also needs an account (Users)." "")
-    if [ -n "$web" ]; then VIEW_LINES+=("${C_B}Website$C_0" "$web" ""); else VIEW_LINES+=("${C_B}Website$C_0" "Only this machine can open it (Server settings, Network, Website address and port)." ""); fi
-    VIEW_LINES+=("${C_B}Ports that have to be open$C_0, in this machine's firewall and in your router or at your hoster:")
+    VIEW_LINES=("$C_B$T_join_title$C_0" "${link:-$T_join_none}" "")
+    VIEW_LINES+=("$([ -n "$web" ] && echo "$T_join_about_web" || echo "$T_join_about")" "")
+    if [ -n "$web" ]; then VIEW_LINES+=("$C_B$T_join_website$C_0" "$web" ""); else VIEW_LINES+=("$C_B$T_join_website$C_0" "$T_join_website_local" ""); fi
+    VIEW_LINES+=("$(tf T_join_ports "$C_B" "$C_0")")
     for p in $(fw_ports); do
         case $p in
-        */udp) VIEW_LINES+=("  ${p%/*} UDP   the openfsd client") ;;
-        *) if [[ ,$old, == *,"${p%/*}",* ]]; then VIEW_LINES+=("  ${p%/*} TCP   classic clients (officially unsupported, unencrypted)"); else VIEW_LINES+=("  ${p%/*} TCP   the website"); fi ;;
+        */udp) VIEW_LINES+=("  ${p%/*} UDP   $T_join_port_client") ;;
+        *) if [[ ,$old, == *,"${p%/*}",* ]]; then VIEW_LINES+=("  ${p%/*} TCP   $T_join_port_old"); else VIEW_LINES+=("  ${p%/*} TCP   $T_join_port_website"); fi ;;
         esac
     done
-    [ -z "$old" ] || VIEW_LINES+=("" "Port $old for classic clients is officially unsupported and may go away in any release. Move people to the openfsd client, then close it: Home shows how many still use it.")
-    ui_view "Join link"
+    [ -z "$old" ] || VIEW_LINES+=("" "$(tf T_join_old_port_move "$old")")
+    ui_view "$T_join_title"
 }
 
 # ---- network (fleet) -----------------------------------------------------------------
 
-v_ssh() { [[ $1 =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9._-]*)(:[0-9]{1,5})?$ ]] || { echo "USER@HOST or USER@HOST:PORT, such as root@203.0.113.5"; return 1; }; }
-v_caddr() { is_listen "$1" && is_ip4 "${1%:*}" || { echo "a numeric address and port, such as 10.0.0.5:$CLUSTER_PORT"; return 1; }; }
+v_ssh() { [[ $1 =~ ^([A-Za-z0-9_][A-Za-z0-9_.-]*@)?(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9][A-Za-z0-9._-]*)(:[0-9]{1,5})?$ ]] || { echo "$T_target_ssh_wrong"; return 1; }; }
+v_caddr() { is_listen "$1" && is_ip4 "${1%:*}" || { tf T_target_caddr_wrong "$CLUSTER_PORT"; return 1; }; }
 
 # ---- the network -------------------------------------------------------------------------
 #
@@ -10017,7 +10276,7 @@ ui_wait() {
     pid=$!
     while kill -0 $pid 2>/dev/null; do
         t=$((SECONDS - t0)) i=$((i + 1))
-        UI_BODY=("" "  $C_ACC${G_SPIN[i % ${#G_SPIN[@]}]}$C_0 $text$G_ELL  $C_D$([ $t -lt 3 ] || echo "$t s")$C_0") UI_HINT="esc give up"
+        UI_BODY=("" "  $C_ACC${G_SPIN[i % ${#G_SPIN[@]}]}$C_0 $text$G_ELL  $C_D$([ $t -lt 3 ] || tf T_screen_seconds "$t")$C_0") UI_HINT="esc $T_screen_give_up"
         ui_draw
         if ui_key 0.12 && [ "$KEY" = esc ]; then
             kill $pid 2>/dev/null
@@ -10032,19 +10291,19 @@ net_do() {
     shift
     run_dir new # nothing in it from the operation before
     S_SAID='' ROLL_SAID=''
-    if S_QUIET=1 "$@"; then ui_msg "$title" "${ROLL_SAID:-Done.}" ok; return 0; fi
+    if S_QUIET=1 "$@"; then ui_msg "$title" "${ROLL_SAID:-$T_screen_done}" ok; return 0; fi
     if [ -n "$ROLL_SAID" ]; then ui_msg "$title" "$ROLL_SAID" warn; return 0; fi # done, but for those that do not answer
     said=${S_SAID:-$(tail -n 1 "$RUN_LOG" | cut -d' ' -f2-)}
     [ ! -s "$RUN/now" ] || said+=$'\n\n'$(cat "$RUN/now")
     while :; do
         menu_reset
-        menu_add ok "Back"
-        menu_add log "Show what it did, line by line"
-        ui_menu "$C_ERR$G_NO $title: this did not work$C_0" "$said" ok || return 1
+        menu_add ok "$T_screen_back"
+        menu_add log "$T_screen_show_log"
+        ui_menu "$C_ERR$G_NO $(tf T_screen_failed_title "$title")$C_0" "$said" ok || return 1
         [ "$REPLY_KEY" = log ] || return 1
         mapfile -t VIEW_LINES < <(tail -n 400 "$RUN_LOG")
-        VIEW_LINES+=("" "All of it: $RUN_LOG")
-        ui_view "What it did" "" "" end
+        VIEW_LINES+=("" "$(tf T_screen_log_all "$RUN_LOG")")
+        ui_view "$T_screen_log_title" "" "" end
     done
 }
 # The newest list first: a change to an old one would be lost. Two that are different: the user says which one counts.
@@ -10054,15 +10313,15 @@ net_newest() { # TITLE
 }
 scr_sync_clash() { # TITLE
     local a=${SYNC_CLASH[0]} b=${SYNC_CLASH[1]}
-    busy "Comparing the two lists$G_ELL"
+    busy "$T_servers_clash_busy$G_ELL"
     local text
-    text="$([ "$a" = here ] && echo "This machine" || echo "$a") and $b have different lists of the servers: two people changed it at the same time."$'\n\n'"$(fleet_differences "$a" "$b" | head -n 8)"
+    text="$([ "$a" = here ] && tf T_servers_clash_here "$b" || tf T_servers_clash "$a" "$b")"$'\n\n'"$(fleet_differences "$a" "$b" | head -n 8)"
     menu_reset
-    menu_add "$a" "Use the list of $([ "$a" = here ] && echo "this machine" || echo "$a")"
-    menu_add "$b" "Use the list of $b"
-    menu_add '' "Decide later"
-    ui_menu "$1" "$text"$'\n\n'"Which one is right? It is copied to every server." "" && [ -n "$REPLY_KEY" ] || return 1
-    net_do "Sync the servers" fleet_sync "$REPLY_KEY"
+    menu_add "$a" "$([ "$a" = here ] && echo "$T_servers_clash_use_here" || tf T_servers_clash_use "$a")"
+    menu_add "$b" "$(tf T_servers_clash_use "$b")"
+    menu_add '' "$T_servers_clash_later"
+    ui_menu "$1" "$text"$'\n\n'"$T_servers_clash_which" "" && [ -n "$REPLY_KEY" ] || return 1
+    net_do "$T_servers_sync" fleet_sync "$REPLY_KEY"
 }
 
 role_words() { # NAME: its part, in a word or two
@@ -10070,25 +10329,33 @@ role_words() { # NAME: its part, in a word or two
     role=$(fleet_field "$1" 3) crole=$(fleet_field "$1" 8)
     case $role in
     all | core)
-        if [ "$crole" = spare ]; then role="spare"; else role="core"; fi
-        [ -z "$(fleet_field "$1" 7)" ] || [ "$(fleet_fact "$1" cluster_leader)" != "$(fleet_field "$1" 7)" ] || [ "$(fleet_fact "$1" unreachable)" = 1 ] || role+=", leads"
+        if [ "$crole" = spare ]; then role=spare; else role=core; fi
+        [ -z "$(fleet_field "$1" 7)" ] || [ "$(fleet_fact "$1" cluster_leader)" != "$(fleet_field "$1" 7)" ] || [ "$(fleet_fact "$1" unreachable)" = 1 ] || role+=_leads
         ;;
     esac
-    printf '%s' "$role"
+    role_word_ "$role"
+    printf '%s' "$R"
+}
+role_word_() { # PART -> R
+    case $1 in
+    edge) R=$T_roles_edge ;; relay) R=$T_roles_relay ;; witness) R=$T_roles_witness ;; voter) R=$T_roles_voter ;;
+    core) R=$T_roles_core ;; core_leads) R=$T_roles_core_leads ;; spare) R=$T_roles_spare ;; spare_leads) R=$T_roles_spare_leads ;;
+    *) R=$1 ;;
+    esac
 }
 role_about() { # edge|relay|voter|witness|spare|core|all: what it is for
     case $1 in
-    edge) echo "Takes clients, for more room or closer to people. Accounts and logins stay on the core." ;;
-    relay) echo "Passes traffic on between regions that are far apart. It takes no clients." ;;
-    voter) echo "Another full server of the core: it has all the accounts, takes clients, and takes over when another one fails." ;;
-    witness) echo "Only votes on which core server leads. It takes no clients, and a very small machine is enough." ;;
-    spare) echo "Has all the accounts, and takes the place of a core server that stays off." ;;
-    core) echo "Has the accounts and logins of the network. It takes no clients itself." ;;
-    all) echo "Has the accounts and logins of the network, and takes clients." ;;
+    edge) echo "$T_roles_edge_about" ;;
+    relay) echo "$T_roles_relay_about" ;;
+    voter) echo "$T_roles_voter_about" ;;
+    witness) echo "$T_roles_witness_about" ;;
+    spare) echo "$T_roles_spare_about" ;;
+    core) echo "$T_roles_core_about" ;;
+    all) echo "$T_roles_all_about" ;;
     esac
 }
 net_items() {
-    local n wn=8 t d v newest='' dot count clients='' off=''
+    local n wn=8 t d v newest='' dot count clients='' off='' about region
     count=$(fleet_count)
     for n in $(fleet_names); do
         [ ${#n} -le $wn ] || wn=${#n}
@@ -10098,7 +10365,7 @@ net_items() {
     [ $wn -le 20 ] || wn=20
     [ "${W:-80}" -ge 66 ] || [ $wn -le 14 ] || wn=14
     menu_reset
-    if [ "${W:-80}" -lt 54 ]; then row_ $((wn + 2)) SERVER 0 STATUS; else row_ $((wn + 2)) SERVER 13 ROLE 9 CLIENTS 0 STATUS; fi
+    if [ "${W:-80}" -lt 54 ]; then row_ $((wn + 2)) "$T_servers_col_server" 0 "$T_servers_col_status"; else row_ $((wn + 2)) "$T_servers_col_server" 13 "$T_servers_col_role" 9 "$T_servers_col_clients" 0 "$T_servers_col_status"; fi
     M_HEADER=$R
     for n in $(fleet_names); do
         fleet_state "$n"
@@ -10107,40 +10374,51 @@ net_items() {
         v=$(fleet_fact "$n" version)
         d=''
         [ -z "$NS_WHY" ] || d="${NS_WHY%.}. "
-        if [ "$(fleet_fact "$n" unreachable)" = 1 ]; then d+=$([ -n "$(fleet_fact "$n" fix)" ] && echo "Enter shows what to do." || echo "Enter: ask it again, change its address, or take it out."); else d+="$(fleet_field "$n" 2)$([ -z "$(fleet_field "$n" 6)" ] || echo ", region $(fleet_field "$n" 6)"). $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) fleet_field "$n" 3 ;; esac)")"; fi
+        if [ "$(fleet_fact "$n" unreachable)" = 1 ]; then d+=$([ -n "$(fleet_fact "$n" fix)" ] && echo "$T_servers_off_fix" || echo "$T_servers_off")
+        else
+            about=$(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) fleet_field "$n" 3 ;; esac)") region=$(fleet_field "$n" 6)
+            if [ -n "$region" ]; then tf_ T_servers_where_region "$(fleet_field "$n" 2)" "$region" "$about"; else tf_ T_servers_where "$(fleet_field "$n" 2)" "$about"; fi
+            d+=$R
+        fi
         if [ "${W:-80}" -lt 54 ]; then row_ $((wn + 2)) "$n" 0 "$dot$G_DOT $NS_WORD$C_0"
         else row_ $((wn + 2)) "$n" 13 "$(role_words "$n")" 9 "${NS_CLIENTS:--}" 0 "$dot$G_DOT $NS_WORD$C_0"; fi
-        if [ -z "$v" ] || [ "$v" = "$newest" ]; then v=''; else d="openfsd $v, others run $newest. $d"; fi
+        if [ -z "$v" ] || [ "$v" = "$newest" ]; then v=''; else d="$(tf T_servers_behind "$v" "$newest") $d"; fi
         [ "${W:-80}" -ge 70 ] || v=''
         menu_add "n:$n" "$R" "$d" "${v:+$C_WARN$v$C_0}"
     done
-    t="$count server$([ "$count" = 1 ] || echo s)"
-    [ -z "$clients" ] || t+=", $clients client$([ "$clients" = 1 ] || echo s) online"
-    [ -z "$newest" ] || t+=", openfsd $newest"
-    [ -z "$off" ] || t+=". Not well: ${off#, }"
-    if [ "$count" -lt 2 ]; then M_INTRO="This server works alone so far. More servers give more room, or a network that goes on when a machine fails."
+    tn_ T_servers_servers "$count" "$count"; t=$R
+    [ -z "$clients" ] || tn_ T_servers_clients "$clients" "$clients"
+    case ${clients:+clients}${newest:+version} in
+    clients) tf_ T_servers_facts_clients "$t" "$R" ;;
+    version) tf_ T_servers_facts_version "$t" "$newest" ;;
+    clientsversion) tf_ T_servers_facts_both "$t" "$R" "$newest" ;;
+    *) tf_ T_servers_facts "$t" ;;
+    esac
+    t=$R
+    [ -z "$off" ] || { tf_ T_servers_not_well "${off#, }"; t+=" $R"; }
+    if [ "$count" -lt 2 ]; then M_INTRO="$T_servers_alone"
     else
         if [ "${ASK_OPEN:-0}" = 0 ]; then # while some have not answered: what was found the last time
             NET_WRONG=''
-            [ -z "$(fleet_clashes)" ] || NET_WRONG="Two servers have the same edge number: the core lets only one of them in. "
-            fleet_same_list || NET_WRONG+="The servers do not all have the newest list. "
-            [ -z "$(fleet_ghosts)" ] || NET_WRONG+="The core counts a server that is not in the list. "
+            [ -z "$(fleet_clashes)" ] || NET_WRONG="$T_servers_same_edge "
+            fleet_same_list || NET_WRONG+="$T_servers_old_list "
+            [ -z "$(fleet_ghosts)" ] || NET_WRONG+="$T_servers_ghost "
         fi
-        M_INTRO="$t.${NET_WRONG:+ $C_WARN${NET_WRONG}Choose \"Sync the servers\".$C_0}"
+        M_INTRO="$t${NET_WRONG:+ $C_WARN$NET_WRONG$(tf T_servers_wrong_sync "$T_servers_sync")$C_0}"
     fi
     for n in $(fleet_names); do
-        [ "$(fleet_fact "$n" cluster_cut)" != 1 ] || M_INTRO+=" ${C_WARN}Making the core redundant was cut short$([ "$count" -lt 2 ] || echo " on $n"): \"Make the core redundant\"$([ "$count" -lt 2 ] || echo " there") finishes it, or goes back.$C_0"
+        [ "$(fleet_fact "$n" cluster_cut)" != 1 ] || M_INTRO+=" $C_WARN$([ "$count" -lt 2 ] && tf T_servers_cut "$T_servers_group" || tf T_servers_cut_on "$n" "$T_servers_group")$C_0"
     done
     menu_sep ""
-    menu_add add "Add a server" "An edge or a relay$(fleet_has_cluster && echo ", or another member of the core"). openfsd is installed there over SSH; it takes about ten seconds."
-    fleet_has_cluster || menu_add group "Make the core redundant" "The accounts and logins on three servers in place of one, so that any of them can fail. It takes two more machines."
+    menu_add add "$T_add_title" "$(fleet_has_cluster && echo "$T_servers_add_help_core" || echo "$T_servers_add_help")"
+    fleet_has_cluster || menu_add group "$T_servers_group" "$T_servers_group_help"
     [ "$count" -gt 1 ] || return 0
-    menu_add update "Update every server" "One at a time, each healthy before the next."
-    menu_add restart "Restart every server" "One at a time, each healthy before the next."
-    menu_add setall "Change a setting everywhere" "Limits, peer to peer, weather and so on, with the same value on every server."
-    menu_add sync "Sync the servers" "The newest list for all of them, and what each missed while it was off." "${NET_WRONG:+${C_WARN}needed$C_0}"
+    menu_add update "$T_servers_update" "$T_servers_one_by_one"
+    menu_add restart "$T_servers_restart" "$T_servers_one_by_one"
+    menu_add setall "$T_servers_setall" "$T_servers_setall_help"
+    menu_add sync "$T_servers_sync" "$T_servers_sync_help" "${NET_WRONG:+$C_WARN$T_servers_needed$C_0}"
 }
-net_fit() { net_items; net_tick net; }
+net_fit() { net_items; [ -z "${NET_TOP:-}" ] || home_language; net_tick net; }
 net_fill() { net_poll || return 0; net_fit; }
 # While a core of one or two servers restarts there is nobody to log in with. NAME: only when it is part of the core.
 net_logins() { # [NAME]
@@ -10148,14 +10426,14 @@ net_logins() { # [NAME]
     [ -z "${1:-}" ] || case $(fleet_field "$1" 3):$(fleet_field "$1" 8) in all:spare | core:spare | edge:* | relay:*) return ;; esac
     n=$(fleet_nodes | awk -F'\t' '($3=="all" || $3=="core" || $3=="witness") && $8!="spare"' | grep -c .)
     case $n in
-    1) printf ' Nobody can log in for the seconds that %s restarts.' "$(fleet_cores | head -n 1)" ;;
-    2) printf ' The core has only two servers: nobody can log in for the seconds that %s restarts.' "${1:-each of them}" ;;
+    1) printf ' %s' "$(tf T_servers_no_logins "$(fleet_cores | head -n 1)")" ;;
+    2) printf ' %s' "$([ -n "${1:-}" ] && tf T_servers_no_logins_two "$1" || echo "$T_servers_no_logins_each")" ;;
     esac
 }
 net_online() { # what a change to several servers means for the people online, as a sentence
     local n c sum=0
     for n in $(fleet_names); do c=$(fleet_fact "$n" fsd_clients); [ -n "${c//[0-9]/}" ] || sum=$((sum + ${c:-0})); done
-    [ $sum = 0 ] || printf ' %s client%s online: those on a server that restarts are back within seconds, on it or on another one.' "$sum" "$([ $sum = 1 ] && echo " is" || echo "s are")"
+    [ $sum = 0 ] || printf ' %s' "$(tn T_servers_online $sum $sum)"
 }
 scr_network() {
     local def=''
@@ -10167,28 +10445,29 @@ scr_network() {
         fleet_heard
         net_fit
         [ -z "${NET_TOP:-}" ] || M_TOP=1
-        ui_menu "Network" "" "$def" || return
+        ui_menu "$T_servers_title" "" "$def" || return
         def=$REPLY_KEY
         NET_WRONG='' # it may be put right by what follows; the next answers say
         case $def in
         n:*) scr_node "${def#n:}" ;;
         add) scr_add_server ;;
         group) scr_make_group ;;
-        update) net_newest "Update every server" && scr_fleet_update ;;
+        update) net_newest "$T_servers_update" && scr_fleet_update ;;
         restart)
-            net_newest "Restart every server" && ui_confirm "Restart every server?" "One at a time, each healthy before the next: $(fleet_rolling_order | paste -sd, - | sed 's/,/, /g').$(net_online)$(net_logins)" no "Restart them" "Cancel" && net_do "Restart every server" fleet_restart
+            net_newest "$T_servers_restart" && ui_confirm "$T_servers_restart_title" "$(tf T_servers_restart_text "$(fleet_rolling_order | paste -sd, - | sed 's/,/, /g')")$(net_online)$(net_logins)" no "$T_servers_restart_button" "$T_screen_cancel" && net_do "$T_servers_restart" fleet_restart
             ;;
-        setall) net_newest "Change a setting everywhere" && scr_set_all ;;
+        setall) net_newest "$T_servers_setall" && scr_set_all ;;
         sync)
             fleet_sync_ask
             ;;
+        language) scr_language ;;
         esac
         ASK_OPEN=${#ASK_PID[@]}
     done
 }
 fleet_sync_ask() {
-    fleet_newest || { scr_sync_clash "Sync the servers"; return; }
-    net_do "Sync the servers" fleet_sync
+    fleet_newest || { scr_sync_clash "$T_servers_sync"; return; }
+    net_do "$T_servers_sync" fleet_sync
 }
 
 # ---- one server ----
@@ -10201,34 +10480,39 @@ node_items() { # NAME
     if [ "$(fleet_fact "$n" unreachable)" = 1 ]; then
         t="$C_ERR$G_DOT$C_0 $NS_WHY"
         v=$(fleet_fact "$n" seen)
-        [ -z "$v" ] || t+=" It last answered $(when "$v")$([ -z "$(fleet_fact "$n" version)" ] || echo ", with openfsd $(fleet_fact "$n" version)")."
-        [ -z "$(fleet_fact "$n" fix)" ] || menu_add fix "What to do about it" "The commands for it, to copy."
-        menu_add again "Ask it again"
-        menu_add edit "Address, name, region" "When it has another address now."
-        [ "$(fleet_count)" -lt 2 ] || menu_add remove "Take it out of the network" "It cannot be stopped from here while it does not answer."
+        [ -z "$v" ] || t+=" $([ -z "$(fleet_fact "$n" version)" ] && tf T_server_last_answer "$(when "$v")" || tf T_server_last_answer_version "$(when "$v")" "$(fleet_fact "$n" version)")"
+        [ -z "$(fleet_fact "$n" fix)" ] || menu_add fix "$T_server_fix" "$T_server_fix_help"
+        menu_add again "$T_server_again"
+        menu_add edit "$T_server_edit" "$T_server_edit_help"
+        [ "$(fleet_count)" -lt 2 ] || menu_add remove "$T_server_remove" "$T_server_remove_help"
         M_INTRO=$t
         return
     fi
-    case $NS_KIND in ok) t="$C_OK$G_DOT$C_0 Healthy" ;; warn) t="$C_WARN$G_DOT$C_0 ${NS_WORD^}" ;; err) t="$C_ERR$G_DOT$C_0 ${NS_WORD^}" ;; *) t="$C_D$G_DOT$C_0 Asking it$G_ELL Last known" ;; esac
+    case $NS_KIND in ok) t="$C_OK$G_DOT$C_0 $T_server_healthy" ;; warn) t="$C_WARN$G_DOT$C_0 ${NS_WORD^}" ;; err) t="$C_ERR$G_DOT$C_0 ${NS_WORD^}" ;; *) t="$C_D$G_DOT$C_0 $(tf T_server_asking "$G_ELL")" ;; esac
     t=${t%.}
-    [ -z "$NS_CLIENTS" ] || t+=", $NS_CLIENTS client$([ "$NS_CLIENTS" = 1 ] || echo s)"
     v=$(fleet_fact "$n" version)
-    [ -z "$v" ] || t+=", openfsd $v"
-    v=$(role_words "$n")
-    M_INTRO="$t. ${v^}. $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) echo "$role" ;; esac)")"
+    [ -z "$NS_CLIENTS" ] || tn_ T_server_clients "$NS_CLIENTS" "$NS_CLIENTS"
+    case ${NS_CLIENTS:+clients}${v:+version} in
+    clients) tf_ T_server_facts_clients "$t" "$R" ;;
+    version) tf_ T_server_facts_version "$t" "$v" ;;
+    clientsversion) tf_ T_server_facts_both "$t" "$R" "$v" ;;
+    *) tf_ T_server_facts "$t" ;;
+    esac
+    t=$R v=$(role_words "$n")
+    M_INTRO="$t ${v^}. $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) echo "$role" ;; esac)")"
     v=$(fleet_fact "$n" version)
-    menu_add facts "Details"
-    menu_add logs "Logs" "What the server says."
-    [ "$(fleet_fact "$n" active)" = inactive ] || menu_add restart "Restart"
-    [ "$(fleet_fact "$n" active)" = active ] && [ "$(fleet_field "$n" 7)" = "" ] && [ "$role" = edge ] && menu_add stop "Stop" "Its clients move to another server. It stays part of the network."
-    [ "$(fleet_fact "$n" active)" != inactive ] || menu_add start "Start"
+    menu_add facts "$T_server_details"
+    menu_add logs "$T_server_logs" "$T_server_logs_help"
+    [ "$(fleet_fact "$n" active)" = inactive ] || menu_add restart "$T_server_restart"
+    [ "$(fleet_fact "$n" active)" = active ] && [ "$(fleet_field "$n" 7)" = "" ] && [ "$role" = edge ] && menu_add stop "$T_server_stop" "$T_server_stop_help"
+    [ "$(fleet_fact "$n" active)" != inactive ] || menu_add start "$T_server_start"
     newer=$(fleet_top)
-    if [ -n "$v" ] && [ -n "$newer" ] && [ "$v" != "$newer" ] && ver_lt "$v" "$newer"; then menu_add update "Update to $newer" "What the network runs. For a newer release: Update every server."; fi
+    if [ -n "$v" ] && [ -n "$newer" ] && [ "$v" != "$newer" ] && ver_lt "$v" "$newer"; then menu_add update "$(tf T_server_update "$newer")" "$(tf T_server_update_help "$T_servers_update")"; fi
     prev=$(fleet_fact "$n" previous_version)
-    [ -z "$prev" ] || menu_add rollback "Go back to $prev" "The version it ran before."
-    case $role in all | core) menu_add backup "Back up now" "A copy of the accounts and settings, on that server." ;; esac
-    menu_add edit "Address, name, region"
-    [ "$(fleet_count)" -lt 2 ] || menu_add remove "Take it out of the network"
+    [ -z "$prev" ] || menu_add rollback "$(tf T_server_rollback "$prev")" "$T_server_rollback_help"
+    case $role in all | core) menu_add backup "$T_server_backup" "$T_server_backup_help" ;; esac
+    menu_add edit "$T_server_edit"
+    [ "$(fleet_count)" -lt 2 ] || menu_add remove "$T_server_remove"
 }
 node_fit() { node_items "$NET_NODE"; net_tick node; }
 node_fill() { net_poll "$NET_NODE" || return 0; node_fit; }
@@ -10239,30 +10523,30 @@ scr_node() { # NAME
         [ -n "$(fleet_field "$n" 1)" ] || return
         [ "${ASK_OPEN:-0}" -gt 0 ] || fleet_ask "$n"
         node_fit
-        ui_menu "$(crumb Network "$n")" "" "$def" || return
+        ui_menu "$(crumb "$T_servers_title" "$n")" "" "$def" || return
         def=$REPLY_KEY
         v=$(fleet_fact "$n" fsd_clients)
-        who=''; [ "${v:-0}" = 0 ] || who=" Its $(clients_text "$v" | sed 's/ are$//;s/ is$//') resume on it within seconds, or move to another server."
+        who=''; [ "${v:-0}" = 0 ] || who=" $(tn T_server_clients_resume "$v" "$v")"
         case $def in
-        facts) node_details "$n"; ui_view "$(crumb Network "$n" Details)" ;;
+        facts) node_details "$n"; ui_view "$(crumb "$T_servers_title" "$n" "$T_server_details")" ;;
         logs) scr_node_logs "$n" ;;
         fix) mapfile -t VIEW_LINES <<<"$(fleet_fact "$n" why)"$'\n\n'"$(fleet_fact "$n" fix)"; ui_print ;;
         again) fleet_refresh "$n" ;;
-        restart) ui_confirm "Restart $n?" "It is away for a few seconds.${who:- Nobody is connected to it.}$(net_logins "$n")" yes "Restart it" "Cancel" && node_do "Restart $n" "$n runs again and is healthy." "$n" restart ;;
-        stop) ui_confirm "Stop $n?" "It stays part of the network, and starts again with the machine or with \"Start\" here.${who/resume on it within seconds, or/}" no "Stop it" "Cancel" && node_do "Stop $n" "$n is stopped." "$n" stop ;;
-        start) node_do "Start $n" "$n runs." "$n" start ;;
-        update) v=$(fleet_top); ui_confirm "Update $n to $v?" "The database is backed up and the server restarts. If $v does not work there, the version it has now comes back by itself.$who$(net_logins "$n")" yes "Update it" "Cancel" && scr_do "Update $n" "$n runs openfsd $v now." fs_update_node "$n" "$v" && fleet_refresh "$n" ;;
+        restart) ui_confirm "$(tf T_server_restart_title "$n")" "$T_server_restart_text${who:- $T_server_no_clients}$(net_logins "$n")" yes "$T_server_restart_button" "$T_screen_cancel" && node_do "$(tf T_server_restarting "$n")" "$(tf T_server_restarted "$n")" "$n" restart ;;
+        stop) ui_confirm "$(tf T_server_stop_title "$n")" "$(tf T_server_stop_text "$T_server_start")${who:+ $(tn T_server_clients_move "$v" "$v")}" no "$T_server_stop_button" "$T_screen_cancel" && node_do "$(tf T_server_stopping "$n")" "$(tf T_server_stopped "$n")" "$n" stop ;;
+        start) node_do "$(tf T_server_starting "$n")" "$(tf T_server_started "$n")" "$n" start ;;
+        update) v=$(fleet_top); ui_confirm "$(tf T_server_update_title "$n" "$v")" "$(tf T_server_update_text "$v")$who$(net_logins "$n")" yes "$T_server_update_button" "$T_screen_cancel" && scr_do "$(tf T_server_updating "$n")" "$(tf T_server_updated "$n" "$v")" fs_update_node "$n" "$v" && fleet_refresh "$n" ;;
         rollback)
             v=$(fleet_fact "$n" previous_version)
-            ui_confirm "Go back to $v on $n?" "It ran $v before. The server restarts, and what runs now is kept.$who$(net_logins "$n")" no "Go back" "Cancel" && node_do "Go back to $v on $n" "$n runs openfsd $v again." "$n" rollback
+            ui_confirm "$(tf T_server_rollback_title "$v" "$n")" "$(tf T_server_rollback_text "$v")$who$(net_logins "$n")" no "$T_server_rollback_button" "$T_screen_cancel" && node_do "$(tf T_server_rolling_back "$v" "$n")" "$(tf T_server_rolled_back "$n" "$v")" "$n" rollback
             ;;
-        backup) node_do "Back up $n" "The backup is on $n, in $DATA/backups." "$n" backup ;;
+        backup) node_do "$(tf T_server_backing_up "$n")" "$(tf T_server_backed_up "$n" "$DATA/backups")" "$n" backup ;;
         edit) scr_node_edit "$n" ;;
         remove)
-            net_newest "Take $n out of the network" || continue
-            fleet_remove_look "$n" || { ui_msg "Take $n out of the network" "$FLEET_NO" warn; continue; }
-            ui_confirm "Take $n out of the network?" "$FLEET_ASK" no "Take it out" "Keep it" || continue
-            net_do "Take $n out of the network" fleet_remove_node "$n" force
+            net_newest "$(tf T_server_removing "$n")" || continue
+            fleet_remove_look "$n" || { ui_msg "$(tf T_server_removing "$n")" "$FLEET_NO" warn; continue; }
+            ui_confirm "$(tf T_server_remove_title "$n")" "$FLEET_ASK" no "$T_server_remove_button" "$T_server_remove_keep" || continue
+            net_do "$(tf T_server_removing "$n")" fleet_remove_node "$n" force
             ;;
         esac
     done
@@ -10278,31 +10562,31 @@ node_details() { # NAME -> VIEW_LINES
     det() { [ -z "$2" ] || { row_ 15 "$1" 0 ""; VIEW_LINES+=("  ${R% }$2"); }; }
     fct() { printf '%s' "${FACTS["$n|$1"]:-}"; }
     fleet_state "$n"
-    VIEW_LINES=("${C_B}Server$C_0")
+    VIEW_LINES=("$C_B$T_facts_server$C_0")
     v=$(fct since_epoch)
-    det State "${NS_WORD^}$([ "$NS_KIND" != ok ] || [ -z "$v" ] || echo ", since $(when "$v")")"
-    det Version "$(fct version)$([ -z "$(fct previous_version)" ] || echo " ($(fct previous_version) is kept as well)")"
-    det Role "$(role_words "$n"). $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) fleet_field "$n" 3 ;; esac)")"
-    det Region "$(fleet_field "$n" 6)"
+    det "$T_facts_state" "$([ "$NS_KIND" != ok ] || [ -z "$v" ] && echo "${NS_WORD^}" || tf T_facts_state_since "${NS_WORD^}" "$(when "$v")")"
+    det "$T_facts_version" "$([ -z "$(fct previous_version)" ] && fct version || tf T_facts_version_kept "$(fct version)" "$(fct previous_version)")"
+    det "$T_facts_role" "$(role_words "$n"). $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) fleet_field "$n" 3 ;; esac)")"
+    det "$T_facts_region" "$(fleet_field "$n" 6)"
     if [ -n "$(fct cluster_id)" ]; then
-        det Group "$(fct cluster_id), member $(fct cluster_node)$([ -z "$(fct cluster_leader)" ] || echo ", member $(fct cluster_leader) leads")$([ "$(fct cluster_writable)" != false ] || echo ", ${C_ERR}too few members answer: nobody can log in$C_0")"
-        det "" "$([ -z "$(fct cluster_halted)" ] || echo "${C_ERR}stopped: $(fct cluster_halted)$C_0")"
+        det "$T_facts_group" "$([ -z "$(fct cluster_leader)" ] && tf T_facts_member "$(fct cluster_id)" "$(fct cluster_node)" || tf T_facts_member_leads "$(fct cluster_id)" "$(fct cluster_node)" "$(fct cluster_leader)")$([ "$(fct cluster_writable)" != false ] || echo ", $C_ERR$T_facts_member_few$C_0")"
+        det "" "$([ -z "$(fct cluster_halted)" ] || echo "$C_ERR$(tf T_facts_halted "$(fct cluster_halted)")$C_0")"
     fi
-    det "Edge number" "$(fleet_field "$n" 5)"
-    det Online "$NS_CLIENTS"
-    case $(fleet_field "$n" 3) in all | core) det "Join link" "$(fct join_link)" ;; esac
-    VIEW_LINES+=("" "${C_B}Addresses$C_0")
-    det "For clients" "$(fleet_field "$n" 4)"
-    det SSH "$(fleet_field "$n" 2)$([ "$(fleet_ssh "$n")" = "$(fleet_field "$n" 2)" ] || echo ", from this computer $(fleet_ssh "$n")")"
-    det "In the group" "$(fleet_field "$n" 9)"
-    VIEW_LINES+=("" "${C_B}Machine$C_0")
-    [ -z "$(fct disk_free_mb)" ] || { mb_ "$(fct disk_free_mb)"; det "Disk free" "$R"; }
-    [ -z "$(fct mem_free_mb)" ] || { mb_ "$(fct mem_free_mb)"; det "Memory free" "$R"; }
-    det Load "$(fct load)"
-    det Clock "$(case $(fct clock_synced) in yes) echo "set from the network" ;; no) echo "${C_WARN}not set from the network$C_0" ;; esac)"
-    det System "$(fct os), $(fct arch)$([ -z "$(fct hostname)" ] || echo ", $(fct hostname)")"
+    det "$T_facts_edge_number" "$(fleet_field "$n" 5)"
+    det "$T_facts_online" "$NS_CLIENTS"
+    case $(fleet_field "$n" 3) in all | core) det "$T_facts_join_link" "$(fct join_link)" ;; esac
+    VIEW_LINES+=("" "$C_B$T_facts_addresses$C_0")
+    det "$T_facts_for_clients" "$(fleet_field "$n" 4)"
+    det "$T_facts_ssh" "$([ "$(fleet_ssh "$n")" = "$(fleet_field "$n" 2)" ] && fleet_field "$n" 2 || tf T_facts_ssh_here "$(fleet_field "$n" 2)" "$(fleet_ssh "$n")")"
+    det "$T_facts_in_group" "$(fleet_field "$n" 9)"
+    VIEW_LINES+=("" "$C_B$T_facts_machine$C_0")
+    [ -z "$(fct disk_free_mb)" ] || { mb_ "$(fct disk_free_mb)"; det "$T_facts_disk_free" "$R"; }
+    [ -z "$(fct mem_free_mb)" ] || { mb_ "$(fct mem_free_mb)"; det "$T_facts_memory_free" "$R"; }
+    det "$T_facts_load" "$(fct load)"
+    det "$T_facts_clock" "$(case $(fct clock_synced) in yes) echo "$T_facts_clock_ok" ;; no) echo "$C_WARN$T_facts_clock_wrong$C_0" ;; esac)"
+    det "$T_facts_system" "$(fct os), $(fct arch)$([ -z "$(fct hostname)" ] || echo ", $(fct hostname)")"
     v=$(fct seen)
-    [ -z "$v" ] || VIEW_LINES+=("" "${C_D}It said this $(when "$v").$C_0")
+    [ -z "$v" ] || VIEW_LINES+=("" "$C_D$(tf T_facts_said "$(when "$v")")$C_0")
 }
 logs_fetch() { # beside the screen: what it said until now is drawn, the rest comes with the next tick
     local f=$RUN/logs.$LOG_NODE
@@ -10319,7 +10603,7 @@ scr_node_logs() { # NAME
     LOG_NODE=$1 LOG_PID=''
     run_dir
     logs_fetch
-    ui_wait "Reading the logs of $1" pid_gone "$LOG_PID"
+    ui_wait "$(tf T_server_logs_busy "$1")" pid_gone "$LOG_PID"
     scr_logs
     LOG_NODE=''
 }
@@ -10337,10 +10621,10 @@ look_at() { # TARGET: beside the screen. What is there in $RUN/look; or why not 
     target_ask "$1" >"$RUN/look" 2>"$RUN/look.err" </dev/null
     grep -q '^mark=' "$RUN/look" && return 0
     e=$(grep . "$RUN/look.err" | tail -n 1)
-    printf 'SSH_KIND=other SSH_WHY=%q SSH_FIX=\n' "The login works, but looking at the machine does not: ${e:-no answer}." >"$RUN/look.why"
+    printf 'SSH_KIND=other SSH_WHY=%q SSH_FIX=\n' "$([ -n "$e" ] && tf T_target_look_failed "$e" || echo "$T_target_look_silent")" >"$RUN/look.why"
     return 1
 }
-# scr_target TITLE TEXT ADDRESS: asks for a machine, logs in and looks what is there -> TARGET, TF. Status 1: back.
+# scr_target TITLE TEXT ADDRESS [ROLE]: asks for a machine, logs in and looks what is there -> TARGET, TF. Status 1: back.
 scr_target() {
     local title=$1 text=$2 t=${3:-root@}
     run_dir
@@ -10348,28 +10632,28 @@ scr_target() {
         ui_input "$title" "$text" "$t" "" v_ssh || return 1
         t=$REPLY
         while :; do
-            ui_wait "Logging in to $t, to see what is there" look_at "$t"
+            ui_wait "$(tf T_target_busy "$t")" look_at "$t"
             case $? in
             0)
                 facts_target <"$RUN/look"
                 TARGET=$t
-                fleet_vet "$(free_name)" "$([ "$title" = "Add a server" ] && echo edge || echo voter)" && return 0
+                fleet_vet "$(free_name)" "${4:-voter}" && return 0
                 ui_msg "$title" "$VET_NO" warn
                 break
                 ;;
             130) break ;;
             esac
-            SSH_KIND=other SSH_WHY="$t cannot be reached." SSH_FIX=''
+            SSH_KIND=other SSH_WHY="$(tf T_target_no_reach "$t")" SSH_FIX=''
             # shellcheck disable=SC1091 # written by look_at
             [ ! -r "$RUN/look.why" ] || . "$RUN/look.why"
             menu_reset
-            menu_add again "Try again"
+            menu_add again "$T_target_again"
             if [ "$SSH_KIND" = key ]; then
-                if ssh_pubkey >/dev/null; then menu_add copy "Bring this machine's key there" "It asks for the password of ${t%%@*} on ${t#*@}, once."
-                else menu_add make "Make an SSH key for this machine" "It has none yet. The new one is then brought there."; fi
+                if ssh_pubkey >/dev/null; then menu_add copy "$T_target_key_copy" "$(tf T_target_key_copy_help "${t%%@*}" "${t#*@}")"
+                else menu_add make "$T_target_key_make" "$T_target_key_make_help"; fi
             fi
-            [ -z "$SSH_FIX" ] || menu_add show "Show the commands, to copy"
-            menu_add other "Another address"
+            [ -z "$SSH_FIX" ] || menu_add show "$T_target_show"
+            menu_add other "$T_target_other"
             ui_menu "$title" "$SSH_WHY" "$([ "$SSH_KIND" = key ] && { ssh_pubkey >/dev/null && echo copy || echo make; })" || return 1
             case $REPLY_KEY in
             other) break ;;
@@ -10391,11 +10675,11 @@ ssh_bring_key() { # TARGET: on the normal terminal, because it asks for a passwo
     if [ -n "$f" ]; then
         ssh_args "$1"
         case $1 in *@*:*[0-9]) port=${1##*:} ;; esac
-        printf 'Bringing the key %s to %s.\n\n' "$f" "$SSH_DEST"
+        printf '%s\n\n' "$(tf T_target_key_going "$f" "$SSH_DEST")"
         ssh-copy-id -i "$f" ${port:+-p "$port"} -o StrictHostKeyChecking=accept-new "$SSH_DEST" </dev/tty ||
-            printf '\nThat did not work. If the machine takes no passwords, add this line to .ssh/authorized_keys there:\n  %s\n' "$(cat "$f")"
+            printf '\n%s\n  %s\n' "$T_target_key_failed" "$(cat "$f")"
     fi
-    printf '\nEnter goes on.'
+    printf '\n%s' "$T_target_enter"
     read -r _ </dev/tty
     ui_start
 }
@@ -10405,59 +10689,60 @@ free_name() { # the name the machine in TF has, or the next one that nobody in t
     [ -z "$(fleet_field "$n" 1)" ] || { while [ -n "$(fleet_field "$n-$i" 1)" ]; do i=$((i + 1)); done; n=$n-$i; }
     printf '%s' "$n"
 }
-v_new_node() { v_node "$1" || return 1; [ -z "$(fleet_field "$1" 1)" ] || { echo "There is a server called $1 in this network already."; return 1; }; }
-machine_words() { printf '%s, %s%s' "${TF[os]:-Linux}" "${TF[arch]:-}" "$([ "${TF[installed]:-0}" = 1 ] && echo ", openfsd ${TF[version]:-} is there" || echo ", no openfsd yet")"; } # the machine in TF
+v_new_node() { v_node "$1" || return 1; [ -z "$(fleet_field "$1" 1)" ] || { tf T_target_name_taken "$1"; return 1; }; }
+machine_words() { if [ "${TF[installed]:-0}" = 1 ]; then tf T_target_machine_openfsd "${TF[os]:-Linux}" "${TF[arch]:-}" "${TF[version]:-}"; else tf T_target_machine "${TF[os]:-Linux}" "${TF[arch]:-}"; fi; } # the machine in TF
 
 add_says() { # ROLE: what adding it does, and to whom
-    local s t=''
-    s="openfsd $(fleet_version) is installed there"
+    local t=''
     case $1 in
-    edge | relay) s+=". The core restarts once to let it in; its clients are back within seconds." ;;
-    witness) s+=". Nothing restarts." ;;
+    edge | relay) tf T_add_says_client "$(fleet_version)" ;;
+    witness) tf T_add_says_witness "$(fleet_version)" ;;
     *)
         [ "$1" != voter ] || t=$(edges_text)
-        s+=", and all accounts are copied to it.${t:- Nothing restarts.}"
+        printf '%s' "$(tf T_add_says_core "$(fleet_version)")${t:- $T_add_says_nothing}"
         ;;
     esac
-    printf '%s' "$s"
 }
 scr_add_server() {
-    local t name role=edge host region='' caddr def=go say
-    scr_target "Add a server" "Which machine? USER@ADDRESS, as you would give it to ssh. A fresh Linux server is fine. This machine has to be able to log in there with an SSH key, as root or a user with sudo; when it cannot yet, the next screen helps." "${ADD_T:-}" || return
+    local t name role=edge host region='' caddr def=go say role_is
+    local -a found
+    scr_target "$T_add_title" "$T_add_which" "${ADD_T:-}" edge || return
     ADD_T=$TARGET t=$TARGET
     name=$(free_name) host=$(target_host "$t") caddr=$(target_caddr)
     while :; do
         fleet_vet "$name" "$role"
         menu_reset
-        [ -n "$VET_NO" ] || menu_add go "Add it" "$(add_says "$role")"
-        form_row ssh Machine "$t" "$(machine_words)."
-        form_row name Name "$name" "What it is called in this network."
-        form_row role Role "$role" "$(role_about "$role")"
-        [ "$role" = witness ] || form_row host "Address for clients" "$host" "The name or IP address that clients and the other servers reach it at. Found there: $(printf '%s\n' "${TF[primary_ip]:-}" "${TF[public_ip]:-}" | grep . | sort -u | paste -sd, - | sed 's/,/ and /')."
+        role_word_ "$role"; role_is=$R
+        mapfile -t found < <(printf '%s\n' "${TF[primary_ip]:-}" "${TF[public_ip]:-}" | grep . | sort -u)
+        [ -n "$VET_NO" ] || menu_add go "$T_add_add" "$(add_says "$role")"
+        form_row ssh "$T_add_machine" "$t" "$(machine_words)."
+        form_row name "$T_add_name" "$name" "$T_add_name_help"
+        form_row role "$T_roles_pick" "$role_is" "$(role_about "$role")"
+        [ "$role" = witness ] || form_row host "$T_add_host" "$host" "$T_add_host_text $([ ${#found[@]} = 2 ] && tf T_add_host_found_two "${found[@]}" || tf T_add_host_found "${found[0]:-}")"
         case $role in
-        edge | relay) form_row region Region "$region" "$([ "$role" = relay ] && echo "Which region's edges it serves" || echo "Only when there are relays: which one serves it"). A short word such as eu or us-east." ;;
-        *) form_row caddr "Address in the core" "$caddr" "Where the other core servers reach it: a numeric address and a UDP port. A private network between them is best." ;;
+        edge | relay) form_row region "$T_add_region" "$region" "$([ "$role" = relay ] && echo "$T_add_region_relay" || echo "$T_add_region_edge")" ;;
+        *) form_row caddr "$T_add_caddr" "$caddr" "$T_add_caddr_help" ;;
         esac
         [ "$def" != go ] || [ -z "$VET_NO" ] || def=name
-        if [ -n "$VET_NO" ]; then say=$C_ERR$VET_NO$C_0; elif [ -n "$VET_ASK" ]; then say=$C_WARN$VET_ASK$C_0; else say="This is what was found there. Change what is not right, then add it."; fi
-        ui_menu "Add a server" "$say" "$def" || return
+        if [ -n "$VET_NO" ]; then say=$C_ERR$VET_NO$C_0; elif [ -n "$VET_ASK" ]; then say=$C_WARN$VET_ASK$C_0; else say=$T_add_found; fi
+        ui_menu "$T_add_title" "$say" "$def" || return
         def=$REPLY_KEY
         case $def in
         go)
-            [ -z "$VET_ASK" ] || ui_confirm "Take that machine?" "$VET_ASK" no "Take it" "Cancel" || continue
-            net_newest "Add a server" || continue
+            [ -z "$VET_ASK" ] || ui_confirm "$T_add_take_title" "$VET_ASK" no "$T_add_take_button" "$T_screen_cancel" || continue
+            net_newest "$T_add_title" || continue
             fleet_vet "$name" "$role" || continue
             fleet_add_ask "$role"
             CORE_FORCE=''
-            [ -z "$FLEET_ASK" ] || { ui_confirm "Add it now?" "$FLEET_ASK" no "Add it now" "Cancel" || continue; CORE_FORCE=1; }
-            net_do "Add $name" fleet_add "$t" "$name" "$role" "$host" "${region:-}" "$(case $role in edge | relay) ;; *) echo "$caddr" ;; esac)" && { ADD_T=''; return; }
+            [ -z "$FLEET_ASK" ] || { ui_confirm "$T_add_now_title" "$FLEET_ASK" no "$T_add_now_button" "$T_screen_cancel" || continue; CORE_FORCE=1; }
+            net_do "$(tf T_add_adding "$name")" fleet_add "$t" "$name" "$role" "$host" "${region:-}" "$(case $role in edge | relay) ;; *) echo "$caddr" ;; esac)" && { ADD_T=''; return; }
             ;;
-        ssh) scr_target "Add a server" "Which machine? USER@ADDRESS, as you would give it to ssh." "$t" && ADD_T=$TARGET t=$TARGET name=$(free_name) host=$(target_host "$TARGET") caddr=$(target_caddr) ;;
-        name) ui_input "Name" "What it is called in this network." "$name" "" v_new_node && name=$REPLY ;;
+        ssh) scr_target "$T_add_title" "$T_add_which_other" "$t" edge && ADD_T=$TARGET t=$TARGET name=$(free_name) host=$(target_host "$TARGET") caddr=$(target_caddr) ;;
+        name) ui_input "$T_add_name" "$T_add_name_help" "$name" "" v_new_node && name=$REPLY ;;
         role) scr_role "$role" && role=$REPLY_KEY ;;
-        host) ui_input "Address for clients" "The name or IP address that clients and the other servers reach it at." "$host" "" v_host && host=$REPLY ;;
-        region) ui_input "Region" "A short word such as eu, us-east or ap. A relay serves the edges of its region. Without relays it changes nothing." "$region" "" v_region && region=$REPLY ;;
-        caddr) ui_input "Address in the core" "A numeric address and a UDP port where the other core servers reach it." "$caddr" "" v_caddr && caddr=$REPLY ;;
+        host) ui_input "$T_add_host" "$T_add_host_text" "$host" "" v_host && host=$REPLY ;;
+        region) ui_input "$T_add_region" "$T_add_region_text" "$region" "" v_region && region=$REPLY ;;
+        caddr) ui_input "$T_add_caddr" "$T_add_caddr_text" "$caddr" "" v_caddr && caddr=$REPLY ;;
         esac
     done
 }
@@ -10466,34 +10751,34 @@ scr_role() { # ROLE -> REPLY_KEY
     if fleet_has_cluster; then
         roles+=" voter witness spare"
         r=$(fleet_nodes | awk -F'\t' '$8=="voter" || $8=="witness"' | grep -c .)
-        [ $((r % 2)) = 0 ] || more="The core has $([ "$r" = 1 ] && echo "one server that votes" || echo "$r servers that vote"). One more vote does not let another one of them fail: that takes two. An edge gives more room, a spare is ready to take over."
-    else more="To keep the accounts on more than one server, go back and choose \"Make the core redundant\"."; fi
+        [ $((r % 2)) = 0 ] || more="$(tn T_roles_votes "$r" "$r") $T_roles_votes_help"
+    else more=$(tf T_roles_group "$T_servers_group"); fi
     menu_reset
-    for r in $roles; do menu_add "$r" "$(case $r in edge) echo "Edge" ;; relay) echo "Relay" ;; voter) echo "Voter: another full core server" ;; witness) echo "Witness" ;; *) echo "Spare" ;; esac)" "$(role_about "$r")"; done
-    ui_menu "Role" "$more" "$1"
+    for r in $roles; do menu_add "$r" "$(case $r in edge) echo "$T_roles_pick_edge" ;; relay) echo "$T_roles_pick_relay" ;; voter) echo "$T_roles_pick_voter" ;; witness) echo "$T_roles_pick_witness" ;; *) echo "$T_roles_pick_spare" ;; esac)" "$(role_about "$r")"; done
+    ui_menu "$T_roles_pick" "$more" "$1"
 }
 
 scr_make_group() {
-    local title="Make the core redundant" id a1 i j def=go no ask online
+    local title=$T_network_group id a1 i def=go no ask online
     local -a T=() N=() A=() H=() M=() S=() O=()
     fleet_group_may || { ui_msg "$title" "$FLEET_NO" warn; return; }
     if group_cut; then
         if group_works; then
             menu_reset
-            menu_add keep "Keep the group" "What was left to do is done now.$(edges_text)"
-            menu_add back "Go back to one server" "$(group_back_text)"
-            ui_menu "$title" "The last try was cut short, but the group works: this server, ${GP[3]} and ${GP[7]}." keep || return
+            menu_add keep "$T_network_group_keep" "$T_network_group_keep_tells$(edges_text)"
+            menu_add back "$T_network_group_back" "$(group_back_text)"
+            ui_menu "$title" "$(tf T_network_group_works "${GP[3]}" "${GP[7]}")" keep || return
             if [ "$REPLY_KEY" = keep ]; then net_do "$title" fleet_group_finish
-            else ui_confirm "Go back to one server?" "$(group_back_text)" no "Go back" "Cancel" && net_do "Go back to one server" fleet_group_cancel; fi
+            else ui_confirm "$T_network_group_back_ask" "$(group_back_text)" no "$T_network_go_back" "$T_network_cancel" && net_do "$T_network_group_back" fleet_group_cancel; fi
             return
         fi
-        ui_confirm "$title" "The last try was cut short. $(group_back_text) After that you can try once more." yes "Go back to one server" "Not now" || return
-        net_do "Go back to one server" fleet_group_cancel || return
+        ui_confirm "$title" "$(tf T_network_group_cut "$(group_back_text)")" yes "$T_network_group_back" "$T_network_not_now" || return
+        net_do "$T_network_group_back" fleet_group_cancel || return
     fi
     for i in 2 3; do
-        scr_target "$title" "$([ $i = 2 ] && echo "The accounts and logins are then on three servers: this one and two more. Any of them can fail, and the network goes on. It takes two Linux machines that this one can log in to with SSH."$'\n\n'"The second server, USER@ADDRESS:" || echo "The third server, USER@ADDRESS. A very small machine is enough for it.")" "${GROUP_T[i]:-}" || return
+        scr_target "$title" "$([ $i = 2 ] && echo "$T_network_group_second_ask" || echo "$T_network_group_third_ask")" "${GROUP_T[i]:-}" || return
         GROUP_T[i]=$TARGET
-        [ $i != 3 ] || [ "${TF[mark]:-}" != "${M[2]:-}" ] || { ui_msg "$title" "$TARGET is the same machine as ${T[2]}: a group needs three." warn; GROUP_T[3]=''; return; }
+        [ $i != 3 ] || [ "${TF[mark]:-}" != "${M[2]:-}" ] || { ui_msg "$title" "$(tf T_network_group_same_machine "$TARGET" "${T[2]}")" warn; GROUP_T[3]=''; return; }
         T[i]=$TARGET N[i]=$(free_name) A[i]=$(target_caddr) H[i]=$(target_host "$TARGET") M[i]=${TF[mark]:-} S[i]=$(machine_words) O[i]="$(declare -p TF)"
     done
     [ "${N[2]}" != "${N[3]}" ] || N[3]+=-2 # cloud images: every machine is called debian
@@ -10507,63 +10792,62 @@ scr_make_group() {
             fleet_vet "${N[i]}" "$([ $i = 2 ] && echo voter || echo "$R3")" || no+="${T[i]}: $VET_NO "
             [ -z "$VET_ASK" ] || ask+="${T[i]}: $VET_ASK "
         done
-        [ "${N[2]}" != "${N[3]}" ] || no+="Both servers are called ${N[2]}: give one another name."
+        [ "${N[2]}" != "${N[3]}" ] || no+=$(tf T_network_group_same_name "${N[2]}")
         menu_reset
-        [ -n "$no" ] || menu_add go "Make it redundant" "It takes about ten seconds. This server is backed up and restarts once.$(edges_text)$online If something fails, it is a single server again with all its data, unless the other two could go on without it."
-        form_row id "Name of the group" "$id" "Servers of a group with another name are refused."
-        form_row a1 "This server, core" "$a1" "Where the other two reach this server: a numeric address and a UDP port. A private network between them is best."
+        [ -n "$no" ] || menu_add go "$T_network_group_go" "$T_network_group_go_tells$(edges_text)$online $T_network_group_go_fails"
+        form_row id "$T_network_group_id" "$id" "$T_network_group_id_tells"
+        form_row a1 "$T_network_group_this" "$a1" "$T_network_group_this_ask $T_network_group_private"
         for i in 2 3; do
-            j=$([ $i = 2 ] && echo Second || echo Third)
-            menu_sep "$j server: ${T[i]}"
-            form_row "n$i" Name "${N[i]}" "${S[i]}."
-            [ $i = 2 ] || form_row r3 Kind "$([ "$R3" = voter ] && echo "full server (voter)" || echo "witness, only votes")" "$(role_about "$R3")"
-            form_row "a$i" "Address in the core" "${A[i]}" "Where the other two reach it: a numeric address and a UDP port."
-            [ $i = 3 ] && [ "$R3" = witness ] || form_row "h$i" "Address for clients" "${H[i]}" "The name or IP address that clients reach it at."
+            menu_sep "$([ $i = 2 ] && tf T_network_group_second "${T[i]}" || tf T_network_group_third "${T[i]}")"
+            form_row "n$i" "$T_network_name" "${N[i]}" "${S[i]}."
+            [ $i = 2 ] || form_row r3 "$T_network_group_kind" "$([ "$R3" = voter ] && echo "$T_network_group_kind_voter" || echo "$T_network_group_kind_witness")" "$(role_about "$R3")"
+            form_row "a$i" "$T_network_core_address" "${A[i]}" "$T_network_core_address_tells"
+            [ $i = 3 ] && [ "$R3" = witness ] || form_row "h$i" "$T_network_host" "${H[i]}" "$T_network_host_tells"
         done
         [ "$def" != go ] || [ -z "$no" ] || def=n2
-        ui_menu "$title" "$([ -n "$no" ] && echo "$C_ERR$no$C_0" || { [ -n "$ask" ] && echo "$C_WARN$ask$C_0" || echo "This is what was found. Change what is not right."; })" "$def" || return
+        ui_menu "$title" "$([ -n "$no" ] && echo "$C_ERR$no$C_0" || { [ -n "$ask" ] && echo "$C_WARN$ask$C_0" || echo "$T_network_group_found"; })" "$def" || return
         def=$REPLY_KEY i=${def:1}
         case $def in
         go)
-            [ -z "$ask" ] || ui_confirm "Take these machines?" "$ask" no "Take them" "Cancel" || continue
+            [ -z "$ask" ] || ui_confirm "$T_network_group_take" "$ask" no "$T_network_group_take_yes" "$T_network_cancel" || continue
             net_do "$title" fleet_make_group "$id" "$a1" "${T[2]}" "${N[2]}" "${A[2]}" "${H[2]}" "${T[3]}" "${N[3]}" "${A[3]}" "${H[3]}" "$R3" && { GROUP_T=(); return; }
             ;;
-        id) ui_input "Name of the group" "Any short name." "$id" "" v_node && id=$REPLY ;;
-        r3) menu_reset; menu_add voter "Full server (voter)" "$(role_about voter)"; menu_add witness "Witness" "$(role_about witness)"; ui_menu "The third server" "" "$R3" && R3=$REPLY_KEY ;;
-        a1) ui_input "This server, core" "Where the other two reach this server: a numeric address and a UDP port." "$a1" "" v_caddr && a1=$REPLY ;;
-        n?) ui_input "Name" "What it is called in this network." "${N[i]}" "" v_new_node && N[i]=$REPLY ;;
-        a?) ui_input "Address in the core" "Where the other two reach it: a numeric address and a UDP port." "${A[i]}" "" v_caddr && A[i]=$REPLY ;;
-        h?) ui_input "Address for clients" "The name or IP address that clients reach it at." "${H[i]}" "" v_host && H[i]=$REPLY ;;
+        id) ui_input "$T_network_group_id" "$T_network_group_id_ask" "$id" "" v_node && id=$REPLY ;;
+        r3) menu_reset; menu_add voter "$T_network_group_voter" "$(role_about voter)"; menu_add witness "$T_network_group_witness" "$(role_about witness)"; ui_menu "$T_network_group_third_kind" "" "$R3" && R3=$REPLY_KEY ;;
+        a1) ui_input "$T_network_group_this" "$T_network_group_this_ask" "$a1" "" v_caddr && a1=$REPLY ;;
+        n?) ui_input "$T_network_name" "$T_network_name_tells" "${N[i]}" "" v_new_node && N[i]=$REPLY ;;
+        a?) ui_input "$T_network_core_address" "$T_network_core_address_tells" "${A[i]}" "" v_caddr && A[i]=$REPLY ;;
+        h?) ui_input "$T_network_host" "$T_network_host_tells" "${H[i]}" "" v_host && H[i]=$REPLY ;;
         esac
     done
 }
 
 scr_node_edit() { # NAME
     local n=$1 ssh host region name def=name title changed
-    title=$(crumb Network "$n" "Address, name, region")
+    title=$(crumb "$T_network_title" "$n" "$T_network_edit")
     ssh=$(fleet_field "$n" 2) host=$(fleet_field "$n" 4) region=$(fleet_field "$n" 6) name=$n
     while :; do
         changed=''
         [ "$ssh|$host|$region|$name" = "$(fleet_field "$n" 2)|$(fleet_field "$n" 4)|$(fleet_field "$n" 6)|$n" ] || changed=1
         menu_reset
-        [ -z "$changed" ] || menu_add go "Save it" "$([ "$host|$region" = "$(fleet_field "$n" 4)|$(fleet_field "$n" 6)" ] && echo "Nothing restarts." || echo "$n restarts; its clients are back within seconds.")"
-        form_row name Name "$name" "What it is called in this network."
-        form_row ssh "SSH address" "$ssh" "USER@ADDRESS: how the other servers and your own computer log in there."
-        [ "$(fleet_field "$n" 3)" = witness ] || form_row host "Address for clients" "$host" "$(case $(fleet_field "$n" 3) in all | core) echo "It is part of the join link: people need the new link when it changes." ;; *) echo "The name or IP address that clients reach it at." ;; esac)"
-        case $(fleet_field "$n" 3) in edge | relay) form_row region Region "$region" "A relay serves the edges of its region." ;; esac
+        [ -z "$changed" ] || menu_add go "$T_network_edit_save" "$([ "$host|$region" = "$(fleet_field "$n" 4)|$(fleet_field "$n" 6)" ] && echo "$T_network_edit_no_restart" || tf T_network_edit_restart "$n")"
+        form_row name "$T_network_name" "$name" "$T_network_name_tells"
+        form_row ssh "$T_network_ssh" "$ssh" "$T_network_ssh_tells"
+        [ "$(fleet_field "$n" 3)" = witness ] || form_row host "$T_network_host" "$host" "$(case $(fleet_field "$n" 3) in all | core) echo "$T_network_host_in_link" ;; *) echo "$T_network_host_tells" ;; esac)"
+        case $(fleet_field "$n" 3) in edge | relay) form_row region "$T_network_region" "$region" "$T_network_region_tells" ;; esac
         ui_menu "$title" "" "$def" || return
         def=$REPLY_KEY
         case $def in
         go)
-            net_newest "Change $n" || continue
-            net_do "Change $n" fleet_edit "$n" "$ssh" "$host" "$([ "$region" = "$(fleet_field "$n" 6)" ] || echo "${region:--}")" "$name" || continue
+            net_newest "$(tf T_network_edit_title "$n")" || continue
+            net_do "$(tf T_network_edit_title "$n")" fleet_edit "$n" "$ssh" "$host" "$([ "$region" = "$(fleet_field "$n" 6)" ] || echo "${region:--}")" "$name" || continue
             NET_NODE=$name
             return
             ;;
-        name) ui_input "Name" "What it is called in this network." "$name" "" v_node && { [ "$REPLY" = "$n" ] || [ -z "$(fleet_field "$REPLY" 1)" ] || { ui_msg "Name" "There is a server called $REPLY already." warn; continue; }; name=$REPLY def=go; } ;;
-        ssh) ui_input "SSH address" "USER@ADDRESS, or USER@ADDRESS:PORT." "$ssh" "" v_ssh && ssh=$REPLY def=go ;;
-        host) ui_input "Address for clients" "A name or an IP address, without a port." "$host" "" v_host && host=$REPLY def=go ;;
-        region) ui_input "Region" "A short word such as eu, us-east or ap. Empty: none." "$region" "" v_region && region=$REPLY def=go ;;
+        name) ui_input "$T_network_name" "$T_network_name_tells" "$name" "" v_node && { [ "$REPLY" = "$n" ] || [ -z "$(fleet_field "$REPLY" 1)" ] || { ui_msg "$T_network_name" "$(tf T_network_name_taken "$REPLY")" warn; continue; }; name=$REPLY def=go; } ;;
+        ssh) ui_input "$T_network_ssh" "$T_network_ssh_ask" "$ssh" "" v_ssh && ssh=$REPLY def=go ;;
+        host) ui_input "$T_network_host" "$T_network_host_ask" "$host" "" v_host && host=$REPLY def=go ;;
+        region) ui_input "$T_network_region" "$T_network_region_ask" "$region" "" v_region && region=$REPLY def=go ;;
         esac
     done
 }
@@ -10582,35 +10866,35 @@ set_all_items() { # from V, SAME, names of scr_set_all
         SAME[$k]=1
         for i in "${!names[@]}"; do [ "${V["$i|$k"]:-}" = "${V["0|$k"]:-}" ] || SAME[$k]=''; done
         if [ -n "${SAME[$k]}" ]; then set_ "$k" "${V["0|$k"]:-}" 1; [ -n "${V["0|$k"]:-}" ] || R=$C_D$R$C_0
-        else R="${C_WARN}differs$C_0"; fi
+        else R=$C_WARN$T_network_all_differs$C_0; fi
         row_ $((lw + 2)) "${CAT_L[$k]}" 0 "$R"
         menu_add "$k" "$R" "${CAT_H[$k]}"
     done
 }
 scr_set_all() {
-    local def='' k n v i title="Change a setting everywhere" say
+    local def='' k n v i title=$T_network_all say
     local -a names files
     local -A V SAME
     cat_load
     while :; do
-        ui_wait "Reading the settings of every server" set_all_read || return
+        ui_wait "$T_network_all_reading" set_all_read || return
         names=() files=() V=() SAME=()
         for n in $(fleet_names); do [ ! -s "$RUN/envs/$n" ] || { names+=("$n"); files+=("$RUN/envs/$n"); }; done
-        [ ${#names[@]} -gt 0 ] || { ui_msg "$title" "No server answers." err; return; }
+        [ ${#names[@]} -gt 0 ] || { ui_msg "$title" "$T_network_all_no_answer" err; return; }
         while IFS=$'\x1f' read -r i k v; do V["$i|$k"]=$v; done < <(env_all "${files[@]}")
         set_all_items
-        ui_menu "$title" "What is set for one server alone (addresses, ports, files) is not here: that is on the server itself, under Server settings." "$def" || return
+        ui_menu "$title" "$T_network_all_intro" "$def" || return
         def=$REPLY_KEY k=$def say=''
         if [ -z "${SAME[$k]}" ]; then
-            say=" Now:"
-            for i in "${!names[@]}"; do set_ "$k" "${V["$i|$k"]:-}" 1; say+=" $R on ${names[i]},"; done
-            say=${say%,}.
+            for i in "${!names[@]}"; do set_ "$k" "${V["$i|$k"]:-}" 1; say+=", $(tf T_network_all_value_on "$R" "${names[i]}")"; done
+            say=" $(tf T_network_all_values "${say#, }")"
         fi
-        cfg_ask "$(crumb "Everywhere" "${CAT_L[$k]}")" "$k" "$([ -n "${SAME[$k]}" ] && echo "${V["0|$k"]:-}")" "$([ -n "${SAME[$k]}" ] && echo 1 || echo 2)" "$say" || continue
-        if [ -n "${SAME[$k]}" ]; then set_ "$k" "${V["0|$k"]:-}" 1; say="It is $R now. "; else say=''; fi
+        cfg_ask "$(crumb "$T_network_all_everywhere" "${CAT_L[$k]}")" "$k" "$([ -n "${SAME[$k]}" ] && echo "${V["0|$k"]:-}")" "$([ -n "${SAME[$k]}" ] && echo 1 || echo 2)" "$say" || continue
+        if [ -n "${SAME[$k]}" ]; then set_ "$k" "${V["0|$k"]:-}" 1; say="$(tf T_network_all_value_now "$R") "; else say=''; fi
         set_ "$k" "$NEW" 1
-        ui_confirm "${CAT_L[$k]}: $R, on every server?" "$say$(fleet_count) servers restart, one at a time: $(fleet_rolling_order | paste -sd, - | sed 's/,/, /g').$(net_online)$(net_logins)" yes "Change it" "Cancel" || continue
-        net_do "Change ${CAT_L[$k]}" fleet_set_all "$k=$NEW"
+        n=$(fleet_count)
+        ui_confirm "$(tf T_network_all_ask "${CAT_L[$k]}" "$R")" "$say$(tn T_network_all_restart "$n" "$n" "$(fleet_rolling_order | paste -sd, - | sed 's/,/, /g')")$(net_online)$(net_logins)" yes "$T_network_all_yes" "$T_network_cancel" || continue
+        net_do "$(tf T_network_all_title "${CAT_L[$k]}")" fleet_set_all "$k=$NEW"
     done
 }
 set_all_read() { # the settings of every server that answers, in $RUN/envs
@@ -10622,22 +10906,24 @@ set_all_read() { # the settings of every server that answers, in $RUN/envs
 }
 
 scr_fleet_update() {
-    local n v behind='' def='' title="Update every server" cur t
+    local n v behind='' def='' title=$T_network_update cur t
     fleet_refresh
-    busy "Asking GitHub for releases$G_ELL"
+    busy "$T_network_update_asking_releases$G_ELL"
     fleet_choose
     cur=$(fleet_top)
-    for n in $(fleet_names); do v=$(fleet_fact "$n" version); [ -z "$v" ] || [ "$v" = "$cur" ] || behind+=", $n runs $v"; done
+    for n in $(fleet_names); do v=$(fleet_fact "$n" version); [ -z "$v" ] || [ "$v" = "$cur" ] || behind+=", $(tf T_network_update_runs "$n" "$v")"; done
     while :; do
         menu_reset
         if [ -n "$REL_TAG" ]; then
-            menu_add go "Update to $REL_TAG$G_ELL" "Published $(when "$REL_PUB")."
-            menu_add notes "What is new"
+            menu_add go "$(tf T_network_update_to "$REL_TAG")$G_ELL" "$(tf T_network_published "$(when "$REL_PUB")")"
+            menu_add notes "$T_network_what_is_new"
         fi
-        [ -z "$behind" ] || menu_add same "Bring every server to $cur$G_ELL" "No download from GitHub: this version runs in the network already."
-        menu_add other "Another version$G_ELL"
-        menu_add back "Back"
-        t="$([ -n "$behind" ] && echo "The newest version in this network is openfsd $cur; ${behind#, }." || echo "Every server$([ -z "$(net_away)" ] || echo " that answers") runs openfsd $cur.")"
+        [ -z "$behind" ] || menu_add same "$(tf T_network_update_same "$cur")$G_ELL" "$T_network_update_same_tells"
+        menu_add other "$T_network_update_other$G_ELL"
+        menu_add back "$T_network_back"
+        if [ -n "$behind" ]; then t=$(tf T_network_update_behind "$cur" "${behind#, }")
+        elif [ -n "$(net_away)" ]; then t=$(tf T_network_update_level_answering "$cur")
+        else t=$(tf T_network_update_level "$cur"); fi
         [ -z "$FLEET_V_WHY" ] || t+=" ${FLEET_V_WHY%.}."
         ui_menu "$title" "$t" "$def" || return
         def=$REPLY_KEY
@@ -10645,19 +10931,19 @@ scr_fleet_update() {
         go) v=$REL_TAG ;;
         same) v=$cur ;;
         notes)
-            busy "Asking GitHub$G_ELL"
+            busy "$T_network_asking_github$G_ELL"
             mapfile -t VIEW_LINES < <(rel_notes "$REL_TAG")
-            [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("There are no notes for it here. Its page: https://github.com/$REPO/releases/tag/$REL_TAG")
-            ui_view "What is new in $REL_TAG"
+            [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("$(tf T_network_no_notes "https://github.com/$REPO/releases/tag/$REL_TAG")")
+            ui_view "$(tf T_network_new_in "$REL_TAG")"
             continue
             ;;
         other)
-            ui_input "$title" "Which version? A release such as v2.1.0. Not one that is older than what runs now: it may not be able to read the data." "${REL_TAG:-}" "" v_newer || continue
+            ui_input "$title" "$T_network_update_which" "${REL_TAG:-}" "" v_newer || continue
             v=v${REPLY#v}
             ;;
         *) return ;;
         esac
-        ui_confirm "Update the network to $v?" "One server at a time: $(fleet_rolling_order | paste -sd, - | sed 's/,/, /g'). Each is backed up first and watched for 20 seconds before the next. If $v does not work on one, that server goes back to what it runs now and the rest stays as it is.$(net_online)$(net_logins)$([ -z "$(net_away)" ] || echo " Without $(net_away), which does not answer.")" yes "Update them" "Cancel" || continue
+        ui_confirm "$(tf T_network_update_ask "$v")" "$(tf T_network_update_tells "$(fleet_rolling_order | paste -sd, - | sed 's/,/, /g')" "$v")$(net_online)$(net_logins)$([ -z "$(net_away)" ] || echo " $(tf T_network_update_without "$(net_away)")")" yes "$T_network_update_yes" "$T_network_cancel" || continue
         net_do "$title" fleet_update "$v"
         return
     done
@@ -10665,14 +10951,14 @@ scr_fleet_update() {
 net_away() { local n; for n in $(fleet_names); do [ "$(fleet_fact "$n" unreachable)" != 1 ] || echo "$n"; done | paste -sd, - | sed 's/,/, /g'; }
 v_newer() { # VERSION: for the whole network
     local n
-    ver_is_release "v${1#v}" || { echo "a version such as v2.1.0"; return 1; }
+    ver_is_release "v${1#v}" || { echo "$T_network_update_version_wrong"; return 1; }
     n=$(fleet_newer "v${1#v}")
-    [ -z "$n" ] || { echo "It is older than what runs on $n."; return 1; }
+    [ -z "$n" ] || { tf T_network_update_older "$n"; return 1; }
 }
 
 # The console on a machine that is no server: only the network. It needs no root.
 net_console() {
-    ui_start || die "the console needs a terminal (try: openfsdctl help fleet)"
+    ui_start || die "$T_network_needs_terminal"
     log_start
     NET_TOP=1
     hdr_set
@@ -10687,7 +10973,7 @@ upd_newer() { # -> R: the release that waits for this server, as the last check 
     [ -n "$R" ] && ver_lt "$1" "$R"
 }
 scr_updates() {
-    local cur new prev t def='' u undone
+    local cur new prev t def='' u undone at from to
     while :; do
         cur=$(bin_version) prev=''
         upd_newer "$cur" && new=$R || new=''
@@ -10695,95 +10981,109 @@ scr_updates() {
         [ -x "$SHARE/openfsd.prev" ] && { prev=$(cat "$SHARE/openfsd.prev.version" 2>/dev/null); prev=${prev:-$(bin_version "$SHARE/openfsd.prev")}; }
         menu_reset
         if update_unfinished && ! upd_running; then
-            if [ "$(conf_or UPDATE_KIND "")" = waits ]; then menu_add finish "Look again now" "The update is finished if openfsd $(upd_mark TO) runs well now."
-            else menu_add finish "Finish the update now" "openfsd $(upd_mark TO) stays if it runs well here. If it never did, openfsd $(upd_mark FROM) comes back."; fi
+            if [ "$(conf_or UPDATE_KIND "")" = waits ]; then menu_add finish "$T_network_updates_look_again" "$(tf T_network_updates_look_again_tells "$(upd_mark TO)")"
+            else menu_add finish "$T_network_updates_finish" "$(tf T_network_updates_finish_tells "$(upd_mark TO)" "$(upd_mark FROM)")"; fi
             [ -n "$def" ] || def=finish
         fi
-        [ -z "$new" ] || menu_add install "Install openfsd $new$G_ELL" "Shows what is new, and asks first."
+        [ -z "$new" ] || menu_add install "$(tf T_network_updates_install "$new")$G_ELL" "$T_network_updates_install_tells"
         t=$(conf_or LAST_CHECK "")
-        menu_add check "Look for a new release now" "" "$C_D$([ -n "$t" ] && echo "checked $(when "$(epoch "$t")")" || echo "never checked")$C_0"
+        menu_add check "$T_network_updates_check" "" "$C_D$([ -n "$t" ] && tf T_network_updates_checked "$(when "$(epoch "$t")")" || echo "$T_network_updates_never_checked")$C_0"
         t=$(conf_or AUTO_UPDATE on)
-        menu_add auto "Automatic updates" "$([ "$t" = on ] && echo "New releases are installed by themselves, and undone by themselves when they do not work here." || echo "Off: administrators are told about new releases when they log in, and you install them here.") Enter switches it $([ "$t" = on ] && echo off || echo on)." "$t"
-        menu_add channel "Which releases" "stable: finished releases. beta: also release candidates. dev: also every development build." "$U_CHANNEL"
+        case $t in on) u=$T_network_updates_on ;; off) u=$T_network_updates_off ;; *) u=$t ;; esac
+        menu_add auto "$T_network_updates_auto" "$([ "$t" = on ] && echo "$T_network_updates_auto_on" || echo "$T_network_updates_auto_off")" "$u"
+        menu_add channel "$T_network_updates_channel" "$T_network_updates_channel_tells" "$U_CHANNEL"
         if [ "$t" = on ]; then
-            menu_add window "At what time of day" "Between these hours, this machine's time." "$([ "$U_WINDOW" = any ] && echo "any time" || echo "$U_WINDOW h")"
-            menu_add soak "How long to wait after a release" "So that problems show up elsewhere first." "$U_SOAK h"
-            [ "$(fleet_count)" -lt 2 ] || menu_add stagger "Time between two servers of the network" "They take turns, so they are never away together." "$U_STAGGER min"
+            menu_add window "$T_network_updates_window" "$T_network_updates_window_tells" "$([ "$U_WINDOW" = any ] && echo "$T_network_updates_window_any" || tf T_network_updates_hours "$U_WINDOW")"
+            menu_add soak "$T_network_updates_soak" "$T_network_updates_soak_tells" "$(tf T_network_updates_hours "$U_SOAK")"
+            [ "$(fleet_count)" -lt 2 ] || menu_add stagger "$T_network_updates_stagger" "$T_network_updates_stagger_tells" "$(tf T_network_updates_minutes "$U_STAGGER")"
         fi
         # what was taken back because it did not work is no way back
         undone=$(upd_undone)
-        if [ -n "$prev" ] && [ "${undone#"openfsd $prev "}" = "$undone" ]; then
-            if ver_lt "$prev" "$cur"; then menu_add rollback "Go back to openfsd $prev$G_ELL" "The version from before the last update."
-            else menu_add rollback "Go to openfsd $prev again$G_ELL" "This server went back from it."; fi
+        if [ -n "$prev" ] && { [ -z "$undone" ] || ! upd_undone_is "$prev"; }; then
+            if ver_lt "$prev" "$cur"; then menu_add rollback "$(tf T_network_updates_back "$prev")$G_ELL" "$T_network_updates_back_tells"
+            else menu_add rollback "$(tf T_network_updates_again "$prev")$G_ELL" "$T_network_updates_again_tells"; fi
         fi
-        t="This server runs openfsd $cur."
+        t=$(tf T_network_updates_runs "$cur")
         u=$(conf_or UPDATE_STATUS "")
-        [ -z "$new" ] || t+=" ${C_WARN}openfsd $new is out.$C_0"
+        [ -z "$new" ] || t+=" $C_WARN$(tf T_network_updates_out_now "$new")$C_0"
         case $(conf_or UPDATE_KIND ""):$u in
         *: | new:* | undone:*) ;;
         unfinished:*)
-            if upd_running; then t+=$'\n'"An update to openfsd $(upd_mark TO) is being installed right now."
-            else t+=$'\n'"$C_WARN$G_WARN$C_0 The update from openfsd $(upd_mark FROM) to $(upd_mark TO) was cut short. Within the hour it is finished by itself."; fi
+            if upd_running; then t+=$'\n'$(tf T_network_updates_running "$(upd_mark TO)")
+            else t+=$'\n'"$C_WARN$G_WARN$C_0 $(tf T_network_updates_cut "$(upd_mark FROM)" "$(upd_mark TO)")"; fi
             ;;
         waits:openfsd*) t+=$'\n'"$C_WARN$G_WARN$C_0 $u." ;; # (its name has no capital letter)
         waits:*) t+=$'\n'"$C_WARN$G_WARN$C_0 ${u^}." ;;
-        updated:*) t+=$'\n'"It ${u/#updated/was updated} on $(when "$(epoch "$(conf_or LAST_UPDATE "" | cut -d' ' -f1)")")." ;;
-        *) [ -n "$new" ] || t+=$'\n'"The last check said: $u." ;;
+        updated:*)
+            read -r at from _ to < <(conf_or LAST_UPDATE ""; echo) # TIME FROM -> TO
+            at=$(when "$(epoch "$at")")
+            if [ -n "$to" ] && ver_lt "$to" "$from"; then t+=$'\n'$(tf T_network_updates_went "$from" "$to" "$at")
+            else t+=$'\n'$(tf T_network_updates_updated "$from" "$to" "$at"); fi
+            ;;
+        *) [ -n "$new" ] || t+=$'\n'$(tf T_network_updates_last_check "$u") ;;
         esac
         [ -z "$undone" ] || t+=$'\n'"$C_WARN$G_WARN$C_0 $undone."
         t=$NOTE$t NOTE=''
-        ui_menu "Updates" "$t" "${def:-${new:+install}}" || return
+        ui_menu "$T_network_updates_title" "$t" "${def:-${new:+install}}" || return
         def=$REPLY_KEY
         case $def in
         install) scr_update_offer "$cur" "$new" ;;
-        finish) def=''; scr_do "Finish the update" "The update is finished." sh_finish ;;
+        finish) def=''; scr_do "$T_network_updates_finishing" "$T_network_updates_finished" sh_finish ;;
         check)
-            busy "Asking GitHub$G_ELL"
+            busy "$T_network_asking_github$G_ELL"
             update_look
             case $? in
             0) scr_update_offer "$cur" "$REL_TAG" "$REL_PUB" ;;
             1)
-                if [ "$REL_KIND" = refused ] && [[ $REL_WHY =~ --version\ (v[^ ]+) ]]; then
-                    new=${BASH_REMATCH[1]}
-                    ui_confirm "openfsd $new is out" "This server went back from it before, so it is not installed by itself. You can try it again: if it does not work, $cur comes back as it did then." no "Try it again" "Leave it" && scr_update_offer "$cur" "$new"
-                else ui_msg "No update" "$REL_WHY." "$(case $REL_KIND in newest | ahead) echo ok ;; *) echo warn ;; esac)"; fi
+                if [ "$REL_KIND" = refused ] && [ -n "$REL_OUT" ]; then
+                    new=$REL_OUT
+                    ui_confirm "$(tf T_network_updates_out "$new")" "$(tf T_network_updates_retry_ask "$cur")" no "$T_network_updates_retry" "$T_network_updates_leave" && scr_update_offer "$cur" "$new"
+                else ui_msg "$T_network_updates_none" "$REL_WHY." "$(case $REL_KIND in newest | ahead) echo ok ;; *) echo warn ;; esac)"; fi
                 ;;
-            *) ui_msg "Nothing was checked" "$REL_WHY. Try again later." err ;;
+            *) ui_msg "$T_network_updates_not_checked" "$REL_WHY. $T_network_updates_try_later" err ;;
             esac
             ;;
-        auto) if [ "$(conf_or AUTO_UPDATE on)" = on ]; then u=off; else u=on; fi; upd_conf AUTO_UPDATE $u && cmd_auto_update_units; say_ok "Automatic updates are $u." ;;
+        auto) if [ "$(conf_or AUTO_UPDATE on)" = on ]; then u=off; else u=on; fi; upd_conf AUTO_UPDATE $u && cmd_auto_update_units; if [ $u = on ]; then say_ok "$T_network_updates_auto_now_on"; else say_ok "$T_network_updates_auto_now_off"; fi ;;
         channel)
             menu_reset
-            menu_add stable "stable" "Finished releases. For servers people rely on."
-            menu_add beta "beta" "Also release candidates: nearly finished, and tried by few."
-            menu_add dev "dev" "Also a build of every change. Expect trouble."
-            ui_menu "$(crumb Updates "Which releases")" "" "$U_CHANNEL" && upd_conf CHANNEL "$REPLY_KEY" && say_ok "Releases are taken from $REPLY_KEY."
+            menu_add stable "stable" "$T_network_updates_stable"
+            menu_add beta "beta" "$T_network_updates_beta"
+            menu_add dev "dev" "$T_network_updates_dev"
+            ui_menu "$(crumb "$T_network_updates_title" "$T_network_updates_channel")" "" "$U_CHANNEL" && upd_conf CHANNEL "$REPLY_KEY" && say_ok "$(tf T_network_updates_channel_now "$REPLY_KEY")"
             ;;
-        window) ui_input "$(crumb Updates "At what time of day")" "Two hours such as 02-05: updates start from 2 in the night until 5. Or any. It is $(date '+%H:%M') on this machine now." "$U_WINDOW" "" v_window && upd_conf WINDOW "$REPLY" && say_ok "Updates are installed $([ "$REPLY" = any ] && echo "at any time" || echo "between $REPLY h")." ;;
-        soak) ui_input "$(crumb Updates "How long to wait after a release")" "In hours. 24 is a good value; 0: at once." "$U_SOAK" "" v_soak && upd_conf SOAK_HOURS "$REPLY" && say_ok "Releases are installed when they are $REPLY h old." ;;
-        stagger) ui_input "$(crumb Updates "Time between two servers")" "In minutes." "$U_STAGGER" "" v_stagger && upd_conf STAGGER_MIN "$REPLY" && say_ok "The servers are updated $REPLY min apart." ;;
+        window) ui_input "$(crumb "$T_network_updates_title" "$T_network_updates_window")" "$(tf T_network_updates_window_ask "$(date '+%H:%M')")" "$U_WINDOW" "" v_window && upd_conf WINDOW "$REPLY" && say_ok "$([ "$REPLY" = any ] && echo "$T_network_updates_window_now_any" || tf T_network_updates_window_now "$REPLY")" ;;
+        soak) ui_input "$(crumb "$T_network_updates_title" "$T_network_updates_soak")" "$T_network_updates_soak_ask" "$U_SOAK" "" v_soak && upd_conf SOAK_HOURS "$REPLY" && say_ok "$(tf T_network_updates_soak_now "$REPLY")" ;;
+        stagger) ui_input "$(crumb "$T_network_updates_title" "$T_network_updates_stagger_title")" "$T_network_updates_stagger_ask" "$U_STAGGER" "" v_stagger && upd_conf STAGGER_MIN "$REPLY" && say_ok "$(tf T_network_updates_stagger_now "$REPLY")" ;;
         rollback)
             who_notices
             if ver_lt "$prev" "$cur"; then
-                ui_confirm "Go back to openfsd $prev?" "The server restarts. $R"$'\n\n'"$(back_tells "$prev")"$'\n\n'"openfsd $cur is not installed by itself again after this; you can still install it here." no "Go back" "Cancel" || continue
+                ui_confirm "$(tf T_network_updates_back_ask "$prev")" "$T_network_updates_restarts $R"$'\n\n'"$(back_tells "$prev")"$'\n\n'"$(tf T_network_updates_back_after "$cur")" no "$T_network_go_back" "$T_network_cancel" || continue
             else
-                ui_confirm "Go to openfsd $prev again?" "The server restarts. $R" no "Go to $prev" "Cancel" || continue
+                ui_confirm "$(tf T_network_updates_again_ask "$prev")" "$T_network_updates_restarts $R" no "$(tf T_network_updates_again_yes "$prev")" "$T_network_cancel" || continue
             fi
-            scr_do "Go to openfsd $prev" "openfsd $prev runs now." sh_rollback "$cur" "$prev"
+            scr_do "$(tf T_network_updates_going "$prev")" "$(tf T_network_updates_runs_now "$prev")" sh_rollback "$cur" "$prev"
             ;;
         esac
     done
+}
+upd_undone_is() { # VERSION: is it the one that was taken back here (upd_undone)?
+    local v
+    read -r _ v _ < <(conf_or UPDATE_FAILED ""; echo)
+    [ "$v" = "$1" ]
 }
 sh_update() { # TAG: when it is taken back, the last line says why, not only that the old one runs
     local t
     (cmd_update --version "$1") && return 0
     t=$(upd_undone)
-    case $t in "openfsd $1 "*) log "$t. openfsd $(bin_version) $(srv_state; [ "$ST_KIND" = err ] && echo "is back, but does not run either" || echo "runs again")" ;; esac
+    if [ -n "$t" ] && upd_undone_is "$1"; then
+        srv_state
+        if [ "$ST_KIND" = err ]; then log "$t. $(tf T_network_updates_old_back "$(bin_version)")"; else log "$t. $(tf T_network_updates_old_runs "$(bin_version)")"; fi
+    fi
     return 1
 }
-sh_finish() { update_lock || { log "another update is running"; return 1; }; update_settle && health; }
+sh_finish() { update_lock || { log "$T_network_updates_other_running"; return 1; }; update_settle && health; }
 sh_rollback() { # NOW BEFORE, as in the question
-    update_lock || { log "another update is running"; return 1; }
+    update_lock || { log "$T_network_updates_other_running"; return 1; }
     rollback_ready
     case $? in 0) rollback_go "$1" "$2" ;; 2) health ;; *) return 1 ;; esac
 }
@@ -10793,21 +11093,21 @@ scr_update_offer() { # CURRENT NEW [PUBLISHED]
     who_notices; t=$R
     while :; do
         menu_reset
-        [ $many = 0 ] || menu_add net "Update the whole network$G_ELL" "One server at a time, each healthy before the next."
-        menu_add go "Install it$([ $many = 0 ] || echo " on this server only")"
-        menu_add notes "What is new"
-        menu_add no "Not now"
-        ui_menu "openfsd $new is out" "${3:+Published $(when "$3"). }This server runs $cur."$'\n\n'"The database is backed up first, then the server restarts. ${t:+$t }If $new does not work here, $cur comes back by itself." "$def" || return 0
+        [ $many = 0 ] || menu_add net "$T_network_updates_offer_all$G_ELL" "$T_network_updates_offer_all_tells"
+        menu_add go "$([ $many = 0 ] && echo "$T_network_updates_offer_go" || echo "$T_network_updates_offer_only_this")"
+        menu_add notes "$T_network_what_is_new"
+        menu_add no "$T_network_not_now"
+        ui_menu "$(tf T_network_updates_out "$new")" "${3:+$(tf T_network_published "$(when "$3")") }$(tf T_network_updates_offer_runs "$cur")"$'\n\n'"$T_network_updates_offer_tells ${t:+$t }$(tf T_network_updates_offer_undo "$new" "$cur")" "$def" || return 0
         def=$REPLY_KEY
         case $def in
         notes)
-            busy "Asking GitHub$G_ELL"
+            busy "$T_network_asking_github$G_ELL"
             mapfile -t VIEW_LINES < <(rel_notes "$new")
-            [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("There are no notes for it here. Its page: https://github.com/$REPO/releases/tag/$new")
-            ui_view "What is new in $new"
+            [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("$(tf T_network_no_notes "https://github.com/$REPO/releases/tag/$new")")
+            ui_view "$(tf T_network_new_in "$new")"
             ;;
         net) scr_fleet_update; return 0 ;;
-        go) scr_do "Update to $new" "openfsd $new runs now." sh_update "$new"; return 0 ;;
+        go) scr_do "$(tf T_network_update_to "$new")" "$(tf T_network_updates_runs_now "$new")" sh_update "$new"; return 0 ;;
         *) return 0 ;;
         esac
     done
@@ -10821,71 +11121,112 @@ cmd_auto_update_units() {
 # ---- this server -------------------------------------------------------------------------
 
 scr_details_build() {
-    local k v w
+    local k v w lw=15
     VIEW_LINES=()
     local -A F=()
     while IFS='=' read -r k v; do F[$k]=$v; done < <(cmd_facts 2>/dev/null)
-    det() { [ -z "$2" ] || { row_ 15 "$1" 0 ""; VIEW_LINES+=("  ${R% }$2"); }; }
+    for k in "$T_network_server_state" "$T_network_server_version" "$T_network_server_role" "$T_network_server_group" "$T_network_server_online" "$T_network_server_join_link" \
+        "$T_network_server_website" "$T_network_server_disk" "$T_network_server_memory" "$T_network_server_load" "$T_network_server_clock" "$T_network_server_system" \
+        "$T_network_server_settings" "$T_network_server_database" "$T_network_server_key" "$T_network_server_backups" "$T_network_server_log"; do
+        vlen_ "$k"
+        [ "$N" -lt $lw ] || lw=$((N + 1))
+    done
+    det() { [ -z "$2" ] || { row_ $lw "$1" 0 ""; VIEW_LINES+=("  ${R% }$2"); }; }
     srv_state; state_text
-    VIEW_LINES+=("${C_B}Server$C_0")
-    det State "$R"
-    det Version "${F[version]:-?}$([ -z "${F[previous_version]:-}" ] || echo " (${F[previous_version]} is kept as well)")"
-    [ "${F[role]:-all}" = all ] && det Role "everything on one server" || det Role "${F[role]} server of a network"
+    VIEW_LINES+=("$C_B$T_network_server_part_server$C_0")
+    det "$T_network_server_state" "$R"
+    det "$T_network_server_version" "$([ -z "${F[previous_version]:-}" ] && echo "${F[version]:-?}" || tf T_network_server_version_kept "${F[version]:-?}" "${F[previous_version]}")"
+    det "$T_network_server_role" "$([ "${F[role]:-all}" = all ] && echo "$T_network_server_role_all" || tf T_network_server_role_part "${F[role]}")"
     if [ -n "${F[cluster_id]:-}" ]; then
-        det Group "${F[cluster_id]}, member ${F[cluster_node]}, leader ${F[cluster_leader]:-?}, $([ "${F[cluster_writable]:-}" = true ] && echo "in order" || echo "${C_ERR}cannot write: too few members answer$C_0")"
-        det "" "compatibility level ${F[cluster_level]:-?} (this release goes up to ${F[compat]:-1})"
-        [ -z "${F[cluster_halted]:-}" ] || det "" "${C_ERR}stopped: ${F[cluster_halted]}$C_0"
+        if [ "${F[cluster_writable]:-}" = true ]; then det "$T_network_server_group" "$(tf T_network_server_group_works "${F[cluster_id]}" "${F[cluster_node]}" "${F[cluster_leader]:-?}")"
+        else det "$T_network_server_group" "$(tf T_network_server_group_cut "${F[cluster_id]}" "${F[cluster_node]}" "${F[cluster_leader]:-?}" "$C_ERR" "$C_0")"; fi
+        det "" "$(tf T_network_server_group_level "${F[cluster_level]:-?}" "${F[compat]:-1}")"
+        [ -z "${F[cluster_halted]:-}" ] || det "" "$C_ERR$(tf T_network_server_group_halted "${F[cluster_halted]}")$C_0"
     fi
-    det Online "${F[fsd_clients]:-0}"
-    det "Join link" "${F[join_link]:-}"
-    det Website "$(web_addr || echo "only this machine can open it")"
-    VIEW_LINES+=("" "${C_B}Machine$C_0")
-    mb_ "${F[disk_free_mb]:-0}"; det "Disk free" "$R"
-    mb_ "${F[mem_free_mb]:-0}"; det "Memory free" "$R"
-    det Load "${F[load]:-?} (with $(nproc 2>/dev/null || echo "?") processors)"
-    case ${F[clock_synced]:-} in yes) w="set from the network" ;; no) w="${C_WARN}not set from the network$C_0" ;; *) w="" ;; esac
-    det Clock "$(when "$(now)")${w:+, $w}"
-    det System "${F[os]:-?}, ${F[arch]:-?}, $(hostname)"
-    VIEW_LINES+=("" "${C_B}Where things are$C_0")
-    det Settings "$ENVF"
-    det Database "$(show_value OPENFSD_DB "$(env_or OPENFSD_DB "$DATA/openfsd.db")")"
-    det "Server's key" "$(v2_key_path)"
-    det Backups "$(backup_dirs | paste -sd' ' -)"
-    det "What we did" "$LOGF"
+    det "$T_network_server_online" "${F[fsd_clients]:-0}"
+    det "$T_network_server_join_link" "${F[join_link]:-}"
+    det "$T_network_server_website" "$(web_addr || echo "$T_network_server_website_none")"
+    VIEW_LINES+=("" "$C_B$T_network_server_part_machine$C_0")
+    mb_ "${F[disk_free_mb]:-0}"; det "$T_network_server_disk" "$R"
+    mb_ "${F[mem_free_mb]:-0}"; det "$T_network_server_memory" "$R"
+    w=$(nproc 2>/dev/null)
+    det "$T_network_server_load" "$(tn T_network_server_load_of "${w:-0}" "${F[load]:-?}" "${w:-?}")"
+    w=$(when "$(now)")
+    case ${F[clock_synced]:-} in yes) w=$(tf T_network_server_clock_set "$w") ;; no) w=$(tf T_network_server_clock_not_set "$w" "$C_WARN" "$C_0") ;; esac
+    det "$T_network_server_clock" "$w"
+    det "$T_network_server_system" "${F[os]:-?}, ${F[arch]:-?}, $(hostname)"
+    VIEW_LINES+=("" "$C_B$T_network_server_part_files$C_0")
+    det "$T_network_server_settings" "$ENVF"
+    det "$T_network_server_database" "$(show_value OPENFSD_DB "$(env_or OPENFSD_DB "$DATA/openfsd.db")")"
+    det "$T_network_server_key" "$(v2_key_path)"
+    det "$T_network_server_backups" "$(backup_dirs | paste -sd' ' -)"
+    det "$T_network_server_log" "$LOGF"
 }
 scr_server() {
-    local def='' title="This server"
+    local def='' title=$T_network_server_title
     while :; do
         hdr_refresh
         state_text; [ "$ST_KIND" = ok ] || R="$C_WARN$G_WARN$C_0 $R"
         menu_reset
         if [ "$ST_KIND" = err ]; then
-            menu_add start "Start it"
-            [ "$ST_WORD" = stopped ] || menu_add stop "Stop trying" "It is started again every few seconds until you stop it."
+            menu_add start "$T_network_server_start"
+            [ "$ST_WORD" = stopped ] || menu_add stop "$T_network_server_stop_trying" "$T_network_server_stop_trying_tells"
         else
-            menu_add restart "Restart it$G_ELL"
-            menu_add stop "Stop it$G_ELL"
+            menu_add restart "$T_network_server_restart$G_ELL"
+            menu_add stop "$T_network_server_stop$G_ELL"
         fi
-        menu_add details "Details" "Version, addresses, disk, memory, clock, and where the files are."
-        case $(node_role) in edge | relay) ;; *) menu_add everyone "Sign everyone out$G_ELL" "When a password or a sign-in may have got into the wrong hands." ;; esac
-        menu_add setup "The setup questions again$G_ELL" "Name, address, HTTPS, ports, firewall, backups, updates: how they are now, to change what you like. Nothing changes until you choose Apply."
+        menu_add details "$T_network_server_details" "$T_network_server_details_tells"
+        case $(node_role) in edge | relay) ;; *) menu_add everyone "$T_network_server_everyone$G_ELL" "$T_network_server_everyone_tells" ;; esac
+        menu_add setup "$T_network_server_setup$G_ELL" "$T_network_server_setup_tells"
         R=$NOTE$R NOTE=''
         ui_menu "$title" "$R" "$def" || return
         def=$REPLY_KEY
         case $def in
         start) srv_start ;;
         restart) srv_restart ;;
-        stop) if [ "$ST_KIND" = err ]; then scr_do "Stop the server" "It is stopped." sh_stop; else srv_stop; fi ;;
-        details) busy "Looking at this machine$G_ELL"; scr_details_build; ui_view "$(crumb "$title" Details)" scr_details_build 10 ;;
+        stop) if [ "$ST_KIND" = err ]; then scr_do "$T_network_server_stopping" "$T_network_server_stopped" sh_stop; else srv_stop; fi ;;
+        details) busy "$T_network_server_looking$G_ELL"; scr_details_build; ui_view "$(crumb "$title" "$T_network_server_details")" scr_details_build 10 ;;
         everyone)
-            need_admin "Sign everyone out" || continue
-            ui_confirm "Sign everyone out?" "Everybody has to sign in again on the website and in other programs, you included. People who are online now stay online." no "Sign everyone out" "Cancel" || continue
-            if api POST /api/v1/config/resetsecretkey; then api_forget; say_ok "Everybody was signed out."; else ui_msg "Not done" "$(api_err)" err; fi
+            need_admin "$T_network_server_everyone" || continue
+            ui_confirm "$T_network_server_everyone_ask" "$T_network_server_everyone_ask_tells" no "$T_network_server_everyone" "$T_network_cancel" || continue
+            if api POST /api/v1/config/resetsecretkey; then api_forget; say_ok "$T_network_server_everyone_done"; else ui_msg "$T_network_server_everyone_not_done" "$(api_err)" err; fi
             ;;
         setup) setup_console ;;
         esac
     done
 }
+
+# ---- language ----------------------------------------------------------------------------
+
+lang_save() { # LANGUAGE, or nothing: the terminal's
+    if [ "$LANG_CONF" = "$CONF" ]; then
+        if [ -n "$1" ]; then upd_conf LANGUAGE "$1"; else KV_MODE=0640 as_root_kv unset "$CONF" LANGUAGE; fi
+    elif [ -n "$1" ]; then mkdir -p "${LANG_CONF%/*}" && kv_set "$LANG_CONF" LANGUAGE "$1"
+    else kv_unset "$LANG_CONF" LANGUAGE; fi
+}
+scr_language() {
+    local l i=0 own
+    lang_find "$(kv_get "$LANG_CONF" LANGUAGE)"
+    own=$R
+    lang_terminal
+    menu_reset
+    for l in $TEXT_LANGS; do
+        [ "$l" != "$R" ] || menu_add auto "$(tf T_language_automatic "${TEXT_NAMES[i]}")" "$T_language_automatic_tells"
+        i=$((i + 1))
+    done
+    i=0
+    for l in $TEXT_LANGS; do menu_add "$l" "${TEXT_NAMES[i]}" ""; i=$((i + 1)); done
+    ui_menu "$T_language_title" "$T_language_about" "${own:-auto}" || return 0
+    l=$REPLY_KEY
+    [ "$l" != auto ] || l=''
+    lang_save "$l" || { ui_msg "$T_language_title" "$(tf T_common_not_saved "$LANG_CONF")" err; return 0; }
+    if [ -n "$l" ]; then R=$l; else lang_terminal; fi
+    lang_use "$R"
+    ui_glyphs
+    CAT_L=() # the settings' names and help are read again
+    say_ok "$T_language_done"
+}
+home_language() { [ "$TEXT_LANGS" = "${TEXT_LANGS%% *}" ] || menu_add language "$T_language_title" "$T_language_tells"; } # else there is nothing to choose
 
 # ---- home --------------------------------------------------------------------------------
 #
@@ -10925,26 +11266,25 @@ home_todo() { # what needs attention, as items: Enter does something about it
     local w="$C_WARN$G_WARN$C_0"
     case $ST_WORD in
     "not installed") return 0 ;;
-    stopped) menu_add start "$w Start the server" ;;
+    stopped) menu_add start "$w $T_network_home_start" ;;
     "does not start")
-        case $ST_WHY in
-        "port "*" is used by "*) menu_add start "$w Try to start it again" "First stop ${ST_WHY##* is used by }, or give openfsd another port in Server settings, Network." ;;
-        *) menu_add start "$w Try to start it again" ;;
-        esac
-        home_undo && menu_add undo "$w Undo the last change of the settings" "$R"
-        menu_add errors "$w See what it says" "The errors in the logs."
+        if [ "${HEALTH_KIND:-}" = start ] && [ "${WHY_KIND:-}" = port ]; then
+            menu_add start "$w $T_network_home_start_again" "$(tf T_network_home_port_taken "$WHY_BY")"
+        else menu_add start "$w $T_network_home_start_again"; fi
+        home_undo && menu_add undo "$w $T_network_home_undo" "$R"
+        menu_add errors "$w $T_network_home_errors" "$T_network_home_errors_tells"
         ;;
-    "running, with a problem") menu_add errors "$w See what it says" "The warnings and errors in the logs." ;;
+    "running, with a problem") menu_add errors "$w $T_network_home_errors" "$T_network_home_warnings_tells" ;;
     esac
-    [ -z "$H_FREE" ] || [ "$H_FREE" -ge $DISK_LOW_MB ] || menu_add disk "$w The disk is nearly full: $H_FREE MB are free" "Without room the server cannot save anything. Delete backups you do not need, or make the disk larger."
-    [ -z "$H_UNDONE" ] || menu_add undone "$w An update was undone" "$H_UNDONE."
+    [ -z "$H_FREE" ] || [ "$H_FREE" -ge $DISK_LOW_MB ] || menu_add disk "$w $(tf T_network_home_disk "$H_FREE")" "$T_network_home_disk_tells"
+    [ -z "$H_UNDONE" ] || menu_add undone "$w $T_network_home_undone" "$H_UNDONE."
     [ "$ST_KIND" != err ] || return 0 # the rest can wait until it runs
-    [ -z "$H_NEW" ] || menu_add new "$w openfsd $H_NEW is out" "$([ "$(conf_or AUTO_UPDATE on)" = on ] && echo "It is installed by itself. Enter installs it now, or shows what is new." || echo "Enter shows what is new, and installs it.")"
-    [ -z "$H_PORT" ] || menu_add port "$w Port $H_PORT (officially unsupported) is open$G_ELL" "$(home_port_text) Enter closes it." "$([ "${H_PORT_N:-0}" = 0 ] || echo "$C_WARN$H_PORT_N connected$C_0")"
-    [ $BK_DUE = 0 ] || menu_add backup "$w $BK_WHY" "Enter goes to Backups."
-    [ "$H_CLOCK" != no ] || menu_add clock "$w The clock is not set from the network" "Sign-ins and links with other servers need the right time. Enter switches it on."
+    [ -z "$H_NEW" ] || menu_add new "$w $(tf T_network_updates_out "$H_NEW")" "$([ "$(conf_or AUTO_UPDATE on)" = on ] && echo "$T_network_home_new_auto" || echo "$T_network_home_new_by_hand")"
+    [ -z "$H_PORT" ] || menu_add port "$w $(tf T_network_home_port "$H_PORT")$G_ELL" "$(home_port_text) $T_network_home_port_close" "$([ "${H_PORT_N:-0}" = 0 ] || echo "$C_WARN$(tn T_network_home_port_connected "$H_PORT_N" "$H_PORT_N")$C_0")"
+    [ $BK_DUE = 0 ] || menu_add backup "$w $BK_WHY" "$T_network_home_backup_tells"
+    [ "$H_CLOCK" != no ] || menu_add clock "$w $T_network_home_clock" "$T_network_home_clock_tells"
 }
-home_port_text() { printf 'It is for classic clients: officially unsupported, unencrypted, and it may go away in any release.%s' "$(case ${H_PORT_N:-} in "") ;; 0) echo " Nobody uses it now." ;; 1) echo " 1 client uses it now." ;; *) echo " $H_PORT_N clients use it now." ;; esac)"; }
+home_port_text() { printf '%s%s' "$T_network_home_port_tells" "$(case ${H_PORT_N:-} in "") ;; 0) echo " $T_network_home_port_nobody" ;; *) echo " $(tn T_network_home_port_users "$H_PORT_N" "$H_PORT_N")" ;; esac)"; }
 home_items() {
     local dot=$C_OK t="" n
     case $ST_KIND in warn) dot=$C_WARN ;; err) dot=$C_ERR ;; esac
@@ -10952,30 +11292,30 @@ home_items() {
     M_TOP=1 M_REFRESH=home_fill M_TICK=5
     state_text; t="$dot$G_DOT$C_0 $R"
     if [ -n "$ON_ALL" ]; then
-        t+=" $ON_ALL online"
-        [ "$ON_DEMO" = 0 ] || t+=" ($ON_DEMO simulated)"
-        t+=.
+        if [ "$ON_DEMO" = 0 ]; then tn_ T_network_home_online "$ON_ALL" "$ON_ALL"; else tn_ T_network_home_online_demo "$ON_ALL" "$ON_ALL" "$ON_DEMO"; fi
+        t+=" $R"
     fi
-    [ "${BK_DUE:-0}" = 1 ] || [ -z "${BK_AT:-}" ] || t+=" Last backup $(span $(($(now) - BK_AT))) ago."
+    [ "${BK_DUE:-0}" = 1 ] || [ -z "${BK_AT:-}" ] || t+=" $(tf T_network_home_last_backup "$(span $(($(now) - BK_AT)))")"
     M_INTRO=${H_NOTE:-}$t
     home_todo
     n=${#M_KEYS[@]}
     # a line between the two, where there is room for all of it
     [ "$n" = 0 ] || [ $((n + 23)) -gt "${ROWS:-24}" ] || menu_sep ""
     if [ "$ST_WORD" != "not installed" ]; then
-        menu_add clients "Who is online" "Send messages, disconnect or suspend somebody." "$C_D$ON_ALL$C_0"
-        menu_add users "Users" "Create accounts, find somebody, ratings, forgotten passwords."
-        menu_add share "Join link" "What to give your users, and the ports that have to be open."
-        menu_add site "Name and welcome message" "Also the location and the website's address."
-        menu_add config "Server settings" "Ports, limits, backups, demo traffic; and undoing a change."
-        menu_add backups "Backups" "Make one, go back to one, copy one to your computer." "$C_D$([ -z "${BK_AT:-}" ] || echo "$(span $(($(now) - BK_AT))) ago")$C_0"
-        menu_add updates "Updates" "New releases, automatic updates, and going back." "$([ -n "$H_NEW" ] && echo "$C_WARN$H_NEW is out$C_0" || echo "$C_D$H_VERSION$C_0")"
-        menu_add logs "Logs" "What the server says." "$([ "${H_ERRORS:-0}" = 0 ] || echo "$C_WARN$H_ERRORS $([ "$H_ERRORS" = 1 ] && echo error || echo errors) today$C_0")"
-        menu_add network "Network" "More servers: add, remove, update them, and make the core redundant." "$([ "${H_NODES:-0}" -lt 2 ] || echo "$C_D$H_NODES servers$C_0")"
-        menu_add server "This server" "Start, stop, restart, details, and the setup questions."
+        menu_add clients "$T_network_home_clients" "$T_network_home_clients_tells" "$C_D$ON_ALL$C_0"
+        menu_add users "$T_network_home_users" "$T_network_home_users_tells"
+        menu_add share "$T_network_home_share" "$T_network_home_share_tells"
+        menu_add site "$T_network_home_site" "$T_network_home_site_tells"
+        menu_add config "$T_network_home_config" "$T_network_home_config_tells"
+        menu_add backups "$T_network_home_backups" "$T_network_home_backups_tells" "$C_D$([ -z "${BK_AT:-}" ] || tf T_network_home_backups_age "$(span $(($(now) - BK_AT)))")$C_0"
+        menu_add updates "$T_network_updates_title" "$T_network_home_updates_tells" "$([ -n "$H_NEW" ] && echo "$C_WARN$(tf T_network_home_updates_out "$H_NEW")$C_0" || echo "$C_D$H_VERSION$C_0")"
+        menu_add logs "$T_network_home_logs" "$T_network_home_logs_tells" "$([ "${H_ERRORS:-0}" = 0 ] || echo "$C_WARN$(tn T_network_home_logs_errors "$H_ERRORS" "$H_ERRORS")$C_0")"
+        menu_add network "$T_network_title" "$T_network_home_network_tells" "$([ "${H_NODES:-0}" -lt 2 ] || echo "$C_D$(tn T_network_home_network_servers "$H_NODES" "$H_NODES")$C_0")"
+        menu_add server "$T_network_server_title" "$T_network_home_server_tells"
     else
-        menu_add network "Network" "The servers you manage from this machine."
+        menu_add network "$T_network_title" "$T_network_home_network_only_tells"
     fi
+    home_language
 }
 home_fill() { home_look; home_items; }
 sh_close_port() { # PORTS: the classic listener (officially unsupported) answers this machine only
@@ -10988,33 +11328,33 @@ sh_clock() {
     as_root timedatectl set-ntp true || return 1
     local i
     for ((i = 0; i < 20; i++)); do [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ] || return 0; sleep 1; done
-    log "it is switched on, but no time has arrived yet. If it stays like this, the network may keep it out (UDP port 123)"
+    log "$T_network_home_clock_waits"
     return 1
 }
 console() {
     local def=''
-    ui_start || die "the console needs a terminal (try: openfsdctl help)"
+    ui_start || die "$T_network_home_needs_terminal"
     log_start
     run_dir
-    busy "Looking at this server$G_ELL"
+    busy "$T_network_home_looking$G_ELL"
     home_look
     while :; do
         H_NOTE=$NOTE NOTE=''
         [ "$ST_KIND" != err ] || def='' # what to do about it is at the top
         home_items
         [ -n "$def" ] && [ "$H_SLOW" = 0 ] && M_TICK=0.05 # drawn with what was known; then it looks at once
-        ui_menu Home "" "$def" || break
+        ui_menu "$T_network_home_title" "" "$def" || break
         def=$REPLY_KEY
         case $def in
         start) srv_start ;;
-        undo) ui_confirm "Undo the last change of the settings?" "$(home_undo && echo "$R")"$'\n\n'"The server is started again with what was there before." yes "Undo it" "Cancel" && scr_do "Undo the change" "Undone, and the server runs again." sh_restore_env "${HI_FILE[0]:-}" ;;
+        undo) ui_confirm "$T_network_home_undo_ask" "$(home_undo && echo "$R")"$'\n\n'"$T_network_home_undo_ask_tells" yes "$T_network_home_undo_yes" "$T_network_cancel" && scr_do "$T_network_home_undoing" "$T_network_home_undo_done" sh_restore_env "${HI_FILE[0]:-}" ;;
         errors) scr_logs errors ;;
         undone) scr_updates ;;
-        new) busy "Asking GitHub$G_ELL"; REL_PUB=''; update_look; scr_update_offer "$H_VERSION" "${REL_TAG:-$H_NEW}" "$REL_PUB" ;;
+        new) busy "$T_network_asking_github$G_ELL"; REL_PUB=''; update_look; scr_update_offer "$H_VERSION" "${REL_TAG:-$H_NEW}" "$REL_PUB" ;;
         port)
-            ui_confirm "Close port $H_PORT?" "$(home_port_text) People who still use such a client need the openfsd client and the join link then."$'\n\n'"The server restarts. To open it again (officially unsupported): Server settings, Network." no "Close it" "Leave it open" && scr_do "Close port $H_PORT (officially unsupported)" "Closed: from outside nobody can connect that way any more." sh_close_port "$H_PORT"
+            ui_confirm "$(tf T_network_home_port_ask "$H_PORT")" "$(home_port_text) $T_network_home_port_ask_tells" no "$T_network_home_port_yes" "$T_network_home_port_no" && scr_do "$(tf T_network_home_port_closing "$H_PORT")" "$T_network_home_port_closed" sh_close_port "$H_PORT"
             ;;
-        clock) scr_do "Set the clock from the network" "The clock is right now, and stays right." sh_clock ;;
+        clock) scr_do "$T_network_home_clock_setting" "$T_network_home_clock_done" sh_clock ;;
         clients) scr_clients ;;
         users) scr_users ;;
         share) scr_share ;;
@@ -11025,6 +11365,7 @@ console() {
         logs) scr_logs ;;
         network) scr_network ;;
         server) scr_server ;;
+        language) scr_language ;;
         esac
         H_SLOW=0
     done
@@ -11040,7 +11381,7 @@ ins_get_bundle() { # writes the bundle's path to $RUN/bundle; "none" to $RUN/why
     local b='' tag=${I_VERSION:-} ch=${I_CHANNEL:-}
     if [ -n "$I_BUNDLE" ]; then
         b=$I_BUNDLE
-        tar -tzf "$b" openfsd/openfsd >/dev/null 2>&1 || { log "$b is not an openfsd bundle"; return 1; }
+        tar -tzf "$b" openfsd/openfsd >/dev/null 2>&1 || { log "$(tf T_install_no_bundle "$b")"; return 1; }
     elif [ -n "$I_SOURCE${I_REF:-}" ]; then
         b=$(src_bundle "$I_SOURCE" "$RUN/openfsd-source.tar.gz" "$I_REF") || return 1
     else
@@ -11059,14 +11400,15 @@ ins_get_bundle() { # writes the bundle's path to $RUN/bundle; "none" to $RUN/why
             [ -n "$tag" ] || tag=$(rel_newest beta)
             [ -n "$tag" ] || tag=$(rel_newest dev)
             if [ -z "$tag" ]; then
-                log "there is no openfsd release for this kind of machine (linux-$ARCH) yet"
+                log "$(tf T_install_no_release "linux-$ARCH")"
                 echo none >"$RUN/why"
                 return 1
             elif ver_is_dev "$tag" && [ "$ch" != dev ]; then
-                log "no openfsd release yet: installing the development build $tag (it moves to the first release on its channel)"
+                log "$(tf T_install_dev_build "$tag")"
             fi
         fi
-        b=$(as_root bash -c "$(declare -f rel_fetch fetch sha256_of have log); REPO=$REPO GH_DL=$GH_DL LOGF=$LOGF; rel_fetch $tag $ARCH $CACHE/$tag") || return 1
+        # (with the texts that rel_fetch says)
+        b=$(as_root bash -c "$(declare -f rel_fetch fetch sha256_of have log tf tf_; for t in "${!T_release_@}"; do declare -p "$t"; done); REPO=$REPO GH_DL=$GH_DL LOGF=$LOGF; rel_fetch $tag $ARCH $CACHE/$tag") || return 1
     fi
     printf '%s' "$b" >"$RUN/bundle"
 }
@@ -11080,12 +11422,12 @@ ins_newer() {
         rel_ask || { log "$REL_ERR"; return 1; }
         if grep -q "^$cur"$'\t' < <(rel_list dev); then REL_TAG=$cur
         else rel_look "" "${I_CHANNEL:-$(conf_or CHANNEL stable)}" 0 || { log "$REL_WHY"; return 1; }; fi
-        log "the program of openfsd here is damaged: installing $REL_TAG over it"
+        log "$(tf T_install_over_damaged "$REL_TAG")"
         return 0
     fi
     rel_look "$cur" "${I_CHANNEL:-$(conf_or CHANNEL stable)}" 0
     case $? in
-    0) ver_is_release "$cur" || REL_WHY="openfsd $cur was built from source, and stays. For a release in its place, add: --version $REL_TAG" ;;
+    0) ver_is_release "$cur" || REL_WHY=$(tf T_install_from_source_stays "$cur" "$REL_TAG") ;;
     1) # not well: its own files once more
         if ! health && grep -q "^$cur"$'\t' < <(rel_list dev); then REL_TAG=$cur; else REL_TAG=''; fi ;;
     *) log "$REL_WHY"; return 1 ;;
@@ -11128,10 +11470,10 @@ ins_update() {
 ins_elevate() {
     local d v keep=''
     [ "$(id -u)" = 0 ] && return 0
-    have sudo || die "run this as root (sudo is not installed)"
-    { [ -t 2 ] || sudo -n true 2>/dev/null; } || die "this needs root: use | sudo bash, or run it as root"
-    d=$(mktemp -d /tmp/openfsd-installer.XXXXXX) || die "cannot write to /tmp"
-    { echo 'shopt -s extglob'; declare -f; } >"$d/functions" || die "cannot write to /tmp"
+    have sudo || die "$T_install_no_sudo"
+    { [ -t 2 ] || sudo -n true 2>/dev/null; } || die "$T_install_needs_root"
+    d=$(mktemp -d /tmp/openfsd-installer.XXXXXX) || die "$T_install_no_tmp"
+    { echo 'shopt -s extglob'; declare -f; } >"$d/functions" || die "$T_install_no_tmp"
     for v in OPENFSD_ADMIN_PASSWORD OPENFSD_NO_IP_LOOKUP OPENFSD_REPO OPENFSD_REF OPENFSD_BUILD_FALLBACK OPENFSD_TEST_AT PGPASSWORD; do
         [ -z "${!v:-}" ] || keep+=,$v
     done
@@ -11143,7 +11485,8 @@ ins_failed() {
     ui_stop
     setup_why
     installed || as_root rm -rf "$CACHE"
-    die "$SETUP_WHY Nothing was changed.$([ -z "$I_BUNDLE$I_SOURCE$I_REF" ] && echo " Without a connection to GitHub, bring openfsd-linux-$ARCH.tar.gz of a release here and add: --bundle FILE") (Details: $RUN_LOG)"
+    [ -n "$I_BUNDLE$I_SOURCE$I_REF" ] || die "$(tf T_install_failed_download "$SETUP_WHY" "openfsd-linux-$ARCH.tar.gz" "$RUN_LOG")"
+    die "$(tf T_install_failed "$SETUP_WHY" "$RUN_LOG")"
 }
 ins_name() {
     local n=${I_NAME:-$(cat "$ETC/node-name" 2>/dev/null)}
@@ -11162,8 +11505,8 @@ ins_hand_over() { # ARG...
         v=$(sed -n 's/^    CTL_VERSION="\(.*\)".*/\1/p' "$d/install.sh")
         if [ "$v" != "$CTL_VERSION" ]; then
             ui_stop
-            ins_fits "$d/install.sh" "${v:-this release}" "$@" || { rm -rf "$d"; die "nothing was changed"; }
-            log "going on with the installer of openfsd ${v:-this release}"
+            ins_fits "$d/install.sh" "$v" "$@" || { rm -rf "$d"; die "$T_install_nothing_changed"; }
+            log "$([ -n "$v" ] && tf T_install_hand_over "$v" || echo "$T_install_hand_over_unknown")"
             export OPENFSDCTL_HANDED_OVER=$d RUN_LOG
             run_clean
             exec bash "$d/install.sh" install "$@" --bundle "$b"
@@ -11179,14 +11522,15 @@ ins_fits() { # FILE VERSION ARG...
     for a in "$@"; do
         case $a in --*) ;; *) continue ;; esac
         grep -qE -- "^ *([a-z-]+ \| )*$a( \| [a-z-]+)*\)" <<<"$known" && continue
-        log "openfsd $v does not have $a yet; it comes with a later release"
+        log "$([ -n "$v" ] && tf T_install_no_option "$v" "$a" || tf T_install_no_option_unknown "$a")"
         return 1
     done
     # the first installers could lose an older server's accounts when something went wrong half-way
     grep -q '^legacy_settle()' "$f" && return 0
     legacy_scan
     [ "$LG_N" = 0 ] && [ -z "${W_MIGRATE_ARG:-}" ] && return 0
-    log "an older openfsd server is on this machine (${LG["0|title"]:-$W_MIGRATE_ARG}), and openfsd $v, the newest release, cannot move it over safely yet. The next release can: run this command again when it is out"
+    a=${LG["0|title"]:-$W_MIGRATE_ARG}
+    log "$([ -n "$v" ] && tf T_install_no_safe_move "$a" "$v" || tf T_install_no_safe_move_unknown "$a")"
     return 1
 }
 cmd_install() {
@@ -11195,7 +11539,7 @@ cmd_install() {
     # the copy we were started from is not needed any more: bash has read all of it
     case ${OPENFSDCTL_HANDED_OVER:-} in /tmp/openfsd-installer.*) rm -rf "$OPENFSDCTL_HANDED_OVER" ;; esac
     I_BUNDLE='' I_SOURCE='' I_REF='' I_VERSION='' I_NAME='' I_CHANNEL=''
-    val() { need_val "$@"; e=$("$3" "$2") || { e=${e%.}; bad_use "$1 $2: ${e,}"; }; } # OPTION VALUE VALIDATOR
+    val() { need_val "$@"; e=$("$3" "$2") || { e=${e%.}; bad_use "$(tf T_install_bad_value "$1" "$2" "${e,}")"; }; } # OPTION VALUE VALIDATOR
     # everything is checked before anything is changed
     while [ $# -gt 0 ]; do
         case $1 in --yes | -y | --bundle | --source | --from-source | --version | --channel | --name | --no-start | --no-console) ;; *) answers=1 ;; esac
@@ -11204,8 +11548,8 @@ cmd_install() {
         --bundle) need_val "$@"; I_BUNDLE=$2; shift ;;
         --source) need_val "$@"; if [ -d "$2" ]; then I_SOURCE=$2; else I_REF=$2; fi; shift ;;
         --from-source) I_REF=$REF ;;
-        --version) need_val "$@"; I_VERSION=v${2#v}; ver_is_release "$I_VERSION" || bad_use "--version $2: a version such as v2.0.0"; shift ;;
-        --channel) need_val "$@"; ch_valid "$2" || bad_use "--channel takes stable, beta or dev"; I_CHANNEL=$2; shift ;;
+        --version) need_val "$@"; I_VERSION=v${2#v}; ver_is_release "$I_VERSION" || bad_use "$(tf T_install_bad_version "$1" "$2")"; shift ;;
+        --channel) need_val "$@"; ch_valid "$2" || bad_use "$T_install_bad_channel"; I_CHANNEL=$2; shift ;;
         --name) val "$1" "${2:-}" v_name; I_NAME=$2; shift ;;
         --host) val "$1" "${2:-}" v_host; host=$(norm_host "$2"); shift ;;
         --domain) val "$1" "${2:-}" v_domain; W_DOMAIN=$(norm_host "$2"); shift ;;
@@ -11224,46 +11568,41 @@ cmd_install() {
         --no-backups) W_BACKUPS=0 ;;
         --no-start) nostart=1 ;;
         --no-console) noconsole=1 ;;
-        -*) bad_use "unknown option: $1" ;;
-        *) bad_use "unknown argument: $1" ;;
+        -*) bad_use "$(tf T_cli_unknown_option "$1")" ;;
+        *) bad_use "$(tf T_cli_unknown_argument "$1")" ;;
         esac
         shift
     done
-    [ -z "$I_BUNDLE" ] || [ -f "$I_BUNDLE" ] || wrong "there is no file $I_BUNDLE; nothing was changed"
-    [ -z "$I_SOURCE" ] || { [ -f "$I_SOURCE/Makefile" ] && [ -f "$I_SOURCE/install.sh" ]; } || wrong "$I_SOURCE does not have openfsd's source; nothing was changed"
-    case $I_REF in /* | ./* | ../*) wrong "there is no folder $I_REF; nothing was changed" ;; esac
-    [ "${W_FRESH:-0}" = 0 ] || [ -z "${W_MIGRATE_ARG:-}" ] || bad_use "--fresh and --migrate do not go together"
+    [ -z "$I_BUNDLE" ] || [ -f "$I_BUNDLE" ] || wrong "$(tf T_install_no_file "$I_BUNDLE")"
+    [ -z "$I_SOURCE" ] || { [ -f "$I_SOURCE/Makefile" ] && [ -f "$I_SOURCE/install.sh" ]; } || wrong "$(tf T_install_no_source "$I_SOURCE")"
+    case $I_REF in /* | ./* | ../*) wrong "$(tf T_install_no_folder "$I_REF")" ;; esac
+    [ "${W_FRESH:-0}" = 0 ] || [ -z "${W_MIGRATE_ARG:-}" ] || bad_use "$T_install_fresh_and_migrate"
     if [ -n "${W_DOMAIN:-}" ]; then W_HOST=${host:-$W_DOMAIN} W_HTTPS=caddy; elif [ -n "$host" ]; then W_HOST=$host; fi
     [ $nohttps = 0 ] || W_HTTPS=none
     W_ADMIN_PW=${W_ADMIN_PW:-${OPENFSD_ADMIN_PASSWORD:-}}
-    e=$(v_pw_opt "$W_ADMIN_PW") || die "OPENFSD_ADMIN_PASSWORD: ${e%.}; nothing was changed"
+    e=$(v_pw_opt "$W_ADMIN_PW") || die "$(tf T_install_bad_password "${e%.}")"
     if [ "$OS" != Linux ]; then
-        cat <<MSG
-This installer sets up Linux servers. On $OS:
-  - Docker:      docker compose up -d   (in a checkout of $REPO)
-  - From source: make && ./openfsd       (see docs/install.md)
-  - The openfsd client: https://github.com/$REPO/releases
-MSG
+        printf '%s\n' "$(tf T_install_not_linux "$OS" "$REPO" "https://github.com/$REPO/releases")"
         return 1
     fi
-    [ "$HAS_SYSTEMD" = 1 ] || log "warning: no systemd: openfsd is installed but not run as a service"
+    [ "$HAS_SYSTEMD" = 1 ] || log "$T_install_no_systemd"
     ins_elevate "${given[@]}"
     ui_open || true
     [ "$noconsole" = 1 ] && UI_TTY=0
     run_dir
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsd-install.XXXXXX)}
-    STOP_NOTE="Stopped. Nothing was changed."
+    STOP_NOTE=$T_install_stopped
     [ "$UI_TTY" = 1 ] && ui_start
 
     if installed && [ -z "$I_BUNDLE$I_SOURCE$I_REF$I_VERSION" ] && [ "$nostart$answers" = 00 ] && [ "$UI_TTY" = 1 ] && ! went_back; then
         menu_reset
         was=$(bin_version)
-        [ -n "$was" ] || menu_add repair "Install openfsd again" "The accounts and the settings stay."
-        menu_add console "Open the console" "Manage this server."
-        [ -z "$was" ] || menu_add update "Update openfsd" "Look for a newer release and install it. If the server does not run well with it, the version before comes back."
-        menu_add setup "Run the setup again" "Name, address, HTTPS and more, starting from how it is set up now."
-        menu_add quit "Quit"
-        ui_menu "openfsd is already installed" "$([ -n "$was" ] && echo "This machine runs openfsd $was." || echo "Its program is damaged: it does not start.")" "$([ -n "$was" ] && echo console || echo repair)" || { ui_stop; return 0; }
+        [ -n "$was" ] || menu_add repair "$T_install_again_repair" "$T_install_again_repair_tells"
+        menu_add console "$T_install_again_console" "$T_install_again_console_tells"
+        [ -z "$was" ] || menu_add update "$T_install_again_update" "$T_install_again_update_tells"
+        menu_add setup "$T_install_again_setup" "$T_install_again_setup_tells"
+        menu_add quit "$T_install_quit"
+        ui_menu "$T_install_again" "$([ -n "$was" ] && tf T_install_again_runs "$was" || echo "$T_install_again_damaged")" "$([ -n "$was" ] && echo console || echo repair)" || { ui_stop; return 0; }
         case $REPLY_KEY in
         repair) ;;
         console) ui_stop; console; return ;;
@@ -11274,53 +11613,54 @@ MSG
     fi
 
     steps_reset
-    step_add "Install the tools it needs (curl, jq)" ins_tools
-    if [ -n "$I_SOURCE$I_REF" ]; then step_add "Build openfsd from source (${I_SOURCE:-$I_REF})" ins_get_bundle
-    elif [ -n "$I_BUNDLE" ]; then step_add "Check the bundle $(basename "$I_BUNDLE")" ins_get_bundle
-    elif [ -z "$I_VERSION" ] && installed && [ -z "$(bin_version)" ]; then step_add "Download openfsd again: the program here is damaged" ins_get_bundle
-    elif [ -z "$I_VERSION" ] && installed; then step_add "Look for a newer openfsd than $(bin_version)" ins_get_bundle
-    else step_add "Download openfsd ${I_VERSION:-(latest release)} for $ARCH and check it" ins_get_bundle; fi
-    if ! steps_run "Installing openfsd" "On $OS_NAME ($ARCH)."; then
+    step_add "$T_install_step_tools" ins_tools
+    if [ -n "$I_SOURCE$I_REF" ]; then step_add "$(tf T_install_step_build "${I_SOURCE:-$I_REF}")" ins_get_bundle
+    elif [ -n "$I_BUNDLE" ]; then step_add "$(tf T_install_step_bundle "$(basename "$I_BUNDLE")")" ins_get_bundle
+    elif [ -z "$I_VERSION" ] && installed && [ -z "$(bin_version)" ]; then step_add "$T_install_step_download_again" ins_get_bundle
+    elif [ -z "$I_VERSION" ] && installed; then step_add "$(tf T_install_step_look "$(bin_version)")" ins_get_bundle
+    elif [ -z "$I_VERSION" ]; then step_add "$(tf T_install_step_download_latest "$ARCH")" ins_get_bundle
+    else step_add "$(tf T_install_step_download "$I_VERSION" "$ARCH")" ins_get_bundle; fi
+    if ! steps_run "$T_install_title" "$(tf T_install_machine "$OS_NAME" "$ARCH")"; then
         [ "$(cat "$RUN/why" 2>/dev/null)" = none ] && ! installed || ins_failed
         # there is no release for this kind of processor: it can be built here
         if [ "$UI_TTY" = 1 ]; then
-            ui_confirm "No release to download" "There is no openfsd release for this kind of machine (linux-$ARCH) yet. It can be built from source here: that needs a C compiler (installed if it is missing) and takes a few minutes." yes "Build from source" "Quit" || { ui_stop; echo "Nothing was changed."; return 1; }
+            ui_confirm "$T_install_build_ask" "$(tf T_install_build_ask_tells "linux-$ARCH")" yes "$T_install_build_yes" "$T_install_quit" || { ui_stop; echo "$T_install_unchanged"; return 1; }
         else
             [ "${OPENFSD_BUILD_FALLBACK:-1}" = 1 ] || ins_failed
         fi
         I_REF=$REF
         steps_reset
-        step_add "Build openfsd from source ($REF)" ins_get_bundle
-        steps_run "Installing openfsd" "Building from source." || ins_failed
+        step_add "$(tf T_install_step_build "$REF")" ins_get_bundle
+        steps_run "$T_install_title" "$T_install_building" || ins_failed
     fi
     ins_hand_over "${given[@]}"
     steps_reset
     if [ -e "$RUN/keep" ]; then
         [ "$UI_TTY" = 1 ] || log "$(cat "$RUN/keep")"
-        STOP_NOTE="Stopped. Nothing was changed."
+        STOP_NOTE=$T_install_stopped
     elif installed && [ "$nostart" = 0 ] && was=$(bin_version) && [ -n "$was" ] && health; then
-        step_add "Back up and put the new version in place" ins_update
-        STOP_NOTE="Stopped. Nothing was changed." STOP_WAS=$was
+        step_add "$T_install_step_update" ins_update
+        STOP_NOTE=$T_install_stopped STOP_WAS=$was
     else
-        step_add "Install the server and its service" ins_install
-        STOP_NOTE="Stopped in the middle of the installation. Run it again to finish it."
+        step_add "$T_install_step_install" ins_install
+        STOP_NOTE=$T_install_stopped_half
     fi
-    step_add "Name this machine" ins_name
+    step_add "$T_install_step_name" ins_name
     INS_OPEN=1
-    steps_run "Installing openfsd" "On $OS_NAME ($ARCH)." || { ui_stop; setup_why; die "the installation did not work out. $SETUP_WHY Run it again when the cause is fixed. (Details: $RUN_LOG)"; }
+    steps_run "$T_install_title" "$(tf T_install_machine "$OS_NAME" "$ARCH")" || { ui_stop; setup_why; die "$(tf T_install_failed_half "$SETUP_WHY" "$RUN_LOG")"; }
     INS_OPEN=0 STOP_WAS=''
-    if [ "$nostart" = 1 ]; then ui_stop; [ -e "$RUN/keep" ] || log "installed (not started)"; return 0; fi
+    if [ "$nostart" = 1 ]; then ui_stop; [ -e "$RUN/keep" ] || log "$T_install_done_not_started"; return 0; fi
 
     if [ "$UI_TTY" = 1 ]; then
-        if is_set_up; then STOP_NOTE="Stopped. The settings were not changed."; else STOP_NOTE="Stopped. openfsd is installed, but not set up yet. To go on: sudo openfsdctl setup"; fi
+        if is_set_up; then STOP_NOTE=$T_install_stopped_settings; else STOP_NOTE=$T_install_stopped_setup; fi
         setup_run welcome
         case $? in
         0) ui_stop; setup_summary_text ;;
         1)
             ui_stop
             # the older one may be a service of our name: running, it is still not ours
-            if [ "$LG_N" != 0 ] && { unit_taken || ! systemctl is-active -q openfsd 2>/dev/null; }; then echo "The older server was not touched."; fi
-            if is_set_up; then echo "Nothing was changed in the settings."; else echo "openfsd is installed, but not started. To go on: sudo openfsdctl setup"; fi
+            if [ "$LG_N" != 0 ] && { unit_taken || ! systemctl is-active -q openfsd 2>/dev/null; }; then echo "$T_install_older_untouched"; fi
+            if is_set_up; then echo "$T_install_settings_unchanged"; else echo "$T_install_not_started"; fi
             ;;
         *) ui_stop; setup_failed_text; return 1 ;;
         esac
@@ -11343,50 +11683,50 @@ legacy_choose() {
     [ "${W_FRESH:-0}" = 1 ] && return 0
     legacy_scan
     if [ -n "${W_MIGRATE_ARG:-}" ]; then
-        legacy_pick "$W_MIGRATE_ARG" || die "nothing was changed"
+        legacy_pick "$W_MIGRATE_ARG" || die "$T_install_nothing_changed"
         W_MIGRATE=$REPLY
     else
         own_db_exists && ! went_back && return 0
         for ((n = 0; n < LG_N; n++)); do
             [ "${LG["$n|src"]}" = none ] && continue
-            if [ -n "${LG["$n|parts"]:-}" ]; then found+=("$n"); else log "an older server's database is at ${LG["$n|db"]}; to use it: --migrate ${LG["$n|db"]}"; fi
+            if [ -n "${LG["$n|parts"]:-}" ]; then found+=("$n"); else log "$(tf T_install_older_database "${LG["$n|db"]}" "${LG["$n|db"]}")"; fi
         done
         if [ ${#found[@]} -gt 1 ]; then
             for n in "${found[@]}"; do log "  ${LG["$n|title"]}: ${LG["$n|db"]:-${LG["$n|src"]}}"; done
-            die "more than one older openfsd server is on this machine. Say which to replace with --migrate DATABASE, or none with --fresh; nothing was changed"
+            die "$T_install_older_many"
         fi
         [ ${#found[@]} = 1 ] || return 0
         W_MIGRATE=${found[0]}
     fi
-    legacy_look "$W_MIGRATE" || die "cannot read the data of ${LG["$W_MIGRATE|title"]} (see $RUN_LOG); nothing was changed"
-    log "moving over from ${LG["$W_MIGRATE|title"]}: ${LG["$W_MIGRATE|accounts"]} accounts"
+    legacy_look "$W_MIGRATE" || die "$(tf T_install_older_unreadable "${LG["$W_MIGRATE|title"]}" "$RUN_LOG")"
+    log "$(tn T_install_moving "${LG["$W_MIGRATE|accounts"]}" "${LG["$W_MIGRATE|title"]}" "${LG["$W_MIGRATE|accounts"]}")"
 }
 
 # migrate-legacy [DATABASE]: replace this server's accounts and settings with an older server's
 cmd_migrate_legacy() { # [DATABASE]
     local n i k
-    case ${1:-} in -*) bad_use "unknown option: $1" ;; esac
-    [ $# -le 1 ] || bad_use "one DATABASE, please"
+    case ${1:-} in -*) bad_use "$(tf T_cli_unknown_option "$1")" ;; esac
+    [ $# -le 1 ] || bad_use "$T_cli_move_one"
     need_root
-    installed || die "install the new server first: openfsdctl install (it finds the older one by itself)"
+    installed || die "$T_cli_move_install_first"
     run_dir
     log_start
     update_lock 60 || die "$UPDATE_BUSY"
-    root_fn legacy_settle || die "see above; nothing new was started"
+    root_fn legacy_settle || die "$T_cli_move_see_above"
     legacy_scan
     if [ -n "${1:-}" ]; then
-        legacy_pick "$1" || die "nothing was changed"
+        legacy_pick "$1" || die "$T_install_nothing_changed"
         n=$REPLY
     else
         n=''
         for ((i = 0; i < LG_N; i++)); do
             [ "${LG["$i|src"]}" = none ] && continue
-            [ -z "$n" ] || die "more than one older server is here: give the path of the database to bring over"
+            [ -z "$n" ] || die "$T_cli_move_many"
             n=$i
         done
-        [ -n "$n" ] || die "no older openfsd server found; give the path of its database"
+        [ -n "$n" ] || die "$T_cli_move_none"
     fi
-    legacy_look "$n" || die "cannot read it (see $RUN_LOG); nothing was changed"
+    legacy_look "$n" || die "$(tf T_cli_move_unreadable "$RUN_LOG")"
     # name, address and everything else come from the old server or stay as they are here
     W_MIGRATE=$n W_HTTPS=keep W_DOMAIN='' W_WEB=$(http_addr)
     W_NAME=${LG["$n|ident"]:-} W_LOCATION=${LG["$n|location"]:-}
@@ -11397,14 +11737,14 @@ cmd_migrate_legacy() { # [DATABASE]
     rm -f "$RUN/old-stopped"
     trap 'exit 130' PIPE
     steps_reset
-    step_add "Try it with a copy" sa_old_try "$n"
-    step_add "Check that the ports are free" ports_free "$n"
-    step_add "Stop this server and the old one" root_fn legacy_stop "$n"
-    step_add "Bring over ${LG["$n|accounts"]} accounts and the settings" sa_old_import "$n"
-    step_add "Start openfsd" cml_start
-    step_add "Check that it answers" sa_answers
-    step_add "Keep the old server from starting again" sa_old_retire
-    if steps_run "Moving over" "From ${LG["$n|title"]}"; then
+    step_add "$T_cli_move_step_try" sa_old_try "$n"
+    step_add "$T_cli_move_step_ports" ports_free "$n"
+    step_add "$T_cli_move_step_stop" root_fn legacy_stop "$n"
+    step_add "$(tn T_cli_move_step_import "${LG["$n|accounts"]}" "${LG["$n|accounts"]}")" sa_old_import "$n"
+    step_add "$T_cli_move_step_start" cml_start
+    step_add "$T_cli_move_step_answers" sa_answers
+    step_add "$T_cli_move_step_retire" sa_old_retire
+    if steps_run "$T_cli_move_title" "$(tf T_cli_move_from "${LG["$n|title"]}")"; then
         k=$(old_port_note)
         [ -z "$k" ] || log "$k"
         return 0
@@ -11422,20 +11762,20 @@ cml_start() {
 # legacy-rollback: the older server runs again, this one stops
 cmd_legacy_rollback() { # [--yes]
     local a
-    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; *) bad_use "$(tf T_cli_unknown_argument "$a")" ;; esac; done
     need_root
     run_dir
-    as_root test -f "$OLDD/parts" || die "no older server was replaced on this machine (or it is back already)"
+    as_root test -f "$OLDD/parts" || die "$T_cli_back_none"
     if [ "${ASSUME_YES:-0}" != 1 ] && { exec 4<>/dev/tty; } 2>/dev/null; then
-        printf 'Stop the new openfsd and start the old one again (%s)?\nEveryone online is disconnected. Accounts and passwords changed since the move stay with the new server. [y/N] ' "$(as_root cat "$OLDD/title")" >&4
+        printf '%s ' "$(tf T_cli_back_ask "$(as_root cat "$OLDD/title")")" >&4
         read -r a <&4
         exec 4>&-
-        case $a in y* | Y*) ;; *) echo "Nothing was changed."; return 1 ;; esac
+        case $a in y* | Y*) ;; *) echo "$T_cli_unchanged"; return 1 ;; esac
     fi
     update_lock 60 || die "$UPDATE_BUSY"
     if root_fn legacy_unfinished; then root_fn legacy_settle; return; fi
     root_fn legacy_back || return 1
-    log "the new server is stopped; its accounts and settings stay in $DATA. To move again: sudo openfsdctl install"
+    log "$(tf T_cli_back_done "$DATA")"
 }
 
 cmd_auto_update_config() { # what automatic updates do; with arguments, changes it (all of them are looked at first)
@@ -11444,11 +11784,11 @@ cmd_auto_update_config() { # what automatic updates do; with arguments, changes 
     while [ $# -gt 0 ]; do
         case $1 in
         on | off) sets+=("AUTO_UPDATE=$1") ;;
-        --channel) need_val "$@"; why=$(v_channel "$2") || bad_use "--channel takes $why"; sets+=("CHANNEL=$2"); shift ;;
-        --window) need_val "$@"; why=$(v_window "$2") || bad_use "--window takes $why"; sets+=("WINDOW=$2"); shift ;;
-        --soak) need_val "$@"; why=$(v_soak "$2") || bad_use "--soak takes $why"; sets+=("SOAK_HOURS=$2"); shift ;;
-        --stagger) need_val "$@"; why=$(v_stagger "$2") || bad_use "--stagger takes $why"; sets+=("STAGGER_MIN=$2"); shift ;;
-        *) bad_use "unknown argument: $1" ;;
+        --channel) need_val "$@"; why=$(v_channel "$2") || bad_use "$(tf T_cli_takes "$1" "$why")"; sets+=("CHANNEL=$2"); shift ;;
+        --window) need_val "$@"; why=$(v_window "$2") || bad_use "$(tf T_cli_takes "$1" "$why")"; sets+=("WINDOW=$2"); shift ;;
+        --soak) need_val "$@"; why=$(v_soak "$2") || bad_use "$(tf T_cli_takes "$1" "$why")"; sets+=("SOAK_HOURS=$2"); shift ;;
+        --stagger) need_val "$@"; why=$(v_stagger "$2") || bad_use "$(tf T_cli_takes "$1" "$why")"; sets+=("STAGGER_MIN=$2"); shift ;;
+        *) bad_use "$(tf T_cli_unknown_argument "$1")" ;;
         esac
         shift
     done
@@ -11460,42 +11800,44 @@ cmd_auto_update_config() { # what automatic updates do; with arguments, changes 
         return
     fi
     if [ "$(conf_or AUTO_UPDATE on)" = on ]; then
-        printf '%sAutomatic updates are on.%s\n\n' "$C_B" "$C_0"
+        printf '%s%s%s\n\n' "$C_B" "$T_cli_auto_on" "$C_0"
     else
-        printf '%sAutomatic updates are off.%s\nThis server only looks for releases, every hour.\nTo turn them on: sudo openfsdctl auto-update on\n\n' "$C_B" "$C_0"
+        printf '%s%s%s\n%s\n\n' "$C_B" "$T_cli_auto_off" "$C_0" "$T_cli_auto_off_tells"
     fi
-    case $U_CHANNEL in stable) v="releases only" ;; beta) v="release candidates too" ;; *) v="every development build too" ;; esac
-    st_row Channel "$U_CHANNEL: $v"
-    st_row When "$([ "$U_WINDOW" = any ] && echo "at any time" || echo "between these hours: $U_WINDOW, this machine's time")"
-    st_row Waits "$U_SOAK h after a release is published$([ "$(fleet_count)" -gt 1 ] && echo ", and $U_STAGGER min between the servers of the network")"
-    v=$(epoch "$(conf_or LAST_CHECK "")") && st_row "Last look" "$(when "$v")"
+    case $U_CHANNEL in stable) v=$T_cli_auto_stable ;; beta) v=$T_cli_auto_beta ;; *) v=$T_cli_auto_dev ;; esac
+    st_row "$T_cli_auto_channel" "$U_CHANNEL: $v"
+    st_row "$T_cli_auto_window" "$([ "$U_WINDOW" = any ] && echo "$T_cli_auto_window_any" || tf T_cli_auto_window_hours "$U_WINDOW")"
+    st_row "$T_cli_auto_soak" "$([ "$(fleet_count)" -gt 1 ] && tf T_cli_auto_soak_network "$U_SOAK" "$U_STAGGER" || tf T_cli_auto_soak_hours "$U_SOAK")"
+    v=$(epoch "$(conf_or LAST_CHECK "")") && st_row "$T_cli_auto_last" "$(when "$v")"
     v=$(conf_or UPDATE_STATUS "")
     k=$(upd_undone)
-    [ -z "$v" ] || [ "$v" = "$k" ] || st_row Result "$v"
-    [ -z "$k" ] || st_row Undone "$k" "$C_WARN"
-    [ -z "$U_NOTE" ] || st_row Note "${U_NOTE#. }"
-    printf '\nTo change it: openfsdctl help auto-update\n'
+    [ -z "$v" ] || [ "$v" = "$k" ] || st_row "$T_cli_auto_result" "$v"
+    [ -z "$k" ] || st_row "$T_cli_auto_undone" "$k" "$C_WARN"
+    [ -z "$U_NOTE" ] || st_row "$T_cli_auto_note" "${U_NOTE#. }"
+    printf '\n%s\n' "$T_cli_auto_change"
 }
 
 fleet_known() { # NAME: a server of the network, or the end
-    [ -n "$1" ] || bad_use "which server? openfsdctl fleet list shows them"
+    [ -n "$1" ] || bad_use "$T_cli_fleet_which"
     [ -z "$(fleet_field "$1" 1)" ] || return 0
     fleet_need
-    wrong "there is no server $1 in the network. There are: $(fleet_names | paste -sd, - | sed 's/,/, /g')"
+    wrong "$(tf T_cli_fleet_unknown "$1" "$(fleet_names | paste -sd, - | sed 's/,/, /g')")"
 }
 fleet_need() { # a network to manage
     [ "$(fleet_count)" = 0 ] || return 0
-    installed && die "no servers were added to this one yet. How to add one: openfsdctl help fleet"
-    die "this machine knows no network yet. Get its list of servers from any of them: openfsdctl fleet connect root@SERVER"
+    installed && die "$T_cli_fleet_none"
+    die "$T_cli_fleet_no_network"
 }
+fleet_heads() { local R; row_ "$@"; printf '%s\n' "$R"; } # WIDTH HEADING...: the first line of a table
 fleet_table() { # list|status
     local n w kind
     if [ "$1" = list ]; then
-        fleet_nodes | awk -F'\t' 'BEGIN{f="%-16s %-26s %-8s %-24s %-6s %s\n"; printf f,"NAME","SSH","ROLE","ADDRESS","NUMBER","MEMBER"} {printf f,$1,$2,$3,$4,$5,$7=="-"?"-":$7" ("$8")"}'
+        fleet_heads 16 "$T_cli_col_name" 26 "$T_cli_col_ssh" 8 "$T_cli_col_role" 24 "$T_cli_col_address" 6 "$T_cli_col_number" 0 "$T_cli_col_member"
+        fleet_nodes | awk -F'\t' 'BEGIN{f="%-16s %-26s %-8s %-24s %-6s %s\n"} {printf f,$1,$2,$3,$4,$5,$7=="-"?"-":$7" ("$8")"}'
         return
     fi
     fleet_refresh
-    printf '%-16s %-8s %-16s %-8s %s\n' NAME ROLE VERSION CLIENTS STATUS
+    fleet_heads 16 "$T_cli_col_name" 8 "$T_cli_col_role" 16 "$T_cli_col_version" 8 "$T_cli_col_clients" 0 "$T_cli_col_status"
     for n in $(fleet_names); do
         fleet_state "$n"
         case $NS_KIND in ok) kind=$C_OK ;; warn) kind=$C_WARN ;; *) kind=$C_ERR ;; esac
@@ -11533,8 +11875,7 @@ fleet_ghosts() { # "ID IP:PORT CONNECTED" of members of the core that the list d
     done
 }
 ghost_text() { # ID IP:PORT CONNECTED
-    printf 'The core counts a member %s at %s that is not in the list of servers: adding it was cut short. ' "$1" "$2"
-    if [ "$3" = true ]; then printf 'Add it again, which finishes it: openfsdctl fleet add USER@%s --role voter\n' "${2%:*}"; else printf 'It does not run. To take it out: openfsdctl fleet sync\n'; fi
+    if [ "$3" = true ]; then printf '%s\n' "$(tf T_cli_problem_ghost_runs "$1" "$2" "${2%:*}")"; else printf '%s\n' "$(tf T_cli_problem_ghost_off "$1" "$2")"; fi
 }
 fleet_problems() {
     local n num other
@@ -11543,13 +11884,13 @@ fleet_problems() {
         case $NS_KIND in ok | '') ;; *) printf '%s: %s\n' "$n" "${NS_WHY:-$NS_WORD}" ;; esac
     done
     while IFS=$'\t' read -r num n other; do
-        printf '%s and %s have the same edge number, %s: the core lets only one of them in. Repair it with: openfsdctl fleet sync\n' "$other" "$n" "$num"
+        printf '%s\n' "$(tf T_cli_problem_same_number "$other" "$n" "$num")"
     done < <(fleet_clashes)
     while read -r n num other; do ghost_text "$n" "$num" "$other"; done < <(fleet_ghosts)
     for n in $(fleet_names); do
-        [ "$(fleet_fact "$n" cluster_cut)" != 1 ] || printf 'Making the core redundant was cut short on %s. Finish it there: openfsdctl fleet make-group. Or go back to one server: openfsdctl fleet make-group --cancel\n' "$n"
+        [ "$(fleet_fact "$n" cluster_cut)" != 1 ] || printf '%s\n' "$(tf T_cli_problem_group_cut "$n")"
     done
-    fleet_same_list || printf 'The servers do not have the same list of the network. Repair it with: openfsdctl fleet sync\n'
+    fleet_same_list || printf '%s\n' "$T_cli_problem_lists"
 }
 fleet_same_list() {
     local n s sum
@@ -11563,9 +11904,9 @@ fleet_same_list() {
 # target_look TARGET: log in, and find out what is there (TF). On the command line; the console does it beside the screen.
 target_look() {
     fs_connect "$1" || return 1
-    log "looking at $1"
+    log "$(tf T_cli_looking_at "$1")"
     target_ask "$1" >"$RUN/look" 2>"$RUN/look.err" </dev/null
-    facts_target <"$RUN/look" || { log "cannot look at $1: $(tail -n 1 "$RUN/look.err")"; return 1; }
+    facts_target <"$RUN/look" || { log "$(tf T_cli_cannot_look_at "$1" "$(tail -n 1 "$RUN/look.err")")"; return 1; }
 }
 # The address clients use for the machine in TF: what is used for SSH, unless that is a private address or a nickname.
 target_host() { # TARGET
@@ -11596,26 +11937,26 @@ cmd_fleet_add() { # USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G
         --replace) replace=1 ;;
         --force) force=1 ;;
         --yes | -y) ASSUME_YES=1 ;;
-        -*) bad_use "unknown option: $1" ;;
-        *) [ -z "$t" ] || bad_use "unknown argument: $1"; t=$1 ;;
+        -*) bad_use "$(tf T_cli_unknown_option "$1")" ;;
+        *) [ -z "$t" ] || bad_use "$(tf T_cli_unknown_argument "$1")"; t=$1 ;;
         esac
         shift
     done
-    [ -n "$t" ] || bad_use "which server? USER@HOST, as you would give it to ssh"
-    why=$(v_ssh "$t") || bad_use "$t is not a server to log in to: it takes $why"
+    [ -n "$t" ] || bad_use "$T_cli_fleet_which_ssh"
+    why=$(v_ssh "$t") || bad_use "$(tf T_cli_fleet_bad_ssh "$t" "$why")"
     case $role in
-    edge | relay) [ -z "$caddr" ] || bad_use "--cluster-addr is for members of the core (voter, witness, spare), not for a $role" ;;
+    edge | relay) [ -z "$caddr" ] || bad_use "$(tf T_cli_add_no_cluster_addr --cluster-addr "$role")" ;;
     voter | witness | spare)
-        [ -z "$region" ] || bad_use "--region is for edges and relays, not for a $role"
-        [ -z "$caddr" ] || why=$(v_caddr "$caddr") || bad_use "--cluster-addr takes $why"
-        fleet_has_cluster || die "the core is one server, so it has no members yet. Make it redundant first: openfsdctl fleet make-group"
+        [ -z "$region" ] || bad_use "$(tf T_cli_add_no_region --region "$role")"
+        [ -z "$caddr" ] || why=$(v_caddr "$caddr") || bad_use "$(tf T_cli_takes --cluster-addr "$why")"
+        fleet_has_cluster || die "$T_cli_add_no_group"
         ;;
-    *) bad_use "--role takes edge, relay, voter, witness or spare" ;;
+    *) bad_use "$T_cli_add_bad_role" ;;
     esac
-    [ -z "$region" ] || why=$(v_region "$region") || bad_use "--region takes $why"
-    [ -z "$host" ] || why=$(validate OPENFSD_V2_PUBLIC_HOST "$host") || bad_use "--host takes $why"
-    [ -z "$name" ] || why=$(v_node "$name") || bad_use "--name takes $why"
-    [ -z "$name" ] || [ -z "$(fleet_field "$name" 1)" ] || wrong "there is a server $name in the network already"
+    [ -z "$region" ] || why=$(v_region "$region") || bad_use "$(tf T_cli_takes --region "$why")"
+    [ -z "$host" ] || why=$(validate OPENFSD_V2_PUBLIC_HOST "$host") || bad_use "$(tf T_cli_takes --host "$why")"
+    [ -z "$name" ] || why=$(v_node "$name") || bad_use "$(tf T_cli_takes --name "$why")"
+    [ -z "$name" ] || [ -z "$(fleet_field "$name" 1)" ] || wrong "$(tf T_cli_fleet_name_taken "$name")"
     installed || fleet_need
     run_dir
     fleet_ensure_self
@@ -11626,8 +11967,8 @@ cmd_fleet_add() { # USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G
     if [ -n "$VET_ASK" ] && [ $replace = 0 ]; then
         echo "$VET_ASK" >&2
         # --yes alone does not mean this
-        [ "${ASSUME_YES:-0}" = 0 ] && [ -t 0 ] && [ -t 2 ] || die "nothing was changed. To take that machine all the same: --replace"
-        ask_first "Take that machine all the same?"
+        [ "${ASSUME_YES:-0}" = 0 ] && [ -t 0 ] && [ -t 2 ] || die "$T_cli_add_replace"
+        ask_first "$T_cli_add_replace_ask"
     fi
     host=${host:-$(target_host "$t")}
     case $role in voter | witness | spare) caddr=${caddr:-$(target_caddr)} ;; esac
@@ -11636,16 +11977,18 @@ cmd_fleet_add() { # USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G
     if [ -n "$FLEET_ASK" ]; then
         if [ $force = 0 ]; then
             echo "$FLEET_ASK" >&2
-            [ "${ASSUME_YES:-0}" = 0 ] && [ -t 0 ] && [ -t 2 ] || die "nothing was changed. To do it all the same: --force"
-            ask_first "Add it all the same?"
+            [ "${ASSUME_YES:-0}" = 0 ] && [ -t 0 ] && [ -t 2 ] || die "$T_cli_add_force"
+            ask_first "$T_cli_add_force_ask"
         fi
         CORE_FORCE=1
     fi
-    log "$name: $role at $host${region:+, region $region}${caddr:+, for the other core servers $caddr}"
+    if [ -n "$caddr" ]; then log "$(tf T_cli_add_member "$name" "$role" "$host" "$caddr")"
+    elif [ -n "$region" ]; then log "$(tf T_cli_add_in_region "$name" "$role" "$host" "$region")"
+    else log "$(tf T_cli_add_at "$name" "$role" "$host")"; fi
     fleet_add "$t" "$name" "$role" "$host" "$region" "$caddr" || return 1
     echo "$ROLL_SAID"
 }
-v_region() { case $1 in *[!A-Za-z0-9._-]*) echo "a short word such as eu or us-east"; return 1 ;; esac; [ ${#1} -le 31 ] || { echo "31 characters at most"; return 1; }; }
+v_region() { case $1 in *[!A-Za-z0-9._-]*) echo "$T_cli_region_expected"; return 1 ;; esac; [ ${#1} -le 31 ] || { echo "$T_cli_region_too_long"; return 1; }; }
 cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 NAME3 IP3:PORT HOST3 [voter|witness], or SSH2 SSH3 [voter|witness]
     local id='' addr='' a t2 n2 a2 h2 t3 n3 a3 h3 r3 mark replace=0 cancel=0
     local -a rest=()
@@ -11656,7 +11999,7 @@ cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 
         --replace) replace=1 ;;
         --cancel) cancel=1 ;;
         --yes | -y) ASSUME_YES=1 ;;
-        -*) bad_use "unknown option: $1" ;;
+        -*) bad_use "$(tf T_cli_unknown_option "$1")" ;;
         *) rest+=("$1") ;;
         esac
         shift
@@ -11664,18 +12007,18 @@ cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 
     set -- "${rest[@]}"
     if [ $cancel = 1 ]; then
         no_args "$@"
-        group_cut || die "there is nothing to cancel: no try to make the core redundant was cut short on this server"
+        group_cut || die "$T_cli_group_nothing_to_cancel"
         run_dir
-        ask_first "$(group_back_text) Go back to one server?" if-asked
+        ask_first "$(group_back_text) $T_cli_group_cancel_ask" if-asked
         fleet_group_cancel || return 1
         echo "$ROLL_SAID"
         return
     fi
     if group_cut && group_works; then
         for a in "${1:-}" "$(if [ $# -gt 3 ]; then printf '%s' "$5"; else printf '%s' "${2:-}"; fi)"; do
-            [ -z "$a" ] || [ "$a" = "${GP[2]}" ] || [ "$a" = "${GP[6]}" ] || die "the last try was cut short, but its group with ${GP[3]} (${GP[2]}) and ${GP[7]} (${GP[6]}) works. To keep it: openfsdctl fleet make-group, without any servers. To go back to one server: openfsdctl fleet make-group --cancel"
+            [ -z "$a" ] || [ "$a" = "${GP[2]}" ] || [ "$a" = "${GP[6]}" ] || die "$(tf T_cli_group_works "${GP[3]}" "${GP[2]}" "${GP[7]}" "${GP[6]}")"
         done
-        ask_first "The last try was cut short, but the group with ${GP[3]} and ${GP[7]} works. Keep it, and do what is left?$(edges_text)" if-asked
+        ask_first "$(tf T_cli_group_keep_ask "${GP[3]}" "${GP[7]}")$(edges_text)" if-asked
         fleet_group_finish || return 1
         echo "$ROLL_SAID"
         return
@@ -11685,11 +12028,11 @@ cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 
     case $# in
     2 | 3) t2=$1 n2='' a2='' h2='' t3=$2 n3='' a3='' h3='' r3=${3:-voter} ;;
     8 | 9) t2=$1 n2=$2 a2=$3 h2=$4 t3=$5 n3=$6 a3=$7 h3=$8 r3=${9:-voter} ;;
-    *) bad_use "make-group takes USER@HOST of two more servers. With names and addresses of your own: SSH NAME IP:PORT HOST for the second server, and the same for the third" ;;
+    *) bad_use "$T_cli_group_servers" ;;
     esac
-    for a in "$addr" "$a2" "$a3"; do [ -z "$a" ] || v_caddr "$a" >/dev/null || bad_use "make-group: \"$a\" is not an address and port such as 10.0.0.5:$CLUSTER_PORT"; done
-    case $r3 in voter | witness) ;; *) bad_use "the third server is a voter or a witness, not \"$r3\"" ;; esac
-    [ -z "$id" ] || a=$(v_node "$id") || bad_use "--id takes $a"
+    for a in "$addr" "$a2" "$a3"; do [ -z "$a" ] || v_caddr "$a" >/dev/null || bad_use "$(tf T_cli_group_bad_address "$a" "10.0.0.5:$CLUSTER_PORT")"; done
+    case $r3 in voter | witness) ;; *) bad_use "$(tf T_cli_group_bad_kind "$r3")" ;; esac
+    [ -z "$id" ] || a=$(v_node "$id") || bad_use "$(tf T_cli_takes --id "$a")"
     fleet_group_may || die "$FLEET_NO"
     run_dir
     fleet_ensure_self
@@ -11698,17 +12041,17 @@ cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 
     target_look "$t2" || return 1
     n2=${n2:-${TF[hostname]%%.*}} a2=${a2:-$(target_caddr)} h2=${h2:-$(target_host "$t2")} mark=${TF[mark]:-}
     fleet_vet "$n2" voter || die "$t2: $VET_NO"
-    [ -z "$VET_ASK" ] || [ $replace = 1 ] || die "$t2: $VET_ASK To take it all the same: --replace"
+    [ -z "$VET_ASK" ] || [ $replace = 1 ] || die "$t2: $VET_ASK $T_cli_group_replace"
     target_look "$t3" || return 1
     n3=${n3:-${TF[hostname]%%.*}} a3=${a3:-$(target_caddr)} h3=${h3:-$(target_host "$t3")}
-    [ "$mark" != "${TF[mark]:-}" ] || die "$t2 and $t3 are the same machine: a group needs three"
+    [ "$mark" != "${TF[mark]:-}" ] || die "$(tf T_cli_group_same_machine "$t2" "$t3")"
     [ "$n2" != "$n3" ] || [ $# -gt 3 ] || n3=$n3-2 # cloud images: every machine is called debian
-    [ "$n2" != "$n3" ] || die "both servers are called $n2: give them different names"
+    [ "$n2" != "$n3" ] || die "$(tf T_cli_group_same_name "$n2")"
     fleet_vet "$n3" "$r3" || die "$t3: $VET_NO"
-    [ -z "$VET_ASK" ] || [ $replace = 1 ] || die "$t3: $VET_ASK To take it all the same: --replace"
+    [ -z "$VET_ASK" ] || [ $replace = 1 ] || die "$t3: $VET_ASK $T_cli_group_replace"
     id=${id:-$(group_id)}
-    printf 'Group %s: %s (%s), %s (%s) and %s (%s, %s).\n' "$id" "$(fleet_self)" "$addr" "$n2" "$a2" "$n3" "$a3" "$r3" >&2
-    ask_first "Make the core redundant with them? This server restarts once; its clients resume.$(edges_text)" if-asked
+    printf '%s\n' "$(tf T_cli_group_plan "$id" "$(fleet_self)" "$addr" "$n2" "$a2" "$n3" "$a3" "$r3")" >&2
+    ask_first "$T_cli_group_ask$(edges_text)" if-asked
     fleet_make_group "$id" "$addr" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" || return 1
     echo "$ROLL_SAID"
 }
@@ -11717,36 +12060,36 @@ cmd_fleet_set() { # NAME=VALUE... [SERVER...] [--stdin] [--yes]
     local kv why k
     local -a pairs=() given=()
     FLEET_ONLY=()
-    [ $# -gt 0 ] || bad_use "nothing to set"
+    [ $# -gt 0 ] || bad_use "$T_cli_set_nothing"
     for kv in "$@"; do
         case $kv in
         --yes | -y) ASSUME_YES=1 ;;
         --stdin) while IFS= read -r k; do [ -z "$k" ] || given+=("$k"); done ;;
-        -*) bad_use "unknown option: $kv" ;;
+        -*) bad_use "$(tf T_cli_unknown_option "$kv")" ;;
         *=*) given+=("$kv") ;;
-        *) [ -n "$(fleet_field "$kv" 1)" ] || bad_use "expected NAME=VALUE, got: $kv"; FLEET_ONLY+=("$kv") ;;
+        *) [ -n "$(fleet_field "$kv" 1)" ] || bad_use "$(tf T_cli_set_no_value "$kv")"; FLEET_ONLY+=("$kv") ;;
         esac
     done
     for kv in "${given[@]}"; do
-        case $kv in *=*) ;; *) bad_use "expected NAME=VALUE in each line" ;; esac
+        case $kv in *=*) ;; *) bad_use "$T_cli_set_no_value_line" ;; esac
         setting "${kv%%=*}"
-        why=$(validate "$REPLY" "${kv#*=}") || wrong "$REPLY: expected $why"
+        why=$(validate "$REPLY" "${kv#*=}") || wrong "$(tf T_cli_set_expected "$REPLY" "$why")"
         pairs+=("$REPLY=${kv#*=}")
     done
-    [ ${#pairs[@]} -gt 0 ] || bad_use "nothing to set"
+    [ ${#pairs[@]} -gt 0 ] || bad_use "$T_cli_set_nothing"
     for kv in "${pairs[@]}"; do
         k=${kv%%=*}
-        setting_shared "$k" || [ ${#FLEET_ONLY[@]} = 1 ] || wrong "${k#OPENFSD_} belongs to each server alone (it is not the same on two). Name the one: openfsdctl fleet set $kv SERVER"
+        setting_shared "$k" || [ ${#FLEET_ONLY[@]} = 1 ] || wrong "$(tf T_cli_set_one_server "${k#OPENFSD_}" "$kv")"
         case $k:$(fleet_field "${FLEET_ONLY[0]:-/}" 3) in
         OPENFSD_DEMO_PILOTS:edge | OPENFSD_DEMO_PILOTS:relay | OPENFSD_DEMO_PILOTS:witness | OPENFSD_DEMO_PILOTS:core)
-            [ "${kv#*=}" = 0 ] || [ -z "${kv#*=}" ] || wrong "${FLEET_ONLY[0]} has the role $(fleet_field "${FLEET_ONLY[0]}" 3), and demo traffic flies only on a core server that takes clients: $(fleet_nodes | awk -F'\t' '$3=="all"{print $1}' | paste -sd, - | sed 's/,/, /g')" ;;
+            [ "${kv#*=}" = 0 ] || [ -z "${kv#*=}" ] || wrong "$(tf T_cli_set_demo_where "${FLEET_ONLY[0]}" "$(fleet_field "${FLEET_ONLY[0]}" 3)" "$(fleet_nodes | awk -F'\t' '$3=="all"{print $1}' | paste -sd, - | sed 's/,/, /g')")" ;;
         OPENFSD_SWEATBOX:edge | OPENFSD_SWEATBOX:relay | OPENFSD_SWEATBOX:witness | OPENFSD_SWEATBOX:core)
-            [ "${kv#*=}" != on ] || wrong "${FLEET_ONLY[0]} has the role $(fleet_field "${FLEET_ONLY[0]}" 3), and the sweatbox runs only on a core server that takes clients: $(fleet_nodes | awk -F'\t' '$3=="all"{print $1}' | paste -sd, - | sed 's/,/, /g')" ;;
+            [ "${kv#*=}" != on ] || wrong "$(tf T_cli_set_sweatbox_where "${FLEET_ONLY[0]}" "$(fleet_field "${FLEET_ONLY[0]}" 3)" "$(fleet_nodes | awk -F'\t' '$3=="all"{print $1}' | paste -sd, - | sed 's/,/, /g')")" ;;
         esac
     done
     fleet_newest || return 1
     for k in "${FLEET_ONLY[@]}"; do fleet_known "$k"; done
-    ask_first "Change this on ${FLEET_ONLY[*]:-every server of the network}? They restart one at a time; clients resume." if-asked
+    ask_first "$([ ${#FLEET_ONLY[@]} = 0 ] && echo "$T_cli_set_ask_all" || tf T_cli_set_ask "${FLEET_ONLY[*]}")" if-asked
     fleet_set_all "${pairs[@]}"
     fleet_say $?
 }
@@ -11765,21 +12108,21 @@ cmd_fleet_edit() { # NAME [--ssh USER@HOST] [--host ADDRESS] [--region G] [--nam
         case $1 in
         --ssh) need_val "$@"; ssh=$2; shift ;;
         --host) need_val "$@"; host=$2; shift ;;
-        --region) [ $# -ge 2 ] || bad_use "--region needs a value ('' for none)"; region=${2:--}; shift ;;
+        --region) [ $# -ge 2 ] || bad_use "$T_cli_edit_region_value"; region=${2:--}; shift ;;
         --name) need_val "$@"; new=$2; shift ;;
         --yes | -y) ASSUME_YES=1 ;;
-        -*) bad_use "unknown option: $1" ;;
-        *) [ -z "$n" ] || bad_use "unknown argument: $1"; n=$1 ;;
+        -*) bad_use "$(tf T_cli_unknown_option "$1")" ;;
+        *) [ -z "$n" ] || bad_use "$(tf T_cli_unknown_argument "$1")"; n=$1 ;;
         esac
         shift
     done
     fleet_known "$n"
-    [ -n "$ssh$host$region$new" ] || bad_use "what to change? --ssh, --host, --region or --name"
-    [ -z "$ssh" ] || why=$(v_ssh "$ssh") || bad_use "--ssh takes $why"
-    [ -z "$host" ] || why=$(validate OPENFSD_V2_PUBLIC_HOST "$host") || bad_use "--host takes $why"
-    [ -z "$region" ] || [ "$region" = - ] || why=$(v_region "$region") || bad_use "--region takes $why"
-    [ -z "$new" ] || why=$(v_node "$new") || bad_use "--name takes $why"
-    [ -z "$new" ] || [ "$new" = "$n" ] || [ -z "$(fleet_field "$new" 1)" ] || wrong "there is a server $new in the network already"
+    [ -n "$ssh$host$region$new" ] || bad_use "$T_cli_edit_what"
+    [ -z "$ssh" ] || why=$(v_ssh "$ssh") || bad_use "$(tf T_cli_takes --ssh "$why")"
+    [ -z "$host" ] || why=$(validate OPENFSD_V2_PUBLIC_HOST "$host") || bad_use "$(tf T_cli_takes --host "$why")"
+    [ -z "$region" ] || [ "$region" = - ] || why=$(v_region "$region") || bad_use "$(tf T_cli_takes --region "$why")"
+    [ -z "$new" ] || why=$(v_node "$new") || bad_use "$(tf T_cli_takes --name "$why")"
+    [ -z "$new" ] || [ "$new" = "$n" ] || [ -z "$(fleet_field "$new" 1)" ] || wrong "$(tf T_cli_fleet_name_taken "$new")"
     run_dir
     fleet_newest || return 1
     fleet_known "$n"
@@ -11788,18 +12131,18 @@ cmd_fleet_edit() { # NAME [--ssh USER@HOST] [--host ADDRESS] [--region G] [--nam
 }
 cmd_fleet_connect() { # USER@HOST: this machine manages the network that server is in
     local t=$1 n key old
-    [ $# = 1 ] || bad_use "which server? USER@HOST, as you would give it to ssh"
-    v_ssh "$t" >/dev/null || bad_use "$t is not a server to log in to: it takes $(v_ssh "$t")"
-    installed && die "this machine is a server itself, with a list of its own. Servers are added to it with: openfsdctl fleet add"
+    [ $# = 1 ] || bad_use "$T_cli_fleet_which_ssh"
+    v_ssh "$t" >/dev/null || bad_use "$(tf T_cli_fleet_bad_ssh "$t" "$(v_ssh "$t")")"
+    installed && die "$T_cli_connect_is_server"
     run_dir
     fs_connect "$t" || return 1
-    ssh_to "$t" "test -x $BIN && test -x $CTL" </dev/null 2>/dev/null || die "openfsd is not installed on ${t#*@}, or not with openfsdctl"
+    ssh_to "$t" "test -x $BIN && test -x $CTL" </dev/null 2>/dev/null || die "$(tf T_cli_connect_not_installed "${t#*@}")"
     ssh_to "$t" "grep -q '^node' $ETC/fleet.conf 2>/dev/null || OPENFSD_CTL_CALLER=1 $CTL fleet init $(printf '%q' "$t")" </dev/null >&2 || return 1
     ssh_to "$t" "cat $ETC/fleet.conf" >"$RUN/their-list" 2>/dev/null </dev/null
-    grep -q '^node' "$RUN/their-list" || die "${t#*@} has no list of servers"
+    grep -q '^node' "$RUN/their-list" || die "$(tf T_cli_connect_no_list "${t#*@}")"
     old=$(fleet_network)
     if [ "$(fleet_count)" -gt 0 ] && [ "$(awk -F'\t' '$1=="network"{print $2}' "$RUN/their-list")" != "$old" ]; then
-        ask_first "This machine manages the network $old. Forget its list here and take this one?"
+        ask_first "$(tf T_cli_connect_forget_ask "$old")"
     fi
     fleet_put <"$RUN/their-list" || return 1
     fleet_refresh
@@ -11808,13 +12151,13 @@ cmd_fleet_connect() { # USER@HOST: this machine manages the network that server 
     n=$(fleet_nodes | awk -F'\t' -v k="$key" 'k!="" && $10==k{print $1; exit}')
     if [ -n "$n" ] && [ "$(fleet_fact "$n" unreachable)" = 1 ]; then
         fleet_ssh_here "$n" "$t" || return 1
-        log "$n is $(fleet_field "$n" 2) in the list of servers, which does not answer from here: this computer uses $t for it"
+        log "$(tf T_cli_connect_other_address "$n" "$(fleet_field "$n" 2)" "$t")"
         fleet_refresh "$n"
     fi
-    printf 'This machine manages the network %s now, without openfsd running on it. Its servers:\n\n' "$(fleet_network)"
+    printf '%s\n\n' "$(tf T_cli_connect_done "$(fleet_network)")"
     fleet_table status
     for n in $(fleet_names); do
-        [ "$(fleet_fact "$n" unreachable)" != 1 ] || { printf 'When a server has another address for this computer: openfsdctl fleet connect USER@HOST with that one\n'; break; }
+        [ "$(fleet_fact "$n" unreachable)" != 1 ] || { printf '%s\n' "$T_cli_connect_hint"; break; }
     done
     return 0
 }
@@ -11855,8 +12198,8 @@ cmd_fleet_update() { # [VERSION] [SERVER...]
     for a in "$@"; do
         if [ -n "$(fleet_field "$a" 1)" ]; then FLEET_ONLY+=("$a"); continue; fi
         case $a in [0-9]*) a=v$a ;; esac
-        [ -z "$v" ] || bad_use "update takes one VERSION, and names of servers"
-        [ "$a" = "$(fleet_version)" ] || ver_is_release "$a" || { fleet_need; bad_use "$a is neither a version such as v2.1.0 nor a server of this network"; }
+        [ -z "$v" ] || bad_use "$T_cli_update_one"
+        [ "$a" = "$(fleet_version)" ] || ver_is_release "$a" || { fleet_need; bad_use "$(tf T_cli_update_unknown "$a")"; }
         v=$a
     done
     fleet_need
@@ -11865,12 +12208,12 @@ cmd_fleet_update() { # [VERSION] [SERVER...]
     if [ -z "$v" ]; then
         fleet_choose
         v=$FLEET_V
-        [ -n "$v" ] || die "no server of the network says which version it runs"
+        [ -n "$v" ] || die "$T_cli_update_no_version"
         [ -z "$FLEET_V_WHY" ] || log "$FLEET_V_WHY"
     fi
     a=$(fleet_newer "$v")
-    [ -z "$a" ] || die "$v is older than what runs on $a, and may not be able to read the data there. To go back on one server: openfsdctl rollback, on that server"
-    ask_first "Bring ${FLEET_ONLY[*]:-every server of the network} to openfsd $v, one at a time? Clients of a server that restarts resume on it or move to another.$(net_logins)" if-asked
+    [ -z "$a" ] || die "$(tf T_cli_update_older "$v" "$a")"
+    ask_first "$([ ${#FLEET_ONLY[@]} = 0 ] && tf T_cli_update_ask_all "$v" || tf T_cli_update_ask "${FLEET_ONLY[*]}" "$v")$(net_logins)" if-asked
     fleet_update "$v"
     fleet_say $?
 }
@@ -11895,7 +12238,7 @@ cmd_fleet() {
         sync:--from) need_val "$@"; from=$2; shift ;;
         update:--version) need_val "$@"; rest+=("$2"); shift ;;
         *:--yes | *:-y) ASSUME_YES=1 ;;
-        *:-*) bad_use "unknown option: $1" ;;
+        *:-*) bad_use "$(tf T_cli_unknown_option "$1")" ;;
         *) rest+=("$1") ;;
         esac
         shift
@@ -11904,12 +12247,12 @@ cmd_fleet() {
     case $sub in
     connect) cmd_fleet_connect "$@"; return ;;
     list | status | sync | push) no_args "$@" ;;
-    remove) [ $# -le 1 ] || bad_use "one server at a time" ;;
+    remove) [ $# -le 1 ] || bad_use "$T_cli_remove_one" ;;
     update) cmd_fleet_update "$@"; return ;;
     restart) for a in "$@"; do fleet_known "$a"; done ;;
     *)
-        a=$(cli_words fleet | nearest "$sub") && a=" Did you mean: openfsdctl fleet $a"
-        bad_use "there is no command fleet $sub.$a"
+        a=$(cli_words fleet | nearest "$sub") && a=" $(tf T_cli_did_you_mean "openfsdctl fleet $a")"
+        bad_use "$(tf T_cli_no_command "fleet $sub")$a"
         ;;
     esac
     case $sub in
@@ -11920,7 +12263,7 @@ cmd_fleet() {
             [ "$sub" = list ] || jq -e 'all(.[]; .healthy)' >/dev/null <<<"$a"
             return
         fi
-        if [ "$(fleet_count)" = 0 ] && installed; then echo "This server works alone: no others were added yet. To add one: openfsdctl help fleet"; return; fi
+        if [ "$(fleet_count)" = 0 ] && installed; then echo "$T_cli_fleet_alone"; return; fi
         fleet_need
         fleet_table "$sub"
         return
@@ -11934,9 +12277,9 @@ cmd_fleet() {
         fleet_sync "$from"
         a=$?
         if [ $a = 2 ]; then
-            printf '%s and %s have different lists of the servers: two people changed it at the same time.\n' "${SYNC_CLASH[0]/#here/This machine}" "${SYNC_CLASH[1]}" >&2
+            { [ "${SYNC_CLASH[0]}" = here ] && tf T_cli_sync_clash_here "${SYNC_CLASH[1]}" || tf T_cli_sync_clash "${SYNC_CLASH[@]}"; echo; } >&2
             fleet_differences "${SYNC_CLASH[@]}" | sed 's/^/  /' >&2
-            printf 'Say which one is right: openfsdctl fleet sync --from %s, or --from %s\n' "${SYNC_CLASH[@]}" >&2
+            printf '%s\n' "$(tf T_cli_sync_which "${SYNC_CLASH[@]}")" >&2
             return 1
         fi
         fleet_say $a
@@ -11946,7 +12289,7 @@ cmd_fleet() {
         fleet_newest || return 1
         for a in "$@"; do fleet_known "$a"; done
         FLEET_ONLY=("$@")
-        ask_first "Restart ${*:-every server of the network}, one at a time? Clients resume within seconds.$(net_logins ${1:+"$1"})" if-asked
+        ask_first "$([ $# = 0 ] && echo "$T_cli_restart_ask_all" || tf T_cli_restart_ask "$*")$(net_logins ${1:+"$1"})" if-asked
         fleet_restart
         fleet_say $?
         ;;
@@ -11956,10 +12299,10 @@ cmd_fleet() {
         fleet_known "$1" # the newest list may not have it any more
         fleet_remove_look "$1" || die "$FLEET_NO"
         if [ "$(fleet_fact "$1" unreachable)" = 1 ] && [ $force = 0 ]; then
-            die "$1 does not answer$(seen_text "$1"). $(fleet_fact "$1" why) To take it off the list anyway: openfsdctl fleet remove $1 --force"
+            die "$(tf T_cli_remove_away "$1" "$(seen_text "$1")" "$(fleet_fact "$1" why)" "$1")"
         fi
         echo "$FLEET_ASK" >&2
-        ask_first "Take $1 out of the network?" if-asked
+        ask_first "$(tf T_cli_remove_ask "$1")" if-asked
         fleet_remove_node "$1" "$([ $force = 0 ] || echo force)" || return 1
         echo "$ROLL_SAID"
         ;;
@@ -11998,17 +12341,17 @@ main() {
     help | -h | --help)
         [ -z "${2:-}" ] && { usage; return; }
         cli_help "$2" && return
-        a=$(cli_commands | nearest "$2") && wrong "there is no command $2. Did you mean: openfsdctl help $a"
-        wrong "there is no command $2. All of them: openfsdctl help"
+        a=$(cli_commands | nearest "$2") && wrong "$(tf T_cli_no_command "$2") $(tf T_cli_did_you_mean "openfsdctl help $a")"
+        wrong "$(tf T_cli_no_command "$2") $T_cli_all_commands"
         ;;
     --version | -V)
-        [ $# -gt 1 ] || { printf 'openfsdctl %s\nopenfsd %s\n' "$CTL_VERSION" "$(installed && bin_version || echo "(not installed)")"; return; }
+        [ $# -gt 1 ] || { printf 'openfsdctl %s\nopenfsd %s\n' "$CTL_VERSION" "$(installed && bin_version || echo "$T_cli_not_installed")"; return; }
         ;; # with a value it is the installer's
     esac
     if [ -n "$cmd" ] && grep -qxF -- "$cmd" < <(cli_commands); then
         CLI_CMD=$cmd
         if [ "$cmd" != cluster ]; then for a in "${@:2}"; do case $a in -h | --help) cli_help "$cmd"; return ;; esac; done; fi
-        cli_installed "$cmd" || die "openfsd is not installed on this machine. To install it: sudo openfsdctl install"
+        cli_installed "$cmd" || die "$T_cli_install_first"
     fi
     case $cmd in version | completion | install | -*) ;; *) cli_elevate "$@" ;; esac # install: ins_elevate
     [ $# -gt 0 ] && shift
@@ -12016,17 +12359,17 @@ main() {
     -y) CLI_CMD=install; cmd_install --yes "$@" ;;
     --*) # curl ... | sudo bash -s -- OPTIONS: the installer's
         a=$(self_file)
-        if [ "$a" = "$CTL" ] || ! grep -qxF -- "$cmd" < <(cli_options install); then bad_use "unknown option: $cmd"; fi
+        if [ "$a" = "$CTL" ] || ! grep -qxF -- "$cmd" < <(cli_options install); then bad_use "$(tf T_cli_unknown_option "$cmd")"; fi
         CLI_CMD=install
         cmd_install "$cmd" "$@"
         ;;
     "")
         if ! installed && [ "$(fleet_count)" -gt 0 ]; then # it only manages servers
-            ui_open || die "no terminal: see openfsdctl help fleet"
+            ui_open || die "$T_cli_no_terminal_fleet"
             net_console
         elif installed; then
             need_root
-            ui_open || die "no terminal: see openfsdctl help"
+            ui_open || die "$T_cli_no_terminal"
             if is_set_up || [ "$(fleet_count)" -gt 0 ]; then console; else cmd_setup; fi
         else
             cmd_install "$@"
@@ -12037,7 +12380,7 @@ main() {
     console)
         no_args "$@"
         installed && need_root
-        ui_open || die "the console needs a terminal"
+        ui_open || die "$T_cli_console_needs_terminal"
         if installed; then console; elif [ "$(fleet_count)" -gt 0 ]; then net_console; else fleet_need; fi
         ;;
     status) cmd_status "$@" ;;
@@ -12046,11 +12389,11 @@ main() {
     facts) cmd_facts ;;
     health) no_args "$@"; if health; then echo healthy; else echo "$HEALTH"; return 1; fi ;;
     version) no_args "$@"; bin_version ;;
-    link) no_args "$@"; join_link || die "no join link: the server is not running. sudo openfsdctl status says more" ;;
+    link) no_args "$@"; join_link || die "$T_cli_no_join_link" ;;
     key)
         no_args "$@"
         if [ -z "${NO_ROOT:-}" ]; then v2_pubkey; return; fi
-        [[ $(join_link) =~ \#([A-Za-z0-9_-]{43}) ]] || die "only root can read the server's key file: sudo openfsdctl key"
+        [[ $(join_link) =~ \#([A-Za-z0-9_-]{43}) ]] || die "$T_cli_key_needs_root"
         printf '%s\n' "${BASH_REMATCH[1]}"
         ;;
     cluster-key) cluster_pubkey ;;
@@ -12070,8 +12413,8 @@ main() {
     backups) no_args "$@"; cmd_backups ;;
     restore)
         local -a rest=()
-        for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; -*) bad_use "unknown option: $a" ;; *) rest+=("$a") ;; esac; done
-        [ ${#rest[@]} = 1 ] || bad_use "which backup? 'openfsdctl backups' lists them"
+        for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; -*) bad_use "$(tf T_cli_unknown_option "$a")" ;; *) rest+=("$a") ;; esac; done
+        [ ${#rest[@]} = 1 ] || bad_use "$T_cli_which_backup"
         cmd_restore "${rest[0]}"
         ;;
     update) cmd_update "$@" ;;
@@ -12090,11 +12433,2624 @@ main() {
     fleet) cmd_fleet "$@" ;;
     uninstall) need_root; cmd_uninstall "$@" ;;
     *)
-        a=$(cli_commands | nearest "$cmd") && a=" Did you mean: openfsdctl $a"
-        bad_use "there is no command $cmd.$a"
+        a=$(cli_commands | nearest "$cmd") && a=" $(tf T_cli_did_you_mean "openfsdctl $a")"
+        bad_use "$(tf T_cli_no_command "$cmd")$a"
         ;;
     esac
 }
+
+# BEGIN TEXTS (made by `make text` from locale/: do not edit here)
+texts_list() { TEXT_LANGS='en' TEXT_NAMES=('English'); }
+# shellcheck disable=SC2034,SC2317
+texts_en() {
+    TEXT_NAME='English' TEXT_PLURAL=one_other
+    T_common_yes='Yes'
+    T_common_no='No'
+    T_common_error='%serror:%s %s'
+    T_common_seconds='%s s'
+    T_common_minutes='%s min'
+    T_common_hours='%s h'
+    T_common_days_one='%s day'
+    T_common_days_other='%s days'
+    T_common_minutes_seconds='%s min %s s'
+    T_common_when='%s %s %s'
+    T_common_when_year='%s %s %s %s'
+    T_common_months='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'
+    T_common_key_arrows='up/down'
+    T_common_key_enter='enter'
+    T_common_hint_move='%s move'
+    T_common_hint_select='%s select'
+    T_common_hint_tick='space on/off'
+    T_common_hint_continue='%s continue'
+    T_common_hint_quit='q quit'
+    T_common_hint_back='esc back'
+    T_common_hint_find='/ find'
+    T_common_hint_find_now='%s find'
+    T_common_hint_cancel='esc cancel'
+    T_common_hint_refresh='r refresh'
+    T_common_hint_clear='ctrl-u clear'
+    T_common_hint_any_key='press any key'
+    T_common_hint_have_it='%s when you have it'
+    T_common_hint_print='p print to copy'
+    T_common_hint_scroll='%s scroll'
+    T_common_update_tell='The server restarts, and the people on it are connected again within seconds. If the new version does not work, the old one comes back by itself.'
+    T_common_needs_terminal='the setup needs a terminal. Without one: sudo openfsdctl install --yes with options, or sudo openfsdctl set NAME=VALUE'
+    T_common_applies_later='it applies from the next restart: sudo openfsdctl restart'
+    T_common_update_busy='openfsd is being updated right now. Try again in a few minutes'
+    T_common_no_tmp='could not write to /tmp (is the disk full?)'
+    T_common_no_program_folder='no program can be started from /tmp or %s on this machine (is the disk full, or are both mounted noexec?)'
+    T_common_one_moment='One moment. This has to finish, or the server would be left half changed.'
+    T_common_needs_rights='openfsdctl needs administrator rights for this.'
+    T_common_no_sudo='run this as root, because sudo is not installed'
+    T_common_no_rights='administrator rights are needed'
+    T_common_not_saved='could not write %s (is the disk full?). The file is as it was'
+    T_common_cannot_write='could not write %s (is the disk full?)'
+    T_ui_window_small='Make the window larger: 40x12 or more (now %sx%s).'
+    T_ui_print_back='Enter goes back to openfsdctl.'
+    T_ui_working='working'
+    T_ui_putting_back='putting everything back'
+    T_ui_stops_after='Stopping when this step is finished. One moment.'
+    T_ui_stopping='Stopping when this step is finished.'
+    T_ui_stopped_before='Stopped before: %s.'
+    T_ui_stopped_before_line='stopped before: %s'
+    T_ui_step_failed='%s failed.'
+    T_ui_step_failed_line='step failed: %s (exit %s)'
+    T_ui_step_failed_log='%s failed; the end of the log (%s):'
+    T_ui_terminal_gone='the connection to the terminal was lost during: %s (this step was finished; the steps after it were not started)'
+    T_ui_log_file='Log: %s'
+    T_machine_installing='installing packages: %s'
+    T_machine_no_package_manager='there is no package manager that openfsdctl knows. Install %s yourself'
+    T_release_no_tmp='This server cannot write to /tmp'
+    T_release_no_list='GitHub answered, but not with a list of releases. Try again later'
+    T_release_limit_until='GitHub limits how often one address can ask in an hour, and this server'\''s address has reached that limit. Try again after %s'
+    T_release_limit='GitHub limits how often one address can ask in an hour, and this server'\''s address has reached that limit. Try again in an hour'
+    T_release_no_repository='There is no %s on GitHub (HTTP 404)'
+    T_release_github_down='GitHub answered with an error of its own (HTTP %s). Try again later'
+    T_release_no_dns='GitHub could not be reached: this server cannot look up names on the internet (DNS)'
+    T_release_no_connection='GitHub could not be reached: no connection from this server to api.github.com (curl error %s)'
+    T_release_refused='openfsd %s is out, but this server went back from it before, so it is not offered again. To install it all the same: sudo openfsdctl update --version %s'
+    T_release_held='openfsd %s came out on %s. Automatic updates wait until it is %s h old, which is on %s'
+    T_release_after_another='openfsd %s is out too. It can be installed after %s'
+    T_release_needs_another='openfsd %s is out, but a server on %s cannot go to it directly. It needs %s or newer first, and the channel %s has none'
+    T_release_none='There is no release on the channel %s yet for this kind of machine (linux-%s)'
+    T_release_none_stays='There is no release on the channel %s yet for this kind of machine (linux-%s). The server stays on openfsd %s until there is one'
+    T_release_newest='openfsd %s is the newest release'
+    T_release_newest_on_channel='openfsd %s is the newest release on the channel %s'
+    T_release_ahead='openfsd %s is newer than every release on the channel %s (the newest there is %s)'
+    T_release_not_there='there is no openfsd %s for this kind of machine (linux-%s) to download'
+    T_release_no_room='openfsd %s could not be saved in %s (is the disk full?)'
+    T_release_broke_off='openfsd %s could not be downloaded: there was no connection to github.com, or it was lost. Try again'
+    T_release_damaged='the download of openfsd %s is damaged and was not used (its checksum is %s, not %s). Try again'
+    T_release_damaged_unknown='the download of openfsd %s was not used, because the release has no checksum to compare it with (the file'\''s is %s). Try again later'
+    T_release_building='building from %s'
+    T_release_downloading_source='downloading the source of %s'
+    T_release_no_source='the source of openfsd (%s) could not be downloaded from github.com'
+    T_node_no_bundle='%s is not an openfsd bundle'
+    T_node_does_not_run='the server in %s does not run on this machine'
+    T_node_bundle='bundle: %s'
+    T_node_waits='openfsd %s is ready. It is put in its place when the older server there is stopped'
+    T_node_installed='installed openfsd %s'
+    T_node_ctl_kept='%s was kept, because it is newer than the one in the bundle (interface %s, not %s)'
+    T_service_does_not_start='it does not start: %s'
+    T_service_stopped='stopped'
+    T_service_stopped_since='stopped since %s'
+    T_service_starting='starting'
+    T_service_other_state='the service is %s'
+    T_service_not_registered='it is not connected to the core servers yet'
+    T_service_core_lost='it lost the connection to the core servers and tries to reach them again'
+    T_service_cluster_silent='no core server answers it'
+    T_service_no_core_leads='it reaches no core server that leads'
+    T_service_no_website='its website is turned off (OPENFSD_HTTP_ADDR is empty), so openfsdctl cannot see whether the server is healthy. To turn it on for this machine only: sudo openfsdctl set http_addr=127.0.0.1:8000'
+    T_service_no_answer='no answer on %s'
+    T_service_no_answer_rights='no answer on %s (only root can read which address the website has: sudo openfsdctl health)'
+    T_service_not_ready='it is not ready and does not say why'
+    T_service_shutting_down='this machine is shutting down'
+    T_service_disk_low='only %s MB are free for the database and backups in %s'
+    T_service_why_memory='the machine ran out of memory'
+    T_service_why_hung='it did not answer any more, so systemd stopped it'
+    T_service_why_slow='it took too long to start'
+    T_service_why_crashed='the program crashed'
+    T_service_why_unknown='it stops right after it starts'
+    T_service_why_port='port %s is used by %s'
+    T_service_why_port_unknown='port %s is used by another program'
+    T_service_why_low_port='%s (only system services can use ports below 1024)'
+    T_service_not_starting='openfsd does not start: %s'
+    T_service_waiting='waiting for openfsd, up to %s: %s'
+    T_service_unhealthy_after='not healthy after %s s: %s'
+    T_service_no_systemd_start='this machine has no systemd: start the server yourself'
+    T_service_no_systemd_stop='this machine has no systemd: stop the server yourself'
+    T_service_no_systemd_restart='this machine has no systemd: restart the server yourself'
+    T_service_no_cluster='this server does not share its data with other core servers'
+    T_service_no_copy='nothing was changed: no copy of the settings could be kept in %s (is the disk full?)'
+    T_service_not_written='nothing was changed: the settings could not be written (is the disk full?)'
+    T_service_applied='the server runs with the new settings'
+    T_service_unhealthy_new='the server is not healthy with the new settings (%s): putting the old ones back'
+    T_service_no_way_back='the old settings could not be put back: their copy in %s is gone. The server stays down until the setting is right: sudo openfsdctl set'
+    T_service_undone='nothing was changed: %s. The server runs with the settings it had before'
+    T_service_unhealthy_still='the old settings are back, but the server is not healthy with them either: %s'
+    T_firewall_already_open='firewall: %s is open already'
+    T_firewall_opened='firewall: opened %s'
+    T_firewall_opened_from='firewall: opened %s from %s'
+    T_firewall_closed='firewall: closed %s'
+    T_firewall_none_here='There is no firewall to change on this machine (no ufw or firewalld is running).'
+    T_firewall_lets_in='The firewall of this machine (%s) is open for the ports in this list.'
+    T_firewall_elsewhere='If there is another firewall in front of this machine, such as your cloud provider'\''s, open these ports there yourself:'
+    T_firewall_for_client='the openfsd client: pilots and controllers'
+    T_firewall_for_https='the website, with HTTPS'
+    T_firewall_for_website='the website'
+    T_firewall_for_unsupported='plaintext FSD (port %s): unencrypted, officially unsupported'
+    T_firewall_for_cluster='only from the other core servers'
+    T_firewall_caddy_not_installed='Caddy, the web server for it, could not be installed'
+    T_firewall_caddy_no_room='Caddy'\''s settings could not be saved (is the disk full?)'
+    T_firewall_caddy_refuses='Caddy does not accept the website in %s (%s). That file is as it was'
+    T_firewall_caddy_does_not_start='Caddy does not start with the website in %s (sudo journalctl -u caddy). That file is as it was'
+    T_legacy_containers_one='%s container %s'
+    T_legacy_containers_other='%s containers %s'
+    T_legacy_service='the service %s'
+    T_legacy_program='the program %s (process %s)'
+    T_legacy_and='%s and %s'
+    T_legacy_postgres='its PostgreSQL database'
+    T_legacy_ask_password='Password of that database (empty for none):'
+    T_legacy_no_file='there is no file %s'
+    T_legacy_no_database='the old server'\''s database %s is not there'
+    T_legacy_no_copy_out='could not copy %s out of the container %s'
+    T_legacy_nothing_there='this old server kept its accounts in memory only: there is nothing to bring over'
+    T_legacy_bad_source='the old server'\''s DATABASE_SOURCE_NAME has a form that openfsdctl does not know (it is not shown here, because it can have a password in it)'
+    T_legacy_unreadable='could not read the old server'\''s %s database: %s'
+    T_legacy_unreadable_on='could not read the old server'\''s %s database on %s: %s'
+    T_legacy_export_yourself='check that the database runs. If openfsdctl still cannot read it, use %s, then: sudo openfsdctl migrate-legacy EXPORT'
+    T_legacy_port_used='port %s is in use by %s (process %s). Stop that program, or choose another port'
+    T_legacy_port_used_unknown='port %s is in use by another program. Stop that program, or choose another port'
+    T_legacy_another_program='another program'
+    T_legacy_bad_name='the name of a file has a tab or a line break in it, which openfsdctl cannot handle: %s'
+    T_legacy_cannot_write='could not write to %s (is the disk full?)'
+    T_legacy_in_the_way='%s is there already, and it was not changed'
+    T_legacy_both_there='both %s and %s are there, and neither was changed'
+    T_legacy_no_copy='could not copy %s to %s (is the disk full?). The database is as it was'
+    T_legacy_not_replaced='could not put %s in the place of %s (is the disk full?). The database is as it was'
+    T_legacy_unknown_process='process %s was not stopped, because openfsdctl could not see how to start it again later'
+    T_legacy_nothing_stopped='nothing was stopped'
+    T_legacy_stopped_container='stopped the container %s'
+    T_legacy_stopped_service='stopped the service %s'
+    T_legacy_stopped_program='stopped the program %s (process %s)'
+    T_legacy_starts_again='something started the old server again, or took its port. Stop what starts it (a script, or a program that watches it), then try again'
+    T_legacy_nothing_to_undo='no older server was replaced on this machine, or it is back already'
+    T_legacy_back_server='bringing back %s'
+    T_legacy_back_everything='bringing back everything as it was'
+    T_legacy_does_not_stop='the new server does not stop'
+    T_legacy_new_database_kept='the new server'\''s database is kept: %s'
+    T_legacy_made_database_kept='the database this move made is kept: %s'
+    T_legacy_back_failed='not everything could be put back, so nothing was started. Free some space or see %s, then: sudo openfsdctl legacy-rollback'
+    T_legacy_no_room_for_new='there was no room to keep the new server'\''s program. To try the new server again, install openfsd again'
+    T_legacy_back_not_started='not everything could be started again (see above). To try once more: sudo openfsdctl legacy-rollback'
+    T_legacy_back_runs='the old server runs again, with its own data as it was'
+    T_legacy_back_silent='the old server has its data and was started, but it does not answer on %s yet. Look at its own log'
+    T_legacy_back_as_before='everything is as it was before'
+    T_legacy_back_not_running='everything is in its place again, but the server does not run: %s. When that is fixed: sudo openfsdctl start'
+    T_legacy_back_not_running_unknown='everything is in its place again, but the server does not run: it does not start (is the disk full?). When that is fixed: sudo openfsdctl start'
+    T_legacy_busy='another openfsdctl (process %s) is moving this machine'\''s server now. Try again when it has finished'
+    T_legacy_cut_short='an earlier move was not finished: putting everything back first'
+    T_legacy_started_again='started %s again (its output: %s)'
+    T_legacy_retired='the old server is stopped and does not start by itself any more. Nothing of it was deleted'
+    T_legacy_retired_program='if a script or a cron job started the old server when the machine starts, remove it there'
+    T_legacy_no_record='there is no record of this move in %s'
+    T_legacy_old_database_kept='the old server'\''s database is kept: %s'
+    T_legacy_own_database_kept='the database this server had is kept: %s'
+    T_legacy_move_failed='The move was not finished. Putting everything back...'
+    T_legacy_move_undone='Nothing was lost, and everything runs as before. The log: %s'
+    T_legacy_move_half_undone='Your data was not changed, but the server does not run as before yet. The log: %s'
+    T_member_no_leader='no core server leads'
+    T_member_behind='core server %s is off or does not have the newest data yet'
+    T_member_silent='core server %s does not say how the others are, so nobody knows whether they can do without it'
+    T_member_leader_silent='core server %s, which leads, does not say how the others are, so nobody knows whether they can do without core server %s'
+    T_member_name='core server %s'
+    T_member_no_majority_one='%s does not answer. If core server %s stops too, too few are left, and nobody can sign in'
+    T_member_no_majority_other='%s do not answer. If core server %s stops too, too few are left, and nobody can sign in'
+    T_member_only_one='this is the only core server: nobody can sign in for the few seconds until it runs again'
+    T_member_only_two='there are only two core servers: nobody can sign in for the few seconds until this one runs again'
+    T_member_remove_no_leader='nothing was changed: no core server leads now. More than half of them have to run before one can be removed'
+    T_member_remove_others_away_one='nothing was changed: %s is off. Without core server %s as well, too few would be left, and nobody could sign in. Remove the one that is off first: sudo openfsdctl cluster remove %s'
+    T_member_remove_others_away_other='nothing was changed: %s are off. Without core server %s as well, too few would be left, and nobody could sign in. Remove one that is off first: sudo openfsdctl cluster remove %s'
+    T_member_nobody_to_lead='no other core server can take the lead before the restart'
+    T_member_hands_over='core server %s hands the lead to core server %s'
+    T_terrain_failed='Hills do not block radio yet, because %s. openfsdctl tries again in a day; to try now: %s'
+    T_terrain_no_space='the terrain file needs %s MB of free disk space, and %s has %s'
+    T_terrain_no_download='the terrain file could not be downloaded'
+    T_terrain_not_written='the terrain file could not be written to %s'
+    T_terrain_damaged='the downloaded terrain file is damaged'
+    T_terrain_not_placed='the terrain file could not be put in its place'
+    T_terrain_cut_short='Hills do not block radio yet, because the download of the terrain file was interrupted three times. The next update tries again. To try now: %s'
+    T_terrain_busy='another openfsdctl is downloading the terrain file'
+    T_terrain_fetching='downloading the terrain file (%s MB)'
+    T_terrain_there='terrain file: %s. The server uses it within a minute, without a restart'
+    T_terrain_nothing='nothing to do: the terrain file is here already, or this server uses none (%s)'
+    T_terrain_in_background='The heights of the earth, so that hills block radio, are being downloaded in the background (%s MB).'
+    T_terrain_giving='giving %s the terrain file from here'
+    T_terrain_not_given='%s has no terrain file yet, so hills do not block radio there. The next update of the network tries again'
+    T_terrain_step_one='Check that %s has the terrain file'
+    T_terrain_step_other='Check that %s have the terrain file'
+    T_terrain_step_title='Terrain'
+    T_terrain_step_intro='On a server that has the terrain file, hills block radio.'
+    T_setting_v2_public_host_label='Public address'
+    T_setting_v2_public_host_help='The name or IP address that people connect to. It is part of the join link: after a change, send everybody the new link.'
+    T_setting_v2_public_host_default='this machine'\''s address'
+    T_setting_v2_listen_label='Client port (encrypted)'
+    T_setting_v2_listen_help='Where the openfsd client connects (UDP). The port is part of the join link: after a change, send everybody the new link. off: the openfsd client cannot connect.'
+    T_setting_http_addr_label='Website address and port'
+    T_setting_http_addr_help='Where people open the website, and where programs use its API. 127.0.0.1:8000: only this machine reaches it, for a web server here that passes the website on.'
+    T_setting_fsd_legacy_label='Plaintext FSD (officially unsupported)'
+    T_setting_fsd_legacy_help='Lets clients connect without encryption and without the openfsd client. Officially unsupported: others on the way can read passwords, there is no help with it, and it may go away in any release (docs/v2-server.md). off: nobody can connect this way. 127.0.0.1:6809: only programs on this machine. 0.0.0.0:6809: everybody, as after a move from an older openfsd. Put commas between several addresses.'
+    T_setting_fsd_addr_label='Plaintext FSD, old name (officially unsupported)'
+    T_setting_fsd_addr_help='An older name of the setting fsd_legacy, and officially unsupported like it. If both are set, fsd_legacy counts.'
+    T_setting_trusted_proxy_label='Address of the reverse proxy'
+    T_setting_trusted_proxy_help='Set this if a web server of your own passes the website on: its IP address. Without it all visitors count as one address, and the limit on sign-ins stops them together. 127.0.0.1: a web server on this machine, such as the Caddy that openfsdctl sets up.'
+    T_setting_p2p_label='Direct connections (peer to peer)'
+    T_setting_p2p_help='Pilots near each other see each other move with less delay, because their computers connect directly (peer to peer). Only pilots who both chose it take part, and each of the two can see the other'\''s IP address. Security experts from outside have not reviewed it yet.'
+    T_setting_p2p_range_nm_label='Range of direct connections (NM)'
+    T_setting_p2p_range_nm_help='Only pilots who are closer to each other than this can have a direct connection.'
+    T_setting_p2p_peers_label='Direct connections per pilot'
+    T_setting_p2p_peers_help='How many others one pilot can be connected to directly. The positions of everybody else come through the server.'
+    T_setting_voice_label='Voice'
+    T_setting_voice_help='Pilots, controllers and observers can talk to each other over their radios. off: they can only write messages.'
+    T_setting_terrain_label='Terrain file'
+    T_setting_terrain_help='The heights of the earth, so that hills block radio (voice). Leave it empty, and openfsdctl downloads the file once (76 MB). off: hills do not block radio, and nothing is downloaded. Or type the path of a terrain file of your own.'
+    T_setting_terrain_default='the file openfsdctl downloads'
+    T_setting_voice_sunspots_label='Sunspot number'
+    T_setting_voice_sunspots_help='Decides how far shortwave (HF) radio reaches at each hour of the day. A higher number stands for a more active sun.'
+    T_setting_flight_plan_relink_label='Flight plans are kept for'
+    T_setting_flight_plan_relink_help='A pilot who connects again with the same callsign within this time still has the flight plan. After that it has to be filed again.'
+    T_setting_metar_url_label='Source of weather reports'
+    T_setting_metar_url_help='Where the server gets the weather reports (METAR) for pilots and controllers: a web address with {station} in the place of the airport'\''s code. off: there are no weather reports.'
+    T_setting_metar_url_default='US National Weather Service'
+    T_setting_demo_pilots_label='Demo traffic'
+    T_setting_demo_pilots_help='Simulated aircraft that the server flies, so that you can see it working. Everybody online sees them. 0: none.'
+    T_setting_demo_center_label='Demo traffic centre'
+    T_setting_demo_center_help='Where the demo aircraft fly: latitude and longitude in degrees, such as 53.42,-6.27 for Dublin Airport.'
+    T_setting_sweatbox_label='Sweatbox (training simulator)'
+    T_setting_sweatbox_help='Controllers in training practise with aircraft that the server flies and an instructor steers (docs/sweatbox.md). auto: it is off until an administrator sends the command "sweatbox on" to SWEATBOX. on, off: that command does not count.'
+    T_setting_sweatbox_min_rating_label='Sweatbox: rating of instructors'
+    T_setting_sweatbox_min_rating_help='The lowest account rating that can steer the aircraft: 5 is C1, 8 is I1, 11 is a supervisor. If it is set here, the command "sweatbox rating" does not count.'
+    T_setting_sweatbox_min_rating_default='8 (I1), or as set by command'
+    T_setting_sweatbox_sessions_label='Sweatbox: training sessions'
+    T_setting_sweatbox_sessions_help='How many training sessions there can be at the same time.'
+    T_setting_sweatbox_aircraft_label='Sweatbox: aircraft per session'
+    T_setting_sweatbox_aircraft_help='How many aircraft one training session can have.'
+    T_setting_sweatbox_total_label='Sweatbox: aircraft in all'
+    T_setting_sweatbox_total_help='How many aircraft all training sessions together can have.'
+    T_setting_sweatbox_library_mb_label='Sweatbox: library (MB)'
+    T_setting_sweatbox_library_mb_help='The space in the database for airports, scenarios and saved sessions. One account can use an eighth of it.'
+    T_setting_v2_max_sessions_label='People online at most'
+    T_setting_v2_max_sessions_help='When this many are online, the server is full and refuses more. 0: no limit.'
+    T_setting_v2_max_per_ip_label='Connections per IP address'
+    T_setting_v2_max_per_ip_help='How many can be online from one IP address. Raise it for an event where many people share one internet connection. 0: no limit.'
+    T_setting_v2_logins_per_min_label='Sign-ins a minute per IP address'
+    T_setting_v2_logins_per_min_help='Makes it slow to guess passwords. One address can use all of them at once. 0: no limit, and none of the other limits per address either, which is only for load tests.'
+    T_setting_v2_handshakes_per_s_label='New connections per second'
+    T_setting_v2_handshakes_per_s_help='When very many people connect at once, for example after a restart, the rest wait and try again by themselves, and those already online notice nothing. 0: no limit.'
+    T_setting_v2_handshakes_per_s_default='500 to 2000, by CPUs'
+    T_setting_fsd_max_clients_label='Plaintext FSD connections (officially unsupported)'
+    T_setting_fsd_max_clients_help='How many can be online this way. 0: no limit. Connecting this way is officially unsupported.'
+    T_setting_fsd_max_per_ip_label='Plaintext FSD per address (officially unsupported)'
+    T_setting_fsd_max_per_ip_help='How many can be online this way from one IP address, or from one /64 network with IPv6. 0: no limit. Connecting this way is officially unsupported.'
+    T_setting_fsd_logins_per_min_label='Plaintext FSD sign-ins (officially unsupported)'
+    T_setting_fsd_logins_per_min_help='How often one IP address can try to sign in this way in a minute. 0: no limit. Connecting this way is officially unsupported.'
+    T_setting_fsd_idle_timeout_label='Plaintext FSD idle time (officially unsupported)'
+    T_setting_fsd_idle_timeout_help='A client that sends nothing for this long is disconnected. Connecting this way is officially unsupported.'
+    T_setting_auth_queue_label='Sign-ins waiting at most'
+    T_setting_auth_queue_help='When many people sign in at once, this many wait until their password is checked. The server refuses more as busy, and the openfsd client tries again by itself.'
+    T_setting_fsd_flush_ms_label='Collect positions for (ms)'
+    T_setting_fsd_flush_ms_help='For plaintext FSD (officially unsupported): positions wait up to this long and are then sent together, which is less work for the server. 0: each one is sent at once.'
+    T_setting_fsd_flush_leading_label='Send at once after a pause'
+    T_setting_fsd_flush_leading_help='For plaintext FSD (officially unsupported). 1: after a pause, the first position is sent at once, and only those after it wait to be collected. 0: all of them wait.'
+    T_setting_fsd_tiers_label='Fast positions by distance'
+    T_setting_fsd_tiers_help='For plaintext FSD (officially unsupported): pilots far from each other get each other'\''s fast positions less often, so the server sends less. off: every position goes to everybody in range. Or your own pairs of distance (NM) and time (ms), such as 5:400,15:1200,*:2400.'
+    T_setting_fsd_write_threads_label='Threads that send'
+    T_setting_fsd_write_threads_help='For plaintext FSD (officially unsupported): with more threads, a server with several CPUs sends to many clients faster. 0: the main thread does it alone.'
+    T_setting_fsd_write_threads_default='CPUs minus 1, at most 7'
+    T_setting_overload_loop_lag_ms_label='Overload: delay (ms)'
+    T_setting_overload_loop_lag_ms_help='If the server is later with its work than this, it counts as overloaded and refuses new sign-ins for a while (see overload_shed). 0: not checked.'
+    T_setting_overload_store_ms_label='Overload: database answer (ms)'
+    T_setting_overload_store_ms_help='If the database takes longer than this to answer, the server counts as overloaded and refuses new sign-ins for a while (see overload_shed). 0: not checked.'
+    T_setting_overload_queue_label='Overload: jobs waiting'
+    T_setting_overload_queue_help='If more work for the database and more passwords to check are waiting than this, the server counts as overloaded and refuses new sign-ins for a while (see overload_shed). 0: not checked.'
+    T_setting_overload_backlog_mb_label='Overload: data waiting (MB)'
+    T_setting_overload_backlog_mb_help='If more data than this waits to be sent to people on plaintext FSD (officially unsupported), the server counts as overloaded and refuses new sign-ins for a while (see overload_shed). 0: not checked.'
+    T_setting_overload_shed_label='Refuse sign-ins while overloaded'
+    T_setting_overload_shed_help='on: nobody new can sign in while the server is overloaded, so that it recovers for the people online, who stay. off: people can sign in, and it might get slower for everybody.'
+    T_setting_shutdown_grace_ms_label='Wait when stopping (ms)'
+    T_setting_shutdown_grace_ms_help='When the server stops or restarts, it waits at most this long until everybody online has been told.'
+    T_setting_metrics_token_label='Metrics token'
+    T_setting_metrics_token_help='A password for a monitoring program, such as Prometheus, that reads /metrics from another machine. Without it, only this machine can read /metrics.'
+    T_setting_metrics_token_default='none'
+    T_setting_backup_dir_label='Backup folder'
+    T_setting_backup_dir_help='Where the automatic backups go. It has to be in /var/lib/openfsd: systemd lets the server write nowhere else.'
+    T_setting_backup_interval_label='Backup interval'
+    T_setting_backup_interval_help='How often the server makes a backup of the database, such as 30m, 6h or 1d. If the database is damaged, what changed since the last backup is lost. off: no automatic backups.'
+    T_setting_backup_keep_label='Backups kept'
+    T_setting_backup_keep_help='How many automatic backups there are. With each new one the oldest are deleted, so a lower number deletes backups.'
+    T_setting_db_label='Database'
+    T_setting_db_help='Where the accounts and all other data are: a SQLite file, or postgres://... if this openfsd was built with PostgreSQL. A change does not move the data: with a new file the server starts without your accounts.'
+    T_setting_store_label='Database, second name'
+    T_setting_store_help='The same as the setting db. If both are set, this one counts.'
+    T_setting_update_notice_label='Update notice file'
+    T_setting_update_notice_help='openfsdctl writes the number of a newer version into this file, and the server tells administrators about it when they connect.'
+    T_setting_update_notice_default='beside the database'
+    T_setting_v2_key_label='Server key file'
+    T_setting_v2_key_help='Every join link belongs to this key. If the file is lost, no join link works any more, so keep a copy of it with your backups.'
+    T_setting_v2_key_default='beside the database'
+    T_setting_log_file_label='Log file'
+    T_setting_log_file_help='The log goes into this file, not into the journal. The file has to be in /var/lib/openfsd: systemd lets the server write nowhere else.'
+    T_setting_log_file_default='the journal'
+    T_setting_role_label='Role'
+    T_setting_role_help='What this server does in its network: all (everything), core (keeps the accounts), edge (people connect to it) or relay (passes data on between regions). The Network screen sets it.'
+    T_setting_core_label='Join links of the core servers'
+    T_setting_core_help='For an edge server or a relay: the core servers it belongs to, which keep the accounts.'
+    T_setting_edge_keys_label='Keys of edge servers and relays'
+    T_setting_edge_keys_help='For a core server: only edge servers and relays with one of these keys can join the network.'
+    T_setting_edge_id_label='Edge number'
+    T_setting_edge_id_help='Every edge server and every relay in a network has a number of its own.'
+    T_setting_region_label='Region'
+    T_setting_region_help='The part of the world this server is in, by a name of your choice. A relay passes data on for the edge servers of its own region.'
+    T_setting_relay_policy_label='Use of relays'
+    T_setting_relay_policy_help='How an edge server exchanges data with the other edge servers. auto: with those of other regions through a relay, with its own region directly. always: through relays. never: directly.'
+    T_setting_margin_nm_label='Edge server margin (NM)'
+    T_setting_margin_nm_help='An edge server gets the traffic this far beyond what the people on it can see, so that aircraft are there before they come into view. A higher number means more data between the servers.'
+    T_setting_canary_label='Test clients'
+    T_setting_canary_help='For test clients that check whether people can connect. This version does not use it yet.'
+    T_setting_cluster_id_label='Core servers: common name'
+    T_setting_cluster_id_help='It is the same on all core servers that share their data.'
+    T_setting_cluster_node_id_label='Core servers: number of this one'
+    T_setting_cluster_node_id_help='Each core server has its own. The number of one that was removed is never used again.'
+    T_setting_cluster_peers_label='Core servers: list'
+    T_setting_cluster_listen_label='Core servers: address of this one'
+    T_setting_cluster_listen_help='Where the other core servers reach this one (UDP).'
+    T_setting_cluster_listen_default='as in the list'
+    T_setting_cluster_dir_label='Core servers: data folder'
+    T_setting_cluster_dir_help='This server'\''s copy of the data that the core servers share, and its keys.'
+    T_setting_cluster_key_label='Core servers: key file'
+    T_setting_cluster_key_help='The key by which the other core servers know this one. It is secret.'
+    T_setting_cluster_key_default='in the data folder'
+    T_setting_cluster_spare_after_label='A spare takes over after'
+    T_setting_cluster_spare_after_help='When a core server has been off for this long, a spare takes its place. off: a spare never does.'
+    T_validate_one_line='one line'
+    T_validate_whole_number='a whole number'
+    T_validate_whole_number_range='a whole number from %s to %s'
+    T_validate_number_range='a number from %s to %s'
+    T_validate_zero_or_one='0 or 1'
+    T_validate_on_or_off='on or off'
+    T_validate_duration='a time such as 90s, 30m, 6h or 1d'
+    T_validate_at_least='at least %s'
+    T_validate_at_most='at most %s'
+    T_validate_website_needed='an address and a port, not off: openfsdctl asks the website whether the server is healthy. 127.0.0.1:8000 hides it from everybody else'
+    T_validate_eight_addresses='at most 8 addresses'
+    T_validate_commas='commas between the addresses'
+    T_validate_listen='an address and port such as 0.0.0.0:6810 or :8000'
+    T_validate_listen_or_off='an address and port such as 0.0.0.0:6810 or :8000, or off'
+    T_validate_listen_fsd='an address and port such as 127.0.0.1:6809 (officially unsupported), several with commas between them, or off'
+    T_validate_host='a name or an IP address, without a port, such as fsd.example.org'
+    T_validate_ip='an IP address such as 127.0.0.1'
+    T_validate_latlon='a latitude from -80 to 80, a comma and a longitude from -180 to 180, such as 53.42,-6.27'
+    T_validate_metar='off, or a web address with {station} in it once, after the host name, such as https://example.org/metar/{station}'
+    T_validate_tiers='default, off, or up to 8 pairs of a distance (NM) and a time (ms), each longer than the one before and * as the last distance, such as 5:400,15:1200,*:2400'
+    T_validate_one_of='one of %s'
+    T_nodecmd_error='%serror:%s %s'
+    T_nodecmd_usage='Usage: openfsdctl %s'
+    T_nodecmd_more='More: openfsdctl help %s'
+    T_nodecmd_all_commands='All commands: openfsdctl help'
+    T_nodecmd_unknown_option='this command has no option "%s"'
+    T_nodecmd_unknown_argument='this command does not take "%s"'
+    T_nodecmd_needs_value='%s needs a value after it'
+    T_nodecmd_ask='%s [y/N]'
+    T_nodecmd_ask_no_terminal='nothing was changed, because there is no terminal to ask on. To do it without a question, add --yes'
+    T_nodecmd_ask_no='Nothing was changed.'
+    T_nodecmd_no_sudo='run this as root, because sudo is not installed'
+    T_nodecmd_needs_root='only root can do this: sudo openfsdctl %s'
+    T_nodecmd_no_setting='there is no setting "%s". To see all of them: openfsdctl settings'
+    T_nodecmd_no_setting_nearest='there is no setting "%s". Did you mean %s? To see all of them: openfsdctl settings'
+    T_nodecmd_needs_restart='nothing was changed, because the server cannot restart now: %s'
+    T_nodecmd_needs_restart_force='nothing was changed, because the server cannot restart now: %s. To do it all the same, add --force'
+    T_nodecmd_which_shell='this needs the name of the shell, and there is only one: openfsdctl completion bash'
+    T_nodecmd_set_expected_lines='each line has to be NAME=VALUE'
+    T_nodecmd_set_expected_pair='"%s" is not NAME=VALUE'
+    T_nodecmd_set_nothing='this needs at least one NAME=VALUE'
+    T_nodecmd_set_not_a_setting='"%s" is not a setting of the server'
+    T_nodecmd_set_expected='%s: expected %s'
+    T_nodecmd_set_managed='warning: openfsdctl itself sets %s when several servers become a network (Network, or openfsdctl fleet). With a wrong value this server cannot reach the others'
+    T_nodecmd_set_no_change='nothing was changed: the settings have these values already'
+    T_nodecmd_set_done='set %s'
+    T_nodecmd_set_unset_which='this needs the name of a setting'
+    T_nodecmd_set_unset_no_change='nothing was changed: the default applies already'
+    T_nodecmd_set_unset_done='%s is back to its default'
+    T_nodecmd_set_get_one='this needs the name of one setting'
+    T_nodecmd_service_runs_already='openfsd runs already'
+    T_nodecmd_service_runs='openfsd runs'
+    T_nodecmd_service_runs_again='openfsd runs again'
+    T_nodecmd_service_not_stopped='openfsd could not be stopped. What systemd says: sudo systemctl status openfsd'
+    T_nodecmd_service_stopped_enabled='openfsd is stopped. It starts again when this machine starts, or with: sudo openfsdctl start'
+    T_nodecmd_service_stopped='openfsd is stopped. To start it again: sudo openfsdctl start'
+    T_nodecmd_service_not_restarting='the server was not restarted: %s. To restart it all the same: sudo openfsdctl restart --force'
+    T_nodecmd_service_logs_number='-n needs a number of lines, such as -n 50'
+    T_nodecmd_service_logs_from='from %s. What systemd says about the service: sudo journalctl -u openfsd'
+    T_nodecmd_service_logs_no_file='the server has not written its log file %s yet. What systemd says:'
+    T_nodecmd_backup_one_file='this takes one FILE at most'
+    T_nodecmd_backup_postgres='this server'\''s database is PostgreSQL: back it up with PostgreSQL'\''s own tools (pg_dump)'
+    T_nodecmd_backup_no_folder='there is no folder "%s"'
+    T_nodecmd_backup_not_a_file='"%s" is not a file'
+    T_nodecmd_backup_failed='no backup was made'
+    T_nodecmd_backup_failed_kept='no backup was made; %s is still the one from before'
+    T_nodecmd_backup_is_database='%s is the server'\''s database itself, so a backup cannot go there. Nothing was changed. Choose another name'
+    T_nodecmd_backup_is_kept_aside='openfsdctl itself uses names such as %s, for old copies of the database. Nothing was changed. Choose another name'
+    T_nodecmd_backup_is_no_backup='there is a file %s already, and it is not a backup. Nothing was changed. Choose another name'
+    T_nodecmd_backup_kind_aside='left by a restore or an update'
+    T_nodecmd_backup_kind_scheduled='automatic'
+    T_nodecmd_backup_kind_by_hand='by hand'
+    T_nodecmd_backup_kind_by_hand_group='by hand (the core servers'\'' data)'
+    T_nodecmd_backup_kind_before_restore='before a restore'
+    T_nodecmd_backup_kind_to_fetch='made for another computer'
+    T_nodecmd_backup_kind_before_update='before the update from %s'
+    T_nodecmd_backup_size_kb='%s KB'
+    T_nodecmd_backup_size_mb='%s MB'
+    T_nodecmd_backup_size_gb='%s GB'
+    T_nodecmd_backup_none='There is no backup yet. To make one: sudo openfsdctl backup'
+    T_nodecmd_restore_group='one of several core servers cannot restore a backup alone. How to do it for all of them: docs/runbook.md'
+    T_nodecmd_restore_postgres='this server'\''s database is PostgreSQL: restore it with PostgreSQL'\''s own tools (pg_restore)'
+    T_nodecmd_restore_no_backup='there is no backup "%s". To see all of them: sudo openfsdctl backups'
+    T_nodecmd_restore_damaged='%s is damaged, or it is not a database. Nothing was changed'
+    T_nodecmd_restore_not_ours='%s is not a database of openfsd. Nothing was changed'
+    T_nodecmd_restore_question='Replace the database with %s? Everybody is disconnected, and what changed since that backup is lost: new accounts, passwords, ratings, flight plans, the server'\''s name and welcome message. The data you have now is kept, so you can go back.'
+    T_nodecmd_restore_not_placed='nothing was restored: the backup could not be put in place (is the disk full?). The server has the data it had before'
+    T_nodecmd_restore_undoing='the server is not healthy with this backup (%s): putting back the data from before'
+    T_nodecmd_restore_undone='nothing was restored: the server does not run with this backup (%s). It runs again with the data it had before'
+    T_nodecmd_restore_undone_broken='nothing was restored: the server did not run with this backup (%s), and it does not run with the data it had before either: %s'
+    T_nodecmd_restore_done='restored: the server runs with the data of %s. The data from before is kept as %s'
+    T_nodecmd_uninstall_nothing_here='there is no openfsd on this machine'
+    T_nodecmd_uninstall_move_open='nothing was removed, because a move from an older server is not finished (see above)'
+    T_nodecmd_uninstall_old_stays='the older server this one replaced stays stopped, with its files where they are. To have it back, install openfsd again and run: sudo openfsdctl legacy-rollback'
+    T_nodecmd_uninstall_website_gone='the website was removed from Caddy'
+    T_nodecmd_uninstall_done='openfsd is removed. Kept: the accounts and backups in %s, the settings in %s, and the log %s. If you install openfsd again, it uses them'
+    T_nodecmd_uninstall_done_purged='openfsd is removed, with its accounts, backups and settings'
+    T_nodecmd_uninstall_left='not removed:'
+    T_nodecmd_uninstall_left_service='the service openfsd.service, which belongs to an older server'
+    T_nodecmd_uninstall_left_caddy='the web server Caddy, which was installed for HTTPS (your package manager removes it)'
+    T_nodecmd_uninstall_left_program='%s: an older server'\''s program'
+    T_nodecmd_uninstall_left_data='%s: an older server'\''s data is or was in it (this server'\''s own files there: openfsd-v2.key, backups, *.new-server.*)'
+    T_nodecmd_uninstall_left_user='the user %s, which might have been here before openfsd'
+    T_nodecmd_uninstall_left_from_before='%s: it was here before openfsd was installed'
+    T_nodecmd_uninstall_left_programs='%s: programs and tools'
+    T_nodecmd_uninstall_left_old_database='%s: an older server'\''s database'
+    T_nodecmd_uninstall_left_settings='%s: the settings, and what is kept of an older server'
+    T_nodecmd_uninstall_intro='This removes openfsd from this machine:'
+    T_nodecmd_uninstall_stops='the server stops'
+    T_nodecmd_uninstall_stops_online='the server stops (people online now: %s)'
+    T_nodecmd_uninstall_deletes='its program, its service and openfsdctl are deleted'
+    T_nodecmd_uninstall_closes_ports='the ports it opened in the firewall are closed again: %s'
+    T_nodecmd_uninstall_website='its website is removed from the web server Caddy (HTTPS)'
+    T_nodecmd_uninstall_data='all its data is deleted for good: the accounts, every backup in %s, the settings, and the server'\''s key, so that its join link never works again'
+    T_nodecmd_uninstall_data_count_one='all its data is deleted for good: %s account, every backup in %s, the settings, and the server'\''s key, so that its join link never works again'
+    T_nodecmd_uninstall_data_count_other='all its data is deleted for good: %s accounts, every backup in %s, the settings, and the server'\''s key, so that its join link never works again'
+    T_nodecmd_uninstall_keeps='The accounts and the backups in %s are kept, and so are the settings in %s. If you install openfsd again, the server is as it was.'
+    T_nodecmd_uninstall_keeps_count_one='%s account and the backups in %s are kept, and so are the settings in %s. If you install openfsd again, the server is as it was.'
+    T_nodecmd_uninstall_keeps_count_other='%s accounts and the backups in %s are kept, and so are the settings in %s. If you install openfsd again, the server is as it was.'
+    T_nodecmd_uninstall_in_network='It belongs to the network %s. Remove it there first (in the console: Network), or the other servers go on looking for it.'
+    T_nodecmd_uninstall_question='Remove openfsd?'
+    T_nodecmd_uninstall_question_purge='This cannot be undone. To keep a copy, answer n and make a backup in another folder:
+  sudo openfsdctl backup FILE
+Delete everything?'
+    T_nodecmd_settings_one_word='this takes one word at most'
+    T_nodecmd_settings_not_set='not set'
+    T_nodecmd_settings_hidden='(hidden)'
+    T_nodecmd_settings_none='there is no setting with "%s" in its name. To see all of them: openfsdctl settings'
+    T_nodecmd_settings_all_default='Every setting is at its default.'
+    T_nodecmd_settings_hint='Explained: openfsdctl settings WORD    Change: openfsdctl set NAME=VALUE'
+    T_nodecmd_settings_group_managed='Set by openfsdctl itself (roles, core servers)'
+    T_nodecmd_status_not_installed='openfsd is not installed on this machine. To install it: sudo openfsdctl install'
+    T_nodecmd_status_head='%sopenfsd%s on %s: %s'
+    T_nodecmd_status_head_since='%sopenfsd%s on %s: %s since %s'
+    T_nodecmd_status_row_problem='Problem'
+    T_nodecmd_status_row_online='Online'
+    T_nodecmd_status_online_one='%s person'
+    T_nodecmd_status_online_other='%s people'
+    T_nodecmd_status_row_start='Start it'
+    T_nodecmd_status_row_find_out='See why'
+    T_nodecmd_status_row_role='Role'
+    T_nodecmd_status_role_edge='%s (edge %s)'
+    T_nodecmd_status_row_cluster='Core'
+    T_nodecmd_status_cluster_ok='%s, core server %s, working'
+    T_nodecmd_status_cluster_bad='%s, core server %s: too few core servers answer, so nothing can be saved'
+    T_nodecmd_status_row_port='Port %s'
+    T_nodecmd_status_port_open='open for plaintext FSD: unencrypted, officially unsupported'
+    T_nodecmd_status_row_version='Version'
+    T_nodecmd_status_version_out='%s, %s%s is out%s: sudo openfsdctl update'
+    T_nodecmd_status_version_newest='%s, the newest release'
+    T_nodecmd_status_version_newest_when='%s, the newest release when it last looked, %s'
+    T_nodecmd_status_not_root='Settings, updates and backups are left out: only root can read them (sudo openfsdctl status)'
+    T_nodecmd_status_row_updates='Updates'
+    T_nodecmd_status_updates_on='automatic (%s)'
+    T_nodecmd_status_updates_off='by hand. To make them automatic: sudo openfsdctl auto-update on'
+    T_nodecmd_status_row_undone='Undone'
+    T_nodecmd_status_row_backup='Backup'
+    T_nodecmd_status_backup_newest='newest from %s'
+    T_nodecmd_status_backup_none='%snone yet%s: sudo openfsdctl backup'
+    T_nodecmd_status_row_disk='Disk'
+    T_nodecmd_status_disk_low='%sonly %s MB are free%s'
+    T_nodecmd_status_row_clock='Clock'
+    T_nodecmd_status_clock_wrong='%snot synchronised, so it might be wrong%s: sudo timedatectl set-ntp true'
+    T_nodecmd_status_join_link='The join link for your users:'
+    T_setup_title='Setup'
+    T_setup_step_of='step %s of %s'
+    T_setup_looking='Looking at this machine'
+    T_setup_check_no_name='Enter a name.'
+    T_setup_check_no_colon='The name cannot have a colon (:) in it.'
+    T_setup_check_name_long='The name can have at most 63 characters.'
+    T_setup_check_host='Enter a name or an IP address without a port, such as fsd.example.org or 203.0.113.10.'
+    T_setup_check_password='The password must have 8 to 72 characters.'
+    T_setup_check_domain_is_ip='This is an IP address. Enter a name, such as fsd.example.org.'
+    T_setup_check_domain='Enter a full domain name, such as fsd.example.org.'
+    T_setup_check_port='Enter a number from 1 to 65535.'
+    T_setup_welcome_intro='%sWelcome.%s openfsd connects people who fly in simulators and people who control air traffic, so that they meet in one airspace. This machine becomes a server for them.'
+    T_setup_welcome_questions='The setup asks a few questions, which takes about two minutes. The server is installed but does not run yet: it starts after the last question, when you say so. You can change every answer later with %s.'
+    T_setup_welcome_version='openfsd %s on %s'
+    T_setup_welcome_keys='%s start  esc quit'
+    T_setup_old_pick='An older openfsd server is on this machine'
+    T_setup_old_pick_hint='If you move over from it, its users keep their accounts.'
+    T_setup_old_keep_own='Keep the accounts this server has'
+    T_setup_old_keep_own_hint='The older server is not changed.'
+    T_setup_old_pick_empty='%s: nothing to bring over'
+    T_setup_old_pick_empty_hint='It kept its accounts in memory only.'
+    T_setup_old_pick_move='Move over from %s'
+    T_setup_old_pick_data='Its data is in %s.'
+    T_setup_old_pick_data_postgres='Its data is in its PostgreSQL database.'
+    T_setup_old_pick_data_mysql='Its data is in its MySQL database.'
+    T_setup_old_pick_data_container='Its data is in its container.'
+    T_setup_old_go_on='Go on with the accounts the new server had'
+    T_setup_old_go_on_hint='They are as they were when you went back to the older server. Stop that server yourself first, because both use the same ports.'
+    T_setup_old_fresh='Start with new accounts'
+    T_setup_old_fresh_hint='The older server is not changed. Stop it yourself before you start this one, because both use the same ports.'
+    T_setup_old_empty='Nothing to bring over'
+    T_setup_old_empty_text='That server kept its accounts in memory only, so they are gone when it stops. Choose "Start with new accounts", and stop the old server yourself first, because both use the same ports.'
+    T_setup_old_reading='Reading the old server'\''s accounts'
+    T_setup_old_unreadable='The old server'\''s data could not be read'
+    T_setup_old_unreadable_text='Nothing was changed. %s'
+    T_setup_old_no_database='There is no database file there'
+    T_setup_old_no_database_text='%s is not a file. After --migrate, type the path of the old server'\''s openfsd.db. An older server on this machine is found without --migrate.'
+    T_setup_old_move='Move your server to the new openfsd'
+    T_setup_old_found_one='Found: %s, with %s account.'
+    T_setup_old_found_other='Found: %s, with %s accounts.'
+    T_setup_old_all_come_mysql='The accounts are brought over. The FSD password then works on the website too.'
+    T_setup_old_all_come='The accounts are brought over with their passwords.'
+    T_setup_old_answers='Name: %s. Address: %s, website %s'
+    T_setup_old_answers_own_address='Name: %s. Address: %s (this machine'\''s), website %s'
+    T_setup_old_port_stays='Port %s stays open, so nobody is cut off. Connecting there is officially unsupported.'
+    T_setup_old_port_closed='Encrypted only: the clients that people have now cannot connect any more.'
+    T_setup_old_new='New: %s.'
+    T_setup_old_new_encryption='encryption (UDP %s)'
+    T_setup_old_new_backups='a backup %s'
+    T_setup_old_new_updates='automatic updates'
+    T_setup_old_new_firewall='its ports opened in %s'
+    T_setup_old_new_https='HTTPS for %s with a free certificate'
+    T_setup_old_move_now='Move over now'
+    T_setup_old_move_now_safe='The old server is stopped, not deleted, and started again if anything fails.'
+    T_setup_old_move_now_hint='You can go back later.'
+    T_setup_old_change='Change something first'
+    T_setup_old_change_hint='Name, address, HTTPS, ports, backups and updates.'
+    T_setup_old_other='Use other accounts'
+    T_setup_old_other_hint='Start with new accounts, or bring over those of another server.'
+    T_setup_old_quit='Quit'
+    T_setup_old_quit_hint='Nothing is changed. The old server stays as it is.'
+    T_setup_name_title='Name your server'
+    T_setup_name_hint='People see this name in their client and on the website, for example DUBLIN or VIRTUAL-OPS. You can change it later.'
+    T_setup_addr_title='How will people reach this server?'
+    T_setup_addr_hint='The address is in the join link that you send people. If you change it later, everybody needs the new link.'
+    T_setup_addr_keep='Keep the address it has: %s'
+    T_setup_addr_keep_hint='Nobody has to change anything.'
+    T_setup_addr_keep_website='The website stays at %s.'
+    T_setup_addr_domain='A domain name, such as fsd.example.org'
+    T_setup_addr_domain_hint='Best if you have one: it stays the same when the server moves to another machine, and the website can have HTTPS with a free certificate.'
+    T_setup_addr_private='This machine'\''s address: %s'
+    T_setup_addr_private_hint='Only people in the same home or club network can connect. For people on the internet, choose a domain name, or choose "Another address" and type your router'\''s public address.'
+    T_setup_addr_internet='The internet address: %s'
+    T_setup_addr_internet_router_hint='This machine is behind a router or cloud firewall, as %s. Forward or open its ports there. The setup lists them at the end.'
+    T_setup_addr_internet_hint='People can connect at once. The website has no HTTPS then: others on the way can read passwords that are typed there.'
+    T_setup_addr_local='Only the local network: %s'
+    T_setup_addr_local_hint='For people in the same home or club network. Nobody else can connect.'
+    T_setup_addr_other='Another address'
+    T_setup_addr_other_hint='You type a name or an IP address.'
+    T_setup_addr_other_title='The address people use'
+    T_setup_addr_other_text='A name or an IP address that leads to this machine, without a port.'
+    T_setup_domain_title='Your domain name'
+    T_setup_domain_hint='People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, add a DNS record of type A with this name and the value %s. You can also do that after the setup.'
+    T_setup_domain_hint_unknown='People connect to this name, for example fsd.example.org. It has to lead to this machine: where you manage the domain, add a DNS record of type A with this name and the machine'\''s public address as the value. You can also do that after the setup.'
+    T_setup_domain_looking_up='Looking up %s'
+    T_setup_domain_nowhere='That name has no address yet'
+    T_setup_domain_nowhere_text='DNS has no address for %s. Add the record now (type A, value %s), and go on with the setup meanwhile. It takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works.'
+    T_setup_domain_nowhere_text_unknown='DNS has no address for %s. Add the record now (type A, with this machine'\''s public address as the value), and go on with the setup meanwhile. It takes minutes, sometimes hours, until everybody sees it. From then on people can connect, and HTTPS works.'
+    T_setup_domain_go_on='Go on'
+    T_setup_domain_again='Type another name'
+    T_setup_domain_elsewhere='That name leads to another machine'
+    T_setup_domain_elsewhere_text='%s leads to %s, but this server is at %s. Nobody can connect with that name until its DNS record says %s. If a proxy such as Cloudflare'\''s is in between, turn it off for this name: the openfsd client uses UDP, which it does not pass on.'
+    T_setup_domain_use_anyway='Use this name'
+    T_setup_https_title='HTTPS for the website?'
+    T_setup_https_hint='People type their passwords on the website. HTTPS keeps them private.'
+    T_setup_https_yes='With HTTPS (recommended)'
+    T_setup_https_yes_hint='Ports 80 and 443 must be open to the internet. The website is at https://%s with a free certificate, through a small web server, Caddy, which is installed for it.'
+    T_setup_https_no='Without HTTPS'
+    T_setup_https_no_hint='The website is at http://%s:%s, and others on the way can read passwords typed there. You can add HTTPS later.'
+    T_setup_https_used='Another program uses port %s. HTTPS needs ports 80 and 443 for the web server Caddy.'
+    T_setup_https_used_process='The program %s (process %s) uses port %s. HTTPS needs ports 80 and 443 for the web server Caddy.'
+    T_setup_https_again='Check again'
+    T_setup_https_again_hint='Choose this when you have stopped that program or given it another port.'
+    T_setup_https_without='Go on without HTTPS'
+    T_setup_https_without_hint='The website is at http://%s:%s. If that program is a web server, it can pass the website on with its own HTTPS: see "Behind your own web server" in docs/install.md.'
+    T_setup_https_why_nowhere='%s has no address yet. It needs a DNS record of type A with the value %s'
+    T_setup_https_why_nowhere_unknown='%s has no address yet. It needs a DNS record of type A with this machine'\''s public address as the value'
+    T_setup_https_why_ports='the certificate has not come yet. Ports 80 and 443 of this machine must be open to the internet'
+    T_setup_https_why_ports_router='the certificate has not come yet. Ports 80 and 443 of this machine must be open to the internet, in the router or cloud firewall too'
+    T_setup_https_why_which='the certificate has not come yet. %s leads to %s: that must be this server, with ports 80 and 443 open to the internet'
+    T_setup_https_why_elsewhere='%s leads to %s, but this server is at %s. Its DNS record must say %s'
+    T_setup_https_none_yet='no HTTPS yet: %s'
+    T_setup_https_waiting='waiting for the certificate'
+    T_setup_port_used='Port %s is in use'
+    T_setup_port_used_website='Another program uses port %s, and the website needs a port of its own.'
+    T_setup_port_used_website_process='The program %s (process %s) uses port %s, and the website needs a port of its own.'
+    T_setup_port_used_client='Another program uses port %s, and the openfsd client needs a port of its own.'
+    T_setup_port_used_client_process='The program %s (process %s) uses port %s, and the openfsd client needs a port of its own.'
+    T_setup_port_use='Use port %s instead'
+    T_setup_port_use_website_hint='The website'\''s address then ends in :%s.'
+    T_setup_port_use_client_hint='The port is part of the join link, so nobody has to type it.'
+    T_setup_port_type='Type another port'
+    T_setup_port_again='Check again'
+    T_setup_port_again_hint='Choose this when you have stopped that program.'
+    T_setup_port_type_website='The port for the website'
+    T_setup_port_type_client='The port for the openfsd client'
+    T_setup_port_type_hint='A number from 1 to 65535, of a port that no other program on this machine uses.'
+    T_setup_port_website='The website'\''s port'
+    T_setup_port_website_hint='People open the website at http://%s:PORT. If you have no reason to change it, leave it at %s.'
+    T_setup_port_client_hint='The openfsd client connects to this UDP port. It is part of the join link: after a change, send everybody the new link. The usual port is 6810.'
+    T_setup_clients_title='How should clients connect?'
+    T_setup_clients_hint='The users of your old server connect without encryption.'
+    T_setup_clients_keep='Keep the old port open for now'
+    T_setup_clients_keep_hint='Port %s stays open: nobody is cut off today. It is officially unsupported and unencrypted, and may go away in any release. Move people to the openfsd client, then close it.'
+    T_setup_clients_encrypted='Encrypted only'
+    T_setup_clients_encrypted_hint='Your users cannot connect any more until each of them has changed to the openfsd client.'
+    T_setup_clients_port_title='The old port %s (officially unsupported)'
+    T_setup_clients_port_hint='Clients can connect there without encryption and without the openfsd client.'
+    T_setup_clients_close='Close it: encrypted only'
+    T_setup_clients_close_hint='Pilots and controllers can then connect only with the openfsd client.'
+    T_setup_clients_leave='Leave it open (officially unsupported)'
+    T_setup_clients_leave_hint='It is unencrypted: others on the way can read passwords. There is no help with it, and it may go away in any release.'
+    T_setup_admin_title='Administrator password'
+    T_setup_admin_hint_keep='With this password you sign in on the website. Your CID (your account number) is 1. Type 8 to 72 characters, or leave it empty to keep the first password. The setup shows that one at the end.'
+    T_setup_admin_hint_random='With this password you sign in on the website. Your CID (your account number) is 1. Type 8 to 72 characters, or leave it empty to get a random password. The setup shows that one at the end.'
+    T_setup_admin_again='Administrator password, again'
+    T_setup_admin_again_hint='Type it once more, in case there was a typing mistake.'
+    T_setup_admin_different='The two passwords were not the same. Type both again.'
+    T_setup_extras_title='Extras'
+    T_setup_extras_hint='The space bar turns an item on or off. You can change all of them later.'
+    T_setup_extras_backups='Automatic backups'
+    T_setup_extras_backups_hint='The database is copied %s. The newest %s copies are kept, in %s.'
+    T_setup_extras_every_hour='every hour'
+    T_setup_extras_every_hours_one='every %s hour'
+    T_setup_extras_every_hours_other='every %s hours'
+    T_setup_extras_every_minutes_one='every %s minute'
+    T_setup_extras_every_minutes_other='every %s minutes'
+    T_setup_extras_every_other='every %s'
+    T_setup_extras_updates='Automatic updates'
+    T_setup_extras_updates_hint='A new version is installed about a day after its release. If the server is not healthy with it, the version before comes back by itself.'
+    T_setup_extras_firewall='Open its ports in the firewall (%s)'
+    T_setup_extras_firewall_hint='Nobody can connect while this machine'\''s own firewall is closed. If a router or a cloud provider'\''s firewall is in front of this machine, open the ports there yourself.'
+    T_setup_extras_demo='Demo traffic'
+    T_setup_extras_demo_hint_one='%s simulated aircraft flies around Dublin Airport, so that you can see the server working. Everybody online sees it.'
+    T_setup_extras_demo_hint_other='%s simulated aircraft fly around Dublin Airport, so that you can see the server working. Everybody online sees them.'
+    T_setup_ready_title='Ready'
+    T_setup_ready_hint='Choose an answer to change it.'
+    T_setup_ready_now='This is how the server is set up now.'
+    T_setup_ready_install='Install and start'
+    T_setup_ready_install_hint='The server starts with these answers. If something fails, everything is put back as it was.'
+    T_setup_ready_apply='Apply'
+    T_setup_ready_apply_hint='Only what you changed is applied. If the server has to restart, the people on it are connected again within seconds. HTTPS, the firewall and the service are checked again.'
+    T_setup_ready_move='Move over now'
+    T_setup_ready_move_hint='The new server takes the old one'\''s place.'
+    T_setup_ready_move_hint_active='The old server is stopped for less than a minute, not deleted, and started again if anything fails.'
+    T_setup_ready_row_name='Name'
+    T_setup_ready_row_address='Address'
+    T_setup_ready_address_router='Forward its ports to this machine (%s) in your router, or open them at your cloud provider.'
+    T_setup_ready_row_website='Website'
+    T_setup_ready_website_no_certificate='%s (no certificate yet)'
+    T_setup_ready_website_local='Only this machine reaches it. A web server of your own passes it on.'
+    T_setup_ready_website_http='Without HTTPS. With a domain name it can have HTTPS.'
+    T_setup_ready_row_client_port='Client port'
+    T_setup_ready_client_port_hint='Part of the join link.'
+    T_setup_ready_row_old_port='Old port'
+    T_setup_ready_old_port_open='%s stays open (officially unsupported)'
+    T_setup_ready_old_port_closed='closed: encrypted only'
+    T_setup_ready_row_accounts='Accounts'
+    T_setup_ready_accounts_all_one='the %s account of the old server'
+    T_setup_ready_accounts_all_other='all %s accounts of the old server'
+    T_setup_ready_accounts_from='From %s.'
+    T_setup_ready_row_administrator='Administrator'
+    T_setup_ready_admin_chosen='CID 1, the password you chose'
+    T_setup_ready_admin_first='CID 1, with its first password'
+    T_setup_ready_admin_random='CID 1, password shown at the end'
+    T_setup_ready_row_backups='Backups'
+    T_setup_ready_backups_off='off'
+    T_setup_ready_row_updates='Updates'
+    T_setup_ready_updates_on='automatic'
+    T_setup_ready_updates_off='by hand'
+    T_setup_ready_row_firewall='Firewall'
+    T_setup_ready_firewall_on='opens its ports in %s'
+    T_setup_ready_firewall_off='does not open ports in %s'
+    T_setup_ready_row_demo='Demo traffic'
+    T_setup_ready_demo_on_one='%s aircraft'
+    T_setup_ready_demo_on_other='%s aircraft'
+    T_setup_ready_demo_off='off'
+    T_setup_ready_bring='Bring over the accounts of an older server'
+    T_setup_ready_bring_hint='From %s. They replace the accounts this server has now, which are kept in a file.'
+    T_setup_ready_quit='Quit'
+    T_setup_ready_quit_hint_set='Nothing is changed.'
+    T_setup_ready_quit_hint_new='The server stays installed, but does not run.'
+    T_setup_sign_in_title='Sign in to change the name or address'
+    T_setup_sign_in_hint='The server keeps them in its database, and only an administrator can change them there.'
+    T_setup_sign_in_to_change='To change: %s.'
+    T_setup_sign_in_change_name='name %s'
+    T_setup_sign_in_change_address='address %s'
+    T_setup_sign_in_change_location='location %s'
+    T_setup_sign_in_yes='Sign in'
+    T_setup_sign_in_no='Go on without signing in'
+    T_setup_sign_in_no_hint='Everything else is applied. You can change these later on the website, under Settings.'
+    T_setup_sign_in_cid='The administrator'\''s CID'
+    T_setup_sign_in_cid_hint='Your CID is your account number.'
+    T_setup_sign_in_password='Password of CID %s'
+    T_setup_sign_in_password_hint='The one you use on the website.'
+    T_setup_step_title='Setting up'
+    T_setup_step_hint='openfsd %s on %s'
+    T_setup_step_try_move='Try the move with a copy of the old server'\''s data'
+    T_setup_step_ports_free='Check that the ports are free'
+    T_setup_step_stop_old='Stop the old server (it is not deleted)'
+    T_setup_step_bring_over='Bring over its accounts and settings'
+    T_setup_step_new_in_place='Put the new server in its place'
+    T_setup_step_https='Set up HTTPS for %s'
+    T_setup_step_settings='Save the settings'
+    T_setup_step_firewall='Open the firewall'
+    T_setup_step_start='Start openfsd'
+    T_setup_step_answers='Check that it answers'
+    T_setup_step_retire_old='Keep the old server from starting again'
+    T_setup_step_name_address='Save the name and address'
+    T_setup_step_name_admin='Save the name and the administrator'\''s password'
+    T_setup_step_finish='Finish'
+    T_setup_said_old_unreadable='the old server'\''s data cannot be brought over; nothing was changed'
+    T_setup_said_old_no_answer='the new server does not answer on %s'
+    T_setup_said_port_6809_used='port 6809 (officially unsupported) is used by %s, so openfsd leaves it closed'
+    T_setup_said_no_restart='no setting changed that needs a restart'
+    T_setup_said_nothing_there='nothing had to be changed there'
+    T_setup_said_not_changed='not changed, because that takes an administrator'\''s sign-in: %s'
+    T_setup_said_not_changed_name='the name (%s)'
+    T_setup_said_not_changed_address='the address in the server list (%s)'
+    T_setup_said_not_changed_url='the website'\''s address'
+    T_setup_said_not_changed_location='the location (%s)'
+    T_setup_said_not_changed_password='the administrator'\''s password'
+    T_setup_said_name_refused='the server refused the name or the address: %s'
+    T_setup_said_password_refused='the server refused the password: %s'
+    T_setup_failed_starting='Starting'
+    T_setup_failed_busy_updating='openfsd is being updated right now. Try again in a few minutes.'
+    T_setup_failed_no_room='could not write to %s (is the disk full?)'
+    T_setup_failed_stopped='Stopped.'
+    T_setup_failed_stopped_nothing='Stopped. Nothing was changed.'
+    T_setup_failed_stopped_updated='Stopped after the update from openfsd %s to %s. How the server is: sudo openfsdctl status'
+    T_setup_failed_was_stopped='The setup was stopped.'
+    T_setup_failed_step='%s failed.'
+    T_setup_failed_step_reason='%s failed: %s.'
+    T_setup_failed_putting_back='Putting everything back as it was'
+    T_setup_failed_not_restarted='openfsd was not restarted: %s'
+    T_setup_failed_settings_back='The settings are as they were.'
+    T_setup_failed_settings_back_late='The server takes them at its next restart. Restart it when all core servers run: sudo openfsdctl restart.'
+    T_setup_failed_runs_as_before='The server runs as before, with the settings it had.'
+    T_setup_failed_settings_back_broken='The settings are as they were, but the server does not run: %s.'
+    T_setup_failed_not_running='Everything is as it was before the setup; the server does not run yet.'
+    T_setup_failed_title='The setup was not finished'
+    T_setup_failed_change='Change an answer'
+    T_setup_failed_change_hint='Your other answers are kept.'
+    T_setup_failed_again='Try again'
+    T_setup_failed_again_hint='With the same answers, when you have fixed the cause.'
+    T_setup_failed_log='Show the log'
+    T_setup_failed_log_hint='What each step said.'
+    T_setup_failed_quit='Quit'
+    T_setup_failed_quit_hint='To try again later: sudo openfsdctl setup'
+    T_setup_failed_line='%s The setup was not finished. %s'
+    T_setup_failed_details='Details: %s'
+    T_setup_failed_again_command='To try again: %s'
+    T_setup_failed_again_options='To try again, run the same command. To use another port, add --web-port N for the website or --client-port N for the openfsd client.'
+    T_setup_failed_nothing_changed='Nothing was changed.'
+    T_setup_failed_not_set_up='openfsd is installed, but not set up yet: sudo openfsdctl setup'
+    T_setup_failed_is_edge='This machine is an edge server of the network %s: people connect to it.'
+    T_setup_failed_is_relay='This machine is a relay of the network %s: it passes data on between regions.'
+    T_setup_failed_is_witness='This machine is a witness of the network %s: it only votes on which core server leads.'
+    T_setup_failed_is_member_hint='The setup is for a server that keeps accounts. To change this machine, choose Network or Server settings in the console: sudo openfsdctl'
+    T_setup_done_runs='%s %sYour server is running.%s'
+    T_setup_done_no_https='%sNo HTTPS yet%s: %s.'
+    T_setup_done_no_https_again='Until then the website is without HTTPS. To try again, run %s and choose Apply.'
+    T_setup_done_no_https_later='Until then the website is without HTTPS. When that is done, HTTPS starts by itself. Then run %s and choose Apply, which closes the website without HTTPS.'
+    T_setup_done_not_changed='%sNot changed%s, because only an administrator can change it: %s. Change it on the website, or with %s.'
+    T_setup_done_website='Website: %s (sign in as before)'
+    T_setup_done_new_link='The address has changed. Send your users this new join link:'
+    T_setup_done_link='The join link for your users:'
+    T_setup_done_next='Next:'
+    T_setup_done_sign_in='Sign in on the website: %s'
+    T_setup_done_moved_one='as before: the %s account was brought over with its password'
+    T_setup_done_moved_other='as before: all %s accounts were brought over with their passwords'
+    T_setup_done_moved_mysql_one='with the FSD password, the one people use in their client.
+The %s account was brought over with it. The separate website
+password of version 0.1 no longer works'
+    T_setup_done_moved_mysql_other='with the FSD password, the one people use in their client.
+All %s accounts were brought over with it. The separate website
+password of version 0.1 no longer works'
+    T_setup_done_password_chosen='CID 1, with the password you chose'
+    T_setup_done_password='CID 1, password %s'
+    T_setup_done_password_note='Write it down now, because it is not shown again. You can change it on the website, under Account.'
+    T_setup_done_accounts='Create an account for each of your users: on the website, or with %s, under Users.'
+    T_setup_done_send_link='Send your users the openfsd client, %s, and this join link. They open the link, or paste it into the client:'
+    T_setup_done_no_link='(the server has not made its join link yet. To see it later: sudo openfsdctl link)'
+    T_setup_done_no_dns='%s %s has no address yet. The link works as soon as the name has a DNS record of type A with the value %s.'
+    T_setup_done_no_dns_unknown='%s %s has no address yet. The link works as soon as the name has a DNS record of type A with this machine'\''s public address as the value.'
+    T_setup_done_private='%s %s is a private address: only people in the same network can use this link. For people on the internet, run %s and choose a domain name or your public address.'
+    T_setup_done_router='%s This machine is behind the address %s, as %s. People on the internet can use the link only when these ports are forwarded to %s in your router, or opened in your cloud provider'\''s firewall:'
+    T_setup_done_ports='Ports to open, if a router or a cloud provider'\''s firewall is in front of this machine: %s'
+    T_setup_done_port_clients='%s %s (clients)'
+    T_setup_done_port_certificate='%s %s (certificate)'
+    T_setup_done_port_website='%s %s (website)'
+    T_setup_done_port_old='%s %s (old port, officially unsupported)'
+    T_setup_done_old_port_stays='Port %s stays open, so nobody is cut off today. Connecting there is %sofficially unsupported%s: it is unencrypted, there is no help with it, and it may go away in any release. When your users have changed to the openfsd client, close it:'
+    T_setup_done_old_port_open='Port %s is open. Connecting there is %sofficially unsupported%s: it is unencrypted, there is no help with it, and it may go away in any release. When your users have changed to the openfsd client, close it:'
+    T_setup_done_old_server='The old server is stopped, and its data is as it was. To go back to it:'
+    T_setup_done_tell='%sTell your users%s that their separate website password no longer works. For example:'
+    T_setup_done_tell_message='Our server was updated. On its website, sign in with your CID and the password you use in your pilot or controller client. The separate website password no longer works. Nothing else changes for you.'
+    T_setup_done_manage='To manage the server, or to see the link again: %s'
+    T_screen_cancel='Cancel'
+    T_screen_back='Back'
+    T_screen_done='Done.'
+    T_screen_failed='It gave no reason.'
+    T_screen_failed_title='%s: this did not work'
+    T_screen_now='Now: %s'
+    T_screen_show_log='Show what it did, line by line'
+    T_screen_log_title='What it did'
+    T_screen_log_all='Every line is in %s'
+    T_screen_not_changed='Not changed'
+    T_screen_not_saved='Not saved'
+    T_screen_give_up='give up'
+    T_screen_seconds='%s s'
+    T_screen_mb='%s MB'
+    T_screen_gb='%s.%s GB'
+    T_screen_hidden='(hidden)'
+    T_screen_need_server='This screen works only while the server runs.'
+    T_screen_at_core_edge='This is an edge server (people connect to it). The core server keeps the accounts, the name and welcome message, and the backups of the network. Open the console there: sudo openfsdctl'
+    T_screen_at_core_relay='This is a relay (passes data on between regions). The core server keeps the accounts, the name and welcome message, and the backups of the network. Open the console there: sudo openfsdctl'
+    T_state_word_running='running'
+    T_state_word_attention='needs attention'
+    T_state_word_stopped='stopped'
+    T_state_word_no_start='does not start'
+    T_state_word_starting='starting'
+    T_state_word_not_installed='not installed'
+    T_state_running='Running.'
+    T_state_running_since='Running since %s.'
+    T_state_disk='Running, but the disk is nearly full: %s.'
+    T_state_disk_since='Running since %s, but the disk is nearly full: %s.'
+    T_state_overloaded='Running, but overloaded: %s. People might see delays.'
+    T_state_overloaded_since='Running since %s, but overloaded: %s. People might see delays.'
+    T_state_database='Running, but its database is slow or does not answer (%s).'
+    T_state_database_since='Running since %s, but its database is slow or does not answer (%s).'
+    T_state_problem='Running, with a problem: %s.'
+    T_state_problem_since='Running since %s, with a problem: %s.'
+    T_state_stopped='Stopped. Nobody can connect, and the website is off.'
+    T_state_stopped_since='Stopped since %s. Nobody can connect, and the website is off.'
+    T_state_no_start='The server does not start: %s. Nobody can connect.'
+    T_state_starting='Starting'
+    T_state_not_installed='Not installed.'
+    T_power_start='Start the server'
+    T_power_started='The server runs. People can connect.'
+    T_power_restart_anyway='Restart the server now?'
+    T_power_restart_not_now='It is better to wait: %s.'
+    T_power_restart_button='Restart'
+    T_power_leave_running='Cancel'
+    T_power_restart_title='Restart the server?'
+    T_power_restart_text='Everybody is disconnected for a few seconds.'
+    T_power_restart='Restart the server'
+    T_power_restarted='The server runs again.'
+    T_power_online_none='Nobody is online.'
+    T_power_online_one='1 person is online.'
+    T_power_online_other='%s people are online.'
+    T_power_back_alone='With the openfsd client they are connected again within seconds.'
+    T_power_online_old_one='%s person uses plaintext FSD (officially unsupported) and has to connect again by hand.'
+    T_power_online_old_other='%s people use plaintext FSD (officially unsupported) and have to connect again by hand.'
+    T_power_stop_online_one='%s person is online and will be disconnected.'
+    T_power_stop_online_other='%s people are online and will be disconnected.'
+    T_power_stop_title='Stop the server?'
+    T_power_stop_text='Nobody can connect until you start it again, and the website is off. The server also starts by itself when this machine restarts.'
+    T_power_stop_button='Stop'
+    T_power_stop='Stop the server'
+    T_power_stopped='The server is stopped. To start it again, open Home or type: sudo openfsdctl start'
+    T_signin_title='Sign in'
+    T_signin_cid='Your CID'
+    T_signin_about='Sign in with the CID (account number) of a supervisor or an administrator. The first administrator has CID 1. Its password was shown when openfsd was installed.'
+    T_signin_password='Password for CID %s'
+    T_signin_no_password='Enter the password, or press esc to go back.'
+    T_signin_busy='Signing in'
+    T_signin_low_rating='CID %s has the rating %s. This needs a supervisor or an administrator.'
+    T_signin_bad_cid='A CID is a number. The first administrator has CID 1.'
+    T_signin_admin_only='Only an administrator can change this. You are signed in as %s (CID %s, %s).'
+    T_signin_other='Sign in as somebody else'
+    T_signin_out='Sign out'
+    T_signin_out_help='The console asks you to sign in again when it needs an account.'
+    T_clients_title='Who is online'
+    T_clients_busy='Asking who is online'
+    T_clients_no_answer='The server does not answer.'
+    T_clients_before='These people were online before.'
+    T_clients_message_all='Send a message to everybody'
+    T_clients_col_callsign='CALLSIGN'
+    T_clients_col_name='NAME'
+    T_clients_pilot='pilot'
+    T_clients_controller='controller'
+    T_clients_left='%s has left.'
+    T_clients_none='Nobody is online.'
+    T_clients_online='%s online: %s, %s. Choose a person to send them a message or to disconnect them.'
+    T_clients_pilots_one='%s pilot'
+    T_clients_pilots_other='%s pilots'
+    T_clients_controllers_one='%s controller'
+    T_clients_controllers_other='%s controllers'
+    T_clients_message_all_text='Everybody who is online gets this as a message from the server.'
+    T_clients_message_empty='Enter a message.'
+    T_clients_message_long='A message can have at most 1000 characters.'
+    T_clients_sent_all='Message sent to everybody.'
+    T_clients_not_sent='Message not sent'
+    T_clients_message='Send a message'
+    T_clients_message_text='%s gets this as a message from the server.'
+    T_clients_sent='Message sent to %s.'
+    T_clients_kick='Disconnect'
+    T_clients_kick_help='They can connect again at once. To keep somebody out, suspend the account.'
+    T_clients_kick_text='%s (CID %s) will be disconnected and sees this reason. You can change it.'
+    T_clients_kick_reason='Disconnected by a supervisor'
+    T_clients_kicked='%s is disconnected.'
+    T_clients_not_kicked='Not disconnected'
+    T_clients_suspend='Suspend the account'
+    T_clients_suspend_help='CID %s is disconnected and cannot sign in until you lift the suspension. The rating is remembered.'
+    T_clients_account='Open the account'
+    T_clients_account_help='Name, rating, password.'
+    T_clients_who='%s, CID %s, %s, %s.'
+    T_clients_who_client='%s, CID %s, %s, %s, with %s.'
+    T_clients_who_demo='%s, CID %s, %s, %s. Simulated by the server'\''s demo traffic.'
+    T_ratings_inactive='Inactive'
+    T_ratings_suspended='Suspended'
+    T_ratings_observer='Observer'
+    T_ratings_student1='Student 1'
+    T_ratings_student2='Student 2'
+    T_ratings_student3='Student 3'
+    T_ratings_controller1='Controller 1'
+    T_ratings_controller2='Controller 2'
+    T_ratings_controller3='Controller 3'
+    T_ratings_instructor1='Instructor 1'
+    T_ratings_instructor2='Instructor 2'
+    T_ratings_instructor3='Instructor 3'
+    T_ratings_supervisor='Supervisor'
+    T_ratings_administrator='Administrator'
+    T_ratings_about='What this person may do.'
+    T_ratings_inactive_help='Cannot sign in. For an account that is not used any more.'
+    T_ratings_suspended_help='Cannot sign in.'
+    T_ratings_observer_help='The usual rating for pilots, and for controllers who only watch.'
+    T_ratings_supervisor_help='May also send messages, disconnect people, and manage accounts with a lower rating.'
+    T_ratings_administrator_help='May do everything. This includes the server'\''s name and the settings on the website.'
+    T_users_title='Users'
+    T_users_busy='Loading the accounts'
+    T_users_find='Find somebody'
+    T_users_find_help='By CID, or part of a name or email address.'
+    T_users_find_text='A CID, or part of a name or email address.'
+    T_users_show_all='Show all accounts'
+    T_users_create='Create an account'
+    T_users_previous='Previous 50'
+    T_users_next='Next 50'
+    T_users_col_name='NAME'
+    T_users_col_rating='RATING'
+    T_users_col_email='EMAIL'
+    T_users_no_name='(no name)'
+    T_users_no_match='No account matches "%s".'
+    T_users_one='1 account.'
+    T_users_one_query='1 account matches "%s".'
+    T_users_count_one='%s account.'
+    T_users_count_other='%s accounts.'
+    T_users_count_query_one='%s account matches "%s".'
+    T_users_count_query_other='%s accounts match "%s".'
+    T_users_count_page_one='%s account. This page: %s to %s.'
+    T_users_count_page_other='%s accounts. This page: %s to %s.'
+    T_users_count_query_page_one='%s account matches "%s". This page: %s to %s.'
+    T_users_count_query_page_other='%s accounts match "%s". This page: %s to %s.'
+    T_users_login='The password is not shown again. Send this to %s:'
+    T_users_login_cid='CID: %s'
+    T_users_login_password='Password: %s'
+    T_users_login_website='Website: %s'
+    T_users_login_join='Join link: %s'
+    T_users_first_name='First name'
+    T_users_last_name='Last name'
+    T_users_email='Email'
+    T_users_rating='Rating'
+    T_users_password='Password'
+    T_users_pilot_rating='Pilot rating'
+    T_users_nothing='none'
+    T_users_email_help='Only supervisors and administrators see it.'
+    T_users_password_chosen='chosen'
+    T_users_password_random='a random one'
+    T_users_create_button='Create the account'
+    T_users_create_text='The server chooses the CID, the account number that they sign in with.'
+    T_users_create_leave='Leave without creating the account?'
+    T_users_create_leave_text='What you typed is not saved.'
+    T_users_create_leave_yes='Leave'
+    T_users_create_leave_no='Continue editing'
+    T_users_email_text='You can leave it empty. It helps you to find somebody.'
+    T_users_password_text='8 to 72 characters. Leave it empty for a random one.'
+    T_users_first_name_missing='Enter a first name.'
+    T_users_created='Account created'
+    T_users_created_note='%s has CID %s.'
+    T_users_too_long='That is too long. At most %s characters are possible, and a letter such as ü or Я counts as 2.'
+    T_users_name_missing='Enter a name.'
+    T_users_email_wrong='Enter an address such as name@example.org, or leave it empty.'
+    T_users_pilot_wrong='A pilot rating is a whole number from 0 to 255.'
+    T_users_own_title='This is your own account'
+    T_users_own_admin='You are signed in as %s, so this account keeps its rating and cannot be suspended or deleted. That way there is always an administrator.'
+    T_users_own_admin_help='To change it, sign in as another administrator. If there is none yet, give somebody you trust the rating %s first.'
+    T_users_own='You are signed in as %s, so this account keeps its rating and cannot be suspended or deleted here. An administrator can do that.'
+    T_users_rating_kept='The rating before was %s. It is remembered here.'
+    T_users_rating_lost='Write down the rating from before: %s. It could not be saved.'
+    T_users_not_suspended='Not suspended'
+    T_users_locked_already='There is nothing to suspend: this account has the rating %s and cannot sign in.'
+    T_users_suspend_title='Suspend %s (CID %s)?'
+    T_users_suspend_text='They are disconnected and cannot sign in until you lift the suspension. Their rating (%s) is remembered, and offered when you lift it. Nothing else changes.'
+    T_users_suspend='Suspend'
+    T_users_suspended='%s is suspended.'
+    T_users_suspended_help='To lift the suspension: Users, CID %s.'
+    T_users_no_account='There is no account with the CID %s.'
+    T_users_locked='(cannot sign in)'
+    T_users_locked_was='(cannot sign in, was %s)'
+    T_users_password_new='Set a new password'
+    T_users_password_new_help='For somebody who forgot theirs. They are signed out everywhere and disconnected.'
+    T_users_lift='Lift the suspension'
+    T_users_lift_inactive='Let them sign in again'
+    T_users_lift_help='They can sign in again, with the rating you choose.'
+    T_users_suspend_help='They are disconnected and cannot sign in until you lift the suspension. The rating is remembered.'
+    T_users_delete='Delete the account'
+    T_users_yours='CID %s, the account you are signed in with.'
+    T_users_dates='Created %s, last changed %s.'
+    T_users_above='Only an administrator can change this account: its rating is not below yours.'
+    T_users_first_name_now='The first name is now %s.'
+    T_users_last_name_now='The last name is now %s.'
+    T_users_last_name_gone='The last name is now empty.'
+    T_users_email_now='The email address is now %s.'
+    T_users_email_gone='The email address is now empty.'
+    T_users_pilot_text='A number from 0 to 255 that other programs can show. It gives no rights here.'
+    T_users_pilot_now='The pilot rating is now %s.'
+    T_users_rating_until='Until %s: %s.'
+    T_users_rating_unknown='This server does not know which rating they had before.'
+    T_users_lower_title='Change the rating of %s to %s?'
+    T_users_lower_text='They have a higher rating now: %s. They are signed out and disconnected.'
+    T_users_lower_button='Change to %s'
+    T_users_rating_now='%s is now %s.'
+    T_users_password_title='New password'
+    T_users_password_yours='Your password was changed.'
+    T_users_password_for='New password for %s'
+    T_users_delete_title='Delete %s (CID %s)?'
+    T_users_delete_text='The account and its flight plans are deleted, and the person is disconnected. This cannot be undone: only an earlier backup still has the account. To keep somebody out for a while, suspend the account instead.'
+    T_users_delete_button='Delete'
+    T_users_delete_keep='Cancel'
+    T_users_deleted='%s (CID %s) was deleted.'
+    T_users_not_deleted='Not deleted'
+    T_site_title='Name and welcome message'
+    T_site_name='Name'
+    T_site_welcome='Welcome message'
+    T_site_location='Location'
+    T_site_url='Website address'
+    T_site_host='Host in the server list'
+    T_site_name_missing='Enter a name for the server.'
+    T_site_host_wrong='Enter only the host, such as fsd.example.org, without http:// and without spaces.'
+    T_site_url_wrong='Enter an address such as https://fsd.example.org, or leave it empty.'
+    T_site_colon='A ":" is not possible here, because the server uses it to separate fields.'
+    T_site_too_long='That is too long. At most %s characters are possible, and a letter such as ü or Я counts as 2.'
+    T_site_more='(%s more)'
+    T_site_more_lines_one='(%s more line)'
+    T_site_more_lines_other='(%s more lines)'
+    T_site_empty='empty'
+    T_site_name_about='People see it on the website and in their client.'
+    T_site_welcome_about='Everybody who connects gets it, one message for each line.'
+    T_site_location_about='Where the server is, for lists of servers: a town or a country.'
+    T_site_url_help='The address of the website, such as https://fsd.example.org. Empty: the address that each visitor used.'
+    T_site_host_about='For programs that read lists of servers. It is not the address in the join link; that one is in Server settings, Network.'
+    T_site_history='What was changed, and undo'
+    T_site_history_about='The changes made with openfsdctl.'
+    T_site_about='A change works at once, without a restart. All servers of a network share it.'
+    T_site_now='%s is now %s.'
+    T_site_now_empty='%s is now empty.'
+    T_site_name_help='The name of your server, as people see it on the website and in their client.'
+    T_site_location_help='A town or a country, for lists of servers.'
+    T_site_host_help='The host for lists of servers, such as fsd.example.org.'
+    T_site_line_long='A line can have at most 500 characters, and a letter such as ü or Я counts as 2. Make 2 lines of it.'
+    T_site_line_add='Add a line'
+    T_site_save='Save'
+    T_site_welcome_text='Everybody who connects gets these lines, from top to bottom.'
+    T_site_welcome_none='There is no welcome message. Add a line to have one.'
+    T_site_unsaved='The changes are not saved yet.'
+    T_site_drop='Leave without saving'
+    T_site_go_on='Continue editing'
+    T_site_unsaved_text='The changes are not saved yet.'
+    T_site_line_new='New line'
+    T_site_line_edit='Change it'
+    T_site_line_above='Add a line above it'
+    T_site_line_remove='Remove it'
+    T_site_line='Line %s'
+    T_site_line_above_text='The new line goes above: %s'
+    T_site_welcome_long='The welcome message is too long. At most 2000 characters are possible, now it has %s (a letter such as ü or Я counts as 2). Remove or shorten a line.'
+    T_site_welcome_saved_one='The welcome message is saved (%s line).'
+    T_site_welcome_saved_other='The welcome message is saved (%s lines).'
+    T_site_changes='What was changed'
+    T_site_change='%s: from %s to %s'
+    T_site_changes_text='Choose a change to put back what was there before it.'
+    T_site_restore_title='Put this back?'
+    T_site_restore_button='Put it back'
+    T_site_restored='%s is as it was before %s.'
+    T_settings_title='Server settings'
+    T_settings_group_network='Network'
+    T_settings_group_network_help='Addresses and ports, peer to peer, weather, demo traffic.'
+    T_settings_group_voice='Voice'
+    T_settings_group_voice_help='Talking over the radios, and the hills that block them.'
+    T_settings_group_limits='Limits'
+    T_settings_group_limits_help='How many people can be online, and how many sign-ins and connections are accepted.'
+    T_settings_group_backups='Backups'
+    T_settings_group_backups_help='Where to, how often, and how many are kept.'
+    T_settings_group_health='Health'
+    T_settings_group_health_help='When the server counts as overloaded, and what it does then.'
+    T_settings_group_performance='Performance'
+    T_settings_group_performance_help='How positions are written to clients on plaintext FSD (officially unsupported).'
+    T_settings_group_storage='Storage'
+    T_settings_group_storage_help='The database, the server'\''s key, the log file.'
+    T_settings_group_cluster='Core servers'
+    T_settings_group_cluster_help='For a network with several core servers.'
+    T_settings_group_other='Roles and groups'
+    T_settings_group_other_help='The Network screens and the setup change these. Here you can only look at them.'
+    T_settings_changed_one='%s changed'
+    T_settings_changed_other='%s changed'
+    T_settings_history='What was changed, and undo'
+    T_settings_history_help='Every change of these settings. You can undo them there.'
+    T_settings_about='A change restarts the server; people with the openfsd client are connected again within seconds. If the server does not start with it, the old value is put back by itself.'
+    T_settings_not_here='The Network screens and the setup change this setting, because it has to fit the other servers of the network. To change it here alone: sudo openfsdctl set %s=VALUE'
+    T_settings_on='on'
+    T_settings_off='off'
+    T_settings_not_set='not set'
+    T_settings_default='%s (default)'
+    T_settings_default_mark='default'
+    T_settings_default_is='Default: %s. Leave it empty for the default.'
+    T_settings_default_none='Default: not set. Leave it empty for the default.'
+    T_settings_expected='This setting takes %s.'
+    T_settings_enter='Enter saves it and restarts the server.'
+    T_settings_enter_online_one='Enter saves it and restarts the server. %s person is online; with the openfsd client they are connected again within seconds.'
+    T_settings_enter_online_other='Enter saves it and restarts the server. %s people are online; with the openfsd client they are connected again within seconds.'
+    T_settings_now='%s is now %s.'
+    T_settings_now_secret='%s: the new value is saved.'
+    T_settings_now_port='If this machine has a firewall, open the port there with: sudo openfsdctl firewall. You might have to open it in your router or at your hosting provider too.'
+    T_settings_now_address='The join link has changed with it: give people the new one.'
+    T_settings_change='Change: %s'
+    T_changes_title='What was changed'
+    T_changes_hidden='%s: another value, %s'
+    T_changes_change='%s: from %s to %s'
+    T_changes_more_one='%s, and %s more'
+    T_changes_more_other='%s, and %s more'
+    T_changes_busy='Looking through the changes'
+    T_changes_none='Nothing has been changed yet.'
+    T_changes_about='Newest first. Choose a change to see all of it, or to undo it.'
+    T_changes_managed='This, or a change after it, was made for the network (roles, core servers). Such changes are undone in Network, not here.'
+    T_changes_undo='Undo this change'
+    T_changes_undo_help='Only what is shown here; what was changed after it stays.'
+    T_changes_undo_again='The setting was changed again after this. That change is undone too.'
+    T_changes_restore='Put everything back as it was before %s'
+    T_changes_restore_help_one='This change and the %s after it are undone.'
+    T_changes_restore_help_other='This change and the %s after it are undone.'
+    T_changes_undoing='Undo the change'
+    T_changes_undone='Undone. The server runs with the setting it had before.'
+    T_changes_restoring='Put the settings back'
+    T_changes_restored='The settings are as they were before %s. What was there until now is in this list too.'
+    T_backups_title='Backups'
+    T_backups_none='There is no backup yet'
+    T_backups_old='The newest backup is %s old'
+    T_backups_postgres='This server'\''s database is PostgreSQL: back it up with its own tools (pg_dump).'
+    T_backups_make='Back up now'
+    T_backups_plan='How often, and how many are kept'
+    T_backups_plan_help='A change restarts the server.'
+    T_backups_plan_none='only by hand'
+    T_backups_plan_now='every %s, %s kept'
+    T_backups_col_made='MADE'
+    T_backups_col_kind='KIND'
+    T_backups_col_size='SIZE'
+    T_backups_about='Copies of the accounts, passwords, flight plans, the server'\''s name and welcome message. %s are free on the disk. Keep a copy on another computer too.'
+    T_backups_made='Saved as %s (%s). It is on this machine; choose it to copy it to your computer.'
+    T_backups_restore='Restore this backup'
+    T_backups_restore_help='It asks first.'
+    T_backups_computer='Copy it to your computer'
+    T_backups_computer_help='Shows the command for it.'
+    T_backups_folder='Copy it to a folder on this machine'
+    T_backups_folder_help='A USB disk, or a network drive.'
+    T_backups_delete='Delete it'
+    T_backups_from='From %s (%s ago), %s, %s.'
+    T_backups_group='This server is one of several core servers. To restore a backup, all of them are set up again from it: docs/runbook.md'
+    T_backups_restore_title='Restore the backup of %s?'
+    T_backups_restore_text='Everything that changed since then is lost: accounts that were created, new passwords and ratings, flight plans, the server'\''s name and welcome message.'
+    T_backups_restore_online_one='%s person is online and will be disconnected.'
+    T_backups_restore_online_other='%s people are online and will be disconnected.'
+    T_backups_restore_safe='The data as it is now is backed up first. If the server does not run with the restored data, the data from before is put back by itself.'
+    T_backups_restoring='Restore the backup of %s'
+    T_backups_restored='The server runs with the data of %s. The data from before is in Backups, as "before a restore".'
+    T_backups_folder_text='The folder that the copy goes to. It must be there already.'
+    T_backups_not_copied='Not copied'
+    T_backups_replace_title='Replace the file?'
+    T_backups_replace_text='There is already a file %s'
+    T_backups_replace_button='Replace'
+    T_backups_copying='Copy the backup'
+    T_backups_copied='Copied to %s'
+    T_backups_delete_title='Delete the backup of %s?'
+    T_backups_delete_text='%s, %s. This cannot be undone.'
+    T_backups_delete_button='Delete'
+    T_backups_delete_keep='Cancel'
+    T_backups_deleted='The backup of %s is deleted.'
+    T_backups_not_deleted='Not deleted'
+    T_backups_not_deleted_text='The file could not be removed: %s'
+    T_backups_no_folder='There is no folder %s.'
+    T_backups_folder_wrong='Enter the whole path of a folder, such as /mnt/usb.'
+    T_backups_home_text='Only root can read the backups. This makes a copy in %s that only %s can read, and you fetch it from there.'
+    T_backups_home_button='Make the copy'
+    T_backups_home_failed='%s could not be written to.'
+    T_backups_no_room='There is no room for a copy in %s.'
+    T_backups_scp='Run this on your computer, in a terminal (Windows, macOS and Linux have scp):'
+    T_backups_scp_safe='The file holds the email address and the password (scrambled) of everybody. Keep it where nobody else can read it.'
+    T_backups_scp_delete='Then delete the copy here: %s'
+    T_backups_scp_key='To move to a new machine you also need the server'\''s key, or the join link changes: %s'
+    T_logs_title='Logs'
+    T_logs_title_errors='warnings and errors'
+    T_logs_everything='everything'
+    T_logs_errors='errors only'
+    T_logs_busy='Reading the logs'
+    T_logs_no_errors='No warnings and no errors.'
+    T_logs_nothing='There are no lines yet.'
+    T_logs_last='What it said last:'
+    T_logs_newest='The newest lines. All of them: %s'
+    T_join_old_port='Port %s is open for plaintext FSD (unencrypted, officially unsupported). It might be removed in any release. To close it: %s'
+    T_join_old_port_used='Port %s is open for plaintext FSD (unencrypted, officially unsupported), and %s connected over it now. It might be removed in any release. To close it: %s'
+    T_join_title='Join link'
+    T_join_busy='Looking up the link'
+    T_join_none='There is no join link, because the client port is off (Server settings, Network).'
+    T_join_about='Pilots and controllers paste it into the openfsd client. Everybody also needs an account (Users).'
+    T_join_about_web='Pilots and controllers paste it into the openfsd client. Or they open the website and click "Join this network". Everybody also needs an account (Users).'
+    T_join_website='Website'
+    T_join_website_local='Only this machine can open it (Server settings, Network, Website address and port).'
+    T_join_ports='%sPorts that have to be open%s, in this machine'\''s firewall and in your router or at your hosting provider:'
+    T_join_port_client='the openfsd client'
+    T_join_port_old='plaintext FSD (unencrypted, officially unsupported)'
+    T_join_port_website='the website'
+    T_join_old_port_move='Port %s, for plaintext FSD, is officially unsupported and might be removed in any release. Move people to the openfsd client, then close the port. Home shows how many people still use it.'
+    T_servers_title='Network'
+    T_servers_col_server='SERVER'
+    T_servers_col_role='ROLE'
+    T_servers_col_clients='CLIENTS'
+    T_servers_col_status='STATUS'
+    T_servers_off_fix='Enter shows what to do.'
+    T_servers_off='Enter: ask it again, change its address, or remove it.'
+    T_servers_where='%s. %s'
+    T_servers_where_region='%s, region %s. %s'
+    T_servers_behind='openfsd %s, others run %s.'
+    T_servers_servers_one='%s server'
+    T_servers_servers_other='%s servers'
+    T_servers_clients_one='%s client online'
+    T_servers_clients_other='%s clients online'
+    T_servers_facts='%s.'
+    T_servers_facts_clients='%s, %s.'
+    T_servers_facts_version='%s, openfsd %s.'
+    T_servers_facts_both='%s, %s, openfsd %s.'
+    T_servers_not_well='Not healthy: %s.'
+    T_servers_alone='This is the only server. With more servers, more people can be online, and the network can go on when a machine fails.'
+    T_servers_same_edge='Two servers have the same edge number, and the core servers let only one of them in.'
+    T_servers_old_list='The servers do not all have the newest list.'
+    T_servers_ghost='One of the core servers is not in the list of servers.'
+    T_servers_wrong_sync='Choose "%s".'
+    T_servers_cut='"%s" was cut short. Choose it to finish, or to go back to one core server.'
+    T_servers_cut_on='On %s, "%s" was cut short. Choose it there to finish, or to go back to one core server.'
+    T_servers_add_help='An edge server (people connect to it) or a relay (passes data on between regions). openfsd is installed on it over SSH.'
+    T_servers_add_help_core='An edge server (people connect to it), a relay (passes data on between regions) or another core server. openfsd is installed on it over SSH.'
+    T_servers_group='Use three core servers'
+    T_servers_group_help='Three servers keep the accounts instead of one, and any one of them can fail. This needs two more machines.'
+    T_servers_update='Update every server'
+    T_servers_one_by_one='One server at a time. Each must be healthy before the next.'
+    T_servers_restart='Restart every server'
+    T_servers_setall='Change a setting everywhere'
+    T_servers_setall_help='One value for every server: limits, peer to peer, weather and more.'
+    T_servers_sync='Sync the servers'
+    T_servers_sync_help='Every server gets the newest list, and what it missed while it was off.'
+    T_servers_needed='needed'
+    T_servers_no_logins='Nobody can sign in during the seconds that %s restarts.'
+    T_servers_no_logins_two='There are only two core servers, so nobody can sign in during the seconds that %s restarts.'
+    T_servers_no_logins_each='There are only two core servers, so nobody can sign in during the seconds that each of them restarts.'
+    T_servers_online_one='%s client is online. The people on a server that restarts are connected again within seconds, there or on another server.'
+    T_servers_online_other='%s clients are online. The people on a server that restarts are connected again within seconds, there or on another server.'
+    T_servers_restart_title='Restart every server?'
+    T_servers_restart_text='One server at a time: %s. Each must be healthy before the next.'
+    T_servers_restart_button='Restart'
+    T_servers_clash_busy='Comparing the two lists'
+    T_servers_clash='%s and %s have different lists of the servers: each list was changed without the other.'
+    T_servers_clash_here='This machine and %s have different lists of the servers: each list was changed without the other.'
+    T_servers_clash_use='Use the list of %s'
+    T_servers_clash_use_here='Use the list of this machine'
+    T_servers_clash_later='Decide later'
+    T_servers_clash_which='Which list is right? It is copied to every server.'
+    T_roles_edge='edge server'
+    T_roles_relay='relay'
+    T_roles_core='core server'
+    T_roles_core_leads='core, leads'
+    T_roles_spare='spare'
+    T_roles_spare_leads='spare, leads'
+    T_roles_witness='witness'
+    T_roles_voter='core server'
+    T_roles_edge_about='People connect to it: it gives more room, or is closer to them. The accounts stay on the core servers.'
+    T_roles_relay_about='Passes data on between regions that are far apart. Nobody connects to it.'
+    T_roles_voter_about='Another full core server: it has all the accounts, people connect to it, and it takes over when another one fails.'
+    T_roles_witness_about='Only votes on which core server leads. Nobody connects to it, and a very small machine is enough.'
+    T_roles_spare_about='Has all the accounts, and takes over for a core server that stays off.'
+    T_roles_core_about='Keeps the accounts, and checks every sign-in. People connect to the edge servers.'
+    T_roles_all_about='Keeps the accounts, and checks every sign-in. People connect to it too.'
+    T_roles_pick='Role'
+    T_roles_pick_edge='Edge server'
+    T_roles_pick_relay='Relay'
+    T_roles_pick_voter='Full core server'
+    T_roles_pick_witness='Witness'
+    T_roles_pick_spare='Spare'
+    T_roles_votes_one='There is %s core server that votes.'
+    T_roles_votes_other='There are %s core servers that vote.'
+    T_roles_votes_help='One more does not let more of them fail, two more do. An edge server gives more room, a spare is ready to take over.'
+    T_roles_group='To keep the accounts on more than one server, go back and choose "%s".'
+    T_server_last_answer='It last answered %s.'
+    T_server_last_answer_version='It last answered %s, with openfsd %s.'
+    T_server_fix='What to do about it'
+    T_server_fix_help='The commands for it, to copy.'
+    T_server_again='Ask it again'
+    T_server_edit='Address, name, region'
+    T_server_edit_help='If it has another address now.'
+    T_server_remove='Remove it from the network'
+    T_server_remove_help='It cannot be stopped from here while it does not answer.'
+    T_server_healthy='Healthy'
+    T_server_asking='Asking it%s Last known'
+    T_server_clients_one='%s client'
+    T_server_clients_other='%s clients'
+    T_server_facts='%s.'
+    T_server_facts_clients='%s, %s.'
+    T_server_facts_version='%s, openfsd %s.'
+    T_server_facts_both='%s, %s, openfsd %s.'
+    T_server_details='Details'
+    T_server_logs='Logs'
+    T_server_logs_help='What the server wrote.'
+    T_server_restart='Restart'
+    T_server_stop='Stop'
+    T_server_stop_help='The people on it move to another server. It stays part of the network.'
+    T_server_start='Start'
+    T_server_update='Update to %s'
+    T_server_update_help='The version of the network. For a newer release: %s.'
+    T_server_rollback='Go back to %s'
+    T_server_rollback_help='The version it ran before.'
+    T_server_backup='Back up now'
+    T_server_backup_help='A copy of the accounts and settings, on that server.'
+    T_server_clients_resume_one='Its %s client is connected again within seconds, there or on another server.'
+    T_server_clients_resume_other='Its %s clients are connected again within seconds, there or on another server.'
+    T_server_clients_move_one='Its %s client moves to another server.'
+    T_server_clients_move_other='Its %s clients move to another server.'
+    T_server_restart_title='Restart %s?'
+    T_server_restart_text='It is off for a few seconds.'
+    T_server_no_clients='Nobody is connected to it.'
+    T_server_restart_button='Restart'
+    T_server_restarting='Restart %s'
+    T_server_restarted='%s runs again and is healthy.'
+    T_server_stop_title='Stop %s?'
+    T_server_stop_text='It stays part of the network. It starts again with the machine, or when you choose "%s" here.'
+    T_server_stop_button='Stop'
+    T_server_stopping='Stop %s'
+    T_server_stopped='%s is stopped.'
+    T_server_starting='Start %s'
+    T_server_started='%s runs.'
+    T_server_update_title='Update %s to %s?'
+    T_server_update_text='The database is backed up, then the server restarts. If %s does not work there, the version from before is put back by itself.'
+    T_server_update_button='Update'
+    T_server_updating='Update %s'
+    T_server_updated='%s runs openfsd %s now.'
+    T_server_rollback_title='Go back to %s on %s?'
+    T_server_rollback_text='It ran %s before. The server restarts, and the version it runs now is kept.'
+    T_server_rollback_button='Go back'
+    T_server_rolling_back='Go back to %s on %s'
+    T_server_rolled_back='%s runs openfsd %s again.'
+    T_server_backing_up='Back up %s'
+    T_server_backed_up='The backup is on %s, in %s'
+    T_server_remove_title='Remove %s from the network?'
+    T_server_removing='Remove %s from the network'
+    T_server_remove_button='Remove'
+    T_server_remove_keep='Cancel'
+    T_server_logs_busy='Reading the logs of %s'
+    T_facts_server='Server'
+    T_facts_addresses='Addresses'
+    T_facts_machine='Machine'
+    T_facts_state='State'
+    T_facts_version='Version'
+    T_facts_role='Role'
+    T_facts_region='Region'
+    T_facts_group='Core servers'
+    T_facts_online='Online'
+    T_facts_ssh='SSH'
+    T_facts_load='Load'
+    T_facts_clock='Clock'
+    T_facts_system='System'
+    T_facts_edge_number='Edge number'
+    T_facts_join_link='Join link'
+    T_facts_for_clients='For clients'
+    T_facts_in_group='Core address'
+    T_facts_disk_free='Disk free'
+    T_facts_memory_free='Memory free'
+    T_facts_state_since='%s, since %s'
+    T_facts_version_kept='%s (%s is kept as well)'
+    T_facts_member='%s: this is core server %s'
+    T_facts_member_leads='%s: this is core server %s (core server %s leads)'
+    T_facts_member_few='too few core servers answer: nobody can sign in'
+    T_facts_halted='stopped: %s'
+    T_facts_ssh_here='%s, from this computer %s'
+    T_facts_clock_ok='set automatically (NTP)'
+    T_facts_clock_wrong='not set automatically (NTP)'
+    T_facts_said='These facts are from %s.'
+    T_target_ssh_wrong='USER@HOST or USER@HOST:PORT, such as root@203.0.113.5'
+    T_target_caddr_wrong='a numeric address and port, such as 10.0.0.5:%s'
+    T_target_look_failed='The login works, but the machine could not be checked: %s.'
+    T_target_look_silent='The login works, but the machine gave no answer when it was checked.'
+    T_target_busy='Logging in to %s to see what is there'
+    T_target_no_reach='%s could not be reached.'
+    T_target_again='Try again'
+    T_target_key_copy='Copy this machine'\''s SSH key there'
+    T_target_key_copy_help='It asks for the password of %s on %s, once.'
+    T_target_key_make='Make an SSH key for this machine'
+    T_target_key_make_help='It has none yet. The new key is then copied there.'
+    T_target_show='Show the commands, to copy'
+    T_target_other='Another address'
+    T_target_key_going='Copying the key %s to %s.'
+    T_target_key_failed='The key was not copied. If the machine takes no passwords, add this line to .ssh/authorized_keys there:'
+    T_target_enter='Press Enter to continue.'
+    T_target_name_taken='There is already a server called %s in this network.'
+    T_target_machine='%s, %s, no openfsd yet'
+    T_target_machine_openfsd='%s, %s, openfsd %s is there'
+    T_add_title='Add a server'
+    T_add_says_client='openfsd %s is installed there. Each core server restarts to let it in; the people on it are connected again within seconds.'
+    T_add_says_witness='openfsd %s is installed there. Nothing restarts.'
+    T_add_says_core='openfsd %s is installed there, and all accounts are copied to it.'
+    T_add_says_nothing='Nothing restarts.'
+    T_add_which='The machine to add: USER@ADDRESS, as you type it for ssh. A new Linux server is fine. This machine has to log in there with an SSH key, as root or as a user with sudo. If it cannot yet, the next screen helps.'
+    T_add_which_other='The machine: USER@ADDRESS, as you type it for ssh.'
+    T_add_add='Add it'
+    T_add_machine='Machine'
+    T_add_name='Name'
+    T_add_name_help='What it is called in this network.'
+    T_add_host='Address for clients'
+    T_add_host_text='The host name or IP address where clients and the other servers reach it.'
+    T_add_host_found='Found there: %s.'
+    T_add_host_found_two='Found there: %s and %s.'
+    T_add_region='Region'
+    T_add_region_relay='The region whose edge servers it serves. A short word such as eu or us-east.'
+    T_add_region_edge='Only needed if there are relays: the relay of its region serves it. A short word such as eu or us-east.'
+    T_add_region_text='A short word such as eu, us-east or ap. A relay serves the edge servers of its region. Without relays it changes nothing.'
+    T_add_caddr='Core address'
+    T_add_caddr_help='Where the other core servers reach it: a numeric address and a UDP port. A private network between them is best.'
+    T_add_caddr_text='A numeric address and a UDP port where the other core servers reach it.'
+    T_add_found='This is what was found there. Change what is not right, then add it.'
+    T_add_take_title='Use this machine?'
+    T_add_take_button='Use it'
+    T_add_now_title='Add it now?'
+    T_add_now_button='Add it'
+    T_add_adding='Add %s'
+    T_language_title='Language'
+    T_language_tells='The language of openfsdctl on this computer'
+    T_language_automatic='Same as the terminal (%s)'
+    T_language_automatic_tells='From the environment: LC_ALL, LC_MESSAGES or LANG'
+    T_language_about='This changes openfsdctl only. Each user of the network chooses a language on the website or in the openfsd client.'
+    T_language_done='Language changed.'
+    T_help_usage='Usage: %s'
+    T_help_example='Example:'
+    T_help_examples='Examples:'
+    T_help_status='Show whether the server runs, who is online, the join link, the version and updates.'
+    T_help_status_exit='The exit status is 0 if the server is healthy, else 3. With --json, the same for scripts.'
+    T_help_status_no_root='Without root, it leaves out what only root can read.'
+    T_help_logs='Show what the server wrote: the last 200 lines, oldest first. With the setting log_file they come from that file.'
+    T_help_logs_follow='Keep printing new lines. Ctrl-C ends this, not the server.'
+    T_help_logs_lines='How many lines to print.'
+    T_help_link='Print the join link. People open it, or paste it into the openfsd client.'
+    T_help_health='For monitoring: print "healthy" with exit status 0, or what is wrong with exit status 1.'
+    T_help_health_no_root='It needs no root, unless the website has another address than port 8000.'
+    T_help_version='Print the version of the server. '\''openfsdctl --version'\'' also prints openfsdctl'\''s own.'
+    T_help_start='Start the server and wait until it is healthy. It also starts by itself with the machine.'
+    T_help_stop='Stop the server. Everybody online is disconnected. It stays stopped until '\''openfsdctl start'\'', or until the machine restarts.'
+    T_help_restart='Restart the server and wait until it is healthy. With the openfsd client, people are connected again within seconds.'
+    T_help_restart_force='Also restart if the other core servers cannot do without this one now.'
+    T_help_settings='Show every setting with its value. With a WORD: only the settings about it, explained.'
+    T_help_settings_changed='Only the settings that are not at their default.'
+    T_help_get='Print the value of one setting, for scripts. An empty line means that it is not set, and the default applies.'
+    T_help_set='Change settings. All values are checked first. Then the server restarts. If it is not healthy with them, the old settings are put back.'
+    T_help_set_no_restart='Only save the settings. They apply from the next restart.'
+    T_help_set_stdin='Read lines of NAME=VALUE from standard input. That way a password or token does not show in the list of programs.'
+    T_help_set_force='Also restart if the other core servers cannot do without this one now.'
+    T_help_unset='Put settings back to their defaults. Restarts the server, like set.'
+    T_help_setup='Go through the questions of the installation again: name, address, website, HTTPS, backups, updates. It starts from how the server is set up now, and changes only what you change. HTTPS, the firewall and the service are repaired too.'
+    T_help_backup='Back up the database while the server runs. Without FILE, the copy goes to /var/lib/openfsd/backups. FILE can also be a folder, such as one on a USB drive.'
+    T_help_backup_keep='The backup holds the accounts and their password hashes. Keep copies on another machine, in a safe place.'
+    T_help_backups='List the backups on this machine, newest first.'
+    T_help_restore='Replace the database with a backup: a name from '\''openfsdctl backups'\'', or a path. Accounts and changes since that backup are lost; the present database is kept beside it. The server restarts. It asks first, except with --yes.'
+    T_help_update='Install the newest release. The database is backed up first. If the new version is not healthy here, the old one is put back by itself.'
+    T_help_update_check='Only say whether there is a newer release.'
+    T_help_update_version='Install this release, such as v2.1.0.'
+    T_help_update_bundle='Install from a file, without a download.'
+    T_help_update_force='Also update if the server is not healthy now.'
+    T_help_rollback='Go back to the version from before the last update. It asks first, except with --yes. With --force, also while another core server is off (nobody can sign in then).'
+    T_help_auto_update='Show how automatic updates are set, or change it.'
+    T_help_auto_update_channel='stable: finished releases. beta: also release candidates.
+dev: also every development build. Default: stable.'
+    T_help_auto_update_window='Start updates only between these hours, in this machine'\''s time.'
+    T_help_auto_update_window_any='Start updates at any time. This is the default.'
+    T_help_auto_update_soak='Hours to wait after a release is published. Default: 24.'
+    T_help_auto_update_stagger='Minutes between the servers of a network. Default: 30.'
+    T_help_auto_update_now='The server looks for releases every hour. To make it look, and update, now:'
+    T_help_firewall='Open the ports that this server needs in ufw or firewalld, and list them for a firewall elsewhere, such as your hosting provider'\''s.'
+    T_help_terrain='Download the terrain file now, if this server does not have it: the heights of the earth, so that hills block radio. The setup and updates do this by themselves.'
+    T_help_fleet='Manage several servers as one network, over SSH (with a key, no password).'
+    T_help_fleet_list='List the servers.'
+    T_help_fleet_status='Show how they are. Exit status 1 if one is not healthy.'
+    T_help_fleet_add='R: edge (people connect to it; the default), relay (passes data on between regions), voter (full core server), witness (only votes), spare (takes over).'
+    T_help_fleet_remove='Remove and stop it. --force: if it does not answer.'
+    T_help_fleet_restart='Restart one server at a time.'
+    T_help_fleet_update='Update to the newest release or VERSION, one at a time.'
+    T_help_fleet_set='Change settings on all servers, or on these.'
+    T_help_fleet_make_group='Use three core servers: this one and two new ones.'
+    T_help_fleet_make_group_cancel='back to one, if that was cut short.'
+    T_help_fleet_sync='Give every server the newest list. --from: whose list is right if two are different.'
+    T_help_fleet_push='Send this server'\''s list to all of them.'
+    T_help_fleet_connect='Manage a network from a machine that is not a server.'
+    T_help_fleet_yes='Do not ask first. Also needed: --replace (openfsd runs there already), add --force (a core server is off).'
+    T_help_fleet_away='A server that does not answer is left out and named at the end (status 1).'
+    T_help_cluster='Run '\''openfsd cluster'\'' with this server'\''s settings: status, add, remove, ... (docs/runbook.md).'
+    T_help_key='Print this server'\''s public key. Clients use it to recognise the server.'
+    T_help_bundle='Pack what is installed here into a file, to install the same on a machine without internet access.'
+    T_help_install='Install openfsd on this machine. On a terminal it asks what it needs to know. If openfsd runs here already, it is updated; a version that does not run well is replaced by the one before.'
+    T_help_install_yes='Ask nothing: use the defaults and the options below.'
+    T_help_install_host='The name or address that people connect to.'
+    T_help_install_server_name='The name and the place that people see.'
+    T_help_install_domain='Set up the website with HTTPS on this domain.'
+    T_help_install_ports='Use other ports than 8000 (TCP) and 6810 (UDP).'
+    T_help_install_demo='Fly N simulated aircraft.'
+    T_help_install_name='What this server is called in its network.'
+    T_help_install_what='What to install.'
+    T_help_install_migrate='Bring over the accounts of an older server.'
+    T_help_install_fresh='Leave an older server alone.'
+    T_help_install_without='Leave this out.'
+    T_help_install_legacy_fsd='Plaintext FSD on port 6809 (officially unsupported).'
+    T_help_migrate_legacy='Bring over the accounts of an older openfsd: from its openfsd.db, an export or a postgres:// address. Without DATABASE: from the older server on this machine.'
+    T_help_legacy_rollback='Stop this server, and start the older one that it replaced again.'
+    T_help_uninstall='Remove openfsd from this machine. The database, backups and settings stay. With --purge they are deleted too: the accounts, the backups and the server'\''s key are gone for good. The ports it opened in the firewall are closed, and its website is removed from Caddy. It says what will go and asks first, except with --yes.'
+    T_help_completion='Complete commands and settings with the Tab key. Installed with openfsd;
+elsewhere:  source <(openfsdctl completion bash)'
+    T_help_console='Open the menus: the same as openfsdctl without a command.'
+    T_help_all_console='without a command: the console (menus)'
+    T_help_all_status='Show if it runs, who is online, and the join link.'
+    T_help_all_logs='Show what the server wrote. -f keeps following.'
+    T_help_all_link='Print the join link that people connect with.'
+    T_help_all_settings='Show all settings, or explain those about WORD.'
+    T_help_all_set='Change settings.'
+    T_help_all_setup='Go through the questions of the installation again.'
+    T_help_all_backup='Back up the database.'
+    T_help_all_backups='(backups: list them)'
+    T_help_all_restore='Restore a backup.'
+    T_help_all_update='Install the newest release (--check: only look).'
+    T_help_all_rollback='Go back to the version before.'
+    T_help_all_auto_update='Show or change automatic updates.'
+    T_help_all_fleet='Manage several servers as one network.'
+    T_help_all_more='openfsdctl help COMMAND explains one.  Guide: github.com/renorris/openfsd'
+    T_network_title='Network'
+    T_network_cancel='Cancel'
+    T_network_back='Back'
+    T_network_not_now='Not now'
+    T_network_go_back='Go back'
+    T_network_name='Name'
+    T_network_name_tells='What it is called in this network.'
+    T_network_name_taken='There is already a server called %s.'
+    T_network_ssh='SSH address'
+    T_network_ssh_tells='USER@ADDRESS: how the other servers and your own computer log in there.'
+    T_network_ssh_ask='USER@ADDRESS, or USER@ADDRESS:PORT.'
+    T_network_host='Address for clients'
+    T_network_host_tells='The host name or IP address where clients reach it.'
+    T_network_host_in_link='It is part of the join link: people need the new link when it changes.'
+    T_network_host_ask='A host name or an IP address, without a port.'
+    T_network_region='Region'
+    T_network_region_tells='A relay serves the edge servers of its region.'
+    T_network_region_ask='A short word such as eu, us-east or ap. Leave it empty for none.'
+    T_network_core_address='Core address'
+    T_network_core_address_tells='Where the other two core servers reach it: a numeric address and a UDP port.'
+    T_network_group='Use three core servers'
+    T_network_group_keep='Keep the three core servers'
+    T_network_group_keep_tells='What is left to do is done now.'
+    T_network_group_back='Go back to one core server'
+    T_network_group_back_ask='Go back to one core server?'
+    T_network_group_works='The last try was cut short, but the three core servers work: this one, %s and %s.'
+    T_network_group_cut='The last try was cut short. %s After that you can try again.'
+    T_network_group_second_ask='Three servers then keep the accounts: this one and two more. Any one of them can fail, and the network goes on. This needs two Linux machines that this one can log in to over SSH.
+
+The second server, USER@ADDRESS:'
+    T_network_group_third_ask='The third server, USER@ADDRESS. A very small machine is enough for it.'
+    T_network_group_same_machine='%s is the same machine as %s. Three different machines are needed.'
+    T_network_group_same_name='Both servers are called %s. Give one of them another name.'
+    T_network_group_go='Use these three servers'
+    T_network_group_go_tells='It takes about 10 seconds. This server is backed up and restarts once.'
+    T_network_group_go_fails='If something does not work, this server runs alone again with all its data, unless the other two could go on without it.'
+    T_network_group_id='Shared name'
+    T_network_group_id_tells='The core servers share this name, and refuse a server with another one.'
+    T_network_group_id_ask='Any short name.'
+    T_network_group_this='This server'\''s address'
+    T_network_group_this_ask='Where the other two reach this server: a numeric address and a UDP port.'
+    T_network_group_private='A private network between them is best.'
+    T_network_group_second='Second server: %s'
+    T_network_group_third='Third server: %s'
+    T_network_group_kind='Kind'
+    T_network_group_kind_voter='full core server'
+    T_network_group_kind_witness='witness (only votes)'
+    T_network_group_third_kind='The third server'
+    T_network_group_voter='Full core server'
+    T_network_group_witness='Witness'
+    T_network_group_found='This is what was found. Change what is not right.'
+    T_network_group_take='Use these machines?'
+    T_network_group_take_yes='Use them'
+    T_network_edit='Address, name, region'
+    T_network_edit_save='Save'
+    T_network_edit_no_restart='Nothing restarts.'
+    T_network_edit_restart='%s restarts; the people on it are connected again within seconds.'
+    T_network_edit_title='Change %s'
+    T_network_all='Change a setting everywhere'
+    T_network_all_reading='Reading the settings of every server'
+    T_network_all_no_answer='No server answers.'
+    T_network_all_intro='Settings of one server alone (addresses, ports, files) are not here. Change them on that server, in Server settings.'
+    T_network_all_differs='differs'
+    T_network_all_everywhere='Everywhere'
+    T_network_all_values='Now: %s.'
+    T_network_all_value_on='%s on %s'
+    T_network_all_value_now='It is %s now.'
+    T_network_all_ask='Change %s on every server: %s?'
+    T_network_all_restart_one='%d server restarts: %s.'
+    T_network_all_restart_other='%d servers restart, one at a time: %s.'
+    T_network_all_yes='Change'
+    T_network_all_title='Change %s'
+    T_network_update='Update every server'
+    T_network_update_asking_releases='Asking GitHub for releases'
+    T_network_asking_github='Asking GitHub'
+    T_network_update_runs='%s runs %s'
+    T_network_update_behind='The newest version in this network is openfsd %s; %s.'
+    T_network_update_level='Every server runs openfsd %s.'
+    T_network_update_level_answering='Every server that answers runs openfsd %s.'
+    T_network_update_to='Update to %s'
+    T_network_published='Published %s.'
+    T_network_what_is_new='What is new'
+    T_network_new_in='What is new in %s'
+    T_network_no_notes='There are no notes for it here. Its page: %s'
+    T_network_update_same='Bring every server to %s'
+    T_network_update_same_tells='No download from GitHub: this version runs in the network already.'
+    T_network_update_other='Another version'
+    T_network_update_which='Enter a release, such as v2.1.0. It cannot be older than what runs now, because it might not be able to read the data.'
+    T_network_update_version_wrong='Enter a version such as v2.1.0.'
+    T_network_update_older='That version is older than what runs on %s.'
+    T_network_update_ask='Update the network to %s?'
+    T_network_update_tells='One server at a time: %s. Each is backed up first, and watched for 20 seconds before the next. If %s does not work on one of them, that server goes back to what it runs now and the others stay as they are.'
+    T_network_update_without='Left out, because there is no answer: %s.'
+    T_network_update_yes='Update'
+    T_network_needs_terminal='the console needs a terminal (try: openfsdctl help fleet)'
+    T_network_updates_title='Updates'
+    T_network_updates_runs='This server runs openfsd %s.'
+    T_network_updates_out_now='openfsd %s is out.'
+    T_network_updates_out='openfsd %s is out'
+    T_network_updates_running='openfsd %s is being installed now.'
+    T_network_updates_cut='The update from openfsd %s to %s was cut short. It is finished by itself within the hour.'
+    T_network_updates_updated='It was updated from %s to %s on %s.'
+    T_network_updates_went='It went back from %s to %s on %s.'
+    T_network_updates_last_check='The last check said: %s.'
+    T_network_updates_look_again='Look again now'
+    T_network_updates_look_again_tells='The update is finished if openfsd %s runs well now.'
+    T_network_updates_finish='Finish the update now'
+    T_network_updates_finish_tells='openfsd %s stays if it runs well here. If it never did, openfsd %s comes back.'
+    T_network_updates_finishing='Finish the update'
+    T_network_updates_finished='The update is finished.'
+    T_network_updates_install='Install openfsd %s'
+    T_network_updates_install_tells='Shows what is new, and asks first.'
+    T_network_updates_check='Look for a new release now'
+    T_network_updates_checked='checked %s'
+    T_network_updates_never_checked='never checked'
+    T_network_updates_none='No update'
+    T_network_updates_not_checked='Nothing was checked'
+    T_network_updates_try_later='Try again later.'
+    T_network_updates_auto='Automatic updates'
+    T_network_updates_on='on'
+    T_network_updates_off='off'
+    T_network_updates_auto_on='New releases are installed by themselves. If one does not work here, the version before is put back. Enter turns this off.'
+    T_network_updates_auto_off='Off: administrators are told about new releases when they log in, and you install them here. Enter turns this on.'
+    T_network_updates_auto_now_on='Automatic updates are on.'
+    T_network_updates_auto_now_off='Automatic updates are off.'
+    T_network_updates_channel='Which releases'
+    T_network_updates_channel_tells='stable: finished releases. beta: also release candidates. dev: also every development build.'
+    T_network_updates_stable='Finished releases. For servers people rely on.'
+    T_network_updates_beta='Also release candidates: nearly finished, and tried by few.'
+    T_network_updates_dev='Also a build of every change. Some might not work.'
+    T_network_updates_channel_now='Releases are taken from %s.'
+    T_network_updates_window='At what time of day'
+    T_network_updates_window_tells='When updates may start, in this machine'\''s time.'
+    T_network_updates_window_any='any time'
+    T_network_updates_hours='%s h'
+    T_network_updates_minutes='%s min'
+    T_network_updates_window_ask='Two hours of the day such as 02-05: updates start between 02:00 and 05:00. Or type any, for any time. On this machine it is %s now.'
+    T_network_updates_window_now='Updates are installed during these hours: %s.'
+    T_network_updates_window_now_any='Updates are installed at any time.'
+    T_network_updates_soak='How long to wait after a release'
+    T_network_updates_soak_tells='So that problems show up elsewhere first.'
+    T_network_updates_soak_ask='In hours. 24 is a good value; 0: at once.'
+    T_network_updates_soak_now='Releases are installed when they are %s h old.'
+    T_network_updates_stagger='Time between two servers of the network'
+    T_network_updates_stagger_tells='They take turns, so that they are never off together.'
+    T_network_updates_stagger_title='Time between two servers'
+    T_network_updates_stagger_ask='In minutes.'
+    T_network_updates_stagger_now='The servers are updated %s min apart.'
+    T_network_updates_back='Go back to openfsd %s'
+    T_network_updates_back_tells='The version from before the last update.'
+    T_network_updates_again='Go to openfsd %s again'
+    T_network_updates_again_tells='This server went back from it.'
+    T_network_updates_back_ask='Go back to openfsd %s?'
+    T_network_updates_again_ask='Go to openfsd %s again?'
+    T_network_updates_restarts='The server restarts.'
+    T_network_updates_back_after='openfsd %s is not installed by itself again after this; you can still install it here.'
+    T_network_updates_again_yes='Go to %s'
+    T_network_updates_going='Go to openfsd %s'
+    T_network_updates_runs_now='openfsd %s runs now.'
+    T_network_updates_retry_ask='This server went back from it before, so it is not installed by itself. You can try it again. If it does not work, %s comes back as it did then.'
+    T_network_updates_retry='Try it again'
+    T_network_updates_leave='Cancel'
+    T_network_updates_offer_all='Update the whole network'
+    T_network_updates_offer_all_tells='One server at a time. Each must be healthy before the next.'
+    T_network_updates_offer_go='Install it'
+    T_network_updates_offer_only_this='Install it on this server only'
+    T_network_updates_offer_runs='This server runs %s.'
+    T_network_updates_offer_tells='The database is backed up first, then the server restarts.'
+    T_network_updates_offer_undo='If %s does not work here, %s comes back by itself.'
+    T_network_updates_old_runs='openfsd %s runs again'
+    T_network_updates_old_back='openfsd %s is back, but does not run either'
+    T_network_updates_other_running='another update is running'
+    T_network_server_title='This server'
+    T_network_server_start='Start'
+    T_network_server_stop_trying='Stop trying'
+    T_network_server_stop_trying_tells='The server is started again every few seconds until you stop it.'
+    T_network_server_restart='Restart'
+    T_network_server_stop='Stop'
+    T_network_server_stopping='Stop the server'
+    T_network_server_stopped='The server is stopped.'
+    T_network_server_details='Details'
+    T_network_server_details_tells='Version, addresses, disk, memory, clock, and where the files are.'
+    T_network_server_looking='Looking at this machine'
+    T_network_server_setup='The setup questions again'
+    T_network_server_setup_tells='Name, address, HTTPS, ports, firewall, backups and updates, as they are now. Nothing changes until you choose Apply.'
+    T_network_server_everyone='Sign everyone out'
+    T_network_server_everyone_tells='For when somebody else might have a password or a sign-in.'
+    T_network_server_everyone_ask='Sign everyone out?'
+    T_network_server_everyone_ask_tells='Everybody, including you, has to sign in again on the website and in other programs. People who are online now stay online.'
+    T_network_server_everyone_done='Everybody was signed out.'
+    T_network_server_everyone_not_done='Nobody was signed out'
+    T_network_server_part_server='Server'
+    T_network_server_part_machine='Machine'
+    T_network_server_part_files='Where things are'
+    T_network_server_state='State'
+    T_network_server_version='Version'
+    T_network_server_version_kept='%s (%s is kept as well)'
+    T_network_server_role='Role'
+    T_network_server_role_all='everything on one server'
+    T_network_server_role_part='%s server of a network'
+    T_network_server_group='Core servers'
+    T_network_server_group_works='%s: this is core server %s (core server %s leads)'
+    T_network_server_group_cut='%s: this is core server %s (leader: %s), %stoo few core servers answer: nothing can be saved%s'
+    T_network_server_group_level='compatibility level %s (this release goes up to %s)'
+    T_network_server_group_halted='stopped: %s'
+    T_network_server_online='Online'
+    T_network_server_join_link='Join link'
+    T_network_server_website='Website'
+    T_network_server_website_none='only this machine can open it'
+    T_network_server_disk='Disk free'
+    T_network_server_memory='Memory free'
+    T_network_server_load='Load'
+    T_network_server_load_of_one='%s (with %s processor)'
+    T_network_server_load_of_other='%s (with %s processors)'
+    T_network_server_clock='Clock'
+    T_network_server_clock_set='%s, set automatically (NTP)'
+    T_network_server_clock_not_set='%s, %snot set automatically (NTP)%s'
+    T_network_server_system='System'
+    T_network_server_settings='Settings'
+    T_network_server_database='Database'
+    T_network_server_key='Server'\''s key'
+    T_network_server_backups='Backups'
+    T_network_server_log='openfsdctl log'
+    T_network_home_title='Home'
+    T_network_home_looking='Looking at this server'
+    T_network_home_needs_terminal='the console needs a terminal (try: openfsdctl help)'
+    T_network_home_online_one='%d online.'
+    T_network_home_online_other='%d online.'
+    T_network_home_online_demo_one='%d online (%s simulated).'
+    T_network_home_online_demo_other='%d online (%s simulated).'
+    T_network_home_last_backup='Last backup %s ago.'
+    T_network_home_start='Start the server'
+    T_network_home_start_again='Try to start it again'
+    T_network_home_port_taken='First stop %s, or give openfsd another port in Server settings, Network.'
+    T_network_home_undo='Undo the last change of the settings'
+    T_network_home_errors='See what the server wrote'
+    T_network_home_errors_tells='The errors in the logs.'
+    T_network_home_warnings_tells='The warnings and errors in the logs.'
+    T_network_home_disk='The disk is nearly full: %s MB are free'
+    T_network_home_disk_tells='Without free space the server cannot save anything. Delete backups that you do not need, or make the disk larger.'
+    T_network_home_undone='An update was undone'
+    T_network_home_new_auto='It is installed by itself. Enter installs it now, or shows what is new.'
+    T_network_home_new_by_hand='Enter shows what is new, and installs it.'
+    T_network_home_port='Port %s (officially unsupported) is open'
+    T_network_home_port_tells='It is for plaintext FSD (unencrypted, officially unsupported), and it might be removed in any release.'
+    T_network_home_port_nobody='Nobody uses it now.'
+    T_network_home_port_users_one='%d client uses it now.'
+    T_network_home_port_users_other='%d clients use it now.'
+    T_network_home_port_close='Enter closes it.'
+    T_network_home_port_connected_one='%d connected'
+    T_network_home_port_connected_other='%d connected'
+    T_network_home_port_ask='Close port %s (officially unsupported)?'
+    T_network_home_port_ask_tells='People who still use plaintext FSD (officially unsupported) need the openfsd client and the join link then.
+
+The server restarts. To open the port again: Server settings, Network.'
+    T_network_home_port_yes='Close the port'
+    T_network_home_port_no='Cancel'
+    T_network_home_port_closing='Close port %s (officially unsupported)'
+    T_network_home_port_closed='The port is closed. Nobody can connect over it from other machines now.'
+    T_network_home_backup_tells='Enter goes to Backups.'
+    T_network_home_clock='The clock is not set automatically'
+    T_network_home_clock_tells='Sign-ins and links with other servers need the right time. Enter turns this on.'
+    T_network_home_clock_setting='Set the clock automatically'
+    T_network_home_clock_done='The clock is set automatically now.'
+    T_network_home_clock_waits='this is turned on, but no time has arrived yet. If it stays like this, a firewall might block it (UDP port 123)'
+    T_network_home_undo_ask='Undo the last change of the settings?'
+    T_network_home_undo_ask_tells='The server starts again with the settings from before that change.'
+    T_network_home_undo_yes='Undo it'
+    T_network_home_undoing='Undo the last change'
+    T_network_home_undo_done='Undone, and the server runs again.'
+    T_network_home_clients='Who is online'
+    T_network_home_clients_tells='Send messages, disconnect or suspend somebody.'
+    T_network_home_users='Users'
+    T_network_home_users_tells='Create accounts, find people, change ratings, set new passwords.'
+    T_network_home_share='Join link'
+    T_network_home_share_tells='What people need to connect, and the ports that have to be open.'
+    T_network_home_site='Name and welcome message'
+    T_network_home_site_tells='Also the location and the website'\''s address.'
+    T_network_home_config='Server settings'
+    T_network_home_config_tells='Ports, limits, backups, demo traffic, and undoing a change.'
+    T_network_home_backups='Backups'
+    T_network_home_backups_tells='Make one, restore one, or copy one to your computer.'
+    T_network_home_backups_age='%s ago'
+    T_network_home_updates_tells='New releases, automatic updates, and going back.'
+    T_network_home_updates_out='%s is out'
+    T_network_home_logs='Logs'
+    T_network_home_logs_tells='What the server wrote.'
+    T_network_home_logs_errors_one='%d error today'
+    T_network_home_logs_errors_other='%d errors today'
+    T_network_home_network_tells='Several servers: add, remove and update them, or use three core servers.'
+    T_network_home_network_servers_one='%d server'
+    T_network_home_network_servers_other='%d servers'
+    T_network_home_network_only_tells='The servers you manage from this machine.'
+    T_network_home_server_tells='Start, stop, restart, details, and the setup questions.'
+    T_install_title='Installing openfsd'
+    T_install_machine='On %s (%s).'
+    T_install_building='Building from source.'
+    T_install_step_tools='Install the tools it needs (curl, jq)'
+    T_install_step_build='Build openfsd from source (%s)'
+    T_install_step_bundle='Check the bundle %s'
+    T_install_step_download_again='Download openfsd again: the program here is damaged'
+    T_install_step_look='Look for a newer openfsd than %s'
+    T_install_step_download='Download openfsd %s for %s and check it'
+    T_install_step_download_latest='Download openfsd (latest release) for %s and check it'
+    T_install_step_update='Back up and put the new version in place'
+    T_install_step_install='Install the server and its service'
+    T_install_step_name='Name this machine'
+    T_install_no_bundle='%s is not an openfsd bundle'
+    T_install_no_release='there is no openfsd release for this kind of machine (%s) yet'
+    T_install_dev_build='there is no openfsd release yet: installing the development build %s (it moves to the first release on its channel)'
+    T_install_over_damaged='the program of openfsd here is damaged: installing %s over it'
+    T_install_from_source_stays='openfsd %s was built from source, so it stays. To install a release instead, add: --version %s'
+    T_install_no_sudo='run this as root (sudo is not installed)'
+    T_install_needs_root='this needs root: use | sudo bash, or run it as root'
+    T_install_no_tmp='cannot write to /tmp'
+    T_install_nothing_changed='nothing was changed'
+    T_install_failed='%s Nothing was changed. (Details: %s)'
+    T_install_failed_download='%s Nothing was changed. Without a connection to GitHub, bring %s of a release here and add: --bundle FILE (Details: %s)'
+    T_install_failed_half='the installation did not finish. %s When the cause is fixed, run it again. (Details: %s)'
+    T_install_hand_over='going on with the installer of openfsd %s'
+    T_install_hand_over_unknown='going on with the installer of the release that was downloaded'
+    T_install_no_option='openfsd %s does not have %s yet; it comes with a later release'
+    T_install_no_option_unknown='the release that was downloaded does not have %s yet; it comes with a later release'
+    T_install_no_safe_move='an older openfsd server is on this machine (%s), and openfsd %s, the newest release, cannot move it over safely yet. The next release can: run this command again when it is out'
+    T_install_no_safe_move_unknown='an older openfsd server is on this machine (%s), and the newest release of openfsd cannot move it over safely yet. The next release can: run this command again when it is out'
+    T_install_bad_value='%s %s: %s'
+    T_install_bad_version='%s %s: this takes a version such as v2.0.0'
+    T_install_bad_channel='--channel takes stable, beta or dev'
+    T_install_bad_password='OPENFSD_ADMIN_PASSWORD: %s; nothing was changed'
+    T_install_no_file='there is no file %s; nothing was changed'
+    T_install_no_source='%s does not have the source of openfsd; nothing was changed'
+    T_install_no_folder='there is no folder %s; nothing was changed'
+    T_install_fresh_and_migrate='--fresh and --migrate cannot be used together'
+    T_install_not_linux='This installer sets up Linux servers. On %s:
+  - Docker:      docker compose up -d   (in a checkout of %s)
+  - From source: make && ./openfsd       (see docs/install.md)
+  - The openfsd client: %s'
+    T_install_no_systemd='warning: no systemd: openfsd is installed but not run as a service'
+    T_install_stopped='Stopped. Nothing was changed.'
+    T_install_stopped_half='Stopped in the middle of the installation. To finish it, run it again.'
+    T_install_stopped_settings='Stopped. The settings were not changed.'
+    T_install_stopped_setup='Stopped. openfsd is installed, but not set up yet. To go on: sudo openfsdctl setup'
+    T_install_again='openfsd is already installed'
+    T_install_again_runs='This machine runs openfsd %s.'
+    T_install_again_damaged='Its program is damaged: it does not start.'
+    T_install_again_repair='Install openfsd again'
+    T_install_again_repair_tells='The accounts and the settings stay.'
+    T_install_again_console='Open the console'
+    T_install_again_console_tells='Manage this server.'
+    T_install_again_update='Update openfsd'
+    T_install_again_update_tells='Look for a newer release and install it. If the server does not run well with it, the version before is put back.'
+    T_install_again_setup='Run the setup again'
+    T_install_again_setup_tells='Name, address, HTTPS and more, starting from how it is set up now.'
+    T_install_quit='Quit'
+    T_install_build_ask='No release to download'
+    T_install_build_ask_tells='There is no openfsd release for this kind of machine (%s) yet. It can be built from source here: that needs a C compiler (installed if it is missing) and takes a few minutes.'
+    T_install_build_yes='Build from source'
+    T_install_unchanged='Nothing was changed.'
+    T_install_done_not_started='installed (not started)'
+    T_install_older_untouched='The older server was not touched.'
+    T_install_settings_unchanged='Nothing was changed in the settings.'
+    T_install_not_started='openfsd is installed, but not started. To go on: sudo openfsdctl setup'
+    T_install_older_database='an older server'\''s database is at %s; to use it: --migrate %s'
+    T_install_older_many='there is more than one older openfsd server on this machine. Say which one to replace with --migrate DATABASE, or none with --fresh; nothing was changed'
+    T_install_older_unreadable='the data of %s could not be read (see %s); nothing was changed'
+    T_install_moving_one='bringing over from %s: %s account'
+    T_install_moving_other='bringing over from %s: %s accounts'
+    T_cli_unknown_option='this command has no option %s'
+    T_cli_unknown_argument='this command does not take %s'
+    T_cli_takes='%s takes %s'
+    T_cli_no_command='there is no command %s.'
+    T_cli_did_you_mean='Did you mean: %s'
+    T_cli_all_commands='All of them: openfsdctl help'
+    T_cli_not_installed='(not installed)'
+    T_cli_install_first='openfsd is not installed on this machine. To install it: sudo openfsdctl install'
+    T_cli_no_terminal='the menus need a terminal. For the commands: openfsdctl help'
+    T_cli_no_terminal_fleet='the menus need a terminal. For the commands: openfsdctl help fleet'
+    T_cli_console_needs_terminal='the console needs a terminal'
+    T_cli_no_join_link='no join link: the server is not running. sudo openfsdctl status says more'
+    T_cli_key_needs_root='only root can read the server'\''s key file: sudo openfsdctl key'
+    T_cli_which_backup='say which backup to restore: '\''openfsdctl backups'\'' lists them'
+    T_cli_move_one='migrate-legacy takes one DATABASE'
+    T_cli_move_install_first='install the new server first: openfsdctl install (it finds the older one by itself)'
+    T_cli_move_see_above='see above; nothing new was started'
+    T_cli_move_many='there is more than one older server here: give the path of the database to bring over'
+    T_cli_move_none='no older openfsd server was found: give the path of its database'
+    T_cli_move_unreadable='the older server'\''s database could not be read (see %s); nothing was changed'
+    T_cli_move_title='Moving over the older server'
+    T_cli_move_from='From %s'
+    T_cli_move_step_try='Try it with a copy'
+    T_cli_move_step_ports='Check that the ports are free'
+    T_cli_move_step_stop='Stop this server and the old one'
+    T_cli_move_step_import_one='Bring over %s account and the settings'
+    T_cli_move_step_import_other='Bring over %s accounts and the settings'
+    T_cli_move_step_start='Start openfsd'
+    T_cli_move_step_answers='Check that it answers'
+    T_cli_move_step_retire='Keep the old server from starting again'
+    T_cli_back_none='no older server was replaced on this machine (or it is back already)'
+    T_cli_back_ask='Stop the new openfsd and start the old one again (%s)?
+Everybody online is disconnected. Accounts and passwords that changed since the move stay with the new server. [y/N]'
+    T_cli_unchanged='Nothing was changed.'
+    T_cli_back_done='the new server is stopped; its accounts and settings stay in %s. To move again: sudo openfsdctl install'
+    T_cli_auto_on='Automatic updates are on.'
+    T_cli_auto_off='Automatic updates are off.'
+    T_cli_auto_off_tells='This server only looks for releases, every hour.
+To turn them on: sudo openfsdctl auto-update on'
+    T_cli_auto_channel='Channel'
+    T_cli_auto_stable='releases only'
+    T_cli_auto_beta='release candidates too'
+    T_cli_auto_dev='every development build too'
+    T_cli_auto_window='When'
+    T_cli_auto_window_any='at any time'
+    T_cli_auto_window_hours='between these hours: %s, in this machine'\''s time'
+    T_cli_auto_soak='Waits'
+    T_cli_auto_soak_hours='%s h after a release is published'
+    T_cli_auto_soak_network='%s h after a release is published, and %s min between the servers of the network'
+    T_cli_auto_last='Last look'
+    T_cli_auto_result='Result'
+    T_cli_auto_undone='Undone'
+    T_cli_auto_note='Note'
+    T_cli_auto_change='To change it: openfsdctl help auto-update'
+    T_cli_fleet_which='say which server: openfsdctl fleet list shows them'
+    T_cli_fleet_which_ssh='say which server: USER@HOST, as you type it for ssh'
+    T_cli_fleet_unknown='there is no server %s in the network. Its servers are: %s'
+    T_cli_fleet_none='no servers were added to this one yet. To add one: openfsdctl help fleet'
+    T_cli_fleet_no_network='this machine knows no network yet. Get its list of servers from any of them: openfsdctl fleet connect root@SERVER'
+    T_cli_fleet_alone='This is the only server. To add another one: openfsdctl help fleet'
+    T_cli_fleet_name_taken='there is already a server called %s in the network'
+    T_cli_fleet_bad_ssh='%s is not an address to log in to with SSH. It takes %s'
+    T_cli_col_name='NAME'
+    T_cli_col_ssh='SSH'
+    T_cli_col_role='ROLE'
+    T_cli_col_address='ADDRESS'
+    T_cli_col_number='NUMBER'
+    T_cli_col_member='CORE SERVER'
+    T_cli_col_version='VERSION'
+    T_cli_col_clients='CLIENTS'
+    T_cli_col_status='STATUS'
+    T_cli_problem_ghost_runs='Core server %s at %s is not in the list of servers, because adding it was cut short. To finish, add it again: openfsdctl fleet add USER@%s --role voter'
+    T_cli_problem_ghost_off='Core server %s at %s is not in the list of servers, because adding it was cut short. It does not run. To remove it: openfsdctl fleet sync'
+    T_cli_problem_same_number='%s and %s have the same edge number, %s, and the core servers let only one of them in. To repair it: openfsdctl fleet sync'
+    T_cli_problem_group_cut='On %s, the change to three core servers was cut short. To finish it there: openfsdctl fleet make-group. To go back to one core server: openfsdctl fleet make-group --cancel'
+    T_cli_problem_lists='The servers have different lists of the network. To repair it: openfsdctl fleet sync'
+    T_cli_looking_at='looking at %s'
+    T_cli_cannot_look_at='could not look at %s: %s'
+    T_cli_add_no_cluster_addr='%s is for core servers (voter, witness, spare), not for the role %s'
+    T_cli_add_no_region='%s is for edge servers and relays, not for the role %s'
+    T_cli_add_no_group='there is only one core server. Use three first: openfsdctl fleet make-group'
+    T_cli_add_bad_role='--role takes edge, relay, voter, witness or spare'
+    T_cli_add_replace='nothing was changed. To use that machine, add: --replace'
+    T_cli_add_replace_ask='Use that machine?'
+    T_cli_add_force='nothing was changed. To add it now, add: --force'
+    T_cli_add_force_ask='Add it now?'
+    T_cli_add_at='%s: %s at %s'
+    T_cli_add_in_region='%s: %s at %s, region %s'
+    T_cli_add_member='%s: %s at %s, for the other core servers %s'
+    T_cli_region_expected='a short word such as eu or us-east'
+    T_cli_region_too_long='at most 31 characters'
+    T_cli_group_nothing_to_cancel='there is nothing to cancel: no change to three core servers was cut short on this server'
+    T_cli_group_cancel_ask='Go back to one core server?'
+    T_cli_group_works='the last try was cut short, but the three core servers work: this one, %s (%s) and %s (%s). To keep them: openfsdctl fleet make-group, without any servers. To go back to one: openfsdctl fleet make-group --cancel'
+    T_cli_group_keep_ask='The last try was cut short, but the three core servers work: this one, %s and %s. Keep them, and do what is left?'
+    T_cli_group_servers='make-group takes USER@HOST of two more servers. To choose names and addresses yourself: SSH NAME IP:PORT HOST for the second server, and the same for the third'
+    T_cli_group_bad_address='make-group: "%s" is not an address and port such as %s'
+    T_cli_group_bad_kind='the third server is a voter or a witness, not "%s"'
+    T_cli_group_replace='To use it, add: --replace'
+    T_cli_group_same_machine='%s and %s are the same machine: three different machines are needed'
+    T_cli_group_same_name='both servers are called %s: give them different names'
+    T_cli_group_plan='Three core servers, together called %s: %s (%s), %s (%s) and %s (%s, %s).'
+    T_cli_group_ask='Use these three core servers? This server restarts once; the people on it are connected again within seconds.'
+    T_cli_set_nothing='say what to change: NAME=VALUE'
+    T_cli_set_no_value='%s is neither NAME=VALUE nor a server of this network'
+    T_cli_set_no_value_line='every line has to be NAME=VALUE'
+    T_cli_set_expected='%s takes %s'
+    T_cli_set_one_server='%s is different on every server. Name the server: openfsdctl fleet set %s SERVER'
+    T_cli_set_demo_where='%s has the role %s. Demo traffic flies only on a core server that people connect to: %s'
+    T_cli_set_sweatbox_where='%s has the role %s. The sweatbox runs only on a core server that people connect to: %s'
+    T_cli_set_ask='Change this on %s? One server restarts at a time; the people on it are connected again within seconds.'
+    T_cli_set_ask_all='Change this on every server of the network? One server restarts at a time; the people on it are connected again within seconds.'
+    T_cli_edit_region_value='--region takes a value ('\'''\'' for none)'
+    T_cli_edit_what='say what to change: --ssh, --host, --region or --name'
+    T_cli_connect_is_server='this machine is a server itself, with its own list of servers. To add servers to it: openfsdctl fleet add'
+    T_cli_connect_not_installed='openfsd is not installed on %s, or not with openfsdctl'
+    T_cli_connect_no_list='%s has no list of servers'
+    T_cli_connect_forget_ask='This machine manages the network %s. Forget its list here and take this one?'
+    T_cli_connect_other_address='%s is %s in the list of servers, which does not answer from here: this computer uses %s for it'
+    T_cli_connect_done='This machine manages the network %s now, without openfsd running on it. Its servers:'
+    T_cli_connect_hint='If a server has another address for this computer: openfsdctl fleet connect USER@HOST with that address'
+    T_cli_update_one='update takes one VERSION, and names of servers'
+    T_cli_update_unknown='%s is neither a version such as v2.1.0 nor a server of this network'
+    T_cli_update_no_version='no server of the network says which version it runs'
+    T_cli_update_older='%s is older than what runs on %s, and might not be able to read the data there. To go back on one server: openfsdctl rollback, on that server'
+    T_cli_update_ask='Update %s to openfsd %s, one at a time? The people on a server that restarts are connected again within seconds, there or on another server.'
+    T_cli_update_ask_all='Update every server of the network to openfsd %s, one at a time? The people on a server that restarts are connected again within seconds, there or on another server.'
+    T_cli_restart_ask='Restart %s, one at a time? The people on a server that restarts are connected again within seconds.'
+    T_cli_restart_ask_all='Restart every server of the network, one at a time? The people on a server that restarts are connected again within seconds.'
+    T_cli_sync_clash='%s and %s have different lists of the servers: each list was changed without the other.'
+    T_cli_sync_clash_here='This machine and %s have different lists of the servers: each list was changed without the other.'
+    T_cli_sync_which='Say which list is right: openfsdctl fleet sync --from %s, or --from %s'
+    T_cli_remove_one='fleet remove takes one server at a time'
+    T_cli_remove_away='%s does not answer%s. %s To remove it from the list: openfsdctl fleet remove %s --force'
+    T_cli_remove_ask='Remove %s from the network?'
+    T_update_lock_waits='another openfsdctl is looking for an update or installing one: waiting until it is done'
+    T_update_undone='openfsd %s was installed on %s and removed again: %s'
+    T_update_not='openfsd was not updated: %s'
+    T_update_not_yet='openfsd was not updated: %s. First run: sudo openfsdctl update --version %s'
+    T_update_not_cluster='openfsd was not updated: %s. Solve this first, or update now with --force: people might not be able to sign in while it restarts'
+    T_update_not_backup='openfsd was not updated: its database could not be backed up first. To update without this backup, add --force'
+    T_update_not_unwell='openfsd was not updated, because this server has a problem that an update might make worse (%s). Solve it first, or update now with --force'
+    T_update_why_running='another update is running'
+    T_update_why_file='the file %s cannot be used'
+    T_update_why_too_old='openfsd %s can only replace %s or a newer version, and %s is installed here'
+    T_update_why_backup='the database could not be backed up first'
+    T_update_why_room='nothing could be written to the disk (is it full?)'
+    T_update_why_files='its files could not be put in place (is the disk full?)'
+    T_update_why_shutdown='this machine is shutting down'
+    T_update_why_cut='the update was interrupted'
+    T_update_why_damaged='the program file of openfsd is damaged'
+    T_update_why_not_run='the update was interrupted before the new version ran'
+    T_update_why_somebody='somebody went back to the earlier version'
+    T_update_why_download='it could not be downloaded'
+    T_update_running='another update is running'
+    T_update_runs_already='openfsd %s is installed already'
+    T_update_starts='updating openfsd from %s to %s'
+    T_update_cluster_behind='not every core server has the newest data (%s): the update goes on'
+    T_update_not_installed='openfsd %s was not installed: %s. This server still has %s'
+    T_update_not_installed_lost='openfsd %s was not installed: %s. The program of %s could not be put back either, so openfsd cannot start. Free some disk space, then run the installer again'
+    T_update_status_unfinished='the update from %s to %s that began on %s is not finished. If it was interrupted, openfsdctl finishes it within an hour. To finish it now: sudo openfsdctl update'
+    T_update_status_updated='updated from %s to %s'
+    T_update_status_went='changed from %s to %s'
+    T_update_status_cut='the update from %s to %s was interrupted. This server still has %s'
+    T_update_goes_back='openfsd %s does not work here (%s): going back to %s'
+    T_update_waits_core='waiting until all core servers have the same data: %s'
+    T_update_updated='updated to %s'
+    T_update_later='this machine is shutting down: openfsdctl finishes the update after the next start'
+    T_update_runs_again='openfsd %s runs again'
+    T_update_back_unwell='openfsd %s is installed again, but it does not work either: %s. To see what is wrong: sudo openfsdctl status'
+    T_update_back_failed='openfsd %s could not be put back (the reason is above). To see what is wrong: sudo openfsdctl status'
+    T_update_settles='the update from openfsd %s to %s was interrupted: finishing it now'
+    T_update_has_problem='openfsd %s has a problem: %s'
+    T_update_waits_stopped='openfsd was not running on %s, so the update from %s to %s could not be finished. Start openfsd, and openfsdctl finishes the update within an hour: sudo openfsdctl start'
+    T_update_waits_others='it is not known yet whether openfsd %s works here: this server does not reach a core server, or too few core servers answer'
+    T_update_waits_others_back='it is not known yet whether openfsd %s works here: this server does not reach a core server, or too few core servers answer. If the other servers work and this message stays, %s might be the reason. To go back to %s: sudo openfsdctl rollback'
+    T_update_waits_damaged='the program file of openfsd on this server is damaged. To repair it, run the installer again'
+    T_update_waits_problem='openfsd %s had a problem on %s: %s. There is no earlier version on this machine to go back to'
+    T_update_waits_problem_back='openfsd %s had a problem on %s: %s. It has already run here since the update, so openfsdctl does not go back by itself. To go back to %s: sudo openfsdctl rollback'
+    T_update_waits_back_failed='openfsd %s does not work here (%s), and %s could not be put back. The reason is in the log file %s'
+    T_update_waits_neither='openfsd %s did not run on %s (%s), and %s did not run either. openfsdctl does not go back by itself any more. To try %s again: sudo openfsdctl rollback'
+    T_update_incomplete_never_ran='the files of openfsd %s were only partly installed, and it never ran: going back to %s'
+    T_update_incomplete='the files of openfsd %s were only partly installed, and the log does not show whether it ran: going back to %s'
+    T_update_held='openfsd %s was not installed. This server still has %s'
+    T_update_goes_forth='openfsd %s does not work here either (%s): putting %s back'
+    T_update_db_restores='openfsd %s cannot read the database that the newer version changed: restoring the backup from before the update'
+    T_update_db_restored='the backup %s is restored. The database with all changes since the update is kept in %s'
+    T_update_db_live='the newest database is in use again, with every change'
+    T_update_db_kept='the database that was in use until now is kept in %s'
+    T_update_db_lost='the newest database could not be put back: it is in %s'
+    T_update_back_tells='If openfsd %s cannot read the database any more, the backup from before the update (%s) is restored. Accounts, passwords and settings that changed since then are not in it; the database with these changes is kept in a file.'
+    T_update_no_earlier='there is no earlier version on this machine to go back to'
+    T_update_back_level='not going back: the core servers work at compatibility level %s now, and openfsd %s supports at most level %s. Update to a newer version that solves the problem instead'
+    T_update_back_level_unknown='not going back: the core servers work at compatibility level %s now, and the earlier version of openfsd supports at most level %s. Update to a newer version that solves the problem instead'
+    T_update_back_room='not going back: the disk has no room to keep openfsd %s, which works now. Free some disk space first'
+    T_update_back_no_copy='the disk has no room to keep openfsd %s: going back without keeping it'
+    T_update_back_not_placed='the program of openfsd %s could not be put in place (is the disk full?)'
+    T_update_back_not_placed_unknown='the program of the earlier version of openfsd could not be put in place (is the disk full?)'
+    T_update_back_neither='openfsd %s does not work here either: %s. To see what is wrong: sudo openfsdctl status'
+    T_update_back_undone='openfsd %s does not work here (%s). openfsd %s runs again'
+    T_update_back_lost='openfsd %s does not work here (%s), and openfsd %s does not work any more (%s). To see what is wrong: sudo openfsdctl status'
+    T_update_back_same='neither openfsd %s nor %s works here, so the version is not the reason: %s. openfsd %s is installed again, with all its data. To see what is wrong: sudo openfsdctl status'
+    T_update_back_both='neither openfsd %s (%s) nor %s (%s) works here. openfsd %s is installed again, with all its data. To see what is wrong: sudo openfsdctl status'
+    T_update_back_settled='an interrupted update was finished first, so openfsd %s is installed now. If you still want to go back, do this again'
+    T_update_back_changed='nothing was done, because the installed version changed while the question was open. It is %s now. If you still want to go back, do this again'
+    T_update_bad_argument='"%s" is not an option of this command'
+    T_update_bad_argument_version='a version is given with --version: sudo openfsdctl update --version %s'
+    T_update_none_here='openfsd is not installed on this machine'
+    T_update_no_file='there is no file "%s"'
+    T_update_no_version='there is no openfsd %s for this kind of machine (%s). All versions are at %s'
+    T_update_too_old='openfsd %s cannot replace %s. Update to %s or a newer version first: sudo openfsdctl update'
+    T_update_older='openfsd %s is older than %s, which is installed here, and might not be able to read its database. To go back to the version from before the last update: sudo openfsdctl rollback. To install %s all the same: sudo openfsdctl update --version %s --force'
+    T_update_ask='Update openfsd from %s to %s?'
+    T_update_ask_bundle='Install openfsd from %s in place of %s?'
+    T_update_ask_back='Go back from openfsd %s to %s?'
+    T_update_ask_forth='This server went back from openfsd %s. Install it again?'
+    T_update_ask_restarts='The server restarts. The people online are connected again within seconds.'
+    T_update_runs_now='openfsd %s runs now'
+    T_update_not_again='openfsdctl does not offer or install openfsd %s by itself any more. To install it again: sudo openfsdctl update --version %s'
+    T_update_is_out='openfsd %s is out'
+    T_update_check_new='openfsd %s is out. This server has %s. To update: sudo openfsdctl update'
+    T_update_takes_channel='stable, beta or dev'
+    T_update_takes_window='two hours of the day, such as 02-05, or any'
+    T_update_takes_soak='a number of hours from 0 to 720'
+    T_update_takes_stagger='a number of minutes from 0 to 720'
+    T_update_note_channel='The channel of automatic updates has to be stable, beta or dev. It is set to "%s", so %s is used'
+    T_update_note_window='The update window of automatic updates has to be two hours of the day, such as 02-05, or any. It is set to "%s", so %s is used'
+    T_update_note_soak='The waiting time of automatic updates has to be 0 to 720 hours. It is set to "%s", so %s is used'
+    T_update_note_stagger='The time between servers of automatic updates has to be 0 to 720 minutes. It is set to "%s", so %s is used'
+    T_update_auto='auto-update: %s'
+    T_update_auto_off='auto-update: %s; automatic updates are turned off'
+    T_update_auto_installs='auto-update: installing %s'
+    T_update_auto_updated='auto-update: updated to %s'
+    T_update_held_source='openfsd %s was built from source, so it is not updated by itself. The newest release is %s'
+    T_update_held_window='openfsd %s is out. It will be installed in the update window, %s h'
+    T_update_held_turn='openfsd %s is out. The servers of the network are updated one after the other: the turn of this one is after %s'
+    T_update_held_problem='openfsd %s is out. It is not installed while this server has a problem: %s'
+    T_update_held_cluster='openfsd %s is out. It is not installed until all core servers have the same data (%s)'
+    T_update_held_failed='openfsd %s is out, but could not be installed: %s. openfsdctl tries again in an hour'
+    T_api_wrong_password='The CID or the password is wrong.'
+    T_api_signed_out='You are not signed in any more, so nothing was changed.'
+    T_api_forbidden='This account may not do that.'
+    T_api_forbidden_cid='This account may not do that: you are signed in as CID %s.'
+    T_api_forbidden_rating='This account may not do that: you are signed in as CID %s (%s).'
+    T_api_suspended='This account is suspended or inactive, so it cannot sign in.'
+    T_api_rating_too_high='Nobody can give a higher rating than their own.'
+    T_api_same_rating='This person'\''s rating is not lower than yours, so only an administrator can do that.'
+    T_api_delete_self='You are signed in with this account, so you cannot delete it.'
+    T_api_too_long='The text is too long.'
+    T_api_bad_value='The server does not accept one of these values. It might be too long.'
+    T_api_bad_character='This value has a character that is not allowed here, such as '\'':'\''.'
+    T_api_not_online='This person is not online any more.'
+    T_api_gone='It does not exist any more.'
+    T_api_too_many='Too many tries. Wait 1 minute, then try again.'
+    T_api_busy='The server is busy, or its database does not answer. Try again in a moment.'
+    T_api_other='The server says: %s.'
+    T_api_other_code='The server answered with error %s. The reason might be in its log.'
+    T_api_no_answer='The server did not answer. If you changed something, check whether it was saved.'
+    T_api_expired='Sign in again: the sign-in expired, the password was changed, or everyone was signed out.'
+    T_fleet_list_empty='the new list of servers was empty, so the old one was kept'
+    T_fleet_list_unwritten='the list of servers could not be written, so the old one was kept (is the disk full?)'
+    T_fleet_list_newer_there='the list of servers on %s is newer than the one on this machine, so it was not replaced. To get the newest list: openfsdctl fleet sync'
+    T_fleet_list_not_sent_one='no answer from %s, which still has the old list of servers. When it is back, run: openfsdctl fleet sync'
+    T_fleet_list_not_sent_other='no answer from %s, which still have the old list of servers. When they are back, run: openfsdctl fleet sync'
+    T_fleet_list_taken='this machine now has the newer list of servers from %s'
+    T_fleet_list_clash='%s and %s have different lists of servers, because the list was changed in two places at the same time. To see the differences and choose one: openfsdctl fleet sync'
+    T_fleet_list_clash_here='this machine and %s have different lists of servers, because the list was changed in two places at the same time. To see the differences and choose one: openfsdctl fleet sync'
+    T_fleet_list_unread='the list of servers on %s could not be read'
+    T_fleet_differs_only='%s is only in the list of %s'
+    T_fleet_differs_ssh='%s: SSH address %s in the list of %s, %s in that of %s'
+    T_fleet_differs_role='%s: role %s in the list of %s, %s in that of %s'
+    T_fleet_differs_host='%s: public address %s in the list of %s, %s in that of %s'
+    T_fleet_differs_number='%s: edge number %s in the list of %s, %s in that of %s'
+    T_fleet_differs_region='%s: region %s in the list of %s, %s in that of %s'
+    T_fleet_differs_member='%s: core server number %s in the list of %s, %s in that of %s'
+    T_fleet_differs_kind='%s: kind of core server %s in the list of %s, %s in that of %s'
+    T_fleet_differs_cluster='%s: address for the core servers %s in the list of %s, %s in that of %s'
+    T_fleet_differs_here_only='%s is only in the list of this machine'
+    T_fleet_differs_here_ssh='%s: SSH address %s in the list of this machine, %s in that of %s'
+    T_fleet_differs_here_role='%s: role %s in the list of this machine, %s in that of %s'
+    T_fleet_differs_here_host='%s: public address %s in the list of this machine, %s in that of %s'
+    T_fleet_differs_here_number='%s: edge number %s in the list of this machine, %s in that of %s'
+    T_fleet_differs_here_region='%s: region %s in the list of this machine, %s in that of %s'
+    T_fleet_differs_here_member='%s: core server number %s in the list of this machine, %s in that of %s'
+    T_fleet_differs_here_kind='%s: kind of core server %s in the list of this machine, %s in that of %s'
+    T_fleet_differs_here_cluster='%s: address for the core servers %s in the list of this machine, %s in that of %s'
+    T_fleet_ssh_changed='another machine at its address?'
+    T_fleet_ssh_changed_why='The machine at %s has a different SSH host key than before. Either it was installed again, or another machine answers at this address.'
+    T_fleet_ssh_changed_fix='If you installed it again, remove the old key with this command, then try again:'
+    T_fleet_ssh_key='SSH key not accepted'
+    T_fleet_ssh_key_why='%s does not accept the SSH key of this machine for the user %s.'
+    T_fleet_ssh_sudo='sudo asks for a password'
+    T_fleet_ssh_sudo_why='The SSH login on %s works, but sudo asks %s for a password there, and openfsdctl cannot type one.'
+    T_fleet_ssh_sudo_fix='Use the SSH address %s instead, or allow sudo without a password with this command there:'
+    T_fleet_ssh_no_sudo='sudo is missing there'
+    T_fleet_ssh_no_sudo_why='%s is not root on %s, and sudo is not installed there. Use the SSH address %s instead.'
+    T_fleet_ssh_no_bash='bash is missing there'
+    T_fleet_ssh_no_bash_why='%s has no bash, which openfsdctl needs there.'
+    T_fleet_ssh_name='address not found'
+    T_fleet_ssh_name_why='The name %s could not be found. Check the spelling.'
+    T_fleet_ssh_refused='SSH is refused'
+    T_fleet_ssh_refused_why='%s refuses the SSH connection. Check that sshd runs there. If it uses another port than 22, write the address as USER@HOST:PORT.'
+    T_fleet_ssh_away='no answer'
+    T_fleet_ssh_no_route_why='This machine finds no route to %s. Check that it is switched on and that the address is right.'
+    T_fleet_ssh_away_why='%s does not answer over SSH. Check that it is switched on and that no firewall blocks SSH.'
+    T_fleet_ssh_no_ctl='openfsdctl is missing there'
+    T_fleet_ssh_no_ctl_why='openfsdctl is not installed on %s any more.'
+    T_fleet_ssh_noise='its shell prints text'
+    T_fleet_ssh_noise_why='The SSH login on %s works, but the shell there prints text of its own first: "%s". That text would get into every answer and every file, so nothing was changed there.'
+    T_fleet_ssh_noise_fix='In ~/.bashrc there (or /etc/bash.bashrc), add this line above the lines that print the text:'
+    T_fleet_ssh_key_make='This machine has no SSH key yet. Create one with this command, then try again:'
+    T_fleet_ssh_key_copy='Copy the key there. This asks once for the password of that machine:'
+    T_fleet_ssh_key_add='Or add this line to %s there:'
+    T_fleet_address_unwritten='the SSH address of %s could not be saved (is the disk full?)'
+    T_fleet_no_address='the list of servers has no SSH address for %s'
+    T_fleet_copy_damaged='the copy of %s on %s is damaged: try again'
+    T_fleet_ctl_newer='openfsdctl on %s is newer than the one on this machine (interface %s, here %s): update openfsdctl on this machine first'
+    T_fleet_bundle_bad_option='"%s" is not an option of this command'
+    T_fleet_bundle_one_file='this command takes only one FILE'
+    T_fleet_bundle_no_folder='there is no directory "%s"'
+    T_fleet_bundle_is_folder='"%s" is a directory: give the name of a file'
+    T_fleet_bundle_unwritten='%s could not be written (is the disk full?)'
+    T_fleet_bundle_made='to install it on another machine, copy the file there and run: %s'
+    T_fleet_bundle_none='openfsd %s for %s was not found: it cannot be downloaded, and no server of that kind in the network has it'
+    T_fleet_asking='Asking the servers how they are%s'
+    T_fleet_asking_hint='waiting for %s'
+    T_fleet_no_script='openfsdctl cannot find its own file'
+    T_fleet_no_tmp='no file could be created in /tmp (is the disk full?)'
+    T_fleet_name_takes='a short name of letters, digits, dots and dashes'
+    T_fleet_name_takes_length='at most 40 characters'
+    T_fleet_vet_name='"%s" cannot be the name of a server. A name has letters, digits, dots and dashes, and it begins with a letter or a digit.'
+    T_fleet_vet_name_length='The name "%s" is too long. A name has at most 40 characters.'
+    T_fleet_vet_system='That machine (%s) has no systemd, which openfsd needs to start. Use a Linux with systemd, such as Debian, Ubuntu or Fedora.'
+    T_fleet_vet_system_unknown='That machine has no systemd, which openfsd needs to start. Use a Linux with systemd, such as Debian, Ubuntu or Fedora.'
+    T_fleet_vet_self='That address is this server itself. Give the address of another machine.'
+    T_fleet_vet_member='That machine is in the network already, as %s. To change its address, name or region: openfsdctl fleet edit %s. To give it another role, remove it first: openfsdctl fleet remove %s'
+    T_fleet_vet_name_taken='There is a server called %s in the network already (%s). Give this one another name.'
+    T_fleet_vet_newer='openfsd %s is installed there, which is newer than %s in this network. Update the network first (openfsdctl fleet update), or remove openfsd from that machine (there: sudo openfsdctl uninstall).'
+    T_fleet_vet_unfinished='openfsd runs there already as a core server of this network, but adding it did not finish the last time. It is removed first, then added again.'
+    T_fleet_vet_runs_group='openfsd runs there already, as a core server of the group "%s".'
+    T_fleet_vet_runs_group_clients_one='openfsd runs there already, as a core server of the group "%s" with %s person online.'
+    T_fleet_vet_runs_group_clients_other='openfsd runs there already, as a core server of the group "%s" with %s people online.'
+    T_fleet_vet_runs_edge='openfsd runs there already, as an edge server of a network.'
+    T_fleet_vet_runs_edge_clients_one='openfsd runs there already, as an edge server of a network with %s person online.'
+    T_fleet_vet_runs_edge_clients_other='openfsd runs there already, as an edge server of a network with %s people online.'
+    T_fleet_vet_runs_relay='openfsd runs there already, as a relay of a network.'
+    T_fleet_vet_runs_relay_clients_one='openfsd runs there already, as a relay of a network with %s person online.'
+    T_fleet_vet_runs_relay_clients_other='openfsd runs there already, as a relay of a network with %s people online.'
+    T_fleet_vet_runs_own='openfsd runs there already, as a server of its own.'
+    T_fleet_vet_runs_own_clients_one='openfsd runs there already, as a server of its own with %s person online.'
+    T_fleet_vet_runs_own_clients_other='openfsd runs there already, as a server of its own with %s people online.'
+    T_fleet_vet_stopped='openfsd is installed there already, but it is stopped. It has accounts of its own.'
+    T_fleet_vet_takes='As part of this network, that machine uses the accounts of this network. Its own accounts and settings are not used any more, but their files stay there.'
+    T_fleet_vet_takes_clients='As part of this network, that machine uses the accounts of this network, and the people online there are disconnected. Its own accounts and settings are not used any more, but their files stay there.'
+    T_fleet_settings_unread='the settings of %s could not be read'
+    T_fleet_core_unread='the settings of the core servers could not be read'
+    T_fleet_mend_keys='%s: accepts every edge server and relay in the list now, and none that was removed'
+    T_fleet_mend_core='%s: knows the addresses of all core servers now'
+    T_fleet_mend_members='%s: knows all core servers now'
+    T_fleet_sync_title='Sync the servers'
+    T_fleet_sync_intro='Every server gets the same list of servers, and the changes it missed while it was off. A server that needs new keys or addresses restarts; the people on it are connected again within seconds.'
+    T_fleet_sync_stopped='Not every server has the newest list and settings yet. Solve the problem above, then run again: openfsdctl fleet sync'
+    T_fleet_sync_unwell='%s is not healthy: %s'
+    T_fleet_sync_but='All servers that answer have the same list now, but: %s'
+    T_fleet_sync_done='All servers have the same list and know each other.'
+    T_fleet_sync_left_one='Done, but %s did not answer. When it is back, sync again: openfsdctl fleet sync'
+    T_fleet_sync_left_other='Done, but %s did not answer. When they are back, sync again: openfsdctl fleet sync'
+    T_fleet_self_listed='this server is in the list of servers now, as %s with the SSH address %s. The other servers and your own computer log in there. To change it: openfsdctl fleet edit %s --ssh USER@HOST'
+    T_fleet_step_copy_list='Copy the list of servers to every server'
+    T_fleet_step_number='Give %s another edge number (%s has %s too)'
+    T_fleet_step_ghost='Remove core server %s (%s), not in the list'
+    T_fleet_step_mend='Bring the settings of %s up to date'
+    T_fleet_step_connect='Connect to %s'
+    T_fleet_step_connect_two='Connect to %s and %s'
+    T_fleet_step_ghost_look='Check whether it is a core server already'
+    T_fleet_step_install='Install openfsd on %s'
+    T_fleet_step_install_version='Install openfsd %s on %s'
+    T_fleet_step_keys='Read its key'
+    T_fleet_step_cluster_key='Read its key for the other core servers'
+    T_fleet_step_member_keys='Read the keys of the three core servers'
+    T_fleet_step_accept='Let the core servers accept %s (they restart)'
+    T_fleet_step_start_edge='Start %s as edge server %s'
+    T_fleet_step_start_relay='Start %s as relay %s'
+    T_fleet_step_start_voter='Start %s as core server %s'
+    T_fleet_step_start_witness='Start %s as core server %s (witness)'
+    T_fleet_step_start_spare='Start %s as core server %s (spare)'
+    T_fleet_step_firewall='Open the ports in its firewall'
+    T_fleet_step_list='Add %s to the list of servers'
+    T_fleet_step_member_ports='Open the ports between the core servers'
+    T_fleet_step_claim='Reserve the number %s for it'
+    T_fleet_step_join='Let the others accept core server %s'
+    T_fleet_step_tell_new='Tell the edge servers about the new core server'
+    T_fleet_step_tell_new_restart='Tell the edge servers about it (each restarts once)'
+    T_fleet_step_tell_every='Tell the edge servers about every core server'
+    T_fleet_step_tell_every_restart='Tell the edge servers about them (each restarts once)'
+    T_fleet_step_tell_left='Tell the edge servers which core servers are left'
+    T_fleet_step_tell_left_restart='Tell the edge servers about this (each restarts once)'
+    T_fleet_step_tell_address='Tell the edge servers its new address (they restart)'
+    T_fleet_step_giveup='Undo the last try, which was interrupted'
+    T_fleet_step_backup='Back up this server'\''s database'
+    T_fleet_step_seed='Prepare the core servers with this server'\''s data'
+    T_fleet_step_first='Restart this server as core server 1'
+    T_fleet_step_second='Start %s as core server 2'
+    T_fleet_step_group_wait='Wait until all three servers work together'
+    T_fleet_step_client_ports='Open the ports that people connect to'
+    T_fleet_step_list_group='Add the core servers to the list of servers'
+    T_fleet_step_back='Let this server run alone again'
+    T_fleet_step_release='Put %s back as it was before'
+    T_fleet_step_forget='Delete the notes about the setup'
+    T_fleet_step_group_on='Start openfsd on %s and %s, also at boot'
+    T_fleet_step_member_out='Remove %s from the core servers'
+    T_fleet_step_stop='Stop openfsd on %s'
+    T_fleet_step_key='Remove its key from the core servers'
+    T_fleet_step_key_restart='Remove its key from the core servers (they restart)'
+    T_fleet_step_unlist='Remove %s from the list of servers'
+    T_fleet_step_edit_login='Log in at %s'
+    T_fleet_step_edit_ssh='Save its SSH address'
+    T_fleet_step_edit_region='Change its region (it restarts)'
+    T_fleet_step_edit_region_list='Save its region in the list'
+    T_fleet_step_edit_host='Change its public address (it restarts)'
+    T_fleet_step_edit_host_list='Save its public address in the list'
+    T_fleet_step_edit_name='Save the name %s on the server'
+    T_fleet_step_edit_name_list='Save the name %s in the list'
+    T_fleet_version_unknown='no server of the network says which version it runs'
+    T_fleet_aside_failed='openfsdctl could not save what is on %s now (is the disk full?), so nothing was changed there'
+    T_fleet_release_stopped='openfsd is stopped on %s.'
+    T_fleet_release_as_before='%s is as it was before: openfsd is stopped there and has its old settings.'
+    T_fleet_release_not_stopped='%s has its old settings again, but openfsd could not be stopped there. To see its state, run there: sudo openfsdctl status'
+    T_fleet_release_runs='The server that ran on %s before runs again with its old settings and data.'
+    T_fleet_release_not_running='%s has its old settings and data again, but openfsd does not run there as before. To see why, run there: sudo openfsdctl status'
+    T_fleet_release_failed='%s could not be put back as it was before. Its old settings are kept in %s there.'
+    T_fleet_release_already='%s was put back as it was before already.'
+    T_fleet_add_ask_one='The core server %s is not healthy now. The core servers have to restart to accept the new server. For those seconds nobody can sign in; the people online are connected again after that.'
+    T_fleet_add_ask_other='The core servers %s are not healthy now. The core servers have to restart to accept the new server. For those seconds nobody can sign in; the people online are connected again after that.'
+    T_fleet_left_key='When it is back, '\''openfsdctl fleet sync'\'' gives it the key of the new server'
+    T_fleet_left_old_key='It still accepts the removed server; when it is back, '\''openfsdctl fleet sync'\'' changes this'
+    T_fleet_left_links='When it is back, '\''openfsdctl fleet sync'\'' gives it the addresses of the core servers'
+    T_fleet_left_member='When it is back, '\''openfsdctl fleet sync'\'' tells it about the new core server'
+    T_fleet_left_peers='When it is back, '\''openfsdctl fleet sync'\'' tells it which core servers are left'
+    T_fleet_left_running='openfsd was not stopped there'
+    T_fleet_left_running_folder='openfsd was not stopped there. Its settings and data from before are in %s there'
+    T_fleet_key_accepts='%s: adding the key of the new server'
+    T_fleet_core_away='no core server answers'
+    T_fleet_edge_links='%s: updating the addresses of the core servers'
+    T_fleet_secret_not_copied='%s is not copied: it is a secret, and the older openfsdctl there would show it to everybody on that machine'
+    T_fleet_secret_refused='%s is a secret, and the older openfsdctl on %s would show it to everybody on that machine. Update %s first: openfsdctl fleet update'
+    T_fleet_no_start='openfsd does not start on %s: %s'
+    T_fleet_not_healthy='%s is not healthy: %s'
+    T_fleet_no_link='the join link of the core servers is not known, and the new server needs it to reach them'
+    T_fleet_edge_waits='waiting until the core servers accept it'
+    T_fleet_edge_outside='%s runs, but it has not joined the network after %s s (%s). It has to reach the core servers at %s over UDP.'
+    T_fleet_edge_port='Open UDP port %s on %s, in the firewall of the machine and in that of its hosting provider. If %s cannot reach that address at all, give the core server another one: openfsdctl fleet edit %s --host ADDRESS'
+    T_fleet_edges_restart='The edge servers and relays restart too, one at a time, to learn which core servers there are. The people on them are connected again within seconds.'
+    T_fleet_add_title='Add %s'
+    T_fleet_add_intro_edge='%s becomes an edge server: people connect to it, and the core servers keep the accounts. Each core server restarts once; the people on it are connected again within seconds.'
+    T_fleet_add_intro_relay='%s becomes a relay: it passes data on between edge servers, and nobody connects to it. Each core server restarts once; the people on it are connected again within seconds.'
+    T_fleet_add_intro_voter='%s becomes a core server: it has a copy of all accounts and can take the lead when another core server fails.'
+    T_fleet_add_intro_witness='%s becomes a witness: a core server without accounts that only votes on which core server leads the others.'
+    T_fleet_add_intro_spare='%s becomes a spare: it has a copy of all accounts and takes over for a core server that stays off.'
+    T_fleet_add_done='%s is part of the network and healthy.'
+    T_fleet_add_unsent_one='The setting %s was not copied to it: it is a secret, and the older openfsdctl there would show it to everybody on that machine. Set it there: sudo openfsdctl set --stdin'
+    T_fleet_add_unsent_other='The settings %s were not copied to it: they are secrets, and the older openfsdctl there would show them to everybody on that machine. Set them there: sudo openfsdctl set --stdin'
+    T_fleet_add_left_one='%s did not answer and does not know about this yet. When it is back, run: openfsdctl fleet sync'
+    T_fleet_add_left_other='%s did not answer and do not know about this yet. When they are back, run: openfsdctl fleet sync'
+    T_fleet_add_no_group='this network has only one core server. To add more, first go to three core servers: openfsdctl fleet make-group'
+    T_fleet_add_bad_role='there is no role "%s"'
+    T_fleet_add_undo_member='%s is part of the network, but not everything is done. To finish the rest: openfsdctl fleet sync'
+    T_fleet_add_undo_stays='%s is core server %s now and could not be removed again. It keeps running, because the core servers count its vote. When the other core servers are healthy, add it again: openfsdctl first removes it, then adds it.'
+    T_fleet_add_undo_nothing='%s was not added, and nothing was changed.'
+    T_fleet_add_undone='%s was not added, and what was done for it is undone. Solve the problem above, then try again.'
+    T_fleet_add_undone_key='%s was not added, and what was done for it is undone. The core servers still accept its key until they restart. Solve the problem above, then try again.'
+    T_fleet_no_member='no healthy core server answers'
+    T_fleet_member_taken='there is a core server %s already: somebody added one at the same time. The core servers were not changed: try again'
+    T_fleet_member_unknown='%s does not say which core servers there are. Try again in 1 minute'
+    T_fleet_member_unknown_unchanged='%s does not say which core servers there are. Nothing was changed: try again in 1 minute'
+    T_fleet_member_waits='waiting until core server %s works with the others'
+    T_fleet_member_slow='core server %s did not work with the others within 3 minutes'
+    T_fleet_member_at='core server %s at %s'
+    T_fleet_member_needed_one='%s cannot be removed now, because the core server %s does not answer. Without %s, too few core servers would be left, and nobody could sign in anywhere. Get %s running again first. If it is gone for good, remove it: openfsdctl fleet remove %s --force'
+    T_fleet_member_needed_other='%s cannot be removed now, because the core servers %s do not answer. Without %s, too few core servers would be left, and nobody could sign in anywhere. Get %s running again first. If they are gone for good, remove one of them: openfsdctl fleet remove %s --force'
+    T_fleet_member_needed_sync_one='%s cannot be removed now, because the core server %s does not answer. Without %s, too few core servers would be left, and nobody could sign in anywhere. Get %s running again first. If it is gone for good, remove it: openfsdctl fleet sync'
+    T_fleet_member_needed_sync_other='%s cannot be removed now, because the core servers %s do not answer. Without %s, too few core servers would be left, and nobody could sign in anywhere. Get %s running again first. If they are gone for good, remove those that are not in the list of servers: openfsdctl fleet sync'
+    T_fleet_member_blocked='%s runs, but the other core servers do not reach it at %s. They talk to each other over UDP port %s, in both directions. Open it on each of them, in the firewall of the machine and in that of its hosting provider.'
+    T_fleet_member_last='no other core server with the accounts is healthy, so %s cannot be removed now. Nothing was changed'
+    T_fleet_member_no_leader='no core server leads the others now: more than half of them have to work together before anything can be changed. Nothing was changed. If too many are gone for good, see docs/runbook.md, "Restore from a backup"'
+    T_fleet_nothing_changed='nothing was changed.'
+    T_fleet_member_leads='%s leads the core servers: %s takes over first'
+    T_fleet_member_not_led='%s could not take over. Nothing was changed'
+    T_fleet_member_not_led_yet='%s did not take over, so nothing was stopped. Try again in 1 minute'
+    T_fleet_member_gone='%s is not one of the core servers any more'
+    T_fleet_member_checks='checking that the core servers work without %s'
+    T_fleet_member_still_needed='the core servers do not work without %s yet, so nothing was stopped, and %s keeps running. Check that the others run (openfsdctl fleet status), then try again'
+    T_fleet_member_ghost='%s is core server %s already, from a try that did not finish: removing it first'
+    T_fleet_group_title='Use three core servers'
+    T_fleet_group_intro='This server becomes core server 1 of the group "%s" and restarts once; the people on it are connected again within seconds. If something goes wrong, it runs alone again with all its data, unless the other two already work without it.'
+    T_fleet_group_finish_intro='The three core servers work already. The remaining steps are done now.'
+    T_fleet_group_done='The network has three core servers now: %s, %s and %s. If one of them fails, the network goes on.'
+    T_fleet_group_foreign='This server is number %s of the core servers in the group "%s", which was not set up with openfsdctl. The list of servers does not have this group, so openfsdctl cannot manage it.'
+    T_fleet_group_already='This network has several core servers already. To add another one, use "Add a server" (openfsdctl fleet add).'
+    T_fleet_group_on_core='Run openfsdctl on %s for this: the accounts are there, and the other core servers get them from it.'
+    T_fleet_group_on_core_unnamed='Run openfsdctl on the core server for this: the accounts are there, and the other core servers get them from it.'
+    T_fleet_group_not_edge='This server does not keep the accounts. Run openfsdctl on %s for this: the accounts are there.'
+    T_fleet_group_not_edge_unnamed='This server does not keep the accounts. Run openfsdctl on the core server for this: the accounts are there.'
+    T_fleet_group_slow='the core servers did not work together within 4 minutes: %s'
+    T_fleet_group_listed='The three core servers work and are in the list of servers. To finish the rest: openfsdctl fleet sync'
+    T_fleet_group_unlisted='The three core servers work, but they are not in the list of servers yet. To finish this: openfsdctl fleet make-group'
+    T_fleet_group_not_undone='This server is not back as it was. Solve the problem above, then run: openfsdctl fleet make-group --cancel'
+    T_fleet_group_undone='This server is the only core server, as before. Solve the problem above, then try again.'
+    T_fleet_group_forgotten='this server has no notes any more about how the three core servers were set up. Go back to one core server, then set them up again'
+    T_fleet_group_on_away='%s does not answer. If openfsd does not run there, start it there: sudo systemctl enable --now openfsd'
+    T_fleet_cancel_title='Go back to one core server'
+    T_fleet_cancel_intro='The accounts stay as they are now. This server restarts; the people on it are connected again within seconds.'
+    T_fleet_cancel_accounts='This server runs alone again, with the accounts as they are now.'
+    T_fleet_cancel_others='openfsd on %s and %s is stopped, or runs again as it did before. The people online there are disconnected.'
+    T_fleet_cancel_left='%s did not answer. If openfsd still runs there, stop it there: sudo openfsdctl stop-disable'
+    T_fleet_cancel_stopped='This is not finished. Solve the problem above, then run again: openfsdctl fleet make-group --cancel'
+    T_fleet_back_unwell='This server does not run alone again yet: %s. To see what is wrong: sudo openfsdctl status'
+    T_fleet_back_unwell_kept='It has the accounts as they were on the three core servers. Its database from before that is %s'
+    T_fleet_back_done='This server runs alone again.'
+    T_fleet_back_done_all='This server runs alone again, with all its data.'
+    T_fleet_back_done_kept='This server runs alone again, with the accounts as they are now. Its database from before there were three core servers is kept as %s'
+    T_fleet_back_done_backup='This server runs alone again, with the accounts from before there were three core servers. Later changes to accounts are only in this backup: %s'
+    T_fleet_back_done_store='This server runs alone again, with the accounts from before there were three core servers. Later changes to accounts could not be copied: they are only in %s'
+    T_fleet_back_postgresql='this server kept its accounts in PostgreSQL before there were three core servers, and later changes cannot be put back there. Nothing was changed. To keep the three core servers, finish the setup: openfsdctl fleet make-group'
+    T_fleet_back_no_copy='the accounts could not be copied (is the disk full?), so nothing was changed'
+    T_fleet_back_copy_older='the copy of the accounts was made shortly before openfsd was stopped: the last changes might be missing'
+    T_fleet_back_not_placed='The accounts could not be put in place on this server, so the three core servers go on. The accounts are also in %s. Solve the problem above, then go on with: openfsdctl fleet make-group. Or go back to one core server: openfsdctl fleet make-group --cancel'
+    T_fleet_back_settings='The settings from before there were three core servers could not be put back (is the disk full?)'
+    T_fleet_stays='This server stays one of three core servers, because %s and %s might go on without it and have newer accounts: %s.'
+    T_fleet_stays_unnamed='This server stays one of three core servers, because the other two might go on without it and have newer accounts: %s.'
+    T_fleet_stays_no_logins='Until it reaches one of them, nobody can sign in here.'
+    T_fleet_stays_next='Start %s and %s, and check that all three reach each other: over SSH from here, and over UDP port %s in both directions. Then finish the setup: openfsdctl fleet make-group. Or go back to one core server: openfsdctl fleet make-group --cancel. If %s and %s are gone for good, see docs/runbook.md'
+    T_fleet_stays_next_unnamed='Start the other two servers, and check that all three reach each other: over SSH from here, and over UDP port %s in both directions. Then finish the setup: openfsdctl fleet make-group. Or go back to one core server: openfsdctl fleet make-group --cancel. If the other two are gone for good, see docs/runbook.md'
+    T_fleet_stays_why_forgotten='this server has no notes any more about which servers those are'
+    T_fleet_stays_why_silent_here='openfsd does not answer on this server, so nobody knows which accounts it has'
+    T_fleet_stays_why_behind='the others have newer accounts than this server'
+    T_fleet_stays_why_open='this server has changes that the others have not confirmed yet'
+    T_fleet_stays_why_newer='%s has newer accounts than this server'
+    T_fleet_stays_why_silent='openfsd does not answer on %s, so nobody knows which accounts it has'
+    T_fleet_stays_why_runs='openfsd on %s could not be stopped'
+    T_fleet_stays_why_left='%s is not one of these core servers any more, so nobody knows which accounts it had'
+    T_fleet_stays_why_away='%s does not answer over SSH'
+    T_fleet_remove_only='%s is the only server of this network, so it cannot be removed.'
+    T_fleet_remove_core='%s is the only core server: it keeps the accounts, and without it nobody can sign in anywhere. First go to three core servers (openfsdctl fleet make-group), or remove the other servers.'
+    T_fleet_remove_no_majority_one='The core server %s does not answer. More than half of the core servers have to work before one can be removed. Get it running again first. If it is gone for good, see docs/runbook.md, "Restore from a backup".'
+    T_fleet_remove_no_majority_other='The core servers %s do not answer. More than half of the core servers have to work before one can be removed. Get one of them running again first. If they are gone for good, see docs/runbook.md, "Restore from a backup".'
+    T_fleet_remove_no_answer='%s does not answer, so openfsd cannot be stopped there'
+    T_fleet_remove_away='%s does not answer, so openfsd cannot be stopped there. It is only removed from the list of servers.'
+    T_fleet_remove_away_core='%s does not answer, so openfsd cannot be stopped there. It is only removed from the list of servers, and the other core servers go on without it.'
+    T_fleet_remove_away_seen='%s does not answer (the last answer was on %s), so openfsd cannot be stopped there. It is only removed from the list of servers.'
+    T_fleet_remove_away_seen_core='%s does not answer (the last answer was on %s), so openfsd cannot be stopped there. It is only removed from the list of servers, and the other core servers go on without it.'
+    T_fleet_remove_away_returns='If it comes back, openfsd still runs there. To stop it then, run "sudo openfsdctl stop-disable" on it.'
+    T_fleet_remove_key_restart='The core servers restart, one at a time, so that they do not accept its key any more. The people on them are connected again within seconds.'
+    T_fleet_remove_key_open='%s still accepts its key until it restarts the next time.'
+    T_fleet_remove_stops='openfsd is stopped on %s for good. Its files stay there.'
+    T_fleet_remove_last_for_clients='It is the only server that people connect to: the people online are disconnected, and nobody can connect after this.'
+    T_fleet_remove_clients_one='%s person is online there and is told to move to another server.'
+    T_fleet_remove_clients_other='%s people are online there and are told to move to another server.'
+    T_fleet_remove_key_later='The core servers still accept its key until they restart the next time.'
+    T_fleet_remove_relay='The edge servers that used it then talk to each other directly.'
+    T_fleet_remove_two_left='Two core servers are left. While either of them is off or restarts, nobody can sign in, so add another one soon.'
+    T_fleet_remove_one_left='One core server is left. While it is off, nobody can sign in.'
+    T_fleet_remove_self='This is the server you are logged in to: after this, manage the network from another one.'
+    T_fleet_last_answer='(the last answer was on %s)'
+    T_fleet_remove_title='Remove %s'
+    T_fleet_remove_done='%s was removed from the network.'
+    T_fleet_remove_done_away='It did not answer, so openfsd was not stopped there. If it comes back, stop it there: sudo openfsdctl stop-disable'
+    T_fleet_remove_done_key='The core servers still accept its key until they restart. To restart them now: openfsdctl fleet restart %s'
+    T_fleet_remove_stopped_nothing='%s is still part of the network and runs as before.'
+    T_fleet_remove_stopped_part='%s is only partly removed. Solve the problem above, then remove the rest: openfsdctl fleet remove %s'
+    T_fleet_remove_stopped_out='%s is removed from the network, but not every server knows this yet. To tell them: openfsdctl fleet sync'
+    T_fleet_state_asking='asking%s'
+    T_fleet_state_last_seen='%s, last seen %s'
+    T_fleet_state_not_installed='not installed'
+    T_fleet_state_healthy='healthy'
+    T_fleet_state_not_healthy='not healthy'
+    T_fleet_edit_title='Change %s'
+    T_fleet_edit_done='%s was changed.'
+    T_fleet_edit_nothing='There is nothing to change.'
+    T_fleet_edit_stopped='%s was changed only in part. Solve the problem above, then do the same again.'
+    T_fleet_edit_not_installed='openfsd is not installed there'
+    T_fleet_edit_other_server='The machine at %s is not %s: it has another server key. Nothing was changed.'
+    T_roll_left_out='%s does not answer and is left out'
+    T_roll_step_core='Check that the core servers can restart one by one'
+    T_roll_step_get='Download openfsd %s and check every server'
+    T_roll_step_watch='Check that %s stays healthy'
+    T_roll_step_update='Update %s to %s'
+    T_roll_step_restart='Restart %s'
+    T_roll_core_short_one='the core server %s does not answer, so %s cannot restart now: too few core servers would be left, and nobody could sign in. Nothing was changed. Get %s running again first. If it is gone for good, remove it: openfsdctl fleet remove %s --force'
+    T_roll_core_short_other='the core servers %s do not answer, so %s cannot restart now: too few core servers would be left, and nobody could sign in. Nothing was changed. Get %s running again first. If they are gone for good, remove one of them: openfsdctl fleet remove %s --force'
+    T_roll_stopped_updated='Updated: %s.'
+    T_roll_stopped_restarted='Restarted: %s.'
+    T_roll_stopped_changed='Changed: %s.'
+    T_roll_stopped_untouched='No server was changed.'
+    T_roll_stopped_failed='Stopped at: %s. The reason is above.'
+    T_roll_stopped_rest='Nothing was done on: %s.'
+    T_roll_stopped_left='Left out, no answer: %s.'
+    T_roll_stopped_broken='Do not go on with %s, because it does not work there. When a newer version is out: openfsdctl fleet update'
+    T_roll_go_on='To go on: %s'
+    T_roll_go_on_failed='Solve the problem above, then go on with: %s'
+    T_roll_updated_single='openfsd %s runs on %s.'
+    T_roll_updated_all_one='openfsd %s runs on all %s servers.'
+    T_roll_updated_all_other='openfsd %s runs on all %s servers.'
+    T_roll_updated_some_one='openfsd %s runs on %s of %s servers.'
+    T_roll_updated_some_other='openfsd %s runs on %s of %s servers.'
+    T_roll_restarted_single='Restarted %s.'
+    T_roll_restarted_all_one='Restarted all %s servers.'
+    T_roll_restarted_all_other='Restarted all %s servers.'
+    T_roll_restarted_some_one='Restarted %s of %s servers.'
+    T_roll_restarted_some_other='Restarted %s of %s servers.'
+    T_roll_changed_single='Changed on %s.'
+    T_roll_changed_all_one='Changed on all %s servers.'
+    T_roll_changed_all_other='Changed on all %s servers.'
+    T_roll_changed_some_one='Changed on %s of %s servers.'
+    T_roll_changed_some_other='Changed on %s of %s servers.'
+    T_roll_done_left_one='%s did not answer and was left out. When it is back, do this again.'
+    T_roll_done_left_other='%s did not answer and were left out. When they are back, do this again.'
+    T_roll_update_title='Update the network to %s'
+    T_roll_update_intro='One server at a time: each has to be healthy before the next one. The people on it are connected again within seconds, there or on another server. If the new version does not work on a server, that server goes back to the old one, and the update stops.'
+    T_roll_update_nothing='Every server runs %s already.'
+    T_roll_min_unknown='openfsdctl could not check whether openfsd %s needs another version first (%s): the update goes on'
+    T_roll_min_unknown_github='openfsdctl could not check whether openfsd %s needs another version first (GitHub does not answer): the update goes on'
+    T_roll_too_old='openfsd %s can only replace %s or a newer version, and there is an older one on %s. Nothing was changed. First run: openfsdctl fleet update %s'
+    T_roll_update_unwell='%s was not healthy before the update: updating it all the same'
+    T_roll_undone='%s: %s. openfsd %s runs there again'
+    T_roll_undone_unwell='%s: %s. openfsd %s is back, but it is not healthy either'
+    T_roll_settles='%s is healthy. The next server follows if it still is after %s s'
+    T_roll_settle_failed='%s is not healthy any more: %s'
+    T_roll_restart_title='Restart the servers'
+    T_roll_restart_intro='One server at a time: each has to be healthy before the next one. The people on it are connected again within seconds.'
+    T_roll_set_title='Change a setting on the servers'
+    T_roll_set_intro='One server at a time: each restarts with the new setting and has to be healthy before the next one. The people on it are connected again within seconds.'
+    T_roll_secret_refused='%s is a secret, and the older openfsdctl on %s would show it to everybody on that machine. Nothing was changed. Update %s first: openfsdctl fleet update'
+}
+# END TEXTS
 
 # OPENFSDCTL_SOURCE_ONLY=1 loads the functions without running anything
 # (tests/ctl/check.sh).

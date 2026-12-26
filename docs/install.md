@@ -106,7 +106,7 @@ one is printed. Options and values are checked first: a wrong one changes nothin
 | `/usr/local/share/openfsd/` | the previous binary (for rollback), `legacy-export.sh`, the installed release's `VERSION` |
 | `/etc/openfsd/openfsd.env` | server settings ([configuration](configuration.md)) |
 | `/etc/openfsd/history/` | the last 30 versions of `openfsd.env`, for undo |
-| `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, status of the last check |
+| `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, [language](languages.md), status of the last check |
 | `/etc/openfsd/old-server*` | how the older server was running that this one replaced, for `legacy-rollback` |
 | `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them); `fleet.conf.members` beside it: the highest member number given out, because none is ever used twice |
 | `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin` |
@@ -139,7 +139,7 @@ from the network, port 6809 open to everyone (officially unsupported). Below tha
 - **Updates**: look for a release, read what is new, install it, go back; and how automatic updates work.
 - **Logs**: what the server says; `e` shows only warnings and errors, `/` finds a word.
 - **Network**: the servers of the network, how they are and who is on them, also when one is off;
-  add one, make the core redundant, update or restart all of them, change a setting everywhere. Each
+  add one, use three core servers, update or restart all of them, change a setting everywhere. Each
   server has a page with its details and logs. See [Networks of servers](#networks-of-servers).
 - **This server**: start, stop, restart, details (version, addresses, disk, memory, clock, where the
   files are), signing everyone out, and the setup questions again.
@@ -220,7 +220,7 @@ missing. Caddy goes on trying by itself. Once `https://DOMAIN` opens, run `sudo 
 ### Behind your own web server
 
 When nginx, Apache or another web server has ports 80 and 443 already, let it pass the website on. Choose
-"No, plain http" in the setup, then:
+"Without HTTPS" in the setup, then:
 
 ```sh
 sudo openfsdctl set http_addr=127.0.0.1:8000 trusted_proxy=127.0.0.1
@@ -336,9 +336,9 @@ sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809   # officially unsupported
 
 Version 0.1 (with MySQL) had two passwords for each account: one for the website, and an "FSD password" for the
 pilot or controller client. The new server has one. The FSD password is kept, so clients go on working, and it
-now opens the website too. Tell your members, for example:
+now opens the website too. Tell your users, for example:
 
-> Our server was updated. On its website, please sign in with your CID and the password you use in your pilot or
+> Our server was updated. On its website, sign in with your CID and the password you use in your pilot or
 > controller client. The separate website password no longer works. Nothing else changes for you.
 
 ### Staying with Docker Compose
@@ -436,7 +436,7 @@ network, say), `connect` with the address that does keeps it for that server on 
 | `remove NAME [--force]` | `--force`: also when it does not answer |
 | `restart [NAME...]`, `update [VERSION] [NAME...]` | one at a time; without names, all of them |
 | `set NAME=VALUE... [SERVER...] [--stdin]` | [settings](configuration.md); those that belong to one server (addresses, ports, files) take the name of that one |
-| `make-group USER@HOST USER@HOST [voter\|witness] [--id ID] [--addr IP:PORT] [--replace]` | make the core redundant. After a try that was cut short: `make-group` alone finishes it, `make-group --cancel` goes back to one server |
+| `make-group USER@HOST USER@HOST [voter\|witness] [--id ID] [--addr IP:PORT] [--replace]` | use three core servers. After a try that was cut short: `make-group` alone finishes it, `make-group --cancel` goes back to one server |
 | `sync [--from NAME]`, `push` | the newest list, and what a server missed while it was off |
 | `connect USER@HOST` | manage the network of that server from here |
 
@@ -463,7 +463,7 @@ again, because the core has lost its majority meanwhile, keeps running, since it
 `fleet status` says so, and adding it again finishes it. When an edge
 cannot reach the core, openfsdctl says so after 25 seconds, with the port that has to be opened.
 
-**Make the core redundant** (Network, or `openfsdctl fleet make-group`) turns a single server
+**Use three core servers** (Network, or `openfsdctl fleet make-group`) turns a single server
 into a group of three (or two and a witness), keeping its data:
 
 1. installs openfsd on the two new machines, creates their cluster keys, and opens UDP 7100 between

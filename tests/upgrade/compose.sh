@@ -59,7 +59,7 @@ docker compose logs --no-log-prefix fsdweb
 docker compose ps --format '{{.Name}} {{.Image}} {{.Status}}'
 docker ps -a --format '{{.Names}} {{.Image}}' | grep -E 'fsd-latest|web-latest' && fail "an old container is still there"
 probe check "$work/state" "$WEB" "$FSD"
-docker compose logs --no-log-prefix fsd | grep -F 'classic FSD port stays open' >/dev/null || fail "the log does not say why 6809 is open"
+docker compose logs --no-log-prefix fsd | grep -F 'plaintext FSD port stays open' >/dev/null || fail "the log does not say why 6809 is open"
 
 step "again: nothing is imported twice, accounts made since stay"
 probe add "$work/state" "$WEB" 1 "$pw"
@@ -95,7 +95,8 @@ docker compose up -d
 wait_web
 docker compose logs --no-log-prefix fsdweb | tail -n 1
 probe closed "$FSD"
-docker compose logs --no-log-prefix fsd | grep -F 'created administrator: CID 1' >/dev/null || fail "no administrator"
+first=$(python3 "$here/tests/locale/texts.py" server.log.created_administrator password=@)
+docker compose logs --no-log-prefix fsd | grep -F "${first%%@*}" >/dev/null || fail "no administrator"
 
 step "no image that can be pulled: built from the checkout"
 docker compose down -v >/dev/null 2>&1
