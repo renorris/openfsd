@@ -53,9 +53,9 @@ grep -nE '[Cc]lassic|6809' README.md docs/install.md | grep -vi 'officially unsu
 grep -niE '(classic|old port|6809).*\(?recommended' "$S" && fail "the classic FSD port is recommended"
 
 # ---- settings catalog <-> the server's environment variables ------------------
-# Variables of the server (not of the client, link or GUI, nor debugging aids).
+# Variables of the server (not of the client, the adapters or the GUI, nor debugging aids).
 server_vars=$(grep -rhoE '"OPENFSD_[A-Z0-9_]+"' src --include=*.c \
-    --exclude-dir=client --exclude-dir=link --exclude-dir=gui | tr -d '"' | sort -u |
+    --exclude-dir=client --exclude-dir=link --exclude-dir=gui --exclude-dir=adapter | tr -d '"' | sort -u |
     grep -vxE 'OPENFSD_KEYLOG|OPENFSD_VERSION')
 catalog_vars=$(sed -n '/^OPENFSD_[A-Z0-9_]*|/s/|.*//p' "$S" | sort -u)
 for v in $server_vars; do
@@ -114,6 +114,10 @@ need .github/workflows/release.yml 'min_upgrade_from:' "min_upgrade_from in the 
 # ---- unit tests of the pure helpers ----------------------------------------------------
 # shellcheck disable=SC1090
 OPENFSDCTL_SOURCE_ONLY=1 source "$S"
+# only the tests of the terrain fetch any: the others must not ask GitHub
+terrain_step() { :; }
+terrain_due() { :; }
+terrain_soon() { :; }
 ctl_consts
 # no test becomes root on the machine it runs on, also where sudo asks for no password
 sudo() { echo "a test wanted to be root: sudo $*" >&2; return 1; }
@@ -610,6 +614,10 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     bad "there is no setting demo. " cmd_set demo=1
     bad "there is no setting demo. " cmd_unset demo
     bad "no setting about" cmd_settings xyzzy
+    # every group of the catalog is shown, there and in the console
+    got=$(ui_glyphs; NO_COLOR=1 ui_colors; cmd_settings | sed -n 's/^  \([a-z0-9_]*\) .*/\1/p' | sort); want=$(catalog | sed 's/^OPENFSD_//;s/|.*//' | tr 'A-Z' 'a-z' | sort)
+    [ "$got" = "$want" ] || echo "openfsdctl settings and the catalog differ in: $(comm -3 <(echo "$got") <(echo "$want") | tr -d '\t' | paste -sd' ' -)"
+    for g in $(catalog | cut -d'|' -f2 | grep -vx -- - | sort -u); do [[ " ${CAT_GROUPS[*]%%|*} " = *" $g "* ]] || echo "the console does not show the group $g"; done
     bad "one FILE" cmd_backup a b
     bad "unknown argument: --jsn" cmd_status --jsn
     bad "unknown argument: x" cmd_status --json x
@@ -1282,6 +1290,7 @@ lab() { # DIR: a machine of its own there
     wait_healthy() { HEALTH=''; [ "$(cat "$BIN")" != "${BROKEN:-}" ] || HEALTH="it does not start: broken"; [ -z "$HEALTH" ]; }
     ctl_install_file() { :; }
     in_cluster() { return 1; }
+    terrain_step() { :; }
 }
 cut=$together/cut
 {
@@ -1822,6 +1831,7 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
     QUIET=1 RUN_LOG=$net/log LOGF=/dev/null RUN=$net HAS_SYSTEMD=1 ENVF=$net/env CONF=$net/conf ETC=$net FLEET=$net/fleet.conf
     CACHE=$net/cache XDG_CACHE_HOME=$net/cache HOME=$net OPENFSD_SSH_KEY=''
     ui_glyphs; NO_COLOR=1 ui_colors
+    terrain_nodes() { echo "$*" >"$net/terrain"; } # who is to have the file; the rest is tested with the terrain
     as_root() { "$@"; }
     is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
     has() { case $1 in *"$2"*) ;; *) echo "$3: '$1' has no '$2'" ;; esac; }
@@ -2043,7 +2053,7 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
     (CACHE=$net/cache; fleet_update v3.0.0) 2>/dev/null && echo "a server that is too old for a version gets it"
     has "$(cat "$net/said")" "openfsd v3.0.0 can be installed only over v2.5.0 or newer, and there is an older one on b (v2.4.0). Nothing was changed. First: openfsdctl fleet update v2.5.0" "why not"
     is "$(did)" "" "nothing is updated"; FACTS['b|version']=v2.5.0; (CACHE=$net/cache; fleet_update v3.0.0) 2>/dev/null || echo "an update that every server can take fails: $(said 4)"
-    is "$(did)" "b to v3.0.0;a to v3.0.0;" "an update"
+    is "$(did)|$(cat "$net/terrain")" "b to v3.0.0;a to v3.0.0;|b a" "an update, and then the terrain"
     # a bundle that does not say it: the release notes do
     rm "$net/pack/openfsd/release.json"; echo x >"$net/pack/openfsd/VERSION"; tar -czf "$net/cache/v3.0.0/openfsd-linux-x86_64.tar.gz" -C "$net/pack" openfsd; FACTS['b|version']=v2.4.0
     (CACHE=$net/cache ARCH=x86_64; rel_ask() { REL_JSON_CACHE='[{"tag_name":"v3.0.0","prerelease":false,"draft":false,"published_at":"","body":"min_upgrade_from: v2.5.0","assets":[{"name":"openfsd-linux-x86_64.tar.gz"}]}]'; }; fleet_update v3.0.0) 2>/dev/null && echo "what the release notes say of older versions is not looked at"
@@ -2201,6 +2211,15 @@ openfsd.env" "what is left of another group"; [ ! -e "$DATA/cluster" ] || echo "
     node_ssh() { printf 'OPENFSD_V2_MAX_PER_IP=9\nOPENFSD_DEMO_PILOTS=20\nOPENFSD_METRICS_TOKEN=secret\nOPENFSD_V2_PUBLIC_HOST=a\n'; }
     printf 'OPENFSD_DEMO_PILOTS=5\nOPENFSD_SWEATBOX=on\nOPENFSD_P2P=on\nOPENFSD_V2_PUBLIC_HOST=n\n' >"$net/env-there"
     takes_stdin() { :; }; shared_from a root@n; is "$(printf '%s\n' "${SHARED[@]}" | sort | paste -sd' ' -)" "OPENFSD_DEMO_PILOTS= OPENFSD_METRICS_TOKEN=secret OPENFSD_P2P= OPENFSD_SWEATBOX= OPENFSD_V2_MAX_PER_IP=9" "the settings of the network"
+    ( # a terrain file has its place on each machine; that there is to be none holds for all
+        kept=$(cat "$net/env-there")
+        shares() { # NETWORK'S OWN CHANGED
+            local has=$1; node_ssh() { echo "OPENFSD_TERRAIN=$has"; }; { echo "$kept"; echo "OPENFSD_TERRAIN=$2"; } >"$net/env-there"
+            shared_from a root@n; is "$(printf '%s\n' "${SHARED[@]}" | grep TERRAIN)" "$3" "terrain: the network has '$1', the new server '$2'"
+        }
+        shares off /srv/n.bin OPENFSD_TERRAIN=off; shares off off ''; shares /srv/a.bin off OPENFSD_TERRAIN=; shares /srv/a.bin /srv/n.bin ''; shares /srv/a.bin '' ''; shares '' /srv/n.bin ''
+        echo "$kept" >"$net/env-there"
+    )
     rm -f "$net/unsent"; takes_stdin() { return 1; }; shared_from a root@n; ROLL_SAID=ok; said_missing; has "$ROLL_SAID" "ok Not copied to it: metrics_token." "a secret that a new server did not get"; rm -f "$net/unsent" "$net/left"; case " ${SHARED[*]}" in *secret*) echo "a secret is copied to an older openfsdctl" ;; esac
     unset -f takes_stdin; eval "$(sed -n '/^takes_stdin() {/,/^}/p' install.sh)"
     # a value goes through standard input, never as an argument; an older openfsdctl gets no secret at all
@@ -2408,6 +2427,7 @@ openfsd.env" "what is left of another group"; [ ! -e "$DATA/cluster" ] || echo "
     (shared_from() { :; }; target_set() { return 1; }; as_root() { "$@"; }; echo p >"$net/peers"; fs_group_start_other root@b lab 2 h 10.0.0.2:7100 2 b); is "$(cat "$net/group-started")" b "from the first try on it may run"
     WORKS=1; has "$(try root@b root@x)" "but its group with b (root@b) and c (root@c) works" "other servers than the ones it has"
     rm -f "$net/told"; has "$(try root@b root@c witness)" "The core is a group of three now: a, b and c" "a group that works"
+    is "$(cat "$net/terrain")" "b c" "the terrain of a new group"
     is "$(paste -sd, "$net/told")" "root@b group-on c-a,root@c group-on c-a" "openfsd starts with the machine on both again"
     is "$(fleet_peers)|$(ls "$net" | grep -c 'before-group\|group-plan')" "1@10.0.0.1:7100#c-a,2@10.0.0.2:7100#c-b,3@10.0.0.3:7100#c-c/witness|0" "the list after it"
     row a all 1 - - - | fleet; echo x >"$ENVF.before-group"; for n in a b c; do echo "c-$n" >"$net/$n.ckey"; echo "v-$n" >"$net/$n.v2key"; done
@@ -2725,6 +2745,379 @@ for p in record import import-done db-recorded aside-wal aside-shm aside-db new-
 done
 if [ -n "$lint" ]; then wait "$lint" || { cat "$together/lint" >&2; fail "shellcheck $S"; }; fi
 rm -rf "${together:?}" /tmp/openfsdctl-run.$$.* # the second: of functions called here without main's EXIT trap
+
+# ---- terrain: fetched once, checked, and never a reason for anything to fail --------------
+# The hash is that of the data's own page, and other releases and tags take no notice of the one that holds it.
+terrain_pin
+# shellcheck disable=SC2016
+grep -F -- '| `--bits 15` |' third_party/gmted2010/README.md | tr -d , | grep -F -- "| $T_SIZE |" | grep -qF -- "\`$T_SHA\`" ||
+    fail "the terrain file's size or SHA-256 in $S is not the one in third_party/gmted2010/README.md"
+need docs/install.md "$TERRAIN_TAG/$T_NAME" "the terrain file's address in the docs"
+t_eq "$(grep -oE "[0-9a-f]{64}" docs/install.md | sort -u)" "$T_SHA" "the terrain file's SHA-256 in docs/install.md, and no other"
+need src/main.c '"/terrain.bin"' "the name the server looks for"
+for ch in stable beta dev; do
+    t_eq "$(ARCH=x86_64 REL_JSON_CACHE="$(rels v2.0.0 v2.0.0-rc.1:pre v2.0.0-dev.3:pre | jq -c '[{tag_name:"terrain-1",prerelease:true,draft:false,published_at:"2027-01-01T00:00:00Z",body:"",assets:[{name:"openfsd-terrain.bin.gz"}]}] + .')" rel_newest $ch)" \
+        v2.0.0 "the terrain's release is no version, on $ch"
+done
+next=$(if [ -f tools/next-version.sh ]; then NEXT=2.0.0 sh tools/next-version.sh dev 7 v1.0-beta.9 terrain-1; else sh tools/dev-version.sh 7 v1.0-beta.9 terrain-1; fi)
+t_eq "$next" v2.0.0-dev.7 "the terrain's tag is no version for the next build"
+t_eq "$(it v2.0.0-dev.16 terrain-1)" "2 dev" "the terrain's tag is no version for the image"
+
+ter=$(mktemp -d) || exit 2
+cat >"$ter/github.py" <<'PY'
+import http.server, os, sys, threading, time
+top, test = sys.argv[1], int(sys.argv[2])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(top + "/requests", "a") as f:
+            f.write(self.path + "\n")
+        mode = open(top + "/mode").read().strip()
+        try:
+            data = open(top + "/www/" + os.path.basename(self.path), "rb").read()
+        except OSError:
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data[:len(data) // 2] if mode in ("short", "stall") else data)
+        self.wfile.flush()
+        if mode == "stall":
+            time.sleep(8)
+    def log_message(self, *a):
+        pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+s.daemon_threads = True
+def end_with_test(): # also when that was killed, and its trap did not run
+    while os.getppid() == test:
+        time.sleep(0.5)
+    os._exit(0)
+threading.Thread(target=end_with_test, daemon=True).start()
+open(top + "/port.new", "w").write(str(s.server_port))
+os.rename(top + "/port.new", top + "/port")
+s.serve_forever()
+PY
+# shellcheck disable=SC2034,SC2329 # used by the functions of install.sh
+(
+    bad() { echo "$*" >>"$ter/failed"; }
+    # shellcheck disable=SC1090
+    eval "$(OPENFSDCTL_SOURCE_ONLY=1; . "./$S"; declare -f terrain_step terrain_due terrain_soon)" # not the stand-ins
+    mkdir -p "$ter"/{www,run}
+    cp tests/fixtures/radio/terrain-10.bin "$ter/ours"
+    gz=$ter/www/openfsd-terrain.bin.gz
+    gzip -n -c "$ter/ours" >"$gz"
+    cp "$gz" "$ter/keep"
+    echo ok >"$ter/mode"
+    test_pid=$BASHPID # in the next line it would be python's
+    python3 "$ter/github.py" "$ter" "$test_pid" &
+    web_pid=$! # kept: "$!" is another one by the time of the trap
+    echo "$web_pid" >"$ter/web_pid"
+    trap 'kill "$web_pid" 2>/dev/null' EXIT
+    for _ in $(seq 100); do [ -s "$ter/port" ] && break; sleep 0.1; done
+    [ -s "$ter/port" ] || { echo "no server for the downloads (python3)"; exit 1; }
+
+    HAS_SYSTEMD=0 QUIET=0 RUN_LOG='' LOGF=/dev/null RUN=$ter/run OLDD=$ter/old HEALTH=sick
+    export HOME=$ter/home XDG_CACHE_HOME=$ter/home/.cache
+    SVC_USER=$(command id -un) GH_DL=http://127.0.0.1:$(cat "$ter/port") WEB=$GH_DL
+    id() { if [ "$1" = -u ]; then echo 0; else command id "$@"; fi; }
+    sudo() { bad "sudo was called"; return 1; }
+    systemctl() { return 0; }
+    installed() { return 0; }
+    terrain_pin() {
+        TERRAIN_TAG=terrain-1 T_SECONDS=2 T_PACKED=74 T_NAME=openfsd-terrain.bin.gz
+        T_SIZE=$(wc -c <"$ter/ours") T_SHA=$(sha256_of "$ter/ours")
+    }
+    terrain_free_mb() { echo "$FREE"; }
+    curl() { command curl "$@" --retry 0; } # a try is enough
+    server() { # NAME: a server of its own, nothing on it yet
+        SHARE=$ter/$1/share UPD_LOCK=$ter/$1/update.lock
+        DATA=$ter/$1/data CACHE=$ter/$1/cache ETC=$ter/$1/etc BIN=$ter/$1/bin/openfsd ENVF=$ter/$1/etc/openfsd.env CONF=$ter/$1/etc/ctl.conf
+        FREE=50000 VERSION_HERE=v2.0.0
+        mkdir -p "$DATA" "$ETC" "$SHARE" "${BIN%/*}"
+        : >"$BIN"
+    }
+    bin_version() { echo "$VERSION_HERE"; }
+    requests() { wc -l <"$ter/requests" 2>/dev/null | tr -d ' '; }
+    # want RC FILE REQUESTS WHAT: what terrain_step gives, which file is there then, and how often GitHub was asked
+    want() {
+        local rc=0 n
+        : >"$ter/requests"
+        terrain_step >"$ter/said" 2>&1 || rc=$?
+        [ "$rc" = "$1" ] || bad "$4: status $rc, not $1: $(cat "$ter/said")"
+        there "$2" "$4"
+        n=$(requests)
+        [ "$n" = "$3" ] || bad "$4: asked $n times, not $3"
+    }
+    there() { # FILE WHAT
+        case $1 in
+        none) [ ! -e "$DATA/terrain.bin" ] || bad "$2: there is a file" ;;
+        *) cmp -s "$ter/$1" "$DATA/terrain.bin" || bad "$2: the file is not $1" ;;
+        esac
+        [ -z "$(find "$DATA" "$CACHE" -name '*.part' -o -name 'terrain.gz' 2>/dev/null)" ] || bad "$2: working files are left"
+    }
+    said() { # WORDS WHAT: one sentence, on the screen and for the summary
+        grep -qF -- "$1" "$ter/said" && grep -qF -- "$1" "$RUN/terrain-failed" || bad "$2: it does not say '$1': $(cat "$ter/said")"
+        [ "$(grep -c '' "$RUN/terrain-failed")" = 1 ] || bad "$2: more than one line"
+    }
+
+    server one
+    want 0 ours 1 "first installation"
+    [ ! -e "$RUN/terrain-failed" ] || bad "first installation: it says that it failed"
+    want 3 ours 0 "already there"
+    echo other >"$DATA/terrain.bin"
+    want 0 ours 1 "another file there"
+    # what can go wrong: the file that is there stays, and nothing fails
+    echo other >"$ter/other"
+    for how in short:downloaded stall:downloaded cut:damaged wrong:damaged gone:downloaded net:downloaded; do
+        echo other >"$DATA/terrain.bin"
+        n=1
+        case $how in
+        short:*) echo short >"$ter/mode" ;;
+        stall:*) echo stall >"$ter/mode" ;;
+        cut:*) head -c 9000 "$ter/keep" >"$gz" ;;
+        wrong:*) LC_ALL=C tr '\000' '\001' <"$ter/ours" | gzip -n >"$gz" ;; # as long as ours
+        gone:*) rm "$gz" ;;
+        net:*) cp "$ter/keep" "$gz"; GH_DL=http://127.0.0.1:1 n=0 ;;
+        esac
+        t0=$(now)
+        want 3 other $n "$how"
+        [ $(($(now) - t0)) -lt 7 ] || bad "$how: it waits too long"
+        case $how in *:damaged) said "arrived damaged" "$how" ;; *) said "could not be downloaded" "$how" ;; esac
+        echo ok >"$ter/mode"
+    done
+    GH_DL=$WEB
+    want 0 ours 1 "the next try"
+    [ ! -e "$RUN/terrain-failed" ] || bad "the next try: it still says that it failed"
+
+    # no room, then room
+    server two
+    FREE=273
+    want 3 none 0 "no space"
+    said "needs 274 MB of free disk space, and $ter/two/cache has 273" "no space"
+    FREE=274
+    want 0 ours 1 "just enough space"
+    FREE=0
+    want 3 ours 0 "no space, but it is there"
+    FREE=50000
+    # none wanted
+    cfg_begin() { :; }
+    cfg_commit() { echo restart >>"$ter/restarts"; }
+    choose() { terrain_with "cmd_$1" "$2" >"$ter/said" 2>&1 || bad "$1 $2: $(cat "$ter/said")"; }
+    rm "$DATA/terrain.bin"
+    for v in OPENFSD_VOICE=off OPENFSD_V2_LISTEN=off OPENFSD_ROLE=core OPENFSD_ROLE=relay OPENFSD_TERRAIN=off OPENFSD_TERRAIN=/srv/mine.bin; do
+        kv_set "$ENVF" "${v%%=*}" "${v#*=}"
+        want 3 none 0 "$v"
+        kv_unset "$ENVF" "${v%%=*}"
+    done
+    : >"${BIN%/*}/terrain.bin"
+    want 3 none 0 "a file beside the program, which wins"
+    rm "${BIN%/*}/terrain.bin"
+    for v in OPENFSD_VOICE OPENFSD_TERRAIN; do
+        choose set $v=off
+        there none "$v off"
+        choose unset $v
+        there ours "$v not off any more"
+        rm "$DATA/terrain.bin"
+    done
+    choose set OPENFSD_VOICE=on
+    there ours "voice set to on"
+    # where the server looks: beside the database, wherever that is
+    rm "$DATA/terrain.bin"
+    mkdir "$ter/two/srv"
+    kv_set "$ENVF" OPENFSD_DB "$ter/two/srv/net.db"
+    want 0 none 1 "the database elsewhere"
+    cmp -s "$ter/ours" "$ter/two/srv/terrain.bin" || bad "the database elsewhere: the file is not beside it"
+    kv_set "$ENVF" OPENFSD_DB postgres://db/net
+    want 0 ours 1 "PostgreSQL"
+    kv_unset "$ENVF" OPENFSD_DB
+
+    # an update: only when the new server is up, and whatever comes of it, the update stands
+    server three
+    bundle_unpack() { echo "$ter/three/unpacked/openfsd"; }
+    bin_version() { [ $# = 0 ] && echo "$VERSION_HERE" || echo v2.0.1; }
+    pre_update_backup() { :; }
+    pre_update_named() { :; }
+    in_cluster() { return 1; }
+    sys_stopping() { return 1; }
+    on_disk() { :; }
+    bundle_install() { echo install >>"$ter/order"; VERSION_HERE=v2.0.1; }
+    svc() { echo "$1" >>"$ter/order"; }
+    wait_healthy() { echo healthy >>"$ter/order"; return "$SICK"; }
+    rollback_binary() { echo back >>"$ter/order"; }
+    notice_settle() { :; }
+    eval "real_$(declare -f terrain_download)"
+    terrain_download() {
+        echo fetch >>"$ter/order"
+        ! have flock || flock -n "$UPD_LOCK" true || bad "an update holds its lock while it fetches the file"
+        real_terrain_download "$@"
+    }
+    order() { # SICK NET RC ORDER WHAT
+        local rc=0
+        SICK=$1 GH_DL=$2 VERSION_HERE=v2.0.0
+        : >"$ter/order"
+        update_apply x >"$ter/said" 2>&1 || rc=$?
+        [ "$rc $(paste -sd' ' - <"$ter/order")" = "$3 $4" ] || bad "$5: $rc $(paste -sd' ' - <"$ter/order")"
+    }
+    order 1 "$WEB" 1 "install restart healthy back" "an update that is taken back"
+    there none "an update that is taken back"
+    order 0 http://127.0.0.1:1 0 "install restart healthy fetch" "an update without a network"
+    grep -q 'updated to v2.0.1' "$ter/said" || bad "an update without a network does not stand"
+    order 0 "$WEB" 0 "install restart healthy fetch" "an update that fetches the file"
+    there ours "an update that fetches the file"
+    order 0 "$WEB" 0 "install restart healthy" "an update that keeps the file"
+    there ours "an update that keeps the file"
+    # the hourly check, for an update made by an openfsdctl that did not know of terrain: one attempt for each version
+    # that comes to an end, good or bad; one that is cut short is made again, three times at most
+    hours() { # N HOW FETCHES WHAT: N checks with downloads that end like this
+        local h
+        HOW=$2
+        : >"$ter/order"
+        : >"$ter/said"
+        for ((h = 0; h < $1; h++)); do (HOUR=$BASHPID; terrain_due) >>"$ter/said" 2>&1 || [ "$HOW" = cut ] || bad "$4: the hourly check fails"; done
+        [ "$(grep -c fetch "$ter/order")" = "$3" ] || bad "$4: $(grep -c fetch "$ter/order") downloads, not $3"
+    }
+    terrain_download() {
+        echo fetch >>"$ter/order"
+        case $HOW in
+        cut) echo half >"$1"; kill -KILL "$HOUR" "$BASHPID" ;; # openfsdctl as a whole: a KILL, a power cut
+        memory) echo half >"$1"; kill -KILL "$BASHPID" ;;       # only the part that downloads
+        *) real_terrain_download "$@" ;;
+        esac
+    }
+    another() { VERSION_HERE=$1; rm -f "$DATA/terrain.bin"; } # version
+    another v2.0.2
+    GH_DL=http://127.0.0.1:1
+    hours 3 ends 1 "no network, in the hourly check"
+    # a bad end counts for a day
+    GH_DL=$WEB
+    kv_set "$CONF" TERRAIN_AGAIN $(($(now) + 60))
+    hours 1 ends 0 "less than a day after a bad end"
+    there none "less than a day after a bad end"
+    kv_set "$CONF" TERRAIN_AGAIN $(($(now) - 1))
+    hours 3 ends 1 "a day after a bad end"
+    there ours "a day after a bad end"
+    is_set=$(conf_or TERRAIN_AGAIN none)
+    [ "$is_set" = none ] || bad "a good end leaves the time of the next try: $is_set"
+    # the setup leaves the file to the hourly check, and starts that at once
+    systemctl() { echo "$*" >>"$ter/order"; }
+    soon() { # NEEDED WHAT
+        : >"$ter/order"
+        HAS_SYSTEMD=1 terrain_soon || bad "$2: a failure"
+        [ "$(grep -c 'start --no-block openfsd-update.service' "$ter/order")" = "$1" ] || bad "$2: $(cat "$ter/order")"
+        [ "$1" = "$(find "$RUN" -name terrain-soon | grep -c .)" ] || bad "$2: the summary says otherwise"
+    }
+    soon 0 "a setup where the file is there"
+    another v2.0.3
+    soon 1 "a setup without the file"
+    kv_set "$ENVF" OPENFSD_VOICE off
+    soon 0 "a setup without voice"
+    kv_unset "$ENVF" OPENFSD_VOICE
+    systemctl() { return 0; }
+    for how in cut memory; do
+        another "v2.1.0-$how"
+        hours 6 $how 3 "each attempt killed ($how)"
+        [ "$(grep -c 'cut short three times' "$ter/said")" = 1 ] || bad "each attempt killed ($how): it is not said once: $(cat "$ter/said")"
+        [ ! -e "$DATA/terrain.bin" ] || bad "each attempt killed ($how): there is a file"
+        another "v2.2.0-$how"
+        hours 1 $how 1 "killed once ($how)"
+        hours 3 ends 1 "the hours after one that was killed ($how)"
+        there ours "the hours after one that was killed ($how)"
+    done
+    another v2.3.0
+    hours 2 cut 2 "killed twice"
+    : >"$ter/order"
+    HOW=ends
+    want 0 ours 1 "by an update, after two that were killed"
+    # another openfsdctl is at it: that is no attempt that came to its end
+    another v2.4.0
+    flock() { return 1; }
+    hours 1 ends 0 "another openfsdctl fetches it"
+    cmd_terrain >/dev/null 2>&1 || bad "another openfsdctl fetches it: by hand, that is an error"
+    unset -f flock
+    hours 2 ends 1 "the hour after another openfsdctl"
+    there ours "the hour after another openfsdctl"
+
+    # a network: the node reaches nothing, the manager gives it what it has itself, else what it fetches
+    node_ctl() {
+        local n=$1
+        shift
+        (
+            server "$n"
+            GH_DL=$WEB
+            [ "$n" != offline ] || GH_DL=http://127.0.0.1:1
+            [ "$n" != old ] || { usage; return 2; }
+            set -- "$@" '' ''
+            cmd_"$1" "${@:2:1}" "${3/"$ter/manager"/"$ter/$n"}" # the same path on every real machine
+        )
+    }
+    fleet_field() { echo "root@$1"; }
+    fleet_self() { echo manager; }
+    push_file() { mkdir -p "$ter/${1#root@}/cache" && cp "$2" "$ter/${1#root@}/cache/terrain.pushed" && echo push >>"$ter/order"; }
+    give() { # NODE NET RC ORDER WHAT
+        local rc=0
+        server manager
+        GH_DL=$2
+        : >"$ter/order"
+        fs_terrain "$1" >"$ter/said" 2>&1 || rc=$?
+        [ "$rc $(paste -sd' ' - <"$ter/order")" = "$3 $4" ] || bad "$5: $rc $(paste -sd' ' - <"$ter/order"): $(cat "$ter/said")"
+    }
+    give offline http://127.0.0.1:1 3 "fetch fetch" "nobody reaches GitHub"
+    [ ! -e "$ter/offline/data/terrain.bin" ] || bad "nobody reaches GitHub, and there is a file"
+    give offline "$WEB" 0 "fetch push" "the manager fetches it, for a server that has tried"
+    server offline
+    there ours "the manager fetches it"
+    [ ! -e "$CACHE/terrain.pushed" ] || bad "what the manager gave stays there"
+    give offline "$WEB" 3 "" "the node has it"
+    rm -r "$ter/offline" "$ter/manager/cache"
+    cp "$ter/ours" "$ter/manager/data/terrain.bin"
+    server offline
+    HOW=ends
+    kv_set "$CONF" TERRAIN_TRIED "$VERSION_HERE" # by its update just now
+    give offline http://127.0.0.1:1 0 "push" "the manager has it"
+    give online http://127.0.0.1:1 0 "fetch" "the node reaches GitHub"
+    give old "$WEB" 3 "" "a node whose openfsdctl does not know of terrain"
+    # several at once: one that is left out is not asked, and one that has it does not hide that another got it
+    rm -rf "$ter/online" "$ter/offline"
+    server manager
+    : >"$ter/order"
+    echo offline >"$RUN/left"
+    fs_terrain online offline manager >"$ter/said" 2>&1 || bad "several servers: status $?"
+    rm "$RUN/left"
+    [ "$(paste -sd' ' - <"$ter/order")" = fetch ] && [ ! -d "$ter/offline" ] || bad "several servers: $(paste -sd' ' - <"$ter/order")"
+    server online
+    there ours "several servers"
+    # uninstall: ours goes, a file of the owner's own stays
+    server three
+    cp "$ter/ours" "$DATA/terrain.bin"
+    terrain_remove
+    there none "uninstall"
+    echo mine >"$DATA/terrain.bin"
+    terrain_remove
+    [ -e "$DATA/terrain.bin" ] || bad "uninstall deletes a file that is not ours"
+
+    # what is published (tools/terrain-pack.sh): only what install.sh expects, the same bytes each time, under a tag
+    # that no version is counted from
+    mkdir -p "$ter/repo/tools" "$ter/repo/third_party/gmted2010"
+    cd "$ter/repo" || exit 1
+    cp "$OLDPWD/tools/terrain-pack.sh" tools/
+    sed "s/^    T_SHA=.*/    T_SHA=$T_SHA/" "$OLDPWD/install.sh" >install.sh
+    echo data >third_party/gmted2010/README.md
+    how=$(tools/terrain-pack.sh "$ter/ours" a) || bad "terrain-pack does not work"
+    tools/terrain-pack.sh "$ter/ours" b >/dev/null
+    diff -r a b >/dev/null || bad "terrain-pack: not the same bytes the second time"
+    [ "$(gzip -dc a/openfsd-terrain.bin.gz | sha256_of -)" = "$(sha256_of "$ter/ours")" ] || bad "terrain-pack: another file"
+    tools/terrain-pack.sh "$ter/other" c >/dev/null 2>&1 && bad "terrain-pack takes a file that servers would refuse"
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org
+    git init -q . && git add . && git -c commit.gpgsign=false commit -qm one && git tag v1.0.0
+    git -c commit.gpgsign=false commit -q --allow-empty -m two
+    eval "$(grep '^  git tag' <<<"$how")" || bad "terrain-pack: the command for the tag does not work"
+    git rev-parse -q --verify terrain-1 >/dev/null || bad "terrain-pack: no tag"
+    case $(git describe --tags --always) in v1.0.0-1-g*) ;; *) bad "a version is counted from the terrain's tag: $(git describe --tags --always)" ;; esac
+    exit 0
+) >"$ter/out" 2>&1 || { cat "$ter/out" >&2; fail "the terrain tests did not run to their end"; }
+while read -r l; do fail "terrain: $l"; done < <(cat "$ter/failed" 2>/dev/null)
+for _ in $(seq 30); do kill -0 "$(cat "$ter/web_pid")" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$(cat "$ter/web_pid")" 2>/dev/null && fail "the web server of the terrain tests still runs"
+rm -rf "${ter:?}"
 
 if [ "$fails" -gt 0 ]; then
     printf 'ctl-check: %d failure(s)\n' "$fails" >&2

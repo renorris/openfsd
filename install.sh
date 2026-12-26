@@ -3678,7 +3678,9 @@ update_apply() {
         return 1
     fi
     log "updating $old -> $new"
-    held update_swap "$b" "$old" "$new"
+    held update_swap "$b" "$old" "$new" || return
+    update_unlock # the update is finished, whatever comes of the rest, and nobody has to wait for a download
+    terrain_step || true
 }
 update_swap() { # BUNDLE OLD NEW (of update_apply): from the first change until the new version is checked, or the old one is back
     local b=$1 old=$2 new=$3 kind say
@@ -4314,6 +4316,7 @@ by_timer() { grep -qs '/openfsd-update\.service' "$OWN_CGROUP"; }
 cmd_auto_update() {
     local cur target at
     installed || return 0
+    terrain_due # before the lock: it may take minutes, and nobody has to wait for it
     update_lock || { log "another update is running"; return 0; }
     auto_say() { upd_say "$1" "$2$U_NOTE"; log "auto-update: $2$U_NOTE"; }
     update_settle
@@ -4335,6 +4338,223 @@ cmd_auto_update() {
     if update_to "$target"; then log "auto-update: updated to $target"; return 0; fi
     case $(conf_or UPDATE_KIND "") in undone) log "auto-update: $(upd_undone)" ;; *) auto_say held "openfsd $target is out; it could not be installed: $UPDATE_WHY. The next try is in an hour" ;; esac
     return 1
+}
+
+# ----------------------------------------------------------------------------
+# Terrain
+#
+# The heights of the whole earth, so that hills block radio in the voice system
+# (docs/install.md, "Terrain"). It does not change from release to release, so
+# it is in no bundle: it is fetched once, from a GitHub release that holds
+# nothing else, and stays beside the database, where updates and backups leave
+# it alone. The server looks there by itself (find_terrain in src/main.c), also
+# while it runs: nothing is restarted for it. Without it voice works over a
+# smooth earth, so nothing here makes an installation or an update fail.
+# ----------------------------------------------------------------------------
+
+# What to fetch, and the SHA-256 of what has to be in it. Other data gets a new tag (tools/terrain-pack.sh, which
+# reads these lines).
+terrain_pin() {
+    TERRAIN_TAG=terrain-1
+    T_NAME=openfsd-terrain.bin.gz
+    T_PACKED=76 # MB to fetch
+    T_SIZE=102249504 # bytes unpacked
+    T_SHA=c205e2d83e1fa3aa185e7395cbc6052b738fe6f06b60c2d99ac77f5a7c5c18fc
+    T_SECONDS=600 # for one try of the download
+}
+terrain_is() { [ -f "$1" ] && [ "$(wc -c <"$1")" -eq "$T_SIZE" ] && [ "$(sha256_of "$1")" = "$T_SHA" ]; } # FILE
+terrain_free_mb() { df -Pm "$1" 2>/dev/null | awk 'NR==2{print $4}'; }
+
+# (root) Does our file belong on this server? T_AT is its path. 1: no, as voice or terrain is off, no clients come
+# here, or the owner names a file or has one beside the program (that one wins).
+terrain_wanted() {
+    local db
+    terrain_pin
+    db=$(env_or OPENFSD_STORE "$(env_or OPENFSD_DB "$DATA/openfsd.db")")
+    case $db in
+    postgres://* | postgresql://* | pg:*) db=$DATA/ ;;
+    /*) ;;
+    *) db=$DATA/$db ;;
+    esac
+    T_AT=${db%/*}/terrain.bin
+    [ "$(env_or OPENFSD_VOICE on)" = on ] && [ "$(env_or OPENFSD_V2_LISTEN on)" != off ] || return 1
+    case $(node_role) in core | relay) return 1 ;; esac
+    if is_witness; then return 1; fi
+    [ "$(env_or OPENFSD_TERRAIN "$T_AT")" = "$T_AT" ] && [ ! -e "${BIN%/*}/terrain.bin" ]
+}
+
+# At most 15 minutes, whatever happens on the way: a new try starts in the first five only, and takes ten at most.
+terrain_download() { # FILE
+    curl -fsSL --connect-timeout 10 --speed-limit 20000 --speed-time 30 -m "$T_SECONDS" \
+        --retry 2 --retry-delay 3 --retry-max-time 300 -o "$1" "$GH_DL/$TERRAIN_TAG/$T_NAME"
+}
+
+# (root) Fetch the terrain file if this server lacks it; with PACKED-FILE, take it from that instead of GitHub.
+# 0: done, 3: nothing to do, 1: it did not work, and why is in the log, 4: another openfsdctl is at it. A subshell: its
+# lock ends with it.
+terrain_get() ( # [PACKED-FILE]
+    gz=${1:-}
+    no() {
+        why="Hills do not block radio yet, because the terrain file $*. openfsdctl tries again in a day; to try now: sudo openfsdctl terrain"
+        log "$why"
+        [ ! -d "${RUN:-/nonexistent}" ] || printf '%s\n' "$why" >"$RUN/terrain-failed"
+        exit 1
+    }
+    terrain_wanted && ! terrain_is "$T_AT" || exit 3
+    install -d -m 0755 "$CACHE"
+    exec 8>"$CACHE/terrain.lock"
+    if have flock && ! flock -n 8; then log "another openfsdctl is fetching the terrain file"; exit 4; fi
+    clean() { rm -f "$CACHE/terrain.gz"; as_svc rm -f "$T_AT.part"; }
+    clean # what an attempt that was killed has left takes room, too
+    trap clean EXIT
+    need=$((T_PACKED + T_SIZE / 1000000 + 200)) # and some room for the server
+    for d in "$CACHE" "${T_AT%/*}"; do
+        free=$(terrain_free_mb "$d")
+        [ "${free:-$need}" -ge "$need" ] || no "needs $need MB of free disk space, and $d has $free"
+    done
+    if [ -z "$gz" ]; then
+        gz=$CACHE/terrain.gz
+        log "fetching the terrain file ($T_PACKED MB)"
+        terrain_download "$gz" || no "could not be downloaded"
+    fi
+    # written as the server's user: the folder is that user's. Never more than its size, whatever arrived
+    gzip -dc "$gz" 2>/dev/null | head -c "$T_SIZE" | as_svc sh -c 'umask 077; cat >"$1"' sh "$T_AT.part"
+    [ "${PIPESTATUS[2]}" = 0 ] || no "could not be written to ${T_AT%/*}"
+    terrain_is "$T_AT.part" || no "arrived damaged"
+    as_svc mv -f "$T_AT.part" "$T_AT" || no "could not be put in its place"
+    log "terrain file: $T_AT. The server takes it within a minute, without a restart"
+)
+
+# After an update, and after a change of the settings: 0, or 3 when nothing changed. Never a failure, and never one of the
+# steps that are undone when the user stops: what it follows is finished. openfsdctl.conf has notes for terrain_due:
+# TERRAIN_STARTED=VERSION:ATTEMPTS from before each attempt, and once one came to its end TERRAIN_TRIED=VERSION, with
+# TERRAIN_AGAIN=TIME when that was a bad one. After a KILL, Ctrl-C or a power cut there is only the first.
+terrain_step() {
+    local v rc=0
+    v=$(bin_version)
+    run_dir
+    rm -f "$RUN/terrain-failed"
+    KV_MODE=0640 as_root_kv set "$CONF" TERRAIN_STARTED "$v:$(($(terrain_started "$v") + 1))"
+    root_fn terrain_get || rc=$?
+    terrain_ended $rc
+    [ $rc = 0 ] || return 3
+}
+terrain_ended() { # STATUS of terrain_get
+    case $1 in
+    0 | 3) KV_MODE=0640 as_root_kv unset "$CONF" TERRAIN_AGAIN ;;
+    1) KV_MODE=0640 as_root_kv set "$CONF" TERRAIN_AGAIN $(($(now) + 86400)) ;;
+    *) return 0 ;;
+    esac
+    KV_MODE=0640 as_root_kv set "$CONF" TERRAIN_TRIED "$(bin_version)"
+}
+terrain_started() { # VERSION -> how many attempts were started for it
+    local s
+    s=$(conf_or TERRAIN_STARTED "")
+    [ "${s%:*}" = "$1" ] && [[ ${s##*:} =~ ^[0-9]{1,4}$ ]] && echo "$((10#${s##*:}))" || echo 0
+}
+# From the hourly check: until one attempt for this version came to its end, as an update is made by the openfsdctl from
+# before it, which may not know of terrain, and the setup leaves it to this. A bad end: again a day later. Three are
+# started at most: where each is killed (a time limit, too little memory) the download would go on every hour for ever.
+terrain_due() {
+    local v again
+    systemctl is-active --quiet openfsd || return 0
+    v=$(bin_version)
+    if [ "$(conf_or TERRAIN_TRIED "")" = "$v" ]; then
+        again=$(conf_or TERRAIN_AGAIN "")
+        ! [[ $again =~ ^[0-9]{1,12}$ ]] || [ "$(now)" -lt "$again" ] || terrain_step || true
+        return 0
+    fi
+    if [ "$(terrain_started "$v")" -lt 3 ]; then terrain_step || true; return 0; fi
+    log "Hills do not block radio yet, because fetching the terrain file was cut short three times; the next update tries again, and so does: sudo openfsdctl terrain"
+    KV_MODE=0640 as_root_kv unset "$CONF" TERRAIN_AGAIN
+    KV_MODE=0640 as_root_kv set "$CONF" TERRAIN_TRIED "$v"
+}
+# After the setup: the hourly check fetches it, and is started now. Nobody waits for that before seeing the join link.
+terrain_soon() {
+    rm -f "$RUN/terrain-soon"
+    [ "$HAS_SYSTEMD" = 1 ] && [ "$(root_fn terrain_need)" = yes ] || return 0
+    as_root systemctl start --no-block openfsd-update.service >/dev/null 2>&1 && : >"$RUN/terrain-soon"
+    return 0
+}
+# After cmd_set and cmd_unset, which leave in CHANGED what they changed and the server took: is there a file to fetch now?
+terrain_chosen() {
+    case " ${CHANGED:-} " in *" OPENFSD_VOICE "* | *" OPENFSD_TERRAIN "*) terrain_step ;; esac
+    return 0
+}
+terrain_with() { "$@" || return 1; terrain_chosen; } # CMD...: both, as one step of the console
+terrain_said() { # for scr_do: SAY, and what became of the terrain
+    printf '%s' "$SAY"
+    [ ! -s "$RUN/terrain-failed" ] || printf ' %s' "$(cat "$RUN/terrain-failed")"
+}
+# (root) For a manager: "yes" when this server lacks its file, "tried" when it could not fetch that itself either.
+terrain_need() {
+    terrain_wanted && ! terrain_is "$T_AT" || return 0
+    if [ "$(conf_or TERRAIN_TRIED "")" = "$(bin_version)" ]; then echo tried; else echo yes; fi
+}
+# (root) At uninstall. By its contents: a file of the owner's own stays.
+terrain_remove() {
+    terrain_wanted
+    if terrain_is "$T_AT"; then rm -f "$T_AT"; fi
+}
+cmd_terrain() { # [need | take PACKED-FILE]
+    local rc
+    installed || die "openfsd is not installed here"
+    run_dir
+    case ${1:-} in
+    need) root_fn terrain_need; return ;;
+    take) root_fn terrain_get "$2"; rc=$?; as_root rm -f "$2" ;;
+    "") root_fn terrain_get; rc=$? ;;
+    *) bad_use "unknown argument: $1" ;;
+    esac
+    terrain_ended $rc
+    [ $rc != 4 ] || return 0
+    [ $rc = 3 ] || return $rc
+    log "nothing to do: the terrain file is here already, or this server uses none (OPENFSD_VOICE, OPENFSD_TERRAIN)"
+}
+
+# A packed copy on this machine, for servers that do not reach GitHub: made from this server's own file, or fetched.
+terrain_packed() { # -> its path
+    local dir=$CACHE gz at
+    terrain_pin
+    [ -w "$CACHE" ] || dir=${XDG_CACHE_HOME:-$HOME/.cache}/openfsd
+    mkdir -p "$dir" || return 1
+    gz=$dir/$T_NAME
+    if [ "$(gzip -dc "$gz" 2>/dev/null | sha256_of -)" != "$T_SHA" ]; then
+        at=$DATA/terrain.bin
+        if installed && [ "$(as_root cat "$at" 2>/dev/null | sha256_of -)" = "$T_SHA" ]; then
+            as_root cat "$at" | gzip -n >"$gz.part"
+        else
+            terrain_download "$gz.part"
+        fi
+        [ "$(gzip -dc "$gz.part" 2>/dev/null | sha256_of -)" = "$T_SHA" ] && mv -f "$gz.part" "$gz" || { rm -f "$gz.part"; return 1; }
+    fi
+    printf '%s\n' "$gz"
+}
+# Servers of the network get their files: by themselves, else from here, as with bundles. Never a failure.
+fs_terrain() { # NAME...
+    local n rc=3
+    for n in "$@"; do
+        grep -qxF -- "$n" "$RUN/left" 2>/dev/null || ! fs_terrain_one "$n" || rc=0
+    done
+    return $rc
+}
+fs_terrain_one() {
+    local need gz to=$CACHE/terrain.pushed
+    need=$(node_ctl "$1" terrain need 2>/dev/null)
+    case $need in yes | tried) ;; *) return 3 ;; esac # it lacks none, or its openfsdctl does not know of terrain
+    if [ "$need" = yes ] && node_ctl "$1" terrain; then return 0; fi
+    [ "$1" != "$(fleet_self)" ] || return 3
+    log "giving $1 the terrain file from here"
+    gz=$(terrain_packed) && push_file "$(fleet_field "$1" 2)" "$gz" "$to" 0644 && node_ctl "$1" terrain take "$to" && return 0
+    log "$1 has no terrain file yet, so hills do not block radio there; the next update of the network tries again"
+    return 3
+}
+# After a change of the network that is finished: not one of its steps, for stopping one of those takes all of it back.
+terrain_nodes() { # NAME...
+    [ $# -gt 0 ] || return 0
+    steps_reset
+    step_add "See that $(printf '%s\n' "$@" | paste -sd, - | sed 's/,/, /g') $([ $# = 1 ] && echo has its terrain file || echo have their terrain files)" fs_terrain "$@"
+    steps_run "Terrain" "Hills block radio on a server that has it." || true
 }
 
 # ----------------------------------------------------------------------------
@@ -5327,6 +5547,10 @@ shared_from() {
     while IFS='|' read -r k _; do
         case $k in
         OPENFSD_DEMO_PILOTS | OPENFSD_DEMO_CENTER | OPENFSD_SWEATBOX) v='' ;; # what it flew when it was a server of its own
+        OPENFSD_TERRAIN) # whether there is terrain is the network's; the place of a file is a machine's own
+            v=$(kv_get "$RUN/env.network" "$k")
+            if [ "$v" != off ]; then case $(kv_get "$RUN/env.new" "$k") in off) v='' ;; *) continue ;; esac; fi
+            ;;
         *) setting_shared "$k" || continue; v=$(kv_get "$RUN/env.network" "$k") ;;
         esac
         [ "$v" != "$(kv_get "$RUN/env.new" "$k")" ] || continue
@@ -5363,7 +5587,7 @@ set_through() {
 node_set() { # NAME [OPTION...] KEY=VALUE...
     local n=$1
     shift
-    if [ "$n" = "$(fleet_self)" ]; then (cmd_set "$@"); else set_through "$(fleet_ssh "$n")" "$n" "$@"; fi
+    if [ "$n" = "$(fleet_self)" ]; then (terrain_with cmd_set "$@"); else set_through "$(fleet_ssh "$n")" "$n" "$@"; fi
 }
 # target_set TARGET NAME NAME=VALUE...: settings of a machine, and a restart. It does not wait until the server is ready:
 # a new member of the core is ready only when the group has accepted it, and that is a later step.
@@ -5468,6 +5692,7 @@ fleet_add() {
     step_add "Copy the list to every server" fleet_push
     S_AFTER="fs_add_undo $(printf '%q ' "$t" "$n" "$role" "$id" "$caddr")"
     steps_run "Add $n" "Adding $t to the network as $role." || return 1
+    terrain_nodes "$n"
     ROLL_SAID="$n is part of the network and healthy."
     said_missing
 }
@@ -5690,6 +5915,7 @@ fleet_make_group() {
     step_add "Copy the list to every server" fleet_push
     S_AFTER="fs_group_undo $(printf '%q ' "$t2" "$n2" "$t3" "$n3")"
     steps_run "Make the core redundant" "This server becomes member 1 of group $cid; its clients resume within seconds. If anything goes wrong, it is a single server again with all its data, unless the other two could go on without it." || return 1
+    terrain_nodes "$n2" "$n3"
     ROLL_SAID="The core is a group of three now: $me, $n2 and $n3. Any one of them can fail without taking the network down."
     said_missing
 }
@@ -5830,6 +6056,7 @@ fleet_group_finish() {
     S_AFTER="fs_group_finish_stopped"
     cp "$RUN/${GP[0]}.ckey" "$RUN/$(fleet_self).ckey" 2>/dev/null # it may have another name by now
     steps_run "Make the core redundant" "The group works already. What was left to do is done now." || return 1
+    terrain_nodes "${GP[3]}" "${GP[7]}"
     ROLL_SAID="The core is a group of three now: $(fleet_self), ${GP[3]} and ${GP[7]}. Any one of them can fail without taking the network down."
     said_missing
 }
@@ -6399,6 +6626,7 @@ said_missing() { # what an addition did not reach
 # node is rolled back by itself).
 fleet_update() {
     local v=$1 n before='' before_n
+    local -a news=()
     run_dir
     roll_plan
     steps_reset
@@ -6410,10 +6638,11 @@ fleet_update() {
         [ "$(fleet_fact "$n" version)" = "$v" ] && { echo "$n" >>"$RUN/done"; continue; }
         [ -z "$before" ] || step_add "Watch $before before the next one" fs_settle "$before"
         step_add "Update $n to $v" fs_roll "$n" fs_update_node "$n" "$v"
-        before=$n
+        before=$n news+=("$n")
     done <"$RUN/plan"
     if [ ${#S_LABELS[@]} = "$before_n" ]; then ROLL_SAID="Every server runs $v already."; log "$ROLL_SAID"; return 0; fi
     steps_run "Update the network to $v" "One server at a time; each must be healthy before the next. Clients of a server that restarts resume on it or move to another." || return 1
+    terrain_nodes "${news[@]}"
     roll_done "openfsd $v runs on"
 }
 fs_can_take() { # VERSION: every server that is to be updated is new enough for it (min_upgrade_from of the release)
@@ -6518,6 +6747,9 @@ OPENFSD_TRUSTED_PROXY|Network|ip|Trusted reverse proxy|The address of a reverse 
 OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (not yet reviewed by outside security experts).|off
 OPENFSD_P2P_RANGE_NM|Network|num:0.5-50|Peer-to-peer range (nm)|Pilots closer than this may peer.|5
 OPENFSD_P2P_PEERS|Network|int:1-16|Peers per pilot|Direct peers per pilot at most.|8
+OPENFSD_VOICE|Voice|onoff|Voice|Pilots, controllers and observers talk over their radios through this server.|on
+OPENFSD_TERRAIN|Voice|text|Terrain file|The heights of the earth, so that hills block radio. Leave it empty for the file openfsdctl fetches (76 MB, once), or enter the path of a file of your own; off: no terrain, and nothing is fetched.|the file openfsdctl fetches
+OPENFSD_VOICE_SUNSPOTS|Voice|int:0-200|Sunspot number|How active the sun is, which decides how far shortwave (HF) radio reaches.|100
 OPENFSD_FLIGHT_PLAN_RELINK|Network|dur:60-|Flight plan memory|A stored flight plan is attached again when its pilot reconnects with the same callsign within this time.|24h
 OPENFSD_METAR_URL|Network|metar|Weather reports|Where weather reports (METARs) come from: a URL with {station} for the airport's code, or off.|US National Weather Service
 OPENFSD_DEMO_PILOTS|Network|int:0-1000|Demo traffic|Simulated aircraft the server flies itself, so you can see it working. 0: none.|0
@@ -6710,6 +6942,7 @@ cluster_let_go() { # FORCE
 cmd_set() {
     local restart=1 wait=1 kv k v any=0 force=0
     local -a pairs=()
+    CHANGED='' # for terrain_chosen
     for kv in "$@"; do
         case $kv in
         --no-restart) restart=0 ;;
@@ -6749,11 +6982,13 @@ cmd_set() {
     [ $restart = 0 ] && { log "$APPLIES_LATER"; return 0; }
     cluster_step_down
     if [ $wait = 0 ]; then svc restart; return; fi
+    CHANGED=${any#0}
     cfg_commit
 }
 cmd_unset() {
     local k restart=1 force=0
     local -a keys=()
+    CHANGED='' # for terrain_chosen
     for k in "$@"; do
         case $k in --no-restart) restart=0 ;; --force) force=1; continue ;; -*) bad_use "unknown option: $k" ;; *) setting "$k"; env_get "$REPLY" >/dev/null && keys+=("$REPLY") ;; esac
         [ "$k" = --no-restart ] || any=1
@@ -6764,7 +6999,7 @@ cmd_unset() {
     cfg_begin || return 1
     for k in "${keys[@]}"; do cfg_unset "$k" || { cfg_unwritten; return 1; }; done
     for k in "${keys[@]}"; do log "$k is back to its default"; done
-    if [ $restart = 0 ]; then log "$APPLIES_LATER"; else cluster_step_down; cfg_commit; fi
+    if [ $restart = 0 ]; then log "$APPLIES_LATER"; else CHANGED=${keys[*]}; cluster_step_down; cfg_commit; fi
 }
 cmd_list_edit() { # add|del KEY ITEM [--no-restart|--force]
     local op=$1 k=$2 item=$3 cur new
@@ -7012,9 +7247,11 @@ uninstall_go() { # (with cmd_uninstall's left, data and purge)
     [ "$(conf_or CADDY "")" = ours ] && have caddy && left+="  the web server Caddy, which was installed for HTTPS (your package manager removes it)"$'\n'
     caddy_remove && log "took the website out of Caddy"
     as_root systemctl disable --now openfsd-update.timer >/dev/null 2>&1
+    as_root systemctl stop openfsd-update.service >/dev/null 2>&1 # no update is going on, but terrain may be fetched
     if [ $mine = 1 ] || bin_is_ours "$BIN"; then as_root rm -f "$BIN"; elif [ -e "$BIN" ]; then left+="  $BIN: an older server's program"$'\n'; fi
     as_root rm -f "$UPD_SERVICE" "$UPD_TIMER" "$CTL" "$COMPLETION"
     [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl daemon-reload
+    root_fn terrain_remove
     if [ $purge = 0 ]; then
         purge_dir "$SHARE" "programs and tools"
         as_root rm -rf "$CACHE"
@@ -7196,6 +7433,10 @@ The timer looks every hour. To have it look, and update, now:
 firewall
 Open the ports this server needs in ufw or firewalld, and list them for a
 firewall elsewhere (your hosting company's, for example).
+@terrain
+terrain
+Fetch the terrain file now, if this server lacks it: the heights of the earth,
+so that hills block radio. The setup and updates do that by themselves.
 @fleet
 fleet COMMAND
 Several servers as one network, managed from here over SSH (key, no password).
@@ -7363,7 +7604,7 @@ cmd_settings() {
         done < <(catalog) | jq -Rn '[inputs | split("\u001f") | {name:.[0], set:(.[1]=="1"), value:(if .[1]=="1" then .[2] else null end), default:.[3], type:.[4], label:.[5], help:.[6]}]'
         return
     fi
-    for g in Network Limits Performance Health Backups Storage Cluster -; do
+    for g in Network Voice Limits Performance Health Backups Storage Cluster -; do
         while IFS='|' read -r k grp t label help def; do
             [ "$grp" = "$g" ] || continue
             [ -z "$w" ] || case ${k,,}${label,,} in *"$w"*) ;; *) continue ;; esac
@@ -7511,7 +7752,7 @@ Usage: sudo openfsdctl [COMMAND]       without a command: the console (menus)
   auto-update [on|off]   automatic updates
 
   fleet                  several servers as one network
-  firewall  key  bundle  cluster  health  version  completion
+  firewall  key  bundle  cluster  health  version  terrain  completion
   install  uninstall  migrate-legacy  legacy-rollback
 
 openfsdctl help COMMAND explains one.  Guide: github.com/renorris/openfsd
@@ -8141,6 +8382,7 @@ setup_apply() {
     setup_steps
     rc=$?
     [ -n "$had" ] || update_unlock
+    [ $rc != 0 ] || terrain_soon
     return $rc
 }
 setup_steps() {
@@ -8531,6 +8773,11 @@ setup_summary_text() {
     if [ -s "$RUN/site-why" ]; then
         out ""
         out "  $C_WARN$G_WARN Not changed$C_0, because it takes an administrator's sign-in: $(paste -sd, "$RUN/site-why" | sed 's/,/, /g'). Change it on the website, or with ${C_ACC}sudo openfsdctl$C_0." "    "
+    fi
+    if [ -e "$RUN/terrain-soon" ]; then
+        terrain_pin
+        out ""
+        out "  The heights of the earth, so that hills block radio, are being fetched in the background ($T_PACKED MB)." "  "
     fi
     out ""
     if [ "${IS_SET:-0}" = 1 ] && [ -z "$W_MIGRATE" ] && [ -z "$pw" ]; then
@@ -9351,7 +9598,7 @@ env_all() { # FILE...: every setting in them, unquoted: FILE-NUMBER \x1f KEY \x1
         }'
 }
 
-CAT_GROUPS=("Network|Addresses and ports, peer to peer, weather, demo traffic." "Limits|How many people, and how many logins from one address."
+CAT_GROUPS=("Network|Addresses and ports, peer to peer, weather, demo traffic." "Voice|Talking over the radios, and the hills that block them." "Limits|How many people, and how many logins from one address."
     "Backups|Where to, how often, and how many are kept." "Health|When the server counts as overloaded, and what it does then."
     "Performance|How positions are written to classic clients (officially unsupported)." "Storage|The database, the server's key, the log file." "Cluster|A core of several servers.")
 scr_config() {
@@ -9445,7 +9692,10 @@ scr_config_edit() { # KEY
     [ "$t" != secret ] || [ -z "$new" ] || say="${CAT_L[$k]}: the new value is saved."
     case $k in OPENFSD_V2_LISTEN | OPENFSD_HTTP_ADDR) say+=" If this machine has a firewall: sudo openfsdctl firewall opens the port there. Your router or hoster may need to know too." ;;
     OPENFSD_V2_PUBLIC_HOST) say+=" The join link has changed with it: give people the new one." ;; esac
-    if [ -z "$new" ]; then scr_do "Change: ${CAT_L[$k]}" "$say" cmd_unset "$k"; else scr_do "Change: ${CAT_L[$k]}" "$say" cmd_set "$k=$new"; fi
+    local -a how=(cmd_set "$k=$new")
+    [ -n "$new" ] || how=(cmd_unset "$k")
+    case $k in OPENFSD_VOICE | OPENFSD_TERRAIN) SAY=$say say=terrain_said how=(terrain_with "${how[@]}") ;; esac
+    scr_do "Change: ${CAT_L[$k]}" "$say" "${how[@]}"
 }
 # the validator for the setting being edited (CFG_KEY)
 v_cfg() { local w; w=$(validate "$CFG_KEY" "$1") || { echo "Expected: $w"; return 1; }; }
@@ -11805,8 +12055,8 @@ main() {
         ;;
     cluster-key) cluster_pubkey ;;
     get) cmd_get "$@" ;;
-    set) held cmd_set "$@" ;;
-    unset) held cmd_unset "$@" ;;
+    set) held cmd_set "$@" || return; terrain_chosen ;;
+    unset) held cmd_unset "$@" || return; terrain_chosen ;;
     list-add) held cmd_list_edit add "$@" ;;
     list-del) held cmd_list_edit del "$@" ;;
     start) cmd_start "$@" ;;
@@ -11828,6 +12078,7 @@ main() {
     rollback) cmd_rollback "$@" ;;
     auto-update) if [ $# = 0 ] && by_timer; then cmd_auto_update; else cmd_auto_update_config "$@"; fi ;;
     auto-update-config) cmd_auto_update_config "$@" ;;
+    terrain) cmd_terrain "$@" ;;
     firewall) cmd_firewall "$@" ;;
     firewall-allow) fw_open "$1" "${2:-}" ;;
     cluster) cmd_cluster "$@" ;;

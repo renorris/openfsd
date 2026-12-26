@@ -36,7 +36,8 @@ Docker ([configuration](configuration.md)). Moving from an older server: [below]
 5. Sets up HTTPS with Caddy if you want it, writes the settings, opens the firewall (ufw or firewalld),
    starts the server, names it and sets the administrator's password. If one of these fails, everything
    is put back as it was, and it says why.
-6. Prints what to do next: the website and the sign-in, the join link, and the ports to open.
+6. Prints what to do next: the website and the sign-in, the join link, and the ports to open. The
+   [terrain file](#terrain) for voice is fetched in the background.
 
 A port that another program uses is found while you answer, with the name of that program, and another
 port is offered. `Ctrl-C` ends the installer at any time; it says what it left behind. Only an update of
@@ -108,7 +109,7 @@ one is printed. Options and values are checked first: a wrong one changes nothin
 | `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, status of the last check |
 | `/etc/openfsd/old-server*` | how the older server was running that this one replaced, for `legacy-rollback` |
 | `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them); `fleet.conf.members` beside it: the highest member number given out, because none is ever used twice |
-| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available` |
+| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available`, the [terrain file](#terrain) `terrain.bin` |
 | `/etc/systemd/system/openfsd.service` (+ `.d/10-openfsdctl.conf`) | the service, as the `openfsd` user |
 | `/etc/systemd/system/openfsd-update.{service,timer}` | the hourly update check |
 | `/var/log/openfsdctl.log` | what openfsdctl did |
@@ -167,6 +168,7 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl fleet COMMAND` | [several servers](#networks-of-servers): `list`, `status`, `add`, `edit`, `remove`, `restart`, `update`, `set`, `make-group`, `sync`, `push`, `connect` |
 | `openfsdctl cluster ARGUMENTS` | `openfsd cluster` with this server's settings |
 | `openfsdctl firewall` | open the ports in ufw or firewalld, and list them for a firewall elsewhere |
+| `openfsdctl terrain` | fetch the [terrain file](#terrain) now, if this server lacks it |
 | `openfsdctl bundle [FILE]` | pack what is installed here, for a machine without internet access |
 | `openfsdctl install [OPTIONS]`, `openfsdctl uninstall [--purge] [--yes]` | above, and [Uninstall](#uninstall) |
 | `openfsdctl migrate-legacy [DATABASE]`, `openfsdctl legacy-rollback [--yes]` | [an older openfsd](#moving-from-an-older-openfsd) |
@@ -598,7 +600,84 @@ network updated with `fleet update` (an edge, two core members and a witness): n
 the longest pause in deliveries 3 to 5 s per restarted server.
 Classic FSD clients ([officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)) reconnect.
 
+## Terrain
+
+With a terrain file, which holds the heights of the whole earth, hills block radio in the
+[voice system](v2-server.md#voice). Without one, voice works as if the earth were smooth.
+
+The file is the same for every release. It is fetched once, from a
+[release of its own](https://github.com/renorris/openfsd/releases/tag/terrain-1), and updates leave it alone:
+[`openfsd-terrain.bin.gz`](https://github.com/renorris/openfsd/releases/download/terrain-1/openfsd-terrain.bin.gz),
+76 MB, which unpacks to 102 MB. The server reads from it only what it needs, so it costs little memory.
+
+The server looks for `terrain.bin` beside its program, then beside its database, and looks again every 30 seconds.
+A new file counts within about a minute, without a restart. The log then says `voice: terrain from …`. Never write
+into a file that is in use: put the new one beside it and rename it, as the commands below do. If it happens all the
+same, by a `cp` over it for example, the server drops the file, and the earth is smooth until there is a good one. The
+log then says `voice: terrain file … was written to while it was in use` or `… was cut short while it was in use`. Put
+a good file in its place, or run `sudo openfsdctl terrain`; the server takes it within about a minute.
+
+### On a server with openfsdctl
+
+There is nothing to do. The file is fetched in the background after the setup, and by an update when it is missing or
+not the right one, once the new server is running. It is checked before it is used. When it cannot be fetched, openfsdctl
+says so and goes on, and tries again a day later. `sudo openfsdctl terrain` tries at once. A server that is added to a
+[network](#networks-of-servers) or updated in one, and does not reach GitHub, gets the file from the machine that manages it.
+
+The file needs about 400 MB of free disk space while it is fetched. With less, nothing is downloaded, and openfsdctl
+says how much is needed.
+
+Do you want no terrain? Then nothing is fetched, and the earth is smooth:
+
+```sh
+sudo openfsdctl set OPENFSD_TERRAIN=off
+```
+
+A file that is there already stays; you may delete `/var/lib/openfsd/terrain.bin` then.
+
+openfsdctl replaces any other file at `/var/lib/openfsd/terrain.bin`. Keep a file of your own somewhere else, and
+name it with `OPENFSD_TERRAIN`: then openfsdctl fetches none.
+
+### In Docker
+
+The image does not hold the file. Fetch it into the data volume, once, while the server runs. It stays there when
+the container is replaced. With Docker Compose:
+
+```sh
+docker compose exec fsd sh -c 'cd /data &&
+  curl -fL https://github.com/renorris/openfsd/releases/download/terrain-1/openfsd-terrain.bin.gz | gunzip >terrain.part &&
+  echo "c205e2d83e1fa3aa185e7395cbc6052b738fe6f06b60c2d99ac77f5a7c5c18fc  terrain.part" | sha256sum -c &&
+  mv terrain.part terrain.bin'
+```
+
+Without Compose it is `docker exec CONTAINER sh -c '…'`. Or mount a file you have, which several containers can
+share: `-v /srv/openfsd/terrain.bin:/usr/local/bin/terrain.bin:ro`.
+
+### On Windows and macOS
+
+Put the file beside the server program, under the name `terrain.bin`. On Windows, open PowerShell in the folder of
+`openfsd.exe` and run:
+
+```powershell
+$ProgressPreference = 'SilentlyContinue'
+iwr -UseBasicParsing https://github.com/renorris/openfsd/releases/download/terrain-1/openfsd-terrain.bin.gz -OutFile terrain.gz
+$in = New-Object IO.Compression.GZipStream([IO.File]::OpenRead("$PWD\terrain.gz"), [IO.Compression.CompressionMode]::Decompress)
+$out = [IO.File]::Create("$PWD\terrain.part"); $in.CopyTo($out); $out.Close(); $in.Close(); del terrain.gz
+if ((Get-FileHash terrain.part).Hash -eq 'c205e2d83e1fa3aa185e7395cbc6052b738fe6f06b60c2d99ac77f5a7c5c18fc') { move terrain.part terrain.bin } else { 'The file is damaged. Try again.' }
+```
+
+To replace a `terrain.bin` that is there already, stop the server first. On macOS, in the folder of `openfsd`:
+
+```sh
+curl -fL https://github.com/renorris/openfsd/releases/download/terrain-1/openfsd-terrain.bin.gz | gunzip >terrain.part &&
+  echo "c205e2d83e1fa3aa185e7395cbc6052b738fe6f06b60c2d99ac77f5a7c5c18fc  terrain.part" | shasum -a 256 -c &&
+  mv terrain.part terrain.bin
+```
+
 ## Releases
+
+The release `terrain-1` holds only [terrain](#terrain) and is no version of openfsd; `tools/terrain-pack.sh` makes its
+files. The others are versions:
 
 `.github/workflows/release.yml` builds static Linux bundles for x86_64 and aarch64 (musl, in
 Alpine) and the Windows server, runs the tests, and publishes a GitHub release with the bundles,
