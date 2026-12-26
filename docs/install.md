@@ -69,6 +69,7 @@ one is printed once.
 | Path | |
 |---|---|
 | `/usr/local/bin/openfsd`, `/usr/local/bin/openfsdctl` | the server and this script |
+| `/usr/share/bash-completion/completions/openfsdctl` | tab completion, where bash-completion is installed |
 | `/usr/local/share/openfsd/` | the previous binary (for rollback), `legacy-export.sh`, the installed release's `VERSION` |
 | `/etc/openfsd/openfsd.env` | server settings ([configuration](configuration.md)) |
 | `/etc/openfsd/history/` | the last 30 versions of `openfsd.env`, for undo |
@@ -96,23 +97,44 @@ one is printed once.
   redundant, change a setting everywhere.
 - **Updates**, **Backups**, **Logs**, **Join link and ports**, and the setup questions.
 
-Everything is also a command, for scripts:
+Everything is also a command. `openfsdctl help` lists them on one screen, `openfsdctl help COMMAND`
+explains one, and the tab key completes commands, options and settings (with the `bash-completion`
+package; elsewhere `source <(openfsdctl completion bash)`):
 
-```
-openfsdctl status | facts | health | version | link | key
-openfsdctl get KEY | set [--no-restart] KEY=VALUE... | unset KEY...
-openfsdctl start | stop | restart | logs [-f] [-n N]
-openfsdctl backup [FILE] | backups | restore FILE
-openfsdctl update [--version V | --bundle F] | rollback | auto-update
-openfsdctl auto-update-config [on|off] [--channel stable|beta] [--window HH-HH] [--soak H] [--stagger MIN]
-openfsdctl firewall | migrate-legacy [DB] | bundle [FILE] | uninstall [--purge]
-openfsdctl cluster ARGS        # openfsd cluster ARGS with this node's settings
-openfsdctl fleet list | status | sync | push
-openfsdctl fleet add SSH --name N --role edge|relay|voter|witness|spare --host H [--region R] [--cluster-addr IP:PORT]
-openfsdctl fleet make-group --id ID --addr IP:PORT SSH2 NAME2 IP2:PORT HOST2 SSH3 NAME3 IP3:PORT HOST3 [voter|witness]
-openfsdctl fleet remove NAME | update [VERSION] | restart | set KEY=VALUE
-```
+| Command | |
+|---|---|
+| `openfsdctl` or `openfsdctl console` | the menus |
+| `openfsdctl status [--json]` | whether the server runs, who is online, version, updates, the join link; exit status 3 when it is not healthy |
+| `openfsdctl health` | for monitoring: `healthy` and exit status 0, or what is wrong and 1 |
+| `openfsdctl logs [-f] [-n LINES]` | what the server wrote |
+| `openfsdctl link`, `openfsdctl key`, `openfsdctl version` | the join link, the server's public key, its version |
+| `openfsdctl start`, `openfsdctl stop`, `openfsdctl restart [--force]` | `--force`: also when the other servers of its group cannot spare it |
+| `openfsdctl settings [WORD] [--changed] [--json]` | every setting with its value; with a word, those about it, explained |
+| `openfsdctl get NAME` | one value; empty: not set, the default applies |
+| `openfsdctl set NAME=VALUE... [--no-restart]` | `demo_pilots` and `OPENFSD_DEMO_PILOTS` are the same name |
+| `openfsdctl unset NAME... [--no-restart]` | back to the default |
+| `openfsdctl setup` | the questions of the installation again |
+| `openfsdctl backup [FILE]`, `openfsdctl backups` | copy the database; list the copies |
+| `openfsdctl restore FILE [--yes]` | go back to one |
+| `openfsdctl update [--check] [--version V\|--bundle FILE] [--force] [--yes]`, `openfsdctl rollback [--yes]` | [Updates](#updates) |
+| `openfsdctl auto-update [on\|off] [--channel C] [--window HH-HH\|any] [--soak HOURS] [--stagger MINUTES]` | show or change automatic updates |
+| `openfsdctl fleet COMMAND` | [several servers](#networks-of-servers): `list`, `status`, `add`, `remove NAME`, `restart`, `update [VERSION]`, `set NAME=VALUE...`, `make-group`, `sync`, `push` |
+| `openfsdctl cluster ARGUMENTS` | `openfsd cluster` with this server's settings |
+| `openfsdctl firewall` | open the ports in ufw or firewalld, and list them for a firewall elsewhere |
+| `openfsdctl bundle [FILE]` | pack what is installed here, for a machine without internet access |
+| `openfsdctl install [OPTIONS]`, `openfsdctl uninstall [--purge] [--yes]` | above, and [Uninstall](#uninstall) |
+| `openfsdctl migrate-legacy [DATABASE]`, `openfsdctl legacy-rollback [--yes]` | [an older openfsd](#moving-from-an-older-openfsd) |
+| `openfsdctl completion bash` | prints the tab completion |
 
+What cannot be undone, or disconnects people for more than a moment, asks first on a terminal; `--yes`
+does not ask. In a script, `restore` and `uninstall` need `--yes`. A wrong option or value changes
+nothing and has the exit status 2. Run as an ordinary user, openfsdctl asks for the password once and
+goes on as root.
+
+The website cannot be turned off here (`OPENFSD_HTTP_ADDR=`): openfsdctl asks it whether the server
+is well. `127.0.0.1:8000` hides it from everyone else.
+
+For other programs there are `openfsdctl status --json` and `openfsdctl facts`.
 `facts` prints `key=value` lines about the node (version, role, health, cluster state, clients,
 join link, update status); the console and other nodes read them.
 
@@ -304,7 +326,7 @@ SQLite and PostgreSQL ([storage](storage.md)).
 ## Networks of servers
 
 openfsdctl manages several servers over SSH, from any one of them or from your own computer
-(Linux or macOS with bash 4+, ssh, curl and jq). The servers need nothing extra: the managing
+(Linux, or macOS after `brew install bash jq`). The servers need nothing extra: the managing
 machine logs in with an SSH key, as root or a user with passwordless sudo, and runs openfsdctl
 there.
 
@@ -359,18 +381,28 @@ then hourly, with up to 15 minutes of random delay). Each run:
    - this server is healthy, and (in a group) every member is caught up and the others form a
      majority without it.
 
+What the last look found is in `openfsdctl status` and under **Updates**: that this is the newest
+release, or what is out and why it is not installed yet, or why GitHub could not be asked. "The
+newest release" is only said when GitHub answered.
+
 An update keeps the previous binary, hands cluster leadership away first, installs, restarts,
 and waits until the server is healthy and (in a group) caught up. If it is not, the previous
 binary goes back, and the release is recorded in `BAD_VERSIONS` so it is not tried again.
+`openfsdctl status` then says which version was taken back, when and why, until an update works.
 
-`openfsdctl update` does the same by hand, at once; `openfsdctl rollback` goes back to the
-previous binary. `openfsdctl fleet update [VERSION]` updates every server, one at a time in the
+`openfsdctl update` does the same by hand, at once; `openfsdctl update --check` only looks.
+`openfsdctl rollback` goes back to the previous binary, and the version it leaves is recorded in
+`BAD_VERSIONS` too, or the next automatic update would bring it back.
+`openfsdctl update --version V` installs that version all the same, and forgets the mark when it
+works. Without `--force` it refuses a version older than the one that runs, and one that needs
+another release first (`min_upgrade_from`). `openfsdctl fleet update [VERSION]` updates every server, one at a time in the
 same order (servers that are down go first, since they cost nothing to restart and a member
 coming back restores the majority the others' restarts need). The next server waits until the
 last one has been healthy for a while.
 
-Settings in `/etc/openfsd/openfsdctl.conf` (`openfsdctl auto-update-config`, or **Updates** in
-the console): `AUTO_UPDATE` (`on`/`off`), `CHANNEL`, `WINDOW`, `SOAK_HOURS`, `STAGGER_MIN`.
+Settings in `/etc/openfsd/openfsdctl.conf` (`openfsdctl auto-update`, or **Updates** in
+the console): `AUTO_UPDATE` (`on`/`off`), `CHANNEL`, `WINDOW`, `SOAK_HOURS`, `STAGGER_MIN`. A
+value there that cannot be understood counts as the default, and `openfsdctl status` says so.
 The channel says which releases a server takes:
 
 | Channel | Takes |

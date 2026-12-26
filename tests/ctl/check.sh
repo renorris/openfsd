@@ -17,9 +17,13 @@ ok() { :; }
 
 # ---- the script parses and lints --------------------------------------------
 bash -n "$S" || fail "bash -n $S"
+# (the lint and the moves below run beside the rest: "together", at the end)
+together=$(mktemp -d) || exit 2
 if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -S warning -s bash "$S" || fail "shellcheck $S"
+    shellcheck -S warning -s bash "$S" >"$together/lint" 2>&1 &
+    lint=$!
 else
+    lint=''
     echo "ctl-check: shellcheck not installed: lint skipped" >&2
 fi
 # grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
@@ -92,6 +96,9 @@ need .github/workflows/release.yml 'min_upgrade_from:' "min_upgrade_from in the 
 # shellcheck disable=SC1090
 OPENFSDCTL_SOURCE_ONLY=1 source "$S"
 ctl_consts
+# no test becomes root on the machine it runs on, also where sudo asks for no password
+sudo() { echo "a test wanted to be root: sudo $*" >&2; return 1; }
+export -f sudo
 t_eq() { [ "$1" = "$2" ] || fail "$3: got '$1', want '$2'"; }
 t_eq "$(ver_cmp v1.2.3 v1.2.3)" 0 "ver_cmp equal"
 t_eq "$(ver_cmp v1.2.3 v1.10.0)" -1 "ver_cmp minor"
@@ -309,6 +316,357 @@ validate OPENFSD_FSD_LEGACY :6809,nope >/dev/null && fail "validate addrs reject
 validate OPENFSD_FSD_LEGACY off >/dev/null || fail "validate addrs off"
 validate OPENFSD_BACKUP_INTERVAL 6h >/dev/null || fail "validate dur"
 validate OPENFSD_RELAY_POLICY sometimes >/dev/null && fail "validate enum rejects"
+# what the server refuses is refused before it is written: each wrong value costs everyone a restart to find out
+for kv in OPENFSD_DEMO_PILOTS=5000 OPENFSD_DEMO_CENTER=Dublin OPENFSD_DEMO_CENTER=91,0 OPENFSD_P2P_RANGE_NM=abc OPENFSD_P2P_RANGE_NM=0.1 \
+    OPENFSD_P2P_PEERS=17 OPENFSD_HTTP_ADDR=x:99999 OPENFSD_HTTP_ADDR=off OPENFSD_HTTP_ADDR=8000 OPENFSD_BACKUP_INTERVAL='5 potatoes' \
+    OPENFSD_BACKUP_INTERVAL=30s OPENFSD_FSD_IDLE_TIMEOUT=2d OPENFSD_FLIGHT_PLAN_RELINK=off OPENFSD_V2_PUBLIC_HOST='http://x y/' \
+    OPENFSD_V2_PUBLIC_HOST=fsd.example.org:6810 OPENFSD_V2_PUBLIC_HOST=10.0.0.300 OPENFSD_TRUSTED_PROXY=proxy OPENFSD_METAR_URL=https://x/ \
+    OPENFSD_BACKUP_KEEP=0 $'OPENFSD_REGION=a\nb'; do
+    validate "${kv%%=*}" "${kv#*=}" >/dev/null && fail "validate takes $kv"
+done
+for kv in OPENFSD_DEMO_PILOTS=1000 OPENFSD_DEMO_CENTER=53.42,-6.27 OPENFSD_P2P_RANGE_NM=0.5 OPENFSD_HTTP_ADDR=127.0.0.1:8000 'OPENFSD_HTTP_ADDR=[::1]:8000' \
+    OPENFSD_BACKUP_INTERVAL=off OPENFSD_FSD_IDLE_TIMEOUT=90s OPENFSD_FLIGHT_PLAN_RELINK=2d OPENFSD_V2_PUBLIC_HOST=fsd.example.org \
+    OPENFSD_V2_PUBLIC_HOST=2001:db8::1 OPENFSD_V2_PUBLIC_HOST=localhost OPENFSD_TRUSTED_PROXY=127.0.0.1 OPENFSD_V2_LISTEN=off \
+    'OPENFSD_METAR_URL=https://x/{station}' OPENFSD_DEMO_PILOTS= OPENFSD_CLUSTER_SPARE_AFTER=off; do
+    validate "${kv%%=*}" "${kv#*=}" >/dev/null || fail "validate refuses $kv: $(validate "${kv%%=*}" "${kv#*=}")"
+done
+# every setting has all its fields, and its default is a value it takes (or words for people, with a space in them)
+while IFS= read -r l; do
+    [ "$(tr -cd '|' <<<"$l" | wc -c | tr -d ' ')" = 5 ] || fail "the settings catalog: not six fields: $l"
+    IFS='|' read -r k _ _ t h d <<<"$l"
+    [ -n "$t" ] && [ -n "$h" ] || fail "the settings catalog: $k has no label or no help"
+    case $d in *' '*) ;; *) validate "$k" "$d" >/dev/null || fail "the default of $k, $d, is not a value it takes" ;; esac
+done < <(catalog)
+t_eq "$(show_value OPENFSD_METRICS_TOKEN abc)" '(hidden)' "show_value of a secret"
+t_eq "$(show_value OPENFSD_DB 'postgres://fsd:p@ss@db.example.org/fsd')" 'postgres://fsd:(hidden)@db.example.org/fsd' "show_value of a database password"
+t_eq "$(show_value OPENFSD_HTTP_ADDR 127.0.0.1:8000)" 127.0.0.1:8000 "show_value"
+
+# ---- commands: updates -------------------------------------------------------------------
+# shellcheck disable=SC2034,SC2030,SC2329 # used by the functions of install.sh
+(
+    top=$(mktemp -d)
+    ARCH=x86_64 CONF=$top/conf SHARE=$top DATA=$top BIN=$top/bin SVC_USER=$(id -un) QUIET=1
+    : >"$CONF"
+    is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    has() { case $1 in *"$2"*) ;; *) echo "$3: '$1' does not say '$2'" ;; esac; }
+    as_root() { "$@"; }
+    as_root_kv() { if [ "$1" = set ]; then kv_set "$2" "$3" "$4"; else kv_unset "$2" "$3"; fi; }
+    ago() { jq -rn --argjson t $(($(now) - $1 * 3600)) '$t | todate'; }
+    out() { # TAG,HOURS-AGO[,MIN]... : what GitHub has
+        local r t h m
+        REL_JSON_AT=''
+        REL_JSON_CACHE=$(for r in "$@"; do
+            IFS=, read -r t h m <<<"$r"
+            jq -nc --arg t "$t" --arg p "$(ago "$h")" --arg m "${m:-none}" '{tag_name: $t, prerelease: ($t | test("-")), draft: false, published_at: $p,
+                body: ("Install or update a Linux server:\n\n```bash\ncurl x\n```\n\n## New\n* **Faster** `set`, see [docs](https://x)\n\nmin_upgrade_from: " + $m),
+                assets: [{name: "openfsd-linux-x86_64.tar.gz"}]}'
+        done | jq -s -c .)
+    }
+    look() { rel_look "$@"; printf '%s|%s|%s' $? "$REL_TAG" "$REL_KIND"; }
+    # what an update may move to, and which of the reasons it is when there is nothing
+    out v2.1.0,100 v2.2.0,30
+    is "$(look v2.1.0 stable 24)" "0|v2.2.0|new" "a newer release"
+    is "$(look v2.2.0 stable 24)" "1||newest" "the newest release"
+    is "$(look v2.3.0-dev.4 stable 24)" "1||ahead" "newer than the channel"
+    is "$(look v2.1.0 stable 48)" "1||held" "a release that is too new"
+    rel_look v2.2.0 stable; is "$REL_WHY" "openfsd v2.2.0 is the newest release" "the sentence for the newest"
+    rel_look v2.1.0 stable 48; has "$REL_WHY" "until it is 48 h old" "the sentence for a release that is too new"
+    out v2.1.0,100 v2.2.0,30 v2.3.0,30,v2.2.0
+    rel_look v2.1.0 stable; is "$REL_TAG" v2.2.0 "the step before the newest"; has "$REL_WHY" "v2.3.0 is out too; it can be installed after v2.2.0" "a release behind another"
+    out v2.3.0,30,v2.2.0
+    is "$(look v2.1.0 stable)" "1||first" "a release that needs another first"
+    is "$(look v2.1.0-rc.1 stable)" "1||first" "a release that needs another first, from a candidate"
+    out v2.2.0-rc.1,30
+    is "$(look v2.1.0 stable)" "1||none" "nothing on the channel"
+    is "$(look v2.1.0 beta)" "0|v2.2.0-rc.1|new" "a candidate on beta"
+    out v2.1.0,100 v2.2.0,30
+    kv_set "$CONF" BAD_VERSIONS v2.2.0
+    is "$(look v2.1.0 stable)" "1||refused" "a release this server went back from"
+    rel_look v2.1.0 stable; has "$REL_WHY" "openfsdctl update --version v2.2.0" "how to install a refused release"
+    is "$(rel_notes v2.2.0)" $'New\n- Faster set, see docs' "rel_notes"
+    # GitHub does not answer: each time another sentence, and never "the newest"
+    ask() { # CURL-STATUS HTTP BODY [HEADER]
+        eval "rel_json() { printf '%s\n' '${4:-}' >\"\$1\"; printf '%s\n%s' '$3' '$2'; return $1; }"
+        REL_JSON_CACHE=''
+        rel_look v2.1.0 stable; is $? 2 "rel_look when GitHub answers $1 $2"
+        is "$REL_TAG" "" "a release from nowhere"
+        case $REL_WHY in *newest*) echo "without an answer it says: $REL_WHY" ;; esac
+    }
+    ask 7 000 ''; has "$REL_WHY" "no connection" "no connection"
+    ask 6 000 ''; has "$REL_WHY" "DNS" "no DNS"
+    ask 0 403 '{}' "x-ratelimit-reset: $(($(now) + 600))"; is "$REL_KIND" limit "too many questions"; has "$REL_WHY" "Try again after" "when to ask again"
+    ask 0 502 oops; has "$REL_WHY" "HTTP 502" "a problem at GitHub"
+    ask 0 200 '<html>'; has "$REL_WHY" "not with a list" "an answer that is no list"
+    REL_JSON_CACHE='' && rel_json() { printf '[]\n200'; } && rel_ask && is "$REL_JSON_CACHE" "[]" "an answer"
+    # what is remembered of it, and that a failed look leaves what was known
+    bin_version() { echo v2.1.0; }
+    kv_unset "$CONF" BAD_VERSIONS; echo v2.2.0 >"$(notice_file)"
+    ask 7 000 ''; update_look; is "$(cat "$(notice_file)")" v2.2.0 "the notice while GitHub does not answer"
+    is "$(conf_or LAST_CHECK none)|$(conf_or UPDATE_KIND "")" "none|offline" "a look without an answer is no look"
+    out v2.1.0,100; update_look; [ ! -f "$(notice_file)" ] || echo "a notice stays when there is nothing newer"
+    has "$(conf_or UPDATE_STATUS "")" "the newest release" "UPDATE_STATUS"
+    # the settings: what the commands refuse, and what counts when an older version stored something else
+    for v in any 02-05 2-5 22-04 0-24 00-24 23-0; do v_window "$v" >/dev/null || echo "v_window refuses $v"; done
+    for v in "" night 25-99 02:00-05:00 5 5-5 02-25 24-02; do v_window "$v" >/dev/null && echo "v_window takes '$v'"; done
+    for v in "" abc -1 1.5 721; do v_soak "$v" >/dev/null && echo "v_soak takes '$v'"; done
+    v_soak 0 && v_soak 024 && v_stagger 30 || echo "v_soak or v_stagger refuses a number"
+    kv_set "$CONF" WINDOW night; kv_set "$CONF" SOAK_HOURS 08
+    update_settings; is "$U_WINDOW|$U_SOAK|$U_STAGGER|$U_CHANNEL" "any|8|30|stable" "settings nobody can understand"; has "$U_NOTE" '"night"' "the note about them"
+    is "$(for h in 21 22 03 04 09; do in_window $h 22-04 && printf '%s ' $h; done)" "22 03 " "in_window over midnight"
+    # the automatic run: each reason to wait is written down, and nothing is installed
+    installed() { :; }; update_lock() { :; }; health() { [ -z "$HEALTH" ]; }; in_cluster() { return 1; }; fleet_order_index() { echo "$TURN"; }
+    update_to() { echo "installs $1"; }
+    auto() { cmd_auto_update 2>/dev/null; conf_or UPDATE_STATUS ""; }
+    kv_unset "$CONF" WINDOW; kv_set "$CONF" SOAK_HOURS 24; HEALTH='' TURN=0
+    out v2.2.0,30; has "$(auto)" "installs v2.2.0" "auto-update"
+    TURN=20; has "$(auto)" "this server's turn in the network is after" "auto-update, another server first"
+    TURN=0 HEALTH="database full"; has "$(auto)" "this server has a problem (database full)" "auto-update with a problem"
+    HEALTH=''; kv_set "$CONF" SOAK_HOURS 48; has "$(auto)" "until it is 48 h old" "auto-update, too new"
+    kv_set "$CONF" AUTO_UPDATE off; is "$(auto)" "openfsd v2.2.0 is out" "auto-update turned off"
+    # going back marks the version, so that the next hour does not bring it again; asked for by name it is wanted again
+    svc() { :; }; wait_healthy() { return "$WH"; }; pre_update_restore() { return 1; }; pre_update_backup() { :; }; ctl_install_file() { :; }
+    bin_version() { cat "${1:-$BIN}"; }
+    echo v2.2.0 >"$BIN"; echo v2.1.0 >"$top/openfsd.prev"; echo v2.1.0 >"$top/openfsd.prev.version"; chmod +x "$top/openfsd.prev" "$BIN"
+    WH=0; rollback_binary; is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "")" "v2.1.0|v2.2.0" "a rollback"
+    rollback_binary; is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "")" "v2.2.0|" "a rollback of the rollback"
+    echo v2.1.0 >"$BIN"
+    bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.2.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
+    bundle_install() { cp "$BIN" "$top/openfsd.prev"; echo v2.1.0 >"$top/openfsd.prev.version"; echo v2.2.0 >"$BIN"; }
+    WH=1; wait_healthy() { HEALTH="it does not start"; return "$WH"; }
+    update_apply x && echo "an update that does not start is called good"
+    has "$(conf_or UPDATE_KIND "")|$(upd_undone)" "undone|openfsd v2.2.0 was installed on" "an update that was undone"
+    is "$(conf_or BAD_VERSIONS "")|$(cat "$BIN")" "v2.2.0|v2.1.0" "the version of an update that was undone"
+    WH=0; update_apply x || echo "an update fails"
+    is "$(conf_or BAD_VERSIONS "")|$(upd_undone)|$(cat "$BIN")" "||v2.2.0" "a good update after one that was undone"
+    # an update that undoes itself leaves the way back as it was, not one to the version that just failed
+    wait_healthy() { HEALTH=''; [ "$(cat "$BIN")" != "$BROKEN" ] || HEALTH="it does not start"; [ -z "$HEALTH" ]; }
+    health() { wait_healthy; }
+    BROKEN=v2.2.0; echo v2.1.0 >"$BIN"
+    for v in "" v2.0.0; do
+        rm -f "$top"/openfsd.prev*
+        [ -z "$v" ] || { echo $v >"$top/openfsd.prev"; echo $v >"$top/openfsd.prev.version"; chmod +x "$top/openfsd.prev"; }
+        update_apply x && echo "an update to a broken version is called good"
+        is "$(cat "$BIN")|$(cat "$top/openfsd.prev" "$top/openfsd.prev.version" 2>/dev/null | paste -sd, -)" "v2.1.0|$v${v:+,$v}" "the way back after an update that was undone"
+    done
+    # and a rollback to a version that does not work ends where it began
+    BROKEN=v2.0.0; rollback_try && echo "a rollback to a broken version is called good"
+    is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "" | tr ',' '\n' | grep -c v2.1.0)" "v2.1.0|0" "a rollback that does not work"
+    BROKEN=none; rollback_try || echo "a rollback fails"
+    is "$(cat "$BIN")" v2.0.0 "a rollback that works"
+    rm -rf "$top"
+) >"$together/updates" 2>&1
+while IFS= read -r l; do fail "updates: $l"; done <"$together/updates"
+
+# ---- commands: help, options, arguments -----------------------------------------------------
+# shellcheck disable=SC2034,SC2030,SC2031,SC2329 # used by the functions of install.sh
+(
+    c_of() { # COMMAND: the functions that read its options
+        case $1 in
+        auto-update) echo cmd_auto_update_config ;;
+        fleet) echo cmd_fleet cmd_fleet_add cmd_fleet_group cmd_fleet_set ;;
+        restore) echo main ;;
+        status | logs | settings | get | set | unset | restart | update | rollback | backup | bundle | install | uninstall | migrate-legacy | legacy-rollback) echo "cmd_${1//-/_}" ;;
+        esac
+    }
+    taken() { # FUNCTION...: the options in the patterns of its case lines
+        declare -f "$@" | sed -n 's/^ *\(-[^)]*\))$/\1/p' | tr '|' '\n' | tr -d ' ' | grep -E '^--?[a-z][a-z-]*$'
+        # and those that are compared
+        declare -f "$@" | grep -oE '!?= --?[a-z][a-z-]*' | sed 's/.*= //'
+    }
+    # what a command takes and its help does not say, on purpose
+    silent=" -y set:--no-wait install:--from-source install:--location install:--no-console fleet:-y "
+    labels=$(declare -f main | sed -n '/^    case \$cmd in *$/,/^    esac/s/^        \([a-z][a-z |-]*\))$/\1/p' | tr '|' '\n' | tr -d ' ' | grep '^[a-z]' | sort -u)
+    # for managers and for the timer, not for people
+    inner=" facts cluster-key list-add list-del stop-disable firewall-allow cluster-caught-up fleet-receive auto-update-config help "
+    [ "$(wc -l <<<"$labels")" -gt 30 ] || echo "the commands in main are not found any more"
+    for c in $labels; do
+        case $inner in *" $c "*) continue ;; esac
+        cli_help "$c" >/dev/null || echo "no help for the command $c"
+        grep -qw -- "$c" < <(usage) || echo "openfsdctl help does not name $c"
+        grep -qE "openfsdctl .*\b$c\b" docs/install.md || echo "docs/install.md does not name $c"
+    done
+    comp=$(cmd_completion bash)
+    bash -n <<<"$comp" || echo "the completion does not parse"
+    eval "$comp"
+    tab() { COMP_WORDS=(openfsdctl "$@") COMP_CWORD=$# COMPREPLY=(); _openfsdctl 2>/dev/null; printf '%s ' "${COMPREPLY[@]}"; }
+    for c in $(cli_commands); do
+        grep -qx -- "$c" <<<"$labels" || echo "help for $c, which is no command"
+        case " $(tab "")" in *" $c "*) ;; *) echo "completion does not know $c" ;; esac
+        [ "$(cli_help "$c" | awk 'length > 80' | wc -l)" -eq 0 ] || echo "the help of $c is wider than 80 columns"
+        [ "$(cli_help "$c" | wc -l)" -le 28 ] || echo "the help of $c is longer than a screen"
+        f=$(c_of "$c")
+        # shellcheck disable=SC2086
+        has=" $([ -z "$f" ] || taken $f | sort -u | tr '\n' ' ')"
+        for o in $(cli_options "$c"); do
+            case $has in *" $o "*) ;; *) [ "$c:$o" = restore:--yes ] || echo "the help of $c has $o, which it does not take" ;; esac
+            case " $(tab "$c" x -)" in *" $o "*) ;; *) echo "completion does not know $c $o" ;; esac
+        done
+        [ "$f" = main ] && continue
+        for o in $has; do
+            case $silent in *" $o "* | *" $c:$o "*) continue ;; esac
+            grep -qx -- "$o" < <(cli_options "$c") || echo "$c takes $o, and its help does not say so"
+        done
+    done
+    got=$(OUT_W=40 C_0='' st_row Undone "openfsd v2.1.0 was installed and taken back")
+    [ "$got" = "  Undone     openfsd v2.1.0 was"$'\n'"             installed and taken back" ] || echo "a long row of status: $got"
+    [ "$(usage | wc -l)" -le 23 ] || echo "openfsdctl help does not fit 80x24"
+    for w in $(cli_words fleet); do
+        grep -qE "^ *(.*\| )?$w( \|.*)?\)" < <(declare -f cmd_fleet) || echo "the help of fleet has $w, which it does not take"
+        case " $(tab fleet "")" in *" $w "*) ;; *) echo "completion does not know fleet $w" ;; esac
+    done
+    case "$(tab set demo_p)|$(tab update --channel "")|$(tab auto-update --channel b)|$(tab fleet add x --role w)" in
+    "demo_pilots= |"*"|beta |witness ") ;;
+    *) echo "completion of values" ;;
+    esac
+) >"$together/help" 2>&1
+while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
+# wrong arguments: refused with status 2, a sentence and nothing done; and never an endless loop
+# shellcheck disable=SC2034,SC2030,SC2031,SC2329
+(
+    top=$(mktemp -d)
+    CONF=$top/conf ENVF=$top/env FLEET=$top/fleet RUN=$top HAS_SYSTEMD=0
+    bad() { # WANT COMMAND...
+        local want=$1 out rc
+        shift
+        out=$(CLI_CMD=fleet; ulimit -t 5; ("$@") 2>&1 </dev/null) # five seconds of work: an endless loop fails too
+        rc=$?
+        case $rc:$out in 0:*) echo "$*: taken" ;; *"$want"*) ;; *) echo "$*: '$out' does not say '$want'" ;; esac
+    }
+    for f in fleet_add fleet_make_group fleet_remove_node fleet_update fleet_restart fleet_set_all fleet_ensure_self ssh_to svc cfg_begin cfg_set cfg_unset cfg_commit as_root log_start; do eval "$f() { echo \"DID $f \$*\"; }"; done
+    run_dir() { :; }
+    fleet_refresh() { :; }
+    for o in --name --role --host --region --cluster-addr; do bad "$o needs a value" cmd_fleet add root@h $o; bad "$o needs a value" cmd_fleet add root@h $o --name; done
+    bad "--id needs a value" cmd_fleet make-group --id
+    bad "--addr needs a value" cmd_fleet make-group --id x --addr
+    bad "is not an address and port" cmd_fleet make-group --id x --addr 10.0.0.1:7100 s2 n2 10.0.0.2 h2 s3 n3 10.0.0.3:7100 h3
+    bad "which server" cmd_fleet add
+    bad "--role takes" cmd_fleet add root@h --role boss
+    bad "needs --cluster-addr" cmd_fleet add root@h --role voter
+    bad "unknown option: --rolle" cmd_fleet add root@h --rolle edge
+    bad "openfsdctl fleet restart" cmd_fleet restrat
+    bad "no servers were added" cmd_fleet restart
+    printf 'node\tdub\troot@h\tcore\th\n' >"$FLEET"
+    bad "There are: dub" cmd_fleet remove dubb
+    bad "which server" cmd_fleet remove
+    bad "unknown option: --now" cmd_fleet restart --now
+    bad "expected NAME=VALUE" cmd_fleet set OPENFSD_P2P
+    bad "expected a number" cmd_fleet set p2p=off p2p_range_nm=far
+    t_is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    t_is "$(cmd_fleet set demo_pilots=5 p2p=off)" "DID fleet_set_all OPENFSD_DEMO_PILOTS=5 OPENFSD_P2P=off" "fleet set with two settings"
+    t_is "$(cmd_fleet add root@h2 --name b --role voter --cluster-addr 10.0.0.2:7100 --host h2 | tail -n1)" "DID fleet_add root@h2 b voter h2  10.0.0.2:7100" "fleet add"
+    t_is "$(cmd_fleet | head -n1)" "Usage: openfsdctl fleet COMMAND" "fleet alone"
+    case $(cmd_set p2p=off --no-restart 2>&1; ENVF=$top/e2; echo 'OPENFSD_P2P=off' >"$ENVF"; cmd_unset p2p --no-restart 2>&1) in *"from the next restart"*"back to its default"*"from the next restart"*) ;; *) echo "set or unset --no-restart says nothing" ;; esac
+    CLI_CMD=set
+    bad "openfsdctl needs the website" cmd_set OPENFSD_HTTP_ADDR=
+    [ ! -s "$ENVF" ] || echo "a refused setting was written"
+    case $(cmd_set OPENFSD_CLUSTER_ID=x 2>&1)$(OPENFSD_CTL_CALLER=1 cmd_set OPENFSD_CLUSTER_ID=y 2>&1 | grep -c warning) in *"set by openfsdctl itself"*0) ;; *) echo "no warning about a setting of openfsdctl's own" ;; esac
+    printf 'OPENFSD_HTTP_ADDR=\n' >"$ENVF"; health && echo "healthy without a way to see it"
+    case $HEALTH in *"website is turned off"*) ;; *) echo "a server without a website: $HEALTH" ;; esac
+    for o in --bundle --version --host --domain --channel --migrate; do bad "$o needs a value" cmd_install --yes $o; done
+    # without openfsd on this machine: one sentence, whatever the command
+    BIN=$top/none
+    cli_elevate() { :; }
+    ctl_consts() { :; }
+    for c in link key get set unset start stop restart logs health backup backups restore update rollback auto-update firewall bundle cluster settings version console setup; do
+        bad "openfsd is not installed on this machine. To install it: sudo openfsdctl install" main "$c"
+    done
+    bad "Did you mean: openfsdctl status" main statsu
+    rm -rf "$top"
+) >"$together/arguments" 2>&1
+while IFS= read -r l; do fail "arguments: $l"; done <"$together/arguments"
+# a shell that cannot read the file says so; a download cut short runs nothing, wherever the cut is
+if [ "$(/bin/bash -c 'echo ${BASH_VERSINFO[0]}')" = 3 ]; then
+    case $(/bin/bash <"$S" 2>&1) in "openfsdctl needs bash 4.2 or newer; this is bash 3."*"brew install bash"*) ;; *) fail "bash 3.2 does not say that it is too old" ;; esac
+fi
+for sh in dash zsh; do have $sh && case $($sh "$S" 2>&1) in *"needs bash 4.2 or newer; this is another shell"*) ;; *) fail "$sh does not say that it needs bash" ;; esac; done
+OPENFSDCTL_SOURCE_ONLY=1 bash --posix "$S" </dev/null || fail "bash started as sh cannot read it"
+size=$(wc -c <"$S")
+for n in 900 1500 2600 $((size / 3)) $((size / 2)) $((size - 400)) $((size - 40)); do
+    got=$(head -c "$n" "$S" | HOME=/nonexistent bash 2>/dev/null)
+    [ -z "$got" ] || fail "a download cut short after $n bytes runs something: $got"
+done
+
+# ---- the screens, with keys from a list instead of a terminal -----------------------------
+# shellcheck disable=SC2034,SC2030 # used by the functions of install.sh
+(
+    shopt -s extglob
+    LC_ALL=C.UTF-8 ui_locale 2>/dev/null
+    G_UTF=1
+    ui_glyphs
+    TERM=xterm-256color NO_COLOR='' ui_colors
+    is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    s='é'
+    if [ ${#s} = 1 ]; then # not where no UTF-8 locale exists
+        vlen_ "${C_OK}Jürgen${C_0}"; is $N 6 "vlen_ with colours and an umlaut"
+        vlen_ "山田"; is $N 4 "vlen_ of wide characters"
+        row_ 8 1000 6 "Łukasz Żółć" 0 Observer; is "$R" "1000     Łukas…$C_0 Observer" "row_ cuts a long name"
+        fit_ "山田太郎" 6; vlen_ "$R"; is $N 6 "fit_ of wide characters"
+    fi
+    cut_ "${C_OK}running${C_0} fine" 9; is "$R" "${C_OK}running${C_0} f" "cut_ keeps colours"
+    clean_ $'a\tb\e[2Jc\e[31mred\x07'; is "$R" $'a    bcred' "clean_"
+    wrap_ 10 "one two three four"; is "$(printf '%s|' "${WRAP[@]}")" "one two|three four|" "wrap_"
+    wrap_ 6 "abcdefghijkl" "  "; is "$(printf '%s|' "${WRAP[@]}")" "abcdef|  ghij|  kl|" "wrap_ of one long word"
+    # keys: a list; what is on the screen when they run out is in UI_BODY
+    ROWS=24 COLS=80 UI_RESIZED=0 W=76 PAD='  ' UI_HR=$(hr 76) UI_STEP=''
+    ui_size() { :; }
+    ui_draw() { :; }
+    ui_flush() { :; }
+    ui_behind() { return 1; }
+    ui_key() { [ ${#KEYS[@]} -gt 0 ] || { echo "no more keys"; exit 1; }; KEY=${KEYS[0]}; KEYS=("${KEYS[@]:1}"); [ "$KEY" != tick ]; }
+    keys() { KEYS=("$@"); }
+    menu_reset; menu_sep Things; menu_add -1 Inactive; menu_add a Alpha; menu_add b Beta; menu_sep More; menu_add c Gamma
+    keys enter; ui_menu T; is "$REPLY_KEY" -1 "a key that starts with a minus is not a heading"
+    keys down down down enter; ui_menu T; is "$REPLY_KEY" c "headings are stepped over"
+    keys 3 enter; ui_menu T; is "$REPLY_KEY" b "a digit moves the bar"
+    keys / g a m enter enter; ui_menu T; is "$REPLY_KEY" c "find"
+    keys esc; ui_menu T && echo "esc does not go back"
+    M_TOP=1; keys esc left down enter; ui_menu T; is "$REPLY_KEY" a "esc does not leave the first screen"
+    more() { menu_reset; M_REFRESH=more M_TICK=5; local i; for ((i = X--; i < 9; i++)); do menu_add "k$i" "Item $i"; done; }
+    X=5; more; keys down tick tick enter; ui_menu T; is "$REPLY_KEY" k6 "a list that refreshes keeps the chosen item"
+    keys 1 y enter; ui_confirm T text no || echo "y does not mean yes"
+    keys enter; ui_confirm T text no && echo "the default of a dangerous question is yes"
+    keys X home a right b end c left delete enter; ui_input T text 12; is "$REPLY" "a1b2X" "editing in the middle"
+    keys unknown ctrl-w w enter; ui_input T text "one two"; is "$REPLY" "one w" "control keys are not text"
+    # a small window: every choice is still there, the words above give way
+    ROWS=18 W=56; menu_reset; for i in 1 2 3 4; do menu_add "$i" "Choice $i" "Words about it"; done
+    keys esc; ui_menu T "$(for i in {1..60}; do printf 'word%s ' $i; done)"
+    n=0; for l in "${UI_BODY[@]}"; do case $l in *Choice*) n=$((n + 1)) ;; esac; done
+    is $n 4 "choices seen in a small window"
+    is $((${#UI_BODY[@]} <= ROWS - 7)) 1 "a menu fits in a small window"
+    ROWS=24 W=76; VIEW_LINES=(); for i in {1..60}; do VIEW_LINES+=("line $i"); done
+    keys esc; ui_view T '' '' end; is "${UI_BODY[-1]}" "line 60" "a log opens at its end"
+    keys esc; ui_view T; is "${UI_BODY[0]}" "line 1" "other text opens at its start"
+    keys a esc x enter; ui_msg T "the password: abc" ok keep; is "${#KEYS[@]}" 0 "only Enter closes what must be read"
+) >"$together/screens" 2>&1 || fail "the screens: $(cat "$together/screens")"
+while read -r l; do fail "the screens: $l"; done <"$together/screens"
+
+# ---- a server that does not start: why, and a way back that works ------------------------
+# shellcheck disable=SC2034 # used by the functions of install.sh
+(
+    HAS_SYSTEMD=1 QUIET=1 RUN_LOG='' LOGF=/dev/null ENVF=/nonexistent
+    calls='' journal='' show=''
+    as_root() { "$@"; }
+    systemctl() { calls+="$* / "; case $1 in show) printf '%b' "$show" ;; is-active) return 3 ;; esac; }
+    journalctl() { printf '%b' "$journal"; }
+    port_holder() { [ "$1 $2" = "tcp 8000" ] && echo "nginx 12"; }
+    svc restart
+    # systemd refuses even the good version after ten failed starts in two minutes, unless they are forgotten
+    [[ $calls == 'reset-failed openfsd / restart openfsd / ' ]] || echo "svc restart: $calls"
+    calls=''; svc stop; [[ $calls == 'stop openfsd / ' ]] || echo "svc stop: $calls"
+    show='ActiveState=activating\nSubState=auto-restart\nNRestarts=3\nResult=exit-code\n'
+    journal='2026-01-01T00:00:00Z INFO  openfsd v2 starting\n2026-01-01T00:00:00Z ERROR http: cannot listen on :8000\n'
+    health; [ "$HEALTH" = "it does not start: port 8000 is used by nginx" ] || echo "a taken port: $HEALTH"
+    journal+='openfsd.service: Failed\n2026-01-01T00:00:02Z INFO  openfsd v2 starting\n' # tries again and has said nothing yet
+    health; [ "$HEALTH" = "it does not start: port 8000 is used by nginx" ] || echo "between two tries: $HEALTH"
+    # an error of a start that worked is not the reason
+    journal='2026-01-01T00:00:00Z INFO  openfsd v2 starting\nStarted openfsd.service\n2026-01-01T00:00:00Z ERROR metar: no answer\n2026-01-01T00:00:09Z INFO  openfsd v2 starting\n'
+    show=${show/exit-code/oom-kill}
+    health; [ "$HEALTH" = "it does not start: the machine ran out of memory" ] || echo "out of memory: $HEALTH"
+    show='ActiveState=inactive\nSubState=dead\nNRestarts=3\nResult=success\n' journal=''
+    health; [ "$HEALTH" = stopped ] || echo "stopped: $HEALTH"
+) >"${TMPDIR:-/tmp}/ctl-check.$$" 2>&1
+while read -r l; do fail "why it does not start: $l"; done <"${TMPDIR:-/tmp}/ctl-check.$$"
+rm -f "${TMPDIR:-/tmp}/ctl-check.$$"
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"
 t_eq "$(curlq 'x"y')" '"x\"y"' "curlq"
 
@@ -343,9 +701,10 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
 # ---- a move from an older server, cut short anywhere: no database gets lost --------------
 # The file work of a move (legacy_record, legacy_import, legacy_back) with stand-ins for the
 # server and systemd. tests/upgrade/installer.sh does the same with real ones.
-moves=$(mktemp -d) || exit 2
 # shellcheck disable=SC2034 # used by the functions of install.sh
-(
+moving() ( # ours|own|none|rest: where the databases are, or the tests after those; each in a folder of its own
+    part=$1 moves=$together/$1
+    mkdir "$moves"
     HAS_SYSTEMD=0 QUIET=1 RUN_LOG='' LOGF=/dev/null RUN=$moves/run ETC=$moves/etc OLDD=$moves/etc/old-server
     DATA=$moves/data ENVF=$moves/etc/openfsd.env BIN=$moves/openfsd SVC_USER=$(id -un)
     declare -A LG=()
@@ -377,8 +736,7 @@ moves=$(mktemp -d) || exit 2
     move() { legacy_record '' && legacy_import '' && keep_files "$ENVF" && echo SETTING=2 >"$ENVF" && echo new-wal >"$DATA/openfsd.db-wal"; }
     bad() { echo "$*" >>"$moves/failed"; }
     as_before() { [ "$(state)" = "$before" ] || bad "$1: not as it was before: $(state | tr '\n' ' ')"; }
-    points=' '
-    for layout in ours own none; do
+    for layout in ${part#rest}; do
         begin $layout
         move || bad "$layout: the move does not work"
         [ "$(cat "$DATA/openfsd.db")" = 'new password_hash' ] || bad "$layout: the new database is not there"
@@ -387,7 +745,7 @@ moves=$(mktemp -d) || exit 2
         legacy_back || bad "$layout: no way back"
         as_before "$layout, taken back at the end"
         back=$(sort -u "$moves/points")
-        points+="$forward $back "
+        printf '%s\n' $forward $back >"$moves/passed"
         legacy_back && bad "$layout: a second way back does something"
         as_before "$layout, taken back twice"
         begin $layout
@@ -423,9 +781,7 @@ moves=$(mktemp -d) || exit 2
         [ $layout = own ] && [ "$(cat "$DATA"/openfsd.db.before-import.*[0-9])" != 'own password_hash' ] && bad "own: the server's own database is not kept"
         [ $layout = ours ] && [ "$(cat "$DATA"/openfsd.db.new-server.*[0-9])" != 'new password_hash' ] && bad "ours: the new server's database is not kept"
     done
-    for p in record import import-done db-recorded aside-wal aside-shm aside-db new-db imported put-db put-wal put-shm back-files; do
-        case $(echo $points) in *"$p"*) ;; *) bad "the point $p is never passed" ;; esac
-    done
+    [ "$part" = rest ] || exit 0
     # a move that another openfsdctl is making is left alone
     if [ -r /proc/self/stat ]; then
         begin own
@@ -470,12 +826,12 @@ moves=$(mktemp -d) || exit 2
             echo key >"$DATA/openfsd-v2.key"
         }
         stays() { # WHAT: the data and the user are still there
-            cmd_uninstall --purge
+            cmd_uninstall --purge --yes
             [ -s "$DATA/openfsd.db" ] || bad "purge, $1: THE DATABASE IS GONE"
             [ ! -e "$moves/user-gone" ] || bad "purge, $1: the user is gone"
         }
         machine
-        cmd_uninstall --purge
+        cmd_uninstall --purge --yes
         [ ! -e "$DATA" ] && [ ! -e "$ETC" ] && [ ! -e "$SHARE" ] && [ ! -e "$UNIT" ] && [ ! -e "$BIN" ] && [ -e "$moves/user-gone" ] || bad "purge: something of ours is left: $(find "$moves" | tr '\n' ' ')"
         machine; echo "folder $DATA" >"$NOT_OURS"; echo "user openfsd" >>"$NOT_OURS"
         stays "the folder was there before"
@@ -491,10 +847,10 @@ moves=$(mktemp -d) || exit 2
             stays "an old server was put back ($l)"
         done
         machine; mkdir -p "$OLDD"; printf 'olddb\tx\ty\ndone\n' >"$OLDD/parts"; echo old >"$DATA/openfsd.db.old-server.1"
-        cmd_uninstall --purge
+        cmd_uninstall --purge --yes
         [ -s "$DATA/openfsd.db.old-server.1" ] && [ -f "$OLDD/parts" ] && [ ! -e "$DATA/openfsd.db" ] || bad "purge after a finished move: the old server's part is gone, or ours is not"
         machine; rm "$NOT_OURS"
-        cmd_uninstall --purge
+        cmd_uninstall --purge --yes
         [ ! -e "$DATA" ] && [ ! -e "$moves/user-gone" ] || bad "purge without a list of what was here: the user goes, or the data stays"
         # the list itself: written once, before the first installation, and not by a later one
         machine; rm "$NOT_OURS" "$UNIT" "$BIN"; rm -rf "$SHARE"
@@ -530,9 +886,24 @@ moves=$(mktemp -d) || exit 2
     unset -f printf
     [ "$(cat "$ENVF")" = SETTING=1 ] || bad "a failed kv_set changed the file"
     exit 0
-) >"$moves/out" 2>&1 || { cat "$moves/out" >&2; fail "the moves did not run to their end"; }
-while read -r l; do fail "moving over: $l"; done < <(cat "$moves/failed" 2>/dev/null)
-rm -rf "${moves:?}" /tmp/openfsdctl-run.$$.* # the second: of functions called here without main's EXIT trap
+)
+pids=()
+for part in ours own none rest; do
+    moving $part >"$together/$part.out" 2>&1 &
+    pids+=($!)
+done
+
+# ---- together: what ran beside the rest ---------------------------------------------------
+for part in ours own none rest; do
+    wait "${pids[0]}" || { cat "$together/$part.out" >&2; fail "the moves ($part) did not run to their end"; }
+    pids=("${pids[@]:1}")
+    while read -r l; do fail "moving over: $l"; done < <(cat "$together/$part/failed" 2>/dev/null)
+done
+for p in record import import-done db-recorded aside-wal aside-shm aside-db new-db imported put-db put-wal put-shm back-files; do
+    grep -qxF "$p" "$together"/*/passed || fail "moving over: the point $p is never passed"
+done
+if [ -n "$lint" ]; then wait "$lint" || { cat "$together/lint" >&2; fail "shellcheck $S"; }; fi
+rm -rf "${together:?}" /tmp/openfsdctl-run.$$.* # the second: of functions called here without main's EXIT trap
 
 if [ "$fails" -gt 0 ]; then
     printf 'ctl-check: %d failure(s)\n' "$fails" >&2

@@ -258,9 +258,10 @@ to the aircraft's cell, from the cached subscription map:
 
 ### Health
 
-- `/readyz` on every role has a `roles` object: `role`, `id`, and for an edge whether it is
+- `/readyz` on every role but a relay has a `roles` object: `role`, `id`, and for an edge whether it is
   `registered` and how many `peers` are up; for a core, the number of `edges` and `sessions`. An
-  edge or relay is not ready (503) until it is registered with a core. A core group member that is
+  edge is not ready (503) until it is registered with a core. A relay has no web server: its log says
+  `registered with the core`. A core group member that is
   not the leader is ready, but refuses edges and names the leader.
 - `/metrics`:
   - core: `openfsd_core_leader`, `openfsd_core_edges{state}`, `openfsd_core_sessions{state}`,

@@ -93,7 +93,7 @@ check_old() { # [WEB]
 go_back() { "$CTL" legacy-rollback --yes || fail "legacy-rollback"; }
 wipe() {
     systemctl stop openfsd fsd fsdweb >/dev/null 2>&1
-    [ -x "$CTL" ] && "$CTL" uninstall --purge >/dev/null 2>&1
+    [ -x "$CTL" ] && "$CTL" uninstall --purge --yes >/dev/null 2>&1
     pkill -9 -x fsd; pkill -9 -x fsdweb
     rm -rf /etc/systemd/system/{fsd,fsdweb,openfsd}.service /etc/systemd/system/openfsd.service.d /etc/openfsd /var/lib/openfsd /srv/old /usr/local/share/openfsd /usr/local/bin/openfsd /tmp/openfsd-install* /tmp/openfsdctl*
     systemctl daemon-reload
@@ -906,12 +906,12 @@ s_uninstall_after_rollback() {
     quiet install_new
     quiet go_back
     same_bytes back
-    "$CTL" uninstall --purge || fail "uninstall"
+    "$CTL" uninstall --purge --yes || fail "uninstall"
     check_old
     [ "$(systemctl is-enabled openfsd)" = enabled ] || fail "the old service does not start at boot"
     step "uninstall --purge while the old server is replaced: its database stays"
     quiet install_new
-    "$CTL" uninstall --purge || fail "uninstall"
+    "$CTL" uninstall --purge --yes || fail "uninstall"
     ls /var/lib/openfsd/openfsd.db.old-server.* >/dev/null || fail "the old server's database is gone"
     install -m 0755 "$here/install.sh" "$CTL"
     quiet go_back
@@ -950,7 +950,7 @@ s_purge_same_user() {
             same_bytes "$layout, $how"
             local pid
             pid=$(systemctl show $layout -p MainPID --value)
-            "$CTL" uninstall --purge || fail "uninstall"
+            "$CTL" uninstall --purge --yes || fail "uninstall"
             [ "$(systemctl show $layout -p MainPID --value)" = "$pid" ] || fail "the old server was stopped"
             id openfsd >/dev/null || fail "the old server's user is gone"
             systemctl restart $layout fsdweb
@@ -962,7 +962,7 @@ s_purge_same_user() {
     userdel openfsd 2>/dev/null
     step "and a server that is all ours: nothing is left"
     install_new --server-name NEWNET --host 192.0.2.10 >/dev/null || fail "install"
-    "$CTL" uninstall --purge || fail "uninstall"
+    "$CTL" uninstall --purge --yes || fail "uninstall"
     ls -d /var/lib/openfsd /etc/openfsd /usr/local/share/openfsd /usr/local/bin/openfsd* /etc/systemd/system/openfsd* 2>/dev/null && fail "something is left"
     id openfsd >/dev/null 2>&1 && fail "the user is left"
     true

@@ -19,6 +19,20 @@
 # download cut short runs nothing. docs/install.md describes what this does; keep
 # it in step with the server (AGENTS.md, `make ctl-check`).
 
+# The one exception: a shell that cannot even read the rest (macOS comes with bash 3.2) stops here, with a sentence
+# instead of a syntax error somewhere below. Written for any shell; it only ever stops.
+case ${BASH_VERSION:-none} in
+none | [123].* | 4.[01].*)
+    echo "openfsdctl needs bash 4.2 or newer; this is ${BASH_VERSION:+bash }${BASH_VERSION:-another shell}." >&2
+    case $(uname -s) in
+    Darwin) echo "On a Mac: brew install bash (brew comes from https://brew.sh). Then open a new terminal window and run it with: bash install.sh" >&2 ;;
+    *) echo "Run it with bash: sudo bash install.sh (or: curl ... | sudo bash)" >&2 ;;
+    esac
+    exit 1
+    ;;
+esac
+case :${SHELLOPTS:-}: in *:posix:*) set +o posix ;; esac # started as sh: bash all the same
+
 # ----------------------------------------------------------------------------
 # Constants
 # ----------------------------------------------------------------------------
@@ -40,6 +54,7 @@ ctl_consts() {
 
     BIN=/usr/local/bin/openfsd
     CTL=/usr/local/bin/openfsdctl
+    COMPLETION=/usr/share/bash-completion/completions/openfsdctl
     SHARE=/usr/local/share/openfsd
     ETC=/etc/openfsd
     ENVF=$ETC/openfsd.env
@@ -57,6 +72,10 @@ ctl_consts() {
     SVC_USER=openfsd
     CLUSTER_PORT=7100
 
+    # said in more than one place
+    UPDATE_TELL="The server restarts; everyone online is connected again within seconds. If the new version does not work, the old one comes back by itself."
+    APPLIES_LATER="it applies from the next restart: sudo openfsdctl restart"
+
     if [ -w /etc ] || [ -d "$ETC" ] || [ "$(id -u)" = 0 ]; then
         FLEET=$ETC/fleet.conf
     else
@@ -71,6 +90,16 @@ ctl_consts() {
 have() { command -v "$1" >/dev/null 2>&1; }
 
 now() { date +%s; }
+span() { # SECONDS in words: 90 s, 5 min, 3 h, 2 days
+    local s=$1
+    if [ "$s" -lt 100 ]; then printf '%s s' "$s"; elif [ "$s" -lt 6000 ]; then printf '%s min' $((s / 60)); elif [ "$s" -lt 172800 ]; then printf '%s h' $((s / 3600)); else printf '%s days' $((s / 86400)); fi
+}
+when() { # SECONDS SINCE 1970: this machine's time, "25 Dec 15:26" (with the year when it is another one)
+    local f='%-d %b %H:%M'
+    [ "$(date +%Y)" = "$(date -d "@$1" +%Y 2>/dev/null || date -r "$1" +%Y 2>/dev/null)" ] || f='%-d %b %Y %H:%M'
+    LC_ALL=C date -d "@$1" "+$f" 2>/dev/null || LC_ALL=C date -r "$1" "+$f" 2>/dev/null # GNU, or macOS
+}
+epoch() { [ -n "$1" ] && date -d "$1" +%s 2>/dev/null; } # any date text of systemd or ours; status 1 when it is none
 
 # log MSG...: append to the operation log (best effort) and, outside the
 # full-screen console, to stderr.
@@ -95,6 +124,13 @@ run_dir() { # [new]
     done
     RUN=$(mktemp -d "/tmp/openfsdctl-run.$$.XXXXXX") || die "cannot write to /tmp"
 }
+# $RUN_LOG: what the steps of this run print. It is for finding out what went wrong, so it goes at the end of a
+# console session in which nothing did (LOG_KEEP), and stays otherwise.
+log_start() { RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}; }
+log_clean() {
+    [ "${LOG_KEEP:-0}" = 0 ] || return 0
+    case ${RUN_LOG:-} in /tmp/openfsdctl.??????) rm -f "$RUN_LOG"; RUN_LOG='' ;; esac
+}
 run_clean() {
     case ${RUN:-} in
     /tmp/openfsdctl-run.*) rm -rf "$RUN" 2>/dev/null || as_root rm -rf "$RUN" 2>/dev/null ;; # root_fn's are root's
@@ -103,7 +139,7 @@ run_clean() {
 }
 
 die() {
-    [ "${UI_ACTIVE:-0}" = 1 ] && ui_stop
+    [ "${UI_ACTIVE:-0}" = 1 ] && [ "$BASHPID" = "$$" ] && ui_stop # a step that fails leaves the screen alone
     printf '%serror:%s %s\n' "${C_ERR:-}" "${C_0:-}" "$*" >&2
     exit 1
 }
@@ -357,20 +393,35 @@ list_del() {
 # --yes, nothing here is drawn and the defaults are taken.
 # ----------------------------------------------------------------------------
 
+# Lengths are counted in characters only when the locale exists on this machine, and ssh passes on the caller's.
+ui_locale() {
+    local s='é' l
+    declare -gA CW=()
+    G_UTF=0
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) G_UTF=1 ;; esac
+    [ ${#s} = 1 ] && return
+    for l in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 UTF-8; do
+        { unset LC_ALL; LC_CTYPE=$l; } 2>/dev/null
+        [ ${#s} = 1 ] && return
+    done
+    G_UTF=0
+}
+
 ui_glyphs() {
-    local utf=0
-    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) utf=1 ;; esac
-    if [ $utf = 1 ]; then
+    if [ "${G_UTF:-0}" = 1 ]; then
         G_H='─' G_V='│' G_TL='╭' G_TR='╮' G_BL='╰' G_BR='╯' G_SEL='▸' G_OK='✔' G_NO='✖' G_DOT='●'
-        G_ODOT='○' G_ON='◉' G_OFF='◯' G_WARN='▲' G_ELL='…' G_DIAMOND='◆' G_ARROW='›' G_BLOCK='█'
+        G_ODOT='○' G_ON='◉' G_OFF='◯' G_WARN='▲' G_ELL='…' G_DIAMOND='◆' G_ARROW='›' G_CUT='…' G_BULLET='•' G_NL='⏎'
+        K_UD='↑↓' K_EN='⏎'
         G_SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
     else
         G_H='-' G_V='|' G_TL='+' G_TR='+' G_BL='+' G_BR='+' G_SEL='>' G_OK='+' G_NO='x' G_DOT='*'
-        G_ODOT='o' G_ON='[x]' G_OFF='[ ]' G_WARN='!' G_ELL='...' G_DIAMOND='*' G_ARROW='>' G_BLOCK='_'
+        G_ODOT='o' G_ON='[x]' G_OFF='[ ]' G_WARN='!' G_ELL='...' G_DIAMOND='*' G_ARROW='>' G_CUT='>' G_BULLET='*' G_NL='|'
+        K_UD='up/down' K_EN='enter'
         G_SPIN=('|' '/' '-' '\')
     fi
 }
 
+# The 256-colour values are readable on black and on white (contrast 2.9 or more on both).
 ui_colors() {
     C_0='' C_B='' C_D='' C_ACC='' C_ACC2='' C_OK='' C_WARN='' C_ERR='' C_SEL=''
     if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-dumb}" = dumb ]; then return; fi
@@ -378,8 +429,8 @@ ui_colors() {
     C_0="${e}[0m" C_B="${e}[1m" C_D="${e}[2m"
     case "${COLORTERM:-}${TERM:-}" in
     *truecolor* | *24bit* | *256*)
-        C_ACC="${e}[38;5;75m" C_ACC2="${e}[38;5;141m" C_OK="${e}[38;5;114m" C_WARN="${e}[38;5;221m"
-        C_ERR="${e}[38;5;203m" C_SEL="${e}[48;5;24m${e}[38;5;231m" C_D="${e}[38;5;245m"
+        C_ACC="${e}[38;5;32m" C_ACC2="${e}[38;5;99m" C_OK="${e}[38;5;34m" C_WARN="${e}[38;5;136m"
+        C_ERR="${e}[38;5;167m" C_SEL="${e}[48;5;24m${e}[38;5;231m" C_D="${e}[38;5;244m"
         ;;
     *)
         C_ACC="${e}[36m" C_ACC2="${e}[35m" C_OK="${e}[32m" C_WARN="${e}[33m" C_ERR="${e}[31m" C_SEL="${e}[7m"
@@ -395,140 +446,216 @@ ui_open() {
     UI_TTY=1
 }
 
+# The size of the window. Asks the terminal only at the start and after a resize.
 ui_size() {
+    [ "${UI_RESIZED:-1}" = 1 ] || [ -z "${ROWS:-}" ] || return 0
+    UI_RESIZED=0 UI_LAST=()
     local s
     s=$(stty size <&3 2>/dev/null) || s="24 80"
     ROWS=${s% *} COLS=${s#* }
-    [ "$ROWS" -gt 8 ] 2>/dev/null || ROWS=24
-    [ "$COLS" -gt 30 ] 2>/dev/null || COLS=80
+    [ "$ROWS" -gt 0 ] 2>/dev/null || ROWS=24
+    [ "$COLS" -gt 0 ] 2>/dev/null || COLS=80
     W=$((COLS - 4))
     [ $W -gt 100 ] && W=100
     MARGIN=$(((COLS - W) / 2))
-    PAD=$(printf '%*s' "$MARGIN" '')
+    printf -v PAD '%*s' "$MARGIN" ''
+    printf -v UI_HR '%*s' "$W" ''
+    UI_HR=${UI_HR// /$G_H}
 }
 
 ui_start() {
     [ "$UI_TTY" = 1 ] || return 1
     [ "${UI_ACTIVE:-0}" = 1 ] && return 0
     UI_STTY=$(stty -g <&3)
-    stty -echo -icanon min 1 time 0 <&3
-    printf '\e[?1049h\e[?25l' >&3
-    UI_ACTIVE=1
-    UI_RESIZED=0
+    stty -echo -icanon min 1 time 0 susp undef <&3 # ctrl-z would leave the shell on our screen
+    printf '\e[?1049h\e[?25l\e[?7l' >&3            # ?7l: a line that is too long is cut, it cannot scroll the screen
+    UI_ACTIVE=1 UI_RESIZED=1
     trap 'UI_RESIZED=1' WINCH
     ui_size
 }
 
 ui_stop() {
     [ "${UI_ACTIVE:-0}" = 1 ] || return 0
-    printf '\e[?25h\e[?1049l' >&3
+    printf '\e[?7h\e[?25h\e[?1049l' >&3
     [ -n "${UI_STTY:-}" ] && stty "$UI_STTY" <&3
     UI_ACTIVE=0
 }
 ui_suspend() { ui_stop; }
 ui_resume() { ui_start; }
 
-# Visible width of a string with ANSI color codes.
-vlen() {
-    local s=$1
-    shopt -s extglob
-    s=${s//$'\e'\[*([0-9;])m/}
-    printf '%s' "${#s}"
+# ---- text ------------------------------------------------------------------
+#
+# Widths are columns on the screen, not characters or bytes. The helpers whose
+# names end in _ leave their result in a variable (N, R, WRAP) instead of
+# printing it: a screen is drawn many times, and each $(...) starts a process.
+
+vlen_() { # TEXT -> N: columns on the screen (colours 0, CJK and emoji 2, combining marks 0)
+    local s=${1//$'\e'\[*([0-9;])m/} r c i
+    N=${#s}
+    r=${s//[[:ascii:]]/}
+    for ((i = 0; i < ${#r}; i++)); do
+        c=${r:i:1}
+        [ -n "${CW[$c]:-}" ] || cw_ "$c"
+        N=$((N + CW[$c] - 1))
+    done
 }
-
-# Pad (or cut) $1 to $2 visible columns.
-fit() {
-    local s=$1 w=$2 n
-    n=$(vlen "$s")
-    if [ "$n" -gt "$w" ]; then
-        shopt -s extglob
-        local plain=${s//$'\e'\[*([0-9;])m/}
-        printf '%s%s' "${plain:0:$((w - 1))}" "$G_ELL"
-    else
-        printf '%s%*s' "$s" $((w - n)) ''
-    fi
+cw_() {
+    local c w=1
+    printf -v c %d "'$1"
+    if ((c >= 0x300 && c <= 0x36f || c >= 0x200b && c <= 0x200f || c >= 0xfe00 && c <= 0xfe0f)); then w=0
+    elif ((c >= 0x1100 && c <= 0x115f || c >= 0x2e80 && c <= 0xa4cf || c >= 0xac00 && c <= 0xd7a3 || c >= 0xf900 && c <= 0xfaff || c >= 0xfe30 && c <= 0xfe6f || c >= 0xff00 && c <= 0xff60 || c >= 0xffe0 && c <= 0xffe6 || c >= 0x1f300 && c <= 0x1f64f || c >= 0x1f680 && c <= 0x1f6c5 || c >= 0x1f900 && c <= 0x1f9ff || c >= 0x20000 && c <= 0x3fffd)); then w=2; fi
+    CW[$1]=$w
 }
-
-hr() { local n=${1:-$W} s; printf -v s '%*s' "$n" ''; printf '%s' "${s// /$G_H}"; }
-
-# Word-wrap plain text to the body width, one array element per line.
-wrap_into() { # ARRAY_NAME WIDTH TEXT
-    local __n=$1 __w=$2 __t=$3 __l
-    eval "$__n=()"
-    while IFS='' read -r __l; do
-        eval "$__n+=(\"\$__l\")"
-    done < <(printf '%s\n' "$__t" | fold -s -w "$__w" | sed 's/ *$//')
+cut_() { # TEXT COLUMNS -> R, N: at most that wide, colours kept
+    local s=$1 w=$2 out='' seg i c n=0
+    while [ -n "$s" ]; do
+        if [ "${s:0:2}" = $'\e[' ]; then
+            seg=${s%%m*}m
+            out+=$seg s=${s:${#seg}}
+            continue
+        fi
+        seg=${s%%$'\e'*}
+        [ -n "$seg" ] || { s=${s:1}; continue; }
+        s=${s:${#seg}}
+        vlen_ "$seg"
+        if ((n + N <= w)); then out+=$seg n=$((n + N)); continue; fi
+        if [ "$N" = "${#seg}" ]; then out+=${seg:0:w-n} n=$w; break; fi
+        for ((i = 0; i < ${#seg}; i++)); do
+            c=${seg:i:1}
+            vlen_ "$c"
+            ((n + N > w)) && break
+            out+=$c n=$((n + N))
+        done
+        break
+    done
+    R=$out N=$n
 }
+fit_() { # TEXT COLUMNS -> R: exactly that wide
+    local w=$2
+    [ "$w" -gt 0 ] || { R=''; return; }
+    vlen_ "$1"
+    if [ "$N" -le "$w" ]; then printf -v R '%s%*s' "$1" $((w - N)) ''; return; fi
+    cut_ "$1" $((w - 1))
+    printf -v R '%s%s%s%*s' "$R" "$G_CUT" "$C_0" $((w - 1 - N)) ''
+}
+row_() { # WIDTH TEXT [WIDTH TEXT]... -> R: the columns of a table (width 0: as it is)
+    local out=''
+    while [ $# -gt 1 ]; do
+        if [ "$1" = 0 ]; then out+=$2; else fit_ "$2" "$1"; out+="$R "; fi
+        shift 2
+    done
+    R=$out
+}
+clean_() { # TEXT -> R: tabs as spaces, no control characters except colours
+    R=${1//$'\t'/    }
+    case $R in *[[:cntrl:]]*) ;; *) return ;; esac
+    R=${R//$'\e['*([0-9;?])[A-Za-ln-z]/}
+    R=${R//$'\e['*([0-9;])m/$'\x01'}
+    R=${R//[$'\x02'-$'\x1f'$'\x7f']/}
+    R=${R//$'\x01'/}
+}
+vlen() { vlen_ "$1"; printf '%s' "$N"; }
+fit() { fit_ "$1" "$2"; printf '%s' "$R"; }
+hr() { local s; printf -v s '%*s' "${1:-$W}" ''; printf '%s' "${s// /$G_H}"; }
+wrap_() { # COLUMNS TEXT [INDENT] -> WRAP
+    local w=$1 ind=${3:-} line word cur rest=$2$'\n'
+    WRAP=()
+    while [ -n "$rest" ]; do
+        line=${rest%%$'\n'*} rest=${rest#*$'\n'}
+        vlen_ "$line"
+        if [ "$N" -le "$w" ]; then WRAP+=("$line"); continue; fi
+        cur=${line%%[! ]*} line=${line#"$cur"}
+        while [ -n "$line" ]; do
+            word=${line%%[ ]*} line=${line#"$word"}
+            vlen_ "$cur$word"
+            if [ "$N" -gt "$w" ]; then
+                [ -n "${cur// /}" ] && { WRAP+=("${cur%"${cur##*[! ]}"}"); cur=$ind; }
+                vlen_ "$cur$word"
+                while [ "$N" -gt "$w" ]; do
+                    cut_ "$cur$word" "$w"
+                    word=$cur$word word=${word:${#R}}
+                    WRAP+=("$R")
+                    cur=$ind
+                    vlen_ "$cur$word"
+                done
+            fi
+            cur+=$word
+            word=${line%%[! ]*}
+            cur+=$word line=${line#"$word"}
+        done
+        [ -n "${cur// /}" ] && WRAP+=("$cur")
+    done
+}
+wrap_into() { wrap_ "$2" "$3"; eval "$1=(\"\${WRAP[@]}\")"; }
 
+# ---- drawing ---------------------------------------------------------------
+#
 # Screen state, set by each screen before ui_draw.
-#   UI_TITLE  breadcrumb, e.g. "Fleet › Add a server"
+#   UI_TITLE  breadcrumb, e.g. "Network › Add a server"
 #   UI_BODY   array of body lines (may hold color codes)
 #   UI_HINT   footer key help
 #   UI_STEP   right side of the footer
 UI_BODY=()
-ui_header() {
-    local left right status
-    left="${C_ACC}${C_B}${G_DIAMOND} openfsd${C_0}"
-    [ -n "${HDR_CONTEXT:-}" ] && left="$left ${C_D}${HDR_CONTEXT}${C_0}"
-    status=${HDR_STATUS:-}
-    right=$status
-    local lw rw
-    lw=$(vlen "$left")
-    rw=$(vlen "$right")
-    if [ $((lw + rw + 1)) -gt "$W" ]; then right=""; rw=0; fi
-    printf '%s%s%*s%s\e[K\n' "$PAD" "$left" $((W - lw - rw)) '' "$right"
-    printf '%s%s%s%s\e[K\n' "$PAD" "$C_D" "$(hr)" "$C_0"
-    if [ -n "${UI_TITLE:-}" ]; then
-        printf '%s%s%s%s\e[K\n' "$PAD" "$C_B" "$UI_TITLE" "$C_0"
-    else
-        printf '\e[K\n'
-    fi
-    printf '\e[K\n'
-}
-
-ui_draw() {
-    local out i avail
+UI_LAST=()
+ui_draw() { # writes the rows that changed since the last frame, in one write
     ui_size
-    avail=$((ROWS - 7))
-    {
-        printf '\e[H'
-        ui_header
-        for ((i = 0; i < avail; i++)); do
-            if [ $i -lt ${#UI_BODY[@]} ]; then
-                printf '%s%s\e[K\n' "$PAD" "${UI_BODY[$i]}"
-            else
-                printf '\e[K\n'
-            fi
-        done
-        printf '%s%s%s%s\e[K\n' "$PAD" "$C_D" "$(hr)" "$C_0"
-        local hint=${UI_HINT:-} step=${UI_STEP:-} hw sw
-        hw=$(vlen "$hint")
-        sw=$(vlen "$step")
-        [ $((hw + sw + 1)) -gt "$W" ] && step="" sw=0
-        printf '%s%s%s%s%*s%s%s%s\e[K' "$PAD" "$C_D" "$hint" "$C_0" $((W - hw - sw)) '' "$C_D" "$step" "$C_0"
-        printf '\e[J'
-    } >&3
+    local -a rows=()
+    local left right lw rw i avail=$((ROWS - 7)) out=''
+    if [ "$ROWS" -lt 12 ] || [ "$COLS" -lt 40 ]; then
+        printf '\e[H\e[2J%s' "Make the window larger: 40x12 or more (now ${COLS}x$ROWS)." >&3
+        UI_LAST=()
+        return
+    fi
+    left="${C_ACC}${C_B}${G_DIAMOND} openfsd${C_0}${HDR_CONTEXT:+ ${C_D}${HDR_CONTEXT}${C_0}}" right=${HDR_STATUS:-}
+    vlen_ "$right"; rw=$N
+    vlen_ "$left"; lw=$N
+    ((lw + rw + 1 > W)) && right='' rw=0
+    fit_ "$left" $((W - rw)); rows+=("$R$right" "$C_D$UI_HR$C_0")
+    fit_ "${UI_TITLE:-}" "$W"; rows+=("$C_B$R$C_0" "")
+    for ((i = 0; i < avail; i++)); do rows+=("${UI_BODY[i]:-}"); done
+    vlen_ "${UI_STEP:-}"; rw=$N right=${UI_STEP:-}
+    vlen_ "${UI_HINT:-}"
+    ((N + rw + 1 > W)) && right='' rw=0
+    fit_ "${UI_HINT:-}" $((W - rw)); rows+=("$C_D$UI_HR$C_0" "$C_D$R$right$C_0")
+    [ ${#UI_LAST[@]} = 0 ] && out=$'\e[H\e[2J'
+    for ((i = 0; i < ${#rows[@]}; i++)); do
+        [ ${#UI_LAST[@]} -gt 0 ] && [ "${UI_LAST[i]}" = "${rows[i]}" ] && continue
+        out+=$'\e['$((i + 1))$';1H'$PAD${rows[i]}$'\e[K'
+    done
+    UI_LAST=("${rows[@]}")
+    [ -z "$out" ] || printf '%s' "$out" >&3
 }
+# Before a frame: is another key waiting already? Then draw after it (at most 15 keys later).
+ui_behind() { if [ "${UI_SKIP:-0}" -lt 15 ] && read -t 0 -u 3; then UI_SKIP=$((UI_SKIP + 1)); return 0; fi; UI_SKIP=0; return 1; }
+# Keys typed for the screen before do not answer this one. Not for inputs, where people paste.
+ui_flush() { while read -t 0 -u 3; do IFS='' read -rsn1 -t 0.01 -u 3 _ || break; done; }
 
 # Read one key into KEY: up down left right pgup pgdn home end enter esc tab
-# backspace space, or the character. Returns 1 on a timeout (with $1 seconds).
-ui_key() {
-    local k rest
+# backspace delete space ctrl-u ctrl-w ctrl-k, resize (draw again), or the
+# character. Returns 1 on a timeout (with $1 seconds).
+ui_key() { # [SECONDS]
+    local k rest rc left=${1:-} end=''
     KEY=''
-    if [ -n "${1:-}" ]; then
-        IFS='' read -rsn1 -t "$1" -u 3 k || return 1
-    else
-        while :; do
-            IFS='' read -rsn1 -t 1 -u 3 k && break
-            if [ "${UI_RESIZED:-0}" = 1 ]; then UI_RESIZED=0; KEY=resize; return 0; fi
-        done
-    fi
+    case $left in '' | *.*) ;; *) end=$((SECONDS + left)) ;; esac
+    while :; do
+        if [ "${UI_RESIZED:-0}" = 1 ]; then KEY=resize; return 0; fi
+        case $left in *.*) IFS='' read -rsn1 -t "$left" -u 3 k ;; *) IFS='' read -rsn1 -t 0.25 -u 3 k ;; esac
+        rc=$?
+        [ $rc = 0 ] && break
+        if [ $rc -le 128 ]; then # the terminal is gone
+            [ -n "${S_RUNNING:-}" ] || exit 130
+            S_STOP=hup # steps_run lets the running step finish first
+            return 1
+        fi
+        case $left in *.*) return 1 ;; esac
+        [ -n "$end" ] && [ $SECONDS -ge "$end" ] && return 1
+    done
     case $k in
     $'\e')
         rest=''
-        IFS='' read -rsn1 -t 0.03 -u 3 k && rest=$k
+        IFS='' read -rsn1 -t 0.1 -u 3 k && rest=$k
         if [ "$rest" = "[" ] || [ "$rest" = "O" ]; then
-            while IFS='' read -rsn1 -t 0.03 -u 3 k; do
+            while IFS='' read -rsn1 -t 0.1 -u 3 k; do
                 rest+=$k
                 case $k in [A-Za-z~]) break ;; esac
             done
@@ -550,9 +677,14 @@ ui_key() {
     "" | $'\n' | $'\r') KEY=enter ;;
     $'\t') KEY=tab ;;
     $'\x7f' | $'\b') KEY=backspace ;;
+    $'\x01') KEY=home ;;
+    $'\x05') KEY=end ;;
+    $'\x0b') KEY=ctrl-k ;;
+    $'\x0c') KEY=resize UI_RESIZED=1 ;; # ctrl-l
     $'\x15') KEY=ctrl-u ;;
     $'\x17') KEY=ctrl-w ;;
     " ") KEY=space ;;
+    [[:cntrl:]]) KEY=unknown ;;
     *) KEY=$k ;;
     esac
     return 0
@@ -563,12 +695,14 @@ ui_key() {
 #   menu_reset; menu_add KEY LABEL [DESCRIPTION] [RIGHT]; ui_menu "Title" "Intro" [DEFAULT_KEY]
 #
 # The chosen key is in REPLY_KEY; status 1 when the user went back (esc, q,
-# left). A KEY starting with "-" is a separator line (not selectable) whose
-# LABEL is shown as a section heading. M_HEADER (optional) is a column heading
-# drawn above the items. M_CHECK (array, optional): checkbox mode, toggled
-# with space; enter confirms.
-
-menu_reset() { M_KEYS=() M_LABELS=() M_DESCS=() M_RIGHT=() M_HEADER='' M_CHECKMODE=0 M_CHECK=() M_REFRESH='' M_TICK=''; }
+# left). After menu_reset, a menu can also set:
+#   M_HEADER    column heading above the items (make both with row_)
+#   M_REFRESH   function that fills the menu again ("r"); M_TICK: every so many seconds.
+#               The bar stays on the item with the same KEY, so KEY must name the thing, not its row
+#   M_INTRO     the intro, when it changes with a refresh
+#   M_TOP=1     the first screen: only "q" leaves it
+#   M_CHECKMODE=1 with menu_tick: boxes, switched with space; M_CHECK has the answers
+menu_reset() { M_KEYS=() M_LABELS=() M_DESCS=() M_RIGHT=() M_HEADER='' M_CHECKMODE=0 M_CHECK=() M_REFRESH='' M_TICK='' M_INTRO='' M_TOP=0; }
 menu_add() {
     M_KEYS+=("$1")
     M_LABELS+=("$2")
@@ -577,124 +711,110 @@ menu_add() {
     M_CHECK+=(0)
 }
 menu_tick() { menu_add "$1" "$2" "$3"; M_CHECK[${#M_CHECK[@]} - 1]=$4; } # KEY LABEL DESC 1|0: one with a box
-menu_sep() { menu_add "-$((${#M_KEYS[@]}))" "$1"; }
+menu_sep() { menu_add "--${#M_KEYS[@]}" "$1"; } # a heading: it cannot be chosen
 
+menu_keep() { # after a refresh: stay on the item with KEY, wherever it is now; else on the nearest
+    local i
+    n=${#M_KEYS[@]}
+    for ((i = 0; i < n; i++)); do [ "${M_KEYS[i]}" = "$1" ] && { sel=$i; return; }; done
+    ((sel >= n)) && sel=$((n > 0 ? n - 1 : 0))
+}
 ui_menu() {
-    local title=$1 intro=${2:-} def=${3:-} sel=0 top=0 i n=${#M_KEYS[@]} k
-    local -a intro_lines desc_lines
-    UI_TITLE=$title
-    for ((i = 0; i < n; i++)); do
-        if [ "${M_KEYS[$i]}" = "$def" ]; then sel=$i; fi
-    done
-    while [ "$sel" -lt "$n" ] && [ "${M_KEYS[$sel]:0:1}" = "-" ]; do sel=$((sel + 1)); done
+    local title=$1 intro=${2:-} def=${3:-} sel=0 top=0 i n=${#M_KEYS[@]} k find='' avail end line mark right lw was='' moved=1
+    local -a il dl
+    for ((i = 0; i < n; i++)); do [ "${M_KEYS[i]}" = "$def" ] && sel=$i; done
+    while [ "$sel" -lt "$n" ] && [ "${M_KEYS[sel]:0:2}" = -- ]; do sel=$((sel + 1)); done
+    ui_flush
     while :; do
-        ui_size
-        wrap_into intro_lines "$W" "$intro"
-        [ -z "$intro" ] && intro_lines=()
-        wrap_into desc_lines $((W - 4)) "${M_DESCS[$sel]:-}"
-        [ -z "${M_DESCS[$sel]:-}" ] && desc_lines=()
-        local avail=$((ROWS - 7 - ${#intro_lines[@]} - (${#intro_lines[@]} > 0 ? 1 : 0) - ${#desc_lines[@]} - 1))
-        [ -n "$M_HEADER" ] && avail=$((avail - 1))
-        [ $avail -lt 3 ] && avail=3
-        if [ $sel -lt $top ]; then top=$sel; fi
-        if [ $sel -ge $((top + avail)) ]; then top=$((sel - avail + 1)); fi
-        UI_BODY=()
-        for i in "${intro_lines[@]}"; do UI_BODY+=("$i"); done
-        [ ${#intro_lines[@]} -gt 0 ] && UI_BODY+=("")
-        [ -n "$M_HEADER" ] && UI_BODY+=("    ${C_D}${M_HEADER}${C_0}")
-        local end=$((top + avail)) label right line rw lw mark
-        [ $end -gt $n ] && end=$n
-        for ((i = top; i < end; i++)); do
-            label=${M_LABELS[$i]}
-            right=${M_RIGHT[$i]}
-            if [ "${M_KEYS[$i]:0:1}" = "-" ]; then
-                UI_BODY+=("  ${C_ACC2}${label}${C_0}")
-                continue
+        if ! ui_behind; then
+            ui_size
+            UI_TITLE=$title il=() dl=()
+            [ -n "${M_INTRO:-$intro}" ] && { wrap_ "$W" "${M_INTRO:-$intro}"; il=("${WRAP[@]}" ""); }
+            [ -n "${M_DESCS[sel]:-}" ] && { wrap_ $((W - 5)) "${M_DESCS[sel]}"; dl=("${WRAP[@]}"); }
+            avail=$((ROWS - 8 - ${#il[@]} - ${#dl[@]} - (${#M_HEADER} > 0)))
+            if [ $avail -lt 4 ] && [ $avail -lt $n ]; then # a small window: the choices matter more than the words above them
+                k=$((${#il[@]} - (n < 4 ? n : 4) + avail))
+                if [ $k -ge 2 ]; then il=("${il[@]:0:k-1}" ""); else il=(); fi
+                avail=$((ROWS - 8 - ${#il[@]} - ${#dl[@]} - (${#M_HEADER} > 0)))
+                [ $avail -lt 1 ] && dl=() avail=$((ROWS - 8 - (${#M_HEADER} > 0)))
             fi
-            mark=''
-            if [ "$M_CHECKMODE" = 1 ]; then
-                if [ "${M_CHECK[$i]}" = 1 ]; then mark="${C_OK}${G_ON}${C_0} "; else mark="${C_D}${G_OFF}${C_0} "; fi
-            fi
-            rw=$(vlen "$right")
-            lw=$((W - 4 - rw - 1))
-            if [ $i = $sel ]; then
-                line="$(fit "$mark$label" $lw)"
-                shopt -s extglob
-                line=${line//$'\e'\[*([0-9;])m/}
-                right=${right//$'\e'\[*([0-9;])m/}
-                UI_BODY+=("  ${C_ACC}${G_SEL}${C_0} ${C_SEL} ${line} ${right}${C_0}")
-            else
-                UI_BODY+=("     $(fit "$mark$label" $lw) ${right}")
-            fi
-        done
-        if [ $top -gt 0 ] || [ $end -lt $n ]; then
-            UI_BODY+=("    ${C_D}$((sel + 1))/$n${C_0}")
-        else
-            UI_BODY+=("")
+            [ $sel -lt $top ] && top=$sel
+            [ $sel -ge $((top + avail)) ] && top=$((sel - avail + 1))
+            # the heading above the first item is seen with it
+            [ $top -gt 0 ] && [ $top = $sel ] && [ "${M_KEYS[top - 1]:0:2}" = -- ] && top=$((top - 1))
+            UI_BODY=("${il[@]}")
+            [ -n "$M_HEADER" ] && { fit_ "$M_HEADER" $((W - 6)); UI_BODY+=("     $C_D$R$C_0"); }
+            end=$((top + avail))
+            [ $end -gt $n ] && end=$n
+            for ((i = top; i < end; i++)); do
+                if [ "${M_KEYS[i]:0:2}" = -- ]; then UI_BODY+=("  $C_ACC2${M_LABELS[i]}$C_0"); continue; fi
+                mark='' right=${M_RIGHT[i]}
+                [ "$M_CHECKMODE" = 1 ] && if [ "${M_CHECK[i]}" = 1 ]; then mark="$C_OK$G_ON$C_0 "; else mark="$C_D$G_OFF$C_0 "; fi
+                lw=$((W - 6))
+                [ -n "$right" ] && { vlen_ "$right"; lw=$((lw - N - 1)); right=" $right"; }
+                fit_ "$mark${M_LABELS[i]}" $lw
+                line=$R$right
+                if [ $i = $sel ]; then UI_BODY+=("  $C_ACC$G_SEL$C_0 $C_SEL ${line//$'\e'\[*([0-9;])m/} $C_0"); else UI_BODY+=("     $line"); fi
+            done
+            if [ $top -gt 0 ] || [ $end -lt $n ]; then UI_BODY+=("     $C_D$((sel + 1))/$n$C_0"); else UI_BODY+=(""); fi
+            for line in "${dl[@]}"; do UI_BODY+=("     $C_D$line$C_0"); done
+            UI_HINT="$K_UD move  $K_EN select"
+            [ "$M_CHECKMODE" = 1 ] && UI_HINT="$K_UD move  space on/off  $K_EN continue"
+            if [ "${M_TOP:-0}" = 1 ]; then UI_HINT+="  q quit"; else UI_HINT+="  esc back"; fi
+            [ $n -gt $avail ] && UI_HINT+="  / find"
+            [ -n "$M_REFRESH" ] && UI_HINT+="  r refresh"
+            ui_draw
         fi
-        for i in "${desc_lines[@]}"; do UI_BODY+=("    ${C_D}${i}${C_0}"); done
-        if [ "$M_CHECKMODE" = 1 ]; then
-            UI_HINT="↑↓ move  space toggle  ⏎ continue  esc back"
-        else
-            UI_HINT="↑↓ move  ⏎ select  esc back"
-        fi
-        [ -n "$M_REFRESH" ] && UI_HINT="$UI_HINT  r refresh"
-        ui_draw
-        if [ -n "$M_TICK" ]; then
-            if ! ui_key "$M_TICK"; then
-                "$M_REFRESH" && n=${#M_KEYS[@]}
-                [ $sel -ge $n ] && sel=$((n > 0 ? n - 1 : 0))
-                continue
-            fi
-        else
-            ui_key
-        fi
+        [ $moved = 1 ] && was=${M_KEYS[sel]:-} moved=0
+        if ! ui_key "$M_TICK"; then "$M_REFRESH"; menu_keep "$was"; continue; fi
+        case $KEY in r | resize) ;; *) moved=1 ;; esac
         case $KEY in
-        up | k)
-            k=$sel
-            while [ $k -gt 0 ]; do
-                k=$((k - 1))
-                [ "${M_KEYS[$k]:0:1}" != "-" ] && { sel=$k; break; }
-            done
-            ;;
-        down | j)
-            k=$sel
-            while [ $k -lt $((n - 1)) ]; do
-                k=$((k + 1))
-                [ "${M_KEYS[$k]:0:1}" != "-" ] && { sel=$k; break; }
-            done
-            ;;
-        pgup) sel=$((sel - avail)); [ $sel -lt 0 ] && sel=0 ;;
-        pgdn) sel=$((sel + avail)); [ $sel -ge $n ] && sel=$((n - 1)) ;;
+        up | k) for ((k = sel - 1; k >= 0; k--)); do [ "${M_KEYS[k]:0:2}" != -- ] && { sel=$k; break; }; done ;;
+        down | j) for ((k = sel + 1; k < n; k++)); do [ "${M_KEYS[k]:0:2}" != -- ] && { sel=$k; break; }; done ;;
+        pgup) sel=$((sel > avail ? sel - avail : 0)) ;;
+        pgdn) sel=$((sel + avail < n ? sel + avail : n - 1)) ;;
         home) sel=0 ;;
         end) sel=$((n - 1)) ;;
-        space)
-            if [ "$M_CHECKMODE" = 1 ]; then
-                if [ "${M_CHECK[$sel]}" = 1 ]; then M_CHECK[$sel]=0; else M_CHECK[$sel]=1; fi
-            fi
+        space) [ "$M_CHECKMODE" = 1 ] && M_CHECK[sel]=$((1 - M_CHECK[sel])) ;;
+        / | n)
+            [ "$KEY" = / ] && { ui_ask find || continue; }
+            [ -n "$find" ] && for ((k = 1; k <= n; k++)); do
+                i=$(((sel + k) % n))
+                [ "${M_KEYS[i]:0:2}" != -- ] && [[ ${M_LABELS[i],,} == *"${find,,}"* ]] && { sel=$i; break; }
+            done
+            [ "${M_YESNO:-0}" = 1 ] && [ "$KEY" = n ] && sel=1
             ;;
+        y) [ "${M_YESNO:-0}" = 1 ] && sel=0 ;;
         enter | right)
             [ "$KEY" = right ] && [ "$M_CHECKMODE" = 1 ] && continue
-            REPLY_KEY=${M_KEYS[$sel]}
+            REPLY_KEY=${M_KEYS[sel]:-}
             return 0
             ;;
-        r) [ -n "$M_REFRESH" ] && { "$M_REFRESH"; n=${#M_KEYS[@]}; [ $sel -ge $n ] && sel=$((n > 0 ? n - 1 : 0)); } ;;
-        esc | q | left) REPLY_KEY='' ; return 1 ;;
-        [1-9])
-            # number keys pick the Nth selectable item
-            local want=$KEY cnt=0
-            for ((i = 0; i < n; i++)); do
-                [ "${M_KEYS[$i]:0:1}" = "-" ] && continue
-                cnt=$((cnt + 1))
-                if [ $cnt = "$want" ]; then
-                    sel=$i
-                    if [ "$M_CHECKMODE" != 1 ]; then REPLY_KEY=${M_KEYS[$sel]}; return 0; fi
-                fi
-            done
+        r) [ -n "$M_REFRESH" ] && { "$M_REFRESH"; menu_keep "$was"; } ;;
+        q) REPLY_KEY=''; return 1 ;;
+        esc | left) [ "${M_TOP:-0}" = 1 ] || { REPLY_KEY=''; return 1; } ;;
+        [1-9]) # to the Nth item; Enter opens it
+            k=0
+            for ((i = 0; i < n; i++)); do [ "${M_KEYS[i]:0:2}" = -- ] || [ $((++k)) != "$KEY" ] || { sel=$i; break; }; done
             ;;
         esac
-        [ $sel -lt 0 ] && sel=0
-        while [ "${M_KEYS[$sel]:0:1}" = "-" ] && [ $sel -lt $((n - 1)) ]; do sel=$((sel + 1)); done
+        while [ "${M_KEYS[sel]:0:2}" = -- ] && [ $sel -lt $((n - 1)) ]; do sel=$((sel + 1)); done
+    done
+}
+
+ui_ask() { # VAR: one line at the foot of the screen
+    local __v=''
+    while :; do
+        UI_HINT="/${__v}_   $K_EN find  esc cancel"
+        ui_draw
+        ui_key
+        case $KEY in
+        enter) printf -v "$1" %s "$__v"; return 0 ;;
+        esc) return 1 ;;
+        backspace) __v=${__v%?} ;;
+        space) __v+=' ' ;;
+        ?) __v+=$KEY ;;
+        esac
     done
 }
 
@@ -706,135 +826,170 @@ ui_menu() {
 # function that gets the value and prints an error message (status 1) when it
 # is not acceptable.
 ui_input() {
-    local title=$1 text=$2 val=${3:-} secret=${4:-} validator=${5:-} err='' shown i
-    local -a lines
-    UI_TITLE=$title
+    local title=$1 text=$2 val=${3:-} secret=${4:-} validator=${5:-} err='' shown pos off=0 fw cur c_rev='' line rule
+    [ -n "$C_0" ] && c_rev=$'\e[7m'
+    pos=${#val}
     while :; do
-        ui_size
-        wrap_into lines "$W" "$text"
-        UI_BODY=()
-        for i in "${lines[@]}"; do UI_BODY+=("$i"); done
-        UI_BODY+=("")
-        if [ "$secret" = secret ]; then
-            shown=$(printf '%*s' "${#val}" '')
-            shown=${shown// /•}
-            [ "$G_DOT" = '*' ] && shown=${shown//•/*}
-        else
-            shown=$val
+        if ! ui_behind; then
+            ui_size
+            wrap_ "$W" "$text"
+            UI_TITLE=$title UI_BODY=("${WRAP[@]}" "")
+            shown=${val//$'\n'/$G_NL}
+            if [ "$secret" = secret ]; then printf -v shown '%*s' ${#val} ''; shown=${shown// /$G_BULLET}; fi
+            fw=$((W - 9)) # characters seen at once; the cursor is always one of them
+            ((pos < off)) && off=$pos
+            ((pos - off >= fw)) && off=$((pos - fw + 1))
+            while cur=${shown:off:pos-off} && vlen_ "$cur" && ((N >= fw)); do off=$((off + 1)); done # wide characters
+            cur=${shown:pos:1}
+            line="${shown:off:pos-off}${c_rev:-_}${cur:- }$C_0${shown:pos+1:fw}"
+            fit_ "$line" $((W - 9))
+            rule=${UI_HR:0:W-6}
+            [ $off -gt 0 ] && line="$C_D$G_CUT$C_0" || line=' '
+            UI_BODY+=("  $C_ACC$G_TL$rule$G_TR$C_0" "  $C_ACC$G_V$C_0$line$R $C_ACC $G_V$C_0" "  $C_ACC$G_BL$rule$G_BR$C_0")
+            if [ -n "$err" ]; then wrap_ $((W - 4)) "$err"; UI_BODY+=("  $C_ERR$G_NO ${WRAP[0]}$C_0"); for line in "${WRAP[@]:1}"; do UI_BODY+=("    $C_ERR$line$C_0"); done; fi
+            UI_HINT="$K_EN continue  esc back  ctrl-u clear"
+            ui_draw
         fi
-        local fw=$((W - 6))
-        if [ ${#shown} -ge $fw ]; then shown="${G_ELL}${shown: -$((fw - 2))}"; fi
-        UI_BODY+=("  ${C_ACC}${G_TL}$(hr $((W - 6)))${G_TR}${C_0}")
-        UI_BODY+=("  ${C_ACC}${G_V}${C_0} $(fit "${C_B}${shown}${C_0}${C_ACC}${G_BLOCK}${C_0}" $((W - 8))) ${C_ACC}${G_V}${C_0}")
-        UI_BODY+=("  ${C_ACC}${G_BL}$(hr $((W - 6)))${G_BR}${C_0}")
-        if [ -n "$err" ]; then
-            UI_BODY+=("  ${C_ERR}${G_NO} ${err}${C_0}")
-        fi
-        UI_HINT="⏎ continue  esc back  ctrl-u clear"
-        ui_draw
         ui_key
         case $KEY in
         enter)
-            if [ -n "$validator" ]; then
-                if ! err=$("$validator" "$val"); then continue; fi
-            fi
+            if [ -n "$validator" ] && ! err=$("$validator" "$val"); then continue; fi
             REPLY=$val
             return 0
             ;;
         esc) return 1 ;;
-        backspace) val=${val%?}; err='' ;;
-        ctrl-u) val='' ; err='' ;;
-        ctrl-w) val=$(printf '%s' "$val" | sed 's/[^ ]* *$//'); err='' ;;
-        space) val+=" " ;;
-        resize | up | down | left | right | pgup | pgdn | home | end | tab | delete | unknown) ;;
-        *) [ ${#KEY} = 1 ] && val+=$KEY ;;
+        left) ((pos > 0)) && pos=$((pos - 1)) ;;
+        right) ((pos < ${#val})) && pos=$((pos + 1)) ;;
+        home) pos=0 ;;
+        end) pos=${#val} ;;
+        backspace) ((pos > 0)) && { val=${val:0:pos-1}${val:pos}; pos=$((pos - 1)); err=''; } ;;
+        delete) val=${val:0:pos}${val:pos+1} err='' ;;
+        ctrl-u) val=${val:pos} pos=0 err='' ;;
+        ctrl-k) val=${val:0:pos} err='' ;;
+        ctrl-w) cur=${val:0:pos}; cur=${cur%"${cur##*[! ]}"}; cur=${cur%"${cur##* }"}; val=$cur${val:pos} pos=${#cur} err='' ;;
+        space) val="${val:0:pos} ${val:pos}" pos=$((pos + 1)) ;;
+        ?) val=${val:0:pos}$KEY${val:pos} pos=$((pos + 1)) err='' ;;
         esac
     done
 }
 
-ui_confirm() { # TITLE TEXT [yes|no default] [YES_LABEL] [NO_LABEL]
+# ui_confirm TITLE TEXT [yes|no default] [YES_LABEL] [NO_LABEL]
+ui_confirm() {
     menu_reset
     menu_add yes "${4:-Yes}"
     menu_add no "${5:-No}"
+    local M_YESNO=1
     ui_menu "$1" "$2" "${3:-yes}" || return 1
     [ "$REPLY_KEY" = yes ]
 }
 
-# ui_msg TITLE TEXT [KIND ok|warn|err]: a message and "press any key".
-ui_msg() {
-    local -a lines
-    local i icon=''
-    UI_TITLE=$1
-    case ${3:-} in
-    ok) icon="${C_OK}${G_OK}${C_0} " ;;
-    warn) icon="${C_WARN}${G_WARN}${C_0} " ;;
-    err) icon="${C_ERR}${G_NO}${C_0} " ;;
-    esac
+# A message is read: keys pressed before it was there do not close it, and one that is longer than the screen scrolls.
+ui_msg() { # TITLE TEXT [ok|warn|err] [keep]: keep = only Enter closes it (a password, a link)
+    local icon='  ' i
+    case ${3:-} in ok) icon="$C_OK$G_OK$C_0 " ;; warn) icon="$C_WARN$G_WARN$C_0 " ;; err) icon="$C_ERR$G_NO$C_0 " ;; esac
     ui_size
-    wrap_into lines "$((W - 2))" "$2"
-    UI_BODY=()
-    local first=1
-    for i in "${lines[@]}"; do
-        if [ $first = 1 ] && [ -n "$icon" ]; then UI_BODY+=("$icon$i"); first=0; else UI_BODY+=("  $i"); fi
+    wrap_ $((W - 2)) "$2"
+    VIEW_LINES=()
+    for i in "${!WRAP[@]}"; do if [ "$i" = 0 ]; then VIEW_LINES+=("$icon${WRAP[i]}"); else VIEW_LINES+=("  ${WRAP[i]}"); fi; done
+    if [ ${#VIEW_LINES[@]} -gt $((ROWS - 7)) ]; then ui_view "$1"; return 0; fi
+    ui_flush
+    while :; do
+        UI_TITLE=$1 UI_BODY=("${VIEW_LINES[@]}") UI_HINT="press any key"
+        [ "${4:-}" = keep ] && UI_HINT="$K_EN when you have it  p print to copy"
+        ui_draw
+        ui_key
+        case ${4:-}:$KEY in *:resize) ui_msg "$@"; return 0 ;; keep:enter) return 0 ;; keep:p) ui_print ;; keep:*) ;; *) return 0 ;; esac
     done
-    UI_HINT="press any key"
-    ui_draw
-    ui_key
-    [ "$KEY" = resize ] && ui_msg "$@"
-    return 0
 }
 
 # ---- text viewer -------------------------------------------------------------
 #
-#   VIEW_LINES=(...); ui_view "Title" [REFRESH_FN] [SECONDS]
+#   VIEW_LINES=(...); ui_view "Title" [REFRESH_FN] [SECONDS] [end]
 #
-# Scrollable; REFRESH_FN rebuilds VIEW_LINES ('r', and every SECONDS when
-# given; follows the end when the view was at the end).
+# Scrolls; long lines are wrapped, "/" finds and "p" prints it all for copying.
+# REFRESH_FN fills VIEW_LINES again ("r", and every SECONDS when given). "end"
+# is for logs: it opens at the end and follows it until the user scrolls up.
+view_rows() { # VIEW_LINES -> VR (rows on the screen), VI (each row's line)
+    local i r
+    VR=() VI=()
+    for i in "${!VIEW_LINES[@]}"; do
+        clean_ "${VIEW_LINES[i]}"
+        if [ ${#R} -le "$W" ] && [ "${R//[[:ascii:]]/}" = '' ]; then VR+=("$R") VI+=("$i"); continue; fi
+        wrap_ "$W" "$R" "    "
+        for r in "${WRAP[@]}"; do VR+=("$r") VI+=("$i"); done
+    done
+}
 ui_view() {
-    local title=$1 refresh=${2:-} every=${3:-} top=0 avail n follow=0
-    UI_TITLE=$title
-    [ -n "$every" ] && follow=1
+    local title=$1 refresh=${2:-} every=${3:-} top=0 avail n follow=0 find='' i was
+    local -a VR VI
+    [ "${4:-}" = end ] && follow=1
+    ui_size
+    view_rows
+    ui_flush
     while :; do
-        ui_size
-        avail=$((ROWS - 7))
-        n=${#VIEW_LINES[@]}
-        [ $follow = 1 ] && top=$((n - avail))
-        [ $top -gt $((n - avail)) ] && top=$((n - avail))
-        [ $top -lt 0 ] && top=0
-        UI_BODY=("${VIEW_LINES[@]:$top:$avail}")
-        local i
-        for ((i = 0; i < ${#UI_BODY[@]}; i++)); do UI_BODY[$i]=$(fit "${UI_BODY[$i]}" "$W"); done
-        UI_HINT="↑↓ pgup pgdn scroll  esc back"
-        [ -n "$refresh" ] && UI_HINT="$UI_HINT  r refresh"
-        UI_STEP="$((top + 1))-$((top + ${#UI_BODY[@]}))/$n"
-        ui_draw
-        UI_STEP=''
-        if [ -n "$every" ]; then
-            if ! ui_key "$every"; then "$refresh"; continue; fi
-        else
-            ui_key
+        [ "$UI_RESIZED" = 1 ] && { ui_size; view_rows; }
+        avail=$((ROWS - 7)) n=${#VR[@]}
+        ((follow == 1 || top > n - avail)) && top=$((n - avail))
+        ((top < 0)) && top=0
+        if ! ui_behind; then
+            UI_TITLE=$title UI_BODY=("${VR[@]:top:avail}")
+            for i in "${!UI_BODY[@]}"; do
+                vlen_ "${UI_BODY[i]}"
+                [ "$N" -gt "$W" ] && { fit_ "${UI_BODY[i]}" "$W"; UI_BODY[i]=$R; }
+                [ -n "$find" ] && [[ ${UI_BODY[i],,} == *"${find,,}"* ]] && UI_BODY[i]="$C_SEL${UI_BODY[i]//$'\e'\[*([0-9;])m/}$C_0"
+            done
+            UI_HINT="esc back  p print to copy"
+            [ $n -gt $avail ] && UI_HINT="$K_UD scroll  / find  $UI_HINT"
+            [ -n "$refresh" ] && UI_HINT+="  r refresh"
+            UI_STEP="$((n > 0 ? top + 1 : 0))-$((top + ${#UI_BODY[@]}))/$n"
+            ui_draw
+            UI_STEP=''
+        fi
+        if ! ui_key "$every" || [ "$KEY" = r ] && [ -n "$refresh" ]; then
+            was=${VR[top]:-}
+            "$refresh"
+            view_rows
+            # keep the text that is being read where it is, when older lines fell off the top
+            [ $follow = 0 ] && for ((i = top; i >= 0; i--)); do [ "${VR[i]:-}" = "$was" ] && { top=$i; break; }; done
+            continue
         fi
         case $KEY in
-        up | k) top=$((top - 1)); follow=0 ;;
+        up | k) top=$((top - 1)) follow=0 ;;
         down | j) top=$((top + 1)) ;;
-        pgup) top=$((top - avail)); follow=0 ;;
+        pgup) top=$((top - avail)) follow=0 ;;
         pgdn | space) top=$((top + avail)) ;;
-        home | g) top=0; follow=0 ;;
-        end | G) top=$n; [ -n "$every" ] && follow=1 ;;
-        r) [ -n "$refresh" ] && "$refresh" ;;
+        home | g) top=0 follow=0 ;;
+        end | G) top=$n ;;
+        / | n)
+            [ "$KEY" = / ] && { ui_ask find || continue; }
+            [ -n "$find" ] && for ((i = 1; i <= n; i++)); do [[ ${VR[(top + i) % n],,} == *"${find,,}"* ]] && { top=$(((top + i) % n)) follow=0; break; }; done
+            ;;
+        p) ui_print ;;
         esc | q | left | enter) return 0 ;;
         esac
-        [ $top -ge $((n - avail)) ] && [ -n "$every" ] && follow=1
+        [ "${4:-}" = end ] && ((top >= n - avail)) && follow=1
     done
+}
+ui_print() { # VIEW_LINES on the plain terminal, each in one piece, to be copied
+    ui_stop
+    local i
+    for i in "${VIEW_LINES[@]}"; do clean_ "$i"; printf '%s\n' "$R"; done >&3
+    printf '\n%s' "Enter goes back to openfsdctl. " >&3
+    IFS='' read -r _ <&3
+    ui_start
 }
 
 # ---- steps with progress -----------------------------------------------------
 #
 #   steps_reset; step_add "Label" fn [args...]; steps_run "Title" ["Intro"]
 #
-# Runs each step in order with a spinner; their output goes to RUN_LOG. Stops
-# at the first step that fails and shows the end of its output. Steps run in a
-# subshell: pass results back through files in $RUN.
+# Runs each step in order; their output goes to RUN_LOG. Stops at the first
+# step that fails and shows the end of its output. Steps run in a subshell:
+# pass results back through files in $RUN. Status 3 of a step: not needed here.
+#
+# A step is never cut in half: on Ctrl-C, or when the terminal goes away, the
+# running one is finished and the next one is not started (status 1, as when a
+# step fails).
 steps_reset() { S_LABELS=() S_CMDS=() S_STATE=(); }
 step_add() {
     S_LABELS+=("$1")
@@ -845,87 +1000,92 @@ step_add() {
     S_STATE+=(todo)
 }
 
-steps_draw() {
-    local title=$1 intro=$2 cur=$3 spin=$4 i mark
-    local -a lines
-    UI_TITLE=$title
-    UI_BODY=()
-    if [ -n "$intro" ]; then
-        wrap_into lines "$W" "$intro"
-        for i in "${lines[@]}"; do UI_BODY+=("$i"); done
-        UI_BODY+=("")
-    fi
-    for ((i = 0; i < ${#S_LABELS[@]}; i++)); do
-        case ${S_STATE[$i]} in
-        ok) mark="${C_OK}${G_OK}${C_0}" ;;
-        fail) mark="${C_ERR}${G_NO}${C_0}" ;;
-        run) mark="${C_ACC}${G_SPIN[$spin]}${C_0}" ;;
-        skip) mark="${C_D}-${C_0}" ;;
-        *) mark="${C_D}${G_ODOT}${C_0}" ;;
+steps_draw() { # TITLE INTRO CURRENT SPIN
+    local cur=$3 i mark room from=0 last t
+    UI_TITLE=$1 UI_BODY=()
+    ui_size
+    [ -n "$2" ] && { wrap_ "$W" "$2"; UI_BODY=("${WRAP[@]}" ""); }
+    room=$((ROWS - 9 - ${#UI_BODY[@]}))
+    [ $((cur + 2)) -gt $room ] && from=$((cur + 2 - room)) # many servers: the running one stays in sight
+    for ((i = from; i < ${#S_LABELS[@]} && i < from + room; i++)); do
+        t=''
+        case ${S_STATE[i]} in
+        ok) mark="$C_OK$G_OK$C_0" ;;
+        fail) mark="$C_ERR$G_NO$C_0" ;;
+        run) mark="$C_ACC${G_SPIN[$4]}$C_0" t=$((SECONDS - S_T0)) ;;
+        skip) mark="$C_D-$C_0" ;;
+        *) mark="$C_D$G_ODOT$C_0" ;;
         esac
-        if [ "${S_STATE[$i]}" = run ]; then
-            UI_BODY+=("  $mark ${C_B}${S_LABELS[$i]}${C_0}")
-        elif [ "${S_STATE[$i]}" = todo ]; then
-            UI_BODY+=("  $mark ${C_D}${S_LABELS[$i]}${C_0}")
-        else
-            UI_BODY+=("  $mark ${S_LABELS[$i]}")
-        fi
+        [ -n "$t" ] && if [ $t -ge 60 ]; then t="$((t / 60)) min $((t % 60)) s"; elif [ $t -ge 3 ]; then t="$t s"; else t=''; fi
+        case ${S_STATE[i]} in run) UI_BODY+=("  $mark $C_B${S_LABELS[i]}$C_0  $C_D$t$C_0") ;; todo) UI_BODY+=("  $mark $C_D${S_LABELS[i]}$C_0") ;; *) UI_BODY+=("  $mark ${S_LABELS[i]}") ;; esac
     done
-    if [ "$cur" -ge 0 ] && [ -s "$RUN_LOG" ]; then
-        local last
-        last=$(tail -n 1 "$RUN_LOG" 2>/dev/null | tr -d '\r' | cut -c1-$((W - 6)))
-        UI_BODY+=("" "    ${C_D}${last}${C_0}")
+    if [ "$cur" -ge 0 ] && last=$(tail -c 400 "$RUN_LOG" 2>/dev/null); then
+        clean_ "${last##*$'\n'}"
+        fit_ "$R" $((W - 6))
+        UI_BODY+=("" "    $C_D$R$C_0")
     fi
-    UI_HINT="working${G_ELL} (log: $RUN_LOG)"
+    UI_HINT=${S_NOTE:-"working$G_ELL"}
     ui_draw
 }
-
 steps_run() {
-    local title=$1 intro=${2:-} i pid rc spin=0
-    : "${RUN_LOG:=$(mktemp /tmp/openfsdctl.XXXXXX)}"
+    local title=$1 intro=${2:-} i pid rc spin=0 k old last=''
+    [ "${UI_ACTIVE:-0}" = 1 ] || { steps_run_plain "$@"; return; }
+    local keep=${LOG_KEEP:-0}
+    log_start
+    LOG_KEEP=1 # until the steps are through: cut short, their log is wanted
+    old=$(trap -p INT HUP TERM)
+    S_STOP='' S_NOTE='' S_RUNNING=1
+    trap 'S_STOP=int S_NOTE="Stops after this step: half a step would be worse. One moment."' INT
+    trap 'S_STOP=hup' HUP TERM
     for ((i = 0; i < ${#S_LABELS[@]}; i++)); do
-        S_STATE[$i]=run
-        printf '\n== %s\n' "${S_LABELS[$i]}" >>"$RUN_LOG"
-        if [ "${UI_ACTIVE:-0}" = 1 ]; then
-            (eval "${S_CMDS[$i]}") >>"$RUN_LOG" 2>&1 </dev/null &
-            pid=$!
-            while kill -0 "$pid" 2>/dev/null; do
-                steps_draw "$title" "$intro" "$i" "$spin"
-                spin=$(((spin + 1) % ${#G_SPIN[@]}))
-                ui_key 0.12 || true
-            done
-            wait "$pid"
-            rc=$?
-        else
-            printf '%s %s%s%s\n' "${C_ACC}${G_ARROW}${C_0}" "$C_B" "${S_LABELS[$i]}" "$C_0" >&2
-            (eval "${S_CMDS[$i]}") >>"$RUN_LOG" 2>&1 </dev/null
-            rc=$?
-        fi
-        if [ $rc = 0 ]; then
-            S_STATE[$i]=ok
-        elif [ $rc = 3 ]; then
-            S_STATE[$i]=skip
-        else
-            S_STATE[$i]=fail
-            log "step failed: ${S_LABELS[$i]} (exit $rc)"
-            if [ "${UI_ACTIVE:-0}" = 1 ]; then
-                steps_draw "$title" "$intro" -1 0
-                local -a tail_lines
-                mapfile -t tail_lines < <(tail -n $((ROWS - 12 - ${#S_LABELS[@]})) "$RUN_LOG" | cut -c1-$((W - 4)))
-                UI_BODY+=("" "  ${C_ERR}${G_NO} ${S_LABELS[$i]} failed.${C_0} The end of its output:" "")
-                local l
-                for l in "${tail_lines[@]}"; do UI_BODY+=("    ${C_D}${l}${C_0}"); done
-                UI_HINT="press any key  (full log: $RUN_LOG)"
-                ui_draw
-                ui_key
-            else
-                printf '%s %s failed; the end of the log (%s):\n' "${C_ERR}${G_NO}${C_0}" "${S_LABELS[$i]}" "$RUN_LOG" >&2
-                tail -n 25 "$RUN_LOG" | sed 's/^/    /' >&2
-            fi
-            return 1
-        fi
+        [ -z "$S_STOP" ] || break
+        S_STATE[i]=run S_T0=$SECONDS last=${S_LABELS[i]}
+        printf '\n== %s\n' "${S_LABELS[i]}" >>"$RUN_LOG"
+        (trap '' INT HUP; eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null; do
+            [ "$S_STOP" = hup ] && break # nobody is there any more: the step ends, then we do
+            steps_draw "$title" "$intro" "$i" "$spin"
+            spin=$(((spin + 1) % ${#G_SPIN[@]}))
+            ui_key 0.12 || true
+        done
+        while kill -0 "$pid" 2>/dev/null; do wait "$pid"; done
+        wait "$pid"
+        rc=$?
+        case $rc in 0) S_STATE[i]=ok ;; 3) S_STATE[i]=skip ;; *) S_STATE[i]=fail; break ;; esac
     done
-    if [ "${UI_ACTIVE:-0}" = 1 ]; then steps_draw "$title" "$intro" -1 0; fi
+    eval "${old:-trap - INT HUP TERM}"
+    S_NOTE='' S_RUNNING=''
+    if [ "$S_STOP" = hup ]; then log "the terminal went away during: $last (it was finished; the steps after it were not started)"; exit 130; fi
+    if [ $i -lt ${#S_LABELS[@]} ]; then
+        if [ "${S_STATE[i]}" = fail ]; then k="${S_LABELS[i]} failed."; else k="Stopped before: ${S_LABELS[i]}."; fi
+        log "$k"
+        mapfile -t VIEW_LINES < <(tail -n 200 "$RUN_LOG")
+        VIEW_LINES+=("" "Log: $RUN_LOG")
+        ui_view "$C_ERR$G_NO $k$C_0" "" "" end
+        return 1
+    fi
+    LOG_KEEP=$keep
+    steps_draw "$title" "$intro" -1 0
+    return 0
+}
+steps_run_plain() { # without a screen: one line for each step
+    local i rc keep=${LOG_KEEP:-0}
+    log_start
+    LOG_KEEP=1
+    for ((i = 0; i < ${#S_LABELS[@]}; i++)); do
+        printf '%s %s%s%s\n' "${C_ACC}${G_ARROW}${C_0}" "$C_B" "${S_LABELS[i]}" "$C_0" >&2
+        printf '\n== %s\n' "${S_LABELS[i]}" >>"$RUN_LOG"
+        (eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null
+        rc=$?
+        case $rc in 0) S_STATE[i]=ok; continue ;; 3) S_STATE[i]=skip; continue ;; esac
+        S_STATE[i]=fail
+        log "step failed: ${S_LABELS[i]} (exit $rc)"
+        printf '%s %s failed; the end of the log (%s):\n' "${C_ERR}${G_NO}${C_0}" "${S_LABELS[i]}" "$RUN_LOG" >&2
+        tail -n 25 "$RUN_LOG" | sed 's/^/    /' >&2
+        return 1
+    done
+    LOG_KEEP=$keep
     return 0
 }
 
@@ -1047,20 +1207,55 @@ resolve_host() { # the first IPv4 address of a name
 ch_valid() { case $1 in stable | beta | dev) return 0 ;; *) return 1 ;; esac; }
 ver_is_dev() { [[ $1 =~ [.-]dev\.[0-9]+$ ]]; }
 
-# rel_list [CHANNEL]: tag, published time and min_upgrade_from of each release
-# on CHANNEL (default stable) with a bundle for this machine, in GitHub's
-# order (newest first by date, not by version: rel_pick and rel_newest sort).
-rel_json() { curl -fsSL -m 20 -H 'Accept: application/vnd.github+json' "$GH_API/releases?per_page=100"; }
+# rel_ask: GitHub's list of releases in REL_JSON_CACHE; status 1 when it could not be had, with the reason in REL_ERR.
+# One question serves a whole run; a console that stays open asks again after five minutes. Call it (or rel_look)
+# before a $(...) that needs the list: what a subshell keeps is lost.
+rel_json() { # HEADERS-FILE: the answer, then a line with the HTTP status
+    curl -sSL -m 20 -D "$1" -w '\n%{http_code}' -H 'Accept: application/vnd.github+json' "$GH_API/releases?per_page=100" 2>/dev/null
+}
+rel_ask() {
+    local h out rc code reset
+    REL_ERR='' REL_KIND=''
+    [ -n "${REL_JSON_CACHE:-}" ] && [ $(($(now) - ${REL_JSON_AT:-$(now)})) -lt 300 ] && return 0
+    REL_JSON_CACHE='' REL_KIND=offline
+    h=$(mktemp) || { REL_ERR="This server cannot write to /tmp"; return 1; }
+    out=$(rel_json "$h")
+    rc=$?
+    reset=$(tr -d '\r' <"$h" | awk 'tolower($1) == "x-ratelimit-reset:" { r = $2 } END { print r }')
+    rm -f "$h"
+    code=${out##*$'\n'} out=${out%$'\n'*}
+    case $rc:$code in
+    0:200 | 0:000) # 000: from a file, in tests
+        if jq -e 'type == "array"' >/dev/null 2>&1 <<<"$out"; then
+            REL_JSON_CACHE=$out REL_JSON_AT=$(now) REL_KIND=''
+            return 0
+        fi
+        REL_ERR="GitHub answered, but not with a list of releases. Try again later"
+        ;;
+    0:403 | 0:429)
+        REL_KIND=limit
+        REL_ERR="GitHub answers one address only so many times an hour, and this server's address has used that up. Try again $([ -n "$reset" ] && echo "after $(when "$reset")" || echo "in an hour")"
+        ;;
+    0:404) REL_ERR="There is no $REPO on GitHub (HTTP 404)" ;;
+    0:*) REL_ERR="GitHub has a problem of its own (HTTP $code). Try again later" ;;
+    6:*) REL_ERR="GitHub could not be reached: this server cannot look up names on the internet (DNS)" ;;
+    *) REL_ERR="GitHub could not be reached: no connection from this server to api.github.com (curl error $rc)" ;;
+    esac
+    return 1
+}
+
+# rel_list [CHANNEL]: tag, time published (seconds since 1970, 0: unknown) and min_upgrade_from of each release on
+# CHANNEL (default stable) with a bundle for this machine, in GitHub's order (newest first by date, not by version:
+# rel_look and rel_newest sort).
 rel_list() {
-    local ch=${1:-stable} asset="openfsd-linux-${ARCH}.tar.gz" json
-    # one request per check: REL_JSON_CACHE holds the answer within a run
-    if [ -n "${REL_JSON_CACHE:-}" ]; then json=$REL_JSON_CACHE; else json=$(rel_json) || return 1; fi
-    printf '%s' "$json" | jq -r --arg a "$asset" --arg ch "$ch" '
+    local ch=${1:-stable} asset="openfsd-linux-${ARCH}.tar.gz"
+    rel_ask || return 1
+    jq -r --arg a "$asset" --arg ch "$ch" '
         .[] | select(.draft | not)
         | select((.prerelease | not) or $ch == "dev"
                  or ($ch == "beta" and (.tag_name | test("[.-]dev\\.[0-9]+$") | not)))
         | select([.assets[].name] | index($a))
-        | [.tag_name, .published_at, (.body // "" | capture("min_upgrade_from: *(?<m>v[0-9A-Za-z.+-]+)").m // "")] | @tsv'
+        | [.tag_name, ((.published_at | fromdateiso8601?) // 0), (.body // "" | capture("min_upgrade_from: *(?<m>v[0-9A-Za-z.+-]+)").m // "")] | @tsv' <<<"$REL_JSON_CACHE"
 }
 
 # rel_newest [CHANNEL]: the highest version on CHANNEL, or nothing.
@@ -1073,42 +1268,95 @@ rel_newest() {
     [ -n "$best" ] && printf '%s\n' "$best"
 }
 
-# rel_pick CURRENT [CHANNEL] [SOAK_HOURS]: the release to move to from CURRENT,
-# or nothing. Skips releases younger than SOAK_HOURS, versions marked bad on
-# this node and ones CURRENT may not upgrade to directly (min_upgrade_from);
-# of the rest, the highest version.
-rel_pick() {
-    local cur=$1 ch=${2:-stable} soak=${3:-0} tag pub min t now_s bad best=''
-    now_s=$(now)
+# rel_look CURRENT [CHANNEL] [SOAK_HOURS]: where to go from CURRENT.
+#   REL_TAG   the release to move to (published at REL_PUB), or empty
+#   REL_WHY   one sentence: why there is none, or what else is out and held back; empty when there is nothing to say
+#   REL_KIND  the same in a word: new, newest, ahead (of the channel), none (nothing on the channel yet), held (younger
+#             than SOAK_HOURS), refused (this server went back from it), first (needs another version before it),
+#             offline, limit
+# Status 0: there is one; 1: nothing to move to; 2: GitHub could not be asked, so nobody knows.
+# "The newest release" is said only when GitHub answered.
+rel_look() {
+    local cur=$1 ch=${2:-stable} soak=${3:-0} tag pub min kind bad newest='' top='' t_pub='' t_min='' t_kind=''
+    REL_TAG='' REL_WHY='' REL_PUB=''
+    rel_ask || { REL_WHY=$REL_ERR; return 2; }
     bad=$(conf_or BAD_VERSIONS "")
     while IFS=$'\t' read -r tag pub min; do
-        [ -z "$tag" ] && continue
+        [ -n "$tag" ] || continue
+        if [ -z "$newest" ] || ver_lt "$newest" "$tag"; then newest=$tag; fi
         ver_lt "$cur" "$tag" || continue
-        list_has "$bad" "$tag" && continue
-        t=$(date -d "$pub" +%s 2>/dev/null || echo 0)
-        [ $((now_s - t)) -lt $((soak * 3600)) ] && continue
-        if [ -n "$min" ] && ver_is_release "$cur" && ver_lt "$cur" "$min"; then continue; fi
-        if [ -z "$best" ] || ver_lt "$best" "$tag"; then best=$tag; fi
+        if list_has "$bad" "$tag"; then kind=refused
+        elif [ -n "$min" ] && ver_is_release "$cur" && ver_lt "$cur" "$min"; then kind=first
+        elif [ $(($(now) - pub)) -lt $((soak * 3600)) ]; then kind=held
+        else
+            if [ -z "$REL_TAG" ] || ver_lt "$REL_TAG" "$tag"; then REL_TAG=$tag REL_PUB=$pub; fi
+            continue
+        fi
+        if [ -z "$top" ] || ver_lt "$top" "$tag"; then top=$tag t_pub=$pub t_min=$min t_kind=$kind; fi
     done < <(rel_list "$ch")
-    [ -n "$best" ] || return 1
-    printf '%s\n' "$best"
+    if [ -n "$top" ] && { [ -z "$REL_TAG" ] || ver_lt "$REL_TAG" "$top"; }; then
+        case $t_kind in
+        refused) REL_WHY="openfsd $top is out, but this server went back from it before, so it is not offered again. To install it all the same: sudo openfsdctl update --version $top" ;;
+        held) REL_WHY="openfsd $top is out since $(when "$t_pub"); automatic updates wait until it is $soak h old, $(when $((t_pub + soak * 3600)))" ;;
+        first)
+            if [ -n "$REL_TAG" ]; then REL_WHY="openfsd $top is out too; it can be installed after $REL_TAG"
+            else REL_WHY="openfsd $top is out, but not for a server on $cur: it needs $t_min or newer first, and there is none to go to on the channel $ch"; fi
+            ;;
+        esac
+    fi
+    if [ -n "$REL_TAG" ]; then REL_KIND=new; return 0; fi
+    if [ -n "$top" ]; then REL_KIND=$t_kind; return 1; fi
+    if [ -z "$newest" ]; then
+        REL_KIND=none REL_WHY="There is no release on the channel $ch yet for this kind of machine (linux-$ARCH)"
+        [ -z "$cur" ] || REL_WHY+=": it stays on openfsd $cur until there is one"
+    elif [ "$(ver_cmp "$cur" "$newest")" = 0 ]; then
+        REL_KIND=newest REL_WHY="openfsd $cur is the newest release$([ "$ch" = stable ] || echo " on the channel $ch")"
+    else
+        REL_KIND=ahead REL_WHY="openfsd $cur is newer than every release on the channel $ch (the newest there is $newest)"
+    fi
+    return 1
+}
+rel_pick() { rel_look "$@"; [ -n "$REL_TAG" ] && printf '%s\n' "$REL_TAG"; } # REL_TAG, for a $(...)
+
+# rel_notes TAG: what is new in a release, as plain text; nothing when it has no notes or GitHub did not answer.
+# How to install it and the list of its files (release.yml puts them first) are left out.
+rel_notes() {
+    rel_ask || return 1
+    jq -r --arg t "$1" '.[] | select(.tag_name == $t) | .body // ""' <<<"$REL_JSON_CACHE" | tr -d '\r' | sed -E '
+        /^```/,/^```/d
+        /^Install or update a Linux server/d
+        /^The openfsd client, for pilots/d
+        /^- openfsd client for /d
+        /^It gets the adapters for /d
+        /^min_upgrade_from:/d
+        /^<!--.*-->$/d
+        /^\*\*Full Changelog\*\*/d
+        s/^#+ *//
+        s/\[([^]]*)\]\([^)]*\)/\1/g
+        s/\*\*|`//g
+        s/^\* /- /
+        s, by @[^ ]+ in https://[^ ]+$,,' | awk 'NF { if (gap && any) print ""; print; any = 1; gap = 0; next } { gap = 1 }'
 }
 
-# rel_fetch TAG ARCH DIR: download and check a bundle; prints its path.
+# rel_fetch TAG ARCH DIR: download and check a bundle; prints its path. (ins_get_bundle runs it as root on its own: it
+# may use only the functions named there.)
 rel_fetch() {
-    local tag=$1 dir=$3 asset="openfsd-linux-$2.tar.gz" want got
-    mkdir -p "$dir"
-    if [ "$tag" = latest ]; then
-        fetch "https://github.com/$REPO/releases/latest/download/$asset" "$dir/$asset" || return 1
-        fetch "https://github.com/$REPO/releases/latest/download/SHA256SUMS" "$dir/SHA256SUMS" || return 1
-    else
-        fetch "$GH_DL/$tag/$asset" "$dir/$asset" || return 1
-        fetch "$GH_DL/$tag/SHA256SUMS" "$dir/SHA256SUMS" || return 1
-    fi
+    local tag=$1 dir=$3 asset="openfsd-linux-$2.tar.gz" base=$GH_DL/$1 want got f
+    [ "$tag" = latest ] && base="https://github.com/$REPO/releases/latest/download"
+    mkdir -p "$dir" || return 1
+    for f in "$asset" SHA256SUMS; do
+        fetch "$base/$f" "$dir/$f" 2>/dev/null
+        case $? in
+        0) ;;
+        22 | 8) log "there is no openfsd $tag for this kind of machine (linux-$2) to download"; return 1 ;; # curl, wget: the address has nothing
+        23 | 3) log "openfsd $tag could not be saved in $dir: is the disk full?"; return 1 ;;
+        *) log "openfsd $tag could not be downloaded: no connection to github.com, or it broke off. Try again"; return 1 ;;
+        esac
+    done
     want=$(awk -v a="$asset" '$2 == a || $2 == "*" a {print $1}' "$dir/SHA256SUMS")
     got=$(sha256_of "$dir/$asset")
     if [ -z "$want" ] || [ "$want" != "$got" ]; then
-        log "checksum mismatch for $asset ($got, want ${want:-none})"
+        log "the download of openfsd $tag is damaged and was thrown away (checksum $got, expected ${want:-none}). Try again"
         rm -f "$dir/$asset"
         return 1
     fi
@@ -1273,7 +1521,8 @@ ctl_install_file() {
             return 0
         fi
     fi
-    as_root install -m 0755 "$f" "$CTL.new" && as_root mv -f "$CTL.new" "$CTL"
+    as_root install -m 0755 "$f" "$CTL.new" && as_root mv -f "$CTL.new" "$CTL" || return 1
+    completion_install
 }
 
 # The path of this script, when it is a file (not a pipe).
@@ -1340,11 +1589,61 @@ ocluster() {
     as_svc "$BIN" cluster "$@" --cluster-id "$id" --node-id "$node" --peers "$peers" --cluster-dir "$dir"
 }
 
+# srv_unit: what systemd knows about the service, in U_ACTIVE (active, inactive, failed, activating, ...), U_TRIES
+# (automatic restarts since it was last started by hand), U_RESULT, U_SINCE and U_STOPPED (seconds since 1970, or empty).
+srv_unit() {
+    local k v
+    U_ACTIVE=unknown U_TRIES=0 U_RESULT='' U_SINCE='' U_STOPPED='' U_SUB=''
+    [ "$HAS_SYSTEMD" = 1 ] || return 0
+    while IFS='=' read -r k v; do
+        case $k in
+        ActiveState) U_ACTIVE=$v ;;
+        SubState) U_SUB=$v ;; # auto-restart: it ended, and is started again in a second
+        NRestarts) U_TRIES=${v:-0} ;;
+        Result) U_RESULT=$v ;;
+        ActiveEnterTimestamp) U_SINCE=$(epoch "$v") ;;
+        InactiveEnterTimestamp) U_STOPPED=$(epoch "$v") ;;
+        esac
+    done < <(systemctl show openfsd -p ActiveState -p SubState -p NRestarts -p Result -p ActiveEnterTimestamp -p InactiveEnterTimestamp 2>/dev/null)
+}
+srv_log() { # LINES: the newest lines the server and systemd wrote about it, oldest first
+    local f
+    f=$(env_or OPENFSD_LOG_FILE "")
+    [ -z "$f" ] || as_root tail -n "$1" "$f" 2>/dev/null
+    [ "$HAS_SYSTEMD" != 1 ] || as_root journalctl -u openfsd --no-pager -o cat -n "$1" 2>/dev/null
+}
+# srv_why: why the server does not start, in one line: the last error of its last try, and who has the port it wants.
+srv_why() {
+    local e port proto who listen='cannot listen on [^ ]*:([0-9]+)'
+    # an error from before a start that worked has nothing to do with it
+    e=$(srv_log 120 | awk '/ starting$/{if(ok)p="";else if(e!="")p=e; e="";ok=0} /^Started /{ok=1} / ERROR /{sub(/^[^ ]* +ERROR +/,"");e=$0} END{if(e=="" && !ok)e=p; print e}')
+    if [ -z "$e" ]; then
+        case ${U_RESULT:-} in
+        oom-kill) e="the machine ran out of memory" ;;
+        watchdog) e="it hung and was ended" ;;
+        timeout) e="it took too long to start" ;;
+        signal | core-dump) e="the program crashed" ;;
+        *) e="it stops right after it starts" ;;
+        esac
+    elif [[ $e =~ $listen ]]; then
+        port=${BASH_REMATCH[1]} proto=tcp
+        case $e in v2:* | relay:* | cluster:*) proto=udp ;; esac
+        read -r who _ <<<"$(port_holder $proto "$port")"
+        if [ -n "$who" ] && [ "$who" != openfsd ]; then e="port $port is used by $who"
+        elif [ "$port" -lt 1024 ]; then e+=" (ports below 1024 are for system services)"; fi
+    fi
+    printf '%s' "$e"
+}
+
 # health: 0 when this node serves; HEALTH says why not.
 health() {
     HEALTH=''
     if [ "$HAS_SYSTEMD" = 1 ] && ! systemctl is-active --quiet openfsd; then
-        HEALTH="the service is $(systemctl is-active openfsd 2>/dev/null)"
+        srv_unit
+        if [ "$U_ACTIVE" = failed ] || [ "$U_SUB" = auto-restart ] || { [ "$U_ACTIVE" = activating ] && [ "$U_TRIES" -gt 0 ]; }; then HEALTH="it does not start: $(srv_why)"
+        elif [ "$U_ACTIVE" = inactive ]; then HEALTH="stopped${U_STOPPED:+ since $(when "$U_STOPPED")}"
+        elif [ "$U_ACTIVE" = activating ]; then HEALTH="starting"
+        else HEALTH="the service is $U_ACTIVE"; fi
         return 1
     fi
     if is_witness; then
@@ -1353,6 +1652,10 @@ health() {
         return 1
     fi
     local j
+    if j=$(env_get OPENFSD_HTTP_ADDR) && [ -z "$j" ]; then
+        HEALTH="its website is turned off (OPENFSD_HTTP_ADDR is empty), so openfsdctl cannot see whether it is well. To turn it on for this machine only: sudo openfsdctl set http_addr=127.0.0.1:8000"
+        return 1
+    fi
     j=$(readyz) || { HEALTH="no answer on $(http_base 2>/dev/null)/readyz"; return 1; }
     if [ "$(printf '%s' "$j" | jq -r '.ready' 2>/dev/null)" = true ]; then
         local r
@@ -1370,14 +1673,49 @@ health() {
     return 1
 }
 
+# srv_state: how this server is, for people. ST_KIND: ok, warn or err. ST_WORD: one or two words. ST_WHY: what is wrong,
+# a sentence without a full stop, or empty.
+# ST_SINCE: since when (seconds since 1970), or empty.
+DISK_LOW_MB=500
+srv_state() {
+    local free
+    ST_KIND=ok ST_WORD=running ST_WHY='' ST_SINCE='' ST_HEALTHY=0
+    if ! installed; then ST_KIND=err ST_WORD="not installed"; return 0; fi
+    srv_unit
+    ST_SINCE=$U_SINCE
+    if ! health; then
+        case $U_ACTIVE in
+        active) ST_KIND=warn ST_WORD="running, with a problem" ST_WHY=$HEALTH ;;
+        inactive) ST_KIND=err ST_WORD=stopped ST_SINCE=$U_STOPPED ;;
+        *)
+            if [ "$HEALTH" = starting ]; then ST_KIND=warn ST_WORD=starting ST_SINCE=''
+            else ST_KIND=err ST_WORD="does not start" ST_WHY=${HEALTH#it does not start: } ST_SINCE=''; fi
+            ;;
+        esac
+        return 0
+    fi
+    ST_HEALTHY=1
+    free=$(df -Pm "$DATA" 2>/dev/null | awk 'NR==2{print $4}')
+    if [ -n "$free" ] && [ "$free" -lt $DISK_LOW_MB ]; then
+        ST_KIND=warn ST_WORD="running, disk nearly full" ST_WHY="only $free MB are free for the database and backups in $DATA"
+    fi
+    return 0
+}
+
 wait_healthy() { # [SECONDS]
-    local deadline=$(($(now) + ${1:-90}))
+    local deadline=$(($(now) + ${1:-90})) i=0
     while [ "$(now)" -lt "$deadline" ]; do
         health && return 0
-        # a unit that failed (gave up restarting) will not come back by itself
-        if [ "$HAS_SYSTEMD" = 1 ] && systemctl is-failed --quiet openfsd; then
-            log "the service failed: $(journalctl -u openfsd -n 3 --no-pager -o cat 2>/dev/null | tr '\n' ' ')"
-            return 1
+        i=$((i + 1))
+        [ $i != 5 ] || log "waiting for openfsd, up to $(span "${1:-90}"): $HEALTH"
+        # it gave up, or stops again each time it is started: waiting does not help
+        if [ "$HAS_SYSTEMD" = 1 ] && ! systemctl is-active --quiet openfsd; then
+            srv_unit
+            if [ "$U_ACTIVE" = failed ] || { [ "$U_ACTIVE" != active ] && [ "$U_TRIES" -ge 2 ]; }; then
+                HEALTH="it does not start: $(srv_why)"
+                log "openfsd does not start: ${HEALTH#*: }"
+                return 1
+            fi
         fi
         sleep 1
     done
@@ -1386,7 +1724,11 @@ wait_healthy() { # [SECONDS]
 }
 
 svc() { # start|stop|restart
-    if [ "$HAS_SYSTEMD" = 1 ]; then as_root systemctl "$1" openfsd; else log "no systemd: $1 the server yourself"; return 1; fi
+    # systemd refuses even a good start for two minutes after ten failed ones: forget those first
+    if [ "$HAS_SYSTEMD" = 1 ]; then
+        [ "$1" = stop ] || as_root systemctl reset-failed openfsd 2>/dev/null
+        as_root systemctl "$1" openfsd
+    else log "no systemd: $1 the server yourself"; return 1; fi
 }
 
 # Configuration changes are transactions: cfg_begin keeps a copy of the
@@ -1417,16 +1759,17 @@ as_root_kv() { # set|unset FILE KEY [VALUE]: kv_* as root
     as_root bash -c "$(declare -f kv_set kv_unset kv_quote kv_done); KV_MODE=${KV_MODE:-0640}; set -- $q; if [ \"\$1\" = set ]; then kv_set \"\$2\" \"\$3\" \"\$4\"; else kv_unset \"\$2\" \"\$3\"; fi"
 }
 cfg_commit() {
-    svc restart || true
+    svc restart 2>/dev/null || true # wait_healthy says what is wrong, in the server's words
     if wait_healthy "${CFG_WAIT:-120}"; then
         log "configuration applied"
         return 0
     fi
     log "the server is not healthy with the new settings ($HEALTH): putting the old ones back"
-    if [ -n "${CFG_SNAP:-}" ] && [ -f "$CFG_SNAP" ]; then
+    CFG_WHY=$HEALTH
+    if [ -n "${CFG_SNAP:-}" ] && as_root test -f "$CFG_SNAP"; then
         root_fn put_file "$CFG_SNAP" "$ENVF"
         svc restart || true
-        wait_healthy 60 || log "still not healthy after the rollback: $HEALTH"
+        if wait_healthy 60; then log "nothing has changed: ${CFG_WHY#it does not start: }. The server runs with the settings it had before"; else log "still not healthy after the rollback: $HEALTH"; fi
     fi
     return 1
 }
@@ -1478,13 +1821,15 @@ cmd_facts() {
     active=$(systemctl is-active openfsd 2>/dev/null)
     since=$(systemctl show -p ActiveEnterTimestamp --value openfsd 2>/dev/null)
     printf 'active=%s\nsince=%s\n' "$active" "$since"
+    srv_state
+    printf 'state=%s\nstate_kind=%s\nproblem=%s\nsince_epoch=%s\n' "$ST_WORD" "$ST_KIND" "$ST_WHY" "$ST_SINCE"
     printf 'role=%s\nedge_id=%s\nregion=%s\n' "$(node_role)" "$(env_or OPENFSD_EDGE_ID "")" "$(env_or OPENFSD_REGION "")"
     printf 'http_base=%s\n' "$(http_base 2>/dev/null)"
     printf 'v2_listen=%s\nv2_host=%s\nhttp=%s\nfsd_legacy=%s\n' "$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810)" \
         "$(env_or OPENFSD_V2_PUBLIC_HOST "")" "$(http_addr)" "$(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809)"
     printf 'cluster_id=%s\ncluster_node=%s\nwitness=%s\n' "$(env_or OPENFSD_CLUSTER_ID "")" \
         "$(env_or OPENFSD_CLUSTER_NODE_ID "")" "$(is_witness && echo 1 || echo 0)"
-    if health; then printf 'healthy=1\n'; else printf 'healthy=0\nhealth=%s\n' "$HEALTH"; fi
+    if [ $ST_HEALTHY = 1 ]; then printf 'healthy=1\n'; else printf 'healthy=0\nhealth=%s\n' "$HEALTH"; fi
     j=$(readyz 2>/dev/null)
     if [ -n "$j" ]; then
         printf '%s' "$j" | jq -r '"sessions=\(.v2.sessions // 0)", "loop_lag_ms=\(.loop_lag_ms // "")",
@@ -1504,7 +1849,7 @@ cmd_facts() {
     printf 'auto_update=%s\nchannel=%s\n' "$(conf_or AUTO_UPDATE on)" "$(conf_or CHANNEL stable)"
     printf 'last_check=%s\nlast_update=%s\nupdate_status=%s\n' "$(conf_or LAST_CHECK "")" \
         "$(conf_or LAST_UPDATE "")" "$(conf_or UPDATE_STATUS "")"
-    printf 'update_available=%s\n' "$(cat "$(notice_file)" 2>/dev/null)"
+    printf 'update_available=%s\nupdate_kind=%s\nupdate_undone=%s\n' "$(cat "$(notice_file)" 2>/dev/null)" "$(conf_or UPDATE_KIND "")" "$(upd_undone)"
     printf 'fleet_serial=%s\n' "$(fleet_serial)"
 }
 
@@ -1561,9 +1906,21 @@ fw_ports() {
     [ "$(conf_or HTTPS off)" = caddy ] && echo 80/tcp && echo 443/tcp
     for f in $(fsd_public_ports); do echo "$f/tcp"; done
 }
-cmd_firewall() {
+cmd_firewall() { # opens what this server needs, and says what a firewall elsewhere has to let in
     local p
+    no_args "$@"
     for p in $(fw_ports); do fw_open "$p"; done
+    if [ "$(fw_kind)" = none ]; then echo "There is no firewall to change on this machine (no ufw or firewalld is running)."
+    else echo "The firewall of this machine ($(fw_kind)) lets these in."; fi
+    echo "A firewall elsewhere, such as your hosting company's, has to let them in too:"
+    fw_ports | while read -r p; do
+        case $p in
+        */udp) printf '  %-9s %s\n' "$p" "the openfsd client: pilots and controllers" ;;
+        80/tcp | 443/tcp) printf '  %-9s %s\n' "$p" "the website, with HTTPS" ;;
+        *) if list_has "$(fsd_public_ports | paste -sd, -)" "${p%/*}"; then printf '  %-9s %s\n' "$p" "classic clients (port ${p%/*}): officially unsupported"; else printf '  %-9s %s\n' "$p" "the website"; fi ;;
+        esac
+    done
+    if in_cluster; then printf '  %-9s %s\n' "$CLUSTER_PORT/udp" "only from the other servers of the cluster"; fi
 }
 
 # HTTPS through Caddy: certificates from Let's Encrypt, renewed by Caddy. The
@@ -1645,6 +2002,7 @@ root_fn() {
     # "return" alone would, in the EXIT trap, give the status from before the trap
     if [ "$(id -u)" = 0 ]; then "$@"; return $?; fi
     local f
+    run_dir
     f=$(mktemp "$RUN/fn.XXXXXX") || return 1
     { # LG has secrets: a file only this user can read, not an argument
         declare -f
@@ -2715,24 +3073,70 @@ cluster_step_down() {
 # Updates
 # ----------------------------------------------------------------------------
 
+# One update at a time on a machine: by hand, by the timer or by another server. The lock is this process's until it ends.
+update_lock() {
+    [ -z "${UPD_LOCKED:-}" ] || return 0
+    have flock || return 0
+    { exec 9>/run/openfsdctl-update.lock; } 2>/dev/null && flock -n 9 || return 1
+    UPD_LOCKED=1
+}
+
+# What openfsdctl remembers about updates, for status, the facts and the Updates screen.
+upd_conf() { KV_MODE=0640 as_root_kv set "$CONF" "$1" "$2"; }
+upd_say() { upd_conf UPDATE_KIND "$1"; upd_conf UPDATE_STATUS "$2"; } # KIND (as REL_KIND, and: updated, undone) SENTENCE
+# A version this server went back from is not offered again (BAD_VERSIONS) until somebody asks for it by name.
+upd_bad() {
+    upd_conf BAD_VERSIONS "$(list_add "$(conf_or BAD_VERSIONS "")" "$1")"
+    [ "$(cat "$(notice_file)" 2>/dev/null)" != "$1" ] || as_root rm -f "$(notice_file)"
+}
+upd_good() { case ,$(conf_or BAD_VERSIONS ""), in *",$1,"*) upd_conf BAD_VERSIONS "$(list_del "$(conf_or BAD_VERSIONS "")" "$1")" ;; esac; }
+# The last update that was undone, as a sentence ("" when the one after it worked)
+upd_undone() {
+    local at v why
+    read -r at v why <<<"$(conf_or UPDATE_FAILED "")"
+    [ -n "$v" ] || return 0
+    printf 'openfsd %s was installed on %s and taken back: %s' "$v" "$(when "$(epoch "$at")")" "$why"
+}
+
+# The version "rollback" leads to, put aside during an update. An update that undoes itself puts it back: what is in its
+# place then is the version that just failed.
+prev_aside() {
+    local f
+    for f in openfsd.prev openfsd.prev.version; do
+        as_root rm -f "$SHARE/$f.before"
+        [ ! -e "$SHARE/$f" ] || as_root mv -f "$SHARE/$f" "$SHARE/$f.before"
+    done
+}
+prev_back() {
+    local f
+    for f in openfsd.prev openfsd.prev.version; do
+        as_root rm -f "$SHARE/$f"
+        [ ! -e "$SHARE/$f.before" ] || as_root mv -f "$SHARE/$f.before" "$SHARE/$f"
+    done
+}
+
 # update_apply BUNDLE: install, restart, check; on failure go back to the
-# binary that ran before and mark the version bad on this node.
+# binary that ran before and mark the version bad on this node. UPDATE_WHY says what went wrong.
 update_apply() {
     local b=$1 d new old
+    UPDATE_WHY=''
+    update_lock || { UPDATE_WHY="another update is running"; log "not updating: $UPDATE_WHY"; return 1; }
     old=$(bin_version)
-    d=$(bundle_unpack "$b") || return 1
+    d=$(bundle_unpack "$b") || { UPDATE_WHY="the file $b cannot be used"; return 1; }
     new=$(bin_version "$d/openfsd")
     rm -rf "$(dirname "$d")"
     if [ "$new" = "$old" ]; then
-        log "already on $new"
+        log "openfsd $new runs here already"
         ctl_install_from_bundle "$b"
         return 0
     fi
     if in_cluster && [ "${UPDATE_FORCE:-0}" != 1 ] && ! cluster_spare_me; then
+        UPDATE_WHY=$CLUSTER_WHY
         log "not updating: $CLUSTER_WHY (bring it back first, or --force)"
         return 1
     fi
     if ! pre_update_backup "$old" && [ "${UPDATE_FORCE:-0}" != 1 ]; then
+        UPDATE_WHY="the backup before it failed"
         log "not updating: the backup before it failed (--force to update anyway)"
         return 1
     fi
@@ -2741,21 +3145,34 @@ update_apply() {
         cluster_caught_up || log "warning: the cluster is not fully caught up ($CLUSTER_WHY)"
         cluster_step_down
     fi
-    bundle_install "$b" || return 1
-    svc restart || true
+    prev_aside
+    if ! bundle_install "$b"; then
+        [ "$(bin_version)" != "$old" ] || prev_back
+        UPDATE_WHY="its files could not be installed"
+        return 1
+    fi
+    svc restart 2>/dev/null || true # wait_healthy says what is wrong, in the server's words
     if wait_healthy "${UPDATE_WAIT:-180}"; then
         if in_cluster && ! is_witness; then
             local i=0
             while ! cluster_caught_up && [ $i -lt 60 ]; do sleep 2; i=$((i + 1)); done
         fi
-        KV_MODE=0640 as_root_kv set "$CONF" LAST_UPDATE "$(date -u +%Y-%m-%dT%H:%M:%SZ) $old -> $new"
+        upd_conf LAST_UPDATE "$(date -u +%Y-%m-%dT%H:%M:%SZ) $old -> $new"
+        KV_MODE=0640 as_root_kv unset "$CONF" UPDATE_FAILED
+        upd_good "$new"
+        upd_say updated "updated from $old to $new"
+        as_root rm -f "$SHARE/openfsd.prev.before" "$SHARE/openfsd.prev.version.before"
         notice_settle "$new"
         log "updated to $new"
         return 0
     fi
-    log "openfsd $new is not healthy ($HEALTH): going back to $old"
-    rollback_binary
-    KV_MODE=0640 as_root_kv set "$CONF" BAD_VERSIONS "$(list_add "$(conf_or BAD_VERSIONS "")" "$new")"
+    UPDATE_WHY=$HEALTH
+    log "openfsd $new does not work here ($HEALTH): going back to $old"
+    if rollback_binary; then log "openfsd $old runs again"; else log "openfsd $old does not come up either ($HEALTH). See: sudo openfsdctl status"; fi
+    [ "$(bin_version)" != "$old" ] || prev_back
+    upd_bad "$new" # also when there was no way back
+    upd_conf UPDATE_FAILED "$(date -u +%Y-%m-%dT%H:%M:%SZ) $new $UPDATE_WHY"
+    upd_say undone "$(upd_undone)"
     return 1
 }
 
@@ -2811,11 +3228,14 @@ pre_update_restore() {
     wait_healthy 120
 }
 
+# Back to the version from before the last update (and forward again, when it is called twice). What it leaves is marked
+# bad when it goes back, so that the next automatic update does not bring it again.
 rollback_binary() {
-    [ -x "$SHARE/openfsd.prev" ] || { log "no previous binary kept"; return 1; }
+    [ -x "$SHARE/openfsd.prev" ] || { log "there is no earlier version on this machine to go back to"; return 1; }
     local cur old level hi
     cur=$(bin_version)
     old=$(cat "$SHARE/openfsd.prev.version" 2>/dev/null)
+    old=${old:-$(bin_version "$SHARE/openfsd.prev")}
     # A cluster that already runs at a level the older release cannot run
     # would stop it: fix forward instead.
     if in_cluster && level=$(ocluster status 2>/dev/null | jq -er '.level // empty' 2>/dev/null); then
@@ -2826,49 +3246,138 @@ rollback_binary() {
             return 1
         fi
     fi
-    as_root cp -p "$BIN" "$SHARE/openfsd.rolledback"
-    as_root install -m 0755 "$SHARE/openfsd.prev" "$BIN.new" && as_root mv -f "$BIN.new" "$BIN"
+    as_root cp -p "$BIN" "$SHARE/openfsd.rolledback" || return 1
+    as_root install -m 0755 "$SHARE/openfsd.prev" "$BIN.new" && as_root mv -f "$BIN.new" "$BIN" || return 1
     as_root cp -p "$SHARE/openfsd.rolledback" "$SHARE/openfsd.prev"
     printf '%s\n' "$cur" | as_root tee "$SHARE/openfsd.prev.version" >/dev/null
-    svc restart || true
-    wait_healthy 120 && return 0
-    pre_update_restore
+    upd_good "$old"
+    if ver_lt "$old" "$cur"; then upd_bad "$cur"; fi
+    notice_settle "$old"
+    svc restart 2>/dev/null || true
+    wait_healthy 120 || pre_update_restore || return 1
+    upd_conf LAST_UPDATE "$(date -u +%Y-%m-%dT%H:%M:%SZ) $cur -> $old"
+    upd_say updated "went from $cur to $old"
+}
+# rollback_try: rollback_binary, and back again when that version does not work and the one before did
+rollback_try() {
+    local cur was=0 why
+    cur=$(bin_version)
+    health && was=1
+    rollback_binary && return 0
+    why=$HEALTH
+    [ "$(bin_version)" != "$cur" ] || return 1 # it was refused, nothing has changed
+    [ $was = 1 ] || { log "openfsd $(bin_version) does not work here either ($why). See: sudo openfsdctl status"; return 1; }
+    log "openfsd $(bin_version) does not work here ($why): going back to $cur"
+    if rollback_binary; then log "openfsd $cur runs again"; else log "openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"; fi
+    return 1
+}
+cmd_rollback() { # [--yes]
+    local a cur old back
+    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+    [ -x "$SHARE/openfsd.prev" ] || die "there is no earlier version on this machine to go back to"
+    cur=$(bin_version)
+    old=$(bin_version "$SHARE/openfsd.prev")
+    if ver_lt "$old" "$cur"; then back="Go back from openfsd $cur to $old"; else back="Go on to openfsd $old again (this server went back from it)"; fi
+    ask_first "$back? The server restarts; everyone online is connected again within seconds." if-asked
+    update_lock || die "another update is running"
+    rollback_try || return 1
+    log "openfsd $old runs now"
+    ver_lt "$old" "$cur" && log "openfsd $cur is not installed again by itself. To install it all the same: sudo openfsdctl update --version $cur"
+    return 0
 }
 
-# update_target [VERSION]: download the bundle for VERSION (or the newest
-# release this node may move to) into the cache; prints its path.
-update_target() {
-    local want=${1:-} cur
+# update_to VERSION: download and install it
+update_to() {
+    local b
+    b=$(rel_fetch "$1" "$ARCH" "$CACHE/$1") || { UPDATE_WHY="it could not be downloaded"; return 1; }
+    update_apply "$b"
+}
+
+# update_look: asks GitHub what there is for this server (REL_*, status as rel_look) and keeps the answer, so that
+# status, the facts, the Updates screen and the notice to administrators all say the same.
+update_look() {
+    local cur rc say
     cur=$(bin_version)
-    if [ -z "$want" ]; then
-        want=$(rel_pick "$cur" "$(conf_or CHANNEL stable)" 0) || { log "openfsd $cur is up to date"; return 3; }
+    update_settings
+    rel_look "$cur" "$U_CHANNEL" 0
+    rc=$?
+    say=$REL_WHY
+    [ $rc != 0 ] || say="openfsd $REL_TAG is out${REL_WHY:+. $REL_WHY}"
+    if [ $rc != 2 ]; then
+        upd_conf LAST_CHECK "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        # a build from source is not reminded of releases, some of which are older
+        if [ $rc = 0 ] && ver_is_release "$cur"; then
+            [ "$(cat "$(notice_file)" 2>/dev/null)" = "$REL_TAG" ] || notice_write "$REL_TAG"
+        else
+            as_root rm -f "$(notice_file)"
+        fi
     fi
-    rel_fetch "$want" "$ARCH" "$CACHE/$want"
+    upd_say "$REL_KIND" "$say$U_NOTE"
+    return $rc
 }
 
 cmd_update() {
-    local bundle='' version='' force=0
+    local bundle='' version='' force=0 check=0 cur
     while [ $# -gt 0 ]; do
         case $1 in
-        --bundle) bundle=$2; shift ;;
-        --version) version=$2; shift ;;
+        --bundle) need_val "$@"; bundle=$2; shift ;;
+        --version) need_val "$@"; version=$2; shift ;;
         --force) force=1 ;;
+        --yes | -y) ASSUME_YES=1 ;;
+        --check) check=1 ;;
+        *) bad_use "unknown argument: $1$(case $1 in v[0-9]* | [0-9]*) echo " (a version goes after --version)" ;; esac)" ;;
         esac
         shift
     done
-    installed || die "openfsd is not installed here"
+    installed || die "openfsd is not installed on this machine"
+    cur=$(bin_version)
+    if [ $check = 1 ]; then
+        update_look
+        case $? in
+        0) printf 'openfsd %s is out; this server runs %s. To install it: sudo openfsdctl update\n' "$REL_TAG" "$cur"; [ -z "$REL_WHY" ] || printf '%s\n' "$REL_WHY" ;;
+        1) printf '%s\n' "$REL_WHY" ;;
+        *) die "$REL_WHY" ;;
+        esac
+        return 0
+    fi
+    [ -z "$bundle" ] || [ -f "$bundle" ] || die "there is no file $bundle"
     UPDATE_FORCE=$force
     if [ $force = 0 ] && ! health; then
-        log "not updating: this node is not healthy ($HEALTH); --force to update anyway"
-        return 1
+        die "not updating: this server has a problem that an update may make worse ($HEALTH). Put that right first, or update all the same with --force"
     fi
-    if [ -z "$bundle" ]; then
-        bundle=$(update_target "$version")
-        local rc=$?
-        [ $rc = 3 ] && return 0
-        [ $rc = 0 ] || return 1
+    if [ -n "$bundle" ]; then
+        ask_first "Install openfsd from $(basename "$bundle") in place of $cur? $UPDATE_TELL" if-asked
+        update_apply "$bundle"
+        return
     fi
-    update_apply "$bundle"
+    if [ -n "$version" ]; then
+        case $version in [0-9]*) version=v$version ;; esac
+        update_may "$cur" "$version"
+    else
+        update_look
+        case $? in
+        0) version=$REL_TAG ;;
+        1) log "$REL_WHY"; return 0 ;;
+        *) die "$REL_WHY" ;;
+        esac
+    fi
+    [ "$version" != "$cur" ] || { log "openfsd $cur runs here already"; return 0; }
+    ask_first "Update openfsd from $cur to $version? $UPDATE_TELL" if-asked
+    update_to "$version" || return 1
+    [ -z "$REL_WHY" ] || log "$REL_WHY"
+}
+# update_may CURRENT VERSION: stops when somebody asks for a version that this server cannot, or should not, move to
+update_may() {
+    local cur=$1 v=$2 min
+    REL_WHY=''
+    [ "$cur" != "$v" ] || return 0
+    rel_ask || return 0 # then the download says whether there is one
+    min=$(rel_list dev | awk -F'\t' -v t="$v" '$1 == t { print $3 " "; exit }')
+    [ -n "$min" ] || die "there is no openfsd $v for this kind of machine (linux-$ARCH). What there is: https://github.com/$REPO/releases"
+    [ "${UPDATE_FORCE:-0}" = 0 ] || return 0
+    min=${min% }
+    if [ -n "$min" ] && ver_is_release "$cur" && ver_lt "$cur" "$min"; then die "openfsd $v cannot be installed over $cur: $min or newer has to come first (sudo openfsdctl update)"; fi
+    if ver_is_release "$cur" && ver_lt "$v" "$cur"; then die "openfsd $v is older than $cur, which runs here, and may not be able to read its database. Back to the version before the last update: sudo openfsdctl rollback"; fi
 }
 
 # The fleet's update order: relays, edges, then cluster members (a witness
@@ -2892,7 +3401,7 @@ fleet_order_index() {
 # The update notice: the server tells administrators who log in about the
 # release named in $NOTICE_FILE (src/main.c admin_notice). Written by every
 # check, so each node of a network knows by itself; removed when there is no
-# newer release, and left alone when GitHub cannot be reached.
+# newer release, and left alone when GitHub cannot be reached (update_look).
 NOTICE_FILE_NAME=update-available
 notice_file() { printf '%s/%s' "$DATA" "$NOTICE_FILE_NAME"; }
 notice_write() { # VERSION
@@ -2907,60 +3416,62 @@ notice_settle() { # VERSION now running: drop a notice that is not newer
     [ -n "$n" ] && ver_lt "$1" "$n" && return 0
     as_root rm -f "$f"
 }
-notice_update() { # CURRENT [CHANNEL]
-    local cur=$1 ch=${2:-$(conf_or CHANNEL stable)} t
-    if ! ver_is_release "$cur"; then as_root rm -f "$(notice_file)"; return 0; fi
-    REL_JSON_CACHE=$(rel_json) || { REL_JSON_CACHE=''; return 1; }
-    if t=$(rel_pick "$cur" "$ch" 0); then
-        [ "$(cat "$(notice_file)" 2>/dev/null)" = "$t" ] || { notice_write "$t"; log "update available: $t"; }
-    else
-        as_root rm -f "$(notice_file)"
-    fi
+
+# The settings of automatic updates in U_CHANNEL, U_WINDOW, U_SOAK, U_STAGGER. One that nobody can understand (an older
+# openfsdctl took anything, and the file can be edited) counts as the default, and U_NOTE says so.
+v_channel() { ch_valid "$1" || { echo "stable, beta or dev"; return 1; }; }
+v_window() { # HH-HH: from the first hour until the second one begins; or any
+    [ "$1" = any ] && return 0
+    [[ $1 =~ ^([0-9]{1,2})-([0-9]{1,2})$ ]] && [ $((10#${BASH_REMATCH[1]})) -le 23 ] && [ $((10#${BASH_REMATCH[2]})) -le 24 ] &&
+        [ $((10#${BASH_REMATCH[1]} % 24)) != $((10#${BASH_REMATCH[2]} % 24)) ] && return 0
+    [ "$1" = 0-24 ] || [ "$1" = 00-24 ] || { echo "two hours of the day such as 02-05, or any"; return 1; }
+}
+v_soak() { case $1 in "" | *[!0-9]* | ?????*) ;; *) [ $((10#$1)) -le 720 ] && return 0 ;; esac; echo "a number of hours from 0 to 720"; return 1; }
+v_stagger() { case $1 in "" | *[!0-9]* | ?????*) ;; *) [ $((10#$1)) -le 720 ] && return 0 ;; esac; echo "a number of minutes from 0 to 720"; return 1; }
+update_settings() {
+    local k d fn what v
+    U_NOTE=''
+    while read -r k d fn what; do
+        v=$(conf_or "$k" "$d")
+        "$fn" "$v" >/dev/null || { U_NOTE+=". The $what of automatic updates is set to \"$v\", which does not count: it has to be $("$fn" "$v")"; v=$d; }
+        case $k in CHANNEL) U_CHANNEL=$v ;; WINDOW) U_WINDOW=$v ;; SOAK_HOURS) U_SOAK=$((10#$v)) ;; *) U_STAGGER=$((10#$v)) ;; esac
+    done <<'LIST'
+CHANNEL stable v_channel channel
+WINDOW any v_window update window
+SOAK_HOURS 24 v_soak waiting time
+STAGGER_MIN 30 v_stagger time between servers
+LIST
+}
+in_window() { # HOUR WINDOW
+    [ "$2" = any ] && return 0
+    local h=$((10#$1)) from=$((10#${2%-*})) to=$((10#${2#*-}))
+    if [ $from -lt $to ]; then [ $h -ge $from ] && [ $h -lt $to ]; else [ $h -ge $from ] || [ $h -lt $to ]; fi
 }
 
+# auto-update: what the timer runs every hour. It always looks, and installs what there is when automatic updates are on
+# and nothing speaks against it now; UPDATE_STATUS says what does.
 cmd_auto_update() {
-    local cur target pub idx stagger soak win h from to eligible
-    exec 9>/run/openfsdctl-update.lock
-    flock -n 9 || { log "another update is running"; return 0; }
+    local cur target at
     installed || return 0
-    KV_MODE=0640 as_root_kv set "$CONF" LAST_CHECK "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    status() { KV_MODE=0640 as_root_kv set "$CONF" UPDATE_STATUS "$*"; log "auto-update: $*"; }
+    update_lock || { log "another update is running"; return 0; }
+    auto_say() { upd_say "$1" "$2$U_NOTE"; log "auto-update: $2$U_NOTE"; }
     cur=$(bin_version)
-    if ! notice_update "$cur"; then status "GitHub could not be reached"; return 0; fi
-    if [ "$(conf_or AUTO_UPDATE on)" != on ]; then
-        status "automatic updates off$([ -s "$(notice_file)" ] && echo "; $(cat "$(notice_file)") is available")"
-        return 0
-    fi
-    if ! ver_is_release "$cur"; then status "built from source ($cur): not updated automatically"; return 0; fi
-    soak=$(conf_or SOAK_HOURS 24)
-    target=$(rel_pick "$cur" "$(conf_or CHANNEL stable)" "$soak") || { status "up to date ($cur)"; return 0; }
-    win=$(conf_or WINDOW any)
-    if [ "$win" != any ]; then
-        h=$((10#$(date +%H)))
-        from=$((10#${win%-*})) to=$((10#${win#*-}))
-        if { [ $from -le $to ] && { [ $h -lt $from ] || [ $h -ge $to ]; }; } ||
-            { [ $from -gt $to ] && [ $h -lt $from ] && [ $h -ge $to ]; }; then
-            status "$target waits for the update window $win"
-            return 0
-        fi
-    fi
-    idx=$(fleet_order_index)
-    stagger=$(conf_or STAGGER_MIN 30)
-    pub=$(rel_list "$(conf_or CHANNEL stable)" | awk -F'\t' -v t="$target" '$1==t{print $2}')
-    eligible=$(($(date -d "$pub" +%s 2>/dev/null || echo 0) + soak * 3600 + idx * stagger * 60))
-    if [ "$(now)" -lt "$eligible" ]; then
-        status "$target waits for this node's turn ($(date -d "@$eligible" '+%Y-%m-%d %H:%M'))"
-        return 0
-    fi
-    if ! health; then status "$target waits: this node is not healthy ($HEALTH)"; return 0; fi
-    if in_cluster && ! cluster_caught_up; then status "$target waits: cluster not caught up ($CLUSTER_WHY)"; return 0; fi
-    status "updating to $target"
-    if cmd_update --version "$target"; then
-        status "updated to $target"
-    else
-        status "update to $target failed and was rolled back"
-        return 1
-    fi
+    update_look || { log "auto-update: $(conf_or UPDATE_STATUS "")"; return 0; }
+    if [ "$(conf_or AUTO_UPDATE on)" != on ]; then log "auto-update: $(conf_or UPDATE_STATUS ""); automatic updates are off"; return 0; fi
+    if ! ver_is_release "$cur"; then auto_say held "openfsd $cur was built from source, so it is not updated by itself. The newest release is $REL_TAG"; return 0; fi
+    # now only what has been out long enough
+    rel_look "$cur" "$U_CHANNEL" "$U_SOAK" || { auto_say "$REL_KIND" "$REL_WHY"; return 0; }
+    target=$REL_TAG
+    if ! in_window "$(date +%H)" "$U_WINDOW"; then auto_say held "openfsd $target is out; it is installed in the update window, $U_WINDOW h"; return 0; fi
+    at=$((REL_PUB + (U_SOAK * 60 + $(fleet_order_index) * U_STAGGER) * 60))
+    if [ "$(now)" -lt $at ]; then auto_say held "openfsd $target is out; this server's turn in the network is after $(when $at)"; return 0; fi
+    if ! health; then auto_say held "openfsd $target is out; it is not installed while this server has a problem ($HEALTH)"; return 0; fi
+    if in_cluster && ! cluster_caught_up; then auto_say held "openfsd $target is out; it is installed when the whole cluster is up to date ($CLUSTER_WHY)"; return 0; fi
+    log "auto-update: installing $target"
+    UPDATE_FORCE=0
+    if update_to "$target"; then log "auto-update: updated to $target"; return 0; fi
+    case $(conf_or UPDATE_KIND "") in undone) log "auto-update: $(upd_undone)" ;; *) auto_say held "openfsd $target is out; it could not be installed: $UPDATE_WHY. The next try is in an hour" ;; esac
+    return 1
 }
 
 # ----------------------------------------------------------------------------
@@ -3153,10 +3664,9 @@ push_ctl() {
 # ---- bundles -------------------------------------------------------------------
 
 # A bundle of what is installed here (binary, script, unit, tools).
-cmd_bundle() { # OUT
-    local out=${1:-/tmp/openfsd-$(bin_version)-linux-$ARCH.tar.gz} d
-    d=$(mktemp -d)
-    mkdir "$d/openfsd"
+bundle_make() { # OUT (bundle_for runs it as root on its own: it may use only the functions named there)
+    local out=$1 d rc
+    d=$(mktemp -d) && mkdir "$d/openfsd" || return 1
     cp -p "$BIN" "$d/openfsd/openfsd"
     cp -p "$(self_script)" "$d/openfsd/install.sh"
     cp -p "$UNIT" "$d/openfsd/openfsd.service"
@@ -3164,8 +3674,23 @@ cmd_bundle() { # OUT
     [ -f "$SHARE/release.json" ] && cp -p "$SHARE/release.json" "$d/openfsd/"
     bin_version >"$d/openfsd/VERSION"
     tar -czf "$out" -C "$d" openfsd
+    rc=$?
     rm -rf "$d"
+    [ $rc = 0 ] || { rm -f "$out"; return 1; }
     printf '%s\n' "$out"
+}
+cmd_bundle() { # [FILE]
+    local a out=''
+    for a in "$@"; do
+        case $a in -*) bad_use "unknown option: $a" ;; esac
+        [ -z "$out" ] || bad_use "one FILE, please"
+        out=$a
+    done
+    out=${out:-/tmp/openfsd-$(bin_version)-linux-$ARCH.tar.gz}
+    [ -d "$(dirname -- "$out")" ] || die "there is no folder $(dirname -- "$out")"
+    [ ! -d "$out" ] || die "$out is a folder; give the name of a file"
+    bundle_make "$out" || die "$out could not be written: is the disk full?"
+    log "to install it on another machine, copy the file there and run: tar -xzf $(basename -- "$out") && sudo bash openfsd/install.sh install --bundle $(basename -- "$out")"
 }
 
 # bundle_for VERSION ARCH: a bundle to give a node (prints its path). A
@@ -3178,7 +3703,7 @@ bundle_for() {
     mkdir -p "$cdir/$ver" 2>/dev/null || as_root install -d -m 0755 "$cdir/$ver"
     if [ -f "$cdir/$ver/openfsd-linux-$tarch.tar.gz" ]; then printf '%s\n' "$cdir/$ver/openfsd-linux-$tarch.tar.gz"; return 0; fi
     if installed && [ "$(bin_version)" = "$ver" ] && [ "$tarch" = "$ARCH" ]; then
-        as_root bash -c "$(declare -f cmd_bundle bin_version self_file self_script); BIN=$BIN CTL=$CTL UNIT=$UNIT SHARE=$SHARE ARCH=$ARCH; cmd_bundle $cdir/$ver/openfsd-linux-$tarch.tar.gz" >/dev/null || return 1
+        as_root bash -c "$(declare -f bundle_make bin_version self_file self_script); BIN=$BIN CTL=$CTL UNIT=$UNIT SHARE=$SHARE ARCH=$ARCH; bundle_make $cdir/$ver/openfsd-linux-$tarch.tar.gz" >/dev/null || return 1
         printf '%s\n' "$cdir/$ver/openfsd-linux-$tarch.tar.gz"
         return 0
     fi
@@ -3656,120 +4181,178 @@ fleet_restart() {
     steps_run "Rolling restart"
 }
 
-# fleet_set_all KEY VALUE: one setting on every node, rolling.
+# fleet_set_all KEY=VALUE...: settings on every node, rolling.
 fleet_set_all() {
     local n
     run_dir
     fleet_refresh
     steps_reset
-    for n in $(fleet_rolling_order); do step_add "$n: $1" node_ctl "$n" set "$1=$2"; done
-    steps_run "Change $1 everywhere"
+    for n in $(fleet_rolling_order); do step_add "$n: ${*%%=*}" node_ctl "$n" set "$@"; done
+    steps_run "Change ${*%%=*} everywhere"
 }
 
 # ----------------------------------------------------------------------------
 # Server settings catalog: every environment variable the server reads (make
 # ctl-check compares this list with the server's source). Fields:
-#   KEY|GROUP|TYPE|LABEL|HELP
-# TYPE: text, int, addr, dur, onoff, 01, list, secret, or enum:a,b,c. A
-# setting whose GROUP is "-" is managed by openfsdctl (roles, clusters) and
-# shown read-only.
+#   KEY|GROUP|TYPE|LABEL|HELP|DEFAULT
+# TYPE: text, int, num, dur (these with :MIN-MAX, dur in seconds, MAX may be left out), addr, addrs, host, ip,
+# latlon, metar, onoff, 01, list, secret, or enum:a,b,c. The ranges are those of src/main.c. DEFAULT is for people:
+# what applies while the setting is not set. A setting whose GROUP is "-" is managed by openfsdctl (roles,
+# clusters) and shown read-only.
 # ----------------------------------------------------------------------------
 
 catalog() {
     cat <<'CATALOG'
-OPENFSD_V2_PUBLIC_HOST|Network|text|Public address|The name or IP address clients connect to; it is part of the join link.
-OPENFSD_V2_LISTEN|Network|addr|v2 listen address|Encrypted v2 protocol (UDP). Default 0.0.0.0:6810; off disables it.
-OPENFSD_HTTP_ADDR|Network|addr|Web listen address|Website and API. Default :8000; empty disables it. 127.0.0.1:8000 behind a reverse proxy.
-OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD listen address (officially unsupported)|Plaintext FSD for unmodified clients. Officially unsupported: unencrypted, no help with it, and it may go away in any release (docs/v2-server.md). 127.0.0.1:6809: this machine only, the default of a new server. 0.0.0.0:6809: everyone, the default after moving from an older openfsd, until your users have changed over. off: nobody. Several addresses with commas between them.
-OPENFSD_FSD_ADDR|Network|addr|Classic FSD address (old name)|The same as the classic FSD listen address, officially unsupported like it; kept for older setups.
-OPENFSD_TRUSTED_PROXY|Network|text|Trusted reverse proxy|The address of a reverse proxy whose X-Forwarded-For is believed (127.0.0.1 with HTTPS through Caddy).
-OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (default off; not yet reviewed by outside security experts).
-OPENFSD_P2P_RANGE_NM|Network|text|Peer-to-peer range (nm)|Pilots closer than this may peer (default 5, 0.5 to 50).
-OPENFSD_P2P_PEERS|Network|int|Peers per pilot|Direct peers per pilot at most (default 8, 1 to 16).
-OPENFSD_FLIGHT_PLAN_RELINK|Network|dur|Flight plan memory|A stored flight plan is attached again when its pilot reconnects with the same callsign within this time (default 24h).
-OPENFSD_METAR_URL|Network|text|Weather reports|Where METARs come from: a URL with {station} for the airport's code, or off (default: the US National Weather Service; the server fetches them with curl).
-OPENFSD_DEMO_PILOTS|Network|int|Demo traffic|Simulated aircraft the server flies itself, so you can see it working (0 = none, up to 1000).
-OPENFSD_DEMO_CENTER|Network|text|Demo traffic centre|Where demo aircraft fly: LAT,LON (default 53.42,-6.27, Dublin Airport).
-OPENFSD_SWEATBOX|Network|enum:auto,on,off|Sweatbox|Aircraft the server flies for controllers in training, steered by instructors (docs/sweatbox.md). auto (default): as an administrator switched it with the command "sweatbox on"; off at first.
-OPENFSD_SWEATBOX_MIN_RATING|Network|int|Sweatbox: rating of instructors|The account rating it takes to steer the aircraft, 1 to 12 (8 = I1, the default). Set here, it wins over the command "sweatbox rating".
-OPENFSD_SWEATBOX_SESSIONS|Limits|int|Sweatbox sessions|Training sessions at once (default 16, 1 to 64).
-OPENFSD_SWEATBOX_AIRCRAFT|Limits|int|Sweatbox aircraft per session|Default 200, 1 to 500.
-OPENFSD_SWEATBOX_TOTAL|Limits|int|Sweatbox aircraft in all|All sessions together (default 500, 1 to 2000).
-OPENFSD_SWEATBOX_LIBRARY_MB|Limits|int|Sweatbox library (MB)|Airports, scenarios and saved sessions kept in the database, in all (default 64, 1 to 1024); an account may use an eighth of it.
-OPENFSD_V2_MAX_SESSIONS|Limits|int|v2 sessions in total|More logins are refused as full (default 20000, 0 = no limit).
-OPENFSD_V2_MAX_PER_IP|Limits|int|v2 sessions per address|Raise for events where many users share one address (default 16).
-OPENFSD_V2_LOGINS_PER_MIN|Limits|int|v2 logins per address per minute|Also the burst (default 10). 0 lifts every per-address limit: load tests only.
-OPENFSD_V2_HANDSHAKES_PER_S|Limits|int|New v2 connections per second|For everyone together, so a reconnect storm cannot starve the sessions already up (default 500 per handshake thread).
-OPENFSD_FSD_MAX_CLIENTS|Limits|int|Classic FSD connections in total|Default 1024. Connecting this way is officially unsupported.
-OPENFSD_FSD_MAX_PER_IP|Limits|int|Classic FSD connections per address|Default 16 (IPv6 per /64). Connecting this way is officially unsupported.
-OPENFSD_FSD_LOGINS_PER_MIN|Limits|int|Classic FSD logins per address per minute|Default 10. Connecting this way is officially unsupported.
-OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur|Classic FSD idle time|A client that sends nothing for this long is disconnected (default 5m, 30s to 1d). Connecting this way is officially unsupported.
-OPENFSD_AUTH_QUEUE|Limits|int|Password checks waiting|More logins are refused as busy (default 256).
-OPENFSD_FSD_FLUSH_MS|Performance|int|Write batching (ms)|Relayed positions wait up to this long to share one write per client (default 25; 0 writes at once).
-OPENFSD_FSD_FLUSH_LEADING|Performance|01|Leading write|1: a client written nothing for that long gets its next line at once (default 1).
-OPENFSD_FSD_TIERS|Performance|text|Fast position tiers|default, off, or NM:MS,...,*:MS (see openfsd --help).
-OPENFSD_FSD_WRITE_THREADS|Performance|int|Write threads|Threads sharing socket writes (default: one per CPU beyond the first, at most 7).
-OPENFSD_OVERLOAD_LOOP_LAG_MS|Health|int|Overload: event loop lag (ms)|Not ready above this (default 500; 0 disables).
-OPENFSD_OVERLOAD_STORE_MS|Health|int|Overload: database deadline (ms)|Default 2000.
-OPENFSD_OVERLOAD_QUEUE|Health|int|Overload: jobs waiting|Default 256.
-OPENFSD_OVERLOAD_BACKLOG_MB|Health|int|Overload: output queued (MB)|Default 256.
-OPENFSD_OVERLOAD_SHED|Health|onoff|Refuse logins while overloaded|Default on.
-OPENFSD_SHUTDOWN_GRACE_MS|Health|int|Shutdown grace (ms)|On stop, how long clients are given to be told and flushed (default 5000).
-OPENFSD_METRICS_TOKEN|Health|secret|Metrics token|Bearer token for /metrics; without it, /metrics answers this machine only.
-OPENFSD_BACKUP_DIR|Backups|text|Backup folder|Scheduled online backups go here.
-OPENFSD_BACKUP_INTERVAL|Backups|dur|Backup interval|30m, 6h, 1d; off disables (default 6h with a folder).
-OPENFSD_BACKUP_KEEP|Backups|int|Backups kept|Newest backups kept (default 12).
-OPENFSD_DB|Storage|text|Database|A SQLite file, or postgres://... with a PostgreSQL build.
-OPENFSD_STORE|Storage|text|Database (wins over the above)|The same as the database setting.
-OPENFSD_UPDATE_NOTICE|-|text|Update notice file|The file naming a newer release, for the notice administrators get at login (openfsdctl writes it).
-OPENFSD_V2_KEY|Storage|text|Server key file|The v2 static key; clients pin it, so keep it with the database.
-OPENFSD_LOG_FILE|Storage|text|Log file|Append the log to a file instead of the journal.
-OPENFSD_ROLE|-|enum:all,core,edge,relay|Role|all-in-one, core, edge or relay (managed from Network).
-OPENFSD_CORE|-|list|Core links|Edges and relays: the core's join links.
-OPENFSD_EDGE_KEYS|-|list|Edge keys|Core: keys of the edges and relays that may register.
-OPENFSD_EDGE_ID|-|int|Edge number|Unique in the network.
-OPENFSD_REGION|-|text|Region|A relay serves the edges of its region.
-OPENFSD_RELAY_POLICY|Network|enum:auto,always,never|Relay policy|Edges: use relays for other regions (auto), always, or never.
-OPENFSD_MARGIN_NM|Network|int|Edge margin (nm)|Edges subscribe this far beyond what clients see (default 30).
-OPENFSD_CANARY|-|text|Canary|Synthetic probe clients (off).
-OPENFSD_CLUSTER_ID|-|text|Cluster|The replicated group this node belongs to.
-OPENFSD_CLUSTER_NODE_ID|-|int|Cluster member id|Never reused.
-OPENFSD_CLUSTER_PEERS|-|list|Cluster members|id@ip:port#key[/role],...
-OPENFSD_CLUSTER_LISTEN|-|addr|Cluster listen address|UDP, for cluster traffic.
-OPENFSD_CLUSTER_DIR|-|text|Cluster directory|Raft log, snapshots and keys.
-OPENFSD_CLUSTER_KEY|-|text|Cluster key file|Default: in the cluster directory.
-OPENFSD_CLUSTER_SPARE_AFTER|Cluster|dur|Spare takes over after|A silent voter's vote goes to a spare after this long (default 5m; off).
+OPENFSD_V2_PUBLIC_HOST|Network|host|Public address|The name or IP address clients connect to; it is part of the join link.|this machine's address
+OPENFSD_V2_LISTEN|Network|addr|Client port (encrypted)|Where the openfsd client connects (UDP). off: nobody can.|0.0.0.0:6810
+OPENFSD_HTTP_ADDR|Network|addr|Website address and port|Website and API. 127.0.0.1:8000: only for a reverse proxy on this machine.|:8000
+OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD listen address (officially unsupported)|Plaintext FSD for unmodified clients. Officially unsupported: unencrypted, no help with it, and it may go away in any release (docs/v2-server.md). 127.0.0.1:6809: this machine only, the default of a new server. 0.0.0.0:6809: everyone, the default after moving from an older openfsd, until your users have changed over. off: nobody. Several addresses with commas between them.|127.0.0.1:6809
+OPENFSD_FSD_ADDR|Network|addr|Classic FSD address (old name)|The same as the classic FSD listen address, officially unsupported like it; kept for older setups.|
+OPENFSD_TRUSTED_PROXY|Network|ip|Trusted reverse proxy|The address of a reverse proxy whose X-Forwarded-For is believed (127.0.0.1 with HTTPS through Caddy).|
+OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (not yet reviewed by outside security experts).|off
+OPENFSD_P2P_RANGE_NM|Network|num:0.5-50|Peer-to-peer range (nm)|Pilots closer than this may peer.|5
+OPENFSD_P2P_PEERS|Network|int:1-16|Peers per pilot|Direct peers per pilot at most.|8
+OPENFSD_FLIGHT_PLAN_RELINK|Network|dur:60-|Flight plan memory|A stored flight plan is attached again when its pilot reconnects with the same callsign within this time.|24h
+OPENFSD_METAR_URL|Network|metar|Weather reports|Where weather reports (METARs) come from: a URL with {station} for the airport's code, or off.|US National Weather Service
+OPENFSD_DEMO_PILOTS|Network|int:0-1000|Demo traffic|Simulated aircraft the server flies itself, so you can see it working. 0: none.|0
+OPENFSD_DEMO_CENTER|Network|latlon|Demo traffic centre|Where demo aircraft fly: LAT,LON.|53.42,-6.27
+OPENFSD_SWEATBOX|Network|enum:auto,on,off|Sweatbox|Aircraft the server flies for controllers in training, steered by instructors (docs/sweatbox.md). auto: as an administrator switched it with the command "sweatbox on", off at first.|auto
+OPENFSD_SWEATBOX_MIN_RATING|Network|int:1-12|Sweatbox: rating of instructors|The account rating it takes to steer the aircraft. Set here, it wins over the command "sweatbox rating".|8 (I1), or as set by command
+OPENFSD_SWEATBOX_SESSIONS|Limits|int:1-64|Sweatbox sessions|Training sessions at once.|16
+OPENFSD_SWEATBOX_AIRCRAFT|Limits|int:1-500|Sweatbox aircraft per session|In one training session at most.|200
+OPENFSD_SWEATBOX_TOTAL|Limits|int:1-2000|Sweatbox aircraft in all|All training sessions together.|500
+OPENFSD_SWEATBOX_LIBRARY_MB|Limits|int:1-1024|Sweatbox library (MB)|Airports, scenarios and saved sessions kept in the database, in all. An account may use an eighth of it.|64
+OPENFSD_V2_MAX_SESSIONS|Limits|int:0-10000000|Clients online at most|More logins are refused as full. 0: no limit.|20000
+OPENFSD_V2_MAX_PER_IP|Limits|int:0-1000000|Clients per address|Raise it for events where many people share one address. 0: no limit.|16
+OPENFSD_V2_LOGINS_PER_MIN|Limits|int:0-100000|Logins per address per minute|Also how many at once. 0 lifts every per-address limit: for load tests only.|10
+OPENFSD_V2_HANDSHAKES_PER_S|Limits|int:0-1000000|New connections per second|For everyone together, so that a rush of reconnects cannot starve the people already online.|500 per thread
+OPENFSD_FSD_MAX_CLIENTS|Limits|int:0-1000000|Classic FSD connections in total|Connecting this way is officially unsupported.|1024
+OPENFSD_FSD_MAX_PER_IP|Limits|int:0-1000000|Classic FSD connections per address|IPv6: per /64. Connecting this way is officially unsupported.|16
+OPENFSD_FSD_LOGINS_PER_MIN|Limits|int:0-100000|Classic FSD logins per address per minute|Connecting this way is officially unsupported.|10
+OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur:30-86400|Classic FSD idle time|A client that sends nothing for this long is disconnected. Connecting this way is officially unsupported.|5m
+OPENFSD_AUTH_QUEUE|Limits|int:0-100000|Password checks waiting|More logins are refused as busy.|256
+OPENFSD_FSD_FLUSH_MS|Performance|int:0-1000|Write batching (ms)|Relayed positions wait up to this long to share one write per client. 0: written at once.|25
+OPENFSD_FSD_FLUSH_LEADING|Performance|01|Leading write|1: a client written nothing for that long gets its next line at once.|1
+OPENFSD_FSD_TIERS|Performance|text|Fast position tiers|default, off, or NM:MS,...,*:MS (see openfsd --help).|default
+OPENFSD_FSD_WRITE_THREADS|Performance|int:0-63|Write threads|Threads that share the writing to clients: one per CPU beyond the first, 7 at most, unless set. 0: none.|one per CPU
+OPENFSD_OVERLOAD_LOOP_LAG_MS|Health|int:0-600000|Overload: event loop lag (ms)|Above this the server counts as overloaded. 0: not looked at.|500
+OPENFSD_OVERLOAD_STORE_MS|Health|int:0-600000|Overload: database deadline (ms)|When the database takes longer to answer, the server counts as overloaded. 0: not looked at.|2000
+OPENFSD_OVERLOAD_QUEUE|Health|int:0-1000000|Overload: jobs waiting|With more database and password jobs waiting, the server counts as overloaded. 0: not looked at.|256
+OPENFSD_OVERLOAD_BACKLOG_MB|Health|int:0-1000000|Overload: output queued (MB)|With more output waiting for slow clients, the server counts as overloaded. 0: not looked at.|256
+OPENFSD_OVERLOAD_SHED|Health|onoff|Refuse logins while overloaded|on: people cannot sign in while the server is overloaded; those online stay.|on
+OPENFSD_SHUTDOWN_GRACE_MS|Health|int:0-600000|Shutdown grace (ms)|On stop, how long clients are given to be told and flushed.|5000
+OPENFSD_METRICS_TOKEN|Health|secret|Metrics token|Bearer token for /metrics; without it, /metrics answers this machine only.|none
+OPENFSD_BACKUP_DIR|Backups|text|Backup folder|Where the regular copies of the database go.|/var/lib/openfsd/backups
+OPENFSD_BACKUP_INTERVAL|Backups|dur:60-|Backup interval|How often the database is copied: 30m, 6h, 1d; off: never.|6h
+OPENFSD_BACKUP_KEEP|Backups|int:1-100000|Backups kept|The newest are kept, older ones deleted.|12
+OPENFSD_DB|Storage|text|Database|A SQLite file, or postgres://... with a PostgreSQL build.|/var/lib/openfsd/openfsd.db
+OPENFSD_STORE|Storage|text|Database (wins over the above)|The same as the database setting.|
+OPENFSD_UPDATE_NOTICE|-|text|Update notice file|The file naming a newer release, for the notice administrators get at login. openfsdctl writes it.|beside the database
+OPENFSD_V2_KEY|Storage|text|Server key file|The v2 static key; clients pin it, so keep it with the database.|beside the database
+OPENFSD_LOG_FILE|Storage|text|Log file|Append the log to a file instead of the journal.|the journal
+OPENFSD_ROLE|-|enum:all,core,edge,relay|Role|all-in-one, core, edge or relay (managed from Network).|all
+OPENFSD_CORE|-|list|Core links|Edges and relays: the core's join links.|
+OPENFSD_EDGE_KEYS|-|list|Edge keys|Core: keys of the edges and relays that may register.|
+OPENFSD_EDGE_ID|-|int:1-65535|Edge number|Unique in the network.|1
+OPENFSD_REGION|-|text|Region|A relay serves the edges of its region.|
+OPENFSD_RELAY_POLICY|Network|enum:auto,always,never|Relay policy|Edges: use relays for other regions (auto), always, or never.|auto
+OPENFSD_MARGIN_NM|Network|int:0-1000|Edge margin (nm)|Edges subscribe this far beyond what clients see.|30
+OPENFSD_CANARY|-|text|Canary|Synthetic probe clients.|off
+OPENFSD_CLUSTER_ID|-|text|Cluster|The replicated group this node belongs to.|
+OPENFSD_CLUSTER_NODE_ID|-|int|Cluster member id|Never reused.|
+OPENFSD_CLUSTER_PEERS|-|list|Cluster members|id@ip:port#key[/role],...|
+OPENFSD_CLUSTER_LISTEN|-|addr|Cluster listen address|UDP, for cluster traffic.|the member list
+OPENFSD_CLUSTER_DIR|-|text|Cluster directory|Raft log, snapshots and keys.|/var/lib/openfsd/cluster
+OPENFSD_CLUSTER_KEY|-|text|Cluster key file|This member's private key.|in the cluster directory
+OPENFSD_CLUSTER_SPARE_AFTER|Cluster|dur|Spare takes over after|A silent member's vote goes to a spare after this long. off: never.|5m
 CATALOG
 }
 
 cat_field() { catalog | awk -F'|' -v k="$1" -v f="$2" '$1==k{print $f}'; }
 
-# validate KEY VALUE: prints a reason and fails when VALUE does not fit.
+# validate KEY VALUE: prints what is expected and fails when VALUE does not fit. An empty value is the default.
 validate() {
-    local k=$1 v=$2 t
+    local k=$1 v=$2 t min='' max='' n
     t=$(cat_field "$k" 3)
+    case $v in *$'\n'*) echo "one line"; return 1 ;; esac
     [ -z "$v" ] && return 0
+    case $t in int:* | num:* | dur:*) min=${t#*:} max=${min#*-} min=${min%-*} t=${t%%:*} ;; esac
     case $t in
-    int) case $v in *[!0-9]*) echo "a whole number"; return 1 ;; esac ;;
+    int)
+        if [[ ! $v =~ ^[0-9]{1,9}$ ]] || { [ -n "$min" ] && [ $((10#$v)) -lt "$min" ]; } || { [ -n "$max" ] && [ $((10#$v)) -gt "$max" ]; }; then
+            echo "a whole number${max:+ from $min to $max}"
+            return 1
+        fi
+        ;;
+    num) if ! in_range "$v" "$min" "$max"; then echo "a number from $min to $max"; return 1; fi ;;
     01) case $v in 0 | 1) ;; *) echo "0 or 1"; return 1 ;; esac ;;
     onoff) case $v in on | off) ;; *) echo "on or off"; return 1 ;; esac ;;
-    dur) case $v in off | 0 | [0-9]*[smhd] | [0-9]*ms | [0-9]*) ;; *) echo "a duration such as 90s, 30m, 6h, 1d (or off)"; return 1 ;; esac ;;
-    addr)
-        case $v in off) ;; *:[0-9]*) ;; *) echo "an address such as 0.0.0.0:6810, :8000 or off"; return 1 ;; esac
+    dur)
+        if [ "$v" = off ] || [ "$v" = 0 ]; then
+            # for these the server has no "off"
+            case $k in OPENFSD_FLIGHT_PLAN_RELINK | OPENFSD_FSD_IDLE_TIMEOUT) n=0 ;; *) return 0 ;; esac
+        elif [[ $v =~ ^([0-9]{1,7})([smhd]?)$ ]]; then
+            n=$((10#${BASH_REMATCH[1]}))
+            case ${BASH_REMATCH[2]} in m) n=$((n * 60)) ;; h) n=$((n * 3600)) ;; d) n=$((n * 86400)) ;; esac
+        else
+            echo "a time such as 90s, 30m, 6h or 1d"
+            return 1
+        fi
+        if [ -n "$min" ] && [ "$n" -lt "$min" ]; then echo "at least $(span "$min")"; return 1; fi
+        if [ -n "$max" ] && [ "$n" -gt "$max" ]; then echo "at most $(span "$max")"; return 1; fi
         ;;
-    addrs)
-        local a
-        [ "$v" = off ] || for a in ${v//,/ }; do
-            case $a in *:[0-9]*) ;; *) echo "off, an address such as 0.0.0.0:6809, or several with commas between them"; return 1 ;; esac
+    addr | addrs)
+        if [ "$k" = OPENFSD_HTTP_ADDR ] && [ "$v" = off ]; then
+            echo "an address: openfsdctl needs the website to see whether the server is well. 127.0.0.1:8000 hides it from everyone else"
+            return 1
+        fi
+        [ "$v" = off ] && return 0
+        for n in ${v//,/ }; do
+            if [ "$t" = addr ] && [ "$n" != "$v" ] || ! is_listen "$n"; then
+                if [ "$t" = addr ]; then echo "an address and port such as 0.0.0.0:6810 or :8000$([ "$k" = OPENFSD_HTTP_ADDR ] || echo ", or off")"
+                else echo "an address and port such as 127.0.0.1:6809, several with commas between them, or off"; fi
+                return 1
+            fi
         done
         ;;
-    enum:*)
-        list_has "${t#enum:}" "$v" || { echo "one of ${t#enum:}"; return 1; }
+    host) if ! is_host "$v"; then echo "a name or an IP address, without a port, such as fsd.example.org"; return 1; fi ;;
+    ip) if ! is_ip "$v"; then echo "an IP address such as 127.0.0.1"; return 1; fi ;;
+    latlon)
+        n=${v#*,}
+        if [ "$n" = "$v" ] || ! in_range "${v%%,*}" -80 80 || ! in_range "$n" -180 180; then echo "LAT,LON in degrees, such as 53.42,-6.27"; return 1; fi
         ;;
+    metar) case $v in off | http://*'{station}'* | https://*'{station}'*) ;; *) echo "off, or an address such as https://example.org/metar/{station}"; return 1 ;; esac ;;
+    enum:*) list_has "${t#enum:}" "$v" || { echo "one of ${t#enum:}"; return 1; } ;;
     esac
-    case $v in *$'\n'*) echo "one line"; return 1 ;; esac
     return 0
 }
+in_range() { # NUMBER MIN MAX: a decimal number between them
+    [[ $1 =~ ^-?[0-9]{1,6}(\.[0-9]{1,9})?$ ]] && awk -v v="$1" -v a="$2" -v b="$3" 'BEGIN{exit !(v+0>=a+0 && v+0<=b+0)}'
+}
+is_ip4() {
+    local a
+    [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    for a in "${BASH_REMATCH[@]:1}"; do [ $((10#$a)) -le 255 ] || return 1; done
+}
+is_ip6() { [[ $1 =~ ^[0-9A-Fa-f:.]+$ ]] && [[ $1 == *:*:* ]] && [[ $1 != *:::* ]]; }
+is_ip() { is_ip4 "$1" || is_ip6 "$1"; }
+is_host() { # a DNS name, IPv4, or IPv6 with or without brackets
+    local h=$1
+    case $h in \[*\]) h=${h#[}; is_ip6 "${h%]}"; return ;; esac
+    is_ip "$h" && return 0
+    [ ${#h} -le 253 ] && [[ $h =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] && [[ ! $h =~ ^[0-9.]+$ ]]
+}
+is_listen() { # [ADDRESS]:PORT
+    local p=${1##*:} h=${1%:*}
+    [ "$h" != "$1" ] && [[ $p =~ ^[0-9]{1,5}$ ]] && [ $((10#$p)) -ge 1 ] && [ $((10#$p)) -le 65535 ] || return 1
+    [ -z "$h" ] || is_host "$h"
+}
+# A value as people may see it: secrets hidden, also the password inside a database's address.
+show_value() { # KEY VALUE
+    if [ -n "$2" ] && [ "$(cat_field "$1" 3)" = secret ]; then printf '(hidden)'; return; fi
+    hide_pw "$2"
+}
+hide_pw() { if [[ $1 =~ ^([^:]*://[^/@:]*:).*(@[^@]*)$ ]]; then printf '%s(hidden)%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else printf '%s' "$1"; fi; }
 
 # ----------------------------------------------------------------------------
 # Node commands (also what a manager runs on a node over SSH)
@@ -3784,39 +4367,47 @@ cmd_set() {
         case $kv in
         --no-restart) restart=0 ;;
         --no-wait) wait=0 ;;
-        *=*) pairs+=("$kv") ;;
-        *) die "expected KEY=VALUE, got: $kv" ;;
+        -*) bad_use "unknown option: $kv" ;;
+        *=*) setting "${kv%%=*}"; pairs+=("$REPLY=${kv#*=}") ;;
+        *) bad_use "expected NAME=VALUE, got: $kv" ;;
         esac
     done
+    [ ${#pairs[@]} -gt 0 ] || bad_use "nothing to set"
     for kv in "${pairs[@]}"; do
         k=${kv%%=*} v=${kv#*=}
         case $k in OPENFSD_*) ;; *) die "not a server setting: $k" ;; esac
         local why
+        # empty is the default for every setting but this one: the server takes it for "no website"
+        [ "$k=$v" != OPENFSD_HTTP_ADDR= ] || v=off
         why=$(validate "$k" "$v") || die "$k: expected $why"
+        [ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "$(cat_field "$k" 2)" != - ] || log "warning: $k is set by openfsdctl itself when servers become a network (Network, or openfsdctl fleet). A wrong value keeps this server out of it"
     done
     cfg_begin
     for kv in "${pairs[@]}"; do
         k=${kv%%=*} v=${kv#*=}
         if [ "$(env_get "$k" 2>/dev/null)" != "$v" ] || ! env_get "$k" >/dev/null 2>&1; then
-            if [ -z "$v" ] && [ "$k" != OPENFSD_HTTP_ADDR ]; then cfg_unset "$k"; else cfg_set "$k" "$v"; fi
+            if [ -z "$v" ]; then cfg_unset "$k"; else cfg_set "$k" "$v"; fi
             any=1
             log "set $k"
         fi
     done
     [ $any = 0 ] && { log "no change"; return 0; }
-    [ $restart = 0 ] && return 0
+    [ $restart = 0 ] && { log "$APPLIES_LATER"; return 0; }
     if [ $wait = 0 ]; then svc restart; return; fi
     cfg_commit
 }
 cmd_unset() {
     local k restart=1
-    cfg_begin
+    local -a keys=()
     for k in "$@"; do
-        case $k in --no-restart) restart=0; continue ;; esac
-        cfg_unset "$k"
+        case $k in --no-restart) restart=0 ;; -*) bad_use "unknown option: $k" ;; *) setting "$k"; env_get "$REPLY" >/dev/null && keys+=("$REPLY") ;; esac
+        [ "$k" = --no-restart ] || any=1
     done
-    [ $restart = 1 ] && cfg_commit
-    return 0
+    [ "${any:-0}" = 1 ] || bad_use "which setting?"
+    [ ${#keys[@]} -gt 0 ] || { log "no change: not set, the default applies already"; return 0; }
+    cfg_begin
+    for k in "${keys[@]}"; do cfg_unset "$k" || return 1; log "$k is back to its default"; done
+    if [ $restart = 0 ]; then log "$APPLIES_LATER"; else cfg_commit; fi
 }
 cmd_list_edit() { # add|del KEY ITEM [--no-restart]
     local op=$1 k=$2 item=$3 cur new
@@ -3826,26 +4417,61 @@ cmd_list_edit() { # add|del KEY ITEM [--no-restart]
     if [ "${4:-}" = --no-restart ]; then cmd_set --no-restart "$k=$new"; else cmd_set "$k=$new"; fi
 }
 
+cmd_start() {
+    no_args "$@"
+    if health; then log "openfsd runs already"; return 0; fi
+    svc start 2>/dev/null # wait_healthy says what is wrong, in the server's words
+    wait_healthy 120 && log "openfsd runs"
+}
+cmd_stop() {
+    no_args "$@"
+    svc stop || die "openfsd could not be stopped. What systemd says: sudo systemctl status openfsd"
+    if systemctl is-enabled --quiet openfsd 2>/dev/null; then log "openfsd is stopped. It starts again with this machine, or with: sudo openfsdctl start"
+    else log "openfsd is stopped. To start it again: sudo openfsdctl start"; fi
+}
+cmd_restart() { # [--force]
+    local a force=0
+    for a in "$@"; do case $a in --force) force=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+    if [ $force = 0 ] && ! cluster_spare_me; then die "not restarting: $CLUSTER_WHY (--force to restart anyway)"; fi
+    cluster_step_down
+    svc restart 2>/dev/null
+    wait_healthy 120 && log "openfsd runs again"
+}
+cmd_get() { # NAME
+    [ $# = 1 ] || bad_use "get takes one NAME"
+    case $1 in -*) bad_use "unknown option: $1" ;; esac
+    setting "$1"
+    env_get "$REPLY"
+    echo
+}
 cmd_logs() { # [-f] [-n N]
     local follow=0 n=200
     while [ $# -gt 0 ]; do
-        case $1 in -f) follow=1 ;; -n) n=$2; shift ;; esac
+        case $1 in -f | --follow) follow=1 ;; -n | --lines) need_val "$@"; n=$2; shift ;; -n[0-9]*) n=${1#-n} ;; *) bad_use "unknown argument: $1" ;; esac
         shift
     done
+    case $n in *[!0-9]*) bad_use "-n takes a number of lines" ;; esac
     if [ $follow = 1 ]; then as_root journalctl -u openfsd -o cat -f -n "$n"; else as_root journalctl -u openfsd --no-pager -o short-iso -n "$n"; fi
 }
 
 cmd_backup() { # [FILE]
-    local f=${1:-}
+    local f=${1:-} out=''
+    case $f in "" | "$DATA"/*) ;; -*) bad_use "unknown option: $f" ;; *) out=$f f='' ;; esac
+    as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA/backups"
+    if [ -n "$out" ]; then
+        # made in our own folder, then moved: a folder that is not ours keeps its owner and rights
+        [ -d "$(dirname -- "$out")" ] || die "there is no folder $(dirname -- "$out")"
+        f=$DATA/backups/.out.$$
+    fi
     if in_cluster; then
         f=${f:-$DATA/backups/openfsd-cluster-$(date +%Y%m%d-%H%M%S).db}
-        as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$(dirname "$f")"
         as_svc "$BIN" backup --db "$(cluster_dir)/store.db" "$f"
     else
         f=${f:-$DATA/backups/openfsd-$(date +%Y%m%d-%H%M%S).db}
-        as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$(dirname "$f")"
         as_svc "$BIN" backup --db "$(env_or OPENFSD_DB "$DATA/openfsd.db")" "$f"
-    fi && log "backup: $f"
+    fi >/dev/null || return 1
+    if [ -n "$out" ]; then { as_root install -m 0600 "$f" "$out" && as_root rm -f "$f"; } || return 1; f=$out; fi
+    log "backup: $f"
 }
 cmd_backups() { as_root sh -c "ls -1t '$DATA/backups'/*.db 2>/dev/null" | while read -r f; do
     printf '%s\t%s\t%s\n' "$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$(du -h "$f" 2>/dev/null | cut -f1)" "$f"
@@ -3855,7 +4481,11 @@ done; }
 cmd_restore() {
     local f=$1 db kept rc
     in_cluster && die "a cluster member is restored by seeding a new group (docs/runbook.md)"
-    as_root "$BIN" backup --check "$f" || die "$f fails the integrity check"
+    case $f in */*) ;; *) as_root test -f "$f" || f=$DATA/backups/$f ;; esac
+    as_root test -f "$f" || die "there is no backup $1. 'openfsdctl backups' lists them"
+    as_root "$BIN" backup --check "$f" >&2 || die "$f is damaged, or not a database"
+    as_root grep -aq password_hash "$f" || die "$f is not a database of openfsd"
+    ask_first "Replace the database with $(basename "$f")? Everyone is disconnected, and changes since then are lost."
     db=$(env_or OPENFSD_DB "$DATA/openfsd.db")
     cmd_backup "$DATA/backups/before-restore-$(date +%Y%m%d-%H%M%S).db" || true
     svc stop
@@ -3868,7 +4498,9 @@ cmd_restore() {
 }
 
 cmd_uninstall() { # [--purge]
-    local left='' data=0
+    local left='' data=0 purge=0 a
+    for a in "$@"; do case $a in --purge) purge=1 ;; --yes | -y) ASSUME_YES=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+    if [ $purge = 1 ]; then ask_first "Remove openfsd with all users, backups and the server's key? There is no way back."; else ask_first "Remove openfsd? Its data stays in $DATA."; fi
     root_fn legacy_settle || die "a move from an older server is not finished; see above"
     if as_root test -f "$OLDD/parts"; then
         log "the older server this one replaced stays stopped, with its files where they are. To have it back, install openfsd again and run: openfsdctl legacy-rollback"
@@ -3885,9 +4517,9 @@ cmd_uninstall() { # [--purge]
     fi
     as_root systemctl disable --now openfsd-update.timer >/dev/null 2>&1
     if bin_is_ours "$BIN"; then as_root rm -f "$BIN"; elif [ -e "$BIN" ]; then left+="  $BIN: an older server's program"$'\n'; fi
-    as_root rm -f "$UPD_SERVICE" "$UPD_TIMER" "$CTL"
+    as_root rm -f "$UPD_SERVICE" "$UPD_TIMER" "$CTL" "$COMPLETION"
     [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl daemon-reload
-    if [ "${1:-}" != --purge ]; then
+    if [ $purge = 0 ]; then
         purge_dir "$SHARE" "programs and tools"
         as_root rm -rf "$CACHE"
         log "removed openfsd; its data stays in $DATA and settings in $ETC"
@@ -3936,40 +4568,399 @@ purge_dir() { # DIR WHAT: everything in it but an older server's database and th
     as_root rmdir "$1" 2>/dev/null || left+="  $1: $2"$'\n'
 }
 
-cmd_status() {
-    local k v
-    while IFS='=' read -r k v; do printf '%-18s %s\n' "$k" "$v"; done < <(cmd_facts)
+# ---- the command line: help, checks, questions ---------------------------------
+
+cli_help_text() {
+    cat <<'CLIHELP'
+@status
+status [--json]
+Whether the server runs, who is online, the join link, version and updates.
+Exit status: 0 healthy, 3 not. --json: the same for scripts.
+@logs
+logs [-f] [-n LINES]
+What the server wrote: the last 200 lines, oldest first.
+  -f, --follow      keep printing new lines (ctrl-c ends it, not the server)
+  -n, --lines N     how many lines
+@link
+link
+The join link: your users open it, or paste it into the openfsd client.
+@health
+health
+For monitoring: "healthy" and exit status 0, or what is wrong and 1.
+@version
+version
+The version of the server. 'openfsdctl --version' also says openfsdctl's own.
+@start
+start
+Start the server and wait until it is healthy. It also starts by itself
+with the machine.
+@stop
+stop
+Stop the server. Everyone online is disconnected. It stays stopped until
+'openfsdctl start' or the next start of the machine.
+@restart
+restart [--force]
+Restart the server and wait until it is healthy. Clients come back by
+themselves within seconds.
+  --force           also when the servers it shares its data with cannot
+                    spare it
+@settings
+settings [WORD] [--changed] [--json]
+Every setting with its value. With a WORD: the settings about it, explained.
+  --changed         only those that are not at their default
+Examples:  openfsdctl settings demo
+           openfsdctl settings --changed
+@get
+get NAME
+The value of one setting, for scripts. An empty line: it is not set, and the
+default applies.
+Example:   openfsdctl get demo_pilots
+@set
+set NAME=VALUE... [--no-restart]
+Change settings. All values are checked first. Then the server restarts, and
+if it does not come up healthy, the old settings are put back.
+  --no-restart      only write them: they apply from the next restart
+Examples:  openfsdctl set demo_pilots=0
+           openfsdctl set v2_max_per_ip=50 backup_interval=1h
+@unset
+unset NAME... [--no-restart]
+Put settings back to their defaults. Restarts the server, like set.
+@setup
+setup
+Ask the questions of the installation again: address, name, website, updates.
+@backup
+backup [FILE]
+Copy the database while the server runs, without FILE into
+/var/lib/openfsd/backups. It holds your users and their password hashes: keep
+copies on another machine, in a safe place.
+@backups
+backups
+The backups on this machine, newest first.
+@restore
+restore FILE [--yes]
+Replace the database with a backup: a name from 'openfsdctl backups', or a
+path. Users and changes since that backup are lost; the present database is
+kept beside it. The server restarts. Asks first; --yes does not.
+@update
+update [--check] [--version V|--bundle FILE] [--force] [--yes]
+Install the newest release. The database is copied first, and the old version
+comes back by itself if the new one does not come up healthy.
+  --check           only say whether there is one
+  --version V       this release, such as v2.1.0
+  --bundle FILE     from a file, without downloading
+  --force           also when the server is not healthy now
+@rollback
+rollback [--yes]
+Go back to the version from before the last update. Asks first; --yes does
+not.
+@auto-update
+auto-update [on|off] [OPTIONS]
+Automatic updates: show how they are set, or change it.
+  --channel C       stable: releases. beta: release candidates too.
+                    dev: every development build
+  --window 02-05    only between these hours, this machine's time
+  --window any      at any time
+  --soak 24         hours to wait after a release is published
+  --stagger 30      minutes between the servers of a network
+@firewall
+firewall
+Open the ports this server needs in ufw or firewalld, and list them for a
+firewall elsewhere (your hosting company's, for example).
+@fleet
+fleet COMMAND
+Several servers as one network, managed from here over SSH.
+  list                  the servers
+  status                their health, versions and clients
+  add USER@HOST --name N --role R --host ADDRESS [--region G]
+      [--cluster-addr IP:PORT]
+                        add a server. R: edge, relay, voter, witness, spare
+  remove NAME [--yes]   take a server out of the network and stop it. Asks first
+  restart               restart them, one at a time
+  update [VERSION] [--yes]
+                        bring them to VERSION, or to the version of this
+                        server, one at a time. Asks first
+  set NAME=VALUE...     change settings on all of them
+  make-group --id ID --addr IP:PORT SSH2 NAME2 IP2:PORT HOST2
+      SSH3 NAME3 IP3:PORT HOST3 [voter|witness]
+                        keep the data on three servers; this is the first
+  sync                  fetch the newest list of servers and send it to all
+  push                  send this server's list to all
+SSH needs a key (no password), and root or sudo without a password.
+@cluster
+cluster ARGUMENTS
+'openfsd cluster' with this server's settings: status, add, remove, ...
+(docs/runbook.md).
+@key
+key
+This server's public key, which clients pin.
+@bundle
+bundle [FILE]
+Pack what is installed here, to install the same on a machine without
+internet access.
+@install
+install [OPTIONS]
+Install openfsd on this machine. On a terminal it asks what it needs to know.
+  --yes                 no questions: the defaults, and the options below
+  --host ADDRESS        the name or address your users connect to
+  --server-name NAME    the name they see
+  --domain DOMAIN       the website with HTTPS on this domain
+  --demo N              N simulated aircraft
+  --name NAME           what this server is called in its network
+  --version V, --channel stable|beta|dev, --bundle FILE, --source DIR|REF
+                        what to install
+  --migrate DATABASE    bring over an older server's accounts
+  --fresh               leave an older server alone
+  --no-start, --no-firewall, --no-https, --no-backups, --no-auto-update
+                        leave that out
+  --legacy-fsd, --no-legacy-fsd
+                        port 6809, classic clients: OFFICIALLY UNSUPPORTED
+@migrate-legacy
+migrate-legacy [DATABASE]
+Bring over the accounts of an older openfsd: from its openfsd.db, an export
+or a postgres:// address. Without one: the older server on this machine.
+@legacy-rollback
+legacy-rollback [--yes]
+Stop this server and start the older one it replaced again.
+@uninstall
+uninstall [--purge] [--yes]
+Remove openfsd from this machine. The database and the settings stay. With
+--purge they go too: users, backups and the server's key are gone for good.
+Asks first; --yes does not.
+@completion
+completion bash
+Complete commands and settings with the tab key. Installed with openfsd;
+elsewhere:  source <(openfsdctl completion bash)
+@console
+console
+The menus: the same as openfsdctl without a command.
+CLIHELP
+}
+# The options of COMMAND, and the words after it (of fleet), as its help has them. Tab completion lives on this.
+cli_options() { cli_section "$1" | awk 'NR==1 || /^ +/ && !/openfsdctl/' | grep -oE -- '(^|[^[:alnum:]-])--?[a-z][a-z-]*' | sed 's/^[^-]//' | sort -u; }
+cli_words() { cli_section "$1" | sed -n 's/^  \([a-z][a-z-]*\).*/\1/p'; }
+cli_section() { cli_help_text | awk -v c="@$1" '/^@/{on=$0==c; next} on'; }
+cli_help() { # COMMAND: its section of cli_help_text, the first line as usage
+    cli_help_text | awk -v c="@$1" '$0==c{on=1; n=0; next} /^@/{on=0} on{n++; if(n==1) print "Usage: openfsdctl " $0 "\n"; else print; f=1} END{exit !f}'
+}
+cli_commands() { cli_help_text | sed -n 's/^@//p'; }
+
+# The nearest of the words on stdin to WORD, when one is near enough.
+nearest() {
+    awk -v w="$1" 'function min(a,b){return a<b?a:b}
+    function dist(a,b,  i,j,c,d,la,lb){la=length(a);lb=length(b);for(i=0;i<=la;i++)d[i,0]=i;for(j=0;j<=lb;j++)d[0,j]=j
+        for(i=1;i<=la;i++)for(j=1;j<=lb;j++){c=substr(a,i,1)!=substr(b,j,1);d[i,j]=min(min(d[i-1,j]+1,d[i,j-1]+1),d[i-1,j-1]+c)
+            if(i>1&&j>1&&substr(a,i,1)==substr(b,j-1,1)&&substr(a,i-1,1)==substr(b,j,1))d[i,j]=min(d[i,j],d[i-2,j-2]+1)}
+        return d[la,lb]}
+    {x=dist(w,$0); if(index($0,w)==1)x=min(x,1); if(best==""||x<bx){best=$0;bx=x}} END{if(best!=""&&bx<=(length(w)+1)/3)print best; else exit 1}'
+}
+bad_use() { # MESSAGE: wrong arguments; says how it is meant. Status 2
+    printf '%serror:%s %s\n' "${C_ERR:-}" "${C_0:-}" "$1" >&2
+    if [ -n "${CLI_CMD:-}" ]; then
+        printf 'Usage: openfsdctl %s\n' "$(cli_help_text | awk -v c="@$CLI_CMD" 'p{print;exit} $0==c{p=1}')" >&2
+        printf "More: openfsdctl help %s\n" "$CLI_CMD" >&2
+    else
+        echo "All commands: openfsdctl help" >&2
+    fi
+    exit 2
+}
+# need_val "$@": the option $1 has a value after it
+need_val() { [ $# -ge 2 ] && [ -n "$2" ] && case $2 in --*) false ;; esac || bad_use "$1 needs a value"; }
+no_args() { [ $# = 0 ] || [ -n "${OPENFSD_CTL_CALLER:-}" ] || bad_use "unknown argument: $1"; }
+
+# ask_first QUESTION: before something that cannot be undone. --yes, a manager and the console have asked already.
+ask_first() { # QUESTION [if-asked]: with if-asked, no terminal to ask on is a yes (updates by a script)
+    local a
+    [ "${ASSUME_YES:-0}" = 1 ] || [ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "${UI_ACTIVE:-0}" = 1 ] && return 0
+    [ -t 0 ] && [ -t 2 ] || { [ "${2:-}" = if-asked ] && return 0; die "nothing was changed: without a terminal to ask on, this needs --yes"; }
+    printf '%s [y/N] ' "$1" >&2
+    read -r a
+    case $a in y* | Y*) return 0 ;; esac
+    echo "Nothing was changed." >&2
+    exit 1
+}
+# Everything that reads /etc/openfsd or changes something runs as root as a whole: one password, no half answers.
+cli_elevate() { # ARG...
+    [ "$(id -u)" = 0 ] && return 0
+    [ "$OS" = Linux ] && installed || return 0 # another machine that only manages servers needs no root
+    local me
+    me=$(self_script) || return 0
+    have sudo || die "run this as root (sudo is not installed)"
+    [ -t 2 ] || sudo -n true 2>/dev/null || die "this needs root: sudo openfsdctl $*"
+    exec sudo -- "$me" "$@"
+}
+
+# setting NAME -> its full name in REPLY; also short and in small letters (demo_pilots)
+setting() {
+    local k=${1^^}
+    k=OPENFSD_${k#OPENFSD_}
+    REPLY=$k
+    [ -n "$(cat_field "$k" 1)" ] && return 0
+    [ -n "${OPENFSD_CTL_CALLER:-}" ] && { case $k in *[!A-Z0-9_]*) ;; *) return 0 ;; esac; } # a newer manager may know more
+    local n
+    n=${k#OPENFSD_}
+    n=$(catalog | cut -d'|' -f1 | sed 's/^OPENFSD_//' | tr A-Z a-z | nearest "${n,,}") && n=" Did you mean $n?" || n=''
+    die "there is no setting $1.$n All of them: openfsdctl settings"
+}
+cmd_settings() {
+    local w='' changed=0 json=0 g k grp t label help def cur n=0 last=''
+    while [ $# -gt 0 ]; do
+        case $1 in --changed) changed=1 ;; --json) json=1 ;; -*) bad_use "unknown option: $1" ;; *) [ -z "$w" ] || bad_use "one word, please"; w=${1,,} w=${w#openfsd_} ;; esac
+        shift
+    done
+    if [ $json = 1 ]; then
+        while IFS='|' read -r k grp t label help def; do
+            if cur=$(env_get "$k"); then g=1; else g=0; fi
+            printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$k" "$g" "$(show_value "$k" "$cur")" "$def" "$t" "$label" "$help"
+        done < <(catalog) | jq -Rn '[inputs | split("\u001f") | {name:.[0], set:(.[1]=="1"), value:(if .[1]=="1" then .[2] else null end), default:.[3], type:.[4], label:.[5], help:.[6]}]'
+        return
+    fi
+    for g in Network Limits Performance Health Backups Storage Cluster -; do
+        while IFS='|' read -r k grp t label help def; do
+            [ "$grp" = "$g" ] || continue
+            [ -z "$w" ] || case ${k,,}${label,,} in *"$w"*) ;; *) continue ;; esac
+            if cur=$(env_get "$k"); then cur=$(show_value "$k" "$cur"); else [ $changed = 1 ] && continue; cur=; fi
+            [ "$g" = "$last" ] || { [ $n = 0 ] || echo; printf '%s%s%s\n' "$C_B" "$([ "$g" = - ] && echo "Set by openfsdctl itself (roles, clusters)" || echo "$g")" "$C_0"; last=$g; }
+            k=${k#OPENFSD_} n=$((n + 1))
+            printf '  %-24s %s%-22s%s %s\n' "${k,,}" "$([ -n "$cur" ] || printf %s "$C_D")" "${cur:-${def:-not set}}" "$C_0" "$label"
+            if [ -n "$w" ]; then local -a L; wrap_into L 72 "$help"; printf '      %s\n' "${L[@]}"; fi
+        done < <(catalog)
+    done
+    if [ $n = 0 ]; then
+        [ -n "$w" ] && die "no setting about \"$w\". All of them: openfsdctl settings"
+        echo "Every setting is at its default."
+        return 0
+    fi
+    [ -n "$w" ] || [ ! -t 1 ] || printf '\nExplained: openfsdctl settings WORD    Change: openfsdctl set NAME=VALUE\n'
+}
+
+out_width() { # OUT_W: the columns of the terminal the output goes to; 0: a file or a pipe. Not for $(...), which is one
+    OUT_W=0
+    [ -t 1 ] || return 0
+    local s
+    s=$(stty size 2>/dev/null </dev/tty)
+    s=${s#* }
+    [[ $s =~ ^[0-9]+$ ]] && [ "$s" -ge 40 ] && OUT_W=$s
+    return 0
+}
+st_row() { # LABEL TEXT [COLOUR]: on a terminal, long text goes on below itself
+    local l=$1 t
+    [ -n "${OUT_W:-}" ] || out_width
+    if [ "$OUT_W" = 0 ]; then printf '  %-10s %s\n' "$1" "$2"; return; fi
+    wrap_ $((OUT_W - 14)) "$2"
+    for t in "${WRAP[@]}"; do printf '  %-10s %s\n' "$l" "${3:-}$t$C_0"; l=''; done
+}
+cmd_status() { # [--json]
+    local -A F=()
+    local k v b word
+    if [ "${1:-}" = --json ]; then
+        cmd_facts | jq -Rn '[inputs | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries
+            | with_entries(if .key == "healthy" or .key == "installed" or .key == "systemd" or .key == "witness" then .value = (.value == "1")
+                elif .value == "" then .value = null
+                elif (.key | test("_(mb|ms|serial|proto|level)$|^(sessions|fsd_clients|compat)$")) then .value = ((.value | tonumber?) // .value) else . end)'
+        return
+    fi
+    no_args "$@"
+    while IFS='=' read -r k v; do F[$k]=$v; done < <(cmd_facts 2>/dev/null)
+    if [ "${F[installed]}" != 1 ]; then
+        echo "openfsd is not installed on this machine. To install it: sudo openfsdctl install"
+        return 3
+    fi
+    case ${F[state_kind]} in ok) k=$C_OK ;; warn) k=$C_WARN ;; *) k=$C_ERR ;; esac
+    word="$k$G_DOT ${F[state]}$C_0"
+    [ -n "${F[since_epoch]}" ] && word+=" since $(when "${F[since_epoch]}")"
+    printf '%sopenfsd%s on %s: %s\n\n' "$C_B" "$C_0" "${F[node_name]:-${F[hostname]}}" "$word"
+    [ -z "${F[problem]}" ] || st_row Problem "${F[problem]}"
+    if [ "${F[healthy]}" = 1 ]; then
+        st_row Online "${F[fsd_clients]:-0} clients"
+    else
+        [ "${F[active]}" = active ] || st_row "Start it" "sudo openfsdctl start"
+        st_row "Find out" "sudo openfsdctl logs -n 30"
+    fi
+    [ "${F[role]}" = all ] || st_row Role "${F[role]}${F[edge_id]:+ (edge ${F[edge_id]})}"
+    [ -z "${F[cluster_id]}" ] || st_row Cluster "${F[cluster_id]}, member ${F[cluster_node]}, $([ "${F[cluster_writable]:-}" = true ] && echo "in order" || echo "cannot write: too few members answer")"
+    for k in $(fsd_public_ports); do st_row "Port $k" "open to classic clients: officially unsupported, unencrypted"; done
+    v="${F[version]}"
+    if [ -n "${F[update_available]}" ]; then v+=", ${C_WARN}${F[update_available]} is out${C_0}: sudo openfsdctl update"
+    elif [ "${F[update_kind]}" = newest ]; then
+        v+=", the newest release"
+        k=$(epoch "${F[last_check]}") && [ $(($(now) - k)) -gt 172800 ] && v+=" when it last looked, $(when "$k")"
+    fi
+    st_row Version "$v"
+    st_row Updates "$([ "${F[auto_update]}" = on ] && echo "automatic (${F[channel]})" || echo "by hand; automatic: sudo openfsdctl auto-update on")"
+    case ${F[update_kind]}:${F[update_status]} in new:* | newest:* | updated:* | undone:* | :*) ;; *) st_row "" "${F[update_status]}" ;; esac
+    [ -z "${F[update_undone]}" ] || st_row Undone "${F[update_undone]}" "$C_WARN"
+    b=$(cmd_backups | head -n1)
+    if [ -n "$b" ]; then st_row Backup "newest from ${b%%$'\t'*}"; else st_row Backup "${C_WARN}none yet${C_0}: sudo openfsdctl backup"; fi
+    [ "${F[disk_free_mb]:-9999}" -ge 1024 ] || st_row Disk "${C_WARN}${F[disk_free_mb]} MB left${C_0}"
+    [ "${F[clock_synced]}" != no ] || st_row Clock "${C_WARN}not synchronized${C_0}: sudo timedatectl set-ntp true"
+    [ "${F[healthy]}" = 1 ] || return 3
+    # last and on a line of its own: it is long, and people copy it
+    [ -z "${F[join_link]}" ] || printf '\n  Join link, for your users:\n%s\n' "${F[join_link]}"
+}
+
+cmd_completion() {
+    local c
+    [ "$#:${1:-}" = 1:bash ] || bad_use "which shell? bash"
+    printf '# tab completion for openfsdctl, written by: openfsdctl completion bash\n_openfsdctl() {\n'
+    printf '    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]} keys="%s" words=""\n' "$(catalog | cut -d'|' -f1 | sed 's/^OPENFSD_//' | tr 'A-Z\n' 'a-z ')"
+    echo '    COMPREPLY=()'
+    printf '    if [ "$COMP_CWORD" = 1 ]; then COMPREPLY=($(compgen -W "%s" -- "$cur")); return; fi\n' "$(cli_commands | tr '\n' ' ')help"
+    echo '    case ${COMP_WORDS[1]} in'
+    while read -r c; do printf '    %s) words="%s" ;;\n' "$c" "$(cli_options "$c" | tr '\n' ' ')"; done < <(cli_commands)
+    printf '    help) words="%s" ;;\n    esac\n' "$(cli_commands | tr '\n' ' ')"
+    printf '    if [ "${COMP_WORDS[1]}:$COMP_CWORD" = fleet:2 ]; then words="%s"; fi\n' "$(cli_words fleet | tr '\n' ' ')"
+    cat <<'COMP'
+    case ${COMP_WORDS[1]}:$prev in
+    *:--channel) words="stable beta dev" ;;
+    fleet:--role) words="edge relay voter witness spare" ;;
+    *:--bundle | *:--source | *:--migrate) COMPREPLY=($(compgen -f -- "$cur")); return ;;
+    auto-update:auto-update) words="on off $words" ;;
+    completion:*) words="bash" ;;
+    esac
+    case ${COMP_WORDS[1]}:$cur in
+    *:-*) ;;
+    get:* | unset:* | settings:*) words=$keys ;;
+    set:*) COMPREPLY=($(compgen -W "$keys" -S = -- "$cur")); compopt -o nospace; return ;;
+    restore:* | backup:* | bundle:* | migrate-legacy:*) COMPREPLY=($(compgen -f -- "$cur")); return ;;
+    esac
+    COMPREPLY=($(compgen -W "$words" -- "$cur"))
+}
+complete -F _openfsdctl openfsdctl
+COMP
+}
+completion_install() { # where bash looks for it when somebody presses tab, if this machine has bash-completion
+    local t
+    [ -d "$(dirname "$COMPLETION")" ] || return 0
+    t=$(mktemp) || return 0
+    # by the file just installed: this one may be older
+    OPENFSDCTL_SOURCE_ONLY='' "$CTL" completion bash >"$t" 2>/dev/null && [ -s "$t" ] && as_root install -m 0644 "$t" "$COMPLETION" 2>/dev/null
+    rm -f "$t"
 }
 
 usage() {
-    cat <<USAGE
-openfsdctl: install and manage openfsd servers (docs/install.md)
+    cat <<'USAGE'
+Usage: sudo openfsdctl [COMMAND]       without a command: the console (menus)
 
-  openfsdctl                     the console (or the installer on a new machine)
-  openfsdctl install [--yes] [--name N] [--host H] [--domain D] [--server-name S]
-                     [--legacy-fsd | --no-legacy-fsd] [--demo N] [--channel C]
-                     [--version V | --bundle F | --source DIR|REF] [--migrate DATABASE | --fresh]
-                     [--no-start] [--no-firewall] [--no-auto-update]
-                     (--legacy-fsd opens port 6809 to classic clients: OFFICIALLY UNSUPPORTED, unencrypted;
-                     docs/v2-server.md. A move from an older server keeps it open until you close it.)
-  openfsdctl setup               run the setup questions again
-  openfsdctl status | facts | health | version | link | key
-  openfsdctl get KEY | set [--no-restart] KEY=VALUE... | unset KEY...
-  openfsdctl start | stop | restart | logs [-f] [-n N]
-  openfsdctl backup [FILE] | backups | restore FILE
-  openfsdctl update [--version V | --bundle F] | rollback | auto-update
-  openfsdctl auto-update-config [on|off] [--channel stable|beta|dev] [--window HH-HH] [--soak H] [--stagger MIN]
-  openfsdctl migrate-legacy [DATABASE]   bring over an older server's accounts (its openfsd.db, an
-                     export or a postgres:// address; without one, the older server on this machine)
-  openfsdctl legacy-rollback     stop this server and start the older one it replaced again
-  openfsdctl firewall | bundle [FILE] | uninstall [--purge]
-  openfsdctl cluster ARGS        openfsd cluster ARGS with this node's settings
-  openfsdctl fleet list | status | sync | push
-  openfsdctl fleet add SSH --name N --role edge|relay|voter|witness|spare --host H [--region R] [--cluster-addr IP:PORT]
-  openfsdctl fleet make-group --id ID --addr IP:PORT SSH2 NAME2 IP2:PORT HOST2 SSH3 NAME3 IP3:PORT HOST3 [voter|witness]
-  openfsdctl fleet remove NAME | update [VERSION] | restart | set KEY=VALUE
+  status                 is it running, who is online, the join link
+  logs [-f]              what the server wrote; -f keeps following
+  link                   the join link for your users
 
-SSH targets are user@host[:port]; keys only (BatchMode), root or passwordless sudo.
+  start  stop  restart
+  settings [WORD]        all settings and what they do, or those about WORD
+  set NAME=VALUE ...     change settings            (get NAME, unset NAME)
+  setup                  the questions of the installation again
+
+  backup [FILE]          copy the database          (backups: list them)
+  restore FILE           go back to a backup
+  update                 install the newest release (update --check: only look)
+  rollback               go back to the version before
+  auto-update [on|off]   automatic updates
+
+  fleet                  several servers as one network
+  firewall  key  bundle  cluster  health  version  completion
+  install  uninstall  migrate-legacy  legacy-rollback
+
+openfsdctl help COMMAND explains one.  Guide: github.com/renorris/openfsd
 USAGE
 }
 
@@ -4503,7 +5494,7 @@ cmd_setup() { # the interactive setup on an installed node
     run_dir
     if ! root_fn legacy_settle >"$RUN/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
     if ! wizard welcome; then ui_stop; echo "Nothing was changed."; return 1; fi
-    RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
+    log_start
     if setup_apply; then
         ui_stop
         setup_summary_text
@@ -4799,7 +5790,7 @@ scr_config() {
         g=${REPLY_KEY#g:}
         while :; do
             menu_reset
-            while IFS='|' read -r k grp t label help; do
+            while IFS='|' read -r k grp t label help def; do
                 [ "$grp" = "$g" ] || continue
                 if cur=$(env_get "$k" 2>/dev/null); then :; else cur="${C_D}default${C_0}"; fi
                 [ "$t" = secret ] && [ -n "$cur" ] && [ "$cur" != "${C_D}default${C_0}" ] && cur="••••••"
@@ -4919,7 +5910,7 @@ scr_network() {
             k=$REPLY_KEY
             CFG_KEY=$k
             ui_input "$(cat_field "$k" 4)" "$(cat_field "$k" 5) Empty: the default." "" "" v_cfg || continue
-            fleet_set_all "$k" "$REPLY" && ui_msg "Done" "$k is set on every server." ok
+            fleet_set_all "$k=$REPLY" && ui_msg "Done" "$k is set on every server." ok
             ;;
         sync) busy "Syncing…"; fleet_sync; fleet_push; ui_msg "Server list" "Every reachable server has serial $(fleet_serial)." ok ;;
         esac
@@ -5085,7 +6076,7 @@ scr_updates() {
         channel) menu_reset; menu_add stable stable; menu_add beta beta; menu_add dev dev; ui_menu "Channel" "" "$(conf_or CHANNEL stable)" && as_root_kv set "$CONF" CHANNEL "$REPLY_KEY" ;;
         window) ui_input "Update window" "HH-HH in local time, or any." "$(conf_or WINDOW any)" && as_root_kv set "$CONF" WINDOW "$REPLY" ;;
         soak) ui_input "Wait after a release (hours)" "" "$(conf_or SOAK_HOURS 24)" && as_root_kv set "$CONF" SOAK_HOURS "$REPLY" ;;
-        rollback) ui_confirm "Roll back?" "To $(cat "$SHARE/openfsd.prev.version" 2>/dev/null)." no "Roll back" "Cancel" && scr_apply "Roll back" rollback_binary ;;
+        rollback) ui_confirm "Roll back?" "To $(cat "$SHARE/openfsd.prev.version" 2>/dev/null)." no "Roll back" "Cancel" && scr_apply "Roll back" rollback_try ;;
         esac
     done
 }
@@ -5135,7 +6126,7 @@ scr_share() {
 
 console() {
     ui_start || die "the console needs a terminal (try: openfsdctl help)"
-    RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
+    log_start
     run_dir
     while :; do
         hdr_refresh
@@ -5277,6 +6268,7 @@ cmd_install() {
     I_BUNDLE='' I_SOURCE='' I_VERSION='' I_NAME='' I_ALLOW_SOURCE=0 I_CHANNEL=''
     W_FIREWALL=1 W_AUTOUPD=1
     while [ $# -gt 0 ]; do
+        case $1 in --bundle | --source | --version | --channel | --name | --host | --domain | --server-name | --location | --demo | --migrate) need_val "$@" ;; esac
         case $1 in
         --yes | -y) ASSUME_YES=1 ;;
         --bundle) I_BUNDLE=$2; shift ;;
@@ -5434,7 +6426,7 @@ cmd_migrate_legacy() {
     need_root
     installed || die "install the new server first: openfsdctl install (it finds the older one by itself)"
     run_dir
-    RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
+    log_start
     root_fn legacy_settle || die "see above; nothing new was started"
     legacy_scan
     if [ -n "${1:-}" ]; then
@@ -5499,77 +6491,176 @@ cmd_legacy_rollback() {
     log "the new server is stopped; its accounts and settings stay in $DATA. To move again: sudo openfsdctl install"
 }
 
-cmd_auto_update_config() {
+cmd_auto_update_config() { # what automatic updates do; with arguments, changes it (all of them are looked at first)
+    local why k v
+    local -a sets=()
     while [ $# -gt 0 ]; do
         case $1 in
-        on | off) as_root_kv set "$CONF" AUTO_UPDATE "$1" ;;
-        --channel)
-            ch_valid "${2:-}" || die "--channel takes stable, beta or dev"
-            as_root_kv set "$CONF" CHANNEL "$2"
-            shift
-            ;;
-        --window) as_root_kv set "$CONF" WINDOW "$2"; shift ;;
-        --soak) as_root_kv set "$CONF" SOAK_HOURS "$2"; shift ;;
-        --stagger) as_root_kv set "$CONF" STAGGER_MIN "$2"; shift ;;
+        on | off) sets+=("AUTO_UPDATE=$1") ;;
+        --channel) need_val "$@"; why=$(v_channel "$2") || bad_use "--channel takes $why"; sets+=("CHANNEL=$2"); shift ;;
+        --window) need_val "$@"; why=$(v_window "$2") || bad_use "--window takes $why"; sets+=("WINDOW=$2"); shift ;;
+        --soak) need_val "$@"; why=$(v_soak "$2") || bad_use "--soak takes $why"; sets+=("SOAK_HOURS=$2"); shift ;;
+        --stagger) need_val "$@"; why=$(v_stagger "$2") || bad_use "--stagger takes $why"; sets+=("STAGGER_MIN=$2"); shift ;;
+        *) bad_use "unknown argument: $1" ;;
         esac
         shift
     done
+    for v in "${sets[@]}"; do upd_conf "${v%%=*}" "${v#*=}" || return 1; done
     cmd_auto_update_units
-    printf 'auto_update=%s channel=%s window=%s soak_hours=%s stagger_min=%s\n' "$(conf_or AUTO_UPDATE on)" \
-        "$(conf_or CHANNEL stable)" "$(conf_or WINDOW any)" "$(conf_or SOAK_HOURS 24)" "$(conf_or STAGGER_MIN 30)"
+    update_settings
+    if [ ! -t 1 ]; then # one line for scripts
+        printf 'auto_update=%s channel=%s window=%s soak_hours=%s stagger_min=%s\n' "$(conf_or AUTO_UPDATE on)" "$U_CHANNEL" "$U_WINDOW" "$U_SOAK" "$U_STAGGER"
+        return
+    fi
+    if [ "$(conf_or AUTO_UPDATE on)" = on ]; then
+        printf '%sAutomatic updates are on.%s\n\n' "$C_B" "$C_0"
+    else
+        printf '%sAutomatic updates are off.%s\nThis server only looks for releases, every hour.\nTo turn them on: sudo openfsdctl auto-update on\n\n' "$C_B" "$C_0"
+    fi
+    case $U_CHANNEL in stable) v="releases only" ;; beta) v="release candidates too" ;; *) v="every development build too" ;; esac
+    st_row Channel "$U_CHANNEL: $v"
+    st_row When "$([ "$U_WINDOW" = any ] && echo "at any time" || echo "between these hours: $U_WINDOW, this machine's time")"
+    st_row Waits "$U_SOAK h after a release is published$([ "$(fleet_count)" -gt 1 ] && echo ", and $U_STAGGER min between the servers of the network")"
+    v=$(epoch "$(conf_or LAST_CHECK "")") && st_row "Last look" "$(when "$v")"
+    v=$(conf_or UPDATE_STATUS "")
+    k=$(upd_undone)
+    [ -z "$v" ] || [ "$v" = "$k" ] || st_row Result "$v"
+    [ -z "$k" ] || st_row Undone "$k" "$C_WARN"
+    [ -z "$U_NOTE" ] || st_row Note "${U_NOTE#. }"
+    printf '\nTo change it: openfsdctl help auto-update\n'
 }
 
+fleet_known() { # NAME: a server of the network, or the end
+    [ -n "$1" ] || bad_use "which server? openfsdctl fleet list shows them"
+    [ -z "$(fleet_field "$1" 1)" ] || return 0
+    [ "$(fleet_count)" -gt 0 ] || die "no servers were added to this one yet"
+    die "there is no server $1 in the network. There are: $(fleet_nodes | cut -f1 | paste -sd, - | sed 's/,/, /g')"
+}
+fleet_table() { # list|status
+    local n
+    if [ "$(fleet_count)" = 0 ]; then echo "This server works alone: no others were added yet. To add one: openfsdctl help fleet"; return; fi
+    if [ "$1" = list ]; then
+        fleet_nodes | awk -F'\t' 'BEGIN{printf "%-16s %-26s %-8s %-24s %-6s %s\n","NAME","SSH","ROLE","HOST","EDGE","MEMBER"} {printf "%-16s %-26s %-8s %-24s %-6s %s\n",$1,$2,$3,$4,$5,$7}'
+        return
+    fi
+    fleet_refresh
+    printf '%-16s %-8s %-24s %-8s %s\n' NAME ROLE VERSION CLIENTS HEALTH
+    for n in $(fleet_nodes | cut -f1); do
+        printf '%-16s %-8s %-24s %-8s %s\n' "$n" "$(fleet_field "$n" 3)" "$(fleet_fact "$n" version)" "$(fleet_fact "$n" fsd_clients)" \
+            "$([ "$(fleet_fact "$n" unreachable)" = 1 ] && echo unreachable || { [ "$(fleet_fact "$n" healthy)" = 1 ] && echo healthy || fleet_fact "$n" health; })"
+    done
+}
+cmd_fleet_add() { # USER@HOST --name N --role R --host ADDRESS [--region G] [--cluster-addr IP:PORT]
+    local t='' name='' role=edge host='' region='' caddr='' why
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --name) need_val "$@"; name=$2; shift ;;
+        --role) need_val "$@"; role=$2; shift ;;
+        --host) need_val "$@"; host=$2; shift ;;
+        --region) need_val "$@"; region=$2; shift ;;
+        --cluster-addr) need_val "$@"; caddr=$2; shift ;;
+        -*) bad_use "unknown option: $1" ;;
+        *) [ -z "$t" ] || bad_use "unknown argument: $1"; t=$1 ;;
+        esac
+        shift
+    done
+    [ -n "$t" ] || bad_use "which server? USER@HOST, as you would give it to ssh"
+    case $role in
+    edge | relay) ;;
+    voter | witness | spare) is_listen "$caddr" || bad_use "a $role needs --cluster-addr IP:PORT, where the other members reach it" ;;
+    *) bad_use "--role takes edge, relay, voter, witness or spare" ;;
+    esac
+    [ -z "$host" ] || why=$(validate OPENFSD_V2_PUBLIC_HOST "$host") || bad_use "--host takes $why"
+    [ -z "$name" ] || [ -z "$(fleet_field "$name" 1)" ] || die "there is a server $name in the network already"
+    fleet_ensure_self "root@$(primary_ip)"
+    name=${name:-$(ssh_to "$t" "hostname -s")}
+    [ -n "$name" ] || die "no answer from $t over SSH. Try it by hand: ssh $t"
+    host=${host:-${t#*@}}
+    fleet_add "$t" "$name" "$role" "$host" "$region" "$caddr"
+}
+cmd_fleet_group() { # --id ID --addr IP:PORT SSH2 NAME2 IP2:PORT HOST2 SSH3 NAME3 IP3:PORT HOST3 [voter|witness]
+    local id='' addr='' a
+    while [ $# -gt 0 ]; do
+        case $1 in
+        --id) need_val "$@"; id=$2; shift 2 ;;
+        --addr) need_val "$@"; addr=$2; shift 2 ;;
+        -*) bad_use "unknown option: $1" ;;
+        *) break ;;
+        esac
+    done
+    [ -n "$id" ] || bad_use "make-group needs --id ID"
+    if [ $# -lt 8 ] || [ $# -gt 9 ]; then bad_use "make-group takes SSH NAME IP:PORT HOST for the second server, and the same for the third"; fi
+    for a in "$addr" "$3" "$7"; do is_listen "$a" || bad_use "make-group: \"$a\" is not an address and port such as 10.0.0.5:$CLUSTER_PORT"; done
+    case ${9:-voter} in voter | witness) ;; *) bad_use "the third server is a voter or a witness, not \"$9\"" ;; esac
+    fleet_ensure_self "root@$(primary_ip)"
+    fleet_make_group "$id" "$addr" "$@"
+}
+cmd_fleet_set() { # NAME=VALUE...
+    local kv why
+    local -a pairs=()
+    [ $# -gt 0 ] || bad_use "nothing to set"
+    for kv in "$@"; do
+        case $kv in -*) bad_use "unknown option: $kv" ;; *=*) ;; *) bad_use "expected NAME=VALUE, got: $kv" ;; esac
+        setting "${kv%%=*}"
+        why=$(validate "$REPLY" "${kv#*=}") || die "$REPLY: expected $why"
+        pairs+=("$REPLY=${kv#*=}")
+    done
+    fleet_set_all "${pairs[@]}"
+}
 cmd_fleet() {
-    local sub=${1:-list}
-    shift || true
+    local sub=${1:-help} a
+    local -a rest=()
+    [ $# = 0 ] || shift
+    case $sub in help) cli_help fleet; return ;; esac
     run_dir
     case $sub in
-    list) fleet_nodes | awk -F'\t' 'BEGIN{printf "%-16s %-26s %-8s %-24s %-6s %s\n","NAME","SSH","ROLE","HOST","EDGE","MEMBER"} {printf "%-16s %-26s %-8s %-24s %-6s %s\n",$1,$2,$3,$4,$5,$7}' ;;
-    status)
-        fleet_refresh
-        local n
-        printf '%-16s %-8s %-24s %-8s %s\n' NAME ROLE VERSION CLIENTS HEALTH
-        for n in $(fleet_nodes | cut -f1); do
-            printf '%-16s %-8s %-24s %-8s %s\n' "$n" "$(fleet_field "$n" 3)" "$(fleet_fact "$n" version)" "$(fleet_fact "$n" fsd_clients)" \
-                "$([ "$(fleet_fact "$n" unreachable)" = 1 ] && echo unreachable || { [ "$(fleet_fact "$n" healthy)" = 1 ] && echo healthy || fleet_fact "$n" health; })"
-        done
+    add) cmd_fleet_add "$@"; return ;;
+    make-group) cmd_fleet_group "$@"; return ;;
+    set) [ "$(fleet_count)" -gt 0 ] || die "no servers were added to this one yet. For this server alone: openfsdctl set"; cmd_fleet_set "$@"; return ;;
+    init) fleet_ensure_self "${1:-root@$(primary_ip)}"; return ;;
+    esac
+    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; -*) bad_use "unknown option: $a" ;; *) rest+=("$a") ;; esac; done
+    set -- "${rest[@]}"
+    case $sub in
+    list | status) no_args "$@"; fleet_table "$sub"; return ;;
+    remove) [ $# -le 1 ] || bad_use "one server at a time" ;;
+    update) [ $# -le 1 ] || bad_use "update takes one VERSION" ;;
+    sync | push | restart) no_args "$@" ;;
+    *)
+        a=$(cli_words fleet | nearest "$sub") && a=" Did you mean: openfsdctl fleet $a"
+        bad_use "there is no command fleet $sub.$a"
         ;;
+    esac
+    [ $sub = remove ] || [ "$(fleet_count)" -gt 0 ] || die "no servers were added to this one yet. For this server alone: openfsdctl $sub"
+    case $sub in
     sync) fleet_sync && fleet_push ;;
     push) fleet_push ;;
-    init) fleet_ensure_self "${1:-root@$(primary_ip)}" ;;
-    add)
-        local t=$1 name='' role=edge host='' region='' caddr=''
-        shift
-        while [ $# -gt 0 ]; do
-            case $1 in --name) name=$2 ;; --role) role=$2 ;; --host) host=$2 ;; --region) region=$2 ;; --cluster-addr) caddr=$2 ;; esac
-            shift 2
-        done
-        [ -n "$t" ] || die "fleet add SSH --name N --role R --host H"
-        fleet_ensure_self "root@$(primary_ip)"
-        name=${name:-$(ssh_to "$t" "hostname -s")}
-        host=${host:-${t#*@}}
-        fleet_add "$t" "$name" "$role" "$host" "$region" "$caddr"
-        ;;
-    make-group)
-        local id='' addr=''
-        while [ $# -gt 0 ]; do
-            case $1 in --id) id=$2; shift 2 ;; --addr) addr=$2; shift 2 ;; *) break ;; esac
-        done
-        [ -n "$id" ] && [ -n "$addr" ] && [ $# -ge 8 ] || die "fleet make-group --id ID --addr IP:PORT SSH2 NAME2 IP2:PORT HOST2 SSH3 NAME3 IP3:PORT HOST3 [voter|witness]"
-        fleet_ensure_self "root@$(primary_ip)"
-        fleet_make_group "$id" "$addr" "$@"
-        ;;
-    remove) fleet_remove_node "$1" ;;
-    update) fleet_update "${1:-$(fleet_version)}" ;;
     restart) fleet_restart ;;
-    set) fleet_set_all "${1%%=*}" "${1#*=}" ;;
-    *) usage; return 2 ;;
+    remove)
+        fleet_known "${1:-}"
+        ask_first "Take $1 out of the network and stop openfsd on it? Its files stay there." if-asked
+        fleet_remove_node "$1"
+        ;;
+    update)
+        a=${1:-$(fleet_version)}
+        case $a in [0-9]*) a=v$a ;; esac
+        ask_first "Bring every server of the network to openfsd $a, one at a time?" if-asked
+        fleet_update "$a"
+        ;;
     esac
+}
+
+# Commands about the server on this machine need one here; the rest say themselves what they can do without. A managing
+# openfsdctl reads what it always read.
+cli_installed() { # COMMAND
+    case $1 in status | fleet | completion | install | migrate-legacy | legacy-rollback | uninstall) return 0 ;; esac
+    installed || [ -n "${OPENFSD_CTL_CALLER:-}" ]
 }
 
 main() {
     ctl_consts
     sys_detect
+    ui_locale
     ui_glyphs
     ui_colors
     [ -t 2 ] || { C_0='' C_B='' C_D='' C_ACC='' C_ACC2='' C_OK='' C_WARN='' C_ERR='' C_SEL=''; }
@@ -5577,12 +6668,34 @@ main() {
     W_MOVER=$$
     unset RUN # ours, whatever the environment says: it is deleted at the end
     # a move from an older server that is cut short (Ctrl-C, a lost connection) brings that server back
-    trap 'ui_stop; legacy_undo; run_clean' EXIT
+    trap 'ui_stop; log_clean; legacy_undo; run_clean' EXIT
     trap 'ui_stop; exit 130' INT TERM HUP
-    local cmd=${1:-}
+    local cmd=${1:-} a
+    CLI_CMD=''
+    case $cmd in
+    help | -h | --help)
+        [ -z "${2:-}" ] && { usage; return; }
+        cli_help "$2" && return
+        a=$(cli_commands | nearest "$2") && die "there is no command $2. Did you mean: openfsdctl help $a"
+        die "there is no command $2. All of them: openfsdctl help"
+        ;;
+    --version | -V) printf 'openfsdctl %s\nopenfsd %s\n' "$CTL_VERSION" "$(installed && bin_version || echo "(not installed)")"; return ;;
+    esac
+    if [ -n "$cmd" ] && grep -qxF -- "$cmd" < <(cli_commands); then
+        CLI_CMD=$cmd
+        if [ "$cmd" != cluster ]; then for a in "${@:2}"; do case $a in -h | --help) cli_help "$cmd"; return ;; esac; done; fi
+        cli_installed "$cmd" || die "openfsd is not installed on this machine. To install it: sudo openfsdctl install"
+    fi
+    case $cmd in version | completion | install | migrate-legacy | legacy-rollback | uninstall | -*) ;; *) cli_elevate "$@" ;; esac
     [ $# -gt 0 ] && shift
     case $cmd in
-    -y | --yes) ASSUME_YES=1; cmd_install --yes "$@" ;;
+    -y) CLI_CMD=install; cmd_install --yes "$@" ;;
+    --*) # curl ... | sudo bash -s -- OPTIONS: the installer's
+        a=$(self_file)
+        if [ "$a" = "$CTL" ] || ! grep -qxF -- "$cmd" < <(cli_options install); then bad_use "unknown option: $cmd"; fi
+        CLI_CMD=install
+        cmd_install "$cmd" "$@"
+        ;;
     "")
         if installed; then
             need_root
@@ -5597,40 +6710,40 @@ main() {
         fi
         ;;
     install) cmd_install "$@" ;;
-    setup) need_root; ui_open || die "the setup needs a terminal"; cmd_setup ;;
-    console) need_root; ui_open || die "the console needs a terminal"; console ;;
-    status) cmd_status ;;
+    setup) no_args "$@"; need_root; ui_open || die "the setup needs a terminal"; cmd_setup ;;
+    console) no_args "$@"; need_root; ui_open || die "the console needs a terminal"; console ;;
+    status) cmd_status "$@" ;;
+    settings) cmd_settings "$@" ;;
+    completion) cmd_completion "$@" ;;
     facts) cmd_facts ;;
-    health) if health; then echo healthy; else echo "$HEALTH"; return 1; fi ;;
-    version) bin_version ;;
-    link) join_link ;;
-    key) v2_pubkey ;;
+    health) no_args "$@"; if health; then echo healthy; else echo "$HEALTH"; return 1; fi ;;
+    version) no_args "$@"; bin_version ;;
+    link) no_args "$@"; join_link || die "no join link: the server is not running. sudo openfsdctl status says more" ;;
+    key) no_args "$@"; v2_pubkey ;;
     cluster-key) cluster_pubkey ;;
-    get) env_get "$1"; echo ;;
+    get) cmd_get "$@" ;;
     set) cmd_set "$@" ;;
     unset) cmd_unset "$@" ;;
     list-add) cmd_list_edit add "$@" ;;
     list-del) cmd_list_edit del "$@" ;;
-    start)
-        [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl reset-failed openfsd 2>/dev/null # it may have given up
-        svc start && wait_healthy 120
-        ;;
-    stop) svc stop ;;
+    start) cmd_start "$@" ;;
+    stop) cmd_stop "$@" ;;
     stop-disable) as_root systemctl disable --now openfsd ;;
-    restart)
-        if [ "${1:-}" != --force ] && ! cluster_spare_me; then die "not restarting: $CLUSTER_WHY (--force to restart anyway)"; fi
-        cluster_step_down
-        svc restart && wait_healthy 120
-        ;;
+    restart) cmd_restart "$@" ;;
     logs) cmd_logs "$@" ;;
     backup) cmd_backup "$@" ;;
-    backups) cmd_backups ;;
-    restore) [ -n "${1:-}" ] || die "restore FILE"; cmd_restore "$1" ;;
+    backups) no_args "$@"; cmd_backups ;;
+    restore)
+        local -a rest=()
+        for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; -*) bad_use "unknown option: $a" ;; *) rest+=("$a") ;; esac; done
+        [ ${#rest[@]} = 1 ] || bad_use "which backup? 'openfsdctl backups' lists them"
+        cmd_restore "${rest[0]}"
+        ;;
     update) cmd_update "$@" ;;
-    rollback) rollback_binary ;;
-    auto-update) cmd_auto_update ;;
+    rollback) cmd_rollback "$@" ;;
+    auto-update) if [ $# -gt 0 ] || [ -t 1 ]; then CLI_CMD=auto-update; cmd_auto_update_config "$@"; else cmd_auto_update; fi ;;
     auto-update-config) cmd_auto_update_config "$@" ;;
-    firewall) cmd_firewall ;;
+    firewall) cmd_firewall "$@" ;;
     firewall-allow) fw_open "$1" "${2:-}" ;;
     cluster) ocluster "$@" ;;
     cluster-caught-up) if cluster_caught_up; then echo yes; else echo "$CLUSTER_WHY"; return 1; fi ;;
@@ -5640,8 +6753,10 @@ main() {
     fleet-receive) cmd_fleet_receive ;;
     fleet) cmd_fleet "$@" ;;
     uninstall) need_root; cmd_uninstall "$@" ;;
-    help | -h | --help) usage ;;
-    *) usage; return 2 ;;
+    *)
+        a=$(cli_commands | nearest "$cmd") && a=" Did you mean: openfsdctl $a"
+        bad_use "there is no command $cmd.$a"
+        ;;
     esac
 }
 
