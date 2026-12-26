@@ -375,6 +375,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # every tag, for the version the notes count from
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -426,6 +427,11 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           KIND: ${{ needs.version.outputs.kind }}
         run: |
+          # The list of changes counts from the version before this one: for a release the last release, for a candidate the
+          # last candidate too. Left to itself GitHub may take any tag, also one that is no version.
+          if [ "$KIND" = rc ]; then skip='[.-]dev\.[0-9]+$'; else skip='-(rc|dev)\.'; fi
+          prev=$(git -c versionsort.suffix=- tag -l 'v[0-9]*' --merged HEAD --sort=-v:refname |
+            grep -vE -- "$skip" | grep -vxF -- "$TAG" | head -n1 || true)
           # a pre-release's tag is made here, on the commit CI built
           case $KIND in
             dev)
@@ -434,9 +440,9 @@ jobs:
               ;;
             rc)
               gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
-                --title "openfsd $TAG" --notes-file notes.md --generate-notes
+                --title "openfsd $TAG" --notes-file notes.md --generate-notes ${prev:+--notes-start-tag "$prev"}
               ;;
-            *) gh release create "$TAG" dist/* --verify-tag --title "openfsd $TAG" --notes-file notes.md --generate-notes ;;
+            *) gh release create "$TAG" dist/* --verify-tag --title "openfsd $TAG" --notes-file notes.md --generate-notes ${prev:+--notes-start-tag "$prev"} ;;
           esac
       # GitHub's "latest" is no address for this: it is a 404 until there is a release that is no pre-release
       - name: The one-line command in the README answers
