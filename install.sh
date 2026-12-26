@@ -2972,17 +2972,57 @@ db_putback() {
         mv "$2$s" "$1$s" || return 1
     done
 }
+# Without such a record, one database takes the place of another so that at DB there is a whole one at every moment. After a
+# power cut the server starts with the machine, before anything of ours, and would begin an empty one in an empty place.
+#
 # (root) db_replace DB FILE KEPT: a copy of FILE becomes the database; the one that was there is at KEPT
 db_replace() {
-    rm -f "$1.restore"
-    if ! { db_copy "$2" "$1.restore" && chown "$SVC_USER:$SVC_USER" "$1.restore" && chmod 0600 "$1.restore"; }; then
-        rm -f "$1.restore"
+    if ! db_ready "$2" "$1.restore"; then
         log "cannot copy $2 to $1.restore (is the disk full?); the database is as it was"
         return 1
     fi
-    if db_aside "$1" "$3" && mv "$1.restore" "$1"; then return 0; fi
-    db_putback "$1" "$3" "$1.unused.$(date +%Y%m%d-%H%M%S)"
-    log "cannot put $2 in the place of $1; the database is as it was"
+    if db_swap "$1" "$1.restore" "$3"; then return 0; fi
+    rm -f "$1.restore"
+    log "cannot put $2 in the place of $1 (is the disk full?); the database is as it was"
+    return 1
+}
+# (root) db_swap DB NEW KEPT: NEW, a file beside it, becomes the database; the one that was there is at KEPT
+db_swap() {
+    local s how="ln"
+    db_twins "$1"
+    if exists "$3" || exists "$3-wal"; then log "$3 is there already: not touching it"; return 1; fi
+    db_fold "$1" || how="cp" # it is damaged, or there is no room: it keeps its -wal
+    for s in '' -wal; do
+        ! exists "$1$s" || db_second $how "$1$s" "$3$s" || { rm -f "$3" "$3-wal"; return 1; }
+    done
+    db_fold "$2"
+    on_disk "${1%/*}"
+    at db-swap || return 1
+    rm -f "$1-wal" "$1-shm" # KEPT has all of it
+    mv -f "$2" "$1" || { db_twins "$1"; return 1; }
+    [ ! -e "$2-wal" ] || mv -f "$2-wal" "$1-wal" || return 1
+    on_disk "${1%/*}"
+}
+db_second() { # (root) ln|cp FROM TO: a second name, which needs no room, or a copy: this one, or else the other
+    if [ "$1" = ln ] && ln "$2" "$3" 2>/dev/null; then return 0; fi
+    if cp -p "$2" "$3" && cmp -s "$2" "$3"; then on_disk "$3"; return 0; fi
+    rm -f "$3"
+    [ "$1" = cp ] && ln "$2" "$3"
+}
+# (root) db_fold DB: what is only in its -wal, after a crash, goes into the file. The copy has the same pages: the -wal
+# changes nothing in it while it is still there
+db_fold() {
+    if [ -s "$1-wal" ]; then db_ready "$1" "$1.whole" 2>/dev/null && mv -f "$1.whole" "$1" && on_disk "${1%/*}" || return 1; fi
+    rm -f "$1-wal" "$1-shm" "$1.whole"*
+}
+db_twins() { # (root) DB: a swap that was cut short before NEW came leaves the database a second name
+    local f
+    for f in "$1".from-* "$1".before-* "$1".unused.*; do [ ! "$f" -ef "$1" ] || rm -f "$f" "$f-wal"; done
+}
+db_ready() { # (root) FROM TO: a copy that can become the database: in one file, the server's, and on the disk
+    rm -f "$2"
+    if db_copy "$1" "$2" && chown "$SVC_USER:$SVC_USER" "$2" && chmod 0600 "$2"; then on_disk "$2"; return 0; fi
+    rm -f "$2"
     return 1
 }
 db_copy() { # FROM TO: a database kept aside after a crash has its last changes in a -wal beside it
@@ -3695,7 +3735,7 @@ update_undone() { # STATUS OLD NEW: what is known when the way back is through (
     UPDATE_WHY=$(upd_mark WHY)
     UPDATE_WHY=${UPDATE_WHY:-the update was cut short}
     if [ "$1" = 0 ]; then log "openfsd $2 runs again"
-    elif [ "$(bin_version)" = "$2" ]; then log "openfsd $2 does not come up either ($HEALTH). See: sudo openfsdctl status"
+    elif [ "$(bin_version)" = "$2" ]; then log "openfsd $2 is in its place again, but does not run well either ($HEALTH). See: sudo openfsdctl status"
     else log "openfsd $2 could not be put back (see above). See: sudo openfsdctl status"; fi
     [ "$(bin_version)" != "$2" ] || prev_back
     upd_bad "$3" # also when there was no way back
@@ -3716,14 +3756,15 @@ update_settle() {
     held update_settle_now
 }
 update_settle_now() {
-    local old new step why cur ran=1 rc=0
+    local old new step why cur ran=1 rc=0 up=0 # rc: going back did not help. up: 1 when what is there now does not run well
     old=$(upd_mark FROM) new=$(upd_mark TO) step=$(upd_mark STEP) why=$(upd_mark WHY) cur=$(bin_version)
     if [ -z "$old" ] || [ -z "$new" ] || { [ -n "$cur" ] && [ "$cur" != "$old" ] && [ "$cur" != "$new" ]; }; then
         upd_end # another version was installed since
         return 0
     fi
-    if [ "$cur" != "$old" ] && [ -z "$why" ] && srv_stopped; then
-        upd_waits "on $(when "$(now)") openfsd was not running, so nobody knows yet whether $new works here. Start it (sudo openfsdctl start): the next look is within the hour"
+    # (on the way back we stop it too, so there it counts only when somebody did: srv_halt)
+    if { [ "$cur" != "$old" ] || [ -n "$why" ]; } && srv_stopped && { [ -z "$why" ] || [ -n "$(upd_mark STOPPED)" ]; }; then
+        upd_waits "on $(when "$(now)") openfsd was not running, so the update from $old to $new could not be finished. Start it (sudo openfsdctl start): the rest is done within the hour"
         return
     fi
     log "the update from openfsd $old to $new was cut short: finishing it"
@@ -3743,12 +3784,13 @@ update_settle_now() {
             if settle_wait; then update_good "$old" "$new"; return 0; fi
             if sys_stopping; then update_later; return 1; fi
             if health_others; then
-                upd_waits "whether openfsd $new works here is not known yet: this server does not reach its core, or too few members of the core answer"
+                upd_waits "whether openfsd $new works here is not known yet: this server does not reach its core, or too few members of the core answer$([ ! -x "$SHARE/openfsd.prev" ] || echo ". When the others are well and it stays like this, $new can be the reason. To go back to $old: sudo openfsdctl rollback")"
                 return
             fi
             upd_ran "$new"; ran=$?
         fi
-        why=${HEALTH:-it has not run yet}
+        why=$HEALTH
+        [ -n "$why" ] || if [ $ran = 1 ]; then why="it has not run yet"; else why="the update was cut short"; fi
         if [ -z "$cur" ] && { [ $ran = 0 ] || [ ! -x "$SHARE/openfsd.prev" ]; }; then
             upd_waits "the program of openfsd here is damaged. To repair it, run the installer again"
             return
@@ -3759,8 +3801,8 @@ update_settle_now() {
         fi
         upd_step WHY "$why"
         if [ -n "$HEALTH" ]; then log "openfsd $new does not work here ($why): going back to $old"
-        else log "openfsd $new was not put in place completely, and never ran: going back to $old"; fi
-        ROLL_BAD=0 ROLL_DB=$ran rollback_binary || rc=1
+        else log "openfsd $new was not put in place completely, and $([ $ran = 1 ] && echo "never ran" || echo "nothing tells whether it ran"): going back to $old"; fi
+        ROLL_BAD=0 ROLL_DB=$ran rollback_binary || rc=1 up=1
         if [ "$(bin_version)" != "$old" ]; then
             upd_unstep WHY
             upd_waits "openfsd $new does not work here ($why), and $old could not be put back. The reason is in $LOGF"
@@ -3768,21 +3810,29 @@ update_settle_now() {
         fi
     else # it was on its way back
         ROLL_ASIDE=$(upd_mark ASIDE)
+        [ -z "$ROLL_ASIDE" ] || root_fn db_twins "$(db_sqlite_path)" # it was cut short before the copy was in its place
         [ -z "$ROLL_ASIDE" ] || as_root test -e "$ROLL_ASIDE" || ROLL_ASIDE=''
         srv_fresh
-        if ! settle_wait && ! sys_stopping && ! upd_ran "$old"; then
+        settle_wait || up=1
+        # (one that cannot read the database never ran with it, whatever the journal says of the moment the update began)
+        if [ $up = 1 ] && ! sys_stopping && { [[ $HEALTH == *"is newer than this binary"* ]] || ! upd_ran "$old"; }; then
             upd_ran "$new"
-            [ $? = 1 ] && [ -z "$ROLL_ASIDE" ] && pre_update_restore || rc=1
+            if [ $? = 1 ] && [ -z "$ROLL_ASIDE" ] && pre_update_restore; then up=0; else rc=1; fi
         fi
     fi
     if sys_stopping; then update_later; return 1; fi
     if [ $rc != 0 ] && ! health_others; then update_forth "$old" "$new" "$why"; return; fi
-    if [ "$step" = check ]; then update_undone 0 "$old" "$new"; else prev_back; settle_held "$old" "$new"; fi
+    if [ "$step" = check ]; then update_undone $up "$old" "$new"
+    else
+        [ $up = 0 ] || log "openfsd $old has a problem: $HEALTH"
+        prev_back
+        settle_held "$old" "$new"
+    fi
     return 0
 }
 settle_held() { # OLD NEW
     version_note
-    upd_say held "the update from $1 to $2 was cut short before $2 ran. This server is on $1"
+    upd_say held "the update from $1 to $2 was cut short. This server is on $1"
     upd_end
     log "openfsd $2 was not installed. This server stays on $1"
 }
@@ -3922,7 +3972,7 @@ pre_update_restore() {
     case $HEALTH in *"is newer than this binary"*) ;; *) return 1 ;; esac
     aside="$db.from-$(date +%Y%m%d-%H%M%S)"
     log "openfsd $(bin_version) cannot read the database the update migrated: restoring the copy from before it"
-    svc stop
+    svc_pause
     ! update_unfinished || upd_step ASIDE "$aside"
     root_fn db_replace "$db" "$f" "$aside" || { svc start 2>/dev/null; return 1; }
     ROLL_ASIDE=$aside
@@ -3930,12 +3980,16 @@ pre_update_restore() {
     svc start 2>/dev/null
     wait_healthy 120
 }
+svc_pause() { # it is started again in a moment: when that is cut short, nobody wanted it stopped (srv_halt)
+    ! update_unfinished || upd_unstep STOPPED
+    svc stop 2>/dev/null
+}
 live_back() { # the database that pre_update_restore put aside, in its place again: the copy did not help
     local db bad
     [ -n "$ROLL_ASIDE" ] || return 0
     db=$(db_sqlite_path) bad=$db.unused.$(date +%Y%m%d-%H%M%S)
-    svc stop 2>/dev/null
-    if root_fn db_putback "$db" "$ROLL_ASIDE" "$bad"; then
+    svc_pause
+    if root_fn db_swap "$db" "$ROLL_ASIDE" "$bad"; then
         log "the database is the one from before again, with every change"
         # the copy is still in the backups; only when somebody worked with this one, there is more in it
         if ! as_root test -s "$bad-wal" && as_root cmp -s "$bad" "$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)"; then as_root rm -f "$bad" "$bad-wal" "$bad-shm"
@@ -4006,19 +4060,27 @@ rollback_binary() {
 # rollback_try: rollback_binary, and back again when that version does not work and the one before did
 rollback_try() { held rollback_swap; }
 rollback_swap() {
-    local cur was=0 why
+    local cur old was=0 why first
     cur=$(bin_version)
     health && was=1
     ! update_unfinished || upd_step WHY "somebody went back from it" # this is how that update ends
     ROLL_SAFE=$was rollback_binary && { upd_end; return 0; }
     why=$HEALTH
     if [ "$(bin_version)" = "$cur" ]; then ! update_unfinished || upd_unstep WHY; return 1; fi # it was refused, nothing has changed
-    [ $was = 1 ] || { upd_end; log "openfsd $(bin_version) does not work here either ($why). See: sudo openfsdctl status"; return 1; }
-    why="openfsd $(bin_version) does not work here ($why)"
+    old=$(bin_version) first=$why
+    if [ $was = 0 ] && [ -z "$ROLL_ASIDE" ]; then upd_end; log "openfsd $old does not work here either ($why). See: sudo openfsdctl status"; return 1; fi
+    why="openfsd $old does not work here ($why)"
     log "$why: going back to $cur"
     # the copy from before the update did not help: with $cur comes the database that was live until now
+    [ $was = 1 ] || ! update_unfinished || upd_step UP neither # and nothing goes back by itself any more
     live_back
-    if rollback_binary; then log "$why. openfsd $cur runs again"; else log "$why, and openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"; fi
+    if rollback_binary; then log "$why. openfsd $cur runs again"
+    elif [ $was = 1 ]; then log "$why, and openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"
+    else
+        if [ "$HEALTH" = "$first" ]; then why="neither openfsd $old nor $cur runs here, so the version is not the reason: $HEALTH"
+        else why="neither openfsd $old ($first) nor $cur ($HEALTH) runs here"; fi
+        log "$why. openfsd $cur is in its place again, with all its data. See: sudo openfsdctl status"
+    fi
     ! update_unfinished || upd_unstep WHY
     return 1
 }
@@ -4040,6 +4102,13 @@ rollback_same() {
     log "nothing was done: openfsd was updated in the meantime, or went back by itself. $(bin_version) is installed now. Look again before you go back"
     return 1
 }
+# rollback_go NOW BEFORE [FORCE]: (with the lock) what somebody agreed to, on the command line or in the console. It is a
+# restart: not while the group cannot do without this server, and one that leads it hands over first
+rollback_go() {
+    rollback_same "$1" "$2" && cluster_let_go "${3:-0}" || return 1
+    cluster_step_down
+    rollback_try
+}
 cmd_rollback() { # [--force] [--yes]
     local a cur old back force=0
     for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; --force) force=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
@@ -4051,10 +4120,7 @@ cmd_rollback() { # [--force] [--yes]
     if ver_lt "$old" "$cur"; then back="Go back from openfsd $cur to $old? $(back_tells "$old")"; else back="Go on to openfsd $old again (this server went back from it)?"; fi
     ask_first "$back The server restarts; everyone online is connected again within seconds." if-asked
     update_lock || die "another update is running"
-    rollback_same "$cur" "$old" || return 1
-    cluster_let_go $force || return 1
-    cluster_step_down
-    rollback_try || return 1
+    rollback_go "$cur" "$old" $force || return 1
     log "openfsd $old runs now"
     ver_lt "$old" "$cur" && log "openfsd $cur is not installed again by itself. To install it all the same: sudo openfsdctl update --version $cur"
     return 0
@@ -6595,9 +6661,16 @@ cmd_start() {
     svc start 2>/dev/null # wait_healthy says what is wrong, in the server's words
     wait_healthy 120 && log "openfsd runs"
 }
+srv_halt() { # somebody wants it stopped
+    svc stop || return 1
+    # one that failed would stay "failed", and count as one that is to run
+    [ "$HAS_SYSTEMD" != 1 ] || as_root systemctl reset-failed openfsd 2>/dev/null
+    # what finishes an update that was cut short stops it too: it has to know who did
+    ! update_unfinished || upd_running || upd_step STOPPED 1 || :
+}
 cmd_stop() {
     no_args "$@"
-    svc stop || die "openfsd could not be stopped. What systemd says: sudo systemctl status openfsd"
+    srv_halt || die "openfsd could not be stopped. What systemd says: sudo systemctl status openfsd"
     if systemctl is-enabled --quiet openfsd 2>/dev/null; then log "openfsd is stopped. It starts again with this machine, or with: sudo openfsdctl start"
     else log "openfsd is stopped. To start it again: sudo openfsdctl start"; fi
 }
@@ -6679,7 +6752,7 @@ backup_place() {
             return 1
         done
         case ${real#"$(real_place "$d")"} in
-        .before-restore.* | .before-import.* | .from-* | .new-server.* | .old-server.* | .unused.* | .restore)
+        .before-restore.* | .before-import.* | .from-* | .new-server.* | .old-server.* | .unused.* | .restore | .whole)
             BK_NOT="$f is a name that openfsdctl uses for a database it keeps aside. Nothing was changed: choose another name"
             return 1
             ;;
@@ -6707,8 +6780,8 @@ backup_dirs() { # our own folder, and the one the server writes its regular copi
 backup_list() {
     local d t s f
     { while IFS='' read -r d; do as_root sh -c 'stat -c "%Y %s %n" "$1"/*.db 2>/dev/null' sh "$d"; done < <(backup_dirs)
-      # what is left of a restore or an update that went wrong
-      d=$(db_sqlite_path) && as_root sh -c 'stat -c "%Y %s %n" "$1".before-restore.* "$1".from-* 2>/dev/null' sh "$d" | grep -vE -- '-(wal|shm)$'
+      # what is left of a restore or an update that went wrong (not a second name of the database itself: db_twins)
+      d=$(db_sqlite_path) && as_root sh -c 'for f in "$1".before-restore.* "$1".from-*; do [ "$f" -ef "$1" ] || stat -c "%Y %s %n" "$f" 2>/dev/null; done' sh "$d" | grep -vE -- '-(wal|shm)$'
     } | while read -r t s f; do
         backup_words "$f" "$t"
         printf '%s\t%s\t%s\t%s\n' "$T" "$s" "$f" "$R"
@@ -6776,7 +6849,7 @@ restore_swap() { # (with cmd_restore's f, db, stamp and copy)
         why=${HEALTH#it does not start: } bad=$db.unused.$stamp
         log "the server is not well with this backup ($why): putting the data from before back"
         svc stop
-        root_fn db_putback "$db" "$kept" "$bad" && as_root rm -f "$bad" "$bad-wal" "$bad-shm"
+        root_fn db_swap "$db" "$kept" "$bad" && as_root rm -f "$bad" "$bad-wal" "$bad-shm"
         svc start 2>/dev/null
         if wait_healthy 90; then log "nothing was restored: the server does not run with this backup ($why). It runs again with the data it had before"
         else log "nothing was restored: the server did not run with this backup ($why), and it does not run with the data it had before either: ${HEALTH#it does not start: }"; fi
@@ -8549,7 +8622,7 @@ state_text() { # -> R: how the server is, in sentences (from the last srv_state)
 }
 sh_start() { svc start 2>/dev/null; wait_healthy 120; } # wait_healthy says what is wrong, in the server's words
 sh_restart() { cluster_step_down; svc restart 2>/dev/null; wait_healthy 120; }
-sh_stop() { cluster_step_down; svc stop; }
+sh_stop() { cluster_step_down; srv_halt; }
 srv_start() { scr_do "Start the server" "The server runs. People can connect." sh_start; }
 srv_restart() {
     local t
@@ -10335,7 +10408,7 @@ sh_finish() { update_lock || { log "another update is running"; return 1; }; upd
 sh_rollback() { # NOW BEFORE, as in the question
     update_lock || { log "another update is running"; return 1; }
     rollback_ready
-    case $? in 0) rollback_same "$1" "$2" && rollback_try ;; 2) health ;; *) return 1 ;; esac
+    case $? in 0) rollback_go "$1" "$2" ;; 2) health ;; *) return 1 ;; esac
 }
 scr_update_offer() { # CURRENT NEW [PUBLISHED]
     local cur=$1 new=$2 def=go many=0 t

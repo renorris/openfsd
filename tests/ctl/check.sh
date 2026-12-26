@@ -1348,7 +1348,7 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
     )
     # beside the database: only the names that we use ourselves are taken
     for f in .bak .bak .1 .old .old; do (cmd_backup "$db$f") 2>/dev/null || echo "no backup to openfsd.db$f"; done
-    for f in .before-restore.1 .before-import.1 .new-server.1 .old-server.1 .unused.1 .restore; do echo "$h aside" >"$db$f"; (cmd_backup "$db$f") 2>/dev/null; is "$?|$(cat "$db$f")" "2|$h aside" "a backup to openfsd.db$f"; rm -f "$db$f"; done
+    for f in .before-restore.1 .before-import.1 .new-server.1 .old-server.1 .unused.1 .restore .whole; do echo "$h aside" >"$db$f"; (cmd_backup "$db$f") 2>/dev/null; is "$?|$(cat "$db$f")" "2|$h aside" "a backup to openfsd.db$f"; rm -f "$db$f"; done
     rm -f "$db.bak" "$db.1" "$db.old"
     rm -rf "$db-wal" "$db".from-1* "$DATA/cluster" "$DATA/mine.db" "$DATA/openfsd-v2.key" "${top:?}/usb" "$DATA/backups"; mkdir -p "$top/usb" "$DATA/backups"
 
@@ -1358,6 +1358,49 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
     db_replace "$db" "$db.from-1" "$db.was"
     is "$(paste -sd' ' "$db")|$(cat "$db.was")" "kept its-wal|$h live" "a database that was put aside, back in its place"
     rm -f "$db".*
+    # wherever the power goes while another one takes its place, the server that starts then finds a whole database: the old
+    # one with its last changes, or the new one. And doing it again ends well, with nothing lost and no second name left
+    (
+        dead=$top/dead
+        c() { # one step; from the cut on nothing happens any more
+            [ ! -e "$dead" ] || return 1
+            echo x >>"$top/n"; echo "$*" >>"$top/did"
+            if [ "$(grep -c . "$top/n")" = "$CUT" ]; then : >"$dead"; return 1; fi
+            command "$@"
+        }
+        cp() { c cp "$@"; }; mv() { c mv "$@"; }; rm() { c rm "$@"; }; ln() { [ $how != nolinks ] && c ln "$@"; }; on_disk() { echo "synced $*" >>"$top/did"; }
+        there() { cat "$db" "$db-wal" 2>/dev/null | sort -u | paste -sd, -; }
+        again() { command rm -f "$dead"; CUT=0; }
+        fresh() { command rm -f "$db"* "$dead" "$top/n" "$top/did"; echo live >"$db"; case $how in wal | damaged) echo last >"$db-wal" ;; esac; was=$(there); }
+        echo new >"$top/new"
+        for how in whole wal damaged nolinks; do
+            export FAILS=''; [ $how != damaged ] || FAILS=1
+            for ((i = 1; i < 60; i++)); do
+                fresh; CUT=$i; db_replace "$db" "$top/new" "$db.from-1" 2>/dev/null; now=$(there)
+                [ -e "$dead" ] || break
+                case $now in "$was" | new) ;; live) [ "$how|$(sort -u "$db".from-1* | paste -sd, -)" = "damaged|$was" ] || echo "$how, cut at step $i: the last changes are gone" ;; *) echo "$how, cut at step $i: the server finds '$now'" ;; esac
+                again; db_replace "$db" "$top/new" "$db.from-2" || echo "$how, cut at step $i: it cannot be done again"
+                is "$(there)|$(cat "$db".from-* | grep -v new | sort -u | paste -sd, -)" "new|$was" "$how, cut at step $i, and done again"
+                for f in "$db".*; do [ ! "$f" -ef "$db" ] || echo "$how, cut at step $i: the database has a second name"; done
+            done
+            is "$now|$(cat "$db".from-1* | sort -u | paste -sd, -)" "new|$was" "$how: another database in its place"
+            [ $i -gt 5 ] || echo "$how: only $i steps"
+            case $how in wal | nolinks) continue ;; esac # (the way back is the same with them)
+            for ((i = 1; i < 60; i++)); do
+                fresh; again; db_replace "$db" "$top/new" "$db.from-1"; : >"$top/n"; CUT=$i; db_swap "$db" "$db.from-1" "$db.unused.1" 2>/dev/null; now=$(there)
+                [ -e "$dead" ] || break
+                case $now in "$was" | new) ;; *) [ "$how:$now" = damaged:live ] || echo "$how, cut at step $i of the way back: the server finds '$now'" ;; esac
+            done
+            is "$now|$(cat "$db.unused.1")" "$was|new" "$how: the way back"
+        done
+        how=whole; fresh; again; db_replace "$db" "$top/new" "$db.from-1"
+        is "$(grep -E '^(synced|mv)' "$top/did" | sed "s#$DATA#D#g" | paste -sd'|' -)" "synced D/openfsd.db.restore|synced D|mv -f D/openfsd.db.restore D/openfsd.db|synced D" "what is on the disk before the database changes"
+        ln "$db" "$db.before-restore.20260101-000000"; case $(backup_list) in *before-restore.2026*) echo "the database itself is listed as a backup" ;; esac
+        : >"$top/swapped"
+    )
+    [ -e "$top/swapped" ] || echo "the tests of a database that is replaced end in the middle"
+    ! grep -q 'db_putback\|db_aside' < <(declare -f db_replace live_back restore_swap) || echo "there are moments without a database"
+    rm -f "$db".* "$db-wal"
 
     # back to a version that does not run, also not with the copy from before the update: the live data comes back
     printf '%s\n' '#!/bin/sh' >"$BIN" # (its version is what is in it)
@@ -1450,6 +1493,10 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
         rm -f "$top/order"; cmd_rollback --yes >/dev/null 2>&1 && echo "a rollback takes the majority of the core away"
         [ ! -e "$top/order" ] || echo "a rollback while a member is off: $(cat "$top/order")"
         cmd_rollback --yes --force >/dev/null 2>&1; is "$(paste -sd, - <"$top/order")" "hands over,goes back" "a rollback with --force"
+        # the same from the console, which says why not
+        rm -f "$top/order"; update_lock() { echo locked >>"$top/order"; }; (UI_ACTIVE=1 RUN_LOG=$top/order; sh_rollback v2.2.0 v2.1.0) && echo "a rollback in the console takes the majority of the core away"
+        is "$(sed 's/^20[^ ]* //' "$top/order" | paste -sd, -)" "locked,nothing was changed, because it needs a restart: member 3 down" "a rollback in the console while a member is off"
+        cluster_spare_me() { echo asked >>"$top/order"; }; rm -f "$top/order"; sh_rollback v2.2.0 v2.1.0; is "$(paste -sd, - <"$top/order")" "locked,asked,hands over,goes back" "a rollback in the console, in a group"
     )
     # what finishes it by itself takes back nothing that people have worked with, and leaves nothing worse than it was
     (
@@ -1457,7 +1504,7 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
         ok() { case " $RUNS " in *" $(cat "$BIN"):$(cat "$db") "*) ;; *) return 1 ;; esac; } # PROGRAM:DATABASE that work together
         wait_healthy() { HEALTH=''; ok && return 0; HEALTH=$SICK; [ "$(cat "$BIN"):$(cat "$db")$NEWER" != v2.1.0:live1 ] || HEALTH="it does not start: db: schema version 9 is newer than this binary (8)"; return 1; }
         svc() { echo "$1 $(cat "$BIN")" >>"$top/did"; [ "$1" = stop ] || ok; }
-        systemctl() { case $* in *MainPID*) echo MainPID=1 ;; show*) echo "ActiveState=$ACTIVE" ;; is-active*) [ "$ACTIVE" = active ] ;; esac; }
+        systemctl() { case $* in *MainPID*) echo MainPID=1 ;; show*) echo "ActiveState=$ACTIVE" ;; reset-failed*) [ "$ACTIVE" != failed ] || ACTIVE=inactive ;; is-active*) [ "$ACTIVE" = active ] ;; esac; }
         journalctl() { case $* in *--list-boots*) printf '%b' "$BOOTS" ;; *--until*-r*) printf '%s' "$BEFORE" ;; *"-b $B1"*) printf '%b' "$LOG1" ;; *"-b $B2"* | *"-b 0"*) printf '%b' "$LOG2" ;; esac; }
         B1=0123456789abcdef0123456789abcdef B2=fedcba9876543210fedcba9876543210
         ran() { printf '2026-12-25T10:00:00.000Z INFO  openfsd %s starting\\nStarted openfsd.service - openfsd.\\n' "$1"; }
@@ -1500,11 +1547,37 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
         is "$(ls "$db"*)" "$db" "the copy that did not help"
         found check v2.1.0 '' WHY=broken ASIDE="$db.from-1"; mv "$db" "$db.from-1"; echo used >"$db"; echo v2.2.0 >"$SHARE/openfsd.prev"; update_settle; is_now "$stays" "a way back that does not help, after people worked with it"
         is "$(cat "$db".unused.*)" used "what people did with the copy"
+        found check v2.1.0 v2.1.0:copy WHY=broken ASIDE="$db.from-1"; ln "$db" "$db.from-1"; NEWER=1; update_settle; is_now 'v2.1.0|copy|v2.2.0|undone|' "a way back that was cut short before the copy was in its place"
+        is "$(cat "$db".from-*)" live "the database that the update left"
+        # the old version ran since, and has a problem now: that is not the update's, and nobody says that it runs
+        for f in check files; do
+            found $f v2.1.0 '' WHY=broken; LOG2=$(ran v2.1.0); out=$(QUIET=0; update_settle 2>&1); is_now "v2.1.0|live|$([ $f = files ] || echo v2.2.0)|$([ $f = files ] && echo held || echo undone)|" "the old version, which ran and has a problem now ($f)"
+            has "$out" "port 8000 is used by python3" "what is said of it ($f)"; case $out in *"runs again"*) echo "a server that is down is said to run ($f)" ;; esac
+        done
+        found check v2.1.0 v2.1.0:copy WHY=broken; NEWER=1 LOG1=$(ran v2.1.0); update_settle; is_now 'v2.1.0|copy|v2.2.0|undone|' "the old version, which ran when the update began and cannot read the database now"
+        found check v2.1.0 v2.2.0:live WHY=broken; NEWER=1 LOG1=$(ran v2.1.0) LOG2=$(ran v2.2.0); echo v2.2.0 >"$SHARE/openfsd.prev"; update_settle; is_now 'v2.2.0|live||updated|' "... and people worked with the new one"
+        # a rollback by hand to a version that does not run either, from one that did not: the live data comes back too
+        for f in 1 ''; do
+            found check v2.2.0 '' UP=1; [ -n "$f" ] || rm "$SHARE/$UPD_MARK"
+            NEWER=1; out=$(QUIET=0; rollback_try 2>&1) && echo "a rollback that did not help is called good"
+            is "$(cat "$BIN" "$SHARE/openfsd.prev" "$db" | paste -sd' ' -)|$(conf_or BAD_VERSIONS "")|$(ls "$db"*)|$(upd_mark UP)$(upd_mark WHY)" "v2.2.0 v2.1.0 live||$db|${f:+neither}" "a rollback that did not help${f:+, after an update that was cut short}"
+            has "$out" "neither openfsd v2.1.0 nor v2.2.0 runs here, so the version is not the reason: it does not start: port 8000 is used by python3. openfsd v2.2.0 is in its place again" "what it says"
+        done
+        # nobody knows whether it ran: then nobody says that it did not
+        found files v2.2.0 v2.1.0:live; BOOTS=" 0 $B2 Fri\n" BEFORE=''; out=$(QUIET=0; update_settle 2>&1); is_now 'v2.1.0|live||held|' "a version that was not put in place completely"
+        case "$out $(conf_or UPDATE_STATUS "")" in *"never ran"* | *"before v2.2.0 ran"* | *"not run yet"*) echo "it says that a version never ran, and does not know: $out" ;; esac; has "$out" "nothing tells whether it ran" "what is known of it"
         # somebody stopped it; the others of the network are away
         for f in check files; do found $f v2.2.0 v2.2.0:live; ACTIVE=inactive; update_settle; is "$?" 2 "a server that somebody stopped"; is_now "$stays" "a server that somebody stopped"; is "$(cat "$top/did")" "" "a server that somebody stopped is started"; done
+        found check v2.2.0 v2.1.0:live; srv_halt; update_settle; is "$?" 2 "a server that failed, and that somebody stopped"; is_now "$stays" "a server that failed, and that somebody stopped"; is "$(cat "$top/did")" "stop v2.2.0" "a server that failed, and that somebody stopped, is started"
+        found check v2.1.0 v2.1.0:live WHY=broken; ACTIVE=active; (upd_running() { :; }; srv_halt); is "$(upd_mark STOPPED)" "" "who writes into the record of an update that goes on"
+        srv_halt; ACTIVE=inactive; update_settle; is "$?" 2 "a server that somebody stopped on its way back"; is_now 'v2.1.0|live||waits|1' "a server that somebody stopped on its way back"; is "$(cat "$top/did")" "stop v2.1.0"$'\n'"stop v2.1.0" "a server that somebody stopped on its way back is started"
+        # ... and one that we stopped ourselves on the way back is not one of those
+        found check v2.1.0 v2.1.0:copy WHY=broken STOPPED=1; NEWER=1; (db_replace() { exit; }; update_settle); is "$(upd_mark STOPPED)" "" "who stopped it, once we do"; ACTIVE=inactive; update_settle; is_now 'v2.1.0|copy|v2.2.0|undone|' "a way back that was cut short while the server was stopped for it"
+        ! grep -q 'svc stop' < <(declare -f cmd_stop sh_stop pre_update_restore live_back) || echo "somebody stops the server, and nobody knows who"
         found aside v2.1.0 v2.1.0:live; ACTIVE=inactive; update_settle; is_now 'v2.1.0|live||held|' "a stopped server on the old version"; is "$(cat "$top/did")" "" "a stopped server is started"
         for f in "not registered with the core yet" "edge: not registered with a core" "it lost the core and tries to reach it again" "it reaches no core server that leads" "cluster: no leader known (read-only)"; do
             found check v2.2.0 v2.1.0:live; ACTIVE=active SICK=$f; update_settle; is_now "$stays" "a server on its own: $f"
+            has "$(conf_or UPDATE_STATUS "")" "To go back to v2.1.0: sudo openfsdctl rollback" "what to do when it stays like that"
         done
         found check v2.2.0 v2.1.0:live; in_cluster() { :; }; is_witness() { false; }; SICK="it does not start: it took too long to start"
         LOG='x INFO  openfsd v2.2.0 starting\nx INFO  cluster: waiting for a leader with a majority (none yet)\nx INFO  openfsd v2.2.0 starting\n'; update_settle; is_now "$stays" "a member that waits for the others"

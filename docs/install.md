@@ -199,7 +199,8 @@ supervisor or an administrator. The console asks for the CID and the password wh
 again when the sign-in has expired; it keeps them in memory only.
 
 `restore` keeps the present data as a backup first (`before-restore-...`, the last three are kept). If
-the server does not run with the restored data, the data from before is put back, and it says so.
+the server does not run with the restored data, the data from before is put back, and it says so. After a power
+cut in the middle, the server starts with the data from before or with the restored data.
 
 ### HTTPS
 
@@ -546,7 +547,8 @@ start, else within the hour) finishes it:
   version and its database are put in place again.
 - The new version ran, and has a problem now: nothing goes back by itself, because people may have worked with
   its database since. `openfsdctl status` says what is wrong; `sudo openfsdctl rollback` goes back.
-- Somebody stopped the server, or it does not reach its core: the next run looks again.
+- Somebody stopped the server, or it does not reach its core: the next run looks again. It does not start a server
+  that was stopped with `openfsdctl stop`.
 
 `openfsdctl update`, or **Updates** in the console, does the same at once.
 
