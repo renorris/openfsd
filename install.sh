@@ -10760,7 +10760,7 @@ scr_role() { # ROLE -> REPLY_KEY
 
 scr_make_group() {
     local title=$T_network_group id a1 i def=go no ask online
-    local -a T=() N=() A=() H=() M=() S=() O=()
+    local -a T=() NM=() A=() H=() M=() S=() O=()
     fleet_group_may || { ui_msg "$title" "$FLEET_NO" warn; return; }
     if group_cut; then
         if group_works; then
@@ -10779,9 +10779,9 @@ scr_make_group() {
         scr_target "$title" "$([ $i = 2 ] && echo "$T_network_group_second_ask" || echo "$T_network_group_third_ask")" "${GROUP_T[i]:-}" || return
         GROUP_T[i]=$TARGET
         [ $i != 3 ] || [ "${TF[mark]:-}" != "${M[2]:-}" ] || { ui_msg "$title" "$(tf T_network_group_same_machine "$TARGET" "${T[2]}")" warn; GROUP_T[3]=''; return; }
-        T[i]=$TARGET N[i]=$(free_name) A[i]=$(target_caddr) H[i]=$(target_host "$TARGET") M[i]=${TF[mark]:-} S[i]=$(machine_words) O[i]="$(declare -p TF)"
+        T[i]=$TARGET NM[i]=$(free_name) A[i]=$(target_caddr) H[i]=$(target_host "$TARGET") M[i]=${TF[mark]:-} S[i]=$(machine_words) O[i]="$(declare -p TF)"
     done
-    [ "${N[2]}" != "${N[3]}" ] || N[3]+=-2 # cloud images: every machine is called debian
+    [ "${NM[2]}" != "${NM[3]}" ] || NM[3]+=-2 # cloud images: every machine is called debian
     id=$(group_id) a1=$(primary_ip):$CLUSTER_PORT
     R3=voter
     online=$(net_online)
@@ -10789,17 +10789,17 @@ scr_make_group() {
         no='' ask=''
         for i in 2 3; do
             eval "${O[i]/declare -A TF/TF}"
-            fleet_vet "${N[i]}" "$([ $i = 2 ] && echo voter || echo "$R3")" || no+="${T[i]}: $VET_NO "
+            fleet_vet "${NM[i]}" "$([ $i = 2 ] && echo voter || echo "$R3")" || no+="${T[i]}: $VET_NO "
             [ -z "$VET_ASK" ] || ask+="${T[i]}: $VET_ASK "
         done
-        [ "${N[2]}" != "${N[3]}" ] || no+=$(tf T_network_group_same_name "${N[2]}")
+        [ "${NM[2]}" != "${NM[3]}" ] || no+=$(tf T_network_group_same_name "${NM[2]}")
         menu_reset
         [ -n "$no" ] || menu_add go "$T_network_group_go" "$T_network_group_go_tells$(edges_text)$online $T_network_group_go_fails"
         form_row id "$T_network_group_id" "$id" "$T_network_group_id_tells"
         form_row a1 "$T_network_group_this" "$a1" "$T_network_group_this_ask $T_network_group_private"
         for i in 2 3; do
             menu_sep "$([ $i = 2 ] && tf T_network_group_second "${T[i]}" || tf T_network_group_third "${T[i]}")"
-            form_row "n$i" "$T_network_name" "${N[i]}" "${S[i]}."
+            form_row "n$i" "$T_network_name" "${NM[i]}" "${S[i]}."
             [ $i = 2 ] || form_row r3 "$T_network_group_kind" "$([ "$R3" = voter ] && echo "$T_network_group_kind_voter" || echo "$T_network_group_kind_witness")" "$(role_about "$R3")"
             form_row "a$i" "$T_network_core_address" "${A[i]}" "$T_network_core_address_tells"
             [ $i = 3 ] && [ "$R3" = witness ] || form_row "h$i" "$T_network_host" "${H[i]}" "$T_network_host_tells"
@@ -10810,12 +10810,12 @@ scr_make_group() {
         case $def in
         go)
             [ -z "$ask" ] || ui_confirm "$T_network_group_take" "$ask" no "$T_network_group_take_yes" "$T_network_cancel" || continue
-            net_do "$title" fleet_make_group "$id" "$a1" "${T[2]}" "${N[2]}" "${A[2]}" "${H[2]}" "${T[3]}" "${N[3]}" "${A[3]}" "${H[3]}" "$R3" && { GROUP_T=(); return; }
+            net_do "$title" fleet_make_group "$id" "$a1" "${T[2]}" "${NM[2]}" "${A[2]}" "${H[2]}" "${T[3]}" "${NM[3]}" "${A[3]}" "${H[3]}" "$R3" && { GROUP_T=(); return; }
             ;;
         id) ui_input "$T_network_group_id" "$T_network_group_id_ask" "$id" "" v_node && id=$REPLY ;;
         r3) menu_reset; menu_add voter "$T_network_group_voter" "$(role_about voter)"; menu_add witness "$T_network_group_witness" "$(role_about witness)"; ui_menu "$T_network_group_third_kind" "" "$R3" && R3=$REPLY_KEY ;;
         a1) ui_input "$T_network_group_this" "$T_network_group_this_ask" "$a1" "" v_caddr && a1=$REPLY ;;
-        n?) ui_input "$T_network_name" "$T_network_name_tells" "${N[i]}" "" v_new_node && N[i]=$REPLY ;;
+        n?) ui_input "$T_network_name" "$T_network_name_tells" "${NM[i]}" "" v_new_node && NM[i]=$REPLY ;;
         a?) ui_input "$T_network_core_address" "$T_network_core_address_tells" "${A[i]}" "" v_caddr && A[i]=$REPLY ;;
         h?) ui_input "$T_network_host" "$T_network_host_tells" "${H[i]}" "" v_host && H[i]=$REPLY ;;
         esac
