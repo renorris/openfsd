@@ -11,6 +11,8 @@
  * Named pipe: the message socket the plug-in listens on. UDP 127.0.0.1:49160: commands for the test, plain text:
  *   track parked|straight|turn|climb|roll    set REF VALUE    say TEXT    msg CALLSIGN TEXT    metar ICAO
  *   atis CALLSIGN    wallop TEXT    shutdown    quit
+ *   ptt SECONDS      the key is down for so long           hang SECONDS     it says nothing for so long, as when it loads
+ *   tune 1|2 KHZ     com 1|2   the radio that transmits    listen 1|2 0|1   it receives    volume 1|2 0..1    power 0|1
  * Written to OUTDIR, times in seconds of the system clock:
  *   sim.log      connections, subscriptions, commands, and every message except motion
  *   moves.csv    every motion update received: t, callsign and its numbers
@@ -79,6 +81,7 @@ static ref R[] = {
     {"sim/cockpit2/controls/speedbrake_ratio", 0}, {"sim/operation/prefs/replay_mode", 0}, {"sim/time/paused", 0},
     {"sim/version/xplane_internal_version", 121100}, {"sim/operation/misc/frame_rate_period", 0.025},
     {"xpilot/ptt", 0}, {"xpilot/audio/com1_on_headset", 1}, {"xpilot/audio/com2_on_headset", 1}, {"xpilot/audio/split_audio_channels", 0},
+    {"xpilot/audio/com1_rx", 0}, {"xpilot/audio/com2_rx", 0}, {"xpilot/audio/vu", 0}, {"xpilot/selcal_mute_override", 0},
 };
 enum { NR = sizeof R / sizeof R[0] };
 static ref *find_ref(const char *n)
@@ -192,6 +195,8 @@ static struct { int used, id, hz; ref *r; double due; struct sockaddr_in to; } s
 static struct { int hz; double due; struct sockaddr_in to; } rpos;
 static SOCKET g_udp, g_ctl;
 static int g_no_rpos;
+static double g_key_until, g_hang_until; /* the key and a simulator that stands still: 0, or when it is over */
+static double g_vu;                      /* the highest since the last line about it */
 static double g_ident_until;
 
 static void on_udp(const char *d, int n, const struct sockaddr_in *from)
@@ -234,9 +239,13 @@ static void on_udp(const char *d, int n, const struct sockaddr_in *from)
         memcpy(name, d + 9, (size_t)(n - 9 > 500 ? 500 : n - 9));
         if (strcmp(name, "sim/cockpit2/radios/actuators/transponder_code") == 0)
             set_ref("sim/cockpit/radios/transponder_code", v);
-        set_ref(name, v);
-        if (strcmp(name, "xpilot/audio/vu") != 0) /* a hundred times a second */
+        if (strcmp(name, "xpilot/audio/vu") == 0) { /* a hundred times a second */
+            if (v > g_vu) g_vu = v;
+        } else if (strncmp(name, "xpilot/audio/com", 16) != 0 || strstr(name, "_rx") == NULL)
             say("set %s = %g", name, v);
+        else if (find_ref(name) != NULL && (find_ref(name)->v > 0) != (v > 0)) /* its lamp, twenty times a second */
+            say("lamp %s %s", name, v > 0 ? "on" : "off");
+        set_ref(name, v);
     } else if (n >= 6 && memcmp(d, "CMND", 5) == 0) {
         char name[256];
         memset(name, 0, sizeof name);
@@ -254,6 +263,7 @@ static void udp_out(double t)
     char pkt[1400];
     int i, n = 5;
     struct sockaddr_in to;
+    if (t < g_hang_until) return;
     memset(&to, 0, sizeof to);
     memcpy(pkt, "RREF,", 5);
     for (i = 0; i < 256; i++) {
@@ -566,6 +576,24 @@ static void command(char *c)
     } else if (strcmp(c, "set") == 0) {
         char *v = strrchr(a, ' ');
         if (v != NULL) { *v++ = 0; if (find_ref(a) == NULL) say("no such value: %s", a); set_ref(a, atof(v)); }
+    } else if (strcmp(c, "ptt") == 0) {
+        g_key_until = now() + atof(a);
+        set_ref("xpilot/ptt", 1);
+    } else if (strcmp(c, "hang") == 0) {
+        g_hang_until = now() + atof(a);
+    } else if (strcmp(c, "tune") == 0) {
+        set_ref(atoi(a) == 2 ? "sim/cockpit2/radios/actuators/com2_frequency_hz_833" : "sim/cockpit2/radios/actuators/com1_frequency_hz_833",
+                strchr(a, ' ') != NULL ? atof(strchr(a, ' ')) : 118605);
+    } else if (strcmp(c, "com") == 0) {
+        set_ref("sim/cockpit2/radios/actuators/audio_com_selection", atoi(a) == 2 ? 7 : 6);
+    } else if (strcmp(c, "listen") == 0) {
+        set_ref(atoi(a) == 2 ? "sim/cockpit2/radios/actuators/audio_selection_com2" : "sim/cockpit2/radios/actuators/audio_selection_com1",
+                strchr(a, ' ') != NULL && atof(strchr(a, ' ')) > 0);
+    } else if (strcmp(c, "volume") == 0) {
+        set_ref(atoi(a) == 2 ? "sim/cockpit2/radios/actuators/audio_volume_com2" : "sim/cockpit2/radios/actuators/audio_volume_com1",
+                strchr(a, ' ') != NULL ? atof(strchr(a, ' ')) : 1);
+    } else if (strcmp(c, "power") == 0) {
+        set_ref("sim/cockpit2/switches/avionics_power_on", atof(a) > 0);
     } else if (strcmp(c, "say") == 0) reply1("RDIOSENT", a);
     else if (strcmp(c, "wallop") == 0) reply1("WALLOP", a);
     else if (strcmp(c, "metar") == 0) reply1("REQMETAR", a);
@@ -645,6 +673,7 @@ int main(int argc, char **argv)
         int fl = sizeof from, n;
         fly(t);
         if (g_ident_until > 0 && t > g_ident_until) { g_ident_until = 0; set_ref("sim/cockpit/radios/transponder_id", 0); }
+        if (g_key_until > 0 && t > g_key_until) { g_key_until = 0; set_ref("xpilot/ptt", 0); say("key up"); }
         while ((n = recvfrom(g_udp, b, sizeof b, 0, (struct sockaddr *)&from, &fl)) != 0) {
             if (n < 0) { if (WSAGetLastError() == WSAECONNRESET) continue; break; }
             on_udp(b, n, &from);
@@ -675,7 +704,8 @@ int main(int argc, char **argv)
         last = t;
         if (t > stat) {
             stat = t + 10;
-            say("frames %u, value packets %lu, position messages %lu, messages lost %lu", frame, n_rref, n_rpos, q_lost);
+            say("frames %u, value packets %lu, position messages %lu, messages lost %lu, microphone level up to %.2f", frame, n_rref, n_rpos, q_lost, g_vu);
+            g_vu = 0;
             fflush(g_moves); fflush(g_frames); fflush(g_ownf);
         }
         frame++;

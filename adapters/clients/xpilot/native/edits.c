@@ -5,7 +5,11 @@
  * applied in memory, all or none (rcc.c). The first character of a state message from the glue is U+0001, the
  * second the phase: 0 offline, 1 connecting, 2 online, 3 reconnecting, 4 closed: the adapter has not said that it is ready,
  * or it stopped. In 4 the connect window does not open, and closes if it is open; asking again (disconnectFromNetwork)
- * brings either phase 0 or the sentence why not. */
+ * brings either phase 0 or the sentence why not.
+ *
+ * A message that begins with U+0002 is about voice: '1' or '0' for whether this network has it, a digit for the radios that
+ * transmit (1 COM1, 2 COM2), '1' or '0' for whether the sound page is of use, and a text for the state line. Without voice
+ * none comes, and the client looks as it does on a network without voice: no sound page, no switches beside the radios. */
 #include "rcc.h"
 
 #define MAIN "Resources/Views/MainWindow.qml"
@@ -13,6 +17,7 @@
 #define TOOL "Resources/Components/Toolbar.qml"
 #define FIELD "Resources/Controls/CustomTextField.qml"
 #define SETW "Resources/Views/SettingsWindow.qml"
+#define SETA "Resources/Views/Settings/SettingsAudio.qml"
 #define SETN "Resources/Views/Settings/SettingsNetwork.qml"
 #define RADIO "Resources/Components/RadioStack.qml"
 
@@ -22,6 +27,10 @@ const ui_edit UI_EDITS[] = {
     {MAIN, "property bool towerviewConnection: false", NULL, ED_AFTER,
      "\n    property string openfsdState: \"Starting\""
      "\n    property int openfsdPhase: 4"
+     "\n    property bool openfsdVoice: false"
+     "\n    property int openfsdTx: 0"
+     "\n    property bool openfsdSound: false"
+     "\n    property string openfsdVoiceText: \"\""
      "\n    property bool openfsdVoiceTold: false\n"},
     {MAIN, "id: toolbarContainer", NULL, ED_AFTER,
      "\n            Text {"
@@ -31,7 +40,7 @@ const ui_edit UI_EDITS[] = {
      "\n                anchors.leftMargin: 12"
      "\n                anchors.rightMargin: 12"
      "\n                anchors.bottomMargin: 6"
-     "\n                text: \"@NET@: \" + mainWindow.openfsdState"
+     "\n                text: \"@NET@: \" + mainWindow.openfsdState + (mainWindow.openfsdVoiceText !== \"\" ? \"  \\u00b7  \" + mainWindow.openfsdVoiceText : \"\")"
      "\n                textFormat: Text.PlainText"
      "\n                elide: Text.ElideRight"
      "\n                font.pixelSize: 12"
@@ -43,6 +52,13 @@ const ui_edit UI_EDITS[] = {
      "\n            if (message.charCodeAt(0) === 1) {"
      "\n                mainWindow.openfsdPhase = message.charCodeAt(1) - 48"
      "\n                mainWindow.openfsdState = message.substring(2)"
+     "\n                return"
+     "\n            }"
+     "\n            if (message.charCodeAt(0) === 2) {"
+     "\n                mainWindow.openfsdVoice = message.charAt(1) === \"1\""
+     "\n                mainWindow.openfsdTx = message.charCodeAt(2) - 48"
+     "\n                mainWindow.openfsdSound = message.charAt(3) === \"1\""
+     "\n                mainWindow.openfsdVoiceText = message.substring(4)"
      "\n                return"
      "\n            }"},
     {MAIN, "function createCslDownloadWindow() {", NULL, ED_AFTER,
@@ -113,19 +129,27 @@ const ui_edit UI_EDITS[] = {
      "\n                    "},
     {TOOL, "id: btnFlightPlan\r\n", NULL, ED_AFTER, "            visible: false\r\n"},
 
-    /* ---- the radios: there is no voice to route or to transmit ---- */
+    /* ---- the radios: TX is lit while the own voice really goes out, not when the key is down ---- */
     {RADIO, "function onPttPressed() {", NULL, ED_AFTER,
-     "\n            if (networkConnected && !mainWindow.openfsdVoiceTold) {"
+     "\n            if (networkConnected && !mainWindow.openfsdVoice && !mainWindow.openfsdVoiceTold) {"
      "\n                mainWindow.openfsdVoiceTold = true"
      "\n                appendMessage(\"Voice is not available on this network. Please use text.\", Enum.MessageType.Error)"
      "\n            }"
      "\n            return"},
-    {RADIO, "id: com1Rx", "TransparentButton {", ED_AFTER, "\n            visible: false"},
-    {RADIO, "id: com2Rx", "TransparentButton {", ED_AFTER, "\n            visible: false"},
+    {RADIO, "networkConnected && isCom1Tx", NULL, ED_REPLACE, "networkConnected && (mainWindow.openfsdTx & 1) !== 0"},
+    {RADIO, "networkConnected && isCom2Tx", NULL, ED_REPLACE, "networkConnected && (mainWindow.openfsdTx & 2) !== 0"},
+    {RADIO, "id: com1Rx", "TransparentButton {", ED_AFTER, "\n            visible: mainWindow.openfsdSound"},
+    {RADIO, "id: com2Rx", "TransparentButton {", ED_AFTER, "\n            visible: mainWindow.openfsdSound"},
 
     /* ---- the settings ---- */
     {SETW, "audio.settingsWindowOpened()", NULL, ED_REPLACE, ""},
-    {SETW, "text: \"Audio\"", NULL, ED_AFTER, "\n                visible: false\n                height: 0"},
+    /* Its height is reset, not set, when it is shown: the bar centres an entry that has a height of its own, at the top. */
+    {SETW, "text: \"Audio\"", NULL, ED_AFTER, "\n                visible: mainWindow.openfsdSound"
+     "\n                height: mainWindow.openfsdSound ? undefined : 0"},
+    /* The microphone is open while this page is in front, for its meter, and not for the whole window. */
+    {SETA, "property bool inputDeviceChanged: false", NULL, ED_AFTER,
+     "\n    onVisibleChanged: if (visible && mainWindow.openfsdSound) audio.settingsWindowOpened(); else audio.settingsWindowClosed()"},
+    {SETA, "id: switchSplitComChannels", NULL, ED_AFTER, "\n                    visible: false"}, /* the voices are not in stereo */
     {SETN, "spacing: 10", NULL, ED_AFTER,
      "\n"
      "\n        Repeater {"

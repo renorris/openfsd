@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { RPOS_LEN = 5 + 3 * 8 + 10 * 4, ID_LAT = 16, ID_AGL = 19, ID_FRAME = 9001 };
+enum { RPOS_LEN = 5 + 3 * 8 + 10 * 4, ID_LAT = 16, ID_AGL = 19, ID_KEY = 49, ID_FRAME = 9001 };
 #define RAD 0.017453292519943295
 #define FT 3.28084 /* the client's own figure */
 
@@ -316,6 +316,10 @@ void h_sim_sub(void *sim, void *name, uint32_t id, uint32_t hz)
         /* Place, attitude, speeds, rates, and what is needed with them. */
         if ((id >= 16 && id <= 20) || (id >= 22 && id <= 32) || id == 42)
             rate = 30;
+        if (voice_there() && id == ID_KEY) /* every one of these is time that the first word loses */
+            rate = 30;
+        if (voice_there() && id >= 1 && id <= 5) /* frequencies, and which radio receives and transmits */
+            rate = 10;
     } OAN_END;
     o_sim_sub(sim, name, id, rate);
     OAN_TRY {

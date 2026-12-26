@@ -38,12 +38,24 @@ typedef struct sw_slot {                                         /* QtPrivate::Q
     void (*impl)(int which, struct sw_slot *self, void *receiver, void **args, sw_bool *ret);
 } sw_slot;
 
+typedef struct { void *d; const float *p; int64_t n; } sw_floats; /* QList<float> */
+
+/* Voice. The library's std::string and std::vector, as MSVC lays them out: only to be read by swift. */
+typedef struct { union { char text[16]; const char *p; } u; uint64_t n, cap; } sw_cstr; /* cap 15: in text */
+typedef struct { const void *first, *last, *end; } sw_vec;
+typedef struct { uint16_t radio; uint32_t hz; float ratio; } sw_heard_on;
+typedef struct { sw_cstr from; uint32_t seq; sw_vec opus; sw_bool last; sw_vec on; } sw_heard; /* 20 ms that came in */
+typedef struct { uint32_t seq; sw_bytes opus; } sw_spoken;       /* 20 ms of the microphone */
+typedef char sw_heard_size[sizeof(sw_heard) == 96 && offsetof(sw_heard, opus) == 0x28 && offsetof(sw_heard, last) == 0x40 &&
+                           offsetof(sw_heard, on) == 0x48 && sizeof(sw_heard_on) == 12 && offsetof(sw_spoken, opus) == 8 ? 1 : -1];
+
 /* swift's values */
 SW_BOX(sw_unit, 32);
 SW_BOX(sw_num, 48);        /* angle, length, speed, frequency, time, latitude, longitude */
 SW_BOX(sw_alt, 72);
 SW_BOX(sw_heading, 64);
 SW_BOX(sw_callsign, 96);
+SW_BOX(sw_callsigns, 16);                                        /* a set of them */
 SW_BOX(sw_coord, 120);
 SW_BOX(sw_elev, 176);
 SW_BOX(sw_ground, 24);
@@ -429,6 +441,36 @@ typedef struct {
     sw_bool (*h_cockpit)(void *aware, const void *com1, const void *com2, const sw_xpdr *, const void *who);
     void (*q_conn_dtor)(void **);
     void *(*g_main_window)(void);
+
+    /* voice: vc is swift's voice client, which lives on a thread of its own */
+    sw_bool (*v_login)(void *audio);                     /* swift is online: its voice may connect too */
+    void (*v_connect)(void *vc, const sw_str *id, const sw_str *password, const sw_str *callsign, const sw_str *client);
+    sw_bool (*v_connected)(const void *vc);
+    sw_bool (*v_alive)(const void *vc);
+    void (*v_mic)(void *vc, const sw_spoken *);          /* every 20 ms while its audio runs, key down or not */
+    void (*v_ptt)(void *vc, sw_bool down, const void *who); /* a signal: it has changed */
+    void (*v_audio)(void *vc, const void *in, const void *out); /* a signal: its devices run */
+    void (*v_effects)(void *vc, sw_bool off);
+    void (*v_own)(void *vc, const sw_aircraft *, sw_bool signals);
+    void (*v_radios)(void *vc, sw_bool frequencies);
+    void (*v_names)(void *vc, const sw_callsigns *com1, const sw_callsigns *com2); /* a signal */
+    void (*v_gone)(void *vc);
+    void (*v_heard)(void *vc, const sw_heard *);
+    void (*v_status)(void *vc, int connected);           /* a signal */
+    void (*v_set_ptt)(void *vc, sw_bool down);
+    void (*v_block)(void *vc, sw_bool no_transmitting);
+    sw_bool (*v_rx_on)(const void *vc, uint16_t radio);
+    sw_bool (*v_tx_on)(const void *vc, uint16_t radio);
+    sw_bool (*v_loopback)(const void *vc);
+    sw_bool (*v_started)(const void *vc);
+    void (*v_add)(void *buffer, const sw_floats *);
+    int (*v_buffered)(const void *buffer);               /* samples */
+    void (*v_rate)(void *encoder, int bits);
+    int (*v_codec)(void *opus, int request, ...);
+    sw_bool (*v_flag)(const void *settings, int flag);
+    void *(*set_ctor)(sw_callsigns *, const sw_strs *, int hint);
+    void (*set_dtor)(sw_callsigns *);
+    void (*w_line_hint)(void *line, const sw_str *);
 } sw_fns;
 
 extern sw_fns sw;

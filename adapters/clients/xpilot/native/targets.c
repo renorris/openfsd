@@ -136,7 +136,10 @@ static int on_loaded(void)
      * itself. The variable is this process's only. */
     if (!SetEnvironmentVariableW(L"QML_DISABLE_DISK_CACHE", L"1"))
         return -1;
-    return ui_prepare() == 0 ? store_prepare() : -1;
+    if (ui_prepare() != 0 || store_prepare() != 0)
+        return -1;
+    voice_prepare(); /* the client also runs without it */
+    return 0;
 }
 static void on_start(void) { life_ready(); }
 static void on_event(const oa_event *ev)
@@ -145,13 +148,20 @@ static void on_event(const oa_event *ev)
         in_message(&ev->msg);
     else if (ev->type >= OA_EV_PEER_APPEAR && ev->type <= OA_EV_POSITION)
         peers_event(ev);
+    else if (ev->type >= OA_EV_VOICE)
+        voice_event(ev);
     else
         life_event(ev);
 }
-static void on_shutdown(void) { peers_stop(); }
+static void on_shutdown(void)
+{
+    voice_end();
+    peers_stop();
+}
 static void on_disabled(const char *why)
 {
     (void)why; /* in the log already */
+    voice_end();
     peers_stop();
     if (oan_was_online())
         life_ended();

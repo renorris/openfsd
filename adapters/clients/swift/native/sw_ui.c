@@ -204,25 +204,7 @@ void *hk_h_webdata(void *self, uint32_t readers, const void *config, void *owner
 
 /* ---- widgets ------------------------------------------------------------- */
 
-static void *find_below(const void *object, const char *name, int depth)
-{
-    const sw_ptrs *c = sw.q_children(object);
-    int64_t i;
-    for (i = 0; i < c->n; i++) {
-        sw_str s;
-        char b[80];
-        void *hit;
-        (void)sw_u8(sw.q_obj_name(c->p[i], &s), b, sizeof b);
-        sw.q_str_dtor(&s);
-        if (strcmp(b, name) == 0)
-            return c->p[i];
-        if (depth > 0 && (hit = find_below(c->p[i], name, depth - 1)) != NULL)
-            return hit;
-    }
-    return NULL;
-}
-
-static void *find(const void *object, const char *name) { return object != NULL ? find_below(object, name, 40) : NULL; }
+static void *find(const void *object, const char *name) { return sw_find(object, name); }
 
 static int hide(void *in, const char *name)
 {
@@ -235,7 +217,7 @@ static int hide(void *in, const char *name)
 /* ---- the login page ------------------------------------------------------ */
 
 static SRWLOCK lock = SRWLOCK_INIT;
-static struct { int state; char why[300]; } now;       /* under the lock */
+static struct { int state; char why[300]; int voice; char voice_line[200]; } now = {0, "", -1, ""}; /* under the lock */
 static void *login, *who[2], *how[2];                  /* main thread */
 
 static void set_label(void *label, const char *text)
@@ -258,16 +240,17 @@ static void set_line(void *label, const char *text)
 
 static void show_state(void *unused)
 {
-    char text[400], why[300];
+    char text[600], why[300], voice[200];
     int st;
     (void)unused;
     AcquireSRWLockShared(&lock);
     st = now.state;
     strcpy(why, now.why);
+    strcpy(voice, now.voice_line);
     ReleaseSRWLockShared(&lock);
     switch (st) {
     case SW_UI_CONNECTING: strcpy(text, "Connecting"); break;
-    case SW_UI_ONLINE: strcpy(text, "Online"); break;
+    case SW_UI_ONLINE: (void)snprintf(text, sizeof text, voice[0] ? "Online. %s" : "Online%s", voice); break;
     case SW_UI_RECONNECTING: strcpy(text, "Reconnecting: your session is kept"); break;
     default: /* swift connects only with a simulator: its button is grey until then, and it does not say why */
         (void)snprintf(text, sizeof text, why[0] ? "Offline: %s" : "Offline%s",
@@ -679,7 +662,7 @@ static int hide_tab(void *tabs, const char *page)
     return i >= 0;
 }
 
-/* Voice needs a voice server, which openfsd has not. The output device stays: swift's sounds use it. */
+/* For a network without voice. The output device stays: swift's sounds use it. */
 static const char *const voice[] = {
     "lbl_VolumeIn", "hs_VolumeIn", "tb_ResetInVolume", "wi_InDevice", "lbl_SetupAudioInputDevice", "wi_TestAudio",
     "lbl_SetupAudioLoopback", "fr_TxRx", "lbl_InLevelMeter", "wip_InLevelMeter", "cb_DisableAudioEffects",
@@ -687,13 +670,96 @@ static const char *const voice[] = {
     "tb_ResetOutVolumeCom2",
 };
 
+static void *audio_page, *audio_info; /* main thread */
+
+static void show_voice(void *unused)
+{
+    static int hidden, hinted;
+    char line[200];
+    int no, found = 0;
+    size_t i;
+    void *w;
+    sw_str s;
+    (void)unused;
+    show_state(NULL);
+    if (audio_page == NULL)
+        return;
+    AcquireSRWLockShared(&lock);
+    no = now.voice == 0;
+    strcpy(line, now.voice_line);
+    ReleaseSRWLockShared(&lock);
+    if (no != hidden) {
+        hidden = no;
+        for (i = 0; i < sizeof voice / sizeof voice[0]; i++)
+            if ((w = find(audio_page, voice[i])) != NULL) {
+                sw.w_set_visible(w, !no);
+                found++;
+            }
+        oan_log("audio page: %d of %d %s", found, (int)(sizeof voice / sizeof voice[0]), no ? "hidden" : "shown");
+    }
+    /* what the line has to say when nobody is heard */
+    if (audio_info != NULL && (line[0] != '\0' || hinted)) {
+        hinted = line[0] != '\0';
+        sw.w_line_hint(audio_info, sw_qs(&s, line));
+        sw.q_str_dtor(&s);
+    }
+}
+
+void sw_ui_voice(int offered, const char *line)
+{
+    AcquireSRWLockExclusive(&lock);
+    now.voice = offered;
+    sw_clean_text(line, 160, now.voice_line, sizeof now.voice_line);
+    ReleaseSRWLockExclusive(&lock);
+    (void)sw_on_main(show_voice, NULL);
+}
+
+void sw_ui_voice_again(void) { (void)sw_on_main(show_voice, NULL); }
+
+/* With the adapter off: its last word on the page would be wrong. */
+static void voice_over(void *unused)
+{
+    (void)unused;
+    OAN_TRY_ALWAYS {
+        if (audio_info != NULL && ready()) {
+            sw_str s;
+            sw.w_line_hint(audio_info, sw_qs(&s, "Voice is off: the openfsd adapter has stopped."));
+            sw.q_str_dtor(&s);
+        }
+    } OAN_END;
+}
+
+void sw_ui_voice_over(void) { (void)on_main(voice_over, NULL, 1); }
+
+static volatile LONG tones_shown = 1;
+
+/* Also with the adapter off. */
+static void show_tones(void *unused)
+{
+    (void)unused;
+    OAN_TRY_ALWAYS {
+        static int is = 1;
+        int to = tones_shown != 0, n;
+        if (to != is && ready()) {
+            is = to;
+            n = sw_show_tones(sw.g_main_window(), to);
+            oan_log("tone switches: %d of 4 %s", n, to ? "shown" : "hidden");
+        }
+    } OAN_END;
+}
+
+void sw_ui_tones(int shown)
+{
+    InterlockedExchange(&tones_shown, shown != 0);
+    (void)on_main(show_tones, NULL, 1);
+}
+
 static void CALLBACK change_rest(HWND h, UINT msg, UINT_PTR id, DWORD t)
 {
     static int tries, settings, sound, map, data;
     (void)h; (void)msg; (void)t;
     OAN_TRY {
         void *main_window = ready() ? sw.g_main_window() : NULL, *w;
-        size_t i;
         tries++;
         if (main_window != NULL) {
             if (!settings && (w = find(main_window, "tb_SettingsTrafficNetworkServers")) != NULL) {
@@ -708,14 +774,14 @@ static void CALLBACK change_rest(HWND h, UINT msg, UINT_PTR id, DWORD t)
                 }
             }
             if (!sound && (w = find(main_window, "wi_InDevice")) != NULL) {
-                void *page = find(main_window, "comp_DeviceVolume");
-                if (page == NULL)
-                    page = main_window;
-                for (i = 0; i < sizeof voice / sizeof voice[0]; i++)
-                    sound += hide(page, voice[i]);
-                oan_log("audio page: %d of %d hidden", sound, (int)(sizeof voice / sizeof voice[0]));
+                audio_page = find(main_window, "comp_DeviceVolume");
+                audio_info = find(audio_page, "le_Info");
+                if (audio_page == NULL)
+                    audio_page = main_window;
+                sound = 1;
+                show_voice(NULL);
             }
-            if (!map && (w = find(main_window, "menu_AfvMap")) != NULL) {
+            if (!map && (w = find(main_window, "menu_*Map")) != NULL) {
                 sw.w_act_visible(w, 0);
                 map = 1;
             }

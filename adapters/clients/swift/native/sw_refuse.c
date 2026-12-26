@@ -53,6 +53,22 @@ void rf_h_line(void *nc, const sw_str *line)
     (void)line;
 }
 
+/* swift takes it for a voice server that does not answer, and stays without voice. */
+sw_bool rf_v_login(void *audio)
+{
+    (void)audio;
+    return 0;
+}
+
+void rf_v_connect(void *vc, const sw_str *id, const sw_str *password, const sw_str *callsign, const sw_str *client)
+{
+    (void)vc;
+    (void)id;
+    (void)password;
+    (void)callsign;
+    (void)client;
+}
+
 sw_server *rf_h_last_server(const void *self, sw_server *ret) { (void)self; return sw_our_server(ret); }
 sw_server *rf_h_last_vatsim(const void *self, sw_server *ret) { (void)self; return sw_our_server(ret); }
 sw_server *rf_h_cur_server(const void *self, sw_server *ret) { (void)self; return sw_our_server(ret); }

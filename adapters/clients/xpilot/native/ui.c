@@ -52,6 +52,21 @@ uint8_t h_res_register(int version, const uint8_t *tree, const uint8_t *names, c
     return o_res_register(version, tree, names, data);
 }
 
+/* What the windows show of voice: the same way (edits.c). It changes with everyone who is heard: not for the log. */
+void ui_voice(int voice, uint32_t transmitting, int page, const char *text)
+{
+    char line[300];
+    qstr q;
+    void *args[2];
+    if (g_nm == NULL)
+        return;
+    (void)snprintf(line, sizeof line, "\x02%c%c%c%s", voice ? '1' : '0', '0' + (int)(transmitting & 3), page ? '1' : '0', text);
+    q = qs(line);
+    args[0] = NULL;
+    args[1] = &q;
+    f_nm_meta(g_nm, 0, SIG_NM_SERVER, args);
+    qs_free(&q);
+}
 /* The state line is a message to the main window that only the edited one understands. */
 void ui_state(xp_state s, const char *text)
 {

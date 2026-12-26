@@ -84,4 +84,27 @@ typedef struct {
 /* answer_ft: what swift knows now, NAN for nothing. Returns NAN when nothing is known. */
 double sw_ground_below(sw_ground_seen *seen, double answer_ft, double lat, double lon, double now_ms);
 
+/* ---- voice ---- */
+#define SW_FRAME 960             /* 20 ms at 48 kHz */
+#define SW_FRAME_MAX (SW_FRAME + 4)
+#define SW_CUSHION_MAX 5760      /* 120 ms */
+
+/* What stands ready in swift's buffer for one radio. The library gives a frame every 20 ms by the computer's clock, the
+ * sound card takes them by its own, in pieces of any size. So a stream begins with some silence, more of it once the
+ * buffer has run dry, and frames are made up to 0.4 % longer or shorter, which nobody hears, to keep a little in it. */
+typedef struct {
+    int want;                    /* silence to begin with, in samples */
+    int flowing;                 /* the stream goes on: an empty buffer now means it was too little */
+    int seen, least, slip;       /* of the last frames */
+    int good;                    /* frames since it ran dry */
+    uint32_t dry, cut;           /* how often it ran dry; frames left out because far too much stood there */
+} sw_cushion;
+void sw_cushion_init(sw_cushion *c);
+void sw_cushion_begin(sw_cushion *c);     /* a stream begins, or begins again */
+/* Before each frame, with the samples that are still in the buffer: the silence to put in first; *len: how long to make
+ * the frame, at most SW_FRAME_MAX, or 0: leave it out. */
+int sw_cushion_next(sw_cushion *c, int buffered, int *len);
+/* n samples made m, both at least 2. */
+void sw_stretch(const float *in, int n, float *out, int m);
+
 #endif

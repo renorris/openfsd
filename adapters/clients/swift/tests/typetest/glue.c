@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The glue of the type test: hooks nothing, waits until swift's types are registered, runs the test, says so in
+/* The glue of the type test: hooks only what makes swift read its own network's data (never here), waits until swift's types are registered, runs the test, says so in
  * adapter.log. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -26,6 +26,19 @@ static void CALLBACK on_timer(HWND h, UINT m, UINT_PTR id, DWORD t)
         KillTimer(NULL, id);
         oan_log("types: result %d", sw_self_test());
     } OAN_END;
+}
+
+tt_webdata_fn tt_real, tt_real_off;
+
+void *tt_webdata(void *self, uint32_t readers, const void *config, void *owner)
+{
+    oan_log("types: data readers: %x of %x", (unsigned)(readers & ~SW_VATSIM_READERS), (unsigned)readers);
+    return tt_real(self, readers & ~SW_VATSIM_READERS, config, owner);
+}
+
+void *tt_webdata_off(void *self, uint32_t readers, const void *config, void *owner)
+{
+    return tt_real_off(self, readers & ~SW_VATSIM_READERS, config, owner);
 }
 
 int sw_on_loaded(void) { return 0; }

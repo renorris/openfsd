@@ -10,7 +10,7 @@
 static const struct { const char *name; size_t size; } sizes[] = {
 #define T(name, type) {"swift::misc::" name, sizeof(type)}
     {"QString", sizeof(sw_str)}, {"QDateTime", sizeof(sw_time)}, {"QJsonObject", sizeof(sw_json)},
-    T("aviation::CAircraftSituation", sw_sit), T("aviation::CCallsign", sw_callsign), T("aviation::CTransponder", sw_xpdr),
+    T("aviation::CAircraftSituation", sw_sit), T("aviation::CCallsign", sw_callsign), T("aviation::CCallsignSet", sw_callsigns), T("aviation::CTransponder", sw_xpdr),
     T("aviation::CAircraftParts", sw_parts), T("aviation::CAircraftLights", sw_lights), T("aviation::CAircraftEngine", sw_engine),
     T("aviation::CAircraftEngineList", sw_engines), T("aviation::CAltitude", sw_alt), T("aviation::CHeading", sw_heading),
     T("aviation::COnGroundInfo", sw_ground), T("aviation::CAircraftVelocity", sw_velocity),

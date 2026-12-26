@@ -275,3 +275,71 @@ double sw_ground_below(sw_ground_seen *seen, double answer_ft, double lat, doubl
     }
     return seen->have ? seen->ft : NAN;
 }
+
+/* ---- voice ---------------------------------------------------------------- */
+
+#define CUSHION 2880             /* 60 ms: sound cards take their sound in pieces of some 10 ms */
+#define CUSHION_STEP 960
+#define GOOD 1500                /* frames without a gap, 30 s of voices: less is tried again */
+#define SEEN 128                 /* frames, about 2.5 s */
+#define PLENTY 3360              /* the buffer never fell below this: too much */
+#define SCARCE 960               /* two pieces of a sound card */
+#define FAR_TOO_MUCH 14400       /* 300 ms: the sound card stood still */
+
+void sw_cushion_init(sw_cushion *c)
+{
+    memset(c, 0, sizeof *c);
+    c->want = CUSHION;
+}
+
+void sw_cushion_begin(sw_cushion *c) { c->flowing = 0; }
+
+int sw_cushion_next(sw_cushion *c, int buffered, int *len)
+{
+    int lead = 0;
+    *len = SW_FRAME;
+    if (++c->good == GOOD) {
+        c->good = 0;
+        if (c->want > CUSHION)
+            c->want -= CUSHION_STEP;
+    }
+    if (buffered <= 0) {
+        if (c->flowing) {
+            c->dry++;
+            c->good = 0;
+            if (c->want < SW_CUSHION_MAX)
+                c->want += CUSHION_STEP;
+        }
+        lead = c->want;
+        c->seen = c->slip = 0;
+    } else if (buffered > FAR_TOO_MUCH) {
+        *len = 0;
+        c->cut++;
+        c->seen = c->slip = 0;
+    } else {
+        if (c->seen == 0 || buffered < c->least)
+            c->least = buffered;
+        if (++c->seen == SEEN) {
+            c->slip = c->least > PLENTY ? -4 : c->least < SCARCE ? 4 : 0;
+            c->seen = 0;
+        }
+        *len += c->slip;
+    }
+    c->flowing = 1;
+    return lead;
+}
+
+void sw_stretch(const float *in, int n, float *out, int m)
+{
+    int i;
+    if (n == m) {
+        memcpy(out, in, (size_t)n * sizeof *in);
+        return;
+    }
+    for (i = 0; i < m; i++) {
+        double at = (double)i * (n - 1) / (m - 1);
+        int k = (int)at;
+        float part = (float)(at - k);
+        out[i] = k + 1 < n ? in[k] + (in[k + 1] - in[k]) * part : in[n - 1];
+    }
+}

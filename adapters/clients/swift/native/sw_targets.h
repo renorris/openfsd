@@ -321,7 +321,35 @@
     X(C, xpdr_mode      , misc      , "?getTransponderMode@CTransponder@aviation@misc@swift@@QEBA?AW4TransponderMode@1234@XZ") \
     X(C, xpdr_set_mode  , misc      , "?setTransponderMode@CTransponder@aviation@misc@swift@@QEAA_NW4TransponderMode@1234@@Z") \
     X(H, h_cockpit      , misc      , "?updateCockpit@COwnAircraftAware@simulation@misc@swift@@QEAA_NAEBVCComSystem@aviation@34@0AEBVCTransponder@634@AEBVCIdentifier@34@@Z") \
-    X(H, h_start_timer  , Qt6Core   , "?startTimer@QObject@@QEAAHHW4TimerType@Qt@@@Z")
+    X(H, h_start_timer  , Qt6Core   , "?startTimer@QObject@@QEAAHHW4TimerType@Qt@@@Z") \
+    X(G, v_login        , core      , "?connectAudioWithNetworkCredentials@CContextAudioBase@context@core@swift@@QEAA_NXZ") \
+    X(G, v_connect      , core      , "?connectTo@CAfvClient@clients@afv@core@swift@@QEAAXAEBVQString@@000@Z") \
+    X(H, v_connected    , core      , "?isConnected@CAfvClient@clients@afv@core@swift@@QEBA_NXZ") \
+    X(H, v_alive        , core      , "?isVoiceServerAlive@CAfvClient@clients@afv@core@swift@@AEBA_NXZ") \
+    X(H, v_mic          , core      , "?opusDataAvailable@CAfvClient@clients@afv@core@swift@@AEAAXAEBUOpusDataAvailableArgs@audio@345@@Z") \
+    X(H, v_ptt          , core      , "?ptt@CAfvClient@clients@afv@core@swift@@QEAAX_NAEBVCIdentifier@misc@5@@Z") \
+    X(H, v_audio        , core      , "?startedAudio@CAfvClient@clients@afv@core@swift@@QEAAXAEBVCAudioDeviceInfo@audio@misc@5@0@Z") \
+    X(H, v_effects      , core      , "?setBypassEffects@CAfvClient@clients@afv@core@swift@@QEAAX_N@Z") \
+    X(H, v_own          , core      , "?updateFromOwnAircraft@CAfvClient@clients@afv@core@swift@@QEAAXAEBVCSimulatedAircraft@simulation@misc@5@_N@Z") \
+    X(H, v_radios       , core      , "?updateTransceivers@CAfvClient@clients@afv@core@swift@@AEAAX_N@Z") \
+    X(H, v_names        , core      , "?receivedCallsignsChanged@CAfvClient@clients@afv@core@swift@@QEAAXAEBVCCallsignSet@aviation@misc@5@0@Z") \
+    X(H, v_gone         , core      , "??1CAfvClient@clients@afv@core@swift@@UEAA@XZ") \
+    X(C, v_heard        , core      , "?audioOutDataAvailable@CAfvClient@clients@afv@core@swift@@AEAAXAEBUAudioRxOnTransceiversDto@345@@Z") \
+    X(C, v_status       , core      , "?connectionStatusChanged@CAfvClient@clients@afv@core@swift@@QEAAXW4ConnectionStatus@12345@@Z") \
+    X(C, v_set_ptt      , core      , "?setPtt@CAfvClient@clients@afv@core@swift@@QEAAX_N@Z") \
+    X(C, v_block        , core      , "?toggleTransmissionCapability@CAfvClient@clients@afv@core@swift@@AEAAX_N@Z") \
+    X(C, v_rx_on        , core      , "?isEnabledTransceiver@CAfvClient@clients@afv@core@swift@@QEBA_NG@Z") \
+    X(C, v_tx_on        , core      , "?isTransmittingTransceiver@CAfvClient@clients@afv@core@swift@@QEBA_NG@Z") \
+    X(C, v_loopback     , core      , "?isLoopback@CAfvClient@clients@afv@core@swift@@QEBA_NXZ") \
+    X(C, v_started      , core      , "?isStarted@CAfvClient@clients@afv@core@swift@@QEBA_NXZ") \
+    X(H, v_add          , sound     , "?addSamples@CBufferedWaveProvider@sample_provider@sound@swift@@QEAAXAEBV?$QList@M@@@Z") \
+    X(C, v_buffered     , sound     , "?getBufferedBytes@CBufferedWaveProvider@sample_provider@sound@swift@@QEBAHXZ") \
+    X(H, v_rate         , sound     , "?setBitRate@COpusEncoder@codecs@sound@swift@@QEAAXH@Z") \
+    X(C, v_codec        , opus      , "opus_encoder_ctl") \
+    X(H, v_flag         , misc      , "?isNotificationFlagSet@CSettings@audio@misc@swift@@QEBA_NW4NotificationFlag@CNotificationSounds@234@@Z") \
+    X(C, set_ctor       , misc      , "??0CCallsignSet@aviation@misc@swift@@QEAA@AEBV?$QList@VQString@@@@W4TypeHint@CCallsign@123@@Z") \
+    X(C, set_dtor       , misc      , "??1CCallsignSet@aviation@misc@swift@@QEAA@XZ") \
+    X(C, w_line_hint    , Qt6Widgets, "?setPlaceholderText@QLineEdit@@QEAAXAEBVQString@@@Z")
 #define SW_NAME_h_initiate "connect"
 #define SW_NAME_h_pending "connection time limit"
 #define SW_NAME_h_disconnect "disconnect"
@@ -361,3 +389,18 @@
 #define SW_NAME_h_ident "ident button"
 #define SW_NAME_h_cockpit "radios and transponder"
 #define SW_NAME_h_start_timer "simulator queue timer"
+#define SW_NAME_v_login "voice login"
+#define SW_NAME_v_connect "voice connection"
+#define SW_NAME_v_connected "voice connection state"
+#define SW_NAME_v_alive "voice server state"
+#define SW_NAME_v_mic "microphone"
+#define SW_NAME_v_ptt "push-to-talk"
+#define SW_NAME_v_audio "start of the audio devices"
+#define SW_NAME_v_effects "radio effects"
+#define SW_NAME_v_own "tuned radios"
+#define SW_NAME_v_radios "radio switches"
+#define SW_NAME_v_names "callsigns on the radio"
+#define SW_NAME_v_gone "end of voice"
+#define SW_NAME_v_add "received sound"
+#define SW_NAME_v_rate "microphone codec"
+#define SW_NAME_v_flag "radio tones"

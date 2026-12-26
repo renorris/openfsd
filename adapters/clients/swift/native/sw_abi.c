@@ -24,6 +24,10 @@ SW_TARGETS(X_STEPS)
 #ifdef SW_TYPES_ONLY
 #define ENTRY_H(id, module) ENTRY_C(id, module)
 #define ENTRY_G(id, module) ENTRY_C(id, module)
+/* The test's only hook, tests/typetest/glue.c: without the adapter's gates swift would ask its own network for data. */
+#define LAST_ENTRY \
+    {SW_NAME_h_webdata, "core.dll", 0, steps_h_webdata, NULL, NULL, OAN_HOOK_INLINE, (oan_fn)tt_webdata, &tt_real, \
+     OAN_GATE, (oan_fn)tt_webdata_off, &tt_real_off},
 #else /* "Gates and passes" in client.h */
 #define ENTRY_H(id, module) \
     {SW_NAME_##id, #module ".dll", 0, steps_##id, NULL, NULL, OAN_HOOK_INLINE, (oan_fn)hk_##id, &sw.id, OAN_PASS, NULL, NULL},
@@ -31,7 +35,10 @@ SW_TARGETS(X_STEPS)
     {SW_NAME_##id, #module ".dll", 0, steps_##id, NULL, NULL, OAN_HOOK_INLINE, (oan_fn)hk_##id, &sw.id, OAN_GATE, (oan_fn)rf_##id, &sw_real.id},
 #endif
 #define X_ENTRY(kind, id, module, symbol) ENTRY_##kind(id, module)
-static const oan_target targets[] = {SW_TARGETS(X_ENTRY)};
+#ifndef LAST_ENTRY
+#define LAST_ENTRY
+#endif
+static const oan_target targets[] = {SW_TARGETS(X_ENTRY) LAST_ENTRY};
 
 const oan_client oan_client_glue = {
     OAN_ABI, targets, sizeof targets / sizeof targets[0],

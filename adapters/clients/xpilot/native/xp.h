@@ -236,11 +236,25 @@ void h_net_ctaf(void *nm, qstr *station);
 void h_tc_validate(void *self, qstr *code);
 extern void (*o_tc_validate)(void *, qstr *);
 
+int store_read(const WCHAR *path, size_t max, char **out, size_t *n); /* 1: free(*out); 0: no such file; -1: it cannot be read */
+
+/* ---- voice.c -------------------------------------------------------------- */
+void voice_prepare(void);                                /* before the client runs */
+int voice_there(void);                                   /* the client's voice was found, and is ours */
+void voice_online(void *object, int allowed);
+void voice_offline(void);
+void voice_lost(void);                                   /* the connection, which comes back by itself */
+void voice_sim_lost(void);                               /* any thread */
+void voice_event(const oa_event *ev);
+void voice_window(void);                                 /* the main window is there now */
+void voice_end(void);                                    /* no session any more */
+
 /* ---- ui.c: the screens ---------------------------------------------------- */
 int ui_prepare(void);                                    /* before the client runs; -1: it must not start */
 uint8_t h_res_register(int version, const uint8_t *tree, const uint8_t *names, const uint8_t *data);
 extern uint8_t (*o_res_register)(int, const uint8_t *, const uint8_t *, const uint8_t *);
 void ui_state(xp_state s, const char *text);             /* the state line */
+void ui_voice(int voice, uint32_t transmitting, int page, const char *text); /* talk.h: talk_show */
 
 #ifdef XP_FAULT_TEST /* test builds only: a fault of the adapter at a chosen moment */
 void fault_at(const char *moment);

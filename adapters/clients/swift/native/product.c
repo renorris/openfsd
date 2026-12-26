@@ -13,6 +13,8 @@ static const oan_file files_0_15_170[] = {
     {"bin\\core.dll", "b2710b30e3bc67868c535f369a7d2d9e98113e6c2636cec406a23f8b226b1ce3"},
     {"bin\\misc.dll", "284c856fcfb42bc357fa7f47325a99b69974f80c78aa4dcba5c540112a44c874"},
     {"bin\\gui.dll", "9a0e562d7a8a00e3c4a74971c1a2ad5571d4581a383194272ee57bb5f7306180"},
+    {"bin\\sound.dll", "b97a182b7a7ebd36efb160e82b7fc25dba679e8d5f1b9b4e39c198b5099a3c8b"},
+    {"bin\\opus.dll", "c505961acd75c60db9e7c5d7410f898ecf8d39786d522b5735345b6e06860f15"},
     {"bin\\Qt6Core.dll", "9fbea00b87ceae5f9e319c23010eacb903ed460c661b9b1b17bcabd02bf1eec2"},
     {"bin\\Qt6Gui.dll", "63c31e9f79faee8e6ac3919f13be59d293c4fa5f091d200cb683c9f1ea4e6ae7"},
     {"bin\\Qt6Widgets.dll", "6c139cf501fd4a4cf2b690520df79dd02687df061d51eb6b3c91757d503ef909"},

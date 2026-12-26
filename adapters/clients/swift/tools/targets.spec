@@ -345,6 +345,36 @@ c xpdr_set_mode    misc  bool aviation::CTransponder::setTransponderMode(aviatio
 h h_cockpit        misc  bool simulation::COwnAircraftAware::updateCockpit(aviation::CComSystem const &, aviation::CComSystem const &, aviation::CTransponder const &, CIdentifier const &)
 h h_start_timer    Qt6Core  int QObject::startTimer(int, Qt::TimerType)
 
+# --- voice ---
+g v_login          core  bool context::CContextAudioBase::connectAudioWithNetworkCredentials(void)
+g v_connect        core  void afv::clients::CAfvClient::connectTo(QString const &, QString const &, QString const &, QString const &)
+h v_connected      core  bool afv::clients::CAfvClient::isConnected(void) const
+h v_alive          core  bool afv::clients::CAfvClient::isVoiceServerAlive(void) const
+h v_mic            core  void afv::clients::CAfvClient::opusDataAvailable(afv::audio::OpusDataAvailableArgs const &)
+h v_ptt            core  void afv::clients::CAfvClient::ptt(bool, CIdentifier const &)
+h v_audio          core  void afv::clients::CAfvClient::startedAudio(audio::CAudioDeviceInfo const &, audio::CAudioDeviceInfo const &)
+h v_effects        core  void afv::clients::CAfvClient::setBypassEffects(bool)
+h v_own            core  void afv::clients::CAfvClient::updateFromOwnAircraft(simulation::CSimulatedAircraft const &, bool)
+h v_radios         core  void afv::clients::CAfvClient::updateTransceivers(bool)
+h v_names          core  void afv::clients::CAfvClient::receivedCallsignsChanged(aviation::CCallsignSet const &, aviation::CCallsignSet const &)
+h v_gone           core  afv::clients::CAfvClient::~CAfvClient(void)
+c v_heard          core  void afv::clients::CAfvClient::audioOutDataAvailable(afv::AudioRxOnTransceiversDto const &)
+c v_status         core  void afv::clients::CAfvClient::connectionStatusChanged(afv::clients::CAfvClient::ConnectionStatus)
+c v_set_ptt        core  void afv::clients::CAfvClient::setPtt(bool)
+c v_block          core  void afv::clients::CAfvClient::toggleTransmissionCapability(bool)
+c v_rx_on          core  bool afv::clients::CAfvClient::isEnabledTransceiver(unsigned short) const
+c v_tx_on          core  bool afv::clients::CAfvClient::isTransmittingTransceiver(unsigned short) const
+c v_loopback       core  bool afv::clients::CAfvClient::isLoopback(void) const
+c v_started        core  bool afv::clients::CAfvClient::isStarted(void) const
+h v_add            sound void swift::sound::sample_provider::CBufferedWaveProvider::addSamples(QList<float> const &)
+c v_buffered       sound int swift::sound::sample_provider::CBufferedWaveProvider::getBufferedBytes(void) const
+h v_rate           sound void swift::sound::codecs::COpusEncoder::setBitRate(int)
+c v_codec          opus  opus_encoder_ctl
+h v_flag           misc  bool audio::CSettings::isNotificationFlagSet(audio::CNotificationSounds::NotificationFlag) const
+c set_ctor         misc  aviation::CCallsignSet::CCallsignSet(QList<QString> const &, aviation::CCallsign::TypeHint)
+c set_dtor         misc  aviation::CCallsignSet::~CCallsignSet(void)
+c w_line_hint      Qt6Widgets void QLineEdit::setPlaceholderText(QString const &)
+
 # Plain names of what is hooked: the log and the user see them.
 n h_initiate connect
 n h_pending connection time limit
@@ -385,3 +415,18 @@ n h_add new aircraft
 n h_ident ident button
 n h_cockpit radios and transponder
 n h_start_timer simulator queue timer
+n v_login voice login
+n v_connect voice connection
+n v_connected voice connection state
+n v_alive voice server state
+n v_mic microphone
+n v_ptt push-to-talk
+n v_audio start of the audio devices
+n v_effects radio effects
+n v_own tuned radios
+n v_radios radio switches
+n v_names callsigns on the radio
+n v_gone end of voice
+n v_add received sound
+n v_rate microphone codec
+n v_flag radio tones

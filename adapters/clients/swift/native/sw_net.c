@@ -468,6 +468,7 @@ void sw_net_connect(void *nc, uint32_t sim_type)
         if (oan_home_here() != 0)
             oan_log("this thread cannot be the home thread");
         oan_log("swift's network part is there");
+        sw_voice_start();
     }
     if (N.timer == 0)
         N.timer = SetTimer(NULL, 0, TICK_MS, on_tick);
@@ -824,6 +825,8 @@ static void got_message(const oa_msg *m)
 void sw_on_event(const oa_event *ev)
 {
     peer *p;
+    if (sw_voice_event(ev))
+        return;
     if (ev->type == OA_EV_OFFLINE) {
         offline(ev);
         return;
@@ -888,15 +891,22 @@ int sw_on_loaded(void)
     return 0;
 }
 
-void sw_on_shutdown(void) { sw_sim_report(); }
+void sw_on_shutdown(void)
+{
+    sw_sim_report();
+    sw_voice_end(0);
+}
 
 void sw_on_disabled(const char *why)
 {
     int up = N.phase == UP;
+    sw_voice_end(1);
     sw_ui_closed();
     end_it();
     if (up) {
-        sw_say(SW_SAY_ERROR, why);
+        char line[300];
+        (void)snprintf(line, sizeof line, "The openfsd adapter has stopped. Close swift and start it again from the openfsd app. (%s)", why);
+        sw_say(SW_SAY_ERROR, line);
         sw_ui_state(SW_UI_OFFLINE, why);
         swift_disconnect();
     }

@@ -174,6 +174,7 @@ static const char TRAFFIC[] = "/xswiftbus/traffic", TRAFFIC_I[] = "org.swift_pro
 static double there[6];
 static int have_there;
 
+static uint32_t com_khz[2] = {118500, 121500};
 static int typeless; /* the simulator does not say what the own aircraft is */
 
 /* the first two heights written for each aircraft */
@@ -287,7 +288,7 @@ static void call(link_ *l, uint32_t serial, int no_reply, const char *path, cons
         sig = "dddddd";
     } else if (IS("getOwnAircraftCom1Data") || IS("getOwnAircraftCom2Data")) {
         com_reads++;
-        o_u32(&r, strstr(m, "Com1") ? 118500 : 121500); o_u32(&r, 122800); o_dbl(&r, 1); o_u32(&r, 1); o_u32(&r, strstr(m, "Com1") != NULL);
+        o_u32(&r, com_khz[strstr(m, "Com1") ? 0 : 1]); o_u32(&r, 122800); o_dbl(&r, 1); o_u32(&r, 1); o_u32(&r, strstr(m, "Com1") != NULL);
         sig = "iidbb";
     } else if (IS("getOwnAircraftXpdr")) { o_u32(&r, (uint32_t)squawk); o_u32(&r, (uint32_t)xmode); o_u32(&r, (uint32_t)ident); sig = "iib";
     } else if (IS("getOwnAircraftLights")) { uint32_t x = (uint32_t)all_out(0); o_u32(&r, 1); o_u32(&r, x); o_u32(&r, 1); o_u32(&r, 1); o_u32(&r, x); sig = "bbbbb";
@@ -340,6 +341,11 @@ static void call(link_ *l, uint32_t serial, int no_reply, const char *path, cons
         if (IS("setFlightNetworkConnected")) note("network connected: %s%s", i_u32(a) ? "yes" : "no", "");
         else if (IS("setOwnCallsign")) note("own callsign %s%s", i_str(a), "");
         else if (IS("setTransponderCode")) squawk = (int)i_u32(a);
+        else if (IS("setCom1ActiveKhz") || IS("setCom2ActiveKhz")) { /* the user has tuned in swift: it stays so, as in a real simulator */
+            uint32_t khz = i_u32(a), *com = &com_khz[m[6] == '1' ? 0 : 1];
+            if (khz != *com) { char t[40]; snprintf(t, sizeof t, "%u", (unsigned)khz); note("swift tunes %s to %s", com == com_khz ? "COM1" : "COM2", t); }
+            *com = khz;
+        }
     } else {
         known = 0;
         note("unknown call %s.%s", iface ? iface : "?", m);

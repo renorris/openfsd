@@ -21,7 +21,7 @@ QS_STATIC(g_root, 600);
 static WCHAR g_user[MAX_PATH + 40]; /* the user's own data directory of the client: only read */
 
 /* 1: read; 0: there is no such file; -1: there is one, but it is empty, too long or cannot be read. */
-static int slurp(const WCHAR *path, size_t max, char **out, size_t *n)
+int store_read(const WCHAR *path, size_t max, char **out, size_t *n)
 {
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     LARGE_INTEGER size;
@@ -83,7 +83,7 @@ int store_prepare(void) /* before the client runs: only system calls */
         (void)_snwprintf(theirs, sizeof theirs / sizeof theirs[0] - 1, L"%sAppConfig.json", g_user);
         theirs[sizeof theirs / sizeof theirs[0] - 1] = 0;
         n = 0;
-        r = slurp(k == 0 ? file : theirs, CONF_MAX, &in, &n);
+        r = store_read(k == 0 ? file : theirs, CONF_MAX, &in, &n);
         buf_free(&out);
         buf_init(&out, CONF_MAX + 4096);
         taken = conf_make(r == 1 ? in : NULL, n, s->cid, s->real_name, &out);

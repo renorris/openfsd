@@ -91,6 +91,7 @@ void refuse(void *nm)
             g_nm = nm;
         note(MSG_ERROR, oan_refusal()); /* in the client's own window, so no message box (oan_refused) */
         ui_state(ST_CLOSED, "Stopped");
+        ui_voice(0, 0, 0, ""); /* nor is there voice any more */
     } OAN_END;
 }
 static int begin(void *nm)
@@ -149,6 +150,7 @@ void h_fsd_connect(void *fsd, qstr *host, uint32_t port, uint8_t challenge)
 
 static void gone(void)
 {
+    voice_offline();
     peers_stop();
     peers_reset();
 }
@@ -176,6 +178,7 @@ static void ready(void) /* the window may offer Connect */
         note(MSG_INFO, "Your xPilot settings could not be read. This session uses xPilot's defaults; your file was not changed.");
     }
     ui_state(ST_OFFLINE, "Offline");
+    voice_window();
 }
 void life_ready(void)
 {
@@ -211,17 +214,21 @@ void h_nm_disconnect(void *nm)
 void h_sim_state(void *sim, uint8_t connected) /* any thread */
 {
     InterlockedExchange(&g_sim_lost, !connected);
-    if (!connected)
+    if (!connected) {
         own_lost();
+        voice_sim_lost();
+    }
     o_sim_state(sim, connected);
 }
-/* Gates. Voice is another service's, with a login of its own: its client part never starts, and its requests to set
- * up a microphone and headset, in the window and in the simulator, have no purpose. */
+/* Gates. The client's voice is another service's, with a login of its own: that never starts. Voice of the session begins
+ * when ours is there (voice.c). What its voice library has to say of itself has no purpose. */
 void (*o_voice_up)(void *, qstr *, uint8_t);
 void h_voice_up(void *voice, qstr *callsign, uint8_t enable)
 {
-    (void)enable;
-    o_voice_up(voice, callsign, 0); /* only takes note of the callsign and frees it */
+    o_voice_up(voice, callsign, 0); /* only frees the callsign */
+    OAN_TRY {
+        voice_online(voice, enable); /* 0: tower view */
+    } OAN_END;
 }
 void h_voice_note(void *voice, qstr *text, int32_t kind) { (void)voice; (void)text; (void)kind; }
 
@@ -315,6 +322,7 @@ void life_event(const oa_event *ev)
             set_state(ST_ONLINE, "Online");
         return;
     case OA_EV_RECONNECTING:
+        voice_lost();
         if (g_state == ST_ONLINE)
             set_state(ST_RECONNECTING, "Reconnecting, your session is kept");
         return;

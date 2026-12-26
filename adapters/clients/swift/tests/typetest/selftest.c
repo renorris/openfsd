@@ -401,10 +401,40 @@ static void plans(void)
     GUARDS(plan);
 }
 
+/* What the voice part gives to swift: a set of callsigns from a list that is ours, with a view for its data. */
+static void callsign_sets(void)
+{
+    sw_str s[3];
+    sw_strs list;
+    int i;
+    VALUE(sw_callsigns, some);
+    VALUE(sw_callsigns, none);
+    (void)str(&s[0], "EIN123");
+    (void)str(&s[1], "BAW7");
+    (void)str(&s[2], "EIN123");
+    list.d = NULL;
+    list.p = s;
+    list.n = 3;
+    sw.set_ctor(&some.v, &list, SW_CS_ANY);
+    list.n = 0;
+    sw.set_ctor(&none.v, &list, SW_CS_ANY);
+    GUARDS(some);
+    GUARDS(none);
+    for (i = 0; i < 3; i++) { /* they are copies: ours are still ours */
+        check(text_is(&s[i], i == 1 ? "BAW7" : "EIN123"), "set of callsigns: the list");
+        sw.q_str_dtor(&s[i]);
+    }
+    sw.set_dtor(&some.v);
+    sw.set_dtor(&none.v);
+    GUARDS(some);
+    GUARDS(none);
+}
+
 int sw_self_test(void)
 {
     static const struct { const char *name; void (*run)(void); } all[] = {
         {"quantities", quantities}, {"situations", situations}, {"parts", parts}, {"texts", texts}, {"plans", plans},
+        {"callsign sets", callsign_sets},
     };
     size_t i;
     int k;
