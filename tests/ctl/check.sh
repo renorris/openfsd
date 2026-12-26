@@ -563,9 +563,12 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     bad "expected NAME=VALUE" cmd_fleet set OPENFSD_P2P
     bad "expected a number" cmd_fleet set p2p=off p2p_range_nm=far
     t_is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
-    t_is "$(cmd_fleet set demo_pilots=5 p2p=off)" "DID fleet_set_all OPENFSD_DEMO_PILOTS=5 OPENFSD_P2P=off" "fleet set with two settings"
+    t_is "$(cmd_fleet set p2p_range_nm=5 p2p=off)" "DID fleet_set_all OPENFSD_P2P_RANGE_NM=5 OPENFSD_P2P=off" "fleet set with two settings"
     bad "neither a version" cmd_fleet update 2.x
     bad "belongs to each server alone" cmd_fleet set v2_public_host=x.example.org
+    bad "belongs to each server alone" cmd_fleet set demo_pilots=5
+    bad "dub has the role core, and demo traffic flies only on" cmd_fleet set demo_pilots=5 dub
+    t_is "$(cmd_fleet set demo_pilots=0 dub)" "DID fleet_set_all OPENFSD_DEMO_PILOTS=0" "no demo traffic on one server"
     fleet_has_cluster() { :; }; target_look() { :; }
     vets=''; fleet_vet() { VET_NO='' VET_ASK=$vets; }
     t_is "$(cmd_fleet add root@h2 --name b --role voter --cluster-addr 10.0.0.2:7100 --host h2 2>/dev/null | grep fleet_add)" "DID fleet_add root@h2 b voter h2  10.0.0.2:7100" "fleet add"
@@ -594,6 +597,7 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     BIN=$top/none
     cli_elevate() { :; }
     ctl_consts() { :; }
+    : >"$FLEET" # it manages no other servers either
     for c in link key get set unset start stop restart logs health backup backups restore update rollback auto-update firewall bundle cluster settings version console setup; do
         RC=1 bad "openfsd is not installed on this machine. To install it: sudo openfsdctl install" main "$c"
     done
@@ -1012,6 +1016,23 @@ while read -r l; do fail "screens: $l"; done <"$together/scr"
     what=password must='' SZ="12 40" UI_RESIZED=1; KEYS=(esc q left down enter)
     ui_msg "Account created" "The password is not shown again. Send this to them:"$'\n\nCID: 7\nPassword: abcdefgh\nWebsite: http://fsd.example.org\nJoin link: '"$long" ok keep
     [ ${#KEYS[@]} = 0 ] || echo "$what: esc closes it in a small window"
+    # several servers: the list, the page of one that is off, and the form for a new one
+    FLEET=$together/win.fleet FACTS=() ASK_OPEN=0 NET_TOP='' NET_WRONG='' OPENFSD_CTL_CALLER=''
+    printf 'serial\t3\nnetwork\tn\n' >"$FLEET"
+    printf 'node\t%s\troot@%s.example.org\t%s\t%s.example.org\t%s\t-\t%s\t%s\t-\tkv\tkc\n' amsterdam-core-1 a all a 1 1 voter b b all b 2 2 voter w w witness w - 3 witness e e edge e 4 - - >>"$FLEET"
+    for i in amsterdam-core-1 b w; do facts_read $i < <(printf '%s\n' ctl_proto=1 installed=1 active=active healthy=1 state=running state_kind=ok version=v2.1.0 fsd_clients=20 cluster_leader=1 fleet_serial=3); done
+    facts_read e < <(printf '%s\n' unreachable=1 "short=no answer" "why=e.example.org does not answer: it is off, or a firewall between here and there stops SSH." "seen=$(now)" version=v2.1.0)
+    net_poll() { :; }
+    what=network must=healthy cut=''; one() { net_fit; M_TICK=''; KEYS=("$@"); ui_menu Network ''; }; each esc
+    what="a server that is off" must="Ask it again"; one() { NET_NODE=e; node_fit; M_TICK=''; KEYS=("$@"); ui_menu "Network › e" ''; }; each esc
+    what="a core server" must=Details; one() { NET_NODE=amsterdam-core-1; node_fit; M_TICK=''; KEYS=("$@"); ui_menu "Network › amsterdam-core-1" ''; }; each esc
+    what="taking a server out" must="Keep it" cut="add another member soon."
+    one() { KEYS=("$@"); ui_confirm "Take b out of the network?" "$long add another member soon." no "Take it out" "Keep it"; :; }; each enter
+    # a form is built again by the screen it belongs to, and stays on its line
+    what=form must=fsd.example.org cut=''; one() {
+        KEYS=("$@"); local def=host
+        while :; do menu_reset; form_row name Name x; form_row host "Address for clients" fsd.example.org; ui_menu Title '' "$def" || return 0; def=$REPLY_KEY; [ "$def" = fit:host ] || echo "$what: after a resize it is on $def"; done
+    }; each esc
     # any number of lines, also none
     for i in -5 0 1 2 9; do WRAP=(one two three); clip_ $i 20 || echo "clip_ $i fails"; [ ${#WRAP[@]} -le $((i > 0 ? i : 0)) ] || echo "clip_ $i: ${#WRAP[@]} lines"; done
 ) >"$together/win" 2>&1 || fail "small windows: status $?: $(tail -n 3 "$together/win")"
@@ -1596,7 +1617,7 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
     { row a all 1 - - -; row b edge 2 - - -; row r relay 3 - - -; } | fleet; DOWN=''; FACTS=(['b|fsd_clients']=42); echo a >"$net/node-name"
     fleet_remove_look a && echo "the only core can be removed"; has "$FLEET_NO" "nobody can log in anywhere" "the only core"
     fleet_remove_look b; has "$FLEET_ASK" "42 clients are told to move to another server" "removing an edge"
-    FACTS['b|unreachable']=1; fleet_remove_look b; has "$FLEET_ASK" "Stop it there then: sudo openfsdctl stop-disable" "removing an edge that is off"
+    FACTS['b|unreachable']=1; fleet_remove_look b; has "$FLEET_ASK" "\"sudo openfsdctl stop-disable\" there stops it" "removing an edge that is off"
     fleet_remove_look r; has "$FLEET_ASK" "directly" "removing a relay"
     { row a all 1 1 voter 10.0.0.1:7100; row b core 2 2 voter 10.0.0.2:7100; row w witness - 3 witness 10.0.0.3:7100; } | fleet; FACTS=()
     fleet_remove_look a; has "$FLEET_ASK" "only server that clients connect to" "removing the last server for clients"
@@ -1648,7 +1669,20 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
     # settings of the network for a new server; what it had of its own goes, and the demo traffic is not doubled
     node_ssh() { printf 'OPENFSD_V2_MAX_PER_IP=9\nOPENFSD_DEMO_PILOTS=20\nOPENFSD_METRICS_TOKEN=secret\nOPENFSD_V2_PUBLIC_HOST=a\n'; }
     printf 'OPENFSD_DEMO_PILOTS=5\nOPENFSD_P2P=on\nOPENFSD_V2_PUBLIC_HOST=n\n' >"$net/env-there"
-    shared_from a root@n; is "$(printf '%s\n' "${SHARED[@]}" | sort | paste -sd' ' -)" "OPENFSD_DEMO_PILOTS= OPENFSD_P2P= OPENFSD_V2_MAX_PER_IP=9" "the settings of the network"
+    takes_stdin() { :; }; shared_from a root@n; is "$(printf '%s\n' "${SHARED[@]}" | sort | paste -sd' ' -)" "OPENFSD_DEMO_PILOTS= OPENFSD_METRICS_TOKEN=secret OPENFSD_P2P= OPENFSD_V2_MAX_PER_IP=9" "the settings of the network"
+    takes_stdin() { return 1; }; shared_from a root@n; case " ${SHARED[*]}" in *secret*) echo "a secret is copied to an older openfsdctl" ;; esac
+    unset -f takes_stdin; eval "$(sed -n '/^takes_stdin() {/,/^}/p' install.sh)"
+    # a value goes through standard input, never as an argument; an older openfsdctl gets no secret at all
+    (
+        target_ctl() { local t=$1; shift; case $1 in facts) echo "$CAN" ;; *) echo "$t $*" >>"$net/did"; case $* in *--stdin*) cat >>"$net/did" ;; esac ;; esac; }
+        FACTS=(); did >/dev/null
+        CAN=ctl_can=set-stdin; set_through root@n n --no-restart OPENFSD_METRICS_TOKEN=s3cret
+        is "$(did)" "root@n set --no-restart --stdin;OPENFSD_METRICS_TOKEN=s3cret;" "a secret for another server"
+        CAN=''; set_through root@n n OPENFSD_METRICS_TOKEN=s3cret && echo "a secret is an argument of an older openfsdctl"
+        set_through root@n n OPENFSD_DB=postgres://u:pw@h/d && echo "a password is an argument of an older openfsdctl"
+        is "$(did)" "" "nothing is sent"
+        set_through root@n n OPENFSD_P2P=on; is "$(did)" "root@n set OPENFSD_P2P=on;" "a setting for an older openfsdctl"
+    )
     # a new member is ready only when the group has it: the start is not waited for
     did >/dev/null; HEALTH_THERE=starting; target_set root@n n A=1 || echo "a member that waits for its group counts as failed"
     has "$(did)" "at root@n set --no-restart A=1;ssh systemctl enable -q openfsd; systemctl reset-failed openfsd 2>/dev/null; systemctl restart --no-block openfsd;" "how it is started"
@@ -1671,6 +1705,73 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
     { row a all 1 - - -; row b edge 2 - - -; } | fleet; fleet_group_may || echo "a core cannot be made redundant: $FLEET_NO"
     echo OPENFSD_ROLE=edge >"$ENVF"
     echo b >"$net/node-name"; fleet_group_may && echo "a group can be made from an edge"; has "$FLEET_NO" "are on a. Do this there" "where a group is made"
+    # a group that is given up after it took changes: the backup of them is named, also where log is silent
+    for made in 0 1; do
+        got=$(
+            RUN=$net/undo DATA=$net/undo/data ENVF=$net/undo/env QUIET=1 RUN_LOG='' LOGF=$net/undo/log
+            rm -rf "$RUN"; mkdir -p "$DATA/cluster"; : >"$RUN/seeded"; echo single >"$RUN/single.env"; echo member >"$ENVF"
+            as_root() { case $1 in chown | chmod) ;; *) "$@" ;; esac; }
+            in_cluster() { :; }; cluster_dir() { echo "$DATA/cluster"; }; readyz() { echo '{"cluster":{"writable":true}}'; }
+            cmd_backup() { [ $made = 1 ] && log "backup: $1"; }
+            svc() { :; }; wait_healthy() { :; }; fs_uninstall() { :; }
+            fs_group_undo a b c d 2>&1
+            cat "$RUN/now" 2>/dev/null; echo "env $(cat "$ENVF")"; ls "$DATA"
+        )
+        if [ $made = 1 ]; then has "$got" "only in this backup: $net/undo/data/backups/openfsd-cluster-" "the backup of a group that is given up"
+        else has "$got" "only in $net/undo/data/cluster.failed." "a group that is given up without a backup"; fi
+        has "$got" "env single" "the settings of a server that is alone again"
+        has "$got" "cluster.failed." "the data of a group that is given up"
+    done
+    # Ctrl-C, or a lost connection, in the middle: the step ends, the next one does not begin, and things are put back
+    for sig in INT HUP TERM; do
+        rm -f "$net"/step.*
+        (
+            unset -f sleep log
+            me=$BASHPID
+            steps_reset
+            step_add one sh -c "kill -$sig $me; sleep 0.2; touch $net/step.one"
+            step_add two touch "$net/step.two"
+            S_AFTER="touch $net/step.back"
+            steps_run_plain x && echo "steps that were stopped count as done"
+            exit 0
+        ) >/dev/null 2>&1 </dev/null
+        is "$(cd "$net" && ls step.* | paste -sd' ' -)" "step.back step.one" "steps stopped by $sig"
+    done
+    # the screens: what they say, and that a server that is off holds up nothing
+    unset -f sleep log
+    ui_glyphs; W=74 COLS=80 ROWS=24 ASK_OPEN=0 OPENFSD_CTL_CALLER='' NET_TOP='' NET_WRONG=''
+    C_WARN='' C_OK='' C_ERR='' C_D='' C_0=''
+    line() { local i; for i in "${!M_KEYS[@]}"; do [ "${M_KEYS[i]}" != "$1" ] || printf '%s|%s|%s' "${M_LABELS[i]}" "${M_RIGHT[i]}" "${M_DESCS[i]}" | tr -s ' '; done; }
+    { row a all 1 1 voter 10.0.0.1:7100; row b all 2 2 voter 10.0.0.2:7100; row w witness - 3 witness 10.0.0.3:7100; row e edge 4 - - -; } | fleet
+    good=(ctl_proto=1 installed=1 active=active healthy=1 state=running state_kind=ok "fleet_serial=$(fleet_serial)" "fleet_sum=$(fleet_sum)")
+    FACTS=()
+    facts_read a < <(printf '%s\n' "${good[@]}" version=v2.1.0 cluster_leader=1 fsd_clients=20)
+    facts_read b < <(printf '%s\n' "${good[@]}" version=v2.0.0 cluster_leader=1 fsd_clients=1)
+    facts_read w < <(printf '%s\n' "${good[@]}" version=v2.1.0 cluster_leader=1)
+    facts_read e < <(printf '%s\n' unreachable=1 "short=no answer" "why=e does not answer." "fix=do this" "seen=$(now)" version=v2.1.0)
+    net_items
+    has "$M_INTRO" "4 servers, 21 clients online, openfsd v2.1.0. Not well: e." "what the Network screen says"
+    has "$(line n:a)" "a core, leads 20 $G_DOT healthy||" "the server that leads"
+    has "$(line n:b)" "b core 1 $G_DOT healthy|v2.0.0|openfsd v2.0.0, others run v2.1.0." "a server with another version"
+    has "$(line n:w)" "w witness - $G_DOT healthy|" "a witness"
+    has "$(line n:e)" "e edge - $G_DOT no answer, last seen" "a server that is off"
+    has "$(line n:e)" "e does not answer. Enter shows what to do." "why it is off"
+    [ -z "$(line group)" ] || echo "a redundant core is offered to be made redundant"
+    FACTS['b|fleet_serial']=1; net_items; has "$M_INTRO" "do not all have the newest list" "two lists"
+    node_items e; has " ${M_KEYS[*]} " " fix again edit remove " "what a server that is off offers"; has "$M_INTRO" "It last answered" "since when it is off"
+    node_items a; has " ${M_KEYS[*]} " " facts logs restart backup edit remove " "what a core server offers"
+    node_items b; has " ${M_KEYS[*]} " " update " "a server that is behind"
+    FACTS['b|active']=inactive FACTS['b|healthy']=0 FACTS['b|state']=stopped FACTS['b|state_kind']=err FACTS['b|health']="stopped since 1 Jan 10:00"
+    node_items b; case " ${M_KEYS[*]} " in *" restart "*) echo "a stopped server can be restarted, but it can only be started" ;; *" start "*) ;; *) echo "a stopped server cannot be started" ;; esac
+    # nobody can log in while a core of one or two restarts
+    has "$(net_logins a)" "" "logins"; is "$(net_logins e)" "" "an edge that restarts"
+    { row a all 1 1 voter 10.0.0.1:7100; row b all 2 2 voter 10.0.0.2:7100; } | fleet; has "$(net_logins a)" "only two servers: nobody can log in" "a core of two"
+    # names and addresses that are offered
+    TF=([hostname]=b.example.org [primary_ip]=10.0.0.9 [public_ip]=203.0.113.9); is "$(free_name)" b-2 "a name that is in use"
+    is "$(target_host root@10.0.0.9)|$(target_host root@x.example.org:22)" "203.0.113.9|x.example.org" "the address for clients"
+    is "$(target_caddr)" "10.0.0.9:7100" "the address in the core"
+    row a all 1 - - - | sed 's/a.example.org/10.0.0.1/' | fleet; is "$(target_host root@10.0.0.9)" 10.0.0.9 "the address in a private network"
+    v_new_node a >/dev/null && echo "a name in use is taken"; v_new_node c || echo "a new name is refused"
 ) >"$together/network" 2>&1
 while IFS= read -r l; do fail "network: $l"; done <"$together/network"
 
