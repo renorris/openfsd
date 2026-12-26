@@ -10,7 +10,7 @@ must never be committed (`make hygiene` fails if they are). Don't link to them f
 
 ```bash
 make            # ./openfsd
-make test       # unit tests
+make test       # unit tests; make -j8 test compiles, then runs the suites, eight at a time
 make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready

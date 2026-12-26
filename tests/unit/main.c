@@ -26,7 +26,9 @@ void t_fail(const char *file, int line, const char *fmt, ...)
     fputc('\n', stderr);
 }
 
-/* With arguments, run only the named suites: unit-tests v2_msg v2_fsdmap */
+/* With arguments, run only the named suites: unit-tests v2_msg v2_fsdmap.
+ * `make test` runs each in a process of its own (tests/unit/run.sh), which
+ * takes the names from --list. */
 static int wanted(int argc, char **argv, const char *name)
 {
     int i;
@@ -43,6 +45,12 @@ int main(int argc, char **argv)
     t_program = argv[0];
     if (argc > 1 && strcmp(argv[1], "-q") == 0)
         return metar_fake_curl(argc, argv); /* run by the metar suite in curl's place */
+    if (argc == 2 && strcmp(argv[1], "--list") == 0) {
+#define X(name) puts(#name);
+        TEST_SUITES
+#undef X
+        return 0;
+    }
     audio_no_devices(); /* no test hears or plays anything on this computer, whatever goes wrong */
     /* Sockets work in any suite run alone (Winsock needs WSAStartup first). */
     if (sock_global_init() != 0) {

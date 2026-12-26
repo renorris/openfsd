@@ -4,7 +4,7 @@
 # openfsd — single C99 binary.
 #
 #   make            build ./openfsd
-#   make test       build and run unit tests
+#   make test       build and run unit tests; make -j8 test: eight compilers, then eight suites at a time
 #   make asan       unit tests under AddressSanitizer + UBSan
 #   make tsan       unit tests under ThreadSanitizer (worker pool, wakeups)
 #   make poll       unit tests on the portable poll() event loop (what Windows runs)
@@ -189,6 +189,7 @@ SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: client-macos macos-check FORCE all test sbx-check sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
+        clients-check-input clients-check-live clients-check-cli clients-check-launcher \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
         adapters-native-stub-x86 adapters-native-stub-x64 \
@@ -213,8 +214,23 @@ $(BIN): $(MAIN_OBJ) $(SRV_OBJ) $(VARIANT)
 $(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(NATIVE_PURE_OBJ) $(LIB_OBJ) $(VOICE_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(VOICE_LIBS) $(LDLIBS)
 
-test: $(BUILD)/unit-tests
-	./$(BUILD)/unit-tests
+# Every suite is a target, run in a process of its own: `make -j4 test` compiles
+# and tests four at a time. Those that take longest begin first, or the last one
+# would run alone at the end; most of their time is waiting, not work. A suite
+# that fails lets the others run, and `test` fails at the end (tests/unit/run.sh).
+SUITES := $(shell sed -n 's/^ *X(\([a-z0-9_]*\)).*/\1/p' tests/unit/suites.h)
+SUITES_SLOW = v2srv sbx_server adapter_voice cluster fsd_flush raft_sim web adapter udp http metar voice router sbx_fly
+RUN_SUITES = $(patsubst %,suite-%,$(filter $(SUITES),$(SUITES_SLOW)) $(filter-out $(SUITES_SLOW),$(SUITES)))
+.PHONY: suites-start $(RUN_SUITES)
+
+suites-start: $(BUILD)/unit-tests
+	@sh tests/unit/run.sh $(BUILD) start
+
+$(RUN_SUITES): suite-%: suites-start
+	@sh tests/unit/run.sh $(BUILD) suite $*
+
+test: $(RUN_SUITES)
+	@sh tests/unit/run.sh $(BUILD) total
 
 asan:
 	$(MAKE) BUILD=$(BUILD)/asan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
@@ -602,11 +618,19 @@ $(BUILD)/sbxcli: $(patsubst %,$(BUILD)/%.o,tests/gui/cli src/gui/app src/gui/sbx
 sbx-check: $(BUILD)/sbxui
 	$(BUILD)/sbxui
 
-clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui $(BUILD)/sbxlive $(BUILD)/sbxcli $(BIN)
+# Five programs that share nothing: with -j they run side by side.
+clients-check: clients-check-input sbx-check clients-check-live clients-check-cli clients-check-launcher
+
+clients-check-input: $(BUILD)/input-test
 	$(BUILD)/input-test
-	$(BUILD)/sbxui
+
+clients-check-live: $(BUILD)/sbxlive $(BIN)
 	BUILD=$(abspath $(BUILD)) bash tests/gui/live.sh
+
+clients-check-cli: $(BUILD)/sbxcli $(BIN)
 	python3 tests/gui/cli.py $(BUILD)/sbxcli ./$(BIN)
+
+clients-check-launcher: $(BUILD)/clients-test
 	bash tests/gui/clients.sh
 
 # The overview page's script, run by node against a stand-in for the page, the

@@ -160,7 +160,7 @@ and Windows.
 ```sh
 make            # ./openfsd
 ./openfsd       # web on :8000, v2 on UDP :6810; prints the administrator password once
-make test       # unit tests
+make test       # unit tests; make -j8 test compiles, then runs the suites, eight at a time
 make dist       # the Linux bundle the installer uses
 ```
 
