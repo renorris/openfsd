@@ -20,7 +20,6 @@ namespace Openfsd.Adapters
     internal sealed unsafe class SweatboxWindow : Form
     {
         public const int WM_SHOW_AGAIN = 0x8001; // WM_APP + 1: come to the front
-        private const string Title = "openfsd sweatbox";
         private const string PlaceFile = "sweatbox-window.txt";
         private string seenPlace, storedPlace;
         private const int FirstId = 100;         // of the parts, as in the native window: one test uses both
@@ -88,14 +87,14 @@ namespace Openfsd.Adapters
                 Opened = () => line.Select(),
                 Heading = SortBy,
                 Menu = AircraftMenu,
-                AccessibleName = "Aircraft",
+                AccessibleName = Openfsd.Adapters.Text.SweatboxAircraftTable,
             };
-            onTop = new CheckBox { Text = "Keep on &top", FlatStyle = FlatStyle.System, Checked = place.OnTop };
+            onTop = new CheckBox { Text = Openfsd.Adapters.Text.SweatboxKeepOnTop, FlatStyle = FlatStyle.System, Checked = place.OnTop };
             bar = new ProgressBar { Maximum = 1000, Style = ProgressBarStyle.Continuous };
 
             SuspendLayout();
             AutoScaleMode = AutoScaleMode.None;
-            Text = Title;
+            Text = Openfsd.Adapters.Text.SweatboxTitle;
             Icon = SystemIcons.Application;
             ClientSize = new Size(800, 640);
             TopMost = place.OnTop;
@@ -123,44 +122,44 @@ namespace Openfsd.Adapters
         {
             Put(SbxPart.Status, new SweatboxLabel());
             Put(SbxPart.OnTop, onTop);
-            Push(SbxPart.Switch, "Turn on");
-            Named(SbxPart.SessionLabel, "Session");
-            Choice(SbxPart.Session, "Session");
-            Push(SbxPart.Join, "&Join");
-            Push(SbxPart.New, "&New");
-            Push(SbxPart.Leave, "Lea&ve");
-            Push(SbxPart.Close, "&Close\u2026");
-            Push(SbxPart.Pause, "&Pause");
-            Push(SbxPart.Back, "&Back 30 s");
-            Push(SbxPart.Skip, "S&kip 30 s");
+            Push(SbxPart.Switch, Openfsd.Adapters.Text.SweatboxStateTurnOn);
+            Named(SbxPart.SessionLabel, Openfsd.Adapters.Text.SweatboxSession);
+            Choice(SbxPart.Session, Openfsd.Adapters.Text.SweatboxSession);
+            Push(SbxPart.Join, Openfsd.Adapters.Text.SweatboxJoin);
+            Push(SbxPart.New, Openfsd.Adapters.Text.SweatboxNew);
+            Push(SbxPart.Leave, Openfsd.Adapters.Text.SweatboxLeave);
+            Push(SbxPart.Close, Openfsd.Adapters.Text.SweatboxClose);
+            Push(SbxPart.Pause, Openfsd.Adapters.Text.SweatboxPause);
+            Push(SbxPart.Back, Openfsd.Adapters.Text.SweatboxBack);
+            Push(SbxPart.Skip, Openfsd.Adapters.Text.SweatboxSkip);
             Put(SbxPart.Clock, new SweatboxLabel());
-            Named(SbxPart.AirportLabel, "Airport");
-            Choice(SbxPart.Airport, "Airport");
-            Push(SbxPart.AirportLoad, "Load");
-            Push(SbxPart.AirportUpload, "Upload\u2026");
-            Push(SbxPart.AirportMore, "\u25be", "More for this airport");
-            Named(SbxPart.ScenarioLabel, "Scenario");
-            Choice(SbxPart.Scenario, "Scenario");
-            Push(SbxPart.ScenarioLoad, "Load");
-            Push(SbxPart.ScenarioUpload, "Upload\u2026");
-            Push(SbxPart.ScenarioMore, "\u25be", "More for this scenario");
-            Named(SbxPart.SavedLabel, "Saved");
-            Choice(SbxPart.Saved, "Saved");
-            Push(SbxPart.SavedLoad, "Resume");
-            Push(SbxPart.SavedSave, "Save\u2026");
-            Push(SbxPart.SavedMore, "\u25be", "More for this saved session");
+            Named(SbxPart.AirportLabel, Openfsd.Adapters.Text.SweatboxAirport);
+            Choice(SbxPart.Airport, Openfsd.Adapters.Text.SweatboxAirport);
+            Push(SbxPart.AirportLoad, Openfsd.Adapters.Text.SweatboxLoad);
+            Push(SbxPart.AirportUpload, Openfsd.Adapters.Text.SweatboxUpload);
+            Push(SbxPart.AirportMore, "\u25be", Openfsd.Adapters.Text.ManagedSweatboxMoreAirport);
+            Named(SbxPart.ScenarioLabel, Openfsd.Adapters.Text.SweatboxScenario);
+            Choice(SbxPart.Scenario, Openfsd.Adapters.Text.SweatboxScenario);
+            Push(SbxPart.ScenarioLoad, Openfsd.Adapters.Text.SweatboxLoad);
+            Push(SbxPart.ScenarioUpload, Openfsd.Adapters.Text.SweatboxUpload);
+            Push(SbxPart.ScenarioMore, "\u25be", Openfsd.Adapters.Text.ManagedSweatboxMoreScenario);
+            Named(SbxPart.SavedLabel, Openfsd.Adapters.Text.SweatboxSaved);
+            Choice(SbxPart.Saved, Openfsd.Adapters.Text.SweatboxSaved);
+            Push(SbxPart.SavedLoad, Openfsd.Adapters.Text.SweatboxResume);
+            Push(SbxPart.SavedSave, Openfsd.Adapters.Text.SweatboxSave);
+            Push(SbxPart.SavedMore, "\u25be", Openfsd.Adapters.Text.ManagedSweatboxMoreSaved);
             Put(SbxPart.FileText, new SweatboxLabel());
             Put(SbxPart.FileBar, bar);
-            Push(SbxPart.FileCancel, "Cancel");
+            Push(SbxPart.FileCancel, Openfsd.Adapters.Text.SweatboxCancel);
             Put(SbxPart.List, list);
             Put(SbxPart.Chosen, new SweatboxLabel());
             for (var p = SbxPart.Action; p <= SbxPart.ActionLast; p++)
                 Push(p, "");
-            log.AccessibleName = "Conversation";
+            log.AccessibleName = Openfsd.Adapters.Text.ManagedSweatboxConversation;
             Put(SbxPart.Log, log);
             Put(SbxPart.LineLabel, new SweatboxLabel());
             Put(SbxPart.Line, line);
-            Push(SbxPart.Send, "&Send");
+            Push(SbxPart.Send, Openfsd.Adapters.Text.SweatboxSend);
             Put(SbxPart.Hint, new SweatboxLabel { ForeColor = SystemColors.GrayText });
             for (int i = 0; i < part.Length; i++)
                 Controls.Add(part[i]);
@@ -170,7 +169,7 @@ namespace Openfsd.Adapters
 
             onTop.CheckedChanged += (o, e) => KeepOnTop(onTop.Checked);
             line.MaxLength = SbxLine.Max;
-            line.AccessibleName = "Command";
+            line.AccessibleName = Openfsd.Adapters.Text.SweatboxCommand;
             line.Key = LineKey;
             line.TakesTab = () => completions.Length > 0;
             line.TextChanged += (o, e) =>
@@ -334,7 +333,7 @@ namespace Openfsd.Adapters
             TopMost = on;
             SbxNative.SetWindowPos(Handle, (IntPtr)(on ? -1 : -2), 0, 0, 0, 0, 0x13); // NOSIZE, NOMOVE, NOACTIVATE
             if (IsOnTop != on)
-                host.Log.Write("sweatbox: Windows does not " + (on ? "keep" : "stop keeping") + " the window on top");
+                host.Log.Write(on ? Openfsd.Adapters.Text.ManagedSweatboxLogNotKeptOnTop : Openfsd.Adapters.Text.ManagedSweatboxLogStillOnTop);
         }
 
         // ---- where things are ----
@@ -431,7 +430,7 @@ namespace Openfsd.Adapters
             uint n = host.Session.SweatboxCommand(aircraft, text);
             if (n == 0)
             {
-                SetText(SbxPart.Hint, "That could not be sent now.");
+                SetText(SbxPart.Hint, Openfsd.Adapters.Text.SweatboxNotSent);
                 System.Media.SystemSounds.Exclamation.Play();
             }
             return n;
@@ -446,13 +445,13 @@ namespace Openfsd.Adapters
         // A question with "no" as the answer that a careless Enter gives.
         private bool Sure(string what)
         {
-            return box.Asking(() => MessageBox.Show(this, what, Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            return box.Asking(() => MessageBox.Show(this, what, Openfsd.Adapters.Text.SweatboxTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2)) == DialogResult.Yes;
         }
 
         private void Say(string what)
         {
-            box.Asking(() => MessageBox.Show(this, what, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning));
+            box.Asking(() => MessageBox.Show(this, what, Openfsd.Adapters.Text.SweatboxTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning));
         }
 
         // The beginning of a command, for the user to finish.
@@ -475,7 +474,7 @@ namespace Openfsd.Adapters
                 return;
             if (a.More)
                 BeginLine(a.Line);
-            else if (!a.Danger || Sure("Take " + ac.Callsign + " out of the training session?"))
+            else if (!a.Danger || Sure(Openfsd.Adapters.Text.SweatboxQuestionRemoveAircraft(ac.Callsign)))
                 Command(ac.Session, a.Line);
         }
 
@@ -486,7 +485,7 @@ namespace Openfsd.Adapters
                 return;
             if (Encoding.UTF8.GetByteCount(t) > SbxLine.Max)
             {
-                SetText(SbxPart.Hint, "That is too long.");
+                SetText(SbxPart.Hint, Openfsd.Adapters.Text.ManagedSweatboxLineLong);
                 return;
             }
             if (Command(SbxLine.ForAircraft(help, t) ? table.Chosen : 0, t) == 0)
@@ -510,10 +509,11 @@ namespace Openfsd.Adapters
             bool s = kind == OaSbxKind.Scenario;
             using (var d = name == null ? (FileDialog)new OpenFileDialog() : new SaveFileDialog())
             {
-                d.Title = name == null ? (s ? "Upload a scenario" : "Upload an airport")
-                    : s ? "Save the scenario on this computer" : "Save the airport on this computer";
-                d.Filter = name != null ? (s ? "Scenarios (*.scenario.json)|*.scenario.json" : "Airports (*.airport.json)|*.airport.json")
-                    : (s ? "Scenarios (*.scenario.json;*.air)|*.scenario.json;*.air" : "Airports (*.airport.json;*.apt)|*.airport.json;*.apt") + "|All files|*.*";
+                d.Title = name == null ? (s ? Openfsd.Adapters.Text.SweatboxFileUploadScenario : Openfsd.Adapters.Text.SweatboxFileUploadAirport)
+                    : s ? Openfsd.Adapters.Text.SweatboxFileSaveScenario : Openfsd.Adapters.Text.SweatboxFileSaveAirport;
+                string patterns = name != null ? (s ? "*.scenario.json" : "*.airport.json") : s ? "*.scenario.json;*.air" : "*.airport.json;*.apt";
+                d.Filter = (s ? Openfsd.Adapters.Text.SweatboxFileScenarios(patterns) : Openfsd.Adapters.Text.SweatboxFileAirports(patterns)) + "|" + patterns +
+                    (name == null ? "|" + Openfsd.Adapters.Text.SweatboxFileAllFiles + "|*.*" : "");
                 d.FileName = name ?? "";
                 d.AddExtension = false; // it knows only the last part of ours
                 d.SupportMultiDottedExtensions = true;
@@ -524,14 +524,14 @@ namespace Openfsd.Adapters
 
         private static byte[] ReadFile(string path, out string why)
         {
-            why = "The file cannot be read.";
+            why = Openfsd.Adapters.Text.SweatboxFileUnreadable;
             try
             {
                 long n = new FileInfo(path).Length;
                 if (n == 0)
-                    why = "The file is empty.";
+                    why = Openfsd.Adapters.Text.SweatboxFileEmpty;
                 else if (n > OaNative.OA_SBX_FILE_MAX)
-                    why = "The file is larger than 1 MB: the server does not take it.";
+                    why = Openfsd.Adapters.Text.SweatboxFileTooLarge;
                 else
                     return File.ReadAllBytes(path);
             }
@@ -550,9 +550,9 @@ namespace Openfsd.Adapters
             byte[] data = null;
             string name = SbxFiles.LibraryName(path, out says);
             if (name.Length == 0)
-                why = "The file needs another name.";
+                why = Openfsd.Adapters.Text.SweatboxFileNeedsName;
             else if (says != 0 && says != kind)
-                why = says == OaSbxKind.Airport ? "This file is an airport, not a scenario." : "This file is a scenario, not an airport.";
+                why = says == OaSbxKind.Airport ? Openfsd.Adapters.Text.SweatboxFileIsAirport : Openfsd.Adapters.Text.SweatboxFileIsScenario;
             else
                 data = ReadFile(path, out why);
             if (data == null)
@@ -562,16 +562,16 @@ namespace Openfsd.Adapters
             }
             bool replaces;
             name = SbxFiles.FreeName(name, kind, files, out replaces);
-            if (replaces && !Sure("The server has \"" + name + "\" already. Replace it?") || FileUnderWay)
+            if (replaces && !Sure(Openfsd.Adapters.Text.SweatboxQuestionReplace(name)) || FileUnderWay)
                 return;
             uint cmd = host.Session.SweatboxUpload(kind, name, data);
             if (cmd == 0)
             {
-                Say("The file could not be sent now.");
+                Say(Openfsd.Adapters.Text.SweatboxFileNotSent);
                 return;
             }
             NewTransfer(new Transfer { Cmd = cmd, Up = true, Kind = kind, Name = name });
-            host.Log.Write("sweatbox: a file goes to the server as " + SbxFiles.KindWord(kind) + " \"" + name + "\", " + data.Length + " bytes");
+            host.Log.Write(Openfsd.Adapters.Text.SweatboxLogFileGoes(SbxFiles.KindWord(kind), name, data.Length));
         }
 
         private void Download(OaSbxKind kind, string name)
@@ -581,7 +581,7 @@ namespace Openfsd.Adapters
                 return;
             uint cmd = FileUnderWay ? 0 : host.Session.SweatboxDownload(kind, name);
             if (cmd == 0)
-                Say("The file could not be fetched now.");
+                Say(Openfsd.Adapters.Text.SweatboxFileNotFetched);
             else
                 NewTransfer(new Transfer { Cmd = cmd, Kind = kind, Name = name, To = path });
         }
@@ -631,7 +631,7 @@ namespace Openfsd.Adapters
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is NotSupportedException || e is ArgumentException)
             {
-                Say("The file could not be written there.");
+                Say(Openfsd.Adapters.Text.SweatboxFileNotWritten);
             }
         }
 
@@ -690,7 +690,7 @@ namespace Openfsd.Adapters
             else
                 select = Array.FindIndex(mine, f => f.Name == was);
             Fill(Combo(PartOf(kind)), mine.Select(f => f.Name + "  (" + (f.Icao.Length > 0 ? f.Icao : "?") +
-                (kind == OaSbxKind.Scenario ? ", " + f.Aircraft + " aircraft)" : ")")).ToArray(), select);
+                (kind == OaSbxKind.Scenario ? ", " + Openfsd.Adapters.Text.SweatboxAircraft(f.Aircraft, f.Aircraft) : "") + ")").ToArray(), select);
         }
 
         // ---- the aircraft ----
@@ -741,8 +741,8 @@ namespace Openfsd.Adapters
             var ac = Chosen;
             var a = ac == null ? new OaSbxAction[0] : OaSession.SweatboxActions(ac).Take(SbxLayout.Actions).ToArray();
             SetText(SbxPart.Chosen, ac != null ? ac.Callsign + "  " + ac.Type + "  " + ac.Status
-                : table.Rows.Length > 0 ? "Choose an aircraft to see what you can tell it." : "");
-            SetText(SbxPart.LineLabel, ac != null ? "For " + ac.Callsign : "Command");
+                : table.Rows.Length > 0 ? Openfsd.Adapters.Text.SweatboxChooseAircraft : "");
+            SetText(SbxPart.LineLabel, ac != null ? Openfsd.Adapters.Text.SweatboxCommandFor(ac.Callsign) : Openfsd.Adapters.Text.SweatboxCommand);
             if (a.Length == actions.Length && a.Zip(actions, Same).All(x => x) || !now && actionsOf == table.Chosen && !ButtonsFree())
                 return;
             actionsOf = table.Chosen;
@@ -791,7 +791,7 @@ namespace Openfsd.Adapters
             HideChoices();
             var c = t.Length > 0 && state.Can[(int)SbxPart.Line] ? host.Session.SweatboxComplete(table.Chosen, t, line.SelectionStart + line.SelectionLength)
                 : new OaSbxCompletion[0];
-            SetText(SbxPart.Hint, c.Length > 0 ? c[0].Hint : t.Length > 0 ? "" : "Write a command, or \"help\". The arrow keys bring back earlier ones.");
+            SetText(SbxPart.Hint, c.Length > 0 ? c[0].Hint : t.Length > 0 ? "" : Openfsd.Adapters.Text.SweatboxHint);
             if (c.Length == 0 || c[0].Kind == 5)
                 return;
             completions = c;
@@ -891,7 +891,7 @@ namespace Openfsd.Adapters
             SetText(SbxPart.Clock, state.Clock);
             if (state.Button.Length > 0) // no switch for who may not use it
                 SetText(SbxPart.Switch, state.Button);
-            SetText(SbxPart.Pause, state.Paused ? "&Go on" : "&Pause");
+            SetText(SbxPart.Pause, state.Paused ? Openfsd.Adapters.Text.SweatboxGoOn : Openfsd.Adapters.Text.SweatboxPause);
             for (int i = 0; i < part.Length; i++)
             {
                 var c = part[i];
@@ -958,11 +958,11 @@ namespace Openfsd.Adapters
             if (f == null)
                 return;
             var b = P(button);
-            var text = new List<string> { "Delete from the server\u2026" };
+            var text = new List<string> { Openfsd.Adapters.Text.SweatboxFileDelete };
             var on = new List<bool> { f.Mine };
             if (kind != OaSbxKind.Saved)
             {
-                text.Insert(0, "Save on this computer\u2026");
+                text.Insert(0, Openfsd.Adapters.Text.SweatboxFileSaveHere);
                 on.Insert(0, !FileUnderWay);
             }
             int i = Pick(b.PointToScreen(new Point(b.Width, b.Height)), true, text.ToArray(), on.ToArray());
@@ -970,7 +970,7 @@ namespace Openfsd.Adapters
                 return;
             if (i < text.Count - 1)
                 Download(kind, f.Name);
-            else if (Sure("Delete \"" + f.Name + "\" from the server?"))
+            else if (Sure(Openfsd.Adapters.Text.SweatboxQuestionDelete(f.Name)))
                 Command(0, "rm " + SbxFiles.KindWord(kind) + " " + f.Name);
         }
 
@@ -1001,7 +1001,7 @@ namespace Openfsd.Adapters
                 case SbxPart.Switch:
                     if (!st.Enabled)
                         Command(0, "sweatbox on");
-                    else if (st.Sessions == 0 || Sure("Turn the sweatbox off for everyone? The training sessions end."))
+                    else if (st.Sessions == 0 || Sure(Openfsd.Adapters.Text.SweatboxQuestionTurnOff))
                         Command(0, "sweatbox off");
                     break;
                 case SbxPart.Join:
@@ -1011,7 +1011,7 @@ namespace Openfsd.Adapters
                 case SbxPart.New: Command(0, "open"); break;
                 case SbxPart.Leave: Command(0, "leave"); break;
                 case SbxPart.Close:
-                    if (Sure("Close this training session? Its aircraft are deleted, for the other operators too."))
+                    if (Sure(Openfsd.Adapters.Text.SweatboxQuestionClose))
                         Command(0, "close");
                     break;
                 case SbxPart.Pause: Command(0, state.Paused ? "un" : "p"); break;

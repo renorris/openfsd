@@ -7,7 +7,10 @@
 
        build.sh gives AdapterId, OpenfsdManaged (this directory) and OpenfsdLib (the built library). Add
        references or packages of your own to the project; a test module imports this too and sets its own
-       AssemblyName. -->
+       AssemblyName.
+
+       Openfsd.Text in it has the texts of locale/ whose sections begin with the id, Openfsd.Adapters.Text those of
+       all adapters. A class with a Text of its own, such as a Form, needs the whole name. -->
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
     <OutputType>Library</OutputType>
@@ -22,6 +25,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../../build/gen/text/cs/$(AdapterId).cs" Link="Text.cs" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
     <Reference Include="Openfsd.Adapters"><HintPath>$(OpenfsdLib)/Openfsd.Adapters.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Openfsd.Harmony"><HintPath>$(OpenfsdLib)/Openfsd.Harmony.dll</HintPath><Private>false</Private></Reference>

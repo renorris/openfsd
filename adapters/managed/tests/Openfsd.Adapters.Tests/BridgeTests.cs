@@ -263,7 +263,7 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal("", b.Heard());
             b.Bridge.Connect(other);
             Assert.True(other.IsConnected && !b.Line.IsConnected, "the new one counts");
-            Assert.Equal("disconnected(Another connection is used)", b.Heard());
+            Assert.Equal("disconnected(" + Text.ManagedVoiceOtherConnection + ")", b.Heard());
         }
 
         public static void NetworkWithoutVoice()

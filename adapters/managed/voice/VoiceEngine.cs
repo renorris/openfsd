@@ -69,8 +69,8 @@ namespace Openfsd.Adapters.VoiceClients
             var decode = Method("GeoVR.Client.CallsignSampleProvider::DecodeOpus(System.Byte[])");
             Field("GeoVR.Client.CallsignSampleProvider::decoderByteBuffer");
             var waiting = Field("GeoVR.Client.CallsignSampleProvider::audioInput").FieldType;
-            buffered = Fast.Get<int>(waiting.GetProperty("BufferedBytes") ?? throw new HookException("no BufferedBytes"));
-            drop = Fast.Call<Action<object>>(waiting.GetMethod("ClearBuffer", Type.EmptyTypes) ?? throw new HookException("no ClearBuffer"));
+            buffered = Fast.Get<int>(waiting.GetProperty("BufferedBytes") ?? throw new HookException(Text.ManagedVoiceFitNoMember("BufferedBytes")));
+            drop = Fast.Call<Action<object>>(waiting.GetMethod("ClearBuffer", Type.EmptyTypes) ?? throw new HookException(Text.ManagedVoiceFitNoMember("ClearBuffer")));
             h.Pass(decode, typeof(VoiceEngine), prefix: "Decode");
             Field("GeoVR.Client.ReceiverSampleProvider::lastNumberOfInUseInputs");
             h.Pass(Method("GeoVR.Client.ReceiverSampleProvider::Read(System.Single[],System.Int32,System.Int32)"), typeof(VoiceEngine), prefix: "Reading", transpiler: "WhoIsHeard");
@@ -126,14 +126,14 @@ namespace Openfsd.Adapters.VoiceClients
             catch (Exception e)
             {
                 if (host != null)
-                    host.Log.Write("voice: " + e);
+                    host.Log.Write(Text.ManagedVoiceLogFault(e.ToString()));
                 return Failed<object>(e.Message);
             }
         }
 
-        private static Task<T> Failed<T>(string why = "This is not available on this network.")
+        private static Task<T> Failed<T>(string why = null)
         {
-            return Task.FromException<T>(new InvalidOperationException(why));
+            return Task.FromException<T>(new InvalidOperationException(why ?? Text.ManagedVoiceNotHere));
         }
 
         private static bool Nothing()
@@ -172,7 +172,7 @@ namespace Openfsd.Adapters.VoiceClients
             __result = Try(() =>
             {
                 if (bridge.Recording == null || !bridge.Recording(__0, __1))
-                    throw new InvalidOperationException("The network did not take the recording.");
+                    throw new InvalidOperationException(Text.ManagedVoiceRecordingRefused);
             });
             return false;
         }
@@ -276,7 +276,7 @@ namespace Openfsd.Adapters.VoiceClients
                 yield return i;
             }
             if (n != 1)
-                throw new HookException("who is heard: found in " + n + " places, expected 1");
+                throw new HookException(Text.ManagedVoiceFitHeard(n));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -290,7 +290,7 @@ namespace Openfsd.Adapters.VoiceClients
         internal static FieldInfo Field(string spec)
         {
             int cut = spec.IndexOf("::", StringComparison.Ordinal);
-            return TypeOf(spec.Substring(0, cut)).GetField(spec.Substring(cut + 2), Il.All) ?? throw new HookException("no field " + spec);
+            return TypeOf(spec.Substring(0, cut)).GetField(spec.Substring(cut + 2), Il.All) ?? throw new HookException(Text.ManagedFitNoField(spec));
         }
 
         internal static MethodInfo Method(string spec)
@@ -304,7 +304,7 @@ namespace Openfsd.Adapters.VoiceClients
         private static Type TypeOf(string name)
         {
             var of = name.StartsWith("GeoVR.Connection.", StringComparison.Ordinal) ? typeof(ClientConnection) : typeof(UserClient);
-            return of.Assembly.GetType(name, false) ?? throw new HookException("no type " + name);
+            return of.Assembly.GetType(name, false) ?? throw new HookException(Text.ManagedFitNoType(name));
         }
 
         private static string Name(Type t)

@@ -44,6 +44,8 @@ namespace Openfsd.Adapters
             public IntPtr wake;
             public IntPtr log;
             public IntPtr ud;
+            public IntPtr language;
+            public int language_chosen;
         }
 
         [StructLayout(LayoutKind.Sequential)]

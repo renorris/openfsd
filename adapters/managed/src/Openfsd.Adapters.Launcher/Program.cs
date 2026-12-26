@@ -9,6 +9,7 @@
 // Exit codes: 0, or the client's own; 2 usage, or the client is not installed; 3 this build of the
 // client is not supported; 4 the adapter could not start.
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -32,10 +33,12 @@ namespace Openfsd.Adapters.Launcher
             LaunchOptions o;
             ClientInfo client;
             string glue;
+            Text.Use(CultureInfo.CurrentUICulture.Name); // what is wrong with the options, too, is in the user's language
             try
             {
                 client = LoadClient(out glue);
                 o = LaunchOptions.Parse(args);
+                Text.Use(o.Language);
             }
             catch (Exception e) when (e is ArgumentException || e is IOException || e is InvalidOperationException)
             {
@@ -60,7 +63,7 @@ namespace Openfsd.Adapters.Launcher
             catch (IOException e)
             {
                 bool there = Directory.Exists(o.StateDir);
-                return Fail(null, client, ExitUsage, there ? client.Name + " with the openfsd adapter is running already." : e.Message, o.NoDialogs);
+                return Fail(null, client, ExitUsage, there ? Text.LaunchRunning(client.Name) : e.Message, o.NoDialogs);
             }
             using (running)
                 return Start(o, client, glue, running);
@@ -73,8 +76,7 @@ namespace Openfsd.Adapters.Launcher
                 o.ClientDir = client.ProgramFolder(o.ClientDir);
             string exe = o.ClientDir != null ? Path.Combine(o.ClientDir, client.Program) : null;
             if (exe == null || !File.Exists(exe))
-                return Fail(o, client, ExitUsage, client.Name + " is not installed" +
-                    (exe != null ? " (looked for " + exe + ")" : "") + ". Install it, or choose its folder.");
+                return Fail(o, client, ExitUsage, exe != null ? Text.ManagedLaunchNotInFolder(client.Name, exe) : Text.ManagedLaunchNotInstalled(client.Name));
             string hash;
             try
             {
@@ -82,14 +84,14 @@ namespace Openfsd.Adapters.Launcher
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                return Fail(o, client, ExitUsage, "Cannot read " + exe + ": " + e.Message);
+                return Fail(o, client, ExitUsage, Text.ManagedLaunchUnreadable(exe, e.Message));
             }
             var build = client.Builds.FirstOrDefault(b => string.Equals(b.Sha256, hash, StringComparison.OrdinalIgnoreCase));
             if (build.Sha256 == null)
             {
-                Note(o, "unsupported build: " + exe + " SHA-256 " + hash);
-                return Fail(o, client, ExitUnsupported, "This version of " + client.Name + " is not supported yet. The adapter works with " +
-                    client.Name + " " + string.Join(", ", client.Builds.Select(b => b.Version).Distinct()) + ".");
+                Note(o, Text.ManagedLaunchLogUnsupported(exe, hash));
+                return Fail(o, client, ExitUnsupported,
+                    Text.ManagedLaunchUnsupported(client.Name, client.Builds.Select(b => b.Version).Distinct().Aggregate(Text.LaunchVersionsMore)));
             }
             o.ClientVersion = build.Version;
 
@@ -113,10 +115,10 @@ namespace Openfsd.Adapters.Launcher
                 .First(a => a.Key == "openfsd-adapter").Value;
             glue = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Openfsd.Adapter." + id + ".dll");
             if (!File.Exists(glue))
-                throw new InvalidOperationException("The adapter is not complete: " + glue + " is missing.");
+                throw new InvalidOperationException(Text.ManagedLaunchIncomplete(glue));
             var attr = Assembly.LoadFrom(glue).GetCustomAttribute<ClientAdapterAttribute>();
             if (attr == null)
-                throw new InvalidOperationException(glue + " is not a client adapter.");
+                throw new InvalidOperationException(Text.ManagedLaunchNoAdapter(glue));
             return (ClientInfo)Activator.CreateInstance(attr.Info);
         }
 
@@ -131,14 +133,14 @@ namespace Openfsd.Adapters.Launcher
             }
             Console.Error.WriteLine(message);
             if (o != null ? !o.NoDialogs : !quiet && !Environment.GetCommandLineArgs().Contains("--no-dialogs"))
-                MessageBox.Show(message, "openfsd" + (client != null ? " for " + client.Name : ""), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(message, client != null ? Text.Title(client.Name) : "openfsd", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return code;
         }
 
         public static void Note(LaunchOptions o, string line)
         {
             var log = new Log(Path.Combine(o.StateDir, "adapter.log"));
-            log.Write("launcher: " + line);
+            log.Write(Text.ManagedLaunchLogLine(line));
             log.Flush();
         }
 

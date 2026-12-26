@@ -18,6 +18,11 @@ python3 "$here/abi/layout.py" --check
 echo "== gates"
 python3 "$here/tests/gates.py" "$here/voice" "$here/tests/SampleGlue"
 
+echo "== the words of locale/, and those of the tests"
+make -s -C "$root" build/gen/text/cs/adapters.cs
+"$root/build/tools/text" --lang en "$here/tests/text/en.toml" --lang de "$here/tests/text/de.toml" --lang ja "$here/tests/text/ja.toml" --pseudo \
+    --cs sample "$out/ci/sample-text.cs"
+
 echo "== our own copy of Harmony"
 bash "$here/harmony/build.sh"
 
@@ -46,8 +51,9 @@ for arch in x86 x64; do
         [ -s "$out/ci/$arch/$f" ] || { echo "ci.sh: the $arch build has no $f" >&2; exit 1; }
     done
     # Who presses the buttons of the sweatbox's window; tests/adapter/sweatbox-pack.sh says how to run it.
+    make -s -C "$root" build/gen/text/stamp # the window's words
     cxx=${cc%gcc}g++
-    $cxx -std=c++17 -O2 -Wall -Wextra -shared -static -I"$root/src" -I"$root/adapters/native" -o "$out/ci/sweatbox-drive-$arch.dll" \
+    $cxx -std=c++17 -O2 -Wall -Wextra -shared -static -I"$root/src" -I"$root/build/gen" -I"$root/adapters/native" -o "$out/ci/sweatbox-drive-$arch.dll" \
         "$root/adapters/native/tests/sample/drive.cpp" "$root/adapters/native/tests/sample/drive_lib.cpp" -lgdi32 -ldbghelp
     if find "$out/ci/$arch" -name '*.pdb' | grep .; then
         echo "ci.sh: symbols in the $arch build" >&2
@@ -57,6 +63,20 @@ for arch in x86 x64; do
     "$DOTNET" build "$proj/Openfsd.Adapters.Tests.csproj" -c Release -nologo -v:quiet -p:AdapterTests=net472 -p:PlatformTarget=$arch \
         -p:BaseIntermediateOutputPath="$out/ci/obj-$arch/" -p:MSBuildProjectExtensionsPath="$out/ci/obj-$arch/" -p:OutputPath="$out/ci/tests-$arch/"
     cp "$out/ci/fake-$arch.dll" "$out/ci/tests-$arch/openfsd_adapter.dll"
+    PYTHONPATH="$root/tests/locale" python3 - >"$out/ci/tests-$arch/texts.json" <<'PY' # what run-windows.ps1 looks for
+import json
+from texts import pattern
+client = "Sample client"
+print(json.dumps({
+    "refusal": pattern("adapters.status.refusal", client=client),
+    "closed_part_lost": pattern("adapters.managed.status.closed_part_lost", client=client),
+    "gate_unknown": pattern("adapters.managed.fit.gate_unknown"),
+    "not_clean": pattern("adapters.managed.launch.log.not_clean"),
+    "gate_lost": pattern("adapters.managed.log.gate_lost", gate="GATE"),
+    "logoff": pattern("adapters.managed.log.logoff"),
+    "logoff_kept": pattern("adapters.managed.log.logoff_kept"),
+}, indent=1))
+PY
 done
 cp "$here/abi/layout.tsv" "$here/tests/run-windows.ps1" "$out/ci/"
 rm -rf "$out/ci/client"

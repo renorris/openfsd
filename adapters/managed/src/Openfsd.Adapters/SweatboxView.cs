@@ -194,7 +194,7 @@ namespace Openfsd.Adapters
             Status = Sentence(st);
             if (st.MayAdmin && !st.Forced && st.State >= OaSbxState.Off)
             {
-                Button = st.Enabled ? "Turn off" : "Turn on";
+                Button = st.Enabled ? Text.SweatboxStateTurnOff : Text.SweatboxStateTurnOn;
                 May(true, SbxPart.Switch);
             }
             if (st.State != OaSbxState.Ready)
@@ -207,7 +207,7 @@ namespace Openfsd.Adapters
             if (cur == null)
             {
                 May(Can[(int)SbxPart.New], SbxPart.AirportLoad, SbxPart.ScenarioLoad); // they open one, too
-                Clock = "Load an airport or a scenario, or join a session.";
+                Clock = Text.SweatboxLoadOrJoin;
                 return;
             }
             Joined = true;
@@ -227,22 +227,24 @@ namespace Openfsd.Adapters
             string r = st.MinRating >= 1 && st.MinRating <= 12 ? ratings[st.MinRating - 1] : "";
             switch (st.State)
             {
-                case OaSbxState.Unsupported: return "This server has no sweatbox.";
+                case OaSbxState.Unsupported: return Text.SweatboxStateNone;
                 case OaSbxState.Off:
-                    return "The sweatbox is off on this server." + (st.MayAdmin ? " You can turn it on." : " An administrator can turn it on.");
+                    return st.MayAdmin ? Text.SweatboxStateOffAdmin : Text.SweatboxStateOff;
                 case OaSbxState.Forbidden:
-                    return "The sweatbox is on." + (r.Length > 0 ? " To use it, log in with the rating " + r + " or higher." : " This account may not use it.");
-                case OaSbxState.Ready: return "The sweatbox is on." + (r.Length > 0 && st.MinRating > 1 ? " For ratings from " + r + "." : "");
-                default: return "Not connected.";
+                    return r.Length > 0 ? Text.SweatboxStateNeedsRating(r) : Text.SweatboxStateNotAllowed;
+                case OaSbxState.Ready: return r.Length > 0 && st.MinRating > 1 ? Text.SweatboxStateOnFromRating(r) : Text.SweatboxStateOn;
+                default: return Text.SweatboxStateNotConnected;
             }
         }
 
         private static string SessionLine(OaSbxSession s)
         {
             const string dot = "  \u00b7  ";
-            return ClockText(s.ElapsedS) + (s.Paused ? " paused" : "") + (s.Icao.Length > 0 ? dot + s.Icao : "") +
+            string time = ClockText(s.ElapsedS);
+            return (s.Paused ? Text.SweatboxPaused(time) : time) + (s.Icao.Length > 0 ? dot + s.Icao : "") +
                    (s.FreqKhz != 0 ? dot + s.FreqKhz / 1000 + "." + (s.FreqKhz % 1000).ToString("000", CultureInfo.InvariantCulture) : "") +
-                   dot + s.Aircraft + " aircraft" + (s.Waiting > 0 ? ", " + s.Waiting + " to come (next in " + ClockText(s.NextS) + ")" : "");
+                   dot + Text.SweatboxAircraft(s.Aircraft, s.Aircraft) +
+                   (s.Waiting > 0 ? ", " + Text.SweatboxToCome(s.Waiting, s.Waiting, ClockText(s.NextS)) : "");
         }
 
         // "1:02:03", "2:03"
@@ -255,8 +257,8 @@ namespace Openfsd.Adapters
         // "2  Evening class, EIDW, EIDW_I, 5 aircraft": a session in the list of them.
         public static string SessionText(OaSbxSession s)
         {
-            return s.Id + "  " + (s.Name.Length > 0 ? s.Name : "no name") + (s.Icao.Length > 0 ? ", " + s.Icao : "") +
-                   (s.Owner.Length > 0 ? ", " + s.Owner : "") + ", " + s.Aircraft + " aircraft";
+            return s.Id + "  " + (s.Name.Length > 0 ? s.Name : Text.SweatboxNoName) + (s.Icao.Length > 0 ? ", " + s.Icao : "") +
+                   (s.Owner.Length > 0 ? ", " + s.Owner : "") + ", " + Text.SweatboxAircraft(s.Aircraft, s.Aircraft);
         }
     }
 
@@ -277,7 +279,19 @@ namespace Openfsd.Adapters
 
     internal sealed class SbxTable
     {
-        public static readonly string[] Name = { "Callsign", "Type", "Status", "Instruction", "Altitude", "Speed", "From, to" };
+        public static string[] Name
+        {
+            get
+            {
+                return new[]
+                {
+                    Openfsd.Adapters.Text.SweatboxColumnCallsign, Openfsd.Adapters.Text.SweatboxColumnType, Openfsd.Adapters.Text.SweatboxColumnStatus,
+                    Openfsd.Adapters.Text.SweatboxColumnInstruction, Openfsd.Adapters.Text.SweatboxColumnAltitude, Openfsd.Adapters.Text.SweatboxColumnSpeed,
+                    Openfsd.Adapters.Text.SweatboxColumnFromTo,
+                };
+            }
+        }
+
         public static readonly int[] Width = { 76, 52, 180, 180, 66, 50, 84 }; // at 96 dpi
 
         public SbxRow[] Rows = new SbxRow[0];
@@ -460,13 +474,15 @@ namespace Openfsd.Adapters
         public static string Progress(bool up, string name, OaSbxProgress p)
         {
             if (p.State == OaSbxEnd.Done)
-                return name + (up ? " is on the server" : " is here");
+                return up ? Text.SweatboxFileStored(name) : Text.SweatboxFileFetched(name);
             if (p.State != OaSbxEnd.Running)
-                return name + (up ? " was not stored: see below" : " did not arrive: see below");
-            string s = (up ? "Sending " : "Fetching ") + name;
-            if (p.All > 0 && p.Done >= p.All)
-                return s + (up ? ": the server checks it" : "");
-            return p.All > 0 ? s + ", " + p.Done / 1024 + " of " + ((ulong)p.All + 1023) / 1024 + " KB" : s;
+                return up ? Text.SweatboxFileNotStored(name) : Text.SweatboxFileNotArrived(name);
+            if (up && p.All > 0 && p.Done >= p.All)
+                return Text.SweatboxFileChecked(name);
+            if (p.All == 0 || p.Done >= p.All)
+                return up ? Text.SweatboxFileSending(name) : Text.SweatboxFileFetching(name);
+            long done = p.Done / 1024, all = ((long)p.All + 1023) / 1024;
+            return up ? Text.SweatboxFileSendingPart(name, done, all) : Text.SweatboxFileFetchingPart(name, done, all);
         }
     }
 
@@ -485,7 +501,7 @@ namespace Openfsd.Adapters
             switch (l.Kind)
             {
                 case OaSbxLineKind.Sent: return s + "> " + (l.Callsign.Length > 0 ? l.Callsign + ", " : "") + l.Text;
-                case OaSbxLineKind.Error: return s + "    Error: " + l.Text;
+                case OaSbxLineKind.Error: return s + "    " + Openfsd.Adapters.Text.SweatboxError(l.Text);
                 case OaSbxLineKind.Text:
                 case OaSbxLineKind.Ok: return s + "    " + l.Text;
                 default: return s + (l.Callsign.Length > 0 ? l.Callsign + ": " : "") + l.Text;

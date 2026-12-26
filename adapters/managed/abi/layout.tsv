@@ -1,5 +1,5 @@
 struct	field	x86	x64
-oa_config	*	52	80
+oa_config	*	60	96
 oa_config	size	0	0
 oa_config	abi	4	4
 oa_config	join_link	8	8
@@ -13,6 +13,8 @@ oa_config	log_level	36	52
 oa_config	wake	40	56
 oa_config	log	44	64
 oa_config	ud	48	72
+oa_config	language	52	80
+oa_config	language_chosen	56	88
 oa_login	*	36	48
 oa_login	size	0	0
 oa_login	role	4	4

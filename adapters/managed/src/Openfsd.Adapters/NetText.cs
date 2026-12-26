@@ -16,7 +16,10 @@ namespace Openfsd.Adapters
         public const int MessageLength = 2048; // any other text
         public const int DataLength = 16384;   // a message's arguments, which may be data
 
-        public const string AccountHint = "Change in the openfsd app";
+        public static string AccountHint
+        {
+            get { return Text.AccountChange; }
+        }
 
         // Every text that comes from outside goes through this: the launcher's --network and --name, and
         // whatever the network sends (OaSession does it before an event reaches the glue). The result is
@@ -71,8 +74,7 @@ namespace Openfsd.Adapters
         public static string Account(LaunchOptions o)
         {
             string name = Clean(o.RealName, NameLength).Trim();
-            string who = name.Length == 0 ? "CID " + o.Cid : name + " (" + o.Cid + ")";
-            return o.NetworkName + " · " + who;
+            return name.Length == 0 ? Text.ManagedAccountNoName(o.NetworkName, o.Cid) : Text.ManagedAccountLine(o.NetworkName, name, o.Cid);
         }
 
         // One word for where the client shows its state.
@@ -80,43 +82,43 @@ namespace Openfsd.Adapters
         {
             switch (s)
             {
-                case OaState.Connecting: return "Connecting";
-                case OaState.Online: return "Online";
-                case OaState.Reconnecting: return "Reconnecting";
-                default: return "Offline";
+                case OaState.Connecting: return Text.ManagedSessionWordConnecting;
+                case OaState.Online: return Text.ManagedSessionWordOnline;
+                case OaState.Reconnecting: return Text.ManagedSessionWordReconnecting;
+                default: return Text.ManagedSessionWordOffline;
             }
         }
 
         public static string Connecting(string network, string callsign)
         {
-            return "Connecting to " + network + " as " + callsign + "...";
+            return Text.ManagedSessionConnecting(network, callsign);
         }
 
         public static string Online(string network, string callsign)
         {
-            return "Online on " + network + " as " + callsign + ".";
+            return Text.ManagedSessionOnline(network, callsign);
         }
 
         public static string Reconnecting(string network)
         {
-            return "Reconnecting to " + network + ". Your session is kept.";
+            return Text.ManagedSessionReconnecting(network);
         }
 
         public static string Back(string network)
         {
-            return "Back online on " + network + ".";
+            return Text.ManagedSessionBack(network);
         }
 
         // After AdapterHost.Fail: no way back but a new start.
         public static string Stopped(string client)
         {
-            return "openfsd has stopped working in this window. Close it and start " + client + " again from the openfsd app.";
+            return Text.StatusRefusal(client);
         }
 
         // Something else in the client's process took the adapter's hooks away.
         public static string TakenOut(string client)
         {
-            return "openfsd had to close " + client + ": a plug-in in it switched openfsd off. Start " + client + " again from the openfsd app.";
+            return Text.ManagedStatusClosedPartLost(client);
         }
 
         // Why the session ended and what to do, from an Offline event.
@@ -126,15 +128,15 @@ namespace Openfsd.Adapters
             switch (e.Code)
             {
                 case OaOffline.Requested:
-                    return "Disconnected from " + network + ".";
+                    return Text.ManagedSessionEndedDisconnected(network);
                 case OaOffline.Refused:
                     return Refused(e.Error, why, network);
                 case OaOffline.Killed:
-                    return why.Length > 0 ? "You were removed from " + network + ": " + why : "You were removed from " + network + ".";
+                    return why.Length > 0 ? Text.ManagedSessionEndedRemovedBecause(network, why) : Text.ManagedSessionEndedRemoved(network);
                 case OaOffline.Unreachable:
-                    return "Could not reach " + network + ". Check your internet connection, then connect again.";
+                    return Text.ManagedSessionEndedUnreachable(network);
                 default:
-                    return "The connection to " + network + " ended" + (why.Length > 0 ? ": " + why : ". Connect again.");
+                    return why.Length > 0 ? Text.ManagedSessionEndedOtherBecause(network, why) : Text.ManagedSessionEndedOther(network);
             }
         }
 
@@ -143,20 +145,20 @@ namespace Openfsd.Adapters
         {
             switch (code)
             {
-                case 1: return "This callsign is in use on " + network + ". Choose another one, then connect again.";
-                case 2: return network + " does not accept this callsign. Choose another one, then connect again.";
-                case 3: return "Your account is online on " + network + " already. Disconnect there, then connect again.";
-                case 6: return network + " does not know this CID and password. Change them in the openfsd app, then connect again.";
-                case 10: case 16: return "This adapter does not work with " + network + ". Update the openfsd app, then connect again.";
-                case 11: return "Your account's rating is not high enough for this on " + network + ".";
-                case 12: return network + " is full. Try again in a few minutes.";
-                case 13: return "Your account is suspended on " + network + ". Ask the network's staff.";
-                case 14: return "Your account may not do this on " + network + ".";
-                case 15: return "Your account may not take this position on " + network + ". Choose another one, then connect again.";
-                case 17: return network + " did not answer the login in time. Connect again.";
-                case 32: return "Too many attempts. Wait a minute, then connect again.";
-                case 37: case 41: return network + " has a problem at the moment. Try again in a few minutes.";
-                default: return network + " refused the login" + (why.Length > 0 ? ": " + why : ".");
+                case 1: return Text.ManagedSessionRefusedCallsignInUse(network);
+                case 2: return Text.ManagedSessionRefusedCallsignInvalid(network);
+                case 3: return Text.ManagedSessionRefusedOnlineAlready(network);
+                case 6: return Text.ManagedSessionRefusedPassword(network);
+                case 10: case 16: return Text.ManagedSessionRefusedVersion(network);
+                case 11: return Text.ManagedSessionRefusedRating(network);
+                case 12: return Text.ManagedSessionRefusedFull(network);
+                case 13: return Text.ManagedSessionRefusedSuspended(network);
+                case 14: return Text.ManagedSessionRefusedNotAllowed(network);
+                case 15: return Text.ManagedSessionRefusedPosition(network);
+                case 17: return Text.ManagedSessionRefusedTimeout(network);
+                case 32: return Text.ManagedSessionRefusedTooOften;
+                case 37: case 41: return Text.ManagedSessionRefusedServer(network);
+                default: return why.Length > 0 ? Text.ManagedSessionRefusedOtherBecause(network, why) : Text.ManagedSessionRefusedOther(network);
             }
         }
     }

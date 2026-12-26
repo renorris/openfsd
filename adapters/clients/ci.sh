@@ -16,9 +16,10 @@ out=$root/build/adapters-clients
 rm -rf "$out"
 mkdir -p "$out"
 cc=${CC:-cc}
-inc=(-Isrc -Iadapters/native)
+inc=(-Isrc -Ibuild/gen -Iadapters/native)
 san=(-g -O1 -fsanitize=address,undefined)
 core=(src/core/json.c src/core/buf.c src/core/slice.c)
+make -s build/gen/text/stamp build/gen/text/cs/{adapters,vatsys}.cs # the words of locale/
 
 names=() pids=()
 run() { # NAME COMMAND...
@@ -35,16 +36,18 @@ c_test() { # NAME SOURCE...
     "$cc" -std=gnu99 -Wall "${san[@]}" "${inc[@]}" -o "$out/$1" "${@:2}" -lm && "$out/$1"
 }
 
-run euroscope bash "$here/euroscope/tests/text_test.sh" adapters/native src
-run vrc bash "$here/vrc/tests/host_test.sh" adapters/native src
-run euroscope bash "$here/euroscope/tests/run.sh" adapters/native src
+run euroscope bash "$here/euroscope/tests/text_test.sh" adapters/native src build/gen
+run vrc bash "$here/vrc/tests/host_test.sh" adapters/native src build/gen
+run euroscope-radio bash "$here/euroscope/tests/run.sh" adapters/native src build/gen
 run swift c_test swift-pure "$here"/swift/{tests/test_pure.c,native/sw_pure.c}
-run swift-voice bash "$here/swift/tests/voice/test.sh" adapters/native src
+run swift-voice bash "$here/swift/tests/voice/test.sh" adapters/native src build/gen
 run xpilot-conf c_test xpilot-conf "$here"/xpilot/{tests/conf_test.c,native/conf.c} "${core[@]}"
 for t in follow ground start; do
     run xpilot-$t c_test xpilot-$t "$here"/xpilot/{tests/${t}_test.c,native/follow.c,native/ground.c,tests/standin/plugmodel.c}
 done
-run xpilot-talk c_test xpilot-talk "$here"/xpilot/{tests/talk_test.c,native/talk.c}
+run xpilot-words c_test xpilot-words "$here"/xpilot/{tests/words_test.c,native/edits.c} src/core/{buf,slice,text}.c \
+    build/gen/text/{langs,xpilot,adapters}.c
+run xpilot-talk c_test xpilot-talk "$here"/xpilot/{tests/talk_test.c,native/talk.c} src/core/text.c build/gen/text/{langs,xpilot}.c
 run gates python3 "$root/adapters/managed/tests/gates.py" "$here/vpilot/glue" "$here/vatsys/glue"
 run vatsys dotnet_test "$out/vatsys" "$here/vatsys/tests/mapping/mapping.csproj"
 run vpilot dotnet_test "$out/vpilot" "$here/vpilot/tests/ground/ground.csproj"

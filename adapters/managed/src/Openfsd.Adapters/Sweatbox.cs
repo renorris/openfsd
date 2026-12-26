@@ -31,7 +31,10 @@ namespace Openfsd.Adapters
 
     public sealed class Sweatbox
     {
-        public const string EntryText = "openfsd sweatbox...";
+        public static string EntryText
+        {
+            get { return Text.SweatboxOfferEntry; }
+        }
         private const int EndMs = 1500, SlowMs = 400; // as in adapters/native/sweatbox.c
 
         private readonly AdapterHost host;
@@ -97,7 +100,7 @@ namespace Openfsd.Adapters
                 catch (Exception x)
                 {
                     timer.Stop();
-                    host.Log.Write("sweatbox: the entry in the menu bar: " + x);
+                    host.Log.Write(Text.ManagedSweatboxLogMenu(x.ToString()));
                 }
             };
             bar.Disposed += (o, e) => timer.Dispose();
@@ -114,7 +117,7 @@ namespace Openfsd.Adapters
             if (!(s.State == OaSbxState.Ready && s.MayOperate) && !(s.State >= OaSbxState.Off && s.MayAdmin))
                 return null;
             told = true;
-            return "This network has a sweatbox: training aircraft that you control. Open it with \"" + EntryText + "\" in the menu bar.";
+            return Text.SweatboxOfferNewsBar(EntryText);
         }
 
         // Opens the window, or brings the one that is open to the front. Any thread; does not wait, does not throw.
@@ -161,7 +164,7 @@ namespace Openfsd.Adapters
             finally
             {
                 if (!broken)
-                    host.Log.Write("sweatbox: the window is closed");
+                    host.Log.Write(Text.SweatboxLogClosed);
                 lock (mu)
                 {
                     thread = null;
@@ -177,7 +180,7 @@ namespace Openfsd.Adapters
             if (broken)
                 return;
             broken = true;
-            host.Log.Write("sweatbox: its window closed after a fault, and does not open again: " + e);
+            host.Log.Write(Text.ManagedSweatboxLogFault(e.ToString()));
             Application.ExitThread();
         }
 
@@ -190,7 +193,7 @@ namespace Openfsd.Adapters
                 window = h;
                 again = false;
             }
-            host.Log.Write("sweatbox: the window is open");
+            host.Log.Write(Text.SweatboxLogOpened);
         }
 
         // Who wants it from now on wants a new one; and so does who asked after it had been told to close.
@@ -253,19 +256,19 @@ namespace Openfsd.Adapters
                 if (t.Join(10))
                 {
                     if (said)
-                        host.Log.Write("sweatbox: that took " + clock.ElapsedMilliseconds + " ms");
+                        host.Log.Write(Text.SweatboxLogTook(clock.ElapsedMilliseconds));
                     return;
                 }
-                string where = Volatile.Read(ref asking) != 0 ? ": it is in a dialog" : "";
+                bool dialog = Volatile.Read(ref asking) != 0;
                 if (clock.ElapsedMilliseconds > EndMs) // it ends with the process, and the session answers it nothing any more
                 {
-                    host.Log.Write("sweatbox: its window does not close" + where);
+                    host.Log.Write(dialog ? Text.SweatboxLogStuckInDialog : Text.SweatboxLogStuck);
                     return;
                 }
                 if (clock.ElapsedMilliseconds > SlowMs && !said)
                 {
                     said = true;
-                    host.Log.Write("sweatbox: its window takes long to close" + where);
+                    host.Log.Write(dialog ? Text.SweatboxLogSlowInDialog : Text.SweatboxLogSlow);
                 }
             }
         }

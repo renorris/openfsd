@@ -49,7 +49,7 @@ namespace Openfsd.Vatsys
         public override string[] Arguments(LaunchOptions o, string[] given)
         {
             if (given.Length > 0)
-                throw new ArgumentException("vatSys has no options: " + given[0]);
+                throw new ArgumentException(Text.NoOptions(given[0]));
             return given;
         }
     }

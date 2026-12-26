@@ -83,26 +83,26 @@ namespace Openfsd.Adapters.Tests
         {
             var st = new OaSbxStatus();
             var o = new SbxState(st, null, 0);
-            Assert.Equal("Not connected.", o.Status);
+            Assert.Equal(Text.SweatboxStateNotConnected, o.Status);
             Assert.True(!Can(o, SbxPart.Switch) && !Can(o, SbxPart.Line) && !Can(o, SbxPart.AirportUpload) && Can(o, SbxPart.OnTop) && o.Button == "", "offline");
             st.State = OaSbxState.Unsupported;
             st.MayAdmin = true;
             o = new SbxState(st, null, 0);
-            Assert.True(o.Status == "This server has no sweatbox." && !Can(o, SbxPart.Switch), "none there");
+            Assert.True(o.Status == Text.SweatboxStateNone && !Can(o, SbxPart.Switch), "none there");
             st.State = OaSbxState.Off;
             st.MayAdmin = false;
             o = new SbxState(st, null, 0);
-            Assert.Equal("The sweatbox is off on this server. An administrator can turn it on.", o.Status);
+            Assert.Equal(Text.SweatboxStateOff, o.Status);
             Assert.True(!Can(o, SbxPart.Switch), "not for everyone");
             st.MayAdmin = true;
             o = new SbxState(st, null, 0);
-            Assert.True(o.Button == "Turn on" && Can(o, SbxPart.Switch) && !Can(o, SbxPart.New), "off");
+            Assert.True(o.Button == Text.SweatboxStateTurnOn && Can(o, SbxPart.Switch) && !Can(o, SbxPart.New), "off");
             st.State = OaSbxState.Forbidden;
             st.Enabled = true;
             st.MinRating = 8;
             o = new SbxState(st, null, 0);
-            Assert.Equal("The sweatbox is on. To use it, log in with the rating I1 or higher.", o.Status);
-            Assert.Equal("Turn off", o.Button);
+            Assert.Equal(Text.SweatboxStateNeedsRating("I1"), o.Status);
+            Assert.Equal(Text.SweatboxStateTurnOff, o.Button);
             st.Forced = true;
             o = new SbxState(st, null, 0);
             Assert.True(!Can(o, SbxPart.Switch) && o.Button == "", "set by the server's settings");
@@ -117,7 +117,7 @@ namespace Openfsd.Adapters.Tests
             st.Sessions = 2;
             var s = new OaSbxSession { Id = 2, Paused = true, ElapsedS = 3723, Aircraft = 5, Waiting = 2, NextS = 65, FreqKhz = 199997 };
             o = new SbxState(st, s, 2);
-            Assert.Equal("1:02:03 paused  \u00b7  199.997  \u00b7  5 aircraft, 2 to come (next in 1:05)", o.Clock);
+            Assert.Equal(Text.SweatboxPaused("1:02:03") + "  \u00b7  199.997  \u00b7  " + Text.SweatboxAircraft(5, 5) + ", " + Text.SweatboxToCome(2, 2, "1:05"), o.Clock);
             Assert.True(!Can(o, SbxPart.Join) && Can(o, SbxPart.Leave) && o.Joined && o.Paused && !o.Steer, "a guest");
             Assert.True(!Can(o, SbxPart.Pause) && !Can(o, SbxPart.Close) && !Can(o, SbxPart.Action) && !Can(o, SbxPart.AirportLoad) && !Can(o, SbxPart.ScenarioLoad) && !Can(o, SbxPart.SavedLoad),
                 "a guest looks on");
@@ -129,10 +129,10 @@ namespace Openfsd.Adapters.Tests
             s.RewindS = 5;
             o = new SbxState(st, s, 1);
             Assert.True(Can(o, SbxPart.Back) && Can(o, SbxPart.ScenarioLoad), "later");
-            Assert.Equal("2  no name, EIDW, 5 aircraft", SbxState.SessionText(s));
+            Assert.Equal("2  " + Text.SweatboxNoName + ", EIDW, " + Text.SweatboxAircraft(5, 5), SbxState.SessionText(s));
             s.Name = "Evening class";
             s.Owner = "EIDW_I";
-            Assert.Equal("2  Evening class, EIDW, EIDW_I, 5 aircraft", SbxState.SessionText(s));
+            Assert.Equal("2  Evening class, EIDW, EIDW_I, " + Text.SweatboxAircraft(5, 5), SbxState.SessionText(s));
             Assert.Equal("0:59", SbxState.ClockText(59));
         }
 
@@ -230,15 +230,15 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal("a.Scenario.json", SbxFiles.DiskName("a.Scenario.json", OaSbxKind.Scenario));
             Assert.Equal("airport scenario saved", string.Join(" ", new[] { OaSbxKind.Airport, OaSbxKind.Scenario, OaSbxKind.Saved }.Select(SbxFiles.KindWord)));
             var p = new OaSbxProgress { State = OaSbxEnd.Running, All = 1024 * 1024, Done = 2048 };
-            Assert.Equal("Sending EIDW, 2 of 1024 KB", SbxFiles.Progress(true, "EIDW", p));
+            Assert.Equal(Text.SweatboxFileSendingPart("EIDW", 2, 1024), SbxFiles.Progress(true, "EIDW", p));
             p.Done = p.All;
-            Assert.Equal("Sending EIDW: the server checks it", SbxFiles.Progress(true, "EIDW", p));
+            Assert.Equal(Text.SweatboxFileChecked("EIDW"), SbxFiles.Progress(true, "EIDW", p));
             p.All = 0;
-            Assert.Equal("Fetching EIDW", SbxFiles.Progress(false, "EIDW", p));
+            Assert.Equal(Text.SweatboxFileFetching("EIDW"), SbxFiles.Progress(false, "EIDW", p));
             p.State = OaSbxEnd.Refused;
-            Assert.Equal("EIDW was not stored: see below", SbxFiles.Progress(true, "EIDW", p));
+            Assert.Equal(Text.SweatboxFileNotStored("EIDW"), SbxFiles.Progress(true, "EIDW", p));
             p.State = OaSbxEnd.Done;
-            Assert.Equal("EIDW is here", SbxFiles.Progress(false, "EIDW", p));
+            Assert.Equal(Text.SweatboxFileFetched("EIDW"), SbxFiles.Progress(false, "EIDW", p));
         }
 
         // ---- the conversation ----
@@ -254,7 +254,7 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal("13:05  > who", Shown(OaSbxLineKind.Sent, "", "who"));
             Assert.Equal("", Shown(OaSbxLineKind.Ok, "EIN123", ""));
             Assert.Equal("13:05      Stored.", Shown(OaSbxLineKind.Ok, "", "Stored."));
-            Assert.Equal("13:05      Error: No.", Shown(OaSbxLineKind.Error, "", "No."));
+            Assert.Equal("13:05      " + Text.SweatboxError("No."), Shown(OaSbxLineKind.Error, "", "No."));
             Assert.Equal("13:05  EIN123: Holding short of 28L", Shown(OaSbxLineKind.Report, "EIN123", "Holding short of 28L"));
             Assert.Equal("13:05  100% {0}", Shown(OaSbxLineKind.Notice, "", "100% {0}"));
         }

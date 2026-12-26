@@ -133,7 +133,7 @@ namespace Openfsd.Vatsys
         {
             var main = mainWindow(null) as Form;
             if (main == null || main.IsDisposed || !main.IsHandleCreated)
-                throw new InvalidOperationException("no main window");
+                throw new InvalidOperationException(Text.LogNoWindow);
             Error(text);
             if (Interlocked.Exchange(ref telling, 1) != 0)
                 return;
@@ -182,10 +182,10 @@ namespace Openfsd.Vatsys
                 ((IEnumerable)positionSectors(p)).Cast<object>().Where(s => s != null).Select(sectorCallsign).ToArray())).ToList());
             if (name < 0)
             {
-                log.Write("no position is open, and none of the profile's belongs to " + callsign);
+                log.Write(Text.LogNoPosition(callsign));
                 return;
             }
-            log.Write("no position was open: " + positionName(all[name]) + " for " + callsign);
+            log.Write(Text.LogPositionOpened(positionName(all[name]), callsign));
             setPosition(mainWindow(null), all[name]);
         }
 

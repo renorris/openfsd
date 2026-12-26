@@ -30,10 +30,10 @@ namespace Openfsd.Adapters
             l.Cid = Options.Cid;
             l.Password = Options.Password ?? "";
             l.RealName = Options.RealName ?? "";
-            Log.Write("connect as " + l.Callsign + ", CID " + l.Cid);
+            Log.Write(Text.ManagedLogConnect(l.Callsign, l.Cid));
             bool ok = Session.Connect(l);
             if (!ok)
-                Log.Write("connect refused: a session is up already, or the callsign or CID is not valid");
+                Log.Write(Text.ManagedLogConnectRefused);
             return ok;
         }
 
@@ -92,7 +92,8 @@ namespace Openfsd.Adapters
             }
             catch (Exception e)
             {
-                OpenGate = OpenGate ?? (target == null ? "a gate" : target.DeclaringType + "." + target.Name) + ": " + e.GetBaseException().Message;
+                string why = e.GetBaseException().Message;
+                OpenGate = OpenGate ?? (target == null ? Text.ManagedFitGateUnknown(why) : Text.ManagedFitGate(target.DeclaringType + "." + target.Name, why));
                 throw;
             }
         }
@@ -101,7 +102,7 @@ namespace Openfsd.Adapters
         {
             var m = t.GetMethod(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
             if (m == null)
-                throw new HookException("no hook method " + t.Name + "." + name);
+                throw new HookException(Text.ManagedFitNoMethod(t.Name + "." + name));
             return m;
         }
 
@@ -129,7 +130,7 @@ namespace Openfsd.Adapters
         {
             if (Interlocked.Exchange(ref failed, 1) != 0)
                 return;
-            Log.Write("the adapter has stopped working: " + why);
+            Log.Write(Text.ManagedLogTurnedOff(why));
             var s = Session;
             if (s != null) // logging off takes a moment, and this may be the client's window
                 new Thread(s.Dispose) { Name = "log off", IsBackground = true }.Start();
@@ -141,7 +142,7 @@ namespace Openfsd.Adapters
             }
             catch (Exception e)
             {
-                Log.Write("the glue, told of it: " + e);
+                Log.Write(Text.ManagedLogGlueTold(e.ToString()));
             }
         }
 
@@ -168,7 +169,7 @@ namespace Openfsd.Adapters
             }
             catch (Exception e)
             {
-                Log.Write("showing a message: " + e);
+                Log.Write(Text.ManagedLogMessage(e.ToString()));
             }
             MessageBoxW(IntPtr.Zero, s, ClientName, 0x10030); // a warning, in front
         }

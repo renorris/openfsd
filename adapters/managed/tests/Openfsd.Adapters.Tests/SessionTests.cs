@@ -67,6 +67,7 @@ namespace Openfsd.Adapters.Tests
             {
                 JoinLink = "openfsd://127.0.0.1:6810#key", StateDir = "/tmp/é", ClientName = "Test 1.0", P2PGroup = "GRP",
                 P2P = OaNative.OA_P2P_GROUP, HoldSeconds = 61, PositionMs = 5000, LogLevel = OaNative.OA_LOG_DEBUG,
+                Language = "pt-BR", LanguageChosen = true,
             }, (l, t) =>
             {
                 log?.Add(l + " " + t);
@@ -91,7 +92,7 @@ namespace Openfsd.Adapters.Tests
         {
             var log = new List<string>();
             using (var s = New(new List<OaEvent>(), null, log))
-                Assert.Equal("openfsd://127.0.0.1:6810#key|/tmp/é|Test 1.0|GRP|1|61|5000|0", OaNative.Str(fake_seen(Raw(s))));
+                Assert.Equal("openfsd://127.0.0.1:6810#key|/tmp/é|Test 1.0|GRP|1|61|5000|0|pt-BR|1", OaNative.Str(fake_seen(Raw(s))));
             Assert.Equal("2 a line from the library: é", log[0]);
             Assert.Equal("openfsd-adapter fake", OaSession.LibraryVersion);
         }

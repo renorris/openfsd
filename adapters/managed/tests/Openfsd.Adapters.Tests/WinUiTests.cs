@@ -118,7 +118,7 @@ namespace Openfsd.Adapters.Tests
         {
             using (var f = Dialog())
             {
-                string text = "R&D Net · Ann (7)";
+                string text = Text.ManagedAccountLine("R&D Net", "Ann", 7);
                 var hidden = Put(f, new ListBox { Visible = false }, "list", 0, 0, 50, 50);
                 var l = WinUi.AddTopLine(f, text, "hint");
                 Assert.Equal(text, l.Text);

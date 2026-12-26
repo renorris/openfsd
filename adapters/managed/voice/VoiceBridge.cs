@@ -156,7 +156,7 @@ namespace Openfsd.Adapters.VoiceClients
 
         private static FieldInfo Field(string name)
         {
-            return typeof(ClientConnection).GetField(name, Own) ?? throw new HookException("no field ClientConnection." + name);
+            return typeof(ClientConnection).GetField(name, Own) ?? throw new HookException(Text.ManagedFitNoField("ClientConnection." + name));
         }
 
         // ---- the connection ----
@@ -166,10 +166,10 @@ namespace Openfsd.Adapters.VoiceClients
         public void Connect(ClientConnection c)
         {
             if (failed)
-                throw new InvalidOperationException("the adapter has stopped");
+                throw new InvalidOperationException(Text.ManagedVoiceAdapterStopped);
             var other = line;
             if (other != null && other != c)
-                Disconnect(other, "Another connection is used");
+                Disconnect(other, Text.ManagedVoiceOtherConnection);
             lock (life)
             {
                 if (line == null)
@@ -262,7 +262,7 @@ namespace Openfsd.Adapters.VoiceClients
             }
             catch (Exception e)
             {
-                log("voice, stopping: " + e);
+                log(Text.ManagedVoiceLogStopping(e.ToString()));
             }
         }
 
@@ -323,7 +323,7 @@ namespace Openfsd.Adapters.VoiceClients
             Release();
             if (same)
                 return;
-            log("voice: " + (now ? "connected" : "not connected: " + why));
+            log(now ? Text.ManagedVoiceLogConnected : Text.ManagedVoiceLogNotConnected(why));
             if (!now)
             {
                 Raise(c, why, true);
@@ -354,7 +354,7 @@ namespace Openfsd.Adapters.VoiceClients
             text = NetText.Clean(text, NetText.SentenceLength);
             if (text.Length == 0)
                 return;
-            log("voice: " + text);
+            log(Text.ManagedVoiceLogSaid(text));
             if (Say != null && s != OaVoiceState.ListenOnly)
                 Say(text);
         }
@@ -452,7 +452,7 @@ namespace Openfsd.Adapters.VoiceClients
             }
             catch (Exception e)
             {
-                log("voice, releasing the key: " + e);
+                log(Text.ManagedVoiceLogReleasing(e.ToString()));
             }
         }
 
@@ -519,12 +519,12 @@ namespace Openfsd.Adapters.VoiceClients
                 return;
             if (!voice.SetRadios(radios))
             {
-                log("voice: the library does not take these radios: " + now);
+                log(Text.ManagedVoiceLogRadiosNotTaken(now));
                 return;
             }
             pushed = now;
             if (t.Left > 0)
-                log("voice: " + t.Left + " transceivers are more than there are radios");
+                log(Text.ManagedVoiceLogRadiosLeft(t.Left));
         }
 
         // The user's choice in the client: voices as over a radio, or clear. It wins over the openfsd client's
@@ -600,7 +600,7 @@ namespace Openfsd.Adapters.VoiceClients
                         }
                         catch (Exception e)
                         {
-                            b.log("voice, sending: " + e);
+                            b.log(Text.ManagedVoiceLogSending(e.ToString()));
                         }
                     }
                 }) { IsBackground = true, Name = "openfsd voice out", Priority = ThreadPriority.AboveNormal }.Start();

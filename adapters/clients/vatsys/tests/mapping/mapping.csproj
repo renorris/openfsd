@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="../../standin/StandIn.cs;Tests.cs" />
     <Compile Include="../../glue/SafeText.cs;../../glue/Outgoing.cs;../../glue/Incoming.cs;../../glue/Places.cs;../../glue/Recordings.cs" />
+    <Compile Include="$(OpenfsdManaged)/../../build/gen/text/cs/adapters.cs;$(OpenfsdManaged)/../../build/gen/text/cs/vatsys.cs" LinkBase="Text" />
     <Compile Include="$(OpenfsdManaged)/src/Openfsd.Adapters/Oa*.cs;$(OpenfsdManaged)/src/Openfsd.Adapters/NetText.cs;$(OpenfsdManaged)/src/Openfsd.Adapters/LaunchOptions.cs" />
   </ItemGroup>
 </Project>

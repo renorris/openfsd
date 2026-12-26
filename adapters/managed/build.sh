@@ -78,6 +78,7 @@ debug=(-p:DebugType=none -p:DebugSymbols=false)
 [ "$symbols" = 0 ] || debug=(-p:DebugType=portable -p:DebugSymbols=true)
 debug+=("-p:PathMap=$glue_dir=/glue%2C$root=/openfsd")
 
+make -s -C "$root" "build/gen/text/cs/adapters.cs" "build/gen/text/cs/$id.cs" # the words of locale/; PSEUDO=1: also in the made-up language
 bash "$here/harmony/build.sh"
 "$DOTNET" restore "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" --locked-mode -v:quiet
 "$DOTNET" build "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" -c Release --no-restore --no-incremental -nologo -v:quiet \

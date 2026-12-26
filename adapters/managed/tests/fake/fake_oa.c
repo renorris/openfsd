@@ -164,9 +164,10 @@ oa *oa_new(const oa_config *cfg, char *err, size_t err_cap)
     k->cfg = *cfg;
     k->tail = &k->head;
     lock_init(&k->vlock);
-    snprintf(k->seen, sizeof k->seen, "%s|%s|%s|%s|%d|%d|%u|%d", cfg->join_link, cfg->state_dir ? cfg->state_dir : "-",
+    snprintf(k->seen, sizeof k->seen, "%s|%s|%s|%s|%d|%d|%u|%d|%s|%d", cfg->join_link, cfg->state_dir ? cfg->state_dir : "-",
              cfg->client_name ? cfg->client_name : "-", cfg->p2p_group ? cfg->p2p_group : "-", (int)cfg->p2p,
-             (int)cfg->hold_s, (unsigned)cfg->position_ms, (int)cfg->log_level);
+             (int)cfg->hold_s, (unsigned)cfg->position_ms, (int)cfg->log_level, cfg->language ? cfg->language : "-",
+             (int)cfg->language_chosen);
     live++;
     if (k->cfg.log)
         k->cfg.log(k->cfg.ud, OA_LOG_WARN, "a line from the library: \xc3\xa9");

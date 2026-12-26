@@ -48,9 +48,9 @@ namespace Openfsd.Adapter.Vpilot
         private static void MainWindow(global::cf __instance)
         {
             Form f = __instance;
-            WinUi.Try(host.Log, "the main window's title", () => WinUi.NetworkInTitle(f, network));
-            WinUi.Try(host.Log, "the flight plan button", () => WinUi.RemoveColumns(WinUi.Find<Control>(f, "BtnFlightPlan")));
-            WinUi.Try(host.Log, "the state in the main window", () => AddState(f));
+            WinUi.Try(host.Log, Text.LogPartTitle, () => WinUi.NetworkInTitle(f, network));
+            WinUi.Try(host.Log, Text.LogPartFlightPlan, () => WinUi.RemoveColumns(WinUi.Find<Control>(f, "BtnFlightPlan")));
+            WinUi.Try(host.Log, Text.LogPartState, () => AddState(f));
         }
 
         private static void AddState(Form f)
@@ -98,14 +98,14 @@ namespace Openfsd.Adapter.Vpilot
         {
             Form f = __instance;
             host.AccountWindow(f);
-            WinUi.Try(host.Log, "the account in the connect window", () => WinUi.AddTopLine(f, NetText.Account(host.Options), NetText.AccountHint));
-            WinUi.Try(host.Log, "the aircraft type in the connect window", () =>
+            WinUi.Try(host.Log, Text.LogPartAccount, () => WinUi.AddTopLine(f, NetText.Account(host.Options), NetText.AccountHint));
+            WinUi.Try(host.Log, Text.LogPartType, () =>
             {
                 string type = Network.NewType();
                 if (type != null)
                     WinUi.Find<TextBox>(f, "TxtTypeCode").Text = type;
             });
-            WinUi.Try(host.Log, "the first field of the connect window", () => WinUi.FocusFirst(f, WinUi.Find<TextBox>(f, "TxtCallsign")));
+            WinUi.Try(host.Log, Text.LogPartFirstField, () => WinUi.FocusFirst(f, WinUi.Find<TextBox>(f, "TxtCallsign")));
         }
 
         // ---- the settings window ----
@@ -124,7 +124,7 @@ namespace Openfsd.Adapter.Vpilot
             catch (Exception e)
             {
                 // One of the pages asks for the account of another network: rather no window than that page.
-                host.Log.Write("the settings window stays closed: " + e);
+                host.Log.Write(Text.LogSettingsClosed(e.ToString()));
                 f.Load += (o, a) => f.Close();
             }
         }
@@ -133,7 +133,7 @@ namespace Openfsd.Adapter.Vpilot
         // switch off.
         private static void AudioPage(Control __instance)
         {
-            WinUi.Try(host.Log, "the audio page", () => WinUi.Hide(WinUi.Find<Control>(__instance, "ChkDisableHfBackgroundNoise")));
+            WinUi.Try(host.Log, Text.LogPartAudio, () => WinUi.Hide(WinUi.Find<Control>(__instance, "ChkDisableHfBackgroundNoise")));
         }
 
         private static bool PageFine(ref global::de __result)

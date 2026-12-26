@@ -10,6 +10,8 @@
     <RootNamespace>Openfsd.Adapters</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The words people read, of locale/: made by make, which build.sh and ci.sh run first. -->
+    <Compile Include="$(TextOf)adapters.cs" Link="Text.cs" />
     <!-- Our own copy of Harmony, made by harmony/build.sh, which build.sh and ci.sh run first. -->
     <Reference Include="Openfsd.Harmony"><HintPath>$(OwnHarmony)</HintPath></Reference>
     <Reference Include="System.Windows.Forms" />

@@ -195,7 +195,7 @@ namespace Openfsd.Adapter.Vpilot
             add("IS ALTITUDE FREEZE ON", "Bool", SIMCONNECT_DATATYPE.INT32);
             add("IS ATTITUDE FREEZE ON", "Bool", SIMCONNECT_DATATYPE.INT32);
             s.RegisterDataDefineStruct<OwnFrame>(OwnRequest.Frame);
-            host.Log.Write("simulator: connected, own aircraft at up to " + Pace.OwnAircraftHz + " Hz");
+            host.Log.Write(Text.LogSimulator((long)Pace.OwnAircraftHz));
         }
 
         private static void Ask(global::em em)

@@ -22,6 +22,8 @@ namespace Openfsd.Adapters
         public int HoldSeconds = 60;
         public uint PositionMs;  // 0: no Position events; the glue asks PoseNow for what it draws
         public int LogLevel = OaNative.OA_LOG_INFO;
+        public string Language;     // the user's, a tag; null: not known
+        public bool LanguageChosen; // in openfsd's client; false: it is Windows', and that of the account goes first
     }
 
     public sealed unsafe partial class OaSession : IDisposable
@@ -62,6 +64,8 @@ namespace Openfsd.Adapters
                 cfg.hold_s = s.HoldSeconds;
                 cfg.position_ms = s.PositionMs;
                 cfg.log_level = s.LogLevel;
+                cfg.language = str.Add(s.Language);
+                cfg.language_chosen = s.LanguageChosen ? 1 : 0;
                 cfg.wake = Marshal.GetFunctionPointerForDelegate(wake);
                 cfg.log = Marshal.GetFunctionPointerForDelegate(this.log);
                 byte* err = stackalloc byte[512];
@@ -131,6 +135,8 @@ namespace Openfsd.Adapters
                 while (!disposed && (e = Next()) != null)
                 {
                     var h = Handler;
+                    if (e.Type == OaEventType.Language)
+                        Openfsd.Adapters.Text.Use(e.Text); // from now on
                     if (h != null)
                     {
                         inHandler = true;
@@ -140,7 +146,7 @@ namespace Openfsd.Adapters
                         }
                         catch (Exception x)
                         {
-                            logTo(OaNative.OA_LOG_ERROR, "event " + e.Type + ": " + x);
+                            logTo(OaNative.OA_LOG_ERROR, Text.ManagedLogEvent(e.Type.ToString(), x.ToString()));
                         }
                         finally
                         {

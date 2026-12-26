@@ -78,7 +78,7 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                host.Log.Write("the position's map was not opened: " + e); // then the user is asked to
+                host.Log.Write(Text.LogPositionNotOpened(e.ToString())); // then the user is asked to
             }
             return true;
         }
@@ -151,7 +151,7 @@ namespace Openfsd.Vatsys
             string cs = l.Callsign;
             if (!Regex.IsMatch(cs, "^[A-Z0-9_-]{2,10}$"))
             {
-                l.Fail("The callsign must be 2 to 10 letters, digits, - or _. Change it, then connect again.");
+                l.Fail(Text.MessageCallsignInvalid);
                 return;
             }
             l.Forget();
@@ -169,10 +169,10 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                host.Fail("connect: " + e); // Failed tells the client
+                host.Fail(Text.LogConnect(e.ToString())); // Failed tells the client
                 return;
             }
-            host.Fail("the library refused to connect");
+            host.Fail(Text.LogConnectRefused);
         }
 
         // The adapter has failed, on any thread: what the client believes of its connection ends too.
@@ -203,7 +203,7 @@ namespace Openfsd.Vatsys
         {
             Connected = false;
             closed = true;
-            host.Log.Write("connect failed: " + why);
+            host.Log.Write(Text.LogConnectFailed(why));
             Ui.State(why);
             RaiseError(why);
         }
@@ -278,7 +278,7 @@ namespace Openfsd.Vatsys
             if (twinSaid || !string.Equals(p.Label, Callsign, StringComparison.OrdinalIgnoreCase))
                 return;
             twinSaid = true;
-            Say("Somebody else is online as " + Callsign + " too. Others may see you as " + Callsign + "_2.");
+            Say(Text.MessageCallsignTwice(Callsign, Callsign + "_2"));
         }
 
         private bool twinSaid;
@@ -295,7 +295,7 @@ namespace Openfsd.Vatsys
             if (n == null || waiting.ElapsedMilliseconds < GoodbyeMs)
                 return;
             // The session before never ended: the library does not work any more.
-            host.Fail("the session before does not end");
+            host.Fail(Text.LogSessionStays);
         }
 
         // The session's end comes as an event. Should it be gone without one, the controller must not go on
@@ -307,7 +307,7 @@ namespace Openfsd.Vatsys
             looked.Restart();
             gone = host.Session.Status().State == OaState.Offline ? gone + 1 : 0;
             if (gone == 2)
-                host.Fail("the session is gone without a word");
+                host.Fail(Text.LogSessionGone);
         }
 
         private static readonly Stopwatch looked = Stopwatch.StartNew();
@@ -324,8 +324,6 @@ namespace Openfsd.Vatsys
             RaiseDisconnected();
         }
 
-        private const string OpenOne = "Open your position from the Position menu in Settings, so that others can see you.";
-
         // The order matters: the network says who may control by the facility, so the position goes first;
         // the identification makes the client ask its first questions.
         private void Begin(string network)
@@ -340,14 +338,14 @@ namespace Openfsd.Vatsys
             Voice.Connected(Callsign);
             if (!Unplaced)
                 return;
-            Ui.State("You are online, but not visible yet. " + OpenOne);
-            Client.Error(OpenOne);
+            Ui.State(Text.MessageNotVisible);
+            Client.Error(Text.MessageOpenPosition);
         }
 
         private void Ended(OaEvent e, string network)
         {
             string why = NetText.Offline(e, network);
-            host.Log.Write("offline: " + why);
+            host.Log.Write(Text.LogOffline(why));
             if (closed)
             {
                 if (next == null)
@@ -383,9 +381,9 @@ namespace Openfsd.Vatsys
             foreach (var p in r.Objects)
                 Raise(p);
             if (r.OfferWithdrawn != null && !Client.WithdrawOffer(r.OfferWithdrawn, r.OfferFrom))
-                Fsd.Count("in handoff taken back: not on offer here");
+                Fsd.Count(Text.LogTrafficNotOnOffer);
             if (r.Dropped != null || r.Unknown)
-                Fsd.Count("in " + m.Type + ": " + (r.Dropped ?? "UNKNOWN, op " + m.Op));
+                Fsd.Count(Text.LogTrafficIn(m.Type.ToString(), r.Dropped ?? Text.LogTrafficUnknownOp(m.Op)));
         }
 
         // For the parts that have no connection of their own.

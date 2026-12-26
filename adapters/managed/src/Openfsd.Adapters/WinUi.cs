@@ -27,7 +27,7 @@ namespace Openfsd.Adapters
             }
             catch (Exception e)
             {
-                log.Write("user interface: " + what + " not changed: " + e.GetBaseException().Message);
+                log.Write(Text.ManagedLogWindowUnchanged(what, e.GetBaseException().Message));
                 return false;
             }
         }
@@ -37,7 +37,7 @@ namespace Openfsd.Adapters
         {
             var l = All(root).OfType<T>().Where(c => c.Name == name).ToList();
             if (l.Count != 1)
-                throw new HookException(typeof(T).Name + " " + name + ": found " + l.Count + ", expected 1");
+                throw new HookException(Text.ManagedFitControls(typeof(T).Name, name, l.Count));
             return l[0];
         }
 
@@ -135,7 +135,7 @@ namespace Openfsd.Adapters
             var there = f.Controls.Cast<Control>().Where(c => c.Dock == DockStyle.None).ToList();
             var seen = there.Where(Shown).ToList();
             if (seen.Count == 0)
-                throw new HookException("the window is empty");
+                throw new HookException(Text.ManagedFitWindowEmpty);
             var l = new Label
             {
                 Name = "OpenfsdAccount",
@@ -205,7 +205,7 @@ namespace Openfsd.Adapters
         {
             var box = gone.Select(c => c.Parent).Distinct().ToList();
             if (box.Count != 1 || box[0] == null)
-                throw new HookException("the controls are not in one container");
+                throw new HookException(Text.ManagedFitContainers);
             return box[0];
         }
 

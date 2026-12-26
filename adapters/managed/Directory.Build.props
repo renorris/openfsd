@@ -16,6 +16,7 @@
     <!-- Harmony (MIT) patches methods at run time. Another version: licenses/Harmony.txt names it too. -->
     <HarmonyVersion>2.3.3</HarmonyVersion>
     <OwnHarmony>$(MSBuildThisFileDirectory)../../build/managed/harmony/Openfsd.Harmony.dll</OwnHarmony>
+    <TextOf>$(MSBuildThisFileDirectory)../../build/gen/text/cs/</TextOf>
     <Company>openfsd</Company>
     <Product>openfsd client adapter</Product>
     <Copyright>openfsd contributors</Copyright>

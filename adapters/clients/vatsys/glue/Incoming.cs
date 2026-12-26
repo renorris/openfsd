@@ -112,7 +112,7 @@ namespace Openfsd.Vatsys
                 case OaMessageType.Notice:
                     Say(r, me, m.Text);
                     if (r.Objects.Count == 0)
-                        r.Dropped = "empty notice";
+                        r.Dropped = Openfsd.Text.LogDroppedEmptyNotice;
                     break;
                 case OaMessageType.Error:
                     Error(m, me, acid, r);
@@ -124,7 +124,7 @@ namespace Openfsd.Vatsys
                     Reply(m, from, me, acid, r);
                     break;
                 case OaMessageType.PlaneRequest:
-                    r.Dropped = "not an aircraft";
+                    r.Dropped = Openfsd.Text.LogDroppedNoAircraft;
                     break;
                 case OaMessageType.PlaneInfo:
                     var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -139,17 +139,17 @@ namespace Openfsd.Vatsys
                     Handoff(m, v, from, me, acid, r);
                     break;
                 case OaMessageType.Pointout:
-                    r.Dropped = "vatSys has no point-outs";
+                    r.Dropped = Openfsd.Text.LogDroppedNoPointOuts;
                     break;
                 case OaMessageType.AtcData:
                     Data(m, from, me, acid, r);
                     break;
                 case OaMessageType.Squawk:
-                    r.Dropped = "for pilots";
+                    r.Dropped = Openfsd.Text.LogDroppedForPilots;
                     break;
                 case OaMessageType.FlightPlan:
                     if (m.Plan == null || acid.Length == 0)
-                        r.Dropped = "a plan without an aircraft";
+                        r.Dropped = Openfsd.Text.LogDroppedPlanUnnamed;
                     else
                         r.Objects.Add(Plan(m.Plan, m.Op, acid, me));
                     break;
@@ -181,7 +181,7 @@ namespace Openfsd.Vatsys
             string text = SafeText.Line(m.Text);
             if (text.Length == 0)
             {
-                r.Dropped = "empty text";
+                r.Dropped = Openfsd.Text.LogDroppedEmptyText;
                 return;
             }
             switch (m.Dest)
@@ -209,7 +209,7 @@ namespace Openfsd.Vatsys
                     r.Objects.Add(new PDUATCMessage(from, text));
                     break;
                 case OaDest.AllPilots:
-                    r.Dropped = "for pilots";
+                    r.Dropped = Openfsd.Text.LogDroppedForPilots;
                     break;
             }
         }
@@ -242,15 +242,15 @@ namespace Openfsd.Vatsys
                 case OaMessageType.Atis:
                 case OaMessageType.PlanRequest:
                 case OaMessageType.AtcData:
-                    r.Dropped = "refused: " + refused + " " + about + ": " + why;
+                    r.Dropped = Openfsd.Text.LogDroppedRefused(refused.ToString(), about, why);
                     return;
             }
             if (m.Code == (int)NetworkError.NoSuchCallsign)
-                why = (about.Length > 0 ? about : "That callsign") + " is not online.";
+                why = about.Length > 0 ? Openfsd.Text.MessageNotOnline(about) : Openfsd.Text.MessageSomeNotOnline;
             else if (m.Code == 32)
-                why = "Too many messages in a short time. The last one was not sent.";
+                why = Openfsd.Text.MessageTooMany;
             else if (why.Length == 0)
-                why = "The network refused that (error " + m.Code + ").";
+                why = Openfsd.Text.MessageRefused(m.Code);
             r.Objects.Add(new PDUTextMessage(Server, me, why));
         }
 
@@ -269,13 +269,13 @@ namespace Openfsd.Vatsys
                     var p = v.Peer(from);
                     if (p == null || p.Rating < 11)
                     {
-                        r.Dropped = "session details are for supervisors";
+                        r.Dropped = Openfsd.Text.LogDroppedForSupervisors;
                         return;
                     }
                     t = ClientQueryType.INF;
                     break;
                 default:
-                    r.Dropped = "the client does not answer query " + m.Op;
+                    r.Dropped = Openfsd.Text.LogDroppedNotAnswered(m.Op);
                     return;
             }
             r.Objects.Add(new PDUClientQuery(from, me, t, m.Args.Select(a => a ?? "").ToList()));
@@ -294,7 +294,7 @@ namespace Openfsd.Vatsys
                             acid.Length > 0 ? acid : args.Count > 1 ? args[1].ToUpperInvariant() : me,
                         }));
                     else
-                        r.Dropped = "only the server says who is a controller";
+                        r.Dropped = Openfsd.Text.LogDroppedServerOnly;
                     break;
                 case OaQuery.Caps:
                     r.Objects.Add(new PDUClientQueryResponse(from, me, ClientQueryType.Capabilities, args));
@@ -310,10 +310,10 @@ namespace Openfsd.Vatsys
                     if (args.Count > 0)
                         r.Objects.Add(new PDUTextMessage(from, me, string.Join(" ", args.ToArray())));
                     else
-                        r.Dropped = "empty reply";
+                        r.Dropped = Openfsd.Text.LogDroppedEmptyReply;
                     break;
                 default:
-                    r.Dropped = "the client does not ask query " + m.Op;
+                    r.Dropped = Openfsd.Text.LogDroppedNotAsked(m.Op);
                     break;
             }
         }
@@ -328,7 +328,7 @@ namespace Openfsd.Vatsys
                 case OaAtisOp.Logoff: part = "Z"; break;
                 case OaAtisOp.End: part = "E"; break;
                 default:
-                    r.Dropped = "no voice server";
+                    r.Dropped = Openfsd.Text.LogDroppedNoVoiceServer;
                     return;
             }
             r.Objects.Add(new PDUClientQueryResponse(from, me, ClientQueryType.ATIS, new List<string> { part, SafeText.Line(m.Text, 300) }));
@@ -374,7 +374,7 @@ namespace Openfsd.Vatsys
             }
             if (op == OaAtcOp.PushDep || op == OaAtcOp.Strip)
             {
-                r.Dropped = "vatSys takes no strips from others";
+                r.Dropped = Openfsd.Text.LogDroppedNoStrips;
                 return;
             }
             if (m.Dest == OaDest.Peer)

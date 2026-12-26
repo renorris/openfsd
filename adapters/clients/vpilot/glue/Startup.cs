@@ -55,7 +55,7 @@ namespace Openfsd.Adapter.Vpilot
             var scan = typeof(global::fg).GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                 .Where(m => Il.LoadsString(m, ScanResult)).ToList();
             if (scan.Count != 2)
-                throw new HookException("model scan result: found in " + scan.Count + " places, expected 2");
+                throw new HookException(Text.FitScanPlaces(scan.Count));
             foreach (var m in scan)
                 h.Pass(m, typeof(Startup), transpiler: "ScanPlace");
 
@@ -160,7 +160,7 @@ namespace Openfsd.Adapter.Vpilot
                     n++;
                 }
             if (n != 1)
-                throw new HookException("model scan result: unexpected code around its name");
+                throw new HookException(Text.FitScanCode);
             return list;
         }
 
@@ -175,7 +175,7 @@ namespace Openfsd.Adapter.Vpilot
         private static bool Ctaf(global::gl __instance)
         {
             ctafNote.Raise(__instance, new NotificationPostedEventArgs(NotificationType.Info, "{0}",
-                "Airport frequencies are not available on " + NetText.Clean(host.Options.NetworkName, NetText.NameLength) + "."));
+                Text.MessageNoCtaf(NetText.Clean(host.Options.NetworkName, NetText.NameLength))));
             return false;
         }
     }

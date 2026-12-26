@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# TEST ONLY: texts for LocaleTests.cs, which looks at the class that tools/text.c makes of them (ci.sh). Not of locale/.
+[language]
+name = "English"
+plural = "one_other"
+
+[sample]
+at = "{name} is at {place}"
+files = { one = "one file in {folder}", other = "{count:d} files in {folder}" }
+not_translated = "not translated: {why}"
+braces = "{{as it is}} 100%"
+filled_braces = "{{{name}}} \"\\"
+number = "{miles:.1f} miles, {code:04d}, 0x{hash:x}"
+
+[sample.log]
+at = "{name} is at {place}"
+files = { one = "{count:d} file", other = "{count:d} files" }

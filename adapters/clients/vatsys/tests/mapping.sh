@@ -10,6 +10,7 @@ managed=$(cd "$1" && pwd)
 work=${2:-$(mktemp -d)}
 mkdir -p "$work"
 . "$managed/dotnet.sh"
+make -s -C "$managed/../.." build/gen/text/cs/{adapters,vatsys}.cs # the words of locale/
 "$DOTNET" build "$here/mapping/mapping.csproj" -c Release -nologo -v:quiet -p:OpenfsdManaged="$managed" \
     -p:BaseIntermediateOutputPath="$work/obj/" -p:MSBuildProjectExtensionsPath="$work/obj/" -p:OutputPath="$work/bin/"
 "$DOTNET" "$work/bin/mapping.dll"

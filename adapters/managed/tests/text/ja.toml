@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# TEST ONLY: a language with one form for every number.
+[language]
+name = "日本語"
+plural = "other"
+
+[sample]
+files = { other = "{folder} {count:d}" }

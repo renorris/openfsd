@@ -73,7 +73,8 @@ namespace Openfsd.Adapters
     {
         Connecting = 1, Online, Reconnecting, Offline, PeerAppear, PeerRenamed, PeerChanged, PeerLeave, Position, Message,
         Sweatbox, // Code: OaSbxState; Flags: 1 this account may operate, 2 administer
-        Voice, Talk, Transmit, VoiceKey, VoiceDevices // after OaVoice.Start only
+        Voice, Talk, Transmit, VoiceKey, VoiceDevices, // after OaVoice.Start only
+        Language // Text: the tag of the language of everything from now on
     }
 
     public static class OaOffline

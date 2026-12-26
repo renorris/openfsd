@@ -20,7 +20,9 @@ namespace Openfsd.Adapters.Tests
 {
     public static class MicrophoneTests
     {
-        private const string None = "There is no microphone", Bad = "The microphone cannot be opened";
+        // No hook is installed here, so the microphone's part does not know the client's name.
+        private static string None { get { return Text.ManagedVoiceNoMicrophone("the program"); } }
+        private static string Bad { get { return Text.ManagedVoiceMicrophoneNotOpened; } }
 
         private static readonly List<ushort> Ids = new List<ushort> { 1, 2 };
 
@@ -48,10 +50,10 @@ namespace Openfsd.Adapters.Tests
             Microphone.On(s);
         }
 
-        // What was said since the last time, each cut to the known beginnings.
+        // What was said since the last time, with a short word for the two sentences above.
         internal static string Said(Bench b)
         {
-            string s = string.Join("|", b.Said.Select(x => x.StartsWith(None) ? "none" : x.StartsWith(Bad) ? "bad" : x));
+            string s = string.Join("|", b.Said.Select(x => x == None ? "none" : x == Bad ? "bad" : x));
             b.Said.Clear();
             return s;
         }
