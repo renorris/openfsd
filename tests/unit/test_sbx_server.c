@@ -3072,6 +3072,7 @@ static void test_hostile(void)
     {
         ucl *x[3];
         unsigned long long was = w->v->sbx->st.commands;
+        const uint64_t began = w->sm.now; /* a login takes as long as this machine needs for it */
         unsigned k, round;
         for (round = 0; round < 3; round++) {
             for (k = 0; k < 3; k++)
@@ -3089,7 +3090,8 @@ static void test_hostile(void)
         }
         run(w, 100);
         T_ASSERT(w->v->sbx->st.commands - was >= 120);
-        T_ASSERT(w->v->sbx->st.commands - was <= 220); /* 120 at once, 30 a second */
+        /* 120 at once, 30 a second */
+        T_ASSERT((double)(w->v->sbx->st.commands - was) <= 121.0 + 30.0 * (double)(w->sm.now - began) / 1e6);
         run(w, 10000);
         T_ASSERT(w->v->sbx->nacc <= w->v->sbx->ncl); /* and it is not remembered for ever */
         /* The time they take, too: one client's commands used it up. */
