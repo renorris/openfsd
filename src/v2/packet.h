@@ -129,7 +129,8 @@ typedef enum {
     V2_FRAME_RESUME_TOKEN = 0x08,
     V2_FRAME_PATH_CHALLENGE = 0x09,
     V2_FRAME_PATH_RESPONSE = 0x0a,
-    V2_FRAME_ACK_FREQUENCY = 0x0b
+    V2_FRAME_ACK_FREQUENCY = 0x0b,
+    V2_FRAME_VOICE = 0x0c /* only to a peer that announced V2_CAP_VOICE: others close the connection */
 } v2_frame_type;
 
 typedef struct {
@@ -146,9 +147,9 @@ typedef struct {
     v2_range ranges[V2_MAX_ACK_RANGES];
     /* STREAM */
     uint64_t offset;
-    /* DATAGRAM */
+    /* DATAGRAM, VOICE */
     uint8_t dgram_type;
-    /* STREAM data, DATAGRAM body, CLOSE reason, RESUME_TOKEN, PATH_* data */
+    /* STREAM data, DATAGRAM and VOICE body, CLOSE reason, RESUME_TOKEN, PATH_* data */
     const uint8_t *data;
     size_t len;
     /* TIME_REQUEST (t1) and TIME_RESPONSE (t1, t2, t3) */
@@ -173,7 +174,10 @@ void v2_put_stream(v2_writer *w, uint64_t offset, const void *data, size_t len);
 /* Bytes a STREAM frame header takes for this offset and length. */
 size_t v2_stream_overhead(uint64_t offset, size_t len);
 void v2_put_datagram(v2_writer *w, uint8_t type, const void *body, size_t len);
-size_t v2_datagram_overhead(size_t len);
+size_t v2_datagram_overhead(size_t len); /* of a VOICE frame too */
+void v2_put_voice(v2_writer *w, uint8_t type, const void *body, size_t len);
+/* The frame up to its body of len bytes, which the caller puts behind it. */
+void v2_put_voice_start(v2_writer *w, uint8_t type, size_t len);
 void v2_put_time_request(v2_writer *w, uint64_t t1);
 void v2_put_time_response(v2_writer *w, uint64_t t1, uint64_t t2, uint64_t t3);
 void v2_put_close(v2_writer *w, uint64_t code, const void *reason, size_t len);

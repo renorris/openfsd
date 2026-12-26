@@ -1,0 +1,622 @@
+# Opus packets and what the framing of RFC 6716 section 3 makes of them.
+# name<TAB>packet<TAB>ok<TAB>config stereo frames vbr us padding largest (v2_opus_info)
+# name<TAB>packet<TAB>bad<TAB>the rule of section 3.4 it breaks
+# name<TAB>packet<TAB>bare<TAB>the shortest packet with the same frames, for ok ones that are longer
+# name<TAB>packet<TAB>cut<TAB>how many frames its first 0, 1, 2... bytes hold as a packet, 0: malformed
+# Bytes are hex; XX*N is the byte XX N times, - is nothing. Written by opus_gen.py.
+rfc-figure-8	08 a1*40	ok	1 0 1 0 20000 0 40
+rfc-figure-9	e9 a1*15 a2*15	ok	29 0 2 0 10000 0 15
+rfc-figure-10	7b8232 a1*50 a2*60	ok	15 0 2 1 40000 0 60
+rfc-figure-10	7b8232 a1*50 a2*60	bare	7a32 a1*50 a2*60
+rfc-figure-11	ff04 a1*70 a2*70 a3*70 a4*70	ok	31 1 4 0 80000 0 70
+config-0-code-0	00 a1*9	ok	0 0 1 0 10000 0 9
+config-0-code-0-stereo	04 a1*9	ok	0 1 1 0 10000 0 9
+config-0-code-1	01a1a1a1a1a2a2a2a2	ok	0 0 2 0 20000 0 4
+config-0-code-2	0203a1a1a1a2a2a2a2a2	ok	0 0 2 0 20000 0 5
+config-0-code-3	0302a1a1a1a2a2a2	ok	0 0 2 0 20000 0 3
+config-0-code-3	0302a1a1a1a2a2a2	bare	01a1a1a1a2a2a2
+config-0-code-3-vbr	038206a1a1a1a1a1a1a2a2	ok	0 0 2 1 20000 0 6
+config-0-code-3-vbr	038206a1a1a1a1a1a1a2a2	bare	0206a1a1a1a1a1a1a2a2
+config-0-120ms	030ca1a2a3a4a5a6a7a8a9aaabac	ok	0 0 12 0 120000 0 1
+config-0-120ms-vbr	038c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	0 0 12 1 120000 0 1
+config-0-120ms-vbr	038c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	030ca1a2a3a4a5a6a7a8a9aaabac
+config-0-too-long	030da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-0-too-long-vbr	038d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-1-code-0	08 a1*9	ok	1 0 1 0 20000 0 9
+config-1-code-0-stereo	0c a1*9	ok	1 1 1 0 20000 0 9
+config-1-code-1	09a1a1a1a1a2a2a2a2	ok	1 0 2 0 40000 0 4
+config-1-code-2	0a03a1a1a1a2a2a2a2a2	ok	1 0 2 0 40000 0 5
+config-1-code-3	0b02a1a1a1a2a2a2	ok	1 0 2 0 40000 0 3
+config-1-code-3	0b02a1a1a1a2a2a2	bare	09a1a1a1a2a2a2
+config-1-code-3-vbr	0b8206a1a1a1a1a1a1a2a2	ok	1 0 2 1 40000 0 6
+config-1-code-3-vbr	0b8206a1a1a1a1a1a1a2a2	bare	0a06a1a1a1a1a1a1a2a2
+config-1-120ms	0b06a1a2a3a4a5a6	ok	1 0 6 0 120000 0 1
+config-1-120ms-vbr	0b860101010101a1a2a3a4a5a6	ok	1 0 6 1 120000 0 1
+config-1-120ms-vbr	0b860101010101a1a2a3a4a5a6	bare	0b06a1a2a3a4a5a6
+config-1-too-long	0b07a1a2a3a4a5a6a7	bad	R5
+config-1-too-long-vbr	0b87010101010101a1a2a3a4a5a6a7	bad	R5
+config-2-code-0	10 a1*9	ok	2 0 1 0 40000 0 9
+config-2-code-0-stereo	14 a1*9	ok	2 1 1 0 40000 0 9
+config-2-code-1	11a1a1a1a1a2a2a2a2	ok	2 0 2 0 80000 0 4
+config-2-code-2	1203a1a1a1a2a2a2a2a2	ok	2 0 2 0 80000 0 5
+config-2-code-3	1302a1a1a1a2a2a2	ok	2 0 2 0 80000 0 3
+config-2-code-3	1302a1a1a1a2a2a2	bare	11a1a1a1a2a2a2
+config-2-code-3-vbr	138206a1a1a1a1a1a1a2a2	ok	2 0 2 1 80000 0 6
+config-2-code-3-vbr	138206a1a1a1a1a1a1a2a2	bare	1206a1a1a1a1a1a1a2a2
+config-2-120ms	1303a1a2a3	ok	2 0 3 0 120000 0 1
+config-2-120ms-vbr	13830101a1a2a3	ok	2 0 3 1 120000 0 1
+config-2-120ms-vbr	13830101a1a2a3	bare	1303a1a2a3
+config-2-too-long	1304a1a2a3a4	bad	R5
+config-2-too-long-vbr	1384010101a1a2a3a4	bad	R5
+config-3-code-0	18 a1*9	ok	3 0 1 0 60000 0 9
+config-3-code-0-stereo	1c a1*9	ok	3 1 1 0 60000 0 9
+config-3-code-1	19a1a1a1a1a2a2a2a2	ok	3 0 2 0 120000 0 4
+config-3-code-2	1a03a1a1a1a2a2a2a2a2	ok	3 0 2 0 120000 0 5
+config-3-code-3	1b02a1a1a1a2a2a2	ok	3 0 2 0 120000 0 3
+config-3-code-3	1b02a1a1a1a2a2a2	bare	19a1a1a1a2a2a2
+config-3-code-3-vbr	1b8206a1a1a1a1a1a1a2a2	ok	3 0 2 1 120000 0 6
+config-3-code-3-vbr	1b8206a1a1a1a1a1a1a2a2	bare	1a06a1a1a1a1a1a1a2a2
+config-3-120ms	1b02a1a2	ok	3 0 2 0 120000 0 1
+config-3-120ms	1b02a1a2	bare	19a1a2
+config-3-120ms-vbr	1b8201a1a2	ok	3 0 2 1 120000 0 1
+config-3-120ms-vbr	1b8201a1a2	bare	19a1a2
+config-3-too-long	1b03a1a2a3	bad	R5
+config-3-too-long-vbr	1b830101a1a2a3	bad	R5
+config-4-code-0	20 a1*9	ok	4 0 1 0 10000 0 9
+config-4-code-0-stereo	24 a1*9	ok	4 1 1 0 10000 0 9
+config-4-code-1	21a1a1a1a1a2a2a2a2	ok	4 0 2 0 20000 0 4
+config-4-code-2	2203a1a1a1a2a2a2a2a2	ok	4 0 2 0 20000 0 5
+config-4-code-3	2302a1a1a1a2a2a2	ok	4 0 2 0 20000 0 3
+config-4-code-3	2302a1a1a1a2a2a2	bare	21a1a1a1a2a2a2
+config-4-code-3-vbr	238206a1a1a1a1a1a1a2a2	ok	4 0 2 1 20000 0 6
+config-4-code-3-vbr	238206a1a1a1a1a1a1a2a2	bare	2206a1a1a1a1a1a1a2a2
+config-4-120ms	230ca1a2a3a4a5a6a7a8a9aaabac	ok	4 0 12 0 120000 0 1
+config-4-120ms-vbr	238c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	4 0 12 1 120000 0 1
+config-4-120ms-vbr	238c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	230ca1a2a3a4a5a6a7a8a9aaabac
+config-4-too-long	230da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-4-too-long-vbr	238d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-5-code-0	28 a1*9	ok	5 0 1 0 20000 0 9
+config-5-code-0-stereo	2c a1*9	ok	5 1 1 0 20000 0 9
+config-5-code-1	29a1a1a1a1a2a2a2a2	ok	5 0 2 0 40000 0 4
+config-5-code-2	2a03a1a1a1a2a2a2a2a2	ok	5 0 2 0 40000 0 5
+config-5-code-3	2b02a1a1a1a2a2a2	ok	5 0 2 0 40000 0 3
+config-5-code-3	2b02a1a1a1a2a2a2	bare	29a1a1a1a2a2a2
+config-5-code-3-vbr	2b8206a1a1a1a1a1a1a2a2	ok	5 0 2 1 40000 0 6
+config-5-code-3-vbr	2b8206a1a1a1a1a1a1a2a2	bare	2a06a1a1a1a1a1a1a2a2
+config-5-120ms	2b06a1a2a3a4a5a6	ok	5 0 6 0 120000 0 1
+config-5-120ms-vbr	2b860101010101a1a2a3a4a5a6	ok	5 0 6 1 120000 0 1
+config-5-120ms-vbr	2b860101010101a1a2a3a4a5a6	bare	2b06a1a2a3a4a5a6
+config-5-too-long	2b07a1a2a3a4a5a6a7	bad	R5
+config-5-too-long-vbr	2b87010101010101a1a2a3a4a5a6a7	bad	R5
+config-6-code-0	30 a1*9	ok	6 0 1 0 40000 0 9
+config-6-code-0-stereo	34 a1*9	ok	6 1 1 0 40000 0 9
+config-6-code-1	31a1a1a1a1a2a2a2a2	ok	6 0 2 0 80000 0 4
+config-6-code-2	3203a1a1a1a2a2a2a2a2	ok	6 0 2 0 80000 0 5
+config-6-code-3	3302a1a1a1a2a2a2	ok	6 0 2 0 80000 0 3
+config-6-code-3	3302a1a1a1a2a2a2	bare	31a1a1a1a2a2a2
+config-6-code-3-vbr	338206a1a1a1a1a1a1a2a2	ok	6 0 2 1 80000 0 6
+config-6-code-3-vbr	338206a1a1a1a1a1a1a2a2	bare	3206a1a1a1a1a1a1a2a2
+config-6-120ms	3303a1a2a3	ok	6 0 3 0 120000 0 1
+config-6-120ms-vbr	33830101a1a2a3	ok	6 0 3 1 120000 0 1
+config-6-120ms-vbr	33830101a1a2a3	bare	3303a1a2a3
+config-6-too-long	3304a1a2a3a4	bad	R5
+config-6-too-long-vbr	3384010101a1a2a3a4	bad	R5
+config-7-code-0	38 a1*9	ok	7 0 1 0 60000 0 9
+config-7-code-0-stereo	3c a1*9	ok	7 1 1 0 60000 0 9
+config-7-code-1	39a1a1a1a1a2a2a2a2	ok	7 0 2 0 120000 0 4
+config-7-code-2	3a03a1a1a1a2a2a2a2a2	ok	7 0 2 0 120000 0 5
+config-7-code-3	3b02a1a1a1a2a2a2	ok	7 0 2 0 120000 0 3
+config-7-code-3	3b02a1a1a1a2a2a2	bare	39a1a1a1a2a2a2
+config-7-code-3-vbr	3b8206a1a1a1a1a1a1a2a2	ok	7 0 2 1 120000 0 6
+config-7-code-3-vbr	3b8206a1a1a1a1a1a1a2a2	bare	3a06a1a1a1a1a1a1a2a2
+config-7-120ms	3b02a1a2	ok	7 0 2 0 120000 0 1
+config-7-120ms	3b02a1a2	bare	39a1a2
+config-7-120ms-vbr	3b8201a1a2	ok	7 0 2 1 120000 0 1
+config-7-120ms-vbr	3b8201a1a2	bare	39a1a2
+config-7-too-long	3b03a1a2a3	bad	R5
+config-7-too-long-vbr	3b830101a1a2a3	bad	R5
+config-8-code-0	40 a1*9	ok	8 0 1 0 10000 0 9
+config-8-code-0-stereo	44 a1*9	ok	8 1 1 0 10000 0 9
+config-8-code-1	41a1a1a1a1a2a2a2a2	ok	8 0 2 0 20000 0 4
+config-8-code-2	4203a1a1a1a2a2a2a2a2	ok	8 0 2 0 20000 0 5
+config-8-code-3	4302a1a1a1a2a2a2	ok	8 0 2 0 20000 0 3
+config-8-code-3	4302a1a1a1a2a2a2	bare	41a1a1a1a2a2a2
+config-8-code-3-vbr	438206a1a1a1a1a1a1a2a2	ok	8 0 2 1 20000 0 6
+config-8-code-3-vbr	438206a1a1a1a1a1a1a2a2	bare	4206a1a1a1a1a1a1a2a2
+config-8-120ms	430ca1a2a3a4a5a6a7a8a9aaabac	ok	8 0 12 0 120000 0 1
+config-8-120ms-vbr	438c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	8 0 12 1 120000 0 1
+config-8-120ms-vbr	438c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	430ca1a2a3a4a5a6a7a8a9aaabac
+config-8-too-long	430da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-8-too-long-vbr	438d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-9-code-0	48 a1*9	ok	9 0 1 0 20000 0 9
+config-9-code-0-stereo	4c a1*9	ok	9 1 1 0 20000 0 9
+config-9-code-1	49a1a1a1a1a2a2a2a2	ok	9 0 2 0 40000 0 4
+config-9-code-2	4a03a1a1a1a2a2a2a2a2	ok	9 0 2 0 40000 0 5
+config-9-code-3	4b02a1a1a1a2a2a2	ok	9 0 2 0 40000 0 3
+config-9-code-3	4b02a1a1a1a2a2a2	bare	49a1a1a1a2a2a2
+config-9-code-3-vbr	4b8206a1a1a1a1a1a1a2a2	ok	9 0 2 1 40000 0 6
+config-9-code-3-vbr	4b8206a1a1a1a1a1a1a2a2	bare	4a06a1a1a1a1a1a1a2a2
+config-9-120ms	4b06a1a2a3a4a5a6	ok	9 0 6 0 120000 0 1
+config-9-120ms-vbr	4b860101010101a1a2a3a4a5a6	ok	9 0 6 1 120000 0 1
+config-9-120ms-vbr	4b860101010101a1a2a3a4a5a6	bare	4b06a1a2a3a4a5a6
+config-9-too-long	4b07a1a2a3a4a5a6a7	bad	R5
+config-9-too-long-vbr	4b87010101010101a1a2a3a4a5a6a7	bad	R5
+config-10-code-0	50 a1*9	ok	10 0 1 0 40000 0 9
+config-10-code-0-stereo	54 a1*9	ok	10 1 1 0 40000 0 9
+config-10-code-1	51a1a1a1a1a2a2a2a2	ok	10 0 2 0 80000 0 4
+config-10-code-2	5203a1a1a1a2a2a2a2a2	ok	10 0 2 0 80000 0 5
+config-10-code-3	5302a1a1a1a2a2a2	ok	10 0 2 0 80000 0 3
+config-10-code-3	5302a1a1a1a2a2a2	bare	51a1a1a1a2a2a2
+config-10-code-3-vbr	538206a1a1a1a1a1a1a2a2	ok	10 0 2 1 80000 0 6
+config-10-code-3-vbr	538206a1a1a1a1a1a1a2a2	bare	5206a1a1a1a1a1a1a2a2
+config-10-120ms	5303a1a2a3	ok	10 0 3 0 120000 0 1
+config-10-120ms-vbr	53830101a1a2a3	ok	10 0 3 1 120000 0 1
+config-10-120ms-vbr	53830101a1a2a3	bare	5303a1a2a3
+config-10-too-long	5304a1a2a3a4	bad	R5
+config-10-too-long-vbr	5384010101a1a2a3a4	bad	R5
+config-11-code-0	58 a1*9	ok	11 0 1 0 60000 0 9
+config-11-code-0-stereo	5c a1*9	ok	11 1 1 0 60000 0 9
+config-11-code-1	59a1a1a1a1a2a2a2a2	ok	11 0 2 0 120000 0 4
+config-11-code-2	5a03a1a1a1a2a2a2a2a2	ok	11 0 2 0 120000 0 5
+config-11-code-3	5b02a1a1a1a2a2a2	ok	11 0 2 0 120000 0 3
+config-11-code-3	5b02a1a1a1a2a2a2	bare	59a1a1a1a2a2a2
+config-11-code-3-vbr	5b8206a1a1a1a1a1a1a2a2	ok	11 0 2 1 120000 0 6
+config-11-code-3-vbr	5b8206a1a1a1a1a1a1a2a2	bare	5a06a1a1a1a1a1a1a2a2
+config-11-120ms	5b02a1a2	ok	11 0 2 0 120000 0 1
+config-11-120ms	5b02a1a2	bare	59a1a2
+config-11-120ms-vbr	5b8201a1a2	ok	11 0 2 1 120000 0 1
+config-11-120ms-vbr	5b8201a1a2	bare	59a1a2
+config-11-too-long	5b03a1a2a3	bad	R5
+config-11-too-long-vbr	5b830101a1a2a3	bad	R5
+config-12-code-0	60 a1*9	ok	12 0 1 0 10000 0 9
+config-12-code-0-stereo	64 a1*9	ok	12 1 1 0 10000 0 9
+config-12-code-1	61a1a1a1a1a2a2a2a2	ok	12 0 2 0 20000 0 4
+config-12-code-2	6203a1a1a1a2a2a2a2a2	ok	12 0 2 0 20000 0 5
+config-12-code-3	6302a1a1a1a2a2a2	ok	12 0 2 0 20000 0 3
+config-12-code-3	6302a1a1a1a2a2a2	bare	61a1a1a1a2a2a2
+config-12-code-3-vbr	638206a1a1a1a1a1a1a2a2	ok	12 0 2 1 20000 0 6
+config-12-code-3-vbr	638206a1a1a1a1a1a1a2a2	bare	6206a1a1a1a1a1a1a2a2
+config-12-120ms	630ca1a2a3a4a5a6a7a8a9aaabac	ok	12 0 12 0 120000 0 1
+config-12-120ms-vbr	638c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	12 0 12 1 120000 0 1
+config-12-120ms-vbr	638c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	630ca1a2a3a4a5a6a7a8a9aaabac
+config-12-too-long	630da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-12-too-long-vbr	638d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-13-code-0	68 a1*9	ok	13 0 1 0 20000 0 9
+config-13-code-0-stereo	6c a1*9	ok	13 1 1 0 20000 0 9
+config-13-code-1	69a1a1a1a1a2a2a2a2	ok	13 0 2 0 40000 0 4
+config-13-code-2	6a03a1a1a1a2a2a2a2a2	ok	13 0 2 0 40000 0 5
+config-13-code-3	6b02a1a1a1a2a2a2	ok	13 0 2 0 40000 0 3
+config-13-code-3	6b02a1a1a1a2a2a2	bare	69a1a1a1a2a2a2
+config-13-code-3-vbr	6b8206a1a1a1a1a1a1a2a2	ok	13 0 2 1 40000 0 6
+config-13-code-3-vbr	6b8206a1a1a1a1a1a1a2a2	bare	6a06a1a1a1a1a1a1a2a2
+config-13-120ms	6b06a1a2a3a4a5a6	ok	13 0 6 0 120000 0 1
+config-13-120ms-vbr	6b860101010101a1a2a3a4a5a6	ok	13 0 6 1 120000 0 1
+config-13-120ms-vbr	6b860101010101a1a2a3a4a5a6	bare	6b06a1a2a3a4a5a6
+config-13-too-long	6b07a1a2a3a4a5a6a7	bad	R5
+config-13-too-long-vbr	6b87010101010101a1a2a3a4a5a6a7	bad	R5
+config-14-code-0	70 a1*9	ok	14 0 1 0 10000 0 9
+config-14-code-0-stereo	74 a1*9	ok	14 1 1 0 10000 0 9
+config-14-code-1	71a1a1a1a1a2a2a2a2	ok	14 0 2 0 20000 0 4
+config-14-code-2	7203a1a1a1a2a2a2a2a2	ok	14 0 2 0 20000 0 5
+config-14-code-3	7302a1a1a1a2a2a2	ok	14 0 2 0 20000 0 3
+config-14-code-3	7302a1a1a1a2a2a2	bare	71a1a1a1a2a2a2
+config-14-code-3-vbr	738206a1a1a1a1a1a1a2a2	ok	14 0 2 1 20000 0 6
+config-14-code-3-vbr	738206a1a1a1a1a1a1a2a2	bare	7206a1a1a1a1a1a1a2a2
+config-14-120ms	730ca1a2a3a4a5a6a7a8a9aaabac	ok	14 0 12 0 120000 0 1
+config-14-120ms-vbr	738c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	14 0 12 1 120000 0 1
+config-14-120ms-vbr	738c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	730ca1a2a3a4a5a6a7a8a9aaabac
+config-14-too-long	730da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-14-too-long-vbr	738d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-15-code-0	78 a1*9	ok	15 0 1 0 20000 0 9
+config-15-code-0-stereo	7c a1*9	ok	15 1 1 0 20000 0 9
+config-15-code-1	79a1a1a1a1a2a2a2a2	ok	15 0 2 0 40000 0 4
+config-15-code-2	7a03a1a1a1a2a2a2a2a2	ok	15 0 2 0 40000 0 5
+config-15-code-3	7b02a1a1a1a2a2a2	ok	15 0 2 0 40000 0 3
+config-15-code-3	7b02a1a1a1a2a2a2	bare	79a1a1a1a2a2a2
+config-15-code-3-vbr	7b8206a1a1a1a1a1a1a2a2	ok	15 0 2 1 40000 0 6
+config-15-code-3-vbr	7b8206a1a1a1a1a1a1a2a2	bare	7a06a1a1a1a1a1a1a2a2
+config-15-120ms	7b06a1a2a3a4a5a6	ok	15 0 6 0 120000 0 1
+config-15-120ms-vbr	7b860101010101a1a2a3a4a5a6	ok	15 0 6 1 120000 0 1
+config-15-120ms-vbr	7b860101010101a1a2a3a4a5a6	bare	7b06a1a2a3a4a5a6
+config-15-too-long	7b07a1a2a3a4a5a6a7	bad	R5
+config-15-too-long-vbr	7b87010101010101a1a2a3a4a5a6a7	bad	R5
+config-16-code-0	80 a1*9	ok	16 0 1 0 2500 0 9
+config-16-code-0-stereo	84 a1*9	ok	16 1 1 0 2500 0 9
+config-16-code-1	81a1a1a1a1a2a2a2a2	ok	16 0 2 0 5000 0 4
+config-16-code-2	8203a1a1a1a2a2a2a2a2	ok	16 0 2 0 5000 0 5
+config-16-code-3	8302a1a1a1a2a2a2	ok	16 0 2 0 5000 0 3
+config-16-code-3	8302a1a1a1a2a2a2	bare	81a1a1a1a2a2a2
+config-16-code-3-vbr	838206a1a1a1a1a1a1a2a2	ok	16 0 2 1 5000 0 6
+config-16-code-3-vbr	838206a1a1a1a1a1a1a2a2	bare	8206a1a1a1a1a1a1a2a2
+config-16-120ms	8330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	16 0 48 0 120000 0 1
+config-16-120ms-vbr	83b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	16 0 48 1 120000 0 1
+config-16-120ms-vbr	83b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	bare	8330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3
+config-16-too-long	8331a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-16-too-long-vbr	83b1 01*48 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-17-code-0	88 a1*9	ok	17 0 1 0 5000 0 9
+config-17-code-0-stereo	8c a1*9	ok	17 1 1 0 5000 0 9
+config-17-code-1	89a1a1a1a1a2a2a2a2	ok	17 0 2 0 10000 0 4
+config-17-code-2	8a03a1a1a1a2a2a2a2a2	ok	17 0 2 0 10000 0 5
+config-17-code-3	8b02a1a1a1a2a2a2	ok	17 0 2 0 10000 0 3
+config-17-code-3	8b02a1a1a1a2a2a2	bare	89a1a1a1a2a2a2
+config-17-code-3-vbr	8b8206a1a1a1a1a1a1a2a2	ok	17 0 2 1 10000 0 6
+config-17-code-3-vbr	8b8206a1a1a1a1a1a1a2a2	bare	8a06a1a1a1a1a1a1a2a2
+config-17-120ms	8b18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	17 0 24 0 120000 0 1
+config-17-120ms-vbr	8b98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	17 0 24 1 120000 0 1
+config-17-120ms-vbr	8b98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	bare	8b18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9
+config-17-too-long	8b19a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-17-too-long-vbr	8b99 01*24 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-18-code-0	90 a1*9	ok	18 0 1 0 10000 0 9
+config-18-code-0-stereo	94 a1*9	ok	18 1 1 0 10000 0 9
+config-18-code-1	91a1a1a1a1a2a2a2a2	ok	18 0 2 0 20000 0 4
+config-18-code-2	9203a1a1a1a2a2a2a2a2	ok	18 0 2 0 20000 0 5
+config-18-code-3	9302a1a1a1a2a2a2	ok	18 0 2 0 20000 0 3
+config-18-code-3	9302a1a1a1a2a2a2	bare	91a1a1a1a2a2a2
+config-18-code-3-vbr	938206a1a1a1a1a1a1a2a2	ok	18 0 2 1 20000 0 6
+config-18-code-3-vbr	938206a1a1a1a1a1a1a2a2	bare	9206a1a1a1a1a1a1a2a2
+config-18-120ms	930ca1a2a3a4a5a6a7a8a9aaabac	ok	18 0 12 0 120000 0 1
+config-18-120ms-vbr	938c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	18 0 12 1 120000 0 1
+config-18-120ms-vbr	938c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	930ca1a2a3a4a5a6a7a8a9aaabac
+config-18-too-long	930da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-18-too-long-vbr	938d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-19-code-0	98 a1*9	ok	19 0 1 0 20000 0 9
+config-19-code-0-stereo	9c a1*9	ok	19 1 1 0 20000 0 9
+config-19-code-1	99a1a1a1a1a2a2a2a2	ok	19 0 2 0 40000 0 4
+config-19-code-2	9a03a1a1a1a2a2a2a2a2	ok	19 0 2 0 40000 0 5
+config-19-code-3	9b02a1a1a1a2a2a2	ok	19 0 2 0 40000 0 3
+config-19-code-3	9b02a1a1a1a2a2a2	bare	99a1a1a1a2a2a2
+config-19-code-3-vbr	9b8206a1a1a1a1a1a1a2a2	ok	19 0 2 1 40000 0 6
+config-19-code-3-vbr	9b8206a1a1a1a1a1a1a2a2	bare	9a06a1a1a1a1a1a1a2a2
+config-19-120ms	9b06a1a2a3a4a5a6	ok	19 0 6 0 120000 0 1
+config-19-120ms-vbr	9b860101010101a1a2a3a4a5a6	ok	19 0 6 1 120000 0 1
+config-19-120ms-vbr	9b860101010101a1a2a3a4a5a6	bare	9b06a1a2a3a4a5a6
+config-19-too-long	9b07a1a2a3a4a5a6a7	bad	R5
+config-19-too-long-vbr	9b87010101010101a1a2a3a4a5a6a7	bad	R5
+config-20-code-0	a0 a1*9	ok	20 0 1 0 2500 0 9
+config-20-code-0-stereo	a4 a1*9	ok	20 1 1 0 2500 0 9
+config-20-code-1	a1a1a1a1a1a2a2a2a2	ok	20 0 2 0 5000 0 4
+config-20-code-2	a203a1a1a1a2a2a2a2a2	ok	20 0 2 0 5000 0 5
+config-20-code-3	a302a1a1a1a2a2a2	ok	20 0 2 0 5000 0 3
+config-20-code-3	a302a1a1a1a2a2a2	bare	a1a1a1a1a2a2a2
+config-20-code-3-vbr	a38206a1a1a1a1a1a1a2a2	ok	20 0 2 1 5000 0 6
+config-20-code-3-vbr	a38206a1a1a1a1a1a1a2a2	bare	a206a1a1a1a1a1a1a2a2
+config-20-120ms	a330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	20 0 48 0 120000 0 1
+config-20-120ms-vbr	a3b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	20 0 48 1 120000 0 1
+config-20-120ms-vbr	a3b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	bare	a330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3
+config-20-too-long	a331a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-20-too-long-vbr	a3b1 01*48 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-21-code-0	a8 a1*9	ok	21 0 1 0 5000 0 9
+config-21-code-0-stereo	ac a1*9	ok	21 1 1 0 5000 0 9
+config-21-code-1	a9a1a1a1a1a2a2a2a2	ok	21 0 2 0 10000 0 4
+config-21-code-2	aa03a1a1a1a2a2a2a2a2	ok	21 0 2 0 10000 0 5
+config-21-code-3	ab02a1a1a1a2a2a2	ok	21 0 2 0 10000 0 3
+config-21-code-3	ab02a1a1a1a2a2a2	bare	a9a1a1a1a2a2a2
+config-21-code-3-vbr	ab8206a1a1a1a1a1a1a2a2	ok	21 0 2 1 10000 0 6
+config-21-code-3-vbr	ab8206a1a1a1a1a1a1a2a2	bare	aa06a1a1a1a1a1a1a2a2
+config-21-120ms	ab18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	21 0 24 0 120000 0 1
+config-21-120ms-vbr	ab98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	21 0 24 1 120000 0 1
+config-21-120ms-vbr	ab98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	bare	ab18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9
+config-21-too-long	ab19a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-21-too-long-vbr	ab99 01*24 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-22-code-0	b0 a1*9	ok	22 0 1 0 10000 0 9
+config-22-code-0-stereo	b4 a1*9	ok	22 1 1 0 10000 0 9
+config-22-code-1	b1a1a1a1a1a2a2a2a2	ok	22 0 2 0 20000 0 4
+config-22-code-2	b203a1a1a1a2a2a2a2a2	ok	22 0 2 0 20000 0 5
+config-22-code-3	b302a1a1a1a2a2a2	ok	22 0 2 0 20000 0 3
+config-22-code-3	b302a1a1a1a2a2a2	bare	b1a1a1a1a2a2a2
+config-22-code-3-vbr	b38206a1a1a1a1a1a1a2a2	ok	22 0 2 1 20000 0 6
+config-22-code-3-vbr	b38206a1a1a1a1a1a1a2a2	bare	b206a1a1a1a1a1a1a2a2
+config-22-120ms	b30ca1a2a3a4a5a6a7a8a9aaabac	ok	22 0 12 0 120000 0 1
+config-22-120ms-vbr	b38c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	22 0 12 1 120000 0 1
+config-22-120ms-vbr	b38c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	b30ca1a2a3a4a5a6a7a8a9aaabac
+config-22-too-long	b30da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-22-too-long-vbr	b38d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-23-code-0	b8 a1*9	ok	23 0 1 0 20000 0 9
+config-23-code-0-stereo	bc a1*9	ok	23 1 1 0 20000 0 9
+config-23-code-1	b9a1a1a1a1a2a2a2a2	ok	23 0 2 0 40000 0 4
+config-23-code-2	ba03a1a1a1a2a2a2a2a2	ok	23 0 2 0 40000 0 5
+config-23-code-3	bb02a1a1a1a2a2a2	ok	23 0 2 0 40000 0 3
+config-23-code-3	bb02a1a1a1a2a2a2	bare	b9a1a1a1a2a2a2
+config-23-code-3-vbr	bb8206a1a1a1a1a1a1a2a2	ok	23 0 2 1 40000 0 6
+config-23-code-3-vbr	bb8206a1a1a1a1a1a1a2a2	bare	ba06a1a1a1a1a1a1a2a2
+config-23-120ms	bb06a1a2a3a4a5a6	ok	23 0 6 0 120000 0 1
+config-23-120ms-vbr	bb860101010101a1a2a3a4a5a6	ok	23 0 6 1 120000 0 1
+config-23-120ms-vbr	bb860101010101a1a2a3a4a5a6	bare	bb06a1a2a3a4a5a6
+config-23-too-long	bb07a1a2a3a4a5a6a7	bad	R5
+config-23-too-long-vbr	bb87010101010101a1a2a3a4a5a6a7	bad	R5
+config-24-code-0	c0 a1*9	ok	24 0 1 0 2500 0 9
+config-24-code-0-stereo	c4 a1*9	ok	24 1 1 0 2500 0 9
+config-24-code-1	c1a1a1a1a1a2a2a2a2	ok	24 0 2 0 5000 0 4
+config-24-code-2	c203a1a1a1a2a2a2a2a2	ok	24 0 2 0 5000 0 5
+config-24-code-3	c302a1a1a1a2a2a2	ok	24 0 2 0 5000 0 3
+config-24-code-3	c302a1a1a1a2a2a2	bare	c1a1a1a1a2a2a2
+config-24-code-3-vbr	c38206a1a1a1a1a1a1a2a2	ok	24 0 2 1 5000 0 6
+config-24-code-3-vbr	c38206a1a1a1a1a1a1a2a2	bare	c206a1a1a1a1a1a1a2a2
+config-24-120ms	c330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	24 0 48 0 120000 0 1
+config-24-120ms-vbr	c3b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	24 0 48 1 120000 0 1
+config-24-120ms-vbr	c3b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	bare	c330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3
+config-24-too-long	c331a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-24-too-long-vbr	c3b1 01*48 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-25-code-0	c8 a1*9	ok	25 0 1 0 5000 0 9
+config-25-code-0-stereo	cc a1*9	ok	25 1 1 0 5000 0 9
+config-25-code-1	c9a1a1a1a1a2a2a2a2	ok	25 0 2 0 10000 0 4
+config-25-code-2	ca03a1a1a1a2a2a2a2a2	ok	25 0 2 0 10000 0 5
+config-25-code-3	cb02a1a1a1a2a2a2	ok	25 0 2 0 10000 0 3
+config-25-code-3	cb02a1a1a1a2a2a2	bare	c9a1a1a1a2a2a2
+config-25-code-3-vbr	cb8206a1a1a1a1a1a1a2a2	ok	25 0 2 1 10000 0 6
+config-25-code-3-vbr	cb8206a1a1a1a1a1a1a2a2	bare	ca06a1a1a1a1a1a1a2a2
+config-25-120ms	cb18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	25 0 24 0 120000 0 1
+config-25-120ms-vbr	cb98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	25 0 24 1 120000 0 1
+config-25-120ms-vbr	cb98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	bare	cb18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9
+config-25-too-long	cb19a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-25-too-long-vbr	cb99 01*24 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-26-code-0	d0 a1*9	ok	26 0 1 0 10000 0 9
+config-26-code-0-stereo	d4 a1*9	ok	26 1 1 0 10000 0 9
+config-26-code-1	d1a1a1a1a1a2a2a2a2	ok	26 0 2 0 20000 0 4
+config-26-code-2	d203a1a1a1a2a2a2a2a2	ok	26 0 2 0 20000 0 5
+config-26-code-3	d302a1a1a1a2a2a2	ok	26 0 2 0 20000 0 3
+config-26-code-3	d302a1a1a1a2a2a2	bare	d1a1a1a1a2a2a2
+config-26-code-3-vbr	d38206a1a1a1a1a1a1a2a2	ok	26 0 2 1 20000 0 6
+config-26-code-3-vbr	d38206a1a1a1a1a1a1a2a2	bare	d206a1a1a1a1a1a1a2a2
+config-26-120ms	d30ca1a2a3a4a5a6a7a8a9aaabac	ok	26 0 12 0 120000 0 1
+config-26-120ms-vbr	d38c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	26 0 12 1 120000 0 1
+config-26-120ms-vbr	d38c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	d30ca1a2a3a4a5a6a7a8a9aaabac
+config-26-too-long	d30da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-26-too-long-vbr	d38d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-27-code-0	d8 a1*9	ok	27 0 1 0 20000 0 9
+config-27-code-0-stereo	dc a1*9	ok	27 1 1 0 20000 0 9
+config-27-code-1	d9a1a1a1a1a2a2a2a2	ok	27 0 2 0 40000 0 4
+config-27-code-2	da03a1a1a1a2a2a2a2a2	ok	27 0 2 0 40000 0 5
+config-27-code-3	db02a1a1a1a2a2a2	ok	27 0 2 0 40000 0 3
+config-27-code-3	db02a1a1a1a2a2a2	bare	d9a1a1a1a2a2a2
+config-27-code-3-vbr	db8206a1a1a1a1a1a1a2a2	ok	27 0 2 1 40000 0 6
+config-27-code-3-vbr	db8206a1a1a1a1a1a1a2a2	bare	da06a1a1a1a1a1a1a2a2
+config-27-120ms	db06a1a2a3a4a5a6	ok	27 0 6 0 120000 0 1
+config-27-120ms-vbr	db860101010101a1a2a3a4a5a6	ok	27 0 6 1 120000 0 1
+config-27-120ms-vbr	db860101010101a1a2a3a4a5a6	bare	db06a1a2a3a4a5a6
+config-27-too-long	db07a1a2a3a4a5a6a7	bad	R5
+config-27-too-long-vbr	db87010101010101a1a2a3a4a5a6a7	bad	R5
+config-28-code-0	e0 a1*9	ok	28 0 1 0 2500 0 9
+config-28-code-0-stereo	e4 a1*9	ok	28 1 1 0 2500 0 9
+config-28-code-1	e1a1a1a1a1a2a2a2a2	ok	28 0 2 0 5000 0 4
+config-28-code-2	e203a1a1a1a2a2a2a2a2	ok	28 0 2 0 5000 0 5
+config-28-code-3	e302a1a1a1a2a2a2	ok	28 0 2 0 5000 0 3
+config-28-code-3	e302a1a1a1a2a2a2	bare	e1a1a1a1a2a2a2
+config-28-code-3-vbr	e38206a1a1a1a1a1a1a2a2	ok	28 0 2 1 5000 0 6
+config-28-code-3-vbr	e38206a1a1a1a1a1a1a2a2	bare	e206a1a1a1a1a1a1a2a2
+config-28-120ms	e330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	28 0 48 0 120000 0 1
+config-28-120ms-vbr	e3b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	ok	28 0 48 1 120000 0 1
+config-28-120ms-vbr	e3b0 01*47 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	bare	e330a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3
+config-28-too-long	e331a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-28-too-long-vbr	e3b1 01*48 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4	bad	R5
+config-29-code-0	e8 a1*9	ok	29 0 1 0 5000 0 9
+config-29-code-0-stereo	ec a1*9	ok	29 1 1 0 5000 0 9
+config-29-code-1	e9a1a1a1a1a2a2a2a2	ok	29 0 2 0 10000 0 4
+config-29-code-2	ea03a1a1a1a2a2a2a2a2	ok	29 0 2 0 10000 0 5
+config-29-code-3	eb02a1a1a1a2a2a2	ok	29 0 2 0 10000 0 3
+config-29-code-3	eb02a1a1a1a2a2a2	bare	e9a1a1a1a2a2a2
+config-29-code-3-vbr	eb8206a1a1a1a1a1a1a2a2	ok	29 0 2 1 10000 0 6
+config-29-code-3-vbr	eb8206a1a1a1a1a1a1a2a2	bare	ea06a1a1a1a1a1a1a2a2
+config-29-120ms	eb18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	29 0 24 0 120000 0 1
+config-29-120ms-vbr	eb98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	ok	29 0 24 1 120000 0 1
+config-29-120ms-vbr	eb98 01*23 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9	bare	eb18a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9
+config-29-too-long	eb19a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-29-too-long-vbr	eb99 01*24 a1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aa	bad	R5
+config-30-code-0	f0 a1*9	ok	30 0 1 0 10000 0 9
+config-30-code-0-stereo	f4 a1*9	ok	30 1 1 0 10000 0 9
+config-30-code-1	f1a1a1a1a1a2a2a2a2	ok	30 0 2 0 20000 0 4
+config-30-code-2	f203a1a1a1a2a2a2a2a2	ok	30 0 2 0 20000 0 5
+config-30-code-3	f302a1a1a1a2a2a2	ok	30 0 2 0 20000 0 3
+config-30-code-3	f302a1a1a1a2a2a2	bare	f1a1a1a1a2a2a2
+config-30-code-3-vbr	f38206a1a1a1a1a1a1a2a2	ok	30 0 2 1 20000 0 6
+config-30-code-3-vbr	f38206a1a1a1a1a1a1a2a2	bare	f206a1a1a1a1a1a1a2a2
+config-30-120ms	f30ca1a2a3a4a5a6a7a8a9aaabac	ok	30 0 12 0 120000 0 1
+config-30-120ms-vbr	f38c 01*11 a1a2a3a4a5a6a7a8a9aaabac	ok	30 0 12 1 120000 0 1
+config-30-120ms-vbr	f38c 01*11 a1a2a3a4a5a6a7a8a9aaabac	bare	f30ca1a2a3a4a5a6a7a8a9aaabac
+config-30-too-long	f30da1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-30-too-long-vbr	f38d 01*12 a1a2a3a4a5a6a7a8a9aaabacad	bad	R5
+config-31-code-0	f8 a1*9	ok	31 0 1 0 20000 0 9
+config-31-code-0-stereo	fc a1*9	ok	31 1 1 0 20000 0 9
+config-31-code-1	f9a1a1a1a1a2a2a2a2	ok	31 0 2 0 40000 0 4
+config-31-code-2	fa03a1a1a1a2a2a2a2a2	ok	31 0 2 0 40000 0 5
+config-31-code-3	fb02a1a1a1a2a2a2	ok	31 0 2 0 40000 0 3
+config-31-code-3	fb02a1a1a1a2a2a2	bare	f9a1a1a1a2a2a2
+config-31-code-3-vbr	fb8206a1a1a1a1a1a1a2a2	ok	31 0 2 1 40000 0 6
+config-31-code-3-vbr	fb8206a1a1a1a1a1a1a2a2	bare	fa06a1a1a1a1a1a1a2a2
+config-31-120ms	fb06a1a2a3a4a5a6	ok	31 0 6 0 120000 0 1
+config-31-120ms-vbr	fb860101010101a1a2a3a4a5a6	ok	31 0 6 1 120000 0 1
+config-31-120ms-vbr	fb860101010101a1a2a3a4a5a6	bare	fb06a1a2a3a4a5a6
+config-31-too-long	fb07a1a2a3a4a5a6a7	bad	R5
+config-31-too-long-vbr	fb87010101010101a1a2a3a4a5a6a7	bad	R5
+length-0-code-0	48	ok	9 0 1 0 20000 0 0
+length-0-code-1	41	ok	8 0 2 0 20000 0 0
+length-0-code-2	4200a2	ok	8 0 2 0 20000 0 1
+length-0-code-3	4303	ok	8 0 3 0 30000 0 0
+length-0-code-3-vbr	43830200a1a1a3	ok	8 0 3 1 30000 0 2
+length-1-code-0	48a1	ok	9 0 1 0 20000 0 1
+length-1-code-1	41a1a2	ok	8 0 2 0 20000 0 1
+length-1-code-2	4201a1a2	ok	8 0 2 0 20000 0 1
+length-1-code-2	4201a1a2	bare	41a1a2
+length-1-code-3	4303a1a2a3	ok	8 0 3 0 30000 0 1
+length-1-code-3-vbr	43830201a1a1a2a3	ok	8 0 3 1 30000 0 2
+length-2-code-0	48a1a1	ok	9 0 1 0 20000 0 2
+length-2-code-1	41a1a1a2a2	ok	8 0 2 0 20000 0 2
+length-2-code-2	4202a1a1a2	ok	8 0 2 0 20000 0 2
+length-2-code-3	4303a1a1a2a2a3a3	ok	8 0 3 0 30000 0 2
+length-2-code-3-vbr	43830202a1a1a2a2a3	ok	8 0 3 1 30000 0 2
+length-250-code-0	48 a1*250	ok	9 0 1 0 20000 0 250
+length-250-code-1	41 a1*250 a2*250	ok	8 0 2 0 20000 0 250
+length-250-code-2	42fa a1*250 a2	ok	8 0 2 0 20000 0 250
+length-250-code-3	4303 a1*250 a2*250 a3*250	ok	8 0 3 0 30000 0 250
+length-250-code-3-vbr	438302faa1a1 a2*250 a3	ok	8 0 3 1 30000 0 250
+length-251-code-0	48 a1*251	ok	9 0 1 0 20000 0 251
+length-251-code-1	41 a1*251 a2*251	ok	8 0 2 0 20000 0 251
+length-251-code-2	42fb a1*251 a2	ok	8 0 2 0 20000 0 251
+length-251-code-3	4303 a1*251 a2*251 a3*251	ok	8 0 3 0 30000 0 251
+length-251-code-3-vbr	438302fba1a1 a2*251 a3	ok	8 0 3 1 30000 0 251
+length-252-code-0	48 a1*252	ok	9 0 1 0 20000 0 252
+length-252-code-1	41 a1*252 a2*252	ok	8 0 2 0 20000 0 252
+length-252-code-2	42fc00 a1*252 a2	ok	8 0 2 0 20000 0 252
+length-252-code-3	4303 a1*252 a2*252 a3*252	ok	8 0 3 0 30000 0 252
+length-252-code-3-vbr	438302fc00a1a1 a2*252 a3	ok	8 0 3 1 30000 0 252
+length-253-code-0	48 a1*253	ok	9 0 1 0 20000 0 253
+length-253-code-1	41 a1*253 a2*253	ok	8 0 2 0 20000 0 253
+length-253-code-2	42fd00 a1*253 a2	ok	8 0 2 0 20000 0 253
+length-253-code-3	4303 a1*253 a2*253 a3*253	ok	8 0 3 0 30000 0 253
+length-253-code-3-vbr	438302fd00a1a1 a2*253 a3	ok	8 0 3 1 30000 0 253
+length-254-code-0	48 a1*254	ok	9 0 1 0 20000 0 254
+length-254-code-1	41 a1*254 a2*254	ok	8 0 2 0 20000 0 254
+length-254-code-2	42fe00 a1*254 a2	ok	8 0 2 0 20000 0 254
+length-254-code-3	4303 a1*254 a2*254 a3*254	ok	8 0 3 0 30000 0 254
+length-254-code-3-vbr	438302fe00a1a1 a2*254 a3	ok	8 0 3 1 30000 0 254
+length-255-code-0	48 a1*255	ok	9 0 1 0 20000 0 255
+length-255-code-1	41 a1*255 a2*255	ok	8 0 2 0 20000 0 255
+length-255-code-2	42ff00 a1*255 a2	ok	8 0 2 0 20000 0 255
+length-255-code-3	4303 a1*255 a2*255 a3*255	ok	8 0 3 0 30000 0 255
+length-255-code-3-vbr	438302ff00a1a1 a2*255 a3	ok	8 0 3 1 30000 0 255
+length-256-code-0	48 a1*256	ok	9 0 1 0 20000 0 256
+length-256-code-1	41 a1*256 a2*256	ok	8 0 2 0 20000 0 256
+length-256-code-2	42fc01 a1*256 a2	ok	8 0 2 0 20000 0 256
+length-256-code-3	4303 a1*256 a2*256 a3*256	ok	8 0 3 0 30000 0 256
+length-256-code-3-vbr	438302fc01a1a1 a2*256 a3	ok	8 0 3 1 30000 0 256
+length-259-code-0	48 a1*259	ok	9 0 1 0 20000 0 259
+length-259-code-1	41 a1*259 a2*259	ok	8 0 2 0 20000 0 259
+length-259-code-2	42ff01 a1*259 a2	ok	8 0 2 0 20000 0 259
+length-259-code-3	4303 a1*259 a2*259 a3*259	ok	8 0 3 0 30000 0 259
+length-259-code-3-vbr	438302ff01a1a1 a2*259 a3	ok	8 0 3 1 30000 0 259
+length-260-code-0	48 a1*260	ok	9 0 1 0 20000 0 260
+length-260-code-1	41 a1*260 a2*260	ok	8 0 2 0 20000 0 260
+length-260-code-2	42fc02 a1*260 a2	ok	8 0 2 0 20000 0 260
+length-260-code-3	4303 a1*260 a2*260 a3*260	ok	8 0 3 0 30000 0 260
+length-260-code-3-vbr	438302fc02a1a1 a2*260 a3	ok	8 0 3 1 30000 0 260
+length-1023-code-0	48 a1*1023	ok	9 0 1 0 20000 0 1023
+length-1023-code-1	41 a1*1023 a2*1023	ok	8 0 2 0 20000 0 1023
+length-1023-code-2	42ffc0 a1*1023 a2	ok	8 0 2 0 20000 0 1023
+length-1023-code-3	4303 a1*1023 a2*1023 a3*1023	ok	8 0 3 0 30000 0 1023
+length-1023-code-3-vbr	438302ffc0a1a1 a2*1023 a3	ok	8 0 3 1 30000 0 1023
+length-1024-code-0	48 a1*1024	ok	9 0 1 0 20000 0 1024
+length-1024-code-1	41 a1*1024 a2*1024	ok	8 0 2 0 20000 0 1024
+length-1024-code-2	42fcc1 a1*1024 a2	ok	8 0 2 0 20000 0 1024
+length-1024-code-3	4303 a1*1024 a2*1024 a3*1024	ok	8 0 3 0 30000 0 1024
+length-1024-code-3-vbr	438302fcc1a1a1 a2*1024 a3	ok	8 0 3 1 30000 0 1024
+length-1271-code-0	48 a1*1271	ok	9 0 1 0 20000 0 1271
+length-1271-code-1	41 a1*1271 a2*1271	ok	8 0 2 0 20000 0 1271
+length-1271-code-2	42fffe a1*1271 a2	ok	8 0 2 0 20000 0 1271
+length-1271-code-3	4303 a1*1271 a2*1271 a3*1271	ok	8 0 3 0 30000 0 1271
+length-1271-code-3-vbr	438302fffea1a1 a2*1271 a3	ok	8 0 3 1 30000 0 1271
+length-1272-code-0	48 a1*1272	ok	9 0 1 0 20000 0 1272
+length-1272-code-1	41 a1*1272 a2*1272	ok	8 0 2 0 20000 0 1272
+length-1272-code-2	42fcff a1*1272 a2	ok	8 0 2 0 20000 0 1272
+length-1272-code-3	4303 a1*1272 a2*1272 a3*1272	ok	8 0 3 0 30000 0 1272
+length-1272-code-3-vbr	438302fcffa1a1 a2*1272 a3	ok	8 0 3 1 30000 0 1272
+length-1274-code-0	48 a1*1274	ok	9 0 1 0 20000 0 1274
+length-1274-code-1	41 a1*1274 a2*1274	ok	8 0 2 0 20000 0 1274
+length-1274-code-2	42feff a1*1274 a2	ok	8 0 2 0 20000 0 1274
+length-1274-code-3	4303 a1*1274 a2*1274 a3*1274	ok	8 0 3 0 30000 0 1274
+length-1274-code-3-vbr	438302feffa1a1 a2*1274 a3	ok	8 0 3 1 30000 0 1274
+length-1275-code-0	48 a1*1275	ok	9 0 1 0 20000 0 1275
+length-1275-code-1	41 a1*1275 a2*1275	ok	8 0 2 0 20000 0 1275
+length-1275-code-2	42ffff a1*1275 a2	ok	8 0 2 0 20000 0 1275
+length-1275-code-3	4303 a1*1275 a2*1275 a3*1275	ok	8 0 3 0 30000 0 1275
+length-1275-code-3-vbr	438302ffffa1a1 a2*1275 a3	ok	8 0 3 1 30000 0 1275
+largest-is-last	c38401fc0c02a1 a2*300 a3a3 a4*1275	ok	24 0 4 1 10000 0 1275
+one-frame-code-3	4b01 a1*45	ok	9 0 1 0 20000 0 45
+one-frame-code-3	4b01 a1*45	bare	48 a1*45
+one-frame-code-3-vbr	4b81 a1*45	ok	9 0 1 1 20000 0 45
+one-frame-code-3-vbr	4b81 a1*45	bare	48 a1*45
+largest-packet	8330 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275	ok	16 0 48 0 120000 0 1275
+largest-packet-vbr	83b0 ff*94 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275	ok	16 0 48 1 120000 0 1275
+largest-packet-vbr	83b0 ff*94 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275	bare	8330 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275 a4*1275 a5*1275 a6*1275 a7*1275 a8*1275 a9*1275 aa*1275 ab*1275 ac*1275 ad*1275 ae*1275 af*1275 a1*1275 a2*1275 a3*1275
+empty-code-2	4200	ok	8 0 2 0 20000 0 0
+empty-code-2	4200	bare	41
+empty-first	4200 a2*30	ok	8 0 2 0 20000 0 30
+empty-last	421e a1*30	ok	8 0 2 0 20000 0 30
+empty-48	e330	ok	28 0 48 0 120000 0 0
+empty-48-vbr	e3b0 00*47	ok	28 0 48 1 120000 0 0
+empty-48-vbr	e3b0 00*47	bare	e330
+padding-0	4b4100 a1*30	ok	9 0 1 0 20000 1 30
+padding-0	4b4100 a1*30	bare	48 a1*30
+padding-0-vbr	43c30007fc0ca1a1a1a1a1a1a1 a2*300 a3*30	ok	8 0 3 1 30000 1 300
+padding-0-vbr	43c30007fc0ca1a1a1a1a1a1a1 a2*300 a3*30	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-1	4b4101 a1*30 00	ok	9 0 1 0 20000 2 30
+padding-1	4b4101 a1*30 00	bare	48 a1*30
+padding-1-vbr	43c30107fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00	ok	8 0 3 1 30000 2 300
+padding-1-vbr	43c30107fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-254	4b41fe a1*30 00*254	ok	9 0 1 0 20000 255 30
+padding-254	4b41fe a1*30 00*254	bare	48 a1*30
+padding-254-vbr	43c3fe07fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*254	ok	8 0 3 1 30000 255 300
+padding-254-vbr	43c3fe07fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*254	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-255-0	4b41ff00 a1*30 00*254	ok	9 0 1 0 20000 256 30
+padding-255-0	4b41ff00 a1*30 00*254	bare	48 a1*30
+padding-255-0-vbr	43c3ff0007fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*254	ok	8 0 3 1 30000 256 300
+padding-255-0-vbr	43c3ff0007fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*254	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-255-1	4b41ff01 a1*30 00*255	ok	9 0 1 0 20000 257 30
+padding-255-1	4b41ff01 a1*30 00*255	bare	48 a1*30
+padding-255-1-vbr	43c3ff0107fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*255	ok	8 0 3 1 30000 257 300
+padding-255-1-vbr	43c3ff0107fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*255	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-255-254	4b41fffe a1*30 00*508	ok	9 0 1 0 20000 510 30
+padding-255-254	4b41fffe a1*30 00*508	bare	48 a1*30
+padding-255-254-vbr	43c3fffe07fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*508	ok	8 0 3 1 30000 510 300
+padding-255-254-vbr	43c3fffe07fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*508	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-255-255-0	4b41ffff00 a1*30 00*508	ok	9 0 1 0 20000 511 30
+padding-255-255-0	4b41ffff00 a1*30 00*508	bare	48 a1*30
+padding-255-255-0-vbr	43c3ffff0007fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*508	ok	8 0 3 1 30000 511 300
+padding-255-255-0-vbr	43c3ffff0007fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*508	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-255-255-255-7	4b41ffffff07 a1*30 00*769	ok	9 0 1 0 20000 773 30
+padding-255-255-255-7	4b41ffffff07 a1*30 00*769	bare	48 a1*30
+padding-255-255-255-7-vbr	43c3ffffff0707fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*769	ok	8 0 3 1 30000 773 300
+padding-255-255-255-7-vbr	43c3ffffff0707fc0ca1a1a1a1a1a1a1 a2*300 a3*30 00*769	bare	438307fc0ca1a1a1a1a1a1a1 a2*300 a3*30
+padding-not-zero	4b4114 a1*30 5a*20	ok	9 0 1 0 20000 21 30
+padding-not-zero	4b4114 a1*30 5a*20	bare	48 a1*30
+padding-only	434214 00*20	ok	8 0 2 0 20000 21 0
+padding-only	434214 00*20	bare	41
+padding-more-than-16-bits	4b41 ff*300 03 a1*30 00*76203	ok	9 0 1 0 20000 65535 30
+padding-more-than-16-bits	4b41 ff*300 03 a1*30 00*76203	bare	48 a1*30
+nothing	-	bad	R1
+frame-1276-code-0	48 a1*1276	bad	R2
+frame-1276-code-1	41 a1*1276 a2*1276	bad	R2
+frame-1276-code-2	4205a1a1a1a1a1 a2*1276	bad	R2
+frame-1276-code-3	4303 a1*1276 a2*1276 a3*1276	bad	R2
+frame-1276-code-3-vbr	43830505a1a1a1a1a1a2a2a2a2a2 a3*1276	bad	R2
+frame-1276-padded	4b4104 a1*1276 00000000	bad	R2
+frame-65536-code-0	48 a1*65536	bad	R2
+odd-body-code-1	41a1a1a1a1a2a2a2a2a2	bad	R3
+one-byte-code-1	41a1	bad	R3
+no-length-code-2	42	bad	R4
+half-a-length-code-2	42fc	bad	R4
+first-frame-missing-code-2	4201	bad	R4
+first-frame-short-code-2	421f a1*30	bad	R4
+first-frame-short-code-2-long	42ffff a1*1274	bad	R4
+no-frames	4b00	bad	R5
+no-frames-body	4b00 a1*30	bad	R5
+no-frames-vbr	4b80 a1*30	bad	R5
+63-frames	e33fa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3a4a5a6a7a8a9aaabacadaeafa1a2a3	bad	R5
+no-count	4b	bad	R6
+uneven	4303a1a1a1a1a2a2a2a2a3a3a3a3a3	bad	R6
+uneven-less-than-one-each	4303a1a2	bad	R6
+uneven-by-padding	434203a1a1a1a1a2a2a2a20000	bad	R6
+padding-not-counted	4b41	bad	R6
+padding-missing	4b4101	bad	R6
+padding-one-short	4b4114 00*19	bad	R6
+padding-chain-ends	4b41ff 00*253	bad	R6
+padding-chain-no-next	4b41 ff*9	bad	R6
+padding-chain-next-is-padding	4b41ff01 00*254	bad	R6
+no-lengths-vbr	4383	bad	R7
+a-length-missing-vbr	438300	bad	R7
+half-a-length-vbr	438300fc	bad	R7
+a-frame-short-vbr	43830909 a1*9 a2*8	bad	R7
+padding-takes-a-length	43c3020000	bad	R7
+padding-takes-half-a-length	43c201fc00	bad	R7
+padding-takes-a-frame	43c20209 a1*9 00	bad	R7
+padding-not-counted-vbr	43c2	bad	R7
+cut-code-0	48 a1*20	cut	00 01*21
+cut-code-1	41 a1*10 a2*10	cut	00020002000200020002000200020002000200020002
+cut-code-2	4208 a1*8 a2*12	cut	00*10 02*13
+cut-code-2-long	42fc0c a1*300 a2*9	cut	00*303 02*10
+cut-code-2-last-too-large	4202a1a1 a2*1290	cut	00000000 02*1276 00*15
+cut-code-3	e305a1a1a1a1a1a2a2a2a2a2a3a3a3a3a3a4a4a4a4a4a5a5a5a5a5	cut	00000500000000050000000005000000000500000000050000000005
+cut-code-3-vbr	e3850500fc0203a1a1a1a1a1 a3*260 a4a4a4 a5*8	cut	00*275 05*9
+cut-padding	434309a1a1a1a1a1a1a2a2a2a2a2a2a3a3a3a3a3a3 00*9	cut	00*12 03000003000003000003000003000003000003
+cut-padding-vbr	43c3090602a1a1a1a1a1a1a2a2a3a3a3a3a3a3a3 00*9	cut	00*22 03*8
+cut-padding-chain	4342ffff03a1a1a1a1a1a1a2a2a2a2a2a2 00*511	cut	00*516 02000200020002000200020002
+cut-padding-chain-vbr	43c3ffff0306fc02a1a1a1a1a1a1 a2*260 a3a3a3a3 00*511	cut	00*785 0303030303

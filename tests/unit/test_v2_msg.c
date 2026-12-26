@@ -117,12 +117,12 @@ static void test_catalog(void)
             T_ASSERT(strcmp(v2_msg_name(v2_msg_type_at(j)), v2_msg_name(t)) != 0);
         }
     }
-    T_EQ_INT(i, 52);
+    T_EQ_INT(i, 59);
     T_ASSERT(!v2_msg_known(0));
-    T_ASSERT(!v2_msg_known(0x60));
+    T_ASSERT(!v2_msg_known(0x67));
     T_ASSERT(!v2_msg_known(0x80));
-    T_ASSERT(v2_msg_name(0x60) == NULL);
-    T_EQ_INT(v2_msg_direction(0x60), 0);
+    T_ASSERT(v2_msg_name(0x67) == NULL);
+    T_EQ_INT(v2_msg_direction(0x67), 0);
     T_EQ_STR(v2_msg_name(V2_MSG_TEXT), "TEXT");
     T_EQ_STR(v2_msg_name(V2_MSG_TUNNEL), "TUNNEL");
     T_EQ_INT(v2_msg_direction(V2_MSG_LOGIN), V2_DIR_C2S);
@@ -724,6 +724,243 @@ static void test_tunnel_rules(void)
     buf_free(&b);
 }
 
+/* ---- voice --------------------------------------------------------------------- */
+
+static void test_radio_set(void)
+{
+    v2_msg m;
+    buf b;
+    static char ids[V2_MAX_SITES + 1];
+    size_t i, len = 0;
+    T_CASE("v2 RADIO_SET");
+    buf_init(&b, 2 * V2_MSG_MAX);
+    for (i = 0; i < sizeof ids; i++)
+        ids[i] = (char)(unsigned char)(255u - i);
+
+    /* radios-atc, decoded: the sites borrow from the input */
+    {
+        static const char in[] = "\x60\x02\x03" "\x00\xc8\x9e\x07\x03\x01\x02\x01\x02"
+                                 "\x01\xc8\xb7\x07\x03\x01\x02\x01\x02"
+                                 "\x1f\x9c\xb5\x07\x01\x00\x01\x01";
+        T_EQ_INT(DEC(in, &m), 0);
+        T_EQ_INT(m.u.radio_set.gen, 2);
+        T_EQ_INT(m.u.radio_set.count, 3);
+        T_EQ_INT(m.u.radio_set.r[0].freq_khz, 118600);
+        T_EQ_INT(m.u.radio_set.r[0].flags, V2_RADIO_RX | V2_RADIO_TX);
+        T_EQ_INT(m.u.radio_set.r[0].group, 1);
+        T_EQ_SLICE(m.u.radio_set.r[0].sites, "\x01\x02");
+        T_ASSERT(m.u.radio_set.r[0].sites.p == in + 10);
+        T_EQ_INT(m.u.radio_set.r[2].index, 31);
+        T_EQ_INT(m.u.radio_set.r[2].freq_khz, 121500);
+        T_EQ_INT(m.u.radio_set.r[2].flags, V2_RADIO_RX);
+        T_EQ_SLICE(m.u.radio_set.r[2].sites, "\x01");
+    }
+
+    /* the largest set: 32 radios with 64 sites each */
+    v2_msg_init(&m, V2_MSG_RADIO_SET);
+    m.u.radio_set.gen = 255;
+    m.u.radio_set.count = V2_MAX_RADIOS;
+    for (i = 0; i < V2_MAX_RADIOS; i++) {
+        v2_radio *r = &m.u.radio_set.r[i];
+        r->index = (uint8_t)(V2_MAX_RADIOS - 1u - i);
+        r->freq_khz = V2_MAX_FREQ_KHZ;
+        r->flags = V2_RADIO_RX | V2_RADIO_TX;
+        r->group = V2_MAX_RADIOS;
+        r->sites = slice_make(ids, V2_MAX_SITES);
+    }
+    T_EQ_INT(v2_msg_check(&m, &len), 0);
+    T_EQ_INT(len, 3 + 32 * (1 + 3 + 1 + 1 + 1 + 64));
+    T_EQ_INT(enc(&b, &m), 0);
+    {
+        v2_msg back;
+        T_EQ_INT(v2_msg_decode(buf_slice(&b), &back), 0);
+        T_EQ_INT(back.u.radio_set.count, V2_MAX_RADIOS);
+        T_ASSERT(slice_eq(back.u.radio_set.r[31].sites, m.u.radio_set.r[31].sites));
+    }
+    m.u.radio_set.count = V2_MAX_RADIOS + 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.radio_set.count = 255;
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.radio_set.count = V2_MAX_RADIOS;
+    m.u.radio_set.r[31].index = m.u.radio_set.r[0].index; /* an index twice */
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.radio_set.r[31].index = V2_MAX_RADIOS;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.radio_set.count = 1;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.radio_set.r[0].flags = 0; /* off, but listed */
+    m.u.radio_set.r[0].group = 0;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.radio_set.r[0].flags = 0x04;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.radio_set.r[0].flags = V2_RADIO_TX;
+    m.u.radio_set.r[0].group = V2_MAX_RADIOS + 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.radio_set.r[0].group = 1;
+    m.u.radio_set.r[0].freq_khz = 0;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.radio_set.r[0].freq_khz = 121500;
+    m.u.radio_set.r[0].sites = slice_make(ids, V2_MAX_SITES + 1);
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.radio_set.r[0].sites = slice_make(NULL, 2);
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.radio_set.r[0].sites = slice_make("\x07\x08\x07", 3); /* a site twice */
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.radio_set.r[0].sites = slice_make("\xff\x1f\x00", 3);
+    T_EQ_INT(enc(&b, &m), 0);
+
+    /* the decoder's side of the same rules */
+    T_EQ_INT(DEC("\x60\x00\x21", &m), V2_MSG_LENGTH);                                   /* 33 radios */
+    T_EQ_INT(DEC("\x60\x00\x01\x20\x01\x01\x00\x00", &m), V2_MSG_RANGE);                 /* index 32 */
+    T_EQ_INT(DEC("\x60\x00\x01\x1f\x01\x01\x00\x00", &m), 0);
+    T_EQ_INT(DEC("\x60\x00\x02\x05\x01\x01\x00\x00\x05\x02\x01\x00\x00", &m), V2_MSG_RANGE); /* 5 twice */
+    T_EQ_INT(DEC("\x60\x00\x01\x05\x01\x01\x00\x02\x09\x09", &m), V2_MSG_RANGE);          /* site 9 twice */
+    T_EQ_INT(DEC("\x60\x00\x01\x05\x01\x01\x00\x41", &m), V2_MSG_LENGTH);                /* 65 sites */
+    T_EQ_INT(DEC("\x60\x00\x01\x05\x01\x01\x21\x00", &m), V2_MSG_RANGE);                 /* group 33 */
+    buf_free(&b);
+}
+
+static void test_site_set(void)
+{
+    v2_msg m;
+    buf b;
+    size_t i, len = 0;
+    T_CASE("v2 SITE_SET");
+    buf_init(&b, V2_MSG_MAX);
+    v2_msg_init(&m, V2_MSG_SITE_SET);
+    m.u.site_set.count = V2_MAX_SITES;
+    for (i = 0; i < V2_MAX_SITES; i++) {
+        v2_site *s = &m.u.site_set.s[i];
+        s->id = (uint8_t)(255u - i);
+        s->lat_e7 = 534213000;
+        s->lon_e7 = -62701000;
+        s->height_ft = V2_SITE_HEIGHT_MAX_FT;
+        s->ref = V2_SITE_AGL;
+    }
+    T_EQ_INT(v2_msg_check(&m, &len), 0);
+    T_EQ_INT(len, 2 + 64 * 14);
+    T_EQ_INT(enc(&b, &m), 0);
+    {
+        v2_msg back;
+        T_EQ_INT(v2_msg_decode(buf_slice(&b), &back), 0);
+        T_EQ_INT(back.u.site_set.count, V2_MAX_SITES);
+        T_EQ_INT(back.u.site_set.s[63].id, 192);
+        T_EQ_INT(back.u.site_set.s[63].lon_e7, -62701000);
+        T_EQ_INT(back.u.site_set.s[63].height_ft, V2_SITE_HEIGHT_MAX_FT);
+        T_EQ_INT(back.u.site_set.s[63].ref, V2_SITE_AGL);
+    }
+    m.u.site_set.count = V2_MAX_SITES + 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.site_set.count = 255;
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.site_set.count = V2_MAX_SITES;
+    m.u.site_set.s[63].id = 255; /* an id twice */
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.site_set.count = 1;
+    m.u.site_set.s[0].height_ft = -1; /* below the ground */
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.site_set.s[0].ref = V2_SITE_MSL; /* below the sea */
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.site_set.s[0].height_ft = -V2_SITE_HEIGHT_MAX_FT - 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.site_set.s[0].height_ft = 0;
+    m.u.site_set.s[0].ref = 2;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.site_set.s[0].ref = V2_SITE_AGL;
+    m.u.site_set.s[0].lat_e7 = 900000001;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    T_EQ_INT(DEC("\x61\x41", &m), V2_MSG_LENGTH);
+    T_EQ_INT(DEC("\x61\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\x00", &m), 0);
+    T_EQ_INT(m.u.site_set.s[0].height_ft, -1);
+    T_EQ_INT(DEC("\x61\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\x01", &m), V2_MSG_RANGE);
+    T_EQ_INT(DEC("\x61\x02\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+                 "\x07\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", &m), V2_MSG_RANGE);
+    buf_free(&b);
+}
+
+static void test_voice_rules(void)
+{
+    v2_msg m;
+    buf b;
+    static char data[V2_LOOP_CHUNK_MAX + 1];
+    T_CASE("v2 voice messages");
+    buf_init(&b, V2_MSG_MAX);
+
+    v2_msg_init(&m, V2_MSG_VOICE_STATE);
+    m.u.voice_state.state = V2_VOICE_CUT;
+    m.u.voice_state.max_radios = V2_MAX_RADIOS;
+    m.u.voice_state.max_sites = V2_MAX_SITES;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.voice_state.state = V2_VOICE_CUT + 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.voice_state.state = V2_VOICE_READY;
+    m.u.voice_state.max_radios = V2_MAX_RADIOS + 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+
+    v2_msg_init(&m, V2_MSG_VOICE_TALK);
+    m.u.voice_talk.freq_khz = 118600;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE); /* transmission 0 */
+    m.u.voice_talk.tx = 0xFFFF;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.voice_talk.on = 2;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    /* talk-begins */
+    T_EQ_INT(DEC("\x63\x01\x2c\x00\x01\x02\x03\x04\x05\x06\x07\xc8\x9e\x07\x01", &m), 0);
+    T_EQ_INT(m.u.voice_talk.tx, 300);
+    T_ASSERT(m.u.voice_talk.session == 0x0001020304050607ull);
+    T_EQ_INT(m.u.voice_talk.freq_khz, 118600);
+    T_EQ_INT(m.u.voice_talk.on, 1);
+
+    v2_msg_init(&m, V2_MSG_VOICE_MUTE);
+    m.u.voice_mute.session = 7;
+    m.u.voice_mute.minutes = 0xFFFF;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.voice_mute.minutes = 0x10000;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+
+    v2_msg_init(&m, V2_MSG_LOOP_PUT);
+    m.u.loop_put.loop = V2_MAX_LOOPS - 1;
+    m.u.loop_put.freq_khz = 124525;
+    m.u.loop_put.total = V2_LOOP_MAX;
+    m.u.loop_put.offset = V2_LOOP_MAX - V2_LOOP_CHUNK_MAX;
+    m.u.loop_put.data = slice_make(data, V2_LOOP_CHUNK_MAX);
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.loop_put.offset++; /* past the total */
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.loop_put.offset = 0xFFFFFFFFu;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.loop_put.offset = 0;
+    m.u.loop_put.total = V2_LOOP_CHUNK_MAX - 1u;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.loop_put.total = V2_LOOP_CHUNK_MAX;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.loop_put.total = V2_LOOP_MAX + 1u;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.loop_put.total = V2_LOOP_MAX;
+    m.u.loop_put.data = slice_make(data, V2_LOOP_CHUNK_MAX + 1u);
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.loop_put.data = slice_make(data, 0);
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.loop_put.data = slice_make(data, 1);
+    m.u.loop_put.sites = slice_make("\x01\x01", 2);
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.loop_put.sites = slice_make("\x01\x00", 2);
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.loop_put.loop = V2_MAX_LOOPS;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    T_EQ_INT(DEC("\x65\x00\x01\x00\x03\x01\x02\xaa\xbb", &m), 0);
+    T_EQ_MEM(m.u.loop_put.data.p, m.u.loop_put.data.n, "\xaa\xbb");
+    T_EQ_INT(DEC("\x65\x00\x01\x00\x03\x02\x02\xaa\xbb", &m), V2_MSG_RANGE); /* 2 + 2 > 3 */
+
+    T_EQ_INT(DEC("\x66\x03", &m), 0);
+    T_EQ_INT(m.u.loop_drop.loop, 3);
+    T_EQ_INT(DEC("\x66\x04", &m), V2_MSG_RANGE);
+    buf_free(&b);
+
+    /* the voice lists do not make every message dear */
+    T_ASSERT(sizeof(v2_msg) <= 1100);
+}
+
 /* ---- framing, sizes, unknown types ----------------------------------------- */
 
 static void test_framing(void)
@@ -744,13 +981,13 @@ static void test_framing(void)
     T_EQ_INT(m.type, 0xFFFFFFFFu);
 
     /* unknown types: the body is handed back in ext */
-    T_EQ_INT(DEC("\x60\x01\x02\x03", &m), V2_MSG_UNKNOWN);
-    T_EQ_INT(m.type, 0x60);
+    T_EQ_INT(DEC("\x67\x01\x02\x03", &m), V2_MSG_UNKNOWN);
+    T_EQ_INT(m.type, 0x67);
     T_EQ_MEM(m.ext.p, m.ext.n, "\x01\x02\x03");
     T_EQ_INT(DEC("\x80\x01", &m), V2_MSG_UNKNOWN);
     T_EQ_INT(m.type, 0x80);
     T_EQ_INT(m.ext.n, 0);
-    v2_msg_init(&m, 0x60);
+    v2_msg_init(&m, 0x67);
     T_EQ_INT(enc(&b, &m), V2_MSG_UNKNOWN);
     v2_msg_init(&m, 0);
     T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
@@ -835,16 +1072,18 @@ static void test_framing(void)
 
 /* ---- deterministic mutation round trip ---------------------------------------- */
 
+enum { SEEDS = 256 }; /* room for every fixture */
+
 typedef struct {
-    unsigned char data[64][512];
-    size_t len[64];
+    unsigned char data[SEEDS][512];
+    size_t len[SEEDS];
     size_t n;
 } seeds;
 
 static void collect_seed(const v2_fixture *fx, void *user)
 {
     seeds *s = user;
-    if (s->n < 64 && fx->hex_n <= sizeof s->data[0]) {
+    if (s->n < SEEDS && fx->hex_n <= sizeof s->data[0]) {
         memcpy(s->data[s->n], fx->hex, fx->hex_n);
         s->len[s->n++] = fx->hex_n;
     }
@@ -870,7 +1109,7 @@ static void test_mutations(void)
     memset(&s, 0, sizeof s);
     (void)v2fx_each(collect_seed, &s);
     T_CASE("v2 mutation round trip");
-    T_ASSERT(s.n >= 40);
+    T_ASSERT(s.n > 100 && s.n < SEEDS);
     if (s.n == 0)
         return;
     buf_init(&b, 2 * V2_MSG_MAX);
@@ -920,6 +1159,9 @@ void suite_v2_msg(void)
     test_ranges();
     test_dest();
     test_tunnel_rules();
+    test_radio_set();
+    test_site_set();
+    test_voice_rules();
     test_framing();
     test_mutations();
 }

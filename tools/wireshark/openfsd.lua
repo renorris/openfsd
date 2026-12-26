@@ -12,7 +12,8 @@
 --     reassembles the reliable stream into application messages (every
 --     catalog message, field by field) and decodes STATE / DEMAND datagrams
 --     (positions in degrees, altitude, speeds, transponder; handles named by
---     their HANDLE_BIND label).
+--     their HANDLE_BIND label) and VOICE (docs/protocol-v2-voice.md: radios,
+--     signal, sequence, the Opus frames as bytes).
 --
 -- Keys: run the client (openfsd-client, or an adapter)
 -- with OPENFSD_KEYLOG=/path/to/file, and point this dissector at that file
@@ -28,7 +29,7 @@
 --
 -- Display filter examples: openfsd, openfsd.msg.name == "LOGIN",
 -- openfsd.text.text contains "hello", openfsd.state.label == "N123AB",
--- openfsd.frame.type == 7, openfsd.decrypted == 0.
+-- openfsd.frame.type == 7, openfsd.voice.tx == 300, openfsd.decrypted == 0.
 
 local openfsd = Proto("openfsd", "openfsd v2")
 
@@ -64,14 +65,16 @@ local FRAMES = {
     [0x00] = "PADDING", [0x01] = "PING", [0x02] = "ACK", [0x03] = "STREAM", [0x04] = "DATAGRAM",
     [0x05] = "TIME_REQUEST", [0x06] = "TIME_RESPONSE", [0x07] = "CLOSE", [0x08] = "RESUME_TOKEN",
     [0x09] = "PATH_CHALLENGE", [0x0a] = "PATH_RESPONSE", [0x0b] = "ACK_FREQUENCY",
+    [0x0c] = "VOICE",
 }
 local CLOSE_CODES = {
     [0] = "NORMAL", [1] = "INTERNAL", [2] = "PROTOCOL", [3] = "IDLE", [4] = "STREAM_LIMIT", [5] = "BUSY",
     [6] = "VERSION", [7] = "HANDSHAKE_TIMEOUT",
 }
-local DGRAM_TYPES = { [0x01] = "STATE", [0x02] = "DEMAND" }
+local DGRAM_TYPES = { [0x01] = "STATE", [0x02] = "DEMAND", [0x03] = "VOICE" }
 local KINDS = { [0] = "STATIC", [1] = "LINEAR", [2] = "TURN", [3] = "FULL" }
 local TIERS = { [0] = "A", [1] = "B", [2] = "C", [3] = "D", [4] = "E", [5] = "nobody", [6] = "ATC", [7] = "custom" }
+local VOICE_STATES = { [0] = "off", [1] = "receive only", [2] = "ready", [3] = "muted", [4] = "cut" }
 local DEST_KINDS = {
     [0] = "SERVER", [1] = "SESSION", [2] = "ALL", [3] = "SUPERVISORS", [4] = "ALL_ATC", [5] = "ALL_PILOTS",
     [6] = "FREQUENCY", [7] = "ATC_CHAT", [8] = "ATC_NEARBY", [9] = "NEARBY",
@@ -83,7 +86,7 @@ local DELTA_BITS = { "lat", "lon", "alt", "hdg", "pitch", "bank", "vn", "ve", "v
 local FIELD_VALUES = {
     ["LOGIN.role"] = ROLE, ["LOGIN_RESULT.role"] = ROLE, ["LOGOFF.role"] = ROLE, ["HANDLE_BIND.kind"] = ROLE,
     ["LOGIN.auth"] = AUTH, ["LOGIN_RESULT.result"] = ERRORS, ["ERROR.code"] = ERRORS,
-    ["SERVER_NOTICE.kind"] = NOTICE,
+    ["SERVER_NOTICE.kind"] = NOTICE, ["VOICE_STATE.state"] = VOICE_STATES,
 }
 -- Bearer secrets, hidden unless the preference says otherwise.
 local SECRET_FIELDS = { ["LOGIN.secret"] = true, ["RESUME_TOKEN.token"] = true }
@@ -399,6 +402,53 @@ local CATALOG = {
         {n="subject", t="u64"},
         {n="block", t="u8"},
     }},
+    [0x60] = {name="RADIO_SET", dir="C→S", fields={
+        {n="gen", t="u8"},
+        {n="radios", t="list", lo=0, hi=32, sub={
+            {n="index", t="u8"},
+            {n="freq_khz", t="vu"},
+            {n="flags", t="flags8"},
+            {n="group", t="u8"},
+            {n="sites", t="bytes", lo=0, hi=64},
+        }},
+    }},
+    [0x61] = {name="SITE_SET", dir="C→S", fields={
+        {n="sites", t="list", lo=0, hi=64, sub={
+            {n="id", t="u8"},
+            {n="lat_e7", t="i32"},
+            {n="lon_e7", t="i32"},
+            {n="height_ft", t="i32"},
+            {n="ref", t="u8"},
+        }},
+    }},
+    [0x62] = {name="VOICE_STATE", dir="S→C", fields={
+        {n="state", t="u8"},
+        {n="max_radios", t="u8"},
+        {n="max_sites", t="u8"},
+        {n="seconds", t="vu"},
+    }},
+    [0x63] = {name="VOICE_TALK", dir="S→C", fields={
+        {n="tx", t="u16"},
+        {n="session", t="u64"},
+        {n="freq_khz", t="vu"},
+        {n="on", t="u8"},
+    }},
+    [0x64] = {name="VOICE_MUTE", dir="C→S", fields={
+        {n="session", t="u64"},
+        {n="minutes", t="vu"},
+        {n="reason", t="str", c="TEXT", lo=0, hi=256},
+    }},
+    [0x65] = {name="LOOP_PUT", dir="C→S", fields={
+        {n="loop", t="u8"},
+        {n="freq_khz", t="vu"},
+        {n="sites", t="bytes", lo=0, hi=64},
+        {n="total", t="vu"},
+        {n="offset", t="vu"},
+        {n="data", t="bytes", lo=1, hi=4096},
+    }},
+    [0x66] = {name="LOOP_DROP", dir="C→S", fields={
+        {n="loop", t="u8"},
+    }},
     [0x70] = {name="SWEATBOX_COMMAND", dir="C→S", fields={
         {n="id", t="vu"},
         {n="aircraft", t="u64"},
@@ -539,6 +589,19 @@ local F = {
     dm_onset_rate = ProtoField.uint32("openfsd.demand.onset_rate", "Onset rate"),
     dm_onset_acc = ProtoField.uint32("openfsd.demand.onset_acc", "Onset acceleration (cm/s²)"),
     dm_refresh = ProtoField.uint32("openfsd.demand.refresh_ms", "Refresh (ms)"),
+
+    vo_flags = ProtoField.uint8("openfsd.voice.flags", "Flags", base.HEX),
+    vo_fend = ProtoField.bool("openfsd.voice.end", "End", 8, nil, 0x01),
+    vo_ftwo = ProtoField.bool("openfsd.voice.two", "Two frames", 8, nil, 0x02),
+    vo_fpairs = ProtoField.uint8("openfsd.voice.pairs", "Radios heard on - 1", base.DEC, nil, 0x1c),
+    vo_fcoupled = ProtoField.bool("openfsd.voice.coupled", "Through cross-coupling", 8, nil, 0x20),
+    vo_gen = ProtoField.uint8("openfsd.voice.gen", "RADIO_SET generation"),
+    vo_mask = ProtoField.uint32("openfsd.voice.radios", "Radios (mask)", base.HEX),
+    vo_radio = ProtoField.uint8("openfsd.voice.radio", "Radio"),
+    vo_snr = ProtoField.uint8("openfsd.voice.quality", "Signal"),
+    vo_tx = ProtoField.uint16("openfsd.voice.tx", "Transmission"),
+    vo_seq = ProtoField.uint16("openfsd.voice.seq", "Sequence"),
+    vo_frame = ProtoField.bytes("openfsd.voice.frame", "Opus frame"),
 }
 
 -- One field per catalog field: openfsd.<message>.<field> (lists:
@@ -793,7 +856,7 @@ local function parse_frames(p)
             item(F.stream_data, q, q + len, nil)
             f.off, f.len, f.data = off, len, p:sub(q, q + len - 1)
             q = q + len
-        elseif t == 0x04 then
+        elseif t == 0x04 or t == 0x0c then -- VOICE has DATAGRAM's layout
             local dt = p:byte(q)
             if dt == nil then error("truncated DATAGRAM") end
             item(F.dgram_type, q, q + 1, dt)
@@ -1007,6 +1070,10 @@ local function msg_summary(name, v)
         return string.format("PRESSURE_DELTA %+d ft", tonumber(v.delta_ft) or 0)
     elseif name == "GROUND" and v.ground_ft then
         return tonumber(v.known) == 1 and string.format("GROUND %d ft", tonumber(v.ground_ft) or 0) or "GROUND none"
+    elseif name == "VOICE_TALK" and v.tx then
+        return string.format("VOICE_TALK tx %d %s", v.tx, v.on == 1 and "begins" or "ended")
+    elseif name == "VOICE_STATE" and v.state then
+        return "VOICE_STATE " .. (VOICE_STATES[v.state] or tostring(v.state))
     elseif name == "HANDLE_UNBIND" and v.handle then
         return string.format("HANDLE_UNBIND #%d", v.handle)
     elseif name == "SERVER_INFO" and v.software then
@@ -1218,6 +1285,75 @@ local function dissect_demand(p, pos, limit, tvb, tree)
 end
 
 -- ---------------------------------------------------------------------------
+-- voice (docs/protocol-v2-voice.md: little-endian). A client's body and a
+-- server's differ in what comes before seq, so the direction must be known.
+
+local function voice_snr(q) return 6.0 + (q - 26) * 34.0 / 229.0 end
+
+local function dissect_voice(p, pos, limit, tvb, tree, from_server)
+    local function need(k) if pos + k - 1 > limit then error("truncated VOICE") end end
+    need(1)
+    local flags = p:byte(pos)
+    local ft = tree:add(F.vo_flags, tvb:range(pos - 1, 1), flags)
+    for _, fl in ipairs({ F.vo_fend, F.vo_ftwo, F.vo_fpairs, F.vo_fcoupled }) do ft:add(fl, tvb:range(pos - 1, 1)) end
+    if flags & (from_server and 0xc0 or 0xfc) ~= 0 then error("reserved VOICE flags set") end
+    if flags & 3 == 3 then error("VOICE END with frames") end
+    pos = pos + 1
+    local text
+    if from_server then
+        local count = ((flags >> 2) & 7) + 1
+        local on, seen = {}, {}
+        need(2 * count + 2)
+        for _ = 1, count do
+            local r, q = p:byte(pos), p:byte(pos + 1)
+            if r > 31 or q < 26 or seen[r] then error("bad radio or signal in VOICE") end
+            seen[r] = true
+            tree:add(F.vo_radio, tvb:range(pos - 1, 1), r)
+            tree:add(F.vo_snr, tvb:range(pos, 1), q):append_text(string.format(" (%.1f dB)", voice_snr(q)))
+            on[#on + 1] = string.format("%d at %.0f dB", r, voice_snr(q))
+            pos = pos + 2
+        end
+        local tx = string.unpack("<I2", p, pos)
+        if tx == 0 then error("VOICE transmission 0") end
+        tree:add(F.vo_tx, tvb:range(pos - 1, 2), tx)
+        pos = pos + 2
+        text = string.format("tx %d on radio %s%s", tx, table.concat(on, ", "), flags & 0x20 ~= 0 and " (coupled)" or "")
+    else
+        need(1)
+        tree:add(F.vo_gen, tvb:range(pos - 1, 1), p:byte(pos))
+        local mask, nx = leb(p, pos + 1, limit, 5)
+        if mask == nil or mask == 0 or mask > 0xffffffff then error("bad radio mask in VOICE") end
+        tree:add(F.vo_mask, tvb:range(pos, nx - pos - 1), mask)
+        pos = nx
+        local on = {}
+        for r = 0, 31 do if mask & (1 << r) ~= 0 then on[#on + 1] = tostring(r) end end
+        text = "on radio " .. table.concat(on, ", ")
+    end
+    need(2)
+    local seq = string.unpack("<I2", p, pos)
+    tree:add(F.vo_seq, tvb:range(pos - 1, 2), seq)
+    pos = pos + 2
+    local function frame(n)
+        if n < 1 or n > 160 then error("bad frame length in VOICE") end
+        need(n)
+        tree:add(F.vo_frame, tvb:range(pos - 1, n))
+        pos = pos + n
+    end
+    if flags & 1 ~= 0 then
+        if pos <= limit then error("trailing bytes in VOICE") end
+        return string.format("%s seq %d END", text, seq)
+    end
+    if flags & 2 ~= 0 then
+        local n, nx = leb(p, pos, limit, 2)
+        if n == nil then error("bad frame length in VOICE") end
+        pos = nx
+        frame(n)
+    end
+    frame(limit - pos + 1)
+    return string.format("%s seq %s", text, flags & 2 ~= 0 and string.format("%d+%d", seq, (seq + 1) & 0xffff) or seq)
+end
+
+-- ---------------------------------------------------------------------------
 -- packets
 
 local function dissect_long(tvb, pinfo, tree)
@@ -1285,7 +1421,7 @@ local function dissect_long(tvb, pinfo, tree)
     return info
 end
 
-local function dissect_short(tvb, pinfo, tree)
+local function dissect_short(tvb, pinfo, tree, dir)
     local s = tvb:raw()
     local n = #s
     local pnl = (s:byte(1) & 3) + 1
@@ -1396,9 +1532,9 @@ local function dissect_short(tvb, pinfo, tree)
                 ft:add(F.stream_note, ptvb:range(f.s - 1, 0),
                     string.format("%d bytes of the next message pending", ent.pending[i]))
             end
-        elseif f.t == 0x04 then
+        elseif f.t == 0x04 or f.t == 0x0c then
             local dn = DGRAM_TYPES[f.dtype] or string.format("type 0x%02x", f.dtype)
-            label = string.format("DATAGRAM %s, %d bytes", dn, f.be - f.bs)
+            label = string.format("%s %s, %d bytes", name, dn, f.be - f.bs)
             local bt = ft:add(F.dgram_body, ptvb:range(f.bs - 1, f.be - f.bs))
             if f.dtype == 0x01 then
                 local ok2, labels = pcall(dissect_state, ent.plain, f.bs, f.be - 1, ptvb, bt, dcid)
@@ -1412,6 +1548,15 @@ local function dissect_short(tvb, pinfo, tree)
                 local ok2, err = pcall(dissect_demand, ent.plain, f.bs, f.be - 1, ptvb, bt)
                 if not ok2 then bt:add_proto_expert_info(E.malformed, tostring(err)) end
                 tok("DEMAND")
+            elseif f.dtype == 0x03 then
+                local ok2, text = pcall(dissect_voice, ent.plain, f.bs, f.be - 1, ptvb, bt, dir == "S→C")
+                if ok2 then
+                    bt:set_text("Voice " .. text)
+                    tok("VOICE " .. text)
+                else
+                    bt:add_proto_expert_info(E.malformed, tostring(text))
+                    tok("VOICE")
+                end
             else
                 tok(dn)
             end
@@ -1423,7 +1568,7 @@ local function dissect_short(tvb, pinfo, tree)
             label = string.format("PADDING ×%d", f.e - f.s)
         end
         ft:set_text(label)
-        if f.t ~= 0x00 and f.t ~= 0x02 and f.t ~= 0x03 and f.t ~= 0x04 and f.t ~= 0x07 then tok(name) end
+        if f.t ~= 0x00 and f.t ~= 0x02 and f.t ~= 0x03 and f.t ~= 0x04 and f.t ~= 0x07 and f.t ~= 0x0c then tok(name) end
         if f.t == 0x02 then tok("ACK") end
     end
     return string.format("pn %d: %s", ent.pn, table.concat(tokens, ", "))
@@ -1454,7 +1599,7 @@ function openfsd.dissector(tvb, pinfo, tree)
         dir = "peer"
     end
     t:add(F.conn, tvb:range(0, 0), dir)
-    local ok, info = pcall(form == 2 and dissect_long or dissect_short, tvb, pinfo, t)
+    local ok, info = pcall(form == 2 and dissect_long or dissect_short, tvb, pinfo, t, dir)
     if not ok then
         t:add_proto_expert_info(E.malformed, tostring(info))
         info = "malformed: " .. tostring(info)

@@ -30,11 +30,18 @@ bits); the unit tests' resolver reads it.
 truncation is rejected and that extension bytes survive. `tests/unit/test_v2_fsdmap.c` checks the
 FSD side. `make fuzz` uses the records as seeds for the `v2msg` and `v2fsd` targets.
 
+## Voice (`voice/`)
+
+`voice/bodies.tsv` holds bodies of the `VOICE` datagram in both directions, one recording as `LOOP_PUT` carries it, and
+bodies that must be refused (`docs/protocol-v2-voice.md`). `voice/gen.py` writes it, an encoder that shares no code
+with `src/v2/voice.c`; `--check` fails if it is stale. `tests/unit/test_v2_voice.c` holds the field values and checks
+the C code against the bytes both ways. They are also the seeds of the `v2voice` fuzz target.
+
 ## Transport (`transport.tsv`)
 
 One encoding per line, `name<TAB>hex<TAB>description`; `#` lines are comments.
-The bytes were produced by a small Python encoder written from `docs/protocol-v2-transport.md`,
-independently of the C codec. `tests/unit/test_v2.c` builds each item with `src/v2/packet.c` and
+`transport_gen.py` writes the file, a small encoder made from `docs/protocol-v2-transport.md`
+independently of the C codec; `--check` fails if it is stale. `tests/unit/test_v2.c` builds each item with `src/v2/packet.c` and
 requires identical bytes, then decodes and re-encodes it. The examples in the protocol document are
 copied from this file. Encrypted packets are not fixtures: their bytes depend on keys; the codec
 fixtures cover everything around the AEAD.

@@ -6,7 +6,7 @@ their specification. Plaintext FSD ([protocol.md](protocol.md)) is unchanged, an
 
 ## Overview
 
-v2 replaces FSD's text lines over TCP with binary messages over encrypted UDP. It is three
+v2 replaces FSD's text lines over TCP with binary messages over encrypted UDP. It is four
 documents:
 
 | Document | Covers |
@@ -14,16 +14,18 @@ documents:
 | **This page** | identity and addressing, channels, the application message catalog, the datagram type registry, errors, rate limits, versioning, the security model, and the mapping from every FSD packet to v2 |
 | [protocol-v2-transport.md](protocol-v2-transport.md) | packets, the handshake, connection IDs, acknowledgements, the reliable ordered message channel and the unreliable datagram frame, keepalives and time sync |
 | [protocol-v2-motion.md](protocol-v2-motion.md) | the motion contract: the bodies of the `STATE` and `DEMAND` datagrams, the shared dead-reckoning model and when a sender must send |
+| [protocol-v2-voice.md](protocol-v2-voice.md) | voice: radios, antennas and channels, the body of the `VOICE` datagram, what senders and receivers must do |
 
 The transport delivers two things to this layer: **messages** on the reliable channel (ordered,
 each one whole, opaque to the transport) and **datagrams** on the state channel (unreliable, each one
-a type byte and an opaque body). This page defines what is inside a message and assigns datagram
-types; the motion document defines the datagram bodies.
+a type byte and an opaque body). Voice has a frame of its own with the same layout. This page defines
+what is inside a message and assigns datagram types; the motion and voice documents define the
+datagram bodies.
 
 ```
- application   messages (this page)                 STATE / DEMAND bodies (motion)
+ application   messages (this page)                 STATE / DEMAND bodies (motion), VOICE bodies (voice)
  ─────────────────────────────────────────────────────────────────────────────────
- transport     reliable ordered channel             unreliable datagram frame
+ transport     reliable ordered channel             unreliable datagram and voice frames
                (TUNNEL rides here too)              (type byte + body)
  ─────────────────────────────────────────────────────────────────────────────────
                Noise IK handshake, AEAD packets, connection IDs, acks  (transport)
@@ -102,7 +104,7 @@ that session and knows its label. It has none for a supervisor or a distant cont
 aircraft of a flight plan from the other end of the network. So the server sends
 [`SESSION_NAME`](#0x14-session_name) by itself, on the reliable channel right before such a message:
 
-- **When.** Before a message whose `from`, `target`, `subject` or `owner` is a session the client has no
+- **When.** Before a message whose `from`, `target`, `subject`, `owner` or talker (`VOICE_TALK`) is a session the client has no
   current `HANDLE_BIND` for. Once per client connection and session, and again after that session's label changed.
 - **Bounded memory.** The server repeats a name once it has told the client 64 others since. A client therefore
   keeps at least the last 64 names.
@@ -135,6 +137,7 @@ client's lines, session ID → alias when writing to it), so the translation its
 |---|---|---|
 | **Reliable** | ordered, acknowledged, retransmitted ([transport](protocol-v2-transport.md)) | every message in the [catalog](#message-catalog): login, text, flight plans, handoffs, queries and replies, kills, errors, MOTD, handle binds |
 | **State** | unreliable datagrams, latest wins | `STATE` (positions, attitude, transponder, velocities) and `DEMAND` ([registry](#datagram-type-registry), bodies in [motion](protocol-v2-motion.md)) |
+| **Voice** | unreliable, sent at once or not at all, not acknowledged | `VOICE` ([registry](#datagram-type-registry), body in [voice](protocol-v2-voice.md)) |
 | **Legacy tunnel** | a message type ([`TUNNEL`](#0x7f-tunnel)) on the reliable channel | an FSD line the catalog does not model, carried verbatim with its type tag, so an adapter never blocks on an unmapped packet |
 
 ## Pressure altitude
@@ -599,6 +602,13 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x57 | [PEER_STATUS](#0x57-peer_status) | C→S | How a ticketed peer reaches this client: lets the server stop counting a directly connected peer as an observer of this client's own aircraft. |
 | 0x58 | [PEER_SAMPLE](#0x58-peer_sample) | C→S | A state a peer sent directly, reported for the server's spot check against that peer's own uplink. |
 | 0x59 | [USER_BLOCK](#0x59-user_block) | C→S | Block (or unblock) the account behind a session for peer to peer: no ticket is ever issued between the two accounts again. |
+| 0x60 | [RADIO_SET](#0x60-radio_set) | C→S | The radios of this client: what each is tuned to, and whether it receives and transmits (see [voice](protocol-v2-voice.md)). The whole set each time; it replaces the one before. Capability `VOICE`. |
+| 0x61 | [SITE_SET](#0x61-site_set) | C→S | Antenna sites of a controller or an observer, which its radios and loops name by id. The whole set each time; it replaces the one before. Capability `VOICE`. |
+| 0x62 | [VOICE_STATE](#0x62-voice_state) | S→C | What this session may do with voice, now. Sent after the login and at every change. Capability `VOICE`. |
+| 0x63 | [VOICE_TALK](#0x63-voice_talk) | S→C | Who talks: a transmission this client hears has begun or ended. The talker may be far outside the client's view: the message needs no handle and no position. The audio does not wait for it. Capability `VOICE`. |
+| 0x64 | [VOICE_MUTE](#0x64-voice_mute) | C→S | A supervisor stops an account from transmitting, or lets it transmit again. Capability `VOICE`. |
+| 0x65 | [LOOP_PUT](#0x65-loop_put) | C→S | A part of a recording that the server repeats on a frequency (an ATIS). Capability `VOICE`. |
+| 0x66 | [LOOP_DROP](#0x66-loop_drop) | C→S | Stop and forget a recording. Capability `VOICE`. |
 | 0x70 | [SWEATBOX_COMMAND](#0x70-sweatbox_command) | C→S | A command for the server's sweatbox (see [Sweatbox](#sweatbox)). Capability `SWEATBOX`. |
 | 0x71 | [SWEATBOX_REPLY](#0x71-sweatbox_reply) | S→C | A line of the answer to a command or transfer, or something an operator should know. Only to clients that set the capability `SWEATBOX`. |
 | 0x72 | [SWEATBOX_FILE](#0x72-sweatbox_file) | both | A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`. |
@@ -1565,6 +1575,138 @@ Example (`messages/59-user-block.txt`, fixture `user-block`): Block the account 
 hex 59 00 02 58 63 df 36 32 95 01
 ```
 
+### 0x60 RADIO_SET
+
+The radios of this client: what each is tuned to, and whether it receives and transmits (see [voice](protocol-v2-voice.md)). The whole set each time; it replaces the one before. Capability `VOICE`. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `gen` | u8 | Generation of the set, 0..255: the client's `VOICE` datagrams carry that of the set they were sent under. |
+| 2 | `radios` | list, 0..32 | Radios, no two with the same index: |
+| | `radios.index` | u8 | The client's number for the radio, 0..31. |
+| | `radios.freq_khz` | vu | Tuned frequency in kHz, 1..999999. |
+| | `radios.flags` | flags8 | Bit 0 receives, bit 1 may transmit. Neither: the radio is off. |
+| | `radios.group` | u8 | 0 none, else 1..32: radios of the same group are cross-coupled. |
+| | `radios.sites` | bytes, 0..64 | Where the radio's antennas are: `SITE_SET` ids, one byte each, no two the same. Empty: at the client's position. |
+
+Example (`messages/60-radio-set.txt`, fixture `radios-pilot`): A pilot: COM1 on 121.800 receives and transmits, COM2 on 118.600 receives.
+
+```text
+hex 60 01 02 00 c8 b7 07 03 00 00 01 c8 9e 07 01 00 00
+```
+
+The server ignores a site id that the last `SITE_SET` does not have; a radio with sites, all of them
+unknown, neither hears nor is heard. So a client sends a new site in `SITE_SET` first.
+
+### 0x61 SITE_SET
+
+Antenna sites of a controller or an observer, which its radios and loops name by id. The whole set each time; it replaces the one before. Capability `VOICE`. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `sites` | list, 0..64 | Sites, no two with the same id: |
+| | `sites.id` | u8 | The client's number for the site, 0..255. |
+| | `sites.lat_e7` | i32 | Latitude, degrees × 10^7 (±900000000). |
+| | `sites.lon_e7` | i32 | Longitude, degrees × 10^7 (±1800000000). |
+| | `sites.height_ft` | i32 | Height of the antenna in feet, ±60000; not negative above ground. |
+| | `sites.ref` | u8 | What the height is measured from: 0 mean sea level, 1 the ground (the server adds the terrain). |
+
+Example (`messages/61-site-set.txt`, fixture `sites`): A tower 100 ft above the ground at Dublin, and an antenna on a hill, 2500 ft above mean sea level.
+
+```text
+hex 61 02 01 1f d8 86 e0 fc 44 76 d0 00 00 00 64 01 02 1f a7 2e 10 fc 3e b2
+hex 40 00 00 09 c4 00
+```
+
+### 0x62 VOICE_STATE
+
+What this session may do with voice, now. Sent after the login and at every change. Capability `VOICE`. Direction: S→C.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `state` | u8 | 0 no voice on this server, 1 receive only: the server knows no place for the client's radios yet, 2 ready, 3 muted by a supervisor, 4 the transmission was cut: it took too long. |
+| 2 | `max_radios` | u8 | Most radios the server takes in `RADIO_SET`, 0..32. |
+| 3 | `max_sites` | u8 | Most sites the server takes in `SITE_SET`, 0..64. |
+| 4 | `seconds` | vu | State 3: how long the mute lasts from now. Else the longest transmission. 0: not said. |
+
+Example (`messages/62-voice-state.txt`, fixture `voice-ready`): Ready: 32 radios, 64 sites, 180 s at a time.
+
+```text
+hex 62 02 20 40 b4 01
+```
+
+### 0x63 VOICE_TALK
+
+Who talks: a transmission this client hears has begun or ended. The talker may be far outside the client's view: the message needs no handle and no position. The audio does not wait for it. Capability `VOICE`. Direction: S→C.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `tx` | u16 | The server's number for the transmission, 1..65535, as in its `VOICE` datagrams. |
+| 2 | `session` | u64 | Who talks. If the client has no handle for it, `SESSION_NAME` comes first and gives its callsign (see [Session names](#session-names)). |
+| 3 | `freq_khz` | vu | The frequency the client hears it on, in kHz, 1..999999. |
+| 4 | `on` | u8 | 1 begins, 0 ended (or out of reach). |
+
+Example (`messages/63-voice-talk.txt`, fixture `talk-begins`): EIDW_TWR begins to talk on 118.600: transmission 300.
+
+```text
+hex 63 01 2c 00 01 73 1d 5c 04 96 1e c8 9e 07 01
+```
+
+### 0x64 VOICE_MUTE
+
+A supervisor stops an account from transmitting, or lets it transmit again. Capability `VOICE`. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `session` | u64 | A session of that account. |
+| 2 | `minutes` | vu | How long, 0..65535. 0 lifts the mute. |
+| 3 | `reason` | str TEXT, 0..256 bytes | Reason, shown to the user. |
+
+Example (`messages/64-voice-mute.txt`, fixture `voice-mute`): N172SP may not transmit for 15 minutes.
+
+```text
+hex 64 00 02 58 63 df 36 32 95 0f 16 4d 75 73 69 63 20 6f 6e 20 74 68 65 20
+hex 66 72 65 71 75 65 6e 63 79
+```
+
+### 0x65 LOOP_PUT
+
+A part of a recording that the server repeats on a frequency (an ATIS). Capability `VOICE`. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `loop` | u8 | Which of the session's recordings, 0..3. |
+| 2 | `freq_khz` | vu | Frequency in kHz, 1..999999. |
+| 3 | `sites` | bytes, 0..64 | Antenna sites, as in `RADIO_SET`. |
+| 4 | `total` | vu | Bytes of the whole recording, 1..262144. |
+| 5 | `offset` | vu | Where in the recording these bytes go. |
+| 6 | `data` | bytes, 1..4096 | The bytes; `offset` plus their number is at most `total`. |
+
+Example (`messages/65-loop-put.txt`, fixture `loop-whole`): A recording of two packets in one part, on 124.525 at site 1.
+
+```text
+hex 65 00 ed cc 07 01 01 0b 00 0b 04 78 11 22 33 05 78 44 55 66 77
+```
+
+A recording is a row of Opus packets of 20 ms, each behind its length (`vu`, 1..160): see
+[recordings](protocol-v2-voice.md#recordings). A client sends its parts in order, beginning with `offset` 0, and with
+the same `freq_khz`, `sites` and `total` in each. The server begins to play it when it has all of it; until then it
+goes on with the one before.
+
+### 0x66 LOOP_DROP
+
+Stop and forget a recording. Capability `VOICE`. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `loop` | u8 | Which of the session's recordings, 0..3. |
+
+Example (`messages/66-loop-drop.txt`, fixture `loop-drop`): Recording 0 stops.
+
+```text
+hex 66 00
+```
+
 ### 0x70 SWEATBOX_COMMAND
 
 A command for the server's sweatbox (see [Sweatbox](#sweatbox)). Capability `SWEATBOX`. Direction: C→S.
@@ -1719,14 +1861,15 @@ renders it the same way; native clients send 0 and receivers otherwise ignore it
 ## Datagram type registry
 
 State datagrams carry a type byte and a body (framing in [transport](protocol-v2-transport.md)).
-This page assigns the types; [motion](protocol-v2-motion.md) defines the bodies.
+This page assigns the types; [motion](protocol-v2-motion.md) and [voice](protocol-v2-voice.md) define the bodies.
 
 | Type | Name | Direction | Purpose |
 |---|---|---|---|
 | `0x00` | – | – | reserved, never sent |
 | `0x01` | `STATE` | sender → edge → receivers; peer → peer | motion state of the sender's own aircraft or ATC position (sent by its owner), or of the sessions bound to handles (sent by the server) |
 | `0x02` | `DEMAND` | edge → sender | the precision and rate ceiling the sender currently owes (its nearest observer's tier) |
-| `0x03`–`0x3F` | – | – | reserved for this registry |
+| `0x03` | `VOICE` | sender → edge → listeners | one or two frames of speech, on radios of the sender, or as heard on radios of the receiver. Only in the transport's `VOICE` frame, and only to a side that set capability `VOICE` |
+| `0x04`–`0x3F` | – | – | reserved for this registry |
 | `0x40`–`0x7F` | – | – | reserved for experiments; never sent to a peer that did not advertise them |
 | `0x80`–`0xFF` | – | – | reserved |
 
@@ -1814,7 +1957,7 @@ answers a refused message with more bytes than it received (no amplification).
 - **Unknown message types** are dropped without closing the session; a server MAY answer `ERROR`
   33 with `ref_type` set. Types are never reused.
 - **Type ranges**: `0x01`–`0x5F` session, identity, text, queries, ATC, flight plans, weather and
-  P2P, `0x70`–`0x73` the sweatbox (see the catalog); the rest of `0x60`–`0x7E` reserved for this catalog; `0x7F` the tunnel; `0x80` and
+  P2P (see the catalog); `0x60`–`0x6F` voice; `0x70`–`0x73` the sweatbox; the rest up to `0x7E` reserved for this catalog; `0x7F` the tunnel; `0x80` and
   above (two-byte varints) reserved for extensions, which a peer sends only after the other side
   advertised the matching capability.
 - **Capability bits** (`SERVER_INFO.caps`, `CLIENT_INFO.caps`, `vu64`) say what each side
@@ -1835,6 +1978,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 9 | `PRESSURE_DELTA` | `PRESSURE_DELTA`: set by a client that wants it for the others, and by a server that takes and sends it |
 | 10 | `AIRCRAFT_CONFIG` | the [aircraft configuration](#aircraft-configuration) is in `STATE` only: set by a client that leaves FSD's `ACC` and `CAPS` queries to the server, and by a server that answers them |
 | 11 | `GROUND` | `GROUND`: set by a client that wants it for the others, and by a server that takes and sends it |
+| 12 | `VOICE` | [voice](protocol-v2-voice.md): the messages `0x60`–`0x66`, the transport's `VOICE` frame and datagram type `0x03`. A client that sets it sets `SESSION_NAMES` too |
 | 16 | `SWEATBOX` | `SWEATBOX_*`: set by a server that has a [sweatbox](#sweatbox), also while it is switched off, and by an operator's client. Only clients that set it are sent `SWEATBOX_REPLY`, `SWEATBOX_FILE` and `SWEATBOX_STATE` |
 
 FSD's own `CAPS` exchange is an ordinary `QUERY`/`REPLY` between clients, except that the server answers plaintext
@@ -1977,7 +2121,8 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 
 Messages with no FSD form (an adapter consumes them itself or drops them): `LOGIN_RESULT` success,
 `RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`,
-`PRESSURE_DELTA` (the last field of `@`), `GROUND` (in the height above ground of `^`, `#SL` and `#ST`), `ATC_CONFIG` (part of the `%` the adapter synthesizes), the three `SECTOR_*` messages and the P2P messages.
+`PRESSURE_DELTA` (the last field of `@`), `GROUND` (in the height above ground of `^`, `#SL` and `#ST`), `ATC_CONFIG` (part of the `%` the adapter synthesizes), the three `SECTOR_*` messages, the P2P messages and
+the voice messages (`0x60`–`0x66`).
 `SERVER_NOTICE` renders as `#TMserver:<self>:<text>` (the MOTD form), `METAR` as `$AR`,
 `HANDOFF` refuse as `HC` (FSD has no refuse).
 

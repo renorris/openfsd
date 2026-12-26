@@ -11,6 +11,7 @@ nav:
   - 'protocol.md'
   - 'protocol-v2.md'
   - 'protocol-v2-motion.md'
+  - 'protocol-v2-voice.md'
   - 'enumerations.md'
   - 'authentication-token.md'
   - 'vatsim-auth.md'

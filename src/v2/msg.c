@@ -434,6 +434,61 @@ static const field f_user_block[] = {
     D_U64(v2_user_block, subject),
     D_U8(v2_user_block, block, 0, 1),
 };
+/* RADIO_SET */
+static const field f_radio[] = {
+    D_U8(v2_radio, index, 0, V2_MAX_RADIOS - 1),
+    D_VU(v2_radio, freq_khz, 1, V2_MAX_FREQ_KHZ),
+    D_FLAGS(v2_radio, flags, V2_RADIO_RX | V2_RADIO_TX),
+    D_U8(v2_radio, group, 0, V2_MAX_RADIOS),
+    D_BYTES(v2_radio, sites, 0, V2_MAX_SITES),
+};
+static const list_desc l_radio = {OFF(v2_radio_set, count), sizeof(v2_radio), f_radio, NF(f_radio)};
+static const field f_radio_set[] = {
+    D_U8(v2_radio_set, gen, 0, 255),
+    D_LIST(v2_radio_set, r, 0, V2_MAX_RADIOS, l_radio),
+};
+/* SITE_SET */
+static const field f_site[] = {
+    D_U8(v2_site, id, 0, 255),
+    D_I32(v2_site, lat_e7, LAT_MAX),
+    D_I32(v2_site, lon_e7, LON_MAX),
+    D_I32(v2_site, height_ft, V2_SITE_HEIGHT_MAX_FT),
+    D_U8(v2_site, ref, V2_SITE_MSL, V2_SITE_AGL),
+};
+static const list_desc l_site = {OFF(v2_site_set, count), sizeof(v2_site), f_site, NF(f_site)};
+static const field f_site_set[] = {
+    D_LIST(v2_site_set, s, 0, V2_MAX_SITES, l_site),
+};
+/* VOICE_STATE, VOICE_TALK, VOICE_MUTE */
+static const field f_voice_state[] = {
+    D_U8(v2_voice_state, state, V2_VOICE_OFF, V2_VOICE_CUT),
+    D_U8(v2_voice_state, max_radios, 0, V2_MAX_RADIOS),
+    D_U8(v2_voice_state, max_sites, 0, V2_MAX_SITES),
+    D_VU(v2_voice_state, seconds, 0, 0xFFFFFFFFu),
+};
+static const field f_voice_talk[] = {
+    D_U16(v2_voice_talk, tx, 1, 0xFFFF),
+    D_U64(v2_voice_talk, session),
+    D_VU(v2_voice_talk, freq_khz, 1, V2_MAX_FREQ_KHZ),
+    D_U8(v2_voice_talk, on, 0, 1),
+};
+static const field f_voice_mute[] = {
+    D_U64(v2_voice_mute, session),
+    D_VU(v2_voice_mute, minutes, 0, 0xFFFF),
+    D_STR(v2_voice_mute, reason, C_TEXT, 0, 256),
+};
+/* LOOP_PUT, LOOP_DROP */
+static const field f_loop_put[] = {
+    D_U8(v2_loop_put, loop, 0, V2_MAX_LOOPS - 1),
+    D_VU(v2_loop_put, freq_khz, 1, V2_MAX_FREQ_KHZ),
+    D_BYTES(v2_loop_put, sites, 0, V2_MAX_SITES),
+    D_VU(v2_loop_put, total, 1, V2_LOOP_MAX),
+    D_VU(v2_loop_put, offset, 0, V2_LOOP_MAX - 1),
+    D_BYTES(v2_loop_put, data, 1, V2_LOOP_CHUNK_MAX),
+};
+static const field f_loop_drop[] = {
+    D_U8(v2_loop_drop, loop, 0, V2_MAX_LOOPS - 1),
+};
 /* SWEATBOX_* */
 static const field f_sbx_command[] = {
     D_VU(v2_sweatbox_command, id, 1, 0xFFFFFFFFu),
@@ -509,6 +564,62 @@ static int check_p2p_prefs(const void *u)
     return m->mode != V2_P2P_GROUP || m->group.n > 0;
 }
 
+/* No byte twice. What is wrong with the slice itself its field reports. */
+static int distinct_bytes(slice s)
+{
+    uint32_t seen[8] = {0};
+    size_t i;
+    if (s.p == NULL)
+        return 1;
+    for (i = 0; i < s.n && i < 256u; i++) {
+        unsigned c = (unsigned char)s.p[i];
+        uint32_t bit = (uint32_t)1 << (c & 31u);
+        if (seen[c >> 5] & bit)
+            return 0;
+        seen[c >> 5] |= bit;
+    }
+    return 1;
+}
+
+static int check_radio_set(const void *u)
+{
+    const v2_radio_set *m = u;
+    uint32_t seen = 0;
+    size_t i;
+    if (m->count > V2_MAX_RADIOS)
+        return 1; /* as in check_rendezvous */
+    for (i = 0; i < m->count; i++) {
+        const v2_radio *r = &m->r[i];
+        if (r->index >= V2_MAX_RADIOS || (seen >> r->index & 1u) || !distinct_bytes(r->sites))
+            return 0;
+        seen |= (uint32_t)1 << r->index;
+    }
+    return 1;
+}
+
+static int check_site_set(const void *u)
+{
+    const v2_site_set *m = u;
+    char id[V2_MAX_SITES];
+    size_t i;
+    if (m->count > V2_MAX_SITES)
+        return 1;
+    for (i = 0; i < m->count; i++) {
+        if (m->s[i].ref == V2_SITE_AGL && m->s[i].height_ft < 0)
+            return 0;
+        id[i] = (char)m->s[i].id;
+    }
+    return distinct_bytes(slice_make(id, m->count));
+}
+
+static int check_loop_put(const void *u)
+{
+    const v2_loop_put *m = u;
+    if (m->data.n > V2_LOOP_CHUNK_MAX)
+        return 1;
+    return (uint64_t)m->offset + m->data.n <= m->total && distinct_bytes(m->sites);
+}
+
 static int check_sbx_file(const void *u)
 {
     const v2_sweatbox_file *m = u;
@@ -579,6 +690,13 @@ static const msg_desc CATALOG[] = {
     MSG(PEER_STATUS, C2S, f_peer_status, NULL),
     MSG(PEER_SAMPLE, C2S, f_peer_sample, NULL),
     MSG(USER_BLOCK, C2S, f_user_block, NULL),
+    MSG(RADIO_SET, C2S, f_radio_set, check_radio_set),
+    MSG(SITE_SET, C2S, f_site_set, check_site_set),
+    MSG(VOICE_STATE, S2C, f_voice_state, NULL),
+    MSG(VOICE_TALK, S2C, f_voice_talk, NULL),
+    MSG(VOICE_MUTE, C2S, f_voice_mute, NULL),
+    MSG(LOOP_PUT, C2S, f_loop_put, check_loop_put),
+    MSG(LOOP_DROP, C2S, f_loop_drop, NULL),
     MSG(SWEATBOX_COMMAND, C2S, f_sbx_command, NULL),
     MSG(SWEATBOX_REPLY, S2C, f_sbx_reply, NULL),
     MSG(SWEATBOX_FILE, BOTH, f_sbx_file, check_sbx_file),

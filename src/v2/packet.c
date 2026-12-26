@@ -338,7 +338,8 @@ uint64_t v2_pn_decode(uint64_t largest_received, uint64_t truncated, unsigned pn
 
 int v2_frame_ack_eliciting(v2_frame_type t)
 {
-    return t != V2_FRAME_PADDING && t != V2_FRAME_ACK && t != V2_FRAME_TIME_RESPONSE && t != V2_FRAME_CLOSE;
+    return t != V2_FRAME_PADDING && t != V2_FRAME_ACK && t != V2_FRAME_TIME_RESPONSE && t != V2_FRAME_CLOSE &&
+           t != V2_FRAME_VOICE;
 }
 
 static int get_len_bytes(v2_reader *r, size_t max, const uint8_t **out, size_t *len)
@@ -411,6 +412,7 @@ int v2_frame_next(v2_reader *r, v2_frame *f)
             return -1;
         return 1;
     case V2_FRAME_DATAGRAM:
+    case V2_FRAME_VOICE:
         if (get_u8(r, &f->dgram_type) != 0 || get_len_bytes(r, V2_MAX_PACKET, &f->data, &f->len) != 0)
             return -1;
         return 1;
@@ -490,11 +492,24 @@ void v2_put_stream(v2_writer *w, uint64_t offset, const void *data, size_t len)
 
 size_t v2_datagram_overhead(size_t len) { return 2u + v2_varint_len((uint64_t)len); }
 
-void v2_put_datagram(v2_writer *w, uint8_t type, const void *body, size_t len)
+static void put_typed(v2_writer *w, v2_frame_type frame, uint8_t type, size_t len)
 {
-    v2_put_u8(w, V2_FRAME_DATAGRAM);
+    v2_put_u8(w, (unsigned)frame);
     v2_put_u8(w, type);
     v2_put_varint(w, (uint64_t)len);
+}
+
+void v2_put_datagram(v2_writer *w, uint8_t type, const void *body, size_t len)
+{
+    put_typed(w, V2_FRAME_DATAGRAM, type, len);
+    v2_put_bytes(w, body, len);
+}
+
+void v2_put_voice_start(v2_writer *w, uint8_t type, size_t len) { put_typed(w, V2_FRAME_VOICE, type, len); }
+
+void v2_put_voice(v2_writer *w, uint8_t type, const void *body, size_t len)
+{
+    v2_put_voice_start(w, type, len);
     v2_put_bytes(w, body, len);
 }
 

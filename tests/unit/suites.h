@@ -69,6 +69,8 @@
     X(gui_aptedit)  \
     X(gui_airedit)  \
     X(gui_icon)     \
+    X(opus)         \
+    X(v2_voice)     \
     X(aead_many)    \
     X(adapter)          \
     X(adapter_start)    \

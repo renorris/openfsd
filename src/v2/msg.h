@@ -49,6 +49,11 @@
 #define V2_MAX_NET_ADDRS 4u    /* RENDEZVOUS candidates */
 #define V2_MAX_HANDLE 0x1FFFFFu /* handles fit a 3-byte varint */
 #define V2_MAX_FREQ_KHZ 999999u
+#define V2_MAX_RADIOS 32u      /* RADIO_SET entries; an index is below it */
+#define V2_MAX_SITES 64u       /* SITE_SET entries, and sites of one radio or loop */
+#define V2_MAX_LOOPS 4u        /* recordings of one session; a loop number is below it */
+#define V2_LOOP_MAX 262144u    /* bytes of one recording */
+#define V2_LOOP_CHUNK_MAX 4096u /* bytes of it in one LOOP_PUT */
 
 #define V2_KEY_LEN 32u /* Ed25519 / X25519 public key */
 #define V2_SIG_LEN 64u /* Ed25519 signature */
@@ -59,10 +64,11 @@
 /* The edge number is the top 16 bits of a session id (a routing hint). */
 #define V2_SESSION_EDGE(id) ((uint16_t)((uint64_t)(id) >> 48))
 
-/* ---- datagram type registry (bodies are defined in protocol-v2-motion.md) - */
+/* ---- datagram type registry (bodies: protocol-v2-motion.md, protocol-v2-voice.md) */
 
 #define V2_DGRAM_STATE 0x01u  /* motion state, sender -> edge -> receivers, peer -> peer */
 #define V2_DGRAM_DEMAND 0x02u /* precision demand, edge -> sender */
+#define V2_DGRAM_VOICE 0x03u  /* audio of a transmission, sender -> edge -> listeners (v2/voice.h) */
 
 /* ---- message types ----------------------------------------------------------- */
 
@@ -122,6 +128,14 @@ typedef enum {
     V2_MSG_PEER_STATUS = 0x57,
     V2_MSG_PEER_SAMPLE = 0x58,
     V2_MSG_USER_BLOCK = 0x59,
+    /* voice 0x60-0x6F */
+    V2_MSG_RADIO_SET = 0x60,
+    V2_MSG_SITE_SET = 0x61,
+    V2_MSG_VOICE_STATE = 0x62,
+    V2_MSG_VOICE_TALK = 0x63,
+    V2_MSG_VOICE_MUTE = 0x64,
+    V2_MSG_LOOP_PUT = 0x65,
+    V2_MSG_LOOP_DROP = 0x66,
     /* sweatbox 0x70-0x73 (records and values: v2/sweatbox.h) */
     V2_MSG_SWEATBOX_COMMAND = 0x70,
     V2_MSG_SWEATBOX_REPLY = 0x71,
@@ -171,6 +185,16 @@ enum {
 /* PEER_STATUS paths */
 enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_CLOSED = 3 };
 #define V2_P2P_GROUP_MAX 32u /* P2P_PREFS group code */
+/* SITE_SET: what a height is measured from */
+enum { V2_SITE_MSL = 0, V2_SITE_AGL = 1 };
+/* VOICE_STATE states */
+enum {
+    V2_VOICE_OFF = 0,          /* this server has no voice */
+    V2_VOICE_RECEIVE_ONLY = 1, /* the server knows no place for the session's radios yet */
+    V2_VOICE_READY = 2,
+    V2_VOICE_MUTED = 3,        /* by a supervisor, for `seconds` more */
+    V2_VOICE_CUT = 4           /* the transmission took too long: silent until released */
+};
 
 /* HANDLE_BIND flags */
 #define V2_BIND_VERIFIED_ATC 0x01u /* the session owns the sector its label names */
@@ -187,6 +211,9 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 /* TUNNEL flags */
 #define V2_TUNNEL_HEADER 0x01u   /* from/to were taken out of the line */
 #define V2_TUNNEL_HAS_BODY 0x02u /* the line had fields after `to` */
+/* RADIO_SET radio flags; neither: listed, but off */
+#define V2_RADIO_RX 0x01u
+#define V2_RADIO_TX 0x02u
 
 /* Capability bits (SERVER_INFO.caps, CLIENT_INFO.caps). */
 #define V2_CAP_TUNNEL (1u << 0)       /* accepts TUNNEL */
@@ -201,6 +228,7 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_CAP_PRESSURE_DELTA (1u << 9) /* PRESSURE_DELTA */
 #define V2_CAP_AIRCRAFT_CONFIG (1u << 10) /* lights, gear... of plaintext pilots are in STATE, both ways */
 #define V2_CAP_GROUND (1u << 11) /* GROUND */
+#define V2_CAP_VOICE (1u << 12) /* messages 0x60-0x66 and the transport's VOICE frame (tp_conn_set_caps) */
 #define V2_CAP_SWEATBOX (1u << 16) /* SWEATBOX_*: a server that has a sweatbox (also switched off); an operator's client */
 /* A server repeats a SESSION_NAME only once it has told a client this many
  * others since; a client remembers at least as many. */
@@ -644,6 +672,67 @@ typedef struct {
     uint8_t block;
 } v2_user_block;
 
+/* Voice (docs/protocol-v2-voice.md). */
+typedef struct {
+    uint8_t index;     /* 0..V2_MAX_RADIOS-1 */
+    uint32_t freq_khz;
+    uint8_t flags;     /* V2_RADIO_* */
+    uint8_t group;     /* 0 none, else 1..V2_MAX_RADIOS: radios of the same group are cross-coupled */
+    slice sites;       /* SITE_SET ids, a byte each, no two the same; empty: at the sender's position */
+} v2_radio;
+
+typedef struct {
+    uint8_t gen; /* the VOICE datagrams that use this set carry it */
+    uint8_t count;
+    v2_radio r[V2_MAX_RADIOS]; /* no two with the same index */
+} v2_radio_set;
+
+typedef struct {
+    uint8_t id;
+    uint8_t ref;       /* V2_SITE_*; last on the wire, here to keep the set small */
+    int32_t lat_e7, lon_e7;
+    int32_t height_ft; /* of the antenna, +-V2_SITE_HEIGHT_MAX_FT; not negative above ground */
+} v2_site;
+#define V2_SITE_HEIGHT_MAX_FT 60000
+
+typedef struct {
+    uint8_t count;
+    v2_site s[V2_MAX_SITES]; /* no two with the same id */
+} v2_site_set;
+
+typedef struct {
+    uint8_t state; /* V2_VOICE_* */
+    uint8_t max_radios, max_sites;
+    uint32_t seconds; /* MUTED: left of the mute; else the longest transmission; 0: not said */
+} v2_voice_state;
+
+typedef struct {
+    uint16_t tx;       /* the server's number for the transmission, as in its VOICE datagrams */
+    uint64_t session;  /* who talks: often nobody the receiver sees or has a handle for */
+    uint32_t freq_khz; /* where the receiver hears it */
+    uint8_t on;        /* 1 begins, 0 ended */
+} v2_voice_talk;
+
+typedef struct {
+    uint64_t session;
+    uint32_t minutes; /* 0 lifts the mute */
+    slice reason;
+} v2_voice_mute;
+
+/* A part of a recording that the server repeats on a frequency: Opus packets,
+ * each with its length in front (v2_voice_rec_next). */
+typedef struct {
+    uint8_t loop; /* 0..V2_MAX_LOOPS-1 */
+    uint32_t freq_khz;
+    slice sites; /* as v2_radio.sites */
+    uint32_t total, offset; /* offset + data.n <= total */
+    slice data;
+} v2_loop_put;
+
+typedef struct {
+    uint8_t loop;
+} v2_loop_drop;
+
 /* The sweatbox: training aircraft the server flies (docs/sweatbox.md). */
 typedef struct {
     uint32_t id;       /* 1..: the answer carries it */
@@ -729,6 +818,13 @@ typedef struct {
         v2_peer_status peer_status;
         v2_peer_sample peer_sample;
         v2_user_block user_block;
+        v2_radio_set radio_set;
+        v2_site_set site_set;
+        v2_voice_state voice_state;
+        v2_voice_talk voice_talk;
+        v2_voice_mute voice_mute;
+        v2_loop_put loop_put;
+        v2_loop_drop loop_drop;
         v2_sweatbox_command sbx_command;
         v2_sweatbox_reply sbx_reply;
         v2_sweatbox_file sbx_file;

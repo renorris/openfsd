@@ -253,6 +253,7 @@ static void frame_fixture(const char *name, void (*build)(v2_writer *))
         case V2_FRAME_ACK: v2_put_ack(&w2, f.ranges, f.nranges, f.ack_delay_us); break;
         case V2_FRAME_STREAM: v2_put_stream(&w2, f.offset, f.data, f.len); break;
         case V2_FRAME_DATAGRAM: v2_put_datagram(&w2, f.dgram_type, f.data, f.len); break;
+        case V2_FRAME_VOICE: v2_put_voice(&w2, f.dgram_type, f.data, f.len); break;
         case V2_FRAME_TIME_REQUEST: v2_put_time_request(&w2, f.t1); break;
         case V2_FRAME_TIME_RESPONSE: v2_put_time_response(&w2, f.t1, f.t2, f.t3); break;
         case V2_FRAME_CLOSE: v2_put_close(&w2, f.code, f.data, f.len); break;
@@ -298,6 +299,15 @@ static void b_token(v2_writer *w) { v2_put_resume_token(w, "tok", 3); }
 static void b_chal(v2_writer *w) { v2_put_path(w, V2_FRAME_PATH_CHALLENGE, (const uint8_t *)"\1\2\3\4\5\6\7\x08"); }
 static void b_resp(v2_writer *w) { v2_put_path(w, V2_FRAME_PATH_RESPONSE, (const uint8_t *)"\1\2\3\4\5\6\7\x08"); }
 static void b_ackfreq(v2_writer *w) { v2_put_ack_frequency(w, 300, 16); }
+static void b_voice(v2_writer *w) { v2_put_voice(w, 3, "opus", 4); }
+static void b_voice_long(v2_writer *w)
+{
+    uint8_t body[80];
+    size_t i;
+    for (i = 0; i < sizeof body; i++)
+        body[i] = (uint8_t)i;
+    v2_put_voice(w, 3, body, sizeof body);
+}
 
 static void test_frames(void)
 {
@@ -316,6 +326,30 @@ static void test_frames(void)
     frame_fixture("frame-path-challenge", b_chal);
     frame_fixture("frame-path-response", b_resp);
     frame_fixture("frame-ack-frequency", b_ackfreq);
+    frame_fixture("frame-voice", b_voice);
+    frame_fixture("frame-voice-long", b_voice_long);
+    {
+        /* DATAGRAM's layout behind another type byte; the start alone, for a body put behind it in parts */
+        v2_reader r;
+        v2_frame f;
+        v2_writer w;
+        uint8_t b[16];
+        const fixture *a = fx("frame-voice");
+        if (a != NULL) {
+            v2_reader_init(&r, a->b, a->n);
+            T_EQ_INT(v2_frame_next(&r, &f), 1);
+            T_ASSERT(f.type == V2_FRAME_VOICE && f.dgram_type == 3 && f.len == 4 && memcmp(f.data, "opus", 4) == 0);
+            T_EQ_INT(a->n, v2_datagram_overhead(4) + 4);
+            v2_writer_init(&w, b, sizeof b);
+            v2_put_datagram(&w, 3, "opus", 4);
+            T_ASSERT(w.len == a->n && b[0] == V2_FRAME_DATAGRAM && memcmp(b + 1, a->b + 1, a->n - 1) == 0);
+            v2_writer_init(&w, b, sizeof b);
+            v2_put_voice_start(&w, 3, 4);
+            v2_put_bytes(&w, "op", 2);
+            v2_put_bytes(&w, "us", 2);
+            T_ASSERT(!w.err && w.len == a->n && memcmp(b, a->b, a->n) == 0);
+        }
+    }
     {
         v2_reader r;
         v2_frame f;
@@ -350,7 +384,7 @@ static void test_malformed(void)
     v2_writer w;
     T_CASE("v2 malformed frames");
     /* unknown type */
-    b[0] = 0x0c;
+    b[0] = 0x0d;
     v2_reader_init(&r, b, 1);
     T_EQ_INT(v2_frame_next(&r, &f), -1);
     /* ACK whose first range goes below zero */
@@ -389,6 +423,9 @@ static void test_malformed(void)
     v2_put_varint(&w, 40);
     v2_reader_init(&r, b, w.len + 5);
     T_EQ_INT(v2_frame_next(&r, &f), -1);
+    b[0] = V2_FRAME_VOICE;
+    v2_reader_init(&r, b, w.len + 5);
+    T_EQ_INT(v2_frame_next(&r, &f), -1);
     /* ACK_FREQUENCY threshold 0 or above the limit */
     {
         static const uint8_t z[] = {0x0b, 0x01, 0x00}, big[] = {0x0b, 0x01, 0x40, 0x41};
@@ -424,6 +461,7 @@ static void test_malformed(void)
     T_EQ_INT(v2_frame_ack_eliciting(V2_FRAME_ACK), 0);
     T_EQ_INT(v2_frame_ack_eliciting(V2_FRAME_TIME_RESPONSE), 0);
     T_EQ_INT(v2_frame_ack_eliciting(V2_FRAME_DATAGRAM), 1);
+    T_EQ_INT(v2_frame_ack_eliciting(V2_FRAME_VOICE), 0);
     T_EQ_INT(v2_frame_ack_eliciting(V2_FRAME_TIME_REQUEST), 1);
 }
 

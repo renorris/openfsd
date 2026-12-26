@@ -521,6 +521,57 @@ user takes part (a client set to Off sends nothing for P2P)."""),
         S("subject", "u64", "Session whose account is blocked."),
         S("block", "u8", "1 block, 0 unblock."),
     ]),
+    Msg(0x60, "RADIO_SET", "C→S", "The radios of this client: what each is tuned to, and whether it receives and transmits (see [voice](protocol-v2-voice.md)). The whole set each time; it replaces the one before. Capability `VOICE`.", [
+        S("gen", "u8", "Generation of the set, 0..255: the client's `VOICE` datagrams carry that of the set they were sent under."),
+        S("radios", "list:0:32", "Radios, no two with the same index:", [
+            S("index", "u8", "The client's number for the radio, 0..31."),
+            S("freq_khz", "vu", "Tuned frequency in kHz, 1..999999."),
+            S("flags", "flags8", "Bit 0 receives, bit 1 may transmit. Neither: the radio is off."),
+            S("group", "u8", "0 none, else 1..32: radios of the same group are cross-coupled."),
+            S("sites", "bytes:0:64", "Where the radio's antennas are: `SITE_SET` ids, one byte each, no two the same. Empty: at the client's position."),
+        ]),
+    ], notes="""The server ignores a site id that the last `SITE_SET` does not have; a radio with sites, all of them
+unknown, neither hears nor is heard. So a client sends a new site in `SITE_SET` first."""),
+    Msg(0x61, "SITE_SET", "C→S", "Antenna sites of a controller or an observer, which its radios and loops name by id. The whole set each time; it replaces the one before. Capability `VOICE`.", [
+        S("sites", "list:0:64", "Sites, no two with the same id:", [
+            S("id", "u8", "The client's number for the site, 0..255."),
+            S("lat_e7", "i32", "Latitude, degrees × 10^7 (±900000000)."),
+            S("lon_e7", "i32", "Longitude, degrees × 10^7 (±1800000000)."),
+            S("height_ft", "i32", "Height of the antenna in feet, ±60000; not negative above ground."),
+            S("ref", "u8", "What the height is measured from: 0 mean sea level, 1 the ground (the server adds the terrain)."),
+        ]),
+    ]),
+    Msg(0x62, "VOICE_STATE", "S→C", "What this session may do with voice, now. Sent after the login and at every change. Capability `VOICE`.", [
+        S("state", "u8", "0 no voice on this server, 1 receive only: the server knows no place for the client's radios yet, 2 ready, 3 muted by a supervisor, 4 the transmission was cut: it took too long."),
+        S("max_radios", "u8", "Most radios the server takes in `RADIO_SET`, 0..32."),
+        S("max_sites", "u8", "Most sites the server takes in `SITE_SET`, 0..64."),
+        S("seconds", "vu", "State 3: how long the mute lasts from now. Else the longest transmission. 0: not said."),
+    ]),
+    Msg(0x63, "VOICE_TALK", "S→C", "Who talks: a transmission this client hears has begun or ended. The talker may be far outside the client's view: the message needs no handle and no position. The audio does not wait for it. Capability `VOICE`.", [
+        S("tx", "u16", "The server's number for the transmission, 1..65535, as in its `VOICE` datagrams."),
+        S("session", "u64", "Who talks. If the client has no handle for it, `SESSION_NAME` comes first and gives its callsign (see [Session names](#session-names))."),
+        S("freq_khz", "vu", "The frequency the client hears it on, in kHz, 1..999999."),
+        S("on", "u8", "1 begins, 0 ended (or out of reach)."),
+    ]),
+    Msg(0x64, "VOICE_MUTE", "C→S", "A supervisor stops an account from transmitting, or lets it transmit again. Capability `VOICE`.", [
+        S("session", "u64", "A session of that account."),
+        S("minutes", "vu", "How long, 0..65535. 0 lifts the mute."),
+        S("reason", T(0, 256), "Reason, shown to the user."),
+    ]),
+    Msg(0x65, "LOOP_PUT", "C→S", "A part of a recording that the server repeats on a frequency (an ATIS). Capability `VOICE`.", [
+        S("loop", "u8", "Which of the session's recordings, 0..3."),
+        S("freq_khz", "vu", "Frequency in kHz, 1..999999."),
+        S("sites", "bytes:0:64", "Antenna sites, as in `RADIO_SET`."),
+        S("total", "vu", "Bytes of the whole recording, 1..262144."),
+        S("offset", "vu", "Where in the recording these bytes go."),
+        S("data", "bytes:1:4096", "The bytes; `offset` plus their number is at most `total`."),
+    ], notes="""A recording is a row of Opus packets of 20 ms, each behind its length (`vu`, 1..160): see
+[recordings](protocol-v2-voice.md#recordings). A client sends its parts in order, beginning with `offset` 0, and with
+the same `freq_khz`, `sites` and `total` in each. The server begins to play it when it has all of it; until then it
+goes on with the one before."""),
+    Msg(0x66, "LOOP_DROP", "C→S", "Stop and forget a recording. Capability `VOICE`.", [
+        S("loop", "u8", "Which of the session's recordings, 0..3."),
+    ]),
     Msg(0x70, "SWEATBOX_COMMAND", "C→S", "A command for the server's sweatbox (see [Sweatbox](#sweatbox)). Capability `SWEATBOX`.", [
         S("id", "vu", "The command's number, 1..: the answers carry it."),
         S("aircraft", "u64", "The simulated aircraft it is for (its session id), 0 for none."),
@@ -1010,6 +1061,40 @@ def build_fixtures():
     fx("PEER_SAMPLE", "peer-sample", "A state N172SP sent peer to peer, for the spot check.",
        dict(ticket_id=0x1122334455667788, state=PEER_STATE))
     fx("USER_BLOCK", "user-block", "Block the account flying N172SP.", dict(subject="N172SP", block=1))
+    # voice
+    fx("RADIO_SET", "radios-pilot", "A pilot: COM1 on 121.800 receives and transmits, COM2 on 118.600 receives.",
+       dict(gen=1, radios=[dict(index=0, freq_khz=121800, flags=3, group=0, sites=b""),
+                           dict(index=1, freq_khz=118600, flags=1, group=0, sites=b"")]))
+    fx("RADIO_SET", "radios-atc", "A controller: 118.600 and 121.800 cross-coupled at sites 1 and 2, and 121.500 receive only at site 1.",
+       dict(gen=2, radios=[dict(index=0, freq_khz=118600, flags=3, group=1, sites=bytes([1, 2])),
+                           dict(index=1, freq_khz=121800, flags=3, group=1, sites=bytes([1, 2])),
+                           dict(index=31, freq_khz=121500, flags=1, group=0, sites=bytes([1]))]))
+    fx("RADIO_SET", "radios-hf", "An HF radio on 5.598 MHz.",
+       dict(gen=255, radios=[dict(index=2, freq_khz=5598, flags=3, group=0, sites=b"")]))
+    fx("RADIO_SET", "radios-none", "All radios off.", dict(gen=3, radios=[]))
+    fx("SITE_SET", "sites", "A tower 100 ft above the ground at Dublin, and an antenna on a hill, 2500 ft above mean sea level.",
+       dict(sites=[dict(id=1, lat_e7=534284000, lon_e7=-62622000, height_ft=100, ref=1),
+                   dict(id=2, lat_e7=531050000, lon_e7=-63000000, height_ft=2500, ref=0)]))
+    fx("SITE_SET", "sites-below-sea-level", "An antenna at the Dead Sea, 1200 ft below mean sea level.",
+       dict(sites=[dict(id=0, lat_e7=313280000, lon_e7=353880000, height_ft=-1200, ref=0)]))
+    fx("SITE_SET", "sites-none", "No sites: the radios are at the controller's position.", dict(sites=[]))
+    fx("VOICE_STATE", "voice-ready", "Ready: 32 radios, 64 sites, 180 s at a time.",
+       dict(state=2, max_radios=32, max_sites=64, seconds=180))
+    fx("VOICE_STATE", "voice-muted", "Muted for 10 more minutes.",
+       dict(state=3, max_radios=32, max_sites=64, seconds=600))
+    fx("VOICE_STATE", "voice-off", "This server has no voice.", dict(state=0, max_radios=0, max_sites=0, seconds=0))
+    fx("VOICE_TALK", "talk-begins", "EIDW_TWR begins to talk on 118.600: transmission 300.",
+       dict(tx=300, session="EIDW_TWR", freq_khz=118600, on=1))
+    fx("VOICE_TALK", "talk-ended", "Transmission 300 is over.",
+       dict(tx=300, session="EIDW_TWR", freq_khz=118600, on=0))
+    fx("VOICE_MUTE", "voice-mute", "N172SP may not transmit for 15 minutes.",
+       dict(session="N172SP", minutes=15, reason="Music on the frequency"))
+    fx("VOICE_MUTE", "voice-unmute", "The mute is lifted.", dict(session="N172SP", minutes=0, reason=""))
+    fx("LOOP_PUT", "loop-whole", "A recording of two packets in one part, on 124.525 at site 1.",
+       dict(loop=0, freq_khz=124525, sites=bytes([1]), total=11, offset=0, data=bytes.fromhex("0478112233057844556677")))
+    fx("LOOP_PUT", "loop-part", "The last 5 of 5000 bytes.",
+       dict(loop=3, freq_khz=124525, sites=b"", total=5000, offset=4995, data=bytes.fromhex("0478112233")))
+    fx("LOOP_DROP", "loop-drop", "Recording 0 stops.", dict(loop=0))
     # tunnel
     fx("TUNNEL", "tunnel-wx", "`#WX` (not modelled): header mode.",
        dict(flags=3, **{"from": "AAL365"}, to="SERVER", tag="#WX", body="EIDW"),
