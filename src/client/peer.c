@@ -456,7 +456,8 @@ void v2c_p2p_event(v2c *c, const tp_event *ev, uint64_t now)
         }
         break;
     case TP_EV_DGRAM_LOST:
-        if (ev->conn == p->conn && p->have_newest && (uint16_t)ev->cookie == p->newest.seq)
+        if (ev->conn == p->conn && V2C_COOKIE_KIND(ev->cookie) == V2C_COOKIE_STATE && p->have_newest &&
+            (uint16_t)ev->cookie == p->newest.seq)
             p->newest_lost = 1; /* latest-state reliability: the next frame sends the current state */
         break;
     case TP_EV_FAILOVER:
@@ -542,7 +543,7 @@ void v2c_p2p_frame(v2c *c, const v2_motion *truth, int uplinked, uint64_t now)
         if (v2_state_put_full(&w, 0, &out, 1) != 0)
             continue;
         len = v2_state_end(&w);
-        if (tp_conn_queue_datagram(p->conn, V2_DGRAM_STATE, body, len, 0, out.seq) != 0)
+        if (tp_conn_queue_datagram(p->conn, V2_DGRAM_STATE, body, len, 0, V2C_COOKIE(V2C_COOKIE_STATE, out.seq)) != 0)
             continue;
         v2_filter_commit(&p->f, &out);
         p->newest = out;
@@ -560,7 +561,7 @@ int v2c_p2p_send_raw(v2c *c, uint64_t session, uint8_t type, const void *body, s
     for (i = 0; c->p2p && i < c->p2p->npeers; i++) {
         v2c_peer *p = c->p2p->peers[i];
         if (p->session == session && p->conn != NULL)
-            return tp_conn_queue_datagram(p->conn, type, body, n, 0, 0);
+            return tp_conn_queue_datagram(p->conn, type, body, n, 0, V2C_COOKIE(V2C_COOKIE_NONE, 0));
     }
     return -1;
 }

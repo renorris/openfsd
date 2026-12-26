@@ -1256,6 +1256,8 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     if (c != a->c)
         return; /* logged off, on its way out */
     switch (ev->type) {
+    case V2C_EV_VOICE: /* not passed on yet */
+    case V2C_EV_TALK: break;
     case V2C_EV_ONLINE: on_online(a, ev); break;
     case V2C_EV_LOGIN_FAILED:
         if (a->have_dev && a->cfg.dev_remember && ev->code == V2_EC_AUTH_FAILED)

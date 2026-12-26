@@ -21,7 +21,10 @@
  *   - send and receive the reliable catalog (docs/protocol-v2.md): the
  *     owner sends any message with v2c_send (its `from` is filled in) and
  *     gets every message the core does not consume as V2C_EV_MESSAGE;
- *   - network time (the server's clock, from the transport's time sync).
+ *   - network time (the server's clock, from the transport's time sync);
+ *   - voice, for an owner that wants it (v2c_config.on_voice): it tells each
+ *     server the radios, sites and recordings, sends audio at once and hands
+ *     on what arrives. The codec and the buffer are the owner's.
  *
  * Like the transport it is pure and time-injected: `now` is the endpoint's
  * clock in microseconds (tp_driver_now() on a real socket). It owns no
@@ -55,6 +58,7 @@
 #include "v2/motion.h"
 #include "v2/msg.h"
 #include "v2/state.h"
+#include "v2/voice.h"
 
 #define V2C_MAX_SERVERS 8
 
@@ -140,7 +144,10 @@ typedef enum {
                           * that many ms ahead of the last one's; add it (modulo 2^32) to every network
                           * time the owner keeps, as the core did to its own, and nothing moves. It
                           * comes before anything with a time of the new server */
-    V2C_EV_GROUND        /* ac->ground changed (the terrain below someone low, or none) */
+    V2C_EV_GROUND,       /* ac->ground changed (the terrain below someone low, or none) */
+    V2C_EV_VOICE,        /* what the session may do with voice changed (v2c_voice_get) */
+    V2C_EV_TALK          /* msg: VOICE_TALK, a transmission this client hears begins or is over.
+                          * v2c_callsign knows whose it is, in view or not */
 } v2c_event_type;
 
 /* Logins refused UNAVAILABLE: retried this many times, the first after at
@@ -162,6 +169,12 @@ typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 
 #define V2C_CAPS \
     ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND))
+
+/* A VOICE datagram of the server's, while its packet is being read: copy what
+ * is needed later. */
+typedef void (*v2c_voice_fn)(void *ud, v2c *c, const v2_voice_down *d, uint64_t now);
+/* A packet to be sent now. */
+typedef void (*v2c_out_fn)(void *ud, const tp_addr *to, const uint8_t *p, size_t n);
 
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
@@ -217,6 +230,10 @@ typedef struct {
     uint64_t p2p_retry_us;        /* then try direct again after this (30 s), each time later, up to
                                      ten times this, until an address changes */
     int p2p_no_portmap;           /* do not ask the router to forward a port (v2c_attach) */
+    /* Voice ("voice" below). NULL: none, and the core does not announce it. On
+     * a shared endpoint its tp_config.on_voice must be v2c_voice_dispatch. */
+    v2c_voice_fn on_voice;
+    v2c_out_fn voice_out;         /* how audio leaves without v2c_attach (a simulated network) */
 } v2c_config;
 
 void v2c_config_defaults(v2c_config *c);
@@ -349,6 +366,48 @@ size_t v2c_count(const v2c *c);
 void v2c_each(v2c *c, void (*fn)(void *ctx, v2c_aircraft *ac), void *ctx);
 /* What to show for ac at now (blended). -1 before its first state. */
 int v2c_pose(const v2c *c, const v2c_aircraft *ac, uint64_t now, v2_pose *out);
+
+/* ---- voice (docs/protocol-v2-voice.md) ------------------------------------------------ */
+
+typedef struct {
+    uint8_t index;             /* 0..V2_MAX_RADIOS-1 */
+    uint8_t flags;             /* V2_RADIO_* */
+    uint8_t group;             /* cross-coupled with the others of the same number; 0: none */
+    uint8_t nsites;            /* none: at the client's own position. A pilot's do not count */
+    uint32_t freq_khz;
+    uint8_t site[V2_MAX_SITES];
+} v2c_radio;
+
+/* What the owner wants, the whole of it each time, at any time after v2c_new.
+ * It is kept, and told to every server the session comes to; to one without
+ * voice nothing is sent. 0, or -1: not valid (nothing changes), or no
+ * on_voice. */
+int v2c_voice_radios(v2c *c, const v2c_radio *r, size_t n, uint64_t now);
+/* Before the radios that use them. */
+int v2c_voice_sites(v2c *c, const v2_site *s, size_t n, uint64_t now);
+/* A recording for the server to repeat, framed as in LOOP_PUT
+ * (v2_voice_rec_put); copied. Empty: no longer. */
+int v2c_voice_loop(v2c *c, unsigned nth, uint32_t freq_khz, const uint8_t *site, size_t nsites, slice rec,
+                   uint64_t now);
+
+typedef struct {
+    int offered;               /* this network has voice: 1, 0, or -1 before it said */
+    int state;                 /* V2_VOICE_*; -1: not online, or not said yet */
+    uint32_t seconds;          /* of VOICE_STATE, */
+    uint64_t said_at;          /* which came then */
+    uint8_t gen;               /* of the radios set last: what is spoken on them carries it */
+    int copies;                /* own datagrams get lost: send each frame twice */
+    uint32_t loss;             /* per mille of them, over the last seconds of talking */
+    uint32_t rtt_us;           /* to the server; 0: not known */
+} v2c_voice_info;
+void v2c_voice_get(const v2c *c, v2c_voice_info *out);
+int v2c_voice_on(const v2c *c); /* online, and both sides have voice */
+
+/* One datagram of the own voice, now or never: 1 sent, 0 dropped. gen: of the
+ * radios it was spoken on. */
+int v2c_voice_send(v2c *c, uint32_t radios, uint8_t gen, const v2_voice_audio *a, uint64_t now);
+/* tp_config.on_voice of an endpoint shared by several clients. */
+void v2c_voice_dispatch(void *ud, const tp_voice_rx *v);
 
 /* ---- peer to peer ------------------------------------------------------------------- */
 

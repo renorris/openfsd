@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Client core internals shared by client.c and peer.c. Single thread. */
+/* Client core internals shared by client.c, peer.c and voice.c. Single thread. */
 #ifndef OPENFSD_CLIENT_INTERNAL_H
 #define OPENFSD_CLIENT_INTERNAL_H
 
@@ -10,6 +10,14 @@
 #include "transport/driver.h"
 
 #define SENT_RING 16u /* own states remembered for acks */
+
+/* Cookies of queued datagrams: what kind of datagram it was in the top byte,
+ * so that the fate of one kind is never taken for that of another. Every
+ * kind has a number here; 0 is for those whose fate nobody asks about. */
+#define V2C_COOKIE_KIND(cookie) ((unsigned)((cookie) >> 56))
+#define V2C_COOKIE_NONE 0u
+#define V2C_COOKIE_STATE 1u /* low 16 bits: the sequence number of the state */
+#define V2C_COOKIE(kind, value) ((uint64_t)(kind) << 56 | (uint64_t)(value))
 
 #define V2C_NAMES 128u /* sessions out of view whose names are kept (at least V2_SESSION_NAMES) */
 
@@ -102,6 +110,8 @@ struct v2c {
     uint8_t own_pub[32];     /* this client's transport static key (own endpoint) */
     int have_own_pub;
     struct v2c_p2p *p2p;     /* NULL until v2c_new sets it up */
+    struct v2c_voice *voice; /* voice.c; NULL without on_voice */
+    int voice_offered;       /* as p2p_offered */
     struct v2c_net *net;     /* attach.c: NULL without real sockets */
 };
 
@@ -141,5 +151,14 @@ void v2c_p2p_frame(v2c *c, const v2_motion *truth, int uplinked, uint64_t now);
 int v2c_p2p_send_raw(v2c *c, uint64_t session, uint8_t type, const void *body, size_t n);
 /* Timers (attempt deadlines, retries, samples); returns the next time. */
 uint64_t v2c_p2p_poll(v2c *c, uint64_t now);
+
+/* voice.c */
+int v2c_voice_new(v2c *c);
+void v2c_voice_free(v2c *c);
+void v2c_voice_reset(v2c *c);                 /* another connection: its server knows nothing yet */
+void v2c_voice_tell(v2c *c, uint64_t now);    /* logged in, or SERVER_INFO came */
+void v2c_voice_said(v2c *c, const v2_voice_state *s, uint64_t now);
+void v2c_voice_own(void *ud, const tp_voice_rx *v); /* tp_config.on_voice of the own endpoint */
+uint64_t v2c_voice_poll(v2c *c, uint64_t now);
 
 #endif

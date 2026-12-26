@@ -512,7 +512,7 @@ static int send_state(v2c *c, const v2_motion *m)
     if (v2_state_put_full(&w, 0, m, with_disc) != 0)
         return -1;
     len = v2_state_end(&w);
-    if (tp_conn_queue_datagram(c->conn, V2_DGRAM_STATE, body, len, 0, m->seq) != 0)
+    if (tp_conn_queue_datagram(c->conn, V2_DGRAM_STATE, body, len, 0, V2C_COOKIE(V2C_COOKIE_STATE, m->seq)) != 0)
         return -1;
     c->sent[m->seq % SENT_RING].used = 1;
     c->sent[m->seq % SENT_RING].m = *m;
@@ -561,6 +561,8 @@ static int own_uplink(v2c *c, const v2_motion *truth)
 static void on_dgram_outcome(v2c *c, uint64_t cookie, int acked)
 {
     uint16_t seq = (uint16_t)cookie;
+    if (V2C_COOKIE_KIND(cookie) != V2C_COOKIE_STATE)
+        return; /* not a state: says nothing about what the server knows of us */
     if (acked) {
         const sent_rec *s = &c->sent[seq % SENT_RING];
         if (s->used && s->m.seq == seq) {
@@ -630,6 +632,7 @@ static void connect_now(v2c *c, uint64_t now)
 {
     c->conn = tp_endpoint_connect(c->ep, now, c->cfg.servers, c->cfg.nservers, NULL, 0, NULL, 0, c);
     c->server_caps = 0;
+    v2c_voice_reset(c);
     if (c->conn == NULL) {
         c->state = C_WAIT;
         c->retry_at = now + c->retry_us;
@@ -828,6 +831,7 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     (void)pdelta_send(c, now);
     (void)ground_send(c, now);
     v2c_p2p_online(c, now);
+    v2c_voice_tell(c, now);
 }
 
 /* EDGE_LIST: fail over through the nodes the network names (numeric
@@ -931,9 +935,24 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_SESSION_NAME: on_name(c, &m.u.name); return;
     case V2_MSG_PRESSURE_DELTA: on_pressure_delta(c, &m.u.pdelta, now); return;
     case V2_MSG_GROUND: on_ground(c, &m.u.ground, now); return;
+    case V2_MSG_VOICE_STATE:
+        v2c_voice_said(c, &m.u.voice_state, now);
+        emit_simple(c, V2C_EV_VOICE, m.u.voice_state.state, NULL);
+        return;
+    case V2_MSG_VOICE_TALK:
+        memset(&ev, 0, sizeof ev);
+        ev.type = V2C_EV_TALK;
+        ev.msg = &m;
+        ev.session = m.u.voice_talk.session;
+        ev.code = m.u.voice_talk.on;
+        emit(c, &ev);
+        return;
     case V2_MSG_SERVER_INFO:
         c->server_caps = m.u.server_info.caps;
+        (void)tp_conn_set_caps(c->conn, c->cfg.caps, c->server_caps);
         c->p2p_offered = (m.u.server_info.caps & V2_CAP_P2P) != 0; /* kept while reconnecting */
+        c->voice_offered = (m.u.server_info.caps & V2_CAP_VOICE) != 0;
+        v2c_voice_tell(c, now);
         copy_slice(c->network, sizeof c->network, m.u.server_info.network);
         break;
     case V2_MSG_KILL:
@@ -1011,6 +1030,8 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         if (c->state == C_ONLINE && c->lost_at == 0)
             c->lost_at = now != 0 ? now : 1u;
         v2c_p2p_offline(c);
+        c->server_caps = 0; /* the other server says its own */
+        v2c_voice_reset(c);
         c->state = C_CONNECTING;
         emit_simple(c, V2C_EV_FAILOVER, (int)ev->server_index, NULL);
         break;
@@ -1108,6 +1129,11 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
         return NULL;
     c->cfg = *cfg;
     c->p2p_offered = -1;
+    c->voice_offered = -1;
+    if (cfg->on_voice != NULL)
+        c->cfg.caps |= V2_CAP_VOICE | V2_CAP_SESSION_NAMES;
+    else
+        c->cfg.caps &= ~(uint64_t)V2_CAP_VOICE;
     if (cfg->secret) {
         c->secret_len = strlen(cfg->secret);
         if (c->secret_len >= sizeof c->secret)
@@ -1160,6 +1186,7 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
         tc.accept_incoming = 1;            /* refused unless a ticketed peer */
         tc.on_accept = v2c_p2p_accept;
         tc.on_event = own_event;
+        tc.on_voice = cfg->on_voice != NULL ? v2c_voice_own : NULL;
         tc.ud = c;
         tc.random = cfg->random;
         tc.random_ud = cfg->random_ud;
@@ -1177,7 +1204,7 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
             return NULL;
         }
     }
-    if (v2c_p2p_new(c) != 0) {
+    if (v2c_p2p_new(c) != 0 || (cfg->on_voice != NULL && v2c_voice_new(c) != 0)) {
         v2c_free(c);
         return NULL;
     }
@@ -1191,6 +1218,7 @@ void v2c_free(v2c *c)
         return;
     c->cfg.on_event = NULL; /* closing the connection below would still report it */
     v2c_p2p_free(c);
+    v2c_voice_free(c);
     if (c->conn) {
         tp_conn_set_user(c->conn, NULL);
         tp_conn_close(c->conn, TP_CLOSE_NORMAL, "bye");
@@ -1242,6 +1270,9 @@ tp_endpoint *v2c_endpoint(v2c *c) { return c->ep; }
 uint64_t v2c_poll(v2c *c, uint64_t now)
 {
     uint64_t next = v2c_p2p_poll(c, now), pd = pdelta_send(c, now), gr = ground_send(c, now);
+    uint64_t vo = v2c_voice_poll(c, now);
+    if (vo < next)
+        next = vo;
     if (pd < next)
         next = pd;
     if (gr < next)
@@ -1363,6 +1394,8 @@ int v2c_send(v2c *c, v2_msg *m)
 {
     if (!v2c_online(c))
         return -1;
+    if (m->type >= V2_MSG_RADIO_SET && m->type <= V2_MSG_LOOP_DROP && !v2c_voice_on(c))
+        return -1; /* a server without voice does not know them */
     return v2c_send_msg(c, m);
 }
 
