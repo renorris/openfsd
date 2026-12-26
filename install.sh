@@ -1157,7 +1157,7 @@ steps_after() { # TITLE INTRO STEP
     [ -n "$S_AFTER" ] || return 0
     local pid spin=0
     echo >>"$RUN_LOG"
-    (trap '' INT HUP TERM PIPE; ui_stop() { :; }; QUIET=1; eval "$S_AFTER") >>"$RUN_LOG" 2>&1 </dev/null &
+    (trap '' INT HUP TERM PIPE; IN_STEP=1; ui_stop() { :; }; QUIET=1; eval "$S_AFTER") >>"$RUN_LOG" 2>&1 </dev/null &
     pid=$!
     [ "${UI_ACTIVE:-0}" != 1 ] || while kill -0 "$pid" 2>/dev/null && [ "$S_STOP" != hup ]; do
         S_NOTE="putting things in order$G_ELL"
@@ -1220,7 +1220,7 @@ steps_run() {
         S_STATE[i]=run S_T0=$SECONDS last=${S_LABELS[i]}
         printf '\n== %s\n' "${S_LABELS[i]}" >>"$RUN_LOG"
         # (a step that dies must not leave the screen to the shell: that is ours)
-        (trap '' INT HUP; ui_stop() { :; }; eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null &
+        (trap '' INT HUP; IN_STEP=1; ui_stop() { :; }; eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null &
         pid=$!
         while kill -0 "$pid" 2>/dev/null; do
             [ "$S_STOP" = hup ] && break # nobody is there any more: the step ends, then we do
@@ -1279,7 +1279,7 @@ steps_run_plain() { # without a screen: one line for each step
         printf '%s %s%s%s\n' "${C_ACC}${G_ARROW}${C_0}" "$C_B" "${S_LABELS[i]}" "$C_0" >&2
         printf '\n== %s\n' "${S_LABELS[i]}" >>"$RUN_LOG"
         # what log says goes there anyway
-        ([ -z "$S_AFTER" ] || trap '' INT HUP TERM PIPE; QUIET=1; eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null
+        ([ -z "$S_AFTER" ] || { trap '' INT HUP TERM PIPE; IN_STEP=1; }; QUIET=1; eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null
         rc=$?
         case $rc in 0) S_STATE[i]=ok; continue ;; 3) S_STATE[i]=skip; continue ;; esac
         S_STATE[i]=fail
@@ -2062,7 +2062,7 @@ first_admin_password() {
 # facts: one KEY=VALUE per line about this node, for managers and the
 # console. Values are single lines. Stable: managers parse it (CTL_PROTO).
 # what comes from files that only root can read: left out rather than guessed
-ROOT_FACTS() { echo 'node_name|role|edge_id|region|http_base|v2_listen|v2_host|http|fsd_legacy|cluster_id|cluster_node|cluster_key|cluster_members|cluster_cut|witness|v2_key|auto_update|channel|last_check|last_update|update_[a-z]*|fleet_[a-z]*'; }
+ROOT_FACTS() { echo 'node_name|role|edge_id|region|http_base|v2_listen|v2_host|http|fsd_legacy|cluster_id|cluster_node|cluster_key|cluster_peers|cluster_members|cluster_cut|witness|v2_key|auto_update|channel|last_check|last_update|update_[a-z]*|fleet_[a-z]*'; }
 cmd_facts() {
     if [ -n "${NO_ROOT:-}" ] && [ -z "${1:-}" ]; then cmd_facts all | grep -vE "^($(ROOT_FACTS))="; return; fi
     local j v active since
@@ -2102,9 +2102,10 @@ cmd_facts() {
     printf 'v2_key=%s\n' "$(v2_pubkey 2>/dev/null)"
     if in_cluster; then
         printf 'cluster_key=%s\n' "$(cluster_pubkey 2>/dev/null)"
-        printf 'cluster_members=%s\n' "$(ocluster status 2>/dev/null | jq -r '[.members[] | "\(.id)=\(.addr // "")=\(.connected // false)"] | join(",")' 2>/dev/null)"
-        group_cut && printf 'cluster_cut=1\n'
+        printf 'cluster_peers=%s\n' "$(env_or OPENFSD_CLUSTER_PEERS "")" # public keys and addresses
+        printf 'cluster_members=%s\n' "$(ocluster status 2>/dev/null | jq -r '[.members[] | "\(.id)=\(.addr // "")=\((.connected // false) and (.last_ack_ms // 0) < 3000)"] | join(",")' 2>/dev/null)"
     fi
+    group_cut && printf 'cluster_cut=1\n'
     printf 'disk_free_mb=%s\n' "$(df -Pm "$DATA" 2>/dev/null | awk 'NR==2{print $4}')"
     printf 'mem_free_mb=%s\n' "$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo 2>/dev/null)"
     printf 'load=%s\n' "$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
@@ -2113,7 +2114,7 @@ cmd_facts() {
     printf 'last_check=%s\nlast_update=%s\nupdate_status=%s\n' "$(conf_or LAST_CHECK "")" \
         "$(conf_or LAST_UPDATE "")" "$(conf_or UPDATE_STATUS "")"
     printf 'update_available=%s\nupdate_kind=%s\nupdate_undone=%s\n' "$(cat "$(notice_file)" 2>/dev/null)" "$(conf_or UPDATE_KIND "")" "$(upd_undone)"
-    printf 'fleet_serial=%s\nfleet_sum=%s\n' "$(fleet_serial)" "$(fleet_sum)"
+    printf 'fleet_serial=%s\nfleet_sum=%s\ncluster_high=%s\n' "$(fleet_serial)" "$(fleet_sum)" "$(fleet_high)"
 }
 
 # ----------------------------------------------------------------------------
@@ -3385,6 +3386,22 @@ cluster_status_leader() {
     ocluster status --node "$l" 2>/dev/null
 }
 
+# group_heard CMD...: the group as CMD says that its leader sees it, where a voting member is connected only when it has
+# answered since we asked. One that has just stopped looks connected for seconds, and those are the seconds that matter
+# before another one goes. (They answer every 250 ms, so this takes a second when all are well.)
+group_heard() {
+    local i s=''
+    for i in 1 2 3 4; do
+        sleep 1
+        s=$("$@") || return 1
+        s=$(jq -c --argjson ms $((i * 1000)) '.members |= map(if (.raft == "voter" or .raft == "witness")
+            and ((.last_ack_ms // 0) < 0 or (.last_ack_ms // 0) >= $ms) then .connected = false else . end)' <<<"$s" 2>/dev/null) || return 1
+        ! jq -e 'any(.members[]; (.raft == "voter" or .raft == "witness") and (.connected | not))' >/dev/null <<<"$s" || continue
+        break
+    done
+    printf '%s' "$s"
+}
+
 # cluster_caught_up: every member is connected and has the leader's log (a
 # spare may lag). CLUSTER_WHY says why not.
 cluster_caught_up() {
@@ -3402,22 +3419,24 @@ cluster_caught_up() {
 # majority? The other voting members (voters and witnesses) that answer the
 # leader must be a majority by themselves. CLUSTER_WHY says why not.
 cluster_spare_me() {
-    local s me l
+    local s me l i
     CLUSTER_WHY=''
     in_cluster || return 0
     if [ "$HAS_SYSTEMD" = 1 ] && ! systemctl is-active --quiet openfsd; then return 0; fi # it is down already
     me=$(env_or OPENFSD_CLUSTER_NODE_ID "")
-    s=$(ocluster status 2>/dev/null) && l=$(jq -r '.leader // 0' <<<"$s" 2>/dev/null) && [ -n "$l" ] || {
-        CLUSTER_WHY="member $me does not say how the group is, so nobody knows whether the others can do without it"
-        return 1
-    }
-    [ "$l" != 0 ] || return 0 # nobody leads now: a restart cannot make it worse
-    if [ "$l" != "$me" ]; then
-        s=$(ocluster status --node "$l" 2>/dev/null) && jq -e '.members | length > 0' >/dev/null 2>&1 <<<"$s" || {
-            CLUSTER_WHY="member $l, which leads the group, does not say how the others are, so nobody knows whether they can do without member $me"
+    for i in 1 2 3 4 5; do
+        s=$(ocluster status 2>/dev/null) && l=$(jq -r '.leader // 0' <<<"$s" 2>/dev/null) && [ -n "$l" ] || {
+            CLUSTER_WHY="member $me does not say how the group is, so nobody knows whether the others can do without it"
             return 1
         }
-    fi
+        [ "$l" = 0 ] || break
+        [ $i != 5 ] || return 0 # nobody leads, and this is no election (1 to 2 s): a restart cannot make it worse
+        sleep 1
+    done
+    s=$(group_heard cluster_status_leader) && jq -e '.members | length > 0' >/dev/null 2>&1 <<<"$s" || {
+        CLUSTER_WHY="member $l, which leads the group, does not say how the others are, so nobody knows whether they can do without member $me"
+        return 1
+    }
     printf '%s' "$s" | jq -e --arg me "$me" '
         [.members[] | select(.raft == "voter" or .raft == "witness")] as $v
         | ([$v[] | select((.id|tostring) != $me and .connected and ((.last_ack_ms // 0) < 3000))] | length)
@@ -3435,6 +3454,16 @@ cluster_spare_me() {
 }
 
 # Hand leadership away from this node, to a caught-up voter, before a restart.
+cmd_cluster() { # 'openfsd cluster' with this server's settings
+    local s off
+    if [ "${1:-}" = remove ] && [[ ${2:-} =~ ^[0-9]+$ ]]; then
+        s=$(group_heard cluster_status_leader) || die "nobody leads the group now: more than half of its members have to be there, or it takes no change. Nothing was changed"
+        off=$(group_short "$s" "$2")
+        s=$(group_names <<<"$off")
+        [ -z "$off" ] || die "nothing was changed: $s $(are_ "$s") away. Without member $2 as well, too few members would be left, and nobody could log in. Take out the one that is away first: openfsdctl cluster remove ${off%% *}"
+    fi
+    ocluster "$@"
+}
 cluster_step_down() {
     local s me l to
     in_cluster || return 0
@@ -3566,7 +3595,7 @@ update_unfinished() { [ -f "$SHARE/$UPD_MARK" ]; }
 # update_apply BUNDLE: install, restart, check; on failure go back to the
 # binary that ran before and mark the version bad on this node. UPDATE_WHY says what went wrong.
 update_apply() {
-    local b=$1 d new old
+    local b=$1 d new old min
     UPDATE_WHY=''
     update_lock || { UPDATE_WHY="another update is running"; log "not updating: $UPDATE_WHY"; return 1; }
     update_settle
@@ -3574,7 +3603,13 @@ update_apply() {
     old=$(bin_version)
     d=$(bundle_unpack "$b") || { UPDATE_WHY="the file $b cannot be used"; return 1; }
     new=$(bin_version "$d/openfsd")
+    min=$(jq -r '.min_upgrade_from // empty' "$d/release.json" 2>/dev/null)
     rm -rf "$(dirname "$d")"
+    if [ -n "$min" ] && [ "${UPDATE_FORCE:-0}" != 1 ] && [ "$new" != "$old" ] && ver_is_release "$old" && ver_lt "$old" "$min"; then
+        UPDATE_WHY="openfsd $new can be installed only over $min or newer, and $old runs here"
+        log "not updating: $UPDATE_WHY. First: sudo openfsdctl update --version $min"
+        return 1
+    fi
     if [ "$new" = "$old" ]; then
         log "openfsd $new runs here already"
         ctl_install_from_bundle "$b"
@@ -4005,9 +4040,9 @@ rollback_same() {
     log "nothing was done: openfsd was updated in the meantime, or went back by itself. $(bin_version) is installed now. Look again before you go back"
     return 1
 }
-cmd_rollback() { # [--yes]
-    local a cur old back
-    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+cmd_rollback() { # [--force] [--yes]
+    local a cur old back force=0
+    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; --force) force=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
     rollback_ready
     case $? in 1) return 1 ;; 2) health; return ;; esac
     [ -x "$SHARE/openfsd.prev" ] || die "there is no earlier version on this machine to go back to"
@@ -4017,6 +4052,8 @@ cmd_rollback() { # [--yes]
     ask_first "$back The server restarts; everyone online is connected again within seconds." if-asked
     update_lock || die "another update is running"
     rollback_same "$cur" "$old" || return 1
+    cluster_let_go $force || return 1
+    cluster_step_down
     rollback_try || return 1
     log "openfsd $old runs now"
     ver_lt "$old" "$cur" && log "openfsd $cur is not installed again by itself. To install it all the same: sudo openfsdctl update --version $cur"
@@ -4356,8 +4393,16 @@ fleet_write() { # [HIGHEST-MEMBER-NUMBER]: writes stdin (node lines) as the new 
     } | fleet_put
 }
 fleet_put() { # stdin: the whole list, in place of the one there. A full disk leaves the old one
-    local new
-    new=$(cat)
+    local new high
+    new=$(cat) high=$(fleet_high)
+    fleet_put_list "$new" || return 1
+    [ "$(fleet_high)" -le "$high" ] || high=$(fleet_high)
+    [ "$high" != "$(cat "$FLEET.members" 2>/dev/null || echo 0)" ] || return 0
+    if [ "$FLEET" = "$ETC/fleet.conf" ]; then as_root tee "$FLEET.members" >/dev/null <<<"$high"; else echo "$high" >"$FLEET.members"; fi
+    return 0
+}
+fleet_put_list() { # LIST
+    local new=$1
     if [ "$FLEET" = "$ETC/fleet.conf" ]; then
         as_root install -d -m 0750 "$ETC" && printf '%s\n' "$new" | as_root tee "$FLEET.new" >/dev/null && as_root chmod 0640 "$FLEET.new" &&
             [ "$(as_root cat "$FLEET.new")" = "$new" ] && as_root mv -f "$FLEET.new" "$FLEET" && return 0
@@ -4402,13 +4447,26 @@ ssh_args() { # TARGET -> arguments for ssh (in SSH_ARGS) and the host (SSH_DEST)
 }
 ssh_sudo() { case ${1%%@*} in root | "$1") echo "" ;; *) echo "sudo -n " ;; esac; }
 
+# own_group CMD...: in a step (IN_STEP) as a group of processes of its own. Ctrl-C and a lost terminal go to the whole group
+# in front, and an ssh that uses a shared connection ends then with status 255 even where signals are ignored: the step
+# would count as failed, and be undone, while its command goes on over there. (Not with setsid: macOS has none.)
+own_group() {
+    local m=''
+    [ "${IN_STEP:-0}" = 1 ] || { "$@"; return; }
+    case $- in *m*) m=1 ;; esac
+    set -m
+    "$@" <&0 &
+    [ -n "$m" ] || set +m
+    wait $!
+}
+
 # ssh_to TARGET CMD: run a shell command on TARGET as root. Keep its errors in a file, never in $(... 2>&1): the
 # connection that ssh leaves open for the next command holds on to that pipe for two minutes.
 ssh_to() {
     local -a limit=()
     ssh_args "$1"
     if [ "${SSH_QUICK:-0}" = 1 ] && have timeout; then limit=(timeout 8); fi
-    "${limit[@]}" ssh "${SSH_ARGS[@]}" "$SSH_DEST" "$(ssh_sudo "$1")bash -c $(printf '%q' "$2")"
+    own_group "${limit[@]}" ssh "${SSH_ARGS[@]}" "$SSH_DEST" "$(ssh_sudo "$1")bash -c $(printf '%q' "$2")"
 }
 
 # ssh_why TARGET ERRORS: what ssh meant, for people. SSH_KIND: key, changed, sudo, name, away or other. SSH_SHORT: a few
@@ -4476,6 +4534,29 @@ ssh_key_fix() { # TARGET USER: how its key gets there
     printf 'Or add this line to %s/.ssh/authorized_keys there:\n  %s\n' "$home" "$(cat "$f")"
 }
 
+# How this computer logs in at a server: with an address of its own (fleet connect: a name from its SSH settings, say, that
+# the servers do not know), or else with the one in the list. These are in a file of their own, by the servers' public
+# keys, which no list from another server replaces and nobody else gets.
+fleet_ssh() { # NAME
+    local k t=''
+    if [ -s "$FLEET.here" ]; then
+        k=$(fleet_field "$1" 10)
+        t=$(awk -F'\t' -v k="${k:-$1}" '$1==k{print $2; exit}' "$FLEET.here")
+    fi
+    [ -n "$t" ] || t=$(fleet_field "$1" 2)
+    printf '%s' "$t"
+}
+fleet_ssh_here() { # NAME [TARGET]: from now on, on this computer; without TARGET as in the list
+    local k old
+    k=$(fleet_field "$1" 10) old=$(cat "$FLEET.here" 2>/dev/null)
+    [ -n "$old${2:-}" ] || return 0
+    { awk -F'\t' -v k="${k:-$1}" 'NF && $1!=k' <<<"$old"; [ -z "${2:-}" ] || printf '%s\t%s\n' "${k:-$1}" "$2"; } >"$FLEET.here.new" && mv -f "$FLEET.here.new" "$FLEET.here" && return 0
+    rm -f "$FLEET.here.new"
+    log "the address of $1 could not be written down (is the disk full?)"
+    return 1
+}
+fs_note_ssh() { fleet_set_field "$1" 2 "$2" && fleet_ssh_here "$1"; } # NAME TARGET
+
 # node_ssh NAME CMD: as ssh_to, by inventory name; this node itself runs it here.
 node_ssh() {
     if [ "$1" = "$(fleet_self)" ] || [ "$1" = local ]; then
@@ -4483,7 +4564,7 @@ node_ssh() {
         return
     fi
     local t
-    t=$(fleet_field "$1" 2)
+    t=$(fleet_ssh "$1")
     [ -n "$t" ] || { log "no SSH address for $1"; return 1; }
     ssh_to "$t" "$2"
 }
@@ -4507,7 +4588,7 @@ push_file() { # TARGET LOCAL REMOTE MODE
     local want got
     want=$(sha256_of "$2")
     ssh_args "$1"
-    ssh "${SSH_ARGS[@]}" "$SSH_DEST" "$(ssh_sudo "$1")bash -c $(printf '%q' "cat > $3.part && chmod $4 $3.part && mv -f $3.part $3")" <"$2" || return 1
+    own_group ssh "${SSH_ARGS[@]}" "$SSH_DEST" "$(ssh_sudo "$1")bash -c $(printf '%q' "cat > $3.part && chmod $4 $3.part && mv -f $3.part $3")" <"$2" || return 1
     got=$(ssh_to "$1" "sha256sum $3 | cut -d' ' -f1")
     [ "$want" = "$got" ] || { log "copy of $2 to $1 is damaged"; return 1; }
 }
@@ -4537,8 +4618,9 @@ bundle_make() { # OUT (bundle_for runs it as root on its own: it may use only th
     cp -p "$(self_script)" "$d/openfsd/install.sh"
     cp -p "$UNIT" "$d/openfsd/openfsd.service"
     [ -f "$SHARE/legacy-export.sh" ] && cp -p "$SHARE/legacy-export.sh" "$d/openfsd/"
-    [ -f "$SHARE/release.json" ] && cp -p "$SHARE/release.json" "$d/openfsd/"
     bin_version >"$d/openfsd/VERSION"
+    # (after a rollback the one there is of the other version)
+    ! grep -qF "\"version\":\"$(bin_version)\"" "$SHARE/release.json" 2>/dev/null || cp -p "$SHARE/release.json" "$d/openfsd/"
     tar -czf "$out" -C "$d" openfsd
     rc=$?
     rm -rf "$d"
@@ -4683,7 +4765,7 @@ facts_take() { # NAME: its answer is in $RUN/ask
         return
     fi
     [ ! -r "$old" ] || facts_read "$n" <"$old"
-    ssh_why "$(fleet_field "$n" 2)" "$(cat "$f.err" 2>/dev/null)"
+    ssh_why "$(fleet_ssh "$n")" "$(cat "$f.err" 2>/dev/null)"
     FACTS["$n|unreachable"]=1 FACTS["$n|healthy"]=0 FACTS["$n|health"]=$SSH_SHORT
     FACTS["$n|short"]=$SSH_SHORT FACTS["$n|why"]=$SSH_WHY FACTS["$n|fix"]=$SSH_FIX FACTS["$n|kind"]=$SSH_KIND
 }
@@ -4718,9 +4800,17 @@ facts_target() { # < facts
 
 # May the machine in TF join as NAME with ROLE? VET_NO: why not. VET_ASK: what to ask first, because something is there.
 v_node() { case $1 in "" | [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*) echo "a short name of letters, digits, dots and dashes"; return 1 ;; esac; [ ${#1} -le 40 ] || { echo "40 characters at most"; return 1; }; }
+group_ours() { # is the machine in TF a member of our own group? Its name does not say it: two networks can have the same one
+    local mine p
+    mine=$( (fleet_nodes | awk -F'\t' '$11!="-"{print $11}'; ! in_cluster || env_or OPENFSD_CLUSTER_PEERS "" | tr ',' '\n' | sed 's/^[^#]*#//;s,/.*,,') | grep .)
+    for p in "${TF[cluster_key]:-}" $(tr ',' '\n' <<<"${TF[cluster_peers]:-}" | sed 's/^[^#]*#//;s,/.*,,'); do
+        [ -n "$p" ] && grep -qxF -- "$p" <<<"$mine" && return 0
+    done
+    return 1
+}
 fleet_vet() { # NAME ROLE
     local n k=${TF[v2_key]:-} v why
-    VET_NO='' VET_ASK=''
+    VET_NO='' VET_ASK='' VET_GHOST=''
     if ! why=$(v_node "$1"); then VET_NO="\"$1\" cannot be its name: it takes $why."
     elif [ "${TF[systemd]:-0}" != 1 ]; then VET_NO="That machine (${TF[os]:-unknown system}) has no systemd, which starts openfsd: it takes an ordinary Linux such as Debian, Ubuntu or Fedora."
     elif installed && [ "${TF[mark]:-}" = "$(machine_mark)" ]; then VET_NO="That is this server itself. Another machine is needed."
@@ -4736,9 +4826,14 @@ fleet_vet() { # NAME ROLE
         return 1
     fi
     if [ "${TF[active]:-}" = active ]; then
-        k=${TF[cluster_id]:-} n=$(fleet_members | head -n 1)
-        # it has the network's own data: an addition that did not finish
-        if [ -n "$k" ] && [ "$k" = "$([ -z "$n" ] && env_or OPENFSD_CLUSTER_ID "" || fleet_fact "$n" cluster_id)" ]; then return 0; fi
+        k=${TF[cluster_id]:-}
+        if [ -n "$k" ] && group_ours; then
+            # an addition that did not finish: it has the network's own data
+            case $2 in voter | witness | spare) return 0 ;; esac
+            VET_GHOST=$(tr ',' '\n' <<<"${TF[cluster_members]:-}" | awk -F= -v i="${TF[cluster_node]:-}" '$1==i{print $2}')
+            VET_ASK="openfsd runs there already, as a member of the core of this network: adding it as one did not finish. It is taken out of the core first."
+            return 0
+        fi
         VET_ASK="openfsd runs there already, $(case ${k:+group}${TF[role]:-all} in group*) echo "as a member of the group \"$k\"" ;; edge | relay) echo "as the ${TF[role]} of a network" ;; *) echo "as a server of its own" ;; esac)$([ "${TF[fsd_clients]:-0}" = 0 ] || echo " with ${TF[fsd_clients]} clients online")."
     elif [ "${TF[own_data]:-}" = 1 ] && [ "${TF[role]:-all}" = all ]; then VET_ASK="There is an openfsd there already that is stopped, with accounts of its own."
     fi
@@ -4800,8 +4895,13 @@ fs_claim_member() { # NUMBER: from now on it is taken, whatever comes of it
     fleet_nodes | fleet_write "$1" || return 1
     fleet_push || [ $? = 3 ]
 }
+# The number of a member is never given out twice: a new member would look for the old one behind it, and never find the
+# group. The list has the highest one, and a file beside it, because an older openfsdctl drops what it does not know.
+fleet_high() { # the highest number that was given out, as far as is known here
+    { cat "$FLEET.members" 2>/dev/null; awk -F'\t' '$1=="members"{print $2}' "$FLEET" 2>/dev/null; fleet_nodes | cut -f7; } | awk 'BEGIN{m=0} $1+0>m{m=$1+0} END{print m}'
+}
 next_cluster_node() {
-    { awk -F'\t' '$1=="members"{print $2}' "$FLEET" 2>/dev/null; fleet_nodes | cut -f7; } | awk 'BEGIN{m=0} $1+0>m{m=$1+0} END{print m+1}'
+    { fleet_high; for k in "${!FACTS[@]}"; do case $k in *'|cluster_high') echo "${FACTS[$k]}" ;; esac; done; } | awk 'BEGIN{m=0} $1+0>m{m=$1+0} END{print m+1}'
 }
 
 # Copy the inventory to every node. Status 3 when some did not get it: they do with the next sync, or the next change.
@@ -4834,7 +4934,7 @@ cmd_fleet_receive() { # stdin: an inventory; kept when its serial is higher. Say
     new=$(cat)
     s=$(awk -F'\t' '$1=="serial"{print $2}' <<<"$new")
     if [ "${s:-0}" -gt "$(fleet_serial)" ]; then fleet_put <<<"$new" || return 1; fi
-    printf 'fleet_serial=%s\nfleet_sum=%s\n' "$(fleet_serial)" "$(fleet_sum)"
+    printf 'fleet_serial=%s\nfleet_sum=%s\ncluster_high=%s\n' "$(fleet_serial)" "$(fleet_sum)" "$(fleet_high)"
 }
 # The newest list any server has becomes ours (after fleet_refresh). Two managers that changed it at the same time gave
 # their lists the same serial: neither is newer then, SYNC_CLASH has a server with each of the two, status 1.
@@ -4944,8 +5044,10 @@ fleet_sync() {
         { [ "$1" = here ] || fleet_take "$1"; } && fleet_nodes >"$RUN/keep" && fleet_write <"$RUN/keep" || { log "cannot read the list on $1"; return 1; }
     else fleet_adopt || return 2; fi
     for n in $(fleet_names); do [ -n "$(fleet_fact "$n" seen)$(fleet_fact "$n" unreachable)" ] || fleet_refresh "$n"; done
-    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open}
+    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
     fleet_learn
+    # the group is in the list: what was kept to undo it would only undo later settings
+    ! fleet_has_cluster || ! installed || ! as_root test -e "$ENVF.before-group" || group_forget
     steps_reset
     S_AFTER="now_ 'Not every server is up to date yet. Do the same again for the rest: openfsdctl fleet sync'"
     while IFS=$'\t' read -r num n other; do
@@ -5176,7 +5278,7 @@ set_through() {
 node_set() { # NAME [OPTION...] KEY=VALUE...
     local n=$1
     shift
-    if [ "$n" = "$(fleet_self)" ]; then (cmd_set "$@"); else set_through "$(fleet_field "$n" 2)" "$n" "$@"; fi
+    if [ "$n" = "$(fleet_self)" ]; then (cmd_set "$@"); else set_through "$(fleet_ssh "$n")" "$n" "$@"; fi
 }
 # target_set TARGET NAME NAME=VALUE...: settings of a machine, and a restart. It does not wait until the server is ready:
 # a new member of the core is ready only when the group has accepted it, and that is a later step.
@@ -5230,6 +5332,8 @@ fs_start_edge() { # TARGET ROLE EDGE_ID REGION HOST NAME
 }
 
 # Restart the edges and relays one at a time with new core links.
+edges_wait() { [ -z "$(fleet_edges)" ] || printf ' (they restart, one at a time)'; }
+edges_text() { [ -z "$(fleet_edges)" ] || printf ' The edges and relays restart too, one at a time, to learn which core servers there are; clients resume.'; }
 fs_edges_relink() {
     local n links
     links=$(fleet_core_links)
@@ -5247,11 +5351,11 @@ fs_edges_relink() {
 fleet_add() {
     local t=$1 n=$2 role=$3 host=$4 region=$5 caddr=${6:-} id='' num num2
     run_dir
-    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open}
+    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
     num=$(next_edge_id)
     steps_reset
     step_add "Connect to $t" fs_connect "$t"
-    [ -z "$caddr" ] || step_add "See whether it is in the group already" fs_ghost_drop "$caddr" "$n"
+    [ -z "${caddr:-${VET_GHOST:-}}" ] || step_add "See whether it is in the group already" fs_ghost_drop "${caddr:-$VET_GHOST}" "$n"
     step_add "Install openfsd $(fleet_version) on $n" fs_install "$t" "$n"
     step_add "Read its keys" fs_key "$t" "$n"
     case $role in
@@ -5272,7 +5376,7 @@ fleet_add() {
         step_add "Add member $id to the group" fs_member_add "$n" "$id" "$role" "$caddr" "$t"
         [ "$role" = witness ] || step_add "Open its firewall" target_ctl "$t" firewall
         step_add "Add $n to the list" fs_record "$n" "$t" "$( [ "$role" = witness ] && echo witness || fleet_field "$(fleet_members | head -n1)" 3)" "$host" "$num" "" "$id" "$role" "$caddr"
-        [ "$role" = voter ] && step_add "Tell the edges about the new core server" fs_edges_relink
+        [ "$role" = voter ] && step_add "Tell the edges about the new core server$(edges_wait)" fs_edges_relink
         ;;
     *) log "unknown role $role"; return 1 ;;
     esac
@@ -5303,7 +5407,7 @@ fs_add_undo() { # TARGET NAME ROLE MEMBER-ID CLUSTER_ADDR
         ;;
     esac
     if [ ! -e "$RUN/$2.installed" ]; then now_ "$2 was not added, and nothing was changed."; return; fi
-    fs_uninstall "$1" "$2" && now_ "$2 was not added, and nothing is left half done. When the reason above is out of the way, just try again."
+    fs_uninstall "$1" "$2" && now_ "$2 was not added, and nothing is left half done.$([ ! -e "$RUN/key-open" ] || echo " (Its key still opens the core until that restarts.)") When the reason above is out of the way, just try again."
 }
 fs_add_edge_accept() { : >"$RUN/$1.accepted"; fs_cores_accept "$(cat "$RUN/$1.v2key")"; }
 fs_record() { # NAME SSH ROLE HOST EDGE REGION CNODE CROLE CADDR
@@ -5366,14 +5470,43 @@ fs_member_add() { # NAME ID ROLE CADDR TARGET
     log "member $2 did not catch up in 3 minutes"
     return 1
 }
-group_connected() { # NAME ID: is member ID connected? The leader knows; NAME says who leads
+group_status() { # NAME: the group as the one that leads sees it, asked through NAME. Status 1: nobody leads, or it does not say
     local s l
     s=$(node_ctl "$1" cluster status 2>/dev/null) || return 1
     l=$(jq -r 'if .state == "leader" then "" else .leader // 0 end' <<<"$s")
     [ "$l" != 0 ] || return 1
     [ -z "$l" ] || s=$(node_ctl "$1" cluster status --node "$l" 2>/dev/null) || return 1
+    printf '%s' "$s"
+}
+group_connected() { # NAME ID: is member ID connected? The leader knows; NAME says who leads
+    local s
+    s=$(group_status "$1") || return 1
     jq -e --arg id "$2" 'any(.members[]; (.id | tostring) == $id and .connected)' >/dev/null <<<"$s"
 }
+# group_short STATUS ID [restart [IDS]]: "ID IP:PORT" of the members that are away, when the others cannot do without ID:
+# taken out for good they need a majority of those who are left; for a restart, a majority of all (unless everybody is
+# well: a group of two has no other way). IDS: away now, but they come back before. Nothing when they can do without it.
+group_short() {
+    jq -r --arg id "$2" --arg how "${3:-}" --argjson back "[${4:-}]" '
+        [.members[] | select(.raft == "voter" or .raft == "witness")] as $all
+        | [$all[] | select((.id | tostring) != $id)] as $rest
+        | [$rest[] | select(((.connected | not) or ((.last_ack_ms // 0) >= 3000)) and (.id as $i | $back | index($i) | not))] as $off
+        | (if $how == "restart" then $all else $rest end | length / 2 | floor) as $half
+        | if ($rest | length) - ($off | length) > $half or ($off | length) == 0 then empty else $off[] | "\(.id) \(.addr // "-")" end' <<<"$1"
+}
+group_names() { # < "ID IP:PORT" lines: by name, or as "member 4 at 10.0.0.4"
+    local id addr n said=''
+    while read -r id addr; do
+        n=$(fleet_nodes | awk -F'\t' -v i="$id" '$7==i{print $1; exit}')
+        said+=", ${n:-member $id at ${addr%:*}}"
+    done
+    printf '%s' "${said#, }"
+}
+group_no_text() { # NAME AWAY (a, b): why NAME stays, and what can be done
+    printf '%s cannot leave the core now, because %s %s away. Without %s too few members would be left, and nobody could log in anywhere. Bring %s back first, or, if %s gone for good, take that out first: openfsdctl fleet %s' \
+        "$1" "$2" "$(are_ "$2")" "$1" "$2" "$(case $2 in *,*) echo "they are" ;; *) echo "it is" ;; esac)" "$(case $2 in member\ *) echo "sync" ;; *) echo "remove ${2%%, *} --force" ;; esac)"
+}
+are_() { case $1 in *,*) echo are ;; *) echo is ;; esac; } # NAMES (a, b)
 group_blocked() { # NAME IP:PORT
     log "$1 runs, but the other members of the core do not reach it at $2. They talk to each other over UDP port ${2##*:}, in both directions: open it on every one of them, in its firewall and in that of its hosting provider."
 }
@@ -5389,10 +5522,37 @@ fs_cluster_firewall() { # TARGET CADDR: a new member, not in the list yet
 }
 port_of() { case $1 in *:*) printf '%s' "${1##*:}" ;; *) printf '%s' "$CLUSTER_PORT" ;; esac; }
 
-# Can this server's core become a group? FLEET_NO: why not.
-# Making the core redundant was cut short (this machine was switched off, or its power went): the settings of the single
-# server are still beside the ones in use.
+# Making the core redundant was cut short (this machine was switched off, or its power went): what it needs to go on, or
+# back, is still there. $ENVF.before-group: the settings of the single server. group-plan: the rest, one value in each
+# line: what fs_group_record takes (13), the members' cluster keys (3), and for the second and the third server its
+# public key and the folder with what was there before.
 group_cut() { ! fleet_has_cluster && as_root test -s "$ENVF.before-group"; }
+group_plan_write() { # the 13 of fs_group_record
+    local n
+    {
+        printf '%s\n' "$@"
+        for n in "$1" "$4" "$8"; do printf '%s\n' "$(cat "$RUN/$n.ckey")"; done
+        for n in "$4" "$8"; do printf '%s\n' "$(cat "$RUN/$n.v2key")" "$(cat "$RUN/$n.aside" 2>/dev/null)"; done
+    } >"$RUN/group-plan" && root_fn put_file "$RUN/group-plan" "$ETC/group-plan"
+}
+group_plan_read() { # -> GP, and the files in $RUN that the steps have
+    mapfile -t GP < <(as_root cat "$ETC/group-plan" 2>/dev/null)
+    [ ${#GP[@]} = 20 ] || { GP=(); return 1; }
+    printf '%s\n' "${GP[13]}" >"$RUN/${GP[0]}.ckey"
+    printf '%s\n' "${GP[14]}" >"$RUN/${GP[3]}.ckey"
+    printf '%s\n' "${GP[15]}" >"$RUN/${GP[7]}.ckey"
+    printf '%s\n' "${GP[16]}" >"$RUN/${GP[3]}.v2key"
+    printf '%s\n' "${GP[18]}" >"$RUN/${GP[7]}.v2key"
+}
+group_forget() { as_root rm -f "$ENVF.before-group" "$ETC/group-plan"; }
+group_works() { # it was cut short, but all three are there and agree
+    run_dir
+    in_cluster && group_plan_read && cluster_caught_up && [ "$(readyz | jq -r '.cluster.writable' 2>/dev/null)" = true ]
+}
+group_back_text() { # what going back to one server means, for the people online too
+    printf 'This server runs alone again, with the accounts as they are now.%s' "$(! group_plan_read || echo " openfsd on ${GP[3]} and ${GP[7]} is stopped, or runs again as it did before they were taken; clients there are disconnected.")"
+}
+# Can this server's core become a group? FLEET_NO: why not.
 fleet_group_may() {
     local core
     FLEET_NO=''
@@ -5422,25 +5582,25 @@ fleet_group_may() {
 fleet_make_group() {
     local cid=$1 a1=$2 t2=$3 n2=$4 a2=$5 h2=$6 t3=$7 n3=$8 a3=$9 h3=${10} r3=${11:-voter} me e2 e3
     run_dir
-    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open}
+    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
     me=$(fleet_self)
     e2=$(next_edge_id) e3=$(next_edge_id 2)
     steps_reset
-    ! group_cut || step_add "Go back to one server: the last try was cut short" fs_group_back
+    ! group_cut || step_add "Go back to one server: the last try was cut short" fs_group_giveup
     step_add "Connect to $t2 and $t3" fs_connect2 "$t2" "$t3"
     step_add "Install openfsd on $n2" fs_install "$t2" "$n2"
     step_add "Install openfsd on $n3" fs_install "$t3" "$n3"
     step_add "Read the members' keys" fs_group_keys "$me" "$t2" "$n2" "$t3" "$n3"
     step_add "Open the ports between the members" fs_group_firewall "$a1" "$t2" "$a2" "$t3" "$a3"
     step_add "Back up this server's database" cmd_backup
-    step_add "Start the group with this server's data" fs_group_seed "$cid" "$me" "$a1" "$n2" "$a2" "$n3" "$a3" "$r3"
+    step_add "Start the group with this server's data" fs_group_seed "$cid" "$me" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" "$e2" "$e3"
     step_add "Restart this server as member 1" fs_group_start_first "$cid" "$a1"
     step_add "Start $n2 as member 2" fs_group_start_other "$t2" "$cid" 2 "$h2" "$a2" "$e2" "$n2"
     step_add "Start $n3 as member 3 ($r3)" fs_group_start_other "$t3" "$cid" 3 "$h3" "$a3" "$e3" "$n3"
     step_add "Wait until every member has all data" fs_group_wait "2=$n2=$a2" "3=$n3=$a3"
     step_add "Open the ports for clients" fs_group_ports "$t2" "$t3" "$r3"
     step_add "Add the group to the list" fs_group_record "$me" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" "$e2" "$e3"
-    step_add "Tell the edges about every core server" fs_edges_relink
+    step_add "Tell the edges about every core server$(edges_wait)" fs_edges_relink
     step_add "Copy the list to every server" fleet_push
     S_AFTER="fs_group_undo $(printf '%q ' "$t2" "$n2" "$t3" "$n3")"
     steps_run "Make the core redundant" "This server becomes member 1 of group $cid; its clients resume within seconds. If anything goes wrong, it is a single server again, with all its data." || return 1
@@ -5454,15 +5614,17 @@ fs_group_keys() { # ME T2 N2 T3 N3
     cluster_pubkey >"$RUN/$1.ckey" && fs_cluster_key "$2" "$3" && fs_cluster_key "$4" "$5" &&
         target_ctl "$2" key >"$RUN/$3.v2key" && target_ctl "$4" key >"$RUN/$5.v2key"
 }
-fs_group_seed() { # CID ME A1 N2 A2 N3 A3 ROLE3
-    local peers s3=''
-    [ "$8" != voter ] && s3="/$8"
-    peers="1@$3#$(cat "$RUN/$2.ckey"),2@$5#$(cat "$RUN/$4.ckey"),3@$7#$(cat "$RUN/$6.ckey")$s3"
+fs_group_seed() { # CID, and the 13 of fs_group_record
+    local cid=$1 peers s3=''
+    shift
+    [ "${11}" = voter ] || s3="/${11}"
+    peers="1@$2#$(cat "$RUN/$1.ckey"),2@$5#$(cat "$RUN/$4.ckey"),3@$9#$(cat "$RUN/$8.ckey")$s3"
     printf '%s' "$peers" >"$RUN/peers"
-    root_fn put_file "$ENVF" "$ENVF.before-group" || return 1 # here and not in /tmp: it is the way back after a power cut too
+    # here and not in /tmp: it is the way back after a power cut too
+    group_plan_write "$@" && root_fn put_file "$ENVF" "$ENVF.before-group" || return 1
     : >"$RUN/seeded"
     svc stop
-    as_svc "$BIN" cluster seed "$(env_or OPENFSD_DB "$DATA/openfsd.db")" --cluster-id "$1" --node-id 1 \
+    as_svc "$BIN" cluster seed "$(env_or OPENFSD_DB "$DATA/openfsd.db")" --cluster-id "$cid" --node-id 1 \
         --peers "$peers" --cluster-dir "$(cluster_dir)"
 }
 fs_group_start_first() { # CID A1
@@ -5509,7 +5671,7 @@ fs_group_record() { # ME A1 T2 N2 A2 H2 T3 N3 A3 H3 R3 EDGE-NUMBER2 EDGE-NUMBER3
         printf '%s\t%s\t%s\t%s\t%s\t-\t3\t%s\t%s\t%s\t%s\n' "$8" "$7" "$r3" "${10:--}" "${13}" "${11}" "$9" "$(cat "$RUN/$8.v2key")" "$(cat "$RUN/$8.ckey")"
     } | fleet_write || return 1
     : >"$RUN/recorded"
-    as_root rm -f "$ENVF.before-group"
+    group_forget
 }
 fs_group_firewall() { # A1 T2 A2 T3 A3: each opens its own port to the other two
     fw_open "$(port_of "$1")/udp" "${3%:*}"; fw_open "$(port_of "$1")/udp" "${5%:*}"
@@ -5520,33 +5682,165 @@ fs_group_firewall() { # A1 T2 A2 T3 A3: each opens its own port to the other two
 fs_group_ports() { target_ctl "$1" firewall; [ "$3" = witness ] || target_ctl "$2" firewall; } # T2 T3 ROLE3
 fs_group_undo() { # T2 N2 T3 N3
     if [ -e "$RUN/recorded" ]; then now_ "The group works and is in the list. What was left to do is done by: openfsdctl fleet sync"; return; fi
-    [ ! -e "$RUN/seeded" ] || fs_group_back
+    [ ! -e "$RUN/seeded" ] || fs_group_back undo
     fs_uninstall "$1" "$2"
     fs_uninstall "$3" "$4"
+    if as_root test -e "$ENVF.before-group" && [ ! -e "$RUN/alone" ]; then
+        now_ "This server is not back as it was. When the reason above is out of the way: openfsdctl fleet make-group --cancel"
+        return 1
+    fi
+    group_forget
     now_ "The core is one server, as before. When the reason above is out of the way, just try again."
 }
 fleet_group_cancel() {
     run_dir
+    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,alone}
     steps_reset
     step_add "Go back to one server" fs_group_back
-    steps_run "Go back to one server" || return 1
-    ROLL_SAID="This server runs alone again, with all its data."
+    if group_plan_read; then
+        step_add "Give ${GP[3]} back" fs_group_release "${GP[2]}" "${GP[3]}" "${GP[17]}"
+        step_add "Give ${GP[7]} back" fs_group_release "${GP[6]}" "${GP[7]}" "${GP[19]}"
+    fi
+    step_add "Forget the group" group_forget
+    S_AFTER="now_ 'It is not finished. When the reason above is out of the way, do the same again: openfsdctl fleet make-group --cancel'"
+    steps_run "Go back to one server" "The accounts stay as they are now." || return 1
+    ROLL_SAID="This server runs alone again, with the accounts as they are now.$([ ! -s "$RUN/left" ] || echo " $(roll_names left) did not answer. If it comes back, stop openfsd there: sudo openfsdctl stop-disable")"
 }
-fs_group_back() { # this server is alone again, with the data and settings it had before
-    local b old
-    old=$(cluster_dir).failed.$(now)
-    # with a second member it may have taken changes already: they are in a file then
-    if in_cluster && [ "$(readyz | jq -r '.cluster.writable' 2>/dev/null)" = true ]; then
-        b=$DATA/backups/openfsd-cluster-$(date +%Y%m%d-%H%M%S).db # named here: what cmd_backup says goes to the log
-        if cmd_backup "$b"; then now_ "Accounts that were changed in the last minutes are only in this backup: $b"
-        else now_ "The accounts could not be backed up: those changed in the last minutes are only in $old"; fi
+fs_group_giveup() { # all of that as one step, before another try
+    fs_group_back || return 1
+    if group_plan_read; then
+        fs_group_release "${GP[2]}" "${GP[3]}" "${GP[17]}"
+        fs_group_release "${GP[6]}" "${GP[7]}" "${GP[19]}"
+    fi
+    group_forget
+    rm -f "$RUN"/{left,alone}
+}
+fs_group_release() { # TARGET NAME FOLDER: openfsd there is what it was before the group
+    local rc
+    (SSH_QUICK=1; ssh_to "$1" true) </dev/null >/dev/null 2>&1 || { fs_left_out "$2" "openfsd was not stopped there"; return 3; }
+    printf '%s\n' "$3" | grep . >"$RUN/$2.aside"
+    if [ -z "$3" ] || ssh_to "$1" "test -d $3" </dev/null; then : >"$RUN/$2.installed"; fs_uninstall "$1" "$2"; rc=$?; else rc=0; fi # (it went back in an earlier try)
+    rm -f "$RUN/$2.installed" "$RUN/$2.aside"
+    return $rc
+}
+# fleet_group_finish: the group works; the rest of what fleet_make_group does after that.
+fleet_group_finish() {
+    run_dir
+    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,recorded}
+    group_plan_read || { log "this server does not know any more how the group was made: go back to one server, and make it again"; return 1; }
+    steps_reset
+    step_add "Open the ports for clients" fs_group_ports "${GP[2]}" "${GP[6]}" "${GP[10]}"
+    step_add "Add the group to the list" fs_group_record "$(fleet_self)" "${GP[@]:1:12}"
+    step_add "Tell the edges about every core server$(edges_wait)" fs_edges_relink
+    step_add "Copy the list to every server" fleet_push
+    S_AFTER="fs_group_finish_stopped"
+    cp "$RUN/${GP[0]}.ckey" "$RUN/$(fleet_self).ckey" 2>/dev/null # it may have another name by now
+    steps_run "Make the core redundant" "The group works already. What was left to do is done now." || return 1
+    ROLL_SAID="The core is a group of three now: $(fleet_self), ${GP[3]} and ${GP[7]}. Any one of them can fail without taking the network down."
+    said_missing
+}
+fs_group_finish_stopped() {
+    if [ -e "$RUN/recorded" ]; then now_ "The group works and is in the list. What was left to do is done by: openfsdctl fleet sync"
+    else now_ "The group works, but it is not in the list yet. Do the same again: openfsdctl fleet make-group"; fi
+}
+# This server is alone again, with the accounts as they are now. What the group took since it began, minutes or weeks ago,
+# is only in its own store: that becomes the database, and the one from before is kept beside it. "undo": the group began
+# in this run, so it is given up also when its store cannot be read.
+fs_group_back() { # [undo]
+    local undo=${1:-} ts db='' b='' kept='' old said
+    ts=$(date +%Y%m%d-%H%M%S)
+    old=$(cluster_dir).failed.$ts
+    if ! in_cluster; then # it was cut short before that: the settings in use are its own, and can be newer than their copy
+        ! as_root test -d "$(cluster_dir)" || as_root mv "$(cluster_dir)" "$old"
+        health || { svc start; wait_healthy 60; } || { now_ "This server does not run alone again yet: $HEALTH. See: sudo openfsdctl status"; return 1; }
+        : >"$RUN/alone"
+        now_ "This server runs alone, as before the group."
+        return 0
+    fi
+    group_plan_read || true
+    if as_root test -e "$(cluster_dir)/store.db"; then
+        db=$(db_sqlite_path) || db=''
+        if [ -z "$undo" ]; then group_newest_here || return 1; else group_lead_here || true; fi
+        if [ -z "$db$undo" ] && [ "$(readyz | jq -r '.cluster.writable' 2>/dev/null)" = true ]; then
+            log "this server had its accounts in PostgreSQL before the group, and what the group took since then cannot be put back there. Nothing was changed. To keep the group, finish it: openfsdctl fleet make-group"
+            return 1
+        fi
+        b=$DATA/backups/openfsd-cluster-$ts.db # named here: what cmd_backup says goes to the log
+        cmd_backup "$b" || b=''
+        [ -n "$b$undo" ] || { log "the accounts of the group could not be copied (is the disk full?), so nothing was changed"; return 1; }
+        group_others stop || [ -n "$undo" ] || return 1
+        svc stop
+        # once more, now that nothing can be added to it
+        [ -z "$b" ] || cmd_backup "$b" || log "the copy of the accounts is from a moment before the group was stopped"
+        if [ -n "$b" ] && [ -n "$db" ]; then
+            kept=$db.before-group.$ts
+            if ! root_fn db_replace "$db" "$b" "$kept"; then
+                group_others start
+                svc start
+                now_ "The accounts of the group could not be put in place, so the group goes on. They are also in $b"
+                return 1
+            fi
+        fi
     fi
     svc stop
     ! as_root test -d "$(cluster_dir)" || as_root mv "$(cluster_dir)" "$old"
-    root_fn put_file "$ENVF.before-group" "$ENVF" || { now_ "The settings from before could not be put back: they are in $ENVF.before-group"; return 1; }
+    root_fn group_env_back || { now_ "The settings from before the group could not be put back (is the disk full?)"; return 1; }
     svc start
-    if wait_healthy 60; then as_root rm -f "$ENVF.before-group"; now_ "This server runs alone again, with all its data."
-    else now_ "This server does not run alone again yet: $HEALTH. See: sudo openfsdctl status"; return 1; fi
+    wait_healthy 60 || { now_ "This server does not run alone again yet: $HEALTH. See: sudo openfsdctl status.${kept:+ It has the accounts of the group. The database from before that is $kept}"; return 1; }
+    : >"$RUN/alone"
+    if [ -n "$kept" ]; then said="This server runs alone again, with the accounts as they are now. The database from before the group is kept as $kept"
+    elif [ -n "$b" ]; then said="This server runs alone again, with the accounts from before the group. Those that were changed since then are only in this backup: $b"
+    elif as_root test -e "$old/store.db"; then said="This server runs alone again, with the accounts from before the group. Those that were changed since then could not be copied: they are only in $old"
+    else said="This server runs alone again, with all its data."; fi
+    now_ "$said"
+}
+group_env_back() { # (root) only what the group put into the settings goes back: what was changed since then stays
+    local k v
+    put_file "$ENVF" "$ENVF.back" || return 1
+    for k in CLUSTER_ID CLUSTER_NODE_ID CLUSTER_PEERS CLUSTER_DIR CLUSTER_LISTEN V2_KEY; do
+        if v=$(kv_get "$ENVF.before-group" "OPENFSD_$k"); then kv_set "$ENVF.back" "OPENFSD_$k" "$v"; else kv_unset "$ENVF.back" "OPENFSD_$k"; fi && continue
+        rm -f "$ENVF.back"
+        return 1
+    done
+    chgrp "$SVC_USER" "$ENVF.back" 2>/dev/null
+    mv -f "$ENVF.back" "$ENVF"
+}
+group_lead_here() { # this server leads, so that its store has every change there is. Status 1: it does not
+    local s me i
+    me=$(env_or OPENFSD_CLUSTER_NODE_ID "")
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        s=$(ocluster status 2>/dev/null) && [ "$(jq -r '.leader // 0' <<<"$s")" != 0 ] || return 1
+        if [ "$(jq -r '.leader' <<<"$s")" = "$me" ]; then jq -e '.applied >= .commit' >/dev/null <<<"$s" && return 0
+        elif [ "$i" = 1 ] || [ "$i" = 5 ]; then ocluster transfer "$me" >/dev/null 2>&1; fi
+        sleep 1
+    done
+    return 1
+}
+group_newest_here() { # does this server have every change of the group? If not, going back would lose some
+    local i s
+    group_lead_here && return 0
+    s=$(ocluster status 2>/dev/null)
+    if [ "$(jq -r '.leader // 0' <<<"$s" 2>/dev/null)" != 0 ] && [ -n "$s" ]; then
+        log "this server is behind the others of the group, which have newer accounts. Nothing was changed: try again in a minute"
+        return 1
+    fi
+    for i in 2 6; do
+        [ ${#GP[@]} != 0 ] || break
+        (SSH_QUICK=1; target_ctl "${GP[i]}" facts) 2>/dev/null </dev/null | grep -x cluster_writable=true >/dev/null || continue
+        log "the group works without this server, so ${GP[i + 1]} has newer accounts than this one. Nothing was changed. The servers of the group have to reach each other first, over UDP port $(port_of "${GP[1]}") in both directions"
+        return 1
+    done
+}
+group_others() { # stop|start: openfsd on the other two. Stop: two that cannot be stopped would go on as the group. Status 1 then
+    local i n=0 here
+    here=$(ocluster status 2>/dev/null | jq -r --arg me "$(env_or OPENFSD_CLUSTER_NODE_ID "")" '[.members[] | select((.id | tostring) != $me and .connected)] | length' 2>/dev/null)
+    for i in 2 6; do
+        [ ${#GP[@]} != 0 ] && (SSH_QUICK=1; ssh_to "${GP[i]}" "systemctl $1 openfsd") </dev/null >/dev/null 2>&1 || n=$((n + 1))
+    done
+    [ "$1" != stop ] || [ $n -lt 2 ] || [ "${here:-0}" -lt 2 ] || {
+        log "the other two servers of the group run, and cannot be stopped from here: they would go on as the group, without this one. Nothing was changed. Stop openfsd on them first (sudo openfsdctl stop-disable), then do this again"
+        return 1
+    }
 }
 
 # What it means to take NAME out (after fleet_refresh). FLEET_NO: why it cannot be done. FLEET_ASK: what will happen, for
@@ -5579,8 +5873,23 @@ fleet_remove_look() { # NAME
             elif [ "${clients:-0}" -gt 0 ] 2>/dev/null; then FLEET_ASK+=" $(clients_text "$clients") told to move to another server."; fi
             ;;
         esac
+        case $role in edge | relay) FLEET_ASK+=" The core takes its key back when it restarts the next time." ;; esac
     fi
     [ "$role" != relay ] || FLEET_ASK+=" The edges it served talk to each other directly."
+    if [ -n "$cnode" ] && [ "$(fleet_field "$n" 8)" != spare ]; then
+        # (the group itself is asked again before anything is done: group_drop)
+        voters=$(fleet_nodes | awk -F'\t' '$8=="voter" || $8=="witness"' | grep -c .) others=$(member_off)
+        if [ $((voters - $(grep -c . <<<"$others"))) -le $((voters / 2)) ]; then
+            FLEET_NO="More than half of the servers of the core have to be there before one can be taken out, and $(paste -sd, - <<<"$others" | sed 's/,/, /g') $(are_ "$(paste -sd, - <<<"$others")") away. Bring one back first. If they are gone for good, the way out is in docs/runbook.md (a majority lost)."
+            return 1
+        fi
+        others=$(member_off "$n")
+        voters=$(fleet_nodes | awk -F'\t' -v n="$n" '$1!=n && ($8=="voter" || $8=="witness")' | grep -c .)
+        if [ -n "$others" ] && [ $((voters - $(grep -c . <<<"$others"))) -le $((voters / 2)) ]; then
+            FLEET_NO=$(group_no_text "$n" "$(paste -sd, - <<<"$others" | sed 's/,/, /g')")
+            return 1
+        fi
+    fi
     voters=$(fleet_nodes | awk -F'\t' '$8=="voter" || $8=="witness"' | grep -c .)
     if [ -n "$cnode" ] && [ "$(fleet_field "$n" 8)" != spare ]; then
         case $voters in
@@ -5588,6 +5897,7 @@ fleet_remove_look() { # NAME
         2) FLEET_ASK+=" The core is one server again: when it is off, nobody can log in." ;;
         esac
     fi
+    [ -z "$cnode" ] || FLEET_ASK+=$(edges_text)
     [ "$n" != "$(fleet_self)" ] || FLEET_ASK+=" This is the server you are on: manage the network from another one after this."
 }
 # How NAME is, for people (after fleet_refresh). NS_KIND: ok, warn, err, or empty while nothing is known. NS_WORD: a few
@@ -5624,13 +5934,13 @@ fleet_state() { # NAME
 fleet_edit() {
     local n=$1 ssh=$2 host=$3 region=$4 new=$5
     run_dir
-    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open}
+    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
     [ "$new" != "$n" ] || new=''
     steps_reset
     S_AFTER="now_ $(printf '%q' "$n is changed only in part. Do the same again for the rest.")"
     [ -z "$ssh" ] || [ "$ssh" = "$(fleet_field "$n" 2)" ] || {
         [ "$n" = "$(fleet_self)" ] || step_add "Log in at $ssh" fs_same_server "$n" "$ssh"
-        step_add "Note its SSH address" fleet_set_field "$n" 2 "$ssh"
+        step_add "Note its SSH address" fs_note_ssh "$n" "$ssh"
     }
     [ -z "$region" ] || [ "${region#-}" = "$(fleet_field "$n" 6)" ] || {
         step_add "Set its region (it restarts)" node_ctl "$n" set OPENFSD_REGION="${region#-}"
@@ -5660,6 +5970,18 @@ fs_same_server() { # NAME TARGET
 fs_edges_relink_fresh() { unset "FACTS[$1|join_link]"; fs_edges_relink; } # NAME: its link has just changed
 
 clients_text() { if [ "$1" = 1 ]; then printf '1 client is'; else printf '%s clients are' "$1"; fi; }
+member_off() { # [EXCEPT]: the names of the members that vote and are away, as far as was seen
+    local m n l seen=''
+    for m in $(fleet_members); do
+        l=$(fleet_fact "$m" cluster_leader)
+        [ "$(fleet_fact "$m" unreachable)" != 1 ] && [ -n "$l" ] && [ "$l" = "$(fleet_field "$m" 7)" ] && seen=$(fleet_fact "$m" cluster_members)
+    done
+    while IFS=$'\t' read -r n m; do
+        [ "$n" != "${1:-}" ] || continue
+        l=$(tr ',' '\n' <<<"$seen" | awk -F= -v i="$m" '$1==i{print $3}')
+        case $l in true) ;; false) echo "$n" ;; *) [ "$(fleet_fact "$n" unreachable)" != 1 ] && [ "$(fleet_fact "$n" active)" != inactive ] || echo "$n" ;; esac
+    done < <(fleet_nodes | awk -F'\t' '($8=="voter" || $8=="witness") && $7!="-"{print $1 "\t" $7}')
+}
 seen_text() { local t; t=$(fleet_fact "$1" seen); [ -z "$t" ] || printf ' (it last did on %s)' "$(when "$t")"; }
 
 # fleet_remove_node NAME [force]: take a node out of the network (its files stay). force: also when it does not answer;
@@ -5667,7 +5989,7 @@ seen_text() { local t; t=$(fleet_fact "$1" seen); [ -z "$t" ] || printf ' (it la
 fleet_remove_node() {
     local n=$1 role cnode key away=''
     run_dir
-    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open}
+    rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}
     role=$(fleet_field "$n" 3)
     cnode=$(fleet_field "$n" 7)
     key=$(fleet_field "$n" 10)
@@ -5687,16 +6009,17 @@ fleet_remove_node() {
         ;;
     esac
     step_add "Take $n off the list" fs_list_drop "$n" "$([ -n "$cnode" ] || echo "$key")"
-    [ -z "$cnode" ] || step_add "Tell the edges which core servers are left" fs_edges_relink
+    [ -z "$cnode" ] || step_add "Tell the edges which core servers are left$(edges_wait)" fs_edges_relink
     step_add "Copy the list to every server" fleet_push
     [ -n "$away" ] || [ "$n" != "$(fleet_self)" ] || step_add "Stop openfsd on $n" fs_leave "$n" # we: at the very end
     steps_run "Remove $n" || return 1
     ROLL_SAID="$n left the network."
     [ -z "$away" ] || ROLL_SAID+=" It did not answer, so openfsd was not stopped there. If it comes back, stop it there: sudo openfsdctl stop-disable"
-    [ -z "$away" ] || [ ! -e "$RUN/key-open" ] || ROLL_SAID+=". Its key still opens the core until that restarts: openfsdctl fleet restart $(fleet_cores | paste -sd' ' -)"
+    [ ! -e "$RUN/key-open" ] || ROLL_SAID+="${away:+.} Its key still opens the core until that restarts: openfsdctl fleet restart $(fleet_cores | paste -sd' ' -)"
 }
 fs_remove_stopped() { # NAME
-    if [ -n "$(fleet_field "$1" 1)" ]; then now_ "$1 is taken out only in part. Do the same again for the rest: openfsdctl fleet remove $1"
+    if [ -n "$(fleet_field "$1" 7)" ] && [ "${S_STATE[0]:-}" = fail ] && [ ! -e "$RUN/dropped" ]; then now_ "$1 is still part of the network, and runs as before."
+    elif [ -n "$(fleet_field "$1" 1)" ]; then now_ "$1 is taken out only in part. Do the same again for the rest: openfsdctl fleet remove $1"
     else now_ "$1 is out of the network. The other servers are told by: openfsdctl fleet sync"; fi
 }
 fs_leave() { # NAME: it stops for good, and no longer knows the network
@@ -5737,23 +6060,32 @@ fs_member_remove() { # NAME ID
     fs_peers_drop "$id" "$n"
     return 0
 }
+group_can_drop() { # MEMBER-THAT-STAYS ID NAME: are there enough others, now? Says why not
+    local s off
+    s=$(group_heard group_status "$1") || { log "nobody leads the group now: more than half of its members have to be there, or it takes no change. Nothing was changed. If they are gone for good, the way out is in docs/runbook.md (a majority lost)"; return 1; }
+    off=$(group_short "$s" "$2")
+    [ -z "$off" ] || { log "nothing was changed. $(group_no_text "$3" "$(group_names <<<"$off")")"; return 1; }
+}
 group_drop() { # MEMBER-THAT-STAYS ID NAME: 0 only when the group works without ID
     local stay=$1 id=$2 n=$3
     group_has "$stay" "$id"
     case $? in
     0)
+        group_can_drop "$stay" "$id" "$n" || return 1
         if [ "$(group_leader "$(node_ctl "$stay" facts 2>/dev/null)")" = "$id" ]; then
             log "$n leads the group: it hands over to $stay first"
             node_ctl "$stay" cluster transfer "$(fleet_field "$stay" 7)" || { log "$stay could not take over. Nothing was changed"; return 1; }
             group_wait "$stay" "$id" || { log "$stay did not take over. Nothing was stopped: try again in a minute"; return 1; }
+            group_can_drop "$stay" "$id" "$n" || return 1
         fi
         node_ctl "$stay" cluster remove "$id" || return 1
+        : >"$RUN/dropped"
         ;;
     1) log "$n is not a member of the group any more" ;;
     *) log "$stay does not say who is in the group. Nothing was changed: try again in a minute"; return 1 ;;
     esac
     log "checking that the group works without $n"
-    group_wait "$stay" "$id" gone || { log "the group does not work without $n yet, so nothing was stopped: $n keeps running. Try again in a minute"; return 1; }
+    group_wait "$stay" "$id" gone || { log "the group does not work without $n yet, so nothing was stopped: $n keeps running. See whether the others run (openfsdctl fleet status), then do the same again"; return 1; }
 }
 fs_peers_drop() { # ID [NAME]: no member (but NAME, which leaves) expects it at its next start
     local m cur new
@@ -5824,10 +6156,31 @@ fs_left_out() { # NAME [what it misses]
 roll_names() { # FILE: a, b, c
     cat "$RUN/$1" 2>/dev/null | paste -sd, - | sed 's/,/, /g'
 }
+# Before the first server is changed: can each member of the core restart when its turn comes? They have the same rule
+# (cluster_spare_me), but the edges come first, and would be changed when the core refuses.
+fs_core_ready() {
+    local m id ask s off back=''
+    local -a ids=()
+    while IFS= read -r m; do
+        id=$(fleet_field "$m" 7)
+        [ -n "$id" ] && [ "$(fleet_field "$m" 8)" != spare ] && [ "$(fleet_fact "$m" unreachable)" != 1 ] || continue
+        # one that is down goes first, and may well come back with this
+        if [ "$(fleet_fact "$m" healthy)" = 1 ]; then ids+=("$id"); else back+=",$id"; fi
+    done <"$RUN/plan"
+    [ ${#ids[@]} != 0 ] && ask=$(member_to_ask) && s=$(group_heard group_status "$ask") || return 0 # nobody leads: nothing gets worse
+    for id in "${ids[@]}"; do
+        off=$(group_short "$s" "$id" restart "${back#,}")
+        [ -n "$off" ] || continue
+        s=$(group_names <<<"$off") m=$(group_names <<<"$id -")
+        log "$s $(are_ "$s") away, so $m cannot restart now: too few servers of the core would be left, and nobody could log in. Nothing was changed. Bring $s back first, or, if $(case $s in *,*) echo "they are" ;; *) echo "it is" ;; esac) gone for good, take that out: openfsdctl fleet remove ${s%%, *} --force"
+        return 1
+    done
+}
+core_ready_step() { ! fleet_has_cluster || step_add "See whether the core can spare each of its servers for a moment" fs_core_ready; }
 roll_rest() { # planned, not done
     { sed 's/^/-/' "$RUN"/{done,left} 2>/dev/null; sed 's/^/+/' "$RUN/plan" 2>/dev/null; } | awk '{n=substr($0,2)} /^-/{gone[n]} /^[+]/ && !(n in gone)' | cut -c2-
 }
-roll_plan() { rm -f "$RUN"/{plan,done,failed,left,unsent,key-open}; fleet_rolling_order >"$RUN/plan"; }
+roll_plan() { rm -f "$RUN"/{plan,done,failed,left,unsent,key-open,broken,alone,dropped}; fleet_rolling_order >"$RUN/plan"; }
 # After a failure in the middle (S_AFTER): which servers are done, which are not, and how to go on.
 fs_roll_stopped() { # WORD COMMAND-TO-GO-ON
     local rest failed
@@ -5838,7 +6191,8 @@ fs_roll_stopped() { # WORD COMMAND-TO-GO-ON
     [ -z "$failed" ] || now_ "Failed: $failed. The reason is above."
     [ -z "$rest" ] || now_ "Not touched: $rest."
     [ ! -s "$RUN/left" ] || now_ "Left out, no answer: $(roll_names left)."
-    now_ "To go on${failed:+ when $failed is well again}: openfsdctl ${2% } $(roll_rest | paste -sd' ' -)"
+    if [ -s "$RUN/broken" ]; then now_ "Do not go on with $(cat "$RUN/broken"), which does not work there. When a newer version is out: openfsdctl fleet update"
+    else now_ "$([ -n "$failed" ] && echo "When the reason above is out of the way, go on with" || echo "To go on"): openfsdctl ${2% } $(roll_rest | paste -sd' ' -)"; fi
 }
 # At the end: ROLL_SAID says how many servers were done; status 1 when one was left out.
 roll_done() { # WORD
@@ -5859,19 +6213,21 @@ said_missing() { # what an addition did not reach
 # before the next. Stops at the first node that does not come back (that
 # node is rolled back by itself).
 fleet_update() {
-    local v=$1 n before=''
+    local v=$1 n before='' before_n
     run_dir
     roll_plan
     steps_reset
     S_AFTER="fs_roll_stopped Updated 'fleet update $v'"
     step_add "Get openfsd $v, and see whether every server can take it" fs_can_take "$v"
+    core_ready_step
+    before_n=${#S_LABELS[@]}
     while IFS= read -r n; do
         [ "$(fleet_fact "$n" version)" = "$v" ] && { echo "$n" >>"$RUN/done"; continue; }
         [ -z "$before" ] || step_add "Watch $before before the next one" fs_settle "$before"
         step_add "Update $n to $v" fs_roll "$n" fs_update_node "$n" "$v"
         before=$n
     done <"$RUN/plan"
-    if [ ${#S_LABELS[@]} = 1 ]; then ROLL_SAID="Every server runs $v already."; log "$ROLL_SAID"; return 0; fi
+    if [ ${#S_LABELS[@]} = "$before_n" ]; then ROLL_SAID="Every server runs $v already."; log "$ROLL_SAID"; return 0; fi
     steps_run "Update the network to $v" "One server at a time; each must be healthy before the next. Clients of a server that restarts resume on it or move to another." || return 1
     roll_done "openfsd $v runs on"
 }
@@ -5879,7 +6235,12 @@ fs_can_take() { # VERSION: every server that is to be updated is new enough for 
     local a b n min cur old=''
     for a in $(for n in $(cat "$RUN/plan"); do fleet_fact "$n" arch; echo; done | sort -u); do
         b=$(bundle_for "$1" "$a") || return 1
-        min=$(tar -xzOf "$b" openfsd/release.json 2>/dev/null | jq -r '.min_upgrade_from // empty' 2>/dev/null)
+        min=$(tar -xzOf "$b" openfsd/release.json 2>/dev/null)
+        if [ -n "$min" ]; then min=$(jq -r '.min_upgrade_from // empty' <<<"$min" 2>/dev/null)
+        elif ver_is_release "$1"; then # the bundle does not say it: the release notes do
+            if rel_ask; then min=$(rel_list dev | awk -F'\t' -v v="$1" '$1==v{print $3; exit}')
+            else log "whether openfsd $1 needs another version first is not known: ${REL_ERR:-GitHub does not answer}"; fi
+        fi
         [ -n "$min" ] || continue
         while IFS= read -r n; do
             cur=$(fleet_fact "$n" version)
@@ -5890,7 +6251,7 @@ fs_can_take() { # VERSION: every server that is to be updated is new enough for 
 }
 fs_update_node() { # NAME VERSION
     local t a b
-    t=$(fleet_field "$1" 2)
+    t=$(fleet_ssh "$1")
     if [ "$1" != "$(fleet_self)" ]; then push_ctl "$t" || return 1; fi
     a=$(fleet_fact "$1" arch)
     [ -z "$a" ] && a=$(node_ssh "$1" "uname -m" | sed 's/amd64/x86_64/;s/arm64/aarch64/')
@@ -5907,7 +6268,7 @@ fs_update_node() { # NAME VERSION
     # the last line is what the user reads: not only that the version from before runs again, but why
     a=$(node_ctl "$1" facts 2>/dev/null </dev/null)
     b=$(sed -n 's/^update_undone=//p' <<<"$a")
-    case $b in "openfsd $2 "*) log "$1: $b. openfsd $(sed -n 's/^version=//p' <<<"$a") $(grep -qx healthy=1 <<<"$a" && echo "runs there again" || echo "is back, but it is not healthy either")" ;; esac
+    case $b in "openfsd $2 "*) echo "openfsd $2" >"$RUN/broken"; log "$1: $b. openfsd $(sed -n 's/^version=//p' <<<"$a") $(grep -qx healthy=1 <<<"$a" && echo "runs there again" || echo "is back, but it is not healthy either")" ;; esac
     return 1
 }
 fs_settle() { # NAME: a version that crashes after some seconds must not reach the next server
@@ -5924,6 +6285,7 @@ fleet_restart() {
     roll_plan
     steps_reset
     S_AFTER="fs_roll_stopped Restarted 'fleet restart'"
+    core_ready_step
     while IFS= read -r n; do step_add "Restart $n" fs_roll "$n" node_ctl "$n" restart; done <"$RUN/plan"
     steps_run "Restart the servers" "One at a time, each healthy before the next. Clients resume within seconds." || return 1
     roll_done "Restarted"
@@ -5944,6 +6306,7 @@ fleet_set_all() {
     steps_reset
     for kv in "$@"; do if is_secret "${kv%%=*}" "${kv#*=}"; then said+=("${kv%%=*}=..."); else said+=("$kv"); fi; done
     S_AFTER="fs_roll_stopped Changed $(printf '%q' "fleet set $(printf '%q ' "${said[@]}")")"
+    core_ready_step
     while IFS= read -r n; do step_add "$n: $(printf '%s ' "${@%%=*}" | sed 's/OPENFSD_//g;s/ $//' | tr 'A-Z' 'a-z')" fs_roll "$n" node_set "$n" "$@"; done <"$RUN/plan"
     steps_run "Change a setting everywhere" "One server at a time; each restarts with it and must be healthy before the next." || return 1
     roll_done "Changed on"
@@ -6623,9 +6986,9 @@ comes back by itself if the new one does not come up healthy.
   --bundle FILE     from a file, without downloading
   --force           also when the server is not healthy now
 @rollback
-rollback [--yes]
+rollback [--force] [--yes]
 Go back to the version from before the last update. Asks first; --yes does
-not.
+not. --force: also while another core server is off (nobody can log in then).
 @auto-update
 auto-update [on|off] [OPTIONS]
 Automatic updates: show how they are set, or change it.
@@ -9294,7 +9657,7 @@ net_items() {
         v=$(fleet_fact "$n" version)
         d=''
         [ -z "$NS_WHY" ] || d="${NS_WHY%.}. "
-        if [ "$(fleet_fact "$n" unreachable)" = 1 ]; then d+="Enter shows what to do."; else d+="$(fleet_field "$n" 2)$([ -z "$(fleet_field "$n" 6)" ] || echo ", region $(fleet_field "$n" 6)"). $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) fleet_field "$n" 3 ;; esac)")"; fi
+        if [ "$(fleet_fact "$n" unreachable)" = 1 ]; then d+=$([ -n "$(fleet_fact "$n" fix)" ] && echo "Enter shows what to do." || echo "Enter: ask it again, change its address, or take it out."); else d+="$(fleet_field "$n" 2)$([ -z "$(fleet_field "$n" 6)" ] || echo ", region $(fleet_field "$n" 6)"). $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) fleet_field "$n" 3 ;; esac)")"; fi
         if [ "${W:-80}" -lt 54 ]; then row_ $((wn + 2)) "$n" 0 "$dot$G_DOT $NS_WORD$C_0"
         else row_ $((wn + 2)) "$n" 13 "$(role_words "$n")" 9 "${NS_CLIENTS:--}" 0 "$dot$G_DOT $NS_WORD$C_0"; fi
         if [ -z "$v" ] || [ "$v" = "$newest" ]; then v=''; else d="openfsd $v, others run $newest. $d"; fi
@@ -9315,6 +9678,9 @@ net_items() {
         fi
         M_INTRO="$t.${NET_WRONG:+ $C_WARN${NET_WRONG}Choose \"Sync the servers\".$C_0}"
     fi
+    for n in $(fleet_names); do
+        [ "$(fleet_fact "$n" cluster_cut)" != 1 ] || M_INTRO+=" ${C_WARN}Making the core redundant was cut short$([ "$count" -lt 2 ] || echo " on $n"): \"Make the core redundant\"$([ "$count" -lt 2 ] || echo " there") finishes it, or goes back.$C_0"
+    done
     menu_sep ""
     menu_add add "Add a server" "An edge or a relay$(fleet_has_cluster && echo ", or another member of the core"). openfsd is installed there over SSH; it takes about ten seconds."
     fleet_has_cluster || menu_add group "Make the core redundant" "The accounts and logins on three servers in place of one, so that any of them can fail. It takes two more machines."
@@ -9406,7 +9772,7 @@ node_items() { # NAME
     [ "$(fleet_fact "$n" active)" = inactive ] || menu_add restart "Restart"
     [ "$(fleet_fact "$n" active)" = active ] && [ "$(fleet_field "$n" 7)" = "" ] && [ "$role" = edge ] && menu_add stop "Stop" "Its clients move to another server. It stays part of the network."
     [ "$(fleet_fact "$n" active)" != inactive ] || menu_add start "Start"
-    newer=$(fleet_version)
+    newer=$(fleet_top)
     if [ -n "$v" ] && [ -n "$newer" ] && [ "$v" != "$newer" ] && ver_lt "$v" "$newer"; then menu_add update "Update to $newer" "What the network runs. For a newer release: Update every server."; fi
     prev=$(fleet_fact "$n" previous_version)
     [ -z "$prev" ] || menu_add rollback "Go back to $prev" "The version it ran before."
@@ -9435,7 +9801,7 @@ scr_node() { # NAME
         restart) ui_confirm "Restart $n?" "It is away for a few seconds.${who:- Nobody is connected to it.}$(net_logins "$n")" yes "Restart it" "Cancel" && node_do "Restart $n" "$n runs again and is healthy." "$n" restart ;;
         stop) ui_confirm "Stop $n?" "It stays part of the network, and starts again with the machine or with \"Start\" here.${who/resume on it within seconds, or/}" no "Stop it" "Cancel" && node_do "Stop $n" "$n is stopped." "$n" stop ;;
         start) node_do "Start $n" "$n runs." "$n" start ;;
-        update) v=$(fleet_version); ui_confirm "Update $n to $v?" "The database is backed up and the server restarts. If $v does not work there, the version it has now comes back by itself.$who$(net_logins "$n")" yes "Update it" "Cancel" && scr_do "Update $n" "$n runs openfsd $v now." fs_update_node "$n" "$v" && fleet_refresh "$n" ;;
+        update) v=$(fleet_top); ui_confirm "Update $n to $v?" "The database is backed up and the server restarts. If $v does not work there, the version it has now comes back by itself.$who$(net_logins "$n")" yes "Update it" "Cancel" && scr_do "Update $n" "$n runs openfsd $v now." fs_update_node "$n" "$v" && fleet_refresh "$n" ;;
         rollback)
             v=$(fleet_fact "$n" previous_version)
             ui_confirm "Go back to $v on $n?" "It ran $v before. The server restarts, and what runs now is kept.$who$(net_logins "$n")" no "Go back" "Cancel" && node_do "Go back to $v on $n" "$n runs openfsd $v again." "$n" rollback
@@ -9477,7 +9843,7 @@ node_details() { # NAME -> VIEW_LINES
     case $(fleet_field "$n" 3) in all | core) det "Join link" "$(fct join_link)" ;; esac
     VIEW_LINES+=("" "${C_B}Addresses$C_0")
     det "For clients" "$(fleet_field "$n" 4)"
-    det SSH "$(fleet_field "$n" 2)"
+    det SSH "$(fleet_field "$n" 2)$([ "$(fleet_ssh "$n")" = "$(fleet_field "$n" 2)" ] || echo ", from this computer $(fleet_ssh "$n")")"
     det "In the group" "$(fleet_field "$n" 9)"
     VIEW_LINES+=("" "${C_B}Machine$C_0")
     [ -z "$(fct disk_free_mb)" ] || { mb_ "$(fct disk_free_mb)"; det "Disk free" "$R"; }
@@ -9494,7 +9860,7 @@ logs_fetch() { # beside the screen: what it said until now is drawn, the rest co
     (
         SSH_QUICK=1
         if node_ctl "$LOG_NODE" logs -n 2000 >"$f.new" 2>"$f.err" </dev/null; then mv "$f.new" "$f"; rm -f "$f.why"
-        else ssh_why "$(fleet_field "$LOG_NODE" 2)" "$(cat "$f.err")"; echo "$SSH_WHY" >"$f.why"; fi
+        else ssh_why "$(fleet_ssh "$LOG_NODE")" "$(cat "$f.err")"; echo "$SSH_WHY" >"$f.why"; fi
     ) &
     LOG_PID=$!
 }
@@ -9592,6 +9958,19 @@ free_name() { # the name the machine in TF has, or the next one that nobody in t
 v_new_node() { v_node "$1" || return 1; [ -z "$(fleet_field "$1" 1)" ] || { echo "There is a server called $1 in this network already."; return 1; }; }
 machine_words() { printf '%s, %s%s' "${TF[os]:-Linux}" "${TF[arch]:-}" "$([ "${TF[installed]:-0}" = 1 ] && echo ", openfsd ${TF[version]:-} is there" || echo ", no openfsd yet")"; } # the machine in TF
 
+add_says() { # ROLE: what adding it does, and to whom
+    local s t=''
+    s="openfsd $(fleet_version) is installed there"
+    case $1 in
+    edge | relay) s+=". The core restarts once to let it in; its clients are back within seconds." ;;
+    witness) s+=". Nothing restarts." ;;
+    *)
+        [ "$1" != voter ] || t=$(edges_text)
+        s+=", and all accounts are copied to it.${t:- Nothing restarts.}"
+        ;;
+    esac
+    printf '%s' "$s"
+}
 scr_add_server() {
     local t name role=edge host region='' caddr def=go say
     scr_target "Add a server" "Which machine? USER@ADDRESS, as you would give it to ssh. A fresh Linux server is fine. This machine has to be able to log in there with an SSH key, as root or a user with sudo; when it cannot yet, the next screen helps." "${ADD_T:-}" || return
@@ -9600,11 +9979,7 @@ scr_add_server() {
     while :; do
         fleet_vet "$name" "$role"
         menu_reset
-        case $role in
-        edge | relay) say="openfsd $(fleet_version) is installed there. The core restarts once to let it in; its clients are back within seconds." ;;
-        *) say="openfsd $(fleet_version) is installed there, and all accounts are copied to it. Nothing restarts." ;;
-        esac
-        [ -n "$VET_NO" ] || menu_add go "Add it" "$say"
+        [ -n "$VET_NO" ] || menu_add go "Add it" "$(add_says "$role")"
         form_row ssh Machine "$t" "$(machine_words)."
         form_row name Name "$name" "What it is called in this network."
         form_row role Role "$role" "$(role_about "$role")"
@@ -9641,7 +10016,7 @@ scr_role() { # ROLE -> REPLY_KEY
     if fleet_has_cluster; then
         roles+=" voter witness spare"
         r=$(fleet_nodes | awk -F'\t' '$8=="voter" || $8=="witness"' | grep -c .)
-        [ $((r % 2)) = 0 ] || more="The core has $r servers that vote. One more vote does not let another one of them fail: that takes two. An edge gives more room, a spare is ready to take over."
+        [ $((r % 2)) = 0 ] || more="The core has $([ "$r" = 1 ] && echo "one server that votes" || echo "$r servers that vote"). One more vote does not let another one of them fail: that takes two. An edge gives more room, a spare is ready to take over."
     else more="To keep the accounts on more than one server, go back and choose \"Make the core redundant\"."; fi
     menu_reset
     for r in $roles; do menu_add "$r" "$(case $r in edge) echo "Edge" ;; relay) echo "Relay" ;; voter) echo "Voter: another full core server" ;; witness) echo "Witness" ;; *) echo "Spare" ;; esac)" "$(role_about "$r")"; done
@@ -9653,7 +10028,16 @@ scr_make_group() {
     local -a T=() N=() A=() H=() M=() S=() O=()
     fleet_group_may || { ui_msg "$title" "$FLEET_NO" warn; return; }
     if group_cut; then
-        ui_confirm "$title" "The last try was cut short. Before anything else this server becomes a single one again, with all its data. After that you can try once more." yes "Go back to one server" "Not now" || return
+        if group_works; then
+            menu_reset
+            menu_add keep "Keep the group" "What was left to do is done now.$(edges_text)"
+            menu_add back "Go back to one server" "$(group_back_text)"
+            ui_menu "$title" "The last try was cut short, but the group works: this server, ${GP[3]} and ${GP[7]}." keep || return
+            if [ "$REPLY_KEY" = keep ]; then net_do "$title" fleet_group_finish
+            else ui_confirm "Go back to one server?" "$(group_back_text)" no "Go back" "Cancel" && net_do "Go back to one server" fleet_group_cancel; fi
+            return
+        fi
+        ui_confirm "$title" "The last try was cut short. $(group_back_text) After that you can try once more." yes "Go back to one server" "Not now" || return
         net_do "Go back to one server" fleet_group_cancel || return
     fi
     for i in 2 3; do
@@ -9675,7 +10059,7 @@ scr_make_group() {
         done
         [ "${N[2]}" != "${N[3]}" ] || no+="Both servers are called ${N[2]}: give one another name."
         menu_reset
-        [ -n "$no" ] || menu_add go "Make it redundant" "It takes about ten seconds. This server is backed up and restarts once.$online If something fails, it is a single server again with all its data."
+        [ -n "$no" ] || menu_add go "Make it redundant" "It takes about ten seconds. This server is backed up and restarts once.$(edges_text)$online If something fails, it is a single server again with all its data."
         form_row id "Name of the group" "$id" "Servers of a group with another name are refused."
         form_row a1 "This server, core" "$a1" "Where the other two reach this server: a numeric address and a UDP port. A private network between them is best."
         for i in 2 3; do
@@ -9792,7 +10176,7 @@ scr_fleet_update() {
     fleet_refresh
     busy "Asking GitHub for releases$G_ELL"
     fleet_choose
-    cur=$(fleet_version)
+    cur=$(fleet_top)
     for n in $(fleet_names); do v=$(fleet_fact "$n" version); [ -z "$v" ] || [ "$v" = "$cur" ] || behind+=", $n runs $v"; done
     while :; do
         menu_reset
@@ -10713,7 +11097,7 @@ fleet_problems() {
     done < <(fleet_clashes)
     while read -r n num other; do ghost_text "$n" "$num" "$other"; done < <(fleet_ghosts)
     for n in $(fleet_names); do
-        [ "$(fleet_fact "$n" cluster_cut)" != 1 ] || printf 'Making the core redundant was cut short on %s. Do it again there, or go back to one server: openfsdctl fleet make-group --cancel\n' "$n"
+        [ "$(fleet_fact "$n" cluster_cut)" != 1 ] || printf 'Making the core redundant was cut short on %s. Finish it there: openfsdctl fleet make-group. Or go back to one server: openfsdctl fleet make-group --cancel\n' "$n"
     done
     fleet_same_list || printf 'The servers do not have the same list of the network. Repair it with: openfsdctl fleet sync\n'
 }
@@ -10831,10 +11215,23 @@ cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 
     if [ $cancel = 1 ]; then
         no_args "$@"
         group_cut || die "there is nothing to cancel: no try to make the core redundant was cut short on this server"
+        run_dir
+        ask_first "$(group_back_text) Go back to one server?" if-asked
         fleet_group_cancel || return 1
         echo "$ROLL_SAID"
         return
     fi
+    if group_cut && group_works; then
+        for a in "${1:-}" "$(if [ $# -gt 3 ]; then printf '%s' "$5"; else printf '%s' "${2:-}"; fi)"; do
+            [ -z "$a" ] || [ "$a" = "${GP[2]}" ] || [ "$a" = "${GP[6]}" ] || die "the last try was cut short, but its group with ${GP[3]} (${GP[2]}) and ${GP[7]} (${GP[6]}) works. To keep it: openfsdctl fleet make-group, without any servers. To go back to one server: openfsdctl fleet make-group --cancel"
+        done
+        ask_first "The last try was cut short, but the group with ${GP[3]} and ${GP[7]} works. Keep it, and do what is left?$(edges_text)" if-asked
+        fleet_group_finish || return 1
+        echo "$ROLL_SAID"
+        return
+    fi
+    # cut short before the group worked: the same servers once more
+    if [ $# = 0 ] && group_cut && { run_dir; group_plan_read; }; then set -- "${GP[@]:2:9}"; fi
     case $# in
     2 | 3) t2=$1 n2='' a2='' h2='' t3=$2 n3='' a3='' h3='' r3=${3:-voter} ;;
     8 | 9) t2=$1 n2=$2 a2=$3 h2=$4 t3=$5 n3=$6 a3=$7 h3=$8 r3=${9:-voter} ;;
@@ -10861,7 +11258,7 @@ cmd_fleet_group() { # [--id ID] [--addr IP:PORT] SSH2 NAME2 IP2:PORT HOST2 SSH3 
     [ -z "$VET_ASK" ] || [ $replace = 1 ] || die "$t3: $VET_ASK To take it all the same: --replace"
     id=${id:-$(group_id)}
     printf 'Group %s: %s (%s), %s (%s) and %s (%s, %s).\n' "$id" "$(fleet_self)" "$addr" "$n2" "$a2" "$n3" "$a3" "$r3" >&2
-    ask_first "Make the core redundant with them? This server restarts once; its clients resume." if-asked
+    ask_first "Make the core redundant with them? This server restarts once; its clients resume.$(edges_text)" if-asked
     fleet_make_group "$id" "$addr" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" || return 1
     echo "$ROLL_SAID"
 }
@@ -10958,14 +11355,14 @@ cmd_fleet_connect() { # USER@HOST: this machine manages the network that server 
     key=$(ssh_to "$t" "OPENFSD_CTL_CALLER=1 $CTL key" 2>/dev/null </dev/null)
     n=$(fleet_nodes | awk -F'\t' -v k="$key" 'k!="" && $10==k{print $1; exit}')
     if [ -n "$n" ] && [ "$(fleet_fact "$n" unreachable)" = 1 ]; then
-        log "$n was listed as $(fleet_field "$n" 2), which does not answer from here: it is $t now"
-        fleet_set_field "$n" 2 "$t"
-        fleet_push
+        fleet_ssh_here "$n" "$t" || return 1
+        log "$n is $(fleet_field "$n" 2) in the list of servers, which does not answer from here: this computer uses $t for it"
+        fleet_refresh "$n"
     fi
     printf 'This machine manages the network %s now, without openfsd running on it. Its servers:\n\n' "$(fleet_network)"
     fleet_table status
     for n in $(fleet_names); do
-        [ "$(fleet_fact "$n" unreachable)" != 1 ] || { printf 'When a server has another address for you: openfsdctl fleet edit NAME --ssh USER@HOST\n'; break; }
+        [ "$(fleet_fact "$n" unreachable)" != 1 ] || { printf 'When a server has another address for this computer: openfsdctl fleet connect USER@HOST with that one\n'; break; }
     done
     return 0
 }
@@ -10983,10 +11380,19 @@ fleet_newer() { # VERSION: servers that run a newer one than that
 }
 # The version for "update every server": the newest release the network can move to, else the one that runs here already.
 # FLEET_V, and FLEET_V_WHY when there is something to say about it.
+fleet_top() { # the newest version that runs in the network: after an update that stopped on the way, that is not ours
+    local n v best
+    best=$(fleet_version)
+    for n in $(fleet_names); do
+        v=$(fleet_fact "$n" version)
+        ! ver_is_release "$v" || ! ver_is_release "$best" || ! ver_lt "$best" "$v" || best=$v
+    done
+    printf '%s\n' "$best"
+}
 fleet_choose() {
     local cur
     update_settings
-    cur=$(fleet_version)
+    cur=$(fleet_top)
     installed || U_CHANNEL=$(fleet_fact "$(fleet_nodes | awk -F'\t' '$3!="witness"{print $1; exit}')" channel)
     rel_look "$cur" "${U_CHANNEL:-stable}" 0
     FLEET_V=${REL_TAG:-$cur} FLEET_V_WHY=$REL_WHY
@@ -11220,7 +11626,7 @@ main() {
     auto-update-config) cmd_auto_update_config "$@" ;;
     firewall) cmd_firewall "$@" ;;
     firewall-allow) fw_open "$1" "${2:-}" ;;
-    cluster) ocluster "$@" ;;
+    cluster) cmd_cluster "$@" ;;
     cluster-caught-up) if cluster_caught_up; then echo yes; else echo "$CLUSTER_WHY"; return 1; fi ;;
     migrate-legacy) cmd_migrate_legacy "$@" ;;
     legacy-rollback) cmd_legacy_rollback "$@" ;;

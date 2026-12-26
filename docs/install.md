@@ -107,7 +107,7 @@ one is printed. Options and values are checked first: a wrong one changes nothin
 | `/etc/openfsd/history/` | the last 30 versions of `openfsd.env`, for undo |
 | `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, status of the last check |
 | `/etc/openfsd/old-server*` | how the older server was running that this one replaced, for `legacy-rollback` |
-| `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them) |
+| `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them); `fleet.conf.members` beside it: the highest member number given out, because none is ever used twice |
 | `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available` |
 | `/etc/systemd/system/openfsd.service` (+ `.d/10-openfsdctl.conf`) | the service, as the `openfsd` user |
 | `/etc/systemd/system/openfsd-update.{service,timer}` | the hourly update check |
@@ -162,7 +162,7 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl setup` | the questions of the installation again |
 | `openfsdctl backup [FILE]`, `openfsdctl backups` | copy the database; list the copies |
 | `openfsdctl restore FILE [--yes]` | go back to one |
-| `openfsdctl update [--check] [--version V\|--bundle FILE] [--force] [--yes]`, `openfsdctl rollback [--yes]` | [Updates](#updates) |
+| `openfsdctl update [--check] [--version V\|--bundle FILE] [--force] [--yes]`, `openfsdctl rollback [--force] [--yes]` | [Updates](#updates) |
 | `openfsdctl auto-update [on\|off] [--channel C] [--window HH-HH\|any] [--soak HOURS] [--stagger MINUTES]` | show or change automatic updates; `sudo systemctl start openfsd-update` looks for one now |
 | `openfsdctl fleet COMMAND` | [several servers](#networks-of-servers): `list`, `status`, `add`, `edit`, `remove`, `restart`, `update`, `set`, `make-group`, `sync`, `push`, `connect` |
 | `openfsdctl cluster ARGUMENTS` | `openfsd cluster` with this server's settings |
@@ -421,6 +421,9 @@ server can be lost without losing the ability to manage the others.
 
 **From a machine that is no server**: `openfsdctl fleet connect USER@SERVER` fetches the list from
 any server of the network. After that `openfsdctl` opens the Network screen there; it needs no root.
+When the list has an address for a server that does not answer from this computer (one in a private
+network, say), `connect` with the address that does keeps it for that server on this computer only, in
+`fleet.conf.here` beside the list: no server gets it, and no `sync` replaces it.
 
 | Command (after `openfsdctl fleet`) | |
 |---|---|
@@ -430,7 +433,7 @@ any server of the network. After that `openfsdctl` opens the Network screen ther
 | `remove NAME [--force]` | `--force`: also when it does not answer |
 | `restart [NAME...]`, `update [VERSION] [NAME...]` | one at a time; without names, all of them |
 | `set NAME=VALUE... [SERVER...] [--stdin]` | [settings](configuration.md); those that belong to one server (addresses, ports, files) take the name of that one |
-| `make-group USER@HOST USER@HOST [voter\|witness] [--id ID] [--addr IP:PORT] [--replace]` | make the core redundant; `make-group --cancel` goes back to one server after a try that was cut short |
+| `make-group USER@HOST USER@HOST [voter\|witness] [--id ID] [--addr IP:PORT] [--replace]` | make the core redundant. After a try that was cut short: `make-group` alone finishes it, `make-group --cancel` goes back to one server |
 | `sync [--from NAME]`, `push` | the newest list, and what a server missed while it was off |
 | `connect USER@HOST` | manage the network of that server from here |
 
@@ -466,20 +469,34 @@ into a group of three (or two and a witness), keeping its data:
 3. restarts this server as member 1, starts the other two, and waits until all three agree;
 4. records the group, and gives every edge all core links.
 
-If any of this fails, this server is a single server again with the data it had, and the other two
-are as they were. When the power goes in the middle, `fleet status` says so afterwards: the same
-command begins with the way back, and `make-group --cancel` does only that.
+If any of this fails, this server is a single server again with all its data, and the other two
+are as they were. When the power goes in the middle, `fleet status` says so afterwards:
 
-**A restart never takes the majority of the core away**: `restart`, `set`, `update` and what the
-network commands do on a core server are refused while another one is off, unless `--force` is given.
-The one that leads hands over first.
+- `make-group` without servers finishes it. When the group works with all three servers, that is only
+  what was left to do (firewall, list, edges); when it does not, it begins with the way back and makes
+  the group again.
+- `make-group --cancel` goes back to one server, also days later. The accounts are the ones the group has
+  then: its store becomes the database of this server, and the database from before is kept as
+  `openfsd.db.before-group.DATE`. Settings that were changed since then stay. The other two servers are
+  stopped, or run again what they ran before. It refuses while the others have newer accounts than this
+  server, and when its accounts were in PostgreSQL before (finish the group then).
+
+**A restart never takes the majority of the core away**: `restart`, `set`, `update`, `rollback` and what
+the network commands do on a core server are refused while another one is off, unless `--force` is given.
+Only a server that answers at that moment counts, so one that stopped a second ago is off too.
+The one that leads hands over first. `fleet restart`, `fleet set` and `fleet update` ask the core before
+they change the first server, so the edges are not changed when the core would refuse.
 
 **Remove a server** says first what it means for the people on it and for the core. It stops the server
 and disables its service (its files stay), takes its key off the core, or takes it out of the group
-first if it is a member. With `--force`, for one that does not answer, the servers of a redundant core
-restart one at a time, so that the key opens nothing any more; a single core refuses it from its next
-restart on. The only server with the accounts cannot be removed. With two core servers
-left, nobody can log in while either of them is off or restarts.
+first if it is a member. The core accepts the key of a removed edge or relay until it restarts the next
+time, which openfsdctl says. With `--force`, for one that does not answer, the servers of a redundant
+core restart one at a time, so that the key opens nothing any more.
+
+The only server with the accounts cannot be removed, and neither can a member of the core that the others
+need for their majority. When one of three is off, that one has to come back or be taken out first;
+`--force` does not change this, because nobody could log in afterwards. With two core servers left, nobody
+can log in while either of them is off or restarts.
 
 **Two people changed the list at the same time**: `sync` shows what the two lists do not agree on and asks
 which one counts (`--from NAME`). `status` and the Network screen say when this, or two servers with
@@ -534,7 +551,7 @@ start, else within the hour) finishes it:
 `openfsdctl update`, or **Updates** in the console, does the same at once.
 
 `openfsdctl update` does the same by hand, at once; `openfsdctl update --check` only looks.
-`openfsdctl rollback` goes back to the previous binary, and the version it leaves is recorded in
+`openfsdctl rollback` goes back to the previous binary (with `--force` also while another core server is off), and the version it leaves is recorded in
 `BAD_VERSIONS` too, or the next automatic update would bring it back. When the older version cannot read the
 database any more, the copy from before the update takes its place, without what changed since then; the
 newer database is kept beside it. If the older version does not run with that copy either, the newer one comes
@@ -548,7 +565,7 @@ restores the majority the others' restarts need); one that cannot be reached is 
 server waits until the last one has been healthy for 20 seconds. When the version does not work on
 one, that server goes back to what it ran, and the rest is not touched. It never installs a version
 older than what a server runs, and it looks first whether every server is new enough for VERSION
-(`min_upgrade_from`).
+(`min_upgrade_from`: in `release.json` in the bundle, or else in the release notes).
 
 Settings in `/etc/openfsd/openfsdctl.conf` (`openfsdctl auto-update`, or **Updates** in
 the console): `AUTO_UPDATE` (`on`/`off`), `CHANNEL`, `WINDOW`, `SOAK_HOURS`, `STAGGER_MIN`. A
@@ -603,7 +620,7 @@ Once that is released, nothing more is published until `version` names the next 
 `tools/next-version.sh` works out the names.
 
 The bundle (`make dist`) holds `openfsd`, `install.sh`, `openfsd.service`, `legacy-export.sh`,
-`LICENSE` and `VERSION`.
+`LICENSE`, `VERSION` and `release.json` (the version, and `min_upgrade_from` of `deploy/release.conf`).
 
 ## Versions and compatibility
 

@@ -5,8 +5,9 @@
 # tools/dist.sh BIN VERSION OUT: the Linux server bundle (make dist).
 #
 # openfsd-linux-ARCH.tar.gz holds openfsd/{openfsd, install.sh, openfsd.service,
-# legacy-export.sh, LICENSE, VERSION}. install.sh (openfsdctl) installs it;
-# the release workflow publishes it with SHA256SUMS.
+# legacy-export.sh, LICENSE, VERSION, release.json}. install.sh (openfsdctl) installs it;
+# the release workflow publishes it with SHA256SUMS. release.json says from which version
+# on a server can update to this one (min_upgrade_from in deploy/release.conf; empty: any).
 set -eu
 bin=$1 version=$2 out=$3
 [ -x "$bin" ] || { echo "dist: no $bin (run make first)" >&2; exit 1; }
@@ -21,6 +22,8 @@ cp "$here/deploy/openfsd.service" "$here/tools/legacy-export.sh" "$here/LICENSE"
 chmod 0755 "$tmp/openfsd/openfsd" "$tmp/openfsd/install.sh" "$tmp/openfsd/legacy-export.sh"
 chmod 0644 "$tmp/openfsd/openfsd.service" "$tmp/openfsd/LICENSE"
 printf '%s\n' "$version" >"$tmp/openfsd/VERSION"
+min=$(sed -n 's/^min_upgrade_from=//p' "$here/deploy/release.conf" | tr -d "\"' ")
+printf '{"version":"%s","min_upgrade_from":"%s"}\n' "$version" "$min" >"$tmp/openfsd/release.json"
 mkdir -p "$(dirname "$out")"
 # reproducible: fixed order, owner and times
 (cd "$tmp" && find openfsd -type f | LC_ALL=C sort >list &&
