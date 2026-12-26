@@ -22,9 +22,9 @@ permissions:
 env:
   MAKEFLAGS: -j4
 
-# What does not need another job's result is a job of its own. A push starts 18
+# What does not need another job's result is a job of its own. A push starts 20
 # at once; a free account gets 20 at a time, for all its pushes together, so
-# many more would only wait for each other.
+# more would only wait for each other.
 # timeout-minutes: 360 is the most GitHub allows a job.
 jobs:
   linux:
@@ -56,6 +56,27 @@ jobs:
         with:
           persist-credentials: false
       - run: make CC=${{ matrix.cc }} asan
+
+  # The released server's build, static and in the release's Alpine, and the
+  # tests there: release.yml does not run them again for what this publishes.
+  linux-static:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm] # x86_64, aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          # shellcheck disable=SC2016 # for the shell in Alpine
+          tools/ci-alpine.sh '
+            make -j"$(nproc)" LDFLAGS=-static openfsd
+            make -j"$(nproc)" test
+            ./openfsd --version
+          '
 
   # What needs no build, or only a small tool.
   checks:
@@ -240,7 +261,7 @@ jobs:
   # tag a commit that changes a workflow and is no branch's head any more.
   newest:
     if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'beta')
-    needs: [linux, linux-asan, checks, texts, ctl-check, api-contract, macos-cross, windows-cross, windows-native, client-checks, adapters, adapter-packages, upgrade]
+    needs: [linux, linux-asan, linux-static, checks, texts, ctl-check, api-contract, macos-cross, windows-cross, windows-native, client-checks, adapters, adapter-packages, upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

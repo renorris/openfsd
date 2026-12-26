@@ -32,7 +32,7 @@ COPY tools ./tools
 ARG VERSION=docker
 RUN make -j"$(nproc)" VERSION="$VERSION" LDFLAGS=-static openfsd
 
-# The release workflow has built and tested the binary already: it puts it
+# The release workflow has built the binary already: it puts it
 # here and builds with --build-arg BINARY=prebuilt. (Makefile is named so that
 # the step also works without a binary, for builders that run every stage.)
 FROM ${ALPINE} AS prebuilt

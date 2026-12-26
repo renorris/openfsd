@@ -102,22 +102,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The tests only for a tag: before a development build or a candidate,
+      # c.yml has run them on this commit, in the same Alpine (linux-static).
       - name: Build, test and bundle (static, musl)
         env:
           VERSION: ${{ needs.version.outputs.tag }}
+          KIND: ${{ needs.version.outputs.kind }}
           ARCH: ${{ matrix.arch }}
         run: |
-          for i in 1 2 3 4 5; do
-            for reg in public.ecr.aws/docker/library docker.io/library; do
-              ALPINE="$reg/alpine@$ALPINE_DIGEST"
-              docker pull -q "$ALPINE" && break 2
-            done
-            sleep $((i * 10))
-          done
-          docker run --rm -v "$PWD:/src" -w /src -e VERSION -e ARCH "$ALPINE" sh -euc '
-            apk add --no-cache build-base tar gzip >/dev/null
+          # shellcheck disable=SC2016 # for the shell in Alpine
+          tools/ci-alpine.sh '
             make -j"$(nproc)" VERSION="$VERSION" LDFLAGS=-static openfsd
-            make -j"$(nproc)" VERSION="$VERSION" test
+            if [ "$KIND" = release ]; then make -j"$(nproc)" VERSION="$VERSION" test; fi
             make VERSION="$VERSION" LDFLAGS=-static DIST_ARCH="$ARCH" dist
             ./openfsd --version
           '
@@ -265,18 +261,23 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Only for a tag, like the tests: c.yml has done it before it calls this. The
+  # steps are skipped and not the job, or the jobs that need it would be too.
   ctl-check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: ${{ !inputs.kind }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: tools/ci-apt.sh shellcheck
-      - run: make ctl-check
+      - if: ${{ !inputs.kind }}
+        run: tools/ci-apt.sh shellcheck
+      - if: ${{ !inputs.kind }}
+        run: make ctl-check
 
   # The container image, one architecture at a time, from the binary the linux
-  # job built and tested. Pushed by digest only: nobody gets it until
+  # job built. Pushed by digest only: nobody gets it until
   # image-tags names it, after the release is out.
   image:
     needs: [version, linux, ctl-check]

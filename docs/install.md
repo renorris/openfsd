@@ -680,7 +680,7 @@ The release `terrain-1` holds only [terrain](#terrain) and is no version of open
 files. The others are versions:
 
 `.github/workflows/release.yml` builds static Linux bundles for x86_64 and aarch64 (musl, in
-Alpine) and the Windows server, runs the tests, and publishes a GitHub release with the bundles,
+Alpine) and the Windows server, and once the tests have passed publishes a GitHub release with the bundles,
 `install.sh` (stamped with the version), `SHA256SUMS` and `release.json`. A change goes through
 three branches, and each publishes for its own channel:
 
