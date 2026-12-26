@@ -505,7 +505,28 @@ typedef struct {
     int up;
     udp_addr ext;
     char how[16];
+    udp_sock mark;     /* sends to itself (settle) */
+    int marks_sent, marks, mark_events;
 } world;
+
+static void on_mark(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    world *w = ud;
+    uint8_t b[16];
+    udp_msg m;
+    (void)l;
+    (void)s;
+    (void)ev;
+    w->mark_events++;
+    for (;;) {
+        memset(&m, 0, sizeof m);
+        m.buf = b;
+        m.cap = sizeof b;
+        if (udp_recv_batch(&w->mark, &m, 1) != 1)
+            return;
+        w->marks++;
+    }
+}
 
 static void on_ext(void *ud, const udp_addr *ext, const char *how)
 {
@@ -548,11 +569,13 @@ static void world_open(world *w)
         r->c[i].fd = SOCK_INVALID;
     T_EQ_INT(udp_open(&r->pxp, "127.0.0.1", 0, 0), 0);
     T_EQ_INT(udp_open(&r->ssdp, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&w->mark, "127.0.0.1", 0, 0), 0);
     r->web = sock_listen("127.0.0.1:0", 16, &r->web_port);
     T_ASSERT(r->web != SOCK_INVALID);
     loop_add(w->l, r->pxp.fd, LOOP_READ, on_router_pxp, r);
     loop_add(w->l, r->ssdp.fd, LOOP_READ, on_router_ssdp, r);
     loop_add(w->l, r->web, LOOP_READ, on_web, r);
+    loop_add(w->l, w->mark.fd, LOOP_READ, on_mark, w);
     w->cfg.local_port = LOCAL_PORT;
     w->cfg.fn = on_ext;
     w->cfg.random = test_random;
@@ -585,6 +608,8 @@ static void world_close(world *w)
     loop_remove(w->l, r->pxp.fd);
     loop_remove(w->l, r->ssdp.fd);
     loop_remove(w->l, r->web);
+    loop_remove(w->l, w->mark.fd);
+    udp_close(&w->mark);
     udp_close(&r->pxp);
     udp_close(&r->ssdp);
     sock_close(r->web);
@@ -599,11 +624,34 @@ static int pass(world *w, int ms)
     return n;
 }
 
-/* Until nothing arrives any more. */
+/* What was sent on this computer before has arrived: a datagram of our own,
+ * sent after it, has come through the same queue. macOS delivers from a thread
+ * of its own, at times later than any short wait. Returns how much else came. */
+static int arrived(world *w)
+{
+    long long end = loop_now_ms() + 5000;
+    int seen = 0, marks = w->mark_events;
+    udp_addr self;
+    udp_addr_parse(&self, "127.0.0.1", udp_local_port(&w->mark));
+    send_to(&w->mark, &self, "m", 1);
+    w->marks_sent++;
+    while (w->marks < w->marks_sent && loop_now_ms() < end)
+        seen += pass(w, 100);
+    T_EQ_INT(w->marks, w->marks_sent);
+    w->marks_sent = w->marks;
+    return seen - (w->mark_events - marks);
+}
+
+/* Until nothing arrives any more. A connection takes a few turns that nobody
+ * sees, so nothing has to come several times. */
 static void settle(world *w)
 {
-    while (pass(w, w->r.silent ? 0 : 4) > 0)
-        ;
+    int quiet;
+    do {
+        for (quiet = 0; quiet < 4; quiet++)
+            if (arrived(w) > 0)
+                quiet = -1;
+    } while (pass(w, w->r.silent ? 0 : 4) > 0);
 }
 
 /* Time does not move meanwhile; a slow machine has 5 real seconds. */
