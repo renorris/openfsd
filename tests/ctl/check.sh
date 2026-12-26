@@ -9,6 +9,9 @@
 # install.sh follows (AGENTS.md). It also lints the script and unit-tests its
 # pure helpers. Needs bash 4+; shellcheck when installed.
 set -u
+# A signal that was ignored when bash started cannot be trapped, and the tests of a lost connection do that: CI's runner
+# ignores SIGPIPE, so begin again without that (GNU env; not on macOS, where nothing ignores it)
+if [ -n "$(trap -p PIPE)" ] && env --default-signal=PIPE true 2>/dev/null; then exec env --default-signal=PIPE bash "$0" "$@"; fi
 cd "$(dirname "$0")/../.." || exit 2
 S=install.sh
 fails=0
@@ -17,6 +20,9 @@ ok() { :; }
 # As CI's runner and systemd's services have it: a program whose reader has gone is not ended, it says "Broken pipe".
 # Ignored here too, so that this finds the same on every machine.
 trap '' PIPE
+
+# A part in ( ) below ends without a word where set -u meets a variable nobody has set and 2>/dev/null is in force. So its
+# last line is "exit 0", and any other status means that the rest of its tests was left out.
 
 # ---- the script parses and lints --------------------------------------------
 bash -n "$S" || fail "bash -n $S"
@@ -479,7 +485,8 @@ t_eq "$(show_value OPENFSD_HTTP_ADDR 127.0.0.1:8000)" 127.0.0.1:8000 "show_value
     BROKEN=none; rollback_try || echo "a rollback fails"
     is "$(cat "$BIN")" v2.0.0 "a rollback that works"
     rm -rf "$top"
-) >"$together/updates" 2>&1
+    exit 0
+) >"$together/updates" 2>&1 || fail "the tests of the updates did not run to their end"
 while IFS= read -r l; do fail "updates: $l"; done <"$together/updates"
 
 # ---- commands: help, options, arguments -----------------------------------------------------
@@ -543,7 +550,8 @@ while IFS= read -r l; do fail "updates: $l"; done <"$together/updates"
     "demo_pilots= |"*"|beta |witness ") ;;
     *) echo "completion of values" ;;
     esac
-) >"$together/help" 2>&1
+    exit 0
+) >"$together/help" 2>&1 || fail "the tests of the help did not run to their end"
 while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
 # wrong arguments: refused with status 2, a sentence and nothing done; and never an endless loop
 # shellcheck disable=SC2034,SC2030,SC2031,SC2329
@@ -623,7 +631,8 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     bad "Did you mean: openfsdctl status" main statsu
     bad "Did you mean: openfsdctl help status" main help statsu
     rm -rf "$top"
-) >"$together/arguments" 2>&1
+    exit 0
+) >"$together/arguments" 2>&1 || fail "the tests of the arguments did not run to their end"
 while IFS= read -r l; do fail "arguments: $l"; done <"$together/arguments"
 # ---- commands: settings that are put back, who may look, the log, passwords ------------------
 # shellcheck disable=SC2034,SC2030,SC2031,SC2329
@@ -736,7 +745,8 @@ while IFS= read -r l; do fail "arguments: $l"; done <"$together/arguments"
     date() { echo then; }
     is "$(cmd_backups | awk -F'\t' '{print NF, $3}')" "3 /b/x.db" "backups in a pipe"
     rm -rf "$d"
-) >"$together/settings" 2>&1
+    exit 0
+) >"$together/settings" 2>&1 || fail "the tests of the settings did not run to their end"
 while IFS= read -r l; do fail "commands: $l"; done <"$together/settings"
 # what the server refuses is not written: src/app/metar.c, src/fsd/tiers.c, split_addrs in src/main.c
 takes() { # KEY no|ok VALUE...
@@ -1081,7 +1091,8 @@ while read -r l; do fail "small windows: $l"; done < <(sort -u "$together/win" |
     health; [ "$HEALTH" = "it does not start: the machine ran out of memory" ] || echo "out of memory: $HEALTH"
     show='ActiveState=inactive\nSubState=dead\nNRestarts=3\nResult=success\n' journal=''
     health; [ "$HEALTH" = stopped ] || echo "stopped: $HEALTH"
-) >"${TMPDIR:-/tmp}/ctl-check.$$" 2>&1
+    exit 0
+) >"${TMPDIR:-/tmp}/ctl-check.$$" 2>&1 || fail "the tests of why it does not start did not run to their end"
 while read -r l; do fail "why it does not start: $l"; done <"${TMPDIR:-/tmp}/ctl-check.$$"
 rm -f "${TMPDIR:-/tmp}/ctl-check.$$"
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"
@@ -1767,7 +1778,8 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
     f=$(chmod() { case $2 in "$RUN"/*) command chmod 0600 "$2" ;; *) command chmod "$@" ;; esac; }; prog_dir x); case $f in "$PROG_TMP/x.$$."*) ;; *) echo "where /tmp is noexec, programs run from '$f'" ;; esac
     is "$(ls "$RUN" | grep -c '^x')" 1 "folders for programs that are left"
     : >"$top/through"
-) >"$together/whole.out" 2>&1
+    exit 0
+) >"$together/whole.out" 2>&1 || fail "the tests of whole databases did not run to their end"
 [ -e "$together/whole/through" ] || fail "the tests of what must not be cut in half end in the middle: $(tail -n 2 "$together/whole.out")"
 wait $cut1 $cut2
 for f in whole cut-update cut-set; do while IFS= read -r l; do fail "what must not be cut in half: $l"; done <"$together/$f.out"; done
@@ -1809,6 +1821,7 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
     mkdir "$net"
     QUIET=1 RUN_LOG=$net/log LOGF=/dev/null RUN=$net HAS_SYSTEMD=1 ENVF=$net/env CONF=$net/conf ETC=$net FLEET=$net/fleet.conf
     CACHE=$net/cache XDG_CACHE_HOME=$net/cache HOME=$net OPENFSD_SSH_KEY=''
+    ui_glyphs; NO_COLOR=1 ui_colors
     as_root() { "$@"; }
     is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
     has() { case $1 in *"$2"*) ;; *) echo "$3: '$1' has no '$2'" ;; esac; }
@@ -2337,6 +2350,9 @@ openfsd.env" "what is left of another group"; [ ! -e "$DATA/cluster" ] || echo "
     # on the other two: stopped for good, and the last change that it has is noted
     (
         DATA=$net/off ENVF=$net/off/env; mkdir -p "$DATA/cluster"; echo log >"$DATA/cluster/raft.log"; ix=7
+        if ! stat -c %n / >/dev/null 2>&1; then # on a Mac: group_mark's, in the words of its own stat
+            mkdir "$net/off/bin"; printf '#!/bin/sh\nshift 2\nexec /usr/bin/stat -f "%%N %%i %%z %%m" "$@"\n' >"$net/off/bin/stat"; chmod +x "$net/off/bin/stat"; PATH=$net/off/bin:$PATH
+        fi
         member() { printf 'OPENFSD_CLUSTER_ID=lab\nOPENFSD_CLUSTER_NODE_ID=2\nOPENFSD_CLUSTER_PEERS="1@10.0.0.1:7100#%s,2@10.0.0.2:7100#c-b/voter"\n' "$1" >"$ENVF"; }
         state() { echo "$1" >"$net/off/active"; echo "$2" >"$net/off/enabled"; }; now_is() { echo "$(cat "$net/off/active") $(cat "$net/off/enabled")"; }
         in_cluster() { [ -n "$(env_or OPENFSD_CLUSTER_ID "")" ]; }
@@ -2493,7 +2509,8 @@ EOF
     is "$(target_caddr)" "10.0.0.9:7100" "the address in the core"
     row a all 1 - - - | sed 's/a.example.org/10.0.0.1/' | fleet; is "$(target_host root@10.0.0.9)" 10.0.0.9 "the address in a private network"
     v_new_node a >/dev/null && echo "a name in use is taken"; v_new_node c || echo "a new name is refused"
-) >"$together/network" 2>&1
+    exit 0
+) >"$together/network" 2>&1 || fail "the tests of the network did not run to their end"
 while IFS= read -r l; do fail "network: $l"; done <"$together/network"
 
 # ---- a move from an older server, cut short anywhere: no database gets lost --------------
