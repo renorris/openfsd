@@ -7,6 +7,8 @@ like VATSIM, on a server you control.
 
 - Pilots and controllers keep the clients they know: **vPilot, xPilot, swift,
   EuroScope, vatSys and VRC**.
+- They **talk** to each other over the radios of those clients. It sounds like the real thing: weaker with
+  distance, blocked by mountains, crackling on shortwave, and two at once spoil each other.
 - Connections are **encrypted**, and survive server restarts and updates without anyone noticing.
 - A **website** shows live traffic on a map, and lets you manage users and settings.
 - Controllers can train on **aircraft the server flies**, steered by an instructor: the
@@ -78,8 +80,8 @@ These clients work, on Windows, in these versions:
 | xPilot | 3.0.2 | vatSys | 1.4.20 |
 | swift | 0.15.170 | VRC | 1.3.0 |
 
-Each opens signed in to your network, without asking for an account, password or server. There is no voice.
-[Client adapters](docs/adapters.md) says what else is different, client by client.
+Each opens signed in to your network, without asking for an account, password or server, and with voice.
+[Client adapters](docs/adapters.md) says what is different, client by client.
 
 > **Classic FSD connections on port 6809 are officially unsupported.** They send passwords
 > unencrypted, nobody helps with them or promises fixes, and they may go away in any release. The port is

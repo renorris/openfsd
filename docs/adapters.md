@@ -37,7 +37,8 @@ Every adapter keeps to this:
 - The CID, password and server saved in the client's own settings are not read, sent or changed.
 - Started the usual way, without the openfsd client, it is the same as ever, and not on your
   openfsd network. Nothing in its folder is changed.
-- There is no voice.
+- Voice works in all of them, on networks that have it: with other people on your network, whichever of these clients
+  they use. VATSIM's voice servers are never used.
 
 Only the original program is started. A copy that was patched for an older openfsd server is refused,
 and the launcher says to install the client again from its own website.
@@ -61,10 +62,16 @@ scenery differs from theirs.
   you have chosen for unknown types, and changes when its type comes later;
 - settings are kept apart from those of a normal start. The first start copies yours, without the account;
 - vPilot does not look for a new version of itself. To update it, start it the usual way. The openfsd client
-  says so when the new version is not supported yet.
+  says so when the new version is not supported yet;
+- voice, on networks that have it, uses vPilot's own microphone, output, volumes and push-to-talk: choose them on the
+  *Audio* and *Push-To-Talk (PTT)* pages of its settings. COM1 and COM2 follow your radios in the simulator. The sound
+  of a radio comes from openfsd in place of vPilot's: *Disable realistic ATC audio effects* turns the radio effects
+  off, whatever the openfsd client's *Voice* page says. Without a microphone you can still listen. On a network
+  without voice vPilot says so in its messages, and the microphone is closed. When voice comes back, or a supervisor's
+  mute ends, while you hold the push-to-talk key, press it again to talk.
 
 On a PC without a sound device vPilot saves no settings in a normal start, until its voice is switched off. In a
-start from the openfsd client it saves them.
+start from the openfsd client it has no voice there, and saves them.
 
 ### xPilot
 
@@ -74,6 +81,12 @@ start from the openfsd client it saves them.
 - xPilot does not look for a new version of itself. To update it, start it the usual way, but only when the
   table above names the new version;
 - aircraft models are installed in a normal start;
+- voice works on networks that have it. Choose the microphone, headset, speaker, volumes and HF squelch on xPilot's
+  own *Audio* page in its settings: they win over what you set in the openfsd client. The push-to-talk key is the one
+  you gave xPilot in X-Plane; keys set in the openfsd client do not count. COM1 and COM2 follow the radios of your
+  aircraft. The sound of a radio comes from openfsd in place of xPilot's: *Disable Realistic Radio Effects* turns it
+  off. *Split Output Audio Channels* is not available with openfsd's voice: you hear each radio in both ears. Without
+  a microphone you can still listen. On a network without voice the line under the buttons says so;
 - while the line under the buttons says *Reconnecting*, your session is kept: aircraft nearby fly on for
   15 seconds, then stand still until the connection is back;
 - when X-Plane closes, others see your aircraft standing for up to a minute. Connect again within it to go on;
@@ -87,6 +100,12 @@ start from the openfsd client it saves them.
 - if you have never set swift up, its own set-up opens first. swift itself opens when you are done;
 - start your simulator before you connect. The aircraft type then fills itself in, and you only enter a callsign;
 - you file your flight plan in swift itself. All settings are the same as in a normal start;
+- voice, on networks that have it, uses swift's own microphone, output, volumes and push-to-talk. Choose the devices
+  and volumes on swift's *Audio setup* page and the push-to-talk key under *Hotkeys* in its settings. COM1 and COM2
+  follow your radios in swift, and you transmit on one of them at a time. The sound of a radio comes from openfsd in
+  place of swift's: *Disable realistic audio simulation* turns it off, whatever the openfsd client's settings say.
+  When voice stops, a supervisor mutes you or you choose another device while you hold the push-to-talk key, press it
+  again to go on. On a network without voice the login page says so;
 - while the login page says *Reconnecting*, your session is kept: aircraft nearby fly on for 15 seconds, then
   stand still until the connection is back;
 - when you close the simulator, swift logs you off after about 20 seconds;
@@ -104,6 +123,12 @@ start from the openfsd client it saves them.
   with openfsd are kept apart from those of a normal start. All other settings are the same in both;
 - your INFO lines are your ATIS: whoever asks for it gets them. A separate connection for an ATIS station is not
   available;
+- voice: on a network that has it, a small window of openfsd's, *Voice (openfsd)*, opens when you connect. *PRIM*,
+  *RCV* and *XMT* in *Voice Communication Setup* switch text and voice together; the window switches voice alone. In
+  it you receive, transmit and cross-couple each frequency, choose headset or speaker and the volume, see who is
+  talking, add a frequency, and run a recording (WAV) as your ATIS. Choose the devices and the push-to-talk key in the
+  openfsd client, on its page [*Voice*](client.md#voice). You need a primary frequency to be heard. No antenna sites
+  are sent: the network estimates them from your position. On a network without voice the window does not open;
 - EuroScope does not look for a new version of itself. Install a new one only when the table above names it;
 - when the connection is lost, the *Message* tab says so and your session is kept: aircraft fly on for 15 seconds,
   then stand still until the connection is back. The picture in the toolbar goes on saying *Connected*;
@@ -114,7 +139,13 @@ start from the openfsd client it saves them.
 - settings are kept apart from those of a normal start. The first start copies yours, without the account;
 - when the profile has no position for your callsign, open your position from the *Position* menu before you
   connect;
-- there is no voice. Text and text ATIS work; the ATIS goes out when you press *Broadcast*;
+- text and text ATIS work. The ATIS goes out when you press *Broadcast*;
+- voice, on networks that have it, uses vatSys's own microphone, headset, speaker, volumes and push-to-talk key. You
+  get the frequencies of your sector in the profile, and receive, transmit and cross-couple them in vatSys as always.
+  The network places their antennas by your position. The sound of a radio comes from openfsd in place of vatSys's. An
+  ATIS with sound is repeated by the network. Without a microphone you can still listen. The lines between controllers
+  are not available. On a network without voice the audio window says so, and the microphone is closed. As in vPilot,
+  a key held while voice comes back has to be pressed again;
 - plug-ins work as always. openfsd does not control what they contact;
 - vatSys does not look for a new version of itself. To update it, start it the usual way, but only when the
   table above names the new version. Profile updates work.
@@ -125,6 +156,12 @@ start from the openfsd client it saves them.
   no profile;
 - traffic appears once a sector file is open (*File > Open Sector*), because VRC takes your place from it;
 - tick *PRIM* for your frequency in the Communications panel before you send text on the radio;
+- voice: on a network that has it, a small window of openfsd's, *Voice (openfsd)*, opens when you connect. *PRIM*,
+  *TX* and *RX* in the Communications panel switch text and voice together, and its title shows who is talking; the
+  window switches voice alone. In it you receive, transmit and cross-couple each frequency, choose headset or speaker
+  and the volume, add a frequency, and run a recording (WAV) as your ATIS. Choose the devices and the push-to-talk key
+  in the openfsd client, on its page [*Voice*](client.md#voice). You need a primary frequency to be heard. No antenna
+  sites are sent: the network estimates them from your position. On a network without voice the window does not open;
 - VRC does not look for a new version of itself;
 - while the title says *Reconnecting*, your session is kept: aircraft fly on for 15 seconds, then stand still until
   the connection is back.
@@ -171,7 +208,7 @@ Between them is this contract, the same for all six. Each adapter has one progra
 ```text
 openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
                [--p2p off|group|nearby] [--p2p-group CODE] [--network NAME]
-               [--state DIR] [--client DIR] [--hold SECONDS]
+               [--state DIR] [--client DIR] [--voice FILE] [--hold SECONDS]
                [--headless] [--no-dialogs] [-- client options]
 ```
 
@@ -184,13 +221,15 @@ openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
 | `--network NAME` | what to call the network in the client. It may come from a server or a link, so it is untrusted: plain text, limited in length, no control characters |
 | `--state DIR` | the adapter's own directory: its device key, resume state, log and `status.json` |
 | `--client DIR` | where the client is installed |
+| `--voice FILE` | the user's settings for voice, [`voice.conf`](client.md#settings-and-keys). The file may not be there yet: then they are the defaults. When it is there and cannot be read, or its folder is missing, the defaults count too, and `voice_error` says so. It is replaced whole when the user changes something, and the adapter follows it. The openfsd client passes this only to adapters of its own release: older ones refuse options they do not know |
 | `--hold SECONDS` | how long the session outlives a client that went away |
 | `--headless`, `--no-dialogs` | no window or message box of the adapter's own. The openfsd client always passes both |
 
 `DIR/status.json` is rewritten every second while the client runs:
 
 ```json
-{"client_connected":true,"online":true,"reconnecting":false,"callsign":"EIN123","stopped":false,"error":""}
+{"client_connected":true,"online":true,"reconnecting":false,"callsign":"EIN123","stopped":false,"error":"",
+ "voice":"ready","voice_error":""}
 ```
 
 `client_connected` is true once the user has connected in the client, and `online` once the network
@@ -198,6 +237,33 @@ has accepted the session. The last write has `"stopped":true`, with the reason i
 not end well. Before that, while the client is open and offline, `error` is the reason why, such as a
 refused login or an adapter that has stopped working. It is empty again once the network has accepted
 a session. An adapter may add fields.
+
+`voice` says how the client stands with voice, and `voice_error` is a sentence for the user when a sound device
+that the adapter opens is missing or refused, or the user's settings cannot be read, else empty. The openfsd client shows both while `online` is true:
+
+| `voice` | Meaning |
+|---|---|
+| `off` | the client has no voice, or runs without it. No fault, and the same as no such field |
+| `offline` | it waits for a session |
+| `none` | this network has no voice |
+| `elsewhere` | another program on this computer has voice for the same account |
+| `listen` | the user hears others, and can talk once the position is known |
+| `ready` | voice works |
+| `muted` | by a supervisor: the user hears others, and is not heard |
+| `cut` | the user talked for too long: nothing goes out until the key is let go |
+
+For clients without sound of their own the library opens the devices, and only while they are needed:
+
+| Device | Open while | Closed |
+|---|---|---|
+| microphone | the session is connected and has voice, and at least one radio transmits | 3 s after the last radio stopped transmitting, so that a change of frequency or from one radio to the other does not close it |
+| headset, speaker | the session is connected and has voice | see below |
+| all | the user tests the microphone | when the test ends |
+
+When the connection is lost, they close after 10 s, and open again with the next one. When voice is gone (logged off,
+a network without voice, another program has it, the adapter stopped), they close at once. The microphone opens when
+a radio is set to transmit, not when the key is pressed. Until it gives sound, which takes some microphones a second
+or two, a pressed key transmits nothing. What is said in that time is lost, and nothing from before is sent later.
 
 Some clients have a program of their own to run once, such as a first set-up. While that is open and
 the client waits for it, the file has `"preparing":true` and a sentence for the user in `message`; at
@@ -420,6 +486,15 @@ where the client is installed) and the hooks with their code; the top of
 [`build.sh`](../adapters/native/build.sh) says what goes where.
 [`tests/sample/native`](../adapters/native/tests/sample/native) is a complete one, for a small client of our own.
 
+For a client without voice of its own, `WITH=voice` in `adapter.conf` adds the small voice window. The client's part
+gives it the client's list of frequencies and passes the events on; the top of
+[`voice.h`](../adapters/native/voice.h) says how. `adapters/native/tests/voicedemo.sh` builds a program that shows the
+window with made-up data on Windows.
+
+The adapter library has threads of its own in the client. A fault on one of them, or inside the library on any thread,
+turns the adapter off, and from then on a call to the library ends at the `OAN_TRY` it is in. So call the library inside
+one, on threads of your own too.
+
 ```bash
 make adapters-native                                              # the generic part, x86 and x64
 adapters/native/build.sh ID OUTDIR VERSION   # one adapter (after make adapter-windows)
@@ -428,12 +503,20 @@ adapters/native/ci.sh                                             # all that can
 
 `ci.sh` also builds the tests for Windows, in `build/adapters-native/tests/`: a sample client of our own, an
 adapter for it, and `run.exe`, which goes through starts, hooks, faults, refusals, dialogs and ways to end. Copy
-the directory of one architecture to a Windows computer and start `run.exe` there. These tests use a stand-in for
-the adapter library and need no network.
+the directory of one architecture to a Windows computer and start `run.exe` there, on the desktop of a user who is
+signed in: without one, Windows handles windows in another order, and a fault can stay unseen. These tests use a
+stand-in for the adapter library and need no network.
 
 To see how a client behaves when its adapter fails, build with `build.sh --test-faults` and set
-`OPENFSD_TEST_FAULT` to `before-ready`, `online` or `after-logoff`. Such a build, and one with the stand-in
-(`--stub`), is marked, and `tools/adapter-check.py` refuses it for a release.
+`OPENFSD_TEST_FAULT` to `before-ready`, `online` or `after-logoff`; or to `library` or `library-locked`, for a fault
+on a thread of the adapter library right after the login, the second time while it holds one of the library's locks;
+or to `library-voice`, for the same when somebody is heard or the user talks for the first time, so with the sound
+devices open; or to `library-late`, where the library fails only when the adapter is already off. With the voice window
+(`WITH=voice`) there are also `voice-window`, where the window fails again and again from the first time the user talks
+on, `voice-no-window`, where there is none and voice fails without it, `voice-hang`, where voice fails and the sound
+devices take 5 s to close, and `library-voice-late`, where the library fails as it is told to close them, with the
+adapter already off. Such a build, and one with the stand-in (`--stub`), is marked, and `tools/adapter-check.py` refuses
+it for a release.
 
 ## .NET clients: the generic part
 
