@@ -3066,6 +3066,8 @@ closed = "connection closed"
 metrics_token = "/metrics needs the server's metrics token, sent as: Authorization: Bearer TOKEN"
 # --metrics-token is an option of the server's command line.
 metrics_loopback = "/metrics answers only the machine it runs on. Start openfsd with --metrics-token to allow others."
+# To a program that asked for /metrics/live?after=N. "after" is that word of the address.
+metrics_after = "after has to be the number of a tick, or be left out."
 
 # Errors in answers of the HTTP API. Programs show them to people, such as the author of the program.
 #
@@ -3156,6 +3158,8 @@ draining = "1 while the server is shutting down."
 overloaded = "1 while the server is overloaded. It then refuses new logins, unless --overload-shed is off."
 overload_episodes_total = "Times the server became overloaded."
 loop_lag_seconds = "How late the main loop is."
+loop_seconds_total = "Time of the event loop's thread by what it did. wait is idle. All parts together are the time that passed."
+loop_passes_total = "Times the event loop looked for work."
 store_latency_seconds = "How long the database took to answer the last check."
 store_probe_seconds = "How long the last check of the database took with its wait for a worker thread (-1 before the first)."
 store_probes_total = "Checks of the database that were answered."
@@ -3213,6 +3217,9 @@ v2_snapshot_build_seconds = "How long the last round took to prepare and send th
 v2_interest_pass_seconds = "How long the last update of who sees whom took, all its steps together."
 v2_interest_step_seconds = "Longest step of the last update of who sees whom (its steps are spread over several rounds)."
 v2_tick_max_seconds = "Longest round of sending positions to v2 clients since the last scrape."
+v2_tick_period_seconds = "Time from one round of sending positions to v2 clients to the next. A round has to fit in it."
+v2_tick_duration_seconds = "How long the rounds of sending positions to v2 clients took, every one of them."
+v2_ticks_skipped_total = "Rounds of sending positions to v2 clients that were left out because the server was behind."
 v2_visible_pairs = "Pairs of a v2 client and an aircraft it sees."
 v2_p2p_tickets = "Permissions for direct connections between pilots that are valid now."
 v2_p2p_direct = "Direct connections in use, counted once for each pilot that reports one."

@@ -1872,8 +1872,10 @@ static uint64_t run_due(v2srv *v, uint64_t now)
     if (now >= v->next_tick_us) {
         v2s_tick(v);
         v->next_tick_us += tick_us;
-        if (v->next_tick_us <= now)
-            v->next_tick_us = now + tick_us; /* behind: skip, never burst */
+        if (v->next_tick_us <= now) { /* behind: skip, never burst */
+            v->st.ticks_skipped += (now - v->next_tick_us) / tick_us + 1u;
+            v->next_tick_us = now + tick_us;
+        }
     }
     if (v2_time_diff(v->now_ms, v->next_housekeep_ms) >= 0) {
         housekeep(v);
@@ -1969,6 +1971,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     v->cfg = *cfg;
     if (v->cfg.tick_hz == 0)
         v->cfg.tick_hz = 30;
+    v->st.tick_period_s = 1.0 / (double)v->cfg.tick_hz;
+    metric_hist_init(&v->st.tick_time, METRIC_BUCKETS_TICK, METRIC_BUCKETS_TICK_N);
     if (v->cfg.pass_ms == 0)
         v->cfg.pass_ms = 1000;
     v->l = l;
@@ -2325,12 +2329,11 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
         out->rx_queued = ds.rx_queued;
     }
     v2s_voice_stats(v, out);
-    out->tick_ms_max = v->tick_ms_max;
 }
 
 void v2srv_stats_scraped(v2srv *v)
 {
-    v->tick_ms_max = 0;
+    v->st.tick_ms_max = 0;
     v2s_voice_scraped(v);
 }
 

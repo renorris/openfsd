@@ -1,9 +1,11 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Operations endpoints: /healthz (alive), /readyz (ready for traffic) and
- * /metrics (Prometheus text format). Unauthenticated except /metrics, cheap,
- * and answered on the loop thread without touching the store. */
+/* Operations endpoints: /healthz (alive), /readyz (ready for traffic),
+ * /metrics (Prometheus text format) and /metrics/live (the same samples and
+ * every tick, for a screen that follows the server). Unauthenticated except
+ * the metrics, cheap, and answered on the loop thread without touching the
+ * store. */
 #include <string.h>
 
 #include "core/compat.h"
@@ -151,15 +153,27 @@ static int metrics_allowed(web *w, http_req *r, int *status)
     return 0;
 }
 
+static const char *label(buf *l, const char *key, const char *val)
+{
+    buf_init(l, 256);
+    buf_puts(l, key);
+    buf_putc(l, '=');
+    prom_label_value(l, val);
+    buf_putc(l, '\0');
+    return l->err ? "" : l->p;
+}
+
 static void labeled(buf *b, const char *name, const char *key, const char *val, unsigned long long v)
 {
     buf l;
-    buf_init(&l, 256);
-    buf_puts(&l, key);
-    buf_putc(&l, '=');
-    prom_label_value(&l, val);
-    buf_putc(&l, '\0');
-    prom_u64(b, name, l.err ? "" : l.p, v);
+    prom_u64(b, name, label(&l, key, val), v);
+    buf_free(&l);
+}
+
+static void labeled_f64(buf *b, const char *name, const char *key, const char *val, double v)
+{
+    buf l;
+    prom_f64(b, name, label(&l, key, val), v);
     buf_free(&l);
 }
 
@@ -274,13 +288,14 @@ static void render_voice(buf *b, const v2srv_stats *v)
                 (double)v->voice_overdue);
 }
 
-static void render_v2(web *w, buf *b)
+static void render_v2(web *w, buf *b, int scrape)
 {
     v2srv_stats v;
     if (w->dep.v2 == NULL)
         return;
     v2srv_get_stats(w->dep.v2, &v);
-    v2srv_stats_scraped(w->dep.v2);
+    if (scrape)
+        v2srv_stats_scraped(w->dep.v2);
     prom_gauge1(b, "openfsd_v2_connections", TE(web_log_metrics_v2_connections), (double)v.connections);
     prom_head(b, "openfsd_v2_sessions", "gauge", TE(web_log_metrics_v2_sessions));
     labeled(b, "openfsd_v2_sessions", "role", "pilot", v.pilots);
@@ -325,6 +340,9 @@ static void render_v2(web *w, buf *b)
     prom_gauge1(b, "openfsd_v2_interest_step_seconds", TE(web_log_metrics_v2_interest_step_seconds),
                 v.pass_step_ms / 1000.0);
     prom_gauge1(b, "openfsd_v2_tick_max_seconds", TE(web_log_metrics_v2_tick_max_seconds), v.tick_ms_max / 1000.0);
+    prom_gauge1(b, "openfsd_v2_tick_period_seconds", TE(web_log_metrics_v2_tick_period_seconds), v.tick_period_s);
+    prom_hist(b, "openfsd_v2_tick_duration_seconds", TE(web_log_metrics_v2_tick_duration_seconds), &v.tick_time);
+    prom_counter1(b, "openfsd_v2_ticks_skipped_total", TE(web_log_metrics_v2_ticks_skipped_total), v.ticks_skipped);
     prom_gauge1(b, "openfsd_v2_visible_pairs", TE(web_log_metrics_v2_visible_pairs), (double)v.visible_pairs);
     prom_gauge1(b, "openfsd_v2_p2p_tickets", TE(web_log_metrics_v2_p2p_tickets), (double)v.p2p_tickets);
     prom_gauge1(b, "openfsd_v2_p2p_direct", TE(web_log_metrics_v2_p2p_direct), (double)v.p2p_direct);
@@ -356,12 +374,12 @@ static void render_v2(web *w, buf *b)
     prom_gauge1(b, "openfsd_v2_receive_sockets", TE(web_log_metrics_v2_receive_sockets), v.rx_sockets);
 }
 
-static void render_sweatbox(web *w, buf *b)
+static void render_sweatbox(web *w, buf *b, int scrape)
 {
     v2srv_sweatbox_stats s;
     if (w->dep.v2 == NULL)
         return;
-    v2srv_get_sweatbox(w->dep.v2, 1, &s);
+    v2srv_get_sweatbox(w->dep.v2, scrape, &s);
     if (!s.have)
         return;
     prom_gauge1(b, "openfsd_sweatbox_on", TE(web_log_metrics_sweatbox_on), s.on);
@@ -432,32 +450,45 @@ static void render_backup(web *w, buf *b)
     prom_gauge1(b, "openfsd_backup_running", TE(web_log_metrics_backup_running), bs.running);
 }
 
-static void serve_metrics(web *w, http_req *r)
+/* Where the event loop's time went. */
+static void render_loop(web *w, buf *b)
 {
-    buf b;
+    loop_times t;
+    unsigned i;
+    loop_get_times(w->dep.l, &t);
+    prom_head(b, "openfsd_loop_seconds_total", "counter", TE(web_log_metrics_loop_seconds_total));
+    for (i = 0; i < LOOP_T_N; i++)
+        labeled_f64(b, "openfsd_loop_seconds_total", "part", loop_part_name(i), (double)t.us[i] / 1e6);
+    prom_counter1(b, "openfsd_loop_passes_total", TE(web_log_metrics_loop_passes_total), t.passes);
+}
+
+static void refuse_metrics(http_req *r, int status)
+{
+    if (status == 401)
+        respond_text(r, 401, "WWW-Authenticate: Bearer\r\n" NOSNIFF, TL(request_lang(r, NULL), web_plain_metrics_token));
+    else
+        respond_text(r, 403, NOSNIFF, TL(request_lang(r, NULL), web_plain_metrics_loopback));
+}
+
+/* All of them. scrape: the ones "since the last scrape" begin again. */
+static void render_all(web *w, buf *out, int scrape)
+{
+    buf b = *out;
     workers_stats ws;
-    int status = 0;
-    if (!metrics_allowed(w, r, &status)) {
-        if (status == 401)
-            respond_text(r, 401, "WWW-Authenticate: Bearer\r\n" NOSNIFF, TL(request_lang(r, NULL), web_plain_metrics_token));
-        else
-            respond_text(r, 403, NOSNIFF, TL(request_lang(r, NULL), web_plain_metrics_loopback));
-        return;
-    }
-    buf_init(&b, 1024u * 1024u);
     prom_head(&b, "openfsd_build_info", "gauge", TE(web_log_metrics_build_info));
     labeled(&b, "openfsd_build_info", "version", w->dep.version ? w->dep.version : "", 1);
     prom_gauge1(&b, "process_start_time_seconds", TE(web_log_metrics_process_start_time_seconds),
                 (double)w->started_unix);
     render_health(w, &b);
+    render_loop(w, &b);
     workers_get_stats(w->dep.w, &ws);
     prom_gauge1(&b, "openfsd_worker_threads", TE(web_log_metrics_worker_threads), ws.threads);
     prom_gauge1(&b, "openfsd_worker_queue_depth", TE(web_log_metrics_worker_queue_depth), ws.queued);
     prom_gauge1(&b, "openfsd_worker_jobs_running", TE(web_log_metrics_worker_jobs_running), ws.running);
     prom_counter1(&b, "openfsd_worker_jobs_total", TE(web_log_metrics_worker_jobs_total), ws.completed);
     render_fsd(w, &b);
-    render_v2(w, &b);
-    render_sweatbox(w, &b);
+    render_v2(w, &b, scrape);
+    render_sweatbox(w, &b, scrape);
     render_http(w, &b);
     render_backup(w, &b);
     if (w->dep.metar_metrics)
@@ -466,7 +497,105 @@ static void serve_metrics(web *w, http_req *r)
         w->dep.cluster_metrics(w->dep.cluster_ctx, &b);
     if (w->dep.roles_metrics)
         w->dep.roles_metrics(w->dep.roles_ctx, &b);
+    *out = b;
+}
+
+static void serve_metrics(web *w, http_req *r)
+{
+    buf b;
+    int status = 0;
+    if (!metrics_allowed(w, r, &status)) {
+        refuse_metrics(r, status);
+        return;
+    }
+    buf_init(&b, 1024u * 1024u);
+    render_all(w, &b, 1);
     http_respond_buf(r, 200, METRICS_TYPE, OPS_HEADERS, &b);
+    buf_free(&b);
+}
+
+/* ---- /metrics/live ---- */
+
+/* The ticks after number `after` that are over and still kept, a line each:
+ * "tick", its number, when it began, how long until the next one began, how
+ * late it began, how long it took, sessions, records, the longest wait of a
+ * voice frame, then the loop's time by part (all times in microseconds). */
+static void put_ticks(const v2srv *v, uint64_t after, buf *b)
+{
+    uint64_t last = v2srv_tick_last(v), n;
+    unsigned i;
+    buf_puts(b, "tick_parts");
+    for (i = 0; i < LOOP_T_N; i++) {
+        buf_putc(b, ' ');
+        buf_puts(b, loop_part_name(i));
+    }
+    buf_putc(b, '\n');
+    if (after > last)
+        after = 0; /* the server was restarted since */
+    n = last >= V2SRV_TICKS && after < last - (V2SRV_TICKS - 1u) ? last - (V2SRV_TICKS - 1u) : after + 1u;
+    for (; n <= last; n++) {
+        const v2srv_tick *t = v2srv_tick_get(v, n);
+        uint64_t f[8];
+        if (t == NULL)
+            continue;
+        f[0] = t->n;
+        f[1] = (uint64_t)t->at_us;
+        f[2] = t->period_us;
+        f[3] = t->late_us;
+        f[4] = t->tick_us;
+        f[5] = t->sessions;
+        f[6] = t->records;
+        f[7] = t->voice_wait_us;
+        buf_puts(b, "tick");
+        for (i = 0; i < sizeof f / sizeof f[0]; i++) {
+            buf_putc(b, ' ');
+            buf_put_u64(b, f[i]);
+        }
+        for (i = 0; i < LOOP_T_N; i++) {
+            buf_putc(b, ' ');
+            buf_put_u64(b, t->part_us[i]);
+        }
+        buf_putc(b, '\n');
+    }
+}
+
+/* Every sample of /metrics without its comments, then the ticks after
+ * ?after=N. Whoever watches takes nothing from the scraper: nothing "since
+ * the last scrape" begins again. */
+static void serve_live(web *w, http_req *r)
+{
+    buf all, b;
+    char after[24];
+    uint64_t n = 0;
+    int status = 0;
+    size_t i, e;
+    if (!metrics_allowed(w, r, &status)) {
+        refuse_metrics(r, status);
+        return;
+    }
+    if (http_form_get(http_query(r), "after", after, sizeof after) == 0 && after[0] != '\0' &&
+        slice_to_u64(slice_cstr(after), 10, &n) != 0) {
+        respond_text(r, 400, NOSNIFF, TL(request_lang(r, NULL), web_plain_metrics_after));
+        return;
+    }
+    buf_init(&all, 1024u * 1024u);
+    buf_init(&b, 1024u * 1024u);
+    render_all(w, &all, 0);
+    for (i = 0; i < all.len; i = e) {
+        const char *nl = memchr(all.p + i, '\n', all.len - i);
+        e = nl != NULL ? (size_t)(nl - (const char *)all.p) + 1u : all.len;
+        if (all.p[i] != '#')
+            buf_put(&b, all.p + i, e - i);
+    }
+    if (all.err)
+        b.err = all.err;
+    buf_puts(&b, "now_us ");
+    buf_put_u64(&b, (uint64_t)loop_now_us());
+    buf_putc(&b, '\n');
+    if (w->dep.v2 != NULL)
+        put_ticks(w->dep.v2, n, &b);
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", OPS_HEADERS, &b);
+    buf_free(&all);
     buf_free(&b);
 }
 
@@ -481,6 +610,8 @@ int ops_route(web *w, http_req *r)
         serve_readyz(w, r);
     else if (slice_eq_cstr(p, "/metrics"))
         serve_metrics(w, r);
+    else if (slice_eq_cstr(p, "/metrics/live"))
+        serve_live(w, r);
     else
         return 0;
     return 1;

@@ -10,6 +10,9 @@ const size_t METRIC_BUCKETS_LAG_N = sizeof METRIC_BUCKETS_LAG / sizeof METRIC_BU
 const double METRIC_BUCKETS_FAST[] = {0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01,
                                       0.025,  0.05,    0.1,    0.25,  0.5,    1.0,   2.5};
 const size_t METRIC_BUCKETS_FAST_N = sizeof METRIC_BUCKETS_FAST / sizeof METRIC_BUCKETS_FAST[0];
+const double METRIC_BUCKETS_TICK[] = {0.0005, 0.001, 0.002, 0.003, 0.005, 0.0075, 0.01,
+                                      0.015,  0.02,  0.025, 0.033, 0.05,  0.1,    0.25};
+const size_t METRIC_BUCKETS_TICK_N = sizeof METRIC_BUCKETS_TICK / sizeof METRIC_BUCKETS_TICK[0];
 
 void metric_hist_init(metric_hist *h, const double *bounds, size_t n)
 {

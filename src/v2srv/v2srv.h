@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/metrics.h"
 #include "core/text.h"
 #include "crypto/noise.h"
 #include "fsd/server.h"
@@ -456,6 +457,9 @@ typedef struct {
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
     double pass_step_ms;                  /* the longest step of the last interest pass */
     double tick_ms_max;                   /* the longest since v2srv_stats_scraped, like every _max here */
+    metric_hist tick_time;                /* every tick since the start, seconds */
+    unsigned long long ticks_skipped;     /* left out because an earlier one, or something else, took too long */
+    double tick_period_s;                 /* the time there is for one: 1 / tick_hz */
     size_t visible_pairs;
     /* peer to peer */
     size_t p2p_tickets, p2p_direct;      /* live tickets; directions reported direct */
@@ -531,6 +535,24 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out);
 /* The longest times in the statistics (_max) begin again. For the metrics
  * alone, which report them "since the last scrape". */
 void v2srv_stats_scraped(v2srv *v);
+
+/* A snapshot tick, and what the loop's thread did from its beginning to the
+ * beginning of the next one. */
+typedef struct {
+    uint64_t n;                  /* the first one is 1 */
+    long long at_us;             /* when it began (loop_now_us) */
+    uint32_t period_us;          /* from there to the next one */
+    uint32_t late_us;            /* how long after its time it began */
+    uint32_t tick_us;            /* how long the tick itself took */
+    uint32_t part_us[LOOP_T_N];  /* what the thread did in period_us (net/loop.h); zeros without a loop */
+    uint32_t sessions, records;  /* sessions that got a snapshot, STATE records in them */
+    uint32_t voice_wait_us;      /* the longest a voice frame can have waited here in that time */
+} v2srv_tick;
+#define V2SRV_TICKS 512u /* the last ones are kept: 17 s of them */
+/* Tick n, or NULL: not kept any more, or not over yet. */
+const v2srv_tick *v2srv_tick_get(const v2srv *v, uint64_t n);
+/* The last one that is over; 0: none yet. */
+uint64_t v2srv_tick_last(const v2srv *v);
 
 /* Sessions and commands for the web layer (by session id). v2srv_each
  * lists this server's sessions, then (hooks.each) those on other edges;

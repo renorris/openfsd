@@ -492,6 +492,78 @@ static void longest_times(void)
     stack_stop(&st);
 }
 
+/* /metrics/live: what /metrics says, without its comments, and every tick. */
+static void live_metrics(void)
+{
+    static char r[262144];
+    stack st;
+    v2srv_stats vs;
+    const char *p, *body;
+    char path[64];
+    uint64_t last, first, n;
+    int i;
+    T_CASE("ops: live metrics with every tick");
+    with_v2 = 1;
+    if (stack_start(&st) != 0 || st.v2 == NULL) {
+        t_fail(__FILE__, __LINE__, "stack");
+        with_v2 = 0;
+        return;
+    }
+    with_v2 = 0;
+    for (i = 0; i < 400 && v2srv_tick_last(st.v2) < 4; i++) {
+        pump(&st, 1);
+        v2srv_service(st.v2);
+    }
+    last = v2srv_tick_last(st.v2);
+    T_ASSERT(last >= 4);
+    req(&st, "GET", "/metrics/live", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    T_ASSERT(strstr(r, "Cache-Control: no-store") != NULL);
+    body = strstr(r, "\r\n\r\n");
+    T_ASSERT(body != NULL && strstr(body, "\n#") == NULL && body[4] != '#');
+    T_ASSERT(strstr(r, "\nopenfsd_worker_threads 2\n") != NULL);
+    T_ASSERT(strstr(r, "\nopenfsd_loop_seconds_total{part=\"wait\"} ") != NULL);
+    T_ASSERT(strstr(r, "\nopenfsd_v2_tick_period_seconds 0.03") != NULL);
+    T_ASSERT(strstr(r, "\nnow_us ") != NULL);
+    T_ASSERT(strstr(r, "\ntick_parts other wait receive interest snapshot send voice fsd web\n") != NULL);
+    for (n = 1, p = r; (p = strstr(p, "\ntick ")) != NULL; n++) {
+        p += 6;
+        T_EQ_INT(strtoull(p, NULL, 10), n);
+        for (i = 0; *p != '\n' && *p != '\0'; p++)
+            i += *p == ' ';
+        T_EQ_INT(i, 7 + LOOP_T_N);
+    }
+    T_ASSERT(n > last);
+
+    T_CASE("ops: live metrics after a tick");
+    snprintf(path, sizeof path, "/metrics/live?after=%llu", (unsigned long long)last - 1);
+    req(&st, "GET", path, NULL, NULL, r, sizeof r);
+    p = strstr(r, "\ntick ");
+    T_ASSERT(p != NULL);
+    first = p ? strtoull(p + 6, NULL, 10) : 0;
+    T_EQ_INT(first, last);
+    req(&st, "GET", "/metrics/live?after=999999999", NULL, NULL, r, sizeof r); /* of before a restart */
+    T_ASSERT(strstr(r, "\ntick 1 ") != NULL);
+    req(&st, "GET", "/metrics/live?after=x", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 400);
+
+    v2srv_get_stats(st.v2, &vs); /* not a scrape: the longest times stay */
+    T_ASSERT(vs.tick_ms_max > 0);
+    req(&st, "GET", "/metrics", NULL, NULL, r, sizeof r);
+    T_ASSERT(strstr(r, "# TYPE openfsd_v2_tick_duration_seconds histogram\n") != NULL);
+
+    T_CASE("ops: live metrics have the access rule of the metrics");
+    req(&st, "GET", "/metrics/live", "X-Forwarded-For: 203.0.113.9\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 403);
+    st.wb->dep.metrics_token = "s3cret-metrics";
+    req(&st, "GET", "/metrics/live", NULL, NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 401);
+    T_ASSERT(strstr(r, "WWW-Authenticate: Bearer") != NULL);
+    req(&st, "GET", "/metrics/live", "Authorization: Bearer s3cret-metrics\r\n", NULL, r, sizeof r);
+    T_EQ_INT(status_of(r), 200);
+    stack_stop(&st);
+}
+
 /* The overview offers the network's join link: as a link to click, and as
  * text (openfsdctl reads that from the page). */
 static void join_button(void)
@@ -1482,5 +1554,6 @@ void suite_web(void)
     stack_stop(&st);
     ops_endpoints();
     longest_times();
+    live_metrics();
     join_button();
 }

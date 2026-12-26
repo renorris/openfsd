@@ -44,7 +44,7 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--workers N` |  | `4` | threads for password hashing and database work |
 | `--log-level LVL` |  | `info` | `debug`, `info`, `warn` or `error` |
 | `--log-file PATH` | `OPENFSD_LOG_FILE` |  | append the log to a file instead of stderr |
-| `--metrics-token T` | `OPENFSD_METRICS_TOKEN` |  | bearer token for `/metrics`; without it, loopback only |
+| `--metrics-token T` | `OPENFSD_METRICS_TOKEN` |  | bearer token for `/metrics` and `/metrics/live`; without it, loopback only |
 | `--backup-dir DIR` | `OPENFSD_BACKUP_DIR` |  | scheduled online backups into DIR |
 | `--backup-interval D` | `OPENFSD_BACKUP_INTERVAL` | `6h` | how often (`30m`, `6h`, `1d`; `off`) |
 | `--backup-keep N` | `OPENFSD_BACKUP_KEEP` | `12` | newest backups kept |

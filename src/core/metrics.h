@@ -33,6 +33,8 @@ extern const double METRIC_BUCKETS_LAG[];     /* event-loop and flush lateness *
 extern const size_t METRIC_BUCKETS_LAG_N;
 extern const double METRIC_BUCKETS_FAST[];    /* short operations: a flush, a store probe */
 extern const size_t METRIC_BUCKETS_FAST_N;
+extern const double METRIC_BUCKETS_TICK[];    /* snapshot ticks: there are 33 ms for one */
+extern const size_t METRIC_BUCKETS_TICK_N;
 
 /* "# HELP name help\n# TYPE name type\n". type: counter, gauge, histogram. */
 void prom_head(buf *b, const char *name, const char *type, const char *help);
