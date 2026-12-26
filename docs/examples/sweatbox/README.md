@@ -4,7 +4,7 @@ The files of [the sweatbox manual](../../sweatbox-manual.md):
 
 | File | What it is | Licence |
 |---|---|---|
-| [EIDW.airport.json](EIDW.airport.json) | Dublin Airport: runways, taxiways, hold lines, stands and pavement | **GNU General Public License, version 2 or later**: [COPYING](COPYING) |
+| [EIDW.airport.json](EIDW.airport.json) | Dublin Airport: runways, taxiways, hold lines, stands and pavement | **GNU General Public License**: [COPYING](COPYING) |
 | [EIDW.scenario.json](EIDW.scenario.json) | eight aircraft for a first lesson | MIT, as the rest of openfsd ([LICENSE](../../../LICENSE)) |
 
 They are for training on a simulated network, not for real aviation.
@@ -13,8 +13,10 @@ They are for training on a simulated network, not for real aviation.
 
 `EIDW.airport.json` is made from X-Plane 12's airport data, from the entry EIDW of the file `apt.dat` of its Global Airports. The
 data names as its authors Cormac Shaw, Matthias Gerstberger, ronb62 and sstoeckle, of the
-[X-Plane Scenery Gateway](https://gateway.x-plane.com/). Laminar Research publishes X-Plane's airport data under the GNU General Public License
-([About the default data](https://developer.x-plane.com/docs/data-development-documentation/)).
+[X-Plane Scenery Gateway](https://gateway.x-plane.com/). Its
+operator, Laminar Research, says there:
+["Airport data on the Gateway is licensed under the GNU GPL"](https://gateway.x-plane.com/api). It names no version of the
+licence, and then anyone may choose one: [COPYING](COPYING) is version 2.
 
 openfsd changed it on 26 December 2026: it was converted into
 [openfsd's airport format](../../sweatbox-files.md#airports-from-x-planes-data). Taxiways that have no name in the data got one
