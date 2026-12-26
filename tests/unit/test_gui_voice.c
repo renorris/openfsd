@@ -155,6 +155,15 @@ static uint64_t until_done(gvo *g, uint64_t us)
     return now - from;
 }
 
+/* What the headset played, once a test is over. A thread of its own writes the
+ * file (audio/wavout.h), and it is late when the computer is busy: time here is
+ * not real. The device is closed in the next step, which waits for that thread. */
+static unsigned headset_played(gvo *g, long *bytes)
+{
+    run(g, 100u * MS);
+    return loudest_of(WAV_OUT, bytes);
+}
+
 static void use_files(gvo *g)
 {
     voice_conf c = gvo_look(g)->conf;
@@ -349,9 +358,8 @@ static void test_mic(void)
     took = 5000u * MS + until_done(g, 20000u * MS);
     T_ASSERT(took > 8000u * MS && took < 11000u * MS);
     T_ASSERT(!gvo_look(g)->bad && said(g, T(gui_voice_heard)));
-    T_ASSERT(loudest_of(WAV_OUT, &bytes) > 3000u);
+    T_ASSERT(headset_played(g, &bytes) > 3000u);
     T_ASSERT(bytes > 4 * 96000 && bytes < 6 * 96000);
-    run(g, 100u * MS);
     T_ASSERT(!gvo_keeps(g)); /* gone once it was heard */
 
     /* clear, when the user wants no effects; and stopped halfway */
@@ -407,6 +415,7 @@ static void test_mic(void)
 static void test_chime(void)
 {
     long bytes = 0;
+    unsigned loudest;
     voice_conf c;
     gvo *g;
     T_CASE("gui voice: the notes for headset and speaker");
@@ -417,13 +426,14 @@ static void test_chime(void)
     gvo_test(g, GVO_TEST_HEADSET, now);
     T_ASSERT(until_done(g, 20000u * MS) < 4000u * MS);
     T_ASSERT(!gvo_look(g)->bad && gvo_look(g)->note_of == GVO_TEST_HEADSET && said(g, T(gui_voice_notes)));
-    T_ASSERT(loudest_of(WAV_OUT, &bytes) > 3000u && loudest_of(WAV_OUT, &bytes) < 32000u);
+    loudest = headset_played(g, &bytes);
+    T_ASSERT(loudest > 3000u && loudest < 32000u);
     c = gvo_look(g)->conf;
     c.headset_volume = 0;
     gvo_set(g, &c, now);
     gvo_test(g, GVO_TEST_HEADSET, now);
     (void)until_done(g, 20000u * MS);
-    T_EQ_INT((long long)loudest_of(WAV_OUT, &bytes), 0);
+    T_EQ_INT((long long)headset_played(g, &bytes), 0);
     T_ASSERT(bytes > 0);
     gvo_test(g, GVO_TEST_SPEAKER, now);
     run(g, 300u * MS);
