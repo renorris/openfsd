@@ -426,6 +426,7 @@ void fsd_server_flush(fsd_server *srv)
     int rounds, lazy_due = 0, wrote = 0;
     long long t0 = 0;
     long long now = loop_now_ms();
+    unsigned was = loop_part(srv->l, LOOP_T_FSD);
     srv->now_ms = now;
     /* Broadcasts wait for the coalesced flush: the first one queued after a
      * flush starts the clock, and everything queued until it runs out goes
@@ -497,6 +498,7 @@ void fsd_server_flush(fsd_server *srv)
             pp = &s->grave_next;
         }
     }
+    (void)loop_part(srv->l, was);
 }
 
 int fsd_server_wait_ms(const fsd_server *srv, int max_ms)
@@ -980,14 +982,11 @@ static void in_refill(session *s, long long now)
     s->in_ms = now;
 }
 
-static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
+static void handle_ready(session *s, unsigned ev)
 {
-    session *s = ud;
     fsd_server *srv = s->srv;
     size_t total = 0;
     long long now;
-    (void)l;
-    (void)sock;
     if (ev & LOOP_WRITE) {
         mark_dirty(s);
         if (!(ev & LOOP_READ))
@@ -1081,6 +1080,14 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
         sess_close(s, r == 0 ? TE(server_fsd_log_closed_peer) : TE(server_fsd_log_closed_read_error));
         return;
     }
+}
+
+static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
+{
+    unsigned was = loop_part(l, LOOP_T_FSD);
+    (void)sock;
+    handle_ready(ud, ev);
+    (void)loop_part(l, was);
 }
 
 /* ---- lifecycle ------------------------------------------------------------- */

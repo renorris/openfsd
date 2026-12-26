@@ -522,11 +522,8 @@ static void process(conn *c)
 
 /* ---- loop callbacks ---- */
 
-static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
+static void conn_ready(conn *c, unsigned ev)
 {
-    conn *c = ud;
-    (void)l;
-    (void)s;
     if (ev & LOOP_WRITE) {
         try_write(c);
         if (c->dead)
@@ -583,6 +580,14 @@ static size_t per_ip(const http_server *srv, const char *group)
         if (strcmp(c->group, group) == 0)
             n++;
     return n;
+}
+
+static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    unsigned was = loop_part(l, LOOP_T_WEB);
+    (void)s;
+    conn_ready(ud, ev);
+    (void)loop_part(l, was);
 }
 
 static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)

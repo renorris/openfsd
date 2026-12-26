@@ -19,7 +19,7 @@
 #endif
 #endif
 
-#include "net/loop.h"
+#include "net/loop_time.h"
 
 #ifdef LOOP_KQUEUE
 
@@ -42,6 +42,7 @@ typedef struct {
 } entry;
 
 struct loop {
+    loop_clock clock; /* first: loop_part */
     int kq;
     entry *tab; /* by descriptor */
     size_t cap, count;
@@ -175,6 +176,7 @@ int loop_run_once(loop *l, int timeout_ms)
 {
     struct timespec ts, *tsp = NULL;
     int n, i, nready = 0, ran = 0;
+    unsigned was;
     if (l->count == 0)
         return 0;
     l->pass++;
@@ -183,7 +185,9 @@ int loop_run_once(loop *l, int timeout_ms)
         ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
         tsp = &ts;
     }
+    was = loop_wait_begin(l, timeout_ms);
     n = kevent(l->kq, NULL, 0, l->evs, LOOP_BATCH, tsp);
+    loop_wait_done(l, was);
     if (n < 0) /* a signal is not a failure; the caller treats -1 as fatal */
         return errno == EINTR ? 0 : -1;
     /* Gather: one set of events per descriptor. */

@@ -1610,12 +1610,15 @@ static int server_main(int argc, char **argv)
             health_load load;
             workers_stats ws;
             fsd_stats fs;
+            unsigned was = loop_part(l, LOOP_T_FSD);
             last_tick = now;
             fsd_server_tick(fsd);
+            (void)loop_part(l, LOOP_T_WEB);
             if (http) {
                 http_tick(http);
                 web_tick(wb);
             }
+            (void)loop_part(l, was);
             workers_get_stats(w, &ws);
             fsd_get_stats(fsd, &fs);
             load.worker_queue = ws.queued;
