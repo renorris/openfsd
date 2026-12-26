@@ -697,6 +697,9 @@ SBX_RECORDS = [
         S("cleared_takeoff", FLAG, "1: cleared for takeoff."),
         S("traffic", "i32", "Pattern: -1 left, 1 right, 0 not in it."),
         S("helo", FLAG, "1: a helicopter."),
+        S("way", "vu", "The number of the way it taxies along, as in `ROUTE`; 0: none."),
+        S("way_ft", "vu", "How far along it, feet."),
+        S("way_held", "vu", "The holds of that way that still hold it: bit 0 for the first."),
     ]),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
@@ -712,6 +715,20 @@ SBX_RECORDS = [
     ]),
     Record(8, "FILE_GONE", "A file was deleted.", SBX_FILE_ID),
     Record(9, "RESET", "Forget the aircraft; all of them follow (the operator joined another session, or it went back in time).", []),
+    Record(10, "ROUTE", "The way that an aircraft of the session taxies along: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number.", [
+        S("session", "u64", "The aircraft's session id."),
+        S("way", "vu", "The number of this way."),
+        S("length_ft", "vu", "Its length, feet."),
+        S("back", "vu", "Up to this point the aircraft is pushed back, tail first; 0: not at all."),
+        S("points", "list:0:240", "Points from its start to its end; between them the way is straight within some feet.", [
+            S("lat_e7", "i32", "Latitude, degrees × 10^7."),
+            S("lon_e7", "i32", "Longitude, degrees × 10^7."),
+        ]),
+        S("holds", "list:0:11", "Where it holds short, in their order.", [
+            S("at", "vu", "The number of its point, 0 for the first."),
+            S("name", T(0, 15), "What it holds short of; empty: clear of the runway that it leaves."),
+        ]),
+    ]),
 ]
 SBX_BY_NAME = {r.name: r for r in SBX_RECORDS}
 SBX_FIXTURES = []
@@ -1183,19 +1200,26 @@ def build_sweatbox_fixtures():
            dep="EIDW", arr="KJFK", cruise_ft=35000, route="SUROX DCT 54N015W", remarks="/V/", squawk=2137, xpdr=1,
            lat_e7=534213000, lon_e7=-62701000, alt_ft=242, vs_fpm=0, gs_kt=0, hdg=103, track=101, on_ground=1, st=4,
            status="Holding short of 28L", todo="Taxi to 28L via A B", runway="28L", hold_short="28L", on="B",
-           want_hdg=-1, want_alt=-1, want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0))
+           want_hdg=-1, want_alt=-1, want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0,
+           way=7, way_ft=2310, way_held=2))
     sbx_fx("aircraft-pattern", "A trainer in the left pattern, descending; the remarks are not ASCII.", "AIRCRAFT", dict(
            session="GBOZI", callsign="GBOZI", type="C172/G", engine=ord("P"), weight=ord("S"), rules=ord("V"),
            dep="EIDW", arr="EIDW", cruise_ft=0, route="", remarks="Pilot Séan, 1º solo", squawk=1200, xpdr=2,
            lat_e7=-1, lon_e7=-1800000000, alt_ft=-11, vs_fpm=-700, gs_kt=65, hdg=360, track=278, on_ground=0, st=13,
            status="Left base for 28R", todo="", runway="28R", hold_short="", on="", want_hdg=250, want_alt=1000,
-           want_kt=70, landing=1, cleared_takeoff=0, traffic=-1, helo=0))
+           want_kt=70, landing=1, cleared_takeoff=0, traffic=-1, helo=0, way=0, way_ft=0, way_held=0))
     sbx_fx("gone", "The first of them left.", "GONE", dict(session="AAL123"))
     sbx_fx("file-scenario", "A scenario in the library.", "FILE", dict(
            kind=2, name="EIDW morning (2)", icao="EIDW", owner="Jane Roe", owner_cid=1000001, mine=1, size=7178,
            aircraft=23, changed=1798000000))
     sbx_fx("file-gone", "It was deleted.", "FILE_GONE", dict(kind=2, name="EIDW morning (2)"))
     sbx_fx("reset", "Another session: forget the aircraft.", "RESET", {})
+    sbx_fx("route", "Pushed back to the second point, then to runway 28L, with a hold short of 34 on the way.", "ROUTE", dict(
+           session="AAL123", way=7, length_ft=2580, back=1,
+           points=[dict(lat_e7=534250000, lon_e7=-62600000), dict(lat_e7=534245000, lon_e7=-62612000),
+                   dict(lat_e7=534230000, lon_e7=-62650000), dict(lat_e7=534213000, lon_e7=-62701000),
+                   dict(lat_e7=534211000, lon_e7=-62709000)],
+           holds=[dict(at=2, name="34"), dict(at=3, name="28L")]))
     by = {n: b for n, b, _ in SBX_FIXTURES}
     fx("SWEATBOX_STATE", "sweatbox-state-off", "One record: the sweatbox is off, and the server's options say so.",
        dict(body=by["server-off"]))
@@ -1224,6 +1248,8 @@ def sweatbox_markdown():
             out += ["| # | Field | Wire type | Meaning |", "|---|---|---|---|"]
             for i, f in enumerate(r.fields):
                 out.append("| %d | `%s` | %s | %s |" % (i + 1, f.name, wire_type(f), md_escape(f.desc)))
+                for g in f.sub or []:
+                    out.append("| | `%s[].%s` | %s | %s |" % (f.name, g.name, wire_type(g), md_escape(g.desc)))
             out.append("")
         n, b, d = ex[r.num]
         out += ["Example (`sweatbox.tsv`, `%s`): %s" % (n, d), "", "```text"]

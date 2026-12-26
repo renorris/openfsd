@@ -1033,7 +1033,7 @@ static void status_line(sbx_sim *s, const ac *c, wording *t)
             put_text(t, TL(l, sweatbox_status_parked));
         return;
     case SBX_ST_TAXI:
-        put_text(t, c->way != NULL && c->way->back > c->s ? TL(l, sweatbox_status_pushing_back) : TL(l, sweatbox_status_taxiing));
+        put_text(t, ground_pushing(c) ? TL(l, sweatbox_status_pushing_back) : TL(l, sweatbox_status_taxiing));
         break;
     case SBX_ST_POSITION:
         put(t, c->way != NULL || c->pub.gs_kt > 0.1 ? TL(l, sweatbox_status_lining_up) : TL(l, sweatbox_status_in_position), rw);
@@ -1113,7 +1113,7 @@ static void todo_line(const sbx_sim *s, const ac *c, wording *t)
 {
     text_lang l = t->lang;
     if (c->pub.on_ground) {
-        if (c->way != NULL && c->way->todo[0] != '\0')
+        if (c->way != NULL && c->way->todo[0] != '\0' && !(c->way->req.kind == W_PUSH && c->pend[0] != '\0'))
             copy_str(t->s, sizeof t->s, c->way->todo);
         else if (c->pend[0] != '\0')
             put(t, TL(l, sweatbox_todo_then_taxi), c->pend);
@@ -1219,6 +1219,14 @@ void ac_refresh(sbx_sim *s, ac *c)
         }
     } else
         c->pub.on[0] = '\0';
+    c->pub.way = c->way != NULL ? c->way->no : 0;
+    c->pub.way_ft = c->way != NULL ? c->s : 0.0;
+    c->pub.way_held = 0;
+    for (h = 0; c->way != NULL && h < (int)c->way->nhold; h++) {
+        unsigned fl = c->way->hold[h].flags;
+        if ((c->held & (1u << h)) && !((fl & H_DEPARTURE) && (c->line_up || c->pub.cleared_takeoff)) && !((fl & H_CLEAR) && c->no_stop))
+            c->pub.way_held |= 1u << h;
+    }
     c->pub.want_hdg = !c->pub.on_ground && c->nav == NAV_HEADING ? to_mag(s, c->want) : c->dep_hdg >= 0.0 ? to_mag(s, c->dep_hdg) : -1.0;
     c->pub.want_alt = c->pub.on_ground ? -1.0 : c->hold_alt;
     c->pub.want_kt = c->hold_kt > 0.0 ? c->hold_kt : -1.0;

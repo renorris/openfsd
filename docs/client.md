@@ -515,7 +515,8 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
 - **The list** at the left has every aircraft with what it does and what it was told. What waits for you, such as
   an aircraft holding short, is amber and has a mark at the side. A click on a column sorts, and the search field takes a
   callsign or words such as `waiting`, `ifr` or `ground`.
-- **The map** shows the airport to scale with the aircraft on it. The wheel zooms, dragging moves the map.
+- **The map** shows the airport to scale with the aircraft on it. The wheel zooms, dragging moves the map. While the aircraft
+  selected taxies or is pushed back, the rest of its way is drawn in green, with a bar where it will hold short.
 - **The right side** is about the aircraft selected, on the list or on the map: its flight plan, what it does, fields for
   heading, altitude and speed, and buttons for what it can do now. Holding short that is *Line up and wait* and *Take off*, on
   downwind *Extend*, and so on.
@@ -526,8 +527,17 @@ The buttons show the command they stand for, and the log has it afterwards. So y
 and type what you do often. A button that is grey says why when the pointer rests on it.
 
 **To taxi**, select an aircraft, press *Taxi* and click where it is to go: a runway, a stand, or taxiways one
-after the other. A taxiway clicked right before the runway is where it enters that. The way is drawn on the map
-with the places where it holds short, and a right-click adds one. Nothing happens until you press Enter or *Send*.
+after the other. A taxiway clicked right before the runway is where it enters that. What you leave out, it finds: the runway
+alone is enough. The way is drawn on the map with the places where it holds short, and a right-click adds one. Nothing happens
+until you press Enter or *Send*.
+
+**To taxi to any point**, for an aircraft that is stuck, stands in the grass or has another one in front of it, press *Taxi*,
+then *Any point* over the map, and click. It goes straight from point to point, on a taxiway or not. A right-click takes the
+last point back. *Taxiways* goes back to names, so that a way can begin with points and end at a runway. Shift+click is one
+exact point at any time, also when the map is too small for the two buttons.
+
+**To push back**, select an aircraft that stands, press *Push back* and click the taxiway, on the side where the nose will
+point. Enter alone takes the nearest taxiway.
 
 **To add aircraft**, press *Add*, choose what it is, and click a free stand, or choose a runway and how far out it is on
 final, or a bearing and distance. *Several aircraft* makes a stream of arrivals or departures.
@@ -544,6 +554,7 @@ your computer is sent and used in one step. Administrators switch the sweatbox o
 | F2 | the next aircraft that waits for you |
 | Ctrl+P or Pause | pause, go on |
 | Ctrl+T | taxi |
+| Shift+click | while you choose the way to taxi: exactly this point |
 | Ctrl+N or Insert | add aircraft |
 | Ctrl+F | search the list |
 | Ctrl+D | sessions, files and settings |

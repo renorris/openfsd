@@ -32,15 +32,26 @@ A command that cannot be done is refused with the reason, and the aircraft goes 
 
 ## On the ground
 
-- **`taxi PATH [hs POINTS]`**: taxi along these taxiways and runways, one after the other. Each must meet the next one,
-  and the first must meet where the aircraft is. At the end there may be a departure runway, a stand with `@`, or
-  nothing: then it stops where the last one ends. After `hs` come runways, taxiways and hold points to stop at on the
-  way. Before the departure runway it stops by itself, before other runways it does **not**, unless they are in the
-  list. Parked at a stand, it is deleted ([`autodel`](#simulation)). Given on the landing roll or while it leaves the
-  runway, it stops clear of the runway first and goes on after `res`. With `nostop` it does not stop there.
-  Example: `taxi k c d 27 hs 33l`.
+- **`taxi PATH [hs POINTS]`**: taxi along these taxiways and runways, one after the other. At the end there may be a
+  departure runway, a stand with `@`, or nothing: then it stops where the last one ends. After `hs` come runways,
+  taxiways and hold points to stop at on the way. Parked at a stand, it is deleted ([`autodel`](#simulation)). Given on
+  the landing roll or while it leaves the runway, it stops clear of the runway first and goes on after `res`. With
+  `nostop` it does not stop there. Example: `taxi k c d 27 hs 33l`.
+  - **What you leave out, it finds.** `taxi 27` is enough, and so is `taxi @101`. When two names do not meet, it looks for
+    a way between them, and the answer says which one it took. It does not mention `LINK5` and `EXIT2`: these are taxiways
+    without a name in [an airport from X-Plane's data](sweatbox-files.md#airports-from-x-planes-data).
+  - **Runways.** Before the departure runway it always stops. On the taxiways you named it crosses other runways without
+    stopping, unless they are after `hs`. On a way it found by itself it holds short of every runway.
+  - **Points.** `53.42134/-6.27011`, latitude and longitude, is a point to taxi to, on a taxiway or not. Up to there it goes
+    in a straight line. Points and names can be mixed: `taxi 53.42134/-6.27011 k 27`. It is for an aircraft that is stuck,
+    and easiest with the mouse ([the window](client.md#control)).
+- **`push [TAXIWAY] [HEADING]`**, also `pushback` (*new*): a tug pushes the aircraft back, tail first, and then it stands on
+  the taxiway, ready for `taxi`. Without `TAXIWAY` that is the nearest one. With `HEADING` its nose points about that
+  way, along the taxiway. An aircraft that already stands on a taxiway goes straight back with `push` alone. `hold` stops
+  the tug, and `res` lets it go on. Without `push`, `taxi` begins with it where a stand has no other way out.
+  Example: `push f 280`.
 - **`hold`**, also `stop`: stop taxiing, right here. Example: `hold`.
-- **`res`**: taxi on after `hold`, or cross what it holds short of. For the departure runway use `pos` or `cto`.
+- **`res`**: go on after `hold`, or cross what it holds short of. For the departure runway use `pos` or `cto`.
   Example: `res`.
 - **`cross RUNWAY|TAXIWAY|HOLD`**: cross what it holds short of: a runway, a taxiway or a hold point of the airport file.
   Given before it is there, it does not stop at all.

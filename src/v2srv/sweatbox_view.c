@@ -422,7 +422,7 @@ static int put(writer *w, const v2_sbx_record *r)
 
 typedef struct {
     uint64_t seq;
-    uint8_t what;            /* 1 session, 2 file, 3 aircraft, 4 gone */
+    uint8_t what;            /* 1 session, 2 file, 3 aircraft, 4 gone, 5 an aircraft's route */
     const void *p;
 } item;
 
@@ -472,6 +472,10 @@ static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record
     case 3:
         r->kind = V2_SBX_K_AIRCRAFT;
         r->u.ac = ((const sb_plane *)it->p)->rec;
+        break;
+    case 5:
+        r->kind = V2_SBX_K_ROUTE;
+        r->u.route = *((const sb_plane *)it->p)->route;
         break;
     default: {
         const sb_tomb *t = it->p;
@@ -542,17 +546,25 @@ static int put_planes(writer *w, sb_client *c, sb_sess *ss)
     int all;
     if (c->ac_seen == ss->seq)
         return 1;
-    it = malloc((ss->npl + SB_TOMBS) * sizeof *it);
+    it = malloc((2u * ss->npl + SB_TOMBS) * sizeof *it);
     if (it == NULL)
         return 0;
     if (c->ac_seen > 0)
         n = add_tombs(it, n, &ss->gone, c->ac_seen);
-    for (i = 0; i < ss->npl; i++)
-        if (ss->pl[i]->chg > c->ac_seen && ss->pl[i]->s != NULL) {
+    for (i = 0; i < ss->npl; i++) {
+        if (ss->pl[i]->s == NULL)
+            continue;
+        if (ss->pl[i]->chg > c->ac_seen) {
             it[n].seq = ss->pl[i]->chg;
             it[n].what = 3;
             it[n++].p = ss->pl[i];
         }
+        if (ss->pl[i]->route_chg > c->ac_seen) {
+            it[n].seq = ss->pl[i]->route_chg;
+            it[n].what = 5;
+            it[n++].p = ss->pl[i];
+        }
+    }
     all = put_items(w, c, it, n, &c->ac_seen, ss->seq);
     free(it);
     return all;

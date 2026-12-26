@@ -53,7 +53,7 @@ static void gold_load(void)
         g_ngold++;
     }
     fclose(f);
-    T_ASSERT(g_ngold >= V2_SBX_K_RESET);
+    T_ASSERT(g_ngold >= V2_SBX_K_ROUTE);
 }
 
 static slice gold_of(const char *name)
@@ -96,7 +96,7 @@ static void test_golden(void)
             t_fail(__FILE__, __LINE__, "%s: other bytes", g_gold[i].name);
         T_EQ_INT(v2_sbx_next(s, &at, &r), 0);
     }
-    T_EQ_INT(seen, 0x3FEu); /* kinds 1 to 9 */
+    T_EQ_INT(seen, 0x7FEu); /* kinds 1 to 10 */
     buf_free(&b);
 
     T_CASE("sweatbox records: values");
@@ -158,6 +158,21 @@ static void test_golden(void)
     T_EQ_STR(r.u.ac.on, "B");
     T_ASSERT(r.u.ac.on_ground && !r.u.ac.helo && !r.u.ac.cleared_takeoff);
     T_EQ_INT(r.u.ac.want_hdg, -1);
+    T_EQ_INT(r.u.ac.way, 7);
+    T_EQ_INT(r.u.ac.way_ft, 2310);
+    T_EQ_INT(r.u.ac.way_held, 2);
+    r = rec_of("route");
+    T_ASSERT(r.u.route.session == v2fx_session("AAL123"));
+    T_EQ_INT(r.u.route.way, 7);
+    T_EQ_INT(r.u.route.length_ft, 2580);
+    T_EQ_INT(r.u.route.back, 1);
+    T_EQ_INT(r.u.route.npoint, 5);
+    T_EQ_INT(r.u.route.point[0].lat_e7, 534250000);
+    T_EQ_INT(r.u.route.point[4].lon_e7, -62709000);
+    T_EQ_INT(r.u.route.nhold, 2);
+    T_EQ_INT(r.u.route.hold[0].at, 2);
+    T_EQ_STR(r.u.route.hold[0].name, "34");
+    T_EQ_STR(r.u.route.hold[1].name, "28L");
     T_ASSERT(rec_of("gone").u.gone == v2fx_session("AAL123"));
     r = rec_of("file-scenario");
     T_EQ_INT(r.u.file.kind, V2_SBX_F_SCENARIO);
@@ -232,6 +247,45 @@ static void test_lenient(void)
     at = 0;
     T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
     T_EQ_INT(strlen(r.u.session.name), 32);
+
+    T_CASE("sweatbox records: lists");
+    /* as long as they can be */
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_ROUTE;
+    r.u.route.npoint = V2_SBX_ROUTE_POINTS;
+    r.u.route.point[V2_SBX_ROUTE_POINTS - 1u].lat_e7 = -5;
+    r.u.route.nhold = V2_SBX_ROUTE_HOLDS;
+    memset(r.u.route.hold[V2_SBX_ROUTE_HOLDS - 1u].name, 'x', sizeof r.u.route.hold[0].name - 1u);
+    buf_reset(&b);
+    T_EQ_INT(v2_sbx_put(&b, &r), 0);
+    at = 0;
+    memset(&r, 0, sizeof r);
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_EQ_INT(r.u.route.npoint, V2_SBX_ROUTE_POINTS);
+    T_EQ_INT(r.u.route.point[V2_SBX_ROUTE_POINTS - 1u].lat_e7, -5);
+    T_EQ_INT(r.u.route.nhold, V2_SBX_ROUTE_HOLDS);
+    T_EQ_INT(strlen(r.u.route.hold[V2_SBX_ROUTE_HOLDS - 1u].name), sizeof r.u.route.hold[0].name - 1u);
+    /* one more point, of a newer server: left out; and a count that is larger than the record */
+    buf_reset(&b);
+    buf_put(&b, "\x0A", 1);
+    {
+        size_t body = 8u + 3u + 2u + 8u * (V2_SBX_ROUTE_POINTS + 1u) + 1u, n = V2_SBX_ROUTE_POINTS + 1u;
+        char zero[8] = {0};
+        buf_putc(&b, (char)(0x80u | (body & 0x7Fu)));
+        buf_putc(&b, (char)(body >> 7));
+        buf_put(&b, zero, 8);
+        buf_put(&b, "\x01\x02\x00", 3);
+        buf_putc(&b, (char)(0x80u | (n & 0x7Fu)));
+        buf_putc(&b, (char)(n >> 7));
+        for (k = 0; k < n; k++)
+            buf_put(&b, zero, 8);
+        buf_putc(&b, 0);
+    }
+    at = 0;
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_EQ_INT(r.u.route.npoint, V2_SBX_ROUTE_POINTS);
+    at = 0;
+    T_EQ_INT(v2_sbx_next(slice_make("\x0A\x0E" "\0\0\0\0\0\0\0\0" "\x01\x02\x00\xFF\x7F\x00", 16), &at, &r), -1);
 
     T_CASE("sweatbox records: a body has a limit");
     r = rec_of("aircraft-holding");
@@ -589,6 +643,18 @@ static void test_view(void)
     T_EQ_STR(v->airport, "{\"icao\": \"EIDW\"}");
     T_EQ_INT(v->airport_gen, 1);
     T_EQ_INT(sbxc_lines(f->s, 0, l, 8), 0); /* the answer to `watch` is not conversation */
+
+    T_CASE("sbxc: the way an aircraft taxies");
+    T_ASSERT(sbxc_route(f->s, a1) == NULL);
+    f_state(f, "route");
+    f_run(f, 100);
+    T_ASSERT(sbxc_route(f->s, a1) != NULL && sbxc_route(f->s, a1)->npoint == 5 && sbxc_route(f->s, a2) == NULL);
+    f_state(f, "gone");
+    f_run(f, 100);
+    T_ASSERT(sbxc_route(f->s, a1) == NULL);
+    f_state(f, "route aircraft-holding"); /* before it, too */
+    f_run(f, 100);
+    T_ASSERT(sbxc_route(f->s, a1) != NULL);
 
     T_CASE("sbxc: changes");
     gen = v->gen;

@@ -3096,7 +3096,7 @@ void ape_route_update(ape *e)
         p++;
     if (!r->have_start || *p == '\0')
         return;
-    r->ok = sbx_route_plan(&e->now.d, r->start, p, &r->r, text_lang_now, r->err, sizeof r->err) == 0;
+    r->ok = sbx_route_plan(&e->now.d, r->start, NULL, 0, p, &r->r, text_lang_now, r->err, sizeof r->err) == 0;
 }
 
 /* ---- what is wrong ---------------------------------------------------------------------------- */

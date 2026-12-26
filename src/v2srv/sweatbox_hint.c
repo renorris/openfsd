@@ -32,7 +32,6 @@ static const sb_hint_row rows[] = {
     {"approach ils final visual", "app", TR(server_sweatbox_hint_approach)},
     {"pattern circuit", "help", TR(server_sweatbox_hint_pattern)},
     {"wait halt", "hold", TR(server_sweatbox_hint_hold)},
-    {"push pushback", "taxi", TR(server_sweatbox_hint_push)},
     {"continue", "res", TR(server_sweatbox_hint_continue)},
     {"start run play begin unfreeze", "un", TR(server_sweatbox_hint_start)},
     {"freeze", "p", TR(server_sweatbox_hint_pause)},

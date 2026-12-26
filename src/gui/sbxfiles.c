@@ -408,17 +408,25 @@ static int convert(const sbf *f, const char *from, const char *to, const char *a
 
 /* ---- route ------------------------------------------------------------------------------------------- */
 
-/* "101", "@101", a hold point, a runway's end, or "53.42,-6.27". */
-static int place(const sbx_apt *a, const char *z, sbx_pt *out)
+/* "101", "@101", a hold point, a runway's end, or "53.42,-6.27": an A320 that stands there. */
+static int place(const sbx_apt *a, const char *z, sbx_route_ac *who)
 {
+    sbx_pt *out = &who->from;
     const char *c = strchr(z, ',');
     sbx_runway r;
     int i;
+    memset(who, 0, sizeof *who);
+    who->type = "A320";
+    who->on = "";
+    who->hdg_true = -1.0;
     if (c != NULL)
         return slice_to_double(slice_make(z, (size_t)(c - z)), &out->lat) == 0 && slice_to_double(slice_cstr(c + 1), &out->lon) == 0 &&
                        out->lat > -90.0 && out->lat < 90.0 && out->lon >= -180.0 && out->lon <= 180.0
                    ? 0 : -1;
     i = sbx_apt_find(a, SBX_PARKING, z[0] == '@' ? z + 1 : z, NULL);
+    who->parked = i >= 0;
+    if (i >= 0 && a->s[i].have_heading)
+        who->hdg_true = sbx_norm360(a->s[i].heading);
     if (i < 0 && z[0] != '@')
         i = sbx_apt_find(a, SBX_HOLD, z, NULL);
     if (i >= 0 && a->s[i].npt > 0) {
@@ -428,6 +436,7 @@ static int place(const sbx_apt *a, const char *z, sbx_pt *out)
     if (sbx_apt_runway(a, z, &r) != 0)
         return -1;
     *out = r.start;
+    who->on = z;
     return 0;
 }
 
@@ -436,7 +445,7 @@ static int route(const sbf *f, const char *file, const char *from, char *const *
     char path[1024], err[800], z[600], n1[32];
     doc d;
     sbx_route r;
-    sbx_pt p;
+    sbx_route_ac who;
     gm_str s;
     size_t i;
     int k;
@@ -451,12 +460,12 @@ static int route(const sbf *f, const char *file, const char *from, char *const *
         gm_str_puts(&s, k > 0 ? " " : "");
         gm_str_puts(&s, word[k]);
     }
-    if (place(&d.apt, from, &p) != 0) {
+    if (place(&d.apt, from, &who) != 0) {
         doc_free(&d);
         (void)no(z, sizeof z, T(gui_terminal_file_no_such_place), from);
         return refuse(f, file, z);
     }
-    if (sbx_route_plan(&d.apt, p, path, &r, text_lang_now, err, sizeof err) != 0) {
+    if (sbx_route_plan(&d.apt, who.from, &who, 0, path, &r, text_lang_now, err, sizeof err) != 0) {
         doc_free(&d);
         return refuse(f, file, err);
     }
@@ -484,6 +493,7 @@ static int route(const sbf *f, const char *file, const char *from, char *const *
         double ft = 0.0;
         size_t h = 0;
         char at[64];
+        f->say(f->ud, 0, r.note[0] != '\0' ? r.note : r.todo);
         for (i = 0; i < r.npt; i++) {
             if (i > 0)
                 ft += sbx_dist_ft(r.pt[i - 1u], r.pt[i]);

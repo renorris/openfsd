@@ -212,7 +212,7 @@ static void ways(const aptdat_airport *d0, const sbx_apt *a, const map *m, count
                 o += (size_t)snprintf(path + o, sizeof path - o, "%s ", a->s[step[--ns]].name);
             err[0] = '\0';
             c->plans++;
-            if (sbx_route_plan(a, a->s[i].pt[0], path, &r, TEXT_ENGLISH, err, sizeof err) != 0) {
+            if (sbx_route_plan(a, a->s[i].pt[0], NULL, 0, path, &r, TEXT_ENGLISH, err, sizeof err) != 0) {
                 c->plans_none++;
                 if (verbose)
                     printf("  %s: stand %s, \"%s\": %s\n", a->icao, a->s[i].name, path, err);

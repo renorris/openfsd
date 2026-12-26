@@ -188,6 +188,21 @@ static int do_taxi(call *k)
     return 0;
 }
 
+static int do_push(call *k)
+{
+    ac *c = k->c;
+    if (airborne(c) || c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_TAKEOFF || c->pub.st == SBX_ST_STOPPED)
+        return no_now(k, TR(sweatbox_refused_push_when));
+    if (ac_fps(c) > 0.5)
+        return no_now(k, TR(sweatbox_refused_push_moving));
+    if (strlen(k->args) > SBX_LINE_MAX)
+        return too_long(k);
+    if (ground_push(k->s, c, k->args, k->err, sizeof k->err) != 0)
+        return no_because(k, k->err);
+    c->waiting_go = 0;
+    return 0;
+}
+
 static int do_hold(call *k)
 {
     ac *c = k->c;
@@ -1431,7 +1446,7 @@ static const struct {
     int (*fn)(call *k);
 } todo[] = {
     {"add", do_add},         {"arrivals", do_arrivals}, {"departures", do_departures},
-    {"taxi", do_taxi},       {"hold", do_hold},         {"res", do_res},
+    {"push", do_push}, {"taxi", do_taxi},       {"hold", do_hold},         {"res", do_res},
     {"cross", do_cross},     {"nostop", do_nostop},     {"pass", do_pass},
     {"pos", do_pos},         {"hs", do_hs},             {"cto", do_cto},
     {"ctomlt", do_ctomlt},   {"ctomrt", do_ctomrt},     {"ctopp", do_ctopp},

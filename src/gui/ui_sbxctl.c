@@ -358,17 +358,21 @@ void ctl_write(ctl *t, const char *line)
     gw_copy(t->line, sizeof t->line, line);
     t->hist_at = t->nhist;
     t->offer = 0;
-    t->offer_shut = ctl_taxiing(t); /* the way is clicked on the map, and the list would hang over that */
+    t->offer_shut = ctl_taxiing(t) || ctl_pushing(t); /* the way is clicked on the map, and the list would hang over that */
     t->put = 1;
     sbw_focus(t->w, EDIT_CMD, 0);
 }
 
-int ctl_taxiing(const ctl *t)
+static int line_is(const ctl *t, const char *cmd)
 {
     const v2_sbx_aircraft *a = ctl_sel(t);
-    return a != NULL && a->on_ground && strncmp(t->line, "taxi", 4) == 0 && (t->line[4] == ' ' || t->line[4] == '\0') &&
+    size_t n = strlen(cmd);
+    return a != NULL && a->on_ground && strncmp(t->line, cmd, n) == 0 && (t->line[n] == ' ' || t->line[n] == '\0') &&
            strchr(t->line, ';') == NULL;
 }
+
+int ctl_taxiing(const ctl *t) { return line_is(t, "taxi"); }
+int ctl_pushing(const ctl *t) { return line_is(t, "push"); }
 
 static void remember(ctl *t, const char *line)
 {
@@ -539,10 +543,18 @@ static void hint_line(ctl *t, struct nk_rect r)
             ctl_text(t, x, y, right - x, sbx_cmd_what(b, text_lang_now), thin, GW_DIM);
         return;
     }
-    if (ctl_taxiing(t) && t->planned != 0) {
+    if ((ctl_taxiing(t) || ctl_pushing(t)) && t->planned != 0) {
         if (t->planned < 0) {
             gw_dot(cv, x + 4.0f, y + 7.0f, 3.5f, GW_ERR);
             ctl_text(t, x + 14.0f, y, right - x - 14.0f, t->plan_err, thin, GW_TEXT);
+            return;
+        }
+        if (ctl_pushing(t) || t->plan.note[0] != '\0') {
+            char big[600];
+            gm_str s;
+            gm_str_init(&s, big, sizeof big);
+            gm_str_fmt(&s, T(gui_sweatbox_control_push_keys), t->plan.note[0] != '\0' ? t->plan.note : t->plan.todo);
+            ctl_text(t, x, y, right - x, big, thin, GW_DIM);
             return;
         }
         {
@@ -561,7 +573,7 @@ static void hint_line(ctl *t, struct nk_rect r)
             else
                 gm_str_fmt(&s, T(gui_sweatbox_control_way), feet);
             gm_str_puts(&s, "  ");
-            gm_str_puts(&s, T(gui_sweatbox_control_way_keys));
+            gm_str_puts(&s, t->points ? T(gui_sweatbox_control_way_keys_points) : T(gui_sweatbox_control_way_keys));
             ctl_text(t, x, y, right - x, big, thin, GW_DIM);
             return;
         }
@@ -1100,6 +1112,7 @@ static const text_ref help[] = {
     TR(gui_sweatbox_key_f2), TR(gui_sweatbox_help_control_waits),
     TR(gui_sweatbox_key_ctrl_p), TR(gui_sweatbox_help_control_pause),
     TR(gui_sweatbox_key_ctrl_t), TR(gui_sweatbox_help_control_taxi),
+    TR(gui_sweatbox_key_shift_click), TR(gui_sweatbox_help_control_point),
     TR(gui_sweatbox_key_ctrl_n_insert), TR(gui_sweatbox_help_control_add),
     TR(gui_sweatbox_key_ctrl_f), TR(gui_sweatbox_help_control_find),
     TR(gui_sweatbox_key_ctrl_d), TR(gui_sweatbox_help_control_desk),

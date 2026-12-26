@@ -92,6 +92,10 @@ typedef struct {
     int traffic;             /* -1 left, 1 right, 0 not in the pattern */
     char on[SBX_NAME_MAX + 1]; /* the parking space, taxiway or runway it is on, ""; a runway it uses is
                                 * "28L", one it only crosses or stands on "10R/28L" */
+    /* the way it drives along (sbx_sim_way): */
+    uint32_t way;            /* its number, another one for each; 0: none */
+    double way_ft;           /* so far along it */
+    unsigned way_held;       /* bit by bit the holds that still hold it */
 } sbx_ac;
 
 /* Lines for the operators that no command asked for. */
@@ -208,18 +212,46 @@ int sbx_sim_rewind(sbx_sim *s, int seconds);
 int sbx_sim_save(const sbx_sim *s, buf *out);
 int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap);
 
-/* ---- a taxi route by itself, for the airport editor ------------------------ */
+/* ---- the way that an aircraft drives along ---------------------------------- */
+
+#define SBX_WAY_POINTS 240
+typedef struct {
+    uint32_t no;             /* sbx_ac.way */
+    sbx_pt pt[SBX_WAY_POINTS]; /* within some feet of it, from its start to its end */
+    size_t npt;
+    size_t back;             /* up to this point it is pushed, tail first; 0: not at all */
+    struct { size_t at; char name[SBX_NAME_MAX + 1]; } hold[SBX_MAX_HOLDS + 1]; /* index into pt; the bits of sbx_ac.way_held.
+                                * Name "": clear of the runway that it leaves */
+    size_t nhold;
+    double length_ft;
+} sbx_way;
+int sbx_sim_way(const sbx_sim *s, uint32_t id, sbx_way *out); /* 1, or 0: it drives along none */
+
+/* ---- a taxi route by itself, before anyone drives along it ------------------ */
 
 typedef struct {
     sbx_pt *pt;              /* the way, from the start */
     size_t npt;
-    struct { size_t at; char name[SBX_NAME_MAX + 1]; } hold[SBX_MAX_HOLDS]; /* index into pt */
+    size_t back;             /* as in sbx_way */
+    struct { size_t at; char name[SBX_NAME_MAX + 1]; } hold[SBX_MAX_HOLDS + 1]; /* index into pt */
     size_t nhold;
     double length_ft;
+    char todo[96];           /* "Taxi to 28L via F B4" */
+    char note[300];          /* something that whoever asked should know, "" */
 } sbx_route;
-/* Where "taxi PATH" would lead from a place (on or near a surface): 0, or -1
- * with the reason in err ("A and C do not meet."). */
-int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *out, text_lang lang, char *err, size_t cap);
+
+typedef struct {             /* who would taxi there */
+    sbx_pt from;
+    double hdg_true, gs_kt;  /* hdg_true < 0: not known, any would do */
+    const char *type;        /* "A320" */
+    const char *on;          /* the taxiway or runway it is on, "" */
+    int parked;              /* it stands on a stand, or somewhere beside the pavement */
+} sbx_route_ac;
+/* Where "taxi PATH" (or, push: "push PATH") would lead: 0, or -1 with the reason in err. ac NULL is for the airport
+ * editor: from `from`, on or near a surface, by nothing but the names: each has to meet the next one ("A and C do not
+ * meet."). */
+int sbx_route_plan(const sbx_apt *a, sbx_pt from, const sbx_route_ac *ac, int push, const char *path, sbx_route *out,
+                   text_lang lang, char *err, size_t cap);
 void sbx_route_free(sbx_route *r);
 
 #endif

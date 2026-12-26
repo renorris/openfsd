@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/slice.h"
 #include "gui/model.h"
 #include "gui/sbxview.h"
 
@@ -278,19 +279,47 @@ static double off(const sbr *g, uint32_t surf, sbv_xy at)
     return best;
 }
 
+/* What it costs to get from a way to a stand beside it: next to nothing across an apron, too much over the grass. */
+static double beside(double ft) { return 4.0 * fmin(ft, 500.0) + 30.0 * fmax(0.0, ft - 500.0); }
+
 static int is_way(const place *s) { return (s->kind == SBX_TAXIWAY || s->kind == SBX_RUNWAY) && s->n > 1u; }
 
 /* ---- the line --------------------------------------------------------------------------- */
 
+#define WORD_ROOM 28u /* a name with '@', or "-89.12345/-179.12345" */
 typedef struct {
-    char (*name)[SBX_NAME_MAX + 2];
+    char (*name)[WORD_ROOM];
     int n;
 } names;
 
+int sbr_is_point(const char *word, size_t n, sbx_pt *at)
+{
+    const char *cut = memchr(word, '/', n);
+    return cut != NULL && memchr(word, '.', n) != NULL && slice_to_double(slice_make(word, (size_t)(cut - word)), &at->lat) == 0 &&
+           slice_to_double(slice_make(cut + 1, n - (size_t)(cut + 1 - word)), &at->lon) == 0 && fabs(at->lat) <= 89.0 &&
+           fabs(at->lon) <= 180.0;
+}
+
+static int add_point(names *w, sbx_pt at)
+{
+    gm_str s;
+    if (w->n == SBR_NAMES)
+        return -1;
+    gm_str_init(&s, w->name[w->n++], WORD_ROOM);
+    gm_str_fixed(&s, at.lat, 5); /* about a metre */
+    gm_str_putc(&s, '/');
+    gm_str_fixed(&s, at.lon, 5);
+    return 0;
+}
+
+/* The word a line ends with. */
+static const char *last_word(const char *z) { return strrchr(z, ' ') != NULL ? strrchr(z, ' ') + 1 : z; }
+
 static int add_name(names *w, const char *z, int stand)
 {
-    char t[SBX_NAME_MAX + 2];
+    char t[WORD_ROOM];
     size_t i;
+    memset(t, 0, sizeof t);
     t[0] = '@';
     for (i = 0; z[i] != '\0' && i < SBX_NAME_MAX; i++)
         t[i + (stand ? 1u : 0u)] = low(z[i]);
@@ -315,7 +344,9 @@ static int runway_of(const sbr *g, const char *name)
 /* From the clicks to the line. 0, or -1: there is no way, the line is as it was. */
 static int build(const sbr *g, sbr_route *r)
 {
-    char text[SBR_NAMES][SBX_NAME_MAX + 2];
+    char text[SBR_NAMES][WORD_ROOM];
+    sbx_pt from = r->from;             /* the aircraft, or the point clicked last */
+    const char *on = r->on;
     names w;
     search q;
     size_t i;
@@ -323,6 +354,7 @@ static int build(const sbr *g, sbr_route *r)
     uint32_t last = NONE, came = NONE; /* where it came onto what was clicked before, and from what */
     gm_str s;
     char line[sizeof r->line];
+    int head = r->head[0] != '\0'; /* names to go on from */
     w.name = text;
     w.n = 0;
     memset(&q, 0, sizeof q);
@@ -330,12 +362,25 @@ static int build(const sbr *g, sbr_route *r)
     q.from = malloc((g->nv + 1u) * sizeof *q.from);
     if (q.d == NULL || q.from == NULL)
         goto out;
+    if (head && sbr_is_point(last_word(r->head), strlen(last_word(r->head)), &from)) {
+        head = 0;
+        on = "";
+    }
     for (k = 0; k < r->nclick; k++) {
-        const place *t = &g->s[r->click[k].surface];
+        const place *t = r->click[k].surface == SBR_POINT ? NULL : &g->s[r->click[k].surface];
         sbv_xy at = sbv_to(&g->pl, r->click[k].at);
         uint32_t v, best = NONE, chain[4 * SBR_NAMES];
         double d, least = 1e30;
         int nc = 0, end = 0;
+        if (t == NULL) { /* straight there, and on from there */
+            if (add_point(&w, r->click[k].at) != 0)
+                goto out;
+            from = r->click[k].at;
+            on = "";
+            head = 0;
+            last = came = NONE;
+            continue;
+        }
         for (i = 0; i <= g->nv; i++) {
             q.d[i] = 1e30;
             q.from[i] = NONE;
@@ -343,27 +388,27 @@ static int build(const sbr *g, sbr_route *r)
         q.n = 0;
         if (last != NONE)
             push(&q, last, 0.0, NONE);
-        else if (r->head[0] != '\0') { /* anywhere on what was named last */
-            const char *name = strrchr(r->head, ' ') != NULL ? strrchr(r->head, ' ') + 1 : r->head;
+        else if (head) { /* anywhere on what was named last */
+            const char *name = last_word(r->head);
             for (i = 0; i < g->nv; i++) {
                 const place *p = &g->s[g->v[i].surf];
                 if (is_way(p) && (same(p->name, name) || (p->kind == SBX_RUNWAY && same(p->name2, name))))
                     push(&q, (uint32_t)i, 0.0, NONE);
             }
         } else {
-            sbv_xy me = sbv_to(&g->pl, r->from);
+            sbv_xy me = sbv_to(&g->pl, from);
             double nearest = 1e30;
-            int on = 0;
+            int is_on = 0;
             for (i = 0; i < g->ns; i++) /* what it stands on, if that is known */
-                if (is_way(&g->s[i]) && r->on[0] != '\0' && (same(g->s[i].name, r->on) || same(g->s[i].name2, r->on)) &&
+                if (is_way(&g->s[i]) && on[0] != '\0' && (same(g->s[i].name, on) || same(g->s[i].name2, on)) &&
                     off(g, (uint32_t)i, me) < 200.0) {
                     push_on(g, &q, (uint32_t)i, me, 0.0, 1.0);
-                    on = 1;
+                    is_on = 1;
                 }
-            for (i = 0; i < g->ns && !on; i++)
+            for (i = 0; i < g->ns && !is_on; i++)
                 if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && (d = off(g, (uint32_t)i, me)) < nearest)
                     nearest = d;
-            for (i = 0; i < g->ns && !on; i++) /* else the ways next to it; getting there counts more */
+            for (i = 0; i < g->ns && !is_on; i++) /* else the ways next to it; getting there counts more */
                 if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && off(g, (uint32_t)i, me) < 1.5 * nearest + 60.0)
                     push_on(g, &q, (uint32_t)i, me, 0.0, 2.0);
         }
@@ -378,7 +423,7 @@ static int build(const sbr *g, sbr_route *r)
         if (t->kind == SBX_PARKING || t->kind == SBX_HOLD) { /* the taxiway beside it */
             for (v = 0; v < g->nv; v++) {
                 const place *p = &g->s[g->v[v].surf];
-                if (p->kind != SBX_TAXIWAY || q.d[v] >= 1e30 || (d = 4.0 * dist(at, g->v[v].p) + q.d[v]) >= least)
+                if (p->kind != SBX_TAXIWAY || q.d[v] >= 1e30 || (d = beside(dist(at, g->v[v].p)) + q.d[v]) >= least)
                     continue;
                 least = d;
                 best = v;
@@ -408,8 +453,8 @@ static int build(const sbr *g, sbr_route *r)
             const char *z = p->name;
             if (p->kind == SBX_RUNWAY && nc == 0 && t->kind == SBX_RUNWAY)
                 z = end ? p->name2 : p->name;
-            if (w.n == 0 && r->head[0] != '\0') { /* it is there already */
-                const char *name = strrchr(r->head, ' ') != NULL ? strrchr(r->head, ' ') + 1 : r->head;
+            if (w.n == 0 && head) { /* it is there already */
+                const char *name = last_word(r->head);
                 if (same(p->name, name) || (p->name2[0] != '\0' && same(p->name2, name)))
                     continue;
             }
@@ -437,6 +482,8 @@ static int build(const sbr *g, sbr_route *r)
     }
     if (r->nclick == 0 && r->head[0] == '\0' && r->nhold == 0)
         gm_str_putc(&s, ' ');
+    if (s.n + 1u >= sizeof line)
+        goto out; /* more than a command can hold */
     memcpy(r->line, line, sizeof line);
     rc = 0;
 out:
@@ -481,14 +528,14 @@ int sbr_click(const sbr *g, sbr_route *r, int surface, sbx_pt at)
 {
     sbr_route keep = *r;
     int k;
-    if (surface < 0 || (size_t)surface >= g->ns)
+    if (surface != SBR_POINT && (surface < 0 || (size_t)surface >= g->ns))
         return -1;
     /* where it went to is no place on the way */
-    if (r->nclick > 0) {
+    if (r->nclick > 0 && r->click[r->nclick - 1].surface != SBR_POINT) {
         k = g->s[r->click[r->nclick - 1].surface].kind;
         if (k == SBX_RUNWAY || k == SBX_PARKING)
             r->nclick--;
-    } else if (r->head[0] != '\0') {
+    } else if (r->nclick == 0 && r->head[0] != '\0') {
         char *last = strrchr(r->head, ' ');
         char *name = last != NULL ? last + 1 : r->head;
         if (name[0] == '@' || runway_of(g, name) >= 0)

@@ -388,6 +388,7 @@ static void test_route(void)
     sbr_route r;
     sbr_cross cr[4];
     sbx_pt line[2];
+    int i;
     sbx_apt_init(&a);
     way(&a, SBX_RUNWAY, "09", "27", rw, 2);
     way(&a, SBX_TAXIWAY, "A", "", a1, 5);
@@ -429,6 +430,25 @@ static void test_route(void)
     T_EQ_STR(r.line, "taxi a @7");
     T_EQ_INT(sbr_click(g, &r, 99, grid(0, 0)), -1);
     T_EQ_STR(r.line, "taxi a @7");
+    /* points beside the taxiways, and on from there */
+    sbr_begin(&r, grid(100, -300), "7", "taxi ");
+    T_EQ_INT(sbr_click(g, &r, SBR_POINT, grid(700, 400)), 0);
+    T_ASSERT(sbr_is_point(r.line + 5, strlen(r.line) - 5u, &line[0]));
+    T_ASSERT(sbx_dist_ft(line[0], grid(700, 400)) < 3.0);
+    T_EQ_INT(sbr_click(g, &r, SBR_POINT, grid(900, 600)), 0);
+    T_EQ_INT(sbr_click(g, &r, 0, grid(500, 1000)), 0); /* C is where the last point is, A was not on the way */
+    T_ASSERT(strlen(r.line) > 9 && strcmp(r.line + strlen(r.line) - 5u, " c 09") == 0 && strstr(r.line, " a ") == NULL);
+    sbr_undo(g, &r);
+    sbr_undo(g, &r);
+    T_ASSERT(sbr_is_point(r.line + 5, strlen(r.line) - 5u, &line[1]) && sbx_dist_ft(line[0], line[1]) < 1.0);
+    sbr_undo(g, &r);
+    T_EQ_STR(r.line, "taxi ");
+    sbr_begin(&r, grid(100, -300), "7", r.line);
+    for (i = 0; i < 200 && sbr_click(g, &r, SBR_POINT, grid(100 + i, 400)) == 0; i++) {}
+    T_ASSERT(i > 10 && i < 100); /* no longer than a command can be */
+    T_ASSERT(strlen(r.line) <= SBX_LINE_MAX);
+    T_ASSERT(!sbr_is_point("a", 1, &line[0]) && !sbr_is_point("28L", 3, &line[0]) && !sbr_is_point("53.4/", 5, &line[0]) &&
+             !sbr_is_point("95.1/-6.2", 9, &line[0]) && sbr_is_point("-53.4/+6.2", 10, &line[0]) == sbr_is_point("-53.4/6.2", 9, &line[0]));
     line[0] = grid(0, 0);
     line[1] = grid(6000, 1);
     T_EQ_INT(sbr_crossings(&a, line, 2, "27", cr, 4), 1);

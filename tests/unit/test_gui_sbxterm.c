@@ -145,7 +145,8 @@ static void test_complete(void)
     long f;
     views();
     T_CASE("completion");
-    T_EQ_STR(tab("pu", &f), "put ");
+    T_EQ_STR(tab("pu", &f), "pu"); /* put, push */
+    T_EQ_STR(tab("put", &f), "put ");
     T_EQ_STR(tab("ta", &f), "taxi ");
     T_EQ_STR(tab("ei", &f), "EIN123, ");
     T_EQ_STR(tab("EIN123, tax", &f), "EIN123, taxi ");

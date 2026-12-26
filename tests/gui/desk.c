@@ -409,7 +409,35 @@ static void from_sim(void)
         o->cleared_takeoff = a->cleared_takeoff != 0;
         o->traffic = a->traffic;
         o->helo = a->engine == 'H';
+        o->way = a->way;
+        o->way_ft = (uint32_t)whole(a->way_ft);
+        o->way_held = a->way_held;
     }
+}
+
+/* The way an aircraft taxies, as the server tells it. */
+static int route_from_sim(uint64_t session, v2_sbx_route *o)
+{
+    static sbx_way w;
+    size_t i;
+    if (sim == NULL || !sbx_sim_way(sim, (uint32_t)(session - 1000u), &w))
+        return 0;
+    memset(o, 0, sizeof *o);
+    o->session = session;
+    o->way = w.no;
+    o->length_ft = (uint32_t)whole(w.length_ft);
+    o->back = (uint32_t)w.back;
+    for (i = 0; i < w.npt; i++) {
+        o->point[i].lat_e7 = (int32_t)(w.pt[i].lat * 1e7);
+        o->point[i].lon_e7 = (int32_t)(w.pt[i].lon * 1e7);
+    }
+    o->npoint = (uint32_t)w.npt;
+    for (i = 0; i < w.nhold; i++) {
+        o->hold[i].at = (uint32_t)w.hold[i].at;
+        gw_copy(o->hold[i].name, sizeof o->hold[i].name, w.hold[i].name);
+    }
+    o->nhold = (uint32_t)w.nhold;
+    return 1;
 }
 
 /* What the server gives to the simulation; the rest is the desk's. */
@@ -654,6 +682,10 @@ void desk_step(sbw *w, int first)
                 r.kind = V2_SBX_K_AIRCRAFT;
                 r.u.ac = desk_ac[i];
                 put(w, &r);
+                if (desk_ac[i].way != 0 && route_from_sim(desk_ac[i].session, &r.u.route)) {
+                    r.kind = V2_SBX_K_ROUTE;
+                    put(w, &r);
+                }
             }
             for (i = 0; i < desk_files; i++) {
                 r.kind = V2_SBX_K_FILE;

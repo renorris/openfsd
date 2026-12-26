@@ -22,6 +22,7 @@ static const sbx_cmd table[] = {
 
     /* ---- on the ground ---- */
     {"taxi", "", "PATH [hs POINTS]", TR(sweatbox_cmd_taxi), "taxi k c d 27 hs 33l", SBX_G_GROUND, AC},
+    {"push", "pushback", "[TAXIWAY] [HEADING]", TR(sweatbox_cmd_push), "push f 280", SBX_G_GROUND, AC | EXT},
     {"hold", "stop", "", TR(sweatbox_cmd_hold), "hold", SBX_G_GROUND, AC},
     {"res", "", "", TR(sweatbox_cmd_res), "res", SBX_G_GROUND, AC},
     {"cross", "", "RUNWAY|TAXIWAY|HOLD", TR(sweatbox_cmd_cross), "cross 27", SBX_G_GROUND, AC},

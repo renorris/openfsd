@@ -90,6 +90,8 @@ typedef struct {
     v2_sbx_aircraft rec;     /* as told last */
     uint64_t chg;            /* sb_sess.seq when rec changed */
     uint32_t told_ms;
+    v2_sbx_route *route;     /* where it taxies, for the operators; NULL: it never did */
+    uint64_t route_chg;      /* the same for that; 0: it is over */
     uint32_t spoken_khz;     /* where a controller spoke to it last, 0 */
 } sb_plane;
 

@@ -58,6 +58,7 @@ void sbxc_free(sbxc *s);
 const sbxc_view *sbxc_get(const sbxc *s);
 const v2_sbx_session *sbxc_current(const sbxc *s);              /* NULL: none joined */
 const v2_sbx_aircraft *sbxc_aircraft(const sbxc *s, uint64_t session);
+const v2_sbx_route *sbxc_route(const sbxc *s, uint64_t session); /* the way it taxies along now, NULL: none, or not known (yet) */
 const v2_sbx_aircraft *sbxc_by_callsign(const sbxc *s, const char *callsign);
 
 void sbxc_online(sbxc *s, v2c *c, uint64_t server_caps, long long now_ms);
