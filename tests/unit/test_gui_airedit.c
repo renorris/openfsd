@@ -1076,6 +1076,7 @@ static void rest(void)
     d.own_airport = malloc(sizeof *d.own_airport);
     if (d.own_airport != NULL)
         T_EQ_INT(sbx_apt_copy(d.own_airport, &t), 0);
+    sbx_apt_free(&t);
     aed_reset(&e, &d, 0);
     T_ASSERT(e.head.embed && aed_dirty(&e));
     T_EQ_STR(e.head.airport, "EITT");
