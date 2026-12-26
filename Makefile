@@ -319,7 +319,7 @@ $(VOICEB:%=$(BUILD)/%): $(BUILD)/%: $(BUILD)/tests/bench/%.o $(SRV_OBJ)
 # The airports of an apt.dat of one's own, converted and checked: see tests/bench/aptdat-check.c.
 APTDAT_OBJ = $(BUILD)/tests/bench/aptdat-check.o
 
-$(BUILD)/aptdat-check: $(APTDAT_OBJ) $(LIB_OBJ)
+$(BUILD)/aptdat-check: $(APTDAT_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # Peer-to-peer NAT drill: a server and single peers on real sockets (tests/bench/p2p_nat.c, p2p_nat.sh).
