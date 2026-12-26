@@ -348,8 +348,8 @@ The first `SIGTERM` or `SIGINT` (or a Windows service stop) starts a graceful sh
 1. `/readyz` answers `503` ("draining") and systemd gets `STOPPING=1`;
 2. the FSD listener closes (no new clients) and a scheduled backup in progress is cancelled
    (its temporary file is removed);
-3. every FSD client gets `#TM` from `server`: "Server shutting down. Please reconnect in a
-   minute.", and is disconnected once its queued output is written;
+3. every FSD client gets `#TM` from `server`: "The server is shutting down. Try to reconnect
+   in a minute.", and is disconnected once its queued output is written;
 4. an edge of a [network of servers](deployment.md) tells its clients to move to the other edges, which they do
    within a second or two, without a gap; a server without other edges does not wait for them;
 5. when every FSD connection is gone and nobody is left who can move, or after `--shutdown-grace-ms` (5000), the web server

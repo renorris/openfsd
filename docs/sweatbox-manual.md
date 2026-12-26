@@ -29,7 +29,7 @@ air traffic control, on the client they always use.
 *For administrators, once.*
 
 1. Start the openfsd client, sign in with your administrator account, and press **Open sweatbox**.
-2. The window says *The sweatbox is off*. Press **Switch it on**.
+2. The window says *The sweatbox is off*. Press **Turn on sweatbox**.
 
 It stays on when the server restarts. Who may use it is under **Session > Settings**: type a rating's number, such as 8 for I1, and press
 **Set rating**.
@@ -54,8 +54,8 @@ teach, **Scenario** and **Airport** are where you prepare.
 
 ### 3. Load both files
 
-1. In the tab **Control**, press **Airports** at the left, then **From a file...**, and choose `EIDW.airport.json`.
-2. Press **Session** at the top right, **Scenarios**, **From a file...**, and choose `EIDW.scenario.json`.
+1. In the tab **Control**, press **Airports** at the left, then **Add from a file...**, and choose `EIDW.airport.json`.
+2. Press **Session** at the top right, **Scenarios**, **Add from a file...**, and choose `EIDW.scenario.json`.
 
 Your aircraft are there, and everything is **paused**: the bar at the top is amber. Nothing moves until you want it to, so take your time
 to look around.
@@ -71,7 +71,7 @@ to look around.
 
 ### 4. Let it taxi
 
-1. Press **Go on** at the top left. The clock runs.
+1. Press **Continue** at the top left. The clock runs.
 2. Click **EIN123**, on the list or on the map. It is parked at stand 200.
 3. Press **Taxi...**, and click the red sign **28L** on the map. openfsd finds the way there and draws it in blue.
 4. Press **Send**.
@@ -88,7 +88,7 @@ it turns amber: *Holding short of 28L*.
 
 ### 5. Let it take off
 
-1. Press **Line up**. It rolls onto the runway and waits there. That takes half a minute or so.
+1. Press **Line up and wait**. It rolls onto the runway and waits there. That takes half a minute or so.
 2. Press **Take off**.
 3. When it is in the air, type `5000` in the field **ALT** and press Enter. It climbs to 5000 feet.
 
@@ -127,7 +127,7 @@ That was everything you need to teach. The rest is practice.
 3. The student speaks, and you do it: *"Shamrock one two three, taxi F, B4, holding point 28L"* becomes your click on **Taxi...**.
 4. If you need a moment, press **Pause**. Ctrl+P does the same (Cmd+P on a Mac).
 
-**Two instructors** can share the work. In **Session > Settings**, type the callsign of the other one and press **Let steer**. They then find your session under
+**Two instructors** can share the work. In **Session > Settings**, type the callsign of the other one and press **Allow**. They then find your session under
 **Sessions** and press **Join**. Both see what the other does.
 
 **Several classes** can run at the same time, each in a session of its own.
@@ -181,7 +181,7 @@ You cannot break anything: **Undo** takes back every step, and the window keeps 
 
 ## Your own scenario
 
-A scenario is the list of aircraft a lesson starts with. Open the tab **Scenario**, type the airport's code and press **Begin**.
+A scenario is the list of aircraft a lesson starts with. Open the tab **Scenario**, type the airport's code and press **Create**.
 
 ![The scenario editor: a map, and a table with one row for each aircraft](images/sweatbox/scenario.png)
 
@@ -206,7 +206,7 @@ Start your client from the openfsd client, as you would to control, and connect 
 | Client | Where |
 |---|---|
 | EuroScope | the button **SWEATBOX** at the right of the bar at the top |
-| vatSys, VRC | **openfsd sweatbox...** at the end of the menu bar. If it is not there, make the window wider |
+| vatSys, VRC | **openfsd sweatbox** at the end of the menu bar. If it is not there, make the window wider |
 
 It is a small window beside your scope, with the sessions, the files, the list of aircraft with their buttons, and a line for commands
 ([more about it](adapters.md#training-aircraft-in-a-controller-client)).
@@ -263,15 +263,15 @@ EIN123, taxi f b4 28l
 
 | You see | It means | Do this |
 |---|---|---|
-| *This server has no sweatbox* | the server is too old, or part of a network of several servers | ask the administrator. The tabs Scenario and Airport work all the same |
+| *This network has no sweatbox* | the server is too old, or part of a network of several servers | ask the administrator. The tabs Scenario and Airport work all the same |
 | *The sweatbox is off* | nobody has switched it on | an administrator [switches it on](#switching-it-on) |
-| *Not for this account* | your rating is too low | an administrator changes your rating, or the one it takes |
-| nothing moves, and the bar is amber | the session is paused | press **Go on** |
+| *Your rating is too low* | the sweatbox takes a higher rating than yours | an administrator changes your rating, or the one it takes |
+| nothing moves, and the bar is amber | the session is paused | press **Continue** |
 | an aircraft is amber | it waits for you | select it, and choose one of its buttons |
 | a button is grey | it cannot be done now | rest the pointer on it: it says why |
-| *Not on final*, *Not airborne* and the like | this aircraft cannot do that now | look at what it is doing, on the list |
-| *F and B2 do not intersect* | these taxiways do not meet | take another way, or connect them in the tab Airport |
-| *EIN123: the callsign is taken* | somebody online has this name: often an aircraft of an older session of yours that still runs | **Session > Sessions**, and close the old one |
+| *It has to be on final for this*, *It has to be in the air for this* and the like | this aircraft cannot do that now | look at what it is doing, on the list |
+| *F and B2 do not meet* | these taxiways do not meet | take another way, or connect them in the tab Airport |
+| *EIN123: not added, because the callsign is taken* | somebody online has this name: often an aircraft of an older session of yours that still runs | **Session > Sessions**, and close the old one |
 | two aircraft stand nose to nose | neither can get past the other | select one and type `pass`, or give it another way |
 | an arrival disappeared | it reached its stand | that is meant to be. `autodel off` keeps them |
 | the connection is gone | the session goes on, on the server | wait: the window comes back by itself |

@@ -326,8 +326,8 @@ per-address session limit (`--v2-max-per-ip`, 16): `reason="per_ip"` at login,
 `reason="per_ip_handshake"` for new connections dropped before key work while an address
 already had twice the limit.
 
-**Check.** The log's `v2: login from ADDRESS ... refused: SERVER_FULL (Too many sessions from
-your address)` lines name the addresses. An event venue or club behind NAT, or one host opening
+**Check.** The log's `v2: login from ADDRESS ... refused: SERVER_FULL (There are too many
+connections from your internet address. …)` lines name the addresses. An event venue or club behind NAT, or one host opening
 sessions in a loop?
 
 **Act.** Shared NAT: raise `--v2-max-per-ip` for the event. Abuse: block the address in the
@@ -604,7 +604,7 @@ To hand leadership away before maintenance on the leader: `openfsd cluster trans
 | Cluster member key | `--cluster-key` (default `DIR/node.key`) | **No in-place rotation.** Replace the member under a new id with a new key ([above](#replace-a-cluster-member)). |
 | Token-signing keys (cluster) | replicated in the group | `openfsd cluster rotate-key` adds a new key. Every member and edge accepts it at once and signs with it a minute later. The group keeps the 3 newest; tokens signed with older ones stop verifying. Resume tokens live 2 minutes and peering tickets 5 minutes, so rotate at most once every few minutes. A single server has no separate token key (see the v2 server key). |
 | Web and FSD JWT secret | in the database | `POST /api/v1/config/resetsecretkey` as an administrator ([API](api/openapi.yaml)): a new random secret; every JWT and web session stops working, opaque API tokens keep working. |
-| API tokens | in the database | Revoke them in the web interface (API tokens page) or with the API, and create new ones. |
+| API tokens | in the database | Delete them in the web interface (API tokens page) or with the API, and create new ones. |
 | `/metrics` token | `OPENFSD_METRICS_TOKEN` | Change it in the environment file and restart, then in Prometheus's `credentials_file`. |
 
 Back up `openfsd-v2.key` and each member's `node.key` with the same care as the database: they

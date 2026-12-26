@@ -36,7 +36,7 @@ begin with [the manual](sweatbox-manual.md).
   new file goes beside it, and the `.apt` or `.air` stays as it is.
 - Before you close the window or open another file, you are asked about unsaved changes.
 - While there are any, the window keeps a copy in the folder of its settings, a few seconds behind you at most. After a crash or a power cut,
-  the tab offers it at the next start: *Bring it back* or *Throw away*. What was typed in a field and not taken yet is in it, too.
+  the tab offers it at the next start: *Restore* or *Delete work*. What was typed in a field and not taken yet is in it, too.
 - If a file has something that openfsd cannot read or has to read differently, the bar says so beside the name, for example
   *2 parts not read*. A click on that lists them, with the lines. Saving a file without these parts asks first.
 
@@ -44,7 +44,7 @@ begin with [the manual](sweatbox-manual.md).
 
 ### From nothing
 
-1. In the tab *Airport*, under *Nothing: draw it*, type the airport's code and where it is, such as `EIDW` and
+1. In the tab *Airport*, under *Draw it yourself*, type the airport's code and where it is, such as `EIDW` and
    `53.42 -6.27`, and press *Begin*. The map opens there. It shows the coast, to find the place.
 2. **Runways.** The tool *Runway* is on. Click one end, then the other. The number comes from the course and the
    magnetic variation. A click on a runway with the tool *Select* shows what is known about it: names, width, how far in the
@@ -55,7 +55,7 @@ begin with [the manual](sweatbox-manual.md).
    within 100 feet of each other. *Connect* in the panel makes the points that are missing, and so does the button in *Problems*.
 5. **Stands.** Press P and click where aircraft stand. The numbers go on by themselves: after 101 comes 102. Aircraft stand
    with the nose away from the taxiway. Drag the handle of a stand to turn it, and the next ones point the same way.
-6. **Hold points**, if you need them: press H and click on the taxiway. The nearest runway is the one it is for. Without
+6. **Holding points**, if you need them: press H and click on the taxiway. The nearest runway is the one it is for. Without
    any, aircraft stop at the usual distance.
 7. **The rest** is in the panel *Airport*: name, elevation, airlines, the traffic pattern and the magnetic variation.
    *Use ... (model)* sets the variation from the World Magnetic Model. `W` means that the compass needle points west of true
@@ -76,7 +76,7 @@ airport from it that you can use at once or go on editing.
    meanwhile. The next time the list is there at once.
 4. Type a code or a part of the name. Up and Down go through the list.
 5. The airport is shown as it would be. Above the map stands what the file has and what comes of it. Below, on the left, choose what to take: gates,
-   hangars, other stands, hold points, pavement, routes without a name, and how closely lines follow the curves. On the right is what
+   hangars, other stands, holding points, pavement, routes without a name, and how closely lines follow the curves. On the right is what
    was left out, renamed or guessed.
 6. *Use this airport* opens it as a new airport that is not saved yet. If another one is open with unsaved changes, you
    are asked first.
@@ -105,7 +105,7 @@ variation with the wrong sign, and most of that is put right with one click. *Sa
 | **Taxiway** | Click point after point. With Shift it turns in steps of 15° |
 | **Runway** | Click both ends |
 | **Stand** | One with each click |
-| **Hold point** | Click on a taxiway |
+| **Holding point** | Click on a taxiway |
 | **Try a route** | Click or type the way |
 
 The right button opens a menu for the thing under the pointer: go on at an end, draw a branch, split, join, turn around, connect, delete.
@@ -120,7 +120,7 @@ ones are far below that. What would be more, or would lay many lines on each oth
 
 ### Step by step
 
-1. In the tab *Scenario*, type the code of the airport, and press *Begin*. The editor looks for that airport in the tab
+1. In the tab *Scenario*, type the code of the airport, and press *Create*. The editor looks for that airport in the tab
    *Airport*, beside the scenario's file, where it was the last time, in the session and in the server's library. If it finds none, choose
    one in the panel *Scenario*, *Taken from*, *Other*.
 2. **The first aircraft.** Type a callsign in the empty row, `EIN101`, and Tab; a type, `A320`, and Tab; a stand, `101`, and Enter. The rest is
@@ -141,7 +141,7 @@ It works like a spreadsheet. The arrows move, typing replaces a cell, and Enter 
 - **The panel** at the right has everything about the aircraft you are on. With several chosen, what you change there is changed in all of them.
 - **Copy and paste** works between files and with other programs. Rows are copied as lines of an `.air` file; those lines
   can also be pasted, and so can cells from a spreadsheet.
-- **Sorting** by a column's head only changes the view. The file keeps its order. *In the order of the file* brings it back, and *Move up* and
+- **Sorting** by a column's head only changes the view. The file keeps its order. *Back to the order of the file* brings it back, and *Move up* and
   *Move down* change that order.
 - **Words between aircraft**, such as *Arrivals*, are headings for those who read the scenario. Comments in an `.air` file become such rows.
 - A column's menu also hides it. A few are hidden at first; what they have is in the panel.
@@ -156,13 +156,13 @@ It works like a spreadsheet. The arrows move, typing replaces a cell, and Enter 
 | `53.42 -6.27` | there. A point goes in the numbers, and no comma |
 
 Or drag the aircraft on the map: stands and finals catch it, unless you hold Ctrl. The handle at its nose turns it.
-A place by name stays right when the airport is corrected later. *Name the places*, in the panel *Scenario*, finds the names for
+A place by name stays right when the airport is corrected later. *Use stand names*, in the panel *Scenario*, finds the names for
 aircraft that have only coordinates, as in every `.air` file.
 
 ### Many aircraft at once
 
 *Add many* makes departures on free stands, a stream of arrivals, or light aircraft in the circuit. Say how many, for which runway, which airlines
-and types, and how far apart. They are shown on the map and in a list before anything is changed. *Other ones* makes others, and *Add these* puts
+and types, and how far apart. They are shown on the map and in a list before anything is changed. *Try others* makes others, and *Add these* puts
 them at the end of the table. One Undo takes all of them away again.
 
 ### The time line
@@ -172,11 +172,11 @@ them at the end of the table. One Undo takes all of them away again.
 ## Into the session
 
 - *Load into session* saves the scenario in the server's library and starts it, in one step. The session is **paused** then: look
-  at it, and press *Go on* in the tab *Control*.
+  at it, and press *Continue* in the tab *Control*.
 - If the server has no airport of that code, the one you see goes along with the scenario. If it has one, the session takes that. So when you
   have changed the airport, press *Use in the session*, in the File menu of its tab, before the scenario: that puts it in the library, too. Or
   tick *Keep the airport in the file* in the panel *Scenario*: then the scenario always has its own.
-- *Take the session's aircraft* makes a new scenario of what flies in the session now. Aircraft that have not joined yet are not in it.
+- *Copy the session's aircraft* makes a new scenario of what flies in the session now. Aircraft that have not joined yet are not in it.
 - A file may be 1 MB. That is far more than a session holds. If a scenario is larger, saving says so, and you make two of it.
 
 ## For TWRTrainer
@@ -202,7 +202,7 @@ F1 shows the keys of the tab you are in.
 
 | Airport | |
 |---|---|
-| V, T, R, P, H, W | select, taxiway, runway, stand, hold point, try a route |
+| V, T, R, P, H, W | select, taxiway, runway, stand, holding point, try a route |
 | Enter | end the line being drawn |
 | F2 | rename what is chosen |
 | Del, Ctrl+D | delete, duplicate |

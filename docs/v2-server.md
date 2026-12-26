@@ -68,7 +68,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | the [sweatbox](#sweatbox): training aircraft steered by instructors. `auto`: as an administrator switched it, off at first. All-in-one servers only. [More options](sweatbox.md#limits-and-settings) |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
-| `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
+| `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "There are too many connections from your internet address.", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
 | `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it. **[Officially unsupported](#plaintext-fsd-officially-unsupported)** |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
@@ -139,10 +139,10 @@ supported setup: move your users to the openfsd client, then close the port with
 
 While the port is open to the network:
 
-- the server logs at startup: `plaintext FSD is enabled on ADDR: it is officially unsupported, and
-  passwords and traffic are readable on the network`
-- supervisors and administrators see a notice on every web page: *plaintext FSD is enabled: it is
-  officially unsupported, and passwords and traffic are readable on the network*
+- the server logs at startup: `plaintext FSD is open on ADDR: it is officially unsupported, and
+  others on the network can read passwords and traffic`
+- supervisors and administrators see a notice on every web page: *This server is open for
+  plaintext FSD, which is officially unsupported: others on the network can read passwords and traffic.*
 
 `--fsd` and `OPENFSD_FSD_ADDR` keep working. A deployment that sets them to a public address gets
 the same warning.
@@ -165,7 +165,7 @@ the same warning.
 ## Login
 
 **The network's name.** Before the login the server says what it is (`SERVER_INFO`). Its `network` is the
-server name in the settings (**Settings** on the website, or openfsdctl), which the openfsd client shows as
+network name in the settings (**Settings** on the website, or openfsdctl), which the openfsd client shows as
 the network's name. A change goes to connections made after it. An edge has the name from its core.
 
 A v2 client logs in over the reliable channel with its CID and its password or API token. The
@@ -188,7 +188,7 @@ Plaintext FSD clients get the same lines as `#TMserver:<callsign>:<text>`.
 **Busy.** Password checks, FSD and v2 together, go through one gate: 8 run at once and up to
 `--auth-queue` (256) wait their turn. A login that finds the queue full, or arrives while the
 server sheds load ([operations](operations.md#load-shedding)), is refused at once with
-`UNAVAILABLE` ("Server busy; try again shortly") before any password check or per-address login
+`UNAVAILABLE` ("The server is too busy to check your login now. Try again in a minute.") before any password check or per-address login
 attempt is spent; `openfsd_v2_logins_busy_total` counts these. Clients retry later: openfsd's
 client core (in the openfsd client and the adapters) waits 2 s, then doubles the wait up to 8 s, each
 wait ±50 %, and gives up after 8 refusals in a row. Resumes need no password check and are never refused as
@@ -213,6 +213,9 @@ The openfsd client and the [adapters](adapters.md) use this.
 as the FSD server answers `$CQ…:SERVER:IP` and `CAPS`: the session's address, and
 `ATCINFO=1:SECPOS=1:MODELDESC=1:ICAOEQ=1`. `ATC` answers `Y` for a controller rated S1 or above
 who staffs a facility or has not sent its first position yet, like the FSD server.
+
+Everything the server says to a user, from the answer to the login on, is in the language that the user reads
+([languages](languages.md)). Log lines are always in English.
 
 ## How traffic flows
 
@@ -488,7 +491,7 @@ resident; idle, 0.2 % and 6.4 MiB.
   the session limit (`openfsd_v2_max_sessions`).
 - Refused logins are logged at info with the address, the account and the reason, never what
   was sent (at most 10 lines every 10 s, then a count of the rest):
-  `v2: login from 192.0.2.7 (cid 1004) refused: AUTH_FAILED (Invalid CID/password)`.
+  `v2: login from 192.0.2.7 (cid 1004) refused: AUTH_FAILED (The CID or the password is wrong.)`.
 - [Voice](#voice): `openfsd_v2_voice_*` series ([the list](operations.md#metrics)). `openfsd_v2_voice_wait_max_seconds` says
   how long a voice datagram waited in the server at worst.
 - Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
