@@ -38,6 +38,7 @@ enum { RC_OK = 0, RC_REFUSED = 1, RC_USAGE = 2, RC_NOT_IN = 3, RC_NO_NET = 4, RC
 
 #define CONNECT_MS 20000  /* to come online the first time */
 #define LOST_MS 60000     /* a script waits so long for the connection to come back */
+#define KEY_MS 2000       /* after the last command: for the device key's registration, as in signin.c */
 #define NEWS_MS 2500      /* what the server just did is known here so soon: it says so once a second */
 #define SCRIPT_MAX (1024u * 1024u)
 #define NEST_MAX 8        /* files that run files */
@@ -69,6 +70,7 @@ typedef struct {
     uint32_t cid;
     uint8_t dev[64];
     int have_dev, registered, tries;
+    int key_due;             /* signed in with the password: the server has not answered about the key yet */
     /* the session */
     gm_model *m;
     gs *s;
@@ -1235,8 +1237,11 @@ static void on_event(void *ud, v2c *k, const v2c_event *ev)
         sbxc_offline(c->x);
     else if (ev->type == V2C_EV_LOGIN_FAILED)
         c->code = ev->code;
-    else if (ev->type == V2C_EV_MESSAGE && ev->msg != NULL)
+    else if (ev->type == V2C_EV_MESSAGE && ev->msg != NULL) {
+        if (ev->msg->type == V2_MSG_DEVICE_KEY_RESULT)
+            c->key_due = 0; /* on_device has written it down */
         (void)sbxc_message(c->x, ev->msg, now);
+    }
 }
 
 static void sink(void *ud, log_level lvl, const char *line)
@@ -1259,6 +1264,7 @@ static int connect_now(cli *c, char *err, size_t cap)
     k.device_secret = c->have_dev ? c->dev : NULL;
     k.device_name = "openfsd-client";
     k.device_login = c->registered && k.password == NULL;
+    c->key_due = c->have_dir && c->have_dev && k.password != NULL;
     k.p2p_mode = V2_P2P_OFF;
     k.on_device = on_device;
     k.on_event = on_event;
@@ -1268,6 +1274,16 @@ static int connect_now(cli *c, char *err, size_t cap)
     c->t0 = loop_now_ms();
     c->s = gs_new(&k, c->m, err, cap);
     return c->s != NULL ? 0 : -1;
+}
+
+/* The password is asked for once: from then on the key signs in. That holds only when the server has answered and it is
+ * written down here, and a command can be done before that. */
+static void wait_for_key(cli *c)
+{
+    long long t0 = loop_now_ms();
+    while (c->key_due && c->rc != RC_STOPPED && c->m->st.state == GM_ONLINE && loop_now_ms() - t0 < KEY_MS && !plat_term_stopped())
+        if (gs_pump(c->s, 20) != 0)
+            break;
 }
 
 /* What came of it, said once. */
@@ -1557,8 +1573,10 @@ static int session(cli *c)
             }
             draw(c);
         }
-        if (c->over)
+        if (c->over) {
+            wait_for_key(c);
             return c->rc;
+        }
         if (!(c->m->st.state == GM_FAILED && c->m->st.refused))
             return RC_NO_NET;
         put_text(c, PLAT_TERM_IN, c->m->st.reason[0] != '\0' ? c->m->st.reason : "Refused.");

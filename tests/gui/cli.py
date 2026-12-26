@@ -9,7 +9,7 @@ usage: python3 tests/gui/cli.py build/sbxcli|./openfsd-client ./openfsd [-v]
 As a script would use it (-c, a pipe, a file, --json, exit codes), and as a person does: on a terminal of its own, whose
 screen is kept here, so that what is checked is what stands there and not which bytes were sent.
 """
-import fcntl, json, os, pty, re, select, signal, socket, struct, subprocess, sys, tempfile, termios, time
+import fcntl, json, os, pty, re, select, signal, socket, sqlite3, struct, subprocess, sys, tempfile, termios, threading, time
 
 CLIENT, SERVER = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 VERBOSE = "-v" in sys.argv
@@ -288,6 +288,17 @@ def scripts():
     ok("a wrong password: 3", p.returncode == 3, f"{p.returncode} {p.stderr}")
     p = run("--password-stdin", "-", text=S.password + "\nlist\n")
     ok("off: 3, and what to do", p.returncode == 3 and "sweatbox on" in p.stderr, f"{p.returncode} {p.stderr}")
+    # a server that takes its time to write the key down (its database is being written to), and a command that does not
+    slow, conf = sqlite3.connect(S.db, isolation_level=None, check_same_thread=False), os.path.join(T, "slow")
+    slow.execute("BEGIN IMMEDIATE")
+    done = threading.Timer(0.7, slow.execute, ["ROLLBACK"])
+    done.start()
+    p = run("--password-stdin", "-", text=S.password + "\nlist\n", conf=conf)
+    done.join()
+    slow.close()
+    q = run("-c", "list", conf=conf)
+    ok("the key is known also after a command that was done first", p.returncode == 3 and q.returncode == 3 and "sweatbox on" in q.stderr,
+       f"{p.returncode} {p.stderr} {q.returncode} {q.stderr}")
     p = run("-c", "sweatbox on; sessions")
     ok("the key signs in from now on; it is switched on", p.returncode == 0 and "No session" in p.stdout, p.stdout + p.stderr)
     ok("only answers in the output", p.stderr == "", p.stderr)
