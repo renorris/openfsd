@@ -156,8 +156,8 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl start`, `openfsdctl stop`, `openfsdctl restart [--force]` | `--force`: also when the other servers of its group cannot spare it |
 | `openfsdctl settings [WORD] [--changed] [--json]` | every setting with its value; with a word, those about it, explained |
 | `openfsdctl get NAME` | one value; empty: not set, the default applies |
-| `openfsdctl set NAME=VALUE... [--no-restart] [--stdin]` | `demo_pilots` and `OPENFSD_DEMO_PILOTS` are the same name; `--stdin` reads the lines from standard input, for a password or token |
-| `openfsdctl unset NAME... [--no-restart]` | back to the default |
+| `openfsdctl set NAME=VALUE... [--no-restart] [--stdin] [--force]` | `demo_pilots` and `OPENFSD_DEMO_PILOTS` are the same name; `--stdin` reads the lines from standard input, for a password or token; `--force` as with `restart` |
+| `openfsdctl unset NAME... [--no-restart] [--force]` | back to the default |
 | `openfsdctl setup` | the questions of the installation again |
 | `openfsdctl backup [FILE]`, `openfsdctl backups` | copy the database; list the copies |
 | `openfsdctl restore FILE [--yes]` | go back to one |
@@ -423,12 +423,12 @@ any server of the network. After that `openfsdctl` opens the Network screen ther
 | Command (after `openfsdctl fleet`) | |
 |---|---|
 | `status [--json]`, `list [--json]` | how the servers are. `status` ends with 1 when one is not healthy: for scripts and monitoring |
-| `add USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G] [--cluster-addr IP:PORT] [--replace]` | what is not given is found on the machine, and said |
+| `add USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G] [--cluster-addr IP:PORT] [--replace] [--force]` | what is not given is found on the machine, and said. `--replace`: also when openfsd runs there already; `--force`: also while a server of the core is off (nobody can log in for the seconds that the others restart) |
 | `edit NAME [--ssh USER@HOST] [--host ADDRESS] [--region G] [--name NEW]` | when a server has another address or name |
 | `remove NAME [--force]` | `--force`: also when it does not answer |
 | `restart [NAME...]`, `update [VERSION] [NAME...]` | one at a time; without names, all of them |
 | `set NAME=VALUE... [SERVER...] [--stdin]` | [settings](configuration.md); those that belong to one server (addresses, ports, files) take the name of that one |
-| `make-group USER@HOST USER@HOST [voter\|witness] [--id ID] [--addr IP:PORT] [--replace]` | make the core redundant |
+| `make-group USER@HOST USER@HOST [voter\|witness] [--id ID] [--addr IP:PORT] [--replace]` | make the core redundant; `make-group --cancel` goes back to one server after a try that was cut short |
 | `sync [--from NAME]`, `push` | the newest list, and what a server missed while it was off |
 | `connect USER@HOST` | manage the network of that server from here |
 
@@ -447,8 +447,12 @@ of this network then.
 | relay | passes traffic on between regions | the same, as a relay |
 | voter, witness, spare | another full core server; one that only votes; one that takes over for a core server that stays off | (once the core is a group) installs it, opens the cluster port between members, starts it, adds it to the group with `openfsd cluster add`, waits until it has caught up |
 
-When a step fails, the server is taken back out: nothing is left half done, a server that ran there
-before runs again with its old settings, and the same command can be tried again. When an edge
+When a step fails, or you press Ctrl-C, or the connection is lost, the running step ends and the server
+is taken back out: a server that ran there before runs again with its old settings and data, and the
+same command can be tried again. (What was there is kept in `/etc/openfsd/before-network.DATE` and
+`/var/lib/openfsd/cluster.before-network.DATE`.) A new member of the core that cannot be taken out
+again, because the core has lost its majority meanwhile, keeps running, since its vote counts;
+`fleet status` says so, and adding it again finishes it. When an edge
 cannot reach the core, openfsdctl says so after 25 seconds, with the port that has to be opened.
 
 **Make the core redundant** (Network, or `openfsdctl fleet make-group`) turns a single server
@@ -461,11 +465,18 @@ into a group of three (or two and a witness), keeping its data:
 4. records the group, and gives every edge all core links.
 
 If any of this fails, this server is a single server again with the data it had, and the other two
-are stopped.
+are as they were. When the power goes in the middle, `fleet status` says so afterwards: the same
+command begins with the way back, and `make-group --cancel` does only that.
+
+**A restart never takes the majority of the core away**: `restart`, `set`, `update` and what the
+network commands do on a core server are refused while another one is off, unless `--force` is given.
+The one that leads hands over first.
 
 **Remove a server** says first what it means for the people on it and for the core. It stops the server
 and disables its service (its files stay), takes its key off the core, or takes it out of the group
-first if it is a member. The only server with the accounts cannot be removed. With two core servers
+first if it is a member. With `--force`, for one that does not answer, the servers of a redundant core
+restart one at a time, so that the key opens nothing any more; a single core refuses it from its next
+restart on. The only server with the accounts cannot be removed. With two core servers
 left, nobody can log in while either of them is off or restarts.
 
 **Two people changed the list at the same time**: `sync` shows what the two lists do not agree on and asks
@@ -521,7 +532,8 @@ server where openfsd is down goes first (it costs nothing to restart, and a core
 restores the majority the others' restarts need); one that cannot be reached is left out. The next
 server waits until the last one has been healthy for 20 seconds. When the version does not work on
 one, that server goes back to what it ran, and the rest is not touched. It never installs a version
-older than what a server runs.
+older than what a server runs, and it looks first whether every server is new enough for VERSION
+(`min_upgrade_from`).
 
 Settings in `/etc/openfsd/openfsdctl.conf` (`openfsdctl auto-update`, or **Updates** in
 the console): `AUTO_UPDATE` (`on`/`off`), `CHANNEL`, `WINDOW`, `SOAK_HOURS`, `STAGGER_MIN`. A
