@@ -2505,6 +2505,7 @@ moving() ( # ours|own|none|rest: where the databases are, or the tests after tho
     mkdir "$moves"
     HAS_SYSTEMD=0 QUIET=1 RUN_LOG='' LOGF=/dev/null RUN=$moves/run ETC=$moves/etc OLDD=$moves/etc/old-server
     DATA=$moves/data ENVF=$moves/etc/openfsd.env BIN=$moves/openfsd SVC_USER=$(id -un)
+    UPD_LOCK=$moves/lock # the real one is in /run: only root can write it, and then it is this machine's own
     declare -A LG=()
     id() { echo 0; } # root_fn runs things right here, as for root
     chown() { :; }
@@ -2598,7 +2599,7 @@ moving() ( # ours|own|none|rest: where the databases are, or the tests after tho
         SHARE=$moves/share CACHE=$moves/cache UNIT=$moves/sys/openfsd.service DROPIN_DIR=$moves/sys/openfsd.service.d
         DROPIN=$DROPIN_DIR/10-openfsdctl.conf UPD_SERVICE=$moves/sys/u.service UPD_TIMER=$moves/sys/u.timer
         CTL=$moves/ctl NOT_OURS=$ETC/not-ours SVC_USER=openfsd COMPLETION=$moves/sys/completion CADDY_DIR=$moves/sys/caddy
-        for v in DATA ETC OLDD NOT_OURS SHARE CACHE UNIT DROPIN_DIR DROPIN UPD_SERVICE UPD_TIMER CTL BIN COMPLETION CADDY_DIR; do
+        for v in DATA ETC OLDD NOT_OURS SHARE CACHE UNIT DROPIN_DIR DROPIN UPD_SERVICE UPD_TIMER UPD_LOCK CTL BIN COMPLETION CADDY_DIR; do
             case ${!v} in "$moves"/?*) ;; *) bad "purge: $v is not in the test's folder"; exit 0 ;; esac
         done
         svc() { :; }
