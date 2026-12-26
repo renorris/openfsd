@@ -4,13 +4,14 @@
 // The launch contract's command line, the same for every adapter (docs/adapters.md):
 //
 //   --join LINK --cid N [--name NAME] [--password-stdin] [--p2p off|group|nearby] [--p2p-group CODE]
-//   [--network NAME] [--state DIR] [--client DIR] [--voice FILE] [--hold SECONDS] [--headless]
-//   [--no-dialogs] [-- client options]
+//   [--network NAME] [--state DIR] [--client DIR] [--voice FILE] [--language TAG] [--hold SECONDS]
+//   [--headless] [--no-dialogs] [-- client options]
 //
 // Also: --start (the window starts the client at once), and for tests --test-module DLL and
 // --test-argument TEXT, refused unless OPENFSD_ADAPTER_TEST=1.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -32,6 +33,8 @@ namespace Openfsd.Adapters
         public string StateDir;
         public string ClientDir;
         public string VoiceFile;        // the openfsd client's voice settings; the file may not be there (yet)
+        public string Language;         // a tag: the one the user chose in openfsd's client, else Windows'
+        public bool LanguageChosen;
         public int HoldSeconds = 60;
         public bool Headless, NoDialogs, Start;
         public string TestModule, TestArgument;
@@ -56,14 +59,14 @@ namespace Openfsd.Adapters
         // Throws ArgumentException with a message for the user.
         public static LaunchOptions Parse(string[] args)
         {
-            var o = new LaunchOptions();
+            var o = new LaunchOptions { Language = CultureInfo.CurrentUICulture.Name };
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
                 Func<string> next = () =>
                 {
                     if (i + 1 >= args.Length)
-                        throw new ArgumentException(a + " needs a value");
+                        throw new ArgumentException(Text.LaunchOptionNoValue(a));
                     return args[++i];
                 };
                 switch (a)
@@ -72,7 +75,7 @@ namespace Openfsd.Adapters
                     case "--network": o.Network = next(); break;
                     case "--cid":
                         if (!uint.TryParse(next(), out o.Cid) || o.Cid == 0 || o.Cid > int.MaxValue)
-                            throw new ArgumentException("--cid: a CID");
+                            throw new ArgumentException(Text.LaunchOptionCid);
                         break;
                     case "--name": o.RealName = next(); break;
                     case "--password-stdin": o.PasswordStdin = true; break;
@@ -81,9 +84,10 @@ namespace Openfsd.Adapters
                     case "--state": o.StateDir = Path.GetFullPath(next()); break;
                     case "--client": o.ClientDir = Path.GetFullPath(next()); break;
                     case "--voice": o.VoiceFile = Path.GetFullPath(next()); break;
+                    case "--language": o.Language = next(); o.LanguageChosen = true; break;
                     case "--hold":
                         if (!int.TryParse(next(), out o.HoldSeconds) || o.HoldSeconds < 0 || o.HoldSeconds > 86400)
-                            throw new ArgumentException("--hold: 0 to 86400 seconds");
+                            throw new ArgumentException(Text.LaunchOptionHold);
                         break;
                     case "--headless": o.Headless = true; break;
                     case "--no-dialogs": o.NoDialogs = true; break;
@@ -97,7 +101,7 @@ namespace Openfsd.Adapters
                         o.ClientArguments = rest.ToArray();
                         break;
                     default:
-                        throw new ArgumentException("unknown option " + a);
+                        throw new ArgumentException(Text.LaunchOptionUnknown(a));
                 }
             }
             // A test may have to start the adapter through a program that passes no test options.
@@ -111,9 +115,9 @@ namespace Openfsd.Adapters
                 }
             }
             if (o.TestModule != null && !TestMode)
-                throw new ArgumentException("--test-module is for the adapters' own tests (" + TestVariable + "=1)");
+                throw new ArgumentException(Text.ManagedLaunchOptionTestModule(TestVariable));
             if (o.Headless && (string.IsNullOrWhiteSpace(o.JoinLink) || o.Cid == 0))
-                throw new ArgumentException("--headless needs --join and --cid");
+                throw new ArgumentException(Text.ManagedLaunchOptionHeadless);
             return o;
         }
 
@@ -173,7 +177,7 @@ namespace Openfsd.Adapters
                 case "group": return OaNative.OA_P2P_GROUP;
                 case "nearby": return OaNative.OA_P2P_NEARBY;
                 case "": case "unset": return OaNative.OA_P2P_UNSET;
-                default: throw new ArgumentException("--p2p: off, group or nearby");
+                default: throw new ArgumentException(Text.LaunchOptionP2p);
             }
         }
 

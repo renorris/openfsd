@@ -23,6 +23,8 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
+#include "text/server.h"
 #include "v2/fsdmotion.h"
 #include "v2srv/internal.h"
 
@@ -143,7 +145,7 @@ static void demo_up(v2s_demo *d)
         pi.user = d;
         d->peer = fsd_peer_add(v->fsd, &pi);
         if (d->peer == NULL)
-            log_debug("v2: demo %s has no FSD alias: plaintext clients will not see it", d->label);
+            log_debug(TE(server_v2_log_demo_no_fsd_alias), d->label);
     }
     v2_filter_params_default(&fp);
     v2_filter_init(&d->f, &fp);
@@ -207,8 +209,7 @@ int v2s_demo_start(v2srv *v)
         d->dir = i % 2u ? 1 : -1;
         demo_up(d);
     }
-    log_info("v2: demo traffic: %u aircraft around %.4f,%.4f (%u up)", n, v->cfg.demo_lat, v->cfg.demo_lon,
-             (unsigned)v->ndemo_up);
+    log_info(TE(server_v2_log_demo_traffic), n, v->cfg.demo_lat, v->cfg.demo_lon, (unsigned)v->ndemo_up);
     return 0;
 }
 
@@ -270,7 +271,7 @@ void v2s_demo_peer_closed(void *v2srv_ud, void *demo)
     d->peer = NULL; /* FSD freed it */
     demo_down(d, V2_UNBIND_KILLED, NULL);
     d->back_at = d->v->now_ms + DEMO_RESPAWN_MS;
-    log_info("v2: demo %s removed; back in %u s", d->label, DEMO_RESPAWN_MS / 1000u);
+    log_info(TE(server_v2_log_demo_removed), d->label, DEMO_RESPAWN_MS / 1000u);
 }
 
 uint64_t v2s_demo_id(const void *user)
@@ -297,7 +298,7 @@ void v2s_demo_free(v2srv *v)
     if (v->demo == NULL)
         return;
     for (i = 0; i < v->cfg.demo_pilots; i++)
-        demo_down(&v->demo[i], V2_UNBIND_LOGOFF, "server stopping");
+        demo_down(&v->demo[i], V2_UNBIND_LOGOFF, TE(server_v2_log_closed_stopping));
     free(v->demo);
     v->demo = NULL;
 }

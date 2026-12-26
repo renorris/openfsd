@@ -59,6 +59,16 @@ static void test_round_trip(void)
     T_EQ_INT(r.sweatbox, 0);
     T_ASSERT(r.draw_ms == 0);
     T_EQ_STR(r.network, "");
+    T_EQ_INT(r.language_said, 0);
+    s.language_said = 1; /* the account has none */
+    n = gms_format(&s, text, sizeof text);
+    T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0);
+    T_ASSERT(r.language_said && r.language[0] == '\0');
+    memcpy(s.language, "pt-BR", sizeof "pt-BR");
+    n = gms_format(&s, text, sizeof text);
+    T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0);
+    T_ASSERT(r.language_said);
+    T_EQ_STR(r.language, "pt-BR");
     { /* the longest name there can be, whatever it is made of */
         size_t i;
         for (i = 0; i < V2_NETWORK_MAX; i++)
@@ -72,6 +82,13 @@ static void test_round_trip(void)
         T_EQ_STR(r.network, "Dublin \xe2\x9c\x88");
     }
 
+    T_EQ_INT(r.wrong_password, 0);
+    s.state = GMS_FAILED;
+    s.wrong_password = 1;
+    n = gms_format(&s, text, sizeof text);
+    T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0 && r.wrong_password == 1);
+    T_EQ_STR(r.reason, s.reason);
+    s.wrong_password = 0;
     s.state = GMS_SLOW;
     s.draw_ms = 412;
     n = gms_format(&s, text, sizeof text);

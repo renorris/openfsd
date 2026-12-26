@@ -64,7 +64,7 @@ namespace Openfsd.Adapters.VoiceClients
             if (closed == !open)
                 return;
             closed = !open;
-            log(open ? "the network has voice: the microphone is opened" : "the network has no voice: the microphone is closed");
+            log(open ? Text.ManagedVoiceLogMicrophoneOpened : Text.ManagedVoiceLogMicrophoneClosed);
             var e = VoiceEngine.Engine;
             if (e == null)
                 return;
@@ -76,7 +76,7 @@ namespace Openfsd.Adapters.VoiceClients
                 }
                 catch (Exception x)
                 {
-                    log("microphone, closing: " + x);
+                    log(Text.ManagedVoiceLogMicrophoneClosing(x.ToString()));
                 }
                 Open(i);
             }
@@ -119,8 +119,8 @@ namespace Openfsd.Adapters.VoiceClients
             if (Any())
                 return true;
             __instance.Start(__1, __2);
-            log("there is no microphone");
-            Wrong("There is no microphone: you hear the others, but nobody hears you. To talk, connect one and start " + name + " again.");
+            log(Text.ManagedVoiceLogNoMicrophone);
+            Wrong(Text.ManagedVoiceNoMicrophone(name));
             return false;
         }
 
@@ -140,7 +140,7 @@ namespace Openfsd.Adapters.VoiceClients
                 yield return i;
             }
             if (n != 1)
-                throw new HookException("opening the microphone: found in " + n + " places, expected 1");
+                throw new HookException(Text.ManagedVoiceFitMicrophone(n));
         }
 
         private static void Open(Input i)
@@ -155,7 +155,7 @@ namespace Openfsd.Adapters.VoiceClients
                 }
                 catch (Exception e)
                 {
-                    log("microphone: " + e);
+                    log(Text.ManagedVoiceLogMicrophone(e.ToString()));
                 }
                 try
                 {
@@ -163,10 +163,10 @@ namespace Openfsd.Adapters.VoiceClients
                 }
                 catch (Exception e)
                 {
-                    log("microphone, closing: " + e.Message);
+                    log(Text.ManagedVoiceLogMicrophoneClosing(e.Message));
                 }
                 setCapture(i, null);
-                Wrong("The microphone cannot be opened, so nobody hears you. Choose another one in the audio settings, or allow apps to use the microphone in Windows.");
+                Wrong(Text.ManagedVoiceMicrophoneNotOpened);
             }
             setStarted(i, true);
         }

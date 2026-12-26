@@ -10,13 +10,16 @@
 #include <string.h>
 
 #include "app/keys.h"
+#include "app/usage.h"
 #include "cluster/admin.h"
 #include "cluster/rsm.h"
 #include "core/log.h"
 #include "core/slice.h"
+#include "core/textbuf.h"
 #include "crypto/keytext.h"
 #include "net/fs.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "text/server.h"
 
 #define CALL_TIMEOUT_MS 20000u
 #define CONNECT_TIMEOUT_MS 1500u
@@ -66,39 +69,6 @@ int cluster_flag(cluster_flags *f, const char *arg, const char *val)
 }
 
 int cluster_enabled(const cluster_flags *f) { return f->cluster_id && f->cluster_id[0]; }
-
-const char *cluster_usage(void)
-{
-    return "Clustering (see docs/clustering.md):\n"
-           "  --cluster-id ID    join the replicated group ID; the store is replicated and --db is\n"
-           "                     not used (env OPENFSD_CLUSTER_ID)\n"
-           "  --node-id N        this node's id, 1 or more, never reused (env OPENFSD_CLUSTER_NODE_ID)\n"
-           "  --peers LIST       id@ip:port#key[/voter|/witness|/spare],... every member this node\n"
-           "                     should know, itself included (env OPENFSD_CLUSTER_PEERS)\n"
-           "  --cluster-listen ADDR  ip:port for cluster traffic (default: own --peers entry)\n"
-           "  --cluster-dir DIR  Raft log, snapshots, the store copy and the v2 key (default cluster)\n"
-           "  --cluster-key PATH this node's private key (default DIR/node.key, created if missing)\n"
-           "  --cluster-bootstrap  found a new group with --peers as its first members (first start\n"
-           "                     of each founder only; a node added later starts without it)\n"
-           "  --cluster-spare-after D  promote a spare once a voter is silent this long (default 5m,\n"
-           "                     off = never)\n"
-           "  --cluster-heartbeat-ms N  leader heartbeat interval (default 250)\n"
-           "  --cluster-election-ms N   election timeout, random in N..2N ms (default 1000; at\n"
-           "                     least three heartbeats)\n"
-           "  A witness (role in --peers) runs only the group: no FSD, no web.\n"
-           "\n"
-           "       openfsd cluster key|seed|status|add|remove|transfer|rotate-key [flags]\n"
-           "  key                print this node's public key (creates the key file if needed)\n"
-           "  seed FILE|URL      found a new group from an existing database (SQLite file or PostgreSQL\n"
-           "                     URL): run once on the first member, stopped, with its --node-id; then\n"
-           "                     start it, and the others without --cluster-bootstrap\n"
-           "  status [--node N]  the group as node N (default: the first that answers) sees it\n"
-           "  add SPEC           add a member: id@ip:port#key/voter|witness|spare\n"
-           "  remove ID          remove a member\n"
-           "  transfer ID        hand leadership to member ID\n"
-           "  rotate-key         new token-signing key, in use a minute later (the 3 newest are valid)\n"
-           "  The command uses --cluster-id, --peers and --cluster-key (or --cluster-dir) like the server.\n";
-}
 
 /* "300", "300s", "5m", "1h" -> ms; "off" -> UINT64_MAX. */
 static int parse_ms(const char *v, uint64_t *out)
@@ -157,15 +127,19 @@ static int load_key(const cluster_flags *f, noise_keypair *kp)
     if (keys_load_or_create_static(path, kp, &created) != 0)
         return -1;
     if (created)
-        log_info("cluster: created node key %s", path);
+        log_info(TE(server_cli_cluster_log_created_key), path);
     return 0;
 }
 
 static int parse_peers(const cluster_flags *f, cnet_peer *peers, size_t *n)
 {
     char err[300];
-    if (f->peers == NULL || cnet_parse_peers(f->peers, peers, GROUP_MAX_PEERS, n, err, sizeof err) != 0) {
-        log_error("cluster: --peers: %s", f->peers ? err : "missing");
+    if (f->peers == NULL) {
+        log_error(TE(server_cli_cluster_log_no_peers));
+        return -1;
+    }
+    if (cnet_parse_peers(f->peers, peers, GROUP_MAX_PEERS, n, err, sizeof err) != 0) {
+        log_error(TE(server_cli_cluster_log_bad_peers), err);
         return -1;
     }
     return 0;
@@ -180,7 +154,7 @@ static int config_from_flags(const cluster_flags *f, group_config *c, cnet_peer 
     int v;
     group_config_defaults(c);
     if (f->node_id == NULL || slice_to_u64(slice_cstr(f->node_id), 10, &id) != 0 || id == 0) {
-        log_error("cluster: --node-id must be a number from 1");
+        log_error(TE(server_cli_cluster_log_bad_own_id));
         return -1;
     }
     if (parse_peers(f, peers, &n) != 0 || load_key(f, &c->key) != 0)
@@ -190,32 +164,31 @@ static int config_from_flags(const cluster_flags *f, group_config *c, cnet_peer 
             if (memcmp(peers[i].pub, c->key.pub, 32) != 0) {
                 char k[KEY_TEXT_LEN + 1];
                 key_text_format(k, c->key.pub);
-                log_error("cluster: --peers lists another key for node %llu than this node's (%s)",
-                          (unsigned long long)id, k);
+                log_error(TE(server_cli_cluster_log_other_key), (unsigned long long)id, k);
                 return -1;
             }
             *role = peers[i].role;
         }
     if (f->spare_after && f->spare_after[0] && parse_ms(f->spare_after, &c->spare_after_ms) != 0) {
-        log_error("cluster: bad --cluster-spare-after %s (e.g. 90s, 5m, off)", f->spare_after);
+        log_error(TE(server_cli_cluster_log_bad_spare_after), f->spare_after);
         return -1;
     }
     if (f->heartbeat_ms && f->heartbeat_ms[0]) {
         if (slice_to_int(slice_cstr(f->heartbeat_ms), 10, 10000, &v) != 0) {
-            log_error("cluster: bad --cluster-heartbeat-ms");
+            log_error(TE(server_cli_cluster_log_bad_heartbeat));
             return -1;
         }
         c->heartbeat_ms = (uint32_t)v;
     }
     if (f->election_ms && f->election_ms[0]) {
         if (slice_to_int(slice_cstr(f->election_ms), 100, 60000, &v) != 0) {
-            log_error("cluster: bad --cluster-election-ms");
+            log_error(TE(server_cli_cluster_log_bad_election));
             return -1;
         }
         c->election_ms = (uint32_t)v;
     }
     if (c->election_ms < 3 * c->heartbeat_ms) {
-        log_error("cluster: the election timeout must be at least three heartbeats");
+        log_error(TE(server_cli_cluster_log_election_too_short));
         return -1;
     }
     c->cluster_id = f->cluster_id;
@@ -271,7 +244,7 @@ static int run_cmd(cmd_ctx *c, uint64_t first, int cmd, const buf *args, long lo
         if (next) {
             p = find_peer(c, next);
             if (p == NULL) {
-                log_error("cluster: node %llu is not in --peers", (unsigned long long)next);
+                log_error(TE(server_cli_cluster_log_unknown_node), (unsigned long long)next);
                 return -1;
             }
             next = 0;
@@ -290,7 +263,7 @@ static int run_cmd(cmd_ctx *c, uint64_t first, int cmd, const buf *args, long lo
         tried[nt++] = p->id;
         a = cadmin_open(c->f.cluster_id, &c->key, p, CONNECT_TIMEOUT_MS);
         if (a == NULL) {
-            log_warn("cluster: node %llu (%s) does not answer", (unsigned long long)p->id, p->host);
+            log_warn(TE(server_cli_cluster_log_node_does_not_answer), (unsigned long long)p->id, p->host);
             if (first)
                 return -1;
             continue;
@@ -299,7 +272,7 @@ static int run_cmd(cmd_ctx *c, uint64_t first, int cmd, const buf *args, long lo
         rc = cadmin_call(a, cmd, args ? args->p : NULL, args ? args->len : 0, status, out, CALL_TIMEOUT_MS);
         cadmin_close(a);
         if (rc != 0) {
-            log_warn("cluster: node %llu gave no answer", (unsigned long long)p->id);
+            log_warn(TE(server_cli_cluster_log_node_gave_no_answer), (unsigned long long)p->id);
             continue;
         }
         if (*status == GROUP_ENOTLEADER && out->len == 8) {
@@ -318,7 +291,7 @@ static int run_cmd(cmd_ctx *c, uint64_t first, int cmd, const buf *args, long lo
         }
         return 0;
     }
-    log_error("cluster: no member answered");
+    log_error(TE(server_cli_cluster_log_nobody_answered));
     return -1;
 }
 
@@ -393,13 +366,10 @@ static int seed_preflight(cmd_ctx *c, uint64_t self)
         if (!j->answered)
             continue;
         if (j->p->id == self) {
-            log_error("cluster: seed: node %llu is running; stop it first (the seed writes its directory)",
-                      (unsigned long long)self);
+            log_error(TE(server_cli_cluster_log_seed_node_runs), (unsigned long long)self);
             rc = -1;
         } else if (j->last || j->snap) {
-            log_error("cluster: seed: node %llu already belongs to group \"%s\" (log up to %llu): seed only a "
-                      "new group, with a new --cluster-id and empty directories, and start the other members "
-                      "without --cluster-bootstrap",
+            log_error(TE(server_cli_cluster_log_seed_in_group),
                       (unsigned long long)j->p->id, c->f.cluster_id, (unsigned long long)j->last);
             rc = -1;
         }
@@ -416,7 +386,7 @@ static int seed_cmd(cmd_ctx *c, const char *source, buf *out)
     int role = 0;
     size_t i;
     if (source == NULL || source[0] == '\0') {
-        log_error("cluster: seed needs the source database: openfsd cluster seed FILE|URL");
+        log_error(TE(server_cli_cluster_log_seed_needs_source));
         return 2;
     }
     if (store_n_tables > sizeof rows / sizeof rows[0] || config_from_flags(&c->f, &gc, peers, &role) != 0)
@@ -425,29 +395,23 @@ static int seed_cmd(cmd_ctx *c, const char *source, buf *out)
         return 1;
     if (group_seed(&gc, source, rows, &bytes) != 0)
         return 1;
-    buf_puts(out, "seeded node ");
-    buf_put_u64(out, gc.node_id);
-    buf_puts(out, " of \"");
-    buf_puts(out, gc.cluster_id);
-    buf_puts(out, "\" from ");
-    buf_puts(out, store_spec_is_pg(source) ? "the PostgreSQL database" : source); /* a URL may hold a password */
-    buf_puts(out, "\n");
+    if (store_spec_is_pg(source)) /* a URL may hold a password */
+        buf_textf(out, T(server_cli_cluster_seeded_from_postgres), (unsigned long long)gc.node_id, gc.cluster_id);
+    else
+        buf_textf(out, T(server_cli_cluster_seeded), (unsigned long long)gc.node_id, gc.cluster_id, source);
+    buf_putc(out, '\n');
     for (i = 0; i < store_n_tables; i++) {
         buf_puts(out, "  ");
-        buf_puts(out, store_tables[i].name);
-        buf_puts(out, ": ");
-        buf_put_i64(out, rows[i]);
-        buf_puts(out, rows[i] == 1 ? " row\n" : " rows\n");
+        buf_textf(out, TN(server_migrate_table_rows, rows[i]), store_tables[i].name, rows[i]);
+        buf_putc(out, '\n');
     }
-    buf_puts(out, "verified: every table matches the source row for row\n");
-    buf_puts(out, "first snapshot: ");
-    buf_put_u64(out, bytes);
-    buf_puts(out, " bytes; ");
-    buf_put_u64(out, gc.n_peers);
-    buf_puts(out, gc.n_peers == 1 ? " member" : " members");
-    buf_puts(out, " in the directory\n");
-    buf_puts(out, "next: start this node; it leads alone, then adds every other member of --peers. Start them "
-                  "with empty directories and without --cluster-bootstrap.\n");
+    buf_puts(out, T(server_migrate_verified));
+    buf_putc(out, '\n');
+    buf_textf(out, TN(server_cli_cluster_first_snapshot, gc.n_peers), (unsigned long long)bytes,
+              (unsigned long)gc.n_peers);
+    buf_putc(out, '\n');
+    buf_puts(out, T(server_cli_cluster_next_step));
+    buf_putc(out, '\n');
     return 0;
 }
 
@@ -475,7 +439,7 @@ int cluster_cmd_main(int argc, char **argv, buf *out)
             }
             i++;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            buf_puts(out, cluster_usage());
+            usage_cluster(out);
             free(c);
             return 0;
         } else if (cmd == NULL && argv[i][0] != '-') {
@@ -483,13 +447,13 @@ int cluster_cmd_main(int argc, char **argv, buf *out)
         } else if (arg == NULL && argv[i][0] != '-') {
             arg = argv[i];
         } else {
-            buf_puts(out, cluster_usage());
+            usage_cluster(out);
             free(c);
             return 2;
         }
     }
     if (cmd == NULL) {
-        buf_puts(out, cluster_usage());
+        usage_cluster(out);
         free(c);
         return 2;
     }
@@ -506,7 +470,7 @@ int cluster_cmd_main(int argc, char **argv, buf *out)
         return 0;
     }
     if (!cluster_enabled(&c->f) || parse_peers(&c->f, c->peers, &c->n) != 0) {
-        log_error("cluster: the command needs --cluster-id and --peers");
+        log_error(TE(server_cli_cluster_log_needs_id_and_peers));
         free(c);
         return 2;
     }
@@ -521,14 +485,14 @@ int cluster_cmd_main(int argc, char **argv, buf *out)
     } else if (strcmp(cmd, "add") == 0 && arg) {
         cnet_peer p;
         if (cnet_parse_peer(arg, strlen(arg), &p) != 0) {
-            log_error("cluster: bad member %s (want id@ip:port#key/voter|witness|spare)", arg);
+            log_error(TE(server_cli_cluster_log_bad_member), arg);
             goto done;
         }
         code = CNET_ADM_ADD;
         rsm_put_str(&args, arg);
     } else if ((strcmp(cmd, "remove") == 0 || strcmp(cmd, "transfer") == 0) && arg) {
         if (slice_to_u64(slice_cstr(arg), 10, &id) != 0 || id == 0) {
-            log_error("cluster: bad node id %s", arg);
+            log_error(TE(server_cli_cluster_log_bad_node_id), arg);
             goto done;
         }
         code = cmd[0] == 'r' ? CNET_ADM_REMOVE : CNET_ADM_TRANSFER;
@@ -536,7 +500,7 @@ int cluster_cmd_main(int argc, char **argv, buf *out)
     } else if (strcmp(cmd, "rotate-key") == 0) {
         code = CNET_ADM_ROTATE_KEY;
     } else {
-        buf_puts(out, cluster_usage());
+        usage_cluster(out);
         rc = 2;
         goto done;
     }
@@ -550,10 +514,14 @@ int cluster_cmd_main(int argc, char **argv, buf *out)
         if (status != 0) {
             if (status == GROUP_EUNAVAILABLE)
                 log_error("cluster: %s", GROUP_READONLY_TEXT);
-            else if (code == CNET_ADM_TRANSFER && res.len > 0 && res.len < 200)
-                log_error("cluster: refused: %.*s", (int)res.len, res.p);
+            else if (status == GROUP_EBUSY)
+                log_error(TE(server_cli_cluster_log_refused_busy));
+            else if (code == CNET_ADM_REMOVE && status == STORE_NOT_FOUND)
+                log_error(TE(server_cli_cluster_log_refused_not_there));
+            else if (res.len > 0 && res.len < 200 && (unsigned char)res.p[0] >= ' ') /* words, not a number's bytes */
+                log_error(TE(server_cli_cluster_log_refused), (int)res.len, res.p);
             else
-                log_error("cluster: refused (%lld)", status);
+                log_error(TE(server_cli_cluster_log_refused_status), status);
             buf_free(&res);
             goto done;
         }
@@ -561,11 +529,11 @@ int cluster_cmd_main(int argc, char **argv, buf *out)
             buf_put(out, res.p, res.len);
             buf_putc(out, '\n');
         } else if (code == CNET_ADM_TRANSFER) {
-            buf_puts(out, "leadership transfer to ");
-            buf_put_u64(out, id);
-            buf_puts(out, " started\n");
+            buf_textf(out, T(server_cli_cluster_transfer_started), (unsigned long long)id);
+            buf_putc(out, '\n');
         } else {
-            buf_puts(out, "ok: committed\n");
+            buf_puts(out, T(server_cli_cluster_committed));
+            buf_putc(out, '\n');
         }
         buf_free(&res);
     }

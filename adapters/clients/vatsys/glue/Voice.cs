@@ -106,7 +106,7 @@ namespace Openfsd.Vatsys
             h.Gate(get, typeof(Voice), "Frequencies", false);
             // They can be added also while there is no voice, and one in use does not look broken where there
             // never is any. The page of a single frequency still says "No Voice".
-            WinUi.Try(h.Log, "frequency panel", () =>
+            WinUi.Try(h.Log, Text.LogPartFrequencies, () =>
             {
                 Swap.Call(h, Targets.Method("vatsys.VSCSControlDX::GetFreqButtonBrush(vatsys.VSCSFrequency)"), "vatsys.AFV", "get_IsConnected", typeof(Voice), "Works");
                 Swap.Call(h, Targets.Method("vatsys.VSCSControlDX::PaintSetupPage(SharpDX.Direct2D1.RenderTarget,vatsys.VSCSControlDX/PageTypes,System.Int32)"),
@@ -143,7 +143,7 @@ namespace Openfsd.Vatsys
             Swap.Call(h, Targets.Method("vatsys.InputMix::Start(NAudio.CoreAudioApi.MMDevice,System.Collections.Generic.List`1<vatsys.MMDevicePair>)"), "vatsys.Input", "Start", typeof(Voice), "OpenMicrophone");
             Swap.Call(h, Targets.Method("vatsys.InputMix::StartAdditionalDevices(System.Collections.Generic.List`1<vatsys.MMDevicePair>)"), "vatsys.Input", "Start", typeof(Voice), "OpenMicrophone");
             Swap.Call(h, Targets.Method("vatsys.Input::ChangeDevice(NAudio.CoreAudioApi.MMDevice)"), "vatsys.Input", "Start", typeof(Voice), "OpenMicrophone");
-            WinUi.Try(h.Log, "microphone message", () =>
+            WinUi.Try(h.Log, Text.LogPartMicrophoneMessage, () =>
             {
                 Swap.Call(h, Targets.Constructor("vatsys.Audio::.ctor()"), "vatsys.Errors", "Add", typeof(Voice), "NoMicrophone");
                 Swap.Call(h, Targets.Method("vatsys.Audio::SetInputDevice(vatsys.AudioDevice)"), "vatsys.Errors", "Add", typeof(Voice), "NoMicrophone");
@@ -168,8 +168,8 @@ namespace Openfsd.Vatsys
             ((NAudioUserClient)voiceEngine(v)).Connect("", "", callsign, "vatSys").ContinueWith(t =>
             {
                 string why = t.Exception.GetBaseException().Message;
-                host.Log.Write("voice did not start: " + t.Exception);
-                MainLink.Note("Voice did not start: " + NetText.Clean(why, NetText.SentenceLength));
+                host.Log.Write(Text.LogVoiceNotStarted(t.Exception.ToString()));
+                MainLink.Note(Text.MessageNoVoiceStart(NetText.Clean(why, NetText.SentenceLength)));
             }, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
             Look();
         }
@@ -216,11 +216,11 @@ namespace Openfsd.Vatsys
             if (absent == !voice)
                 return;
             absent = !voice;
-            host.Log.Write(voice ? "the network has voice" : "the network has no voice: the microphone is closed");
+            host.Log.Write(voice ? Text.LogVoice : Openfsd.Adapters.Text.ManagedVoiceLogMicrophoneClosed);
             if (!voice && lost) // what the client said last is that it reconnects
-                Client.Error("This network has no voice any more.");
+                Client.Error(Text.MessageNoVoiceAnyMore);
             lost = false;
-            Client.OnWindow(() => WinUi.Try(host.Log, "microphone", () =>
+            Client.OnWindow(() => WinUi.Try(host.Log, Text.LogPartMicrophone, () =>
             {
                 var a = audio(null);
                 if (a == null)
@@ -316,7 +316,7 @@ namespace Openfsd.Vatsys
                 found.Add(f);
             }
             if (found.Count == 0 && !__2)
-                Client.Error("The profile has no frequency for " + SafeText.Line(name, 20) + ".");
+                Client.Error(Text.MessageNoFrequency(SafeText.Line(name, 20)));
             __result = fromResult.Invoke(null, new object[] { found });
             return false;
         }
@@ -336,23 +336,23 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                host.Log.Write("microphone: " + e);
+                host.Log.Write(Openfsd.Adapters.Text.ManagedVoiceLogMicrophone(e.ToString()));
                 try
                 {
                     closeInput(input);
                 }
                 catch (Exception again)
                 {
-                    host.Log.Write("microphone, closing: " + again.Message);
+                    host.Log.Write(Openfsd.Adapters.Text.ManagedVoiceLogMicrophoneClosing(again.Message));
                 }
-                Microphone("The microphone cannot be opened, so nobody hears you. Choose another one in the audio settings, or allow apps to use the microphone in Windows.");
+                Microphone(Openfsd.Adapters.Text.ManagedVoiceMicrophoneNotOpened);
             }
         }
 
         // In place of the one error these two methods report.
         private static void NoMicrophone(Exception e, string source)
         {
-            Microphone("There is no microphone: you hear the others, but nobody hears you.");
+            Microphone(Text.MessageNoMicrophone);
         }
 
         // Said when it matters: once there is voice.
@@ -395,7 +395,7 @@ namespace Openfsd.Vatsys
                 yield return new CodeInstruction(OpCodes.Call, typeof(Voice).GetMethod("Rate", BindingFlags.Static | BindingFlags.NonPublic));
             }
             if (n != 1)
-                throw new HookException("the encoder's rate: found in " + n + " places, expected 1");
+                throw new HookException(Text.FitEncoderRate(n));
         }
 
         private static int Rate(byte[] audio)

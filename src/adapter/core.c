@@ -14,6 +14,7 @@
 #include "core/buf.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "text/adapter.h"
 
 #define TICK_US 50000u
 #define ANSWER_US 30000000u      /* no answer to the login by then: UNREACHABLE */
@@ -74,6 +75,7 @@ struct acore {
     hub *h;
     char network[300], client_name[V2_LABEL_MAX + 64];
     char p2p_group[V2_P2P_GROUP_MAX + 1];
+    char language[V2_LANGUAGE_MAX + 1u]; /* cfg.language; "": the adapter said none */
     uint8_t dev[64];
     int have_dev;
     uint64_t now;
@@ -503,7 +505,7 @@ static void on_bind(acore *a, v2c_aircraft *ac)
             r->p->bound = 1;
     }
     if (alias_bind(&a->al, ac->session, slice_cstr(ac->label), ac->kind, ms_of(a), &name, old) == LA_FAIL) {
-        log_warn("adapter: no callsign for %s (%016llx)", ac->label, (unsigned long long)ac->session);
+        log_warn(TE(adapter_log_no_callsign), ac->label, (unsigned long long)ac->session);
         return;
     }
     memset(&info, 0, sizeof info);
@@ -775,7 +777,7 @@ static void unknown(acore *a, const char *name)
         if ((c->to.used && c->to.id == 0 && strcmp(c->to.name, name) == 0) ||
             (c->target.used && c->target.id == 0 && strcmp(c->target.name, name) == 0)) {
             *at = c->next;
-            deliver_error(a, V2_EC_NO_SUCH_SESSION, c->msg_type, name, "No such callsign");
+            deliver_error(a, V2_EC_NO_SUCH_SESSION, c->msg_type, name, T(adapter_message_no_such_callsign));
             hub_cmd_free(a->h, c);
         } else {
             last = c;
@@ -838,7 +840,7 @@ static void send_waiting(acore *a)
                 *at = c->next;
                 if (a->out_last == c)
                     a->out_last = last;
-                deliver_error(a, V2_EC_UNKNOWN_MESSAGE, c->msg_type, "", "This network has no voice");
+                deliver_error(a, V2_EC_UNKNOWN_MESSAGE, c->msg_type, "", T(adapter_voice_none));
                 hub_cmd_free(a->h, c);
                 continue;
             }
@@ -903,7 +905,7 @@ static void end_session(acore *a, int code, int error, const char *why, int keep
 {
     char text[sizeof a->error_text]; /* why may be a->error_text */
     copy_str(text, sizeof text, why);
-    log_info("adapter: %s offline: %s", a->callsign, text[0] ? text : "logged off");
+    log_info(TE(adapter_log_offline), a->callsign, text[0] ? text : TE(adapter_log_logged_off));
     if (a->c != NULL)
         v2c_each(a->c, forget_peer, NULL);
     a->state = S_IDLE;
@@ -918,7 +920,7 @@ static void end_session(acore *a, int code, int error, const char *why, int keep
 
 static void end_hold(acore *a, const char *why)
 {
-    log_info("adapter: %s: the held session ends: %s", a->callsign, why);
+    log_info(TE(adapter_log_held_end), a->callsign, why);
     a->hold = 0;
     hub_set_holding(a->h, 0);
     stop_v2(a);
@@ -928,8 +930,7 @@ static void end_hold(acore *a, const char *why)
 
 static void start_hold(acore *a)
 {
-    log_info("adapter: %s: the client left; holding the session for %u s", a->callsign,
-             (unsigned)((a->cfg.hold_ms + 999u) / 1000u));
+    log_info(TE(adapter_log_held), a->callsign, (unsigned)((a->cfg.hold_ms + 999u) / 1000u));
     end_session(a, OA_OFF_REQUESTED, 0, "", 1);
     a->hold = 1;
     a->hold_until = a->now + (uint64_t)a->cfg.hold_ms * 1000u;
@@ -969,7 +970,7 @@ static void send_own_plan(acore *a)
 /* The client is back within the hold: it sees what a fresh login shows. */
 static void reattach(acore *a)
 {
-    log_info("adapter: %s: the client is back; the held session continues", a->callsign);
+    log_info(TE(adapter_log_held_again), a->callsign);
     a->hold = 0;
     hub_set_holding(a->h, 0);
     a->state = S_CONNECTING;
@@ -1072,7 +1073,7 @@ static void try_saved(acore *a, const hub_login *l)
     crypto_wipe_mem(chk, sizeof chk);
     if (same && x.r.cid == a->cid && x.r.role == a->role && strcmp(x.r.label, a->callsign) == 0 &&
         v2c_resume_set(a->c, &x.r, unix_s(a)) == 0)
-        log_info("adapter: %s: resuming the session of the previous run", a->callsign);
+        log_info(TE(adapter_log_previous_run), a->callsign);
     crypto_wipe_mem(&x, sizeof x);
 }
 
@@ -1111,6 +1112,8 @@ static int start_v2(acore *a, const hub_login *l)
     cc.rating = (uint8_t)l->rating;
     cc.sim_type = l->sim_type;
     cc.client_name = a->client_name;
+    cc.language = a->language;
+    cc.language_chosen = a->cfg.language_chosen;
     cc.tp = a->cfg.tp;
     cc.random = a->cfg.random;
     cc.random_ud = a->cfg.random_ud;
@@ -1149,7 +1152,7 @@ static void do_connect(acore *a, const hub_cmd *cmd)
     uint8_t chk[32];
     int same;
     if (a->state != S_IDLE) /* cannot be: a disconnect comes first */
-        end_session(a, OA_OFF_ERROR, 0, "Logged in again", 0);
+        end_session(a, OA_OFF_ERROR, 0, T(adapter_offline_logged_in_again), 0);
     a->gen = cmd->gen;
     hub_session(a->h, OA_EV_CONNECTING, 0, 0, "");
     a->asked_at = a->now;
@@ -1163,7 +1166,7 @@ static void do_connect(acore *a, const hub_cmd *cmd)
             reattach(a);
             return;
         }
-        end_hold(a, "another login");
+        end_hold(a, TE(adapter_log_another_login));
     }
     reset(a);
     a->role = l->role;
@@ -1177,12 +1180,12 @@ static void do_connect(acore *a, const hub_cmd *cmd)
     astate_resume_check(a->salt, l->password, l->password_n, a->check);
     a->state = S_CONNECTING;
     if (l->password_n == 0 && !a->have_dev) {
-        end_session(a, OA_OFF_REFUSED, V2_EC_AUTH_FAILED, "No password", 0);
+        end_session(a, OA_OFF_REFUSED, V2_EC_AUTH_FAILED, T(adapter_offline_no_password), 0);
         return;
     }
-    log_info("adapter: %s: connecting", a->callsign);
+    log_info(TE(adapter_log_connecting), a->callsign);
     if (start_v2(a, l) != 0)
-        end_session(a, OA_OFF_ERROR, 0, "Cannot start the connection", 0);
+        end_session(a, OA_OFF_ERROR, 0, T(adapter_offline_cannot_start), 0);
 }
 
 static void keep_own_plan(acore *a, const v2_msg *m)
@@ -1212,7 +1215,7 @@ static void on_message(acore *a, const v2_msg *m)
         if (m->u.device_key_result.result == V2_EC_OK && a->cfg.dev_remember)
             a->cfg.dev_remember(a->cfg.ud, a->network, a->cid, 1);
         else if (m->u.device_key_result.result == V2_EC_SERVER_FULL)
-            log_info("adapter: the server keeps no more device keys for this account; logging in with the password");
+            log_info(TE(adapter_log_no_more_keys));
         return;
     case V2_MSG_LABEL_RESULT:
         if (!a->hold)
@@ -1287,8 +1290,10 @@ static void on_online(acore *a, const v2c_event *ev)
     if (!ev->resumed)
         alias_forget_away(&a->al);
     alias_set_own(&a->al, a->callsign, a->own_id);
-    log_info("adapter: %s %s (session %016llx)", a->callsign, ev->resumed ? "resumed" : "online",
-             (unsigned long long)a->own_id);
+    if (ev->resumed)
+        log_info(TE(adapter_log_resumed), a->callsign, (unsigned long long)a->own_id);
+    else
+        log_info(TE(adapter_log_online), a->callsign, (unsigned long long)a->own_id);
     if (a->state == S_RECONNECTING) {
         a->sweep_at = a->now + SWEEP_US;
         a->quiet_motd = 1;
@@ -1312,10 +1317,26 @@ static void lost(acore *a, const char *why)
     if (a->state != S_ONLINE)
         return;
     hub_lost(a->h);
-    log_info("adapter: %s: connection lost (%s); reconnecting", a->callsign, why);
+    log_info(TE(adapter_log_lost), a->callsign, why);
     a->state = S_RECONNECTING;
     a->st.reconnects++;
     hub_session(a->h, OA_EV_RECONNECTING, 0, a->own_id, why);
+}
+
+/* The account's language counts before the computer's, not before one that
+ * the user chose for this program. */
+static void on_language(acore *a, const v2c *c)
+{
+    const char *tag = v2c_account_language(c);
+    text_lang l = tag != NULL ? text_lang_find(tag) : -1;
+    if (a->language[0] == '\0' || a->cfg.language_chosen)
+        return;
+    if (l < 0)
+        l = text_lang_ok(text_lang_find(a->language));
+    if (l == text_lang_now)
+        return;
+    text_lang_set(l);
+    hub_language(a->h, text_langs[l].tag);
 }
 
 static void on_v2(void *ud, v2c *c, const v2c_event *ev)
@@ -1329,10 +1350,10 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_LOGIN_FAILED:
         if (a->have_dev && a->cfg.dev_remember && ev->code == V2_EC_AUTH_FAILED)
             a->cfg.dev_remember(a->cfg.ud, a->network, a->cid, 0);
-        ended(a, OA_OFF_REFUSED, ev->code, text[0] ? text : "Login refused");
+        ended(a, OA_OFF_REFUSED, ev->code, text[0] ? text : T(adapter_offline_login_refused));
         break;
     case V2C_EV_DEVICE_REFUSED:
-        log_info("adapter: %s: the server does not know this device key; logging in with the password", a->callsign);
+        log_info(TE(adapter_log_unknown_key), a->callsign);
         if (a->cfg.dev_remember)
             a->cfg.dev_remember(a->cfg.ud, a->network, a->cid, 0);
         v2c_set_device(c, a->dev, a->client_name, 0, 1);
@@ -1348,17 +1369,17 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         if (a->sbx != NULL)
             sbxlink_offline(a->sbx);
         if (ev->code)
-            lost(a, text[0] ? text : "connection lost");
+            lost(a, text[0] ? text : T(adapter_offline_connection_lost));
         else
             ended(a, OA_OFF_ERROR, a->error,
-                  a->error_text[0] ? a->error_text : text[0] ? text : "The server closed the connection");
+                  a->error_text[0] ? a->error_text : text[0] ? text : T(adapter_offline_server_closed));
         break;
     case V2C_EV_FAILOVER:
         if (a->sbx != NULL)
             sbxlink_offline(a->sbx);
-        lost(a, "changing servers");
+        lost(a, T(adapter_offline_changing_servers));
         break;
-    case V2C_EV_KILLED: ended(a, OA_OFF_KILLED, 0, text[0] ? text : "Disconnected by a supervisor"); break;
+    case V2C_EV_KILLED: ended(a, OA_OFF_KILLED, 0, text[0] ? text : T(adapter_offline_supervisor)); break;
     case V2C_EV_TOKEN: save_resume(a); break;
     case V2C_EV_PRESSURE_DELTA: on_slow(a, ev->ac); break;
     case V2C_EV_TIME:
@@ -1373,6 +1394,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         if (a->cfg.voice != NULL && !a->hold)
             avoice_talk(a->cfg.voice, &ev->msg->u.voice_talk, a->now);
         break;
+    case V2C_EV_LANGUAGE: on_language(a, c); break;
     case V2C_EV_VOICE: /* the next poll asks for it */
     case V2C_EV_DEMAND:
     case V2C_EV_PEER: break;
@@ -1393,7 +1415,7 @@ static void calls(acore *a)
             if (a->state != S_IDLE && c->gen == a->gen)
                 end_session(a, OA_OFF_REQUESTED, 0, "", 0);
             else if (c->gen == 0 && a->hold)
-                end_hold(a, "logged off");
+                end_hold(a, TE(adapter_log_logged_off));
             break;
         case HUB_ABANDON:
             if (a->state == S_IDLE || c->gen != a->gen)
@@ -1437,7 +1459,7 @@ static void check_answer(acore *a)
         a->answer_by = a->now + ANSWER_BUSY_US;
     }
     if (a->now >= a->answer_by)
-        end_session(a, OA_OFF_UNREACHABLE, 0, "The server does not answer", 0);
+        end_session(a, OA_OFF_UNREACHABLE, 0, T(adapter_offline_no_answer), 0);
 }
 
 static void publish(acore *a)
@@ -1513,7 +1535,7 @@ uint64_t acore_poll(acore *a, uint64_t now)
     }
     check_answer(a);
     if (a->hold && now >= a->hold_until)
-        end_hold(a, "nobody came back");
+        end_hold(a, TE(adapter_log_nobody_came_back));
     own_frame(a);
     own_controller(a);
     if (now >= a->own_next)
@@ -1545,11 +1567,12 @@ acore *acore_new(const acore_config *cfg, hub *h, uint64_t now)
     copy_str(a->network, sizeof a->network, cfg->network);
     conv_clean(a->client_name, 33, cfg->client_name && cfg->client_name[0] ? cfg->client_name : "openfsd-adapter");
     copy_str(a->p2p_group, sizeof a->p2p_group, cfg->p2p_group);
+    copy_str(a->language, sizeof a->language, cfg->language);
     if (cfg->device_secret != NULL) {
         memcpy(a->dev, cfg->device_secret, sizeof a->dev);
         a->have_dev = 1;
     }
-    a->cfg.network = a->cfg.client_name = a->cfg.p2p_group = NULL;
+    a->cfg.network = a->cfg.client_name = a->cfg.p2p_group = a->cfg.language = NULL;
     a->cfg.device_secret = NULL;
     alias_init(&a->al, ALIAS_HOLD_MS, ALIAS_KNOWN_MS);
     track_init(&a->trk);
@@ -1562,7 +1585,7 @@ void acore_logoff(acore *a, uint64_t now)
 {
     a->now = now;
     if (a->hold)
-        end_hold(a, "logged off");
+        end_hold(a, TE(adapter_log_logged_off));
     if (a->state != S_IDLE)
         end_session(a, OA_OFF_REQUESTED, 0, "", 0);
 }

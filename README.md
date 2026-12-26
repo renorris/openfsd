@@ -147,6 +147,7 @@ A release that cannot run beside older servers says so, and openfsdctl then upda
   backups, restore, and what to do when something fails.
 - [Deployment](docs/deployment.md) and [clustering](docs/clustering.md): networks of servers.
 - [openfsd client](docs/client.md) and [client adapters](docs/adapters.md): how users connect.
+- [Languages](docs/languages.md): how users choose theirs, and how to add one.
 - Protocols and internals: [FSD](docs/protocol.md), [v2](docs/protocol-v2.md),
   [v2 server](docs/v2-server.md), [HTTP API](docs/api/openapi.yaml), [storage](docs/storage.md).
 

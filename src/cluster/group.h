@@ -32,8 +32,10 @@
 #include "cluster/cnet.h"
 #include "cluster/rsm.h"
 #include "core/buf.h"
+#include "core/text.h"
 #include "crypto/noise.h"
 #include "store/store.h"
+#include "text/server.h"
 
 /* Return codes beyond the store's (0, STORE_NOT_FOUND, STORE_CONFLICT, -1). */
 #define GROUP_ENOTLEADER (-2)  /* admin operation on a follower: ask the leader */
@@ -41,7 +43,9 @@
 #define GROUP_EBUSY (-4)        /* a membership change is in progress */
 
 #define GROUP_MAX_PEERS 32u
-#define GROUP_READONLY_TEXT "the cluster has no majority: read-only (logins and changes are refused until it recovers)"
+/* In English, for the log and for store_unavailable; a person gets
+ * TL(their language, server_cluster_read_only). */
+#define GROUP_READONLY_TEXT TE(server_cluster_read_only)
 
 typedef struct {
     const char *cluster_id;      /* any text up to 64 bytes; members of other groups are refused */
@@ -159,6 +163,9 @@ int group_propose(group *g, const void *op, size_t n, buf *result);
 /* Linearizable read barrier: on 0, the local store holds every write
  * acknowledged before the call. GROUP_EUNAVAILABLE without a majority. */
 int group_barrier(group *g);
+/* The group's compatibility level (core/compat.h) as this member has applied
+ * it; 0 without a state machine. */
+int group_level(group *g);
 
 /* Sector ownership. The fencing token is the sector's `term` (raised on
  * every change of owner), so at most one owner holds any term; an owner

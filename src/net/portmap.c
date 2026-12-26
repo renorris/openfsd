@@ -24,6 +24,7 @@
 #include "core/log.h"
 #include "net/netif.h"
 #include "net/portmap_wire.h"
+#include "text/common.h"
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -162,11 +163,11 @@ static void say(portmap *pm)
         pm->said = SAID_ADDRESS;
         pm->said_ext = pm->ext;
         udp_addr_format(&pm->ext, t, sizeof t);
-        log_debug("portmap: %s forwards %s to port %u", method_name(pm->how), t, (unsigned)pm->cfg.local_port);
+        log_debug(TE(common_portmap_log_forwarded), method_name(pm->how), t, (unsigned)pm->cfg.local_port);
         pm->cfg.fn(pm->cfg.ud, &pm->said_ext, method_name(pm->how));
     } else if (pm->said != SAID_NONE) {
         pm->said = SAID_NONE;
-        log_debug("portmap: no port is forwarded");
+        log_debug(TE(common_portmap_log_none));
         pm->cfg.fn(pm->cfg.ud, NULL, method_name(0));
     }
 }
@@ -449,7 +450,7 @@ static void refuse(portmap *pm, unsigned method, const char *why)
 {
     if (!(pm->trying & method))
         return;
-    log_debug("portmap: %s: %s", method_name(method), why);
+    log_debug(TE(common_portmap_log_refused), method_name(method), why);
     pm->trying &= ~method;
     if (method == UPNP) {
         http_drop(pm);
@@ -501,7 +502,7 @@ static void remap(portmap *pm, unsigned method)
 {
     if (pm->how != method || pm->mask != 0)
         return;
-    log_debug("portmap: the router started again; asking again");
+    log_debug(TE(common_portmap_log_router_restarted));
     /* If it does not give us another one now, there is none. */
     if (pm->expires > pm->now + RENEW_MIN_US)
         pm->expires = pm->now + RENEW_MIN_US;
@@ -524,10 +525,10 @@ static void pxp_reply(portmap *pm, const uint8_t *p, size_t n)
     int wanted;
     switch (pmw_reply_parse(&r, p, n)) {
     case PMW_PCP_NOT_SPOKEN:
-        refuse(pm, PCP, "not spoken");
+        refuse(pm, PCP, TE(common_portmap_log_why_not_spoken));
         break;
     case PMW_PMP_NOT_SPOKEN:
-        refuse(pm, PMP, "not spoken");
+        refuse(pm, PMP, TE(common_portmap_log_why_not_spoken));
         break;
     case PMW_PCP_ANNOUNCE:
         if (epoch_reset(pm, &pm->epochs[0], r.epoch))
@@ -540,9 +541,9 @@ static void pxp_reply(portmap *pm, const uint8_t *p, size_t n)
         /* Late is as good, if there is nothing better by then. */
         wanted = (pm->mask & PCP) || pm->how == 0;
         if (r.result != 0) {
-            refuse(pm, PCP, "refused");
+            refuse(pm, PCP, TE(common_portmap_log_why_refused));
         } else if (r.lifetime == 0 || r.ext.family == 0 || r.ext.port == 0) {
-            refuse(pm, PCP, "gave no address");
+            refuse(pm, PCP, TE(common_portmap_log_why_no_address));
         } else {
             pm->made |= PCP;
             if (wanted)
@@ -556,7 +557,7 @@ static void pxp_reply(portmap *pm, const uint8_t *p, size_t n)
             if (reset || (r.result == 0 && !same_ip(&r.ext, &pm->ext)))
                 remap(pm, PMP);
         } else if (r.result != 0 || r.ext.family == 0) {
-            refuse(pm, PMP, "has no address");
+            refuse(pm, PMP, TE(common_portmap_log_why_has_no_address));
         } else {
             pm->pmp_ext = r.ext;
             pm->pmp_address = 1;
@@ -570,9 +571,9 @@ static void pxp_reply(portmap *pm, const uint8_t *p, size_t n)
         (void)epoch_reset(pm, &pm->epochs[1], r.epoch);
         wanted = (pm->mask & PMP) || pm->how == 0;
         if (r.result != 0) {
-            refuse(pm, PMP, "refused");
+            refuse(pm, PMP, TE(common_portmap_log_why_refused));
         } else if (r.lifetime == 0 || r.ext.port == 0) {
-            refuse(pm, PMP, "gave no port");
+            refuse(pm, PMP, TE(common_portmap_log_why_no_port));
         } else {
             pm->made |= PMP;
             if (wanted) {
@@ -771,7 +772,7 @@ static void up_mapped(portmap *pm, int ok, int wanted)
     }
     if (!wanted)
         return;
-    log_debug("portmap: upnp: %s: error %d", action, code);
+    log_debug(TE(common_portmap_log_upnp_error), action, code);
     if (code == 725 && !pm->permanent) { /* OnlyPermanentLeasesSupported */
         pm->permanent = 1;
         up_map(pm);
@@ -850,11 +851,11 @@ static int due(portmap *pm)
         } else if (pm->step == UP_HOLD && spent >= UPNP_AFTER_US) {
             up_map(pm);
         } else if ((pm->trying & PCP) && spent >= ANSWER_US) {
-            refuse(pm, PCP, "no answer");
+            refuse(pm, PCP, TE(common_portmap_log_why_no_answer));
         } else if ((pm->trying & PMP) && spent >= ANSWER_US) {
-            refuse(pm, PMP, "no answer");
+            refuse(pm, PMP, TE(common_portmap_log_why_no_answer));
         } else if ((pm->trying & UPNP) && ((pm->step == UP_SEARCH && spent >= ANSWER_US) || spent >= UPNP_TOTAL_US)) {
-            refuse(pm, UPNP, "no answer that helps");
+            refuse(pm, UPNP, TE(common_portmap_log_why_no_useful_answer));
         } else {
             return 0;
         }

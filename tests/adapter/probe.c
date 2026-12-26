@@ -293,7 +293,8 @@ static const char *name_of(const oa_event *e)
     case OA_EV_TRANSMIT: return e->code == 0 ? "transmit-end" : "transmit";
     case OA_EV_VOICE_KEY: return "voice-key";
     case OA_EV_VOICE_DEVICES: return "voice-devices";
-    default: return e->type > 0 && e->type <= OA_EV_MESSAGE ? ev_names[e->type] : "?";
+    case OA_EV_LANGUAGE: return "language";
+    default: return e->type > 0 && (size_t)e->type < sizeof ev_names / sizeof ev_names[0] ? ev_names[e->type] : "?";
     }
 }
 
@@ -360,6 +361,7 @@ static void print_event(const oa_event *e)
         put_s(&b, "key", e->text);
         put_s(&b, "label", e->msg.name);
         break;
+    case OA_EV_LANGUAGE: put_s(&b, "text", e->text); break;
     case OA_EV_SWEATBOX:
         put_s(&b, "state", sbx_name(sbx_states, 5, e->code));
         put_i(&b, "may_operate", (e->flags & OA_SBX_MAY_OPERATE) != 0);

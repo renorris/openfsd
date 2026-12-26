@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "gui/request.h"
 
 /* A name beside path for what is to take its place. */
@@ -346,10 +347,7 @@ void plat_alert(const char *title, const char *text)
     free(x);
 }
 
-const char *plat_secret_store(void)
-{
-    return "the Windows Credential Manager";
-}
+int plat_secret_store(void) { return PLAT_STORE_WINDOWS; }
 
 int plat_secret_set(const char *account, const char *label, const char *secret)
 {
@@ -675,6 +673,15 @@ int plat_open_url(const char *url)
 
 int plat_is_windows(void) { return 1; }
 
+int plat_language(char *out, size_t cap)
+{
+    wchar_t list[512]; /* names with a NUL after each, the most wanted first */
+    ULONG n = 0, len = (ULONG)(sizeof list / sizeof list[0]);
+    if (!GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &n, list, &len) || n == 0 || cap > 0x7fffffffu)
+        return -1;
+    return WideCharToMultiByte(CP_UTF8, 0, list, -1, out, (int)cap, NULL, NULL) > 0 ? 0 : -1;
+}
+
 /* ---- where programs are installed ---- */
 
 static int utf8(const wchar_t *w, char *out, size_t cap)
@@ -719,21 +726,29 @@ int plat_list(const char *path, void (*fn)(void *ud, const char *name, int is_di
 void plat_places(void (*fn)(void *ud, const char *name, const char *path), void *ud)
 {
     static const struct {
-        const char *name;
+        text_ref name;
         int id;
-    } known[] = {{"Documents", CSIDL_PERSONAL}, {"Desktop", CSIDL_DESKTOPDIRECTORY}, {"Home", CSIDL_PROFILE}};
+    } known[] = {{TR(gui_places_documents), CSIDL_PERSONAL},
+                 {TR(gui_places_desktop), CSIDL_DESKTOPDIRECTORY},
+                 {TR(gui_places_home), CSIDL_PROFILE}};
     wchar_t w[MAX_PATH];
     char path[1024];
     DWORD drives = GetLogicalDrives();
     size_t i;
     for (i = 0; i < sizeof known / sizeof known[0]; i++)
         if (SHGetFolderPathW(NULL, known[i].id, NULL, 0, w) == S_OK && utf8(w, path, sizeof path) == 0)
-            fn(ud, known[i].name, path);
+            fn(ud, text_get(text_lang_now, known[i].name), path);
     for (i = 0; i < 26; i++)
         if (drives & 1u << i) {
             char d[4] = {(char)('A' + i), ':', '\\', '\0'};
             fn(ud, d, d);
         }
+}
+
+int plat_home(char *out, size_t cap)
+{
+    wchar_t w[MAX_PATH];
+    return SHGetFolderPathW(NULL, CSIDL_PROFILE, NULL, 0, w) == S_OK ? utf8(w, out, cap) : -1;
 }
 
 int plat_env(const char *name, char *out, size_t cap)
@@ -993,8 +1008,12 @@ unsigned plat_term_open(int typed)
     term.typed = typed && term.in == NULL;
     if (term.typed) {
         term.own = AllocConsole() != 0;
-        if (term.own)
-            (void)SetConsoleTitleW(L"openfsd sweatbox");
+        if (term.own) {
+            wchar_t *title = wide(T(gui_common_sweatbox_console));
+            if (title != NULL)
+                (void)SetConsoleTitleW(title);
+            free(title);
+        }
     } else
         (void)AttachConsole(ATTACH_PARENT_PROCESS);
     term.tty = console(L"CONOUT$");
@@ -1534,22 +1553,29 @@ int plat_list(const char *path, void (*fn)(void *ud, const char *name, int is_di
 
 void plat_places(void (*fn)(void *ud, const char *name, const char *path), void *ud)
 {
-    static const char *const sub[] = {"Documents", "Desktop", "Downloads"};
+    static const struct {
+        const char *dir;
+        text_ref name;
+    } sub[] = {{"Documents", TR(gui_places_documents)},
+               {"Desktop", TR(gui_places_desktop)},
+               {"Downloads", TR(gui_places_downloads)}};
     const char *home = getenv("HOME");
     char path[1024];
     size_t i, n = home != NULL ? strlen(home) : 0;
     struct stat st;
     if (n == 0 || n + 16u > sizeof path)
         return;
-    fn(ud, "Home", home);
+    fn(ud, T(gui_places_home), home);
     for (i = 0; i < sizeof sub / sizeof sub[0]; i++) {
         memcpy(path, home, n);
         path[n] = '/';
-        memcpy(path + n + 1u, sub[i], strlen(sub[i]) + 1u);
+        memcpy(path + n + 1u, sub[i].dir, strlen(sub[i].dir) + 1u);
         if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
-            fn(ud, sub[i], path);
+            fn(ud, text_get(text_lang_now, sub[i].name), path);
     }
 }
+
+int plat_home(char *out, size_t cap) { return plat_env("HOME", out, cap); }
 
 int plat_env(const char *name, char *out, size_t cap)
 {
@@ -1844,6 +1870,18 @@ void plat_term_size(int *w, int *h)
 
 int plat_term_stopped(void) { return term_stop != 0; }
 
+#ifndef __APPLE__
+int plat_language(char *out, size_t cap)
+{
+    const char *z = text_env_tag();
+    size_t n = strlen(z);
+    if (n == 0 || n >= cap)
+        return -1;
+    memcpy(out, z, n + 1u);
+    return 0;
+}
+#endif
+
 /* ---- the OS key store ---- */
 
 #if defined(__APPLE__)
@@ -1855,7 +1893,17 @@ int plat_term_stopped(void) { return term_stop != 0; }
 #include <Security/Security.h>
 #pragma clang diagnostic pop
 
-const char *plat_secret_store(void) { return "the macOS Keychain"; }
+int plat_language(char *out, size_t cap)
+{
+    CFArrayRef a = CFLocaleCopyPreferredLanguages(); /* the most wanted first */
+    int ok = a != NULL && CFArrayGetCount(a) > 0 &&
+             CFStringGetCString((CFStringRef)CFArrayGetValueAtIndex(a, 0), out, (CFIndex)cap, kCFStringEncodingUTF8);
+    if (a != NULL)
+        CFRelease(a);
+    return ok ? 0 : -1;
+}
+
+int plat_secret_store(void) { return PLAT_STORE_KEYCHAIN; }
 
 /* {class: generic password, service: openfsd-client, account}, plus up to two more */
 static CFMutableDictionaryRef kc_query(const char *account)
@@ -1994,7 +2042,7 @@ static int ss_load(void)
     return ss.ok;
 }
 
-const char *plat_secret_store(void) { return ss_load() ? "the system keyring" : NULL; }
+int plat_secret_store(void) { return ss_load() ? PLAT_STORE_KEYRING : PLAT_STORE_NONE; }
 
 int plat_secret_set(const char *account, const char *label, const char *secret)
 {
@@ -2032,7 +2080,7 @@ int plat_secret_delete(const char *account)
 
 #else
 
-const char *plat_secret_store(void) { return NULL; }
+int plat_secret_store(void) { return PLAT_STORE_NONE; }
 int plat_secret_set(const char *account, const char *label, const char *secret)
 {
     (void)account;

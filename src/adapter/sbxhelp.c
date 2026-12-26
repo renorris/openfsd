@@ -9,6 +9,7 @@
 #include "adapter/convert.h"
 #include "core/buf.h"
 #include "sweatbox/cmd.h"
+#include "text/adapter.h"
 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
@@ -51,86 +52,89 @@ static void add(list *l, const char *label, const char *line, const char *arg)
     n = strlen(a->line);
     a->more = n > 0 && a->line[n - 1u] == ' ';
     if (c != NULL)
-        conv_clean(a->tip, sizeof a->tip, c->help);
+        conv_clean(a->tip, sizeof a->tip, sbx_cmd_what(c, text_lang_now));
 }
 
 static void ground(list *l)
 {
     const oa_sbx_aircraft *ac = l->ac;
     int own = ac->runway[0] != '\0' && strcmp(ac->hold_short, ac->runway) == 0;
-    char label[24];
+    char label[96];
     switch (ac->st) {
     case OA_SBX_ST_PARKED:
     case OA_SBX_ST_CLEAR:
-        add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
         break;
     case OA_SBX_ST_TAXI:
-        add(l, "Hold position", "hold", NULL);
-        add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
+        add(l, T(adapter_button_hold_position), "hold", NULL);
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
         break;
     case OA_SBX_ST_FOLLOW:
-        add(l, "Hold position", "hold", NULL);
-        add(l, "Pass", "pass", NULL);
-        add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
+        add(l, T(adapter_button_hold_position), "hold", NULL);
+        add(l, T(adapter_button_pass), "pass", NULL);
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
         break;
     case OA_SBX_ST_HOLD:
-        add(l, "Go on", "res", NULL);
-        add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
+        add(l, T(adapter_button_go_on), "res", NULL);
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
         break;
     case OA_SBX_ST_HOLD_SHORT:
         if (!own && ac->hold_short[0] != '\0') {
-            join(label, sizeof label, "Cross ", ac->hold_short, NULL);
+            (void)text_snprintf(label, sizeof label, T(adapter_button_cross), ac->hold_short);
             add(l, label, "cross ", ac->hold_short);
         }
         if (!own)
-            add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
+            add(l, T(adapter_button_taxi), "taxi ", NULL);
         break;
     case OA_SBX_ST_LANDING:
-        add(l, "Exit left", "el", NULL);
-        add(l, "Exit right", "er", NULL);
-        add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
-        add(l, "Do not stop", "nostop", NULL);
+        add(l, T(adapter_button_exit_left), "el", NULL);
+        add(l, T(adapter_button_exit_right), "er", NULL);
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
+        add(l, T(adapter_button_do_not_stop), "nostop", NULL);
         return;
     case OA_SBX_ST_STOPPED:
-        add(l, "Go", "go", NULL);
-        add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
+        add(l, T(adapter_button_go), "go", NULL);
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
         return;
     case OA_SBX_ST_CLEARING:
-        add(l, "Taxi\xe2\x80\xa6", "taxi ", NULL);
-        add(l, "Do not stop", "nostop", NULL);
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
+        add(l, T(adapter_button_do_not_stop), "nostop", NULL);
         return;
     default: break;
     }
     if (ac->st == OA_SBX_ST_POSITION) {
-        add(l, "Take off", "cto", NULL);
-        add(l, "Left traffic", "ctomlt", NULL);
-        add(l, "Right traffic", "ctomrt", NULL);
-        add(l, ac->cleared_takeoff ? "Cancel take-off" : "Hold short", ac->cleared_takeoff ? "ctoc" : "hs", NULL);
+        add(l, T(adapter_button_take_off), "cto", NULL);
+        add(l, T(adapter_button_left_traffic), "ctomlt", NULL);
+        add(l, T(adapter_button_right_traffic), "ctomrt", NULL);
+        if (ac->cleared_takeoff)
+            add(l, T(adapter_button_cancel_take_off), "ctoc", NULL);
+        else
+            add(l, T(adapter_button_hold_short), "hs", NULL);
     } else if (ac->runway[0] != '\0' && ac->st != OA_SBX_ST_PARKED && ac->st != OA_SBX_ST_CLEAR) {
         if (ac->cleared_takeoff) {
-            add(l, "Cancel take-off", "ctoc", NULL);
+            add(l, T(adapter_button_cancel_take_off), "ctoc", NULL);
         } else {
-            add(l, "Line up and wait", "pos", NULL);
-            add(l, "Take off", "cto", NULL);
-            add(l, "Left traffic", "ctomlt", NULL);
-            add(l, "Right traffic", "ctomrt", NULL);
+            add(l, T(adapter_button_line_up), "pos", NULL);
+            add(l, T(adapter_button_take_off), "cto", NULL);
+            add(l, T(adapter_button_left_traffic), "ctomlt", NULL);
+            add(l, T(adapter_button_right_traffic), "ctomrt", NULL);
         }
     }
     if (ac->helo)
-        add(l, "Take off from here", "ctopp", NULL);
+        add(l, T(adapter_button_take_off_here), "ctopp", NULL);
 }
 
 /* What it does when it gets to the runway, but for what it was told already. */
 static void landing(list *l)
 {
     if (l->ac->landing != 0)
-        add(l, "Full stop", "fs", NULL);
+        add(l, T(adapter_button_full_stop), "fs", NULL);
     if (l->ac->landing != 1)
-        add(l, "Touch and go", "tg", NULL);
+        add(l, T(adapter_button_touch_and_go), "tg", NULL);
     if (l->ac->landing != 2)
-        add(l, "Stop and go", "sg", NULL);
+        add(l, T(adapter_button_stop_and_go), "sg", NULL);
     if (l->ac->landing != 3)
-        add(l, "Low approach", "la", NULL);
+        add(l, T(adapter_button_low_approach), "la", NULL);
 }
 
 static void airborne(list *l)
@@ -138,39 +142,39 @@ static void airborne(list *l)
     switch (l->ac->st) {
     case OA_SBX_ST_TAKEOFF:
         if (l->ac->on_ground)
-            add(l, "Cancel take-off", "ctoc", NULL);
-        add(l, "Left traffic", "mlt", NULL);
-        add(l, "Right traffic", "mrt", NULL);
+            add(l, T(adapter_button_cancel_take_off), "ctoc", NULL);
+        add(l, T(adapter_button_left_traffic), "mlt", NULL);
+        add(l, T(adapter_button_right_traffic), "mrt", NULL);
         return;
     case OA_SBX_ST_UPWIND:
-        add(l, "Turn crosswind", "tc", NULL);
-        add(l, "Extend", "ext", NULL);
+        add(l, T(adapter_button_turn_crosswind), "tc", NULL);
+        add(l, T(adapter_button_extend), "ext", NULL);
         break;
     case OA_SBX_ST_CROSSWIND:
-        add(l, "Turn downwind", "td", NULL);
-        add(l, "Extend", "ext", NULL);
+        add(l, T(adapter_button_turn_downwind), "td", NULL);
+        add(l, T(adapter_button_extend), "ext", NULL);
         break;
     case OA_SBX_ST_DOWNWIND:
-        add(l, "Turn base", "tb", NULL);
-        add(l, "Extend", "ext", NULL);
-        add(l, "Short approach", "msa", NULL);
+        add(l, T(adapter_button_turn_base), "tb", NULL);
+        add(l, T(adapter_button_extend), "ext", NULL);
+        add(l, T(adapter_button_short_approach), "msa", NULL);
         break;
     case OA_SBX_ST_BASE:
-        add(l, "Go around", "ga", NULL);
+        add(l, T(adapter_button_go_around), "ga", NULL);
         break;
     case OA_SBX_ST_FINAL:
-        add(l, "Go around", "ga", NULL);
-        add(l, "S-turns", "mls", NULL);
+        add(l, T(adapter_button_go_around), "ga", NULL);
+        add(l, T(adapter_button_s_turns), "mls", NULL);
         break;
     default: /* on its way */
-        add(l, "Heading\xe2\x80\xa6", "fh ", NULL);
-        add(l, "Altitude\xe2\x80\xa6", "cm ", NULL);
-        add(l, "Speed\xe2\x80\xa6", "spd ", NULL);
-        add(l, "Left downwind\xe2\x80\xa6", "eld ", NULL);
-        add(l, "Right downwind\xe2\x80\xa6", "erd ", NULL);
-        add(l, "Final\xe2\x80\xa6", "ef ", NULL);
+        add(l, T(adapter_button_heading), "fh ", NULL);
+        add(l, T(adapter_button_altitude), "cm ", NULL);
+        add(l, T(adapter_button_speed), "spd ", NULL);
+        add(l, T(adapter_button_left_downwind), "eld ", NULL);
+        add(l, T(adapter_button_right_downwind), "erd ", NULL);
+        add(l, T(adapter_button_final), "ef ", NULL);
         if (l->ac->helo)
-            add(l, "Land here", "land", NULL);
+            add(l, T(adapter_button_land_here), "land", NULL);
         return;
     }
     landing(l);
@@ -195,7 +199,7 @@ size_t sbxhelp_actions(const oa_sbx_aircraft *ac, oa_sbx_action out[SBXHELP_ACTI
     case OA_SBX_ST_CLEAR: ground(&l); break;
     default: airborne(&l); break; /* also a state of a newer server */
     }
-    add(&l, "Delete", "del", NULL);
+    add(&l, T(adapter_button_delete), "del", NULL);
     out[l.n - 1u].danger = 1;
     return l.n;
 }
@@ -247,7 +251,7 @@ static void offer_command(found *f, const sbx_cmd *c, const char *name, size_t n
     memcpy(t, name, k);
     t[k] = '\0';
     join(params, sizeof params, c->params, c->params[0] ? " \xe2\x80\x94 " : "", NULL);
-    offer(f, 0, t, c->params[0] ? " " : "", params, c->help, NULL);
+    offer(f, 0, t, c->params[0] ? " " : "", params, sbx_cmd_what(c, text_lang_now), NULL);
 }
 
 static void commands(found *f, const sbxhelp_ctx *x)
@@ -370,7 +374,7 @@ static void parameters(found *f, const sbxhelp_ctx *x, const sbx_cmd *c, const c
     if (f->n == 0 && f->n < f->cap) {
         char head[96];
         join(head, sizeof head, c->name, c->params[0] ? " " : "", c->params);
-        offer(f, 5, "", NULL, head, " \xe2\x80\x94 ", c->help);
+        offer(f, 5, "", NULL, head, " \xe2\x80\x94 ", sbx_cmd_what(c, text_lang_now));
     }
 }
 

@@ -3,10 +3,16 @@
 
 /* The text of voice.conf. */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "harness.h"
 #include "voice/conf.h"
+#include "text/voice.h"
+
+/* A text with its values. */
+static char filled[512];
+#define FILLED(...) ((void)text_snprintf(filled, sizeof filled, __VA_ARGS__), filled)
 
 static size_t parse(voice_conf *c, const char *text, char note[VOICE_CONF_NOTE_MAX])
 {
@@ -121,7 +127,7 @@ static void keeps(void)
         big[i] = i % 100u == 99u ? '\n' : 'x';
     T_ASSERT(voice_conf_parse(&c, big, sizeof big, note, sizeof note) > 0);
     T_ASSERT(strlen(c.keep) < sizeof c.keep && strlen(c.keep) > sizeof c.keep - 200u);
-    T_ASSERT(strstr(note, "cannot be kept") != NULL);
+    T_EQ_STR(note, FILLED(TE(voice_conf_log_not_kept), strtoull(note + 5, NULL, 10)));
     n = voice_conf_format(&c, out, sizeof out);
     T_ASSERT(n > 0);
     T_EQ_INT(voice_conf_parse(&c, "a\0b 1\nside-tone 9\n", 18, note, sizeof note), 1);
@@ -132,16 +138,18 @@ static void keeps(void)
 static void bad_values(void)
 {
     static const struct {
-        const char *text, *note;
+        const char *text;
+        unsigned line;
+        const char *key, *what;
     } t[] = {
-        {"input a;b Mic\n", "line 1: input is not a device; the system's is used"},
-        {"headset \"x\"\n", "line 1: headset is not a device; the system's is used"},
-        {"\n\nmicrophone-auto yes\n", "line 3: microphone-auto is neither on nor off"},
-        {"radio-effects\n", "line 1: radio-effects is neither on nor off"},
-        {"side-tone loud\n", "line 1: side-tone is not a number"},
-        {"side-tone 1e1\n", "line 1: side-tone is not a number"},
-        {"latency 5\n", "line 1: latency is not normal, low or safe"},
-        {"push-to-talk tx key NoSuchKey\n", "line 1: push-to-talk has keys that cannot be read; they are left out"},
+        {"input a;b Mic\n", 1, "input", TE(voice_conf_log_device)},
+        {"headset \"x\"\n", 1, "headset", TE(voice_conf_log_device)},
+        {"\n\nmicrophone-auto yes\n", 3, "microphone-auto", TE(voice_conf_log_switch)},
+        {"radio-effects\n", 1, "radio-effects", TE(voice_conf_log_switch)},
+        {"side-tone loud\n", 1, "side-tone", TE(voice_conf_log_not_a_number)},
+        {"side-tone 1e1\n", 1, "side-tone", TE(voice_conf_log_not_a_number)},
+        {"latency 5\n", 1, "latency", TE(voice_conf_log_latency)},
+        {"push-to-talk tx key NoSuchKey\n", 1, "push-to-talk", TE(voice_conf_log_keys)},
     };
     voice_conf c;
     char note[VOICE_CONF_NOTE_MAX], text[2 * AUDIO_ID_MAX], out[VOICE_CONF_MAX];
@@ -149,12 +157,12 @@ static void bad_values(void)
     T_CASE("voice.conf: a value nobody can read leaves the default");
     for (i = 0; i < sizeof t / sizeof t[0]; i++) {
         T_EQ_INT(parse(&c, t[i].text, note), 1);
-        T_EQ_STR(note, t[i].note);
+        T_EQ_STR(note, FILLED(TE(voice_conf_log_line), (unsigned long long)t[i].line, t[i].key, t[i].what));
         is_default(&c);
     }
     T_CASE("voice.conf: numbers beyond their range");
     T_EQ_INT(parse(&c, "microphone-volume 401\nheadset-volume -1\nspeaker-volume 99999999999\nside-tone 100\n", note), 3);
-    T_EQ_STR(note, "line 1: microphone-volume is too high; the highest there is is used");
+    T_EQ_STR(note, FILLED(TE(voice_conf_log_line), 1ull, "microphone-volume", TE(voice_conf_log_too_high)));
     T_EQ_INT(c.mic_volume, 400);
     T_EQ_INT(c.headset_volume, 0);
     T_EQ_INT(c.speaker_volume, 200);

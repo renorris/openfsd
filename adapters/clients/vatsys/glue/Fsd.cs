@@ -52,7 +52,7 @@ namespace Openfsd.Vatsys
             {
                 // The client's "nowhere yet". Passed on, the controller would sit in the Gulf of Guinea.
                 unplaced = true;
-                Fsd.Count("out position: the client has no place yet");
+                Fsd.Count(Text.LogTrafficNoPlace);
             }
             else if (s.Controller != null)
             {
@@ -63,7 +63,7 @@ namespace Openfsd.Vatsys
                     last = s.Controller;
                 }
                 if (!Session.SetController(s.Controller))
-                    Fsd.Log.Write("position not accepted: facility " + s.Controller.Facility + ", range " + s.Controller.RangeNm);
+                    Fsd.Log.Write(Text.LogPositionRefused(s.Controller.Facility, s.Controller.RangeNm));
                 if (unplaced)
                 {
                     unplaced = false;
@@ -75,14 +75,14 @@ namespace Openfsd.Vatsys
                 Fsd.Trace("out", m);
                 if (Session.Send(m))
                     continue;
-                Fsd.Log.Write("not sent: " + m.Type + " to " + m.ToName);
+                Fsd.Log.Write(Text.LogMessageNotSent(m.Type.ToString(), m.ToName));
                 if (m.Type == OaMessageType.Text)
-                    Answer(new PDUTextMessage(Outgoing.Server, Callsign, "Not sent: " + (string.IsNullOrEmpty(m.ToName) ? "the text is not valid." : m.ToName + " is not online.")));
+                    Answer(new PDUTextMessage(Outgoing.Server, Callsign, string.IsNullOrEmpty(m.ToName) ? Text.MessageNotSentInvalid : Text.MessageNotSent(m.ToName)));
             }
             foreach (var a in s.Answers)
                 Answer(a);
             if (s.Dropped != null || s.Unknown)
-                Fsd.Count("out " + p.GetType().Name + ": " + (s.Dropped ?? "UNKNOWN"));
+                Fsd.Count(Text.LogTrafficOut(p.GetType().Name, s.Dropped ?? Text.LogTrafficUnknown));
         }
 
         // Never inside Send: the client is not done with what it asks for yet.
@@ -124,7 +124,7 @@ namespace Openfsd.Vatsys
 
     internal static class Fsd
     {
-        public static readonly string Stopped = NetText.Stopped("vatSys");
+        public static string Stopped { get { return NetText.Stopped("vatSys"); } }
 
         public static Log Log;
         public static Func<object, EventHandler<NetworkEventArgs>> NetworkConnected, NetworkDisconnected;
@@ -158,7 +158,7 @@ namespace Openfsd.Vatsys
             NetworkError = Fast.Get<EventHandler<NetworkErrorEventArgs>>(Targets.Field("RossCarlson.Vatsim.Network.FSDSession::NetworkError"));
             foreach (var t in Incoming.Types)
                 if (!Raisers.ContainsKey(t))
-                    throw new HookException("no event for " + t.Name);
+                    throw new HookException(Text.FitNoEvent(t.Name));
 
             h = host;
             host.Gate(Targets.Method("RossCarlson.Vatsim.Network.FSDSession::get_Connected()"), typeof(Fsd), "IsConnected", false);
@@ -179,7 +179,7 @@ namespace Openfsd.Vatsys
             if (Raisers.TryGetValue(p.GetType(), out r))
                 r(s, p);
             else
-                Count("in " + p.GetType().Name + ": no event");
+                Count(Text.LogTrafficIn(p.GetType().Name, Text.LogDroppedNoEvent));
         }
 
         // One handler that fails must not keep the event from the next, or end the client: on a socket's
@@ -196,7 +196,7 @@ namespace Openfsd.Vatsys
                 }
                 catch (Exception e)
                 {
-                    Log.Write("the client's handler " + h.Method.Name + ": " + e);
+                    Log.Write(Text.LogHandler(h.Method.Name, e.ToString()));
                 }
             }
         }
@@ -212,14 +212,14 @@ namespace Openfsd.Vatsys
                 Counts[what] = n + 1;
             }
             if (first)
-                Log.Write("nothing for " + what);
+                Log.Write(Text.LogNothing(what));
         }
 
         public static void WriteCounts()
         {
             lock (Counts)
                 foreach (var kv in Counts.OrderBy(k => k.Key))
-                    Log.Write("total " + kv.Value + "  " + kv.Key);
+                    Log.Write(Text.LogTotal(kv.Value, kv.Key));
         }
 
         // For the tests: OPENFSD_VATSYS_TRACE=1.
@@ -251,7 +251,7 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                h.Fail("connect: " + e);
+                h.Fail(Text.LogConnect(e.ToString()));
                 Ui.State(Stopped);
                 Raise(__instance, NetworkError(__instance), new NetworkErrorEventArgs(Stopped, null));
             }
@@ -276,7 +276,7 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                Log.Write("not sent: " + __0.GetType().Name + ": " + e);
+                Log.Write(Text.LogNotSent(__0.GetType().Name, e.ToString()));
             }
             return false;
         }

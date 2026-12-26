@@ -40,7 +40,7 @@ struct sbw {
     filebox *fb;
     /* the question */
     int asking;
-    char q_title[120], q_text[4096], q_answer[3][32];
+    char q_title[240], q_text[4096], q_answer[3][64];
     nk_uint q_x, q_y;     /* how far a long text is scrolled */
     int q_n, q_danger;
     void (*q_done)(void *ud, int answer);
@@ -49,7 +49,7 @@ struct sbw {
     int help;
     /* the status line */
     int say_level;
-    char say[300];
+    char say[600];
     double say_at;
     int say_new;
     double now;
@@ -357,14 +357,16 @@ void sbw_say(sbw *w, int level, const char *text)
     w->changes++;
 }
 
-static void say_file(sbw *w, int level, const char *before, const char *path, const char *after)
+static const char *leaf(const char *path) { return fl_leaf(path, plat_is_windows()); }
+
+static void say_fmt(sbw *w, int level, const char *fmt, ...) TEXT_PRINTF(3, 4);
+static void say_fmt(sbw *w, int level, const char *fmt, ...)
 {
-    char z[300];
-    gm_str s;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, before);
-    gm_str_puts(&s, fl_leaf(path, plat_is_windows()));
-    gm_str_puts(&s, after);
+    char z[sizeof w->say];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(z, sizeof z, fmt, ap);
+    va_end(ap);
     sbw_say(w, level, z);
 }
 
@@ -389,27 +391,31 @@ void sbw_file(sbw *w, const filebox_ask *a)
 /* A text that has no room is cut after a line, and says how many more there are. */
 static void question_text(sbw *w, const char *z)
 {
-    size_t cap = sizeof w->q_text, n = strlen(z), cut, i;
-    uint64_t more = 0;
+    size_t cap = sizeof w->q_text, n = strlen(z), cut, i, room;
+    int more = 0;
+    char tail[160];
     gm_str s;
     gw_copy(w->q_text, cap, z);
     if (n < cap)
         return;
-    for (cut = cap - 32u; cut > 0 && z[cut] != '\n'; cut--) {}
+    for (i = 0; z[i] != '\0'; i++)
+        more += z[i] == '\n';
+    (void)text_snprintf(tail, sizeof tail, TN(gui_sweatbox_question_more, more), more); /* never shorter than what it will be */
+    room = strlen(tail) + 2u < 32u ? 32u : strlen(tail) + 2u;
+    for (cut = cap - room; cut > 0 && z[cut] != '\n'; cut--) {}
     if (cut == 0) { /* no lines: a word less, and it goes on */
-        for (cut = cap - 32u; cut > 0 && z[cut] != ' '; cut--) {}
+        for (cut = cap - room; cut > 0 && z[cut] != ' '; cut--) {}
         w->q_text[cut] = '\0';
         gm_str_init(&s, w->q_text + cut, cap - cut);
         gm_str_puts(&s, " \xe2\x80\xa6");
         return;
     }
-    for (i = cut; z[i] != '\0'; i++)
+    for (i = cut, more = 0; z[i] != '\0'; i++)
         more += z[i] == '\n' && z[i + 1u] != '\n' && z[i + 1u] != '\0';
     w->q_text[cut] = '\0';
     gm_str_init(&s, w->q_text + cut, cap - cut);
-    gm_str_puts(&s, "\nand ");
-    gm_str_zpad(&s, more, 1);
-    gm_str_puts(&s, " more");
+    gm_str_putc(&s, '\n');
+    gm_str_fmt(&s, TN(gui_sweatbox_question_more, more), more);
 }
 
 void sbw_ask(sbw *w, const sbw_question *q)
@@ -448,11 +454,11 @@ int sbw_load(sbw *w, const char *path, buf *out)
 {
     uint64_t size = 0;
     if (plat_exists(path, &size) && size > SBX_FILE_MAX) {
-        say_file(w, SBW_ERROR, "", path, " is too large: an airport or scenario has at most 1 MB.");
+        say_fmt(w, SBW_ERROR, T(gui_sweatbox_file_too_large), leaf(path));
         return -1;
     }
     if (read_file(path, out) != 0) {
-        say_file(w, SBW_ERROR, "Cannot read ", path, ".");
+        say_fmt(w, SBW_ERROR, T(gui_sweatbox_file_unreadable), leaf(path));
         return -1;
     }
     used(w, path);
@@ -472,13 +478,13 @@ int sbw_store(sbw *w, const char *path, const char *data, size_t n)
     int rc = plat_save(path, data, n);
     if (rc != 0) {
         if (rc == PLAT_READ_ONLY)
-            say_file(w, SBW_ERROR, "", path, " is read-only: nothing was saved. Save it as another file.");
+            say_fmt(w, SBW_ERROR, T(gui_sweatbox_file_read_only), leaf(path));
         else
-            say_file(w, SBW_ERROR, "Cannot write ", path, ". Is the directory writable, and the disk not full?");
+            say_fmt(w, SBW_ERROR, T(gui_sweatbox_file_unwritable), leaf(path));
         return -1;
     }
     used(w, path);
-    say_file(w, SBW_GOOD, "Saved ", path, ".");
+    say_fmt(w, SBW_GOOD, T(gui_sweatbox_file_saved), leaf(path));
     return 0;
 }
 
@@ -496,7 +502,7 @@ static int tab_of(slice text)
 static void open_in(sbw *w, int tab, const char *path, const char *name, slice text)
 {
     if (tabs[tab]->file == NULL || !tabs[tab]->file(w->t[tab], path, name, text))
-        say_file(w, SBW_ERROR, "Cannot open ", name, " here.");
+        say_fmt(w, SBW_ERROR, T(gui_sweatbox_file_not_here), leaf(name));
     else if (tab != SBW_CONTROL)
         sbw_go(w, tab);
 }
@@ -511,7 +517,7 @@ static void open_path(sbw *w, const char *path, int dropped)
         tab = tab_of(text);
         if (tab < 0) {
             sbw_forget(w, path);
-            say_file(w, SBW_ERROR, "", path, " is neither an airport nor a scenario.");
+            say_fmt(w, SBW_ERROR, T(gui_sweatbox_file_unknown), leaf(path));
         } else if (!(dropped && w->tab == SBW_CONTROL && sbw_can_send(w) && tabs[SBW_CONTROL]->file != NULL &&
                    tabs[SBW_CONTROL]->file(w->t[SBW_CONTROL], path, fl_leaf(path, plat_is_windows()), text)))
             open_in(w, tab, path, fl_leaf(path, plat_is_windows()), text);
@@ -525,7 +531,7 @@ void sbw_open_text(sbw *w, int tab, const char *name, slice text) { open_in(w, t
 void sbw_drop(sbw *w, const char *path)
 {
     if (w->asking || filebox_is_open(w->fb)) {
-        sbw_say(w, SBW_WARN, "Answer the question that is open first, then drop the file again.");
+        sbw_say(w, SBW_WARN, T(gui_sweatbox_file_drop_again));
         return;
     }
     w->help = 0;
@@ -542,8 +548,8 @@ static void open_any(sbw *w)
 {
     filebox_ask a;
     memset(&a, 0, sizeof a);
-    a.title = "Open an airport or a scenario";
-    a.what = "Sweatbox files";
+    a.title = T(gui_sweatbox_file_open);
+    a.what = T(gui_sweatbox_file_filter);
     a.exts = SBW_EXT_AIRPORT " " SBW_EXT_SCENARIO;
     a.done = opened;
     a.ud = w;
@@ -658,8 +664,7 @@ void sbw_saved(sbw *w, int ok)
 
 static void close_next(sbw *w)
 {
-    char name[160], title[200];
-    gm_str s;
+    char name[160], title[sizeof w->q_title];
     sbw_question q;
     for (; w->closing_tab < SBW_TABS; w->closing_tab++) {
         const sbw_tab *t = tabs[w->closing_tab];
@@ -667,16 +672,13 @@ static void close_next(sbw *w)
         if (t->unsaved == NULL || !t->unsaved(w->t[w->closing_tab], name, sizeof name))
             continue;
         sbw_go(w, w->closing_tab);
-        gm_str_init(&s, title, sizeof title);
-        gm_str_puts(&s, "Save ");
-        gm_str_puts(&s, name[0] ? name : "your work");
-        gm_str_puts(&s, " before closing?");
+        (void)text_snprintf(title, sizeof title, T(gui_sweatbox_closing_title), name);
         memset(&q, 0, sizeof q);
-        q.title = title;
-        q.text = "Changes that are not saved are lost.";
-        q.answer[0] = "Save";
-        q.answer[1] = "Don't save";
-        q.answer[2] = "Cancel";
+        q.title = name[0] ? title : T(gui_sweatbox_closing_title_unnamed);
+        q.text = T(gui_sweatbox_closing_text);
+        q.answer[0] = T(gui_sweatbox_closing_save);
+        q.answer[1] = T(gui_sweatbox_closing_discard);
+        q.answer[2] = T(gui_sweatbox_closing_cancel);
         q.danger = 1;
         q.done = on_unsaved;
         q.ud = w;
@@ -719,15 +721,14 @@ static int online(sbw *w)
 {
     if (w->l.net == SBW_ONLINE && w->l.c != NULL)
         return 1;
-    sbw_say(w, SBW_ERROR, w->l.net == SBW_NO_NET ? "There is no network: this window was opened without one."
-                                                  : "Not sent: there is no connection to the server.");
+    sbw_say(w, SBW_ERROR, w->l.net == SBW_NO_NET ? T(gui_sweatbox_no_network) : T(gui_sweatbox_not_connected));
     return 0;
 }
 
 static uint32_t sent(sbw *w, uint32_t n)
 {
     if (n == 0)
-        sbw_say(w, SBW_ERROR, "Not sent: too long, or too much is on its way already.");
+        sbw_say(w, SBW_ERROR, T(gui_sweatbox_not_sent));
     w->changes++;
     return n;
 }
@@ -782,7 +783,7 @@ static void session_airport(sbw *w)
     if (v->airport != NULL) {
         w->have_session_apt = sbx_airport_read(slice_make(v->airport, v->airport_len), &w->session_apt, NULL, NULL) == 0;
         if (!w->have_session_apt)
-            sbw_say(w, SBW_ERROR, "The airport the server sent cannot be read by this version of the program.");
+            sbw_say(w, SBW_ERROR, T(gui_sweatbox_airport_unreadable));
     }
     sbw_apt_set(w, SBW_APT_SESSION, w->have_session_apt ? &w->session_apt : NULL);
 }
@@ -830,19 +831,12 @@ const char *sbw_dir(const sbw *w) { return w->dir; }
 /* What a crash left is in a tab that may not be the one in front. */
 static void say_waits(sbw *w)
 {
-    char z[200];
-    gm_str s;
-    int i, n = 0;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "This window did not close properly the last time. What was not saved then is in the tab ");
+    int i, in[SBW_TABS];
     for (i = 0; i < SBW_TABS; i++)
-        if (tabs[i]->waits != NULL && tabs[i]->waits(w->t[i])) {
-            gm_str_puts(&s, n++ > 0 ? " and in " : "");
-            gm_str_puts(&s, tabs[i]->name);
-        }
-    gm_str_putc(&s, '.');
-    if (n > 0)
-        sbw_say(w, SBW_WARN, z);
+        in[i] = tabs[i]->waits != NULL && tabs[i]->waits(w->t[i]);
+    if (in[SBW_SCENARIO] || in[SBW_AIRPORT])
+        sbw_say(w, SBW_WARN, !in[SBW_AIRPORT] ? T(gui_sweatbox_left_scenario) : !in[SBW_SCENARIO] ? T(gui_sweatbox_left_airport)
+                             : T(gui_sweatbox_left_both));
 }
 
 sbw *sbw_new(const sbw_host *h, const char *conf_path)
@@ -911,7 +905,7 @@ void sbw_title(const sbw *w, char *out, size_t cap)
         gm_str_puts(&s, name);
         gm_str_puts(&s, " \xe2\x80\x94 ");
     }
-    gm_str_puts(&s, "Sweatbox");
+    gm_str_puts(&s, T(gui_sweatbox_title));
     if (sbw_net_name(w)[0]) {
         gm_str_puts(&s, " \xe2\x80\x94 ");
         gm_str_puts(&s, sbw_net_name(w));
@@ -938,9 +932,10 @@ static void bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
     nk_fill_rect(cv, nk_rect(0, 0, width, BAR_H), 0.0f, GW_PANEL);
     nk_stroke_line(cv, 0, BAR_H - 0.5f, width, BAR_H - 0.5f, 1.0f, GW_LINE);
     for (i = 0; i < SBW_TABS; i++) {
-        float tw = gw_text_w(f->ui, tabs[i]->name) + 34.0f;
+        const char *called = text_get(text_lang_now, tabs[i]->name);
+        float tw = gw_text_w(f->ui, called) + 34.0f;
         gw_at(ctx, nk_rect(x, 3.0f, tw, BAR_H - 4.0f));
-        if (gw_tab(ctx, tabs[i]->name, w->tab == i, 0, f->small) && w->tab != i)
+        if (gw_tab(ctx, called, w->tab == i, 0, f->small) && w->tab != i)
             sbw_go(w, i);
         if (tabs[i]->unsaved != NULL && tabs[i]->unsaved(w->t[i], u, sizeof u))
             gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 3.0f, GW_WARN); /* not saved */
@@ -950,10 +945,10 @@ static void bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
     }
     switch (w->l.net) {
     case SBW_ONLINE: dot = GW_OK, state = ""; break;
-    case SBW_CONNECTING: dot = GW_WARN, state = "connecting"; break;
-    case SBW_LOST: dot = GW_WARN, state = "reconnecting"; break;
-    case SBW_FAILED: dot = GW_ERR, state = "not connected"; break;
-    default: dot = GW_FAINT, state = "no network"; name = ""; break;
+    case SBW_CONNECTING: dot = GW_WARN, state = T(gui_sweatbox_net_connecting); break;
+    case SBW_LOST: dot = GW_WARN, state = T(gui_sweatbox_net_reconnecting); break;
+    case SBW_FAILED: dot = GW_ERR, state = T(gui_sweatbox_net_failed); break;
+    default: dot = GW_FAINT, state = T(gui_sweatbox_net_none); name = ""; break;
     }
     right = width - 14.0f;
     if (state[0]) {
@@ -974,9 +969,9 @@ static void status(sbw *w, struct nk_context *ctx, const gui_fonts *f, float wid
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     struct nk_rect r = nk_rect(0, height - STATUS_H, width, STATUS_H);
-    static const char hint[] = "F1 help";
+    const char *hint = T(gui_sweatbox_help_button);
     float hw = gw_text_w(f->small, hint);
-    char z[320];
+    char z[sizeof w->say];
     nk_fill_rect(cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(cv, 0, r.y + 0.5f, width, r.y + 0.5f, 1.0f, GW_LINE);
     if (w->say_new) {
@@ -1064,9 +1059,10 @@ static void draw_question(sbw *w, struct nk_context *ctx, const gui_fonts *f, fl
         answer(w, hit);
 }
 
-static void help_line(struct nk_command_buffer *cv, const gui_fonts *f, float x, float y, float w, const char *key, const char *what)
+static void help_line(struct nk_command_buffer *cv, const gui_fonts *f, float x, float y, float w, const text_ref h[2])
 {
-    char z[160];
+    const char *key = text_get(text_lang_now, h[0]), *what = text_get(text_lang_now, h[1]);
+    char z[320];
     float kw = 118.0f;
     gw_copy(z, sizeof z, key);
 #ifdef __APPLE__
@@ -1092,10 +1088,10 @@ static void help_line(struct nk_command_buffer *cv, const gui_fonts *f, float x,
 
 static void draw_help(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height, int chord, int ripe)
 {
-    static const char *const own[] = {"Ctrl+1 2 3", "Control, Scenario, Airport", "Ctrl+O", "Open an airport or scenario file",
-                                      "F1", "This help", "Esc", "Close, cancel, clear", NULL};
+    static const text_ref own[] = {TR(gui_sweatbox_key_ctrl_1_2_3), TR(gui_sweatbox_help_tabs), TR(gui_sweatbox_key_ctrl_o), TR(gui_sweatbox_help_open),
+                                   TR(gui_sweatbox_key_f1), TR(gui_sweatbox_help_help), TR(gui_sweatbox_key_esc), TR(gui_sweatbox_help_esc)};
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
-    const char *const *h = tabs[w->tab]->help;
+    const text_ref *h = tabs[w->tab]->help;
     int n = 0, i, cols, per, total;
     float pw, ph, x, y, cw;
     struct nk_rect r;
@@ -1112,7 +1108,7 @@ static void draw_help(sbw *w, struct nk_context *ctx, const gui_fonts *f, float 
     cw = (pw - 48.0f) / (float)cols;
     nk_fill_rect(cv, r, 10.0f, GW_CARD);
     nk_stroke_rect(cv, r, 10.0f, 1.0f, GW_LINE);
-    gw_text(cv, r.x + 24.0f, r.y + 18.0f, "Keys", f->title, GW_TEXT);
+    gw_text(cv, r.x + 24.0f, r.y + 18.0f, T(gui_sweatbox_help_title), f->title, GW_TEXT);
     x = r.x + 24.0f;
     y = r.y + 58.0f;
     for (i = 0; i < total; i++) {
@@ -1122,9 +1118,9 @@ static void draw_help(sbw *w, struct nk_context *ctx, const gui_fonts *f, float 
         }
         if (y + 20.0f < r.y + ph) {
             if (i < 4)
-                help_line(cv, f, x, y, cw - 16.0f, own[2 * i], own[2 * i + 1]);
+                help_line(cv, f, x, y, cw - 16.0f, own + 2 * i);
             else if (i > 4)
-                help_line(cv, f, x, y, cw - 16.0f, h[2 * (i - 5)], h[2 * (i - 5) + 1]);
+                help_line(cv, f, x, y, cw - 16.0f, h + 2 * (i - 5));
         }
         y += 24.0f;
     }

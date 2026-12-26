@@ -66,7 +66,7 @@ static int install(const char *dir, int i, const char *version)
     if (v.state == GADC_IDLE)
         printf("installed %s, works with %s\n", v.installed, v.supports);
     else
-        printf("not installed: %s\n", v.state == GADC_FAILED ? v.why : "it takes too long");
+        printf("not installed: %s\n", v.state == GADC_FAILED ? text_get(text_lang_now, v.why) : "it takes too long");
     gadc_free(ch);
     return v.state == GADC_IDLE ? 0 : 1;
 }
@@ -76,7 +76,7 @@ int main(int argc, char **argv)
     static gset s;
     gcs_out row[GAD_COUNT];
     gset_net n;
-    char pw[128], why[200], name[GSET_TITLE_MAX + 1], last[sizeof row[0].text + 16];
+    char pw[128], why[400], name[GSET_TITLE_MAX + 1], last[sizeof row[0].text + 16];
     uint64_t cid, most = 30, speed = 1;
     long long t0 = loop_now_ms();
     gadc *ch;

@@ -9,6 +9,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "text/server.h"
 
 static const char JWT_HEADER[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
 static const char ISSUER[] = "openfsd";
@@ -268,17 +269,16 @@ int auth_check_password(auth *a, int cid, slice password, store_user *u)
         return -1;
     }
     if (bcrypt_cost(slice_cstr(u->password_hash)) > BCRYPT_MAX_VERIFY_COST)
-        log_warn("auth: CID %d has a bcrypt cost above %d; set a new password for this account", cid,
-                 BCRYPT_MAX_VERIFY_COST);
+        log_warn(TE(server_account_log_hash_too_costly), cid, BCRYPT_MAX_VERIFY_COST);
     return bcrypt_verify(password, slice_cstr(u->password_hash)) == 1 ? 0 : -1;
 }
 
-const char *auth_password_problem(slice password)
+text_ref auth_password_problem(slice password)
 {
     if (password.n < AUTH_MIN_PASSWORD)
-        return "password must be at least 8 characters";
+        return TR(server_account_password_too_short);
     if (password.n > AUTH_MAX_PASSWORD)
-        return "password must be at most 72 bytes";
+        return TR(server_account_password_too_long);
     return NULL;
 }
 
@@ -314,9 +314,12 @@ int auth_api_token_check(auth *a, slice token, store_user *u)
     return store_user_get(a->d, t.cid, u) == 0 ? 0 : -1;
 }
 
-static void fill_name(fsd_auth_result *out, const store_user *u)
+/* What a session knows of its account besides the rating. A language that
+ * cannot be read is no reason to refuse the login. */
+static void fill_person(store *d, fsd_auth_result *out, const store_user *u)
 {
     size_t n = strlen(u->first_name);
+    (void)store_language_get(d, u->cid, out->language, sizeof out->language);
     if (n >= sizeof out->first_name)
         n = sizeof out->first_name - 1;
     memcpy(out->first_name, u->first_name, n);
@@ -350,7 +353,7 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
         }
         out->ok = 1;
         out->max_rating = u.network_rating < c.network_rating ? u.network_rating : c.network_rating;
-        fill_name(out, &u);
+        fill_person(a->d, out, &u);
         return;
     }
     if (auth_check_password(a, cid, cred, &u) != 0) {
@@ -359,7 +362,7 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
     }
     out->ok = 1;
     out->max_rating = u.network_rating;
-    fill_name(out, &u);
+    fill_person(a->d, out, &u);
 }
 
 void auth_revoke_sessions(auth *a, int cid, const unsigned char *keep_session, int revoke_api_tokens)

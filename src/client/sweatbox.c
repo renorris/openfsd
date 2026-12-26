@@ -9,6 +9,8 @@
 
 #include "client/internal.h"
 #include "client/sweatbox.h"
+#include "core/text.h"
+#include "text/client.h"
 
 #define ANSWER_MS 15000     /* a command without an answer, a transfer without progress */
 #define PENDING_MAX 64u     /* commands waiting for their answers */
@@ -294,7 +296,7 @@ int sbxc_cancel(sbxc *s, uint32_t cmd, long long now)
         return -1;
     transfer_end(t, n, x);
     s->dropped[s->ndropped++ % (sizeof s->dropped / sizeof s->dropped[0])] = cmd;
-    add_error(s, cmd, "Cancelled.", now);
+    add_error(s, cmd, T(client_sweatbox_cancelled), now);
     return 0;
 }
 
@@ -453,7 +455,7 @@ static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
         x->at = now;
         x->complete = r == 1;
         if (r < 0) {
-            add_error(s, x->cmd, "The file did not arrive whole.", now);
+            add_error(s, x->cmd, T(client_sweatbox_file_incomplete), now);
             transfer_end(s->down, &s->ndown, x);
         }
     }
@@ -573,7 +575,7 @@ static void on_reply(sbxc *s, const v2_sweatbox_reply *r, long long now)
             } else {
                 transfer_end(s->down, &s->ndown, x);
                 if (r->kind == V2_SBX_R_OK) {
-                    add_error(s, r->id, "The file did not arrive whole.", now);
+                    add_error(s, r->id, T(client_sweatbox_file_incomplete), now);
                     return;
                 }
             }
@@ -687,7 +689,11 @@ void sbxc_poll(sbxc *s, v2c *c, long long now)
         upload_go(s, c, now);
     if (s->ndown > 0)
         download_go(s, c, now);
-    give_up(s, now, ANSWER_MS, "The server did not answer.");
+    if (s->nwait > 0 || s->nup > 0 || s->ndown > 0) {
+        char why[200];
+        (void)text_snprintf(why, sizeof why, T(client_sweatbox_no_answer), ANSWER_MS / 1000);
+        give_up(s, now, ANSWER_MS, why);
+    }
 }
 
 void sbxc_online(sbxc *s, v2c *c, uint64_t server_caps, long long now)
@@ -715,7 +721,7 @@ void sbxc_offline(sbxc *s)
     s->v.state = SBXC_UNKNOWN;
     s->v.gen++;
     live_forget(s);
-    give_up(s, now, 0, "The connection was lost.");
+    give_up(s, now, 0, T(client_sweatbox_connection_lost));
 }
 
 /* ---- life, looking ------------------------------------------------------------------ */

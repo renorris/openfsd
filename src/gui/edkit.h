@@ -29,15 +29,16 @@
 #include "sweatbox/apt.h"
 
 #define EDK_TEXT 8192u     /* of a field */
-#define EDK_WHY 200u
+#define EDK_WHY 400u       /* a reason, in any language */
+#define EDK_TIP 480u       /* a hint: also a reason why a button is off */
 #define EDK_KEPT 12        /* refused texts that are remembered */
 #define EDK_FIELDS 128
 
 /* commit 0: could it be that? 1: make it so. 0, or -1 and why not. EDK_WAITS and
- * why: it is right, but something else is missing; the field keeps it until then. */
+ * why: it is right, but something else is missing; the field keeps it until then.
+ * EDK_GONE and why: the row or surface the field was of is gone; its text is forgotten. */
 #define EDK_WAITS 1
-/* Why not, of a field whose row or surface is gone: its text is forgotten. */
-#define EDK_GONE "What this was for is not there any more."
+#define EDK_GONE (-2)
 
 typedef int (*edk_apply)(void *ud, int id, unsigned long about, const char *text, int commit, char *why, size_t cap);
 
@@ -121,7 +122,7 @@ typedef struct {
     char grey[EDK_WHY];
     int unsaid;
     /* a hint */
-    char tip[320];
+    char tip[EDK_TIP];
     struct nk_rect tip_rect;
     double tip_since;
     int tip_seen;

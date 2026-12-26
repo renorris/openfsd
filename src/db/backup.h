@@ -11,6 +11,7 @@
 #include <stddef.h>
 
 #include "core/buf.h"
+#include "core/text.h"
 #include "db/db.h"
 
 #define DB_BACKUP_CANCELLED 3
@@ -23,15 +24,17 @@
  * steps; when it returns nonzero the copy is abandoned and
  * DB_BACKUP_CANCELLED returned. A store of another backend is refused (-1).
  * On success *bytes (may be NULL) is the
- * size of the copy. 0, DB_BACKUP_CANCELLED or -1 (message in err). */
+ * size of the copy. 0, DB_BACKUP_CANCELLED or -1 (message in err, in
+ * English: it is for the log). */
 int db_backup(store *d, const char *dest, int (*cancel)(void *ctx), void *ctx, long long *bytes, char *err,
               size_t err_cap);
 /* The same from a database file that another process (a running server)
- * may be writing. The source is opened read-only and never migrated. */
-int db_backup_file(const char *src, const char *dest, long long *bytes, char *err, size_t err_cap);
+ * may be writing. The source is opened read-only and never migrated. The
+ * message is in `lang`. */
+int db_backup_file(const char *src, const char *dest, long long *bytes, text_lang lang, char *err, size_t err_cap);
 /* PRAGMA integrity_check on a file, opened read-only. 0 if it reports
- * "ok"; otherwise -1 and the first problem in msg. */
-int db_check_file(const char *path, char *msg, size_t cap);
+ * "ok"; otherwise -1 and the first problem in msg (our own words in `lang`). */
+int db_check_file(const char *path, text_lang lang, char *msg, size_t cap);
 
 /* Replicated SQLite (src/cluster/rsm.c) state machine snapshots. */
 

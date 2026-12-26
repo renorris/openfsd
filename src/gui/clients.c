@@ -11,8 +11,10 @@
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "gui/fetch.h"
+#include "gui/lang.h"
 #include "gui/platform.h"
 #include "gui/updater.h"
+#include "text/gui.h"
 #include "voice/conf.h" /* its file's name */
 
 #define LOOK_EVERY_S 10.0
@@ -169,27 +171,26 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
     one *k = &c->cl[i];
     gadc_view v;
     gcs_file was;
-    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], voice[GFT_PATH], cid[16], pw[130], reason[160], network[65];
-    const char *argv[32];
+    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], voice[GFT_PATH], cid[16], pw[130], network[65];
+    const char *argv[32], *language;
     size_t m = 0, len;
+    int chosen;
     plat_proc *p;
     if (gset_network_of(n->link, network) != 0 || n->cid == 0) {
-        snprintf(why, cap, "Sign in to a network first.");
+        text_snprintf(why, cap, "%s", T(gui_clients_sign_in_first));
         return -1;
     }
-    if (gadc_program(c->ch, i, prog, sizeof prog, reason, sizeof reason) != 0) {
-        snprintf(why, cap, "Cannot start %s: %s.", a->name, reason);
+    if (gadc_program(c->ch, i, prog, sizeof prog, why, cap) != 0)
         return -1;
-    }
     read_status(c, i, &was);
     if (gcs_live(&was, k->proc != NULL) ||
         (k->proc != NULL && !k->seen && now - k->started < GCS_START_S)) { /* a second --launch, say */
-        snprintf(why, cap, "%s is open already.", a->name);
+        text_snprintf(why, cap, T(gui_clients_is_open), a->name);
         return -1;
     }
     if (state_path(c, i, "", state, sizeof state) != 0 || state_path(c, i, "status.json", status, sizeof status) != 0 ||
         strlen(password) + 2u > sizeof pw) {
-        snprintf(why, cap, "Cannot start %s: a path or the password is too long.", a->name);
+        text_snprintf(why, cap, T(gui_clients_too_long), a->name);
         return -1;
     }
     (void)plat_mkdir(state);
@@ -203,6 +204,10 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
     if (!gcs_same_release(gadc_version(c->ch), v.installed) ||
         gft_join(voice, sizeof voice, c->dir, PLAT_SEP VOICE_CONF_FILE, "") != 0)
         voice[0] = '\0';
+    /* only the user's choice: the adapter finds the account's and the computer's itself */
+    language = glang_tag(&chosen);
+    if (!chosen || !gcs_same_release(gadc_version(c->ch), v.installed))
+        language = "";
     if (gadc_runner() != NULL)
         argv[m++] = gadc_runner();
     argv[m++] = prog;
@@ -210,14 +215,14 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
                   /* adapters released with a client, before the list, have a version
                      with a v and do not know these */
                   v.installed[0] != 'v' ? name : "",
-                  v.installed[0] != 'v' && k->found.found ? k->found.dir : "", voice);
+                  v.installed[0] != 'v' && k->found.found ? k->found.dir : "", voice, language);
     len = strlen(password);
     memcpy(pw, password, len);
     pw[len] = '\n';
     p = plat_spawn_input(argv, pw, len + 1u);
     crypto_wipe_mem(pw, sizeof pw);
     if (p == NULL) {
-        snprintf(why, cap, "Cannot start the %s adapter.", a->name);
+        text_snprintf(why, cap, T(gui_clients_cannot_start), a->name);
         return -1;
     }
     if (k->proc != NULL)
@@ -236,7 +241,7 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
     k->cid = n->cid;
     (void)gft_join(k->title, sizeof k->title, name, "", "");
     memcpy(k->tried, v.installed, sizeof k->tried);
-    log_msg(LOG_INFO, "client: started %s on %s as CID %s (adapter %s)", a->name, k->title, cid, v.installed);
+    log_msg(LOG_INFO, TE(gui_log_started), a->name, k->title, cid, v.installed);
     return 0;
 }
 
@@ -316,7 +321,7 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
         in.supports = v.supports;
         in.working = v.state == GADC_WORKING;
         in.percent = v.percent;
-        in.why = v.state == GADC_FAILED ? v.why : "";
+        in.why = v.state == GADC_FAILED ? text_get(text_lang_now, v.why) : "";
         read_status(c, i, &in.file);
         in.alive = k->proc != NULL;
         in.exit_code = k->exit_code;
@@ -337,8 +342,8 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
             if (raise)
                 plat_raise(k->family);
             if (found > 0)
-                log_msg(LOG_INFO, "client: %s has a window after %d ms%s", in.a->name, (int)((now - k->started) * 1000.0),
-                        raise ? ": brought to the front" : "");
+                log_msg(LOG_INFO, raise ? TE(gui_log_window_after_raised) : TE(gui_log_window_after), in.a->name,
+                        (int)((now - k->started) * 1000.0));
         }
         in.no_window = !k->window.there;
         in.seen = k->seen;

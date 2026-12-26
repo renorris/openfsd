@@ -12,6 +12,10 @@
  * program of the client's own, its first set-up say, is open and has to end
  * before the client starts; and voice with voice_error. The texts are for the
  * user, and untrusted.
+ * updates_told, optional: whether error, about a client that is not
+ * supported, ends with how support for it comes, so that the row does not say
+ * it a second time. Without it that goes by the client (adapters.h,
+ * tells_updates), as the adapters did when there was no such field.
  */
 #ifndef OPENFSD_GUI_CLISTAT_H
 #define OPENFSD_GUI_CLISTAT_H
@@ -48,6 +52,7 @@ typedef struct {
     int have;   /* there is one, and it parses */
     double age; /* seconds since it was written */
     int client_connected, online, reconnecting, stopped, preparing;
+    int updates_told; /* 1, 0, or -1: it does not say */
     char callsign[16];
     char error[GCS_SAY_MAX], message[GCS_SAY_MAX]; /* one line of plain text */
     int voice;  /* GCS_VOICE_* */
@@ -55,12 +60,12 @@ typedef struct {
 } gcs_file;
 
 /* An adapter's arguments after its program (docs/adapters.md "The launch
- * contract"), NULL at the end. network, client_dir and voice (the settings
- * for voice, a file): "" to leave them out. Their number, or 0 if argv has not
- * room for GCS_ARGS_MAX. */
-#define GCS_ARGS_MAX 22u
+ * contract"), NULL at the end. network, client_dir, voice (the settings
+ * for voice, a file) and language (that the user chose): "" to leave them out.
+ * Their number, or 0 if argv has not room for GCS_ARGS_MAX. */
+#define GCS_ARGS_MAX 24u
 size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *cid, const char *state,
-                const char *network, const char *client_dir, const char *voice);
+                const char *network, const char *client_dir, const char *voice, const char *language);
 /* An adapter ("2.1.0") is of the same release as this client ("v2.1.0"), so it
  * knows every option there is. Older ones refuse what they do not know. */
 int gcs_same_release(const char *client, const char *adapter);
@@ -108,9 +113,9 @@ typedef struct {
 
 typedef struct {
     int state;       /* GCS_* */
-    char text[GCS_SAY_MAX + 300u]; /* the line under the name */
+    char text[GCS_SAY_MAX + 700u]; /* the line under the name */
     int warn;        /* online, but something is wrong with voice */
-    char button[48]; /* "Fly with vPilot" */
+    char button[96]; /* "Fly with vPilot" */
     int enabled;
 } gcs_out;
 
@@ -125,7 +130,8 @@ typedef struct {
  * the user is in the app. 1: bring the window to the front now. */
 int gcs_window_step(gcs_window *w, int found, int in_front);
 
-void gcs_versions(gm_str *s, const char *list); /* "a b c" as "a, b and c" */
+#define GCS_VERSIONS_MAX 300u
+void gcs_versions(const char *list, char out[GCS_VERSIONS_MAX]); /* "a b c" as "a, b and c" */
 void gcs_decide(const gcs_in *in, gcs_out *out);
 
 #endif

@@ -27,6 +27,7 @@ nav:
   - 'sweatbox-files.md'
   - 'sweatbox-editors.md'
   - 'client.md'
+  - 'languages.md'
   - 'p2p.md'
   - 'adapters.md'
   - 'clustering.md'

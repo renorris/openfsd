@@ -13,14 +13,16 @@
 #include "app/settings.h"
 #include "core/json.h"
 #include "core/log.h"
+#include "core/textbuf.h"
 #include "core/thread.h"
 #include "crypto/crypto.h"
 #include "store/store.h"
 #include "db/legacy.h"
+#include "text/server.h"
 
 #define LINE_MAX_BYTES (1u << 20) /* one export line; a welcome message is the largest field */
 #define LINE_TOKENS 128
-#define DETAIL_MAX 100 /* per-account notes listed before "... and N more" */
+#define DETAIL_MAX 100 /* per-account notes listed before the number of the others */
 #define LOCK_WAIT_MS 60000 /* for another process that writes the same database */
 
 typedef struct {
@@ -45,7 +47,9 @@ typedef struct {
     const migrate_opts *o;
     const char *out; /* where the target is written: a SQLite file moves to its name once complete */
     buf *rep; /* notes, in source order; the report is assembled at the end */
-    char kind[128];
+    /* what the accounts came from: a release, or an export (from release_named, "" if it does not say) */
+    text_ref release;
+    char release_named[64];
     user_rec *users;
     size_t n_users, cap_users;
     char *config[N_KNOWN]; /* malloc'd values, NULL = absent */
@@ -57,11 +61,19 @@ typedef struct {
 
 /* ---- report ---- */
 
-static void note_begin(mig *m, long long cid)
+/* One more line of notes: two spaces and a text. */
+#define NOTEF(m, key, ...) (buf_puts((m)->rep, "  "), buf_textf((m)->rep, TL((m)->o->lang, key), __VA_ARGS__), \
+                            buf_putc((m)->rep, '\n'))
+
+/* What the accounts came from, for a person who reads `lang`. */
+static void put_source(const mig *m, text_lang lang, buf *b)
 {
-    buf_puts(m->rep, "  CID ");
-    buf_put_i64(m->rep, cid);
-    buf_puts(m->rep, ": ");
+    if (m->release)
+        buf_puts(b, text_get(lang, m->release));
+    else if (m->release_named[0])
+        buf_textf(b, TL(lang, server_migrate_export_from), m->release_named);
+    else
+        buf_puts(b, TL(lang, server_migrate_export_from_unknown));
 }
 
 /* Per-account detail lines, capped so a bad source can't flood the report. */
@@ -149,19 +161,6 @@ static int clean_text(const char *in, char *out, size_t cap, int allow_newline)
     return changed;
 }
 
-/* out = a + b, cut to fit. */
-static void join(char *out, size_t cap, const char *a, const char *b)
-{
-    size_t na = strlen(a), nb = strlen(b);
-    if (na >= cap)
-        na = cap - 1;
-    if (nb >= cap - na)
-        nb = cap - na - 1;
-    memcpy(out, a, na);
-    memcpy(out + na, b, nb);
-    out[na + nb] = '\0';
-}
-
 static void trim_right(char *s)
 {
     size_t n = strlen(s);
@@ -182,10 +181,8 @@ static int add_user(void *ctx, const legacy_user *lu)
     int cost, changed;
     if (lu->cid < 1 || lu->cid > INT_MAX) {
         m->skipped++;
-        if (detail(m)) {
-            note_begin(m, lu->cid);
-            buf_puts(m->rep, "CID out of range; skipped\n");
-        }
+        if (detail(m))
+            NOTEF(m, server_migrate_cid_out_of_range, lu->cid);
         return 0;
     }
     if (m->n_users == m->cap_users) {
@@ -220,18 +217,12 @@ static int add_user(void *ctx, const legacy_user *lu)
     cost = bcrypt_cost(slice_cstr(hash));
     if (cost < 0 || strlen(hash) >= sizeof u->password_hash) {
         m->no_password++;
-        if (detail(m)) {
-            note_begin(m, lu->cid);
-            buf_puts(m->rep, "password is not a bcrypt hash; imported without one (set a new one under Users)\n");
-        }
+        if (detail(m))
+            NOTEF(m, server_migrate_password_no_hash, lu->cid);
     } else {
         memcpy(u->password_hash, hash, strlen(hash) + 1);
-        if (cost > BCRYPT_MAX_VERIFY_COST && detail(m)) {
-            note_begin(m, lu->cid);
-            buf_puts(m->rep, "bcrypt cost ");
-            buf_put_i64(m->rep, cost);
-            buf_puts(m->rep, " is above what logins accept; set a new password under Users\n");
-        }
+        if (cost > BCRYPT_MAX_VERIFY_COST && detail(m))
+            NOTEF(m, server_migrate_password_cost, lu->cid, cost);
     }
 
     changed = clean_text(lu->first_name, u->first_name, sizeof u->first_name, 0);
@@ -239,22 +230,16 @@ static int add_user(void *ctx, const legacy_user *lu)
     changed |= clean_text(lu->email, u->email, sizeof u->email, 0);
     if (changed || lu->cut) {
         m->cut_text++;
-        if (detail(m)) {
-            note_begin(m, lu->cid);
-            buf_puts(m->rep, "name or email shortened or cleaned to fit\n");
-        }
+        if (detail(m))
+            NOTEF(m, server_migrate_name_changed, lu->cid);
     }
 
     u->network_rating = (int)lu->network_rating;
     if (lu->network_rating < -1 || lu->network_rating > 12) {
         m->bad_rating++;
         u->network_rating = 1;
-        if (detail(m)) {
-            note_begin(m, lu->cid);
-            buf_puts(m->rep, "network rating ");
-            buf_put_i64(m->rep, lu->network_rating);
-            buf_puts(m->rep, " is out of range; imported as OBS\n");
-        }
+        if (detail(m))
+            NOTEF(m, server_migrate_rating_out_of_range, lu->cid, lu->network_rating);
     }
     u->pilot_rating = lu->pilot_rating >= 0 && lu->pilot_rating <= 255 ? (int)lu->pilot_rating : 0;
 
@@ -274,17 +259,14 @@ static int add_config(void *ctx, const char *key, const char *value)
         if (strcmp(key, known_keys[i].key) == 0)
             break;
     if (i == N_KNOWN) {
-        buf_puts(m->rep, "  setting ");
-        buf_puts(m->rep, key);
-        buf_puts(m->rep, ": no equivalent in this release; dropped\n");
+        NOTEF(m, server_migrate_setting_dropped, key);
         return 0;
     }
     if (m->config[i] != NULL)
         return 0; /* first one wins */
     n = strlen(value);
     if (i == 0 && (n < SETTINGS_JWT_SECRET_MIN || n >= known_keys[i].cap)) {
-        buf_puts(m->rep, "  setting " SETTINGS_KEY_JWT_SECRET ": unusable length; a new secret will be generated, "
-                         "so sessions from the old server end\n");
+        NOTEF(m, server_migrate_setting_secret, SETTINGS_KEY_JWT_SECRET);
         return 0;
     }
     m->config[i] = malloc(known_keys[i].cap);
@@ -292,11 +274,8 @@ static int add_config(void *ctx, const char *key, const char *value)
         m->oom = 1;
         return -1;
     }
-    if (clean_text(value, m->config[i], known_keys[i].cap, i == 1) && i != 0) {
-        buf_puts(m->rep, "  setting ");
-        buf_puts(m->rep, key);
-        buf_puts(m->rep, ": shortened or cleaned to fit\n");
-    }
+    if (clean_text(value, m->config[i], known_keys[i].cap, i == 1) && i != 0)
+        NOTEF(m, server_migrate_setting_changed, key);
     return 0;
 }
 
@@ -313,8 +292,7 @@ static int parse_set(const char *kv, const char **value)
         if (strlen(known_keys[i].key) == n && memcmp(kv, known_keys[i].key, n) == 0)
             break;
     if (eq == NULL || i == N_KNOWN) {
-        log_error("migrate: --set %s: not a server setting (FSD_SERVER_IDENT, FSD_SERVER_HOSTNAME, "
-                  "FSD_SERVER_LOCATION, API_SERVER_BASE_URL or WELCOME_MESSAGE=VALUE)", kv);
+        log_error(TE(server_migrate_log_not_a_setting), kv);
         return -1;
     }
     *value = eq + 1;
@@ -329,7 +307,7 @@ static int parse_set(const char *kv, const char **value)
             goto bad;
     return (int)i;
 bad:
-    log_error("migrate: --set %s: not a value this setting takes", kv);
+    log_error(TE(server_migrate_log_bad_setting), kv);
     return -1;
 }
 
@@ -344,7 +322,7 @@ static int apply_sets(mig *m)
         if (m->config[i] == NULL)
             m->config[i] = malloc(known_keys[i].cap);
         if (m->config[i] == NULL) {
-            log_error("migrate: out of memory");
+            log_error(TE(server_migrate_log_out_of_memory));
             return -1;
         }
         memcpy(m->config[i], v, strlen(v) + 1u);
@@ -405,7 +383,7 @@ static int json_field_int(const json_tok *t, int obj, const char *key, long long
 
 static int export_line(mig *m, slice line, size_t lineno, json_tok *t, char *value_buf, size_t value_cap)
 {
-    char type[16], key[128], source[64];
+    char type[16], key[128];
     int typ, cut = 0;
     if (json_parse(line, t, LINE_TOKENS) < 1 || t[0].kind != JSON_OBJECT)
         goto bad;
@@ -413,9 +391,8 @@ static int export_line(mig *m, slice line, size_t lineno, json_tok *t, char *val
         long long v;
         if (json_field_int(t, 0, "openfsd_export", 0, &v) != 0 || v != 1)
             goto bad;
-        if (json_field_str(t, 0, "source", source, sizeof source, &cut) != 0)
+        if (json_field_str(t, 0, "source", m->release_named, sizeof m->release_named, &cut) != 0)
             goto bad;
-        join(m->kind, sizeof m->kind, "export from ", source[0] ? source : "an unknown release");
         return 0;
     }
     typ = json_get(t, 0, "type");
@@ -445,7 +422,7 @@ static int export_line(mig *m, slice line, size_t lineno, json_tok *t, char *val
     }
     return 0; /* a record type from a newer exporter: not ours to interpret */
 bad:
-    log_error("migrate: export line %lu is not a valid record", (unsigned long)lineno);
+    log_error(TE(server_migrate_log_bad_line), (unsigned long)lineno);
     return -1;
 }
 
@@ -471,8 +448,7 @@ static int read_export(mig *m, FILE *f)
             buf_putc(&line, (char)c);
         eof = c == EOF;
         if (line.err) {
-            log_error("migrate: export line %lu is longer than %u bytes", (unsigned long)(lineno + 1),
-                      LINE_MAX_BYTES);
+            log_error(TE(server_migrate_log_line_too_long), (unsigned long)(lineno + 1), LINE_MAX_BYTES);
             rc = -1;
             break;
         }
@@ -484,11 +460,11 @@ static int read_export(mig *m, FILE *f)
         rc = export_line(m, buf_slice(&line), lineno, t, value, VALUE_CAP);
     }
     if (rc == 0 && ferror(f)) {
-        log_error("migrate: read error");
+        log_error(TE(server_migrate_log_read_error));
         rc = -1;
     }
     if (rc == 0 && lineno == 0) {
-        log_error("migrate: the export is empty");
+        log_error(TE(server_migrate_log_export_empty));
         rc = -1;
     }
     buf_free(&line);
@@ -559,9 +535,7 @@ static int target_empty(store *d)
         if (store_digest(d, &store_tables[i], h, &rows) != 0)
             return 0;
         if (rows) {
-            log_error("migrate: the target database already holds openfsd data (table %s); migrate into an empty "
-                      "one",
-                      store_tables[i].name);
+            log_error(TE(server_migrate_log_target_not_empty), store_tables[i].name);
             return 0;
         }
     }
@@ -602,7 +576,7 @@ static int target_begin(const migrate_opts *o, char *out, size_t cap)
     remove_db(out);
     return 0;
 too_long:
-    log_error("migrate: the target's path is too long");
+    log_error(TE(server_migrate_log_target_path_too_long));
     return -1;
 }
 
@@ -612,7 +586,7 @@ static int target_publish(const migrate_opts *o, const char *out)
         return 0;
     if (file_replace(out, o->target) == 0)
         return 0;
-    log_error("migrate: cannot rename %s to %s", out, o->target);
+    log_error(TE(server_migrate_log_cannot_rename), out, o->target);
     remove_db(out);
     return -1;
 }
@@ -621,6 +595,7 @@ static int write_target(mig *m)
 {
     store *d = open_target(m->out);
     size_t i;
+    buf from;
     if (d == NULL)
         goto fail;
     if (store_begin(d) != 0)
@@ -629,7 +604,7 @@ static int write_target(mig *m)
         if (i > 0 && m->users[i].u.cid == m->users[i - 1].u.cid)
             continue;
         if (store_user_import(d, &m->users[i].u) != 0) {
-            log_error("migrate: writing CID %d failed", m->users[i].u.cid);
+            log_error(TE(server_migrate_log_user_failed), m->users[i].u.cid);
             store_rollback(d);
             goto fail;
         }
@@ -640,10 +615,16 @@ static int write_target(mig *m)
             goto fail;
         }
     }
-    if (store_config_set(d, MIGRATE_KEY_FROM, m->kind) != 0) {
+    /* In English: whoever reads the log finds the same words in every one. */
+    buf_init(&from, 1024);
+    put_source(m, TEXT_ENGLISH, &from);
+    buf_putc(&from, '\0');
+    if (from.err || store_config_set(d, MIGRATE_KEY_FROM, from.p) != 0) {
+        buf_free(&from);
         store_rollback(d);
         goto fail;
     }
+    buf_free(&from);
     if (store_commit(d) != 0) {
         store_rollback(d);
         goto fail;
@@ -651,8 +632,10 @@ static int write_target(mig *m)
     store_close(d);
     return target_publish(m->o, m->out);
 fail:
-    log_error("migrate: cannot write the new database %s%s", store_spec_is_pg(m->out) ? "" : m->out,
-              store_spec_is_pg(m->out) ? "" : ": is the disk full, or its directory not writable?");
+    if (store_spec_is_pg(m->out)) /* a URL may hold a password */
+        log_error(TE(server_migrate_log_cannot_write_postgres));
+    else
+        log_error(TE(server_migrate_log_cannot_write), m->out);
     store_close(d);
     discard_target(m->out);
     return -1;
@@ -660,7 +643,7 @@ fail:
 
 /* ---- this release's databases, between backends ---- */
 
-int migrate_verify(store *a, store *b, buf *report)
+int migrate_verify(store *a, store *b, text_lang lang, buf *report)
 {
     size_t i;
     int same = 1;
@@ -674,50 +657,56 @@ int migrate_verify(store *a, store *b, buf *report)
             same = 0;
             if (report) {
                 buf_puts(report, "  ");
-                buf_puts(report, t->name);
-                buf_puts(report, ": differs (");
-                buf_put_i64(report, ra);
-                buf_puts(report, " rows in the source, ");
-                buf_put_i64(report, rb);
-                buf_puts(report, " in the target)\n");
+                buf_textf(report, TL(lang, server_migrate_table_differs), t->name, ra, rb);
+                buf_putc(report, '\n');
             }
         }
     }
     return same ? 0 : 1;
 }
 
-int migrate_copy(store *src, store *dst, buf *report)
+static void table_rows(buf *report, text_lang lang, const store_table *t, long long rows)
+{
+    buf_puts(report, "  ");
+    buf_textf(report, TNL(lang, server_migrate_table_rows, rows), t->name, rows);
+    buf_putc(report, '\n');
+}
+
+int migrate_copy(store *src, store *dst, text_lang lang, buf *report)
 {
     long long rows[32];
     size_t i;
     if (store_n_tables > sizeof rows / sizeof rows[0] || store_copy(src, dst, rows) != 0)
         return -1;
-    for (i = 0; report && i < store_n_tables; i++) {
-        buf_puts(report, "  ");
-        buf_puts(report, store_tables[i].name);
-        buf_puts(report, ": ");
-        buf_put_i64(report, rows[i]);
-        buf_puts(report, rows[i] == 1 ? " row\n" : " rows\n");
-    }
+    for (i = 0; report && i < store_n_tables; i++)
+        table_rows(report, lang, &store_tables[i], rows[i]);
     /* Read both sides back in full and compare every row. */
-    if (migrate_verify(src, dst, report) != 0) {
-        log_error("migrate: the copy does not match the source");
+    if (migrate_verify(src, dst, lang, report) != 0) {
+        log_error(TE(server_migrate_log_copy_differs));
         return -1;
     }
-    if (report)
-        buf_puts(report, "verified: every table matches the source row for row\n");
+    if (report) {
+        buf_puts(report, TL(lang, server_migrate_verified));
+        buf_putc(report, '\n');
+    }
     return 0;
 }
 
-static void put_target_name(buf *r, const char *target)
+/* The last line. */
+static void put_target(const migrate_opts *o, buf *r)
 {
-    if (store_spec_is_pg(target))
-        buf_puts(r, "the PostgreSQL database"); /* a URL may hold a password */
+    if (o->dry_run)
+        buf_puts(r, TL(o->lang, server_migrate_dry_run));
+    else if (o->target_unnamed)
+        return;
+    else if (store_spec_is_pg(o->target))
+        buf_puts(r, TL(o->lang, server_migrate_wrote_postgres)); /* a URL may hold a password */
     else
-        buf_puts(r, target);
+        buf_textf(r, TL(o->lang, server_migrate_wrote), o->target);
+    buf_putc(r, '\n');
 }
 
-static int copy_json(store *src, buf *report);
+static int copy_json(store *src, text_lang lang, buf *report);
 
 static int copy_run(const migrate_opts *o, const char *out_path, buf *report)
 {
@@ -737,7 +726,7 @@ static int copy_run(const migrate_opts *o, const char *out_path, buf *report)
     so.pool = 2;
     src = store_open_ex(&so);
     if (src == NULL) {
-        log_error("migrate: cannot read the source as an openfsd database");
+        log_error(TE(server_migrate_log_bad_source));
         return -1;
     }
     buf_init(&notes, 1u << 20);
@@ -747,18 +736,14 @@ static int copy_run(const migrate_opts *o, const char *out_path, buf *report)
             long long rows;
             if (store_digest(src, &store_tables[i], h, &rows) != 0)
                 goto out;
-            buf_puts(&notes, "  ");
-            buf_puts(&notes, store_tables[i].name);
-            buf_puts(&notes, ": ");
-            buf_put_i64(&notes, rows);
-            buf_puts(&notes, rows == 1 ? " row\n" : " rows\n");
+            table_rows(&notes, o->lang, &store_tables[i], rows);
         }
     } else {
         int bad;
         dst = open_target(out_path);
         if (dst == NULL)
             goto out;
-        bad = migrate_copy(src, dst, &notes) != 0;
+        bad = migrate_copy(src, dst, o->lang, &notes) != 0;
         for (i = 0; !bad && i < o->n_set; i++) {
             const char *v;
             int k = parse_set(o->set[i], &v);
@@ -774,20 +759,13 @@ static int copy_run(const migrate_opts *o, const char *out_path, buf *report)
             goto out;
     }
     if (o->json) {
-        rc = copy_json(src, report);
+        rc = copy_json(src, o->lang, report);
         goto out;
     }
-    buf_puts(report, "source: this release's database (");
-    buf_puts(report, store_backend(src));
-    buf_puts(report, ")\n");
+    buf_textf(report, TL(o->lang, server_migrate_source_this_release), store_backend(src));
+    buf_putc(report, '\n');
     buf_put_slice(report, buf_slice(&notes));
-    if (o->dry_run) {
-        buf_puts(report, "dry run: nothing written\n");
-    } else {
-        buf_puts(report, "wrote ");
-        put_target_name(report, o->target);
-        buf_putc(report, '\n');
-    }
+    put_target(o, report);
     rc = 0;
 out:
     buf_free(&notes);
@@ -800,44 +778,51 @@ out:
 
 static void summary(mig *m, buf *r, size_t imported)
 {
-    size_t i, n_cfg = 0;
-    buf_puts(r, "accounts: ");
-    buf_put_u64(r, imported);
-    buf_puts(r, m->o->dry_run ? " to import" : " imported");
-    if (m->skipped) {
-        buf_puts(r, ", ");
-        buf_put_u64(r, m->skipped);
-        buf_puts(r, " skipped");
-    }
+    text_lang lang = m->o->lang;
+    size_t i;
+    buf names;
+    if (m->skipped)
+        buf_textf(r, m->o->dry_run ? TL(lang, server_migrate_accounts_dry_skipped)
+                                   : TL(lang, server_migrate_accounts_skipped),
+                  (unsigned long)imported, (unsigned long)m->skipped);
+    else
+        buf_textf(r, m->o->dry_run ? TL(lang, server_migrate_accounts_dry) : TL(lang, server_migrate_accounts),
+                  (unsigned long)imported);
     buf_putc(r, '\n');
     for (i = 0; i < m->n_users; i++) {
         const store_user *u = &m->users[i].u;
         if (u->network_rating >= 12 && (i == 0 || u->cid != m->users[i - 1].u.cid)) {
-            buf_puts(r, "  administrator: CID ");
-            buf_put_i64(r, u->cid);
+            buf_puts(r, "  ");
+            buf_textf(r, TL(lang, server_migrate_administrator), u->cid);
             buf_putc(r, '\n');
         }
     }
     if (m->no_password) {
         buf_puts(r, "  ");
-        buf_put_u64(r, m->no_password);
-        buf_puts(r, " without a usable password\n");
+        buf_textf(r, TL(lang, server_migrate_no_password), (unsigned long)m->no_password);
+        buf_putc(r, '\n');
     }
     if (m->dual_hash) {
-        buf_puts(r, "  v0.1 accounts keep their ");
-        buf_puts(r, m->o->password == MIGRATE_PW_FSD ? "FSD" : "web");
-        buf_puts(r, " password for both FSD and the web (--password ");
-        buf_puts(r, m->o->password == MIGRATE_PW_FSD ? "web" : "fsd");
-        buf_puts(r, " picks the other)\n");
+        buf_puts(r, "  ");
+        buf_puts(r, m->o->password == MIGRATE_PW_FSD ? TL(lang, server_migrate_kept_fsd_password)
+                                                     : TL(lang, server_migrate_kept_web_password));
+        buf_putc(r, '\n');
     }
-    buf_puts(r, "settings:");
+    buf_init(&names, 1024);
     for (i = 0; i < N_KNOWN; i++) {
         if (m->config[i] != NULL) {
-            buf_puts(r, n_cfg++ ? ", " : " ");
-            buf_puts(r, known_keys[i].key);
+            buf_puts(&names, names.len ? ", " : "");
+            buf_puts(&names, known_keys[i].key);
         }
     }
-    buf_puts(r, n_cfg ? "\n" : " none\n");
+    if (names.len) {
+        buf_putc(&names, '\0');
+        buf_textf(r, TL(lang, server_migrate_settings), names.err ? "" : names.p);
+    } else {
+        buf_puts(r, TL(lang, server_migrate_no_settings));
+    }
+    buf_putc(r, '\n');
+    buf_free(&names);
 }
 
 /* The report as one JSON object (migrate.h). */
@@ -863,7 +848,12 @@ static void json_setting(buf *r, size_t *n, size_t key, const char *value)
 static void summary_json(mig *m, buf *r, size_t imported)
 {
     size_t i, n = 0;
-    json_open(r, m->kind, 1, imported, m->skipped);
+    buf from;
+    buf_init(&from, 1024);
+    put_source(m, m->o->lang, &from);
+    buf_putc(&from, '\0');
+    json_open(r, from.err ? "" : from.p, 1, imported, m->skipped);
+    buf_free(&from);
     for (i = 0; i < m->n_users; i++) {
         const store_user *u = &m->users[i].u;
         if (u->network_rating >= 12 && (i == 0 || u->cid != m->users[i - 1].u.cid)) {
@@ -878,7 +868,7 @@ static void summary_json(mig *m, buf *r, size_t imported)
     buf_puts(r, "}}\n");
 }
 
-static int copy_json(store *src, buf *r)
+static int copy_json(store *src, text_lang lang, buf *r)
 {
     store_user page[64];
     char value[2048];
@@ -886,7 +876,7 @@ static int copy_json(store *src, buf *r)
     int got = 0, total = 0, at, k;
     if (store_user_list(src, "", 0, page, 1, &got, &total) != 0)
         return -1;
-    json_open(r, "this release's database", 0, (size_t)total, 0);
+    json_open(r, TL(lang, server_migrate_this_release), 0, (size_t)total, 0);
     for (at = 0; at < total; at += got) {
         if (store_user_list(src, "", at, page, 64, &got, &total) != 0 || got <= 0)
             break;
@@ -911,7 +901,7 @@ static int read_source(mig *m)
     int is_sqlite = 0, rc;
     FILE *f = strcmp(m->o->source, "-") == 0 ? stdin : fopen(m->o->source, "rb");
     if (f == NULL) {
-        log_error("migrate: cannot open %s", m->o->source);
+        log_error(TE(server_migrate_log_cannot_open), m->o->source);
         return -1;
     }
     if (f != stdin) {
@@ -927,7 +917,7 @@ static int read_source(mig *m)
         sink.ctx = m;
         sink.user = add_user;
         sink.config = add_config;
-        rc = legacy_read_sqlite(m->o->source, have_scratch ? scratch : NULL, &sink, m->kind, sizeof m->kind);
+        rc = legacy_read_sqlite(m->o->source, have_scratch ? scratch : NULL, &sink, &m->release);
         if (rc == LEGACY_NOT_LEGACY) {
             m->copy = 1; /* this release's, or not openfsd's at all: copy_run tells */
             rc = 0;
@@ -938,7 +928,7 @@ static int read_source(mig *m)
             fclose(f);
     }
     if (rc == 0 && m->oom) {
-        log_error("migrate: out of memory");
+        log_error(TE(server_migrate_log_out_of_memory));
         rc = -1;
     }
     return rc == 0 ? 0 : -1;
@@ -967,15 +957,14 @@ int migrate_run(const migrate_opts *o, buf *report)
             lock = legacy_lock_take(lock_path, LOCK_WAIT_MS, &busy);
         if (lock == NULL) {
             if (busy)
-                log_error("migrate: another openfsd is writing %s right now", o->target);
+                log_error(TE(server_migrate_log_other_process), o->target);
             else
-                log_error("migrate: cannot write beside %s (is its directory there, writable, and the disk not full?)",
-                          o->target);
+                log_error(TE(server_migrate_log_cannot_write_beside), o->target);
             goto out;
         }
     }
     if (!o->dry_run && !target_free(o->target)) {
-        log_error("migrate: %s already exists; migrate into a new file", o->target);
+        log_error(TE(server_migrate_log_target_exists), o->target);
         goto out;
     }
     if (!o->dry_run && target_begin(o, out_path, sizeof out_path) != 0)
@@ -996,19 +985,14 @@ int migrate_run(const migrate_opts *o, buf *report)
     for (i = 0; i < m.n_users; i++) {
         if (i > 0 && m.users[i].u.cid == m.users[i - 1].u.cid) {
             m.skipped++;
-            if (detail(&m)) {
-                note_begin(&m, m.users[i].u.cid);
-                buf_puts(&notes, "duplicate CID; kept the first\n");
-            }
+            if (detail(&m))
+                NOTEF(&m, server_migrate_cid_twice, (long long)m.users[i].u.cid);
             continue;
         }
         imported++;
     }
-    if (m.details_dropped) {
-        buf_puts(&notes, "  ... and ");
-        buf_put_u64(&notes, m.details_dropped);
-        buf_puts(&notes, " more\n");
-    }
+    if (m.details_dropped)
+        NOTEF(&m, server_migrate_more_notes, (unsigned long)m.details_dropped);
     if (apply_sets(&m) != 0)
         goto out;
     if (!o->dry_run && write_target(&m) != 0)
@@ -1019,18 +1003,18 @@ int migrate_run(const migrate_opts *o, buf *report)
         goto out;
     }
 
-    buf_puts(report, "source: ");
-    buf_puts(report, m.kind);
-    buf_putc(report, '\n');
+    {
+        buf from;
+        buf_init(&from, 1024);
+        put_source(&m, o->lang, &from);
+        buf_putc(&from, '\0');
+        buf_textf(report, TL(o->lang, server_migrate_source), from.err ? "" : from.p);
+        buf_putc(report, '\n');
+        buf_free(&from);
+    }
     buf_put_slice(report, buf_slice(&notes));
     summary(&m, report, imported);
-    if (o->dry_run) {
-        buf_puts(report, "dry run: nothing written\n");
-    } else {
-        buf_puts(report, "wrote ");
-        put_target_name(report, o->target);
-        buf_putc(report, '\n');
-    }
+    put_target(o, report);
     rc = 0;
 out:
     legacy_lock_drop(lock);
@@ -1124,8 +1108,7 @@ static int convert_files(const char *path, const char *conv, const char *kept, b
     migrate_opts o;
     if (file_exists(path)) {
         if (legacy_in_use(path)) {
-            log_error("db: %s was written by an older openfsd, and that server still has it open. Stop the old server "
-                      "(close its window), then start this one again; nothing was changed", path);
+            log_error(TE(server_migrate_log_old_server_has_it), path);
             return -1;
         }
         remove_db(conv);
@@ -1133,25 +1116,25 @@ static int convert_files(const char *path, const char *conv, const char *kept, b
         o.source = path;
         o.target = conv;
         o.password = MIGRATE_PW_FSD;
+        o.target_unnamed = 1; /* it is renamed right after */
         if (migrate_run(&o, report) != 0) {
-            log_error("db: %s was written by an older openfsd and could not be converted; the reason is above. The "
-                      "file is unchanged and the old server still runs with it. Start this one again when the cause "
-                      "is gone", path);
+            log_error(TE(server_migrate_log_not_converted), path);
             return -1;
         }
         if (rename(path, kept) != 0) {
             remove_db(conv);
-            log_error("db: cannot rename %s to %s (is the old server still running?); nothing was changed", path, kept);
+            log_error(TE(server_migrate_log_old_not_renamed), path, kept);
             return -1;
         }
     } else {
-        buf_puts(report, "finished the conversion an earlier start began\n");
+        buf_puts(report, TL(TEXT_ENGLISH, server_migrate_finished_earlier));
+        buf_putc(report, '\n');
     }
     /* The -shm is only an index SQLite rebuilds, but it must not stay beside
      * the new database, and the -wal must not get lost. */
     if (move_sidecar(path, kept, "-wal") != 0 || move_sidecar(path, kept, "-shm") != 0 ||
         file_replace(conv, path) != 0) {
-        log_error("db: cannot rename the files beside %s; start openfsd again to finish the conversion", path);
+        log_error(TE(server_migrate_log_new_not_renamed), path);
         return -1;
     }
     return 1;
@@ -1166,7 +1149,7 @@ int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report)
         return 0;
     if (sidecar(path, ".converted", conv, sizeof conv) != 0 ||
         sidecar(path, ".converting", lock_path, sizeof lock_path) != 0) {
-        log_error("db: the path %s is too long", path);
+        log_error(TE(server_migrate_log_path_too_long), path);
         return -1;
     }
     /* Two servers started together: one converts, the other waits and then
@@ -1174,17 +1157,15 @@ int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report)
     lock = legacy_lock_take(lock_path, LOCK_WAIT_MS, &busy);
     if (lock == NULL) {
         if (busy)
-            log_error("db: another openfsd is converting %s; start this one again when that one runs", path);
+            log_error(TE(server_migrate_log_other_converts), path);
         else
-            log_error("db: %s was written by an older openfsd and is converted where it is, but its directory cannot "
-                      "be written (or the disk is full). Give the user openfsd runs as write access there, or convert "
-                      "it into a new file with: openfsd migrate --db NEW.db %s; nothing was changed", path, path);
+            log_error(TE(server_migrate_log_cannot_convert_here), path, path);
         return -1;
     }
     if (!migrate_in_place_needed(path))
         rc = 0;
     else if (pick_old_name(path, !file_exists(path), kept, kept_cap) != 0)
-        log_error("db: the path %s is too long", path);
+        log_error(TE(server_migrate_log_path_too_long), path);
     else
         rc = convert_files(path, conv, kept, report);
     legacy_lock_drop(lock);

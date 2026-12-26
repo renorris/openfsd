@@ -31,6 +31,7 @@
 #include "sweatbox/native.h"
 #include "sweatbox/nformat.h"
 #include "sweatbox/text.h"
+#include "text/sweatbox.h"
 
 #define MAX_RUNWAYS 64u          /* one bit each */
 #define FT_PER_M 3.280839895
@@ -91,6 +92,7 @@ typedef struct {
     const aptdat_options *o;
     sbx_apt *out;
     sbx_issues *notes;
+    text_lang lang;
     sbx_plane pl;
     way *rw;
     size_t nrw;
@@ -190,7 +192,7 @@ static void name_runway(conv *c, way *w)
             put_runway_name(w->name[0], n[0], sides[k]);
             put_runway_name(w->name[1], other_end(n[0]), other_side(sides[k]));
             if (!runway_taken(c, w->name[0]) && !runway_taken(c, w->name[1])) {
-                sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "The runway %s/%s of the data is called %s/%s.", q->name[0], q->name[1],
+                sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TL(c->lang, sweatbox_apt_import_runway_renamed), q->name[0], q->name[1],
                               w->name[0], w->name[1]);
                 return;
             }
@@ -236,16 +238,16 @@ static int make_runways(conv *c)
         }
         if (w.displaced[0] + w.displaced[1] > 0.8 * w.len) {
             w.displaced[0] = w.displaced[1] = 0;
-            sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "Runway %s/%s: thresholds displaced by most of its length were taken as not displaced.",
+            sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TL(c->lang, sweatbox_apt_import_displaced),
                           q->name[0], q->name[1]);
         }
         name_runway(c, &w);
         c->rw[c->nrw++] = w;
     }
     if (bad > 0)
-        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "%d runways that cannot be right were left out.", bad);
+        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TNL(c->lang, sweatbox_apt_import_runways_left_out, bad), bad);
     if (land == 0 && c->nrw > 0)
-        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "It has runways on water only.");
+        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, TL(c->lang, sweatbox_apt_import_water_only));
     if (c->nrw > 0)
         qsort(c->rw, c->nrw, sizeof *c->rw, by_runway);
     return 0;
@@ -357,9 +359,9 @@ static int name_edges(conv *c)
                 if (aptname_new(&c->used, name, 0, name) != 0)
                     goto done;
                 if (renamed++ < 20)
-                    sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "Taxiway %s is called %s: its own name is a runway's.", was, name);
+                    sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TL(c->lang, sweatbox_apt_import_taxiway_like_runway), was, name);
             } else if (sbxt_icmp(name, v[i].raw) != 0 && renamed++ < 20) {
-                sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "The taxi route \"%s\" is called %s.", v[i].raw, name);
+                sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, TL(c->lang, sweatbox_apt_import_taxiway_renamed), v[i].raw, name);
             }
             at = aptname_id(&c->used, name);
             id = at != NULL ? *at : -1;
@@ -528,7 +530,7 @@ static int read_network(conv *c)
             e->dead = 1;
     }
     if (far > 0)
-        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "%u taxi routes more than %.0f miles away were left out.", (unsigned)far,
+        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TNL(c->lang, sweatbox_apt_import_far_away, far), (unsigned)far,
                       FAR_FT / 6076.1);
     if (name_edges(c) != 0 || drop_doubles(c) != 0 || make_adj(c) != 0)
         return -1;
@@ -715,13 +717,13 @@ static int name_the_rest(conv *c)
         }
     }
     if (made > 0 && alone)
-        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "The taxiways have no names in the data: %u were made up.", (unsigned)made);
+        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, TNL(c->lang, sweatbox_apt_import_names_made_up, made), (unsigned)made);
     else if (made > 0)
-        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "%u taxi routes without a name are called LINK or EXIT and a number.",
+        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, TNL(c->lang, sweatbox_apt_import_names_numbered, made),
                       (unsigned)made);
     if (left > 0)
-        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "%u pieces of taxi routes without a name were left out%s", (unsigned)left,
-                      c->o->name_unnamed ? ": short ways into a stand, or to nowhere." : ".");
+        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, c->o->name_unnamed ? TNL(c->lang, sweatbox_apt_import_short_left_out, left) :
+                                           TNL(c->lang, sweatbox_apt_import_unnamed_left_out, left), (unsigned)left);
     make_adj(c);
     rc = 0;
 done:
@@ -1274,7 +1276,7 @@ static int put_lines(conv *c)
     }
     if (n > MAX_LINES) {
         qsort(v, n, sizeof *v, by_ft);
-        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "There are %u pieces of taxiways: the %u shortest were left out.", (unsigned)n,
+        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TNL(c->lang, sweatbox_apt_import_too_many_pieces, n), (unsigned)n,
                       (unsigned)(n - MAX_LINES));
         n = MAX_LINES;
     }
@@ -1357,9 +1359,9 @@ static int put_stands(conv *c, size_t nholds)
         n = room;
     }
     if (n + nholds > room) /* put_holds */
-        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "There is no room for %u of the holds.", (unsigned)(n + nholds - room));
+        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TNL(c->lang, sweatbox_apt_import_no_room_holds, n + nholds - room), (unsigned)(n + nholds - room));
     if (left > 0)
-        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "There is no room for %u of the stands.", (unsigned)left);
+        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TNL(c->lang, sweatbox_apt_import_no_room_stands, left), (unsigned)left);
     qsort(v, n, sizeof *v, by_base);
     /* names that are there once are theirs; then the others get what is left */
     for (i = 0; i < n; i = k) {
@@ -1512,7 +1514,7 @@ static int put_pavement(conv *c, size_t max_points)
             break;
     }
     if (points > max_points || rings > SBX_APT_MAX_RINGS) {
-        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "There is no room for the outlines of the pavement.");
+        sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, TL(c->lang, sweatbox_apt_import_no_room_pavement));
         rc = 0;
         goto done;
     }
@@ -1523,7 +1525,7 @@ static int put_pavement(conv *c, size_t max_points)
             goto done;
     }
     if (round > 1)
-        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "The outlines of the pavement are exact to about %.0f ft, so that they fit in the file.", ft);
+        sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, TL(c->lang, sweatbox_apt_import_pavement_exact), ft);
     rc = 0;
 done:
     for (i = 0; i < in->nring; i++) {
@@ -1607,8 +1609,7 @@ static int put_airlines(conv *c, int props, char *out, size_t cap)
 static int put_header(conv *c)
 {
     /* as the packs of the Scenery Gateway, where the data comes from, say it */
-    static const char origin[] = "Made from X-Plane's airport data, which is free software under the GNU General Public License, "
-                                 "version 2 or later.";
+    const char *origin = TL(c->lang, sweatbox_apt_import_origin);
     static const char *const kinds[][2] = {{"ATIS", "ATIS"}, {"UNICOM", "Unicom"}, {"DEL", "Delivery"}, {"GND", "Ground"},
                                            {"TWR", "Tower"}, {"APP", "Approach"}, {"DEP", "Departure"}};
     const aptdat_airport *in = c->in;
@@ -1630,7 +1631,7 @@ static int put_header(conv *c)
         longest = c->rw[i].len > longest ? c->rw[i].len : longest;
     /* as such altitudes are published: in hundreds of feet */
     a->pattern_ft = floor((field + (longest >= 8000 ? 1500 : 1000)) / 100 + 0.5) * 100;
-    sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "The altitude of the traffic pattern is not in the data: %.0f ft is about %d ft above the field.",
+    sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, TL(c->lang, sweatbox_apt_import_pattern_altitude),
                   a->pattern_ft, longest >= 8000 ? 1500 : 1000);
     a->climb_props_ft = ceil((field + 2500) / 1000) * 1000;
     a->climb_jets_ft = ceil((field + 4500) / 1000) * 1000;
@@ -1654,7 +1655,7 @@ static int put_header(conv *c)
         f->khz = q->khz;
         a->nfreq++;
     }
-    a->lead = sbxt_dup(origin, sizeof origin - 1u);
+    a->lead = sbxt_dup(origin, strlen(origin));
     return a->lead != NULL ? 0 : -1;
 }
 
@@ -1728,13 +1729,14 @@ int aptdat_convert(const aptdat_airport *a, const aptdat_options *o, sbx_apt *ou
     memset(&h, 0, sizeof h);
     memset(&c, 0, sizeof c);
     if (middle(a, &mid) != 0) {
-        sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, "There is no runway and no taxiway in the data.");
+        sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, TL(sbx_issues_lang(notes), sweatbox_apt_import_nothing));
         return -1;
     }
     c.in = a;
     c.o = o;
     c.out = out;
     c.notes = notes;
+    c.lang = sbx_issues_lang(notes);
     c.magvar = sbxt_round(fabs(o->magvar_west) <= 180 ? o->magvar_west :
                           sbx_magvar_west(mid.lat, mid.lon, (double)a->info.elev_ft, NF_MODEL_YEAR), 1);
     sbx_plane_init(&c.pl, mid);
@@ -1751,12 +1753,12 @@ int aptdat_convert(const aptdat_airport *a, const aptdat_options *o, sbx_apt *ou
         goto done;
     }
     if (out->ns == 0) {
-        sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, "There is no runway and no taxiway in the data that could be used.");
+        sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, TL(c.lang, sweatbox_apt_import_nothing_usable));
         goto done;
     }
     bytes = file_bytes(out);
     if (bytes > SBX_FILE_MAX) {
-        sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, "The airport is larger than a file can be.");
+        sbx_issue_add(notes, SBX_ERROR, 0, -1, -1, TL(c.lang, sweatbox_apt_import_too_large));
         goto done;
     }
     if (o->pavement && a->nring > 0) {
@@ -1769,7 +1771,7 @@ int aptdat_convert(const aptdat_airport *a, const aptdat_options *o, sbx_apt *ou
             free(out->ring);
             out->ring = NULL;
             out->nring = 0;
-            sbx_issue_add(notes, SBX_WARN, 0, -1, -1, "There is no room for the outlines of the pavement.");
+            sbx_issue_add(notes, SBX_WARN, 0, -1, -1, TL(c.lang, sweatbox_apt_import_no_room_pavement));
         }
     }
     rc = 0;

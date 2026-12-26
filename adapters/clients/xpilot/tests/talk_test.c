@@ -5,6 +5,8 @@
  * the key, retuning, volumes, devices, a network without voice, faults, and any order of everything.
  *   talk_test */
 #include "../native/talk.h"
+#include "core/text.h"
+#include "text/xpilot.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -85,12 +87,15 @@ void oa_get_voice_status(oa *k, oa_voice_status *o)
 
 /* ---- the client --------------------------------------------------------------- */
 
-static struct { int up, ups, downs, voice, page, shows, says, errors, asks; uint32_t tx; char text[300], said[300]; } C;
+static struct { int up, ups, downs, voice, page, shows, says, errors, asks; uint32_t tx; char text[400], said[700]; } C;
 void talk_client(int up) { OK(up != C.up); C.up = up; if (up) C.ups++; else C.downs++; }
 void talk_show(int voice, uint32_t tx, int page, const char *text) { C.voice = voice; C.tx = tx; C.page = page; C.shows++; snprintf(C.text, sizeof C.text, "%s", text); }
 void talk_say(int error, const char *text) { C.says++; C.errors += error; snprintf(C.said, sizeof C.said, "%s", text); }
 void talk_log(const char *text) { (void)text; }
 void talk_ask_devices(void) { C.asks++; }
+
+static int said(const char *text) { return strcmp(C.said, text) == 0; }
+static int shows(const char *text) { return strcmp(C.text, text) == 0; }
 
 static double t;
 static void run(double s) { double end = t + s; while (t < end) { t += 0.01; talk_tick(t); } }
@@ -183,7 +188,7 @@ static void test_start(void)
     OK(!C.up); /* ours is not there yet */
     L.state = OA_VOICE_READY;
     run(0.1);
-    OK(C.up && C.ups == 1 && strcmp(C.said, "Voice is on.") == 0 && strcmp(C.text, "voice on") == 0);
+    OK(C.up && C.ups == 1 && said(T(xpilot_voice_on)) && shows(T(xpilot_voice_state_on)));
     talk_session(0, 0, t);
     OK(!L.started && L.stops == 1 && !C.up && C.downs == 1 && C.text[0] == 0);
     run(2);
@@ -204,7 +209,7 @@ static void test_none(void)
     L.offered = 0; L.state = OA_VOICE_NONE;
     talk_session(1, 1, t);
     run(1);
-    OK(L.starts == 0 && !C.up && C.voice == 0 && C.page == 0 && strcmp(C.text, "no voice on this network") == 0);
+    OK(L.starts == 0 && !C.up && C.voice == 0 && C.page == 0 && shows(T(xpilot_voice_state_none)));
     hold(1);
     OK(L.keys == 0 && C.says == 0); /* the window says it */
     talk_page(1, t); run(1);
@@ -267,7 +272,7 @@ static void test_key(void)
     talk_key(0, t);
     talk_tune(1, 0); run(0.1); C.says = 0;
     talk_key(1, t);
-    OK(C.says == 1 && strstr(C.said, "is off") != NULL);
+    OK(C.says == 1 && said(T(xpilot_voice_radio_off)));
     talk_key(0, t); talk_key(1, t);
     OK(C.says == 1);
     talk_session(0, 0, t);
@@ -325,7 +330,7 @@ static void test_outage(void)
             hold(1); OK(sends());
             away(how); OK(held_quiet(GONE[i]));
             C.errors = 0; back(how);
-            OK(held_quiet(5) && L.key == 0 && C.errors == 1 && strstr(C.said, "release the key") != NULL);
+            OK(held_quiet(5) && L.key == 0 && C.errors == 1 && said(T(xpilot_voice_press_again)));
             talk_key(0, t); run(0.1); OK(!sends());
             hold(0.1); OK(sends());
             talk_key(0, t);
@@ -378,6 +383,7 @@ static void test_radios(void)
 }
 static void test_states(void)
 {
+    char now[600];
     begin(NULL); online();
     C.says = 0;
     L.receiving = 1; strcpy(L.who[0], "EIDW_TWR"); run(0.05);
@@ -388,11 +394,12 @@ static void test_states(void)
     OK(strncmp(C.text, "COM1: ...", 9) == 0);
     L.receiving = 0;
     L.state = OA_VOICE_MUTED; L.seconds = 121; run(0.05);
-    OK(C.up && C.says == 1 && strstr(C.said, "3 more minutes") != NULL);
+    text_snprintf(now, sizeof now, TN(xpilot_voice_muted_minutes, 3), 3u);
+    OK(C.up && C.says == 1 && said(now));
     hold(1); talk_key(0, t); hold(1); talk_key(0, t);
     OK(C.says == 2 && C.tx == 0);
     L.state = OA_VOICE_READY; run(0.05);
-    OK(C.says == 3 && strcmp(C.said, "Voice works again: you can talk.") == 0);
+    OK(C.says == 3 && said(T(xpilot_voice_works_again)));
     hold(0.5); L.state = OA_VOICE_CUT; hold(0.5);
     OK(C.says == 4 && C.tx == 0 && C.up);
     talk_key(0, t); L.state = OA_VOICE_READY; run(0.1);
@@ -403,23 +410,23 @@ static void test_states(void)
     L.state = OA_VOICE_READY; L.receiving = 0; run(0.1);
     OK(C.up && C.ups == 2 && C.says == 4);
     L.state = OA_VOICE_ELSEWHERE; run(0.1);
-    OK(!C.up && C.says == 5 && strstr(C.said, "Another program") != NULL);
+    OK(!C.up && C.says == 5 && said(T(xpilot_voice_elsewhere)));
     L.state = OA_VOICE_LISTEN_ONLY; run(0.1);
     OK(C.up && C.says == 5);
     talk_key(1, t);
-    OK(C.says == 6 && strstr(C.said, "listen") != NULL);
+    OK(C.says == 6 && said(T(xpilot_voice_no_place)));
     talk_session(0, 0, t);
     /* no microphone: everything else goes on */
     begin(NULL);
     L.problems = OA_VOICE_NO_MIC;
     online();
-    OK(C.up && C.says == 1 && C.errors == 1 && strstr(C.said, "no microphone") != NULL);
+    OK(C.up && C.says == 1 && C.errors == 1 && said(T(xpilot_voice_no_microphone)));
     L.receiving = 1; run(0.05);
     OK(talk_heard(0));
     L.problems = OA_VOICE_NO_SPEAKER; run(0.05); /* nothing is on the speaker */
-    OK(C.says == 2 && strcmp(C.said, "Voice works again: you can talk.") == 0);
+    OK(C.says == 2 && said(T(xpilot_voice_works_again)));
     talk_on_headset(1, 0); strcpy(L.text, "The speaker is gone."); run(0.05);
-    OK(C.says == 3 && strcmp(C.said, "The speaker is gone.") == 0);
+    OK(C.says == 3 && said("The speaker is gone."));
     run(5);
     OK(C.says == 3);
     talk_session(0, 0, t);
@@ -427,33 +434,33 @@ static void test_states(void)
     begin(NULL);
     L.problems = OA_VOICE_NO_MIC; strcpy(L.text, "No microphone was found.");
     online();
-    OK(C.says == 1 && strstr(C.said, "no microphone") != NULL);
+    OK(C.says == 1 && said(T(xpilot_voice_no_microphone)));
     L.problems |= OA_VOICE_NO_HEADSET; run(0.05);
-    OK(C.says == 2 && C.errors == 2 && strstr(C.said, "headset is gone") != NULL);
+    OK(C.says == 2 && C.errors == 2 && said(T(xpilot_voice_headset_gone)));
     run(3); OK(C.says == 2 && C.up);
     L.problems = OA_VOICE_NO_MIC; run(0.05);
-    OK(C.says == 3 && C.errors == 2 && strcmp(C.said, "The headset works again.") == 0);
+    OK(C.says == 3 && C.errors == 2 && said(T(xpilot_voice_headset_back)));
     L.problems = 0; L.text[0] = 0; run(0.05); C.says = C.errors = 0;
     L.problems = OA_VOICE_NO_HEADSET; strcpy(L.text, "The headset was disconnected: Headset (USB)"); run(0.05);
-    OK(C.says == 1 && C.errors == 1 && strcmp(C.said, L.text) == 0);
+    OK(C.says == 1 && C.errors == 1 && said(L.text));
     talk_session(0, 0, t);
     OK(C.says == 1); /* the end of the session brings no headset back */
     /* the settings file cannot be read: said once, in words that fit here, beside anything else that is wrong */
     begin(NULL);
     L.problems = OA_VOICE_NO_SETTINGS; strcpy(L.text, "Your voice settings cannot be read: there is no push-to-talk key");
     online();
-    OK(C.up && C.says == 2 && C.errors == 1 && strstr(C.said, "settings cannot be read") != NULL && strstr(C.said, "push-to-talk") == NULL);
+    OK(C.up && C.says == 2 && C.errors == 1 && said(T(xpilot_voice_settings_unreadable)));
     run(5); OK(C.says == 2);
     L.problems |= OA_VOICE_NO_HEADSET; run(0.05);
-    OK(C.says == 3 && strstr(C.said, "headset is gone") != NULL);
+    OK(C.says == 3 && said(T(xpilot_voice_headset_gone)));
     L.problems = OA_VOICE_NO_HEADSET; L.text[0] = 0; run(0.05);
-    OK(C.says == 4 && C.errors == 2 && strcmp(C.said, "Your voice settings can be read again.") == 0);
+    OK(C.says == 4 && C.errors == 2 && said(T(xpilot_voice_settings_readable)));
     talk_session(0, 0, t);
     /* two at once: both are said; and a speaker that nobody uses any more does not "work again" */
     begin(NULL);
     online(); talk_on_headset(1, 0); run(0.05); C.says = C.errors = 0;
     L.problems = OA_VOICE_NO_SETTINGS | OA_VOICE_NO_SPEAKER; run(0.05);
-    OK(C.says == 2 && C.errors == 2 && strstr(C.said, "speaker is gone") != NULL);
+    OK(C.says == 2 && C.errors == 2 && said(T(xpilot_voice_speaker_gone)));
     talk_on_headset(1, 1); run(0.05);
     OK(C.says == 2);
     talk_session(0, 0, t);
@@ -461,7 +468,8 @@ static void test_states(void)
     begin(NULL);
     L.refuse = 1;
     online();
-    OK(!C.up && C.errors == 1 && strstr(C.said, "out of memory") != NULL);
+    text_snprintf(now, sizeof now, T(xpilot_voice_cannot_start), "out of memory");
+    OK(!C.up && C.errors == 1 && said(now));
     run(30);
     OK(C.errors == 1);
     L.refuse = 0; run(40);
@@ -505,7 +513,7 @@ static void test_page(void)
     L.offered = 1; L.state = OA_VOICE_READY; C.says = 0;
     talk_session(1, 0, t); run(0.1);
     OK(L.started && !C.up && L.r.n == 0);
-    OK(held_quiet(2) && L.key == 0 && C.says == 1 && strstr(C.said, "tower view") != NULL);
+    OK(held_quiet(2) && L.key == 0 && C.says == 1 && said(T(xpilot_voice_tower_view)));
     OK(L.r.n == 0 && L.s.listen && talk_level() >= 0.999);
     talk_tune(0, 121500000); talk_transmit(0); run(0.1); OK(L.r.n == 0);
     talk_key(0, t); talk_session(0, 0, t);
@@ -518,7 +526,7 @@ static void test_page(void)
 }
 static void test_devices(void)
 {
-    char longer[200];
+    char longer[200], now[600];
     int n;
     begin(NULL); online();
     n = L.sets;
@@ -529,12 +537,14 @@ static void test_devices(void)
     OK(strcmp(L.input, "w:cam") == 0 && L.sets == n + 2);
     C.says = 0;
     talk_devices(D, dev(0, "w:sp", "Speakers", 0, 1), t); run(0.05); /* unplugged: it is waited for */
-    OK(C.says == 2 && strcmp(L.input, "w:cam") == 0 && strcmp(L.headset, "w:hs") == 0 && strstr(C.said, "when it is back") != NULL);
+    text_snprintf(now, sizeof now, T(xpilot_voice_headset_waits), "Headset (USB)");
+    OK(C.says == 2 && strcmp(L.input, "w:cam") == 0 && strcmp(L.headset, "w:hs") == 0 && said(now));
     talk_devices(D, 1, t);
     OK(C.says == 2);
     device(TALK_INPUT, "Never there"); run(0.05);
+    text_snprintf(now, sizeof now, T(xpilot_voice_microphone_replaced), "Never there");
     talk_devices(D, all_devices(), t); run(0.05);
-    OK(L.input[0] == 0 && C.says == 3 && strstr(C.said, "Never there") != NULL);
+    OK(L.input[0] == 0 && C.says == 3 && said(now));
     memset(longer, 'x', sizeof longer); longer[150] = 0; /* longer than the library's field; an output of the same name */
     dev(0, "w:out", longer, 0, 0); dev(1, "w:long", longer, 1, 0);
     device(TALK_INPUT, longer); run(0.05);

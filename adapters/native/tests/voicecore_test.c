@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
 #include "voicecore.h"
 
 static int checks, fails;
@@ -131,8 +133,9 @@ static void heard(const char *who)
     (void)snprintf(t, sizeof t, "now [%s]", who);
     note(t);
 }
-static const oan_voice_client C = {"Example Radar", "RX and TX there switch text and voice.", "Choose a primary frequency first.", 0, NULL,
-                                   announce, receive, transmit, heard};
+static const char *const list_says[TEXT_LANGS] = {"RX and TX there switch text and voice."};
+static const char *const no_primary[TEXT_LANGS] = {"Choose a primary frequency first."};
+static const oan_voice_client C = {"Example Radar", list_says, no_primary, 0, NULL, announce, receive, transmit, heard};
 
 static vl_row rows[12];
 static void row(int i, uint32_t khz, int rx, int tx)
@@ -172,6 +175,7 @@ static const char *notice(void)
     vc_look(&S, &L);
     return S.notice;
 }
+static int says(const char *text) { return strcmp(notice(), text) == 0; }
 static int at(uint32_t khz)
 {
     vc_look(&S, &L);
@@ -212,7 +216,7 @@ int main(void)
     CHECK(noted(""));
     i = at(121800);
     CHECK(L.s[i].speaker && L.s[i].volume == 50 && S.atis_khz == 124525 && S.state == OA_VOICE_OFFLINE && strcmp(S.client, "Example Radar") == 0);
-    CHECK(L.s[at(121500)].rx);
+    CHECK(L.s[at(121500)].rx && strcmp(S.list_says, list_says[TEXT_ENGLISH]) == 0);
 
     /* a switch in the window: announced first, then used */
     status.state = OA_VOICE_READY;
@@ -225,7 +229,7 @@ int main(void)
     home();
     CHECK(noted("radios 3") && L.s[i].volume == 50 && at(121800) == i && L.s[i].volume == 60);
     vc_press(VV_XC, i);
-    CHECK(strstr(notice(), "second station") != NULL);
+    CHECK(says(T(adapters_voice_notice_couple_second)));
     now_ms += 10001;
     CHECK(notice()[0] == '\0');
     vc_press(VV_XC, at(118600));
@@ -272,8 +276,8 @@ int main(void)
     CHECK(noted("talking ends"));
 
     /* another frequency */
-    CHECK(!vc_add("  ") && strstr(notice(), "Type a frequency") != NULL);
-    CHECK(!vc_add("hello") && strstr(notice(), "not a frequency") != NULL && !woken);
+    CHECK(!vc_add("  ") && says(T(adapters_voice_notice_frequency_empty)));
+    CHECK(!vc_add("hello") && says(T(adapters_voice_notice_frequency_wrong)) && !woken);
     CHECK(vc_add("122.8") && notice()[0] == '\0' && at(122800) >= 0);
     home();
     CHECK(noted("radios 4"));
@@ -283,21 +287,21 @@ int main(void)
 
     /* the ATIS */
     vc_atis_run("124.525");
-    CHECK(strstr(notice(), "Choose a recording") != NULL && !vc_atis_runs());
-    vc_atis_file("C:\\x\\y.wav", NULL, 0, "This is not a WAV file.");
-    CHECK(strcmp(notice(), "This is not a WAV file.") == 0 && S.atis_file[0] == '\0');
+    CHECK(says(T(adapters_voice_atis_choose_first)) && !vc_atis_runs());
+    vc_atis_file("C:\\x\\y.wav", NULL, 0, T(adapters_voice_recording_not_wav));
+    CHECK(says(T(adapters_voice_recording_not_wav)) && S.atis_file[0] == '\0');
     give(&r, 50);
     vc_atis_file("C:\\x\\eidw.wav", &r, 1, "");
     CHECK(r.data == NULL && strcmp(notice(), "") == 0 && strcmp(S.atis_file, "eidw.wav") == 0 && S.atis_seconds == 1);
     woken = 0;
     vc_atis_run("nonsense");
-    CHECK(strstr(notice(), "124.525") != NULL);
+    CHECK(says(T(adapters_voice_atis_frequency_empty)));
     vc_atis_run("124.53");
     home();
     CHECK(noted("announce 118600 124530 121800; loop 124530, 50 packets") && vc_atis_runs());
     give(&r, 10);
     vc_atis_file("C:\\other.wav", &r, 1, "");
-    CHECK(strstr(notice(), "Stop the ATIS") != NULL && strcmp(S.atis_file, "eidw.wav") == 0);
+    CHECK(says(T(adapters_voice_atis_stop_first)) && strcmp(S.atis_file, "eidw.wav") == 0);
     vc_atis_run("");
     home();
     CHECK(noted("loop off; announce 118600 121800") && !vc_atis_runs());
@@ -328,7 +332,7 @@ int main(void)
     home();
     journal[0] = '\0';
     event(OA_EV_OFFLINE, 0, 0, "", 0); /* it does not begin again by itself, and nothing is announced any more */
-    CHECK(noted("loop off") && !vc_atis_runs() && strstr(notice(), "ATIS has stopped") != NULL);
+    CHECK(noted("loop off") && !vc_atis_runs() && says(T(adapters_voice_atis_stopped_offline)));
     vc_press(VV_TX, at(121500));
     home();
     CHECK(noted("radios 3"));
@@ -339,19 +343,19 @@ int main(void)
     /* where it cannot run, it does not seem to: offline (Enter in its field), on 121.500, as an observer */
     status.state = OA_VOICE_OFFLINE;
     vc_atis_run("124.53");
-    CHECK(strstr(notice(), "Connect first") != NULL && !vc_atis_runs());
+    CHECK(says(T(adapters_voice_atis_connect_first)) && !vc_atis_runs());
     status.state = OA_VOICE_LISTEN_ONLY;
     vc_atis_run("124.53");
-    CHECK(strstr(notice(), "Voice is not ready") != NULL && !vc_atis_runs());
+    CHECK(says(T(adapters_voice_atis_not_ready)) && !vc_atis_runs());
     status.state = OA_VOICE_READY;
     event(OA_EV_ONLINE, 0, 0, "", 0);
     vc_apply();
     CHECK(noted("announce 118600 121800"));
     vc_atis_run("121.5");
-    CHECK(strstr(notice(), "121.500") != NULL && !vc_atis_runs());
+    CHECK(says(T(adapters_voice_atis_frequency_guard)) && !vc_atis_runs());
     vc_rows(rows, 2, primary, OAN_VOICE_ANYWHERE | OAN_VOICE_NO_RECORDING);
     vc_atis_run("124.53");
-    CHECK(strstr(notice(), "observer") != NULL && !vc_atis_runs());
+    CHECK(says(T(adapters_voice_atis_observer)) && !vc_atis_runs());
     vc_rows(rows, 2, primary, 0);
     woken = 0;
     vc_apply();
@@ -361,11 +365,11 @@ int main(void)
     home();
     home();
     CHECK(noted("announce 118600 124530 121800; loop 124530, 50 packets; announce 118600 121800") && !vc_atis_runs() &&
-          strstr(notice(), "not taken") != NULL);
+          says(T(adapters_voice_atis_not_taken)));
     loop_result = 0;
     vc_rows(rows, 2, 0, 0);
     vc_atis_run("124.53");
-    CHECK(strstr(notice(), "needs a primary") != NULL && !vc_atis_runs());
+    CHECK(says(T(adapters_voice_atis_needs_primary)) && !vc_atis_runs());
     /* TX without a primary frequency: the network would ignore it, so nothing is on, and the switch says why */
     vc_apply();
     for (i = 0; i < (int)given.n; i++)
@@ -379,9 +383,9 @@ int main(void)
     CHECK(!given.radio[at(121800)].tx && given.radio[at(118600)].tx);
     vc_rows(rows, 2, 0, 0);
     vc_press(VV_TX, at(121800)); /* on: it waits again, and that is said */
-    CHECK(strcmp(notice(), C.no_primary) == 0 && L.s[at(121800)].tx);
+    CHECK(says(no_primary[TEXT_ENGLISH]) && L.s[at(121800)].tx);
     vc_press(VV_XC, at(121800));
-    CHECK(strcmp(notice(), C.no_primary) == 0 && L.s[at(121800)].xc);
+    CHECK(says(no_primary[TEXT_ENGLISH]) && L.s[at(121800)].xc);
     now_ms += 10001;
     vc_press(VV_XC, at(121800));
     CHECK(notice()[0] == '\0' && !L.s[at(121800)].xc);
@@ -405,11 +409,11 @@ int main(void)
         row(i, 118600u + 1000u * (uint32_t)i, 1, 1);
     vc_rows(rows, 8, primary, 0);
     vc_atis_run("124.53");
-    CHECK(strstr(notice(), "8 frequencies") != NULL && !vc_atis_runs());
+    CHECK(says(T(adapters_voice_atis_too_many)) && !vc_atis_runs());
     row(8, 131000, 1, 0);
     vc_rows(rows, 9, primary, 0);
     vc_press(VV_TX, at(131000));
-    CHECK(strstr(notice(), "8 frequencies") != NULL && !L.s[at(131000)].tx);
+    CHECK(says(T(adapters_voice_notice_too_many)) && !L.s[at(131000)].tx);
     /* the client's own list may have nine: the ninth waits, can be switched off, and stays off when another one goes */
     rows[8].tx = 1;
     vc_rows(rows, 9, primary, 0);
@@ -469,8 +473,11 @@ int main(void)
     /* the keys, as the launcher writes them */
     {
         static const char conf[] = "# voice\r\ninput x y\nradio-effects on\r\npush-to-talk tx key LeftCtrl; tx mouse 4; radio2 key A\r\n";
+        char mouse[40], stick[60], unnamed[60], two[140], want[200];
+        (void)text_snprintf(mouse, sizeof mouse, T(adapters_voice_key_mouse), 4);
+        (void)text_snprintf(two, sizeof two, T(adapters_voice_key_more), "Left Ctrl", mouse);
         vc_keys(conf, sizeof conf - 1u, t, 200);
-        CHECK(strcmp(t, "Left Ctrl or Mouse 4") == 0);
+        CHECK(strcmp(t, two) == 0);
         vc_keys("push-to-talk ", 13, t, 200);
         CHECK(t[0] == '\0');
         vc_keys("push-to-talk nonsense", 21, t, 200);
@@ -478,7 +485,11 @@ int main(void)
         vc_keys(conf, sizeof conf - 1u, t, 12);
         CHECK(strcmp(t, "Left Ctrl") == 0);
         vc_keys("push-to-talk tx joy 044f:b10a 5 T.16000M; tx key F12; tx joy 1:2 3", 67, t, 200);
-        CHECK(strcmp(t, "T.16000M, button 5 or F12 or Joystick, button 3") == 0);
+        (void)text_snprintf(stick, sizeof stick, T(adapters_voice_key_joystick), "T.16000M", 5);
+        (void)text_snprintf(unnamed, sizeof unnamed, T(adapters_voice_key_joystick_unnamed), 3);
+        (void)text_snprintf(two, sizeof two, T(adapters_voice_key_more), stick, "F12");
+        (void)text_snprintf(want, sizeof want, T(adapters_voice_key_more), two, unnamed);
+        CHECK(strcmp(t, want) == 0);
     }
     vc_atis_file("x", NULL, 0, "");
     give(&r, 0 + 1);

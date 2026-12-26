@@ -10,6 +10,8 @@
 #include <string.h>
 
 #include "sw_glue.h"
+#include "text/adapters.h"
+#include "text/swift.h"
 
 #define FSD_FLAGS (1u | 4u | 8u | 32u) /* aircraft parts and the ground flag, both ways */
 #define TRY_MS 250
@@ -59,8 +61,8 @@ static int ready(void)
     if (known == 0) {
         known = sw_check_sizes(why, sizeof why) == 0 ? 1 : -1;
         if (known < 0) {
-            oan_log("this swift is built differently: %s", why);
-            oan_disable("This swift is built differently from the one the adapter was made for.");
+            oan_log(TE(swift_log_built_differently), why);
+            oan_disable(T(swift_built_differently));
         }
     }
     return known > 0;
@@ -198,7 +200,7 @@ void *hk_h_webdata(void *self, uint32_t readers, const void *config, void *owner
     const uint32_t wanted = readers & ~SW_VATSIM_READERS;
     void *r = sw.h_webdata(self, wanted, config, owner);
     web = self;
-    oan_log("data readers: %x of %x", (unsigned)wanted, (unsigned)readers);
+    oan_log(TE(swift_log_data_readers), (unsigned)wanted, (unsigned)readers);
     return r;
 }
 
@@ -217,7 +219,7 @@ static int hide(void *in, const char *name)
 /* ---- the login page ------------------------------------------------------ */
 
 static SRWLOCK lock = SRWLOCK_INIT;
-static struct { int state; char why[300]; int voice; char voice_line[200]; } now = {0, "", -1, ""}; /* under the lock */
+static struct { int state; char why[700]; int voice; char voice_line[700]; } now = {0, "", -1, ""}; /* under the lock */
 static void *login, *who[2], *how[2];                  /* main thread */
 
 static void set_label(void *label, const char *text)
@@ -240,7 +242,7 @@ static void set_line(void *label, const char *text)
 
 static void show_state(void *unused)
 {
-    char text[600], why[300], voice[200];
+    char text[1000], why[700], voice[700];
     int st;
     (void)unused;
     AcquireSRWLockShared(&lock);
@@ -249,12 +251,19 @@ static void show_state(void *unused)
     strcpy(voice, now.voice_line);
     ReleaseSRWLockShared(&lock);
     switch (st) {
-    case SW_UI_CONNECTING: strcpy(text, "Connecting"); break;
-    case SW_UI_ONLINE: (void)snprintf(text, sizeof text, voice[0] ? "Online. %s" : "Online%s", voice); break;
-    case SW_UI_RECONNECTING: strcpy(text, "Reconnecting: your session is kept"); break;
+    case SW_UI_CONNECTING: text_snprintf(text, sizeof text, T(swift_state_connecting)); break;
+    case SW_UI_ONLINE:
+        if (voice[0])
+            text_snprintf(text, sizeof text, T(swift_state_online_voice), voice);
+        else
+            text_snprintf(text, sizeof text, T(swift_state_online));
+        break;
+    case SW_UI_RECONNECTING: text_snprintf(text, sizeof text, T(swift_state_reconnecting)); break;
     default: /* swift connects only with a simulator: its button is grey until then, and it does not say why */
-        (void)snprintf(text, sizeof text, why[0] ? "Offline: %s" : "Offline%s",
-                       why[0] ? why : sw_sim_there() ? "" : ": start your simulator first, then connect");
+        if (why[0])
+            text_snprintf(text, sizeof text, T(swift_state_offline_why), why);
+        else
+            text_snprintf(text, sizeof text, sw_sim_there() ? T(swift_state_offline) : T(swift_state_offline_no_simulator));
         break;
     }
     set_line(how[0], text);
@@ -299,7 +308,7 @@ static void add_lines(int i, void *box)
     else
         (void)snprintf(line, sizeof line, "%s \xc2\xb7 %u", network(), (unsigned)s->cid);
     set_line(who[i], line);
-    sw.w_set_tooltip(who[i], sw_qs(&t, "Change in the openfsd app"));
+    sw.w_set_tooltip(who[i], sw_qs(&t, T(adapters_account_change)));
     sw.q_str_dtor(&t);
     how[i] = add_label(box, 1);
 }
@@ -322,7 +331,7 @@ void sw_ui_close_login(void *page)
     if (closed != page) {
         closed = page;
         set_label(add_label(page, 0), oan_refusal());
-        oan_log("login page closed");
+        oan_log(TE(swift_log_login_closed));
     }
 }
 
@@ -389,21 +398,22 @@ static void fill_callsign(void *line)
 
 static void change_login(void *page)
 {
-    static const char *const gone[][2] = {{"tw_Network", "the choice of networks"}, {"gb_PilotsDetails", "the account"},
-                                          {"frp_CurrentServer", "the server"}, {"le_LoginHomeBase", "the home airport"}};
+    static const char *const gone[][2] = {{"tw_Network", TE(swift_log_no_networks)}, {"gb_PilotsDetails", TE(swift_log_no_account)},
+                                          {"frp_CurrentServer", TE(swift_log_no_server)},
+                                          {"le_LoginHomeBase", TE(swift_log_no_home_airport)}};
     static const char *const fields[] = {"le_Callsign", "le_Aircraft", "le_AircraftCombinedType", "le_Airline", "le_PartnerCallsign"};
     void *box = find(page, "gb_CurrentLoginConnected"), *cs = find(page, "le_Callsign"), *ok = find(page, "pb_Ok");
     size_t i;
     sw_str s;
     for (i = 0; i < sizeof gone / sizeof gone[0]; i++)
         if (!hide(page, gone[i][0]))
-            oan_log("login page: %s was not there to hide", gone[i][1]);
+            oan_log("%s", gone[i][1]);
     add_lines(0, find(page, "gb_Network"));
     add_lines(1, box);
     if (how[0] == NULL || how[1] == NULL)
-        oan_log("login page: no place for the network's line");
+        oan_log(TE(swift_log_no_line));
     if (box != NULL) {
-        sw.w_group_title(box, sw_qs(&s, "Current network and aircraft"));
+        sw.w_group_title(box, sw_qs(&s, T(swift_login_connected_title)));
         sw.q_str_dtor(&s);
     }
     if (cs != NULL && ok != NULL) {
@@ -412,15 +422,15 @@ static void change_login(void *page)
             if (field != NULL)
                 sw.q_connect(&c, field, "2returnPressed()", ok, "1click()", 0);
             if (c == NULL)
-                oan_log("login page: Enter does not connect from field %d", (int)i + 1);
+                oan_log(TE(swift_log_no_enter), (int)i + 1);
             sw.q_conn_dtor(&c);
         }
         fill_callsign(cs);
         sw.w_set_focus(cs);
     } else {
-        oan_log("login page: callsign or button is missing");
+        oan_log(TE(swift_log_no_callsign));
     }
-    set_label(find(page, "lbl_LoginCallsign"), "Callsign:"); /* the home airport beside it is gone */
+    set_label(find(page, "lbl_LoginCallsign"), T(swift_login_callsign)); /* the home airport beside it is gone */
     show_state(NULL);
 }
 
@@ -499,14 +509,11 @@ static const char *what_is_missing(void *page, void **field)
     static const struct {
         const char *name;
         int what;
-        const char *empty, *wrong;
+        text_ref empty, wrong;
     } need[] = {
-        {"le_Callsign", 0, "Enter a callsign, for example EIN123, then connect again.",
-         "The callsign may have 2 to 10 letters and digits, for example EIN123. Correct it, then connect again."},
-        {"le_Aircraft", 1, "Enter the type of your aircraft under \"Aircraft\", for example A320, then connect again.",
-         "The type of your aircraft may have 2 to 5 letters and digits, for example A320. Correct it, then connect again."},
-        {"le_AircraftCombinedType", 2, "Enter the kind of your aircraft under \"Type\", for example L2J for a land plane with 2 jets, then connect again.",
-         "The kind of your aircraft is a letter, the number of engines and a letter, for example L2J for a land plane with 2 jets. Correct it, then connect again."},
+        {"le_Callsign", 0, TR(swift_missing_callsign_empty), TR(swift_missing_callsign_wrong)},
+        {"le_Aircraft", 1, TR(swift_missing_type_empty), TR(swift_missing_type_wrong)},
+        {"le_AircraftCombinedType", 2, TR(swift_missing_kind_empty), TR(swift_missing_kind_wrong)},
     };
     char text[24];
     size_t i;
@@ -521,7 +528,7 @@ static const char *what_is_missing(void *page, void **field)
         sw.q_str_dtor(&s);
         /* the kind is filled in by swift itself when it knows the type */
         if (!ok && !(need[i].what == 2 && text[0] == '\0' && known_type(page)))
-            return text[0] == '\0' ? need[i].empty : need[i].wrong;
+            return text_get(text_lang_now, text[0] == '\0' ? need[i].empty : need[i].wrong);
     }
     return NULL;
 }
@@ -567,7 +574,7 @@ void hk_h_login_ui(void *page)
         if (page != login && ready()) {
             login = page;
             change_login(page);
-            oan_log("login page changed");
+            oan_log(TE(swift_log_login_changed));
         }
         if (page == login)
             fill_type(page);
@@ -598,9 +605,9 @@ void hk_h_new_version(void *app, sw_bool only_if_new)
 {
     (void)app;
     OAN_TRY {
-        oan_log("no newer version is offered");
+        oan_log(TE(swift_log_no_newer_version));
         if (!only_if_new)
-            sw_say(SW_SAY_WARNING, "openfsd needs this version of swift. To look for a newer one, start swift without openfsd.");
+            sw_say(SW_SAY_WARNING, T(swift_newer_version));
     } OAN_END;
 }
 
@@ -646,7 +653,7 @@ void sw_ui_metar(const char *station, const char *text)
     sw_clean_text(station, 4, metar.station, sizeof metar.station);
     sw_clean_text(text, 500, metar.text, sizeof metar.text);
     if (metar.text[0] == '\0')
-        (void)snprintf(metar.text, sizeof metar.text, "No METAR for %s", metar.station);
+        text_snprintf(metar.text, sizeof metar.text, T(swift_message_no_metar), metar.station);
     ReleaseSRWLockExclusive(&lock);
     (void)sw_on_main(show_metar, NULL);
 }
@@ -675,7 +682,7 @@ static void *audio_page, *audio_info; /* main thread */
 static void show_voice(void *unused)
 {
     static int hidden, hinted;
-    char line[200];
+    char line[700];
     int no, found = 0;
     size_t i;
     void *w;
@@ -695,7 +702,7 @@ static void show_voice(void *unused)
                 sw.w_set_visible(w, !no);
                 found++;
             }
-        oan_log("audio page: %d of %d %s", found, (int)(sizeof voice / sizeof voice[0]), no ? "hidden" : "shown");
+        oan_log(no ? TE(swift_log_audio) : TE(swift_log_audio_shown), found, (int)(sizeof voice / sizeof voice[0]));
     }
     /* what the line has to say when nobody is heard */
     if (audio_info != NULL && (line[0] != '\0' || hinted)) {
@@ -723,7 +730,7 @@ static void voice_over(void *unused)
     OAN_TRY_ALWAYS {
         if (audio_info != NULL && ready()) {
             sw_str s;
-            sw.w_line_hint(audio_info, sw_qs(&s, "Voice is off: the openfsd adapter has stopped."));
+            sw.w_line_hint(audio_info, sw_qs(&s, T(swift_voice_adapter_stopped)));
             sw.q_str_dtor(&s);
         }
     } OAN_END;
@@ -743,7 +750,7 @@ static void show_tones(void *unused)
         if (to != is && ready()) {
             is = to;
             n = sw_show_tones(sw.g_main_window(), to);
-            oan_log("tone switches: %d of 4 %s", n, to ? "shown" : "hidden");
+            oan_log(to ? TE(swift_log_tones_shown) : TE(swift_log_tones_hidden), n);
         }
     } OAN_END;
 }
@@ -770,7 +777,7 @@ static void CALLBACK change_rest(HWND h, UINT msg, UINT_PTR id, DWORD t)
                 if (tabs != NULL && sw.q_inherits(tabs, "QTabWidget")) {
                     settings = hide_tab(tabs, "tb_SettingsTrafficNetworkServers") + hide_tab(tabs, "tb_SettingsTrafficNetwork") +
                                hide(tabs, "pb_Servers") + hide(tabs, "pb_Network");
-                    oan_log("settings: %d of 4 hidden", settings);
+                    oan_log(TE(swift_log_settings), settings);
                 }
             }
             if (!sound && (w = find(main_window, "wi_InDevice")) != NULL) {
@@ -793,7 +800,7 @@ static void CALLBACK change_rest(HWND h, UINT msg, UINT_PTR id, DWORD t)
                 sw_msgs m;
                 sw.web_load_files(web, &m, 1);
                 sw.msgs_dtor(&m);
-                oan_log("aircraft data: read from the installed files");
+                oan_log(TE(swift_log_data_loaded));
                 data = 1;
             }
         }
@@ -806,7 +813,7 @@ static void CALLBACK change_rest(HWND h, UINT msg, UINT_PTR id, DWORD t)
         if ((settings && sound && map && data == 2) || tries >= (data == 1 ? 4 : 1) * TRIES) {
             KillTimer(NULL, id);
             if (!settings || !sound || !map)
-                oan_log("not found: %s%s%s", settings ? "" : "settings ", sound ? "" : "audio ", map ? "" : "map");
+                oan_log(TE(swift_log_not_found), settings ? "" : "settings ", sound ? "" : "audio ", map ? "" : "map");
         }
     } OAN_END;
 }
@@ -814,7 +821,7 @@ static void CALLBACK change_rest(HWND h, UINT msg, UINT_PTR id, DWORD t)
 void sw_ui_start(void)
 {
     if (SetTimer(NULL, 0, TRY_MS, change_rest) == 0)
-        oan_log("no timer for the windows");
+        oan_log(TE(swift_log_no_timer));
 }
 
 void sw_on_start(void)

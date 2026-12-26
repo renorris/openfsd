@@ -43,7 +43,7 @@ command it stands for, so you learn them on the way. [The client's page](client.
 text or JSON ([how to use it](client.md#the-sweatbox-in-a-terminal)).
 
 **The window in a controller client.** The openfsd [adapters](adapters.md#training-aircraft-in-a-controller-client) add
-a sweatbox window to EuroScope, vatSys and VRC, so that an instructor needs no other program. *openfsd sweatbox...* in the
+a sweatbox window to EuroScope, vatSys and VRC, so that an instructor needs no other program. *openfsd sweatbox* in the
 client's menu opens it. It has the sessions, files, aircraft with their buttons, and a line for commands, but no map and no
 editors.
 
@@ -96,8 +96,8 @@ group, and `help COMMAND` explains one with an example.
 - Several commands go in one line with `;` between them: `EIN123, sq 2345; cm 5000; RYR45P, hold`. A callsign holds until the
   next one. When one is refused, the rest is not done, and the answer says how many that were.
 - Every line written as text is answered: with what the aircraft does now (`Departing, heading 180, 680 ft. Climb to 6000 ft`),
-  or how long the session has run. A word that is no command leads to the right one: `Unknown command: status. For one
-  aircraft: info`.
+  or how long the session has run. A word that is no command leads to the right one: `There is no command "status".
+  For one aircraft: info`.
 - Headings are magnetic, altitudes are feet, speeds are knots.
 - `say 118.600 TEXT` is the pilot's voice in text. Without a frequency it goes out where a controller last called this aircraft by its
   callsign in text, else on the frequency of the only controller within 60 nautical miles. If neither tells, you are asked.
@@ -152,7 +152,7 @@ Whoever stored a file, or an administrator, can replace or delete it.
 - The name is the file's name without the extension, up to 48 letters.
 - A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its
   airport if none is loaded. Commands that its aircraft begin with follow at once, also while it is paused. If some are
-  refused, you get a notice, and one line for all others of the same kind (`39 more like it (EIN1, EIN2, EIN3, ...): ...`).
+  refused, you get a notice, and one line for all others of the same kind (`The same for 39 more (EIN1, EIN2, EIN3, ...): ...`).
   An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`), that
   of your session, or the one most of its flights go from or to.
 - A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft.

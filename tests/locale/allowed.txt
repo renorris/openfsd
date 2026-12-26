@@ -1,0 +1,124 @@
+# Strings with two words that are no text for people: FILE (a regular expression), TEXT (a part of the string, or *) and
+# WHY, with tabs between them. One line for as many as possible, and a reason that a reader can check.
+src/store/pg\.c	*	SQL, and what PostgreSQL itself says
+src/web/pages\.c	=\	HTML: its words are {}, which put_html fills from locale/
+src/web/pages\.c	Authorization: Bearer	an HTTP header, as a program sends it
+src/web/pages\.c	Max-Age=	a cookie
+src/web/pages\.c	'self'	the Content-Security-Policy header
+src/web/pages\.c	='24'	the icon, an SVG image
+src/(web|http)/.*	; charset=utf-8	a content type
+src/web/.*	Cache-Control: no-	an HTTP header
+src/web/.*	max-age=	an HTTP header
+src/web/.*	-Options: nosniff	an HTTP header
+src/web/.*	Referrer-Policy: 	an HTTP header
+src/web/.*	WWW-Authenticate: 	an HTTP header
+src/web/.*	X-Accel-Buffering: 	an HTTP header
+src/web/.*	Vary: Host	an HTTP header
+src/web/.*	Content-Security-Policy: 	an HTTP header
+src/web/data\.c	event: 	the live stream (server-sent events), which live.js reads
+src/web/data\.c	Please c	comments of status.txt, a file for programs with the wording they know
+src/web/data\.c	\r\n;	comments of status.txt, a file for programs with the wording they know
+src/web/ops\.c	not ready	a word of /readyz that programs read (docs/operations.md)
+src/adapter/state\.c	# openfsd 	a comment at the top of a file it keeps
+src/ctl/.*\.c	# TYPE openfsd_	the format of Prometheus: a metric and its type
+src/ctl/plane\.c	dump edge %u	plane_dump: the state of an edge for a failed test, no log line of a running server
+src/ctl/plane\.c	pong %lld ms ago	plane_dump, as above
+src/(ctl/core|v2srv/server)\.c	token key	a label that goes into a key (HMAC)
+src/ctl/core\.c	edge list key	a label that goes into a key (HMAC)
+src/v2srv/p2p\.c	ticket key v1	a label that goes into a key (HMAC)
+src/v2srv/demo\.c	Demo Pilot	the real name of a demo aircraft's pilot: a name, the same for everybody
+src/v2srv/(demo|server)\.c	openfsd 	the name of a client program, as "openfsd-client" is one
+src/sweatbox/cmd\.c	*	names, parameters and examples of commands, as they are typed; what they do is in the locale
+src/sweatbox/gen\.c	Auto generated	remarks of a made-up flight plan: data, the same in every language
+src/sweatbox/save\.c	openfsd sweatbox session	the head of a saved session
+src/sweatbox/save\.c	airport bytes=	a record of a saved session
+src/gui/xpdata\.c	Earth nav data	where an X-Plane has its file
+src/gui/xpdata\.c	X-Plane 12	folders where an X-Plane may be installed
+src/client/(direct|peer)\.c	*	why a direct connection between two clients closes: on the wire only, neither end shows or logs it
+src/gui/platform\.c	URL:openfsd join link	a registry value of the openfsd:// link, which the installer writes too
+src/gui/settings\.c	New network	what older clients wrote for a network without a name: compared with, never shown
+src/gui/session\.c	openfsd client	the program's name, for the server
+src/gui/settings\.c	updates off	a line of the settings file
+src/app/usage\.c	       openfsd 	how a command is typed
+src/app/usage\.c	 on|off	what an option takes
+src/(app/migrate|db/backup|db/legacy)\.c	SQLite format 3	how a SQLite file begins
+src/db/db\.c	cid	SQL: names of columns
+src/net/portmap_wire\.c	*	HTTP's header lines and UPnP's XML
+src/http/http\.c	No Content	a reason phrase of HTTP
+src/http/http\.c	See Other	a reason phrase of HTTP
+src/http/http\.c	Not Modified	a reason phrase of HTTP
+src/http/http\.c	Bad Request	a reason phrase of HTTP
+src/http/http\.c	Not Found	a reason phrase of HTTP
+src/http/http\.c	Method Not Allowed	a reason phrase of HTTP
+src/http/http\.c	Length Required	a reason phrase of HTTP
+src/http/http\.c	Payload Too Large	a reason phrase of HTTP
+src/http/http\.c	Too Many Requests	a reason phrase of HTTP
+src/http/http\.c	Request Header Fields Too Large	a reason phrase of HTTP
+src/http/http\.c	Internal Server Error	a reason phrase of HTTP
+src/http/http\.c	Not Implemented	a reason phrase of HTTP
+src/http/http\.c	Service Unavailable	a reason phrase of HTTP
+src/http/http\.c	Connection: 	header lines of HTTP
+adapters/native/sweatbox_win\.c	sweatbox o	a command of the server
+adapters/clients/euroscope/native/names\.h	*	names of targets, for whoever helps
+adapters/clients/euroscope/native/gates\.c	KNOCK	test builds only
+adapters/clients/euroscope/native/gates\.c	knock	test builds only
+adapters/clients/euroscope/native/targets\.[ch]	*	patterns
+adapters/clients/euroscope/native/ui\.c	Real name	a name to look up
+adapters/clients/euroscope/native/ui\.c	Logoff time	a name to look up
+adapters/clients/euroscope/native/ui\.c	(4 digits in Z)	a name to look up
+adapters/clients/euroscope/native/ui\.c	Publish simulation data:	a name to look up
+adapters/clients/euroscope/native/ui\.c	Proxy	a name to look up
+adapters/clients/euroscope/native/ui\.c	Server connection	a name to look up
+adapters/clients/euroscope/native/ui\.c	Simulator server	a name to look up
+adapters/clients/euroscope/native/ui\.c	Connect to VATSIM	a name to look up
+adapters/clients/euroscope/native/ui\.c	Profile	a name to look up
+adapters/clients/euroscope/native/ui\.c	shiftchange	a name to look up
+adapters/clients/euroscope/native/ui\.c	Connect dialog	a name to look up
+adapters/clients/vrc/native/targets\.c	*	names of targets, and patterns
+adapters/clients/vrc/native/profile\.c	 - 	patterns
+adapters/clients/vrc/native/profile\.c	TEST: a forced fault	test builds only
+adapters/clients/vrc/native/ui\.c	Real Name:	a name to look up
+adapters/clients/swift/native/sw_targets\.h	*	names of targets, for whoever helps
+adapters/clients/swift/native/sw_sim\.c	not yet	an answer to a program
+adapters/clients/xpilot/native/targets\.c	*	names of targets, and patterns
+adapters/clients/xpilot/native/edits\.c	*	code for screens; its texts are in locale/ (UI_WORDS)
+adapters/clients/xpilot/native/life\.c	test build: a fault	test builds only
+adapters/clients/xpilot/native/product\.c	Software	a name to look up
+src/gui/ui_sbxdesk\.c	morning.scenario.json, morning.air	names of files, as an example
+src/gui/ui_sbxdesk\.c	sweatbox rating	a command that goes to the server
+src/gui/ui_sbxdesk\.c	sweatbox on	a command that goes to the server
+src/gui/sbxterm\.c	upload send	names of a command
+src/v2srv/sweatbox_hint\.c	*	words that people type, with blanks between them; what is said about them is in the locale
+src/sweatbox/nwrite\.c	pattern climb callsigns	members of a JSON object, with blanks between them
+src/sweatbox/nwrite\.c	at plan	members of a JSON object, with blanks between them
+src/sweatbox/nread\.c	general aviation	a value in our airport files (docs/sweatbox-files.md)
+src/sweatbox/nformat\.h	openfsd 	the name of a format, in its files
+src/sweatbox/(aptfile|native)\.c	magnetic variation	a key of an .apt file
+src/sweatbox/(aptfile|native)\.c	elevation	a key of an .apt file
+src/sweatbox/(aptfile|native)\.c	pattern size	a key of an .apt file
+src/sweatbox/(aptfile|native)\.c	initial climb	a key of an .apt file
+src/sweatbox/(aptfile|native)\.c	airlines	a key of an .apt file
+src/sweatbox/(aptfile|native)\.c	displaced threshold	a key of an .apt file
+src/audio/vthread\.c	Pro Audio	the name of a Windows thread class, as the system knows it
+adapters/clients/xpilot/native/match\.c	voice names	name of a target, for whoever helps
+adapters/clients/xpilot/native/voice\.c	voice library: 	names of targets, for whoever helps
+adapters/clients/xpilot/native/voice\.c	voice: sound page 	names of targets, for whoever helps
+adapters/clients/xpilot/native/voice\.c	voice ends	name of a target, for whoever helps
+adapters/clients/swift/native/sw_voice\.c	test: 	test builds only
+adapters/clients/swift/native/sw_voice\.c	swift's packets	test builds only
+adapters/managed/src/Openfsd\.Adapters/(AdapterHost|Bootstrap)\.cs	log off	name of a thread
+adapters/managed/src/Openfsd\.Adapters/Bootstrap\.cs	end the client	name of a thread
+adapters/managed/src/Openfsd\.Adapters/Log\.cs	adapter log	name of a thread
+adapters/managed/src/Openfsd\.Adapters/OaVoice\.cs	openfsd voice	name of a thread
+adapters/managed/src/Openfsd\.Adapters/Sweatbox\.cs	openfsd sweatbox	name of a thread
+adapters/managed/src/Openfsd\.Adapters/Sweatbox\.cs	close the sweatbox	name of a thread
+adapters/managed/src/Openfsd\.Adapters/SweatboxWindow\.cs	sweatbox o	commands that go to the server
+adapters/managed/voice/VoiceBridge\.cs	openfsd voice out	name of a thread
+adapters/managed/voice/VoiceBridge\.cs	Lost server connection	a reason as the client knows it
+adapters/managed/voice/Microphone\.cs	the program	before the client's name is known; never shown
+adapters/managed/voice/check/.*	*	a check for developers
+adapters/clients/vpilot/glue/Sim\.cs	 per second	names of units, as the simulator has them
+adapters/clients/vatsys/glue/EventThread\.cs	openfsd events	name of a thread
+adapters/clients/vatsys/glue/Profiles\.cs	vatSys Files	name of a folder
+adapters/clients/vatsys/glue/Ui\.cs	This will restart vatSys.	a text to look up
+adapters/clients/vatsys/glue/Voice\.cs	Stop was requested	a reason as the client knows it

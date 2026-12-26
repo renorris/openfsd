@@ -5,6 +5,7 @@
  * cells, rows, the clipboard, places, the pointer on the map, undo and redo,
  * aircraft by the dozen, repairs. Airport and aircraft are made up. */
 #include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -13,6 +14,7 @@
 #include "harness.h"
 #include "suites.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 #define TOL 50.0
 #define FT_LAT (1.0 / (60.0 * 6076.115486))
@@ -106,6 +108,18 @@ static int same_docs(const aed *e, const sbx_air *b)
     return same;
 }
 
+/* A text with its values. */
+static const char *said(const char *fmt, ...) TEXT_PRINTF(1, 2);
+static const char *said(const char *fmt, ...)
+{
+    static char z[AED_WHY];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(z, sizeof z, fmt, ap);
+    va_end(ap);
+    return z;
+}
+
 static void there_and_back(aed *e, const char *label)
 {
     sbx_air a, b;
@@ -170,13 +184,13 @@ static void cells(void)
     T_EQ_INT((long long)aed_count(&e), 1);
     T_ASSERT(get(&e, 0, AED_C_CALLSIGN)[0] != '\0');
     T_EQ_STR(get(&e, 0, AED_C_DEP), "EITT");
-    there_and_back(&e, "add an aircraft");
+    there_and_back(&e, T(gui_scenario_undo_add));
     T_CASE("cells: what they take and how they show it");
     SET(&e, 0, AED_C_CALLSIGN, " ein12a ");
     T_EQ_STR(get(&e, 0, AED_C_CALLSIGN), "EIN12A");
     SET(&e, 0, AED_C_TYPE, "b763");
     T_EQ_STR(get(&e, 0, AED_C_TYPE), "B763");
-    T_EQ_STR(get(&e, 0, AED_C_ENGINE), "Jet"); /* it follows from the type */
+    T_EQ_STR(get(&e, 0, AED_C_ENGINE), T(gui_scenario_cell_jet)); /* it follows from the type */
     SET(&e, 0, AED_C_PLACE, "102");
     T_EQ_STR(get(&e, 0, AED_C_PLACE), "102");
     SET(&e, 0, AED_C_RULES, "i");
@@ -205,7 +219,25 @@ static void cells(void)
     T_EQ_INT((long long)aed_current(&e)->ncmd, 2);
     T_EQ_STR(get(&e, 0, AED_C_DO), "taxi a 27; say Ready; when you are");
     SET(&e, 0, AED_C_XPDR, "standby");
-    T_EQ_STR(get(&e, 0, AED_C_XPDR), "Standby");
+    T_EQ_STR(get(&e, 0, AED_C_XPDR), T(gui_scenario_cell_standby));
+    { /* what a cell shows, and what is suggested for it, can be typed there, in every language */
+        const char *const shown[] = {T(gui_scenario_cell_normal), T(gui_scenario_cell_standby), T(gui_scenario_cell_piston), T(gui_scenario_cell_turboprop),
+                                     T(gui_scenario_cell_helicopter), T(gui_scenario_cell_jet)};
+        const char *const offered[] = {T(gui_scenario_suggest_normal), T(gui_scenario_suggest_standby), T(gui_scenario_suggest_piston), T(gui_scenario_suggest_turboprop),
+                                       T(gui_scenario_suggest_helicopter), T(gui_scenario_suggest_jet)};
+        size_t i;
+        for (i = 0; i < 6; i++) {
+            const aed_col c = i < 2 ? AED_C_XPDR : AED_C_ENGINE;
+            SET(&e, 0, c, shown[(i + 1u) % 2u + (i & ~(size_t)1u)]); /* another one first */
+            SET(&e, 0, c, shown[i]);
+            T_EQ_STR(get(&e, 0, c), shown[i]);
+            SET(&e, 0, c, shown[(i + 1u) % 2u + (i & ~(size_t)1u)]);
+            SET(&e, 0, c, offered[i]);
+            T_EQ_STR(get(&e, 0, c), shown[i]);
+        }
+        SET(&e, 0, AED_C_XPDR, "s");
+        T_EQ_STR(get(&e, 0, AED_C_XPDR), T(gui_scenario_cell_standby));
+    }
     SET(&e, 0, AED_C_REMARKS, "/v/");
     SET(&e, 0, AED_C_NOTE, "Needs a tug");
     T_CASE("cells: what they refuse, and nothing changes");
@@ -231,7 +263,7 @@ static void cells(void)
         T_EQ_INT((long long)e.rev, (long long)rev);
     }
     T_CASE("each cell is a step");
-    T_EQ_STR(aed_undo_label(&e), "change a note");
+    T_EQ_STR(aed_undo_label(&e), T(gui_scenario_undo_note));
     T_EQ_INT(aed_undo(&e), 0);
     T_EQ_STR(get(&e, 0, AED_C_NOTE), "");
     T_EQ_STR(get(&e, 0, AED_C_REMARKS), "/v/");
@@ -257,7 +289,7 @@ static void cells(void)
     T_ASSERT(e.head.briefing == NULL);
     T_EQ_INT(aed_set_head(&e, AED_F_BRIEFING, "Two\nlines", why, sizeof why), 0);
     T_EQ_INT(aed_set_head(&e, AED_F_AIRPORT, "ei dw", why, sizeof why), -1);
-    there_and_back(&e, "change the briefing");
+    there_and_back(&e, T(gui_scenario_undo_briefing));
     T_EQ_INT(aed_undo(&e), 0);
     T_EQ_STR(e.head.title, "Morning");
     T_EQ_INT(aed_undo(&e), 0);
@@ -278,7 +310,7 @@ static void cells(void)
     T_EQ_INT((long long)aed_aircraft(&e, 0)->ncmd, 2);
     T_EQ_INT(aed_set_command(&e, 0, 1, "hold", why, sizeof why), 0);
     T_EQ_STR(get(&e, 0, AED_C_DO), "in 30 cto; hold");
-    there_and_back(&e, "change first commands");
+    there_and_back(&e, T(gui_scenario_undo_commands));
     aed_free(&e);
 }
 
@@ -300,7 +332,7 @@ static void rows(void)
     T_EQ_INT((long long)e.nmark, 5);
     T_EQ_INT(aed_fill_down(&e, AED_C_AFTER, why, sizeof why), 4);
     T_EQ_STR(get(&e, 4, AED_C_AFTER), "3:00");
-    there_and_back(&e, "change a time in 5 rows");
+    there_and_back(&e, said(TN(gui_scenario_undo_rows_after, 5), 5));
     SET(&e, 0, AED_C_PLACE, "103"); /* two on one: filling down puts it right */
     aed_mark_all(&e);
     T_EQ_INT(aed_fill_down(&e, AED_C_PLACE, why, sizeof why), 4);
@@ -310,7 +342,7 @@ static void rows(void)
     T_CASE("many at once");
     T_EQ_INT(aed_set_marked(&e, AED_C_RULES, "IFR", why, sizeof why), 5);
     T_EQ_STR(get(&e, 3, AED_C_RULES), "IFR");
-    there_and_back(&e, "change the flight rules in 5 rows");
+    there_and_back(&e, said(TN(gui_scenario_undo_rows_rules, 5), 5));
     T_EQ_INT(aed_set_marked(&e, AED_C_CALLSIGN, "EIN9", why, sizeof why), -1);
     T_EQ_INT(aed_set_marked(&e, AED_C_CRUISE, "tall", why, sizeof why), -1);
     T_CASE("the cursor stops at the edges, Shift chooses a range");
@@ -326,7 +358,7 @@ static void rows(void)
     T_EQ_INT(aed_delete(&e), 0);
     T_EQ_INT((long long)e.nview, 3);
     T_EQ_STR(get(&e, e.cur, AED_C_CALLSIGN), "EIN4");
-    there_and_back(&e, "delete 2 rows");
+    there_and_back(&e, said(TN(gui_scenario_undo_delete_rows, 2), 2));
     T_EQ_INT(aed_undo(&e), 0);
     T_ASSERT(e.nmark == 2 && aed_marked(&e, 1) && aed_marked(&e, 2));
     T_CASE("the last row");
@@ -343,7 +375,7 @@ static void rows(void)
     T_EQ_STR(get(&e, 3, AED_C_CALLSIGN), "EIN7");
     T_ASSERT(strcmp(get(&e, 2, AED_C_PLACE), "101") != 0);
     T_ASSERT(e.nmark == 2 && aed_marked(&e, 2) && aed_marked(&e, 3));
-    there_and_back(&e, "duplicate 2 rows");
+    there_and_back(&e, said(TN(gui_scenario_undo_duplicate, 2), 2));
     T_EQ_INT(aed_undo(&e), 0);
     T_CASE("the rules of a new one go with its type until somebody says them");
     {
@@ -376,7 +408,7 @@ static void rows(void)
     T_EQ_INT(aed_move(&e, 0), 0);
     T_EQ_STR(get(&e, 1, AED_C_CALLSIGN), "Second");
     T_EQ_INT((long long)e.cur, 1);
-    there_and_back(&e, "move a row");
+    there_and_back(&e, T(gui_scenario_undo_move_row));
     T_EQ_INT(aed_move_to(&e, 1, 5), 0);
     T_EQ_STR(get(&e, 4, AED_C_CALLSIGN), "Second");
     T_EQ_INT(aed_move_to(&e, 4, 0), 0);
@@ -416,7 +448,7 @@ static void rows(void)
         T_EQ_STR(get(&e, 0, AED_C_CALLSIGN), "Second");
         T_EQ_STR(e.d.e[1].ac.callsign, "EIN10");
         T_EQ_STR(e.d.e[5].ac.callsign, "BAW7");
-        there_and_back(&e, "sort the rows");
+        there_and_back(&e, T(gui_scenario_undo_sort));
         T_EQ_INT(aed_undo(&e), 0);
         T_EQ_STR(e.d.e[2].ac.callsign, "BAW7");
     }
@@ -446,7 +478,7 @@ static void rows(void)
     T_EQ_STR(get(&e, 3, AED_C_AFTER), "2:00");
     T_EQ_STR(get(&e, 3, AED_C_PLACE), "102"); /* where it was: the problem shows */
     T_EQ_INT((long long)e.nmark, 2);
-    there_and_back(&e, "paste 2 rows");
+    there_and_back(&e, said(TN(gui_scenario_undo_paste, 2), 2));
     T_CASE("into another program and back: as an aircraft file has them");
     {
         aed f;
@@ -495,17 +527,17 @@ static void places(void)
     some(&e, 3);
     T_CASE("places in words");
     SET(&e, 0, AED_C_PLACE, "final 27 8");
-    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 8 nm");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 8 NM");
     SET(&e, 0, AED_C_PLACE, "27 6.5nm 160kt");
-    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 6.5 nm 160 kt");
-    SET(&e, 0, AED_C_PLACE, "radial 200 6 nm 1500 ft");
-    T_EQ_STR(get(&e, 0, AED_C_PLACE), "radial 200 6 nm 1500 ft");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 6.5 NM 160 kt");
+    SET(&e, 0, AED_C_PLACE, "radial 200 6 NM 1500 ft");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "radial 200 6 NM 1500 ft");
     SET(&e, 0, AED_C_PLACE, "radial 90 4");
-    T_EQ_STR(get(&e, 0, AED_C_PLACE), "radial 90 4 nm 1200 ft"); /* pattern altitude */
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "radial 90 4 NM 1200 ft"); /* pattern altitude */
     SET(&e, 0, AED_C_PLACE, "53.42 -6.3 1500 ft 90 kt 270");
     T_EQ_STR(get(&e, 0, AED_C_PLACE), "53.42000 -6.30000 1500 ft 90 kt 270\xc2\xb0");
     SET(&e, 0, AED_C_PLACE, "Final 09 3");
-    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 9 3 nm");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 9 3 NM");
     SET(&e, 0, AED_C_PLACE, "stand 107");
     T_EQ_STR(get(&e, 0, AED_C_PLACE), "107");
     REFUSED(&e, 0, AED_C_PLACE, "final 28 5");
@@ -515,7 +547,7 @@ static void places(void)
     REFUSED(&e, 0, AED_C_PLACE, "over there");
     T_CASE("what it says is what it reads");
     {
-        static const char *const words[] = {"final 9 12.5 nm", "final 27 8 nm 3000 ft 180 kt", "radial 45 10 nm 4000 ft 120 kt",
+        static const char *const words[] = {"final 9 12.5 NM", "final 27 8 NM 3000 ft 180 kt", "radial 45 10 NM 4000 ft 120 kt",
                                             "53.40000 -6.20000 2000 ft 110 kt 45\xc2\xb0", "G1"};
         size_t i;
         for (i = 0; i < sizeof words / sizeof words[0]; i++) {
@@ -534,16 +566,16 @@ static void places(void)
         size_t had = e.nview, r = e.cur;
         SET(&e, r, AED_C_PLACE, "final 27 8");
         T_EQ_INT(aed_duplicate(&e, no_why, sizeof no_why), 0);
-        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 13 nm");
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 13 NM");
         SET(&e, e.cur, AED_C_PLACE, "final 27 12");
         T_EQ_INT(aed_duplicate(&e, no_why, sizeof no_why), 0);
-        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 16 nm");
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 16 NM");
         aed_go(&e, r, 0, 0); /* of the first one: behind all the same */
         T_EQ_INT(aed_duplicate(&e, no_why, sizeof no_why), 0);
-        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 20 nm");
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 20 NM");
         SET(&e, e.cur, AED_C_AFTER, "5:00"); /* at another time there is room */
         T_EQ_INT(aed_duplicate(&e, no_why, sizeof no_why), 0);
-        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 25 nm");
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 25 NM");
         while (e.nview > had)
             T_EQ_INT(aed_undo(&e), 0);
         T_EQ_INT(aed_undo(&e), 0);
@@ -562,16 +594,16 @@ static void places(void)
         T_EQ_INT((long long)e.npast, (long long)n + 1);
         T_EQ_INT(aed_set_alt(&e, 4000), 0);
         T_EQ_INT(aed_set_speed(&e, 200), 0);
-        T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 8 nm 4000 ft 200 kt");
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 8 NM 4000 ft 200 kt");
         T_EQ_INT(aed_place_final(&e, "27", 9, 0, why, sizeof why), 0);
-        T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 9 nm 4000 ft 200 kt");
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 9 NM 4000 ft 200 kt");
         T_EQ_INT(aed_set_alt(&e, AED_AUTO), 0);
         T_EQ_INT(aed_set_speed(&e, AED_AUTO), 0);
-        T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 9 nm");
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 9 NM");
         T_EQ_INT(aed_place_final(&e, "30", 9, 0, why, sizeof why), -1);
         T_EQ_INT(aed_place_radial(&e, 180, 5, 2000, why, sizeof why), 0);
-        T_EQ_STR(get(&e, 0, AED_C_PLACE), "radial 180 5 nm 2000 ft");
-        there_and_back(&e, "change a place");
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "radial 180 5 NM 2000 ft");
+        there_and_back(&e, T(gui_scenario_undo_place));
     }
     T_CASE("stands: who is on them");
     aed_mark_none(&e);
@@ -598,7 +630,7 @@ static void places(void)
     T_EQ_INT(e.spot.at, SBX_AT_PARKING);
     aed_release(&e);
     T_EQ_STR(get(&e, 0, AED_C_PLACE), "101");
-    there_and_back(&e, "move an aircraft");
+    there_and_back(&e, T(gui_scenario_undo_move));
     T_CASE("freely it stays where it is put");
     (void)aed_press(&e, ft(-1200, -1000), TOL, 0);
     (void)aed_drag(&e, ft(-1190, -740), TOL, 1);
@@ -609,7 +641,7 @@ static void places(void)
     (void)aed_drag(&e, ft(20, 4000 + 5 * 6076), TOL, 0);
     T_EQ_INT(e.spot.at, SBX_AT_FINAL);
     aed_release(&e);
-    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 5 nm");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 5 NM");
     T_CASE("the handle turns a free one");
     T_EQ_INT(aed_place_at(&e, ft(3000, 3000)), 0);
     aed_seal(&e);
@@ -618,7 +650,7 @@ static void places(void)
     T_EQ_INT(aed_drag(&e, ft(3000, 5000), TOL, 0), AED_D_TURN);
     aed_release(&e);
     T_ASSERT(fabs(aed_aircraft(&e, 0)->heading - 93.0) < 0.6); /* east is 093 magnetic */
-    there_and_back(&e, "turn an aircraft");
+    there_and_back(&e, T(gui_scenario_undo_turn));
     T_EQ_INT(aed_set_heading(&e, 0), 0);
     T_ASSERT(aed_aircraft(&e, 0)->heading == 360.0);
     T_CASE("Escape gives a drag up");
@@ -681,7 +713,7 @@ static void problems(void)
 {
     aed e;
     sbx_issue i;
-    char label[64];
+    char label[AED_LABEL];
     some(&e, 4);
     T_CASE("two on one stand: the second one moves");
     aed_check(&e);
@@ -689,10 +721,10 @@ static void problems(void)
     SET(&e, 1, AED_C_PLACE, "101");
     T_ASSERT(issue(&e, SBX_I_SAME_SPOT, &i));
     T_EQ_INT(aed_fix_label(&e, &i, label, sizeof label), 1);
-    T_EQ_STR(label, "Move to 102");
+    T_EQ_STR(label, said(T(gui_scenario_fix_move_to), "102"));
     T_EQ_INT(aed_fix(&e, &i), 0);
     T_EQ_STR(get(&e, 1, AED_C_PLACE), "102");
-    there_and_back(&e, "fix a problem");
+    there_and_back(&e, T(gui_scenario_undo_fix));
     T_EQ_INT(aed_fix(&e, &i), -1); /* gone */
     T_CASE("a command that does not exist leads to the cell");
     SET(&e, 2, AED_C_DO, "tacksi a");
@@ -722,7 +754,7 @@ static void problems(void)
         T_EQ_INT(aed_fix_all(&e), 2);
         T_EQ_INT((long long)e.npast, (long long)n + 1);
         T_ASSERT(!issue(&e, SBX_I_SAME_SPOT, &i));
-        there_and_back(&e, "fix problems");
+        there_and_back(&e, T(gui_scenario_undo_fix_many));
     }
     aed_free(&e);
 }
@@ -757,7 +789,7 @@ static void dozens(void)
     T_ASSERT(aed_aircraft(&e, 0) == NULL);
     aed_check(&e);
     T_EQ_INT((long long)e.issues.n, 0);
-    there_and_back(&e, "add 6 aircraft");
+    there_and_back(&e, said(TN(gui_scenario_undo_add_many, 6), 6));
     T_CASE("only what there is room for");
     g.count = 40;
     T_EQ_INT(aed_generate(&e, &g, &a, why, sizeof why), 0);
@@ -1002,7 +1034,7 @@ static void rest(void)
     sbx_issues bad;
     sbx_issue i;
     sbx_apt t;
-    char label[64], z[SBX_CALLSIGN_MAX + 1];
+    char label[AED_LABEL], z[SBX_CALLSIGN_MAX + 1];
     size_t k;
     static const int codes[] = {SBX_I_CALLSIGN_BAD, SBX_I_CALLSIGN_TWICE, SBX_I_SAME_SPOT, SBX_I_BELOW_FIELD, SBX_I_NO_SURFACE,
                                 SBX_I_SPEED, SBX_I_AIRPORT, SBX_I_COMMAND, SBX_I_PLACE, SBX_I_NONE};
@@ -1015,11 +1047,11 @@ static void rest(void)
     T_EQ_INT(aed_test(&e, 0, AED_C_SQUAWK, "7000", why, sizeof why), 0);
     T_EQ_INT(aed_test(&e, 9, AED_C_SQUAWK, "7000", why, sizeof why), -1);
     T_EQ_STR(get(&e, 0, AED_C_SQUAWK), "2000");
-    T_EQ_STR(aed_col_name(AED_C_DO), "First commands");
+    T_EQ_STR(aed_col_name(AED_C_DO), T(gui_scenario_col_commands));
     T_CASE("what is open is part of what can be undone, and of what is unsaved");
     aed_mark_saved(&e);
     T_EQ_INT(aed_set_head(&e, AED_F_TITLE, "X", why, sizeof why), 0);
-    T_EQ_STR(aed_undo_label(&e), "change the title");
+    T_EQ_STR(aed_undo_label(&e), T(gui_scenario_undo_title));
     T_ASSERT(aed_dirty(&e));
     T_EQ_INT(aed_set_head(&e, AED_F_TITLE, "", why, sizeof why), 0);
     T_ASSERT(!aed_dirty(&e));
@@ -1082,12 +1114,12 @@ static void rest(void)
     T_EQ_STR(e.head.airport, "EITT");
     T_ASSERT(issue(&e, SBX_I_CALLSIGN_TWICE, &i));
     T_EQ_INT(aed_fix_label(&e, &i, label, sizeof label), 1);
-    T_EQ_STR(label, "Call it BAW9");
+    T_EQ_STR(label, said(T(gui_scenario_fix_callsign), "BAW9"));
     T_ASSERT(issue(&e, SBX_I_BELOW_FIELD, &i));
     T_ASSERT(aed_fix_all(&e) >= 2);
     T_EQ_STR(get(&e, 1, AED_C_CALLSIGN), "BAW9");
     T_ASSERT(!issue(&e, SBX_I_BELOW_FIELD, &i) && !issue(&e, SBX_I_CALLSIGN_TWICE, &i));
-    there_and_back(&e, "fix problems");
+    there_and_back(&e, T(gui_scenario_undo_fix_many));
     T_CASE("an issue that is not of this document does no harm");
     aed_seal(&e);
     for (k = 0; k < sizeof codes / sizeof codes[0]; k++) {
@@ -1227,13 +1259,13 @@ static void on_screen(void)
     T_EQ_INT((long long)e.cur, (long long)e.nview - 1);
     T_EQ_STR(get(&e, e.cur, AED_C_CALLSIGN), "RYR77");
     T_ASSERT(aed_aircraft(&e, e.cur)->at == SBX_AT_PARKING);
-    there_and_back(&e, "add an aircraft");
+    there_and_back(&e, T(gui_scenario_undo_add));
     aed_sort(&e, AED_C_CALLSIGN, 1);
     T_EQ_INT(aed_add(&e, AED_C_TYPE, "B738", 1, why, sizeof why), 0);
     T_ASSERT(e.sort < 0 && e.cur == e.nview - 1u);
     T_EQ_STR(get(&e, e.cur, AED_C_CALLSIGN), "RYR78"); /* like the last one */
     T_EQ_STR(get(&e, e.cur, AED_C_TYPE), "B738");
-    there_and_back(&e, "add an aircraft");
+    there_and_back(&e, T(gui_scenario_undo_add));
     T_CASE("a new one where the map was clicked");
     sp = aed_spot_at(&e, ft(-1200, -1000 + 250 * 6), TOL, 0);
     T_EQ_INT(sp.at, SBX_AT_PARKING);
@@ -1243,31 +1275,31 @@ static void on_screen(void)
     sp = aed_spot_at(&e, ft(10, 4000 + 6076 * 5), TOL, 0);
     T_EQ_INT(sp.at, SBX_AT_FINAL);
     T_EQ_INT(aed_new_at(&e, &sp, no_why, sizeof no_why), 0);
-    T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 5 nm");
+    T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 5 NM");
     T_EQ_STR(get(&e, e.cur, AED_C_ARR), "EITT");
     T_EQ_STR(get(&e, e.cur, AED_C_DEP), "");
     sp = aed_spot_at(&e, ft(10, 4000 + 6076 * 5), TOL, 1);
     T_EQ_INT(sp.at, SBX_AT_POSITION);
     T_EQ_INT(aed_new_at(&e, &sp, no_why, sizeof no_why), 0);
     T_EQ_INT(aed_aircraft(&e, e.cur)->at, SBX_AT_POSITION);
-    there_and_back(&e, "add an aircraft");
+    there_and_back(&e, T(gui_scenario_undo_add));
     aed_free(&e);
     T_CASE("a stream on final");
     some(&e, 3);
     aed_mark_all(&e);
     T_EQ_INT(aed_place_final(&e, "27", 5, 4, why, sizeof why), 0);
     T_EQ_INT(aed_place_final(&e, "27", 6, 4, why, sizeof why), 0); /* typing */
-    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 6 nm");
-    T_EQ_STR(get(&e, 1, AED_C_PLACE), "final 27 10 nm");
-    T_EQ_STR(get(&e, 2, AED_C_PLACE), "final 27 14 nm");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "final 27 6 NM");
+    T_EQ_STR(get(&e, 1, AED_C_PLACE), "final 27 10 NM");
+    T_EQ_STR(get(&e, 2, AED_C_PLACE), "final 27 14 NM");
     T_EQ_INT(aed_place_final(&e, "27", 90, 40, why, sizeof why), -1);
-    there_and_back(&e, "change a place");
+    there_and_back(&e, T(gui_scenario_undo_place));
     T_CASE("the time line: all that are chosen move together, and come back whole");
     aed_mark_all(&e);
     T_EQ_INT(aed_spread(&e, 60, 90), 3);
     T_EQ_INT(aed_spread(&e, 60, 120), 3);
     T_EQ_STR(get(&e, 2, AED_C_AFTER), "5:00");
-    there_and_back(&e, "change when aircraft join");
+    there_and_back(&e, T(gui_scenario_undo_times));
     aed_mark_all(&e);
     T_EQ_INT(aed_shift_time(&e, 1, 0), 0);
     T_EQ_STR(get(&e, 0, AED_C_AFTER), ""); /* it cannot come before the start */
@@ -1276,7 +1308,7 @@ static void on_screen(void)
     T_EQ_STR(get(&e, 0, AED_C_AFTER), "2:00"); /* and has kept its distance */
     T_EQ_STR(get(&e, 1, AED_C_AFTER), "4:00");
     T_EQ_STR(get(&e, 2, AED_C_AFTER), "6:00");
-    there_and_back(&e, "change when aircraft join");
+    there_and_back(&e, T(gui_scenario_undo_times));
     aed_mark_none(&e);
     aed_go(&e, 1, 0, 0);
     T_EQ_INT(aed_shift_time(&e, 1, 30), 0);
@@ -1544,9 +1576,9 @@ static void many(void)
     T_EQ_INT(aed_document(&e, &was), 0);
     rev = e.rev;
     TIMED(T_EQ_INT(aed_paste(&e, buf_slice(&b), why, sizeof why), -1));
-    T_EQ_STR(why, "The scenario is full: it holds 4000 rows.");
+    T_EQ_STR(why, said(T(gui_scenario_why_full), 4000));
     T_EQ_INT(aed_duplicate(&e, why, sizeof why), -1);
-    T_EQ_STR(why, "The scenario is full: it holds 4000 rows.");
+    T_EQ_STR(why, said(T(gui_scenario_why_full), 4000));
     T_EQ_INT(aed_new(&e, why, sizeof why), -1);
     T_EQ_INT(aed_new_heading(&e, "x", why, sizeof why), -1);
     T_EQ_INT(aed_add(&e, AED_C_CALLSIGN, "EIN9", 1, why, sizeof why), -1);
@@ -1586,7 +1618,7 @@ static void many(void)
     aed_go(&e, 0, 0, 0);
     aed_go(&e, 1, 0, 1);
     T_EQ_INT(aed_duplicate(&e, why, sizeof why), -1);
-    T_EQ_STR(why, "A scenario holds 4000 rows: there is room for 1 more.");
+    T_EQ_STR(why, said(TN(gui_scenario_why_room, 1), 4000, 1));
     printf("    the slowest: %.2f s\n", most);
     buf_free(&b);
     aed_free(&e);
@@ -1630,7 +1662,7 @@ static void copied(void)
     aed_init(&f);
     T_EQ_INT(aed_paste(&f, buf_slice(&b), why, sizeof why), 2);
     T_EQ_STR(get(&f, 0, AED_C_PLACE), "101");
-    T_EQ_STR(get(&f, 1, AED_C_PLACE), "final 27 8 nm");
+    T_EQ_STR(get(&f, 1, AED_C_PLACE), "final 27 8 NM");
     buf_reset(&b);
     T_CASE("nothing at all is copied without a mistake, too");
     aed_free(&e);
@@ -1662,14 +1694,14 @@ static void figures(void)
              {"53.42 -6.27 3.000 ft", NULL},
              {"53.42 -6.27 -100 ft", NULL},
              {"53.42 -6.27 -20 kt", NULL},
-             {"final 27 8 3000", "final 27 8 nm 3000 ft"},
+             {"final 27 8 3000", "final 27 8 NM 3000 ft"},
              {"final 27 8,5", NULL},
-             {"final 27 8.5 3,500", "final 27 8.5 nm 3500 ft"},
+             {"final 27 8.5 3,500", "final 27 8.5 NM 3500 ft"},
              {"final 27 8 3.000", NULL},
              {"final 27 8 -100 ft", NULL},
              {"final 27 8 61000 ft", NULL},
              {"radial 200 6 1.500", NULL},
-             {"radial 200 6 1500", "radial 200 6 nm 1500 ft"}},
+             {"radial 200 6 1500", "radial 200 6 NM 1500 ft"}},
       H[] = {{"3000", "3000"}, {"3,000", "3000"}, {" 3000 ft ", "3000"}, {"FL90", "9000"}, {"fl 90", "9000"}, {"250", "250"}, {"0", "0"}, {"1250.5", "1250.5"},
              {"3.000", NULL}, {"-100", NULL}, {"30,00", NULL}, {"3 000", NULL}, {"70000", NULL}, {"FL700", NULL}, {"", NULL}, {"x", NULL}, {"200 kt", NULL}, {"FL9.000", NULL}};
     aed e;
@@ -1703,7 +1735,7 @@ static void figures(void)
         }
     }
     T_EQ_INT(aed_parse_alt(&e, "3.000", &v, why, sizeof why), -1);
-    T_EQ_STR(why, "Is that 3 ft or 3000 ft? Write it without the point.");
+    T_EQ_STR(why, said(T(gui_scenario_why_point), "3", "3000"));
     T_CASE("below the sea there are airports, too");
     e.apt->field_ft = -11.0;
     T_EQ_INT(aed_parse_alt(&e, "-11", &v, why, sizeof why), 0);

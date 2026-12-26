@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "text/gui.h"
+
 #define PI 3.14159265358979323846
 #define DEG (PI / 180.0)
 #define NM_PER_RAD (180.0 / PI * 60.0)
@@ -120,6 +122,32 @@ void gm_str_text(gm_str *s, const char *p, size_t n)
         unsigned char c = (unsigned char)p[i];
         gm_str_putc(s, c < 0x20u || c == 0x7fu ? '?' : (char)c);
     }
+}
+
+void gm_str_fmt(gm_str *s, const char *fmt, ...)
+{
+    va_list ap;
+    size_t room = s->cap > s->n ? s->cap - s->n : 0, at;
+    int n;
+    if (room == 0)
+        return;
+    va_start(ap, fmt);
+    n = text_vsnprintf(s->p + s->n, room, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        s->p[s->n] = '\0';
+        return;
+    }
+    if ((size_t)n < room) {
+        s->n += (size_t)n;
+        return;
+    }
+    for (at = s->cap - 1u; at > s->n && ((unsigned char)s->p[at - 1u] & 0xC0u) == 0x80u; at--) {}
+    if (at > s->n) { /* p[at - 1] begins the last character: is all of it there? */
+        unsigned char c = (unsigned char)s->p[at - 1u];
+        s->n = at - 1u + (c >= 0xF0u ? 4u : c >= 0xE0u ? 3u : c >= 0xC0u ? 2u : 1u) > s->cap - 1u ? at - 1u : s->cap - 1u;
+    }
+    s->p[s->n] = '\0';
 }
 
 void gm_fmt_freq(gm_str *s, uint32_t khz)
@@ -880,12 +908,12 @@ int gm_chat_channel(gm_model *m, int kind, uint64_t session, uint32_t freq_khz)
         gm_str s;
         gm_str_init(&s, c->title, sizeof c->title);
         switch (kind) {
-        case GM_CH_SERVER: gm_str_puts(&s, "Server"); break;
+        case GM_CH_SERVER: gm_str_puts(&s, T(gui_map_channel_server)); break;
         case GM_CH_PRIVATE: gm_name_of(m, session, &s); break;
         case GM_CH_FREQ: gm_fmt_freq(&s, freq_khz); break;
-        case GM_CH_BROADCAST: gm_str_puts(&s, "Broadcast"); break;
-        case GM_CH_ATC: gm_str_puts(&s, "ATC"); break;
-        default: gm_str_puts(&s, "Nearby"); break;
+        case GM_CH_BROADCAST: gm_str_puts(&s, T(gui_map_channel_broadcast)); break;
+        case GM_CH_ATC: gm_str_puts(&s, T(gui_map_channel_atc)); break;
+        default: gm_str_puts(&s, T(gui_map_channel_nearby)); break;
         }
     }
     changed(m);
@@ -1017,16 +1045,6 @@ void gm_disconnected(gm_model *m, const char *why)
     changed(m);
 }
 
-static void log_pair(gm_model *m, uint32_t t_ms, int level, const char *a, const char *b)
-{
-    char line[GM_LOG_LEN];
-    gm_str s;
-    gm_str_init(&s, line, sizeof line);
-    gm_str_puts(&s, a);
-    gm_str_puts(&s, b);
-    gm_log(m, t_ms, level, line);
-}
-
 static void on_text(gm_model *m, const v2_text *t, uint32_t t_ms)
 {
     char who[24];
@@ -1048,12 +1066,19 @@ static void on_error(gm_model *m, const v2_error *e, uint32_t t_ms)
         p->at_ms = t_ms;
     }
     gm_str_init(&s, line, sizeof line);
-    gm_str_puts(&s, "server: ");
-    gm_str_puts(&s, name ? name : "error");
     if (e->message.n > 0) {
-        gm_str_puts(&s, ": ");
-        gm_str_text(&s, e->message.p, e->message.n);
-    }
+        char said[GM_LOG_LEN];
+        gm_str q;
+        gm_str_init(&q, said, sizeof said);
+        gm_str_text(&q, e->message.p, e->message.n);
+        if (name != NULL)
+            gm_str_fmt(&s, T(gui_map_events_server_error_said), name, said);
+        else
+            gm_str_fmt(&s, T(gui_map_events_server_error_unknown_said), said);
+    } else if (name != NULL)
+        gm_str_fmt(&s, T(gui_map_events_server_error), name);
+    else
+        gm_str_puts(&s, T(gui_map_events_server_error_unknown));
     gm_log(m, t_ms, e->code == V2_EC_NO_FLIGHT_PLAN ? 0 : 1, line);
 }
 
@@ -1085,10 +1110,17 @@ void gm_on_message(gm_model *m, const v2_msg *msg, uint32_t t_ms)
     case V2_MSG_DEVICE_KEY_RESULT:
         if (msg->u.device_key_result.result == V2_EC_OK) {
             m->st.device_registered = 1;
-            gm_log(m, t_ms, 0, "this device's key is registered: later logins need no password");
+            gm_log(m, t_ms, 0, T(gui_map_events_key_registered));
         } else {
             const char *name = v2_error_name(msg->u.device_key_result.result);
-            log_pair(m, t_ms, 1, "device key not registered: ", name ? name : "refused");
+            char line[GM_LOG_LEN];
+            gm_str s;
+            gm_str_init(&s, line, sizeof line);
+            if (name != NULL)
+                gm_str_fmt(&s, T(gui_map_events_key_refused), name);
+            else
+                gm_str_puts(&s, T(gui_map_events_key_refused_unknown));
+            gm_log(m, t_ms, 1, line);
         }
         changed(m);
         break;
@@ -1098,8 +1130,8 @@ void gm_on_message(gm_model *m, const v2_msg *msg, uint32_t t_ms)
 
 void gm_on_event(gm_model *m, const v2c_event *ev, uint32_t t_ms)
 {
-    char line[GM_LOG_LEN];
-    gm_str s;
+    char line[GM_LOG_LEN], id[24];
+    gm_str s, hex;
     gm_str_init(&s, line, sizeof line);
     switch (ev->type) {
     case V2C_EV_ONLINE:
@@ -1114,11 +1146,12 @@ void gm_on_event(gm_model *m, const v2c_event *ev, uint32_t t_ms)
             m->st.logins++;
         if (ev->code == V2_AUTH_DEVICE)
             m->st.device_registered = 1;
-        gm_str_puts(&s, ev->resumed ? "resumed as " : "online as ");
-        gm_str_puts(&s, m->st.label);
-        gm_str_puts(&s, " (session ");
-        gm_str_hex(&s, ev->session, 16);
-        gm_str_puts(&s, ev->code == V2_AUTH_DEVICE ? ", device key)" : ")");
+        gm_str_init(&hex, id, sizeof id);
+        gm_str_hex(&hex, ev->session, 16);
+        if (ev->code == V2_AUTH_DEVICE)
+            gm_str_fmt(&s, ev->resumed ? T(gui_map_events_resumed_key) : T(gui_map_events_online_key), m->st.label, id);
+        else
+            gm_str_fmt(&s, ev->resumed ? T(gui_map_events_resumed) : T(gui_map_events_online), m->st.label, id);
         gm_log(m, t_ms, 0, line);
         break;
     case V2C_EV_LOGIN_FAILED:
@@ -1130,15 +1163,14 @@ void gm_on_event(gm_model *m, const v2c_event *ev, uint32_t t_ms)
             const char *name = v2_error_name(ev->code);
             if (ev->text != NULL && ev->text[0]) {
                 gm_str_text(&s, ev->text, strlen(ev->text));
-            } else {
-                gm_str_puts(&s, "the server refused the login");
-                if (name != NULL) {
-                    gm_str_puts(&s, ": ");
-                    gm_str_puts(&s, name);
-                }
-            }
+            } else if (name != NULL)
+                gm_str_fmt(&s, T(gui_map_events_refused_code), name);
+            else
+                gm_str_puts(&s, T(gui_map_events_refused));
         }
-        log_pair(m, t_ms, 2, "login failed: ", m->st.reason);
+        gm_str_init(&s, line, sizeof line);
+        gm_str_fmt(&s, T(gui_map_events_login_failed), m->st.reason);
+        gm_log(m, t_ms, 2, line);
         gm_reset_session(m);
         break;
     case V2C_EV_MESSAGE:
@@ -1162,36 +1194,39 @@ void gm_on_event(gm_model *m, const v2c_event *ev, uint32_t t_ms)
         gm_str_init(&s, m->st.reason, sizeof m->st.reason);
         gm_str_text(&s, ev->text ? ev->text : "", ev->text ? strlen(ev->text) : 0u);
         if (s.n == 0)
-            gm_str_puts(&s, ev->code ? "connection lost" : "the server is unreachable");
-        log_pair(m, t_ms, ev->code ? 1 : 2, ev->code ? "offline, reconnecting: " : "offline: ", m->st.reason);
+            gm_str_puts(&s, ev->code ? T(gui_map_events_lost) : T(gui_map_events_unreachable));
+        gm_str_init(&s, line, sizeof line);
+        gm_str_fmt(&s, ev->code ? T(gui_map_events_offline_retry) : T(gui_map_events_offline), m->st.reason);
+        gm_log(m, t_ms, ev->code ? 1 : 2, line);
         break;
     case V2C_EV_KILLED:
         m->st.state = GM_FAILED;
         gm_str_init(&s, m->st.reason, sizeof m->st.reason);
-        gm_str_puts(&s, "disconnected by the server");
         if (ev->text != NULL && ev->text[0]) {
-            gm_str_puts(&s, ": ");
-            gm_str_text(&s, ev->text, strlen(ev->text));
-        }
+            char said[sizeof m->st.reason];
+            gm_str q;
+            gm_str_init(&q, said, sizeof said);
+            gm_str_text(&q, ev->text, strlen(ev->text));
+            gm_str_fmt(&s, T(gui_map_events_disconnected_said), said);
+        } else
+            gm_str_puts(&s, T(gui_map_events_disconnected));
         gm_log(m, t_ms, 2, m->st.reason);
         gm_reset_session(m);
         break;
     case V2C_EV_FAILOVER:
         m->st.failovers++;
         m->st.state = GM_RECONNECTING;
-        gm_str_puts(&s, "failing over to server ");
-        gm_str_u64(&s, (uint64_t)(ev->code >= 0 ? ev->code : 0) + 1u);
+        gm_str_fmt(&s, T(gui_map_events_failover), (ev->code >= 0 ? ev->code : 0) + 1);
         gm_log(m, t_ms, 1, line);
         break;
     case V2C_EV_DEVICE_REFUSED:
         m->st.device_registered = 0;
-        gm_log(m, t_ms, 1, "the server does not know this device key: the password is needed");
+        gm_log(m, t_ms, 1, T(gui_map_events_key_unknown));
         break;
     case V2C_EV_PEER:
-        gm_str_puts(&s, "peer ");
-        gm_str_hex(&s, ev->session, 16);
-        gm_str_puts(&s, ": ");
-        gm_str_puts(&s, ev->text ? ev->text : "");
+        gm_str_init(&hex, id, sizeof id);
+        gm_str_hex(&hex, ev->session, 16);
+        gm_str_fmt(&s, T(gui_map_events_peer), id, ev->text ? ev->text : "");
         gm_log(m, t_ms, 0, line);
         break;
     case V2C_EV_TOKEN: break;

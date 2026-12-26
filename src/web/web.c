@@ -9,6 +9,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "text/web.h"
 #include "web/internal.h"
 
 long long now_unix(void) { return (long long)time(NULL); }
@@ -82,10 +83,50 @@ void web_tick(web *w)
 
 void web_set_http(web *w, http_server *http) { w->http = http; }
 
-const char *password_problem(const char *pw)
+int password_ok(const char *pw)
 {
     size_t n = strlen(pw);
-    return n < AUTH_MIN_PASSWORD || n > AUTH_MAX_PASSWORD ? "password must be 8-72 bytes" : NULL;
+    return n >= AUTH_MIN_PASSWORD && n <= AUTH_MAX_PASSWORD;
+}
+
+static int is_api(const http_req *r) { return slice_has_prefix(http_path(r), "/api/"); }
+
+text_lang browser_lang(const http_req *r)
+{
+    slice h = http_header(r, "Accept-Language");
+    char want[512];
+    text_lang l;
+    if (h.n == 0 || h.n >= sizeof want)
+        return TEXT_ENGLISH;
+    memcpy(want, h.p, h.n);
+    want[h.n] = '\0';
+    l = text_lang_accept(want);
+    return l < 0 ? TEXT_ENGLISH : l;
+}
+
+void language_tag(text_lang l, char *out)
+{
+    size_t n = strlen(text_langs[l].tag);
+    if (n >= STORE_LANGUAGE_MAX)
+        n = 0; /* no such tag (tools/text.c refuses it) */
+    memcpy(out, text_langs[l].tag, n);
+    out[n] = '\0';
+}
+
+text_lang request_lang(const http_req *r, int *chosen)
+{
+    char tag[STORE_LANGUAGE_MAX];
+    text_lang l;
+    if (chosen != NULL)
+        *chosen = 0;
+    if (is_api(r))
+        return TEXT_ENGLISH;
+    if (http_cookie_get(r, LANGUAGE_COOKIE, tag, sizeof tag) == 0 && (l = text_lang_find(tag)) >= 0) {
+        if (chosen != NULL)
+            *chosen = 1;
+        return l;
+    }
+    return browser_lang(r);
 }
 
 void web_handle(void *ctx, http_req *r)
@@ -93,14 +134,19 @@ void web_handle(void *ctx, http_req *r)
     web *w = ctx;
     if (ops_route(w, r) || assets_route(r) || data_route(w, r) || api_route(w, r) || pages_route(w, r))
         return;
-    respond_text(r, 404, "not found\n");
+    respond_text(r, 404, NOSNIFF, TL(request_lang(r, NULL), web_plain_not_found));
 }
 
 /* ---- responses ---- */
 
-void respond_text(http_req *r, int status, const char *text)
+void respond_text(http_req *r, int status, const char *headers, const char *text)
 {
-    http_respond(r, status, "text/plain; charset=utf-8", NOSNIFF, text, strlen(text));
+    buf b;
+    buf_init(&b, 4096);
+    buf_puts(&b, text);
+    buf_putc(&b, '\n');
+    http_respond_buf(r, status, "text/plain; charset=utf-8", headers, &b);
+    buf_free(&b);
 }
 
 void respond_json(http_req *r, int status, const buf *b)
@@ -126,13 +172,18 @@ void respond_api_ok(http_req *r, int status, const buf *data)
     buf_free(&b);
 }
 
+void put_api_error(buf *b, const char *msg)
+{
+    buf_puts(b, "{\"version\":\"v1\",\"err\":");
+    json_put_string(b, msg);
+    buf_puts(b, ",\"data\":null}");
+}
+
 void respond_api_error(http_req *r, int status, const char *msg)
 {
     buf b;
     buf_init(&b, 4096);
-    buf_puts(&b, "{\"version\":\"v1\",\"err\":");
-    json_put_string(&b, msg);
-    buf_puts(&b, ",\"data\":null}");
+    put_api_error(&b, msg);
     respond_json(r, status, &b);
     buf_free(&b);
 }
@@ -242,6 +293,12 @@ int target_find(web *w, const char *target, fsd_online *o)
 int target_kick(web *w, const char *target, const char *reason)
 {
     unsigned long long id;
+    fsd_online o;
+    if (reason[0] == '\0') {
+        if (target_find(w, target, &o) != 0)
+            return -1;
+        reason = TL(o.lang, web_disconnect_by_supervisor);
+    }
     if (target_id(target, &id))
         return fsd_kick_id(w->dep.fsd, id, reason);
     return fsd_kick(w->dep.fsd, slice_cstr(target), reason);
@@ -541,21 +598,26 @@ int rate_allow(web *w, const http_req *r)
     return rate_allow_key(w, key, loop_now_ms());
 }
 
-int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const char *json_429)
+int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, too_many_fn too_many)
 {
     wreq *q;
     if (!rate_allow(w, r)) {
-        if (json_429)
-            http_respond(r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, json_429, strlen(json_429));
-        else
-            pages_note(w, r, 429, "Too many attempts", "Too many sign-in attempts. Wait a minute and try again.");
+        if (too_many) {
+            buf b;
+            buf_init(&b, 4096);
+            too_many(&b, request_lang(r, NULL));
+            http_respond_buf(r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, &b);
+            buf_free(&b);
+        } else {
+            pages_note(w, r, 429, TR(web_note_too_many_title), TR(web_note_too_many));
+        }
         return 0;
     }
     if (w->pw_inflight >= MAX_PASSWORD_JOBS) {
-        if (json_429)
-            respond_text(r, 503, "Server busy. Try again shortly.\n");
+        if (too_many)
+            respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_busy));
         else
-            pages_note(w, r, 503, "Server busy", "Many people are signing in. Go back and try again shortly.");
+            pages_note(w, r, 503, TR(web_note_busy_title), TR(web_note_busy));
         return 0;
     }
     q = wreq_new(w, r, work, finish);
@@ -607,13 +669,21 @@ static void resolve_viewer(wreq *q)
     }
     if (v->authed && v->u.network_rating < FSD_RATING_OBSERVER)
         v->authed = 0; /* suspended or inactive accounts cannot use the web either */
+    if (v->authed && v->via_session && !is_api(q->r)) {
+        char tag[STORE_LANGUAGE_MAX];
+        text_lang l;
+        if (store_language_get(q->w->dep.d, v->u.cid, tag, sizeof tag) == 0 && (l = text_lang_find(tag)) >= 0) {
+            q->lang = l;
+            q->lang_chosen = q->lang_kept = 1;
+        }
+    }
     /* CSRF: form posts made with a cookie session must carry its token. */
     if (v->via_session && slice_eq_cstr(http_method(q->r), "POST")) {
         char got[80];
         if (http_form_get(http_body(q->r), "csrf", got, sizeof got) != 0 || strlen(got) != 64 ||
             !crypto_equal(got, v->csrf, 64)) {
             v->authed = 0;
-            memcpy(q->msg, "Your session form expired. Please try again.", 45);
+            q->why = TR(web_flash_form_expired);
         }
     }
 }
@@ -637,13 +707,16 @@ wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish)
     wreq *q = calloc(1, sizeof *q);
     slice auth_h;
     if (q == NULL) {
-        respond_text(r, 503, "out of memory\n");
+        respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_out_of_memory));
         return NULL;
     }
     q->j.run = job_run;
     q->j.done = job_done;
     q->w = w;
     q->r = r;
+    q->lang = request_lang(r, &q->lang_chosen);
+    if (!is_api(r))
+        http_set_lang(r, q->lang);
     q->work = work;
     q->finish = finish;
     buf_init(&q->out, 32u * 1024 * 1024);

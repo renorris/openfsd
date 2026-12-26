@@ -637,7 +637,7 @@ static void test_render(void)
 
     /* messages with no FSD form */
     {
-        static const uint32_t none[] = {V2_MSG_RESUME_TOKEN, V2_MSG_EDGE_LIST, V2_MSG_LABEL_SET,
+        static const uint32_t none[] = {V2_MSG_RESUME_TOKEN, V2_MSG_EDGE_LIST, V2_MSG_LABEL_SET, V2_MSG_LANGUAGE,
                                         V2_MSG_LABEL_SEARCH, V2_MSG_LABEL_RESULT, V2_MSG_SESSION_NAME,
                                         V2_MSG_PRESSURE_DELTA, V2_MSG_GROUND, V2_MSG_ATC_CONFIG,
                                         V2_MSG_SECTOR_CLAIM, V2_MSG_SECTOR_RELEASE, V2_MSG_SECTOR_RESULT,

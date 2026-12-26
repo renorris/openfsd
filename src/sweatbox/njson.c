@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "sweatbox/text.h"
+#include "text/sweatbox.h"
 
 #define EXTRA_MEMBERS 64     /* unknown members of one object that are kept */
 #define EXTRA_DEPTH 20       /* how deep they may be nested in the file */
@@ -53,19 +54,19 @@ int nj_open(nj_doc *d, slice text, sbx_issues *is)
     memset(d, 0, sizeof *d);
     d->text = text;
     d->is = is;
+    d->lang = sbx_issues_lang(is);
     d->line = 1;
     d->t = malloc((size_t)cap * sizeof *d->t);
     if (d->t == NULL) {
-        sbx_issue_add(is, SBX_ERROR, 0, -1, -1, "There is not enough memory for the file.");
+        sbx_issue_add(is, SBX_ERROR, 0, -1, -1, TL(d->lang, sweatbox_file_no_memory));
         return -1;
     }
     d->n = json_parse_at(text, d->t, cap, &bad);
     if (d->n < 0) {
         int line = line_at(d, bad);
-        sbx_issue_add(is, SBX_ERROR, line, -1, -1,
-                      "This is not valid JSON: something is wrong in line %d, or just before it. A comma or a quote?", line);
+        sbx_issue_add(is, SBX_ERROR, line, -1, -1, TL(d->lang, sweatbox_file_json_invalid), line);
     } else if (d->t[0].kind != JSON_OBJECT) {
-        sbx_issue_add(is, SBX_ERROR, 1, -1, -1, "The file must be one object: { ... }.");
+        sbx_issue_add(is, SBX_ERROR, 1, -1, -1, TL(d->lang, sweatbox_file_json_not_object));
     } else {
         return 0;
     }
@@ -82,17 +83,27 @@ void nj_close(nj_doc *d)
 
 void nj_say(nj_doc *d, int severity, int tok, const char *fmt, ...)
 {
-    char text[160];
+    char text[400];
     va_list ap;
+    int line;
     if (d->is == NULL)
         return;
     va_start(ap, fmt);
-    vsnprintf(text, sizeof text, fmt, ap);
+    text_vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
     sbxt_mend(text, sizeof text);
     /* the line costs a walk: not for those that are only counted */
-    sbx_issue_add(d->is, severity, d->is->n < 500 ? nj_line(d, tok) : 0, -1, -1, "%s%s%s", d->where, d->where[0] ? ": " : "",
-                  text);
+    line = d->is->n < 500 ? nj_line(d, tok) : 0;
+    if (d->where[0] != '\0')
+        sbx_issue_add(d->is, severity, line, -1, -1, TL(d->lang, sweatbox_file_json_at_place), d->where, text);
+    else
+        sbx_issue_add(d->is, severity, line, -1, -1, "%s", text);
+}
+
+const char *nj_plain(double v, char *out)
+{
+    snprintf(out, NJ_NUMBER_MAX, "%g", v);
+    return out;
 }
 
 /* A token with all in it, without blanks. -1: nested too deeply. */
@@ -133,7 +144,7 @@ static int put_token(const json_tok *t, int tok, buf *b)
     return 0;
 }
 
-int nj_members(nj_doc *d, int tok, const char *what, const char *const *names, int n, int *at, buf *extra)
+int nj_members(nj_doc *d, int tok, const char *member, const char *const *names, int n, int *at, buf *extra)
 {
     int kept[EXTRA_MEMBERS], nk = 0, dropped = 0, i, k;
     char q[48];
@@ -142,7 +153,8 @@ int nj_members(nj_doc *d, int tok, const char *what, const char *const *names, i
     if (tok < 0)
         return -1;
     if (d->t[tok].kind != JSON_OBJECT) {
-        nj_say(d, SBX_ERROR, tok, "%s must be an object: { ... }.", what);
+        if (member != NULL)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_json_object), member);
         return -1;
     }
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i + 1].end) {
@@ -153,13 +165,13 @@ int nj_members(nj_doc *d, int tok, const char *what, const char *const *names, i
             if (at[k] < 0)
                 at[k] = i + 1;
             else
-                nj_say(d, SBX_ERROR, i, "\"%s\" is there twice: the first one counts.", names[k]);
+                nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_json_twice), names[k]);
             continue;
         }
         for (k = 0; k < nk && !slice_eq(d->t[kept[k]].raw, d->t[i].raw); k++)
             ;
         if (k < nk) {
-            nj_say(d, SBX_ERROR, i, "\"%s\" is there twice: the first one counts.", sbxt_quote(d->t[i].raw, q, sizeof q));
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_json_twice), sbxt_quote(d->t[i].raw, q, sizeof q));
             continue;
         }
         if (extra == NULL || nk >= EXTRA_MEMBERS) {
@@ -180,7 +192,7 @@ int nj_members(nj_doc *d, int tok, const char *what, const char *const *names, i
         kept[nk++] = i;
     }
     if (dropped > 0)
-        nj_say(d, SBX_WARN, tok, "%d members that this version does not know were left out.", dropped);
+        nj_say(d, SBX_WARN, tok, TNL(d->lang, sweatbox_file_json_unknown, dropped), dropped);
     return 0;
 }
 
@@ -208,13 +220,15 @@ char *nj_extra(const buf *extra)
     return s;
 }
 
-int nj_number(nj_doc *d, int tok, const char *what, double lo, double hi, int decimals, double *out)
+int nj_number(nj_doc *d, int tok, const char *member, double lo, double hi, int decimals, double *out)
 {
+    char low[NJ_NUMBER_MAX], high[NJ_NUMBER_MAX];
     double v;
     if (tok < 0)
         return -1;
     if (json_double(&d->t[tok], &v) != 0 || !(v >= lo && v <= hi)) {
-        nj_say(d, SBX_ERROR, tok, "%s must be a number from %g to %g.", what, lo, hi);
+        if (member != NULL)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_json_number), member, nj_plain(lo, low), nj_plain(hi, high));
         return -1;
     }
     *out = sbxt_round(v, decimals);
@@ -234,24 +248,27 @@ static char *decoded(nj_doc *d, int tok, size_t *n)
     return s;
 }
 
-int nj_text(nj_doc *d, int tok, const char *what, char *out, size_t cap)
+int nj_text(nj_doc *d, int tok, const char *member, char *out, size_t cap)
 {
     size_t n;
     char *s;
+    int was_cut;
     if (tok < 0)
         return -1;
     s = decoded(d, tok, &n);
     if (s == NULL) {
-        nj_say(d, SBX_ERROR, tok, "%s must be text.", what);
+        if (member != NULL)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_json_text), member);
         return -1;
     }
-    if (sbxt_copy(out, cap, sbxt_trim(slice_make(s, n))))
-        nj_say(d, SBX_WARN, tok, "%s was too long and was cut.", what);
+    was_cut = sbxt_copy(out, cap, sbxt_trim(slice_make(s, n)));
     free(s);
-    return 0;
+    if (was_cut && member != NULL)
+        nj_say(d, SBX_WARN, tok, TL(d->lang, sweatbox_file_json_text_cut), member);
+    return was_cut && member == NULL;
 }
 
-int nj_word(nj_doc *d, int tok, const char *what, const char *const *words, int n, int *out)
+int nj_word(nj_doc *d, int tok, const char *member, const char *const *words, int n, int *out)
 {
     char list[96];
     int i;
@@ -267,33 +284,35 @@ int nj_word(nj_doc *d, int tok, const char *what, const char *const *words, int 
         }
     }
     list[0] = '\0';
-    for (i = 0; i < n && k < sizeof list; i++)
-        k += (size_t)snprintf(list + k, sizeof list - k, "%s\"%s\"", i == 0 ? "" : i + 1 == n ? " or " : ", ", words[i]);
-    nj_say(d, SBX_ERROR, tok, "%s must be %s.", what, list);
+    for (i = 0; i + 1 < n && k < sizeof list; i++)
+        k += (size_t)snprintf(list + k, sizeof list - k, "%s\"%s\"", i == 0 ? "" : ", ", words[i]);
+    nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_json_one_of), member, list, words[n - 1]);
     return -1;
 }
 
-int nj_point(nj_doc *d, int tok, const char *what, sbx_pt *out)
+int nj_point(nj_doc *d, int tok, const char *member, sbx_pt *out)
 {
     const json_tok *t = d->t;
     if (tok < 0)
         return -1;
     if (t[tok].kind != JSON_ARRAY || t[tok].size != 2 || t[tok].end != tok + 3 || json_double(&t[tok + 1], &out->lat) != 0 ||
         json_double(&t[tok + 2], &out->lon) != 0 || !(fabs(out->lat) <= 90) || !(fabs(out->lon) <= 180)) {
-        nj_say(d, SBX_ERROR, tok, "%s must be [latitude, longitude].", what);
+        if (member != NULL)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_json_point), member);
         return -1;
     }
     *out = sbxt_round_pt(*out);
     return 0;
 }
 
-int nj_array(nj_doc *d, int tok, const char *what)
+int nj_array(nj_doc *d, int tok, const char *member)
 {
     if (tok < 0)
         return -1;
     if (d->t[tok].kind == JSON_ARRAY)
         return 0;
-    nj_say(d, SBX_ERROR, tok, "%s must be a list: [ ... ].", what);
+    if (member != NULL)
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_json_list), member);
     return -1;
 }
 
@@ -320,7 +339,7 @@ static void clean_lines(buf *b, slice s)
     }
 }
 
-char *nj_lines(nj_doc *d, int tok, const char *what)
+char *nj_lines(nj_doc *d, int tok, const char *member)
 {
     buf b;
     char *s, *out = NULL;
@@ -347,7 +366,7 @@ char *nj_lines(nj_doc *d, int tok, const char *what)
         free(s);
     }
     if (!ok)
-        nj_say(d, SBX_ERROR, tok, "%s must be text, or a list of lines.", what);
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_json_lines), member);
     else if (!b.err)
         out = sbxt_dup(b.p, b.len);
     buf_free(&b);

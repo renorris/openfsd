@@ -190,7 +190,7 @@ namespace Openfsd.Adapter.Vpilot
             foreach (var a in aircraft.Values.ToList())
                 if (a.Type.Length == 0 && a.Said.Length == 0 && a.Peer.Aircraft.Length == 0 && (DateTime.UtcNow - a.Since).TotalSeconds >= TypeWaitSeconds)
                 {
-                    host.Log.Write(a.Peer.Callsign + " does not say what type it is: shown as the model for unknown types");
+                    host.Log.Write(Text.LogNoType(a.Peer.Callsign));
                     TypeKnown(a.Peer.Session, NoType);
                 }
         }

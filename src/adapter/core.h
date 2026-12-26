@@ -25,6 +25,8 @@ typedef struct {
     const uint8_t *device_secret;  /* 64 bytes, copied; NULL: none */
     int p2p;                       /* V2_P2P_* */
     const char *p2p_group;
+    const char *language;          /* oa_config's */
+    int language_chosen;
     uint32_t hold_ms;              /* 0: oa_abandon logs off */
     uint32_t position_ms;
     /* The device key's registration, kept by the host. */

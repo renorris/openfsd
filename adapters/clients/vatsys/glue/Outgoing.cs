@@ -56,11 +56,11 @@ namespace Openfsd.Vatsys
                     r.Controller = Position(x, v);
                     break;
                 case PDUSecondaryVisCenter _:
-                    r.Dropped = "goes with the position";
+                    r.Dropped = Openfsd.Text.LogDroppedWithPosition;
                     break;
                 case PDUTextMessage x:
                     if (x.To == PlanService)
-                        r.Dropped = "the network keeps this itself";
+                        r.Dropped = Openfsd.Text.LogDroppedNetworkKeeps;
                     else if (x.To == Nearby || x.To == AtcChat)
                         r.Messages.Add(new OaMessage { Type = OaMessageType.Text, Dest = OaDest.AtcChat, Text = x.Message });
                     else
@@ -69,7 +69,7 @@ namespace Openfsd.Vatsys
                 case PDURadioMessage x:
                     var khz = Freq.ToKhz(x.Frequencies);
                     if (khz.Length == 0)
-                        r.Dropped = "no frequency";
+                        r.Dropped = Openfsd.Text.LogDroppedNoFrequency;
                     else
                         r.Messages.Add(new OaMessage { Type = OaMessageType.Text, Dest = OaDest.Frequency, FreqKhz = khz, Text = x.Message });
                     break;
@@ -125,10 +125,10 @@ namespace Openfsd.Vatsys
                 case PDUClientIdentification _:
                 case PDUAddATC _:
                 case PDUDeleteATC _:
-                    r.Dropped = "login and logoff are the library's";
+                    r.Dropped = Openfsd.Text.LogDroppedLibraryLogsIn;
                     break;
                 case PDULandLineCommand _:
-                    r.Dropped = "voice line";
+                    r.Dropped = Openfsd.Text.LogDroppedVoiceLine;
                     break;
             }
         }
@@ -247,7 +247,7 @@ namespace Openfsd.Vatsys
             {
                 // It also sends these for a flight that has no callsign yet.
                 if (AboutAircraft(op) && (args.Count == 0 || args[0].Length == 0))
-                    r.Dropped = "coordination without an aircraft";
+                    r.Dropped = Openfsd.Text.LogDroppedCoordinationUnnamed;
                 else
                     r.Messages.Add(Data(v, x.To, args.Count > 0 ? args[0] : null, op, args.Skip(1).ToArray()));
                 return;
@@ -264,13 +264,13 @@ namespace Openfsd.Vatsys
                         if (args.Count > 0)
                             r.Messages.Add(Target(v, args[0], new OaMessage { Type = OaMessageType.PlanRequest }));
                         else
-                            r.Dropped = "a plan request without an aircraft";
+                            r.Dropped = Openfsd.Text.LogDroppedPlanRequestUnnamed;
                         break;
                     case ClientQueryType.Capabilities:
                         r.Messages.Add(new OaMessage { Type = OaMessageType.Query, Op = (int)OaQuery.Caps, Dest = OaDest.Server });
                         break;
                     case ClientQueryType.PublicIP:
-                        r.Dropped = "the client only passes the address on to others";
+                        r.Dropped = Openfsd.Text.LogDroppedAddressOnly;
                         break;
                 }
                 return;
@@ -320,7 +320,7 @@ namespace Openfsd.Vatsys
         {
             if (x.To == Server)
             {
-                r.Dropped = "the server does not ask";
+                r.Dropped = Openfsd.Text.LogDroppedServerAsksNot;
                 return;
             }
             var args = (x.Payload ?? new List<string>()).Select(a => a ?? "").ToArray();

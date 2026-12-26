@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 #define GEN_MAX 50           /* aircraft of one command */
 #define STAND_FT 60.0        /* that near to a stand it is on it */
@@ -206,7 +207,7 @@ static char weight_of(const sbx_acdef *d)
     return 0;
 }
 
-int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id)
+int gen_from_def(sbx_sim *s, const sbx_acdef *d, text_lang lang, char *err, size_t cap, uint32_t *id)
 {
     char cs[SBX_CALLSIGN_MAX + 1];
     ac *c;
@@ -216,12 +217,12 @@ int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t
     err[0] = '\0';
     copy_upper(cs, sizeof cs, d->callsign);
     if (!callsign_ok(s, cs)) {
-        snprintf(err, cap, "%s: the callsign is taken, or not one.", cs);
+        text_snprintf(err, cap, callsign_form(cs) ? TL(lang, sweatbox_notice_callsign_taken) : TL(lang, sweatbox_notice_callsign), cs);
         return -1;
     }
     c = sim_new_ac(s);
     if (c == NULL) {
-        snprintf(err, cap, "There are %u aircraft already, no more fit.", s->cfg.max_aircraft);
+        text_snprintf(err, cap, TNL(lang, sweatbox_notice_full, s->cfg.max_aircraft), s->cfg.max_aircraft);
         return -1;
     }
     *id = c->pub.id;
@@ -264,7 +265,7 @@ int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t
     } else {
         double alt = d->alt_ft;
         if (alt < field + 200.0 && d->at != SBX_AT_FINAL) {
-            snprintf(err, cap, "%s: %.0f ft is too low to fly, put at %.0f ft.", cs, alt, field + 500.0);
+            text_snprintf(err, cap, TL(lang, sweatbox_notice_too_low), cs, alt, field + 500.0);
             alt = field + 500.0;
         }
         kt = clampd(kt, fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, alt));
@@ -288,7 +289,7 @@ int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t
     ac_refresh(s, c);
     for (i = 0; i < d->ncmd; i++) /* they can take long: as work of their own */
         if (sim_later(s, *id, s->st.ms, d->cmd[i], 1) != 0 && err[0] == '\0')
-            snprintf(err, cap, "%s: Out of memory.", cs);
+            text_snprintf(err, cap, TL(lang, sweatbox_notice_no_memory), cs);
     return 0;
 }
 
@@ -321,20 +322,16 @@ static void file_type(const sbx_sim *s, char *out, size_t cap, const sbx_type *t
 
 /* ---- add -------------------------------------------------------------------------------------- */
 
-#define ADD_HELP1 "Missing parameters. Example: \"add i h j 4r 15\" or \"add v s p @b8\". " \
-                  "You can optionally add the type designator as the last parameter."
-#define ADD_HELP2 "Missing or too many parameters. Example: \"add i h j 4r 15\" or \"add v s p @b8\" or \"add v s p -270 10 2500\". " \
-                  "You can optionally add the type designator as the last parameter."
-
-static int add_no(char *text, size_t cap, const char *why)
+static int add_no(const sbx_sim *s, char *text, size_t cap, text_ref why)
 {
-    copy_str(text, cap, why);
+    copy_str(text, cap, text_get(s->cfg.lang, why));
     return -1;
 }
 
 int gen_add(sbx_sim *s, const char *args, char *text, size_t cap)
 {
-    char w[8][32], err[200], airline[4];
+    const text_lang lang = s->cfg.lang;
+    char w[8][32], err[400], airline[4];
     size_t n = 0;
     const char *p = args, *named = "";
     char rules, weight, engine;
@@ -348,72 +345,78 @@ int gen_add(sbx_sim *s, const char *args, char *text, size_t cap)
     while (p[0] != '\0' && n < 8u)
         p = next_word(p, w[n++], sizeof w[0]);
     if (n < 4u)
-        return add_no(text, cap, ADD_HELP1);
+        return add_no(s, text, cap, TR(sweatbox_refused_add_missing));
     if (n > 7u || p[0] != '\0')
-        return add_no(text, cap, ADD_HELP2);
+        return add_no(s, text, cap, TR(sweatbox_refused_add_parameters));
     rules = upper(w[0][0]);
     weight = upper(w[1][0]);
     engine = upper(w[2][0]);
     if ((rules != 'V' && rules != 'I') || w[0][1] != '\0')
-        return add_no(text, cap, "Invalid flight rules. Must be V or I.");
+        return add_no(s, text, cap, TR(sweatbox_refused_add_rules));
     if (strchr("SMLH", weight) == NULL || weight == '\0' || w[1][1] != '\0')
-        return add_no(text, cap, "Invalid weight class. Must be S, M, L or H.");
+        return add_no(s, text, cap, TR(sweatbox_refused_add_weight));
     if (strchr("PTJH", engine) == NULL || engine == '\0' || w[2][1] != '\0')
-        return add_no(text, cap, "Invalid engine type. Must be P, T, J or H.");
+        return add_no(s, text, cap, TR(sweatbox_refused_add_engine));
     if (!sbx_type_combination(weight, engine))
-        return add_no(text, cap, "Invalid combination of weight class and engine type.");
+        return add_no(s, text, cap, TR(sweatbox_refused_add_combination));
     if (w[3][0] == '@') {
         form = STAND;
         if (n > 5u)
-            return add_no(text, cap, ADD_HELP2);
+            return add_no(s, text, cap, TR(sweatbox_refused_add_parameters));
         named = n == 5u ? w[4] : "";
         stand = sbx_apt_find(&s->apt, SBX_PARKING, w[3] + 1, NULL);
         if (stand < 0) {
-            snprintf(text, cap, "Parking space %s not found in airport file.", w[3] + 1);
+            text_snprintf(text, cap, TL(lang, sweatbox_refused_add_no_stand), w[3] + 1);
             return -1;
         }
     } else if (w[3][0] == '-') {
         form = RADIAL;
         if (n < 6u)
-            return add_no(text, cap, "Must be at least 6 parameters if specifying a radial. Example: \"add v s p -270 15 2500\".");
+            return add_no(s, text, cap, TR(sweatbox_refused_add_radial_parameters));
         named = n == 7u ? w[6] : "";
         if (word_num(w[3] + 1, 0.0, 360.0, &bearing) != 0)
-            return add_no(text, cap, "Invalid radial.");
+            return add_no(s, text, cap, TR(sweatbox_refused_add_radial));
         if (word_num(w[4], 1.0, 500.0, &nm) != 0)
-            return add_no(text, cap, "Invalid distance. Must be between 1 and 500.");
+            return add_no(s, text, cap, TR(sweatbox_refused_add_distance));
         if (word_num(w[5], -2000.0, 60000.0, &alt) != 0)
-            return add_no(text, cap, "Invalid altitude.");
-        if (alt < sim_field(s) + 200.0)
-            return add_no(text, cap, "Specified altitude is below field elevation.");
+            return add_no(s, text, cap, TR(sweatbox_refused_add_altitude));
+        if (alt < sim_field(s) + 200.0) {
+            text_snprintf(text, cap, TL(lang, sweatbox_refused_add_low), alt, ceil(sim_field(s) + 200.0));
+            return -1;
+        }
     } else {
         form = FINAL;
         if (n == 4u)
-            return add_no(text, cap, "4th parameter must be a parking space if only specifying 4 parameters.");
+            return add_no(s, text, cap, TR(sweatbox_refused_add_fourth));
         if (n > 6u)
-            return add_no(text, cap, ADD_HELP2);
+            return add_no(s, text, cap, TR(sweatbox_refused_add_parameters));
         named = n == 6u ? w[5] : "";
-        if (sbx_apt_find(&s->apt, SBX_RUNWAY, w[3], NULL) < 0)
-            return add_no(text, cap, "Runway not found in airport file.");
+        if (sbx_apt_find(&s->apt, SBX_RUNWAY, w[3], NULL) < 0) {
+            text_snprintf(text, cap, TL(lang, sweatbox_refused_no_runway), w[3]);
+            return -1;
+        }
         if (word_num(w[4], 1.0, 500.0, &nm) != 0)
-            return add_no(text, cap, "Invalid distance. Must be between 1 and 500.");
+            return add_no(s, text, cap, TR(sweatbox_refused_add_distance));
     }
     memset(&wi, 0, sizeof wi);
     wi.engine = engine;
     wi.weight = weight;
     if (named[0] != '\0') {
-        if (strlen(named) > SBX_TYPE_MAX)
-            return add_no(text, cap, "Invalid aircraft type.");
+        if (strlen(named) > SBX_TYPE_MAX) {
+            text_snprintf(text, cap, TL(lang, sweatbox_refused_add_type), SBX_TYPE_MAX);
+            return -1;
+        }
         wi.type = t = sbx_type_like(named, engine, weight);
     }
     airline_for(s, rules, &wi, airline);
     if (t == NULL)
         t = pick_type(s, &wi, airline);
     if (t == NULL)
-        return add_no(text, cap, "Invalid combination of weight class and engine type.");
+        return add_no(s, text, cap, TR(sweatbox_refused_add_combination));
     if (stand >= 0) {
         const ac *o = stands_on(s, s->g.p[s->g.first[stand]], stand);
         if (o != NULL) {
-            snprintf(text, cap, "Parking space %s is taken by %s.", s->apt.s[stand].name, o->pub.callsign);
+            text_snprintf(text, cap, TL(lang, sweatbox_refused_stand_taken), s->apt.s[stand].name, o->pub.callsign);
             return -1;
         }
     }
@@ -424,20 +427,23 @@ int gen_add(sbx_sim *s, const char *args, char *text, size_t cap)
     else
         file_type(s, d.type, sizeof d.type, t);
     if (form == STAND)
-        rc = sbx_place_parking(&d, &s->apt, w[3] + 1, err, sizeof err);
+        rc = sbx_place_parking(&d, &s->apt, w[3] + 1, lang, err, sizeof err);
     else if (form == FINAL)
-        rc = sbx_place_final(&d, &s->apt, w[3], nm, err, sizeof err);
+        rc = sbx_place_final(&d, &s->apt, w[3], nm, lang, err, sizeof err);
     else
-        rc = sbx_place_radial(&d, &s->apt, bearing, nm, alt, err, sizeof err);
+        rc = sbx_place_radial(&d, &s->apt, bearing, nm, alt, lang, err, sizeof err);
     if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
-        copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
+        copy_str(err, sizeof err, TL(lang, sweatbox_refused_no_callsign));
         rc = -1;
     }
     if (rc == 0)
-        rc = gen_from_def(s, &d, err, sizeof err, &id);
+        rc = gen_from_def(s, &d, lang, err, sizeof err, &id);
     if (rc == 0) {
         const ac *c = sim_get(s, id);
-        snprintf(text, cap, "Aircraft added: %s, type %s%s%s", c->pub.callsign, c->pub.type, err[0] != '\0' ? ". " : "", err);
+        if (err[0] != '\0')
+            text_snprintf(text, cap, TL(lang, sweatbox_answer_added_but), c->pub.callsign, c->pub.type, err);
+        else
+            text_snprintf(text, cap, TL(lang, sweatbox_answer_added), c->pub.callsign, c->pub.type);
     } else
         copy_str(text, cap, err);
     sbx_acdef_free(&d);
@@ -468,7 +474,7 @@ static double seconds_to_go(const sbx_type *t, double nm)
 }
 
 typedef struct {
-    char list[200];
+    char list[600];
     unsigned n;
 } names;
 
@@ -484,7 +490,8 @@ static void add_name(names *l, const char *cs)
 
 int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
 {
-    char w[5][32], rw[32], text[400], err[200];
+    const text_lang lang = s->cfg.lang;
+    char w[5][32], rw[32], text[SAY_MAX], err[400];
     size_t n = 0, i;
     const char *p = args, *mix = "";
     rwview rv;
@@ -497,15 +504,16 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
     while (p[0] != '\0' && n < 5u)
         p = next_word(p, w[n++], sizeof w[0]);
     if (n < 2u || n > 4u) {
-        SAY("Which runway, and how many? Example: \"arrivals 28r 6 5 jjt\"");
+        SAY(TL(lang, sweatbox_refused_arrivals_what));
         return -1;
     }
     if (rw_find(&s->g, w[0], &rv) != 0) {
-        SAY("Runway not found in airport file.");
+        text_snprintf(text, sizeof text, TL(lang, sweatbox_refused_no_runway), w[0]);
+        SAY(text);
         return -1;
     }
     if (slice_to_int(slice_cstr(w[1]), 1, GEN_MAX, &count) != 0) {
-        SAY("How many? 1 to 50.");
+        SAY(TL(lang, sweatbox_refused_arrivals_count));
         return -1;
     }
     for (i = 2; i < n; i++) {
@@ -516,7 +524,7 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         } else if (w[i][0] != '\0' && mix_ok(w[i])) {
             mix = w[i];
         } else {
-            SAY("Miles between them are 2 to 50, the mix is of the letters j, t, p and h.");
+            SAY(TL(lang, sweatbox_refused_arrivals_mix));
             return -1;
         }
     }
@@ -551,7 +559,7 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         airline_for(s, rules, &wi, airline);
         t = pick_type(s, &wi, airline);
         if (t == NULL) {
-            copy_str(err, sizeof err, "No aircraft of that kind can land on this runway.");
+            copy_str(err, sizeof err, TL(lang, sweatbox_refused_arrivals_no_type));
             break;
         }
         behind = gap * 3600.0 / t->final_kt;
@@ -559,19 +567,19 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         while (last_nm > 0.0 && nm < 200.0 && seconds_to_go(t, nm) < last_s + behind)
             nm += 0.25;
         if (nm >= 200.0) {
-            copy_str(err, sizeof err, "The next would be more than 200 miles away.");
+            copy_str(err, sizeof err, TL(lang, sweatbox_refused_arrivals_far));
             break;
         }
         sbx_acdef_init(&d);
         plan_for(s, &d, t, rules, 0);
         file_type(s, d.type, sizeof d.type, t);
-        rc = sbx_place_final(&d, &s->apt, w[0], nm, err, sizeof err);
+        rc = sbx_place_final(&d, &s->apt, w[0], nm, lang, err, sizeof err);
         if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
-            copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
+            copy_str(err, sizeof err, TL(lang, sweatbox_refused_no_callsign));
             rc = -1;
         }
         if (rc == 0)
-            rc = gen_from_def(s, &d, err, sizeof err, &id);
+            rc = gen_from_def(s, &d, lang, err, sizeof err, &id);
         if (rc == 0)
             add_name(&l, d.callsign);
         sbx_acdef_free(&d);
@@ -587,7 +595,7 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         return -1;
     }
     copy_upper(rw, sizeof rw, w[0]);
-    snprintf(text, sizeof text, "%u arrival%s for %s, %.0f to %.0f miles out: %s", l.n, l.n == 1u ? "" : "s", rw, first, last_nm, l.list);
+    text_snprintf(text, sizeof text, TNL(lang, sweatbox_answer_arrivals, l.n), l.n, rw, first, last_nm, l.list);
     SAY(text);
     if ((int)l.n < count)
         SAY(err);
@@ -702,7 +710,8 @@ static int stand_suits(sbx_sim *s, const stand *v, const sbx_type *t, const char
 
 int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
 {
-    char w[3][32], text[400], err[200];
+    const text_lang lang = s->cfg.lang;
+    char w[3][32], text[SAY_MAX], err[400];
     size_t n = 0, i;
     const char *p = args, *mix = "";
     int count, k;
@@ -712,17 +721,17 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
     names l;
     memset(&l, 0, sizeof l);
     memset(w, 0, sizeof w);
-    copy_str(err, sizeof err, "There is no free stand that fits.");
+    copy_str(err, sizeof err, TL(lang, sweatbox_refused_departures_no_stand));
     while (p[0] != '\0' && n < 3u)
         p = next_word(p, w[n++], sizeof w[0]);
     if (n < 1u || n > 2u || slice_to_int(slice_cstr(w[0]), 1, GEN_MAX, &count) != 0) {
-        SAY("How many? 1 to 50. Example: \"departures 8 jjjt\"");
+        SAY(TL(lang, sweatbox_refused_departures_count));
         return -1;
     }
     if (n == 2u) {
         mix = w[1];
         if (!mix_ok(mix)) {
-            SAY("The mix is of the letters j, t, p and h.");
+            SAY(TL(lang, sweatbox_refused_departures_mix));
             return -1;
         }
     }
@@ -730,13 +739,13 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         longest = fmax(longest, s->g.rw[i].len);
     v = malloc((s->apt.ns + 1u) * sizeof *v);
     if (v == NULL) {
-        SAY("Out of memory.");
+        SAY(TL(lang, sweatbox_load_no_memory));
         return -1;
     }
     ns = stands_now(s, v);
     if (ns == 0) {
         free(v);
-        SAY("The airport has no parking spaces.");
+        SAY(TL(lang, sweatbox_refused_departures_no_stands));
         return -1;
     }
     if (mix[0] == '\0')
@@ -770,7 +779,7 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
                     at = v[i].at;
             }
             if (s->work < 0) {
-                copy_str(err, sizeof err, "More would take too long at this airport: ask for them in another command.");
+                copy_str(err, sizeof err, TL(lang, sweatbox_refused_departures_work));
                 break;
             }
             if (at < 0)
@@ -779,19 +788,19 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
             sbx_acdef_init(&d);
             plan_for(s, &d, t, rules, 1);
             file_type(s, d.type, sizeof d.type, t);
-            rc = sbx_place_parking(&d, &s->apt, s->apt.s[at].name, err, sizeof err);
+            rc = sbx_place_parking(&d, &s->apt, s->apt.s[at].name, lang, err, sizeof err);
             if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
-                copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
+                copy_str(err, sizeof err, TL(lang, sweatbox_refused_no_callsign));
                 rc = -1;
             }
             if (rc == 0)
-                rc = gen_from_def(s, &d, err, sizeof err, &id);
+                rc = gen_from_def(s, &d, lang, err, sizeof err, &id);
             if (rc == 0) {
-                char one[48];
+                char one[100];
                 stand_beside(s, v, ns, sim_get(s, id));
-                snprintf(one, sizeof one, "%s at %s", d.callsign, s->apt.s[at].name);
+                text_snprintf(one, sizeof one, TL(lang, sweatbox_answer_departure), d.callsign, s->apt.s[at].name);
                 add_name(&l, one);
-                copy_str(err, sizeof err, "There is no other free stand that fits.");
+                copy_str(err, sizeof err, TL(lang, sweatbox_refused_departures_no_other_stand));
             }
             sbx_acdef_free(&d);
             done = 1;
@@ -804,7 +813,7 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         SAY(err);
         return -1;
     }
-    snprintf(text, sizeof text, "%u aircraft: %s", l.n, l.list);
+    text_snprintf(text, sizeof text, TNL(lang, sweatbox_answer_departures, l.n), l.n, l.list);
     SAY(text);
     if ((int)l.n < count)
         SAY(err);
@@ -903,16 +912,18 @@ int gen_next(sbx_sim *s)
     size_t i;
     for (i = 0; i < s->st.nw; i++) {
         waiting w = s->st.w[i];
-        char err[300];
+        char err[400];
         uint32_t id = 0;
         const sbx_acdef *d = &w.def->d;
         sbx_acdef here;
         if (w.at_ms > s->st.ms)
             continue;
+        s->about = d->callsign;
         if (!d->resolved) {
             sbx_issues is;
             int rc;
             sbx_issues_init(&is);
+            is.lang = s->cfg.lang;
             here = *d;
             rc = resolve(s, &here, 0, 0, &is);
             if (rc != 0) {
@@ -931,18 +942,18 @@ int gen_next(sbx_sim *s)
             if (o != NULL && w.def->d.delay_s > 0) { /* later, then */
                 s->st.w[i].at_ms = s->st.ms + 10000u;
                 if (!w.told)
-                    sim_say(s, SBX_SAY_NOTICE, NULL, "%s waits: %s is on its place.", d->callsign, o->pub.callsign);
+                    sim_say(s, SBX_SAY_NOTICE, NULL, TL(s->cfg.lang, sweatbox_notice_place_taken), d->callsign, o->pub.callsign);
                 s->st.w[i].told = 1;
                 continue;
             }
         }
         memmove(&s->st.w[i], &s->st.w[i + 1u], (s->st.nw - i - 1u) * sizeof *s->st.w);
         s->st.nw--;
-        if (gen_from_def(s, d, err, sizeof err, &id) != 0) {
+        if (gen_from_def(s, d, s->cfg.lang, err, sizeof err, &id) != 0) {
             sim_say(s, SBX_SAY_NOTICE, NULL, "%s", err);
         } else {
             if (w.def->d.delay_s > 0)
-                sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "Joined.");
+                sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "%s", TL(s->cfg.lang, sweatbox_notice_joined));
             if (err[0] != '\0')
                 sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "%s", err);
         }
@@ -958,10 +969,11 @@ int gen_next(sbx_sim *s)
 
 int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
 {
+    const text_lang lang = sbxt_lang(issues);
     size_t i, work = 0, text = 0;
     int added = 0;
     if (!s->have_apt) {
-        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "No airport loaded.");
+        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "%s", TL(lang, sweatbox_refused_no_airport));
         return 0;
     }
     s->st.paused = 1;
@@ -970,14 +982,14 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
     for (i = 0; i < air->n; i++) {
         const sbx_air_entry *e = &air->e[i];
         waitdef *q;
-        char err[300];
+        char err[400];
         uint32_t id;
         if (!e->is_ac)
             continue;
         q = calloc(1, sizeof *q);
         if (q == NULL || sbx_acdef_copy(&q->d, &e->ac) != 0) {
             free(q);
-            sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "Out of memory.");
+            sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "%s", TL(lang, sweatbox_load_no_memory));
             break;
         }
         q->by.refs = 1;
@@ -997,17 +1009,17 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
             text += waitdef_text(q);
             if (text > WAIT_TEXT_MAX) {
                 waitdef_drop(q);
-                sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "Too many aircraft with commands are waiting.");
+                sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "%s", TL(lang, sweatbox_scenario_too_many_commands));
                 break;
             }
             if (sim_wait_for(s, q, s->st.ms + (uint32_t)(q->d.delay_s < 1000000 ? q->d.delay_s : 1000000) * 1000u) != 0) {
-                sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "Too many aircraft are waiting.");
+                sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "%s", TL(lang, sweatbox_scenario_too_many_waiting));
                 break;
             }
             added++;
             continue;
         }
-        if (gen_from_def(s, &q->d, err, sizeof err, &id) != 0) {
+        if (gen_from_def(s, &q->d, lang, err, sizeof err, &id) != 0) {
             sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "%s", err);
         } else {
             if (err[0] != '\0')

@@ -20,6 +20,7 @@ enum { OAN_EXIT_OK = 0, OAN_EXIT_USAGE = 2, OAN_EXIT_UNSUPPORTED = 3, OAN_EXIT_A
 typedef struct {
     const char *join, *name, *network, *p2p_group, *state, *client;
     const char *voice;      /* the user's settings for voice, voice.conf (src/voice/conf.h) */
+    const char *language;   /* that the user chose in openfsd's client, a tag */
     int p2p;                /* OA_P2P_* */
     uint32_t cid;
     int hold_s;
@@ -29,6 +30,8 @@ typedef struct {
 
 /* argv in UTF-8, argv[0] the program. 0, or -1 with the reason. */
 int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *o, char *why, size_t cap);
+/* s in out, cut to cap - 1 bytes: a part of something long for a message. Returns out. */
+const char *oan_part(char *out, size_t cap, const char *s);
 /* One argument, preceded by a space unless b is empty, quoted the way Windows programs take it apart. */
 void oan_quote_arg(buf *b, const char *arg);
 
@@ -67,6 +70,8 @@ typedef struct {
     char join[1024], client_dir[1100], state_dir[1100], version[64], name[256], network[256], p2p_group[128];
     char password[OAN_PASSWORD_MAX + 1u];
     char voice[1100];       /* "": none given */
+    char language[36];      /* chosen: in openfsd's client; else the computer's */
+    int32_t language_chosen;
     int32_t p2p, hold_s;
     uint32_t cid, build;
 } oan_wire_settings;
@@ -92,8 +97,8 @@ const char *oan_voice_name(uint32_t state);
 /* error: NULL or "" for none. preparing: oan_prepare.text while that program runs, else NULL. */
 void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error, const char *preparing);
 
-/* "This Example Radar version does not work with the openfsd adapter. It works with versions 1.0 and 1.1.
- * [the product's own sentence.] If yours is newer: ..." */
+/* "This version of Example Radar is not supported yet. The adapter works with versions 1.0 and 1.1.
+ * [the product's own sentence.] If your version is newer than that, ..." */
 void oan_unsupported_text(const oan_product *p, char *out, size_t cap);
 
 #endif

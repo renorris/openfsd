@@ -136,6 +136,14 @@ typedef struct {
      * a session whose thread stands still for seconds is lost. NULL: stderr. */
     void (*log)(void *ud, int32_t level, const char *line);
     void *ud;
+    /* The language the user reads, a BCP 47 tag ("de", "pt-BR"): the library's
+     * texts are in it, and the network writes to the user in it. NULL: not
+     * known, so all is English until the account's language is.
+     * language_chosen: the user chose it in openfsd's client, so it stays. 0:
+     * it is their computer's. Then the language of their account counts before
+     * it as soon as the network says it, and OA_EV_LANGUAGE comes. */
+    const char *language;
+    int32_t language_chosen;
 } oa_config;
 
 typedef struct {
@@ -359,7 +367,9 @@ typedef enum {
                             * flags: the radios, bit n for index n; msg.code: 1 cut, it took too long */
     OA_EV_VOICE_KEY,       /* oa_voice_learn: code 1 text: the key, as oa_voice_settings.ptt takes it,
                             * msg.name: for the user; code 0: none was pressed */
-    OA_EV_VOICE_DEVICES    /* sound devices came or went: oa_voice_devices */
+    OA_EV_VOICE_DEVICES,   /* sound devices came or went: oa_voice_devices */
+    OA_EV_LANGUAGE         /* only with oa_config.language: text: the language of everything from now on, a tag
+                            * of those that openfsd has. The adapter's own texts should follow */
 } oa_event_type;
 
 enum { OA_ONLINE_AGAIN = 1 };  /* back after RECONNECTING: the client was connected all along */

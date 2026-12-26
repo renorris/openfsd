@@ -48,7 +48,7 @@ if [ -n "$pw" ]; then echo password; else echo none; fi >"$dir/$id.pw"
 pw=
 voice=off voice_error=
 say() {
-    printf '{"client_connected":%s,"online":%s,"reconnecting":false,"callsign":"%s","stopped":%s,"error":"%s","voice":"%s","voice_error":"%s"}' \
+    printf '{"client_connected":%s,"online":%s,"reconnecting":false,"callsign":"%s","stopped":%s,"error":"%s","updates_told":false,"voice":"%s","voice_error":"%s"}' \
         "$@" "$voice" "$voice_error" \
         >"$state/status.json.new" && mv -f "$state/status.json.new" "$state/status.json"
 }

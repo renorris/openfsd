@@ -14,6 +14,7 @@
 #include "gui/update.h"
 #include "harness.h"
 #include "suites.h"
+#include "text/gui.h"
 
 static void test_versions(void)
 {
@@ -177,10 +178,10 @@ static void test_manifest(void)
 
     T_CASE("gui update: what a manifest must not get past");
     T_EQ_INT(gup_manifest_read(slice_cstr(text), slice_cstr(sig), pub, "linux-x86_64", &m, why, sizeof why), -1);
-    T_ASSERT(strstr(why, "no client for this computer") != NULL);
+    T_EQ_STR(why, TE(gui_log_manifest_no_client));
     T_EQ_INT(gup_manifest_read(slice_cstr(text), slice_cstr(sig), other_pub, "windows-x86_64", &m, why, sizeof why),
              -1);
-    T_ASSERT(strstr(why, "signature") != NULL);
+    T_EQ_STR(why, TE(gui_log_manifest_signature));
     memcpy(tampered, text, sizeof text);
     tampered[strlen("openfsd-client-manifest 1\nversion v2.1.")] = '9'; /* v2.1.9 */
     T_EQ_INT(gup_manifest_read(slice_cstr(tampered), slice_cstr(sig), pub, "windows-x86_64", &m, why, sizeof why), -1);
@@ -205,7 +206,7 @@ static void test_manifest(void)
         static const char kind[] = "openfsd-client-manifest 2\nversion v2.1.0\n";
         sign_b64(secret, kind, bad, sizeof bad);
         T_EQ_INT(gup_manifest_read(slice_cstr(kind), slice_cstr(bad), pub, "linux-x86_64", &m, why, sizeof why), -1);
-        T_ASSERT(strstr(why, "unknown kind") != NULL);
+        T_EQ_STR(why, TE(gui_log_manifest_kind));
     }
 }
 
@@ -226,9 +227,9 @@ static void test_networks(void)
     gset_net_init(&n, link2);
     T_EQ_STR(n.title, "2001:db8::1");
     gset_net_init(&n, "not a link");
-    T_EQ_STR(n.title, "New network");
+    T_EQ_STR(n.title, T(gui_settings_new_network));
     gset_net_init(&n, NULL);
-    T_EQ_STR(n.title, "New network");
+    T_EQ_STR(n.title, T(gui_settings_new_network));
     T_EQ_INT(gset_secret_account(&n, acct), -1); /* no link, no CID */
     gset_net_init(&n, link1);
     n.cid = 1234567;
@@ -426,7 +427,7 @@ static int zip_walk(const uint8_t *z, size_t n, int *entries)
 {
     size_t off = 0;
     guz_entry e;
-    const char *why = "";
+    text_ref why = NULL;
     int r;
     *entries = 0;
     while ((r = guz_next(z, n, &off, &e, &why)) == 1)
@@ -439,7 +440,7 @@ static void test_unzip(void)
     static uint8_t z[4096];
     size_t n, off = 0;
     guz_entry e;
-    const char *why = "";
+    text_ref why = NULL;
     int entries;
 
     T_CASE("gui update: CRC-32");

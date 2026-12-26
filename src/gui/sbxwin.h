@@ -35,6 +35,7 @@
 #include "gui/model.h"
 #include "gui/widgets.h"
 #include "sweatbox/apt.h"
+#include "text/gui.h"
 
 typedef struct sbw sbw;
 
@@ -55,7 +56,7 @@ typedef struct {
 } sbw_frame;
 
 typedef struct {
-    const char *name;    /* "Scenario" */
+    text_ref name;       /* "Scenario" */
     /* The tab's state, made with the window; NULL: no memory. */
     void *(*open)(sbw *w);
     void (*close)(void *t);
@@ -73,7 +74,7 @@ typedef struct {
      * its name). 1: taken. The tab asks itself if it has unsaved changes. */
     int (*file)(void *t, const char *path, const char *name, slice text);
     /* Lines of help for F1: key, what it does, ..., NULL. May be NULL. */
-    const char *const *help;
+    const text_ref *help;
     /* Called for every tab, shown or not, before each frame and whenever the
      * network may have said something: go on with what takes several steps (a
      * file sent, then used). There is no frame here: nothing is drawn, and a

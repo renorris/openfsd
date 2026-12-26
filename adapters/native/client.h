@@ -8,6 +8,9 @@
  * openfsd session (adapter/adapter.h) and hands its events to the client's
  * own user-interface thread. Nothing here knows any client.
  *
+ * Words that people read are not in the code: they are texts of locale/ (core/text.h), the generic ones in
+ * "text/adapters.h", and a client's own in "text/ID.h".
+ *
  * That part is compiled by build.sh (see there) and defines
  *   const oan_product oan_product_info;   product.c: in the launcher and the DLL
  *   const oan_client oan_client_glue;     the DLL
@@ -158,7 +161,7 @@ typedef struct {
 typedef struct {
     /* Is it needed now? Runs in the launcher; paths in UTF-8. */
     int (*needed)(const char *client_dir, const char *state_dir);
-    const char *text;       /* one plain sentence for the user */
+    const char *const *text; /* TR(key): one plain sentence for the user */
     const char *exe;        /* relative to the install directory; list it in oan_build.files, so that it is checked */
     const char *const *args;
     size_t nargs;
@@ -179,8 +182,8 @@ typedef struct {
     size_t nrefused;
     uint32_t position_ms;        /* oa_config.position_ms */
     /* added later: 0 or NULL when left out */
-    const char *unsupported;     /* for a build that is not supported: a sentence after the one that names the
-                                  * supported versions, such as where to get them */
+    const char *const *unsupported; /* TR(key), for a build that is not supported: a sentence after the one that
+                                     * names the supported versions, such as where to get them */
     const oan_prepare *prepare;
     /* The folder that the client's own shortcut starts it in, when it is not the
      * install directory and the client looks for files relative to it. One
@@ -331,8 +334,8 @@ int oan_hooks_add(const oan_target *t, size_t n);
  * with oan_hooks_add. */
 int oan_hook_pointer(void *cell, oan_fn detour, void *original, int kind, oan_fn refuse);
 
-/* What a gate says once the adapter is off: "openfsd has stopped working in
- * this window. Close it and start NAME again from the openfsd app." (UTF-8) */
+/* What a gate says once the adapter is off: "openfsd stopped working in
+ * this window. Close it and start NAME again from the openfsd client." (UTF-8) */
 const char *oan_refusal(void);
 /* Show it in a message box. It has a thread of its own: this returns at once
  * and never holds up the client. For what the user does; it helps where a
@@ -353,6 +356,7 @@ void oan_log(const char *fmt, ...);
  * originals, the session ends, status.json and the user are told why. The
  * client keeps running. When this returns, no gate leads to an original. */
 void oan_disable(const char *why);
+void oan_disable_exception(void); /* for OAN_END in C++ */
 int oan_enabled(void);
 /* 1: on_event has been given OA_EV_ONLINE, and no OA_EV_OFFLINE after it. Stays
  * as it was when the adapter is turned off. The fault may have been in that very
@@ -394,7 +398,7 @@ int oan_guard_mark(oan_guard *g);   /* 0; again with 1 after a fault */
         if (begin(&oan_g_) && oan_guard_mark(&oan_g_) == 0) try
 #define OAN_END                                       \
     catch (...) {                                     \
-        oan_disable("a C++ exception in the adapter"); \
+        oan_disable_exception();                      \
     }                                                 \
     }                                                 \
     (void)0

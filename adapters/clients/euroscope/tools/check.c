@@ -2,7 +2,8 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Resolves the real target table against EuroScope.exe laid out as Windows would load it, without Windows.
- * Reads the file only. cc -I NATIVE -I SRC check.c targets_only.c scan.c */
+ * Reads the file only. After make build/gen/text/stamp: cc -I NATIVE -I SRC -I build/gen check.c targets_only.c scan.c
+ * SRC/core/text.c build/gen/text/langs.c build/gen/text/adapters.c */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

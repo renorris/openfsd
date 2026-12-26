@@ -13,6 +13,11 @@
 #include "core/slice.h"
 #include "gui/voiceset.h"
 #include "net/fs.h"
+#include "text/gui.h"
+
+/* A text with its values. */
+static char filled[512];
+#define FILLED(...) ((void)text_snprintf(filled, sizeof filled, __VA_ARGS__), filled)
 
 void suite_gui_voice(void); /* suites.h */
 
@@ -174,12 +179,12 @@ static void test_choices(void)
     put_dev(2, "h2", "Speakers", 0, 1);
     gvo_choose(&ch, there, 3, 1, &d, 1);
     T_ASSERT(ch.n == 2 && ch.sel == 0 && !ch.gone);
-    T_EQ_STR(ch.c[0].text, "System default (Desk microphone)");
+    T_EQ_STR(ch.c[0].text, FILLED(T(gui_voice_system_default_is), "Desk microphone"));
     T_EQ_STR(ch.c[0].dev.id, "");
     T_EQ_STR(ch.c[1].text, "Desk microphone");
     gvo_choose(&ch, there, 3, 1, &d, 0);
     T_ASSERT(ch.n == 3);
-    T_EQ_STR(ch.c[0].text, "System default (Speakers)");
+    T_EQ_STR(ch.c[0].text, FILLED(T(gui_voice_system_default_is), "Speakers"));
     memcpy(d.id, "h1", 3);
     gvo_choose(&ch, there, 3, 1, &d, 0);
     T_ASSERT(ch.sel == 1 && !ch.gone);
@@ -188,12 +193,12 @@ static void test_choices(void)
     memcpy(d.name, "Old headset", 12);
     gvo_choose(&ch, there, 3, 1, &d, 0);
     T_ASSERT(ch.n == 4 && ch.sel == 3 && ch.gone);
-    T_EQ_STR(ch.c[3].text, "Old headset (not connected)");
+    T_EQ_STR(ch.c[3].text, FILLED(T(gui_voice_not_connected), "Old headset"));
     T_EQ_STR(ch.c[3].dev.id, "h9");
     /* before the first look nobody knows */
     gvo_choose(&ch, NULL, 0, 0, &d, 0);
     T_ASSERT(ch.n == 2 && ch.sel == 1 && !ch.gone);
-    T_EQ_STR(ch.c[0].text, "System default");
+    T_EQ_STR(ch.c[0].text, T(gui_voice_system_default));
     T_EQ_STR(ch.c[1].text, "Old headset");
 }
 
@@ -203,7 +208,7 @@ static void test_meter(void)
     T_ASSERT(gvo_meter(0.0f) <= 0.0f && gvo_meter(1.0f) >= 1.0f && gvo_meter(7.0f) <= 1.0f);
     T_ASSERT(gvo_meter(0.1f) > 0.6f && gvo_meter(0.1f) < 0.65f); /* -20 dB */
     T_ASSERT(gvo_meter(0.01f) < gvo_meter(0.1f));
-    T_ASSERT(strstr(gvo_allow(GVO_WINDOWS), "Windows") != NULL && strstr(gvo_allow(GVO_MACOS), "macOS") != NULL);
+    T_ASSERT(gvo_allow(GVO_WINDOWS) == T(gui_voice_allow_windows) && gvo_allow(GVO_MACOS) == T(gui_voice_allow_macos));
 }
 
 static void test_saving(void)
@@ -310,7 +315,7 @@ static void test_devices(void)
     T_ASSERT(gvo_look(g)->test == GVO_TEST_MIC && gvo_look(g)->phase == GVO_OPENING && gvo_busy(g));
     (void)until_done(g, 20000u * MS);
     T_ASSERT(gvo_look(g)->test == GVO_TEST_NONE && gvo_look(g)->note_of == GVO_TEST_MIC && gvo_look(g)->bad);
-    T_ASSERT(said(g, "does not let openfsd use the microphone") && said(g, "Windows"));
+    T_ASSERT(said(g, T(gui_voice_denied)) && said(g, T(gui_voice_allow_windows)));
     T_ASSERT(opened[AUDIO_INPUT] > 0 && opened[AUDIO_HEADSET] == 0);
     gvo_show(g, 0, now);
     T_EQ_STR(gvo_look(g)->note, "");
@@ -343,7 +348,7 @@ static void test_mic(void)
     T_EQ_INT(gvo_look(g)->phase, GVO_PLAYING);
     took = 5000u * MS + until_done(g, 20000u * MS);
     T_ASSERT(took > 8000u * MS && took < 11000u * MS);
-    T_ASSERT(!gvo_look(g)->bad && said(g, "how others hear you"));
+    T_ASSERT(!gvo_look(g)->bad && said(g, T(gui_voice_heard)));
     T_ASSERT(loudest_of(WAV_OUT, &bytes) > 3000u);
     T_ASSERT(bytes > 4 * 96000 && bytes < 6 * 96000);
     run(g, 100u * MS);
@@ -385,17 +390,17 @@ static void test_mic(void)
     use_files(g);
     gvo_test(g, GVO_TEST_MIC, now);
     (void)until_done(g, 20000u * MS);
-    T_ASSERT(gvo_look(g)->bad && said(g, "Hardly any sound"));
+    T_ASSERT(gvo_look(g)->bad && said(g, T(gui_voice_quiet)));
     write_wav(32767);
     gvo_test(g, GVO_TEST_MIC, now);
     (void)until_done(g, 20000u * MS);
-    T_ASSERT(gvo_look(g)->bad && said(g, "too loud"));
+    T_ASSERT(gvo_look(g)->bad && said(g, T(gui_voice_loud)));
     write_wav(0); /* digital silence: the system may keep it from us, and may be asking the user */
     gvo_test(g, GVO_TEST_MIC, now);
     run(g, 3000u * MS);
-    T_ASSERT(gvo_look(g)->test == GVO_TEST_MIC && gvo_look(g)->phase == GVO_OPENING && said(g, "allow it"));
+    T_ASSERT(gvo_look(g)->test == GVO_TEST_MIC && gvo_look(g)->phase == GVO_OPENING && said(g, T(gui_voice_waiting)));
     took = until_done(g, 60000u * MS);
-    T_ASSERT(took < 20000u * MS && gvo_look(g)->bad && said(g, "macOS"));
+    T_ASSERT(took < 20000u * MS && gvo_look(g)->bad && said(g, T(gui_voice_allow_macos)));
     gvo_free(g);
 }
 
@@ -411,7 +416,7 @@ static void test_chime(void)
     use_files(g);
     gvo_test(g, GVO_TEST_HEADSET, now);
     T_ASSERT(until_done(g, 20000u * MS) < 4000u * MS);
-    T_ASSERT(!gvo_look(g)->bad && gvo_look(g)->note_of == GVO_TEST_HEADSET && said(g, "two notes"));
+    T_ASSERT(!gvo_look(g)->bad && gvo_look(g)->note_of == GVO_TEST_HEADSET && said(g, T(gui_voice_notes)));
     T_ASSERT(loudest_of(WAV_OUT, &bytes) > 3000u && loudest_of(WAV_OUT, &bytes) < 32000u);
     c = gvo_look(g)->conf;
     c.headset_volume = 0;
@@ -466,7 +471,7 @@ static void test_keys(void)
     run(g, 20u * MS);
     (void)gvo_key(g, PTT_KEY, PTT_KEY_LEFT_CTRL, 1);
     run(g, 50u * MS);
-    T_ASSERT(gvo_look(g)->conf.nptt == 1 && said(g, "already"));
+    T_ASSERT(gvo_look(g)->conf.nptt == 1 && said(g, T(gui_voice_key_known)));
     (void)gvo_key(g, PTT_KEY, PTT_KEY_LEFT_CTRL, 0);
     gvo_learn(g, 1);
     T_EQ_STR(gvo_look(g)->note, "");

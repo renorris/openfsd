@@ -79,10 +79,11 @@ typedef struct {
      * seconds: muted in hardware, or the system keeps it from us (macOS does it
      * this way when the user said no). */
     uint8_t silent;
+    uint8_t denied;            /* the system does not let this program use it */
     uint32_t latency_us;       /* buffering of the device as opened, about */
     char id[AUDIO_ID_MAX];     /* the device in use; "" when none */
     char name[AUDIO_NAME_MAX]; /* its name; "" when none */
-    char text[AUDIO_TEXT_MAX]; /* what is wrong, a sentence for the user; "" when nothing is */
+    char text[AUDIO_TEXT_MAX]; /* what is wrong, a sentence for the user in their language; "" when nothing is */
 } audio_status;
 
 typedef enum {
@@ -96,7 +97,7 @@ typedef enum {
 typedef struct {
     audio_event_type type;
     audio_stream stream;
-    char text[AUDIO_TEXT_MAX]; /* a sentence for the user; "" for AUDIO_EV_LIST */
+    char text[AUDIO_TEXT_MAX]; /* a sentence for the log, in English; "" for AUDIO_EV_LIST */
 } audio_event;
 
 /* Called on the sound system's threads, every few milliseconds, each stream on

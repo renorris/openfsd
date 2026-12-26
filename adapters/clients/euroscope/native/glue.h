@@ -124,6 +124,7 @@ const char *es_state_text(void);
 /* ui.c */
 void es_ui_init(void);
 void es_ui_state(void);              /* the state changed */
+void es_ui_box(const char *text);    /* a window with it, until the user has read it */
 
 /* copy with control characters gone; colon: what ':' becomes (0: kept) */
 void es_clean(char *out, size_t cap, const char *in, char colon);

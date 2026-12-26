@@ -87,7 +87,7 @@ These work at any time from taxiing on. The aircraft remembers them.
 - **`land [@STAND]`**: a helicopter lands ahead of where it is, or on a stand. From high above, it circles down.
   Example: `land @helipad`.
 
-## Pattern and landing
+## Traffic circuit and landing
 
 Downwind is flown one pattern size beside the runway, at the airport's pattern altitude, and the final is that long.
 Jets fly wider, because they cannot turn that tightly.

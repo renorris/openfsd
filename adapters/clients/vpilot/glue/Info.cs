@@ -50,10 +50,9 @@ namespace Openfsd.Adapter.Vpilot
         {
             foreach (var a in given)
                 if (a.Length > 1 && (a[0] == '-' || a[0] == '/') && Refused.Contains(a.Substring(1).ToLowerInvariant()))
-                    throw new ArgumentException("vPilot's option " + a + " cannot be used with openfsd");
+                    throw new ArgumentException(Text.LaunchOptionRefused(a));
             if (!LaunchOptions.TestMode && !File.Exists(Path.Combine(o.ClientDir, "SimConnect.dll")))
-                throw new ArgumentException("vPilot has not finished its installation. Start vPilot once without openfsd and close it again, " +
-                    "then start it from the openfsd app.");
+                throw new ArgumentException(Text.LaunchNotFinished);
             string ours = Path.Combine(o.StateDir, SettingsFile);
             if (!File.Exists(ours))
                 CopySettings(Path.Combine(o.ClientDir, SettingsFile), ours);

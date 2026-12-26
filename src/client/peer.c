@@ -17,6 +17,7 @@
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
+#include "text/client.h"
 
 #define P2P_SAMPLE_US 10000000ull  /* one spot-check sample per peer per 10 s */
 #define P2P_REJECT_LIMIT 50u       /* refused datagrams before a peer link is dropped */
@@ -231,10 +232,9 @@ int v2c_p2p_on_message(v2c *c, const v2_msg *m, uint64_t now)
     case V2_MSG_DEVICE_KEY_RESULT:
         if (m->u.device_key_result.result != V2_EC_OK) {
             const char *why = v2_error_name(m->u.device_key_result.result);
-            log_warn("v2: the server refused this device's key (%s%s): no peer to peer this session",
-                     why ? why : "error",
-                     m->u.device_key_result.result == V2_EC_SERVER_FULL ? ", the account holds the most keys it keeps"
-                                                                         : "");
+            log_warn(m->u.device_key_result.result == V2_EC_SERVER_FULL ? TE(client_log_device_key_no_room)
+                                                                        : TE(client_log_device_key_refused),
+                     why ? why : "error");
         }
         return 0; /* the owner may want to show it */
     default: return 0;
@@ -438,8 +438,7 @@ void v2c_p2p_event(v2c *c, const tp_event *ev, uint64_t now)
             on_peer_state(c, p, ev->data, ev->len, now);
         }
         if (p->rejected > P2P_REJECT_LIMIT) {
-            log_warn("v2: p2p: dropping the link to %016llx: too many refused datagrams",
-                     (unsigned long long)p->session);
+            log_warn(TE(client_log_peer_dropped), (unsigned long long)p->session);
             direct_end(c, p); /* not again for this ticket */
             close_all(p);
             p2p_set_path(c, p, V2_PATH_RELAYED, now);

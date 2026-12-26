@@ -49,6 +49,7 @@
 #include <xdp/xsk.h>
 
 #include "core/log.h"
+#include "text/common.h"
 
 /* glibc 2.43+ makes these C23 const-preserving _Generic macros once
  * _GNU_SOURCE is defined, which clang refuses under -std=c99 -Wpedantic:
@@ -178,7 +179,7 @@ static iface *iface_get(int ifindex, uint16_t port, int generic)
     for (i = 0; i < MAX_IFACES; i++)
         if (g_if[i].refs > 0 && g_if[i].ifindex == ifindex) {
             if (g_if[i].port != port) {
-                log_warn("udp xdp: interface already serves port %u", (unsigned)g_if[i].port);
+                log_warn(TE(common_xdp_log_port_taken), (unsigned)g_if[i].port);
                 return NULL;
             }
             g_if[i].refs++;
@@ -193,12 +194,12 @@ static iface *iface_get(int ifindex, uint16_t port, int generic)
     f->link_fd = f->prog_fd = -1;
     f->map_fd = bpf_map_create(BPF_MAP_TYPE_XSKMAP, "openfsd_xsks", 4, 4, 64, NULL);
     if (f->map_fd < 0) {
-        log_warn("udp xdp: cannot create the socket map: error %d", errno);
+        log_warn(TE(common_xdp_log_no_socket_map), errno);
         return NULL;
     }
     f->prog_fd = load_program(f->map_fd, port);
     if (f->prog_fd < 0) {
-        log_warn("udp xdp: the kernel refused the XDP program: error %d", errno);
+        log_warn(TE(common_xdp_log_program_refused), errno);
         close(f->map_fd);
         return NULL;
     }
@@ -216,7 +217,7 @@ static iface *iface_get(int ifindex, uint16_t port, int generic)
         f->link_fd = bpf_link_create(f->prog_fd, ifindex, BPF_XDP, &lo);
     }
     if (f->link_fd < 0) {
-        log_warn("udp xdp: cannot attach the XDP program: error %d", errno);
+        log_warn(TE(common_xdp_log_cannot_attach), errno);
         close(f->prog_fd);
         close(f->map_fd);
         return NULL;
@@ -266,7 +267,7 @@ int udp_xdp_attach(udp_sock *u, const char *ifname, unsigned queue, unsigned fla
     port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
     ifindex = (int)if_nametoindex(ifname);
     if (ifindex == 0) {
-        log_warn("udp xdp: no interface %s", ifname);
+        log_warn(TE(common_xdp_log_no_interface), ifname);
         return -1;
     }
     x = calloc(1, sizeof *x);
@@ -283,7 +284,7 @@ int udp_xdp_attach(udp_sock *u, const char *ifname, unsigned queue, unsigned fla
     uc.frame_size = FRAME_SIZE;
     rc = xsk_umem__create(&x->umem, x->area, (uint64_t)NUM_FRAMES * FRAME_SIZE, &x->fq, &x->cq, &uc);
     if (rc != 0) {
-        log_warn("udp xdp: cannot create the frame area: error %d", -rc);
+        log_warn(TE(common_xdp_log_no_frame_area), -rc);
         x->umem = NULL;
         path_free(x);
         return -1;
@@ -312,7 +313,7 @@ int udp_xdp_attach(udp_sock *u, const char *ifname, unsigned queue, unsigned fla
         rc = xsk_socket__create(&x->xsk, ifname, queue, x->umem, &x->rx, &x->tx, &sc);
     }
     if (rc != 0 || xsk_socket__update_xskmap(x->xsk, x->ifc->map_fd) != 0) {
-        log_warn("udp xdp: cannot bind an AF_XDP socket to %s queue %u: error %d", ifname, queue, rc < 0 ? -rc : rc);
+        log_warn(TE(common_xdp_log_bind_failed), ifname, queue, rc < 0 ? -rc : rc);
         if (rc != 0)
             x->xsk = NULL;
         lock();
@@ -337,8 +338,9 @@ int udp_xdp_attach(udp_sock *u, const char *ifname, unsigned queue, unsigned fla
     x->ntxfree = NUM_FRAMES - RX_FRAMES;
     u->xdp = x;
     u->feat |= UDP_FEAT_XDP | (x->ifc->native ? UDP_FEAT_XDP_NATIVE : 0u) | (zc ? UDP_FEAT_XDP_ZEROCOPY : 0u);
-    log_info("udp xdp: %s queue %u port %u: %s mode, %s", ifname, queue, (unsigned)port,
-             x->ifc->native ? "native" : "generic (SKB)", zc ? "zero-copy" : "copy");
+    log_info(TE(common_xdp_log_attached), ifname, queue, (unsigned)port,
+             x->ifc->native ? TE(common_xdp_log_mode_native) : TE(common_xdp_log_mode_generic),
+             zc ? TE(common_xdp_log_zero_copy) : TE(common_xdp_log_copy));
     return 0;
 }
 
@@ -354,8 +356,7 @@ void udp_xdp_detach(udp_sock *u)
         socklen_t sl = sizeof st;
         memset(&st, 0, sizeof st);
         if (getsockopt(xsk_socket__fd(x->xsk), SOL_XDP, XDP_STATISTICS, &st, &sl) == 0)
-            log_info("udp xdp: %llu in, %llu out; kernel dropped %llu (rx ring full %llu, fill ring empty %llu), "
-                     "invalid rx %llu tx %llu",
+            log_info(TE(common_xdp_log_totals),
                      (unsigned long long)x->nrx, (unsigned long long)x->ntx, (unsigned long long)st.rx_dropped,
                      (unsigned long long)st.rx_ring_full, (unsigned long long)st.rx_fill_ring_empty_descs,
                      (unsigned long long)st.rx_invalid_descs, (unsigned long long)st.tx_invalid_descs);

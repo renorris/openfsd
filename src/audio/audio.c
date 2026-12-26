@@ -17,6 +17,7 @@
 #include "core/atomic.h"
 #include "core/log.h"
 #include "net/loop.h"
+#include "text/voice.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #define WATCH_US 2000000u     /* a new look at the devices while a stream is in use */
@@ -179,71 +180,43 @@ static void copy(char *out, size_t cap, const char *in)
     out[n] = '\0';
 }
 
-typedef struct {
-    char *p;
-    size_t cap, len;
-} words;
+/* A text with a form for each stream; args: the rest of text_snprintf's. */
+#define SAY1(out, cap, lang, s, key, arg) \
+    (void)((s) == AUDIO_INPUT     ? text_snprintf(out, cap, TL(lang, key##_microphone), arg) \
+           : (s) == AUDIO_HEADSET ? text_snprintf(out, cap, TL(lang, key##_headset), arg)    \
+                                  : text_snprintf(out, cap, TL(lang, key##_speaker), arg))
+#define SAY(out, cap, lang, s, key) \
+    copy(out, cap, (s) == AUDIO_INPUT     ? TL(lang, key##_microphone) \
+                   : (s) == AUDIO_HEADSET ? TL(lang, key##_headset)    \
+                                          : TL(lang, key##_speaker))
 
-static void add(words *w, const char *s)
-{
-    size_t n = strlen(s);
-    if (n > w->cap - 1 - w->len)
-        n = w->cap - 1 - w->len;
-    memcpy(w->p + w->len, s, n);
-    w->len += n;
-    w->p[w->len] = '\0';
-}
-
-/* Up to five pieces joined; NULL ends early. */
-static void say(char *out, size_t cap, const char *a, const char *b, const char *c, const char *d, const char *e)
-{
-    const char *part[5];
-    words w;
-    size_t i;
-    part[0] = a;
-    part[1] = b;
-    part[2] = c;
-    part[3] = d;
-    part[4] = e;
-    w.p = out;
-    w.cap = cap;
-    w.len = 0;
-    out[0] = '\0';
-    for (i = 0; i < 5 && part[i] != NULL; i++)
-        add(&w, part[i]);
-}
-
-static const char *const stream_word[AUDIO_STREAMS] = {"microphone", "headset", "speaker"};
+/* The same for the log. */
+#define SAY1_LOG(out, cap, s, key, arg) \
+    (void)((s) == AUDIO_INPUT     ? text_snprintf(out, cap, TE(key##_microphone), arg) \
+           : (s) == AUDIO_HEADSET ? text_snprintf(out, cap, TE(key##_headset), arg)    \
+                                  : text_snprintf(out, cap, TE(key##_speaker), arg))
 
 /* Why a stream has no device. */
-static void why(char *out, size_t cap, audio_stream s, int chosen, audio_err err, const char *detail)
+static void why(char *out, size_t cap, text_lang l, audio_stream s, int chosen, audio_err err, const audio_opened *got)
 {
-    const char *w = stream_word[s];
     switch (err) {
-    case AUDIO_OK:
-        out[0] = '\0';
-        break;
+    case AUDIO_OK: out[0] = '\0'; break;
     case AUDIO_ERR_GONE:
         if (chosen)
-            say(out, cap, "The device chosen as ", w, " is not connected.", NULL, NULL);
-        else if (s == AUDIO_INPUT)
-            say(out, cap, "No microphone was found.", NULL, NULL, NULL, NULL);
+            SAY(out, cap, l, s, voice_device_not_connected);
         else
-            say(out, cap, "No device to play sound on was found.", NULL, NULL, NULL, NULL);
+            copy(out, cap, s == AUDIO_INPUT ? TL(l, voice_device_no_microphone) : TL(l, voice_device_no_output));
         break;
-    case AUDIO_ERR_DENIED:
-        say(out, cap, "The system does not let this program use the ", w,
-            s == AUDIO_INPUT ? ". Allow it in the system's privacy settings." : ".", NULL, NULL);
-        break;
-    case AUDIO_ERR_BUSY:
-        say(out, cap, "Another program has the ", w, " for itself.", NULL, NULL);
-        break;
-    case AUDIO_ERR_OTHER:
-        if (detail != NULL && detail[0] != '\0')
-            say(out, cap, "The ", w, " could not be opened: ", detail, ".");
+    case AUDIO_ERR_DENIED: SAY(out, cap, l, s, voice_device_denied); break;
+    case AUDIO_ERR_BUSY: SAY(out, cap, l, s, voice_device_busy); break;
+    case AUDIO_ERR_OTHER: {
+        const char *detail = got->why != NULL ? text_get(l, got->why) : got->detail;
+        if (detail[0] != '\0')
+            SAY1(out, cap, l, s, voice_device_failed_why, detail);
         else
-            say(out, cap, "The ", w, " could not be opened.", NULL, NULL);
+            SAY(out, cap, l, s, voice_device_failed);
         break;
+    }
     }
 }
 
@@ -264,7 +237,7 @@ static void tell(audio *a, audio_event_type type, audio_stream s, const char *te
     mutex_unlock(&a->mu);
     a->changed = 1;
     if (text[0] != '\0')
-        log_info("voice: %s", text);
+        log_info(TE(voice_log_event), text);
 }
 
 int audio_next_event(audio *a, audio_event *out)
@@ -456,18 +429,21 @@ static void set_state(audio *a, audio_stream s, audio_state st)
     }
 }
 
-static void no_device(audio *a, audio_stream s, audio_err err, const char *detail)
+static void no_device(audio *a, audio_stream s, audio_err err, const audio_opened *got)
 {
     stream *t = &a->s[s];
     audio_status *st = &a->now[s];
-    why(st->text, sizeof st->text, s, t->want.id[0] != '\0', err, detail);
+    why(st->text, sizeof st->text, text_lang_now, s, t->want.id[0] != '\0', err, got);
+    st->denied = err == AUDIO_ERR_DENIED;
     st->id[0] = st->name[0] = '\0';
     st->latency_us = 0;
     st->silent = 0;
     set_state(a, s, err == AUDIO_ERR_GONE ? AUDIO_MISSING : AUDIO_FAILED);
     if (t->told != err) {
+        char text[AUDIO_TEXT_MAX];
         t->told = err;
-        tell(a, AUDIO_EV_FAILED, s, st->text);
+        why(text, sizeof text, TEXT_ENGLISH, s, t->want.id[0] != '\0', err, got);
+        tell(a, AUDIO_EV_FAILED, s, text);
     }
 }
 
@@ -504,7 +480,7 @@ static void open_stream(audio *a, audio_stream s, const char *id, uint64_t now)
     if (err != AUDIO_OK) {
         t->dev = NULL;
         t->next_us = now + (err == AUDIO_ERR_GONE ? WATCH_US : RETRY_US);
-        no_device(a, s, err, got.detail);
+        no_device(a, s, err, &got);
         return;
     }
     copy(a->now[s].id, sizeof a->now[s].id, t->id);
@@ -522,12 +498,15 @@ static void lost(audio *a, audio_stream s, uint64_t now)
     int worked = t->sounded;
     close_stream(a, s);
     if (!worked) { /* opened, but never gave or took a block */
+        audio_opened got;
+        memset(&got, 0, sizeof got);
+        got.why = TR(voice_device_no_life);
         t->next_us = now + RETRY_US;
-        no_device(a, s, AUDIO_ERR_OTHER, "it gives no sign of life");
+        no_device(a, s, AUDIO_ERR_OTHER, &got);
         return;
     }
-    say(text, sizeof text, "The ", stream_word[s], " was disconnected: ", a->now[s].name, NULL);
-    copy(a->now[s].text, sizeof a->now[s].text, text);
+    SAY1(text, sizeof text, TEXT_ENGLISH, s, voice_device_lost, a->now[s].name);
+    SAY1(a->now[s].text, sizeof a->now[s].text, text_lang_now, s, voice_device_lost, a->now[s].name);
     a->now[s].id[0] = a->now[s].name[0] = '\0';
     a->now[s].latency_us = 0;
     a->now[s].silent = 0;
@@ -547,10 +526,9 @@ static void works(audio *a, audio_stream s)
     a->now[s].text[0] = '\0';
     set_state(a, s, AUDIO_ON);
     if (t->moved)
-        say(text, sizeof text, "The system's default device changed. The ", stream_word[s], " is now: ", a->now[s].name,
-            NULL);
+        SAY1_LOG(text, sizeof text, s, voice_log_moved, a->now[s].name);
     else
-        say(text, sizeof text, "The ", stream_word[s], " is: ", a->now[s].name, NULL);
+        SAY1_LOG(text, sizeof text, s, voice_log_opened, a->now[s].name);
     tell(a, t->moved ? AUDIO_EV_DEFAULT : AUDIO_EV_OPENED, s, text);
     t->moved = 0;
 }
@@ -578,9 +556,7 @@ static void check(audio *a, audio_stream s, uint64_t now)
         silent = now - t->loud_us >= SILENT_US;
         if (silent != a->now[s].silent) {
             a->now[s].silent = (uint8_t)silent;
-            copy(a->now[s].text, sizeof a->now[s].text,
-                 silent ? "The microphone gives only silence. Is it muted, or does the system keep it from this program?"
-                        : "");
+            copy(a->now[s].text, sizeof a->now[s].text, silent ? T(voice_device_silent) : "");
             a->changed = 1;
         }
     }
@@ -700,11 +676,12 @@ uint64_t audio_poll(audio *a, uint64_t now_us)
                 if (id != NULL)
                     open_stream(a, (audio_stream)s, id, now_us);
                 else {
+                    audio_opened none;
+                    memset(&none, 0, sizeof none);
+                    none.why = TR(voice_device_no_answer);
                     a->now[s].follows_default = t->want.id[0] == '\0';
-                    if (a->started || a->be->start == NULL)
-                        no_device(a, (audio_stream)s, AUDIO_ERR_GONE, NULL);
-                    else
-                        no_device(a, (audio_stream)s, AUDIO_ERR_OTHER, "this computer's sound system does not answer");
+                    no_device(a, (audio_stream)s, a->started || a->be->start == NULL ? AUDIO_ERR_GONE : AUDIO_ERR_OTHER,
+                              &none);
                     t->next_us = now_us + WATCH_US;
                 }
             }

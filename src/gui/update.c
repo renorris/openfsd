@@ -10,6 +10,7 @@
 #include "core/json.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
+#include "text/gui.h"
 
 /* ---- versions ------------------------------------------------------------- */
 
@@ -379,12 +380,12 @@ static int signed_ok(slice text, size_t max, slice sig_b64, const uint8_t pub[32
     while (sig_b64.n > 0 && (sig_b64.p[sig_b64.n - 1u] == '\n' || sig_b64.p[sig_b64.n - 1u] == '\r'))
         sig_b64.n--;
     if (text.n == 0 || text.n > max) {
-        say(why, why_cap, "the release's manifest is missing or too long");
+        say(why, why_cap, TE(gui_log_manifest_length));
         return -1;
     }
     if (base64_decode(sig_b64, sig, sizeof sig) != 64u ||
         ed25519_verify(sig, pub, (const uint8_t *)text.p, text.n) != 0) {
-        say(why, why_cap, "the release's signature does not check out");
+        say(why, why_cap, TE(gui_log_manifest_signature));
         return -1;
     }
     return 0;
@@ -412,7 +413,7 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
         if (!header) {
             slice v = word(&rest);
             if (!slice_eq_cstr(key, "openfsd-client-manifest") || !slice_eq_cstr(v, "1")) {
-                say(why, why_cap, "the release's manifest is of an unknown kind");
+                say(why, why_cap, TE(gui_log_manifest_kind));
                 return -1;
             }
             header = 1;
@@ -428,7 +429,7 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
             if (!slice_eq_cstr(plat, platform))
                 continue;
             if (file_words(&rest, &f) != 0) {
-                say(why, why_cap, "the release's manifest has a malformed line");
+                say(why, why_cap, TE(gui_log_manifest_line));
                 return -1;
             }
             memcpy(out->name, f.name, sizeof out->name);
@@ -441,25 +442,25 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
             if (!slice_eq_cstr(plat, platform))
                 continue;
             if (!id_ok(id) || out->nadapters == GUP_ADAPTERS) {
-                say(why, why_cap, "the release's manifest has a malformed line");
+                say(why, why_cap, TE(gui_log_manifest_line));
                 return -1;
             }
             a = &out->adapters[out->nadapters];
             memcpy(a->id, id.p, id.n);
             a->id[id.n] = '\0';
             if (gup_manifest_adapter(out, a->id) != NULL || file_words(&rest, &a->file) != 0) {
-                say(why, why_cap, "the release's manifest has a malformed line");
+                say(why, why_cap, TE(gui_log_manifest_line));
                 return -1;
             }
             out->nadapters++;
         }
     }
     if (!header || !gup_is_version(out->version)) {
-        say(why, why_cap, "the release's manifest has no version");
+        say(why, why_cap, TE(gui_log_manifest_no_version));
         return -1;
     }
     if (!have_asset) {
-        say(why, why_cap, "the release has no client for this computer");
+        say(why, why_cap, TE(gui_log_manifest_no_client));
         return -1;
     }
     return 0;
@@ -578,7 +579,7 @@ int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *
             continue;
         if (!header) {
             if (!slice_eq_cstr(key, "openfsd-adapters-manifest") || !slice_eq_cstr(word(&rest), "1")) {
-                say(why, why_cap, "the list of adapters is of an unknown kind");
+                say(why, why_cap, TE(gui_log_list_kind));
                 return -1;
             }
             header = 1;
@@ -591,14 +592,14 @@ int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *
                 continue;
             if (list_line(out, key, id, rest) != 0) {
                 memset(out, 0, sizeof *out);
-                say(why, why_cap, "the list of adapters has a malformed line");
+                say(why, why_cap, TE(gui_log_list_line));
                 return -1;
             }
         }
     }
     if (!header || !gup_is_version(out->version)) {
         memset(out, 0, sizeof *out);
-        say(why, why_cap, "the list of adapters does not say its release");
+        say(why, why_cap, TE(gui_log_list_no_release));
         return -1;
     }
     return 0;

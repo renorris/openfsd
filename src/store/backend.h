@@ -87,6 +87,9 @@ struct store_ops {
     int (*block_set)(store *s, int cid, int blocked_cid, int on, long long now);
     int (*block_list)(store *s, int cid, int *out, int cap, int *n);
 
+    int (*language_set)(store *s, int cid, const char *tag); /* "" = none */
+    int (*language_get)(store *s, int cid, char *out, size_t cap); /* out is "" when called */
+
     int (*audit_append)(store *s, store_audit *a);
     int (*audit_list)(store *s, long long before_id, store_audit *out, int cap, int *n);
 

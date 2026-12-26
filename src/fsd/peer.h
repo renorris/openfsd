@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include "core/slice.h"
+#include "core/text.h"
 #include "fsd/control.h"
 
 /* The sweatbox's desk (v2srv/sweatbox.h). People trust what it says and send
@@ -79,6 +80,7 @@ typedef struct {
     int sim_type;
     const char *client_name;
     const char *ip;
+    text_lang lang;         /* v2s_sess.lang */
     void *user;
 } fsd_peer_info;
 
@@ -91,6 +93,8 @@ void fsd_peer_remove(fsd_peer *p, const char *why);
 const char *fsd_peer_alias(const fsd_peer *p);
 /* A new label: a new alias (delete and add for plaintext clients). 0 or -1. */
 int fsd_peer_relabel(fsd_peer *p, const char *label);
+/* Its user reads another language now. */
+void fsd_peer_set_language(fsd_peer *p, text_lang lang);
 /* Handle one line (without CRLF, source = the alias) as if the peer sent
  * it. Errors FSD would answer go to the `line` hook. */
 void fsd_peer_input(fsd_peer *p, slice line);

@@ -7,12 +7,14 @@
 #include <string.h>
 
 #include "harness.h"
+#include "sbx_text.h"
 #include "suites.h"
 
 #include "core/buf.h"
 #include "sweatbox/native.h"
 #include "sweatbox/text.h"
 #include "sweatbox/sim.h"
+#include "text/sweatbox.h"
 
 #define DIR_FIX "tests/fixtures/sweatbox/"
 
@@ -31,15 +33,6 @@ static char *slurp(const char *name, size_t *n)
     return b;
 }
 
-static int has_text(const sbx_issues *is, const char *part)
-{
-    size_t i;
-    for (i = 0; i < is->n; i++)
-        if (strstr(is->v[i].text, part) != NULL)
-            return 1;
-    return 0;
-}
-
 static void is_file(const buf *b, const char *name)
 {
     size_t n;
@@ -53,7 +46,7 @@ static void is_file(const buf *b, const char *name)
 typedef struct {
     const sbx_air *air;
     int refused, reports;
-    char last[300];
+    char last[400];
 } listener;
 
 /* What the simulation says later about a command of the scenario: why it does not obey. */
@@ -136,7 +129,7 @@ static void test_example_plays(void)
     listener l;
     size_t n, there = 0;
     int st[2];
-    char *text;
+    char *text, want[120];
     T_CASE("the example scenario plays to its end, no command refused");
     sbx_issues_init(&is);
     text = slurp("EIDW.airport.json", &n);
@@ -169,7 +162,8 @@ static void test_example_plays(void)
         }
     }
     T_EQ_INT(play(&a, &s, 900, &l, &there, st), 1);
-    T_ASSERT(strstr(l.last, "M and K do not intersect") != NULL);
+    text_snprintf(want, sizeof want, TE(sweatbox_route_no_crossing), "M", "K");
+    T_ASSERT(strstr(l.last, want) != NULL);
     sbx_air_free(&s);
     sbx_apt_free(&a);
     sbx_issues_free(&is);
@@ -215,7 +209,8 @@ static void test_fixtures(void)
     buf_reset(&out);
     T_EQ_INT(sbx_apt_write(&a, &out, &is), 0);
     is_file(&out, "EIDW.apt");
-    T_ASSERT(is.errors == 0 && has_text(&is, "part of taxiway F is called F1") && has_text(&is, "3 frequencies"));
+    T_ASSERT(is.errors == 0 && has_text(&is, T(sweatbox_apt_write_taxiway_part), "F", "F1") &&
+             has_text(&is, TN(sweatbox_apt_write_left_frequencies, 3), 3));
     sbx_issues_free(&is);
     free(text);
 
@@ -341,11 +336,11 @@ static void test_format_of(void)
     sbx_air_free(&a);
     sbx_issues_init(&is);
     T_EQ_INT(sbx_scenario_read(slice_cstr("icao=EIDW\n"), &a, &is, NULL), -1);
-    T_ASSERT(has_text(&is, "This is an airport, not a scenario."));
+    T_ASSERT(has_text(&is, T(sweatbox_file_format_is_airport)));
     T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"openfsd scenario\"}"), &p, &is, NULL), -1);
-    T_ASSERT(has_text(&is, "This is a scenario, not an airport."));
+    T_ASSERT(has_text(&is, T(sweatbox_file_format_is_scenario)));
     T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"x\"}"), &p, &is, NULL), -1);
-    T_ASSERT(has_text(&is, "\"format\" must be \"openfsd airport\""));
+    T_ASSERT(has_text(&is, T(sweatbox_file_format_not_airport), "openfsd airport"));
     T_ASSERT(p.ns == 0);
     sbx_issues_free(&is);
 }
@@ -378,63 +373,89 @@ static void read_members(const char *members, int scenario, sbx_issues *is, buf 
     buf_free(&b);
 }
 
-/* What it says about something that is wrong, and that the line is right. */
+/* What it says about something that is wrong, behind the place ("airport", NULL: nothing), and in which line. */
+static void wrong(int scenario, int line, const char *members, const char *place, const char *fmt, ...) TEXT_PRINTF(5, 6);
+static void wrong(int scenario, int line, const char *members, const char *place, const char *fmt, ...)
+{
+    char want[600], all[700];
+    sbx_issues is;
+    size_t k;
+    int found = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    text_vsnprintf(want, sizeof want, fmt, ap);
+    va_end(ap);
+    if (place != NULL)
+        text_snprintf(all, sizeof all, T(sweatbox_file_json_at_place), place, want);
+    else
+        snprintf(all, sizeof all, "%s", want);
+    read_members(members, scenario, &is, NULL);
+    for (k = 0; k < is.n; k++)
+        if (strcmp(is.v[k].text, all) == 0)
+            found = is.v[k].line;
+    t_checks++;
+    if (found != line)
+        t_fail(__FILE__, __LINE__, "%s: line %d, \"%s\", not \"%s\"", members, found, is.n ? is.v[0].text : "no issue", all);
+    sbx_issues_free(&is);
+}
+
 static void test_wrong(void)
 {
-    static const struct {
-        int scenario, line;
-        const char *members, *says;
-    } t[] = {
-        {0, 2, "\"variation\": -2.4", "\"variation\" must be text such as"},
-        {0, 2, "\"variation\": \"2.4\"", "\"variation\" must be text such as"},
-        {0, 3, "\"name\": \"x\",\n\"name\": \"y\"", "\"name\" is there twice"},
-        {0, 2, "\"pattern\": {\"altitude\": \"1200\"}", "\"altitude\" of the pattern must be a number"},
-        {0, 2, "\"pattern\": {\"altitude\": 1e999}", "\"altitude\" of the pattern must be a number"},
-        {0, 2, "\"pattern\": 5", "\"pattern\" must be an object"},
-        {0, 2, "\"callsigns\": {\"jets\": [\"EIN\", \"X\", 5]}", "2 entries were left out"},
-        {0, 2, "\"runways\": {}", "runways must be a list"},
-        {0, 2, "\"runways\": [5]", "A runway must be an object"},
-        {0, 2, "\"runways\": [{\"ends\": [1]}]", "\"ends\" must be a list of its two ends"},
-        {0, 2, "\"runways\": [{\"ends\": [{\"name\": \"9\"}, {\"name\": \"27\"}]}]", "runway 9: \"at\" is missing"},
-        {0, 2, "\"taxiways\": [{\"name\": \"A\"}]", "taxiway A: \"lines\" is missing"},
-        {0, 2, "\"taxiways\": [{\"name\": \"A\", \"lines\": [[[53, -6]]]}]", "a line needs two points"},
-        {0, 2, "\"taxiways\": [{\"name\": \"A\", \"lines\": [[[53, -6], [53, -190], [53.001, -6]]]}]", "must be [latitude, longitude]"},
-        {0, 2, "\"taxiways\": [{\"lines\": []}]", "taxiway: it has no name"},
-        {0, 4, "\"stands\": [\n{\"name\": \"1\", \"at\": [53, -6]},\n{\"name\": \"2\", \"at\": [53]}]", "stand 2: \"at\" must be"},
-        {0, 2, "\"stands\": [{\"name\": \"1\", \"at\": [53, -6], \"use\": \"tea\"}]", "\"airline\", \"cargo\", \"general aviation\""},
-        {0, 2, "\"stands\": [{\"name\": \"a name that is too long\", \"at\": [53, -6]}]", "1 to 15 characters"},
-        {0, 2, "\"frequencies\": [{\"name\": \"x\"}]", "\"mhz\" must be"},
-        {0, 2, "\"pavement\": [{\"outline\": [[53, -6], [53, -6.1]]}]", "needs three points"},
-        {0, 2, "\"notes\": 5", "\"notes\" must be text, or a list of lines"},
-        {0, 2, "\"notes\": \"\\ud800\"", "\"notes\" must be text"},
-        {1, 2, "\"aircraft\": [{\"type\": \"A320\"}]", "it has no \"callsign\""},
-        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN 1\", \"at\": {\"stand\": \"1\"}}]", "\"callsign\" needs"},
-        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\"}]", "aircraft EIN1: \"at\" is missing"},
-        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\", \"final\": \"9\"}}]", "one of"},
-        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"final\": \"9\"}}]", "\"distance\" is missing"},
-        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\", \"speed\": 5}}]",
-         "\"speed\" does not go with \"stand\""},
-        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"final\": \"9\", \"distance\": 5, \"heading\": 5}}]",
-         "\"heading\" does not go with \"final\""},
-        {1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"XYZ9\", \"at\": {\"stand\": \"1\"}}]", "say its \"engine\""},
-        {1, 3, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\"},\n\"squawk\": 2000}]",
-         "four digits in quotes"},
-    };
-    size_t i;
-    sbx_issues is;
+    const char *airport = T(sweatbox_file_place_airport), *runway = T(sweatbox_file_place_runway);
+    const char *aircraft = T(sweatbox_file_place_aircraft);
+    char runway9[64], taxiway[64], stand[64], ein1[64];
     T_CASE("what is wrong is said, with its line");
-    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
-        size_t k;
-        int line = 0;
-        read_members(t[i].members, t[i].scenario, &is, NULL);
-        for (k = 0; k < is.n; k++)
-            if (strstr(is.v[k].text, t[i].says) != NULL)
-                line = is.v[k].line;
-        t_checks++;
-        if (line != t[i].line)
-            t_fail(__FILE__, __LINE__, "%s: line %d, \"%s\"", t[i].members, line, is.n ? is.v[0].text : "no issue");
-        sbx_issues_free(&is);
-    }
+    text_snprintf(runway9, sizeof runway9, T(sweatbox_file_place_runway_named), "9");
+    text_snprintf(taxiway, sizeof taxiway, T(sweatbox_file_place_taxiway_named), "A");
+    text_snprintf(ein1, sizeof ein1, T(sweatbox_file_place_aircraft_named), "EIN1");
+    wrong(0, 2, "\"variation\": -2.4", airport, T(sweatbox_file_airport_variation));
+    wrong(0, 2, "\"variation\": \"2.4\"", airport, T(sweatbox_file_airport_variation));
+    wrong(0, 3, "\"name\": \"x\",\n\"name\": \"y\"", airport, T(sweatbox_file_json_twice), "name");
+    wrong(0, 2, "\"pattern\": {\"altitude\": \"1200\"}",
+          airport, T(sweatbox_file_airport_pattern_altitude), "-2000", "60000");
+    wrong(0, 2, "\"pattern\": {\"altitude\": 1e999}", airport, T(sweatbox_file_airport_pattern_altitude), "-2000", "60000");
+    wrong(0, 2, "\"pattern\": 5", airport, T(sweatbox_file_json_object), "pattern");
+    wrong(0, 2, "\"callsigns\": {\"jets\": [\"EIN\", \"X\", 5]}",
+          airport, TN(sweatbox_file_airport_airlines, 2), "jets", 2, (int)sizeof ((sbx_apt *)0)->jets / 4);
+    wrong(0, 2, "\"runways\": {}", NULL, T(sweatbox_file_airport_list_of), "runways");
+    wrong(0, 2, "\"runways\": [5]", NULL, T(sweatbox_file_airport_runway_object));
+    wrong(0, 2, "\"runways\": [{\"ends\": [1]}]", runway, T(sweatbox_file_airport_ends));
+    wrong(0, 2, "\"runways\": [{\"ends\": [{\"name\": \"9\"}, {\"name\": \"27\"}]}]",
+          runway9, T(sweatbox_file_airport_no_at));
+    wrong(0, 2, "\"taxiways\": [{\"name\": \"A\"}]", taxiway, T(sweatbox_file_airport_no_lines));
+    wrong(0, 2, "\"taxiways\": [{\"name\": \"A\", \"lines\": [[[53, -6]]]}]", taxiway, T(sweatbox_file_airport_line_short));
+    wrong(0, 2, "\"taxiways\": [{\"name\": \"A\", \"lines\": [[[53, -6], [53, -190], [53.001, -6]]]}]",
+          taxiway, T(sweatbox_file_airport_point));
+    wrong(0, 2, "\"taxiways\": [{\"lines\": []}]", T(sweatbox_file_place_taxiway), T(sweatbox_file_airport_no_name));
+    text_snprintf(stand, sizeof stand, T(sweatbox_file_place_stand_named), "2");
+    wrong(0, 4, "\"stands\": [\n{\"name\": \"1\", \"at\": [53, -6]},\n{\"name\": \"2\", \"at\": [53]}]",
+          stand, T(sweatbox_file_json_point), "at");
+    text_snprintf(stand, sizeof stand, T(sweatbox_file_place_stand_named), "1");
+    wrong(0, 2, "\"stands\": [{\"name\": \"1\", \"at\": [53, -6], \"use\": \"tea\"}]",
+          stand, T(sweatbox_file_json_one_of), "use", "\"airline\", \"cargo\", \"general aviation\", \"military\"", "helicopter");
+    wrong(0, 2, "\"stands\": [{\"name\": \"a name that is too long\", \"at\": [53, -6]}]",
+          T(sweatbox_file_place_stand), T(sweatbox_file_airport_name_length), (int)SBX_NAME_MAX);
+    wrong(0, 2, "\"frequencies\": [{\"name\": \"x\"}]", T(sweatbox_file_place_frequencies), T(sweatbox_file_airport_mhz));
+    wrong(0, 2, "\"pavement\": [{\"outline\": [[53, -6], [53, -6.1]]}]",
+          T(sweatbox_file_place_pavement), T(sweatbox_file_airport_outline_short));
+    wrong(0, 2, "\"notes\": 5", airport, T(sweatbox_file_json_lines), "notes");
+    wrong(0, 2, "\"notes\": \"\\ud800\"", airport, T(sweatbox_file_json_lines), "notes");
+    wrong(1, 2, "\"aircraft\": [{\"type\": \"A320\"}]", aircraft, T(sweatbox_file_scenario_no_callsign));
+    wrong(1, 2, "\"aircraft\": [{\"callsign\": \"EIN 1\", \"at\": {\"stand\": \"1\"}}]",
+          aircraft, T(sweatbox_file_scenario_callsign), SBX_CALLSIGN_MAX);
+    wrong(1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\"}]", ein1, T(sweatbox_file_scenario_no_at));
+    wrong(1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\", \"final\": \"9\"}}]",
+          ein1, T(sweatbox_file_scenario_at_one));
+    wrong(1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"final\": \"9\"}}]",
+          ein1, T(sweatbox_file_scenario_no_distance));
+    wrong(1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\", \"speed\": 5}}]",
+          ein1, T(sweatbox_file_scenario_at_goes_with), "speed", "stand");
+    wrong(1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"final\": \"9\", \"distance\": 5, \"heading\": 5}}]",
+          ein1, T(sweatbox_file_scenario_at_goes_with), "heading", "final");
+    wrong(1, 2, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"XYZ9\", \"at\": {\"stand\": \"1\"}}]",
+          ein1, T(sweatbox_file_scenario_no_engine));
+    wrong(1, 3, "\"aircraft\": [{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"stand\": \"1\"},\n\"squawk\": 2000}]",
+          ein1, T(sweatbox_file_scenario_squawk));
 }
 
 static void test_refused(void)
@@ -447,11 +468,11 @@ static void test_refused(void)
     T_CASE("refused");
     sbx_issues_init(&is);
     T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"openfsd airport\", \"version\": 2}"), &a, &is, NULL), -1);
-    T_ASSERT(is.errors == 1 && has_text(&is, "made by a newer openfsd") && a.ns == 0);
+    T_ASSERT(is.errors == 1 && has_text(&is, T(sweatbox_file_format_newer), 2LL, SBX_NATIVE_VERSION) && a.ns == 0);
     sbx_issues_free(&is);
     T_EQ_INT(sbx_airport_read(slice_cstr("{\"format\": \"openfsd airport\", \"version\": 1,\n\"icao\" \"EIDW\"}"), &a, &is, NULL),
              -1);
-    T_ASSERT(is.errors == 1 && is.v[0].line == 2 && has_text(&is, "not valid JSON"));
+    T_ASSERT(is.errors == 1 && is.v[0].line == 2 && has_text(&is, T(sweatbox_file_json_invalid), 2));
     sbx_issues_free(&is);
     /* nested deeper than anything of ours */
     deep = malloc(200001);
@@ -513,7 +534,7 @@ static void test_unknown(void)
     T_ASSERT(strstr(two.p, "\"surface\": \"asphalt\"") != NULL);
     buf_reset(&two);
     T_EQ_INT(sbx_apt_write(&a, &two, &is), 0);
-    T_ASSERT(has_text(&is, "does not know"));
+    T_ASSERT(has_like(&is, TN(sweatbox_file_unknown_left_out, 2)));
     sbx_apt_free(&a);
     sbx_issues_free(&is);
     buf_reset(&out);
@@ -752,7 +773,7 @@ static void test_large(void)
             T_EQ_INT(sbx_scenario_read(slice_make(big, SBX_COPY_MAX), &a, &is, NULL), 0);
             sbx_air_free(&a);
             T_EQ_INT(sbx_scenario_read(slice_make(big, SBX_COPY_MAX + 1u), &a, &is, NULL), -1);
-            T_ASSERT(has_text(&is, "too large"));
+            T_ASSERT(has_text(&is, T(sweatbox_reading_too_large), SBX_COPY_MAX / 1024u));
         }
         free(big);
         sbx_issues_free(&is);
@@ -786,7 +807,7 @@ static void test_left_open(void)
     T_EQ_STR(out.p, text);
     buf_reset(&out);
     T_EQ_INT(sbx_air_write(&s, &out, &is), 0);
-    T_ASSERT(!has_text(&is, "on the ground"));
+    T_ASSERT(!has_like(&is, TN(sweatbox_air_write_no_altitude, 2)) && !has_like(&is, TN(sweatbox_air_write_no_altitude, 1)));
     s.e[1].ac.alt_ft = 0; /* set by somebody who does not know of all this */
     s.e[1].ac.speed_kt = 90;
     buf_reset(&out);
@@ -799,7 +820,7 @@ static void test_left_open(void)
     t.e[0].ac.resolved = t.e[1].ac.resolved = 1;
     buf_reset(&out);
     T_EQ_INT(sbx_air_write(&t, &out, &is), 0);
-    T_ASSERT(has_text(&is, "1 aircraft are on the ground at 0 ft"));
+    T_ASSERT(has_text(&is, TN(sweatbox_air_write_no_altitude, 1), 1));
     sbx_air_free(&t);
     sbx_issues_free(&is);
     buf_free(&out);
@@ -877,7 +898,7 @@ static void test_most_points(void)
             buf_puts(&b, runway ? "]}]}" : "]]}]}");
             T_EQ_INT(sbx_airport_read(buf_slice(&b), &a, &is, NULL), 0);
             T_ASSERT(a.ns == 1 && a.s[0].npt == SBX_APT_MAX_POINTS);
-            T_ASSERT(has_text(&is, "more than 2000 points") == more);
+            T_ASSERT(has_text(&is, T(sweatbox_file_airport_too_many_points), SBX_APT_MAX_POINTS) == more);
             sbx_apt_free(&a);
             sbx_issues_free(&is);
             buf_free(&b);

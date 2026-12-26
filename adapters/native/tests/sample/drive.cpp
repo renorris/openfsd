@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "sweatbox_view.h" // the numbers of the parts
+#include "text/adapters.h" // the words, English ones
 
 typedef std::string str;
 
@@ -99,7 +100,7 @@ static BOOL CALLBACK find_window(HWND h, LPARAM l)
         return TRUE;
     GetClassNameW(h, cls, 64);
     InternalGetWindowText(h, title, 64);
-    if (wcscmp(title, L"openfsd sweatbox") != 0 || wcscmp(cls, L"#32770") == 0)
+    if (wcscmp(title, L"" TE(adapters_sweatbox_title)) != 0 || wcscmp(cls, L"#32770") == 0)
         return TRUE;
     *(HWND *)l = h;
     return FALSE;
@@ -123,7 +124,14 @@ static str text(HWND h)
     return s;
 }
 static str text(int p) { return text(part(p)); }
-static bool has(const str &s, const char *t) { return s.find(t) != str::npos; }
+static bool has(const str &s, const str &t) { return s.find(t) != str::npos; }
+// A text with its value.
+static str filled(const char *text, const char *value)
+{
+    char b[600];
+    snprintf(b, sizeof b, text, value);
+    return b;
+}
 static bool on(int p) { return IsWindowEnabled(part(p)) != 0; }
 static bool shown(int p) { return (GetWindowLongW(part(p), GWL_STYLE) & WS_VISIBLE) != 0; }
 
@@ -236,7 +244,7 @@ static int entry(HMENU m)
     for (int i = 0; m != NULL && i < GetMenuItemCount(m); i++) {
         wchar_t w[80] = L"";
         GetMenuStringW(m, (UINT)i, w, 80, MF_BYPOSITION);
-        if (wcscmp(w, L"openfsd sweatbox...") == 0)
+        if (wcscmp(w, L"" TE(adapters_sweatbox_offer_entry)) == 0)
             return i;
     }
     return -1;
@@ -570,11 +578,11 @@ static void switching(void)
     say("it opens", open_window(), "no window");
     say("on a thread of its own", GetWindowThreadProcessId(win(), NULL) != GetWindowThreadProcessId(D->main, NULL));
     say("without an owner", GetWindow(win(), GW_OWNER) == NULL);
-    say("it is off", until([] { return has(text(OSW_SWITCH), "Turn on"); }), text(OSW_STATUS));
+    say("it is off", until([] { return has(text(OSW_SWITCH), TE(adapters_sweatbox_state_turn_on)); }), text(OSW_STATUS));
     say("nothing to press while it is off", !on(OSW_NEW) && !on(OSW_LINE) && !on(OSW_AIRPORT_UPLOAD) && on(OSW_SWITCH));
     picture("1-off");
     say("the administrator turns it on", press(OSW_SWITCH) && until([] { return rows() == 3; }), text(OSW_STATUS));
-    say("and may turn it off", until([] { return has(text(OSW_SWITCH), "Turn off"); }));
+    say("and may turn it off", until([] { return has(text(OSW_SWITCH), TE(adapters_sweatbox_state_turn_off)); }));
     say("the session is chosen", until([] { return has(chosen(OSW_SESSION), "Fake class"); }), chosen(OSW_SESSION));
     say("the files are there", until([] { return has(chosen(OSW_AIRPORT), "EIDW Dublin") && has(chosen(OSW_SCENARIO), "Morning") &&
                                                  has(chosen(OSW_SAVED), "Before lunch"); }), chosen(OSW_AIRPORT));
@@ -648,15 +656,15 @@ static void writing(void)
     key(VK_RETURN);
     say("enter sends it to the one that is chosen", until([] { return has(text(OSW_LOG), "> EIN123, taxi b a") && text(OSW_LINE).empty(); }), text(OSW_LINE));
     say("a session command goes to the session", command("p", "> p"));
-    say("paused", until([] { return has(text(OSW_PAUSE), "Go on"); }), text(OSW_PAUSE));
-    say("go on", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), "Pause"); }), text(OSW_PAUSE));
+    say("paused", until([] { return has(text(OSW_PAUSE), TE(adapters_sweatbox_go_on)); }), text(OSW_PAUSE));
+    say("go on", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), TE(adapters_sweatbox_pause)); }), text(OSW_PAUSE));
     key(VK_UP);
     say("the last line comes back", until([] { return text(OSW_LINE) == "p"; }), text(OSW_LINE));
     key(VK_UP);
     say("and the one before", until([] { return text(OSW_LINE) == "taxi b a"; }), text(OSW_LINE));
     key(VK_ESCAPE);
     say("escape empties it", until([] { return text(OSW_LINE).empty(); }), text(OSW_LINE));
-    say("an error is said", command("nonsense", "Error: nonsense: there is no such command"), text(OSW_LOG));
+    say("an error is said", command("nonsense", filled(TE(adapters_sweatbox_error), "nonsense: there is no such command").c_str()), text(OSW_LOG));
 }
 
 static void upload(int part_no, const str &path, const char *what)
@@ -678,16 +686,16 @@ static void files(void)
     say("it is chosen once it is there", until([] { return chosen(OSW_AIRPORT).find("EIDW east") == 0; }), chosen(OSW_AIRPORT));
     upload(OSW_SCENARIO_UPLOAD, write_file("Bad day.air", "bad\n", 3000), "a scenario with problems");
     say("its problems are in the conversation", until([] { return has(text(OSW_LOG), "Line 9: a taxiway needs two points"); }), text(OSW_LOG));
-    say("and it is not in the list", entries(OSW_SCENARIO) == 1 && until([] { return has(text(OSW_FILE_TEXT), "not stored"); }), text(OSW_FILE_TEXT));
+    say("and it is not in the list", entries(OSW_SCENARIO) == 1 && until([] { return has(text(OSW_FILE_TEXT), filled(TE(adapters_sweatbox_file_not_stored), "Bad day")); }), text(OSW_FILE_TEXT));
     say("which does not look like success", !shown(OSW_FILE_BAR) && !shown(OSW_FILE_CANCEL));
     say("and the next one can go at once", on(OSW_SCENARIO_UPLOAD) && on(OSW_AIRPORT_UPLOAD));
     picture("6-problems");
     upload(OSW_SCENARIO_UPLOAD, write_file("Long.scenario.json", "good\n", 900000), "one to give up");
     say("it can be given up", press(OSW_FILE_CANCEL, 1000) && until([] { return has(text(OSW_LOG), "Cancelled"); }), text(OSW_FILE_TEXT));
     upload(OSW_SCENARIO_UPLOAD, write_file("Huge.air", "good\n", 1100000), "one that is too large");
-    say("too large is said", answer(IDCANCEL, &why, "6-too-large") && has(why, "1 MB"), why);
+    say("too large is said", answer(IDCANCEL, &why, "6-too-large") && has(why, TE(adapters_sweatbox_file_too_large)), why);
     upload(OSW_SCENARIO_UPLOAD, write_file("Wrong.apt", "good\n", 100), "an airport for a scenario");
-    say("the wrong kind is said", answer(IDCANCEL, &why) && has(why, "is an airport"), why);
+    say("the wrong kind is said", answer(IDCANCEL, &why) && has(why, TE(adapters_sweatbox_file_is_airport)), why);
     GetCurrentDirectoryW(MAX_PATH, dir2);
     say("the client's folder is as it was", wcscmp(dir, dir2) == 0, utf8(dir2));
 
@@ -805,9 +813,9 @@ static void again(void)
 static void turned_off(void)
 {
     str said;
-    say("off is asked first", press(OSW_SWITCH) && answer(IDNO, &said) && has(said, "for everyone"), said);
-    say("no is no", rows() > 0 && !until([] { return has(text(OSW_SWITCH), "Turn on"); }, 800));
-    say("yes is yes", press(OSW_SWITCH) && answer(IDYES) && until([] { return has(text(OSW_SWITCH), "Turn on") && rows() == 0; }), text(OSW_STATUS));
+    say("off is asked first", press(OSW_SWITCH) && answer(IDNO, &said) && has(said, TE(adapters_sweatbox_question_turn_off)), said);
+    say("no is no", rows() > 0 && !until([] { return has(text(OSW_SWITCH), TE(adapters_sweatbox_state_turn_on)); }, 800));
+    say("yes is yes", press(OSW_SWITCH) && answer(IDYES) && until([] { return has(text(OSW_SWITCH), TE(adapters_sweatbox_state_turn_on)) && rows() == 0; }), text(OSW_STATUS));
     say("the entry stays for the administrator", offered_now());
     fake(OA_SBX_UNSUPPORTED);
     say("another server has none: the entries go", until([] { return !offered_now() && !offered_in_bar(); }, 3000));
@@ -825,16 +833,16 @@ static bool file_there(int upload_part, int list_part, const char *file, const c
     if (!press(upload_part) || !answer_file(str(D->files) + "\\" + file))
         return false;
     HWND d = NULL; // from an earlier run
-    if (until([&] { return (d = top(L"#32770", win())) != NULL || has(text(OSW_FILE_TEXT), "Sending"); }, 1500) && d != NULL)
+    if (until([&] { return (d = top(L"#32770", win())) != NULL || has(text(OSW_FILE_TEXT), filled(TE(adapters_sweatbox_file_sending), "")); }, 1500) && d != NULL)
         answer(IDYES);
-    return until([&] { return has(text(OSW_FILE_TEXT), "is on the server") && has(chosen(list_part), name); }, 20000);
+    return until([&] { return has(text(OSW_FILE_TEXT), filled(TE(adapters_sweatbox_file_stored), "")) && has(chosen(list_part), name); }, 20000);
 }
 
 static void server(void)
 {
     say("an entry once it is online", until(offered_now, 20000));
     say("it opens", open_window(), "no window");
-    if (until([] { return has(text(OSW_SWITCH), "Turn on") && on(OSW_SWITCH); }, 3000))
+    if (until([] { return has(text(OSW_SWITCH), TE(adapters_sweatbox_state_turn_on)) && on(OSW_SWITCH); }, 3000))
         press(OSW_SWITCH);
     say("it is on", until([] { return on(OSW_NEW); }, 10000), text(OSW_STATUS));
     picture("1-on");
@@ -848,11 +856,11 @@ static void server(void)
     select(0);
     say("an aircraft has actions", until([] { return shown(OSW_ACTION) && on(OSW_ACTION); }), text(OSW_CHOSEN));
     picture("3-chosen");
-    say("a scenario begins paused", until([] { return has(text(OSW_PAUSE), "Go on"); }, 5000), text(OSW_LOG));
-    say("go on", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), "Pause"); }, 5000), text(OSW_LOG));
-    say("paused", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), "Go on"); }, 5000), text(OSW_LOG));
+    say("a scenario begins paused", until([] { return has(text(OSW_PAUSE), TE(adapters_sweatbox_go_on)); }, 5000), text(OSW_LOG));
+    say("go on", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), TE(adapters_sweatbox_pause)); }, 5000), text(OSW_LOG));
+    say("paused", press(OSW_PAUSE) && until([] { return has(text(OSW_PAUSE), TE(adapters_sweatbox_go_on)); }, 5000), text(OSW_LOG));
     say("help is answered", command("help taxi", "taxi", 5000), text(OSW_LOG));
-    say("nonsense is refused", command("qwertz", "Error", 5000), text(OSW_LOG));
+    say("nonsense is refused", command("qwertz", filled(TE(adapters_sweatbox_error), "").c_str(), 5000), text(OSW_LOG));
     int n = rows();
     bool kept = command("save Runner") && until([] { return has(chosen(OSW_SAVED), "Runner") || has(text(OSW_LOG), "cannot be saved"); }, 10000);
     bool cannot = has(text(OSW_LOG), "This session cannot be saved");

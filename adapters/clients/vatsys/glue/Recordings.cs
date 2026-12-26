@@ -37,7 +37,7 @@ namespace Openfsd.Vatsys
             var r = (opus ?? new byte[0][]).Take(Math.Max(1, (opus?.Count ?? 0) - 1)).ToList();
             if (r.Count == 0 || r.Any(p => p == null || p.Length == 0 || p.Length > PacketMax))
             {
-                why = r.Count == 0 ? "The recording is empty." : "The recording has a packet the network does not take.";
+                why = r.Count == 0 ? Text.AtisEmpty : Text.AtisPacket;
                 return null;
             }
             double rest = Math.Max(0, everyMs - r.Count * FrameMs);
@@ -45,7 +45,7 @@ namespace Openfsd.Vatsys
             int left = BytesMax - r.Sum(p => p.Length + (p.Length < 128 ? 1 : 2)) - (int)pauseMs / FrameMs * 2;
             if (left < 0)
             {
-                why = "The recording is too long for the network. Make it shorter than four minutes.";
+                why = Text.AtisTooLong;
                 return null;
             }
             var silence = new[] { (byte)(r[r.Count - 1][0] & 0xfc) };

@@ -18,9 +18,13 @@
 #include "gui/ui_sbxair.h"
 #include "sbxui.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
+#include "text/sweatbox.h"
 
 static const char *shots;
 static char dir[400];
+static char made[400]; /* a text with its values put in */
+#define TEXT(...) ((void)text_snprintf(made, sizeof made, __VA_ARGS__), made)
 static int others_text; /* names in it are not the test's: they may be too long */
 
 /* Texts that end in dots, but for cells of a column that only begins at the end of the table. */
@@ -33,6 +37,8 @@ static int dots(void)
     for (i = 0; bn_find("\xe2\x80\xa6", 0, i, &t); i++) {
         if (t.r.y >= c.y && t.r.y < c.y + c.h && t.r.x < right && t.r.x + t.r.w > right - 24.0f)
             continue;
+        if (strcmp(t.text, T(gui_edit_server_loading)) == 0 || strcmp(t.text, T(gui_edit_server_saving)) == 0)
+            continue; /* these have dots of their own */
         fprintf(stderr, "ends in dots: \"%s\" at %.0f,%.0f\n", t.text, (double)t.r.x, (double)t.r.y);
         n++;
     }
@@ -50,6 +56,18 @@ static void shot(const char *name)
         return;
     snprintf(z, sizeof z, "%s/air-%s.png", shots, name);
     (void)bn_shot(z);
+}
+
+/* The first words of a text: a long one is drawn in lines, each a text of its own. */
+static const char *first(const char *z, int words)
+{
+    static char kept[200];
+    size_t n = 0;
+    while (z[n] && n + 1u < sizeof kept && (z[n] != ' ' || --words > 0))
+        n++;
+    memcpy(kept, z, n);
+    kept[n] = '\0';
+    return kept;
 }
 
 static const aed *model(void) { return sbx_air_model(sbw_tab_state(bn_w, SBW_SCENARIO)); }
@@ -88,7 +106,7 @@ static void begin_eizz(int w, int h, float scale)
     bn_wait(0.3);
     sbw_go(bn_w, SBW_SCENARIO);
     bn_wait(0.2);
-    CHECK(bn_click_on("Begin"));
+    CHECK(bn_click_on(T(gui_scenario_begin_new_button)));
     bn_wait(0.3);
     CHECK(model()->apt != NULL && strcmp(model()->apt->icao, "EIZZ") == 0);
     CHECK(strcmp(model()->head.airport, "EIZZ") == 0);
@@ -126,17 +144,17 @@ static void by_keyboard(void)
     CHECK(strcmp(cell_of(0, AED_C_RULES), "IFR") == 0);
     CHECK(strcmp(cell_of(0, AED_C_CALLSIGN), "EIN101") == 0);
     CHECK(strcmp(cell_of(0, AED_C_PLACE), "104") == 0);
-    CHECK(strcmp(cell_of(1, AED_C_PLACE), "final 28R 8 nm") == 0);
+    CHECK(strcmp(cell_of(1, AED_C_PLACE), "final 28R 8 NM") == 0);
     CHECK(strcmp(cell_of(1, AED_C_ARR), "EIZZ") == 0);
     CHECK(strcmp(cell_of(2, AED_C_RULES), "VFR") == 0);
     CHECK(row_of("EIABC") == 2);
     snprintf(z, sizeof z, "%s", cell_of(2, AED_C_PLACE));
     CHECK(strcmp(z, "GA2") == 0);
     bn_type("b");
-    CHECK(!bn_sees("2 to 10 letters")); /* it is only begun */
+    CHECK(!bn_sees(first(T(gui_scenario_why_callsign), 4))); /* it is only begun */
     shot("new-4-typing");
     bn_wait(1.0);
-    CHECK(bn_sees("2 to 10 letters"));
+    CHECK(bn_sees(first(T(gui_scenario_why_callsign), 4)));
     shot("new-5-wrong");
     bn_chord(GK_ESC, 0);
     bn_close();
@@ -389,18 +407,18 @@ static void twenty_five(void)
         CHECK(strcmp(cell_of(i, AED_C_ARR), i < 5 ? "EHAM" : "EGLL") == 0);
     /* sorted by the type, and back */
     CHECK(aed_document(model(), &was) == 0);
-    CHECK(bn_click_on("Type"));
+    CHECK(bn_click_on(T(gui_scenario_col_type)));
     CHECK(model()->sort == AED_C_TYPE && !model()->sort_down);
     CHECK(strcmp(cell_of(0, AED_C_TYPE), "A21N") == 0 && strcmp(cell_of(24, AED_C_TYPE), "B738") == 0);
     CHECK(aed_document(model(), &now) == 0);
     CHECK(same(&was, &now)); /* the file is as it was */
     sbx_air_free(&now);
     bn_wait(0.6);
-    CHECK(bn_click_on("Type"));
+    CHECK(bn_click_on(T(gui_scenario_col_type)));
     CHECK(strcmp(cell_of(0, AED_C_TYPE), "B738") == 0);
     shot("25-4-sorted");
     bn_wait(0.6);
-    CHECK(bn_click_on("More"));
+    CHECK(bn_click_on(T(gui_scenario_table_more)));
     shot("25-5-more");
     bn_chord(GK_ESC, 0);
     CHECK(bn_click_on("#"));
@@ -422,10 +440,10 @@ static void twenty_five(void)
     bn_close();
 }
 
-/* What each entry of the menus does: "More", the right button on a cell and on the head of a column. */
+/* What each entry of the menus does: the button "More", the right button on a cell and on the head of a column. */
 static void menu(const char *entry)
 {
-    CHECK(bn_click_on("More"));
+    CHECK(bn_click_on(T(gui_scenario_table_more)));
     CHECK(bn_click_on(entry));
     bn_wait(0.6);
 }
@@ -439,22 +457,22 @@ static void menus(void)
     row(R2);
     row(R3);
     click_cell(0, AED_C_CALLSIGN);
-    menu("Move down");
+    menu(T(gui_scenario_table_move_down));
     CHECK(row_of("EIN101") == 1);
-    menu("Move up");
+    menu(T(gui_scenario_table_move_up));
     CHECK(row_of("EIN101") == 0);
-    menu("Duplicate");
+    menu(T(gui_scenario_table_duplicate_row));
     CHECK(aed_count(model()) == 4);
-    menu("Delete");
+    menu(T(gui_scenario_table_delete_row));
     CHECK(aed_count(model()) == 3 && row_of("EIN101") == 0);
     click_cell(1, AED_C_CALLSIGN);
-    menu("Copy");
+    menu(T(gui_scenario_table_copy));
     CHECK(strcmp(bn_clip(), "EIN102") == 0);
-    menu("New aircraft below");
+    menu(T(gui_scenario_table_new_below));
     CHECK(aed_count(model()) == 4 && aed_current(model()) != NULL && model()->cur == 2);
     bn_key(NK_KEY_TEXT_UNDO);
     click_cell(1, AED_C_TYPE);
-    menu("Change the cell");
+    menu(T(gui_scenario_table_change));
     CHECK(tab()->k.ed == AF_CELL);
     bn_key(NK_KEY_TEXT_SELECT_ALL);
     bn_type("B77W");
@@ -466,14 +484,14 @@ static void menus(void)
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
     shot("menus-head");
-    CHECK(bn_click_on("Sort, largest first"));
+    CHECK(bn_click_on(T(gui_scenario_table_sort_down)));
     bn_wait(0.6);
     CHECK(model()->sort == AED_C_TYPE && model()->sort_down && strcmp(cell_of(0, AED_C_TYPE), "B77W") == 0);
     bn_move(tab()->cells.x + 40.0f + tab()->now[0] + 20.0f, tab()->cells.y - 12.0f);
     bn_press(NK_BUTTON_RIGHT, 1);
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
-    CHECK(bn_click_on("Give the file this order"));
+    CHECK(bn_click_on(T(gui_scenario_table_sort_keep)));
     bn_wait(0.6);
     CHECK(model()->sort == -1);
     CHECK(aed_document(model(), &d) == 0);
@@ -496,7 +514,7 @@ static void menus(void)
     bn_press(NK_BUTTON_RIGHT, 1);
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
-    CHECK(bn_click_on("Hide this column"));
+    CHECK(bn_click_on(T(gui_scenario_table_hide)));
     bn_wait(0.6);
     CHECK(tab()->now[AED_C_TYPE] == 0.0f);
     click_cell(0, AED_C_CALLSIGN);
@@ -508,7 +526,7 @@ static void menus(void)
     bn_press(NK_BUTTON_RIGHT, 1);
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
-    CHECK(bn_click_on("Show Type"));
+    CHECK(bn_click_on(TEXT(T(gui_scenario_table_show), T(gui_scenario_col_type))));
     bn_wait(0.6);
     CHECK(tab()->now[AED_C_TYPE] > 0.0f);
     bn_close();
@@ -532,7 +550,7 @@ static void clipboard(void)
     CHECK(strncmp(lines, "EIN101:A320:J:I:EIZZ:EGLL:24000:PESIT UN16:", 43) == 0);
     CHECK(sbx_scenario_read(slice_make(lines, strlen(lines)), &a, NULL, &fmt) == 0 && fmt == SBX_FMT_AIR && sbx_air_count(&a) == 2);
     sbx_air_free(&a);
-    CHECK(bn_sees("2 rows copied."));
+    CHECK(bn_sees(TEXT(TN(gui_scenario_say_copied, 2), 2)));
     /* pasted: numbers that are free, one step */
     bn_key(NK_KEY_PASTE);
     CHECK(aed_count(model()) == 4);
@@ -556,7 +574,7 @@ static void clipboard(void)
     shot("clip-refused");
     {
         bn_text w;
-        CHECK(bn_find("An aircraft type, as in", 0, 0, &w) && fabsf(w.r.y - tab()->cursor.y) < 60.0f); /* where it happened */
+        CHECK(bn_find(first(T(gui_scenario_why_type), 5), 0, 0, &w) && fabsf(w.r.y - tab()->cursor.y) < 60.0f); /* where it happened */
     }
     /* cut */
     click_cell(0, AED_C_CALLSIGN);
@@ -818,7 +836,7 @@ static void the_file(void)
     /* over a heading: it stays what it is. Times go on in the step of the first two */
     click_cell(row_of("EIN101"), AED_C_AFTER);
     rows_down(5);
-    CHECK(bn_click_on("Fill down"));
+    CHECK(bn_click_on(T(gui_scenario_table_fill)));
     bn_wait(0.6);
     kept("times filled down", 1, K_DEP K_EIN K_RYR "BAW303 A319 stand 103 I EIZZ-EGKK 26000 [] [] 2000 +120\n" K_ARR
          "DLH404 A321 final 28R 8.0 I EDDF-EIZZ 38000 [] [] 2000 +180 do land 28R;\n"
@@ -834,7 +852,7 @@ static void the_file(void)
          "BAW303 A319 stand 202 I EIZZ-EGKK 26000 [] [] 2000 +180\n" K_ARR K_DLH K_ABC);
 
     /* sorted: the file does not change, and what is changed then goes where it belongs */
-    head_menu(AED_C_CALLSIGN, "Sort, smallest first");
+    head_menu(AED_C_CALLSIGN, T(gui_scenario_table_sort_up));
     CHECK(!aed_dirty(model()) && strcmp(cell_of(0, AED_C_CALLSIGN), "BAW303") == 0);
     click_cell(0, AED_C_CRUISE);
     bn_type("FL280");
@@ -851,7 +869,7 @@ static void the_file(void)
     kept("several while sorted", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [PESIT UN16] [/v/ first] 5501 +0 do pushback; do taxi A 10L; note slow crew extra\n"
          K_RYR K_BAW K_ARR K_DLH "EIABC C172 radial 340 6.5 at 1500 V EIWT-EIZZ 1500 [] [] 5501 +300\n");
     /* the order is given to the file: headings first, as it is said there */
-    head_menu(AED_C_CALLSIGN, "Give the file this order");
+    head_menu(AED_C_CALLSIGN, T(gui_scenario_table_sort_keep));
     kept("the order of the view", 1, K_DEP K_ARR K_BAW K_DLH K_ABC K_EIN K_RYR);
     CHECK(model()->sort == -1);
 
@@ -870,21 +888,21 @@ static void the_file(void)
          "RYR202 B738 stand 102 V EIZZ-LEMD 36000 [DCT] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
     click_cell(row_of("EIN101"), AED_C_ROUTE);
     rows_down(1);
-    menu("Empty the cells");
+    menu(T(gui_scenario_table_empty_many));
     kept("routes emptied", 1, K_DEP "EIN101 A320 stand 101 I EIZZ-EGLL 24000 [] [/v/ first] 2000 +0 do pushback; do taxi A 10L; note slow crew extra\n"
          "RYR202 B738 stand 102 I EIZZ-LEMD 36000 [] [] 4321 +60\n" K_BAW K_ARR K_DLH K_ABC);
 
     /* rows: away, moved, doubled; a heading is another text */
     click_cell(row_of("RYR202"), AED_C_CALLSIGN);
     rows_down(1);
-    CHECK(bn_click_on("Delete"));
+    CHECK(bn_click_on(T(gui_scenario_table_delete)));
     bn_wait(0.6);
     kept("two deleted", 1, K_DEP K_EIN K_ARR K_DLH K_ABC);
     click_cell(row_of("BAW303"), AED_C_CALLSIGN);
-    menu("Move down");
+    menu(T(gui_scenario_table_move_down));
     kept("moved below the heading", 1, K_DEP K_EIN K_RYR K_ARR K_BAW K_DLH K_ABC);
     click_cell(row_of("DLH404"), AED_C_CALLSIGN);
-    CHECK(bn_click_on("Duplicate"));
+    CHECK(bn_click_on(T(gui_scenario_table_duplicate)));
     bn_wait(0.6);
     kept("doubled", 1, K_DEP K_EIN K_RYR K_BAW K_ARR K_DLH "DLH405 A321 final 28R 13.0 I EDDF-EIZZ 38000 [] [] 2000 +0 do land 28R;\n" K_ABC);
     click_cell(0, AED_C_CALLSIGN);
@@ -1001,7 +1019,7 @@ static void on_the_map(void)
     bn_press(NK_BUTTON_RIGHT, 0);
     bn_frames(0);
     shot("map-5-menu");
-    CHECK(bn_click_on("New aircraft here"));
+    CHECK(bn_click_on(T(gui_scenario_map_new_here)));
     CHECK(aed_count(model()) == 4 && aed_current(model())->at == SBX_AT_POSITION);
     bn_close();
 }
@@ -1017,7 +1035,7 @@ static void time_line(void)
     row(R1);
     row(R2);
     row(R3);
-    CHECK(bn_click_on("Time line"));
+    CHECK(bn_click_on(T(gui_scenario_table_time_line)));
     bn_wait(0.6);
     /* out of "At the start" to about ten minutes */
     for (i = 0; bn_find("EIN102", 1, i, &a) && a.r.y < 560.0f; i++)
@@ -1041,7 +1059,7 @@ static void time_line(void)
     bn_key(NK_KEY_TEXT_UNDO);
     CHECK(aed_aircraft(model(), row_of("EIN103"))->delay_s == 0);
     /* in the table it is a cell */
-    CHECK(bn_click_on("Table"));
+    CHECK(bn_click_on(T(gui_scenario_table_table)));
     bn_wait(0.6);
     CHECK(strcmp(cell_of(0, AED_C_AFTER), "") == 0);
     bn_close();
@@ -1052,13 +1070,13 @@ static void grey(void)
 {
     bn_text b;
     begin_eizz(1360, 860, 1.0f);
-    CHECK(bn_click_on("Load into session"));
+    CHECK(bn_click_on(T(gui_scenario_load)));
     CHECK(bn_sees("This window was opened without a network."));
     shot("grey-click");
-    CHECK(bn_find("Fill down", 1, 0, &b));
+    CHECK(bn_find(T(gui_scenario_table_fill), 1, 0, &b));
     bn_move(b.r.x + 5.0f, b.r.y + 5.0f);
     bn_wait(1.5);
-    CHECK(bn_sees("Choose several rows first"));
+    CHECK(bn_sees(first(T(gui_scenario_table_fill_none), 4)));
     shot("grey-hover");
     bn_close();
     bn_open(1360, 860, 1.0f, "");
@@ -1067,11 +1085,11 @@ static void grey(void)
     bn_wait(0.3);
     sbw_go(bn_w, SBW_SCENARIO);
     bn_frames(3);
-    CHECK(bn_click_on("Begin"));
+    CHECK(bn_click_on(T(gui_scenario_begin_new_button)));
     bn_wait(0.6);
     {
         int n = desk_sent();
-        CHECK(bn_click_on("Load into session"));
+        CHECK(bn_click_on(T(gui_scenario_load)));
         bn_wait(0.3);
         CHECK(bn_sees("Join a session first, in the tab Control."));
         CHECK(desk_sent() == n);
@@ -1130,21 +1148,24 @@ static void what_is_told(void)
 {
     static const char ONE_LINE[] = "EIN 12:A320:J:I:EIZZ:EGLL:24000:DCT:/v/:2000:N:53.41672:-6.27984:240:0:273\n",
                       THREE[] = "nonsense\nEIN12:A320:J:I:EIZZ:EGLL:24000:DCT:/v/:2000:N:53.41672:-6.27984:240:0:273\nmore of it\n";
-    char z[600];
+    char z[600], what[300], line[400];
     bn_open(1360, 860, 1.0f, "");
     write_in("odd.air", ONE_LINE, sizeof ONE_LINE - 1u);
     snprintf(z, sizeof z, "%s/odd.air", dir);
     sbw_drop(bn_w, z);
     bn_wait(0.5);
     CHECK(aed_count(model()) == 1);
-    CHECK(bn_sees("odd.air is open, but it was changed in reading: line 1, The callsign is EIN12 now, without the blank."));
+    text_snprintf(what, sizeof what, T(sweatbox_air_read_callsign_blank), "EIN12");
+    text_snprintf(line, sizeof line, T(gui_edit_lost_at_line), 1, what);
+    CHECK(bn_sees(TEXT(T(gui_edit_open_changed), "odd.air", line)));
     write_in("odd2.air", THREE, sizeof THREE - 1u);
     snprintf(z, sizeof z, "%s/odd2.air", dir);
     sbw_drop(bn_w, z);
     bn_wait(0.5);
     CHECK(aed_count(model()) == 1);
-    CHECK(bn_sees("odd2.air is open, but not all of it could be read: line 1, "));
-    CHECK(bn_sees(" And 1 more."));
+    text_snprintf(what, sizeof what, T(sweatbox_air_read_bad_fields), "nonsense");
+    text_snprintf(line, sizeof line, T(gui_edit_lost_at_line), 1, what);
+    CHECK(bn_sees(TEXT(TN(gui_edit_open_not_read_more, 1), "odd2.air", line, 1)));
     shot("told");
     bn_close();
 }
@@ -1159,7 +1180,7 @@ static void short_list(void)
     click_cell(row_of("EIN101"), AED_C_PLACE);
     bn_type("1");
     bn_frames(2);
-    CHECK(bn_sees("then how many miles out") || bn_sees("free"));
+    CHECK(bn_sees(T(gui_scenario_suggest_final)) || bn_sees(T(gui_scenario_suggest_free)));
     for (i = 0; i < 11; i++)
         bn_key(NK_KEY_DOWN);
     CHECK(tab()->k.sg_top > 1);
@@ -1168,7 +1189,7 @@ static void short_list(void)
     click_cell(row_of("RYR202"), AED_C_PLACE);
     bn_type("r"); /* in the first frame already */
     CHECK(tab()->k.nsg == 1 && tab()->k.sg_top == 0);
-    CHECK(bn_sees("then bearing, miles, altitude"));
+    CHECK(bn_sees(T(gui_scenario_suggest_radial)));
     bn_chord(GK_ESC, 0);
     bn_close();
 }
@@ -1176,7 +1197,7 @@ static void short_list(void)
 /* The keyboard goes where the last click was. */
 static void the_keyboard(void)
 {
-    static const char *const LABEL[] = {"Callsign", "Type", "Cruise", "Remarks"};
+    const char *const LABEL[] = {T(gui_scenario_one_callsign), T(gui_scenario_one_type), T(gui_scenario_one_cruise), T(gui_scenario_one_remarks)};
     size_t i, arr;
     begin_eizz(1360, 860, 1.0f);
     sbw_open_text(bn_w, SBW_SCENARIO, "Kept", slice_make(KEEP, sizeof KEEP - 1u));
@@ -1226,47 +1247,47 @@ static void details(void)
     begin_eizz(1360, 860, 1.0f);
     row(ONE);
     bn_key(NK_KEY_UP);
-    fill("Callsign", "EIN7KP");
+    fill(T(gui_scenario_one_callsign), "EIN7KP");
     bn_key(NK_KEY_TAB);
     bn_key(NK_KEY_TEXT_SELECT_ALL);
     bn_type("b738");
     bn_key(NK_KEY_ENTER);
     d = aed_current(model());
     CHECK(strcmp(d->callsign, "EIN7KP") == 0 && strcmp(d->type, "B738") == 0);
-    CHECK(bn_click_on("Final"));
+    CHECK(bn_click_on(T(gui_scenario_place_final)));
     bn_wait(0.3);
     d = aed_current(model());
     CHECK(d->at == SBX_AT_FINAL);
     shot("one-to-final");
-    fill("Height", "3000");
+    fill(T(gui_scenario_place_height), "3000");
     bn_key(NK_KEY_ENTER);
-    fill("Speed", "180");
+    fill(T(gui_scenario_place_speed), "180");
     bn_key(NK_KEY_ENTER);
     d = aed_current(model());
     CHECK(d->have_alt && d->alt_ft == 3000.0 && d->have_speed && d->speed_kt == 180.0);
-    CHECK(bn_click_on("Radial"));
+    CHECK(bn_click_on(T(gui_scenario_place_radial)));
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_RADIAL);
     shot("one-radial");
-    CHECK(bn_click_on("Free"));
+    CHECK(bn_click_on(T(gui_scenario_place_free)));
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_POSITION);
     shot("one-free");
-    CHECK(bn_click_on("Stand"));
+    CHECK(bn_click_on(T(gui_scenario_place_stand)));
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_PARKING);
     /* what is typed stays when the focus goes elsewhere */
-    fill("Remarks", "/v/ student one");
-    CHECK(bn_click_on("Table"));
+    fill(T(gui_scenario_one_remarks), "/v/ student one");
+    CHECK(bn_click_on(T(gui_scenario_table_table)));
     CHECK(strcmp(aed_current(model())->remarks, "/v/ student one") == 0);
-    fill("After", "2:30");
+    fill(T(gui_scenario_one_after), "2:30");
     bn_key(NK_KEY_ENTER);
     CHECK(aed_current(model())->delay_s == 150);
     /* a stand from the list, which says who is on them */
     bn_wait(0.5);
     {
         bn_text t;
-        CHECK(bn_find("Next free", 1, 0, &t));
+        CHECK(bn_find(T(gui_scenario_place_next), 1, 0, &t));
         bn_click(t.r.x - 40.0f, t.r.y + 6.0f);
         bn_wait(0.2);
         shot("one-stands");
@@ -1289,8 +1310,8 @@ static void details(void)
     shot("one-command-2");
     /* a heading above it */
     n = model()->nview;
-    CHECK(bn_click_on("More"));
-    CHECK(bn_click_on("New heading below"));
+    CHECK(bn_click_on(T(gui_scenario_table_more)));
+    CHECK(bn_click_on(T(gui_scenario_table_heading_below)));
     bn_wait(0.2);
     CHECK(model()->nview == n + 1u);
     bn_key(NK_KEY_TEXT_SELECT_ALL);
@@ -1313,14 +1334,14 @@ static void trouble(void)
     CHECK(model()->issues.n > 0);
     CHECK(aed_on_stand(model(), "104", 0) == 1);
     shot("trouble-1");
-    panel("Problems");
+    panel(T(gui_scenario_tab_problems));
     bn_wait(0.3);
     shot("trouble-2-list");
     for (i = 0; i < model()->issues.n && model()->issues.v[i].code != SBX_I_SAME_SPOT; i++)
         ;
     CHECK(i < model()->issues.n);
     if (i < model()->issues.n) {
-        char label[80];
+        char label[AED_LABEL];
         CHECK(aed_fix_label(model(), &model()->issues.v[i], label, sizeof label) == 1);
         CHECK(bn_click_on(label));
         bn_wait(1.0);
@@ -1344,7 +1365,7 @@ static void trouble(void)
         bn_frames(0);
     }
     shot("trouble-3-menu");
-    CHECK(bn_sees("fixes a problem"));
+    CHECK(bn_sees(T(gui_scenario_table_fixes)));
     bn_chord(GK_ESC, 0);
     bn_close();
 }
@@ -1358,7 +1379,7 @@ static void unsaved(void)
     bn_open(1000, 700, 1.0f, z);
     sbw_go(bn_w, SBW_SCENARIO);
     bn_frames(3);
-    CHECK(bn_click_on("Begin"));
+    CHECK(bn_click_on(T(gui_scenario_begin_new_button)));
     bn_wait(0.2);
     row(ONE);
     CHECK(aed_dirty(model()));
@@ -1384,7 +1405,7 @@ static void unsaved(void)
     sbw_go(bn_w, SBW_SCENARIO);
     bn_frames(5);
     shot("unsaved-back");
-    CHECK(bn_click_on("Bring it back"));
+    CHECK(bn_click_on(T(gui_edit_left_back)));
     bn_wait(0.3);
     CHECK(aed_dirty(model()));
     CHECK(aed_count(model()) == 2 && row_of("EIN555") == 1); /* also what was only being typed */
@@ -1415,7 +1436,7 @@ static void library(void)
         gw_copy(x.callsign, sizeof x.callsign, "EIN9");
         gw_copy(x.type, sizeof x.type, "A320");
         x.engine = 'J';
-        CHECK(sbx_place_parking(&x, desk_apt(1), "102", why, sizeof why) == 0);
+        CHECK(sbx_place_parking(&x, desk_apt(1), "102", text_lang_now, why, sizeof why) == 0);
         CHECK(sbx_air_insert(&a, 0, &x) == 0);
         sbx_acdef_free(&x);
     }
@@ -1428,7 +1449,7 @@ static void library(void)
     sbw_go(bn_w, SBW_SCENARIO);
     bn_frames(3);
     shot("library-begin");
-    CHECK(bn_click_on("From the server"));
+    CHECK(bn_click_on(T(gui_scenario_begin_library)));
     bn_wait(0.2);
     shot("library-menu");
     CHECK(bn_click_on("morning"));
@@ -1458,7 +1479,7 @@ static void library(void)
     CHECK(aed_dirty(model()) && bn_sees("The library is full."));
     desk_refuse("", "");
     /* into the session in one step: uploaded, loaded, and there */
-    CHECK(bn_click_on("Load into session"));
+    CHECK(bn_click_on(T(gui_scenario_load)));
     bn_wait(0.5);
     CHECK(strcmp(desk_line(-2), "(put) scenario morning") == 0 && strcmp(desk_last(), "scenario morning") == 0);
     CHECK(sbw_tab_shown(bn_w) == SBW_CONTROL);
@@ -1470,10 +1491,14 @@ static void library(void)
     bn_key(NK_KEY_ENTER);
     n = (size_t)desk_sent();
     desk_hold = 1;
-    CHECK(bn_click_on("Load into session"));
+    CHECK(bn_click_on(T(gui_scenario_load)));
     bn_wait(0.2);
     shot("library-loading");
-    CHECK(bn_click_on("Airport"));
+    { /* the tab: a button on the map is called the same */
+        bn_text t;
+        CHECK(bn_find(T(gui_sweatbox_tab_airport), 1, 0, &t));
+        bn_click(t.r.x + t.r.w / 2.0f, t.r.y + t.r.h / 2.0f);
+    }
     CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT);
     desk_hold = 0;
     bn_wait(0.5);
@@ -1491,7 +1516,7 @@ static void library(void)
     bn_frames(3);
     sbw_go(bn_w, SBW_SCENARIO);
     bn_frames(3);
-    CHECK(bn_click_on("Take the session's aircraft"));
+    CHECK(bn_click_on(T(gui_scenario_file_take)));
     bn_wait(0.5);
     CHECK(aed_count(model()) == (size_t)desk_nac && aed_dirty(model()));
     for (i = 0; i < desk_nac; i++)
@@ -1500,11 +1525,11 @@ static void library(void)
     shot("library-taken");
     others_text = 0;
     /* there is work now: taking them once more asks */
-    panel("Scenario");
+    panel(T(gui_scenario_tab_scenario));
     bn_move(1260.0f, 700.0f);
     bn_wheel(-30.0f);
     bn_frames(3);
-    CHECK(bn_click_on("Take the session's aircraft"));
+    CHECK(bn_click_on(T(gui_scenario_file_take)));
     bn_wait(0.3);
     CHECK(bn_sees("Cancel"));
     bn_chord(GK_ESC, 0);
@@ -1537,9 +1562,9 @@ static void as_code(const char *icao, const char *file, int shelf)
 
 static void other(const char *entry)
 {
-    panel("Scenario");
+    panel(T(gui_scenario_tab_scenario));
     bn_frames(3);
-    CHECK(bn_click_on("Other"));
+    CHECK(bn_click_on(T(gui_scenario_file_other)));
     bn_wait(0.2);
     if (entry != NULL)
         CHECK(bn_click_on(entry));
@@ -1567,15 +1592,15 @@ static void sources(void)
     row(R1);
     CHECK(at_airport("EIZZ", AIR_FROM_EDITOR));
     other(NULL);
-    CHECK(bn_sees("none")); /* there is no session */
+    CHECK(bn_sees(T(gui_scenario_source_session_none))); /* there is no session */
     shot("sources-alone");
     bn_chord(GK_ESC, 0);
     bn_wait(0.2);
-    other("The one of the session"); /* grey: nothing happens */
+    other(T(gui_scenario_source_session)); /* grey: nothing happens */
     CHECK(at_airport("EIZZ", AIR_FROM_EDITOR));
     bn_chord(GK_ESC, 0);
     bn_wait(0.2);
-    other("A file");
+    other(T(gui_scenario_source_file));
     snprintf(z, sizeof z, "%s/EIAA.airport.json", dir);
     bn_type(z);
     bn_key(NK_KEY_ENTER);
@@ -1587,13 +1612,13 @@ static void sources(void)
     as_code("EIBB", NULL, 1);
     bn_wait(0.3);
     CHECK(at_airport("EIAA", AIR_FROM_FILE)); /* what comes later does not take its place */
-    other("The one of the session");
+    other(T(gui_scenario_source_session));
     CHECK(at_airport("EIZZ", AIR_FROM_SESSION));
     other("EIBB");
-    CHECK(at_airport("EIBB", AIR_FROM_SERVER) && bn_sees("EIBB, from the server"));
+    CHECK(at_airport("EIBB", AIR_FROM_SERVER) && bn_sees(TEXT(T(gui_scenario_file_source_server), "EIBB")));
     other(NULL);
     shot("sources-server");
-    CHECK(bn_click_on("The one in the Airport tab"));
+    CHECK(bn_click_on(T(gui_scenario_source_editor)));
     bn_wait(0.3);
     CHECK(at_airport("EIZZ", AIR_FROM_EDITOR));
     /* a step like any other */
@@ -1607,14 +1632,14 @@ static void sources(void)
     desk_shelve(V2_SBX_F_AIRPORT, "EICC", "nothing of the kind", 19);
     bn_wait(0.3);
     other("EICC");
-    CHECK(at_airport("EIZZ", AIR_FROM_EDITOR) && bn_sees("cannot be read as an airport"));
+    CHECK(at_airport("EIZZ", AIR_FROM_EDITOR) && bn_sees(T(gui_scenario_say_airport_unreadable)));
     /* the stand is the same one at all of them */
     CHECK(strcmp(cell_of(0, AED_C_PLACE), "104") == 0 && model()->issues.errors == 0);
     other("EIBB");
-    CHECK(bn_click_on("Keep the airport in the file"));
+    CHECK(bn_click_on(T(gui_scenario_file_embed)));
     bn_wait(0.3);
     CHECK(model()->head.embed);
-    CHECK(bn_click_on("Load into session"));
+    CHECK(bn_click_on(T(gui_scenario_load)));
     bn_wait(0.5);
     q = desk_shelf(V2_SBX_F_SCENARIO, desk_last() + 9, &n);
     CHECK(q != NULL && sbx_scenario_read(slice_make(q, n), &d, NULL, NULL) == 0);
@@ -1630,67 +1655,90 @@ static void sources(void)
     sbw_open(bn_w, z);
     bn_wait(0.5);
     CHECK(at_airport("EIBB", AIR_OWN) && model()->head.embed && !aed_dirty(model()) && strcmp(cell_of(0, AED_C_PLACE), "104") == 0);
-    panel("Scenario");
+    panel(T(gui_scenario_tab_scenario));
     bn_wait(0.3);
-    CHECK(bn_sees("in the scenario's file"));
+    CHECK(bn_sees(T(gui_scenario_file_source_file)));
     bn_close();
+}
+
+/* The tag at the edge of the map about those further out, whatever it says how many there are. */
+static int further_out(bn_text *t)
+{
+    int n;
+    for (n = 1; n <= 100; n++)
+        if (bn_find(TEXT(TN(gui_scenario_map_beyond, n), n), 1, 0, t))
+            return 1;
+    return 0;
+}
+
+/* The one about the aircraft chosen, whatever it says how far away it is. */
+static int far_away(bn_text *t)
+{
+    int n;
+    char nm[16];
+    for (n = 0; n <= 300; n++) {
+        snprintf(nm, sizeof nm, "%d", n);
+        if (bn_find(TEXT(T(gui_scenario_map_away), aed_current(model())->callsign, nm), 1, 0, t))
+            return 1;
+    }
+    return 0;
 }
 
 static void look(void)
 {
     int i;
     begin_eizz(1360, 860, 1.0f);
-    CHECK(bn_click_on("Add many"));
+    CHECK(bn_click_on(T(gui_scenario_add_many)));
     bn_wait(0.3);
     shot("many-1");
-    CHECK(bn_click_on("Add these"));
+    CHECK(bn_click_on(T(gui_scenario_many_add)));
     bn_wait(0.5);
-    CHECK(bn_click_on("Arrivals"));
+    CHECK(bn_click_on(T(gui_scenario_many_arrivals)));
     bn_wait(0.3);
     shot("many-2");
     { /* they are further out than what is seen: one click there, and back when they are added and the panel is left */
         sbv_view v = *sbc_view(sbx_air_map(tab()));
         bn_text far;
-        CHECK(bn_find("new ones further out", 0, 0, &far));
+        CHECK(further_out(&far));
         bn_click(far.r.x + 5.0f, far.r.y + 5.0f);
         bn_wait(0.6);
-        CHECK(!bn_sees("new ones further out"));
+        CHECK(!further_out(&far));
         CHECK(sbc_view(sbx_air_map(tab()))->ppf < v.ppf);
         shot("many-2-far");
-        panel("Aircraft");
+        panel(T(gui_scenario_tab_aircraft));
         bn_wait(0.6);
         CHECK(fabs(sbc_view(sbx_air_map(tab()))->ppf / v.ppf - 1.0) < 1e-6 && fabs(sbc_view(sbx_air_map(tab()))->cx - v.cx) < 5.0);
-        panel("Add many");
+        panel(T(gui_scenario_add_many));
         bn_wait(0.6);
     }
-    CHECK(bn_click_on("Add these"));
+    CHECK(bn_click_on(T(gui_scenario_many_add)));
     bn_wait(0.5);
-    CHECK(bn_click_on("Circuits"));
+    CHECK(bn_click_on(T(gui_scenario_many_circuits)));
     bn_wait(0.3);
     shot("many-3");
-    CHECK(bn_click_on("Add these"));
+    CHECK(bn_click_on(T(gui_scenario_many_add)));
     bn_wait(0.5);
-    panel("Aircraft");
+    panel(T(gui_scenario_tab_aircraft));
     bn_wait(0.5);
     shot("one-many");
     bn_key(NK_KEY_UP);
     bn_key(NK_KEY_UP);
     bn_wait(0.5);
     shot("one-final");
-    CHECK(bn_click_on("Field"));
+    CHECK(bn_click_on(T(gui_scenario_map_field)));
     bn_wait(0.5);
     shot("one-beyond");
     { /* the arrow at the edge leads to it */
         bn_text far;
         double px, py;
         const struct nk_rect m = tab()->map;
-        CHECK(bn_find(" nm away", 0, 0, &far));
+        CHECK(far_away(&far));
         bn_click(far.r.x + 5.0f, far.r.y + 5.0f);
         bn_wait(0.6);
-        CHECK(!bn_sees(" nm away"));
+        CHECK(!far_away(&far));
         sbv_screen(sbc_view(sbx_air_map(tab())), sbc_xy(sbx_air_map(tab()), aed_current(model())->pos), &px, &py);
         CHECK(px > m.x && px < m.x + m.w && py > m.y && py < m.y + m.h);
-        CHECK(bn_click_on("Field"));
+        CHECK(bn_click_on(T(gui_scenario_map_field)));
         bn_wait(0.6);
     }
     for (i = 0; i < 9; i++)
@@ -1706,22 +1754,20 @@ static void look(void)
     shot("one-several");
     {
         size_t i2, ac = 0;
-        char z[40];
         for (i2 = 0; i2 < model()->nview; i2++)
             ac += aed_marked(model(), i2) && aed_aircraft(model(), i2) != NULL;
         CHECK(model()->nmark == 3 && ac == 2); /* a heading is among them, and is not counted */
-        snprintf(z, sizeof z, "%u chosen", (unsigned)ac);
-        CHECK(bn_count(z) == 1 && !bn_sees("3 chosen"));
-        snprintf(z, sizeof z, "%u aircraft chosen", (unsigned)ac);
-        CHECK(bn_count(z) == 1);
+        CHECK(bn_count(TEXT(TN(gui_scenario_table_chosen, ac), (int)ac)) == 1);
+        CHECK(!bn_sees(TEXT(TN(gui_scenario_table_chosen, 3), 3)));
+        CHECK(bn_count(TEXT(TN(gui_scenario_one_chosen, ac), (int)ac)) == 1);
     }
-    CHECK(bn_click_on("Time line"));
+    CHECK(bn_click_on(T(gui_scenario_table_time_line)));
     bn_wait(0.5);
     shot("times");
-    panel("Scenario");
+    panel(T(gui_scenario_tab_scenario));
     bn_wait(0.5);
     shot("file");
-    CHECK(bn_click_on("Problems"));
+    CHECK(bn_click_on(T(gui_scenario_tab_problems)));
     bn_wait(0.5);
     shot("problems");
     bn_close();
@@ -1737,9 +1783,12 @@ static void sizes(void)
     } SIZES[] = {{1360, 860, 1.0f, "1360"}, {1000, 700, 1.0f, "1000"}, {1000, 700, 2.0f, "1000x2"}, {900, 560, 1.0f, "900"},
                  {900, 560, 1.25f, "900x1.25"}, {900, 560, 1.5f, "900x1.5"}, {900, 560, 1.75f, "900x1.75"}, {1099, 600, 1.0f, "1099"},
                  {2400, 1300, 1.0f, "2400"}};
-    static const char *const PANEL[] = {"Aircraft", "Add many", "Scenario", "Problems"};
+    static const char *const PANEL[] = {"Aircraft", "Add many", "Scenario", "Problems"}; /* the names of the pictures */
     static const char *const MANY[] = {"Departures", "Arrivals", "Circuits"};
     static const char *const PLACE[] = {"Stand", "Final", "Radial", "Free"};
+    const char *const panel_name[] = {T(gui_scenario_tab_aircraft), T(gui_scenario_add_many), T(gui_scenario_tab_scenario), T(gui_scenario_tab_problems)};
+    const char *const many_name[] = {T(gui_scenario_many_departures), T(gui_scenario_many_arrivals), T(gui_scenario_many_circuits)};
+    const char *const place_name[] = {T(gui_scenario_place_stand), T(gui_scenario_place_final), T(gui_scenario_place_radial), T(gui_scenario_place_free)};
     size_t i, k;
     int down;
     char z[80];
@@ -1766,25 +1815,25 @@ static void sizes(void)
         CHECK(aed_count(model()) == 5 && model()->apt != NULL);
         for (k = 0; k < 4; k++) {
             size_t j;
-            panel(PANEL[k]);
+            panel(panel_name[k]);
             bn_wait(0.6);
             PICTURE("%s-1-%s", SIZES[i].name, PANEL[k]);
             ALL_DOWN();
             for (j = 0; k == 1 && j < 3; j++) {
-                in_panel(MANY[j]);
+                in_panel(many_name[j]);
                 PICTURE("%s-2-%s", SIZES[i].name, MANY[j]);
                 ALL_DOWN();
                 bn_wheel(99.0f);
                 bn_frames(2);
             }
         }
-        panel("Aircraft");
+        panel(T(gui_scenario_tab_aircraft));
         bn_wait(0.6);
         /* one of each place, and several */
         for (k = 0; k < 4; k++) {
             static const char *const WHO[] = {"EIN101", "DLH404", "EIABC", "BAW303"};
             click_cell(row_of(WHO[k]), AED_C_CALLSIGN);
-            in_panel(PLACE[k]);
+            in_panel(place_name[k]);
             PICTURE("%s-3-%s", SIZES[i].name, PLACE[k]);
             ALL_DOWN();
             bn_wheel(99.0f);
@@ -1796,7 +1845,7 @@ static void sizes(void)
         ALL_DOWN();
         bn_wheel(99.0f);
         /* the menus */
-        CHECK(bn_click_on("More"));
+        CHECK(bn_click_on(T(gui_scenario_table_more)));
         bn_frames(2);
         PICTURE("%s-4-more", SIZES[i].name);
         bn_chord(GK_ESC, 0);
@@ -1806,7 +1855,7 @@ static void sizes(void)
         PICTURE("%s-4-file", SIZES[i].name);
         bn_chord(GK_ESC, 0);
         bn_wait(0.6);
-        CHECK(bn_click_on("Show"));
+        CHECK(bn_click_on(T(gui_scenario_map_show)));
         bn_frames(2);
         PICTURE("%s-4-show", SIZES[i].name);
         bn_chord(GK_ESC, 0);
@@ -1818,7 +1867,7 @@ static void sizes(void)
         PICTURE("%s-4-head", SIZES[i].name);
         bn_chord(GK_ESC, 0);
         bn_wait(0.6);
-        CHECK(bn_click_on("Time line"));
+        CHECK(bn_click_on(T(gui_scenario_table_time_line)));
         bn_wait(0.6);
         PICTURE("%s-5-times", SIZES[i].name);
         bn_close();
@@ -1972,11 +2021,11 @@ static void corpus_file(void *ud, const char *name, int is_dir, uint64_t size, i
     printf("%s: %u aircraft, %u problems, airport %s\n", name, (unsigned)n, (unsigned)model()->issues.n, model()->apt != NULL ? model()->apt->icao : "none");
     snprintf(z, sizeof z, "corpus-%d", number);
     shot(z);
-    panel("Problems");
+    panel(T(gui_scenario_tab_problems));
     bn_wait(0.6);
     snprintf(z, sizeof z, "corpus-%d-problems", number);
     shot(z);
-    panel("Aircraft");
+    panel(T(gui_scenario_tab_aircraft));
     bn_wait(0.6);
     /* saved in our own format */
     bn_chord('S', GK_MOD_CMD);
@@ -1993,10 +2042,10 @@ static void corpus_file(void *ud, const char *name, int is_dir, uint64_t size, i
     buf_free(&e);
     /* and exported */
     CHECK(bn_click_on("File"));
-    CHECK(bn_click_on("Export for TWRTrainer"));
+    CHECK(bn_click_on(T(gui_edit_menu_export)));
     bn_wait(0.4);
-    if (bn_sees("Its format cannot hold everything"))
-        CHECK(bn_click_on("Export"));
+    if (bn_says(T(gui_edit_export_text)))
+        CHECK(bn_click_on(T(gui_edit_export_yes)));
     bn_wait(0.4);
     bn_key(NK_KEY_TEXT_SELECT_ALL);
     snprintf(z, sizeof z, "%s/%s", dir, old);
@@ -2014,13 +2063,13 @@ static void corpus_file(void *ud, const char *name, int is_dir, uint64_t size, i
     in_all();
     click_cell(0, AED_C_CALLSIGN);
     bn_key(NK_KEY_TEXT_SELECT_ALL);
-    menu("Duplicate");
+    menu(T(gui_scenario_table_duplicate_row));
     CHECK(aed_count(model()) == 2u * n);
     bn_key(NK_KEY_TEXT_SELECT_ALL);
-    if (bn_sees("Name their stands"))
-        CHECK(bn_click_on("Name their stands"));
+    if (bn_sees(T(gui_scenario_map_name_stands)))
+        CHECK(bn_click_on(T(gui_scenario_map_name_stands)));
     bn_wait(0.6);
-    menu("Delete");
+    menu(T(gui_scenario_table_delete_row));
     for (k = 0; k < 50 && model()->npast > 0; k++)
         bn_key(NK_KEY_TEXT_UNDO);
     CHECK(aed_document(model(), &a) == 0);

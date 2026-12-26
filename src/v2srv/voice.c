@@ -30,6 +30,7 @@
 #include "radio/path.h"
 #include "radio/router.h"
 #include "radio/terrain.h"
+#include "text/server.h"
 #include "v2/opus.h"
 #include "v2/voice.h"
 #include "v2srv/internal.h"
@@ -1925,7 +1926,7 @@ static void apply(struct v2s_voice *x, struct v2s_vsess *vs)
         vs->sta = router_station(x->r, s);
         if (vs->sta == ROUTER_NONE) {
             vs->sta = 0;
-            log_error("v2: out of memory for the radios of %s", s->label);
+            log_error(TE(server_v2_log_voice_no_memory), s->label);
             return;
         }
     }
@@ -1977,7 +1978,7 @@ static void apply(struct v2s_voice *x, struct v2s_vsess *vs)
     for (i = 0; i < ROUTER_RADIOS; i++)
         vs->grouped = vs->grouped || now[i].group != 0;
     if (router_set_sites(x->r, vs->sta, at, nat) != 0 || router_set_radios(x->r, vs->sta, rr, n) != 0)
-        log_error("v2: out of memory for the radios of %s", s->label);
+        log_error(TE(server_v2_log_voice_no_memory), s->label);
     tell_radios(x, vs);
 }
 
@@ -2002,7 +2003,7 @@ static void loop_places(struct v2s_voice *x, const struct v2s_vsess *vs, vloop *
     }
     lp->nplaces = (uint8_t)n;
     if (router_set_sites(x->r, lp->src.sta, at, n) != 0 || router_set_radios(x->r, lp->src.sta, &a, 1) != 0)
-        log_error("v2: out of memory for a recording of %s", vs->s->label);
+        log_error(TE(server_v2_log_voice_no_memory_recording), vs->s->label);
 }
 
 static void places_changed(struct v2s_voice *x, struct v2s_vsess *vs)
@@ -2116,18 +2117,18 @@ static uint8_t loop_put(struct v2s_voice *x, struct v2s_vsess *vs, const v2_loop
     v2s_sess *s = vs->s;
     vloop *lp;
     if (s->role != V2_ROLE_ATC) {
-        *why = "Recordings are for controllers";
+        *why = TL(s->lang, server_v2_voice_recordings_controllers);
         return V2_EC_NOT_AUTHORIZED;
     }
     if (router_channel(m->freq_khz) == router_channel(GUARD_KHZ)) {
-        *why = "No recordings on 121.500";
+        *why = TL(s->lang, server_v2_voice_recordings_guard);
         return V2_EC_NOT_AUTHORIZED;
     }
     lp = vs->loop[m->loop];
     if (lp == NULL) {
         lp = calloc(1, sizeof *lp);
         if (lp == NULL) {
-            *why = "Server busy";
+            *why = TL(s->lang, server_v2_voice_no_room);
             return V2_EC_SERVER_FULL;
         }
         lp->vs = vs;
@@ -2135,7 +2136,7 @@ static uint8_t loop_put(struct v2s_voice *x, struct v2s_vsess *vs, const v2_loop
         lp->src.sta = router_station(x->r, &lp->src);
         if (lp->src.sta == ROUTER_NONE) {
             free(lp);
-            *why = "Server busy";
+            *why = TL(s->lang, server_v2_voice_no_room);
             return V2_EC_SERVER_FULL;
         }
         vs->loop[m->loop] = lp;
@@ -2143,12 +2144,12 @@ static uint8_t loop_put(struct v2s_voice *x, struct v2s_vsess *vs, const v2_loop
     if (m->offset == 0) {
         loop_in_drop(x, lp);
         if (x->loop_bytes + m->total > x->v->cfg.voice_loop_bytes) {
-            *why = "No room for recordings";
+            *why = TL(s->lang, server_v2_voice_recordings_full);
             return V2_EC_SERVER_FULL;
         }
         lp->in = malloc(m->total);
         if (lp->in == NULL) {
-            *why = "Server busy";
+            *why = TL(s->lang, server_v2_voice_no_room);
             return V2_EC_SERVER_FULL;
         }
         lp->total = m->total;
@@ -2160,7 +2161,7 @@ static uint8_t loop_put(struct v2s_voice *x, struct v2s_vsess *vs, const v2_loop
     } else if (lp->in == NULL || m->offset != lp->got || m->total != lp->total || m->freq_khz != lp->in_freq ||
                m->sites.n != lp->in_nsites || (m->sites.n && memcmp(m->sites.p, lp->in_site, m->sites.n) != 0)) {
         loop_in_drop(x, lp);
-        *why = "Recording out of order";
+        *why = TL(s->lang, server_v2_voice_recording_order);
         return V2_EC_SYNTAX;
     }
     memcpy(lp->in + lp->got, m->data.p, m->data.n);
@@ -2169,7 +2170,7 @@ static uint8_t loop_put(struct v2s_voice *x, struct v2s_vsess *vs, const v2_loop
         return V2_EC_OK;
     if (!rec_ok(lp->in, lp->total)) {
         loop_in_drop(x, lp);
-        *why = "Not a recording of 20 ms Opus packets";
+        *why = TL(s->lang, server_v2_voice_recording_kind);
         return V2_EC_SYNTAX;
     }
     loop_rec_drop(x, lp);
@@ -2187,7 +2188,7 @@ static uint8_t loop_put(struct v2s_voice *x, struct v2s_vsess *vs, const v2_loop
         x->loops->prev = lp;
     x->loops = lp;
     loop_places(x, vs, lp);
-    log_info("v2: %s (%016llx) put a recording of %lu bytes on %lu.%03lu", s->label, (unsigned long long)s->id,
+    log_info(TE(server_v2_log_voice_recording), s->label, (unsigned long long)s->id,
              (unsigned long)lp->len, (unsigned long)(lp->freq_khz / 1000u), (unsigned long)(lp->freq_khz % 1000u));
     return V2_EC_OK;
 }
@@ -2633,7 +2634,7 @@ uint8_t v2s_voice_message(v2s_sess *s, const v2_msg *m, const uint8_t *p, size_t
     case V2_MSG_RADIO_SET: {
         uint8_t *copy = malloc(n);
         if (copy == NULL) {
-            *why = "Server busy";
+            *why = TL(s->lang, server_v2_voice_no_room);
             return V2_EC_SERVER_FULL;
         }
         memcpy(copy, p, n);
@@ -2649,13 +2650,13 @@ uint8_t v2s_voice_message(v2s_sess *s, const v2_msg *m, const uint8_t *p, size_t
         v2_site *copy = NULL;
         size_t k = m->u.site_set.count;
         if (s->role == V2_ROLE_PILOT) {
-            *why = "Sites are for controllers and observers";
+            *why = TL(s->lang, server_v2_voice_sites_controllers);
             return V2_EC_NOT_AUTHORIZED;
         }
         if (k > 0) {
             copy = malloc(k * sizeof *copy);
             if (copy == NULL) {
-                *why = "Server busy";
+                *why = TL(s->lang, server_v2_voice_no_room);
                 return V2_EC_SERVER_FULL;
             }
             memcpy(copy, m->u.site_set.s, k * sizeof *copy);
@@ -2672,7 +2673,7 @@ uint8_t v2s_voice_message(v2s_sess *s, const v2_msg *m, const uint8_t *p, size_t
             tune_later(x, vs);
         return loop_put(x, vs, &m->u.loop_put, why);
     case V2_MSG_LOOP_DROP: loop_free_one(x, vs, m->u.loop_drop.loop); return V2_EC_OK;
-    default: *why = "Not supported by this server"; return V2_EC_UNKNOWN_MESSAGE;
+    default: *why = TL(s->lang, server_v2_error_unsupported); return V2_EC_UNKNOWN_MESSAGE;
     }
 }
 
@@ -3080,7 +3081,7 @@ static void refresh(struct v2s_voice *x)
 
 static int terrain_look(struct v2s_voice *x, int first);
 static void terrain_use(struct v2s_voice *x);
-static void terrain_lost(struct v2s_voice *x, const char *how);
+static void terrain_lost(struct v2s_voice *x);
 
 static void beat(struct v2s_voice *x)
 {
@@ -3091,8 +3092,10 @@ static void beat(struct v2s_voice *x)
     size_t i;
     if (x->now_us >= x->env_us)
         set_env(x);
-    if (x->map != NULL && fs_map_broken(x->map))
-        terrain_lost(x, "was cut short while it was in use, or cannot be read any more");
+    if (x->map != NULL && fs_map_broken(x->map)) {
+        log_error(TE(server_v2_log_terrain_cut_short), x->v->cfg.terrain);
+        terrain_lost(x);
+    }
     warm_up(x);
     if (x->now_us >= x->use_us)
         terrain_use(x);
@@ -3284,7 +3287,7 @@ static void terrain_run(v2s_job *j)
     if (same_file(&k->now, &k->had) || (!k->first && !same_file(&k->now, &k->seen)))
         return;
     k->tried = 1;
-    v2s_strcpy(k->err, sizeof k->err, "cannot be read");
+    v2s_strcpy(k->err, sizeof k->err, TE(server_v2_terrain_log_unreadable));
     k->map = fs_map(k->path, &k->len);
     if (k->map == NULL)
         return;
@@ -3296,7 +3299,7 @@ static void terrain_run(v2s_job *j)
         k->tried = 0;
         good = 0;
     } else if (good && k->map == NULL) {
-        v2s_strcpy(k->err, sizeof k->err, "cannot be read");
+        v2s_strcpy(k->err, sizeof k->err, TE(server_v2_terrain_log_unreadable));
     }
     if (good && k->map != NULL)
         k->t = terrain_reopen(k->map, k->len, id, k->err, sizeof k->err);
@@ -3358,13 +3361,11 @@ static void terrain_take(struct v2s_voice *x, terrain *t, const void *map, size_
 }
 
 /* The file is not the one any more that was checked. */
-static void terrain_lost(struct v2s_voice *x, const char *how)
+static void terrain_lost(struct v2s_voice *x)
 {
     memset(&x->file_had, 0, sizeof x->file_had); /* so whatever is there is tried */
     memset(&x->file_used, 0, sizeof x->file_used);
     terrain_take(x, NULL, NULL, 0);
-    log_error("voice: terrain file %s %s: radio waves travel over a smooth earth until there is a good one",
-              x->v->cfg.terrain, how);
 }
 
 static void terrain_done(v2s_job *j)
@@ -3381,21 +3382,25 @@ static void terrain_done(v2s_job *j)
     }
     x->file_seen = k->now;
     x->look_us = v2s_clock_us(x->v) + LOOK_US;
-    if (k->written && x->t != NULL && same_file(&x->file_used, &k->used))
-        terrain_lost(x, "was written to while it was in use");
+    if (k->written && x->t != NULL && same_file(&x->file_used, &k->used)) {
+        log_error(TE(server_v2_log_terrain_written), x->v->cfg.terrain);
+        terrain_lost(x);
+    }
     if (k->t != NULL) {
         x->file_had = x->file_used = k->now;
         terrain_take(x, k->t, k->map, k->len);
-        log_info("voice: terrain from %s (%u x %u cells)", k->path, 1u << terrain_bits(x->t),
+        log_info(TE(server_v2_log_terrain), k->path, 1u << terrain_bits(x->t),
                  1u << (terrain_bits(x->t) - 1u));
     } else if (k->tried) {
         x->file_had = k->now; /* not again until it changes */
-        log_error("voice: terrain file %s: %s; %s", k->path, k->err,
-                  x->t != NULL ? "the one from before stays in use" : "radio waves travel over a smooth earth");
+        if (x->t != NULL)
+            log_error(TE(server_v2_log_terrain_bad_new), k->path, k->err);
+        else
+            log_error(TE(server_v2_log_terrain_bad), k->path, k->err);
     } else if (same_file(&k->now, &none) && (k->first || !same_file(&k->had, &none))) {
         x->file_had = x->file_used = none;
         terrain_take(x, NULL, NULL, 0);
-        log_info("voice: no terrain file %s: radio waves travel over a smooth earth", k->path);
+        log_info(TE(server_v2_log_terrain_none), k->path);
     }
     free(k);
 }
@@ -3452,7 +3457,7 @@ int v2s_voice_start(v2srv *v)
             return -1;
     } else {
         x->look_us = UINT64_MAX;
-        log_info("voice: terrain is off (OPENFSD_TERRAIN): radio waves travel over a smooth earth");
+        log_info(TE(server_v2_log_terrain_off));
     }
     return 0;
 }

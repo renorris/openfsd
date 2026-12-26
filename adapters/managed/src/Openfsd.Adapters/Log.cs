@@ -156,7 +156,7 @@ namespace Openfsd.Adapters
 
         private static string Missing(int n)
         {
-            return Stamp() + n + " lines are missing here: the disk did not keep up" + Environment.NewLine;
+            return Stamp() + Text.ManagedLogLinesMissing(n) + Environment.NewLine;
         }
 
         private static string Stamp()

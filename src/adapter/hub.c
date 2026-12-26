@@ -14,6 +14,7 @@
 #include "core/log.h"
 #include "core/thread.h"
 #include "crypto/aead.h"
+#include "text/adapter.h"
 
 #define BUCKETS 4096u
 #define REWAKE_US 250000u
@@ -509,6 +510,17 @@ void hub_session(hub *h, int type, int flags, uint64_t session, const char *text
     mutex_unlock(&h->mu);
 }
 
+void hub_language(hub *h, const char *tag)
+{
+    hub_node *e = node_new(OA_EV_LANGUAGE, tag);
+    mutex_lock(&h->mu);
+    if (e != NULL)
+        push(h, e);
+    else
+        h->lost++;
+    mutex_unlock(&h->mu);
+}
+
 void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
 {
     hub_node *e = node_new(OA_EV_OFFLINE, text);
@@ -568,7 +580,7 @@ void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of)
     unsigned long dropped = 0;
     if (e == NULL) {
         free(copy);
-        log_error("adapter: out of memory: a message is lost");
+        log_error(TE(adapter_log_message_lost));
         return;
     }
     e->msg = copy;
@@ -602,7 +614,7 @@ void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of)
     mutex_unlock(&h->mu);
     if (dropped > 0)
         log_limited(&h->dropping, LOG_WARN, (long long)(h->woken_at / 1000u),
-                    "adapter: the client does not take its events: dropping the oldest messages");
+                    TE(adapter_log_messages_dropped));
 }
 
 /* ---- voice ------------------------------------------------------------------------ */
@@ -945,7 +957,7 @@ int hub_wake_due(hub *h, uint64_t now)
     }
     mutex_unlock(&h->mu);
     if (lost > 0)
-        log_error("adapter: out of memory: %u events are lost", lost);
+        log_error(TE(adapter_log_events_lost), lost);
     return due;
 }
 

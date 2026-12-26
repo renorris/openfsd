@@ -70,6 +70,9 @@ int sbxt_order(const sbx_apt *a, int *out);
  * wants it). 0, or -1. */
 int sbxt_free_name(const sbx_apt *a, sbx_kind kind, const char *base, int apt, char *out, size_t cap);
 
+/* The language of an issue's text: is may be NULL (nobody reads it then). */
+text_lang sbxt_lang(const sbx_issues *is);
+
 /* The issue text for something of the user's: at most 40 characters of it. */
 const char *sbxt_quote(slice s, char *out, size_t cap);
 

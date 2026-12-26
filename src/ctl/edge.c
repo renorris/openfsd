@@ -11,10 +11,12 @@
 
 #include "core/compat.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "ctl/edge.h"
 #include "net/udp.h"
+#include "text/server.h"
 #include "transport/driver.h"
 #include "v2/msg.h"
 
@@ -191,11 +193,10 @@ static void on_welcome(ctl_edge *e, cr *r)
     e->term = term;
     e->registered = 1;
     if (e->core_down_since_us) {
-        log_info("ctl: edge %u registered with the core (term %llu) after %.1f s", (unsigned)e->c->cfg.id,
-                 (unsigned long long)term, (double)(ctl_now_us(e->c) - e->core_down_since_us) / 1e6);
+        log_info(TE(server_ctl_log_edge_registered_again), (unsigned)e->c->cfg.id, (unsigned long long)term,
+                 (double)(ctl_now_us(e->c) - e->core_down_since_us) / 1e6);
     } else {
-        log_info("ctl: edge %u registered with the core (term %llu)", (unsigned)e->c->cfg.id,
-                 (unsigned long long)term);
+        log_info(TE(server_ctl_log_edge_registered), (unsigned)e->c->cfg.id, (unsigned long long)term);
     }
     e->core_down_since_us = 0;
     if (e->c->relay)
@@ -234,7 +235,7 @@ static void on_not_leader(ctl_edge *e, cr *r)
         add_core(e, &p, 1);
         e->use_remote = 1;
         e->core_idx_hint = 1;
-        log_info("ctl: core is not the leader; trying %s", link);
+        log_info(TE(server_ctl_log_core_not_leader), link);
     } else {
         e->core_idx++;
     }
@@ -421,6 +422,9 @@ static void on_reply(ctl_edge *e, unsigned type, cr *r)
             return;
         res.result = (int)cr_u8(r);
         res.max_rating = (int)cr_u32(r);
+        res.language[0] = '\0';
+        if (!r->err && r->pos < r->n)
+            cr_str(r, res.language, sizeof res.language);
         if (r->err)
             return;
         if (p->done)
@@ -1130,7 +1134,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     switch (type) {
     case CT_WELCOME: on_welcome(e, &r); break;
     case CT_NETWORK: on_network(e, &r); break;
-    case CT_NOT_LEADER: on_not_leader(e, &r); link_close(l, "not leader"); break;
+    case CT_NOT_LEADER: on_not_leader(e, &r); link_close(l, TE(server_ctl_log_closed_not_leader)); break;
     case CT_CORES: on_cores(e, &r); break;
     case CT_DIR: plane_on_dir(e, &r); break;
     case CT_EDGELIST: on_edgelist(e, &r); break;
@@ -1176,8 +1180,7 @@ void edge_on_down(ctl_edge *e, ctl_link *l)
             return;
         e->core = NULL;
         if (e->registered)
-            log_warn("ctl: edge %u lost the core; the data plane carries on, logins and writes wait",
-                     (unsigned)e->c->cfg.id);
+            log_warn(TE(server_ctl_log_edge_lost_core), (unsigned)e->c->cfg.id);
         e->registered = 0;
         if (e->core_down_since_us == 0)
             e->core_down_since_us = ctl_now_us(e->c);
@@ -1198,7 +1201,7 @@ void edge_tick(ctl_edge *e, uint64_t now_us)
     if (e->core == NULL && now_us >= e->core_retry_us)
         core_connect(e, now_us);
     if (e->core != NULL && !e->core->up && e->core->kind == LK_TP && now_us - e->core_opened_us > CTL_LINK_UP_TIMEOUT_US)
-        link_close(e->core, "no answer");
+        link_close(e->core, TE(server_ctl_log_closed_no_answer));
     if (e->registered && (int32_t)(now - e->next_load_ms) >= 0) {
         send_load(e);
         e->next_load_ms = now + CTL_LOAD_MS;
@@ -1226,7 +1229,7 @@ void edge_drain(ctl_edge *e)
 {
     e->draining = 1;
     e->next_load_ms = 0;
-    log_info("ctl: edge %u draining: clients are told to move", (unsigned)e->c->cfg.id);
+    log_info(TE(server_ctl_log_edge_draining), (unsigned)e->c->cfg.id);
 }
 
 size_t edge_to_move(ctl_edge *e)

@@ -22,7 +22,7 @@ permissions:
 env:
   MAKEFLAGS: -j4
 
-# What does not need another job's result is a job of its own. A push starts 17
+# What does not need another job's result is a job of its own. A push starts 18
 # at once; a free account gets 20 at a time, for all its pushes together, so
 # many more would only wait for each other.
 # timeout-minutes: 360 is the most GitHub allows a job.
@@ -57,7 +57,7 @@ jobs:
           persist-credentials: false
       - run: make CC=${{ matrix.cc }} asan
 
-  # What needs no build.
+  # What needs no build, or only a small tool.
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -68,8 +68,21 @@ jobs:
       - run: make hygiene
       # the overview page's script; the runners have node
       - run: make web-check
+      # locale/ against the code: every text is used and none is written in the code
+      - run: make text-check
       - name: Every adapters/PART/ci.sh is in the matrix of the adapters job
         run: diff <(printf 'adapters/%s/ci.sh\n' clients managed native) <(ls adapters/*/ci.sh)
+
+  # The tests in a made-up language, which find what only works in English
+  # (locale/README.md). The checks job has text-check.
+  texts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make PSEUDO=1 BUILD=build/pseudo BIN=build/pseudo/openfsd test
 
   # install.sh (openfsdctl) against this tree: every server setting, API
   # path and log line it relies on still exists (AGENTS.md).
@@ -227,7 +240,7 @@ jobs:
   # tag a commit that changes a workflow and is no branch's head any more.
   newest:
     if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'beta')
-    needs: [linux, linux-asan, checks, ctl-check, api-contract, macos-cross, windows-cross, windows-native, client-checks, adapters, adapter-packages, upgrade]
+    needs: [linux, linux-asan, checks, texts, ctl-check, api-contract, macos-cross, windows-cross, windows-native, client-checks, adapters, adapter-packages, upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

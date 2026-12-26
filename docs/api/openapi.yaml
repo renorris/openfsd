@@ -420,6 +420,50 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
+  /api/v1/account/language:
+    get:
+      tags: [users]
+      operationId: getLanguage
+      summary: The language you read openfsd in (new)
+      description: |
+        Your own account's choice, for the website and for what the server sends you while you are connected.
+        The API itself answers in English, always.
+      security: [{ bearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/LanguageOk" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/ServerError" }
+    put:
+      tags: [users]
+      operationId: setLanguage
+      summary: Choose the language you read openfsd in (new)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [language]
+              properties:
+                language:
+                  type: string
+                  maxLength: 35
+                  description: |
+                    A tag of `available`, or one that begins with it ("de-AT" for "de"); empty for no choice. Others are a 400.
+      responses:
+        "200": { $ref: "#/components/responses/LanguageOk" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: |
+            A server of the network runs an older release that cannot store languages. Possible once all are updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
   /api/v1/tokens:
     get:
       tags: [tokens]
@@ -920,6 +964,29 @@ components:
               - $ref: "#/components/schemas/Envelope"
               - properties:
                   data: { $ref: "#/components/schemas/User" }
+    LanguageOk:
+      description: The choice as it is now, and what there is to choose from.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Envelope"
+              - properties:
+                  data:
+                    type: object
+                    required: [language, available]
+                    properties:
+                      language: { type: string, description: "A tag, or empty: none chosen. The website then goes by the browser." }
+                      available:
+                        type: array
+                        minItems: 1
+                        items:
+                          type: object
+                          required: [tag, name]
+                          properties:
+                            tag: { type: string, description: A language tag (RFC 5646). }
+                            name: { type: string, description: "The language's name in that language." }
+          example: { version: v1, err: null, data: { language: "", available: [{ tag: en, name: English }] } }
     BadRequest:
       description: Malformed request, or a missing/malformed bearer header (`bad bearer token`).
       content:

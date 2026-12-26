@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "core/thread.h"
+#include "text/adapters.h"
 #include "voice/codec.h"
 #include "voicecore.h"
 
@@ -32,7 +34,9 @@ uint32_t vc_now(void) { return 1; }
 static void wake(void *ud) { (void)ud; }
 static int announced;
 static void announce(void) { announced++; }
-static const oan_voice_client C = {"Example Radar", "", "No primary frequency.", 0, NULL, announce, NULL, NULL, NULL};
+static const char *const list_says[TEXT_LANGS] = {""};
+static const char *const no_primary[TEXT_LANGS] = {"No primary frequency."};
+static const oan_voice_client C = {"Example Radar", list_says, no_primary, 0, NULL, announce, NULL, NULL, NULL};
 static int encode(void *e, const float *pcm, uint8_t out[VWAV_PACKET_MAX]) { return voice_encode(e, pcm, out); }
 
 /* 60 s of something with a voice's range at 16 kHz: the longest one there is. */
@@ -128,7 +132,7 @@ int main(int argc, char **argv)
     vc_atis_file("atis.wav", &rec, 60, "");
     vc_atis_run("124.525"); /* not without a session: it would begin with the next login */
     vc_look(&v, &l);
-    CHECK(!v.atis_on && strstr(v.notice, "Connect first") != NULL && l.loop_khz == 0);
+    CHECK(!v.atis_on && strcmp(v.notice, T(adapters_voice_atis_connect_first)) == 0 && l.loop_khz == 0);
     vc_talk(1);
     vc_talk(0);
     oa_voice_stop(k);
@@ -153,7 +157,7 @@ int main(int argc, char **argv)
         say.state = OA_VOICE_READY;
         say.offered = 1;
         say.problems = st.problems;
-        CHECK(vv_sentence(&say, &l, t, sizeof t) == VV_WARN && strstr(t, "settings cannot be read") != NULL);
+        CHECK(vv_sentence(&say, &l, t, sizeof t) == VV_WARN && strcmp(t, T(adapters_voice_state_no_settings)) == 0);
         printf("unreadable settings: %s\n", t);
         oa_voice_stop(k);
         oa_free(k);

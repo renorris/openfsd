@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# TEST ONLY: the placeholders in another order, and one text missing.
+[language]
+name = "Deutsch"
+plural = "one_other"
+
+[sample]
+at = "In {place} ist {name}"
+files = { one = "{folder}: eine Datei", other = "{folder}: {count:d} Dateien" }
+braces = "{{wörtlich}} 100%"
+filled_braces = "{{{name}}}"
+number = "0x{hash:x}, {code:04d}, {miles:.1f} Meilen"

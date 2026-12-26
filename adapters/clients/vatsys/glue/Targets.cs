@@ -26,19 +26,19 @@ namespace Openfsd.Vatsys
         {
             string clr = name.Replace('/', '+');
             if (clr.StartsWith("RossCarlson.", StringComparison.Ordinal))
-                return typeof(RossCarlson.Vatsim.Network.FSDSession).Assembly.GetType(clr, false) ?? throw new HookException("no type " + name);
+                return typeof(RossCarlson.Vatsim.Network.FSDSession).Assembly.GetType(clr, false) ?? throw new HookException(Openfsd.Adapters.Text.ManagedFitNoType(name));
             if (clr == "GeoVR.Connection.BotHelper2") // a library of its own
-                return Assembly.Load(clr).GetType(clr, false) ?? throw new HookException("no type " + name);
+                return Assembly.Load(clr).GetType(clr, false) ?? throw new HookException(Openfsd.Adapters.Text.ManagedFitNoType(name));
             if (clr.StartsWith("GeoVR.Connection.", StringComparison.Ordinal))
-                return typeof(GeoVR.Connection.ClientConnection).Assembly.GetType(clr, false) ?? throw new HookException("no type " + name);
-            return client.GetType(clr, false) ?? throw new HookException("no type " + name);
+                return typeof(GeoVR.Connection.ClientConnection).Assembly.GetType(clr, false) ?? throw new HookException(Openfsd.Adapters.Text.ManagedFitNoType(name));
+            return client.GetType(clr, false) ?? throw new HookException(Openfsd.Adapters.Text.ManagedFitNoType(name));
         }
 
         public static FieldInfo Field(string spec)
         {
             string type, member;
             Split(spec, out type, out member);
-            return Type(type).GetField(member, Il.All) ?? throw new HookException("no field " + spec);
+            return Type(type).GetField(member, Il.All) ?? throw new HookException(Openfsd.Adapters.Text.ManagedFitNoField(spec));
         }
 
         public static MethodInfo Method(string spec)
@@ -66,7 +66,7 @@ namespace Openfsd.Vatsys
         // The body of an async method: the compiler moved it into a class of its own.
         public static MethodInfo Body(string spec)
         {
-            return Il.One(Il.StateMachine(Method(spec)).Where(m => m.Name == "MoveNext"), "the body of " + spec);
+            return Il.One(Il.StateMachine(Method(spec)).Where(m => m.Name == "MoveNext"), Text.FitBody(spec));
         }
 
         // As in the metadata: List`1<vatsys.Sector>, Outer/Inner, T[], T&.
@@ -117,7 +117,7 @@ namespace Openfsd.Vatsys
 
         private static void Call(AdapterHost host, MethodBase where, string declaring, string name, Type hooks, string with, bool gate)
         {
-            var to = hooks.GetMethod(with, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public) ?? throw new HookException("no hook method " + with);
+            var to = hooks.GetMethod(with, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public) ?? throw new HookException(Openfsd.Adapters.Text.ManagedFitNoMethod(with));
             Add(host, gate, where, declaring + "." + name,
                 i => i.operand is MethodInfo m && m.Name == name && m.DeclaringType != null && m.DeclaringType.FullName == declaring,
                 () => new CodeInstruction(System.Reflection.Emit.OpCodes.Call, to));
@@ -138,7 +138,7 @@ namespace Openfsd.Vatsys
             else
                 host.Pass(where, typeof(Swap), transpiler: "Exchange");
             if (c.Done == 0)
-                throw new HookException(where.Name + " does not use " + what);
+                throw new HookException(Openfsd.Text.FitUnused(where.Name, what));
         }
 
         private static System.Collections.Generic.IEnumerable<CodeInstruction> Exchange(System.Collections.Generic.IEnumerable<CodeInstruction> code, MethodBase original)

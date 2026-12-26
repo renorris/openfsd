@@ -25,7 +25,7 @@ namespace Openfsd.Adapter.Vpilot
             Network.Install(host);
             Sim.Install(host);
             Ui.Install(host);
-            host.Log.Write("vPilot: hooks installed");
+            host.Log.Write(Text.LogStarted);
         }
 
         public override void Failed()

@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "core/buf.h"
+#include "core/text.h"
 
 typedef struct { const uint8_t *tree, *names, *data; } rcc;
 
@@ -19,10 +20,12 @@ size_t rcc_data_size(const rcc *r);                      /* bytes of data the fi
 
 /* One edit: find `scope`, which must be in the file exactly once, and from there on the first `anchor` (NULL: the
  * scope itself); put `text` before it, after it or in its place. @NET@, @NAME@ and @CID@ in the text become the
- * network's name, the user's name and their CID, escaped for a string literal in double quotes. */
+ * network's name, the user's name and their CID, and the marks of UI_WORDS the texts of locale/, all of them escaped for a
+ * string literal in double quotes. */
 enum { ED_AFTER, ED_BEFORE, ED_REPLACE };
 typedef struct { const char *file, *scope, *anchor; int op; const char *text; } ui_edit;
 typedef struct { const char *network, *name, *cid; } ui_names;
+typedef struct { const char *mark; text_ref text; } ui_word;
 
 /* All edits or none. 0: *tree and *data are new (malloc) and replace r's; -1: err says which edit did not fit. */
 int ui_patch(const rcc *r, const ui_edit *e, size_t n, const ui_names *who, uint8_t **tree, uint8_t **data,
@@ -32,4 +35,6 @@ int inflate_zlib(const uint8_t *in, size_t n, uint8_t *out, size_t out_n); /* ex
 
 extern const ui_edit UI_EDITS[];
 extern const size_t UI_NEDITS;
+extern const ui_word UI_WORDS[];
+extern const size_t UI_NWORDS;
 #endif

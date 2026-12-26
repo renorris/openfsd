@@ -19,11 +19,14 @@
 #include "gui/sbxeds.h"
 #include "sbxui.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 #define MADE_UP "tests/fixtures/sweatbox/made-up.apt.dat"
 #define IN_12 "X-Plane 12/Global Scenery/Global Airports/Earth nav data"
 
 static const char *shots;
+static char made[400]; /* a text with its values put in */
+#define TEXT(...) ((void)text_snprintf(made, sizeof made, __VA_ARGS__), made)
 static char dir[400];
 
 static const void *state(void) { return sbw_tab_state(bn_w, SBW_AIRPORT); }
@@ -55,16 +58,21 @@ static void nap(void)
     (void)nanosleep(&t, NULL);
 }
 
-/* The data is read beside the window, in real time: until z is there, 6 s at most. */
+/* The data is read beside the window, in real time: until the window says z, 6 s at most. */
 static int until(const char *z)
 {
     time_t end = time(NULL) + 6;
-    while (!bn_sees(z) && time(NULL) < end) {
+    while (!bn_says(z) && time(NULL) < end) {
         nap();
         bn_frames(1);
     }
     bn_frames(2);
-    return bn_sees(z);
+    return bn_says(z);
+}
+
+static int unreadable(void)
+{
+    return bn_says(T(gui_xplane_why_airport_not_read)) || bn_says(T(gui_xplane_why_not_read)) || bn_says(T(gui_xplane_why_not_to_end));
 }
 
 /* ... and until the airport chosen is read. */
@@ -74,10 +82,10 @@ static int until_read(void)
     do {
         nap();
         bn_frames(1);
-    } while (!bn_sees("In the file: ") && !bn_sees("cannot be read") && time(NULL) < end);
+    } while (!bn_says(T(gui_xplane_facts_in_file)) && !unreadable() && time(NULL) < end);
     nap();
     bn_frames(3);
-    return bn_sees("In the file: ");
+    return bn_says(T(gui_xplane_facts_in_file));
 }
 
 static void write_to(const char *path, const char *p, size_t n, int times)
@@ -130,8 +138,7 @@ static int same(const sbx_apt *a, const sbx_apt *b)
 
 static void find(const char *z)
 {
-    bn_text t;
-    CHECK(bn_find("In the file: ", 0, 0, &t) || bn_sees("airport") || bn_sees("called"));
+    CHECK(bn_sees(T(gui_xplane_file_title)));
     bn_click(150.0f, 40.0f + 40.0f + 104.0f); /* the field is there from the start, whatever is under it */
     bn_key(NK_KEY_TEXT_SELECT_ALL);
     if (z[0])
@@ -145,18 +152,18 @@ static void to_page(void)
 {
     sbw_go(bn_w, SBW_AIRPORT);
     bn_wait(0.3);
-    if (bn_sees("Throw away")) { /* of the case before */
-        CHECK(bn_click_on("Throw away"));
+    if (bn_sees(T(gui_edit_left_drop))) { /* of the case before */
+        CHECK(bn_click_on(T(gui_edit_left_drop)));
         bn_wait(0.3);
-        CHECK(bn_click_on("Throw away"));
+        CHECK(bn_click_on(T(gui_edit_left_drop_yes)));
         bn_wait(0.3);
     }
-    if (bn_sees("Find an airport")) {
-        CHECK(bn_click_on("Find an airport"));
+    if (bn_sees(T(gui_airport_begin_xplane_find))) {
+        CHECK(bn_click_on(T(gui_airport_begin_xplane_find)));
     } else {
-        CHECK(bn_click_on("File"));
+        CHECK(bn_click_on(T(gui_edit_bar_file)));
         bn_frames(3);
-        CHECK(bn_click_on("From X-Plane's data"));
+        CHECK(bn_click_on(T(gui_xplane_menu)));
     }
     bn_wait(0.3);
 }
@@ -181,15 +188,15 @@ static void the_file(void)
     write_to(at("words.dat"), "nothing of the kind\n", 20, 1);
     bn_open(1360, 860, 1.0f, at("sweatbox.conf"));
     to_page();
-    CHECK(bn_sees("No X-Plane was found on this computer"));
+    CHECK(bn_sees(T(gui_xplane_choose_not_found)));
     shot("none");
-    CHECK(bn_click_on("Choose the file"));
+    CHECK(bn_click_on(T(gui_xplane_choose_choose)));
     bn_wait(0.3);
     bn_type(at("words.dat"));
     bn_key(NK_KEY_ENTER);
-    CHECK(until("This is not an apt.dat"));
+    CHECK(until(T(gui_xplane_why_not_apt_dat)));
     shot("not-one");
-    CHECK(bn_click_on("File") && (bn_frames(3), bn_click_on("Choose another file")));
+    CHECK(bn_click_on(T(gui_xplane_file_file)) && (bn_frames(3), bn_click_on(T(gui_xplane_file_another))));
     bn_wait(0.3);
     bn_type(at("apt.dat"));
     bn_key(NK_KEY_ENTER);
@@ -215,7 +222,7 @@ static void taken(void)
     aptdat_options_init(&o);
     bn_open(1360, 860, 1.0f, at("sweatbox.conf"));
     to_page();
-    CHECK(until("Merrow Field") && !bn_sees("No X-Plane was found"));
+    CHECK(until("Merrow Field") && !bn_sees(T(gui_xplane_choose_not_found)));
     find("small");
     CHECK(until_read() && bn_sees("Small Strip") && !bn_sees("Merrow Lake"));
     find("zzma");
@@ -223,18 +230,18 @@ static void taken(void)
     shot("page");
     CHECK(model()->now.d.ns == 0); /* nothing has changed yet */
     /* what to take */
-    CHECK(bn_click_on("Gates"));
+    CHECK(bn_click_on(T(gui_xplane_take_gates)));
     CHECK(until_read());
-    CHECK(bn_click_on("Hold points"));
+    CHECK(bn_click_on(T(gui_xplane_take_holds)));
     CHECK(until_read());
     shot("less");
     o.gates = o.hold_points = 0;
     CHECK(by_itself(&b, "ZZMA", &o, &a) == 0);
-    CHECK(bn_click_on("Use this airport"));
+    CHECK(bn_click_on(T(gui_xplane_take_use)));
     bn_wait(0.6);
     CHECK(same(&model()->now.d, &a));
     sbx_apt_free(&a);
-    CHECK(bn_sees("It is not saved yet"));
+    CHECK(bn_says(T(gui_xplane_used)));
     CHECK(ape_dirty(model()) && ape_undo_label(model()) == NULL);
     CHECK(sbx_apt_behind(state())->there);
     shot("taken");
@@ -252,16 +259,16 @@ static void taken(void)
     to_page();
     CHECK(until_read());
     o.gates = o.hold_points = 0; /* as it was chosen before */
-    CHECK(bn_click_on("Use this airport"));
+    CHECK(bn_click_on(T(gui_xplane_take_use)));
     bn_wait(0.3);
-    CHECK(bn_sees("Save the changes to"));
+    CHECK(bn_says(T(gui_edit_save_changes)));
     shot("asks");
-    CHECK(bn_click_on("Cancel"));
+    CHECK(bn_click_on(T(gui_edit_save_cancel)));
     bn_wait(0.3);
-    CHECK(bn_sees("Use this airport") && model()->now.d.ns > 0);
+    CHECK(bn_sees(T(gui_xplane_take_use)) && model()->now.d.ns > 0);
     bn_chord(GK_ESC, 0);
     bn_wait(0.3);
-    CHECK(!bn_sees("Use this airport") && bn_sees("Select"));
+    CHECK(!bn_sees(T(gui_xplane_take_use)) && bn_sees(T(gui_airport_tool_select)));
     buf_free(&b);
     bn_close();
 }
@@ -281,18 +288,18 @@ static void traced(void)
     find("ZZMA");
     CHECK(until_read());
     shot("small");
-    CHECK(bn_click_on("Trace over it"));
+    CHECK(bn_click_on(T(gui_xplane_take_trace)));
     bn_wait(0.3);
-    CHECK(bn_sees("This is for an airport that is open already"));
+    CHECK(bn_says(T(gui_xplane_take_trace_no_airport)));
     bn_chord(GK_ESC, 0);
     bn_wait(0.3);
     open_eizz(); /* half the world away */
     to_page();
     CHECK(until_read());
-    CHECK(bn_click_on("Trace over it"));
+    CHECK(bn_click_on(T(gui_xplane_take_trace)));
     bn_wait(0.3);
-    CHECK(bn_sees("nm from the airport that is open") && !sbx_apt_behind(state())->there);
-    CHECK(bn_click_on("Back"));
+    CHECK(bn_says(T(gui_xplane_take_trace_far)) && !sbx_apt_behind(state())->there);
+    CHECK(bn_click_on(T(gui_xplane_back)));
     bn_wait(0.3);
     /* begun beside it */
     bn_chord('N', GK_MOD_CMD);
@@ -300,7 +307,7 @@ static void traced(void)
     CHECK(bn_click_on("53.42 -6.27"));
     snprintf(z, sizeof z, "%.3f %.3f", 5.0, 88.0);
     bn_type(z);
-    CHECK(bn_click_on("Begin"));
+    CHECK(bn_click_on(T(gui_airport_begin_draw_begin)));
     bn_wait(0.3);
     {
         const sbc *c = sbx_apt_map(state());
@@ -314,12 +321,12 @@ static void traced(void)
     CHECK(sbx_apt_copy(&was, &model()->now.d) == 0);
     to_page();
     CHECK(until_read());
-    CHECK(bn_click_on("Trace over it"));
+    CHECK(bn_click_on(T(gui_xplane_take_trace)));
     bn_wait(5.0);
     CHECK(sbx_apt_behind(state())->there && same(&was, &model()->now.d) && !ape_dirty(model()));
     shot("behind");
     with = bn_hash();
-    CHECK(bn_click_on("Show") && (bn_frames(3), bn_click_on("X-Plane's data")));
+    CHECK(bn_click_on(T(gui_airport_map_show)) && (bn_frames(3), bn_click_on(T(gui_airport_map_show_xplane))));
     bn_wait(1.0);
     bn_move(500.0f, 300.0f);
     bn_wait(1.0);
@@ -345,30 +352,30 @@ static void in_between(void)
     shot("twice");
     write_to(at(IN_12 "/apt.dat"), ONE, sizeof ONE - 1u, 1);
     find("ZZSM");
-    CHECK(until("No airport is called that") && !bn_sees("Small Strip")); /* it was listed again */
+    CHECK(until(T(gui_xplane_file_none_found)) && !bn_sees("Small Strip")); /* it was listed again */
     find("");
     CHECK(until("New One"));
     CHECK(remove(at(IN_12 "/apt.dat")) == 0);
-    CHECK(bn_click_on("Few points"));
-    CHECK(until("The file is not there any more."));
+    CHECK(bn_click_on(T(gui_xplane_take_points_few)));
+    CHECK(until(T(gui_xplane_why_gone)));
     bn_close();
     /* a long one is given up, and the window goes on */
     write_to(at(IN_12 "/apt.dat"), b.p, b.len, (int)((60u << 20) / b.len));
     bn_open(1360, 860, 1.0f, at("sweatbox.conf"));
     to_page();
-    CHECK(until("Listing its airports: "));
-    CHECK(bn_click_on("Stop"));
+    CHECK(until(T(gui_xplane_file_listing)));
+    CHECK(bn_click_on(T(gui_xplane_file_stop)));
     bn_wait(0.3);
-    CHECK(!bn_sees("Listing its airports") && bn_sees("Which file?"));
+    CHECK(!bn_says(T(gui_xplane_file_listing)) && bn_sees(T(gui_xplane_choose_which)));
     shot("stopped");
-    CHECK(bn_click_on("Back"));
+    CHECK(bn_click_on(T(gui_xplane_back)));
     bn_wait(0.3);
-    CHECK(bn_sees("Begin with an airport"));
+    CHECK(bn_sees(T(gui_airport_begin_title)));
     bn_close(); /* also while it is being listed */
     bn_open(1360, 860, 1.0f, at("sweatbox.conf"));
     to_page();
-    CHECK(until("Listing its airports: "));
-    for (i = 0; i < 50 && !bn_sees("Listing its airports: 1"); i++) {
+    CHECK(until(T(gui_xplane_file_listing)));
+    for (i = 0; i < 50 && bn_says(TEXT(T(gui_xplane_file_listing), 0)); i++) {
         nap();
         bn_frames(1);
     }
@@ -398,9 +405,9 @@ static void real_one(const char *file, const char *ids)
     bn_open(1360, 860, 1.0f, at("sweatbox.conf"));
     t0 = now_s();
     to_page();
-    CHECK(until("Listing its airports: "));
+    CHECK(until(T(gui_xplane_file_listing)));
     shot("real-listing");
-    CHECK(until(" airports. Type a code"));
+    CHECK(until(TN(gui_xplane_file_count, 2)));
     printf("listed in %.2f s\n", now_s() - t0);
     shot("real-ready");
     while (sscanf(ids, "%15s", one) == 1) {
@@ -416,10 +423,10 @@ static void real_one(const char *file, const char *ids)
         t = now_s() - t0;
         snprintf(z, sizeof z, "%s-page", one);
         shot(z);
-        CHECK(bn_click_on("Use this airport"));
+        CHECK(bn_click_on(T(gui_xplane_take_use)));
         bn_wait(0.5);
-        if (bn_sees("Save the changes to"))
-            CHECK(bn_click_on("Don't save"));
+        if (bn_says(T(gui_edit_save_changes)))
+            CHECK(bn_click_on(T(gui_edit_save_no)));
         bn_wait(1.0);
         shot(one);
         for (i = 0; i < model()->now.d.ns; i++)
@@ -453,7 +460,7 @@ static void real_one(const char *file, const char *ids)
             unsigned long was = model()->now.rev;
             sbx_pt q = model()->now.d.s[i].pt[0];
             bn_key(NK_KEY_TEXT_SELECT_ALL);
-            CHECK(bn_click_on("All"));
+            CHECK(bn_click_on(T(gui_airport_map_all)));
             bn_wait(0.6);
             sbv_screen(sbc_view(c), sbc_xy(c, q), &px, &py);
             bn_click((float)px, (float)py);

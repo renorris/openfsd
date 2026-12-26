@@ -10,6 +10,7 @@
 #include "core/buf.h"
 #include "core/log.h"
 #include "core/slice.h"
+#include "text/common.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -146,7 +147,7 @@ void svc_init(void)
         return;
     n = strlen(p);
     if (n < 2 || n >= sizeof notify_addr.sun_path) {
-        log_warn("svc: NOTIFY_SOCKET too long; not notifying the service manager");
+        log_warn(TE(common_service_log_socket_path_too_long));
         return;
     }
     memset(&notify_addr, 0, sizeof notify_addr);
@@ -160,7 +161,7 @@ void svc_init(void)
     }
     notify_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
     if (notify_fd < 0) {
-        log_warn("svc: cannot create the notify socket");
+        log_warn(TE(common_service_log_no_socket));
         return;
     }
     (void)fcntl(notify_fd, F_SETFD, FD_CLOEXEC);
@@ -169,7 +170,7 @@ void svc_init(void)
     if (env_u64("WATCHDOG_USEC", &usec) == 0 && usec >= 2000 &&
         (env_u64("WATCHDOG_PID", &pid) != 0 || pid == (uint64_t)getpid())) {
         wd_interval_ms = (long long)(usec / 1000u);
-        log_info("svc: systemd watchdog every %lld ms; pinging at half that", wd_interval_ms);
+        log_info(TE(common_service_log_watchdog), wd_interval_ms);
     }
 }
 

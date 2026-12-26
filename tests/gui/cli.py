@@ -16,6 +16,8 @@ VERBOSE = "-v" in sys.argv
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIX = os.path.join(ROOT, "tests/fixtures/sweatbox")
 T = tempfile.mkdtemp(prefix="sbxcli")
+sys.path.insert(0, os.path.join(ROOT, "tests/locale"))
+from texts import pattern, text  # what the terminal says is looked for as locale/ has it; what the server says, as it comes
 checks = failures = 0
 
 
@@ -234,19 +236,20 @@ class Person:
 
 def files():
     p = bare("check", f"{FIX}/EIDW.airport.json", f"{FIX}/EIDW.scenario.json", f"{FIX}/EIDW.apt", f"{FIX}/EIDW.air")
-    ok("check: all good", p.returncode == 0 and "EIDW.air: 6 aircraft at EIDW. 0 errors" in p.stdout, p.stdout + p.stderr)
+    ok("check: all good", p.returncode == 0 and f"EIDW.air: {text('gui.terminal.file.scenario', 6, count=6, airport='EIDW')} "
+       f"{text('gui.terminal.file.errors', 0, count=0)}" in p.stdout, p.stdout + p.stderr)
     bad = os.path.join(T, "bad.air")
     good = open(f"{FIX}/EIDW.air", encoding="latin-1", newline="").read()
     with open(bad, "w", encoding="latin-1", newline="") as f:
         f.write(good + "NOT:AN:AIRCRAFT\r\n")
     p = bare("check", bad)
     ok("check: a bad line has its number, and the code is 1",
-       p.returncode == 1 and re.search(r"bad\.air:\d+: error: ", p.stderr) is not None, p.stdout + p.stderr)
+       p.returncode == 1 and re.search(rf"bad\.air:\d+: {pattern('gui.terminal.file.error')}: ", p.stderr) is not None, p.stdout + p.stderr)
     p = bare("--json", "check", bad)
     ev = [json.loads(x) for x in p.stdout.splitlines()]
     ok("check --json", p.returncode == 1 and any(e["event"] == "issue" and e["severity"] == "error" and e["line"] > 0 for e in ev), p.stdout)
     p = bare("check", os.path.join(T, "nothing.apt"))
-    ok("check: a file that is not there", p.returncode == 1 and "Cannot read" in p.stderr, p.stderr)
+    ok("check: a file that is not there", p.returncode == 1 and re.search(pattern("gui.sweatbox.file.unreadable"), p.stderr) is not None, p.stderr)
 
     for a, b in (("EIDW.airport.json", "x.apt"), ("EIDW.apt", "y.airport.json"), ("EIDW.scenario.json", "x.air"), ("EIDW.air", "y.scenario.json")):
         p = bare("convert", f"{FIX}/{a}", b)
@@ -254,12 +257,12 @@ def files():
     p = bare("check", "x.apt", "y.airport.json", "x.air", "y.scenario.json")
     ok("what was converted is good", p.returncode == 0, p.stdout + p.stderr)
     p = bare("convert", f"{FIX}/EIDW.airport.json", "z.air")
-    ok("convert: not an airport into a scenario", p.returncode == 1 and "That is an airport" in p.stderr and not os.path.exists(os.path.join(T, "z.air")), p.stderr)
+    ok("convert: not an airport into a scenario", p.returncode == 1 and text("gui.terminal.file.ending_airport") in p.stderr and not os.path.exists(os.path.join(T, "z.air")), p.stderr)
 
     p = bare("route", f"{FIX}/EIDW.airport.json", "101", "f", "b4", "28l")
-    ok("route", p.returncode == 0 and "holds short of 28L" in p.stdout, p.stdout + p.stderr)
+    ok("route", p.returncode == 0 and re.search(pattern("gui.terminal.file.route_hold", point="28L"), p.stdout) is not None, p.stdout + p.stderr)
     p = bare("route", f"{FIX}/EIDW.airport.json", "101", "m k 16")
-    ok("route: why not, as the planner says it", p.returncode == 1 and "M and K do not intersect." in p.stderr, p.stderr)
+    ok("route: why not, as the planner says it", p.returncode == 1 and text("sweatbox.route.no_crossing", step="M", next="K") in p.stderr, p.stderr)
     p = bare("--json", "route", f"{FIX}/EIDW.airport.json", "@101", "f b4 28l")
     ok("route --json", p.returncode == 0 and json.loads(p.stdout)["holds"] == ["28L"] and len(json.loads(p.stdout)["points"]) > 3, p.stdout)
 
@@ -267,15 +270,15 @@ def files():
     code = re.search(r"^1\s+\S+\s+\d\s+\d\s+(\S+)", open(data, encoding="utf-8", errors="replace").read(), re.M).group(1)
     for out in ("made.airport.json", "made.apt"):
         p = bare("airport", code.lower(), "--aptdat", data, "-o", out)
-        ok(f"airport {code} -o {out}", p.returncode == 0 and "Written." in p.stdout, p.stdout + p.stderr)
+        ok(f"airport {code} -o {out}", p.returncode == 0 and text("gui.terminal.file.written") in p.stdout, p.stdout + p.stderr)
     p = bare("check", "made.airport.json", "made.apt")
     ok("what was made is good", p.returncode == 0, p.stdout + p.stderr)
     p = bare("airport", "ZZZZ", "--aptdat", data, "-o", "no.apt")
-    ok("airport: one that is not in it", p.returncode == 1 and "There is no airport ZZZZ" in p.stderr, p.stderr)
+    ok("airport: one that is not in it", p.returncode == 1 and text("gui.terminal.file.data_no_airport", code="ZZZZ") in p.stderr, p.stderr)
     for wrong in (["check"], ["route", "x"], ["airport", "EIDW"], ["--nonsense"], ["--password", "x"], ["--cid", "x"], ["-c"]):
         ok(f"usage: {wrong}", bare(*wrong).returncode == 2)
     p = bare("--help")
-    ok("--help", p.returncode == 0 and "Exit code" in p.stdout)
+    ok("--help", p.returncode == 0 and text("gui.terminal.usage.help") in p.stdout)
 
 
 # ---- scripts
@@ -300,7 +303,7 @@ def scripts():
     ok("the key is known also after a command that was done first", p.returncode == 3 and q.returncode == 3 and "sweatbox on" in q.stderr,
        f"{p.returncode} {p.stderr} {q.returncode} {q.stderr}")
     p = run("-c", "sweatbox on; sessions")
-    ok("the key signs in from now on; it is switched on", p.returncode == 0 and "No session" in p.stdout, p.stdout + p.stderr)
+    ok("the key signs in from now on; it is switched on", p.returncode == 0 and text("server.sweatbox.session.none_running") in p.stdout, p.stdout + p.stderr)
     ok("only answers in the output", p.stderr == "", p.stderr)
     p = run("-c", f"use {FIX}/EIDW.airport.json", "-c", "add i l j @101; rename EIN12; taxi f b4 28l; info")
     ok("a file is sent and used, an aircraft added and told", p.returncode == 0 and "EIN12" in p.stdout and "28L" in p.stdout, p.stdout + p.stderr)
@@ -312,44 +315,45 @@ def scripts():
     ok("a script from a file", p.returncode == 0 and "morning" in p.stdout, p.stdout + p.stderr)
     p = run(text="EIN12, info\n# not this\ntaxi zz\nlist\n")
     ok("a pipe ends at the first refusal, and says where",
-       p.returncode == 1 and re.search(r"^stdin:3: error: .*ZZ.*\(taxi zz\)$", p.stderr, re.M) is not None and "Taxiing" not in p.stdout.split("Route:")[-1],
+       p.returncode == 1 and re.search(rf"^stdin:3: {pattern('gui.terminal.error')}.*ZZ.*\(taxi zz\)$", p.stderr, re.M) is not None and "Taxiing" not in p.stdout.split("Route:")[-1],
        p.stdout + p.stderr)
     p = run("-k", text="EIN12, taxi zz\nEIN99, hold\nlist")
-    ok("-k goes on, and the code is 1", p.returncode == 1 and p.stderr.count("error:") == 2 and "EIN12" in p.stdout, p.stdout + p.stderr)
+    ok("-k goes on, and the code is 1", p.returncode == 1 and len(re.findall(pattern("gui.terminal.error"), p.stderr)) == 2 and "EIN12" in p.stdout, p.stdout + p.stderr)
     p = run("-c", "wait 0.2; wait 1 for EIN12 airborne")
-    ok("wait for what does not come: 1", p.returncode == 1 and "EIN12 airborne" in p.stderr, p.stderr)
+    ok("wait for what does not come: 1", p.returncode == 1 and text("gui.terminal.wait_none", words="EIN12 airborne") in p.stderr, p.stderr)
     p = run("-c", "wait 5 for EIN12; wait 5 for no EIN99; EIN12, del; wait 5 for no EIN12")
     ok("wait for what is there, and for what goes", p.returncode == 0, p.stdout + p.stderr)
     p = run("-c", "add i l j @104; rename EIN44; add v s p @105; EIN44, wait 0.1; taxi m; info")
     ok("a callsign holds for what follows, also behind the terminal's own words", p.returncode == 0 and re.search(r"^EIN44 \w+: Taxiing", p.stdout, re.M) is not None, p.stdout + p.stderr)
     p = run("-c", "EIN44, say 118.600 " + "x" * 1100)
-    ok("what is too long is refused, not cut", p.returncode == 1 and "That is too long." in p.stderr, p.stderr[:300])
+    ok("what is too long is refused, not cut", p.returncode == 1 and text("gui.sweatbox.line.too_long") in p.stderr, p.stderr[:300])
     ok("all of them go", run("-c", "delall; wait 5 for no EIN44").returncode == 0)
     p = run("-c", "nonsense")
     ok("no such command", p.returncode == 1 and "nonsense" in p.stderr, p.stderr)
     with open(os.path.join(T, "loop.txt"), "w") as f:
         f.write("run loop.txt\n")
     p = run("loop.txt")
-    ok("a file that runs itself ends", p.returncode == 1 and "Too many" in p.stderr, p.stderr)
+    ok("a file that runs itself ends", p.returncode == 1 and text("gui.terminal.too_deep") in p.stderr, p.stderr)
 
     p = run("-c", "get scenario morning as back.air; get airport EIDW")
     ok("files come back, also in the older format",
        p.returncode == 0 and os.path.getsize(os.path.join(T, "back.air")) > 100 and os.path.exists(os.path.join(T, "EIDW.airport.json")), p.stdout + p.stderr)
     p = run("-c", "get airport EIDW")
-    ok("get: takes no file's place by itself", p.returncode == 1 and "already" in p.stderr, p.stderr)
+    ok("get: takes no file's place by itself", p.returncode == 1 and text("gui.terminal.file.exists", file="EIDW.airport.json") in p.stderr, p.stderr)
     p = run("-c", "get airport NOWHERE")
-    ok("get: what is not there", p.returncode == 1 and "There is no airport NOWHERE" in p.stderr, p.stderr)
+    ok("get: what is not there", p.returncode == 1 and text("server.sweatbox.file.no_airport", name="NOWHERE") in p.stderr, p.stderr)
     # the list of files here is younger than the answer to what changed it: many times, since it is a race
     p = run("-c", "; ".join(f"save lesson {i}; get saved lesson {i} as s{i}.json; rm saved lesson {i}" for i in range(12)))
     ok("what was just saved can be fetched, and removed", p.returncode == 0 and os.path.getsize(os.path.join(T, "s11.json")) > 50, p.stdout + p.stderr)
     p = run("-c", f"put {FIX}/EIDW.airport.json as fresh; get airport fresh; airport fresh; airport EIDW; rm airport fresh; put {FIX}/EIDW.airport.json as fresh; rm airport fresh")
     ok("and what was just sent", p.returncode == 0 and os.path.exists(os.path.join(T, "fresh.airport.json")), p.stdout + p.stderr)
     p = run("-c", "get airport fresh as z.json")
-    ok("what was removed is not there", p.returncode == 1 and "There is no airport fresh" in p.stderr, p.stderr)
+    ok("what was removed is not there", p.returncode == 1 and text("server.sweatbox.file.no_airport", name="fresh") in p.stderr, p.stderr)
     p = run("-c", f"upload {FIX}/EIDW.airport.json as x; send {FIX}/EIDW.airport.json as x; Load {FIX}/EIDW.airport.json as x; download airport x as x.json; airport EIDW; rm airport x")
     said = p.stderr
-    ok("other words for put, use and get, and which it is", p.returncode == 0 and "is put here" not in p.stdout and said.count("upload is put here") == 1 and "send is" not in said
-       and "load is use here" in said and "download is get here" in said, said)
+    ok("other words for put, use and get, and which it is", p.returncode == 0 and text("gui.terminal.words.is_put", word="upload") not in p.stdout and said.count(text("gui.terminal.words.is_put", word="upload")) == 1
+       and text("gui.terminal.words.is_put", word="send") not in said and text("gui.terminal.words.is_use", word="load") in said
+       and text("gui.terminal.words.is_get", word="download") in said, said)
     ok("the password is in no file of the client's", S.password not in "".join(
         open(os.path.join(d, n), errors="replace").read() for d, _, ns in os.walk(CONF) for n in ns))
 
@@ -372,7 +376,7 @@ def programs():
     ids = {e["id"] for e in ev if e["event"] == "sent"}
     ok("--json: answers have the number of what they answer", {e["id"] for e in ev if e["event"] == "done"} <= ids)
     p = run("-c", "watch; EIABC, del; wait 5 for no EIABC; wait 1.5")
-    ok("watch in a pipe: a line for each change", p.returncode == 0 and "EIABC: " in p.stdout and "EIABC: gone" in p.stdout, p.stdout + p.stderr)
+    ok("watch in a pipe: a line for each change", p.returncode == 0 and "EIABC: " in p.stdout and f"EIABC: {text('gui.terminal.gone')}" in p.stdout, p.stdout + p.stderr)
     p = subprocess.Popen(line("-c", "wait 30"), env=ENV, cwd=T, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     time.sleep(1.5)
     p.send_signal(signal.SIGINT)
@@ -385,17 +389,17 @@ def programs():
 
 def person():
     p = Person("--password-stdin", conf=os.path.join(T, "new"))
-    ok("asked for the password", p.until("Password of CID 1"), p.s.text())
+    ok("asked for the password", p.until(text("gui.terminal.password", cid=1)), p.s.text())
     p.type(S.password + "\r")
-    ok("signed in", p.until("Connected as SBT1"), p.s.text())
+    ok("signed in", p.until(text("gui.terminal.ready", callsign="SBT1")), p.s.text())
     ok("the password was not shown", S.password.encode() not in p.raw and S.password not in p.s.text())
-    ok("a prompt", p.until(lambda: p.s.here().endswith("sweatbox>") or p.s.here().startswith("EIDW")), p.s.here())
+    ok("a prompt", p.until(lambda: p.s.here().endswith(text("gui.terminal.prompt_no_session") + ">") or p.s.here().startswith("EIDW")), p.s.here())
     p.do("sessions", "EIDW")
     p.type("\x04")
     ok("Ctrl+D: 0", p.end() == 0)
 
     p = Person()
-    ok("the key signs in", p.until("Connected as SBT1"), p.s.text())
+    ok("the key signs in", p.until(text("gui.terminal.ready", callsign="SBT1")), p.s.text())
     p.until(lambda: p.s.here().endswith(">"))
     if not p.s.here().startswith("EIDW"):
         p.do("airport EIDW", "21 stands")
@@ -408,7 +412,7 @@ def person():
     p.type("tax\t")
     ok("Tab: a command", p.until(lambda: p.s.here() == "EIDW EIN77> taxi"), p.s.here())
     p.type("\t")
-    ok("Tab: what comes next, and what it does", p.until("Taxi via taxiways and runways"), p.s.text())
+    ok("Tab: what comes next, and what it does", p.until(" ".join(text("sweatbox.cmd.taxi").split()[:4])), p.s.text())
     p.type("f b4 28l\r")
     ok("the line stays above its answer", p.until("EIDW EIN77> taxi f b4 28l"), p.s.text())
     p.type("\x1b[A")
@@ -419,7 +423,7 @@ def person():
     ok("the cursor, Delete, End, Backspace", p.until(lambda: p.s.here().endswith("EIN77, hol")), p.s.here())
     p.type("d\r")
     p.until(lambda: p.s.here() == "EIDW EIN77>")
-    p.do("taxi zz", "error: ")
+    p.do("taxi zz", text("gui.terminal.error", message=""))
     ok("the prompt is there again after a refusal", p.until(lambda: p.s.here() == "EIDW EIN77>"), p.s.here())
     p.type("put " + FIX + "/EIDW.sc\t")
     ok("Tab: a file", p.until(lambda: "EIDW.scenario.json" in p.s.here()), p.s.here())
@@ -428,7 +432,7 @@ def person():
     p.type("wait 30\r")
     p.look(0.4)
     p.type("\x03")
-    ok("Ctrl+C: what is being done stops", p.until("Stopped."), p.s.text())
+    ok("Ctrl+C: what is being done stops", p.until(text("gui.terminal.stopped")), p.s.text())
     p.type("list; list; wai")
     p.look(0.5)
     ok("what is typed stays whole while lines come", p.s.here().endswith("list; list; wai"), p.s.here())
@@ -449,7 +453,7 @@ def person():
     ok("Ctrl+L", p.until(lambda: p.s.here() == "EIDW EIN77>" and p.s.y == 0), p.s.text())
 
     p.type("watch\r")
-    ok("the live list", p.until(lambda: p.s.alt and "CALLSIGN" in p.s.text() and "EIN77" in p.s.text()), p.s.text())
+    ok("the live list", p.until(lambda: p.s.alt and text("gui.terminal.list.callsign") in p.s.text() and "EIN77" in p.s.text()), p.s.text())
     first = p.s.text()
     p.look(2.5)
     ok("it stays in place", len(p.s.text().split("\n")) == len(first.split("\n")) and p.s.gone == [], p.s.text())
@@ -458,29 +462,29 @@ def person():
     ok("a key is the way back, and begins the next command", p.until(lambda: not p.s.alt and p.s.here() == "EIDW EIN77> l"), p.s.here())
     p.type("\x15")
     p.do("p", "")
-    ok("paused: the prompt says so", p.until(lambda: p.s.here() == "EIDW paused EIN77>"), p.s.here())
+    ok("paused: the prompt says so", p.until(lambda: p.s.here() == text("gui.terminal.prompt_paused", place="EIDW") + " EIN77>"), p.s.here())
     p.do("un", "")
-    p.do("help", "This terminal's own:")
-    p.do("help put", "Send an airport or scenario file")
+    p.do("help", text("gui.terminal.words.title"))
+    p.do("help put", text("gui.terminal.words.put"))
 
     p.type("lis")
     S.stop()
-    ok("the connection goes: said once", p.until("The connection was lost", 40), p.s.text())
+    ok("the connection goes: said once", p.until(text("gui.terminal.connection_retry"), 40), p.s.text())
     ok("what was typed is still there", p.until(lambda: p.s.here().endswith("> lis")), p.s.here())
     S.start()
-    ok("it comes back by itself", p.until("Connected as", 60), p.s.text())
+    ok("it comes back by itself", p.until(text("gui.terminal.ready", callsign="SBT1"), 60), p.s.text())
     p.type("t\r")
     ok("and the line is given", p.until(lambda: re.search(r"^EIN77 \w+: ", p.s.text(), re.M) is not None, 20), p.s.text())
     ok("nothing odd was written", p.s.odd == [], str(p.s.odd))
     p.do("EIN77, del", "")
-    ok("deleted: none is chosen", p.until(lambda: re.fullmatch(r"EIDW( paused)?>", p.s.here()) is not None), p.s.here())
+    ok("deleted: none is chosen", p.until(lambda: p.s.here() in ("EIDW>", text("gui.terminal.prompt_paused", place="EIDW") + ">")), p.s.here())
     p.type("quit\r")
     ok("quit: 0", p.end() == 0)
 
     p = Person(env=dict(ENV, TERM="dumb"))
-    ok("a terminal that can nothing", p.until("Connected as"), p.s.text())
+    ok("a terminal that can nothing", p.until(text("gui.terminal.ready", callsign="SBT1")), p.s.text())
     p.type("list\n")
-    ok("answers there too, without a sequence", p.until("No aircraft in this session", 10), p.s.text())
+    ok("answers there too, without a sequence", p.until(text("server.sweatbox.aircraft.none"), 10), p.s.text())
     ok("no escape sequence", b"\x1b" not in p.raw, repr(p.raw[-200:]))
     p.type("quit\n")
     ok("quit there: 0", p.end() == 0)
@@ -492,11 +496,11 @@ def gone():
     S.start()
     run("-c", "sessions")
     p = run("-c", "sessions")
-    ok("too many logins: 4, later it goes", p.returncode == 4 and "try again later" in p.stderr, f"{p.returncode} {p.stderr}")
+    ok("too many logins: 4, later it goes", p.returncode == 4 and text("server.v2.login.too_many_attempts") in p.stderr, f"{p.returncode} {p.stderr}")
     S.stop()
     p = NOBODY
     err = p.communicate(timeout=40)[1]
-    ok("no server: 4", p.returncode == 4 and "does not answer" in err, f"{p.returncode} {err}")
+    ok("no server: 4", p.returncode == 4 and re.search(f"{pattern('gui.terminal.no_answer')}|{pattern('gui.terminal.no_answer_because')}", err) is not None, f"{p.returncode} {err}")
 
 
 t0 = time.monotonic()

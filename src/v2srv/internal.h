@@ -8,6 +8,7 @@
 
 #include "core/buf.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
 #include "net/fjpool.h"
@@ -88,6 +89,12 @@ struct v2s_sess {
     char ipkey[64];         /* login rate limit key */
     /* identity */
     char label[V2_LABEL_MAX + 1];
+    text_lang lang;         /* what this person reads: everything the server says to them is in it. Of the
+                             * next two, as docs/protocol-v2.md ("Language") has it */
+    text_lang lang_asked;   /* the client's (LANGUAGE), or -1; chosen: by the user, not their computer's */
+    uint8_t lang_chosen;
+    uint8_t lang_known;     /* the account was read here: a resume on another edge does not */
+    char account_lang[V2_LANGUAGE_MAX + 1u]; /* the account's, as a tag; "" none */
     int cid, rating, max_rating;
     int asked_cid;           /* the LOGIN's cid, for logging a refusal before cid is set */
     uint8_t role;
@@ -346,14 +353,16 @@ uint64_t v2s_new_session_id(v2srv *v);
  * closed if its stream is full). */
 int v2s_send(v2s_sess *s, const v2_msg *m);
 uint64_t v2s_caps(const v2srv *v); /* what this server announces (SERVER_INFO.caps) */
+/* message in the session's language: TL(s->lang, ...). */
 void v2s_error(v2s_sess *s, uint8_t code, uint32_t ref_type, uint64_t subject, const char *param,
                const char *message);
-void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, const char *message);
+void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, text_ref message);
 /* Close later (after this event): reason for unbinds, why for logs. */
 void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why);
 void v2s_close_pending(v2srv *v);
 void v2s_login(v2s_sess *s, const v2_msg *m);
 int v2s_online(const v2s_sess *s);
+void v2s_on_language(v2s_sess *s, const v2_language *l);
 /* Online with a client that is connected, or virtual: a message for it gets there. */
 int v2s_reachable(const v2s_sess *s);
 /* A new virtual session, online at once: in names it (cid 0: nobody's
@@ -510,6 +519,8 @@ void v2s_sbx_free(v2srv *v);
 void v2s_sbx_left(v2srv *v, uint64_t id);
 /* SWEATBOX_COMMAND and SWEATBOX_FILE from a client. 0: this server has no sweatbox. */
 int v2s_sbx_message(v2s_sess *s, const v2_msg *m);
+/* s->lang changed. */
+void v2s_sbx_language(v2s_sess *s);
 /* 1: this piece of an upload is counted by itself, not by the general limit of messages. */
 int v2s_sbx_piece(const v2s_sess *s, const v2_msg *m);
 /* Text on frequencies, from a client of either protocol: 1 if it was a

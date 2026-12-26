@@ -7,6 +7,7 @@
 
 #include "core/log.h"
 #include "core/thread.h"
+#include "text/common.h"
 
 #define MAX_WORKERS 64u
 
@@ -113,7 +114,7 @@ workers *workers_start(loop *l, unsigned n)
     cond_init(&w->cv);
     for (i = 0; i < n; i++) {
         if (thread_start(&w->threads[i], worker_main, w) != 0) {
-            log_error("workers: could not start thread %u", i);
+            log_error(TE(common_threads_log_worker_not_started), i);
             break;
         }
         w->nthreads++;

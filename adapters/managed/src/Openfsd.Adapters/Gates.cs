@@ -38,11 +38,11 @@ namespace Openfsd.Adapters
         {
             // Only a method that returns a bool is skipped by Harmony when one before it says stop.
             if (instead.ReturnType != typeof(bool))
-                throw new HookException("gate " + instead.DeclaringType.Name + "." + instead.Name + " has to return a bool");
+                throw new HookException(Text.ManagedFitGateBool(instead.DeclaringType.Name + "." + instead.Name));
             var returns = target is MethodInfo ? ((MethodInfo)target).ReturnType : typeof(void);
             bool result = returns != typeof(void);
             if (refused != null && !returns.IsInstanceOfType(refused))
-                throw new HookException("gate " + instead.DeclaringType.Name + "." + instead.Name + ": a refused call cannot return a " + refused.GetType().Name);
+                throw new HookException(Text.ManagedFitGateRefused(instead.DeclaringType.Name + "." + instead.Name, refused.GetType().Name));
             host = h;
             lock (gates)
                 gates[target] = new Gate { ByUser = byUser, Refused = refused };
@@ -177,7 +177,7 @@ namespace Openfsd.Adapters
         {
             if (e == null || e is ThreadAbortException) // the client's domain ends
                 return e;
-            host.Fail("a gate: " + e);
+            host.Fail(Text.ManagedLogGateFault(e.ToString()));
             Refuse(target);
             return null;
         }
@@ -186,7 +186,10 @@ namespace Openfsd.Adapters
         {
             // Some are asked many times a second whether the client is connected.
             if (Find(target).ByUser || Interlocked.Exchange(ref Find(target).Logged, 1) == 0)
-                host.Log.Write((host.Ending ? "refused, the client is ending: " : "refused, the adapter has stopped working: ") + target.DeclaringType + "." + target.Name);
+            {
+                string gate = target.DeclaringType + "." + target.Name;
+                host.Log.Write(host.Ending ? Text.ManagedLogRefusedEnding(gate) : Text.ManagedLogRefused(gate));
+            }
             if (Find(target).ByUser && !host.Ending) // nobody is there to read it, and a message box would keep the client from ending
                 host.SayStopped();
         }

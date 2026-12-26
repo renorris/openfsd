@@ -18,6 +18,8 @@
  *                  update-channel stable|beta|dev   (default: the channel of
  *                                              this build's own release)
  *                  update-skip <version>       a release not to offer again
+ *                  language <tag>              the user's choice (lang.h); none: automatic
+ *                  language-account <tag>      what a server said last of their account
  *                  net <n> <key> <value>       a saved network of the launcher (n from
  *                                              1): title, title-own on|off (the user
  *                                              typed it: the server's name does not
@@ -98,6 +100,7 @@ typedef struct {
     int updates;        /* 1: look for new releases */
     int update_channel; /* GUP_* (gui/update.h); -1: this build's own */
     char update_skip[64];
+    char language[V2_LANGUAGE_MAX + 1u], account_language[V2_LANGUAGE_MAX + 1u]; /* "" none */
     char client_dir[GAD_COUNT][GAD_DIR_MAX]; /* by adapters.h's index; "" not set */
     struct {
         int client;     /* adapters.h's index */

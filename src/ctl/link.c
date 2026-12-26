@@ -8,8 +8,10 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/crypto.h"
 #include "ctl/edge.h"
+#include "text/server.h"
 #include "transport/driver.h"
 #include "v2/msg.h"
 
@@ -225,8 +227,8 @@ int link_send(ctl_link *l, const void *p, size_t n)
         return o->inbox.err ? -1 : 0;
     }
     if (l->conn == NULL || tp_conn_send_message(l->conn, p, n) != 0) {
-        log_warn("ctl: link to %u: send buffer full, closing", (unsigned)l->hello.id);
-        link_close(l, "send buffer full");
+        log_warn(TE(server_ctl_log_link_full), (unsigned)l->hello.id);
+        link_close(l, TE(server_ctl_log_closed_send_buffer));
         return -1;
     }
     return 0;
@@ -283,7 +285,7 @@ void link_close(ctl_link *l, const char *why)
         tp_conn *conn = l->conn;
         l->conn = NULL;
         tp_conn_set_user(conn, NULL);
-        tp_conn_close(conn, TP_CLOSE_APP, why ? why : "closed");
+        tp_conn_close(conn, TP_CLOSE_APP, why ? why : TE(server_ctl_log_closed_unknown));
     }
     if (l->kind == LK_LOCAL && l->other != NULL && !l->other->dead) {
         ctl_link *o = l->other;
@@ -432,7 +434,7 @@ void ctl_tp_event(void *ud, const tp_event *ev)
             /* Closed while its handshake was under way: the connection
              * goes too, and no longer points at the link. */
             tp_conn_set_user(ev->conn, NULL);
-            tp_conn_close(ev->conn, TP_CLOSE_APP, "closed");
+            tp_conn_close(ev->conn, TP_CLOSE_APP, TE(server_ctl_log_closed_unknown));
             break;
         }
         l->conn = ev->conn;
@@ -466,7 +468,7 @@ void ctl_tp_event(void *ud, const tp_event *ev)
     case TP_EV_FAILOVER:
         /* One server per link: silence means the far end is gone; the
          * role opens a new link when it wants one. */
-        link_close(l, "silent");
+        link_close(l, TE(server_ctl_log_closed_silent));
         break;
     case TP_EV_CLOSED:
         l->tp_held = 0;
@@ -548,7 +550,7 @@ void ctl_stop(ctl *c)
             tp_conn *conn = l->conn;
             l->conn = NULL;
             tp_conn_set_user(conn, NULL);
-            tp_conn_close(conn, TP_CLOSE_APP, "stopping");
+            tp_conn_close(conn, TP_CLOSE_APP, TE(server_ctl_log_closed_stopping));
         }
         l->dead = 1;
         l->up = 0;
@@ -570,7 +572,7 @@ void ctl_free(ctl *c)
             tp_conn *conn = l->conn;
             l->conn = NULL;
             tp_conn_set_user(conn, NULL);
-            tp_conn_close(conn, TP_CLOSE_APP, "stopping");
+            tp_conn_close(conn, TP_CLOSE_APP, TE(server_ctl_log_closed_stopping));
         }
         l->dead = 1;
     }
@@ -705,12 +707,12 @@ int ctl_ready(ctl *c, char *why, size_t cap)
 {
     const char *r = NULL;
     if (c->edge && !c->core && !edge_registered(c->edge))
-        r = "edge: not registered with a core";
+        r = TE(server_ctl_log_not_ready_edge);
     else if (c->relay) {
         ctl_stats st;
         ctl_get_stats(c, &st);
         if (!st.registered)
-            r = "relay: not registered with a core";
+            r = TE(server_ctl_log_not_ready_relay);
     }
     if (r == NULL)
         return 1;

@@ -41,7 +41,7 @@ namespace Openfsd.Adapters.Tests
             Assert.True(kept > 1000 && kept < all && text.Length < Log.MostWaiting + 1000, kept + " lines, " + text.Length + " characters");
             Assert.Equal("the first", got[0]);
             Assert.True(got.Skip(1).Take(kept).Select(l => int.Parse(l.Substring(5, 5))).SequenceEqual(Enumerable.Range(0, kept)), "in order");
-            Assert.Equal((all - kept) + " lines are missing here: the disk did not keep up", got[kept + 1]);
+            Assert.Equal(Text.ManagedLogLinesMissing(all - kept), got[kept + 1]);
             Assert.Equal("the last", got[kept + 2]);
             Assert.Equal(kept + 3, got.Length);
         }
@@ -68,7 +68,7 @@ namespace Openfsd.Adapters.Tests
             never = false;
             log.Write("four");
             log.Flush(10000);
-            Assert.Equal("one|2 lines are missing here: the disk did not keep up|four", string.Join("|", Lines(text.ToString())), "given up");
+            Assert.Equal("one|" + Text.ManagedLogLinesMissing(2) + "|four", string.Join("|", Lines(text.ToString())), "given up");
         }
 
         // Whatever the disk or the path has to say: the thread that writes lives on, and the client with it.

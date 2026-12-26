@@ -13,6 +13,7 @@
 #include "core/log.h"
 #include "gui/model.h"
 #include "net/fs.h"
+#include "text/gui.h"
 #include "voice/capture.h"
 #include "voice/codec.h"
 #include "voice/radiofx.h"
@@ -95,16 +96,13 @@ void gvo_choose(gvo_choices *out, const audio_devinfo *found, size_t n, int look
                 int input)
 {
     gvo_choice *c = &out->c[0];
-    gm_str s;
+    const char *name;
     size_t i;
     memset(out, 0, sizeof *out);
-    gm_str_init(&s, c->text, sizeof c->text);
-    gm_str_puts(&s, "System default");
+    copy(c->text, sizeof c->text, T(gui_voice_system_default));
     for (i = 0; i < n; i++)
         if (!found[i].input == !input && found[i].is_default) {
-            gm_str_puts(&s, " (");
-            gm_str_puts(&s, found[i].name);
-            gm_str_putc(&s, ')');
+            (void)text_snprintf(c->text, sizeof c->text, T(gui_voice_system_default_is), found[i].name);
             break;
         }
     out->n = 1;
@@ -114,7 +112,7 @@ void gvo_choose(gvo_choices *out, const audio_devinfo *found, size_t n, int look
         c = &out->c[out->n];
         memcpy(c->dev.id, found[i].id, sizeof c->dev.id);
         memcpy(c->dev.name, found[i].name, sizeof c->dev.name);
-        copy(c->text, sizeof c->text, found[i].name[0] ? found[i].name : "Unnamed device");
+        copy(c->text, sizeof c->text, found[i].name[0] ? found[i].name : T(gui_voice_unnamed));
         if (strcmp(c->dev.id, chosen->id) == 0)
             out->sel = out->n;
         out->n++;
@@ -122,12 +120,12 @@ void gvo_choose(gvo_choices *out, const audio_devinfo *found, size_t n, int look
     if (chosen->id[0] != '\0' && out->sel == 0) {
         c = &out->c[out->n];
         c->dev = *chosen;
-        gm_str_init(&s, c->text, sizeof c->text);
-        gm_str_puts(&s, chosen->name[0] ? chosen->name : "The chosen device");
-        if (looked) {
-            gm_str_puts(&s, " (not connected)");
-            out->gone = 1;
-        }
+        name = chosen->name[0] ? chosen->name : T(gui_voice_chosen);
+        if (looked)
+            (void)text_snprintf(c->text, sizeof c->text, T(gui_voice_not_connected), name);
+        else
+            copy(c->text, sizeof c->text, name);
+        out->gone = looked != 0;
         out->sel = out->n++;
     }
 }
@@ -146,13 +144,9 @@ float gvo_meter(float peak)
 const char *gvo_allow(int os)
 {
     switch (os) {
-    case GVO_WINDOWS:
-        return "Windows allows it under Settings, Privacy & security, Microphone: switch on microphone access, also for "
-               "desktop apps.";
-    case GVO_MACOS:
-        return "macOS allows it under System Settings, Privacy & Security, Microphone: switch on openfsd there, then "
-               "close openfsd and open it again.";
-    default: return "Look in your desktop's sound settings whether it is muted.";
+    case GVO_WINDOWS: return T(gui_voice_allow_windows);
+    case GVO_MACOS: return T(gui_voice_allow_macos);
+    default: return T(gui_voice_allow_other);
     }
 }
 
@@ -316,10 +310,10 @@ static void load(gvo *g)
     r = keys_private_read(path, text, sizeof text, &n);
     if (r == 0) {
         if (voice_conf_parse(&g->v.conf, text, n, note, sizeof note) > 0)
-            log_msg(LOG_WARN, "client: %s: %s", path, note);
+            log_msg(LOG_WARN, TE(gui_log_voice_settings), path, note);
     } else if (r != 1) {
         g->keep_file = g->v.unsaved = 1;
-        log_msg(LOG_WARN, "client: cannot read %s: it stays as it is, and changes to the voice settings are not saved", path);
+        log_msg(LOG_WARN, TE(gui_log_voice_unreadable), path);
     }
 }
 
@@ -345,7 +339,7 @@ int gvo_flush(gvo *g)
         g->save_us = 0;
         g->tries = 0;
         g->v.unsaved = 1;
-        log_msg(LOG_WARN, "client: cannot save the voice settings in %s", path);
+        log_msg(LOG_WARN, TE(gui_log_voice_unwritable), path);
     }
     return -1;
 }
@@ -521,9 +515,9 @@ static int no_device(gvo *g, audio_stream s, uint64_t now)
     if (st.state != AUDIO_MISSING && st.state != AUDIO_FAILED) {
         if (st.state == AUDIO_ON || now - g->since_us < OPEN_US)
             return 0;
-        say(g, 1, "The device does not answer. Choose another one.", "");
-    } else if (s == AUDIO_INPUT && strstr(st.text, "privacy settings") != NULL) {
-        say(g, 1, "The system does not let openfsd use the microphone.", gvo_allow(g->cfg.os));
+        say(g, 1, T(gui_voice_no_answer), "");
+    } else if (s == AUDIO_INPUT && st.denied) {
+        say(g, 1, T(gui_voice_denied), gvo_allow(g->cfg.os));
     } else {
         say(g, 1, st.text, "");
     }
@@ -548,11 +542,10 @@ static void step_mic(gvo *g, uint64_t now)
         } else if (no_device(g, AUDIO_INPUT, now)) {
             return;
         } else if (now - g->since_us >= WAIT_US) {
-            say(g, 1, "The microphone gives only silence. It may be muted, or the system does not let openfsd use it.",
-                gvo_allow(g->cfg.os));
+            say(g, 1, T(gui_voice_silence), gvo_allow(g->cfg.os));
             finish(g);
         } else if (now - g->since_us >= HINT_US && g->v.note[0] == '\0') {
-            say(g, 0, "Waiting for the microphone. If your system asks whether openfsd may use it, allow it.", "");
+            say(g, 0, T(gui_voice_waiting), "");
         }
         return;
     }
@@ -565,11 +558,11 @@ static void step_mic(gvo *g, uint64_t now)
     if (a32_load(&t->finished)) {
         float loudest = a32_load_f(&t->loudest);
         if (loudest < QUIET)
-            say(g, 1, "Hardly any sound came in. Is it the right microphone, and is it switched on?", "");
+            say(g, 1, T(gui_voice_quiet), "");
         else if (loudest >= TOO_LOUD)
-            say(g, 1, "Your microphone is too loud and distorts. Turn it down in the system's sound settings.", "");
+            say(g, 1, T(gui_voice_loud), "");
         else
-            say(g, 0, "That is how others hear you. If you heard nothing, choose another headset below.", "");
+            say(g, 0, T(gui_voice_heard), "");
         finish(g);
     } else {
         (void)no_device(g, AUDIO_HEADSET, now);
@@ -581,7 +574,7 @@ static void step_chime(gvo *g, audio_stream s, uint64_t now)
     g->v.phase = GVO_PLAYING;
     g->v.done = (float)a32_load(&g->t.at) / (float)CHIME_FRAMES;
     if (a32_load(&g->t.finished)) {
-        say(g, 0, "You should have heard two notes. If not, choose another device or turn the volume up.", "");
+        say(g, 0, T(gui_voice_notes), "");
         finish(g);
     } else {
         (void)no_device(g, s, now);
@@ -646,7 +639,7 @@ void gvo_learn(gvo *g, int on)
         g->next = GVO_TEST_NONE;
         g->v.note[0] = '\0';
         if (g->v.conf.nptt >= PTT_BINDINGS_MAX) {
-            say(g, 1, "There is no room for another key. Remove one first.", "");
+            say(g, 1, T(gui_voice_keys_full), "");
             return;
         }
     }
@@ -680,7 +673,7 @@ static int step_keys(gvo *g, uint64_t now)
             if (c->ptt[i].kind == b.kind && c->ptt[i].code == b.code && strcmp(c->ptt[i].joy, b.joy) == 0)
                 break;
         if (i < c->nptt) {
-            say(g, 0, "You have that one already.", "");
+            say(g, 0, T(gui_voice_key_known), "");
         } else {
             c->ptt[c->nptt++] = b;
             g->save_us = now + SAVE_US;
@@ -777,7 +770,7 @@ void gvo_show(gvo *g, int on, uint64_t now_us)
         c.manual = g->cfg.manual != 0;
         g->a = audio_new(&c);
         if (g->a == NULL)
-            log_msg(LOG_WARN, "client: no memory for sound devices");
+            log_msg(LOG_WARN, TE(gui_log_voice_no_memory));
         apply(g);
     }
     g->look_us = now_us;

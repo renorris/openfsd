@@ -6,6 +6,8 @@
 
 #include <string.h>
 
+#include "text/gui.h"
+
 #define SIG_LOCAL 0x04034b50u
 #define SIG_CENTRAL 0x02014b50u
 #define SIG_END 0x06054b50u
@@ -53,21 +55,21 @@ static int name_safe(const char *s, size_t n)
     return 1;
 }
 
-int guz_next(const uint8_t *zip, size_t n, size_t *off, guz_entry *e, const char **why)
+int guz_next(const uint8_t *zip, size_t n, size_t *off, guz_entry *e, text_ref *why)
 {
     const uint8_t *h;
     uint32_t sig, flags, method, crc, csize, usize, nlen, xlen;
     size_t at = *off, data;
     memset(e, 0, sizeof *e);
     if (at + 4u > n) {
-        *why = "the zip ends early";
+        *why = TR(gui_adapters_zip_ends_early);
         return -1;
     }
     sig = le32(zip + at);
     if (sig == SIG_CENTRAL || sig == SIG_END)
         return 0;
     if (sig != SIG_LOCAL || at + 30u > n) {
-        *why = "not a zip entry";
+        *why = TR(gui_adapters_zip_no_entry);
         return -1;
     }
     h = zip + at;
@@ -79,20 +81,20 @@ int guz_next(const uint8_t *zip, size_t n, size_t *off, guz_entry *e, const char
     nlen = le16(h + 26);
     xlen = le16(h + 28);
     if (flags & 0x0009u) { /* encrypted, or sizes in a data descriptor after the data */
-        *why = "an encrypted or streamed zip entry";
+        *why = TR(gui_adapters_zip_encrypted);
         return -1;
     }
     if (method != 0u || csize != usize) {
-        *why = "a compressed zip entry (adapters are stored)";
+        *why = TR(gui_adapters_zip_compressed);
         return -1;
     }
     data = at + 30u + nlen + xlen;
     if (nlen == 0 || nlen >= GUZ_NAME_MAX || data > n || usize > n - data) {
-        *why = "a zip entry runs past the end";
+        *why = TR(gui_adapters_zip_past_end);
         return -1;
     }
     if (!name_safe((const char *)h + 30, nlen)) {
-        *why = "a zip entry's name is not a plain relative path";
+        *why = TR(gui_adapters_zip_name);
         return -1;
     }
     memcpy(e->name, h + 30, nlen);
@@ -101,7 +103,7 @@ int guz_next(const uint8_t *zip, size_t n, size_t *off, guz_entry *e, const char
     e->data = zip + data;
     e->size = usize;
     if (e->dir ? usize != 0u : guz_crc32(e->data, e->size) != crc) {
-        *why = "a zip entry does not match its CRC-32";
+        *why = TR(gui_adapters_zip_crc);
         return -1;
     }
     *off = data + usize;

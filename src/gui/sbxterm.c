@@ -9,17 +9,18 @@
 #include "core/json.h"
 #include "core/slice.h"
 #include "gui/model.h"
+#include "text/gui.h"
 
 /* ---- words -------------------------------------------------------------------------- */
 
 static const st_word words[ST_WORDS] = {
-    {"put", "upload send", "FILE [as NAME]", "Send an airport or scenario file to the server."},
-    {"use", "load", "FILE [as NAME]", "Send it, and load it into the session."},
-    {"get", "download", "airport|scenario|saved NAME [as FILE]", "Fetch a file from the server. An .apt or .air is written when FILE ends so."},
-    {"watch", "", "[WORD|off]", "The aircraft, live, all of them or those with this word."},
-    {"wait", "", "SECONDS [for WORD]", "Wait, at most until an aircraft has all these words (for no: until none has)."},
-    {"run", "", "FILE", "Give the commands in a file, one line after the other."},
-    {"quit", "exit", "", "End the terminal. The session goes on."},
+    {"put", "upload send", "FILE [as NAME]", TR(gui_terminal_words_put)},
+    {"use", "load", "FILE [as NAME]", TR(gui_terminal_words_use)},
+    {"get", "download", "airport|scenario|saved NAME [as FILE]", TR(gui_terminal_words_get)},
+    {"watch", "", "[WORD|off]", TR(gui_terminal_words_watch)},
+    {"wait", "", "SECONDS [for WORD]", TR(gui_terminal_words_wait)},
+    {"run", "", "FILE", TR(gui_terminal_words_run)},
+    {"quit", "exit", "", TR(gui_terminal_words_quit)},
 };
 
 const st_word *st_word_at(int i) { return i >= 0 && i < ST_WORDS ? &words[i] : NULL; }
@@ -62,24 +63,24 @@ int st_word_find(const char *s, size_t n)
     return -1;
 }
 
-static int no(char *err, size_t cap, const char *a, const char *b, const char *c)
+static int no(char *err, size_t cap, const char *why)
 {
     gm_str s;
     gm_str_init(&s, err, cap);
-    gm_str_puts(&s, a);
-    gm_str_puts(&s, b);
-    gm_str_puts(&s, c);
+    gm_str_puts(&s, why);
     return -1;
 }
 
 static int how(int w, char *err, size_t cap)
 {
+    char z[80];
     gm_str s;
-    gm_str_init(&s, err, cap);
-    gm_str_puts(&s, "Write: ");
+    gm_str_init(&s, z, sizeof z);
     gm_str_puts(&s, words[w].name);
     gm_str_puts(&s, words[w].params[0] != '\0' ? " " : "");
     gm_str_puts(&s, words[w].params);
+    gm_str_init(&s, err, cap);
+    gm_str_fmt(&s, T(gui_terminal_write_so), z);
     return -1;
 }
 
@@ -160,23 +161,23 @@ int st_parse(const char *cmd, st_do *o, char *err, size_t cap)
         as = as_of(p);
         if (part(p, as != NULL ? (size_t)(as - p) : strlen(p), o->a, sizeof o->a) != 0 ||
             (as != NULL && part(as + 4, strlen(as + 4), o->b, sizeof o->b) != 0))
-            return no(err, cap, "That is too long.", "", "");
+            return no(err, cap, T(gui_sweatbox_line_too_long));
         return o->a[0] == '\0' || (as != NULL && o->b[0] == '\0') ? how(o->word, err, cap) : 0;
     case ST_RUN:
         if (part(p, strlen(p), o->a, sizeof o->a) != 0)
-            return no(err, cap, "That is too long.", "", "");
+            return no(err, cap, T(gui_sweatbox_line_too_long));
         return o->a[0] == '\0' ? how(ST_RUN, err, cap) : 0;
     case ST_WATCH:
         o->none = same("off", p, strlen(p));
         if (part(p, strlen(p), o->a, sizeof o->a) != 0)
-            return no(err, cap, "That is too long.", "", "");
+            return no(err, cap, T(gui_sweatbox_line_too_long));
         return 0;
     case ST_WAIT:
         w = next_word(&p, &n);
         if (n == 0 || slice_to_double(slice_make(w, n), &o->seconds) != 0)
             return how(ST_WAIT, err, cap);
         if (!(o->seconds >= 0.0 && o->seconds <= 86400.0))
-            return no(err, cap, "wait takes 0 to 86400 seconds, a day.", "", "");
+            return no(err, cap, T(gui_terminal_wait_range));
         if (*p == '\0')
             return 0;
         w = next_word(&p, &n);
@@ -187,12 +188,12 @@ int st_parse(const char *cmd, st_do *o, char *err, size_t cap)
             p += 3;
         }
         if (part(p, strlen(p), o->a, sizeof o->a) != 0)
-            return no(err, cap, "That is too long.", "", "");
+            return no(err, cap, T(gui_sweatbox_line_too_long));
         return o->a[0] == '\0' ? how(ST_WAIT, err, cap) : 0;
     case ST_QUIT:
         return *p != '\0' ? how(ST_QUIT, err, cap) : 0;
     default:
-        return no(err, cap, "That is no command of the terminal.", "", "");
+        return no(err, cap, T(gui_terminal_not_own));
     }
 }
 
@@ -233,7 +234,7 @@ void st_complete(const char *line, size_t cursor, const sct_names *x, sct_hint *
     if ((size_t)(p - line) + n == cursor) { /* the first word is being written */
         for (word = 0; word < ST_WORDS && n > 0; word++)
             if (begins(words[word].name, p, n) && h->from == (size_t)(p - line))
-                offer(h, words[word].name, words[word].params[0] != '\0' ? " " : "", words[word].params, words[word].help);
+                offer(h, words[word].name, words[word].params[0] != '\0' ? " " : "", words[word].params, text_get(text_lang_now, words[word].help));
         return;
     }
     word = st_word_find(p, n);
@@ -356,8 +357,26 @@ void st_wrap(buf *out, const char *z, size_t n, int width)
     }
 }
 
+void st_error(buf *out, const char *z)
+{
+    buf t;
+    int n;
+    buf_init(&t, out->limit);
+    clean(&t, z);
+    buf_putc(&t, '\0');
+    n = t.err ? -1 : text_snprintf(NULL, 0, T(gui_terminal_error), t.p);
+    if (n < 0)
+        out->err = 1;
+    else if (buf_reserve(out, (size_t)n + 1u) == 0) {
+        (void)text_snprintf(out->p + out->len, (size_t)n + 1u, T(gui_terminal_error), t.p);
+        out->len += (size_t)n;
+    }
+    buf_free(&t);
+}
+
 void st_line(buf *out, const sbxc_line *l, int colour)
 {
+    buf t;
     const char *on = "";
     if (l->text[0] == '\0' && l->kind != V2_SBX_R_ERROR)
         return;
@@ -365,32 +384,45 @@ void st_line(buf *out, const sbxc_line *l, int colour)
         on = l->kind == V2_SBX_R_ERROR ? RED : l->kind == V2_SBX_R_REPORT ? CYAN
              : l->kind == V2_SBX_R_NOTICE ? YELLOW : l->kind == V2_SBX_R_COMMAND ? FAINT : "";
     buf_puts(out, on);
-    if (l->kind == V2_SBX_R_ERROR)
-        buf_puts(out, "error: ");
-    else if (l->kind == V2_SBX_R_NOTICE)
+    if (l->kind == V2_SBX_R_NOTICE)
         buf_puts(out, "* ");
     else if (l->kind == V2_SBX_R_COMMAND)
         buf_puts(out, "> ");
+    buf_init(&t, out->limit);
     if (l->callsign[0] != '\0' && l->kind != V2_SBX_R_LINE) {
         size_t n = strlen(l->callsign);
         if (!begins(l->text, l->callsign, n)) {
-            clean(out, l->callsign);
-            buf_puts(out, ": ");
+            clean(&t, l->callsign);
+            buf_puts(&t, ": ");
         }
     }
-    clean(out, l->text[0] != '\0' ? l->text : "refused");
+    clean(&t, l->text[0] != '\0' ? l->text : T(gui_terminal_refused));
+    if (l->kind == V2_SBX_R_ERROR) {
+        buf_putc(&t, '\0');
+        st_error(out, t.err ? "" : t.p);
+    } else
+        buf_put(out, t.p, t.len);
+    buf_free(&t);
     if (on[0] != '\0')
         buf_puts(out, PLAIN);
 }
 
 void st_prompt(char *out, size_t cap, const v2_sbx_session *s, const char *cs)
 {
+    char place[64];
     gm_str o;
+    gm_str_init(&o, place, sizeof place);
+    if (s == NULL)
+        gm_str_puts(&o, T(gui_terminal_prompt_no_session));
+    else if (s->icao[0] == '\0')
+        gm_str_puts(&o, T(gui_terminal_prompt_no_airport));
+    else
+        gm_str_text(&o, s->icao, strlen(s->icao));
     gm_str_init(&o, out, cap);
-    gm_str_text(&o, s == NULL ? "sweatbox" : s->icao[0] != '\0' ? s->icao : "session",
-                strlen(s == NULL ? "sweatbox" : s->icao[0] != '\0' ? s->icao : "session"));
     if (s != NULL && s->paused)
-        gm_str_puts(&o, " paused");
+        gm_str_fmt(&o, T(gui_terminal_prompt_paused), place);
+    else
+        gm_str_puts(&o, place);
     if (cs[0] != '\0') {
         gm_str_putc(&o, ' ');
         gm_str_text(&o, cs, strlen(cs));
@@ -402,7 +434,7 @@ void st_change(buf *out, const v2_sbx_aircraft *a)
 {
     clean(out, a->callsign);
     buf_puts(out, ": ");
-    clean(out, a->status[0] != '\0' ? a->status : "there");
+    clean(out, a->status[0] != '\0' ? a->status : T(gui_terminal_there));
     if (a->todo[0] != '\0') {
         buf_puts(out, ", ");
         clean(out, a->todo);
@@ -461,10 +493,11 @@ static void clock_text(gm_str *s, uint32_t t)
 /* What the list shows of each, from the left, and what goes first in a narrow window. */
 enum { C_CALLSIGN = 0, C_TYPE, C_RULES, C_STATUS, C_TODO, C_ALT, C_SPEED, C_HEADING, C_CODE, C_COUNT };
 static const struct {
-    const char *title;
+    text_ref title;     /* NULL: none */
     int w, right, goes; /* w 0: what is left; goes: the higher the sooner, 0 never */
-} cols[C_COUNT] = {{"CALLSIGN", 10, 0, 0}, {"TYPE", 5, 0, 3}, {"", 3, 0, 4},   {"STATUS", 0, 0, 0}, {"INSTRUCTION", 0, 0, 0},
-                   {"FEET", 5, 1, 0},      {"KT", 4, 1, 1},   {"HDG", 4, 1, 2}, {"CODE", 5, 1, 5}};
+} cols[C_COUNT] = {{TR(gui_terminal_list_callsign), 10, 0, 0}, {TR(gui_terminal_list_type), 5, 0, 3}, {NULL, 3, 0, 4},
+                   {TR(gui_terminal_list_status), 0, 0, 0}, {TR(gui_terminal_list_instruction), 0, 0, 0}, {TR(gui_terminal_list_feet), 5, 1, 0},
+                   {TR(gui_terminal_list_knots), 4, 1, 1}, {TR(gui_terminal_list_heading), 4, 1, 2}, {TR(gui_terminal_list_code), 5, 1, 5}};
 
 static const char *col_text(const v2_sbx_aircraft *a, int k, char z[16])
 {
@@ -484,7 +517,7 @@ static const char *col_text(const v2_sbx_aircraft *a, int k, char z[16])
 void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, int width, int rows, int colour)
 {
     int w = width > 40 ? width - 1 : 39, wide[C_COUNT], rest, y, k, goes;
-    char z[200], v[16];
+    char z[400], v[16], t[16];
     size_t i, waits = 0;
     gm_str o;
     for (goes = 6; goes > 0; goes--) { /* without those that go sooner, until the status has room */
@@ -502,15 +535,12 @@ void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, int width, i
         waits += sct_waits(&l->row[i].ac) == 2;
     gm_str_init(&o, z, sizeof z);
     if (s == NULL)
-        gm_str_puts(&o, "no session");
+        gm_str_puts(&o, T(gui_terminal_list_no_session));
     else {
-        gm_str_puts(&o, s->icao[0] != '\0' ? s->icao : s->name);
-        gm_str_puts(&o, s->paused ? "  PAUSED  " : "  ");
+        gm_str_init(&o, t, sizeof t);
         clock_text(&o, s->elapsed_s);
-        gm_str_puts(&o, "  aircraft: ");
-        gm_str_u64(&o, l->n);
-        gm_str_puts(&o, ", waiting for you: ");
-        gm_str_u64(&o, waits);
+        (void)text_snprintf(z, sizeof z, s->paused ? T(gui_terminal_list_head_paused) : T(gui_terminal_list_head),
+                            s->icao[0] != '\0' ? s->icao : s->name, t, (int)l->n, (int)waits);
     }
     buf_puts(out, colour ? BOLD : "");
     cell(out, z, w, 0);
@@ -522,17 +552,15 @@ void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, int width, i
         buf_puts(out, "\r\n");
         if (y >= 2 && (size_t)(y - 2) < l->n) {
             if (y == rows - 2 && l->n > (size_t)(y - 1)) { /* no place for all of them */
-                gm_str_init(&o, z, sizeof z);
-                gm_str_puts(&o, "... and ");
-                gm_str_u64(&o, l->n - (size_t)(y - 2));
-                gm_str_puts(&o, " more");
+                int more = (int)(l->n - (size_t)(y - 2));
+                (void)text_snprintf(z, sizeof z, TN(gui_terminal_list_more, more), more);
                 cell(out, z, w, 0);
                 continue;
             }
             a = &l->row[y - 2].ac;
         }
         if (y > 1 && a == NULL) {
-            cell(out, y == 2 ? "There are no aircraft." : "", w, 0);
+            cell(out, y == 2 ? T(gui_terminal_list_empty) : "", w, 0);
             continue;
         }
         if (colour)
@@ -543,13 +571,13 @@ void st_table(buf *out, const sct_list *l, const v2_sbx_session *s, int width, i
                 continue;
             buf_puts(out, first ? "" : " ");
             first = 0;
-            cell(out, a != NULL ? col_text(a, k, v) : cols[k].title, wide[k], cols[k].right);
+            cell(out, a != NULL ? col_text(a, k, v) : cols[k].title != NULL ? text_get(text_lang_now, cols[k].title) : "", wide[k], cols[k].right);
         }
         buf_puts(out, on[0] != '\0' ? PLAIN : "");
     }
     buf_puts(out, "\r\n");
     buf_puts(out, colour ? FAINT : "");
-    cell(out, "Any key: back to the commands", w, 0);
+    cell(out, T(gui_terminal_list_leave), w, 0);
     buf_puts(out, colour ? PLAIN : "");
 }
 

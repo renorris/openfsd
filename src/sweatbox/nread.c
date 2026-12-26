@@ -13,9 +13,10 @@
 #include "sweatbox/geom.h"
 #include "sweatbox/nformat.h"
 #include "sweatbox/types.h"
+#include "text/sweatbox.h"
 
 #define COUNT(a) ((int)(sizeof(a) / sizeof *(a)))
-#define ISSUE_MEMORY(is) sbx_issue_add((is), SBX_ERROR, 0, -1, -1, "There is not enough memory for the file.")
+#define ISSUE_MEMORY(d) sbx_issue_add((d)->is, SBX_ERROR, 0, -1, -1, TL((d)->lang, sweatbox_file_no_memory))
 
 const char *const nf_uses[] = {"airline", "cargo", "general aviation", "military", "helicopter"};
 const char *const nf_holds[] = {"runway", "ils", "intermediate"};
@@ -25,35 +26,57 @@ const char *const nf_engines[] = {"piston", "turboprop", "jet", "helicopter"};
 const char nf_engine_letters[] = "PTJH";
 
 /* What is being read, for the issues. */
-static void where(nj_doc *d, const char *kind, const char *name)
+enum { AT_AIRPORT, AT_SCENARIO, AT_PAVEMENT, AT_FREQUENCIES, AT_RUNWAY, AT_TAXIWAY, AT_HOLD, AT_STAND, AT_AIRCRAFT };
+
+static void where(nj_doc *d, int kind, const char *name)
 {
-    char q[48];
-    snprintf(d->where, sizeof d->where, "%s%s%.24s", kind, name[0] ? " " : "", sbxt_quote(slice_cstr(name), q, sizeof q));
+    static const text_ref alone[] = {TR(sweatbox_file_place_airport), TR(sweatbox_file_place_scenario), TR(sweatbox_file_place_pavement),
+        TR(sweatbox_file_place_frequencies), TR(sweatbox_file_place_runway), TR(sweatbox_file_place_taxiway),
+        TR(sweatbox_file_place_hold), TR(sweatbox_file_place_stand), TR(sweatbox_file_place_aircraft)};
+    char q[25];
+    if (name[0] == '\0') {
+        sbxt_copy(d->where, sizeof d->where, slice_cstr(text_get(d->lang, alone[kind])));
+        return;
+    }
+    sbxt_copy(q, sizeof q, slice_cstr(name));
+    text_snprintf(d->where, sizeof d->where,
+                  kind == AT_RUNWAY ? TL(d->lang, sweatbox_file_place_runway_named) :
+                  kind == AT_TAXIWAY ? TL(d->lang, sweatbox_file_place_taxiway_named) :
+                  kind == AT_HOLD ? TL(d->lang, sweatbox_file_place_hold_named) :
+                  kind == AT_STAND ? TL(d->lang, sweatbox_file_place_stand_named) :
+                                     TL(d->lang, sweatbox_file_place_aircraft_named), q);
+    sbxt_mend(d->where, sizeof d->where);
 }
 
 /* An element of a list that should be an object. */
-static int is_object(nj_doc *d, int tok, const char *kind)
+static int is_object(nj_doc *d, int tok, text_ref text)
 {
     if (d->t[tok].kind == JSON_OBJECT)
         return 1;
     d->where[0] = '\0';
-    nj_say(d, SBX_ERROR, tok, "A %s must be an object: { ... }. Left out.", kind);
+    nj_say(d, SBX_ERROR, tok, "%s", text_get(d->lang, text));
     return 0;
 }
 
 /* The member that says what something is called. 0 or -1. */
-static int read_name(nj_doc *d, int tok, int obj, const char *kind, char *out, size_t cap)
+static int read_name(nj_doc *d, int tok, int obj, int kind, char *out, size_t cap)
 {
     char name[64];
+    int rc;
     where(d, kind, "");
     if (tok < 0) {
-        nj_say(d, SBX_ERROR, obj, "it has no name: left out.");
+        nj_say(d, SBX_ERROR, obj, TL(d->lang, sweatbox_file_airport_no_name));
         return -1;
     }
-    if (nj_text(d, tok, "name", name, sizeof name) != 0)
+    rc = nj_text(d, tok, NULL, name, sizeof name);
+    if (rc < 0) {
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_name_text));
         return -1;
+    }
+    if (rc > 0)
+        nj_say(d, SBX_WARN, tok, TL(d->lang, sweatbox_file_airport_name_cut));
     if (name[0] == '\0' || strlen(name) >= cap) {
-        nj_say(d, SBX_ERROR, tok, "a name has 1 to %d characters: left out.", (int)cap - 1);
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_name_length), (int)cap - 1);
         return -1;
     }
     memcpy(out, name, strlen(name) + 1u);
@@ -62,11 +85,11 @@ static int read_name(nj_doc *d, int tok, int obj, const char *kind, char *out, s
 }
 
 /* A list of airlines. 0, or -1: there is none. */
-static int read_airlines(nj_doc *d, int tok, const char *what, char *out, size_t cap)
+static int read_airlines(nj_doc *d, int tok, const char *member, char *out, size_t cap)
 {
     buf b;
     int i, bad = 0;
-    if (nj_array(d, tok, what) != 0)
+    if (nj_array(d, tok, member) != 0)
         return -1;
     buf_init(&b, NJ_TEXT_MAX);
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
@@ -80,8 +103,7 @@ static int read_airlines(nj_doc *d, int tok, const char *what, char *out, size_t
     }
     bad += sbxt_airlines(out, cap, buf_slice(&b));
     if (bad > 0)
-        nj_say(d, SBX_WARN, tok, "%s: %d entries were left out: a code has two or three letters, and at most %d of them fit.", what,
-               bad, (int)cap / 4);
+        nj_say(d, SBX_WARN, tok, TNL(d->lang, sweatbox_file_airport_airlines, bad), member, bad, (int)cap / 4);
     buf_free(&b);
     return 0;
 }
@@ -104,25 +126,31 @@ static sbx_surface *add(airport *r, int tok, sbx_kind kind, const char *name, co
         if (r->a->ns < SBX_APT_MAX_SURFACES)
             r->memory = 1;
         else if (!r->full++)
-            nj_say(r->d, SBX_ERROR, tok, "There are more than %u runways, taxiways, holds and stands: the rest was left out.",
-                   SBX_APT_MAX_SURFACES);
+            nj_say(r->d, SBX_ERROR, tok, TL(r->d->lang, sweatbox_file_airport_too_many), SBX_APT_MAX_SURFACES);
     }
     return s;
 }
 
+/* One point of a list. 0 or -1. */
+static int read_point(nj_doc *d, int tok, sbx_pt *p)
+{
+    int rc = nj_point(d, tok, NULL, p);
+    if (rc != 0)
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_point));
+    return rc;
+}
+
 /* Points of a list, at the end of s. Those that are wrong are left out. */
-static void add_points(airport *r, sbx_surface *s, int tok, const char *what)
+static void add_points(airport *r, sbx_surface *s, int tok)
 {
     const size_t max = SBX_APT_MAX_POINTS - (s->kind == SBX_RUNWAY); /* its other end comes after them */
     int i;
     sbx_pt p;
-    if (nj_array(r->d, tok, what) != 0)
-        return;
     for (i = tok + 1; i < r->d->t[tok].end; i = r->d->t[i].end) {
-        if (nj_point(r->d, i, "a point", &p) != 0)
+        if (read_point(r->d, i, &p) != 0)
             continue;
         if (s->npt >= max) {
-            nj_say(r->d, SBX_ERROR, i, "it has more than %u points: the rest was left out.", SBX_APT_MAX_POINTS);
+            nj_say(r->d, SBX_ERROR, i, TL(r->d->lang, sweatbox_file_airport_too_many_points), SBX_APT_MAX_POINTS);
             return;
         }
         if (++r->points > SBX_APT_MAX_WAY_POINTS) {
@@ -151,23 +179,26 @@ static void read_runway(airport *r, int tok)
     buf_init(&ends, NJ_TEXT_MAX);
     buf_init(&inner[0], NJ_TEXT_MAX);
     buf_init(&inner[1], NJ_TEXT_MAX);
-    where(d, "runway", "");
-    nj_members(d, tok, "a runway", names, COUNT(names), at, &x);
+    where(d, AT_RUNWAY, "");
+    nj_members(d, tok, NULL, names, COUNT(names), at, &x);
     if (at[0] < 0 || d->t[at[0]].kind != JSON_ARRAY || d->t[at[0]].size != 2) {
-        nj_say(d, SBX_ERROR, at[0] < 0 ? tok : at[0], "\"ends\" must be a list of its two ends: left out.");
+        nj_say(d, SBX_ERROR, at[0] < 0 ? tok : at[0], TL(d->lang, sweatbox_file_airport_ends));
         goto done;
     }
     tok_end[0] = at[0] + 1;
     tok_end[1] = d->t[tok_end[0]].end;
     for (k = 0; k < 2; k++) {
-        if (nj_members(d, tok_end[k], "an end", end_names, COUNT(end_names), e[k], &inner[k]) != 0 ||
-            read_name(d, e[k][0], tok_end[k], "runway", name[k], sizeof name[k]) != 0)
-            goto done;
-        if (e[k][1] < 0) {
-            nj_say(d, SBX_ERROR, tok_end[k], "\"at\" is missing: left out.");
+        if (nj_members(d, tok_end[k], NULL, end_names, COUNT(end_names), e[k], &inner[k]) != 0) {
+            nj_say(d, SBX_ERROR, tok_end[k], TL(d->lang, sweatbox_file_airport_end_object));
             goto done;
         }
-        if (nj_point(d, e[k][1], "\"at\"", &p[k]) != 0)
+        if (read_name(d, e[k][0], tok_end[k], AT_RUNWAY, name[k], sizeof name[k]) != 0)
+            goto done;
+        if (e[k][1] < 0) {
+            nj_say(d, SBX_ERROR, tok_end[k], TL(d->lang, sweatbox_file_airport_no_at));
+            goto done;
+        }
+        if (nj_point(d, e[k][1], "at", &p[k]) != 0)
             goto done;
         while (name[k][0] == '0' && name[k][1] != '\0')
             memmove(name[k], name[k] + 1, strlen(name[k]));
@@ -177,21 +208,21 @@ static void read_runway(airport *r, int tok)
         goto done;
     if (sbx_surface_insert(s, 0, p[0]) != 0)
         r->memory = 1;
-    if (at[1] >= 0)
-        add_points(r, s, at[1], "\"via\"");
+    if (nj_array(d, at[1], "via") == 0)
+        add_points(r, s, at[1]);
     if (sbx_surface_insert(s, s->npt, p[1]) != 0)
         r->memory = 1;
     for (k = 0; k < 2; k++) {
-        if (nj_word(d, e[k][2], "\"exit\"", sides, 2, &side) == 0 && (k == 0 || s->turnoff == SBX_TURNOFF_NONE))
+        if (nj_word(d, e[k][2], "exit", sides, 2, &side) == 0 && (k == 0 || s->turnoff == SBX_TURNOFF_NONE))
             s->turnoff = (side == 0) == (k == 0) ? SBX_TURNOFF_LEFT : SBX_TURNOFF_RIGHT;
-        if (nj_number(d, e[k][3], "\"displaced\"", 0, 30000, 0, &v) == 0) {
+        if (nj_number(d, e[k][3], "displaced", 0, 30000, 0, &v) == 0) {
             s->have_displaced |= v > 0;
             s->displaced_ft[k] = (int)v;
         }
         nj_nest(&ends, k ? "1" : "0", &inner[k]); /* not by name: that may change */
     }
-    nj_number(d, at[2], "\"width\"", 0, 2000, SBX_DEC_NUM, &s->width_ft);
-    s->lead = nj_lines(d, at[3], "\"notes\"");
+    nj_number(d, at[2], "width", 0, 2000, SBX_DEC_NUM, &s->width_ft);
+    s->lead = nj_lines(d, at[3], "notes");
     nj_nest(&x, "ends", &ends);
     s->extra = nj_extra(&x);
 done:
@@ -210,36 +241,39 @@ static void read_taxiway(airport *r, int tok)
     double width = 0;
     buf x;
     buf_init(&x, NJ_TEXT_MAX);
-    where(d, "taxiway", "");
-    nj_members(d, tok, "a taxiway", names, COUNT(names), at, &x);
-    if (read_name(d, at[0], tok, "taxiway", name, sizeof name) != 0)
+    where(d, AT_TAXIWAY, "");
+    nj_members(d, tok, NULL, names, COUNT(names), at, &x);
+    if (read_name(d, at[0], tok, AT_TAXIWAY, name, sizeof name) != 0)
         goto done;
     if (at[1] < 0) {
-        nj_say(d, SBX_ERROR, tok, "\"lines\" is missing: left out.");
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_no_lines));
         goto done;
     }
-    if (nj_array(d, at[1], "\"lines\"") != 0)
+    if (nj_array(d, at[1], "lines") != 0)
         goto done;
-    nj_number(d, at[2], "\"width\"", 0, 2000, SBX_DEC_NUM, &width);
+    nj_number(d, at[2], "width", 0, 2000, SBX_DEC_NUM, &width);
     for (i = at[1] + 1; i < d->t[at[1]].end; i = d->t[i].end) {
         sbx_surface *s = add(r, i, SBX_TAXIWAY, name, "");
         if (s == NULL)
             break;
-        add_points(r, s, i, "a line");
+        if (nj_array(d, i, NULL) != 0)
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_airport_line_list));
+        else
+            add_points(r, s, i);
         if (s->npt < 2) {
-            nj_say(d, SBX_ERROR, i, "a line needs two points: left out.");
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_airport_line_short));
             sbx_apt_remove(r->a, r->a->ns - 1u);
             continue;
         }
         s->width_ft = width;
         if (first) {
             first = 0;
-            s->lead = nj_lines(d, at[3], "\"notes\"");
+            s->lead = nj_lines(d, at[3], "notes");
             s->extra = nj_extra(&x);
         }
     }
     if (first && !r->full)
-        nj_say(d, SBX_ERROR, tok, "it has no line: left out.");
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_line_none));
 done:
     buf_free(&x);
 }
@@ -254,20 +288,20 @@ static void read_hold(airport *r, int tok)
     sbx_surface *s;
     buf x;
     buf_init(&x, NJ_TEXT_MAX);
-    where(d, "hold", "");
-    nj_members(d, tok, "a hold", names, COUNT(names), at, &x);
-    if (read_name(d, at[0], tok, "hold", name, sizeof name) == 0) {
+    where(d, AT_HOLD, "");
+    nj_members(d, tok, NULL, names, COUNT(names), at, &x);
+    if (read_name(d, at[0], tok, AT_HOLD, name, sizeof name) == 0) {
         if (at[1] < 0)
-            nj_say(d, SBX_ERROR, tok, "\"at\" is missing: left out.");
-        else if (nj_point(d, at[1], "\"at\"", &p) == 0 && (s = add(r, tok, SBX_HOLD, name, "")) != NULL) {
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_no_at));
+        else if (nj_point(d, at[1], "at", &p) == 0 && (s = add(r, tok, SBX_HOLD, name, "")) != NULL) {
             if (sbx_surface_insert(s, 0, p) != 0)
                 r->memory = 1;
-            nj_text(d, at[2], "\"runway\"", s->hold_runway, sizeof s->hold_runway);
-            if (nj_word(d, at[3], "\"kind\"", nf_holds, NF_HOLDS, &k) == 0)
+            nj_text(d, at[2], "runway", s->hold_runway, sizeof s->hold_runway);
+            if (nj_word(d, at[3], "kind", nf_holds, NF_HOLDS, &k) == 0)
                 s->hold = k + 1;
             else if (at[3] < 0 && s->hold_runway[0] != '\0')
                 s->hold = SBX_HOLD_RUNWAY;
-            s->lead = nj_lines(d, at[4], "\"notes\"");
+            s->lead = nj_lines(d, at[4], "notes");
             s->extra = nj_extra(&x);
         }
     }
@@ -285,21 +319,21 @@ static void read_stand(airport *r, int tok)
     sbx_surface *s;
     buf x;
     buf_init(&x, NJ_TEXT_MAX);
-    where(d, "stand", "");
-    nj_members(d, tok, "a stand", names, COUNT(names), at, &x);
-    if (read_name(d, at[0], tok, "stand", name, sizeof name) == 0) {
+    where(d, AT_STAND, "");
+    nj_members(d, tok, NULL, names, COUNT(names), at, &x);
+    if (read_name(d, at[0], tok, AT_STAND, name, sizeof name) == 0) {
         if (at[1] < 0)
-            nj_say(d, SBX_ERROR, tok, "\"at\" is missing: left out.");
-        else if (nj_point(d, at[1], "\"at\"", &p) == 0 && (s = add(r, tok, SBX_PARKING, name, "")) != NULL) {
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_no_at));
+        else if (nj_point(d, at[1], "at", &p) == 0 && (s = add(r, tok, SBX_PARKING, name, "")) != NULL) {
             if (sbx_surface_insert(s, 0, p) != 0)
                 r->memory = 1;
-            s->have_heading = nj_number(d, at[2], "\"heading\"", 0, 360, SBX_DEC_NUM, &s->heading) == 0;
-            if (nj_word(d, at[3], "\"size\"", sizes, COUNT(sizes), &k) == 0)
+            s->have_heading = nj_number(d, at[2], "heading", 0, 360, SBX_DEC_NUM, &s->heading) == 0;
+            if (nj_word(d, at[3], "size", sizes, COUNT(sizes), &k) == 0)
                 s->size = (char)('A' + k);
-            if (nj_word(d, at[4], "\"use\"", nf_uses, NF_USES, &k) == 0)
+            if (nj_word(d, at[4], "use", nf_uses, NF_USES, &k) == 0)
                 s->use = k + 1;
-            read_airlines(d, at[5], "\"airlines\"", s->airlines, sizeof s->airlines);
-            s->lead = nj_lines(d, at[6], "\"notes\"");
+            read_airlines(d, at[5], "airlines", s->airlines, sizeof s->airlines);
+            s->lead = nj_lines(d, at[6], "notes");
             s->extra = nj_extra(&x);
         }
     }
@@ -313,13 +347,16 @@ static void read_ring(airport *r, int tok, int hole, size_t *points, size_t *cap
     sbx_ring g;
     size_t max;
     int i;
-    if (nj_array(d, tok, hole ? "a hole" : "\"outline\"") != 0)
+    if (nj_array(d, tok, hole ? NULL : "outline") != 0) {
+        if (hole)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_hole_list));
         return;
+    }
     max = (size_t)d->t[tok].size;
     if (max > SBX_APT_MAX_RING_POINTS - *points || a->nring >= SBX_APT_MAX_RINGS) {
         if (!r->full++)
-            nj_say(d, SBX_ERROR, tok, "There is more of it than %u outlines and holes or %u points: the rest was left out.",
-                   SBX_APT_MAX_RINGS, SBX_APT_MAX_RING_POINTS);
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_pavement_much), SBX_APT_MAX_RINGS,
+                   SBX_APT_MAX_RING_POINTS);
         return;
     }
     memset(&g, 0, sizeof g);
@@ -330,10 +367,10 @@ static void read_ring(airport *r, int tok, int hole, size_t *points, size_t *cap
         return;
     }
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end)
-        if (nj_point(d, i, "a point", &g.pt[g.npt]) == 0)
+        if (read_point(d, i, &g.pt[g.npt]) == 0)
             g.npt++;
     if (g.npt < 3) {
-        nj_say(d, SBX_ERROR, tok, "an outline needs three points: left out.");
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_outline_short));
         free(g.pt);
         return;
     }
@@ -359,24 +396,26 @@ static void read_pavement(airport *r, int tok)
     size_t points = 0, cap = 0;
     int i, k, at[2];
     buf x;
-    snprintf(d->where, sizeof d->where, "pavement");
-    if (nj_array(d, tok, "\"pavement\"") != 0)
+    where(d, AT_PAVEMENT, "");
+    if (nj_array(d, tok, "pavement") != 0)
         return;
     r->full = 0;
     buf_init(&x, NJ_TEXT_MAX);
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
         size_t was = r->a->nring;
         buf_reset(&x);
-        if (nj_members(d, i, "a piece of it", names, COUNT(names), at, &x) != 0)
+        if (nj_members(d, i, NULL, names, COUNT(names), at, &x) != 0) {
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_airport_piece_object));
             continue;
+        }
         if (at[0] < 0) {
-            nj_say(d, SBX_ERROR, i, "\"outline\" is missing: left out.");
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_airport_outline_none));
             continue;
         }
         read_ring(r, at[0], 0, &points, &cap);
         if (r->a->nring > was)
             r->a->ring[was].extra = nj_extra(&x);
-        if (r->a->nring == was || at[1] < 0 || nj_array(d, at[1], "\"holes\"") != 0)
+        if (r->a->nring == was || at[1] < 0 || nj_array(d, at[1], "holes") != 0)
             continue;
         for (k = at[1] + 1; k < d->t[at[1]].end; k = d->t[k].end)
             read_ring(r, k, 1, &points, &cap);
@@ -390,7 +429,7 @@ static int read_mhz(nj_doc *d, int tok, unsigned *khz)
     double v;
     if ((d->t[tok].kind != JSON_STRING && d->t[tok].kind != JSON_NUMBER) || slice_to_double(d->t[tok].raw, &v) != 0 ||
         !(v >= 0.1 && v < 1000)) {
-        nj_say(d, SBX_ERROR, tok, "\"mhz\" must be a frequency such as \"118.600\": left out.");
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_mhz));
         return -1;
     }
     *khz = (unsigned)floor(v * 1000 + 0.5);
@@ -404,21 +443,23 @@ static void read_frequencies(airport *r, int tok)
     sbx_apt *a = r->a;
     int i, at[2];
     buf x;
-    snprintf(d->where, sizeof d->where, "frequencies");
-    if (nj_array(d, tok, "\"frequencies\"") != 0)
+    where(d, AT_FREQUENCIES, "");
+    if (nj_array(d, tok, "frequencies") != 0)
         return;
     buf_init(&x, NJ_TEXT_MAX);
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
         sbx_freq f;
         memset(&f, 0, sizeof f);
         buf_reset(&x);
-        if (nj_members(d, i, "a frequency", names, COUNT(names), at, &x) != 0)
+        if (nj_members(d, i, NULL, names, COUNT(names), at, &x) != 0) {
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_airport_frequency_object));
             continue;
+        }
         if (a->nfreq == sizeof a->freq / sizeof a->freq[0]) {
-            nj_say(d, SBX_WARN, i, "there are more than %d: the rest was left out.", COUNT(a->freq));
+            nj_say(d, SBX_WARN, i, TL(d->lang, sweatbox_file_airport_frequencies_many), COUNT(a->freq));
             break;
         }
-        nj_text(d, at[0], "\"name\"", f.name, sizeof f.name);
+        nj_text(d, at[0], "name", f.name, sizeof f.name);
         if (read_mhz(d, at[1] < 0 ? i : at[1], &f.khz) != 0)
             continue;
         f.extra = nj_extra(&x);
@@ -439,12 +480,24 @@ static int read_variation(nj_doc *d, int tok, double *west)
     ok = (d->t[tok].kind == JSON_STRING || d->t[tok].kind == JSON_NUMBER) && slice_to_double(s, &v) == 0 && s.p[0] != '-' &&
          s.p[0] != '+' && v <= 180 && (way == 'E' || way == 'W' || v == 0);
     if (!ok) {
-        nj_say(d, SBX_ERROR, tok, "\"variation\" must be text such as \"2.4W\" or \"13.1E\".");
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_airport_variation));
         return -1;
     }
     v = sbxt_round(v, SBX_DEC_VAR);
     *west = way == 'E' && v != 0 ? -v : v;
     return 0;
+}
+
+/* The two numbers of the traffic pattern: other objects have an "altitude" too. */
+static int pattern_number(nj_doc *d, int tok, int size, double lo, double hi, int decimals, double *out)
+{
+    char low[NJ_NUMBER_MAX], high[NJ_NUMBER_MAX];
+    int rc = nj_number(d, tok, NULL, lo, hi, decimals, out);
+    if (rc != 0 && tok >= 0)
+        nj_say(d, SBX_ERROR, tok, size ? TL(d->lang, sweatbox_file_airport_pattern_size) :
+                                         TL(d->lang, sweatbox_file_airport_pattern_altitude), nj_plain(lo, low),
+               nj_plain(hi, high));
+    return rc;
 }
 
 static void given(sbx_apt *a, int what, int rc)
@@ -463,10 +516,12 @@ int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
                             *const callsign_names[] = {"jets", "turboprops", "registration"};
     static const struct {
         int at;
-        const char *what;
+        text_ref object; /* it must be one */
         void (*read)(airport *, int);
-    } lists[] = {{RUNWAYS, "runway", read_runway}, {TAXIWAYS, "taxiway", read_taxiway}, {HOLDS, "hold", read_hold},
-                 {STANDS, "stand", read_stand}};
+    } lists[] = {{RUNWAYS, TR(sweatbox_file_airport_runway_object), read_runway},
+                 {TAXIWAYS, TR(sweatbox_file_airport_taxiway_object), read_taxiway},
+                 {HOLDS, TR(sweatbox_file_airport_hold_object), read_hold},
+                 {STANDS, TR(sweatbox_file_airport_stand_object), read_stand}};
     int at[COUNT_], in[3], k, i;
     airport r;
     buf x, inner;
@@ -476,60 +531,62 @@ int nf_read_airport(nj_doc *d, int root, sbx_apt *a)
     sbx_apt_init(a);
     buf_init(&x, NJ_TEXT_MAX);
     buf_init(&inner, NJ_TEXT_MAX);
-    snprintf(d->where, sizeof d->where, "airport");
-    if (nj_members(d, root, "it", names, COUNT_, at, &x) != 0)
+    where(d, AT_AIRPORT, "");
+    if (nj_members(d, root, NULL, names, COUNT_, at, &x) != 0) /* it is an object: the callers looked */
         goto out;
     a->unsaid = SBX_APT_UNSAID; /* until it does say it */
     if (at[ICAO] < 0)
-        nj_say(d, SBX_WARN, root, "\"icao\" is missing.");
-    else if (nj_text(d, at[ICAO], "\"icao\"", a->icao, sizeof a->icao) == 0) {
+        nj_say(d, SBX_WARN, root, TL(d->lang, sweatbox_file_airport_no_icao));
+    else if (nj_text(d, at[ICAO], "icao", a->icao, sizeof a->icao) == 0) {
         a->unsaid &= ~SBX_APT_UNSAID_ICAO;
         for (i = 0; a->icao[i] != '\0'; i++)
             a->icao[i] = sbxt_up(a->icao[i]);
     }
-    nj_text(d, at[NAME], "\"name\"", a->name, sizeof a->name);
+    nj_text(d, at[NAME], "name", a->name, sizeof a->name);
     if (at[ELEVATION] < 0)
-        nj_say(d, SBX_WARN, root, "\"elevation\" is missing: taken as 0 ft.");
-    given(a, SBX_APT_UNSAID_ELEVATION, nj_number(d, at[ELEVATION], "\"elevation\"", -2000, 30000, SBX_DEC_NUM, &a->field_ft));
+        nj_say(d, SBX_WARN, root, TL(d->lang, sweatbox_file_airport_no_elevation));
+    given(a, SBX_APT_UNSAID_ELEVATION, nj_number(d, at[ELEVATION], "elevation", -2000, 30000, SBX_DEC_NUM, &a->field_ft));
     a->pattern_ft = sbxt_round(a->field_ft + 1000, SBX_DEC_NUM);
-    if (at[PATTERN] >= 0 && nj_members(d, at[PATTERN], "\"pattern\"", pattern_names, 2, in, &inner) == 0) {
-        given(a, SBX_APT_UNSAID_PATTERN_FT,
-              nj_number(d, in[0], "\"altitude\" of the pattern", -2000, 60000, SBX_DEC_NUM, &a->pattern_ft));
-        given(a, SBX_APT_UNSAID_PATTERN_NM,
-              nj_number(d, in[1], "\"size\" of the pattern", 0.001, 100, SBX_DEC_NM, &a->pattern_nm));
+    if (at[PATTERN] >= 0 && nj_members(d, at[PATTERN], "pattern", pattern_names, 2, in, &inner) == 0) {
+        given(a, SBX_APT_UNSAID_PATTERN_FT, pattern_number(d, in[0], 0, -2000, 60000, SBX_DEC_NUM, &a->pattern_ft));
+        given(a, SBX_APT_UNSAID_PATTERN_NM, pattern_number(d, in[1], 1, 0.001, 100, SBX_DEC_NM, &a->pattern_nm));
         nj_nest(&x, "pattern", &inner);
     }
     buf_reset(&inner);
-    if (at[CLIMB] >= 0 && nj_members(d, at[CLIMB], "\"climb\"", climb_names, 2, in, &inner) == 0) {
-        given(a, SBX_APT_UNSAID_CLIMB_PROPS, nj_number(d, in[0], "\"props\"", 0, 100000, SBX_DEC_NUM, &a->climb_props_ft));
-        given(a, SBX_APT_UNSAID_CLIMB_JETS, nj_number(d, in[1], "\"jets\"", 0, 100000, SBX_DEC_NUM, &a->climb_jets_ft));
+    if (at[CLIMB] >= 0 && nj_members(d, at[CLIMB], "climb", climb_names, 2, in, &inner) == 0) {
+        given(a, SBX_APT_UNSAID_CLIMB_PROPS, nj_number(d, in[0], "props", 0, 100000, SBX_DEC_NUM, &a->climb_props_ft));
+        given(a, SBX_APT_UNSAID_CLIMB_JETS, nj_number(d, in[1], "jets", 0, 100000, SBX_DEC_NUM, &a->climb_jets_ft));
         nj_nest(&x, "climb", &inner);
     }
     buf_reset(&inner);
-    if (at[CALLSIGNS] >= 0 && nj_members(d, at[CALLSIGNS], "\"callsigns\"", callsign_names, 3, in, &inner) == 0) {
-        given(a, SBX_APT_UNSAID_JETS, read_airlines(d, in[0], "\"jets\"", a->jets, sizeof a->jets));
-        given(a, SBX_APT_UNSAID_TURBOPROPS, read_airlines(d, in[1], "\"turboprops\"", a->turboprops, sizeof a->turboprops));
-        given(a, SBX_APT_UNSAID_REGISTRATION, nj_text(d, in[2], "\"registration\"", a->registration, sizeof a->registration));
+    if (at[CALLSIGNS] >= 0 && nj_members(d, at[CALLSIGNS], "callsigns", callsign_names, 3, in, &inner) == 0) {
+        given(a, SBX_APT_UNSAID_JETS, read_airlines(d, in[0], "jets", a->jets, sizeof a->jets));
+        given(a, SBX_APT_UNSAID_TURBOPROPS, read_airlines(d, in[1], "turboprops", a->turboprops, sizeof a->turboprops));
+        given(a, SBX_APT_UNSAID_REGISTRATION, nj_text(d, in[2], "registration", a->registration, sizeof a->registration));
         for (i = 0; a->registration[i] != '\0'; i++)
             a->registration[i] = sbxt_up(a->registration[i]);
         nj_nest(&x, "callsigns", &inner);
     }
-    a->lead = nj_lines(d, at[NOTES], "\"notes\"");
+    a->lead = nj_lines(d, at[NOTES], "notes");
     a->extra = nj_extra(&x);
     if (at[FREQUENCIES] >= 0)
         read_frequencies(&r, at[FREQUENCIES]);
     for (k = 0; k < COUNT(lists) && !r.memory; k++) {
         int list = at[lists[k].at];
         d->where[0] = '\0';
-        if (list < 0 || nj_array(d, list, names[lists[k].at]) != 0)
+        if (list < 0)
             continue;
+        if (nj_array(d, list, NULL) != 0) {
+            nj_say(d, SBX_ERROR, list, TL(d->lang, sweatbox_file_airport_list_of), names[lists[k].at]);
+            continue;
+        }
         for (i = list + 1; i < d->t[list].end && !r.memory && !r.full; i = d->t[i].end)
-            if (is_object(d, i, lists[k].what))
+            if (is_object(d, i, lists[k].object))
                 lists[k].read(&r, i);
     }
     if (at[PAVEMENT] >= 0 && !r.memory && !r.much)
         read_pavement(&r, at[PAVEMENT]);
-    snprintf(d->where, sizeof d->where, "airport");
+    where(d, AT_AIRPORT, "");
     /* where they meet is not in the file */
     k = r.memory || r.much ? 0 : sbx_apt_join(a, -1);
     r.much |= k == SBX_TOO_LARGE ? 2 : 0;
@@ -547,7 +604,7 @@ out:
     if (!r.memory && !r.much)
         return 0;
     if (r.memory)
-        ISSUE_MEMORY(d->is);
+        ISSUE_MEMORY(d);
     else
         sbx_refuse_too_much(d->is, r.much_line, r.much == 1);
     sbx_apt_free(a);
@@ -565,11 +622,11 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
     double v;
     buf x;
     if (tok < 0) {
-        nj_say(d, SBX_ERROR, obj, "\"at\" is missing: left out.");
+        nj_say(d, SBX_ERROR, obj, TL(d->lang, sweatbox_file_scenario_no_at));
         return -1;
     }
     buf_init(&x, NJ_TEXT_MAX);
-    if (nj_members(d, tok, "\"at\"", names, COUNT(names), at, &x) != 0)
+    if (nj_members(d, tok, "at", names, COUNT(names), at, &x) != 0)
         return -1;
     nj_nest(extra, "at", &x);
     buf_free(&x);
@@ -580,22 +637,22 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         }
     }
     if (ways != 1) {
-        nj_say(d, SBX_ERROR, tok, "\"at\" has one of \"stand\", \"final\", \"radial\" and \"position\": left out.");
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_at_one));
         return -1;
     }
     for (k = 0; k < 4; k++)
         if (at[4 + k] >= 0 && goes_with[way][k] == '-')
-            nj_say(d, SBX_WARN, at[4 + k], "\"%s\" does not go with \"%s\": left out.", names[4 + k], names[way]);
-    a->have_alt = nj_number(d, at[5], "\"altitude\"", -2000, 100000, SBX_DEC_NUM, &a->alt_ft) == 0;
-    a->have_speed = nj_number(d, at[6], "\"speed\"", 0, 2000, SBX_DEC_NUM, &a->speed_kt) == 0;
-    a->have_heading = nj_number(d, at[7], "\"heading\"", 0, 360, SBX_DEC_NUM, &a->heading) == 0;
+            nj_say(d, SBX_WARN, at[4 + k], TL(d->lang, sweatbox_file_scenario_at_goes_with), names[4 + k], names[way]);
+    a->have_alt = nj_number(d, at[5], "altitude", -2000, 100000, SBX_DEC_NUM, &a->alt_ft) == 0;
+    a->have_speed = nj_number(d, at[6], "speed", 0, 2000, SBX_DEC_NUM, &a->speed_kt) == 0;
+    a->have_heading = nj_number(d, at[7], "heading", 0, 360, SBX_DEC_NUM, &a->heading) == 0;
     if (a->heading <= 0)
         a->heading = 360;
     a->mode = 'N';
     if (way == 1 || way == 2) {
         if (at[4] < 0)
-            nj_say(d, SBX_ERROR, tok, "\"distance\" is missing: left out.");
-        if (nj_number(d, at[4], "\"distance\"", 0.001, 500, SBX_DEC_NM, &a->at_nm) != 0)
+            nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_no_distance));
+        if (nj_number(d, at[4], "distance", 0.001, 500, SBX_DEC_NM, &a->at_nm) != 0)
             return -1;
         a->have_heading = 0; /* to the runway, or the field */
     }
@@ -604,11 +661,11 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         a->at = SBX_AT_PARKING;
         a->have_alt = a->have_speed = 0;
         a->mode = 'S';
-        bad = nj_text(d, at[0], "\"stand\"", a->at_name, sizeof a->at_name);
+        bad = nj_text(d, at[0], "stand", a->at_name, sizeof a->at_name);
         break;
     case 1:
         a->at = SBX_AT_FINAL;
-        bad = nj_text(d, at[1], "\"final\"", a->at_name, sizeof a->at_name);
+        bad = nj_text(d, at[1], "final", a->at_name, sizeof a->at_name);
         for (k = 0; a->at_name[k] != '\0'; k++)
             a->at_name[k] = sbxt_up(a->at_name[k]);
         while (a->at_name[0] == '0' && a->at_name[1] != '\0')
@@ -616,7 +673,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         break;
     case 2:
         a->at = SBX_AT_RADIAL;
-        bad = nj_number(d, at[2], "\"radial\"", 0, 360, SBX_DEC_NUM, &v);
+        bad = nj_number(d, at[2], "radial", 0, 360, SBX_DEC_NUM, &v);
         if (bad == 0)
             a->at_bearing = v <= 0 ? 360 : v;
         break;
@@ -627,7 +684,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
             a->mode = 'S';
         sbx_acdef_leave_open(a, (a->have_alt ? 0 : SBX_AC_UNSAID_ALT) | (a->have_speed ? 0 : SBX_AC_UNSAID_SPEED));
         a->resolved = a->have_alt && a->have_speed;
-        bad = nj_point(d, at[3], "\"position\"", &a->pos);
+        bad = nj_point(d, at[3], "position", &a->pos);
         break;
     }
     return bad;
@@ -636,27 +693,31 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
 static void read_plan(nj_doc *d, int tok, sbx_acdef *a, buf *extra)
 {
     static const char *const names[] = {"rules", "from", "to", "altitude", "route", "remarks"};
+    char low[NJ_NUMBER_MAX], high[NJ_NUMBER_MAX];
     int at[6], k;
     double v;
     buf x;
     if (tok < 0)
         return;
     buf_init(&x, NJ_TEXT_MAX);
-    if (nj_members(d, tok, "\"plan\"", names, COUNT(names), at, &x) == 0) {
-        if (nj_word(d, at[0], "\"rules\"", nf_rules, NF_RULES, &k) == 0)
+    if (nj_members(d, tok, "plan", names, COUNT(names), at, &x) == 0) {
+        if (nj_word(d, at[0], "rules", nf_rules, NF_RULES, &k) == 0)
             a->rules = nf_rule_letters[k];
         else
             a->unsaid |= SBX_AC_UNSAID_RULES;
-        nj_text(d, at[1], "\"from\"", a->dep, sizeof a->dep);
-        nj_text(d, at[2], "\"to\"", a->arr, sizeof a->arr);
+        nj_text(d, at[1], "from", a->dep, sizeof a->dep);
+        nj_text(d, at[2], "to", a->arr, sizeof a->arr);
         for (k = 0; k < (int)sizeof a->dep; k++) {
             a->dep[k] = sbxt_up(a->dep[k]);
             a->arr[k] = sbxt_up(a->arr[k]);
         }
-        if (nj_number(d, at[3], "\"altitude\" of the plan", 0, 100000, 0, &v) == 0)
+        if (nj_number(d, at[3], NULL, 0, 100000, 0, &v) == 0)
             a->cruise_ft = (int)v;
-        nj_text(d, at[4], "\"route\"", a->route, sizeof a->route);
-        nj_text(d, at[5], "\"remarks\"", a->remarks, sizeof a->remarks);
+        else if (at[3] >= 0)
+            nj_say(d, SBX_ERROR, at[3], TL(d->lang, sweatbox_file_scenario_plan_altitude), nj_plain(0, low),
+                   nj_plain(100000, high));
+        nj_text(d, at[4], "route", a->route, sizeof a->route);
+        nj_text(d, at[5], "remarks", a->remarks, sizeof a->remarks);
         nj_nest(extra, "plan", &x);
     }
     buf_free(&x);
@@ -666,14 +727,22 @@ static void read_do(nj_doc *d, int tok, sbx_acdef *a)
 {
     int i;
     char line[SBX_LINE_MAX + 1];
-    if (nj_array(d, tok, "\"do\"") != 0)
+    if (nj_array(d, tok, "do") != 0)
         return;
     for (i = tok + 1; i < d->t[tok].end; i = d->t[i].end) {
+        int rc;
         if (a->ncmd >= SBX_AIR_MAX_DO) {
-            nj_say(d, SBX_ERROR, i, "\"do\" can have %u commands: the rest was left out.", SBX_AIR_MAX_DO);
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_scenario_do_many), SBX_AIR_MAX_DO);
             return;
         }
-        if (nj_text(d, i, "a command", line, sizeof line) == 0 && line[0] != '\0')
+        rc = nj_text(d, i, NULL, line, sizeof line);
+        if (rc < 0) {
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_scenario_command_text));
+            continue;
+        }
+        if (rc > 0)
+            nj_say(d, SBX_WARN, i, TL(d->lang, sweatbox_file_scenario_command_cut));
+        if (line[0] != '\0')
             sbx_acdef_add_cmd(a, line);
     }
 }
@@ -688,7 +757,7 @@ static int read_heading(nj_doc *d, int tok, const int *at, int names, const buf 
             return 0;
     if (at[names - 1] < 0)
         return 0;
-    text = nj_lines(d, at[names - 1], "\"notes\"");
+    text = nj_lines(d, at[names - 1], "notes");
     if (!sbxt_blank(text) || (text != NULL && extra->len > 0)) {
         if (sbx_air_insert_text(s, s->n, text) != 0) {
             *full = 1;
@@ -716,39 +785,38 @@ static void read_aircraft(nj_doc *d, int tok, sbx_air *s, int *full)
     buf x;
     sbx_acdef_init(&a);
     buf_init(&x, NJ_TEXT_MAX);
-    where(d, "aircraft", "");
-    nj_members(d, tok, "an aircraft", names, COUNT_, at, &x);
+    where(d, AT_AIRCRAFT, "");
+    nj_members(d, tok, NULL, names, COUNT_, at, &x);
     if (read_heading(d, tok, at, COUNT_, &x, s, full))
         goto done;
     if (at[CALLSIGN] < 0) {
-        nj_say(d, SBX_ERROR, tok, "it has no \"callsign\": left out.");
+        nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_no_callsign));
         goto done;
     }
-    if (nj_text(d, at[CALLSIGN], "\"callsign\"", text, sizeof text) != 0)
+    if (nj_text(d, at[CALLSIGN], "callsign", text, sizeof text) != 0)
         goto done;
     for (i = 0; text[i] != '\0'; i++)
         text[i] = sbxt_up(text[i]);
     if (i < 2 || i > SBX_CALLSIGN_MAX || strspn(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != i) {
-        nj_say(d, SBX_ERROR, at[CALLSIGN], "\"callsign\" needs 2 to %u letters or digits: left out.", SBX_CALLSIGN_MAX);
+        nj_say(d, SBX_ERROR, at[CALLSIGN], TL(d->lang, sweatbox_file_scenario_callsign), SBX_CALLSIGN_MAX);
         goto done;
     }
     memcpy(a.callsign, text, i + 1u);
-    where(d, "aircraft", a.callsign);
+    where(d, AT_AIRCRAFT, a.callsign);
     if (at[TYPE] < 0) {
-        nj_say(d, SBX_WARN, tok, "\"type\" is missing: it is a %s.", a.type);
+        nj_say(d, SBX_WARN, tok, TL(d->lang, sweatbox_file_scenario_no_type), a.type);
         a.unsaid |= SBX_AC_UNSAID_TYPE;
-    } else if (nj_text(d, at[TYPE], "\"type\"", a.type, sizeof a.type) == 0)
+    } else if (nj_text(d, at[TYPE], "type", a.type, sizeof a.type) == 0)
         for (i = 0; a.type[i] != '\0'; i++)
             a.type[i] = sbxt_up(a.type[i]);
     type = sbx_type_find(a.type);
     if (type != NULL)
         a.engine = type->engine;
-    if (nj_word(d, at[ENGINE], "\"engine\"", nf_engines, NF_ENGINES, &k) == 0)
+    if (nj_word(d, at[ENGINE], "engine", nf_engines, NF_ENGINES, &k) == 0)
         a.engine = nf_engine_letters[k];
     else if (type == NULL) {
         if (at[ENGINE] < 0)
-            nj_say(d, SBX_WARN, at[TYPE] < 0 ? tok : at[TYPE],
-                   "its \"type\" is not known, so say its \"engine\": taken as piston.");
+            nj_say(d, SBX_WARN, at[TYPE] < 0 ? tok : at[TYPE], TL(d->lang, sweatbox_file_scenario_no_engine));
         a.unsaid |= SBX_AC_UNSAID_ENGINE;
     }
     if (read_place(d, at[AT], tok, &a, &x) != 0)
@@ -757,15 +825,15 @@ static void read_aircraft(nj_doc *d, int tok, sbx_air *s, int *full)
     if (at[SQUAWK] >= 0) {
         slice q = d->t[at[SQUAWK]].raw;
         if (d->t[at[SQUAWK]].kind != JSON_STRING || q.n != 4 || slice_to_int(q, 0, 9999, &a.squawk) != 0)
-            nj_say(d, SBX_ERROR, at[SQUAWK], "\"squawk\" must be four digits in quotes: \"2000\".");
+            nj_say(d, SBX_ERROR, at[SQUAWK], TL(d->lang, sweatbox_file_scenario_squawk));
     }
-    if (nj_word(d, at[TRANSPONDER], "\"transponder\"", modes, 2, &k) == 0)
+    if (nj_word(d, at[TRANSPONDER], "transponder", modes, 2, &k) == 0)
         a.mode = k ? 'S' : 'N';
-    if (nj_number(d, at[AFTER], "\"after\"", 0, 86400, 0, &v) == 0)
+    if (nj_number(d, at[AFTER], "after", 0, 86400, 0, &v) == 0)
         a.delay_s = (int)v;
     if (at[DO] >= 0)
         read_do(d, at[DO], &a);
-    nj_text(d, at[NOTES], "\"notes\"", a.note, sizeof a.note);
+    nj_text(d, at[NOTES], "notes", a.note, sizeof a.note);
     a.extra = nj_extra(&x);
     if (sbx_air_insert(s, s->n, &a) != 0)
         *full = 1;
@@ -784,10 +852,10 @@ int nf_read_scenario(nj_doc *d, sbx_air *a)
     buf x;
     sbx_air_init(a);
     buf_init(&x, NJ_TEXT_MAX);
-    snprintf(d->where, sizeof d->where, "scenario");
-    nj_members(d, 0, "it", names, COUNT_, at, &x);
-    nj_text(d, at[TITLE], "\"title\"", a->title, sizeof a->title);
-    a->briefing = nj_lines(d, at[BRIEFING], "\"briefing\"");
+    where(d, AT_SCENARIO, "");
+    nj_members(d, 0, NULL, names, COUNT_, at, &x); /* it is an object: nj_open looked */
+    nj_text(d, at[TITLE], "title", a->title, sizeof a->title);
+    a->briefing = nj_lines(d, at[BRIEFING], "briefing");
     a->extra = nj_extra(&x);
     buf_free(&x);
     if (at[AIRPORT] >= 0 && d->t[at[AIRPORT]].kind == JSON_OBJECT) {
@@ -803,23 +871,22 @@ int nf_read_scenario(nj_doc *d, sbx_air *a)
             }
             memcpy(a->airport, a->own_airport->icao, sizeof a->airport);
         }
-    } else if (nj_text(d, at[AIRPORT], "\"airport\"", a->airport, sizeof a->airport) == 0) {
+    } else if (nj_text(d, at[AIRPORT], "airport", a->airport, sizeof a->airport) == 0) {
         for (i = 0; a->airport[i] != '\0'; i++)
             a->airport[i] = sbxt_up(a->airport[i]);
     }
     d->where[0] = '\0';
-    if (at[AIRCRAFT] >= 0 && nj_array(d, at[AIRCRAFT], "\"aircraft\"") == 0)
+    if (at[AIRCRAFT] >= 0 && nj_array(d, at[AIRCRAFT], "aircraft") == 0)
         for (i = at[AIRCRAFT] + 1; i < d->t[at[AIRCRAFT]].end && !full; i = d->t[i].end)
-            if (is_object(d, i, "aircraft"))
+            if (is_object(d, i, TR(sweatbox_file_scenario_aircraft_object)))
                 read_aircraft(d, i, a, &full);
     d->where[0] = '\0';
     if (full && a->n < SBX_AIR_MAX_ENTRIES) {
-        ISSUE_MEMORY(d->is);
+        ISSUE_MEMORY(d);
         sbx_air_free(a);
         return -1;
     }
     if (full)
-        sbx_issue_add(d->is, SBX_ERROR, 0, -1, -1, "There are more than %u aircraft and headings: the rest was left out.",
-                      SBX_AIR_MAX_ENTRIES);
+        sbx_issue_add(d->is, SBX_ERROR, 0, -1, -1, TL(d->lang, sweatbox_file_scenario_too_many), SBX_AIR_MAX_ENTRIES);
     return 0;
 }

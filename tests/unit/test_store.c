@@ -550,6 +550,43 @@ static void test_audit(store *d)
     T_EQ_INT(store_audit_append(d, &a), -1);
 }
 
+static void test_languages(store *d)
+{
+    store_user u = mkuser(0, 3);
+    char tag[STORE_LANGUAGE_MAX];
+    T_CASE("languages: none, choose, change, take back");
+    T_EQ_INT(store_user_create(d, &u), 0);
+    memcpy(tag, "xx", 3);
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "");
+    T_EQ_INT(store_language_set(d, u.cid, "de"), 0);
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "de");
+    T_EQ_INT(store_language_set(d, u.cid, "pt-BR"), 0);
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "pt-BR");
+    u.network_rating = 4;
+    T_EQ_INT(store_user_update(d, &u), 0); /* a change of the account leaves it alone */
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "pt-BR");
+    T_EQ_INT(store_language_set(d, u.cid, ""), 0);
+    T_EQ_INT(store_language_set(d, u.cid, ""), 0);
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "");
+    T_CASE("languages: bad input, no such account, gone with the account");
+    T_EQ_INT(store_language_set(d, u.cid, "de_DE"), -1);
+    T_EQ_INT(store_language_set(d, u.cid, "de'"), -1);
+    T_EQ_INT(store_language_set(d, u.cid, "a2345678901234567890123456789012345x"), -1);
+    T_EQ_INT(store_language_set(d, u.cid, "a2345678901234567890123456789012345"), 0);
+    T_EQ_INT(store_language_set(d, 0, "de"), -1);
+    T_EQ_INT(store_language_set(d, u.cid + 1000, "de"), STORE_NOT_FOUND);
+    T_EQ_INT(store_language_get(d, u.cid + 1000, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "");
+    T_EQ_INT(store_user_delete(d, u.cid), 0);
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "");
+}
+
 /* ---- many threads at once (the worker pool's view) ---- */
 
 #define CONC_THREADS 4
@@ -702,12 +739,14 @@ static void fill(store *d)
     store_audit_append(d, &a);
     sc = claim("EDGG_X", u.cid, 9, 100);
     store_sector_claim(d, &sc, 1, &out);
+    store_language_set(d, u.cid, "pt-BR");
 }
 
 static void test_copy(store *src, store *dst, const char *what)
 {
     long long rows[32];
     store_booking b;
+    char tag[STORE_LANGUAGE_MAX];
     T_CASE(what);
     T_EQ_INT(store_copy(src, dst, rows), 0);
     T_EQ_INT(rows[0], 1); /* users */
@@ -723,6 +762,8 @@ static void test_copy(store *src, store *dst, const char *what)
         if (n == 1) {
             b.cid = list[0].cid;
             T_EQ_STR(list[0].first_name, "Zo\xc3\xab");
+            T_EQ_INT(store_language_get(dst, list[0].cid, tag, sizeof tag), 0);
+            T_EQ_STR(tag, "pt-BR");
         }
     }
     T_EQ_INT(store_booking_create(dst, &b), 0);
@@ -756,6 +797,7 @@ static void run_backend(int backend)
     test_bookings(d);
     test_bans(d);
     test_audit(d);
+    test_languages(d);
     test_config_prefix(d);
     test_concurrent(d);
     tstore_close(&t);

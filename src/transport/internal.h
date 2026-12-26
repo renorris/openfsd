@@ -5,6 +5,7 @@
 #ifndef OPENFSD_TRANSPORT_INTERNAL_H
 #define OPENFSD_TRANSPORT_INTERNAL_H
 
+#include "core/text.h"
 #include "transport/transport.h"
 
 #define TP_US 1000000u
@@ -487,6 +488,9 @@ void conn_on_timer(tp_conn *c, uint64_t now);
 size_t conn_produce(tp_conn *c, uint64_t now, uint8_t *out, size_t cap, tp_addr *to);
 void conn_set_established(tp_conn *c, uint64_t now);
 void conn_close_local(tp_conn *c, uint64_t now, uint64_t code, const char *reason, size_t rlen);
+/* With a reason of our own. The side that connects is one person's program, and shows it in that language; the
+ * other side does not know here what its peer reads: English. */
+void conn_close_why(tp_conn *c, uint64_t now, uint64_t code, text_ref why);
 void conn_drop_datagrams(tp_conn *c); /* every queued and in-flight datagram -> LOST */
 uint64_t conn_pto(const tp_conn *c);
 /* The acknowledgment that is owed, as many ranges as fit (at least the

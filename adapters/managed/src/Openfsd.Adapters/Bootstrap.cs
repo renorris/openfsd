@@ -98,19 +98,20 @@ namespace Openfsd.Adapters
         {
             Log log = null;
             string clientName = name + " " + o.ClientVersion;
+            Text.Use(o.Language); // this domain has a copy of the assembly of its own
             try
             {
                 log = new Log(Path.Combine(o.StateDir, "adapter.log"));
-                log.Write("adapter starting; " + clientName + " in " + o.ClientDir);
+                log.Write(Text.ManagedLogStart(clientName, o.ClientDir));
                 // The domain has evidence of its own (see the launcher); it must not cost the client rights.
                 var domain = AppDomain.CurrentDomain;
                 if (!domain.IsFullyTrusted || !domain.PermissionSet.IsUnrestricted() || !Assembly.GetExecutingAssembly().IsFullyTrusted)
-                    return Failed(log, "the client's domain is not fully trusted");
+                    return Failed(log, Text.ManagedFitNotTrusted);
 
                 // Loaded by full path, so that every later call by name binds to this one.
                 string dll = Path.Combine(o.AdapterDir, OaNative.Dll);
                 if (LoadLibraryW(dll) == IntPtr.Zero)
-                    return Failed(log, "cannot load " + dll + " (error " + Marshal.GetLastWin32Error() + ")");
+                    return Failed(log, Text.ManagedFitNoLibrary(dll, Marshal.GetLastWin32Error()));
 
                 // The client's native libraries are found in its directory when it runs as its own
                 // program; this process's directory is the launcher's.
@@ -137,9 +138,11 @@ namespace Openfsd.Adapters
                     P2P = o.P2P,
                     P2PGroup = o.P2PGroup,
                     HoldSeconds = o.HoldSeconds,
+                    Language = o.Language,
+                    LanguageChosen = o.LanguageChosen,
                     PositionMs = glue.PositionMs,
                 }, log.Library);
-                log.Write(OaSession.LibraryVersion + " started");
+                log.Write(Text.ManagedLogLibrary(OaSession.LibraryVersion));
                 glue.Install(host);
                 if (host.OpenGate != null)
                     throw new HookException(host.OpenGate);
@@ -147,16 +150,16 @@ namespace Openfsd.Adapters
                 if (o.TestModule != null)
                 {
                     if (!LaunchOptions.TestMode)
-                        return Failed(log, "test modules run only in test mode");
+                        return Failed(log, Text.ManagedFitTestMode);
                     var t = Assembly.LoadFrom(o.TestModule).GetTypes().First(x => x.IsPublic && typeof(ITestModule).IsAssignableFrom(x));
                     ((ITestModule)Activator.CreateInstance(t)).Install(host, o.TestArgument);
-                    log.Write("test mode: " + t.FullName + " installed");
+                    log.Write(Text.ManagedLogTestModule(t.FullName));
                 }
 
                 AppDomain.CurrentDomain.ProcessExit += (s, e) => End();
                 AppDomain.CurrentDomain.UnhandledException += (s, e) =>
                 {
-                    log.Write(clientName + " crashed: " + e.ExceptionObject);
+                    log.Write(Text.ManagedLogClientCrashed(clientName, "" + e.ExceptionObject));
                     log.Flush();
                     host.Session.Abandon();
                 };
@@ -169,7 +172,7 @@ namespace Openfsd.Adapters
             }
             catch (HookException e)
             {
-                return Failed(log, "this build of " + clientName + " does not have the expected structure (" + e.Message + ")");
+                return Failed(log, Text.ManagedFitStructure(clientName, e.Message));
             }
             catch (Exception e)
             {
@@ -180,7 +183,7 @@ namespace Openfsd.Adapters
 
         private string Failed(Log log, string why)
         {
-            log?.Write("adapter: " + why);
+            log?.Write(Text.ManagedLogFailed(why));
             host?.Session?.Dispose();
             log?.Flush();
             return error = why;
@@ -195,7 +198,7 @@ namespace Openfsd.Adapters
             }
             catch (Exception e)
             {
-                host.Log.Write("the client stopped: " + e);
+                host.Log.Write(Text.ManagedLogClientStopped(e.ToString()));
                 error = e.GetBaseException().Message;
                 throw new InvalidOperationException(error); // a type the launcher's domain knows
             }
@@ -234,7 +237,7 @@ namespace Openfsd.Adapters
             error = NetText.TakenOut(host.ClientName);
             var ui = host.Session.Ui;
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            host.Log.Write("something else in this process took the hooks of " + gate + " away; the client ends");
+            host.Log.Write(Text.ManagedLogGateLost(gate));
             try
             {
                 Gates.PutBack();
@@ -242,15 +245,15 @@ namespace Openfsd.Adapters
             catch (Exception e)
             {
                 // It must not run without them, not even for its way out.
-                host.Log.Write("they cannot be put back: " + e);
+                host.Log.Write(Text.ManagedLogGateNotBack(e.ToString()));
                 ended = true;
                 var s = GetStatus();
                 s.Write(host.StateDir);
                 host.Log.Flush(200);
                 System.Diagnostics.Process.GetCurrentProcess().Kill();
             }
-            host.Fail("a gate was taken away");
-            Leave("the client ends", restarter, 1000, () =>
+            host.Fail(Text.ManagedLogGateGone);
+            Leave(Text.ManagedLogClientEnds, restarter, 1000, () =>
             {
                 Heard(ui, 1000 - (int)clock.ElapsedMilliseconds);
                 restarter.End(error);
@@ -264,7 +267,7 @@ namespace Openfsd.Adapters
                 catch (Exception e) when (!(e is ThreadAbortException) && !noted)
                 {
                     noted = true;
-                    host.Log.Write("putting hooks back: " + e);
+                    host.Log.Write(Text.ManagedLogGateBack(e.ToString()));
                 }
                 catch (Exception e) when (!(e is ThreadAbortException))
                 {
@@ -285,13 +288,13 @@ namespace Openfsd.Adapters
             }
             catch (Exception e) // the thread has ended, for one; whatever it is, the client ends
             {
-                host.Log.Write("the client's windows: " + e.Message);
+                host.Log.Write(Text.ManagedLogClientWindows(e.Message));
             }
         }
 
         private void Restart(ClientRestarter restarter)
         {
-            Leave("the client starts again", restarter, Timeout.Infinite, () =>
+            Leave(Text.ManagedLogClientAgain, restarter, Timeout.Infinite, () =>
             {
                 EndLoop();
                 restarter.Restart(host.Options.Password ?? "");
@@ -320,13 +323,13 @@ namespace Openfsd.Adapters
                     }
                     catch (Exception e)
                     {
-                        host.Log.Write("logging off: " + e);
+                        host.Log.Write(Text.ManagedLogLogoffError(e.ToString()));
                     }
                 }) { Name = "log off", IsBackground = true };
                 off.Start();
                 if (!off.Join(patience))
                 {
-                    host.Log.Write("logging off takes too long");
+                    host.Log.Write(Text.ManagedLogLogoffSlow);
                     host.Log.Flush();
                     lock (ending)
                         gone = true;
@@ -346,7 +349,7 @@ namespace Openfsd.Adapters
             }
             catch (Exception e)
             {
-                host.Log.Write("ending the message loop: " + e);
+                host.Log.Write(Text.ManagedLogMessageLoop(e.ToString()));
             }
 #endif
         }
@@ -386,7 +389,7 @@ namespace Openfsd.Adapters
             }
             catch (Exception e)
             {
-                host.Log.Write("stopping: " + e);
+                host.Log.Write(Text.ManagedLogStopping(e.ToString()));
             }
             host.Ending = true;
             host.CloseWindows();
@@ -394,10 +397,10 @@ namespace Openfsd.Adapters
             // simulator crashed. Logging off would end the session; left alone, a new start goes on with it. Not
             // when only the client's domain goes: the library would call into what is no longer there.
             if (!leaving && host.Session.Status().Holding)
-                host.Log.Write("adapter: not logged off: a new start within two minutes goes on with the session");
+                host.Log.Write(Text.ManagedLogLogoffKept);
             else
             {
-                host.Log.Write("adapter: logging off");
+                host.Log.Write(Text.ManagedLogLogoff);
                 host.Session.Dispose();
             }
             lock (ending)

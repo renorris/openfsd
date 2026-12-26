@@ -102,7 +102,7 @@ internal static class Tests
         Eq(Recordings.Of(of(10, 161), 0, out pause, out why) == null && why != "", true, "161 bytes: " + why);
         Eq(Recordings.Of(of(10, 1).Append(new byte[0]).Append(new byte[1]).ToList(), 0, out pause, out why) == null, true, "an empty packet");
         Eq(Recordings.Of(new List<byte[]>(), 0, out pause, out why) == null && Recordings.Of(null, 0, out pause, out why) == null && why != "", true, "nothing: " + why);
-        Eq(Recordings.Of(of(20000, 40), 0, out pause, out why) == null && why.Contains("too long"), true, "too long: " + why);
+        Eq(Recordings.Of(of(20000, 40), 0, out pause, out why) == null && why == Openfsd.Text.AtisTooLong, true, "too long: " + why);
     }
 
     private static int Main()
@@ -364,7 +364,7 @@ internal static class Tests
             }
         var gone = M(OaMessageType.Error, (int)OaMessageType.Text, "", "EIN999");
         gone.Code = 7;
-        Eq(In<PDUTextMessage>(gone, v, "gone").Message, "EIN999 is not online.", "text to someone gone");
+        Eq(In<PDUTextMessage>(gone, v, "gone").Message, Openfsd.Text.MessageNotOnline("EIN999"), "text to someone gone");
     }
 
     private static void Text()

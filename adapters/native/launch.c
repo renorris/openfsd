@@ -23,6 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 typedef struct {
     const oan_product *p;
     wchar_t *state;         /* the state directory, once it is there */
@@ -96,6 +99,18 @@ static void busy_end(void) /* before anyone else writes it */
     busy_thread = NULL;
 }
 
+static void box(const run *r, const char *text, UINT icon)
+{
+    char title[200];
+    wchar_t *w = oan_wide(text), *t;
+    (void)text_snprintf(title, sizeof title, T(adapters_title), r->p->name);
+    t = oan_wide(title);
+    if (w != NULL && t != NULL)
+        (void)MessageBoxW(NULL, w, t, MB_OK | icon | MB_SETFOREGROUND);
+    free(w);
+    free(t);
+}
+
 /* The end, with something to say. */
 static int fail(const run *r, const oan_status *s, int code, const char *text)
 {
@@ -105,13 +120,8 @@ static int fail(const run *r, const oan_status *s, int code, const char *text)
     oan_log_line(r->log, text);
     (void)write_status(r, s != NULL ? s : &none, 1, text, NULL);
     (void)fprintf(stderr, "%s\n", text);
-    if (r->dialogs) {
-        wchar_t *w = oan_wide(text), title[128];
-        (void)_snwprintf_s(title, 128, _TRUNCATE, L"openfsd for %hs", r->p->name);
-        if (w != NULL)
-            (void)MessageBoxW(NULL, w, title, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
-        free(w);
-    }
+    if (r->dialogs)
+        box(r, text, MB_ICONERROR);
     return code;
 }
 
@@ -207,7 +217,7 @@ typedef struct {
     HANDLE from;
     SRWLOCK lock;
     oan_status st;
-    char error[400];
+    char error[800];
     uint32_t how;           /* the frame that said it: OAN_F_* */
 } watch;
 
@@ -239,7 +249,7 @@ static int watch_client(const run *r, oan_child *c)
     static watch w;
     HANDLE th;
     oan_status st;
-    char error[640] = "", why[400];
+    char error[1600] = "", why[800], part[201], number[16];
     const char *name = r->p->name;
     uint32_t how;
     DWORD code = 0, end;
@@ -259,13 +269,9 @@ static int watch_client(const run *r, oan_child *c)
         if (why[0] != '\0' && !told) {
             oan_log_line(r->log, why);
             if (how == OAN_F_LOST)
-                (void)snprintf(error, sizeof error,
-                               "Something else in %s, such as a plug-in, has taken out a part of the openfsd adapter (%.100s), so it "
-                               "has stopped. Close %s and start it again from the openfsd app.", name, why, name);
+                (void)text_snprintf(error, sizeof error, T(adapters_status_part_lost), name, oan_part(part, 101, why), name);
             else
-                (void)snprintf(error, sizeof error,
-                               "The openfsd adapter in %s stopped after a fault. Close %s and start it again from the openfsd app.",
-                               name, name);
+                (void)text_snprintf(error, sizeof error, T(adapters_status_stopped), name, name);
         }
         if (end != WAIT_OBJECT_0)
             (void)write_status(r, &st, 0, error, NULL);
@@ -279,17 +285,16 @@ static int watch_client(const run *r, oan_child *c)
     st.voice_error[0] = '\0';
     if (code >= 0xC0000000u) {
         char at[128];
-        (void)snprintf(at, sizeof at, "the client ended with 0x%08lX", (unsigned long)code);
+        (void)snprintf(number, sizeof number, "0x%08lX", (unsigned long)code);
+        (void)snprintf(at, sizeof at, TE(adapters_launch_log_client_ended), number);
         oan_log_line(r->log, at);
-        (void)snprintf(error, sizeof error, "%s stopped unexpectedly (0x%08lX).", r->p->name, (unsigned long)code);
+        (void)text_snprintf(error, sizeof error, T(adapters_status_client_crashed), r->p->name, number);
         return fail(r, &st, OAN_EXIT_CRASHED, error);
     }
     if (how == OAN_F_FAILED)
-        (void)snprintf(error, sizeof error, "%s was closed, because the openfsd adapter does not fit it (%.200s).", name, why);
+        (void)text_snprintf(error, sizeof error, T(adapters_status_closed_does_not_fit), name, oan_part(part, sizeof part, why));
     if (how == OAN_F_REMOVED)
-        (void)snprintf(error, sizeof error,
-                       "%s was closed, because something else in it, such as a plug-in, has taken out a part of the openfsd adapter "
-                       "(%.100s). Start it again from the openfsd app.", name, why);
+        (void)text_snprintf(error, sizeof error, T(adapters_status_closed_part_lost), name, oan_part(part, 101, why));
     if (error[0] != '\0')
         return fail(r, &st, OAN_EXIT_ADAPTER, error);
     (void)write_status(r, &st, 1, "", NULL);
@@ -303,7 +308,7 @@ static wchar_t *start_dir(const run *r, const wchar_t *client)
 {
     wchar_t *d = oan_start_dir(r->p, client);
     if (d == NULL && r->p->start_in != NULL)
-        oan_log_line(r->log, "the folder that the client's own shortcut starts in is not there or closed: started in its install directory");
+        oan_log_line(r->log, TE(adapters_launch_log_shortcut_folder));
     return d;
 }
 
@@ -311,6 +316,7 @@ static wchar_t *start_dir(const run *r, const wchar_t *client)
 static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
 {
     const oan_prepare *q = r->p->prepare;
+    const char *text;
     char *client8, *state8, *exe8 = NULL, line[160];
     wchar_t *rel = NULL, *exe = NULL, *cmd = NULL, *start = NULL;
     oan_status none;
@@ -330,18 +336,14 @@ static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
     if (!need)
         return 0;
     if (o->no_prepare) {
-        oan_log_line(r->log, "the client's own preparation is needed, but left out (--no-prepare)");
+        oan_log_line(r->log, TE(adapters_launch_log_preparation_left_out));
         return 0;
     }
     memset(&none, 0, sizeof none);
-    (void)write_status(r, &none, 0, "", q->text);
-    if (r->dialogs) {
-        wchar_t *w = oan_wide(q->text), title[128];
-        (void)_snwprintf_s(title, 128, _TRUNCATE, L"openfsd for %hs", r->p->name);
-        if (w != NULL)
-            (void)MessageBoxW(NULL, w, title, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
-        free(w);
-    }
+    text = text_get(text_lang_now, q->text);
+    (void)write_status(r, &none, 0, "", text);
+    if (r->dialogs)
+        box(r, text, MB_ICONINFORMATION);
     buf_init(&b, 32000);
     rel = oan_wide(q->exe);
     exe = rel != NULL ? oan_join(client, rel) : NULL;
@@ -360,12 +362,12 @@ static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
         ran = 1;
         CloseHandle(pi.hThread);
         while (WaitForSingleObject(pi.hProcess, 1000) == WAIT_TIMEOUT)
-            (void)write_status(r, &none, 0, "", q->text);
+            (void)write_status(r, &none, 0, "", text);
         (void)GetExitCodeProcess(pi.hProcess, &code);
         CloseHandle(pi.hProcess);
-        (void)snprintf(line, sizeof line, "the client's own preparation ended with %lu", (unsigned long)code);
+        (void)snprintf(line, sizeof line, TE(adapters_launch_log_preparation_ended), (unsigned)code);
     } else {
-        (void)snprintf(line, sizeof line, "the client's own preparation could not be started (error %lu)", GetLastError());
+        (void)snprintf(line, sizeof line, TE(adapters_launch_log_preparation_failed), (unsigned)GetLastError());
     }
     oan_log_line(r->log, line);
     (void)write_status(r, &none, 0, "", NULL);
@@ -390,7 +392,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     HANDLE held = INVALID_HANDLE_VALUE, running = INVALID_HANDLE_VALUE;
     wchar_t *client = NULL, *exe = NULL, *exe_rel = oan_wide(p->exe), *cmd = NULL, *own = own_dir(), *lock = NULL, *given = NULL;
     wchar_t *start = NULL;
-    char why[900] = "";
+    char why[1800] = "", part[501];
     buf b;
     int code = OAN_EXIT_USAGE, i;
     size_t k;
@@ -403,18 +405,18 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
         /* the running one's status.json stays */
         wchar_t *state = r->state;
         r->state = NULL;
-        (void)snprintf(why, sizeof why, "%s with the openfsd adapter is running already.", p->name);
+        (void)text_snprintf(why, sizeof why, T(adapters_launch_running), p->name);
         code = fail(r, NULL, OAN_EXIT_USAGE, why);
         r->state = state;
         goto out;
     }
     (void)write_status(r, &none, 0, "", NULL);
     if (o->password_stdin && read_password(s.password) != 0) {
-        code = fail(r, NULL, OAN_EXIT_USAGE, "The password is too long.");
+        code = fail(r, NULL, OAN_EXIT_USAGE, T(adapters_launch_password_long));
         goto out;
     }
     if (o->join == NULL || o->join[0] == '\0') {
-        (void)snprintf(why, sizeof why, "Start %s from the openfsd client, which knows your network and account.", p->name);
+        (void)text_snprintf(why, sizeof why, T(adapters_launch_start_from_app), p->name);
         code = fail(r, NULL, OAN_EXIT_USAGE, why);
         goto out;
     }
@@ -427,9 +429,9 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     exe = client != NULL && exe_rel != NULL ? oan_join(client, exe_rel) : NULL;
     if (exe == NULL || GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
         if (o->client != NULL)
-            (void)snprintf(why, sizeof why, "%s is not in %.500s.", p->name, o->client);
+            (void)text_snprintf(why, sizeof why, T(adapters_launch_not_in_folder), p->name, oan_part(part, sizeof part, o->client));
         else
-            (void)snprintf(why, sizeof why, "%s is not installed, or not where it usually is. Choose its folder.", p->name);
+            (void)text_snprintf(why, sizeof why, T(adapters_launch_not_installed), p->name);
         code = fail(r, NULL, OAN_EXIT_USAGE, why);
         goto out;
     }
@@ -451,15 +453,19 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     s.hold_s = o->hold_s;
     s.cid = o->cid;
     s.build = build->bit;
+    s.language_chosen = o->language != NULL;
     oan_network_name(o->network, o->join, s.network, sizeof s.network);
     oan_clean_text(o->name, s.name, sizeof s.name, 100);
     if (copy_text(s.join, sizeof s.join, o->join) != 0 || copy_text(s.p2p_group, sizeof s.p2p_group, o->p2p_group) != 0 ||
         copy_text(s.voice, sizeof s.voice, o->voice) != 0 ||
+        copy_text(s.language, sizeof s.language, o->language) != 0 ||
         copy_text(s.version, sizeof s.version, build->version) != 0 || copy_wide(s.client_dir, sizeof s.client_dir, client) != 0 ||
         copy_wide(s.state_dir, sizeof s.state_dir, r->state) != 0) {
-        code = fail(r, NULL, OAN_EXIT_USAGE, "An option is too long.");
+        code = fail(r, NULL, OAN_EXIT_USAGE, T(adapters_launch_option_too_long));
         goto out;
     }
+    if (!s.language_chosen)
+        oan_windows_language(s.language, sizeof s.language);
     {
         char *exe8 = oan_utf8(exe);
         if (exe8 != NULL)
@@ -473,7 +479,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     buf_putc(&b, '\0');
     cmd = b.err ? NULL : oan_wide(b.p);
     if (cmd == NULL || own == NULL) {
-        code = fail(r, NULL, OAN_EXIT_USAGE, "The client's options are too long.");
+        code = fail(r, NULL, OAN_EXIT_USAGE, T(adapters_launch_client_options_too_long));
         goto out;
     }
     start = start_dir(r, client); /* only now: the preparation may have made it */
@@ -487,7 +493,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     CloseHandle(child.thread);
     CloseHandle(held); /* the client's own updater may want the file */
     held = INVALID_HANDLE_VALUE;
-    (void)snprintf(why, sizeof why, "started %s %s", p->name, build->version);
+    (void)snprintf(why, sizeof why, TE(adapters_launch_log_started), p->name, build->version);
     oan_log_line(r->log, why);
     busy_end();
     code = watch_client(r, &child);
@@ -513,7 +519,8 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE prev, LPWSTR line, int show)
 {
     int argc = 0, i, code;
     wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &argc), *path;
-    char **argv = wargv != NULL ? calloc((size_t)argc + 1u, sizeof *argv) : NULL, why[300] = "";
+    char **argv = wargv != NULL ? calloc((size_t)argc + 1u, sizeof *argv) : NULL, why[600] = "";
+    char language[36];
     oan_opts o;
     run r;
     (void)h;
@@ -526,6 +533,8 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE prev, LPWSTR line, int show)
     r.dialogs = 1;
     if (argv == NULL)
         return OAN_EXIT_USAGE;
+    oan_windows_language(language, sizeof language);
+    text_lang_set(text_lang_find(language));
     for (i = 0; i < argc; i++) {
         if ((argv[i] = oan_utf8(wargv[i])) == NULL)
             return OAN_EXIT_USAGE;
@@ -533,9 +542,11 @@ int WINAPI wWinMain(HINSTANCE h, HINSTANCE prev, LPWSTR line, int show)
             r.dialogs = 0;
     }
     code = oan_opts_parse(argc, argv, r.p, &o, why, sizeof why);
+    if (o.language != NULL)
+        text_lang_set(text_lang_find(o.language));
     r.state = state_dir(r.p, &o);
     if (r.state == NULL)
-        return fail(&r, NULL, OAN_EXIT_USAGE, "The adapter's folder cannot be created.");
+        return fail(&r, NULL, OAN_EXIT_USAGE, T(adapters_launch_no_folder));
     path = oan_join(r.state, L"launcher.log");
     if (path != NULL)
         r.log = oan_log_open(path);

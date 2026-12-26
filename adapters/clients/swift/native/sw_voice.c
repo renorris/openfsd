@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "sw_glue.h"
+#include "text/swift.h"
 
 #define RADIOS 2
 #define TONES (1 << 14 | 1 << 15)  /* its flags for a click after a transmission and a tone for two at once */
@@ -146,7 +147,7 @@ static void send_packet(const char *p, int64_t n, int last)
 {
     if (n > PACKET_MAX || n < 0) {
         if (!T.too_long)
-            oan_log("voice: a packet of %d bytes is not sent", (int)n);
+            oan_log(TE(swift_voice_log_packet_not_sent), (int)n);
         T.too_long = 1;
         n = 0;
     }
@@ -165,7 +166,7 @@ static void end_sending(const char *p, int64_t n)
 static void key_is_up(void)
 {
     if (InterlockedExchange(&V.ptt, 0))
-        oan_log("voice: the key was down: it has to be pressed again");
+        oan_log(TE(swift_voice_log_key_was_down));
 }
 
 /* swift has to know it too: a press while it takes the key for down is none for it. */
@@ -204,7 +205,7 @@ static void settle(void *vc)
             T.radio[i].open = T.radio[i].placed = T.radio[i].nwho = 0;
         tell_names(vc);
         sw.v_status(vc, on);
-        oan_log("voice: swift is %s", on ? "connected" : "disconnected");
+        oan_log(on ? TE(swift_voice_log_connected) : TE(swift_voice_log_disconnected));
     }
     /* Also when voice is back: a key pressed or held meanwhile was not meant for now. */
     if (InterlockedExchange(&V.away, 0) || may_send(state) != T.may_send) {
@@ -371,7 +372,7 @@ static void take(const oa_voice_frame *f)
     if (f->format != OA_SOUND_F32 || f->len != SW_FRAME * sizeof(float) || f->data == NULL || f->nheard < 1 ||
         f->heard[0].index < 0 || f->heard[0].index >= RADIOS) {
         if (!told)
-            oan_log("voice: a frame that is not as asked for (format %d, %u bytes)", (int)f->format, (unsigned)f->len);
+            oan_log(TE(swift_voice_log_frame_wrong), (int)f->format, (unsigned)f->len);
         told = 1;
         return;
     }
@@ -543,7 +544,7 @@ void hk_v_rate(void *encoder, int bits)
             bad |= sw.v_codec(opus, 4012, 0);        /* no error correction in the packets: at this rate it does nothing */
             bad |= sw.v_codec(opus, 4016, 0);        /* silence is sent as well */
             bad |= sw.v_codec(opus, 4024, 3001);     /* it is a voice */
-            oan_log("voice: microphone codec %s", bad == 0 ? "set" : "NOT set");
+            oan_log(bad == 0 ? TE(swift_voice_log_codec_set) : TE(swift_voice_log_codec_not_set));
         }
     } OAN_END;
     sw.v_rate(encoder, rate);
@@ -577,7 +578,7 @@ static void tune_locked(const void *vc, const uint32_t khz[RADIOS])
     if (memcmp(&now, &V.radios, sizeof now) != 0) {
         memcpy(&V.radios, &now, sizeof now); /* with what is between the fields */
         if (oa_set_radios(K(), &now) != 0)
-            oan_log("voice: the radios are not taken: %u, %u kHz", (unsigned)V.khz[0], (unsigned)V.khz[1]);
+            oan_log(TE(swift_voice_log_radios_not_taken), (unsigned)V.khz[0], (unsigned)V.khz[1]);
     }
 }
 
@@ -698,7 +699,7 @@ sw_bool hk_v_login(void *audio)
 void hk_v_connect(void *vc, const sw_str *id, const sw_str *password, const sw_str *callsign, const sw_str *client)
 {
     (void)vc; (void)id; (void)password; (void)callsign; (void)client;
-    oan_log("voice: swift's own connection is not made");
+    oan_log(TE(swift_voice_log_not_connected));
 }
 
 sw_bool hk_v_connected(const void *vc) { return oan_enabled() ? (sw_bool)(V.on != 0) : sw.v_connected(vc); }
@@ -707,17 +708,17 @@ sw_bool hk_v_alive(const void *vc) { return oan_enabled() ? (sw_bool)(V.on != 0)
 static const char *sentence(const oa_event *ev)
 {
     if (ev->code == OA_VOICE_NONE)
-        return "This network has no voice.";
+        return T(swift_voice_none);
     if (ev->code <= OA_VOICE_OFFLINE)
         return "";
     if (ev->text != NULL && ev->text[0] != '\0')
         return ev->text;
     switch (ev->code) {
-    case OA_VOICE_ELSEWHERE: return "Another program has the voice of your account.";
-    case OA_VOICE_LISTEN_ONLY: return "Voice: you can hear others. To speak, load a flight.";
-    case OA_VOICE_MUTED: return "Voice: a supervisor has muted you.";
-    case OA_VOICE_CUT: return "Voice: you transmitted for too long. Release the key.";
-    default: return "Voice is on.";
+    case OA_VOICE_ELSEWHERE: return T(swift_voice_elsewhere);
+    case OA_VOICE_LISTEN_ONLY: return T(swift_voice_listen_only);
+    case OA_VOICE_MUTED: return T(swift_voice_muted);
+    case OA_VOICE_CUT: return T(swift_voice_cut);
+    default: return T(swift_voice_on);
     }
 }
 
@@ -730,7 +731,7 @@ int sw_voice_event(const oa_event *ev)
         memset(&st, 0, sizeof st);
         st.size = (uint32_t)sizeof st;
         oa_get_voice_status(K(), &st);
-        oan_log("voice: state %d, %s", (int)ev->code, line);
+        oan_log(TE(swift_voice_log_state), (int)ev->code, line);
         InterlockedExchange(&V.state, ev->code);
         if (!may_send(ev->code)) { /* here, since it can be over before the voice client's thread looks */
             InterlockedExchange(&V.away, 1);
@@ -751,7 +752,7 @@ int sw_voice_event(const oa_event *ev)
 void sw_voice_start(void)
 {
     oa_voice_config c;
-    char err[200] = "";
+    char err[400] = "";
     if (V.started)
         return;
     V.started = 1;
@@ -762,16 +763,16 @@ void sw_voice_start(void)
     c.format = OA_SOUND_F32;
     c.settings_file = oan_get_settings()->voice_file;
     if (oa_voice_start(K(), &c, err, sizeof err) != 0) {
-        oan_log("voice: does not start: %s", err);
-        sw_ui_voice(0, "Voice does not work here: see the log file.");
+        oan_log(TE(swift_voice_log_does_not_start), err);
+        sw_ui_voice(0, T(swift_voice_does_not_work));
         return;
     }
     if (V.effects_here)
         tell_effects();
     if ((V.pump = CreateThread(NULL, 0, pump, NULL, 0, NULL)) == NULL) {
-        oan_log("voice: no thread");
+        oan_log(TE(swift_voice_log_no_thread));
         oa_voice_stop(K());
-        sw_ui_voice(0, "Voice does not work here: see the log file.");
+        sw_ui_voice(0, T(swift_voice_does_not_work));
     }
 }
 
@@ -788,10 +789,10 @@ void sw_voice_end(int client_there)
             oa_voice_stop(K());
         } OAN_END;
         if (WaitForSingleObject(V.pump, 2000) != WAIT_OBJECT_0)
-            oan_log("voice: its thread does not end");
+            oan_log(TE(swift_voice_log_thread_does_not_end));
         CloseHandle(V.pump);
         V.pump = NULL;
-        oan_log("voice: %ld frames received, %ld played, %ld not taken by swift in time; its buffer ran dry %ld times; %ld sent",
+        oan_log(TE(swift_voice_log_summary),
                 (long)V.handed, (long)V.placed, (long)V.lost, (long)V.dry, (long)V.sent);
     }
 }

@@ -21,6 +21,7 @@
 #include "sbxui.h"
 #include "sweatbox/geom.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 #define HEAD "{\"format\":\"openfsd scenario\",\"version\":1,\"airport\":\"EIDW\",\"aircraft\":[\n"
 #define EIN1 "{\"callsign\":\"EIN1\",\"type\":\"A320\",\"at\":{\"position\":[53.42,-6.27]}}"
@@ -87,6 +88,15 @@ static int kept_with(const char *name, const char *text)
 
 static int kept(const char *name) { return kept_with(name, "{"); }
 
+/* The bar: some of the file could not be read. */
+static int partly(void) { return bn_says(TN(gui_edit_bar_parts_not_read, 1)) || bn_says(TN(gui_edit_bar_parts_not_read, 2)); }
+/* The question before saving over such a file. */
+static int asks_partly(void) { return bn_says(TN(gui_edit_over_not_read, 1)) || bn_says(TN(gui_edit_over_not_read, 2)); }
+static int not_kept(void)
+{
+    return bn_says(T(gui_edit_left_not_kept)) || bn_says(T(gui_edit_left_too_large)) || bn_says(T(gui_edit_left_not_writable));
+}
+
 static void begin(void) { bn_open(1360, 860, 1.0f, at("sweatbox.conf")); }
 
 static void put_eizz(void)
@@ -126,12 +136,13 @@ static void into(int id)
 static void frequency(void)
 {
     const sbx_freq *f;
+    char waits[200];
     bn_text t;
     size_t n;
     put_eizz();
     begin();
     open_it("EIZZ.airport.json");
-    CHECK(bn_click_on("Airport"));
+    CHECK(bn_click_on(T(gui_airport_panel_airport)));
     bn_frames(3);
     n = apt()->now.d.nfreq;
     CHECK(n > 0);
@@ -153,7 +164,8 @@ static void frequency(void)
     bn_key(NK_KEY_TAB);
     CHECK(apt()->now.d.nfreq == n); /* a name is not a frequency yet */
     CHECK(bn_sees("Tower"));
-    CHECK(bn_find("Tower is added with its number.", 1, 0, &t));
+    (void)text_snprintf(waits, sizeof waits, T(gui_airport_why_freq_waits), "Tower");
+    CHECK(bn_find(waits, 1, 0, &t));
     shot("freq-1");
     bn_type("118.6");
     bn_key(NK_KEY_TAB);
@@ -209,24 +221,24 @@ static void half_read(void)
         begin();
         open_it(name);
         CHECK(sbw_tab_shown(bn_w) == tab);
-        CHECK(bn_sees("not read")); /* in the bar, as long as it is so */
+        CHECK(partly()); /* in the bar, as long as it is so */
         bn_wait(30.0);
-        CHECK(bn_sees("not read"));
+        CHECK(partly());
         shot(k ? "half-air-1" : "half-apt-1");
         change(tab);
         bn_chord('S', GK_MOD_CMD);
         bn_wait(0.5);
         CHECK(strcmp(get(name), was) == 0); /* asked first */
-        CHECK(bn_sees("could not be read"));
+        CHECK(asks_partly());
         shot(k ? "half-air-2" : "half-apt-2");
-        bn_click_on("Cancel");
+        bn_click_on(T(gui_edit_over_cancel));
         bn_wait(0.5);
         CHECK(strcmp(get(name), was) == 0);
-        CHECK(bn_sees("not read"));
+        CHECK(partly());
         /* under another name: the old file stays */
         bn_chord('S', GK_MOD_CMD);
         bn_wait(0.3);
-        bn_click_on("Save as another file");
+        bn_click_on(T(gui_edit_over_save_as));
         bn_wait(0.5);
         bn_key(NK_KEY_TEXT_SELECT_ALL);
         bn_type(other);
@@ -234,7 +246,7 @@ static void half_read(void)
         bn_wait(0.5);
         CHECK(strcmp(get(name), was) == 0);
         CHECK(strlen(get(other)) > 100u);
-        CHECK(!bn_sees("not read")); /* that one is whole */
+        CHECK(!partly()); /* that one is whole */
         CHECK(!(k ? aed_dirty(air()) : ape_dirty(apt())));
         bn_close();
         /* over it, when that is wanted; and only one question */
@@ -243,10 +255,10 @@ static void half_read(void)
         change(tab);
         bn_chord('S', GK_MOD_CMD);
         bn_wait(0.3);
-        bn_click_on("Save anyway");
+        bn_click_on(T(gui_edit_over_anyway));
         bn_wait(0.5);
         CHECK(strcmp(get(name), was) != 0 && strlen(get(name)) > 100u);
-        CHECK(!bn_sees("not read"));
+        CHECK(!partly());
         if (k)
             CHECK(aed_set((aed *)(uintptr_t)air(), 0, AED_C_TYPE, "A321", (char[200]){0}, 200) == 0);
         else
@@ -263,17 +275,17 @@ static void half_read(void)
         change(tab);
         sbw_close(bn_w);
         bn_wait(0.3);
-        bn_click_on("Save");
+        bn_click_on(T(gui_sweatbox_closing_save));
         bn_wait(0.3);
-        CHECK(bn_sees("could not be read") && !sbw_closed(bn_w));
-        bn_click_on("Cancel");
+        CHECK(asks_partly() && !sbw_closed(bn_w));
+        bn_click_on(T(gui_edit_over_cancel));
         bn_wait(0.3);
         CHECK(!sbw_closed(bn_w) && strcmp(get(name), was) == 0);
         sbw_close(bn_w);
         bn_wait(0.3);
-        bn_click_on("Save");
+        bn_click_on(T(gui_sweatbox_closing_save));
         bn_wait(0.3);
-        bn_click_on("Save anyway");
+        bn_click_on(T(gui_edit_over_anyway));
         bn_wait(0.3);
         CHECK(sbw_closed(bn_w) && strcmp(get(name), was) != 0);
         bn_close();
@@ -286,7 +298,7 @@ static void type_title(void)
 {
     CHECK(bn_click_on("Scenario"));
     bn_frames(3);
-    fill("Title", "Just typed");
+    fill(T(gui_scenario_file_name), "Just typed");
 }
 
 static void typed(void)
@@ -309,7 +321,7 @@ static void typed(void)
             sbw_close(bn_w);
             bn_wait(0.3);
             CHECK(!sbw_closed(bn_w));
-            bn_click_on("Save");
+            bn_click_on(T(gui_sweatbox_closing_save));
             bn_wait(0.3);
             CHECK(sbw_closed(bn_w));
             CHECK(strstr(get("s.scenario.json"), "Just typed") != NULL);
@@ -331,7 +343,7 @@ static void typed(void)
             begin();
             sbw_go(bn_w, SBW_SCENARIO);
             bn_wait(0.5);
-            bn_click_on("Bring it back");
+            bn_click_on(T(gui_edit_left_back));
             bn_wait(0.5);
             CHECK(strcmp(air()->head.title, "Just typed") == 0);
             CHECK(aed_dirty(air()));
@@ -355,13 +367,13 @@ static void typed(void)
             bn_wait(0.3);
             CHECK(!sbw_closed(bn_w));
             shot("typed-refused");
-            bn_click_on("Save");
+            bn_click_on(T(gui_sweatbox_closing_save));
             bn_wait(0.3);
             CHECK(!sbw_closed(bn_w)); /* it is not in the file, so the window stays and says so */
             CHECK(bn_sees("EIN 1?"));
             sbw_close(bn_w);
             bn_wait(0.3);
-            bn_click_on("Don't save");
+            bn_click_on(T(gui_sweatbox_closing_discard));
             bn_wait(0.3);
             CHECK(sbw_closed(bn_w));
             bn_close();
@@ -387,14 +399,14 @@ static void meanwhile(void)
     bn_chord('S', GK_MOD_CMD);
     bn_wait(0.3);
     CHECK(strcmp(get("s.scenario.json"), OTHERS) == 0);
-    CHECK(bn_sees("another program"));
+    CHECK(bn_says(T(gui_edit_over_other_program)));
     shot("meanwhile");
-    bn_click_on("Cancel");
+    bn_click_on(T(gui_edit_over_cancel));
     bn_wait(0.3);
     CHECK(strcmp(get("s.scenario.json"), OTHERS) == 0 && aed_dirty(air()));
     bn_chord('S', GK_MOD_CMD);
     bn_wait(0.3);
-    bn_click_on("Save over it");
+    bn_click_on(T(gui_edit_over_over));
     bn_wait(0.3);
     CHECK(strstr(get("s.scenario.json"), "A321") != NULL && !aed_dirty(air()));
     /* it is gone: saving makes it again */
@@ -415,7 +427,7 @@ static void refused_tab(void)
     open_it("s.scenario.json");
     CHECK(bn_click_on("EIN1"));
     bn_wait(0.6);
-    fill("After", "soon");
+    fill(T(gui_scenario_one_after), "soon");
     bn_key(NK_KEY_TAB);
     bn_frames(3);
     CHECK(air()->d.e[0].ac.ncmd == 1 && strcmp(air()->d.e[0].ac.cmd[0], "taxi a b 28l") == 0);
@@ -435,7 +447,7 @@ static void left(void)
     char was[4096];
     put_z("s.scenario.json", HEAD EIN1 "]}\n");
     begin();
-    CHECK(!bn_sees("did not close properly"));
+    CHECK(!bn_sees(T(gui_sweatbox_left_scenario)) && !bn_sees(T(gui_edit_left_back)));
     open_it("s.scenario.json");
     change(SBW_SCENARIO);
     sbw_go(bn_w, SBW_CONTROL);
@@ -447,22 +459,22 @@ static void left(void)
     begin();
     CHECK(sbw_tab_shown(bn_w) == SBW_CONTROL);
     bn_wait(0.2);
-    CHECK(bn_sees("is in the tab Scenario"));
+    CHECK(bn_sees(T(gui_sweatbox_left_scenario)));
     shot("left-1");
     sbw_go(bn_w, SBW_SCENARIO);
     bn_wait(0.2);
-    bn_click_on("Bring it back");
+    bn_click_on(T(gui_edit_left_back));
     bn_frames(1); /* the power goes again, at once: it is still somewhere */
     CHECK(strstr(get("scenario-1.autosave"), "B738") != NULL);
     CHECK(strstr(get("scenario-1.left1"), "B738") == NULL); /* and only once */
     bn_wait(0.5);
-    CHECK(aed_dirty(air()) && !bn_sees("Bring it back"));
+    CHECK(aed_dirty(air()) && !bn_sees(T(gui_edit_left_back)));
     /* the file it is from changed meanwhile: that is still known */
     put_z("s.scenario.json", HEAD EIN2 "]}\n");
     bn_chord('S', GK_MOD_CMD);
     bn_wait(0.3);
-    CHECK(bn_sees("another program"));
-    bn_click_on("Save over it");
+    CHECK(bn_says(T(gui_edit_over_other_program)));
+    bn_click_on(T(gui_edit_over_over));
     bn_wait(0.3);
     CHECK(strstr(get("s.scenario.json"), "B738") != NULL);
     CHECK(get("scenario-1.autosave")[0] == '\0');
@@ -493,9 +505,9 @@ static void library(void)
     bn_text t;
     int i;
     online();
-    CHECK(bn_click_on("File"));
+    CHECK(bn_click_on(T(gui_edit_bar_file)));
     bn_frames(3);
-    CHECK(bn_click_on("Open from the server"));
+    CHECK(bn_click_on(T(gui_edit_menu_open_server)));
     bn_frames(3);
     CHECK(bn_find("mike", 1, 0, &t));
     bn_move(t.r.x + 5.0f, t.r.y + 5.0f);
@@ -512,7 +524,7 @@ static void library(void)
         bn_frames(2);
         bn_chord('S', GK_MOD_CMD);
         bn_wait(1.0);
-        CHECK(!aed_dirty(air()) && !bn_sees("Cancel"));
+        CHECK(!aed_dirty(air()) && !bn_sees(T(gui_edit_over_cancel)));
         CHECK(strstr(desk_shelf(V2_SBX_F_SCENARIO, "mike", &n), i ? "B738" : "A321") != NULL);
     }
     /* someone else saves it */
@@ -523,9 +535,9 @@ static void library(void)
     bn_chord('S', GK_MOD_CMD);
     bn_wait(1.0);
     CHECK(strstr(desk_shelf(V2_SBX_F_SCENARIO, "mike", &n), "Theirs") != NULL);
-    CHECK(bn_sees("changed on the server"));
+    CHECK(bn_says(T(gui_edit_over_on_server)));
     shot("library");
-    bn_click_on("Save over it");
+    bn_click_on(T(gui_edit_over_over));
     bn_wait(1.0);
     CHECK(strstr(desk_shelf(V2_SBX_F_SCENARIO, "mike", &n), "A20N") != NULL && !aed_dirty(air()));
     bn_close();
@@ -536,28 +548,28 @@ static void no_answer(void)
 {
     size_t n;
     online();
-    CHECK(bn_click_on("Begin"));
+    CHECK(bn_click_on(T(gui_scenario_begin_new_button)));
     bn_wait(0.3);
-    CHECK(bn_click_on("New aircraft"));
+    CHECK(bn_click_on(T(gui_scenario_new)));
     bn_wait(0.6);
-    CHECK(bn_click_on("Scenario")); /* the panel's */
+    CHECK(bn_click_on(T(gui_scenario_tab_scenario))); /* the panel's */
     bn_wait(0.6);
     desk_flood = 1100;
-    CHECK(bn_click_on("Save there"));
+    CHECK(bn_click_on(T(gui_edit_server_save)));
     bn_wait(1.0);
     shot("no-answer");
     CHECK(desk_flood == 0 && desk_shelf(V2_SBX_F_SCENARIO, "EIZZ", &n) != NULL);
-    CHECK(bn_sees("answer did not arrive") && !bn_sees("is on the server.") && aed_dirty(air()));
-    CHECK(bn_click_on("Save there")); /* nothing hangs; and as it was there, it asks */
+    CHECK(bn_says(T(gui_edit_server_save_no_answer)) && !bn_says(T(gui_edit_server_saved)) && aed_dirty(air()));
+    CHECK(bn_click_on(T(gui_edit_server_save))); /* nothing hangs; and as it was there, it asks */
     bn_wait(0.6);
     shot("no-answer-2");
-    CHECK(bn_click_on("Replace"));
+    CHECK(bn_click_on(T(gui_edit_server_replace)));
     bn_wait(1.0);
-    CHECK(bn_sees("is on the server.") && !aed_dirty(air()));
+    CHECK(bn_says(T(gui_edit_server_saved)) && !aed_dirty(air()));
     /* the same with a file that is asked for */
-    CHECK(bn_click_on("File"));
+    CHECK(bn_click_on(T(gui_edit_bar_file)));
     bn_frames(3);
-    CHECK(bn_click_on("Open from the server"));
+    CHECK(bn_click_on(T(gui_edit_menu_open_server)));
     bn_frames(3);
     CHECK(bn_click_on("zulu"));
     bn_wait(1.0);
@@ -604,7 +616,7 @@ static void dialog(void)
     bn_wait(0.4);
     CHECK(bn_click_on("my-tower.scenario.json"));
     bn_wait(0.6);
-    CHECK(bn_click_on("By name"));
+    CHECK(bn_click_on(T(gui_files_by_time)));
     bn_wait(0.6);
     bn_key(NK_KEY_ENTER);
     bn_wait(0.4);
@@ -626,15 +638,15 @@ static void menu_and_tabs(void)
     begin();
     sbw_go(bn_w, SBW_SCENARIO);
     bn_frames(3);
-    CHECK(bn_click_on("File"));
+    CHECK(bn_click_on(T(gui_edit_bar_file)));
     bn_frames(3);
-    CHECK(bn_sees("Open from the server"));
+    CHECK(bn_sees(T(gui_edit_menu_open_server)));
     bn_chord('3', GK_MOD_CMD);
     bn_wait(0.3);
-    CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT && !bn_sees("Open from the server"));
+    CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT && !bn_sees(T(gui_edit_menu_open_server)));
     bn_chord('2', GK_MOD_CMD);
     bn_wait(0.3);
-    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO && !bn_sees("Open from the server"));
+    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO && !bn_sees(T(gui_edit_menu_open_server)));
     bn_close();
 }
 
@@ -700,7 +712,7 @@ static void figures(void)
         bn_key(NK_KEY_ENTER);
         bn_frames(3);
         shot("figures-open");
-        CHECK(bn_sees("ground") && sbx_acdef_unsaid(aed_aircraft(air(), 0), SBX_AC_UNSAID_ALT));
+        CHECK(bn_sees(T(gui_scenario_place_ground)) && sbx_acdef_unsaid(aed_aircraft(air(), 0), SBX_AC_UNSAID_ALT));
         CHECK(edk_typing(k, AF_ALT) == NULL || edk_typing(k, AF_ALT)[0] == '\0');
     }
     bn_close();
@@ -767,19 +779,19 @@ static void large(void)
     CHECK(aed_count(air()) == 4000);
     change(SBW_SCENARIO);
     bn_wait(8.0);
-    CHECK(kept("scenario-1.autosave") && !bn_sees("cannot be kept"));
+    CHECK(kept("scenario-1.autosave") && !not_kept());
     bn_chord('S', GK_MOD_CMD);
     bn_wait(0.5);
     bn_key(NK_KEY_ENTER); /* the name beside the old one */
     bn_wait(0.5);
-    CHECK(bn_sees("larger than 1 MB") && bn_sees("two scenarios") && !bn_sees("avement"));
+    CHECK(bn_says(T(gui_edit_save_not_saved_large_scenario)) && !bn_says(T(gui_edit_save_not_saved_large_airport)));
     CHECK(aed_dirty(air()) && !plat_exists(at("big.scenario.json"), NULL));
     shot("large");
     bn_close(); /* a crash */
     begin();
     sbw_go(bn_w, SBW_SCENARIO);
     bn_wait(0.2);
-    CHECK(bn_click_on("Bring it back"));
+    CHECK(bn_click_on(T(gui_edit_left_back)));
     bn_wait(0.5);
     CHECK(aed_count(air()) == 4000 && strcmp(aed_aircraft(air(), 0)->type, "B738") == 0 && strcmp(aed_aircraft(air(), 3999)->callsign, "EIN3999") == 0);
     bn_close();
@@ -820,7 +832,7 @@ static void too_much(void)
         ways = sbx_way_points(&apt()->now.d);
         bn_chord('D', GK_MOD_CMD);
         bn_frames(2);
-        told = bn_sees("would meet in too many");
+        told = bn_says(T(gui_airport_too_many_joins));
         CHECK(told == (sbx_way_points(&apt()->now.d) == ways));
         CHECK(sbx_way_points(&apt()->now.d) <= SBX_APT_MAX_WAY_POINTS);
         buf_init(&b, SBX_COPY_MAX);
@@ -831,13 +843,13 @@ static void too_much(void)
     CHECK(told);
     shot("too-much");
     bn_wait(8.0);
-    CHECK(kept("airport-1.autosave") && !bn_sees("cannot be kept"));
+    CHECK(kept("airport-1.autosave") && !not_kept());
     ways = apt()->now.d.ns;
     bn_close(); /* a crash */
     begin();
     sbw_go(bn_w, SBW_AIRPORT);
     bn_wait(0.2);
-    CHECK(bn_click_on("Bring it back"));
+    CHECK(bn_click_on(T(gui_edit_left_back)));
     bn_wait(0.5);
     CHECK(apt()->now.d.ns == ways);
     bn_close();
@@ -862,7 +874,7 @@ static void disk(void)
         struct timespec ms = {0, 1000000};
         (void)nanosleep(&ms, NULL);
         bn_frames(1);
-        told = bn_sees("cannot be kept for a crash");
+        told = bn_says(T(gui_edit_left_not_writable));
     }
     CHECK(told);
     CHECK(remove(at("scenario-1.autosave/full")) == 0 && remove(at("scenario-1.autosave")) == 0);
@@ -978,9 +990,9 @@ static void many_rows(void)
     }
     /* it is full, and that is the reason that is given */
     bn_key(NK_KEY_TEXT_SELECT_ALL);
-    CHECK(bn_click_on("Duplicate"));
+    CHECK(bn_click_on(T(gui_scenario_table_duplicate)));
     bn_wait(0.3);
-    CHECK(!bn_sees("Choose an aircraft first"));
+    CHECK(!bn_sees(T(gui_scenario_why_choose_one)));
     CHECK(bn_sees("4,000") || bn_sees("4000"));
     shot("full");
     bn_close();

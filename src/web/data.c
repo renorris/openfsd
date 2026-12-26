@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "core/json.h"
+#include "text/web.h"
 #include "web/internal.h"
 
 #define FEED_MIN_AGE_MS 5000
@@ -248,7 +249,7 @@ static void serve_feed(web *w, http_req *r)
         w->feed_valid = !w->feed.err;
     }
     if (!w->feed_valid) {
-        respond_text(r, 500, "datafeed unavailable\n");
+        respond_text(r, 500, NOSNIFF, TL(request_lang(r, NULL), web_plain_no_datafeed));
         return;
     }
     buf_init(&etag, 32);
@@ -534,12 +535,12 @@ static void serve_live(web *w, http_req *r)
         if (strcmp(o->ip, ip) == 0)
             same_ip++;
     if (w->n_subs >= LIVE_MAX_SUBS || same_ip >= LIVE_MAX_PER_IP) {
-        respond_text(r, 503, "too many live subscribers\n");
+        respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_too_many_live));
         return;
     }
     s = calloc(1, sizeof *s);
     if (s == NULL) {
-        respond_text(r, 503, "out of memory\n");
+        respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_out_of_memory));
         return;
     }
     s->w = w;
@@ -548,7 +549,7 @@ static void serve_live(web *w, http_req *r)
     /* stream_begin never writes, so on_close cannot run before we link s. */
     if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n" NOSNIFF, live_on_close, s) != 0) {
         free(s); /* on_close was not installed */
-        respond_text(r, 503, "connection closed\n"); /* frees r */
+        respond_text(r, 503, NOSNIFF, TL(request_lang(r, NULL), web_plain_closed)); /* frees r */
         return;
     }
     s->next = w->subs;
@@ -714,7 +715,7 @@ int data_route(web *w, http_req *r)
         if (snap)
             http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n" NOSNIFF, snap);
         else
-            respond_text(r, 500, "snapshot unavailable\n");
+            respond_text(r, 500, NOSNIFF, TL(request_lang(r, NULL), web_plain_no_snapshot));
     } else if (slice_eq_cstr(p, "/api/v1/live"))
         serve_live(w, r);
     else

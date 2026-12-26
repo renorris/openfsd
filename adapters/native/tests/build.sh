@@ -24,13 +24,15 @@ for arch in ${1:-x86 x64}; do
     *) echo "x86 or x64" >&2; exit 1 ;;
     esac
     out=$root/build/adapters-native/tests/$arch
+    nat=$root/build/adapters-native/$arch
+    make -s -C "$root" "adapters-native-$arch" # the words, for what is built before the adapter
     rm -rf "$out"
     mkdir -p "$out/client" "$out/clients/sample/native"
     $triple-g++ -std=c++17 -O2 -Wall -Wextra -shared -static -o "$out/client/sample-lib.dll" "$here/sample/lib.cpp" \
         -Wl,--out-implib,"$out/libsample.a"
     $triple-windres -o "$out/sample-res.o" "$here/sample/client.rc"
     $triple-g++ -std=c++17 -O2 -Wall -Wextra -static -mwindows -Wl,--export-all-symbols,--dynamicbase \
-        -I"$root/src" -I"$root/adapters/native" \
+        -I"$root/src" -I"$nat/gen" -I"$root/adapters/native" \
         -o "$out/client/sample.exe" "$here/sample/client.cpp" "$here/sample/drive.cpp" "$out/sample-res.o" "$out/libsample.a" -lgdi32 -ldbghelp
     n=2
     for v in missing twice bytes; do # other builds: a byte more at the end
@@ -55,19 +57,20 @@ for arch in ${1:-x86 x64}; do
     if [ -f "$lib/openfsd_adapter.dll" ]; then
         OPENFSD_ADAPTERS_DIR=$out/clients "$root/adapters/native/build.sh" --test-faults sample "$out/adapter-real" test
     fi
-    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -I"$root/src" -I"$root/adapters/native" -o "$out/run.exe" \
-        "$here/run.c" "$root/build/adapters-native/$arch/liblaunch.a" -ladvapi32 -lshell32 -lole32 -luuid -lbcrypt
+    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -I"$root/src" -I"$nat/gen" -I"$root/adapters/native" -o "$out/run.exe" \
+        "$here/run.c" "$nat/liblaunch.a" -ladvapi32 -lshell32 -lole32 -luuid -lbcrypt
+    words="$nat/src/core/text.o $nat/gen/text/langs.o $nat/gen/text/adapters.o"
     # the fault guard by itself, with a library that faults
     [ "$arch" = x64 ] || flags='-msse2 -mfpmath=sse -mstackrealign'
     # shellcheck disable=SC2086 # flags are words
     $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -shared -static -o "$out/guard-lib.dll" "$here/guard_lib.c" \
         -Wl,--out-implib,"$out/libguard.a"
     # shellcheck disable=SC2086
-    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -static -I"$root/src" -I"$root/adapters/native" -o "$out/guard-test.exe" \
-        "$here/guard_test.c" "$root/adapters/native/guard.c" "$root/adapters/native/winutil.c" "$out/libguard.a"
+    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -static -I"$root/src" -I"$nat/gen" -I"$root/adapters/native" -o "$out/guard-test.exe" \
+        "$here/guard_test.c" "$root/adapters/native/guard.c" "$root/adapters/native/winutil.c" $words "$out/libguard.a"
     # the log's own thread by itself
     # shellcheck disable=SC2086
-    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -static -I"$root/src" -I"$root/adapters/native" -o "$out/log-test.exe" \
+    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -static -I"$root/src" -I"$nat/gen" -I"$root/adapters/native" -o "$out/log-test.exe" \
         "$here/log_test.c" "$root/adapters/native/winutil.c"
     flags=''
 done

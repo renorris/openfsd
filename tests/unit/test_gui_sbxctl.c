@@ -8,6 +8,7 @@
 #include "gui/sbxctl.h"
 #include "gui/sbxroute.h"
 #include "sweatbox/sim.h"
+#include "text/gui.h"
 #include "harness.h"
 #include "suites.h"
 
@@ -104,17 +105,19 @@ static void test_actions(void)
     sct_action v[SCT_ACTIONS];
     int st, k = 0, helo;
     size_t i, j, n;
+    char cross[sizeof v[0].label];
     ac(&a, 1, "EIN12A", SBX_ST_HOLD_SHORT);
     memcpy(a.runway, "28R", 4);
     memcpy(a.hold_short, "28R", 4);
-    T_EQ_STR(line_of(&a, "Line up", &k), "pos");
+    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_line_up), &k), "pos");
     T_EQ_INT(k, SCT_FIRST);
-    T_EQ_STR(line_of(&a, "Take off, left traffic", &k), "ctomlt");
+    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_take_off_left), &k), "ctomlt");
     memcpy(a.hold_short, "01", 3);
-    T_EQ_STR(line_of(&a, "Cross 01", &k), "cross 01");
-    T_EQ_STR(line_of(&a, "Line up", &k), "");
+    (void)text_snprintf(cross, sizeof cross, T(gui_sweatbox_action_cross_runway), "01");
+    T_EQ_STR(line_of(&a, cross, &k), "cross 01");
+    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_line_up), &k), "");
     a.st = SBX_ST_FLYING;
-    T_EQ_STR(line_of(&a, "Left downwind", &k), "eld 28r");
+    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_join_left_downwind), &k), "eld 28r");
     a.st = SBX_ST_DOWNWIND;
     a.landing = SBX_LAND_TOUCH_GO;
     T_EQ_INT(sct_landings(&a, v), 4);
@@ -212,7 +215,7 @@ static void test_complete(void)
     T_ASSERT(next_is(&h, "POINTS"));
     hint_at("taxi k @1", &x, &h);
     T_ASSERT(offers(&h, "@101 "));
-    T_EQ_STR(h.v[0].note, "stand, taken");
+    T_EQ_STR(h.v[0].note, T(gui_sweatbox_offer_stand_taken));
     hint_at("p; in 30 cr", &x, &h);
     T_EQ_STR(h.v[0].text, "cross ");
     hint_at("spacing o", &x, &h);
@@ -245,7 +248,7 @@ static void test_complete(void)
 static void test_split(void)
 {
     const char *at = "ein12a, taxi k 28r; cto; ;RYR4CX, hold; p";
-    char to[16] = "", cmd[128], err[200];
+    char to[16] = "", cmd[128], err[400], want[400];
     T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), 1);
     T_EQ_STR(to, "EIN12A");
     T_EQ_STR(cmd, "taxi k 28r");
@@ -265,14 +268,15 @@ static void test_split(void)
         at = big;
         T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), 1);
         T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), -1);
-        T_EQ_STR(err, "That is too long.");
+        T_EQ_STR(err, T(gui_sweatbox_line_too_long));
         at = " ;; p";
         T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), 1);
     }
     to[0] = '\0';
     at = "in 30 cto";
     T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), -1);
-    T_ASSERT(strstr(err, "select one") != NULL);
+    (void)text_snprintf(want, sizeof want, T(gui_sweatbox_line_for_aircraft), 2, "in");
+    T_EQ_STR(err, want);
     T_ASSERT(sct_for_aircraft("in 30 cto") && !sct_for_aircraft("in 30 p") && !sct_for_aircraft("nosuch"));
 }
 

@@ -14,6 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 #define STEP_MS 30000u
 
 /* Run fn(param) on a thread of the child. 0 and its exit code, or -1. */
@@ -164,21 +167,20 @@ int oan_inject(const oan_product *p, const oan_wire_settings *s, const wchar_t *
     if (lib != NULL && dll != NULL)
         entry = entry_offset(dll);
     if (entry == 0 || GetFileAttributesW(lib) == INVALID_FILE_ATTRIBUTES) {
-        (void)snprintf(why, cap, "The openfsd adapter for %s is not complete. Install it again.", p->name);
+        (void)text_snprintf(why, cap, T(adapters_launch_incomplete), p->name);
         goto out;
     }
     if (!CreatePipe(&child_in, &to, &sa, OAN_FRAME_MAX + 64u) || !CreatePipe(&from, &child_out, &sa, OAN_FRAME_MAX + 64u) ||
         !SetHandleInformation(to, HANDLE_FLAG_INHERIT, 0) || !SetHandleInformation(from, HANDLE_FLAG_INHERIT, 0)) {
-        (void)snprintf(why, cap, "%s could not be started (no pipes, error %lu).", p->name, GetLastError());
+        (void)text_snprintf(why, cap, T(adapters_launch_no_pipes), p->name, (unsigned)GetLastError());
         goto out;
     }
     if (create(exe, cmdline, cwd, child_in, child_out, &pi) != 0) {
         DWORD e = GetLastError();
         if (e == ERROR_ELEVATION_REQUIRED)
-            (void)snprintf(why, cap, "%s is set to run as administrator. Turn that off in its properties: the openfsd adapter "
-                                     "works without it.", p->name);
+            (void)text_snprintf(why, cap, T(adapters_launch_administrator), p->name);
         else
-            (void)snprintf(why, cap, "%s could not be started (error %lu).", p->name, e);
+            (void)text_snprintf(why, cap, T(adapters_launch_not_started), p->name, (unsigned)e);
         goto out;
     }
     c->process = pi.hProcess;
@@ -195,7 +197,7 @@ int oan_inject(const oan_product *p, const oan_wire_settings *s, const wchar_t *
     (void)IsWow64Process(pi.hProcess, &wow_child);
     (void)IsWow64Process(GetCurrentProcess(), &wow_me);
     if (wow_child != wow_me) {
-        (void)snprintf(why, cap, "The openfsd adapter for %s was built for another architecture.", p->name);
+        (void)text_snprintf(why, cap, T(adapters_launch_architecture), p->name);
         goto out;
     }
     buf_init(&b, OAN_FRAME_MAX);
@@ -210,7 +212,7 @@ int oan_inject(const oan_product *p, const oan_wire_settings *s, const wchar_t *
     if (sent == 0 && remote_load(c, lib) != NULL)
         base = remote_load(c, dll);
     if (base == NULL) {
-        (void)snprintf(why, cap, "The openfsd adapter could not be loaded into %s. Security software may have blocked it.", p->name);
+        (void)text_snprintf(why, cap, T(adapters_launch_blocked), p->name);
         goto out;
     }
     arg = remote_copy(c->process, &st, sizeof st);
@@ -227,9 +229,12 @@ int oan_inject(const oan_product *p, const oan_wire_settings *s, const wchar_t *
                 code == 0 && type == OAN_F_READY)
                 r = 0;
         }
-        if (r != 0)
-            (void)snprintf(why, cap, "%s was not started, because the openfsd adapter does not fit it (%.200s).", p->name,
-                           type == OAN_F_FAILED && text[0] ? text : "it did not answer");
+        if (r != 0 && type == OAN_F_FAILED && text[0]) {
+            char part[201];
+            (void)text_snprintf(why, cap, T(adapters_launch_does_not_fit), p->name, oan_part(part, sizeof part, text));
+        } else if (r != 0) {
+            (void)text_snprintf(why, cap, T(adapters_launch_no_answer), p->name);
+        }
         free(text);
     }
 out:

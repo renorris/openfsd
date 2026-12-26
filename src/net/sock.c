@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "core/slice.h"
+#include "text/common.h"
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -117,7 +118,7 @@ static void raise_fd_limit(void)
             return;
     }
 #endif
-    log_debug("sock: could not raise the descriptor limit");
+    log_debug(TE(common_net_log_descriptor_limit));
 }
 #endif
 
@@ -305,7 +306,7 @@ static void drop_one(sock_t listener)
         close(c);
     spare_open();
     if (dropped++ % 1000u == 0)
-        log_warn("sock: out of file descriptors; dropping new connections (%lu so far)", dropped);
+        log_warn(TE(common_net_log_out_of_descriptors), dropped);
 }
 #endif
 

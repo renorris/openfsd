@@ -9,14 +9,33 @@
  * usage: node tests/web/live_check.js [live.js]      (make web-check)
  *
  * The columns of the tables are read from src/web/pages.c, so a column that
- * changes there and not in the script is found here. */
+ * changes there and not in the script is found here. The texts are those of
+ * locale/, which build/tools/text reads (make build/tools/text; TEXT_ARGS says
+ * which files, as the Makefile does). */
 'use strict';
+const childProcess = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
 const root = path.join(__dirname, '..', '..');
 const script = process.argv[2] || path.join(root, 'src/web/static/live.js');
+
+/* A section of the locale: {key: text}. */
+function texts(section) {
+  const args = process.env.TEXT_ARGS ? process.env.TEXT_ARGS.split(/\s+/).filter(Boolean)
+    : ['--lang', 'en', path.join(root, 'locale', 'en.toml')];
+  const tool = path.resolve(root, process.env.BUILD || 'build', 'tools', 'text');
+  return JSON.parse(childProcess.execFileSync(tool, args.concat('--json', section), { cwd: root, encoding: 'utf8' }));
+}
+const LIVE = texts('web.live'), PAGE = texts('web.overview');
+/* One of the script's texts, filled in. */
+function live(key, values) {
+  if (!(key in LIVE)) throw new Error('no text web.live.' + key);
+  return LIVE[key].replace(/\{(\w+)\}/g, (whole, name) => (values && name in values ? String(values[name]) : whole));
+}
+/* What comes before a text's first placeholder. */
+const beginning = (key) => LIVE[key].split('{')[0];
 
 let checks = 0, failures = 0, step = '';
 function check(ok, what) {
@@ -177,13 +196,14 @@ function make(tag, attrs, ...children) {
   return n;
 }
 
-/* The tables' headings, from the page's source. */
+/* The tables' columns, from the page's source: the keys of their headings
+ * (web.overview.column_callsign: "callsign"). */
 function columns(table) {
   const src = fs.readFileSync(path.join(root, 'src/web/pages.c'), 'utf8');
-  const call = src.match(new RegExp('live_head\\(b, "' + table + '",([^;]*), sup\\);'));
-  if (!call) throw new Error('no live_head for ' + table + ' in src/web/pages.c');
-  const html = call[1].match(/"[^"]*"/g).map((s) => s.slice(1, -1)).join('');
-  return html.match(/<th>[^<]*/g).map((s) => s.slice(4));
+  const list = src.match(new RegExp('text_ref ' + table + '_columns\\[\\w*\\] = \\{([^}]*)\\}'));
+  if (!list || !new RegExp('live_head\\(q, "' + table + '", ' + table + '_columns, sup\\);').test(src))
+    throw new Error('no columns for ' + table + ' in src/web/pages.c');
+  return list[1].match(/web_overview_column_\w+/g).map((s) => s.slice('web_overview_column_'.length));
 }
 const COLUMNS = { atc: columns('atc'), pilots: columns('pilots') };
 
@@ -257,7 +277,7 @@ function leaflet(box) {
   return {
     map: () => map,
     the: map,
-    tileLayer: () => ({ addTo: () => {} }),
+    tileLayer: (url, options) => { map.credit = options.attribution; return { addTo: () => {} }; },
     DomUtil: { setPosition: () => {}, setTransform: () => {} },
     DomEvent: { disableClickPropagation: () => {}, disableScrollPropagation: () => {} }
   };
@@ -280,16 +300,19 @@ function settle(ms) {
   now = until;
 }
 
-/* The page as the server sends it, with the script running on it. */
-function open(who, viewer) {
+/* The page as the server sends it, with the script running on it. other: {lang, texts} for a page that is not in
+ * the language of LIVE. */
+function open(who, viewer, other) {
   const doc = make('html');
+  doc.lang = other ? other.lang : 'en';
   const head = make('head'), body = make('body');
   doc.append(head, body);
   const kick = () => make('form', { action: '/online/kick' }, make('input', { name: 'csrf', value: 'token' }),
-    make('input', { name: 'id', value: '' }), make('input', { name: 'reason' }), make('button', {}, 'Kick'));
+    make('input', { name: 'id', value: '' }), make('input', { name: 'reason' }), make('button', {}, PAGE.kick));
   const extra = viewer ? [make('th', { class: 'act' })] : [];
   body.append(make('strong', { id: 'n-total' }, String(who.length)),
-    make('span', { id: 'live-state' }, 'Updates when JavaScript is on.'), make('div', { id: 'map' }));
+    make('span', { id: 'live-state' }, PAGE.no_script), make('div', { id: 'map' }),
+    make('script', { id: 'text', type: 'application/json' }, JSON.stringify(other ? other.texts : LIVE)));
   if (viewer) {
     const t = make('template', { id: 'kick', 'data-cid': String(viewer.cid), 'data-rating': String(viewer.rating) });
     t.content = make('#fragment', {}, kick());
@@ -299,9 +322,9 @@ function open(who, viewer) {
     const mine = who.filter((c) => (c.kind === 'atc') === (id === 'atc'));
     const rows = mine.map((c) => make('tr', { 'data-cs': c.id }, make('td', { class: 'cs' }, c.callsign),
       ...COLUMNS[id].slice(1).map(() => make('td')), ...(viewer ? [make('td', { class: 'act' }, kick())] : [])));
-    const none = make('tr', { class: 'empty' }, make('td', {}, 'None.'));
+    const none = make('tr', { class: 'empty' }, make('td', {}, id === 'atc' ? LIVE.no_controllers : LIVE.no_pilots));
     body.append(make('table', { id: id },
-      make('thead', {}, make('tr', {}, ...COLUMNS[id].map((c) => make('th', {}, c)), ...extra.map((n) => n.cloneNode()))),
+      make('thead', {}, make('tr', {}, ...COLUMNS[id].map((c) => make('th', {}, PAGE['column_' + c])), ...extra.map((n) => n.cloneNode()))),
       make('tbody', {}, ...(rows.length ? rows : [none]))));
   });
 
@@ -311,6 +334,7 @@ function open(who, viewer) {
   streams = [];
   drawn = { aircraft: 0, circles: 0, labels: [] };
   const document = {
+    documentElement: doc,
     head: head,
     createElement: (t) => new Node_(t),
     createTextNode: text,
@@ -343,13 +367,13 @@ function open(who, viewer) {
     count: () => document.getElementById('n-total').textContent,
     state: () => document.getElementById('live-state').textContent,
     row: (c) => doc.querySelectorAll('tr[data-cs]').filter((tr) => tr.dataset.cs === c.id)[0],
-    /* what the row says under a heading */
+    /* what the row says in a column */
     cell: (c, column) => {
       const tr = page.row(c), id = c.kind === 'atc' ? 'atc' : 'pilots';
       return tr ? tr.cells[COLUMNS[id].indexOf(column)].textContent : null;
     },
     rows: (id) => doc.querySelectorAll('#' + id + ' tr[data-cs]').map((tr) => tr.cells[0].textContent.split(' ')[0]).sort(),
-    empty: (id) => doc.querySelectorAll('#' + id + ' tr.empty').length,
+    empty: (id) => doc.querySelectorAll('#' + id + ' tr.empty').map((tr) => tr.textContent),
     card: () => doc.querySelector('.map-card')
   };
   return page;
@@ -379,20 +403,22 @@ function agree(page, who, what) {
   same(page.count(), String(who.length), what + ': the count');
   same(page.rows('pilots'), names('pilot'), what + ': the pilots');
   same(page.rows('atc'), names('atc'), what + ': the controllers');
-  same([page.empty('pilots'), page.empty('atc')], [names('pilot').length ? 0 : 1, names('atc').length ? 0 : 1],
+  same([page.empty('pilots'), page.empty('atc')],
+    [names('pilot').length ? [] : [live('no_pilots')], names('atc').length ? [] : [live('no_controllers')]],
     what + ': the rows "nobody online"');
   same([drawn.aircraft, drawn.circles], [names('pilot').length, names('atc').length], what + ': aircraft and controllers drawn');
   who.forEach((c) => {
     const cell = (n) => page.cell(c, n), id = c.callsign + ' ';
-    same(cell('Callsign'), c.callsign + (c.v2 ? ' v2' : ''), what + ': ' + id + 'callsign');
-    same(cell('Name'), c.name + ' ' + c.cid, what + ': ' + id + 'name');
-    same(cell('Rating'), ['OBS', 'S1', 'S2', 'S3'][c.network_rating - 1], what + ': ' + id + 'rating');
-    same(cell('Client'), c.client || '—', what + ': ' + id + 'client');
+    same(cell('callsign'), c.callsign + (c.v2 ? ' v2' : ''), what + ': ' + id + 'callsign');
+    same(cell('name'), c.name + ' ' + c.cid, what + ': ' + id + 'name');
+    same(cell('rating'), ['OBS', 'S1', 'S2', 'S3'][c.network_rating - 1], what + ': ' + id + 'rating');
+    same(cell('client'), c.client || '—', what + ': ' + id + 'client');
     if (c.kind === 'atc') {
-      same([cell('Frequency'), cell('Facility'), cell('Range')], [c.frequency, 'TWR', c.visual_range + ' nm'], what + ': ' + id);
+      same([cell('frequency'), cell('facility'), cell('range')],
+        [c.frequency, 'TWR', live('range', { miles: c.visual_range })], what + ': ' + id);
     } else {
-      same([cell('Altitude'), cell('Speed'), cell('Squawk')],
-        [c.altitude + ' ft', c.groundspeed + ' kt', c.transponder], what + ': ' + id);
+      same([cell('altitude'), cell('speed'), cell('squawk')],
+        [live('altitude', { feet: c.altitude }), live('speed', { knots: c.groundspeed }), c.transponder], what + ': ' + id);
     }
   });
 }
@@ -459,10 +485,10 @@ run('the stream breaks and comes back', () => {
   const a = pilot('EIN100'), b = pilot('RYR1'), c = pilot('BAW7'), page = open([a, b]);
   send(page, 'snapshot', [a, b]);
   const well = page.state();
-  check(/update by themselves/.test(well), 'the page says that it is live: ' + well);
+  same(well, live('updating'), 'the page while it is live');
   page.stream.broken(false);
   settle();
-  check(/^Not updating/.test(page.state()), 'the page says that it is not live: ' + page.state());
+  check(page.state().startsWith(beginning('not_updating')), 'the page says that it is not live: ' + page.state());
   agree(page, [a, b], 'broken');
   same(streams.length, 1, 'streams while the browser tries again by itself');
   a.altitude = 7000;
@@ -480,11 +506,11 @@ run('a proxy answers for the server while it restarts', () => {
     same(streams.length, i, 'streams right after answer ' + i);
     settle(15000);
     same(streams.length, i + 1, 'streams 15 s after answer ' + i);
-    check(/^Not updating/.test(page.state()), 'the page says that it is not live: ' + page.state());
+    check(page.state().startsWith(beginning('not_updating')), 'the page says that it is not live: ' + page.state());
   }
   send(page, 'snapshot', [b]);
   agree(page, [b], 'back');
-  check(/update by themselves/.test(page.state()), 'the page says that it is live: ' + page.state());
+  same(page.state(), live('updating'), 'the page while it is live');
 });
 
 run('a tab nobody looks at', () => {
@@ -522,12 +548,18 @@ run('a row and its card', () => {
   page.row(a).cells[0].click();
   settle();
   same(page.card().hidden, false, 'the card');
-  check(/EIN100.*A320.*3,000 ft.*EIDW → EGLL.*LIFFY/.test(page.card().textContent), 'the card says ' + page.card().textContent);
+  const says = () => page.card().querySelectorAll('dt').map((dt, i) => [dt.textContent, page.card().querySelectorAll('dd')[i].textContent]);
+  same(page.card().querySelector('.sub').textContent, a.name + ' · ' + a.cid + ' · A320', 'under the callsign');
+  same(says(), [[live('card_altitude'), live('altitude', { feet: '3,000' })], [live('card_speed'), live('speed', { knots: 180 })],
+    [live('card_heading'), '090°'], [live('card_squawk'), '1200'], [live('card_flight'), 'EIDW → EGLL'],
+    [live('card_cruise'), '35000']], 'the card');
+  same([page.card().querySelector('h3').textContent, page.card().querySelector('.route').textContent], ['EIN100', 'LIFFY'],
+    'callsign and route');
   same(page.map.at, [a.latitude, a.longitude], 'the map goes there');
   check(page.row(a).classList.contains('sel'), 'the row is marked');
   a.altitude = 4000;
   send(page, 'delta', delta([Object.assign({}, a)], []));
-  check(/4,000 ft/.test(page.card().textContent), 'the card follows: ' + page.card().textContent);
+  same(says()[0][1], live('altitude', { feet: '4,000' }), 'the card follows');
   send(page, 'delta', delta([], [a]));
   same(page.card().hidden, true, 'the card of someone who went');
 });
@@ -550,6 +582,50 @@ run('Kick, for who may', () => {
   page = open([]);
   send(page, 'snapshot', [p]);
   same([kick(page, p), page.row(p).cells.length], [null, COLUMNS.pilots.length], 'a visitor');
+});
+
+run('the card of a controller', () => {
+  const c = atc('EIDW_TWR', { network_rating: 0 }), page = open([c]);
+  send(page, 'snapshot', [c]);
+  page.row(c).cells[0].click();
+  settle();
+  same(page.card().querySelectorAll('dt').map((n) => n.textContent),
+    ['card_frequency', 'card_facility', 'card_rating', 'card_range'].map((k) => live(k)), 'what each value is');
+  same(page.card().querySelectorAll('dd').map((n) => n.textContent),
+    ['118.600', 'TWR', live('rating_suspended'), live('range', { miles: 50 })], 'the values');
+});
+
+run('the map around the traffic', () => {
+  const page = open([]), box = page.card().parentNode;
+  same(box.querySelector('.map-legend').querySelectorAll('span').map((n) => n.textContent),
+    ['ground', 'low', 'middle', 'high', 'atc'].map((k) => live('legend_' + k)), 'the legend');
+  same(page.map.credit, live('map_credit', { link_start: '<a href="https://www.openstreetmap.org/copyright">', link_end: '</a>' }),
+    'the credit');
+  same(page.card().querySelector('button').getAttribute('aria-label'), live('close'), 'the button that closes the card');
+});
+
+/* Made-up texts: Polish has a form of its own for 2 to 4. */
+run('a language with more plural forms, and markup in a text', () => {
+  const texts = Object.assign({}, LIVE, { 'range.one': '{miles} mila', 'range.few': '{miles} mile', 'range.many': '{miles} mil',
+    'range.other': '{miles} mili', updating: '<b>{nobody}</b>', map_credit: '<i>{link_start}A&B{link_end}' });
+  delete texts.range;
+  const who = [1, 3, 40].map((n, i) => atc('CTR' + i, { visual_range: n }));
+  let page = open(who, null, { lang: 'pl', texts: texts });
+  send(page, 'snapshot', who);
+  same(who.map((c) => page.cell(c, 'range')), ['1 mila', '3 mile', '40 mil'], 'ranges');
+  same(page.state(), '<b>{nobody}</b>', 'a text is text, and a placeholder nobody fills stays');
+  same(page.map.credit, '&lt;i&gt;<a href="https://www.openstreetmap.org/copyright">A&amp;B</a>', 'the credit is escaped');
+  page = open(who, null, { lang: 'not a language', texts: texts });
+  send(page, 'snapshot', who);
+  same(who.map((c) => page.cell(c, 'range')), ['1 mila', '3 mili', '40 mili'], 'ranges in a language nobody knows');
+});
+
+run('every text the script asks for is in the locale, and the other way round', () => {
+  const src = fs.readFileSync(script, 'utf8');
+  const asked = new Set(Array.from(src.matchAll(/\bt\('(\w+)'/g), (m) => m[1]));
+  const there = new Set(Object.keys(LIVE).map((k) => k.replace(/\.\w+$/, '')));
+  same(Array.from(asked).filter((k) => !there.has(k)), [], 'asked for and not there');
+  same(Array.from(there).filter((k) => !asked.has(k)), [], 'there and never asked for');
 });
 
 run('what the script looks for is on the page', () => {

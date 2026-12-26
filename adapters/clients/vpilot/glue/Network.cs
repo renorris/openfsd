@@ -131,33 +131,33 @@ namespace Openfsd.Adapter.Vpilot
         private static bool NoStatusPage(ref string[] __result)
         {
             __result = new string[0];
-            host.Log.Write("vPilot asked for a network status page: refused");
+            host.Log.Write(Openfsd.Text.LogNoStatusPage);
             return false;
         }
 
         private static bool NoServerPage(ref List<global::v> __result)
         {
-            host.Log.Write("vPilot asked for a server list: refused");
+            host.Log.Write(Openfsd.Text.LogNoServerList);
             __result = new List<global::v>();
             return false;
         }
 
         private static bool NoLoginToken(ref Task __result)
         {
-            host.Log.Write("vPilot asked for a login token: refused");
+            host.Log.Write(Openfsd.Text.LogNoLoginToken);
             __result = Task.FromResult(false);
             return false;
         }
 
         private static bool NoSocket()
         {
-            host.Log.Write("vPilot wanted a connection of its own: refused");
+            host.Log.Write(Openfsd.Text.LogNoConnection);
             return false;
         }
 
         private static bool NoPacket()
         {
-            host.Log.Write("vPilot wanted to send a packet: dropped");
+            host.Log.Write(Openfsd.Text.LogNoPacket);
             return false;
         }
 
@@ -170,9 +170,9 @@ namespace Openfsd.Adapter.Vpilot
             Traffic = new Traffic(host, __instance);
             ui = SynchronizationContext.Current;
             host.Session.Pump(ui);
-            host.Log.Write("vPilot's window is shown" + (WithVoice ? "" : ", without voice"));
+            host.Log.Write(WithVoice ? Openfsd.Text.LogWindow : Openfsd.Text.LogWindowNoVoice);
             if (!WithVoice && VpilotInfo.NoSound)
-                Say(NotificationType.Warning, "There are no speakers and no headset, so vPilot has no voice. To use it, connect some and start vPilot again.");
+                Say(NotificationType.Warning, Openfsd.Text.MessageNoSound);
         }
 
         private static void Quitting()
@@ -200,13 +200,13 @@ namespace Openfsd.Adapter.Vpilot
             Sim.Hold(true);
             if (menu != null)
                 return;
-            host.Log.Write("the flight ended: waiting for another one");
-            Say(NotificationType.Info, "Your flight has ended. You stay on " + network + " for a minute, in case you load another one.");
+            host.Log.Write(Openfsd.Text.LogFlightEnded);
+            Say(NotificationType.Info, Openfsd.Text.MessageFlightEnded(network));
             menu = new System.Windows.Forms.Timer { Interval = MenuMs };
             menu.Tick += (o, e) =>
             {
                 StopWaiting();
-                host.Log.Write("no other flight in a minute");
+                host.Log.Write(Openfsd.Text.LogNoOtherFlight);
                 Leave(true);
             };
             menu.Start();
@@ -230,7 +230,7 @@ namespace Openfsd.Adapter.Vpilot
             if (!Sim.InMenu)
             {
                 if (menu != null)
-                    host.Log.Write("another flight was loaded: the session goes on");
+                    host.Log.Write(Openfsd.Text.LogOtherFlight);
                 StopWaiting();
                 Sim.Hold(false);
             }
@@ -284,7 +284,7 @@ namespace Openfsd.Adapter.Vpilot
             if (!ok)
             {
                 connecting = false;
-                Say(NotificationType.Error, "The callsign " + info.Callsign + " cannot be used on " + network + ". Choose another one, then connect again.");
+                Say(NotificationType.Error, Openfsd.Text.MessageCallsignRefused(info.Callsign, network));
                 failed.Raise(__instance, VpilotEventArgs.Empty);
                 return false;
             }
@@ -292,7 +292,7 @@ namespace Openfsd.Adapter.Vpilot
             if (info.ObserverMode)
                 OwnPlace(true);
             if (!Sim.Flying)
-                Say(NotificationType.Info, "No flight is loaded in the simulator yet. Others see you, and you see them, once it is.");
+                Say(NotificationType.Info, Openfsd.Text.MessageNoFlight);
             Changed(OaState.Connecting, NetText.Connecting(network, info.Callsign));
             return false;
         }
@@ -329,7 +329,7 @@ namespace Openfsd.Adapter.Vpilot
             leaving = true;
             StopWaiting();
             disconnecting.Raise(manager, VpilotEventArgs.Empty);
-            host.Log.Write(byUser ? "vPilot disconnects" : "the simulator was lost: the network keeps the session for a while");
+            host.Log.Write(byUser ? Openfsd.Text.LogDisconnects : Openfsd.Text.LogSimulatorLost);
             if (byUser)
                 host.Session.Disconnect();
             else
@@ -457,7 +457,7 @@ namespace Openfsd.Adapter.Vpilot
             Traffic.Clear();
             Muted(false);
             // vPilot leaves voice by itself when it hears that it is offline, which is posted to this thread.
-            ui.Post(_ => voice.Over("You are offline."), null);
+            ui.Post(_ => voice.Over(Openfsd.Text.SessionVoiceOffline), null);
         }
 
         // ---- messages in ----
@@ -478,7 +478,7 @@ namespace Openfsd.Adapter.Vpilot
                     // vPilot asks everybody it shows for a name, a type and more, by itself: nobody waits for
                     // those answers, and the user's own message to the same station has its own error.
                     if (m.Code == NotOnline && (m.Op == (int)OaMessageType.Query || m.Op == (int)OaMessageType.PlaneRequest) && !AskedByUser(m))
-                        host.Log.Write("no answer: " + Error(m, text));
+                        host.Log.Write(Openfsd.Text.LogNoAnswer(Openfsd.Adapters.Text.InEnglish(() => Error(m, text))));
                     else
                         Say(NotificationType.Error, Error(m, text));
                     break;
@@ -535,8 +535,7 @@ namespace Openfsd.Adapter.Vpilot
                     }
                     privateText.Raise(manager, new NetworkDataReceivedEventArgs(from, text));
                     if (info.TowerViewMode)
-                        SendPrivateText(from, "This is a vPilot tower view connection. The user is unable to respond to this message. " +
-                            "Please contact them through their ATC client connection.");
+                        SendPrivateText(from, Openfsd.Adapters.Text.InEnglish(() => Openfsd.Text.SessionTowerView));
                     break;
             }
         }
@@ -586,10 +585,10 @@ namespace Openfsd.Adapter.Vpilot
             string about = NetText.Clean(string.IsNullOrEmpty(m.TargetName) ? m.Name : m.TargetName, 24);
             switch (m.Code)
             {
-                case NotOnline: return (about.Length > 0 ? about : "That station") + " is not online.";
-                case 8: return "There is no flight plan" + (about.Length > 0 ? " for " + about : "") + ".";
-                case 9: return "There is no weather report" + (about.Length > 0 ? " for " + about : "") + ".";
-                default: return network + " says: " + text + (about.Length > 0 ? " (" + about + ")" : "");
+                case NotOnline: return about.Length > 0 ? Openfsd.Text.MessageStationOffline(about) : Openfsd.Text.MessageSomeStationOffline;
+                case 8: return about.Length > 0 ? Openfsd.Text.MessageNoPlanFor(about) : Openfsd.Text.MessageNoPlan;
+                case 9: return about.Length > 0 ? Openfsd.Text.MessageNoWeatherFor(about) : Openfsd.Text.MessageNoWeather;
+                default: return about.Length > 0 ? Openfsd.Text.MessageServerSaysAbout(network, text, about) : Openfsd.Text.MessageServerSays(network, text);
             }
         }
 
@@ -661,7 +660,7 @@ namespace Openfsd.Adapter.Vpilot
                     atisEnd.Raise(manager, new NetworkDataReceivedEventArgs(from));
                     break;
                 case OaAtisOp.Logoff:
-                    atisLine.Raise(manager, new NetworkDataReceivedEventArgs(from, "Estimated Logoff Time: " + text));
+                    atisLine.Raise(manager, new NetworkDataReceivedEventArgs(from, Openfsd.Text.SessionControllerLeaves(text)));
                     break;
                 default:
                     atisLine.Raise(manager, new NetworkDataReceivedEventArgs(from, text));
@@ -827,9 +826,8 @@ namespace Openfsd.Adapter.Vpilot
             aircraft = title;
             string type = Startup.TypeOf(title, simulator(manager));
             if (changed && connected && !string.Equals(type, info.TypeCode, StringComparison.OrdinalIgnoreCase))
-                Say(NotificationType.Warning, "You changed the aircraft in the simulator. Others still see type " + info.TypeCode + ". " + (type != null
-                    ? "Disconnect and connect again: the type " + type + " is filled in for you."
-                    : "If that is wrong now, disconnect and connect again with the new type."));
+                Say(NotificationType.Warning, type != null
+                    ? Openfsd.Text.MessageAircraftChangedKnown(info.TypeCode, type) : Openfsd.Text.MessageAircraftChanged(info.TypeCode));
         }
 
         private static string connectedIn; // the simulator's name of the aircraft at the last connect

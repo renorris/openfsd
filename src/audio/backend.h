@@ -9,6 +9,7 @@
 #define OPENFSD_AUDIO_BACKEND_H
 
 #include "audio/audio.h"
+#include "core/text.h"
 
 /* Where an open device's blocks go: one per stream, as old as the audio. */
 typedef struct audio_port audio_port;
@@ -41,7 +42,8 @@ typedef struct {
 typedef struct {
     char name[AUDIO_NAME_MAX];
     uint32_t latency_us;
-    char detail[96];          /* of an error, for the end of a sentence; may be "" */
+    text_ref why;             /* of an error, for the end of a sentence; NULL: detail */
+    char detail[96];          /* the system's words for it; may be "" */
 } audio_opened;
 
 struct audio_backend {

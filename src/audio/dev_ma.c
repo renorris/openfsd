@@ -20,6 +20,7 @@
 #include "audio/ma.h"
 #include "core/atomic.h"
 #include "core/log.h"
+#include "text/voice.h"
 
 typedef struct {
     ma_context ma;
@@ -61,12 +62,12 @@ static a32 g_none, g_said;
 
 void audio_no_devices(void) { a32_store(&g_none, 1); }
 
-static int none_allowed(const char *what)
+static int none_allowed(const char *line)
 {
     if (a32_load(&g_none) == 0)
         return 0;
     if (a32_swap(&g_said, 1) == 0) /* it is tried again and again */
-        log_warn("voice: %s refused: this program must not use the computer's sound devices", what);
+        log_warn("%s", line);
     return 1;
 }
 
@@ -77,7 +78,7 @@ static audio_err sys_start(void *arg, void **ctx)
     sys *s = calloc(1, sizeof *s);
     ma_result r;
     (void)arg;
-    if (none_allowed("the sound system was")) {
+    if (none_allowed(TE(voice_log_refused_system))) {
         free(s);
         return AUDIO_ERR_DENIED;
     }
@@ -86,11 +87,11 @@ static audio_err sys_start(void *arg, void **ctx)
     c.pulse.pApplicationName = "openfsd";
     r = ma_context_init(order, sizeof order / sizeof order[0], &c, &s->ma);
     if (r != MA_SUCCESS) {
-        log_debug("voice: no sound system: %s", ma_result_description(r));
+        log_debug(TE(voice_log_no_system), ma_result_description(r));
         free(s);
         return AUDIO_ERR_OTHER;
     }
-    log_debug("voice: sound through %s", ma_get_backend_name(s->ma.backend));
+    log_debug(TE(voice_log_system), ma_get_backend_name(s->ma.backend));
     *ctx = s;
     return AUDIO_OK;
 }
@@ -198,7 +199,7 @@ static int sys_list(void *ctx, audio_devinfo *out, size_t max)
     ma_result r = ma_context_get_devices(&s->ma, &play, &nplay, &capture, &ncapture);
     s->n = 0;
     if (r != MA_SUCCESS) {
-        log_debug("voice: devices cannot be listed: %s", ma_result_description(r));
+        log_debug(TE(voice_log_no_list), ma_result_description(r));
         return -1;
     }
     /* ALSA can have dozens of outputs: they must not crowd out the microphones. */
@@ -258,7 +259,7 @@ static audio_err sys_open(void *ctx, const audio_want *w, void **dev, audio_open
     ma_result r;
     sys_dev *d;
     size_t i;
-    if (none_allowed(input ? "a microphone was" : "an output was"))
+    if (none_allowed(input ? TE(voice_log_refused_microphone) : TE(voice_log_refused_output)))
         return AUDIO_ERR_DENIED;
     if (s == NULL)
         return AUDIO_ERR_OTHER;
@@ -291,8 +292,8 @@ static audio_err sys_open(void *ctx, const audio_want *w, void **dev, audio_open
     c.playback.channels = 1;
     c.wasapi.usage = ma_wasapi_usage_pro_audio; /* MMCSS for its thread */
     c.wasapi.noAutoStreamRouting = MA_TRUE;
-    c.pulse.pStreamNamePlayback = "Voice";
-    c.pulse.pStreamNameCapture = "Voice";
+    c.pulse.pStreamNamePlayback = T(voice_device_stream);
+    c.pulse.pStreamNameCapture = T(voice_device_stream);
     r = ma_device_init(&s->ma, &c, &d->ma);
     if (r != MA_SUCCESS) {
         detail_of(r, out->detail, sizeof out->detail);
@@ -316,8 +317,10 @@ static audio_err sys_open(void *ctx, const audio_want *w, void **dev, audio_open
         ma_uint32 periods = input || s->ma.backend == ma_backend_coreaudio ? 1 : d->ma.playback.internalPeriods;
         if (rate > 0)
             out->latency_us = (uint32_t)((uint64_t)period * periods * 1000000u / rate);
-        log_debug("voice: %s open, %u x %u samples at %u Hz", input ? "input" : "output", (unsigned)periods,
-                  (unsigned)period, (unsigned)rate);
+        if (input)
+            log_debug(TE(voice_log_input_open), (unsigned)periods, (unsigned)period, (unsigned)rate);
+        else
+            log_debug(TE(voice_log_output_open), (unsigned)periods, (unsigned)period, (unsigned)rate);
     }
     if (out->name[0] == '\0') { /* the system chose */
         char name[MA_MAX_DEVICE_NAME_LENGTH + 1];

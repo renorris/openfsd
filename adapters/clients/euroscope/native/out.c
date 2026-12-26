@@ -15,6 +15,7 @@
 #include "glue.h"
 #include "radio.h"
 #include "voice.h"
+#include "text/euroscope.h"
 
 #define O(ret, name, args) ret(OAN_THISCALL *o_##name) args;
 O(void, send_line, (void *, char **, int, int, char **, int))
@@ -56,7 +57,7 @@ static void init(oa_msg *m, int type)
 static void out(const oa_msg *m)
 {
     if (oa_send(oan_session(), m) != 0)
-        oan_log("message type %d was not sent", (int)m->type);
+        oan_log(TE(euroscope_log_message_not_sent), (int)m->type);
 }
 
 /* FSD's recipient notation, as the program keeps it. */
@@ -394,7 +395,7 @@ void es_controller_changed(int force)
         return;
     last = c;
     if (oa_set_controller(oan_session(), &c) != 0)
-        oan_log("the own position was not taken: facility %d, %u frequencies, %.4f %.4f", (int)c.facility, (unsigned)c.nfreq,
+        oan_log(TE(euroscope_log_position), (int)c.facility, (unsigned)c.nfreq,
                 c.lat[0], c.lon[0]);
 }
 
@@ -468,7 +469,7 @@ void OAN_THISCALL d_send_line(void *comm, char **line, int kind, int sock, char 
             if (strncmp(s, "$CQ", 3) == 0 || strncmp(s, "$CR", 3) == 0)
                 answer(s);
             else
-                oan_log("not passed on: a message of kind %.3s", s);
+                oan_log(TE(euroscope_log_not_passed_on), s);
         }
     } OAN_END;
     o_send_line(comm, line, kind, sock, from, log);

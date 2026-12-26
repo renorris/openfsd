@@ -10,10 +10,12 @@
 
 #include "core/compat.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "ctl/internal.h"
+#include "text/server.h"
 #include "v2/msg.h"
 #include "v2/p2p.h"
 
@@ -146,16 +148,16 @@ static void check_leader(ctl_core *k)
     if (lead && !k->leader && !has_token_key(k->c))
         lead = 0; /* a group that is founding itself: its first key comes in a moment */
     if (lead && !k->leader)
-        log_info("ctl: core leading (term %llu)", (unsigned long long)term);
+        log_info(TE(server_ctl_log_core_leading), (unsigned long long)term);
     if (!lead && k->leader) {
         size_t i;
-        log_info("ctl: core lost leadership: edges reconnect to the new leader");
+        log_info(TE(server_ctl_log_core_lost_leadership));
         for (i = 0; i < k->ne; i++) {
             if (k->e[i].used && k->e[i].link != NULL && !k->e[i].local) {
                 ctl_link *l = k->e[i].link;
                 k->e[i].link = NULL;
                 l->user = NULL;
-                link_close(l, "not leader");
+                link_close(l, TE(server_ctl_log_closed_not_leader));
             }
         }
     }
@@ -545,7 +547,7 @@ int core_accept(ctl_core *k, ctl_link *l, const ctl_hello *h)
     if (h->role != CTL_ROLE_EDGE && h->role != CTL_ROLE_RELAY)
         return -1;
     if (!key_allowed(k, l->remote_key)) {
-        log_warn("ctl: refused node %u: key not in --edge-keys", (unsigned)h->id);
+        log_warn(TE(server_ctl_log_refused_key), (unsigned)h->id);
         return -1;
     }
     return 0;
@@ -567,8 +569,7 @@ static void edge_died(ctl_core *k, core_edge *e, const char *why)
     long long until = now_ms(k) + (long long)k->c->cfg.orphan_ms;
     if (!e->alive)
         return;
-    log_info("ctl: %s %u lost (%s): its sessions may resume on other edges", e->role == CTL_ROLE_RELAY ? "relay" : "edge",
-             (unsigned)e->id, why);
+    log_info(TE(server_ctl_log_lost), e->role == CTL_ROLE_RELAY ? "relay" : "edge", (unsigned)e->id, why);
     e->alive = 0;
     k->expired++;
     if (e->link != NULL) {
@@ -669,6 +670,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     uint64_t inc = cr_u64(r);
     unsigned flags = cr_u8(r);
     char region[CTL_REGION_MAX + 1], host[128], version[48];
+    const char *role, *release;
     uint16_t port;
     uint32_t maxs;
     int compat;
@@ -680,7 +682,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     port = (uint16_t)cr_u16(r);
     maxs = cr_u32(r);
     if (r->err || id == 0 || id != l->hello.id) {
-        link_close(l, "bad registration");
+        link_close(l, TE(server_ctl_log_closed_bad_registration));
         return;
     }
     /* Its release, if it says (an edge before levels does not: level 1). */
@@ -691,7 +693,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
         (void)cr_u16(r); /* compat_min */
         cr_str(r, version, sizeof version);
         if (r->err) {
-            link_close(l, "bad registration");
+            link_close(l, TE(server_ctl_log_closed_bad_registration));
             return;
         }
         for (i = 0; version[i]; i++)
@@ -702,13 +704,13 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
         /* Remote edges register with the group's leader. This node's own
          * edge stays with its local core (its store is the group's). */
         send_not_leader(k, l);
-        link_close(l, "not leader");
+        link_close(l, TE(server_ctl_log_closed_not_leader));
         return;
     }
     e = edge_by_id(k, id);
     if (e != NULL && e->alive && e->link != NULL && e->link != l && memcmp(e->key, l->remote_key, 32) != 0) {
-        log_warn("ctl: refused a second node %u with another key", (unsigned)id);
-        link_close(l, "edge number in use");
+        log_warn(TE(server_ctl_log_refused_second), (unsigned)id);
+        link_close(l, TE(server_ctl_log_closed_number_in_use));
         return;
     }
     if (e == NULL) {
@@ -717,7 +719,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
                 break;
         if (i == k->ne) {
             if (k->ne == CORE_MAX_EDGES) {
-                link_close(l, "too many edges");
+                link_close(l, TE(server_ctl_log_closed_too_many));
                 return;
             }
             k->ne++;
@@ -731,7 +733,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
         ctl_link *old = e->link;
         e->link = NULL;
         old->user = NULL;
-        link_close(old, "replaced");
+        link_close(old, TE(server_ctl_log_closed_replaced));
     }
     if (e->inc != inc) {
         /* A new process: what the old one registered is gone (sessions
@@ -761,12 +763,14 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     if (e->role == CTL_ROLE_EDGE && e->cells == NULL)
         e->cells = calloc(CTL_CELLS / 8u, 1);
     l->user = e;
-    log_info("ctl: %s %u registered (%s%s%s:%u, %s, level %d)", e->role == CTL_ROLE_RELAY ? "relay" : "edge",
-             (unsigned)id, region[0] ? region : "", region[0] ? " " : "", host, (unsigned)port,
-             version[0] ? version : "a release before v2.0", compat);
+    role = e->role == CTL_ROLE_RELAY ? "relay" : "edge";
+    release = version[0] ? version : TE(server_ctl_log_release_unknown);
+    if (region[0])
+        log_info(TE(server_ctl_log_registered_region), role, (unsigned)id, region, host, (unsigned)port, release, compat);
+    else
+        log_info(TE(server_ctl_log_registered), role, (unsigned)id, host, (unsigned)port, release, compat);
     if (compat < OPENFSD_COMPAT_MIN)
-        log_warn("ctl: %s %u runs compatibility level %d; this server supports %d to %d: update it",
-                 e->role == CTL_ROLE_RELAY ? "relay" : "edge", (unsigned)id, compat, OPENFSD_COMPAT_MIN,
+        log_warn(TE(server_ctl_log_level_unsupported), role, (unsigned)id, compat, OPENFSD_COMPAT_MIN,
                  OPENFSD_COMPAT);
     k->dir_serial++;
     k->dir_dirty = 1;
@@ -974,6 +978,7 @@ static void job_done(job *j)
         cw_u32(b, a->req);
         cw_u8(b, (unsigned)res);
         cw_u32(b, (uint32_t)a->ares.max_rating);
+        cw_str(b, a->base.ran && a->ares.ok ? a->ares.language : "");
         break;
     }
     case JOB_RELEASE:
@@ -1485,7 +1490,7 @@ void core_canary(ctl_core *k, const char *path, int ok, unsigned latency_ms)
         p->path[n] = '\0';
     }
     if (p->ok && !ok)
-        log_warn("ctl: canary path %s degraded", p->path);
+        log_warn(TE(server_ctl_log_canary_degraded), p->path);
     p->ok = ok;
     p->latency_ms = latency_ms;
     p->at_ms = now_ms(k);
@@ -1739,7 +1744,7 @@ void core_tick(ctl_core *k, uint64_t now_us)
     for (i = 0; i < k->ne; i++) {
         core_edge *e = &k->e[i];
         if (e->used && e->alive && !e->local && now > e->lease_until)
-            edge_died(k, e, "lease expired");
+            edge_died(k, e, TE(server_ctl_log_closed_lease_expired));
         if (e->used && !e->alive && e->cells_until != 0 && now > e->cells_until) {
             clear_cells(k, e);
             e->cells_until = 0;

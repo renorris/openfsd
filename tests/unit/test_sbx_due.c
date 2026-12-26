@@ -106,7 +106,7 @@ static void test_pieces(void)
     T_ASSERT(s->st.paused); /* `un` in a scenario does not begin it */
     T_EQ_STR(sbx_sim_at(s, 0)->remarks, "first");
     T_EQ_INT(sbx_sim_at(s, 1)->squawk, 4322);
-    T_ASSERT(strstr(play_heard, "taxi nowhere: ") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_notice_later), "taxi nowhere", "%s")));
     T_ASSERT(strstr(play_heard, "4321") == NULL); /* only what went wrong is told */
     T_EQ_INT(sbx_sim_step_some(s, stop_now, &asked), 1);
     T_EQ_INT(asked, 6);
@@ -338,7 +338,7 @@ static void test_waiting(void)
         sbx_issues_init(&is);
         rc = sbx_sim_add_scenario(s, &air, &is);
         if (rc == 0)
-            T_ASSERT(is.n == 1 && strcmp(is.v[0].text, "Too many aircraft with commands are waiting.") == 0);
+            T_ASSERT(is.n == 1 && strcmp(is.v[0].text, TE(sweatbox_scenario_too_many_commands)) == 0);
         sbx_issues_free(&is);
         n += rc == 1;
     } while (rc == 1 && n < SBX_AIR_MAX_ENTRIES);
@@ -363,15 +363,14 @@ static void test_old(void)
     T_CASE("a session that has run for as long as one can");
     (void)play_add(s, "i s j @101");
     s->st.ms = MS_MAX - 400u;
-    NO(0, "skip 1", "This session has run for 34 days");
+    NO(0, "skip 1", TE(sweatbox_refused_too_old));
     OK(0, "un");
     play_heard[0] = '\0';
     for (i = 0; i < 10; i++)
         sbx_sim_step(s);
     T_ASSERT(s->st.ms == MS_MAX && s->st.paused);
-    T_ASSERT(strstr(play_heard, "This session has run for 34 days") != NULL);
-    T_ASSERT(strlen(play_heard) < 120u); /* said once */
-    NO(0, "un", "Open a new one.");
+    T_EQ_STR(play_heard, play_text("%s\n", TE(sweatbox_refused_too_old))); /* said once */
+    NO(0, "un", TE(sweatbox_refused_too_old));
     t = again(s); /* it can still be saved and loaded */
     SAME(s, t);
     sbx_sim_free(s);
@@ -496,7 +495,7 @@ static sbx_sim *start_on(const sbx_apt *a, char *err, size_t cap)
 
 static void test_airports(void)
 {
-    static const char TOO_MANY[] = "This airport has more points, or more places where taxiways meet, than can be used.";
+    static const char TOO_MANY[] = TE(sweatbox_load_too_much);
     char err[200];
     sbx_sim *s;
     sbx_apt a;
@@ -528,13 +527,13 @@ static void test_airports(void)
         size_t n = 4, k;
         while (n < 4u + 95u * 2u)
             n += (size_t)snprintf(line + n, sizeof line - n, "%s", n % 4u ? " B" : " A");
-        NO(id, line, "takes too long to work out");
+        NO(id, line, TE(sweatbox_route_work));
         T_ASSERT(s->work <= 0 && s->work > -WAY_WORK_MAX / 8);
         T_CASE("first commands that take long make an operator's wait");
         for (k = 0; k < 16; k++)
             T_EQ_INT(sim_later(s, id, s->st.ms, line, 1), 0);
         T_EQ_INT(sim_later(s, id, s->st.ms, line, 1), -1);
-        NO(id, "remarks x", "Its first commands are still being carried out. Try again in a moment.");
+        NO(id, "remarks x", TE(sweatbox_refused_first_commands));
         T_EQ_INT(sbx_sim_due(s), 15); /* one was done */
         sbx_sim_step(s);
         T_EQ_INT(sbx_sim_due(s), 0);
@@ -696,7 +695,7 @@ static void test_round_trip(void)
         memset(&cfg, 0, sizeof cfg);
         t = sbx_sim_new(&cfg);
         T_EQ_INT(sbx_sim_load(t, buf_slice(&b), err, sizeof err), -1);
-        T_ASSERT(strstr(err, "damaged: aircraft remarks") != NULL);
+        T_ASSERT(play_like(err, TE(sweatbox_load_damaged)) && strstr(err, " aircraft remarks ") != NULL);
         sbx_sim_free(t);
         buf_free(&b);
     }

@@ -26,6 +26,7 @@
 #include "gui/session.h"
 #include "gui/settings.h"
 #include "gui/ui.h"
+#include "text/gui.h"
 
 #define FRAME_S (1.0 / 60.0)
 #define NET_POLL_MS 15
@@ -76,7 +77,7 @@ static void on_device(void *ud, int registered)
         return; /* unreadable: the launcher leaves it alone too */
     gset_set_device(&disk, w->network, w->cid, registered);
     if (gset_save(&disk, w->o->dir) != 0)
-        log_msg(LOG_WARN, "client: cannot save the settings in %s", w->o->dir);
+        log_msg(LOG_WARN, TE(gui_sweatbox_log_settings_not_saved), w->o->dir);
 }
 
 static void on_event(void *ud, v2c *c, const v2c_event *ev)
@@ -107,8 +108,8 @@ static void connect_now(sbxwin *w)
     w->s = gs_new(&c, w->m, err, sizeof err);
     if (w->s == NULL) {
         w->m->st.state = GM_FAILED;
-        app_copy(w->m->st.reason, sizeof w->m->st.reason, err[0] ? err : "cannot connect");
-        log_msg(LOG_ERROR, "client: %s", w->m->st.reason);
+        app_copy(w->m->st.reason, sizeof w->m->st.reason, err[0] ? err : T(gui_sweatbox_start_no_connection));
+        log_msg(LOG_ERROR, TE(gui_sweatbox_log_no_connection), w->m->st.reason);
     }
 }
 
@@ -162,6 +163,8 @@ static void write_status(sbxwin *w)
     st.auth = w->m->st.state == GM_ONLINE || w->m->st.logins ? w->m->st.auth : -1;
     st.p2p_offered = -1;
     st.sweatbox = w->s != NULL ? w->m->st.sweatbox : -1;
+    st.language_said = w->m->st.language_said;
+    app_copy(st.language, sizeof st.language, w->m->st.language);
     st.state = w->s == NULL ? GMS_FAILED
                : w->m->st.state == GM_ONLINE ? GMS_ONLINE
                : w->m->st.state == GM_RECONNECTING ? GMS_RECONNECTING : GMS_CONNECTING;
@@ -229,14 +232,14 @@ static int start(sbxwin *w)
     w->cid = (uint32_t)o->cid;
     app_copy(w->link, sizeof w->link, o->link);
     if (gset_network_of(w->link, w->network) != 0) {
-        fputs("openfsd-client: a join link looks like openfsd://host:port#key\n", stderr);
+        fprintf(stderr, "openfsd-client: %s\n", T(gui_sweatbox_start_bad_link));
         return 2;
     }
     read_password(w);
     gset_defaults(&set);
     if (o->have_dir) {
         if (gset_load(&set, o->dir) != 0)
-            log_msg(LOG_WARN, "client: cannot read the settings in %s", o->dir);
+            log_msg(LOG_WARN, TE(gui_sweatbox_log_settings_unreadable), o->dir);
         gset_migrate(&set);
         w->have_dev = gset_device_key(o->dir, w->dev) == 0;
         w->registered = w->have_dev && gset_device_registered(&set, w->network, w->cid);
@@ -297,7 +300,7 @@ int sbxwin_run(const gopts *o)
     w.o = o;
     w.m = gm_new();
     if (w.m == NULL) {
-        fputs("openfsd-client: out of memory\n", stderr);
+        fprintf(stderr, "openfsd-client: %s\n", T(gui_sweatbox_start_no_memory));
         return 1;
     }
     log_set_sink(sink, &w);
@@ -315,7 +318,7 @@ int sbxwin_run(const gopts *o)
     }
     w.w = sbw_new(&h, conf);
     if (w.w == NULL) {
-        fputs("openfsd-client: out of memory\n", stderr);
+        fprintf(stderr, "openfsd-client: %s\n", T(gui_sweatbox_start_no_memory));
         rc = 1;
         goto out;
     }
@@ -324,11 +327,11 @@ int sbxwin_run(const gopts *o)
         ww = o->win_w;
         wh = o->win_h;
     }
-    w.b = gb_open("Sweatbox", ww, wh, 900, 560, (float)o->scale, err, sizeof err);
+    w.b = gb_open(T(gui_sweatbox_title), ww, wh, 900, 560, (float)o->scale, err, sizeof err);
     if (w.b == NULL) {
         fprintf(stderr, "openfsd-client: %s\n", err);
         if (o->exit_after <= 0.0)
-            plat_alert("openfsd client", CANNOT_OPEN);
+            plat_alert(T(gui_common_program), CANNOT_OPEN);
         rc = 1;
         goto out;
     }
@@ -361,7 +364,7 @@ int sbxwin_run(const gopts *o)
         ev += gb_wait(w.b, wait_ms);
         if (w.s != NULL && gs_pump(w.s, 0) != 0) {
             disconnect(&w);
-            gm_disconnected(w.m, "the network loop failed");
+            gm_disconnected(w.m, T(gui_sweatbox_start_loop_failed));
         }
         now = gb_time();
         if (w.s != NULL && w.m->st.state == GM_ONLINE && w.password[0])
@@ -427,7 +430,7 @@ int sbxwin_run(const gopts *o)
             if (gb_render(w.b, shoot && o->shot ? &shot : NULL) != 0 && shoot && o->shot)
                 rc = 1;
             if (shoot && o->shot && (rc != 0 || shot.err || app_write_file(o->shot, &shot) != 0)) {
-                log_msg(LOG_ERROR, "client: cannot write %s", o->shot);
+                log_msg(LOG_ERROR, TE(gui_sweatbox_log_shot_not_written), o->shot);
                 rc = 1;
             }
             buf_free(&shot);

@@ -32,7 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "gui/settings.h"
+#include "text/gui.h"
 
 #define PI 3.14159265358979323846
 #define DEG (PI / 180.0)
@@ -67,7 +67,7 @@ static void fmt_alt(gm_str *s, const gm_traffic *t)
 {
     double a = t->alt_ft < 0 ? 0 : t->alt_ft;
     if (t->on_ground) {
-        gm_str_puts(s, "GND");
+        gm_str_puts(s, T(gui_map_ground));
         return;
     }
     gm_str_puts(s, a >= 18000.0 ? "FL" : "A");
@@ -93,11 +93,38 @@ static void fmt_squawk(gm_str *s, uint16_t sq)
     gm_str_u64(s, (uint64_t)(sq & 7u));
 }
 
+/* A number as a value of a text: written without printf, so that no locale has a say. */
+static const char *fixed(char z[24], double v, int decimals)
+{
+    gm_str s;
+    gm_str_init(&s, z, 24);
+    gm_str_fixed(&s, v, decimals);
+    return z;
+}
+
+static const char *whole(char z[24], double v)
+{
+    gm_str s;
+    gm_str_init(&s, z, 24);
+    gm_str_i64(&s, (int64_t)floor(v + 0.5));
+    return z;
+}
+
+/* Degrees from north, "045". */
+static const char *bearing(char z[24], double deg)
+{
+    gm_str s;
+    gm_str_init(&s, z, 24);
+    gm_str_zpad(&s, (uint64_t)fmod(deg + 360.5, 360.0), 3);
+    return z;
+}
+
 static const char *facility_name(uint8_t f)
 {
-    static const char *const names[] = {"Observer", "Flight service", "Delivery", "Ground", "Tower", "Approach",
-                                        "Centre"};
-    return f < sizeof names / sizeof names[0] ? names[f] : "Controller";
+    static const text_ref names[] = {TR(gui_map_facility_observer), TR(gui_map_facility_flight_service), TR(gui_map_facility_delivery),
+                                     TR(gui_map_facility_ground), TR(gui_map_facility_tower), TR(gui_map_facility_approach),
+                                     TR(gui_map_facility_centre)};
+    return f < sizeof names / sizeof names[0] ? text_get(text_lang_now, names[f]) : T(gui_map_facility_other);
 }
 
 static const char *facility_short(uint8_t f)
@@ -108,7 +135,8 @@ static const char *facility_short(uint8_t f)
 
 static const char *kind_name(uint8_t k)
 {
-    return k == V2_ROLE_PILOT ? "Pilot" : k == V2_ROLE_ATC ? "Controller" : k == V2_ROLE_OBSERVER ? "Observer" : "?";
+    return k == V2_ROLE_PILOT ? T(gui_map_kind_pilot) : k == V2_ROLE_ATC ? T(gui_map_kind_controller)
+           : k == V2_ROLE_OBSERVER ? T(gui_map_kind_observer) : "?";
 }
 
 static struct nk_color kind_color(const gm_traffic *t)
@@ -396,15 +424,11 @@ static void draw_rings(gui_map *g, struct nk_command_buffer *cv, struct nk_rect 
     /* a ring d nm out is a circle on the globe, sin(d / R) * R on the screen */
     for (d = step; d <= r * 1.05 && d < NM_PER_RAD * PI / 2.0 && n < 60; d += step, n++) {
         float rp = (float)(sin(d / NM_PER_RAD) * gm_globe_px(&g->v));
-        char z[24];
+        char z[48], n1[24];
         gm_str s;
         nk_stroke_circle(cv, nk_rect(cx - rp, cy - rp, 2 * rp, 2 * rp), 1.0f, C_RING);
         gm_str_init(&s, z, sizeof z);
-        if (step < 1.0)
-            gm_str_fixed(&s, d, 1);
-        else
-            gm_str_u64(&s, (uint64_t)(d + 0.5));
-        gm_str_puts(&s, " nm");
+        gm_str_fmt(&s, T(gui_map_ring), step < 1.0 ? fixed(n1, d, 1) : whole(n1, d));
         gw_text(cv, cx + 4, cy - rp + 2, z, f, C_RING_TEXT);
     }
     nk_stroke_line(cv, cx - 6, cy, cx + 6, cy, 1.0f, C_RING_TEXT);
@@ -655,7 +679,7 @@ static void draw_map(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         draw_traffic(g, cv, b, g->f.mono);
         draw_zoom(g, cv, ctx, b);
         {
-            char z[128];
+            char z[256], n1[24], n2[24];
             gm_str s;
             double la, lo;
             float left = b.x + 12.0f;
@@ -664,16 +688,16 @@ static void draw_map(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                 left = b.x + 12.0f + 300.0f + 12.0f;
             gm_str_init(&s, z, sizeof z);
             if (gm_view_whole(&g->v)) {
-                gm_str_puts(&s, "Whole globe");
+                gm_str_puts(&s, T(gui_map_whole_globe));
             } else {
-                gm_str_puts(&s, "Range ");
-                gm_str_u64(&s, (uint64_t)(gm_view_range_nm(&g->v) + 0.5));
-                gm_str_puts(&s, " nm");
+                gm_str_fmt(&s, T(gui_map_range), whole(n1, gm_view_range_nm(&g->v)));
             }
             gm_str_puts(&s, "   ");
             fmt_latlon(&s, g->v.lat0, g->v.lon0, 2);
-            if (g->follow)
-                gm_str_puts(&s, "   following");
+            if (g->follow) {
+                gm_str_puts(&s, "   ");
+                gm_str_puts(&s, T(gui_map_following));
+            }
             (void)chip(cv, left, b.y + 12.0f, z, small, g->follow ? C_SEL : GW_DIM);
             if (gw_in_rect(b, ctx->input.mouse.pos.x, ctx->input.mouse.pos.y) &&
                 !blocked(g, ctx->input.mouse.pos.x, ctx->input.mouse.pos.y) &&
@@ -681,17 +705,14 @@ static void draw_map(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                 gm_str_init(&s, z, sizeof z);
                 fmt_latlon(&s, la, lo, 3);
                 gm_str_puts(&s, "   ");
-                gm_str_u64(&s, (uint64_t)(gm_dist_nm(g->v.lat0, g->v.lon0, la, lo) + 0.5));
-                gm_str_puts(&s, " nm, ");
-                gm_str_zpad(&s, (uint64_t)fmod(gm_bearing_deg(g->v.lat0, g->v.lon0, la, lo) + 360.5, 360.0), 3);
-                gm_str_puts(&s, "\xc2\xb0 from the centre");
+                gm_str_fmt(&s, T(gui_map_from_centre), whole(n1, gm_dist_nm(g->v.lat0, g->v.lon0, la, lo)),
+                           bearing(n2, gm_bearing_deg(g->v.lat0, g->v.lon0, la, lo)));
                 (void)chip(cv, b.x + 12.0f, b.y + b.h - small->height - 22.0f, z, small, GW_DIM);
             }
             if (g->s != NULL && g->m->st.state != GM_ONLINE && g->m->st.state != GM_FAILED) {
                 gm_str_init(&s, z, sizeof z);
-                gm_str_puts(&s, g->m->st.state == GM_RECONNECTING ? "Reconnecting to " : "Connecting to ");
-                gm_str_puts(&s, g->m->st.server);
-                gm_str_puts(&s, "\xe2\x80\xa6");
+                gm_str_fmt(&s, g->m->st.state == GM_RECONNECTING ? T(gui_map_reconnecting_to) : T(gui_map_connecting_to),
+                           g->m->st.server);
                 (void)chip(cv, b.x + b.w / 2.0f - (gw_text_w(g->f.ui, z) + 16.0f) / 2.0f, b.y + 14.0f, z, g->f.ui,
                            GW_WARN);
             }
@@ -810,23 +831,23 @@ static void state_of(const gui_map *g, const char **name, struct nk_color *c)
 {
     switch (g->s == NULL ? (g->m->st.state == GM_FAILED ? GM_FAILED : GM_OFFLINE) : g->m->st.state) {
     case GM_ONLINE:
-        *name = "Online";
+        *name = T(gui_map_state_online);
         *c = GW_OK;
         break;
     case GM_CONNECTING:
-        *name = "Connecting";
+        *name = T(gui_map_state_connecting);
         *c = GW_WARN;
         break;
     case GM_RECONNECTING:
-        *name = "Reconnecting";
+        *name = T(gui_map_state_reconnecting);
         *c = GW_WARN;
         break;
     case GM_FAILED:
-        *name = "Not connected";
+        *name = T(gui_map_state_failed);
         *c = GW_ERR;
         break;
     default:
-        *name = "Offline";
+        *name = T(gui_map_state_offline);
         *c = GW_FAINT;
         break;
     }
@@ -850,7 +871,8 @@ static void find_commit(gui_map *g)
 
 static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
 {
-    static const char *const p2p_names[] = {"Peer to peer: off", "Peer to peer: group", "Peer to peer: nearby"};
+    const char *const p2p_names[] = {T(gui_map_p2p_off), T(gui_map_p2p_group), T(gui_map_p2p_nearby)};
+    const char *const p2p_items[] = {T(gui_map_p2p_item_off), T(gui_map_p2p_item_group), T(gui_map_p2p_item_nearby)};
     static const int p2p_modes[] = {V2_P2P_OFF, V2_P2P_GROUP, V2_P2P_NEARBY};
     gw_push_bg(ctx, GW_PANEL);
     nk_style_push_vec2(ctx, &ctx->style.window.padding, nk_vec2(14, 10));
@@ -858,7 +880,7 @@ static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
     if (nk_begin(ctx, "top", r, NK_WINDOW_NO_SCROLLBAR)) {
         struct nk_rect cr = nk_window_get_content_region(ctx), slot;
         struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
-        float right = 230.0f + 170.0f + 84.0f + 3.0f * ctx->style.window.spacing.x;
+        float right = 230.0f + 212.0f + 98.0f + 3.0f * ctx->style.window.spacing.x;
         float left = cr.w - right - ctx->style.window.spacing.x;
         const char *state;
         struct nk_color sc;
@@ -896,22 +918,22 @@ static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         }
         nk_layout_row_push(ctx, 230.0f);
         if (nk_widget_is_hovered(ctx) && g->find[0] == '\0')
-            nk_tooltip(ctx, "Filters the traffic list. Enter: select it, or search the whole network");
-        fl = gw_edit(ctx, g->find, (int)sizeof g->find, gw_filter_label, "Find a callsign",
+            nk_tooltip(ctx, T(gui_map_find_tip));
+        fl = gw_edit(ctx, g->find, (int)sizeof g->find, gw_filter_label, T(gui_map_find),
                      NK_EDIT_SIG_ENTER | NK_EDIT_AUTO_SELECT);
         gw_upper(g->find);
         if (fl & NK_EDIT_COMMITED)
             find_commit(g);
-        nk_layout_row_push(ctx, 170.0f);
+        nk_layout_row_push(ctx, 212.0f);
         for (k = 0; k < 3; k++)
             if (p2p_modes[k] == g->p2p)
                 cur = k;
         if (nk_combo_begin_label(ctx, p2p_names[cur], nk_vec2(none ? 300.0f : 200.0f, none ? 176.0f : 120.0f))) {
             nk_layout_row_dynamic(ctx, 26.0f, 1);
             for (k = 0; k < 3; k++)
-                if (nk_combo_item_label(ctx, p2p_names[k] + 14, NK_TEXT_LEFT) && p2p_modes[k] != g->p2p) {
+                if (nk_combo_item_label(ctx, p2p_items[k], NK_TEXT_LEFT) && p2p_modes[k] != g->p2p) {
                     if (p2p_modes[k] == V2_P2P_GROUP && g->group[0] == '\0') {
-                        gm_log(g->m, 0, 1, "peer to peer in a group needs a group code: set one in the launcher");
+                        gm_log(g->m, 0, 1, T(gui_map_p2p_no_group));
                     } else {
                         g->p2p = p2p_modes[k];
                         if (g->s != NULL)
@@ -919,11 +941,11 @@ static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                     }
                 }
             if (none)
-                gw_wrapped(ctx, GUI_P2P_NONE, g->f.small, GW_WARN);
+                gw_wrapped(ctx, T(gui_map_p2p_none), g->f.small, GW_WARN);
             nk_combo_end(ctx);
         }
-        nk_layout_row_push(ctx, 84.0f);
-        if (gw_button(ctx, "Log off", 1))
+        nk_layout_row_push(ctx, 98.0f);
+        if (gw_button(ctx, T(gui_map_log_off), 1))
             g->request = GUI_MREQ_CLOSE;
         nk_layout_row_end(ctx);
     }
@@ -937,23 +959,19 @@ static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
 static void draw_search(gui_map *g, struct nk_context *ctx)
 {
     gm_model *m = g->m;
-    char z[96];
-    gm_str s;
+    char z[192], n1[24];
+    gm_str s, num;
     size_t k;
     static const float head[] = {0.75f, 0.25f};
     nk_layout_row(ctx, NK_DYNAMIC, 22.0f, 2, head);
     gm_str_init(&s, z, sizeof z);
     if (m->search.state == GM_SEARCH_PENDING) {
-        gm_str_puts(&s, "Searching for ");
-        gm_str_puts(&s, m->search.label);
-        gm_str_puts(&s, "\xe2\x80\xa6");
+        gm_str_fmt(&s, T(gui_map_search_pending), m->search.label);
     } else {
-        gm_str_u64(&s, (uint64_t)m->search.count);
-        gm_str_puts(&s, m->search.count == 1 ? " on the network for " : " on the network for ");
-        gm_str_puts(&s, m->search.label);
+        gm_str_fmt(&s, TN(gui_map_search_found, m->search.count), (int)m->search.count, m->search.label);
     }
     gw_label(ctx, z, g->f.small, GW_DIM, NK_TEXT_LEFT);
-    if (gw_button_flat(ctx, "Clear", GW_DIM))
+    if (gw_button_flat(ctx, T(gui_map_search_clear), GW_DIM))
         m->search.state = GM_SEARCH_NONE;
     for (k = 0; k < m->search.count && k < 6; k++) {
         const gm_candidate *c = &m->search.c[k];
@@ -970,13 +988,18 @@ static void draw_search(gui_map *g, struct nk_context *ctx)
         }
         gw_text(cv, r.x + 8.0f, r.y + (r.h - g->f.bold->height) / 2.0f - 1.0f, c->label, g->f.bold, GW_TEXT);
         gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, kind_name(c->kind));
-        if (c->distance_dnm != 0xFFFFFFFFu) {
-            gm_str_puts(&s, ", ");
-            gm_str_u64(&s, (uint64_t)((c->distance_dnm + 5u) / 10u));
-            gm_str_puts(&s, " nm");
+        if (c->distance_dnm == 0xFFFFFFFFu)
+            gm_str_puts(&s, kind_name(c->kind));
+        else {
+            gm_str_init(&num, n1, sizeof n1);
+            gm_str_u64(&num, (uint64_t)((c->distance_dnm + 5u) / 10u));
+            gm_str_fmt(&s, c->kind == V2_ROLE_PILOT ? T(gui_map_search_pilot_at) : c->kind == V2_ROLE_ATC ? T(gui_map_search_controller_at)
+                           : c->kind == V2_ROLE_OBSERVER ? T(gui_map_search_observer_at) : T(gui_map_search_unknown_at), n1);
         }
-        gm_str_puts(&s, here ? "" : "  \xc2\xb7  message");
+        if (!here) {
+            gm_str_puts(&s, "  \xc2\xb7  ");
+            gm_str_puts(&s, T(gui_map_search_message));
+        }
         gw_text(cv, r.x + r.w * 0.42f, r.y + (r.h - g->f.small->height) / 2.0f - 1.0f, z, g->f.small,
                 here ? GW_DIM : GW_ACCENT);
     }
@@ -995,20 +1018,18 @@ static void draw_list(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         float sp = ctx->style.window.spacing.y, rest;
         size_t cap = m->ntr ? m->ntr : 1u, n, i;
         size_t *idx = malloc(cap * sizeof *idx);
-        char z[64];
+        char z[128];
         gm_str s;
         static const float head[] = {0.5f, 0.5f};
 
         n = idx ? gm_filter(m, g->find, idx, cap) : 0u;
         nk_layout_row(ctx, NK_DYNAMIC, 24.0f, 2, head);
-        gw_label(ctx, "Traffic", g->f.bold, GW_TEXT, NK_TEXT_LEFT);
+        gw_label(ctx, T(gui_map_list_title), g->f.bold, GW_TEXT, NK_TEXT_LEFT);
         gm_str_init(&s, z, sizeof z);
-        if (g->find[0]) {
-            gm_str_u64(&s, (uint64_t)n);
-            gm_str_puts(&s, " of ");
-        }
-        gm_str_u64(&s, (uint64_t)m->ntr);
-        gm_str_puts(&s, " in view");
+        if (g->find[0])
+            gm_str_fmt(&s, TN(gui_map_list_matching, m->ntr), (int)n, (int)m->ntr);
+        else
+            gm_str_fmt(&s, TN(gui_map_list_in_view, m->ntr), (int)m->ntr);
         gw_label(ctx, z, g->f.small, GW_DIM, NK_TEXT_RIGHT);
         gw_space(ctx, 2.0f);
 
@@ -1020,10 +1041,10 @@ static void draw_list(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         cols = nk_widget_bounds(ctx);
         gw_skip(ctx, 1);
         cv = nk_window_get_canvas(ctx);
-        gw_text(cv, cols.x + 22.0f, cols.y, "CALLSIGN", g->f.small, GW_FAINT);
-        gw_text(cv, cols.x + cols.w * 0.44f, cols.y, "TYPE", g->f.small, GW_FAINT);
-        gw_text(cv, cols.x + cols.w * 0.64f, cols.y, "ALT", g->f.small, GW_FAINT);
-        gw_text(cv, cols.x + cols.w * 0.84f, cols.y, "GS", g->f.small, GW_FAINT);
+        gw_text(cv, cols.x + 22.0f, cols.y, T(gui_map_list_callsign), g->f.small, GW_FAINT);
+        gw_text(cv, cols.x + cols.w * 0.44f, cols.y, T(gui_map_list_type), g->f.small, GW_FAINT);
+        gw_text(cv, cols.x + cols.w * 0.64f, cols.y, T(gui_map_list_altitude), g->f.small, GW_FAINT);
+        gw_text(cv, cols.x + cols.w * 0.84f, cols.y, T(gui_map_list_speed), g->f.small, GW_FAINT);
 
         cr = nk_window_get_content_region(ctx);
         rest = cr.y + cr.h - ctx->current->layout->at_y - ctx->current->layout->row.height - sp;
@@ -1037,9 +1058,9 @@ static void draw_list(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                 gw_space(ctx, 8.0f);
                 gw_wrapped(ctx,
                            m->ntr == 0 ? (g->s != NULL && m->st.state == GM_ONLINE
-                                              ? "Nobody in view yet. Zoom out to see more of the network."
-                                              : "The list fills once the map is online.")
-                                       : "Nothing in view matches. Press Enter to search the whole network.",
+                                              ? T(gui_map_list_nobody)
+                                              : T(gui_map_list_offline))
+                                       : T(gui_map_list_no_match),
                            g->f.ui, GW_FAINT);
             }
             for (i = 0; i < n; i++) {
@@ -1099,10 +1120,7 @@ static void kv(gui_map *g, struct nk_context *ctx, const char *k, const char *v)
 
 static void hhmm(gm_str *s, const char *h, const char *mi)
 {
-    gm_str_puts(s, h[0] ? h : "0");
-    gm_str_puts(s, " h ");
-    gm_str_puts(s, mi[0] ? mi : "0");
-    gm_str_puts(s, " min");
+    gm_str_fmt(s, T(gui_map_plan_duration), h[0] ? h : "0", mi[0] ? mi : "0");
 }
 
 static void draw_plan(gui_map *g, struct nk_context *ctx, uint64_t session)
@@ -1113,19 +1131,19 @@ static void draw_plan(gui_map *g, struct nk_context *ctx, uint64_t session)
     static const float head[] = {0.7f, 0.3f};
     gw_space(ctx, 6.0f);
     nk_layout_row(ctx, NK_DYNAMIC, 22.0f, 2, head);
-    gw_label(ctx, "FLIGHT PLAN", g->f.small, GW_FAINT, NK_TEXT_LEFT);
-    if (gw_button_flat(ctx, "Refresh", GW_ACCENT) && g->s != NULL)
+    gw_label(ctx, T(gui_map_plan_title), g->f.small, GW_FAINT, NK_TEXT_LEFT);
+    if (gw_button_flat(ctx, T(gui_map_plan_refresh), GW_ACCENT) && g->s != NULL)
         (void)gs_query_plan(g->s, session);
     if (p == NULL || p->state == GM_PLAN_NONE) {
-        gw_wrapped(ctx, "Not asked for yet.", g->f.ui, GW_FAINT);
+        gw_wrapped(ctx, T(gui_map_plan_not_asked), g->f.ui, GW_FAINT);
         return;
     }
     if (p->state == GM_PLAN_ASKED) {
-        gw_wrapped(ctx, "Asking the server\xe2\x80\xa6", g->f.ui, GW_FAINT);
+        gw_wrapped(ctx, T(gui_map_plan_asking), g->f.ui, GW_FAINT);
         return;
     }
     if (p->state == GM_PLAN_MISSING) {
-        gw_wrapped(ctx, "No flight plan filed.", g->f.ui, GW_FAINT);
+        gw_wrapped(ctx, T(gui_map_plan_missing), g->f.ui, GW_FAINT);
         return;
     }
     gm_str_init(&s, z, sizeof z);
@@ -1136,42 +1154,36 @@ static void draw_plan(gui_map *g, struct nk_context *ctx, uint64_t session)
     gw_label(ctx, z, g->f.title, GW_TEXT, NK_TEXT_LEFT);
     if (p->alternate[0]) {
         gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "Alternate ");
-        gm_str_puts(&s, p->alternate);
+        gm_str_fmt(&s, T(gui_map_plan_alternate), p->alternate);
         nk_layout_row_dynamic(ctx, g->f.small->height + 4.0f, 1);
         gw_label(ctx, z, g->f.small, GW_DIM, NK_TEXT_LEFT);
     }
     gm_str_init(&s, z, sizeof z);
     gm_str_puts(&s, p->rules[0] == 'I' ? "IFR" : p->rules[0] == 'V' ? "VFR" : p->rules);
-    kv(g, ctx, "Rules", z);
-    kv(g, ctx, "Aircraft", p->aircraft[0] ? p->aircraft : "\xe2\x80\x93");
+    kv(g, ctx, T(gui_map_plan_rules), z);
+    kv(g, ctx, T(gui_map_plan_aircraft), p->aircraft[0] ? p->aircraft : "\xe2\x80\x93");
     gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, p->alt);
-    gm_str_puts(&s, " at ");
-    gm_str_puts(&s, p->tas);
-    gm_str_puts(&s, " kt");
-    kv(g, ctx, "Cruise", z);
+    gm_str_fmt(&s, T(gui_map_plan_cruise_value), p->alt, p->tas);
+    kv(g, ctx, T(gui_map_plan_cruise), z);
     gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, p->dep_time[0] ? p->dep_time : "\xe2\x80\x93");
-    if (p->act_dep_time[0]) {
-        gm_str_puts(&s, " (off ");
-        gm_str_puts(&s, p->act_dep_time);
-        gm_str_puts(&s, ")");
-    }
-    kv(g, ctx, "Departure", z);
+    if (p->act_dep_time[0])
+        gm_str_fmt(&s, T(gui_map_plan_departure_off), p->dep_time[0] ? p->dep_time : "\xe2\x80\x93", p->act_dep_time);
+    else
+        gm_str_puts(&s, p->dep_time[0] ? p->dep_time : "\xe2\x80\x93");
+    kv(g, ctx, T(gui_map_plan_departure), z);
     gm_str_init(&s, z, sizeof z);
     hhmm(&s, p->hrs_enroute, p->min_enroute);
-    kv(g, ctx, "En route", z);
+    kv(g, ctx, T(gui_map_plan_en_route), z);
     gm_str_init(&s, z, sizeof z);
     hhmm(&s, p->hrs_fuel, p->min_fuel);
-    kv(g, ctx, "Fuel", z);
+    kv(g, ctx, T(gui_map_plan_fuel), z);
     gw_space(ctx, 2.0f);
     nk_layout_row_dynamic(ctx, g->f.small->height + 4.0f, 1);
-    gw_label(ctx, "Route", g->f.small, GW_DIM, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_map_plan_route), g->f.small, GW_DIM, NK_TEXT_LEFT);
     gw_wrapped(ctx, p->route[0] ? p->route : "\xe2\x80\x93", g->f.mono, GW_TEXT);
     if (p->remarks[0]) {
         nk_layout_row_dynamic(ctx, g->f.small->height + 4.0f, 1);
-        gw_label(ctx, "Remarks", g->f.small, GW_DIM, NK_TEXT_LEFT);
+        gw_label(ctx, T(gui_map_plan_remarks), g->f.small, GW_DIM, NK_TEXT_LEFT);
         gw_wrapped(ctx, p->remarks, g->f.ui, GW_DIM);
     }
 }
@@ -1185,7 +1197,7 @@ static void draw_card(gui_map *g, struct nk_context *ctx, struct nk_rect r)
     nk_style_push_float(ctx, &ctx->style.window.rounding, 8.0f);
     nk_window_set_bounds(ctx, "selected", r);
     if (nk_begin(ctx, "selected", r, NK_WINDOW_BORDER)) {
-        char z[160];
+        char z[256], n1[24], n2[24];
         gm_str s;
         float cw = nk_window_get_content_region(ctx).w;
         nk_layout_row_begin(ctx, NK_STATIC, 30.0f, 2);
@@ -1202,7 +1214,7 @@ static void draw_card(gui_map *g, struct nk_context *ctx, struct nk_rect r)
             gui_map_select(g, 0);
         nk_layout_row_end(ctx);
         if (t == NULL) {
-            gw_wrapped(ctx, "Has left the view.", g->f.ui, GW_FAINT);
+            gw_wrapped(ctx, T(gui_map_card_gone), g->f.ui, GW_FAINT);
         } else {
             static const float btn[] = {0.33f, 0.34f, 0.33f};
             gm_str_init(&s, z, sizeof z);
@@ -1218,7 +1230,7 @@ static void draw_card(gui_map *g, struct nk_context *ctx, struct nk_rect r)
             gw_wrapped(ctx, z, g->f.ui, GW_DIM);
             gw_space(ctx, 2.0f);
             nk_layout_row(ctx, NK_DYNAMIC, 28.0f, 3, btn);
-            if (gw_button(ctx, "Centre", t->have_pose))
+            if (gw_button(ctx, T(gui_map_card_centre), t->have_pose))
                 centre_on(g, t->session);
             {
                 struct nk_style_button b = ctx->style.button;
@@ -1227,40 +1239,40 @@ static void draw_card(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                     b.border_color = GW_ACCENT;
                 }
                 if (nk_widget_is_hovered(ctx))
-                    nk_tooltip(ctx, "Keep the map centred on it");
-                if (nk_button_label_styled(ctx, &b, g->follow ? "Following" : "Follow"))
+                    nk_tooltip(ctx, T(gui_map_card_follow_tip));
+                if (nk_button_label_styled(ctx, &b, g->follow ? T(gui_map_card_following) : T(gui_map_card_follow)))
                     g->follow = !g->follow;
             }
-            if (gw_button(ctx, "Message", 1))
+            if (gw_button(ctx, T(gui_map_card_message), 1))
                 open_private(g, t->session);
             gw_space(ctx, 6.0f);
             if (t->kind == V2_ROLE_PILOT && t->have_pose) {
                 gm_str_init(&s, z, sizeof z);
-                gm_str_i64(&s, (int64_t)floor(t->alt_ft + 0.5));
-                gm_str_puts(&s, " ft  (");
-                fmt_alt(&s, t);
-                gm_str_puts(&s, ")");
-                kv(g, ctx, "Altitude", z);
+                if (t->on_ground)
+                    gm_str_fmt(&s, T(gui_map_card_altitude_ground), whole(n1, t->alt_ft));
+                else {
+                    gm_str q;
+                    gm_str_init(&q, n2, sizeof n2);
+                    fmt_alt(&q, t);
+                    gm_str_fmt(&s, T(gui_map_card_altitude_value), whole(n1, t->alt_ft), n2);
+                }
+                kv(g, ctx, T(gui_map_card_altitude), z);
                 gm_str_init(&s, z, sizeof z);
-                gm_str_i64(&s, (int64_t)floor(t->vs_fpm + 0.5));
-                gm_str_puts(&s, " ft/min");
-                kv(g, ctx, "Vertical speed", z);
+                gm_str_fmt(&s, T(gui_map_card_vertical_value), whole(n1, t->vs_fpm));
+                kv(g, ctx, T(gui_map_card_vertical), z);
                 gm_str_init(&s, z, sizeof z);
-                gm_str_u64(&s, (uint64_t)(t->gs_kt < 0 ? 0 : t->gs_kt + 0.5));
-                gm_str_puts(&s, " kt");
-                kv(g, ctx, "Ground speed", z);
+                gm_str_fmt(&s, T(gui_map_card_speed_value), whole(n1, t->gs_kt < 0 ? 0 : t->gs_kt));
+                kv(g, ctx, T(gui_map_card_speed), z);
                 gm_str_init(&s, z, sizeof z);
-                gm_str_zpad(&s, (uint64_t)fmod(t->trk_deg + 360.5, 360.0), 3);
-                gm_str_puts(&s, "\xc2\xb0 track, ");
-                gm_str_zpad(&s, (uint64_t)fmod(t->hdg_deg + 360.5, 360.0), 3);
-                gm_str_puts(&s, "\xc2\xb0 heading");
-                kv(g, ctx, "Direction", z);
-                gm_str_init(&s, z, sizeof z);
+                gm_str_fmt(&s, T(gui_map_card_direction_value), bearing(n1, t->trk_deg), bearing(n2, t->hdg_deg));
+                kv(g, ctx, T(gui_map_card_direction), z);
+                gm_str_init(&s, n1, sizeof n1);
                 fmt_squawk(&s, t->squawk);
-                gm_str_puts(&s, t->xpdr_mode == V2_XPDR_IDENT    ? "  ident"
-                                : t->xpdr_mode == V2_XPDR_MODE_C ? "  mode C"
-                                                                 : "  standby");
-                kv(g, ctx, "Squawk", z);
+                gm_str_init(&s, z, sizeof z);
+                gm_str_fmt(&s, t->xpdr_mode == V2_XPDR_IDENT    ? T(gui_map_card_squawk_ident)
+                               : t->xpdr_mode == V2_XPDR_MODE_C ? T(gui_map_card_squawk_mode_c)
+                                                                : T(gui_map_card_squawk_standby), n1);
+                kv(g, ctx, T(gui_map_card_squawk), z);
             }
             if (t->kind == V2_ROLE_ATC) {
                 unsigned k;
@@ -1270,25 +1282,24 @@ static void draw_card(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                         gm_str_puts(&s, ", ");
                     gm_fmt_freq(&s, t->freq_khz[k]);
                 }
-                kv(g, ctx, "Frequencies", t->nfreq ? z : "\xe2\x80\x93");
+                kv(g, ctx, T(gui_map_card_frequencies), t->nfreq ? z : "\xe2\x80\x93");
                 gm_str_init(&s, z, sizeof z);
-                gm_str_u64(&s, t->range_nm);
-                gm_str_puts(&s, " nm");
-                kv(g, ctx, "Visibility", z);
+                gm_str_fmt(&s, T(gui_map_card_visibility_value), whole(n1, (double)t->range_nm));
+                kv(g, ctx, T(gui_map_card_visibility), z);
             }
             if (t->have_pose) {
                 gm_str_init(&s, z, sizeof z);
                 fmt_latlon(&s, t->lat, t->lon, 4);
-                kv(g, ctx, "Position", z);
+                kv(g, ctx, T(gui_map_card_position), z);
             }
-            gm_str_init(&s, z, sizeof z);
+            gm_str_init(&s, n1, sizeof n1);
             if (t->cid)
                 gm_str_u64(&s, t->cid);
             else
                 gm_str_puts(&s, "\xe2\x80\x93");
-            gm_str_puts(&s, ", rating ");
-            gm_str_u64(&s, t->rating);
-            kv(g, ctx, "CID", z);
+            gm_str_init(&s, z, sizeof z);
+            gm_str_fmt(&s, T(gui_map_card_cid_value), n1, (int)t->rating);
+            kv(g, ctx, T(gui_map_card_cid), z);
             if (t->kind == V2_ROLE_PILOT)
                 draw_plan(g, ctx, t->session);
         }
@@ -1309,18 +1320,18 @@ static void draw_conn(gui_map *g, struct nk_context *ctx, struct nk_rect r)
     nk_window_set_bounds(ctx, "connection", r);
     if (nk_begin(ctx, "connection", r, NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR)) {
         static const float btn[] = {0.5f, 0.5f};
-        const char *why = g->m->st.reason[0] ? g->m->st.reason : "The session ended.";
+        const char *why = g->m->st.reason[0] ? g->m->st.reason : T(gui_map_ended_no_reason);
         nk_layout_row_dynamic(ctx, 30.0f, 1);
-        gw_label(ctx, g->m->st.state == GM_FAILED ? "Couldn't connect" : "Not connected", g->f.title, GW_TEXT,
+        gw_label(ctx, g->m->st.state == GM_FAILED ? T(gui_map_ended_failed) : T(gui_map_ended_title), g->f.title, GW_TEXT,
                  NK_TEXT_LEFT);
         gw_wrapped(ctx, why, g->f.ui, GW_DIM);
         if (g->m->st.need_password)
-            gw_wrapped(ctx, "Open the map again from the launcher and type your password.", g->f.ui, GW_DIM);
+            gw_wrapped(ctx, T(gui_map_ended_password), g->f.ui, GW_DIM);
         gw_space(ctx, 4.0f);
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, btn);
-        if (gw_button_primary(ctx, "Try again", 1))
+        if (gw_button_primary(ctx, T(gui_map_ended_retry), 1))
             g->request = GUI_MREQ_RETRY;
-        if (gw_button(ctx, "Close window", 1))
+        if (gw_button(ctx, T(gui_map_ended_close), 1))
             g->request = GUI_MREQ_CLOSE;
     }
     nk_end(ctx);
@@ -1375,7 +1386,7 @@ static void draw_comms(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         }
         nk_layout_row_push(ctx, 56.0f);
         used += 56.0f + sp;
-        if (gw_tab(ctx, "Log", g->show_log, 0u, small)) {
+        if (gw_tab(ctx, T(gui_map_chat_log), g->show_log, 0u, small)) {
             g->show_log = 1;
             g->panel_closed = 0;
         }
@@ -1383,7 +1394,7 @@ static void draw_comms(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         gw_skip(ctx, 1);
         nk_layout_row_push(ctx, 30.0f);
         if (nk_widget_is_hovered(ctx))
-            nk_tooltip(ctx, g->panel_closed ? "Show chat" : "Hide chat");
+            nk_tooltip(ctx, g->panel_closed ? T(gui_map_chat_show) : T(gui_map_chat_hide));
         if (gw_button_flat(ctx, g->panel_closed ? "\xe2\x96\xb2" : "\xe2\x96\xbc", GW_DIM))
             g->panel_closed = !g->panel_closed;
         nk_layout_row_end(ctx);
@@ -1394,39 +1405,41 @@ static void draw_comms(gui_map *g, struct nk_context *ctx, struct nk_rect r)
             g->log_seen = count;
             h = cr.y + cr.h - ctx->current->layout->at_y - ctx->current->layout->row.height - 2.0f * sp;
             text_pane(g, ctx, "log-lines", h < 30.0f ? 30.0f : h, count, log_line, &g->log_x, &g->log_y, to_end,
-                      "Nothing logged yet.");
+                      T(gui_map_chat_log_empty));
         } else if (!g->panel_closed) {
             const gm_channel *ac = &m->ch[m->active_ch];
             unsigned count = ac->count;
             int to_end = count != g->chat_seen || g->chat_shown != m->active_ch, ro = ac->kind == GM_CH_SERVER;
-            char hint[64];
+            char hint[128];
             gm_str s;
             nk_flags fl;
             g->chat_seen = count;
             g->chat_shown = m->active_ch;
             h = cr.y + cr.h - ctx->current->layout->at_y - ctx->current->layout->row.height - GW_ROW - 3.0f * sp;
             text_pane(g, ctx, "chat-lines", h < 30.0f ? 30.0f : h, count, chat_line, &g->chat_x, &g->chat_y, to_end,
-                      ro ? "Notices from the server show here." : "No messages yet.");
+                      ro ? T(gui_map_chat_server_empty) : T(gui_map_chat_empty));
             if (ac->unread)
                 gm_chat_open(m, m->active_ch);
             gm_str_init(&s, hint, sizeof hint);
-            if (ro) {
-                gm_str_puts(&s, "Pick a frequency or a person to write to");
-            } else {
-                gm_str_puts(&s, "Message ");
-                gm_str_puts(&s, ac->title);
+            switch (ac->kind) {
+            case GM_CH_SERVER: gm_str_puts(&s, T(gui_map_chat_hint_server)); break;
+            case GM_CH_PRIVATE:
+            case GM_CH_FREQ: gm_str_fmt(&s, T(gui_map_chat_hint), ac->title); break;
+            case GM_CH_BROADCAST: gm_str_puts(&s, T(gui_map_chat_hint_broadcast)); break;
+            case GM_CH_ATC: gm_str_puts(&s, T(gui_map_chat_hint_atc)); break;
+            default: gm_str_puts(&s, T(gui_map_chat_hint_nearby)); break;
             }
             nk_layout_row_begin(ctx, NK_STATIC, GW_ROW, 5);
             nk_layout_row_push(ctx, cr.w - 70.0f - 12.0f - 96.0f - 64.0f - 4.0f * sp);
             fl = gw_edit(ctx, g->chat, (int)sizeof g->chat, nk_filter_default, hint, NK_EDIT_SIG_ENTER);
             nk_layout_row_push(ctx, 70.0f);
-            if ((gw_button_primary(ctx, "Send", !ro && g->chat[0]) || (fl & NK_EDIT_COMMITED)) && g->chat[0]) {
+            if ((gw_button_primary(ctx, T(gui_map_chat_send), !ro && g->chat[0]) || (fl & NK_EDIT_COMMITED)) && g->chat[0]) {
                 if (ro)
-                    gm_log(m, 0, 1, "the server channel is read-only: pick or open another channel");
+                    gm_log(m, 0, 1, T(gui_map_chat_read_only));
                 else if (g->s != NULL && gs_send_text(g->s, m->active_ch, g->chat) == 0)
                     g->chat[0] = '\0';
                 else
-                    gm_log(m, 0, 1, "not sent: offline");
+                    gm_log(m, 0, 1, T(gui_map_chat_offline));
             }
             nk_layout_row_push(ctx, 12.0f);
             gw_skip(ctx, 1);
@@ -1434,8 +1447,8 @@ static void draw_comms(gui_map *g, struct nk_context *ctx, struct nk_rect r)
             fl = gw_edit(ctx, g->tune, (int)sizeof g->tune, gw_filter_freq, "122.800", NK_EDIT_SIG_ENTER);
             nk_layout_row_push(ctx, 64.0f);
             if (nk_widget_is_hovered(ctx))
-                nk_tooltip(ctx, "Listen and talk on a frequency");
-            if (gw_button(ctx, "Tune", 1) || (fl & NK_EDIT_COMMITED)) {
+                nk_tooltip(ctx, T(gui_map_chat_tune_tip));
+            if (gw_button(ctx, T(gui_map_chat_tune), 1) || (fl & NK_EDIT_COMMITED)) {
                 uint32_t khz;
                 if (gm_parse_freq(g->tune, &khz) == 0) {
                     int ch = gm_chat_channel(m, GM_CH_FREQ, 0, khz);
@@ -1443,7 +1456,7 @@ static void draw_comms(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                         gm_chat_open(m, ch);
                     g->tune[0] = '\0';
                 } else if (g->tune[0]) {
-                    gm_log(m, 0, 1, "a frequency looks like 122.800");
+                    gm_log(m, 0, 1, T(gui_map_chat_bad_frequency));
                 }
             }
             nk_layout_row_end(ctx);
@@ -1456,6 +1469,8 @@ static void draw_comms(gui_map *g, struct nk_context *ctx, struct nk_rect r)
 
 /* ---- the footer ----------------------------------------------------------------------- */
 
+#define DOT "   \xc2\xb7   " /* between two facts */
+
 static void draw_footer(gui_map *g, struct nk_context *ctx, struct nk_rect r)
 {
     const gm_status *st = &g->m->st;
@@ -1463,50 +1478,44 @@ static void draw_footer(gui_map *g, struct nk_context *ctx, struct nk_rect r)
     nk_style_push_vec2(ctx, &ctx->style.window.padding, nk_vec2(14, 4));
     nk_window_set_bounds(ctx, "footer", r);
     if (nk_begin(ctx, "footer", r, NK_WINDOW_NO_SCROLLBAR)) {
-        char z[256], right[64];
+        char z[512], right[128];
         gm_str s;
         size_t i, shown = 0;
+        char n1[24], n2[24];
         static const float cols[] = {0.75f, 0.25f};
         gm_str_init(&s, z, sizeof z);
         if (g->s != NULL && st->state == GM_ONLINE) {
-            gm_str_puts(&s, st->auth == V2_AUTH_DEVICE ? "Signed in with this computer's key" : "Signed in with a password");
+            gm_str_puts(&s, st->auth == V2_AUTH_DEVICE ? T(gui_map_foot_with_key) : T(gui_map_foot_with_password));
             if (st->have_rtt) {
-                gm_str_puts(&s, "   \xc2\xb7   ");
-                gm_str_fixed(&s, st->rtt_ms, st->rtt_ms < 10.0 ? 1 : 0);
-                gm_str_puts(&s, " ms round trip, ");
-                gm_str_fixed(&s, st->loss_pct, 1);
-                gm_str_puts(&s, " % loss");
+                gm_str_puts(&s, DOT);
+                gm_str_fmt(&s, T(gui_map_foot_link), fixed(n1, st->rtt_ms, st->rtt_ms < 10.0 ? 1 : 0), fixed(n2, st->loss_pct, 1));
             }
         } else if (g->s != NULL) {
-            gm_str_puts(&s, st->reason[0] ? st->reason : "Connecting");
+            gm_str_puts(&s, st->reason[0] ? st->reason : T(gui_map_foot_connecting));
         } else {
-            gm_str_puts(&s, st->reason[0] ? st->reason : "Not connected");
+            gm_str_puts(&s, st->reason[0] ? st->reason : T(gui_map_foot_not_connected));
         }
-        if (g->s != NULL && st->p2p_mode != V2_P2P_OFF && st->p2p_offered == 0) {
-            gm_str_puts(&s, "   \xc2\xb7   no direct connections on this network");
-        } else if (g->s != NULL && st->p2p_mode != V2_P2P_OFF) {
-            gm_str_puts(&s, "   \xc2\xb7   peer to peer ");
-            gm_str_puts(&s, gset_p2p_name(st->p2p_mode));
-            gm_str_puts(&s, ": ");
-            gm_str_u64(&s, (uint64_t)st->p2p_peers);
-            gm_str_puts(&s, st->p2p_peers == 1 ? " peer, " : " peers, ");
-            gm_str_u64(&s, (uint64_t)st->p2p_direct);
-            gm_str_puts(&s, " direct");
+        if (g->s != NULL && st->p2p_mode != V2_P2P_OFF) {
+            gm_str_puts(&s, DOT);
+            if (st->p2p_offered == 0)
+                gm_str_puts(&s, T(gui_map_foot_no_direct));
+            else if (st->p2p_mode == V2_P2P_GROUP)
+                gm_str_fmt(&s, TN(gui_map_foot_p2p_group, st->p2p_peers), (int)st->p2p_peers, (int)st->p2p_direct);
+            else
+                gm_str_fmt(&s, TN(gui_map_foot_p2p_nearby, st->p2p_peers), (int)st->p2p_peers, (int)st->p2p_direct);
         }
         if (st->resumes || st->failovers || st->drops) {
-            gm_str_puts(&s, "   \xc2\xb7   ");
-            gm_str_u64(&s, st->drops);
-            gm_str_puts(&s, st->drops == 1 ? " drop, " : " drops, ");
-            gm_str_u64(&s, st->resumes);
-            gm_str_puts(&s, " resumed, ");
-            gm_str_u64(&s, st->failovers);
-            gm_str_puts(&s, st->failovers == 1 ? " failover" : " failovers");
+            char drops[64], resumed[64], failovers[64];
+            (void)text_snprintf(drops, sizeof drops, TN(gui_map_foot_drops, st->drops), (int)st->drops);
+            (void)text_snprintf(resumed, sizeof resumed, TN(gui_map_foot_resumed, st->resumes), (int)st->resumes);
+            (void)text_snprintf(failovers, sizeof failovers, TN(gui_map_foot_failovers, st->failovers), (int)st->failovers);
+            gm_str_puts(&s, DOT);
+            gm_str_fmt(&s, T(gui_map_foot_breaks), drops, resumed, failovers);
         }
         for (i = 0; i < g->m->ntr; i++)
             shown += (size_t)g->m->tr[i].on_screen;
         gm_str_init(&s, right, sizeof right);
-        gm_str_u64(&s, (uint64_t)shown);
-        gm_str_puts(&s, " on the map");
+        gm_str_fmt(&s, TN(gui_map_foot_shown, shown), (int)shown);
         nk_layout_row(ctx, NK_DYNAMIC, r.h - 8.0f, 2, cols);
         gw_label(ctx, z, g->f.small, GW_DIM, NK_TEXT_LEFT);
         gw_label(ctx, right, g->f.small, GW_DIM, NK_TEXT_RIGHT);
@@ -1553,15 +1562,13 @@ static void draw_slow(gui_map *g, struct nk_context *ctx, float w, float h)
     if (nk_begin(ctx, "slow", r, NK_WINDOW_NO_SCROLLBAR)) {
         gw_space(ctx, clampf(h / 2.0f - 120.0f, 12.0f, 1e6f));
         nk_layout_row_dynamic(ctx, 30.0f, 1);
-        gw_label(ctx, "The map is too slow on this computer", g->f.title, GW_TEXT, NK_TEXT_LEFT);
-        gw_wrapped(ctx, "It has no working graphics driver. If it has a graphics card, install the driver from the maker of "
-                   "the card (NVIDIA, AMD or Intel) and open the map again.", g->f.ui, GW_DIM);
+        gw_label(ctx, T(gui_map_slow_title), g->f.title, GW_TEXT, NK_TEXT_LEFT);
+        gw_wrapped(ctx, T(gui_map_slow_driver), g->f.ui, GW_DIM);
         gw_space(ctx, 6.0f);
-        gw_wrapped(ctx, "You don't need the map to fly or control: start your client from the openfsd window.", g->f.ui,
-                   GW_DIM);
+        gw_wrapped(ctx, T(gui_map_slow_not_needed), g->f.ui, GW_DIM);
         gw_space(ctx, 10.0f);
         nk_layout_row_static(ctx, GW_ROW, 160, 1);
-        if (gw_button(ctx, "Close window", 1))
+        if (gw_button(ctx, T(gui_map_slow_close), 1))
             g->request = GUI_MREQ_CLOSE;
     }
     nk_end(ctx);

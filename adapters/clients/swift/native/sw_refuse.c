@@ -9,6 +9,7 @@
 
 #include "sw_glue.h"
 #include "sw_targets.h"
+#include "text/swift.h"
 
 extern sw_fns sw_real;
 
@@ -17,7 +18,7 @@ sw_bool rf_h_can_connect(const sw_server *s, sw_str *message, int timeout)
 {
     (void)s;
     (void)timeout;
-    oan_log("connect refused: the adapter is off");
+    oan_log(TE(swift_log_refused));
     OAN_TRY_ALWAYS {
         sw_str why;
         if (message != NULL) {

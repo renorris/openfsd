@@ -8,6 +8,7 @@
 #include <stddef.h>
 
 #include "core/slice.h"
+#include "core/text.h"
 #include "net/gate.h"
 #include "net/loop.h"
 #include "net/workers.h"
@@ -19,6 +20,8 @@ typedef struct {
     int unavailable;      /* not ok because the account store cannot answer now (a cluster without
                              a majority is read-only): the client is told to retry later */
     int max_rating;       /* highest network rating the account holds */
+    char language[36];    /* the language the account holder chose, as a tag; "" = none. Sessions on
+                             plaintext FSD do not use it: they are in English */
     char first_name[64];
     char last_name[64];
 } fsd_auth_result;
@@ -121,7 +124,7 @@ typedef struct {
     /* One more line for administrators (rating ADM) after the welcome text,
      * such as "a newer openfsd is available"; NULL or "" sends nothing.
      * Shares motd_ctx's thread rule: called on the loop thread at login. */
-    const char *(*admin_notice)(void *ctx);
+    const char *(*admin_notice)(void *ctx, text_lang lang);
     void *admin_notice_ctx;
 } fsd_config;
 

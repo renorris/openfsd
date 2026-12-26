@@ -31,6 +31,7 @@
 
 #include "core/buf.h"
 #include "core/slice.h"
+#include "core/text.h"
 
 #define SBX_FILE_MAX (1024u * 1024u) /* bytes of an airport or scenario file, any format */
 #define SBX_NAME_MAX 15u             /* a parking space, taxiway or hold point */
@@ -97,18 +98,21 @@ typedef struct {
     int point;              /* index of the point it is about, or -1 */
     int code;               /* SBX_I_* */
     int other;              /* index of the second surface or entry it is about, or -1 */
-    char text[200];         /* one sentence for the user, UTF-8 */
+    char text[400];         /* one sentence for the user, UTF-8 */
 } sbx_issue;
 
 typedef struct {
     sbx_issue *v;
     size_t n, cap;
     int errors, warnings;   /* counted, also past the limit of what is kept (500) */
+    text_lang lang;         /* of the texts; sbx_issues_init: this program's */
 } sbx_issues;
 
 void sbx_issues_init(sbx_issues *l);
 void sbx_issues_free(sbx_issues *l);
-/* Add one (printf-like text; cut to fit). l may be NULL. */
+/* The language of what goes into it. l may be NULL. */
+static inline text_lang sbx_issues_lang(const sbx_issues *l) { return l != NULL ? l->lang : TEXT_ENGLISH; }
+/* Add one (a text with its arguments; cut to fit). l may be NULL. */
 #if defined(__GNUC__)
 __attribute__((format(printf, 6, 7)))
 #endif
@@ -256,6 +260,12 @@ int sbx_apt_join(sbx_apt *a, int i);
  * they are one word of letters, digits, '-' and '_' that a command can name.
  * A runway end, in both: 1..36 and L, R or C. */
 int sbx_name_ok(sbx_kind kind, const char *name, int apt);
+/* What a text calls a surface: "A", "10L/28R". Returns out. */
+#define SBX_FULL_NAME_MAX (2u * SBX_NAME_MAX + 2u)
+const char *sbx_full_name(const sbx_surface *s, char *out, size_t cap);
+/* One of four, by what a surface is: texts are whole sentences for each kind. */
+#define SBX_BY_KIND(kind, parking, runway, taxiway, hold) \
+    ((kind) == SBX_PARKING ? (parking) : (kind) == SBX_RUNWAY ? (runway) : (kind) == SBX_TAXIWAY ? (taxiway) : (hold))
 
 /* ---- finding -------------------------------------------------------------- */
 

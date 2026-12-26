@@ -18,6 +18,7 @@
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
+#include "text/common.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -49,7 +50,7 @@ static int kind_valid(const char *kind)
 
 int keys_format(char *out, size_t cap, const char *kind, const uint8_t key[32], const uint8_t pub[32])
 {
-    char k[KEY_TEXT_LEN + 1], p[KEY_TEXT_LEN + 1];
+    char k[KEY_TEXT_LEN + 1], p[KEY_TEXT_LEN + 1], note[512];
     size_t o = 0;
     int r = 0;
     if (out == NULL || cap == 0 || !kind_valid(kind))
@@ -57,9 +58,10 @@ int keys_format(char *out, size_t cap, const char *kind, const uint8_t key[32], 
     out[0] = '\0';
     key_text_format(k, key);
     key_text_format(p, pub);
-    r |= put(out, cap, &o, "# openfsd ");
-    r |= put(out, cap, &o, kind);
-    r |= put(out, cap, &o, " key. Keep this file secret.\n# public: ");
+    text_snprintf(note, sizeof note, T(common_keys_file_note), kind);
+    r |= put(out, cap, &o, "# ");
+    r |= put(out, cap, &o, note);
+    r |= put(out, cap, &o, "\n# public: ");
     r |= put(out, cap, &o, p);
     r |= put(out, cap, &o, "\nopenfsd-");
     r |= put(out, cap, &o, kind);
@@ -169,7 +171,7 @@ static const char *utf8_path(const char *path, keys_name as, char tmp[PATH_CAP])
     if (MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path, -1, w, PATH_CAP) > 0 &&
         WideCharToMultiByte(CP_UTF8, 0, w, -1, tmp, PATH_CAP, NULL, NULL) > 0)
         return tmp;
-    log_error("keys: cannot use the path %s", path);
+    log_error(TE(common_keys_log_cannot_use_path), path);
     return NULL;
 #else
     (void)as;
@@ -220,12 +222,12 @@ static int read_file(const char *path, char *buf, size_t cap, size_t *n)
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
             return 1;
-        log_error("keys: cannot open %s (error %lu)", path, (unsigned long)err);
+        log_error(TE(common_keys_log_cannot_open_windows), path, (unsigned long)err);
         return -1;
     }
     while (got < cap) {
         if (!ReadFile(h, buf + got, cap - got > 65536u ? 65536u : (DWORD)(cap - got), &k, NULL)) {
-            log_error("keys: cannot read %s (error %lu)", path, (unsigned long)GetLastError());
+            log_error(TE(common_keys_log_cannot_read_windows), path, (unsigned long)GetLastError());
             CloseHandle(h);
             return -1;
         }
@@ -235,7 +237,7 @@ static int read_file(const char *path, char *buf, size_t cap, size_t *n)
     }
     CloseHandle(h);
     if (got == cap) {
-        log_error("keys: %s is larger than %u bytes", path, (unsigned)cap - 1u);
+        log_error(TE(common_keys_log_too_large), path, (unsigned)cap - 1u);
         return -1;
     }
     *n = got;
@@ -250,18 +252,19 @@ static int read_file(const char *path, char *buf, size_t cap, size_t *n)
     if (fd < 0) {
         if (errno == ENOENT)
             return 1;
-        log_error("keys: cannot open %s: %s", path, strerror(errno));
+        log_error(TE(common_keys_log_cannot_open), path, strerror(errno));
         return -1;
     }
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
-        log_error("keys: %s is not a regular file", path);
+        log_error(TE(common_keys_log_not_a_file), path);
         return -1;
     }
     if ((st.st_mode & 077) != 0) {
+        char mode[8];
         close(fd);
-        log_error("keys: %s is accessible by group or others (mode %03o); run chmod 600 on it", path,
-                  (unsigned)(st.st_mode & 0777));
+        snprintf(mode, sizeof mode, "%03o", (unsigned)(st.st_mode & 0777));
+        log_error(TE(common_keys_log_readable_by_others), path, mode);
         return -1;
     }
     for (;;) {
@@ -270,7 +273,7 @@ static int read_file(const char *path, char *buf, size_t cap, size_t *n)
             continue;
         if (r < 0) {
             close(fd);
-            log_error("keys: cannot read %s: %s", path, strerror(errno));
+            log_error(TE(common_keys_log_cannot_read), path, strerror(errno));
             return -1;
         }
         if (r == 0)
@@ -278,7 +281,7 @@ static int read_file(const char *path, char *buf, size_t cap, size_t *n)
         got += (size_t)r;
         if (got == cap) {
             close(fd);
-            log_error("keys: %s is larger than %u bytes", path, (unsigned)cap - 1u);
+            log_error(TE(common_keys_log_too_large), path, (unsigned)cap - 1u);
             return -1;
         }
     }
@@ -297,11 +300,11 @@ static int write_tmp(char tmp[PATH_CAP], const char *path, const char *data, siz
     uint8_t id[8];
     size_t o = strlen(path);
     if (o + 1u + 2u * sizeof id + sizeof ".new" > PATH_CAP) {
-        log_error("keys: path too long: %s", path);
+        log_error(TE(common_keys_log_path_too_long), path);
         return -1;
     }
     if (crypto_random(id, sizeof id) != 0) {
-        log_error("keys: no randomness for a temporary file's name");
+        log_error(TE(common_keys_log_no_random_name));
         return -1;
     }
     memcpy(tmp, path, o);
@@ -314,7 +317,7 @@ static int write_tmp(char tmp[PATH_CAP], const char *path, const char *data, siz
         DWORD wrote = 0;
         BOOL ok;
         if (h == INVALID_HANDLE_VALUE) {
-            log_error("keys: cannot create %s (error %lu)", tmp, (unsigned long)GetLastError());
+            log_error(TE(common_keys_log_cannot_create_windows), tmp, (unsigned long)GetLastError());
             return -1;
         }
         ok = n <= 0xffffffffu && WriteFile(h, data, (DWORD)n, &wrote, NULL) && wrote == (DWORD)n &&
@@ -322,7 +325,7 @@ static int write_tmp(char tmp[PATH_CAP], const char *path, const char *data, siz
         CloseHandle(h);
         if (!ok) {
             (void)file_remove(tmp);
-            log_error("keys: cannot write %s", tmp);
+            log_error(TE(common_keys_log_cannot_write_file), tmp);
             return -1;
         }
         return 0;
@@ -335,7 +338,7 @@ static int write_tmp(char tmp[PATH_CAP], const char *path, const char *data, siz
             fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         while (fd < 0 && errno == EINTR);
         if (fd < 0) {
-            log_error("keys: cannot create %s: %s", tmp, strerror(errno));
+            log_error(TE(common_keys_log_cannot_create), tmp, strerror(errno));
             return -1;
         }
         while (done < n) {
@@ -354,7 +357,7 @@ static int write_tmp(char tmp[PATH_CAP], const char *path, const char *data, siz
         }
         if (!ok) {
             unlink(tmp);
-            log_error("keys: cannot write %s: %s", tmp, strerror(e));
+            log_error(TE(common_keys_log_cannot_write), tmp, strerror(e));
             return -1;
         }
         return 0;
@@ -378,7 +381,7 @@ static int write_new(const char *path, const char *data, size_t n)
         (void)file_remove(tmp);
         if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS)
             return 1;
-        log_error("keys: cannot move %s into place (error %lu)", tmp, (unsigned long)err);
+        log_error(TE(common_keys_log_cannot_move_windows), tmp, (unsigned long)err);
         return -1;
     }
 #else
@@ -400,7 +403,7 @@ static int write_new(const char *path, const char *data, size_t n)
             access(path, F_OK) != 0 && rename(tmp, path) == 0)
             return 0;
         unlink(tmp);
-        log_error("keys: cannot move %s into place: %s", tmp, strerror(e));
+        log_error(TE(common_keys_log_cannot_move), tmp, strerror(e));
         return -1;
     }
 #endif
@@ -415,7 +418,7 @@ static int write_replace(const char *path, const char *data, size_t n, int durab
         return -1;
 #ifdef _WIN32
     if (!move_to(tmp, path, MOVEFILE_REPLACE_EXISTING | (durable ? MOVEFILE_WRITE_THROUGH : 0u))) {
-        log_error("keys: cannot write %s (error %lu)", path, (unsigned long)GetLastError());
+        log_error(TE(common_keys_log_cannot_write_windows), path, (unsigned long)GetLastError());
         (void)file_remove(tmp);
         return -1;
     }
@@ -423,7 +426,7 @@ static int write_replace(const char *path, const char *data, size_t n, int durab
     if (rename(tmp, path) != 0) {
         int e = errno;
         unlink(tmp);
-        log_error("keys: cannot write %s: %s", path, strerror(e));
+        log_error(TE(common_keys_log_cannot_write), path, strerror(e));
         return -1;
     }
 #endif
@@ -480,7 +483,7 @@ static int remove_file(const char *path)
             DWORD err = GetLastError();
             if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
                 return 0;
-            log_error("keys: cannot open %s (error %lu)", path, (unsigned long)err);
+            log_error(TE(common_keys_log_cannot_open_windows), path, (unsigned long)err);
             return -1;
         }
         {
@@ -497,7 +500,7 @@ static int remove_file(const char *path)
         }
         CloseHandle(h);
         if (file_remove(path) != 0) {
-            log_error("keys: cannot delete %s", path);
+            log_error(TE(common_keys_log_cannot_delete_windows), path);
             return -1;
         }
         return 0;
@@ -510,7 +513,7 @@ static int remove_file(const char *path)
         if (lstat(path, &st) != 0) {
             if (errno == ENOENT)
                 return 0;
-            log_error("keys: cannot read %s: %s", path, strerror(errno));
+            log_error(TE(common_keys_log_cannot_read), path, strerror(errno));
             return -1;
         }
         if (S_ISREG(st.st_mode)) {
@@ -538,7 +541,7 @@ static int remove_file(const char *path)
         if (fd >= 0)
             close(fd);
         if (unlink(path) != 0 && errno != ENOENT) {
-            log_error("keys: cannot delete %s: %s", path, strerror(errno));
+            log_error(TE(common_keys_log_cannot_delete), path, strerror(errno));
             return -1;
         }
         return 0;
@@ -593,13 +596,13 @@ static int load_or_create(const char *path, const keys_name *as, size_t k, const
             r = keys_parse(text, n, kind, key);
             crypto_wipe_mem(text, sizeof text);
             if (r != 0)
-                log_error("keys: %s is not an openfsd %s key file", path, kind);
+                log_error(TE(common_keys_log_not_a_key), path, kind);
             return r;
         }
         if (r < 0)
             return -1;
         if (crypto_random(key, 32) != 0) {
-            log_error("keys: no randomness for a new %s key", kind);
+            log_error(TE(common_keys_log_no_random_key), kind);
             return -1;
         }
         pub_of(pub, key);

@@ -25,24 +25,29 @@ sum() { sha256sum "$1" | cut -d' ' -f1; }
 # always in a subshell, which becomes the server: the PID to kill is its own
 as=()
 serve() { exec "${as[@]}" "$bin" --db "$1" --http "${2:-$HTTP}" --fsd-legacy "${3:-$FSD}" --v2-listen "${4:-127.0.0.1:16810}"; }
+# said KEY [NAME=VALUE...]: a line of the log
+said() { python3 "$here/tests/locale/texts.py" "server.$1" "${@:2}"; }
+listening=$(said http.log.listening address=)
 # started LOG PID: 0 once the server is ready, 1 when it ended instead
 started() {
     local _
     for _ in $(seq 300); do
-        grep -q 'web: listening\|http: listening\|ready' "$1" && kill -0 "$2" 2>/dev/null && return 0
+        grep -qF "$listening" "$1" && kill -0 "$2" 2>/dev/null && return 0
         kill -0 "$2" 2>/dev/null || return 1
         sleep 0.1
     done
     return 1
 }
 accounts() { sqlite3 "$1" 'SELECT count(*) FROM users'; }
-# refused WHAT DB WANT: the server ends with a message that has WANT, and nothing changed
+# refused WHAT DB WANT: the server ends with a message that has WANT, and nothing changed. WANT: the key of a text
+# about the file, or a regular expression.
 refused() {
-    local before
+    local before msg
     before=$(sum "$2")
+    case $3 in migrate.log.*) msg=(-F "$(said "$3" file="$2")") ;; *) msg=(-E "$3") ;; esac
     (serve "$2") >"$work/log" 2>&1
     [ $? != 0 ] || fail "$1: the server started"
-    grep -qE "$3" "$work/log" || fail "$1: no message with: $3"
+    grep -q "${msg[@]}" "$work/log" || fail "$1: no message with: $3"
     [ "$(sum "$2")" = "$before" ] || fail "$1: the old file changed"
     grep -q 'old-server' < <(ls "$(dirname "$2")") && fail "$1: files were renamed"
     ok "$1"
@@ -117,7 +122,7 @@ for i in $(seq 20); do
     started "$work/log2" $p2 || fail "two at once ($i): the second did not start"
     kill $p1 $p2
     wait $p1 $p2 2>/dev/null
-    [ "$(grep -l 'has been converted' "$work/log1" "$work/log2" | wc -l)" -eq 1 ] || fail "two at once ($i): not converted once"
+    [ "$(grep -lF "$(said older.log.converted file="$work/d/openfsd.db" old="$work/d/openfsd-old-server.db")" "$work/log1" "$work/log2" | wc -l)" -eq 1 ] || fail "two at once ($i): not converted once"
     [ "$(sum "$work/d/openfsd-old-server.db")" = "$want" ] || fail "two at once ($i): the old file changed"
     [ ! -e "$work/d/openfsd-old-server-2.db" ] || fail "two at once ($i): converted twice"
     [ "$(accounts "$work/d/openfsd.db")" = "$total" ] || fail "two at once ($i): accounts are missing"
@@ -130,7 +135,7 @@ if [ "$(id -u)" = 0 ]; then as=(setpriv --reuid=65534 --regid=65534 --clear-grou
 new_dir
 chmod 755 "$work" "$work/d"
 chmod 555 "$work/d"
-refused "read-only directory" "$work/d/openfsd.db" 'cannot be written.*write access|write access'
+refused "read-only directory" "$work/d/openfsd.db" migrate.log.cannot_convert_here
 chmod 755 "$work/d"
 if [ "$(id -u)" = 0 ]; then chown 65534 "$work/d"; fi
 chmod 444 "$work/d/openfsd.db"
@@ -148,10 +153,10 @@ as=()
 new_dir
 size=$(wc -c <"$work/d/openfsd.db")
 head -c $((size / 2)) "$work/seed.db" >"$work/d/openfsd.db"
-refused "cut off in the middle" "$work/d/openfsd.db" 'is damaged.*recover'
+refused "cut off in the middle" "$work/d/openfsd.db" migrate.log.damaged
 new_dir
 dd if=/dev/urandom of="$work/d/openfsd.db" bs=4096 seek=20 count=40 conv=notrunc 2>/dev/null
-refused "pages overwritten" "$work/d/openfsd.db" 'is damaged.*recover'
+refused "pages overwritten" "$work/d/openfsd.db" migrate.log.damaged
 
 # ---- the disk is full ----
 if [ "$(id -u)" = 0 ] && [ "$(uname)" = Linux ]; then
@@ -177,7 +182,7 @@ if [ -n "$oldfsd" ]; then
     pids=("$p")
     for _ in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/16999) 2>/dev/null && break; sleep 0.1; done
     kill -0 "$p" 2>/dev/null || fail "the old server did not start"
-    refused "the old server still runs" "$work/d/openfsd.db" 'still has it open. Stop the old server'
+    refused "the old server still runs" "$work/d/openfsd.db" migrate.log.old_server_has_it
     kill -0 "$p" 2>/dev/null || fail "the old server ended"
     kill -9 "$p"
     wait "$p" 2>/dev/null

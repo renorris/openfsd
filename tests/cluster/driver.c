@@ -521,6 +521,8 @@ static int run_gen(drv *d)
     }
     for (i = 1; i < 6 && i < d->users && !bad; i++)
         bad |= store_block_set(s, 1000000, 1000000 + i, 1, now) != 0;
+    if (!bad)
+        bad |= store_language_set(s, 1000000, "de") != 0;
     if (!bad) {
         store_sector sc, out;
         memset(&sc, 0, sizeof sc);

@@ -101,7 +101,7 @@ store the box is not offered. A server that cannot be reached says nothing about
 sign-in stays as it was.
 
 **Your clients.** The pilot and controller clients found on this computer, each with one button
-(*Fly with vPilot*, *Control with VRC*). *Show all* lists the others too, and *Choose its folder* finds
+(*Fly with vPilot*, *Control with VRC*). *Show all* lists the others too, and *Enter folder…* finds
 one that is installed somewhere unusual. The button installs the client's
 [adapter](adapters.md) if it is not here yet, then starts the client with this network and account.
 A line under the client follows it: getting the adapter, starting, a set-up of the client's own that
@@ -130,14 +130,14 @@ the line says that, and the button opens the window's editors. *The sweatbox win
 |---|---|
 | Join link | `openfsd://host:port#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
 | Name | what the launcher, the maps and the clients started from it call the network (*A network's name* below). Type your own, or leave it empty for the network's |
-| Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept. With *Group* or *Nearby* the client also asks a few public STUN servers for its address and the home router for a port ([what choosing it sends](p2p.md#the-users-choice)) |
+| Direct connections | *Off*, *Group* (with a group code) or *Nearby*: [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept. With *Group* or *Nearby* the client also asks a few public STUN servers for its address and the home router for a port ([what choosing it sends](p2p.md#the-users-choice)) |
 
-*Remove this network* is at the bottom; it closes the network's map and sweatbox and forgets its password.
+*Remove network* is at the bottom; it closes the network's map and sweatbox and forgets its password.
 
 #### A network's name
 
 A network you have just added has its address for a name. Once your account has worked there, the
-launcher calls it what its server calls itself (the server name in the server's settings), and
+launcher calls it what its server calls itself (the network name in the server's settings), and
 follows when that changes: it hears it at a sign-in, from a map, and beside each client it starts
 (it asks the server then, without logging in). A name you typed stays. The address is always under the
 name on the network's page.
@@ -218,7 +218,7 @@ settings of their own for sound and keys: set them there. Of this page, only *Vo
 is for them too.
 
 **Microphone.** Choose it, or leave it at the system's default, which follows when you change that.
-*Keep my voice equally loud by itself* evens out quiet and loud, so *Volume* seldom needs a change.
+*Keep my voice at an even volume* evens out quiet and loud, so *Volume* seldom needs a change.
 *Test microphone* records you for four seconds and then plays it in your headset the way others hear
 you. The recording stays in memory and is gone after the test. The microphone is open only during those
 seconds, never because the page is.
@@ -231,7 +231,7 @@ says so, and where to allow it:
 | Windows | *Settings*, *Privacy & security*, *Microphone*: microphone access on, also for desktop apps |
 | macOS | *System Settings*, *Privacy & Security*, *Microphone*: openfsd on. Then close openfsd and open it again |
 
-**Push to talk.** Press *Add a key or button*, then the key, or the button of your mouse or joystick, that
+**Push to talk.** Press *Add key or button*, then the key, or the button of your mouse or joystick, that
 you want to talk with. *Escape* cancels. The left and right mouse buttons cannot be used. You can have up
 to 16. Each works for the radios you talk on, or only for radio 1 or 2 (COM 1 or COM 2 in an aircraft).
 The dot beside the button turns green while you hold one of them, so you can try it on the page.
@@ -251,7 +251,7 @@ stays chosen while it is not connected, and is used again when it is back.
 |---|---|
 | *Voices sound as over a radio* | noise and the narrow sound of a radio, more of it the weaker the signal is. Off: clear voices |
 | *No noise on shortwave (HF) while nobody talks* | off, you hear HF hiss all the time, as on a real set |
-| *Silent while the client is not the window in front* | you hear nothing while you use another program |
+| *Silent while you use another program* | you hear nothing while you use another program |
 | *Delay* | *Normal* suits most computers. *Long* helps when the sound breaks up or crackles, *Short* saves about a hundredth of a second |
 
 In EuroScope, VRC and xPilot your microphone is open only while you are connected to a network with voice and at
@@ -259,11 +259,17 @@ least one of your radios is set to transmit, and it closes a few seconds after t
 set a radio to transmit for the first time: some microphones, above all Bluetooth ones, need a second or two to
 start, and what you say before is not heard.
 
-The line under a client in the launcher says how it stands with voice once it is online: *with voice*, that
+The line under a client in the launcher says how it stands with voice once it is online: *Voice is on*, that
 the network has none, that a supervisor has muted you, or that your microphone is not connected.
 
 The settings are in `voice.conf` (below). On macOS and Linux you can set and test everything, but the
 clients that use it run on Windows. The traffic map has no voice.
+
+### Language
+
+The client is in the language of your account on the network you signed in to last, or else in your computer's. To choose
+another one, open **Language** in the bar on the left. The adapters and the servers' messages follow the choice. The page
+is there only when openfsd has more than one language. [Languages](languages.md) has the whole order.
 
 ### Settings and keys
 
@@ -277,7 +283,8 @@ The settings directory holds these files, all owner-only:
   those lines from the file before each save of its own, so neither loses the other's. It holds the launcher's networks (`net N KEY VALUE`: `title`, `title-own on|off` for whether you typed it, `link`, `cid`, `name`,
   `label`, `p2p`, `p2p-group`, `remember on|off`, `saved on` while the key store has its password,
   `signed on|off` for how the last login went, and `p2p-offered on|off` and `sweatbox on|off` for what the server said then;
-  `net-selected N`), folders you chose for clients (`client-dir ID PATH`), where each adapter's own key
+  `net-selected N`), the language you chose (`language TAG`) and the last one a server gave for your account
+  (`language-account TAG`), folders you chose for clients (`client-dir ID PATH`), where each adapter's own key
   is registered (`adapter-key ID NETWORK CID`), the map's centre and range, and the networks and accounts this device
   key is registered for, as `device <network key in hex> <cid>`. The selected network is also
   written as the single lines `link`, `cid`, `label`, `name`, `p2p` and `p2p-group` that clients
@@ -321,8 +328,8 @@ same name with `.cmd`; the map reads and removes it. A sweatbox window does the 
 `run/sbx-<network>-<cid>`.
 
 If the server stops accepting the key (for example, you removed the device on the web), the next
-login without a password stops with *this device is not registered for the account: enter the
-password once*. That `device` line is then dropped.
+login without a password stops with *The network does not accept this computer without a password any
+more. Enter your password once.* That `device` line is then dropped.
 
 ### Updates
 
@@ -330,14 +337,14 @@ A released client checks GitHub for a newer release 20 s after it starts and the
 Only the launcher updates; maps never do. It downloads one in the background and says so at the
 top of the launcher:
 
-> openfsd client v2.1.0 is ready  [Restart now] [When I quit] [Skip it]
+> openfsd client v2.1.0 is ready  [Restart] [Install on exit] [Skip version]
 
-- **Restart now** closes the launcher, puts the new version in place and starts it again. Maps
+- **Restart** closes the launcher, puts the new version in place and starts it again. Maps
   that are open keep running the version they started with; the next map you open is the new
   one.
-- **When I quit** hides the banner. The new version goes in place when you close the launcher, and
+- **Install on exit** hides the banner. The new version goes in place when you close the launcher, and
   starts next time. Closing the launcher without choosing does the same.
-- **Skip it** keeps this version and does not offer that release again. A newer one is still
+- **Skip version** keeps this version and does not offer that release again. A newer one is still
   offered.
 
 A download the network breaks off is tried again an hour later, without a word. If an update
@@ -368,7 +375,7 @@ and never update. Settings in `client.conf`:
 |---|---|
 | `updates off` | do not look for updates (default `on`) |
 | `update-channel stable\|beta\|dev` | which releases to take (default: as above) |
-| `update-skip VERSION` | the release *Skip it* was chosen for |
+| `update-skip VERSION` | the release *Skip version* was chosen for |
 
 The release key's secret half is the release workflow's `OPENFSD_RELEASE_SIGNING_KEY` secret.
 `tools/release-sign.c` makes keys, writes manifests and signs them (`make build/release-sign`), and
@@ -443,10 +450,10 @@ The map fills the window. Above it is a bar with the connection, at the right th
 and below it chat; a thin footer under everything has the connection's numbers. Screenshots of the
 demo network show:
 
-- **Top bar**: a dot and the state (*Connecting*, *Online*, *Reconnecting*, *Couldn't connect*),
+- **Top bar**: a dot and the state (*Connecting…*, *Connected*, *Reconnecting…*, *Not connected*),
   the callsign, and the network's name and server. At the right: *Find a callsign*, which filters
   the traffic list as you type, and on Enter selects the one aircraft that matches or searches the
-  whole network (`LABEL_SEARCH`); the peer-to-peer choice; and *Log off*, which closes the window.
+  whole network (`LABEL_SEARCH`); the peer-to-peer choice; and *Disconnect*, which closes the window.
 - **Map**: the earth is a globe seen from far away (an orthographic projection), dark blue-black
   on darker space, with its edge outlined once you zoom out far enough to see it. Coastlines and
   land borders are drawn at a level of detail that follows the zoom: Natural Earth's 1:110m for
@@ -480,7 +487,7 @@ demo network show:
 - **Footer**: how you logged in (password or device key), the round-trip time and packet loss of
   the transport, the drops, resumes and failovers, peer-to-peer peers (and how many are direct),
   and how many aircraft are on the map.
-- **Couldn't connect**: when a login fails for good (a wrong password, say), a card over the map
+- **Could not connect**: when a login fails for good (a wrong password, say), a card over the map
   says why, with *Try again* and *Close window*.
 
 Mouse: drag to pan, scroll to zoom about the pointer, right-click to centre the map there, and click
@@ -503,14 +510,14 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
 
 ### Control
 
-- **The bar at the top** has *Pause* and *Go on*, the session's time, its airport and how many aircraft it has, a minute
+- **The bar at the top** has *Pause* and *Continue*, the session's time, its airport and how many aircraft it has, a minute
   back and a minute on, *Add*, and *Session*. While the session is paused the bar and the edge of the map are amber.
 - **The list** at the left has every aircraft with what it does and what it was told. What waits for you, such as
   an aircraft holding short, is amber and has a mark at the side. A click on a column sorts, and the search field takes a
   callsign or words such as `waiting`, `ifr` or `ground`.
 - **The map** shows the airport to scale with the aircraft on it. The wheel zooms, dragging moves the map.
 - **The right side** is about the aircraft selected, on the list or on the map: its flight plan, what it does, fields for
-  heading, altitude and speed, and buttons for what it can do now. Holding short that is *Line up* and *Take off*, on
+  heading, altitude and speed, and buttons for what it can do now. Holding short that is *Line up and wait* and *Take off*, on
   downwind *Extend*, and so on.
 - **The log** has your commands, the answers and what the pilots report, all of it or one kind.
 - **The line at the bottom** takes commands. It completes them and says what comes next.
@@ -523,7 +530,7 @@ after the other. A taxiway clicked right before the runway is where it enters th
 with the places where it holds short, and a right-click adds one. Nothing happens until you press Enter or *Send*.
 
 **To add aircraft**, press *Add*, choose what it is, and click a free stand, or choose a runway and how far out it is on
-final, or a bearing and distance. *Many at once* makes a stream of arrivals or departures.
+final, or a bearing and distance. *Several aircraft* makes a stream of arrivals or departures.
 
 **Session** has the sessions of this server to join, the airports, scenarios and saved sessions in its library, and settings. A file from
 your computer is sent and used in one step. Administrators switch the sweatbox on and off there.
@@ -786,6 +793,7 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   choice, picking a release (drafts, channels, skipped versions, missing manifests), manifest
   signatures (a changed byte, the wrong key, a different version or platform) and the update lines
   of `client.conf`.
+- `test_gui_lang.c` (`make test`) checks which language the client is in, and its lines in `client.conf`.
 - `test_gui_clients.c` (`make test`, `make asan`) checks finding each client (registry, installed
   programs, usual folders, none), every state and wording of a client's row, also over the seconds of
   a start, status files, join links and command lines (quotes, extra arguments, control characters,
@@ -807,7 +815,7 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   pipes, exit codes, `--json`, and a person at a keyboard, on a terminal of its own. `make clients-check` runs all three.
 - `tests/gui/console-pack.sh DIR` makes a folder that tries the terminal on Windows's own consoles (`console.ps1`, by hand).
 - `tests/gui/launcher.sh DIR` (by hand: it opens windows) walks through the launcher against a real
-  server and leaves a screenshot of each step in `DIR/shots`. It presses *Show*, *Close* and *Remove this network* and checks which
+  server and leaves a screenshot of each step in `DIR/shots`. It presses *Show*, *Close* and *Remove network* and checks which
   window is in front and which processes are gone.
 - `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with
   the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, the
@@ -840,7 +848,7 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
 - On macOS and Linux, push-to-talk keys work only while an openfsd window is in front.
 - The base map has coastlines and land borders only: no airports, airspace, lakes or rivers.
 - Natural Earth draws borders as the line of control in force, which some countries dispute.
-- ASCII and Latin-1 text, and a few symbols (dashes, arrows, quotes): other characters show as `?`
+- Latin, Greek and Cyrillic text, and a few symbols (dashes, arrows, quotes): other characters show as `?`
   (the glyphs baked from the fonts).
 - The password field shows stars, and copying from it copies stars. The launcher's copy is wiped when
   it starts the map (or once it is in the key store); the map's client core keeps one in memory (for

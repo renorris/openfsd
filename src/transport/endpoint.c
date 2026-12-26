@@ -9,6 +9,7 @@
 
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
+#include "text/common.h"
 #include "transport/internal.h"
 
 #define PROLOGUE_LABEL "openfsd-v2"
@@ -675,7 +676,7 @@ void ep_client_failover(tp_conn *c, uint64_t now)
     c->local_cid = ep_new_cid(ep);
     tab_insert(ep, ep->cid_tab, key_cid, c);
     if (client_begin_handshake(c, now) != 0) {
-        conn_close_local(c, now, TP_CLOSE_INTERNAL, "handshake setup failed", 22);
+        conn_close_why(c, now, TP_CLOSE_INTERNAL, TR(common_transport_handshake_failed));
         return;
     }
     memset(&ev, 0, sizeof ev);
@@ -961,7 +962,7 @@ static void server_finish(tp_endpoint *ep, uint64_t now, tp_conn *c, tp_hs_job *
                                 c->local_cid, m2, m2len)) == 0) {
         free(pkt);
         /* The application accepted it: it hears of the end (CLOSED). */
-        conn_close_local(c, now, TP_CLOSE_INTERNAL, "handshake setup failed", 22);
+        conn_close_why(c, now, TP_CLOSE_INTERNAL, TR(common_transport_handshake_failed));
         return;
     }
     if (hello_len)
@@ -1141,7 +1142,7 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
     if (h.type == V2_PKT_VERSION) {
         c = find_cid(ep, h.dcid);
         if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && !version_listed(&h, ep->cfg.version))
-            conn_close_local(c, now, TP_CLOSE_VERSION, "no common version", 17);
+            conn_close_why(c, now, TP_CLOSE_VERSION, TR(common_transport_no_common_version));
         ep_gc(ep);
         return;
     }
@@ -1171,7 +1172,7 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
             c->token_len = h.token_len;
             c->retries++;
             if (client_write_msg1(c) != 0) {
-                conn_close_local(c, now, TP_CLOSE_INTERNAL, "handshake setup failed", 22);
+                conn_close_why(c, now, TP_CLOSE_INTERNAL, TR(common_transport_handshake_failed));
             } else {
                 c->hs_send_now = 1;
                 ep_update(c);

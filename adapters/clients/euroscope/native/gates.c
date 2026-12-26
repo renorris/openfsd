@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "glue.h"
+#include "text/euroscope.h"
 
 int(OAN_THISCALL *o_connect_directly)(void *, void *);
 void(OAN_THISCALL *o_dialog_show)(void *);
@@ -36,7 +37,7 @@ int OAN_THISCALL d_connect_directly(void *st, void *conn)
     volatile int go = 0;
     OAN_TRY {
         if (strncmp(es_std((char *)conn + ES_C_REALNAME), "ATCOSim", 7) == 0) {
-            es_say("Training sessions are not available on openfsd networks.");
+            es_say(T(euroscope_missing_training));
         } else {
             *((uint8_t *)conn + ES_C_TOVATSIM) = 0;
             go = 1;
@@ -65,7 +66,7 @@ int OAN_THISCALL r_do_connect(void *st, void *conn) { return r_connect_directly(
 int OAN_THISCALL d_connect_simulator(void *st, void *conn, int a)
 {
     (void)st, (void)conn, (void)a;
-    not_here("Simulator sessions are not available on openfsd networks.");
+    not_here(T(euroscope_missing_simulator));
     return 0;
 }
 int OAN_THISCALL r_connect_simulator(void *st, void *conn, int a)
@@ -74,11 +75,10 @@ int OAN_THISCALL r_connect_simulator(void *st, void *conn, int a)
     return r_connect_directly(st, conn);
 }
 
-#define NO_PROXY "Sharing one connection between EuroScope windows is not available on openfsd networks."
 int OAN_THISCALL d_connect_proxy(void *st, void *conn)
 {
     (void)st, (void)conn;
-    not_here(NO_PROXY);
+    not_here(T(euroscope_missing_shared_connection));
     return 0;
 }
 int OAN_THISCALL r_connect_proxy(void *st, void *conn) { return r_connect_directly(st, conn); }
@@ -87,7 +87,7 @@ int OAN_THISCALL r_connect_proxy(void *st, void *conn) { return r_connect_direct
 int OAN_THISCALL d_proxy_server(void *comm, int a)
 {
     (void)comm, (void)a;
-    not_here(NO_PROXY);
+    not_here(T(euroscope_missing_shared_connection));
     return 1;
 }
 int OAN_THISCALL r_proxy_server(void *comm, int a)
@@ -110,15 +110,14 @@ void OAN_THISCALL d_reconnect_as(void *st, void *conn)
 {
     (void)conn;
     *(int *)((char *)st + ES_ST_SHIFT) = 0;
-    not_here("A shift change is not available on openfsd networks. Disconnect, and let the other controller connect.");
+    not_here(T(euroscope_missing_shift_change));
 }
 void OAN_THISCALL r_reconnect_as(void *st, void *conn) { (void)r_connect_directly(st, conn); }
 
 int OAN_THISCALL d_atis_connect(void *comm, int a, int b, int c, int d, int e, int f, int g, int h, int i)
 {
     (void)comm, (void)a, (void)b, (void)c, (void)d, (void)e, (void)f, (void)g, (void)h, (void)i;
-    not_here("A separate ATIS connection is not available on openfsd networks. Write your ATIS into the INFO lines "
-             "of the connect window: everybody who asks for it gets them.");
+    not_here(T(euroscope_missing_atis));
     return 0;
 }
 int OAN_THISCALL r_atis_connect(void *comm, int a, int b, int c, int d, int e, int f, int g, int h, int i)
@@ -136,7 +135,7 @@ static void no_socket(void *sock)
 {
     *(uint32_t *)((char *)sock + ES_SOCK_HANDLE) = 0xffffffffu;
     *(int *)((char *)sock + ES_SOCK_STATE) = ES_SOCK_FAILED;
-    oan_log("a connection of the program itself was refused");
+    oan_log(TE(euroscope_log_refused));
 }
 void OAN_THISCALL d_tcp_open(void *sock, const char *host, uint32_t len, int port)
 {

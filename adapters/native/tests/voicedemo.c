@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
 #include "voice.h"
 #include "voicecore.h"
 #include "voiceview.h"
@@ -119,7 +121,9 @@ void oan_disable(const char *why)
 }
 const char *oan_refusal(void)
 {
-    return "openfsd has stopped working in this window. Close it and start Example Radar again from the openfsd app.";
+    static char t[400];
+    (void)text_snprintf(t, sizeof t, T(adapters_status_refusal), "Example Radar");
+    return t;
 }
 void oan_log(const char *fmt, ...)
 {
@@ -177,9 +181,11 @@ static void announce(void)
     nfreqs = oan_voice_freqs(primary, freqs);
     announces++;
 }
-static oan_voice_client client = {
-    "Example Radar", "RX and TX in Example Radar's own list switch text and voice together. The switches here change voice alone.",
-    "You have no primary frequency, so nobody can hear you. Choose one in Example Radar's own list.", 0, poll, announce, NULL, NULL, NULL};
+static const char *const list_says[TEXT_LANGS] = {
+    "RX and TX in Example Radar's own list switch text and voice together. The switches here change voice alone."};
+static const char *const no_primary[TEXT_LANGS] = {
+    "You have no primary frequency, so nobody can hear you. Choose one in Example Radar's own list."};
+static oan_voice_client client = {"Example Radar", list_says, no_primary, 0, poll, announce, NULL, NULL, NULL};
 
 static void event(int type, int code, int flags, const char *who, int transmission) /* home thread */
 {
@@ -374,7 +380,7 @@ static void fails_twice(int quick)
     int swapped = GetSystemMetrics(SM_SWAPBUTTON), dpi;
     HDC dc;
     POINT was, p;
-    wchar_t title[80] = L"";
+    wchar_t title[80] = L"", want[80] = L"";
     CHECK(h != NULL);
     if (h == NULL)
         return;
@@ -407,7 +413,8 @@ static void fails_twice(int quick)
     Sleep(300);
     CHECK(!ptt && IsWindow(h) && SendMessageTimeoutW(h, WM_NULL, 0, 0, SMTO_BLOCK, 1000, NULL));
     (void)GetWindowTextW(h, title, 80);
-    CHECK(wcsstr(title, L"stopped working") != NULL && !IsWindowVisible(GetDlgItem(h, 101)));
+    (void)MultiByteToWideChar(CP_UTF8, 0, T(adapters_voice_title_broken), -1, want, 80);
+    CHECK(wcscmp(title, want) == 0 && !IsWindowVisible(GetDlgItem(h, 101)));
     faulty = 0; /* main ends in peace */
     (void)SetCursorPos(was.x, was.y);
 }

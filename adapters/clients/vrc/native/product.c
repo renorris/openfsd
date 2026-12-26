@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 /* What the launcher needs to know about VRC. */
 #include "client.h"
+#include "text/vrc.h"
 
 static const oan_find FIND[] = {
     {OAN_FIND_UNINSTALL, 0, NULL, "VRC"},
@@ -20,7 +21,7 @@ const oan_product oan_product_info = {
     BUILDS, sizeof BUILDS / sizeof BUILDS[0],
     NULL, 0, NULL, 0,
     5000, /* a radar sweep: the client expects an update every 5 s */
-    "If an update or another program has changed VRC, install VRC 1.3.0 again.",
+    TR(vrc_unsupported),
     NULL,
     &START_IN
 };

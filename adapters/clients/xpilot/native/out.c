@@ -3,6 +3,7 @@
 
 /* What the client sends: caught as its message structs, before they become text. */
 #include "xp.h"
+#include "text/xpilot.h"
 
 #include <string.h>
 
@@ -25,10 +26,10 @@ static void to_peer(oa_msg *m, const char *name)
     else
         m->to_name = name;
 }
-static void send(const oa_msg *m, const char *what)
+static void send(const oa_msg *m, const char *lost) /* lost: for the log, when it is not sent */
 {
     if (oa_send(oan_session(), m) != 0)
-        oan_log("not sent: %s", what);
+        oan_log("%s", lost);
 }
 
 static void query(const pdu_query *q)
@@ -50,14 +51,14 @@ static void query(const pdu_query *q)
         msg(&m, OA_MSG_QUERY);
         m.op = OA_Q_REALNAME;
         to_peer(&m, to);
-        send(&m, "a name query");
+        send(&m, TE(xpilot_log_name_query_not_sent));
         return;
     }
     case CQ_ATIS:
         msg(&m, OA_MSG_QUERY);
         m.op = OA_Q_ATIS;
         to_peer(&m, to);
-        send(&m, "an ATIS query");
+        send(&m, TE(xpilot_log_atis_query_not_sent));
         in_atis_asked(to);
         return;
     case CQ_CONFIG:
@@ -72,9 +73,9 @@ static void query(const pdu_query *q)
                 answer(ANS_CONFIG, to);
             to_peer(&m, to);
         }
-        send(&m, "an aircraft configuration");
+        send(&m, TE(xpilot_log_configuration_not_sent));
         return;
-    default: oan_log("query %d not handled", (int)q->type);
+    default: oan_log(TE(xpilot_log_query), (int)q->type);
     }
 }
 void h_send_query(void *fsd, const pdu_query *q)
@@ -98,7 +99,7 @@ static void reply(const pdu_query *q)
     to_peer(&m, to);
     for (i = 0; i < q->payload.n && i < 3; i++)
         m.argv[m.argc++] = qs_get(ql_at(&q->payload, i), a[i], sizeof a[i]);
-    send(&m, "a reply");
+    send(&m, TE(xpilot_log_reply_not_sent));
 }
 void h_send_reply(void *fsd, const pdu_query *q)
 {
@@ -121,7 +122,7 @@ void h_send_metar(void *fsd, const pdu_text *q)
         msg(&m, OA_MSG_METAR_REQUEST);
         m.name = qs_get(&q->text, station, sizeof station);
         CharUpperA(station);
-        send(&m, "a weather request");
+        send(&m, TE(xpilot_log_metar_not_sent));
     } OAN_END;
 }
 void h_send_text(void *fsd, const pdu_text *q)
@@ -133,7 +134,7 @@ void h_send_text(void *fsd, const pdu_text *q)
         msg(&m, OA_MSG_TEXT);
         to_peer(&m, qs_get(&q->b.to, to, sizeof to));
         m.text = qs_get(&q->text, text, sizeof text);
-        send(&m, "a private message");
+        send(&m, TE(xpilot_log_private_not_sent));
     } OAN_END;
 }
 
@@ -206,7 +207,7 @@ qlist *h_tok_radio(const pdu_radio *pdu, qlist *ret)
         for (i = 0; i < pdu->freqs.n && m.nfreq < 8; i++)
             m.freq_khz[m.nfreq++] = 100000 + ((const uint32_t *)pdu->freqs.p)[i];
         m.text = qs_get(&pdu->text, text, sizeof text);
-        send(&m, "a radio message");
+        send(&m, TE(xpilot_log_radio_not_sent));
     } OAN_END;
     return empty(ret);
 }
@@ -218,7 +219,7 @@ qlist *h_tok_wallop(const pdu_text *pdu, qlist *ret)
         msg(&m, OA_MSG_TEXT);
         m.dest = OA_TO_SUPERVISORS;
         m.text = qs_get(&pdu->text, text, sizeof text);
-        send(&m, "a message to the supervisors");
+        send(&m, TE(xpilot_log_supervisors_not_sent));
     } OAN_END;
     return empty(ret);
 }
@@ -243,7 +244,7 @@ qlist *h_tok_piresp(const pdu_plane *pdu, qlist *ret)
             m.argv[m.argc++] = "AIRLINE";
             m.argv[m.argc++] = airline;
         }
-        send(&m, "the aircraft type");
+        send(&m, TE(xpilot_log_type_not_sent));
     } OAN_END;
     return empty(ret);
 }

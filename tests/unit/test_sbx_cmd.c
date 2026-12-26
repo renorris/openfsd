@@ -36,7 +36,7 @@ static void test_table(void)
     T_CASE("table");
     for (i = 0; i < sbx_cmd_count(); i++) {
         const sbx_cmd *c = sbx_cmd_at(i);
-        const char *a = c->aliases;
+        const char *a = c->aliases, *what;
         T_ASSERT(find(c->name) == c); /* so no name is there twice, or an earlier alias */
         while (*a) {
             k = strcspn(a, " ");
@@ -46,9 +46,10 @@ static void test_table(void)
         T_ASSERT(c->group == group || c->group == group + 1); /* together, in the order of the numbers */
         group = c->group;
         in_group[group]++;
-        k = strlen(c->help);
-        T_ASSERT(k > 0 && k <= SBX_HELP_MAX && c->help[k - 1u] == '.');
-        T_ASSERT(plain(c->name) && plain(c->aliases) && plain(c->params) && plain(c->help) && plain(c->example));
+        what = sbx_cmd_what(c, TEXT_ENGLISH);
+        k = strlen(what);
+        T_ASSERT(k > 0 && k <= SBX_HELP_MAX && what[k - 1u] == '.'); /* of other languages tools/text.c checks the length */
+        T_ASSERT(plain(c->name) && plain(c->aliases) && plain(c->params) && plain(what) && plain(c->example));
         T_ASSERT(sbx_cmd_find(c->example, strcspn(c->example, " ")) == c);
         /* an example has parameters if the command has any that are needed, and none if it has none */
         T_ASSERT(c->params[0] || strchr(c->example, ' ') == NULL);
@@ -57,8 +58,9 @@ static void test_table(void)
         theirs += !(c->flags & SBX_C_EXT);
     }
     for (i = 1; i < SBX_G_COUNT; i++)
-        T_ASSERT(in_group[i] > 0 && sbx_group_name((int)i)[0] != '\0');
-    T_ASSERT(sbx_group_name(0)[0] == '\0' && sbx_group_name(-1)[0] == '\0' && sbx_group_name(SBX_G_COUNT)[0] == '\0');
+        T_ASSERT(in_group[i] > 0 && sbx_group_name((int)i, TEXT_ENGLISH)[0] != '\0');
+    T_ASSERT(sbx_group_name(0, TEXT_ENGLISH)[0] == '\0' && sbx_group_name(-1, TEXT_ENGLISH)[0] == '\0');
+    T_ASSERT(sbx_group_name(SBX_G_COUNT, TEXT_ENGLISH)[0] == '\0');
     T_ASSERT(sbx_cmd_at(sbx_cmd_count()) == NULL);
 
     T_CASE("all of TWRTrainer's, and what is ours is marked");

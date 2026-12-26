@@ -7,6 +7,7 @@
 #include "xp.h"
 #include "follow.h"
 #include "ground.h"
+#include "text/xpilot.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -348,7 +349,7 @@ static void appear(const oa_peer *o) /* observers too: they may write */
         size_t cap = caprecs ? caprecs * 2 : 64;
         rec **p = cap > PEERS_MAX ? NULL : realloc(recs, cap * sizeof *recs);
         if (p == NULL) {
-            oan_log("no room for %s", o->callsign);
+            oan_log(TE(xpilot_log_too_many), o->callsign);
             return;
         }
         recs = p;
@@ -492,8 +493,7 @@ static void watch(rec *r, const oa_pose *o, double now)
     off = sqrt(n * n + e * e + u * u);
     if (off > 5 + 0.5 * v * dt && now >= r->watch_due) {
         r->watch_due = now + 0.1; /* a jump and its way back are both seen */
-        oan_log("a jump: %s is %.1f m from where %.0f m/s takes it in %.0f ms (north %.1f, east %.1f, up %.1f)", r->p.name, off, v,
-                dt * 1000, n, e, u);
+        oan_log(TE(xpilot_log_jump), r->p.name, off, v, dt * 1000, n, e, u);
     }
 }
 /* The plug-in makes an aircraft where the client first heard of it, however long ago that was. So the client hears of

@@ -11,6 +11,7 @@
 #include "client.h"
 #include "guard.h"
 #include "sweatbox_int.h"
+#include "text/adapters.h"
 
 #define ENTRY_ID 0x6FB0u /* a system command (the low four bits are 0) and a menu's id: far from what clients use */
 #define END_MS 1500u       /* the client waits this long for the window at its end, then goes on without it */
@@ -19,7 +20,6 @@
 #define WINDOWS 32u
 #define ON_WINDOW 3        /* beside OAN_MENU_*: a button of our own */
 
-static const wchar_t entry_text[] = L"openfsd sweatbox...";
 static const wchar_t prop[] = L"openfsd-adapter-sweatbox"; /* the window procedure below ours */
 
 typedef struct {
@@ -32,6 +32,7 @@ static volatile LONG nentries;
 static struct { HWND h; int where; } windows[WINDOWS]; /* home thread */
 static size_t nwindows;
 
+static wchar_t entry_text[128];          /* home thread: see entry_name */
 static int way;                          /* where the entries are: OAN_MENU_* or ON_WINDOW */
 
 static oan_sweatbox_look look_of;        /* home thread, these four */
@@ -101,7 +102,9 @@ static void look(void)
 
 const char *oan_sweatbox_news(void)
 {
-    static int told; /* home thread */
+    static int told; /* home thread, both */
+    static char news[1000];
+    const char *text = T(adapters_sweatbox_offer_entry);
     oa_sbx_status st;
     oa *k;
     if (told || !used || broken || osw_broken() || (k = osw_session()) == NULL)
@@ -114,13 +117,12 @@ const char *oan_sweatbox_news(void)
         return NULL;
     told = 1;
     if (way == ON_WINDOW)
-        return "This network has a sweatbox: training aircraft that you control. Open it with the button SWEATBOX at the top "
-               "right of the main window.";
-    if (way == OAN_MENU_BAR)
-        return "This network has a sweatbox: training aircraft that you control. Open it with \"openfsd sweatbox...\" in the "
-               "menu bar.";
-    return "This network has a sweatbox: training aircraft that you control. To open it, right-click the title bar of the main "
-           "window (or press Alt+Space) and choose \"openfsd sweatbox...\".";
+        (void)text_snprintf(news, sizeof news, T(adapters_sweatbox_offer_news_button), T(adapters_sweatbox_offer_button));
+    else if (way == OAN_MENU_BAR)
+        (void)text_snprintf(news, sizeof news, T(adapters_sweatbox_offer_news_bar), text);
+    else
+        (void)text_snprintf(news, sizeof news, T(adapters_sweatbox_offer_news_title_bar), text);
+    return news;
 }
 
 /* ---- the thread ---------------------------------------------------------- */
@@ -191,7 +193,7 @@ void oan_sweatbox_open(void)
         again = over = 0; /* there is no thread but this one */
         thread = CreateThread(NULL, 0, run, self, 0, &thread_id);
         if (thread == NULL)
-            oan_log("sweatbox: no thread for the window (error %lu)", GetLastError());
+            oan_log(TE(adapters_sweatbox_log_no_thread), (unsigned)GetLastError());
     }
     ReleaseSRWLockExclusive(&one);
     SetLastError(err);
@@ -252,7 +254,7 @@ void oan_sweatbox_end(void)
         if (oan_lib_gone()) /* a thread that was in it then does not come back here, and nothing calls it any more */
             break;
         if (GetTickCount64() - t0 > END_MS / 3u) {
-            oan_log("sweatbox: a call to the library does not end");
+            oan_log(TE(adapters_sweatbox_log_call_stuck));
             break;
         }
         Sleep(1);
@@ -266,23 +268,31 @@ void oan_sweatbox_end(void)
         }
         if (WaitForSingleObject(thread, 10) == WAIT_OBJECT_0) {
             if (said)
-                oan_log("sweatbox: that took %u ms", (unsigned)(GetTickCount64() - t0));
+                oan_log(TE(adapters_sweatbox_log_took), (unsigned)(GetTickCount64() - t0));
             break;
         }
         now = GetTickCount64() - t0;
         if (now > END_MS) { /* Windows ends the thread, and it uses nothing of ours until then: see osw_session */
-            oan_log("sweatbox: its window does not close%s", asking != 0 ? ": it is in a dialog" : "");
+            oan_log("%s", asking != 0 ? TE(adapters_sweatbox_log_stuck_in_dialog) : TE(adapters_sweatbox_log_stuck));
             break;
         }
         if (now > SLOW_MS && !said) {
             said = 1;
-            oan_log("sweatbox: its window takes long to close%s", asking != 0 ? ": it is in a dialog" : "");
+            oan_log("%s", asking != 0 ? TE(adapters_sweatbox_log_slow_in_dialog) : TE(adapters_sweatbox_log_slow));
         }
     }
     ReleaseSRWLockExclusive(&one);
 }
 
 /* ---- the entries --------------------------------------------------------- */
+
+/* The entry's words, the same ones as long as the client runs: by them put_entry knows it again. */
+static const wchar_t *entry_name(void)
+{
+    if (entry_text[0] == L'\0')
+        (void)MultiByteToWideChar(CP_UTF8, 0, T(adapters_sweatbox_offer_entry), -1, entry_text, 128);
+    return entry_text;
+}
 
 /* A window that the client's one owns: Windows keeps it above that one, and hides and ends it with it. */
 static void place_button(void)
@@ -315,6 +325,7 @@ static void draw_button(HWND h)
     HDC dc = BeginPaint(h, &p);
     HFONT f = CreateFontW(-look_of.height / 2, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, VARIABLE_PITCH | FF_SWISS, L"Arial");
     HGDIOBJ was;
+    wchar_t *text = oan_wide(T(adapters_sweatbox_offer_button));
     if (dc != NULL && GetClientRect(h, &r)) {
         line(dc, 0, 0, r.right, r.bottom, hot ? look_of.over : look_of.face);
         line(dc, 0, 0, r.right, 1, down ? look_of.dark : look_of.light);
@@ -324,10 +335,12 @@ static void draw_button(HWND h)
         was = f != NULL ? SelectObject(dc, f) : NULL;
         (void)SetBkMode(dc, TRANSPARENT);
         (void)SetTextColor(dc, look_of.text);
-        (void)DrawTextW(dc, L"SWEATBOX", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (text != NULL)
+            (void)DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         if (was != NULL)
             (void)SelectObject(dc, was);
     }
+    free(text);
     if (f != NULL)
         (void)DeleteObject(f);
     (void)EndPaint(h, &p);
@@ -436,10 +449,10 @@ static void put_entry(HWND h, int where, int want)
 {
     HMENU m = where == OAN_MENU_BAR ? GetMenu(h) : GetSystemMenu(h, FALSE);
     int have = m != NULL && GetMenuState(m, ENTRY_ID, MF_BYCOMMAND) != (UINT)-1;
-    wchar_t text[40];
+    wchar_t text[128];
     if (m == NULL || have == want)
         return;
-    if (have && (GetMenuStringW(m, ENTRY_ID, text, 40, MF_BYCOMMAND) == 0 || wcscmp(text, entry_text) != 0))
+    if (have && (GetMenuStringW(m, ENTRY_ID, text, 128, MF_BYCOMMAND) == 0 || wcscmp(text, entry_name()) != 0))
         return; /* the client's own, with the same number */
     if (have) {
         (void)DeleteMenu(m, ENTRY_ID, MF_BYCOMMAND);
@@ -449,7 +462,7 @@ static void put_entry(HWND h, int where, int want)
         i.cbSize = sizeof i;
         i.fMask = MIIM_ID | MIIM_STRING;
         i.wID = ENTRY_ID;
-        i.dwTypeData = (wchar_t *)(uintptr_t)entry_text;
+        i.dwTypeData = (wchar_t *)(uintptr_t)entry_name();
         (void)InsertMenuItemW(m, place_in(m, where), TRUE, &i);
     }
     if (where == OAN_MENU_BAR)
@@ -479,7 +492,7 @@ static void put_button(HWND h, int want)
     if (cls == 0 || listen(h) != 0)
         return;
     hot = down = 0;
-    button = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"openfsd-sweatbox-button", entry_text, WS_POPUP, 0, 0, 0, 0, h,
+    button = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"openfsd-sweatbox-button", entry_name(), WS_POPUP, 0, 0, 0, 0, h,
                              NULL, self, NULL);
     if (button == NULL)
         return;

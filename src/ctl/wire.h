@@ -97,7 +97,8 @@ enum {
     CT_EDGELIST = 34,  /* bytes: an encoded v2 EDGE_LIST message for clients */
     CT_SUBS_PUSH = 35, /* u8 reset, u16 n, n x (u16 cell, u16 edge, u8 on) */
     CT_MOVED = 36,     /* u16 n, n x (u64 session, u16 edge (0: gone)): a copy on another edge is closed */
-    CT_AUTH_R = 37,    /* u32 req, u8 result (V2SRV_LOGIN_*), i32 max_rating */
+    CT_AUTH_R = 37,    /* u32 req, u8 result (V2SRV_LOGIN_*), i32 max_rating; appended: str language (the
+                          account's tag, or empty: also when it is refused after the right password; an older edge ignores it, an older core does not send it) */
     CT_CLAIM_R = 38,   /* u32 req, i32 rc, sector row */
     CT_HELD_R = 39,    /* u32 req, u8 n, n x sector row */
     CT_FP_R = 40,      /* u32 req, i32 rc, flight plan (i64 id, u32 cid, i64 session, str callsign,

@@ -35,7 +35,7 @@ namespace Openfsd.Vatsys
             // Not a matter of looks: without it the client's own fields for another network's account show.
             h.GateWindow(Targets.Method("vatsys.MainForm::connectToolStripMenuItem_Click(System.Object,System.EventArgs)"));
             h.Pass(Targets.Constructor("vatsys.ConnectWindow::.ctor()"), typeof(Ui), postfix: "ConnectWindowMade");
-            WinUi.Try(h.Log, "windows", () =>
+            WinUi.Try(h.Log, Text.LogPartWindows, () =>
             {
                 foreach (string s in new[]
                 {
@@ -78,7 +78,7 @@ namespace Openfsd.Vatsys
                 return;
             try
             {
-                w.BeginInvoke((MethodInvoker)(() => WinUi.Try(host.Log, "connect window", a)));
+                w.BeginInvoke((MethodInvoker)(() => WinUi.Try(host.Log, Text.LogPartConnect, a)));
             }
             catch (InvalidOperationException)
             {
@@ -103,7 +103,7 @@ namespace Openfsd.Vatsys
 
         private static T Get<T>(object form, string field) where T : class
         {
-            return Targets.Field(field).GetValue(form) as T ?? throw new HookException("nothing in " + field);
+            return Targets.Field(field).GetValue(form) as T ?? throw new HookException(Text.FitEmptyField(field));
         }
 
         private static void ConnectWindowMade(Form __instance)
@@ -116,7 +116,7 @@ namespace Openfsd.Vatsys
             catch (Exception e)
             {
                 // Never the original window: a password could be typed into it. It closes before it is drawn.
-                host.Fail("the connect window: " + e);
+                host.Fail(Text.LogConnectWindow(e.ToString()));
                 window = null;
                 __instance.Shown += (o, x) => __instance.Hide(); // vatSys hides a window that is closed, and then shows this one
                 host.Say(Fsd.Stopped);
@@ -145,7 +145,7 @@ namespace Openfsd.Vatsys
             rating = _ => (int)index.GetValue(ratings, null);
             window = f;
 
-            WinUi.Try(host.Log, "connect window", () => Arrange(f, ratings));
+            WinUi.Try(host.Log, Text.LogPartConnect, () => Arrange(f, ratings));
             f.HandleCreated += (o, e) => ShowState();
             TestConnect(f);
         }
@@ -214,8 +214,8 @@ namespace Openfsd.Vatsys
 
         private static void MainWindowMade(Form __instance)
         {
-            WinUi.Try(host.Log, "title", () => WinUi.NetworkInTitle(__instance, host.Options.NetworkName));
-            WinUi.Try(host.Log, "information menu", () =>
+            WinUi.Try(host.Log, Text.LogPartTitle, () => WinUi.NetworkInTitle(__instance, host.Options.NetworkName));
+            WinUi.Try(host.Log, Text.LogPartInformation, () =>
             {
                 var pages = Get<ToolStripMenuItem>(__instance, "vatsys.MainForm::aISToolStripMenuItem").DropDownItems.Cast<ToolStripItem>().Where(i => Startup.PageOf(i) != null).ToList();
                 foreach (var p in pages.Where(p => Startup.OfVatsim(Startup.PageOf(p))))
@@ -223,13 +223,13 @@ namespace Openfsd.Vatsys
                 if (pages.Count > 0 && pages.All(p => Startup.OfVatsim(Startup.PageOf(p))))
                     Get<ToolStripItem>(__instance, "vatsys.MainForm::infoStripSeparator").Visible = false;
             });
-            WinUi.Try(host.Log, "update menu", () =>
+            WinUi.Try(host.Log, Text.LogPartUpdate, () =>
             {
                 var m = Get<ToolStripMenuItem>(__instance, "vatsys.MainForm::checkForUpdatesToolStripMenuItem");
                 m.Enabled = false;
-                m.ToolTipText = "Start vatSys without the openfsd app to update it.";
+                m.ToolTipText = Text.WindowNoUpdate;
             });
-            WinUi.Try(host.Log, "sweatbox menu", () =>
+            WinUi.Try(host.Log, Text.LogPartSweatbox, () =>
             {
                 ToolStripItem top = Get<ToolStripMenuItem>(__instance, "vatsys.MainForm::checkForUpdatesToolStripMenuItem");
                 while (top.OwnerItem != null)
@@ -246,14 +246,14 @@ namespace Openfsd.Vatsys
             var f = __instance;
             if (!Voice.Absent)
             {
-                WinUi.Try(host.Log, "audio window", () =>
+                WinUi.Try(host.Log, Text.LogPartAudio, () =>
                 {
                     WinUi.RemoveRows(Get<Control>(f, "vatsys.AudioSettingsWindow::textLabel8"), Get<Control>(f, "vatsys.AudioSettingsWindow::opusVolumeSlider"));
                     WinUi.Hide(Get<Control>(f, "vatsys.AudioSettingsWindow::tableLayoutPanel4"));
                 });
                 return;
             }
-            WinUi.Try(host.Log, "audio window", () =>
+            WinUi.Try(host.Log, Text.LogPartAudio, () =>
             {
                 var devices = Get<Control>(f, "vatsys.AudioSettingsWindow::tableLayoutPanel1");
                 var tones = Get<Control>(f, "vatsys.AudioSettingsWindow::flowLayoutPanel1");
@@ -269,8 +269,8 @@ namespace Openfsd.Vatsys
                 WinUi.RemoveRows(Get<Control>(f, "vatsys.AudioSettingsWindow::advancedButton"));
                 tones.Top = devices.Bottom + gap;
                 f.ClientSize = new Size(f.ClientSize.Width, tones.Bottom);
-                title.Text = "Warning Tones";
-                var line = WinUi.AddTopLine(f, "This network has no voice in vatSys.", "vatSys plays only its warning tones.");
+                title.Text = Text.WindowTones;
+                var line = WinUi.AddTopLine(f, Text.WindowNoVoice, Text.WindowNoVoiceMore);
                 line.Font = title.Font;
                 line.ForeColor = title.ForeColor;
             });
@@ -279,7 +279,7 @@ namespace Openfsd.Vatsys
         // Muting is for the lines between controllers only; without voice there are no keys for talking either.
         private static void KeyboardWindowMade(Form __instance)
         {
-            WinUi.Try(host.Log, "keyboard window", () => WinUi.RemoveRows((Voice.Absent ? new[]
+            WinUi.Try(host.Log, Text.LogPartKeyboard, () => WinUi.RemoveRows((Voice.Absent ? new[]
             {
                 "vatsys.KeyboardSettingsWindow::textLabel18", "vatsys.KeyboardSettingsWindow::ptt1ToggleButton",
                 "vatsys.KeyboardSettingsWindow::textLabel26", "vatsys.KeyboardSettingsWindow::ptt2ToggleButton",
@@ -295,14 +295,14 @@ namespace Openfsd.Vatsys
         // The first kind of report is the network's own.
         private static void WeatherWindowMade(Form __instance)
         {
-            WinUi.Try(host.Log, "weather window", () =>
+            WinUi.Try(host.Log, Text.LogPartWeather, () =>
             {
                 var kinds = Get<Control>(__instance, "vatsys.METWindow::typeDropDown");
                 var items = (IList)kinds.GetType().GetProperty("Items").GetValue(kinds, null);
                 if (items.Count > 0 && (items[0] as string ?? "").StartsWith("VATSIM", StringComparison.Ordinal))
                 {
-                    items[0] = "Network METAR";
-                    kinds.Text = "Network METAR";
+                    items[0] = Text.WindowMetar;
+                    kinds.Text = Text.WindowMetar;
                 }
             });
         }

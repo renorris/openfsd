@@ -19,6 +19,7 @@
 #include "gui/sbxcanvas.h"
 #include "gui/ui_sbxctl.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 static const char *shots;
 
@@ -146,7 +147,8 @@ static void test_canvas(void)
                         sbv_screen(sbc_view(c), sbc_xy(c, q->pt[0]), &x0, &y0);
                         CHECK(!overlap(t.r, nk_rect((float)x0 - 2.0f, (float)y0 - 2.0f, 4.0f, 4.0f)));
                     }
-                    if (q->kind != SBX_RUNWAY || runway || strstr(t.text, " ft") || strstr(t.text, " nm"))
+                    if (q->kind != SBX_RUNWAY || runway || bn_like(t.text, bn_fill(T(gui_sweatbox_map_scale_feet), "*")) ||
+                        bn_like(t.text, bn_fill(T(gui_sweatbox_map_scale_miles), "*")))
                         continue;
                     for (j = 0; j + 1u < q->npt; j++) {
                         sbv_rect r;
@@ -199,20 +201,20 @@ static void test_control(void)
     int n;
     control(1360, 860, 1.0f, 16);
     shot("control");
-    CHECK(bn_sees("4 aircraft wait for you"));
+    CHECK(bn_sees(bn_fill(TN(gui_sweatbox_aircraft_waiting, 4), 4)));
     /* an aircraft is selected and told something by a click */
     CHECK(bn_click_on("EIN12A"));
     bn_wait(0.5);
     shot("holding");
     n = desk_sent();
-    CHECK(bn_click_on("Take off"));
+    CHECK(bn_click_on(T(gui_sweatbox_action_take_off)));
     CHECK(desk_sent() == n + 1);
     CHECK(strcmp(desk_last(), "EIN12A: cto") == 0);
     /* on downwind, out of the map's view: a pointer at its edge goes there */
     bn_click_on("EIABC");
     bn_wait(0.5);
     shot("downwind");
-    CHECK(bn_sees("EIABC 1.") && bn_sees(" nm"));
+    CHECK(bn_sees_like(bn_fill(T(gui_sweatbox_map_away), "EIABC", "1.*")));
     bn_click_on("EIXYZ");
     bn_wait(0.5);
     shot("flying");
@@ -270,8 +272,8 @@ static void test_flight(void)
     desk_fly(20.0);
     bn_wait(0.5);
     /* a new one: on a stand, by a click on the map */
-    CHECK(bn_click_on("Add"));
-    CHECK(bn_sees("Add: click a stand"));
+    CHECK(bn_click_on(T(gui_sweatbox_control_add)));
+    CHECK(bn_sees(T(gui_sweatbox_map_banner_stand)));
     click_map(-2000, -540, 0);
     CHECK(strncmp(desk_last(), "add i l j @", 11) == 0);
     bn_wait(0.5);
@@ -284,20 +286,20 @@ static void test_flight(void)
     }
     snprintf(cs, sizeof cs, "%s", desk_ac[0].callsign);
     bn_chord(GK_ESC, 0);
-    CHECK(!bn_sees("Add: click a stand"));
+    CHECK(!bn_sees(T(gui_sweatbox_map_banner_stand)));
     /* it is selected on the list; Taxi begins the instruction, clicks go on with it */
     CHECK(bn_click_on(cs));
     bn_wait(0.5);
-    CHECK(bn_click_on("Taxi\xe2\x80\xa6"));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi))));
     CHECK(strcmp(cmd_line(), "taxi ") == 0);
-    CHECK(bn_sees("Taxi: click the way, a runway or a stand"));
+    CHECK(bn_sees(T(gui_sweatbox_map_banner_taxi)));
     click_map(2000, 1700, 0);   /* along A */
     CHECK(strncmp(cmd_line(), "taxi ", 5) == 0 && strlen(cmd_line()) > 5u);
     click_map(4500, 2600, 0);   /* the runway, at its 28R end */
     printf("by clicking: %s\n", cmd_line());
     CHECK(strstr(cmd_line(), "28r") != NULL);
     CHECK(tab()->planned == 1);
-    CHECK(bn_sees("hold short 28R"));
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_map_hold_short), "28R")));
     shot("taxi");
     /* the crossing runway is a place to hold short of: a click there, and back */
     CHECK(tab()->ncross == 1);
@@ -319,16 +321,16 @@ static void test_flight(void)
     if (a == NULL)
         return;
     bn_wait(0.5);
-    CHECK(bn_sees("Line up"));
-    CHECK(bn_click_on("Take off, left traffic"));
+    CHECK(bn_sees(T(gui_sweatbox_action_line_up)));
+    CHECK(bn_click_on(T(gui_sweatbox_action_take_off_left)));
     CHECK(strstr(desk_last(), ": ctomlt") != NULL);
     until(cs, SBX_ST_DOWNWIND, 60.0);
     bn_wait(0.5);
     shot("pattern");
-    CHECK(bn_click_on("Turn base"));
+    CHECK(bn_click_on(T(gui_sweatbox_action_turn_base)));
     until(cs, SBX_ST_FINAL, 60.0);
     bn_wait(0.5);
-    CHECK(bn_click_on("Full stop"));
+    CHECK(bn_click_on(T(gui_sweatbox_action_full_stop)));
     until(cs, SBX_ST_CLEAR, 60.0);
     bn_wait(0.5);
     shot("landed");
@@ -437,18 +439,18 @@ static void test_errors(void)
     desk_tell();
     bn_click_on("EIN12A");
     bn_wait(0.5);
-    CHECK(bn_find("Take off", 1, 0, &a));
+    CHECK(bn_find(T(gui_sweatbox_action_take_off), 1, 0, &a));
     desk_refuse("cto", "No, the runway is not clear.");
     bn_type("cto 270");
-    CHECK(bn_find("Take off", 1, 0, &b) && a.r.y == b.r.y);
+    CHECK(bn_find(T(gui_sweatbox_action_take_off), 1, 0, &b) && a.r.y == b.r.y);
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "EIN12A: cto 270") == 0);
     bn_wait(0.3);
     CHECK(bn_count("No, the runway is not clear.") >= 3);
     shot("error");
-    CHECK(bn_find("Take off", 1, 0, &b) && a.r.x == b.r.x && a.r.y == b.r.y); /* nothing moved for it */
+    CHECK(bn_find(T(gui_sweatbox_action_take_off), 1, 0, &b) && a.r.x == b.r.x && a.r.y == b.r.y); /* nothing moved for it */
     CHECK(still());
-    CHECK(bn_click_on("Edit again"));
+    CHECK(bn_click_on(T(gui_sweatbox_control_edit_again)));
     CHECK(strcmp(cmd_line(), "cto 270") == 0);
     CHECK(sbw_focused(bn_w) == EDIT_CMD);
     bn_key(NK_KEY_BACKSPACE); /* the cursor is at the end */
@@ -462,7 +464,7 @@ static void test_errors(void)
     bn_type("NOBODY, cto");
     bn_key(NK_KEY_ENTER);
     CHECK(tab()->toast_on);
-    CHECK(bn_sees("There is no NOBODY in this session."));
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_line_not_here), "NOBODY")));
     bn_chord(GK_ESC, 0);
     CHECK(!tab()->toast_on);
     bn_close();
@@ -499,7 +501,7 @@ static void test_keys(void)
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "p") == 0);
     bn_wait(0.3);
-    CHECK(bn_sees("PAUSED"));
+    CHECK(bn_sees(T(gui_sweatbox_control_paused)));
     bn_type("half");
     bn_key(NK_KEY_UP);
     CHECK(strcmp(cmd_line(), "p") == 0);
@@ -529,14 +531,14 @@ static void test_keys(void)
     CHECK(tab()->sel != 0 && sct_waits(ctl_sel(tab())) == 2);
     bn_chord('T', GK_MOD_CMD);
     CHECK(strcmp(cmd_line(), "taxi ") == 0);
-    CHECK(bn_count("taxiway") == 0); /* the way is clicked on the map: no list hangs over it */
+    CHECK(bn_count(T(gui_sweatbox_offer_taxiway)) == 0); /* the way is clicked on the map: no list hangs over it */
     bn_key(NK_KEY_TAB);
-    CHECK(strcmp(cmd_line(), "taxi ") == 0 && bn_count("taxiway") > 3); /* unless it is asked for */
+    CHECK(strcmp(cmd_line(), "taxi ") == 0 && bn_count(T(gui_sweatbox_offer_taxiway)) > 3); /* unless it is asked for */
     bn_chord(GK_ESC, 0);
-    CHECK(strcmp(cmd_line(), "taxi ") == 0 && bn_count("taxiway") == 0);
+    CHECK(strcmp(cmd_line(), "taxi ") == 0 && bn_count(T(gui_sweatbox_offer_taxiway)) == 0);
     bn_type("a");
     CHECK(strcmp(cmd_line(), "taxi a") == 0);
-    CHECK(bn_count("taxiway") > 1);  /* or something is typed */
+    CHECK(bn_count(T(gui_sweatbox_offer_taxiway)) > 1);  /* or something is typed */
     bn_close();
 }
 
@@ -592,11 +594,11 @@ static void test_list(void)
     char cs[11];
     control(1000, 620, 1.0f, 16);
     t = tab();
-    bn_click_on("Callsign"); /* the other way round, and back */
+    bn_click_on(T(gui_sweatbox_list_callsign)); /* the other way round, and back */
     bn_move(600.0f, 300.0f);
     bn_frames(3);
     CHECK(strcmp(t->list.row[0].ac.callsign, "WZZ7QT") == 0);
-    bn_click_on("Callsign");
+    bn_click_on(T(gui_sweatbox_list_callsign));
     bn_move(600.0f, 300.0f);
     bn_frames(3);
     CHECK(strcmp(t->list.row[0].ac.callsign, "AFR61JK") == 0);
@@ -638,7 +640,7 @@ static void test_list(void)
     CHECK(sbw_focused(bn_w) == EDIT_FILTER);
     bn_type("waiting");
     CHECK(t->list.n == 4);
-    CHECK(bn_sees("4 of 16"));
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_list_matching), 4, 16)));
     shot("filter");
     bn_close();
 }
@@ -654,19 +656,19 @@ static void test_gone(void)
     bn_click_on("EIN12A");
     bn_wait(0.5);
     bn_type("sq 43");
-    CHECK(bn_find("Delete", 1, 0, &x));
+    CHECK(bn_find(T(gui_sweatbox_aircraft_delete), 1, 0, &x));
     n = desk_sent();
     desk_forget(desk_find("EIN12A")->session);
     bn_wait(1.5);
     CHECK(tab()->sel == 0);
-    CHECK(bn_sees("No aircraft selected"));
+    CHECK(bn_sees(T(gui_sweatbox_aircraft_none)));
     CHECK(strcmp(cmd_line(), "sq 43") == 0);      /* what was written is not lost */
     bn_click(x.r.x + 2.0f, x.r.y + 5.0f);         /* where Delete was, there is nothing */
     CHECK(desk_sent() == n);
     bn_type("21");
     bn_key(NK_KEY_ENTER);
     CHECK(desk_sent() == n);                      /* not sent for nobody */
-    CHECK(bn_sees("is for an aircraft: select one"));
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_line_for_aircraft), 2, "sq")));
     bn_chord(GK_ESC, 0);
     /* a connection lost while clicking a way */
     bn_click_on("SAS1Q");
@@ -678,7 +680,7 @@ static void test_gone(void)
     bn_net(SBW_LOST, "The server does not answer.");
     bn_wait(3.0);
     shot("lost");
-    CHECK(bn_sees("Reconnecting"));
+    CHECK(bn_sees(T(gui_sweatbox_nothing_lost)));
     CHECK(tab()->sel == id && strncmp(cmd_line(), "taxi ", 5) == 0);
     n = desk_sent();
     bn_key(NK_KEY_ENTER);
@@ -693,7 +695,7 @@ static void test_gone(void)
     bn_wait(1.5);
     CHECK(tab()->sel == id && ctl_sel(tab()) != NULL);
     CHECK(strncmp(cmd_line(), "taxi ", 5) == 0);
-    CHECK(!bn_sees("Reconnecting"));
+    CHECK(!bn_sees(T(gui_sweatbox_nothing_lost)));
     if (sbw_focused(bn_w) != EDIT_CMD)
         bn_key(NK_KEY_TAB);
     bn_key(NK_KEY_ENTER);
@@ -725,21 +727,21 @@ static void test_states(void)
     bn_net(SBW_CONNECTING, NULL);
     bn_frames(3);
     shot("state-connecting");
-    CHECK(bn_sees("Connecting") && still());
+    CHECK(bn_sees(T(gui_sweatbox_nothing_connecting)) && still());
     bn_net(SBW_FAILED, "Wrong password for account 1000001.");
     bn_frames(3);
     shot("state-failed");
     CHECK(bn_sees("Wrong password"));
-    bn_click_on("Try again");
+    bn_click_on(T(gui_sweatbox_nothing_retry));
     CHECK(desk_retries == 1);
     bn_net(SBW_LOST, "");
     bn_frames(3);
-    CHECK(bn_sees("Reconnecting"));
+    CHECK(bn_sees(T(gui_sweatbox_nothing_lost)));
     desk_supported = 0;
     bn_net(SBW_ONLINE, NULL);
     bn_frames(5);
     shot("state-unsupported");
-    CHECK(bn_sees("This server has no sweatbox"));
+    CHECK(bn_sees(T(gui_sweatbox_nothing_unsupported)));
     bn_close();
     bn_open(1000, 640, 1.0f, "");
     desk_reset();
@@ -748,19 +750,19 @@ static void test_states(void)
     bn_net(SBW_ONLINE, NULL);
     bn_frames(5);
     shot("state-off");
-    CHECK(bn_sees("The sweatbox is off") && !bn_sees("Switch it on"));
+    CHECK(bn_sees(T(gui_sweatbox_nothing_off)) && !bn_sees(T(gui_sweatbox_nothing_switch_on)));
     desk_server.may_admin = 1;
     desk_tell();
     bn_frames(5);
     n = desk_sent();
-    bn_click_on("Switch it on");
+    bn_click_on(T(gui_sweatbox_nothing_switch_on));
     CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "sweatbox on") == 0);
     bn_wait(0.5);
     /* on: there is no session yet; one is opened, and wants an airport first */
-    CHECK(bn_sees("No session is running."));
+    CHECK(bn_sees(T(gui_sweatbox_desk_sessions_none)));
     shot("state-first");
     CHECK(bn_cut_text() == 0);
-    bn_click_on("New session");
+    bn_click_on(T(gui_sweatbox_desk_sessions_new));
     CHECK(strcmp(desk_last(), "open") == 0);
     bn_wait(0.5);
     CHECK(tab()->desk == DESK_AIRPORTS);
@@ -780,7 +782,7 @@ static void test_states(void)
     bn_net(SBW_ONLINE, NULL);
     bn_frames(5);
     shot("state-forbidden");
-    CHECK(bn_sees("Not for this account") && bn_sees("rating I1 (8)"));
+    CHECK(bn_sees(T(gui_sweatbox_nothing_forbidden)) && bn_sees(bn_fill(T(gui_sweatbox_nothing_forbidden_text), "I1 (8)")));
     CHECK(bn_cut_text() == 0);
     bn_close();
 }
@@ -818,9 +820,9 @@ static void test_add(void)
     control(1360, 860, 1.0f, 0);
     desk_fly(1.0);
     bn_wait(0.5);
-    bn_click_on("Add");
+    bn_click_on(T(gui_sweatbox_control_add));
     /* the next free stand */
-    CHECK(bn_find("Add", 1, bn_count("Add") - 1, &a));
+    CHECK(bn_find(T(gui_sweatbox_add_add), 1, bn_count(T(gui_sweatbox_add_add)) - 1, &a));
     bn_click(a.r.x + 4.0f, a.r.y + 4.0f);
     CHECK(strncmp(desk_last(), "add i ", 6) == 0 && strchr(desk_last(), '@') != NULL);
     bn_wait(0.3);
@@ -831,9 +833,9 @@ static void test_add(void)
     CHECK(desk_sent() == n + 1 && strcmp(desk_line(-1), desk_line(-2)) != 0);
     CHECK(desk_nac == 2);
     /* on final: with the form, then on the map; the button is where it was */
-    bn_click_on("On final");
-    CHECK(bn_find("Add", 1, bn_count("Add") - 1, &b) && a.r.y == b.r.y);
-    write_in("Miles out", 24.0f, "6");
+    bn_click_on(T(gui_sweatbox_add_on_final));
+    CHECK(bn_find(T(gui_sweatbox_add_add), 1, bn_count(T(gui_sweatbox_add_add)) - 1, &b) && a.r.y == b.r.y);
+    write_in(T(gui_sweatbox_add_miles), 24.0f, "6");
     bn_click(a.r.x + 4.0f, a.r.y + 4.0f);
     CHECK(strstr(desk_last(), " 10l 6") != NULL);
     bn_wait(0.3);
@@ -857,17 +859,17 @@ static void test_add(void)
     CHECK(x > 330.0f && x < 1050.0f && y > 90.0f && y < 590.0f);
     bn_move(x, y + 5.0f);
     bn_frames(2);
-    CHECK(bn_sees("miles on final 28R"));
+    CHECK(bn_sees_like(bn_fill(T(gui_sweatbox_map_add_final), "*", "28R")));
     shot("add-final-map");
     bn_click(x, y + 5.0f);
     CHECK(desk_sent() == n + 1 && strstr(desk_last(), " 28r 3") != NULL);
     bn_wait(0.3);
     CHECK(desk_nac == 4);
     /* inbound from a direction */
-    bn_click_on("Inbound");
-    write_in("From bearing", 24.0f, "200");
-    write_in("Miles out", 24.0f, "9");
-    write_in("Altitude, ft", 24.0f, "3000");
+    bn_click_on(T(gui_sweatbox_add_inbound));
+    write_in(T(gui_sweatbox_add_bearing), 24.0f, "200");
+    write_in(T(gui_sweatbox_add_miles), 24.0f, "9");
+    write_in(T(gui_sweatbox_add_altitude), 24.0f, "3000");
     bn_click(a.r.x + 4.0f, a.r.y + 4.0f);
     CHECK(strstr(desk_last(), " -200 9 3000") != NULL);
     bn_wait(0.3);
@@ -879,18 +881,18 @@ static void test_add(void)
     shot("add-inbound");
     CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
     /* a type that does not go with a weight and an engine is not offered */
-    bn_click_on("Heavy");
-    bn_click_on("Piston");
-    CHECK(bn_sees("There is no type of that weight and engine."));
-    bn_click_on("Jet");
+    bn_click_on(T(gui_sweatbox_add_heavy));
+    bn_click_on(T(gui_sweatbox_add_piston));
+    CHECK(bn_sees(T(gui_sweatbox_add_no_type)));
+    bn_click_on(T(gui_sweatbox_add_jet));
     /* many at once */
-    write_in("Arrivals", 24.0f, "4");
-    write_in("Miles apart", 24.0f, "6");
-    CHECK(bn_click_on("Add arrivals"));
+    write_in(T(gui_sweatbox_add_arrivals), 24.0f, "4");
+    write_in(T(gui_sweatbox_add_apart), 24.0f, "6");
+    CHECK(bn_click_on(T(gui_sweatbox_add_add_arrivals)));
     CHECK(strncmp(desk_last(), "arrivals 10l 4 6", 16) == 0);
     bn_wait(0.3);
-    write_in("Departures", 24.0f, "5");
-    CHECK(bn_click_on("Add departures"));
+    write_in(T(gui_sweatbox_add_departures), 24.0f, "5");
+    CHECK(bn_click_on(T(gui_sweatbox_add_add_departures)));
     CHECK(strncmp(desk_last(), "departures 5", 12) == 0);
     bn_wait(0.3);
     none_refused(0);
@@ -898,18 +900,18 @@ static void test_add(void)
     shot("add-many");
     /* all of them away: asked first, and Esc is no */
     n = desk_sent();
-    bn_click_on("Delete all");
-    CHECK(bn_sees("Delete all aircraft?"));
+    bn_click_on(T(gui_sweatbox_add_delete_all));
+    CHECK(bn_sees(T(gui_sweatbox_add_delete_title)));
     shot("delete-all");
     bn_chord(GK_ESC, 0);
-    CHECK(desk_sent() == n && !bn_sees("Delete all aircraft?"));
-    bn_click_on("Delete all");
+    CHECK(desk_sent() == n && !bn_sees(T(gui_sweatbox_add_delete_title)));
+    bn_click_on(T(gui_sweatbox_add_delete_all));
     bn_wait(0.5);
-    bn_click_on("Delete all");
+    bn_click_on(T(gui_sweatbox_add_delete_yes));
     CHECK(strcmp(desk_last(), "delall") == 0);
     bn_wait(0.3);
     CHECK(desk_nac == 0);
-    CHECK(bn_sees("No aircraft"));
+    CHECK(bn_sees(T(gui_sweatbox_list_empty)));
     bn_close();
 }
 
@@ -1039,7 +1041,7 @@ static void test_store(void)
     CHECK(chmod(shut, 0440) == 0);
     CHECK(sbw_store(bn_w, shut, "yours", 5) != 0);
     bn_frames(3);
-    CHECK(bn_sees("shut.apt is read-only: nothing was saved"));
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_file_read_only), "shut.apt")));
     CHECK(has(shut, "mine") && stat(shut, &st) == 0 && (st.st_mode & 0777) == 0440);
     /* somebody's file with the name we would take beside it is left alone */
     here("real.apt.new", other, sizeof other);
@@ -1066,19 +1068,19 @@ static void grey_file(const char *label, const char *why)
     bn_wait(0.4);
     bn_check(bn_count(why) == 1, __FILE__, __LINE__, label);
     CHECK(bn_cut_text() == 0);
-    if (strcmp(label, "Up") == 0)
+    if (strcmp(label, T(gui_files_up)) == 0)
         shot("grey-file");
     bn_click(x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f);
     bn_move(1.0f, 1.0f);
     bn_wait(0.2);
     bn_check(bn_count(why) == 1, __FILE__, __LINE__, label);
-    CHECK(bn_sees("Use an airport from a file")); /* still open */
+    CHECK(bn_sees(T(gui_sweatbox_desk_airports_open))); /* still open */
 }
 
 static void open_desk(void)
 {
     bn_text x;
-    CHECK(bn_find("Session", 1, 0, &x) && x.r.y < 80.0f);
+    CHECK(bn_find(T(gui_sweatbox_control_session), 1, 0, &x) && x.r.y < 80.0f);
     bn_click(x.r.x + 3.0f, x.r.y + 5.0f);
     CHECK(tab()->desk != DESK_SHUT);
 }
@@ -1113,12 +1115,12 @@ static void test_files(void)
     shot("desk-sessions");
     CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
     CHECK(bn_sees("Ground practice"));
-    bn_click_on("Airports");
+    bn_click_on(T(gui_sweatbox_desk_nav_airports));
     shot("desk-airports");
-    CHECK(bn_sees("in use") && bn_cut_text() == 0 && bn_crossed() == 0);
+    CHECK(bn_sees(T(gui_sweatbox_desk_airports_in_use)) && bn_cut_text() == 0 && bn_crossed() == 0);
     /* from a file: chosen, sent and used in one step */
-    CHECK(bn_click_on("From a file\xe2\x80\xa6"));
-    CHECK(bn_sees("Use an airport from a file"));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))));
+    CHECK(bn_sees(T(gui_sweatbox_desk_airports_open)));
     here("EIZX new.airport.json", path, sizeof path);
     bn_type(path);
     bn_wait(0.3);
@@ -1133,14 +1135,14 @@ static void test_files(void)
     /* the same again: it asks; "Keep both" gives it another name */
     if (tab()->desk == DESK_SHUT)
         open_desk();
-    bn_click_on("Airports");
-    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     bn_type(path);
     bn_key(NK_KEY_ENTER);
     bn_wait(0.5);
-    CHECK(bn_sees("Replace it?"));
+    CHECK(bn_sees(T(gui_sweatbox_desk_exists_replace_title)));
     shot("file-replace");
-    bn_click_on("Keep both");
+    bn_click_on(T(gui_sweatbox_desk_exists_keep));
     bn_wait(0.5);
     CHECK(file_there("EIZX new 2") && strcmp(desk_last(), "airport EIZX new 2") == 0);
     /* another operator's file cannot be replaced */
@@ -1151,33 +1153,33 @@ static void test_files(void)
     buf_free(&b);
     if (tab()->desk == DESK_SHUT)
         open_desk();
-    bn_click_on("Airports");
-    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     bn_type(path);
     bn_key(NK_KEY_ENTER);
     bn_wait(0.5);
-    CHECK(bn_sees("Keep both?") && !bn_sees("Replace"));
+    CHECK(bn_sees(T(gui_sweatbox_desk_exists_keep_title)) && !bn_sees(T(gui_sweatbox_desk_exists_replace)));
     n = desk_sent();
     bn_chord(GK_ESC, 0);
     CHECK(desk_sent() == n);
     /* what is grey in the dialog says why */
-    bn_click_on("From a file\xe2\x80\xa6");
-    bn_click_on("Recent files");
-    grey_file("Up", "These are the files you used last. Choose a folder on the left.");
-    grey_file("By name", "The files you used last are in that order.");
-    grey_file("Open", "Choose a file first.");
+    bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
+    bn_click_on(T(gui_files_recent));
+    grey_file(T(gui_files_up), T(gui_files_recent_no_up));
+    grey_file(T(gui_files_by_time), T(gui_files_recent_no_order));
+    grey_file(T(gui_files_open), T(gui_files_need_file));
     bn_chord(GK_ESC, 0);
     /* a file that is something else is not sent */
-    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     here("two.scenario.json", path, sizeof path);
     bn_type(path);
     bn_key(NK_KEY_ENTER);
     bn_wait(0.3);
-    CHECK(desk_sent() == n && bn_sees("That file is not an airport."));
+    CHECK(desk_sent() == n && bn_sees(T(gui_sweatbox_desk_not_airport)));
     /* a scenario; what its author wrote for the instructor is shown */
-    bn_click_on("Scenarios");
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
     shot("desk-scenarios");
-    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     bn_type(path);
     bn_key(NK_KEY_ENTER);
     bn_wait(0.8);
@@ -1194,32 +1196,32 @@ static void test_files(void)
         }
         bn_click(shut.r.x + 3.0f, shut.r.y + 6.0f);
         CHECK(!bn_sees("Both ask for taxi at once."));
-        bn_click_on("Briefing"); /* and again when it is wanted */
+        bn_click_on(T(gui_sweatbox_aircraft_briefing)); /* and again when it is wanted */
         CHECK(bn_sees("Both ask for taxi at once."));
-        bn_click_on("Briefing");
+        bn_click_on(T(gui_sweatbox_aircraft_briefing));
     }
     /* deleting asks, and names the file */
     open_desk();
-    bn_click_on("Scenarios");
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
     n = desk_files;
-    bn_click_on("Delete");
-    CHECK(bn_sees("Delete the file?") && bn_sees("two is deleted on the server"));
+    bn_click_on(T(gui_sweatbox_desk_delete));
+    CHECK(bn_sees(T(gui_sweatbox_desk_remove_title)) && bn_sees(bn_fill(T(gui_sweatbox_desk_remove_text), "two")));
     bn_wait(0.5);
-    bn_click_on("Delete");
+    bn_click_on(T(gui_sweatbox_desk_remove_yes));
     bn_wait(0.3);
     CHECK(desk_files == n - 1 && !file_there("two"));
     /* a session is saved under a name, and there it is */
-    bn_click_on("Saved");
-    write_in("Name for this session", 6.0f, "exam 4");
+    bn_click_on(T(gui_sweatbox_desk_nav_saved));
+    write_in(T(gui_sweatbox_desk_saved_name), 6.0f, "exam 4");
     shot("desk-saved");
     CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
     bn_key(NK_KEY_ENTER);
     bn_wait(0.3);
     CHECK(strcmp(desk_last(), "save exam 4") == 0 && bn_sees("exam 4"));
-    bn_click_on("Settings");
+    bn_click_on(T(gui_sweatbox_desk_nav_settings));
     shot("desk-settings");
     CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
-    bn_click_on("Commands");
+    bn_click_on(T(gui_sweatbox_desk_nav_commands));
     shot("desk-commands");
     CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
     CHECK(!bn_sees("unpause") || bn_sees("un")); /* names come from the table */
@@ -1280,54 +1282,54 @@ static void test_grey(void)
     desk_session[0].rewind_s = 0;
     desk_tell();
     bn_wait(0.5);
-    grey("\xe2\x88\x92" "1 min", -1, "There is nothing to go back to yet.");
-    grey("Send", -1, "Write a command first.");
+    grey(T(gui_sweatbox_control_back), -1, T(gui_sweatbox_off_back));
+    grey(T(gui_sweatbox_control_send), -1, T(gui_sweatbox_off_line));
     bn_click_on("EIN12A"); /* on the ground */
     bn_wait(0.5);
-    grey("L", -1, "Only for an aircraft that flies.");
-    (void)bn_find("HDG", 1, 0, &x);
-    grey_at("HDG", x.r.x + 10.0f, x.r.y + 7.0f, "Only for an aircraft that flies.");
+    grey(T(gui_sweatbox_aircraft_left), -1, T(gui_sweatbox_off_on_ground));
+    (void)bn_find(T(gui_sweatbox_aircraft_heading), 1, 0, &x);
+    grey_at(T(gui_sweatbox_aircraft_heading), x.r.x + 10.0f, x.r.y + 7.0f, T(gui_sweatbox_off_on_ground));
     bn_move(x.r.x + 10.0f, x.r.y + 7.0f);
     bn_wait(0.8);
     shot("grey");
     bn_click_on("EIXYZ");
     bn_wait(0.5);
-    grey("R", -1, "Write the heading first.");
+    grey(T(gui_sweatbox_aircraft_right), -1, T(gui_sweatbox_off_heading));
     /* adding */
-    bn_click_on("Add");
-    bn_click_on("On final");
-    clear_in("Miles out");
+    bn_click_on(T(gui_sweatbox_control_add));
+    bn_click_on(T(gui_sweatbox_add_on_final));
+    clear_in(T(gui_sweatbox_add_miles));
     shot("grey-add");
-    grey("Add", -1, "Write how many miles out first.");
-    bn_click_on("Inbound");
-    grey("Add", -1, "Write the bearing, the miles and the altitude first.");
-    clear_in("Arrivals");
-    clear_in("Departures");
-    grey("Add arrivals", -1, "Write how many first.");
-    grey("Add departures", -1, "Write how many first.");
+    grey(T(gui_sweatbox_add_add), -1, T(gui_sweatbox_off_miles));
+    bn_click_on(T(gui_sweatbox_add_inbound));
+    grey(T(gui_sweatbox_add_add), -1, T(gui_sweatbox_off_where));
+    clear_in(T(gui_sweatbox_add_arrivals));
+    clear_in(T(gui_sweatbox_add_departures));
+    grey(T(gui_sweatbox_add_add_arrivals), -1, T(gui_sweatbox_off_count));
+    grey(T(gui_sweatbox_add_add_departures), -1, T(gui_sweatbox_off_count));
     bn_chord(GK_ESC, 0);
     /* files and settings */
     bn_chord('D', GK_MOD_CMD);
-    bn_click_on("Airports");
-    grey("Delete", 0, /* somebody else's */
-         "Only who stored it or an administrator can delete it.");
-    bn_click_on("Saved");
-    grey("Save", -1, "Give it a name first.");
-    write_in("Name for this session", 6.0f, ".x/y");
-    grey("Save", -1, "A name has letters");
-    bn_click_on("Settings");
-    grey("Set frequency", -1, "Write the new value first.");
+    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    grey(T(gui_sweatbox_desk_delete), 0, /* somebody else's */
+         T(gui_sweatbox_off_owner));
+    bn_click_on(T(gui_sweatbox_desk_nav_saved));
+    grey(T(gui_sweatbox_desk_saved_save), -1, T(gui_sweatbox_off_name));
+    write_in(T(gui_sweatbox_desk_saved_name), 6.0f, ".x/y");
+    grey(T(gui_sweatbox_desk_saved_save), -1, T(gui_sweatbox_off_bad_name));
+    bn_click_on(T(gui_sweatbox_desk_nav_settings));
+    grey(T(gui_sweatbox_desk_settings_set_frequency), -1, T(gui_sweatbox_off_value));
     shot("grey-settings");
     /* another operator's session: to watch */
     desk_session[0].mine = 0;
     desk_tell();
     bn_wait(0.3);
-    grey("Set frequency", -1, "Another operator steers");
-    bn_click_on("Scenarios");
-    grey("Use", -1, "Another operator steers");
-    bn_click_on("Back to the map");
+    grey(T(gui_sweatbox_desk_settings_set_frequency), -1, T(gui_sweatbox_off_watch));
+    bn_click_on(T(gui_sweatbox_desk_nav_scenarios));
+    grey(T(gui_sweatbox_desk_use), -1, T(gui_sweatbox_off_watch));
+    bn_click_on(T(gui_sweatbox_desk_nav_back));
     bn_wait(0.3);
-    grey("Pause", -1, "Another operator steers");
+    grey(T(gui_sweatbox_control_pause), -1, T(gui_sweatbox_off_watch));
     shot("grey-watch");
     /* no aircraft */
     desk_session[0].mine = 1;
@@ -1338,14 +1340,14 @@ static void test_grey(void)
     desk_tell();
     bn_wait(0.5);
     if (tab()->side != SIDE_ADD)
-        bn_click_on("Add");
-    grey("Delete all", -1, "The session has no aircraft.");
+        bn_click_on(T(gui_sweatbox_control_add));
+    grey(T(gui_sweatbox_add_delete_all), -1, T(gui_sweatbox_off_empty));
     /* none joined */
     desk_current = 0;
     desk_tell();
     bn_wait(0.5);
-    bn_click_on("Saved");
-    grey("Save", -1, "Join a session first, or begin one.");
+    bn_click_on(T(gui_sweatbox_desk_nav_saved));
+    grey(T(gui_sweatbox_desk_saved_save), -1, T(gui_sweatbox_off_join));
     shot("grey-none");
     bn_close();
 }
@@ -1367,46 +1369,46 @@ static void test_away(void)
     /* sent, then used */
     control(1360, 860, 1.0f, 6);
     open_desk();
-    bn_click_on("Airports");
-    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on(T(gui_sweatbox_desk_nav_airports));
+    bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
     bn_type(path);
     desk_hold = 1;
     bn_key(NK_KEY_ENTER);
-    bn_click_on("Scenario");
+    bn_click_on(T(gui_sweatbox_tab_scenario));
     CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO && strcmp(desk_last(), "airport EIAW") != 0);
     desk_hold = 0;
     bn_wait(0.5);
     CHECK(strcmp(desk_line(-2), "(put) airport EIAW") == 0 && strcmp(desk_line(-1), "airport EIAW") == 0);
     CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
     /* refused: it is said where the user is, and still there on the way back */
-    bn_click_on("Control");
+    bn_click_on(T(gui_sweatbox_tab_control));
     bn_wait(0.2);
     desk_hold = 1;
     ctl_write(tab(), "add i l j -EIDW10099 b738");
     bn_wait(0.1);
     desk_refuse("add", "There is no room for another aircraft.");
     bn_key(NK_KEY_ENTER);
-    bn_click_on("Scenario");
+    bn_click_on(T(gui_sweatbox_tab_scenario));
     desk_hold = 0;
     bn_wait(0.3);
     CHECK(bn_sees("There is no room for another aircraft."));
-    bn_click_on("Control");
+    bn_click_on(T(gui_sweatbox_tab_control));
     CHECK(tab()->toast_on && bn_sees("There is no room for another aircraft."));
     desk_refuse("", "");
     /* fetched for an editor: it opens when the user is back, not over what they do */
     if (tab()->desk == DESK_SHUT)
         open_desk();
-    bn_click_on("Airports");
+    bn_click_on(T(gui_sweatbox_desk_nav_airports));
     desk_hold = 1;
     CHECK(bn_find("EIAW", 1, 0, &row));
-    for (i = 0; bn_find("Edit", 1, i, &x) && (x.r.y < row.r.y - 15.0f || x.r.y > row.r.y + 25.0f); i++) {
+    for (i = 0; bn_find(T(gui_sweatbox_desk_edit), 1, i, &x) && (x.r.y < row.r.y - 15.0f || x.r.y > row.r.y + 25.0f); i++) {
     }
     bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
-    bn_click_on("Scenario");
+    bn_click_on(T(gui_sweatbox_tab_scenario));
     desk_hold = 0;
     bn_wait(0.5);
     CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
-    bn_click_on("Control");
+    bn_click_on(T(gui_sweatbox_tab_control));
     bn_wait(0.2);
     CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT);
     bn_close();
@@ -1497,8 +1499,8 @@ static void test_settings(void)
     bn_text x;
     control(1360, 860, 1.0f, 6);
     open_desk();
-    bn_click_on("Settings");
-    CHECK(bn_find("Keep apart on the ground", 1, 0, &x));
+    bn_click_on(T(gui_sweatbox_desk_nav_settings));
+    CHECK(bn_find(T(gui_sweatbox_desk_settings_spacing), 1, 0, &x));
     bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
     CHECK(strcmp(desk_last(), "spacing off") == 0);
     bn_wait(0.3);
@@ -1508,19 +1510,19 @@ static void test_settings(void)
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "freq 123.450") == 0);
     write_in("EIDW_I_GND", 6.0f, "eick_i_twr");
-    CHECK(bn_click_on("Let steer"));
+    CHECK(bn_click_on(T(gui_sweatbox_desk_settings_allow)));
     CHECK(strcmp(desk_last(), "allow eick_i_twr") == 0);
     /* leaving and closing */
-    bn_click_on("Sessions");
-    bn_click_on("Close");
-    CHECK(bn_sees("Close the session?"));
+    bn_click_on(T(gui_sweatbox_desk_nav_sessions));
+    bn_click_on(T(gui_sweatbox_desk_sessions_close));
+    CHECK(bn_sees(T(gui_sweatbox_desk_sessions_close_title)));
     bn_wait(0.5);
-    bn_click_on("Close it");
+    bn_click_on(T(gui_sweatbox_desk_sessions_close_yes));
     bn_wait(0.5);
     CHECK(strcmp(desk_last(), "close") == 0);
     CHECK(tab()->s == NULL && bn_sees("Ground practice"));
     shot("desk-none");
-    bn_click_on("Join");
+    bn_click_on(T(gui_sweatbox_desk_sessions_join));
     CHECK(strcmp(desk_last(), "join 2") == 0);
     bn_wait(0.5);
     CHECK(tab()->s != NULL && tab()->desk == DESK_SHUT);
@@ -1542,11 +1544,11 @@ static void st_taxi(void)
     bn_wait(0.6);
     bn_type("taxi k a");
 }
-static void st_add(void) { bn_click_on("Add"); }
+static void st_add(void) { bn_click_on(T(gui_sweatbox_control_add)); }
 static void st_add_in(void)
 {
-    bn_click_on("Add");
-    bn_click_on("Inbound");
+    bn_click_on(T(gui_sweatbox_control_add));
+    bn_click_on(T(gui_sweatbox_add_inbound));
 }
 static void desk_page(int page)
 {
@@ -1570,13 +1572,13 @@ static void st_error(void)
 }
 static void st_question(void)
 {
-    bn_click_on("Add");
-    bn_click_on("Delete all");
+    bn_click_on(T(gui_sweatbox_control_add));
+    bn_click_on(T(gui_sweatbox_add_delete_all));
 }
 static void st_file(void)
 {
     desk_page(DESK_AIRPORTS);
-    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file)));
 }
 static void st_lost(void) { bn_net(SBW_LOST, "The server does not answer."); }
 
@@ -1587,21 +1589,21 @@ static int sends(const char *label, const char *line)
     return bn_click_on(label) && desk_sent() == n + 1 && strcmp(desk_last(), line) == 0;
 }
 static int do_plain(void) { return bn_click_on("BAW837") && tab()->sel == desk_find("BAW837")->session; }
-static int do_holding(void) { return sends("Line up", "EIN12A: pos"); }
-static int do_downwind(void) { return sends("Ident", "EIABC: id"); }
-static int do_flying(void) { return sends("Ident", "EIXYZ: id"); }
-static int do_taxi(void) { return sends("Send", "SAS1Q: taxi k a"); }
-static int do_add(void) { return bn_click_on("On final") && bn_sees("Miles out"); }
-static int do_add_in(void) { return sends("Add", "add i l j -360 8 2500"); }
-static int do_sessions(void) { return sends("Join", "join 2"); }
-static int do_airports(void) { return sends("Use", "airport EICK"); }
-static int do_scenarios(void) { return bn_click_on("From a file\xe2\x80\xa6") && bn_sees("Use a scenario from a file"); }
-static int do_saved(void) { return bn_click_on("Back to the map") && tab()->desk == DESK_SHUT; }
+static int do_holding(void) { return sends(T(gui_sweatbox_action_line_up), "EIN12A: pos"); }
+static int do_downwind(void) { return sends(T(gui_sweatbox_aircraft_ident), "EIABC: id"); }
+static int do_flying(void) { return sends(T(gui_sweatbox_aircraft_ident), "EIXYZ: id"); }
+static int do_taxi(void) { return sends(T(gui_sweatbox_control_send), "SAS1Q: taxi k a"); }
+static int do_add(void) { return bn_click_on(T(gui_sweatbox_add_on_final)) && bn_sees(T(gui_sweatbox_add_miles)); }
+static int do_add_in(void) { return sends(T(gui_sweatbox_add_add), "add i l j -360 8 2500"); }
+static int do_sessions(void) { return sends(T(gui_sweatbox_desk_sessions_join), "join 2"); }
+static int do_airports(void) { return sends(T(gui_sweatbox_desk_use), "airport EICK"); }
+static int do_scenarios(void) { return bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))) && bn_sees(T(gui_sweatbox_desk_scenarios_open)); }
+static int do_saved(void) { return bn_click_on(T(gui_sweatbox_desk_nav_back)) && tab()->desk == DESK_SHUT; }
 static int do_settings(void)
 {
     bn_text x;
     int n = desk_sent();
-    if (!bn_find("Keep apart on the ground", 1, 0, &x))
+    if (!bn_find(T(gui_sweatbox_desk_settings_spacing), 1, 0, &x))
         return 0;
     bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
     return desk_sent() == n + 1 && strcmp(desk_last(), "spacing off") == 0;
@@ -1611,20 +1613,20 @@ static int do_help(void)
 {
     bn_click(4.0f, 300.0f); /* beside it */
     bn_wait(0.2);
-    return !bn_sees("This help");
+    return !bn_sees(T(gui_sweatbox_help_help));
 }
 static int do_offers(void)
 {
     bn_text x;
     return bn_find("cto", 0, 0, &x) && (bn_click(x.r.x + 3.0f, x.r.y + 6.0f), strncmp(cmd_line(), "cto", 3) == 0);
 }
-static int do_error(void) { return bn_click_on("Edit again") && strcmp(cmd_line(), "cto 270") == 0; }
-static int do_question(void) { return sends("Delete all", "delall"); }
-static int do_file(void) { return bn_click_on("Cancel") && !bn_sees("Use an airport from a file"); }
+static int do_error(void) { return bn_click_on(T(gui_sweatbox_control_edit_again)) && strcmp(cmd_line(), "cto 270") == 0; }
+static int do_question(void) { return sends(T(gui_sweatbox_add_delete_yes), "delall"); }
+static int do_file(void) { return bn_click_on(T(gui_files_cancel)) && !bn_sees(T(gui_sweatbox_desk_airports_open)); }
 static int do_lost(void)
 {
     int n = desk_sent();
-    bn_click_on("Go on");
+    bn_click_on(T(gui_sweatbox_control_go_on));
     return desk_sent() == n;
 }
 
@@ -1754,7 +1756,7 @@ static void test_many(void)
     ms = 1000.0 * (double)(clock() - from) / CLOCKS_PER_SEC / 60.0;
     printf("500 aircraft: %.2f ms of processor time a frame\n", ms);
     CHECK(ms < 60.0); /* with room for checked builds; 16 ms is what a frame has */
-    bn_click_on("All");
+    bn_click_on(T(gui_sweatbox_map_fit_all));
     bn_wait(0.6);
     shot("many-all");
     ctl_select(tab(), desk_ac[437].session, 1); /* far down the list: it is brought into view */
@@ -1801,7 +1803,7 @@ static void test_slow(void)
         bn_click_on("EIN12A");
     /* a button that begins a line, and the rest of it typed at once */
     bn_wait(1.0);
-    CHECK(bn_find("Taxi another way\xe2\x80\xa6", 1, 0, &y));
+    CHECK(bn_find(bn_ask(T(gui_sweatbox_action_taxi_other)), 1, 0, &y));
     bn_rush(1);
     bn_click(y.r.x + 3.0f, y.r.y + 5.0f);
     bn_type("k a g hs 1");
@@ -1813,7 +1815,7 @@ static void test_slow(void)
     /* two buttons one after the other, faster than a frame */
     bn_wait(1.0);
     n = desk_sent();
-    CHECK(bn_find("Line up", 1, 0, &y) && bn_find("Ident", 1, 0, &z));
+    CHECK(bn_find(T(gui_sweatbox_action_line_up), 1, 0, &y) && bn_find(T(gui_sweatbox_aircraft_ident), 1, 0, &z));
     bn_rush(1);
     bn_click(y.r.x + 3.0f, y.r.y + 5.0f);
     bn_click(z.r.x + 3.0f, z.r.y + 5.0f);
@@ -1858,7 +1860,13 @@ static void test_question(void)
         for (i = 0; i < 12; i++)
             bn_key(NK_KEY_SCROLL_DOWN);
         CHECK(!bn_sees("EIN000A"));
-        CHECK(bn_sees(k == 2 ? " more" : "EIN039A"));
+        if (k == 2) { /* 300 lines: how many are left out */
+            int more = 300;
+            while (more > 0 && !bn_sees(bn_fill(TN(gui_sweatbox_question_more, more), more)))
+                more--;
+            CHECK(more > 0);
+        } else
+            CHECK(bn_sees("EIN039A"));
         for (i = 0; i < 12; i++)
             bn_key(NK_KEY_SCROLL_UP);
         CHECK(bn_sees("EIN000A"));
@@ -1880,6 +1888,8 @@ int main(int argc, char **argv)
 {
     int i, rc;
     shots = argc > 1 ? argv[1] : NULL;
+    if (getenv("SBXUI_LANG") != NULL) /* en-XA in a build with PSEUDO=1: which texts do not fit? */
+        text_lang_set(text_lang_ok(text_lang_find(getenv("SBXUI_LANG"))));
     /* The file dialog starts in the user's folder: nothing of a test may go there. A run that was killed leaves its
      * folder, and process numbers come again. */
     i = 0;

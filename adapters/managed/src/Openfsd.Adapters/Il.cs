@@ -140,7 +140,7 @@ namespace Openfsd.Adapters
         {
             var l = xs.Distinct().ToList();
             if (l.Count != 1)
-                throw new HookException(string.Format("{0}: found {1} candidates, expected 1", what, l.Count));
+                throw new HookException(Text.ManagedFitCandidates(what, l.Count));
             return l[0];
         }
 
@@ -160,7 +160,7 @@ namespace Openfsd.Adapters
             foreach (var i in Body(e.GetAddMethod(true)))
                 if (i.Op == OpCodes.Ldfld && i.Arg is FieldInfo f)
                     return f;
-            throw new HookException("no backing field for event " + e.Name);
+            throw new HookException(Text.ManagedFitNoEventField(e.Name));
         }
     }
 }

@@ -231,6 +231,32 @@ for me"; set by the server, that it does. No message is involved.
 - **Earlier builds.** A client without the capability gets `CAPS` and `ACC` as [`QUERY`](#0x20-query) and answers them
   itself, as before.
 
+## Language
+
+The server writes to every user in the user's own language: answers to a login, errors, notices, the sweatbox's
+answers. With the capability `LANGUAGE`, a client says which one that is ([`LANGUAGE`](#0x0c-language)). The server uses
+the first of these that it has texts for:
+
+1. the language that the user chose in the program (`chosen` 1),
+2. the language of the user's account, which they choose on the website,
+3. the language of the user's computer (`chosen` 0),
+4. English.
+
+- **Before the login.** The client waits for `SERVER_INFO`. If it has the capability, the client sends `CLIENT_INFO`,
+  `LANGUAGE` and `LOGIN` in this order, so the answer to the login is already in the right language. `SERVER_INFO` is the
+  first message of every connection, so this costs no time worth mentioning.
+- **At any time later.** The client sends `LANGUAGE` again when the user chooses another language. The server uses it from then on.
+- **From the server.** After every login, and when the user changes the language of their account while they are
+  online, the server sends `LANGUAGE` with the account's. A program in which the user chose nothing can then use the same language itself.
+  After a resume on another server it may be missing, because that server does not read the account again. So that the
+  user's language stays the same there, a client in which nothing is chosen sends the language it last got from a server
+  (`chosen` 0) in place of the computer's.
+- **What stays English.** Texts of other people, the welcome text of the network, reports such as METARs, codes and commands. A
+  program must never find out what happened from a text: messages have codes for that.
+
+Tags are BCP 47 (`de`, `pt-BR`). A server that has no `pt-PT` uses another Portuguese, and no error is sent for
+a language that it does not have.
+
 ## Sweatbox
 
 A server can fly training aircraft that operators steer (the sweatbox). To everyone else they are aircraft like any
@@ -566,6 +592,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x09 | [KILL](#0x09-kill) | both | Supervisor removes a session (C→S); the victim is told why (S→C). |
 | 0x0A | [EDGE_LIST](#0x0a-edge_list) | S→C | Join information: the nodes a client may connect or fail over to. |
 | 0x0B | [LABEL_SET](#0x0b-label_set) | both | Change this session's label (C→S); the server echoes the accepted label (S→C). |
+| 0x0C | [LANGUAGE](#0x0c-language) | both | The [language](#language) that the user reads (C→S), and the one that their account has (S→C). Capability `LANGUAGE`. |
 | 0x10 | [HANDLE_BIND](#0x10-handle_bind) | S→C | A session enters this client's view: binds a per-receiver state handle and carries its identity. Re-sent with the same handle when the label or other fields change. |
 | 0x11 | [HANDLE_UNBIND](#0x11-handle_unbind) | S→C | A session leaves this client's view; the handle is free. |
 | 0x12 | [LABEL_SEARCH](#0x12-label_search) | C→S | Find sessions by label. |
@@ -852,6 +879,21 @@ Example (`messages/0b-label-set.txt`, fixture `label-set`): Change label in flig
 
 ```text
 hex 0b 06 42 41 57 31 32 33
+```
+
+### 0x0C LANGUAGE
+
+The [language](#language) that the user reads (C→S), and the one that their account has (S→C). Capability `LANGUAGE`. Direction: both.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `tag` | str TOKEN, 0..35 bytes | The language, as a BCP 47 tag (`de`, `pt-BR`). Empty: none. |
+| 2 | `chosen` | u8 | C→S: 1 the user chose it in the program, 0 it is the language of their computer. S→C: 1 the user chose it for the account, 0 they chose none (`tag` is empty). |
+
+Example (`messages/0c-language.txt`, fixture `language-chosen`): The user chose Brazilian Portuguese in the program.
+
+```text
+hex 0c 05 70 74 2d 42 52 01
 ```
 
 ### 0x10 HANDLE_BIND
@@ -1979,6 +2021,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 10 | `AIRCRAFT_CONFIG` | the [aircraft configuration](#aircraft-configuration) is in `STATE` only: set by a client that leaves FSD's `ACC` and `CAPS` queries to the server, and by a server that answers them |
 | 11 | `GROUND` | `GROUND`: set by a client that wants it for the others, and by a server that takes and sends it |
 | 12 | `VOICE` | [voice](protocol-v2-voice.md): the messages `0x60`–`0x66`, the transport's `VOICE` frame and datagram type `0x03`. A client that sets it sets `SESSION_NAMES` too |
+| 13 | `LANGUAGE` | `LANGUAGE`: the [language](#language) that the user reads |
 | 16 | `SWEATBOX` | `SWEATBOX_*`: set by a server that has a [sweatbox](#sweatbox), also while it is switched off, and by an operator's client. Only clients that set it are sent `SWEATBOX_REPLY`, `SWEATBOX_FILE` and `SWEATBOX_STATE` |
 
 FSD's own `CAPS` exchange is an ordinary `QUERY`/`REPLY` between clients, except that the server answers plaintext
@@ -2120,7 +2163,7 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 | `#MU`, `#DL`, unknown | client evidence, not yet in protocol.md | `TUNNEL` raw | raw | the whole line | `tunnel-raw-unknown` |
 
 Messages with no FSD form (an adapter consumes them itself or drops them): `LOGIN_RESULT` success,
-`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`,
+`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LANGUAGE`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`,
 `PRESSURE_DELTA` (the last field of `@`), `GROUND` (in the height above ground of `^`, `#SL` and `#ST`), `ATC_CONFIG` (part of the `%` the adapter synthesizes), the three `SECTOR_*` messages, the P2P messages and
 the voice messages (`0x60`–`0x66`).
 `SERVER_NOTICE` renders as `#TMserver:<self>:<text>` (the MOTD form), `METAR` as `$AR`,

@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
+#include "text/server.h"
 
 #define MAX_PROPOSALS 65536u
 #define MAX_READS 65536u
@@ -75,8 +77,7 @@ static int grow(void **p, size_t *cap, size_t need, size_t size)
 static void fail(raft_node *n, int rc)
 {
     if (!n->failed)
-        log_error("raft node %llu: storage failed (%s); stopping",
-                  (unsigned long long)n->o.raft.id, raft_strerror(rc));
+        log_error(TE(server_cluster_log_node_storage_failed), (unsigned long long)n->o.raft.id, raft_strerror(rc));
     n->failed = 1;
 }
 

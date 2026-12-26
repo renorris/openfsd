@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 #define NONE ((size_t)-1)
 
 /* ---- patterns ------------------------------------------------------------ */
@@ -464,14 +467,9 @@ static int near_pat(const oan_image *im, const oan_pat *pat, uint64_t va, int64_
 
 /* ---- resolution ---------------------------------------------------------- */
 
-static int fail(const oan_target *t, size_t step, const char *what, char *why, size_t cap)
-{
-    if (step == NONE)
-        (void)snprintf(why, cap, "%s: %s", t->name, what);
-    else
-        (void)snprintf(why, cap, "%s: step %u: %s", t->name, (unsigned)step + 1u, what);
-    return -1;
-}
+/* -1, with the reason: a text with the target's name, and the number of the step. */
+#define FAIL(key) ((void)text_snprintf(why, cap, T(key), t->name), -1)
+#define FAIL_AT(key, k) ((void)text_snprintf(why, cap, T(key), t->name, (unsigned)(k) + 1u), -1)
 
 int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *why, size_t cap)
 {
@@ -480,24 +478,23 @@ int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *wh
     const oan_step *s;
     oan_pat pat;
     size_t i, k;
-    char msg[96];
     if (im == NULL)
-        return fail(t, NONE, "its module is not loaded", why, cap);
+        return FAIL(adapters_fit_no_module);
     if (t->steps == NULL || t->steps[0].op == OAN_S_END)
-        return fail(t, NONE, "no steps", why, cap);
+        return FAIL(adapters_fit_no_steps);
     if (t->expect == NULL && (t->steps[1].op != OAN_S_END || (t->steps[0].op != OAN_S_SYMBOL && t->steps[0].op != OAN_S_IMPORT)))
-        return fail(t, NONE, "gives no expected bytes", why, cap);
+        return FAIL(adapters_fit_no_expected);
     memset(&cur, 0, sizeof cur);
     for (k = 0; t->steps[k].op != OAN_S_END; k++) {
         uint64_t va = 0;
         s = &t->steps[k];
         if ((k == 0) != (s->op <= OAN_S_VTABLE))
-            return fail(t, k, "the first step starts, the others map", why, cap);
+            return FAIL_AT(adapters_fit_step_order, k);
         if (s->s == NULL && (s->op <= OAN_S_VTABLE || s->op == OAN_S_BACK || s->op == OAN_S_FWD))
-            return fail(t, k, "has no text", why, cap);
+            return FAIL_AT(adapters_fit_step_no_text, k);
         if ((s->op == OAN_S_CODE || s->op == OAN_S_DATA || s->op == OAN_S_BACK || s->op == OAN_S_FWD) &&
             oan_pat_parse(s->s, &pat) != 0)
-            return fail(t, k, "not a pattern", why, cap);
+            return FAIL_AT(adapters_fit_step_no_pattern, k);
         memset(&next, 0, sizeof next);
         switch (s->op) {
         case OAN_S_SYMBOL:
@@ -510,7 +507,7 @@ int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *wh
             break;
         case OAN_S_IMPORT:
             if (find_import(im, s->s, &next) != 0)
-                return fail(t, k, "not library!name", why, cap);
+                return FAIL_AT(adapters_fit_step_import, k);
             break;
         case OAN_S_CODE: find_pat(im, &pat, IN_CODE, &next); break;
         case OAN_S_DATA: find_pat(im, &pat, IN_DATA, &next); break;
@@ -519,10 +516,10 @@ int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *wh
             uint8_t w[2 * OAN_PAT_MAX];
             size_t n = strlen(s->s) + 1u;
             if (n > OAN_PAT_MAX)
-                return fail(t, k, "text too long", why, cap);
+                return FAIL_AT(adapters_fit_step_text_long, k);
             for (i = 0; i < n; i++) {
                 if ((unsigned char)s->s[i] > 0x7fu)
-                    return fail(t, k, "UTF-16 text is ASCII only here", why, cap);
+                    return FAIL_AT(adapters_fit_step_not_ascii, k);
                 w[2u * i] = (uint8_t)s->s[i];
                 w[2u * i + 1u] = 0;
             }
@@ -531,7 +528,7 @@ int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *wh
         }
         case OAN_S_VTABLE:
             if (s->n < 0 || s->n > 0x7fffffff)
-                return fail(t, k, "bad offset", why, cap);
+                return FAIL_AT(adapters_fit_step_offset, k);
             find_vtable(im, s->s, (uint32_t)s->n, &next);
             break;
         case OAN_S_XREF: code_refs(im, &cur, s->n, &next); break;
@@ -561,33 +558,33 @@ int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *wh
                     if ((b = oan_image_at(im, va, (size_t)im->ptr)) != NULL)
                         set_add(&next, leptr(im, b));
                     break;
-                default: return fail(t, k, "unknown step", why, cap);
+                default: return FAIL_AT(adapters_fit_step_unknown, k);
                 }
             }
             break;
         }
         if (next.over)
-            return fail(t, k, "too many matches", why, cap);
+            return FAIL_AT(adapters_fit_step_too_many, k);
         if (next.n == 0)
-            return fail(t, k, "not found", why, cap);
+            return FAIL_AT(adapters_fit_step_not_found, k);
         cur = next;
     }
     if (cur.n != 1u) {
-        (void)snprintf(msg, sizeof msg, "found %u times, not once", (unsigned)cur.n);
-        return fail(t, NONE, msg, why, cap);
+        (void)text_snprintf(why, cap, T(adapters_fit_found_times), t->name, (unsigned)cur.n);
+        return -1;
     }
     if (t->hook == OAN_HOOK_INLINE && t->steps[0].op != OAN_S_SYMBOL && !oan_image_exec(im, cur.va[0]))
-        return fail(t, NONE, "not in code", why, cap);
+        return FAIL(adapters_fit_not_in_code);
     if (t->hook == OAN_HOOK_POINTER &&
         ((cur.va[0] & ((uint64_t)im->ptr - 1u)) != 0 || oan_image_at(im, cur.va[0], (size_t)im->ptr) == NULL))
-        return fail(t, NONE, "not a pointer in the module", why, cap);
+        return FAIL(adapters_fit_not_a_pointer);
     if (t->expect != NULL && t->hook != OAN_HOOK_POINTER) {
         const uint8_t *b;
         if (oan_pat_parse(t->expect, &pat) != 0)
-            return fail(t, NONE, "the expected bytes are not a pattern", why, cap);
+            return FAIL(adapters_fit_expected_bad);
         b = oan_image_at(im, cur.va[0], pat.n);
         if (b == NULL || !oan_pat_at(&pat, b, pat.n))
-            return fail(t, NONE, "other bytes there than expected", why, cap);
+            return FAIL(adapters_fit_other_bytes);
     }
     *out = cur.va[0];
     return 0;
@@ -606,18 +603,21 @@ static int kind_ok(const oan_target *t)
 
 int oan_check_kinds(const oan_target *t, size_t n, char *why, size_t cap)
 {
+    char names[600] = "";
     size_t i, at = 0;
     int bad = 0;
     for (i = 0; i < n; i++) {
         int w;
         if (kind_ok(&t[i]))
             continue;
-        w = snprintf(why + at, cap - at, "%s%s", bad ? ", " : "neither a gate with a refusal nor a pass: ", t[i].name);
+        w = snprintf(names + at, sizeof names - at, "%s%s", bad ? ", " : "", t[i].name);
         bad = 1;
-        if (w < 0 || (size_t)w >= cap - at)
+        if (w < 0 || (size_t)w >= sizeof names - at)
             break; /* cut: the rest shows the next time */
         at += (size_t)w;
     }
+    if (bad)
+        (void)text_snprintf(why, cap, T(adapters_fit_neither), names);
     return bad ? -1 : 0;
 }
 

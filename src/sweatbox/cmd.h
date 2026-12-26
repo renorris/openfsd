@@ -17,6 +17,8 @@
 
 #include <stddef.h>
 
+#include "core/text.h"
+
 enum { /* groups, for help and menus */
     SBX_G_ADD = 1, SBX_G_GROUND, SBX_G_TAKEOFF, SBX_G_AIR, SBX_G_PATTERN, SBX_G_XPDR, SBX_G_PLAN, SBX_G_SIM,
     SBX_G_SESSION, SBX_G_FILES, SBX_G_DEBUG, SBX_G_COUNT
@@ -36,7 +38,7 @@ typedef struct {
     const char *aliases;  /* "ph" or "ds is slow sl speed", "" */
     const char *params;   /* "PATH [hs POINTS]", "": capitals stand for a value, the rest is typed as it is, */
                           /* [ ] can be left out, | is one or the other */
-    const char *help;     /* one line, at most SBX_HELP_MAX bytes of ASCII */
+    text_ref what;        /* what it does, one line of at most SBX_HELP_MAX bytes: sbx_cmd_what */
     const char *example;  /* "taxi k c d 27 hs 33l": a whole command. Never empty */
     unsigned char group, flags;
 } sbx_cmd;
@@ -45,7 +47,8 @@ size_t sbx_cmd_count(void);
 const sbx_cmd *sbx_cmd_at(size_t i);
 /* By name or alias, in any case (n: length of word). NULL if there is none. */
 const sbx_cmd *sbx_cmd_find(const char *word, size_t n);
-const char *sbx_group_name(int group); /* "On the ground" */
+const char *sbx_cmd_what(const sbx_cmd *c, text_lang lang);  /* "Taxi via taxiways and runways, ..." */
+const char *sbx_group_name(int group, text_lang lang);       /* "On the ground" */
 
 /* "CALLSIGN, rest" -> 1, cs filled (capitals) and *rest set to what follows,
  * perhaps nothing; 0: no callsign there. As controller clients send to a

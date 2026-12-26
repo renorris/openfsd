@@ -44,6 +44,7 @@
 
 #define STORE_NOT_FOUND 1
 #define STORE_CONFLICT 2
+#define STORE_TOO_OLD 3 /* store_language_set only */
 
 #define STORE_NAME_MAX 64
 #define STORE_EMAIL_MAX 128
@@ -57,6 +58,7 @@
 #define STORE_ACTION_MAX 32
 #define STORE_TARGET_MAX 64
 #define STORE_DETAIL_MAX 512
+#define STORE_LANGUAGE_MAX 36 /* a language tag (RFC 5646) of at most 35 characters */
 
 typedef struct store store;
 
@@ -282,6 +284,16 @@ int store_ban_list(store *s, int offset, store_ban *out, int cap, int *n, int *t
 int store_block_set(store *s, int cid, int blocked_cid, int on, long long now);
 /* The accounts cid blocked, by CID. */
 int store_block_list(store *s, int cid, int *out, int cap, int *n);
+
+/* ---- the language a person reads openfsd in ---- */
+
+/* tag: letters, digits and hyphens, as in "de" or "pt-BR"; "" = none chosen.
+ * It need not be one this server offers. STORE_NOT_FOUND: no such account.
+ * STORE_TOO_OLD: a server of the group runs a release that cannot keep
+ * languages (docs/upgrades.md); possible once all are updated. */
+int store_language_set(store *s, int cid, const char *tag);
+/* out = "" if none was chosen. */
+int store_language_get(store *s, int cid, char *out, size_t cap);
 
 /* ---- audit log (append-only) ---- */
 

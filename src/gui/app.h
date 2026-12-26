@@ -16,6 +16,7 @@
 
 #include "core/buf.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "gui/request.h"
 
 typedef struct {
@@ -66,8 +67,12 @@ int sbxcli_run(int n, char **arg);
 int app_forward(const char *dir, const greq *r);
 
 /* Shared by both. */
+/* This program's language (lang.h) from the computer and, unless dir is NULL, the settings there. */
+void app_language(const char *dir);
 int app_default_dir(char *out, size_t cap); /* the settings directory without --config: 0 or -1 */
 void app_copy(char *dst, size_t cap, const char *src);
+/* "openfsd-client: ..." and a new line on stderr: what is wrong, before there is a window or a log. */
+void app_complain(const char *fmt, ...) TEXT_PRINTF(1, 2);
 int app_write_file(const char *path, const buf *b);
 /* The log on stderr unless quiet, keeping the time of day and dropping the
  * date: the line into `out` (for a log pane), or NULL. */

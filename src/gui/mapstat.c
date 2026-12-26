@@ -121,6 +121,12 @@ int gms_format(const gms_status *s, char *out, size_t cap)
         buf_puts(&b, ",\"network\":");
         json_put_string(&b, s->network);
     }
+    if (s->language_said) {
+        buf_puts(&b, ",\"language\":");
+        json_put_string(&b, s->language);
+    }
+    if (s->wrong_password)
+        buf_puts(&b, ",\"wrong_password\":true");
     buf_puts(&b, ",\"reason\":");
     json_put_string(&b, s->reason);
     buf_puts(&b, "}\n");
@@ -137,7 +143,7 @@ int gms_format(const gms_status *s, char *out, size_t cap)
 
 int gms_parse(gms_status *s, const char *text, size_t n)
 {
-    json_tok t[24];
+    json_tok t[26];
     char z[24];
     int nt, k, i;
     memset(s, 0, sizeof *s);
@@ -176,6 +182,10 @@ int gms_parse(gms_status *s, const char *text, size_t n)
     }
     if ((k = json_get(t, 0, "network")) >= 0 && json_string(&t[k], s->network, sizeof s->network) != 0)
         s->network[0] = '\0';
+    if ((k = json_get(t, 0, "language")) >= 0)
+        s->language_said = json_string(&t[k], s->language, sizeof s->language) == 0;
+    if ((k = json_get(t, 0, "wrong_password")) >= 0)
+        (void)json_bool(&t[k], &s->wrong_password);
     if ((k = json_get(t, 0, "reason")) >= 0)
         (void)json_string(&t[k], s->reason, sizeof s->reason);
     return 0;

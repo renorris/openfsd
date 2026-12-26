@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "sw_glue.h"
+#include "text/swift.h"
 
 #define TICK_MS 100
 #define SLOW_MS 200          /* radios, lights and the like of the own aircraft */
@@ -69,7 +70,7 @@ void sw_say(int severity, const char *text)
 {
     sw_msg m;
     sw_str s;
-    char clean[600];
+    char clean[1200];
     sw_clean_text(text, 280, clean, sizeof clean);
     if (!clean[0])
         return;
@@ -251,7 +252,7 @@ static void appear(const oa_peer *info)
     peer *p = by_session(info->session);
     if (p == NULL) {
         if (N.n == PEERS_MAX || (p = calloc(1, sizeof *p)) == NULL) {
-            oan_log("too many others: %s is not shown", info->callsign);
+            oan_log(TE(swift_log_too_many), info->callsign);
             return;
         }
         N.peers[N.n++] = p;
@@ -399,7 +400,7 @@ static void CALLBACK on_tick(HWND h, UINT msg, UINT_PTR id, DWORD t)
                 N.nowhere_since = now;
             } else if (N.nowhere_since > 0 && now - N.nowhere_since > NOWHERE_MS) {
                 N.nowhere_since = -1; /* said once */
-                sw_say(SW_SAY_WARNING, "Nobody can see you yet: your simulator gives no position. Load a flight.");
+                sw_say(SW_SAY_WARNING, T(swift_message_nowhere));
             }
             for (i = 0; i < N.n; i++) {
                 peer *p = N.peers[i];
@@ -466,8 +467,8 @@ void sw_net_connect(void *nc, uint32_t sim_type)
     if (N.nc != nc) {
         N.nc = nc;
         if (oan_home_here() != 0)
-            oan_log("this thread cannot be the home thread");
-        oan_log("swift's network part is there");
+            oan_log(TE(swift_log_wrong_thread));
+        oan_log(TE(swift_log_network_part));
         sw_voice_start();
     }
     if (N.timer == 0)
@@ -492,16 +493,16 @@ void sw_net_connect(void *nc, uint32_t sim_type)
     }
     N.phase = UP;
     N.again = 0;
-    oan_log("connect as %s, %s, simulator %u", N.callsign, N.observer ? "observer" : "pilot", (unsigned)sim_type);
+    oan_log(N.observer ? TE(swift_log_connect_observer) : TE(swift_log_connect_pilot), N.callsign, (unsigned)sim_type);
     if (start() != 0)
-        (void)oan_post(failed, (void *)(uintptr_t)"This callsign does not work here: use 2 to 10 letters, digits, - or _.");
+        (void)oan_post(failed, (void *)(uintptr_t)T(swift_offline_callsign_invalid));
 }
 
 void sw_net_disconnect(void *nc)
 {
     if (nc != N.nc || N.phase != UP)
         return;
-    oan_log("disconnect");
+    oan_log(TE(swift_log_disconnect));
     if (N.again) { /* the new session never started: the old one is still leaving */
         N.again = 0;
         N.phase = LEAVING;
@@ -519,9 +520,9 @@ static void offline(const oa_event *ev)
     int was_online = N.online;
     if (N.again) {
         N.again = 0;
-        oan_log("connect as %s after the last session's end", N.callsign);
+        oan_log(TE(swift_log_connect_after), N.callsign);
         if (start() != 0)
-            failed((void *)(uintptr_t)"The last session is still ending. Please connect again.");
+            failed((void *)(uintptr_t)T(swift_offline_still_ending));
         return;
     }
     if (N.phase == LEAVING) {
@@ -531,16 +532,20 @@ static void offline(const oa_event *ev)
     if (N.phase != UP)
         return;
     sw_clean_text(ev->text, 200, why, sizeof why);
-    oan_log("offline: code %d, error %d, %s", (int)ev->code, (int)ev->error, why);
+    oan_log(TE(swift_log_offline), (int)ev->code, (int)ev->error, why);
     end_it();
     if (ev->code != OA_OFF_REQUESTED) {
-        char line[480];
+        char line[1000];
         const char *net = oan_get_settings()->network;
         if (ev->code == OA_OFF_KILLED)
             tell(sw.n_kill, why);
         else {
-            (void)snprintf(line, sizeof line, "%s %s: %s", was_online ? "Disconnected from" : "Could not connect to",
-                           net[0] ? net : "the network", why);
+            if (net[0])
+                text_snprintf(line, sizeof line, was_online ? T(swift_offline_disconnected) : T(swift_offline_could_not_connect),
+                              net, why);
+            else
+                text_snprintf(line, sizeof line, was_online ? T(swift_offline_disconnected_unnamed)
+                                                            : T(swift_offline_could_not_connect_unnamed), why);
             sw_say(SW_SAY_ERROR, line);
         }
     }
@@ -838,13 +843,13 @@ void sw_on_event(const oa_event *ev)
         sw_ui_state(SW_UI_ONLINE, "");
         if (!N.online) {
             N.online = 1;
-            oan_log("online");
+            oan_log(TE(swift_log_online));
             sw_ui_online_as(N.callsign);
             status(SW_CONNECTED);
         }
         break;
     case OA_EV_RECONNECTING:
-        oan_log("reconnecting: %s", ev->text);
+        oan_log(TE(swift_log_reconnecting), ev->text);
         sw_ui_state(SW_UI_RECONNECTING, "");
         break;
     case OA_EV_PEER_APPEAR: appear(&ev->peer); break;
@@ -904,8 +909,8 @@ void sw_on_disabled(const char *why)
     sw_ui_closed();
     end_it();
     if (up) {
-        char line[300];
-        (void)snprintf(line, sizeof line, "The openfsd adapter has stopped. Close swift and start it again from the openfsd app. (%s)", why);
+        char line[1000];
+        text_snprintf(line, sizeof line, T(swift_message_adapter_stopped), why);
         sw_say(SW_SAY_ERROR, line);
         sw_ui_state(SW_UI_OFFLINE, why);
         swift_disconnect();

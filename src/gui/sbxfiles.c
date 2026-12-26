@@ -5,6 +5,7 @@
 #include "gui/sbxfiles.h"
 
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,16 +18,17 @@
 #include "sweatbox/aptdat.h"
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
+#include "text/gui.h"
 
 #define LINE 2400
 
-static int no(char *err, size_t cap, const char *a, const char *b, const char *c)
+static int no(char *err, size_t cap, const char *fmt, ...) TEXT_PRINTF(3, 4);
+static int no(char *err, size_t cap, const char *fmt, ...)
 {
-    gm_str s;
-    gm_str_init(&s, err, cap);
-    gm_str_puts(&s, a);
-    gm_str_puts(&s, b);
-    gm_str_puts(&s, c);
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(err, cap, fmt, ap);
+    va_end(ap);
     return -1;
 }
 
@@ -38,22 +40,22 @@ int sbf_read(const char *path, buf *out, char *err, size_t cap)
     int bad;
     uint64_t size = 0;
     if (plat_exists(path, &size) && size > SBX_FILE_MAX)
-        return no(err, cap, path, " is too large: an airport or scenario has at most 1 MB.", "");
+        return no(err, cap, T(gui_sweatbox_file_too_large), path);
     f = plat_fopen(path, "rb");
     if (f == NULL)
-        return no(err, cap, "Cannot read ", path, ".");
+        return no(err, cap, T(gui_sweatbox_file_unreadable), path);
     while ((n = fread(b, 1, sizeof b, f)) > 0 && !out->err)
         buf_put(out, b, n);
     bad = ferror(f) != 0 || out->err;
     (void)fclose(f);
-    return bad ? no(err, cap, "Cannot read ", path, ".") : 0;
+    return bad ? no(err, cap, T(gui_sweatbox_file_unreadable), path) : 0;
 }
 
 int sbf_write(const char *path, const buf *b, char *err, size_t cap)
 {
     int r = plat_save(path, b->p, b->len);
-    return r == PLAT_READ_ONLY ? no(err, cap, "", path, " is read-only. Nothing was written.")
-           : r != 0            ? no(err, cap, "Cannot write ", path, ".")
+    return r == PLAT_READ_ONLY ? no(err, cap, T(gui_terminal_file_read_only), path)
+           : r != 0            ? no(err, cap, T(gui_terminal_file_unwritable), path)
                                : 0;
 }
 
@@ -69,7 +71,8 @@ static void out_buf(const sbf *f, int wrong, buf *b)
 /* "FILE:12: error: There is ...", as compilers say it. sev < 0: no severity. */
 static void say_at(const sbf *f, const char *path, int line, int sev, const char *text)
 {
-    static const char *const names[] = {"note", "warning", "error"};
+    static const char *const names[] = {"note", "warning", "error"}; /* in JSON */
+    static const text_ref called[] = {TR(gui_terminal_file_note), TR(gui_terminal_file_warning), TR(gui_terminal_file_error)};
     buf b;
     buf_init(&b, LINE * 2);
     if (f->json) {
@@ -94,7 +97,7 @@ static void say_at(const sbf *f, const char *path, int line, int sev, const char
         }
         buf_puts(&b, ": ");
         if (sev >= 0) {
-            buf_puts(&b, names[sev]);
+            buf_puts(&b, text_get(text_lang_now, called[sev]));
             buf_puts(&b, ": ");
         }
         st_clean(&b, text, strlen(text));
@@ -117,9 +120,13 @@ static int refuse(const sbf *f, const char *path, const char *text)
 
 static int usage(const sbf *f, const char *how)
 {
-    char z[200];
+    char z[400], line[200];
     buf b;
-    (void)no(z, sizeof z, "usage: openfsd-client --sweatbox-cli ", how, "");
+    gm_str s;
+    gm_str_init(&s, line, sizeof line);
+    gm_str_puts(&s, "openfsd-client --sweatbox-cli ");
+    gm_str_puts(&s, how);
+    (void)no(z, sizeof z, T(gui_terminal_file_usage), line);
     buf_init(&b, 1024);
     if (f->json)
         st_json_error(&b, z, "", 0);
@@ -162,9 +169,9 @@ static int doc_of(slice text, doc *d, sbx_issues *issues, char *err, size_t cap)
             return 0;
         d->is_air = 0;
     } else
-        return no(err, cap, "This is neither an airport nor a scenario.", "", "");
-    return no(err, cap, "This cannot be read", issues != NULL && issues->n > 0 ? ": " : ".",
-              issues != NULL && issues->n > 0 ? issues->v[0].text : "");
+        return no(err, cap, "%s", T(gui_terminal_file_neither));
+    return issues != NULL && issues->n > 0 ? no(err, cap, T(gui_terminal_file_broken_because), issues->v[0].text)
+                                           : no(err, cap, "%s", T(gui_terminal_file_broken));
 }
 
 static int doc_read(const char *path, doc *d, sbx_issues *issues, char *err, size_t cap)
@@ -209,29 +216,27 @@ static int beside(const char *path, const char *code, doc *d)
     return -1;
 }
 
-static void count(gm_str *s, size_t n, const char *one, const char *many)
-{
-    gm_str_u64(s, n);
-    gm_str_putc(s, ' ');
-    gm_str_puts(s, n == 1u ? one : many);
-}
-
 static void apt_words(gm_str *s, const sbx_apt *a)
 {
-    size_t i, n[5] = {0, 0, 0, 0, 0};
+    size_t i;
+    int n[5] = {0, 0, 0, 0, 0};
+    char called[400], runways[80], taxiways[80], stands[80];
+    gm_str c;
     for (i = 0; i < a->ns; i++)
         n[a->s[i].kind]++;
-    gm_str_puts(s, a->icao[0] != '\0' ? a->icao : "an airport without a code");
-    if (a->name[0] != '\0') {
-        gm_str_puts(s, " ");
-        gm_str_puts(s, a->name);
-    }
-    gm_str_puts(s, ": ");
-    count(s, n[SBX_RUNWAY], "runway", "runways");
-    gm_str_puts(s, ", ");
-    count(s, n[SBX_TAXIWAY], "taxiway part", "taxiway parts");
-    gm_str_puts(s, ", ");
-    count(s, n[SBX_PARKING], "stand", "stands");
+    gm_str_init(&c, called, sizeof called);
+    if (a->icao[0] != '\0') {
+        gm_str_puts(&c, a->icao);
+        gm_str_puts(&c, a->name[0] != '\0' ? " " : "");
+        gm_str_puts(&c, a->name);
+    } else if (a->name[0] != '\0')
+        gm_str_fmt(&c, T(gui_terminal_file_no_code_named), a->name);
+    else
+        gm_str_puts(&c, T(gui_terminal_file_no_code));
+    (void)text_snprintf(runways, sizeof runways, TN(gui_terminal_file_runways, n[SBX_RUNWAY]), n[SBX_RUNWAY]);
+    (void)text_snprintf(taxiways, sizeof taxiways, TN(gui_terminal_file_taxiways, n[SBX_TAXIWAY]), n[SBX_TAXIWAY]);
+    (void)text_snprintf(stands, sizeof stands, TN(gui_terminal_file_stands, n[SBX_PARKING]), n[SBX_PARKING]);
+    gm_str_fmt(s, T(gui_terminal_file_airport), called, runways, taxiways, stands);
 }
 
 /* ---- check ------------------------------------------------------------------------------------ */
@@ -268,12 +273,12 @@ static int check(const sbf *f, char *const *file, int n)
 {
     doc *d = calloc((size_t)n, sizeof *d);
     sbx_issues *is = calloc((size_t)n, sizeof *is);
-    char err[400], z[400];
+    char err[800], z[1200], errors[80], warnings[80];
     int i, bad = 0;
     if (d == NULL || is == NULL) {
         free(d);
         free(is);
-        return refuse(f, file[0], "Out of memory.");
+        return refuse(f, file[0], T(gui_terminal_no_memory));
     }
     for (i = 0; i < n; i++) { /* all of them first: a scenario may be named before its airport */
         sbx_issues_init(&is[i]);
@@ -289,26 +294,26 @@ static int check(const sbf *f, char *const *file, int n)
         if (d[i].is_air) {
             doc found;
             const sbx_apt *a;
+            int k;
             memset(&found, 0, sizeof found);
             a = apt_for(&d[i], file[i], d, n, &found);
             if (a != NULL)
                 (void)sbx_air_resolve(&d[i].air, a, &is[i]);
             sbx_air_check(&d[i].air, a, &is[i]);
-            count(&s, sbx_air_count(&d[i].air), "aircraft", "aircraft");
-            if (a != NULL) {
-                gm_str_puts(&s, " at ");
-                gm_str_puts(&s, a->icao);
-            } else
-                gm_str_puts(&s, ", their places not checked: give the airport's file too");
+            k = (int)sbx_air_count(&d[i].air);
+            if (a != NULL)
+                gm_str_fmt(&s, TN(gui_terminal_file_scenario, k), k, a->icao);
+            else
+                gm_str_fmt(&s, TN(gui_terminal_file_scenario_alone, k), k);
             doc_free(&found);
         } else if (d[i].is_apt)
             apt_words(&s, &d[i].apt);
         say_issues(f, file[i], &is[i]);
         if (d[i].is_apt || d[i].is_air) {
-            gm_str_puts(&s, ". ");
-            count(&s, (size_t)is[i].errors, "error", "errors");
-            gm_str_puts(&s, ", ");
-            count(&s, (size_t)is[i].warnings, "warning", "warnings");
+            (void)text_snprintf(errors, sizeof errors, TN(gui_terminal_file_errors, is[i].errors), (int)is[i].errors);
+            (void)text_snprintf(warnings, sizeof warnings, TN(gui_terminal_file_warnings, is[i].warnings), (int)is[i].warnings);
+            gm_str_putc(&s, ' ');
+            gm_str_fmt(&s, T(gui_terminal_file_found), errors, warnings);
             say_at(f, file[i], 0, -1, z);
         }
         bad |= is[i].errors > 0;
@@ -334,14 +339,13 @@ int sbf_as(slice in, const char *path, const sbx_apt *apt, buf *out, sbx_issues 
     if (!old && out->limit > SBX_FILE_MAX)
         out->limit = SBX_FILE_MAX; /* what is larger cannot be opened again */
     if (fl_ext(path, SBX_AIRPORT_EXT " .apt " SBX_SCENARIO_EXT " .air .json") == 0)
-        rc = no(err, cap, "The new file's name has to end in .airport.json, .apt, .scenario.json or .air.", "", "");
+        rc = no(err, cap, "%s", T(gui_terminal_file_ending));
     else if (d.is_apt ? fl_ext(path, SBX_SCENARIO_EXT " .air") > 0 : fl_ext(path, SBX_AIRPORT_EXT " .apt") > 0)
-        rc = no(err, cap, d.is_apt ? "That is an airport: the new file's name has to end in .airport.json or .apt."
-                                   : "That is a scenario: the new file's name has to end in .scenario.json or .air.", "", "");
+        rc = no(err, cap, "%s", d.is_apt ? T(gui_terminal_file_ending_airport) : T(gui_terminal_file_ending_scenario));
     else if (d.is_apt) {
         rc = old ? sbx_apt_write(&d.apt, out, lost) : sbx_airport_write(&d.apt, out);
         if (rc != 0)
-            (void)no(err, cap, old ? "This airport has errors with which TWRTrainer would refuse it. See check." : "It is too large.", "", "");
+            (void)no(err, cap, "%s", old ? T(gui_terminal_file_not_for_twrtrainer) : T(gui_terminal_file_result_too_large));
     } else {
         const sbx_apt *a = d.air.own_airport != NULL ? d.air.own_airport
                            : apt != NULL && (d.air.airport[0] == '\0' || same_code(d.air.airport, apt->icao)) ? apt : NULL;
@@ -352,10 +356,10 @@ int sbf_as(slice in, const char *path, const sbx_apt *apt, buf *out, sbx_issues 
             (void)sbx_scenario_name_places(&d.air, a);
         rc = old ? sbx_air_write(&d.air, out, lost) : sbx_scenario_write(&d.air, out);
         if (rc != 0 && old && a == NULL)
-            (void)no(err, cap, "Its aircraft are at places of ", d.air.airport[0] != '\0' ? d.air.airport : "an airport",
-                     ": the airport's file is needed too.");
+            (void)(d.air.airport[0] != '\0' ? no(err, cap, T(gui_terminal_file_airport_needed), d.air.airport)
+                                            : no(err, cap, "%s", T(gui_terminal_file_airport_needed_unnamed)));
         else if (rc != 0)
-            (void)no(err, cap, old ? "Not all of its aircraft have a place at this airport. See check." : "It is too large.", "", "");
+            (void)no(err, cap, "%s", old ? T(gui_terminal_file_no_place) : T(gui_terminal_file_result_too_large));
     }
     doc_free(&d);
     return rc;
@@ -366,7 +370,7 @@ static int convert(const sbf *f, const char *from, const char *to, const char *a
     buf in, out;
     doc a, d;
     sbx_issues lost;
-    char err[400], z[300];
+    char err[800], z[300];
     int rc;
     memset(&a, 0, sizeof a);
     memset(&d, 0, sizeof d);
@@ -377,7 +381,7 @@ static int convert(const sbf *f, const char *from, const char *to, const char *a
     if (rc != 0)
         (void)refuse(f, from, err);
     if (rc == 0 && airport != NULL && ((rc = doc_read(airport, &a, NULL, err, sizeof err)) != 0 || !a.is_apt)) {
-        (void)refuse(f, airport, rc != 0 ? err : "This is no airport.");
+        (void)refuse(f, airport, rc != 0 ? err : T(gui_terminal_file_no_airport));
         rc = -1;
     }
     if (rc == 0 && airport == NULL && doc_of(buf_slice(&in), &d, NULL, err, sizeof err) == 0 && d.is_air && d.air.own_airport == NULL)
@@ -389,17 +393,10 @@ static int convert(const sbf *f, const char *from, const char *to, const char *a
     if (rc == 0 && (rc = sbf_write(to, &out, err, sizeof err)) != 0)
         (void)refuse(f, to, err);
     if (rc == 0) {
-        gm_str s;
+        int notes = (int)((size_t)lost.errors + (size_t)lost.warnings > lost.n ? (size_t)lost.errors + (size_t)lost.warnings : lost.n);
         say_issues(f, from, &lost);
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "Written");
-        if (lost.n > 0) {
-            gm_str_puts(&s, ", with ");
-            count(&s, (size_t)lost.errors + (size_t)lost.warnings > lost.n ? (size_t)lost.errors + (size_t)lost.warnings : lost.n,
-                  "note above", "notes above");
-        }
-        gm_str_puts(&s, ".");
-        say_at(f, to, 0, -1, z);
+        (void)text_snprintf(z, sizeof z, TN(gui_terminal_file_written_notes, notes), notes);
+        say_at(f, to, 0, -1, lost.n > 0 ? z : T(gui_terminal_file_written));
     }
     doc_free(&a);
     doc_free(&d);
@@ -436,7 +433,7 @@ static int place(const sbx_apt *a, const char *z, sbx_pt *out)
 
 static int route(const sbf *f, const char *file, const char *from, char *const *word, int n)
 {
-    char path[1024], err[400], z[600];
+    char path[1024], err[800], z[600], n1[32];
     doc d;
     sbx_route r;
     sbx_pt p;
@@ -447,7 +444,7 @@ static int route(const sbf *f, const char *file, const char *from, char *const *
         return refuse(f, file, err);
     if (!d.is_apt) {
         doc_free(&d);
-        return refuse(f, file, "This is no airport.");
+        return refuse(f, file, T(gui_terminal_file_no_airport));
     }
     gm_str_init(&s, path, sizeof path);
     for (k = 0; k < n; k++) {
@@ -456,10 +453,10 @@ static int route(const sbf *f, const char *file, const char *from, char *const *
     }
     if (place(&d.apt, from, &p) != 0) {
         doc_free(&d);
-        (void)no(z, sizeof z, "There is no stand, hold point or runway ", from, ". Coordinates are written 53.42,-6.27.");
+        (void)no(z, sizeof z, T(gui_terminal_file_no_such_place), from);
         return refuse(f, file, z);
     }
-    if (sbx_route_plan(&d.apt, p, path, &r, err, sizeof err) != 0) {
+    if (sbx_route_plan(&d.apt, p, path, &r, text_lang_now, err, sizeof err) != 0) {
         doc_free(&d);
         return refuse(f, file, err);
     }
@@ -486,22 +483,22 @@ static int route(const sbf *f, const char *file, const char *from, char *const *
     } else {
         double ft = 0.0;
         size_t h = 0;
+        char at[64];
         for (i = 0; i < r.npt; i++) {
             if (i > 0)
                 ft += sbx_dist_ft(r.pt[i - 1u], r.pt[i]);
             for (; h < r.nhold && r.hold[h].at <= i; h++) {
-                gm_str_init(&s, z, sizeof z);
-                gm_str_puts(&s, "after ");
+                gm_str_init(&s, n1, sizeof n1);
                 gm_str_fixed(&s, ft, 0);
-                gm_str_puts(&s, " ft: holds short of ");
+                gm_str_init(&s, at, sizeof at);
                 gm_str_text(&s, r.hold[h].name, strlen(r.hold[h].name));
+                (void)text_snprintf(z, sizeof z, T(gui_terminal_file_route_hold), n1, at);
                 f->say(f->ud, 0, z);
             }
         }
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "in all: ");
+        gm_str_init(&s, n1, sizeof n1);
         gm_str_fixed(&s, r.length_ft, 0);
-        gm_str_puts(&s, " ft");
+        (void)text_snprintf(z, sizeof z, T(gui_terminal_file_route_length), n1);
         f->say(f->ud, 0, z);
     }
     sbx_route_free(&r);
@@ -522,7 +519,7 @@ static int airport(const sbf *f, const char *id)
     aptdat_options opt;
     sbx_issues notes;
     sbx_apt a;
-    char *p = malloc(PIECE), code[16], z[600], err[400];
+    char *p = malloc(PIECE), code[16], z[1200], err[800];
     FILE *in = plat_fopen(f->aptdat, "rb");
     buf out;
     size_t n, i;
@@ -530,18 +527,18 @@ static int airport(const sbf *f, const char *id)
     buf_init(&out, SBX_FILE_MAX * 4u);
     sbx_issues_init(&notes);
     if (x == NULL || p == NULL) {
-        (void)refuse(f, f->aptdat, "Out of memory.");
+        (void)refuse(f, f->aptdat, T(gui_terminal_no_memory));
         goto end;
     }
     if (in == NULL) {
-        (void)refuse(f, f->aptdat, "It cannot be read.");
+        (void)refuse(f, f->aptdat, T(gui_terminal_file_data_unreadable));
         goto end;
     }
     while ((n = fread(p, 1, PIECE, in)) > 0)
         if (aptdat_index_feed(x, p, n) != 0)
             break;
     if (n > 0 || ferror(in) || aptdat_index_done(x) != 0) {
-        (void)refuse(f, f->aptdat, "This is no airport data of X-Plane (apt.dat, version 1000 to 1200).");
+        (void)refuse(f, f->aptdat, T(gui_terminal_file_data_wrong));
         goto end;
     }
     for (i = 0; id[i] != '\0' && i + 1u < sizeof code; i++)
@@ -550,20 +547,25 @@ static int airport(const sbf *f, const char *id)
     e = aptdat_index_find(x, code);
     if (e == NULL) {
         const aptdat_entry *like[4];
+        char asked[80], names[600];
         gm_str s;
         n = aptdat_index_search(x, id, like, 4);
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "There is no airport ");
+        gm_str_init(&s, asked, sizeof asked);
         gm_str_text(&s, id, strlen(id));
-        gm_str_puts(&s, " in it.");
+        gm_str_init(&s, names, sizeof names);
         for (i = 0; i < n && i < 4; i++) {
-            gm_str_puts(&s, i == 0 ? " Perhaps " : ", ");
+            gm_str_puts(&s, i == 0 ? "" : ", ");
             gm_str_text(&s, like[i]->id, strlen(like[i]->id));
             gm_str_puts(&s, " (");
             gm_str_text(&s, like[i]->name, strlen(like[i]->name));
             gm_str_puts(&s, ")");
         }
-        gm_str_puts(&s, n > 0 ? "?" : "");
+        gm_str_init(&s, z, sizeof z);
+        gm_str_fmt(&s, T(gui_terminal_file_data_no_airport), asked);
+        if (n > 0) {
+            gm_str_putc(&s, ' ');
+            gm_str_fmt(&s, T(gui_terminal_file_data_perhaps), names);
+        }
         (void)refuse(f, f->aptdat, z);
         goto end;
     }
@@ -571,14 +573,14 @@ static int airport(const sbf *f, const char *id)
     p = e->len > 0 && e->len <= ONE_MAX && e->off <= (uint64_t)LONG_MAX ? malloc((size_t)e->len) : NULL;
     if (p == NULL || fseek(in, (long)e->off, SEEK_SET) != 0 || fread(p, 1, (size_t)e->len, in) != e->len ||
         aptdat_parse(slice_make(p, (size_t)e->len), &data) != 0) {
-        (void)refuse(f, f->aptdat, "This airport cannot be read from it.");
+        (void)refuse(f, f->aptdat, T(gui_terminal_file_data_airport_unreadable));
         goto end;
     }
     aptdat_options_init(&opt);
     rc = aptdat_convert(&data, &opt, &a, &notes) == 0 ? 0 : 1;
     aptdat_free(&data);
     if (rc != 0) {
-        (void)refuse(f, f->aptdat, "Its data is not enough for an airport.");
+        (void)refuse(f, f->aptdat, T(gui_terminal_file_data_not_enough));
         goto end;
     }
     if (fl_ext(f->out, ".apt") <= 0)
@@ -586,15 +588,15 @@ static int airport(const sbf *f, const char *id)
     rc = fl_ext(f->out, ".apt") > 0 ? sbx_apt_write(&a, &out, &notes) : sbx_airport_write(&a, &out);
     say_issues(f, f->out, &notes);
     if (rc != 0)
-        (void)refuse(f, f->out, "It cannot be written in this format.");
+        (void)refuse(f, f->out, T(gui_terminal_file_not_in_format));
     else if ((rc = sbf_write(f->out, &out, err, sizeof err)) != 0)
         (void)refuse(f, f->out, err);
     else {
         gm_str s;
         gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "Written. ");
+        gm_str_puts(&s, T(gui_terminal_file_written));
+        gm_str_putc(&s, ' ');
         apt_words(&s, &a);
-        gm_str_puts(&s, ".");
         say_at(f, f->out, 0, -1, z);
     }
     rc = rc != 0;

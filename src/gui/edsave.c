@@ -10,9 +10,11 @@
 
 #include "core/json.h"
 #include "gui/model.h" /* on Windows its sockets have to come before core/thread.h */
+#include "core/text.h"
 #include "core/thread.h"
 #include "gui/platform.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 #define SLOTS 8
 #define WAIT_S 1.5             /* after a change ... */
@@ -346,21 +348,16 @@ void eds_clear(eds *s)
 
 void eds_age(double t, char *out, size_t cap)
 {
-    static const struct {
-        double s;
-        const char *one, *many;
-    } unit[] = {{86400.0, " day ago", " days ago"}, {3600.0, " hour ago", " hours ago"}, {60.0, " minute ago", " minutes ago"}};
-    size_t i;
-    gm_str g;
-    gm_str_init(&g, out, cap);
-    for (i = 0; i < sizeof unit / sizeof unit[0]; i++)
-        if (t >= unit[i].s) {
-            uint64_t n = (uint64_t)(t / unit[i].s);
-            gm_str_u64(&g, n);
-            gm_str_puts(&g, n == 1 ? unit[i].one : unit[i].many);
-            return;
-        }
-    gm_str_puts(&g, "less than a minute ago");
+    double unit = t >= 86400.0 ? 86400.0 : t >= 3600.0 ? 3600.0 : 60.0, many = t / unit;
+    int n = many < 1e9 ? (int)many : 1000000000;
+    if (!(t >= 60.0))
+        (void)text_snprintf(out, cap, "%s", T(gui_edit_left_age_moment));
+    else if (unit >= 86400.0)
+        (void)text_snprintf(out, cap, TN(gui_edit_left_age_days, n), n);
+    else if (unit >= 3600.0)
+        (void)text_snprintf(out, cap, TN(gui_edit_left_age_hours, n), n);
+    else
+        (void)text_snprintf(out, cap, TN(gui_edit_left_age_minutes, n), n);
 }
 
 /* The first line of a file, and the rest. */

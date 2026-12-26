@@ -49,7 +49,7 @@ namespace Openfsd.Adapters
             int skip = m.IsStatic ? 0 : 1;
             var want = m.GetParameters();
             if (ps.Length != want.Length + skip)
-                throw new HookException(m.Name + ": takes " + want.Length + " arguments");
+                throw new HookException(Text.ManagedFitArguments(m.Name, want.Length));
             Expression call = Expression.Call(m.IsStatic ? null : Expression.Convert(ps[0], m.DeclaringType), m,
                 want.Select((w, i) => To(ps[i + skip], w.ParameterType)));
             if (sig.ReturnType != typeof(void) && sig.ReturnType != call.Type)

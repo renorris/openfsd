@@ -24,7 +24,7 @@ namespace Openfsd.Adapters.Launcher
         private readonly TextBox password = new TextBox { Width = 420, Name = "Password", UseSystemPasswordChar = true };
         private readonly ComboBox p2p = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 420, Name = "P2P" };
         private readonly Button start = new Button { AutoSize = true, Name = "Start" };
-        private readonly Label status = new Label { AutoSize = true, Name = "Status", Text = "Not started" };
+        private readonly Label status = new Label { AutoSize = true, Name = "Status", Text = Openfsd.Adapters.Text.ManagedWindowStateNotStarted };
         private readonly Label counters = new Label { AutoSize = true, Name = "Counters" };
         private readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 1000 };
         public int ExitCode = Program.ExitOk;
@@ -41,20 +41,20 @@ namespace Openfsd.Adapters.Launcher
             this.runner = runner;
             HandleCreated += (o, e) => runner.OwnWindow = Handle;
             LoadStored();
-            Text = "openfsd for " + client.Name + " " + o.ClientVersion;
+            Text = Openfsd.Adapters.Text.ManagedWindowTitle(client.Name, o.ClientVersion);
             Name = "OpenfsdAdapterLauncher";
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Padding = new Padding(10);
-            start.Text = "Start " + client.Name;
+            start.Text = Openfsd.Adapters.Text.ManagedWindowStart(client.Name);
             p2p.Items.AddRange(new object[]
             {
-                "Peer to peer: not chosen (server default, off)",
-                "Peer to peer: off",
-                "Peer to peer: with my group only",
-                "Peer to peer: with anyone nearby (shows my IP address to them)",
+                Openfsd.Adapters.Text.ManagedWindowP2pUnset,
+                Openfsd.Adapters.Text.ManagedWindowP2pOff,
+                Openfsd.Adapters.Text.ManagedWindowP2pGroup,
+                Openfsd.Adapters.Text.ManagedWindowP2pNearby,
             });
             p2p.SelectedIndex = o.P2P + 1;
             join.Text = o.JoinLink ?? "";
@@ -62,14 +62,14 @@ namespace Openfsd.Adapters.Launcher
             name.Text = o.RealName ?? "";
 
             var layout = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
-            layout.Controls.Add(new Label { AutoSize = true, Text = client.Name + " " + o.ClientVersion + " in " + o.ClientDir });
-            layout.Controls.Add(new Label { AutoSize = true, Text = "Join link (openfsd://host:port#key):" });
+            layout.Controls.Add(new Label { AutoSize = true, Text = Openfsd.Adapters.Text.ManagedWindowFound(client.Name, o.ClientVersion, o.ClientDir) });
+            layout.Controls.Add(new Label { AutoSize = true, Text = Openfsd.Adapters.Text.ManagedWindowJoinLink });
             layout.Controls.Add(join);
-            layout.Controls.Add(new Label { AutoSize = true, Text = "Your CID on this network:" });
+            layout.Controls.Add(new Label { AutoSize = true, Text = Openfsd.Adapters.Text.ManagedWindowCid });
             layout.Controls.Add(cid);
-            layout.Controls.Add(new Label { AutoSize = true, Text = "Your name:" });
+            layout.Controls.Add(new Label { AutoSize = true, Text = Openfsd.Adapters.Text.ManagedWindowName });
             layout.Controls.Add(name);
-            layout.Controls.Add(new Label { AutoSize = true, Text = "Password (empty when this computer has logged in before):" });
+            layout.Controls.Add(new Label { AutoSize = true, Text = Openfsd.Adapters.Text.ManagedWindowPassword });
             layout.Controls.Add(password);
             layout.Controls.Add(p2p);
             layout.Controls.Add(start);
@@ -101,13 +101,13 @@ namespace Openfsd.Adapters.Launcher
             o.P2P = p2p.SelectedIndex - 1;
             if (!o.JoinLink.StartsWith("openfsd://", StringComparison.Ordinal) || o.JoinLink.IndexOf('#') < 0)
             {
-                status.Text = "Enter the network's join link: openfsd://host:port#key";
+                status.Text = Openfsd.Adapters.Text.ManagedWindowStateNeedsLink;
                 return;
             }
             uint n;
             if (!uint.TryParse(cid.Text.Trim(), out n) || n == 0 || n > int.MaxValue)
             {
-                status.Text = "Enter your CID on this network";
+                status.Text = Openfsd.Adapters.Text.ManagedWindowStateNeedsCid;
                 return;
             }
             o.Cid = n;
@@ -118,7 +118,7 @@ namespace Openfsd.Adapters.Launcher
             Store();
             foreach (var c in new Control[] { join, cid, name, password, p2p, start })
                 c.Enabled = false;
-            status.Text = "Starting " + client.Name + "...";
+            status.Text = Openfsd.Adapters.Text.ManagedWindowStateStarting(client.Name);
             ExitCode = runner.Install();
             if (ExitCode != Program.ExitOk)
             {
@@ -149,13 +149,13 @@ namespace Openfsd.Adapters.Launcher
             AdapterStatus st = runner.Status();
             if (st == null)
                 return;
-            status.Text = st.Online ? "Online as " + st.Callsign
-                : st.Reconnecting ? "Reconnecting to the network..."
-                : st.Attached ? "Logging in..."
-                : client.Name + " is running; connect from " + client.Name;
+            status.Text = st.Online ? Openfsd.Adapters.Text.ManagedWindowStateOnline(st.Callsign)
+                : st.Reconnecting ? Openfsd.Adapters.Text.ManagedWindowStateReconnecting
+                : st.Attached ? Openfsd.Adapters.Text.ManagedWindowStateLoggingIn
+                : Openfsd.Adapters.Text.ManagedWindowStateRunning(client.Name);
             status.ForeColor = st.Online ? Color.DarkGreen : st.Reconnecting ? Color.DarkOrange : SystemColors.ControlText;
-            counters.Text = string.Format("messages in {0} / out {1}   positions in {2} / out {3}   others here {4}   resumes {5}",
-                st.MessagesIn, st.MessagesOut, st.StatesIn, st.StatesOut, st.Peers, st.Resumes);
+            counters.Text = Openfsd.Adapters.Text.ManagedWindowStateCounters((long)st.MessagesIn, (long)st.MessagesOut,
+                (long)st.StatesIn, (long)st.StatesOut, st.Peers, (long)st.Resumes);
         }
 
         private void LoadStored()

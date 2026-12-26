@@ -22,6 +22,8 @@
 #include "net/workers.h"
 #include "store_env.h"
 #include "suites.h"
+#include "text/server.h"
+#include "text/web.h"
 #include "v2srv/v2srv.h"
 #include "web/internal.h"
 #include "web/web.h"
@@ -42,6 +44,36 @@ typedef struct {
 } stack;
 
 static int with_v2; /* the next stack_start has a v2 server too */
+
+/* Is this in a page: before, the text as HTML, after? */
+static int page_says(const char *page, const char *before, const char *text, const char *after)
+{
+    buf b;
+    int found;
+    buf_init(&b, 4096);
+    buf_puts(&b, before);
+    html_put(&b, text);
+    buf_puts(&b, after);
+    buf_putc(&b, '\0');
+    found = !b.err && strstr(page, b.p) != NULL;
+    buf_free(&b);
+    return found;
+}
+
+/* Is this the "err" of an API answer? */
+static int api_says(const char *answer, const char *text)
+{
+    buf b;
+    int found;
+    buf_init(&b, 4096);
+    buf_puts(&b, "\"err\":");
+    json_put_string(&b, text);
+    buf_puts(&b, ",");
+    buf_putc(&b, '\0');
+    found = !b.err && strstr(answer, b.p) != NULL;
+    buf_free(&b);
+    return found;
+}
 
 static void pump(stack *st, int rounds)
 {
@@ -365,7 +397,7 @@ static void ops_endpoints(void)
     st.wb->dep.health = h;
     for (i = 0; i < 200; i++) {
         health_report r;
-        health_check(h, loop_now_ms(), &r);
+        health_check(h, loop_now_ms(), TEXT_ENGLISH, &r);
         if (r.ready)
             break;
         pump(&st, 1);
@@ -377,7 +409,11 @@ static void ops_endpoints(void)
     req(&st, "GET", "/readyz", NULL, NULL, resp, sizeof resp);
     T_EQ_INT(status_of(resp), 503);
     T_ASSERT(strstr(resp, "\"status\":\"draining\"") != NULL);
-    T_ASSERT(strstr(resp, "\"reasons\":[\"draining: shutting down\"]") != NULL);
+    {
+        char want[300];
+        snprintf(want, sizeof want, "\"reasons\":[\"%s\"]", TL(TEXT_ENGLISH, server_health_draining));
+        T_ASSERT(strstr(resp, want) != NULL);
+    }
     req(&st, "HEAD", "/readyz", NULL, NULL, resp, sizeof resp);
     T_EQ_INT(status_of(resp), 503);
     T_ASSERT(strstr(resp, "\r\n\r\n")[4] == '\0');
@@ -527,7 +563,7 @@ void suite_web(void)
         snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
         req(&st, "GET", "/users", hdr, NULL, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 200);
-        T_ASSERT(strstr(resp, "<h1>Users</h1>") != NULL);
+        T_ASSERT(page_says(resp, "<h1>", T(web_users_title), "</h1>"));
         req(&st, "POST", "/settings", hdr, "FSD_SERVER_IDENT=EVIL", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 303);
         T_ASSERT(strstr(resp, "Location: /login") != NULL);
@@ -748,6 +784,14 @@ void suite_web(void)
         T_EQ_INT(status_of(resp), 200);
         pump(&st, 10);
         T_EQ_INT((int)fsd_count(st.fsd), 1);
+        {
+            /* Without a reason of the supervisor's, it hears whose doing it was. */
+            char got[4096], want[400];
+            long n = sock_recv(pc, got, sizeof got - 1);
+            got[n > 0 ? n : 0] = '\0';
+            snprintf(want, sizeof want, "$!!SERVER:PIL2:%s\r\n", T(web_disconnect_by_supervisor));
+            T_ASSERT(strstr(got, want) != NULL);
+        }
         /* The overview page offers no kick for ADM2, and refuses one. */
         T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
         snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\n", sup);
@@ -772,6 +816,7 @@ void suite_web(void)
                 snprintf(body, sizeof body, "csrf=%s&callsign=ADM2&reason=x", csrf);
                 req(&st, "POST", "/online/kick", hdr, body, resp, sizeof resp);
                 T_EQ_INT(status_of(resp), 303);
+                T_ASSERT(strstr(resp, "Location: /?msg=kick_refused\r\n") != NULL);
                 pump(&st, 5);
                 T_EQ_INT((int)fsd_count(st.fsd), 1);
             }
@@ -876,8 +921,124 @@ void suite_web(void)
     T_CASE("security: ?msg= shows only the server's own messages");
     req(&st, "GET", "/login?msg=Server%20moved%3A%20sign%20in%20at%20evil.example", NULL, NULL, resp, sizeof resp);
     T_ASSERT(strstr(resp, "evil.example") == NULL);
-    req(&st, "GET", "/login?msg=Signed%20out.", NULL, NULL, resp, sizeof resp);
-    T_ASSERT(strstr(resp, "<p class=\"flash\">Signed out.</p>") != NULL);
+    T_ASSERT(strstr(resp, "class=\"flash") == NULL);
+    req(&st, "GET", "/login?msg=signed_out", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(page_says(resp, "<p class=\"flash\">", T(web_flash_signed_out), "</p>"));
+    req(&st, "GET", "/login?msg=form_expired", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(page_says(resp, "<p class=\"flash error\">", T(web_flash_form_expired), "</p>"));
+
+    T_CASE("web: the overview has its script's texts, as data in the page's language");
+    {
+        static const char start[] = "<script type=\"application/json\" id=\"text\">";
+        static json_tok toks[1024];
+        const tx_web_live_text *t;
+        const char *at, *end = NULL;
+        char tag[80], text[1024];
+        int n = -1;
+        req(&st, "GET", "/", NULL, NULL, resp, sizeof resp);
+        snprintf(tag, sizeof tag, "<!DOCTYPE html><html lang=\"%s\">", text_langs[TEXT_ENGLISH].tag);
+        T_ASSERT(strstr(resp, tag) != NULL);
+        at = strstr(resp, start);
+        T_ASSERT(at != NULL);
+        if (at != NULL) {
+            at += sizeof start - 1;
+            end = strchr(at, '<'); /* no text can end the element, or start a comment */
+            T_ASSERT(end != NULL && strncmp(end, "</script><script src=", 21) == 0);
+        }
+        if (end != NULL)
+            n = json_parse(slice_make(at, (size_t)(end - at)), toks, 1024);
+        T_ASSERT(n > 0);
+        for (t = tx_web_live; n > 0 && t->name != NULL; t++) {
+            int v = json_get(toks, 0, t->name);
+            T_ASSERT(v > 0 && json_string(&toks[v], text, sizeof text) == 0);
+            T_EQ_STR(text, t->text[TEXT_ENGLISH]);
+        }
+        req(&st, "GET", "/login", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, start) == NULL);
+    }
+
+    T_CASE("web: the language: account, cookie, browser");
+    {
+        char own[300], form[700], csrf[65], token[2048], tag[64];
+        const text_lang last = TEXT_LANGS - 1;
+        const char *const other = text_langs[last].tag;
+        char other_html[80], english_html[80], set[120];
+        snprintf(other_html, sizeof other_html, "<html lang=\"%s\">", other);
+        snprintf(english_html, sizeof english_html, "<html lang=\"%s\">", text_langs[TEXT_ENGLISH].tag);
+        snprintf(set, sizeof set, "Set-Cookie: ofsd_language=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000\r\n",
+                 other);
+        snprintf(own, sizeof own, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+        T_EQ_INT(strcmp(text_langs[TEXT_ENGLISH].tag, "en"), 0);
+
+        /* the browser's, and nothing it says ends up on the page */
+        snprintf(hdr, sizeof hdr, "Accept-Language: xx, %s;q=0.9, en;q=0.1\r\n", other);
+        req(&st, "GET", "/login", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, other_html) != NULL);
+        req(&st, "GET", "/login", "Accept-Language: <script>\r\n", NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, english_html) != NULL && strstr(resp, "<script>") == NULL);
+        /* the menu is there when there is something to choose */
+        T_EQ_INT(strstr(resp, "<details class=\"lang\">") != NULL, TEXT_LANGS > 1);
+
+        /* the cookie's before the browser's; the form leads back to its page */
+        snprintf(form, sizeof form, "language=%s&back=%%2Flogin", other);
+        req(&st, "POST", "/language", "Content-Type: application/x-www-form-urlencoded\r\n", form, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        T_ASSERT(strstr(resp, "Location: /login\r\n") != NULL && strstr(resp, set) != NULL);
+        snprintf(hdr, sizeof hdr, "Accept-Language: en\r\nCookie: ofsd_language=%s\r\n", other);
+        req(&st, "GET", "/login", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, other_html) != NULL);
+        req(&st, "GET", "/login", "Cookie: ofsd_language=\"><b>\r\n", NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, english_html) != NULL && strstr(resp, "<b>") == NULL);
+        req(&st, "GET", "/api/v1/users", hdr, NULL, resp, sizeof resp); /* programs compare the API's texts */
+        T_ASSERT(strstr(resp, TL(TEXT_ENGLISH, web_api_no_bearer)) != NULL);
+
+        /* no choice again; an unknown one changes nothing; never another site */
+        req(&st, "POST", "/language", "Content-Type: application/x-www-form-urlencoded\r\n",
+            "language=&back=%2F%2Fevil.example", resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Location: /\r\n") != NULL && strstr(resp, "ofsd_language=; ") != NULL &&
+                 strstr(resp, "Max-Age=0") != NULL);
+        req(&st, "POST", "/language", "Content-Type: application/x-www-form-urlencoded\r\n",
+            "language=xx&back=%2Flogin%0d%0aX: y", resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Location: /\r\n") != NULL && strstr(resp, "Set-Cookie") == NULL);
+
+        /* the account's before both, and only with the form's token */
+        snprintf(form, sizeof form, "language=%s&back=%%2Faccount", other);
+        req(&st, "POST", "/language", own, form, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Location: /account?msg=form_expired") != NULL && strstr(resp, "Set-Cookie") == NULL);
+        T_ASSERT(store_language_get(st.d, 1, tag, sizeof tag) == 0 && tag[0] == '\0');
+        req(&st, "GET", "/account", own, NULL, resp, sizeof resp);
+        T_ASSERT(csrf_of(resp, csrf) == 0);
+        snprintf(form, sizeof form, "csrf=%s&language=%s&back=%%2Faccount", csrf, other);
+        req(&st, "POST", "/language", own, form, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Location: /account?msg=language_saved") != NULL && strstr(resp, set) != NULL);
+        T_ASSERT(store_language_get(st.d, 1, tag, sizeof tag) == 0);
+        T_EQ_STR(tag, other);
+        snprintf(hdr, sizeof hdr, "Accept-Language: en\r\nCookie: %s; ofsd_language=en\r\n", sid);
+        req(&st, "GET", "/account", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, other_html) != NULL);
+        T_ASSERT(page_says(resp, "<h2>", TL(last, web_account_change_heading), "</h2>"));
+
+        /* the same through the API */
+        T_ASSERT(api_login(&st, 1, "adminpass", token, NULL, sizeof token) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", token);
+        req(&st, "GET", "/api/v1/account/language", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(json_field(resp, "language", tag, sizeof tag) == 0);
+        T_EQ_STR(tag, other);
+        T_ASSERT(strstr(resp, "{\"tag\":\"en\",\"name\":\"English\"}") != NULL);
+        req(&st, "PUT", "/api/v1/account/language", hdr, "{\"language\":\"xx\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "PUT", "/api/v1/account/language", hdr, "{}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "PUT", "/api/v1/account/language", hdr, "{\"language\":\"EN-ie\"}", resp, sizeof resp);
+        T_ASSERT(status_of(resp) == 200 && json_field(resp, "language", tag, sizeof tag) == 0);
+        T_EQ_STR(tag, "en");
+        req(&st, "PUT", "/api/v1/account/language", hdr, "{\"language\":\"\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(store_language_get(st.d, 1, tag, sizeof tag) == 0 && tag[0] == '\0');
+        req(&st, "GET", "/api/v1/account/language", NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+    }
 
     T_CASE("security: own password changes need the current password");
     {
@@ -904,7 +1065,7 @@ void suite_web(void)
         snprintf(body, sizeof body, "{\"network_rating\":1,\"password\":\"%073d\"}", 0);
         req(&st, "POST", "/api/v1/user/create", hdr, body, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 400);
-        T_ASSERT(strstr(resp, "password must be 8-72 bytes") != NULL);
+        T_ASSERT(api_says(resp, T(web_api_password_length)));
         snprintf(body, sizeof body, "{\"network_rating\":1,\"password\":\"%072d\"}", 0);
         req(&st, "POST", "/api/v1/user/create", hdr, body, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 201);
@@ -914,7 +1075,7 @@ void suite_web(void)
         snprintf(body, sizeof body, "csrf=%s&network_rating=1&password=%073d", csrf, 0);
         req(&st, "POST", "/users/new", hdr, body, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 400);
-        T_ASSERT(strstr(resp, "Passwords need 8 to 72 bytes.") != NULL);
+        T_ASSERT(page_says(resp, "<p class=\"flash error\">", T(web_flash_password_length), "</p>"));
     }
 
     T_CASE("expired web sessions are purged by the periodic job");
@@ -1047,14 +1208,14 @@ void suite_web(void)
         snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", ck);
         req(&st, "GET", "/flightplans", hdr, NULL, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 200);
-        T_ASSERT(strstr(resp, "<h1>Flight plans</h1>") != NULL);
+        T_ASSERT(page_says(resp, "<h1>", T(web_plans_title), "</h1>"));
         T_EQ_INT(csrf_of(resp, csrf), 0);
         snprintf(body, sizeof body,
                  "csrf=%s&callsign=pln8&flight_rules=V&aircraft=C172&departure=KBFI&arrival=KPAE&route=DCT&remarks=%%3Cb%%3E",
                  csrf);
         req(&st, "POST", "/flightplans", hdr, body, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 303);
-        T_ASSERT(strstr(resp, "Location: /flightplans?msg=Flight") != NULL);
+        T_ASSERT(strstr(resp, "Location: /flightplans?msg=plan_saved\r\n") != NULL);
         T_ASSERT(store_fp_get(st.d, 7, "PLN8", &fp) == 0 && strstr(fp.plan, ":KPAE:") != NULL);
         req(&st, "GET", "/flightplans", hdr, NULL, resp, sizeof resp);
         T_ASSERT(strstr(resp, "PLN8") != NULL && strstr(resp, "<b>") == NULL);
@@ -1168,7 +1329,7 @@ void suite_web(void)
         snprintf(body, sizeof body, "csrf=%s&FSD_SERVER_LOCATION=Elsewhere&FSD_SERVER_HOSTNAME=https%%3A%%2F%%2Fx", csrf);
         req(&st, "POST", "/settings", hdr, body, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 400);
-        T_ASSERT(strstr(resp, "Nothing was saved: Public hostname or IP needs only the name") != NULL);
+        T_ASSERT(page_says(resp, "<p class=\"flash error\">", T(web_settings_hostname_wrong), "</p>"));
         T_ASSERT(strstr(resp, "value=\"Elsewhere\"") != NULL);
         req(&st, "GET", "/settings", hdr, NULL, resp, sizeof resp);
         T_ASSERT(strstr(resp, "Elsewhere") == NULL);

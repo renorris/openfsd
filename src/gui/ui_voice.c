@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "text/gui.h"
+
 #define LABEL_W GUI_LABEL_W
 
 /* ---- what the page is made of ------------------------------------------------------------ */
@@ -30,7 +32,7 @@ static void device_row(gui_lwin *g, struct nk_context *ctx, const char *label, a
         ask(g, GUI_VREQ_SET, 0);
     }
     if (c->gone)
-        gui_field_note(g, ctx, "It is used again once it is connected. Until then there is no sound.", GW_WARN);
+        gui_field_note(g, ctx, T(gui_voice_gone), GW_WARN);
 }
 
 /* "Volume   ----o------  80 %   [button]": 1 when the button was pressed. */
@@ -86,30 +88,27 @@ static void draw_mic(gui_lwin *g, struct nk_context *ctx)
     static const float w[] = {LABEL_W, 0.28f, 1.0f - LABEL_W - 0.28f};
     const gvo_view *v = g->voice.v;
     int on = v->test == GVO_TEST_MIC;
-    gui_section(g, ctx, "Microphone");
-    device_row(g, ctx, "Device", AUDIO_INPUT);
-    (void)volume_row(g, ctx, "Volume", &g->voice.set.mic_volume, VOICE_CONF_MIC_MAX, NULL);
-    check_row(g, ctx, "Keep my voice equally loud by itself", &g->voice.set.mic_auto);
+    gui_section(g, ctx, T(gui_voice_microphone));
+    device_row(g, ctx, T(gui_voice_device), AUDIO_INPUT);
+    (void)volume_row(g, ctx, T(gui_voice_volume), &g->voice.set.mic_volume, VOICE_CONF_MIC_MAX, NULL);
+    check_row(g, ctx, T(gui_voice_mic_auto), &g->voice.set.mic_auto);
     nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 3, w);
     gw_skip(ctx, 1);
-    if (on ? gw_button(ctx, "Stop", 1) : gw_button(ctx, "Test microphone", 1))
+    if (gw_button(ctx, on ? T(gui_voice_stop) : T(gui_voice_test_microphone), 1))
         ask(g, GUI_VREQ_TEST, on ? GVO_TEST_NONE : GVO_TEST_MIC);
     gw_meter(ctx, on ? v->level : 0.0f, v->phase == GVO_RECORDING && v->level > 0.93f ? GW_WARN : GW_OK);
     {
-        char z[96];
-        gm_str s;
-        gm_str_init(&s, z, sizeof z);
+        char z[256] = "";
         if (!on) {
-            gm_str_puts(&s, "Say a few words, then hear them as others do. Nothing leaves this computer.");
+            gw_copy(z, sizeof z, T(gui_voice_mic_about));
         } else if (v->phase == GVO_RECORDING) {
             unsigned left = GVO_TAKE_S - (unsigned)(v->done * (float)GVO_TAKE_S);
-            gm_str_puts(&s, "Say something. Recording for ");
-            gm_str_u64(&s, left ? left : 1u);
-            gm_str_puts(&s, left > 1u ? " more seconds\xe2\x80\xa6" : " more second\xe2\x80\xa6");
+            left = left ? left : 1u;
+            (void)text_snprintf(z, sizeof z, TN(gui_voice_mic_recording, left), left);
         } else if (v->phase == GVO_PLAYING) {
-            gm_str_puts(&s, "This is how others hear you\xe2\x80\xa6");
+            gw_copy(z, sizeof z, T(gui_voice_mic_playing));
         } else if (v->note_of != GVO_TEST_MIC || v->note[0] == '\0') {
-            gm_str_puts(&s, "Opening the microphone\xe2\x80\xa6");
+            gw_copy(z, sizeof z, T(gui_voice_mic_opening));
         }
         gui_field_note(g, ctx, z, on ? GW_TEXT : GW_FAINT);
     }
@@ -120,48 +119,49 @@ static void draw_out(gui_lwin *g, struct nk_context *ctx)
 {
     const gvo_view *v = g->voice.v;
     int h = v->test == GVO_TEST_HEADSET, s = v->test == GVO_TEST_SPEAKER;
-    gui_section(g, ctx, "Headset and speaker");
-    device_row(g, ctx, "Headset", AUDIO_HEADSET);
-    if (volume_row(g, ctx, "Its volume", &g->voice.set.headset_volume, VOICE_CONF_VOLUME_MAX, h ? "Stop" : "Test"))
+    gui_section(g, ctx, T(gui_voice_outputs));
+    device_row(g, ctx, T(gui_voice_headset), AUDIO_HEADSET);
+    if (volume_row(g, ctx, T(gui_voice_its_volume), &g->voice.set.headset_volume, VOICE_CONF_VOLUME_MAX,
+                   h ? T(gui_voice_stop) : T(gui_voice_test)))
         ask(g, GUI_VREQ_TEST, h ? GVO_TEST_NONE : GVO_TEST_HEADSET);
     note(g, ctx, GVO_TEST_HEADSET);
-    device_row(g, ctx, "Speaker", AUDIO_SPEAKER);
-    if (volume_row(g, ctx, "Its volume", &g->voice.set.speaker_volume, VOICE_CONF_VOLUME_MAX, s ? "Stop" : "Test"))
+    device_row(g, ctx, T(gui_voice_speaker), AUDIO_SPEAKER);
+    if (volume_row(g, ctx, T(gui_voice_its_volume), &g->voice.set.speaker_volume, VOICE_CONF_VOLUME_MAX,
+                   s ? T(gui_voice_stop) : T(gui_voice_test)))
         ask(g, GUI_VREQ_TEST, s ? GVO_TEST_NONE : GVO_TEST_SPEAKER);
     note(g, ctx, GVO_TEST_SPEAKER);
-    (void)volume_row(g, ctx, "My own voice", &g->voice.set.sidetone, VOICE_CONF_SIDETONE_MAX, NULL);
-    gui_field_note(g, ctx, "How loud you hear yourself in the headset while you talk.", GW_FAINT);
+    (void)volume_row(g, ctx, T(gui_voice_own_voice), &g->voice.set.sidetone, VOICE_CONF_SIDETONE_MAX, NULL);
+    gui_field_note(g, ctx, T(gui_voice_own_voice_about), GW_FAINT);
 }
 
 static void draw_radio(gui_lwin *g, struct nk_context *ctx)
 {
-    static const char *const names[] = {"Normal", "Short", "Long"};
     static const uint8_t what[] = {AUDIO_LATENCY_NORMAL, AUDIO_LATENCY_LOW, AUDIO_LATENCY_SAFE};
     static const float w[] = {LABEL_W, (1.0f - LABEL_W) / 3.0f, (1.0f - LABEL_W) / 3.0f, (1.0f - LABEL_W) / 3.0f};
+    const char *const names[] = {T(gui_voice_delay_normal), T(gui_voice_delay_short), T(gui_voice_delay_long)};
     voice_conf *c = &g->voice.set;
     int i, sel = 0;
-    gui_section(g, ctx, "Sound");
-    check_row(g, ctx, "Voices sound as over a radio", &c->effects);
-    check_row(g, ctx, "No noise on shortwave (HF) while nobody talks", &c->hf_squelch);
-    check_row(g, ctx, "Silent while the client is not the window in front", &c->mute_unfocused);
+    gui_section(g, ctx, T(gui_voice_sound));
+    check_row(g, ctx, T(gui_voice_radio_sound), &c->effects);
+    check_row(g, ctx, T(gui_voice_hf_quiet), &c->hf_squelch);
+    check_row(g, ctx, T(gui_voice_unfocused), &c->mute_unfocused);
     for (i = 0; i < 3; i++)
         if (what[i] == c->latency)
             sel = i;
     nk_layout_row(ctx, NK_DYNAMIC, 28.0f, 4, w);
-    gw_label(ctx, "Delay", g->f.ui, GW_DIM, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_voice_delay), g->f.ui, GW_DIM, NK_TEXT_LEFT);
     if (gw_segmented(ctx, names, 3, &sel)) {
         c->latency = what[sel];
         ask(g, GUI_VREQ_SET, 0);
     }
-    gui_field_note(g, ctx, "Choose Long if the sound breaks up or crackles.", GW_FAINT);
+    gui_field_note(g, ctx, T(gui_voice_delay_about), GW_FAINT);
 }
 
-/* What a key is for. The clients count their radios from 1; COM 1 and COM 2
- * are what the first two are called in an aircraft. */
+/* What a key is for. */
 typedef struct {
     int n;
     uint8_t action[4];
-    char text[4][40];
+    char text[4][80];
 } key_uses;
 
 static const char *use_name(const void *ud, int i) { return ((const key_uses *)ud)->text[i]; }
@@ -178,20 +178,16 @@ static void key_row(gui_lwin *g, struct nk_context *ctx, size_t i)
     memset(&u, 0, sizeof u);
     u.n = 3;
     u.action[0] = PTT_SELECTED;
-    gw_copy(u.text[0], sizeof u.text[0], "the radios you talk on");
+    gw_copy(u.text[0], sizeof u.text[0], T(gui_voice_key_selected));
     u.action[1] = 0;
-    gw_copy(u.text[1], sizeof u.text[1], "radio 1 (COM 1) only");
+    gw_copy(u.text[1], sizeof u.text[1], T(gui_voice_key_radio_1));
     u.action[2] = 1;
-    gw_copy(u.text[2], sizeof u.text[2], "radio 2 (COM 2) only");
+    gw_copy(u.text[2], sizeof u.text[2], T(gui_voice_key_radio_2));
     for (k = 0; k < u.n; k++)
         if (u.action[k] == c->ptt[i].action)
             sel = k;
     if (sel < 0) { /* written into the file by hand */
-        gm_str s;
-        gm_str_init(&s, u.text[3], sizeof u.text[3]);
-        gm_str_puts(&s, "radio ");
-        gm_str_u64(&s, c->ptt[i].action + 1u);
-        gm_str_puts(&s, " only");
+        (void)text_snprintf(u.text[3], sizeof u.text[3], T(gui_voice_key_radio), c->ptt[i].action + 1u);
         u.action[3] = c->ptt[i].action;
         sel = 3;
         u.n = 4;
@@ -205,7 +201,7 @@ static void key_row(gui_lwin *g, struct nk_context *ctx, size_t i)
         c->ptt[i].action = u.action[sel];
         ask(g, GUI_VREQ_SET, 0);
     }
-    if (gw_button_flat(ctx, "Remove", GW_ERR)) {
+    if (gw_button_flat(ctx, T(gui_voice_remove), GW_ERR)) {
         memmove(&c->ptt[i], &c->ptt[i + 1u], (PTT_BINDINGS_MAX - i - 1u) * sizeof c->ptt[0]);
         memset(&c->ptt[PTT_BINDINGS_MAX - 1u], 0, sizeof c->ptt[0]);
         c->nptt--;
@@ -217,24 +213,23 @@ static void draw_keys(gui_lwin *g, struct nk_context *ctx)
 {
     const gvo_view *v = g->voice.v;
     size_t i;
-    gui_section(g, ctx, "Push to talk");
+    gui_section(g, ctx, T(gui_voice_keys));
     if (v->conf.nptt == 0)
-        gw_wrapped(ctx, "No key is set. You can hear others, but not talk.", g->f.ui, GW_WARN);
+        gw_wrapped(ctx, T(gui_voice_no_key), g->f.ui, GW_WARN);
     for (i = 0; i < v->conf.nptt && i < g->voice.set.nptt; i++)
         key_row(g, ctx, i);
     gw_space(ctx, 2.0f);
     if (v->learning) {
         static const float w[] = {0.82f, 0.18f};
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, w);
-        gw_label(ctx, "Press a key, or a button of your mouse or joystick\xe2\x80\xa6", g->f.bold, GW_ACCENT,
-                 NK_TEXT_LEFT);
-        if (gw_button_flat(ctx, "Cancel", GW_DIM))
+        gw_label(ctx, T(gui_voice_press), g->f.bold, GW_ACCENT, NK_TEXT_LEFT);
+        if (gw_button_flat(ctx, T(gui_common_cancel), GW_DIM))
             ask(g, GUI_VREQ_LEARN_NO, 0);
     } else {
         static const float w[] = {0.34f, 0.66f};
         struct nk_rect b;
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, w);
-        if (gw_button(ctx, "Add a key or button", v->conf.nptt < PTT_BINDINGS_MAX))
+        if (gw_button(ctx, T(gui_voice_add), v->conf.nptt < PTT_BINDINGS_MAX))
             ask(g, GUI_VREQ_LEARN, 0);
         b = nk_widget_bounds(ctx);
         gw_skip(ctx, 1);
@@ -242,41 +237,30 @@ static void draw_keys(gui_lwin *g, struct nk_context *ctx)
             struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
             gw_dot(cv, b.x + 14.0f, b.y + b.h / 2.0f, 4.0f, v->held ? GW_OK : GW_FAINT);
             gw_text(cv, b.x + 26.0f, b.y + (b.h - g->f.small->height) / 2.0f - 1.0f,
-                    v->held ? "It works: the key is down" : "Press your key to try it", g->f.small,
+                    v->held ? T(gui_voice_works) : T(gui_voice_try), g->f.small,
                     v->held ? GW_OK : GW_DIM);
         }
     }
     note(g, ctx, GVO_TEST_NONE);
-    gw_wrapped(ctx,
-               g->voice.os == GVO_WINDOWS
-                   ? "Your keys work whichever window is in front. Only while a program that was started as administrator "
-                     "is in front, Windows keeps them to itself."
-                   : "Here, keys and mouse buttons work only while an openfsd window is in front.",
-               g->f.small, GW_DIM);
+    gw_wrapped(ctx, g->voice.os == GVO_WINDOWS ? T(gui_voice_keys_anywhere) : T(gui_voice_keys_here), g->f.small, GW_DIM);
 }
 
 void gui_voice_draw(gui_lwin *g, struct nk_context *ctx)
 {
     const gvo_view *v = g->voice.v;
     nk_layout_row_dynamic(ctx, 30.0f, 1);
-    gw_label(ctx, "Voice", g->f.title, GW_TEXT, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_voice_title), g->f.title, GW_TEXT, NK_TEXT_LEFT);
     if (v == NULL) {
-        gw_wrapped(ctx, "There is not enough memory for this page.", g->f.ui, GW_ERR);
+        gw_wrapped(ctx, T(gui_voice_no_memory), g->f.ui, GW_ERR);
         return;
     }
     if (g->voice.request == GUI_VREQ_NONE)
         g->voice.set = v->conf;
     nk_layout_row_dynamic(ctx, 20.0f, 1);
-    gw_label(ctx, "Your microphone, your headset and the key you talk with.", g->f.ui, GW_DIM, NK_TEXT_LEFT);
-    gw_wrapped(ctx,
-               g->voice.os == GVO_WINDOWS
-                   ? "For EuroScope, VRC and xPilot, started from here. vPilot, vatSys and swift have their own settings for "
-                     "sound and keys; of this page, only \"Voices sound as over a radio\" is for them too."
-                   : "The clients that use these settings run on Windows. Here you can try them out.",
-               g->f.small, GW_DIM);
+    gw_label(ctx, T(gui_voice_about), g->f.ui, GW_DIM, NK_TEXT_LEFT);
+    gw_wrapped(ctx, g->voice.os == GVO_WINDOWS ? T(gui_voice_for_clients) : T(gui_voice_for_windows), g->f.small, GW_DIM);
     if (v->unsaved)
-        gw_wrapped(ctx, "These settings cannot be saved: the file voice.conf in openfsd's settings folder cannot be read or "
-                        "written.", g->f.ui, GW_ERR);
+        gw_wrapped(ctx, T(gui_voice_unsaved), g->f.ui, GW_ERR);
     gui_separator(ctx);
     draw_mic(g, ctx);
     gui_separator(ctx);

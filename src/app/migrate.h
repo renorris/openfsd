@@ -26,6 +26,7 @@
 #define OPENFSD_APP_MIGRATE_H
 
 #include "core/buf.h"
+#include "core/text.h"
 #include "store/store.h"
 
 typedef enum {
@@ -41,6 +42,8 @@ typedef struct {
     const char *const *set; /* "KEY=VALUE": server settings to use instead of the source's */
     size_t n_set;
     int json; /* report one JSON object for programs (openfsdctl) */
+    text_lang lang;     /* of the report; 0, English, for one that goes to the log */
+    int target_unnamed; /* leave out the line that names the target */
 } migrate_opts;
 
 /* Returns 0 and appends a report to `report` (for people, or with o->json
@@ -66,16 +69,17 @@ int migrate_run(const migrate_opts *o, buf *report);
  * finished or started over by the next call.
  *
  * migrate_in_place_needed is the check alone. migrate_in_place returns 1
- * converted (the report as migrate_run's), 0 nothing to convert, -1 (logged)
+ * converted (the report as migrate_run's, in English, for the log), 0 nothing to convert, -1 (logged)
  * with the old database in place. */
 int migrate_in_place_needed(const char *path);
 int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report);
 
 /* Copy every table of src into dst (which should be empty), then read both
- * back and compare every row. Appends per-table row counts. 0 or -1. */
-int migrate_copy(store *src, store *dst, buf *report);
+ * back and compare every row. Appends per-table row counts, for someone who
+ * reads `lang`. 0 or -1. */
+int migrate_copy(store *src, store *dst, text_lang lang, buf *report);
 /* 0 if a and b hold exactly the same rows, 1 if not (tables that differ
  * are listed in report, which may be NULL), -1 on error. */
-int migrate_verify(store *a, store *b, buf *report);
+int migrate_verify(store *a, store *b, text_lang lang, buf *report);
 
 #endif

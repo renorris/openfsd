@@ -146,8 +146,9 @@ typedef enum {
                           * comes before anything with a time of the new server */
     V2C_EV_GROUND,       /* ac->ground changed (the terrain below someone low, or none) */
     V2C_EV_VOICE,        /* what the session may do with voice changed (v2c_voice_get) */
-    V2C_EV_TALK          /* msg: VOICE_TALK, a transmission this client hears begins or is over.
+    V2C_EV_TALK,         /* msg: VOICE_TALK, a transmission this client hears begins or is over.
                           * v2c_callsign knows whose it is, in view or not */
+    V2C_EV_LANGUAGE      /* the language of the account (v2c_account_language) */
 } v2c_event_type;
 
 /* Logins refused UNAVAILABLE: retried this many times, the first after at
@@ -168,7 +169,8 @@ typedef struct {
 typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 
 #define V2C_CAPS \
-    ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND))
+    ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND | \
+                V2_CAP_LANGUAGE))
 
 /* A VOICE datagram of the server's, while its packet is being read: copy what
  * is needed later. */
@@ -192,6 +194,9 @@ typedef struct {
     uint32_t sim_type;
     uint32_t fsd_rev;          /* LOGIN.fsd_rev: the FSD revision of a client behind an adapter, else 0 */
     const char *client_name;   /* CLIENT_INFO */
+    const char *language;      /* what the server writes to the user in, as a tag (copied; NULL or "": not
+                                * said): see v2c_set_language */
+    int language_chosen;
     uint32_t client_version;
     uint64_t caps;             /* CLIENT_INFO.caps: V2C_CAPS, what the core handles. An owner that hands the
                                 * SWEATBOX_* messages on to client/sweatbox.h adds V2_CAP_SWEATBOX */
@@ -304,6 +309,15 @@ int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *o
  * than all the last run sent after it saved this (a token comes every minute). */
 #define V2C_SEQ_SKIP 16384u
 int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now);
+
+/* The language the user reads, as a BCP 47 tag, for all that the server writes
+ * to them, from now on. chosen: they chose it in this program, so it counts
+ * before the one of their account; 0: it is their computer's, for when the
+ * account has none. */
+void v2c_set_language(v2c *c, const char *tag, int chosen);
+/* The language of the account as the server said it last: "" when it has
+ * none, NULL when no server said. V2C_EV_LANGUAGE when it comes. */
+const char *v2c_account_language(const v2c *c);
 
 /* Use (or stop using) a device key from now on; the same rules as the
  * config fields. secret may be NULL (none). */

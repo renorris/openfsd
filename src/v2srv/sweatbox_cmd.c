@@ -11,23 +11,25 @@
  * their share waits longer, and nobody else does. */
 #include "v2srv/sweatbox.h"
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
 #include "fsd/server.h"
+#include "text/server.h"
 
 #define OUT_LINES 300u        /* of an answer to a client that shows it in a window */
 #define PENDING_MAX 65536u    /* reliable bytes under way to a client: its commands wait */
 #define OWN_SESSIONS 4u       /* one account opens, unless it may steer everything */
 #define SKIP_MAX_S 1800
-#define KM "136.975"
 
 enum { DONE = 0, REFUSED = -1, WAIT = 1 };
 
 typedef struct {              /* the command being obeyed */
     sbox *b;
     sb_client *c;
+    text_lang lang;           /* c's */
     const sb_ask *a;
     sb_sess *ss;              /* the session it is in, or NULL */
     uint32_t ac;              /* the simulation's number of the aircraft it is for, 0 */
@@ -61,16 +63,34 @@ static void item(sbox *b, sb_text *t, const char *head, const char *text)
         sbt_init(t);
     }
     if (t->n == 0)
-        sbt_cat(t, head, (const char *)NULL);
+        sbt_cat(t, head, " ", (const char *)NULL);
     else
         sbt_cat(t, ", ", (const char *)NULL);
     sbt_cat(t, text, (const char *)NULL);
 }
 
-static int refuse(ctx *x, const char *a, const char *b, const char *c)
+/* One more statement about the same thing: "Taxiing. Squawk 3401, mode C". */
+static void state(sb_text *t, text_lang lang, const char *next)
 {
+    sb_text before = *t;
+    sbt_init(t);
+    if (before.n > 0)
+        sbt_put(t, TL(lang, server_sweatbox_answer_sentences), before.s, next);
+    else
+        sbt_cat(t, next, (const char *)NULL);
+}
+
+/* One more whole sentence. */
+static void sentence(sb_text *t, const char *text) { sbt_cat(t, t->n > 0 ? " " : "", text, (const char *)NULL); }
+
+static int refuse(ctx *x, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static int refuse(ctx *x, const char *fmt, ...)
+{
+    va_list ap;
     sbt_init(&x->err);
-    sbt_cat(&x->err, a, b, c, (const char *)NULL);
+    va_start(ap, fmt);
+    sbt_vput(&x->err, fmt, ap);
+    va_end(ap);
     return REFUSED;
 }
 
@@ -98,9 +118,7 @@ static void emit(sbox *b, sb_client *c, const sb_ask *a, uint64_t plane)
     if (left > 0) {
         sb_text t;
         sbt_init(&t);
-        sbt_cat(&t, "... and ", (const char *)NULL);
-        sbt_num(&t, (long long)left);
-        sbt_cat(&t, left == 1 ? " more line." : " more lines.", (const char *)NULL);
+        sbt_put(&t, TNL(c->lang, server_sweatbox_answer_more_lines, left), (unsigned)left);
         sb_reply(b, c, a, V2_SBX_R_LINE, plane, t.s);
     }
     buf_reset(&b->lines);
@@ -158,39 +176,23 @@ void sb_lines_free(sb_client *c)
         line_over(c);
 }
 
-static void put_doing(sb_text *t, const sbx_ac *ac);
-static void put_xpdr(sb_text *t, const sbx_ac *ac);
-static void put_plan(sb_text *t, const sbx_ac *ac);
-
-/* "6000 ft", "210 kt", unless the line has it already. */
-static void put_told(sb_text *t, double v, const char *unit)
-{
-    sb_text w;
-    if (v < 0)
-        return;
-    sbt_init(&w);
-    sbt_num(&w, (long long)(v + 0.5));
-    sbt_cat(&w, unit, (const char *)NULL);
-    if (strstr(t->s, w.s) == NULL)
-        sbt_cat(t, ". Told ", w.s, (const char *)NULL);
-}
+static void put_doing(sb_text *t, text_lang lang, const sbx_ac *ac);
+static void put_told(sb_text *t, text_lang lang, double heading, double ft, double kt);
+static void put_xpdr(sb_text *t, text_lang lang, const sbx_ac *ac);
+static void put_plan(sb_text *t, text_lang lang, const sbx_ac *ac);
+static void put_remarks(sb_text *t, text_lang lang, const sbx_ac *ac);
+static int whole(double v) { return (int)(v < 0 ? v - 0.5 : v + 0.5); }
 
 /* "0:02:00, running" */
-static void put_clock(sb_text *t, const sb_sess *ss)
+static void put_clock(sb_text *t, text_lang lang, const sb_sess *ss)
 {
     sbx_sim_state st;
     unsigned s;
-    char d[6];
+    char d[24];
     sbx_sim_get_state(ss->sim, &st);
     s = st.elapsed_ms / 1000u;
-    d[0] = (char)('0' + s / 600u % 6u);
-    d[1] = (char)('0' + s / 60u % 10u);
-    d[2] = ':';
-    d[3] = (char)('0' + s / 10u % 6u);
-    d[4] = (char)('0' + s % 10u);
-    d[5] = '\0';
-    sbt_num(t, (long long)(s / 3600u));
-    sbt_cat(t, ":", d, st.paused ? ", paused" : ", running", (const char *)NULL);
+    text_snprintf(d, sizeof d, "%u:%02u:%02u", s / 3600u, s / 60u % 60u, s % 60u);
+    sbt_put(t, st.paused ? TL(lang, server_sweatbox_answer_clock_paused) : TL(lang, server_sweatbox_answer_clock_running), d);
 }
 
 /* In a chat something always comes back, or nobody could tell whether it was
@@ -204,35 +206,34 @@ static void answer_quiet(sbox *b, sb_client *c)
     const sbx_ac *ac = ss != NULL && l->did_ac != 0 ? sbx_sim_get(ss->sim, l->did_ac) : NULL;
     const sb_plane *p = ac != NULL ? sb_plane_of(ss, ac->id) : NULL;
     int said = l->said;
+    text_lang lang = c->lang;
     sb_text t;
     l->did = l->said = 0;
     if (l->ask.way == SB_WAY_V2 || said)
         return;
     sbt_init(&t);
     if (did == 0) {
-        sbt_cat(&t, "That is no command. See: help", (const char *)NULL);
+        sbt_put(&t, "%s", TL(lang, server_sweatbox_answer_no_command));
     } else if (ac != NULL) {
-        put_doing(&t, ac);
-        if (did & SB_DID_AIR) { /* it may do something else first: roll, turn */
-            put_told(&t, ac->want_alt >= 0 ? ac->want_alt : l->did_alt > 0 ? l->did_alt : -1.0, " ft");
-            put_told(&t, ac->want_kt, " kt");
+        put_doing(&t, lang, ac);
+        if (did & SB_DID_AIR && !ac->todo_told) { /* it may do something else first: roll, turn */
+            double ft = ac->want_alt >= 0 ? ac->want_alt : l->did_alt > 0 ? l->did_alt : -1.0;
+            if (!ac->on_ground && whole(ft) == whole(ac->alt_ft))
+                ft = -1.0; /* it is there, and the line says so */
+            put_told(&t, lang, -1.0, ft, ac->want_kt);
         }
-        if (did & SB_DID_XPDR) {
-            sbt_cat(&t, ". ", (const char *)NULL);
-            put_xpdr(&t, ac);
-        }
+        if (did & SB_DID_XPDR)
+            put_xpdr(&t, lang, ac);
         if (did & SB_DID_PLAN) {
-            sbt_cat(&t, ". ", (const char *)NULL);
-            put_plan(&t, ac);
-            if (ac->remarks[0])
-                sbt_cat(&t, ". Remarks: ", ac->remarks, (const char *)NULL);
+            put_plan(&t, lang, ac);
+            put_remarks(&t, lang, ac);
         }
     } else if (ss != NULL && l->did_ac != 0) {
-        sbt_cat(&t, "Deleted.", (const char *)NULL);
+        sbt_put(&t, "%s", TL(lang, server_sweatbox_aircraft_deleted));
     } else if (ss != NULL) {
-        put_clock(&t, ss);
+        put_clock(&t, lang, ss);
     } else {
-        sbt_cat(&t, "Done.", (const char *)NULL);
+        sbt_put(&t, "%s", TL(lang, server_sweatbox_answer_done));
     }
     sb_reply(b, c, &l->ask, V2_SBX_R_LINE, p != NULL && p->s != NULL ? p->s->id : 0, t.s);
     l->said = 0;
@@ -264,13 +265,10 @@ static void command_over(sbox *b, sb_client *c, const char *err, uint64_t plane)
             left += one[0] != '\0';
         }
         sbt_init(&t);
-        sbt_cat(&t, err, (const char *)NULL);
-        if (left > 0) {
-            sbt_cat(&t, " (", (const char *)NULL);
-            sbt_num(&t, left);
-            sbt_cat(&t, left == 1 ? " more command was not done.)" : " more commands were not done.)",
-                    (const char *)NULL);
-        }
+        if (left > 0)
+            sbt_put(&t, TNL(c->lang, server_sweatbox_answer_not_done, left), err, left);
+        else
+            sbt_cat(&t, err, (const char *)NULL);
         b->st.refused++;
         sb_reply(b, c, &l->ask, V2_SBX_R_ERROR, plane, t.s);
         line_over(c);
@@ -372,94 +370,113 @@ static const char *rating_name(int r)
     return r > 0 && r <= SB_ADMIN ? n[r] : "?";
 }
 
-static void put_rating(sb_text *t, int r)
+/* "8 (I1)" */
+typedef struct {
+    char s[24];
+} rating_text;
+static rating_text rating_of(int r)
 {
-    sbt_num(t, r);
-    sbt_cat(t, " (", rating_name(r), ")", (const char *)NULL);
+    rating_text t;
+    text_snprintf(t.s, sizeof t.s, "%d (%s)", r, rating_name(r));
+    return t;
 }
 
 /* ---- answers about what there is ---------------------------------------------------------- */
 
-static void help_group(sbox *b, int g)
+static void help_group(ctx *x, int g)
 {
-    char head[64];
-    sb_text t;
+    sb_text t, head;
     size_t i;
-    v2s_strcpy(head, sizeof head - 2u, sbx_group_name(g));
-    v2s_strcpy(head + strlen(head), 3, ": ");
+    sbt_init(&head);
+    sbt_put(&head, TL(x->lang, server_sweatbox_help_group), sbx_group_name(g, x->lang));
     sbt_init(&t);
     for (i = 0; i < sbx_cmd_count(); i++)
         if (sbx_cmd_at(i)->group == g && !(sbx_cmd_at(i)->flags & SBX_C_HIDDEN))
-            item(b, &t, head, sbx_cmd_at(i)->name);
-    say_text(b, &t);
+            item(x->b, &t, head.s, sbx_cmd_at(i)->name);
+    say_text(x->b, &t);
 }
 
-/* Words that name a group, by its number. */
-static const char *const group_words[SBX_G_COUNT] = {
-    "", "adding aircraft", "ground", "takeoff departure", "air flying", "pattern landing",
-    "transponder radio xpdr", "plan flightplan", "simulation sim", "session sessions", "file files", "debugging debug"};
 
 static int d_help(ctx *x)
 {
     sbox *b = x->b;
     char w[32];
     const sbx_cmd *cmd;
-    sb_text t;
+    sb_text t, usage;
     size_t n;
     int g, found = 0;
     (void)word(x->arg, w, sizeof w);
     n = strlen(w);
     if (*x->arg == '\0') {
-        say(b, "Write CALLSIGN, command - here, to the aircraft, or on the session's frequency. "
-               "Several with ; between them.");
-        say(b, "To begin: files, then airport NAME, add i l j RUNWAY 10 or scenario NAME, and un to start.");
-        say(b, "help GROUP: adding, ground, takeoff, air, pattern, radio, plan, simulation, session, files, debugging");
-        say(b, "help COMMAND: what it does. For example: help taxi");
+        say(b, TL(x->lang, server_sweatbox_help_how));
+        say(b, TL(x->lang, server_sweatbox_help_begin));
+        say(b, TL(x->lang, server_sweatbox_help_groups));
+        say(b, TL(x->lang, server_sweatbox_help_command));
         return DONE;
     }
     if ((cmd = sbx_cmd_find(w, n)) != NULL) {
-        sbt_init(&t);
-        sbt_cat(&t, cmd->flags & SBX_C_AIRCRAFT ? "CALLSIGN, " : "", cmd->name, *cmd->params ? " " : "", cmd->params,
+        sbt_init(&usage);
+        sbt_cat(&usage, cmd->flags & SBX_C_AIRCRAFT ? "CALLSIGN, " : "", cmd->name, *cmd->params ? " " : "", cmd->params,
                 (const char *)NULL);
-        if (*cmd->aliases)
-            sbt_cat(&t, "   (also: ", cmd->aliases, ")", (const char *)NULL);
-        say_text(b, &t);
-        say(b, cmd->help);
         sbt_init(&t);
-        sbt_cat(&t, "For example: ", cmd->flags & SBX_C_AIRCRAFT ? "EIN123, " : "", cmd->example, (const char *)NULL);
+        if (*cmd->aliases)
+            sbt_put(&t, TL(x->lang, server_sweatbox_help_also), usage.s, cmd->aliases);
+        say_text(b, t.n > 0 ? &t : &usage);
+        say(b, sbx_cmd_what(cmd, x->lang));
+        sbt_init(&usage);
+        sbt_cat(&usage, cmd->flags & SBX_C_AIRCRAFT ? "EIN123, " : "", cmd->example, (const char *)NULL);
+        sbt_init(&t);
+        sbt_put(&t, TL(x->lang, server_sweatbox_help_example), usage.s);
         say_text(b, &t);
         found = 1;
     }
     for (g = 1; g < SBX_G_COUNT; g++) {
-        const char *p = group_words[g];
+        const char *p = sb_group_words[g];
         while (*p) {
             size_t k = strcspn(p, " ");
             if (k == n && sb_same_n(p, w, k) && w[k] == '\0') {
-                help_group(b, g);
+                help_group(x, g);
                 found = 1;
             }
             p += k + (p[k] == ' ');
         }
     }
-    return found ? DONE : refuse(x, "There is no command or group ", w[0] ? w : "of this name", ". See: help");
-}
-
-static void put_ft(sb_text *t, double ft)
-{
-    sbt_num(t, (long long)(ft < 0 ? ft - 0.5 : ft + 0.5));
-    sbt_cat(t, " ft", (const char *)NULL);
+    if (found)
+        return DONE;
+    return w[0] ? refuse(x, TL(x->lang, server_sweatbox_help_nothing), w)
+                : refuse(x, "%s", TL(x->lang, server_sweatbox_help_nothing_long));
 }
 
 /* "Departing, heading 180, 680 ft. Climb to 6000 ft" */
-static void put_doing(sb_text *t, const sbx_ac *ac)
+static void put_doing(sb_text *t, text_lang lang, const sbx_ac *ac)
 {
-    sbt_cat(t, ac->status, (const char *)NULL);
-    if (!ac->on_ground) {
-        sbt_cat(t, ", ", (const char *)NULL);
-        put_ft(t, ac->alt_ft);
-    }
+    if (ac->on_ground)
+        sbt_cat(t, ac->status, (const char *)NULL);
+    else
+        sbt_put(t, TL(lang, server_sweatbox_aircraft_in_air), ac->status, whole(ac->alt_ft));
     if (ac->todo[0])
-        sbt_cat(t, ". ", ac->todo, (const char *)NULL);
+        state(t, lang, ac->todo);
+}
+
+/* What it was told to fly; below 0: nothing. */
+static void put_told(sb_text *t, text_lang lang, double heading, double ft, double kt)
+{
+    sb_text one;
+    if (heading >= 0) {
+        sbt_init(&one);
+        sbt_put(&one, TL(lang, server_sweatbox_aircraft_told_heading), whole(heading));
+        state(t, lang, one.s);
+    }
+    if (ft >= 0) {
+        sbt_init(&one);
+        sbt_put(&one, TL(lang, server_sweatbox_aircraft_told_altitude), whole(ft));
+        state(t, lang, one.s);
+    }
+    if (kt >= 0) {
+        sbt_init(&one);
+        sbt_put(&one, TL(lang, server_sweatbox_aircraft_told_speed), whole(kt));
+        state(t, lang, one.s);
+    }
 }
 
 static int d_list(ctx *x)
@@ -468,7 +485,7 @@ static int d_list(ctx *x)
     char w[64];
     int next = 0;
     size_t waiting = sbx_sim_waiting(x->ss->sim, &next);
-    sb_text t;
+    sb_text t, one;
     v2s_strcpy(w, sizeof w, x->arg);
     for (i = 0; i < n; i++) {
         const sbx_ac *ac = sbx_sim_at(x->ss->sim, i);
@@ -478,70 +495,64 @@ static int d_list(ctx *x)
         if (shown == max)
             continue;
         shown++;
+        sbt_init(&one);
+        put_doing(&one, x->lang, ac);
         sbt_init(&t);
-        sbt_cat(&t, ac->callsign, " ", ac->type, ": ", (const char *)NULL);
-        put_doing(&t, ac);
+        sbt_cat(&t, ac->callsign, " ", ac->type, ": ", one.s, (const char *)NULL);
         say_text(x->b, &t);
     }
     sbt_init(&t);
-    if (all > shown) {
-        sbt_num(&t, (long long)(all - shown));
-        sbt_cat(&t, " more. Ask with a word, such as: list hold", (const char *)NULL);
-    } else if (all == 0) {
-        sbt_cat(&t, *w ? "No aircraft with this word." : "No aircraft in this session.", (const char *)NULL);
-    }
+    if (all > shown)
+        sbt_put(&t, TNL(x->lang, server_sweatbox_aircraft_more, all - shown), (unsigned)(all - shown));
+    else if (all == 0)
+        sbt_put(&t, "%s", *w ? TL(x->lang, server_sweatbox_aircraft_none_found) : TL(x->lang, server_sweatbox_aircraft_none));
     if (waiting > 0 && !*w) {
-        sbt_cat(&t, t.n ? " " : "", (const char *)NULL);
-        sbt_num(&t, (long long)waiting);
-        sbt_cat(&t, " still to come, the next in ", (const char *)NULL);
-        sbt_num(&t, next);
-        sbt_cat(&t, " s.", (const char *)NULL);
+        sbt_init(&one);
+        sbt_put(&one, TNL(x->lang, server_sweatbox_aircraft_to_come, waiting), (unsigned)waiting, next);
+        sentence(&t, one.s);
     }
     say_text(x->b, &t);
     return DONE;
 }
 
-static void put_mag(sb_text *t, const sbx_apt *apt, double true_deg)
+/* 1 to 360 */
+static int magnetic(const sbx_apt *apt, double true_deg)
 {
     int h = (int)(sbx_norm360(true_deg + (apt != NULL ? apt->magvar : 0.0)) + 0.5) % 360;
-    char d[4];
-    if (h == 0)
-        h = 360;
-    d[0] = (char)('0' + h / 100);
-    d[1] = (char)('0' + h / 10 % 10);
-    d[2] = (char)('0' + h % 10);
-    d[3] = '\0';
-    sbt_cat(t, d, (const char *)NULL);
+    return h == 0 ? 360 : h;
 }
 
-static void put_squawk(sb_text *t, int q)
+static void put_xpdr(sb_text *t, text_lang lang, const sbx_ac *ac)
 {
-    char d[5];
-    d[0] = (char)('0' + q / 1000 % 10);
-    d[1] = (char)('0' + q / 100 % 10);
-    d[2] = (char)('0' + q / 10 % 10);
-    d[3] = (char)('0' + q % 10);
-    d[4] = '\0';
-    sbt_cat(t, d, (const char *)NULL);
+    sb_text one;
+    sbt_init(&one);
+    sbt_put(&one, ac->xpdr == SBX_XPDR_STANDBY ? TL(lang, server_sweatbox_aircraft_standby)
+                  : ac->xpdr == SBX_XPDR_IDENT ? TL(lang, server_sweatbox_aircraft_ident)
+                                               : TL(lang, server_sweatbox_aircraft_mode_c), ac->squawk);
+    state(t, lang, one.s);
 }
 
-static void put_xpdr(sb_text *t, const sbx_ac *ac)
+static void put_plan(sb_text *t, text_lang lang, const sbx_ac *ac)
 {
-    sbt_cat(t, "Squawk ", (const char *)NULL);
-    put_squawk(t, ac->squawk);
-    sbt_cat(t, ac->xpdr == SBX_XPDR_STANDBY ? ", standby" : ac->xpdr == SBX_XPDR_IDENT ? ", ident" : ", mode C",
-            (const char *)NULL);
+    sb_text one;
+    sbt_init(&one);
+    if (!ac->dep[0] && !ac->arr[0] && !ac->route[0])
+        sbt_put(&one, "%s", TL(lang, server_sweatbox_aircraft_no_plan));
+    else
+        sbt_put(&one, TL(lang, server_sweatbox_aircraft_plan),
+                ac->rules == 'I' ? "IFR" : ac->rules == 'V' ? "VFR" : ac->rules == 'D' ? "DVFR" : "SVFR",
+                ac->dep[0] ? ac->dep : "?", ac->arr[0] ? ac->arr : "?", ac->cruise_ft);
+    state(t, lang, one.s);
 }
 
-static void put_plan(sb_text *t, const sbx_ac *ac)
+static void put_remarks(sb_text *t, text_lang lang, const sbx_ac *ac)
 {
-    if (!ac->dep[0] && !ac->arr[0] && !ac->route[0]) {
-        sbt_cat(t, "No flight plan", (const char *)NULL);
+    sb_text one;
+    if (ac->remarks[0] == '\0')
         return;
-    }
-    sbt_cat(t, ac->rules == 'I' ? "IFR " : ac->rules == 'V' ? "VFR " : ac->rules == 'D' ? "DVFR " : "SVFR ",
-            ac->dep[0] ? ac->dep : "?", " to ", ac->arr[0] ? ac->arr : "?", ", ", (const char *)NULL);
-    put_ft(t, ac->cruise_ft);
+    sbt_init(&one);
+    sbt_put(&one, TL(lang, server_sweatbox_aircraft_remarks), ac->remarks);
+    state(t, lang, one.s);
 }
 
 static int d_info(ctx *x)
@@ -549,58 +560,48 @@ static int d_info(ctx *x)
     const sbx_ac *ac = sbx_sim_get(x->ss->sim, x->ac);
     const sbx_apt *apt = sbx_sim_airport(x->ss->sim);
     sbox *b = x->b;
-    sb_text t;
+    text_lang lang = x->lang;
+    sb_text t, one;
+    int ft, heading, kt;
     if (ac == NULL)
-        return refuse(x, "It is not there any more.", "", "");
+        return refuse(x, "%s", TL(lang, server_sweatbox_aircraft_gone));
+    sbt_init(&one);
+    sbt_cat(&one, ac->status, (const char *)NULL);
+    if (ac->todo[0])
+        state(&one, lang, ac->todo);
     sbt_init(&t);
-    sbt_cat(&t, ac->callsign, " ", ac->type, ": ", ac->status, ac->todo[0] ? ". " : "", ac->todo, (const char *)NULL);
+    sbt_cat(&t, ac->callsign, " ", ac->type, ": ", one.s, (const char *)NULL);
     say_text(b, &t);
     sbt_init(&t);
-    if (ac->on[0])
-        sbt_cat(&t, "On ", ac->on, ", ", (const char *)NULL);
-    put_ft(&t, ac->alt_ft);
-    sbt_cat(&t, ", heading ", (const char *)NULL);
-    put_mag(&t, apt, ac->hdg);
-    sbt_cat(&t, ", ", (const char *)NULL);
-    sbt_num(&t, (long long)(ac->gs_kt + 0.5));
-    sbt_cat(&t, " kt", (const char *)NULL);
-    if (!ac->on_ground && (ac->vs_fpm > 50 || ac->vs_fpm < -50)) {
-        sbt_cat(&t, ac->vs_fpm > 0 ? ", climbing " : ", descending ", (const char *)NULL);
-        sbt_num(&t, (long long)(ac->vs_fpm < 0 ? -ac->vs_fpm : ac->vs_fpm));
-        sbt_cat(&t, " ft/min", (const char *)NULL);
-    }
-    if (ac->want_hdg >= 0) {
-        sbt_cat(&t, ". Told heading ", (const char *)NULL);
-        sbt_num(&t, (long long)(ac->want_hdg + 0.5));
-    }
-    if (ac->want_alt >= 0) {
-        sbt_cat(&t, ". Told ", (const char *)NULL);
-        put_ft(&t, ac->want_alt);
-    }
-    if (ac->want_kt >= 0) {
-        sbt_cat(&t, ". Told ", (const char *)NULL);
-        sbt_num(&t, (long long)(ac->want_kt + 0.5));
-        sbt_cat(&t, " kt", (const char *)NULL);
-    }
+    ft = whole(ac->alt_ft);
+    heading = magnetic(apt, ac->hdg);
+    kt = whole(ac->gs_kt);
+    if (ac->on[0]) /* on the ground */
+        sbt_put(&t, TL(lang, server_sweatbox_aircraft_on), ac->on, ft, heading, kt);
+    else if (!ac->on_ground && (ac->vs_fpm > 50 || ac->vs_fpm < -50))
+        sbt_put(&t, ac->vs_fpm > 0 ? TL(lang, server_sweatbox_aircraft_climbing)
+                                   : TL(lang, server_sweatbox_aircraft_descending),
+                ft, heading, kt, (int)(ac->vs_fpm < 0 ? -ac->vs_fpm : ac->vs_fpm));
+    else
+        sbt_put(&t, TL(lang, server_sweatbox_aircraft_at), ft, heading, kt);
+    put_told(&t, lang, ac->want_hdg, ac->want_alt, ac->want_kt);
     say_text(b, &t);
     sbt_init(&t);
-    put_xpdr(&t, ac);
-    sbt_cat(&t, ". ", (const char *)NULL);
-    put_plan(&t, ac);
+    put_xpdr(&t, lang, ac);
+    put_plan(&t, lang, ac);
     say_text(b, &t);
     sbt_init(&t);
     if (ac->route[0])
-        sbt_cat(&t, "Route: ", ac->route, (const char *)NULL);
+        sbt_put(&t, TL(lang, server_sweatbox_aircraft_route), ac->route);
+    if (ac->route[0] && ac->remarks[0])
+        sbt_cat(&t, "  ", (const char *)NULL);
     if (ac->remarks[0])
-        sbt_cat(&t, ac->route[0] ? "  Remarks: " : "Remarks: ", ac->remarks, (const char *)NULL);
+        sbt_put(&t, TL(lang, server_sweatbox_aircraft_remarks), ac->remarks);
     say_text(b, &t);
     return DONE;
 }
 
-static int no_airport(ctx *x)
-{
-    return refuse(x, "No airport is loaded. See: files airports, then: airport NAME", "", "");
-}
+static int no_airport(ctx *x) { return refuse(x, "%s", TL(x->lang, server_sweatbox_airport_none)); }
 
 static int d_stands(ctx *x)
 {
@@ -612,7 +613,7 @@ static int d_stands(ctx *x)
         return no_airport(x);
     (void)word(x->arg, w, sizeof w);
     if (*x->arg && !sb_same("free", w))
-        return refuse(x, "Write: stands, or: stands free", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_airport_stands_how));
     sbt_init(&t);
     for (k = 0; k < 2; k++) { /* first who stands where, then what is free */
         sbt_init(&f);
@@ -633,36 +634,47 @@ static int d_stands(ctx *x)
                 sbt_init(&o);
                 sbt_cat(&o, s->name, " ", on->callsign, (const char *)NULL);
                 if (!*w)
-                    item(x->b, &f, "Taken: ", o.s);
+                    item(x->b, &f, TL(x->lang, server_sweatbox_airport_taken), o.s);
             } else if (k == 1 && on == NULL) {
                 nfree++;
-                item(x->b, &f, "Free: ", s->name);
+                item(x->b, &f, TL(x->lang, server_sweatbox_airport_free), s->name);
             }
         }
         say_text(x->b, &f);
     }
     if (nfree + ntaken == 0)
-        say(x->b, "This airport has no stands.");
+        say(x->b, TL(x->lang, server_sweatbox_airport_no_stands));
     else if (nfree == 0)
-        say(x->b, "None is free.");
+        say(x->b, TL(x->lang, server_sweatbox_airport_none_free));
     return DONE;
 }
 
+/* "1: Exam, EIDW, by ABC_INS, 3 aircraft, paused, 136.975, with ABC_INS (you are in it)" */
 static void put_session(sbox *b, const ctx *x, const sb_sess *ss)
 {
     v2_sbx_session r;
-    sb_text t;
+    text_lang lang = x->lang;
+    sb_text t, all;
     sb_session_record(b, ss, &r);
     sbt_init(&t);
     sbt_num(&t, ss->id);
-    sbt_cat(&t, ": ", ss->name, r.icao[0] ? ", " : "", r.icao, ", by ", ss->owner, ", ", (const char *)NULL);
-    sbt_num(&t, r.aircraft);
-    sbt_cat(&t, r.aircraft == 1 ? " aircraft, " : " aircraft, ", r.paused ? "paused, " : "", (const char *)NULL);
+    sbt_cat(&t, ": ", ss->name, r.icao[0] ? ", " : "", r.icao, ", ", (const char *)NULL);
+    sbt_put(&t, TL(lang, server_sweatbox_session_by), ss->owner);
+    sbt_cat(&t, ", ", (const char *)NULL);
+    sbt_put(&t, TNL(lang, server_sweatbox_aircraft_count, r.aircraft), (unsigned)r.aircraft);
+    if (r.paused)
+        sbt_cat(&t, ", ", TL(lang, server_sweatbox_session_paused), (const char *)NULL);
+    sbt_cat(&t, ", ", (const char *)NULL);
     sbt_khz(&t, ss->khz);
-    if (r.operators[0])
-        sbt_cat(&t, ", with ", r.operators, (const char *)NULL);
-    if (x->c->cur == ss->id)
-        sbt_cat(&t, " (you are in it)", (const char *)NULL);
+    if (r.operators[0]) {
+        sbt_cat(&t, ", ", (const char *)NULL);
+        sbt_put(&t, TL(lang, server_sweatbox_session_with), r.operators);
+    }
+    if (x->c->cur == ss->id) {
+        sbt_init(&all);
+        sbt_put(&all, TL(lang, server_sweatbox_session_yours), t.s);
+        t = all;
+    }
     say_text(b, &t);
 }
 
@@ -672,68 +684,68 @@ static int d_sessions(ctx *x)
     for (ss = x->b->ss; ss; ss = ss->next)
         put_session(x->b, x, ss);
     if (x->b->ss == NULL)
-        say(x->b, "No session is running. Open one: open NAME, or: airport NAME");
+        say(x->b, TL(x->lang, server_sweatbox_session_none_running));
     return DONE;
 }
 
 static int d_who(ctx *x)
 {
     v2_sbx_session r;
-    sb_text t;
+    sb_text t, one;
     sb_session_record(x->b, x->ss, &r);
     sbt_init(&t);
-    sbt_cat(&t, x->ss->name, ": ", r.operators[0] ? r.operators : "nobody", ". Opened by ", x->ss->owner, ".",
-            (const char *)NULL);
+    if (r.operators[0])
+        sbt_put(&t, TL(x->lang, server_sweatbox_session_who), x->ss->name, r.operators, x->ss->owner);
+    else
+        sbt_put(&t, TL(x->lang, server_sweatbox_session_who_nobody), x->ss->name, x->ss->owner);
     if (x->ss->nallowed > 0) {
-        sbt_cat(&t, " Let in: ", (const char *)NULL);
-        sbt_num(&t, x->ss->nallowed);
-        sbt_cat(&t, x->ss->nallowed == 1 ? " account." : " accounts.", (const char *)NULL);
+        sbt_init(&one);
+        sbt_put(&one, TNL(x->lang, server_sweatbox_session_let_in, x->ss->nallowed), x->ss->nallowed);
+        sentence(&t, one.s);
     }
     say_text(x->b, &t);
     return DONE;
 }
 
-static void put_airport(sbox *b, const sb_sess *ss)
+/* "Dublin (EIDW): runways 10L/28R 8652 ft, 16/34 6798 ft; 128 stands; elevation 242 ft" */
+static void put_airport(ctx *x, const sb_sess *ss)
 {
     const sbx_apt *apt = sbx_sim_airport(ss->sim);
-    sb_text t;
+    sb_text t, head, all;
     size_t i, stands = 0;
-    char head[96];
+    char name[96];
     if (apt == NULL)
         return;
-    v2s_strcpy(head, sizeof head, ss->airport[0] ? ss->airport : apt->icao);
-    if (apt->icao[0] && !has(head, apt->icao) && strlen(head) + strlen(apt->icao) + 4u < sizeof head) {
-        v2s_strcpy(head + strlen(head), sizeof head - strlen(head), " (");
-        v2s_strcpy(head + strlen(head), sizeof head - strlen(head), apt->icao);
-        v2s_strcpy(head + strlen(head), sizeof head - strlen(head), ")");
+    v2s_strcpy(name, sizeof name, ss->airport[0] ? ss->airport : apt->icao);
+    if (apt->icao[0] && !has(name, apt->icao)) {
+        size_t n = strlen(name);
+        text_snprintf(name + n, sizeof name - n, " (%s)", apt->icao);
     }
-    v2s_strcpy(head + strlen(head), sizeof head - strlen(head), ": runways ");
+    sbt_init(&head);
+    sbt_put(&head, TL(x->lang, server_sweatbox_airport_runways), name);
     sbt_init(&t);
     for (i = 0; i < apt->ns; i++) {
         const sbx_surface *s = &apt->s[i];
         if (s->kind == SBX_RUNWAY) {
+            char both[SBX_FULL_NAME_MAX];
             sbx_runway r;
             sb_text o;
             sbt_init(&o);
-            sbt_cat(&o, s->name, "/", s->name2, (const char *)NULL);
-            if (sbx_apt_runway(apt, s->name, &r) == 0) {
-                sbt_cat(&o, " ", (const char *)NULL);
-                put_ft(&o, r.length_ft);
-            }
-            item(b, &t, head, o.s);
+            text_snprintf(both, sizeof both, "%s/%s", s->name, s->name2);
+            if (sbx_apt_runway(apt, s->name, &r) == 0)
+                sbt_put(&o, TL(x->lang, server_sweatbox_airport_runway), both, whole(r.length_ft));
+            else
+                sbt_cat(&o, both, (const char *)NULL);
+            item(x->b, &t, head.s, o.s);
         } else if (s->kind == SBX_PARKING) {
             stands++;
         }
     }
-    if (t.n == 0) {
-        head[strlen(head) - strlen(" runways ")] = '\0';
-        sbt_cat(&t, head, " no runway", (const char *)NULL);
-    }
-    sbt_cat(&t, "; ", (const char *)NULL);
-    sbt_num(&t, (long long)stands);
-    sbt_cat(&t, " stands; elevation ", (const char *)NULL);
-    put_ft(&t, apt->field_ft);
-    say_text(b, &t);
+    if (t.n == 0)
+        sbt_put(&t, TL(x->lang, server_sweatbox_airport_no_runway), name);
+    sbt_init(&all);
+    sbt_put(&all, TNL(x->lang, server_sweatbox_airport_summary, stands), t.s, (int)stands, whole(apt->field_ft));
+    say_text(x->b, &all);
 }
 
 static int d_files(ctx *x)
@@ -744,9 +756,10 @@ static int d_files(ctx *x)
     size_t i, n = 0;
     (void)word(x->arg, w, sizeof w);
     if (*x->arg && (only = sb_kind_of(w, strlen(w))) == 0)
-        return refuse(x, "Write: files airports, files scenarios, or: files saved", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_file_how));
     for (kind = V2_SBX_F_AIRPORT; kind <= V2_SBX_F_SAVED; kind++) {
-        static const char *const head[] = {"", "Airports: ", "Scenarios: ", "Saved sessions: "};
+        const char *head = SB_BY_FILE(kind, TL(x->lang, server_sweatbox_file_airports),
+                                      TL(x->lang, server_sweatbox_file_scenarios), TL(x->lang, server_sweatbox_file_saved));
         sb_text t;
         if (only != 0 && only != kind)
             continue;
@@ -760,17 +773,15 @@ static int d_files(ctx *x)
                 sb_text o;
                 sbt_init(&o);
                 sbt_cat(&o, f->name, " (", f->icao, ")", (const char *)NULL);
-                item(b, &t, head[kind], o.s);
+                item(b, &t, head, o.s);
             } else {
-                item(b, &t, head[kind], f->name);
+                item(b, &t, head, f->name);
             }
         }
         say_text(b, &t);
     }
     if (n == 0)
-        say(b, only ? "There are none on this server."
-                    : "There are no files on this server yet. Send some with the sweatbox window, or with put in the "
-                      "terminal.");
+        say(b, only ? TL(x->lang, server_sweatbox_file_none_such) : TL(x->lang, server_sweatbox_file_none));
     return DONE;
 }
 
@@ -784,13 +795,13 @@ static int may_open(ctx *x)
         n += ss->owner_cid == x->c->cid;
     if (n < OWN_SESSIONS || x->c->max_rating >= SB_SUPERVISOR)
         return 1;
-    (void)refuse(x, "You have opened four sessions already. Close one first.", "", "");
+    (void)refuse(x, TNL(x->lang, server_sweatbox_session_too_many_own, OWN_SESSIONS), OWN_SESSIONS);
     return 0;
 }
 
 static sb_sess *open_one(ctx *x, const char *name, sb_sess *made)
 {
-    char err[200];
+    char err[SB_WHY_MAX];
     sb_sess *ss;
     if (!may_open(x)) {
         sb_sess_free(made);
@@ -798,7 +809,7 @@ static sb_sess *open_one(ctx *x, const char *name, sb_sess *made)
     }
     ss = sb_sess_open(x->b, x->c, name, made, err, sizeof err);
     if (ss == NULL) {
-        (void)refuse(x, err, "", "");
+        (void)refuse(x, "%s", err);
         return NULL;
     }
     sb_join(x->b, x->c, ss);
@@ -808,17 +819,15 @@ static sb_sess *open_one(ctx *x, const char *name, sb_sess *made)
 static int d_open(ctx *x)
 {
     sb_sess *ss;
-    sb_text t;
+    sb_text t, khz;
     if (strlen(x->arg) > 32u)
-        return refuse(x, "The name is too long: 32 letters at most.", "", "");
+        return refuse(x, TL(x->lang, server_sweatbox_session_name_long), 32u);
     if ((ss = open_one(x, x->arg, NULL)) == NULL)
         return REFUSED;
+    sbt_init(&khz);
+    sbt_khz(&khz, ss->khz);
     sbt_init(&t);
-    sbt_cat(&t, "Session ", (const char *)NULL);
-    sbt_num(&t, ss->id);
-    sbt_cat(&t, " is open: ", ss->name, ". Its frequency is ", (const char *)NULL);
-    sbt_khz(&t, ss->khz);
-    sbt_cat(&t, ". Next: airport NAME", (const char *)NULL);
+    sbt_put(&t, TL(x->lang, server_sweatbox_session_opened), (unsigned)ss->id, ss->name, khz.s);
     say_text(x->b, &t);
     return DONE;
 }
@@ -828,16 +837,16 @@ static int d_join(ctx *x)
     sb_sess *ss = NULL, *s;
     int id;
     if (!*x->arg)
-        return refuse(x, "Which one? Write: join NUMBER. See: sessions", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_session_join_which));
     if (slice_to_int(slice_cstr(x->arg), 1, 0x7fffffff, &id) == 0)
         ss = sb_sess_find(x->b, (uint32_t)id);
     for (s = x->b->ss; s && ss == NULL; s = s->next)
         if (sb_same(s->name, x->arg))
             ss = s;
     if (ss == NULL)
-        return refuse(x, "There is no such session. See: sessions", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_session_unknown));
     if (!sb_may_steer(x->b, x->c, ss))
-        return refuse(x, "This session is ", ss->owner, "'s, who can let you in with: allow YOUR-CALLSIGN");
+        return refuse(x, TL(x->lang, server_sweatbox_session_join_not), ss->owner, x->c->label);
     sb_join(x->b, x->c, ss);
     put_session(x->b, x, ss);
     return DONE;
@@ -851,17 +860,18 @@ static int d_leave(ctx *x)
 
 static int d_close(ctx *x)
 {
-    sb_text t;
+    sb_notice why;
     if (!sb_may_close(x->c, x->ss))
-        return refuse(x, "Only ", x->ss->owner, " or a supervisor can close this session. See: leave");
-    sbt_init(&t);
-    sbt_cat(&t, x->c->label, " closed the session.", (const char *)NULL);
+        return refuse(x, TL(x->lang, server_sweatbox_session_close_not), x->ss->owner);
+    memset(&why, 0, sizeof why);
+    why.what = SB_N_CLOSED;
+    why.who = x->c->label;
     x->b->hush = x->c->id;
     sb_lib_forget(x->b, x->ss);
-    sb_sess_close(x->b, x->ss, t.s);
+    sb_sess_close(x->b, x->ss, &why);
     x->b->hush = 0;
     x->ss = NULL;
-    say(x->b, "The session is closed.");
+    say(x->b, TL(x->lang, server_sweatbox_session_closed));
     return DONE;
 }
 
@@ -875,29 +885,28 @@ static int d_allow(ctx *x)
     unsigned i;
     sb_text t;
     if (!sb_may_close(x->c, x->ss))
-        return refuse(x, "Only ", x->ss->owner, " or a supervisor can let others in.");
+        return refuse(x, TL(x->lang, server_sweatbox_session_allow_not), x->ss->owner);
     (void)word(x->arg, w, sizeof w);
     if (w[0] == '\0')
-        return refuse(x, "Whom? Write: allow CALLSIGN", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_session_allow_whom));
     for (s = b->v->all; s && id == 0; s = s->all_next)
         if (s->virt == NULL && s->state == VS_ONLINE && sb_same(s->label, w))
             id = s->id;
     if (id == 0 && (b->v->fsd == NULL || fsd_id_of(b->v->fsd, slice_cstr(w), &id) != 0))
         id = 0;
     if (id == 0 || (o = sb_client_get(b, id)) == NULL)
-        return refuse(x, "Nobody called ", w, " is online.");
+        return refuse(x, TL(x->lang, server_sweatbox_session_allow_offline), w);
     if (!sb_may_operate(b, o))
-        return refuse(x, "The account of ", w, " may not operate the sweatbox: its rating is too low.");
+        return refuse(x, TL(x->lang, server_sweatbox_session_allow_rating), w, rating_of(b->min_rating).s);
     for (i = 0; i < x->ss->nallowed && x->ss->allowed[i] != o->cid; i++) {
     }
     if (i == SB_MAX_ALLOWED)
-        return refuse(x, "No more accounts can be let in.", "", "");
+        return refuse(x, TL(x->lang, server_sweatbox_session_allow_full), SB_MAX_ALLOWED);
     if (i == x->ss->nallowed)
         x->ss->allowed[x->ss->nallowed++] = o->cid;
     x->ss->chg = ++b->seq; /* it is theirs to steer now */
     sbt_init(&t);
-    sbt_cat(&t, x->c->label, " lets you into the session ", x->ss->name, ". Write: join ", (const char *)NULL);
-    sbt_num(&t, x->ss->id);
+    sbt_put(&t, TL(o->lang, server_sweatbox_session_invited), x->c->label, x->ss->name, (unsigned)x->ss->id);
     if (o->watch) {
         sb_ask a;
         memset(&a, 0, sizeof a);
@@ -907,31 +916,31 @@ static int d_allow(ctx *x)
         sb_private(b, b->desk, o->id, t.s);
     }
     sbt_init(&t);
-    sbt_cat(&t, o->label, " can join now.", (const char *)NULL);
+    sbt_put(&t, TL(x->lang, server_sweatbox_session_allowed), o->label);
     say_text(b, &t);
     return DONE;
 }
 
 static int d_freq(ctx *x)
 {
-    sb_text t;
+    sb_text t, khz;
     if (*x->arg) {
         uint32_t k = sb_channel_khz(khz_of(x->arg));
         const sb_sess *s;
         if (k == 0)
-            return refuse(x, "That is no frequency. Write it like this: freq " KM, "", "");
+            return refuse(x, "%s", TL(x->lang, server_sweatbox_session_frequency_how));
         for (s = x->b->ss; s; s = s->next)
             if (s != x->ss && s->khz == k)
-                return refuse(x, "The session ", s->name, " has this frequency.");
+                return refuse(x, TL(x->lang, server_sweatbox_session_frequency_taken), s->name);
         x->ss->khz = k;
         sb_sess_changed(x->ss);
     }
+    sbt_init(&khz);
+    sbt_khz(&khz, x->ss->khz);
     sbt_init(&t);
-    sbt_cat(&t, "This session takes commands on ", (const char *)NULL);
-    sbt_khz(&t, x->ss->khz);
-    sbt_cat(&t, ". Students should not have it.",
-            *x->arg && (x->ss->khz < SB_FREQ_LOW_KHZ || x->ss->khz > SB_FREQ_KHZ)
-                ? " Some controller clients cannot tune it: they go from 118.000 to 136.975." : "", (const char *)NULL);
+    sbt_put(&t, TL(x->lang, server_sweatbox_session_frequency), khz.s);
+    if (*x->arg && (x->ss->khz < SB_FREQ_LOW_KHZ || x->ss->khz > SB_FREQ_KHZ))
+        sentence(&t, TL(x->lang, server_sweatbox_session_frequency_odd));
     say_text(x->b, &t);
     return DONE;
 }
@@ -941,43 +950,45 @@ static int d_sweatbox(ctx *x)
     sbox *b = x->b;
     char w[16], v[8];
     const char *rest = word(x->arg, w, sizeof w);
-    sb_text t;
+    text_lang lang = x->lang;
+    sb_text t, one, planes;
     int on, r;
     if (*x->arg == '\0' || sb_same("status", w)) {
         sbt_init(&t);
-        sbt_cat(&t, "The sweatbox is ", b->on ? "on" : "off", (const char *)NULL);
         if (b->on) {
-            sbt_cat(&t, ": ", (const char *)NULL);
-            sbt_num(&t, (long long)b->nss);
-            sbt_cat(&t, b->nss == 1 ? " session, " : " sessions, ", (const char *)NULL);
-            sbt_num(&t, (long long)b->planes);
-            sbt_cat(&t, " aircraft", (const char *)NULL);
+            sbt_init(&one);
+            sbt_put(&one, TNL(lang, server_sweatbox_power_sessions, b->nss), (unsigned)b->nss);
+            sbt_init(&planes);
+            sbt_put(&planes, TNL(lang, server_sweatbox_aircraft_count, b->planes), (unsigned)b->planes);
+            sbt_put(&t, TL(lang, server_sweatbox_power_on), one.s, planes.s);
+        } else {
+            sbt_put(&t, "%s", TL(lang, server_sweatbox_off));
         }
-        sbt_cat(&t, ". Operators need rating ", (const char *)NULL);
-        put_rating(&t, b->min_rating);
-        sbt_cat(&t, " or higher.", (const char *)NULL);
+        sbt_init(&one);
+        sbt_put(&one, TL(lang, server_sweatbox_power_rating), rating_of(b->min_rating).s);
+        sentence(&t, one.s);
         if (!b->on && x->c->max_rating >= SB_ADMIN && b->v->cfg.sweatbox == V2SRV_SBX_AUTO)
-            sbt_cat(&t, " Switch it on with: sweatbox on", (const char *)NULL);
+            sentence(&t, TL(lang, server_sweatbox_power_switch_on));
         say_text(b, &t);
         return DONE;
     }
     on = sb_same("on", w);
     if (!on && !sb_same("off", w) && !sb_same("rating", w))
-        return refuse(x, "Write: sweatbox on, sweatbox off, or: sweatbox rating NUMBER", "", "");
+        return refuse(x, "%s", TL(lang, server_sweatbox_power_how));
     if (x->c->max_rating < SB_ADMIN)
-        return refuse(x, "Only an administrator can change this.", "", "");
+        return refuse(x, "%s", TL(lang, server_sweatbox_power_admin_only));
     if (sb_same("rating", w)) {
         if (slice_to_int(slice_cstr(rest), 1, SB_ADMIN, &r) != 0)
-            return refuse(x, "Write a rating from 1 to 12, such as: sweatbox rating 8 (I1)", "", "");
+            return refuse(x, "%s", TL(lang, server_sweatbox_power_rating_how));
         if (b->v->cfg.sweatbox_min_rating > 0)
-            return refuse(x, "The rating is set by the server's options (--sweatbox-min-rating).", "", "");
+            return refuse(x, "%s", TL(lang, server_sweatbox_power_rating_fixed));
         v[v2s_putu(v, sizeof v, 0, (unsigned long long)r, 10)] = '\0';
         x->c->job = 1;
         sb_lib_config(b, x->c, "sweatbox.min_rating", v);
         return WAIT;
     }
     if (b->v->cfg.sweatbox != V2SRV_SBX_AUTO)
-        return refuse(x, "This is set by the server's options (--sweatbox).", "", "");
+        return refuse(x, "%s", TL(lang, server_sweatbox_power_fixed));
     x->c->job = 1;
     sb_lib_config(b, x->c, "sweatbox.enabled", on ? "1" : "0");
     return WAIT;
@@ -985,32 +996,32 @@ static int d_sweatbox(ctx *x)
 
 void sb_config_done(sbox *b, sb_client *c, const char *key, const char *value)
 {
+    const char *who = c != NULL ? c->label : TE(server_sweatbox_log_administrator);
     sb_text t;
     sbt_init(&t);
     if (strcmp(key, "sweatbox.enabled") == 0) {
         int on = value[0] == '1';
         (void)sb_switch(b, on);
-        log_info("sweatbox: switched %s by %s", on ? "on" : "off", c != NULL ? c->label : "an administrator");
-        sbt_cat(&t, on ? "The sweatbox is on. Next: files, then airport NAME" : "The sweatbox is off.",
-                (const char *)NULL);
+        log_info(on ? TE(server_sweatbox_log_switched_on) : TE(server_sweatbox_log_switched_off), who);
+        if (c != NULL)
+            sb_answer(b, c, on ? TL(c->lang, server_sweatbox_power_is_on) : TL(c->lang, server_sweatbox_off));
     } else {
         int r;
         if (slice_to_int(slice_cstr(value), 1, SB_ADMIN, &r) != 0)
             return;
         sb_set_rating(b, r);
-        log_info("sweatbox: rating to operate it set to %d by %s", r, c != NULL ? c->label : "an administrator");
-        sbt_cat(&t, "Operators need rating ", (const char *)NULL);
-        put_rating(&t, r);
-        sbt_cat(&t, " or higher now.", (const char *)NULL);
-    }
-    if (c != NULL)
+        log_info(TE(server_sweatbox_log_rating), r, who);
+        if (c == NULL)
+            return;
+        sbt_put(&t, TL(c->lang, server_sweatbox_power_rating_set), rating_of(r).s);
         sb_answer(b, c, t.s);
+    }
 }
 
 static int d_watch(ctx *x)
 {
     if (x->a->way != SB_WAY_V2)
-        return refuse(x, "watch is for programs. See: help", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_answer_watch));
     x->c->watch = 1;
     x->c->full = 1;
     x->c->was_may = (uint8_t)sb_may_operate(x->b, x->c);
@@ -1023,21 +1034,23 @@ static int file_name(ctx *x, const char *arg, char name[V2_SBX_FILENAME_MAX + 1]
 {
     if (sb_lib_name(slice_cstr(arg), name) == 0)
         return 0;
-    (void)refuse(x, *arg ? "That is no name for a file: letters, digits, blanks and . _ - ( ), at most 48."
-                         : "Which one? See: files", "", "");
+    if (*arg)
+        (void)refuse(x, TL(x->lang, server_sweatbox_file_name_bad), V2_SBX_FILENAME_MAX);
+    else
+        (void)refuse(x, "%s", TL(x->lang, server_sweatbox_file_which));
     return -1;
 }
 
 /* Read a file for this command: it goes on in sb_load_done. */
 static int load(ctx *x, int why, int kind)
 {
-    char name[V2_SBX_FILENAME_MAX + 1], err[200];
+    char name[V2_SBX_FILENAME_MAX + 1], err[SB_WHY_MAX];
     if (file_name(x, x->arg, name) != 0)
         return REFUSED;
     x->c->job = 1;
     if (sb_lib_read(x->b, x->c, why, 0, kind, name, err, sizeof err) != 0) {
         x->c->job = 0;
-        return refuse(x, err, "", "");
+        return refuse(x, "%s", err);
     }
     return WAIT;
 }
@@ -1046,8 +1059,7 @@ static int busy_airport(ctx *x, const sb_sess *ss)
 {
     if (ss == NULL || sbx_sim_count(ss->sim) + sbx_sim_waiting(ss->sim, NULL) == 0)
         return 0;
-    (void)refuse(x, "There are aircraft at the airport of this session. Delete them first (delall), ",
-                 "or open another session.", "");
+    (void)refuse(x, "%s", TL(x->lang, server_sweatbox_airport_in_use));
     return 1;
 }
 
@@ -1056,7 +1068,7 @@ static int d_airport(ctx *x)
     if (*x->arg == '\0') {
         if (x->ss == NULL || sbx_sim_airport(x->ss->sim) == NULL)
             return no_airport(x);
-        put_airport(x->b, x->ss);
+        put_airport(x, x->ss);
         return DONE;
     }
     if (busy_airport(x, x->ss) || (x->ss == NULL && !may_open(x)))
@@ -1075,45 +1087,45 @@ static int d_resume(ctx *x) { return may_open(x) ? load(x, SB_FOR_RESUME, V2_SBX
 
 static int d_save(ctx *x)
 {
-    char name[V2_SBX_FILENAME_MAX + 1], err[200];
+    char name[V2_SBX_FILENAME_MAX + 1], err[SB_WHY_MAX];
     buf out;
     if (sbx_sim_airport(x->ss->sim) == NULL)
-        return refuse(x, "There is nothing to save yet.", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_file_save_nothing));
     if (file_name(x, x->arg, name) != 0)
         return REFUSED;
     buf_init(&out, V2_SBX_FILE_MAX);
     if (sbx_sim_save(x->ss->sim, &out) != 0 || out.err || out.len == 0) {
         int full = out.err;
         buf_free(&out);
-        return refuse(x, full ? "The session is larger than 1 MB: it cannot be saved."
-                              : "This session cannot be saved.", "", "");
+        return refuse(x, "%s", full ? TL(x->lang, server_sweatbox_file_save_large)
+                                    : TL(x->lang, server_sweatbox_file_save_not));
     }
     x->c->job = 1;
     if (sb_lib_save(x->b, x->c, name, x->ss, out.p, out.len, err, sizeof err) != 0) {
         x->c->job = 0;
-        return refuse(x, err, "", "");
+        return refuse(x, "%s", err);
     }
     return WAIT;
 }
 
 static int d_rm(ctx *x)
 {
-    char w[16], name[V2_SBX_FILENAME_MAX + 1], err[200];
+    char w[16], name[V2_SBX_FILENAME_MAX + 1], err[SB_WHY_MAX];
     const char *rest = word(x->arg, w, sizeof w);
     int kind = sb_kind_of(w, strlen(w));
     sb_file *f;
     if (kind == 0 || !*rest)
-        return refuse(x, "Write: rm airport NAME, rm scenario NAME, or: rm saved NAME", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_file_delete_how));
     if (file_name(x, rest, name) != 0)
         return REFUSED;
     if ((f = sb_lib_find(x->b, kind, name)) == NULL)
-        return refuse(x, "There is no such file. See: files", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_file_unknown));
     if (!sb_lib_mine(x->c, f))
-        return refuse(x, "Only ", f->owner, " or an administrator can delete this file.");
+        return refuse(x, TL(x->lang, server_sweatbox_file_delete_not), f->owner);
     x->c->job = 1;
     if (sb_lib_remove(x->b, x->c, f, err, sizeof err) != 0) {
         x->c->job = 0;
-        return refuse(x, err, "", "");
+        return refuse(x, "%s", err);
     }
     return WAIT;
 }
@@ -1122,25 +1134,25 @@ static int d_rm(ctx *x)
  * if nothing else would show it to them. */
 static void announce(ctx *x, const char *text, size_t n)
 {
-    sb_text t;
     char one[V2_SBX_LINE_MAX + 1];
     int here = x->a->way != SB_WAY_V2 || !x->c->watch;
+    sb_notice what;
     sb_cut(one, sizeof one, slice_make(text, n));
-    sbt_init(&t);
-    sbt_cat(&t, one, (const char *)NULL);
-    if (t.n == 0)
+    if (one[0] == '\0')
         return;
     if (here) {
-        say_text(x->b, &t);
+        say(x->b, one);
         x->b->hush = x->c->id;
     }
-    sb_tell(x->ss, V2_SBX_R_NOTICE, NULL, t.s);
+    memset(&what, 0, sizeof what);
+    what.text = one;
+    sb_tell(x->ss, V2_SBX_R_NOTICE, NULL, &what);
     x->b->hush = 0;
 }
 
 static int loaded_airport(ctx *x, sb_job *j)
 {
-    char err[200];
+    char err[SB_WHY_MAX];
     sb_sess *ss = x->ss;
     if (busy_airport(x, ss))
         return REFUSED;
@@ -1150,12 +1162,12 @@ static int loaded_airport(ctx *x, sb_job *j)
     if (j->made == NULL || sbx_sim_take_airport(ss->sim, j->made->sim, err, sizeof err) != 0) {
         if (x->ss == NULL)
             sb_sess_close(x->b, ss, NULL);
-        return refuse(x, err[0] ? err : "This airport cannot be used.", "", "");
+        return refuse(x, "%s", err[0] ? err : TL(x->lang, server_sweatbox_airport_unusable));
     }
     x->ss = ss;
     sb_sess_airport(ss, j->name, sb_blob_take(j->text, j->n));
     j->text = NULL;
-    put_airport(x->b, ss);
+    put_airport(x, ss);
     return DONE;
 }
 
@@ -1165,28 +1177,22 @@ static int loaded_scenario(ctx *x, sb_job *j)
     sb_sess *ss = x->ss;
     int have = ss != NULL && sbx_sim_airport(ss->sim) != NULL, opened = 0, added;
     size_t want = sbx_air_count(&j->air), room = sb_room(b), i, k, first, waiting;
-    char err[200];
+    text_lang lang = x->lang;
+    char err[SB_WHY_MAX];
     sbx_issues issues;
-    sb_text t;
+    sb_text t, one;
+    int left;
     if (!have && j->made == NULL) {
         if (j->air.airport[0] == '\0')
-            return refuse(x, "The scenario does not say which airport it is for. Load one first: airport NAME", "", "");
+            return refuse(x, "%s", TL(lang, server_sweatbox_scenario_no_airport));
         if (sb_lib_read_airport(b, j, j->air.airport, err, sizeof err) == 0)
             return WAIT;
-        return refuse(x, "The scenario is for ", j->air.airport,
-                      ", which is not on this server. Load an airport first, or upload it.");
+        return refuse(x, TL(lang, server_sweatbox_scenario_airport_missing), j->air.airport);
     }
     if (want == 0)
-        return refuse(x, "There is no aircraft in this scenario.", "", "");
-    if (want > room) {
-        sbt_init(&t);
-        sbt_cat(&t, "The scenario has ", (const char *)NULL);
-        sbt_num(&t, (long long)want);
-        sbt_cat(&t, " aircraft, and this server has room for ", (const char *)NULL);
-        sbt_num(&t, (long long)room);
-        sbt_cat(&t, " more.", (const char *)NULL);
-        return refuse(x, t.s, "", "");
-    }
+        return refuse(x, "%s", TL(lang, server_sweatbox_scenario_empty));
+    if (want > room)
+        return refuse(x, TNL(lang, server_sweatbox_scenario_no_room, want), (unsigned)want, (unsigned)room);
     if (ss == NULL) {
         if ((ss = open_one(x, j->name, NULL)) == NULL)
             return REFUSED;
@@ -1200,24 +1206,23 @@ static int loaded_scenario(ctx *x, sb_job *j)
                 sb_sess_close(b, ss, NULL);
                 x->ss = NULL;
             }
-            return refuse(x, err[0] ? err : "Its airport cannot be used.", "", "");
+            return refuse(x, "%s", err[0] ? err : TL(lang, server_sweatbox_airport_unusable_its));
         }
         sb_sess_airport(ss, j->apt_name[0] ? j->apt_name : sbx_sim_airport(ss->sim)->icao, sb_blob_take(j->apt_text, j->apt_n));
         j->apt_text = NULL;
         if (j->apt_name[0] == '\0')
-            say(b, "The airport is the one in the scenario's own file.");
-        put_airport(b, ss);
+            say(b, TL(lang, server_sweatbox_scenario_own_airport));
+        put_airport(x, ss);
     } else if (j->air.airport[0] && !sb_same(j->air.airport, sbx_sim_airport(ss->sim)->icao)) {
         sbt_init(&t);
-        sbt_cat(&t, "The scenario is for ", j->air.airport, ", and ", sbx_sim_airport(ss->sim)->icao, " is loaded.",
-                (const char *)NULL);
+        sbt_put(&t, TL(lang, server_sweatbox_scenario_other_airport), j->air.airport, sbx_sim_airport(ss->sim)->icao);
         say_text(b, &t);
     }
     sbx_issues_init(&issues);
+    issues.lang = lang;
     added = sbx_sim_add_scenario(ss->sim, &j->air, &issues);
     sbt_init(&t);
-    sbt_num(&t, added);
-    sbt_cat(&t, " aircraft", (const char *)NULL);
+    sbt_put(&t, TNL(lang, server_sweatbox_aircraft_count, added), (unsigned)added);
     for (i = 0, k = 0, first = 0; i < j->air.n; i++)
         if (j->air.e[i].is_ac && j->air.e[i].ac.delay_s > 0)
             k++;
@@ -1227,24 +1232,25 @@ static int loaded_scenario(ctx *x, sb_job *j)
     if (k > waiting)
         k = waiting; /* some were refused */
     if (k > 0) {
-        sbt_cat(&t, " (", (const char *)NULL);
-        sbt_num(&t, (long long)k);
-        sbt_cat(&t, " come later)", (const char *)NULL);
+        one = t;
+        sbt_init(&t);
+        sbt_put(&t, TNL(lang, server_sweatbox_scenario_later, k), one.s, (unsigned)k);
     }
-    if (sbx_sim_due(ss->sim) > 0)
-        sbt_cat(&t, waiting > k ? ". Some of them appear in the next seconds" : "",
-                first > 0 ? ". The first commands follow" : "", (const char *)NULL);
-    sbt_cat(&t, ". It is paused; go on with: un", (const char *)NULL);
+    if (sbx_sim_due(ss->sim) > 0 && waiting > k)
+        state(&t, lang, TL(lang, server_sweatbox_scenario_soon));
+    if (sbx_sim_due(ss->sim) > 0 && first > 0)
+        state(&t, lang, TL(lang, server_sweatbox_scenario_commands_follow));
+    state(&t, lang, TL(lang, server_sweatbox_answer_go_on));
     say_text(b, &t);
     for (i = 0, k = 0; i < issues.n && k < 3u; i++)
         if (issues.v[i].severity != SBX_INFO) {
             say(b, issues.v[i].text);
             k++;
         }
-    if ((size_t)(issues.errors + issues.warnings) > k) {
+    left = issues.errors + issues.warnings - (int)k;
+    if (left > 0) {
         sbt_init(&t);
-        sbt_num(&t, issues.errors + issues.warnings - (long long)k);
-        sbt_cat(&t, " more things to look at: open the scenario in the editor.", (const char *)NULL);
+        sbt_put(&t, TNL(lang, server_sweatbox_scenario_more_issues, left), left);
         say_text(b, &t);
     }
     sbx_issues_free(&issues);
@@ -1273,7 +1279,7 @@ static int loaded_saved(ctx *x, sb_job *j)
     size_t n = sbx_sim_count(ss->sim) + sbx_sim_waiting(ss->sim, NULL), i;
     unsigned told = 0;
     if (n > sb_room(b))
-        return refuse(x, "There is no room for so many aircraft on this server now.", "", "");
+        return refuse(x, TNL(x->lang, server_sweatbox_file_resume_no_room, n), (unsigned)n, (unsigned)sb_room(b));
     j->made = NULL;
     if ((ss = open_one(x, j->name, ss)) == NULL)
         return REFUSED;
@@ -1287,16 +1293,17 @@ static int loaded_saved(ctx *x, sb_job *j)
     for (i = 0; i < sbx_sim_count(ss->sim); i++) {
         const char *cs = sbx_sim_at(ss->sim, i)->callsign;
         if (sb_callsign_taken(b, cs)) {
-            sb_text t;
+            sb_text t, better;
             if (++told > 3u)
                 break;
+            sbt_init(&better);
+            sbt_cat(&better, cs, ", rename ", cs[0] == 'X' ? "Y" : "X", cs + 1, (const char *)NULL);
             sbt_init(&t);
-            sbt_cat(&t, "There is another ", cs, " on the network. Better: ", cs, ", rename ",
-                    cs[0] == 'X' ? "Y" : "X", cs + 1, (const char *)NULL);
+            sbt_put(&t, TL(x->lang, server_sweatbox_file_resume_twice), cs, better.s);
             say_text(b, &t);
         }
     }
-    say(b, "It is paused; go on with: un");
+    say(b, TL(x->lang, server_sweatbox_answer_go_on));
     return DONE;
 }
 
@@ -1313,16 +1320,17 @@ void sb_load_done(sbox *b, sb_job *j)
     memset(&x, 0, sizeof x);
     x.b = b;
     x.c = c;
+    x.lang = c->lang;
     x.a = &c->q->ask;
     x.cs = x.arg = "";
     x.ss = sb_sess_find(b, c->cur);
     buf_reset(&b->lines);
     if (j->rc != 0)
-        rc = refuse(&x, j->err, "", "");
+        rc = refuse(&x, "%s", j->err);
     else if (!sb_may_operate(b, c))
-        rc = refuse(&x, "The sweatbox was switched off.", "", "");
+        rc = refuse(&x, "%s", TL(x.lang, server_sweatbox_power_was_switched_off));
     else if (j->ss != 0 && c->cur != j->ss)
-        rc = refuse(&x, "The session was closed.", "", "");
+        rc = refuse(&x, "%s", TL(x.lang, server_sweatbox_session_was_closed));
     else if (j->why == SB_FOR_AIRPORT)
         rc = loaded_airport(&x, j);
     else if (j->why == SB_FOR_RESUME)
@@ -1364,23 +1372,19 @@ static const struct {
 
 static int may_not(ctx *x)
 {
-    sb_text t;
-    if (!x->b->on)
-        return refuse(x, "The sweatbox is off.",
-                      x->c->max_rating >= SB_ADMIN ? " Switch it on with: sweatbox on"
-                                                   : " An administrator can switch it on.", "");
-    sbt_init(&t);
-    sbt_cat(&t, "This account may not operate the sweatbox: it takes rating ", (const char *)NULL);
-    put_rating(&t, x->b->min_rating);
-    sbt_cat(&t, " or higher.", (const char *)NULL);
-    return refuse(x, t.s, "", "");
+    if (!x->b->on) {
+        (void)refuse(x, "%s", TL(x->lang, server_sweatbox_off));
+        sentence(&x->err, x->c->max_rating >= SB_ADMIN ? TL(x->lang, server_sweatbox_power_switch_on)
+                                                       : TL(x->lang, server_sweatbox_power_ask_admin));
+        return REFUSED;
+    }
+    return refuse(x, TL(x->lang, server_sweatbox_power_rating_low), rating_of(x->b->min_rating).s);
 }
 
 static int no_session(ctx *x)
 {
-    return refuse(x, "You are in no session. ",
-                  x->b->ss != NULL ? "Join one (sessions, then: join NUMBER) or open one (open NAME)."
-                                   : "Open one: open NAME, or: airport NAME", "");
+    return refuse(x, "%s", x->b->ss != NULL ? TL(x->lang, server_sweatbox_session_in_none)
+                                            : TL(x->lang, server_sweatbox_session_in_none_open));
 }
 
 static void on_out(void *u, const char *line) { say(u, line); }
@@ -1393,9 +1397,9 @@ static int skip(ctx *x)
     int s;
     sbx_sim_state st;
     if (slice_to_int(slice_cstr(x->arg), 1, SKIP_MAX_S, &s) != 0)
-        return refuse(x, "Write the seconds, 1 to 1800: skip 120", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_answer_skip_how));
     if (x->ss->skip_steps > 0)
-        return refuse(x, "It is still going forward.", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_answer_skip_again));
     sbx_sim_get_state(x->ss->sim, &st);
     x->ss->skip_steps = (uint32_t)s * (1000u / SBX_STEP_MS);
     x->ss->skip_unpaused = st.paused != 0;
@@ -1415,19 +1419,19 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
     size_t before = sbx_sim_count(ss->sim), i, n;
     sb_plane *p;
     if (cmd->flags & SBX_C_AIRCRAFT && ac == NULL)
-        return refuse(x, "Which aircraft? Put its callsign in front: EIN123, ", line, "");
+        return refuse(x, TL(x->lang, server_sweatbox_aircraft_which), line);
     if (strcmp(cmd->name, "skip") == 0)
         return skip(x);
     if (cmd->group == SBX_G_ADD && sb_room(x->b) == 0)
-        return refuse(x, "This server has no room for more aircraft now.", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_aircraft_no_room));
     if (strcmp(cmd->name, "land") == 0 && ac->engine != 'H')
-        return refuse(x, "Not a helo. To land: app RUNWAY, or fs in the pattern", "", "");
+        return refuse(x, "%s", TL(x->lang, server_sweatbox_aircraft_no_helo));
     if (strcmp(cmd->name, "say") == 0 && *x->arg != '\0') {
         char f[16];
         (void)word(x->arg, f, sizeof f);
         p = sb_plane_of(ss, x->ac);
         if ((strchr(f, '.') == NULL || khz_of(f) == 0) && p != NULL && sb_say_khz(ss, p) == 0)
-            return refuse(x, "On which frequency? say 118.600 TEXT", "", "");
+            return refuse(x, "%s", TL(x->lang, server_sweatbox_notice_which_frequency));
     }
     x->b->said_khz = 0;
     if (sbx_sim_command(ss->sim, x->ac, line, on_out, x->b) != 0) {
@@ -1438,7 +1442,7 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
             last = q + at;
             at += strlen(last) + 1u;
         }
-        (void)refuse(x, last != NULL && *last ? last : "This cannot be done now.", "", "");
+        (void)refuse(x, "%s", last != NULL && *last ? last : TL(x->lang, server_sweatbox_aircraft_impossible));
         if (last != NULL)
             x->b->lines.len = (size_t)(last - q);
         return REFUSED;
@@ -1454,10 +1458,11 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
             *plane = p->s->id;
     }
     if (x->b->said_khz != 0) {
-        sb_text t;
+        sb_text t, khz;
+        sbt_init(&khz);
+        sbt_khz(&khz, x->b->said_khz);
         sbt_init(&t);
-        sbt_cat(&t, "Said on ", (const char *)NULL);
-        sbt_khz(&t, x->b->said_khz);
+        sbt_put(&t, TL(x->lang, server_sweatbox_aircraft_said), khz.s);
         say_text(x->b, &t);
     }
     if (x->b->lines.len == 0 && x->a->way != SB_WAY_V2 && ac != NULL) {
@@ -1466,11 +1471,11 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
         sbt_init(&t);
         ac = sbx_sim_get(ss->sim, x->ac);
         if (ac != NULL && strcmp(cmd->name, "rename") == 0) {
-            sbt_cat(&t, "The callsign is ", ac->callsign, " now.", (const char *)NULL);
+            sbt_put(&t, TL(x->lang, server_sweatbox_aircraft_renamed), ac->callsign);
         } else if (strcmp(cmd->name, "in") == 0) {
             char s[12];
             const char *what = word(x->arg, s, sizeof s);
-            sbt_cat(&t, "In ", s, " s: ", what, (const char *)NULL);
+            sbt_put(&t, TL(x->lang, server_sweatbox_aircraft_later), s, what);
         }
         say_text(x->b, &t);
     }
@@ -1495,6 +1500,7 @@ static void one(sbox *b, sb_client *c)
     memset(&x, 0, sizeof x);
     x.b = b;
     x.c = c;
+    x.lang = c->lang;
     x.a = &l->ask;
     if (!l->begun) {
         l->begun = 1;
@@ -1512,7 +1518,7 @@ static void one(sbox *b, sb_client *c)
     l->at = sbx_cmd_split(l->at, line, sizeof line);
     if (l->ask.plane != 0 && l->ac == 0 && line[0]) {
         l->ask.plane = 0;
-        command_over(b, c, "This aircraft is not in your session, or not there any more.", 0);
+        command_over(b, c, TL(x.lang, server_sweatbox_aircraft_not_yours), 0);
         return;
     }
     x.ss = sb_sess_find(b, c->cur);
@@ -1533,7 +1539,7 @@ static void one(sbox *b, sb_client *c)
                 return;
             }
             sbt_init(&t);
-            sbt_cat(&t, "There is no ", cs, " in this session.", (const char *)NULL);
+            sbt_put(&t, TL(x.lang, server_sweatbox_aircraft_unknown), cs);
             command_over(b, c, t.s, 0);
             return;
         }
@@ -1558,28 +1564,29 @@ static void one(sbox *b, sb_client *c)
         v2s_strcpy(w, sizeof w, "go-around");
     }
     was = c->cur;
-    if (cmd == NULL) {
+    if (cmd == NULL && !sb_may_operate(b, c)) {
+        rc = may_not(&x);
+    } else if (cmd == NULL) {
         sb_text t;
         sbt_init(&t);
         if (x.ss != NULL && sbx_sim_find(x.ss->sim, w) != NULL)
-            sbt_cat(&t, " For one aircraft: ", w, ", info", (const char *)NULL);
+            sbt_put(&t, TL(x.lang, server_sweatbox_hint_callsign), w);
         else
-            sb_hint(w, &t);
-        rc = !sb_may_operate(b, c) ? may_not(&x)
-                                   : refuse(&x, "Unknown command: ", w[0] ? w : "a very long word", ".");
-        if (sb_may_operate(b, c))
-            sbt_cat(&x.err, t.s, (const char *)NULL);
+            sb_hint(w, x.lang, &t);
+        rc = w[0] ? refuse(&x, TL(x.lang, server_sweatbox_answer_unknown_command), w)
+                  : refuse(&x, "%s", TL(x.lang, server_sweatbox_answer_unknown_long));
+        sentence(&x.err, t.s);
     } else if (cmd->flags & SBX_C_DESK) {
         for (i = 0; i < sizeof desk / sizeof desk[0] && strcmp(desk[i].name, cmd->name) != 0; i++) {
         }
         if (i == sizeof desk / sizeof desk[0])
-            rc = refuse(&x, "This server cannot do this yet: ", cmd->name, "");
+            rc = refuse(&x, TL(x.lang, server_sweatbox_answer_not_yet), cmd->name);
         else if (!(desk[i].flags & F_ALL) && !sb_may_operate(b, c))
             rc = may_not(&x);
         else if ((desk[i].flags & F_SESSION) && x.ss == NULL)
             rc = no_session(&x);
         else if ((cmd->flags & SBX_C_AIRCRAFT) && x.ac == 0)
-            rc = refuse(&x, "Which aircraft? Put its callsign in front: EIN123, ", cmd->name, "");
+            rc = refuse(&x, TL(x.lang, server_sweatbox_aircraft_which), cmd->name);
         else
             rc = desk[i].fn(&x);
     } else if (!sb_may_operate(b, c)) {

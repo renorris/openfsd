@@ -50,7 +50,7 @@ typedef struct {
     char installed[GUP_VERSION_MAX]; /* "" when it is not */
     int state;     /* GADC_*: FAILED: the install the user asked for did not work out */
     int percent;   /* WORKING: 0..100, -1 unknown */
-    char why[160]; /* FAILED */
+    text_ref why;  /* FAILED; else NULL */
     int listed;    /* the release has one for this computer: 1, 0, or -1 while no list is known */
     char offered[GUP_VERSION_MAX];
     char supports[GUP_SUPPORTS_MAX];
@@ -64,7 +64,8 @@ void gadc_view_get(const gadc *c, int i, gadc_view *v);
 void gadc_install(gadc *c, int i);
 /* 0, or -1 with why[] set (it runs). */
 int gadc_remove(gadc *c, int i, char *why, size_t cap);
-/* The program of the installed adapter i: 0, or -1 with why[] set. */
+/* The program of the installed adapter i: 0, or -1 with why[] set to a whole
+ * message: its client cannot be started. */
 int gadc_program(const gadc *c, int i, char *out, size_t out_cap, char *why, size_t cap);
 /* Fetch the list now. gadc_checks counts the checks that ended, one way or
  * the other. */

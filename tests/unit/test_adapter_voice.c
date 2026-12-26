@@ -33,6 +33,8 @@
 #include "v2srv/v2srv.h"
 #include "voice/codec.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "text/adapter.h"
+#include "text/voice.h"
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -2489,7 +2491,7 @@ static void no_settings(void)
     desk_run(&d, 2 * SEC, NULL);
     st = status(d.c);
     T_ASSERT((st.problems & OA_VOICE_NO_SETTINGS) != 0);
-    T_ASSERT(strstr(st.text, "settings cannot be read") != NULL);
+    T_EQ_STR(st.text, T(adapter_voice_defaults_devices));
     T_EQ_INT(st.state, OA_VOICE_READY);
     T_ASSERT((last_ev(d.c, OA_EV_VOICE)->flags & OA_VOICE_NO_SETTINGS) != 0);
     T_ASSERT(desk_has(&d, 1, 1));
@@ -3008,7 +3010,7 @@ static void with_devices(void)
     T_EQ_INT(st.problems & ~OA_VOICE_NO_SOUND_IN, 0); /* its microphone is "null": silent */
     T_EQ_STR(st.radio[0].callsign, "EIN123");
     T_ASSERT(st.headset_level > 0.05f);
-    T_EQ_STR(st.input, "No sound");
+    T_EQ_STR(st.input, T(voice_device_none));
     T_EQ_STR(st.headset, "out.wav"); /* those that were chosen */
     st = stand(&a);
     T_EQ_INT(st.transmitting, 1);

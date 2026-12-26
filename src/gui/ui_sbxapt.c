@@ -14,6 +14,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "core/text.h"
 #include "gui/aptedit.h"
 #include "gui/airedit.h"
 #include "gui/eddoc.h"
@@ -23,6 +24,7 @@
 #include "gui/ui_sbxaptxp.h"
 #include "sweatbox/aptdat.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 #define BAR 40.0f
 #define GRAB 7.0           /* units: how far off the mouse still takes something */
@@ -92,6 +94,8 @@ static void words(char *out, size_t cap, const char *a, const char *b, const cha
     gm_str_puts(&s, c);
 }
 
+static const char *in_words(text_ref r) { return text_get(text_lang_now, r); }
+
 static const sbx_surface *prime(const tab *t)
 {
     int s = t->e.now.prime.s;
@@ -132,11 +136,13 @@ static void number(char *out, size_t cap, double v, int decimals)
 }
 
 /* A course as controllers say it: three digits, north is 360. */
-static void course3(gm_str *s, double deg)
+static void course3(double deg, char out[16])
 {
     int v = (int)floor(sbx_norm360(deg) + 0.5) % 360;
-    gm_str_zpad(s, (unsigned)(v == 0 ? 360 : v), 3);
-    gm_str_puts(s, "\xc2\xb0");
+    gm_str s;
+    gm_str_init(&s, out, 16);
+    gm_str_zpad(&s, (unsigned)(v == 0 ? 360 : v), 3);
+    gm_str_puts(&s, "\xc2\xb0");
 }
 
 static double length_of(const sbx_surface *q)
@@ -167,10 +173,7 @@ static void refuse(tab *t, struct nk_rect at, const char *why)
 /* ---- the document -------------------------------------------------------------------------- */
 
 static int doc_write(void *ud, buf *out) { return sbx_airport_write(&((tab *)ud)->e.now.d, out); }
-static const char *doc_too_much(void *ud)
-{
-    return ape_fits(&((tab *)ud)->e) ? NULL : "runways and taxiways have too many points, or lie on each other. Undo what was done last.";
-}
+static int doc_tangled(void *ud) { return !ape_fits(&((tab *)ud)->e); }
 static int doc_old(void *ud, buf *out, sbx_issues *lost) { return sbx_apt_write(&((tab *)ud)->e.now.d, out, lost); }
 
 static int doc_load(void *ud, slice text, const char *path, int saved, sbx_issues *bad, char *why, size_t cap)
@@ -180,7 +183,7 @@ static int doc_load(void *ud, slice text, const char *path, int saved, sbx_issue
     sbx_format fmt = SBX_FMT_UNKNOWN;
     (void)path;
     if (sbx_airport_read(text, &a, bad, &fmt) != 0) {
-        gw_copy(why, cap, bad->n > 0 ? bad->v[bad->n - 1u].text : "this is not an airport.");
+        gw_copy(why, cap, bad->n > 0 ? bad->v[bad->n - 1u].text : T(gui_airport_not_an_airport));
         return -1;
     }
     ape_reset(&t->e, &a, saved);
@@ -231,9 +234,9 @@ static int ours(int id)
            (id >= F_FREQ && id < F_FREQ + F_FREQS) || (id >= F_MHZ && id < F_MHZ + F_FREQS) || id == F_FREQ_NEW || id == F_MHZ_NEW;
 }
 
-static const edd_ops OPS = {"airport", "An airport", V2_SBX_F_AIRPORT, "Airports", SBW_EXT_AIRPORT, SBX_AIRPORT_EXT, ".apt",
+static const edd_ops OPS = {"airport", V2_SBX_F_AIRPORT, SBW_EXT_AIRPORT, SBX_AIRPORT_EXT, ".apt",
                             doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo, doc_suggest, NULL,
-                            ours, NULL, NULL, "Simplify the taxiways, or remove the pavement.", doc_too_much};
+                            ours, NULL, NULL, doc_tangled};
 
 /* ---- fields --------------------------------------------------------------------------------- */
 
@@ -268,7 +271,7 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
         return 0;
     }
     if (id == F_PREFIX || id == F_FIRST) {
-        if (id == F_FIRST && text[0] && numeric(text, 0, 9999, &v, "A number to begin with.", why, cap) != 0)
+        if (id == F_FIRST && text[0] && numeric(text, 0, 9999, &v, T(gui_airport_why_first_number), why, cap) != 0)
             return -1;
         if (commit)
             gw_copy(id == F_PREFIX ? t->prefix : t->first, id == F_PREFIX ? sizeof t->prefix : sizeof t->first, text);
@@ -277,7 +280,7 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
     if (id == F_NEW_CODE || id == F_NEW_PLACE) {
         sbx_pt p;
         if (id == F_NEW_PLACE && text[0] && ape_parse_pt(text, &p) != 0) {
-            gw_copy(why, cap, "Latitude and longitude, such as 53.42 -6.27 or N53.42 W6.27.");
+            gw_copy(why, cap, T(gui_airport_why_new_place));
             return -1;
         }
         gw_copy(id == F_NEW_CODE ? t->new_code : t->new_place, id == F_NEW_CODE ? sizeof t->new_code : sizeof t->new_place, text);
@@ -310,7 +313,7 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
     if (id == F_FREQ_NEW) {
         if (text[strspn(text, " ")] == '\0' || !commit)
             return strlen(text) < sizeof e->now.d.freq[0].name ? 0 : ape_set_freq(e, (int)e->now.d.nfreq, text, "118", why, cap);
-        words(why, cap, text, " is added with its number.", "");
+        (void)text_snprintf(why, cap, T(gui_airport_why_freq_waits), text);
         return EDK_WAITS;
     }
     if (id == F_MHZ_NEW) {
@@ -326,8 +329,8 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
     /* the rest is of a surface */
     s = surface_of(t, of);
     if (s < 0) {
-        gw_copy(why, cap, EDK_GONE);
-        return -1;
+        gw_copy(why, cap, T(gui_edit_field_gone));
+        return EDK_GONE;
     }
     switch (id) {
     case F_NAME:
@@ -336,17 +339,17 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
         return ape_rename(e, s, text, 1, why, cap);
     case F_DISP0:
     case F_DISP1:
-        if (numeric(text[0] ? text : "0", 0, 20000, &v, "Feet from the end of the pavement to the threshold.", why, cap) != 0)
+        if (numeric(text[0] ? text : "0", 0, 20000, &v, T(gui_airport_why_displaced_number), why, cap) != 0)
             return -1;
         return commit ? ape_set_displaced(e, s, id - F_DISP0, (int)(v + 0.5), why, cap) : 0;
     case F_WIDTH:
-        if (text[0] && numeric(text, 10, 500, &v, "Feet, from 10 to 500; empty when it is not known.", why, cap) != 0)
+        if (text[0] && numeric(text, 10, 500, &v, T(gui_airport_why_width), why, cap) != 0)
             return -1;
         return commit ? ape_set_width(e, s, v) : 0;
     case F_NOTES: return commit ? ape_set_notes(e, s, text) : 0;
     case F_HEADING:
         v = -1.0;
-        if (text[0] && numeric(text, 0, 360, &v, "Degrees from 0 to 360, true; empty when it is not known.", why, cap) != 0)
+        if (text[0] && numeric(text, 0, 360, &v, T(gui_airport_why_heading), why, cap) != 0)
             return -1;
         if (commit)
             rc = ape_set_heading(e, v < 0.0 ? v : sbx_norm360(v));
@@ -355,7 +358,7 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
     case F_POINT: {
         sbx_pt p;
         if (ape_parse_pt(text, &p) != 0) {
-            gw_copy(why, cap, "Latitude and longitude, such as 53.4213 -6.2701 or N53.4213 W6.2701.");
+            gw_copy(why, cap, T(gui_airport_why_place));
             return -1;
         }
         if (commit)
@@ -437,7 +440,7 @@ static void do_it(tab *t, int what, struct nk_rect at)
     case M_SPLIT:
     case M_SPLIT_NEW:
         if (ape_split(e, s, p, what == M_SPLIT_NEW) != 0)
-            refuse(t, at, "Choose a point between the two ends of a taxiway first.");
+            refuse(t, at, T(gui_airport_why_split));
         break;
     case M_JOIN:
         if (ape_join_lines(e, why, sizeof why) != 0)
@@ -446,23 +449,20 @@ static void do_it(tab *t, int what, struct nk_rect at)
     case M_REVERSE: (void)ape_reverse(e); break;
     case M_STRAIGHTEN:
         if (ape_straighten(e) != 0)
-            refuse(t, at, "Choose three points of one line or more: those between the outer two are put in line.");
+            refuse(t, at, T(gui_airport_why_straighten));
         break;
     case M_SIMPLIFY:
         if (ape_simplify(e, 3.0) != 0)
-            refuse(t, at, "There is no point that could go without changing the line by more than 3 ft.");
+            refuse(t, at, T(gui_airport_why_simplify));
         break;
     case M_CONNECT:
         n = ape_connect(e, q != NULL && e->now.nsel == 1 ? s : -1);
         if (n > 0) {
-            char z[80];
-            gm_str g;
-            gm_str_init(&g, z, sizeof z);
-            gm_str_u64(&g, (uint64_t)n);
-            gm_str_puts(&g, n == 1 ? " point added where lines meet." : " points added where lines meet.");
+            char z[240];
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_map_connected, n), n);
             sbw_say(t->w, SBW_GOOD, z);
         } else
-            refuse(t, at, "It has all the points it needs already.");
+            refuse(t, at, T(gui_airport_why_connected));
         break;
     case M_DUPLICATE: (void)ape_duplicate(e); break;
     case M_DELETE:
@@ -471,7 +471,7 @@ static void do_it(tab *t, int what, struct nk_rect at)
             break;
         }
         if (ape_delete(e) != 0)
-            refuse(t, at, "Choose something first.");
+            refuse(t, at, T(gui_airport_why_nothing));
         break;
     case M_PARTS: ape_select_parts(e, s); break;
     case M_ALL: ape_select_all(e); break;
@@ -483,7 +483,7 @@ static void do_it(tab *t, int what, struct nk_rect at)
         break;
     case M_AWAY:
         if (ape_face_away(e) != 0)
-            refuse(t, at, "There is no taxiway near enough to tell.");
+            refuse(t, at, T(gui_airport_why_no_taxiway));
         break;
     case M_NUMBER: {
         double v = 1.0;
@@ -510,15 +510,16 @@ static void do_it(tab *t, int what, struct nk_rect at)
 /* ---- the map ------------------------------------------------------------------------------------ */
 
 static const struct {
-    const char *name, *key, *tip;
+    text_ref name, tip;
+    const char *key;
     int code;
 } TOOL[APE_TOOLS] = {
-    {"Select", "V", "Choose, move, turn (V)", 'V'},
-    {"Taxiway", "T", "Draw a taxiway (T)", 'T'},
-    {"Runway", "R", "Draw a runway: its two ends (R)", 'R'},
-    {"Stand", "P", "Put parking spaces, one with each click (P)", 'P'},
-    {"Hold point", "H", "Put hold points on taxiways (H)", 'H'},
-    {"Try a route", "W", "See which way aircraft would taxi (W)", 'W'},
+    {TR(gui_airport_tool_select), TR(gui_airport_tool_select_tip), "V", 'V'},
+    {TR(gui_airport_tool_taxiway), TR(gui_airport_tool_taxiway_tip), "T", 'T'},
+    {TR(gui_airport_tool_runway), TR(gui_airport_tool_runway_tip), "R", 'R'},
+    {TR(gui_airport_tool_stand), TR(gui_airport_tool_stand_tip), "P", 'P'},
+    {TR(gui_airport_tool_hold), TR(gui_airport_tool_hold_tip), "H", 'H'},
+    {TR(gui_airport_tool_route), TR(gui_airport_tool_route_tip), "W", 'W'},
 };
 
 static double feet(const tab *t, double units) { return units / sbc_view(t->c)->ppf; }
@@ -562,12 +563,14 @@ static size_t meets(const tab *t, int skip, char *out, size_t cap)
     const ape *e = &t->e;
     ape_near n[5];
     size_t k = ape_near_at(e, e->snap.at, skip, n + 1, 4), i, from = 1, end;
+    char names[300];
     gm_str s;
-    gm_str_init(&s, out, cap);
     if (e->tool == APE_T_HOLD) {
         int on = (e->snap.kind == APE_S_LINE || e->snap.kind == APE_S_POINT) && (size_t)e->snap.s < e->now.d.ns;
-        gm_str_puts(&s, on ? "on " : "not on a taxiway");
-        gm_str_puts(&s, on ? e->now.d.s[e->snap.s].name : "");
+        if (on)
+            (void)text_snprintf(out, cap, T(gui_airport_map_on), e->now.d.s[e->snap.s].name);
+        else
+            gw_copy(out, cap, T(gui_airport_map_on_nothing));
         return on ? 1u : 0u;
     }
     if (e->snap.kind == APE_S_LINE && e->snap.s != skip) {
@@ -582,21 +585,21 @@ static size_t meets(const tab *t, int skip, char *out, size_t cap)
     }
     end = k + 1u;
     k = end - from;
-    gm_str_puts(&s, k ? "meets " : "meets nothing within 100 ft");
+    if (k == 0) {
+        gw_copy(out, cap, T(gui_airport_map_meets_nothing));
+        return 0;
+    }
+    gm_str_init(&s, names, sizeof names);
     for (i = from; i < end && i < from + 4u; i++) {
         const sbx_surface *q = &e->now.d.s[n[i].s];
+        char name[2 * SBX_NAME_MAX + 2], ft[16], near_by[80];
+        words(name, sizeof name, q->name, q->kind == SBX_RUNWAY ? "/" : "", q->kind == SBX_RUNWAY ? q->name2 : "");
+        number(ft, sizeof ft, n[i].ft, 0);
+        (void)text_snprintf(near_by, sizeof near_by, T(gui_airport_map_meets_near), name, ft);
         gm_str_puts(&s, i > from ? ", " : "");
-        gm_str_puts(&s, q->name);
-        if (q->kind == SBX_RUNWAY) {
-            gm_str_putc(&s, '/');
-            gm_str_puts(&s, q->name2);
-        }
-        if (n[i].ft >= 1.0) {
-            gm_str_puts(&s, " (");
-            gm_str_fixed(&s, n[i].ft, 0);
-            gm_str_puts(&s, " ft)");
-        }
+        gm_str_puts(&s, n[i].ft >= 1.0 ? near_by : name);
     }
+    (void)text_snprintf(out, cap, T(gui_airport_map_meets), names);
     return k;
 }
 
@@ -652,8 +655,7 @@ static void draw_chosen(tab *t)
 static void draw_drawing(tab *t)
 {
     ape *e = &t->e;
-    char a[120], b[80];
-    gm_str s;
+    char a[400], b[240], way[16];
     size_t i;
     double all, leg, course;
     int drawing = e->tool == APE_T_TAXIWAY || e->tool == APE_T_RUNWAY || e->tool == APE_T_HOLD, moving = e->drag == APE_D_MOVE;
@@ -679,13 +681,11 @@ static void draw_drawing(tab *t)
         int joined = meets(t, skip, a, sizeof a) > 0;
         b[0] = '\0';
         if (ape_draft_measure(e, &all, &leg, &course) == 0) {
-            gm_str_init(&s, b, sizeof b);
-            gm_str_fixed(&s, leg, 0);
-            gm_str_puts(&s, " ft at ");
-            course3(&s, course);
-            gm_str_puts(&s, " true, ");
-            gm_str_fixed(&s, all, 0);
-            gm_str_puts(&s, " ft in all");
+            char one[24], sum[24];
+            number(one, sizeof one, leg, 0);
+            number(sum, sizeof sum, all, 0);
+            course3(course, way);
+            (void)text_snprintf(b, sizeof b, T(gui_airport_map_drawn), one, way, sum);
         }
         /* the ring in which points of two lines are one intersection */
         sbc_circle(t->c, SBC_OVER, sbc_xy(t->c, e->snap.at), SBX_JOIN_FT, 1.0f, 5.0f, joined ? GW_OK : GW_FAINT);
@@ -693,10 +693,9 @@ static void draw_drawing(tab *t)
                    e->snap.kind == APE_S_NONE || e->snap.kind == APE_S_ANGLE ? 3.0f : 6.0f, 1.5f, joined ? GW_OK : GW_ACCENT);
         tag(t, 2, e->snap.at, a, b[0] ? b : NULL, joined ? GW_OK : GW_TEXT);
     } else if (moving && e->grab.kind == APE_H_HEADING && prime(t) != NULL) {
-        gm_str_init(&s, a, sizeof a);
-        course3(&s, prime(t)->heading);
-        gm_str_puts(&s, " true");
-        tag(t, 3, prime(t)->pt[0], a, "Shift: steps of 15", GW_TEXT);
+        course3(prime(t)->heading, way);
+        (void)text_snprintf(a, sizeof a, T(gui_airport_map_heading), way);
+        tag(t, 3, prime(t)->pt[0], a, T(gui_airport_map_heading_steps), GW_TEXT);
     } else if (e->tool == APE_T_PARKING && m.over)
         sbc_symbol(t->c, SBC_OVER, sbc_xy(t->c, e->snap.at), SBC_RING, 7.0f, 1.5f, GW_ACCENT);
     if (e->drag == APE_D_BOX) {
@@ -718,8 +717,8 @@ static void draw_route(tab *t)
     if (r->ok && r->r.npt > 1) {
         line_of(t, SBC_OVER, r->r.pt, r->r.npt, 4.0f, 0.0f, GW_OK);
         for (i = 0; i < (int)r->r.nhold; i++) {
-            char z[40];
-            words(z, sizeof z, "holds short of ", r->r.hold[i].name, "");
+            char z[160];
+            (void)text_snprintf(z, sizeof z, T(gui_airport_map_holds_short), r->r.hold[i].name);
             sbc_symbol(t->c, SBC_OVER, sbc_xy(t->c, r->r.pt[r->r.hold[i].at]), SBC_BOX, 6.0f, 2.0f, GW_WARN);
             tag(t, 100u + (uint64_t)i, r->r.pt[r->r.hold[i].at], z, NULL, GW_WARN);
         }
@@ -756,8 +755,8 @@ static void context(tab *t, const sbc_mouse *m)
     if (h.kind == APE_H_NONE || h.kind == APE_H_RING) {
         if (e->now.nsel == 0 && h.kind == APE_H_NONE) {
             memset(it, 0, sizeof it);
-            it[0].text = "Choose everything", it[0].note = "Ctrl+A", it[0].id = M_ALL;
-            it[1].text = "See all of the airport", it[1].note = "0", it[1].id = M_FIT;
+            it[0].text = T(gui_airport_menu_choose_all), it[0].note = T(gui_airport_menu_choose_all_key), it[0].id = M_ALL;
+            it[1].text = T(gui_airport_menu_see_all), it[1].note = "0", it[1].id = M_FIT;
             edk_menu(&t->k, O_CONTEXT, nk_rect(m->x, m->y, 1.0f, 1.0f), it, 2, 0.0f);
             return;
         }
@@ -773,26 +772,27 @@ static void context(tab *t, const sbc_mouse *m)
     memset(it, 0, sizeof it);
 #define ITEM(z, nt, i, fl) (it[n].text = (z), it[n].note = (nt), it[n].id = (i), it[n].flags = (fl), n++)
     if (line) {
-        ITEM("Go on at its first point", "", M_EXTEND0, 0);
-        ITEM("Go on at its last point", "", M_EXTEND1, 0);
+        ITEM(T(gui_airport_menu_extend_first), "", M_EXTEND0, 0);
+        ITEM(T(gui_airport_menu_extend_last), "", M_EXTEND1, 0);
     }
     if (taxiway) {
-        ITEM("Draw a branch from here", "", M_BRANCH, 0);
-        ITEM("Split here", mid ? "" : "choose a point in it", M_SPLIT, EDK_LINE | (mid ? 0 : EDK_OFF));
-        ITEM("Split here, with a new name", mid ? "" : "choose a point in it", M_SPLIT_NEW, mid ? 0 : EDK_OFF);
-        ITEM("Join the two chosen", ape_selected_whole(e) == 2 ? "" : "choose two", M_JOIN, ape_selected_whole(e) == 2 ? 0 : EDK_OFF);
+        ITEM(T(gui_airport_menu_branch), "", M_BRANCH, 0);
+        ITEM(T(gui_airport_menu_split), mid ? "" : T(gui_airport_menu_split_why), M_SPLIT, EDK_LINE | (mid ? 0 : EDK_OFF));
+        ITEM(T(gui_airport_menu_split_new), mid ? "" : T(gui_airport_menu_split_why), M_SPLIT_NEW, mid ? 0 : EDK_OFF);
+        ITEM(T(gui_airport_menu_join), ape_selected_whole(e) == 2 ? "" : T(gui_airport_menu_join_why), M_JOIN,
+             ape_selected_whole(e) == 2 ? 0 : EDK_OFF);
     }
     if (line) {
-        ITEM("Connect where it meets others", "", M_CONNECT, EDK_LINE);
-        ITEM("Turn its direction around", "", M_REVERSE, 0);
+        ITEM(T(gui_airport_menu_connect), "", M_CONNECT, EDK_LINE);
+        ITEM(T(gui_airport_menu_reverse), "", M_REVERSE, 0);
     }
     if (q->kind == SBX_PARKING) {
-        ITEM("Turn the nose away from the taxiway", "", M_AWAY, 0);
-        ITEM("Try a route from here", "", M_TRY, 0);
+        ITEM(T(gui_airport_menu_nose_away), "", M_AWAY, 0);
+        ITEM(T(gui_airport_menu_route), "", M_TRY, 0);
     }
-    ITEM("Duplicate", "Ctrl+D", M_DUPLICATE, EDK_LINE);
-    ITEM("See it close up", "F", M_FIT, 0);
-    ITEM("Delete", "Del", M_DELETE, EDK_LINE | EDK_RISK);
+    ITEM(T(gui_airport_menu_duplicate), T(gui_airport_menu_duplicate_key), M_DUPLICATE, EDK_LINE);
+    ITEM(T(gui_airport_menu_close_up), "F", M_FIT, 0);
+    ITEM(T(gui_airport_menu_delete), T(gui_airport_menu_delete_key), M_DELETE, EDK_LINE | EDK_RISK);
 #undef ITEM
     edk_menu(&t->k, O_CONTEXT, nk_rect(m->x, m->y, 1.0f, 1.0f), it, n, 0.0f);
 }
@@ -871,9 +871,9 @@ static void tools(tab *t, struct nk_rect r)
         int on = t->e.tool == (ape_tool)i, over = edk_over(k, b);
         if (on || over)
             nk_fill_rect(k->cv, b, 5.0f, on ? GW_ACCENT_DIM : GW_HOVER);
-        edk_label(k, nk_rect(b.x + 10.0f, b.y, b.w - 32.0f, b.h), TOOL[i].name, k->f.f->ui, on || over ? GW_TEXT : GW_DIM, 0);
+        edk_label(k, nk_rect(b.x + 10.0f, b.y, b.w - 32.0f, b.h), in_words(TOOL[i].name), k->f.f->ui, on || over ? GW_TEXT : GW_DIM, 0);
         edk_label(k, nk_rect(b.x + b.w - 24.0f, b.y, 15.0f, b.h), TOOL[i].key, k->f.f->small, GW_FAINT, 1);
-        edk_tip(k, b, TOOL[i].tip);
+        edk_tip(k, b, in_words(TOOL[i].tip));
         if (edk_pressed(k, b))
             ape_set_tool(&t->e, (ape_tool)i);
     }
@@ -882,28 +882,25 @@ static void tools(tab *t, struct nk_rect r)
 /* What the tool in use needs to know, and what to do with it: always there, always the same size. */
 static void card(tab *t, struct nk_rect r)
 {
-    static const char *const HELP[APE_TOOLS] = {
-        "Click to choose, drag a chosen point or line to move it. Shift adds to the choice or draws a box; double-click a line for a new point.",
-        "Click point after point; Enter or a double-click ends it. A click on another taxiway makes an intersection. Shift: steps of 15\xc2\xb0.",
-        "Click one end, then the other. The number comes from the course and the variation.",
-        "Each click puts a stand, numbered on from the last one. Drag one to move it, its handle to turn it.",
-        "Click on a taxiway where aircraft wait. The nearest runway becomes the one it is for.",
-        "Click a stand, then taxiways and the runway in the order to take them, or type the way.",
+    static const text_ref USAGE[APE_TOOLS] = {
+        TR(gui_airport_card_help_select), TR(gui_airport_card_help_taxiway), TR(gui_airport_card_help_runway),
+        TR(gui_airport_card_help_stand),  TR(gui_airport_card_help_hold),    TR(gui_airport_card_help_route),
     };
     edk *k = &t->k;
     ape *e = &t->e;
     struct nk_rect a = nk_rect(r.x + 12.0f, r.y + 8.0f, r.w - 24.0f, 28.0f);
-    const char *line = HELP[e->tool];
+    const char *line = in_words(USAGE[e->tool]);
     struct nk_color col = GW_DIM;
-    char z[300];
+    char z[400];
     float lx;
     nk_fill_rect(k->cv, r, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, r, 8.0f, 1.0f, GW_LINE);
     k->about = 0;
     if (e->tool == APE_T_ROUTE) {
-        edk_label(k, nk_rect(a.x, a.y, 34.0f, a.h), "From", k->f.f->ui, GW_DIM, 0);
-        if (edk_drop_button(k, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h), !e->route.have_start ? "a stand" : e->route.from[0] ? e->route.from : "the map",
-                            EDK_PLAIN, 1, "Where the aircraft is")) {
+        edk_label(k, nk_rect(a.x, a.y, 34.0f, a.h), T(gui_airport_card_from), k->f.f->ui, GW_DIM, 0);
+        if (edk_drop_button(k, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h),
+                            !e->route.have_start ? T(gui_airport_card_from_none) : e->route.from[0] ? e->route.from : T(gui_airport_card_from_map),
+                            EDK_PLAIN, 1, T(gui_airport_card_from_tip))) {
             edk_item *it = calloc(e->now.d.ns + 1u, sizeof *it);
             size_t i, n = 0;
             for (i = 0; it != NULL && i < e->now.d.ns; i++)
@@ -915,23 +912,21 @@ static void card(tab *t, struct nk_rect r)
             if (n > 0)
                 edk_menu(k, O_FROM, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h), it, n, 140.0f);
             else
-                refuse(t, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h), "This airport has no stands yet. Click any place on a taxiway instead.");
+                refuse(t, nk_rect(a.x + 38.0f, a.y, 106.0f, a.h), T(gui_airport_why_no_stands_yet));
             free(it);
         }
-        edk_label(k, nk_rect(a.x + 154.0f, a.y, 28.0f, a.h), "taxi", k->f.f->ui, GW_DIM, 0);
+        edk_label(k, nk_rect(a.x + 154.0f, a.y, 28.0f, a.h), T(gui_airport_card_taxi), k->f.f->ui, GW_DIM, 0);
         (void)edk_field(k, F_WAY, nk_rect(a.x + 186.0f, a.y, a.w - 186.0f - 70.0f, a.h), e->route.path, "A B 27", 0);
-        if (edk_button(k, nk_rect(a.x + a.w - 62.0f, a.y, 62.0f, a.h), "Clear", EDK_PLAIN, e->route.have_start || e->route.path[0], "Begin again")) {
+        if (edk_button(k, nk_rect(a.x + a.w - 62.0f, a.y, 62.0f, a.h), T(gui_airport_card_clear), EDK_PLAIN,
+                       e->route.have_start || e->route.path[0], T(gui_airport_card_clear_tip))) {
             edk_focus(k, 0);
             ape_route_clear(e);
         }
         if (e->route.ok) {
-            gm_str s;
-            gm_str_init(&s, z, sizeof z);
-            gm_str_puts(&s, "That works: ");
-            gm_str_fixed(&s, e->route.r.length_ft / SBV_FT_PER_NM, 1);
-            gm_str_puts(&s, " nm, about ");
-            gm_str_fixed(&s, e->route.r.length_ft / SBV_FT_PER_NM / 15.0 * 60.0, 0);
-            gm_str_puts(&s, " min at 15 kt.");
+            char miles[24], minutes[24];
+            number(miles, sizeof miles, e->route.r.length_ft / SBV_FT_PER_NM, 1);
+            number(minutes, sizeof minutes, e->route.r.length_ft / SBV_FT_PER_NM / 15.0 * 60.0, 0);
+            (void)text_snprintf(z, sizeof z, T(gui_airport_card_route_works), miles, minutes);
             line = z;
             col = GW_OK;
         } else if (e->route.err[0]) {
@@ -951,35 +946,35 @@ static void card(tab *t, struct nk_rect r)
             gw_copy(next, sizeof next, e->next[APE_T_TAXIWAY]);
         else
             ape_next_name(e, kind, e->next[e->tool], next);
-        lx = gw_text_w(k->f.f->ui, "Next name") + 10.0f;
-        edk_label(k, nk_rect(a.x, a.y, lx, a.h), "Next name", k->f.f->ui, GW_DIM, 0);
-        (void)edk_field(k, F_NEXT, nk_rect(a.x + lx, a.y, 100.0f, a.h), next, "by its course", 0);
+        lx = gw_text_w(k->f.f->ui, T(gui_airport_card_next_name)) + 10.0f;
+        edk_label(k, nk_rect(a.x, a.y, lx, a.h), T(gui_airport_card_next_name), k->f.f->ui, GW_DIM, 0);
+        (void)edk_field(k, F_NEXT, nk_rect(a.x + lx, a.y, 100.0f, a.h), next, T(gui_airport_card_next_by_course), 0);
         if (e->tool == APE_T_TAXIWAY || e->tool == APE_T_RUNWAY) {
-            if (edk_check(k, nk_rect(a.x + lx + 114.0f, a.y, 160.0f, a.h), "Connect crossings", e->connect,
-                          "What is drawn gets a point where it crosses others, so that aircraft can turn there"))
+            if (edk_check(k, nk_rect(a.x + lx + 114.0f, a.y, 160.0f, a.h), T(gui_airport_card_connect), e->connect,
+                          T(gui_airport_card_connect_tip)))
                 e->connect = !e->connect;
-            if (edk_button(k, nk_rect(a.x + a.w - 70.0f, a.y, 70.0f, a.h), "Done", EDK_PRIMARY, e->ndraft > 1u, "End the line (Enter)"))
+            if (edk_button(k, nk_rect(a.x + a.w - 70.0f, a.y, 70.0f, a.h), T(gui_airport_card_done), EDK_PRIMARY, e->ndraft > 1u,
+                           T(gui_airport_card_done_tip)))
                 (void)ape_finish(e);
         }
     } else {
         const sbx_surface *q = prime(t);
         int any = e->now.nsel > 0 || e->ring >= 0;
         float bw = 74.0f;
-        if (e->now.nsel > 1) {
-            gm_str s;
-            gm_str_init(&s, z, sizeof z);
-            gm_str_u64(&s, (uint64_t)e->now.nsel);
-            gm_str_puts(&s, " chosen");
-        } else if (q != NULL)
+        if (e->now.nsel > 1)
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_card_chosen, e->now.nsel), (int)e->now.nsel);
+        else if (q != NULL)
             ape_title(e, e->now.prime.s, z, sizeof z);
         else
-            gw_copy(z, sizeof z, e->ring >= 0 ? "Pavement" : "Nothing chosen");
+            gw_copy(z, sizeof z, e->ring >= 0 ? T(gui_airport_card_pavement) : T(gui_airport_card_nothing_chosen));
         edk_label(k, nk_rect(a.x, a.y, a.w - 3.0f * (bw + 6.0f), a.h), z, k->f.f->bold, any ? GW_TEXT : GW_FAINT, 0);
-        if (edk_button(k, nk_rect(a.x + a.w - 3.0f * bw - 12.0f, a.y, bw, a.h), "Close up", EDK_PLAIN, q != NULL, "See it close up (F)"))
+        if (edk_button(k, nk_rect(a.x + a.w - 3.0f * bw - 12.0f, a.y, bw, a.h), T(gui_airport_card_close_up), EDK_PLAIN, q != NULL,
+                       T(gui_airport_card_close_up_tip)))
             do_it(t, M_FIT, a);
-        if (edk_button(k, nk_rect(a.x + a.w - 2.0f * bw - 6.0f, a.y, bw, a.h), "Duplicate", EDK_PLAIN, ape_selected_whole(e) > 0, "Another one like it beside it (Ctrl+D)"))
+        if (edk_button(k, nk_rect(a.x + a.w - 2.0f * bw - 6.0f, a.y, bw, a.h), T(gui_airport_card_duplicate), EDK_PLAIN,
+                       ape_selected_whole(e) > 0, T(gui_airport_card_duplicate_tip)))
             do_it(t, M_DUPLICATE, a);
-        if (edk_button(k, nk_rect(a.x + a.w - bw, a.y, bw, a.h), "Delete", EDK_PLAIN, any, "Delete what is chosen (Del)"))
+        if (edk_button(k, nk_rect(a.x + a.w - bw, a.y, bw, a.h), T(gui_airport_card_delete), EDK_PLAIN, any, T(gui_airport_card_delete_tip)))
             do_it(t, M_DELETE, nk_rect(a.x + a.w - bw, a.y, bw, a.h));
     }
     (void)edk_wrap(k->cv, k->f.f->small, line, r.x + 12.0f, r.y + 42.0f, r.w - 24.0f, 2, col, 1);
@@ -995,9 +990,9 @@ static void map(tab *t, struct nk_rect r)
     const sbv_view *v = sbc_view(t->c);
     int moved = t->fitted && (v->cx != t->fit.cx || v->cy != t->fit.cy || v->ppf != t->fit.ppf);
     int i;
-    static const struct {
+    const struct {
         const char *z, *tip;
-    } Z[3] = {{"+", "Closer (+)"}, {"-", "Farther (-)"}, {"All", "All of the airport (0)"}};
+    } Z[3] = {{"+", T(gui_airport_map_closer)}, {"-", T(gui_airport_map_farther)}, {T(gui_airport_map_all), T(gui_airport_map_all_tip)}};
     if (moved)
         t->fitted = 0;
     if (r.w != t->map.w || r.h != t->map.h) {
@@ -1045,23 +1040,25 @@ static void map(tab *t, struct nk_rect r)
             else
                 all_of_it(t);
         }
-    if (edk_drop_button(k, sr, "Show", EDK_PLAIN, 1, "What the map shows")) {
+    if (edk_drop_button(k, sr, T(gui_airport_map_show), EDK_PLAIN, 1, T(gui_airport_map_show_tip))) {
         static const struct {
-            const char *z;
+            text_ref z;
             unsigned bit;
-        } S[] = {{"Pavement", SBC_SHOW_PAVEMENT}, {"Runways", SBC_SHOW_RUNWAYS}, {"Taxiways", SBC_SHOW_TAXIWAYS},
-                 {"Stands", SBC_SHOW_STANDS}, {"Hold points", SBC_SHOW_HOLDS}, {"Names", SBC_SHOW_NAMES}, {"Coast", SBC_SHOW_COAST}};
+        } S[] = {{TR(gui_airport_map_show_pavement), SBC_SHOW_PAVEMENT}, {TR(gui_airport_map_show_runways), SBC_SHOW_RUNWAYS},
+                 {TR(gui_airport_map_show_taxiways), SBC_SHOW_TAXIWAYS}, {TR(gui_airport_map_show_stands), SBC_SHOW_STANDS},
+                 {TR(gui_airport_map_show_holds), SBC_SHOW_HOLDS},       {TR(gui_airport_map_show_names), SBC_SHOW_NAMES},
+                 {TR(gui_airport_map_show_coast), SBC_SHOW_COAST}};
         edk_item it[8];
         memset(it, 0, sizeof it);
         for (i = 0; i < 7; i++) {
-            it[i].text = S[i].z;
+            it[i].text = in_words(S[i].z);
             it[i].id = i + 1;
             it[i].flags = t->show & S[i].bit ? EDK_MARK : 0;
         }
-        it[7].text = "X-Plane's data";
+        it[7].text = T(gui_airport_map_show_xplane);
         it[7].id = 8;
         it[7].flags = EDK_LINE | (!t->behind.there ? EDK_OFF : !t->behind_off ? EDK_MARK : 0);
-        it[7].note = t->behind.there ? NULL : "none behind it";
+        it[7].note = t->behind.there ? NULL : T(gui_airport_map_show_xplane_none);
         edk_menu(k, O_SHOW, sr, it, 8, 130.0f);
     }
     i = edk_picked(k, O_SHOW);
@@ -1087,21 +1084,21 @@ static void map(tab *t, struct nk_rect r)
 
 /* ---- the panel ---------------------------------------------------------------------------------- */
 
-/* "Notes"; with several things chosen "Notes of stand 209", for only that one is meant. */
-static const char *of_one(const tab *t, const char *what, char *z, size_t cap)
+/* With several things chosen, the name of the one that is meant: "Notes of 209". Else NULL. */
+static const char *of_one(const tab *t)
 {
     const sbx_surface *q = prime(t);
-    if (ape_selected_whole(&t->e) < 2 || q == NULL)
-        return what;
-    words(z, cap, what, " of ", q->name);
-    return z;
+    return ape_selected_whole(&t->e) < 2 ? NULL : q != NULL ? q->name : NULL;
 }
 
 static void notes(tab *t, int id, const char *value)
 {
     edk *k = &t->k;
-    char z[80];
-    edk_label(k, edk_line(k, 18.0f), id == F_NOTES ? of_one(t, "Notes", z, sizeof z) : "Notes", k->f.f->ui, GW_DIM, 0);
+    const char *of = id == F_NOTES ? of_one(t) : NULL;
+    char z[160];
+    if (of != NULL)
+        (void)text_snprintf(z, sizeof z, T(gui_airport_chosen_notes_of), of);
+    edk_label(k, edk_line(k, 18.0f), of != NULL ? z : id == F_NOTES ? T(gui_airport_chosen_notes) : T(gui_airport_head_notes), k->f.f->ui, GW_DIM, 0);
     (void)edk_field(k, id, edk_line(k, 76.0f), value != NULL ? value : "", "", EDK_MULTI);
 }
 
@@ -1114,14 +1111,10 @@ static void fact(tab *t, const char *label, const char *value)
 
 static void line_facts(tab *t, const sbx_surface *q)
 {
-    char z[80];
-    gm_str s;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_fixed(&s, length_of(q), 0);
-    gm_str_puts(&s, " ft, ");
-    gm_str_u64(&s, (uint64_t)q->npt);
-    gm_str_puts(&s, " points");
-    fact(t, "Length", z);
+    char z[160], ft[24];
+    number(ft, sizeof ft, length_of(q), 0);
+    (void)text_snprintf(z, sizeof z, TN(gui_airport_chosen_length_value, q->npt), ft, (int)q->npt);
+    fact(t, T(gui_airport_chosen_length), z);
 }
 
 static void field_width(tab *t, const sbx_surface *q)
@@ -1130,7 +1123,7 @@ static void field_width(tab *t, const sbx_surface *q)
     z[0] = '\0';
     if (q->width_ft > 0.0)
         number(z, sizeof z, q->width_ft, 0);
-    (void)edk_field(&t->k, F_WIDTH, edk_row(&t->k, "Width, ft"), z, "not said", 0);
+    (void)edk_field(&t->k, F_WIDTH, edk_row(&t->k, T(gui_airport_chosen_width)), z, T(gui_airport_chosen_not_said), 0);
 }
 
 static void actions(tab *t, const int *what, const char *const *label, const int *on, const char *const *tip, int n)
@@ -1150,56 +1143,54 @@ static void actions(tab *t, const int *what, const char *const *label, const int
 
 static void chosen_runway(tab *t, int s, const sbx_surface *q)
 {
-    static const char *const EXIT[] = {"Either", "Left", "Right"};
+    const char *const side[] = {T(gui_airport_runway_exit_either), T(gui_airport_runway_exit_left), T(gui_airport_runway_exit_right)};
     edk *k = &t->k;
     ape *e = &t->e;
-    char name[2 * SBX_NAME_MAX + 2], z[80], fits[2 * SBX_NAME_MAX + 2], b[60];
+    char name[2 * SBX_NAME_MAX + 2], z[200], fits[2 * SBX_NAME_MAX + 2], b[16], mag[16], why[APE_WHY];
     double course = sbx_bearing(q->pt[0], q->pt[q->npt - 1u]);
     struct nk_rect r;
     int n;
-    gm_str g;
     words(name, sizeof name, q->name, "/", q->name2);
-    (void)edk_field(k, F_NAME, edk_row(k, "Numbers"), name, "9L/27R", 0);
+    (void)edk_field(k, F_NAME, edk_row(k, T(gui_airport_runway_numbers)), name, "9L/27R", 0);
     ape_runway_name(e, q->pt[0], q->pt[q->npt - 1u], s, fits, sizeof fits);
-    words(z, sizeof z, "By its course: ", fits, "");
-    if (edk_button(k, edk_row(k, ""), z, EDK_PLAIN, strcmp(fits, name) != 0, strcmp(fits, name) != 0 ? "Give it the numbers of its course" : "Its numbers fit its course")) {
-        if (ape_rename(e, s, fits, 0, b, sizeof b) != 0)
-            refuse(t, nk_rect(k->px, k->py - 34.0f, k->pw, 28.0f), b);
+    (void)text_snprintf(z, sizeof z, T(gui_airport_runway_by_course), fits);
+    if (edk_button(k, edk_row(k, ""), z, EDK_PLAIN, strcmp(fits, name) != 0,
+                   strcmp(fits, name) != 0 ? T(gui_airport_runway_by_course_tip) : T(gui_airport_runway_by_course_same))) {
+        if (ape_rename(e, s, fits, 0, why, sizeof why) != 0)
+            refuse(t, nk_rect(k->px, k->py - 34.0f, k->pw, 28.0f), why);
         return;
     }
-    gm_str_init(&g, z, sizeof z);
-    course3(&g, course + e->now.d.magvar);
-    gm_str_puts(&g, " magnetic, ");
-    course3(&g, course);
-    gm_str_puts(&g, " true");
-    fact(t, "Course", z);
+    course3(course + e->now.d.magvar, mag);
+    course3(course, b);
+    (void)text_snprintf(z, sizeof z, T(gui_airport_runway_course_value), mag, b);
+    fact(t, T(gui_airport_runway_course), z);
     line_facts(t, q);
     field_width(t, q);
     edk_space(k, 4.0f);
-    words(z, sizeof z, "Threshold ", q->name, "");
+    (void)text_snprintf(z, sizeof z, T(gui_airport_runway_threshold), q->name);
     number(b, sizeof b, q->displaced_ft[0], 0);
     r = edk_row(k, z);
     (void)edk_field(k, F_DISP0, edk_part(r, 0, 2), b, "0", 0);
-    edk_label(k, edk_part(r, 1, 2), "ft displaced", k->f.f->ui, GW_DIM, 0);
-    words(z, sizeof z, "Threshold ", q->name2, "");
+    edk_label(k, edk_part(r, 1, 2), T(gui_airport_runway_displaced), k->f.f->ui, GW_DIM, 0);
+    (void)text_snprintf(z, sizeof z, T(gui_airport_runway_threshold), q->name2);
     number(b, sizeof b, q->displaced_ft[1], 0);
     r = edk_row(k, z);
     (void)edk_field(k, F_DISP1, edk_part(r, 0, 2), b, "0", 0);
-    edk_label(k, edk_part(r, 1, 2), "ft displaced", k->f.f->ui, GW_DIM, 0);
-    words(z, sizeof z, "Landing ", q->name, "");
+    edk_label(k, edk_part(r, 1, 2), T(gui_airport_runway_displaced), k->f.f->ui, GW_DIM, 0);
+    (void)text_snprintf(z, sizeof z, T(gui_airport_runway_landing), q->name);
     r = edk_row(k, z);
-    n = edk_choices(k, r, EXIT, 3, q->turnoff);
-    edk_tip(k, r, "To which side aircraft leave the runway when they are not told");
+    n = edk_choices(k, r, side, 3, q->turnoff);
+    edk_tip(k, r, T(gui_airport_runway_exit_tip));
     if (n >= 0) {
         (void)ape_set_turnoff(e, s, n);
         return;
     }
     {
         static const int W[] = {M_REVERSE, M_CONNECT};
-        static const char *const L[] = {"Turn around", "Connect"};
-        static const char *const T[] = {"The other end becomes the first one", "Add the points missing where taxiways meet it"};
+        const char *const label[] = {T(gui_airport_runway_reverse), T(gui_airport_runway_connect)};
+        const char *const tip[] = {T(gui_airport_runway_reverse_tip), T(gui_airport_runway_connect_tip)};
         static const int on[] = {1, 1};
-        actions(t, W, L, on, T, 2);
+        actions(t, W, label, on, tip, 2);
     }
     k->about = about(t, e->now.prime.s);
     notes(t, F_NOTES, prime(t) != NULL ? prime(t)->lead : NULL);
@@ -1209,54 +1200,56 @@ static void chosen_taxiway(tab *t, int s, const sbx_surface *q)
 {
     edk *k = &t->k;
     ape *e = &t->e;
-    char z[80];
+    char z[120];
     int nth = 1, parts = ape_parts(e, s, &nth), p = e->now.prime.p, mid = p > 0 && (size_t)p + 1u < q->npt, on[10];
     struct nk_rect r;
-    gm_str g;
     static const int W[] = {M_EXTEND0, M_EXTEND1, M_BRANCH, M_CONNECT, M_SPLIT, M_SPLIT_NEW, M_JOIN, M_REVERSE, M_STRAIGHTEN, M_SIMPLIFY};
-    static const char *const L[] = {"Extend its start", "Extend its end", "Add a branch", "Connect", "Split at point", "Split, new name",
-                                    "Join two", "Turn around", "Straighten", "Fewer points"};
-    const char *T[10];
-    (void)edk_field(k, F_NAME, edk_row(k, "Name"), q->name, "A", 0);
-    gm_str_init(&g, z, sizeof z);
-    if (parts > 1) {
-        gm_str_puts(&g, "part ");
-        gm_str_u64(&g, (uint64_t)nth);
-        gm_str_puts(&g, " of ");
-        gm_str_u64(&g, (uint64_t)parts);
-    } else
-        gm_str_puts(&g, "in one piece");
-    r = edk_row(k, "Parts");
+    const char *const label[] = {T(gui_airport_taxiway_extend_first), T(gui_airport_taxiway_extend_last), T(gui_airport_taxiway_branch),
+                                 T(gui_airport_taxiway_connect),      T(gui_airport_taxiway_split),       T(gui_airport_taxiway_split_new),
+                                 T(gui_airport_taxiway_join),         T(gui_airport_taxiway_reverse),     T(gui_airport_taxiway_straighten),
+                                 T(gui_airport_taxiway_simplify)};
+    const char *tip[10];
+    (void)edk_field(k, F_NAME, edk_row(k, T(gui_airport_chosen_name)), q->name, "A", 0);
+    if (parts > 1)
+        (void)text_snprintf(z, sizeof z, T(gui_airport_taxiway_part), nth, parts);
+    else
+        gw_copy(z, sizeof z, T(gui_airport_taxiway_one_piece));
+    r = edk_row(k, T(gui_airport_taxiway_parts));
     edk_label(k, edk_part(r, 0, 2), z, k->f.f->ui, GW_TEXT, 0);
-    if (edk_button(k, edk_part(r, 1, 2), "Choose all", EDK_PLAIN, parts > 1, parts > 1 ? "All parts of this taxiway" : "It has no other parts")) {
+    if (edk_button(k, edk_part(r, 1, 2), T(gui_airport_taxiway_choose_parts), EDK_PLAIN, parts > 1,
+                   parts > 1 ? T(gui_airport_taxiway_choose_parts_tip) : T(gui_airport_taxiway_choose_parts_none))) {
         ape_select_parts(e, s);
         return;
     }
     line_facts(t, q);
     field_width(t, q);
     edk_space(k, 4.0f);
-    T[0] = "Go on drawing at its first point";
-    T[1] = "Go on drawing at its last point";
-    T[2] = "Draw another part of it, from the point that is chosen or from its start";
-    T[3] = "Add the points missing where it meets others";
-    T[4] = mid ? "Two parts of the same name that meet here" : "Choose a point between its ends first";
-    T[5] = mid ? "The rest from here on becomes a taxiway of its own" : "Choose a point between its ends first";
-    T[6] = ape_selected_whole(e) == 2 ? "The two taxiways become one line" : "Choose two taxiways first (Shift and a click)";
-    T[7] = "Its last point becomes the first";
-    T[8] = e->now.nsel > 2 && p >= 0 ? "The points between the outer two are put in line" : "Choose three of its points or more first";
-    T[9] = "Remove points that change the line by less than 3 ft";
+    tip[0] = T(gui_airport_taxiway_extend_first_tip);
+    tip[1] = T(gui_airport_taxiway_extend_last_tip);
+    tip[2] = T(gui_airport_taxiway_branch_tip);
+    tip[3] = T(gui_airport_taxiway_connect_tip);
+    tip[4] = mid ? T(gui_airport_taxiway_split_tip) : T(gui_airport_taxiway_split_why);
+    tip[5] = mid ? T(gui_airport_taxiway_split_new_tip) : T(gui_airport_taxiway_split_why);
+    tip[6] = ape_selected_whole(e) == 2 ? T(gui_airport_taxiway_join_tip) : T(gui_airport_taxiway_join_why);
+    tip[7] = T(gui_airport_taxiway_reverse_tip);
+    tip[8] = e->now.nsel > 2 && p >= 0 ? T(gui_airport_taxiway_straighten_tip) : T(gui_airport_taxiway_straighten_why);
+    tip[9] = T(gui_airport_taxiway_simplify_tip);
     on[0] = on[1] = on[2] = on[3] = on[7] = on[9] = 1;
     on[4] = on[5] = mid;
     on[6] = ape_selected_whole(e) == 2;
     on[8] = e->now.nsel > 2 && p >= 0;
-    actions(t, W, L, on, T, 10);
+    actions(t, W, label, on, tip, 10);
     k->about = about(t, e->now.prime.s);
     notes(t, F_NOTES, prime(t) != NULL ? prime(t)->lead : NULL);
 }
 
-static const char *const USE_NAME[] = {"Not said", "Airlines", "Cargo", "General aviation", "Military", "Helicopters"};
-static const char *const SIZE_NAME[] = {"Not said", "A  very small", "B  regional", "C  A320, B738", "D  B767", "E  A330, B777", "F  A380"};
-static const char *const HOLD_NAME[] = {"Not said", "For a runway", "ILS critical area", "Between taxiways"};
+static const text_ref USE_NAME[] = {TR(gui_airport_stand_use_none),    TR(gui_airport_stand_use_airlines), TR(gui_airport_stand_use_cargo),
+                                    TR(gui_airport_stand_use_general), TR(gui_airport_stand_use_military), TR(gui_airport_stand_use_helicopters)};
+static const text_ref SIZE_NAME[] = {TR(gui_airport_stand_size_none), TR(gui_airport_stand_size_a), TR(gui_airport_stand_size_b),
+                                     TR(gui_airport_stand_size_c),    TR(gui_airport_stand_size_d), TR(gui_airport_stand_size_e),
+                                     TR(gui_airport_stand_size_f)};
+static const text_ref HOLD_NAME[] = {TR(gui_airport_hold_kind_none), TR(gui_airport_hold_kind_runway), TR(gui_airport_hold_kind_ils),
+                                     TR(gui_airport_hold_kind_between)};
 
 static void chosen_stand(tab *t, int s, const sbx_surface *q)
 {
@@ -1267,52 +1260,53 @@ static void chosen_stand(tab *t, int s, const sbx_surface *q)
     struct nk_rect r, b;
     edk_item it[8];
     if (!many)
-        (void)edk_field(k, F_NAME, edk_row(k, "Name"), q->name, "101", 0);
+        (void)edk_field(k, F_NAME, edk_row(k, T(gui_airport_chosen_name)), q->name, "101", 0);
     else {
-        fact(t, "Name", "each its own");
+        fact(t, T(gui_airport_chosen_name), T(gui_airport_chosen_name_each));
     }
     z[0] = '\0';
     if (q->have_heading)
         number(z, sizeof z, q->heading, 0);
-    r = edk_row(k, "Heading, true");
-    (void)edk_field(k, F_HEADING, edk_part(r, 0, 2), z, "not said", 0);
+    r = edk_row(k, T(gui_airport_stand_heading));
+    (void)edk_field(k, F_HEADING, edk_part(r, 0, 2), z, T(gui_airport_chosen_not_said), 0);
     b = edk_part(r, 1, 2);
-    if (edk_button(k, b, "Nose in", EDK_PLAIN, 1, "Turn it with the nose away from the nearest taxiway"))
+    if (edk_button(k, b, T(gui_airport_stand_nose_in), EDK_PLAIN, 1, T(gui_airport_stand_nose_in_tip)))
         do_it(t, M_AWAY, b);
-    r = edk_row(k, "Largest type");
+    r = edk_row(k, T(gui_airport_stand_size));
     memset(it, 0, sizeof it);
     i = q->size >= 'A' && q->size <= 'F' ? q->size - 'A' + 1 : 0;
-    if (edk_drop_button(k, r, SIZE_NAME[i], EDK_PLAIN, 1, "The largest aircraft that fits, by its ICAO code letter")) {
+    if (edk_drop_button(k, r, in_words(SIZE_NAME[i]), EDK_PLAIN, 1, T(gui_airport_stand_size_tip))) {
         for (id = 0; id < 7; id++) {
-            it[id].text = SIZE_NAME[id];
+            it[id].text = in_words(SIZE_NAME[id]);
             it[id].id = id + 1;
             it[id].flags = id == i ? EDK_MARK : 0;
         }
         edk_menu(k, O_SIZE, r, it, 7, r.w);
     }
-    r = edk_row(k, "Used by");
-    if (edk_drop_button(k, r, USE_NAME[q->use >= 0 && q->use <= 5 ? q->use : 0], EDK_PLAIN, 1, "Scenarios made by the dozen take it for those")) {
+    r = edk_row(k, T(gui_airport_stand_use));
+    if (edk_drop_button(k, r, in_words(USE_NAME[q->use >= 0 && q->use <= 5 ? q->use : 0]), EDK_PLAIN, 1, T(gui_airport_stand_use_tip))) {
         memset(it, 0, sizeof it);
         for (id = 0; id < 6; id++) {
-            it[id].text = USE_NAME[id];
+            it[id].text = in_words(USE_NAME[id]);
             it[id].id = id + 1;
             it[id].flags = id == q->use ? EDK_MARK : 0;
         }
         edk_menu(k, O_USE, r, it, 6, r.w);
     }
-    (void)edk_field(k, F_AIRLINES, edk_row(k, "Airlines"), q->airlines, "EIN,RYR", 0);
+    (void)edk_field(k, F_AIRLINES, edk_row(k, T(gui_airport_stand_airlines)), q->airlines, "EIN,RYR", 0);
     edk_space(k, 4.0f);
     r = edk_line(k, 28.0f);
-    if (edk_button(k, edk_part(r, 0, 2), "Try a route", EDK_PLAIN, !many, many ? "Choose one stand" : "See which way aircraft would taxi from here"))
+    if (edk_button(k, edk_part(r, 0, 2), T(gui_airport_stand_route), EDK_PLAIN, !many,
+                   many ? T(gui_airport_stand_route_why) : T(gui_airport_stand_route_tip)))
         do_it(t, M_TRY, r);
-    if (edk_button(k, edk_part(r, 1, 2), "Duplicate", EDK_PLAIN, 1, "The next number, beside it (Ctrl+D)"))
+    if (edk_button(k, edk_part(r, 1, 2), T(gui_airport_stand_duplicate), EDK_PLAIN, 1, T(gui_airport_stand_duplicate_tip)))
         do_it(t, M_DUPLICATE, r);
-    edk_head(k, "Number them");
+    edk_head(k, T(gui_airport_stand_number_head));
     r = edk_line(k, 28.0f);
-    (void)edk_field(k, F_PREFIX, edk_part(r, 0, 3), t->prefix, "Letters", 0);
-    (void)edk_field(k, F_FIRST, edk_part(r, 1, 3), t->first, "From 1", 0);
+    (void)edk_field(k, F_PREFIX, edk_part(r, 0, 3), t->prefix, T(gui_airport_stand_number_letters), 0);
+    (void)edk_field(k, F_FIRST, edk_part(r, 1, 3), t->first, T(gui_airport_stand_number_first), 0);
     b = edk_part(r, 2, 3);
-    if (edk_button(k, b, "Number", EDK_PLAIN, many, many ? "Names of these letters and a number, along their row" : "Choose several stands first"))
+    if (edk_button(k, b, T(gui_airport_stand_number), EDK_PLAIN, many, many ? T(gui_airport_stand_number_tip) : T(gui_airport_stand_number_why)))
         do_it(t, M_NUMBER, b);
     k->about = about(t, s);
     notes(t, F_NOTES, prime(t) != NULL ? prime(t)->lead : NULL);
@@ -1323,7 +1317,7 @@ static void runway_menu(tab *t, int owner, struct nk_rect r, const char *now)
     edk_item it[64];
     size_t i, n = 0;
     memset(it, 0, sizeof it);
-    it[n].text = "None", it[n].id = 1, it[n++].flags = now[0] ? 0 : EDK_MARK;
+    it[n].text = T(gui_airport_hold_no_runway), it[n].id = 1, it[n++].flags = now[0] ? 0 : EDK_MARK;
     for (i = 0; i < t->e.now.d.ns && n + 2u < 64u; i++) {
         const sbx_surface *q = &t->e.now.d.s[i];
         int end;
@@ -1345,22 +1339,22 @@ static void chosen_hold(tab *t, int s, const sbx_surface *q)
     int i;
     (void)s;
     if (ape_selected_whole(&t->e) < 2)
-        (void)edk_field(k, F_NAME, edk_row(k, "Name"), q->name, "A1", 0);
+        (void)edk_field(k, F_NAME, edk_row(k, T(gui_airport_chosen_name)), q->name, "A1", 0);
     else
-        fact(t, "Name", "each its own");
-    r = edk_row(k, "Kind");
-    if (edk_drop_button(k, r, HOLD_NAME[q->hold >= 0 && q->hold <= 3 ? q->hold : 0], EDK_PLAIN, 1, NULL)) {
+        fact(t, T(gui_airport_chosen_name), T(gui_airport_chosen_name_each));
+    r = edk_row(k, T(gui_airport_hold_kind));
+    if (edk_drop_button(k, r, in_words(HOLD_NAME[q->hold >= 0 && q->hold <= 3 ? q->hold : 0]), EDK_PLAIN, 1, NULL)) {
         memset(it, 0, sizeof it);
         for (i = 0; i < 4; i++) {
-            it[i].text = HOLD_NAME[i];
+            it[i].text = in_words(HOLD_NAME[i]);
             it[i].id = i + 1;
             it[i].flags = i == q->hold ? EDK_MARK : 0;
         }
         edk_menu(k, O_HOLD, r, it, 4, r.w);
     }
-    r = edk_row(k, "Runway");
-    if (edk_drop_button(k, r, q->hold_runway[0] ? q->hold_runway : "None", EDK_PLAIN, 1,
-                        "Aircraft told to hold short of this runway stop here when they come along the taxiway it is on"))
+    r = edk_row(k, T(gui_airport_hold_runway));
+    if (edk_drop_button(k, r, q->hold_runway[0] ? q->hold_runway : T(gui_airport_hold_no_runway), EDK_PLAIN, 1,
+                        T(gui_airport_hold_runway_tip)))
         runway_menu(t, O_HOLD_RWY, r, q->hold_runway);
     k->about = about(t, s);
     notes(t, F_NOTES, q->lead);
@@ -1396,36 +1390,42 @@ static void panel_chosen(tab *t)
     edk *k = &t->k;
     ape *e = &t->e;
     const sbx_surface *q;
-    char z[80];
+    char z[240];
     int s = e->now.prime.s;
     picks(t);
     q = prime(t);
     if (e->ring >= 0) {
-        edk_head(k, "Pavement");
-        edk_words(k, "Only drawn: aircraft follow the lines of runways and taxiways, not the pavement. Without it the file is smaller.", GW_DIM, 0);
-        if (edk_button(k, edk_line(k, 28.0f), "Remove this piece", EDK_PLAIN, 1, NULL))
+        edk_head(k, T(gui_airport_chosen_pavement));
+        edk_words(k, T(gui_airport_chosen_pavement_text), GW_DIM, 0);
+        if (edk_button(k, edk_line(k, 28.0f), T(gui_airport_chosen_pavement_remove), EDK_PLAIN, 1, NULL))
             (void)ape_drop_pavement(e, e->ring);
         return;
     }
     if (q == NULL) {
-        edk_head(k, "Nothing is chosen");
-        edk_words(k, "Click a runway, a taxiway or a stand on the map to see and change what is known about it.", GW_DIM, 0);
-        edk_words(k, "With Shift a click adds to the choice, and dragging draws a box around several things.", GW_DIM, 0);
-        edk_words(k, "The right button has what can be done with a thing where it is.", GW_DIM, 0);
+        edk_head(k, T(gui_airport_chosen_nothing));
+        edk_words(k, T(gui_airport_chosen_nothing_click), GW_DIM, 0);
+        edk_words(k, T(gui_airport_chosen_nothing_shift), GW_DIM, 0);
+        edk_words(k, T(gui_airport_chosen_nothing_menu), GW_DIM, 0);
         return;
     }
     k->about = about(t, s);
     ape_title(e, s, z, sizeof z);
     if (ape_selected_whole(e) > 1) {
-        size_t i, alike = 0, all = ape_selected_whole(e);
-        gm_str g;
-        for (i = 0; i < e->now.nsel; i++)
+        int i, alike = 0, all = (int)ape_selected_whole(e);
+        for (i = 0; (size_t)i < e->now.nsel; i++)
             alike += e->now.sel[i].p < 0 && e->now.d.s[e->now.sel[i].s].kind == q->kind;
-        gm_str_init(&g, z, sizeof z);
-        gm_str_u64(&g, (uint64_t)all);
-        gm_str_puts(&g, alike < all ? " things" : q->kind == SBX_RUNWAY ? " runways" : q->kind == SBX_TAXIWAY ? " taxiways" : q->kind == SBX_PARKING ? " stands" : " hold points");
-        gm_str_puts(&g, marks_any(q) ? "" : ". Here is ");
-        gm_str_puts(&g, marks_any(q) ? "" : q->name);
+        if (alike < all && marks_any(q))
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_chosen_things, all), all);
+        else if (alike < all)
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_chosen_things_here, all), all, q->name);
+        else if (q->kind == SBX_RUNWAY)
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_chosen_runways, all), all, q->name);
+        else if (q->kind == SBX_TAXIWAY)
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_chosen_taxiways, all), all, q->name);
+        else if (q->kind == SBX_PARKING)
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_chosen_stands, all), all);
+        else
+            (void)text_snprintf(z, sizeof z, TN(gui_airport_chosen_holds, all), all);
     }
     edk_head(k, z);
     if (q->kind == SBX_RUNWAY)
@@ -1442,14 +1442,18 @@ static void panel_chosen(tab *t)
     { /* the place of the point that is chosen, or of a stand */
         int p = e->now.prime.p >= 0 ? e->now.prime.p : marks_any(q) || q->npt == 0 ? 0 : -1;
         k->about = about(t, e->now.prime.s);
-        edk_head(k, of_one(t, "Place", z, sizeof z));
+        if (of_one(t) != NULL)
+            (void)text_snprintf(z, sizeof z, T(gui_airport_chosen_place_of), of_one(t));
+        else
+            gw_copy(z, sizeof z, T(gui_airport_chosen_place));
+        edk_head(k, z);
         z[0] = '\0';
         if (p >= 0 && (size_t)p < q->npt)
             ape_put_pt(q->pt[p], z, sizeof z);
         if (p >= 0)
             (void)edk_field(k, F_POINT, edk_line(k, 28.0f), z, "", EDK_MONO);
         else
-            edk_label(k, edk_line(k, 28.0f), "Choose one of its points to see where it is.", k->f.f->small, GW_DIM, 0);
+            edk_label(k, edk_line(k, 28.0f), T(gui_airport_chosen_place_none), k->f.f->small, GW_DIM, 0);
     }
 }
 
@@ -1469,45 +1473,43 @@ static void panel_airport(tab *t)
 {
     edk *k = &t->k;
     ape *e = &t->e;
-    char z[120], y[24];
+    char z[200], y[24];
     double west;
     size_t i;
     int n;
-    gm_str g;
     struct nk_rect r;
     k->about = 0;
-    edk_head(k, "Airport");
-    head_field(t, APE_F_ICAO, "Code", "EIDW", NULL);
-    head_field(t, APE_F_NAME, "Name", "Dublin", NULL);
-    head_field(t, APE_F_FIELD, "Elevation", "0", "ft");
-    head_field(t, APE_F_REGISTRATION, "Registration", "EI", "of aircraft here");
-    edk_head(k, "Magnetic variation");
-    head_field(t, APE_F_MAGVAR, "Variation", "2.4W", NULL);
+    edk_head(k, T(gui_airport_head_head));
+    head_field(t, APE_F_ICAO, T(gui_airport_head_code), "EIDW", NULL);
+    head_field(t, APE_F_NAME, T(gui_airport_head_name), "Dublin", NULL);
+    head_field(t, APE_F_FIELD, T(gui_airport_head_elevation), "0", T(gui_airport_head_elevation_unit));
+    head_field(t, APE_F_REGISTRATION, T(gui_airport_head_registration), "EI", T(gui_airport_head_registration_unit));
+    edk_head(k, T(gui_airport_head_variation_head));
+    head_field(t, APE_F_MAGVAR, T(gui_airport_head_variation), "2.4W", NULL);
     if (ape_model_variation(e, &west) == 0) {
         double off = fabs(west - e->now.d.magvar);
         variation(west, y, sizeof y);
-        words(z, sizeof z, "Use ", y, " (model)");
+        (void)text_snprintf(z, sizeof z, T(gui_airport_head_variation_use), y);
         if (edk_button(k, edk_row(k, ""), z, off > 1.0 ? EDK_PRIMARY : EDK_PLAIN, off >= 0.05,
-                       off >= 0.05 ? "What the World Magnetic Model has for this place" : "It is what the World Magnetic Model has for this place"))
+                       off >= 0.05 ? T(gui_airport_head_variation_use_tip) : T(gui_airport_head_variation_same)))
             (void)ape_set_magvar(e, west);
     } else
-        (void)edk_button(k, edk_row(k, ""), "Use the magnetic model", EDK_PLAIN, 0, "Draw something first: it depends on the place");
-    edk_words(k, "W: the compass needle points west of true north there, and headings on the compass are larger than true ones. In Ireland it is W, in most of "
-                 "Florida too; in California it is E.", GW_DIM, 0);
-    edk_head(k, "Flying here");
-    head_field(t, APE_F_PATTERN, "Pattern", "1200", "ft MSL");
-    head_field(t, APE_F_PATTERN_NM, "Its size", "1", "nm away");
-    head_field(t, APE_F_JETS, "Jets climb to", "5000", "ft after take-off");
-    head_field(t, APE_F_PROPS, "Others climb to", "3000", "ft after take-off");
-    head_field(t, APE_F_AIR_JETS, "Airlines, jets", "EIN,RYR", NULL);
-    head_field(t, APE_F_AIR_PROPS, "Turboprops", "EAI", NULL);
-    edk_head(k, "Frequencies");
+        (void)edk_button(k, edk_row(k, ""), T(gui_airport_head_variation_no_place), EDK_PLAIN, 0, T(gui_airport_head_variation_no_place_why));
+    edk_words(k, T(gui_airport_head_variation_text), GW_DIM, 0);
+    edk_head(k, T(gui_airport_head_flying_head));
+    head_field(t, APE_F_PATTERN, T(gui_airport_head_pattern), "1200", T(gui_airport_head_pattern_unit));
+    head_field(t, APE_F_PATTERN_NM, T(gui_airport_head_pattern_size), "1", T(gui_airport_head_pattern_size_unit));
+    head_field(t, APE_F_JETS, T(gui_airport_head_climb_jets), "5000", T(gui_airport_head_climb_unit));
+    head_field(t, APE_F_PROPS, T(gui_airport_head_climb_props), "3000", T(gui_airport_head_climb_unit));
+    head_field(t, APE_F_AIR_JETS, T(gui_airport_head_jets), "EIN,RYR", NULL);
+    head_field(t, APE_F_AIR_PROPS, T(gui_airport_head_turboprops), "EAI", NULL);
+    edk_head(k, T(gui_airport_head_freq_head));
     for (i = 0; i < e->now.d.nfreq && i < (size_t)F_FREQS; i++) {
         r = edk_line(k, 28.0f);
-        (void)edk_field(k, F_FREQ + (int)i, nk_rect(r.x, r.y, r.w - 116.0f, r.h), e->now.d.freq[i].name, "Name", 0);
+        (void)edk_field(k, F_FREQ + (int)i, nk_rect(r.x, r.y, r.w - 116.0f, r.h), e->now.d.freq[i].name, T(gui_airport_head_freq_name), 0);
         number(z, sizeof z, (double)e->now.d.freq[i].khz / 1000.0, 3);
         (void)edk_field(k, F_MHZ + (int)i, nk_rect(r.x + r.w - 110.0f, r.y, 78.0f, r.h), z, "118.600", 0);
-        if (edk_button(k, nk_rect(r.x + r.w - 26.0f, r.y, 26.0f, r.h), "x", EDK_QUIET, 1, "Remove it")) {
+        if (edk_button(k, nk_rect(r.x + r.w - 26.0f, r.y, 26.0f, r.h), "x", EDK_QUIET, 1, T(gui_airport_head_freq_remove_tip))) {
             for (n = 0; n < F_FREQS; n++) { /* what was refused is of rows that move up now */
                 edk_forget(k, F_FREQ + n, 0);
                 edk_forget(k, F_MHZ + n, 0);
@@ -1520,20 +1522,22 @@ static void panel_airport(tab *t)
         r = edk_line(k, 28.0f);
         if (t->freq_added)
             edk_focus(k, F_FREQ_NEW);
-        (void)edk_field(k, F_FREQ_NEW, nk_rect(r.x, r.y, r.w - 116.0f, r.h), "", "Add: Tower", 0);
+        (void)edk_field(k, F_FREQ_NEW, nk_rect(r.x, r.y, r.w - 116.0f, r.h), "", T(gui_airport_head_freq_add), 0);
         (void)edk_field(k, F_MHZ_NEW, nk_rect(r.x + r.w - 110.0f, r.y, 78.0f, r.h), "", "118.600", 0);
     }
     t->freq_added = 0;
     edd_server(&t->d, F_SERVER);
-    edk_head(k, "Pavement");
-    gm_str_init(&g, z, sizeof z);
-    gm_str_u64(&g, (uint64_t)e->now.d.nring);
-    gm_str_puts(&g, e->now.d.nring == 1 ? " outline" : " outlines");
+    edk_head(k, T(gui_airport_head_pavement_head));
+    if (e->now.d.nring > 0)
+        (void)text_snprintf(z, sizeof z, TN(gui_airport_head_pavement, e->now.d.nring), (int)e->now.d.nring);
+    else
+        gw_copy(z, sizeof z, T(gui_airport_head_pavement_none));
     r = edk_line(k, 28.0f);
-    edk_label(k, edk_part(r, 0, 2), e->now.d.nring ? z : "None", k->f.f->ui, GW_TEXT, 0);
-    if (edk_button(k, edk_part(r, 1, 2), "Remove all", EDK_PLAIN, e->now.d.nring > 0, "It is only drawn; aircraft do not need it"))
+    edk_label(k, edk_part(r, 0, 2), z, k->f.f->ui, GW_TEXT, 0);
+    if (edk_button(k, edk_part(r, 1, 2), T(gui_airport_head_pavement_remove), EDK_PLAIN, e->now.d.nring > 0,
+                   T(gui_airport_head_pavement_remove_tip)))
         (void)ape_drop_pavement(e, -1);
-    if (edk_check(k, edk_line(k, 24.0f), "Pavement can be chosen on the map", e->pave_open, "To remove single pieces. Off, a click goes through it"))
+    if (edk_check(k, edk_line(k, 24.0f), T(gui_airport_head_pavement_choose), e->pave_open, T(gui_airport_head_pavement_choose_tip)))
         e->pave_open = !e->pave_open;
     notes(t, F_APT_NOTES, e->now.d.lead);
 }
@@ -1541,14 +1545,11 @@ static void panel_airport(tab *t)
 static int listed(const tab *t, size_t i, const char *want)
 {
     const sbx_surface *q = &t->e.now.d.s[i];
-    char z[80];
+    char name[2 * SBX_NAME_MAX + 2], z[160];
     if (want[0] == '\0')
         return 1;
-    words(z, sizeof z, ape_kind_name(q->kind), " ", q->name);
-    if (q->name2[0]) {
-        size_t n = strlen(z);
-        words(z + n, sizeof z - n, "/", q->name2, "");
-    }
+    words(name, sizeof name, q->name, q->name2[0] ? "/" : "", q->name2);
+    ape_title_of(q->kind, name, z, sizeof z);
     return fl_has(z, want);
 }
 
@@ -1607,11 +1608,21 @@ static void choose_between(tab *t, const char *want, int to)
     }
 }
 
+/* The heading of a kind in the list (kind_rank), with how many there are. */
+static void list_head(int rank, int n, char *z, size_t cap)
+{
+    switch (rank) {
+    case 0: (void)text_snprintf(z, cap, T(gui_airport_list_runways), n); return;
+    case 1: (void)text_snprintf(z, cap, T(gui_airport_list_taxiways), n); return;
+    case 2: (void)text_snprintf(z, cap, T(gui_airport_list_stands), n); return;
+    default: (void)text_snprintf(z, cap, T(gui_airport_list_holds), n); return;
+    }
+}
+
 static void panel_list(tab *t, struct nk_rect r)
 {
     edk *k = &t->k;
     ape *e = &t->e;
-    static const char *const HEAD[] = {"Runways", "Taxiways", "Stands", "Hold points"};
     const char *want = edk_typing(k, F_FIND) != NULL ? edk_typing(k, F_FIND) : t->find;
     struct nk_rect list = nk_rect(r.x, r.y + 44.0f, r.w, r.h - 44.0f), clip = k->cv->clip;
     float y = list.y - t->list_top, all = 0.0f;
@@ -1619,7 +1630,7 @@ static void panel_list(tab *t, struct nk_rect r)
     t->list_to = 0;
     sort_list(t);
     k->about = 0;
-    (void)edk_field(k, F_FIND, nk_rect(r.x + 14.0f, r.y + 8.0f, r.w - 28.0f, 28.0f), t->find, "Find by name", 0);
+    (void)edk_field(k, F_FIND, nk_rect(r.x + 14.0f, r.y + 8.0f, r.w - 28.0f, 28.0f), t->find, T(gui_airport_list_find), 0);
     if (edk_over(k, list)) {
         t->list_top -= k->ctx->input.mouse.scroll_delta.y * 48.0f;
         k->ctx->input.mouse.scroll_delta.y = 0.0f;
@@ -1627,17 +1638,13 @@ static void panel_list(tab *t, struct nk_rect r)
     nk_push_scissor(k->cv, list);
     for (g = 0; g < 4; g++) {
         size_t i, n = 0;
-        char z[80];
-        gm_str s;
+        char z[160], ft[24];
         for (i = 0; i < t->norder; i++)
             n += kind_rank(e->now.d.s[i].kind) == g && listed(t, i, want);
         if (n == 0)
             continue;
         seen_any = 1;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, HEAD[g]);
-        gm_str_puts(&s, "  ");
-        gm_str_u64(&s, (uint64_t)n);
+        list_head(g, (int)n, z, sizeof z);
         edk_label(k, nk_rect(r.x + 14.0f, y + all, r.w - 40.0f, 28.0f), z, k->f.f->bold, GW_TEXT, 0);
         all += 28.0f;
         for (i = 0; i < t->norder; i++) {
@@ -1659,22 +1666,16 @@ static void panel_list(tab *t, struct nk_rect r)
                 nk_fill_rect(k->cv, b, 4.0f, on ? GW_ACCENT_DIM : GW_HOVER);
             words(z, sizeof z, q->name, q->name2[0] ? "/" : "", q->name2);
             edk_label(k, nk_rect(b.x + 14.0f, b.y, 110.0f, b.h), z, k->f.f->ui, GW_TEXT, 0);
-            gm_str_init(&s, z, sizeof z);
             parts = q->kind == SBX_TAXIWAY ? ape_parts(e, si, &nth) : 1;
-            if (parts > 1) {
-                gm_str_puts(&s, "part ");
-                gm_str_u64(&s, (uint64_t)nth);
-                gm_str_puts(&s, " of ");
-                gm_str_u64(&s, (uint64_t)parts);
-                gm_str_puts(&s, ",  ");
-            }
-            if (q->kind == SBX_RUNWAY || q->kind == SBX_TAXIWAY) {
-                gm_str_fixed(&s, length_of(q), 0);
-                gm_str_puts(&s, " ft");
-            } else if (q->kind == SBX_PARKING)
-                gm_str_puts(&s, q->airlines[0] ? q->airlines : q->use ? USE_NAME[q->use] : "");
+            number(ft, sizeof ft, length_of(q), 0);
+            if (parts > 1)
+                (void)text_snprintf(z, sizeof z, T(gui_airport_list_part_length), nth, parts, ft);
+            else if (q->kind == SBX_RUNWAY || q->kind == SBX_TAXIWAY)
+                (void)text_snprintf(z, sizeof z, T(gui_airport_list_length), ft);
+            else if (q->kind == SBX_PARKING)
+                gw_copy(z, sizeof z, q->airlines[0] ? q->airlines : q->use ? in_words(USE_NAME[q->use]) : "");
             else
-                gm_str_puts(&s, q->hold_runway);
+                gw_copy(z, sizeof z, q->hold_runway);
             edk_label(k, nk_rect(b.x + 130.0f, b.y, b.w - 140.0f, b.h), z, k->f.f->small, GW_DIM, 1);
             if (edk_pressed(k, b)) {
                 if (k->ctx->input.keyboard.keys[NK_KEY_SHIFT].down && e->now.prime.s >= 0)
@@ -1687,7 +1688,8 @@ static void panel_list(tab *t, struct nk_rect r)
         all += 6.0f;
     }
     if (!seen_any)
-        edk_label(k, nk_rect(r.x + 14.0f, list.y + 4.0f, r.w - 28.0f, 24.0f), want[0] ? "Nothing is called that." : "Nothing is drawn yet.", k->f.f->ui, GW_DIM, 0);
+        edk_label(k, nk_rect(r.x + 14.0f, list.y + 4.0f, r.w - 28.0f, 24.0f), want[0] ? T(gui_airport_list_none_found) : T(gui_airport_list_nothing_yet),
+                  k->f.f->ui, GW_DIM, 0);
     edk_scroll(k, O_LIST_BAR, nk_rect(r.x + r.w - 10.0f, list.y, 9.0f, list.h), 0, all + 8.0f, list.h, &t->list_top);
     nk_push_scissor(k->cv, clip);
 }
@@ -1699,7 +1701,7 @@ static void panel_problems(tab *t, struct nk_rect r)
     ape *e = &t->e;
     size_t which = 0, i;
     int did;
-    char z[80];
+    char z[240];
     if (t->can_of != e->checked) { /* how many "Fix all" would do: once for each check */
         t->can_of = e->checked;
         t->can = 0;
@@ -1710,12 +1712,10 @@ static void panel_problems(tab *t, struct nk_rect r)
     if (did == EDK_FIX_ALL || did == EDK_FIX_KIND) {
         size_t had = e->issues.n;
         int n = did == EDK_FIX_ALL ? ape_fix_all(e) : ape_fix_kind(e, e->issues.v[which].code);
-        gm_str s;
         ape_check(e);
         n = n <= 0 ? n : had > e->issues.n ? (int)(had - e->issues.n) : 1; /* a point can settle several */
-        gm_str_init(&s, z, sizeof z);
-        gm_str_u64(&s, (uint64_t)(n > 0 ? n : 0));
-        gm_str_puts(&s, n == 1 ? " problem fixed." : " problems fixed.");
+        n = n > 0 ? n : 0;
+        (void)text_snprintf(z, sizeof z, TN(gui_airport_problems_fixed, n), n);
         sbw_say(t->w, n > 0 ? SBW_GOOD : SBW_NOTE, z);
     } else if (did == EDK_FIX || did == EDK_SHOW) {
         sbx_issue x = e->issues.v[which];
@@ -1723,7 +1723,7 @@ static void panel_problems(tab *t, struct nk_rect r)
         if (did == EDK_FIX) {
             int rc = ape_fix(e, &x);
             if (rc < 0)
-                sbw_say(t->w, SBW_WARN, "That problem is gone already, or it cannot be fixed this way.");
+                sbw_say(t->w, SBW_WARN, T(gui_airport_problems_gone));
             else if (rc == 1 && x.surface < 0) {
                 t->panel = P_AIRPORT;
                 if (x.code == SBX_I_ICAO)
@@ -1747,7 +1747,8 @@ static void panel_problems(tab *t, struct nk_rect r)
 static void panel(tab *t, struct nk_rect r)
 {
     edk *k = &t->k;
-    static const char *const NAME[PANELS] = {"Chosen", "Airport", "List", "Problems"};
+    const char *const name[PANELS] = {T(gui_airport_panel_chosen), T(gui_airport_panel_airport), T(gui_airport_panel_list),
+                                      T(gui_airport_panel_problems)};
     struct nk_rect in = nk_rect(r.x + 1.0f, r.y + 38.0f, r.w - 1.0f, r.h - 38.0f);
     struct nk_color dot[PANELS];
     int i;
@@ -1757,7 +1758,7 @@ static void panel(tab *t, struct nk_rect r)
     nk_fill_rect(k->cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, r.x + 0.5f, r.y, r.x + 0.5f, r.y + r.h, 1.0f, GW_LINE);
     nk_stroke_line(k->cv, r.x, r.y + 37.5f, r.x + r.w, r.y + 37.5f, 1.0f, GW_LINE);
-    i = edk_tabs(k, nk_rect(r.x + 4.0f, r.y, r.w - 8.0f, 38.0f), NAME, dot, PANELS, t->panel);
+    i = edk_tabs(k, nk_rect(r.x + 4.0f, r.y, r.w - 8.0f, 38.0f), name, dot, PANELS, t->panel);
     if (i >= 0) {
         t->panel = i;
         t->list_to = i == P_LIST;
@@ -1818,7 +1819,7 @@ static void xplane(tab *t)
     if (t->xp == NULL)
         t->xp = sxp_new(t->w, &t->k);
     if (t->xp == NULL) {
-        sbw_say(t->w, SBW_ERROR, "Out of memory.");
+        sbw_say(t->w, SBW_ERROR, T(gui_airport_no_memory));
         return;
     }
     (void)edk_flush(&t->k);
@@ -1834,11 +1835,11 @@ static void xp_use(void *ud)
     tab *t = ud;
     sbx_apt a;
     aptdat_airport raw;
-    char z[160];
+    char z[400];
     if (t->xp == NULL || sxp_made(t->xp) == NULL || xpd_take(sxp_data(t->xp), &a, &raw) != 0)
         return;
     doc_fresh(t);
-    words(z, sizeof z, a.icao[0] ? a.icao : raw.info.id, " of X-Plane's data is here to be edited. It is not saved yet.", "");
+    (void)text_snprintf(z, sizeof z, T(gui_xplane_used), a.icao[0] ? a.icao : raw.info.id);
     ape_reset(&t->e, &a, 0);
     edd_made(&t->d);
     sxb_set(&t->behind, &raw, 0);
@@ -1850,10 +1851,10 @@ static void xp_use(void *ud)
 static void xp_behind(tab *t)
 {
     aptdat_airport raw;
-    char z[160];
+    char z[400];
     if (xpd_take(sxp_data(t->xp), NULL, &raw) != 0)
         return;
-    words(z, sizeof z, "What X-Plane has of ", raw.info.icao[0] ? raw.info.icao : raw.info.id, " is behind the airport now. \"Show\" on the map hides it.");
+    (void)text_snprintf(z, sizeof z, T(gui_xplane_behind), raw.info.icao[0] ? raw.info.icao : raw.info.id);
     sxb_set(&t->behind, &raw, 1);
     t->behind_off = 0;
     t->xp_page = 0;
@@ -1867,10 +1868,10 @@ static void xp_why_not(tab *t, char *out, size_t cap)
     const xpd_result *m = sxp_made(t->xp);
     sbx_pt lo, hi, here, there;
     double nm;
-    gm_str s;
+    char miles[24];
     out[0] = '\0';
     if (!t->d.open || (ape_blank(&t->e) && !t->drawing)) {
-        gw_copy(out, cap, "This is for an airport that is open already, or begun: there is none");
+        gw_copy(out, cap, T(gui_xplane_take_trace_no_airport));
         return;
     }
     if (m == NULL || !m->have_raw)
@@ -1889,15 +1890,13 @@ static void xp_why_not(tab *t, char *out, size_t cap)
     nm = sbx_dist_nm(here, there);
     if (nm <= BEHIND_NM)
         return;
-    gm_str_init(&s, out, cap);
-    gm_str_puts(&s, "It is ");
-    gm_str_fixed(&s, nm, 0);
-    gm_str_puts(&s, " nm from the airport that is open");
+    number(miles, sizeof miles, nm, 0);
+    (void)text_snprintf(out, cap, T(gui_xplane_take_trace_far), miles);
 }
 
 static void xp_page(tab *t, struct nk_rect r)
 {
-    char why[120];
+    char why[EDK_WHY];
     int did;
     xp_why_not(t, why, sizeof why);
     did = sxp_page(t->xp, r, why[0] ? why : NULL);
@@ -1919,41 +1918,44 @@ static void begin(tab *t, struct nk_rect r)
     int lib = edd_has_library(&t->d), can;
     sbx_pt p;
     k->about = 0;
-    gw_text(k->cv, x, y, "Begin with an airport", k->f.f->title, GW_TEXT);
+    gw_text(k->cv, x, y, T(gui_airport_begin_title), k->f.f->title, GW_TEXT);
     y += 40.0f;
     b = nk_rect(x, y, w, 92.0f);
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
-    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), "A file", k->f.f->bold, GW_TEXT, 0);
-    edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), "openfsd's own (.airport.json) or TWRTrainer's (.apt). You can also drop it on this window.", k->f.f->small, GW_DIM, 0);
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file", EDK_PRIMARY, 1, "Open an airport (Ctrl+O)")) {
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), T(gui_airport_begin_file), k->f.f->bold, GW_TEXT, 0);
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), T(gui_airport_begin_file_text), k->f.f->small, GW_DIM, 0);
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), T(gui_airport_begin_file_open), EDK_PRIMARY, 1,
+                   T(gui_airport_begin_file_open_tip))) {
         filebox_ask a;
         memset(&a, 0, sizeof a);
-        a.title = "Open an airport";
-        a.what = "Airports";
+        a.title = T(gui_airport_begin_dialog_title);
+        a.what = T(gui_airport_begin_dialog_files);
         a.exts = SBW_EXT_AIRPORT;
         a.done = ask_open;
         a.ud = t;
         sbw_file(t->w, &a);
     }
-    if (edk_drop_button(k, nk_rect(b.x + 154.0f, b.y + 56.0f, 160.0f, 28.0f), "From the server", EDK_PLAIN, lib,
-                        lib ? "The airports in the server's library" : sbw_can_send(t->w) ? "The server has no airports yet" : "This window has no connection to a server"))
+    if (edk_drop_button(k, nk_rect(b.x + 154.0f, b.y + 56.0f, 160.0f, 28.0f), T(gui_airport_begin_server), EDK_PLAIN, lib,
+                        lib ? T(gui_airport_begin_server_tip) : sbw_can_send(t->w) ? T(gui_airport_begin_server_none) : T(gui_airport_begin_server_offline)))
         edd_library(&t->d, nk_rect(b.x + 154.0f, b.y + 56.0f, 160.0f, 28.0f));
     y += 104.0f;
     b = nk_rect(x, y, w, 92.0f);
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
-    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), "X-Plane's data", k->f.f->bold, GW_TEXT, 0);
-    edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), "An airport of the X-Plane on this computer, or of any apt.dat, with its runways, taxiways and stands.", k->f.f->small, GW_DIM, 0);
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Find an airport", EDK_PLAIN, 1, "Look for it by code or name, and see it before anything is changed"))
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), T(gui_airport_begin_xplane), k->f.f->bold, GW_TEXT, 0);
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), T(gui_airport_begin_xplane_text), k->f.f->small, GW_DIM, 0);
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), T(gui_airport_begin_xplane_find), EDK_PLAIN, 1,
+                   T(gui_airport_begin_xplane_find_tip)))
         xplane(t);
     y += 104.0f;
     b = nk_rect(x, y, w, 92.0f);
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
-    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), "Nothing: draw it", k->f.f->bold, GW_TEXT, 0);
-    edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), "Say where it is, and the map opens there. The coast helps to find the place.", k->f.f->small, GW_DIM, 0);
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), T(gui_airport_begin_draw), k->f.f->bold, GW_TEXT, 0);
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), T(gui_airport_begin_draw_text), k->f.f->small, GW_DIM, 0);
     (void)edk_field(k, F_NEW_CODE, nk_rect(b.x + 16.0f, b.y + 56.0f, 90.0f, 28.0f), t->new_code, "EIDW", 0);
     (void)edk_field(k, F_NEW_PLACE, nk_rect(b.x + 114.0f, b.y + 56.0f, 230.0f, 28.0f), t->new_place, "53.42 -6.27", 0);
     can = ape_parse_pt(t->new_place, &p) == 0;
-    if (edk_button(k, nk_rect(b.x + 352.0f, b.y + 56.0f, 110.0f, 28.0f), "Begin", EDK_PLAIN, can, can ? NULL : "Say where it is first: latitude and longitude"))
+    if (edk_button(k, nk_rect(b.x + 352.0f, b.y + 56.0f, 110.0f, 28.0f), T(gui_airport_begin_draw_begin), EDK_PLAIN, can,
+                   can ? NULL : T(gui_airport_begin_draw_why)))
         edd_then(&t->d, begin_empty);
 }
 
@@ -2042,14 +2044,17 @@ static void frame(void *p, const sbw_frame *f)
     edk *k = &t->k;
     struct nk_rect a = f->area, bar = nk_rect(a.x, a.y, a.w, BAR), rest;
     float side = a.w < 1100.0f ? 300.0f : 330.0f, off;
-    static const edk_item MORE = {.text = "From X-Plane's data", .id = M_XPLANE};
+    edk_item more;
+    memset(&more, 0, sizeof more);
+    more.text = T(gui_xplane_menu);
+    more.id = M_XPLANE;
     edk_begin(k, f);
     keys(t);
     if (t->e.now.rev != t->seen) {
         t->seen = t->e.now.rev;
         t->changed_at = f->now;
     }
-    (void)edd_bar(&t->d, bar, &MORE, 1);
+    (void)edd_bar(&t->d, bar, &more, 1);
     if (edd_picked(&t->d) == M_XPLANE)
         xplane(t);
     if (t->xp_page && t->e.now.rev != t->xp_rev)
@@ -2118,7 +2123,7 @@ static void *open_tab(sbw *w)
     t->show = SBC_SHOW_ALL;
     t->problems.fix = fix_label;
     t->problems.ud = t;
-    t->problems.none = "Nothing is wrong with it.";
+    t->problems.none = T(gui_airport_nothing_wrong);
     edd_init(&t->d, w, &t->k, &OPS, t);
     return t;
 }
@@ -2155,10 +2160,15 @@ static int save(void *p)
 static int waits(void *p) { return edd_waits(&((tab *)p)->d); }
 static void poll(void *p) { edd_transfers(&((tab *)p)->d); }
 
-static const char *const HELP[] = {"V", "Select", "T", "Draw a taxiway", "R", "Draw a runway", "P", "Put stands", "H", "Put hold points",
-                                   "W", "Try a route", "Enter", "End the line being drawn", "F2", "Rename what is chosen",
-                                   "Del", "Delete what is chosen", "Ctrl+D", "Duplicate it", "Ctrl+A", "Choose everything",
-                                   "Arrows", "Move it by a foot, with Shift by ten", "F", "See what is chosen close up", "0 + -", "All, closer, farther",
-                                   "Ctrl+Z", "Undo, with Shift do again", "Ctrl+S", "Save, with Shift under a new name", "Ctrl+N", "A new airport", NULL};
+static const text_ref HELP[] = {
+    TR(gui_sweatbox_key_v), TR(gui_sweatbox_help_airport_select), TR(gui_sweatbox_key_t), TR(gui_sweatbox_help_airport_taxiway),
+    TR(gui_sweatbox_key_r), TR(gui_sweatbox_help_airport_runway), TR(gui_sweatbox_key_p), TR(gui_sweatbox_help_airport_stands),
+    TR(gui_sweatbox_key_h), TR(gui_sweatbox_help_airport_holds), TR(gui_sweatbox_key_w), TR(gui_sweatbox_help_airport_route),
+    TR(gui_sweatbox_key_enter), TR(gui_sweatbox_help_airport_enter), TR(gui_sweatbox_key_f2), TR(gui_sweatbox_help_airport_rename),
+    TR(gui_sweatbox_key_del), TR(gui_sweatbox_help_airport_del), TR(gui_sweatbox_key_ctrl_d), TR(gui_sweatbox_help_airport_duplicate),
+    TR(gui_sweatbox_key_ctrl_a), TR(gui_sweatbox_help_airport_all), TR(gui_sweatbox_key_arrows), TR(gui_sweatbox_help_airport_arrows),
+    TR(gui_sweatbox_key_f), TR(gui_sweatbox_help_airport_look), TR(gui_sweatbox_key_zoom), TR(gui_sweatbox_help_airport_zoom),
+    TR(gui_sweatbox_key_ctrl_z), TR(gui_sweatbox_help_airport_undo), TR(gui_sweatbox_key_ctrl_s), TR(gui_sweatbox_help_airport_save),
+    TR(gui_sweatbox_key_ctrl_n), TR(gui_sweatbox_help_airport_new), NULL};
 
-const sbw_tab sbx_tab_airport = {"Airport", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};
+const sbw_tab sbx_tab_airport = {TR(gui_sweatbox_tab_airport), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};

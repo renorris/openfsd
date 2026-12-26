@@ -42,6 +42,18 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal("--voice x", string.Join(" ", o.ClientArguments), "the client's own options");
         }
 
+        // With --language the user chose it in openfsd's client; else it is Windows'.
+        public static void LanguageOption()
+        {
+            var o = P("--language pt-BR");
+            Assert.Equal("pt-BR", o.Language);
+            Assert.True(o.LanguageChosen, "chosen");
+            o = P("--headless --join openfsd://h#k --cid 5");
+            Assert.Equal(System.Globalization.CultureInfo.CurrentUICulture.Name, o.Language);
+            Assert.True(!o.LanguageChosen, "not chosen");
+            Assert.Throws<ArgumentException>(() => P("--language"));
+        }
+
         // A plug-in may bring a newer library than the adapter's own; neither gets the other's.
         public static void AssembliesByName()
         {
@@ -138,9 +150,9 @@ namespace Openfsd.Adapters.Tests
         public static void Account()
         {
             var o = new LaunchOptions { Network = "Dublin\nNet", RealName = "Ann Example", Cid = 1234 };
-            Assert.Equal("Dublin Net · Ann Example (1234)", NetText.Account(o));
+            Assert.Equal(Text.ManagedAccountLine("Dublin Net", "Ann Example", 1234), NetText.Account(o));
             o.RealName = null;
-            Assert.Equal("Dublin Net · CID 1234", NetText.Account(o));
+            Assert.Equal(Text.ManagedAccountNoName("Dublin Net", 1234), NetText.Account(o));
             o.Network = new string('x', 500);
             Assert.True(NetText.Account(o).Length < 80, "short");
         }
@@ -148,11 +160,11 @@ namespace Openfsd.Adapters.Tests
         public static void Offline()
         {
             Func<int, int, string, string> f = (code, error, text) => NetText.Offline(new OaEvent { Code = code, Error = error, Text = text }, "Net");
-            Assert.Equal("Disconnected from Net.", f(OaOffline.Requested, 0, "x"));
-            Assert.True(f(OaOffline.Refused, 6, "").Contains("does not know this CID and password"), "password");
-            Assert.Equal("Net refused the login: odd reason", f(OaOffline.Refused, 99, "odd\nreason"));
-            Assert.Equal("You were removed from Net: be nice", f(OaOffline.Killed, 0, "be nice"));
-            Assert.True(f(OaOffline.Unreachable, 0, "timeout").StartsWith("Could not reach Net."), "unreachable");
+            Assert.Equal(Text.ManagedSessionEndedDisconnected("Net"), f(OaOffline.Requested, 0, "x"));
+            Assert.Equal(Text.ManagedSessionRefusedPassword("Net"), f(OaOffline.Refused, 6, ""));
+            Assert.Equal(Text.ManagedSessionRefusedOtherBecause("Net", "odd reason"), f(OaOffline.Refused, 99, "odd\nreason"));
+            Assert.Equal(Text.ManagedSessionEndedRemovedBecause("Net", "be nice"), f(OaOffline.Killed, 0, "be nice"));
+            Assert.Equal(Text.ManagedSessionEndedUnreachable("Net"), f(OaOffline.Unreachable, 0, "timeout"));
             for (int code = 0; code <= 5; code++)
                 for (int error = 0; error <= 42; error++)
                     Assert.True(f(code, error, null).EndsWith("."), "a sentence for " + code + "/" + error);

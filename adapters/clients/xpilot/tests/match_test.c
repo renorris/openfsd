@@ -4,7 +4,8 @@
 /* The places of the client's voice, found by the adapter's own resolver in the official program, read as data:
  *   match_test EXE_IMAGE   (the program laid out as in memory, from tools/image.py)
  * And that a program which is not quite that one gives no voice: the bytes of the places, the calls that lead to them, and
- * a name are changed in turn, and each time nothing may be found, or the right places all the same. Takes minutes. */
+ * a name are changed in turn, and each time nothing may be found, or the right places all the same. Takes minutes.
+ * Built with ../native/match.c, adapters/native/scan.c, src/core/text.c and build/gen/text/{langs,adapters}.c. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

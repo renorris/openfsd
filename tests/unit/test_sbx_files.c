@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "harness.h"
+#include "sbx_text.h"
 #include "suites.h"
 
 #include "core/buf.h"
@@ -19,6 +20,7 @@
 #include "sweatbox/apt.h"
 #include "sweatbox/aptdat.h"
 #include "sweatbox/native.h"
+#include "text/sweatbox.h"
 
 #define DIR_FIX "tests/fixtures/sweatbox/"
 
@@ -62,15 +64,6 @@ static void load(const char *name, sbx_apt *a)
     b = slurp(path, &n);
     T_EQ_INT(sbx_apt_read(slice_make(b, n), a, NULL), 0);
     free(b);
-}
-
-static int has_text(const sbx_issues *is, const char *part)
-{
-    size_t i;
-    for (i = 0; i < is->n; i++)
-        if (strstr(is->v[i].text, part) != NULL)
-            return 1;
-    return 0;
 }
 
 static const sbx_issue *find_code(const sbx_issues *is, int code)
@@ -443,16 +436,16 @@ static void test_apt_lenient(void)
     T_ASSERT(i >= 0 && sbx_apt_next_part(&a, i) == i + 1 && sbx_apt_next_part(&a, i + 1) == -1);
     T_ASSERT(sbx_apt_find(&a, SBX_HOLD, "H1", NULL) >= 0);
     T_EQ_INT(a.ns, 7); /* and not B, with one point */
-    T_ASSERT(has_text(&is, "\"ga-1\" is called") || has_text(&is, "TWRTrainer would refuse the name \"ga-1\""));
-    T_ASSERT(has_text(&is, "Parking space 1 is there already"));
-    T_ASSERT(has_text(&is, "several sections for taxiway A"));
-    T_ASSERT(has_text(&is, "no section \"GATE\""));
-    T_ASSERT(has_text(&is, "Unknown line"));
-    T_ASSERT(has_text(&is, "Taxiway B has fewer than two points"));
-    T_ASSERT(has_text(&is, "has one point"));
+    T_ASSERT(has_text(&is, T(sweatbox_apt_read_name_refused), "ga-1"));
+    T_ASSERT(has_text(&is, T(sweatbox_apt_read_twice_renamed_parking), "1", "1_2"));
+    T_ASSERT(has_text(&is, T(sweatbox_apt_read_taxiway_parts), "A"));
+    T_ASSERT(has_text(&is, T(sweatbox_apt_read_no_section), "GATE"));
+    T_ASSERT(has_text(&is, T(sweatbox_apt_read_unknown_line)));
+    T_ASSERT(has_text(&is, T(sweatbox_apt_read_few_points_taxiway), "B"));
+    T_ASSERT(has_text(&is, T(sweatbox_apt_read_one_point_parking), "ga-1"));
     T_EQ_INT(is.errors, 4);
     for (i = 0; (size_t)i < is.n; i++)
-        if (strstr(is.v[i].text, "no section") != NULL)
+        if (text_like(is.v[i].text, T(sweatbox_apt_read_no_section)) != NULL)
             T_EQ_INT(is.v[i].line, 35);
     sbx_issues_free(&is);
     /* nothing of the text is lost, and writing settles */
@@ -538,9 +531,12 @@ static void test_apt_export(void)
     T_EQ_STR(b.s[4].name, "B1");
     T_EQ_STR(b.s[5].name, "B_12");
     T_ASSERT(b.s[0].npt == 3 && b.s[1].npt == 3); /* the crossing */
-    T_ASSERT(has_text(&lost, "part of taxiway A is called A2") && has_text(&lost, "1-B is called B1"));
-    T_ASSERT(has_text(&lost, "airport's name") && has_text(&lost, "1 parking spaces") && has_text(&lost, "1 frequencies"));
-    T_ASSERT(has_text(&lost, "no jet airlines") && has_text(&lost, "points were added"));
+    T_ASSERT(has_text(&lost, T(sweatbox_apt_write_taxiway_part), "A", "A2"));
+    T_ASSERT(has_text(&lost, T(sweatbox_apt_write_renamed_taxiway), "1-B", "B1"));
+    T_ASSERT(has_text(&lost, T(sweatbox_apt_write_left_name)));
+    T_ASSERT(has_text(&lost, TN(sweatbox_apt_write_left_parking, 1), 1));
+    T_ASSERT(has_text(&lost, TN(sweatbox_apt_write_left_frequencies, 1), 1));
+    T_ASSERT(has_text(&lost, T(sweatbox_apt_write_no_jets)) && has_like(&lost, TN(sweatbox_apt_write_points_added, 2)));
     T_EQ_INT(lost.errors, 0);
     sbx_issues_free(&lost);
     sbx_apt_free(&b);
@@ -834,7 +830,8 @@ static void test_air(void)
     T_EQ_INT(a.n, 5);
     T_EQ_INT(sbx_air_count(&a), 2);
     T_EQ_INT(is.errors, 2);
-    T_ASSERT(has_text(&is, "AWE1236") && has_text(&is, "16 fields") && has_text(&is, "no aircraft after"));
+    T_ASSERT(has_text(&is, T(sweatbox_air_read_callsign_blank), "AWE1236"));
+    T_ASSERT(has_text(&is, T(sweatbox_air_read_bad_fields), "BAD LINE") && has_text(&is, T(sweatbox_air_read_nothing_after)));
     T_EQ_STR(a.e[0].text, "Morning wave\n\ntwo of them");
     d = &a.e[1].ac;
     T_EQ_STR(d->callsign, "EIN123");
@@ -856,7 +853,7 @@ static void test_air(void)
     buf_init(&out, SBX_FILE_MAX);
     T_EQ_INT(sbx_air_write(&a, &out, &is), 0);
     T_EQ_INT(refused_air(&out), 0);
-    T_ASSERT(has_text(&is, "destination")); /* it is empty */
+    T_ASSERT(has_text(&is, TN(sweatbox_air_write_no_airports, 1), 1, "AWE1236")); /* it is empty */
     sbx_issues_free(&is);
     buf_putc(&out, '\0');
     T_EQ_STR(out.p, "; Morning wave\r\n;\r\n; two of them\r\n;@ delay=120\r\n;@ do=taxi b a 10r\r\n" PARKED
@@ -929,38 +926,40 @@ static void test_place(void)
     sbx_issues is;
     sbx_runway r;
     sbx_pt mid;
-    char err[120] = "";
+    char err[120] = "", want[120];
     int i;
     T_CASE("place");
     load("EIDW.apt", &a);
     sbx_acdef_init(&d);
     T_EQ_STR(d.type, "C172");
     T_ASSERT(d.engine == 'P' && d.squawk == 1200 && !d.resolved);
-    T_EQ_INT(sbx_place_parking(&d, &a, "ga10", err, sizeof err), 0);
+    T_EQ_INT(sbx_place_parking(&d, &a, "ga10", TEXT_ENGLISH, err, sizeof err), 0);
     T_ASSERT(d.resolved && d.alt_ft == 242 && d.speed_kt == 0 && d.at == SBX_AT_PARKING);
     T_EQ_STR(d.at_name, "GA10");
     i = sbx_apt_find(&a, SBX_PARKING, "101", NULL); /* taxiway F is west of it: nose to the east */
-    T_EQ_INT(sbx_place_parking(&d, &a, "101", err, sizeof err), 0);
+    T_EQ_INT(sbx_place_parking(&d, &a, "101", TEXT_ENGLISH, err, sizeof err), 0);
     T_ASSERT(i >= 0 && d.pos.lat == a.s[i].pt[0].lat && fabs(sbx_angle(d.heading, 90)) < 20);
     if (i >= 0) {
         a.s[i].have_heading = 1;
         a.s[i].heading = 359;
-        T_EQ_INT(sbx_place_parking(&d, &a, "101", err, sizeof err), 0);
+        T_EQ_INT(sbx_place_parking(&d, &a, "101", TEXT_ENGLISH, err, sizeof err), 0);
         T_ASSERT(near(d.heading, 0.5, 1e-9)); /* magnetic */
     }
-    T_EQ_INT(sbx_place_parking(&d, &a, "999", err, sizeof err), -1);
-    T_EQ_STR(err, "There is no parking space 999");
+    T_EQ_INT(sbx_place_parking(&d, &a, "999", TEXT_ENGLISH, err, sizeof err), -1);
+    text_snprintf(want, sizeof want, TE(sweatbox_place_no_stand), "999");
+    T_EQ_STR(err, want);
     d.engine = 'J';
-    T_EQ_INT(sbx_place_final(&d, &a, "28l", 8, err, sizeof err), 0);
+    T_EQ_INT(sbx_place_final(&d, &a, "28l", 8, TEXT_ENGLISH, err, sizeof err), 0);
     T_EQ_INT(sbx_apt_runway(&a, "28L", &r), 0);
     T_ASSERT(near(sbx_dist_nm(d.pos, r.threshold), 8, 0.001) && near(d.alt_ft, 242 + 8 * 318.4, 1));
     T_ASSERT(near(d.heading, 276.7, 0.4) && d.speed_kt > 150 && d.speed_kt < 200);
-    T_ASSERT(sbx_place_final(&d, &a, "9", 8, err, sizeof err) == -1 && sbx_place_final(&d, &a, "28L", 501, err, sizeof err) == -1);
-    T_EQ_INT(sbx_place_radial(&d, &a, 200, 6, 1500, err, sizeof err), 0);
+    T_ASSERT(sbx_place_final(&d, &a, "9", 8, TEXT_ENGLISH, err, sizeof err) == -1 &&
+             sbx_place_final(&d, &a, "28L", 501, TEXT_ENGLISH, err, sizeof err) == -1);
+    T_EQ_INT(sbx_place_radial(&d, &a, 200, 6, 1500, TEXT_ENGLISH, err, sizeof err), 0);
     T_EQ_INT(sbx_apt_centre(&a, &mid), 0);
     T_ASSERT(near(sbx_bearing(mid, d.pos), 198.5, 0.05) && near(sbx_dist_nm(mid, d.pos), 6, 0.001));
     T_ASSERT(d.heading == 20 && d.alt_ft == 1500 && d.speed_kt > 0);
-    T_EQ_INT(sbx_place_radial(&d, &a, 361, 6, 1500, err, sizeof err), -1);
+    T_EQ_INT(sbx_place_radial(&d, &a, 361, 6, 1500, TEXT_ENGLISH, err, sizeof err), -1);
 
     T_CASE("resolve");
     sbx_air_init(&s);

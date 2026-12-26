@@ -3,11 +3,12 @@
 
 #include "ops/health.h"
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/buf.h"
 #include "core/log.h"
+#include "text/server.h"
 
 #define LAG_WINDOW 5          /* seconds of lag history readiness looks at */
 #define PROBE_EVERY_MS 1000
@@ -153,87 +154,74 @@ static void probe_start(health *h, long long now)
 
 /* ---- reasons ---- */
 
-static void add_reason(health_report *r, const char *a, long long v1, const char *b, long long v2, const char *c)
+/* One more, while there is room. */
+static void add_reason(health_report *r, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static void add_reason(health_report *r, const char *fmt, ...)
 {
-    buf t;
+    va_list ap;
     if (r->n_reasons >= HEALTH_MAX_REASONS)
         return;
-    buf_init(&t, HEALTH_REASON_MAX - 1);
-    buf_puts(&t, a);
-    if (b) {
-        buf_put_i64(&t, v1);
-        buf_puts(&t, b);
-        if (c) {
-            buf_put_i64(&t, v2);
-            buf_puts(&t, c);
-        }
-    }
-    if (!t.err && t.len) {
-        memcpy(r->reasons[r->n_reasons], t.p, t.len);
-        r->reasons[r->n_reasons][t.len] = '\0';
-        r->n_reasons++;
-    }
-    buf_free(&t);
+    va_start(ap, fmt);
+    (void)text_vsnprintf(r->reasons[r->n_reasons++], HEALTH_REASON_MAX, fmt, ap);
+    va_end(ap);
 }
 
 /* The overload checks; returns how many failed. */
-static int load_reasons(const health *h, long long now, health_report *r)
+static int load_reasons(const health *h, long long now, text_lang lang, health_report *r)
 {
     const health_config *c = &h->cfg;
     int n = 0, lag = lag_window_max(h);
     if (c->loop_lag_ms > 0 && lag > c->loop_lag_ms) {
-        add_reason(r, "event loop lag ", lag, " ms (limit ", c->loop_lag_ms, " ms)");
+        add_reason(r, TL(lang, server_health_loop_lag), lag, c->loop_lag_ms);
         n++;
     }
     if (c->store_ms > 0) {
         if (h->probing && now - h->probe_sent_ms > c->store_ms) {
-            add_reason(r, "store: no answer for ", now - h->probe_sent_ms, " ms (limit ", c->store_ms, " ms)");
+            add_reason(r, TL(lang, server_health_store_no_answer), now - h->probe_sent_ms, c->store_ms);
             n++;
         } else if (h->probed && h->store_rc == 0 && h->store_ms > c->store_ms) {
-            add_reason(r, "store: last probe took ", h->store_ms, " ms (limit ", c->store_ms, " ms)");
+            add_reason(r, TL(lang, server_health_store_slow), h->store_ms, c->store_ms);
             n++;
         }
     }
     if (c->worker_queue > 0 && h->load.worker_queue > c->worker_queue) {
-        add_reason(r, "worker queue ", (long long)h->load.worker_queue, " jobs (limit ", (long long)c->worker_queue,
-                   ")");
+        add_reason(r, TL(lang, server_health_worker_queue), h->load.worker_queue, c->worker_queue);
         n++;
     }
     if (c->backlog_bytes > 0 && h->load.backlog_bytes > c->backlog_bytes) {
-        add_reason(r, "output backlog ", (long long)h->load.backlog_bytes, " bytes (limit ",
-                   (long long)c->backlog_bytes, ")");
+        add_reason(r, TL(lang, server_health_backlog), (unsigned long long)h->load.backlog_bytes,
+                   (unsigned long long)c->backlog_bytes);
         n++;
     }
     return n;
 }
 
-void health_check(const health *h, long long now, health_report *out)
+void health_check(const health *h, long long now, text_lang lang, health_report *out)
 {
+    char why[HEALTH_REASON_MAX];
     memset(out, 0, sizeof *out);
     out->draining = h->draining;
     out->overloaded = h->overloaded;
     out->loop_lag_ms = lag_window_max(h);
     out->store_ms = h->store_ms;
     if (h->draining)
-        add_reason(out, "draining: shutting down", 0, NULL, 0, NULL);
+        add_reason(out, "%s", TL(lang, server_health_draining));
     if (!h->probed)
-        add_reason(out, "starting: store not probed yet", 0, NULL, 0, NULL);
+        add_reason(out, "%s", TL(lang, server_health_starting));
     else if (h->store_rc != 0)
-        add_reason(out, "store: last probe failed", 0, NULL, 0, NULL);
-    load_reasons(h, now, out);
+        add_reason(out, "%s", TL(lang, server_health_store_failed));
+    load_reasons(h, now, lang, out);
     if (h->load.max_connections > 0 && h->load.connections >= h->load.max_connections)
-        add_reason(out, "fsd: at the connection limit (", (long long)h->load.max_connections, ")", 0, NULL);
+        add_reason(out, TL(lang, server_health_connection_limit), (unsigned long)h->load.max_connections);
     if (h->cfg.cluster_ready) {
-        char why[HEALTH_REASON_MAX];
         why[0] = '\0';
-        if (!h->cfg.cluster_ready(h->cfg.cluster_ctx, why, sizeof why))
-            add_reason(out, why[0] ? why : "cluster: not ready", 0, NULL, 0, NULL);
+        if (!h->cfg.cluster_ready(h->cfg.cluster_ctx, lang, why, sizeof why))
+            add_reason(out, "%s", why[0] ? why : TL(lang, server_health_cluster_not_ready));
     }
     if (h->cfg.roles_ready) {
-        char why[HEALTH_REASON_MAX];
         why[0] = '\0';
-        if (!h->cfg.roles_ready(h->cfg.roles_ctx, why, sizeof why))
-            add_reason(out, why[0] ? why : "roles: not ready", 0, NULL, 0, NULL);
+        if (!h->cfg.roles_ready(h->cfg.roles_ctx, lang, why, sizeof why))
+            add_reason(out, "%s", why[0] ? why : TL(lang, server_health_roles_not_ready));
     }
     out->ready = out->n_reasons == 0;
 }
@@ -241,7 +229,8 @@ void health_check(const health *h, long long now, health_report *out)
 void health_tick(health *h, long long now, const health_load *load)
 {
     health_report r;
-    int bad;
+    const char *why;
+    int bad, sheds = h->cfg.shed && h->cfg.on_overload;
     h->load = *load;
     /* Close this second's lag sample. */
     h->lag_win[h->lag_pos] = h->lag_cur_ms;
@@ -251,7 +240,8 @@ void health_tick(health *h, long long now, const health_load *load)
         probe_start(h, now);
 
     memset(&r, 0, sizeof r);
-    bad = load_reasons(h, now, &r) > 0 || (h->probed && h->store_rc != 0);
+    bad = load_reasons(h, now, TEXT_ENGLISH, &r) > 0 || (h->probed && h->store_rc != 0);
+    why = r.n_reasons ? r.reasons[0] : TE(server_health_log_why_probe_failing);
     if (bad) {
         h->bad_streak++;
         h->good_streak = 0;
@@ -263,19 +253,23 @@ void health_tick(health *h, long long now, const health_load *load)
         h->overloaded = 1;
         h->episodes++;
         h->last_warn_ms = now;
-        log_warn("health: overloaded (%s)%s", r.n_reasons ? r.reasons[0] : "store probe failing",
-                 h->cfg.shed && h->cfg.on_overload ? "; refusing new FSD logins" : "");
-        if (h->cfg.shed && h->cfg.on_overload)
+        if (sheds)
+            log_warn(TE(server_health_log_overloaded_refusing), why);
+        else
+            log_warn(TE(server_health_log_overloaded), why);
+        if (sheds)
             h->cfg.on_overload(h->cfg.overload_ctx, 1);
     } else if (h->overloaded && h->good_streak >= RECOVER_AFTER) {
         h->overloaded = 0;
-        log_info("health: load back under the limits%s",
-                 h->cfg.shed && h->cfg.on_overload ? "; accepting FSD logins again" : "");
-        if (h->cfg.shed && h->cfg.on_overload)
+        if (sheds)
+            log_info(TE(server_health_log_recovered_accepting));
+        else
+            log_info(TE(server_health_log_recovered));
+        if (sheds)
             h->cfg.on_overload(h->cfg.overload_ctx, 0);
     } else if (h->overloaded && bad && now - h->last_warn_ms >= WARN_EVERY_MS) {
         h->last_warn_ms = now;
-        log_warn("health: still overloaded (%s)", r.n_reasons ? r.reasons[0] : "store probe failing");
+        log_warn(TE(server_health_log_still_overloaded), why);
     }
 }
 

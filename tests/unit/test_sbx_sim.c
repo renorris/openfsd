@@ -33,13 +33,14 @@ static void test_table(void)
             size_t n;
             play_cmd(s, id, word);
             if (c->flags & SBX_C_DESK) {
-                if (strstr(play_said, "is not a command for the simulation") == NULL)
+                if (!play_like(play_said, TE(sweatbox_refused_not_simulation)))
                     t_fail(__FILE__, __LINE__, "%s: %s", word, play_said);
-            } else if (strstr(play_said, "Invalid command") != NULL || strstr(play_said, "not a command") != NULL)
+            } else if (play_like(play_said, TE(sweatbox_refused_command)) ||
+                       play_like(play_said, TE(sweatbox_refused_not_simulation)))
                 t_fail(__FILE__, __LINE__, "%s: %s", word, play_said);
             t_checks++;
             if (first && (c->flags & SBX_C_AIRCRAFT) && !(c->flags & SBX_C_DESK))
-                NO(0, word, "needs an aircraft");
+                NO(0, word, play_text(TE(sweatbox_refused_needs_aircraft), c->name));
             first = 0;
             if (*p == '\0')
                 break;
@@ -50,11 +51,11 @@ static void test_table(void)
         }
         /* the example is a whole command: the simulation knows all of its words */
         play_cmd(s, id, c->example);
-        if (!(c->flags & SBX_C_DESK) && strstr(play_said, "Invalid command") != NULL)
+        if (!(c->flags & SBX_C_DESK) && play_like(play_said, TE(sweatbox_refused_command)))
             t_fail(__FILE__, __LINE__, "%s: %s", c->example, play_said);
     }
-    NO(id, "fly", "Invalid command: fly");
-    NO(id, "", "Invalid command");
+    NO(id, "fly", play_text(TE(sweatbox_refused_command), "fly"));
+    NO(id, "", play_text(TE(sweatbox_refused_command), ""));
     sbx_sim_free(s);
 }
 
@@ -75,13 +76,13 @@ static void test_flight(void)
     OK(id, "taxi g1 m f b b7 28l");
     UNTIL(id, SBX_ST_HOLD_SHORT, 600);
     T_EQ_STR(play_at(s, id)->hold_short, "28L");
-    T_ASSERT(strstr(play_heard, "Holding short of 28L.") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_holding_short), "28L")));
     c = sim_get(s, id);
     T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
     dist = fabs(rw_w(&rv, c->p)) - c->t->length_ft / 2.0;
     T_ASSERT(dist > 60.0 && dist < 400.0); /* the nose, from the middle of the runway */
-    NO(id, "res", "departure runway");
-    NO(id, "cross 28L", "departure runway");
+    NO(id, "res", TE(sweatbox_refused_at_departure_runway));
+    NO(id, "cross 28L", TE(sweatbox_refused_at_departure_runway));
     OK(id, "pos");
     UNTIL(id, SBX_ST_POSITION, 30);
     play_run(s, 40);
@@ -95,7 +96,7 @@ static void test_flight(void)
     UNTIL(id, SBX_ST_CROSSWIND, 200);
     UNTIL(id, SBX_ST_DOWNWIND, 200);
     play_run(s, 90);
-    T_ASSERT(strstr(play_heard, "Midfield on the downwind, runway 28L.") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_midfield), "28L")));
     T_ASSERT(fabs(play_at(s, id)->alt_ft - 1200.0) < 20.0);
     UNTIL(id, SBX_ST_BASE, 300);
     UNTIL(id, SBX_ST_FINAL, 200);
@@ -106,7 +107,7 @@ static void test_flight(void)
     OK(id, "fs");
     UNTIL(id, SBX_ST_LANDING, 900);
     UNTIL(id, SBX_ST_CLEAR, 200);
-    T_ASSERT(strstr(play_heard, "Clear of runway 28L on B4.") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "28L", "B4")));
     c = sim_get(s, id);
     T_ASSERT(fabs(rw_w(&rv, c->p)) - c->t->length_ft / 2.0 > 60.0);
     OK(id, "taxi b4 b f m g1 @GA2 hs 16");
@@ -116,7 +117,7 @@ static void test_flight(void)
     for (i = 0; i < 2000 && sbx_sim_get(s, id) != NULL; i++)
         play_step(s);
     T_ASSERT(sbx_sim_get(s, id) == NULL); /* deleted at the stand */
-    T_ASSERT(strstr(play_heard, "Deleted: reached parking space GA2.") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_notice_deleted_parked), "GA2")));
     {
         sbx_sim_state st;
         sbx_sim_get_state(s, &st);
@@ -129,7 +130,7 @@ static void test_flight(void)
     T_EQ_INT(play_at(s, jet)->st, SBX_ST_FINAL);
     UNTIL(jet, SBX_ST_LANDING, 500);
     UNTIL(jet, SBX_ST_CLEAR, 200);
-    NO(jet, "taxi q 10l", "Q");
+    NO(jet, "taxi q 10l", play_text(TE(sweatbox_route_no_taxiway), "Q"));
     OK(jet, "taxi n4 n n1 10l");
     OK(jet, "cto 250");
     UNTIL(jet, SBX_ST_DEPARTING, 900);
@@ -258,7 +259,7 @@ static sbx_sim *busy(void)
     sbx_acdef_init(&d);
     copy_str(d.callsign, sizeof d.callsign, "EIWAIT");
     copy_str(d.remarks, sizeof d.remarks, "100% \"late\" =x");
-    T_EQ_INT(sbx_place_final(&d, sbx_sim_airport(s), "16", 5.0, err, sizeof err), 0);
+    T_EQ_INT(sbx_place_final(&d, sbx_sim_airport(s), "16", 5.0, TEXT_ENGLISH, err, sizeof err), 0);
     d.delay_s = 400;
     sbx_acdef_add_cmd(&d, "tg");
     T_EQ_INT(sbx_air_insert(&air, 0, &d), 0);
@@ -338,13 +339,13 @@ static void test_save(void)
     saved(s, &x);
     saved(t, &y);
     T_EQ_INT(sbx_sim_load(t, slice_make("", 0), err, sizeof err), -1);
-    T_EQ_STR(err, "This is not a saved sweatbox session.");
+    T_EQ_STR(err, TE(sweatbox_load_not_session));
     T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 3\n"), err, sizeof err), -1);
-    T_EQ_STR(err, "This session was saved by a newer version of openfsd.");
+    T_EQ_STR(err, TE(sweatbox_load_too_new));
     T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 1\n"), err, sizeof err), -1);
-    T_EQ_STR(err, "This session was saved by an old version of openfsd and cannot be used any more.");
+    T_EQ_STR(err, TE(sweatbox_load_too_old));
     T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 2\nairport bytes=99999\n{}\n"), err, sizeof err), -1);
-    T_EQ_STR(err, "The airport is missing in this session.");
+    T_EQ_STR(err, TE(sweatbox_load_no_airport));
     for (n = x.len - 2u; n > 0; n -= n > 400u ? 397u : n) /* cut off anywhere */
         if (sbx_sim_load(t, slice_make(x.p, n), err, sizeof err) == 0)
             t_fail(__FILE__, __LINE__, "%u of %u bytes are a session", (unsigned)n, (unsigned)x.len);
@@ -354,7 +355,7 @@ static void test_save(void)
     T_ASSERT(p != NULL);
     memcpy(p + 5, "7ff8000000000000", 16); /* not a number */
     T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), -1);
-    T_ASSERT(strstr(err, "damaged: aircraft hdg") != NULL);
+    T_ASSERT(play_like(err, TE(sweatbox_load_damaged)) && strstr(err, " aircraft hdg ") != NULL);
     saved(t, &z);
     T_ASSERT(same_text(&y, &z));
     buf_free(&x);
@@ -371,7 +372,7 @@ static void test_save(void)
     play_heard[0] = '\0';
     T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), 0);
     T_EQ_INT(sbx_sim_count(t), n - 1u);
-    T_ASSERT(sbx_sim_find(t, "TAKEN") == NULL && strstr(play_heard, "TAKEN is left out") != NULL);
+    T_ASSERT(sbx_sim_find(t, "TAKEN") == NULL && play_was_heard(play_text(TE(sweatbox_notice_left_out), "TAKEN")));
     buf_free(&x);
     sbx_sim_free(t);
     sbx_sim_free(s);
@@ -395,10 +396,10 @@ static void test_airport(void)
     s = sbx_sim_new(&cfg);
     from = sbx_sim_new(&cfg);
     T_EQ_INT(sbx_sim_take_airport(s, from, err, sizeof err), -1);
-    T_EQ_STR(err, "No airport loaded.");
+    T_EQ_STR(err, TE(sweatbox_refused_no_airport));
     T_EQ_INT(sbx_sim_take_airport(s, s, err, sizeof err), -1);
     T_EQ_INT(sbx_sim_set_airport_file(from, slice_cstr("hello"), err, sizeof err), -1);
-    T_EQ_STR(err, "This is not an airport file.");
+    T_EQ_STR(err, TE(sweatbox_load_not_airport));
     for (i = 0; i < 4; i++) { /* again and again, into one that had one */
         FILE *f = fopen(files[i % 2u], "rb");
         buf_init(&text, SBX_FILE_MAX);
@@ -418,7 +419,7 @@ static void test_airport(void)
         play_run(s, 20);
         T_EQ_INT(sbx_sim_set_airport(from, sbx_sim_airport(s), err, sizeof err), 0);
         T_EQ_INT(sbx_sim_take_airport(s, from, err, sizeof err), -1);
-        T_EQ_STR(err, "There are aircraft: delete them first.");
+        T_EQ_STR(err, TE(sweatbox_load_aircraft_there));
         T_ASSERT(sbx_sim_airport(from) != NULL && sbx_sim_airport(s) != NULL);
         saved(s, &x); /* with the file's own bytes */
         {
@@ -614,7 +615,7 @@ static void test_back(void)
     saved(s, &x);
     T_EQ_INT(sbx_sim_load(s, buf_slice(&x), err, sizeof err), 0);
     buf_free(&x);
-    NO(0, "back 20", "There is nothing to go back to.");
+    NO(0, "back 20", TE(sweatbox_refused_nothing_before));
     sbx_sim_set_paused(s, 0);
     sbx_check_init(&play_check);
     play_run(s, 4);

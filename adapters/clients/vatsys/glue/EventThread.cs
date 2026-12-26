@@ -43,7 +43,7 @@ namespace Openfsd.Vatsys
 
         public override void Send(SendOrPostCallback d, object state)
         {
-            throw new NotSupportedException("nothing may wait for the event thread");
+            throw new NotSupportedException(Text.LogEventsWait);
         }
 
         private void Run()
@@ -70,7 +70,7 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                log.Write("events: " + e);
+                log.Write(Text.LogEvents(e.ToString()));
             }
         }
     }

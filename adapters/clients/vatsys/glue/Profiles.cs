@@ -15,16 +15,13 @@ namespace Openfsd.Vatsys
 {
     internal static class Profiles
     {
-        private const string What = "vatSys needs a profile: the maps, positions and frequencies of the area you control. " +
-            "Choose one (grey ones are downloaded), or press Browse. vatSys looks for them in Documents\\vatSys Files\\Profiles.";
-
         private static AdapterHost host;
 
         public static void Install(AdapterHost h)
         {
             host = h;
             h.Pass(Targets.Method("vatsys.Program::ChooseProfile()"), typeof(Profiles), prefix: "Choose");
-            WinUi.Try(h.Log, "profile window", () =>
+            WinUi.Try(h.Log, Text.LogPartProfile, () =>
                 h.Pass(Targets.Constructor("vatsys.ProfileSelectWindow::.ctor()"), typeof(Profiles), postfix: "WindowMade"));
         }
 
@@ -36,7 +33,7 @@ namespace Openfsd.Vatsys
             string path = s["DatasetPath"] as string;
             if (!string.IsNullOrEmpty(path) && !Is(path))
             {
-                log.Write("the profile used last is gone: " + path);
+                log.Write(Text.LogProfileGone(path));
                 s["DatasetPath"] = "";
             }
             else if (firstStart && !string.IsNullOrEmpty(path))
@@ -64,7 +61,7 @@ namespace Openfsd.Vatsys
             var there = Directory.Exists(all) ? Directory.GetDirectories(all).Where(Is).ToArray() : new string[0];
             if (there.Length != 1)
                 return true;
-            host.Log.Write("the only profile: " + there[0]);
+            host.Log.Write(Text.LogProfileOnly(there[0]));
             s["DatasetPath"] = there[0];
             __result = DialogResult.OK;
             return false;
@@ -73,15 +70,15 @@ namespace Openfsd.Vatsys
         private static void WindowMade(Form __instance)
         {
             var f = __instance;
-            WinUi.Try(host.Log, "profile window", () =>
+            WinUi.Try(host.Log, Text.LogPartProfile, () =>
             {
                 var list = (Control)Targets.Field("vatsys.ProfileSelectWindow::listView1").GetValue(f);
                 var load = (Control)Targets.Field("vatsys.ProfileSelectWindow::button1").GetValue(f);
                 var browse = (Control)Targets.Field("vatsys.ProfileSelectWindow::browseButton").GetValue(f);
                 f.SuspendLayout();
                 int wider = list.Width / 2, width = list.Width + wider, gap = f.ClientSize.Height - load.Bottom;
-                var text = new Label { Text = What, Font = f.Font, AutoSize = false, Location = list.Location, UseMnemonic = false };
-                text.Size = new Size(width, TextRenderer.MeasureText(What, f.Font, new Size(width, 0), TextFormatFlags.WordBreak).Height + gap);
+                var text = new Label { Text = Text.ProfileWhat, Font = f.Font, AutoSize = false, Location = list.Location, UseMnemonic = false };
+                text.Size = new Size(width, TextRenderer.MeasureText(Text.ProfileWhat, f.Font, new Size(width, 0), TextFormatFlags.WordBreak).Height + gap);
                 foreach (var c in new[] { list, load, browse })
                     c.Anchor = AnchorStyles.Top | AnchorStyles.Left;
                 f.ClientSize = new Size(f.ClientSize.Width + wider, f.ClientSize.Height + text.Height);

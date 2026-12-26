@@ -22,11 +22,13 @@
 
 #include <tlhelp32.h>
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "launch.h" /* its search for folders is tested here directly too */
+#include "text/adapters.h"
 
 static int checks, failures;
 static const char *current = "";
@@ -72,6 +74,35 @@ static void want(const char *key, long long v)
     check(got == v, what);
 }
 
+/* A text of locale/ with its values, good for the next three as well. A value that is not known here is given
+ * as "\n": then it is the longest part of the text without one. */
+static const char *said(const char *text, ...)
+{
+    static char all[4][1000];
+    static unsigned at;
+    char *t = all[at++ % 4u], *p, *best = t;
+    size_t most = 0, n;
+    va_list ap;
+    va_start(ap, text);
+    (void)vsnprintf(t, sizeof all[0], text, ap);
+    va_end(ap);
+    for (p = t; *p != '\0'; p += n + (p[n] == '\n')) {
+        n = strcspn(p, "\n");
+        if (n > most) {
+            most = n;
+            best = p;
+        }
+    }
+    best[most] = '\0';
+    return best;
+}
+
+/* In adapter.log after a fault. */
+static const char *fault_said(void)
+{
+    return said(TE(adapters_log_turned_off), said(TE(adapters_off_fault), "0xC0000005", "\n"));
+}
+
 static void want_text(const char *text, const char *part, const char *where)
 {
     char what[400];
@@ -85,6 +116,8 @@ static void no_text(const char *text, const char *part, const char *where)
     (void)snprintf(what, sizeof what, "%s has \"%s\"", where, part);
     check(strstr(text, part) == NULL, what);
 }
+
+#define PRODUCT "Sample Client" /* its product.c */
 
 /* What the launcher is given; the server's case changes it. */
 static const char *adapter_dir = "adapter", *join = "openfsd://127.0.0.1:1#key", *cid = "1000001";
@@ -212,7 +245,7 @@ static void wait_text(const char *name, const char *file, const char *text)
     check(0, what);
 }
 
-static void wait_up(const char *name) { wait_text(name, "adapter.log", "the client is up"); }
+static void wait_up(const char *name) { wait_text(name, "adapter.log", TE(adapters_log_client_up)); }
 
 static void run_case(const char *name, const char *client, const char *mode, const char *password, DWORD code)
 {
@@ -281,7 +314,7 @@ static void normal(const char *name, const char *mode)
     want_text(log_text, "sample: peer EIN123", "adapter.log");
     want_text(log_text, "sample: connect: 0, home 1", "adapter.log");
     want_text(log_text, "sample: shutdown", "adapter.log");
-    no_text(log_text, "too long", "adapter.log");
+    no_text(log_text, TE(adapters_log_logoff_slow), "adapter.log");
     want_text(status_text, "\"error\":\"\"", "status.json");
     gates_on("early");
     gates_on("online");
@@ -297,15 +330,15 @@ static void faulty(const char *name, const char *mode, long long tune)
     want("tune", tune);
     want("khz", 118500);
     want("end", 1);
-    want_text(log_text, "turned off: fault 0xC0000005", "adapter.log");
+    want_text(log_text, fault_said(), "adapter.log");
     if (strcmp(mode, "fault-event") == 0) {
         want_text(log_text, "sample: disabled", "adapter.log");
         want_text(log_text, "home 1", "adapter.log");
     } else { /* before on_start: nothing to undo */
-        want_text(log_text, "on_disabled is not called", "adapter.log");
+        want_text(log_text, TE(adapters_log_off_early), "adapter.log");
         no_text(log_text, "sample: disabled", "adapter.log");
     }
-    want_text(status_text, "stopped after a fault", "status.json");
+    want_text(status_text, said(TE(adapters_status_stopped), PRODUCT, PRODUCT), "status.json");
     sealed();
 }
 
@@ -314,9 +347,9 @@ static void refused(const char *name, const char *client, const char *mode, DWOR
 /* Gates: whatever goes wrong and whenever, the client does not become the original program. */
 static void gate_cases(void)
 {
-    static const char streams[] = "the library's sound devices may stay in use";
+    static const char streams[] = TE(adapters_log_library_sound);
     static const char *const moments[] = {"before-ready", "online", "after-logoff", "library", "library-locked"};
-    static const char box[] = "\nbox=openfsd has stopped working in this window. Close it and start Sample Client again from the openfsd app.";
+    char box[600];
     const char *p;
     size_t i;
     run_case("gate-early", "client", "fault-early", "test-password", 4); /* before the client handles messages */
@@ -354,55 +387,55 @@ static void gate_cases(void)
     want("dial_online", 6809);
     want("dial_exit", -7);
     want("own_network", 2);
-    want_text(log_text, "the original of a gate was called too early", "adapter.log");
-    no_text(log_text, "the user is told", "adapter.log"); /* nothing has stopped */
+    want_text(log_text, TE(adapters_log_original_early), "adapter.log");
+    no_text(log_text, TE(adapters_log_refused), "adapter.log"); /* nothing has stopped */
 
     /* A reconnect refused 20 times a second shows the sentence once, and a key press once more. */
     run_case("gate-box", "client", "fault-box", "test-password", 4);
     want("boxes", 2);
+    (void)snprintf(box, sizeof box, "\nbox=%s", said(TE(adapters_status_refusal), PRODUCT));
     p = strstr(out_text, box);
     check(p != NULL, "the sentence is not shown");
     sealed();
 
-    refused("gate-undeclared", "client", "gate-undeclared", 4, "neither a gate with a refusal nor a pass: undeclared");
-    refused("gate-unplaced", "client", "gate-unplaced", 4, "unplaced: step 1: not found");
+    refused("gate-undeclared", "client", "gate-undeclared", 4, said(TE(adapters_fit_neither), "undeclared"));
+    refused("gate-unplaced", "client", "gate-unplaced", 4, said(TE(adapters_fit_step_not_found), "unplaced", 1u));
     run_case("gate-unplaced-late", "client", "gate-late", "test-password", 4); /* while it runs: ended */
     want("connected", -1);
     want("end", -1);
-    want_text(status_text, "Sample Client was closed, because the openfsd adapter does not fit it (unplaced: step 1: not found",
+    want_text(status_text, said(TE(adapters_status_closed_does_not_fit), PRODUCT, said(TE(adapters_fit_step_not_found), "unplaced", 1u)),
               "status.json");
 
     /* Something else in the client takes a hook out, or puts its own over it. */
     run_case("lost-gate", "client", "lost-gate", "test-password", 4);
     want("connected", 1);
     want("end", -1);
-    want_text(status_text, "Sample Client was closed, because something else in it, such as a plug-in, has taken out a part of the "
-                           "openfsd adapter (dial).", "status.json");
-    want_text(log_text, "adapter: dial: something else in the client has taken our hook out", "adapter.log");
+    want_text(status_text, said(TE(adapters_status_closed_part_lost), PRODUCT, "dial"), "status.json");
+    want_text(log_text, said(TE(adapters_log_hook_out), "dial"), "adapter.log");
     run_case("lost-cell", "client", "lost-cell", "test-password", 4);
     want("end", -1);
-    want_text(status_text, "a part of the openfsd adapter (fetch).", "status.json");
+    want_text(status_text, said(TE(adapters_status_closed_part_lost), PRODUCT, "fetch"), "status.json");
     run_case("lost-pass", "client", "lost-pass", "test-password", 4);
     want("end", 1);
-    want_text(status_text, "Something else in Sample Client, such as a plug-in, has taken out a part of the openfsd adapter (add), so "
-                           "it has stopped.", "status.json");
-    want_text(log_text, "turned off: something else in the client has taken out the hook \"add\"", "adapter.log");
+    want_text(status_text, said(TE(adapters_status_part_lost), PRODUCT, "add", PRODUCT), "status.json");
+    want_text(log_text, said(TE(adapters_log_turned_off), said(TE(adapters_off_part_lost), "add")), "adapter.log");
     gates_off("late");
     sealed();
     run_case("lost-over", "client", "lost-over", "test-password", 0);
     want("end", 1);
-    want_text(log_text, "adapter: fetch: something else in the client has put its own hook over ours", "adapter.log");
-    no_text(log_text, "taken our hook out", "adapter.log");
+    want_text(log_text, said(TE(adapters_log_hook_over), "fetch"), "adapter.log");
+    no_text(log_text, said(TE(adapters_log_hook_out), "\n"), "adapter.log");
     gates_on("late");
     sealed();
     /* and when that other hook goes, and leaves the original behind */
     for (i = 0; i < 2; i++) {
-        static const char over[] = "put its own hook over ours";
+        const char *over;
         run_case(i == 0 ? "lost-then-gate" : "lost-then-cell", "client", i == 0 ? "lost-then-gate" : "lost-then-cell", "test-password", 4);
         gates_on("online"); /* through both hooks */
         want("end", -1);
-        want_text(status_text, i == 0 ? "a part of the openfsd adapter (dial)." : "a part of the openfsd adapter (fetch).", "status.json");
-        want_text(log_text, "has taken our hook out", "adapter.log");
+        want_text(status_text, said(TE(adapters_status_closed_part_lost), PRODUCT, i == 0 ? "dial" : "fetch"), "status.json");
+        want_text(log_text, said(TE(adapters_log_hook_out), "\n"), "adapter.log");
+        over = said(TE(adapters_log_hook_over), "\n");
         p = strstr(log_text, over);
         check(p != NULL && strstr(p + 1, over) == NULL, "the other hook is not logged exactly once");
     }
@@ -415,18 +448,21 @@ static void gate_cases(void)
         run_case(name, "client", "normal", "test-password", 4);
         (void)snprintf(name, sizeof name, "test build: a fault, %s", moments[i]);
         want_text(log_text, name, "adapter.log");
-        want_text(log_text, "turned off: fault 0xC0000005", "adapter.log");
+        if (i <= 2)
+            want_text(log_text, fault_said(), "adapter.log");
         want("end", 1); /* the client went on to its normal end */
         if (i == 0) {
             want("said_by_client", 1); /* never online */
-            want_text(log_text, "on_disabled is not called", "adapter.log");
+            want_text(log_text, TE(adapters_log_off_early), "adapter.log");
             no_text(log_text, "sample: disabled", "adapter.log");
         } else {
             want_text(log_text, i != 2 ? "home 1, was online 1" : "home 1, was online 0", "adapter.log");
         }
         if (i > 2) { /* on a thread of the library: the client did not notice, and nobody waited */
-            want_text(log_text, "in a thread of the library", "adapter.log");
-            no_text(log_text, "the logoff took too long", "adapter.log");
+            want_text(log_text, said(TE(adapters_log_turned_off), "\n"), "adapter.log");
+            want_text(log_text, "0xC0000005", "adapter.log");
+            want_text(log_text, said(TE(adapters_off_fault_library), "\n", "\n"), "adapter.log");
+            no_text(log_text, TE(adapters_log_logoff_slow), "adapter.log");
         }
         gates_on("early");
         gates_off("late");
@@ -548,8 +584,8 @@ static void dialogs(const char *name, const char *mode)
     adapted("again");
     c = control("about", 110, NULL); /* another dialog with one of the same ids */
     check(c.shown == 1 && c.on && strstr(c.rest, "Copyright of the sample client") != NULL, "the about box was changed");
-    want_text(log_text, "ui: control 999: not there", "adapter.log");
-    want_text(log_text, "ui: control 2: not what was expected", "adapter.log");
+    want_text(log_text, said(TE(adapters_window_log_control_missing), 999), "adapter.log");
+    want_text(log_text, said(TE(adapters_window_log_control_other), 2), "adapter.log");
     want_text(out_text, "\ntitle=Sample Client - Test Network\r\n", "the client's file");
     want_text(out_text, "\ntitle_changed=Sample Client: EINN - Test Network\r\n", "the client's file");
     want_text(out_text, "\ntitle_set_back=Sample Client: EINN - Test Network\r\n", "the client's file");
@@ -599,7 +635,7 @@ static void drop_backup_privilege(void)
 static void start_folder(void)
 {
     static const char zoe[] = "openfsd-sample Zo\xc3\xab \xd0\x96\xd1\x83\xd0\xba"; /* as in the sample's product.c */
-    static const char gone[] = "shortcut starts in is not there";
+    static const char gone[] = TE(adapters_launch_log_shortcut_folder);
     SECURITY_DESCRIPTOR nobody;
     ACL empty;
     char install[2 * MAX_PATH], text[8192], *u;
@@ -729,7 +765,7 @@ static void setup(void)
     check(strcmp(text, other) == 0, "the set-up did not run exactly once and as it is");
     (void)snprintf(other, sizeof other, "%s\\state\\no-prepare\\setup.txt", dir);
     read_state("setup", "launcher.log", text, sizeof text);
-    want_text(text, "preparation ended with 7", "launcher.log");
+    want_text(text, said(TE(adapters_launch_log_preparation_ended), 7u), "launcher.log");
 
     (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", other);
     start_case("no-prepare");
@@ -739,7 +775,7 @@ static void setup(void)
     read_state("no-prepare", "setup.txt", text, sizeof text);
     check(text[0] == '\0', "the set-up ran with --no-prepare");
     read_state("no-prepare", "launcher.log", text, sizeof text);
-    want_text(text, "left out (--no-prepare)", "launcher.log");
+    want_text(text, TE(adapters_launch_log_preparation_left_out), "launcher.log");
     (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", NULL);
 }
 
@@ -778,17 +814,17 @@ static void looks(const char *name, const char *mode, const char *password, DWOR
     }
     (void)snprintf(line, sizeof line, "only %d of %d looks at the window", n, least);
     check(n >= least, line);
-    want_text(log_text, "sweatbox: the window is open", "adapter.log");
-    no_text(log_text, "that part of it is off now", "adapter.log");
-    no_text(log_text, "too long", "adapter.log");
+    want_text(log_text, TE(adapters_sweatbox_log_opened), "adapter.log");
+    no_text(log_text, said(TE(adapters_log_part_off), "\n"), "adapter.log");
+    no_text(log_text, managed ? "too long" : TE(adapters_log_logoff_slow), "adapter.log");
 }
 
 static void window_case(const char *name, const char *mode, const char *password, DWORD code, int least)
 {
     looks(name, mode, password, code, least);
-    want_text(log_text, "sweatbox: the window is closed", "adapter.log");
-    no_text(log_text, "sweatbox: its window does not close", "adapter.log");
-    if (strstr(log_text, "sweatbox: its window takes long to close") != NULL) /* no failure, but good to know */
+    want_text(log_text, TE(adapters_sweatbox_log_closed), "adapter.log");
+    no_text(log_text, TE(adapters_sweatbox_log_stuck), "adapter.log");
+    if (strstr(log_text, TE(adapters_sweatbox_log_slow)) != NULL) /* no failure, but good to know */
         printf("     it took long: see adapter.log\n");
 }
 
@@ -833,7 +869,7 @@ static void window_cases(void)
     /* the window's thread does not end, whatever is done: the client does, a little later and in order */
     t0 = GetTickCount64();
     looks("sweatbox-stuck", "sweatbox-stuck", "test-password", 0, 3);
-    want_text(log_text, "sweatbox: its window does not close: it is in a dialog", "adapter.log");
+    want_text(log_text, TE(adapters_sweatbox_log_stuck_in_dialog), "adapter.log");
     ended();
     check(GetTickCount64() - t0 < 15000, "the client took long to end");
 }
@@ -897,7 +933,7 @@ static int server_case(const char *exe, const char *files)
         cid = "1";
         (void)snprintf(mode, sizeof mode, "sweatbox-server --files \"%s\"", from);
         window_case("sweatbox-server", mode, password, 0, 15);
-        want_text(log_text, "sample: news: This network has a sweatbox", "adapter.log");
+        want_text(log_text, said("sample: news: %s", said(TE(adapters_sweatbox_offer_news_bar), TE(adapters_sweatbox_offer_entry))), "adapter.log");
         no_text(log_text, password, "adapter.log");
     }
     TerminateProcess(pi.hProcess, 0);
@@ -938,6 +974,8 @@ int main(int argc, char **argv)
     HANDLE a, b;
     char *s;
     ctl c;
+    char works[400];
+    const char *works_all;
     int again = argc > 1 ? atoi(argv[1]) : 0;
     GetModuleFileNameA(NULL, dir, sizeof dir);
     if ((s = strrchr(dir, '\\')) != NULL)
@@ -990,16 +1028,21 @@ int main(int argc, char **argv)
     run_case("client-crash", "client", "crash", "test-password", 5);
     hooked();
     want("never", -1);
-    want_text(status_text, "stopped unexpectedly (0xC0000005)", "status.json");
+    want_text(status_text, said(TE(adapters_status_client_crashed), PRODUCT, "0xC0000005"), "status.json");
 
-    refused("other-build", "client-other", "normal", 3, "It works with versions 1.0, 1.1, 1.2 and 1.3.");
-    refused("other-library", "client-otherlib", "normal", 3, "It works with versions");
-    refused("no-client", "client-none", "normal", 2, "Sample Client is not in ");
-    refused("missing", "client-missing", "normal", 4, "missing: step 1: not found");
-    refused("twice", "client-twice", "normal", 4, "(twice: found 2 times, not once)");
-    refused("bytes", "client-bytes", "normal", 4, "bytes: other bytes there than expected");
-    refused("not-loaded", "client", "not-loaded", 4, "could not prepare");
-    refused("fault-loaded", "client", "fault-loaded", 4, "fault 0xC0000005");
+    (void)snprintf(works, sizeof works, "%s", said(TE(adapters_launch_versions_more), "1.0", "1.1"));
+    (void)snprintf(works, sizeof works, "%s", said(TE(adapters_launch_versions_last),
+                                                   said(TE(adapters_launch_versions_more), works, "1.2"), "1.3"));
+    works_all = said(TE(adapters_launch_unsupported_other), PRODUCT, works);
+    (void)snprintf(works, sizeof works, "%s", works_all);
+    refused("other-build", "client-other", "normal", 3, works);
+    refused("other-library", "client-otherlib", "normal", 3, works);
+    refused("no-client", "client-none", "normal", 2, said(TE(adapters_launch_not_in_folder), PRODUCT, "\n"));
+    refused("missing", "client-missing", "normal", 4, said(TE(adapters_fit_step_not_found), "missing", 1u));
+    refused("twice", "client-twice", "normal", 4, said(TE(adapters_fit_found_times), "twice", 2u));
+    refused("bytes", "client-bytes", "normal", 4, said(TE(adapters_fit_other_bytes), "bytes"));
+    refused("not-loaded", "client", "not-loaded", 4, TE(adapters_fit_not_prepared));
+    refused("fault-loaded", "client", "fault-loaded", 4, said(TE(adapters_off_fault), "0xC0000005", "\n"));
 
     /* one client per state directory; the running one is not disturbed */
     start_case("second-start");
@@ -1007,7 +1050,7 @@ int main(int argc, char **argv)
     wait_up("second-start");
     b = begin("client", "normal", "test-password", "", "second-start");
     check(finish(b, "second-start") == 2, "the second start is not refused");
-    no_text(status_text, "running already", "status.json");
+    no_text(status_text, said(TE(adapters_launch_running), PRODUCT), "status.json");
     check(finish(a, "second-start") == 0, "the first start failed");
 
     /* abrupt ends: no shutdown runs, and the launcher still says that it is over */
@@ -1044,7 +1087,7 @@ int main(int argc, char **argv)
     dialogs("dialog-focus", "dialog-focus");
     run_case("dialog-fault", "client", "dialog-fault", "test-password", 0); /* only the window changes stop */
     want("say", 1);
-    want_text(log_text, "that part of it is off now", "adapter.log");
+    want_text(log_text, said(TE(adapters_log_part_off), "\n"), "adapter.log");
 
     /* The window for connecting: open when the adapter fails, and opened again after that. */
     run_case("dialog-gate", "client", "dialog-gate", "test-password", 4);
@@ -1056,9 +1099,9 @@ int main(int argc, char **argv)
     want("again.seen", 0);
     c = control("about", 110, NULL); /* the others open as ever */
     check(c.shown == 1 && c.on, "the about box did not open");
-    want_text(log_text, "ui: an open window for connecting is closed", "adapter.log");
-    want_text(log_text, "ui: connect is not opened", "adapter.log");
-    want_text(log_text, "the user is told", "adapter.log");
+    want_text(log_text, TE(adapters_window_log_closed), "adapter.log");
+    want_text(log_text, said(TE(adapters_window_log_not_opened), "connect"), "adapter.log");
+    want_text(log_text, TE(adapters_log_refused), "adapter.log");
     want("end", 1);
     sealed();
 
@@ -1070,7 +1113,7 @@ int main(int argc, char **argv)
     start_case("refused-option");
     a = begin("client", "normal -Server=x", "test-password", "", "refused-option");
     check(finish(a, "refused-option") == 2, "a refused option is taken");
-    want_text(status_text, "-Server=x does not work", "status.json");
+    want_text(status_text, said(TE(adapters_launch_option_refused), PRODUCT, "-Server=x"), "status.json");
 
     return summary();
 }

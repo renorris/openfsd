@@ -28,11 +28,13 @@
  * where it is. */
 #include "v2srv/sweatbox.h"
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "text/server.h"
 
 #define FILE_KEY "sweatbox.file."
 #define DATA_KEY "sweatbox.data."
@@ -73,26 +75,40 @@ void sb_job_free(sb_job *j)
     free(j);
 }
 
-static sb_job *job_new(const sbox *b, uint8_t what)
+/* For c, or (NULL) for the server itself: then what goes wrong is for the log. */
+static text_lang lang_of(const sb_client *c) { return c != NULL ? c->lang : TEXT_ENGLISH; }
+
+static sb_job *job_new(const sbox *b, uint8_t what, const sb_client *c)
 {
     sb_job *j = calloc(1, sizeof *j);
     if (j == NULL)
         return NULL;
     j->what = what;
+    j->lang = lang_of(c);
     j->edge = b->v->cfg.edge_id;
     j->seed = (uint64_t)v2s_unix_ms(b->v) + b->next_id;
     j->max_aircraft = b->v->cfg.sweatbox_aircraft;
     j->on = j->min_rating = -1;
     sbx_issues_init(&j->issues);
+    j->issues.lang = j->lang;
     return j;
 }
 
-/* ---- names ------------------------------------------------------------------------ */
-
-const char *sb_kind_name(int kind)
+/* Why the job failed. */
+static void fail(sb_job *j, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static void fail(sb_job *j, const char *fmt, ...)
 {
-    return kind == V2_SBX_F_AIRPORT ? "airport" : kind == V2_SBX_F_SCENARIO ? "scenario" : "saved session";
+    sb_text t;
+    va_list ap;
+    sbt_init(&t);
+    va_start(ap, fmt);
+    sbt_vput(&t, fmt, ap);
+    va_end(ap);
+    sb_cut(j->err, sizeof j->err, slice_cstr(t.s));
+    j->rc = -1;
 }
+
+/* ---- names ------------------------------------------------------------------------ */
 
 int sb_kind_of(const char *w, size_t n)
 {
@@ -372,20 +388,19 @@ static void slot_empty(store *db, const sb_file *f)
     (void)rows_clear(db, key, 0, f->chunks);
 }
 
-static int file_read(store *db, const sb_file *f, char **p, size_t *n, char *err, size_t cap)
+static int file_read(store *db, const sb_file *f, char **p, size_t *n, text_lang lang, char *err, size_t cap)
 {
     char key[64], digest[17];
     data_prefix(key, sizeof key, DATA_KEY, f->slot, 0, 0);
     if (rows_read(db, key, V2_SBX_FILE_MAX + 1u, p, n) != 0) {
-        v2s_strcpy(err, cap, "The store cannot be read now. Try again in a moment.");
+        v2s_strcpy(err, cap, TL(lang, server_sweatbox_file_store_down));
         return -1;
     }
     digest_of(*p, *n, digest);
     if (*n != f->size || strcmp(digest, f->digest) != 0) {
         free(*p);
         *p = NULL;
-        v2s_strcpy(err, cap, "The file in the store is damaged, or was replaced just now. "
-                             "Try again, or store it anew.");
+        v2s_strcpy(err, cap, TL(lang, server_sweatbox_file_damaged));
         return -1;
     }
     return 0;
@@ -444,24 +459,26 @@ static void parse(sb_job *j)
     j->rc = 0;
 }
 
+static void put_issue(sb_text *t, text_lang lang, const sbx_issue *x)
+{
+    sbt_init(t);
+    if (x->line > 0)
+        sbt_put(t, TL(lang, server_sweatbox_file_line), x->line, x->text);
+    else
+        sbt_cat(t, x->text, (const char *)NULL);
+}
+
 static void first_issue(sb_job *j, const char *otherwise)
 {
     size_t i;
     sb_text t;
-    sbt_init(&t);
     for (i = 0; i < j->issues.n && j->issues.v[i].severity != SBX_ERROR; i++) {
     }
     if (i < j->issues.n) {
-        if (j->issues.v[i].line > 0) {
-            sbt_cat(&t, "Line ", (const char *)NULL);
-            sbt_num(&t, j->issues.v[i].line);
-            sbt_cat(&t, ": ", (const char *)NULL);
-        }
-        sbt_cat(&t, j->issues.v[i].text, (const char *)NULL);
-    } else {
-        sbt_cat(&t, otherwise, (const char *)NULL);
+        put_issue(&t, j->lang, &j->issues.v[i]);
+        otherwise = t.s;
     }
-    v2s_strcpy(j->err, sizeof j->err, t.s);
+    fail(j, "%s", otherwise);
 }
 
 /* An airport as its file: *p malloc'd, or NULL. */
@@ -485,25 +502,25 @@ static void apt_file(const sbx_apt *a, char **p, size_t *n)
 static void ready_airport(sb_job *j, const char *text, size_t n, const sbx_apt *own)
 {
     j->rc = -1;
-    if ((j->made = sb_sess_make(j->seed, j->max_aircraft)) == NULL)
-        v2s_strcpy(j->err, sizeof j->err, "The server is out of memory.");
+    if ((j->made = sb_sess_make(j->seed, j->max_aircraft, j->lang)) == NULL)
+        fail(j, "%s", TL(j->lang, server_sweatbox_out_of_memory));
     else if (text != NULL ? sbx_sim_set_airport_file(j->made->sim, slice_make(text, n), j->err, sizeof j->err) == 0
                           : sbx_sim_set_airport(j->made->sim, own, j->err, sizeof j->err) == 0)
         j->rc = 0;
     else if (j->err[0] == '\0')
-        v2s_strcpy(j->err, sizeof j->err, "This airport cannot be used.");
+        fail(j, "%s", TL(j->lang, server_sweatbox_airport_unusable));
 }
 
 static void run_read(sb_job *j, store *db)
 {
     if (j->have_air) { /* the airport for a scenario that is read already */
-        if (file_read(db, &j->old, &j->apt_text, &j->apt_n, j->err, sizeof j->err) != 0)
+        if (file_read(db, &j->old, &j->apt_text, &j->apt_n, j->lang, j->err, sizeof j->err) != 0)
             j->rc = -1;
         else
             ready_airport(j, j->apt_text, j->apt_n, NULL);
         return;
     }
-    if (file_read(db, &j->f, &j->text, &j->n, j->err, sizeof j->err) != 0) {
+    if (file_read(db, &j->f, &j->text, &j->n, j->lang, j->err, sizeof j->err) != 0) {
         j->rc = -1;
         return;
     }
@@ -512,16 +529,16 @@ static void run_read(sb_job *j, store *db)
     } else if (j->why == SB_FOR_SCENARIO) {
         parse(j);
         if (j->rc != 0) {
-            first_issue(j, "The file in the store cannot be read.");
+            first_issue(j, TL(j->lang, server_sweatbox_file_unreadable));
         } else if (j->air.own_airport != NULL) {
             apt_file(j->air.own_airport, &j->apt_text, &j->apt_n);
             ready_airport(j, j->apt_text, j->apt_n, j->air.own_airport);
         }
     } else if (j->why == SB_FOR_RESUME) {
-        j->made = sb_sess_make(j->seed, j->max_aircraft);
+        j->made = sb_sess_make(j->seed, j->max_aircraft, j->lang);
         if (j->made == NULL || sbx_sim_load(j->made->sim, slice_make(j->text, j->n), j->err, sizeof j->err) != 0) {
             if (j->err[0] == '\0')
-                v2s_strcpy(j->err, sizeof j->err, "The saved session cannot be read.");
+                fail(j, "%s", TL(j->lang, server_sweatbox_file_resume_unreadable));
             j->rc = -1;
         } else {
             apt_file(sbx_sim_airport(j->made->sim), &j->apt_text, &j->apt_n);
@@ -559,23 +576,23 @@ static void on_home(void *ctx, const char *key, const char *value)
 /* An upload: read it in any format, and write openfsd's. */
 static void run_check(sb_job *j, store *db)
 {
-    static const char *const an[] = {"no file of the sweatbox", "an airport", "a scenario", "an airport", "a scenario"};
     sbx_format fmt = sbx_format_of(slice_make(j->text, j->n));
-    int airport = fmt == SBX_FMT_AIRPORT || fmt == SBX_FMT_APT;
-    sb_text t;
+    int airport = fmt == SBX_FMT_AIRPORT || fmt == SBX_FMT_APT, wanted = j->kind == V2_SBX_F_AIRPORT;
     buf out;
     j->fmt = fmt;
-    if (fmt == SBX_FMT_UNKNOWN || airport != (j->kind == V2_SBX_F_AIRPORT)) {
-        sbt_init(&t);
-        sbt_cat(&t, "Not stored: this is ", an[fmt], ", not ",
-                j->kind == V2_SBX_F_AIRPORT ? "an airport" : "a scenario", ".", (const char *)NULL);
-        v2s_strcpy(j->err, sizeof j->err, t.s);
-        j->rc = -1;
+    if (fmt == SBX_FMT_UNKNOWN) {
+        fail(j, "%s", wanted ? TL(j->lang, server_sweatbox_upload_no_airport)
+                             : TL(j->lang, server_sweatbox_upload_no_scenario));
+        return;
+    }
+    if (airport != wanted) {
+        fail(j, "%s", wanted ? TL(j->lang, server_sweatbox_upload_is_scenario)
+                             : TL(j->lang, server_sweatbox_upload_is_airport));
         return;
     }
     parse(j);
     if (j->rc != 0) {
-        first_issue(j, "The file cannot be read.");
+        first_issue(j, TL(j->lang, server_sweatbox_upload_unreadable));
         return;
     }
     /* What it is about, for the list. */
@@ -596,8 +613,8 @@ static void run_check(sb_job *j, store *db)
             char *p = NULL;
             size_t n;
             sbx_apt a;
-            char why[200];
-            if (file_read(db, &j->old, &p, &n, why, sizeof why) == 0 &&
+            char why[SB_WHY_MAX];
+            if (file_read(db, &j->old, &p, &n, j->lang, why, sizeof why) == 0 &&
                 sbx_airport_read(slice_make(p, n), &a, NULL, NULL) == 0) {
                 j->named = sbx_scenario_name_places(&j->air, &a);
                 if (j->f.icao[0] == '\0') /* some place of this airport was named: so it is for it */
@@ -611,17 +628,14 @@ static void run_check(sb_job *j, store *db)
     if ((j->have_apt ? sbx_airport_write(&j->apt, &out) : sbx_scenario_write(&j->air, &out)) != 0 || out.err ||
         out.len == 0) {
         buf_free(&out);
-        v2s_strcpy(j->err, sizeof j->err, "Not stored: it is larger than 1 MB in openfsd's format.");
-        j->rc = -1;
+        fail(j, "%s", TL(j->lang, server_sweatbox_upload_large_native));
         return;
     }
     free(j->text);
     j->text = out.p;
     j->n = out.len;
-    if (!is_text(j->text, j->n)) {
-        v2s_strcpy(j->err, sizeof j->err, "Not stored: it holds characters that are no text.");
-        j->rc = -1;
-    }
+    if (!is_text(j->text, j->n))
+        fail(j, "%s", TL(j->lang, server_sweatbox_upload_no_text));
 }
 
 static void run_write(sb_job *j, store *db)
@@ -650,8 +664,7 @@ static void run_write(sb_job *j, store *db)
         slot_empty(db, &j->old);
     return;
 failed:
-    v2s_strcpy(j->err, sizeof j->err, "Not stored: the store cannot be written now.");
-    j->rc = -1;
+    fail(j, "%s", TL(j->lang, server_sweatbox_upload_write_failed));
 }
 
 /* The rows of sessions put away. */
@@ -797,19 +810,19 @@ static void bring_one(sb_job *j, store *db, struct sb_put *q, unsigned area)
     char data[64];
     sb_sess *ss = NULL;
     if (area > 2) {
-        v2s_strcpy(q->err, sizeof q->err, "it was written by another version");
+        v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_other_version));
         return;
     }
     run_bytes(data, sizeof data, j->edge, (unsigned)q->slot, area);
     if (rows_read(db, data, RUN_MAX, &q->text, &q->n) != 0) {
-        v2s_strcpy(q->err, sizeof q->err, "its bytes cannot be read");
-    } else if ((ss = sb_sess_make(j->seed + (unsigned)q->slot, j->max_aircraft)) == NULL) {
-        v2s_strcpy(q->err, sizeof q->err, "there is no memory for it");
+        v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_bytes_unreadable));
+    } else if ((ss = sb_sess_make(j->seed + (unsigned)q->slot, j->max_aircraft, j->lang)) == NULL) {
+        v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_no_memory));
     } else if (head_read(q->head, ss) != 0) {
-        v2s_strcpy(q->err, sizeof q->err, "it is damaged");
+        v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_damaged));
     } else if (sbx_sim_load(ss->sim, slice_make(q->text, q->n), q->err, sizeof q->err) != 0) {
         if (q->err[0] == '\0')
-            v2s_strcpy(q->err, sizeof q->err, "it is damaged");
+            v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_damaged));
     } else {
         q->made = ss;
         sbx_sim_set_paused(ss->sim, 1);
@@ -839,7 +852,7 @@ static void run_bring_back(sb_job *j, store *db)
         q->slot = (int)i;
         q->head = k.head[i];
         if (made >= j->max_sessions)
-            v2s_strcpy(q->err, sizeof q->err, "there is no room for more sessions");
+            v2s_strcpy(q->err, sizeof q->err, TE(server_sweatbox_log_no_room));
         else
             bring_one(j, db, q, k.area[i]);
         made += q->made != NULL;
@@ -851,8 +864,7 @@ static void job_run(v2s_job *vj)
     sb_job *j = (sb_job *)vj;
     store *db = v2s_db(vj->v);
     if (db == NULL) {
-        j->rc = -1;
-        v2s_strcpy(j->err, sizeof j->err, "This server has no store.");
+        fail(j, "%s", TL(j->lang, server_sweatbox_file_no_store));
         return;
     }
     switch (j->what) {
@@ -862,10 +874,8 @@ static void job_run(v2s_job *vj)
     case J_WRITE: run_write(j, db); break;
     case J_REMOVE: slot_empty(db, &j->old); break;
     case J_CONFIG:
-        if (store_config_set(db, j->key, j->value) != 0) {
-            j->rc = -1;
-            v2s_strcpy(j->err, sizeof j->err, "The setting cannot be stored now.");
-        }
+        if (store_config_set(db, j->key, j->value) != 0)
+            fail(j, "%s", TL(j->lang, server_sweatbox_power_not_stored));
         break;
     case J_PUT_AWAY: run_put_away(j, db); break;
     case J_BRING_BACK: run_bring_back(j, db); break;
@@ -937,7 +947,7 @@ static void index_done(sbox *b, sb_job *j)
     b->index_job = 0;
     if (j->rc != 0) {
         if (!b->ready)
-            log_warn("sweatbox: the store cannot be read: trying again");
+            log_warn(TE(server_sweatbox_log_store));
         b->index_again = 1;
         b->next_index = b->v->now_ms + INDEX_AGAIN_MS;
         return;
@@ -984,7 +994,7 @@ void sb_lib_index(sbox *b)
     sb_job *j;
     b->index_again = 0;
     b->next_index = b->v->now_ms + INDEX_AGAIN_MS;
-    if (b->index_job || (j = job_new(b, J_INDEX)) == NULL)
+    if (b->index_job || (j = job_new(b, J_INDEX, NULL)) == NULL)
         return;
     b->index_job = 1;
     submit(b, j);
@@ -1004,46 +1014,38 @@ static void up_line(sbox *b, sb_client *c, uint32_t id, int kind, const char *te
 /* What was read, for the one who sent it: a few lines. */
 static void report(sbox *b, sb_client *c, const sb_job *j)
 {
-    static const char *const as[] = {"", "openfsd's airport format", "openfsd's scenario format",
-                                     "a TWRTrainer airport (.apt)", "a TWRTrainer scenario (.air)"};
+    text_lang lang = c->lang;
+    int left;
     sb_text t;
     size_t i, shown = 0;
     sbt_init(&t);
-    sbt_cat(&t, "Read as ", as[j->fmt], (const char *)NULL);
-    if (j->fmt == SBX_FMT_APT || j->fmt == SBX_FMT_AIR)
-        sbt_cat(&t, ", kept in openfsd's format", (const char *)NULL);
-    if (j->named > 0) {
-        sbt_cat(&t, "; ", (const char *)NULL);
-        sbt_num(&t, j->named);
-        sbt_cat(&t, " aircraft are now on a stand or final by name", (const char *)NULL);
-    }
-    sbt_cat(&t, ".", (const char *)NULL);
+    if (j->fmt == SBX_FMT_AIR && j->named > 0) /* only an .air has places without names */
+        sbt_put(&t, TNL(lang, server_sweatbox_upload_read_air_named, j->named), j->named);
+    else
+        sbt_put(&t, "%s", j->fmt == SBX_FMT_AIR        ? TL(lang, server_sweatbox_upload_read_air)
+                          : j->fmt == SBX_FMT_APT      ? TL(lang, server_sweatbox_upload_read_apt)
+                          : j->fmt == SBX_FMT_SCENARIO ? TL(lang, server_sweatbox_upload_read_scenario)
+                                                       : TL(lang, server_sweatbox_upload_read_airport));
     up_line(b, c, j->id, V2_SBX_R_LINE, t.s);
     for (i = 0; i < j->issues.n && shown < 5u; i++) {
         const sbx_issue *x = &j->issues.v[i];
         if (x->severity == SBX_INFO)
             continue;
-        sbt_init(&t);
-        if (x->line > 0) {
-            sbt_cat(&t, "Line ", (const char *)NULL);
-            sbt_num(&t, x->line);
-            sbt_cat(&t, ": ", (const char *)NULL);
-        }
-        sbt_cat(&t, x->text, (const char *)NULL);
+        put_issue(&t, lang, x);
         up_line(b, c, j->id, V2_SBX_R_LINE, t.s);
         shown++;
     }
-    if ((size_t)(j->issues.errors + j->issues.warnings) > shown) {
+    left = j->issues.errors + j->issues.warnings - (int)shown;
+    if (left > 0) {
         sbt_init(&t);
-        sbt_cat(&t, "and ", (const char *)NULL);
-        sbt_num(&t, j->issues.errors + j->issues.warnings - (long long)shown);
-        sbt_cat(&t, " more.", (const char *)NULL);
+        sbt_put(&t, TNL(lang, server_sweatbox_upload_more_issues, left), left);
         up_line(b, c, j->id, V2_SBX_R_LINE, t.s);
     }
 }
 
 /* Room for a file of n bytes in place of old: 0 and a slot, or why not. */
-static int make_room(sbox *b, int cid, int admin, const sb_file *old, size_t n, unsigned *slot, char *err, size_t cap)
+static int make_room(sbox *b, int cid, int admin, const sb_file *old, size_t n, unsigned *slot, text_lang lang, char *err,
+                     size_t cap)
 {
     size_t total = 0, own = 0, files = 0, max = (size_t)b->v->cfg.sweatbox_lib_mb * 1024u * 1024u, i;
     unsigned nfree = 0, pick;
@@ -1063,12 +1065,11 @@ static int make_room(sbox *b, int cid, int admin, const sb_file *old, size_t n, 
         }
     }
     if (total + n > max || nfree == 0) {
-        v2s_strcpy(err, cap, "Not stored: the server's space for sweatbox files is full.");
+        v2s_strcpy(err, cap, TL(lang, server_sweatbox_upload_server_full));
         return -1;
     }
     if (!admin && (own + n > max / 8u || files >= SB_SLOTS / MAX_FILES_SHARE)) {
-        v2s_strcpy(err, cap, "Not stored: your files have reached your share of the server's space. "
-                             "Delete some first.");
+        v2s_strcpy(err, cap, TL(lang, server_sweatbox_upload_share_full));
         return -1;
     }
     /* Not simply the first one: servers of a group that store at the same time
@@ -1103,17 +1104,13 @@ static int store_file(sbox *b, sb_client *c, sb_job *j, int cid, int admin, cons
     unsigned slot;
     memset(&j->old, 0, sizeof j->old);
     if (old != NULL && !admin && old->cid != cid) {
-        sb_text t;
-        sbt_init(&t);
-        sbt_cat(&t, "Not stored: there is already a file of this name, by ", old->owner, ". Take another name.",
-                (const char *)NULL);
-        v2s_strcpy(j->err, sizeof j->err, t.s);
+        fail(j, TL(j->lang, server_sweatbox_upload_name_taken), old->owner);
         return -1;
     }
-    if (make_room(b, cid, admin, old, j->n, &slot, j->err, sizeof j->err) != 0)
+    if (make_room(b, cid, admin, old, j->n, &slot, j->lang, j->err, sizeof j->err) != 0)
         return -1;
     if (c != NULL && !store_allowance(c, j->n)) {
-        v2s_strcpy(j->err, sizeof j->err, "Not stored: too much was stored in a short time. Try again in a minute.");
+        fail(j, "%s", TL(j->lang, server_sweatbox_upload_too_fast));
         return -1;
     }
     if (old != NULL)
@@ -1142,8 +1139,7 @@ static void check_done(sbox *b, sb_job *j)
     if (j->rc == 0) {
         report(b, c, j);
         if (!sb_may_operate(b, c)) {
-            v2s_strcpy(j->err, sizeof j->err, "This account may not store files here.");
-            j->rc = -1;
+            fail(j, "%s", TL(j->lang, server_sweatbox_upload_account));
         } else if (store_file(b, c, j, c->cid, c->max_rating >= SB_ADMIN, c->label) == 0) {
             return;
         }
@@ -1167,8 +1163,8 @@ static void write_done(sbox *b, sb_job *j)
         f->chg = ++b->seq;
         if (j->old.used && b->files[j->old.slot].used == 1 && same_file(&b->files[j->old.slot], &j->old))
             file_gone(b, &b->files[j->old.slot]);
-        log_info("sweatbox: %s stored %s \"%s\" (%u bytes)", f->owner, sb_kind_name(f->kind), f->name,
-                 (unsigned)f->size);
+        log_info(SB_BY_FILE(f->kind, TE(server_sweatbox_log_stored_airport), TE(server_sweatbox_log_stored_scenario),
+                            TE(server_sweatbox_log_stored_saved)), f->owner, f->name, (unsigned)f->size);
     }
     if (j->id != 0) {
         if (c != NULL)
@@ -1179,7 +1175,8 @@ static void write_done(sbox *b, sb_job *j)
         } else {
             b->st.uploads++;
             sbt_init(&t);
-            sbt_cat(&t, "Stored ", sb_kind_name(j->kind), " ", j->name, ".", (const char *)NULL);
+            sbt_put(&t, j->kind == V2_SBX_F_AIRPORT ? TL(j->lang, server_sweatbox_upload_stored_airport)
+                                                    : TL(j->lang, server_sweatbox_upload_stored_scenario), j->name);
             up_line(b, c, j->id, V2_SBX_R_OK, t.s);
         }
     } else if (j->client == 0) {
@@ -1187,7 +1184,7 @@ static void write_done(sbox *b, sb_job *j)
     } else {
         if (j->rc == 0 && c != NULL) {
             sbt_init(&t);
-            sbt_cat(&t, "Saved as ", j->name, ". Go on with it by: resume ", j->name, (const char *)NULL);
+            sbt_put(&t, TL(j->lang, server_sweatbox_file_saved_as), j->name, j->name);
             sb_answer(b, c, t.s);
         }
         sb_job_over(b, j->client, j->rc != 0 ? j->err : NULL);
@@ -1215,9 +1212,9 @@ void sb_lib_put_away(sbox *b)
     sb_sess *ss;
     if (b->nss == 0)
         return;
-    if ((j = job_new(b, J_PUT_AWAY)) == NULL || (j->put = calloc(b->nss, sizeof *j->put)) == NULL) {
+    if ((j = job_new(b, J_PUT_AWAY, NULL)) == NULL || (j->put = calloc(b->nss, sizeof *j->put)) == NULL) {
         sb_job_free(j);
-        log_warn("sweatbox: no memory to keep the sessions");
+        log_warn(TE(server_sweatbox_log_keep_no_memory));
         return;
     }
     for (ss = b->ss; ss; ss = ss->next) {
@@ -1230,7 +1227,7 @@ void sb_lib_put_away(sbox *b)
         put_away_text(ss, &t);
         if (sbx_sim_save(ss->sim, &out) != 0 || out.err || !is_text(out.p, out.len) ||
             (q->head = malloc(t.n + 1u)) == NULL) {
-            log_warn("sweatbox: session %u (%s) cannot be kept", (unsigned)ss->id, ss->name);
+            log_warn(TE(server_sweatbox_log_keep_not), (unsigned)ss->id, ss->name);
             buf_free(&out);
             continue;
         }
@@ -1251,18 +1248,17 @@ static void put_away_done(sb_job *j)
         if (j->put[i].rc == 0)
             n++;
         else
-            log_warn("sweatbox: the session %s cannot be kept: the database cannot be written, or has %u already",
-                     j->put[i].name, RUN_SLOTS);
+            log_warn(TE(server_sweatbox_log_keep_failed), j->put[i].name, RUN_SLOTS);
     }
     if (n > 0)
-        log_info("sweatbox: %lu sessions are kept", (unsigned long)n);
+        log_info(TE(server_sweatbox_log_kept), (unsigned long)n);
 }
 
 /* Its session has ended for good. */
 void sb_lib_forget(sbox *b, sb_sess *ss)
 {
     sb_job *j;
-    if (ss->kept == 0 || (j = job_new(b, J_FORGET)) == NULL)
+    if (ss->kept == 0 || (j = job_new(b, J_FORGET, NULL)) == NULL)
         return;
     j->slot = (unsigned)ss->kept - 1u;
     ss->kept = 0;
@@ -1271,7 +1267,7 @@ void sb_lib_forget(sbox *b, sb_sess *ss)
 
 void sb_lib_bring_back(sbox *b)
 {
-    sb_job *j = job_new(b, J_BRING_BACK);
+    sb_job *j = job_new(b, J_BRING_BACK, NULL);
     if (j == NULL)
         return;
     j->on_n = ++b->on_n;
@@ -1286,7 +1282,7 @@ static void bring_back_done(sbox *b, sb_job *j)
     if (!b->on || b->stopping || j->on_n != b->on_n) /* off again: they stay where they are */
         return;
     if (j->rc != 0)
-        log_warn("sweatbox: the sessions kept in the database cannot be read now");
+        log_warn(TE(server_sweatbox_log_back_unreadable));
     for (i = 0; i < j->nput; i++) {
         struct sb_put *q = &j->put[i];
         ss = q->made;
@@ -1301,7 +1297,7 @@ static void bring_back_done(sbox *b, sb_job *j)
         if (ss == NULL) {
             char key[64];
             run_key(key, sizeof key, j->edge, (unsigned)q->slot);
-            log_warn("sweatbox: a kept session stays in the database (setting %s) and is not running: %s", key, q->err);
+            log_warn(TE(server_sweatbox_log_back_not), key, q->err);
             continue;
         }
         ss->was[0] = ss->owner_cid;
@@ -1312,7 +1308,7 @@ static void bring_back_done(sbox *b, sb_job *j)
     for (ss = b->ss; ss; ss = ss->next) /* when all have theirs again */
         sb_khz_check(b, ss);
     if (n > 0)
-        log_info("sweatbox: %lu sessions are back, paused", (unsigned long)n);
+        log_info(TE(server_sweatbox_log_back), (unsigned long)n);
 }
 
 static void job_done(v2s_job *vj)
@@ -1356,7 +1352,7 @@ static void job_done(v2s_job *vj)
         if (b->files[j->old.slot].used == 2)
             memset(&b->files[j->old.slot], 0, sizeof b->files[0]);
         if ((c = sb_client_find(b, j->client)) != NULL)
-            sb_answer(b, c, "Deleted.");
+            sb_answer(b, c, TL(c->lang, server_sweatbox_file_deleted));
         sb_job_over(b, j->client, NULL);
         next_write(b);
         break;
@@ -1375,7 +1371,7 @@ static void job_done(v2s_job *vj)
         break;
     case J_FORGET:
         if (j->rc != 0)
-            log_warn("sweatbox: a session that was closed is still in the database, and will be back");
+            log_warn(TE(server_sweatbox_log_still_there));
         next_write(b);
         break;
     default: break;
@@ -1385,12 +1381,11 @@ static void job_done(v2s_job *vj)
 
 /* ---- on the loop: what is asked for ------------------------------------------------------------- */
 
-static void no_file(char *err, size_t cap, int kind, const char *name)
+static void no_file(char *err, size_t cap, text_lang lang, int kind, const char *name)
 {
-    sb_text t;
-    sbt_init(&t);
-    sbt_cat(&t, "There is no ", sb_kind_name(kind), " ", name, " on this server. See: files", (const char *)NULL);
-    v2s_strcpy(err, cap, t.s);
+    text_snprintf(err, cap, SB_BY_FILE(kind, TL(lang, server_sweatbox_file_no_airport),
+                                       TL(lang, server_sweatbox_file_no_scenario),
+                                       TL(lang, server_sweatbox_file_no_saved)), name);
 }
 
 int sb_lib_read(sbox *b, sb_client *c, int why, uint32_t id, int kind, const char *name, char *err, size_t cap)
@@ -1405,11 +1400,11 @@ int sb_lib_read(sbox *b, sb_client *c, int why, uint32_t id, int kind, const cha
                 f = &b->files[i];
     }
     if (f == NULL) {
-        no_file(err, cap, kind, name);
+        no_file(err, cap, c->lang, kind, name);
         return -1;
     }
-    if ((j = job_new(b, J_READ)) == NULL) {
-        v2s_strcpy(err, cap, "The server is out of memory.");
+    if ((j = job_new(b, J_READ, c)) == NULL) {
+        v2s_strcpy(err, cap, TL(c->lang, server_sweatbox_out_of_memory));
         return -1;
     }
     j->client = c->id;
@@ -1435,7 +1430,7 @@ int sb_lib_read_airport(sbox *b, sb_job *j, const char *name, char *err, size_t 
             sb_same(b->files[i].icao, name))
             f = &b->files[i];
     if (f == NULL) {
-        no_file(err, cap, V2_SBX_F_AIRPORT, name);
+        no_file(err, cap, j->lang, V2_SBX_F_AIRPORT, name);
         return -1;
     }
     j->old = *f;
@@ -1446,12 +1441,12 @@ int sb_lib_read_airport(sbox *b, sb_job *j, const char *name, char *err, size_t 
 
 void sb_lib_upload(sbox *b, sb_client *c, uint32_t id, int kind, const char *name, char *p, size_t n)
 {
-    sb_job *j = job_new(b, J_CHECK);
+    sb_job *j = job_new(b, J_CHECK, c);
     size_t i;
     if (j == NULL) {
         free(p);
         c->storing = 0;
-        up_line(b, c, id, V2_SBX_R_ERROR, "The server is out of memory.");
+        up_line(b, c, id, V2_SBX_R_ERROR, TL(c->lang, server_sweatbox_out_of_memory));
         return;
     }
     j->client = c->id;
@@ -1481,11 +1476,11 @@ void sb_lib_upload(sbox *b, sb_client *c, uint32_t id, int kind, const char *nam
 int sb_lib_save(sbox *b, sb_client *c, const char *name, const sb_sess *ss, char *p, size_t n, char *err, size_t cap)
 {
     const sbx_apt *a = sbx_sim_airport(ss->sim);
-    sb_job *j = job_new(b, J_WRITE);
+    sb_job *j = job_new(b, J_WRITE, c);
     if (j == NULL || !is_text(p, n)) {
         free(p);
         sb_job_free(j);
-        v2s_strcpy(err, cap, "The session cannot be written.");
+        v2s_strcpy(err, cap, TL(lang_of(c), server_sweatbox_file_save_failed));
         return -1;
     }
     j->client = c != NULL ? c->id : 0;
@@ -1553,13 +1548,13 @@ int sb_lib_autosave(sbox *b, sb_sess *ss, char *err, size_t cap)
     char name[V2_SBX_FILENAME_MAX + 1];
     buf out;
     if (autosave_name(b, ss, name) != 0) {
-        v2s_strcpy(err, cap, "Files of others have all the names it could take.");
+        v2s_strcpy(err, cap, TE(server_sweatbox_log_names_taken));
         return -1;
     }
     buf_init(&out, V2_SBX_FILE_MAX);
     if (sbx_sim_save(ss->sim, &out) != 0 || out.err) {
         buf_free(&out);
-        v2s_strcpy(err, cap, "It is too large for a file.");
+        v2s_strcpy(err, cap, TE(server_sweatbox_log_too_large));
         return -1;
     }
     return sb_lib_save(b, NULL, name, ss, out.p, out.len, err, cap);
@@ -1567,15 +1562,16 @@ int sb_lib_autosave(sbox *b, sb_sess *ss, char *err, size_t cap)
 
 int sb_lib_remove(sbox *b, sb_client *c, sb_file *f, char *err, size_t cap)
 {
-    sb_job *j = job_new(b, J_REMOVE);
+    sb_job *j = job_new(b, J_REMOVE, c);
     uint16_t slot = f->slot;
     if (j == NULL) {
-        v2s_strcpy(err, cap, "The server is out of memory.");
+        v2s_strcpy(err, cap, TL(c->lang, server_sweatbox_out_of_memory));
         return -1;
     }
     j->client = c->id;
     j->old = *f;
-    log_info("sweatbox: %s deleted %s \"%s\"", c->label, sb_kind_name(f->kind), f->name);
+    log_info(SB_BY_FILE(f->kind, TE(server_sweatbox_log_deleted_airport), TE(server_sweatbox_log_deleted_scenario),
+                        TE(server_sweatbox_log_deleted_saved)), c->label, f->name);
     file_gone(b, f);
     b->files[slot].used = 2; /* until its rows are empty */
     b->files[slot].slot = slot;
@@ -1585,9 +1581,9 @@ int sb_lib_remove(sbox *b, sb_client *c, sb_file *f, char *err, size_t cap)
 
 void sb_lib_config(sbox *b, sb_client *c, const char *key, const char *value)
 {
-    sb_job *j = job_new(b, J_CONFIG);
+    sb_job *j = job_new(b, J_CONFIG, c);
     if (j == NULL) {
-        sb_job_over(b, c->id, "The server is out of memory.");
+        sb_job_over(b, c->id, TL(c->lang, server_sweatbox_out_of_memory));
         return;
     }
     j->client = c->id;

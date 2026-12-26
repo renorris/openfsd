@@ -13,6 +13,7 @@
 
 #include "core/log.h"
 #include "proto/fsd.h"
+#include "text/server.h"
 
 /* ---- text to people --------------------------------------------------------------- */
 
@@ -106,22 +107,46 @@ static int tuned(const uint32_t *f, unsigned n, uint32_t khz)
     return 0;
 }
 
-void sb_radio(sbox *b, uint64_t from, uint32_t khz, slice text, uint64_t except)
+/* Languages, a bit for each. */
+typedef uint64_t langs;
+#define LANG_BIT(l) ((langs)1 << (l))
+#define EVERY_LANG (~(langs)0)
+typedef char langs_fit[TEXT_LANGS <= 64 ? 1 : -1];
+
+static text_lang fsd_lang(const sbox *b, uint64_t id)
+{
+    fsd_online o;
+    return fsd_find_id(b->v->fsd, id, &o) == 0 ? o.lang : TEXT_ENGLISH;
+}
+
+/* Text on a frequency to those of its listeners who read one of `to`; no text: to nobody.
+ * Returns what all of them read. */
+static langs radio(sbox *b, uint64_t from, uint32_t khz, slice text, uint64_t except, langs to)
 {
     v2srv *v = b->v;
+    langs all = 0;
     v2s_sess *t;
     v2_msg m;
     size_t i;
-    if (from == 0 || text.n == 0 || !v2_text_valid(text))
-        return;
+    if (from == 0 || (text.n > 0 && !v2_text_valid(text)))
+        return 0;
+    if (text.n == 0)
+        to = 0;
     text_msg(&m, from, 0, khz, text);
     for (t = v->all; t; t = t->all_next)
-        if (t->nfreq > 0 && v2s_online(t) && t->id != except && t->id != from && tuned(t->freq_khz, t->nfreq, khz))
-            (void)v2s_send(t, &m);
+        if (t->nfreq > 0 && v2s_online(t) && t->id != except && t->id != from && tuned(t->freq_khz, t->nfreq, khz)) {
+            all |= LANG_BIT(t->lang);
+            if (to & LANG_BIT(t->lang))
+                (void)v2s_send(t, &m);
+        }
     for (i = 0; i < v->fsdc.cap; i++) {
         const v2s_fsdc *f = v->fsdc.k[i] > 1u ? v->fsdc.v[i] : NULL;
-        if (f != NULL && f->id != except && tuned(f->freq_khz, f->nfreq, khz))
-            tell_fsd(b, f->id, &m);
+        if (f != NULL && f->id != except && tuned(f->freq_khz, f->nfreq, khz)) {
+            text_lang l = fsd_lang(b, f->id);
+            all |= LANG_BIT(l);
+            if (to & LANG_BIT(l))
+                tell_fsd(b, f->id, &m);
+        }
     }
     /* A client's position names its frequencies, but not every one names all:
      * who gave a command here listens here. */
@@ -132,12 +157,25 @@ void sb_radio(sbox *b, uint64_t from, uint32_t khz, slice text, uint64_t except)
             continue;
         if (c->v2) {
             t = v2s_find(v, c->id);
-            if (t != NULL && v2s_online(t) && !tuned(t->freq_khz, t->nfreq, khz))
+            if (t == NULL || !v2s_online(t) || tuned(t->freq_khz, t->nfreq, khz))
+                continue;
+            if (to & LANG_BIT(c->lang))
                 (void)v2s_send(t, &m);
-        } else if ((f = v2s_idmap_get(&v->fsdc, c->id)) != NULL && !tuned(f->freq_khz, f->nfreq, khz)) {
-            tell_fsd(b, c->id, &m);
+        } else {
+            if ((f = v2s_idmap_get(&v->fsdc, c->id)) == NULL || tuned(f->freq_khz, f->nfreq, khz))
+                continue;
+            if (to & LANG_BIT(c->lang))
+                tell_fsd(b, c->id, &m);
         }
+        all |= LANG_BIT(c->lang);
     }
+    return all;
+}
+
+void sb_radio(sbox *b, uint64_t from, uint32_t khz, slice text, uint64_t except)
+{
+    if (text.n > 0)
+        (void)radio(b, from, khz, text, except, EVERY_LANG);
 }
 
 /* ---- answers and news ---------------------------------------------------------------- */
@@ -194,17 +232,59 @@ void sb_reply(sbox *b, sb_client *c, const sb_ask *a, int kind, uint64_t plane, 
     lines_to(b, from, c->id, a->way == SB_WAY_RADIO ? a->khz : 0, text);
 }
 
-void sb_tell(sb_sess *ss, int kind, sb_plane *p, const char *text)
+void sb_notice_text(const sb_notice *x, text_lang lang, sb_text *t)
+{
+    const char *who = x->who != NULL ? x->who : "";
+    sbt_init(t);
+    switch (x->what) {
+    case SB_N_SAID_OF: sbt_cat(t, x->callsign, ": ", x->text, (const char *)NULL); break;
+    case SB_N_FREQUENCY: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_which_frequency)); break;
+    case SB_N_ALIKE:
+        if (*who == '\0')
+            sbt_put(t, TNL(lang, server_sweatbox_notice_alike, x->n), x->n, x->text);
+        else
+            sbt_put(t, x->some ? TNL(lang, server_sweatbox_notice_alike_some, x->n)
+                               : TNL(lang, server_sweatbox_notice_alike_all, x->n), x->n, who, x->text);
+        break;
+    case SB_N_LEFT_OUT: sbt_put(t, TNL(lang, server_sweatbox_notice_left_out, x->n), x->n); break;
+    case SB_N_PAUSED: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_paused_alone)); break;
+    case SB_N_ALONE: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_closed_alone)); break;
+    case SB_N_CLOSED: sbt_put(t, TL(lang, server_sweatbox_notice_closed_by), who); break;
+    case SB_N_OFF: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_switched_off)); break;
+    case SB_N_AMENDED:
+        if (*who != '\0')
+            sbt_put(t, TL(lang, server_sweatbox_notice_amended), who, x->callsign);
+        else
+            sbt_put(t, TL(lang, server_sweatbox_notice_amended_unknown), x->callsign);
+        break;
+    case SB_N_SQUAWK:
+        if (*who != '\0')
+            sbt_put(t, TL(lang, server_sweatbox_notice_squawk), who, x->callsign, x->text);
+        else
+            sbt_put(t, TL(lang, server_sweatbox_notice_squawk_unknown), x->callsign, x->text);
+        break;
+    case SB_N_MESSAGE:
+        if (*who != '\0')
+            sbt_put(t, TL(lang, server_sweatbox_notice_message), who, x->callsign, x->text);
+        else
+            sbt_put(t, TL(lang, server_sweatbox_notice_message_unknown), x->callsign, x->text);
+        break;
+    default: sbt_cat(t, x->text, (const char *)NULL); break;
+    }
+}
+
+/* To those in the session who read one of `to`. */
+static void tell(sb_sess *ss, int kind, const sb_plane *p, const char *text, langs to)
 {
     sbox *b = ss->b;
-    v2s_sess *from = p != NULL && p->s != NULL ? p->s : b->desk;
+    const v2s_sess *from = p != NULL && p->s != NULL ? p->s : b->desk;
     size_t i, n = strlen(text);
     for (i = 0; i < b->ncl; i++)
-        if (b->cl[i]->watch && b->cl[i]->cur == ss->id && b->cl[i]->id != b->hush)
+        if (b->cl[i]->watch && b->cl[i]->cur == ss->id && b->cl[i]->id != b->hush && to & LANG_BIT(b->cl[i]->lang))
             v2_reply(b, b->cl[i], 0, kind, p != NULL && p->s != NULL ? p->s->id : 0, text);
     while (n > 0) {
         size_t k = chat_cut(text, n);
-        sb_radio(b, from != NULL ? from->id : 0, ss->khz, slice_make(text, k), b->hush);
+        (void)radio(b, from != NULL ? from->id : 0, ss->khz, slice_make(text, k), b->hush, to);
         text += k;
         n -= k;
         while (n > 0 && *text == ' ') {
@@ -212,6 +292,30 @@ void sb_tell(sb_sess *ss, int kind, sb_plane *p, const char *text)
             n--;
         }
     }
+}
+
+void sb_tell(sb_sess *ss, int kind, sb_plane *p, const sb_notice *x)
+{
+    sbox *b = ss->b;
+    const v2s_sess *from = p != NULL && p->s != NULL ? p->s : b->desk;
+    sb_text t;
+    langs to;
+    size_t i;
+    text_lang l;
+    if (x->what == SB_N_SAID || x->what == SB_N_SAID_OF) { /* the same for everyone */
+        sb_notice_text(x, TEXT_ENGLISH, &t);
+        tell(ss, kind, p, t.s, EVERY_LANG);
+        return;
+    }
+    to = radio(b, from != NULL ? from->id : 0, ss->khz, slice_make("", 0), b->hush, 0);
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i]->watch && b->cl[i]->cur == ss->id && b->cl[i]->id != b->hush)
+            to |= LANG_BIT(b->cl[i]->lang);
+    for (l = 0; l < TEXT_LANGS; l++)
+        if (to & LANG_BIT(l)) {
+            sb_notice_text(x, l, &t);
+            tell(ss, kind, p, t.s, LANG_BIT(l));
+        }
 }
 
 void sb_echo(sb_sess *ss, const sb_client *by, const char *line)
@@ -644,7 +748,7 @@ void sb_uploads_expire(sbox *b)
             uint32_t id = c->up.id;
             sb_upload_drop(b, c);
             c->up_dead = id;
-            v2_reply(b, c, id, V2_SBX_R_ERROR, 0, "The rest of the file did not come.");
+            v2_reply(b, c, id, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_upload_incomplete));
         }
     }
 }
@@ -676,16 +780,17 @@ int sb_piece_take(sbox *b, sb_client *c)
 static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
 {
     char name[V2_SBX_FILENAME_MAX + 1];
+    text_lang lang = c->lang;
     int paid = c->piece_paid || sb_piece_take(b, c);
     c->piece_paid = 0;
     if (f->id == 0) { /* lines that answer nothing have this number: nobody could be told what came of it */
         if (paid && f->offset == 0)
-            refuse_upload(b, c, 0, "An upload needs a number that is not 0.");
+            refuse_upload(b, c, 0, TL(lang, server_sweatbox_upload_number));
         return;
     }
     if (!paid) {
         if (f->id != c->up_dead)
-            refuse_upload(b, c, f->id, "Too fast: at most 40 pieces of a file a second.");
+            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_pieces));
         return;
     }
     if (f->offset != 0) {
@@ -698,27 +803,29 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
             return;
         sb_upload_drop(b, c); /* a new one takes the place of one that is not finished */
         if (!sb_may_operate(b, c)) {
-            refuse_upload(b, c, f->id, b->on ? "This account may not store files here." : "The sweatbox is off.");
+            refuse_upload(b, c, f->id, b->on ? TL(lang, server_sweatbox_upload_account) : TL(lang, server_sweatbox_off));
             return;
         }
         if (f->kind != V2_SBX_F_AIRPORT && f->kind != V2_SBX_F_SCENARIO) {
-            refuse_upload(b, c, f->id, "Only airports and scenarios can be uploaded.");
+            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_only_two));
             return;
         }
         if (f->total == 0 || f->total > V2_SBX_FILE_MAX) {
-            refuse_upload(b, c, f->id, "A file has 1 MB at most, and is not empty.");
+            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_size));
             return;
         }
         if (sb_lib_name(f->name, name) != 0) {
-            refuse_upload(b, c, f->id, "That is no name for a file: letters, digits, blanks and . _ - ( ).");
+            char why[SB_WHY_MAX];
+            text_snprintf(why, sizeof why, TL(lang, server_sweatbox_upload_name_bad), V2_SBX_FILENAME_MAX);
+            refuse_upload(b, c, f->id, why);
             return;
         }
         if (c->storing) {
-            refuse_upload(b, c, f->id, "The file before it is still being stored.");
+            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_one_at_a_time));
             return;
         }
         if (b->up_bytes + f->total > SB_UPLOADS_BYTES || (c->up.p = malloc(f->total)) == NULL) {
-            refuse_upload(b, c, f->id, "The server is busy. Try again in a moment.");
+            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_server_busy));
             return;
         }
         b->up_bytes += f->total;
@@ -750,7 +857,7 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
 
 void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f)
 {
-    char name[V2_SBX_FILENAME_MAX + 1], err[200];
+    char name[V2_SBX_FILENAME_MAX + 1], err[SB_WHY_MAX];
     if (f->op == V2_SBX_OP_PUT) {
         on_put(b, c, f);
         return;
@@ -758,14 +865,14 @@ void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f)
     if (f->op != V2_SBX_OP_GET)
         return;
     if (f->id == 0)
-        v2_reply(b, c, 0, V2_SBX_R_ERROR, 0, "A download needs a number that is not 0.");
+        v2_reply(b, c, 0, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_download_number));
     else if (!sb_may_operate(b, c))
         v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0,
-                 b->on ? "This account may not read files here." : "The sweatbox is off.");
+                 b->on ? TL(c->lang, server_sweatbox_download_account) : TL(c->lang, server_sweatbox_off));
     else if (sb_lib_name(f->name, name) != 0)
-        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, "There is no such file.");
+        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_download_unknown));
     else if (c->nout + c->gets >= SB_MAX_OUT)
-        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, "Too many files at once.");
+        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_download_too_many));
     else if (sb_lib_read(b, c, SB_FOR_GET, f->id, f->kind, name, err, sizeof err) != 0)
         v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, err);
     else

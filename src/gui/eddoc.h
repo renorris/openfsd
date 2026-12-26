@@ -19,10 +19,8 @@
 #include "gui/sbxwin.h"
 
 typedef struct {
-    const char *what;        /* "airport" */
-    const char *An;          /* "An airport" */
-    int kind;                /* V2_SBX_F_* */
-    const char *filter;      /* "Airports" */
+    const char *what;        /* "airport": in names of files and in the command that loads it, the same in every language */
+    int kind;                /* V2_SBX_F_*: which of its texts eddoc.c says */
     const char *exts, *ext, *old_ext; /* ".airport.json .apt", ".airport.json", ".apt" */
     int (*write)(void *ud, buf *out);                        /* openfsd's format. 0, -1 */
     int (*old)(void *ud, buf *out, sbx_issues *lost);        /* TWRTrainer's */
@@ -42,8 +40,7 @@ typedef struct {
     /* What a field is about, as a number that is the same after the document is read again. NULL: it is one. */
     unsigned long (*about_out)(void *ud, int id, unsigned long about);
     unsigned long (*about_in)(void *ud, int id, unsigned long kept); /* 0 it is gone */
-    const char *shrink;                                      /* how to make a file smaller: "Remove the pavement." */
-    const char *(*too_much)(void *ud);                       /* why it cannot be written when it is not that. NULL */
+    int (*tangled)(void *ud);                                /* 1: too large, as its lines meet in too many places. NULL */
 } edd_ops;
 
 enum { EDD_NOTHING = 0, EDD_NEW, EDD_LOAD, EDD_LEFT, EDD_OTHER };

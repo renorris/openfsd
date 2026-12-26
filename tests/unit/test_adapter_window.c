@@ -10,6 +10,11 @@
 #include "suites.h"
 
 #include "../../adapters/native/sweatbox_view.h"
+#include "text/adapters.h"
+
+/* A text of locale/ with its values. */
+static char filled[600];
+#define FILLED(...) ((void)text_snprintf(filled, sizeof filled, __VA_ARGS__), filled)
 
 static void name(char *dst, size_t cap, const char *s)
 {
@@ -111,34 +116,43 @@ static void test_state(void)
     oa_sbx_status st;
     oa_sbx_session s;
     osw_state o;
-    char t[100];
+    char t[100], count[100];
     T_CASE("sweatbox window: what it says and what can be pressed");
     memset(&st, 0, sizeof st);
     memset(&s, 0, sizeof s);
     osw_state_of(&st, NULL, 0, &o);
-    T_EQ_STR(o.status, "Not connected.");
+    T_EQ_STR(o.status, T(adapters_sweatbox_state_not_connected));
     T_ASSERT(!o.can[OSW_SWITCH] && !o.can[OSW_LINE] && !o.can[OSW_AIRPORT_UPLOAD] && o.can[OSW_ON_TOP] && o.button[0] == '\0');
     st.state = OA_SBX_OFF;
     osw_state_of(&st, NULL, 0, &o);
-    T_EQ_STR(o.status, "The sweatbox is off on this server. An administrator can turn it on.");
+    T_EQ_STR(o.status, T(adapters_sweatbox_state_off));
     T_ASSERT(!o.can[OSW_SWITCH]);
     st.may_admin = 1;
     osw_state_of(&st, NULL, 0, &o);
-    T_EQ_STR(o.button, "Turn on");
+    T_EQ_STR(o.status, T(adapters_sweatbox_state_off_admin));
+    T_EQ_STR(o.button, T(adapters_sweatbox_state_turn_on));
     T_ASSERT(o.can[OSW_SWITCH] && !o.can[OSW_NEW]);
     st.state = OA_SBX_FORBIDDEN;
     st.enabled = 1;
     st.min_rating = 8;
     osw_state_of(&st, NULL, 0, &o);
-    T_EQ_STR(o.status, "The sweatbox is on. To use it, log in with the rating I1 or higher.");
-    T_EQ_STR(o.button, "Turn off");
+    T_EQ_STR(o.status, FILLED(T(adapters_sweatbox_state_needs_rating), "I1"));
+    T_EQ_STR(o.button, T(adapters_sweatbox_state_turn_off));
     st.forced = 1;
     osw_state_of(&st, NULL, 0, &o);
     T_ASSERT(!o.can[OSW_SWITCH] && o.button[0] == '\0');
+    st.min_rating = 0;
+    osw_state_of(&st, NULL, 0, &o);
+    T_EQ_STR(o.status, T(adapters_sweatbox_state_not_allowed));
     st.state = OA_SBX_READY;
+    osw_state_of(&st, NULL, 0, &o);
+    T_EQ_STR(o.status, T(adapters_sweatbox_state_on));
+    T_EQ_STR(o.clock, T(adapters_sweatbox_load_or_join));
+    st.min_rating = 8;
     st.max_sessions = 2;
     st.sessions = 2;
     osw_state_of(&st, NULL, 2, &o);
+    T_EQ_STR(o.status, FILLED(T(adapters_sweatbox_state_on_from_rating), "I1"));
     T_ASSERT(o.can[OSW_JOIN] && !o.can[OSW_NEW] && !o.can[OSW_LEAVE] && !o.can[OSW_PAUSE] && o.can[OSW_LINE]);
     T_ASSERT(!o.can[OSW_AIRPORT_LOAD] && !o.can[OSW_SCENARIO_LOAD]); /* they would open a third one */
     st.sessions = 1;
@@ -153,7 +167,13 @@ static void test_state(void)
     s.next_s = 65;
     s.freq_khz = 199997;
     osw_state_of(&st, &s, 2, &o);
-    T_EQ_STR(o.clock, "1:02:03 paused  \xc2\xb7  199.997  \xc2\xb7  5 aircraft, 2 to come (next in 1:05)");
+    {
+        char paused[100], next[100];
+        (void)text_snprintf(paused, sizeof paused, T(adapters_sweatbox_paused), "1:02:03");
+        (void)text_snprintf(count, sizeof count, TN(adapters_sweatbox_aircraft, 5), 5u);
+        (void)text_snprintf(next, sizeof next, TN(adapters_sweatbox_to_come, 2), 2u, "1:05");
+        T_EQ_STR(o.clock, FILLED("%s  \xc2\xb7  199.997  \xc2\xb7  %s, %s", paused, count, next));
+    }
     T_ASSERT(!o.can[OSW_JOIN] && o.can[OSW_LEAVE] && o.joined && o.paused && !o.steer);
     T_ASSERT(!o.can[OSW_PAUSE] && !o.can[OSW_CLOSE] && !o.can[OSW_ACTION] && !o.can[OSW_AIRPORT_LOAD] &&
              !o.can[OSW_SCENARIO_LOAD]);
@@ -168,11 +188,12 @@ static void test_state(void)
 
     T_CASE("sweatbox window: a session in the list");
     osw_session_text(&s, t, sizeof t);
-    T_EQ_STR(t, "2  no name, EIDW, 5 aircraft");
+    (void)text_snprintf(count, sizeof count, TN(adapters_sweatbox_aircraft, 5), 5u);
+    T_EQ_STR(t, FILLED("2  %s, EIDW, %s", T(adapters_sweatbox_no_name), count));
     name(s.name, sizeof s.name, "Evening class");
     name(s.owner, sizeof s.owner, "EIDW_I");
     osw_session_text(&s, t, sizeof t);
-    T_EQ_STR(t, "2  Evening class, EIDW, EIDW_I, 5 aircraft");
+    T_EQ_STR(t, FILLED("2  Evening class, EIDW, EIDW_I, %s", count));
     osw_clock(59, t, sizeof t);
     T_EQ_STR(t, "0:59");
 }
@@ -289,7 +310,7 @@ static void test_files(void)
         {" .hidden .apt", "hidden", OA_SBX_AIRPORT},
         {"Z\xc3\xbcrich & co.air", "Z_rich _ co", OA_SBX_SCENARIO},
     };
-    char n[OA_SBX_NAME_MAX + 1u], longest[200], d[80];
+    char n[OA_SBX_NAME_MAX + 1u], longest[200], d[200];
     oa_sbx_file f[3];
     oa_sbx_progress p;
     size_t i;
@@ -337,16 +358,22 @@ static void test_files(void)
     p.all = 1024 * 1024;
     p.done = 2048;
     osw_file_text(1, "EIDW", &p, d, sizeof d);
-    T_EQ_STR(d, "Sending EIDW, 2 of 1024 KB");
+    T_EQ_STR(d, FILLED(T(adapters_sweatbox_file_sending_part), "EIDW", 2u, 1024u));
     p.done = p.all;
     osw_file_text(1, "EIDW", &p, d, sizeof d);
-    T_EQ_STR(d, "Sending EIDW: the server checks it");
+    T_EQ_STR(d, FILLED(T(adapters_sweatbox_file_checked), "EIDW"));
+    osw_file_text(0, "EIDW", &p, d, sizeof d);
+    T_EQ_STR(d, FILLED(T(adapters_sweatbox_file_fetching), "EIDW"));
     p.state = OA_SBX_P_REFUSED;
     osw_file_text(1, "EIDW", &p, d, sizeof d);
-    T_EQ_STR(d, "EIDW was not stored: see below");
+    T_EQ_STR(d, FILLED(T(adapters_sweatbox_file_not_stored), "EIDW"));
+    osw_file_text(0, "EIDW", &p, d, sizeof d);
+    T_EQ_STR(d, FILLED(T(adapters_sweatbox_file_not_arrived), "EIDW"));
     p.state = OA_SBX_P_DONE;
     osw_file_text(0, "EIDW", &p, d, sizeof d);
-    T_EQ_STR(d, "EIDW is here");
+    T_EQ_STR(d, FILLED(T(adapters_sweatbox_file_fetched), "EIDW"));
+    osw_file_text(1, "EIDW", &p, d, sizeof d);
+    T_EQ_STR(d, FILLED(T(adapters_sweatbox_file_stored), "EIDW"));
 }
 
 /* ---- the conversation ------------------------------------------------------------------------ */
@@ -367,7 +394,7 @@ static void test_conversation(void)
 {
     osw_history h;
     oa_sbx_completion c;
-    char out[24];
+    char out[24], error[100];
     const char *p;
     size_t i, at = 0;
     T_CASE("sweatbox window: the conversation");
@@ -375,7 +402,8 @@ static void test_conversation(void)
     T_EQ_STR(shown(OA_SBX_L_SENT, "", "who"), "13:05  > who");
     T_EQ_STR(shown(OA_SBX_L_OK, "EIN123", ""), "");
     T_EQ_STR(shown(OA_SBX_L_OK, "", "Stored."), "13:05      Stored.");
-    T_EQ_STR(shown(OA_SBX_L_ERROR, "", "No."), "13:05      Error: No.");
+    (void)text_snprintf(error, sizeof error, T(adapters_sweatbox_error), "No.");
+    T_EQ_STR(shown(OA_SBX_L_ERROR, "", "No."), FILLED("13:05      %s", error));
     T_EQ_STR(shown(OA_SBX_L_REPORT, "EIN123", "Holding short of 28L"), "13:05  EIN123: Holding short of 28L");
     T_EQ_STR(shown(OA_SBX_L_NOTICE, "", "100% %s"), "13:05  100% %s");
 

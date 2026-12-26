@@ -22,6 +22,7 @@
 #include "gui/sbxcanvas.h"
 #include "gui/session.h"
 #include "gui/ui_sbxctl.h"
+#include "text/gui.h"
 
 #define PATIENCE_MS 10000 /* for any answer: the machine may be busy */
 
@@ -125,7 +126,7 @@ static void from_file(const char *page, const char *path)
     if (tab()->desk == DESK_SHUT)
         bn_chord('D', GK_MOD_CMD);
     CHECK(bn_click_on(page));
-    CHECK(bn_click_on("From a file\xe2\x80\xa6"));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_desk_from_file))));
     bn_type(path);
     bn_key(NK_KEY_ENTER);
 }
@@ -178,10 +179,10 @@ int main(int argc, char **argv)
     shot("sessions");
 
     /* an airport from a file: sent, and a session with it */
-    from_file("Airports", argv[3]);
+    from_file(T(gui_sweatbox_desk_nav_airports), argv[3]);
     UNTIL(tab()->s != NULL && tab()->s->mine && strcmp(tab()->s->icao, "EIDW") == 0);
     CHECK(files(V2_SBX_F_AIRPORT, "EIDW"));
-    from_file("Scenarios", argv[4]);
+    from_file(T(gui_sweatbox_desk_nav_scenarios), argv[4]);
     UNTIL(ac("EIN123") != NULL);
     UNTIL(bn_sees("Morning departures"));
     CHECK(tab()->desk == DESK_SHUT);
@@ -190,7 +191,7 @@ int main(int argc, char **argv)
     bn_wait(0.5);
     shot("loaded");
     CHECK(tab()->s->paused); /* to look at first */
-    CHECK(bn_click_on("Go on"));
+    CHECK(bn_click_on(T(gui_sweatbox_control_go_on)));
     UNTIL(!tab()->s->paused);
 
     /* from the stand to the runway, by clicking */
@@ -198,7 +199,7 @@ int main(int argc, char **argv)
     CHECK(bn_click_on("EIN123"));
     bn_wait(0.5);
     shot("selected");
-    CHECK(bn_click_on("Taxi\xe2\x80\xa6"));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi))));
     CHECK(bn_click_on("28L")); /* its number on the map */
     CHECK(strcmp(tab()->line, "taxi f b b7 28l") == 0);
     /* or a way of one's own, as in the manual: the taxiway first */
@@ -206,7 +207,7 @@ int main(int argc, char **argv)
     if (tab()->sel == 0)
         CHECK(bn_click_on("EIN123"));
     bn_wait(0.6);
-    CHECK(bn_click_on("Taxi\xe2\x80\xa6"));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi))));
     at.lat = 53.42220; /* on B4 */
     at.lon = -6.27018;
     click_at(at);
@@ -224,17 +225,17 @@ int main(int argc, char **argv)
     shot("holding");
 
     /* onto it, and up */
-    CHECK(bn_click_on("Line up"));
+    CHECK(bn_click_on(T(gui_sweatbox_action_line_up)));
     UNTIL(is("EIN123", SBX_ST_POSITION));
     line("skip 60");
     UNTIL(ac("EIN123")->gs_kt == 0 && bn_sees("In position on 28L"));
     bn_wait(0.6);
-    CHECK(bn_click_on("Take off"));
+    CHECK(bn_click_on(T(gui_sweatbox_action_take_off)));
     UNTIL(!is("EIN123", SBX_ST_POSITION));
     line("skip 60");
     UNTIL(ac("EIN123") != NULL && !ac("EIN123")->on_ground);
     bn_wait(0.6);
-    CHECK(bn_click_on("ALT"));
+    CHECK(bn_click_on(T(gui_sweatbox_aircraft_altitude)));
     bn_type("5000");
     bn_key(NK_KEY_ENTER);
     UNTIL(bn_sees("Climb to 5000 ft"));
@@ -253,18 +254,18 @@ int main(int argc, char **argv)
     /* one on final, and a minute back: it is not there any more */
     {
         size_t was = sbxc_get(box())->nac;
-        CHECK(bn_click_on("Add"));
-        CHECK(bn_click_on("On final"));
+        CHECK(bn_click_on(T(gui_sweatbox_control_add)));
+        CHECK(bn_click_on(T(gui_sweatbox_add_on_final)));
         CHECK(bn_click_on("28R"));
         shot("adding");
-        CHECK(bn_click_on("Add"));
+        CHECK(bn_click_on(T(gui_sweatbox_add_add)));
         UNTIL(sbxc_get(box())->nac == was + 1);
         bn_chord(GK_ESC, 0);
-        CHECK(bn_click_on("\xe2\x88\x92" "1 min"));
+        CHECK(bn_click_on(T(gui_sweatbox_control_back)));
         UNTIL(tab()->s->paused);
         UNTIL(sbxc_get(box())->nac == was);
         shot("back");
-        CHECK(bn_click_on("Go on"));
+        CHECK(bn_click_on(T(gui_sweatbox_control_go_on)));
         UNTIL(!tab()->s->paused);
     }
 
@@ -280,12 +281,12 @@ int main(int argc, char **argv)
     /* what was just stored is there for the next click */
     if (tab()->desk == DESK_SHUT)
         bn_chord('D', GK_MOD_CMD);
-    CHECK(bn_click_on("Saved"));
+    CHECK(bn_click_on(T(gui_sweatbox_desk_nav_saved)));
     CHECK(bn_sees("exam 4"));
     CHECK(bn_click_on("exam 4"));
     bn_wait(0.6);
     shot("saved");
-    CHECK(bn_click_on("Go on"));
+    CHECK(bn_click_on(T(gui_sweatbox_desk_saved_go_on)));
     UNTIL(tab()->s != NULL && ac("EIN123") != NULL && !ac("EIN123")->on_ground);
     UNTIL(strcmp(tab()->s->icao, "EIDW") == 0 && tab()->apt != NULL);
     bn_wait(0.5);

@@ -33,6 +33,7 @@
 #include "store/store.h"
 #include "transport/driver.h"
 #include "v2/filter.h"
+#include "text/server.h"
 #include "v2srv/v2srv.h"
 
 #define SEC 1000000ull
@@ -104,6 +105,7 @@ typedef struct {
     uint64_t label_first;
     int edge_lists;
     int fp_filed;
+    char error_text[256];        /* the last ERROR's */
     int devkey_rc;               /* DEVICE_KEY_RESULT (-1: none yet) */
     int nreplies;
     uint8_t reply_kind;
@@ -144,6 +146,16 @@ static size_t test_token_keys(void *ud, uint8_t (*out)[32], size_t cap)
 
 /* ---- nodes ------------------------------------------------------------------------------ */
 
+/* What only controllers may do: the server refuses it with a text. */
+static void amend_other(cl *t)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.subject = t->session + 1u;
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
 static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
 {
     (void)ctx;
@@ -152,7 +164,8 @@ static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_au
         return;
     out->ok = 1;
     out->max_rating = 5;
-    (void)cid;
+    if (cid == 1777) /* reads the last language there is: with PSEUDO=1, not English */
+        snprintf(out->language, sizeof out->language, "%s", text_langs[TEXT_LANGS - 1].tag);
 }
 
 static uint64_t node_clock(void *ud)
@@ -590,6 +603,8 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             memcpy(t->sector_name[t->nsector], m->u.sector_result.sector.p, k);
             t->sector_name[t->nsector][k] = '\0';
             t->nsector++;
+        } else if (m->type == V2_MSG_ERROR) {
+            snprintf(t->error_text, sizeof t->error_text, "%.*s", (int)m->u.error.message.n, m->u.error.message.p);
         } else if (m->type == V2_MSG_LABEL_RESULT) {
             t->label_results++;
             t->label_count = m->u.result.count;
@@ -1074,6 +1089,22 @@ static void test_device_and_queries(void)
         c = add_client_dev(&r, n2, 1006, "DLH3", V2_ROLE_PILOT, 2, other);
         run_for(&r, 3 * SEC);
         T_EQ_INT(c->online, 0);
+    }
+    /* An edge learns the language of an account from the core, for a password
+     * and for a device key. */
+    {
+        cl *c = add_client(&r, n2, 1777, "EIN1", V2_ROLE_PILOT), *d;
+        T_EQ_INT(store_language_set(r.db, 1004, text_langs[TEXT_LANGS - 1].tag), 0);
+        d = add_client_dev(&r, n2, 1004, "EIN2", V2_ROLE_PILOT, 2, dev);
+        run_for(&r, 3 * SEC);
+        T_ASSERT(c->online && d->online);
+        amend_other(c);
+        amend_other(d);
+        amend_other(b); /* online since before the choice */
+        run_for(&r, 1 * SEC);
+        T_EQ_STR(c->error_text, TL(TEXT_LANGS - 1, server_v2_error_amend_controller));
+        T_EQ_STR(d->error_text, TL(TEXT_LANGS - 1, server_v2_error_amend_controller));
+        T_EQ_STR(b->error_text, TL(TEXT_ENGLISH, server_v2_error_amend_controller));
     }
     /* IP and ATC queries from a pilot on the edge, about a controller on
      * another edge it sees */

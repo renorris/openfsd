@@ -22,8 +22,10 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
+#include "text/server.h"
 #include "v2srv/internal.h"
 #include "v2srv/p2p.h"
 
@@ -75,6 +77,7 @@ int v2s_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t ha
     res->max_rating = u.network_rating;
     v2s_strcpy(res->first_name, sizeof res->first_name, u.first_name);
     v2s_strcpy(res->last_name, sizeof res->last_name, u.last_name);
+    (void)store_language_get(db, cid, res->language, sizeof res->language); /* unread: none */
     return 0;
 }
 
@@ -161,11 +164,10 @@ static void reg_finish(reg_job *r)
         m.u.device_key_result.key = slice_make((const char *)r->pub, 32);
         (void)v2s_send(s, &m);
         if (r->rc == V2_EC_OK) {
-            log_info("v2: %s (cid %d) registered a device key", s->label, s->cid);
+            log_info(TE(server_v2_log_device_key_registered), s->label, s->cid);
             v2s_p2p_device_ok(s, r->pub); /* proven in this session: peer to peer may use it */
         } else if (r->rc == V2_EC_SERVER_FULL) {
-            log_info("v2: %s (cid %d) refused a device key: the account has %u already", s->label, s->cid,
-                     V2SRV_DEVKEYS_PER_ACCOUNT);
+            log_info(TE(server_v2_log_device_key_refused), s->label, s->cid, V2SRV_DEVKEYS_PER_ACCOUNT);
         }
     }
     free(r);

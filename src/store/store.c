@@ -14,6 +14,7 @@
 #include "crypto/crypto.h"
 #include "db/db.h"
 #include "store/backend.h"
+#include "text/server.h"
 
 /* ---- tables ---- */
 
@@ -60,6 +61,8 @@ static const store_column audit_cols[] = {
     {"action", STORE_TEXT, 0}, {"target", STORE_TEXT, 0}, {"detail", STORE_TEXT, 0},
 };
 
+static const store_column user_languages_cols[] = {{"cid", STORE_INT, 0}, {"language", STORE_TEXT, 0}};
+
 const store_table store_tables[] = {
     {"users", COLS(users_cols), "users"},
     {"config", COLS(config_cols), NULL},
@@ -71,6 +74,7 @@ const store_table store_tables[] = {
     {"bans", COLS(bans_cols), "bans"},
     {"audit_log", COLS(audit_cols), "audit_log"},
     {"user_blocks", COLS(user_blocks_cols), NULL},
+    {"user_languages", COLS(user_languages_cols), NULL},
 };
 const size_t store_n_tables = sizeof store_tables / sizeof store_tables[0];
 
@@ -104,15 +108,14 @@ store *store_open(const char *spec)
 store *store_open_ex(const store_options *o)
 {
     if (o->spec == NULL || o->spec[0] == '\0') {
-        log_error("store: no database given");
+        log_error(TE(server_store_log_none_given));
         return NULL;
     }
     if (store_spec_is_pg(o->spec)) {
 #ifdef OPENFSD_PG
         return pg_store_open(o);
 #else
-        log_error("store: this openfsd was built without PostgreSQL support; rebuild it with \"make PG=1\" "
-                  "or use a SQLite file");
+        log_error(TE(server_store_log_no_postgres));
         return NULL;
 #endif
     }
@@ -446,6 +449,30 @@ int store_block_list(store *s, int cid, int *out, int cap, int *n)
     return cap < 0 ? -1 : s->ops->block_list(s, cid, out, cap, n);
 }
 
+/* ---- languages ---- */
+
+int store_language_set(store *s, int cid, const char *tag)
+{
+    size_t i;
+    if (cid <= 0)
+        return -1;
+    for (i = 0; tag[i]; i++) {
+        char c = tag[i];
+        if (i + 1 >= STORE_LANGUAGE_MAX ||
+            !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'))
+            return -1;
+    }
+    return s->ops->language_set(s, cid, tag);
+}
+
+int store_language_get(store *s, int cid, char *out, size_t cap)
+{
+    if (cap == 0)
+        return -1;
+    out[0] = '\0';
+    return s->ops->language_get(s, cid, out, cap);
+}
+
 int store_ban_list(store *s, int offset, store_ban *out, int cap, int *n, int *total)
 {
     *n = 0;
@@ -547,7 +574,7 @@ static int copy_row(void *ctx, const store_value *row)
 {
     copy_ctx *c = ctx;
     if (store_load(c->dst, c->t, row) != 0) {
-        log_error("store: copying a row of %s failed", c->t->name);
+        log_error(TE(server_store_log_copy_failed), c->t->name);
         return -1;
     }
     c->rows++;

@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
 #include "voiceview.h"
 #include "voicewav.h"
 
@@ -342,6 +344,26 @@ static int has(size_t n, const char *text)
     return 0;
 }
 
+/* This text, over as many lines as it needs, and nothing else. */
+static int only(size_t n, const char *text)
+{
+    char all[500] = "";
+    size_t i;
+    for (i = 0; i < n; i++)
+        (void)snprintf(all + strlen(all), sizeof all - strlen(all), "%s%s", i > 0 ? " " : "", items[i].text);
+    return strcmp(all, text) == 0;
+}
+
+/* has(), for a text of locale/ with a value. */
+static const char *with(const char *text, const char *value)
+{
+    static char t[4][300];
+    static int i;
+    i = (i + 1) % 4;
+    (void)snprintf(t[i], sizeof t[i], text, value);
+    return t[i];
+}
+
 static void layout(void)
 {
     static const int dpis[] = {96, 120, 144, 168, 192, 288};
@@ -372,8 +394,9 @@ static void layout(void)
     n = vv_build(&v, &l, &m, 520, items, VV_ITEMS, &h);
     memset(other, 0xaa, sizeof other);
     CHECK(vv_build(&v, &l, &m, 520, other, VV_ITEMS, &h) == n && memcmp(items, other, n * sizeof items[0]) == 0);
-    CHECK(has(n, "Talking: EIN123") && has(n, "Last: BAW12") && has(n, "TX: voice only") && has(n, "added here") && has(n, "0:42"));
-    CHECK(has(n, "Key: Left Ctrl") && has(n, "Voice is ready."));
+    CHECK(has(n, with(T(adapters_voice_station_talking), "EIN123")) && has(n, with(T(adapters_voice_station_last), "BAW12")));
+    CHECK(has(n, T(adapters_voice_station_tx_voice_only)) && has(n, T(adapters_voice_station_added)) && has(n, "0:42"));
+    CHECK(has(n, with(T(adapters_voice_window_key), "Left Ctrl")) && has(n, T(adapters_voice_state_ready)));
     now = vv_at(items, n, VV_RX, vl_find(&l, 118600));
     CHECK(now >= 0 && items[now].look == VV_HEARD);
 
@@ -409,14 +432,15 @@ static void layout(void)
     CHECK(vv_build(&v, &l, &m, 520, other, 20, &h) == 20);
     vl_init(&l);
     n = vv_build(&v, &l, &m, 520, items, VV_ITEMS, &h);
-    CHECK(has(n, "No station yet."));
+    CHECK(has(n, T(adapters_voice_window_no_station)));
 }
 
-static const char *says(const vv_state *v, const vlist *l)
+/* Whether the sentence about how voice stands is this one. */
+static int says(const vv_state *v, const vlist *l, const char *text)
 {
-    static char t[256];
+    char t[500];
     (void)vv_sentence(v, l, t, sizeof t);
-    return t;
+    return strcmp(t, text) == 0;
 }
 
 static void sentences(void)
@@ -424,68 +448,73 @@ static void sentences(void)
     vv_state v;
     vlist l;
     vv_metrics m;
+    char t[300];
     int px, h, i;
     size_t n;
     m = metrics(96, &px);
     example(&v, &l);
     v.transmitting = 1;
-    CHECK(strcmp(says(&v, &l), "You are talking.") == 0);
+    CHECK(says(&v, &l, T(adapters_voice_state_talking)));
     v.transmitting = 0;
     v.problems = OA_VOICE_NO_MIC;
-    CHECK(strstr(says(&v, &l), "microphone cannot be used") != NULL);
+    CHECK(says(&v, &l, T(adapters_voice_state_no_microphone)));
     (void)snprintf(v.text, sizeof v.text, "The library knows better.");
-    CHECK(strcmp(says(&v, &l), "The library knows better.") == 0);
+    CHECK(says(&v, &l, "The library knows better."));
     v.text[0] = '\0';
     v.problems = OA_VOICE_NO_SPEAKER;
-    CHECK(strstr(says(&v, &l), "speaker") != NULL);
+    CHECK(says(&v, &l, T(adapters_voice_state_no_speaker)));
     v.problems = OA_VOICE_NO_SETTINGS;
-    CHECK(strstr(says(&v, &l), "settings cannot be read") != NULL);
+    CHECK(says(&v, &l, T(adapters_voice_state_no_settings)));
     v.problems |= OA_VOICE_NO_MIC; /* what silences the user comes first */
-    CHECK(strstr(says(&v, &l), "microphone cannot be used") != NULL);
+    CHECK(says(&v, &l, T(adapters_voice_state_no_microphone)));
     v.problems = 0;
     v.state = OA_VOICE_MUTED;
     v.seconds = 1;
-    CHECK(strstr(says(&v, &l), "1 more second.") != NULL);
+    (void)text_snprintf(t, sizeof t, TN(adapters_voice_state_muted_seconds, 1), 1u);
+    CHECK(says(&v, &l, t));
+    v.seconds = 0;
+    CHECK(says(&v, &l, T(adapters_voice_state_muted)));
     v.seconds = 600;
-    CHECK(strstr(says(&v, &l), "10 more minutes.") != NULL);
+    (void)text_snprintf(t, sizeof t, TN(adapters_voice_state_muted_minutes, 10), 10u);
+    CHECK(says(&v, &l, t));
     v.state = OA_VOICE_READY;
     (void)vl_rows(&l, NULL, 0, 0);
     v.keyed = 1;
-    CHECK(strstr(says(&v, &l), "no station has TX") != NULL);
+    CHECK(says(&v, &l, T(adapters_voice_state_no_tx)));
     (void)vl_set(&l, vl_add(&l, 122800), VL_TX, 1);
-    CHECK(strcmp(says(&v, &l), v.no_primary) == 0);
+    CHECK(says(&v, &l, v.no_primary));
     v.receiving = 0;
     n = vv_build(&v, &l, &m, 520, items, VV_ITEMS, &h);
-    CHECK(has(n, "TX waits: no primary") && items[vv_at(items, n, VV_TX, vl_find(&l, 122800))].look == VV_PLAIN);
+    CHECK(has(n, T(adapters_voice_station_waits_no_primary)) && items[vv_at(items, n, VV_TX, vl_find(&l, 122800))].look == VV_PLAIN);
     l.primary = 122800;
     n = vv_build(&v, &l, &m, 520, items, VV_ITEMS, &h);
-    CHECK(!has(n, "TX waits") && items[vv_at(items, n, VV_TX, vl_find(&l, 122800))].look == VV_ON);
+    CHECK(!has(n, T(adapters_voice_station_waits_no_primary)) && !has(n, T(adapters_voice_station_waits_others)) && items[vv_at(items, n, VV_TX, vl_find(&l, 122800))].look == VV_ON);
     v.holding = 1; /* the button is held: it counts, or does not any more after an outage */
-    CHECK(strcmp(says(&v, &l), "Voice is ready.") == 0);
+    CHECK(says(&v, &l, T(adapters_voice_state_ready)));
     v.keyed = 0;
-    CHECK(strstr(says(&v, &l), "press it again") != NULL);
+    CHECK(says(&v, &l, T(adapters_voice_state_press_again)));
     v.holding = 0;
-    CHECK(strcmp(says(&v, &l), "Voice is ready.") == 0);
+    CHECK(says(&v, &l, T(adapters_voice_state_ready)));
     for (i = 0; i < 9; i++)
         l.s[vl_add(&l, 123000u + 100u * (uint32_t)i)].tx = 1;
     n = vv_build(&v, &l, &m, 520, items, VV_ITEMS, &h);
-    CHECK(strstr(says(&v, &l), "123.700 is one too many") != NULL && has(n, "TX waits: 8 others"));
+    CHECK(says(&v, &l, with(T(adapters_voice_state_too_many), "123.700")) && has(n, T(adapters_voice_station_waits_others)));
 
     /* a network without voice: one line, and the window does not open for it */
     v.state = OA_VOICE_NONE;
     v.offered = 0;
     n = vv_build(&v, &l, &m, 520, items, VV_ITEMS, &h);
-    CHECK(n == 1 && has(n, "This network has no voice") && !vv_wanted(&v, 0) && vv_wanted(&v, 1));
+    CHECK(only(n, T(adapters_voice_state_none)) && !vv_wanted(&v, 0) && vv_wanted(&v, 1));
     v.state = OA_VOICE_OFFLINE;
     v.offered = -1;
     CHECK(!vv_wanted(&v, 0));
     v.offered = 1;
     CHECK(vv_wanted(&v, 0));
     v.state = OA_VOICE_ELSEWHERE;
-    CHECK(vv_wanted(&v, 0) && strstr(says(&v, &l), "Another program") != NULL);
+    CHECK(vv_wanted(&v, 0) && says(&v, &l, T(adapters_voice_state_elsewhere)));
     v.broken = 1;
     n = vv_build(&v, &l, &m, 520, items, VV_ITEMS, &h);
-    CHECK(has(n, "Voice has stopped working") && vv_next(items, n, -1, 0) == -1);
+    CHECK(only(n, with(T(adapters_voice_state_broken), v.client)) && vv_next(items, n, -1, 0) == -1);
     for (i = VV_RX; i <= VV_ATIS_RUN; i++)
         CHECK(vv_hint(i)[0] != '\0');
     CHECK(vv_level(0) == 0 && vv_level(1.5f) == 1000 && vv_level(0.0316f) > 480 && vv_level(0.0316f) < 520 && vv_level(-1.0f) == 0);
@@ -632,13 +661,13 @@ static void recordings(void)
     n = wav(8000, 1, 60000, 500.0, 0.5);
     CHECK(vwav_open(&w, file, n, why, sizeof why) == 0 && w.frames == 3000);
     n = wav(8000, 1, 60020, 500.0, 0.5);
-    CHECK(vwav_open(&w, file, n, why, sizeof why) == -1 && strstr(why, "60 seconds") != NULL);
+    CHECK(vwav_open(&w, file, n, why, sizeof why) == -1 && strcmp(why, T(adapters_voice_recording_too_long)) == 0);
     n = wav(8000, 1, 1000, 500.0, 0.0);
-    CHECK(vwav_open(&w, file, n, why, sizeof why) == -1 && strstr(why, "no sound") != NULL);
+    CHECK(vwav_open(&w, file, n, why, sizeof why) == -1 && strcmp(why, T(adapters_voice_recording_no_sound)) == 0);
     n = wav(8000, 1, 1000, 500.0, 0.5);
-    CHECK(vwav_open(&w, "MZ this is a program", 20, why, sizeof why) == -1 && strstr(why, "not a WAV") != NULL);
+    CHECK(vwav_open(&w, "MZ this is a program", 20, why, sizeof why) == -1 && strcmp(why, T(adapters_voice_recording_not_wav)) == 0);
     file[46] = 24;
-    CHECK(vwav_open(&w, file, n, why, sizeof why) == -1 && strstr(why, "16-bit PCM") != NULL);
+    CHECK(vwav_open(&w, file, n, why, sizeof why) == -1 && strcmp(why, T(adapters_voice_recording_other_format)) == 0);
     file[46] = 16;
     file[34] = 6;
     CHECK(vwav_open(&w, file, n, why, sizeof why) == -1);

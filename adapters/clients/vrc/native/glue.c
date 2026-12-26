@@ -7,6 +7,7 @@
  * nothing can reach a wire, and nothing here ever falls back to the client's
  * own network code, also not when the adapter is off. */
 #include "vrc.h"
+#include "text/vrc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,7 +125,7 @@ static void tell(char *s, const char *utf8)
 /* The client shows such a text as if it had gone out. */
 static void no_frequency(char *s)
 {
-    say(s, "Not sent: you have no primary frequency. Tick PRIM in the Communications panel first.");
+    say(s, T(vrc_no_frequency));
 }
 
 /* ---- sending ------------------------------------------------------------- */
@@ -137,7 +138,7 @@ static int put(oa_msg *m)
         return -1;
     rc = oa_send(oan_session(), m);
     if (rc != 0)
-        oan_log("send: type %d op %d not accepted", (int)m->type, (int)m->op);
+        oan_log(TE(vrc_log_message_not_sent), (int)m->type, (int)m->op);
     return rc;
 }
 static void begin(oa_msg *m, int type, int op)
@@ -519,27 +520,27 @@ void OAN_CDECL d_ver(char *s, const char *who)
 {
     (void)who;
     OAN_TRY {
-        say(s, "This network does not tell which version another controller uses.");
+        say(s, T(vrc_command_version));
     } OAN_END;
 }
 void OAN_CDECL d_ob(char *s, const char *text)
 {
     (void)text;
     OAN_TRY {
-        say(s, "This command is not available on openfsd.");
+        say(s, T(vrc_command_not_available));
     } OAN_END;
 }
 void OAN_CDECL d_ping(char *s, const char *who)
 {
     OAN_TRY {
         oa_status st;
-        char t[80];
+        char t[240];
         memset(&st, 0, sizeof st);
         st.size = sizeof st;
         oa_get_status(oan_session(), &st);
-        (void)snprintf(t, sizeof t, "Your own connection to the network server: %lu ms.", (unsigned long)st.rtt_ms);
+        text_snprintf(t, sizeof t, T(vrc_command_ping), (unsigned long)st.rtt_ms);
         say(s, who != NULL && strcmp(who, "SERVER") == 0 ? t
-               : "This network cannot measure the connection of another user. Use .ping SERVER for your own.");
+               : T(vrc_command_ping_other));
     } OAN_END;
 }
 
@@ -561,7 +562,7 @@ static void tell_nowhere(void *arg)
     char *s = sess();
     (void)arg;
     if (s != NULL && G.phase != PH_OFFLINE)
-        say(s, "No traffic is shown yet: VRC does not know where you are. Open the sector file of your area (File > Open Sector).");
+        say(s, T(vrc_nowhere));
 }
 uint32_t own_primary(void) { return O.have && O.p.freq != VRC_NO_FREQ && O.p.freq > 0 ? (uint32_t)O.p.freq : 0; }
 int own_rating(void)
@@ -588,7 +589,7 @@ void push_position(void)
         c.lon[0] = O.p.lon;
     } else if (!O.told) { /* once per connection; not from inside the client's own call */
         O.told = 1;
-        oan_log("no position: no sector file is open");
+        oan_log(TE(vrc_log_no_position));
         (void)oan_post(tell_nowhere, NULL);
     }
     for (i = 0; i < 3; i++) /* the client repeats each one every 60 s */
@@ -598,7 +599,7 @@ void push_position(void)
         }
     if (memcmp(&c, &O.sent, sizeof c) != 0 && oa_set_controller(oan_session(), &c) == 0) {
         if (c.lat[0] != O.sent.lat[0] || c.lon[0] != O.sent.lon[0])
-            oan_log("own place: %.4f %.4f, range %u nm", c.lat[0], c.lon[0], (unsigned)c.range_nm);
+            oan_log(TE(vrc_log_position), c.lat[0], c.lon[0], (unsigned)c.range_nm);
         O.sent = c;
     }
 }
@@ -647,7 +648,7 @@ void OAN_CDECL d_wire(char *s, const char *fmt, ...)
     static int told;
     (void)s;
     if (told++ < 20)
-        oan_log("not sent: a packet of kind %.3s has no counterpart here", fmt);
+        oan_log(TE(vrc_log_not_sent), fmt);
 }
 /* The library removes who is gone; silence during a server restart is not
  * a reason to. */
@@ -673,7 +674,7 @@ int OAN_CDECL d_connect(char *s)
         TEST_FAULT("connect");
         ok = oan_connect(&l) == 0;
         if (!ok && oan_enabled() && oan_session() != NULL)
-            say(s, "openfsd: this callsign cannot be used. It has 2 to 10 letters, digits, - or _.");
+            say(s, T(vrc_callsign_invalid));
     } OAN_END;
     if (!ok) { /* closed in every other state too: there is no original to go back to */
         G.phase = PH_OFFLINE;
@@ -763,7 +764,7 @@ int WSAAPI d_getaddrinfo(const char *node, const char *svc, const struct addrinf
     (void)hints;
     if (res != NULL)
         *res = NULL;
-    oan_log("blocked: looking up %.80s", node != NULL ? node : "(null)");
+    oan_log(TE(vrc_log_blocked_name), node != NULL ? node : "(null)");
     return WSAHOST_NOT_FOUND;
 }
 struct hostent *WSAAPI d_gethostbyname(const char *name)
@@ -772,7 +773,7 @@ struct hostent *WSAAPI d_gethostbyname(const char *name)
     if (name == NULL || name[0] == '\0' || lstrcmpiA(name, "localhost") == 0 ||
         (gethostname(me, sizeof me) == 0 && lstrcmpiA(name, me) == 0))
         return o_gethostbyname(name);
-    oan_log("blocked: looking up %.80s", name);
+    oan_log(TE(vrc_log_blocked_name), name);
     WSASetLastError(WSAHOST_NOT_FOUND);
     return NULL;
 }
@@ -785,7 +786,7 @@ int WSAAPI d_ws_sendto(SOCKET s, const char *p, int n, int flags, const struct s
 {
     if (a == NULL || loopback(a, len))
         return o_ws_sendto(s, p, n, flags, a, len);
-    oan_log("blocked: an outside datagram");
+    oan_log(TE(vrc_log_blocked_datagram));
     WSASetLastError(WSAEACCES);
     return SOCKET_ERROR;
 }
@@ -793,7 +794,7 @@ int WSAAPI d_ws_connect(SOCKET s, const struct sockaddr *a, int len)
 {
     if (loopback(a, len))
         return o_ws_connect(s, a, len);
-    oan_log("blocked: an outside connection");
+    oan_log(TE(vrc_log_blocked_connection));
     WSASetLastError(WSAECONNREFUSED);
     return SOCKET_ERROR;
 }
@@ -1082,14 +1083,14 @@ static void on_message(char *s, const oa_msg *m)
 static const char *refused(const oa_event *ev)
 {
     switch (ev->error) {
-    case 1: return "This callsign is in use. Connect again with another one.";
-    case 2: return "The network does not accept this callsign. Connect again with another one.";
-    case 6: return "The network did not accept your account. Check CID and password in the openfsd app.";
-    case 11: return "Your account does not have this rating. Connect again with a lower one.";
-    case 12: return "The network is full. Try again in a few minutes.";
-    case 13: return "Your account is suspended on this network.";
-    case 15: return "Your rating does not allow this position. Connect again with another facility.";
-    default: return ev->text != NULL && ev->text[0] != '\0' ? ev->text : "The network refused the login.";
+    case 1: return T(vrc_refused_callsign_in_use);
+    case 2: return T(vrc_refused_callsign);
+    case 6: return T(vrc_refused_account);
+    case 11: return T(vrc_refused_rating);
+    case 12: return T(vrc_refused_full);
+    case 13: return T(vrc_refused_suspended);
+    case 15: return T(vrc_refused_position);
+    default: return ev->text != NULL && ev->text[0] != '\0' ? ev->text : T(vrc_refused_other);
     }
 }
 
@@ -1108,12 +1109,12 @@ static void on_event(const oa_event *ev)
         if (!(ev->flags & OA_ONLINE_AGAIN))
             set_state(s, VST_CONNECTED);
         else
-            tell(s, "Online again.");
+            tell(s, T(vrc_online_again));
         ui_titles();
         break;
     case OA_EV_RECONNECTING:
         G.phase = PH_RECONNECTING;
-        say(s, "The connection was lost. Reconnecting; your session is kept.");
+        say(s, T(vrc_reconnecting));
         ui_titles();
         break;
     case OA_EV_OFFLINE:
@@ -1125,9 +1126,9 @@ static void on_event(const oa_event *ev)
         else if (ev->code == OA_OFF_REFUSED)
             say(s, refused(ev));
         else if (ev->code == OA_OFF_UNREACHABLE)
-            say(s, "The network does not answer. Check your internet connection and try again.");
+            say(s, T(vrc_unreachable));
         else if (ev->code != OA_OFF_REQUESTED)
-            say(s, ev->text != NULL && ev->text[0] != '\0' ? ev->text : "The connection ended.");
+            say(s, ev->text != NULL && ev->text[0] != '\0' ? ev->text : T(vrc_connection_ended));
         set_state(s, G.was_online || ev->code == OA_OFF_REQUESTED ? VST_DISCONNECTED : VST_FAILED);
         ui_titles();
         break;

@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "crypto/crypto.h"
+#include "text/adapters.h"
 
 /* ---- finding ------------------------------------------------------------- */
 
@@ -232,7 +234,7 @@ const oan_build *oan_check_build(const oan_product *p, const wchar_t *dir, HANDL
     *held = INVALID_HANDLE_VALUE;
     why[0] = '\0';
     if (h == INVALID_HANDLE_VALUE) {
-        (void)snprintf(why, cap, "%s cannot be read.", p->name);
+        (void)text_snprintf(why, cap, T(adapters_launch_unreadable), p->name);
         return NULL;
     }
     for (i = 0; b == NULL && i < p->nbuilds; i++)

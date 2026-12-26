@@ -19,6 +19,9 @@
 #include "ui_int.h"
 #include "wire.h"
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 #define WM_HOME (WM_APP + 0x31)
 #define POSTS 1024u
 #define DRAIN_MS 10u      /* one go on the home thread: the client's own messages get their turn after it */
@@ -37,11 +40,11 @@ static oan_settings settings;
 static oa *session;
 static volatile LONG off;               /* the adapter was turned off */
 static volatile LONG running;           /* the hooks are in */
-static char off_why[400];
+static char off_why[800];
 static volatile LONG why_done;          /* off_why is complete */
 static volatile LONG ready;             /* on_start is through, without a fault */
 static volatile LONG online;            /* see oan_was_online */
-static char gate_why[400];              /* a gate could not be placed */
+static char gate_why[800];              /* a gate could not be placed */
 static DWORD main_tid;
 static HANDLE keeper_thread;
 
@@ -120,7 +123,7 @@ void oan_disable(const char *why)
     oan_gates_close();
     if (InterlockedCompareExchange(&off, 1, 0) == 0) { /* the first reason counts */
         (void)snprintf(off_why, sizeof off_why, "%s", why);
-        oan_log("adapter: turned off: %s", why);
+        oan_log(TE(adapters_log_turned_off), why);
         InterlockedExchange(&why_done, 1);
         oan_ui_off();
         oan_sweatbox_off();
@@ -131,6 +134,8 @@ void oan_disable(const char *why)
     }
     SetLastError(err);
 }
+
+void oan_disable_exception(void) { oan_disable(T(adapters_off_exception)); }
 
 int oan_connect(const oa_login *l)
 {
@@ -151,7 +156,7 @@ int oan_connect(const oa_login *l)
  * whatever the glue makes of the error. */
 static void end_client(uint32_t frame, const char *why)
 {
-    oan_log("adapter: the client is ended: %s", why);
+    oan_log(TE(adapters_log_client_ended), why);
     (void)oan_log_flush(500, 0);
     (void)tell(frame, why, strlen(why));
     (void)TerminateProcess(GetCurrentProcess(), 1);
@@ -171,7 +176,7 @@ static void no_gate(const char *why)
 static void look(void)
 {
     const char *name;
-    char why[200];
+    char why[600];
     int gate;
     while (oan_hooks_look(&name, &gate)) {
         if (gate) {
@@ -179,14 +184,14 @@ static void look(void)
             end_client(OAN_F_REMOVED, name);
         }
         (void)tell(OAN_F_LOST, name, strlen(name)); /* before oan_disable's own words */
-        (void)snprintf(why, sizeof why, "something else in the client has taken out the hook \"%s\"", name);
+        (void)text_snprintf(why, sizeof why, T(adapters_off_part_lost), name);
         oan_disable(why);
     }
 }
 
 int oan_hooks_add(const oan_target *t, size_t n)
 {
-    char why[300];
+    char why[600];
     size_t i;
     if (oan_hooks_resolve(t, n, settings.build, why, sizeof why) == 0 &&
         oan_hooks_commit(t, n, settings.build, why, sizeof why) == 0)
@@ -205,18 +210,17 @@ int oan_hook_pointer(void *cell, oan_fn detour, void *original, int kind, oan_fn
     if ((kind == OAN_PASS ? refuse == NULL : refuse != NULL) &&
         oan_hook_cell(cell, detour, original, kind, refuse, NULL, NULL) == 0)
         return 0;
-    oan_log("adapter: a function pointer cannot be replaced");
+    oan_log(TE(adapters_log_pointer));
     if (kind != OAN_PASS)
-        no_gate("a function pointer cannot be replaced");
+        no_gate(T(adapters_fit_pointer));
     return -1;
 }
 
 const char *oan_refusal(void)
 {
-    static char text[300];
+    static char text[600];
     if (text[0] == '\0') /* start() is the first to call it */
-        (void)snprintf(text, sizeof text, "openfsd has stopped working in this window. Close it and start %s again from the openfsd app.",
-                       oan_product_info.name);
+        (void)text_snprintf(text, sizeof text, T(adapters_status_refusal), oan_product_info.name);
     return text;
 }
 
@@ -263,12 +267,15 @@ static LRESULT CALLBACK on_press(int code, WPARAM w, LPARAM l)
 
 static DWORD WINAPI refusal_box(void *arg)
 {
-    wchar_t *text = oan_wide(oan_refusal()), title[128];
+    char name[200];
+    wchar_t *text = oan_wide(oan_refusal()), *title;
     (void)arg;
-    (void)_snwprintf_s(title, 128, _TRUNCATE, L"openfsd for %hs", oan_product_info.name);
-    if (text != NULL) /* no owner: that would tie this thread to the client's */
+    (void)text_snprintf(name, sizeof name, T(adapters_title), oan_product_info.name);
+    title = oan_wide(name);
+    if (text != NULL && title != NULL) /* no owner: that would tie this thread to the client's */
         (void)MessageBoxW(NULL, text, title, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
     free(text);
+    free(title);
     InterlockedExchange(&box_open, 0);
     return 0;
 }
@@ -280,7 +287,7 @@ void oan_refused(void)
     LONG now = presses;
     int first = shown == 0;
     if (!oan_gates_closed()) {
-        oan_log("adapter: refused: the original of a gate was called too early");
+        oan_log(TE(adapters_log_original_early));
     } else if (!ending && (first || (now != shown_press && GetTickCount() - (DWORD)press_at <= PRESS_MS)) &&
         InterlockedExchange(&box_open, 1) == 0) {
         HANDLE t;
@@ -289,7 +296,7 @@ void oan_refused(void)
         box_thread = t = CreateThread(NULL, 0, refusal_box, NULL, 0, &box_tid);
         InterlockedExchange(&shown_press, now);
         InterlockedExchange(&shown, 1);
-        oan_log("adapter: refused: the user is told to start again");
+        oan_log(TE(adapters_log_refused));
         if (t == NULL)
             InterlockedExchange(&box_open, 0);
     }
@@ -327,7 +334,7 @@ int oan_post(void (*fn)(void *arg), void *arg)
     if (r == 0)
         nudge();
     else
-        oan_log("adapter: the queue of posted work is full");
+        oan_log(TE(adapters_log_queue_full));
     return r;
 }
 
@@ -352,7 +359,7 @@ static void tell_disabled(void)
         return;
     told = 1;
     if (!ready) {
-        oan_log("adapter: turned off before the client was ready: on_disabled is not called");
+        oan_log(TE(adapters_log_off_early));
     } else if (oan_client_glue.on_disabled != NULL) {
         oan_guard g __attribute__((cleanup(oan_guard_end)));
         if (oan_guard_begin_always(&g) && oan_guard_mark(&g) == 0)
@@ -381,7 +388,7 @@ static void drain(void)
     }
     if (!started) {
         started = 1;
-        oan_log("adapter: the client is up");
+        oan_log(TE(adapters_log_client_up));
         if (oan_client_glue.on_start != NULL)
             OAN_TRY {
                 oan_client_glue.on_start();
@@ -411,6 +418,8 @@ static void drain(void)
             in_event = 1;
             if (ev.type == OA_EV_ONLINE || ev.type == OA_EV_OFFLINE)
                 InterlockedExchange(&online, ev.type == OA_EV_ONLINE);
+            if (ev.type == OA_EV_LANGUAGE) /* the account's: this DLL has texts of its own */
+                text_lang_set(text_lang_find(ev.text));
             OAN_TRY {
                 oan_client_glue.on_event(&ev);
             } OAN_END;
@@ -446,7 +455,7 @@ int oan_home_here(void)
     (void)RegisterClassExW(&c); /* fails when it is there already */
     h = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, self, NULL);
     if (h == NULL) {
-        oan_log("adapter: no home window (error %lu)", GetLastError());
+        oan_log(TE(adapters_log_no_home), (unsigned)GetLastError());
         SetLastError(err);
         return -1;
     }
@@ -545,7 +554,7 @@ static void library_streams(void)
     if (t != NULL)
         CloseHandle(t);
     else
-        oan_log("adapter: the library's sound devices may stay in use until the client ends");
+        oan_log(TE(adapters_log_library_sound));
 }
 
 static DWORD WINAPI keeper(void *arg)
@@ -615,7 +624,9 @@ static VOID WINAPI on_exit_process(LONG status)
 {
     static volatile LONG once;
     if (InterlockedExchange(&once, 1) == 0 && running) {
-        oan_log("adapter: the client ends (code 0x%lX)", (unsigned long)status);
+        char code[16];
+        (void)snprintf(code, sizeof code, "0x%lX", (unsigned long)status);
+        oan_log(TE(adapters_log_client_ends), code);
         if (oan_client_glue.on_shutdown != NULL) {
             oan_guard g __attribute__((cleanup(oan_guard_end)));
             if (oan_guard_begin_always(&g) && oan_guard_mark(&g) == 0)
@@ -630,9 +641,9 @@ static VOID WINAPI on_exit_process(LONG status)
          * just starting or ending, it can leave out the last call to every DLL
          * of the client. */
         if (WaitForSingleObject(done_event, END_MS) != WAIT_OBJECT_0)
-            oan_log("adapter: the logoff took too long");
+            oan_log(TE(adapters_log_logoff_slow));
         else if (WaitForSingleObject(keeper_thread, 1000) != WAIT_OBJECT_0)
-            oan_log("adapter: its thread does not end");
+            oan_log(TE(adapters_log_thread_stays));
         close_box();
         (void)oan_log_flush(500, 1); /* the last thread of ours */
     }
@@ -654,7 +665,7 @@ static int same_dir_library(void)
         return -1;
     oan_guard_add_module(m);
     if (oan_lib_watch(m) != 0) /* before its first thread */
-        oan_log("adapter: the library's threads cannot be watched");
+        oan_log(TE(adapters_log_library_threads));
     return 0;
 }
 
@@ -670,6 +681,7 @@ static int read_settings(HANDLE in)
         SecureZeroMemory(p, n);
         free(p);
     }
+    text_lang_set(text_lang_find(wire.language));
     settings.client_dir = wire.client_dir;
     settings.state_dir = wire.state_dir;
     settings.version = wire.version;
@@ -691,17 +703,17 @@ static int start(char *why, size_t cap)
     void *fn;
     const oan_client *c = &oan_client_glue;
     if (c->abi != OAN_ABI || oan_product_info.abi != OAN_ABI || c->on_event == NULL) {
-        (void)snprintf(why, cap, "the adapter was built for another version of its library");
+        (void)snprintf(why, cap, "%s", T(adapters_fit_library_version));
         return -1;
     }
     if (oan_guard_init(self) != 0 || same_dir_library() != 0 ||
         (quit_event = CreateEventW(NULL, TRUE, FALSE, NULL)) == NULL ||
         (done_event = CreateEventW(NULL, TRUE, FALSE, NULL)) == NULL ||
         (kick_event = CreateEventW(NULL, FALSE, FALSE, NULL)) == NULL) {
-        (void)snprintf(why, cap, "the adapter cannot start in the client's process");
+        (void)snprintf(why, cap, "%s", T(adapters_fit_no_start));
         return -1;
     }
-    oan_log("adapter: %s %s, %s", oan_product_info.name, wire.version, oa_version());
+    oan_log(TE(adapters_log_start), oan_product_info.name, wire.version, oa_version());
     (void)oan_refusal(); /* written now, while there is one thread */
     if (oan_hooks_resolve(c->targets, c->ntargets, wire.build, why, cap) != 0)
         return -1;
@@ -716,6 +728,8 @@ static int start(char *why, size_t cap)
     cfg.position_ms = oan_product_info.position_ms;
     cfg.wake = on_wake;
     cfg.log = on_library_log;
+    cfg.language = wire.language;
+    cfg.language_chosen = wire.language_chosen;
     session = oa_new(&cfg, lib_err, sizeof lib_err);
     if (session == NULL) {
         (void)snprintf(why, cap, "%s", lib_err);
@@ -728,7 +742,7 @@ static int start(char *why, size_t cap)
         } OAN_END;
         if (r != 0 || !oan_enabled()) {
             (void)snprintf(why, cap, "%s", gate_why[0] != '\0' ? gate_why
-                                           : oan_enabled()    ? "the adapter could not prepare (see adapter.log)"
+                                           : oan_enabled()    ? T(adapters_fit_not_prepared)
                                                               : off_why);
             return -1;
         }
@@ -741,12 +755,12 @@ static int start(char *why, size_t cap)
         return -1;
     memcpy(&fn, &exit_fn, sizeof fn);
     if (fn == NULL || oan_hook_function(fn, (oan_fn)on_exit_process, &exit_orig) != 0) {
-        (void)snprintf(why, cap, "the end of the client cannot be watched");
+        (void)snprintf(why, cap, "%s", T(adapters_fit_end_unwatched));
         return -1;
     }
     keeper_thread = CreateThread(NULL, 0, keeper, NULL, 0, NULL);
     if (keeper_thread == NULL) {
-        (void)snprintf(why, cap, "no thread");
+        (void)snprintf(why, cap, "%s", T(adapters_fit_no_thread));
         return -1;
     }
     InterlockedExchange(&running, 1);
@@ -761,7 +775,7 @@ __declspec(dllexport) DWORD WINAPI oan_entry(void *param)
     oan_start s;
     HANDLE in;
     wchar_t *dir, *path;
-    char why[400] = "";
+    char why[800] = "";
     memcpy(&s, param, sizeof s);
     if (s.magic != OAN_START_MAGIC || s.abi != OAN_ABI)
         return 1;
@@ -772,7 +786,7 @@ __declspec(dllexport) DWORD WINAPI oan_entry(void *param)
     (void)SetHandleInformation(in, HANDLE_FLAG_INHERIT, 0);
     (void)SetHandleInformation(to_launcher, HANDLE_FLAG_INHERIT, 0);
     if (read_settings(in) != 0) {
-        (void)snprintf(why, sizeof why, "the launcher's settings did not arrive");
+        (void)snprintf(why, sizeof why, "%s", T(adapters_fit_no_settings));
     } else {
         dir = oan_wide(wire.state_dir);
         path = dir != NULL ? oan_join(dir, L"adapter.log") : NULL;
@@ -787,7 +801,7 @@ __declspec(dllexport) DWORD WINAPI oan_entry(void *param)
         }
     }
     CloseHandle(in);
-    oan_log("adapter: not started: %s", why);
+    oan_log(TE(adapters_log_not_started), why);
     (void)oan_log_flush(500, 0); /* the launcher ends the client now */
     (void)oan_frame_write(to_launcher, OAN_F_FAILED, why, strlen(why));
     return 1;

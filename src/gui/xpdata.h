@@ -18,7 +18,7 @@
 #include "gui/filelist.h"
 #include "sweatbox/aptdat.h"
 
-#define XPD_WHY 200u
+#define XPD_WHY 400u /* a reason, in any language */
 
 /* Every apt.dat of an X-Plane that is found on this computer, the newest
  * version first: from the lists X-Plane's installer keeps, and in the usual

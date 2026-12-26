@@ -17,6 +17,7 @@
 #include "guard.h"
 #include "match.h"
 #include "talk.h"
+#include "text/xpilot.h"
 #include "ui.h"
 
 #include "voice_302.inc"
@@ -192,10 +193,10 @@ void voice_prepare(void)
 {
     static const voice_env env = {NULL, place, program};
     const char *file = oan_get_settings()->voice_file;
-    char why[200] = "a place was not found";
+    char why[200] = TE(xpilot_voice_log_place_missing);
     void *ends;
     if (oan_hooks_add(VOICE_FOUND, VOICE_NFOUND) != 0 || voice_match(&env, why, sizeof why) != 0) {
-        oan_log("voice: %s: this session runs without voice", why);
+        oan_log(TE(xpilot_voice_log_without), why);
         return;
     }
     if (oan_hooks_add(HOOKS, sizeof HOOKS / sizeof HOOKS[0]) != 0)
@@ -206,7 +207,7 @@ void voice_prepare(void)
         g_file[0] = 0;
     g_have = 1;
     talk_begin(oan_session(), file);
-    oan_log("voice: %u places found in two ways each, %u hooks", (unsigned)(VOICE_NFOUND / 2), (unsigned)(sizeof HOOKS / sizeof HOOKS[0]));
+    oan_log(TE(xpilot_voice_log_places), (unsigned)(VOICE_NFOUND / 2), (unsigned)(sizeof HOOKS / sizeof HOOKS[0]));
 }
 int voice_there(void) { return g_have; }
 /* The library reads the file by itself; what is only in it counts for us too (talk.h). */
@@ -268,9 +269,9 @@ void talk_client(int up)
 void talk_show(int voice, uint32_t transmitting, int page, const char *text) { ui_voice(voice, transmitting, page, text); }
 void talk_say(int error, const char *text)
 {
-    char t[400];
-    oan_clean_text(text, t, sizeof t, 300);
-    oan_log("voice: %s", t);
+    char t[1200];
+    oan_clean_text(text, t, sizeof t, 600);
+    oan_log(TE(xpilot_voice_log_said), t);
     note(error ? MSG_ERROR : MSG_INFO, t);
 }
 void talk_log(const char *text) { oan_log("%s", text); }

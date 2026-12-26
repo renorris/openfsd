@@ -14,6 +14,7 @@
 #include "net/child.h"
 #include "net/workers.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "text/server.h"
 
 #define FETCHERS 4u /* as v1.0's NUM_METAR_WORKERS */
 #define URL_MAX 512u
@@ -83,20 +84,20 @@ const char *metar_url_problem(const char *url)
     else if (strncmp(url, "http://", 7) == 0)
         host = url + 7;
     else
-        return "it must begin with https:// (or http://)";
+        return TE(server_metar_log_url_scheme);
     if (strlen(url) >= URL_MAX)
-        return "it is too long";
+        return TE(server_metar_log_url_too_long);
     for (p = url; *p; p++)
         if (*p < 0x21 || *p > 0x7e || *p == '"' || *p == '\\')
-            return "it has a character that a URL cannot have";
+            return TE(server_metar_log_url_bad_character);
     path = strchr(host, '/');
     at = strstr(url, METAR_PLACEHOLDER);
     if (at == NULL || strstr(at + 1, METAR_PLACEHOLDER) != NULL)
-        return "it must have " METAR_PLACEHOLDER " in it once";
+        return TE(server_metar_log_url_no_station);
     if (path == NULL || path == host || at < path)
-        return METAR_PLACEHOLDER " must come after the host name";
+        return TE(server_metar_log_url_station_in_host);
     if (memchr(host, '@', (size_t)(path - host)) != NULL)
-        return "it must not have a user name or password in it";
+        return TE(server_metar_log_url_password);
     return NULL;
 }
 
@@ -184,19 +185,19 @@ static int stopping(void *ud)
 static const char *curl_problem(int code)
 {
     switch (code) {
-    case CHILD_ESTART: return "curl could not be started";
+    case CHILD_ESTART: return TE(server_metar_log_why_not_started);
     case CHILD_ETIME:
-    case 28: return "no answer in time";
+    case 28: return TE(server_metar_log_why_no_answer);
     case CHILD_ESIZE:
-    case 63: return "the answer is too long";
-    case CHILD_ESTOP: return "the server is stopping";
-    case CHILD_ECRASH: return "curl crashed";
+    case 63: return TE(server_metar_log_why_too_long);
+    case CHILD_ESTOP: return TE(server_metar_log_why_stopping);
+    case CHILD_ECRASH: return TE(server_metar_log_why_crashed);
     case 5:
-    case 6: return "the host name could not be resolved";
-    case 7: return "the connection was refused";
+    case 6: return TE(server_metar_log_why_not_resolved);
+    case 7: return TE(server_metar_log_why_connection_refused);
     case 35:
     case 58:
-    case 60: return "the TLS connection failed";
+    case 60: return TE(server_metar_log_why_tls);
     default: return NULL;
     }
 }
@@ -231,17 +232,17 @@ static void judge(fetch *f, int code, const buf *out)
     } else if (status >= 300) {
         f->busy = status == 429;
         f->odd = status >= 400 && status < 500 && status != 401 && status != 403 && status != 408 && !f->busy;
-        snprintf(f->why, sizeof f->why, "HTTP status %d", status);
+        snprintf(f->why, sizeof f->why, TE(server_metar_log_why_http_status), status);
     } else if (code != 0) {
         why = curl_problem(code);
         f->odd = code == 63 || code == CHILD_ESIZE;
         if (why != NULL)
             snprintf(f->why, sizeof f->why, "%s", why);
         else
-            snprintf(f->why, sizeof f->why, "curl's exit code is %d", code);
+            snprintf(f->why, sizeof f->why, TE(server_metar_log_why_exit_code), code);
     } else if (status != 200 || metar_parse(slice_make(out->p, n), f->station, f->text) != 0) {
         f->odd = 1;
-        snprintf(f->why, sizeof f->why, "the answer has no report in it");
+        snprintf(f->why, sizeof f->why, TE(server_metar_log_why_no_report));
     } else {
         f->result = R_OK;
     }
@@ -267,7 +268,7 @@ static void fetch_run(job *j)
     buf_putc(&max_time, '\0');
     if (max_time.err) {
         f->result = R_FAILED;
-        snprintf(f->why, sizeof f->why, "out of memory");
+        snprintf(f->why, sizeof f->why, TE(server_metar_log_why_no_memory));
         buf_free(&max_time);
         return;
     }
@@ -325,12 +326,11 @@ static void failed(metar *m, const fetch *f, long long now)
     if (f->busy && m->fails < METAR_FAILS)
         m->fails = METAR_FAILS;
     if (m->fails < METAR_FAILS) {
-        log_limited(&m->ll, LOG_INFO, now, "metar: no report for %s: %s", f->station, f->why);
+        log_limited(&m->ll, LOG_INFO, now, TE(server_metar_log_no_report), f->station, f->why);
         return;
     }
     if (m->st.up)
-        log_warn("metar: the source of weather reports is failing (%s): clients get \"no weather profile\" while "
-                 "it does; trying again now and then", f->why);
+        log_warn(TE(server_metar_log_source_failing), f->why);
     m->st.up = 0;
     m->pause_ms = m->pause_ms == 0 ? METAR_PAUSE_MS : m->pause_ms * 2;
     if (m->pause_ms > METAR_PAUSE_MAX_MS)
@@ -341,7 +341,7 @@ static void failed(metar *m, const fetch *f, long long now)
 static void worked(metar *m)
 {
     if (!m->st.up)
-        log_info("metar: the source of weather reports works again");
+        log_info(TE(server_metar_log_source_works));
     m->st.up = 1;
     m->fails = 0;
     m->pause_ms = 0;
@@ -498,7 +498,7 @@ metar *metar_new(loop *l, const metar_config *c)
     m->tokens_ms = m->now_ms();
     if (strcmp(url, "off") == 0) {
         m->off = 1;
-        log_info("metar: weather reports are off");
+        log_info(TE(server_metar_log_off));
         return m;
     }
     if (metar_url_problem(url) != NULL) {
@@ -509,8 +509,7 @@ metar *metar_new(loop *l, const metar_config *c)
     memcpy(m->url, url, strlen(url) + 1u);
     if (c->curl != NULL ? strlen(c->curl) >= sizeof m->curl : child_find("curl", m->curl, sizeof m->curl) != 0) {
         m->curl[0] = '\0';
-        log_warn("metar: curl was not found, so there are no weather reports: clients that ask get \"no weather "
-                 "profile\". Install curl and restart, or set OPENFSD_METAR_URL=off");
+        log_warn(TE(server_metar_log_no_curl));
         return m;
     }
     if (c->curl != NULL)
@@ -524,7 +523,7 @@ metar *metar_new(loop *l, const metar_config *c)
     {
         /* the host only: what follows it may hold a key */
         const char *host = strstr(m->url, "://") + 3;
-        log_info("metar: weather reports come from %.*s", (int)strcspn(host, "/"), host);
+        log_info(TE(server_metar_log_source), (int)strcspn(host, "/"), host);
     }
     return m;
 }
@@ -537,12 +536,12 @@ void metar_metrics_cb(void *ctx, buf *out)
     if (m->off)
         return;
     prom_gauge1(out, "openfsd_metar_source_up",
-                "0 while weather reports cannot be fetched: curl is missing or the last fetches failed.", m->st.up);
-    prom_head(out, "openfsd_metar_fetches_total", "counter", "Weather reports asked of the source.");
+                TE(server_metar_log_metric_source_up), m->st.up);
+    prom_head(out, "openfsd_metar_fetches_total", "counter", TE(server_metar_log_metric_fetches));
     prom_u64(out, "openfsd_metar_fetches_total", "result=\"ok\"", m->st.ok);
     prom_u64(out, "openfsd_metar_fetches_total", "result=\"unknown\"", m->st.unknown);
     prom_u64(out, "openfsd_metar_fetches_total", "result=\"failed\"", m->st.failed);
-    prom_head(out, "openfsd_metar_requests_total", "counter", "Clients' weather requests answered.");
+    prom_head(out, "openfsd_metar_requests_total", "counter", TE(server_metar_log_metric_requests));
     prom_u64(out, "openfsd_metar_requests_total", "result=\"report\"", m->st.with_report);
     prom_u64(out, "openfsd_metar_requests_total", "result=\"none\"", m->st.without);
 }

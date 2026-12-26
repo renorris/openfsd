@@ -38,6 +38,7 @@ $ownHash = (Get-FileHash $own).Hash
 $places = @()
 
 foreach ($arch in "x86", "x64") {
+    $say = Get-Content (Join-Path $dir "tests-$arch\texts.json") -Raw | ConvertFrom-Json # regular expressions of the adapter's words
     $env:SAMPLE_CLIENT_SHA256 = $build
     & (Join-Path $dir "tests-$arch\Openfsd.Adapters.Tests.exe") (Join-Path $dir "layout.tsv")
     Check "$arch unit tests" ($LASTEXITCODE -eq 0)
@@ -80,7 +81,7 @@ foreach ($arch in "x86", "x64") {
         $log = "" + (Get-Content (Join-Path $again "sample-client.log") -Raw -ErrorAction SilentlyContinue)
         Check "$arch a $how ends with the new start's exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
         Check "$arch ${how}: the client starts again, once, with nothing left of the first" (([regex]::Matches($log, "(?m)^connected")).Count -eq 2 -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
-        $noted = "" + (Get-Content (Join-Path $again "adapter.log") -Raw) -match "did not end cleanly"
+        $noted = "" + (Get-Content (Join-Path $again "adapter.log") -Raw) -match $say.not_clean
         if ($how -eq "restart-stuck") { Check "$arch ${how}: after a limited wait, and the log says so" ($took -lt 25 -and $noted) ("{0:0.0} s, {1}" -f $took, $noted) }
         else { Check "$arch ${how}: at once" ($took -lt 15 -and -not $noted) ("{0:0.0} s, {1}" -f $took, $noted) }
         Check "$arch no password in any file after a $how" (-not (Select-String -Path (Join-Path $again "*") -Pattern "secret" -SimpleMatch -Quiet))
@@ -93,10 +94,10 @@ foreach ($arch in "x86", "x64") {
         $log = "" + (Get-Content (Join-Path "$state-end" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
         $kept = "" + (Get-Content (Join-Path "$state-end" "adapter.log") -Raw)
         $st = Get-Content (Join-Path "$state-end" "status.json") -Raw | ConvertFrom-Json
-        $off = $kept -match "adapter: logging off" -and $kept -match "debug: logging off"
+        $off = $kept -match $say.logoff -and $kept -match "debug: logging off"
         Check "$arch ${how}: the client ends as it always does" ($p.ExitCode -eq 7 -and $log -notmatch "WRONG" -and $log -match "(?m)^connected" -and $st.stopped -and -not $st.error) ("exit " + $p.ExitCode + ": " + $log)
         if ($how -eq "quit") { Check "$arch ${how}: it is logged off" $off $kept }
-        else { Check "$arch ${how}: it is not logged off, and the log says so" (-not $off -and $kept -match "not logged off" -and $log -match "(?m)^disconnected: abandoned") ($kept + $log) }
+        else { Check "$arch ${how}: it is not logged off, and the log says so" (-not $off -and $kept -match $say.logoff_kept -and $log -match "(?m)^disconnected: abandoned") ($kept + $log) }
         Remove-Item -Recurse -Force "$state-end"
     }
 
@@ -109,12 +110,12 @@ foreach ($arch in "x86", "x64") {
         $p = Launch $arch $broken "-- 6 press" "secret"
         $log = "" + (Get-Content (Join-Path $broken "sample-client.log") -Raw -ErrorAction SilentlyContinue)
         $st = Get-Content (Join-Path $broken "status.json") -Raw | ConvertFrom-Json
-        $said = ([regex]::Matches($log, "SAY openfsd has stopped working in this window\. Close it and start Sample client again from the openfsd app\.")).Count
+        $said = ([regex]::Matches($log, ("SAY " + $say.refusal))).Count
         $pressed = ([regex]::Matches($log, "(?m)^press")).Count
         Check "$arch a fault, ${when}: the client's own code does not run" ($p.ExitCode -eq 7 -and $log -notmatch "WRONG") ("exit " + $p.ExitCode + ": " + $log)
         Check "$arch a fault, ${when}: it is told that it is offline only if it was online" (([regex]::Matches($log, "(?m)^disconnected")).Count -eq ([regex]::Matches($log, "(?m)^connected")).Count) $log
         Check "$arch a fault, ${when}: every later press is refused with the sentence" ($pressed -ge 4 -and $said -ge $pressed - 2 -and $said -ge 2) "$said of $pressed; $log"
-        Check "$arch a fault, ${when}: the status says so" ($st.stopped -and -not $st.online -and $st.error -match "^openfsd has stopped working") ($st | ConvertTo-Json -Compress)
+        Check "$arch a fault, ${when}: the status says so" ($st.stopped -and -not $st.online -and $st.error -match $say.refusal) ($st | ConvertTo-Json -Compress)
         Remove-Item -Recurse -Force $broken
     }
     # A plug-in takes all hooks away. The client may get through until the next look, which is within a
@@ -129,9 +130,9 @@ foreach ($arch in "x86", "x64") {
     $parts = $log -split "(?m)^disconnected: the adapter has stopped.*$"
     Check "$arch hooks taken away: they were gone, and the next look saw it" ($parts.Count -eq 2 -and ([regex]::Matches($parts[0], "(?m)^press")).Count -le 3) $log
     Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG") $log
-    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 6 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
+    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 6 -and $why -match $say.closed_part_lost -and $st.stopped -and $st.error -match $say.closed_part_lost) ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
     $kept = "" + (Get-Content (Join-Path "$state-unpatch" "adapter.log") -Raw)
-    Check "$arch hooks taken away: the log names the gate and has the sentence" ($kept -match "took the hooks of SampleClient\.Network\.\w+ away" -and $kept -match "a plug-in in it switched openfsd off") $kept
+    Check "$arch hooks taken away: the log names the gate and has the sentence" ($kept -match $say.gate_lost.Replace("GATE", "SampleClient\.Network\.\w+") -and $kept -match $say.closed_part_lost) $kept
     Remove-Item -Recurse -Force "$state-unpatch"
     $env:OPENFSD_SAMPLE_BREAK = ""
 
@@ -150,7 +151,7 @@ foreach ($arch in "x86", "x64") {
         $p = Launch $arch "$state-plugin" "-- 25 press" "secret"
         $log = "" + (Get-Content (Join-Path "$state-plugin" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
         $kept = "" + (Get-Content (Join-Path "$state-plugin" "adapter.log") -Raw)
-        Check "$arch a plug-in with Harmony ${v} takes everybody's hooks: seen at the next look, and the client ends" ($p.ExitCode -eq 4 -and $kept -match "took the hooks of \S+ away" -and
+        Check "$arch a plug-in with Harmony ${v} takes everybody's hooks: seen at the next look, and the client ends" ($p.ExitCode -eq 4 -and $kept -match $say.gate_lost.Replace("GATE", "\S+") -and
             ([regex]::Matches($log, "(?m)^press")).Count -le 5) ("exit " + $p.ExitCode + ": " + $log)
         $env:SAMPLE_PLUGIN_TAKES = ""
         Remove-Item -Recurse -Force "$state-plugin"
@@ -159,7 +160,7 @@ foreach ($arch in "x86", "x64") {
     $env:OPENFSD_SAMPLE_BREAK = "gate"
     $p = Launch $arch "$state-gate" "-- 1" "secret"
     $why = $p.StandardError.ReadToEnd()
-    Check "$arch a gate that cannot be placed: the client does not start" ($p.ExitCode -ne 0 -and $p.ExitCode -ne 7 -and $why -match "a gate: " -and -not (Test-Path "$state-gate\sample-client.log")) ("exit " + $p.ExitCode + ": " + $why)
+    Check "$arch a gate that cannot be placed: the client does not start" ($p.ExitCode -ne 0 -and $p.ExitCode -ne 7 -and $why -match $say.gate_unknown -and -not (Test-Path "$state-gate\sample-client.log")) ("exit " + $p.ExitCode + ": " + $why)
     Remove-Item -Recurse -Force "$state-gate"
     $env:OPENFSD_SAMPLE_BREAK = ""
 

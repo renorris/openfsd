@@ -205,12 +205,12 @@ namespace Openfsd.Adapters
                     var a = &n;
                     if (c.Mode == OaVoiceMode.Opus && sound == null)
                     {
-                        why = "nobody takes the received sound";
+                        why = Text.ManagedVoiceNoReceiver;
                         return false;
                     }
                     if (Call(() => OaNative.oa_voice_start(k, a, err, (UIntPtr)512)) != 0)
                     {
-                        why = disposed ? "the session is closed" : OaNative.Str(err, 512);
+                        why = disposed ? Text.ManagedVoiceSessionClosed : OaNative.Str(err, 512);
                         return false;
                     }
                     if (c.Mode == OaVoiceMode.Opus)
@@ -291,7 +291,7 @@ namespace Openfsd.Adapters
                     {
                         // fifty times a second, if it is broken for good
                         if (errors++ % 500 == 0)
-                            v.log(OaNative.OA_LOG_ERROR, "received sound: " + x);
+                            v.log(OaNative.OA_LOG_ERROR, Text.ManagedVoiceLogReceived(x.ToString()));
                     }
                 }
             }

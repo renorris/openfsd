@@ -9,8 +9,10 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "fsd/internal.h"
 #include "proto/build.h"
+#include "text/server.h"
 
 #define SEND_FAST_NM 5.0
 /* METAR requests waiting for their answer, per client and in total. Over either,
@@ -106,11 +108,11 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
     if (s->is_atc)
         return;
     if (!parse_latlon(p, 4, 5, &lat, &lon)) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid latitude/longitude");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_position));
         return;
     }
     if (registry_update_position(srv->reg, s, lat, lon, srv->cfg.pilot_range_nm * METERS_PER_NM) != 0) {
-        sess_close(s, "out of memory");
+        sess_close_told(s, TR(server_fsd_closed_no_memory));
         return;
     }
     s->has_position = 1;
@@ -250,19 +252,19 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p)
     if (!s->is_atc)
         return;
     if (slice_to_int(fsd_field(p, 2), -100, 100, &facility) != 0) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid facility type");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_facility));
         return;
     }
     if (!fsd_facility_allowed(s->rating, facility)) {
-        sess_fail(s, FSD_ERR_INVALID_POSITION_FOR_RATING, "Invalid position for rating");
+        sess_fail(s, FSD_ERR_INVALID_POSITION_FOR_RATING, TR(server_fsd_error_position_not_allowed));
         return;
     }
     if (!parse_latlon(p, 5, 6, &lat, &lon)) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid latitude/longitude");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_position));
         return;
     }
     if (slice_to_double(fsd_field(p, 3), &range_nm) != 0 || range_nm < 0 || range_nm > 5000) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid visibility range");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_range));
         return;
     }
     /* Clamped, not refused: a huge range puts most of the network in
@@ -273,7 +275,7 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p)
     s->has_position = 1;
     store_frequency(s, fsd_field(p, 1));
     if (registry_update_position(srv->reg, s, lat, lon, range_nm * METERS_PER_NM) != 0) {
-        sess_close(s, "out of memory");
+        sess_close_told(s, TR(server_fsd_closed_no_memory));
         return;
     }
     if (!s->is_peer)
@@ -296,24 +298,23 @@ void handle_kill(fsd_server *srv, session *s, const fsd_packet *p)
         return;
     victim = registry_find(srv->reg, fsd_field(p, 1));
     if (victim == NULL) {
-        sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+        sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", TL(s->lang, server_fsd_error_no_such_callsign));
         return;
     }
     /* Deliver the $!! (clients show its reason) before disconnecting. */
     b = fwd(srv, p);
     sess_send(victim, b->p, b->len);
-    log_info("fsd: %s killed %s", s->callsign, victim->callsign);
+    log_info(TE(server_fsd_log_killed), s->callsign, victim->callsign);
     if (victim->is_peer && fsd_rest(p, 2).n > 0)
         peer_set_why(victim, fsd_rest(p, 2), 1);
-    sess_close_after_flush(victim, "killed");
+    sess_close_after_flush(victim, TR(server_fsd_closed_killed));
 }
 
 void handle_auth_challenge(fsd_server *srv, session *s, const fsd_packet *p)
 {
     char resp[32];
     if (!s->has_client_auth) {
-        sess_error(s, FSD_ERR_UNAUTHORIZED_SOFTWARE, "",
-                   "Cannot reply to auth challenge since no initial challenge was received");
+        sess_error(s, FSD_ERR_UNAUTHORIZED_SOFTWARE, "", TL(s->lang, server_fsd_error_no_challenge));
         return;
     }
     vatsim_auth_respond(&s->client_auth, fsd_field(p, 2), resp);
@@ -346,10 +347,8 @@ typedef struct {
 
 static void metar_error(session *s, const char *icao)
 {
-    char msg[64];
-    size_t n = strlen(icao);
-    memcpy(msg, "Error fetching METAR for ", 25);
-    memcpy(msg + 25, icao, n + 1u);
+    char msg[256];
+    text_snprintf(msg, sizeof msg, TL(s->lang, server_fsd_error_metar_failed), icao);
     sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, icao, msg);
 }
 
@@ -382,13 +381,13 @@ void handle_metar(fsd_server *srv, session *s, const fsd_packet *p)
     if (!slice_eq_cstr(fsd_field(p, 1), "SERVER") || !slice_eq_cstr(fsd_field(p, 2), "METAR"))
         return;
     if (icao.n < 3 || icao.n > 4) {
-        sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, "", "Invalid station");
+        sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, "", TL(s->lang, server_fsd_error_bad_station));
         return;
     }
     for (i = 0; i < icao.n; i++) {
         char c = icao.p[i];
         if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z'))) {
-            sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, "", "Invalid station");
+            sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, "", TL(s->lang, server_fsd_error_bad_station));
             return;
         }
     }
@@ -426,7 +425,7 @@ void handle_packet(fsd_server *srv, session *s, const fsd_packet *p)
     case FSD_ATC_POSITION: handle_atc_position(srv, s, p); break;
     case FSD_SECONDARY_VIS: handle_secondary_vis(srv, s, p); break;
     case FSD_DELETE_ATC:
-    case FSD_DELETE_PILOT: sess_close(s, "client logoff"); break;
+    case FSD_DELETE_PILOT: sess_close(s, TE(server_fsd_log_closed_logoff)); break;
     case FSD_SQUAWKBOX: {
         const buf *b = fwd(srv, p);
         route_direct(srv, s, fsd_field(p, 1), b->p, b->len);
@@ -446,7 +445,8 @@ void handle_packet(fsd_server *srv, session *s, const fsd_packet *p)
     case FSD_PONG: handle_ping(srv, s, p); break;
     case FSD_ADD_ATC:
     case FSD_ADD_PILOT:
-    case FSD_CLIENT_IDENT: sess_error(s, FSD_ERR_ALREADY_REGISTERED, "", "Already registered"); break;
+    case FSD_CLIENT_IDENT: sess_error(s, FSD_ERR_ALREADY_REGISTERED, "",
+                                      TL(s->lang, server_fsd_error_already_registered)); break;
     default: break; /* server-to-client types and unhandled weather PDUs: drop */
     }
 }

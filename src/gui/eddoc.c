@@ -8,9 +8,11 @@
 #include <string.h>
 
 #include "core/json.h"
+#include "core/text.h"
 #include "gui/fetch.h"
 #include "gui/platform.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 enum { OWNER_FILE = 900, OWNER_LIB = 901 };
 enum { M_NEW = 1, M_OPEN, M_LIBRARY, M_SAVE, M_SAVE_AS, M_SERVER, M_USE, M_EXPORT };
@@ -131,7 +133,7 @@ static void take_more(edd *d, slice head)
 {
     static json_tok t[EDS_TOKENS];
     static char text[EDK_TEXT];
-    char z[sizeof ((sbx_issue *)0)->text];
+    char z[sizeof ((sbx_issue *)0)->text], why[EDK_WHY];
     int n = json_parse(head, t, EDS_TOKENS), i, j, k;
     int64_t id, of;
     if (n < 1 || t[0].kind != JSON_OBJECT)
@@ -157,9 +159,9 @@ static void take_more(edd *d, slice head)
         if (d->o->about_in != NULL && about != 0 && (about = d->o->about_in(d->ud, (int)id, about)) == 0)
             continue;
         c = json_get(t, x, "why");
-        if (c < 0 || json_string(&t[c], z, sizeof z) != 0)
-            z[0] = '\0';
-        edk_retype(d->k, (int)id, about, text, z);
+        if (c < 0 || json_string(&t[c], why, sizeof why) != 0)
+            why[0] = '\0';
+        edk_retype(d->k, (int)id, about, text, why);
     }
 }
 
@@ -212,16 +214,19 @@ static const char *in_short(const char *name, char out[64])
     return out;
 }
 
-static void say(edd *d, int level, const char *a, const char *b, const char *c)
+/* A text of the locale with placeholders in the status line. One without them goes to sbw_say as it is. */
+static void say(edd *d, int level, const char *fmt, ...) TEXT_PRINTF(3, 4);
+static void say(edd *d, int level, const char *fmt, ...)
 {
-    char z[300];
-    gm_str s;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, a);
-    gm_str_puts(&s, b);
-    gm_str_puts(&s, c);
+    char z[FL_NAME + 600];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(z, sizeof z, fmt, ap);
+    va_end(ap);
     sbw_say(d->w, level, z);
 }
+
+static int is_airport(const edd *d) { return d->o->kind == V2_SBX_F_AIRPORT; }
 
 /* "EIDW" as a file: of the name the document has, else of what the tab suggests. */
 static void base_name(const edd *d, char *out, size_t cap)
@@ -282,7 +287,7 @@ int edd_server_name(edd *d, const char *text, int commit, char *why, size_t cap)
         return 0;
     }
     if (!ok) {
-        gw_copy(why, cap, "At most 48 letters, digits, blanks and . _ - ( ), and no blank or dot at the ends.");
+        gw_copy(why, cap, T(gui_edit_server_name_bad));
         return -1;
     }
     if (commit)
@@ -318,7 +323,7 @@ static int shelved(const edd *d, const char *name)
     return -1;
 }
 
-static void in_words(const sbx_issues *bad, char *why, size_t cap);
+static int say_lost(edd *d, const char *called);
 
 static void load(edd *d, const char *path, const char *name, slice text, const buf *left)
 {
@@ -330,7 +335,10 @@ static void load(edd *d, const char *path, const char *name, slice text, const b
     why[0] = '\0';
     sbx_issues_init(&bad);
     if (d->o->load(d->ud, text, path, saved, &bad, why, sizeof why) != 0) {
-        say(d, SBW_ERROR, called, why[0] ? ": " : " cannot be opened", why);
+        if (why[0])
+            say(d, SBW_ERROR, T(gui_edit_open_refused), called, why);
+        else
+            say(d, SBW_ERROR, T(gui_edit_open_failed), called);
         sbx_issues_free(&bad);
         if (path[0] && saved)
             sbw_forget(d->w, path);
@@ -350,17 +358,18 @@ static void load(edd *d, const char *path, const char *name, slice text, const b
         d->there_size = text.n;
         d->home = 1;
     }
-    in_words(&d->lost, why, sizeof why);
-    if (left != NULL)
+    if (left != NULL) {
         take_more(d, buf_slice(left));
-    if (left != NULL)
-        say(d, SBW_GOOD, name[0] ? called : "Your work", " is back as it was. It is not saved yet", ".");
-    else if (why[0])
-        say(d, SBW_WARN, called, " is open, but ", why);
+        if (name[0])
+            say(d, SBW_GOOD, T(gui_edit_open_back), called);
+        else
+            sbw_say(d->w, SBW_GOOD, T(gui_edit_open_back_new));
+    } else if (say_lost(d, called))
+        ;
     else if (fl_ext(name, d->o->old_ext) > 0)
-        say(d, SBW_NOTE, called, " is open. It stays as it is: saving makes a new file ending in ", d->o->ext);
+        say(d, SBW_NOTE, T(gui_edit_open_done_old), called, d->o->ext);
     else
-        say(d, SBW_NOTE, called, " is open", ".");
+        say(d, SBW_NOTE, T(gui_edit_open_done), called);
 }
 
 /* How many parts of a file were not read [0], and how many were changed in reading it [1]. */
@@ -375,64 +384,74 @@ static void count_lost(const sbx_issues *bad, size_t n[2], size_t first[2])
     }
 }
 
-static void put_lost(gm_str *s, const sbx_issue *i)
+/* What is wrong in a file, and where. */
+static void in_words(const sbx_issue *i, char *out, size_t cap)
 {
-    if (i->line > 0) {
-        gm_str_puts(s, "line ");
-        gm_str_u64(s, (uint64_t)i->line);
-        gm_str_puts(s, ", ");
-    }
-    gm_str_puts(s, i->text);
+    if (i->line > 0)
+        (void)text_snprintf(out, cap, T(gui_edit_lost_at_line), i->line, i->text);
+    else
+        gw_copy(out, cap, i->text);
 }
 
-static void in_words(const sbx_issues *bad, char *why, size_t cap)
+/* The file is open: what of it is not here as it was. 0: nothing. */
+static int say_lost(edd *d, const char *called)
 {
     size_t n[2], first[2];
-    int k;
-    gm_str s;
-    count_lost(bad, n, first);
-    why[0] = '\0';
+    char what[sizeof ((sbx_issue *)0)->text + 40];
+    int k, more;
+    count_lost(&d->lost, n, first);
     k = n[0] > 0 ? 0 : 1; /* what is lost comes first */
     if (n[k] == 0)
-        return;
-    gm_str_init(&s, why, cap);
-    gm_str_puts(&s, k == 0 ? "not all of it could be read: " : "it was changed in reading: ");
-    put_lost(&s, &bad->v[first[k]]);
-    if (n[0] + n[1] > 1u) {
-        gm_str_puts(&s, " And ");
-        gm_str_u64(&s, (uint64_t)(n[0] + n[1] - 1u));
-        gm_str_puts(&s, " more.");
-    }
+        return 0;
+    in_words(&d->lost.v[first[k]], what, sizeof what);
+    more = (int)(n[0] + n[1] - 1u);
+    if (more == 0)
+        say(d, SBW_WARN, k == 0 ? T(gui_edit_open_not_read) : T(gui_edit_open_changed), called, what);
+    else if (k == 0)
+        say(d, SBW_WARN, TN(gui_edit_open_not_read_more, more), called, what, more);
+    else
+        say(d, SBW_WARN, TN(gui_edit_open_changed_more, more), called, what, more);
+    return 1;
 }
 
-/* "3 parts of this file could not be read." and what they are. more: at the end of the first sentence. */
-static void lost_list(const edd *d, const char *of, const char *more_lost, const char *more_changed, char *out, size_t cap)
+/* "3 parts of the file could not be read:" and what they are. over: for the question before the file is written over. */
+static void lost_list(const edd *d, int over, char *out, size_t cap)
 {
     size_t n[2], first[2], i, shown = 0;
+    char z[EDK_WHY];
     gm_str s;
     int k;
     count_lost(&d->lost, n, first);
     gm_str_init(&s, out, cap);
     for (k = 0; k < 2; k++) {
-        if (n[k] == 0)
+        int m = (int)n[k];
+        if (m == 0)
             continue;
-        gm_str_u64(&s, (uint64_t)n[k]);
-        gm_str_puts(&s, n[k] == 1 ? " part of " : " parts of ");
-        gm_str_puts(&s, of);
-        gm_str_puts(&s, k == 0 ? " could not be read" : n[k] == 1 ? " was changed in reading it" : " were changed in reading it");
-        gm_str_puts(&s, k == 0 ? more_lost : more_changed);
+        if (k == 0 && over)
+            (void)text_snprintf(z, sizeof z, TN(gui_edit_over_not_read, m), m);
+        else if (k == 0)
+            (void)text_snprintf(z, sizeof z, TN(gui_edit_lost_not_read, m), m);
+        else if (over)
+            (void)text_snprintf(z, sizeof z, TN(gui_edit_over_changed, m), m);
+        else
+            (void)text_snprintf(z, sizeof z, TN(gui_edit_lost_changed, m), m);
+        gm_str_puts(&s, z);
+        gm_str_putc(&s, '\n');
         for (i = 0; i < d->lost.n && shown < LOST_ASKED; i++)
             if ((d->lost.v[i].severity == SBX_ERROR && k == 0) || (d->lost.v[i].severity == SBX_WARN && k == 1)) {
+                in_words(&d->lost.v[i], z, sizeof z);
                 gm_str_puts(&s, "- ");
-                put_lost(&s, &d->lost.v[i]);
+                gm_str_puts(&s, z);
                 gm_str_putc(&s, '\n');
                 shown++;
             }
     }
     if (n[0] + n[1] > shown) {
-        gm_str_puts(&s, "- and ");
-        gm_str_u64(&s, (uint64_t)(n[0] + n[1] - shown));
-        gm_str_puts(&s, " more.\n");
+        int m = (int)(n[0] + n[1] - shown);
+        (void)text_snprintf(z, sizeof z, TN(gui_edit_lost_more, m), m);
+        gm_str_puts(&s, "- ");
+        gm_str_puts(&s, z);
+        gm_str_putc(&s, '\n');
     }
 }
 
@@ -458,10 +477,10 @@ static void go_on(edd *d)
                 if (keep_copy(d, 0.0, 0, ED_NOW) == 0)
                     eds_drop(&d->save);
                 else
-                    sbw_say(d->w, SBW_WARN, "Your work is back. It cannot be kept for a crash now: save it.");
+                    sbw_say(d->w, SBW_WARN, T(gui_edit_left_not_kept));
             }
         } else
-            sbw_say(d->w, SBW_ERROR, "The file with that work cannot be read.");
+            sbw_say(d->w, SBW_ERROR, T(gui_edit_left_unreadable));
         buf_free(&b);
         buf_free(&head);
     } else if (then == EDD_OTHER && d->other != NULL)
@@ -486,24 +505,23 @@ static void answered(void *ud, int a)
 static void when_safe(edd *d, int then)
 {
     sbw_question q;
-    char title[FL_NAME + 60], name[FL_NAME];
-    gm_str s;
+    char title[FL_NAME + 160], name[FL_NAME];
     d->then = then;
     (void)edk_flush(d->k);
     if (!edd_unsaved(d, name, sizeof name)) {
         go_on(d);
         return;
     }
-    gm_str_init(&s, title, sizeof title);
-    gm_str_puts(&s, "Save the changes to ");
-    gm_str_puts(&s, name);
-    gm_str_putc(&s, '?');
     memset(&q, 0, sizeof q);
-    q.title = title;
-    q.text = "Another one is about to take its place.";
-    q.answer[0] = "Save";
-    q.answer[1] = "Don't save";
-    q.answer[2] = "Cancel";
+    if (d->name[0]) {
+        (void)text_snprintf(title, sizeof title, T(gui_edit_save_changes), d->name);
+        q.title = title;
+    } else
+        q.title = is_airport(d) ? T(gui_edit_save_changes_airport) : T(gui_edit_save_changes_scenario);
+    q.text = T(gui_edit_save_changes_text);
+    q.answer[0] = T(gui_edit_save_yes);
+    q.answer[1] = T(gui_edit_save_no);
+    q.answer[2] = T(gui_edit_save_cancel);
     q.danger = 1;
     q.done = answered;
     q.ud = d;
@@ -547,27 +565,26 @@ int edd_unsaved(edd *d, char *name, size_t cap)
         return 0;
     if (d->name[0])
         gw_copy(name, cap, d->name);
-    else {
-        gm_str s;
-        gm_str_init(&s, name, cap);
-        gm_str_puts(&s, "the new ");
-        gm_str_puts(&s, d->o->what);
-    }
+    else
+        gw_copy(name, cap, is_airport(d) ? T(gui_edit_save_unnamed_airport) : T(gui_edit_save_unnamed_scenario));
     return 1;
 }
 
 /* ---- saving -------------------------------------------------------------------------------- */
 
 /* It cannot be written as it is. */
-static void not_made(edd *d, const char *what, int rc)
+static void not_made(edd *d, int sending, int rc)
 {
-    const char *why = rc == SBX_TOO_LARGE && d->o->too_much != NULL ? d->o->too_much(d->ud) : NULL;
-    if (why != NULL)
-        say(d, SBW_ERROR, what, ": ", why);
-    else if (rc == SBX_TOO_LARGE)
-        say(d, SBW_ERROR, what, ": it would be larger than 1 MB. ", d->o->shrink);
+    const char *z;
+    if (rc != SBX_TOO_LARGE)
+        z = sending ? T(gui_edit_save_not_sent_memory) : T(gui_edit_save_not_saved_memory);
+    else if (d->o->tangled != NULL && d->o->tangled(d->ud))
+        z = sending ? T(gui_edit_save_not_sent_tangled) : T(gui_edit_save_not_saved_tangled);
+    else if (is_airport(d))
+        z = sending ? T(gui_edit_save_not_sent_large_airport) : T(gui_edit_save_not_saved_large_airport);
     else
-        say(d, SBW_ERROR, what, ": there is not enough memory.", "");
+        z = sending ? T(gui_edit_save_not_sent_large_scenario) : T(gui_edit_save_not_saved_large_scenario);
+    sbw_say(d->w, SBW_ERROR, z);
 }
 
 static int save_to(edd *d, const char *path)
@@ -577,7 +594,7 @@ static int save_to(edd *d, const char *path)
     buf_init(&b, SBX_FILE_MAX);
     made = d->o->write(d->ud, &b);
     if (made != 0)
-        not_made(d, "It is not saved", made);
+        not_made(d, 0, made);
     else if (sbw_store(d->w, path, b.p, b.len) == 0) {
         rc = 0;
         d->o->saved(d->ud);
@@ -590,7 +607,7 @@ static int save_to(edd *d, const char *path)
         sbx_issues_free(&d->lost); /* the file is what is here now */
         sbx_issues_init(&d->lost);
         if (edk_pending(d->k, d->o->ours, NULL, NULL) > 0)
-            say(d, SBW_WARN, "Saved ", d->name, ", but not what is typed in the marked field.");
+            say(d, SBW_WARN, T(gui_edit_save_saved_but_field), d->name);
     }
     buf_free(&b);
     return rc;
@@ -601,7 +618,7 @@ static int left_behind(edd *d)
 {
     if (edk_pending(d->k, d->o->ours, NULL, NULL) == 0)
         return 0;
-    sbw_say(d->w, SBW_WARN, "The rest is saved, but what is typed in the marked field is not: put it right, or go on without saving it.");
+    sbw_say(d->w, SBW_WARN, T(gui_edit_save_rest_saved));
     return 1;
 }
 
@@ -630,16 +647,12 @@ static void saved_as(void *ud, const char *path) { save_ended(ud, path != NULL &
 static void save_as(edd *d)
 {
     filebox_ask a;
-    char name[FL_NAME], title[60];
-    gm_str s;
+    char name[FL_NAME];
     file_name(d, d->o->ext, name, sizeof name);
-    gm_str_init(&s, title, sizeof title);
-    gm_str_puts(&s, "Save the ");
-    gm_str_puts(&s, d->o->what);
     memset(&a, 0, sizeof a);
     a.save = 1;
-    a.title = title;
-    a.what = d->o->filter;
+    a.title = is_airport(d) ? T(gui_edit_save_title_airport) : T(gui_edit_save_title_scenario);
+    a.what = is_airport(d) ? T(gui_edit_open_files_airport) : T(gui_edit_open_files_scenario);
     a.exts = d->o->ext;
     a.name = name;
     a.ext = d->o->ext;
@@ -669,17 +682,14 @@ static void over_it(void *ud, int a)
 static int asks_first(edd *d)
 {
     sbw_question q;
-    char title[FL_NAME + 60], z[2400];
-    gm_str s;
+    char title[FL_NAME + 160], z[3600];
     size_t n[2], first[2];
     count_lost(&d->lost, n, first);
     memset(&q, 0, sizeof q);
-    gm_str_init(&s, title, sizeof title);
     if (n[0] + n[1] > 0 && !(d->sure & ED_LOST)) {
         d->asking = ED_LOST;
-        gm_str_puts(&s, "Save over ");
-        lost_list(d, "this file", " and will be gone:\n", " and will stay changed:\n", z, sizeof z);
-        q.answer[1] = "Save anyway";
+        lost_list(d, 1, z, sizeof z);
+        q.answer[1] = T(gui_edit_over_anyway);
     } else if (d->path[0] && d->have_disk && !(d->sure & ED_OTHER) && plat_exists(d->path, NULL)) {
         buf b;
         int same;
@@ -689,26 +699,23 @@ static int asks_first(edd *d)
         if (same)
             return 0;
         d->asking = ED_OTHER;
-        gm_str_puts(&s, "Save over ");
-        gw_copy(z, sizeof z, "Since it was opened here, another program or another window has changed this file. If you save over it, what was changed there is gone.");
-        q.answer[1] = "Save over it";
+        gw_copy(z, sizeof z, T(gui_edit_over_other_program));
+        q.answer[1] = T(gui_edit_over_over);
     } else if (!d->path[0] && d->there_changed != 0 && !(d->sure & ED_OTHER)) {
         const sbxc_view *v = sbxc_get(sbw_box(d->w));
         int i = shelved(d, d->there);
         if (i < 0 || (v->files[i].changed == d->there_changed && v->files[i].size == d->there_size))
             return 0;
         d->asking = ED_OTHER;
-        gm_str_puts(&s, "Save over ");
-        gw_copy(z, sizeof z, "Since you opened it, this file was changed on the server. If you save over it, what was changed there is gone.");
-        q.answer[1] = "Save over it";
+        gw_copy(z, sizeof z, T(gui_edit_over_on_server));
+        q.answer[1] = T(gui_edit_over_over);
     } else
         return 0;
-    gm_str_puts(&s, d->name);
-    gm_str_putc(&s, '?');
+    (void)text_snprintf(title, sizeof title, T(gui_edit_over_title), d->name);
     q.title = title;
     q.text = z;
-    q.answer[0] = "Save as another file";
-    q.answer[2] = "Cancel";
+    q.answer[0] = T(gui_edit_over_save_as);
+    q.answer[2] = T(gui_edit_over_cancel);
     q.danger = 1;
     q.done = over_it;
     q.ud = d;
@@ -731,7 +738,7 @@ int edd_save(edd *d)
         return save_to(d, d->path);
     if (d->home && sbw_can_send(d->w)) {
         if (d->up) {
-            sbw_say(d->w, SBW_WARN, "The last one is still on its way.");
+            sbw_say(d->w, SBW_WARN, T(gui_edit_server_why_not_busy));
             return -1;
         }
         d->saving = 1;
@@ -765,8 +772,8 @@ static void old_ok(void *ud, int answer)
     file_name(d, d->o->old_ext, name, sizeof name);
     memset(&a, 0, sizeof a);
     a.save = 1;
-    a.title = "Export for TWRTrainer";
-    a.what = "TWRTrainer files";
+    a.title = T(gui_edit_export_title);
+    a.what = T(gui_edit_export_files);
     a.exts = d->o->old_ext;
     a.name = name;
     a.ext = d->o->old_ext;
@@ -781,14 +788,17 @@ static void export(edd *d)
     sbx_issues lost;
     sbw_question q;
     buf b;
-    char z[4000];
+    char z[4000], more[EDK_WHY];
     gm_str s;
     size_t i;
     sbx_issues_init(&lost);
     buf_init(&b, SBX_FILE_MAX);
     (void)edk_flush(d->k);
     if (d->o->old(d->ud, &b, &lost) != 0 || (d->old_text = malloc(b.len + 1u)) == NULL) {
-        say(d, SBW_ERROR, "Not exported: ", lost.n > 0 ? lost.v[lost.n - 1u].text : "put right what the list of problems shows as errors first.", "");
+        if (lost.n > 0)
+            say(d, SBW_ERROR, T(gui_edit_export_refused), lost.v[lost.n - 1u].text);
+        else
+            sbw_say(d->w, SBW_ERROR, T(gui_edit_export_refused_errors));
         goto out;
     }
     memcpy(d->old_text, b.p, b.len);
@@ -798,23 +808,26 @@ static void export(edd *d)
         goto out;
     }
     gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "Its format cannot hold everything. This is different in the exported file:\n");
+    gm_str_puts(&s, T(gui_edit_export_text));
+    gm_str_putc(&s, '\n');
     for (i = 0; i < lost.n && i < LOST_SHOWN; i++) {
         gm_str_puts(&s, "- ");
         gm_str_puts(&s, lost.v[i].text);
         gm_str_putc(&s, '\n');
     }
     if (lost.n > LOST_SHOWN) {
-        gm_str_puts(&s, "- and ");
-        gm_str_u64(&s, (uint64_t)(lost.n - LOST_SHOWN));
-        gm_str_puts(&s, " more of the same kind.\n");
+        int m = (int)(lost.n - LOST_SHOWN);
+        (void)text_snprintf(more, sizeof more, TN(gui_edit_export_more, m), m);
+        gm_str_puts(&s, "- ");
+        gm_str_puts(&s, more);
+        gm_str_putc(&s, '\n');
     }
-    gm_str_puts(&s, "Your own file stays as it is.");
+    gm_str_puts(&s, T(gui_edit_export_text_end));
     memset(&q, 0, sizeof q);
-    q.title = "Export for TWRTrainer";
+    q.title = T(gui_edit_export_title);
     q.text = z;
-    q.answer[0] = "Export";
-    q.answer[1] = "Cancel";
+    q.answer[0] = T(gui_edit_export_yes);
+    q.answer[1] = T(gui_edit_export_cancel);
     q.danger = -1;
     q.done = old_ok;
     q.ud = d;
@@ -867,7 +880,7 @@ static void upload(edd *d, int use)
     buf b;
     int made;
     if (d->up) {
-        sbw_say(d->w, SBW_WARN, "The last one is still on its way.");
+        sbw_say(d->w, SBW_WARN, T(gui_edit_server_why_not_busy));
         return;
     }
     (void)edk_flush(d->k);
@@ -875,7 +888,7 @@ static void upload(edd *d, int use)
     server_name(d, d->up_name);
     made = (use && d->o->send != NULL ? d->o->send : d->o->write)(d->ud, &b);
     if (made != 0)
-        not_made(d, "It is not sent", made);
+        not_made(d, 1, made);
     else {
         d->up = sbw_upload(d->w, d->o->kind, d->up_name, b.p, b.len);
         d->use_after = use;
@@ -902,9 +915,8 @@ static void put_there(void *ud, int a)
 static void to_server(edd *d, int use)
 {
     const sbxc_view *v = sbxc_get(sbw_box(d->w));
-    char name[V2_SBX_FILENAME_MAX + 1], z[200];
+    char name[V2_SBX_FILENAME_MAX + 1], z[EDK_WHY];
     sbw_question q;
-    gm_str s;
     size_t i;
     server_name(d, name);
     for (i = 0; i < v->nfiles; i++)
@@ -915,20 +927,17 @@ static void to_server(edd *d, int use)
         return;
     }
     if (!v->files[i].mine) {
-        say(d, SBW_ERROR, name, " on the server belongs to someone else", ". Choose another name for yours under \"On the server\".");
+        say(d, SBW_ERROR, T(gui_edit_server_not_yours), name);
         d->saving = 0;
         return;
     }
     d->use_after = use;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "The server has a file called ");
-    gm_str_puts(&s, name);
-    gm_str_puts(&s, " already. This one takes its place.");
+    (void)text_snprintf(z, sizeof z, T(gui_edit_server_replace_text), name);
     memset(&q, 0, sizeof q);
-    q.title = "Replace the file on the server?";
+    q.title = T(gui_edit_server_replace_title);
     q.text = z;
-    q.answer[0] = "Replace";
-    q.answer[1] = "Cancel";
+    q.answer[0] = T(gui_edit_server_replace);
+    q.answer[1] = T(gui_edit_server_cancel);
     q.danger = 0;
     q.done = put_there;
     q.ud = d;
@@ -978,9 +987,9 @@ void edd_transfers(edd *d)
             sbx_issues_init(&d->lost);
         }
         if (r == ED_NO_ANSWER)
-            say(d, SBW_ERROR, "The server's answer did not arrive. Look into its library before you send ", d->up_name, " again.");
+            say(d, SBW_ERROR, T(gui_edit_server_save_no_answer), d->up_name);
         else if (r < 0)
-            say(d, SBW_ERROR, "The server did not take it: ", z, "");
+            say(d, SBW_ERROR, T(gui_edit_server_save_refused), z);
         else if (d->use_after) {
             char line[V2_SBX_FILENAME_MAX + 16];
             gm_str s;
@@ -990,7 +999,7 @@ void edd_transfers(edd *d)
             gm_str_puts(&s, d->up_name);
             d->use = sbw_send(d->w, 0, line);
         } else
-            say(d, SBW_GOOD, d->up_name, " is on the server", ".");
+            say(d, SBW_GOOD, T(gui_edit_server_saved), d->up_name);
         if (waits)
             save_ended(d, r > 0 && whole);
     }
@@ -998,11 +1007,11 @@ void edd_transfers(edd *d)
     if (r != 0) {
         d->use = 0;
         if (r == ED_NO_ANSWER)
-            say(d, SBW_ERROR, d->up_name, " is on the server, but its answer did not arrive. The tab Control shows whether the session has it.", "");
+            say(d, SBW_ERROR, T(gui_edit_server_use_no_answer), d->up_name);
         else if (r < 0)
-            say(d, SBW_ERROR, "It is on the server, but the session did not take it: ", z, "");
+            say(d, SBW_ERROR, T(gui_edit_server_use_refused), z);
         else {
-            say(d, SBW_GOOD, d->up_name, " is in the session", ".");
+            say(d, SBW_GOOD, T(gui_edit_server_used), d->up_name);
             if (front) /* else the user is somewhere else by now, and stays there */
                 sbw_go(d->w, SBW_CONTROL);
         }
@@ -1021,9 +1030,9 @@ void edd_transfers(edd *d)
     } else if ((r = ended(d, d->down, &z)) != 0) {
         d->down = 0;
         if (r == -1)
-            say(d, SBW_ERROR, "The server did not send it: ", z, "");
+            say(d, SBW_ERROR, T(gui_edit_server_fetch_refused), z);
         else
-            say(d, SBW_ERROR, d->down_name, " did not arrive. Open it once more.", "");
+            say(d, SBW_ERROR, T(gui_edit_server_fetch_no_answer), d->down_name);
     }
 }
 
@@ -1032,30 +1041,30 @@ static const char *why_not(const edd *d, int session)
 {
     const sbxc_view *v = sbxc_get(sbw_box(d->w));
     if (d->up || d->use)
-        return "The last one is still on its way.";
+        return T(gui_edit_server_why_not_busy);
     switch (sbw_net(d->w, NULL)) {
-    case SBW_NO_NET: return "This window was opened without a network.";
-    case SBW_CONNECTING: return "There is no connection to the server yet.";
+    case SBW_NO_NET: return T(gui_edit_server_why_not_no_network);
+    case SBW_CONNECTING: return T(gui_edit_server_why_not_connecting);
     case SBW_ONLINE: break;
-    default: return "There is no connection to the server.";
+    default: return T(gui_edit_server_why_not_offline);
     }
     switch (v->state) {
     case SBXC_READY: break;
-    case SBXC_UNSUPPORTED: return "This server has no sweatbox.";
-    case SBXC_OFF: return "The sweatbox of this server is switched off.";
-    case SBXC_FORBIDDEN: return "Your account may not use the sweatbox of this server.";
-    default: return "The server has not answered yet.";
+    case SBXC_UNSUPPORTED: return T(gui_edit_server_why_not_no_sweatbox);
+    case SBXC_OFF: return T(gui_edit_server_why_not_switched_off);
+    case SBXC_FORBIDDEN: return T(gui_edit_server_why_not_forbidden);
+    default: return T(gui_edit_server_why_not_no_answer);
     }
     if (!sbw_can_send(d->w))
-        return "There is no connection to the server.";
-    return session && sbxc_current(sbw_box(d->w)) == NULL ? "Join a session first, in the tab Control." : "";
+        return T(gui_edit_server_why_not_offline);
+    return session && sbxc_current(sbw_box(d->w)) == NULL ? T(gui_edit_server_why_not_no_session) : "";
 }
 
 void edd_use_button(edd *d, struct nk_rect r, const char *label)
 {
     const char *why = why_not(d, 1);
-    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading" : label, EDK_PRIMARY, why[0] == '\0',
-                   why[0] ? why : "Save it there and load it into the session in one step"))
+    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? T(gui_edit_server_loading) : label, EDK_PRIMARY, why[0] == '\0',
+                   why[0] ? why : T(gui_edit_server_use_tip)))
         to_server(d, 1);
 }
 
@@ -1065,15 +1074,15 @@ void edd_server(edd *d, int id)
     struct nk_rect r;
     const char *why = why_not(d, 0);
     char name[V2_SBX_FILENAME_MAX + 1];
-    edk_head(k, "On the server");
+    edk_head(k, T(gui_edit_server_head));
     server_name(d, name);
-    r = edk_row(k, "Name there");
+    r = edk_row(k, T(gui_edit_server_name));
     (void)edk_field(k, id, r, name, "", 0);
     r = edk_line(k, 28.0f);
-    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving" : "Save there", EDK_PLAIN, why[0] == '\0',
-                   why[0] ? why : "Into the server's library, for everyone who may use its sweatbox"))
+    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? T(gui_edit_server_saving) : T(gui_edit_server_save), EDK_PLAIN, why[0] == '\0',
+                   why[0] ? why : T(gui_edit_server_save_tip)))
         to_server(d, 0);
-    edd_use_button(d, edk_part(r, 1, 2), "Use in session");
+    edd_use_button(d, edk_part(r, 1, 2), T(gui_edit_server_use));
 }
 
 /* ---- the frame ----------------------------------------------------------------------------------- */
@@ -1082,8 +1091,7 @@ void edd_poll(edd *d, int busy)
 {
     int rc = keep_copy(d, d->k->f.now, busy, ED_IN_TIME);
     if (rc < 0)
-        sbw_say(d->w, SBW_WARN, rc == EDS_NOT_MADE ? "Your unsaved work cannot be kept for a crash: it is too large. Save often."
-                                                   : "Your unsaved work cannot be kept for a crash: the settings directory is not writable. Save often.");
+        sbw_say(d->w, SBW_WARN, rc == EDS_NOT_MADE ? T(gui_edit_left_too_large) : T(gui_edit_left_not_writable));
     edd_transfers(d);
 }
 
@@ -1098,15 +1106,9 @@ static void open_ok(void *ud, const char *path)
 static void open_file(edd *d)
 {
     filebox_ask a;
-    char title[60];
-    gm_str s;
-    gm_str_init(&s, title, sizeof title);
-    gm_str_puts(&s, "Open ");
-    gm_str_puts(&s, strcmp(d->o->what, "airport") == 0 ? "an " : "a ");
-    gm_str_puts(&s, d->o->what);
     memset(&a, 0, sizeof a);
-    a.title = title;
-    a.what = d->o->filter;
+    a.title = is_airport(d) ? T(gui_edit_open_title_airport) : T(gui_edit_open_title_scenario);
+    a.what = is_airport(d) ? T(gui_edit_open_files_airport) : T(gui_edit_open_files_scenario);
     a.exts = d->o->exts;
     a.done = open_ok;
     a.ud = d;
@@ -1118,12 +1120,12 @@ static void undo(edd *d, int redo)
     const char *l = d->o->label(d->ud, redo);
     char z[EDK_WHY];
     if (l == NULL) {
-        sbw_say(d->w, SBW_NOTE, redo ? "There is nothing to do again." : "There is nothing to undo.");
+        sbw_say(d->w, SBW_NOTE, redo ? T(gui_edit_undo_nothing_redo) : T(gui_edit_undo_nothing_undo));
         return;
     }
     gw_copy(z, sizeof z, l);
     d->o->undo(d->ud, redo);
-    say(d, SBW_NOTE, redo ? "Done again: " : "Undone: ", z, ".");
+    say(d, SBW_NOTE, redo ? T(gui_edit_undo_redone) : T(gui_edit_undo_undone), z);
 }
 
 void edd_keys(edd *d)
@@ -1151,12 +1153,12 @@ void edd_keys(edd *d)
 static void show_lost(edd *d)
 {
     sbw_question q;
-    char z[2400];
+    char z[3600];
     memset(&q, 0, sizeof q);
-    lost_list(d, "the file", ":\n", ":\n", z, sizeof z);
-    q.title = "Not as it is in the file";
+    lost_list(d, 0, z, sizeof z);
+    q.title = T(gui_edit_lost_title);
     q.text = z;
-    q.answer[0] = "Close";
+    q.answer[0] = T(gui_edit_lost_close);
     q.danger = -1;
     sbw_ask(d->w, &q);
 }
@@ -1166,76 +1168,72 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     edk *k = d->k;
     float x = r.x + 8.0f, y = r.y + 6.0f, h = r.h - 12.0f, right = r.x + r.w - 8.0f, room;
     const char *u = d->open ? d->o->label(d->ud, 0) : NULL, *v = d->open ? d->o->label(d->ud, 1) : NULL;
-    char tip[160], z[FL_NAME];
+    char tip[EDK_TIP];
     int dirty = d->open && d->o->dirty(d->ud), id, on_line = sbw_can_send(d->w);
-    gm_str s;
     struct nk_rect b;
     nk_fill_rect(k->cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, r.x, r.y + r.h - 0.5f, r.x + r.w, r.y + r.h - 0.5f, 1.0f, GW_LINE);
     b = nk_rect(x, y, 62.0f, h);
-    if (edk_drop_button(k, b, "File", EDK_QUIET, 1, NULL)) {
+    if (edk_drop_button(k, b, T(gui_edit_bar_file), EDK_QUIET, 1, NULL)) {
         edk_item it[32];
         size_t n = 0;
         int on = on_line;
         memset(it, 0, sizeof it);
 #define ITEM(t, nt, i, fl) (it[n].text = (t), it[n].note = (nt), it[n].id = (i), it[n].flags = (fl), n++)
-        ITEM("New", "Ctrl+N", M_NEW, 0);
+        ITEM(T(gui_edit_menu_new), T(gui_edit_menu_new_key), M_NEW, 0);
         for (; nmore > 0 && n < 16u; nmore--)
             it[n++] = *more++;
-        ITEM("Open", "Ctrl+O", M_OPEN, 0);
-        ITEM("Open from the server", !on ? "no connection" : edd_has_library(d) ? "" : "nothing there", M_LIBRARY, edd_has_library(d) ? 0 : EDK_OFF);
-        ITEM("Save", "Ctrl+S", M_SAVE, EDK_LINE | (d->open ? 0 : EDK_OFF));
-        ITEM("Save as a file", "Ctrl+Shift+S", M_SAVE_AS, d->open ? 0 : EDK_OFF);
-        ITEM("Save on the server", on ? "" : "no connection", M_SERVER, d->open && on ? EDK_LINE : EDK_LINE | EDK_OFF);
-        ITEM("Use in the session", on ? "" : "no connection", M_USE, d->open && on ? 0 : EDK_OFF);
-        ITEM("Export for TWRTrainer", d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
+        ITEM(T(gui_edit_menu_open), T(gui_edit_menu_open_key), M_OPEN, 0);
+        ITEM(T(gui_edit_menu_open_server), !on ? T(gui_edit_menu_no_connection) : edd_has_library(d) ? "" : T(gui_edit_menu_nothing_there),
+             M_LIBRARY, edd_has_library(d) ? 0 : EDK_OFF);
+        ITEM(T(gui_edit_menu_save), T(gui_edit_menu_save_key), M_SAVE, EDK_LINE | (d->open ? 0 : EDK_OFF));
+        ITEM(T(gui_edit_menu_save_as), T(gui_edit_menu_save_as_key), M_SAVE_AS, d->open ? 0 : EDK_OFF);
+        ITEM(T(gui_edit_menu_save_server), on ? "" : T(gui_edit_menu_no_connection), M_SERVER, d->open && on ? EDK_LINE : EDK_LINE | EDK_OFF);
+        ITEM(T(gui_edit_menu_use), on ? "" : T(gui_edit_menu_no_connection), M_USE, d->open && on ? 0 : EDK_OFF);
+        ITEM(T(gui_edit_menu_export), d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
 #undef ITEM
         edk_menu(k, OWNER_FILE, b, it, n, 240.0f);
     }
     x += 68.0f;
-    gm_str_init(&s, tip, sizeof tip);
-    gm_str_puts(&s, u != NULL ? "Undo: " : "Nothing to undo");
-    gm_str_puts(&s, u != NULL ? u : "");
-    gm_str_puts(&s, u != NULL ? "  (Ctrl+Z)" : "");
-    if (edk_button(k, nk_rect(x, y, 54.0f, h), "Undo", EDK_QUIET, u != NULL, tip))
+    if (u != NULL)
+        (void)text_snprintf(tip, sizeof tip, T(gui_edit_bar_undo_tip), u);
+    if (edk_button(k, nk_rect(x, y, 54.0f, h), T(gui_edit_bar_undo), EDK_QUIET, u != NULL, u != NULL ? tip : T(gui_edit_bar_undo_nothing)))
         undo(d, 0);
     x += 56.0f;
-    gm_str_init(&s, tip, sizeof tip);
-    gm_str_puts(&s, v != NULL ? "Do again: " : "Nothing to do again");
-    gm_str_puts(&s, v != NULL ? v : "");
-    gm_str_puts(&s, v != NULL ? "  (Ctrl+Shift+Z)" : "");
-    if (edk_button(k, nk_rect(x, y, 54.0f, h), "Redo", EDK_QUIET, v != NULL, tip))
+    if (v != NULL)
+        (void)text_snprintf(tip, sizeof tip, T(gui_edit_bar_redo_tip), v);
+    if (edk_button(k, nk_rect(x, y, 54.0f, h), T(gui_edit_bar_redo), EDK_QUIET, v != NULL, v != NULL ? tip : T(gui_edit_bar_redo_nothing)))
         undo(d, 1);
     x += 66.0f;
     right -= 64.0f;
-    if (edk_button(k, nk_rect(right, y, 64.0f, h), "Save", dirty ? EDK_PRIMARY : EDK_PLAIN, dirty,
-                   !dirty ? "Everything is saved" : d->home && on_line ? "Save it on the server, where it is from (Ctrl+S)" : "Save it (Ctrl+S)"))
+    if (edk_button(k, nk_rect(right, y, 64.0f, h), T(gui_edit_bar_save), dirty ? EDK_PRIMARY : EDK_PLAIN, dirty,
+                   !dirty ? T(gui_edit_bar_save_tip_saved) : d->home && on_line ? T(gui_edit_bar_save_tip_server) : T(gui_edit_bar_save_tip)))
         (void)edd_save(d);
     /* What is open, and whether it is safe: set apart from the buttons, and always as wide. */
     room = r.w < 1000.0f ? 300.0f : 420.0f;
     if (d->open) {
-        char state[96];
+        char state[240], first_part[100];
+        const char *z = d->name[0] ? d->name : is_airport(d) ? T(gui_edit_bar_new_airport) : T(gui_edit_bar_new_scenario);
         int n = dirty ? d->o->changes(d->ud) : 0;
         size_t bad[2], first[2];
         float sw, nw;
-        gm_str_init(&s, state, sizeof state);
         if (!d->path[0] && !d->home && !d->name[0])
-            gm_str_puts(&s, "not saved yet");
-        else if (n > 0) {
-            gm_str_u64(&s, (uint64_t)n);
-            gm_str_puts(&s, n == 1 ? " change" : " changes");
-        } else
-            gm_str_puts(&s, dirty ? "changed" : d->path[0] ? "saved" : "no changes");
+            gw_copy(state, sizeof state, T(gui_edit_bar_state_new));
+        else if (n > 0)
+            (void)text_snprintf(state, sizeof state, TN(gui_edit_bar_state_changes, n), n);
+        else
+            gw_copy(state, sizeof state, dirty ? T(gui_edit_bar_state_changed) : d->path[0] ? T(gui_edit_bar_state_saved) : T(gui_edit_bar_state_same));
         count_lost(&d->lost, bad, first);
         if (bad[0] + bad[1] > 0) { /* for as long as it is so */
-            gm_str_puts(&s, ", ");
-            gm_str_u64(&s, (uint64_t)(bad[0] > 0 ? bad[0] : bad[1]));
-            gm_str_puts(&s, bad[0] + (bad[0] > 0 ? 0 : bad[1]) == 1 ? " part" : " parts");
-            gm_str_puts(&s, bad[0] > 0 ? " not read" : " read differently");
+            int m = (int)(bad[0] > 0 ? bad[0] : bad[1]);
+            char parts[100];
+            gw_copy(first_part, sizeof first_part, state);
+            if (bad[0] > 0)
+                (void)text_snprintf(parts, sizeof parts, TN(gui_edit_bar_parts_not_read, m), m);
+            else
+                (void)text_snprintf(parts, sizeof parts, TN(gui_edit_bar_parts_changed, m), m);
+            (void)text_snprintf(state, sizeof state, T(gui_edit_bar_state_and_parts), first_part, parts);
         }
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, d->name[0] ? d->name : "New ");
-        gm_str_puts(&s, d->name[0] ? "" : d->o->what);
         nk_stroke_line(k->cv, x + 2.5f, r.y + 11.0f, x + 2.5f, r.y + r.h - 11.0f, 1.0f, GW_LINE);
         x += 16.0f;
         room -= 16.0f;
@@ -1248,11 +1246,12 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
             nk_stroke_line(k->cv, b.x, b.y + h / 2.0f + 8.0f, b.x + sw - 12.0f, b.y + h / 2.0f + 8.0f, 1.0f, GW_ERR);
         edk_label(k, b, state, k->f.f->small, bad[0] > 0 ? GW_ERR : bad[1] > 0 || dirty ? GW_WARN : GW_DIM, 0);
         if (bad[0] + bad[1] > 0) {
-            edk_tip(k, b, "What of the file is not here as it was. Click to see it.");
+            edk_tip(k, b, T(gui_edit_bar_parts_tip));
             if (edk_pressed(k, b))
                 show_lost(d);
         }
-        edk_tip(k, nk_rect(x, y, bad[0] + bad[1] > 0 ? nw : room, h), d->path[0] ? d->path : d->home ? "In the server's library" : "It has no file yet");
+        edk_tip(k, nk_rect(x, y, bad[0] + bad[1] > 0 ? nw : room, h),
+                d->path[0] ? d->path : d->home ? T(gui_edit_bar_in_library) : T(gui_edit_bar_no_file));
     }
     x += room + 10.0f;
     id = edk_picked(k, OWNER_FILE);
@@ -1274,7 +1273,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         gw_copy(d->down_name, sizeof d->down_name, d->lib[id - 1]);
         d->down = sbw_download(d->w, d->o->kind, d->down_name);
         if (d->down)
-            say(d, SBW_NOTE, "Fetching ", d->down_name, " from the server.");
+            say(d, SBW_NOTE, T(gui_edit_server_fetching), d->down_name);
     }
     return nk_rect(x, r.y, right - 8.0f - x, r.h);
 }
@@ -1290,32 +1289,28 @@ static void forget(void *ud, int a)
 float edd_offer(edd *d, struct nk_rect r)
 {
     edk *k = d->k;
-    char name[FL_NAME], age[40], z[FL_NAME + 140];
-    gm_str s;
+    char name[FL_NAME], age[100], z[FL_NAME + 400];
     float h = 44.0f;
     if (!eds_offer(&d->save, name, sizeof name, age, sizeof age))
         return 0.0f;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "The last time this window did not close properly. Not saved then: ");
-    gm_str_puts(&s, name[0] ? name : "a new ");
-    gm_str_puts(&s, name[0] ? "" : d->o->what);
-    gm_str_puts(&s, ", ");
-    gm_str_puts(&s, age);
-    gm_str_putc(&s, '.');
+    if (name[0])
+        (void)text_snprintf(z, sizeof z, T(gui_edit_left_unsaved), name, age);
+    else
+        (void)text_snprintf(z, sizeof z, is_airport(d) ? T(gui_edit_left_unsaved_airport) : T(gui_edit_left_unsaved_scenario), age);
     nk_fill_rect(k->cv, nk_rect(r.x, r.y, r.w, h), 0.0f, GW_CARD);
     nk_fill_rect(k->cv, nk_rect(r.x, r.y, 3.0f, h), 0.0f, GW_WARN);
     nk_stroke_line(k->cv, r.x, r.y + h - 0.5f, r.x + r.w, r.y + h - 0.5f, 1.0f, GW_LINE);
     edk_label(k, nk_rect(r.x + 16.0f, r.y, r.w - 250.0f, h), z, k->f.f->ui, GW_TEXT, 0);
     edk_tip(k, nk_rect(r.x + 16.0f, r.y, r.w - 250.0f, h), z);
-    if (edk_button(k, nk_rect(r.x + r.w - 116.0f, r.y + 8.0f, 104.0f, 28.0f), "Bring it back", EDK_PRIMARY, 1, "Go on where you were"))
+    if (edk_button(k, nk_rect(r.x + r.w - 116.0f, r.y + 8.0f, 104.0f, 28.0f), T(gui_edit_left_back), EDK_PRIMARY, 1, T(gui_edit_left_back_tip)))
         when_safe(d, EDD_LEFT);
-    if (edk_button(k, nk_rect(r.x + r.w - 226.0f, r.y + 8.0f, 104.0f, 28.0f), "Throw away", EDK_PLAIN, 1, NULL)) {
+    if (edk_button(k, nk_rect(r.x + r.w - 226.0f, r.y + 8.0f, 104.0f, 28.0f), T(gui_edit_left_drop), EDK_PLAIN, 1, NULL)) {
         sbw_question q;
         memset(&q, 0, sizeof q);
-        q.title = "Throw that work away?";
-        q.text = "It was never saved, so it cannot be brought back afterwards.";
-        q.answer[0] = "Throw away";
-        q.answer[1] = "Keep it";
+        q.title = T(gui_edit_left_drop_title);
+        q.text = T(gui_edit_left_drop_text);
+        q.answer[0] = T(gui_edit_left_drop_yes);
+        q.answer[1] = T(gui_edit_left_drop_no);
         q.danger = 0;
         q.done = forget;
         q.ud = d;

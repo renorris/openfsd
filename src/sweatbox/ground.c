@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 #define SPEED_UP_FT 2.0   /* ft/s2 when taxiing */
 #define HARD_FT 8.0       /* ft/s2: as hard as it brakes when it has to */
@@ -140,14 +141,14 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         r.rw_end = c->rw_end;
     }
     if (ways_bytes(s) > WAYS_BYTES) {
-        copy_str(err, cap, "There are too many long taxi routes already.");
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_many_routes));
         return -1;
     }
-    w = way_plan(&s->g, &r, &s->work, err, cap);
+    w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
     if (w == NULL && landed) {
         /* Not from here, but perhaps from where it will be clear: try it then. */
         wayreq q = r;
-        char e2[160];
+        char e2[400];
         if (c->way != NULL) {
             waypt end;
             size_t wi = 0;
@@ -157,7 +158,7 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
             q.surf = end.surf;
             q.v = 0.0;
             q.rw_surf = q.rw_end = -1;
-            w = way_plan(&s->g, &q, &s->work, e2, sizeof e2);
+            w = way_plan(&s->g, &q, &s->work, s->cfg.lang, e2, sizeof e2);
             if (w == NULL) {
                 copy_str(err, cap, e2);
                 return -1;
@@ -222,9 +223,9 @@ void ground_parked(sbx_sim *s, ac *c, int park)
     c->at_park = park;
     if (s->st.delete_parked) {
         c->dead = 1;
-        sim_say(s, SBX_SAY_NOTICE, c, "Deleted: reached parking space %s.", space);
+        sim_say(s, SBX_SAY_NOTICE, c, TL(s->cfg.lang, sweatbox_notice_deleted_parked), space);
     } else
-        sim_report(s, c, "Parked at %s.", space);
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_parked), space);
 }
 
 static const char *surf_name(const sbx_sim *s, int surf)
@@ -236,9 +237,9 @@ static void say_clear(sbx_sim *s, ac *c, int rw_surf, int rw_end)
 {
     const char *on = surf_name(s, c->surf);
     if (on[0] != '\0' && s->apt.s[c->surf].kind == SBX_TAXIWAY)
-        sim_report(s, c, "Clear of runway %s on %s.", rw_name(&s->g, rw_surf, rw_end), on);
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear_on), rw_name(&s->g, rw_surf, rw_end), on);
     else
-        sim_report(s, c, "Clear of runway %s.", rw_name(&s->g, rw_surf, rw_end));
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear), rw_name(&s->g, rw_surf, rw_end));
 }
 
 static void way_ended(sbx_sim *s, ac *c)
@@ -255,12 +256,12 @@ static void way_ended(sbx_sim *s, ac *c)
         c->pub.traffic = 0;
         c->pub.landing = SBX_LAND_FULL_STOP;
         if (c->pend[0] != '\0') {
-            char path[SBX_LINE_MAX + 1], err[160], note[8];
+            char path[SBX_LINE_MAX + 1], err[400], note[8];
             int go = c->no_stop;
             copy_str(path, sizeof path, c->pend);
             if (ground_taxi(s, c, path, err, sizeof err, note, sizeof note) != 0) {
                 c->pend[0] = '\0';
-                sim_report(s, c, "Unable: %s", err);
+                sim_report(s, c, TL(s->cfg.lang, sweatbox_report_unable), err);
             } else if (!go) {
                 c->stop = 1; /* `res` sends it on */
                 c->pub.st = SBX_ST_CLEAR;
@@ -280,7 +281,7 @@ static void way_ended(sbx_sim *s, ac *c)
         ground_no_way(c);
         c->rw_surf = c->rw_end = -1;
         c->pub.st = SBX_ST_HOLD;
-        sim_report(s, c, "Holding at the end of %s.", surf_name(s, c->surf));
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_end), surf_name(s, c->surf));
     }
 }
 
@@ -304,7 +305,7 @@ static void way_state(sbx_sim *s, ac *c)
         } else {
             c->pub.st = SBX_ST_HOLD_SHORT;
             if (was != SBX_ST_HOLD_SHORT)
-                sim_report(s, c, "Holding short of %s.", w->hold[i].name);
+                sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), w->hold[i].name);
         }
         return;
     }
@@ -495,7 +496,7 @@ static void takeoff_step(sbx_sim *s, ac *c, const rwview *rv)
         if (v2 < STILL) {
             c->abort = 0;
             c->pub.st = SBX_ST_POSITION;
-            sim_report(s, c, "Stopped on runway %s.", rw_name(&s->g, c->rw_surf, c->rw_end));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->g, c->rw_surf, c->rw_end));
         }
         return;
     }
@@ -557,7 +558,7 @@ static int exit_taken(const sbx_sim *s, const ac *c, const rwview *rv, const rw_
 static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
 {
     wayreq r;
-    char err[160];
+    char err[400];
     way *w;
     ground_make_req(s, c, &r);
     r.kind = W_EXIT;
@@ -566,7 +567,7 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
     r.rw_end = end;
     r.point = e->point;
     r.step = e->step;
-    w = way_plan(&s->g, &r, &s->work, err, sizeof err);
+    w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, sizeof err);
     if (w == NULL)
         return -1;
     /* Too fast for it, or not on that runway at all: a damaged session can do that. */
@@ -661,7 +662,7 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
             c->counted &= ~1;
             c->waiting_go = c->sg_s < 0.0;
             c->pause_s = fmax(c->sg_s, 0.0);
-            sim_report(s, c, "Stopped on runway %s.", rw_name(&s->g, c->rw_surf, c->rw_end));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->g, c->rw_surf, c->rw_end));
         }
         return;
     }
@@ -696,11 +697,11 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
         if (c->lahso >= 0) {
             c->pub.st = SBX_ST_STOPPED;
             c->waiting_go = 1;
-            sim_report(s, c, "Holding short of %s.", rw_name(&s->g, c->lahso, 0));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_holding_short), rw_name(&s->g, c->lahso, 0));
         } else if (!back_track(s, c)) {
             c->pub.st = SBX_ST_STOPPED;
             c->waiting_go = 1;
-            sim_report(s, c, "Stopped on runway %s.", rw_name(&s->g, c->rw_surf, c->rw_end));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped), rw_name(&s->g, c->rw_surf, c->rw_end));
         }
     }
 }
@@ -935,20 +936,20 @@ static void stuck(sbx_sim *s, ac *c, double secs)
     if (o->behind == c->pub.id) {
         c->told_stuck = 1;
         if (c->pub.id < o->pub.id || o->told_stuck == 0)
-            sim_report(s, c, "Nose to nose with %s, need another way or `pass`.", o->pub.callsign);
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_nose_to_nose), o->pub.callsign);
         return;
     }
     for (p = o; p != NULL && p->behind != 0 && n < 100; n++) {
         p = sim_get(s, p->behind);
         if (p == c) {
             c->told_stuck = 1;
-            sim_report(s, c, "Nobody can move here: I wait for %s.", o->pub.callsign);
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_nobody_can_move), o->pub.callsign);
             return;
         }
     }
     if (c->wait_s > 90.0 && o->pub.gs_kt < 0.1 && (o->way == NULL || o->stop)) {
         c->told_stuck = 1;
-        sim_report(s, c, "Stopped behind %s, who is not moving.", o->pub.callsign);
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_stopped_behind), o->pub.callsign);
     }
 }
 

@@ -11,6 +11,7 @@
 
 #include "sweatbox/nformat.h"
 #include "sweatbox/types.h"
+#include "text/sweatbox.h"
 
 #define DELAY_MAX 86400
 
@@ -312,6 +313,7 @@ int sbx_air_equal(const sbx_air *a, const sbx_air *b)
 typedef struct {
     sbx_air *a;
     sbx_issues *is;
+    text_lang lang;
     int line, full;
     int odd, odd_line;
     buf text;                /* comment lines not yet an entry */
@@ -391,15 +393,21 @@ static int read_addition(reader *r, slice s)
     switch (addition(s, &v)) {
     case ADD_DELAY:
         if (slice_to_int(v, 0, DELAY_MAX, &r->add.delay_s) != 0) {
-            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "A delay is a number of seconds, up to %d.", DELAY_MAX);
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_air_read_delay), DELAY_MAX);
             return 0;
         }
         break;
     case ADD_DO:
-        if (v.n == 0 || v.n > SBX_LINE_MAX || r->add.ncmd >= SBX_AIR_MAX_DO) {
-            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1,
-                          v.n == 0 ? "There is no command after do=." :
-                          v.n > SBX_LINE_MAX ? "This command is too long." : "An aircraft can have %u first commands.",
+        if (v.n == 0) {
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_air_read_no_command));
+            return 0;
+        }
+        if (v.n > SBX_LINE_MAX) {
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_air_read_command_long), SBX_LINE_MAX);
+            return 0;
+        }
+        if (r->add.ncmd >= SBX_AIR_MAX_DO) {
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_air_read_too_many_commands),
                           SBX_AIR_MAX_DO);
             return 0;
         }
@@ -450,17 +458,24 @@ static int valid_callsign(const char *s)
 
 #define FIELDS 16
 
-static void cut(reader *r, const char *callsign, const char *what, int was_cut)
-{
-    if (was_cut)
-        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "%s: its %s was too long and was cut.", callsign, what);
-}
+/* A field, copied into the aircraft; a text says so when it was too long. */
+#define FIELD(was_cut, text)                                                                 \
+    do {                                                                                     \
+        if (was_cut)                                                                         \
+            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, TL(r->lang, text), cs); \
+    } while (0)
+/* The line cannot be used. */
+#define REFUSE(text)                                                                                              \
+    do {                                                                                                          \
+        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, text), sbxt_quote(all, quoted, sizeof quoted)); \
+        return -1;                                                                                                \
+    } while (0)
 
-/* One aircraft. Returns NULL, or why the line cannot be used. */
-static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
+/* One aircraft. 0, or -1 when the line cannot be used: that was said. */
+static int read_aircraft(reader *r, slice line, sbx_acdef *d)
 {
-    slice f[FIELDS], rest, s;
-    char cs[2 * SBX_CALLSIGN_MAX];
+    slice f[FIELDS], rest, s, all = line;
+    char cs[2 * SBX_CALLSIGN_MAX], quoted[48];
     size_t n, i, k;
     double v;
     for (n = 0; n + 1u < FIELDS; n++) {
@@ -472,59 +487,59 @@ static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
     }
     f[n++] = sbxt_trim(line);
     if (n != FIELDS)
-        return "an aircraft has 16 fields separated by colons";
+        REFUSE(sweatbox_air_read_bad_fields);
     for (i = k = 0; i < f[0].n && k + 1u < sizeof cs; i++)
         if (f[0].p[i] != ' ' && f[0].p[i] != '\t')
             cs[k++] = sbxt_up(f[0].p[i]);
     cs[k] = '\0';
     if (!valid_callsign(cs))
-        return "the callsign needs 2 to 10 letters or digits";
+        REFUSE(sweatbox_air_read_bad_callsign);
     if (k != f[0].n)
-        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "The callsign is %s now, without the blank.", cs);
+        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, TL(r->lang, sweatbox_air_read_callsign_blank), cs);
     memcpy(d->callsign, cs, k + 1u);
-    cut(r, cs, "type", sbxt_copy_up(d->type, sizeof d->type, f[1]));
+    FIELD(sbxt_copy_up(d->type, sizeof d->type, f[1]), sweatbox_air_read_cut_type);
     if (f[2].n != 1 || memchr("PTJH", sbxt_up(f[2].p[0]), 4) == NULL)
-        return "the engine is P, T, J or H";
+        REFUSE(sweatbox_air_read_bad_engine);
     d->engine = sbxt_up(f[2].p[0]);
     if (f[3].n != 1 || memchr("VIDS", sbxt_up(f[3].p[0]), 4) == NULL)
-        return "the flight rules are V, I, D or S";
+        REFUSE(sweatbox_air_read_bad_rules);
     d->rules = sbxt_up(f[3].p[0]);
-    cut(r, cs, "departure", sbxt_copy_up(d->dep, sizeof d->dep, f[4]));
-    cut(r, cs, "destination", sbxt_copy_up(d->arr, sizeof d->arr, f[5]));
+    FIELD(sbxt_copy_up(d->dep, sizeof d->dep, f[4]), sweatbox_air_read_cut_departure);
+    FIELD(sbxt_copy_up(d->arr, sizeof d->arr, f[5]), sweatbox_air_read_cut_destination);
     s = f[6];
     if (sbxt_iprefix(s, "fl")) {
         odd(r);
         if (whole(r, slice_drop(s, 2), 0, 1000, &v) != 0)
-            return "the cruise altitude is not a number";
+            REFUSE(sweatbox_air_read_bad_cruise);
         d->cruise_ft = (int)v * 100;
     } else if (s.n == 0) {
         odd(r);
     } else if (whole(r, s, 0, 100000, &v) != 0) { /* "NONE" */
         char q[48];
-        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "%s: the cruise altitude \"%s\" is taken as 0.", cs,
+        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, TL(r->lang, sweatbox_air_read_cruise_none), cs,
                       sbxt_quote(s, q, sizeof q));
     } else {
         d->cruise_ft = (int)v;
     }
-    cut(r, cs, "route", sbxt_copy(d->route, sizeof d->route, f[7]));
-    cut(r, cs, "remarks", sbxt_copy(d->remarks, sizeof d->remarks, f[8]));
+    FIELD(sbxt_copy(d->route, sizeof d->route, f[7]), sweatbox_air_read_cut_route);
+    FIELD(sbxt_copy(d->remarks, sizeof d->remarks, f[8]), sweatbox_air_read_cut_remarks);
     if (f[9].n == 0 || f[9].n > 4 || slice_to_int(f[9], 0, 9999, &d->squawk) != 0)
-        return "the squawk has four digits";
+        REFUSE(sweatbox_air_read_bad_squawk);
     if (f[9].n != 4)
         odd(r);
     if (f[10].n != 1 || memchr("NS", sbxt_up(f[10].p[0]), 2) == NULL)
-        return "the transponder's mode is N or S";
+        REFUSE(sweatbox_air_read_bad_mode);
     d->mode = sbxt_up(f[10].p[0]);
     if (leading_number(f[11], &d->pos.lat, &rest) != 0 || rest.n > 0 || !(fabs(d->pos.lat) <= 90) ||
         leading_number(f[12], &d->pos.lon, &rest) != 0 || rest.n > 0 || !(fabs(d->pos.lon) <= 180))
-        return "this is not a latitude and longitude";
+        REFUSE(sweatbox_air_read_bad_position);
     d->pos = sbxt_round_pt(d->pos);
     if (whole(r, f[13], -2000, 100000, &d->alt_ft) != 0)
-        return "the altitude is not a number of feet";
+        REFUSE(sweatbox_air_read_bad_altitude);
     if (whole(r, f[14], 0, 2000, &d->speed_kt) != 0)
-        return "the speed is not a number of knots";
+        REFUSE(sweatbox_air_read_bad_speed);
     if (leading_number(f[15], &v, &rest) != 0 || !(v >= 0 && v <= 360))
-        return "the heading is not a number from 0 to 360";
+        REFUSE(sweatbox_air_read_bad_heading);
     d->heading = floor(v + 0.5);
     if (d->heading < 1)
         d->heading = 360;
@@ -532,16 +547,15 @@ static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
         rest = sbxt_trim(slice_drop(rest, 1));
     else if (rest.n > 0)
         odd(r);
-    cut(r, cs, "note after the heading", sbxt_copy(d->note, sizeof d->note, rest));
+    FIELD(sbxt_copy(d->note, sizeof d->note, rest), sweatbox_air_read_cut_note);
     d->have_alt = d->have_speed = d->resolved = 1;
-    return NULL;
+    return 0;
 }
 
 static void read_line(reader *r, slice raw)
 {
     slice line = sbxt_trim(raw);
     sbx_air_entry *e;
-    const char *why;
     sbx_acdef d;
     if (line.n == 0) {
         flush_text(r);
@@ -554,10 +568,7 @@ static void read_line(reader *r, slice raw)
         return;
     }
     sbx_acdef_init(&d);
-    why = read_aircraft(r, line, &d);
-    if (why != NULL) {
-        char q[48];
-        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "Left out \"%s\": %s.", sbxt_quote(line, q, sizeof q), why);
+    if (read_aircraft(r, line, &d) != 0) {
         add_text(r, line);
         return;
     }
@@ -590,6 +601,7 @@ int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues)
     memset(&r, 0, sizeof r);
     r.a = a;
     r.is = issues;
+    r.lang = sbx_issues_lang(issues);
     buf_init(&r.text, 4u * SBX_FILE_MAX);
     sbx_acdef_init(&r.add);
     rest = slice_make(mem, n);
@@ -599,7 +611,7 @@ int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues)
     }
     if (r.have_add && !r.full) {
         size_t i;
-        sbx_issue_add(issues, SBX_WARN, r.line, -1, -1, "There is no aircraft after the last delay= or do=.");
+        sbx_issue_add(issues, SBX_WARN, r.line, -1, -1, TL(r.lang, sweatbox_air_read_nothing_after));
         for (i = 0; i < r.add.ncmd; i++) {
             add_text(&r, slice_cstr(r.add.cmd[i]));
         }
@@ -608,12 +620,10 @@ int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues)
         flush_text(&r);
     if (r.full)
         sbx_issue_add(issues, SBX_ERROR, r.line, -1, -1,
-                      a->n >= SBX_AIR_MAX_ENTRIES ? "There are more than %u aircraft and comments: the rest was left out." :
-                      "There is not enough memory for all of it (%u entries at most).", SBX_AIR_MAX_ENTRIES);
+                      a->n >= SBX_AIR_MAX_ENTRIES ? TL(r.lang, sweatbox_air_read_too_many) :
+                                                    TL(r.lang, sweatbox_air_read_no_memory), SBX_AIR_MAX_ENTRIES);
     if (r.odd > 0)
-        sbx_issue_add(issues, SBX_WARN, r.odd_line, -1, -1,
-                      "%d lines, the first is line %d, are written in a way TWRTrainer may refuse. They were read all the same.",
-                      r.odd, r.odd_line);
+        sbx_issue_add(issues, SBX_WARN, r.odd_line, -1, -1, TNL(r.lang, sweatbox_file_odd_lines, r.odd), r.odd, r.odd_line);
     sbx_acdef_free(&r.add);
     buf_free(&r.text);
     free(mem);
@@ -730,12 +740,13 @@ static void look_at(const sbx_acdef *d, losses *l)
 
 int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
 {
+    text_lang lang = sbx_issues_lang(lost);
     size_t i, k, start = out->len;
     losses l;
     memset(&l, 0, sizeof l);
     for (i = 0; i < a->n; i++) {
         if (a->e[i].is_ac && !a->e[i].ac.resolved) {
-            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, "The place of %s is not known.", a->e[i].ac.callsign);
+            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, TL(lang, sweatbox_air_write_no_place), a->e[i].ac.callsign);
             return -1;
         }
     }
@@ -746,7 +757,7 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
     if (out->len > start) {
         if (a->n > 0 && a->e[0].is_ac)
             buf_puts(out, EOL);
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The title and the briefing are comments in the .air.");
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TL(lang, sweatbox_air_write_title));
     }
     for (i = 0; i < a->n && !out->err; i++) {
         const sbx_air_entry *e = &a->e[i];
@@ -772,7 +783,7 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
         }
         l.changed += put_aircraft(d, out);
         if (out->err)
-            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, "%s has a value an .air cannot have.", d->callsign);
+            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, TL(lang, sweatbox_air_write_bad_value), d->callsign);
         if (d->note[0] != '\0') {
             slice s = slice_cstr(d->note);
             buf_puts(out, " ; ");
@@ -783,29 +794,27 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
         look_at(d, &l);
     }
     if (l.callsign)
-        sbx_issue_add(lost, SBX_WARN, 0, -1, -1,
-                      "TWRTrainer leaves out %d aircraft, the first is %s: it wants callsigns of 4 to 7 characters.", l.callsign,
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, TNL(lang, sweatbox_air_write_short_callsign, l.callsign), l.callsign,
                       l.first_callsign);
     if (l.airport)
-        sbx_issue_add(lost, SBX_WARN, 0, -1, -1,
-                      "TWRTrainer leaves out %d aircraft, the first is %s: it wants a departure and a destination of 3 to 5 characters.",
-                      l.airport, l.first_airport);
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, TNL(lang, sweatbox_air_write_no_airports, l.airport), l.airport,
+                      l.first_airport);
     if (l.below)
-        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, "TWRTrainer leaves out %d aircraft: they are below sea level.", l.below);
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, TNL(lang, sweatbox_air_write_below_sea, l.below), l.below);
     if (l.no_alt)
-        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, "%d aircraft are on the ground at 0 ft: how high that is, only the airport knows.",
-                      l.no_alt);
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, TNL(lang, sweatbox_air_write_no_altitude, l.no_alt), l.no_alt);
     if (l.changed)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The text of %d aircraft had colons, which are blanks in the .air.", l.changed);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_air_write_colons, l.changed), l.changed);
     if (l.named)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The places of %d aircraft are coordinates in the .air, not names.", l.named);
-    if (l.extra || a->extra != NULL)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: things this version does not know, in %d places.",
-                      l.extra + (a->extra != NULL));
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_air_write_places, l.named), l.named);
+    if (l.extra || a->extra != NULL) {
+        int extra = l.extra + (a->extra != NULL);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_file_unknown_left_out, extra), extra);
+    }
     if (a->own_airport != NULL)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: the airport, which is a file of its own.");
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TL(lang, sweatbox_air_write_left_airport));
     if (out->len - start > SBX_FILE_MAX) {
-        sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, "The .air would be larger than %u kB.", SBX_FILE_MAX / 1024u);
+        sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, TL(lang, sweatbox_air_write_too_large), SBX_FILE_MAX / 1024u);
         out->err = 1;
     }
     if (!out->err)

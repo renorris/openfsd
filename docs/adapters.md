@@ -174,8 +174,8 @@ airports and scenarios and tells the training aircraft what to do, without anoth
 | Client | What opens it |
 |---|---|
 | EuroScope | the button **SWEATBOX** at the right of the bar at the top; one row further down if the window is narrow |
-| vatSys | **openfsd sweatbox...** at the end of the menu bar. If it is not there, make the window wider |
-| VRC | **openfsd sweatbox...** at the end of the menu bar |
+| vatSys | **openfsd sweatbox** at the end of the menu bar. If it is not there, make the window wider |
+| VRC | **openfsd sweatbox** at the end of the menu bar |
 
 The entry is there while you are connected to a server that has a sweatbox, also when it is switched off or your account may
 not use it: the window says so. If you may use it, or switch it on, a message in the client tells you about it once.
@@ -208,8 +208,8 @@ Between them is this contract, the same for all six. Each adapter has one progra
 ```text
 openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
                [--p2p off|group|nearby] [--p2p-group CODE] [--network NAME]
-               [--state DIR] [--client DIR] [--voice FILE] [--hold SECONDS]
-               [--headless] [--no-dialogs] [-- client options]
+               [--state DIR] [--client DIR] [--voice FILE] [--language TAG]
+               [--hold SECONDS] [--headless] [--no-dialogs] [-- client options]
 ```
 
 | Option | Meaning |
@@ -222,6 +222,7 @@ openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
 | `--state DIR` | the adapter's own directory: its device key, resume state, log and `status.json` |
 | `--client DIR` | where the client is installed |
 | `--voice FILE` | the user's settings for voice, [`voice.conf`](client.md#settings-and-keys). The file may not be there yet: then they are the defaults. When it is there and cannot be read, or its folder is missing, the defaults count too, and `voice_error` says so. It is replaced whole when the user changes something, and the adapter follows it. The openfsd client passes this only to adapters of its own release: older ones refuse options they do not know |
+| `--language TAG` | the [language](languages.md) that the user chose in the openfsd client, as a BCP 47 tag (`de`, `pt-BR`). Without it the user chose none: the adapter uses the language of their account once it is known, and until then the one of Windows. Like `--voice`, only adapters of the same release get it |
 | `--hold SECONDS` | how long the session outlives a client that went away |
 | `--headless`, `--no-dialogs` | no window or message box of the adapter's own. The openfsd client always passes both |
 
@@ -271,6 +272,10 @@ all other times both are absent. There is no time limit on this.
 
 The openfsd client shows `error` and `message` as one line of plain text, up to about 500 bytes. It
 starts nothing while a client is open or being prepared.
+
+`error` and `message` are in the user's [language](languages.md), for the user only: the client never looks for words in
+them. When `error` says that a version of a client is not supported, and also that a newer adapter comes by itself, the
+optional `"updates_told":true` keeps the openfsd client from saying that a second time.
 
 | Exit code | Meaning |
 |---|---|
@@ -371,6 +376,14 @@ earth or axes differ from the network's, or it runs slower or faster than the cl
 Say both again for every login: a new session starts without what was said in the last one. They can be
 given before `oa_connect`.
 
+### The language
+
+`cfg.language` is the language that the user reads, as a BCP 47 tag, and `cfg.language_chosen` is 1 when they chose it in the
+openfsd client (`--language`). Without a choice, give the computer's language and 0. The library's own texts, such as the
+reason in `OA_EV_OFFLINE`, and what the server sends are then in that language. When the user chose none and their account
+has another language, the library changes to that one after the login, and says so with `OA_EV_LANGUAGE`: `ev.text` is
+the tag of the language of everything from then on, for the adapter's own texts too. Without `cfg.language` all of it is in English.
+
 A client that has a window for the server's [sweatbox](sweatbox.md) says so once with `oa_sweatbox_enable`; without
 that, nothing about it is sent. The window then asks for what it shows, from any thread and as often as it likes:
 `oa_sweatbox_status` has a number for each list that changes with it, and the others copy the sessions, aircraft,
@@ -454,7 +467,7 @@ Every hook has to say what it is. There is no default: a hook that does not say 
 A fault in the adapter's own code does not take the client down. The adapter turns itself off for good and
 the session ends, but the client does not become the original program again: the user started it for openfsd,
 and its own Connect button would log in to another network with the account saved there. Who tries to connect
-is told to close the window and start again from the openfsd app. Everything else in the client goes on, the
+is told to close the window and start again from the openfsd client. Everything else in the client goes on, the
 log file and `status.json` say what happened, and the exit code is 4 when the client ends.
 
 Something else in the client, such as a plug-in, can take a hook out again without any error. The adapter

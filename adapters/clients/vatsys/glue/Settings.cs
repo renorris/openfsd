@@ -95,8 +95,8 @@ namespace Openfsd.Vatsys
             string mine = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.PerUserRoamingAndLocal).FilePath;
             string version = Path.GetDirectoryName(mine), place = Path.GetDirectoryName(version);
             if (string.IsNullOrEmpty(place) || Path.GetFileName(place).StartsWith(Plain, StringComparison.OrdinalIgnoreCase))
-                throw new HookException("vatSys would use its normal settings");
-            host.Log.Write("settings in " + mine);
+                throw new HookException(Text.FitNormalSettings);
+            host.Log.Write(Text.LogSettings(mine));
             if (Directory.Exists(place) && Directory.GetFiles(place, "user.config", SearchOption.AllDirectories).Length > 0)
             {
                 Profiles.Prepare(host.Log, false);
@@ -108,7 +108,7 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                host.Log.Write("no preferences copied: " + e.GetBaseException().Message);
+                host.Log.Write(Text.LogSettingsNotCopied(e.GetBaseException().Message));
             }
             Profiles.Prepare(host.Log, true);
         }
@@ -126,7 +126,7 @@ namespace Openfsd.Vatsys
         {
             if (file == null)
             {
-                host.Log.Write("no normal vatSys settings to copy preferences from");
+                host.Log.Write(Text.LogSettingsNone);
                 return;
             }
             var doc = new XmlDocument { XmlResolver = null };
@@ -134,7 +134,7 @@ namespace Openfsd.Vatsys
             using (var r = XmlReader.Create(f, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 10000000 }))
                 doc.Load(r);
             int n = Copy(doc, "vatsys.Properties.Settings", Copied) + Copy(doc, "vatsys.Properties.Keys", null) + Copy(doc, "vatsys.Properties.InputMaps", null);
-            host.Log.Write("preferences copied once from the normal vatSys: " + n);
+            host.Log.Write(Text.LogSettingsCopied(n));
         }
 
         private static int Copy(XmlDocument doc, string section, string[] only)

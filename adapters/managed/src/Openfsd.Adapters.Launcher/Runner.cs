@@ -73,7 +73,7 @@ namespace Openfsd.Adapters.Launcher
             string why = b.Install(o, glue, client.ProgramAssembly, client.Name, new Restarter(this));
             o.Password = null; // the client's domain has its own copy
             if (why != null)
-                return Program.Fail(o, client, Program.ExitAdapter, "The openfsd adapter could not start: " + why);
+                return Program.Fail(o, client, Program.ExitAdapter, Text.ManagedLaunchDoesNotStart(why));
             boot = b;
             return Program.ExitOk;
         }
@@ -98,7 +98,7 @@ namespace Openfsd.Adapters.Launcher
                         Thread.ResetAbort();
                     WaitForTheEnd();
                 }
-                return Program.Fail(o, client, Program.ExitAdapter, client.Name + " stopped: " + e.GetBaseException().Message);
+                return Program.Fail(o, client, Program.ExitAdapter, Text.ManagedLaunchClientCrashed(client.Name, e.GetBaseException().Message));
             }
             finally
             {
@@ -161,7 +161,7 @@ namespace Openfsd.Adapters.Launcher
         {
             ClientWindows.Settle(OwnWindow, clientEnded);
             bool done = false;
-            string why = "it takes too long";
+            string why = Text.ManagedLaunchLogTooLong;
             var unload = new Thread(() =>
             {
                 try
@@ -178,7 +178,7 @@ namespace Openfsd.Adapters.Launcher
             unload.Start();
             if (unload.Join(UnloadMs) && done)
                 return true;
-            Program.Note(o, "restart: the client did not end cleanly: " + why);
+            Program.Note(o, Text.ManagedLaunchLogNotClean(why));
             return false;
         }
 
@@ -230,7 +230,7 @@ namespace Openfsd.Adapters.Launcher
             }
             catch (Exception e)
             {
-                rc = Program.Fail(o, client, Program.ExitAdapter, client.Name + " could not start again: " + e.GetBaseException().Message);
+                rc = Program.Fail(o, client, Program.ExitAdapter, Text.ManagedLaunchNotAgain(client.Name, e.GetBaseException().Message));
             }
             if (!clean) // what hung then would do it again
                 TerminateProcess(GetCurrentProcess(), (uint)rc);

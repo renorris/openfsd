@@ -9,6 +9,7 @@
 
 #include "crypto/crypto.h"
 #include "radio/internal.h"
+#include "text/server.h"
 
 #define UNIT TERRAIN_UNIT
 #define ENTRY 16u /* bytes of a tile in the directory */
@@ -37,22 +38,22 @@ static size_t tiles_of(unsigned bits) { return (size_t)1 << (2u * bits - 1u - 2u
 static const char *check_header(uint8_t h[TERRAIN_HDR], const uint8_t *data, size_t len)
 {
     if (data == NULL || len < TERRAIN_HDR)
-        return "too short for a header";
+        return TE(server_v2_terrain_log_no_header);
     copy_once(h, data, TERRAIN_HDR);
     if (memcmp(h, "OFSDTERR", 8) != 0)
-        return "not a terrain file";
+        return TE(server_v2_terrain_log_no_terrain);
     if (le16(h + 8) != 2)
-        return "another version of the format";
+        return TE(server_v2_terrain_log_version);
     if (h[10] < 10 || h[10] > 16)
-        return "bits out of range";
+        return TE(server_v2_terrain_log_bits);
     if (h[11] != TERRAIN_BLOCK_BITS || h[12] != TERRAIN_TILE_BITS)
-        return "unknown block or tile size";
+        return TE(server_v2_terrain_log_sizes);
     if (le16(h + 13) != 0 || h[15] != 0 || le64(h + 24) != 0)
-        return "reserved bytes are not zero";
+        return TE(server_v2_terrain_log_reserved);
     if (le64(h + 16) != (uint64_t)len)
-        return "cut short, or longer than its header says";
+        return TE(server_v2_terrain_log_length);
     if (len < TERRAIN_HDR + ENTRY * tiles_of(h[10]) || len % UNIT != 0 || len / UNIT > UINT32_MAX)
-        return "a length that cannot be";
+        return TE(server_v2_terrain_log_bad_length);
     return NULL;
 }
 
@@ -62,15 +63,15 @@ static const char *check_entry(const uint8_t *e, size_t units, size_t *at)
 {
     uint32_t off = le32(e), n = le32(e + 4), base = le16(e + 8), max = le16(e + 10), mean = le16(e + 12);
     if (le16(e + 14) != 0)
-        return "reserved bytes are not zero";
+        return TE(server_v2_terrain_log_reserved);
     if ((base | max | mean) > INT16_MAX)
-        return "a tile below the sea";
+        return TE(server_v2_terrain_log_tile_below_sea);
     if (off == 0)
-        return n == 0 && max == base && mean == base ? NULL : "a flat tile that is not flat";
+        return n == 0 && max == base && mean == base ? NULL : TE(server_v2_terrain_log_tile_not_flat);
     if (base != 0)
-        return "a tile with a height of its own";
+        return TE(server_v2_terrain_log_tile_height);
     if (off != *at || n < BEFORE || n > BEFORE + 256u * 8u || n > units - off)
-        return "a tile out of its place";
+        return TE(server_v2_terrain_log_tile_place);
     *at += n;
     return NULL;
 }
@@ -108,25 +109,25 @@ static const char *check_block(const uint8_t *entry, const uint8_t *n, const uin
     width = e[3];
     off = le16(e + 4);
     if (le16(e + 6) != 0)
-        return "reserved bytes are not zero";
+        return TE(server_v2_terrain_log_reserved);
     if (base > INT16_MAX)
-        return "a block below the sea";
+        return TE(server_v2_terrain_log_block_below_sea);
     if (width == 0) {
         if (step != 0 || off != 0)
-            return "a flat block with cells";
+            return TE(server_v2_terrain_log_block_flat_cells);
     } else {
         if (width != 1 && width != 2 && width != 4 && width != 8)
-            return "unknown cell width";
+            return TE(server_v2_terrain_log_cell_width);
         if (step == 0)
-            return "a block without a step";
+            return TE(server_v2_terrain_log_block_no_step);
         if (off > units || width > units - off) /* 256 cells of width bits are width units */
-            return "a block outside its tile";
+            return TE(server_v2_terrain_log_block_outside);
         block_values(cells + UNIT * (size_t)off, width, &high, &sum);
     }
     if (base + step * high > INT16_MAX)
-        return "a height out of range";
+        return TE(server_v2_terrain_log_height);
     if (le16(n) != base + step * high || le16(n + 2) != base + (step * sum + 255u) / 256u)
-        return "a maximum or mean that is not that of the cells";
+        return TE(server_v2_terrain_log_summary);
     return NULL;
 }
 
@@ -152,14 +153,14 @@ static const char *check_tile(const uint8_t *p, uint32_t n, const uint8_t *entry
                 max = le16(b) > max ? le16(b) : max;
                 max = le16(b + 4) > max ? le16(b + 4) : max;
                 if (le16(m) != max || le16(m + 2) != mean)
-                    return "a maximum or mean that is not that of the cells";
+                    return TE(server_v2_terrain_log_summary);
             }
         fine = node;
         node = next;
     }
     for (i = 4u * NODES; i < TERRAIN_INDEX; i++)
         if (p[i] != 0)
-            return "reserved bytes are not zero";
+            return TE(server_v2_terrain_log_reserved);
     return NULL;
 }
 
@@ -173,7 +174,7 @@ static const char *check_all(uint8_t id[TERRAIN_HDR], const uint8_t *data, size_
         return bad;
     sha256(data + TERRAIN_HDR, len - TERRAIN_HDR, sum);
     if (memcmp(sum, id + 32, sizeof sum) != 0)
-        return "damaged: the checksum does not match";
+        return TE(server_v2_terrain_log_checksum);
     n = tiles_of(id[10]);
     at = (TERRAIN_HDR + ENTRY * n) / UNIT;
     for (i = 0; i < n && bad == NULL; i++) {
@@ -183,7 +184,7 @@ static const char *check_all(uint8_t id[TERRAIN_HDR], const uint8_t *data, size_
         if (bad == NULL && le32(e) != 0)
             bad = check_tile(data + UNIT * (size_t)le32(e), le32(e + 4), e);
     }
-    return bad != NULL ? bad : at * UNIT != len ? "something behind the last tile" : NULL;
+    return bad != NULL ? bad : at * UNIT != len ? TE(server_v2_terrain_log_behind) : NULL;
 }
 
 static void say(char *err, size_t errcap, const char *what)
@@ -211,7 +212,7 @@ static const char *build(terrain *t)
         uint32_t rows = t->rows >> level, cols = t->cols >> level, r, c, k;
         terrain_node *to = calloc((size_t)rows * cols, sizeof *to);
         if (to == NULL)
-            return "out of memory";
+            return TE(server_v2_terrain_log_no_memory);
         t->nodes[level] = to;
         t->memory += (size_t)rows * cols * sizeof *to;
         for (r = 0; r < rows; r++)
@@ -239,7 +240,7 @@ static const char *fill(terrain *t, unsigned bits, const uint8_t *data, size_t l
     t->top = t->bits - 2u;
     t->tiles = malloc((n + 1u) * sizeof *t->tiles);
     if (t->tiles == NULL)
-        return "out of memory";
+        return TE(server_v2_terrain_log_no_memory);
     t->memory = sizeof *t + (n + 1u) * sizeof *t->tiles;
     for (i = 0; i < n; i++) {
         uint8_t e[ENTRY];
@@ -255,7 +256,7 @@ static const char *fill(terrain *t, unsigned bits, const uint8_t *data, size_t l
             t->highest = t->tiles[i].node.max;
     }
     t->tiles[n].off = (uint32_t)at; /* where the last one ends */
-    return at * UNIT != len ? "something behind the last tile" : build(t);
+    return at * UNIT != len ? TE(server_v2_terrain_log_behind) : build(t);
 }
 
 terrain *terrain_reopen(const uint8_t *data, size_t len, const uint8_t id[TERRAIN_HDR], char *err, size_t errcap)
@@ -264,10 +265,10 @@ terrain *terrain_reopen(const uint8_t *data, size_t len, const uint8_t id[TERRAI
     const char *bad = check_header(h, data, len);
     terrain *t = NULL;
     if (bad == NULL && memcmp(h, id, TERRAIN_HDR) != 0)
-        bad = "another file than the one that was checked";
+        bad = TE(server_v2_terrain_log_other_file);
     if (bad == NULL) {
         t = calloc(1, sizeof *t);
-        bad = t == NULL ? "out of memory" : fill(t, h[10], data, len);
+        bad = t == NULL ? TE(server_v2_terrain_log_no_memory) : fill(t, h[10], data, len);
     }
     if (bad == NULL)
         return t;

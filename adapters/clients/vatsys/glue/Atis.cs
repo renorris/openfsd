@@ -98,7 +98,7 @@ namespace Openfsd.Vatsys
             }
             catch (Exception e)
             {
-                host.Log.Write("ATIS " + callsign + ": " + e);
+                host.Log.Write(Text.LogAtis(callsign, e.ToString()));
                 Over(Fsd.Stopped);
             }
         }
@@ -108,7 +108,7 @@ namespace Openfsd.Vatsys
             // Stations named AAAA_D_ATIS are common elsewhere; the network takes ten characters.
             if (callsign.Length > 10)
             {
-                Over("This network takes callsigns of up to 10 characters.");
+                Over(Text.AtisCallsignLong);
                 return;
             }
             var o = host.Options;
@@ -120,6 +120,8 @@ namespace Openfsd.Vatsys
                 P2P = o.P2P, // as the controller's own: the library remembers the choice in StateDir
                 P2PGroup = o.P2PGroup,
                 HoldSeconds = o.HoldSeconds,
+                Language = o.Language,
+                LanguageChosen = o.LanguageChosen,
             }, (level, line) => host.Log.Library(level, callsign + ": " + line));
             lock (live)
                 live.Add(this);
@@ -134,7 +136,7 @@ namespace Openfsd.Vatsys
                 Cid = o.Cid,
                 Rating = Client.Rating,
             }))
-                Over("The callsign " + callsign + " is not valid.");
+                Over(Text.AtisCallsignInvalid(callsign));
         }
 
         // The recording of a station, to be repeated; null: no longer. Any thread. False: it has no session.
@@ -157,7 +159,7 @@ namespace Openfsd.Vatsys
             bool placed = at.LatDeg != 0 || at.LonDeg != 0;
             if (placed)
                 placed = a.session.Voice.SetSites(new[] { new OaSite { Id = 0, Lat = at.LatDeg, Lon = at.LonDeg, HeightFt = AntennaFt, AboveGround = true } });
-            host.Log.Write("ATIS " + a.callsign + ": a recording of " + packets.Count + " packets, " + packets.Sum(p => p.Length) + " bytes");
+            host.Log.Write(Text.LogRecording(a.callsign, packets.Count, packets.Sum(p => p.Length)));
             return a.session.Voice.Loop(0, new OaRecording
             {
                 FreqKhz = Channels.Khz(at.Frequency),
@@ -207,8 +209,8 @@ namespace Openfsd.Vatsys
                 return;
             Connected = false;
             closed = true;
-            host.Log.Write("ATIS " + callsign + ": " + why);
-            Client.Error("ATIS " + callsign + ": " + why);
+            host.Log.Write(Text.LogAtis(callsign, why));
+            Client.Error(Text.AtisError(callsign, why));
             RaiseDisconnected();
         }
 

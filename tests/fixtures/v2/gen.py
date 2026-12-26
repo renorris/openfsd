@@ -284,6 +284,10 @@ CATALOG = [
     Msg(0x0B, "LABEL_SET", "both", "Change this session's label (C→S); the server echoes the accepted label (S→C).", [
         S("label", L, "New label."),
     ]),
+    Msg(0x0C, "LANGUAGE", "both", "The [language](#language) that the user reads (C→S), and the one that their account has (S→C). Capability `LANGUAGE`.", [
+        S("tag", K(0, 35), "The language, as a BCP 47 tag (`de`, `pt-BR`). Empty: none."),
+        S("chosen", "u8", "C→S: 1 the user chose it in the program, 0 it is the language of their computer. S→C: 1 the user chose it for the account, 0 they chose none (`tag` is empty)."),
+    ]),
     Msg(0x10, "HANDLE_BIND", "S→C", "A session enters this client's view: binds a per-receiver state handle and carries its identity. Re-sent with the same handle when the label or other fields change.", [
         S("handle", "vu", "Handle used for this session in STATE datagrams, 1..2^21-1 (at most 3 bytes)."),
         S("session", "u64", "Session id."),
@@ -823,6 +827,9 @@ def build_fixtures():
        dict(serial=7, edges=[dict(edge=1, flags=0, host="syd.example.net", port=6809, key=KEY_A),
                              dict(edge=2, flags=2, host="lon.example.net", port=6809, key=KEY_B)], sig=SIG))
     fx("LABEL_SET", "label-set", "Change label in flight.", dict(label="BAW123"))
+    fx("LANGUAGE", "language-chosen", "The user chose Brazilian Portuguese in the program.", dict(tag="pt-BR", chosen=1))
+    fx("LANGUAGE", "language-computer", "The user chose nothing; their computer speaks German.", dict(tag="de", chosen=0))
+    fx("LANGUAGE", "language-none", "From the server: the account has no language.", dict(tag="", chosen=0))
     fx("HANDLE_BIND", "bind-pilot", "A pilot enters view; the adapter shows it as `#AP`.",
        dict(handle=5, session="N7938C", kind=1, flags=0, label="N7938C", cid=100000, rating=1, sim_type=2,
             aircraft="C172", real_name="John Doe"),

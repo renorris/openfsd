@@ -20,6 +20,7 @@
 #ifndef OPENFSD_V2SRV_SWEATBOX_H
 #define OPENFSD_V2SRV_SWEATBOX_H
 
+#include "core/text.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
@@ -48,6 +49,7 @@
 #define SB_SAVE_AGAIN_MS 600000u /* one that nobody is in and that could not be saved: tried again */
 #define SB_CHAT_LINES 12u         /* of a long answer in a text window */
 #define SB_CHAT_WIDTH 180u        /* bytes of such a line */
+#define SB_WHY_MAX 600u           /* of a reason, in any language */
 #define SB_SLOTS 1000u            /* places for files in the store, taken again after a file was deleted */
 #define SB_CMDS_PER_S 30.0        /* an account's commands, */
 #define SB_CMDS_BURST 120.0
@@ -115,7 +117,7 @@ typedef struct {             /* jobs done one after another */
 #define SB_KINDS 12u              /* more at the same time are only counted */
 #define SB_KIND_NAMES 3u
 typedef struct {
-    char text[200];          /* what they have in common, "": free */
+    char text[400];          /* what they have in common, "": free */
     unsigned more;           /* not told yet */
     char who[SB_KIND_NAMES][V2_LABEL_MAX + 1];
     uint32_t since_ms, last_ms;
@@ -217,6 +219,7 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     uint64_t id;             /* its session on the network */
     uint8_t v2;
     int cid, max_rating;
+    text_lang lang;          /* of what is said to them */
     sb_account *acct;
     char label[V2_LABEL_MAX + 1];
     uint32_t cur;            /* the training session it is in, 0 */
@@ -305,13 +308,36 @@ typedef struct {
     size_t n;
 } sb_text;
 void sbt_init(sb_text *t);
-void sbt_cat(sb_text *t, ...);              /* const char * ..., NULL */
+void sbt_put(sb_text *t, const char *fmt, ...) TEXT_PRINTF(2, 3); /* a text of locale/, behind what is there */
+void sbt_vput(sb_text *t, const char *fmt, va_list ap) TEXT_PRINTF(2, 0);
+void sbt_cat(sb_text *t, ...);              /* const char * ..., NULL: values, no words */
 void sbt_num(sb_text *t, long long v);
 /* s into dst, cut at a whole character. */
 void sb_cut(char *dst, size_t cap, slice s);
 void sbt_khz(sb_text *t, uint32_t khz);     /* 136.975 */
 int sb_same(const char *a, const char *b);  /* in any case */
 int sb_same_n(const char *a, const char *b, size_t n);
+
+/* What is said to everyone in a session, to each in their own language. */
+enum { SB_N_SAID = 0,        /* text as it is: the simulation's, in the language of the session's owner */
+       SB_N_SAID_OF,         /* the same about callsign, which is not on the network */
+       SB_N_FREQUENCY,       /* a pilot has something to say, and nobody said where */
+       SB_N_ALIKE,           /* n more like it: text. who: some of them, "" none; some: not all */
+       SB_N_LEFT_OUT,        /* n messages were too many */
+       SB_N_PAUSED,          /* while nobody was there */
+       SB_N_ALONE,           /* it closes: nobody was there for an hour */
+       SB_N_CLOSED,          /* who closed it */
+       SB_N_OFF,             /* the sweatbox was switched off */
+       SB_N_AMENDED,         /* who ("": not known) amended the plan of callsign */
+       SB_N_SQUAWK,          /* who assigned callsign the code text */
+       SB_N_MESSAGE };       /* who wrote text to callsign */
+typedef struct {
+    int what;                /* SB_N_* */
+    const char *who, *callsign, *text;
+    unsigned n;
+    int some;
+} sb_notice;
+void sb_notice_text(const sb_notice *x, text_lang lang, sb_text *t);
 
 /* sweatbox.c */
 #define SB_ADMIN 12
@@ -332,9 +358,9 @@ sb_plane *sb_plane_of(const sb_sess *ss, uint32_t id);     /* by the simulation'
 uint32_t sb_say_khz(sb_sess *ss, const sb_plane *p);
 /* A new session, or one a worker made (ss != NULL: taken over, freed on failure). NULL with why in err. */
 sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, char *err, size_t cap);
-sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft); /* not linked yet; a worker may do it */
+sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft, text_lang lang); /* not linked yet; a worker may do it */
 void sb_sess_free(sb_sess *ss);
-void sb_sess_close(sbox *b, sb_sess *ss, const char *why);
+void sb_sess_close(sbox *b, sb_sess *ss, const sb_notice *why); /* NULL: nobody needs to hear of it */
 void sb_join(sbox *b, sb_client *c, sb_sess *ss);          /* NULL: leaves */
 void sb_sess_airport(sb_sess *ss, const char *name, sb_blob *live);
 void sb_sync(sb_sess *ss);                                 /* the network has what the simulation has */
@@ -365,7 +391,7 @@ void sb_skipped(sbox *b, const sb_sess *ss);               /* it went forward as
 void sb_reply(sbox *b, sb_client *c, const sb_ask *a, int kind, uint64_t plane, const char *text);
 /* To everyone in a session: clients that watch, and who listens on its
  * frequency. kind V2_SBX_R_REPORT, _NOTICE. */
-void sb_tell(sb_sess *ss, int kind, sb_plane *p, const char *text);
+void sb_tell(sb_sess *ss, int kind, sb_plane *p, const sb_notice *x);
 void sb_echo(sb_sess *ss, const sb_client *by, const char *line);
 /* Text on a frequency from anyone on the network to those who have it tuned in. */
 void sb_radio(sbox *b, uint64_t from, uint32_t khz, slice text, uint64_t except);
@@ -384,7 +410,9 @@ void sb_uploads_expire(sbox *b);
 void sb_lib_index(sbox *b);                                /* read what is in the store (again) */
 sb_file *sb_lib_find(sbox *b, int kind, const char *name); /* in any case */
 int sb_lib_mine(const sb_client *c, const sb_file *f);
-const char *sb_kind_name(int kind);
+/* The one of three texts for the kind of a file. */
+#define SB_BY_FILE(kind, airport, scenario, saved) \
+    ((kind) == V2_SBX_F_AIRPORT ? (airport) : (kind) == V2_SBX_F_SCENARIO ? (scenario) : (saved))
 int sb_kind_of(const char *word, size_t n);                /* "airport", "airports": 0 none */
 /* A name as given, without the extension of a file. 0, or -1: no name for a file. */
 int sb_lib_name(slice given, char out[V2_SBX_FILENAME_MAX + 1]);
@@ -414,6 +442,7 @@ struct sb_job {              /* on a worker: it touches nothing else */
     v2s_job j;
     sb_job *next;
     uint8_t what;
+    text_lang lang;          /* of what goes into err and issues: the client's */
     uint64_t client;
     uint32_t id;             /* the SWEATBOX_FILE's */
     uint32_t ss;             /* the session it is for */
@@ -448,23 +477,25 @@ struct sb_job {              /* on a worker: it touches nothing else */
         int slot;            /* its row, -1: none yet */
         int rc;
         char name[33];
-        char err[200];
+        char err[SB_WHY_MAX]; /* for the log */
     } *put;
     size_t nput;
     unsigned slot;           /* the row that is to go */
     unsigned max_sessions;
     uint32_t on_n;
     int rc;
-    char err[200];
+    char err[SB_WHY_MAX];
 };
 void sb_job_free(sb_job *j);
 
 /* ---- sweatbox_hint.c ---- */
 typedef struct {
-    const char *words;       /* with blanks between them */
-    const char *what, *cmd, *more; /* "what: cmd more" */
+    const char *words;       /* that people type, with blanks between them */
+    const char *cmd;         /* the command they are led to */
+    text_ref text;           /* "For one aircraft: info" */
 } sb_hint_row;
+extern const char *const sb_group_words[SBX_G_COUNT]; /* that people type for a group of commands: "adding aircraft" */
 const sb_hint_row *sb_hint_at(size_t i); /* NULL after the last */
-void sb_hint(const char *w, sb_text *t);  /* " For one aircraft: info", " Did you mean taxi?", " See: help" */
+void sb_hint(const char *w, text_lang lang, sb_text *t); /* "For one aircraft: info", "Did you mean taxi?", "See: help" */
 
 #endif

@@ -16,6 +16,9 @@
 #include "gate.h"
 #include "scan.h"
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 #define ADDRESSES 1024u
 #define MODULES 64u
 
@@ -195,7 +198,7 @@ int oan_hooks_resolve(const oan_target *t, size_t n, uint32_t build, char *why, 
         if (!for_build(&t[i], build))
             continue;
         if (nfound == ADDRESSES || env_anchor(NULL, t[i].name, &other) == 0) {
-            (void)snprintf(why, cap, "%s: %s", t[i].name, nfound == ADDRESSES ? "too many targets" : "named twice");
+            (void)text_snprintf(why, cap, nfound == ADDRESSES ? T(adapters_fit_too_many) : T(adapters_fit_named_twice), t[i].name);
             goto fail;
         }
         if (oan_resolve(&env, &t[i], &va, why, cap) != 0)
@@ -208,20 +211,20 @@ int oan_hooks_resolve(const oan_target *t, size_t n, uint32_t build, char *why, 
                 if (!executable(fn) ||
                     (t[i].expect != NULL && (oan_pat_parse(t[i].expect, &pat) != 0 || !readable(fn, pat.n) ||
                                              !oan_pat_at(&pat, fn, pat.n)))) {
-                    (void)snprintf(why, cap, "%s: does not point to the expected function", t[i].name);
+                    (void)text_snprintf(why, cap, T(adapters_fit_wrong_function), t[i].name);
                     goto fail;
                 }
             } else if (!executable(fn)) {
-                (void)snprintf(why, cap, "%s: not in code", t[i].name);
+                (void)text_snprintf(why, cap, T(adapters_fit_not_in_code), t[i].name);
                 goto fail;
             }
             if (t[i].detour == NULL || (t[i].original == NULL && t[i].kind != OAN_GATE)) {
-                (void)snprintf(why, cap, "%s: a hook needs a detour and a place for the original", t[i].name);
+                (void)text_snprintf(why, cap, T(adapters_fit_no_detour), t[i].name);
                 goto fail;
             }
             for (k = 0; k < nfound; k++)
                 if (found[k].va == va && found[k].t->hook != OAN_HOOK_NONE) {
-                    (void)snprintf(why, cap, "%s: the same place as %s", t[i].name, found[k].t->name);
+                    (void)text_snprintf(why, cap, T(adapters_fit_same_place), t[i].name, found[k].t->name);
                     goto fail;
                 }
         }
@@ -383,12 +386,12 @@ int oan_hooks_look(const char **name, int *gate)
             continue;
         if (seen == OAN_SEEN_OTHER) { /* and go on looking: the original may come back when that hook goes */
             if (memcmp(w->other, now, w->n) != 0)
-                oan_log("adapter: %s: something else in the client has put its own hook over ours", w->name);
+                oan_log(TE(adapters_log_hook_over), w->name);
             memcpy(w->other, now, w->n);
             continue;
         }
         w->lost = !w->gate;
-        oan_log("adapter: %s: something else in the client has taken our hook out", w->name);
+        oan_log(TE(adapters_log_hook_out), w->name);
         *name = w->name;
         *gate = w->gate;
         r = 1;
@@ -406,7 +409,7 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
     AcquireSRWLockExclusive(&lock);
     before = nwatch;
     if (start_minhook() != 0) {
-        (void)snprintf(why, cap, "the hook engine did not start");
+        (void)snprintf(why, cap, "%s", T(adapters_fit_no_engine));
         ReleaseSRWLockExclusive(&lock);
         return -1;
     }
@@ -416,7 +419,7 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
         if (!for_build(&t[i], build) || t[i].hook != OAN_HOOK_INLINE)
             continue;
         if ((a = env_target(&t[i])) == NULL || make_way(&w, t[i].kind, t[i].detour, t[i].refuse) != 0) {
-            (void)snprintf(why, cap, "%s: %s", t[i].name, a == NULL ? "not resolved" : "no gate can be made");
+            (void)text_snprintf(why, cap, a == NULL ? T(adapters_fit_not_resolved) : T(adapters_fit_no_gate), t[i].name);
             break;
         }
         memcpy(&d, &w.entry, sizeof d);
@@ -425,7 +428,7 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
         if (s == MH_OK)
             s = MH_QueueEnableHook((void *)(uintptr_t)a->va);
         if (s != MH_OK) {
-            (void)snprintf(why, cap, "%s: cannot be hooked (%s)", t[i].name, MH_StatusToString(s));
+            (void)text_snprintf(why, cap, T(adapters_fit_cannot_hook), t[i].name, MH_StatusToString(s));
             i++; /* this one too may have been created */
             break;
         }
@@ -434,7 +437,7 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
     if (i == n && s == MH_OK) {
         s = MH_ApplyQueued();
         if (s != MH_OK)
-            (void)snprintf(why, cap, "the hooks cannot be installed (%s)", MH_StatusToString(s));
+            (void)text_snprintf(why, cap, T(adapters_fit_hooks_failed), MH_StatusToString(s));
     } else {
         s = MH_ERROR_NOT_CREATED;
     }
@@ -445,7 +448,7 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
             watch_begin(t[k].name, a->va, 0, t[k].kind == OAN_GATE);
         if ((a = env_target(&t[k])) == NULL || oan_hook_cell((void *)(uintptr_t)a->va, t[k].detour, t[k].original, t[k].kind,
                                                              t[k].refuse, t[k].real, &a->old) != 0) {
-            (void)snprintf(why, cap, "%s: cannot be replaced", t[k].name);
+            (void)text_snprintf(why, cap, T(adapters_fit_cannot_replace), t[k].name);
             s = MH_ERROR_MEMORY_PROTECT;
             break;
         }

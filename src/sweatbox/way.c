@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 #define MAX_CORNERS 6000u
 #define FAR 1e18
@@ -26,9 +27,9 @@
 /* Errors of a list that grows. */
 enum { NO_MEMORY = 1, TOO_LONG };
 
-static void say_why(char *err, size_t cap, int why)
+static void say_why(text_lang lang, char *err, size_t cap, int why)
 {
-    snprintf(err, cap, "%s", why == TOO_LONG ? "That way has too many corners." : "Out of memory.");
+    copy_str(err, cap, why == TOO_LONG ? TL(lang, sweatbox_route_corners) : TL(lang, sweatbox_load_no_memory));
 }
 
 /* Counts n more things looked at: 1 when that is enough. */
@@ -38,7 +39,6 @@ static int spent(long *work, size_t n)
     return *work < 0;
 }
 
-static const char TOO_MUCH[] = "That way takes too long to work out at this airport: use fewer steps.";
 
 /* ---- the words -------------------------------------------------------------- */
 
@@ -86,7 +86,7 @@ static int path_word(const char **p, char out[SBX_NAME_MAX + 2])
     return longer ? -1 : 1;
 }
 
-static int find_step(const net *g, const char *w, int hold, step *st, char *err, size_t cap)
+static int find_step(const net *g, const char *w, int hold, step *st, text_lang lang, char *err, size_t cap)
 {
     int i;
     st->end = 0;
@@ -95,7 +95,7 @@ static int find_step(const net *g, const char *w, int hold, step *st, char *err,
         st->kind = SBX_PARKING;
         st->surf = sbx_apt_find(g->apt, SBX_PARKING, w + 1, NULL);
         if (st->surf < 0 || g->apt->s[st->surf].npt == 0) {
-            snprintf(err, cap, "Parking space %s not defined in airport file.", w + 1);
+            text_snprintf(err, cap, TL(lang, sweatbox_route_no_stand), w + 1);
             return -1;
         }
         return 0;
@@ -125,15 +125,15 @@ static int find_step(const net *g, const char *w, int hold, step *st, char *err,
         }
     }
     if (runway_name(w))
-        snprintf(err, cap, "Runway %s not defined in airport file.", w);
+        text_snprintf(err, cap, TL(lang, sweatbox_route_no_runway), w);
     else if (w[0] >= 'A' && w[0] <= 'Z')
-        snprintf(err, cap, "Taxiway %s not defined in airport file.", w);
+        text_snprintf(err, cap, TL(lang, sweatbox_route_no_taxiway), w);
     else
-        snprintf(err, cap, "Unknown step in taxi route: %s", w);
+        text_snprintf(err, cap, TL(lang, sweatbox_route_unknown_step), w);
     return -1;
 }
 
-static int read_words(const net *g, const char *path, words *out, char *err, size_t cap)
+static int read_words(const net *g, const char *path, words *out, text_lang lang, char *err, size_t cap)
 {
     char w[SBX_NAME_MAX + 2];
     int hold = 0, rc;
@@ -141,7 +141,7 @@ static int read_words(const net *g, const char *path, words *out, char *err, siz
     while ((rc = path_word(&path, w)) != 0) {
         step st;
         if (rc < 0) {
-            snprintf(err, cap, "Unknown step in taxi route: %s", w);
+            text_snprintf(err, cap, TL(lang, sweatbox_route_unknown_step), w);
             return -1;
         }
         if (strcmp(w, "HS") == 0) {
@@ -149,39 +149,39 @@ static int read_words(const net *g, const char *path, words *out, char *err, siz
             continue;
         }
         if (hold && w[0] == '@') {
-            snprintf(err, cap, "Can't hold short of a parking space.");
+            copy_str(err, cap, TL(lang, sweatbox_route_hold_stand));
             return -1;
         }
-        if (find_step(g, w, hold, &st, err, cap) != 0)
+        if (find_step(g, w, hold, &st, lang, err, cap) != 0)
             return -1;
         if (hold) {
             if (out->nhs == SBX_MAX_HOLDS) {
-                snprintf(err, cap, "Too many hold points. Maximum of %u including the destination runway.", SBX_MAX_HOLDS);
+                text_snprintf(err, cap, TL(lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
                 return -1;
             }
             out->hs[out->nhs++] = st;
             continue;
         }
         if (out->n == SBX_TAXI_MAX_STEPS) {
-            snprintf(err, cap, "Too many taxi steps. Maximum of %u.", SBX_TAXI_MAX_STEPS);
+            text_snprintf(err, cap, TL(lang, sweatbox_route_too_many_steps), SBX_TAXI_MAX_STEPS);
             return -1;
         }
         if (out->n > 0 && out->st[out->n - 1].kind == SBX_PARKING) {
-            snprintf(err, cap, "Only the last step can be a parking space.");
+            copy_str(err, cap, TL(lang, sweatbox_route_stand_last));
             return -1;
         }
         if (out->n > 0 && out->st[out->n - 1].surf == st.surf) {
-            snprintf(err, cap, "%s occurs twice in a row in the taxi route.", st.name);
+            text_snprintf(err, cap, TL(lang, sweatbox_route_twice), st.name);
             return -1;
         }
         out->st[out->n++] = st;
     }
     if (out->n == 0) {
-        snprintf(err, cap, "Must specify at least one taxiway, runway or parking space to taxi to.");
+        copy_str(err, cap, TL(lang, sweatbox_route_nothing));
         return -1;
     }
     if (out->st[out->n - 1].kind == SBX_RUNWAY && out->nhs == SBX_MAX_HOLDS) {
-        snprintf(err, cap, "Too many hold points. Maximum of %u including the destination runway.", SBX_MAX_HOLDS);
+        text_snprintf(err, cap, TL(lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
         return -1;
     }
     return 0;
@@ -427,7 +427,7 @@ static int passes_hold(const net *g, const layer *l, uint32_t p, const words *w,
 }
 
 /* Which steps lead where. 0, or -1 with TWRTrainer's reason. With work used up: 0, and nothing is found. */
-static int find_way(const net *g, const wayreq *r, const words *w, search *s, long *work, char *err, size_t cap)
+static int find_way(const net *g, const wayreq *r, const words *w, search *s, long *work, text_lang lang, char *err, size_t cap)
 {
     unsigned k, first = 0, nsurf = w->n;
     const step *last = &w->st[w->n - 1];
@@ -452,7 +452,7 @@ static int find_way(const net *g, const wayreq *r, const words *w, search *s, lo
         if (layer_make(g, head, &s->l[k]) != 0)
             goto nomem;
         if (s->l[k].n < 2) {
-            snprintf(err, cap, "Taxiway %s does not have at least two waypoints.", g->apt->s[head].name);
+            text_snprintf(err, cap, TL(lang, sweatbox_route_short_taxiway), g->apt->s[head].name);
             return -1;
         }
     }
@@ -522,9 +522,9 @@ static int find_way(const net *g, const wayreq *r, const words *w, search *s, lo
         if (!any) {
             const char *na = g->apt->s[a->head].name, *nb = w->st[implicit >= 0 ? k : k + 1].name;
             if (implicit >= 0 && k == first)
-                snprintf(err, cap, "First step of taxi route must intersect with current taxiway/runway.");
+                text_snprintf(err, cap, TL(lang, sweatbox_route_first_step), na, nb);
             else
-                snprintf(err, cap, "%s and %s do not intersect.",
+                text_snprintf(err, cap, TL(lang, sweatbox_route_no_crossing),
                          w->st[implicit >= 0 ? k - 1 : k].kind == SBX_RUNWAY ? w->st[implicit >= 0 ? k - 1 : k].name : na, nb);
             return -1;
         }
@@ -533,9 +533,9 @@ static int find_way(const net *g, const wayreq *r, const words *w, search *s, lo
             any = b->d[i] < FAR;
         if (!any) {
             if (rolling && k == 0)
-                snprintf(err, cap, "%s is behind, or too close to turn off there.", w->st[implicit >= 0 ? k : k + 1].name);
+                text_snprintf(err, cap, TL(lang, sweatbox_route_behind), w->st[implicit >= 0 ? k : k + 1].name);
             else
-                snprintf(err, cap, "%s cannot be reached from there.", w->st[implicit >= 0 ? k : k + 1].name);
+                text_snprintf(err, cap, TL(lang, sweatbox_route_unreachable), w->st[implicit >= 0 ? k : k + 1].name);
             return -1;
         }
     }
@@ -558,7 +558,7 @@ static int find_way(const net *g, const wayreq *r, const words *w, search *s, lo
             db = l->d[g->hpos[b]] + sbx_xy_dist(g->p[b], s->to.q);
             s->end = da <= db ? s->to.a : b;
             if (l->d[g->hpos[s->end]] >= FAR) {
-                snprintf(err, cap, "%s cannot be reached from there.", last->name);
+                text_snprintf(err, cap, TL(lang, sweatbox_route_unreachable), last->name);
                 return -1;
             }
             return 0;
@@ -585,13 +585,13 @@ static int find_way(const net *g, const wayreq *r, const words *w, search *s, lo
                     s->end = l->pt[i];
                 }
         if (best >= FAR) {
-            snprintf(err, cap, "%s cannot be reached from there.", last->name);
+            text_snprintf(err, cap, TL(lang, sweatbox_route_unreachable), last->name);
             return -1;
         }
     }
     return 0;
 nomem:
-    snprintf(err, cap, "Out of memory.");
+    copy_str(err, cap, TL(lang, sweatbox_load_no_memory));
     return -1;
 }
 
@@ -1266,11 +1266,18 @@ static void add_hold(way *w, double s, double at, int surf, unsigned flags, cons
     w->nhold++;
 }
 
-static void place_holds(const net *g, way *w, const words *k, const sbx_type *t)
+/* One more in a list of names. */
+static void add_name(char *list, size_t cap, const char *between, const char *name)
+{
+    size_t n = strlen(list);
+    snprintf(list + n, cap - n, "%s%s", n > 0 ? between : "", name);
+}
+
+static void place_holds(const net *g, way *w, const words *k, const sbx_type *t, text_lang lang)
 {
     unsigned i;
     double half = t->length_ft / 2.0;
-    size_t used = 0;
+    char missed[SBX_MAX_HOLDS * (SBX_NAME_MAX + 2) + 1] = "";
     for (i = 0; i < k->nhs; i++) {
         const step *h = &k->hs[i];
         double at, s0 = 0.0;
@@ -1319,15 +1326,12 @@ static void place_holds(const net *g, way *w, const words *k, const sbx_type *t)
                 s0 = at + 2.0 * HOLD_RUNWAY_FT; /* a runway may be crossed again */
             }
         }
-        if (!found) {
-            int m = snprintf(w->note + used, sizeof w->note - used, "%s%s", used ? ", " : "The way does not lead across ", h->name);
-            if (m > 0)
-                used = used + (size_t)m < sizeof w->note ? used + (size_t)m : sizeof w->note - 1;
-        }
+        if (!found)
+            add_name(missed, sizeof missed, ", ", h->name);
     }
-    if (used > 0 && used + 1 < sizeof w->note) {
-        w->note[used] = '.';
-        w->note[used + 1] = '\0';
+    if (missed[0] != '\0') {
+        text_snprintf(w->note, sizeof w->note, TL(lang, sweatbox_route_holds_not_crossed), missed);
+        sbxt_mend(w->note, sizeof w->note);
     }
 }
 
@@ -1575,35 +1579,33 @@ static double into_stand(curve *tail, const curve *d, double s0, pose stand, con
     return at;
 }
 
-static void say_todo(way *w, const words *k)
+static void say_todo(way *w, const words *k, text_lang l)
 {
-    char *p = w->todo;
-    size_t left = sizeof w->todo;
+    char place[SBX_NAME_MAX + 2] = "", path[200] = "", holds[SBX_MAX_HOLDS * (SBX_NAME_MAX + 1) + 1] = "";
     unsigned i, last = k->n - 1;
-    int m;
-    const char *sep = " via";
-    if (k->st[last].kind == SBX_TAXIWAY) {
-        m = snprintf(p, left, "Taxi");
+    char *out = w->todo;
+    size_t cap = sizeof w->todo;
+    if (k->st[last].kind == SBX_TAXIWAY)
         last++;
-    } else
-        m = snprintf(p, left, "Taxi to %s%s", k->st[last].kind == SBX_PARKING ? "@" : "", k->st[last].name);
-#define MORE()                      \
-    do {                            \
-        if (m < 0 || (size_t)m >= left) \
-            return;                 \
-        p += m;                     \
-        left -= (size_t)m;          \
-    } while (0)
-    MORE();
-    for (i = 0; i < last; i++) {
-        m = snprintf(p, left, "%s %s", i == 0 ? sep : "", k->st[i].name);
-        MORE();
-    }
-    for (i = 0; i < k->nhs; i++) {
-        m = snprintf(p, left, "%s %s", i == 0 ? ", hold short" : "", k->hs[i].name);
-        MORE();
-    }
-#undef MORE
+    else
+        snprintf(place, sizeof place, "%s%s", k->st[last].kind == SBX_PARKING ? "@" : "", k->st[last].name);
+    for (i = 0; i < last; i++)
+        add_name(path, sizeof path, " ", k->st[i].name);
+    for (i = 0; i < k->nhs; i++)
+        add_name(holds, sizeof holds, " ", k->hs[i].name);
+    if (place[0] == '\0' && holds[0] == '\0')
+        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via), path);
+    else if (place[0] == '\0')
+        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via_hold), path, holds);
+    else if (path[0] == '\0' && holds[0] == '\0')
+        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to), place);
+    else if (path[0] == '\0')
+        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_hold), place, holds);
+    else if (holds[0] == '\0')
+        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via), place, path);
+    else
+        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via_hold), place, path, holds);
+    sbxt_mend(out, cap);
 }
 
 /* Feet of the way until the tail is clear of the runway it has landed on. */
@@ -1643,7 +1645,7 @@ static double clear_of(const net *g, way *w, const rwview *rv, const sbx_type *t
     return upto;
 }
 
-static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, char *err, size_t cap)
+static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, text_lang lang, char *err, size_t cap)
 {
     const wayreq *r = &w->req;
     rwview rv;
@@ -1657,12 +1659,12 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
     memset(&d, 0, sizeof d);
     memset(&out, 0, sizeof out);
     if (q >= g->np || (dir != 1 && dir != -1) || rw_view(g, r->rw_surf, r->rw_end, &rv) != 0) {
-        snprintf(err, cap, "Invalid runway or taxiway.");
+        copy_str(err, cap, TL(lang, sweatbox_route_invalid));
         return -1;
     }
     s = g->surf[q];
     if (g->apt->s[s].kind != SBX_TAXIWAY || (dir < 0 ? q == g->first[s] : q + 1 >= g->first[s + 1])) {
-        snprintf(err, cap, "Invalid runway or taxiway.");
+        copy_str(err, cap, TL(lang, sweatbox_route_invalid));
         return -1;
     }
     corner_add(&k, r->from.p, r->rw_surf);
@@ -1767,14 +1769,15 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
             }
         }
     }
-    snprintf(w->todo, sizeof w->todo, "Exiting on %s", g->apt->s[g->surf[r->point]].name);
+    text_snprintf(w->todo, sizeof w->todo, TL(lang, sweatbox_todo_exiting), g->apt->s[g->surf[r->point]].name);
+    sbxt_mend(w->todo, sizeof w->todo);
     rc = 0;
     goto out;
 much:
-    copy_str(err, cap, TOO_MUCH);
+    copy_str(err, cap, TL(lang, sweatbox_route_work));
     goto out;
 nomem:
-    say_why(err, cap, k.err == TOO_LONG || d.err == TOO_LONG || out.err == TOO_LONG ? TOO_LONG : NO_MEMORY);
+    say_why(lang, err, cap, k.err == TOO_LONG || d.err == TOO_LONG || out.err == TOO_LONG ? TOO_LONG : NO_MEMORY);
 out:
     free(k.v);
     free(d.p);
@@ -1806,7 +1809,7 @@ static void room_to_turn(corners *c, const wayreq *r, const manners *m)
         c->v[0].p = xy_go(c->v[0].p, h, l - need);
 }
 
-static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, char *err, size_t cap)
+static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, text_lang lang, char *err, size_t cap)
 {
     const wayreq *r = &w->req;
     words k;
@@ -1821,10 +1824,10 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     memset(&d, 0, sizeof d);
     memset(&out, 0, sizeof out);
     memset(&tail, 0, sizeof tail);
-    if (read_words(g, r->path, &k, err, cap) != 0)
+    if (read_words(g, r->path, &k, lang, err, cap) != 0)
         return -1;
     last = &k.st[k.n - 1];
-    if (find_way(g, r, &k, &s, w->work, err, cap) != 0)
+    if (find_way(g, r, &k, &s, w->work, lang, err, cap) != 0)
         goto out;
     if (*w->work < 0)
         goto much;
@@ -1844,7 +1847,7 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
         rwview rv;
         double u, lead = 90.0 + t->length_ft;
         if (rw_view(g, last->surf, last->end, &rv) != 0) {
-            snprintf(err, cap, "Invalid runway.");
+            copy_str(err, cap, TL(lang, sweatbox_route_invalid_runway));
             goto out;
         }
         w->dep_surf = last->surf;
@@ -1887,7 +1890,7 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
         goto nomem;
     curve_measure(&d);
     if (d.p[d.n - 1].s < 1.0 && sbx_xy_dist(d.p[0].p, r->from.p) < 5.0) {
-        snprintf(err, cap, "Already there!");
+        copy_str(err, cap, TL(lang, sweatbox_route_already_there));
         goto out;
     }
     if (d.n == 1) {
@@ -1919,7 +1922,7 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
         if (r->surf != w->dep_surf && q >= 0.0)
             add_hold(w, hold_place(g, w, w->dep_surf, q, t), q, w->dep_surf, H_DEPARTURE, last->name);
     }
-    place_holds(g, w, &k, t);
+    place_holds(g, w, &k, t, lang);
     if (r->rw_surf >= 0 && w->dep_surf != r->rw_surf) {
         /* It has landed: clear of the runway it waits for a word (`nostop` or `res`). */
         rwview rv;
@@ -1933,14 +1936,14 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     }
     if (*w->work < 0)
         goto much;
-    say_todo(w, &k);
+    say_todo(w, &k, lang);
     rc = 0;
     goto out;
 much:
-    copy_str(err, cap, TOO_MUCH);
+    copy_str(err, cap, TL(lang, sweatbox_route_work));
     goto out;
 nomem:
-    say_why(err, cap, c.err == TOO_LONG || d.err == TOO_LONG || out.err == TOO_LONG ? TOO_LONG : NO_MEMORY);
+    say_why(lang, err, cap, c.err == TOO_LONG || d.err == TOO_LONG || out.err == TOO_LONG ? TOO_LONG : NO_MEMORY);
 out:
     search_free(&s);
     free(c.v);
@@ -1950,7 +1953,7 @@ out:
     return rc;
 }
 
-way *way_plan(const net *g, const wayreq *r, long *work, char *err, size_t cap)
+way *way_plan(const net *g, const wayreq *r, long *work, text_lang lang, char *err, size_t cap)
 {
     way *w = calloc(1, sizeof *w);
     const sbx_type *t = sbx_type_like(r->type, 'J', 'L');
@@ -1958,7 +1961,7 @@ way *way_plan(const net *g, const wayreq *r, long *work, char *err, size_t cap)
     long left = *work < WAY_WORK_MAX ? *work : WAY_WORK_MAX, all = left;
     int rc;
     if (w == NULL) {
-        snprintf(err, cap, "Out of memory.");
+        copy_str(err, cap, TL(lang, sweatbox_load_no_memory));
         return NULL;
     }
     w->by.refs = 1;
@@ -1972,16 +1975,17 @@ way *way_plan(const net *g, const wayreq *r, long *work, char *err, size_t cap)
     if (r->kind == W_EXIT) {
         m.cut = 60.0;
         m.side = 4.5;
-        rc = plan_exit(g, w, &m, t, err, cap);
+        rc = plan_exit(g, w, &m, t, lang, err, cap);
     } else
-        rc = plan_taxi(g, w, &m, t, err, cap);
+        rc = plan_taxi(g, w, &m, t, lang, err, cap);
     if (rc == 0 && w->len > WAY_MAX_FT) {
-        snprintf(err, cap, "Too far to taxi.");
+        copy_str(err, cap, TL(lang, sweatbox_route_too_far));
         rc = -1;
     }
     *work -= all - left;
     w->work = NULL;
     if (rc != 0) {
+        sbxt_mend(err, cap);
         way_drop(w);
         return NULL;
     }
@@ -1993,7 +1997,7 @@ way *way_plan(const net *g, const wayreq *r, long *work, char *err, size_t cap)
     return w;
 }
 
-int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *out, char *err, size_t cap)
+int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *out, text_lang lang, char *err, size_t cap)
 {
     net g;
     wayreq r;
@@ -2005,7 +2009,7 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *o
     memset(out, 0, sizeof *out);
     rc = net_make(&g, a);
     if (rc != 0) {
-        copy_str(err, cap, net_error(rc));
+        copy_str(err, cap, net_error(rc, lang));
         return -1;
     }
     memset(&r, 0, sizeof r);
@@ -2015,7 +2019,7 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *o
     r.any_heading = 1;
     copy_str(r.type, sizeof r.type, "A320");
     copy_str(r.path, sizeof r.path, path);
-    w = way_plan(&g, &r, &work, err, cap);
+    w = way_plan(&g, &r, &work, lang, err, cap);
     if (w == NULL) {
         net_free(&g);
         return -1;
@@ -2023,7 +2027,7 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *o
     /* the line itself, with a point more at every hold */
     out->pt = malloc((w->n + w->nhold + 1) * sizeof *out->pt);
     if (out->pt == NULL) {
-        snprintf(err, cap, "Out of memory.");
+        copy_str(err, cap, TL(lang, sweatbox_load_no_memory));
         way_drop(w);
         net_free(&g);
         return -1;

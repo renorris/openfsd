@@ -12,6 +12,7 @@
  * sbxterm.c, the line being typed is lineedit.c, the terminal itself
  * platform.h's plat_term_*; work on files alone is sbxfiles.c.
  */
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -33,6 +34,7 @@
 #include "gui/settings.h"
 #include "net/loop.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 enum { RC_OK = 0, RC_REFUSED = 1, RC_USAGE = 2, RC_NOT_IN = 3, RC_NO_NET = 4, RC_STOPPED = 130 };
 
@@ -107,7 +109,7 @@ typedef struct {
     le e;
     int up;                  /* the line being typed is on the screen */
     int dirty, width;
-    char prompt[64];
+    char prompt[128];
     int live;                /* the live list is on the screen */
     sct_list list;
     char filter[512];
@@ -320,8 +322,7 @@ static void failed(cli *c, const char *text)
             }
             buf_puts(&b, c->colour_err ? "\x1b[1;31m" : "");
             st_clean(&b, z, strlen(z));
-            buf_puts(&b, "error: ");
-            st_clean(&b, text, strlen(text));
+            st_error(&b, text);
             if (s != NULL && s->name[0] != '\0' && c->line[0] != '\0') {
                 buf_puts(&b, "  (");
                 st_clean(&b, c->line, strlen(c->line));
@@ -420,7 +421,8 @@ static void changes(cli *c)
                 st_json_gone(&b, c->known[k].id, c->known[k].callsign);
             else {
                 st_clean(&b, c->known[k].callsign, strlen(c->known[k].callsign));
-                buf_puts(&b, ": gone");
+                buf_puts(&b, ": ");
+                buf_puts(&b, T(gui_terminal_gone));
             }
             put(c, PLAT_TERM_OUT, &b);
         }
@@ -498,35 +500,38 @@ static int word_is(const char *line, const char *word)
 static void own_words(cli *c)
 {
     int i;
-    char z[300];
+    char z[600];
+    gm_str s;
     if (c->json)
         return;
-    put_text(c, PLAT_TERM_OUT, "This terminal's own:");
+    put_text(c, PLAT_TERM_OUT, T(gui_terminal_words_title));
     for (i = 0; i < ST_WORDS; i++) {
         const st_word *w = st_word_at(i);
-        gm_str s;
         gm_str_init(&s, z, sizeof z);
         gm_str_puts(&s, "  ");
         gm_str_puts(&s, w->name);
         gm_str_puts(&s, w->params[0] != '\0' ? " " : "");
         gm_str_puts(&s, w->params);
         gm_str_puts(&s, "  ");
-        gm_str_puts(&s, w->help);
+        gm_str_puts(&s, text_get(text_lang_now, w->help));
         put_text(c, PLAT_TERM_OUT, z);
     }
-    put_text(c, PLAT_TERM_OUT, "  EIN123,  Choose an aircraft: what follows is for it, until the next one.");
+    gm_str_init(&s, z, sizeof z);
+    gm_str_puts(&s, "  EIN123,  ");
+    gm_str_puts(&s, T(gui_terminal_words_aircraft));
+    put_text(c, PLAT_TERM_OUT, z);
 }
 
 /* The answer to put, use or get is there. */
 static void done(cli *c)
 {
-    char err[700], z[700];
+    char err[800], z[800];
     if (c->doing == ST_USE) {
         c->doing = D_COMMAND;
         (void)join(c->line, sizeof c->line, c->d.kind == V2_SBX_F_AIRPORT ? "airport " : "scenario ", c->d.b, "");
         c->cmd = sbxc_command(c->x, gs_client(c->s), 0, c->line, loop_now_ms());
         if (c->cmd == 0)
-            failed(c, "The connection was lost.");
+            failed(c, T(gui_terminal_connection_lost));
         return;
     }
     if (c->doing == ST_GET) {
@@ -536,7 +541,7 @@ static void done(cli *c)
         sbx_issues lost;
         int rc = 0;
         if (!sbxc_take(c->x, c->cmd, &data, &n)) {
-            failed(c, "The file did not come.");
+            failed(c, T(gui_terminal_file_did_not_come));
             return;
         }
         buf_init(&b, SBX_FILE_MAX * 4u);
@@ -554,7 +559,7 @@ static void done(cli *c)
             size_t i;
             for (i = 0; i < lost.n && !c->json; i++)
                 put_text(c, PLAT_TERM_OUT, lost.v[i].text);
-            (void)join(z, sizeof z, "Written: ", c->d.b, "");
+            (void)text_snprintf(z, sizeof z, T(gui_terminal_file_written_to), c->d.b);
             if (c->json) {
                 buf j;
                 buf_init(&j, 4096);
@@ -621,7 +626,7 @@ static void hear(cli *c)
                 if (c->doing == D_COMMAND && word_is(c->line, "del") && sct_for_aircraft(c->line))
                     pick(c, 0, "");
                 if (!c->said_some && c->doing == D_COMMAND)
-                    tell(c, "Done.");
+                    tell(c, T(gui_terminal_done));
                 done(c);
             }
         }
@@ -685,7 +690,7 @@ static int matching(const cli *c)
  * the command before may be younger. */
 static void begin_put(cli *c)
 {
-    char err[700];
+    char err[1000];
     sbx_format f;
     buf b;
     buf_init(&b, SBX_FILE_MAX);
@@ -698,7 +703,7 @@ static void begin_put(cli *c)
     c->d.kind = f == SBX_FMT_AIRPORT || f == SBX_FMT_APT ? V2_SBX_F_AIRPORT : f != SBX_FMT_UNKNOWN ? V2_SBX_F_SCENARIO : 0;
     if (c->d.kind == 0) {
         buf_free(&b);
-        failed(c, "That file is neither an airport nor a scenario.");
+        failed(c, T(gui_terminal_file_put_neither));
         return;
     }
     if (c->d.b[0] == '\0')
@@ -706,39 +711,40 @@ static void begin_put(cli *c)
     c->cmd = sbxc_upload(c->x, gs_client(c->s), c->d.kind, c->d.b, (const char *)b.p, b.len, loop_now_ms());
     buf_free(&b);
     if (c->cmd == 0)
-        failed(c, "It could not be sent.");
+        failed(c, T(gui_terminal_not_sent));
 }
 
 static void begin_get(cli *c)
 {
-    char err[700];
+    char err[1000];
     if (c->d.b[0] == '\0') { /* a name that was not chosen by hand never takes a file's place */
         (void)join(c->d.b, sizeof c->d.b, c->d.a, c->d.kind == V2_SBX_F_AIRPORT ? SBX_AIRPORT_EXT
                                           : c->d.kind == V2_SBX_F_SCENARIO ? SBX_SCENARIO_EXT : ".saved.json", "");
         if (plat_exists(c->d.b, NULL)) {
-            failed(c, join(err, sizeof err, "There is a file ", c->d.b, " here already. Add: as FILE"));
+            (void)text_snprintf(err, sizeof err, T(gui_terminal_file_exists), c->d.b);
+            failed(c, err);
             return;
         }
     }
     c->cmd = sbxc_download(c->x, gs_client(c->s), c->d.kind, c->d.a, loop_now_ms());
     if (c->cmd == 0)
-        failed(c, "It could not be fetched.");
+        failed(c, T(gui_terminal_file_not_fetched));
 }
 
 static void run_file(cli *c, const char *path)
 {
-    char err[700];
+    char err[1000];
     buf b;
     int level = c->todo != NULL ? c->todo->level + 1 : 1;
     buf_init(&b, SCRIPT_MAX);
     if (level > NEST_MAX)
-        failed(c, "Too many files run each other.");
+        failed(c, T(gui_terminal_too_deep));
     else if (sbf_read(path, &b, err, sizeof err) != 0)
         failed(c, err);
     else {
         c->doing = -1;
         if (push(c, (const char *)b.p, b.len, path, 0, 1, level) != 0)
-            failed(c, "Out of memory.");
+            failed(c, T(gui_terminal_no_memory));
     }
     buf_free(&b);
 }
@@ -746,12 +752,7 @@ static void run_file(cli *c, const char *path)
 /* upload, send, load and download are understood: which word it is here, once. */
 static void other_word(cli *c)
 {
-    static const char *const what[] = {
-        " is put here: the file goes to the server. use loads it into the session, too.",
-        " is use here: the file goes to the server and into the session.",
-        " is get here: the file comes from the server.",
-    };
-    char was[16], z[200];
+    char was[16], z[400];
     size_t n = strcspn(c->line, " \t"), i;
     if (c->d.word > ST_GET || n >= sizeof was || (c->told_word & 1u << c->d.word) != 0)
         return;
@@ -761,7 +762,8 @@ static void other_word(cli *c)
     if (strcmp(was, st_word_at(c->d.word)->name) == 0)
         return;
     c->told_word |= 1u << c->d.word;
-    (void)join(z, sizeof z, was, what[c->d.word], "");
+    (void)text_snprintf(z, sizeof z, c->d.word == ST_PUT ? T(gui_terminal_words_is_put) : c->d.word == ST_USE ? T(gui_terminal_words_is_use)
+                        : T(gui_terminal_words_is_get), was);
     if (c->json) {
         buf b;
         buf_init(&b, 1024);
@@ -810,14 +812,13 @@ static const char *shut(const cli *c, char *z, size_t cap)
     const v2_sbx_server *g = &c->v->server;
     char r[SCT_RATING];
     switch (c->v->state) {
-    case SBXC_UNSUPPORTED: return "This server has no sweatbox: it is an older openfsd, or one of several servers of a network.";
+    case SBXC_UNSUPPORTED: return T(gui_terminal_shut_unsupported);
     case SBXC_OFF:
-        return g->forced ? "The sweatbox is switched off in this server's own settings (OPENFSD_SWEATBOX)."
-               : g->may_admin ? "The sweatbox is off. You are an administrator here: sweatbox on"
-                              : "The sweatbox is off. An administrator of this network can switch it on.";
+        return g->forced ? T(gui_terminal_shut_forced) : g->may_admin ? T(gui_terminal_shut_admin) : T(gui_terminal_shut_off);
     case SBXC_FORBIDDEN:
         sct_rating(g->min_rating, r);
-        return join(z, cap, "The sweatbox here is for accounts with rating ", r, " or higher.");
+        (void)text_snprintf(z, cap, T(gui_terminal_shut_forbidden), r);
+        return z;
     default: return NULL;
     }
 }
@@ -827,7 +828,7 @@ static int step(cli *c)
 {
     const v2_sbx_aircraft *a;
     const char *at0, *why;
-    char to[16], err[300], z[300];
+    char to[16], err[800], z[600];
     long long now = loop_now_ms();
     int r, word;
     if (c->over || c->cmd != 0)
@@ -837,8 +838,10 @@ static int step(cli *c)
             c->doing = -1;
         else if (now < c->until)
             return 0;
-        else if (c->d.a[0] != '\0')
-            failed(c, join(err, sizeof err, c->d.none ? "Until now there is an aircraft with: " : "Until now no aircraft has: ", c->d.a, ""));
+        else if (c->d.a[0] != '\0') {
+            (void)text_snprintf(err, sizeof err, c->d.none ? T(gui_terminal_wait_still) : T(gui_terminal_wait_none), c->d.a);
+            failed(c, err);
+        }
         c->doing = -1;
         return 1;
     }
@@ -888,7 +891,8 @@ static int step(cli *c)
             return 0;
         }
         if (a == NULL) {
-            failed(c, join(err, sizeof err, "There is no ", to, sbxc_current(c->x) != NULL ? " in this session." : ": no session is joined."));
+            (void)text_snprintf(err, sizeof err, sbxc_current(c->x) != NULL ? T(gui_sweatbox_line_not_here) : T(gui_terminal_no_session), to);
+            failed(c, err);
             return 1;
         }
         pick(c, a->session, a->callsign);
@@ -910,7 +914,7 @@ static int step(cli *c)
             char how[200];
             c->doing = -1;
             put_text(c, PLAT_TERM_OUT, join(how, sizeof how, o->name, o->params[0] != '\0' ? " " : "", o->params));
-            put_text(c, PLAT_TERM_OUT, o->help);
+            put_text(c, PLAT_TERM_OUT, text_get(text_lang_now, o->help));
             return 1;
         }
         c->help = *w == '\0';
@@ -920,7 +924,7 @@ static int step(cli *c)
     c->doing = D_COMMAND;
     c->cmd = sbxc_command(c->x, gs_client(c->s), sct_for_aircraft(c->line) ? c->sel : 0, c->line, now);
     if (c->cmd == 0)
-        failed(c, "It could not be sent.");
+        failed(c, T(gui_sweatbox_not_sent));
     return 1;
 }
 
@@ -1034,10 +1038,10 @@ static void complete(cli *c)
         } else
             gm_str_puts(&s, h.cmd->params);
         gm_str_puts(&s, "   ");
-        gm_str_puts(&s, h.cmd->help);
+        gm_str_puts(&s, sbx_cmd_what(h.cmd, text_lang_now));
         put_text(c, PLAT_TERM_IN, z);
     } else if (h.unknown)
-        put_text(c, PLAT_TERM_IN, "There is no such command. help lists them.");
+        put_text(c, PLAT_TERM_IN, T(gui_terminal_unknown));
     for (i = 0; i < h.n; i++) {
         gm_str_init(&s, z, sizeof z);
         gm_str_puts(&s, "  ");
@@ -1049,9 +1053,8 @@ static void complete(cli *c)
     }
     if (h.more > 0) {
         gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "  and ");
-        gm_str_u64(&s, h.more);
-        gm_str_puts(&s, " more");
+        gm_str_puts(&s, "  ");
+        gm_str_fmt(&s, TN(gui_terminal_offers_more, h.more), (int)h.more);
         put_text(c, PLAT_TERM_IN, z);
     }
 }
@@ -1113,7 +1116,7 @@ static void stop_it(cli *c)
     c->cmd = 0;
     c->help = 0;
     if (was)
-        tell(c, "Stopped.");
+        tell(c, T(gui_terminal_stopped));
 }
 
 static void key(cli *c, char k)
@@ -1123,7 +1126,7 @@ static void key(cli *c, char k)
     case LE_DONE:
         leave_line(c, "");
         if (c->e.n > 0 && push(c, c->e.line, c->e.n, "", 0, 0, 0) != 0)
-            tell(c, "Out of memory.");
+            tell(c, T(gui_terminal_no_memory));
         le_next(&c->e);
         c->dirty = 1;
         return;
@@ -1133,7 +1136,7 @@ static void key(cli *c, char k)
         if (c->todo != NULL || c->doing >= 0)
             stop_it(c);
         else if (c->e.n == 0)
-            tell(c, "quit or Ctrl+D ends the terminal. The session goes on.");
+            tell(c, T(gui_terminal_how_to_end));
         le_set(&c->e, "", 0);
         c->dirty = 1;
         return;
@@ -1191,7 +1194,10 @@ static void piped_in(cli *c)
             else
                 buf_put(&c->in, b, (size_t)n);
             if (c->in.err) {
-                put_text(c, PLAT_TERM_ERR, "error: stdin has a line that is too long.");
+                buf e2;
+                buf_init(&e2, 4096);
+                st_error(&e2, T(gui_terminal_stdin_line_too_long));
+                put(c, PLAT_TERM_ERR, &e2);
                 end_now(c, RC_REFUSED);
                 return;
             }
@@ -1300,14 +1306,14 @@ static void state(cli *c, const char *name, const char *text)
 
 static void connection(cli *c)
 {
-    char z[400], z2[400];
+    char z[600];
     const char *why;
     const gm_model *m = c->m;
     long long now = loop_now_ms();
     if (m->st.state == GM_FAILED) {
         int later = !m->st.refused || c->code == V2_EC_SERVER_FULL || c->code == V2_EC_RATE_LIMITED || c->code == V2_EC_UNAVAILABLE;
         c->line[0] = '\0';
-        failed(c, m->st.reason[0] != '\0' ? m->st.reason : "The connection failed.");
+        failed(c, m->st.reason[0] != '\0' ? m->st.reason : T(gui_terminal_connection_failed));
         c->over = 1;
         c->rc = later ? RC_NO_NET : RC_NOT_IN;
         return;
@@ -1316,15 +1322,16 @@ static void connection(cli *c)
         if (c->was_online && c->said != SBXC_UNKNOWN) {
             c->said = SBXC_UNKNOWN;
             c->lost_at = now;
-            state(c, "lost", "The connection was lost. The session goes on, on the server. Trying again...");
+            state(c, "lost", T(gui_terminal_connection_retry));
         }
         if (!c->was_online && now - c->t0 > CONNECT_MS) {
             c->line[0] = '\0';
-            failed(c, m->st.reason[0] != '\0' ? join(z, sizeof z, "The server does not answer: ", m->st.reason, "") : "The server does not answer.");
+            (void)text_snprintf(z, sizeof z, T(gui_terminal_no_answer_because), m->st.reason);
+            failed(c, m->st.reason[0] != '\0' ? z : T(gui_terminal_no_answer));
             c->over = 1;
             c->rc = RC_NO_NET;
         } else if (c->was_online && !c->typed && now - c->lost_at > LOST_MS) {
-            failed(c, "The connection was lost, and does not come back.");
+            failed(c, T(gui_terminal_connection_gone));
             c->over = 1;
             c->rc = RC_NO_NET;
         }
@@ -1337,58 +1344,41 @@ static void connection(cli *c)
     why = shut(c, z, sizeof z);
     if (why != NULL)
         state(c, c->v->state == SBXC_OFF ? "off" : c->v->state == SBXC_FORBIDDEN ? "forbidden" : "unsupported", why);
-    else
-        state(c, "ready", join(z2, sizeof z2, "Connected as ", c->label, ". help says how to begin, Tab completes and explains."));
+    else {
+        (void)text_snprintf(z, sizeof z, T(gui_terminal_ready), c->label);
+        state(c, "ready", z);
+    }
 }
 
 /* ---- the start ------------------------------------------------------------------------------------------------ */
 
-static const char HELP[] =
-    "usage: openfsd-client --sweatbox-cli [OPTIONS] [SCRIPT...]    the sweatbox in a terminal\n"
-    "       openfsd-client --sweatbox-cli check FILE...            what is wrong in airports and scenarios\n"
-    "       openfsd-client --sweatbox-cli convert IN OUT [AIRPORT] .airport.json, .apt, .scenario.json, .air\n"
-    "       openfsd-client --sweatbox-cli route AIRPORT FROM PATH  where \"taxi PATH\" leads; FROM: 101, 28L or LAT,LON\n"
-    "       openfsd-client --sweatbox-cli airport CODE --aptdat FILE -o OUT\n"
-    "                                                              an airport out of X-Plane's apt.dat\n"
-    "Commands come from -c, from the scripts (- is standard input), else from the keyboard or a pipe.\n"
-    "\n"
-    "  -c 'CMD; CMD'       give these commands and end\n"
-    "  -k                  go on with the next line after a refused command\n"
-    "  --json              every event as one line of JSON\n"
-    "  --network TITLE     a network of the openfsd client's; without it the one chosen there\n"
-    "  --link URL, --cid N another network and account\n"
-    "  --label CALLSIGN    callsign shown to others\n"
-    "  --password-env VAR  the password from environment variable VAR\n"
-    "  --password-stdin    the password from the first line of standard input\n"
-    "                      (needed once: this computer's key signs in from then on)\n"
-    "  --config DIR        settings directory (default ~/.openfsd-client)\n"
-    "  --verbose           the log on standard error\n"
-    "\n"
-    "Exit code: 0 done, 1 a command was refused or a file has errors, 2 not called like this,\n"
-    "           3 this account may not in, or the sweatbox is off, 4 no connection, 130 interrupted.\n";
-
 static void help(void)
 {
-    (void)plat_term_write(PLAT_TERM_OUT, HELP, sizeof HELP - 1u);
+    const char *z = T(gui_terminal_usage_help);
+    (void)plat_term_write(PLAT_TERM_OUT, z, strlen(z));
+    (void)plat_term_write(PLAT_TERM_OUT, "\n", 1);
     if (plat_is_windows()) {
-        static const char more[] =
-            "\nWindows does not wait for a program with windows of its own. To wait, and for the exit code:\n"
-            "  start /wait openfsd-client --sweatbox-cli -c \"list\"\n"
-            "Commands that are typed get a console window of their own.\n";
-        (void)plat_term_write(PLAT_TERM_OUT, more, sizeof more - 1u);
+        z = T(gui_terminal_usage_windows);
+        (void)plat_term_write(PLAT_TERM_OUT, "\n", 1);
+        (void)plat_term_write(PLAT_TERM_OUT, z, strlen(z));
+        (void)plat_term_write(PLAT_TERM_OUT, "\n", 1);
     }
 }
 
-static int wrong(cli *c, const char *a, const char *b)
+static int wrong(cli *c, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static int wrong(cli *c, const char *fmt, ...)
 {
-    char z[300];
+    char z[800];
+    va_list ap;
     buf t;
-    buf_init(&t, 1024);
+    va_start(ap, fmt);
+    (void)text_vsnprintf(z, sizeof z, fmt, ap);
+    va_end(ap);
+    buf_init(&t, 4096);
     if (c->json)
-        st_json_error(&t, join(z, sizeof z, a, b, ""), "", 0);
+        st_json_error(&t, z, "", 0);
     else {
         buf_puts(&t, "openfsd-client: ");
-        (void)join(z, sizeof z, a, b, "");
         st_clean(&t, z, strlen(z));
     }
     put(c, c->json ? PLAT_TERM_OUT : PLAT_TERM_ERR, &t);
@@ -1411,14 +1401,14 @@ static int network(cli *c, const char *link, const char *which, uint64_t cid, co
     int at = -1;
     gset_defaults(s);
     if (c->have_dir && gset_load(s, c->dir) != 0)
-        return wrong(c, "Cannot read the settings in ", c->dir);
+        return wrong(c, T(gui_terminal_start_settings_unreadable), c->dir);
     gset_migrate(s);
     if (which != NULL) {
         for (i = 0; i < s->nnet; i++)
             if (same_word(s->net[i].title, which) && (cid == 0 || s->net[i].cid == cid))
                 at = (int)i;
         if (at < 0)
-            return wrong(c, "the openfsd client has no network ", which);
+            return wrong(c, T(gui_terminal_start_no_such_network), which);
     } else if (link == NULL)
         at = s->sel;
     else
@@ -1437,11 +1427,11 @@ static int network(cli *c, const char *link, const char *which, uint64_t cid, co
     if (cid != 0)
         c->cid = (uint32_t)cid;
     if (c->link[0] == '\0')
-        return wrong(c, "which network? Give --link and --cid, or choose one in the openfsd client", "");
+        return wrong(c, "%s", T(gui_terminal_start_no_network));
     if (c->cid == 0)
-        return wrong(c, "this needs --cid too", "");
+        return wrong(c, "%s", T(gui_terminal_start_no_cid));
     if (gset_network_of(c->link, c->network) != 0)
-        return wrong(c, "a join link looks like openfsd://host:port#key", "");
+        return wrong(c, "%s", T(gui_sweatbox_start_bad_link));
     if (label != NULL)
         app_copy(c->label, sizeof c->label, label);
     else {
@@ -1486,18 +1476,16 @@ static void password_line(cli *c)
 /* Asked for at the keyboard. Nothing of it is shown. -1: no. */
 static int ask_password(cli *c)
 {
-    char z[160];
-    gm_str s;
+    char z[400];
     int r = LE_NONE;
     if (!(c->term & PLAT_TERM_IN) || plat_term_raw(1) != 0)
         return -1;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "Password of CID ");
-    gm_str_u64(&s, c->cid);
-    gm_str_puts(&s, c->title[0] != '\0' ? " at " : "");
-    gm_str_puts(&s, c->title);
-    gm_str_puts(&s, " (it is not shown): ");
+    if (c->title[0] != '\0')
+        (void)text_snprintf(z, sizeof z, T(gui_terminal_password_at), (int)c->cid, c->title);
+    else
+        (void)text_snprintf(z, sizeof z, T(gui_terminal_password), (int)c->cid);
     (void)plat_term_write(PLAT_TERM_IN, z, strlen(z));
+    (void)plat_term_write(PLAT_TERM_IN, " ", 1);
     le_init(&c->e);
     c->e.secret = 1;
     while (r != LE_DONE && r != LE_BREAK && r != LE_END && !plat_term_stopped()) {
@@ -1522,22 +1510,22 @@ static int ask_password(cli *c)
 
 static int session(cli *c)
 {
-    char err[200];
+    char err[600];
     int i;
     for (;;) {
         if (c->password[0] == '\0' && !c->registered && ask_password(c) != 0) {
             if (plat_term_stopped() || (c->term & PLAT_TERM_IN))
                 return RC_STOPPED;
-            return wrong(c, "no password: use --password-env or --password-stdin, or sign in once in the openfsd client", "");
+            return wrong(c, "%s", T(gui_terminal_start_no_password));
         }
         le_init(&c->e);
         if (c->typed && !(c->term & PLAT_TERM_PLAIN) && plat_term_raw(1) != 0)
-            return wrong(c, "this terminal cannot be used for typing: use -c or a script", "");
+            return wrong(c, "%s", T(gui_terminal_start_no_typing));
         c->said = -1;
         c->was_online = 0;
         err[0] = '\0';
         if (connect_now(c, err, sizeof err) != 0) {
-            (void)wrong(c, err[0] != '\0' ? err : "cannot connect", "");
+            (void)wrong(c, "%s", err[0] != '\0' ? err : T(gui_sweatbox_start_no_connection));
             return RC_NO_NET;
         }
         crypto_wipe_mem(c->password, sizeof c->password);
@@ -1579,7 +1567,7 @@ static int session(cli *c)
         }
         if (!(c->m->st.state == GM_FAILED && c->m->st.refused))
             return RC_NO_NET;
-        put_text(c, PLAT_TERM_IN, c->m->st.reason[0] != '\0' ? c->m->st.reason : "Refused.");
+        put_text(c, PLAT_TERM_IN, c->m->st.reason[0] != '\0' ? c->m->st.reason : T(gui_terminal_login_refused));
         gs_free(c->s);
         c->s = NULL;
         c->registered = 0;
@@ -1591,19 +1579,17 @@ typedef struct {
     int pw_stdin, ncmd, npos, help;
     uint64_t cid;
     sbf f;
-    const char *bad, *what;  /* the first thing wrong with it */
+    char bad[400];           /* the first thing wrong with it, "" none */
 } opts;
 
 /* What is left in a[0..npos] are files, or a command for files. */
 static void options(cli *c, opts *o, int n, char **a)
 {
     int i;
-#define BAD(text, about) \
+#define BAD(...) \
     do { \
-        if (o->bad == NULL) { \
-            o->bad = (text); \
-            o->what = (about); \
-        } \
+        if (o->bad[0] == '\0') \
+            (void)text_snprintf(o->bad, sizeof o->bad, __VA_ARGS__); \
     } while (0)
     for (i = 0; i < n; i++) {
         const char *z = a[i], *v = i + 1 < n ? a[i + 1] : NULL;
@@ -1621,16 +1607,16 @@ static void options(cli *c, opts *o, int n, char **a)
         else if (strcmp(z, "--password-stdin") == 0)
             o->pw_stdin = 1;
         else if (strcmp(z, "--password") == 0) {
-            BAD("a password on the command line is seen by others: use --password-env or --password-stdin", "");
+            BAD("%s", T(gui_terminal_start_password_seen));
             takes = 1;
         } else if (strcmp(z, "-c") == 0 || strcmp(z, "-o") == 0 || strcmp(z, "--aptdat") == 0 || strcmp(z, "--link") == 0 ||
                    strcmp(z, "--network") == 0 || strcmp(z, "--label") == 0 || strcmp(z, "--password-env") == 0 ||
                    strcmp(z, "--config") == 0 || strcmp(z, "--cid") == 0)
             takes = 1;
         else
-            BAD("unknown option (see --help): ", z);
+            BAD(T(gui_terminal_start_unknown_option), z);
         if (takes && v == NULL)
-            BAD("this option needs a value: ", z);
+            BAD(T(gui_terminal_start_no_value), z);
         if (!takes || v == NULL)
             continue;
         i++;
@@ -1638,7 +1624,7 @@ static void options(cli *c, opts *o, int n, char **a)
             if (o->ncmd < (int)(sizeof o->cmd / sizeof o->cmd[0]))
                 o->cmd[o->ncmd++] = v;
             else
-                BAD("too many -c", "");
+                BAD(T(gui_terminal_start_too_many_commands), (int)(sizeof o->cmd / sizeof o->cmd[0]));
         } else if (strcmp(z, "-o") == 0)
             o->f.out = v;
         else if (strcmp(z, "--aptdat") == 0)
@@ -1655,7 +1641,7 @@ static void options(cli *c, opts *o, int n, char **a)
             o->dir = v;
         else if (strcmp(z, "--cid") == 0 &&
                  (slice_to_u64(slice_cstr(v), 10, &o->cid) != 0 || o->cid == 0 || o->cid > 0x7FFFFFFFu))
-            BAD("--cid takes a number", "");
+            BAD("%s", T(gui_terminal_start_cid_no_number));
     }
 #undef BAD
 }
@@ -1668,22 +1654,22 @@ static int scripts(cli *c, const opts *o, char **a)
     c->in_end = o->npos > 0 || o->ncmd > 0;
     for (i = 0; i < o->ncmd; i++)
         if (push(c, o->cmd[i], strlen(o->cmd[i]), "-c", 0, 0, 0) != 0)
-            return wrong(c, "out of memory", "");
+            return wrong(c, "%s", T(gui_sweatbox_start_no_memory));
     for (i = 0; i < o->npos; i++) {
         char err[400];
         buf b;
         if (strcmp(a[i], "-") == 0) {
             if (i + 1 < o->npos)
-                return wrong(c, "- comes last", "");
+                return wrong(c, "%s", T(gui_terminal_start_stdin_last));
             c->in_end = 0;
             break;
         }
         buf_init(&b, SCRIPT_MAX);
         rc = sbf_read(a[i], &b, err, sizeof err);
         if (rc != 0)
-            (void)wrong(c, err, "");
+            (void)wrong(c, "%s", err);
         else if ((rc = push(c, (const char *)b.p, b.len, a[i], 0, 0, 0)) != 0)
-            (void)wrong(c, "out of memory", "");
+            (void)wrong(c, "%s", T(gui_sweatbox_start_no_memory));
         buf_free(&b);
         if (rc != 0)
             return RC_USAGE;
@@ -1697,15 +1683,15 @@ static int all(cli *c, int n, char **a)
     int rc;
     memset(&o, 0, sizeof o);
     options(c, &o, n, a);
-    c->term = plat_term_open(!o.help && o.bad == NULL && o.npos == 0 && o.ncmd == 0);
+    c->term = plat_term_open(!o.help && o.bad[0] == '\0' && o.npos == 0 && o.ncmd == 0);
     c->colour = !c->json && (c->term & PLAT_TERM_OUT) && !(c->term & PLAT_TERM_PLAIN) && getenv("NO_COLOR") == NULL;
     c->colour_err = !c->json && (c->term & PLAT_TERM_ERR) && !(c->term & PLAT_TERM_PLAIN) && getenv("NO_COLOR") == NULL;
     if (o.help) {
         help();
         return RC_OK;
     }
-    if (o.bad != NULL)
-        return wrong(c, o.bad, o.what);
+    if (o.bad[0] != '\0')
+        return wrong(c, "%s", o.bad);
     if (o.npos > 0 && sbf_is(a[0])) {
         o.f.say = say_file;
         o.f.ud = c;
@@ -1715,6 +1701,8 @@ static int all(cli *c, int n, char **a)
     if (o.dir != NULL)
         app_copy(c->dir, sizeof c->dir, o.dir);
     c->have_dir = o.dir != NULL || app_default_dir(c->dir, sizeof c->dir) == 0;
+    if (c->have_dir)
+        app_language(c->dir);
     c->typed = o.npos == 0 && o.ncmd == 0 && (c->term & PLAT_TERM_IN) != 0;
     rc = scripts(c, &o, a);
     if (rc == 0)
@@ -1722,13 +1710,13 @@ static int all(cli *c, int n, char **a)
     if (rc != 0)
         return rc;
     if (o.pw_env != NULL && plat_env(o.pw_env, c->password, sizeof c->password) != 0)
-        return wrong(c, "there is no password in the environment variable ", o.pw_env);
+        return wrong(c, T(gui_terminal_start_no_password_in), o.pw_env);
     if (o.pw_env == NULL && o.pw_stdin && !(c->term & PLAT_TERM_IN))
         password_line(c);
     c->m = gm_new();
     c->x = sbxc_new();
     if (c->m == NULL || c->x == NULL)
-        return wrong(c, "out of memory", "");
+        return wrong(c, "%s", T(gui_sweatbox_start_no_memory));
     c->v = sbxc_get(c->x);
     return session(c);
 }
@@ -1752,8 +1740,10 @@ int sbxcli_run(int n, char **a)
     log_set_sink(NULL, NULL);
     if ((c.term & PLAT_TERM_OWN) && rc != RC_OK && rc != RC_STOPPED && plat_term_raw(1) == 0) { /* or nobody could read why */
         char b[16];
-        static const char z[] = "\r\nAny key closes this window.\r\n";
-        (void)plat_term_write(PLAT_TERM_IN, z, sizeof z - 1u);
+        const char *z = T(gui_terminal_key_closes);
+        (void)plat_term_write(PLAT_TERM_IN, "\r\n", 2);
+        (void)plat_term_write(PLAT_TERM_IN, z, strlen(z));
+        (void)plat_term_write(PLAT_TERM_IN, "\r\n", 2);
         while (!plat_term_stopped() && plat_term_read(b, sizeof b) == 0)
             thread_sleep_ms(20);
     }

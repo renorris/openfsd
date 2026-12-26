@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "net/udp_xdp.h"
+#include "text/common.h"
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -235,14 +236,14 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
     u->feat = 0;
     u->xdp = NULL;
     if (udp_addr_parse(&a, host, port) != 0) {
-        log_error("udp: bad bind address %s", host);
+        log_error(TE(common_net_log_bad_bind_address), host);
         return -1;
     }
     /* "::ffff:a.b.c.d" parses as IPv4; anything with a colon binds IPv6. */
     u->v6 = strchr(host, ':') != NULL;
     u->fd = socket(u->v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (u->fd == SOCK_INVALID) {
-        log_error("udp: socket: error %d", (int)sock_errno());
+        log_error(TE(common_net_log_socket_failed), (int)sock_errno());
         return -1;
     }
     if (u->v6)
@@ -251,7 +252,7 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
 #ifdef SO_REUSEPORT
         set_int_opt(u->fd, SOL_SOCKET, SO_REUSEPORT, 1);
 #else
-        log_warn("udp: SO_REUSEPORT is not available on this platform");
+        log_warn(TE(common_net_log_no_reuseport));
 #endif
     }
     set_int_opt(u->fd, SOL_SOCKET, SO_RCVBUF, UDP_SOCKBUF);
@@ -293,7 +294,7 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
         sl = to_sockaddr(u, &a, &ss);
     }
     if (bind(u->fd, (struct sockaddr *)&ss, sl) != 0) {
-        log_error("udp: bind %s port %u: error %d", host, (unsigned)port, (int)sock_errno());
+        log_error(TE(common_net_log_bind_failed), host, (unsigned)port, (int)sock_errno());
         udp_close(u);
         return -1;
     }
@@ -656,14 +657,14 @@ static int kernel_send_batch(udp_sock *u, const udp_msg *m, int n)
                                         errno == EOPNOTSUPP || errno == ENOTSUP)) {
             /* The kernel or device refuses segmentation offload (EIO: no
              * checksum offload on the route): send plainly from now on. */
-            log_debug("udp: segmentation offload refused (error %d); sending datagrams one by one", errno);
+            log_debug(TE(common_net_log_no_segmentation), errno);
             u->feat &= ~UDP_FEAT_GSO;
             continue;
         }
         /* sendmmsg failed on the first message: drop it and go on (a
          * datagram socket error belongs to one destination). */
         if (sent < 0 && !transient_error(errno))
-            log_debug("udp: sendmmsg: error %d", errno);
+            log_debug(TE(common_net_log_sendmmsg_failed), errno);
         done += runs[0];
     }
     return done;
@@ -708,7 +709,7 @@ int udp_send_many(udp_sock *u, const udp_msg *m, int n)
             return done;
         /* The first one failed: drop it and go on. */
         if (sent < 0 && !transient_error(errno))
-            log_debug("udp: sendmmsg: error %d", errno);
+            log_debug(TE(common_net_log_sendmmsg_failed), errno);
         done++;
     }
     return done;
@@ -801,7 +802,7 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
             done++;
             continue;
         }
-        log_debug("udp: sendto: error %d", e);
+        log_debug(TE(common_net_log_sendto_failed), e);
         done++;
     }
     return done;

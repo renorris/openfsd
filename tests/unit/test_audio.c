@@ -19,6 +19,11 @@
 #include "core/log.h"
 #include "net/loop.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "text/voice.h"
+
+/* A text with its values. */
+static char filled[512];
+#define FILLED(...) ((void)text_snprintf(filled, sizeof filled, __VA_ARGS__), filled)
 
 #define SEC 1000000u
 
@@ -312,7 +317,7 @@ static void test_streams(void)
     T_EQ_INT(state_of(a, AUDIO_INPUT), AUDIO_OFF);
     e = want_event(a, AUDIO_EV_OPENED);
     T_EQ_INT(e.stream, AUDIO_HEADSET);
-    T_EQ_STR(e.text, "The headset is: Desk speakers");
+    T_EQ_STR(e.text, FILLED(TE(voice_log_opened_headset), "Desk speakers"));
     want_event(a, AUDIO_EV_OPENED);
     T_EQ_INT(s.unclean, 0);
 
@@ -353,11 +358,11 @@ static void test_streams(void)
     now = pass(a, &f, now, 5 * SEC, 0.1f);
     e = want_event(a, AUDIO_EV_LOST);
     T_EQ_INT(e.stream, AUDIO_SPEAKER);
-    T_EQ_STR(e.text, "The speaker was disconnected: USB headset");
+    T_EQ_STR(e.text, FILLED(TE(voice_device_lost_speaker), "USB headset"));
     T_ASSERT(no_event(a)); /* told once */
     audio_get_status(a, AUDIO_SPEAKER, &st);
     T_EQ_INT(st.state, AUDIO_MISSING);
-    T_EQ_STR(st.text, "The device chosen as speaker is not connected.");
+    T_EQ_STR(st.text, T(voice_device_not_connected_speaker));
     T_EQ_INT(state_of(a, AUDIO_HEADSET), AUDIO_ON);
     fake_add(&f, "out2", "USB headset", 0, 0);
     now = pass(a, &f, now, 3 * SEC, 0.1f);
@@ -416,7 +421,7 @@ static void test_trouble(void)
     T_EQ_INT(state_of(a, AUDIO_HEADSET), AUDIO_ON);
     audio_get_status(a, AUDIO_INPUT, &st);
     T_EQ_INT(st.state, AUDIO_MISSING);
-    T_EQ_STR(st.text, "No microphone was found.");
+    T_EQ_STR(st.text, T(voice_device_no_microphone));
     e = want_event(a, AUDIO_EV_FAILED);
     T_EQ_INT(e.stream, AUDIO_INPUT);
     want_event(a, AUDIO_EV_OPENED);
@@ -483,18 +488,19 @@ static void test_trouble(void)
     T_ASSERT(f.opens >= 2 && f.opens <= 4);
     audio_get_status(a, AUDIO_INPUT, &st);
     T_EQ_INT(st.state, AUDIO_FAILED);
-    T_ASSERT(strstr(st.text, "privacy") != NULL);
+    T_ASSERT(st.denied);
+    T_EQ_STR(st.text, T(voice_device_denied_microphone));
     want_event(a, AUDIO_EV_FAILED);
     T_ASSERT(no_event(a));
     f.refuse = AUDIO_ERR_BUSY;
     now = pass(a, &f, now, 6 * SEC, 0.1f);
     e = want_event(a, AUDIO_EV_FAILED);
-    T_EQ_STR(e.text, "Another program has the microphone for itself.");
+    T_EQ_STR(e.text, TE(voice_device_busy_microphone));
     f.refuse = AUDIO_OK;
     f.mute = 1; /* opens, but gives nothing */
     now = pass(a, &f, now, 10 * SEC, 0.1f);
     e = want_event(a, AUDIO_EV_FAILED);
-    T_EQ_STR(e.text, "The microphone could not be opened: it gives no sign of life.");
+    T_EQ_STR(e.text, FILLED(TE(voice_device_failed_why_microphone), TE(voice_device_no_life)));
     T_ASSERT(no_event(a));
     f.mute = 0;
     now = pass(a, &f, now, 6 * SEC, 0.1f);
@@ -509,7 +515,7 @@ static void test_trouble(void)
     now = pass(a, &f, now, SEC, 0.0f);
     audio_get_status(a, AUDIO_HEADSET, &st);
     T_EQ_INT(st.state, AUDIO_FAILED);
-    T_EQ_STR(st.text, "The headset could not be opened: this computer's sound system does not answer.");
+    T_EQ_STR(st.text, FILLED(T(voice_device_failed_why_headset), T(voice_device_no_answer)));
     f.no_start = 0;
     (void)pass(a, &f, now, 6 * SEC, 0.0f);
     T_EQ_INT(state_of(a, AUDIO_HEADSET), AUDIO_ON);
@@ -944,16 +950,16 @@ static void test_ptt_text(void)
         T_ASSERT(ptt_label(NULL, &b, out, sizeof out) > 0); \
         T_EQ_STR(out, want);                         \
     } while (0)
-    LABEL("tx key LeftCtrl", "Left Ctrl");
-    LABEL("tx key PageUp", "Page Up");
-    LABEL("tx key Num5", "Num 5");
+    LABEL("tx key LeftCtrl", T(voice_key_left_ctrl));
+    LABEL("tx key PageUp", T(voice_key_page_up));
+    LABEL("tx key Num5", FILLED(T(voice_key_num_digit), 5u));
     LABEL("tx key F13", "F13");
     LABEL("tx key Q", "Q");
     LABEL("tx key Semicolon", ";");
-    LABEL("tx key Space", "Space");
-    LABEL("tx mouse 4", "Mouse 4");
-    LABEL("tx joy 044f:b10a 5 T.16000M", "T.16000M, button 5");
-    LABEL("tx joy 044f:b10a 5", "Joystick 044f:b10a, button 5");
+    LABEL("tx key Space", T(voice_key_space));
+    LABEL("tx mouse 4", FILLED(T(voice_key_mouse), 4u));
+    LABEL("tx joy 044f:b10a 5 T.16000M", FILLED(T(voice_key_joystick), "T.16000M", 5u));
+    LABEL("tx joy 044f:b10a 5", FILLED(T(voice_key_joystick_nameless), "044f:b10a", 5u));
 
     T_CASE("joystick ids");
     ptt_joy_id("030000004f0400000ab1000000000000", 1, id);

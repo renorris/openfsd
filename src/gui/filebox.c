@@ -4,6 +4,7 @@
 /* The dialog for opening and saving files: see filebox.h. */
 #include "gui/filebox.h"
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -11,6 +12,7 @@
 #include "gui/edkit.h"
 #include "gui/model.h"
 #include "gui/platform.h"
+#include "text/gui.h"
 
 #define ROW 24.0f
 #define PLACES 40
@@ -22,7 +24,7 @@ typedef struct {
 
 struct filebox {
     int open, save, all, by;
-    char title[80], what[40], exts[80], ext[32];
+    char title[160], what[80], exts[80], ext[32];
     void (*done)(void *ud, const char *path);
     void *ud;
     char dir[FL_PATH];   /* what is shown; "" the recent files */
@@ -37,7 +39,7 @@ struct filebox {
     float scroll;
     int ask_over;        /* the name is taken: overwrite? */
     char target[FL_PATH];
-    char note[160];
+    char note[600];
     place pl[PLACES];
     int npl;
     char recent[FILEBOX_RECENT][FL_PATH];
@@ -203,7 +205,7 @@ void filebox_open(filebox *b, const filebox_ask *a)
     gw_copy(b->text_was, sizeof b->text_was, b->text);
     b->npl = 0;
     if (!b->save && b->nrecent > 0)
-        on_place(b, "Recent files", "");
+        on_place(b, T(gui_files_recent), "");
     plat_places(on_place, b);
     start = b->was;
     if (start[0] == '\0' || !is_dir(start)) {
@@ -264,12 +266,13 @@ static int row_path(const filebox *b, int row, char *out)
     return fl_join(b->dir, e->name, plat_is_windows(), out, FL_PATH);
 }
 
-static void say(filebox *b, const char *a, const char *z)
+static void say(filebox *b, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static void say(filebox *b, const char *fmt, ...)
 {
-    gm_str s;
-    gm_str_init(&s, b->note, sizeof b->note);
-    gm_str_puts(&s, a);
-    gm_str_puts(&s, z);
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(b->note, sizeof b->note, fmt, ap);
+    va_end(ap);
 }
 
 /* Enter, or the button: what the field and the list say. */
@@ -287,23 +290,21 @@ static void take_it(filebox *b)
                 set_text(b, "");
             go(b, p, NULL);
         } else if (!plat_exists(p, NULL))
-            say(b, "This file is no longer there: ", p);
+            say(b, T(gui_files_gone), p);
         else
             finish(b, p);
         return;
     }
     if (b->text[0] == '\0') {
-        say(b, b->save ? "Type a name for the file." : "Choose a file first.", "");
+        say(b, "%s", b->save ? T(gui_files_need_name) : T(gui_files_need_file));
         return;
     }
     if (b->text[0] == '~' && (b->text[1] == '\0' || fl_is_sep(b->text[1], win)) && b->npl > 0) {
-        int i; /* as in a shell */
-        for (i = 0; i < b->npl && strcmp(b->pl[i].name, "Home") != 0; i++)
-            ;
-        if (i == b->npl || fl_join(b->pl[i].path, b->text[1] ? b->text + 2 : "", win, p, sizeof p) != 0)
+        char home[FL_PATH]; /* as in a shell */
+        if (plat_home(home, sizeof home) != 0 || fl_join(home, b->text[1] ? b->text + 2 : "", win, p, sizeof p) != 0)
             return;
     } else if (fl_join(b->dir[0] ? b->dir : b->was, b->text, win, p, sizeof p) != 0) {
-        say(b, "That path is too long.", "");
+        say(b, "%s", T(gui_files_too_long));
         return;
     }
     if (is_dir(p)) {
@@ -315,19 +316,19 @@ static void take_it(filebox *b)
         if (plat_exists(p, NULL))
             finish(b, p);
         else
-            say(b, "There is no such file: ", p);
+            say(b, T(gui_files_no_file), p);
         return;
     }
     if (!fl_name_ok(fl_leaf(p, win))) {
-        say(b, "A file name cannot hold < > : \" / \\ | ? * or end in a dot or a space.", "");
+        say(b, "%s", T(gui_files_bad_name));
         return;
     }
     if (fl_with_ext(p, b->exts, b->ext, q, sizeof q) != 0) {
-        say(b, "That path is too long.", "");
+        say(b, "%s", T(gui_files_too_long));
         return;
     }
     if (fl_parent(q, win, p, sizeof p) != 0 || !is_dir(p)) {
-        say(b, "There is no such directory: ", p);
+        say(b, T(gui_files_no_directory), p);
         return;
     }
     if (plat_exists(q, NULL)) {
@@ -394,18 +395,14 @@ static void complete(filebox *b)
 
 static void put_size(char *z, size_t cap, uint64_t n)
 {
+    char v[32];
     gm_str s;
-    gm_str_init(&s, z, cap);
-    if (n < 1000u) {
-        gm_str_u64(&s, n);
-        gm_str_puts(&s, " B");
-    } else if (n < 1000000u) {
-        gm_str_u64(&s, (n + 500u) / 1000u);
-        gm_str_puts(&s, " kB");
-    } else {
+    gm_str_init(&s, v, sizeof v);
+    if (n < 1000000u)
+        gm_str_u64(&s, n < 1000u ? n : (n + 500u) / 1000u);
+    else
         gm_str_fixed(&s, (double)n / 1e6, 1);
-        gm_str_puts(&s, " MB");
-    }
+    (void)text_snprintf(z, cap, n < 1000u ? T(gui_files_size_b) : n < 1000000u ? T(gui_files_size_kb) : T(gui_files_size_mb), v);
 }
 
 static void put_time(char *z, size_t cap, int64_t t)
@@ -514,8 +511,8 @@ static void draw_list(filebox *b, struct nk_context *ctx, struct nk_rect r, cons
         }
     }
     if (b->nrow == 0) {
-        const char *z = b->unread ? "This directory cannot be read." : b->l.n == 0 ? "Nothing is in here."
-                        : b->text[0] && !b->save ? "Nothing here has that in its name." : "None of these files are in here.";
+        const char *z = b->unread ? T(gui_files_unreadable) : b->l.n == 0 ? T(gui_files_empty)
+                        : b->text[0] && !b->save ? T(gui_files_no_match) : T(gui_files_none_of_these);
         gw_text(cv, r.x + (r.w - gw_text_w(f->ui, z)) / 2.0f, r.y + r.h / 2.0f - 10.0f, z, f->ui, GW_FAINT);
     }
     nk_push_scissor(cv, clip);
@@ -550,13 +547,13 @@ static void over_question(filebox *b, struct nk_context *ctx, struct nk_rect r, 
     char z[FL_PATH];
     int yes, no;
     gw_fit(f->ui, fl_leaf(b->target, plat_is_windows()), r.w - 40.0f, z, sizeof z);
-    gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 70.0f, "There is a file with this name already:", f->ui, GW_TEXT);
+    gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 70.0f, T(gui_files_exists), f->ui, GW_TEXT);
     gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 44.0f, z, f->bold, GW_TEXT);
-    gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 18.0f, "Replacing it cannot be undone.", f->ui, GW_DIM);
+    gw_text(cv, r.x + 20.0f, r.y + r.h / 2.0f - 18.0f, T(gui_files_replace_warning), f->ui, GW_DIM);
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + r.w - 276.0f, r.y + r.h - 48.0f, 120.0f, GW_ROW)));
-    no = gw_button(ctx, "Keep it", 1);
+    no = gw_button(ctx, T(gui_files_keep), 1);
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + r.w - 146.0f, r.y + r.h - 48.0f, 126.0f, GW_ROW)));
-    yes = gw_button_danger(ctx, "Replace");
+    yes = gw_button_danger(ctx, T(gui_files_replace));
     if (no || chord == GK_ESC) {
         b->ask_over = 0;
         b->focus = 1;
@@ -605,22 +602,22 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
     /* where */
     y = r.y + 50.0f;
     up = nk_rect(r.x + 20.0f + side, y, 56.0f, 26.0f);
-    order = nk_rect(r.x + w - 126.0f, y, 106.0f, 26.0f);
+    order = nk_rect(r.x + w - 132.0f, y, 112.0f, 26.0f);
     if (b->dir[0] == '\0') {
-        grey(b, ctx, up, "These are the files you used last. Choose a folder on the left.");
-        grey(b, ctx, order, "The files you used last are in that order.");
+        grey(b, ctx, up, T(gui_files_recent_no_up));
+        grey(b, ctx, order, T(gui_files_recent_no_order));
     }
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, up));
-    if (gw_button(ctx, "Up", b->dir[0] != '\0') && fl_parent(b->dir, plat_is_windows(), z, sizeof z) == 0) {
+    if (gw_button(ctx, T(gui_files_up), b->dir[0] != '\0') && fl_parent(b->dir, plat_is_windows(), z, sizeof z) == 0) {
         char leaf[FL_NAME];
         gw_copy(leaf, sizeof leaf, fl_leaf(b->dir, plat_is_windows()));
         go(b, z, leaf);
         b->focus = 1;
     }
-    fit_path(f->ui, b->dir[0] ? b->dir : "Recent files", w - side - 230.0f, z, sizeof z);
+    fit_path(f->ui, b->dir[0] ? b->dir : T(gui_files_recent), w - side - 236.0f, z, sizeof z);
     gw_text(cv, r.x + side + 88.0f, y + 5.0f, z, f->ui, GW_DIM);
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, order));
-    if (gw_button(ctx, b->by == FL_BY_TIME ? "Newest first" : "By name", b->dir[0] != '\0')) {
+    if (gw_button(ctx, b->by == FL_BY_TIME ? T(gui_files_by_name) : T(gui_files_by_time), b->dir[0] != '\0')) {
         b->by = b->by == FL_BY_TIME ? FL_BY_NAME : FL_BY_TIME;
         go(b, b->dir, b->sel >= 0 ? b->l.v[b->row[b->sel]].name : NULL);
         b->focus = 1;
@@ -655,14 +652,14 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
         return;
     /* the field */
     y = r.y + h - 108.0f;
-    gw_text(cv, r.x + side + 20.0f, y + 7.0f, b->save ? "Name" : "Find", f->ui, GW_DIM);
+    gw_text(cv, r.x + side + 20.0f, y + 7.0f, b->save ? T(gui_files_name) : T(gui_files_find), f->ui, GW_DIM);
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + side + 64.0f, y, w - side - 84.0f, GW_ROW)));
     if (b->focus) { /* typing replaces the suggestion, but not what it ends in */
         gw_edit_focus(ctx, b->text, b->focus == 2 && b->save ? strlen(b->text) - fl_ext(b->text, b->exts) : 0);
         b->focus = 0;
     }
     fl = gw_edit(ctx, b->text, (int)sizeof b->text, nk_filter_default,
-                 b->save ? "a name" : "part of a name, or a path", NK_EDIT_SIG_ENTER);
+                 b->save ? T(gui_files_name_hint) : T(gui_files_find_hint), NK_EDIT_SIG_ENTER);
     enter = (fl & NK_EDIT_COMMITED) != 0;
     if (!(fl & NK_EDIT_ACTIVE))
         b->focus = 1; /* it always has the keyboard */
@@ -681,7 +678,7 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
         const char *names[2];
         int sel = b->all;
         names[0] = b->what;
-        names[1] = "All files";
+        names[1] = T(gui_files_all);
         for (i = 0; i < 2; i++) {
             nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + side + 20.0f + (float)i * 104.0f, y, 100.0f, GW_ROW)));
             if (gw_tab(ctx, names[i], sel == i, 0, f->small) && sel != i) {
@@ -692,13 +689,13 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
         }
     }
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + w - 230.0f, y, 100.0f, GW_ROW)));
-    hit = gw_button(ctx, "Cancel", 1);
+    hit = gw_button(ctx, T(gui_files_cancel), 1);
     ok = b->save ? b->text[0] != '\0' : b->sel >= 0 || b->text[0] != '\0';
     take = nk_rect(r.x + w - 120.0f, y, 100.0f, GW_ROW);
     if (!ok)
-        grey(b, ctx, take, b->save ? "Type a name for the file." : "Choose a file first.");
+        grey(b, ctx, take, b->save ? T(gui_files_need_name) : T(gui_files_need_file));
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, take));
-    i = gw_button_primary(ctx, b->save ? "Save" : "Open", ok);
+    i = gw_button_primary(ctx, b->save ? T(gui_files_save) : T(gui_files_open), ok);
     grey_card(b, ctx, in, f);
     if (hit || chord == GK_ESC)
         finish(b, NULL);

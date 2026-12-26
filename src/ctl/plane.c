@@ -22,8 +22,10 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "ctl/edge.h"
 #include "net/udp.h"
+#include "text/server.h"
 #include "transport/driver.h"
 #include "v2/msg.h"
 
@@ -91,7 +93,7 @@ static void peer_close_links(ctl_peer *p)
         ctl_link *l = p->out;
         p->out = NULL;
         l->user = NULL;
-        link_close(l, "peer gone");
+        link_close(l, TE(server_ctl_log_closed_peer_gone));
     }
 }
 
@@ -126,8 +128,7 @@ static void lost_by_core(ctl_edge *e, ctl_peer *p, uint64_t now)
 {
     if (p->role == CTL_ROLE_EDGE && dp_alive(p, now)) {
         if (!p->dp_keep)
-            log_info("ctl: edge %u: the core lost edge %u, which still answers: keeping its data path",
-                     (unsigned)e->c->cfg.id, (unsigned)p->id);
+            log_info(TE(server_ctl_log_peer_kept), (unsigned)e->c->cfg.id, (unsigned)p->id);
         p->dp_keep = 1;
         return;
     }
@@ -389,7 +390,7 @@ static void e2e_send(ctl_edge *e, ctl_peer *p, const buf *inner)
     if (p->unacked.err) {
         /* The peer is not taking anything: start over with it, both ways, and
          * from the tick (the v2 server may be in the middle of something). */
-        log_warn("ctl: edge %u: backlog to edge %u overflowed; resetting", (unsigned)e->c->cfg.id, (unsigned)p->id);
+        log_warn(TE(server_ctl_log_peer_backlog), (unsigned)e->c->cfg.id, (unsigned)p->id);
         tx_reset(e, p);
         p->broken = 1;
         return;
@@ -644,11 +645,11 @@ static void learn_inc(ctl_edge *e, ctl_peer *p, uint32_t inc)
     if (p->have_inc && p->their_inc32 == inc)
         return;
     if (p->have_inc)
-        log_info("ctl: edge %u: edge %u restarted", (unsigned)e->c->cfg.id, (unsigned)p->id);
+        log_info(TE(server_ctl_log_peer_restarted), (unsigned)e->c->cfg.id, (unsigned)p->id);
     if (p->have_inc && inc - p->their_inc32 > SAME_LIFE && p->out != NULL && p->out != e->rx_link) {
         /* The process that our link goes to is gone. Waiting until the link is
          * silent for long enough would take seconds. */
-        link_close(p->out, "peer restarted");
+        link_close(p->out, TE(server_ctl_log_closed_peer_restarted));
         p->out_retry_us = 0;
     }
     tx_reset(e, p);
@@ -1521,7 +1522,7 @@ static void ensure_out(ctl_edge *e, ctl_peer *p, uint64_t now)
 {
     if (p->out != NULL) {
         if (!p->out->up && now - p->out->opened_us > CTL_LINK_UP_TIMEOUT_US)
-            link_close(p->out, "no answer");
+            link_close(p->out, TE(server_ctl_log_closed_no_answer));
         return;
     }
     if (now < p->out_retry_us || e->c->ep == NULL)
@@ -1599,8 +1600,10 @@ static void choose_path(ctl_edge *e, ctl_peer *p, const int *opt, size_t nopt, u
         p->path = best;
         p->path_since_us = now;
         e->path_switches++;
-        log_info("ctl: edge %u -> edge %u now %s%s", (unsigned)e->c->cfg.id, (unsigned)p->id,
-                 best == 0 ? "direct" : "via relay ", best == 0 ? "" : "");
+        if (best == 0)
+            log_info(TE(server_ctl_log_path_direct), (unsigned)e->c->cfg.id, (unsigned)p->id);
+        else
+            log_info(TE(server_ctl_log_path_relay), (unsigned)e->c->cfg.id, (unsigned)p->id);
         e2e_resend(e, p);
     }
 }
@@ -1624,8 +1627,7 @@ void plane_tick(ctl_edge *e, uint64_t now)
             p->cells_old = NULL;
         }
         if (p->dp_keep && !dp_alive(p, now)) {
-            log_info("ctl: edge %u: edge %u, lost by the core, stopped answering", (unsigned)e->c->cfg.id,
-                     (unsigned)p->id);
+            log_info(TE(server_ctl_log_peer_gone), (unsigned)e->c->cfg.id, (unsigned)p->id);
             p->dp_keep = 0;
             peer_close_links(p);
             peer_forget(e, p);

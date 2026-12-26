@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/xpilot.h"
+
 #define KEY_GONE 1.5         /* s without a repeat: the simulator hangs or is gone. It repeats the key 15 to 30 times a second */
 #define TICK 0.02
 #define LIST_WAIT 6.0        /* s for the list of devices, before voice starts without it */
@@ -57,7 +60,7 @@ static struct {
     double pressed_at;
     int shown_voice, shown_page;
     uint32_t shown_tx;
-    char shown[256];
+    char shown[400];
 } g;
 static volatile int key_lost;
 
@@ -89,7 +92,7 @@ void talk_end(int library)
     if (k != NULL && library) {
         oa_ptt(k, 0, 0);
         oa_voice_stop(k); /* else the microphone stays open for the sound page, session or not */
-        talk_log("voice: stopped");
+        talk_log(TE(xpilot_voice_log_stopped));
     }
     memset(&g.st, 0, sizeof g.st);
 }
@@ -175,7 +178,10 @@ static int same_name(const char *client, const char *ours)
 }
 void talk_devices(const oa_audio_device *d, size_t n, double now)
 {
-    static const char *const WHAT[TALK_DEVICES] = {"microphone", "headset", "speaker"};
+    static const struct { text_ref waits, replaced; } GONE[TALK_DEVICES] = {
+        {TR(xpilot_voice_microphone_waits), TR(xpilot_voice_microphone_replaced)},
+        {TR(xpilot_voice_headset_waits), TR(xpilot_voice_headset_replaced)},
+        {TR(xpilot_voice_speaker_waits), TR(xpilot_voice_speaker_replaced)}};
     int w;
     size_t i;
     g.asked = 0;
@@ -184,7 +190,7 @@ void talk_devices(const oa_audio_device *d, size_t n, double now)
         return;
     for (w = 0; w < TALK_DEVICES; w++) {
         const oa_audio_device *hit = NULL;
-        char text[400];
+        char text[700];
         for (i = 0; i < n && g.name[w][0]; i++)
             if (!d[i].input == (w != TALK_INPUT) && same_name(g.name[w], d[i].name) && (hit == NULL || d[i].is_default))
                 hit = &d[i];
@@ -200,8 +206,7 @@ void talk_devices(const oa_audio_device *d, size_t n, double now)
             g.missing[w] = 0;
         } else if (g.name[w][0] && !g.missing[w]) { /* seen before: the library knows it by its id, and waits for it */
             g.missing[w] = 1;
-            (void)snprintf(text, sizeof text, "The %s \"%.200s\" is not there. %s", WHAT[w], g.name[w],
-                           g.id[w][0] ? "It is used again when it is back." : "The one Windows uses is taken instead, until it is.");
+            text_snprintf(text, sizeof text, text_get(text_lang_now, g.id[w][0] ? GONE[w].waits : GONE[w].replaced), g.name[w]);
             if (g.online || g.page)
                 talk_say(1, text);
             else
@@ -321,7 +326,7 @@ static void push_settings(void)
     }
     if (oa_voice_set(g.k, &s) != 0 && !g.bad_settings) {
         g.bad_settings = 1;
-        talk_log("voice: the library does not take these settings");
+        talk_log(TE(xpilot_voice_log_settings_not_taken));
     }
 }
 /* The volume the client asks for is meant for sound of its own making, which with radio effects is far from
@@ -380,7 +385,7 @@ static void push_radios(void)
     }
     if (oa_set_radios(g.k, &r) != 0 && !g.bad_radios) {
         g.bad_radios = 1;
-        talk_log("voice: the library does not take these frequencies");
+        talk_log(TE(xpilot_voice_log_radios_not_taken));
     }
 }
 static void push(void)
@@ -415,34 +420,41 @@ static how stands(void)
 }
 static void sentence(how h, char *out, size_t cap)
 {
+    unsigned minutes;
     switch (h) {
-    case V_NOT_HERE: (void)snprintf(out, cap, "There is no voice in tower view."); return;
-    case V_ELSEWHERE:
-        (void)snprintf(out, cap, "Another program on this computer has voice for your account. Close it to use voice here.");
-        return;
-    case V_WAITING: (void)snprintf(out, cap, "Voice is not connected at the moment."); return;
+    case V_NOT_HERE: (void)snprintf(out, cap, "%s", T(xpilot_voice_tower_view)); return;
+    case V_ELSEWHERE: (void)snprintf(out, cap, "%s", T(xpilot_voice_elsewhere)); return;
+    case V_WAITING: (void)snprintf(out, cap, "%s", T(xpilot_voice_waiting)); return;
     case V_MUTED:
+        minutes = (unsigned)(g.st.seconds + 59) / 60;
         if (g.st.seconds > 0)
-            (void)snprintf(out, cap, "A supervisor has muted you for %u more minute%s. You can still listen.",
-                           (unsigned)(g.st.seconds + 59) / 60, g.st.seconds <= 60 ? "" : "s");
+            text_snprintf(out, cap, TN(xpilot_voice_muted_minutes, minutes), minutes);
         else
-            (void)snprintf(out, cap, "A supervisor has muted you. You can still listen.");
+            (void)snprintf(out, cap, "%s", T(xpilot_voice_muted));
         return;
-    case V_CUT: (void)snprintf(out, cap, "You talked for too long at one time. Release the key, then press it again."); return;
-    case V_NO_PLACE:
-        (void)snprintf(out, cap, "You can listen, but not talk yet: the network does not know where your aircraft is.");
-        return;
-    case V_NO_MIC:
-        (void)snprintf(out, cap, "There is no microphone, so nobody hears you. You can listen. Choose one in Settings, Audio.");
-        return;
-    case V_RADIO_OFF: (void)snprintf(out, cap, "The radio you talk on is off. Nobody hears you."); return;
+    case V_CUT: (void)snprintf(out, cap, "%s", T(xpilot_voice_cut)); return;
+    case V_NO_PLACE: (void)snprintf(out, cap, "%s", T(xpilot_voice_no_place)); return;
+    case V_NO_MIC: (void)snprintf(out, cap, "%s", T(xpilot_voice_no_microphone)); return;
+    case V_RADIO_OFF: (void)snprintf(out, cap, "%s", T(xpilot_voice_radio_off)); return;
     default: out[0] = 0;
+    }
+}
+static const char *in_short(how h)
+{
+    switch (h) {
+    case V_OK: return T(xpilot_voice_state_on);
+    case V_NONE: return T(xpilot_voice_state_none);
+    case V_ELSEWHERE: return T(xpilot_voice_state_elsewhere);
+    case V_MUTED: return T(xpilot_voice_state_muted);
+    case V_CUT: return T(xpilot_voice_state_cut);
+    case V_NO_PLACE: return T(xpilot_voice_state_listen_only);
+    case V_NO_MIC: return T(xpilot_voice_state_no_microphone);
+    default: return "";
     }
 }
 static void line(how h, char *out, size_t cap)
 {
-    static const char *const SHORT[] = {"voice on", "", "", "no voice on this network", "voice is used by another program", "",
-        "voice: muted by a supervisor", "voice: cut, release the key", "voice: listening only", "voice: no microphone", ""};
+    const char *state = in_short(h);
     size_t at = 0;
     uint32_t i;
     out[0] = 0;
@@ -457,7 +469,7 @@ static void line(how h, char *out, size_t cap)
             at += (size_t)snprintf(out + at, cap - at, "%sCOM%u: %s", at ? ", " : "", (unsigned)i + 1, n ? who : "...");
         }
     if (at == 0 || h != V_OK)
-        (void)snprintf(out + at, cap - at, "%s%s", at && SHORT[h][0] ? ", " : "", SHORT[h]);
+        (void)snprintf(out + at, cap - at, "%s%s", at && state[0] ? ", " : "", state);
 }
 static void show(void)
 {
@@ -479,17 +491,15 @@ void talk_show_again(void) { g.shown_voice = -1; }
 static void tell(void)
 {
     how h = stands();
-    static const struct { int flag, theirs; const char *now, *over; } WRONG[] = {
+    static const struct { int flag, theirs; text_ref now, over; } WRONG[] = {
         /* the library speaks of a push-to-talk key in that file: here the key is the simulator's */
-        {OA_VOICE_NO_SETTINGS, 0, "Your voice settings cannot be read. Voice uses the usual ones, and the computer's own microphone and headset "
-                                  "unless others are chosen in Settings, Audio.", "Your voice settings can be read again."},
-        {OA_VOICE_NO_HEADSET, 1, "The headset is gone, so you hear nothing. Plug it in again, or choose another in Settings, Audio.",
-         "The headset works again."},
-        {OA_VOICE_NO_SPEAKER, 1, "The speaker is gone. Plug it in again, or choose another in Settings, Audio.", "The speaker works again."},
-        {OA_VOICE_NO_SOUND_IN, 1, "Your microphone gives no sound at all: is it switched off?", NULL}};
+        {OA_VOICE_NO_SETTINGS, 0, TR(xpilot_voice_settings_unreadable), TR(xpilot_voice_settings_readable)},
+        {OA_VOICE_NO_HEADSET, 1, TR(xpilot_voice_headset_gone), TR(xpilot_voice_headset_back)},
+        {OA_VOICE_NO_SPEAKER, 1, TR(xpilot_voice_speaker_gone), TR(xpilot_voice_speaker_back)},
+        {OA_VOICE_NO_SOUND_IN, 1, TR(xpilot_voice_microphone_silent), NULL}};
     int problems = g.up ? g.st.problems : 0, speaker = !g.headset[0] || !g.headset[1];
     size_t i;
-    char text[300];
+    char text[600];
     if (!g.online)
         return;
     if (h != g.told) {
@@ -499,7 +509,7 @@ static void tell(void)
             sentence(h, text, sizeof text);
             talk_say(1, text);
         } else if (h == V_OK && (!g.greeted || was == V_ELSEWHERE || was == V_MUTED || was == V_NO_MIC)) {
-            talk_say(0, g.greeted ? "Voice works again: you can talk." : "Voice is on.");
+            talk_say(0, g.greeted ? T(xpilot_voice_works_again) : T(xpilot_voice_on));
         }
         if (h == V_OK || h == V_NO_MIC)
             g.greeted = 1;
@@ -509,10 +519,11 @@ static void tell(void)
     for (i = 0; i < sizeof WRONG / sizeof *WRONG; i++) {
         int flag = WRONG[i].flag;
         if (problems & ~g.problems & flag) { /* the library's sentence is about the first of all that is wrong: only that? */
-            (void)snprintf(text, sizeof text, "%.250s", WRONG[i].theirs && problems == flag && g.st.text[0] ? g.st.text : WRONG[i].now);
+            (void)snprintf(text, sizeof text, "%s",
+                           WRONG[i].theirs && problems == flag && g.st.text[0] ? g.st.text : text_get(text_lang_now, WRONG[i].now));
             talk_say(1, text);
         } else if (g.problems & ~problems & flag && g.up && WRONG[i].over != NULL && (speaker || flag != OA_VOICE_NO_SPEAKER)) {
-            talk_say(0, WRONG[i].over);
+            talk_say(0, text_get(text_lang_now, WRONG[i].over));
         }
     }
     g.problems = problems;
@@ -536,7 +547,7 @@ static void release(void)
 void talk_key(int down, double now)
 {
     how h;
-    char text[300];
+    char text[600];
     int repeated = g.held && !g.paused;
     if (g.k == NULL)
         return;
@@ -589,7 +600,7 @@ static void pause_key(void)
 static void start(double now)
 {
     oa_voice_config c;
-    char err[200] = "", text[300];
+    char err[400] = "", text[700];
     if (now < g.retry)
         return;
     if (!g.listed && named_devices()) { /* first the names' devices: never open another microphone for a moment */
@@ -606,13 +617,16 @@ static void start(double now)
     g.settings_due = g.radios_due = 1;
     push();
     if (oa_voice_start(g.k, &c, err, sizeof err) != 0) {
-        (void)snprintf(text, sizeof text, "Voice cannot start: %s", err[0] ? err : "no reason given");
+        if (err[0])
+            text_snprintf(text, sizeof text, T(xpilot_voice_cannot_start), err);
+        else
+            (void)snprintf(text, sizeof text, "%s", T(xpilot_voice_cannot_start_no_reason));
         talk_say(1, text);
         g.retry = now + 60;
         return;
     }
     g.started = 1;
-    talk_log(g.online ? "voice: started" : "voice: started for the sound page");
+    talk_log(g.online ? TE(xpilot_voice_log_started) : TE(xpilot_voice_log_started_for_page));
     if (g.file != NULL)
         after_file(now + 0.1); /* its thread reads the file at once: then the client's settings again */
 }
@@ -643,7 +657,7 @@ static void step(double now)
         release();
         g.started = 0;
         oa_voice_stop(g.k);
-        talk_log("voice: stopped");
+        talk_log(TE(xpilot_voice_log_stopped));
         oa_get_voice_status(g.k, &g.st);
     }
     for (i = 0; i < 3; i++)
@@ -665,7 +679,7 @@ static void step(double now)
     tell();
     if (g.barred && there() && now <= g.down_at + KEY_GONE) { /* it is down as far as we know: else when it is reported again */
         g.barred = 0;
-        talk_say(1, "Nobody hears you now: release the key, then press it again.");
+        talk_say(1, T(xpilot_voice_press_again));
     }
     show();
 }

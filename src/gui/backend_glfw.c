@@ -21,10 +21,12 @@
 
 #include "audio/ptt.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "gui/fonts.h"
 #include "gui/model.h"
 #include "gui/png.h"
 #include "gui/widgets.h"
+#include "text/gui.h"
 
 /* The fonts (gb_font), in logical units: interface, bold, title, small and
  * the map's monospaced data blocks. */
@@ -451,7 +453,7 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
     }
     b = calloc(1, sizeof *b);
     if (b == NULL) {
-        why = "out of memory";
+        why = T(gui_window_no_memory);
         glfwTerminate();
         goto fail_text;
     }
@@ -488,7 +490,7 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
         glfwShowWindow(b->win);
     }
     if (bake_font(b) != 0 || !nk_init_default(&b->ctx, &b->font[GB_FONT_UI]->handle)) {
-        why = "cannot set up the font";
+        why = T(gui_window_no_font);
         gb_close(b);
         goto fail_text;
     }
@@ -517,7 +519,7 @@ fail_text:
     if (err != NULL && err_cap > 0) {
         size_t n;
         if (why == NULL)
-            why = "cannot open a window";
+            why = T(gui_window_cannot_open);
         n = strlen(why);
         if (n >= err_cap)
             n = err_cap - 1u;
@@ -774,9 +776,9 @@ int gb_render(gb *b, buf *shot)
     if (b->press != NULL) {
         press = press_at(b, &px, &py);
         if (press)
-            log_info("client: pressed %s", b->press);
+            log_info(TE(gui_log_pressed), b->press);
         else
-            log_msg(LOG_ERROR, "client: cannot press %s: it is not in view", b->press);
+            log_msg(LOG_ERROR, TE(gui_log_cannot_press), b->press);
         b->press = NULL;
     }
     nk_clear(&b->ctx);

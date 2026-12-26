@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "harness.h"
+#include "sbx_text.h"
 #include "suites.h"
 
 #include "core/buf.h"
@@ -17,6 +18,7 @@
 #include "sweatbox/aptname.h"
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
+#include "text/sweatbox.h"
 
 #define FIXTURE "tests/fixtures/sweatbox/made-up.apt.dat"
 
@@ -250,22 +252,13 @@ static const sbx_surface *get(const sbx_apt *a, sbx_kind kind, const char *name)
     return at < 0 ? NULL : &a->s[at];
 }
 
-static int has_text(const sbx_issues *is, const char *part)
-{
-    size_t i;
-    for (i = 0; i < is->n; i++)
-        if (strstr(is->v[i].text, part) != NULL)
-            return 1;
-    return 0;
-}
-
 /* That taxi route from a stand, as an operator says it. */
 static void can_taxi(const sbx_apt *a, const char *stand, const char *path)
 {
     const sbx_surface *s = get(a, SBX_PARKING, stand);
     char err[200] = "";
     sbx_route r;
-    int rc = s != NULL ? sbx_route_plan(a, s->pt[0], path, &r, err, sizeof err) : -1;
+    int rc = s != NULL ? sbx_route_plan(a, s->pt[0], path, &r, TEXT_ENGLISH, err, sizeof err) : -1;
     t_checks++;
     if (rc != 0)
         t_fail(__FILE__, __LINE__, "from %s: taxi %s: %s", stand, path, err);
@@ -310,7 +303,8 @@ static void test_convert(slice text)
     T_ASSERT(a.nfreq == 3 && a.freq[2].khz == 118300); /* not the military's */
     T_EQ_STR(a.jets, "UAL,AAL,DAL,FDX");
     T_EQ_STR(a.turboprops, "EGF");
-    T_ASSERT(a.lead != NULL && strstr(a.lead, "GNU General Public License") != NULL);
+    T_ASSERT(a.lead != NULL && strstr(a.lead, "GNU General Public License") != NULL); /* what the licence is called */
+    T_EQ_STR(a.lead != NULL ? a.lead : "", T(sweatbox_apt_import_origin));
 
     T_CASE("its runways");
     s = get(&a, SBX_RUNWAY, "9");
@@ -326,8 +320,9 @@ static void test_convert(slice text)
     s = get(&a, SBX_TAXIWAY, "A");
     T_ASSERT(s != NULL && s->npt == 6);   /* at A1, B, A2, LINK1, 15/33 and A3; the bend of a foot is gone */
     T_ASSERT(sbx_apt_find(&a, SBX_TAXIWAY, "LINK2", NULL) < 0 && sbx_apt_find(&a, SBX_TAXIWAY, "EXIT2", NULL) < 0);
-    T_ASSERT(has_text(&notes, "Taxiway 09 is called T09") && has_text(&notes, "\"TWY C 1\" is called C1"));
-    T_ASSERT(has_text(&notes, "2 pieces of taxi routes without a name were left out"));
+    T_ASSERT(has_text(&notes, T(sweatbox_apt_import_taxiway_like_runway), "09", "T09"));
+    T_ASSERT(has_text(&notes, T(sweatbox_apt_import_taxiway_renamed), "TWY C 1", "C1"));
+    T_ASSERT(has_text(&notes, TN(sweatbox_apt_import_short_left_out, 2), 2u));
 
     T_CASE("its holds");
     s = get(&a, SBX_HOLD, "HA1");
@@ -396,7 +391,7 @@ static void test_others(const char *text, size_t n)
     get(&a, SBX_PARKING, "SUD1");
     can_taxi(&a, "SUD1", "A 4");
     can_taxi(&a, "SUD1", "A 22");
-    T_ASSERT(has_text(&notes, "have no names"));
+    T_ASSERT(has_like(&notes, TN(sweatbox_apt_import_names_made_up, 1)));
     sbx_apt_free(&a);
     aptdat_free(&d);
 

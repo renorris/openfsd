@@ -9,6 +9,7 @@
 
 #include "../../adapters/native/wire.h"
 #include "core/buf.h"
+#include "core/text.h"
 #include "gui/adapters.h"
 #include "gui/clistat.h"
 #include "gui/mapstat.h"
@@ -17,6 +18,21 @@
 #include "gui/update.h"
 #include "harness.h"
 #include "suites.h"
+#include "text/gui.h"
+
+/* A text as the program puts it together; the last few of them stay. */
+static const char *said(const char *fmt, ...) TEXT_PRINTF(1, 2);
+static const char *said(const char *fmt, ...)
+{
+    static char z[8][GCS_SAY_MAX + 400u];
+    static unsigned at;
+    char *out = z[at++ % 8u];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(out, sizeof z[0], fmt, ap);
+    va_end(ap);
+    return out;
+}
 
 /* ---- a computer to look on ---- */
 
@@ -136,7 +152,7 @@ static void test_table(void)
         if (a == NULL)
             continue;
         T_ASSERT(gup_adapter_id_ok(a->id));
-        T_ASSERT(a->name[0] && a->about[0] && a->exe[0] != NULL && a->listed != NULL && a->win_dir[0] != NULL);
+        T_ASSERT(a->name[0] && text_get(TEXT_ENGLISH, a->about)[0] && a->exe[0] != NULL && a->listed != NULL && a->win_dir[0] != NULL);
         T_EQ_INT(a->kind, i < 3 ? GAD_PILOT : GAD_ATC);
         T_EQ_INT(gad_index(ids[i]), (long long)i);
     }
@@ -463,17 +479,17 @@ static void test_rows(void)
     T_CASE("gui clients: before a start");
     in = row("vpilot");
     ROW(GCS_READY, 1, "");
-    T_EQ_STR(o.button, "Fly with vPilot");
+    T_EQ_STR(o.button, said(T(gui_clients_fly), "vPilot"));
     in = row("euroscope");
     ROW(GCS_READY, 1, "");
-    T_EQ_STR(o.button, "Control with EuroScope");
+    T_EQ_STR(o.button, said(T(gui_clients_control), "EuroScope"));
     in.found = 0;
-    ROW(GCS_ABSENT, 0, "Not found on this computer");
+    ROW(GCS_ABSENT, 0, T(gui_clients_absent));
     in = row("vrc");
     in.listed = GCS_LIST_NO;
-    ROW(GCS_NONE, 0, "VRC is not supported yet");
+    ROW(GCS_NONE, 0, said(T(gui_clients_no_adapter), "VRC"));
     in.windows = 0;
-    ROW(GCS_NONE, 0, "VRC is not supported on this kind of computer yet");
+    ROW(GCS_NONE, 0, said(T(gui_clients_no_adapter_here), "VRC"));
     in.installed = "1.0.0"; /* taken off the list: what is here still starts */
     ROW(GCS_READY, 1, "");
     in = row("vrc");
@@ -482,17 +498,22 @@ static void test_rows(void)
     in = row("vpilot");
     in.version = "3.13.0";
     in.supports = "3.11.2 3.12.0 3.12.1";
-    ROW(GCS_READY, 1, "vPilot 3.13.0 may not work yet: openfsd knows vPilot 3.11.2, 3.12.0 and 3.12.1");
+    {
+        char two[100], three[100];
+        text_snprintf(two, sizeof two, T(gui_clients_list_more), "3.11.2", "3.12.0");
+        text_snprintf(three, sizeof three, T(gui_clients_list_and), two, "3.12.1");
+        ROW(GCS_READY, 1, said(T(gui_clients_may_not_work), "vPilot 3.13.0", "vPilot", three));
+    }
 
     T_CASE("gui clients: getting the adapter");
     in = row("vpilot");
     in.working = 1;
-    ROW(GCS_WORKING, 0, "Getting the vPilot adapter\xe2\x80\xa6");
+    ROW(GCS_WORKING, 0, said(T(gui_clients_getting), "vPilot"));
     in.percent = 40;
-    ROW(GCS_WORKING, 0, "Getting the vPilot adapter\xe2\x80\xa6 40%");
+    ROW(GCS_WORKING, 0, said(T(gui_clients_getting_percent), "vPilot", 40));
     in.working = 0;
-    in.why = "the download was damaged";
-    ROW(GCS_FAILED, 1, "Couldn't get the vPilot adapter: the download was damaged");
+    in.why = T(gui_adapters_damaged);
+    ROW(GCS_FAILED, 1, said(T(gui_clients_get_failed), "vPilot", T(gui_adapters_damaged)));
 
     T_CASE("gui clients: a set-up of the client's own first");
     in = row("swift");
@@ -512,7 +533,7 @@ static void test_rows(void)
     in.since_start = -1.0;
     ROW(GCS_PREPARING, 0, "Finish the set-up .");
     T_EQ_INT(status(&in.file, "{\"stopped\":false,\"preparing\":true}"), 0);
-    ROW(GCS_PREPARING, 0, "Finish the set-up of swift that is open: it starts after that");
+    ROW(GCS_PREPARING, 0, said(T(gui_clients_finish_setup), "swift"));
     T_EQ_INT(status(&in.file, "{\"stopped\":true,\"preparing\":true,\"message\":\"x\"}"), 0);
     ROW(GCS_READY, 1, "");
     {
@@ -543,26 +564,25 @@ static void test_rows(void)
     in.installed = "1.0.0";
     in.since_start = 2.0;
     in.alive = 1;
-    ROW(GCS_STARTING, 0, "Starting vPilot\xe2\x80\xa6");
+    ROW(GCS_STARTING, 0, said(T(gui_clients_starting), "vPilot"));
     in.alive = 0;
     in.exit_code = 0; /* its program has done its part: the adapter in the client says the rest */
-    ROW(GCS_STARTING, 0, "Starting vPilot\xe2\x80\xa6");
+    ROW(GCS_STARTING, 0, said(T(gui_clients_starting), "vPilot"));
     in.since_start = 61.0;
-    ROW(GCS_READY, 1, "vPilot closed");
+    ROW(GCS_READY, 1, said(T(gui_clients_closed), "vPilot"));
     in.alive = 1;
     in.exit_code = -1;
-    ROW(GCS_FAILED, 1, "vPilot has not started yet: close it and try again if it hangs");
+    ROW(GCS_FAILED, 1, said(T(gui_clients_not_started_yet), "vPilot"));
 
     T_CASE("gui clients: a start, second by second");
     {
-#define STARTS "Starting vatSys\xe2\x80\xa6"
-#define SLOW STARTS " The first start can take longer."
-#define OPEN "vatSys is open: choose your position there and connect"
+        enum { STARTS, SLOW, OPEN, HANGS };
+        const char *text[4];
         /* status: it writes one; window: it has one */
         static const struct {
             double t;
             int status, window, state, on;
-            const char *text;
+            int text;
         } v[] = {
             /* the adapter's word comes long before the window */
             {0.5, 0, 0, GCS_STARTING, 0, STARTS}, {3.0, 1, 0, GCS_STARTING, 0, STARTS},
@@ -576,9 +596,13 @@ static void test_rows(void)
             {59.9, 1, 0, GCS_STARTING, 0, SLOW}, {60.0, 1, 0, GCS_RUNNING, 0, OPEN},
             /* and never a word */
             {59.9, 0, 0, GCS_STARTING, 0, SLOW},
-            {60.0, 0, 0, GCS_FAILED, 1, "vatSys has not started yet: close it and try again if it hangs"},
+            {60.0, 0, 0, GCS_FAILED, 1, HANGS},
         };
         size_t k;
+        text[STARTS] = said(T(gui_clients_starting), "vatSys");
+        text[SLOW] = said(T(gui_clients_starting_slow), "vatSys");
+        text[OPEN] = said(T(gui_clients_open_controller), "vatSys");
+        text[HANGS] = said(T(gui_clients_not_started_yet), "vatSys");
         for (k = 0; k < sizeof v / sizeof v[0]; k++) {
             in = row("vatsys");
             in.installed = "1.0.0";
@@ -590,23 +614,20 @@ static void test_rows(void)
                 T_EQ_INT(status(&in.file, "{\"online\":false,\"client_connected\":false,\"stopped\":false}"), 0);
                 in.seen = 1;
             }
-            ROW(v[k].state, v[k].on, v[k].text);
+            ROW(v[k].state, v[k].on, text[v[k].text]);
         }
         /* no window is no news about these */
         in.since_start = 5.0;
         in.no_window = in.seen = 1;
         T_EQ_INT(status(&in.file, online), 0);
-        ROW(GCS_ONLINE, 0, "Online as EIN123");
+        ROW(GCS_ONLINE, 0, said(T(gui_clients_online_as), "EIN123"));
         T_EQ_INT(status(&in.file, "{\"online\":false,\"stopped\":false,\"error\":\"It cannot.\"}"), 0);
         ROW(GCS_FAILED, 0, "It cannot.");
         /* started by a launcher before this one: nobody looked for its window */
         T_EQ_INT(status(&in.file, "{\"online\":false,\"stopped\":false}"), 0);
         in.alive = 0;
         in.since_start = -1.0;
-        ROW(GCS_RUNNING, 0, OPEN);
-#undef STARTS
-#undef SLOW
-#undef OPEN
+        ROW(GCS_RUNNING, 0, text[OPEN]);
     }
 
     T_CASE("gui clients: its window comes to the front once, and only from the app");
@@ -637,9 +658,9 @@ static void test_rows(void)
     T_CASE("gui clients: what the status file says");
     in.seen = 1;
     T_EQ_INT(status(&in.file, "{\"online\":false,\"client_connected\":false,\"stopped\":false}"), 0);
-    ROW(GCS_RUNNING, 0, "vPilot is open: press Connect there");
+    ROW(GCS_RUNNING, 0, said(T(gui_clients_open_pilot), "vPilot"));
     in.a = gad_find("vatsys");
-    ROW(GCS_RUNNING, 0, "vatSys is open: choose your position there and connect");
+    ROW(GCS_RUNNING, 0, said(T(gui_clients_open_controller), "vatSys"));
     in.a = gad_find("vpilot");
     T_EQ_INT(status(&in.file, "{\"online\":false,\"client_connected\":false,\"stopped\":false,"
                               "\"error\":\"openfsd has stopped working in this window. Close it.\"}"), 0);
@@ -648,23 +669,32 @@ static void test_rows(void)
     ROW(GCS_FAILED, 0, "openfsd has stopped working in this window. Close it.");
     in.on = "";
     in.file.client_connected = 1; /* the user tries again: the last reason is old */
-    ROW(GCS_RUNNING, 0, "Signing in\xe2\x80\xa6");
+    ROW(GCS_RUNNING, 0, T(gui_clients_signing_in));
     in.file.reconnecting = 1;
-    ROW(GCS_RUNNING, 0, "Reconnecting\xe2\x80\xa6");
+    ROW(GCS_RUNNING, 0, T(gui_clients_reconnecting));
     T_EQ_INT(status(&in.file, online), 0);
-    ROW(GCS_ONLINE, 0, "Online as EIN123");
+    ROW(GCS_ONLINE, 0, said(T(gui_clients_online_as), "EIN123"));
     in.on = "Home";
-    ROW(GCS_ONLINE, 0, "Online as EIN123 (on Home)");
+    ROW(GCS_ONLINE, 0, said(T(gui_clients_online_as_on), "EIN123", "Home"));
+    T_EQ_INT(status(&in.file, "{\"online\":true,\"stopped\":false}"), 0);
+    ROW(GCS_ONLINE, 0, said(T(gui_clients_online_on), "Home"));
+    T_EQ_INT(status(&in.file, "{\"client_connected\":true,\"stopped\":false}"), 0);
+    ROW(GCS_RUNNING, 0, said(T(gui_clients_signing_in_on), "Home"));
+    T_EQ_INT(status(&in.file, "{\"reconnecting\":true,\"stopped\":false}"), 0);
+    ROW(GCS_RUNNING, 0, said(T(gui_clients_reconnecting_on), "Home"));
+    T_EQ_INT(status(&in.file, "{\"stopped\":false}"), 0);
+    ROW(GCS_RUNNING, 0, said(T(gui_clients_open_pilot_on), "vPilot", "Home"));
+    T_EQ_INT(status(&in.file, online), 0);
     in.file.age = 9.0; /* it stopped writing */
-    ROW(GCS_FAILED, 1, "vPilot does not answer");
+    ROW(GCS_FAILED, 1, said(T(gui_clients_no_answer), "vPilot"));
     in.alive = 0;
     in.exit_code = 3; /* the client's own exit code, after it ran */
-    ROW(GCS_READY, 1, "vPilot closed");
+    ROW(GCS_READY, 1, said(T(gui_clients_closed), "vPilot"));
 
     T_CASE("gui clients: how it ended");
     in.file.age = 0.0;
     T_EQ_INT(status(&in.file, "{\"stopped\":true,\"error\":\"\"}"), 0);
-    ROW(GCS_READY, 1, "vPilot closed");
+    ROW(GCS_READY, 1, said(T(gui_clients_closed), "vPilot"));
     T_EQ_INT(status(&in.file, "{\"stopped\":true,\"error\":\"Wrong password.\\nTry\"}"), 0);
     ROW(GCS_FAILED, 1, "Wrong password. Try");
     in = row("vpilot"); /* a launcher opened later: an old failure is not news */
@@ -675,7 +705,7 @@ static void test_rows(void)
     in.since_start = 3.0;
     in.exit_code = 4;
     in.file.have = 0;
-    ROW(GCS_FAILED, 1, "vPilot did not start (the adapter ended with code 4)");
+    ROW(GCS_FAILED, 1, said(T(gui_clients_start_failed), "vPilot", 4));
 
     T_CASE("gui clients: it said why it ends, and its exit code is still to come");
     in = row("vpilot");
@@ -685,7 +715,7 @@ static void test_rows(void)
     in.alive = 1;
     T_EQ_INT(status(&in.file, "{\"stopped\":true,\"error\":\"The adapter works with vPilot 3.12.1.\"}"), 0);
     in.file.age = 0.0;
-    ROW(GCS_STARTING, 0, "Starting vPilot\xe2\x80\xa6");
+    ROW(GCS_STARTING, 0, said(T(gui_clients_starting), "vPilot"));
     in.file.age = 3.5; /* it hangs: what it said is all there is */
     in.since_start = 4.5;
     ROW(GCS_FAILED, 1, "The adapter works with vPilot 3.12.1.");
@@ -695,7 +725,7 @@ static void test_rows(void)
     ROW(GCS_FAILED, 1, "The adapter works with vPilot 3.12.1.");
     in.exit_code = GCS_EXIT_UNSUPPORTED;
     ROW(GCS_UNSUPPORTED, 1,
-        "The adapter works with vPilot 3.12.1. A new adapter installs by itself as soon as there is one.");
+        said("%s %s", "The adapter works with vPilot 3.12.1.", T(gui_clients_adapter_comes)));
 
     T_CASE("gui clients: a version that is not supported");
     in = row("vpilot");
@@ -705,30 +735,60 @@ static void test_rows(void)
     in.exit_code = GCS_EXIT_UNSUPPORTED;
     in.looking = 1;
     ROW(GCS_UNSUPPORTED, 0,
-        "vPilot 3.13.0 is not supported yet: openfsd works with vPilot 3.12.1. Looking for a newer adapter\xe2\x80\xa6");
+        said("%s %s", said(T(gui_clients_unsupported_knows), "vPilot 3.13.0", "vPilot", "3.12.1"), T(gui_clients_looking)));
     in.looking = 0;
     ROW(GCS_UNSUPPORTED, 1,
-        "vPilot 3.13.0 is not supported yet: openfsd works with vPilot 3.12.1. A new adapter installs by itself as "
-        "soon as there is one.");
+        said("%s %s", said(T(gui_clients_unsupported_knows), "vPilot 3.13.0", "vPilot", "3.12.1"),
+             T(gui_clients_adapter_comes)));
     in.version = "3.12.1"; /* the right version, other bytes */
     ROW(GCS_UNSUPPORTED, 1,
-        "This copy of vPilot has been changed, and openfsd starts only the original: install vPilot 3.12.1 again from "
-        "its own website");
+        said(T(gui_clients_changed), "vPilot", "vPilot 3.12.1"));
 
     in.version = "3.13.0"; /* another version: the adapter's own words, when it said any */
     T_EQ_INT(status(&in.file, "{\"stopped\":true,\"error\":\"The adapter works with vPilot 3.12.1.\"}"), 0);
     in.file.age = 0.0;
     ROW(GCS_UNSUPPORTED, 1,
-        "The adapter works with vPilot 3.12.1. A new adapter installs by itself as soon as there is one.");
+        said("%s %s", "The adapter works with vPilot 3.12.1.", T(gui_clients_adapter_comes)));
     in.looking = 1;
-    ROW(GCS_UNSUPPORTED, 0, "The adapter works with vPilot 3.12.1. Looking for a newer adapter\xe2\x80\xa6");
+    ROW(GCS_UNSUPPORTED, 0, said("%s %s", "The adapter works with vPilot 3.12.1.", T(gui_clients_looking)));
     in.looking = 0;
     in.supports = "";
     ROW(GCS_UNSUPPORTED, 1,
-        "The adapter works with vPilot 3.12.1. A new adapter installs by itself as soon as there is one.");
+        said("%s %s", "The adapter works with vPilot 3.12.1.", T(gui_clients_adapter_comes)));
     in.file.age = 60.0; /* from before this start: not about it */
     ROW(GCS_UNSUPPORTED, 1,
-        "vPilot 3.13.0 is not supported yet. A new adapter installs by itself as soon as there is one.");
+        said("%s %s", said(T(gui_clients_unsupported), "vPilot 3.13.0"), T(gui_clients_adapter_comes)));
+
+    T_CASE("gui clients: whether the adapter has said how support for a new version comes");
+    {
+        /* the adapter's word for it; without one, what its adapters did before there was one */
+        static const struct {
+            const char *id, *status;
+            int more;
+        } v[] = {
+            {"vpilot", "{\"stopped\":true,\"error\":\"No.\"}", 1},
+            {"vatsys", "{\"stopped\":true,\"error\":\"No.\"}", 1},
+            {"vrc", "{\"stopped\":true,\"error\":\"No.\"}", 0},
+            {"euroscope", "{\"stopped\":true,\"error\":\"No.\"}", 0},
+            {"swift", "{\"stopped\":true,\"error\":\"No.\"}", 0},
+            {"xpilot", "{\"stopped\":true,\"error\":\"No.\"}", 0},
+            {"vpilot", "{\"stopped\":true,\"error\":\"No.\",\"updates_told\":true}", 0},
+            {"vrc", "{\"stopped\":true,\"error\":\"No.\",\"updates_told\":false}", 1},
+            {"vrc", "{\"stopped\":true,\"error\":\"No.\",\"updates_told\":7}", 0},
+        };
+        size_t k;
+        for (k = 0; k < sizeof v / sizeof v[0]; k++) {
+            in = row(v[k].id);
+            in.installed = "1.0.0";
+            in.version = "9.0";
+            in.since_start = 1.0;
+            in.exit_code = GCS_EXIT_UNSUPPORTED;
+            T_EQ_INT(status(&in.file, v[k].status), 0);
+            ROW(GCS_UNSUPPORTED, 1, v[k].more ? said("%s %s", "No.", T(gui_clients_adapter_comes)) : "No.");
+            in.looking = 1; /* what happens now is said in any case */
+            ROW(GCS_UNSUPPORTED, 0, said("%s %s", "No.", T(gui_clients_looking)));
+        }
+    }
 
     T_CASE("gui clients: what is not a status");
     T_EQ_INT(status(&in.file, ""), -1);
@@ -736,7 +796,9 @@ static void test_rows(void)
     T_EQ_INT(status(&in.file, "{\"online\":tr"), -1);
     T_ASSERT(!in.file.have);
     T_EQ_INT(status(&in.file, "{\"online\":\"yes\",\"callsign\":7}"), 0);
-    T_ASSERT(in.file.have && !in.file.online && in.file.callsign[0] == '\0');
+    T_ASSERT(in.file.have && !in.file.online && in.file.callsign[0] == '\0' && in.file.updates_told == -1);
+    T_EQ_INT(status(&in.file, "{\"error\":7}"), 0);
+    T_EQ_STR(in.file.error, T(gui_clients_error_unreadable));
 }
 
 static void test_settings(void)
@@ -1023,7 +1085,7 @@ static void test_contract(void)
     memcpy(n.real_name, "Ann \"--hold 1\" EIDW", 20);
     v[0] = "openfsd-vrc.exe";
     m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc", "--headless", "C:\\Program Files\\VRC",
-                     "C:\\s\\voice.conf");
+                     "C:\\s\\voice.conf", "pt-BR");
     T_ASSERT(m > 1 && m <= GCS_ARGS_MAX && v[m] == NULL);
     T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
     T_ASSERT(o.headless && o.no_dialogs && o.password_stdin && o.rest == (int)m);
@@ -1037,8 +1099,9 @@ static void test_contract(void)
     T_EQ_STR(o.state, "C:\\s\\vrc");
     T_EQ_STR(o.client, "C:\\Program Files\\VRC");
     T_EQ_STR(o.voice, "C:\\s\\voice.conf");
+    T_EQ_STR(o.language, "pt-BR");
     T_EQ_INT((long long)m, GCS_ARGS_MAX); /* all there are, and the NULL for the program */
-    T_EQ_INT((long long)gcs_args(v, GCS_ARGS_MAX - 1u, &n, "1", "s", "", "", ""), 0);
+    T_EQ_INT((long long)gcs_args(v, GCS_ARGS_MAX - 1u, &n, "1", "s", "", "", "", ""), 0);
     { /* the network's name, from the server's settings to the client's windows */
         static gset s;
         static char got[GCS_ARGS_MAX + 1][600];
@@ -1051,7 +1114,7 @@ static void test_contract(void)
         T_EQ_INT(gset_net_named(&s.net[0], said), 1);
         gset_net_shown(&s, 0, name);
         m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc\\", name, "C:\\Program Files\\VRC\\",
-                         "C:\\s\\J\xc3\xbcrgen H\\voice.conf");
+                         "C:\\s\\J\xc3\xbcrgen H\\voice.conf", "");
         for (i = 0; i < m; i++)
             T_EQ_INT(greq_quote(line, sizeof line, &at, v[i]), 0);
         for (i = 0; i < m; i++) {
@@ -1066,9 +1129,10 @@ static void test_contract(void)
     }
     n.p2p = V2_P2P_OFF;
     n.real_name[0] = '\0';
-    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "7", "s", "", "", "");
+    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "7", "s", "", "", "", "");
     T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
-    T_ASSERT(o.p2p == OA_P2P_OFF && o.name == NULL && o.network == NULL && o.client == NULL && o.p2p_group == NULL && o.voice == NULL);
+    T_ASSERT(o.p2p == OA_P2P_OFF && o.name == NULL && o.network == NULL && o.client == NULL && o.p2p_group == NULL && o.voice == NULL &&
+             o.language == NULL);
 
     T_EQ_INT(OAN_EXIT_UNSUPPORTED, GCS_EXIT_UNSUPPORTED);
     memset(&st, 0, sizeof st);
@@ -1094,22 +1158,19 @@ static void test_contract(void)
     buf_free(&b);
 
     { /* voice: every state of the library, in the file, on the row */
-        static const struct {
+        const char *online = said(T(gui_clients_online_as), "EIN123");
+        const struct {
             int oa, gcs, warn;
-            const char *text;
+            const char *text; /* said() has room for all of them */
         } w[] = {
-            {OA_VOICE_STOPPED, GCS_VOICE_OFF, 0, "Online as EIN123"},
-            {OA_VOICE_OFFLINE, GCS_VOICE_OFFLINE, 0, "Online as EIN123"},
-            {OA_VOICE_NONE, GCS_VOICE_NONE, 0, "Online as EIN123. This network has no voice"},
-            {OA_VOICE_ELSEWHERE, GCS_VOICE_ELSEWHERE, 1,
-             "Online as EIN123. Another program here has the voice of this account: close it to use voice in this one"},
-            {OA_VOICE_LISTEN_ONLY, GCS_VOICE_LISTEN, 0,
-             "Online as EIN123. Voice: you hear others, and can talk once your position is known"},
-            {OA_VOICE_READY, GCS_VOICE_READY, 0, "Online as EIN123, with voice"},
-            {OA_VOICE_MUTED, GCS_VOICE_MUTED, 1,
-             "Online as EIN123. A supervisor has muted you: you hear others, they do not hear you"},
-            {OA_VOICE_CUT, GCS_VOICE_CUT, 1,
-             "Online as EIN123. You talked for too long: let go of the key and press it again"},
+            {OA_VOICE_STOPPED, GCS_VOICE_OFF, 0, online},
+            {OA_VOICE_OFFLINE, GCS_VOICE_OFFLINE, 0, online},
+            {OA_VOICE_NONE, GCS_VOICE_NONE, 0, said(T(gui_clients_voice_none), online)},
+            {OA_VOICE_ELSEWHERE, GCS_VOICE_ELSEWHERE, 1, said(T(gui_clients_voice_elsewhere), online)},
+            {OA_VOICE_LISTEN_ONLY, GCS_VOICE_LISTEN, 0, said(T(gui_clients_voice_listen), online)},
+            {OA_VOICE_READY, GCS_VOICE_READY, 0, said(T(gui_clients_voice_ready), online)},
+            {OA_VOICE_MUTED, GCS_VOICE_MUTED, 1, said(T(gui_clients_voice_muted), online)},
+            {OA_VOICE_CUT, GCS_VOICE_CUT, 1, said(T(gui_clients_voice_cut), online)},
         };
         oa_status up;
         static oa_voice_status vs;
@@ -1135,7 +1196,9 @@ static void test_contract(void)
                 T_EQ_INT(in.file.voice, w[i].gcs);
                 gcs_decide(&in, &out);
                 T_EQ_INT(out.state, GCS_ONLINE);
-                (void)snprintf(want, sizeof want, "%s%s", w[i].text, gone && can ? ". The microphone is not connected." : "");
+                (void)snprintf(want, sizeof want, "%s", w[i].text);
+                if (gone && can)
+                    text_snprintf(want, sizeof want, T(gui_clients_voice_error), w[i].text, "The microphone is not connected.");
                 T_EQ_STR(out.text, want);
                 T_EQ_INT(out.warn, w[i].warn || (gone && can));
                 buf_free(&b);
@@ -1156,6 +1219,7 @@ static void test_contract(void)
         static const char own[] = "You can get a version that works from the client's own website, under downloads for "
                                   "older versions; take the one for all users, and start it once by itself before you "
                                   "start it here, so that it can finish its own set-up on this computer.";
+        static const char *const unsupported[TEXT_LANGS] = {own};
         oan_product p = prod;
         char text[900];
         gcs_in in;
@@ -1163,7 +1227,7 @@ static void test_contract(void)
         p.name = "Example Radar Client";
         p.builds = builds;
         p.nbuilds = 3;
-        p.unsupported = own;
+        p.unsupported = unsupported;
         oan_unsupported_text(&p, text, sizeof text);
         T_ASSERT(strlen(text) > 400 && strstr(text, own) != NULL);
         buf_init(&b, 4096);

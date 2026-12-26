@@ -22,6 +22,7 @@
 #include "crypto/crypto.h"
 #include "net/netif.h"
 #include "net/portmap.h"
+#include "text/client.h"
 
 #define LOOK_US 10000000u    /* how often to see whether this host's addresses changed */
 #define LOOKUP_POLL_US 50000u
@@ -163,7 +164,7 @@ static void lookup_check(v2c *c)
     if (!done)
         return;
     lookup_drop(n);
-    log_debug("v2: p2p: %u STUN servers to ask", k);
+    log_debug(TE(client_log_stun_ask), k);
     (void)v2c_p2p_set_stun(c, a, k);
 }
 
@@ -204,7 +205,7 @@ static void on_mapped(void *ud, const udp_addr *ext, const char *how)
     tp_addr a;
     if (ext != NULL) {
         tp_addr_from_udp(&a, ext);
-        log_info("v2: p2p: the router forwards a port to us (%s)", how);
+        log_info(TE(client_log_port_forwarded), how);
     }
     if (c->net->on)
         (void)v2c_p2p_set_mapped(c, ext != NULL ? &a : NULL);
@@ -278,7 +279,7 @@ static void look_around(v2c *c, uint64_t now)
         }
     }
     if (n->looked && memcmp(&n->v4, &v4, sizeof v4) != 0) { /* also: none before, or none now */
-        log_info("v2: p2p: this host's address changed");
+        log_info(TE(client_log_address_changed));
         v2c_p2p_network_changed(c);
         if (n->pm != NULL && !n->pm_stopping)
             portmap_renew(n->pm, now);

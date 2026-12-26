@@ -30,6 +30,7 @@
 #include <stdint.h>
 
 #include "client/client.h"
+#include "core/text.h"
 #include "v2/motion.h"
 #include "v2/msg.h"
 
@@ -57,6 +58,8 @@ void gm_str_hex(gm_str *s, uint64_t v, int digits);
 void gm_str_zpad(gm_str *s, uint64_t v, int width);
 /* Copy a received string: bytes below 0x20 and DEL become '?'. */
 void gm_str_text(gm_str *s, const char *p, size_t n);
+/* A text with placeholders (core/text.h) and its values, cut between two characters. */
+void gm_str_fmt(gm_str *s, const char *fmt, ...) TEXT_PRINTF(2, 3);
 
 /* Frequency in kHz as "122.800"; altitude as the data block shows it
  * ("350" hundreds of feet, "A045" below 10,000 ft... see model.c). */
@@ -230,7 +233,7 @@ typedef struct {
     int kind;            /* GM_CH_* */
     uint64_t session;    /* GM_CH_PRIVATE */
     uint32_t freq_khz;   /* GM_CH_FREQ */
-    char title[32];
+    char title[48];
     gm_line lines[GM_CHAN_LINES];
     unsigned head, count; /* ring: the oldest is lines[(head + GM_CHAN_LINES - count) % GM_CHAN_LINES] */
     unsigned unread;
@@ -238,7 +241,7 @@ typedef struct {
 } gm_channel;
 
 #define GM_LOG_LINES 256
-#define GM_LOG_LEN 240
+#define GM_LOG_LEN 480
 
 typedef struct {
     uint32_t t_ms;
@@ -252,7 +255,7 @@ enum { GM_OFFLINE = 0, GM_CONNECTING, GM_ONLINE, GM_RECONNECTING, GM_FAILED };
 
 typedef struct {
     int state;               /* GM_* */
-    char reason[160];        /* why it failed or dropped */
+    char reason[320];        /* why it failed or dropped */
     int refused;             /* GM_FAILED: the server refused the login (not: no server) */
     uint64_t session;
     char label[V2_LABEL_MAX + 1];
@@ -269,6 +272,8 @@ typedef struct {
     int p2p_offered;         /* whether the network has it: 1, 0, -1 not known yet */
     int sweatbox;            /* the same for a sweatbox, also one that is switched off */
     char network[V2_NETWORK_MAX + 1]; /* what the server calls it, as it came (gset_net_named cleans it) */
+    int language_said;       /* 1: which language the user's account has is known: a tag, "" none */
+    char language[V2_LANGUAGE_MAX + 1u];
     size_t p2p_peers, p2p_direct;
     int device_registered;
 } gm_status;

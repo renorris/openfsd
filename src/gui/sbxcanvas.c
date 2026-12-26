@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "gui/geo.h"
+#include "text/gui.h"
 
 #define PI 3.14159265358979323846
 #define RAD (PI / 180.0)
@@ -2035,7 +2036,7 @@ void sbc_end(sbc *c)
     struct nk_command_buffer *cv = nk_window_get_canvas(c->ctx);
     struct nk_rect clip = cv->clip;
     sbv_bar bar = sbv_scale_bar(c->v.ppf, 130.0);
-    char z[24];
+    char z[48], n[24];
     gm_str s;
     size_t first;
     float x = c->area.x + 14.0f, y = c->area.y + c->area.h - 14.0f, w = (float)bar.units;
@@ -2048,9 +2049,9 @@ void sbc_end(sbc *c)
     first = c->dp.n;
     if (put_pt(c, x, y - 5.0f) == 0 && put_pt(c, x, y) == 0 && put_pt(c, x + w, y) == 0 && put_pt(c, x + w, y - 5.0f) == 0)
         points_item(c, SBC_TOP, I_LINE, first, 1.5f, GW_DIM);
-    gm_str_init(&s, z, sizeof z);
+    gm_str_init(&s, n, sizeof n);
     gm_str_fixed(&s, bar.value, bar.value < 1.0 ? 1 : 0);
-    gm_str_puts(&s, bar.nm ? " nm" : " ft");
+    (void)text_snprintf(z, sizeof z, bar.nm ? T(gui_sweatbox_map_scale_miles) : T(gui_sweatbox_map_scale_feet), n);
     sbc_text(c, SBC_TOP, x + 5.0f, y - 16.0f, z, c->f->small, GW_DIM);
     c->nblock = 0;
     c->stat.items = c->it.n;

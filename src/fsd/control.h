@@ -11,6 +11,7 @@
 
 #include "core/metrics.h"
 #include "core/slice.h"
+#include "core/text.h"
 
 typedef struct fsd_server fsd_server;
 
@@ -22,6 +23,7 @@ typedef struct {
     const char *callsign;     /* FSD callsign, or a v2 session's label: not unique */
     const char *alias;        /* what plaintext FSD clients call it (unique; = callsign for FSD) */
     int cid;
+    text_lang lang;           /* what this person reads */
     const char *real_name;
     int rating, max_rating;
     int is_atc;
@@ -59,8 +61,9 @@ int fsd_kick(fsd_server *s, slice callsign, const char *reason);
 /* The same by session id. */
 int fsd_kick_id(fsd_server *s, unsigned long long id, const char *reason);
 /* Disconnect every session of a CID (suspension, demotion, deletion,
- * password change). Returns how many were disconnected. */
-int fsd_disconnect_cid(fsd_server *s, int cid, const char *reason);
+ * password change); each is told `reason` in its language. Returns how
+ * many were disconnected. */
+int fsd_disconnect_cid(fsd_server *s, int cid, text_ref reason);
 /* #TM from "server" to everyone online. */
 void fsd_broadcast(fsd_server *s, const char *text);
 /* #TM from "server" to one callsign. 0 if found. */
@@ -100,10 +103,10 @@ void fsd_get_stats(fsd_server *s, fsd_stats *out);
 /* While on, new logins are refused with "server busy" ($ER 6) before any
  * credential check; clients already online are not affected. */
 void fsd_set_login_shed(fsd_server *s, int on);
-/* Graceful shutdown: stop listening, send `text` to everyone online, and
- * close every connection once its queued output is written (each within
+/* Graceful shutdown: stop listening, send `text` to everyone online (in
+ * their language), and close every connection once its queued output is written (each within
  * 2 s). fsd_connections() reaches 0 when they are all gone. */
-void fsd_drain(fsd_server *s, const char *text);
+void fsd_drain(fsd_server *s, text_ref text);
 size_t fsd_connections(fsd_server *s);
 
 /* ---- events ------------------------------------------------------------- */

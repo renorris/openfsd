@@ -11,7 +11,9 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "ctl/edge.h"
+#include "text/server.h"
 
 #define RELAY_MAX_EDGES 1024u
 #define VOICE_QUEUE 256u      /* datagrams of one round; more: they go out in between */
@@ -52,7 +54,7 @@ int relay_accept(ctl_relay *r, ctl_link *l, const ctl_hello *h)
             r->by_edge[i] = l;
             if (old != NULL && old != l) {
                 old->user = NULL;
-                link_close(old, "replaced");
+                link_close(old, TE(server_ctl_log_closed_replaced));
             }
             l->user = r;
             return 0;

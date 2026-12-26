@@ -9,6 +9,8 @@
 
 #include "core/json.h"
 #include "core/slice.h"
+#include "core/text.h"
+#include "text/adapters.h"
 
 /* ---- the command line ---------------------------------------------------- */
 
@@ -31,8 +33,20 @@ static int same_option(const char *arg, const char *opt)
     return *opt == '\0' && (*arg == '\0' || *arg == '=' || *arg == ':');
 }
 
+const char *oan_part(char *out, size_t cap, const char *s)
+{
+    size_t n = strlen(s);
+    if (n >= cap)
+        for (n = cap - 1u; n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80; n--) { /* whole characters */
+        }
+    memcpy(out, s, n);
+    out[n] = '\0';
+    return out;
+}
+
 int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *o, char *why, size_t cap)
 {
+    char part[101];
     int i, v;
     size_t k;
     memset(o, 0, sizeof *o);
@@ -48,6 +62,7 @@ int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *
                             : strcmp(a, "--state") == 0     ? &o->state
                             : strcmp(a, "--client") == 0    ? &o->client
                             : strcmp(a, "--voice") == 0     ? &o->voice
+                            : strcmp(a, "--language") == 0  ? &o->language
                                                             : NULL;
         int number = strcmp(a, "--cid") == 0 || strcmp(a, "--hold") == 0 || strcmp(a, "--p2p") == 0;
         if (strcmp(a, "--") == 0) {
@@ -63,10 +78,10 @@ int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *
         } else if (strcmp(a, "--no-prepare") == 0) {
             o->no_prepare = 1;
         } else if (text == NULL && !number) {
-            (void)snprintf(why, cap, "unknown option %.100s", a);
+            (void)text_snprintf(why, cap, T(adapters_launch_option_unknown), oan_part(part, sizeof part, a));
             return -1;
         } else if (i + 1 >= argc) {
-            (void)snprintf(why, cap, "%s needs a value", a);
+            (void)text_snprintf(why, cap, T(adapters_launch_option_no_value), a);
             return -1;
         } else if (text != NULL) {
             *text = argv[++i];
@@ -75,18 +90,18 @@ int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *
             o->p2p = strcmp(m, "off") == 0 ? OA_P2P_OFF : strcmp(m, "group") == 0 ? OA_P2P_GROUP
                      : strcmp(m, "nearby") == 0 ? OA_P2P_NEARBY : OA_P2P_UNSET;
             if (o->p2p == OA_P2P_UNSET && strcmp(m, "unset") != 0) {
-                (void)snprintf(why, cap, "--p2p: off, group or nearby");
+                (void)text_snprintf(why, cap, "%s", T(adapters_launch_option_p2p));
                 return -1;
             }
         } else if (strcmp(a, "--cid") == 0) {
             if (slice_to_int(slice_cstr(argv[++i]), 1, 2147483647, &v) != 0) {
-                (void)snprintf(why, cap, "--cid: a CID");
+                (void)text_snprintf(why, cap, "%s", T(adapters_launch_option_cid));
                 return -1;
             }
             o->cid = (uint32_t)v;
         } else {
             if (slice_to_int(slice_cstr(argv[++i]), 0, 86400, &o->hold_s) != 0) {
-                (void)snprintf(why, cap, "--hold: 0 to 86400 seconds");
+                (void)text_snprintf(why, cap, "%s", T(adapters_launch_option_hold));
                 return -1;
             }
         }
@@ -94,7 +109,7 @@ int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *
     for (i = o->rest; i < argc; i++)
         for (k = 0; k < p->nrefused; k++)
             if (same_option(argv[i], p->refused[k])) {
-                (void)snprintf(why, cap, "the %s option %.100s does not work with the openfsd adapter", p->name, argv[i]);
+                (void)text_snprintf(why, cap, T(adapters_launch_option_refused), p->name, oan_part(part, sizeof part, argv[i]));
                 return -1;
             }
     return 0;
@@ -256,6 +271,8 @@ void oan_settings_put(buf *b, const oan_wire_settings *s)
     put_str(b, "p2p_group", s->p2p_group);
     put_str(b, "password", s->password);
     put_str(b, "voice", s->voice);
+    put_str(b, "language", s->language);
+    put_num(b, "language_chosen", s->language_chosen);
     put_num(b, "p2p", s->p2p);
     put_num(b, "hold_s", s->hold_s);
     put_num(b, "cid", s->cid);
@@ -278,7 +295,7 @@ static int get_num(const json_tok *t, const char *key, int64_t min, int64_t max,
 int oan_settings_get(slice in, oan_wire_settings *s)
 {
     json_tok t[64];
-    int64_t p2p, hold, cid, build;
+    int64_t p2p, hold, cid, build, chosen;
     memset(s, 0, sizeof *s);
     if (json_parse(in, t, (int)(sizeof t / sizeof t[0])) < 1 || t[0].kind != JSON_OBJECT ||
         get_str(t, "join", s->join, sizeof s->join) != 0 ||
@@ -290,11 +307,13 @@ int oan_settings_get(slice in, oan_wire_settings *s)
         get_str(t, "p2p_group", s->p2p_group, sizeof s->p2p_group) != 0 ||
         get_str(t, "password", s->password, sizeof s->password) != 0 ||
         get_str(t, "voice", s->voice, sizeof s->voice) != 0 ||
+        get_str(t, "language", s->language, sizeof s->language) != 0 || get_num(t, "language_chosen", 0, 1, &chosen) != 0 ||
         get_num(t, "p2p", OA_P2P_UNSET, OA_P2P_NEARBY, &p2p) != 0 || get_num(t, "hold_s", 0, 86400, &hold) != 0 ||
         get_num(t, "cid", 0, 2147483647, &cid) != 0 || get_num(t, "build", 0, 0xffffffffLL, &build) != 0) {
         memset(s, 0, sizeof *s);
         return -1;
     }
+    s->language_chosen = (int32_t)chosen;
     s->p2p = (int32_t)p2p;
     s->hold_s = (int32_t)hold;
     s->cid = (uint32_t)cid;
@@ -395,24 +414,23 @@ void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error
 
 void oan_unsupported_text(const oan_product *p, char *out, size_t cap)
 {
-    buf b;
-    size_t i;
-    buf_init(&b, 2048);
-    buf_puts(&b, "This ");
-    buf_puts(&b, p->name);
-    buf_puts(&b, " version does not work with the openfsd adapter. It works with ");
-    buf_puts(&b, p->nbuilds == 1u ? "version " : "versions ");
+    char versions[600] = "", before[600];
+    size_t i, n = 0;
     for (i = 0; i < p->nbuilds; i++) {
-        if (i > 0)
-            buf_puts(&b, i + 1u == p->nbuilds ? " and " : ", ");
-        buf_puts(&b, p->builds[i].version);
+        (void)snprintf(before, sizeof before, "%s", versions);
+        if (i == 0)
+            (void)snprintf(versions, sizeof versions, "%s", p->builds[i].version);
+        else if (i + 1u < p->nbuilds)
+            (void)text_snprintf(versions, sizeof versions, T(adapters_launch_versions_more), before, p->builds[i].version);
+        else
+            (void)text_snprintf(versions, sizeof versions, T(adapters_launch_versions_last), before, p->builds[i].version);
     }
-    buf_puts(&b, ". ");
+    /* whole sentences, one after another */
+    (void)text_snprintf(out, cap, TN(adapters_launch_unsupported, p->nbuilds), p->name, versions);
     if (p->unsupported != NULL) {
-        buf_puts(&b, p->unsupported);
-        buf_puts(&b, " ");
+        n = strlen(out);
+        (void)snprintf(out + n, cap - n, " %s", text_get(text_lang_now, p->unsupported));
     }
-    buf_puts(&b, "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
-    (void)snprintf(out, cap, "%.*s", (int)b.len, b.len ? b.p : "");
-    buf_free(&b);
+    n = strlen(out);
+    (void)snprintf(out + n, cap - n, " %s", T(adapters_launch_unsupported_newer));
 }

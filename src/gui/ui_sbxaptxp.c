@@ -10,9 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "gui/filebox.h"
 #include "gui/model.h"
 #include "gui/platform.h"
+#include "text/gui.h"
 
 #define SIDE 330.0f
 #define STRIP 196.0f     /* below the map: what to take, notes, buttons */
@@ -128,8 +130,8 @@ static void choose_file(sxp *x)
 {
     filebox_ask a;
     memset(&a, 0, sizeof a);
-    a.title = "Choose X-Plane's apt.dat";
-    a.what = "X-Plane's airport data";
+    a.title = T(gui_xplane_file_dialog_title);
+    a.what = T(gui_xplane_file_dialog_files);
     a.exts = ".dat";
     a.done = chosen;
     a.ud = x;
@@ -146,7 +148,7 @@ static void file_menu(sxp *x, struct nk_rect at)
         it[i].id = i + 1;
         it[i].flags = strcmp(x->files[i], xpd_path(x->d)) == 0 ? EDK_MARK : 0;
     }
-    it[i].text = "Choose another file";
+    it[i].text = T(gui_xplane_file_another);
     it[i].id = FILES + 1;
     it[i].flags = i > 0 ? EDK_LINE : 0;
     edk_menu(x->k, O_XP_FILE, at, it, (size_t)i + 1u, 300.0f);
@@ -191,12 +193,10 @@ static void step(sxp *x, int by)
 
 /* ---- the left side ------------------------------------------------------------------------------ */
 
-static void many(gm_str *s, size_t n, const char *one, const char *more, const char *after)
-{
-    gm_str_u64(s, (uint64_t)n);
-    gm_str_puts(s, n == 1 ? one : more);
-    gm_str_puts(s, after);
-}
+/* "2 runways", "1 stand": parts of several lines, each in a buffer of its own. */
+#define PART 120
+static void runways(size_t n, char out[PART]) { (void)text_snprintf(out, PART, TN(gui_xplane_facts_runways, n), (int)n); }
+static void stands(size_t n, char out[PART]) { (void)text_snprintf(out, PART, TN(gui_xplane_facts_stands, n), (int)n); }
 
 static void results(sxp *x, struct nk_rect r)
 {
@@ -204,15 +204,13 @@ static void results(sxp *x, struct nk_rect r)
     struct nk_rect clip = k->cv->clip;
     float all = ROW * (float)x->nhit;
     size_t i;
-    char z[120];
-    gm_str s;
+    char z[400], rw[PART], st[PART];
     if (x->nhit == 0) {
-        gm_str_init(&s, z, sizeof z);
+        int n = (int)aptdat_index_count(xpd_index(x->d));
         if (x->searched[0])
-            gm_str_puts(&s, "No airport is called that.");
-        else {
-            many(&s, aptdat_index_count(xpd_index(x->d)), " airport", " airports", ". Type a code like EIDW, or a part of the name.");
-        }
+            gw_copy(z, sizeof z, T(gui_xplane_file_none_found));
+        else
+            (void)text_snprintf(z, sizeof z, TN(gui_xplane_file_count, n), n);
         (void)edk_wrap(k->cv, k->f.f->ui, z, r.x + 16.0f, r.y + 6.0f, r.w - 32.0f, 3, GW_DIM, 1);
         return;
     }
@@ -240,10 +238,13 @@ static void results(sxp *x, struct nk_rect r)
             nk_fill_rect(k->cv, b, 4.0f, e == x->sel ? GW_ACCENT_DIM : GW_HOVER);
         edk_label(k, nk_rect(b.x + 8.0f, b.y + 1.0f, w + 2.0f, 20.0f), code, k->f.f->bold, GW_TEXT, 0);
         edk_label(k, nk_rect(b.x + 18.0f + w, b.y + 1.0f, b.w - w - 26.0f, 20.0f), e->name, k->f.f->ui, GW_TEXT, 0);
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, e->kind == 17 ? "heliport, " : e->kind == 16 ? "seaplane base, " : "");
-        many(&s, e->runways, " runway, ", " runways, ", "");
-        many(&s, e->ramps, " stand", " stands", e->taxi_edges > 0 ? ", taxi routes" : ", no taxi routes");
+        runways(e->runways, rw);
+        stands(e->ramps, st);
+        (void)text_snprintf(z, sizeof z,
+                            e->kind == 17   ? T(gui_xplane_facts_row_heliport)
+                            : e->kind == 16 ? T(gui_xplane_facts_row_seaplane)
+                                            : T(gui_xplane_facts_row),
+                            rw, st, e->taxi_edges > 0 ? T(gui_xplane_facts_taxi_routes) : T(gui_xplane_facts_no_taxi_routes));
         edk_label(k, nk_rect(b.x + 8.0f, b.y + 19.0f, b.w - 16.0f, 17.0f), z, k->f.f->small, GW_DIM, 0);
         if (edk_pressed(k, b) && e != x->sel)
             pick(x, e);
@@ -256,19 +257,15 @@ static void listing(sxp *x, struct nk_rect r)
 {
     edk *k = x->k;
     struct nk_rect b = nk_rect(r.x + 16.0f, r.y + 32.0f, r.w - 32.0f, 8.0f);
-    char z[60];
-    gm_str s;
+    char z[160];
     int part = xpd_percent(x->d);
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "Listing its airports: ");
-    gm_str_u64(&s, (uint64_t)part);
-    gm_str_puts(&s, " %");
+    (void)text_snprintf(z, sizeof z, T(gui_xplane_file_listing), part);
     edk_label(k, nk_rect(b.x, r.y + 6.0f, b.w, 20.0f), z, k->f.f->ui, GW_TEXT, 0);
     nk_fill_rect(k->cv, b, 4.0f, GW_FIELD);
     if (part > 0)
         nk_fill_rect(k->cv, nk_rect(b.x, b.y, b.w * (float)part / 100.0f, b.h), 4.0f, GW_ACCENT);
-    (void)edk_wrap(k->cv, k->f.f->small, "This is done once for a file. The next time they are there at once.", b.x, b.y + 16.0f, b.w, 2, GW_DIM, 1);
-    if (edk_button(k, nk_rect(b.x, b.y + 58.0f, 90.0f, 28.0f), "Stop", EDK_PLAIN, 1, "Do not list this file"))
+    (void)edk_wrap(k->cv, k->f.f->small, T(gui_xplane_file_listing_text), b.x, b.y + 16.0f, b.w, 2, GW_DIM, 1);
+    if (edk_button(k, nk_rect(b.x, b.y + 58.0f, 90.0f, 28.0f), T(gui_xplane_file_stop), EDK_PLAIN, 1, T(gui_xplane_file_stop_tip)))
         xpd_stop(x->d);
 }
 
@@ -280,11 +277,11 @@ static void side(sxp *x, struct nk_rect r)
     int state = xpd_state(x->d), i;
     nk_fill_rect(k->cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, r.x + r.w - 0.5f, r.y, r.x + r.w - 0.5f, r.y + r.h, 1.0f, GW_LINE);
-    gw_text(k->cv, r.x + 16.0f, r.y + 14.0f, "X-Plane's airports", k->f.f->title, GW_TEXT);
-    edk_label(k, nk_rect(r.x + 16.0f, b.y, r.w - 124.0f, 28.0f), path[0] ? path : "No file yet", k->f.f->small, GW_DIM, 0);
+    gw_text(k->cv, r.x + 16.0f, r.y + 14.0f, T(gui_xplane_file_title), k->f.f->title, GW_TEXT);
+    edk_label(k, nk_rect(r.x + 16.0f, b.y, r.w - 124.0f, 28.0f), path[0] ? path : T(gui_xplane_file_none), k->f.f->small, GW_DIM, 0);
     if (path[0])
         edk_tip(k, nk_rect(r.x + 16.0f, b.y, r.w - 124.0f, 28.0f), path);
-    if (edk_drop_button(k, b, "File", EDK_PLAIN, 1, "Which file the airports are from"))
+    if (edk_drop_button(k, b, T(gui_xplane_file_file), EDK_PLAIN, 1, T(gui_xplane_file_file_tip)))
         file_menu(x, b);
     i = edk_picked(k, O_XP_FILE);
     if (i == FILES + 1)
@@ -298,7 +295,7 @@ static void side(sxp *x, struct nk_rect r)
         if (edk_key(k, NK_KEY_DOWN))
             step(x, 1);
     }
-    (void)edk_field(k, F_XP_FIND, nk_rect(r.x + 16.0f, r.y + 90.0f, r.w - 32.0f, 28.0f), x->find, "Find by code or name", 0);
+    (void)edk_field(k, F_XP_FIND, nk_rect(r.x + 16.0f, r.y + 90.0f, r.w - 32.0f, 28.0f), x->find, T(gui_xplane_file_find), 0);
     typed = edk_typing(k, F_XP_FIND);
     if (typed != NULL)
         gw_copy(x->find, sizeof x->find, typed);
@@ -310,13 +307,11 @@ static void side(sxp *x, struct nk_rect r)
         listing(x, list);
     else if (state == XPD_FAILED) {
         (void)edk_wrap(k->cv, k->f.f->ui, xpd_why(x->d), list.x + 16.0f, list.y + 6.0f, list.w - 32.0f, 4, GW_ERR, 1);
-        if (edk_button(k, nk_rect(list.x + 16.0f, list.y + 84.0f, 90.0f, 28.0f), "Try again", EDK_PLAIN, 1, "List its airports again"))
+        if (edk_button(k, nk_rect(list.x + 16.0f, list.y + 84.0f, 90.0f, 28.0f), T(gui_xplane_file_again), EDK_PLAIN, 1, T(gui_xplane_file_again_tip)))
             use_file(x, path);
     }
     nk_stroke_line(k->cv, r.x + 16.0f, r.y + r.h - 80.0f, r.x + r.w - 16.0f, r.y + r.h - 80.0f, 1.0f, GW_LINE);
-    (void)edk_wrap(k->cv, k->f.f->small,
-                   "This reads your own copy of X-Plane's data; openfsd comes with none. The data is under the GNU General Public "
-                   "License, version 2 or later, and so is an airport made from it. Its notes say so.",
+    (void)edk_wrap(k->cv, k->f.f->small, T(gui_xplane_file_licence),
                    r.x + 16.0f, r.y + r.h - 72.0f, r.w - 32.0f, 4, GW_DIM, 1);
 }
 
@@ -324,48 +319,46 @@ static void side(sxp *x, struct nk_rect r)
 
 static void ask_for_file(sxp *x, struct nk_rect r)
 {
-    static const char Z[] = "The airport you find is shown here before anything is changed.";
+    const char *first = T(gui_xplane_choose_first);
     edk *k = x->k;
     float w = 460.0f, px = (float)(int)(r.x + (r.w - w) / 2.0f), y = r.y + 70.0f;
     if (xpd_state(x->d) == XPD_NONE) {
-        gw_text(k->cv, px, y, xpd_path(x->d)[0] ? "Which file?" : "No X-Plane was found on this computer", k->f.f->title, GW_TEXT);
+        gw_text(k->cv, px, y, xpd_path(x->d)[0] ? T(gui_xplane_choose_which) : T(gui_xplane_choose_not_found), k->f.f->title, GW_TEXT);
         y += 34.0f;
-        y += edk_wrap(k->cv, k->f.f->ui,
-                      "X-Plane has all its airports in a file called apt.dat. In X-Plane 12 it is in its folder under Global Scenery, "
-                      "Global Airports, Earth nav data. Choose that one, or any other apt.dat, also one with a single airport.",
-                      px, y, w, 5, GW_DIM, 1);
-        if (edk_button(k, nk_rect(px, y + 14.0f, 150.0f, 30.0f), "Choose the file", EDK_PRIMARY, 1, "Choose an apt.dat"))
+        y += edk_wrap(k->cv, k->f.f->ui, T(gui_xplane_choose_text), px, y, w, 5, GW_DIM, 1);
+        if (edk_button(k, nk_rect(px, y + 14.0f, 150.0f, 30.0f), T(gui_xplane_choose_choose), EDK_PRIMARY, 1, T(gui_xplane_choose_choose_tip)))
             choose_file(x);
     } else if (xpd_state(x->d) == XPD_READY)
-        edk_label(k, nk_rect((float)(int)(r.x + (r.w - gw_text_w(k->f.f->ui, Z)) / 2.0f), r.y + r.h / 2.0f - 12.0f, r.w, 24.0f), Z, k->f.f->ui, GW_DIM, 0);
+        edk_label(k, nk_rect((float)(int)(r.x + (r.w - gw_text_w(k->f.f->ui, first)) / 2.0f), r.y + r.h / 2.0f - 12.0f, r.w, 24.0f), first,
+                  k->f.f->ui, GW_DIM, 0);
 }
 
 static void options(sxp *x, struct nk_rect r)
 {
     static const struct {
-        const char *z, *tip;
+        text_ref z, tip;
         size_t at;
-    } O[] = {{"Gates", "Stands of airlines", offsetof(aptdat_options, gates)},
-             {"Hangars", "Stands in and at hangars", offsetof(aptdat_options, hangars)},
-             {"Other stands", "Tie-downs and the rest", offsetof(aptdat_options, ga_parking)},
-             {"Hold points", "Where hold lines are painted", offsetof(aptdat_options, hold_points)},
-             {"Pavement", "Its outlines, for the map", offsetof(aptdat_options, pavement)},
-             {"Nameless routes", "Taxi routes without a name that lead somewhere get one", offsetof(aptdat_options, name_unnamed)}};
-    static const char *const D[] = {"Every point", "Usual", "Few points"};
+    } O[] = {{TR(gui_xplane_take_gates), TR(gui_xplane_take_gates_tip), offsetof(aptdat_options, gates)},
+             {TR(gui_xplane_take_hangars), TR(gui_xplane_take_hangars_tip), offsetof(aptdat_options, hangars)},
+             {TR(gui_xplane_take_other), TR(gui_xplane_take_other_tip), offsetof(aptdat_options, ga_parking)},
+             {TR(gui_xplane_take_holds), TR(gui_xplane_take_holds_tip), offsetof(aptdat_options, hold_points)},
+             {TR(gui_xplane_take_pavement), TR(gui_xplane_take_pavement_tip), offsetof(aptdat_options, pavement)},
+             {TR(gui_xplane_take_nameless), TR(gui_xplane_take_nameless_tip), offsetof(aptdat_options, name_unnamed)}};
+    const char *const D[] = {T(gui_xplane_take_points_all), T(gui_xplane_take_points_usual), T(gui_xplane_take_points_few)};
     static const double FT[] = {0.0, 3.0, 10.0};
     edk *k = x->k;
     int i, changed = 0, now = x->how.simplify_ft < 1.0 ? 0 : x->how.simplify_ft < 5.0 ? 1 : 2;
-    edk_label(k, nk_rect(r.x, r.y, r.w, 22.0f), "What to take", k->f.f->bold, GW_TEXT, 0);
+    edk_label(k, nk_rect(r.x, r.y, r.w, 22.0f), T(gui_xplane_take_head), k->f.f->bold, GW_TEXT, 0);
     for (i = 0; i < 6; i++) {
         int *on = (int *)(void *)((char *)&x->how + O[i].at);
         struct nk_rect b = nk_rect(r.x + (float)(i / 3) * (r.w / 2.0f), r.y + 24.0f + 26.0f * (float)(i % 3), r.w / 2.0f - 6.0f, 24.0f);
-        if (edk_check(k, b, O[i].z, *on, O[i].tip)) {
+        if (edk_check(k, b, text_get(text_lang_now, O[i].z), *on, text_get(text_lang_now, O[i].tip))) {
             *on = !*on;
             changed = 1;
         }
     }
     i = edk_choices(k, nk_rect(r.x, r.y + 108.0f, r.w - 6.0f, 26.0f), D, 3, now);
-    edk_tip(k, nk_rect(r.x, r.y + 108.0f, r.w - 6.0f, 26.0f), "How closely lines follow the curves of the data: within 3 ft, or 10");
+    edk_tip(k, nk_rect(r.x, r.y + 108.0f, r.w - 6.0f, 26.0f), T(gui_xplane_take_points_tip));
     if (i >= 0 && i != now) {
         x->how.simplify_ft = FT[i];
         changed = 1;
@@ -378,7 +371,7 @@ static void facts(sxp *x, struct nk_rect r, const xpd_result *m, int slow)
 {
     edk *k = x->k;
     const aptdat_entry *e = x->sel;
-    char z[200];
+    char z[4 * PART + 80], rw[PART], st[PART], b[PART], c[PART];
     gm_str s;
     size_t i, n[4] = {0, 0, 0, 0};
     nk_fill_rect(k->cv, r, 0.0f, GW_PANEL);
@@ -391,23 +384,22 @@ static void facts(sxp *x, struct nk_rect r, const xpd_result *m, int slow)
     gm_str_puts(&s, e->name);
     edk_label(k, nk_rect(r.x + 12.0f, r.y + 6.0f, r.w - 24.0f, 22.0f), z, k->f.f->bold, GW_TEXT, 0);
     if (m == NULL || !m->ok) {
-        (void)edk_wrap(k->cv, k->f.f->small, m != NULL ? m->why : slow ? "Reading it" : "", r.x + 12.0f, r.y + 30.0f, r.w - 24.0f, 2, m != NULL ? GW_ERR : GW_DIM, 1);
+        (void)edk_wrap(k->cv, k->f.f->small, m != NULL ? m->why : slow ? T(gui_xplane_facts_reading) : "", r.x + 12.0f, r.y + 30.0f, r.w - 24.0f, 2, m != NULL ? GW_ERR : GW_DIM, 1);
         return;
     }
     for (i = 0; i < m->apt.ns; i++)
         n[m->apt.s[i].kind == SBX_RUNWAY ? 0 : m->apt.s[i].kind == SBX_TAXIWAY ? 1 : m->apt.s[i].kind == SBX_PARKING ? 2 : 3]++;
-    gm_str_init(&s, z, sizeof z);
-    many(&s, n[0], " runway", " runways", ", ");
-    many(&s, n[1], " taxiway line", " taxiway lines", ", ");
-    many(&s, n[2], " stand", " stands", ", ");
-    many(&s, n[3], " hold point", " hold points", "");
+    runways(n[0], rw);
+    stands(n[2], st);
+    (void)text_snprintf(b, sizeof b, TN(gui_xplane_facts_taxiways, n[1]), (int)n[1]);
+    (void)text_snprintf(c, sizeof c, TN(gui_xplane_facts_holds, n[3]), (int)n[3]);
+    (void)text_snprintf(z, sizeof z, T(gui_xplane_facts_made), rw, b, st, c);
     edk_label(k, nk_rect(r.x + 12.0f, r.y + 28.0f, r.w - 24.0f, 18.0f), z, k->f.f->small, GW_TEXT, 0);
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "In the file: ");
-    many(&s, m->raw.nrw, " runway", " runways", ", ");
-    many(&s, m->raw.nedge, " piece", " pieces", " of taxi routes, ");
-    many(&s, m->raw.nramp, " stand", " stands", ", ");
-    many(&s, m->raw.nsign, " sign", " signs", "");
+    runways(m->raw.nrw, rw);
+    stands(m->raw.nramp, st);
+    (void)text_snprintf(b, sizeof b, TN(gui_xplane_facts_pieces, m->raw.nedge), (int)m->raw.nedge);
+    (void)text_snprintf(c, sizeof c, TN(gui_xplane_facts_signs, m->raw.nsign), (int)m->raw.nsign);
+    (void)text_snprintf(z, sizeof z, T(gui_xplane_facts_in_file), rw, b, st, c);
     edk_label(k, nk_rect(r.x + 12.0f, r.y + 45.0f, r.w - 24.0f, 18.0f), z, k->f.f->small, GW_DIM, 0);
 }
 
@@ -415,20 +407,17 @@ static void what_changed(sxp *x, struct nk_rect r, const xpd_result *m)
 {
     edk *k = x->k;
     size_t i, n = m != NULL && m->ok ? m->notes.n : 0;
-    char z[80];
-    gm_str s;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "Left out, renamed or guessed");
-    if (n > 0) {
-        gm_str_puts(&s, ": ");
-        gm_str_u64(&s, (uint64_t)n);
-    }
+    char z[160];
+    if (n > 0)
+        (void)text_snprintf(z, sizeof z, T(gui_xplane_take_notes_count), (int)n);
+    else
+        gw_copy(z, sizeof z, T(gui_xplane_take_notes));
     edk_label(k, nk_rect(r.x, r.y, r.w, 22.0f), z, k->f.f->bold, GW_TEXT, 0);
     r.y += 22.0f;
     r.h -= 22.0f;
     if (edk_panel(k, "xp-notes", r, &x->notes)) {
         if (n == 0)
-            edk_words(k, m != NULL && m->ok ? "Nothing: all of it could be taken as it is." : "", GW_DIM, 0);
+            edk_words(k, m != NULL && m->ok ? T(gui_xplane_take_notes_none) : "", GW_DIM, 0);
         for (i = 0; i < n; i++)
             edk_words(k, m->notes.v[i].text, GW_DIM, 0);
         edk_panel_end(k);
@@ -462,7 +451,7 @@ static int preview(sxp *x, struct nk_rect r, const char *not_behind)
         sxb_draw(&m->raw, 1, x->c, NULL, 1);
     sbc_end(x->c);
     nk_fill_rect(k->cv, all, 8.0f, GW_CARD);
-    if (edk_button(k, all, "All", EDK_QUIET, 1, "All of the airport"))
+    if (edk_button(k, all, T(gui_xplane_facts_all), EDK_QUIET, 1, T(gui_xplane_facts_all_tip)))
         sbc_fit_airport(x->c);
     nk_push_scissor(k->cv, r);
     facts(x, card, m, k->f.now - x->asked_at > SLOW_S);
@@ -471,12 +460,12 @@ static int preview(sxp *x, struct nk_rect r, const char *not_behind)
     options(x, nk_rect(strip.x + 16.0f, strip.y + 8.0f, half - 24.0f, STRIP - 60.0f));
     what_changed(x, nk_rect(strip.x + half + 8.0f, strip.y + 8.0f, strip.w - half - 16.0f, STRIP - 60.0f), m);
     b = nk_rect(strip.x + strip.w - 156.0f, strip.y + STRIP - 40.0f, 140.0f, 30.0f);
-    if (edk_button(k, b, "Use this airport", EDK_PRIMARY, can, can ? "Open it in the builder, as a new airport" : "There is nothing to use"))
+    if (edk_button(k, b, T(gui_xplane_take_use), EDK_PRIMARY, can, can ? T(gui_xplane_take_use_tip) : T(gui_xplane_take_use_why)))
         x->want = SXP_USE;
     b.x -= 158.0f;
     b.w = 150.0f;
-    if (edk_button(k, b, "Trace over it", EDK_PLAIN, not_behind == NULL && raw,
-                   !raw ? "There is nothing to put behind it" : not_behind != NULL ? not_behind : "Put its pavement, signs and names behind the airport that is open"))
+    if (edk_button(k, b, T(gui_xplane_take_trace), EDK_PLAIN, not_behind == NULL && raw,
+                   !raw ? T(gui_xplane_take_trace_why) : not_behind != NULL ? not_behind : T(gui_xplane_take_trace_tip)))
         x->want = SXP_BEHIND;
     if (x->want != SXP_STAY && !xpd_busy(x->d)) {
         m = xpd_made(x->d);
@@ -509,7 +498,7 @@ int sxp_page(sxp *x, struct nk_rect r, const char *not_behind)
     else
         ask_for_file(x, right);
     nk_push_scissor(k->cv, r);
-    if (edk_button(k, nk_rect(r.x + r.w - 76.0f, r.y + 10.0f, 66.0f, 30.0f), "Back", EDK_PLAIN, 1, "Leave this page (Esc)"))
+    if (edk_button(k, nk_rect(r.x + r.w - 76.0f, r.y + 10.0f, 66.0f, 30.0f), T(gui_xplane_back), EDK_PLAIN, 1, T(gui_xplane_back_tip)))
         out = SXP_BACK;
     nk_push_scissor(k->cv, clip);
     return out;

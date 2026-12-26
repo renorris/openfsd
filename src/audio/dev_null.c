@@ -8,6 +8,7 @@
 
 #include "audio/backend.h"
 #include "audio/paced.h"
+#include "text/voice.h"
 
 typedef struct {
     audio_stream stream;
@@ -17,6 +18,7 @@ typedef struct {
 
 static int null_list(void *ctx, audio_devinfo *out, size_t max)
 {
+    const char *none = T(voice_device_none);
     size_t i;
     (void)ctx;
     if (max < 2)
@@ -24,7 +26,7 @@ static int null_list(void *ctx, audio_devinfo *out, size_t max)
     memset(out, 0, 2 * sizeof *out);
     for (i = 0; i < 2; i++) {
         memcpy(out[i].id, "null", 5);
-        memcpy(out[i].name, "No sound", 9);
+        audio_copy_name(out[i].name, sizeof out[i].name, none, strlen(none));
         out[i].input = i == 0;
         out[i].is_default = 1;
     }
@@ -40,7 +42,7 @@ static audio_err null_open(void *ctx, const audio_want *w, void **dev, audio_ope
     d->stream = w->stream;
     d->port = w->port;
     paced_start(&d->pace, w->block, w->now_us);
-    memcpy(out->name, "No sound", 9);
+    audio_copy_name(out->name, sizeof out->name, T(voice_device_none), strlen(T(voice_device_none)));
     out->latency_us = paced_latency_us(&d->pace);
     *dev = d;
     return AUDIO_OK;

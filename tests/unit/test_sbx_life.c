@@ -16,6 +16,7 @@
 
 #include "harness.h"
 #include "sbx_check.h"
+#include "sbx_play.h"
 #include "suites.h"
 
 #define EVERY_S 60.0      /* one more is sent off that often */
@@ -72,9 +73,9 @@ static void heard(void *ud, int kind, uint32_t id, uint32_t khz, const char *tex
         return;
     if (told_of(w, l))
         printf("    %7.1f %s: %s\n", w->now, l->callsign, text);
-    if (strstr(text, "reached parking space") != NULL)
-        l->parked = 1;
-    if (strncmp(text, "Deleted", 7) == 0) {
+    if (play_like(text, TE(sweatbox_notice_deleted_parked)))
+        l->parked = l->gone = 1;
+    else if (play_like(text, TE(sweatbox_notice_deleted_far))) {
         l->gone = 1;
         if (!l->parked)
             snprintf(l->why, sizeof l->why, "%.180s", text);

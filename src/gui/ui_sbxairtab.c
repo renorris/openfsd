@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "gui/ui_sbxair.h"
+#include "text/gui.h"
 
 #define ROW 24.0f
 #define HEAD 25.0f
@@ -191,7 +192,7 @@ static void edit(airtab *t, const char *start)
     } else if (!aed_fits(e, e->cur, (aed_col)e->col)) {
         t->panel = AIR_ONE;
         t->reveal = 1;
-        air_refuse(t, t->cursor, "This list is longer than a cell. The panel has it line by line.");
+        air_refuse(t, t->cursor, T(gui_scenario_no_long_list));
         return;
     } else {
         aed_get(e, e->cur, (aed_col)e->col, z, sizeof z);
@@ -236,7 +237,7 @@ void air_table_left(airtab *t)
     int id, how = edk_left(&t->k, &id);
     if (id == AF_FIND && how == EDK_ENTER) {
         if (!aed_search(e, t->find, air_shift(t)) && t->find[0])
-            sbw_say(t->w, SBW_NOTE, "Nothing has that text.");
+            sbw_say(t->w, SBW_NOTE, T(gui_scenario_say_not_found));
         t->at_new = 0;
         t->reveal = 2;
         edk_focus(&t->k, AF_FIND);
@@ -370,20 +371,20 @@ static int button(const airtab *t, enum nk_buttons b, struct nk_rect r)
 static void head_menu(airtab *t, struct nk_rect at, int col)
 {
     edk_item it[6 + AED_COLS];
-    static char label[AED_COLS][40];
+    static char label[AED_COLS][160];
     size_t n = 4;
     int c;
     const aed *e = &t->e;
     memset(it, 0, sizeof it);
     t->menu_col = col;
-    it[0].text = "Sort, smallest first", it[0].id = AM_SORT_UP;
-    it[1].text = "Sort, largest first", it[1].id = AM_SORT_DOWN;
-    it[2].text = "In the order of the file", it[2].id = AM_SORT_FILE, it[2].flags = EDK_LINE | (e->sort < 0 ? EDK_OFF : 0);
-    it[3].text = "Give the file this order", it[3].id = AM_SORT_KEEP, it[3].flags = e->sort < 0 ? EDK_OFF : 0;
-    it[n].text = "Hide this column", it[n].id = AM_HIDE, it[n++].flags = EDK_LINE | (col == 0 ? EDK_OFF : 0);
+    it[0].text = T(gui_scenario_table_sort_up), it[0].id = AM_SORT_UP;
+    it[1].text = T(gui_scenario_table_sort_down), it[1].id = AM_SORT_DOWN;
+    it[2].text = T(gui_scenario_table_sort_file), it[2].id = AM_SORT_FILE, it[2].flags = EDK_LINE | (e->sort < 0 ? EDK_OFF : 0);
+    it[3].text = T(gui_scenario_table_sort_keep), it[3].id = AM_SORT_KEEP, it[3].flags = e->sort < 0 ? EDK_OFF : 0;
+    it[n].text = T(gui_scenario_table_hide), it[n].id = AM_HIDE, it[n++].flags = EDK_LINE | (col == 0 ? EDK_OFF : 0);
     for (c = 1; c < AED_COLS; c++)
         if (hidden(t, c)) {
-            air_words(label[c], sizeof label[c], "Show ", aed_col_name((aed_col)c), "");
+            (void)text_snprintf(label[c], sizeof label[c], T(gui_scenario_table_show), aed_col_name((aed_col)c));
             it[n].text = label[c], it[n++].id = AM_SHOW + c;
         }
     edk_menu(&t->k, AO_HEAD, at, it, n, 0.0f);
@@ -448,9 +449,9 @@ static void head_mouse(airtab *t, const grid *g)
     } else if (button(t, NK_BUTTON_RIGHT, r) && col >= 0 && col < AED_COLS)
         head_menu(t, nk_rect(m->pos.x, m->pos.y, 1.0f, 1.0f), col);
     if (edge >= 0)
-        edk_tip(k, r, "Drag to change the width, double-click to fit it");
+        edk_tip(k, r, T(gui_scenario_table_width_hint));
     else if (col >= 0 && col < AED_COLS)
-        edk_tip(k, r, "Click to sort by it. The file keeps its own order.");
+        edk_tip(k, r, T(gui_scenario_table_head_hint));
 }
 
 static void context(airtab *t, struct nk_rect at)
@@ -458,7 +459,7 @@ static void context(airtab *t, struct nk_rect at)
     aed *e = &t->e;
     edk_item it[24];
     size_t n = 0, i;
-    static char label[4][80];
+    static char label[4][AED_LABEL];
     int ac = air_chosen(t) > 0, any = !t->at_new && (e->cur < e->nview), empty = e->col > (int)AED_C_RULES && e->col != (int)AED_C_ENGINE;
     memset(it, 0, sizeof it);
     t->menu_issues = 0;
@@ -467,23 +468,23 @@ static void context(airtab *t, struct nk_rect at)
         if (e->issues.v[i].surface == (int)e->view[e->cur] &&
             aed_fix_label(e, &e->issues.v[i], label[t->menu_issues], sizeof label[0]) == 1) {
             t->menu_issue[t->menu_issues] = e->issues.v[i];
-            ITEM(label[t->menu_issues], "fixes a problem", AM_FIX + t->menu_issues, 0);
+            ITEM(label[t->menu_issues], T(gui_scenario_table_fixes), AM_FIX + t->menu_issues, 0);
             t->menu_issues++;
         }
-    ITEM("Change the cell", "Enter", AM_EDIT, n ? EDK_LINE : 0);
-    ITEM("Fill down", e->nmark > 1 ? "Ctrl+D" : "choose rows first", AM_FILL, e->nmark > 1 ? 0 : EDK_OFF);
-    ITEM(e->nmark > 1 ? "Empty the cells" : "Empty the cell", empty ? e->nmark > 1 ? "" : "Del" : "they have to be something", AM_CLEAR,
+    ITEM(T(gui_scenario_table_change), T(gui_scenario_key_enter), AM_EDIT, n ? EDK_LINE : 0);
+    ITEM(T(gui_scenario_table_fill_down), e->nmark > 1 ? T(gui_scenario_key_fill) : T(gui_scenario_table_fill_choose), AM_FILL, e->nmark > 1 ? 0 : EDK_OFF);
+    ITEM(e->nmark > 1 ? T(gui_scenario_table_empty_many) : T(gui_scenario_table_empty), empty ? e->nmark > 1 ? "" : T(gui_scenario_key_delete) : T(gui_scenario_table_empty_not), AM_CLEAR,
          any && empty ? 0 : EDK_OFF);
-    ITEM("Copy", "Ctrl+C", AM_COPY, EDK_LINE | (any ? 0 : EDK_OFF));
-    ITEM("Cut", "Ctrl+X", AM_CUT, any ? 0 : EDK_OFF);
-    ITEM("Paste", "Ctrl+V", AM_PASTE, 0);
-    ITEM("New aircraft below", "Insert", AM_NEW, EDK_LINE);
-    ITEM("New heading below", "", AM_HEADING, 0);
-    ITEM("Duplicate", e->nmark > 1 ? "" : "Ctrl+D", AM_DUPLICATE, any ? 0 : EDK_OFF);
-    ITEM("Move up", e->sort < 0 ? "" : "it is sorted", AM_UP, any && e->sort < 0 ? EDK_LINE : EDK_LINE | EDK_OFF);
-    ITEM("Move down", e->sort < 0 ? "" : "it is sorted", AM_DOWN, any && e->sort < 0 ? 0 : EDK_OFF);
-    ITEM("See it on the map", "", AM_CENTRE, ac ? 0 : EDK_OFF);
-    ITEM("Delete", "Del", AM_DELETE, EDK_LINE | (any ? EDK_RISK : EDK_OFF));
+    ITEM(T(gui_scenario_table_copy), T(gui_scenario_key_copy), AM_COPY, EDK_LINE | (any ? 0 : EDK_OFF));
+    ITEM(T(gui_scenario_table_cut), T(gui_scenario_key_cut), AM_CUT, any ? 0 : EDK_OFF);
+    ITEM(T(gui_scenario_table_paste), T(gui_scenario_key_paste), AM_PASTE, 0);
+    ITEM(T(gui_scenario_table_new_below), T(gui_scenario_key_insert), AM_NEW, EDK_LINE);
+    ITEM(T(gui_scenario_table_heading_below), "", AM_HEADING, 0);
+    ITEM(T(gui_scenario_table_duplicate_row), e->nmark > 1 ? "" : T(gui_scenario_key_duplicate), AM_DUPLICATE, any ? 0 : EDK_OFF);
+    ITEM(T(gui_scenario_table_move_up), e->sort < 0 ? "" : T(gui_scenario_table_sorted), AM_UP, any && e->sort < 0 ? EDK_LINE : EDK_LINE | EDK_OFF);
+    ITEM(T(gui_scenario_table_move_down), e->sort < 0 ? "" : T(gui_scenario_table_sorted), AM_DOWN, any && e->sort < 0 ? 0 : EDK_OFF);
+    ITEM(T(gui_scenario_table_see), "", AM_CENTRE, ac ? 0 : EDK_OFF);
+    ITEM(T(gui_scenario_table_delete_row), T(gui_scenario_key_delete), AM_DELETE, EDK_LINE | (any ? EDK_RISK : EDK_OFF));
 #undef ITEM
     edk_menu(&t->k, AO_CONTEXT, at, it, n, 0.0f);
 }
@@ -528,7 +529,7 @@ static void rows_mouse(airtab *t, const grid *g)
         if (!down && t->going) {
             t->going = 0;
             if (e->sort >= 0)
-                air_refuse(t, nk_rect(g->all.x, m->pos.y - ROW, NUM, ROW), "The table is sorted. Go back to the order of the file first: click # at its top left.");
+                air_refuse(t, nk_rect(g->all.x, m->pos.y - ROW, NUM, ROW), T(gui_scenario_no_sorted));
             else if (from < e->nview)
                 (void)aed_move_to(e, from, t->drop);
         }
@@ -656,7 +657,7 @@ static void draw_row(airtab *t, const grid *g, size_t row, int fixed)
     char z[AED_CELL];
     if (x == NULL) { /* the empty one */
         if (fixed)
-            draw_cell(t, cell_rect(t, g, row, 0), right, "New", f->ui, GW_FAINT);
+            draw_cell(t, cell_rect(t, g, row, 0), right, T(gui_scenario_table_new), f->ui, GW_FAINT);
         return;
     }
     if (!x->is_ac) {
@@ -713,7 +714,7 @@ static void draw_numbers(airtab *t, const grid *g, size_t row)
         int over = edk_over(k, q);
         nk_stroke_line(k->cv, cx - 4.0f, cy, cx + 4.0f, cy, 1.5f, over ? GW_TEXT : GW_DIM);
         nk_stroke_line(k->cv, cx, cy - 4.0f, cx, cy + 4.0f, 1.5f, over ? GW_TEXT : GW_DIM);
-        edk_tip(k, q, "Type a callsign here for one more aircraft");
+        edk_tip(k, q, T(gui_scenario_table_new_hint));
         return;
     }
     if (!x->is_ac)
@@ -727,7 +728,7 @@ static void draw_numbers(airtab *t, const grid *g, size_t row)
         gw_dot(k->cv, q.x + 8.0f, q.y + ROW / 2.0f, 3.0f, bad->severity == SBX_ERROR ? GW_ERR : GW_WARN);
         edk_tip(k, q, bad->text);
     } else
-        edk_tip(k, q, "Click to choose the row, drag to move it");
+        edk_tip(k, q, T(gui_scenario_table_row_hint));
 }
 
 static void draw_head(airtab *t, const grid *g)
@@ -760,7 +761,7 @@ static void draw_head(airtab *t, const grid *g)
     }
     edk_label(k, nk_rect(r.x, r.y, NUM - 9.0f, HEAD), "#", k->f.f->small, e->sort >= 0 ? GW_ACCENT : GW_FAINT, 1);
     if (e->sort >= 0)
-        edk_tip(k, nk_rect(r.x, r.y, NUM, HEAD), "Back to the order of the file");
+        edk_tip(k, nk_rect(r.x, r.y, NUM, HEAD), T(gui_scenario_table_unsort_hint));
     nk_stroke_line(k->cv, r.x, r.y + HEAD - 0.5f, r.x + r.w, r.y + HEAD - 0.5f, 1.0f, GW_LINE);
 }
 
@@ -953,20 +954,17 @@ static void chip(airtab *t, struct nk_rect q, size_t row, const char *tip)
 static void chip_tip(const airtab *t, size_t row, char *out, size_t cap)
 {
     const sbx_acdef *d = aed_aircraft(&t->e, row);
-    char z[64];
-    gm_str s;
-    gm_str_init(&s, out, cap);
+    char at[64], after[64];
+    if (cap > 0)
+        out[0] = '\0';
     if (d == NULL)
         return;
-    gm_str_puts(&s, d->callsign);
-    gm_str_puts(&s, "  ");
-    gm_str_puts(&s, d->type);
-    gm_str_puts(&s, ", ");
-    aed_put_place(d, z, sizeof z);
-    gm_str_puts(&s, z);
-    gm_str_puts(&s, d->delay_s ? ", joins after " : ", there from the start");
-    aed_put_time(d->delay_s, z, sizeof z);
-    gm_str_puts(&s, z);
+    aed_put_place(d, at, sizeof at);
+    aed_put_time(d->delay_s, after, sizeof after);
+    if (d->delay_s)
+        (void)text_snprintf(out, cap, T(gui_scenario_times_joins_after), d->callsign, d->type, at, after);
+    else
+        (void)text_snprintf(out, cap, T(gui_scenario_times_from_start), d->callsign, d->type, at);
 }
 
 static void times(airtab *t, struct nk_rect r)
@@ -982,7 +980,7 @@ static void times(airtab *t, struct nk_rect r)
     size_t i, n = 0, nstart = 0, lanes = 0, start_cols = 2u;
     float *ends = calloc(e->d.n + 1u, sizeof *ends), high, x0 = axis.x + 8.0f;
     size_t *rows = malloc((e->d.n + 1u) * sizeof *rows); /* of each entry, in the view */
-    char z[80];
+    char z[160];
     int down = m->buttons[NK_BUTTON_LEFT].down != 0;
     size_t hit = (size_t)-1;
     t->cells = body;
@@ -1055,20 +1053,12 @@ static void times(airtab *t, struct nk_rect r)
     }
     edk_scroll(k, AO_LVBAR, nk_rect(r.x + r.w - BAR, body.y, BAR - 1.0f, body.h), 0, high, body.h, &t->ly);
     nk_fill_rect(k->cv, nk_rect(r.x, r.y, r.w, HEAD), 0.0f, GW_PANEL);
-    {
-        gm_str g;
-        gm_str_init(&g, z, sizeof z);
-        gm_str_puts(&g, "At the start: ");
-        gm_str_u64(&g, (uint64_t)nstart);
-    }
+    (void)text_snprintf(z, sizeof z, T(gui_scenario_times_at_start), (int)nstart);
     edk_label(k, nk_rect(r.x + 10.0f, r.y, START_W - 16.0f, HEAD), z, k->f.f->small, GW_DIM, 0);
     nk_push_scissor(k->cv, nk_rect(axis.x, r.y, axis.w, r.h));
     for (s = 0; s <= span; s += tick) {
         float x = whole(x0 + (float)((double)s * per)) + 0.5f;
-        gm_str g;
-        gm_str_init(&g, z, sizeof z);
-        gm_str_u64(&g, (uint64_t)(s / 60));
-        gm_str_puts(&g, " min");
+        (void)text_snprintf(z, sizeof z, T(gui_scenario_times_minutes), (int)(s / 60));
         nk_stroke_line(k->cv, x, r.y + HEAD - 5.0f, x, r.y + r.h, 1.0f, faded(GW_LINE, 140));
         edk_label(k, nk_rect(x + 4.0f, r.y, 60.0f, HEAD), z, k->f.f->small, GW_DIM, 0);
     }
@@ -1079,7 +1069,7 @@ static void times(airtab *t, struct nk_rect r)
         struct nk_rect q;
         size_t row = rows[v[i].entry];
         int l = t->lane[v[i].entry];
-        char tip[160];
+        char tip[400];
         if (v[i].at == 0) {
             q = nk_rect(r.x + 8.0f + (CHIP_W + 6.0f) * (float)(nstart % start_cols), body.y + 6.0f + LANE * (float)(nstart / start_cols) - t->ly, CHIP_W, CHIP_H);
             nstart++;
@@ -1101,7 +1091,7 @@ static void times(airtab *t, struct nk_rect r)
             float x = d->delay_s ? x0 + (float)((double)d->delay_s * per) : r.x + 100.0f, w;
             aed_put_time(d->delay_s, z, sizeof z);
             if (d->delay_s == 0)
-                gw_copy(z, sizeof z, "at the start");
+                gw_copy(z, sizeof z, T(gui_scenario_times_to_start));
             w = gw_text_w(k->f.f->bold, z) + 14.0f;
             nk_fill_rect(k->cv, nk_rect(whole(x), r.y + 2.0f, w, HEAD - 4.0f), 4.0f, GW_ACCENT_DIM);
             edk_label(k, nk_rect(whole(x) + 7.0f, r.y, w, HEAD), z, k->f.f->bold, GW_TEXT, 0);
@@ -1109,7 +1099,7 @@ static void times(airtab *t, struct nk_rect r)
     }
     nk_stroke_line(k->cv, r.x, r.y + HEAD - 0.5f, r.x + r.w, r.y + HEAD - 0.5f, 1.0f, GW_LINE);
     if (n == 0)
-        edk_label(k, nk_rect(axis.x + 16.0f, body.y + 10.0f, axis.w - 32.0f, 20.0f), "There are no aircraft yet.", k->f.f->ui, GW_DIM, 0);
+        edk_label(k, nk_rect(axis.x + 16.0f, body.y + 10.0f, axis.w - 32.0f, 20.0f), T(gui_scenario_times_empty), k->f.f->ui, GW_DIM, 0);
     if (button(t, NK_BUTTON_LEFT, body) || button(t, NK_BUTTON_RIGHT, body)) {
         int left = button(t, NK_BUTTON_LEFT, body), shift = air_shift(t), ctrl = k->ctx->input.keyboard.keys[NK_KEY_CTRL].down != 0;
         if (hit < e->nview) {
@@ -1144,15 +1134,14 @@ out:
 
 void air_low(airtab *t, struct nk_rect r)
 {
-    static const char *const LOW[] = {"Table", "Time line"};
+    const char *const LOW[] = {T(gui_scenario_table_table), T(gui_scenario_table_time_line)};
     edk *k = &t->k;
     const aed *e = &t->e;
     struct nk_rect s = nk_rect(r.x, r.y, r.w, STRIP), q;
     const char *typed;
     float x = s.x + 8.0f, y = s.y + 4.0f, h = 28.0f, right = s.x + s.w - 8.0f, count_w = r.w >= 700.0f ? 120.0f : 0.0f;
     int i, any, many;
-    char z[80];
-    gm_str g;
+    char z[160];
     i = edk_picked(k, AO_CONTEXT);
     i = i > 0 ? i : edk_picked(k, AO_HEAD);
     if (i == AM_EDIT) {
@@ -1183,31 +1172,30 @@ void air_low(airtab *t, struct nk_rect r)
         t->reveal = 2;
     }
     k->about = 0;
-    (void)edk_field(k, AF_FIND, nk_rect(x, y, minf(116.0f, right - 302.0f - x), h), t->find, "Find", 0);
+    (void)edk_field(k, AF_FIND, nk_rect(x, y, minf(116.0f, right - 302.0f - x), h), t->find, T(gui_scenario_table_find), 0);
     x += 124.0f;
     if (count_w > 0.0f) {
-        gm_str_init(&g, z, sizeof z);
-        gm_str_u64(&g, many ? (uint64_t)air_chosen(t) : (uint64_t)aed_count(e));
-        gm_str_puts(&g, many ? " chosen" : " aircraft");
+        const int n = many ? (int)air_chosen(t) : (int)aed_count(e);
+        (void)text_snprintf(z, sizeof z, many ? TN(gui_scenario_table_chosen, n) : TN(gui_scenario_table_aircraft, n), n);
         edk_label(k, nk_rect(x + 4.0f, y, count_w - 8.0f, h), z, k->f.f->small, many ? GW_ACCENT : GW_DIM, 0);
     }
     right -= 64.0f;
     q = nk_rect(right, y, 64.0f, h);
-    if (edk_drop_button(k, q, "More", EDK_PLAIN, 1, "Move, copy, sort"))
+    if (edk_drop_button(k, q, T(gui_scenario_table_more), EDK_PLAIN, 1, T(gui_scenario_table_more_hint)))
         context(t, q);
     right -= 66.0f;
     q = nk_rect(right, y, 60.0f, h);
-    if (edk_button(k, q, "Delete", EDK_PLAIN, any, any ? "Delete what is chosen (Del)" : "Choose a row first"))
+    if (edk_button(k, q, T(gui_scenario_table_delete), EDK_PLAIN, any, any ? T(gui_scenario_table_delete_hint) : T(gui_scenario_table_choose_row)))
         air_do(t, AM_DELETE, q);
     right -= 84.0f;
     q = nk_rect(right, y, 78.0f, h);
-    if (edk_button(k, q, "Duplicate", EDK_PLAIN, any, any ? "Another one like it, on the next free stand" : "Choose a row first"))
+    if (edk_button(k, q, T(gui_scenario_table_duplicate), EDK_PLAIN, any, any ? T(gui_scenario_table_duplicate_hint) : T(gui_scenario_table_choose_row)))
         air_do(t, AM_DUPLICATE, q);
     right -= 80.0f;
     q = nk_rect(right, y, 74.0f, h);
-    if (edk_button(k, q, "Fill down", EDK_PLAIN, many && t->low == AIR_TABLE,
-                   many ? "The column the cursor is in: all chosen rows get what the first one has; callsigns and stands go on counting (Ctrl+D)"
-                        : "Choose several rows first: Shift and the arrows, or drag over them"))
+    if (edk_button(k, q, T(gui_scenario_table_fill), EDK_PLAIN, many && t->low == AIR_TABLE,
+                   many ? T(gui_scenario_table_fill_hint)
+                        : T(gui_scenario_table_fill_none)))
         air_do(t, AM_FILL, q);
     q = nk_rect(r.x, r.y + STRIP, r.w, r.h - STRIP);
     if (t->low == AIR_TABLE)

@@ -169,7 +169,7 @@ namespace Openfsd.Adapters.Tests
                 Assert.Equal(0, WayHooks.Ran.Count, "the glue's code after the failure");
                 Assert.Equal("Paint", string.Join(",", Ways.Ran), "the client's own code after the failure");
                 Assert.Equal(2, said.Count, "one sentence for each click");
-                Assert.Equal("openfsd has stopped working in this window. Close it and start Sample again from the openfsd app.", said[0]);
+                Assert.Equal(Text.StatusRefusal("Sample"), said[0]);
                 Assert.Equal(8, w.Paint(7));
 
                 // While the client ends: refused as well, and nothing is shown.
