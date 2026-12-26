@@ -17,6 +17,7 @@
 #include "net/fjpool.h"
 #include "transport/internal.h"
 #include "transport/transport.h"
+#include "v2/msg.h"
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -54,6 +55,12 @@ typedef struct {
     int keylogs;
     uint64_t kl_cid[4];
     uint8_t kl_key[4][32];
+    /* voice frames received (on_voice) */
+    int voices, voice_bad, voice_late, voice_twice;
+    uint32_t voice_next;     /* the number after the highest so far */
+    uint64_t voice_last;     /* sim time of the latest */
+    uint64_t voice_wait_max; /* longest from microphone to on_voice */
+    uint8_t voice_seen[8192];
 } app;
 
 static void keylog_cb(void *ud, uint64_t dcid, const uint8_t key[32])
@@ -720,13 +727,13 @@ static uint64_t pump_messages(sim *s, sim_node *n, uint64_t now)
 {
     rel_state *r = n->ud;
     pair *p = r->p;
-    uint8_t buf[TP_MAX_MESSAGE];
+    uint8_t msg[TP_MAX_MESSAGE];
     (void)now;
     if (n == p->nc && p->ca.established) {
         while (r->sent_c < r->target) {
             size_t len = 4 + (size_t)(sim_rand(s) % 3000);
-            make_message(buf, r->sent_c, len);
-            if (tp_conn_send_message(p->cc, buf, len) != 0)
+            make_message(msg, r->sent_c, len);
+            if (tp_conn_send_message(p->cc, msg, len) != 0)
                 break;
             r->sent_c++;
         }
@@ -734,8 +741,8 @@ static uint64_t pump_messages(sim *s, sim_node *n, uint64_t now)
     if (n == p->ns && p->sa.established) {
         while (r->sent_s < r->target) {
             size_t len = 4 + (size_t)(sim_rand(s) % 600);
-            make_message(buf, r->sent_s, len);
-            if (tp_conn_send_message(p->sa.conn, buf, len) != 0)
+            make_message(msg, r->sent_s, len);
+            if (tp_conn_send_message(p->sa.conn, msg, len) != 0)
                 break;
             r->sent_s++;
         }
@@ -1268,6 +1275,52 @@ static void test_spoofing(void)
         T_ASSERT(tp_addr_eq(&cs.addr, &p.caddr)); /* no migration to the attacker */
     }
     T_EQ_INT(p.sa.msgs + p.sa.dgrams + p.sa.closed + p.sa.established, ev_before);
+    pair_free(&p);
+}
+
+/* A server's round has one time, and may read its sockets while it lasts: a
+ * packet built then acknowledges what came after that time. */
+static void test_ack_of_the_future(void)
+{
+    static const uint64_t before[] = {1, 7, 8, 1000, 10 * MS, 100 * MS};
+    pair p;
+    size_t i, n;
+    T_CASE("a packet built with a time from before the last arrival acknowledges it, and is well-formed");
+    pair_init(&p, 32);
+    pair_start(&p, 0);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    for (i = 0; i < sizeof before / sizeof *before; i++) {
+        uint8_t out[V2_MAX_PACKET];
+        tp_conn_stats at, then;
+        tp_packet pk;
+        tp_addr to;
+        int got = p.ca.dgrams, k;
+        sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+        /* An arrival whose ACK is owed, and not sent yet. */
+        T_EQ_INT(tp_conn_queue_datagram(p.cc, 1, "x", 1, 1, 5000u + i), 0);
+        tp_conn_get_stats(p.sa.conn, &at);
+        for (k = 0; k < 400; k++) {
+            sim_run(&p.s, p.s.now + MS / 2u, NULL, NULL);
+            tp_conn_get_stats(p.sa.conn, &then);
+            if (then.last_rx_us > at.last_rx_us)
+                break;
+        }
+        T_ASSERT(k < 400);
+        T_EQ_INT(tp_conn_packet_begin_mt(p.sa.conn, sim_node_now(p.ns) - before[i], &pk), 0);
+        T_ASSERT(pk.has_ack);
+        T_EQ_INT(tp_packet_add_datagram(&pk, 1, "y", 1, 6000u + i), 0);
+        n = tp_conn_packet_finish(&pk, out, sizeof out, &to);
+        tp_conn_packet_settle(p.sa.conn);
+        T_ASSERT(n > 0);
+        sim_inject(&p.s, &p.saddr, &p.caddr, out, n, 1 * MS);
+        sim_run(&p.s, p.s.now + 200 * MS, NULL, NULL);
+        T_EQ_INT(p.ca.dgrams, got + 1);
+        T_EQ_INT(p.ca.closed, 0);
+        T_EQ_INT(p.sa.closed, 0);
+        if (p.ca.closed || p.sa.closed)
+            break;
+    }
     pair_free(&p);
 }
 
@@ -2617,6 +2670,8 @@ static void test_many_clients(void)
     sim_free(&s);
 }
 
+static void on_voice(void *ud, const tp_voice_rx *v);
+
 static void test_random_frames(void)
 {
     pair p;
@@ -2629,6 +2684,8 @@ static void test_random_frames(void)
             if (i)
                 pair_free(&p);
             pair_init(&p, 200u + (uint64_t)i);
+            if (i % 60)
+                p.scfg.on_voice = on_voice; /* otherwise VOICE is an unknown frame */
             pair_start(&p, 0);
             pair_connect(&p);
             sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
@@ -2637,7 +2694,7 @@ static void test_random_frames(void)
             continue;
         n = 1 + (size_t)(sim_rand(&p.s) % 200);
         sim_random_cb(&p.s, pt, n);
-        pt[0] = (uint8_t)(sim_rand(&p.s) % 12);
+        pt[0] = (uint8_t)(sim_rand(&p.s) % 13);
         if (tp_conn_inject_plaintext(p.sa.conn, sim_node_now(p.ns), pt, n) != 0) {
             closed++;
             p.sa.conn = NULL;
@@ -2827,6 +2884,1314 @@ static void test_packet_build_mt(void)
     sim_free(&s);
 }
 
+/* ---- voice ------------------------------------------------------------------------------------------- */
+
+#define VT 3u /* datagram type of the frames here: any */
+
+static void on_voice(void *ud, const tp_voice_rx *v)
+{
+    app *a = ud;
+    uint32_t seq;
+    uint64_t at = 0, wait;
+    size_t i;
+    a->voices++;
+    if (v->type != VT || v->len < 12 || v->conn == NULL) {
+        a->voice_bad++;
+        return;
+    }
+    seq = (uint32_t)v->data[0] << 24 | (uint32_t)v->data[1] << 16 | (uint32_t)v->data[2] << 8 | v->data[3];
+    for (i = 4; i < 12; i++)
+        at = at << 8 | v->data[i];
+    for (i = 12; i < v->len; i++)
+        if (v->data[i] != (uint8_t)(seq + i))
+            a->voice_bad++;
+    if (seq < sizeof a->voice_seen && a->voice_seen[seq]++)
+        a->voice_twice++;
+    if (seq < a->voice_next)
+        a->voice_late++;
+    else
+        a->voice_next = seq + 1u;
+    a->voice_last = a->s->now;
+    wait = a->s->now - at;
+    if (wait > a->voice_wait_max)
+        a->voice_wait_max = wait;
+}
+
+static size_t voice_body(uint8_t *b, uint32_t seq, uint64_t at, size_t len)
+{
+    size_t i;
+    b[0] = (uint8_t)(seq >> 24);
+    b[1] = (uint8_t)(seq >> 16);
+    b[2] = (uint8_t)(seq >> 8);
+    b[3] = (uint8_t)seq;
+    for (i = 0; i < 8; i++)
+        b[4 + i] = (uint8_t)(at >> (56 - 8 * i));
+    for (i = 12; i < len; i++)
+        b[i] = (uint8_t)(seq + i);
+    return len;
+}
+
+/* Someone who talks on a connection: a frame every `every` us from `from` on. */
+typedef struct {
+    tp_conn **conn;
+    uint64_t next, every;
+    uint32_t seq, max;
+    size_t len;
+    unsigned dropped;
+} talker;
+
+static int talk_once(sim *s, sim_node *n, tp_conn *c, uint32_t seq, size_t len)
+{
+    uint8_t body[TP_MAX_VOICE], out[V2_MAX_PACKET];
+    tp_addr to;
+    size_t k = tp_conn_voice(c, sim_node_now(n), VT, body, voice_body(body, seq, s->now, len), out, sizeof out, &to);
+    if (k)
+        sim_transmit(s, n, &to, out, k);
+    return k > 0;
+}
+
+static uint64_t pump_talk(sim *s, sim_node *n, uint64_t now)
+{
+    talker *t = n->ud;
+    if (*t->conn == NULL || t->seq >= t->max)
+        return UINT64_MAX;
+    if (now < t->next)
+        return t->next;
+    t->dropped += !talk_once(s, n, *t->conn, t->seq, t->len);
+    t->seq++;
+    t->next = now + t->every;
+    return t->seq < t->max ? t->next : UINT64_MAX;
+}
+
+static void talk(talker *t, sim_node *n, tp_conn **conn, uint32_t frames)
+{
+    memset(t, 0, sizeof *t);
+    t->conn = conn;
+    t->next = sim_node_now(n);
+    t->every = 20 * MS;
+    t->max = frames;
+    t->len = 85;
+    n->pump = pump_talk;
+    n->ud = t;
+}
+
+static void voice_pair(pair *p, uint64_t seed, const sim_link *l, int agreed)
+{
+    pair_init(p, seed);
+    p->scfg.on_voice = p->ccfg.on_voice = on_voice;
+    pair_start(p, 0);
+    set_links(p, l, l);
+    pair_connect(p);
+    sim_run(&p->s, p->s.now + 5 * SEC, both_up, p);
+    T_ASSERT(p->sa.conn != NULL && p->cc != NULL);
+    if (agreed) {
+        T_EQ_INT(tp_conn_set_caps(p->cc, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+        T_EQ_INT(tp_conn_set_caps(p->sa.conn, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+    }
+}
+
+static sim_link voice_link(uint64_t delay)
+{
+    sim_link l;
+    memset(&l, 0, sizeof l);
+    l.delay_us = delay;
+    return l;
+}
+
+/* Every packet whose fate the talker knows went the way it says. */
+static void check_voice_counts(const tp_conn_stats *st, int heard, unsigned slack)
+{
+    T_ASSERT(st->voice_acked + st->voice_lost <= st->voice_sent);
+    T_ASSERT(st->voice_acked + st->voice_lost + slack >= st->voice_sent);
+    T_ASSERT(st->voice_acked <= (uint64_t)heard && st->voice_acked + slack >= (uint64_t)heard);
+}
+
+static void test_voice_negotiation(void)
+{
+    pair p;
+    sim_link l = voice_link(20 * MS);
+    tp_conn_stats st;
+    tp_voice_batch *b;
+    const tp_voice_packet *pk;
+    tp_voice_to to;
+    uint8_t body[TP_MAX_VOICE + 1], out[V2_MAX_PACKET];
+    tp_addr addr;
+    uint64_t seen;
+    T_CASE("voice: nothing is sent before both sides announced it");
+    voice_pair(&p, 301, &l, 0);
+    memset(body, 0, sizeof body);
+    seen = p.nc->sent_pkts;
+    T_EQ_INT(tp_conn_can_voice(p.cc), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 0);
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE, 0), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 0);
+    T_EQ_INT(tp_conn_set_caps(p.cc, 0, V2_CAP_VOICE), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 0);
+    T_EQ_INT(tp_conn_set_caps(p.cc, ~(uint64_t)V2_CAP_VOICE, ~(uint64_t)0), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 0);
+    b = tp_voice_batch_new(p.cli);
+    T_ASSERT(b != NULL);
+    memset(&to, 0, sizeof to);
+    to.conn = p.cc;
+    T_EQ_INT(tp_voice_add(b, sim_node_now(p.nc), VT, &to, 1, body, 80), 1); /* taken, and dropped */
+    tp_voice_seal(b);
+    T_EQ_INT(tp_voice_packets(b, &pk), 0);
+    tp_conn_get_stats(p.cc, &st);
+    T_EQ_INT(st.voice_sent, 0);
+    T_EQ_INT(st.voice_refused, 5);
+    T_EQ_INT(p.nc->sent_pkts - seen, 0);
+
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE | 1u, V2_CAP_VOICE | 2u), 1);
+    T_EQ_INT(tp_conn_can_voice(p.cc), 1);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 1);
+    T_CASE("voice: frames too large are refused, the largest goes");
+    T_EQ_INT(tp_conn_voice(p.cc, sim_node_now(p.nc), VT, body, TP_MAX_VOICE + 1u, out, sizeof out, &addr), 0);
+    T_EQ_INT(tp_conn_voice(p.cc, sim_node_now(p.nc), VT, body, 85, out, V2_MAX_PACKET - 1u, &addr), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 1, TP_MAX_VOICE), 1);
+    sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.voices, 2);
+    T_EQ_INT(p.sa.voice_bad, 0);
+
+    T_CASE("voice: taking the capability back turns it off");
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE, 0), 0);
+    T_EQ_INT(tp_conn_can_voice(p.cc), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 2, 85), 0);
+    sim_run(&p.s, p.s.now + 3 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.voices, 2);
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 3, 85), 1);
+    tp_conn_close(p.cc, 0, "bye");
+    T_EQ_INT(tp_conn_can_voice(p.cc), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 4, 85), 0);
+    sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.closed, 1);
+    T_EQ_INT(p.sa.close_code, 0);
+    tp_voice_batch_free(b);
+    pair_free(&p);
+
+    T_CASE("voice: no capability without on_voice, none before the connection is up");
+    pair_init(&p, 302);
+    pair_start(&p, 0);
+    pair_connect(&p);
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE, V2_CAP_VOICE), 0);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE, V2_CAP_VOICE), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 0);
+    pair_free(&p);
+}
+
+/* A session as releases before voice have it: login, messages and motion
+ * both ways over a bad link, a change of address, silence. Returns a hash of
+ * every datagram both sides sent, with its time and addresses. */
+typedef struct {
+    pair *p;
+    uint64_t h, next[2], packets;
+    uint32_t seq[2];
+    int voice; /* try to send voice too */
+} compat_run;
+
+static void compat_mix(compat_run *r, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    while (n--)
+        r->h = (r->h ^ *b++) * 0x100000001b3ull; /* FNV-1a */
+}
+
+static void compat_tap(void *ud, const sim_node *from, const tp_addr *src, const tp_addr *dst, const uint8_t *p,
+                       size_t n, int delivered)
+{
+    compat_run *r = ud;
+    uint8_t t[8];
+    int i;
+    (void)from;
+    if (delivered)
+        return;
+    for (i = 0; i < 8; i++)
+        t[i] = (uint8_t)(r->p->s.now >> (8 * i));
+    compat_mix(r, t, sizeof t);
+    compat_mix(r, src->ip, 4);
+    compat_mix(r, dst->ip, 4);
+    compat_mix(r, p, n);
+    r->packets++;
+}
+
+static uint64_t compat_pump(sim *s, sim_node *n, uint64_t now)
+{
+    compat_run *r = n->ud;
+    int srv = n == r->p->ns;
+    tp_conn *c = srv ? r->p->sa.conn : r->p->ca.conn;
+    uint8_t m[300];
+    if (c == NULL || r->seq[srv] >= 500)
+        return UINT64_MAX;
+    if (now >= r->next[srv]) {
+        uint32_t k = r->seq[srv]++;
+        memset(m, (int)k, sizeof m);
+        (void)tp_conn_queue_datagram(c, 1, m, 40 + k % 200, 1, k);
+        if (k % 10 == 0)
+            (void)tp_conn_send_message(c, m, make_message(m, k / 10, 20 + k % 250));
+        if (r->voice)
+            T_EQ_INT(talk_once(s, n, c, k, 85), 0);
+        r->next[srv] = now + 20 * MS;
+    }
+    return r->next[srv];
+}
+
+static uint64_t compat_hash(int voice)
+{
+    pair p;
+    compat_run r;
+    sim_link l;
+    uint64_t t0;
+    memset(&r, 0, sizeof r);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 25 * MS;
+    l.jitter_us = 5 * MS;
+    l.loss = 0.05;
+    l.bw = 100000;
+    l.queue_bytes = 20000;
+    pair_init(&p, 777);
+    t0 = p.s.now;
+    if (voice)
+        p.scfg.on_voice = p.ccfg.on_voice = on_voice;
+    p.sa.issue_token = "again";
+    pair_start(&p, 123456);
+    set_links(&p, &l, &l);
+    r.p = &p;
+    r.h = 0xcbf29ce484222325ull;
+    r.voice = voice;
+    p.s.tap = compat_tap;
+    p.s.tap_ud = &r;
+    p.nc->pump = p.ns->pump = compat_pump;
+    p.nc->ud = p.ns->ud = &r;
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 5 * SEC, both_up, &p);
+    if (voice) { /* one side announces it, the other is of a release that has none */
+        T_EQ_INT(tp_conn_set_caps(p.sa.conn, V2_CAP_VOICE | 7u, 7u), 0);
+        T_EQ_INT(tp_conn_set_caps(p.ca.conn, 7u, V2_CAP_VOICE | 7u), 0);
+    }
+    sim_run(&p.s, t0 + 7 * SEC, NULL, NULL);
+    p.nc->addr = sim_addr4(10, 0, 0, 2, 6001);
+    sim_run(&p.s, t0 + 30 * SEC, NULL, NULL);
+    p.ns->out.down = 1;
+    sim_run(&p.s, t0 + 40 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.msg_errors + p.ca.msg_errors, 0);
+    T_EQ_INT(p.sa.addr_changed, 1);
+    T_ASSERT(r.packets > 1000 && p.sa.msgs == 50 && p.ca.msgs == 50 && p.ca.failovers > 0);
+    pair_free(&p);
+    return r.h;
+}
+
+/* What the release before voice sent in this session. It tells that voice
+ * changed nothing for connections without it; whoever changes on purpose
+ * what the transport sends, or when, puts the new number here. */
+#define COMPAT_HASH 0xef6e14df9bde10c0ull
+
+static void test_voice_compat(void)
+{
+    uint64_t was = compat_hash(0), is = compat_hash(1);
+    T_CASE("voice: without the capability every datagram is the same as before voice, to the byte and microsecond");
+    if (was != COMPAT_HASH)
+        fprintf(stderr, "compat hash 0x%016llx\n", (unsigned long long)was);
+    T_ASSERT(was == COMPAT_HASH);
+    T_ASSERT(is == was);
+}
+
+static void test_voice_unknown(void)
+{
+    pair p;
+    uint8_t pt[8] = {V2_FRAME_VOICE, VT, 4, 'o', 'p', 'u', 's', 0};
+    T_CASE("voice: an endpoint without voice closes on the frame, as releases before it do");
+    pair_init(&p, 303);
+    pair_start(&p, 0);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    T_ASSERT(tp_conn_inject_plaintext(p.sa.conn, sim_node_now(p.ns), pt, 7) != 0);
+    T_EQ_INT(p.sa.closed, 1);
+    T_EQ_INT(p.sa.close_code, TP_CLOSE_PROTOCOL);
+    pair_free(&p);
+
+    T_CASE("voice: received before the peer's capabilities are known (packets overtake each other)");
+    pair_init(&p, 304);
+    p.scfg.on_voice = p.ccfg.on_voice = on_voice;
+    pair_start(&p, 0);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 1);
+    sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.voices, 1);
+    T_EQ_INT(p.sa.closed + p.ca.closed, 0);
+    pair_free(&p);
+}
+
+static void test_voice_quality(void)
+{
+    pair p;
+    sim_link l = voice_link(40 * MS), slow = voice_link(90 * MS);
+    talker t;
+    tp_conn_stats st;
+    uint64_t t0;
+    T_CASE("voice: every frame arrives after the path's delay and no later, in the receive pass");
+    voice_pair(&p, 310, &l, 1);
+    talk(&t, p.nc, &p.cc, 1500);
+    sim_run(&p.s, p.s.now + 31 * SEC, NULL, NULL);
+    T_EQ_INT(t.dropped, 0);
+    T_EQ_INT(p.sa.voices, 1500);
+    T_EQ_INT(p.sa.voice_bad + p.sa.voice_late + p.sa.voice_twice, 0);
+    T_EQ_INT(p.sa.voice_wait_max, 40 * MS);
+    T_EQ_INT(p.sa.dgrams + p.sa.msgs + p.sa.msg_errors, 0);
+    tp_conn_get_stats(p.cc, &st);
+    T_EQ_INT(st.voice_sent, 1500);
+    T_EQ_INT(st.voice_lost, 0);
+    check_voice_counts(&st, 1500, 30);
+    tp_conn_get_stats(p.sa.conn, &st);
+    T_EQ_INT(st.voice_received, 1500);
+    T_EQ_INT(st.voice_sent, 0);
+    pair_free(&p);
+
+    T_CASE("voice: the round trip time stays known while there is nothing but voice");
+    voice_pair(&p, 311, &l, 1);
+    talk(&t, p.ns, &p.sa.conn, 4000);
+    sim_run(&p.s, p.s.now + 10 * SEC, NULL, NULL);
+    tp_conn_get_stats(p.sa.conn, &st);
+    T_ASSERT(st.srtt_us >= 79 * MS && st.srtt_us < 90 * MS);
+    set_links(&p, &slow, &slow);
+    t0 = p.s.now;
+    while (p.s.now < t0 + 20 * SEC && st.srtt_us < 170 * MS) {
+        sim_run(&p.s, p.s.now + 100 * MS, NULL, NULL);
+        tp_conn_get_stats(p.sa.conn, &st);
+    }
+    T_ASSERT(p.s.now - t0 < 12 * SEC); /* about 25 samples of an average with a weight of 1/8 */
+    T_ASSERT(st.srtt_us < 190 * MS);
+    pair_free(&p);
+}
+
+static void test_voice_loss(void)
+{
+    pair p;
+    sim_link l = voice_link(40 * MS);
+    talker t;
+    tp_conn_stats st, before;
+    uint64_t sent;
+    T_CASE("voice: loss is counted, never sent again, and leaves the congestion window alone");
+    voice_pair(&p, 320, &l, 1);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    tp_conn_get_stats(p.sa.conn, &before);
+    l.loss = 0.15;
+    set_links(&p, &l, &l);
+    talk(&t, p.ns, &p.sa.conn, 3000);
+    sent = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 60 * SEC, NULL, NULL);
+    p.ns->out.loss = p.nc->out.loss = 0;
+    sim_run(&p.s, p.s.now + 3 * SEC, NULL, NULL);
+    T_EQ_INT(t.dropped, 0);
+    tp_conn_get_stats(p.sa.conn, &st);
+    T_EQ_INT(st.voice_sent, 3000);
+    T_EQ_INT(p.ca.voice_twice + p.ca.voice_late + p.ca.voice_bad, 0);
+    T_ASSERT(p.ca.voices > 2400 && p.ca.voices < 2700);
+    check_voice_counts(&st, p.ca.voices, 60);
+    T_ASSERT(st.voice_lost > 300 && st.voice_lost <= 3000u - (unsigned)p.ca.voices);
+    T_ASSERT(st.packets_lost - before.packets_lost < 40); /* answers to keepalives and the like */
+    T_ASSERT(st.cwnd >= before.cwnd);
+    /* Voice, the answers to about 60 keepalives, and hardly a probe more. */
+    T_ASSERT(p.ns->sent_pkts - sent < 3000 + 63 + 80);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+}
+
+static void test_voice_reorder(void)
+{
+    pair p;
+    sim_link l = voice_link(30 * MS);
+    talker t;
+    tp_conn_stats st;
+    T_CASE("voice: frames that overtake each other are handed over as they come, and are not called lost");
+    voice_pair(&p, 330, &l, 1);
+    l.reorder = 0.2;
+    l.reorder_us = 25 * MS; /* the next frame overtakes it, and maybe a keepalive */
+    l.dup = 0.1;
+    set_links(&p, &l, &l);
+    talk(&t, p.nc, &p.cc, 2000);
+    sim_run(&p.s, p.s.now + 42 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.voices, 2000);
+    T_EQ_INT(p.sa.voice_twice + p.sa.voice_bad, 0);
+    T_ASSERT(p.sa.voice_late > 200);
+    T_EQ_INT(p.sa.voice_wait_max, 55 * MS);
+    tp_conn_get_stats(p.cc, &st);
+    T_EQ_INT(st.voice_lost, 0);
+    check_voice_counts(&st, 2000, 30);
+    pair_free(&p);
+}
+
+/* Fill the stream's send buffer and the datagram queue of c. */
+static void stuff(tp_conn *c, uint32_t *seq)
+{
+    static uint8_t m[16000];
+    int i;
+    while (tp_conn_send_message(c, m, make_message(m, *seq, sizeof m)) == 0)
+        (*seq)++;
+    for (i = 0; i < 64; i++)
+        (void)tp_conn_queue_datagram(c, 7, m, 1000, 1, DG_MAX);
+}
+
+static uint64_t pump_stuff_and_talk(sim *s, sim_node *n, uint64_t now)
+{
+    talker *t = n->ud;
+    stuff(*t->conn, &t->seq);
+    if (now < t->next)
+        return t->next;
+    t->dropped += !talk_once(s, n, *t->conn, t->max++, t->len);
+    return t->next = now + t->every;
+}
+
+static void test_voice_full_window(void)
+{
+    pair p;
+    sim_link l = voice_link(30 * MS);
+    talker t;
+    tp_conn_stats st;
+    tp_packet pk;
+    uint32_t seq = 0;
+    int i;
+    T_CASE("voice: leaves at once with the congestion window and every queue full");
+    voice_pair(&p, 340, &l, 1);
+    sim_run(&p.s, p.s.now + 2 * SEC, NULL, NULL);
+    p.ns->out.down = 1; /* the client's packets arrive, their ACKs do not */
+    stuff(p.cc, &seq);
+    sim_run(&p.s, p.s.now + 200 * MS, NULL, NULL);
+    stuff(p.cc, &seq);
+    tp_conn_get_stats(p.cc, &st);
+    T_ASSERT(st.bytes_in_flight + TP_MSS > st.cwnd);
+    T_ASSERT(tp_conn_packet_begin(p.cc, sim_node_now(p.nc), &pk) != 0 || !pk.data_allowed);
+    p.sa.voices = 0;
+    for (i = 0; i < 25; i++) {
+        T_EQ_INT(talk_once(&p.s, p.nc, p.cc, (uint32_t)i, 85), 1);
+        sim_run(&p.s, p.s.now + 20 * MS, NULL, NULL);
+    }
+    sim_run(&p.s, p.s.now + 30 * MS, NULL, NULL);
+    T_EQ_INT(p.sa.voices, 25);
+    T_EQ_INT(p.sa.voice_wait_max, 30 * MS);
+    pair_free(&p);
+
+    T_CASE("voice: a transfer at the edge of the budget leaves it its turn, and loses little by it");
+    voice_pair(&p, 341, &l, 1);
+    talk(&t, p.nc, &p.cc, 0);
+    p.nc->pump = pump_stuff_and_talk;
+    sim_run(&p.s, p.s.now + 10 * SEC, NULL, NULL);
+    T_ASSERT(t.max >= 499);
+    T_EQ_INT(t.dropped, 0);
+    T_ASSERT(p.sa.voices >= 497);
+    T_EQ_INT(p.sa.voice_wait_max, 30 * MS);
+    T_EQ_INT(p.sa.msg_errors, 0);
+    /* 512 KiB/s for 10 s, less the start */
+    T_ASSERT(p.sa.msg_bytes + p.sa.dgram_bytes > 4000000);
+    pair_free(&p);
+}
+
+static void test_voice_window_kept(void)
+{
+    pair p[2];
+    sim_link l = voice_link(40 * MS);
+    talker t[2];
+    tp_conn_stats st[2], mid;
+    uint32_t seq[2] = {0, 0};
+    int i;
+    T_CASE("voice: a minute of it does not make the connection forget the path's bandwidth");
+    for (i = 0; i < 2; i++) {
+        uint32_t k;
+        voice_pair(&p[i], 350, &l, 1);
+        for (k = 0; k < 20; k++) {
+            stuff(p[i].sa.conn, &seq[i]);
+            sim_run(&p[i].s, p[i].s.now + 100 * MS, NULL, NULL);
+        }
+        sim_run(&p[i].s, p[i].s.now + 3 * SEC, NULL, NULL);
+        tp_conn_get_stats(p[i].sa.conn, &mid);
+        T_ASSERT(mid.btl_bw > 200000);
+        if (i)
+            talk(&t[i], p[i].ns, &p[i].sa.conn, 3000);
+        sim_run(&p[i].s, p[i].s.now + 61 * SEC, NULL, NULL);
+        tp_conn_get_stats(p[i].sa.conn, &st[i]);
+    }
+    T_EQ_INT(p[1].ca.voices, 3000);
+    /* As on a connection that was silent for the minute. */
+    T_ASSERT(st[1].btl_bw >= st[0].btl_bw && st[1].cwnd >= st[0].cwnd);
+    pair_free(&p[0]);
+    pair_free(&p[1]);
+}
+
+static void test_voice_budget(void)
+{
+    pair p;
+    sim_link l = voice_link(10 * MS);
+    tp_conn_stats st;
+    uint64_t t0, bytes;
+    int i, went = 0, first = 0;
+    T_CASE("voice: over the connection's budget it is dropped and counted, not queued");
+    pair_init(&p, 360);
+    p.scfg.on_voice = p.ccfg.on_voice = on_voice;
+    p.scfg.budget_bytes_per_s = 4000; /* a third of what this talker needs */
+    pair_start(&p, 0);
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    T_EQ_INT(tp_conn_set_caps(p.sa.conn, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+    sim_run(&p.s, p.s.now + 3 * SEC, NULL, NULL);
+    t0 = p.s.now;
+    tp_conn_get_stats(p.sa.conn, &st);
+    bytes = st.bytes_sent;
+    for (i = 0; i < 100; i++) /* more than the burst at one instant */
+        first += talk_once(&p.s, p.ns, p.sa.conn, (uint32_t)i, 200);
+    T_ASSERT(first >= 10 && first <= 12);
+    went = first;
+    for (; i < 1000; i++) {
+        went += talk_once(&p.s, p.ns, p.sa.conn, (uint32_t)i, 200);
+        sim_run(&p.s, p.s.now + 20 * MS, NULL, NULL);
+    }
+    tp_conn_get_stats(p.sa.conn, &st);
+    T_EQ_INT(st.voice_sent, went);
+    T_EQ_INT(st.voice_dropped_budget, 1000 - went);
+    T_ASSERT(st.bytes_sent - bytes <= 4000u * (p.s.now - t0) / SEC + 2u * TP_MSS + V2_MAX_PACKET);
+    T_ASSERT(st.bytes_sent - bytes >= 4000u * (p.s.now - t0) / SEC * 9u / 10u);
+    sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(p.ca.voices, went); /* nothing came later */
+    T_ASSERT(p.ca.voice_wait_max == 10 * MS);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+}
+
+/* More voice for one listener than his budget holds, and other data for him. */
+typedef struct {
+    talker t;
+    int what;      /* 0 the reliable stream, 1 queued datagrams, 2 snapshots at 30 Hz, 3 nothing */
+    uint32_t seq;
+    uint64_t snap; /* when the next one is due */
+    unsigned snaps, snapped;
+} overload;
+
+static uint64_t pump_overload(sim *s, sim_node *n, uint64_t now)
+{
+    static uint8_t m[600];
+    overload *o = n->ud;
+    tp_conn *c = *o->t.conn;
+    while (now >= o->t.next) { /* the frames first, as in the driver */
+        o->t.dropped += !talk_once(s, n, c, o->t.seq++, o->t.len);
+        o->t.next += o->t.every;
+    }
+    if (o->what == 0 && tp_conn_stream_pending(c) < 8000) {
+        while (tp_conn_stream_pending(c) < 16000 && tp_conn_send_message(c, m, make_message(m, o->seq, 500)) == 0)
+            o->seq++;
+    }
+    if (o->what == 1 && o->snap <= now) {
+        (void)tp_conn_queue_datagram(c, 7, m, sizeof m, 1, DG_MAX);
+        o->snap = now + 40 * MS;
+    }
+    if (o->what == 2 && o->snap <= now) {
+        tp_packet pk;
+        uint8_t out[V2_MAX_PACKET];
+        tp_addr to;
+        size_t k;
+        o->snap = now + 33333;
+        o->snaps++;
+        if (tp_conn_packet_begin_mt(c, now, &pk) == 0) {
+            o->snapped += tp_packet_add_datagram(&pk, 7, m, sizeof m, DG_MAX) == 0;
+            k = tp_conn_packet_finish(&pk, out, sizeof out, &to);
+            if (k)
+                sim_transmit(s, n, &to, out, k);
+            tp_conn_packet_settle(c);
+        }
+    }
+    return o->t.next;
+}
+
+static void test_voice_starves_nothing(void)
+{
+    static const uint64_t rates[] = {512u * 1024u, 16u * 1024u};
+    uint64_t voice_alone[2] = {0, 0};
+    int what, r;
+    T_CASE("voice: with more of it than the budget holds, other data still has its turn every 50 ms");
+    for (r = 0; r < 2; r++)
+        for (what = 3; what >= 0; what--) {
+            static pair p; /* large; pair_init clears it */
+            sim_link l = voice_link(10 * MS);
+            overload o;
+            tp_conn_stats st0, st;
+            uint64_t t0, last, gap = 0, had = 0, turn = 50 * MS;
+            pair_init(&p, 365);
+            p.scfg.on_voice = p.ccfg.on_voice = on_voice;
+            p.scfg.budget_bytes_per_s = rates[r];
+            pair_start(&p, 0);
+            set_links(&p, &l, &l);
+            pair_connect(&p);
+            sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+            T_EQ_INT(tp_conn_set_caps(p.sa.conn, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+            sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+            memset(&o, 0, sizeof o);
+            o.what = 3;
+            o.t.conn = &p.sa.conn;
+            o.t.len = 85;
+            o.t.every = 115u * SEC / (2u * rates[r]); /* twice the budget */
+            o.t.next = sim_node_now(p.ns);
+            p.ns->pump = pump_overload;
+            p.ns->ud = &o;
+            sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL); /* the burst is used up */
+            o.what = what;
+            tp_conn_get_stats(p.sa.conn, &st0);
+            t0 = last = p.s.now;
+            while (p.s.now < t0 + 4 * SEC) {
+                uint64_t got;
+                sim_run(&p.s, p.s.now + 1 * MS, NULL, NULL);
+                got = p.ca.msg_bytes + p.ca.dgram_bytes;
+                if (got != had) {
+                    had = got;
+                    last = p.s.now;
+                } else if (p.s.now - last > gap) {
+                    gap = p.s.now - last;
+                }
+            }
+            tp_conn_get_stats(p.sa.conn, &st);
+            st.bytes_sent -= st0.bytes_sent;
+            st.voice_sent -= st0.voice_sent;
+            if (getenv("TP_VERBOSE") != NULL)
+                fprintf(stderr, "overload: budget %llu, what %d: %llu bytes of data in 4 s, longest gap %llu ms, voice %llu of %llu, all %llu\n",
+                        (unsigned long long)rates[r], what, (unsigned long long)had, (unsigned long long)gap / MS,
+                        (unsigned long long)st.voice_sent, (unsigned long long)(4u * SEC / o.t.every),
+                        (unsigned long long)st.bytes_sent);
+            /* the budget is kept whatever happens */
+            T_ASSERT(st.bytes_sent <= 4u * rates[r] + 3u * V2_MAX_PACKET);
+            if (what == 3) {
+                voice_alone[r] = st.voice_sent;
+                pair_free(&p);
+                continue;
+            }
+            if (r == 1) /* a small budget: a full packet a turn may be an eighth of it */
+                turn = 8u * TP_MSS * SEC / rates[r];
+            if (what == 1)
+                turn += 40 * MS; /* none waits before */
+            if (what == 2)
+                turn += 34 * MS; /* the next snapshot */
+            T_ASSERT(gap <= turn + 12 * MS); /* and the way */
+            T_ASSERT(had >= 4 * SEC / (turn + 12 * MS) * 500u);
+            T_ASSERT(st.voice_sent >= voice_alone[r] * 80u / 100u);
+            if (r == 0)
+                T_ASSERT(st.voice_sent >= voice_alone[r] * 93u / 100u);
+            T_EQ_INT(p.ca.msg_errors, 0);
+            pair_free(&p);
+        }
+}
+
+/* What is due can be sent (see turn()), with voice at the same time, up to
+ * more than the budget holds. */
+static void test_voice_due(void)
+{
+    static uint8_t junk[3000];
+    uint8_t body[TP_MAX_VOICE], out[V2_MAX_PACKET];
+    unsigned round, circles = 0, over = 0, went = 0, held = 0, moves = 0;
+    T_CASE("voice: whatever is said meanwhile, nothing stays due that cannot be sent");
+    memset(body, 0, sizeof body);
+    for (round = 0; round < 80; round++) {
+        static pair p; /* large; pair_init clears it */
+        forger f;
+        sim_link l = voice_link(10 * MS);
+        int client = round % 4u != 3u;
+        unsigned k;
+        voice_pair(&p, 5200 + round, &l, 1);
+        forger_init(&f, &p, client);
+        if (round % 5u == 4u)
+            tp_conn_set_budget(f.c, 1000u + sim_rand(&p.s) % 200000u);
+        for (k = 0; k < 300 && !gone(&f); k++) {
+            sim *s = &p.s;
+            unsigned act = (unsigned)(sim_rand(s) % 16u), i, n;
+            uint64_t due;
+            if (act == 0 && client) {
+                f.addr = sim_addr4(10, 0, 0, 2, (uint16_t)(7000 + sim_rand(s) % 5u));
+                moves++;
+            }
+            if (act < 5) {
+                forge_any(s, &f, client);
+            } else if (act < 7) {
+                tp_conn_send_message(f.c, junk, (size_t)(1 + sim_rand(s) % sizeof junk));
+            } else if (act < 9) {
+                tp_conn_queue_datagram(f.c, 3, junk, (size_t)(sim_rand(s) % (TP_MAX_DATAGRAM + 1u)), 0, DG_MAX);
+            } else {
+                n = (unsigned)(1 + sim_rand(s) % (act == 9 ? 120u : 8u));
+                for (i = 0; i < n; i++) {
+                    tp_addr to;
+                    size_t len = tp_conn_voice(f.c, f.now, VT, body, (size_t)(sim_rand(s) % (TP_MAX_VOICE + 1u)), out,
+                                               sizeof out, &to);
+                    went += len > 0;
+                    held += len == 0;
+                }
+            }
+            circles += !turn(f.ep, f.now);
+            if (gone(&f))
+                break;
+            over += f.c->path_validating && f.c->path_tx > 3u * f.c->path_rx;
+            due = tp_endpoint_next_timeout(f.ep);
+            if (sim_rand(s) % 3u == 0 && due != UINT64_MAX && due < f.now + 100 * MS)
+                f.now = due;
+            else
+                f.now += sim_rand(s) % 20000u;
+            circles += !turn(f.ep, f.now);
+        }
+        pair_free(&p);
+    }
+    T_ASSERT(went > 10000 && held > 1000 && moves > 500);
+    T_EQ_INT(circles, 0);
+    T_EQ_INT(over, 0);
+}
+
+typedef struct {
+    tp_addr addr;
+    uint64_t out, in; /* bytes to and from it, as the server sees them */
+    uint64_t worst;   /* most that went out beyond three times what had come in */
+    int stop;         /* the address is validated: no limit any more */
+    pair *p;
+} path_watch;
+
+static void path_tap(void *ud, const sim_node *at, const tp_addr *src, const tp_addr *dst, const uint8_t *p, size_t n,
+                     int delivered)
+{
+    path_watch *w = ud;
+    (void)p;
+    if (w->stop)
+        return;
+    if (delivered && at == w->p->ns && tp_addr_eq(src, &w->addr))
+        w->in += n;
+    if (!delivered && at == w->p->ns && tp_addr_eq(dst, &w->addr)) {
+        w->out += n;
+        if (w->out > 3u * w->in && w->out - 3u * w->in > w->worst)
+            w->worst = w->out - 3u * w->in;
+    }
+}
+
+static int moved(void *ud)
+{
+    path_watch *w = ud;
+    return w->p->sa.addr_changed > 0;
+}
+
+static void test_voice_migration(void)
+{
+    pair p;
+    sim_link l = voice_link(20 * MS);
+    talker up, down;
+    path_watch w;
+    tp_conn_stats st;
+    int heard, i, sent = 0;
+    T_CASE("voice: the talker's address changes in the middle of a transmission");
+    voice_pair(&p, 370, &l, 1);
+    talk(&up, p.nc, &p.cc, 1000);
+    talk(&down, p.ns, &p.sa.conn, 1000);
+    down.len = 200;
+    sim_run(&p.s, p.s.now + 5 * SEC + 7 * MS, NULL, NULL);
+    memset(&w, 0, sizeof w);
+    w.p = &p;
+    w.addr = sim_addr4(10, 0, 0, 2, 6123);
+    p.s.tap = path_tap;
+    p.s.tap_ud = &w;
+    heard = p.ca.voices;
+    p.nc->addr = w.addr;
+    T_EQ_INT(sim_run(&p.s, p.s.now + 2 * SEC, moved, &w), 1);
+    w.stop = 1;
+    T_ASSERT(w.in > 0 && w.out > 0);
+    T_EQ_INT(w.worst, 0);
+    sim_run(&p.s, p.s.now + 20 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.addr_changed, 1);
+    T_ASSERT(tp_addr_eq(&p.sa.new_addr, &w.addr));
+    T_EQ_INT(p.sa.voices, 1000); /* upwards nothing is missing */
+    /* Downwards what went to the old address (one round trip and a frame),
+     * and what the new one could not have yet. */
+    T_ASSERT(p.ca.voices >= 995);
+    T_ASSERT(p.ca.voices > heard);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+
+    T_CASE("voice: an address that does not answer gets at most three times what it sent");
+    voice_pair(&p, 371, &l, 1);
+    sim_run(&p.s, p.s.now + 2 * SEC, NULL, NULL);
+    memset(&w, 0, sizeof w);
+    w.p = &p;
+    w.addr = sim_addr4(10, 0, 0, 2, 6124);
+    p.s.tap = path_tap;
+    p.s.tap_ud = &w;
+    p.nc->addr = w.addr;
+    p.nc->in_down = 1; /* one packet comes from there, and nothing answers */
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 1);
+    p.nc->out.down = 1;
+    sim_run(&p.s, p.s.now + 21 * MS, NULL, NULL);
+    T_EQ_INT(p.sa.voices, 1);
+    for (i = 0; i < 25; i++) {
+        sent += talk_once(&p.s, p.ns, p.sa.conn, (uint32_t)i, 40);
+        sim_run(&p.s, p.s.now + 20 * MS, NULL, NULL);
+    }
+    T_ASSERT(sent >= 1 && sent <= 4);
+    T_EQ_INT(w.worst, 0);
+    tp_conn_get_stats(p.sa.conn, &st);
+    T_EQ_INT(st.voice_dropped_path, 25 - sent);
+    T_EQ_INT(st.voice_sent, sent);
+    pair_free(&p);
+}
+
+static uint64_t pump_dgrams(sim *s, sim_node *n, uint64_t now)
+{
+    talker *t = n->ud;
+    uint8_t b[85];
+    (void)s;
+    if (t->seq >= t->max)
+        return UINT64_MAX;
+    if (now >= t->next) {
+        memset(b, 1, sizeof b);
+        (void)tp_conn_queue_datagram(*t->conn, 7, b, sizeof b, 0, DG_MAX);
+        t->seq++;
+        t->next = now + t->every;
+    }
+    return t->next;
+}
+
+static void test_voice_listener(void)
+{
+    uint64_t packets[2];
+    int k;
+    T_CASE("voice: a listener who says nothing sends two ACKs a second, not 25");
+    for (k = 0; k < 2; k++) {
+        pair p;
+        sim_link l = voice_link(30 * MS);
+        talker t;
+        uint64_t n0;
+        voice_pair(&p, 380, &l, 1);
+        sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL); /* the time samples of the beginning */
+        n0 = p.nc->sent_pkts;
+        talk(&t, p.ns, &p.sa.conn, 3000);
+        if (k)
+            p.ns->pump = pump_dgrams;
+        sim_run(&p.s, p.s.now + 60 * SEC, NULL, NULL);
+        packets[k] = p.nc->sent_pkts - n0;
+        if (k)
+            T_ASSERT(p.ca.dgrams >= 2999);
+        else
+            T_ASSERT(p.ca.voices >= 2999);
+        pair_free(&p);
+    }
+    /* 60 of them are the keepalive that measures network time. */
+    if (getenv("TP_VERBOSE"))
+        fprintf(stderr, "listener, packets in 60 s: voice frames %llu, datagrams %llu\n",
+                (unsigned long long)packets[0], (unsigned long long)packets[1]);
+    T_ASSERT(packets[0] >= 60 + 60 && packets[0] <= 60 + 125);
+    T_ASSERT(packets[1] >= 1400);
+}
+
+static void test_voice_liveness(void)
+{
+    pair p;
+    sim_link l = voice_link(20 * MS);
+    talker t;
+    uint64_t cut;
+    T_CASE("voice: a talking client notices a silent server as soon as a quiet one does");
+    voice_pair(&p, 390, &l, 1);
+    talk(&t, p.nc, &p.cc, 10000);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    cut = p.s.now;
+    p.ns->out.down = 1; /* the server hears the client, but its packets are lost */
+    sim_run(&p.s, p.s.now + 4 * SEC, NULL, NULL);
+    T_EQ_INT(p.ca.failovers, 1);
+    T_ASSERT(p.ca.failover_at - cut >= 2 * SEC - 60 * MS && p.ca.failover_at - cut <= 3 * SEC + 300 * MS);
+    pair_free(&p);
+
+    T_CASE("voice: a server that talks to a client who is gone closes after the idle timeout");
+    voice_pair(&p, 391, &l, 1);
+    talk(&t, p.ns, &p.sa.conn, 10000);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    cut = p.s.now;
+    p.nc->out.down = p.nc->in_down = 1;
+    sim_run(&p.s, p.s.now + 9 * SEC - 100 * MS, NULL, NULL);
+    T_EQ_INT(p.sa.closed, 0);
+    p.ns->pump = NULL; /* its owner lets go of the connection with CLOSED */
+    sim_run(&p.s, p.s.now + 1 * SEC + 200 * MS, NULL, NULL);
+    T_EQ_INT(p.sa.closed, 1);
+    T_EQ_INT(p.sa.close_code, TP_CLOSE_IDLE);
+    pair_free(&p);
+
+    T_CASE("voice: an hour of listening and talking keeps the connection up");
+    voice_pair(&p, 392, &l, 1);
+    talk(&t, p.ns, &p.sa.conn, 90000);
+    t.every = 40 * MS;
+    sim_run(&p.s, p.s.now + 3600 * SEC, NULL, NULL);
+    T_ASSERT(p.ca.voices >= 89990);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    T_ASSERT(p.sa.conn->eliciting_in_flight <= 2);
+    pair_free(&p);
+}
+
+/* A program that stood still for a while: it was not scheduled, or the kernel
+ * kept it in a send. Its connection is healthy, so it takes every frame at
+ * once afterwards, those that were captured meanwhile too. */
+static void test_voice_held_up(void)
+{
+    static const uint64_t held[] = {100 * MS, 500 * MS, 2500 * MS};
+    sim_link l = voice_link(20 * MS);
+    size_t i;
+    int who;
+    T_CASE("voice: no frame is refused because the client, the server or both were held up");
+    for (i = 0; i < sizeof held / sizeof held[0]; i++)
+        for (who = 1; who <= 3; who++) { /* 1: the client, 2: the server, 3: both */
+            pair p;
+            talker up, down;
+            tp_conn_stats st;
+            uint32_t k, late = (uint32_t)(held[i] / (20 * MS));
+            uint64_t wake;
+            voice_pair(&p, 420 + i * 3 + (uint64_t)who, &l, 1);
+            talk(&up, p.nc, &p.cc, 100000);
+            talk(&down, p.ns, &p.sa.conn, 100000);
+            sim_run(&p.s, p.s.now + 3 * SEC, NULL, NULL);
+            wake = p.s.now + held[i];
+            if (who & 1)
+                p.nc->stall_until = wake;
+            if (who & 2)
+                p.ns->stall_until = wake;
+            sim_run(&p.s, wake, NULL, NULL);
+            for (k = 0; k < late; k++) {
+                if (who & 1)
+                    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 100000 + k, 85), 1);
+                if (who & 2)
+                    T_EQ_INT(talk_once(&p.s, p.ns, p.sa.conn, 100000 + k, 85), 1);
+            }
+            sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+            T_EQ_INT(up.dropped + down.dropped, 0);
+            T_EQ_INT(p.ca.failovers + p.ca.closed + p.sa.closed, 0);
+            tp_conn_get_stats(p.cc, &st);
+            T_EQ_INT(st.voice_refused + st.voice_dropped_budget + st.voice_dropped_path, 0);
+            tp_conn_get_stats(p.sa.conn, &st);
+            T_EQ_INT(st.voice_refused + st.voice_dropped_budget + st.voice_dropped_path, 0);
+            T_ASSERT(p.sa.voices > 200 && p.ca.voices > 200);
+            pair_free(&p);
+        }
+}
+
+static void test_voice_failover(void)
+{
+    pair p;
+    sim_link l = voice_link(20 * MS);
+    T_CASE("voice: after a failover the next server has to announce it again");
+    voice_pair(&p, 400, &l, 1);
+    p.ns->out.down = 1;
+    sim_run(&p.s, p.s.now + 4 * SEC, NULL, NULL);
+    T_EQ_INT(p.ca.failovers, 1);
+    T_EQ_INT(tp_conn_can_voice(p.cc), 0);
+    p.ns->out.down = 0;
+    sim_run(&p.s, p.s.now + 6 * SEC, NULL, NULL);
+    T_EQ_INT(p.ca.established, 2);
+    T_ASSERT(tp_conn_established(p.cc));
+    T_EQ_INT(tp_conn_can_voice(p.cc), 0);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 0, 85), 0);
+    T_EQ_INT(tp_conn_set_caps(p.cc, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+    T_EQ_INT(talk_once(&p.s, p.nc, p.cc, 1, 85), 1);
+    sim_run(&p.s, p.s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.voices, 1);
+    pair_free(&p);
+}
+
+/* ---- voice for many ---- */
+
+typedef struct {
+    uint8_t p[40][V2_MAX_PACKET];
+    size_t len[40];
+    int n;
+} voice_log;
+
+static void log_tap(void *ud, const sim_node *from, const tp_addr *src, const tp_addr *dst, const uint8_t *p, size_t n,
+                    int delivered)
+{
+    voice_log *g = ud;
+    (void)from;
+    (void)src;
+    (void)dst;
+    if (!delivered && g->n < 40) {
+        memcpy(g->p[g->n], p, n);
+        g->len[g->n++] = n;
+    }
+}
+
+static void test_voice_batch(void)
+{
+    static voice_log g[2];
+    pair p[2];
+    sim_link l = voice_link(20 * MS);
+    tp_endpoint_stats es[2];
+    tp_conn_stats cs[2];
+    int k, i;
+    T_CASE("voice: a batch gives the same packets as single ones, with the head and the tail joined");
+    for (k = 0; k < 2; k++) {
+        tp_voice_batch *b;
+        g[k].n = 0;
+        voice_pair(&p[k], 410, &l, 1);
+        sim_run(&p[k].s, p[k].s.now + 2 * SEC, NULL, NULL);
+        b = tp_voice_batch_new(p[k].srv);
+        T_ASSERT(b != NULL);
+        p[k].s.tap = log_tap;
+        p[k].s.tap_ud = &g[k];
+        for (i = 0; i < 35; i++) {
+            size_t len = i % 3 ? 85u : 60u;
+            if (k == 0) {
+                T_EQ_INT(talk_once(&p[k].s, p[k].ns, p[k].sa.conn, (uint32_t)i, len), 1);
+            } else {
+                uint8_t body[TP_MAX_VOICE];
+                const tp_voice_packet *pk;
+                tp_voice_to to;
+                (void)voice_body(body, (uint32_t)i, p[k].s.now, len);
+                to.conn = p[k].sa.conn;
+                to.head_len = (uint8_t)((unsigned)i % (TP_VOICE_HEAD_MAX + 1u));
+                memcpy(to.head, body, to.head_len);
+                T_EQ_INT(tp_voice_add(b, sim_node_now(p[k].ns), VT, &to, 1, body + to.head_len, len - to.head_len), 1);
+                T_EQ_INT(tp_voice_packets(b, &pk), 0); /* not encrypted yet: not to be had */
+                tp_voice_seal(b);
+                T_EQ_INT(tp_voice_packets(b, &pk), 1);
+                sim_transmit(&p[k].s, p[k].ns, &pk->to, pk->data, pk->len);
+                tp_voice_clear(b);
+                tp_voice_settle(p[k].srv, b);
+            }
+            sim_run(&p[k].s, p[k].s.now + 20 * MS, NULL, NULL);
+        }
+        T_EQ_INT(p[k].ca.voices, 35);
+        T_EQ_INT(p[k].ca.voice_bad, 0);
+        tp_endpoint_get_stats(p[k].srv, &es[k]);
+        tp_conn_get_stats(p[k].sa.conn, &cs[k]);
+        tp_voice_batch_free(b);
+        pair_free(&p[k]);
+    }
+    T_ASSERT(g[0].n >= 35 && g[0].n == g[1].n);
+    for (i = 0; i < g[0].n; i++)
+        T_ASSERT(g[0].len[i] == g[1].len[i] && memcmp(g[0].p[i], g[1].p[i], g[0].len[i]) == 0);
+    T_EQ_INT(es[0].tx_packets, es[1].tx_packets);
+    T_EQ_INT(es[0].tx_bytes, es[1].tx_bytes);
+    T_EQ_INT(cs[0].bytes_sent, cs[1].bytes_sent);
+    T_EQ_INT(cs[0].voice_sent, cs[1].voice_sent);
+
+    T_CASE("voice: a batch that is full takes no more; those it refuses do not hold the others up");
+    {
+        pair q;
+        tp_voice_batch *b;
+        const tp_voice_packet *pk;
+        static tp_voice_to to[TP_VOICE_BATCH + 10u];
+        uint8_t body[TP_MAX_VOICE];
+        size_t took;
+        voice_pair(&q, 411, &l, 1);
+        sim_run(&q.s, q.s.now + 2 * SEC, NULL, NULL);
+        b = tp_voice_batch_new(q.srv);
+        memset(to, 0, sizeof to);
+        memset(body, 0, sizeof body);
+        for (i = 0; i < (int)(TP_VOICE_BATCH + 10u); i++)
+            to[i].conn = q.sa.conn;
+        to[3].conn = NULL;
+        to[4].head_len = TP_VOICE_HEAD_MAX + 1u;
+        T_EQ_INT(tp_voice_add(b, sim_node_now(q.ns), VT, to, TP_VOICE_BATCH + 10u, body, 85), TP_VOICE_BATCH + 2u);
+        T_EQ_INT(tp_voice_add(b, sim_node_now(q.ns), VT, to, 1, body, 85), 0);
+        tp_voice_seal(b);
+        T_EQ_INT(tp_voice_packets(b, &pk), TP_VOICE_BATCH);
+        tp_voice_clear(b);
+        /* The largest frames fill the buffer before the places are used up. */
+        took = tp_voice_add(b, sim_node_now(q.ns), VT, to, 40, body, TP_MAX_VOICE);
+        T_ASSERT(took >= 20 && took < 40);
+        T_EQ_INT(tp_voice_add(b, sim_node_now(q.ns), VT, to, 1, body, TP_MAX_VOICE + 1u), 0);
+        tp_voice_seal(b);
+        T_ASSERT(tp_voice_packets(b, &pk) == took - 2u);
+        tp_voice_clear(b);
+        T_EQ_INT(tp_voice_add(b, sim_node_now(q.ns), VT, to, 1, body, TP_MAX_VOICE + 1u), 1);
+        T_EQ_INT(tp_voice_packets(b, &pk), 0);
+        tp_voice_settle(q.srv, b);
+        tp_voice_batch_free(b);
+        pair_free(&q);
+    }
+}
+
+/* Fan-out on several threads: each task has a batch and the listeners [a, b). */
+#define VMT_CLIENTS 30
+#define VMT_TASKS 4
+
+typedef struct {
+    tp_conn *conn[VMT_CLIENTS];
+    int nconn, closed;
+} vmt_srv;
+
+typedef struct {
+    vmt_srv *ms;
+    uint64_t now;
+    uint32_t seq;
+    tp_voice_batch *b[VMT_TASKS];
+    size_t took[VMT_TASKS]; /* a task's own; checked after the join (the harness counts without a lock) */
+    tp_voice_to to[VMT_CLIENTS];
+    uint8_t body[3][100];
+} vmt_fan;
+
+typedef struct {
+    int got, bad;
+    uint32_t next[3];
+} vmt_ear;
+
+static void vmt_event(void *ud, const tp_event *ev)
+{
+    vmt_srv *m = ud;
+    if (ev->type == TP_EV_ESTABLISHED && m->nconn < VMT_CLIENTS) {
+        T_EQ_INT(tp_conn_set_caps(ev->conn, V2_CAP_VOICE, V2_CAP_VOICE), 1);
+        m->conn[m->nconn++] = ev->conn;
+    } else if (ev->type == TP_EV_CLOSED) {
+        m->closed++;
+    }
+}
+
+static void vmt_none(void *ud, const tp_event *ev)
+{
+    (void)ud;
+    (void)ev;
+}
+
+static void vmt_unwanted(void *ud, const tp_voice_rx *v)
+{
+    (void)ud;
+    (void)v;
+    T_ASSERT(0);
+}
+
+static void vmt_hear(void *ud, const tp_voice_rx *v)
+{
+    vmt_ear *e = ud;
+    uint32_t seq;
+    unsigned who;
+    size_t i;
+    e->got++;
+    if (v->len != 1 + 100 || v->data[1] > 2) {
+        e->bad++;
+        return;
+    }
+    who = v->data[1];
+    seq = (uint32_t)v->data[2] << 8 | v->data[3];
+    for (i = 3; i < 100; i++)
+        e->bad += v->data[1 + i] != (uint8_t)(seq + who);
+    e->bad += seq != e->next[who]; /* the link loses and reorders nothing */
+    e->next[who] = seq + 1u;
+}
+
+static void vmt_task(void *ctx, size_t a, size_t b, unsigned worker)
+{
+    vmt_fan *f = ctx;
+    size_t t;
+    (void)worker;
+    for (t = a; t < b; t++) {
+        size_t lo = (size_t)f->ms->nconn * t / VMT_TASKS, hi = (size_t)f->ms->nconn * (t + 1) / VMT_TASKS;
+        unsigned who;
+        for (who = 0; who < 3; who++) /* three talk at once: 24 packets at most, one batch holds them */
+            f->took[t] += tp_voice_add(f->b[t], f->now, VT, f->to + lo, hi - lo, f->body[who], sizeof f->body[who]);
+        tp_voice_seal(f->b[t]);
+    }
+}
+
+static void test_voice_threads(void)
+{
+    sim s;
+    tp_config scfg, ccfg;
+    tp_endpoint *srv, *cli[VMT_CLIENTS];
+    vmt_srv ms;
+    vmt_ear ear[VMT_CLIENTS];
+    vmt_fan *f = calloc(1, sizeof *f);
+    fjpool *pool = fj_start(3);
+    sim_node *ns;
+    tp_peer peer;
+    tp_addr saddr = sim_addr4(10, 5, 0, 1, 4000);
+    tp_endpoint_stats before, after;
+    uint64_t packets = 0;
+    int i, r;
+    T_CASE("voice: fan-out on several threads, each with a batch and listeners of its own");
+    T_ASSERT(f != NULL);
+    if (f == NULL)
+        return;
+    sim_init(&s, 420);
+    memset(&ms, 0, sizeof ms);
+    memset(ear, 0, sizeof ear);
+    f->ms = &ms;
+    tp_config_default(&scfg);
+    key_from(&scfg.static_key, 1);
+    scfg.accept_incoming = 1;
+    scfg.random = sim_random_cb;
+    scfg.random_ud = &s;
+    scfg.on_event = vmt_event;
+    scfg.on_voice = vmt_unwanted;
+    scfg.on_accept = mt_accept;
+    scfg.ud = &ms;
+    srv = tp_endpoint_new(&scfg, s.now);
+    ns = sim_add(&s, srv, &saddr, 0);
+    ns->out.delay_us = 10 * MS;
+    peer.addr = saddr;
+    memcpy(peer.pub, scfg.static_key.pub, 32);
+    for (i = 0; i < VMT_CLIENTS; i++) {
+        tp_addr a = sim_addr4(10, 6, 0, (uint8_t)(i + 1), 5000);
+        ccfg = scfg;
+        ccfg.accept_incoming = 0;
+        ccfg.on_event = vmt_none;
+        ccfg.on_voice = vmt_hear;
+        ccfg.on_accept = NULL;
+        key_from(&ccfg.static_key, (uint8_t)(40 + i));
+        ccfg.ud = &ear[i];
+        cli[i] = tp_endpoint_new(&ccfg, s.now);
+        sim_add(&s, cli[i], &a, 0)->out.delay_us = 10 * MS;
+        (void)tp_endpoint_connect(cli[i], s.now, &peer, 1, NULL, 0, NULL, 0, NULL);
+    }
+    for (i = 0; i < VMT_TASKS; i++)
+        T_ASSERT((f->b[i] = tp_voice_batch_new(srv)) != NULL);
+    sim_run(&s, s.now + 3 * SEC, NULL, NULL);
+    T_EQ_INT(ms.nconn, VMT_CLIENTS);
+    for (i = 0; i < ms.nconn; i++) {
+        f->to[i].conn = ms.conn[i];
+        f->to[i].head_len = 1;
+        f->to[i].head[0] = (uint8_t)i;
+    }
+    for (r = 0; r < 250; r++) {
+        for (i = 0; i < 3; i++) {
+            memset(f->body[i], r + i, sizeof f->body[i]);
+            f->body[i][0] = (uint8_t)i;
+            f->body[i][1] = (uint8_t)(r >> 8);
+            f->body[i][2] = (uint8_t)r;
+        }
+        f->now = sim_node_now(ns);
+        tp_endpoint_get_stats(srv, &before);
+        fj_run(pool, vmt_task, f, VMT_TASKS, 1);
+        tp_endpoint_get_stats(srv, &after);
+        T_EQ_INT(after.tx_packets, before.tx_packets); /* the endpoint is as it was */
+        for (i = 0; i < VMT_TASKS; i++) {
+            const tp_voice_packet *pk;
+            size_t n = tp_voice_packets(f->b[i], &pk), k;
+            T_EQ_INT(f->took[i], n);
+            f->took[i] = 0;
+            for (k = 0; k < n; k++)
+                sim_transmit(&s, ns, &pk[k].to, pk[k].data, pk[k].len);
+            packets += n;
+            tp_voice_clear(f->b[i]);
+            tp_voice_settle(srv, f->b[i]);
+        }
+        tp_endpoint_get_stats(srv, &after);
+        T_EQ_INT(after.tx_packets - before.tx_packets, 3 * VMT_CLIENTS);
+        sim_run(&s, s.now + 20 * MS, NULL, NULL);
+    }
+    sim_run(&s, s.now + 1 * SEC, NULL, NULL);
+    T_EQ_INT(packets, 250 * 3 * VMT_CLIENTS);
+    for (i = 0; i < VMT_CLIENTS; i++) {
+        tp_conn_stats st;
+        T_EQ_INT(ear[i].got, 250 * 3);
+        T_EQ_INT(ear[i].bad, 0);
+        tp_conn_get_stats(ms.conn[i], &st);
+        T_EQ_INT(st.voice_sent, 250 * 3);
+        T_EQ_INT(st.voice_lost, 0);
+        T_ASSERT(st.voice_acked > 600);
+    }
+    T_EQ_INT(ms.closed, 0);
+    for (i = 0; i < VMT_TASKS; i++)
+        tp_voice_batch_free(f->b[i]);
+    for (i = 0; i < VMT_CLIENTS; i++)
+        tp_endpoint_free(cli[i]);
+    tp_endpoint_free(srv);
+    fj_stop(pool);
+    free(f);
+    sim_free(&s);
+}
+
 /* Range sets keep two ranges in place and use the heap only beyond that,
  * up to their maximum; at the maximum they behave as before (refuse, merge,
  * keep a split range whole). Checked against a bitmap. */
@@ -2908,6 +4273,7 @@ void suite_transport(void)
     test_ack_frequency();
     test_replay();
     test_spoofing();
+    test_ack_of_the_future();
     test_amplification();
     test_migration();
     test_due_small_allowance();
@@ -2931,4 +4297,22 @@ void suite_transport(void)
     test_many_clients();
     test_random_frames();
     test_packet_build_mt();
+    test_voice_negotiation();
+    test_voice_compat();
+    test_voice_unknown();
+    test_voice_quality();
+    test_voice_loss();
+    test_voice_reorder();
+    test_voice_full_window();
+    test_voice_window_kept();
+    test_voice_budget();
+    test_voice_starves_nothing();
+    test_voice_due();
+    test_voice_migration();
+    test_voice_listener();
+    test_voice_liveness();
+    test_voice_held_up();
+    test_voice_failover();
+    test_voice_batch();
+    test_voice_threads();
 }

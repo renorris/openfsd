@@ -239,6 +239,7 @@ receiver to acknowledge the packet.
 | 0x09 | PATH_CHALLENGE | yes | 8 random bytes |
 | 0x0a | PATH_RESPONSE | yes | the 8 bytes of the challenge |
 | 0x0b | ACK_FREQUENCY | yes | sequence *varint* · threshold *varint* (1–64) |
+| 0x0c | VOICE | no | app type (1) · length *varint* · body. Only between peers that both announced it ([below](#voice-voice)) |
 
 Fixtures:
 
@@ -252,6 +253,7 @@ frame-close           07 41 00 03 62 79 65                   code 0x100, "bye"
 frame-resume-token    08 03 74 6f 6b                         "tok"
 frame-path-challenge  09 01 02 03 04 05 06 07 08
 frame-ack-frequency   0b 41 2c 10                            sequence 300, threshold 16
+frame-voice           0c 03 04 6f 70 75 73                   type 3, body "opus"
 ```
 
 ### ACK
@@ -273,7 +275,8 @@ A receiver acknowledges an eliciting packet within 25 ms (max ACK delay), and at
 `threshold` eliciting packets are unacknowledged (2 unless the peer asked otherwise, below) or when a
 packet arrives out of order: below the largest received, or with a gap before it. ACKs are never
 acknowledged themselves. Any packet a side sends carries an ACK when one is owed, so traffic in both
-directions needs no ACK-only packets.
+directions needs no ACK-only packets. (A packet with a VOICE frame carries it if there is room and no
+TIME_RESPONSE waits to go with it.)
 
 ### ACK_FREQUENCY
 
@@ -305,7 +308,7 @@ eliciting packet when acknowledgments stop. The 10 ms floor (RFC 9002 has 1 ms) 
 whose timers run a few ms late: on a short path a probe that fires just before the ACK it waits for
 costs a packet each way for nothing (measured on loopback: one spurious probe for every second
 snapshot packet with 1 ms). RTT samples come from the newest acknowledged eliciting
-packet, minus the peer's reported delay.
+packet, minus the peer's reported delay; packets with a [VOICE](#voice-voice) frame have rules of their own.
 
 ### Reliable stream (STREAM)
 
@@ -339,6 +342,64 @@ priority from the application (0 is the most important). When the queue is full,
 control never makes the queue grow. Packets carry queued datagrams most important first. The
 application may also add datagrams to a packet while it is being built ("pull" mode), so that a
 snapshot can be made at the last moment with exactly the room that is left.
+
+### Voice (VOICE)
+
+A VOICE frame has the layout of DATAGRAM and is meant for sound, which is worth nothing when it is
+late: many small frames, 25 to 50 a second for each voice, that are sent now or not at all and are
+never sent again. What the body holds is in [voice](protocol-v2-voice.md).
+
+**Capability.** Releases before voice do not know the frame and close the connection on it
+(PROTOCOL). A peer MUST NOT send it before it has announced capability `VOICE` (bit 12 of
+`SERVER_INFO.caps` and `CLIENT_INFO.caps`, [capabilities](protocol-v2.md#versioning-and-extensions)) on this
+connection and has the other's announcement of it. The version of the transport is the same with and
+without. After a failover the capabilities count anew. The first frame may overtake the message with
+the sender's capabilities, so a peer that announced VOICE accepts the frame at any time.
+
+**Not eliciting.** A listener would otherwise answer every sender's frame within 25 ms: 25 packets a
+second up for 50 down. Instead the sender adds a PING to the next voice packet when nothing it sent
+for about half a second was eliciting. openfsd takes 436 to 563 ms, a fixed value for each
+connection by its CID, so that the ACKs of thousands of listeners to one voice do not all come back
+together. A listener thus sends about two ACKs a second (measured on the simulated network: 125
+packets a minute, with DATAGRAM frames in their place 1499). The ranges of these ACKs tell the
+sender what became of every voice packet, and they give it an RTT sample:
+
+- A voice packet is lost when a packet at least 3 numbers higher is acknowledged and it is not. This
+  is only counted: there is no timer for it, no retransmission and no report to the application.
+  What lies below the lowest range of an ACK stays unknown.
+- When the largest number an ACK acknowledges is that of a voice packet, the time since it was sent
+  is a sample if the ACK newly acknowledges something eliciting, as in RFC 9002, 5.1.
+- A lost PING calls for no probe (PTO): the next comes with the voice.
+
+**Sent at once.** A voice packet has one VOICE frame, at most 1024 bytes of body, and besides it at
+most an ACK and the PING. It does not wait for the congestion window, pacing, queued datagrams or
+the reliable stream, which would hold it for a round trip or more. Two limits remain, and a frame
+that they do not allow now is dropped and counted, never queued:
+
+- the per-connection [budget](#congestion-control). Voice may use it to the end; on a connection
+  with voice everything else stops two packets short of that, so a transfer at the edge of the
+  budget does not silence it. If there is more voice than the budget holds, those two packets are
+  never free; then waiting data still gets a packet 50 ms after the last one (or 8 full packets'
+  worth of the budget after it, if that is longer, below 192 kB/s), and voice pays for it. With twice
+  as much voice as the default budget holds, that is at least 15 snapshots or 20 packets of the
+  reliable stream a second, for under 5 % of the voice frames;
+- on an address that is not validated yet, 3 × the bytes received from it, less 128 bytes that stay
+  for the PATH_CHALLENGE and ACKs.
+
+**Outside of congestion control.** Voice packets do not count as bytes in flight, and neither their
+acknowledgment nor their loss reaches the bandwidth model. They come at the pace of speech whatever
+the window says, so their delivery rate says nothing about the path. As samples they would do harm:
+each ACK would begin a round, and after ten of them, five seconds, the model would have forgotten
+the bandwidth it measured and be at the minimum window.
+
+**Liveness.** A client's keepalive and its probes of a silent server go by its other packets, as if
+it did not talk: talking brings no answer from a server that has nothing to say. A server's voice
+packet with a PING is its keepalive. Received voice packets are packets like any other: whoever
+hears them knows that the peer is there.
+
+```
+frame-voice-long   0c 03 40 50 00 01 02 …                   type 3, 80 bytes 00…4f: a two-byte length
+```
 
 ### Network time (TIME_REQUEST, TIME_RESPONSE)
 
@@ -423,8 +484,8 @@ application and never sent.
 - **Keepalive.** The client sends a packet at least once per second (`keepalive`): when it has sent
   nothing else for that long, a `TIME_REQUEST` (eliciting). The server answers it with `TIME_RESPONSE`
   and `ACK` (not eliciting), and that answer is the server's keepalive: the server sends one of its
-  own (a `PING`) only after 1.25 × `keepalive` without sending anything, that is when the client's
-  keepalive went missing. So an idle connection costs exactly one small packet per second in each
+  own (a `PING`) only after 1.25 × `keepalive` without sending anything (voice packets without a PING
+  do not count), that is when the client's keepalive went missing. So an idle connection costs exactly one small packet per second in each
   direction (measured: 60 packets per minute each way, 31 bytes average from the client and 44 from
   the server, also on a 0.3 ms path with 3 ms of jitter, where equal timers on both sides raced and
   cost 1.3 packets per second from the client and 1.7 from the server). A busy connection needs no
@@ -488,14 +549,16 @@ bottleneck queue stays small whatever its size. Loss alone does not shrink the w
 - **Pacing**: a token bucket at the pacing rate with a burst of 1 ms or two packets.
 - **Budget**: a hard per-connection cap (openfsd default 512 KiB/s), as a token bucket with a burst
   of 100 ms or two packets, applied after congestion control. The server sets it; the transport
-  never exceeds it whatever the network allows.
+  never exceeds it whatever the network allows. The links between the servers of a network carry many
+  people's traffic and have 16 MiB/s each (`tp_conn_set_budget`).
 
 Measured on the simulated network: on a 250 KB/s bottleneck with a 40 ms RTT a bulk sender reaches
 96% of the bottleneck with about 16 ms of queueing and no loss; with a 60 KB/s budget on a fast path
 it sends 58 KB/s.
 
 Acknowledgments, path validation and CLOSE are not subject to congestion control (they are small
-and bounded by what the peer sends).
+and bounded by what the peer sends). Neither is voice, for the reasons given [there](#voice-voice),
+but it is subject to the budget.
 
 ## Versions
 
@@ -517,6 +580,7 @@ handshake cannot be downgraded.
 | Reliable message | 16384 bytes |
 | Stream window | 32768 bytes beyond the lowest unacknowledged offset |
 | Datagram body | 1167 bytes |
+| Voice body | 1024 bytes |
 | ACK ranges | 32 per frame |
 | ACK_FREQUENCY threshold | 1–64 |
 | CLOSE reason | 256 bytes |

@@ -45,6 +45,8 @@
 #define TP_STREAM_WINDOW 32768u  /* reliable bytes in flight beyond the oldest unacknowledged */
 /* Largest datagram body: 1200 - short header (13) - tag (16) - frame header (4). */
 #define TP_MAX_DATAGRAM 1167u
+/* Largest voice frame body: leaves room for a PING and an ACK in the packet. */
+#define TP_MAX_VOICE 1024u
 #define TP_PN_NONE UINT64_MAX    /* DGRAM_LOST for a datagram dropped before it was sent */
 
 /* ---- addresses ----------------------------------------------------------- */
@@ -131,6 +133,19 @@ typedef struct {
 
 typedef void (*tp_event_fn)(void *ud, const tp_event *ev);
 
+/* A received VOICE frame (tp_config.on_voice). data points into the packet
+ * being read: copy what is needed later. */
+typedef struct {
+    tp_conn *conn;
+    void *user; /* tp_conn_user(conn) */
+    uint64_t pn; /* of the packet that brought it */
+    uint8_t type;
+    const uint8_t *data;
+    size_t len;
+} tp_voice_rx;
+
+typedef void (*tp_voice_fn)(void *ud, const tp_voice_rx *v);
+
 /* Server side, after the client's static key and payload decrypt and before
  * any connection state exists. Return 0 to accept (optionally writing up to
  * cap bytes of reply payload and choosing the connection's user pointer) or
@@ -184,6 +199,17 @@ typedef struct {
     void *random_ud;
     tp_event_fn on_event;
     tp_accept_fn on_accept;       /* NULL: accept everyone, empty reply */
+    /* Voice, optional: called for every VOICE frame while its packet is
+     * being processed, under the same rules as on_event (tp_conn_* calls
+     * are allowed). It should only take the frame in; passing it on to many
+     * listeners belongs in the driver's hook (tp_driver_on_round). Whose
+     * frame it is and whether they may speak is the owner's to check: it
+     * may come on any connection, also just before the message with the
+     * peer's capabilities (packets overtake each other). An owner
+     * that announces V2_CAP_VOICE must set it: without it this endpoint
+     * does not know the frame, sends none, and closes a connection that
+     * brings one (TP_CLOSE_PROTOCOL). */
+    tp_voice_fn on_voice;
     /* Server, optional: asked for every INITIAL whose cookie checked out
      * (the address is real), before any key work or connection state and
      * before the per-address rate is spent. Nonzero drops it unanswered
@@ -197,7 +223,7 @@ typedef struct {
      * (OPENFSD_KEYLOG, tools/wireshark/). Whoever reads the keys can read and
      * forge the connection's traffic. NULL: never called. */
     void (*keylog)(void *ud, uint64_t dcid, const uint8_t key[32]);
-    void *ud;                     /* passed to on_event, on_accept, admit and keylog */
+    void *ud;                     /* passed to on_event, on_accept, on_voice, admit and keylog */
 } tp_config;
 
 void tp_config_default(tp_config *c);
@@ -307,6 +333,13 @@ typedef struct {
     uint64_t cwnd, pacing_rate, btl_bw, bytes_in_flight;
     uint64_t packets_sent, packets_received, packets_lost, bytes_sent, bytes_received;
     uint64_t dgrams_dropped;
+    /* Voice, one frame per packet. Sent ones become acked or lost when an
+     * ACK tells (about twice a second); the difference is still under way,
+     * or nobody will say. The share that is lost: lost / (acked + lost). */
+    uint64_t voice_sent, voice_acked, voice_lost, voice_received;
+    uint64_t voice_dropped_budget; /* not sent: over the per-connection budget */
+    uint64_t voice_dropped_path;   /* not sent: over the allowance of an unvalidated address */
+    uint64_t voice_refused;        /* not sent: not negotiated, not established or too large */
     uint64_t last_rx_us;       /* when the newest packet arrived (the endpoint's clock) */
     int64_t time_offset_us;
     int time_valid;
@@ -361,6 +394,92 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
  * way to book the packets and reschedule its timers. */
 int tp_conn_packet_begin_mt(tp_conn *c, uint64_t now, tp_packet *p);
 void tp_conn_packet_settle(tp_conn *c);
+
+/* ---- voice ----------------------------------------------------------------------
+ *
+ * A VOICE frame is DATAGRAM's layout in a frame type of its own that asks
+ * for no acknowledgment. It is built, encrypted and sent at once: it does
+ * not wait for the congestion window, pacing, the datagram queue or the
+ * reliable stream, only the per-connection budget and the allowance of an
+ * unvalidated address hold it. A frame that may not go now is dropped and
+ * counted, never queued: late sound is worth nothing.
+ *
+ * The previous release closes a connection that brings an unknown frame.
+ * So a connection sends voice only after tp_conn_set_caps was given both
+ * sides' capabilities and both have V2_CAP_VOICE: that call alone makes the
+ * state that sending needs, and nothing outside voice.c writes the frame.
+ *
+ * An acknowledgment that is due anyway goes along, and every 500 ms a PING if
+ * nothing else asked for an ACK, so that loss and round trip stay known. */
+
+/* What this side and the peer announced (SERVER_INFO.caps and
+ * CLIENT_INFO.caps, V2_CAP_*). Call it when the peer's arrive and for every
+ * new connection; a failover forgets them. Returns whether voice can be
+ * sent on the connection now. */
+int tp_conn_set_caps(tp_conn *c, uint64_t ours, uint64_t theirs);
+int tp_conn_can_voice(const tp_conn *c);
+
+/* A budget of the connection's own instead of tp_config.budget_bytes_per_s:
+ * a link between two servers carries what many users say. Until the
+ * connection closes or fails over. */
+void tp_conn_set_budget(tp_conn *c, uint64_t bytes_per_s);
+
+/* One frame on one connection (a client's microphone), on the endpoint's
+ * thread: builds the packet into out (cap >= V2_MAX_PACKET) and its
+ * destination into *to. Returns its length: send it now. 0: dropped and
+ * counted (tp_conn_stats.voice_dropped_*, voice_refused). */
+size_t tp_conn_voice(tp_conn *c, uint64_t now, uint8_t type, const void *body, size_t len, uint8_t *out,
+                     size_t cap, tp_addr *to);
+
+/* One frame to many connections (a server's fan-out). The body is a head
+ * that is the listener's own and a tail that is the same for everyone.
+ *
+ * tp_voice_add writes the packets of up to TP_VOICE_BATCH listeners, still in
+ * plain text, one behind the other into the batch; tp_voice_seal encrypts
+ * them all together (aead_seal_many), and tp_voice_packets has them for the
+ * socket. tp_voice_clear makes room for the next. Afterwards
+ * tp_voice_settle books it all, on the endpoint's thread. transport/driver.h does all of
+ * it for the owner of a driver (tp_driver_voice_fan). Nothing here allocates
+ * but tp_voice_batch_new.
+ *
+ * Threads: the batch, and each connection given to it, belong to the thread
+ * that uses them until the endpoint's thread goes on. Adding touches the connections and
+ * the batch, never the endpoint, so several threads may each fill a batch of
+ * their own while the endpoint's thread waits, as long as no connection is
+ * in two of them. driver.h has the whole rule.
+ *
+ * The batch points to the keys of its connections until tp_voice_seal: no
+ * tp_endpoint_* call between adding and sealing (they free connections). */
+#define TP_VOICE_BATCH 128u
+#define TP_VOICE_HEAD_MAX 23u
+
+typedef struct {
+    tp_conn *conn;
+    uint8_t head_len; /* <= TP_VOICE_HEAD_MAX */
+    uint8_t head[TP_VOICE_HEAD_MAX];
+} tp_voice_to;
+
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+    tp_addr to;
+} tp_voice_packet;
+
+typedef struct tp_voice_batch tp_voice_batch;
+tp_voice_batch *tp_voice_batch_new(const tp_endpoint *ep); /* for connections of this endpoint; NULL: no memory */
+void tp_voice_batch_free(tp_voice_batch *b);
+/* Take listeners from to[0..n) until the batch is full; returns how many
+ * were taken. Those that may not have the frame now are taken too: dropped
+ * and counted in their connection. A listener is best given all frames of a
+ * round close together (its cache lines are fetched once). */
+size_t tp_voice_add(tp_voice_batch *b, uint64_t now, uint8_t type, const tp_voice_to *to, size_t n,
+                    const void *tail, size_t tail_len);
+void tp_voice_seal(tp_voice_batch *b); /* once, when nothing more is added */
+size_t tp_voice_packets(const tp_voice_batch *b, const tp_voice_packet **p);
+void tp_voice_clear(tp_voice_batch *b);
+/* The endpoint's thread, after tp_voice_clear: the endpoint's clock and
+ * counters. */
+void tp_voice_settle(tp_endpoint *ep, tp_voice_batch *b);
 
 /* ---- handshakes on other threads (server role) ---------------------------------------
  *

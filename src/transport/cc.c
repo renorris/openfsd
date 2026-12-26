@@ -20,6 +20,16 @@
  * rate) and the hard per-connection budget bucket (burst of 100 ms at the
  * budget, at least two packets). Integer arithmetic throughout; gains are in
  * 1/256 units.
+ *
+ * Voice packets (voice.c) are not part of the model. They are
+ * charged to the budget and to nothing else: not to the window or pacing,
+ * which they do not wait for, and they give no delivery rate samples. A
+ * voice stream is a few KB/s with an ACK every 500 ms; each such ACK would
+ * begin a round, and ten rounds of tiny samples push the real estimate out
+ * of the bandwidth filter and shrink the window to its minimum, although
+ * the path has not changed. Their loss is not reported here either: loss
+ * would not shrink the window, but it is not lost data, so it does not
+ * belong in `lost`.
  */
 #include "transport/internal.h"
 
@@ -120,6 +130,8 @@ void cc_init(tp_cc *cc, uint64_t now, uint64_t budget)
     cc->budget_tokens = 2 * (int64_t)TP_MSS;
     cc->pace_stamp = now;
     cc->budget_stamp = now;
+    cc->reserve = 0;
+    cc->data_at = 0;
     cc->app_limited_until = 0;
     cc->srtt_hint = 0;
     set_rates(cc);
@@ -145,9 +157,9 @@ static int64_t pace_cap(const tp_cc *cc)
     return (int64_t)q;
 }
 
-static int64_t budget_cap(const tp_cc *cc)
+int64_t cc_budget_cap(uint64_t rate)
 {
-    uint64_t q = cc->budget_rate / 10u;
+    uint64_t q = rate / 10u;
     if (q < 2u * TP_MSS)
         q = 2u * TP_MSS;
     return (int64_t)q;
@@ -159,10 +171,8 @@ static void refill(tp_cc *cc, uint64_t now)
         cc->pace_tokens = clamp_add(cc->pace_tokens, cc->pacing_rate, now - cc->pace_stamp, pace_cap(cc));
         cc->pace_stamp = now;
     }
-    if (cc->budget_rate && now > cc->budget_stamp) {
-        cc->budget_tokens = clamp_add(cc->budget_tokens, cc->budget_rate, now - cc->budget_stamp, budget_cap(cc));
-        cc->budget_stamp = now;
-    }
+    if (cc->budget_rate)
+        cc_budget_refill(cc, now, cc->budget_rate, cc_budget_cap(cc->budget_rate));
 }
 
 void cc_on_sent(tp_cc *cc, uint64_t now, uint32_t bytes, int data, uint64_t inflight_before, tp_cc_pkt *rec)
@@ -174,6 +184,7 @@ void cc_on_sent(tp_cc *cc, uint64_t now, uint32_t bytes, int data, uint64_t infl
             cc->delivered_time = now;
         }
         cc->pace_tokens -= (int64_t)bytes;
+        cc->data_at = now;
     }
     if (cc->budget_rate)
         cc->budget_tokens -= (int64_t)bytes;
@@ -295,6 +306,34 @@ int cc_can_send(tp_cc *cc, uint64_t now, uint64_t inflight)
     return cc_ready_at(cc, now, inflight) <= now; /* one answer to both questions */
 }
 
+/* When the budget has filled up to `level` again. */
+static uint64_t budget_at(const tp_cc *cc, uint64_t now, int64_t level)
+{
+    if (cc->budget_tokens >= level)
+        return now;
+    return now + mul_div((uint64_t)(level - cc->budget_tokens), TP_US, cc->budget_rate) + 1u;
+}
+
+/* When the budget lets data go. Data leaves the reserve to voice; but voice
+ * goes on until the budget is empty, so if there is more of it than the
+ * budget holds, the reserve is never full again. Then data has a turn now and
+ * then. Such a turn may begin a packet below zero, no lower: voice, which
+ * waits for zero, always leaves it that much. */
+static uint64_t budget_ready_at(const tp_cc *cc, uint64_t now)
+{
+    uint64_t at = budget_at(cc, now, cc->reserve);
+    if (cc->reserve && at > now) {
+        uint64_t every = mul_div(TP_DATA_TURN_SHARE * (uint64_t)TP_MSS, TP_US, cc->budget_rate);
+        uint64_t turn = cc->data_at + (every > TP_DATA_TURN_US ? every : TP_DATA_TURN_US);
+        uint64_t least = budget_at(cc, now, -(int64_t)TP_MSS);
+        if (turn < least)
+            turn = least;
+        if (turn < at)
+            at = turn;
+    }
+    return at;
+}
+
 uint64_t cc_ready_at(tp_cc *cc, uint64_t now, uint64_t inflight)
 {
     uint64_t at = now;
@@ -306,8 +345,8 @@ uint64_t cc_ready_at(tp_cc *cc, uint64_t now, uint64_t inflight)
         if (t > at)
             at = t;
     }
-    if (cc->budget_rate && cc->budget_tokens < 0) {
-        uint64_t t = now + mul_div((uint64_t)-cc->budget_tokens, TP_US, cc->budget_rate) + 1u;
+    if (cc->budget_rate) {
+        uint64_t t = budget_ready_at(cc, now);
         if (t > at)
             at = t;
     }

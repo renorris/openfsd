@@ -37,6 +37,9 @@ typedef struct {
     uint64_t rx_kernel_drops; /* datagrams the kernel dropped, its queue full (Linux; else 0) */
     size_t rx_queued, rx_queue_cap; /* the sockets' receive queues now, in kernel bytes (Linux) */
     unsigned rx_sockets;            /* sockets read (tp_driver_shard_rx) */
+    /* Voice packets are in none of the tx_ numbers above. */
+    uint64_t voice_datagrams, voice_batches;
+    uint64_t voice_refused;   /* dropped: the kernel had no room for them */
 } tp_driver_stats;
 
 /* The endpoint's clock: pass this as `now` to tp_endpoint_new and to any
@@ -78,6 +81,71 @@ int tp_driver_timeout_ms(const tp_driver *d);
 void tp_driver_service(tp_driver *d);
 /* Send what is ready (no timers). */
 void tp_driver_flush(tp_driver *d);
+
+/* ---- voice -------------------------------------------------------------------
+ *
+ * Voice frames arrive through tp_config.on_voice in the middle of a receive
+ * round, where the owner only takes them in. After the round the driver
+ * calls the hook: there the owner passes them on, one packet for each
+ * listener and frame, and they go to the kernel at once, before the driver
+ * flushes everything else. Nothing of a voice frame is ever kept: what the
+ * kernel does not take is dropped and counted.
+ *
+ * On the loop thread an owner needs only the hook and tp_driver_voice_fan. */
+
+/* Call fn after every receive round that brought datagrams, when they have
+ * all been processed and before anything is sent. now is the round's time,
+ * for tp_driver_voice_fan. NULL: none. 0, or -1 (no memory). */
+typedef void (*tp_round_fn)(void *ud, tp_driver *d, uint64_t now);
+int tp_driver_on_round(tp_driver *d, tp_round_fn fn, void *ud);
+/* In the hook: 0 if the read before it emptied the sockets, 1 if there may be
+ * more in them. */
+int tp_driver_rx_more(const tp_driver *d);
+/* Loop thread: one frame to the listeners to[0..n), connections of this
+ * driver's endpoint; body = the listener's head, then the shared tail
+ * (tp_voice_add). In the hook packets leave in full batches, the rest when it
+ * returns, so several frames share batches; elsewhere all leave before this
+ * returns. */
+void tp_driver_voice_fan(tp_driver *d, uint64_t now, uint8_t type, const tp_voice_to *to, size_t n,
+                         const void *tail, size_t tail_len);
+/* Loop thread: one frame on one connection, at once (a client whose
+ * microphone has given it). 1: built, 0: dropped by the connection (counted
+ * there). */
+int tp_driver_voice(tp_driver *d, tp_conn *c, uint8_t type, const void *body, size_t len);
+
+/* What tp_driver_voice_fan runs on, for splitting a large fan-out over
+ * fork-join tasks (AGENTS.md has the rules for those). What a task may
+ * touch:
+ *
+ *  - Every connection is in exactly one task: split by listener, not by
+ *    frame. A listener who hears three talkers is in one task that builds
+ *    all three packets.
+ *  - A task touches its own connections, only through tp_voice_tx_fan. That
+ *    reads the connection's keys, addresses and received ranges and writes
+ *    its next packet number, budget, owed ACK, path allowance, notes on
+ *    voice packets under way and counters. It does not touch the endpoint
+ *    (clock, statistics, timers, ready list, tables), raises no event and
+ *    allocates nothing.
+ *  - A task touches its own tp_voice_tx: packets, jobs and counters. The
+ *    socket is only read (udp_send_many), and sending on one from several
+ *    threads is safe. Not with an AF_XDP path, whose rings have one user:
+ *    such a driver fans out on the loop thread.
+ *  - The frames and the lists of who hears what are the owner's, and nobody
+ *    changes them meanwhile. The loop thread does its own share, waits, and
+ *    runs no other transport code.
+ *  - After the join, on the loop thread: tp_voice_tx_done for every
+ *    tp_voice_tx.
+ *
+ * New/free on the loop thread, once per task and not per round. i chooses
+ * among the driver's sockets (tp_driver_shard_rx), so that tasks do not
+ * queue for one socket's lock. */
+typedef struct tp_voice_tx tp_voice_tx;
+tp_voice_tx *tp_voice_tx_new(tp_driver *d, unsigned i);
+void tp_voice_tx_free(tp_voice_tx *x);
+void tp_voice_tx_fan(tp_voice_tx *x, uint64_t now, uint8_t type, const tp_voice_to *to, size_t n,
+                     const void *tail, size_t tail_len);
+void tp_voice_tx_flush(tp_voice_tx *x); /* the task's last act */
+void tp_voice_tx_done(tp_voice_tx *x);  /* counters, after the join */
 
 const udp_sock *tp_driver_socket(const tp_driver *d);
 /* Drop received datagrams before the endpoint sees them unless admit

@@ -96,6 +96,12 @@ struct tp_driver {
     tp_driver_stats st;
     tp_filter_fn admit;
     void *admit_ud;
+    /* voice (tp_driver_on_round, tp_driver_voice) */
+    tp_round_fn on_round;
+    void *on_round_ud;
+    int in_round;
+    int rx_more; /* the last read filled what it had: there may be more */
+    tp_voice_tx *voice; /* the loop thread's, made with the first use */
     more_sock **more; /* TP_DRIVER_SOCKS slots, a socket at its id modulo that; NULL until one is added */
     unsigned nmore;
     uint16_t next_via;
@@ -231,6 +237,162 @@ void tp_driver_flush(tp_driver *d)
         if (d->sock.feat & UDP_FEAT_GSO)
             group_by_addr(d->out, d->out_n);
     }
+}
+
+/* ---- voice ------------------------------------------------------------------------------ */
+
+struct tp_voice_tx {
+    tp_driver *d;
+    udp_sock *sock; /* one of the driver's */
+    tp_voice_batch *b;
+    uint64_t sent, refused, batches; /* since tp_voice_tx_done */
+    udp_msg m[TP_VOICE_BATCH];
+};
+
+tp_voice_tx *tp_voice_tx_new(tp_driver *d, unsigned i)
+{
+    tp_voice_tx *x = calloc(1, sizeof *x);
+    if (x == NULL)
+        return NULL;
+    x->d = d;
+    x->sock = d->nshards > 1 ? &d->shards[i % d->nshards]->sock : &d->sock;
+    x->b = tp_voice_batch_new(d->ep);
+    if (x->b == NULL) {
+        free(x);
+        return NULL;
+    }
+    return x;
+}
+
+void tp_voice_tx_free(tp_voice_tx *x)
+{
+    if (x == NULL)
+        return;
+    tp_voice_batch_free(x->b);
+    free(x);
+}
+
+static void voice_kernel(tp_voice_tx *x, int n)
+{
+    int sent = udp_send_many(x->sock, x->m, n);
+    if (sent < 0)
+        sent = 0;
+    x->batches++;
+    x->sent += (uint64_t)sent;
+    /* The socket is full. The rest would be late: to the listeners it is
+     * packet loss like any other. */
+    x->refused += (uint64_t)(n - sent);
+}
+
+/* udp_msg.buf is not const because receiving writes there; sending reads. */
+static void voice_msg(udp_msg *m, const uint8_t *data, size_t len, const tp_addr *to)
+{
+    memcpy(&m->buf, &data, sizeof m->buf);
+    m->cap = m->len = len;
+    tp_addr_to_udp(&m->addr, to);
+}
+
+void tp_voice_tx_flush(tp_voice_tx *x)
+{
+    const tp_voice_packet *p;
+    size_t i, n;
+    tp_voice_seal(x->b);
+    n = tp_voice_packets(x->b, &p);
+    if (n == 0)
+        return;
+    for (i = 0; i < n; i++)
+        voice_msg(&x->m[i], p[i].data, p[i].len, &p[i].to);
+    voice_kernel(x, (int)n);
+    tp_voice_clear(x->b);
+}
+
+void tp_voice_tx_fan(tp_voice_tx *x, uint64_t now, uint8_t type, const tp_voice_to *to, size_t n,
+                     const void *tail, size_t tail_len)
+{
+    for (;;) {
+        size_t k = tp_voice_add(x->b, now, type, to, n, tail, tail_len);
+        to += k;
+        n -= k;
+        if (n == 0)
+            return;
+        tp_voice_tx_flush(x);
+    }
+}
+
+void tp_voice_tx_done(tp_voice_tx *x)
+{
+    tp_driver *d = x->d;
+    d->st.voice_datagrams += x->sent;
+    d->st.voice_refused += x->refused;
+    d->st.voice_batches += x->batches;
+    x->sent = x->refused = x->batches = 0;
+    tp_voice_settle(d->ep, x->b);
+}
+
+static int voice_ready(tp_driver *d)
+{
+    if (d->voice == NULL)
+        d->voice = tp_voice_tx_new(d, 0);
+    return d->voice != NULL ? 0 : -1;
+}
+
+void tp_driver_voice_fan(tp_driver *d, uint64_t now, uint8_t type, const tp_voice_to *to, size_t n,
+                         const void *tail, size_t tail_len)
+{
+    if (voice_ready(d) != 0)
+        return;
+    tp_voice_tx_fan(d->voice, now, type, to, n, tail, tail_len);
+    if (!d->in_round) {
+        tp_voice_tx_flush(d->voice);
+        tp_voice_tx_done(d->voice);
+    }
+}
+
+int tp_driver_voice(tp_driver *d, tp_conn *c, uint8_t type, const void *body, size_t len)
+{
+    uint8_t out[V2_MAX_PACKET];
+    tp_addr to;
+    udp_msg m;
+    size_t n = tp_conn_voice(c, tp_driver_now(), type, body, len, out, sizeof out, &to);
+    more_sock *ms;
+    if (n == 0)
+        return 0;
+    ms = find_more(d, to.via);
+    if (to.via != 0 && ms == NULL)
+        return 1; /* the socket is gone, and the path with it: lost */
+    voice_msg(&m, out, n, &to);
+    d->st.voice_batches++;
+    if (udp_send_many(ms != NULL ? &ms->sock : &d->sock, &m, 1) == 1)
+        d->st.voice_datagrams++;
+    else
+        d->st.voice_refused++;
+    return 1;
+}
+
+int tp_driver_on_round(tp_driver *d, tp_round_fn fn, void *ud)
+{
+    if (fn != NULL && voice_ready(d) != 0)
+        return -1;
+    d->on_round = fn;
+    d->on_round_ud = ud;
+    return 0;
+}
+
+int tp_driver_rx_more(const tp_driver *d) { return d->rx_more; }
+
+/* A receive round is through: the owner's turn if it brought anything, then
+ * everything else. more: the read may have left something. */
+static void round_done(tp_driver *d, uint64_t now, int got, int more)
+{
+    d->rx_more = more;
+    if (d->on_round != NULL && got > 0) {
+        d->in_round = 1;
+        d->on_round(d->on_round_ud, d, now);
+        d->in_round = 0;
+        tp_voice_tx_flush(d->voice);
+        tp_voice_tx_done(d->voice);
+    }
+    tp_driver_flush(d);
 }
 
 void tp_driver_service(tp_driver *d)
@@ -414,6 +576,7 @@ static void receive_sharded(tp_driver *d)
     int total = 0, more = 1;
     while (more && total < RX_PER_CALLBACK) {
         uint64_t now;
+        int before = total;
         unsigned i;
         /* Light load (a few datagrams last time): waking the helpers costs
          * more than the reads. */
@@ -438,7 +601,7 @@ static void receive_sharded(tp_driver *d)
             total += sh->got;
             more |= sh->full;
         }
-        tp_driver_flush(d);
+        round_done(d, now, total - before, more);
     }
     d->rx_last = total;
     rx_pressure(d, more);
@@ -492,7 +655,7 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
             }
             /* Answer each batch before reading the next: stateless replies
              * (retries) wait in a small fixed queue in the endpoint. */
-            tp_driver_flush(d);
+            round_done(d, now, got, got >= want);
             if (got < want)
                 break;
         }
@@ -763,6 +926,7 @@ void tp_driver_free(tp_driver *d)
     loop_remove(d->l, d->sock.fd);
     udp_close(&d->sock);
     free(d->grobuf);
+    tp_voice_tx_free(d->voice);
     free(d);
 }
 

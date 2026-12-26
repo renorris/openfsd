@@ -45,6 +45,11 @@ void rset_drop_first(rset *rs);
 /* ---- congestion control (BBR-like), pacing and the hard budget --------------- */
 
 typedef struct {
+    /* First, for voice packets, which look at nothing else here. */
+    int64_t budget_tokens;
+    uint64_t budget_stamp;
+    uint64_t budget_rate;
+    int64_t reserve; /* budget tokens data leaves to voice (0: a connection without voice) */
     uint64_t delivered, delivered_time, first_sent_time, lost;
     uint64_t btl_bw;            /* bytes per second, windowed max */
     uint64_t bw_slot[10];       /* max rate per round, last 10 rounds */
@@ -53,10 +58,11 @@ typedef struct {
     int mode, cycle_idx, filled_pipe, full_bw_cnt;
     uint64_t full_bw, cycle_stamp, probe_rtt_done, mode_stamp;
     uint64_t cwnd, pacing_rate;
-    int64_t pace_tokens, budget_tokens;
-    uint64_t pace_stamp, budget_stamp, budget_rate;
+    int64_t pace_tokens;
+    uint64_t pace_stamp;
     uint64_t app_limited_until; /* delivered mark; samples before it are app-limited */
     uint64_t srtt_hint;
+    uint64_t data_at; /* the last packet with data */
 } tp_cc;
 
 /* What a sent packet remembers for rate sampling. */
@@ -80,6 +86,27 @@ int cc_can_send(tp_cc *cc, uint64_t now, uint64_t inflight);
 /* Earliest time cc_can_send could become true without an ACK (UINT64_MAX:
  * the window is full). */
 uint64_t cc_ready_at(tp_cc *cc, uint64_t now, uint64_t inflight);
+
+/* The budget bucket's size. */
+int64_t cc_budget_cap(uint64_t rate);
+/* Fill the budget bucket up to now. Inline for voice packets; rate is
+ * cc->budget_rate (not 0) and cap the bucket's size. */
+static inline void cc_budget_refill(tp_cc *cc, uint64_t now, uint64_t rate, int64_t cap)
+{
+    if (now > cc->budget_stamp) {
+        uint64_t dt = now - cc->budget_stamp, add;
+        if (dt > TP_US)
+            dt = TP_US;
+        /* no overflow below 2^44 bytes per second */
+        add = rate >> 44 ? rate / TP_US * dt : rate * dt / TP_US;
+        if (add > (uint64_t)INT64_MAX / 2u)
+            add = (uint64_t)INT64_MAX / 2u;
+        cc->budget_tokens += (int64_t)add;
+        if (cc->budget_tokens > cap)
+            cc->budget_tokens = cap;
+        cc->budget_stamp = now;
+    }
+}
 
 /* ---- connection ------------------------------------------------------------- */
 
@@ -146,24 +173,75 @@ typedef struct {
     uint8_t *data;
 } tp_dgq;
 
+/* ---- voice (voice.c) ---- */
+
+#define TP_LINE 64u /* bytes of a cache line (Apple's 128 are two of them) */
+/* Voice alone asks for an ACK about every 500 ms. Each connection a little
+ * more or less often, by its ID: all listeners get their first PING in the
+ * same frame, and their ACKs should not go on coming back all at once. */
+#define TP_VOICE_PING_MIN_US 436000u
+#define TP_VOICE_PING_SPREAD 128u /* ms */
+/* An ACK comes at most the max ACK delay (25 ms) after what asked for it, so
+ * the largest number in it is that of a packet sent this soon after that. */
+#define TP_VOICE_TIMED_US 40000u
+#define TP_VOICE_TIMES 16u
+#define TP_VOICE_WINDOW 128u /* packet numbers whose fate is followed: 0.5 s of four voices, and a round trip */
+/* Data stops this short of the end of the budget on a connection with
+ * voice, so a transfer that lives at the budget's edge leaves the next
+ * voice frames their turn. The budget itself stays the same. */
+#define TP_VOICE_RESERVE (2 * (int64_t)TP_MSS)
+/* And where voice alone would use up the budget, waiting data has its turn all
+ * the same: a packet this long after the last one, or when that was an
+ * eighth of the budget if that is later. It overdraws the budget, and voice
+ * waits until that is made up for. */
+#define TP_DATA_TURN_US 50000u
+#define TP_DATA_TURN_SHARE 8u
+/* Voice leaves this much of an unvalidated address's allowance to the
+ * PATH_CHALLENGE and the ACKs that end the validation. */
+#define TP_VOICE_PATH_KEEP 128u
+
+/* What sending voice needs besides the hot lines: used by one packet in 25. */
+typedef struct {
+    uint64_t ping_pn; /* the last voice packet with a PING */
+    struct {
+        uint64_t pn, at;
+    } sent[TP_VOICE_TIMES]; /* by pn: send times just after something asked for an ACK */
+} tp_voice;
+
 struct tp_conn {
-    /* Hot fields first: what receiving a packet, acknowledging it and
-     * building the next one touch, packed into the first cache lines (the
-     * rest is handshake, stream, migration and close state, most of it
-     * idle on a motion connection). Order affects speed only. */
+    /* The first two cache lines are all that a voice packet touches (24 out
+     * of 25, those without a PING): passing one frame on to thousands of
+     * listeners is mostly fetching these. voice.c checks the layout. */
+    uint8_t tx_key[32];
+    uint64_t remote_cid;
+    uint64_t next_pn, largest_acked; /* largest_acked: by the peer, UINT64_MAX none */
+    uint64_t last_eliciting_sent;
+    /* the second */
+    tp_addr addr;
+    uint8_t state;             /* CS_* */
+    uint8_t voice_on;          /* both sides announced it: voice is not NULL (tp_conn_set_caps) */
+    uint8_t path_validating;
+    uint8_t ack_pending;
+    uint8_t time_resp_pending;
+    uint8_t own_budget;        /* cc.budget_rate is not the endpoint's (tp_conn_set_budget) */
+    uint32_t v_bytes;          /* voice bytes sent since the last ACK, not yet in st_bytes_sent */
+    uint64_t v_out[2];         /* bit pn % 128: a voice packet whose fate is not known */
+    tp_cc cc;                  /* begins with the budget: the end of the line */
+
+    /* Then the other hot fields: what receiving a packet, acknowledging it
+     * and building the next one touch (the rest is handshake, stream,
+     * migration and close state, most of it idle on a motion connection).
+     * Order affects speed only. */
     tp_endpoint *ep;
     int initiator;
-    int state;
-    uint64_t local_cid, remote_cid;
-    tp_addr addr;
+    uint64_t local_cid;
     void *user;
 
     /* keys and packet numbers */
-    uint8_t tx_key[32], rx_key[32];
-    uint64_t next_pn, largest_acked; /* largest_acked: by the peer, UINT64_MAX none */
+    uint8_t rx_key[32];
     uint64_t largest_rx, largest_rx_time, replay_floor;
     rset rx_pns;
-    int ack_pending, ack_immediate;
+    int ack_immediate;
     unsigned unacked_eliciting;
     unsigned ack_threshold; /* acknowledge at once after this many eliciting packets (peer's ACK_FREQUENCY) */
     uint64_t ack_deadline;
@@ -187,9 +265,8 @@ struct tp_conn {
     uint32_t eliciting_in_flight;
     uint64_t bytes_in_flight;
     uint64_t rec_retry; /* no data before: there was no room for a record of it */
-    uint64_t loss_time, last_eliciting_sent;
+    uint64_t loss_time;
     unsigned pto_count;
-    int probe_pending, ping_pending;
 
     /* RTT */
     uint64_t srtt, rttvar, min_rtt, latest_rtt;
@@ -214,9 +291,9 @@ struct tp_conn {
     uint64_t st_sent, st_recv, st_lost, st_bytes_sent, st_bytes_recv, st_dg_dropped;
 
     /* flags the packet builder checks on every packet */
-    int path_validating, path_chal_pending, path_resp_pending;
+    int path_chal_pending, path_resp_pending;
+    uint8_t probe_pending, ping_pending;
     int rtok_state; /* 0 none, 1 pending, 2 in flight, 3 acknowledged */
-    int time_resp_pending;
     int close_send, close_resends;
     uint64_t time_next_req;
 
@@ -226,8 +303,9 @@ struct tp_conn {
     uint64_t sbase, snext;
     rset sacked, sretx;
 
-    tp_cc cc;
-
+    /* voice (voice.c) */
+    tp_voice *voice;     /* NULL: off, and nothing can send a voice packet */
+    uint64_t st_v_acked, st_v_lost, st_v_unknown, st_v_recv, st_v_budget, st_v_path, st_v_refused;
 
     /* ---- colder ---- */
     uint64_t created;
@@ -296,6 +374,7 @@ struct tp_conn {
     /* Packets built off the loop thread (tp_conn_packet_begin_mt), booked into
      * the endpoint by tp_conn_packet_settle. */
     uint64_t mt_packets, mt_bytes, mt_now;
+    void *raw; /* what conn_new allocated: the struct lies in it on a line boundary */
 };
 
 /* ---- endpoint ------------------------------------------------------------------ */
@@ -410,6 +489,27 @@ void conn_set_established(tp_conn *c, uint64_t now);
 void conn_close_local(tp_conn *c, uint64_t now, uint64_t code, const char *reason, size_t rlen);
 void conn_drop_datagrams(tp_conn *c); /* every queued and in-flight datagram -> LOST */
 uint64_t conn_pto(const tp_conn *c);
+/* The acknowledgment that is owed, as many ranges as fit (at least the
+ * newest). 1: written, 0: no room for it. */
+int conn_put_owed_ack(const tp_conn *c, uint64_t now, v2_writer *w);
+
+/* voice.c */
+void voice_off(tp_conn *c); /* no more voice, until tp_conn_set_caps allows it again */
+/* An ACK on a connection with voice: what it says about voice packets.
+ * *newly = 1 if it is the first word of a PING in one. Returns when the
+ * packet with its largest number was sent, if that is known, was a voice
+ * packet and this is the first word of it; else 0. */
+uint64_t voice_on_ack(tp_conn *c, const v2_frame *f, int *newly);
+uint64_t voice_sent(const tp_conn *c);
+/* Packet number pn went to a packet that is not voice. */
+static inline void voice_slot_clear(tp_conn *c, uint64_t pn)
+{
+    uint64_t *w = &c->v_out[(pn >> 6) & 1u], bit = (uint64_t)1 << (pn & 63u);
+    if (*w & bit) {
+        c->st_v_unknown++; /* the voice packet 128 before it */
+        *w &= ~bit;
+    }
+}
 
 /* client handshake, in endpoint.c */
 size_t ep_client_initial(tp_conn *c, uint64_t now, uint8_t *out, size_t cap);

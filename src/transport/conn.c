@@ -58,6 +58,7 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->tsamp_off = NULL;
     c->tsamp_rtt = NULL;
     dgq_free_all(c);
+    voice_off(c); /* the next server has yet to say what it knows */
     c->sent = NULL;
     c->sent_cap = c->sent_head = c->sent_n = 0;
     c->sbuf = c->rring = c->mbuf = NULL;
@@ -71,7 +72,8 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->largest_rx_time = 0;
     c->replay_floor = 0;
     rset_init(&c->rx_pns, TP_RX_RANGES);
-    c->ack_pending = c->ack_immediate = 0;
+    c->ack_pending = 0;
+    c->ack_immediate = 0;
     c->unacked_eliciting = 0;
     c->ack_threshold = TP_ACK_THRESHOLD_DEFAULT;
     c->ack_deadline = 0;
@@ -91,6 +93,7 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->min_rtt = UINT64_MAX;
     c->has_rtt = 0;
     cc_init(&c->cc, now, ep->cfg.budget_bytes_per_s);
+    c->own_budget = 0;
 
     c->scap = c->shead = c->slen = 0;
     c->sbase = c->snext = 0;
@@ -102,7 +105,8 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->in_body = 0;
     c->mlen = c->mhave = 0;
 
-    c->path_validating = c->path_chal_pending = c->path_resp_pending = 0;
+    c->path_validating = 0;
+    c->path_chal_pending = c->path_resp_pending = 0;
     c->rtok_len = 0;
     c->rtok_state = 0;
     c->time_resp_pending = 0;
@@ -116,9 +120,15 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
 
 tp_conn *conn_new(tp_endpoint *ep, int initiator, uint64_t now)
 {
-    tp_conn *c = calloc(1, sizeof *c);
-    if (c == NULL)
+    /* On a cache line boundary: the hot fields are laid out by lines. */
+    uint8_t *raw = calloc(1, sizeof(tp_conn) + TP_LINE - 1u);
+    size_t off;
+    tp_conn *c;
+    if (raw == NULL)
         return NULL;
+    off = (size_t)((uintptr_t)raw % TP_LINE);
+    c = (tp_conn *)(void *)(raw + (off ? TP_LINE - off : 0u));
+    c->raw = raw;
     c->ep = ep;
     c->initiator = initiator;
     c->created = now;
@@ -151,9 +161,10 @@ void conn_free(tp_conn *c)
     rset_free(&c->sretx);
     rset_free(&c->rhave);
     dgq_free_all(c);
+    voice_off(c);
     crypto_wipe_mem(c->tx_key, sizeof c->tx_key);
     crypto_wipe_mem(c->rx_key, sizeof c->rx_key);
-    free(c);
+    free(c->raw);
 }
 
 /* ---- small helpers -------------------------------------------------------------- */
@@ -758,12 +769,15 @@ static void ackf_update(tp_conn *c)
 static void on_ack(tp_conn *c, uint64_t now, const v2_frame *f)
 {
     size_t r;
-    int newly = 0;
+    int newly = 0, newly_voice = 0;
+    uint64_t voice_at = 0;
     tp_cc_pkt newest;
     uint64_t newest_pn = 0, rtt = 0;
     if (c->largest_acked == UINT64_MAX || f->ranges[0].largest > c->largest_acked)
         c->largest_acked = f->ranges[0].largest;
     memset(&newest, 0, sizeof newest);
+    if (c->voice_on)
+        voice_at = voice_on_ack(c, f, &newly_voice);
     for (r = 0; r < f->nranges && alive(c); r++) {
         uint32_t i = sent_find(c, f->ranges[r].smallest);
         for (; i < c->sent_n && alive(c); i++) {
@@ -789,11 +803,16 @@ static void on_ack(tp_conn *c, uint64_t now, const v2_frame *f)
     }
     if (!alive(c))
         return;
+    /* The newest packet the peer had was a voice packet: as good a sample,
+     * if something in this ACK had asked for it (RFC 9002, 5.1). */
+    if (rtt == 0 && voice_at && (newly || newly_voice))
+        rtt = now > voice_at ? now - voice_at : 1u;
     if (rtt)
         rtt_update(c, rtt, f->ack_delay_us);
-    if (newly) {
-        cc_on_ack(&c->cc, now, &newest, rtt, c->bytes_in_flight);
+    if (newly || newly_voice)
         c->pto_count = 0;
+    if (newly) { /* a voice packet's PING is no sample for congestion control */
+        cc_on_ack(&c->cc, now, &newest, rtt, c->bytes_in_flight);
         ackf_update(c);
     }
     detect_lost(c, now);
@@ -872,7 +891,7 @@ static void start_migration(tp_conn *c, uint64_t now, const tp_addr *from, size_
     c->path_resend = now + conn_pto(c);
 }
 
-static void handle_frame(tp_conn *c, uint64_t now, const v2_frame *f)
+static void handle_frame(tp_conn *c, uint64_t now, uint64_t pn, const v2_frame *f)
 {
     tp_event ev;
     switch (f->type) {
@@ -890,6 +909,18 @@ static void handle_frame(tp_conn *c, uint64_t now, const v2_frame *f)
         ev.len = f->len;
         ep_emit(c, &ev);
         break;
+    case V2_FRAME_VOICE: {
+        tp_voice_rx v;
+        v.conn = c;
+        v.user = c->user;
+        v.pn = pn;
+        v.type = f->dgram_type;
+        v.data = f->data;
+        v.len = f->len;
+        c->st_v_recv++;
+        c->ep->cfg.on_voice(c->ep->cfg.ud, &v); /* set: process_payload checked */
+        break;
+    }
     case V2_FRAME_TIME_REQUEST:
         c->time_resp_pending = 1;
         c->time_t1 = f->t1;
@@ -970,6 +1001,8 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
             rc = -1;
         } else if (f.type == V2_FRAME_ACK && f.ranges[0].largest >= c->next_pn) {
             rc = -1;
+        } else if (f.type == V2_FRAME_VOICE && c->ep->cfg.on_voice == NULL) {
+            rc = -1; /* this owner has no voice and never announced it: an unknown frame */
         }
         if (rc < 0)
             break;
@@ -1024,7 +1057,7 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
 
     v2_reader_init(&r, pt, n);
     while (alive(c) && v2_frame_next(&r, &f) == 1)
-        handle_frame(c, now, &f);
+        handle_frame(c, now, pn, &f);
 }
 
 void conn_receive_short(tp_conn *c, uint64_t now, const tp_addr *from, const uint8_t *pkt, size_t len,
@@ -1243,6 +1276,13 @@ static uint64_t control_at(const tp_conn *c, uint64_t now)
 static uint64_t keepalive_due(const tp_conn *c, uint64_t now)
 {
     const tp_config *cfg = &c->ep->cfg;
+    /* last_tx is not set by voice packets: they ask for no ACK, so if they
+     * stood for the keepalive, a talking client would hear nothing from a
+     * server that has nothing to say, take that for silence and leave it;
+     * and they would hold back the probes of a server that really is
+     * silent. The two a second with a PING do count, for a server: it needs
+     * no PING of its own beside them. A client goes on with its keepalive,
+     * which is also what measures network time. */
     /* A silent server gets probed often so failover reflects real silence,
      * not a few lost keepalives. */
     if (c->initiator && now > c->last_rx + cfg->keepalive_us)
@@ -1282,6 +1322,33 @@ void tp_conn_packet_settle(tp_conn *c)
     ep->st.tx_bytes += c->mt_bytes;
     c->mt_packets = c->mt_bytes = 0;
     ep_update(c);
+}
+
+int conn_put_owed_ack(const tp_conn *c, uint64_t now, v2_writer *w)
+{
+    v2_range rg[TP_ACK_RANGES_SENT];
+    size_t nr = 0, save = w->len;
+    uint32_t i = c->rx_pns.n;
+    /* The caller's time may be from before the newest arrival (a round that
+     * read its sockets meanwhile): then it is acknowledged at once. */
+    uint64_t delay = now > c->largest_rx_time ? now - c->largest_rx_time : 0;
+    while (i > 0 && nr < TP_ACK_RANGES_SENT) {
+        i--;
+        rg[nr].largest = c->rx_pns.r[i].e - 1u;
+        rg[nr].smallest = c->rx_pns.r[i].s;
+        nr++;
+    }
+    v2_put_ack(w, rg, nr, delay);
+    if (w->err) { /* not enough room for every range: just the newest */
+        w->err = 0;
+        w->len = save;
+        v2_put_ack(w, rg, 1, delay);
+    }
+    if (!w->err)
+        return 1;
+    w->err = 0;
+    w->len = save;
+    return 0;
 }
 
 static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
@@ -1338,29 +1405,8 @@ static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
     cap = p->w.cap;
     p->w.cap = cap - (c->path_resp_pending ? 1u + V2_PATH_DATA_LEN : 0u) -
                (c->path_chal_pending ? 1u + V2_PATH_DATA_LEN : 0u) - 1u;
-    if (c->ack_pending && c->rx_pns.n) {
-        v2_range rg[TP_ACK_RANGES_SENT];
-        size_t nr = 0, save = p->w.len;
-        uint32_t i = c->rx_pns.n;
-        while (i > 0 && nr < TP_ACK_RANGES_SENT) {
-            i--;
-            rg[nr].largest = c->rx_pns.r[i].e - 1u;
-            rg[nr].smallest = c->rx_pns.r[i].s;
-            nr++;
-        }
-        v2_put_ack(&p->w, rg, nr, now - c->largest_rx_time);
-        if (p->w.err) { /* not enough room for every range: just the newest */
-            p->w.err = 0;
-            p->w.len = save;
-            v2_put_ack(&p->w, rg, 1, now - c->largest_rx_time);
-        }
-        if (!p->w.err)
-            p->has_ack = 1;
-        else {
-            p->w.err = 0;
-            p->w.len = save;
-        }
-    }
+    if (c->ack_pending && c->rx_pns.n)
+        p->has_ack = conn_put_owed_ack(c, now, &p->w);
     p->w.cap = cap;
     if (c->path_resp_pending)
         v2_put_path(&p->w, V2_FRAME_PATH_RESPONSE, c->path_resp);
@@ -1542,7 +1588,8 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
     if (p->data_allowed && room_left > 200u && !stream_has_data(c) && c->nlive == 0)
         cc_app_limited(&c->cc, c->bytes_in_flight);
     if (p->has_ack) {
-        c->ack_pending = c->ack_immediate = 0;
+        c->ack_pending = 0;
+        c->ack_immediate = 0;
         c->unacked_eliciting = 0;
     }
     if (c->state == CS_CLOSING)
@@ -1572,6 +1619,8 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
         c->path_tx += size;
     if (c->initiator && p->now > c->last_rx + c->ep->cfg.keepalive_us)
         c->last_probe = p->now;
+    if (c->voice_on)
+        voice_slot_clear(c, p->pn);
     c->next_pn++;
     c->last_tx = p->now;
     c->st_sent++;
@@ -1844,12 +1893,19 @@ void tp_conn_get_stats(const tp_conn *c, tp_conn_stats *st)
     st->pacing_rate = c->cc.pacing_rate;
     st->btl_bw = c->cc.btl_bw;
     st->bytes_in_flight = c->bytes_in_flight;
-    st->packets_sent = c->st_sent;
+    st->voice_sent = voice_sent(c);
+    st->packets_sent = c->st_sent + st->voice_sent;
     st->packets_received = c->st_recv;
     st->packets_lost = c->st_lost;
-    st->bytes_sent = c->st_bytes_sent;
+    st->bytes_sent = c->st_bytes_sent + c->v_bytes;
     st->bytes_received = c->st_bytes_recv;
     st->dgrams_dropped = c->st_dg_dropped;
+    st->voice_acked = c->st_v_acked;
+    st->voice_lost = c->st_v_lost;
+    st->voice_received = c->st_v_recv;
+    st->voice_dropped_budget = c->st_v_budget;
+    st->voice_dropped_path = c->st_v_path;
+    st->voice_refused = c->st_v_refused;
     st->last_rx_us = c->last_rx;
     st->time_offset_us = c->time_offset;
     st->time_valid = c->time_valid;
