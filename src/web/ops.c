@@ -280,6 +280,7 @@ static void render_v2(web *w, buf *b)
     if (w->dep.v2 == NULL)
         return;
     v2srv_get_stats(w->dep.v2, &v);
+    v2srv_stats_scraped(w->dep.v2);
     prom_gauge1(b, "openfsd_v2_connections", TE(web_log_metrics_v2_connections), (double)v.connections);
     prom_head(b, "openfsd_v2_sessions", "gauge", TE(web_log_metrics_v2_sessions));
     labeled(b, "openfsd_v2_sessions", "role", "pilot", v.pilots);

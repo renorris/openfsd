@@ -455,7 +455,7 @@ typedef struct {
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
     double pass_step_ms;                  /* the longest step of the last interest pass */
-    double tick_ms_max;                   /* largest since the last read */
+    double tick_ms_max;                   /* the longest since v2srv_stats_scraped, like every _max here */
     size_t visible_pairs;
     /* peer to peer */
     size_t p2p_tickets, p2p_direct;      /* live tickets; directions reported direct */
@@ -487,14 +487,14 @@ typedef struct {
     unsigned long long voice_paths;       /* radio paths computed */
     double voice_radio_s;                 /* time of the slices that keep the lists of listeners fresh */
     size_t voice_slice_paths;             /* paths one slice may compute now */
-    double voice_slice_ms_max;            /* the longest slice since the last read */
+    double voice_slice_ms_max;            /* the longest slice */
     double voice_wait_ms_max;             /* the longest a frame can have waited in this server (from the
-                                           * socket's buffer to the last listener) since the last read */
+                                           * socket's buffer to the last listener) */
     size_t voice_overdue;                 /* transmissions whose list of listeners should have been looked at
                                            * again: more paths than the server computes in the time */
     unsigned long long voice_rounds, voice_batches; /* rounds that sent something; system calls or batches */
     double voice_round_s;                 /* time they took, all together */
-    double voice_round_ms_max;            /* the longest since the last read */
+    double voice_round_ms_max;            /* the longest */
     unsigned voice_gather_us;             /* how long frames wait for others to go out with */
     unsigned voice_budget_now;            /* datagrams that may go out in 20 ms, by what they cost and how long
                                            * frames waited lately */
@@ -526,7 +526,11 @@ void v2srv_get_sweatbox(v2srv *v, int scrape, v2srv_sweatbox_stats *out);
  * member of its group): key NULL for any. The sweatbox reads its files again. */
 void v2srv_config_changed(v2srv *v, const char *key);
 
+/* Changes nothing: anyone may look, at any time. */
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);
+/* The longest times in the statistics (_max) begin again. For the metrics
+ * alone, which report them "since the last scrape". */
+void v2srv_stats_scraped(v2srv *v);
 
 /* Sessions and commands for the web layer (by session id). v2srv_each
  * lists this server's sessions, then (hooks.each) those on other edges;

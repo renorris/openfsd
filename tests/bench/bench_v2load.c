@@ -189,6 +189,7 @@ static int serve(int argc, char **argv)
             v2srv_stats s;
             double cpu = cpu_s(), t = now_s();
             v2srv_get_stats(v, &s);
+            v2srv_stats_scraped(v);
             printf("t=%.0f sessions=%lu conns=%lu rx=%.0f pps tx=%.0f pps rx=%.2f MB/s tx=%.2f MB/s "
                    "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms (step max %.2f) pairs=%lu states_in=%llu "
                    "records_out=%llu binds_deferred=%llu hs_pending=%lu hs_shed=%llu rx_busy=%llu kdrops=%llu "

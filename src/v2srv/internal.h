@@ -508,6 +508,7 @@ unsigned v2s_voice_gather(double load);              /* how long frames wait for
 void v2s_voice_serve(v2srv *v);
 void v2s_voice_served(v2srv *v);
 void v2s_voice_stats(v2srv *v, v2srv_stats *out);
+void v2s_voice_scraped(v2srv *v); /* its longest times begin again */
 
 /* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All
  * do nothing on a server without one. */

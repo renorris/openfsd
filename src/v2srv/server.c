@@ -2326,7 +2326,12 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     }
     v2s_voice_stats(v, out);
     out->tick_ms_max = v->tick_ms_max;
+}
+
+void v2srv_stats_scraped(v2srv *v)
+{
     v->tick_ms_max = 0;
+    v2s_voice_scraped(v);
 }
 
 /* ---- the control plane (src/ctl) ------------------------------------------------------------- */

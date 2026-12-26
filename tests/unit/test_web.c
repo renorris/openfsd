@@ -458,6 +458,40 @@ static void ops_endpoints(void)
     health_free(h);
 }
 
+/* "The longest since the last scrape" is the scraper's: nobody else who looks
+ * at the statistics may make it begin again. */
+static void longest_times(void)
+{
+    static char r[262144];
+    stack st;
+    v2srv_stats vs;
+    int i;
+    T_CASE("ops: only a scrape begins the longest times again");
+    with_v2 = 1;
+    if (stack_start(&st) != 0 || st.v2 == NULL) {
+        t_fail(__FILE__, __LINE__, "stack");
+        with_v2 = 0;
+        return;
+    }
+    with_v2 = 0;
+    memset(&vs, 0, sizeof vs);
+    for (i = 0; i < 400 && vs.tick_ms_max <= 0; i++) {
+        pump(&st, 1);
+        v2srv_service(st.v2);
+        v2srv_get_stats(st.v2, &vs);
+    }
+    T_ASSERT(vs.tick_ms_max > 0);
+    req(&st, "GET", "/readyz", NULL, NULL, r, sizeof r);
+    v2srv_get_stats(st.v2, &vs);
+    T_ASSERT(vs.tick_ms_max > 0);
+    req(&st, "GET", "/metrics", NULL, NULL, r, sizeof r);
+    T_ASSERT(strstr(r, "\nopenfsd_v2_tick_max_seconds ") != NULL);
+    T_ASSERT(strstr(r, "\nopenfsd_v2_tick_max_seconds 0\n") == NULL);
+    v2srv_get_stats(st.v2, &vs);
+    T_ASSERT(vs.tick_ms_max == 0);
+    stack_stop(&st);
+}
+
 /* The overview offers the network's join link: as a link to click, and as
  * text (openfsdctl reads that from the page). */
 static void join_button(void)
@@ -1447,5 +1481,6 @@ void suite_web(void)
 
     stack_stop(&st);
     ops_endpoints();
+    longest_times();
     join_button();
 }

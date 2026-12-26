@@ -3524,6 +3524,12 @@ void v2s_voice_free(v2srv *v)
     free(x);
 }
 
+void v2s_voice_scraped(v2srv *v)
+{
+    if (v->voice != NULL)
+        v->voice->slice_ms_max = v->voice->wait_ms_max = v->voice->round_ms_max = 0;
+}
+
 void v2s_voice_stats(v2srv *v, v2srv_stats *out)
 {
     struct v2s_voice *x = v->voice;
@@ -3550,13 +3556,10 @@ void v2s_voice_stats(v2srv *v, v2srv_stats *out)
     out->voice_gather_us = gather_us(x);
     out->voice_talk_waiting = x->ntalk;
     out->voice_slice_ms_max = x->slice_ms_max;
-    x->slice_ms_max = 0;
     out->voice_wait_ms_max = x->wait_ms_max;
-    x->wait_ms_max = 0;
     out->voice_rounds = x->rounds;
     out->voice_round_s = (double)x->round_us / 1e6;
     out->voice_round_ms_max = x->round_ms_max;
-    x->round_ms_max = 0;
     for (i = 0; i < V2SRV_VDROP_N; i++)
         out->voice_dropped[i] = x->drop[i];
     if (v->drv != NULL) {
