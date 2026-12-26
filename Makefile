@@ -234,7 +234,7 @@ $(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(NATIVE_PURE_OBJ) $
 # and tests four at a time. Those that take longest begin first, or the last one
 # would run alone at the end; most of their time is waiting, not work. A suite
 # that fails lets the others run, and `test` fails at the end (tests/unit/run.sh).
-SUITES := $(shell sed -n 's/^ *X(\([a-z0-9_]*\)).*/\1/p' tests/unit/suites.h)
+SUITES := $(shell sed -n 's/^ *X(\([a-z0-9_]*\)).*/\1/p' tests/unit/suites.h 2>/dev/null)
 SUITES_SLOW = v2srv sbx_server adapter_voice cluster fsd_flush raft_sim web adapter udp http metar voice router sbx_fly
 RUN_SUITES = $(patsubst %,suite-%,$(filter $(SUITES),$(SUITES_SLOW)) $(filter-out $(SUITES_SLOW),$(SUITES)))
 .PHONY: suites-start $(RUN_SUITES)

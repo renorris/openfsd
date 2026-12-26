@@ -1,6 +1,7 @@
 *
 !Makefile
 !src
+!locale
 !third_party
 !tools
 !openfsd

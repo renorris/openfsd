@@ -26,6 +26,7 @@ RUN apk add --no-cache build-base
 WORKDIR /src
 COPY Makefile ./
 COPY src ./src
+COPY locale ./locale
 COPY third_party ./third_party
 COPY tools ./tools
 ARG VERSION=docker
