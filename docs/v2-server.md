@@ -62,6 +62,9 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h` | how long after its last use a stored flight plan is attached again when its account connects with its label ([flight plans](#flight-plans)); `90m`, `24h`, `2d`, at least `1m`. Give the core and every edge the same value |
 | `--demo-pilots N` | `OPENFSD_DEMO_PILOTS` | `0` | [demo traffic](#demo-traffic): N simulated aircraft (1–1000) the server flies itself. All-in-one servers only |
 | `--demo-center LAT,LON` | `OPENFSD_DEMO_CENTER` | `53.42,-6.27` | where the demo traffic flies (EIDW, Dublin Airport); latitude within ±80 |
+| `--voice on\|off` | `OPENFSD_VOICE` | `on` | [voice](#voice) |
+| `--terrain FILE` | `OPENFSD_TERRAIN` | `terrain.bin` beside the program, else beside the database | the [terrain file](install.md#terrain) for the range of radios; `off` for a smooth earth. Without a file the earth is smooth, and the log says so |
+| `--voice-sunspots N` | `OPENFSD_VOICE_SUNSPOTS` | `100` | the smoothed sunspot number, 0–200, for shortwave (HF) |
 | `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | the [sweatbox](#sweatbox): training aircraft steered by instructors. `auto`: as an administrator switched it, off at first. All-in-one servers only. [More options](sweatbox.md#limits-and-settings) |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
@@ -315,6 +318,74 @@ later the same day, gets the plan back without filing again.
 - **Expiry.** Plans whose last activity is older than the window are deleted every hour (by the
   core on an edge-and-core network). Until then they are simply not attached.
 
+## Voice
+
+Pilots, controllers and observers talk over the connection they have; there is no second server and no second port.
+What clients send and get is in [the voice protocol](protocol-v2-voice.md). The server never decodes audio: it checks
+that a packet is well formed, decides who hears it, and passes the bytes on as they are.
+
+- **Who hears whom** follows from the frequency, the places of both antennas and what lies between them. Hearing does
+  not depend on seeing: two aircraft 200 nm apart that never appear in each other's view hear each other, and
+  each gets the other's callsign. No frequency has a fixed range.
+- **Terrain.** With a terrain file, hills block radio. [Servers installed with
+  openfsdctl have one](install.md#terrain). The server reads it on a worker thread at the start, looks again every 30
+  seconds, and takes a new file once it was the same at two looks, without a restart. A damaged one is not taken, and
+  the one from before stays in use. A file that somebody writes into while it is in use is dropped. Without a file the
+  earth is smooth. The log says which it is.
+- **Places.** An aircraft's radio is where the aircraft is; on the ground its antenna is 3 m above the wheels. A
+  controller's radios are at its position and visibility centres, at a height that fits its facility (50 ft above
+  the ground for a ground controller, 1,200 ft for a centre), or at the antennas its client names. A pilot whom nobody sees
+  reports its position only about every 10 seconds, so after a jump across the map its radio follows that late.
+- **Who may transmit.** Pilots and observers anywhere; controllers on their own frequencies and 121.500; supervisors
+  anywhere.
+- **Muting.** A supervisor can mute an account for some minutes. The mute belongs to the account, on every server of
+  the network: it holds for all its sessions, when it reconnects or moves to another server, and for a new login, until the
+  time is over or the mute is lifted. It covers everything that goes out under the account: its voice, what its coupled
+  radios repeat, and its recordings. All of it stops at once and comes back when the mute is over; the account hears the
+  others all the time. Mutes are kept in memory only. A server that restarts gets them from the others, but when all servers
+  restart at the same time, or the only one does, they end.
+- **Recordings.** A controller can leave a recording (an ATIS) that the server repeats with a pause of 2.5 seconds.
+  It is kept in memory only and ends with the session.
+- **Several servers.** People on different edges of a network hear each other as on one server
+  ([voice between edges](deployment.md#voice-between-edges)).
+- [Plaintext FSD](#plaintext-fsd-officially-unsupported) clients have no voice.
+
+**How it keeps up.** A frame goes out in the same round of the loop that read it. The loop thread sends small
+rounds by itself and shares larger ones with the snapshot threads: from 200 µs of work, by what a datagram was measured
+to cost (often some 100 datagrams). On macOS and Windows it sends everything itself: there is one socket, and threads
+would only wait for each other.
+
+Many small rounds cost far more than a few large ones. So when voice takes more than a tenth of the loop's time,
+frames wait for others to go out with: the longer the more it takes, up to 2 ms (3 ms with the timer's resolution) from a
+quarter of the loop's time on, or when there is more to send than the budget allows. They go sooner when there is enough
+work for all threads, and always before a snapshot tick. All frames wait alike, the first and the last of a transmission
+too. `openfsd_v2_voice_gather_seconds` says how long at present: 0 on most servers.
+
+A snapshot tick can take tens of milliseconds on a full server, so voice is also read and sent between its phases and
+between slices of the snapshot build, about every 5 ms. The lists of listeners are computed anew once a second for each
+transmission, in slices of about 1 ms, with voice served in between: when time is short, a list gets old before a frame
+waits.
+
+**Overload.** The server measures what a voice datagram costs and lets voice have at most two thirds of the loop's time
+(and at most 6,000 datagrams in 20 ms for each thread that sends). When frames nevertheless wait in the server for more
+than 20 ms, that share shrinks, down to a fifth, and below 20 ms it grows again, slower the closer the wait is to that.
+What is over the budget is not sent late but not at all, and counted
+(`openfsd_v2_voice_dropped_total{reason="overload"}`):
+
+- Every 20 ms the server puts all transmissions on the air together with all their listeners, and leaves out those with
+  the weakest signals, whichever frequency they are on.
+- A quarter of the budget is shared equally among the transmissions, for the best signals of each, at least one
+  listener. So none falls silent. With more transmissions than half the budget, they take turns at that.
+- Among equal signals others have their turn once a second, so that people hear whole words.
+- ENDs always go out.
+
+When something held the server up, frames that lay in it for more than 60 ms are dropped (`reason="old"`): the
+listeners have gone on without them. Frames that were late on their way to the server are passed on.
+
+Messages about who is talking come after the audio, at most 500 in 20 ms. A transmission that is over before its name was
+told is not told at all, so the queue stays short however often people press the key. A listener is told of 64
+transmissions at a time; with more, the others follow as those end.
+
 ## Capacity
 
 One process serves every v2 client of a server. Its threads:
@@ -322,7 +393,7 @@ One process serves every v2 client of a server. Its threads:
 | Thread | Count (8 CPUs) | Work |
 |---|---|---|
 | Loop | 1 | every received datagram (decrypt, acknowledgements, timers, sessions, messages), the interest pass's serial parts, committing handshakes, building the datagrams it sends |
-| Snapshot (fork-join) | CPUs − 1, at most 7, besides the loop thread | the interest pass (a step every tick) and the 30 Hz snapshot builds, and the system calls that read and write the UDP sockets; the loop thread waits while they run |
+| Snapshot (fork-join) | CPUs − 1, at most 7, besides the loop thread | the interest pass (a step every tick) and the 30 Hz snapshot builds, the system calls that read and write the UDP sockets, and [voice](#voice) for many listeners; the loop thread waits while they run |
 | Handshake | half the CPUs, 1–4 (none on one CPU) | the X25519 work of new connections |
 
 The interest pass (who sees whom, and each sender's Demand) runs in rounds of about a second,
@@ -387,6 +458,13 @@ resident; idle, 0.2 % and 6.4 MiB.
   unprivileged process gets at most `net.core.rmem_max`, often 208 KiB by default: raise it, for
   example `sysctl -w net.core.rmem_max=67108864`. The kernel counts each small datagram as a
   few KiB, and memory is used only while datagrams wait.
+- **`net.core.wmem_max`.** With [voice](#voice) on, the server asks for 4 MiB of send buffer per socket, since one frame
+  goes to all its listeners at once. An unprivileged process gets at most `net.core.wmem_max`; with 208 KiB, a frame to
+  1,000 listeners lost 29 %. Set it to 4 MiB or more: `sysctl -w net.core.wmem_max=4194304`. The log warns when a socket
+  gets less than 1 MiB.
+- **Voice in large numbers.** Give a VM as many NIC queues as vCPUs, use `fq_codel` or `fq` as queueing discipline, and
+  exempt the v2 port from connection tracking ([the details](operations.md#v2-udp-transport-tuning-linux)). As a rule of
+  thumb, 450,000 voice packets a second (9,000 people who each hear one talker) cost 1.0 to 1.3 cores for sending alone.
 - **Receive sockets.** On Linux the port is a group of `SO_REUSEPORT` sockets (half the CPUs, at
   most 16); the kernel spreads clients over them by address, and the snapshot threads read and
   write them in parallel. Elsewhere there is one socket.
@@ -411,6 +489,8 @@ resident; idle, 0.2 % and 6.4 MiB.
 - Refused logins are logged at info with the address, the account and the reason, never what
   was sent (at most 10 lines every 10 s, then a count of the rest):
   `v2: login from 192.0.2.7 (cid 1004) refused: AUTH_FAILED (Invalid CID/password)`.
+- [Voice](#voice): `openfsd_v2_voice_*` series ([the list](operations.md#metrics)). `openfsd_v2_voice_wait_max_seconds` says
+  how long a voice datagram waited in the server at worst.
 - Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
   revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have

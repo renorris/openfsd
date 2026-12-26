@@ -287,6 +287,16 @@ groups:
           description: "A UDP receive queue overflowed: the loop is not reading fast enough or the socket buffer is too small (Linux only)."
           runbook: "docs/runbook.md#openfsdv2receivedrops"
 
+      - alert: OpenfsdV2VoiceDrops
+        expr: rate(openfsd_v2_voice_dropped_total{reason=~"socket|overload"}[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "listeners miss voice on {{ $labels.instance }} ({{ $labels.reason }})"
+          description: "socket: the kernel's send buffer had no room. overload: more voice than the server has time to send, so the weakest signals are left out."
+          runbook: "docs/runbook.md#openfsdv2voicedrops"
+
       - alert: OpenfsdV2ResumeFailures
         expr: >
           rate(openfsd_v2_resume_failures_total[15m]) > 0.05

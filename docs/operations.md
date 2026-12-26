@@ -161,6 +161,19 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_v2_receive_overload_total` | counter | receive passes that found the queues filling, so new handshakes were shed for 200 ms |
 | `openfsd_v2_receive_kernel_drops_total` | counter | datagrams the kernel dropped for a full receive queue (Linux) |
 | `openfsd_v2_receive_sockets` | gauge | UDP sockets the v2 port is read from |
+| `openfsd_v2_voice_enabled`, `openfsd_v2_voice_terrain` | gauge | 1 with [voice](v2-server.md#voice) on; 1 with a terrain file loaded. With voice off, only the first is there |
+| `openfsd_v2_voice_sessions`, `openfsd_v2_voice_transmitting`, `openfsd_v2_voice_listeners` | gauge | sessions whose client has voice, transmissions on the air (recordings included), the listeners of all of them together |
+| `openfsd_v2_voice_recordings`, `openfsd_v2_voice_recording_bytes` | gauge | recordings (ATIS) the server repeats, and their memory |
+| `openfsd_v2_voice_transmissions_total` | counter | transmissions begun |
+| `openfsd_v2_voice_received_datagrams_total`, `openfsd_v2_voice_sent_datagrams_total` | counter | voice datagrams from clients; those handed to the socket, to listeners and to other edges |
+| `openfsd_v2_voice_dropped_total{reason}` | counter | dropped of those from clients: `malformed`, `rate`, `stale` (for a radio that was retuned, or from a session that is not online or has no voice), `refused` (no radio that may transmit, or no known place), `muted`, `cut` (too long), `late`, `old` (lay in this server for more than 60 ms); of those to listeners: `overload` (over the budget, the weakest signals first), `budget` (over what that client's connection may take), `path` (its new address is not validated yet), `closed` (its connection takes none), `socket` (no room in the kernel). `budget`, `path` and `closed` are added up once a second |
+| `openfsd_v2_voice_rounds_total`, `openfsd_v2_voice_round_seconds_total`, `openfsd_v2_voice_round_max_seconds` | counter, counter, gauge | times that voice was sent, the loop's time for it, the longest since the last scrape |
+| `openfsd_v2_voice_wait_max_seconds` | gauge | the longest a voice datagram can have waited in this server since the last scrape, from the socket to the last listener: an upper bound |
+| `openfsd_v2_voice_budget_datagrams` | gauge | voice datagrams that may go out in 20 ms now ([overload](v2-server.md#voice)); it falls when frames wait |
+| `openfsd_v2_voice_gather_seconds` | gauge | how long voice frames now wait in the server for others to go out with, at most 0.002; 0 while voice takes little of the loop's time ([how it keeps up](v2-server.md#voice)) |
+| `openfsd_v2_voice_names_waiting` | gauge | messages about who is talking that wait for their turn; the audio goes first |
+| `openfsd_v2_voice_paths_total`, `openfsd_v2_voice_radio_seconds_total`, `openfsd_v2_voice_slice_max_seconds` | counter, counter, gauge | radio paths computed, the loop's time for keeping the lists of listeners fresh, its longest slice since the last scrape |
+| `openfsd_v2_voice_lists_overdue` | gauge | transmissions whose list of listeners is late; above 0 for long, the server has too little time for them |
 | `openfsd_sweatbox_on` | gauge | 1 while the [sweatbox](sweatbox.md) is switched on |
 | `openfsd_sweatbox_sessions`, `openfsd_sweatbox_sessions_running` | gauge | training sessions, and those that are not paused |
 | `openfsd_sweatbox_due` | gauge | commands and aircraft of training sessions that wait for their turn, such as the first commands of a scenario that just came: 0 again after some seconds |
@@ -337,7 +350,9 @@ The first `SIGTERM` or `SIGINT` (or a Windows service stop) starts a graceful sh
    (its temporary file is removed);
 3. every FSD client gets `#TM` from `server`: "Server shutting down. Please reconnect in a
    minute.", and is disconnected once its queued output is written;
-4. when every FSD connection is gone, or after `--shutdown-grace-ms` (5000), the web server
+4. an edge of a [network of servers](deployment.md) tells its clients to move to the other edges, which they do
+   within a second or two, without a gap; a server without other edges does not wait for them;
+5. when every FSD connection is gone and nobody is left who can move, or after `--shutdown-grace-ms` (5000), the web server
    closes, worker jobs finish, and the database is closed (checkpointing its WAL).
 
 A second signal skips the wait. The exit code is 0 after a clean shutdown.
@@ -494,7 +509,10 @@ listed at the top of that file).
 |---|---|---|
 | UDP GSO (`UDP_SEGMENT`) | on when the kernel accepts it | One `sendmmsg` entry carries a run of up to 64 datagrams to the same address. Helps bulk sends to one peer; a server answering many clients rarely has such runs. Turned off for the socket for good if the kernel or NIC rejects a segmented send. `UDP_NO_GSO` disables it. |
 | UDP GRO | off (`UDP_RECV_GRO` turns it on) | The kernel coalesces back-to-back datagrams of one flow into one buffer, which the driver splits again. At one client's packet rate (tens to hundreds per second) there is nothing to coalesce, and under overload it measured slower, so it stays opt-in. |
-| Socket buffers (`udp_set_buffers`) | kernel default; the v2 server asks for 16 MiB per socket | Larger receive buffers absorb bursts (a tick holds the loop for up to a few tens of milliseconds at 50k clients). Tries `SO_RCVBUFFORCE` (needs `CAP_NET_ADMIN`), then `SO_RCVBUF`, which the kernel caps at `net.core.rmem_max`: raise that sysctl (for example to 64 MiB) for an unprivileged server. The kernel charges a small datagram a few KiB of buffer (more on virtual NICs), so 16 MiB holds a few thousand. Same for send buffers and `net.core.wmem_max`. `openfsd_v2_receive_kernel_drops_total` counts what overflowed. |
+| Socket buffers (`udp_set_buffers`) | kernel default; the v2 server asks for 16 MiB per socket | Larger receive buffers absorb bursts (a tick holds the loop for up to a few tens of milliseconds at 50k clients). Tries `SO_RCVBUFFORCE` (needs `CAP_NET_ADMIN`), then `SO_RCVBUF`, which the kernel caps at `net.core.rmem_max`: raise that sysctl (for example to 64 MiB) for an unprivileged server. The kernel charges a small datagram a few KiB of buffer (more on virtual NICs), so 16 MiB holds a few thousand. `openfsd_v2_receive_kernel_drops_total` counts what overflowed. With voice on, the server also asks for 4 MiB of send buffer per socket: a frame goes to all its listeners at once, and with the 208 KiB many kernels allow, one to 1,000 listeners lost 29 %. Set `net.core.wmem_max` to at least 4194304; the log warns below 1 MiB, and `openfsd_v2_voice_dropped_total{reason="socket"}` counts what is lost. |
+| NIC queues (in a VM: the hypervisor's `queues=`) | the hypervisor's, often 1 | As many as vCPUs (`ethtool -l` shows them). For [voice](v2-server.md#voice) this matters most: 8 threads sent 2.27 million packets/s over 8 queues, and 0.41 million over one. |
+| Queueing discipline | the system's | `fq_codel` or `fq`. `pfifo_fast` silently dropped 35 % of a voice frame to 5,000 listeners. |
+| Connection tracking | the firewall's | None for the v2 port (`notrack`): it costs a fifth to a quarter more for each packet. |
 | Busy polling (`udp_set_busy_poll`) | off | `SO_BUSY_POLL` (and `SO_PREFER_BUSY_POLL`) make a receive spin on the NIC queue for up to the given microseconds. Raising it above `net.core.busy_read` needs `CAP_NET_ADMIN`. Costs a spinning core; only worth it on dedicated machines. |
 | Socket groups (`SO_REUSEPORT`) | the v2 server: half the CPUs, at most 4 | Several sockets on the same port; the kernel spreads clients across them by address hash. The v2 server reads and writes them from its snapshot threads in parallel (`tp_driver_shard_rx`), so the system calls leave the loop thread while every datagram is still processed there. Pair with a NIC that has several receive queues (RSS) so the softirq work spreads too. |
 | AF_XDP (`make XDP=1`) | not built | See below. |

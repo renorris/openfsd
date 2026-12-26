@@ -56,6 +56,7 @@ the port is open; they do not make it safe for its users.
 | Reliable bytes ahead of delivery | 32 KiB, 64 out-of-order ranges | const `TP_STREAM_WINDOW`, `TP_RECV_RANGES` | `src/transport/conn.c:process_payload` | closed (beyond the window) or packet dropped (too fragmented) |
 | Reliable bytes queued to send | 256 KiB per connection | const `stream_send_max` | `src/transport/conn.c:tp_conn_send_message` | the session is closed "send buffer full" |
 | Sending on an unvalidated new path | 3 × the bytes received | const | `src/transport/conn.c:amp_blocked` | sending waits |
+| Kernel send buffer, with voice | 4 MiB per socket asked for (capped by `net.core.wmem_max`) | const `V2SRV_SNDBUF` | `src/v2srv/server.c:v2srv_start` | the frame is lost for the listeners it had no room for; `openfsd_v2_voice_dropped_total{reason="socket"}` |
 | Kernel receive buffer | 16 MiB per socket asked for (capped by `net.core.rmem_max`) | const `V2SRV_RCVBUF` | `src/v2srv/server.c:v2srv_start` | kernel drops; `openfsd_v2_receive_kernel_drops_total` |
 
 ## v2 server (`src/v2srv/`)
@@ -86,6 +87,53 @@ the port is open; they do not make it safe for its users.
 | Sectors per session | 4 | const `V2S_MAX_SECTORS` | `src/v2srv/sector.c:v2s_sector_claim` | DENIED |
 | Device keys registered per session | 4 | const `DEVKEY_PER_SESSION` | `src/v2srv/devkey.c:v2s_devkey_register` | RATE_LIMITED |
 | Device keys per account | 16 of the account's current credential epoch (registering one it holds again is an update) | const `V2SRV_DEVKEYS_PER_ACCOUNT` (`src/v2srv/v2srv.h`) | `src/v2srv/devkey.c:v2srv_devkey_store` (all-in-one, and the core for its edges), counted with `store_config_prefix` | `DEVICE_KEY_RESULT` `SERVER_FULL` (12), logged at info; the client logs in with its password. A password change retires the keys (their rows stay, uncounted) |
+
+## Voice (`src/v2srv/voice.c`)
+
+| Limit | Default | Flag / constant | Enforced at | Past the limit |
+|---|---|---|---|---|
+| Voice at all | on | `--voice on\|off` (`OPENFSD_VOICE`) | `src/v2srv/voice.c:v2s_voice_init` | the capability is not announced |
+| Datagrams from a session | 60/s, burst 10 | const `RATE_US`, `RATE_BURST` | `v2s_voice_frame` | dropped; `openfsd_v2_voice_dropped_total{reason="rate"}` |
+| Opus packet | 160 bytes, one mono frame of 20 ms, well formed; never decoded | const `V2_VOICE_FRAME_MAX` (`src/v2/voice.h`) | `v2s_voice_frame` → `src/v2/opus.c:v2_opus_check` | dropped; `{reason="malformed"}` |
+| Length of a transmission | 60 s, controllers 180 s | const `PILOT_MAX_S`, `ATC_MAX_S` | `v2s_voice_frame` | cut until the key is released, `VOICE_STATE` 4; `{reason="cut"}` |
+| Silence | 500 ms | const `SILENCE_US` | `beat` | the transmission is over |
+| Transmissions begun | one per 400 ms, burst 8 | const `KEY_US`, `KEY_BURST` | `v2s_voice_frame` | dropped until there is allowance again; `{reason="rate"}` |
+| Changes of radios, sites, frequencies | one per 200 ms, burst 20 | const `TUNE_US`, `TUNE_BURST` | `retune` | the last one counts a little later; until then audio for it is dropped (`{reason="stale"}`) |
+| Radios, sites of a session | 32, 64 | const (`src/v2/msg.h`) | decoder | refused (syntax), a strike |
+| Recordings | 4 per controller, 256 KiB each; 64 MiB per server; not on 121.500 | config `voice_loop_bytes` | `loop_put` | refused with a reason |
+| Accounts muted at once | 4,096, in the whole network | const `MUTES_MAX` | `mute_put` | the mute that would end first is forgotten |
+| Transmissions of other edges | 8,192 | const `REMOTE_MAX` | `v2srv_voice_in` | not taken |
+| Datagrams to listeners | what two thirds of the loop's time are enough for, at most 6,000 in 20 ms for each sending thread; less while frames wait for more than 20 ms | const `BUDGET_US`, `BUDGET_PER_THREAD`, `WAIT_US` | `set_budget`, `flush` → `cut_items` | the weakest signals are dropped, but each transmission keeps its best ones; `{reason="overload"}` |
+| Age of a frame in the server | 60 ms | const `OLD_US` | `tx_audio`, `drop_old` | dropped; `{reason="old"}` |
+| Messages about who is talking | 500 in 20 ms from the whole server, down to 50 while frames wait; 4 to one listener, then the next | const `TALK_FRAME`, `TALK_BEHIND`, `TALK_TURN` | `talk_drain` | they go out later; `openfsd_v2_voice_names_waiting` |
+| Transmissions a listener is told of | 64 at a time, waiting ones included | const `NAMES_MAX` | `name_on`, `names_again` | told when there is room; one that is over before it was told is not told |
+| Radio paths computed | 512 when a transmission begins, 256 for new radios; the rest in slices of about 1 ms | const `ROUTER_BEGIN_PATHS`, `ROUTER_TUNE_PATHS` (`src/radio/router.h`); config `voice_slice_us` | `src/radio/router.c`, `refresh` | the farther listeners follow later; `openfsd_v2_voice_lists_overdue` |
+
+## Voice between edges (`src/ctl/voice.c`)
+
+Only edges and relays that the core has registered are taken as peers, by the key of their link. A client that sends
+these frames is dropped like one that sends any malformed voice. The limits hold for a broken or hostile edge.
+
+| Limit | Default | Flag / constant | Enforced at | Past the limit |
+|---|---|---|---|---|
+| Datagrams from one edge | 40,000/s, burst 4,000 | const `PEER_RATE_US`, `PEER_BURST` | `h_voice_rx` | dropped; `openfsd_edge_voice_dropped_total{reason="limit"}` |
+| Transmissions of one edge at once | 4,096 | const `TX_MAX` | `in_new` | dropped; `{reason="limit"}` |
+| Transmissions that one edge begins | 1,000/s, burst 1,024 | const `BEGIN_RATE_US`, `BEGIN_BURST` | `on_info` | dropped; `{reason="limit"}` |
+| Frames of one transmission | 60/s, burst 30 | const `TX_RATE_US`, `TX_BURST` | `on_tail` | dropped; `{reason="limit"}` |
+| New places of one transmission | one per 250 ms | const `PLACE_MS` | `on_tail` | they count a little later |
+| Radios, places of a transmission | 32, 64; longer lists are refused | const `VW_RADIOS`, `VW_PLACES` (`src/ctl/vwire.h`) | `vw_radios_get` | dropped; `{reason="malformed"}` |
+| Interest of one edge | 32,768 cells, 1,024 of one channel | const `CELLS_MAX`, `CELLS_PER_CHANNEL` | `own_say`, `on_subs` | the channel, or all of them, count as heard anywhere: the edge gets more voice than it needs, nobody misses any |
+| Looking for the edges where somebody may hear a transmission | 131,072 pairs of places at once (about 0.3 ms), 8 million a second; 32,768 for one transmission. Twice: once for what begins or moves, once for what is looked at again because receivers changed | const `WORK_BURST`, `WORK_PER_US`, `WORK_MATCH` | `match` | not looked at any further: it goes to all of those edges, and a second later it is looked at again; `openfsd_edge_voice_unsure_total` |
+| Stations that couple radios | 256 of one edge, 4,096 in all | const `COUPLERS_EDGE`, `COUPLERS_MAX` | `coupler_new` | not coupled across edges |
+| Their radios taken over in 33 ms | 16,384 places of radios (eight of the largest stations) | const `COUPLE_WORK` | `couplers_apply` | the others follow in the next 33 ms |
+| Muted accounts known from other edges | 4,096, with those whose mute was lifted early | const `MUTES_MAX` | `mute_new` | not taken over; `{reason="limit"}` |
+| Interest, stations and places waiting for one edge | 64 KiB | const `BACKLOG_MAX` | `behind` | told when the edge has caught up |
+| Sending to one edge or relay | 16 MiB/s for everything together | const `LINK_BUDGET` (`src/ctl/link.c`) | transport | the frame is dropped |
+| Voice waiting in a relay | 256 datagrams, until the end of the receive round | const `VOICE_QUEUE` (`src/ctl/relay.c`) | `ctl_tp_voice` | sent at once, then the next are taken |
+
+A session with many receivers in many places can bring its edge to the limit of a channel, and many sessions together to
+that of the edge. That costs bandwidth between the servers, at most a copy of everything that is said, and ends
+some minutes after they are gone.
 
 ## Sweatbox
 

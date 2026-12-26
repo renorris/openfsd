@@ -136,6 +136,7 @@ static size_t named(const v2_msg *m, uint64_t id[NAMED_MAX])
         id[n++] = m->u.fp_query.subject;
         break;
     case V2_MSG_TUNNEL: id[n++] = m->u.tunnel.from; break;
+    case V2_MSG_VOICE_TALK: id[n++] = m->u.voice_talk.session; break;
     default: break; /* no session, or one it named itself (ERROR), or its own binding (HANDLE_*) */
     }
     return n;

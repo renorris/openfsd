@@ -19,6 +19,9 @@ under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | v2 logins per address per minute (also the burst); `0` lifts every per-address limit, for load tests only |
+| `--voice on\|off` | `OPENFSD_VOICE` | `on` | [voice](v2-server.md#voice) over the radios of v2 clients |
+| `--terrain FILE` | `OPENFSD_TERRAIN` | `terrain.bin` beside the program, else beside the database | the [terrain file](install.md#terrain), so that hills block radio; `off` for a smooth earth, and openfsdctl fetches none. A file that comes or changes while the server runs is taken within about a minute |
+| `--voice-sunspots N` | `OPENFSD_VOICE_SUNSPOTS` | `100` | the smoothed sunspot number, `0`–`200`: how far shortwave (HF) radio carries at which hour |
 | `--sweatbox on\|off\|auto` | `OPENFSD_SWEATBOX` | `auto` | the [sweatbox](sweatbox.md): aircraft the server flies for controllers in training. `auto`: as an administrator switched it with the command `sweatbox on` or `sweatbox off`, off at first. All-in-one servers only |
 | `--sweatbox-min-rating N` | `OPENFSD_SWEATBOX_MIN_RATING` | as set with `sweatbox rating`, at first `8` (I1) | the account rating it takes to steer them, `1`–`12` |
 | `--sweatbox-sessions N` | `OPENFSD_SWEATBOX_SESSIONS` | `16` | training sessions at once, `1`–`64` |

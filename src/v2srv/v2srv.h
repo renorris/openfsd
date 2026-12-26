@@ -139,6 +139,46 @@ typedef struct {
     char label[11];
 } v2srv_candidate;
 
+/* Voice between edges (voice.c). hooks.voice says what a session of this
+ * server has on the air, and v2srv_voice_in takes the same on another edge.
+ *   BEGIN  tx, session, its name, and radios with their places
+ *   PLACE  the same again, once a second: an aircraft moves, and an edge may
+ *          have missed the beginning
+ *   FRAME  tx and session, no radios; tail: the end of a VOICE datagram as it
+ *          came (sequence number and frames, 1 or 2; 0: END, sent three times)
+ *   END    over; nothing more of this tx comes
+ *   FLUSH  only to hooks.voice, no transmission: all frames of this round were
+ *          told. The moment for v2srv_voice_link */
+enum { V2SRV_VOICE_BEGIN = 1, V2SRV_VOICE_PLACE, V2SRV_VOICE_FRAME, V2SRV_VOICE_END, V2SRV_VOICE_FLUSH };
+typedef struct {
+    uint32_t lat, lon;       /* binary angles (v2/motion.h) */
+    int32_t alt_cm;          /* of the antenna, above mean sea level */
+} v2srv_voice_place;
+#define V2SRV_VOICE_RX 0x01u
+#define V2SRV_VOICE_TX 0x02u
+typedef struct {
+    uint32_t freq_khz;
+    uint8_t ground;          /* 1: a ground station at all of the places; 0: an aircraft at the first */
+    uint8_t flags, group;    /* V2SRV_VOICE_RX and TX, and which radios are coupled: only of a coupling station */
+    uint8_t nplaces;         /* at most 64 */
+    const v2srv_voice_place *place;
+} v2srv_voice_radio;
+typedef struct {
+    uint64_t session;        /* who talks */
+    uint32_t tx;             /* the talking edge's number for it; with session, the key */
+    uint8_t recording;       /* not the session itself: it goes on hearing on these radios */
+    uint8_t kind;            /* V2_ROLE_* and label of the session, for the names of clients; label NULL: not known */
+    const char *label;
+    uint8_t nradios;         /* at most 32 */
+    const v2srv_voice_radio *radio;
+    /* FRAME, only to hooks.voice: a tail with the frame before it as well (2
+     * frames), for a link that loses packets. NULL: tail is all there is. */
+    const uint8_t *two;
+    size_t ntwo;
+} v2srv_voice_tx;
+/* A radio here that receives on a channel (router_channel), at one place. */
+typedef void (*v2srv_voice_rx_fn)(void *ctx, uint32_t channel_khz, const v2srv_voice_place *at);
+
 typedef struct v2srv_session_view v2srv_session_view;
 typedef void (*v2srv_each_fn)(void *ctx, const v2srv_session_view *s);
 
@@ -201,6 +241,24 @@ typedef struct {
     int (*kick)(void *ud, uint64_t id, const char *reason);
     /* Sessions on other edges for the web layer (v2srv_each). */
     void (*each)(void *ud, v2srv_each_fn fn, void *ctx);
+    /* Voice: what goes on the air here, for other edges (V2SRV_VOICE_*).
+     * Nothing it is given outlives the call. voice_rx: a VOICE frame that
+     * came on a foreign connection. */
+    void (*voice)(void *ud, int event, const v2srv_voice_tx *t, unsigned frames, const uint8_t *tail, size_t n);
+    void (*voice_rx)(void *ud, const tp_voice_rx *rx);
+    /* What receives here, so that other edges send only what somebody may
+     * hear: every receiving radio, by channel and place, when it is tuned,
+     * and about once a second as long as it is. */
+    void (*voice_receiver)(void *ud, uint32_t channel_khz, const v2srv_voice_place *at);
+    /* A session here couples radios: all of the coupled ones, when they
+     * change, and about once a second; n 0: it does no longer. Its places
+     * belong to it on every edge (v2srv_voice_couple_in), since what it
+     * repeats is heard wherever its transmitters reach. */
+    void (*voice_couple)(void *ud, uint64_t session, const v2srv_voice_radio *r, size_t n);
+    /* A supervisor muted an account that has a session here, for so long from
+     * now; 0: the mute is lifted. The account is muted wherever it logs in
+     * (v2srv_voice_mutes_in). Not told when a mute runs out. */
+    void (*voice_mute)(void *ud, int cid, uint32_t left_ms);
     /* After every interest pass, and at the end of every tick. */
     void (*pass)(void *ud);
     void (*tick)(void *ud);
@@ -312,6 +370,16 @@ typedef struct {
      * plaintext clients and the web view like anyone else. 0: none. */
     unsigned demo_pilots;        /* at most V2SRV_DEMO_MAX */
     double demo_lat, demo_lon;   /* degrees (default 53.42, -6.27: EIDW, Dublin Airport) */
+    /* Voice (docs/protocol-v2-voice.md). */
+    int voice;                   /* 1: on (default); 0: the capability is not announced */
+    const char *terrain;         /* packed terrain (tools/terrain.py), read on a worker; NULL: smooth earth */
+    double voice_sunspots;       /* smoothed sunspot number, for HF (100) */
+    unsigned voice_budget;       /* voice datagrams sent in 20 ms at most; the weakest signals beyond it are
+                                  * dropped. 0: by the number of snapshot threads */
+    unsigned voice_gather_us;    /* tests: frames wait this long for others to go out with. 0: by how much of the
+                                  * loop's time voice takes, mostly not at all */
+    unsigned voice_slice_us;     /* the lists of listeners are refreshed in slices of this length (1000) */
+    size_t voice_loop_bytes;     /* recordings kept, all sessions together (64 MiB) */
     /* The sweatbox (sweatbox.c, docs/sweatbox.md): training aircraft that
      * instructors steer. */
     int sweatbox;                /* V2SRV_SBX_*, NONE by default */
@@ -348,6 +416,25 @@ tp_endpoint *v2srv_endpoint(v2srv *v);
 /* The join link (openfsd://host:port#key) and the bound port. */
 const char *v2srv_join_link(const v2srv *v);
 uint16_t v2srv_port(const v2srv *v);
+
+/* Voice datagrams that went no further, by reason: those of clients, then
+ * from OVERLOAD on those to listeners. */
+enum {
+    V2SRV_VDROP_MALFORMED, /* the body, or an Opus packet that no radio may send */
+    V2SRV_VDROP_RATE,      /* more than 60 a second */
+    V2SRV_VDROP_STALE,     /* for radios the client has retuned, or not told of yet */
+    V2SRV_VDROP_REFUSED,   /* no radio that may transmit, or no place known */
+    V2SRV_VDROP_MUTED,
+    V2SRV_VDROP_CUT,       /* the transmission took too long */
+    V2SRV_VDROP_LATE,      /* nothing new in it */
+    V2SRV_VDROP_OLD,       /* waited in this server until it was no use any more */
+    V2SRV_VDROP_OVERLOAD,  /* over the budget: the weakest signals */
+    V2SRV_VDROP_BUDGET,    /* over what the listener's connection may take (these three: counted within a second) */
+    V2SRV_VDROP_PATH,      /* over what its new address may be sent before it is validated */
+    V2SRV_VDROP_CLOSED,    /* its connection takes none (closing) */
+    V2SRV_VDROP_SOCKET,    /* the kernel had no room */
+    V2SRV_VDROP_N
+};
 
 typedef struct {
     size_t sessions, pilots, controllers, observers, connections;
@@ -386,9 +473,36 @@ typedef struct {
     size_t rx_queued;                     /* bytes in the sockets' receive queues now (Linux) */
     unsigned rx_sockets;                  /* sockets read (rx_sockets) */
     size_t demo_pilots;                   /* demo aircraft flying now (cfg.demo_pilots) */
+    /* voice */
+    int voice, voice_terrain;             /* on; the terrain is loaded */
+    size_t voice_sessions;                /* sessions that can use it */
+    size_t voice_transmitting, voice_listeners; /* transmissions now, recordings included; who hears them */
+    size_t voice_recordings, voice_recording_bytes;
+    unsigned long long voice_transmissions; /* begun */
+    unsigned long long voice_frames_in, voice_frames_out; /* VOICE datagrams; out: handed to the socket, to
+                                           * listeners and other edges */
+    unsigned long long voice_dropped[V2SRV_VDROP_N];
+    unsigned long long voice_paths;       /* radio paths computed */
+    double voice_radio_s;                 /* time of the slices that keep the lists of listeners fresh */
+    size_t voice_slice_paths;             /* paths one slice may compute now */
+    double voice_slice_ms_max;            /* the longest slice since the last read */
+    double voice_wait_ms_max;             /* the longest a frame can have waited in this server (from the
+                                           * socket's buffer to the last listener) since the last read */
+    size_t voice_overdue;                 /* transmissions whose list of listeners should have been looked at
+                                           * again: more paths than the server computes in the time */
+    unsigned long long voice_rounds, voice_batches; /* rounds that sent something; system calls or batches */
+    double voice_round_s;                 /* time they took, all together */
+    double voice_round_ms_max;            /* the longest since the last read */
+    unsigned voice_gather_us;             /* how long frames wait for others to go out with */
+    unsigned voice_budget_now;            /* datagrams that may go out in 20 ms, by what they cost and how long
+                                           * frames waited lately */
+    size_t voice_talk_waiting;            /* VOICE_TALK messages that wait for their turn */
     size_t virtual_sessions;              /* the sweatbox's aircraft and desk (not in sessions, pilots ...) */
     unsigned long long virtual_dropped;   /* messages for them dropped: too many waiting */
 } v2srv_stats;
+
+/* "malformed", "rate"...: a label for metrics. */
+const char *v2srv_voice_drop_name(unsigned reason);
 
 /* The sweatbox, for the metrics and the readiness page. */
 typedef struct {
@@ -486,5 +600,38 @@ void v2srv_p2p_revoke_in(v2srv *v, uint64_t ticket, uint8_t reason);
  * token_key into out. 0 or -1. */
 int v2srv_ticket_sign(const uint8_t token_key[32], v2_msg *m, buf *out);
 int v2srv_draining(const v2srv *v);
+/* A transmission on another edge, as its hooks.voice told it; the arguments
+ * are the same. Its listeners here are found by the same router. 0, -1 (no
+ * voice here, a FRAME or END of a transmission not begun, out of memory) or
+ * -2 (a FRAME that is none). A
+ * transmission that falls silent ends by itself after 500 ms; a frame that
+ * comes later finds it not begun. The talker's own session, if this server
+ * has it (it moves from one edge to another), does not hear it. */
+int v2srv_voice_in(v2srv *v, int event, const v2srv_voice_tx *t, unsigned frames, const uint8_t *tail, size_t n);
+int v2srv_has_voice(const v2srv *v);
+/* Every receiver here, by channel and place (what hooks.voice_receiver tells
+ * within a second). */
+void v2srv_voice_receivers(v2srv *v, v2srv_voice_rx_fn fn, void *ctx);
+/* A coupling station of another edge, as its hooks.voice_couple told it; n 0:
+ * it is gone. 0, or -1 (no voice here, too many, out of memory). */
+int v2srv_voice_couple_in(v2srv *v, uint64_t session, const v2srv_voice_radio *r, size_t n);
+/* Accounts muted on other edges, as their hooks.voice_mute told it, with the
+ * time that is left now. hooks.voice_mute is not called for them, but
+ * hooks.voice and hooks.voice_couple are, from inside: what a muted session has
+ * on the air ends. Not allowed in a hook. */
+typedef struct {
+    int cid;
+    uint32_t left_ms;        /* 0: lifted */
+} v2srv_voice_muted;
+void v2srv_voice_mutes_in(v2srv *v, const v2srv_voice_muted *m, size_t n);
+/* VOICE frames for connections of our own (links to other servers), at once.
+ * Allowed in hooks.voice, unlike the calls above. */
+typedef struct {
+    tp_conn *conn;
+    uint8_t type;
+    const uint8_t *body;
+    size_t len;              /* <= TP_MAX_VOICE */
+} v2srv_voice_out;
+void v2srv_voice_link(v2srv *v, const v2srv_voice_out *o, size_t n);
 
 #endif

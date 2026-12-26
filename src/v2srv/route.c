@@ -429,6 +429,7 @@ static void on_atc_config(v2s_sess *s, v2_msg *m)
     if (s->slot != WORLD_NONE)
         world_set_scope(v->wd, s->slot, &sc);
     v2s_session_changed(s);
+    v2s_voice_changed(s);
     /* Controllers in view hear of it (the rest when they bind). */
     deliver_in_view(s, m, 0);
     v2s_bridge_send(s, m);
@@ -451,6 +452,7 @@ static void on_vis_center(v2s_sess *s, v2_msg *m)
         int64_t la = ((int64_t)c->lat_e7 + 900000000) * 4294967296LL / 3600000000LL;
         int64_t lo = (int64_t)c->lon_e7 * 4294967296LL / 3600000000LL;
         world_set_vis(s->srv->wd, s->slot, c->index, (uint32_t)la, (uint32_t)(int32_t)lo);
+        v2s_voice_changed(s);
     }
     v2s_bridge_send(s, m);
 }
@@ -612,6 +614,49 @@ typedef struct {
     uint32_t dist;
     char label[V2_LABEL_MAX + 1];
 } cand;
+
+/* ---- voice (voice.c) */
+static void on_voice_message(v2s_sess *s, const v2_msg *m, const uint8_t *p, size_t n)
+{
+    const char *why = "";
+    uint8_t r;
+    if (s->voice == NULL) { /* off, or the client did not say that it has it */
+        refuse(s, V2_EC_UNKNOWN_MESSAGE, m->type, 0, "Not supported by this server");
+        return;
+    }
+    r = v2s_voice_message(s, m, p, n, &why);
+    if (r != V2_EC_OK)
+        refuse(s, r, m->type, 0, why);
+}
+
+static void on_voice_mute(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    const v2_voice_mute *k = &m->u.voice_mute;
+    v2s_sess *t;
+    if (s->voice == NULL) {
+        refuse(s, V2_EC_UNKNOWN_MESSAGE, m->type, k->session, "Not supported by this server");
+        return;
+    }
+    if (!is_supervisor(s)) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->session, "Mutes need a supervisor");
+        return;
+    }
+    t = v2s_find(v, k->session);
+    if (t != NULL && t->virt != NULL) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->session, "The sweatbox's aircraft have no voice");
+        return;
+    }
+    if (t != NULL && v2s_online(t)) {
+        log_info("v2: %s (%016llx) %s %s (%016llx, cid %d) for %lu minutes", s->label, (unsigned long long)s->id,
+                 k->minutes ? "muted" : "unmuted", t->label, (unsigned long long)t->id, t->cid,
+                 (unsigned long)k->minutes);
+        v2s_voice_mute(v, t, k->minutes, k->reason);
+        return;
+    }
+    if (to_remote(v, k->session, m) != 0)
+        v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, k->session, NULL, "No such session");
+}
 
 static int cand_cmp(const void *a, const void *b)
 {
@@ -894,6 +939,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             s->client_name[k] = '\0';
             s->client_proto = m.u.client_info.version;
             s->client_caps = m.u.client_info.caps;
+            (void)tp_conn_set_caps(s->conn, v2s_caps(s->srv), s->client_caps);
             return;
         }
         if (m.type == V2_MSG_LOGIN) {
@@ -981,6 +1027,11 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     case V2_MSG_FLIGHT_PLAN_QUERY: on_fp_query(s, &m); break;
     case V2_MSG_METAR_REQUEST: on_metar_request(s, &m); break;
     case V2_MSG_KILL: on_kill(s, &m); break;
+    case V2_MSG_RADIO_SET:
+    case V2_MSG_SITE_SET:
+    case V2_MSG_LOOP_PUT:
+    case V2_MSG_LOOP_DROP: on_voice_message(s, &m, p, n); break;
+    case V2_MSG_VOICE_MUTE: on_voice_mute(s, &m); break;
     case V2_MSG_TUNNEL:
         if (fix_from(s, &m.u.tunnel.from, m.type)) {
             /* Native receivers get the tunnel as is; plaintext clients the
@@ -1123,6 +1174,10 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
             return 0;
         }
         break;
+    case V2_MSG_VOICE_MUTE: /* by a supervisor on another edge, which checked the rating */
+        if (m.u.voice_mute.session == to)
+            v2s_voice_mute(v, t, m.u.voice_mute.minutes, m.u.voice_mute.reason);
+        return 0;
     default:
         break;
     }

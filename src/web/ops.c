@@ -234,6 +234,57 @@ static void render_fsd(web *w, buf *b)
                   f.write_helper_items);
 }
 
+static void render_voice(buf *b, const v2srv_stats *v)
+{
+    unsigned i;
+    prom_gauge1(b, "openfsd_v2_voice_enabled", "1 with voice on (--voice).", v->voice);
+    if (!v->voice)
+        return;
+    prom_gauge1(b, "openfsd_v2_voice_terrain", "1 with a terrain file loaded; 0: a smooth earth.", v->voice_terrain);
+    prom_gauge1(b, "openfsd_v2_voice_sessions", "Sessions whose client has voice.", (double)v->voice_sessions);
+    prom_gauge1(b, "openfsd_v2_voice_transmitting", "Transmissions on the air, recordings included.",
+                (double)v->voice_transmitting);
+    prom_gauge1(b, "openfsd_v2_voice_listeners", "Listeners of all transmissions on the air, together.",
+                (double)v->voice_listeners);
+    prom_gauge1(b, "openfsd_v2_voice_recordings", "Recordings (ATIS) the server repeats.",
+                (double)v->voice_recordings);
+    prom_gauge1(b, "openfsd_v2_voice_recording_bytes", "Memory for recordings.", (double)v->voice_recording_bytes);
+    prom_counter1(b, "openfsd_v2_voice_transmissions_total", "Transmissions begun.", v->voice_transmissions);
+    prom_counter1(b, "openfsd_v2_voice_received_datagrams_total", "Voice datagrams from clients.", v->voice_frames_in);
+    prom_counter1(b, "openfsd_v2_voice_sent_datagrams_total",
+                  "Voice datagrams handed to the socket, to listeners and other edges.", v->voice_frames_out);
+    prom_head(b, "openfsd_v2_voice_dropped_total", "counter",
+              "Voice datagrams dropped. overload (over the budget, the weakest signals first), budget, path and closed "
+              "(the listener's connection) and socket (no room in the kernel) count datagrams to listeners, the "
+              "others those of clients.");
+    for (i = 0; i < V2SRV_VDROP_N; i++)
+        labeled(b, "openfsd_v2_voice_dropped_total", "reason", v2srv_voice_drop_name(i), v->voice_dropped[i]);
+    prom_counter1(b, "openfsd_v2_voice_rounds_total", "Times that voice was sent.", v->voice_rounds);
+    prom_head(b, "openfsd_v2_voice_round_seconds_total", "counter", "Loop time of sending voice.");
+    prom_f64(b, "openfsd_v2_voice_round_seconds_total", "", v->voice_round_s);
+    prom_gauge1(b, "openfsd_v2_voice_round_max_seconds", "Longest time of sending voice once since the last scrape.",
+                v->voice_round_ms_max / 1000.0);
+    prom_gauge1(b, "openfsd_v2_voice_budget_datagrams",
+                "Voice datagrams that may go out in 20 ms now, by what they cost and how long frames waited lately.",
+                v->voice_budget_now);
+    prom_gauge1(b, "openfsd_v2_voice_gather_seconds",
+                "How long voice frames wait for others to go out with now: 0 while voice takes little of the loop's time.",
+                (double)v->voice_gather_us / 1e6);
+    prom_gauge1(b, "openfsd_v2_voice_names_waiting", "Messages about who is talking that wait for their turn.",
+                (double)v->voice_talk_waiting);
+    prom_gauge1(b, "openfsd_v2_voice_wait_max_seconds",
+                "Longest a voice datagram can have waited in this server since the last scrape.",
+                v->voice_wait_ms_max / 1000.0);
+    prom_counter1(b, "openfsd_v2_voice_paths_total", "Radio paths computed.", v->voice_paths);
+    prom_head(b, "openfsd_v2_voice_radio_seconds_total", "counter",
+              "Loop time of keeping the lists of listeners fresh.");
+    prom_f64(b, "openfsd_v2_voice_radio_seconds_total", "", v->voice_radio_s);
+    prom_gauge1(b, "openfsd_v2_voice_slice_max_seconds", "Longest slice of that since the last scrape.",
+                v->voice_slice_ms_max / 1000.0);
+    prom_gauge1(b, "openfsd_v2_voice_lists_overdue", "Transmissions whose list of listeners is over a second late.",
+                (double)v->voice_overdue);
+}
+
 static void render_v2(web *w, buf *b)
 {
     v2srv_stats v;
@@ -304,6 +355,7 @@ static void render_v2(web *w, buf *b)
                   v.p2p_mismatches);
     prom_counter1(b, "openfsd_v2_p2p_device_keys_total", "Device keys registered (proof checked).",
                   v.p2p_device_keys);
+    render_voice(b, &v);
     prom_gauge1(b, "openfsd_v2_handshake_threads", "Threads for the key work of new connections.", v.hs_threads);
     prom_gauge1(b, "openfsd_v2_handshakes_pending", "New connections waiting for their key work.", (double)v.hs_pending);
     prom_counter1(b, "openfsd_v2_handshakes_shed_total",

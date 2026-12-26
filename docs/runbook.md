@@ -344,6 +344,20 @@ got: an unprivileged server is capped at `net.core.rmem_max`.
 see [v2 UDP tuning](operations.md#v2-udp-transport-tuning-linux). If the loop is the cause, see
 [overload](#overload).
 
+### OpenfsdV2VoiceDrops
+
+**Meaning.** Listeners miss parts of what is said. `reason` says why: `socket`, the kernel's send buffer had no room
+for a frame to all its listeners; `overload`, there was more voice than the server has time to send, so it left out the
+weakest signals ([voice](v2-server.md#voice)).
+
+**Check.** For `socket`: does the log have `voice: the kernel gives the v2 socket a send buffer of only ... KiB` at the
+start? For `overload`: `openfsd_v2_voice_listeners` (many people on one frequency?), `openfsd_v2_voice_budget_datagrams`,
+and in a VM the number of NIC queues (`ethtool -l`).
+
+**Act.** For `socket`: `sysctl -w net.core.wmem_max=4194304` (and in `/etc/sysctl.d/` to keep it) and restart. For
+`overload`: more CPUs and as many NIC queues, or another edge. See
+[v2 UDP tuning](operations.md#v2-udp-transport-tuning-linux).
+
 ### OpenfsdV2ResumeFailures
 
 **Meaning.** Over 15 minutes, more than half of the resume tokens presented were refused and

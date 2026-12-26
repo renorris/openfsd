@@ -70,6 +70,8 @@ void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n)
     }
     if (k < 0)
         v->st.states_rejected++;
+    if (s->voice != NULL)
+        v2s_voice_position(s);
 }
 
 /* ---- DEMAND out ----------------------------------------------------------------------- */
@@ -458,13 +460,16 @@ static void build_task(void *vctx, size_t a, size_t bnd, unsigned worker)
     out_flush(v, o);
 }
 
+#define SLICE_US 5000.0 /* builders run about this long between two looks at the socket */
+#define SLICE_MIN 256u
+
 static void build(v2srv *v)
 {
     build_ctx c;
     const uint32_t *due;
-    size_t n = 0, i, ndue;
+    size_t n, i, ndue, at, step, built = 0;
     unsigned w;
-    long long t0 = loop_now_us();
+    long long t0 = loop_now_us(), t1, busy = 0;
     /* Only the observers with a tier due this tick (world_due): the loop
      * thread never walks the sessions that have nothing to build. */
     ndue = world_due(v->wd, v->now_ms, &due);
@@ -484,49 +489,79 @@ static void build(v2srv *v)
             return;
         v->slist_cap = ncap;
     }
-    for (i = 0; i < ndue; i++) {
-        world_ent *e = world_get(v->wd, due[i]);
-        v2s_sess *s;
-        if (e == NULL || e->obs == NULL || !(e->flags & WE_V2) || (s = e->user) == NULL || !v2s_online(s) ||
-            s->slot != due[i])
-            continue;
-        v->slist[n++] = s;
+    /* While someone talks, a large build is done in slices, and what was said
+     * meanwhile goes out between them (v2s_voice_serve). Each slice is
+     * complete in itself: gathered, built, joined, settled. */
+    step = ndue;
+    if (v->drv != NULL && v2s_voice_active(v) && v->build_us > 0) {
+        double fit = SLICE_US / v->build_us;
+        if (fit < (double)ndue)
+            step = fit > (double)SLICE_MIN ? (size_t)fit : SLICE_MIN;
     }
-    if (n == 0)
-        return;
     c.v = v;
-    c.n = n;
-    c.now_us = v->now_us;
     c.now_ms = v->now_ms;
-    fj_run(v->pool, build_task, &c, n, 16);
-    /* Joined: book the packets of the connections built for, then
-     * (simulated network) hand them out. */
-    for (i = 0; i < n; i++)
-        if (v->sbuilt[i])
-            tp_conn_packet_settle(v->slist[i]->conn);
-    for (w = 0; w <= FJ_MAX_HELPERS; w++) {
-        v2s_out *o = &v->out[w];
-        v->st.state_records_out += o->records;
-        o->records = 0;
-        if (v->cfg.external && v->cfg.emit) {
-            for (i = 0; i < o->n; i++)
-                v->cfg.emit(v->cfg.emit_ud, &o->to[i], o->pk[i], o->msgs[i].len);
+    for (at = 0; at < ndue; at += step) {
+        size_t end = ndue - at < step ? ndue : at + step;
+        if (at > 0)
+            v2s_voice_serve(v);
+        /* Not the tick's time: connections may have heard something since, in
+         * the steps before this one too. */
+        c.now_us = v2s_clock_us(v);
+        t1 = loop_now_us();
+        for (n = 0, i = at; i < end; i++) {
+            world_ent *e = world_get(v->wd, due[i]);
+            v2s_sess *s;
+            if (e == NULL || e->obs == NULL || !(e->flags & WE_V2) || (s = e->user) == NULL || !v2s_online(s) ||
+                s->slot != due[i])
+                continue;
+            v->slist[n++] = s;
         }
-        o->n = 0;
+        if (n == 0)
+            continue;
+        c.n = n;
+        fj_run(v->pool, build_task, &c, n, 16);
+        /* Joined: book the packets of the connections built for, then
+         * (simulated network) hand them out. */
+        for (i = 0; i < n; i++)
+            if (v->sbuilt[i])
+                tp_conn_packet_settle(v->slist[i]->conn);
+        for (w = 0; w <= FJ_MAX_HELPERS; w++) {
+            v2s_out *o = &v->out[w];
+            v->st.state_records_out += o->records;
+            o->records = 0;
+            if (v->cfg.external && v->cfg.emit) {
+                for (i = 0; i < o->n; i++)
+                    v->cfg.emit(v->cfg.emit_ud, &o->to[i], o->pk[i], o->msgs[i].len);
+            }
+            o->n = 0;
+        }
+        built += n;
+        busy += loop_now_us() - t1;
     }
+    if (built == 0)
+        return;
+    v->build_us = v->build_us > 0 ? v->build_us * 0.75 + (double)busy / (double)built * 0.25
+                                  : (double)busy / (double)built;
     v->st.build_ms = (double)(loop_now_us() - t0) / 1000.0;
 }
 
 void v2s_tick(v2srv *v)
 {
     long long t0 = loop_now_us();
+    /* Between the steps nothing points at a session or an entity, so the
+     * loop may run there and pass voice on (v2s_voice_serve). */
+    v2s_voice_served(v);
     v2s_virtual_run(v);
     v2s_demo_step(v);
     v2s_sbx_step(v);
+    v2s_voice_serve(v);
     world_forward(v->wd, v->now_ms);
+    v2s_voice_serve(v);
     v2s_pass(v);
+    v2s_voice_serve(v);
     v2s_bridge_positions(v);
     v2s_acc_step(v);
+    v2s_voice_serve(v);
     build(v);
     if (v->cfg.hooks.tick != NULL)
         v->cfg.hooks.tick(v->cfg.hooks.ud);

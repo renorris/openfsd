@@ -52,6 +52,10 @@ void v2srv_config_defaults(v2srv_config *c)
     c->p2p_ticket_s = 300;
     c->demo_lat = 53.42; /* EIDW, Dublin Airport */
     c->demo_lon = -6.27;
+    c->voice = 1;
+    c->voice_sunspots = 100.0;
+    c->voice_slice_us = 1000;
+    c->voice_loop_bytes = 64u * 1024u * 1024u;
     c->sweatbox = V2SRV_SBX_NONE; /* main turns it on for an all-in-one server */
     c->sweatbox_sessions = 16;
     c->sweatbox_aircraft = 200;
@@ -87,7 +91,7 @@ size_t v2s_putu(char *dst, size_t cap, size_t len, unsigned long long v, unsigne
     return len;
 }
 
-static uint64_t clock_us(const v2srv *v)
+uint64_t v2s_clock_us(const v2srv *v)
 {
     if (v->cfg.external && v->cfg.clock)
         return v->cfg.clock(v->cfg.clock_ud);
@@ -540,6 +544,7 @@ static int finish_close(v2srv *v, v2s_sess *s)
             v2s_idmap_del(&v->ids, s->id, s);
         }
     } else if (s->logged_in) {
+        v2s_voice_drop(s);
         log_info("v2: %s (%016llx, cid %d) left: %s", s->label, (unsigned long long)s->id, s->cid,
                  s->close_why ? s->close_why : "");
         s->logged_in = 0;
@@ -971,6 +976,7 @@ static void go_online(v2s_sess *s, int resumed)
     send_token(s);
     if (v->edge_list != NULL)
         (void)send_raw(s, v->edge_list, v->edge_list_len);
+    v2s_voice_online(s);
     v2s_bridge_join(s);
     notify_session(s, V2SRV_SESSION_UP, resumed, 0);
     v2s_p2p_online(s);
@@ -1376,6 +1382,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         send_token(old);
         if (v->edge_list != NULL)
             (void)send_raw(old, v->edge_list, v->edge_list_len);
+        v2s_voice_online(old);
         notify_session(old, V2SRV_SESSION_UP, 1, 0);
         v2s_sectors_resume(old);
         v2s_demand_resume(old);
@@ -1649,6 +1656,14 @@ static slice network_name(const v2srv *v)
     return v2_text_valid(s) ? s : slice_make("", 0);
 }
 
+uint64_t v2s_caps(const v2srv *v)
+{
+    return V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
+           V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG |
+           V2_CAP_GROUND | (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v2s_voice_on(v) ? V2_CAP_VOICE : 0u) |
+           (v->sbx ? V2_CAP_SWEATBOX : 0u);
+}
+
 static void send_server_info(v2s_sess *s)
 {
     v2srv *v = s->srv;
@@ -1656,10 +1671,7 @@ static void send_server_info(v2s_sess *s)
     v2_msg_init(&m, V2_MSG_SERVER_INFO);
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
-    m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA |
-                                    V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND |
-                                    (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v->sbx ? V2_CAP_SWEATBOX : 0u);
+    m.u.server_info.caps = v2s_caps(v);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = network_name(v);
     (void)v2s_send(s, &m);
@@ -1783,6 +1795,7 @@ static uint64_t run_due(v2srv *v, uint64_t now)
     uint64_t next;
     v->now_us = now;
     v->now_ms = v2s_now_ms(v);
+    v2s_voice_step(v, now);
     if (now >= v->next_tick_us) {
         v2s_tick(v);
         v->next_tick_us += tick_us;
@@ -1794,8 +1807,8 @@ static uint64_t run_due(v2srv *v, uint64_t now)
         v->next_housekeep_ms = v->now_ms + 1000u;
     }
     v2s_close_pending(v);
-    next = v->next_tick_us;
-    return next;
+    next = v2s_voice_next(v);
+    return next < v->next_tick_us ? next : v->next_tick_us;
 }
 
 void v2srv_service(v2srv *v)
@@ -1803,18 +1816,22 @@ void v2srv_service(v2srv *v)
     if (v == NULL || v->drv == NULL)
         return;
     tp_driver_service(v->drv);
-    (void)run_due(v, clock_us(v));
+    (void)run_due(v, v2s_clock_us(v));
     tp_driver_flush(v->drv);
 }
 
 int v2srv_timeout_ms(const v2srv *v, int max_ms)
 {
-    uint64_t now;
+    uint64_t now, next;
     int t, d;
     if (v == NULL || v->drv == NULL)
         return max_ms;
-    now = clock_us(v);
-    t = v->next_tick_us <= now ? 0 : (int)((v->next_tick_us - now + 999u) / 1000u);
+    now = v2s_clock_us(v);
+    v2s_voice_idle(v, now);
+    next = v2s_voice_next(v);
+    if (next > v->next_tick_us)
+        next = v->next_tick_us;
+    t = next <= now ? 0 : (int)((next - now + 999u) / 1000u);
     d = tp_driver_timeout_ms(v->drv);
     if (d < t)
         t = d;
@@ -1896,9 +1913,9 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     buf_init(&v->hb, V2_MSG_MAX + 64u);
     buf_init(&v->vq, V2S_VIRTUAL_QUEUE);
     hmac_sha256(v->cfg.key.priv, sizeof v->cfg.key.priv, label, sizeof label - 1u, v->resume_key);
-    v->now_us = clock_us(v);
+    v->now_us = v2s_clock_us(v);
     if (v->cfg.net_epoch) /* to the microsecond: whole seconds would move network time at every restart */
-        v->net_off_us = (int64_t)(v->cfg.unix_ms ? v2s_unix_ms(v) * 1000 : loop_unix_us()) - (int64_t)clock_us(v);
+        v->net_off_us = (int64_t)(v->cfg.unix_ms ? v2s_unix_ms(v) * 1000 : loop_unix_us()) - (int64_t)v2s_clock_us(v);
     v->now_ms = v2s_now_ms(v);
     v->next_tick_us = v->now_us;
     v->next_pass_ms = v->now_ms;
@@ -1915,7 +1932,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     wc.pilot_range_cm = (uint32_t)(v->cfg.pilot_range_nm * (double)V2_NM_CM);
     wc.max_range_cm = (uint32_t)(v->cfg.max_vis_range_nm * (double)V2_NM_CM);
     v->wd = world_new(&wc);
-    if (v->wd == NULL || v2s_snap_init(v) != 0 || v2s_p2p_init(v) != 0) {
+    if (v->wd == NULL || v2s_snap_init(v) != 0 || v2s_p2p_init(v) != 0 || v2s_voice_init(v) != 0) {
         v2srv_stop(v);
         return NULL;
     }
@@ -1925,6 +1942,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     tc.accept_incoming = 1;
     tc.on_event = on_event;
     tc.on_accept = on_accept;
+    tc.on_voice = v2s_voice_on(v) ? v2s_voice_frame : NULL;
     tc.admit = v2s_admit;
     tc.ud = v;
     if (v->cfg.max_conns)
@@ -1963,6 +1981,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             return NULL;
         }
         unsigned nrx = 1, i;
+        int snd;
         udp_sock extra[RX_SOCKETS_MAX];
         if (v->cfg.rx_sockets > 1 || (v->cfg.rx_sockets < 0 && thread_cpu_count() >= 4u))
             nrx = v->cfg.rx_sockets > 1 ? (unsigned)v->cfg.rx_sockets : thread_cpu_count() / 2u;
@@ -1978,11 +1997,18 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
          * pass holds the loop: the kernel counts a small datagram as a few
          * KiB, so 16 MiB is a few thousand. Kernel memory is used only while
          * datagrams wait; capped by net.core.rmem_max unless privileged. */
-        (void)udp_set_buffers(&v->sock, V2SRV_RCVBUF, 0, NULL, NULL);
+        snd = v2s_voice_on(v) ? V2SRV_SNDBUF : 0;
+        (void)udp_set_buffers(&v->sock, V2SRV_RCVBUF, snd, NULL, NULL);
+        snd = udp_send_buffer(&v->sock);
+        if (v2s_voice_on(v) && snd >= 0 && snd < V2SRV_SNDBUF_LOW)
+            log_warn("voice: the kernel gives the v2 socket a send buffer of only %d KiB, so listeners will miss frames "
+                     "when many hear one talker. On Linux: sysctl -w net.core.wmem_max=%d, and the same setting in "
+                     "/etc/sysctl.d/ to keep it",
+                     snd / 1024, V2SRV_SNDBUF);
         for (i = 1; i < nrx; i++) {
             if (udp_open(&extra[i - 1u], host, udp_local_port(&v->sock), UDP_REUSEPORT) != 0)
                 break;
-            (void)udp_set_buffers(&extra[i - 1u], V2SRV_RCVBUF, 0, NULL, NULL);
+            (void)udp_set_buffers(&extra[i - 1u], V2SRV_RCVBUF, v2s_voice_on(v) ? V2SRV_SNDBUF : 0, NULL, NULL);
         }
         nrx = i;
         v->port = udp_local_port(&v->sock);
@@ -2022,6 +2048,11 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v2s_strcpy(jh, sizeof jh, "127.0.0.1");
         if (joinlink_format(v->join, sizeof v->join, jh, v->port, v->cfg.key.pub) < 0)
             v->join[0] = '\0';
+    }
+    if (v2s_voice_start(v) != 0) {
+        log_error("v2: cannot start voice");
+        v2srv_stop(v);
+        return NULL;
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
@@ -2084,6 +2115,7 @@ void v2srv_stop(v2srv *v)
     /* Sessions still waiting for a credential check are freed by its done(). */
     v2s_demo_free(v);
     v2s_bridge_stop(v);
+    v2s_voice_free(v);
     if (v->drv)
         tp_driver_free(v->drv);
     else if (v->sock.fd != SOCK_INVALID)
@@ -2222,6 +2254,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
         out->rx_kernel_drops = ds.rx_kernel_drops;
         out->rx_queued = ds.rx_queued;
     }
+    v2s_voice_stats(v, out);
     out->tick_ms_max = v->tick_ms_max;
     v->tick_ms_max = 0;
 }

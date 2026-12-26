@@ -604,6 +604,56 @@ static void test_loss(void)
     h_free(&h);
 }
 
+/* The fate of a datagram that is no STATE says nothing about the own state,
+ * whatever number its cookie has. */
+static void test_cookie_kinds(void)
+{
+    h2 h;
+    tcl *a;
+    uint64_t resent, state;
+    int k;
+    T_CASE("cookies: another kind of datagram, lost or acknowledged, is not taken for the newest state");
+    h_init(&h, 24);
+    a = h_client(&h, 1003, "pw", "EIN105", V2_ROLE_PILOT, 1);
+    fly(a, 53.42, -6.27, 0, 0); /* parked: states only when something changes */
+    a->xpdr = 0x0123;
+    run_for(&h, 5 * SEC);
+    T_ASSERT(v2c_online(a->c) && a->c->have_newest && !a->c->newest_lost);
+    T_ASSERT(a->c->acked_disc.xpdr_code == 0x0123);
+
+    resent = a->c->st.states_resent;
+    a->n->out.down = 1;
+    T_EQ_INT(tp_conn_queue_datagram(a->c->conn, 0x70, "x", 1, 0, V2C_COOKIE(V2C_COOKIE_NONE, a->c->newest.seq)), 0);
+    state = a->c->st.states_sent;
+    run_for(&h, 5 * MS);
+    a->n->out.down = 0;
+    T_EQ_INT(a->c->st.states_sent, state); /* it alone was lost */
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(a->c->st.states_resent, resent);
+
+    /* The state with the new code is lost, the other datagram arrives: the
+     * client must not think that the server knows the code. */
+    a->xpdr = 0x0456;
+    a->n->out.down = 1;
+    state = a->c->st.states_sent;
+    for (k = 0; k < 40 && a->c->st.states_sent == state; k++)
+        run_for(&h, 5 * MS);
+    T_EQ_INT(a->c->st.states_sent, state + 1u);
+    run_for(&h, 1 * MS);
+    a->n->out.down = 0;
+    T_EQ_INT(tp_conn_queue_datagram(a->c->conn, 0x70, "x", 1, 0, V2C_COOKIE(V2C_COOKIE_NONE, a->c->newest.seq)), 0);
+    v2c_poll(a->c, sim_node_now(a->n));
+    resent = a->c->st.states_resent;
+    for (k = 0; k < 400 && a->c->st.states_resent == resent; k++) {
+        T_ASSERT(a->c->acked_disc.xpdr_code == 0x0123);
+        run_for(&h, 1 * MS);
+    }
+    T_EQ_INT(a->c->st.states_resent, resent + 1u); /* the loss of the state itself is noticed */
+    run_for(&h, 1 * SEC);
+    T_ASSERT(a->c->acked_disc.xpdr_code == 0x0456);
+    h_free(&h);
+}
+
 static void test_text_labels(void)
 {
     h2 h;
@@ -3538,6 +3588,7 @@ void suite_v2srv(void)
     run_case("login", test_login);
     run_case("tiers", test_tiers);
     run_case("loss", test_loss);
+    run_case("cookies", test_cookie_kinds);
     run_case("text", test_text_labels);
     run_case("names", test_names);
     run_case("pressure", test_pressure);

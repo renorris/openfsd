@@ -6,6 +6,7 @@
  *
  *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N]
  *                      [--rx-sockets N] [--keepalive S] [--stats S] [--verbose]
+ *                      [--terrain FILE] [--voice-budget N]
  *       The v2 server (src/v2srv) on a real UDP socket, with an auth callback
  *       that takes any CID with the secret "bench", no per-address limits
  *       and no FSD side: what is measured is the v2 path (handshakes,
@@ -27,6 +28,13 @@
  *         --keepalive S    transport keepalive (the transport's default, 1 s)
  *         --cid C --secret S   credentials (any CID with "bench" for serve)
  *         --stats S        print interval (5)
+ *         --talkers T      voice: T of the pilots talk without a pause but the one every
+ *                          20 s; 0: everybody has a radio and nobody talks
+ *         --listeners L    each on a channel of its own with L others at the same airport;
+ *                          0: everybody within 150 nm of Dublin, on 122.800 (the default)
+ *                          Printed: frames said and heard, how long they took from talker
+ *                          to listener (this process has both, so its own delays count)
+ *                          and how many are missing
  *     Scenarios: global spreads pilots over airports (the hubs of tests/bench/
  *     world.h plus one random airport per 100 clients) and the routes
  *     between them; event puts 1,300 of them at one airport (parked, taxiing,
@@ -53,6 +61,7 @@
 #include "net/udp.h"
 #include "net/workers.h"
 #include "transport/driver.h"
+#include "v2/voice.h"
 #include "v2srv/v2srv.h"
 
 #include "world.h"
@@ -109,7 +118,9 @@ static volatile int stop_flag;
 static int serve(int argc, char **argv)
 {
     const char *listen = "0.0.0.0:6810";
-    double threads = -1, stats = 5, hs = -1, hs_threads = -1, rx_sockets = -1, keepalive = 0;
+    const char *terrain = NULL;
+    double threads = -1, stats = 5, hs = -1, hs_threads = -1, rx_sockets = -1, keepalive = 0, budget = 0;
+    v2srv_stats was;
     v2srv_config c;
     loop *l;
     workers *w;
@@ -131,6 +142,10 @@ static int serve(int argc, char **argv)
             ;
         else if (strcmp(argv[i], "--hs-threads") == 0 && arg_num(argc, argv, &i, &hs_threads) == 0)
             ;
+        else if (strcmp(argv[i], "--voice-budget") == 0 && arg_num(argc, argv, &i, &budget) == 0)
+            ;
+        else if (strcmp(argv[i], "--terrain") == 0 && i + 1 < argc)
+            terrain = argv[++i];
         else if (strcmp(argv[i], "--verbose") == 0)
             log_set_level(LOG_INFO);
         else {
@@ -152,6 +167,9 @@ static int serve(int argc, char **argv)
     c.rx_sockets = (int)rx_sockets;
     c.keepalive_ms = (unsigned)(keepalive * 1000.0);
     c.server_version = "bench_v2load";
+    c.terrain = terrain;
+    c.voice_budget = (unsigned)budget;
+    memset(&was, 0, sizeof was);
     l = loop_new();
     w = workers_start(l, 4);
     if (l == NULL || w == NULL)
@@ -182,6 +200,30 @@ static int serve(int argc, char **argv)
                    (unsigned long)s.hs_pending, s.hs_shed, s.rx_busy, s.rx_kernel_drops,
                    (unsigned long)(s.rx_queued / 1024u), 100.0 * (cpu - cpu0) / (t - (next - stats)),
                    rss_mib(), s.build_threads, s.hs_threads, s.rx_sockets);
+            if (s.voice_transmissions > 0) {
+                double dt = t - (next - stats);
+                unsigned k;
+                printf("  voice: talking=%lu listeners=%lu in=%.0f/s out=%.0f/s wait max=%.2f ms round avg=%.3f ms max=%.2f ms "
+                       "share=%.1f%% per_batch=%.1f radio share=%.1f%% paths=%.0f/s slice=%lu paths max=%.2f ms overdue=%lu budget=%u gather=%u us names=%lu dropped",
+                       (unsigned long)s.voice_transmitting, (unsigned long)s.voice_listeners,
+                       (double)(s.voice_frames_in - was.voice_frames_in) / dt,
+                       (double)(s.voice_frames_out - was.voice_frames_out) / dt, s.voice_wait_ms_max,
+                       1000.0 * (s.voice_round_s - was.voice_round_s) /
+                           (double)(s.voice_rounds > was.voice_rounds ? s.voice_rounds - was.voice_rounds : 1),
+                       s.voice_round_ms_max, 100.0 * (s.voice_round_s - was.voice_round_s) / dt,
+                       (double)(s.voice_frames_out - was.voice_frames_out) /
+                           (double)(s.voice_batches > was.voice_batches ? s.voice_batches - was.voice_batches : 1),
+                       100.0 * (s.voice_radio_s - was.voice_radio_s) / dt, (double)(s.voice_paths - was.voice_paths) / dt,
+                       (unsigned long)s.voice_slice_paths, s.voice_slice_ms_max, (unsigned long)s.voice_overdue, s.voice_budget_now,
+                       s.voice_gather_us,
+                       (unsigned long)s.voice_talk_waiting);
+                for (k = 0; k < V2SRV_VDROP_N; k++)
+                    if (s.voice_dropped[k] > was.voice_dropped[k])
+                        printf(" %s=%.0f/s", v2srv_voice_drop_name(k),
+                               (double)(s.voice_dropped[k] - was.voice_dropped[k]) / dt);
+                printf("\n");
+            }
+            was = s;
             fflush(stdout);
             cpu0 = cpu;
             next += stats;
@@ -199,8 +241,19 @@ enum { SC_GLOBAL, SC_EVENT, SC_PARKED, SC_IDLE };
 
 typedef struct lthread lthread;
 
+#define VSEQS 64u
+typedef struct {
+    uint16_t tx, seq;
+} vlast;
+
 typedef struct {
     v2c *c;
+    udp_sock *sock; /* its driver's, by a handle of our own */
+    int talker, down;
+    uint32_t khz;
+    uint16_t seq;
+    uint64_t voice_from, voice_at, key_at;
+    vlast *last; /* the newest frame of the transmissions it hears, by tx */
     lthread *t;
     int atc, ground, started, online_once;
     double lat0, lon0, alt_m, gs_ms, hdg0, turn_dps, vs_ms;
@@ -212,7 +265,11 @@ typedef struct {
     unsigned long long states_sent, records_rx, binds, demands;
     unsigned long long rx_dgrams, tx_dgrams;
     double lag_ms_max;
+    unsigned long long said, heard, missing, copies;
 } lstats;
+
+/* Delay from talker to listener: in 0.1 ms steps to 100 ms, and over. */
+#define DELAYS 1001u
 
 struct lthread {
     int id;
@@ -221,10 +278,14 @@ struct lthread {
     size_t nsock;
     tp_endpoint **ep;
     tp_driver **drv;
+    udp_sock *sock;
     bclient *cl;
     size_t n;
     unsigned long long online, failed, offline, killed;
     int first_fail_code;
+    unsigned long long said, heard, missing, copies;
+    unsigned long long delay[DELAYS];
+    double delay_max;
     mutex_t mu;
     lstats pub; /* published under mu once a second */
 };
@@ -236,6 +297,8 @@ static struct {
     double hz;
     uint64_t end_us;
     int idle; /* scenario idle: nobody moves */
+    int voice;
+    size_t talkers, listeners;
 } G;
 
 static uint32_t deg_lat(double d) { return (uint32_t)((d + 90.0) / 360.0 * 4294967296.0); }
@@ -412,6 +475,112 @@ static void place(bclient *b, size_t gi, int sc)
         b->turn_dps = uniform() < 0.5 ? -3 : 3;
 }
 
+/* ---- voice ---- */
+
+#define VOICE_BYTES 38u /* 20 ms at 16 kbit/s */
+
+static void voice_out(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
+{
+    const bclient *b = ud;
+    udp_msg m;
+    uint8_t copy[V2_MAX_PACKET];
+    if (n > sizeof copy)
+        return;
+    memcpy(copy, p, n);
+    memset(&m, 0, sizeof m);
+    tp_addr_to_udp(&m.addr, to);
+    m.buf = copy;
+    m.len = n;
+    (void)udp_send_many(b->sock, &m, 1);
+}
+
+/* Everybody around one airport, or each talker with its listeners around
+ * one of their own. */
+static void voice_place(bclient *b, size_t gi)
+{
+    static const hub EIDW = {53.42, -6.27}; /* Dublin Airport */
+    size_t g = G.listeners ? gi / (G.listeners + 1u) : 0;
+    near_hub(G.listeners ? &airports[g % n_airports] : &EIDW, G.listeners ? 0.4 : 0.8, &b->lat0, &b->lon0);
+    b->ground = 0;
+    b->alt_m = 1000 + uniform() * 10000;
+    b->gs_ms = 100 + uniform() * 130;
+    b->talker = G.listeners ? g < G.talkers && gi % (G.listeners + 1u) == 0 : gi < G.talkers;
+    b->khz = G.listeners ? 118000u + 25u * (uint32_t)(g % 700u) : 122800u;
+}
+
+/* The frame has the time it was said in it: this process also hears it. */
+static void voice_say(bclient *b, uint64_t now)
+{
+    uint8_t f[VOICE_BYTES];
+    v2_voice_audio a;
+    v2c_voice_info vi;
+    long long t = loop_now_us();
+    size_t i;
+    if (now >= b->key_at) {
+        b->down = !b->down;
+        b->key_at = now + (b->down ? 20u * SEC : SEC / 2u);
+        if (b->down)
+            b->voice_at = now;
+    }
+    memset(&a, 0, sizeof a);
+    a.seq = b->seq;
+    v2c_voice_get(b->c, &vi);
+    if (!b->down) {
+        if (b->voice_at != 0)
+            (void)v2c_voice_send(b->c, 1, vi.gen, &a, now); /* one END is enough here */
+        b->voice_at = 0;
+        b->seq++;
+        return;
+    }
+    memset(f, 0x55, sizeof f);
+    f[0] = 0x78;
+    for (i = 0; i < 8; i++)
+        f[1 + i] = (uint8_t)((unsigned long long)t >> (8u * i));
+    a.n = 1;
+    a.frame[0] = slice_make((const char *)f, sizeof f);
+    b->t->said += (unsigned long long)v2c_voice_send(b->c, 1, vi.gen, &a, now);
+    b->seq++;
+    b->voice_at += 20000;
+    if (now > b->voice_at + 100000) /* this thread was late: a microphone would not catch up */
+        b->voice_at = now + 20000;
+}
+
+static void on_voice(void *ud, v2c *c, const v2_voice_down *d, uint64_t now)
+{
+    bclient *b = ud;
+    lthread *t = b->t;
+    vlast *l = &b->last[d->tx % VSEQS];
+    const uint8_t *p;
+    unsigned long long said = 0;
+    long long us;
+    uint16_t seq;
+    unsigned i;
+    (void)c;
+    (void)now;
+    if (d->audio.n == 0)
+        return;
+    seq = (uint16_t)(d->audio.seq + d->audio.n - 1u);
+    t->copies += d->audio.n == 2;
+    if (l->tx == d->tx) {
+        int16_t gap = (int16_t)(uint16_t)(seq - l->seq);
+        if (gap <= 0)
+            return;
+        if (gap > (int16_t)d->audio.n)
+            t->missing += (unsigned long long)(gap - (int16_t)d->audio.n);
+    }
+    l->tx = d->tx;
+    l->seq = seq;
+    t->heard++;
+    p = (const uint8_t *)d->audio.frame[d->audio.n - 1u].p;
+    for (i = 0; i < 8; i++)
+        said |= (unsigned long long)p[1 + i] << (8u * i);
+    us = loop_now_us() - (long long)said;
+    i = us < 0 ? 0 : us / 100 < (long long)DELAYS - 1 ? (unsigned)(us / 100) : DELAYS - 1u;
+    t->delay[i]++;
+    if ((double)us / 1000.0 > t->delay_max)
+        t->delay_max = (double)us / 1000.0;
+}
+
 static void on_client_event(void *ud, v2c *c, const v2c_event *ev)
 {
     bclient *b = ud;
@@ -474,6 +643,7 @@ static void lthread_run(void *arg)
                     b->started = 1;
                     b->t0 = now;
                     b->next_frame = now;
+                    b->voice_from = now + 3u * SEC;
                     b->next_maneuver = now + (uint64_t)(uniform() * 120.0 * 1e6);
                     (void)v2c_start(b->c, now);
                 }
@@ -491,6 +661,9 @@ static void lthread_run(void *arg)
                 } else if (now >= b->next_frame) {
                     b->next_frame = now + period;
                 }
+                if (b->talker && v2c_voice_on(b->c) && now >= b->voice_from &&
+                    (now >= b->key_at || (b->down && now >= b->voice_at)))
+                    voice_say(b, now);
                 if (now >= b->next_poll) {
                     uint64_t nx = v2c_poll(b->c, now);
                     b->next_poll = nx < now + 100000 ? nx : now + 100000;
@@ -522,6 +695,10 @@ static void lthread_run(void *arg)
                 s.tx_dgrams += ds.tx_datagrams;
             }
             s.lag_ms_max = lag_max;
+            s.said = t->said;
+            s.heard = t->heard;
+            s.missing = t->missing;
+            s.copies = t->copies;
             lag_max = 0;
             mutex_lock(&t->mu);
             t->pub = s;
@@ -539,7 +716,7 @@ static void lthread_run(void *arg)
 static int load(int argc, char **argv)
 {
     double clients = 1000, sockets = 0, threads = 0, atc = 0.01, ramp = 2000, duration = 60, hz = 5, stats = 5,
-           cid = 100000, keepalive = 0;
+           cid = 100000, keepalive = 0, talkers = -1, listeners = 0;
     const char *link = NULL, *scen = "global", *secret = "bench";
     int sc, i;
     v2c_config base;
@@ -566,6 +743,10 @@ static int load(int argc, char **argv)
         else if (strcmp(argv[i], "--keepalive") == 0 && arg_num(argc, argv, &i, &keepalive) == 0)
             ;
         else if (strcmp(argv[i], "--stats") == 0 && arg_num(argc, argv, &i, &stats) == 0)
+            ;
+        else if (strcmp(argv[i], "--talkers") == 0 && arg_num(argc, argv, &i, &talkers) == 0)
+            ;
+        else if (strcmp(argv[i], "--listeners") == 0 && arg_num(argc, argv, &i, &listeners) == 0)
             ;
         else if (strcmp(argv[i], "--cid") == 0 && arg_num(argc, argv, &i, &cid) == 0)
             ;
@@ -598,6 +779,11 @@ static int load(int argc, char **argv)
     G.secret = secret;
     G.hz = hz;
     G.idle = sc == SC_IDLE;
+    G.voice = talkers >= 0;
+    G.talkers = talkers > 0 ? (size_t)talkers : 0;
+    G.listeners = listeners > 0 ? (size_t)listeners : 0;
+    if (G.voice)
+        atc = 0;
     nt = threads >= 1 ? (size_t)threads : (thread_cpu_count() > 1 ? thread_cpu_count() - 1u : 1u);
     nsock = sockets >= 1 ? (size_t)sockets : (size_t)clients / 2000u + 1u;
     if (nsock < nt)
@@ -622,9 +808,10 @@ static int load(int argc, char **argv)
         t->nsock = mine_s;
         t->ep = calloc(mine_s, sizeof *t->ep);
         t->drv = calloc(mine_s, sizeof *t->drv);
+        t->sock = calloc(mine_s, sizeof *t->sock);
         t->cl = calloc(mine_c, sizeof *t->cl);
         t->n = mine_c;
-        if (t->l == NULL || t->ep == NULL || t->drv == NULL || t->cl == NULL)
+        if (t->l == NULL || t->ep == NULL || t->drv == NULL || t->sock == NULL || t->cl == NULL)
             return 1;
         for (s = 0; s < mine_s; s++) {
             tp_config tc;
@@ -635,11 +822,13 @@ static int load(int argc, char **argv)
             tc.max_conns = mine_c / mine_s + 16u;
             tc.max_half_open = tc.max_conns;
             tc.on_event = v2c_dispatch;
+            tc.on_voice = v2c_voice_dispatch;
             if (keepalive > 0)
                 tc.keepalive_us = (uint64_t)(keepalive * 1e6);
             t->ep[s] = tp_endpoint_new(&tc, tp_driver_now());
             if (t->ep[s] == NULL || udp_open(&us, G.server.addr.family == 6 ? "::" : "0.0.0.0", 0, 0) != 0)
                 return 1;
+            t->sock[s] = us;
             t->drv[s] = tp_driver_new(t->l, us, t->ep[s]);
             if (t->drv[s] == NULL)
                 return 1;
@@ -651,7 +840,11 @@ static int load(int argc, char **argv)
             b->t = t;
             /* every thread's clients interleave in the global order */
             b->atc = atc > 0 && uniform() < atc;
-            place(b, k + j * nt, sc);
+            b->sock = &t->sock[j % mine_s];
+            if (G.voice)
+                voice_place(b, k + j * nt);
+            else
+                place(b, k + j * nt, sc);
             b->start_at = start + (uint64_t)((double)(k + j * nt) / ramp * 1e6);
             b->next_poll = b->start_at;
             {
@@ -679,9 +872,24 @@ static int load(int argc, char **argv)
             cc.max_aircraft = 4096;
             cc.on_event = on_client_event;
             cc.ud = b;
+            if (G.voice) {
+                cc.on_voice = on_voice;
+                cc.voice_out = voice_out;
+                b->last = calloc(VSEQS, sizeof *b->last);
+                if (b->last == NULL)
+                    return 1;
+            }
             b->c = v2c_new(&cc, tp_driver_now());
             if (b->c == NULL)
                 return 1;
+            if (G.voice) {
+                v2c_radio r;
+                memset(&r, 0, sizeof r);
+                r.freq_khz = b->khz;
+                r.flags = V2_RADIO_RX | V2_RADIO_TX;
+                if (v2c_voice_radios(b->c, &r, 1, tp_driver_now()) != 0)
+                    return 1;
+            }
             if (b->atc) {
                 b->ground = 1;
                 b->gs_ms = 0;
@@ -720,6 +928,10 @@ static int load(int argc, char **argv)
             a.demands += th[k].pub.demands;
             a.rx_dgrams += th[k].pub.rx_dgrams;
             a.tx_dgrams += th[k].pub.tx_dgrams;
+            a.said += th[k].pub.said;
+            a.heard += th[k].pub.heard;
+            a.missing += th[k].pub.missing;
+            a.copies += th[k].pub.copies;
             if (th[k].pub.lag_ms_max > a.lag_ms_max)
                 a.lag_ms_max = th[k].pub.lag_ms_max;
             mutex_unlock(&th[k].mu);
@@ -735,6 +947,10 @@ static int load(int argc, char **argv)
                (double)(a.states_sent - prev.states_sent) / stats, (double)(a.records_rx - prev.records_rx) / stats,
                (double)(a.rx_dgrams - prev.rx_dgrams) / stats, (double)(a.tx_dgrams - prev.tx_dgrams) / stats,
                a.binds, a.demands, a.lag_ms_max, 100.0 * (cpu - cpu0) / stats, rss_mib());
+        if (G.voice)
+            printf("  voice: said=%.0f/s heard=%.0f/s missing=%.0f/s copies=%.0f/s\n",
+                   (double)(a.said - prev.said) / stats, (double)(a.heard - prev.heard) / stats,
+                   (double)(a.missing - prev.missing) / stats, (double)(a.copies - prev.copies) / stats);
         fflush(stdout);
         prev = a;
         cpu0 = cpu;
@@ -743,6 +959,24 @@ static int load(int argc, char **argv)
     stop_flag = 1;
     for (k = 0; k < nt; k++)
         thread_join(th[k].th);
+    if (G.voice) {
+        static const double at[] = {0.5, 0.9, 0.99, 0.999, 1.0};
+        unsigned long long n = 0, sum = 0;
+        double most = 0;
+        size_t q = 0, d;
+        for (k = 0; k < nt; k++) {
+            n += th[k].heard;
+            most = th[k].delay_max > most ? th[k].delay_max : most;
+        }
+        printf("voice delay, talker to listener, of %llu frames:", n);
+        for (d = 0; d < DELAYS && n > 0; d++) {
+            for (k = 0; k < nt; k++)
+                sum += th[k].delay[d];
+            while (q < 4 && (double)sum >= at[q] * (double)n)
+                printf(" p%g=%.1f", at[q++] * 100.0, (double)(d + 1u) / 10.0);
+        }
+        printf(" max=%.1f ms\n", most);
+    }
     return 0;
 }
 
@@ -754,9 +988,10 @@ int main(int argc, char **argv)
     if (argc >= 2 && strcmp(argv[1], "load") == 0)
         return load(argc, argv);
     fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--rx-sockets N]\n"
-                    "                          [--keepalive S] [--stats S] [--verbose]\n"
+                    "                          [--keepalive S] [--stats S] [--verbose] [--terrain FILE] [--voice-budget N]\n"
                     "       bench_v2load load LINK [--clients N] [--sockets K] [--threads T]\n"
                     "                    [--scenario global|event|parked|idle] [--atc F] [--ramp R] [--duration S]\n"
-                    "                    [--hz F] [--keepalive S] [--cid C] [--secret S] [--stats S]\n");
+                    "                    [--hz F] [--keepalive S] [--cid C] [--secret S] [--stats S]\n"
+                    "                    [--talkers T [--listeners L]]\n");
     return 2;
 }

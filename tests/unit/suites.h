@@ -49,6 +49,8 @@
     X(cluster)      \
     X(world)        \
     X(v2srv)        \
+    X(v2srv_voice)  \
+    X(client_voice) \
     X(sbx_server)   \
     X(roles)        \
     X(p2p)          \

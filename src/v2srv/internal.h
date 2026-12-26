@@ -23,6 +23,8 @@
 
 #define RX_SOCKETS_MAX 16 /* UDP sockets the server reads in parallel (rx_sockets) */
 #define V2SRV_RCVBUF (16 * 1024 * 1024) /* receive buffer asked for, per socket */
+#define V2SRV_SNDBUF (4 * 1024 * 1024)  /* send buffer, with voice: a frame to thousands of listeners at once */
+#define V2SRV_SNDBUF_LOW (1024 * 1024)  /* with less than this, frames to 1,000 listeners lose some */
 
 #define V2S_DEMAND_COOKIE (1ull << 63)  /* DEMAND datagrams; STATE cookies stay below */
 #define V2S_MAX_SECTORS 4               /* sectors one session may own */
@@ -79,6 +81,8 @@ struct v2s_sess {
     int state;
     uint64_t id;
     uint32_t slot;          /* world slot, WORLD_NONE before login */
+    uint8_t voice_copies;   /* it loses voice packets: gets the frame before again with each (voice.c); up
+                             * here, because a fan-out reads this line of every listener */
     fsd_peer *peer;         /* FSD stand-in (NULL without interop) */
     char ip[64];
     char ipkey[64];         /* login rate limit key */
@@ -146,6 +150,7 @@ struct v2s_sess {
     v2s_sess *close_next;
     v2s_sess *all_prev, *all_next;
     struct v2s_p2p_sess *p2p; /* peer to peer (p2p.c), NULL until the handshake */
+    struct v2s_vsess *voice; /* voice (voice.c), NULL while offline or without the capability */
     /* flight plan: the encoded FLIGHT_PLAN message, kept in the store under
      * (cid, label) */
     uint8_t *fp;
@@ -320,6 +325,8 @@ struct v2srv {
     uint8_t *edge_list;     /* the encoded EDGE_LIST for clients (src/ctl), or NULL */
     size_t edge_list_len;
     struct v2s_p2p *p2p;    /* peer to peer (p2p.c) */
+    struct v2s_voice *voice; /* voice (voice.c), NULL: off */
+    double build_us;        /* time of the builders per session, for slices (snap.c) */
     struct v2s_demo *demo;  /* demo aircraft (demo.c), cfg.demo_pilots of them */
     struct v2s_sweatbox *sbx; /* the sweatbox (sweatbox.c), or NULL: this server has none */
     size_t ndemo_up;        /* of those, flying now */
@@ -338,6 +345,7 @@ uint64_t v2s_new_session_id(v2srv *v);
 /* Encode and send one message to s. 0, or -1 (not sent: the session is
  * closed if its stream is full). */
 int v2s_send(v2s_sess *s, const v2_msg *m);
+uint64_t v2s_caps(const v2srv *v); /* what this server announces (SERVER_INFO.caps) */
 void v2s_error(v2s_sess *s, uint8_t code, uint32_t ref_type, uint64_t subject, const char *param,
                const char *message);
 void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, const char *message);
@@ -363,6 +371,7 @@ void v2s_virtual_run(v2srv *v);
 void v2s_session_changed(v2s_sess *s);
 /* Network time in ms (the server's clock). */
 uint32_t v2s_now_ms(const v2srv *v);
+uint64_t v2s_clock_us(const v2srv *v); /* the endpoint's clock now; v->now_us is that of the last service call */
 long long v2s_wall_ms(const v2srv *v);
 
 /* The resume-token keys (server.c): out[0] signs, any verifies; also the
@@ -450,6 +459,46 @@ void v2s_demo_free(v2srv *v);
  * its peer and world slot by that id (NULL: none). */
 uint64_t v2s_demo_id(const void *user);
 fsd_peer *v2s_demo_peer(v2srv *v, uint64_t id, uint32_t *slot);
+
+/* voice.c (docs/protocol-v2-voice.md). init: before the endpoint is made (it
+ * must know whether the capability is announced); start: after its driver;
+ * free: before both go. All three do nothing with cfg.voice 0. */
+int v2s_voice_init(v2srv *v);
+int v2s_voice_start(v2srv *v);
+void v2s_voice_free(v2srv *v);
+int v2s_voice_on(const v2srv *v);
+int v2s_voice_active(const v2srv *v); /* something is on the air */
+/* tp_voice_fn and tp_round_fn (ud: the v2srv): a frame came, the receive
+ * round is through. */
+void v2s_voice_frame(void *ud, const tp_voice_rx *rx);
+void v2s_voice_round(void *ud, tp_driver *d, uint64_t now);
+/* The session logged in, or came back on a new connection: nothing is known
+ * of its radios. drop: it goes; ends what it has on the air. */
+void v2s_voice_online(v2s_sess *s);
+void v2s_voice_drop(v2s_sess *s);
+/* Its frequencies, facility or visibility centres are other ones. */
+void v2s_voice_changed(v2s_sess *s);
+/* It sent a position (cheap: only the first one matters here). */
+void v2s_voice_position(v2s_sess *s);
+/* RADIO_SET, SITE_SET, LOOP_PUT, LOOP_DROP of a session with s->voice, as
+ * decoded and as it came: V2_EC_OK, or the reason to refuse it. */
+uint8_t v2s_voice_message(v2s_sess *s, const v2_msg *m, const uint8_t *p, size_t n, const char **why);
+/* The account of a session here may not transmit for so long (0: may again). */
+void v2s_voice_mute(v2srv *v, v2s_sess *target, uint32_t minutes, slice reason);
+/* What is due at now, and when to call again (UINT64_MAX: never). */
+void v2s_voice_step(v2srv *v, uint64_t now);
+uint64_t v2s_voice_next(const v2srv *v);
+void v2s_voice_idle(const v2srv *v, uint64_t now); /* the loop goes to wait now */
+double v2s_voice_share(double share, uint64_t wait); /* overload; for tests */
+unsigned v2s_voice_gather(double load);              /* how long frames wait for others, us; for tests */
+/* Between two parts of a snapshot tick, on the loop thread, with nothing out
+ * on the pool: if something is on the air and the last time is some ms ago,
+ * runs the event loop once, so that the frames that came meanwhile go out.
+ * Sessions may come and go in it: keep no pointer to one across the call.
+ * served: the tick begins, the loop has just run. */
+void v2s_voice_serve(v2srv *v);
+void v2s_voice_served(v2srv *v);
+void v2s_voice_stats(v2srv *v, v2srv_stats *out);
 
 /* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All
  * do nothing on a server without one. */
