@@ -1,0 +1,10 @@
+<Project>
+  <!-- For the glue of a client with this voice engine, after Glue.props. VoiceStandIn is the directory standin.sh has
+       filled: compiled against, never copied. -->
+  <ItemGroup>
+    <Compile Include="$(OpenfsdManaged)/voice/*.cs" LinkBase="Voice" />
+    <Reference Include="GeoVR.Shared"><HintPath>$(VoiceStandIn)/GeoVR.Shared.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GeoVR.Connection"><HintPath>$(VoiceStandIn)/GeoVR.Connection.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GeoVR.Client"><HintPath>$(VoiceStandIn)/GeoVR.Client.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

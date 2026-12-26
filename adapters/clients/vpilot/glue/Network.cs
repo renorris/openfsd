@@ -10,6 +10,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Openfsd.Adapters;
+using Openfsd.Adapters.VoiceClients;
 using RossCarlson.Vatsim.Vpilot.Aircrafts;
 using RossCarlson.Vatsim.Vpilot.Events.Arguments;
 using RossCarlson.Vatsim.Vpilot.ModelMatching;
@@ -29,6 +30,8 @@ namespace Openfsd.Adapter.Vpilot
         private static bool leaving;               // told the session to end, its answer is to come
         private static bool connected, connecting; // as vPilot sees it: from the first Online to Offline
         private static uint simType;
+        private static VoiceBridge voice; // vPilot's own voice, on this session
+        private static bool muted;        // by a supervisor
 
         public static Traffic Traffic { get; private set; }
 
@@ -44,9 +47,15 @@ namespace Openfsd.Adapter.Vpilot
         private static readonly Func<object, bool> showsSelcal = Fast.Get<bool>(T.F(T.ShowsSelcal));
         private static readonly Action<object, ConnectInfo> setInfo = Fast.Set<ConnectInfo>(T.F(T.Info));
         private static readonly Action<object, bool> setComeback = Fast.Set<bool>(T.F(T.Comeback));
+        private static readonly Func<object, object> settings = Fast.Get<object>(T.F(T.Settings));
+        private static readonly Func<object, bool> voiceEnabled = Fast.Call<Func<object, bool>>((System.Reflection.MethodInfo)T.M(T.VoiceEnabled));
+
+        // vPilot was started with its voice.
+        public static bool WithVoice { get { return manager != null && voiceEnabled(settings(manager)); } }
 
         private static readonly Raiser<VpilotEventArgs> initiated = new Raiser<VpilotEventArgs>(T.Initiated),
-            failed = new Raiser<VpilotEventArgs>(T.Failed), disconnecting = new Raiser<VpilotEventArgs>(T.Disconnecting);
+            failed = new Raiser<VpilotEventArgs>(T.Failed), disconnecting = new Raiser<VpilotEventArgs>(T.Disconnecting),
+            mute = new Raiser<VpilotEventArgs>(T.Muted), unmute = new Raiser<VpilotEventArgs>(T.Unmuted);
         private static readonly Raiser<NetworkConnectedEventArgs> online = new Raiser<NetworkConnectedEventArgs>(T.Connected);
         private static readonly Raiser<NetworkDisconnectedEventArgs> offline = new Raiser<NetworkDisconnectedEventArgs>(T.Disconnected);
         private static readonly Raiser<NotificationPostedEventArgs> notification = new Raiser<NotificationPostedEventArgs>(T.Notification);
@@ -85,7 +94,6 @@ namespace Openfsd.Adapter.Vpilot
             Gate(T.RefreshServers, "RefreshServers", false);
             Gate(T.StatusPage, "NoStatusPage", false);
             Gate(T.ServerPage, "NoServerPage", false);
-            Gate(T.VoiceConnect(), "NoVoice", false);
             Gate(T.Moved, "Moved", false);
             Gate(T.Disconnect, "Disconnect", false);
             Gate(T.IsConnected, "IsConnected", false);
@@ -104,6 +112,9 @@ namespace Openfsd.Adapter.Vpilot
             Gate(T.TellCaps, "TellCaps", false);
             Gate(T.TellConfig, "TellConfig", false);
             Gate(T.TellAllConfig, "TellAllConfig", false);
+
+            voice = VoiceEngine.Install(h, true);
+            voice.Say = text => Say(NotificationType.Warning, text);
 
             // They only listen; what vPilot does there ends in the gates above.
             h.Pass(T.M(T.WindowShown), typeof(Network), postfix: "WindowShown");
@@ -128,13 +139,6 @@ namespace Openfsd.Adapter.Vpilot
         {
             host.Log.Write("vPilot asked for a server list: refused");
             __result = new List<global::v>();
-            return false;
-        }
-
-        private static bool NoVoice(ref Task __result)
-        {
-            host.Log.Write("vPilot asked for a voice connection: refused");
-            __result = Task.FromResult(false);
             return false;
         }
 
@@ -166,7 +170,9 @@ namespace Openfsd.Adapter.Vpilot
             Traffic = new Traffic(host, __instance);
             ui = SynchronizationContext.Current;
             host.Session.Pump(ui);
-            host.Log.Write("vPilot's window is shown");
+            host.Log.Write("vPilot's window is shown" + (WithVoice ? "" : ", without voice"));
+            if (!WithVoice && VpilotInfo.NoSound)
+                Say(NotificationType.Warning, "There are no speakers and no headset, so vPilot has no voice. To use it, connect some and start vPilot again.");
         }
 
         private static void Quitting()
@@ -333,11 +339,27 @@ namespace Openfsd.Adapter.Vpilot
         // The adapter has failed: no event comes any more. vPilot goes offline, on its own thread.
         internal static void Failed()
         {
+            voice?.Stop();
             ui?.Post(_ =>
             {
                 if (connected || connecting)
                     Offline(new OaEvent { Type = OaEventType.Offline, Code = OaOffline.Error }, NetText.Stopped(host.ClientName));
             }, null);
+        }
+
+        // vPilot ends, and the session with it.
+        internal static void Stopping()
+        {
+            voice?.Stop();
+        }
+
+        // vPilot does not transmit while a supervisor has muted it, and does not show that it would.
+        private static void Muted(bool now)
+        {
+            if (now == muted)
+                return;
+            muted = now;
+            voice.Mute(now, () => mute.Raise(manager, VpilotEventArgs.Empty), () => unmute.Raise(manager, VpilotEventArgs.Empty), a => ui.Post(_ => a(), null));
         }
 
         private static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
@@ -404,6 +426,11 @@ namespace Openfsd.Adapter.Vpilot
                 case OaEventType.Message:
                     Message(e.Message);
                     break;
+                case OaEventType.Voice:
+                    voice.On(e);
+                    Microphone.On(e.Voice.State);
+                    Muted(e.Voice.State == OaVoiceState.Muted);
+                    break;
             }
         }
 
@@ -428,6 +455,9 @@ namespace Openfsd.Adapter.Vpilot
             else
                 failed.Raise(manager, VpilotEventArgs.Empty);
             Traffic.Clear();
+            Muted(false);
+            // vPilot leaves voice by itself when it hears that it is offline, which is posted to this thread.
+            ui.Post(_ => voice.Over("You are offline."), null);
         }
 
         // ---- messages in ----

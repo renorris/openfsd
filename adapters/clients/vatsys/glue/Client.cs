@@ -150,6 +150,14 @@ namespace Openfsd.Vatsys
             }));
         }
 
+        // On the UI thread, some time; not at all when there is no main window.
+        public static void OnWindow(Action a)
+        {
+            var main = mainWindow(null) as Form;
+            if (main != null && !main.IsDisposed && main.IsHandleCreated)
+                main.BeginInvoke(a);
+        }
+
         private static int telling;
         private static Func<string, string, int, int> message;
 

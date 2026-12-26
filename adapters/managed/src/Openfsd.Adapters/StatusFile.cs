@@ -21,11 +21,16 @@ namespace Openfsd.Adapters
         public ulong MessagesIn, MessagesOut, StatesIn, StatesOut, Resumes, Reconnects;
         public uint Peers, PeersDirect, RttMs;
         public string Error = "";    // one plain sentence for the user
+        public OaVoiceState Voice;   // Stopped also when the user runs the client without voice
+        public string VoiceError = ""; // what is wrong with the sound devices, one sentence
 
-        public static AdapterStatus From(OaStatus s)
+        // v: null when there is no session. What the state means needs no sentence from here.
+        public static AdapterStatus From(OaStatus s, OaVoiceStatus v)
         {
             return new AdapterStatus
             {
+                Voice = v?.State ?? OaVoiceState.Stopped,
+                VoiceError = v != null && v.Problems != 0 ? v.Text : "",
                 Attached = s.State != OaState.Offline,
                 ClientConnected = s.State != OaState.Offline,
                 Online = s.State == OaState.Online,
@@ -63,7 +68,25 @@ namespace Openfsd.Adapters
             Add(b, "peers_direct", PeersDirect);
             Add(b, "rtt_ms", RttMs);
             Add(b, "reconnects", Reconnects);
+            Add(b, "voice", VoiceName(Voice));
+            Add(b, "voice_error", VoiceError);
             return b.Append('}').ToString();
+        }
+
+        // The contract's words, the same as in adapters/native/wire.c.
+        public static string VoiceName(OaVoiceState v)
+        {
+            switch (v)
+            {
+                case OaVoiceState.Offline: return "offline";
+                case OaVoiceState.None: return "none";
+                case OaVoiceState.Elsewhere: return "elsewhere";
+                case OaVoiceState.ListenOnly: return "listen";
+                case OaVoiceState.Ready: return "ready";
+                case OaVoiceState.Muted: return "muted";
+                case OaVoiceState.Cut: return "cut";
+                default: return "off";
+            }
         }
 
         private static StringBuilder Key(StringBuilder b, string key)

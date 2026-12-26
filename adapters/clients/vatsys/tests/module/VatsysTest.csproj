@@ -5,4 +5,7 @@
   <PropertyGroup>
     <AssemblyName>Openfsd.Vatsys.Test</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(OpenfsdManaged)/voice/test/*.cs" LinkBase="Voice" />
+  </ItemGroup>
 </Project>

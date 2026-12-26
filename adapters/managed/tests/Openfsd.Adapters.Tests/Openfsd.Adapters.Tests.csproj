@@ -19,8 +19,9 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="..\..\src\Openfsd.Adapters\*.cs" LinkBase="Lib" />
+    <Compile Include="..\..\voice\*.cs;..\..\voice\standin\*.cs;..\..\voice\test\*.cs" LinkBase="Voice" />
     <Compile Remove="..\..\src\Openfsd.Adapters\WinUi.cs;..\..\src\Openfsd.Adapters\AccountWindows.cs;..\..\src\Openfsd.Adapters\Sweatbox.cs;..\..\src\Openfsd.Adapters\SweatboxControls.cs;..\..\src\Openfsd.Adapters\SweatboxWindow.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
-    <Compile Remove="WinUiTests.cs;GateTests.cs;HarmonyTests.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <Compile Remove="WinUiTests.cs;GateTests.cs;HarmonyTests.cs;VoiceHookTests.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
     <PackageReference Include="Lib.Harmony" Version="[$(HarmonyVersion)]" />

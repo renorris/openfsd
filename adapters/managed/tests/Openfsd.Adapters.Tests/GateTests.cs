@@ -182,6 +182,7 @@ namespace Openfsd.Adapters.Tests
             }
             finally
             {
+                h.Log.Flush();
                 Directory.Delete(dir, true);
             }
         }
@@ -236,6 +237,7 @@ namespace Openfsd.Adapters.Tests
             }
             finally
             {
+                h.Log.Flush();
                 Directory.Delete(dir, true);
             }
         }
@@ -279,6 +281,7 @@ namespace Openfsd.Adapters.Tests
             }
             finally
             {
+                h.Log.Flush();
                 Directory.Delete(dir, true);
             }
         }
@@ -306,6 +309,7 @@ namespace Openfsd.Adapters.Tests
             }
             finally
             {
+                h.Log.Flush();
                 Directory.Delete(dir, true);
             }
         }

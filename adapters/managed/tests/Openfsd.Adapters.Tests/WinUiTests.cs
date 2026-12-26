@@ -164,8 +164,10 @@ namespace Openfsd.Adapters.Tests
             string file = Path.Combine(Path.GetTempPath(), "openfsd-adapter-test-" + Guid.NewGuid().ToString("N") + ".log");
             try
             {
+                var written = new Log(file);
                 using (var f = Dialog())
-                    Assert.True(!WinUi.Try(new Log(file), "the server list", () => WinUi.Find<ComboBox>(f, "servers")), "false");
+                    Assert.True(!WinUi.Try(written, "the server list", () => WinUi.Find<ComboBox>(f, "servers")), "false");
+                Assert.True(written.Flush(), "written");
                 string log = File.ReadAllText(file);
                 Assert.True(log.Contains("the server list not changed") && log.Contains("servers"), log);
             }

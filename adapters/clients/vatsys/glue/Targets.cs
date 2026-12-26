@@ -27,6 +27,10 @@ namespace Openfsd.Vatsys
             string clr = name.Replace('/', '+');
             if (clr.StartsWith("RossCarlson.", StringComparison.Ordinal))
                 return typeof(RossCarlson.Vatsim.Network.FSDSession).Assembly.GetType(clr, false) ?? throw new HookException("no type " + name);
+            if (clr == "GeoVR.Connection.BotHelper2") // a library of its own
+                return Assembly.Load(clr).GetType(clr, false) ?? throw new HookException("no type " + name);
+            if (clr.StartsWith("GeoVR.Connection.", StringComparison.Ordinal))
+                return typeof(GeoVR.Connection.ClientConnection).Assembly.GetType(clr, false) ?? throw new HookException("no type " + name);
             return client.GetType(clr, false) ?? throw new HookException("no type " + name);
         }
 

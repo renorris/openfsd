@@ -73,6 +73,38 @@ internal static class Tests
         Eq(Places.PositionFor("EIDW_APP", new List<KeyValuePair<string, string[]>>()), -1, "position: an empty profile");
     }
 
+    // What the network takes: packets of at most 160 bytes, a pause of at most 10 s, 262144 bytes in all.
+    private static void Recorded()
+    {
+        Func<int, int, List<byte[]>> of = (n, bytes) => Enumerable.Range(0, n).Select(i => { var p = new byte[bytes]; p[0] = 0x78 | 1; return p; }).ToList();
+        Func<List<byte[]>, uint, int> size = (r, pause) => r.Sum(p => p.Length + (p.Length < 128 ? 1 : 2)) + (int)pause / 20 * 2;
+
+        Eq(Recordings.Rate(0), 16000, "rate: nothing");
+        Eq(Recordings.Rate(60 * 96000), 16000, "rate: a minute");
+        foreach (int s in new[] { 30, 107, 120, 180, 240 })
+        {
+            int rate = Recordings.Rate(s * 96000);
+            Eq(rate >= 6000 && rate <= 16000, true, "rate: " + s + " s: " + rate);
+            var full = Recordings.Of(of(s * 50 + 1, rate / 8 / 50 * 11 / 10), s * 1000 + 3000, out uint wait, out string no);
+            Eq(full != null && size(full, wait) <= Recordings.BytesMax, true, "a recording of " + s + " s fits, with a tenth more than its rate: " + no);
+        }
+
+        var r = Recordings.Of(of(501, 40), 13000, out uint pause, out string why);
+        Eq(r.Count + " " + pause + " " + why, "500 3000 ", "the remainder goes, the client's 3 s stay");
+        r = Recordings.Of(of(501, 40), 5000, out pause, out why);
+        Eq(r.Count + " " + pause, "500 0", "longer than the time between two");
+        r = Recordings.Of(of(2001, 40), 120000, out pause, out why);
+        Eq(r.Count + " " + pause, "5500 10000", "80 s until the next: 70 of them as silence");
+        Eq(r.Skip(2000).All(p => p.Length == 1 && p[0] == 0x78), true, "silence: a packet without a frame");
+        Eq(Recordings.Of(of(6001, 41), 1e9, out pause, out why) is List<byte[]> l && size(l, pause) <= Recordings.BytesMax, true, "silence never makes it too long");
+
+        Eq(Recordings.Of(of(10, 160), 0, out pause, out why)?.Count, 9, "160 bytes");
+        Eq(Recordings.Of(of(10, 161), 0, out pause, out why) == null && why != "", true, "161 bytes: " + why);
+        Eq(Recordings.Of(of(10, 1).Append(new byte[0]).Append(new byte[1]).ToList(), 0, out pause, out why) == null, true, "an empty packet");
+        Eq(Recordings.Of(new List<byte[]>(), 0, out pause, out why) == null && Recordings.Of(null, 0, out pause, out why) == null && why != "", true, "nothing: " + why);
+        Eq(Recordings.Of(of(20000, 40), 0, out pause, out why) == null && why.Contains("too long"), true, "too long: " + why);
+    }
+
     private static int Main()
     {
         var v = new View();
@@ -85,6 +117,7 @@ internal static class Tests
         Errors(v);
         PositionNames();
         Text();
+        Recorded();
         RoundTrip(v);
         Console.WriteLine($"{run - failed} of {run} checks passed");
         return failed == 0 ? 0 : 1;
@@ -285,7 +318,7 @@ internal static class Tests
         var pi = In<PDUPlaneInfoResponse>(M(OaMessageType.PlaneInfo, 0, "EIN123", "", OaDest.Peer, "EQUIPMENT", "A320", "AIRLINE", "EIN"), v, "plane");
         Eq((pi.Equipment, pi.Airline, pi.Livery), ("A320", "EIN", ""), "plane");
         foreach (OaMessageType type in Enum.GetValues(typeof(OaMessageType)))
-            if (type != OaMessageType.Handoff && type != OaMessageType.AtcConfig && type != OaMessageType.Kill && type != OaMessageType.PlanRequest && type != OaMessageType.MetarRequest)
+            if (type != OaMessageType.Handoff && type != OaMessageType.AtcConfig && type != OaMessageType.Kill && type != OaMessageType.VoiceMute && type != OaMessageType.PlanRequest && type != OaMessageType.MetarRequest)
                 Eq(Incoming.Map(M(type, 1), v).Unknown, false, type + " is handled");
     }
 
@@ -343,6 +376,10 @@ internal static class Tests
         Eq(SafeText.Number("007", 99), "7", "number");
         Eq(SafeText.Number("-1", 99), "0", "negative");
         Eq((Freq.FromKhz(121100u), Freq.ToKhz(21100), Freq.ToKhz(99998), Freq.FromKhz(0u)), (21100, 121100u, 0u, 99998), "frequencies");
+        Eq((Freq.FromKhz(5598u), Freq.ToKhz(-94402), Freq.ToKhz(-50000), Freq.ToKhz(-100000), Freq.ToKhz(int.MinValue)), (-94402, 5598u, 0u, 0u, 0u), "HF");
+        Eq(string.Join(",", Freq.ToKhz(new[] { -94402, 21100, 99998 })), "121100,5598", "HF is never the primary one");
+        Eq(string.Join(",", Freq.FromKhz(new[] { 121100u, 5598u }, true)), "21100,-94402", "text on HF");
+        Eq(string.Join(",", Freq.FromKhz(new[] { 121100u, 5598u })), "21100", "a controller's position");
     }
 
     // vatSys to vatSys: what one sends arrives at the other as the same object.

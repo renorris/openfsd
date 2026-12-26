@@ -4,6 +4,7 @@
 // Text and numbers on their way between the network and vatSys. Pure.
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 
 namespace Openfsd.Vatsys
@@ -74,30 +75,41 @@ namespace Openfsd.Vatsys
     {
         public const int None = 99998;
 
+        // HF is below zero: 5598 kHz is -94402.
+        private static bool Hf(uint khz)
+        {
+            return khz >= 2000 && khz < 30000;
+        }
+
         public static int FromKhz(uint khz)
         {
-            return khz >= 100000 && khz < 200000 ? (int)(khz - 100000) : None;
+            return Hf(khz) || (khz >= 100000 && khz < 200000) ? (int)khz - 100000 : None;
         }
 
         // 0: none
         public static uint ToKhz(int fsd)
         {
+            if (fsd < 0 && fsd > -100000)
+                return Hf((uint)(fsd + 100000)) ? (uint)(fsd + 100000) : 0u;
             return fsd <= 0 || fsd >= None ? 0u : (uint)fsd + 100000u;
         }
 
-        public static int[] FromKhz(uint[] khz)
+        // hf: also those. Not for another controller's position: the client shows them as text of the wrong form.
+        public static int[] FromKhz(uint[] khz, bool hf = false)
         {
             var r = new System.Collections.Generic.List<int>();
             foreach (uint k in khz ?? new uint[0])
-                if (FromKhz(k) != None)
+                if (FromKhz(k) != None && (hf || !Hf(k)))
                     r.Add(FromKhz(k));
             return r.Count > 0 ? r.ToArray() : new[] { None };
         }
 
+        // The first one is the primary, which others see: HF comes after the rest. The network lets a controller
+        // speak only on the frequencies named here.
         public static uint[] ToKhz(int[] fsd)
         {
             var r = new System.Collections.Generic.List<uint>();
-            foreach (int f in fsd ?? new int[0])
+            foreach (int f in (fsd ?? new int[0]).OrderBy(f => f < 0))
                 if (ToKhz(f) != 0 && !r.Contains(ToKhz(f)) && r.Count < 8)
                     r.Add(ToKhz(f));
             return r.ToArray();

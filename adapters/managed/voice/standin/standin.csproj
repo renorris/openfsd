@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- One of the .cs files here as a library with the name of the clients' own: -p:StandIn=Shared, Connection or
+       Engine. ../standin.sh builds all three, in this order. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>GeoVR.$(StandIn)</AssemblyName>
+    <AssemblyName Condition="'$(StandIn)' == 'Engine'">GeoVR.Client</AssemblyName>
+    <AssemblyVersion>2.2.0.0</AssemblyVersion>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(StandIn).cs" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
+    <Reference Include="GeoVR.Shared" Condition="'$(StandIn)' != 'Shared'"><HintPath>$(OutputPath)GeoVR.Shared.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="GeoVR.Connection" Condition="'$(StandIn)' == 'Engine'"><HintPath>$(OutputPath)GeoVR.Connection.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

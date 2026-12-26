@@ -18,8 +18,10 @@
 //   earth A B          half its diameter at the equator, and from pole to pole, in metres (WGS84)
 //   off                do not run until the command "run"
 //   start LAT LON ALT HEADING KNOTS | seg SECONDS BANK CLIMB
+//   mic FILE           a WAV file in place of the microphone (voice/test/WavMicrophone.cs), over and over; "mic off"
 //
-// Commands, appended to DIR\sim.cmd: run | quit | crash | hang 0|1 | stall MS | lift FT | pause 0|1 | title TEXT | com 1|2 KHZ | squawk N |
+// Commands, appended to DIR\sim.cmd: mic FILE | mic off | rec DIR | rec off (what is heard, and what the library gave:
+// voice/test/SoundRecorder.cs) | run | quit | crash | hang 0|1 | stall MS | lift FT | pause 0|1 | title TEXT | com 1|2 KHZ | squawk N |
 // ident | fault NAME (an error of the adapter) | login CID PASSWORD SERVER (a made-up saved account) | way CALLSIGN (vPilot connects without its window) | move LAT LON ALT HEADING | flight FILE | speed KT | onground 0|1 | set NAME VALUE | seg ...
 using System;
 using System.Collections.Concurrent;
@@ -34,6 +36,7 @@ using System.Threading;
 using HarmonyLib;
 using Microsoft.FlightSimulator.SimConnect;
 using Openfsd.Adapters;
+using Openfsd.Adapters.VoiceClients.Test;
 using RossCarlson.Vatsim.Vpilot.Simulator;
 
 namespace Vpilot.TestSim
@@ -42,8 +45,41 @@ namespace Vpilot.TestSim
     {
         public void Install(AdapterHost host, string argument)
         {
+            Mic.Install(host);
             Sim.Install(host, argument);
             host.Log.Write("synthetic simulator installed (test only)");
+        }
+    }
+
+    // The microphone of vPilot's voice, by way of what the glue knows about its engine.
+    internal static class Mic
+    {
+        private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
+
+        internal static void Install(AdapterHost host)
+        {
+            var voice = AppDomain.CurrentDomain.GetAssemblies().Where(a => a.GetType("Openfsd.Adapter.Vpilot.Network") != null)
+                .Select(a => a.GetType("Openfsd.Adapters.VoiceClients.VoiceEngine")).Single(t => t != null);
+            var engine = voice.GetProperty("Engine", Any);
+            var cards = engine.PropertyType.GetProperty("Soundcards");
+            var input = cards.PropertyType.GetElementType().GetField("input", Any);
+            var handler = engine.PropertyType.Assembly.GetType("GeoVR.Client.Input", true).GetMethod("WasapiCapture_DataAvailable", Any);
+            all = () =>
+            {
+                object e = engine.GetValue(null, null);
+                return e == null ? new object[0] : ((Array)cards.GetValue(e, null)).Cast<object>().ToArray();
+            };
+            WavMicrophone.Install(host, handler, () => all().Select(c => input.GetValue(c)).FirstOrDefault());
+            SoundRecorder.Install(host, voice);
+        }
+
+        private static Func<object[]> all;
+
+        // The last step before each sound card.
+        internal static string Record(string dir)
+        {
+            return SoundRecorder.Start(dir, all().Select((c, n) => new { c, n })
+                .ToDictionary(x => "card" + x.n, x => x.c.GetType().GetField("volumeSampleProvider", Any).GetValue(x.c)));
         }
     }
 
@@ -262,6 +298,8 @@ namespace Vpilot.TestSim
                     case "squawk": values["TRANSPONDER CODE:1"] = n(1); break;
                     case "ident": values["TRANSPONDER IDENT:1"] = 1; break;
                     case "move": flight.Lat = n(1); flight.Lon = n(2); flight.Alt = n(3); flight.Heading = n(4); Event("PositionChanged", 0); break;
+                    case "mic": Log(rest == "off" ? WavMicrophone.Stop() : WavMicrophone.Play(rest)); break;
+                    case "rec": Log(rest == "off" ? SoundRecorder.Stop() : Mic.Record(rest)); break;
                     case "fault": if (client == null) Faults.Now = w[1]; else Faults.Set(w[1]); break;
                     case "way": Faults.Way(w[1]); break;
                     case "login": Faults.Login(w[1], w[2], w[3]); break;

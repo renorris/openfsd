@@ -7,7 +7,8 @@
 //   Outgoing.cs, Incoming.cs, SafeText.cs   its typed objects <-> openfsd messages (pure, tested)
 //   Main.cs      the controller's connection                   Peers.cs: traffic, radar times
 //   Atis.cs      ATIS stations, each a session of its own      Client.cs: the client's state we read
-//   Voice.cs     frequencies without the voice service         Settings.cs: settings of our own
+//   Voice.cs     its voice, on the session; frequencies         Settings.cs: settings of our own
+//   Recordings.cs   an ATIS's sound as the network takes it (pure, tested)
 //   Startup.cs   start, restart, no reports or updates         Ui.cs: its windows
 //   Profiles.cs  which profile it loads                        Places.cs: which position a callsign means
 using Openfsd.Adapters;
@@ -51,6 +52,7 @@ namespace Openfsd.Vatsys
 
         public override void Stopping()
         {
+            Voice.Stop();
             Fsd.WriteCounts();
         }
     }

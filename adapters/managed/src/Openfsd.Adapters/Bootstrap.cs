@@ -157,6 +157,7 @@ namespace Openfsd.Adapters
                 AppDomain.CurrentDomain.UnhandledException += (s, e) =>
                 {
                     log.Write(clientName + " crashed: " + e.ExceptionObject);
+                    log.Flush();
                     host.Session.Abandon();
                 };
                 statusTimer = new Timer(_ =>
@@ -181,6 +182,7 @@ namespace Openfsd.Adapters
         {
             log?.Write("adapter: " + why);
             host?.Session?.Dispose();
+            log?.Flush();
             return error = why;
         }
 
@@ -205,7 +207,7 @@ namespace Openfsd.Adapters
 
         public AdapterStatus GetStatus()
         {
-            var s = host?.Session != null ? AdapterStatus.From(host.Session.Status()) : new AdapterStatus();
+            var s = host?.Session != null ? AdapterStatus.From(host.Session.Status(), host.Session.Voice.Status()) : new AdapterStatus();
             s.Error = error ?? (host != null && host.HasFailed ? NetText.Stopped(host.ClientName) : host?.UserError) ?? "";
             s.Stopped = ended;
             return s;
@@ -244,6 +246,7 @@ namespace Openfsd.Adapters
                 ended = true;
                 var s = GetStatus();
                 s.Write(host.StateDir);
+                host.Log.Flush(200);
                 System.Diagnostics.Process.GetCurrentProcess().Kill();
             }
             host.Fail("a gate was taken away");
@@ -324,6 +327,7 @@ namespace Openfsd.Adapters
                 if (!off.Join(patience))
                 {
                     host.Log.Write("logging off takes too long");
+                    host.Log.Flush();
                     lock (ending)
                         gone = true;
                 }
@@ -368,6 +372,7 @@ namespace Openfsd.Adapters
             }
             finally
             {
+                host.Log.Flush();
                 loggedOff.Set();
             }
         }

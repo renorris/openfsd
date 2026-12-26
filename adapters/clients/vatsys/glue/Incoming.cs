@@ -194,7 +194,7 @@ namespace Openfsd.Vatsys
                         r.Objects.Add(new PDUTextMessage(from, me, text));
                     break;
                 case OaDest.Frequency:
-                    r.Objects.Add(new PDURadioMessage(from, Freq.FromKhz(m.FreqKhz), text));
+                    r.Objects.Add(new PDURadioMessage(from, Freq.FromKhz(m.FreqKhz, true), text));
                     break;
                 case OaDest.All:
                 case OaDest.AllAtc:

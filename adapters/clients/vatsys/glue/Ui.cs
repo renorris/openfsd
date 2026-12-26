@@ -238,11 +238,21 @@ namespace Openfsd.Vatsys
             });
         }
 
-        // vatSys still plays its warning tones, so the output device and their volumes stay; microphone,
-        // radio effects and the volumes of voices go.
+        // The radio effects are the library's, and there are no lines between controllers: those two go. On a
+        // network without voice vatSys still plays its warning tones: then only the output device and
+        // their volumes stay.
         private static void AudioWindowMade(Form __instance)
         {
             var f = __instance;
+            if (!Voice.Absent)
+            {
+                WinUi.Try(host.Log, "audio window", () =>
+                {
+                    WinUi.RemoveRows(Get<Control>(f, "vatsys.AudioSettingsWindow::textLabel8"), Get<Control>(f, "vatsys.AudioSettingsWindow::opusVolumeSlider"));
+                    WinUi.Hide(Get<Control>(f, "vatsys.AudioSettingsWindow::tableLayoutPanel4"));
+                });
+                return;
+            }
             WinUi.Try(host.Log, "audio window", () =>
             {
                 var devices = Get<Control>(f, "vatsys.AudioSettingsWindow::tableLayoutPanel1");
@@ -266,18 +276,20 @@ namespace Openfsd.Vatsys
             });
         }
 
-        // No keys for talking.
+        // Muting is for the lines between controllers only; without voice there are no keys for talking either.
         private static void KeyboardWindowMade(Form __instance)
         {
-            WinUi.Try(host.Log, "keyboard window", () => WinUi.RemoveRows(new[]
+            WinUi.Try(host.Log, "keyboard window", () => WinUi.RemoveRows((Voice.Absent ? new[]
             {
                 "vatsys.KeyboardSettingsWindow::textLabel18", "vatsys.KeyboardSettingsWindow::ptt1ToggleButton",
                 "vatsys.KeyboardSettingsWindow::textLabel26", "vatsys.KeyboardSettingsWindow::ptt2ToggleButton",
                 "vatsys.KeyboardSettingsWindow::textLabel37", "vatsys.KeyboardSettingsWindow::ptt3ToggleButton",
                 "vatsys.KeyboardSettingsWindow::textLabel38", "vatsys.KeyboardSettingsWindow::ptt4ToggleButton",
+            } : new string[0]).Concat(new[]
+            {
                 "vatsys.KeyboardSettingsWindow::textLabel39", "vatsys.KeyboardSettingsWindow::muteToggleButton",
                 "vatsys.KeyboardSettingsWindow::textLabel40", "vatsys.KeyboardSettingsWindow::ptmToggleButton",
-            }.Select(n => Get<Control>(__instance, n)).ToArray()));
+            }).Select(n => Get<Control>(__instance, n)).ToArray()));
         }
 
         // The first kind of report is the network's own.

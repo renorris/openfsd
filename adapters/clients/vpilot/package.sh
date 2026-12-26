@@ -25,7 +25,9 @@ for lib in vPilot abacus Microsoft.FlightSimulator.SimConnect; do
         -p:BaseIntermediateOutputPath="$work/$lib/" -p:MSBuildProjectExtensionsPath="$work/$lib/" -p:OutputPath="$work/bin/"
 done
 
-export VpilotStandIn=$work/bin
+bash "$root/adapters/managed/voice/standin.sh" "$work/voice"
+
+export VpilotStandIn=$work/bin VoiceStandIn=$work/voice
 more=()
 [ -z "${OPENFSD_ADAPTER_LIB:-}" ] || more=(--lib "$OPENFSD_ADAPTER_LIB")
 # VPILOT_TEST_MODULE: tests/build.sh, never for a package.

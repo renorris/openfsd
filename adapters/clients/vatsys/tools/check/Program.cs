@@ -8,6 +8,8 @@
 //   3. every setting in the copy list exists, and none of the forbidden ones is in it
 //   4. the stand-in's public surface is the real network library's
 //   5. every PDU class the client creates is known to Outgoing.cs, every one it takes to Incoming.cs
+//   6. what Voice.cs relies on: the reason that is not shown, the recording's encoder, who opens a microphone
+// The voice engine's own hooks: adapters/managed/voice/check.sh.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -23,10 +25,13 @@ string bin = args[0];
 var exe = ModuleDefinition.ReadModule(Path.Combine(bin, "vatSys.exe"));
 var net = ModuleDefinition.ReadModule(Path.Combine(bin, "RossCarlson.Vatsim.Network.dll"));
 var standin = ModuleDefinition.ReadModule(args[1]);
+var voice = ModuleDefinition.ReadModule(Path.Combine(bin, "GeoVR.Connection.dll"));
+var recorder = ModuleDefinition.ReadModule(Path.Combine(bin, "GeoVR.Connection.BotHelper2.dll"));
 var sources = Directory.GetFiles(args[2], "*.cs").ToDictionary(f => Path.GetFileName(f), File.ReadAllText);
 
 IEnumerable<TypeDefinition> Types(ModuleDefinition m) => m.GetTypes();
-TypeDefinition TypeOf(string name) => Types(name.StartsWith("RossCarlson.") ? net : exe).FirstOrDefault(t => t.FullName == name);
+TypeDefinition TypeOf(string name) => Types(name.StartsWith("RossCarlson.") ? net : name == "GeoVR.Connection.BotHelper2" ? recorder : name.StartsWith("GeoVR.Connection.") ? voice : exe)
+    .FirstOrDefault(t => t.FullName == name);
 string Sig(MethodReference m) => m.Name + "(" + string.Join(",", m.Parameters.Select(p => p.ParameterType.FullName)) + ")";
 
 foreach (var (file, text) in sources)
@@ -91,6 +96,20 @@ var given = Regex.Matches(Regex.Match(incoming, "Types =\\s*\\{(.*?)\\};", Regex
 foreach (string s in given)
     Check(taken.Any(e => events[e] == s), "Incoming.cs gives " + s + ", which the client does not take");
 Console.WriteLine("taken but never given: " + string.Join(" ", taken.Where(e => events[e] == null || !given.Contains(events[e]))));
+
+string reason = Regex.Match(sources["Voice.cs"], "const string Silently = \"([^\"]+)\"").Groups[1].Value;
+Check(reason != "" && Types(exe).Single(t => t.FullName == "vatsys.AFV").Methods.Single(m => m.Name == "Client_Disconnected").Body.Instructions.Any(i => i.Operand as string == reason),
+    "a disconnect with the reason \"" + reason + "\" would be shown");
+var encode = TypeOf("GeoVR.Connection.BotHelper2").Methods.Single(m => m.Name == "AddBotRequest").Body.Instructions;
+Check(encode.Count(i => i.Operand is int x && x == 8192) == 1 && encode.Single(i => i.Operand is int x && x == 8192).Next.Operand is MethodReference set && set.Name == "set_Bitrate", "the recording's rate is set in one place");
+Check(TypeOf("GeoVR.Connection.BotHelper2").Methods.SelectMany(m => m.HasBody ? m.Body.Instructions.ToArray() : new Instruction[0]).Count(i => i.Operand is MethodReference r && r.Name == "Encode") == 2 &&
+    encode.Where(i => i.Operand is MethodReference r && r.Name == "Encode").All(i => i.Previous.OpCode == OpCodes.Conv_I4 && i.Previous.Previous.OpCode == OpCodes.Ldlen && i.Previous.Previous.Previous.Operand is FieldReference f && f.Name == "encodedBuffer"),
+    "the encoder's limit is the buffer's length");
+Check(!TypeOf("GeoVR.Connection.BotHelper2").Fields.Single(f => f.Name == "encodedBuffer").IsInitOnly, "the buffer can be exchanged");
+var opens = bodies.Where(b => b.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == "Start" && r.DeclaringType.FullName == "vatsys.Input")).Select(b => b.DeclaringType.FullName + "::" + Sig(b)).ToList();
+foreach (string s in opens)
+    Check(sources["Voice.cs"].Contains("\"" + s + "\""), "opens a microphone, and Voice.cs does not know it: " + s);
+Check(opens.Count > 0, "nobody opens a microphone");
 
 Console.WriteLine(bad == 0 ? "ok: " + good + " checks" : bad + " of " + (good + bad) + " checks failed");
 return bad == 0 ? 0 : 1;

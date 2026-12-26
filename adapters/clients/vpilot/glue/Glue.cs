@@ -5,7 +5,8 @@
 // the program, and every call into it and every event out of it goes to and comes from the session here.
 // None of its packets are ever built, and its socket cannot be opened.
 //
-//   Network.cs   what vPilot asks and tells its network manager; the session's life
+//   Network.cs   what vPilot asks and tells its network manager; the session's life; its voice, which
+//                adapters/managed/voice/ puts on the session
 //   Traffic.cs   aircraft and controllers: from peers to vPilot's events
 //   Sim.cs       motion: the own aircraft out of, and the others into, vPilot's simulator link
 //   Startup.cs   settings, files, outside addresses
@@ -30,6 +31,11 @@ namespace Openfsd.Adapter.Vpilot
         public override void Failed()
         {
             Network.Failed();
+        }
+
+        public override void Stopping()
+        {
+            Network.Stopping();
         }
     }
 }

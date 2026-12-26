@@ -15,6 +15,9 @@ mkdir -p "$out/ci"
 echo "== struct layouts against adapter.h"
 python3 "$here/abi/layout.py" --check
 
+echo "== gates"
+python3 "$here/tests/gates.py" "$here/voice" "$here/tests/SampleGlue"
+
 echo "== our own copy of Harmony"
 bash "$here/harmony/build.sh"
 
@@ -39,7 +42,7 @@ for arch in x86 x64; do
     rm -rf "$out/ci/$arch"
     bash "$here/build.sh" --id sample --glue "$here/tests/SampleGlue/SampleGlue.csproj" --arch $arch --lib "$out/ci/fake-$arch.dll" --out "$out/ci/$arch"
     for f in openfsd-sample.exe openfsd-sample.exe.config Openfsd.Adapter.sample.dll Openfsd.Adapters.dll Openfsd.Harmony.dll openfsd_adapter.dll \
-        licenses/openfsd.txt licenses/Harmony.txt licenses/monocypher.txt; do
+        licenses/openfsd.txt licenses/Harmony.txt licenses/monocypher.txt licenses/opus.txt licenses/miniaudio.txt; do
         [ -s "$out/ci/$arch/$f" ] || { echo "ci.sh: the $arch build has no $f" >&2; exit 1; }
     done
     # Who presses the buttons of the sweatbox's window; tests/adapter/sweatbox-pack.sh says how to run it.

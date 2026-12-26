@@ -23,7 +23,9 @@ mkdir -p "$work"
 "$DOTNET" build "$here/standin/RossCarlson.Vatsim.Network.csproj" -c Release -nologo -v:quiet -p:ImportDirectoryBuildProps=false \
     -p:BaseIntermediateOutputPath="$work/obj/" -p:MSBuildProjectExtensionsPath="$work/obj/" -p:OutputPath="$work/bin/"
 
-export VatsysNetwork=$work/bin
+bash "$root/adapters/managed/voice/standin.sh" "$work/voice"
+
+export VatsysNetwork=$work/bin VoiceStandIn=$work/voice
 more=()
 [ -z "${OPENFSD_ADAPTER_LIB:-}" ] || more=(--lib "$OPENFSD_ADAPTER_LIB")
 # VATSYS_TEST_MODULE: tests/build.sh, never for a package.

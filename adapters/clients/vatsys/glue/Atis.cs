@@ -3,11 +3,14 @@
 
 // An ATIS station: vatSys logs it in as a user of its own, on a connection of its own, up to four at a
 // time. Each has a session of its own here, with the launcher's account; the network checks that this
-// account may have it, as for any login.
+// account may have it, as for any login. Its recording is that session's too, and ends with it.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
+using GeoVR.Shared;
 using Openfsd.Adapters;
+using Openfsd.Adapters.VoiceClients;
 using RossCarlson.Vatsim.Network;
 using RossCarlson.Vatsim.Network.PDU;
 
@@ -23,7 +26,8 @@ namespace Openfsd.Vatsys
         private OaSession session;     // made and ended on the event thread
         private volatile bool closed;
         private int gone;
-        private static readonly List<AtisLink> live = new List<AtisLink>(); // on the event thread
+        private static readonly List<AtisLink> live = new List<AtisLink>(); // changed on the event thread, with a lock on it
+        private const double AntennaFt = 330;  // above the ground, as the client has it
         private static readonly Stopwatch looked = Stopwatch.StartNew();
 
         // As for the controller's own session.
@@ -117,7 +121,8 @@ namespace Openfsd.Vatsys
                 P2PGroup = o.P2PGroup,
                 HoldSeconds = o.HoldSeconds,
             }, (level, line) => host.Log.Library(level, callsign + ": " + line));
-            live.Add(this);
+            lock (live)
+                live.Add(this);
             session.Handler = OnEvent;
             session.Pump(events);
             if (!session.Connect(new OaLogin
@@ -130,6 +135,36 @@ namespace Openfsd.Vatsys
                 Rating = Client.Rating,
             }))
                 Over("The callsign " + callsign + " is not valid.");
+        }
+
+        // The recording of a station, to be repeated; null: no longer. Any thread. False: it has no session.
+        public static bool Record(string callsign, PutBotRequestDto r)
+        {
+            AtisLink a;
+            lock (live)
+                a = live.FirstOrDefault(x => string.Equals(x.callsign, callsign, StringComparison.OrdinalIgnoreCase));
+            if (a == null)
+                return r == null;
+            if (r == null)
+                return a.session.Voice.Loop(0, null);
+            uint pause;
+            string why;
+            var at = r.Transceivers.First();
+            var packets = Recordings.Of(r.OpusData, r.Interval.TotalMilliseconds, out pause, out why);
+            if (packets == null)
+                throw new InvalidOperationException(why);
+            // Where the client has no place for it, the server takes the session's.
+            bool placed = at.LatDeg != 0 || at.LonDeg != 0;
+            if (placed)
+                placed = a.session.Voice.SetSites(new[] { new OaSite { Id = 0, Lat = at.LatDeg, Lon = at.LonDeg, HeightFt = AntennaFt, AboveGround = true } });
+            host.Log.Write("ATIS " + a.callsign + ": a recording of " + packets.Count + " packets, " + packets.Sum(p => p.Length) + " bytes");
+            return a.session.Voice.Loop(0, new OaRecording
+            {
+                FreqKhz = Channels.Khz(at.Frequency),
+                Packets = packets,
+                PauseMs = pause,
+                Sites = placed ? new byte[] { 0 } : new byte[0],
+            });
         }
 
         private void OnEvent(OaEvent e)
@@ -164,7 +199,8 @@ namespace Openfsd.Vatsys
         private void Over(string why)
         {
             var s = session;
-            live.Remove(this);
+            lock (live)
+                live.Remove(this);
             if (s != null)
                 events.Post(() => s.Dispose()); // not from within its own event
             if (closed)

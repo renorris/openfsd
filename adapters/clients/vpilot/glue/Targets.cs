@@ -47,6 +47,8 @@ namespace Openfsd.Adapter.Vpilot
             AircraftInfo = P("dq", "al", "EventHandler<NetworkDataReceivedEventArgs>"),
             Metar = P("dq", "am", "EventHandler<NetworkDataReceivedEventArgs>"),
             Selcal = P("dq", "an", "EventHandler<SelcalAlertReceivedEventArgs>"),
+            Muted = P("dq", "ao", "EventHandler<VpilotEventArgs>"),
+            Unmuted = P("dq", "ap", "EventHandler<VpilotEventArgs>"),
             Info = P("dq", "ay", "ConnectInfo"),
             RadioStack = P("dq", "az", "RadioStackState"),
             OwnData = P("dq", "a0", "UserAircraftData"),
@@ -56,6 +58,7 @@ namespace Openfsd.Adapter.Vpilot
             Address = P("dq", "a7", "String"),
             LoginToken = P("dq", "i", "Task()"),
             Settings = P("dq", "bb", "dz"),
+            VoiceEnabled = P("dz", "dr", "Boolean()"),
             WindowShown = P("dq", "a", "Void(Object,f6)"),
             Quitting = P("dq", "c", "Void(Object,VpilotEventArgs)"),
             SimulatorGone = P("dq", "b", "Void(Object,VpilotEventArgs)"),
@@ -122,20 +125,13 @@ namespace Openfsd.Adapter.Vpilot
             NetworkPageCheck = P("dd", "aa", "de()"),
             NetworkPageSave = P("dd", "y", "Void()"),
             SettingsTree = P("ca", "h", "TreeView"),
+            AudioPage = P("cy", ".ctor", "Void(dz,IEventBroker,d4)"),
             FlightPlanPage = P("cf", "h", "Void(Object,EventArgs)"),
             ConnectButton = P("cf", "n", "Void(Object,EventArgs)"),
             MainSettings = P("cf", "c", "Void()"),
             SmallSettings = P("cb", "c", "Void()"),
             FirstSettings = P("dv", "a", "Void()"),
             ScanStore = P("fg", ".ctor", "Void(dz,IEventBroker,cc,ez,e4,e2)");
-
-        // Voice is VATSIM's service, and off by the command line. This is the library that would call it.
-        public static MethodBase VoiceConnect()
-        {
-            var t = Assembly.Load("GeoVR.Client").GetType("GeoVR.Client.BaseClient", true);
-            return t.GetMethod("Connect", new[] { typeof(string), typeof(string), typeof(string), typeof(string) }) ??
-                throw new HookException("the voice library's connect was not found");
-        }
 
         private static MemberInfo P(string type, string name, string signature)
         {

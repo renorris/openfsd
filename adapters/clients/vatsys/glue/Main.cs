@@ -178,6 +178,7 @@ namespace Openfsd.Vatsys
         // The adapter has failed, on any thread: what the client believes of its connection ends too.
         public static void Failed()
         {
+            Voice.Stop();
             events.Post(() =>
             {
                 foreach (var l in new[] { active, next })
@@ -193,6 +194,7 @@ namespace Openfsd.Vatsys
                         l.Fail(Fsd.Stopped);
                 }
                 active = next = null;
+                Voice.Over();
                 peers.Clear();
             });
         }
@@ -216,10 +218,16 @@ namespace Openfsd.Vatsys
                 peers.Clear();
                 if (l != null)
                     l.Ended(e, network);
+                Voice.Over();
                 var n = next;
                 next = null;
                 if (n != null)
                     Start(n);
+                return;
+            }
+            if (e.Type == OaEventType.Voice)
+            {
+                Voice.On(e);
                 return;
             }
             if (l == null || l.closed)
@@ -329,7 +337,7 @@ namespace Openfsd.Vatsys
             if (!Connected)
                 return;
             Raise(new PDUServerIdentification(Outgoing.Server, Callsign, "openfsd", ""));
-            Voice.Connected();
+            Voice.Connected(Callsign);
             if (!Unplaced)
                 return;
             Ui.State("You are online, but not visible yet. " + OpenOne);
@@ -378,6 +386,14 @@ namespace Openfsd.Vatsys
                 Fsd.Count("in handoff taken back: not on offer here");
             if (r.Dropped != null || r.Unknown)
                 Fsd.Count("in " + m.Type + ": " + (r.Dropped ?? "UNKNOWN, op " + m.Op));
+        }
+
+        // For the parts that have no connection of their own.
+        public static void Note(string text)
+        {
+            var a = active;
+            if (a != null && a.Connected)
+                a.Say(text);
         }
 
         // A line in the client's system messages.

@@ -4,8 +4,8 @@
 // The launch contract's command line, the same for every adapter (docs/adapters.md):
 //
 //   --join LINK --cid N [--name NAME] [--password-stdin] [--p2p off|group|nearby] [--p2p-group CODE]
-//   [--network NAME] [--state DIR] [--client DIR] [--hold SECONDS] [--headless] [--no-dialogs]
-//   [-- client options]
+//   [--network NAME] [--state DIR] [--client DIR] [--voice FILE] [--hold SECONDS] [--headless]
+//   [--no-dialogs] [-- client options]
 //
 // Also: --start (the window starts the client at once), and for tests --test-module DLL and
 // --test-argument TEXT, refused unless OPENFSD_ADAPTER_TEST=1.
@@ -31,6 +31,7 @@ namespace Openfsd.Adapters
         public string P2PGroup;
         public string StateDir;
         public string ClientDir;
+        public string VoiceFile;        // the openfsd client's voice settings; the file may not be there (yet)
         public int HoldSeconds = 60;
         public bool Headless, NoDialogs, Start;
         public string TestModule, TestArgument;
@@ -79,6 +80,7 @@ namespace Openfsd.Adapters
                     case "--p2p-group": o.P2PGroup = next(); break;
                     case "--state": o.StateDir = Path.GetFullPath(next()); break;
                     case "--client": o.ClientDir = Path.GetFullPath(next()); break;
+                    case "--voice": o.VoiceFile = Path.GetFullPath(next()); break;
                     case "--hold":
                         if (!int.TryParse(next(), out o.HoldSeconds) || o.HoldSeconds < 0 || o.HoldSeconds > 86400)
                             throw new ArgumentException("--hold: 0 to 86400 seconds");

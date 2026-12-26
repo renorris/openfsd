@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Xml;
 using Microsoft.Win32;
 using Openfsd.Adapters;
@@ -43,8 +44,8 @@ namespace Openfsd.Adapter.Vpilot
         // Options that make no sense on openfsd, or that would undo what is arranged here.
         private static readonly string[] Refused = { "host", "remote", "voice", "cfg", "addvmrfile", "serveraddressoverride" };
 
-        // vPilot runs with a settings file of its own for openfsd, and without voice (its voice server is
-        // VATSIM's).
+        // vPilot runs with a settings file of its own for openfsd. Who wants it without voice says -novoice, as
+        // always. With nothing to listen on there is no use for it, and vPilot does not even save its settings.
         public override string[] Arguments(LaunchOptions o, string[] given)
         {
             foreach (var a in given)
@@ -56,8 +57,17 @@ namespace Openfsd.Adapter.Vpilot
             string ours = Path.Combine(o.StateDir, SettingsFile);
             if (!File.Exists(ours))
                 CopySettings(Path.Combine(o.ClientDir, SettingsFile), ours);
-            return new[] { "-novoice", "-cfg", ours }.Concat(given.Where(a => a != "-novoice" && a != "/novoice")).ToArray();
+            var args = new[] { "-cfg", ours }.Concat(given);
+            if (!given.Any(a => a == "-novoice" || a == "/novoice") && NoSound)
+                args = new[] { "-novoice" }.Concat(args);
+            return args.ToArray();
         }
+
+        // Neither speakers nor a headset. A missing microphone is no reason: see Microphone.cs.
+        internal static bool NoSound { get { return waveOutGetNumDevs() == 0; } }
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutGetNumDevs();
 
         // What is not copied: the VATSIM account, the name, the server and the server list.
         private static readonly string[] Theirs =

@@ -137,7 +137,9 @@ namespace Openfsd.Adapters.Launcher
 
         public static void Note(LaunchOptions o, string line)
         {
-            new Log(Path.Combine(o.StateDir, "adapter.log")).Write("launcher: " + line);
+            var log = new Log(Path.Combine(o.StateDir, "adapter.log"));
+            log.Write("launcher: " + line);
+            log.Flush();
         }
 
         private static string Sha256(string path)

@@ -29,6 +29,17 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal(Path.GetFullPath("s"), o.StateDir);
             Assert.Equal(Path.GetFullPath("c"), o.ClientDir);
             Assert.Equal("-x --join", string.Join(" ", o.ClientArguments));
+            Assert.True(o.VoiceFile == null, "no voice settings given");
+        }
+
+        // The file is the openfsd client's; that there is none (yet) is no reason not to start.
+        public static void VoiceSettings()
+        {
+            string none = Path.Combine(Path.GetTempPath(), "openfsd-no-such-" + Guid.NewGuid().ToString("N"), "voice.conf");
+            var o = LaunchOptions.Parse(new[] { "--client", "c", "--voice", none, "--password-stdin", "--", "--voice", "x" });
+            Assert.Equal(none, o.VoiceFile);
+            Assert.True(o.PasswordStdin, "what comes after it");
+            Assert.Equal("--voice x", string.Join(" ", o.ClientArguments), "the client's own options");
         }
 
         // A plug-in may bring a newer library than the adapter's own; neither gets the other's.
@@ -56,7 +67,7 @@ namespace Openfsd.Adapters.Tests
 
         public static void Refusals()
         {
-            foreach (var bad in new[] { "--nope", "--join", "--cid 0", "--cid x", "--cid 4294967295", "--p2p all", "--hold -1", "--headless",
+            foreach (var bad in new[] { "--nope", "--join", "--voice", "--cid 0", "--cid x", "--cid 4294967295", "--p2p all", "--hold -1", "--headless",
                 "--headless --join openfsd://h#k", "--headless --cid 5", "--test-module x.dll" })
                 Assert.Throws<ArgumentException>(() => P(bad));
         }
@@ -152,12 +163,27 @@ namespace Openfsd.Adapters.Tests
     {
         public static void Json()
         {
-            var s = AdapterStatus.From(new OaStatus { State = OaState.Reconnecting, Callsign = "VPT123", MessagesIn = 1, StatesOut = 2, Peers = 3, Resumes = 4 });
+            var s = AdapterStatus.From(new OaStatus { State = OaState.Reconnecting, Callsign = "VPT123", MessagesIn = 1, StatesOut = 2, Peers = 3, Resumes = 4 }, null);
             s.Error = "a \"b\" \\ \n";
             string j = s.ToJson();
             foreach (var part in new[] { "\"client_connected\":true", "\"online\":false", "\"reconnecting\":true", "\"callsign\":\"VPT123\"", "\"stopped\":false",
-                "\"error\":\"a \\\"b\\\" \\\\ \\u000a\"", "\"lines_in\":1", "\"positions_out\":2", "\"peers\":3", "\"resumes\":4" })
+                "\"error\":\"a \\\"b\\\" \\\\ \\u000a\"", "\"lines_in\":1", "\"positions_out\":2", "\"peers\":3", "\"resumes\":4",
+                "\"voice\":\"off\"", "\"voice_error\":\"\"" })
                 Assert.True(j.Contains(part), part + " in " + j);
+        }
+
+        // The words of adapters/native/wire.c, in the order of OaVoiceState.
+        public static void Voice()
+        {
+            string[] words = { "off", "offline", "none", "elsewhere", "listen", "ready", "muted", "cut", "off" };
+            for (int i = 0; i < words.Length; i++)
+                foreach (bool gone in new[] { false, true })
+                {
+                    var v = new OaVoiceStatus { State = (OaVoiceState)i, Text = "The \"mic\" is gone.", Problems = gone ? OaVoiceProblems.NoMicrophone : 0 };
+                    string j = AdapterStatus.From(new OaStatus { State = OaState.Online, Callsign = "VPT123" }, v).ToJson();
+                    foreach (var part in new[] { "\"voice\":\"" + words[i] + "\"", "\"voice_error\":\"" + (gone ? "The \\\"mic\\\" is gone." : "") + "\"" })
+                        Assert.True(j.Contains(part), part + " in " + j);
+                }
         }
 
         public static void WritesWhole()

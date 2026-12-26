@@ -10,13 +10,13 @@
       fixed times: the same files give the same zip)
 
 An adapter ships its own program and libraries, and licence texts: openfsd's,
-and that of each of Harmony, MinHook and Monocypher (the adapter library has
-it inside) that is in one of its files.
+and that of each of Harmony, MinHook, Monocypher, Opus and miniaudio (the
+adapter library has the last three inside) that is in one of its files.
 Refused: anything else (FILE may allow more names, one per line), anything
 named like one of the six clients' own files or equal to a file under the
 --clients directory, debug symbols (separate, or still inside a program),
 a path below anyone's home directory anywhere in a file, and what only a test build has
-(adapters/native/build.sh --stub and --test-faults).
+(adapters/native/build.sh --stub and --test-faults, adapters/managed/build.sh --test-module).
 """
 import argparse
 import os
@@ -29,15 +29,17 @@ LAUNCHER = {"vpilot": "OpenfsdVpilot.exe"}  # the others: openfsd-ID.exe
 CLIENTS = ("vpilot", "xpilot", "swift", "euroscope", "vatsys", "vrc")
 OURS = re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I)
 TEXTS = re.compile(r"(licen[cs]e|copying|notice|readme)[a-z0-9._-]*", re.I)
-OTHERS = {"harmony.txt", "monocypher.txt"}
+OTHERS = {"harmony.txt", "monocypher.txt", "opus.txt", "miniaudio.txt"}
 # whose text: its names in native and in .NET packages, words of it, and what in a program shows that it is inside
 LICENCES = {
     "openfsd": (("license.txt", "licenses/openfsd.txt"), b"Reese Norris", None),
     "Harmony": (("license-harmony.txt", "licenses/harmony.txt"), b"Andreas Pardeike", b"HarmonyLib"),
     "MinHook": (("license-minhook.txt", "licenses/minhook.txt"), b"Tsuda Kageyu", b"MH_ERROR_ALREADY_INITIALIZED"),
     "Monocypher": (("license-monocypher.txt", "licenses/monocypher.txt"), b"Loup Vaillant", b"openfsd-adapter "),
+    "Opus": (("license-opus.txt", "licenses/opus.txt"), b"Xiph.Org", b"libopus "),
+    "miniaudio": (("license-miniaudio.txt", "licenses/miniaudio.txt"), b"David Reid", b"[WASAPI] "),
 }
-CARRIERS = {"openfsd.harmony.dll": "Harmony", "openfsd_adapter.dll": "Monocypher"}
+CARRIERS = {"openfsd.harmony.dll": ("Harmony",), "openfsd_adapter.dll": ("Monocypher", "Opus", "miniaudio")}
 SYMBOLS = (".pdb", ".dbg", ".debug", ".map", ".sym", ".lib", ".exp", ".obj", ".o", ".a", ".ilk", ".mdb", ".idb", ".i64")
 HOMES = (r"/Users/[\w.-]", r"/home/[\w.-]", r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+[\w.-]")
 TEST_BUILD = "never publish this file"
@@ -145,6 +147,9 @@ def check_dir(root, ident, allow=(), clients=None):
             if low.endswith(SYMBOLS):
                 bad.append(f"{rel}: debug symbols or a build product")
                 continue
+            if rel.lower().startswith("test/"):
+                bad.append(f"{rel}: a test module (only a test build has it)")
+                continue
             if low.startswith(CLIENTS):
                 bad.append(f"{rel}: named like a client's own file")
                 continue
@@ -163,7 +168,7 @@ def check_dir(root, ident, allow=(), clients=None):
                     texts.add(who)
             if low.endswith((".exe", ".dll")):
                 for who, (_, _, mark) in LICENCES.items():
-                    if CARRIERS.get(low) == who or (mark and mark in data):
+                    if who in CARRIERS.get(low, ()) or (mark and mark in data):
                         inside.setdefault(who, rel)
                 try:
                     why = symbols(rel, data)

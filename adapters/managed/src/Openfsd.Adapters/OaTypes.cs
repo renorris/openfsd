@@ -33,7 +33,7 @@ namespace Openfsd.Adapters
     public enum OaMessageType
     {
         Text = 1, Notice, Error, Query, Reply, PlaneRequest, PlaneInfo, Atis, AtcConfig, Handoff, Pointout, AtcData,
-        Squawk, FlightPlan, PlanRequest, MetarRequest, Metar, Kill
+        Squawk, FlightPlan, PlanRequest, MetarRequest, Metar, Kill, VoiceMute
     }
 
     public static class OaNoticeOp
@@ -72,7 +72,8 @@ namespace Openfsd.Adapters
     public enum OaEventType
     {
         Connecting = 1, Online, Reconnecting, Offline, PeerAppear, PeerRenamed, PeerChanged, PeerLeave, Position, Message,
-        Sweatbox // Code: OaSbxState; Flags: 1 this account may operate, 2 administer
+        Sweatbox, // Code: OaSbxState; Flags: 1 this account may operate, 2 administer
+        Voice, Talk, Transmit, VoiceKey, VoiceDevices // after OaVoice.Start only
     }
 
     public static class OaOffline
@@ -187,6 +188,7 @@ namespace Openfsd.Adapters
         public OaPose Pose;      // PeerAppear of an aircraft; Position (a controller's: lat and lon)
         public string Text;
         public OaMessage Message;
+        public OaVoiceEvent Voice; // Voice, Talk, Transmit, VoiceKey and VoiceDevices
     }
 
     public sealed class OaLogin

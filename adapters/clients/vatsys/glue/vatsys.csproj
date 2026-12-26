@@ -3,6 +3,7 @@
        directory with the stand-in for the client's network library (../standin): compiled against, never
        copied. -->
   <Import Project="$(OpenfsdManaged)/Glue.props" />
+  <Import Project="$(OpenfsdManaged)/voice/Voice.props" />
   <ItemGroup>
     <Reference Include="RossCarlson.Vatsim.Network">
       <HintPath>$(VatsysNetwork)/RossCarlson.Vatsim.Network.dll</HintPath>

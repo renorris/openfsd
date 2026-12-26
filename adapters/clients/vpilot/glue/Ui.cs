@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Reese Norris
 // SPDX-License-Identifier: MIT
 
-// vPilot's windows in an openfsd session: what belongs to another network's account
-// and voice is gone, the network and the account are shown, the state is in words. In memory, per window,
-// as it is made; what cannot be changed stays as it is and is logged.
+// vPilot's windows in an openfsd session: what belongs to another network's account is gone, the network
+// and the account are shown, the state is in words. In memory, per window, as it is made; what cannot be
+// changed stays as it is and is logged.
 using System;
 using System.Drawing;
 using System.Linq;
@@ -15,7 +15,7 @@ namespace Openfsd.Adapter.Vpilot
 {
     internal static class Ui
     {
-        private static readonly string[] NotHere = { "Network", "Audio", "Push-To-Talk (PTT)", "Updates" };
+        private static readonly string[] NotHere = { "Network", "Updates" }, ForVoice = { "Audio", "Push-To-Talk (PTT)" };
 
         private static AdapterHost host;
         private static string network;
@@ -30,6 +30,7 @@ namespace Openfsd.Adapter.Vpilot
             Made(typeof(global::ca), "SettingsWindow");
             foreach (var opens in new[] { T.ConnectButton, T.MainSettings, T.SmallSettings, T.FirstSettings })
                 h.GateWindow(T.M(opens));
+            h.Pass(T.M(T.AudioPage), typeof(Ui), postfix: "AudioPage");
             h.Pass(T.M(T.NetworkPageCheck), typeof(Ui), prefix: "PageFine");
             h.Gate(T.M(T.NetworkPageSave), typeof(Ui), "PageNotSaved", byUser: false);
             h.Gate(T.M(T.FlightPlanPage), typeof(Ui), "NoFlightPlanPage", byUser: true);
@@ -116,7 +117,7 @@ namespace Openfsd.Adapter.Vpilot
             try
             {
                 var t = tree(__instance);
-                foreach (string page in NotHere)
+                foreach (string page in Network.WithVoice ? NotHere : NotHere.Concat(ForVoice))
                     t.Nodes.Cast<TreeNode>().Single(n => n.Text == page).Remove();
                 t.SelectedNode = t.Nodes[0];
             }
@@ -126,6 +127,13 @@ namespace Openfsd.Adapter.Vpilot
                 host.Log.Write("the settings window stays closed: " + e);
                 f.Load += (o, a) => f.Close();
             }
+        }
+
+        // The noise of an open radio is the library's too, and there is none between transmissions: nothing to
+        // switch off.
+        private static void AudioPage(Control __instance)
+        {
+            WinUi.Try(host.Log, "the audio page", () => WinUi.Hide(WinUi.Find<Control>(__instance, "ChkDisableHfBackgroundNoise")));
         }
 
         private static bool PageFine(ref global::de __result)

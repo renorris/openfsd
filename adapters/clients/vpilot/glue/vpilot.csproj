@@ -2,6 +2,7 @@
   <!-- The vPilot glue. Built by adapters/managed/build.sh (see ../package.sh). VpilotStandIn is the directory
        with the built stand-ins (../standin): compiled against, never copied. -->
   <Import Project="$(OpenfsdManaged)/Glue.props" />
+  <Import Project="$(OpenfsdManaged)/voice/Voice.props" />
   <ItemGroup>
     <Reference Include="vPilot"><HintPath>$(VpilotStandIn)/vPilot.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="abacus"><HintPath>$(VpilotStandIn)/abacus.dll</HintPath><Private>false</Private></Reference>

@@ -105,6 +105,8 @@ mkdir -p "$out/licenses"
 cp "$root/LICENSE" "$out/licenses/openfsd.txt"
 cp "$here/licenses/"*.txt "$out/licenses/"
 cp "$root/third_party/monocypher/LICENCE.md" "$out/licenses/monocypher.txt"
+cp "$root/third_party/opus/COPYING" "$out/licenses/opus.txt"
+cp "$root/third_party/miniaudio/LICENSE" "$out/licenses/miniaudio.txt"
 n=0
 for t in ${tests[@]+"${tests[@]}"}; do
     n=$((n + 1))

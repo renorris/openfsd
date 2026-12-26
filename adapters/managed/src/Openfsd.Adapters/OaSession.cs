@@ -70,7 +70,11 @@ namespace Openfsd.Adapters
                 if (k.IsInvalid)
                     throw new InvalidOperationException(OaNative.Str(err, 512));
             }
+            Voice = new OaVoice(k, logTo);
         }
+
+        // Radios, push-to-talk and sound. Nothing happens there until its Start.
+        public OaVoice Voice { get; private set; }
 
         public static string LibraryVersion
         {
@@ -170,7 +174,7 @@ namespace Openfsd.Adapters
                 Code = e.code,
                 Error = e.error,
                 Flags = e.flags,
-                Again = (e.flags & 1) != 0,
+                Again = e.type == (int)OaEventType.Online && (e.flags & 1) != 0,
                 Session = e.session,
                 Text = Clean(e.text),
             };
@@ -186,6 +190,15 @@ namespace Openfsd.Adapters
                     break;
                 case OaEventType.Message:
                     r.Message = Message(&e.msg);
+                    break;
+                case OaEventType.Voice:
+                case OaEventType.Talk:
+                case OaEventType.Transmit:
+                case OaEventType.VoiceKey:
+                case OaEventType.VoiceDevices:
+                    if (r.Type == OaEventType.Talk)
+                        r.Peer = Peer(&e.peer);
+                    r.Voice = OaVoice.Event(&e);
                     break;
             }
             return r;
@@ -410,6 +423,7 @@ namespace Openfsd.Adapters
         public void Dispose()
         {
             disposed = true;
+            Voice.Dispose(); // its thread is in the library, which holds the session
             k.Dispose();
             k.Freed.WaitOne(5000); // the caller may end the process next
         }

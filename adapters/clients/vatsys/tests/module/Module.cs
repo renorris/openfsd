@@ -10,6 +10,8 @@
 //   type WINDOW CONTROL TEXT       a field's text          pick WINDOW CONTROL TEXT   a list's choice
 //   get EXPR                       the value of an expression      set EXPR = EXPR
 //   ui-get EXPR | ui-set ...       the same on the window thread
+//   mic FILE | mic off             a WAV file in place of the microphone (voice/test/WavMicrophone.cs), over and over
+//   rec DIR | rec off              what is heard, and what the library gave (voice/test/SoundRecorder.cs)
 //   crash                          the process ends at once, without any clean-up
 //   fail connect | fail library | fail window    from now on the adapter's connect hook throws | its session
 //                                  is gone | the next connect window cannot be changed
@@ -28,6 +30,7 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Openfsd.Adapters;
+using Openfsd.Adapters.VoiceClients.Test;
 
 namespace Openfsd.Vatsys.Test
 {
@@ -50,7 +53,38 @@ namespace Openfsd.Vatsys.Test
                 File.Delete(Path.Combine(dir, "fail-early.txt"));
                 host.Fail("forced by the test, before the client runs");
             }
+            var handler = client.GetType("vatsys.Input", true).GetMethod("WasapiInput_DataAvailable", All);
+            WavMicrophone.Install(host, handler, Microphone);
+            SoundRecorder.Install(host, AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("Openfsd.Adapters.VoiceClients.VoiceEngine")).Single(t => t != null));
             new Thread(Loop) { IsBackground = true, Name = "test commands" }.Start();
+        }
+
+        // The main one, once vatSys has started its sound.
+        private object Microphone()
+        {
+            var t = client.GetType("vatsys.AFV", true);
+            object voice = t.GetField("instance", All).GetValue(null);
+            object mix = voice == null ? null : t.GetField("inputMix", All).GetValue(voice);
+            return mix?.GetType().GetProperty("MainInput", All).GetValue(mix, null);
+        }
+
+        // What the voice engine hands to vatSys, and the last step before each sound card.
+        private Dictionary<string, object> Taps()
+        {
+            var t = client.GetType("vatsys.AFV", true);
+            object voice = t.GetField("instance", All).GetValue(null), engine = t.GetField("Client", All).GetValue(voice);
+            object card = ((Array)engine.GetType().GetProperty("Soundcards").GetValue(engine, null)).GetValue(0);
+            object outputs = t.GetField("outputDevices", All).GetValue(voice), all = Field(outputs, "masterOutputProvider");
+            var taps = new Dictionary<string, object> { { "engine", Field(card, "volumeSampleProvider") }, { "main", Field(outputs, "masterOutputVolumeProvider") } };
+            int n = 0;
+            foreach (var s in (Array)all.GetType().GetProperty("SlaveProviders").GetValue(all, null))
+                taps["other" + n++] = s;
+            return taps;
+        }
+
+        private static object Field(object of, string name)
+        {
+            return of.GetType().GetField(name, All).GetValue(of);
         }
 
         private void Loop()
@@ -115,6 +149,8 @@ namespace Openfsd.Vatsys.Test
                 case "assemblies": return string.Join("\n", AppDomain.CurrentDomain.GetAssemblies().Where(x => !x.IsDynamic && System.Text.RegularExpressions.Regex.IsMatch(x.GetName().Name, rest)).Select(x => x.GetName().Name + " " + x.GetName().Version + " " + x.Location));
                 case "shared": return Shared();
                 case "hold": return OnUi(() => Hold(rest));
+                case "mic": return rest == "off" ? WavMicrophone.Stop() : WavMicrophone.Play(rest);
+                case "rec": return rest == "off" ? SoundRecorder.Stop() : SoundRecorder.Start(rest, Taps());
                 case "crash": System.Diagnostics.Process.GetCurrentProcess().Kill(); return "";
             }
             throw new ArgumentException("unknown command " + verb);

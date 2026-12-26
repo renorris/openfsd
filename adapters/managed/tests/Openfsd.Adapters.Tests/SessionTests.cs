@@ -53,7 +53,7 @@ namespace Openfsd.Adapters.Tests
         [DllImport(OaNative.Dll, CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr fake_seen(IntPtr k);
 
-        private static IntPtr Raw(OaSession s)
+        internal static IntPtr Raw(OaSession s)
         {
             var h = (SafeHandle)typeof(OaSession).GetField("k", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(s);
             return h.DangerousGetHandle();
