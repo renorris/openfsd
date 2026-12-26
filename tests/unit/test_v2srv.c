@@ -3757,6 +3757,45 @@ static void test_language(void)
     h_free(&h);
 }
 
+/* What each tick did is kept for a while (v2srv_tick_get). */
+static void test_ticks(void)
+{
+    static h2 h;
+    const v2srv_tick *t;
+    v2srv_stats st;
+    uint64_t last;
+    T_CASE("v2srv: the last ticks are kept, by number");
+    h_init(&h, 77);
+    T_EQ_INT(v2srv_tick_last(h.v), 0);
+    T_ASSERT(v2srv_tick_get(h.v, 0) == NULL);
+    T_ASSERT(v2srv_tick_get(h.v, 1) == NULL);
+    run_for(&h, 1000000);
+    last = v2srv_tick_last(h.v);
+    T_ASSERT(last >= 25 && last <= 31);
+    T_ASSERT(v2srv_tick_get(h.v, last + 1) == NULL); /* not over yet */
+    t = v2srv_tick_get(h.v, 1);
+    T_ASSERT(t != NULL && t->n == 1 && t->sessions == 0 && t->voice_wait_us == 0);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.tick_time.count, last + 1);
+    T_ASSERT(st.tick_period_s > 0.033 && st.tick_period_s < 0.034);
+    run_for(&h, 20000000);
+    last = v2srv_tick_last(h.v);
+    T_ASSERT(last > V2SRV_TICKS);
+    T_ASSERT(v2srv_tick_get(h.v, 1) == NULL);
+    T_ASSERT(v2srv_tick_get(h.v, last - V2SRV_TICKS) == NULL);
+    t = v2srv_tick_get(h.v, last - V2SRV_TICKS + 2);
+    T_ASSERT(t != NULL && t->n == last - V2SRV_TICKS + 2);
+
+    T_CASE("v2srv: a server that was held up counts the ticks it left out");
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.ticks_skipped, 0);
+    h.sm.now += 500000; /* nobody called it for half a second */
+    run_for(&h, 100000);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.ticks_skipped >= 13 && st.ticks_skipped <= 16);
+    h_free(&h);
+}
+
 void suite_v2srv(void)
 {
     log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
@@ -3796,6 +3835,7 @@ void suite_v2srv(void)
     run_case("fsd_config_in", test_fsd_config_in);
     run_case("fsd_config_out", test_fsd_config_out);
     run_case("fsd_amend", test_fsd_amend_v2);
+    run_case("ticks", test_ticks);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);
     log_set_level(LOG_INFO);

@@ -11,7 +11,7 @@
  */
 #include "net/loop_impl.h"
 
-#include "net/loop.h"
+#include "net/loop_time.h"
 
 #ifdef LOOP_POLL
 
@@ -42,6 +42,7 @@ typedef struct {
 } mapent;
 
 struct loop {
+    loop_clock clock; /* first: loop_part */
     pollfd_t *fds;
     entry *ents;
     size_t n, cap, live;
@@ -251,11 +252,14 @@ int loop_run_once(loop *l, int timeout_ms)
 {
     size_t i, n;
     int r, ran = 0;
+    unsigned was;
     if (l->dirty)
         compact(l);
     if (l->n == 0)
         return 0;
+    was = loop_wait_begin(l, timeout_ms);
     r = do_poll(l->fds, l->n, timeout_ms);
+    loop_wait_done(l, was);
     if (r < 0) {
         /* Transient: a signal, or the kernel briefly out of memory. The
          * caller treats -1 as fatal and stops both servers. */

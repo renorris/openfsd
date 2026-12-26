@@ -202,7 +202,7 @@ static void group_by_addr(udp_msg *m, int n)
 
 static void flush_sharded(tp_driver *d);
 
-void tp_driver_flush(tp_driver *d)
+static void flush_now(tp_driver *d)
 {
     if (d->nshards > 1 && d->bigbuf != NULL) {
         flush_sharded(d);
@@ -238,6 +238,13 @@ void tp_driver_flush(tp_driver *d)
         if (d->sock.feat & UDP_FEAT_GSO)
             group_by_addr(d->out, d->out_n);
     }
+}
+
+void tp_driver_flush(tp_driver *d)
+{
+    unsigned was = loop_part(d->l, LOOP_T_SEND);
+    flush_now(d);
+    (void)loop_part(d->l, was);
 }
 
 /* ---- voice ------------------------------------------------------------------------------ */
@@ -399,9 +406,11 @@ static void round_done(tp_driver *d, uint64_t now, int got, int more)
 void tp_driver_service(tp_driver *d)
 {
     uint64_t now = tp_driver_now(), due = tp_endpoint_next_timeout(d->ep);
+    unsigned was = loop_part(d->l, LOOP_T_SEND);
     if (due <= now && !(d->rx_backlog && now - due < RX_FIRST_US))
         tp_endpoint_on_timeout(d->ep, now);
-    tp_driver_flush(d);
+    flush_now(d);
+    (void)loop_part(d->l, was);
 }
 
 /* The receive queue of the fullest socket, as a share of its buffer (in
@@ -611,7 +620,7 @@ static void receive_sharded(tp_driver *d)
 static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
 {
     tp_driver *d = ud;
-    (void)l;
+    unsigned was = loop_part(l, LOOP_T_RECEIVE);
     (void)s;
     if ((events & (LOOP_READ | LOOP_ERROR)) && d->nshards > 1) {
         receive_sharded(d);
@@ -665,6 +674,7 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
     /* Replies (acks, handshakes) and anything the events queued; also
      * drains the pending batch when this was a writable callback. */
     tp_driver_service(d);
+    (void)loop_part(l, was);
 }
 
 /* ---- more sockets --------------------------------------------------------------------------- */
@@ -675,7 +685,7 @@ static void on_more(loop *l, sock_t s, unsigned events, void *ud)
     tp_driver *d = ms->d;
     uint16_t via = ms->via;
     int total = 0;
-    (void)l;
+    unsigned was = loop_part(l, LOOP_T_RECEIVE);
     (void)s;
     (void)events;
     /* A datagram may make the owner drop this socket: look it up again. */
@@ -707,6 +717,7 @@ static void on_more(loop *l, sock_t s, unsigned events, void *ud)
             break;
     }
     tp_driver_service(d);
+    (void)loop_part(l, was);
 }
 
 int tp_driver_sock_add(tp_driver *d, udp_sock s)

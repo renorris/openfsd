@@ -127,6 +127,7 @@ from the network, port 6809 open to everyone (officially unsupported). Below tha
   The rating before a suspension is kept in `/etc/openfsd/history/ratings.json` and offered when you lift it.
   The account you are signed in with cannot be lowered, suspended or deleted here, so that there is always an
   administrator: sign in as another one to change it.
+- **Performance**: a [live page](#performance) about how the server does.
 - **Join link**: what to give your users, and the ports that have to be open.
 - **Name and welcome message**: also the location and the website's address. The welcome message is
   edited line by line; every line reaches people as a message of its own. **What was changed, and undo**
@@ -140,7 +141,7 @@ from the network, port 6809 open to everyone (officially unsupported). Below tha
 - **Logs**: what the server says; `e` shows only warnings and errors, `/` finds a word.
 - **Network**: the servers of the network, how they are and who is on them, also when one is off;
   add one, use three core servers, update or restart all of them, change a setting everywhere. Each
-  server has a page with its details and logs. See [Networks of servers](#networks-of-servers).
+  server has a page with its details, performance and logs. See [Networks of servers](#networks-of-servers).
 - **This server**: start, stop, restart, details (version, addresses, disk, memory, clock, where the
   files are), signing everyone out, and the setup questions again.
 
@@ -154,6 +155,7 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl status [--json]` | whether the server runs, who is online, version, updates, the join link; exit status 3 when it is not healthy |
 | `openfsdctl health` | for monitoring: `healthy` and exit status 0, or what is wrong and 1 |
 | `openfsdctl logs [-f] [-n LINES]` | what the server wrote, also when it writes to a file (`OPENFSD_LOG_FILE`) |
+| `openfsdctl performance [SERVER]` | [how the server does](#performance), live; with a name, another server of the network |
 | `openfsdctl link`, `openfsdctl key`, `openfsdctl version` | the join link, the server's public key, its version |
 | `openfsdctl start`, `openfsdctl stop`, `openfsdctl restart [--force]` | `--force`: also when the other servers of its group cannot spare it |
 | `openfsdctl settings [WORD] [--changed] [--json]` | every setting with its value; with a word, those about it, explained |
@@ -203,6 +205,28 @@ again when the sign-in has expired; it keeps them in memory only.
 `restore` keeps the present data as a backup first (`before-restore-...`, the last three are kept). If
 the server does not run with the restored data, the data from before is put back, and it says so. After a power
 cut in the middle, the server starts with the data from before or with the restored data.
+
+### Performance
+
+`sudo openfsdctl performance`, or **Performance** on the Home screen, shows live how the server does. For another
+server of the network, choose it under **Network**, or add its name to the command. The figures are read twice a second.
+The keys 1 to 6 choose a view:
+
+1. **Overview**: a sentence that says whether the server keeps up, then ticks, main thread, people online, processor,
+   packets, voice and memory over the same stretch of time.
+2. **Ticks**: 30 times a second the server tells every client where the aircraft around it are, and it has 33.3 ms for
+   that. Each column is the time from one tick to the next, coloured by what the main thread did in it. Below it is how
+   long the ticks took over the last minute.
+3. **Work**: what the main thread does with its time, part by part. It cannot be spread over more cores, so its share
+   of the time says how much room is left.
+4. **Traffic**: packets, data, positions and messages in and out, and what was lost or refused.
+5. **Voice**: who talks, the packets, and the longest that one waited in the server.
+6. **Machine**: processor cores, memory, load, the database and the threads that wait for it.
+
+Space holds the picture still, `+` and `-` change how much time the graphs show, and `?` explains what they mean. The
+page uses all of a large window and works from 40 columns by 12 rows. Relays and witnesses have no figures of their
+own. The page reads [`/metrics/live`](operations.md#live-metrics), so the website must not be switched off. For graphs
+over days, and for alerts, use [Prometheus](operations.md#metrics).
 
 ### HTTPS
 

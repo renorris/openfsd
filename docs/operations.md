@@ -121,6 +121,8 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_overloaded` | gauge | 1 in the overload state |
 | `openfsd_overload_episodes_total` | counter | times it entered the overload state |
 | `openfsd_loop_lag_seconds` | histogram | event-loop timer lateness |
+| `openfsd_loop_seconds_total{part}` | counter | time of the event loop's thread by what it did: `wait` (idle), `receive` (v2 packets), `interest` (who sees whom), `snapshot`, `send` (other v2 packets), `voice`, `fsd` (plaintext FSD, officially unsupported, and the bridge to it), `web`, `other`. Together they are the time that passed, so `1 - rate(openfsd_loop_seconds_total{part="wait"}[1m])` is how busy it is |
+| `openfsd_loop_passes_total` | counter | times the event loop looked for work |
 | `openfsd_store_latency_seconds` | histogram | health probe query time on its worker |
 | `openfsd_store_probe_seconds` | gauge | last probe, submit to answer (−1 before the first) |
 | `openfsd_store_probes_total`, `openfsd_store_probe_failures_total` | counter | probes answered, failed |
@@ -149,6 +151,9 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_write_pool_threads` | gauge | threads sharing socket writes |
 | `openfsd_write_pool_shared_batches_total`, `openfsd_write_pool_helper_items_total` | counter | flushes shared, writes done by helpers |
 | `openfsd_v2_*` | | v2 sessions, logins, packets, ticks and pass times: see [the v2 server](v2-server.md#operations) |
+| `openfsd_v2_tick_duration_seconds` | histogram | how long the snapshot ticks took, every one of them |
+| `openfsd_v2_tick_period_seconds` | gauge | the time from one tick to the next, which a tick has to fit in (0.033) |
+| `openfsd_v2_ticks_skipped_total` | counter | ticks left out because the server was behind: people saw aircraft move late |
 | `openfsd_v2_writes_limited_total` | counter | v2 flight plans and sector claims refused by the per-session store write limit (1/s, burst 10) |
 | `openfsd_v2_flight_plans_relinked_total` | counter | stored flight plans attached to a v2 session at a login, resume or label change ([flight plans](v2-server.md#flight-plans)) |
 | `openfsd_v2_refused_total{reason="full"\|"per_ip"\|"per_ip_handshake"}` | counter | v2 sessions refused for `--v2-max-sessions` or `--v2-max-per-ip` at login, or new connections dropped before key work from an address at twice its limit |
@@ -205,6 +210,29 @@ Suggested alerts: `openfsd_ready == 0` for 1 min; `openfsd_overloaded == 1`;
 `openfsd_v2_tick_max_seconds > 0.03` or `openfsd_v2_interest_pass_seconds > 0.5` (the pass is
 spread over the ticks: the box is near its limit, see [capacity](v2-server.md#capacity)).
 These and more are ready to load in `deploy/prometheus/openfsd-alerts.yml` (below).
+
+### Live metrics
+
+`GET /metrics/live` is for a program that follows the server closely, such as the
+[Performance page](install.md#performance) of openfsdctl. It has the same access rule as `/metrics` and the same samples,
+without the `# HELP` and `# TYPE` lines. Asking takes nothing from Prometheus: the metrics "since the last scrape"
+begin again only with a request for `/metrics`.
+
+After the samples there is a line for every snapshot tick that is over, of the last 512 (17 s). `?after=N` leaves out
+the ticks up to number N, so a program that asks twice a second misses none of them. A number that is higher than the
+last tick, from before a restart, gives all of them.
+
+```
+now_us 1215489098674
+tick_parts other wait receive interest snapshot send voice fsd web
+tick 625 1215488949353 33198 382 111 23 9 1642 74 27411 144 57 31 97 5366 18 0
+```
+
+A `tick` line has the tick's number, when it began, the time until the next one began, how late it began, how long the
+tick itself took, how many sessions got a snapshot, the STATE records in them, and the longest a voice packet waited in
+the server. Then comes what the event loop's thread did from this tick to the next, in the order of `tick_parts`. All
+times are in microseconds; `now_us` and the beginnings are of one clock, which has no relation to the date. New fields are
+added to the end of a line only.
 
 ### Monitoring files
 

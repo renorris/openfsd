@@ -12,7 +12,7 @@ info:
     * **Envelope.** Most JSON endpoints answer with `{"version":"v1","err":null|string,"data":…}`
       (see `Envelope`). Exceptions, kept for compatibility with existing clients: `/api/v1/fsd-jwt`
       (its own `{success, token, error_msg}` shape), the data feeds under `/api/v1/data/`,
-      `/api/v1/online`, `/api/v1/live` and the operations endpoints (`/healthz`, `/readyz`, `/metrics`).
+      `/api/v1/online`, `/api/v1/live` and the operations endpoints (`/healthz`, `/readyz`, `/metrics`, `/metrics/live`).
     * **Authentication.** Send `Authorization: Bearer <token>`, where the token is either an *access* JWT
       from `POST /api/v1/auth/login` (15 minutes) or an opaque API token (`ofsd_…`) from
       `POST /api/v1/tokens`. The caller's *current* account rating is used, so a token never grants more
@@ -936,6 +936,36 @@ paths:
                 openfsd_ready 1
         "401": { description: A token is configured and the request did not carry it. }
         "403": { description: No token is configured and the client is not on loopback (or came through a proxy). }
+  /metrics/live:
+    get:
+      tags: [operations]
+      operationId: metricsLive
+      summary: Live metrics with every snapshot tick (new)
+      description: |
+        The samples of `/metrics` without comments, then a line for every snapshot tick that is over, of
+        the last 512 (17 s). For a program that follows the server, such as `openfsdctl performance`.
+        The metrics "since the last scrape" do not begin again. Access as for `/metrics`. The fields of a
+        `tick` line are in docs/operations.md; new ones are added to its end.
+      security: [{}, { metricsToken: [] }]
+      parameters:
+        - name: after
+          in: query
+          description: Only the ticks after this number. Higher than the last one (from before a restart), all of them.
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Samples and ticks.
+          content:
+            text/plain:
+              schema: { type: string }
+              example: |
+                openfsd_ready 1
+                now_us 1215489098674
+                tick_parts other wait receive interest snapshot send voice fsd web
+                tick 625 1215488949353 33198 382 111 23 9 1642 74 27411 144 57 31 97 5366 18 0
+        "400": { description: "`after` is not a number." }
+        "401": { description: A token is configured and the request did not carry it. }
+        "403": { description: No token is configured and the client is not on loopback (or came through a proxy). }
 
 components:
   securitySchemes:
@@ -946,7 +976,7 @@ components:
     metricsToken:
       type: http
       scheme: bearer
-      description: The value of the server's `--metrics-token` setting (`/metrics` only).
+      description: The value of the server's `--metrics-token` setting (`/metrics` and `/metrics/live` only).
 
   responses:
     Ok:

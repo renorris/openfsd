@@ -208,7 +208,7 @@ None of these has a flag; the defaults are in `src/http/http.c:http_config_defau
 | API tokens per user | 50 | `src/web/api.c` | refused |
 | Prefiled flight plans: plans per account (within the relink window) | 32 (`WEB_PLANS_PER_ACCOUNT`) | `src/web/api.c:plan_post_work`, `src/web/pages.c` | `409` / form error |
 | Client address for limits | the peer; `X-Forwarded-For` only from `--trusted-proxy` | `src/web/web.c:client_key` | — |
-| `/metrics` | loopback only, or `--metrics-token` | `src/web/ops.c:metrics_allowed` | `403` / `401` |
+| `/metrics`, `/metrics/live` | loopback only, or `--metrics-token` | `src/web/ops.c:metrics_allowed` | `403` / `401` |
 
 ## Cluster (`src/cluster/`)
 

@@ -49,6 +49,34 @@ void loop_remove(loop *l, sock_t s);
  * at once when no socket is registered. */
 int loop_run_once(loop *l, int timeout_ms);
 
+/* Where the time of the loop's thread goes. Every moment belongs to one part,
+ * so the parts together are the time that has passed: it waits, or it does
+ * what loop_part was told last. Costs one look at the clock per change. */
+enum {
+    LOOP_T_OTHER,    /* what has no part of its own */
+    LOOP_T_WAIT,     /* nothing to do: waiting for a socket or the next deadline */
+    LOOP_T_RECEIVE,  /* v2 datagrams: read, decrypted, their messages handled */
+    LOOP_T_INTEREST, /* who sees whom */
+    LOOP_T_SNAPSHOT, /* building and sending each client's snapshot */
+    LOOP_T_SEND,     /* the v2 transport's other datagrams: messages, ACKs, retransmissions */
+    LOOP_T_VOICE,
+    LOOP_T_FSD,      /* plaintext FSD, and the bridge to it */
+    LOOP_T_WEB,      /* the HTTP server */
+    LOOP_T_N
+};
+typedef struct {
+    unsigned long long us[LOOP_T_N];
+    unsigned long long passes; /* of loop_run_once */
+} loop_times;
+
+/* From now on the thread works on this part. Returns the part before, to go
+ * back to: parts nest. Loop thread only; l may be NULL (nothing is counted). */
+unsigned loop_part(loop *l, unsigned part);
+/* All of it until now; zeros for a NULL loop. Loop thread only. */
+void loop_get_times(loop *l, loop_times *out);
+/* "wait", "receive"...: a label for metrics. */
+const char *loop_part_name(unsigned part);
+
 /* Monotonic clock in milliseconds. */
 long long loop_now_ms(void);
 /* The same clock in microseconds, for timing short operations. Thread-safe. */

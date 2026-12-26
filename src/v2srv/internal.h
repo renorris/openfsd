@@ -337,7 +337,10 @@ struct v2srv {
     struct v2s_demo *demo;  /* demo aircraft (demo.c), cfg.demo_pilots of them */
     struct v2s_sweatbox *sbx; /* the sweatbox (sweatbox.c), or NULL: this server has none */
     size_t ndemo_up;        /* of those, flying now */
-    double tick_ms_max;
+    v2srv_tick ticks[V2SRV_TICKS]; /* by number, modulo; the newest is not over yet (snap.c) */
+    uint64_t ntick;              /* its number; 0: none yet */
+    loop_times tick_times;       /* the loop's times and the records sent when it began */
+    unsigned long long tick_records;
     /* per-second rates (housekeeping) */
     long long rate_ms;
     unsigned long long rate_rx_p, rate_tx_p, rate_rx_b, rate_tx_b;
@@ -508,6 +511,9 @@ unsigned v2s_voice_gather(double load);              /* how long frames wait for
 void v2s_voice_serve(v2srv *v);
 void v2s_voice_served(v2srv *v);
 void v2s_voice_stats(v2srv *v, v2srv_stats *out);
+void v2s_voice_scraped(v2srv *v); /* its longest times begin again */
+/* The longest a frame can have waited in this server since the last call, us. */
+uint32_t v2s_voice_wait_take(v2srv *v);
 
 /* sweatbox.c: training aircraft that instructors steer (cfg.sweatbox). All
  * do nothing on a server without one. */

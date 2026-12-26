@@ -414,6 +414,7 @@ struct v2s_voice {
     uint64_t round_at;   /* the last round */
     uint8_t behind;      /* the last read may have left some: read_us is from before it */
     double wait_ms_max;
+    uint64_t wait_us_tick; /* the longest since the last tick began (v2s_voice_wait_take) */
     int serving;
     v2_msg msg;          /* scratch: a RADIO_SET is large */
     v2srv_voice_place spot[ROUTER_RADIOS * ROUTER_SITES]; /* scratch: tell_edges, tell_coupling */
@@ -1599,6 +1600,8 @@ static void flush(struct v2s_voice *x)
         uint64_t end = v2s_clock_us(v), wait = end > x->from_us ? end - x->from_us : 0;
         if ((double)wait / 1000.0 > x->wait_ms_max)
             x->wait_ms_max = (double)wait / 1000.0;
+        if (wait > x->wait_us_tick)
+            x->wait_us_tick = wait;
         budget_wait(x, wait);
     }
 }
@@ -3150,8 +3153,10 @@ static void beat(struct v2s_voice *x)
 void v2s_voice_step(v2srv *v, uint64_t now)
 {
     struct v2s_voice *x = v->voice;
+    unsigned was;
     if (x == NULL)
         return;
+    was = loop_part(v->l, LOOP_T_VOICE);
     at_time(x, now);
     if (v->drv == NULL)
         flush_due(x); /* the owner of the network gave us what there was; the next look is his next call */
@@ -3175,6 +3180,7 @@ void v2s_voice_step(v2srv *v, uint64_t now)
         us = loop_now_us() - t0;
         x->radio_us += (unsigned long long)(us > 0 ? us : 0);
     }
+    (void)loop_part(v->l, was);
 }
 
 uint64_t v2s_voice_next(const v2srv *v)
@@ -3207,8 +3213,10 @@ void v2s_voice_idle(const v2srv *v, uint64_t now)
 void v2s_voice_round(void *ud, tp_driver *d, uint64_t now)
 {
     struct v2s_voice *x = ((v2srv *)ud)->voice;
+    unsigned was;
     if (x == NULL)
         return;
+    was = loop_part(x->v->l, LOOP_T_VOICE);
     at_time(x, now);
     flush_due(x);
     x->behind = tp_driver_rx_more(d) != 0;
@@ -3216,17 +3224,20 @@ void v2s_voice_round(void *ud, tp_driver *d, uint64_t now)
     if (!x->behind)
         x->read_us = now;
     talk_drain(x);
+    (void)loop_part(x->v->l, was);
 }
 
 void v2s_voice_serve(v2srv *v)
 {
     struct v2s_voice *x = v->voice;
     uint64_t now;
+    unsigned was;
     if (x == NULL || v->drv == NULL || v->l == NULL || x->serving || x->ntx == 0)
         return;
     now = v2s_clock_us(v);
     if (now < x->served_us + SERVE_US)
         return;
+    was = loop_part(v->l, LOOP_T_VOICE);
     x->serving = 1;
     x->idle_us = now;
     (void)loop_run_once(v->l, 0); /* the driver reads its sockets, then calls v2s_voice_round */
@@ -3234,6 +3245,7 @@ void v2s_voice_serve(v2srv *v)
     v2s_voice_step(v, now);
     x->serving = 0;
     x->served_us = now;
+    (void)loop_part(v->l, was);
 }
 
 void v2s_voice_served(v2srv *v)
@@ -3524,6 +3536,22 @@ void v2s_voice_free(v2srv *v)
     free(x);
 }
 
+void v2s_voice_scraped(v2srv *v)
+{
+    if (v->voice != NULL)
+        v->voice->slice_ms_max = v->voice->wait_ms_max = v->voice->round_ms_max = 0;
+}
+
+uint32_t v2s_voice_wait_take(v2srv *v)
+{
+    uint64_t us;
+    if (v->voice == NULL)
+        return 0;
+    us = v->voice->wait_us_tick;
+    v->voice->wait_us_tick = 0;
+    return us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+}
+
 void v2s_voice_stats(v2srv *v, v2srv_stats *out)
 {
     struct v2s_voice *x = v->voice;
@@ -3550,13 +3578,10 @@ void v2s_voice_stats(v2srv *v, v2srv_stats *out)
     out->voice_gather_us = gather_us(x);
     out->voice_talk_waiting = x->ntalk;
     out->voice_slice_ms_max = x->slice_ms_max;
-    x->slice_ms_max = 0;
     out->voice_wait_ms_max = x->wait_ms_max;
-    x->wait_ms_max = 0;
     out->voice_rounds = x->rounds;
     out->voice_round_s = (double)x->round_us / 1e6;
     out->voice_round_ms_max = x->round_ms_max;
-    x->round_ms_max = 0;
     for (i = 0; i < V2SRV_VDROP_N; i++)
         out->voice_dropped[i] = x->drop[i];
     if (v->drv != NULL) {

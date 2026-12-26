@@ -10,7 +10,7 @@
  */
 #include "net/loop_impl.h"
 
-#include "net/loop.h"
+#include "net/loop_time.h"
 
 #ifdef LOOP_EPOLL
 
@@ -30,6 +30,7 @@ typedef struct {
 } entry;
 
 struct loop {
+    loop_clock clock; /* first: loop_part */
     int ep;
     entry *tab; /* by descriptor */
     size_t cap, count;
@@ -131,10 +132,13 @@ void loop_remove(loop *l, sock_t s)
 int loop_run_once(loop *l, int timeout_ms)
 {
     int n, i, ran = 0;
+    unsigned was;
     if (l->count == 0)
         return 0;
     l->pass++;
+    was = loop_wait_begin(l, timeout_ms);
     n = epoll_wait(l->ep, l->evs, LOOP_BATCH, timeout_ms);
+    loop_wait_done(l, was);
     if (n < 0) /* a signal is not a failure; the caller treats -1 as fatal */
         return errno == EINTR ? 0 : -1;
     for (i = 0; i < n; i++) {

@@ -588,7 +588,7 @@ ui_size() {
     [ "$ROWS" -gt 0 ] 2>/dev/null || ROWS=24
     [ "$COLS" -gt 0 ] 2>/dev/null || COLS=80
     W=$((COLS - 4))
-    [ $W -gt 100 ] && W=100
+    [ $W -gt "${UI_MAXW:-100}" ] && W=${UI_MAXW:-100}
     [ $W -lt 36 ] && W=36 # smaller than what is drawn at all (ui_draw)
     MARGIN=$((COLS > W ? (COLS - W) / 2 : 0))
     printf -v PAD '%*s' "$MARGIN" ''
@@ -2169,7 +2169,7 @@ ROOT_FACTS() { echo 'node_name|role|edge_id|region|http_base|v2_listen|v2_host|h
 cmd_facts() {
     if [ -n "${NO_ROOT:-}" ] && [ -z "${1:-}" ]; then cmd_facts all | grep -vE "^($(ROOT_FACTS))="; return; fi
     local j v active since
-    printf 'ctl_proto=%s\nctl_version=%s\nctl_can=set-stdin\n' "$CTL_PROTO" "$CTL_VERSION"
+    printf 'ctl_proto=%s\nctl_version=%s\nctl_can=set-stdin perf-feed\n' "$CTL_PROTO" "$CTL_VERSION"
     printf 'hostname=%s\nos=%s\narch=%s\nsystemd=%s\n' "$(hostname)" "$OS_NAME" "$ARCH" "$HAS_SYSTEMD"
     printf 'primary_ip=%s\n' "$(primary_ip)"
     printf 'node_name=%s\n' "$(cat "$ETC/node-name" 2>/dev/null)"
@@ -7532,6 +7532,9 @@ logs [-f] [-n LINES]
 T_help_logs
   -f, --follow      T_help_logs_follow
   -n, --lines N     T_help_logs_lines
+@performance
+performance [SERVER]
+T_help_performance
 @link
 link
 T_help_link
@@ -7944,6 +7947,7 @@ usage() {
     help_lines <<'USAGE'
   status                 T_help_all_status
   logs [-f]              T_help_all_logs
+  performance [SERVER]   T_help_all_performance
   link                   T_help_all_link
 
   start  stop  restart
@@ -10502,6 +10506,7 @@ node_items() { # NAME
     M_INTRO="$t ${v^}. $(role_about "$(case $(fleet_field "$n" 8) in witness | spare) fleet_field "$n" 8 ;; *) echo "$role" ;; esac)")"
     v=$(fleet_fact "$n" version)
     menu_add facts "$T_server_details"
+    case $role:$(fleet_field "$n" 8) in relay:* | *:witness) ;; *) [ "$(fleet_fact "$n" active)" = inactive ] || menu_add perf "$T_perf_title" "$T_perf_tells" ;; esac
     menu_add logs "$T_server_logs" "$T_server_logs_help"
     [ "$(fleet_fact "$n" active)" = inactive ] || menu_add restart "$T_server_restart"
     [ "$(fleet_fact "$n" active)" = active ] && [ "$(fleet_field "$n" 7)" = "" ] && [ "$role" = edge ] && menu_add stop "$T_server_stop" "$T_server_stop_help"
@@ -10530,6 +10535,10 @@ scr_node() { # NAME
         case $def in
         facts) node_details "$n"; ui_view "$(crumb "$T_servers_title" "$n" "$T_server_details")" ;;
         logs) scr_node_logs "$n" ;;
+        perf)
+            if [ "$n" = "$(fleet_self)" ]; then v=''; else v=$n; fi
+            if perf_can "$v"; then scr_perf "$v"; else ui_msg "$(crumb "$T_network_title" "$n" "$T_perf_title")" "$PERF_NO" warn; fi
+            ;;
         fix) mapfile -t VIEW_LINES <<<"$(fleet_fact "$n" why)"$'\n\n'"$(fleet_fact "$n" fix)"; ui_print ;;
         again) fleet_refresh "$n" ;;
         restart) ui_confirm "$(tf T_server_restart_title "$n")" "$T_server_restart_text${who:- $T_server_no_clients}$(net_logins "$n")" yes "$T_server_restart_button" "$T_screen_cancel" && node_do "$(tf T_server_restarting "$n")" "$(tf T_server_restarted "$n")" "$n" restart ;;
@@ -11228,6 +11237,875 @@ scr_language() {
 }
 home_language() { [ "$TEXT_LANGS" = "${TEXT_LANGS%% *}" ] || menu_add language "$T_language_title" "$T_language_tells"; } # else there is nothing to choose
 
+# ---- performance: the live page ----------------------------------------------------------
+#
+# Three parts, joined by pipes. perf_feed runs on the server's machine (over SSH for another server) and says twice a
+# second what the server and the machine count. perf_draw (awk) keeps the history and draws every view into files.
+# scr_perf shows the file of the view that is wanted, so a view changes at once and a slow line never holds the keys.
+PERF_EVERY=0.5
+perf_get() { # URL TOKEN (it does not show in the list of programs)
+    if [ -n "$2" ]; then curl -s -m 2 -w '\nhttp %{http_code}\n' -H @<(printf 'Authorization: Bearer %s\n' "$2") "$1" 2>/dev/null
+    else curl -s -m 2 -w '\nhttp %{http_code}\n' "$1" 2>/dev/null; fi
+}
+perf_feed() { # until nobody reads it any more
+    local base tok body after=0 pid='' page n=0 l st out
+    local -a f
+    base=$(http_base) || { echo "begin"; echo "http 0"; echo "end"; return 1; }
+    tok=$(env_or OPENFSD_METRICS_TOKEN "")
+    page=$(($(getconf PAGESIZE 2>/dev/null || echo 4096) / 1024))
+    trap '' PIPE # a closed pipe is seen where it is written to
+    while :; do
+        body=$(perf_get "$base/metrics/live?after=$after" "$tok")
+        case $body in *$'\ntick '*) l=${body##*$'\ntick '} after=${l%% *} ;; esac
+        out="begin"$'\n'$body$'\n'
+        if [ -r /proc/stat ]; then
+            while read -r l; do case $l in cpu*) out+=$l$'\n' ;; *) break ;; esac; done </proc/stat
+            read -r l </proc/loadavg && out+="load $l"$'\n'
+            f=(0 0)
+            while read -r l st _; do case $l in MemTotal:) f[0]=$st ;; MemAvailable:) f[1]=$st; break ;; esac; done </proc/meminfo
+            out+="mem ${f[*]}"$'\n'
+            # its number: asked again when it is gone, and now and then
+            if [ -z "$pid" ] || [ ! -d "/proc/$pid" ] || [ $((n % 60)) = 0 ]; then
+                pid=$(systemctl show -p MainPID --value openfsd 2>/dev/null)
+                [ "${pid:-0}" != 0 ] || pid=''
+            fi
+            if [ -n "$pid" ] && read -r l 2>/dev/null <"/proc/$pid/stat"; then
+                read -ra f <<<"${l##*) }"
+                out+="proc $pid $((f[11] + f[12])) $((f[21] * page)) ${f[17]}"$'\n'
+            fi
+        fi
+        printf '%send\n' "$out" 2>/dev/null || return 0
+        n=$((n + 1))
+        sleep "$PERF_EVERY"
+    done
+}
+perf_draw() { # DIR: the figures on standard input; "VIEW a|b" on standard output for every view that was drawn
+    local awk=(awk) blocks shades sw bar track colors=0
+    ! awk -W version 2>&1 </dev/null | grep mawk >/dev/null || awk=(awk -W interactive) # or it waits for a full buffer
+    if [ "${G_UTF:-0}" = 1 ] && [ "${TERM:-}" != linux ]; then
+        blocks='▁ ▂ ▃ ▄ ▅ ▆ ▇ █' shades='· ░ ▒ ▓ █' sw='■' bar='━' track='─'
+    else blocks='_ _ - - = = # #' shades='. : + * #' sw='#' bar='=' track='-'; fi
+    case $C_ACC in *'38;5;'*) colors=256 ;; ?*) colors=16 ;; esac
+    export "${!T_perf_@}" T_common_seconds T_common_minutes TEXT_PLURAL # (it runs in a pipe, so nobody else gets them)
+    LC_ALL=C PERF_DIR=$1 PERF_UTF=${G_UTF:-0} PERF_EVERY=$PERF_EVERY PERF_COLORS=$colors PERF_BLOCKS=$blocks PERF_SHADES=$shades \
+        PERF_SWATCH=$sw PERF_BAR=$bar PERF_TRACK=$track PERF_C_0=$C_0 PERF_C_B=$C_B PERF_C_D=$C_D PERF_C_ACC=$C_ACC PERF_C_SEL=$C_SEL \
+        PERF_C_OK=$C_OK PERF_C_WARN=$C_WARN PERF_C_ERR=$C_ERR PERF_G_OK=$G_OK PERF_G_WARN=$G_WARN PERF_G_NO=$G_NO \
+        exec "${awk[@]}" -f <(perf_awk)
+}
+perf_can() { # [NAME]: has it such a page? If not: why, in PERF_NO
+    local can
+    PERF_NO=''
+    if [ -z "${1:-}" ]; then
+        case $(node_role) in relay) PERF_NO=$T_perf_no_relay ;; esac
+        ! is_witness || PERF_NO=$T_perf_no_witness
+        [ -n "$PERF_NO" ] || [ -n "$(http_addr)" ] || PERF_NO=$T_perf_no_website
+        [ -z "$PERF_NO" ]
+        return
+    fi
+    case $(fleet_field "$1" 3):$(fleet_field "$1" 8) in relay:* | *:witness) PERF_NO=$(tf T_perf_no_clients "$1"); return 1 ;; esac
+    can=$(fleet_fact "$1" ctl_can)
+    [ -n "$can" ] || can=$(node_ctl "$1" facts 2>/dev/null </dev/null | sed -n 's/^ctl_can=//p')
+    list_has "${can// /,}" perf-feed && return 0
+    PERF_NO=$(tf T_perf_no_answer "$1")
+    return 1
+}
+perf_source() { if [ -z "$1" ]; then perf_feed; else node_ctl "$1" perf-feed; fi; } # NAME
+perf_open() { # NAME: starts the feed and the drawing. PERF_FD says what was drawn; PERF_PID is the first of them
+    rm -f "$PERF_DIR"/v* "$PERF_DIR/err"
+    PERF_FLIP=()
+    exec {PERF_FD}< <(perf_source "$1" 2>"$PERF_DIR/err" </dev/null | perf_draw "$PERF_DIR" 2>>"$PERF_DIR/err")
+    PERF_PID=$!
+}
+perf_close() {
+    [ -n "${PERF_FD:-}" ] || return 0
+    exec {PERF_FD}<&-
+    kill "$PERF_PID" 2>/dev/null
+    PERF_FD=''
+}
+perf_want() { printf '%s %s %s %s\n' "$W" "$UI_AVAIL" "$view" "$step" >"$PERF_DIR/ctl.new" && mv -f "$PERF_DIR/ctl.new" "$PERF_DIR/ctl"; }
+perf_help() { # -> VIEW_LINES, as wide as the window is now
+    local url
+    local -a WRAP
+    ui_size
+    tf_ T_perf_help_source_is "$(http_base 2>/dev/null)/metrics/live"; url=$R
+    VIEW_LINES=()
+    set -- "$T_perf_help_tick" "$T_perf_help_tick_is" "$T_perf_help_thread" "$T_perf_help_thread_is" \
+        "$T_perf_help_work" "$T_perf_help_work_is" "$T_perf_help_graphs" "$T_perf_help_graphs_is" \
+        "$T_perf_help_took" "$T_perf_help_took_is" "$T_perf_help_voice" "$T_perf_help_voice_is" "$T_perf_help_source" "$url"
+    while [ $# -gt 0 ]; do wrap_ $((W > 100 ? 100 : W)) "$2"; VIEW_LINES+=("$C_B$1$C_0" "${WRAP[@]}" ""); shift 2; done
+}
+scr_perf() { # [NAME]: how a server does, live; without a name the one on this machine
+    local name=${1:-} view=1 step=1 paused=0 dirty=1 title v f gone=0 again=0 i
+    local UI_MAXW=240 # this page uses all of a wide window
+    local -a PERF_FLIP=()
+    run_dir
+    PERF_DIR=$(mktemp -d "$RUN/perf.XXXXXX") || return
+    if [ -n "$name" ]; then title=$(crumb "$T_network_title" "$name" "$T_perf_title"); else title=$T_perf_title; fi
+    UI_RESIZED=1
+    ui_size
+    body_
+    UI_TITLE=$title
+    busy "$T_perf_busy$G_ELL"
+    perf_want
+    perf_open "$name"
+    while :; do
+        # what was drawn since the last look
+        while [ $gone = 0 ] && read -t 0 -u "$PERF_FD"; do
+            if ! read -r -t 2 -u "$PERF_FD" v f; then gone=1 again=$((SECONDS + 3)) dirty=1; break; fi
+            [ $paused = 0 ] || continue
+            PERF_FLIP[v]=$f
+            [ "$v" != "$view" ] || dirty=1
+        done
+        if [ $gone = 1 ] && [ $SECONDS -ge $again ]; then perf_close; perf_open "$name"; gone=0; fi
+        if [ "$UI_RESIZED" = 1 ]; then ui_size; body_; perf_want; dirty=1; fi
+        if [ $dirty = 1 ] && ! ui_behind; then
+            dirty=0
+            f=$PERF_DIR/p$view
+            [ $paused = 1 ] || f=$PERF_DIR/v$view.${PERF_FLIP[view]:-}
+            if [ $gone = 1 ]; then
+                v=$(tail -n 1 "$PERF_DIR/err" 2>/dev/null)
+                if [ -n "$v" ]; then tf_ T_perf_stopped_why "${v%.}"; else R=$T_perf_stopped; fi
+                wrap_ $((W - 2)) "$R$G_ELL"
+                UI_BODY=("$C_ERR$G_NO$C_0 ${WRAP[0]}" "${WRAP[@]:1}")
+            elif [ -s "$f" ]; then mapfile -t UI_BODY <"$f"; fi
+            UI_TITLE=$title
+            UI_HINT="$T_perf_keys_view  $([ $paused = 1 ] && echo "$T_perf_keys_go_on" || echo "$T_perf_keys_pause")  $T_perf_keys_time  $T_perf_keys_help  $T_common_hint_back"
+            if [ $paused = 1 ]; then UI_STEP="$C_WARN$T_perf_paused$C_0"; else UI_STEP="$C_OK$G_DOT$C_0$C_D $T_perf_live"; fi
+            ui_draw
+        fi
+        ui_key 0.1 || continue
+        i=$view
+        case $KEY in
+        [1-6]) view=$KEY ;;
+        tab | right | down | l | j) view=$((view % 6 + 1)) ;;
+        left | up | h | k) view=$(((view + 4) % 6 + 1)) ;;
+        space | p)
+            paused=$((1 - paused)) dirty=1
+            [ $paused = 0 ] || for v in 1 2 3 4 5 6; do cp -f "$PERF_DIR/v$v.${PERF_FLIP[v]:-}" "$PERF_DIR/p$v" 2>/dev/null; done
+            ;;
+        + | =) case $step in 60) step=20 ;; 20) step=6 ;; 6) step=2 ;; *) step=1 ;; esac; perf_want ;;
+        - | _) case $step in 1) step=2 ;; 2) step=6 ;; 6) step=20 ;; *) step=60 ;; esac; perf_want ;;
+        '?') perf_help; UI_STEP=''; ui_view "$(crumb "$title" "$T_perf_help_title")"; UI_RESIZED=1; continue ;; # (KEY is what closed it)
+        resize) dirty=1 ;;
+        esac
+        case $KEY in esc | q) break ;; esac
+        [ "$view" = "$i" ] || { dirty=1; perf_want; }
+    done
+    UI_STEP=''
+    perf_close
+    rm -rf "$PERF_DIR"
+    UI_RESIZED=1 # back to the usual width
+}
+cmd_performance() { # [SERVER]
+    [ $# -le 1 ] || bad_use "$T_perf_one_server"
+    case ${1:-} in -*) bad_use "$(tf T_cli_unknown_option "$1")" ;; esac
+    if [ -n "${1:-}" ] && [ "$1" != "$(fleet_self)" ]; then
+        [ -n "$(fleet_field "$1" 1)" ] || wrong "$(tf T_perf_no_such_server "$1")"
+        perf_can "$1" || die "$PERF_NO"
+    else
+        set --
+        perf_can || die "$PERF_NO"
+    fi
+    ui_open || die "$(tf T_perf_needs_terminal "$(http_base)/metrics")"
+    ui_start
+    scr_perf "$@"
+    ui_stop
+}
+perf_awk() { # the program of perf_draw
+    cat <<'PERFAWK'
+# Reads what perf_feed says, keeps the history and draws the views: view N goes to the file vN.a or vN.b in PERF_DIR,
+# never the one that was named last, and then "N a" or "N b" is said on standard output. In PERF_DIR/ctl is what the
+# screen wants: columns, rows, view, samples per column. Bytes, not characters (LC_ALL=C): vis() counts columns.
+function env(n) { return ENVIRON["PERF_" n] }
+function sp(n) { return n > 0 ? sprintf("%" n "s", "") : "" }
+function rep(s, n,   r) { r = ""; while (n-- > 0) r = r s; return r }
+function vis(s) { gsub(/\033\[[0-9;]*m/, "", s); if (UTF) gsub(/[\200-\277]/, "", s); return length(s) }
+function fit(s, w,   n) {
+    n = vis(s)
+    if (n <= w) return s sp(w - n)
+    gsub(/\033\[[0-9;]*m/, "", s)
+    if (length(s) != vis(s)) gsub(/[\200-\377]+/, "*", s)
+    return substr(s, 1, w > 0 ? w : 0)
+}
+function lfit(s, w,   n) { n = vis(s); return n < w ? sp(w - n) s : fit(s, w) }
+# ---- texts: T_perf_... of install.sh, as its tf and tn make them ----
+function tx(n) { return ENVIRON[n] }
+function tf(n, a, b, c,   s, r, i, k, o, A) {
+    s = ENVIRON[n]; A[1] = a; A[2] = b; A[3] = c; r = ""; k = 0
+    split(ENVIRON[n "_o"], o, " ") # a translation with its arguments in another order
+    while ((i = index(s, "%")) > 0) {
+        r = r substr(s, 1, i - 1)
+        if (substr(s, i + 1, 1) == "%") r = r "%"
+        else { k++; r = r A[k in o ? o[k] : k] }
+        s = substr(s, i + 2)
+    }
+    return r s
+}
+function tn(n, x, a, b) { return tf(n (PLURAL == "one_other" && x == 1 ? "_one" : "_other"), a, b) }
+function max(a, b) { return a > b ? a : b }
+function min(a, b) { return a < b ? a : b }
+
+# ---- numbers as people read them ----
+function num(x,   s, r) {
+    if (x == "") return "-"
+    if (x >= 999999.5) return sprintf("%.1f M", x / 1000000)
+    if (x > 0 && x < 9.95) { s = sprintf("%.1f", x); sub(/\.0$/, "", s); return s }
+    s = sprintf("%d", x + 0.5); r = ""
+    while (length(s) > 3) { r = "," substr(s, length(s) - 2) r; s = substr(s, 1, length(s) - 3) }
+    return s r
+}
+function count(x,   s) { s = num(int(x + 0.5)); return s }
+function ms(x) { return x == "" ? "-" : (x < 9.995 ? sprintf("%.2f ms", x) : x < 99.95 ? sprintf("%.1f ms", x) : num(x) " ms") }
+function pct(x) { return x == "" ? "-" : (x > 0 && x < 9.95 ? sprintf("%.1f %%", x) : sprintf("%d %%", x + 0.5)) }
+function bits(x) { return x == "" ? "-" : (x >= 1e9 ? sprintf("%.1f Gbit/s", x / 1e9) : x >= 9.95e6 ? sprintf("%d Mbit/s", x / 1e6 + 0.5) : x >= 1e6 ? sprintf("%.1f Mbit/s", x / 1e6) : sprintf("%d kbit/s", x / 1e3 + 0.5)) }
+function mb(x) { return x == "" ? "-" : (x >= 10239.5 ? sprintf("%d GB", x / 1024 + 0.5) : x >= 1024 ? sprintf("%.1f GB", x / 1024) : sprintf("%d MB", x + 0.5)) }
+function show(k, x) { return k == "ms" ? ms(x) : k == "%" ? pct(x) : k == "b" ? bits(x) : k == "mb" ? mb(x) : num(x) }
+function scale(k, x) { # the number at the top of a graph: it is a round one
+    if (k == "ms") return (x + 0) " ms"
+    if (k == "%") return x " %"
+    if (k == "b") return x >= 1e9 ? x / 1e9 " Gbit" : x >= 1e6 ? x / 1e6 " Mbit" : x / 1e3 " kbit"
+    if (k == "mb") return x >= 1024 ? int(x / 102.4 + 0.5) / 10 " GB" : x " MB"
+    return x < 1 ? x : num(x)
+}
+function nice(x, least,   e) { # the next of 1, 2, 5, 10...
+    if (x < least) x = least
+    e = 1
+    while (e * 10 <= x) e *= 10
+    while (e > x) e /= 10
+    return x <= e * 1.0001 ? e : x <= e * 2.0001 ? e * 2 : x <= e * 5.0001 ? e * 5 : e * 10
+}
+
+# ---- drawing: cells of one row, a colour is only said when it changes ----
+function cell(st, ch) { if (st != CUR) { OUT = OUT (CUR != "" ? C0 : "") st; CUR = st } OUT = OUT ch }
+function row(   r) { r = OUT (CUR != "" ? C0 : ""); OUT = CUR = ""; return r }
+function add(s) { if (NL < H) L[++NL] = s }
+function gap() { if (ROOMY && NL < H) L[++NL] = "" }
+function swatch(p) { return PC[p] SW C0 }
+# A graph of a series, a column per STEP samples, the newest on the right: solid up to the average, pale up to the
+# highest. Rows G[1..h], each w wide. hi: the series of the highest ("": the same).
+function area(name, hi, w, h, top,   c, r, i, a, b, x, n, s, upto, first, base, z) {
+    upto = int(NS / STEP)
+    for (c = 1; c <= w; c++) {
+        first = (upto - w + c) * STEP
+        s = n = 0; b = -1
+        for (i = first; i < first + STEP; i++) {
+            if (i < 1 || i > NS || i <= NS - HN) continue
+            x = V[name, i % HN]
+            if (x == "") continue
+            s += x; n++
+            if (hi != "") x = V[hi, i % HN]
+            if (x > b) b = x
+        }
+        GA[c] = n ? s / n / top * h * 8 : -1
+        GB[c] = b / top * h * 8
+        if (n && s > 0 && GA[c] < 1) GA[c] = 1
+        if (n && GB[c] < GA[c]) GB[c] = GA[c]
+    }
+    for (r = 1; r <= h; r++) {
+        base = (h - r) * 8
+        for (c = 1; c <= w; c++) {
+            if (GA[c] < 0) { cell("", " "); continue }
+            a = int(GA[c] - base + 0.5); b = int(GB[c] - base + 0.5)
+            if (a >= 8) cell(CA, BL[8])
+            else if (b <= 0 && a <= 0) { if (r == h) cell(CD, BL[1]); else cell("", " ") }
+            else if (a <= 0) cell(CP, BL[b > 8 ? 8 : b])
+            else if (b > a && BG && b >= 8) cell(CA BGP, BL[a])
+            else cell(CA, BL[a])
+        }
+        G[r] = row()
+    }
+}
+# Columns made of parts, one on the other. SK[c, p], p = 1..PN: the parts of column c; -1 in SK[c, 1]: no such column.
+function stack(w, h, top,   c, r, p, base, sum, z, n, m, one, two, lg, sm, lo) {
+    for (c = 1; c <= w; c++) {
+        SE[c, 0] = 0; sum = 0
+        for (p = 1; p <= PN; p++) { sum += SK[c, p]; SE[c, p] = int(sum / top * h * 8 + 0.5) }
+        if (sum > 0 && SE[c, PN] == 0) { SE[c, PN] = 1 }
+    }
+    for (r = 1; r <= h; r++) {
+        base = (h - r) * 8
+        for (c = 1; c <= w; c++) {
+            if (SK[c, 1] < 0) { cell("", " "); continue }
+            if (SE[c, PN] <= base) { if (r == h) cell(CD, BL[1]); else cell("", " "); continue }
+            # A cell has two colours at most: those of the two parts with the most of it. Where the column ends in
+            # this cell only one, as the rest of it is empty.
+            n = min(8, SE[c, PN] - base); one = two = lg = sm = 0
+            for (p = 1; p <= PN; p++) {
+                m = min(8, SE[c, p] - base) - max(0, SE[c, p - 1] - base)
+                if (m <= 0) continue
+                if (m > lg) { two = one; sm = lg; one = p; lg = m }
+                else if (m > sm) { two = p; sm = m }
+            }
+            if (!PARTS) cell(CA, BL[n])
+            else if (n < 8 || !two) cell(PC[one], BL[n])
+            else { lo = min(one, two); z = max(1, min(7, SE[c, lo] - base)); cell(PC[lo] PB[one + two - lo], BL[z]) }
+        }
+        G[r] = row()
+    }
+}
+# A line of w cells divided among n shares F[1..n] (together at most 1); the rest is a pale track.
+function meter(w, n,   i, c, e, k, r) {
+    k = e = 0
+    for (i = 1; i <= n; i++) {
+        e += F[i]
+        c = int(e * w + 0.5)
+        if (F[i] > 0 && c == k && k < w && e * w - k > 0.2) c++
+        if (c > w) c = w
+        if (c > k) cell(FC[i], rep(BAR, c - k))
+        if (c > k) k = c
+    }
+    if (k < w) cell(CD, rep(TRACK, w - k))
+    return row()
+}
+# A graph with its words on the left and its scale on the right, as h lines of BLK k. Every line is w wide.
+function strip(k, w, h, name, kind, ser, hi, least, sub1, sub2, fixed,   lw, rw, gw, top, r, l) {
+    lw = w < 60 ? 22 : 25; rw = w < 50 ? 0 : 9; gw = w - lw - 2 - rw
+    top = fixed ? fixed : nice(peak(hi != "" ? hi : ser, gw * STEP) * 1.02, least)
+    area(ser, hi, gw, h, top)
+    for (r = 1; r <= h; r++) {
+        l = ""
+        if (r == 1) { l = show(kind, last(ser)); l = CB fit(name, lw - vis(l) - 1) C0 " " CB l C0 }
+        else if (r == 2) l = CD lfit(sub1, lw) C0
+        else if (r == 3) l = CD lfit(sub2, lw) C0
+        BLK[k, r] = fit(l, lw) "  " G[r] (rw ? " " CD fit(r == 1 ? scale(kind, top) : r == h ? "0" : "", rw - 1) C0 : "")
+    }
+}
+# Strips 1..n of h lines in cols columns of width cw, and under them the time.
+function tall(k) { return PLH + (int((k - 1) / PLC) < PLX) }
+function place(n, cols, cw, space,   i, c, r, s) {
+    for (i = 1; i <= n; i += cols) {
+        for (r = 1; r <= tall(i); r++) {
+            s = BLK[i, r]
+            for (c = 1; c < cols; c++) s = s "    " (i + c <= n ? BLK[i + c, r] : "")
+            add(s)
+        }
+        if (space && i + cols <= n) add("")
+    }
+    s = ruler(cw)
+    if (cols == 2) s = s "    " s
+    add(s)
+}
+function span(s) { return s < 120 ? tf("T_common_seconds", s) : tf("T_common_minutes", int(s / 60 + 0.5)) }
+function ends(gw, s,   a, b) { # under a graph of gw columns: when its left end was, s seconds ago
+    a = tf("T_perf_ago", span(int(s + 0.5))); b = tx("T_perf_now")
+    return a sp(gw - vis(a) - vis(b)) b
+}
+function ruler(w,   lw, rw, gw) { # what the left and right ends of a strip's graph are
+    lw = w < 60 ? 22 : 25; rw = w < 50 ? 0 : 9; gw = w - lw - 2 - rw
+    return CD sp(lw + 2) ends(gw, gw * STEP * EVERY) sp(rw) C0
+}
+# How many strips of the n fit, in how many columns and how high: PLN PLC PLW PLH PLS
+function plan(n, rows,   per) {
+    PLC = W >= 136 && n > 1 ? 2 : 1
+    PLW = PLC == 2 ? int((W - 4) / 2) : W
+    rows -= 1 # the time
+    per = int((n + PLC - 1) / PLC)
+    while (per > 1 && per * 2 > rows) per--
+    PLS = rows >= per * 4 - 1
+    PLH = int((rows - (PLS ? per - 1 : 0)) / per)
+    if (PLH < 1) PLH = 1
+    PLX = rows - (PLS ? per - 1 : 0) - per * PLH
+    if (PLH >= 12) { PLH = 12; PLX = 0 }
+    PLN = min(n, per * PLC)
+}
+
+# ---- history ----
+function put(name, v) { V[name, NS % HN] = v }
+function last(name) { return V[name, NS % HN] }
+function peak(name, n,   i, m, x) { m = 0; for (i = max(1, NS - n + 1); i <= NS; i++) { x = V[name, i % HN]; if (x > m) m = x } return m }
+function mean(name, n,   i, s, k, x) { s = k = 0; for (i = max(1, NS - n + 1); i <= NS; i++) { x = V[name, i % HN]; if (x != "") { s += x; k++ } } return k ? s / k : "" }
+function total(name, n,   i, s) { s = 0; for (i = max(1, NS - n + 1); i <= NS; i++) s += V[name, i % HN]; return s }
+function has(k) { return k in M }
+function rate(k) { return DT > 0 && k in M && k in P && M[k] >= P[k] ? (M[k] - P[k]) / DT : "" }
+function delta(k) { return k in M && k in P && M[k] > P[k] ? M[k] - P[k] : 0 }
+
+# How long ticks take, as a histogram with steps of 4 % over the last TW ticks: any share of them is read from it.
+function bin(us) { return us < 1 ? 0 : int(log(us) / LSTEP) }
+function tick(   i, p, o, b) {
+    if ($2 + 0 <= TL) return
+    TL = $2 + 0; NT++
+    i = NT % TN
+    if (NT > TW) { o = (NT - TW) % TN; HB[bin(T[o, "t"])]--; if (T[o, "l"] > LATE) HL-- }
+    T[i, "t"] = $6; T[i, "l"] = $5; T[i, "w"] = $4
+    HB[bin($6)]++
+    if ($5 > LATE) HL++
+    for (p = 1; p <= PN; p++) T[i, p] = 0
+    for (p = 10; p <= NF; p++) if ((o = TP[p - 9]) > 0) T[i, o] += $p
+    # of this sample
+    SN++; SS += $6; if ($6 > SM) SM = $6
+    if ($5 > SLM) SLM = $5
+    if ($9 > SVW) SVW = $9
+    b = $6 / 1000
+    for (p = 1; p < HR && b < HE[p]; p++);
+    SH[p]++
+}
+function share(q,   n, i, c) { # the time that q of the ticks are under, ms
+    n = min(NT, TW)
+    if (!n) return ""
+    c = 0
+    for (i = 0; i <= 420; i++) { c += HB[i]; if (c >= q * n) return exp((i + 1) * LSTEP) / 1000 }
+    return ""
+}
+
+# ---- a sample is complete ----
+function sample(   k, p, sum, d, i, n, tot, idle) {
+    NS++
+    UP = CODE == 200
+    if (UP) {
+        if (has("now_us")) {
+            DT = ("now_us" in P) && P["process_start_time_seconds"] == M["process_start_time_seconds"] ? (M["now_us"] - P["now_us"]) / 1e6 : 0
+            if (DT < 0) DT = 0
+        }
+        sum = 0
+        for (i = 1; i <= NP; i++) { X[i] = delta("openfsd_loop_seconds_total{part=\"" PK[i] "\"}"); sum += X[i] }
+        d = delta("openfsd_loop_seconds_total{part=\"wait\"}"); sum += d
+        if (DT > 0 && sum > 0) {
+            for (i = 1; i <= NP; i++) put("p" i, X[i] / sum * 100)
+            put("busy", 100 - d / sum * 100)
+            put("loops", rate("openfsd_loop_passes_total"))
+        }
+        PERIOD = has("openfsd_v2_tick_period_seconds") ? M["openfsd_v2_tick_period_seconds"] * 1000 : 0
+        put("tick", SN ? SS / SN / 1000 : ""); put("tickmax", SN ? SM / 1000 : "")
+        put("late", SN ? SLM / 1000 : ""); put("vwait", SN ? SVW / 1000 : "")
+        for (i = 1; i <= HR; i++) put("h" i, SN ? SH[i] / SN : "")
+        put("skipped", delta("openfsd_v2_ticks_skipped_total"))
+        if (has("openfsd_v2_connections")) put("clients", M["openfsd_v2_sessions{role=\"pilot\"}"] + M["openfsd_v2_sessions{role=\"atc\"}"] + M["openfsd_v2_sessions{role=\"observer\"}"])
+        put("pin", rate("openfsd_v2_received_packets_total")); put("pout", rate("openfsd_v2_sent_packets_total"))
+        put("bin", (k = rate("openfsd_v2_received_bytes_total")) == "" ? "" : k * 8); put("bout", (k = rate("openfsd_v2_sent_bytes_total")) == "" ? "" : k * 8)
+        put("sin", rate("openfsd_v2_states_received_total")); put("sout", rate("openfsd_v2_state_records_sent_total"))
+        put("min", rate("openfsd_v2_messages_received_total")); put("mout", rate("openfsd_v2_messages_sent_total"))
+        VOICE = M["openfsd_v2_voice_enabled"] + 0
+        put("talk", M["openfsd_v2_voice_transmitting"]); put("vin", rate("openfsd_v2_voice_received_datagrams_total")); put("vout", rate("openfsd_v2_voice_sent_datagrams_total"))
+        put("http", rate("openfsd_http_connections_accepted_total"))
+        put("queue", M["openfsd_worker_queue_depth"])
+        n = delta("openfsd_store_latency_seconds_count")
+        if (n) STORE = delta("openfsd_store_latency_seconds_sum") / n * 1000
+        for (i = 1; i <= NLOSS; i++) put("x" i, delta(LK[i]))
+        for (i = 1; i <= NDROP; i++) put("d" i, delta("openfsd_v2_voice_dropped_total{reason=\"" DK[i] "\"}"))
+        k = 0
+        for (i = 1; i <= NHS; i++) k += delta(HK[i])
+        put("hs", k)
+        for (k in M) P[k] = M[k]
+        STARTED = 1
+    } else {
+        for (i in BLANK) put(i, "")
+        for (i = 1; i <= NP; i++) put("p" i, "")
+        for (i = 1; i <= HR; i++) put("h" i, "")
+        for (i = 1; i <= NLOSS; i++) put("x" i, "")
+        for (i = 1; i <= NDROP; i++) put("d" i, "")
+        delete P["now_us"]
+    }
+    # the machine
+    NC = 0
+    for (i = 0; ("cpu" i) in Q; i++) {
+        NC++
+        tot = Q["cpu" i, "t"] - QP["cpu" i, "t"]; idle = Q["cpu" i, "i"] - QP["cpu" i, "i"]
+        CORE[NC] = tot > 0 ? 100 - idle / tot * 100 : 0
+        if (CORE[NC] < 0) CORE[NC] = 0
+    }
+    tot = Q["cpu", "t"] - QP["cpu", "t"]; idle = Q["cpu", "i"] - QP["cpu", "i"]
+    put("cpuall", NC && tot > 0 && (("cpu", "t") in QP) ? 100 - idle / tot * 100 : "")
+    put("steal", NC && tot > 0 && (("cpu", "t") in QP) ? (Q["cpu", "s"] - QP["cpu", "s"]) / tot * 100 : "")
+    put("cpu", NC && tot > 0 && Q["pid"] != "" && Q["pid"] == QP["pid"] ? max(0, (Q["proc"] - QP["proc"]) / (tot / NC) * 100) : "")
+    put("rss", Q["pid"] != "" ? Q["rss"] / 1024 : "")
+    put("memused", Q["memtotal"] ? (Q["memtotal"] - Q["memfree"]) / 1024 : "")
+    for (k in Q) QP[k] = Q[k]
+}
+
+# ---- the words at the top of every view ----
+function tabs(v,   i, s, n, long) {
+    n = 0
+    for (i = 1; i <= NV; i++) n += vis(VN[i]) + 5
+    long = n <= W
+    for (i = 1; i <= NV; i++) {
+        if (i == v) s = s (CSEL != "" ? CSEL " " i " " VN[i] " " C0 : "[" i " " VN[i] "]")
+        else s = s " " CD i C0 (long ? " " VN[i] : "") " "
+        s = s (long ? " " : "")
+    }
+    add(s)
+}
+# How it is, in one sentence. KIND ok, warn, err.
+function verdict(   n, q, b, r) {
+    n = int(10 / EVERY)
+    if (!UP) { KIND = "err"; return CODE == 404 ? tx("T_perf_old") : CODE == 401 || CODE == 403 ? tx("T_perf_refused") : STARTED ? tx("T_perf_silent_before") : tx("T_perf_silent") }
+    b = mean("busy", n)
+    if (PERIOD) {
+        q = share(0.99); r = total("skipped", n)
+        if (r > 0) { KIND = "err"; return tn("T_perf_behind", r, count(r)) }
+        if (q > PERIOD) { KIND = "err"; return tf("T_perf_slow", ms(PERIOD)) }
+        if (q > PERIOD / 2) { KIND = "warn"; return tf("T_perf_nearly", pct(q / PERIOD * 100)) }
+    }
+    if (M["openfsd_overloaded"] > 0) { KIND = "warn"; return tx("T_perf_overloaded") }
+    if (b != "" && b > 80) { KIND = "warn"; return tf("T_perf_limit_near", pct(b)) }
+    if (VOICE && peak("vwait", n) > 60) { KIND = "warn"; return tf("T_perf_voice_waits", ms(peak("vwait", n))) }
+    KIND = "ok"
+    if (b == "") return tx("T_perf_first")
+    if (W < 60 || H < 10) return tf("T_perf_well_busy", pct(b))
+    if (PERIOD && NT) return tf("T_perf_well_ticks", ms(mean("tick", n)), ms(PERIOD), pct(100 - b))
+    return tf("T_perf_well", pct(100 - b))
+}
+function icon(k) { return k == "ok" ? COK GOK C0 : k == "warn" ? CWARN GWARN C0 : CERR GNO C0 }
+function say(s,   w, line, n, a, i) { # an icon and a sentence, on as many lines as it needs
+    s = verdict(); n = split(s, a, " "); line = ""; w = 0
+    for (i = 1; i <= n; i++) {
+        if (vis(line) + vis(a[i]) + 1 > W - 2) { add((w++ ? "  " : icon(KIND) " ") line); line = "" }
+        line = line (line == "" ? "" : " ") a[i]
+    }
+    add((w ? "  " : icon(KIND) " ") line)
+}
+function text(s, st,   n, a, i, line) { # words over as many lines as they need
+    n = split(s, a, " "); line = ""
+    for (i = 1; i <= n; i++) {
+        if (vis(line) + vis(a[i]) + 1 > W) { add(st line C0); line = "" }
+        line = line (line == "" ? "" : " ") a[i]
+    }
+    add(st line C0)
+}
+function note(mark, s,   n, a, i, line, w) { # the same, for under the graphs: kept until they are laid out
+    n = split(s, a, " "); line = ""; w = 0
+    for (i = 1; i <= n; i++) {
+        if (vis(line) + vis(a[i]) + 1 > W - 2) { ND[++NN] = (w++ ? "  " : mark " ") line; line = "" }
+        line = line (line == "" ? "" : " ") a[i]
+    }
+    ND[++NN] = (w ? "  " : mark " ") line
+}
+function notes(   i) { for (i = 1; i <= NN; i++) add(ND[i]) }
+function head(v) { NL = NN = 0; ROOMY = H >= 17; tabs(v); gap() }
+function begun() { return STARTED && NS > 1 }
+
+# ---- the views ----
+function overview(   n, k, l) {
+    head(1); say(); gap()
+    if (!begun()) return
+    n = 0
+    if (PERIOD) O[++n] = "tick"
+    O[++n] = "busy"
+    if (PERIOD) O[++n] = "clients"
+    if (NC) O[++n] = "cpu"
+    if (PERIOD) { O[++n] = "pout"; O[++n] = "pin" }
+    if (VOICE) O[++n] = "vwait"
+    if (NC) O[++n] = "rss"
+    plan(n, H - NL)
+    for (k = 1; k <= PLN; k++) {
+        l = O[k]
+        if (l == "tick") strip(k, PLW, tall(k), tx("T_perf_tick"), "ms", "tick", "tickmax", 1, W < 60 ? tf("T_perf_limit", ms(PERIOD)) : tf("T_perf_under", ms(share(0.99))), W < 60 ? "" : tf("T_perf_limit", ms(PERIOD)))
+        else if (l == "busy") strip(k, PLW, tall(k), tx("T_perf_main_thread"), "%", "busy", "", 5, tf("T_perf_highest", pct(peak("busy", 120))), tx("T_perf_all_it_can"))
+        else if (l == "clients") strip(k, PLW, tall(k), tx("T_perf_people"), "n", "clients", "", 5, people("T_perf_pilots", "pilot"), people("T_perf_controllers", "atc"))
+        else if (l == "cpu") strip(k, PLW, tall(k), tx("T_perf_processor"), "%", "cpu", "", 10, tf("T_perf_one_core", NC), tf("T_perf_machine", pct(last("cpuall"))))
+        else if (l == "pout") strip(k, PLW, tall(k), tx("T_perf_packets_out"), "n", "pout", "", 10, bits(last("bout")))
+        else if (l == "pin") strip(k, PLW, tall(k), tx("T_perf_packets_in"), "n", "pin", "", 10, bits(last("bin")))
+        else if (l == "vwait") strip(k, PLW, tall(k), tx("T_perf_voice_wait"), "ms", "vwait", "", 1, tf("T_perf_talking_now", count(last("talk"))), tx("T_perf_longest_here"))
+        else strip(k, PLW, tall(k), tx("T_perf_memory"), "mb", "rss", "", 64, NC ? tf("T_perf_of_size", mb(Q["memtotal"] / 1024)) : "")
+    }
+    place(PLN, PLC, PLW, PLS)
+}
+function people(n, role,   x) { x = M["openfsd_v2_sessions{role=\"" role "\"}"]; return tn(n, x, count(x)) }
+function join(s, t) { return s == "" ? t : vis(s) + vis(t) + 3 <= W ? s "   " t : s }
+function noticks() {
+    text(UP && has("openfsd_ready") ? tx("T_perf_no_ticks") : tx("T_perf_no_ticks_yet"), CD)
+}
+function legend(   p, n, w, in_) { # LG[1..n]: what the colours are
+    if (!PARTS) return 0
+    in_ = W < 60 ? 0 : 9; n = 1; LG[1] = sp(in_); w = in_
+    for (p = 1; p <= PN; p++) {
+        if (w + vis(PL[p]) + 2 > W) { LG[++n] = sp(in_); w = in_ }
+        LG[n] = LG[n] (w > in_ ? "   " : "") swatch(p) " " PL[p]; w += vis(PL[p]) + 5
+    }
+    return n > 1 && H < 13 ? 0 : n
+}
+function ticks(   w, h, c, p, i, top, r, rows, x, n, s, m, lab, tot, a, b, k) {
+    head(2)
+    if (!PERIOD || !NT) { say(); gap(); noticks(); return }
+    if (H >= 13) { text(tx("T_perf_ticks_about"), CD); gap() }
+    w = W - 9
+    rows = H - NL >= HR + 11 ? HR + 2 : 0 # the table below
+    k = legend()
+    h = min(24, H - NL - 3 - k - rows)
+    if (h < 2) h = 2
+    m = 0
+    for (c = 1; c <= w; c++) {
+        i = NT - w + c
+        if (i < 1) { SK[c, 1] = -1; for (p = 2; p <= PN; p++) SK[c, p] = 0; continue }
+        n = 0
+        for (p = 1; p <= PN; p++) { SK[c, p] = T[i % TN, p] / 1000; n += SK[c, p] }
+        if (n > m) m = n
+    }
+    top = nice(m * 1.02, 1)
+    if (top > PERIOD * 0.6 && m <= PERIOD) top = PERIOD
+    stack(w, h, top)
+    for (r = 1; r <= h; r++) add(CD lfit(r == 1 ? scale("ms", int(top * 10 + 0.5) / 10) : r == h ? "0" : "", 8) C0 " " G[r])
+    add(CD sp(9) ends(w, w * PERIOD / 1000) C0)
+    for (r = 1; r <= k; r++) add(LG[r])
+    if (NL + 1 < H) add("")
+    n = total("skipped", 120)
+    s = tf(W >= 112 ? "T_perf_typical_tick" : "T_perf_typical", CB ms(share(0.5)) C0)
+    s = join(s, tf("T_perf_longest", CB ms(peak("tickmax", 120)) C0))
+    x = n ? CERR GNO C0 " " tf("T_perf_left_out", count(n)) : COK GOK C0 " " tx("T_perf_none_left_out")
+    if (n) { s = join(s, x); x = "" }
+    s = join(s, tf("T_perf_under", CB ms(share(0.99)) C0))
+    s = join(s, tf("T_perf_limit", CB ms(PERIOD) C0))
+    add(x != "" ? join(s, x) : s)
+    if (H - NL < HR + 2) return
+    add("")
+    k = W - 14 - 25
+    add(CD fit(tx("T_perf_head_took"), 14) fit(tf("T_perf_head_last", span(int(k * STEP * EVERY + 0.5))), k) "  " fit(tx("T_perf_head_share"), 23) C0)
+    for (r = 1; r <= HR; r++) {
+        lab = r == 1 ? tf("T_perf_took_over", HE[1]) : r == HR ? tf("T_perf_took_under", HE[HR - 1]) : tf("T_perf_took_from", HE[r], HE[r - 1])
+        a = 0; x = 0
+        for (i = max(1, NS - 119); i <= NS; i++) if (V["h" r, i % HN] != "") { a += V["h" r, i % HN]; x++ }
+        a = x ? a / x : 0
+        for (c = 1; c <= k; c++) {
+            b = x = 0
+            for (i = (int(NS / STEP) - k + c) * STEP; i < (int(NS / STEP) - k + c + 1) * STEP; i++)
+                if (i >= 1 && i <= NS && i > NS - HN && V["h" r, i % HN] != "") { b += V["h" r, i % HN]; x++ }
+            if (x) b /= x
+            cell(b == 0 ? "" : CA, b == 0 ? " " : HM[b < 0.1 ? 1 : b < 0.3 ? 2 : b < 0.6 ? 3 : b < 0.9 ? 4 : 5])
+        }
+        F[1] = a; FC[1] = CA
+        add(CD fit(lab, 14) C0 row() "  " meter(14, 1) " " lfit(a > 0 && a < 0.001 ? "<0.1 %" : pct(a * 100), 8))
+    }
+}
+function loopview(   w, p, i, k, s, n, sum, busy, h, c, r, top, m, bw, nw, a, x, kw, wide) {
+    head(3)
+    if (!begun() || last("busy") == "") { say(); return }
+    n = int(5 / EVERY)
+    busy = mean("busy", n)
+    if (H >= 13) { text(tx("T_perf_work_about"), CD); gap() }
+    sum = 0
+    for (i = 1; i <= NP; i++) { A[i] = mean("p" i, n) + 0; sum += A[i] }
+    for (p = 1; p <= PN; p++) F[p] = 0
+    for (i = 1; i <= NP; i++) { p = TP2[i]; F[p] += A[i] / 100; FC[p] = PC[p] }
+    s = tx("T_perf_main_thread") "  " CB pct(busy) C0
+    add(s "  " meter(W - vis(s) - 2, PN))
+    if (NL + 1 < H) add("")
+    # a line for each part: its share of the work, how much of a second, and how that went
+    wide = W >= 120
+    bw = W >= 96 ? 20 : W >= 60 ? 12 : 9
+    nw = W < 52 ? 16 : 22
+    kw = W - 2 - nw - bw - 7 - 13 - (wide ? 40 : 0) - 2
+    if (H - NL > NP) add(CD fit("  " tx("T_perf_head_work"), nw + 2) fit(tx("T_perf_head_part"), bw + 7) (W < 52 ? "" : " " lfit(tx("T_perf_head_second"), 12)) (kw > 5 ? "  " fit(tf("T_perf_head_last", span(int(kw * EVERY + 0.5))), kw) : "") C0)
+    n = 0
+    for (i = 1; i <= NP; i++) { x = 0; for (p = 1; p <= NP; p++) if (A[p] > A[i] || A[p] == A[i] && p < i) x++; RANK[i] = x }
+    k = H - NL
+    for (i = 1; i <= NP; i++) {
+        if (RANK[i] >= k) continue
+        p = TP2[i]
+        x = sum > 0 ? A[i] / sum : 0
+        F[1] = x; FC[1] = PC[p]
+        s = swatch(p) " " fit(PT[i], nw) meter(bw, 1) lfit(pct(x * 100), 7) (W < 52 ? "" : " " lfit(ms(A[i] * 10), 12))
+        if (kw > 5) { m = max(0.1, peak("p" i, kw)); s = s "  " spark("p" i, kw, m, PC[p]) }
+        if (wide) s = s "  " CD fit(PW[i], 38) C0
+        add(s)
+    }
+    h = min(24, H - NL - 2)
+    if (h < 3) return
+    add("")
+    w = W - 9; m = 0
+    for (c = 1; c <= w; c++) {
+        for (p = 1; p <= PN; p++) SK[c, p] = 0
+        a = 0
+        for (i = (int(NS / STEP) - w + c) * STEP; i < (int(NS / STEP) - w + c + 1) * STEP; i++) {
+            if (i < 1 || i > NS || V["busy", i % HN] == "") continue
+            a++
+            for (p = 1; p <= NP; p++) SK[c, TP2[p]] += V["p" p, i % HN]
+        }
+        if (!a) { SK[c, 1] = -1; continue }
+        s = 0
+        for (p = 1; p <= PN; p++) { SK[c, p] /= a; s += SK[c, p] }
+        if (s > m) m = s
+    }
+    top = min(100, nice(m * 1.02, 2))
+    stack(w, h, top)
+    for (r = 1; r <= h; r++) add(CD lfit(r == 1 ? top " %" : r == h ? "0" : "", 8) C0 " " G[r])
+    add(CD sp(9) ends(w, w * STEP * EVERY) C0)
+}
+function spark(name, w, top, st,   c, x) { # one line
+    for (c = 1; c <= w; c++) {
+        x = NS - w + c < 1 ? "" : V[name, (NS - w + c) % HN]
+        if (x == "") cell("", " ")
+        else if (x <= 0) cell(CD, BL[1])
+        else { x = int(x / top * 8 + 0.5); cell(st, BL[x < 1 ? 1 : x > 8 ? 8 : x]) }
+    }
+    return row()
+}
+function traffic(   n, k, i, s) {
+    head(4)
+    if (!has("openfsd_v2_connections") || !begun()) { say(); if (STARTED) { gap(); text(tx("T_perf_no_traffic"), CD) } return }
+    n = 8
+    O[1] = "pin"; O[2] = "pout"; O[3] = "bin"; O[4] = "bout"; O[5] = "sin"; O[6] = "sout"; O[7] = "min"; O[8] = "mout"
+    for (i = 1; i <= NLOSS; i++) if ((s = total("x" i, 120))) note(CWARN GWARN C0, tn(LT[i], s, CB count(s) C0))
+    if (!NN) note(COK GOK C0, tx("T_perf_lost_nothing"))
+    s = total("hs", 120)
+    if (s) note(" ", tn("T_perf_lost_connections", s, CB count(s) C0))
+    plan(n, H - NL - max(1, min(NN, int((H - NL) / 4))) - ROOMY)
+    if (PLC == 1) for (i = 1; i < 8; i += 2) { s = O[i]; O[i] = O[i + 1]; O[i + 1] = s } # what goes out is more
+    for (k = 1; k <= PLN; k++) {
+        i = O[k]
+        if (i == "pin") strip(k, PLW, tall(k), tx("T_perf_packets_in"), "n", i, "", 10, last("clients") > 0 ? tf("T_perf_each_client", num(last("pin") / last("clients"))) : "")
+        else if (i == "pout") strip(k, PLW, tall(k), tx("T_perf_packets_out"), "n", i, "", 10, last("clients") > 0 ? tf("T_perf_each_client", num(last("pout") / last("clients"))) : "")
+        else if (i == "bin") strip(k, PLW, tall(k), tx("T_perf_data_in"), "b", i, "", 1e4, tf("T_perf_since_start", mb(M["openfsd_v2_received_bytes_total"] / 1048576)))
+        else if (i == "bout") strip(k, PLW, tall(k), tx("T_perf_data_out"), "b", i, "", 1e4, tf("T_perf_since_start", mb(M["openfsd_v2_sent_bytes_total"] / 1048576)))
+        else if (i == "sin") strip(k, PLW, tall(k), tx("T_perf_positions_in"), "n", i, "", 5, tx("T_perf_from_aircraft"))
+        else if (i == "sout") strip(k, PLW, tall(k), tx("T_perf_positions_out"), "n", i, "", 5, tf("T_perf_in_view", count(M["openfsd_v2_visible_pairs"])))
+        else if (i == "min") strip(k, PLW, tall(k), tx("T_perf_messages_in"), "n", i, "", 5, tx("T_perf_messages_are"))
+        else strip(k, PLW, tall(k), tx("T_perf_messages_out"), "n", i, "", 5, tx("T_perf_messages_are"))
+    }
+    place(PLN, PLC, PLW, PLS)
+    gap()
+    notes()
+}
+function voiceview(   n, k, i, s) {
+    head(5)
+    if (!begun()) { say(); return }
+    if (!VOICE) { text(has("openfsd_v2_connections") ? tx("T_perf_voice_off") : tx("T_perf_no_voice"), CD); return }
+    n = 5
+    for (i = 1; i <= NDROP; i++) if ((s = total("d" i, 120))) note(CWARN GWARN C0, tn(DT2[i], s, CB count(s) C0))
+    if (!NN) note(COK GOK C0, tx("T_perf_drop_none"))
+    if (!M["openfsd_v2_voice_terrain"]) note(" ", tx("T_perf_no_terrain"))
+    plan(n, H - NL - max(1, min(NN, int((H - NL) / 4))) - ROOMY)
+    for (k = 1; k <= PLN; k++) {
+        if (k == 1) strip(k, PLW, tall(k), tx("T_perf_longest_wait"), "ms", "vwait", "", 1, tx("T_perf_voice_here"))
+        else if (k == 2) strip(k, PLW, tall(k), tx("T_perf_talking"), "n", "talk", "", 5, tn("T_perf_hear_them", M["openfsd_v2_voice_listeners"], count(M["openfsd_v2_voice_listeners"])), tn("T_perf_have_radio", M["openfsd_v2_voice_sessions"], count(M["openfsd_v2_voice_sessions"])))
+        else if (k == 3) strip(k, PLW, tall(k), tx("T_perf_voice_out"), "n", "vout", "", 10, tf("T_perf_room_for", count(M["openfsd_v2_voice_budget_datagrams"] * 50)), "")
+        else if (k == 4) strip(k, PLW, tall(k), tx("T_perf_voice_in"), "n", "vin", "", 10, tf("T_perf_transmissions", count(M["openfsd_v2_voice_transmissions_total"])))
+        else strip(k, PLW, tall(k), tx("T_perf_voice_thread"), "%", "p5", "", 2, tx("T_perf_share_voice"), "")
+    }
+    place(PLN, PLC, PLW, PLS)
+    gap()
+    notes()
+}
+function machine(   n, k, i, s, c, a, b, l, r) {
+    head(6)
+    if (!begun() && !NC) { say(); return }
+    if (NC) {
+        # every core as a small bar
+        s = tx("T_perf_cores") " "
+        for (i = 1; i <= NC && i <= W - 30; i++) { c = int(CORE[i] / 100 * 8 + 0.5); s = s (i > 1 && NC <= 32 ? " " : "") (CORE[i] < 2 ? CD : CA) BL[c < 1 ? 1 : c] C0 }
+        add(s "  " CB pct(last("cpuall")) C0 (last("steal") > 1 ? "  " CWARN GWARN C0 " " tf("T_perf_taken", pct(last("steal"))) : ""))
+        gap()
+        n = 4
+    } else { text(tx("T_perf_only_linux"), CD); gap(); n = 0 }
+    l = H - NL >= 19 ? 7 : H - NL >= 12 ? 3 : 0
+    O[1] = "cpu"; O[2] = "cpuall"; O[3] = "rss"; O[4] = "memused"
+    if (n) {
+        plan(n, H - NL - l)
+        for (k = 1; k <= PLN; k++) {
+            i = O[k]
+            if (i == "cpu") strip(k, PLW, tall(k), tx("T_perf_own"), "%", i, "", 10, tf("T_perf_one_core", NC), tn("T_perf_threads", Q["threads"], Q["threads"]))
+            else if (i == "cpuall") strip(k, PLW, tall(k), tx("T_perf_all_programs"), "%", i, "", 10, tx("T_perf_of_machine"), tf("T_perf_load", Q["load"]), 100)
+            else if (i == "rss") strip(k, PLW, tall(k), tx("T_perf_own_memory"), "mb", i, "", 64, tf("T_perf_highest", mb(peak(i, 120))))
+            else strip(k, PLW, tall(k), tx("T_perf_memory_used"), "mb", i, "", 64, tf("T_perf_of_size", mb(Q["memtotal"] / 1024)), tf("T_perf_free", mb(Q["memfree"] / 1024)), nice(1, 1) * Q["memtotal"] / 1024)
+        }
+        place(PLN, PLC, PLW, PLS)
+        gap()
+    }
+    if (!STARTED) return
+    r = 0
+    FA[++r] = "T_perf_row_database"; FB[r] = STORE == "" ? "-" : ms(STORE)
+    FA[++r] = "T_perf_row_jobs"; FB[r] = count(M["openfsd_worker_queue_depth"])
+    FA[++r] = "T_perf_row_workers"; FB[r] = count(M["openfsd_worker_threads"])
+    if (has("openfsd_v2_snapshot_threads")) { FA[++r] = "T_perf_row_builders"; FB[r] = count(M["openfsd_v2_snapshot_threads"]) }
+    if (NT) { FA[++r] = "T_perf_row_late"; FB[r] = ms(mean("late", 20)) }
+    if (last("loops") != "") { FA[++r] = "T_perf_row_loops"; FB[r] = tf("T_perf_loops", num(last("loops"))) }
+    FA[++r] = "T_perf_row_website"; FB[r] = count(M["openfsd_http_connections"])
+    if (M["openfsd_fsd_connections"] > 0) { FA[++r] = "T_perf_row_plaintext"; FB[r] = tf("T_perf_plaintext", count(M["openfsd_fsd_connections"])) }
+    if (has("openfsd_cluster_writable")) { FA[++r] = "T_perf_row_core"; FB[r] = M["openfsd_cluster_writable"] > 0 ? tx("T_perf_core_saves") : tx("T_perf_core_cannot") }
+    for (i = 1; i <= r; i++) FA[i] = tx(FA[i])
+    n = W >= 96 ? 2 : 1
+    for (i = 1; i <= r; i++) {
+        s = CD fit(FA[i], 27) C0 FB[i]
+        if (n == 2 && i < r && vis(FB[i]) < 20 && vis(FB[i + 1]) < 20) {
+            s = CD fit(FA[i], 27) C0 fit(FB[i], 21) CD fit(FA[i + 1], 27) C0 FB[i + 1]
+            i++
+        }
+        if (vis(s) > W) text(FA[i] " " FB[i], ""); else add(s)
+    }
+}
+
+function draw(v,   f, i) {
+    if (v == 1) overview(); else if (v == 2) ticks(); else if (v == 3) loopview(); else if (v == 4) traffic(); else if (v == 5) voiceview(); else machine()
+    FLIP[v] = FLIP[v] == "a" ? "b" : "a"
+    f = env("DIR") "/v" v "." FLIP[v]
+    printf "" > f
+    for (i = 1; i <= NL; i++) print L[i] > f
+    close(f)
+    print v, FLIP[v]
+    fflush()
+}
+function want(   f, s, a) {
+    f = env("DIR") "/ctl"
+    if ((getline s < f) > 0 && split(s, a, " ") == 4) { W = a[1]; H = a[2]; VIEW = a[3]; STEP = a[4] }
+    close(f)
+}
+
+BEGIN {
+    UTF = env("UTF") + 0; PLURAL = ENVIRON["TEXT_PLURAL"]; EVERY = env("EVERY") + 0; NV = 6
+    C0 = env("C_0"); CB = env("C_B"); CD = env("C_D"); CA = env("C_ACC"); CSEL = env("C_SEL")
+    COK = env("C_OK"); CWARN = env("C_WARN"); CERR = env("C_ERR")
+    GOK = env("G_OK"); GWARN = env("G_WARN"); GNO = env("G_NO")
+    split(env("BLOCKS"), BL, " "); split(env("SHADES"), HM, " ")
+    SW = env("SWATCH"); BAR = env("BAR"); TRACK = env("TRACK")
+    split("T_perf_view_overview T_perf_view_ticks T_perf_view_work T_perf_view_traffic T_perf_view_voice T_perf_view_machine", VN, " ")
+    for (i = 1; i <= NV; i++) VN[i] = tx(VN[i])
+    BG = PARTS = env("COLORS") == 256
+    # The parts of the main thread's work, in the order they are stacked; the last is all the rest. These five and the
+    # grey can be told from each other, two at a time, also by people who see fewer colours, on black and on white.
+    PN = 6
+    split("25 166 69 93 126 244", a, " ")
+    for (i = 1; i <= PN; i++) { PC[i] = PARTS ? "\033[38;5;" a[i] "m" : CA; PB[i] = PARTS ? "\033[48;5;" a[i] "m" : "" }
+    CP = PARTS ? "\033[38;5;67m" : CD; BGP = PARTS ? "\033[48;5;67m" : ""
+    if (!PARTS && C0 == "") CP = ""
+    NP = split("receive interest snapshot send voice fsd web other", PK, " ")
+    split("T_perf_part_receive T_perf_part_interest T_perf_part_snapshot T_perf_part_send T_perf_part_voice T_perf_part_fsd T_perf_part_web T_perf_part_other", PT, " ")
+    split("T_perf_part_receive_is T_perf_part_interest_is T_perf_part_snapshot_is T_perf_part_send_is T_perf_part_voice_is T_perf_part_fsd_is T_perf_part_web_is T_perf_part_other_is", PW, " ")
+    for (i = 1; i <= NP; i++) { PT[i] = tx(PT[i]); PW[i] = tx(PW[i]) }
+    for (i = 1; i <= PN; i++) PL[i] = PT[i < PN ? i : NP]
+    for (i = 1; i <= NP; i++) TP2[i] = i > PN - 1 ? PN : i
+    HR = split("33 10 3 1 0.3 0.1 0", HE, " ")
+    HN = 3700; TN = 4096; TW = 1800; LSTEP = log(1.04); LATE = 5000
+    NLOSS = 0
+    loss("openfsd_v2_receive_kernel_drops_total", "T_perf_lost_kernel")
+    loss("openfsd_v2_states_rejected_total", "T_perf_lost_positions")
+    loss("openfsd_v2_rate_limited_total", "T_perf_lost_messages")
+    loss("openfsd_v2_login_failures_total", "T_perf_lost_logins")
+    loss("openfsd_v2_abuse_disconnects_total", "T_perf_lost_abuse")
+    loss("openfsd_fsd_output_overflows_total", "T_perf_lost_plaintext")
+    NHS = 0
+    HK[++NHS] = "openfsd_v2_handshakes_shed_total"
+    HK[++NHS] = "openfsd_v2_handshakes_dropped_total{reason=\"address_rate\"}"
+    HK[++NHS] = "openfsd_v2_handshakes_dropped_total{reason=\"limit\"}"
+    NDROP = split("overload budget late old path socket cut rate stale refused muted malformed closed", DK, " ")
+    split("T_perf_drop_overload T_perf_drop_budget T_perf_drop_late T_perf_drop_old T_perf_drop_path T_perf_drop_socket T_perf_drop_cut T_perf_drop_rate T_perf_drop_stale T_perf_drop_refused T_perf_drop_muted T_perf_drop_malformed T_perf_drop_closed", DT2, " ")
+    n = split("busy loops tick tickmax late vwait skipped clients pin pout bin bout sin sout min mout talk vin vout http queue hs", a, " ")
+    for (i = 1; i <= n; i++) BLANK[a[i]] = 1
+    W = 76; H = 17; VIEW = 1; STEP = 1; NEXT = 0
+}
+function loss(k, t) { LK[++NLOSS] = k; LT[NLOSS] = t }
+
+/^openfsd_/ { v = $NF; k = $0; sub(/ [^ ]*$/, "", k); M[k] = v; next }
+$1 == "tick" { tick(); next }
+$1 == "tick_parts" { for (i = 2; i <= NF; i++) { TP[i - 1] = $i == "wait" ? 0 : PN; for (j = 1; j < PN; j++) if (PK[j] == $i) TP[i - 1] = j } next }
+$1 == "now_us" || $1 == "process_start_time_seconds" {
+    # a server that started again counts from the beginning
+    if ($1 == "process_start_time_seconds" && ($1 in M) && M[$1] != $2) TL = 0
+    M[$1] = $2; next
+}
+$1 == "begin" { for (k in Q) delete Q[k]; SN = SS = SM = SLM = SVW = 0; for (i = 1; i <= HR; i++) SH[i] = 0; CODE = 0; next }
+$1 ~ /^cpu[0-9]*$/ { t = 0; for (i = 2; i <= 9 && i <= NF; i++) t += $i; Q[$1] = 1; Q[$1, "t"] = t; Q[$1, "i"] = $5 + $6; Q[$1, "s"] = $9; next }
+$1 == "load" { Q["load"] = $2; next }
+$1 == "mem" { Q["memtotal"] = $2; Q["memfree"] = $3; next }
+$1 == "proc" { Q["pid"] = $2; Q["proc"] = $3; Q["rss"] = $4; Q["threads"] = $5; next }
+$1 == "http" { CODE = $2 + 0; next }
+$1 == "end" {
+    sample(); want()
+    draw(VIEW)
+    # and one of the others, so that each is there at once when it is chosen
+    if (NS == 1 || NS == 2) { for (i = 1; i <= NV; i++) if (i != VIEW) draw(i) }
+    else { NEXT = NEXT % NV + 1; if (NEXT == VIEW) NEXT = NEXT % NV + 1; draw(NEXT) }
+}
+PERFAWK
+}
+
 # ---- home --------------------------------------------------------------------------------
 #
 # How the server is, what needs attention, and the way to everything else. It is drawn with what was known last and
@@ -11300,10 +12178,11 @@ home_items() {
     home_todo
     n=${#M_KEYS[@]}
     # a line between the two, where there is room for all of it
-    [ "$n" = 0 ] || [ $((n + 23)) -gt "${ROWS:-24}" ] || menu_sep ""
+    [ "$n" = 0 ] || [ $((n + 24)) -gt "${ROWS:-24}" ] || menu_sep ""
     if [ "$ST_WORD" != "not installed" ]; then
         menu_add clients "$T_network_home_clients" "$T_network_home_clients_tells" "$C_D$ON_ALL$C_0"
         menu_add users "$T_network_home_users" "$T_network_home_users_tells"
+        [ "$ST_KIND" = err ] || menu_add perf "$T_perf_title" "$T_perf_tells"
         menu_add share "$T_network_home_share" "$T_network_home_share_tells"
         menu_add site "$T_network_home_site" "$T_network_home_site_tells"
         menu_add config "$T_network_home_config" "$T_network_home_config_tells"
@@ -11363,6 +12242,7 @@ console() {
         backups | backup | disk) scr_backups ;;
         updates) scr_updates ;;
         logs) scr_logs ;;
+        perf) if perf_can; then scr_perf; else ui_msg Performance "$PERF_NO" warn; fi ;;
         network) scr_network ;;
         server) scr_server ;;
         language) scr_language ;;
@@ -12409,6 +13289,8 @@ main() {
     group-on) cmd_group_on "$@" ;;
     restart) cmd_restart "$@" ;;
     logs) cmd_logs "$@" ;;
+    performance) cmd_performance "$@" ;;
+    perf-feed) perf_feed ;;
     backup) cmd_backup "$@" ;;
     backups) no_args "$@"; cmd_backups ;;
     restore)
@@ -13713,6 +14595,214 @@ password of version 0.1 no longer works'
     T_logs_nothing='There are no lines yet.'
     T_logs_last='What it said last:'
     T_logs_newest='The newest lines. All of them: %s'
+    T_perf_title='Performance'
+    T_perf_tells='Live: how long ticks take, what the server does with its time, traffic, voice, the machine.'
+    T_perf_busy='Reading the first figures'
+    T_perf_no_relay='A relay only passes traffic on. It has no figures of its own.'
+    T_perf_no_witness='A witness only votes. It has no figures of its own.'
+    T_perf_no_website='The figures come from the server'\''s website, which is turned off here: OPENFSD_HTTP_ADDR is empty.'
+    T_perf_no_clients='%s takes no clients. It has no figures of its own.'
+    T_perf_no_answer='%s did not answer, or its openfsd is older and has no live figures yet. Update it first: openfsdctl fleet update'
+    T_perf_one_server='name one server only'
+    T_perf_no_such_server='there is no server %s in the network. All of them: openfsdctl fleet'
+    T_perf_needs_terminal='this page needs a terminal. For programs: %s'
+    T_perf_stopped_why='The figures stopped: %s. Trying again'
+    T_perf_stopped='The figures stopped, because the connection ended. Trying again'
+    T_perf_keys_view='1-6 or tab view'
+    T_perf_keys_pause='space pause'
+    T_perf_keys_go_on='space go on'
+    T_perf_keys_time='+/- time'
+    T_perf_keys_help='? help'
+    T_perf_paused='paused'
+    T_perf_live='live'
+    T_perf_view_overview='Overview'
+    T_perf_view_ticks='Ticks'
+    T_perf_view_work='Work'
+    T_perf_view_traffic='Traffic'
+    T_perf_view_voice='Voice'
+    T_perf_view_machine='Machine'
+    T_perf_old='This server has no live figures yet, because its openfsd is older. Update it: openfsdctl update'
+    T_perf_refused='The server refuses to give its figures. Check that the metrics token here is the one it was started with.'
+    T_perf_silent='The server does not answer.'
+    T_perf_silent_before='The server does not answer. The graphs show what was before.'
+    T_perf_behind_one='The server cannot keep up: %s tick was left out in the last 10 s. People see aircraft move late.'
+    T_perf_behind_other='The server cannot keep up: %s ticks were left out in the last 10 s. People see aircraft move late.'
+    T_perf_slow='Some ticks take longer than the %s there are for one. People see aircraft move late.'
+    T_perf_nearly='The server keeps up, but some ticks take %s of the time there is. View 3 shows what takes it.'
+    T_perf_overloaded='The server is overloaded. It refuses new sign-ins until that is over.'
+    T_perf_limit_near='The server is close to its limit: its main thread is busy %s of the time. View 3 shows with what.'
+    T_perf_voice_waits='Voice waited %s in the server. People might hear gaps.'
+    T_perf_first='The server answers. The first figures come in a second.'
+    T_perf_well_ticks='The server keeps up: a tick takes %s of the %s there are, and the main thread rests %s of the time.'
+    T_perf_well='The server keeps up: its main thread rests %s of the time.'
+    T_perf_well_busy='The server keeps up, and is busy %s of the time.'
+    T_perf_tick='Tick'
+    T_perf_main_thread='Main thread busy'
+    T_perf_people='People online'
+    T_perf_processor='Processor'
+    T_perf_packets_out='Packets out /s'
+    T_perf_packets_in='Packets in /s'
+    T_perf_voice_wait='Voice waits'
+    T_perf_memory='Memory'
+    T_perf_data_in='Data in'
+    T_perf_data_out='Data out'
+    T_perf_positions_in='Positions in /s'
+    T_perf_positions_out='Positions out /s'
+    T_perf_messages_in='Messages in /s'
+    T_perf_messages_out='Messages out /s'
+    T_perf_longest_wait='Longest wait'
+    T_perf_talking='Talking'
+    T_perf_voice_out='Voice out /s'
+    T_perf_voice_in='Voice in /s'
+    T_perf_voice_thread='Main thread'
+    T_perf_own='openfsd'
+    T_perf_all_programs='All programs'
+    T_perf_own_memory='openfsd'\''s memory'
+    T_perf_memory_used='Memory in use'
+    T_perf_under='99 of 100 under %s'
+    T_perf_limit='limit %s'
+    T_perf_highest='highest %s'
+    T_perf_all_it_can='100 % is all it can do'
+    T_perf_pilots_one='%s pilot'
+    T_perf_pilots_other='%s pilots'
+    T_perf_controllers_one='%s controller'
+    T_perf_controllers_other='%s controllers'
+    T_perf_one_core='of one core, of %s'
+    T_perf_machine='machine %s'
+    T_perf_talking_now='%s talking now'
+    T_perf_longest_here='longest in the server'
+    T_perf_of_size='of %s'
+    T_perf_each_client='%s for each client'
+    T_perf_since_start='%s since the start'
+    T_perf_from_aircraft='from aircraft'
+    T_perf_in_view='%s in view'
+    T_perf_messages_are='texts, plans, weather'
+    T_perf_voice_here='of voice in this server'
+    T_perf_hear_them_one='%s hears them'
+    T_perf_hear_them_other='%s hear them'
+    T_perf_have_radio_one='%s has a radio'
+    T_perf_have_radio_other='%s have a radio'
+    T_perf_room_for='room for %s'
+    T_perf_transmissions='transmissions: %s'
+    T_perf_share_voice='its share for voice'
+    T_perf_threads_one='%s thread'
+    T_perf_threads_other='%s threads'
+    T_perf_of_machine='of the machine'
+    T_perf_load='load %s'
+    T_perf_free='%s free'
+    T_perf_ago='%s ago'
+    T_perf_now='now'
+    T_perf_no_ticks='This server has no clients of its own, so there are no ticks. The edge servers have them.'
+    T_perf_no_ticks_yet='There are no ticks yet.'
+    T_perf_no_traffic='This server has no clients of its own. The edge servers have the traffic.'
+    T_perf_no_voice='This server has no clients of its own. The edge servers have the voice.'
+    T_perf_voice_off='Voice is turned off on this server. The setting is OPENFSD_VOICE.'
+    T_perf_ticks_about='Each column is the time from one tick to the next, and what the main thread did in it.'
+    T_perf_typical='Typical %s'
+    T_perf_typical_tick='A tick alone: typical %s'
+    T_perf_longest='longest %s'
+    T_perf_left_out='%s left out'
+    T_perf_none_left_out='none left out'
+    T_perf_head_took='THEY TOOK'
+    T_perf_head_last='LAST %s'
+    T_perf_head_share='SHARE, LAST MINUTE'
+    T_perf_took_over='over %s ms'
+    T_perf_took_from='%s to %s ms'
+    T_perf_took_under='under %s ms'
+    T_perf_work_about='The main thread does one thing after the other. When it is always busy, the server is at its limit.'
+    T_perf_head_work='WORK'
+    T_perf_head_part='SHARE'
+    T_perf_head_second='IN A SECOND'
+    T_perf_part_receive='Receiving'
+    T_perf_part_interest='Who sees whom'
+    T_perf_part_snapshot='Snapshots'
+    T_perf_part_send='Sending'
+    T_perf_part_voice='Voice'
+    T_perf_part_fsd='FSD bridge'
+    T_perf_part_web='Website'
+    T_perf_part_other='Everything else'
+    T_perf_part_receive_is='packets read, decrypted and handled'
+    T_perf_part_interest_is='which aircraft each client is told of'
+    T_perf_part_snapshot_is='where aircraft are, for each client'
+    T_perf_part_send_is='messages, receipts and what was lost'
+    T_perf_part_voice_is='passing on what people say'
+    T_perf_part_fsd_is='plaintext FSD, officially unsupported'
+    T_perf_part_web_is='pages, and programs that ask'
+    T_perf_part_other_is='upkeep, demo traffic, training'
+    T_perf_lost_kernel_one='%s packet was lost in the last minute, before the server could read it.'
+    T_perf_lost_kernel_other='%s packets were lost in the last minute, before the server could read them.'
+    T_perf_lost_positions_one='%s position was refused in the last minute, because it was not possible.'
+    T_perf_lost_positions_other='%s positions were refused in the last minute, because they were not possible.'
+    T_perf_lost_messages_one='%s message was refused in the last minute, because somebody sent too many.'
+    T_perf_lost_messages_other='%s messages were refused in the last minute, because somebody sent too many.'
+    T_perf_lost_logins_one='%s sign-in was refused in the last minute.'
+    T_perf_lost_logins_other='%s sign-ins were refused in the last minute.'
+    T_perf_lost_abuse_one='%s client was disconnected in the last minute, because it sent too much or nonsense.'
+    T_perf_lost_abuse_other='%s clients were disconnected in the last minute, because they sent too much or nonsense.'
+    T_perf_lost_plaintext_one='%s plaintext FSD client (officially unsupported) was disconnected in the last minute, because it read too slowly.'
+    T_perf_lost_plaintext_other='%s plaintext FSD clients (officially unsupported) were disconnected in the last minute, because they read too slowly.'
+    T_perf_lost_connections_one='%s new connection was turned away in the last minute, because of a limit.'
+    T_perf_lost_connections_other='%s new connections were turned away in the last minute, because of a limit.'
+    T_perf_lost_nothing='Nothing was lost in the last minute.'
+    T_perf_drop_overload_one='%s voice packet was left out in the last minute: the server had too much to do.'
+    T_perf_drop_overload_other='%s voice packets were left out in the last minute: the server had too much to do.'
+    T_perf_drop_budget_one='%s voice packet was left out in the last minute: there was no room for more listeners.'
+    T_perf_drop_budget_other='%s voice packets were left out in the last minute: there was no room for more listeners.'
+    T_perf_drop_late_one='%s voice packet was left out in the last minute: it came too late to be heard.'
+    T_perf_drop_late_other='%s voice packets were left out in the last minute: they came too late to be heard.'
+    T_perf_drop_old_one='%s voice packet was left out in the last minute: a later one had overtaken it.'
+    T_perf_drop_old_other='%s voice packets were left out in the last minute: later ones had overtaken them.'
+    T_perf_drop_path_one='%s voice packet was left out in the last minute: the connection to a listener was full.'
+    T_perf_drop_path_other='%s voice packets were left out in the last minute: the connection to a listener was full.'
+    T_perf_drop_socket_one='%s voice packet was left out in the last minute: the machine could not send it.'
+    T_perf_drop_socket_other='%s voice packets were left out in the last minute: the machine could not send them.'
+    T_perf_drop_cut_one='%s voice packet was left out in the last minute: there were too many listeners.'
+    T_perf_drop_cut_other='%s voice packets were left out in the last minute: there were too many listeners.'
+    T_perf_drop_rate_one='%s voice packet was left out in the last minute: somebody sent too many.'
+    T_perf_drop_rate_other='%s voice packets were left out in the last minute: somebody sent too many.'
+    T_perf_drop_stale_one='%s voice packet was left out in the last minute: it came after the end of its transmission.'
+    T_perf_drop_stale_other='%s voice packets were left out in the last minute: they came after the end of their transmission.'
+    T_perf_drop_refused_one='%s voice packet was left out in the last minute: the radio may not transmit.'
+    T_perf_drop_refused_other='%s voice packets were left out in the last minute: the radio may not transmit.'
+    T_perf_drop_muted_one='%s voice packet was left out in the last minute: the person is muted.'
+    T_perf_drop_muted_other='%s voice packets were left out in the last minute: the person is muted.'
+    T_perf_drop_malformed_one='%s voice packet was left out in the last minute: it was not voice.'
+    T_perf_drop_malformed_other='%s voice packets were left out in the last minute: they were not voice.'
+    T_perf_drop_closed_one='%s voice packet was left out in the last minute: the listener had gone.'
+    T_perf_drop_closed_other='%s voice packets were left out in the last minute: the listener had gone.'
+    T_perf_drop_none='No voice packet was left out in the last minute.'
+    T_perf_no_terrain='Radio waves go over a smooth earth: there is no terrain file.'
+    T_perf_cores='Cores'
+    T_perf_taken='%s is taken by other virtual machines'
+    T_perf_only_linux='The figures of the machine itself are only known on Linux.'
+    T_perf_row_database='Database answers in'
+    T_perf_row_jobs='Jobs waiting for a worker'
+    T_perf_row_workers='Workers'
+    T_perf_row_website='Website connections'
+    T_perf_row_late='Ticks started late by'
+    T_perf_row_loops='Main thread wakes up'
+    T_perf_loops='%s times a second'
+    T_perf_row_builders='Snapshot threads'
+    T_perf_row_plaintext='FSD clients'
+    T_perf_plaintext='%s (plaintext FSD, officially unsupported)'
+    T_perf_row_core='Core servers'
+    T_perf_core_saves='can save'
+    T_perf_core_cannot='cannot save now'
+    T_perf_help_title='What it shows'
+    T_perf_help_tick='Tick'
+    T_perf_help_tick_is='The server tells every client 30 times a second where the aircraft around it are. One such round is a tick, and there are 33.3 ms for it. A server with room needs a few of them. When ticks take longer than that, some are left out, and people see aircraft move late.'
+    T_perf_help_thread='Main thread'
+    T_perf_help_thread_is='One thread of the server does everything that has an order. It reads what clients send, decides who sees whom, passes on messages and voice, and answers the website. It cannot be spread over more cores, so its share of the time shows best how much room is left. Under 50 % is good. Above 80 % the server is close to its limit.'
+    T_perf_help_work='Work'
+    T_perf_help_work_is='This is what the main thread does with its time, part by part. The part that grows with the number of people shows what to look at. Voice grows with the number of people who hear somebody. "Snapshots" and "Who sees whom" grow with the number of aircraft that are close to each other.'
+    T_perf_help_graphs='Graphs'
+    T_perf_help_graphs_is='The newest is on the right. The solid part is the average, and the pale part above it is the longest or highest in that time. The keys + and - change how much time a graph shows. The number on the right is the top of the graph. It changes with what there is to show.'
+    T_perf_help_took='How long ticks took'
+    T_perf_help_took_is='In the view Ticks, each row of the table is a range of milliseconds, and each column is a moment. The darker a square is, the more ticks took that long. The bar on the right is the share of the last minute.'
+    T_perf_help_voice='Voice'
+    T_perf_help_voice_is='"Longest wait" is how long a voice packet was in this server, from its arrival until it was sent on. People do not notice 20 ms. Above 60 ms they might hear gaps.'
+    T_perf_help_source='Where the figures come from'
+    T_perf_help_source_is='openfsdctl asks the server twice a second, at %s. That takes less than a thousandth of the server'\''s time. Prometheus gets the same figures at /metrics, for graphs over days and for alerts.'
     T_join_old_port='Port %s is open for plaintext FSD (unencrypted, officially unsupported). It might be removed in any release. To close it: %s'
     T_join_old_port_used='Port %s is open for plaintext FSD (unencrypted, officially unsupported), and %s connected over it now. It might be removed in any release. To close it: %s'
     T_join_title='Join link'
@@ -13960,6 +15050,7 @@ password of version 0.1 no longer works'
     T_help_logs='Show what the server wrote: the last 200 lines, oldest first. With the setting log_file they come from that file.'
     T_help_logs_follow='Keep printing new lines. Ctrl-C ends this, not the server.'
     T_help_logs_lines='How many lines to print.'
+    T_help_performance='Show live how the server does: how long its ticks take, what its main thread does with its time, traffic, voice and the machine. SERVER is another server of the network. Without it, the page is about this one. The key ? explains the page.'
     T_help_link='Print the join link. People open it, or paste it into the openfsd client.'
     T_help_health='For monitoring: print "healthy" with exit status 0, or what is wrong with exit status 1.'
     T_help_health_no_root='It needs no root, unless the website has another address than port 8000.'
@@ -14037,6 +15128,7 @@ elsewhere:  source <(openfsdctl completion bash)'
     T_help_all_console='without a command: the console (menus)'
     T_help_all_status='Show if it runs, who is online, and the join link.'
     T_help_all_logs='Show what the server wrote. -f keeps following.'
+    T_help_all_performance='Show live how the server does.'
     T_help_all_link='Print the join link that people connect with.'
     T_help_all_settings='Show all settings, or explain those about WORD.'
     T_help_all_set='Change settings.'

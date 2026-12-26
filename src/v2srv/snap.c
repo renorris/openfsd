@@ -539,6 +539,7 @@ static void build(v2srv *v)
         built += n;
         busy += loop_now_us() - t1;
     }
+    v->ticks[v->ntick % V2SRV_TICKS].sessions = (uint32_t)built;
     if (built == 0)
         return;
     v->build_us = v->build_us > 0 ? v->build_us * 0.75 + (double)busy / (double)built * 0.25
@@ -546,9 +547,44 @@ static void build(v2srv *v)
     v->st.build_ms = (double)(loop_now_us() - t0) / 1000.0;
 }
 
+/* A tick begins: the one before it is over, with all that the loop did since. */
+static void tick_begin(v2srv *v, long long now)
+{
+    v2srv_tick *t = &v->ticks[v->ntick % V2SRV_TICKS];
+    uint32_t wait = v2s_voice_wait_take(v);
+    loop_times lt;
+    unsigned i;
+    loop_get_times(v->l, &lt);
+    if (v->ntick > 0) {
+        t->period_us = (uint32_t)(now - t->at_us);
+        for (i = 0; i < LOOP_T_N; i++)
+            t->part_us[i] = (uint32_t)(lt.us[i] - v->tick_times.us[i]);
+        t->records = (uint32_t)(v->st.state_records_out - v->tick_records);
+        t->voice_wait_us = wait;
+    }
+    v->tick_times = lt;
+    v->tick_records = v->st.state_records_out;
+    v->ntick++;
+    t = &v->ticks[v->ntick % V2SRV_TICKS];
+    memset(t, 0, sizeof *t);
+    t->n = v->ntick;
+    t->at_us = now;
+    t->late_us = v->now_us > v->next_tick_us ? (uint32_t)(v->now_us - v->next_tick_us) : 0;
+}
+
+uint64_t v2srv_tick_last(const v2srv *v) { return v->ntick > 0 ? v->ntick - 1u : 0; }
+
+const v2srv_tick *v2srv_tick_get(const v2srv *v, uint64_t n)
+{
+    const v2srv_tick *t = &v->ticks[n % V2SRV_TICKS];
+    return n > 0 && n < v->ntick && t->n == n ? t : NULL;
+}
+
 void v2s_tick(v2srv *v)
 {
     long long t0 = loop_now_us();
+    unsigned was = loop_part(v->l, LOOP_T_OTHER);
+    tick_begin(v, t0);
     /* Between the steps nothing points at a session or an entity, so the
      * loop may run there and pass voice on (v2s_voice_serve). */
     v2s_voice_served(v);
@@ -556,19 +592,27 @@ void v2s_tick(v2srv *v)
     v2s_demo_step(v);
     v2s_sbx_step(v);
     v2s_voice_serve(v);
+    (void)loop_part(v->l, LOOP_T_INTEREST);
     world_forward(v->wd, v->now_ms);
     v2s_voice_serve(v);
     v2s_pass(v);
     v2s_voice_serve(v);
+    (void)loop_part(v->l, LOOP_T_FSD);
     v2s_bridge_positions(v);
     v2s_acc_step(v);
     v2s_voice_serve(v);
+    (void)loop_part(v->l, LOOP_T_SNAPSHOT);
     build(v);
-    if (v->cfg.hooks.tick != NULL)
+    (void)loop_part(v->l, LOOP_T_SEND);
+    if (v->cfg.hooks.tick != NULL) /* positions to the other edges */
         v->cfg.hooks.tick(v->cfg.hooks.ud);
-    v->st.tick_ms = (double)(loop_now_us() - t0) / 1000.0;
-    if (v->st.tick_ms > v->tick_ms_max)
-        v->tick_ms_max = v->st.tick_ms;
+    (void)loop_part(v->l, was);
+    t0 = loop_now_us() - t0;
+    v->ticks[v->ntick % V2SRV_TICKS].tick_us = (uint32_t)t0;
+    metric_hist_observe(&v->st.tick_time, (double)t0 / 1e6);
+    v->st.tick_ms = (double)t0 / 1000.0;
+    if (v->st.tick_ms > v->st.tick_ms_max)
+        v->st.tick_ms_max = v->st.tick_ms;
 }
 
 int v2s_snap_init(v2srv *v)

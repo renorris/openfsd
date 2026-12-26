@@ -142,6 +142,22 @@ def main():
             else:
                 print("ok   metrics through a proxy: 403")
 
+        def ticks(after):
+            with urllib.request.urlopen(f"{B}/metrics/live?after={after}") as live:
+                body = live.read().decode()
+            return body, [line.split() for line in body.splitlines() if line.startswith("tick ")]
+
+        text, seen = until("ticks in the live metrics", lambda: (lambda t: t if len(t[1]) > 2 else None)(ticks(0)))
+        parts = re.search(r"^tick_parts (.+)$", text, re.M)
+        if "#" in text or "\nopenfsd_ready 1\n" not in text or not parts \
+                or any(len(t) != 9 + len(parts.group(1).split()) for t in seen) \
+                or [int(t[1]) for t in seen] != list(range(int(seen[0][1]), int(seen[0][1]) + len(seen))):
+            print("FAIL live metrics: unexpected response"); failures_add()
+        elif int(until("another tick", lambda: ticks(seen[-1][1])[1])[0][1]) != int(seen[-1][1]) + 1:
+            print("FAIL live metrics: ?after= does not go on where it was"); failures_add()
+        else:
+            print("ok   live metrics")
+
         s, b = call("POST", "/api/v1/fsd-jwt", {"cid": "1", "password": "nope"}, form=True)
         check("fsd-jwt 401", "/api/v1/fsd-jwt", "post", 401, s, b)
         s, b = call("POST", "/api/v1/auth/login", {"cid": 1, "password": pw})

@@ -435,6 +435,84 @@ static void on_ev(loop *l, sock_t s, unsigned ev, void *ud)
     st->ev |= ev;
 }
 
+/* Works for 4 ms on a part of its own, and looks where the loop thinks it is. */
+typedef struct {
+    unsigned part, was, back;
+} part_state;
+
+static void busy_us(long long us)
+{
+    long long t = loop_now_us();
+    while (loop_now_us() - t < us)
+        ;
+}
+
+static void on_part(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    part_state *st = ud;
+    char b[8];
+    (void)ev;
+    (void)sock_recv(s, b, sizeof b);
+    st->was = loop_part(l, st->part);
+    busy_us(4000);
+    st->back = loop_part(l, st->was);
+}
+
+static void test_loop_times(void)
+{
+    loop *l = loop_new();
+    loop_times a, b;
+    part_state st;
+    sock_t p[2];
+    long long t0, t1;
+    unsigned long long sum = 0;
+    unsigned i;
+
+    T_CASE("loop times: every moment belongs to one part");
+    loop_get_times(NULL, &a);
+    for (i = 0; i < LOOP_T_N; i++)
+        T_ASSERT(a.us[i] == 0);
+    T_EQ_INT(loop_part(NULL, LOOP_T_WEB), LOOP_T_OTHER);
+    T_EQ_INT(sock_pair(p), 0);
+    memset(&st, 0, sizeof st);
+    st.part = LOOP_T_VOICE;
+    loop_add(l, p[0], LOOP_READ, on_part, &st);
+    loop_get_times(l, &a); /* counts from here */
+    t0 = loop_now_us();
+    T_EQ_INT(loop_run_once(l, 20), 0); /* nothing comes: it waits */
+    sock_send(p[1], "x", 1);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.was, LOOP_T_OTHER);
+    T_EQ_INT(st.back, LOOP_T_VOICE);
+    T_EQ_INT(loop_part(l, LOOP_T_SNAPSHOT), LOOP_T_OTHER);
+    busy_us(3000);
+    T_EQ_INT(loop_run_once(l, 0), 0); /* only looks: that is part of the work */
+    T_EQ_INT(loop_part(l, LOOP_T_OTHER), LOOP_T_SNAPSHOT);
+    loop_get_times(l, &b);
+    t1 = loop_now_us();
+    T_EQ_INT(b.passes - a.passes, 3);
+    T_ASSERT(b.us[LOOP_T_WAIT] - a.us[LOOP_T_WAIT] >= 15000);
+    T_ASSERT(b.us[LOOP_T_VOICE] - a.us[LOOP_T_VOICE] >= 4000);
+    T_ASSERT(b.us[LOOP_T_SNAPSHOT] - a.us[LOOP_T_SNAPSHOT] >= 3000);
+    T_ASSERT(b.us[LOOP_T_RECEIVE] == 0);
+    for (i = 0; i < LOOP_T_N; i++)
+        sum += b.us[i] - a.us[i];
+    T_ASSERT((long long)sum <= t1 - t0 + 1000 && (long long)sum >= 22000);
+
+    T_CASE("loop times: each part has a name of its own");
+    for (i = 0; i < LOOP_T_N; i++) {
+        unsigned k;
+        T_ASSERT(loop_part_name(i)[0] != '\0');
+        for (k = 0; k < i; k++)
+            T_ASSERT(strcmp(loop_part_name(i), loop_part_name(k)) != 0);
+    }
+    T_EQ_STR(loop_part_name(LOOP_T_N), "");
+    loop_remove(l, p[0]);
+    sock_close(p[0]);
+    sock_close(p[1]);
+    loop_free(l);
+}
+
 #define MANY 200
 
 static void test_loop_events(void)
@@ -945,6 +1023,7 @@ void suite_net(void)
     test_sendpool();
     test_loop_lifetimes();
     test_loop_events();
+    test_loop_times();
     test_listen_addr();
     test_dual_stack();
     test_ip_group();
