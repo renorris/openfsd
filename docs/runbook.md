@@ -529,6 +529,24 @@ running group never loads a backup: it is recovered by its members.
 - Never copy a member's `cluster` directory to another member or restore an old copy of it:
   its log and votes would no longer match what it promised the others.
 
+## A group that was never finished, and whose other servers are gone
+
+`openfsdctl fleet make-group` was cut short, and `make-group --cancel` refuses, because the other two
+servers do not answer. They can be a core without this one, so go on only when they never run again: they
+do not exist any more, or `sudo systemctl disable --now openfsd` was done on both (`openfsdctl stop` is not
+enough: openfsd starts again with the machine). Accounts that were made there in the meantime are lost.
+On the first server:
+
+```sh
+sudo openfsdctl backup /root/group.db
+sudo systemctl stop openfsd
+sudo cp /etc/openfsd/openfsd.env.before-group /etc/openfsd/openfsd.env
+sudo openfsdctl restore /root/group.db
+sudo openfsdctl fleet make-group --cancel
+```
+
+It is a single server again, with the accounts it knew last and the settings from before the group.
+
 ## Replace a cluster member
 
 For a member whose host or disk is gone, or to move a member to a new host. The new member

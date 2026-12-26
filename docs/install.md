@@ -471,7 +471,10 @@ into a group of three (or two and a witness), keeping its data:
 4. records the group, and gives every edge all core links.
 
 If any of this fails, this server is a single server again with all its data, and the other two
-are as they were. When the power goes in the middle, `fleet status` says so afterwards:
+are as they were. The one exception: two of the three are a core also without this server. So it goes
+back only when one of the other two is stopped for certain (also after a reboot) and has nothing that
+is missing here. When they do not answer, everything stays as it is, and openfsdctl says why. After
+that, or when the power went in the middle, `fleet status` and the Network screen say that it was cut short:
 
 - `make-group` without servers finishes it. When the group works with all three servers, that is only
   what was left to do (firewall, list, edges); when it does not, it begins with the way back and makes
@@ -479,12 +482,14 @@ are as they were. When the power goes in the middle, `fleet status` says so afte
 - `make-group --cancel` goes back to one server, also days later. The accounts are the ones the group has
   then: its store becomes the database of this server, and the database from before is kept as
   `openfsd.db.before-group.DATE`. Settings that were changed since then stay. The other two servers are
-  stopped, or run again what they ran before. It refuses while the others have newer accounts than this
-  server, and when its accounts were in PostgreSQL before (finish the group then).
+  stopped, or run again what they ran before. The same rule holds here: this server has to reach one of them
+  over SSH, and that one may not have newer accounts. Otherwise nothing is changed. It also refuses when
+  the accounts were in PostgreSQL before (finish the group then). Two servers that are gone for good:
+  [runbook](runbook.md#a-group-that-was-never-finished-and-whose-other-servers-are-gone).
 
-**A restart never takes the majority of the core away**: `restart`, `set`, `update`, `rollback` and what
-the network commands do on a core server are refused while another one is off, unless `--force` is given.
-Only a server that answers at that moment counts, so one that stopped a second ago is off too.
+**A restart never takes the majority of the core away**: `restart`, `set`, `update`, `rollback`, the setup
+and what the network commands do on a core server are refused while another one is off, unless `--force` is
+given (the setup has none). Only a server that answers at that moment counts, so one that stopped a second ago is off too.
 The one that leads hands over first. `fleet restart`, `fleet set` and `fleet update` ask the core before
 they change the first server, so the edges are not changed when the core would refuse.
 

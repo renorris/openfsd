@@ -498,7 +498,7 @@ while IFS= read -r l; do fail "updates: $l"; done <"$together/updates"
     silent=" -y set:--no-wait install:--from-source install:--location install:--no-console fleet:-y fleet:--version "
     labels=$(declare -f main | sed -n '/^    case \$cmd in *$/,/^    esac/s/^        \([a-z][a-z |-]*\))$/\1/p' | tr '|' '\n' | tr -d ' ' | grep '^[a-z]' | sort -u)
     # for managers and for the timer, not for people
-    inner=" facts cluster-key list-add list-del stop-disable firewall-allow cluster-caught-up fleet-receive auto-update-config help "
+    inner=" facts cluster-key list-add list-del stop-disable firewall-allow cluster-caught-up fleet-receive group-off group-on auto-update-config help "
     [ "$(wc -l <<<"$labels")" -gt 30 ] || echo "the commands in main are not found any more"
     for c in $labels; do
         case $inner in *" $c "*) continue ;; esac
@@ -1180,6 +1180,16 @@ wz_opts
     systemctl() { :; }
     setup_undo
     cmp -s "$wz/env" "$ENVF" && [ -s "$CONF" ] && [ ! -e "$CADDY_DIR/openfsd.caddy" ] && [ "$(cat "$CADDY_DIR/Caddyfile")" = 'import other' ] && [ ! -e "$RUN/setup-open" ] || echo "setup_undo leaves something changed"
+    # a member of a core: the setup restarts it only when the others can do without it, and after they refused nothing does
+    (
+        did=$wz/did; systemctl() { case $1 in is-active) echo active ;; is-enabled) echo enabled ;; esac; }; HAS_SYSTEMD=1
+        as_root() { "$@"; }; svc() { echo "svc $1" >>"$did"; }; health() { :; }; wait_healthy() { :; }; cluster_step_down() { echo "hands over" >>"$did"; }; sa_same() { return 1; }
+        cluster_spare_me() { [ "$SPARE" = 1 ] && return; CLUSTER_WHY="member 3 down"; return 1; }
+        change() { : >"$did"; rm -f "$RUN/now"; setup_keep; echo Y=1 >>"$ENVF"; SPARE=$1; sa_start >/dev/null 2>&1; echo $? >>"$did"; SPARE=${2:-$1}; setup_undo; echo "$(paste -sd, "$did")|$(cat "$RUN/now")|$(cmp -s "$wz/env" "$ENVF" && echo same)"; }
+        is "$(change 0)" "1|The server runs as before, with the settings it had.|same" "a setup on a member of a core, while another one is off"
+        is "$(change 1)" "hands over,svc restart,0,hands over,svc restart|The server runs as before, with the settings it had.|same" "a setup on a member of a core that is well, and undone"
+        is "$(change 1 0)" "hands over,svc restart,0|The settings are as they were. It takes them at its next restart, when every server of the core runs: sudo openfsdctl restart.|same" "another one went away before it is undone"
+    )
 
     # a first setup: the steps in order, two passwords that differ, back from the first question
     rm -f "$ENVF" "$CONF" "$DATA/openfsd.db"
@@ -1883,6 +1893,11 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
     # the same for 'openfsdctl cluster remove', which an older manager uses
     got=$(ocluster() { [ "$1" != status ] || echo '{"leader":1,"state":"leader","members":[{"id":1,"raft":"voter","connected":true},{"id":2,"raft":"voter","connected":true},{"id":3,"raft":"voter","connected":false}]}'; [ "$1" = status ] || echo "DID $*"; }; (cmd_cluster remove 2) 2>&1; cmd_cluster remove 3 2>&1)
     has "$got" "c is away. Without member 2 as well" "cluster remove of a healthy member"; case $got in *"DID remove 2"*) echo "cluster remove takes the majority away" ;; *"DID remove 3"*) ;; *) echo "cluster remove of the one that is away: $got" ;; esac
+    # ... wherever the number stands among its options, which are the ones openfsd has
+    for v in "--cluster-id lab remove 2" "remove --cluster-id lab 2" "remove --cluster-bootstrap 02" "$(sed -n 's/^        {"\(--[a-z-]*\)", offsetof(cluster_flags.*/\1 x/p' src/app/cluster_cmd.c | paste -sd' ' -) --node 1 remove 2"; do
+        got=$(ocluster() { case $* in status*) echo '{"leader":1,"state":"leader","members":[{"id":1,"raft":"voter","connected":true},{"id":2,"raft":"voter","connected":true},{"id":3,"raft":"voter","connected":false}]}' ;; *) echo "DID $*" ;; esac; }; (cmd_cluster $v) 2>&1; cmd_cluster status --node 2 2>&1)
+        case $got in *"Without member 2 as well"*) ;; *) echo "cluster $v is not looked at: $(cut -c1-200 <<<"$got")" ;; esac; case $got in *"DID"*) echo "cluster $v takes the majority away" ;; esac
+    done
     # what is known before the first server changes: the edges are not told anything the core cannot follow
     { row a all 1 1 voter 10.0.0.1:7100; row b all 2 2 voter 10.0.0.2:7100; row c all 3 3 voter 10.0.0.3:7100; row e edge 4 - - -; } | fleet
     FACTS=(['a|healthy']=1 ['b|healthy']=1 ['c|unreachable']=1); group 1 "1 2 3"; AWAY=3; fleet_names >"$net/plan"
@@ -2147,13 +2162,22 @@ node-name
 openfsd.env" "what is left of another group"; [ ! -e "$DATA/cluster" ] || echo "the data of the other group stays in the way"
         mkdir "$DATA/cluster"; echo new >"$DATA/cluster/raft.db"; echo ours >"$ETC/fleet.conf"; echo x >"$ETC/openfsd.env"
         is "$(aside_back_sh "$d")|$(cat "$DATA/cluster/raft.db")" "ran|raft" "a member of another group that did not join"
-        is "$(cat "$ETC"/*)" "$before" "its settings, name and list"
+        [ -d "$d" ] || echo "the folder goes before openfsd runs there again"
+        echo later >"$ETC/node-name"; is "$(aside_back_sh "$d")|$(cat "$ETC/node-name")|$(cat "$DATA/cluster/raft.db")" "ran|later|raft" "once more: it knows how far it got"
+        echo old-name >"$ETC/node-name"; rm "$d/back"; is "$(aside_back_sh "$d")|$(cat "$DATA/cluster/raft.db")" "ran|raft" "cut short before that: its data is not moved away again"
+        rm -rf "$d"; is "$(cat "$ETC"/*)" "$before" "its settings, name and list"
         rm -rf "$ETC"/*; is "$(aside_sh)" "" "a machine without openfsd"
         echo a >"$ETC/openfsd.env"; mkdir "$DATA/cluster" 2>/dev/null; (mv() { return 1; }; aside_sh) && echo "a folder that cannot be moved is no error"; is "$(ls "$ETC")" openfsd.env "then nothing is changed"
     ) 2>&1
     ssh_to() { echo "ssh" >>"$net/did"; case $2 in *aside_back_sh\ /old) echo "$RAN" ;; esac; return 0; }
     echo /old >"$net/n.aside"; RAN=ran; has "$(fs_add_undo root@n n edge "" "")" "runs again with its old settings and data" "a server that was to join"
     RAN=''; has "$(fs_add_undo root@n n edge "" "")" "is stopped, with its old settings, as it was before" "a stopped server that was to join"
+    (
+        ssh_to() { echo "$2" | sed 's/.*aside_back_sh \/old$/files back/' >>"$net/did"; case $2 in *aside_back_sh\ /old) echo ran ;; *is-active*) return 3 ;; esac; return 0; }
+        did >/dev/null; fs_group_release root@n n /old >/dev/null
+        is "$(did | sed 's/.*files back/files back/')" "files back;systemctl enable -q openfsd; systemctl is-active -q openfsd;at root@n restart;rm -rf /old;" "its folder goes last"
+        ssh_to() { case $2 in "test -d"*) return 1 ;; esac; }; has "$(fs_group_release root@n n /old)" "n is what it was before already" "a machine that was given back before"
+    )
     ssh_to() { echo "ssh $2" >>"$net/did"; case $2 in "cat "*) cat "$net/env-there" ;; esac; return 0; }
     rm -f "$net"/n.*; is "$(fs_add_undo root@n n edge "" "")" "n was not added, and nothing was changed." "nothing done yet"
     # settings of the network for a new server; what it had of its own goes, and the demo traffic is not doubled
@@ -2256,27 +2280,94 @@ openfsd.env" "what is left of another group"; [ ! -e "$DATA/cluster" ] || echo "
         root_fn() { "$@"; }; chown() { :; }; chgrp() { :; }; sleep() { :; }
         log() { echo "$*"; }
         in_cluster() { [ -n "$(env_or OPENFSD_CLUSTER_ID "")" ]; }
-        readyz() { echo '{"cluster":{"writable":true}}'; }
-        ocluster() { [ "$1" = status ] && echo "{\"leader\":$lead,\"applied\":5,\"commit\":5,\"members\":[{\"id\":1,\"connected\":true},{\"id\":2,\"connected\":true},{\"id\":3,\"connected\":true}]}"; }
+        readyz() { echo "{\"cluster\":{\"writable\":$([ $lead = 1 ] && echo true || echo false)}}"; }
+        # AWAY: who does not answer. offb, offc: what openfsdctl says there when it is told to stop. mine: the last change in our log
+        AWAY='' offb="off 5" offc="off 5" mine=5
+        ocluster() { [ "$1" = status ] && echo "{\"leader\":$lead,\"applied\":5,\"commit\":5,\"last_index\":$mine,\"members\":[]}"; }
         cmd_backup() { [ $made = 1 ] && cp "$DATA/cluster/store.db" "$1"; }
         svc() { echo "svc $1"; }; health() { :; }; wait_healthy() { return $up; }
-        ssh_to() { echo "$1: $2" >>"$RUN/there"; [ -z "$there" ]; }; target_ctl() { echo "$1: $2" >>"$RUN/there"; [ "$2" != facts ] || echo cluster_writable=true; }
+        ssh_to() { case " $AWAY " in *" ${1#root@} "*) return 255 ;; esac; }
+        push_ctl() { [ -n "$new" ] && offb=$new; }; new=''
+        target_ctl() { local v=off${1#root@}; echo "${1#root@}:${*:2}" >>"$RUN/there"; [ "$2" != group-off ] || echo "${!v}"; }
         for n in a b c; do echo "c-$n" >"$RUN/$n.ckey"; echo "v-$n" >"$RUN/$n.v2key"; done
         group_plan_write a 10.0.0.1:7100 root@b b 10.0.0.2:7100 b.example.org root@c c 10.0.0.3:7100 "" witness 2 3
+        printf '%s\n' b c >"$ETC/group-started"; : >"$RUN/b.installed"; : >"$RUN/c.installed"
         eval "$2"
         "$1" root@b b root@c c 2>&1 </dev/null
-        echo "status $? db $(cat "$DATA/openfsd.db") env $(sed 's/OPENFSD_//' "$ENVF" | paste -sd, -) kept $(cat "$DATA"/openfsd.db.before-group.* 2>/dev/null) there $(cat "$RUN/there" 2>/dev/null)"
+        echo "status $? plan $(ls "$ETC" | grep -c 'group-plan\|group-started\|before-group') db $(cat "$DATA/openfsd.db") env $(sed 's/OPENFSD_//' "$ENVF" | paste -sd, -) kept $(cat "$DATA"/openfsd.db.before-group.* 2>/dev/null) there $(cat "$RUN/there" 2>/dev/null)"
     ) # (now_ says it to the file in RUN and to the output)
     got=$(giveup fs_group_giveup '' | tr '\n' ' ')
-    has "$got" "status 0 db from-the-group env P2P=off,V2_KEY=/old.key kept from-before" "one server again"
-    has "$got" "root@b: systemctl stop openfsd root@c: systemctl stop openfsd" "the other two do not go on as the group"
+    has "$got" "status 0 plan 0 db from-the-group env P2P=off,V2_KEY=/old.key kept from-before" "one server again"
+    has "$got" "b:group-off c-a c:group-off c-a" "the other two do not go on as the group"
     has "$got" "with the accounts as they are now. The database from before the group is kept as $net/undo/data/openfsd.db.before-group." "what is said"
     got=$(giveup fs_group_giveup made=0 | tr '\n' ' '); has "$got" "could not be copied (is the disk full?), so nothing was changed" "accounts that cannot be copied"
-    has "$got" "status 1 db from-before env P2P=off,CLUSTER_ID=lab" "nothing is given up without them"; case $got in *"svc stop"*) echo "the group is stopped all the same" ;; esac
-    has "$(giveup fs_group_giveup lead=0)" "the group works without this server, so b has newer accounts" "a group that goes on without this server"
-    has "$(giveup fs_group_giveup there=no)" "they would go on as the group, without this one. Nothing was changed" "a group whose other servers cannot be stopped"
+    has "$got" "status 1 plan 3 db from-before env P2P=off,CLUSTER_ID=lab" "nothing is given up without them"; has "$got" "b:group-on c-a c:group-on c-a" "and the group goes on"; case $got in *"svc stop"*) echo "the group is stopped all the same" ;; esac
+    # Two of the three are a core without this server. It leaves only when one of the others is off for certain and has
+    # nothing that is not here: by hand, and in the undo of a run, which nobody looks at. "No answer" is not "off"
+    stays() { # WHAT SETUP REASON...: the group stays, with everything that is needed to go on, and says why and what is next
+        got=$(giveup "$1" ": >\"\$RUN/seeded\"; $2" | tr '\n' ' ')
+        case $got in *"status 0"* | *"svc stop"* | *"as before"* | *"alone again"* | *stop-disable*) echo "$1 ($2): two cores, and accounts are lost: $got" ;; esac
+        has "$got" "plan $([ "${2%started*}" = "$2" ] && echo 3 || echo 2) db from-before env P2P=off,CLUSTER_ID=lab" "$1 ($2): what is left"
+        has "$got" "This server stays a member of the group, because b and c may go on as the core without it, with newer accounts: $3" "$1 ($2): why"
+        has "$got" "Then finish the group: openfsdctl fleet make-group. Or go back to one server: openfsdctl fleet make-group --cancel" "$1 ($2): what is next"
+    }
+    for v in fs_group_giveup fs_group_undo; do
+        stays $v 'lead=0 AWAY="b c"' "b does not answer over SSH; c does not answer over SSH. Until it reaches one of them, nobody can log in here."
+        stays $v 'AWAY="b c"' "b does not answer over SSH; c does not answer over SSH. Start b and c"
+        stays $v 'lead=0 offb=newer' "b has newer accounts than this server"; case $got in *c:group*off*) echo "$v: a group that works without this server is stopped" ;; esac
+        stays $v 'lead=0 AWAY=b offc=newer' "b does not answer over SSH; c has newer accounts than this server"
+        stays $v 'lead=2' "this server is behind the others, which have newer accounts"; case $got in *group-off*) echo "$v: the others are stopped, though they are ahead" ;; esac
+        stays $v 'lead=0 mine=6' "this server has changes that it could not agree on with the others yet"
+        stays $v 'offb="off 9" AWAY=c' "b has newer accounts than this server; c does not answer over SSH"; has "$got" "b:group-on c-a again" "$v: it runs again"
+        stays $v 'offb="off ?" offc="off ?"' "openfsd does not answer on b, so nobody can say which accounts it has"
+        stays $v 'offb=on AWAY=c' "openfsd on b could not be stopped"
+        stays $v 'offb=other AWAY=c' "b is no member of this group any more, so nobody can say which accounts it had; c does not answer over SSH"
+        stays $v 'AWAY="b c"; rm "$ETC/group-started"' "b does not answer over SSH"
+        for how in AWAY=b 'lead=0 AWAY=c' 'offb="off ?"' 'AWAY="b c"; echo b >"$ETC/group-started"' 'offb="Usage: openfsdctl" new="off 5" AWAY=c' 'lead=0 AWAY="b c"; : >"$ETC/group-started"'; do
+            got=$(giveup $v ": >\"\$RUN/seeded\"; $how" | tr '\n' ' '); has "$got" "db from-the-group env P2P=off,V2_KEY=/old.key" "$v ($how): one of the others is off, so this server can go"
+        done
+        has "$(giveup $v ": >\"\$RUN/seeded\"; AWAY=b" | grep group-off)" "c:group-off c-a" "$v: who leads stops the others whatever they have"
+        has "$(giveup $v ": >\"\$RUN/seeded\"; lead=0" | grep group-off)" "b:group-off c-a 5" "$v: who does not lead says what it has"
+    done
+    unset -f stays
+    # on the other two: stopped for good, and the last change that it has is noted
+    (
+        DATA=$net/off ENVF=$net/off/env; mkdir -p "$DATA/cluster"; echo log >"$DATA/cluster/raft.log"; ix=7
+        member() { printf 'OPENFSD_CLUSTER_ID=lab\nOPENFSD_CLUSTER_NODE_ID=2\nOPENFSD_CLUSTER_PEERS="1@10.0.0.1:7100#%s,2@10.0.0.2:7100#c-b/voter"\n' "$1" >"$ENVF"; }
+        state() { echo "$1" >"$net/off/active"; echo "$2" >"$net/off/enabled"; }; now_is() { echo "$(cat "$net/off/active") $(cat "$net/off/enabled")"; }
+        in_cluster() { [ -n "$(env_or OPENFSD_CLUSTER_ID "")" ]; }
+        ocluster() { [ -n "$ix" ] && [ "$(cat "$net/off/active")" = active ] && echo "{\"last_index\":$ix}"; }
+        systemctl() {
+            case "$*" in
+            "is-active "*) cat "$net/off/active"; [ "$(cat "$net/off/active")" = active ] ;;
+            "is-enabled "*) [ "$(cat "$net/off/enabled")" = enabled ] ;;
+            "kill -s STOP "*) frozen=1; [ "$BUSY" = 0 ] || { BUSY=$((BUSY - 1)); ix=$((ix + 1)); echo more >>"$DATA/cluster/raft.log"; } ;;
+            "kill -s CONT "*) frozen=0 ;;
+            "stop "*) [ -z "$LATE" ] || echo more >>"$DATA/cluster/raft.log"; [ -n "$STUCK" ] || echo inactive >"$net/off/active"; [ "$frozen" = 0 ] || echo "stopped while it was frozen: it goes on first" >&2 ;;
+            "kill -s KILL "*) frozen=0 ;;
+            "disable "*) echo disabled >"$net/off/enabled" ;; "enable "*) echo enabled >"$net/off/enabled" ;; "start "*) echo active >"$net/off/active" ;;
+            esac
+        }
+        STUCK='' BUSY=0 LATE='' frozen=0; member c-a; state active enabled
+        is "$(cmd_group_off c-a 6)|$(now_is)" "newer|active enabled" "a member with newer accounts is not stopped"
+        is "$(cmd_group_off other 6)|$(now_is)" "other|active enabled" "a server of another network is left alone"
+        is "$(ix=''; cmd_group_off c-a 6)|$(now_is)" "silent|active enabled" "one that does not say what it has"
+        is "$(cmd_group_off c-a 7)|$(now_is)" "off 7|inactive disabled" "stopped, and off after a reboot too"
+        command sleep 0.02; is "$(cmd_group_off c-a 7)" "off 7" "once more: what it had is noted"
+        cmd_group_on c-a again; is "$(now_is)|$(ls "$DATA/cluster")" "active enabled|raft.log" "it runs again, also after a reboot"
+        state inactive disabled; cmd_group_on c-a again; is "$(now_is)" "inactive disabled" "one that somebody else stopped stays so"; cmd_group_on c-a; is "$(now_is)" "active enabled" "a group that is finished after all"
+        is "$(ix=''; cmd_group_off c-a)|$(now_is)" "off ?|inactive disabled" "stopped, but nobody knows what it had"
+        cmd_group_on c-a; cmd_group_off c-a >/dev/null; command sleep 0.02; echo more >>"$DATA/cluster/raft.log"; is "$(cmd_group_off c-a 7)" "off ?" "it ran since then: the note does not count"
+        # what it agrees on with the third one after it said what it has: it is asked again, or nobody knows
+        state active enabled; is "$(BUSY=1; cmd_group_off c-a 7)|$(now_is)" "newer|active enabled" "a change between the question and the end"
+        is "$(BUSY=3; cmd_group_off c-a)|$(now_is)" "off 10|inactive disabled" "three changes, one after the other"
+        state active enabled; is "$(BUSY=99; cmd_group_off c-a 200)|$(now_is)" "silent|active enabled" "one that never comes to rest"
+        state active enabled; is "$(LATE=1; cmd_group_off c-a 7)|$(now_is)" "off ?|inactive disabled" "a change while it stops"
+        rm "$DATA/cluster"/*; is "$(cmd_group_off c-a)" "off 0" "one that never had anything"
+        STUCK=1; state active enabled; is "$(cmd_group_off c-a)" on "one that does not stop"
+    )
     # cut short before it was a member: its settings are its own, whatever is still beside them
-    got=$(giveup fs_group_giveup 'printf "OPENFSD_P2P=off\n" >"$ENVF"' | tr '\n' ' '); has "$got" "status 0 db from-before env P2P=off kept " "a try that never got to the group"
+    got=$(giveup fs_group_giveup 'printf "OPENFSD_P2P=off\n" >"$ENVF"' | tr '\n' ' '); has "$got" "status 0 plan 0 db from-before env P2P=off kept " "a try that never got to the group"
     # in the same run it is given up in any case, and what is where is said
     has "$(giveup fs_group_undo ': >"$RUN/seeded"; made=0' | tr '\n' ' ')" "could not be copied: they are only in $net/undo/data/cluster.failed." "a group that is given up without a backup"
     has "$(giveup fs_group_undo ': >"$RUN/seeded"; echo OPENFSD_DB=postgres://x >>"$ENVF"' | tr '\n' ' ')" "only in this backup: $net/undo/data/backups/openfsd-cluster-" "a server that had its accounts in PostgreSQL"
@@ -2290,11 +2381,14 @@ openfsd.env" "what is left of another group"; [ ! -e "$DATA/cluster" ] || echo "
     printf 'OPENFSD_ROLE=all\n' | tee "$ENVF" >"$ENVF.before-group"; rm -f "$net"/{a,b,c}.*key "$net/recorded"
     try() { ( # ARGS of make-group
         installed() { :; }; cluster_caught_up() { [ "$WORKS" = 1 ]; }; readyz() { echo '{"cluster":{"writable":true}}'; }
-        fleet_make_group() { echo "again with $3 and $7"; }; fleet_newest() { :; }; fleet_refresh() { :; }; fleet_push() { :; }; fs_group_ports() { :; }
+        fleet_make_group() { echo "again with $3 and $7"; }; fleet_newest() { :; }; fleet_refresh() { :; }; fleet_push() { :; }; fs_group_ports() { :; }; ssh_to() { :; }; target_ctl() { echo "$*" >>"$net/told"; }
         target_look() { TF=([hostname]="${1#*@}" [mark]="$1" [primary_ip]=10.0.0.9); }; fleet_vet() { VET_NO='' VET_ASK=''; }
         cmd_fleet_group "$@") 2>&1 </dev/null; }
+    is "$(cat "$net/group-started")" "" "nobody was told to start yet"
+    (shared_from() { :; }; target_set() { return 1; }; as_root() { "$@"; }; echo p >"$net/peers"; fs_group_start_other root@b lab 2 h 10.0.0.2:7100 2 b); is "$(cat "$net/group-started")" b "from the first try on it may run"
     WORKS=1; has "$(try root@b root@x)" "but its group with b (root@b) and c (root@c) works" "other servers than the ones it has"
-    has "$(try root@b root@c witness)" "The core is a group of three now: a, b and c" "a group that works"
+    rm -f "$net/told"; has "$(try root@b root@c witness)" "The core is a group of three now: a, b and c" "a group that works"
+    is "$(paste -sd, "$net/told")" "root@b group-on c-a,root@c group-on c-a" "openfsd starts with the machine on both again"
     is "$(fleet_peers)|$(ls "$net" | grep -c 'before-group\|group-plan')" "1@10.0.0.1:7100#c-a,2@10.0.0.2:7100#c-b,3@10.0.0.3:7100#c-c/witness|0" "the list after it"
     row a all 1 - - - | fleet; echo x >"$ENVF.before-group"; for n in a b c; do echo "c-$n" >"$net/$n.ckey"; echo "v-$n" >"$net/$n.v2key"; done
     (root_fn() { "$@"; }; group_plan_write a 10.0.0.1:7100 root@b b 10.0.0.2:7100 b.example.org root@c c 10.0.0.3:7100 "" witness 2 3)
