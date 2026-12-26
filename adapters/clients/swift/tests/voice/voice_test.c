@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "standin.h"
+#include "text/swift.h"
 
 #include <windows.h>
 
@@ -89,11 +90,17 @@ static void library_fault(void)
 /* ---- the rest of the glue ------------------------------------------------ */
 
 static int ui_offered = -2, ui_again;
-static char ui_line[300], said[300];
+static char ui_line[700], said[700];
 void sw_ui_voice(int offered, const char *line)
 {
     ui_offered = offered;
     (void)snprintf(ui_line, sizeof ui_line, "%s", line);
+}
+static int says(int severity, const char *text) /* sw_say's last */
+{
+    char t[700];
+    (void)snprintf(t, sizeof t, "%d %s", severity, text);
+    return strcmp(said, t) == 0;
 }
 void sw_ui_voice_again(void) { ui_again++; }
 void sw_ui_voice_over(void) { strcpy(ui_line, "off"); }
@@ -424,9 +431,9 @@ static void test_connected(si_client *c)
     state(OA_VOICE_LISTEN_ONLY, NULL);
     OK(tones() == 0); /* they do nothing now */
     OK(si_connected(c) && si_alive(c) && c->signals_status == 1 && c->connected == 1 && c->effects_off == 1);
-    OK(ui_offered == 1 && strstr(ui_line, "To speak") != NULL);
-    state(OA_VOICE_READY, "Voice is on.");
-    OK(c->signals_status == 1 && strcmp(ui_line, "Voice is on.") == 0); /* no second signal */
+    OK(ui_offered == 1 && strcmp(ui_line, T(swift_voice_listen_only)) == 0);
+    state(OA_VOICE_READY, "Voice is there.");
+    OK(c->signals_status == 1 && strcmp(ui_line, "Voice is there.") == 0); /* no second signal */
     file_is_read(0);
     OK(L.neffects == 0 && L.effects == 0); /* what the user chose in the openfsd app counts */
 }
@@ -435,6 +442,9 @@ static void test_received(si_client *c)
 {
     int i, at, got;
     const float *out = c->r[0].out;
+    char wrong[200]; /* the line's beginning, whatever its numbers */
+    (void)snprintf(wrong, sizeof wrong, "%s", TE(swift_voice_log_frame_wrong));
+    wrong[strcspn(wrong, "%")] = '\0';
     made[0] = made[1] = 0;
     quiet(c);
     c->khz[1] = 118600;
@@ -466,7 +476,7 @@ static void test_received(si_client *c)
     OK(!c->r[0].in[0].in_use && !c->r[1].in[0].in_use); /* its inputs are free again */
     OK(c->other_packets == 0 && c->too_long == 0 && c->tones == 0);
     OK(si_flag(1 << 14) && si_flag(1 << 3)); /* swift's other uses of its settings */
-    OK(strstr(log_, "not as asked") == NULL);
+    OK(strstr(log_, wrong) == NULL);
     c->khz[1] = 122800;
     si_tuned(c);
 }
@@ -577,6 +587,8 @@ static void test_sent(si_client *c)
 {
     static const uint8_t p[200] = {0x48, 1, 2, 3};
     int i;
+    char not_sent[200];
+    (void)snprintf(not_sent, sizeof not_sent, TE(swift_voice_log_packet_not_sent), 161);
     L.nsent = 0;
     si_mic(c, p, 40);
     OK(L.nsent == 0); /* the microphone runs all the time */
@@ -600,7 +612,7 @@ static void test_sent(si_client *c)
     si_press(c, 1);
     si_mic(c, p, 40);
     si_mic(c, p, 161);
-    OK(L.nsent == 1 && L.sent[0].radios == 2 && strstr(log_, "161 bytes is not sent") != NULL);
+    OK(L.nsent == 1 && L.sent[0].radios == 2 && strstr(log_, not_sent) != NULL);
     host_ms += 500;
     si_press(c, 0);
     si_mic(c, p, 40);
@@ -645,7 +657,7 @@ static void test_muted(si_client *c)
 {
     static const uint8_t p[] = {0x48};
     state(OA_VOICE_MUTED, "A supervisor has muted you.");
-    OK(c->blocked && si_connected(c) && strstr(said, "muted") != NULL);
+    OK(c->blocked && si_connected(c) && says(SW_SAY_WARNING, "A supervisor has muted you."));
     L.nsent = 0;
     si_press(c, 1);
     si_mic(c, p, 1);
@@ -657,7 +669,7 @@ static void test_muted(si_client *c)
     OK(L.nsent == 1);
     /* too long: the library is told of the key until the user releases it, and what it says stays on the page until then */
     state(OA_VOICE_CUT, NULL);
-    OK(c->transmit && strstr(said, "too long") != NULL);
+    OK(c->transmit && says(SW_SAY_WARNING, T(swift_voice_cut)));
     si_mic(c, p, 1);
     OK(L.nsent == 2 && !L.sent[1].last);
     si_press(c, 0);
@@ -721,13 +733,13 @@ static void test_lost_and_none(si_client *c)
     OK(c->signals_names == i);
     said[0] = '\0';
     state(OA_VOICE_NONE, NULL);
-    OK(ui_offered == 0 && strcmp(ui_line, "This network has no voice.") == 0 && strstr(said, "no voice") != NULL);
+    OK(ui_offered == 0 && strcmp(ui_line, T(swift_voice_none)) == 0 && says(SW_SAY_INFO, T(swift_voice_none)));
     OK(!si_connected(c) && c->signals_status == signals + 1);
     said[0] = '\0';
     state(OA_VOICE_NONE, NULL);
     OK(said[0] == '\0'); /* once */
     state(OA_VOICE_ELSEWHERE, NULL);
-    OK(!si_connected(c) && ui_offered == 1 && strstr(said, "Another program") != NULL && tones() == 1);
+    OK(!si_connected(c) && ui_offered == 1 && says(SW_SAY_WARNING, T(swift_voice_elsewhere)) && tones() == 1);
     said[0] = '\0';
     state(OA_VOICE_OFFLINE, NULL); /* the library has asked again whether it is still so */
     state(OA_VOICE_ELSEWHERE, NULL);

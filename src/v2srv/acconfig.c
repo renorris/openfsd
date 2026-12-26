@@ -23,6 +23,8 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
+#include "text/server.h"
 #include "v2srv/internal.h"
 
 #define CHANGE_MS 2000u /* at most one line of changes per aircraft in this time */
@@ -76,7 +78,7 @@ void v2s_acc_client(v2srv *v, v2s_fsdc *c, slice json)
     int rc = v2_acc_read(json, &a);
     if (rc != V2_ACC_FULL && !(rc == V2_ACC_CHANGE && c->acc_known)) {
         if (rc < 0)
-            log_debug("v2: malformed aircraft configuration from plaintext client %016llx", (unsigned long long)c->id);
+            log_debug(TE(server_v2_log_bad_aircraft_config), (unsigned long long)c->id);
         return;
     }
     c->acc = a;

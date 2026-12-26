@@ -16,6 +16,8 @@
 /* UTF-8 <-> UTF-16, NUL-terminated. malloc'd, or NULL. */
 wchar_t *oan_wide(const char *s);
 char *oan_utf8(const wchar_t *w);
+/* The language Windows shows this user, a BCP 47 tag; "" if it does not say. */
+void oan_windows_language(char *out, size_t cap);
 /* "dir\name", malloc'd, or NULL. */
 wchar_t *oan_join(const wchar_t *dir, const wchar_t *name);
 /* The folder rel (UTF-8) below base, malloc'd, or NULL: a program cannot be started in it, because it is not

@@ -58,7 +58,7 @@ enum { SCT_PLAIN = 0,
        SCT_ASK,     /* the line needs more: into the command line, the cursor at its end */
        SCT_ON       /* it is doing that already */ };
 typedef struct {
-    char label[28];  /* "Line up" */
+    char label[64];  /* "Line up" */
     char line[40];   /* "pos" */
     int kind;
 } sct_action;
@@ -81,7 +81,7 @@ typedef struct {
 
 typedef struct {
     char text[64];       /* what is put in place of from..to, a blank or ", " behind it */
-    char note[SBX_HELP_MAX + 48]; /* "PATH [hs POINTS]  Taxi via ..." */
+    char note[2 * SBX_HELP_MAX + 96]; /* "PATH [hs POINTS]  Taxi via ..." */
 } sct_offer;
 #define SCT_OFFERS 12
 

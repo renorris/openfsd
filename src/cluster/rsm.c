@@ -11,11 +11,13 @@
 
 #include "core/compat.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "core/thread.h"
 #include "crypto/aead.h"
 #include "db/backup.h"
 #include "db/db.h"
 #include "store/backend.h"
+#include "text/server.h"
 
 #define SNAP_MAGIC "ORSMSNAP"
 #define SNAP_VERSION 1u
@@ -604,7 +606,7 @@ static void halt(rsm *m, const char *fmt, ...)
         vsnprintf(m->halt_why, sizeof m->halt_why, fmt, ap);
         va_end(ap);
         m->halted = 1;
-        log_error("cluster: %s", m->halt_why);
+        log_error(TE(server_cluster_log_halted), m->halt_why);
     }
     mutex_unlock(&m->mu);
 }
@@ -1015,15 +1017,21 @@ static void apply_store(rsm *m, int op, rsm_rd *r, buf *out)
             rc = o->block_set(d, (int)cid, (int)blocked, on != 0, now);
         break;
     }
+    case RSM_LANGUAGE_SET: {
+        long long cid = rsm_get_i64(r);
+        char tag[STORE_LANGUAGE_MAX];
+        rsm_get_str(r, tag, sizeof tag);
+        if (!r->err)
+            rc = o->language_set(d, (int)cid, tag);
+        break;
+    }
     case RSM_NOP:
         rc = 0;
         break;
     default:
         /* A record of a newer release: applying anything after it would make
          * this member's data differ from the others'. Stop here. */
-        halt(m, "the group's log holds a write (operation %d) that needs a newer openfsd: update this "
-                "server",
-             op);
+        halt(m, TE(server_cluster_log_halt_unknown_write), op);
         rc = -1;
         break;
     }
@@ -1051,8 +1059,9 @@ int rsm_level(rsm *m)
 
 int rsm_op_level(int op)
 {
-    /* Every op so far is from level 1. A new op appends its code here with
-     * the level that introduced it. */
+    /* A new op appends its code here with the level that introduced it. */
+    if (op == RSM_LANGUAGE_SET)
+        return 2;
     if ((op >= RSM_USER_INSERT && op <= RSM_OP_STORE_MAX) || (op >= RSM_MEMBER_SET && op <= RSM_LEVEL_SET))
         return 1;
     return 0;
@@ -1073,15 +1082,11 @@ int rsm_halted(rsm *m, char *why, size_t cap)
 static int level_ok(rsm *m, int level)
 {
     if (level > m->compat) {
-        halt(m, "the group runs at compatibility level %d; openfsd " OPENFSD_VERSION " supports up to %d: update "
-                "this server",
-             level, m->compat);
+        halt(m, TE(server_cluster_log_halt_level_new), level, OPENFSD_VERSION, m->compat);
         return 0;
     }
     if (level < m->compat_min) {
-        halt(m, "the group runs at compatibility level %d; openfsd " OPENFSD_VERSION " needs at least %d: update "
-                "this server to a release that runs at level %d first",
-             level, m->compat_min, level);
+        halt(m, TE(server_cluster_log_halt_level_old), level, OPENFSD_VERSION, m->compat_min, level);
         return 0;
     }
     return 1;
@@ -1099,14 +1104,14 @@ static int apply_level(rsm *m, rsm_rd *r)
         return -1;
     schema = schema_at((int)level);
     if (schema < 0 || db_set_level(m->db, schema, (int)level) != 0) {
-        halt(m, "moving this member's database to compatibility level %u failed: restart it", (unsigned)level);
+        halt(m, TE(server_cluster_log_halt_level_failed), (unsigned)level);
         return -1;
     }
     mutex_lock(&m->mu);
     m->level = (int)level;
     m->meta_version++;
     mutex_unlock(&m->mu);
-    log_info("cluster: the group runs at compatibility level %u (database schema %d)", (unsigned)level, schema);
+    log_info(TE(server_cluster_log_level), (unsigned)level, schema);
     return 0;
 }
 
@@ -1126,7 +1131,7 @@ static void sm_apply(void *ctx, const raft_entry *e, buf *result)
     if (e->type == RAFT_ENTRY_NORMAL) {
         rsm_rd_init(&r, e->data, e->len);
         if (rsm_get_u8(&r) != RSM_VERSION) {
-            halt(m, "the group's log holds a record of a newer format: update this server");
+            halt(m, TE(server_cluster_log_halt_newer_record));
             return;
         } else {
             op = (int)rsm_get_u8(&r);
@@ -1147,8 +1152,7 @@ static void sm_apply(void *ctx, const raft_entry *e, buf *result)
                     return; /* nothing of this record counts */
                 if (origin && seq &&
                     dd_record(m, origin, seq, e->index, result->p, result->len) != 0)
-                    log_error("cluster: out of memory recording a write result; this node may answer "
-                              "a retried write twice");
+                    log_error(TE(server_cluster_log_result_lost));
             }
         }
     }
@@ -1288,9 +1292,7 @@ static int sm_restore(void *ctx, const unsigned char *p, size_t n)
         level = 1; /* made before levels were recorded */
     if (!level_ok(m, level) || schema > DB_SCHEMA_VERSION) {
         if (!m->halted)
-            halt(m, "a snapshot of the group has database schema %d; openfsd " OPENFSD_VERSION " reads up to %d: "
-                    "update this server",
-                 schema, DB_SCHEMA_VERSION);
+            halt(m, TE(server_cluster_log_halt_schema), schema, OPENFSD_VERSION, DB_SCHEMA_VERSION);
         dd_free(m);
         free(mem);
         return -1;
@@ -1316,7 +1318,7 @@ bad_dd:
     dd_free(m);
 bad:
     free(mem);
-    log_error("cluster: snapshot is malformed");
+    log_error(TE(server_cluster_log_snapshot_malformed));
     return -1;
 }
 
@@ -1343,7 +1345,7 @@ static store *open_seed_source(const char *source, const char *work)
     o.pool = 2;
     s = store_open_ex(&o);
     if (s == NULL) {
-        log_error("cluster: seed: cannot read the source as a database of this openfsd release");
+        log_error(TE(server_cluster_log_seed_unreadable));
         return NULL;
     }
     store_close(s);
@@ -1351,8 +1353,8 @@ static store *open_seed_source(const char *source, const char *work)
     if (store_spec_is_pg(source))
         return store_open_ex(&o);
     remove_db_files(work);
-    if (db_backup_file(source, work, NULL, err, sizeof err) != 0) {
-        log_error("cluster: seed: copying the source failed: %s", err);
+    if (db_backup_file(source, work, NULL, TEXT_ENGLISH, err, sizeof err) != 0) {
+        log_error(TE(server_cluster_log_seed_copy_failed), err);
         return NULL;
     }
     o.spec = work;
@@ -1393,14 +1395,16 @@ int rsm_seed(rsm *m, const char *source, const char *work, const rsm_member *dir
     m->level = m->compat;
     mutex_unlock(&m->mu);
     if (store_copy(src, m->db, rows) != 0) {
-        log_error("cluster: seed: copying the tables failed");
+        log_error(TE(server_cluster_log_seed_tables_failed));
         goto out;
     }
     /* Read both sides back and compare every row of every table. */
     cmp = store_compare(src, m->db, &which);
     if (cmp != 0) {
-        log_error("cluster: seed: the copy does not match the source%s%s", cmp > 0 ? " in table " : "",
-                  cmp > 0 ? store_tables[which].name : "");
+        if (cmp > 0)
+            log_error(TE(server_cluster_log_seed_differs_table), store_tables[which].name);
+        else
+            log_error(TE(server_cluster_log_seed_differs));
         goto out;
     }
     for (i = 0; i < store_n_tables; i++) {

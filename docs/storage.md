@@ -71,7 +71,7 @@ copies identical through the group's Raft log (`src/cluster/replstore.c`, `rsm.c
 |---|---|---|
 | `--db PATH\|URL` | `OPENFSD_DB` | the database: a SQLite file, or with a `PG=1` build a PostgreSQL URL |
 | `--store URL` | `OPENFSD_STORE` | the same as `--db`; `OPENFSD_STORE` wins over `OPENFSD_DB` |
-| `--workers N` | | worker threads for bcrypt and the database (default 4) |
+| `--workers N` | | threads that check passwords and use the database (default 4) |
 
 Database work runs on the worker threads, never on the event loop. With PostgreSQL each
 worker gets its own connection from a pool of `workers + 2`.
@@ -183,6 +183,14 @@ of existing rows from `updated_at`.
 The servers' use of it is in [v2-server.md](v2-server.md#flight-plans). Upgrading to SQLite
 schema 6 (PostgreSQL 3) merged the older per-session rows, keeping the newest per account and
 callsign.
+
+## Languages
+
+`user_languages` (SQLite schema 8, PostgreSQL 5) has the language an account chose, as a tag such as `de` or
+`pt-BR`; an account without a row chose none. `store_language_set` and `store_language_get` are the only ones that
+touch it. The tag need not be a language this server has: it stays stored, and counts as none until there is one. In a replicated
+group languages can be stored from [compatibility level](upgrades.md) 2; below it `store_language_set` returns
+`STORE_TOO_OLD` and nothing is written.
 
 ## Rules for contributors
 

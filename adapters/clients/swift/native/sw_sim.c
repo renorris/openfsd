@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "sw_glue.h"
+#include "text/swift.h"
 
 #define PEERS_MAX 2048
 #define SIT_TIME(s) ((char *)(s) + 0x18)
@@ -215,7 +216,7 @@ static void read_air(void *driver, const sw_sit *sit)
     if (air.driver != driver)
         air.unknown = 0;
     if (known ? air.unknown >= UNKNOWN_SAID : ++air.unknown == UNKNOWN_SAID) {
-        oan_log("simulator driver: altitude difference %s", known ? "found" : "not found: no terrain for others");
+        oan_log(known ? TE(swift_log_altitude_found) : TE(swift_log_altitude_not_found));
         air.unknown = known ? 0 : UNKNOWN_SAID;
     }
     memset(&o, 0, sizeof o);
@@ -543,7 +544,10 @@ static const kind *kind_of(void *driver)
         for (i = 0; i < sizeof kinds / sizeof kinds[0]; i++)
             if (sw.q_inherits(driver, kinds[i].driver))
                 beat.k = &kinds[i];
-        oan_log("simulator driver: %s", beat.k != NULL ? beat.k->name : "of the SimConnect kind or another");
+        if (beat.k != NULL)
+            oan_log(TE(swift_log_driver), beat.k->name);
+        else
+            oan_log(TE(swift_log_driver_other));
     }
     return beat.k;
 }
@@ -562,7 +566,7 @@ static void find_beat(void)
             sw.q_conn_dtor(made);
             beat.proxy = p;
             beat.last = beat.period = 0;
-            oan_log("simulator driver: on the simulator's beat");
+            oan_log(TE(swift_log_on_beat));
             return;
         }
 }
@@ -642,7 +646,7 @@ static void sample(void *driver, const sw_sit *sit)
     AcquireSRWLockExclusive(&lock);
     o.paused = is_paused(&o, now);
     if (o.paused != paused)
-        oan_log(o.paused ? "simulator: paused" : "simulator: goes on");
+        oan_log(o.paused ? TE(swift_log_paused) : TE(swift_log_goes_on));
     paused = o.paused;
     if (o.paused)
         o.vn = o.ve = o.vu = o.pitch_rate = o.bank_rate = o.yaw_rate = 0;
@@ -805,7 +809,7 @@ void hk_h_sim_status(void *driver, uint32_t status)
             paused = is;
         is = paused;
         ReleaseSRWLockExclusive(&lock);
-        oan_log("simulator status %u", (unsigned)status);
+        oan_log(TE(swift_log_simulator_status), (unsigned)status);
         if (InterlockedExchange(&there, (status & SW_SIM_CONNECTED) != 0) != ((status & SW_SIM_CONNECTED) != 0))
             sw_ui_sim();
         if (is != was)
@@ -832,11 +836,10 @@ void sw_sim_report(void)
     AcquireSRWLockExclusive(&lock);
     s = (stat.own_last - stat.own_first) / 1000;
     if (stat.own > 1)
-        oan_log("own aircraft: %lu samples, %lu given on (%.1f a second), %lu repeats; others: %lu writes in %lu frames, "
-                "longest gap %.0f ms, %lu not ours", stat.own_all, stat.own, s > 0 ? (double)(stat.own - 1) / s : 0,
-                stat.own_same, stat.writes, stat.frames, stat.frame_worst, stat.missing);
+        oan_log(TE(swift_log_rates), stat.own_all, stat.own, s > 0 ? (double)(stat.own - 1) / s : 0, stat.own_same,
+                stat.writes, stat.frames, stat.frame_worst, stat.missing);
     if (beat.signals != 0)
-        oan_log("beat: %lu signals, one every %.1f ms, %lu in between, %lu reads", beat.signals, beat.period, beat.between, beat.reads);
+        oan_log(TE(swift_log_beat), beat.signals, beat.period, beat.between, beat.reads);
     memset(&stat, 0, sizeof stat);
     ReleaseSRWLockExclusive(&lock);
 }
@@ -880,7 +883,7 @@ int hk_h_start_timer(void *object, int every, int type)
         OAN_TRY {
             if (sw.q_inherits(object, "swift::simplugin::fsxcommon::CSimulatorFsxCommon")) {
                 often = 1;
-                oan_log("simulator driver: looks into its queue every 2 ms");
+                oan_log(TE(swift_log_every_2_ms));
             }
         } OAN_END;
     }

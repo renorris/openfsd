@@ -10,6 +10,8 @@
 
 #include <stddef.h>
 
+#include "core/text.h"
+
 /* Text fields longer than their buffer are cut, and `cut` is set. */
 typedef struct {
     long long cid;
@@ -34,14 +36,14 @@ typedef struct {
 #define LEGACY_NOT_LEGACY 1 /* readable SQLite, but not an earlier openfsd */
 
 /* Read every user and config row of the legacy database at `path`, opened
- * read-only. Names the release it came from in `kind`. Returns 0,
+ * read-only. The name of the release it came from goes to `kind`. Returns 0,
  * LEGACY_NOT_LEGACY, or -1 (logged).
  *
  * The old server is often stopped hard and leaves recent changes in the
  * -wal file, which SQLite cannot read on a read-only mount. `scratch` (may be
  * NULL: refuse then) names a file that may be written: the database and its
  * -wal are copied there, read, and the copy removed. */
-int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink *sink, char *kind, size_t kind_cap);
+int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink *sink, text_ref *kind);
 
 /* 1 if the file at `path` is a legacy openfsd database, also a damaged one
  * (legacy_read_sqlite says so), 0 if it is anything else or missing. Reads

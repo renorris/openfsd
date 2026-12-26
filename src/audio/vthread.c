@@ -16,6 +16,7 @@
 #include "core/log.h"
 #include "net/loop.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "text/voice.h"
 
 /* `set` is stored before the event or the byte is sent, and only the waiter
  * clears it. So a waiter that finds an event but nothing set has a stale one
@@ -248,7 +249,7 @@ static void run(void *arg)
     int ok = raise_priority(&r), woken = 0;
     a32_store(&t->raised, (uint32_t)ok);
     if (!ok)
-        log_debug("voice: the voice thread runs at normal priority");
+        log_debug(TE(voice_log_normal_priority));
     if (t->cfg.begin != NULL)
         t->cfg.begin(t->cfg.ud);
     while (a32_load(&t->stopping) == 0) {

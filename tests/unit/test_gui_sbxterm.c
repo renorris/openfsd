@@ -2,12 +2,14 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The sweatbox terminal without a terminal (gui/sbxterm.h, gui/lineedit.h). */
+#include <stdio.h>
 #include <string.h>
 
 #include "core/json.h"
 #include "gui/lineedit.h"
 #include "gui/sbxterm.h"
 #include "sweatbox/sim.h"
+#include "text/gui.h"
 #include "harness.h"
 #include "suites.h"
 
@@ -16,7 +18,7 @@
 static void test_words(void)
 {
     st_do d;
-    char err[200], one[32];
+    char err[400], one[32], want[400];
     const char *k2;
     size_t n;
     int i;
@@ -63,7 +65,8 @@ static void test_words(void)
     T_EQ_STR(d.a, "early birds");
     T_EQ_STR(d.b, "/tmp/a b.air");
     T_EQ_INT(st_parse("get x", &d, err, sizeof err), -1);
-    T_EQ_STR(err, "Write: get airport|scenario|saved NAME [as FILE]");
+    (void)text_snprintf(want, sizeof want, T(gui_terminal_write_so), "get airport|scenario|saved NAME [as FILE]");
+    T_EQ_STR(err, want);
     T_EQ_INT(st_parse("get airport", &d, err, sizeof err), -1);
     T_EQ_INT(st_parse("put", &d, err, sizeof err), -1);
     T_EQ_INT(st_parse("put x as ", &d, err, sizeof err), -1);
@@ -197,7 +200,7 @@ static void test_text(void)
     buf b;
     sbxc_line l;
     v2_sbx_session s;
-    char p[64], q[14];
+    char p[128], q[14], want[192], red[224], paused[96];
     buf_init(&b, 65536);
     T_CASE("nothing from elsewhere moves the cursor");
     st_clean(&b, "a\x1b[2Jb\r\nc\x7f\xC2\x9B" "1md\te\xC3\xA9", 19);
@@ -208,13 +211,16 @@ static void test_text(void)
     is(&b, "");
     l.kind = V2_SBX_R_ERROR;
     st_line(&b, &l, 0);
-    is(&b, "error: refused");
+    (void)text_snprintf(want, sizeof want, T(gui_terminal_error), T(gui_terminal_refused));
+    is(&b, want);
     memcpy(l.callsign, "EIN123", 7);
     memcpy(l.text, "No.", 4);
     st_line(&b, &l, 0);
-    is(&b, "error: EIN123: No.");
+    (void)text_snprintf(want, sizeof want, T(gui_terminal_error), "EIN123: No.");
+    is(&b, want);
     st_line(&b, &l, 1);
-    is(&b, "\x1b[1;31merror: EIN123: No.\x1b[0m");
+    snprintf(red, sizeof red, "\x1b[1;31m%s\x1b[0m", want);
+    is(&b, red);
     l.kind = V2_SBX_R_REPORT;
     memcpy(l.text, "EIN123 is here", 15); /* it says who already */
     st_line(&b, &l, 0);
@@ -223,13 +229,17 @@ static void test_text(void)
     T_CASE("the prompt");
     memset(&s, 0, sizeof s);
     st_prompt(p, sizeof p, NULL, "");
-    T_EQ_STR(p, "sweatbox> ");
+    snprintf(want, sizeof want, "%s> ", T(gui_terminal_prompt_no_session));
+    T_EQ_STR(p, want);
     st_prompt(p, sizeof p, &s, "");
-    T_EQ_STR(p, "session> ");
+    snprintf(want, sizeof want, "%s> ", T(gui_terminal_prompt_no_airport));
+    T_EQ_STR(p, want);
     memcpy(s.icao, "EIDW", 5);
     s.paused = 1;
     st_prompt(p, sizeof p, &s, "EIN123");
-    T_EQ_STR(p, "EIDW paused EIN123> ");
+    (void)text_snprintf(paused, sizeof paused, T(gui_terminal_prompt_paused), "EIDW");
+    snprintf(want, sizeof want, "%s EIN123> ", paused);
+    T_EQ_STR(p, want);
     st_prompt(q, sizeof q, &s, "EIN123"); /* cut, and ended */
     T_ASSERT(strlen(q) < sizeof q);
 
@@ -253,6 +263,7 @@ static void test_table(void)
     v2_sbx_aircraft a[5];
     v2_sbx_session s;
     buf b;
+    char want[200];
     int w, h, i;
     memset(a, 0, sizeof a);
     memset(&l, 0, sizeof l);
@@ -296,14 +307,16 @@ static void test_table(void)
     buf_reset(&b);
     st_table(&b, &l, &s, 200, 12, 1);
     buf_putc(&b, '\0');
-    T_ASSERT(strstr((char *)b.p, "EIDW  1:02:05  aircraft: 5, waiting for you: 5") != NULL);
+    (void)text_snprintf(want, sizeof want, T(gui_terminal_list_head), "EIDW", "1:02:05", 5, 5);
+    T_ASSERT(strstr((char *)b.p, want) != NULL);
     T_ASSERT(strstr((char *)b.p, "Taxi to 28L via F B4") != NULL);
     buf_reset(&b);
     st_table(&b, &l, NULL, 46, 5, 0);
     buf_putc(&b, '\0');
-    T_ASSERT(strstr((char *)b.p, "... and 4 more") != NULL);
+    (void)text_snprintf(want, sizeof want, TN(gui_terminal_list_more, 4), 4);
+    T_ASSERT(strstr((char *)b.p, want) != NULL);
     T_ASSERT(strstr((char *)b.p, "\xE2\x80\xA6") != NULL);
-    T_ASSERT(strstr((char *)b.p, "CODE") == NULL && strstr((char *)b.p, "FEET") != NULL);
+    T_ASSERT(strstr((char *)b.p, T(gui_terminal_list_code)) == NULL && strstr((char *)b.p, T(gui_terminal_list_feet)) != NULL);
     buf_free(&b);
     sct_list_free(&l);
 }

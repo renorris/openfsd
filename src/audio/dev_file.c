@@ -14,6 +14,7 @@
 #include "audio/paced.h"
 #include "audio/wavout.h"
 #include "core/thread.h"
+#include "text/voice.h"
 
 #define FILE_MAX (64u * 1024u * 1024u)  /* of a microphone file: 5 minutes at 48 kHz, stereo, 32 bits */
 #define HEAD 44u
@@ -77,13 +78,13 @@ static float sample(const uint8_t *p, unsigned bits, int is_float)
 }
 
 /* The samples of a WAV file, mono. NULL with a reason. */
-static float *wav_read(const uint8_t *b, size_t len, size_t *count, const char **bad)
+static float *wav_read(const uint8_t *b, size_t len, size_t *count, text_ref *bad)
 {
     size_t at = 12, frames, i;
     unsigned kind = 0, ch = 0, bits = 0, frame = 0;
     uint32_t rate = 0;
     float *out;
-    *bad = "it is not a WAV file";
+    *bad = TR(voice_file_not_wav);
     if (len < HEAD || memcmp(b, "RIFF", 4) != 0 || memcmp(b + 8, "WAVE", 4) != 0)
         return NULL;
     for (;;) {
@@ -114,15 +115,15 @@ static float *wav_read(const uint8_t *b, size_t len, size_t *count, const char *
         if ((size & 1) != 0 && at < len)
             at++;
     }
-    *bad = "the file must be 48 kHz with 16, 24 or 32 bits";
+    *bad = TR(voice_file_kind);
     if (rate != AUDIO_RATE || ch == 0 || ch > 32 || frame != ch * bits / 8 ||
         !((kind == 1 && (bits == 16 || bits == 24 || bits == 32)) || (kind == 3 && bits == 32)))
         return NULL;
-    *bad = "the file has no sound in it";
+    *bad = TR(voice_file_empty);
     frames = len / frame;
     if (frames == 0)
         return NULL;
-    *bad = "out of memory";
+    *bad = TR(voice_file_no_memory);
     out = malloc(frames * sizeof *out);
     if (out == NULL)
         return NULL;
@@ -137,18 +138,18 @@ static float *wav_read(const uint8_t *b, size_t len, size_t *count, const char *
     return out;
 }
 
-static float *load(const char *path, size_t *count, const char **bad)
+static float *load(const char *path, size_t *count, text_ref *bad)
 {
     FILE *f = file_open(path, "rb");
     uint8_t *b = NULL;
     float *pcm = NULL;
     long size;
-    *bad = "the file cannot be read";
+    *bad = TR(voice_file_unreadable);
     if (f == NULL)
         return NULL;
     if (fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0) {
         if ((unsigned long)size > FILE_MAX)
-            *bad = "the file is too long";
+            *bad = TR(voice_file_too_long);
         else if ((b = malloc((size_t)size)) != NULL && fread(b, 1, (size_t)size, f) == (size_t)size)
             pcm = wav_read(b, (size_t)size, count, bad);
     }
@@ -168,7 +169,8 @@ static void dev_close(void *dev)
 static audio_err dev_open(void *ctx, const audio_want *w, void **dev, audio_opened *out)
 {
     char path[AUDIO_ID_MAX];
-    const char *bad = "the file cannot be written", *base, *p;
+    const char *base, *p;
+    text_ref bad = TR(voice_file_unwritable);
     file_dev *d;
     (void)ctx;
     if (path_of(w->id, path, sizeof path) != 0)
@@ -184,7 +186,7 @@ static audio_err dev_open(void *ctx, const audio_want *w, void **dev, audio_open
         d->out = wavout_open(path);
     if (d->in == NULL && d->out == NULL) {
         free(d);
-        audio_copy_name(out->detail, sizeof out->detail, bad, strlen(bad));
+        out->why = bad;
         return AUDIO_ERR_OTHER;
     }
     for (base = p = path; *p != '\0'; p++)

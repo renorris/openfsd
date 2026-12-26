@@ -17,6 +17,8 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
+#include "text/server.h"
 #include "v2srv/internal.h"
 #include "v2srv/p2p.h"
 
@@ -62,9 +64,8 @@ void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n)
         }
         if (disc) {
             v->st.abuse_closes++;
-            log_warn("v2: %s (%016llx) from %s dropped: persistent invalid state updates", s->label,
-                     (unsigned long long)s->id, s->ip);
-            v2s_fatal(s, V2_EC_RATE_LIMITED, 0, "Too many invalid state updates");
+            log_warn(TE(server_v2_log_dropped_bad_states), s->label, (unsigned long long)s->id, s->ip);
+            v2s_fatal(s, V2_EC_RATE_LIMITED, 0, TR(server_v2_error_too_many_bad_states));
             return;
         }
     }

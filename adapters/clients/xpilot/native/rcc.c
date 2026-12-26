@@ -3,6 +3,7 @@
 
 /* See rcc.h. */
 #include "rcc.h"
+#include "text/xpilot.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -209,11 +210,10 @@ static const char *find(const char *p, size_t n, const char *s)
     return NULL;
 }
 /* For a string literal: quotes and backslashes escaped, no control characters, everything above ASCII as \uXXXX. */
-static void put_literal(buf *b, const char *s)
+static void put_literal(buf *b, const char *s, int left)
 {
     const uint8_t *p = (const uint8_t *)s;
     char hex[16];
-    int left = 48;
     while (*p && left-- > 0) {
         uint32_t c = *p++;
         int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
@@ -235,12 +235,27 @@ static void put_literal(buf *b, const char *s)
             buf_putc(b, (char)c);
     }
 }
+static size_t put_word(buf *b, const char *s) /* the length of its mark; 0: none is here */
+{
+    size_t i, n;
+    for (i = 0; i < UI_NWORDS; i++) {
+        n = strlen(UI_WORDS[i].mark);
+        if (strncmp(s, UI_WORDS[i].mark, n) == 0) {
+            put_literal(b, text_get(text_lang_now, UI_WORDS[i].text), 4096);
+            return n;
+        }
+    }
+    return 0;
+}
 static void put_text(buf *b, const char *s, const ui_names *who)
 {
+    enum { NAME_MAX_ = 48 };
     while (*s) {
-        if (strncmp(s, "@NET@", 5) == 0) { put_literal(b, who->network); s += 5; }
-        else if (strncmp(s, "@NAME@", 6) == 0) { put_literal(b, who->name); s += 6; }
-        else if (strncmp(s, "@CID@", 5) == 0) { put_literal(b, who->cid); s += 5; }
+        size_t n = *s == '@' ? put_word(b, s) : 0;
+        if (n > 0) s += n;
+        else if (strncmp(s, "@NET@", 5) == 0) { put_literal(b, who->network, NAME_MAX_); s += 5; }
+        else if (strncmp(s, "@NAME@", 6) == 0) { put_literal(b, who->name, NAME_MAX_); s += 6; }
+        else if (strncmp(s, "@CID@", 5) == 0) { put_literal(b, who->cid, NAME_MAX_); s += 5; }
         else buf_putc(b, *s++);
     }
 }
@@ -289,13 +304,13 @@ int ui_patch(const rcc *r, const ui_edit *e, size_t n, const ui_names *who, uint
         node = rcc_find(r, e[i].file);
         buf_init(&f, FILE_MAX_);
         if (node < 0 || rcc_read(r, node, &f) != 0) {
-            (void)snprintf(err, err_cap, "%s is not readable", e[i].file);
+            text_snprintf(err, err_cap, TE(xpilot_log_screen_unreadable), e[i].file);
             buf_free(&f);
             goto done;
         }
         for (k = i; k < n; k++)
             if (strcmp(e[k].file, e[i].file) == 0 && edit(&f, &e[k], who) != 0) {
-                (void)snprintf(err, err_cap, "edit %u of %s does not fit", (unsigned)k, e[k].file);
+                text_snprintf(err, err_cap, TE(xpilot_log_screen_edit), (unsigned)k, e[k].file);
                 buf_free(&f);
                 goto done;
             }
@@ -311,7 +326,7 @@ int ui_patch(const rcc *r, const ui_edit *e, size_t n, const ui_names *who, uint
     *data = (uint8_t *)d.p;
     return 0;
 fail:
-    (void)snprintf(err, err_cap, "out of memory");
+    text_snprintf(err, err_cap, TE(xpilot_log_no_memory));
 done:
     free(t);
     buf_free(&d);

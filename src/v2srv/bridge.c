@@ -25,6 +25,8 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
+#include "text/server.h"
 #include "v2/fsdmotion.h"
 #include "v2srv/internal.h"
 
@@ -123,7 +125,7 @@ void v2s_bridge_send(v2s_sess *s, const v2_msg *m)
     buf_reset(&v->lb);
     rc = v2_fsd_from_v2(&map, m, &v->lb);
     if (rc != 1 || v->lb.err) {
-        log_debug("v2: %s from %016llx has no FSD form: %s", v2_msg_name(m->type), (unsigned long long)s->id,
+        log_debug(TE(server_v2_log_no_fsd_form), v2_msg_name(m->type), (unsigned long long)s->id,
                   v2_fsd_result_name(rc));
         return;
     }
@@ -298,7 +300,7 @@ static void on_peer_closed(void *ud, void *user, const char *why)
             m.u.kill.reason = slice_cstr("");
         (void)v2s_send(s, &m);
         s->srv->st.kicks++;
-        v2s_close(s, V2_UNBIND_KILLED, "kicked"); /* why does not outlive this call */
+        v2s_close(s, V2_UNBIND_KILLED, TE(server_v2_log_closed_kicked)); /* why does not outlive this call */
     }
 }
 
@@ -560,13 +562,13 @@ void v2s_bridge_join(v2s_sess *s)
     in.sim_type = (int)s->sim_type;
     in.client_name = s->client_name;
     in.ip = s->ip;
+    in.lang = s->lang;
     in.user = s;
     s->fsd_fast = 0; /* the new peer has not been asked */
     s->acc_told = 0;
     s->peer = fsd_peer_add(v->fsd, &in);
     if (s->peer == NULL)
-        log_warn("v2: %s (%016llx) has no FSD alias: plaintext clients will not see it", s->label,
-                 (unsigned long long)s->id);
+        log_warn(TE(server_v2_log_no_fsd_alias), s->label, (unsigned long long)s->id);
     s->next_fsd_pos = v->now_ms;
 }
 

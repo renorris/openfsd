@@ -28,6 +28,7 @@ http=${LAUNCHER_TEST_PORT:-8951}
 pids=()
 trap 'for p in "${pids[@]}" $(pgrep -f -- "--quiet --config $dir/cfg --link"); do kill "$p" 2>/dev/null || true; done' EXIT
 fails=0 checks=0
+ours() { python3 "$here/tests/locale/texts.py" "$@" || echo "no text $1"; } # a text of the client's own (locale/en.toml)
 is() { checks=$((checks + 1)); if "${@:2}" >/dev/null 2>&1; then :; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 until_ok() { for _ in $(seq 1 60); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
@@ -206,34 +207,35 @@ is "the launcher knows that the network has one" grep -qx 'net 1 sweatbox on' "$
 window() { pgrep -f -- "--$1 --quiet --config $dir/cfg --link"; }
 press() { go 5 "$1" --size 920x860 --press "$2" & sleep 4; }
 front() { [ "$(uname)" != Darwin ] || [ "$(lsappinfo info -only pid "$(lsappinfo front)")" = "\"pid\"=$(window "$1")" ]; }
-press 22-show-sweatbox 2:Show
+press 22-show-sweatbox "2:$(ours gui.launcher.windows.show)"
 is "Show brings the sweatbox to the front" front sweatbox
 wait $! || true
-press 23-show-map Show
+press 23-show-map "$(ours gui.launcher.windows.show)"
 is "and the map" front map
 wait $! || true
-press 24-close-sweatbox 2:Close
+press 24-close-sweatbox "2:$(ours gui.common.close)"
 is "Close ends the sweatbox" eval '! window sweatbox'
 is "whose files go with it" eval '! ls "$dir"/cfg/run/sbx-*'
 is "and leaves the map" window map
 wait $! || true
-press 25-close-map Close
+press 25-close-map "$(ours gui.common.close)"
 is "Close ends the map" eval '! window map'
 wait $! || true
 # a network that is known to have none; its window finds out when that is no longer so
 sed -i.bak 's/^net 1 sweatbox on$/net 1 sweatbox off/' "$dir/cfg/client.conf"
-press 26-no-sweatbox "Open the editors"
+press 26-no-sweatbox "$(ours gui.launcher.windows.open_editors)"
 is "the editors open where there is no sweatbox" window sweatbox
 wait $! || true
 go 4 27-sweatbox-after-all --size 920x860 --launch map
 is "and the launcher learns from its window that there is one now" grep -qx 'net 1 sweatbox on' "$dir/cfg/client.conf"
-press 28-remove "Remove this network"
+press 28-remove "$(ours gui.launcher.remove)"
 is "a network that is removed takes its map along" eval '! window map'
 is "and its sweatbox" eval '! window sweatbox'
 is "and their files" eval '! ls "$dir"/cfg/run/sbx-* "$dir"/cfg/run/map-*'
 wait $! || true
 is "and is gone from the settings" bash -c "! grep -q '^net 1 link' '$dir/cfg/client.conf'"
-is "every button was there to be pressed" bash -c "! grep -q 'cannot press' '$dir/client.log'"
+missing=$(ours gui.log.cannot_press text=@)
+is "every button was there to be pressed" bash -c "! grep -qF -- '${missing%%@*}' '$dir/client.log'"
 
 # one launcher: a second start hands over its link and ends
 "$client" --config "$dir/cfg2" --exit-after 6 >>"$dir/client.log" 2>&1 &

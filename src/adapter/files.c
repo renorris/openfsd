@@ -11,6 +11,7 @@
 #include "core/log.h"
 #include "core/thread.h"
 #include "crypto/aead.h"
+#include "text/adapter.h"
 
 #define PUTS_MAX 64u             /* keys that wait: more than anybody has */
 
@@ -214,7 +215,7 @@ void files_release(void)
     }
     mutex_unlock(&g.mu);
     if (left)
-        log_warn("adapter: the disk is slow: not everything is written yet");
+        log_warn(TE(adapter_log_disk_slow));
 }
 
 static char *copy_of(const void *p, size_t n)
@@ -260,11 +261,11 @@ void files_put(const char *key, files_fn fn, const void *data, size_t n)
     }
     mutex_unlock(&g.mu);
     if (lost)
-        log_error("adapter: the disk does not answer: %s is not saved", old->key);
+        log_error(TE(adapter_log_disk_silent), old->key);
     free_put(old);
     if (!ok) {
         free_put(p);
-        log_error("adapter: out of memory: %s is not saved", key);
+        log_error(TE(adapter_log_not_saved), key);
     }
 }
 

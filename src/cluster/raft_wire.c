@@ -5,6 +5,8 @@
  * a version byte, strict bounds, no trailing bytes. Layout in
  * docs/clustering.md. */
 #include "cluster/raft.h"
+#include "core/text.h"
+#include "text/server.h"
 
 #include <string.h>
 
@@ -322,17 +324,17 @@ int raft_msg_decode(const unsigned char *p, size_t n, raft_msg *m, raft_entry *e
 const char *raft_strerror(int rc)
 {
     switch (rc) {
-    case RAFT_OK: return "ok";
-    case RAFT_ENOTLEADER: return "not the leader";
-    case RAFT_EBUSY: return "busy";
-    case RAFT_EINVAL: return "invalid argument";
-    case RAFT_ETOOBIG: return "too big";
-    case RAFT_ENOMEM: return "out of memory";
-    case RAFT_ENOTREADY: return "not ready";
-    case RAFT_ECORRUPT: return "storage corrupt";
-    case RAFT_ELOST: return "lost";
-    case RAFT_EUNKNOWN: return "outcome unknown";
-    case RAFT_EIO: return "storage failed";
-    default: return "unknown error";
+    case RAFT_OK: return TE(server_cluster_log_raft_ok);
+    case RAFT_ENOTLEADER: return TE(server_cluster_log_raft_not_leader);
+    case RAFT_EBUSY: return TE(server_cluster_log_raft_busy);
+    case RAFT_EINVAL: return TE(server_cluster_log_raft_invalid);
+    case RAFT_ETOOBIG: return TE(server_cluster_log_raft_too_big);
+    case RAFT_ENOMEM: return TE(server_cluster_log_raft_no_memory);
+    case RAFT_ENOTREADY: return TE(server_cluster_log_raft_not_ready);
+    case RAFT_ECORRUPT: return TE(server_cluster_log_raft_corrupt);
+    case RAFT_ELOST: return TE(server_cluster_log_raft_lost);
+    case RAFT_EUNKNOWN: return TE(server_cluster_log_raft_outcome_unknown);
+    case RAFT_EIO: return TE(server_cluster_log_raft_storage);
+    default: return TE(server_cluster_log_raft_unknown);
     }
 }

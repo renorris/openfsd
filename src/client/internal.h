@@ -50,6 +50,11 @@ struct v2c {
     int state;
     int p2p_offered; /* the server's SERVER_INFO: 1, 0, or -1 before it came */
     char network[V2_NETWORK_MAX + 1]; /* its name for the network, "" none (yet) */
+    char language[V2_LANGUAGE_MAX + 1u]; /* the user's, "" not known; chosen: by them, in this program */
+    uint8_t language_chosen;
+    uint8_t account_known;            /* a server said which one the account has: account_language, "" none */
+    char account_language[V2_LANGUAGE_MAX + 1u];
+    uint8_t login_due;                /* connected; the login waits for SERVER_INFO */
     uint64_t session;
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;

@@ -11,6 +11,7 @@
 
 #include "core/buf.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "net/sendpool.h"
 #include "crypto/crypto.h"
 #include "fsd/control.h"
@@ -111,6 +112,7 @@ struct session {
     unsigned char dirty;    /* SESS_LAZY | SESS_LEAD | SESS_URGENT: the flush lists it is in; SESS_BATCHED */
 
     unsigned char is_atc;
+    text_lang lang;         /* what this person reads: everything the server says to them is in it */
 
     /* As a sender of fast positions: where the tier rule is in its stream. */
     tier_state tiers;
@@ -375,17 +377,20 @@ static inline void sess_queue(fsd_server *srv, session *s, const char *p, size_t
 }
 void sess_send(session *s, const char *p, size_t n);
 void sess_send_buf(session *s, const buf *b);
-/* $ER to this session. */
+/* $ER to this session. msg is in its language: TL(s->lang, ...). */
 void sess_error(session *s, int code, const char *param, const char *msg);
 /* Queue a final error and close after flushing (used during login). */
-void sess_fail(session *s, int code, const char *msg);
+void sess_fail(session *s, int code, text_ref msg);
 /* Peers (peer.c). */
 session *sess_new_peer(fsd_server *srv);
 void sess_input_line(session *s, slice line);
-/* Close now: unregister (broadcasting the delete), drop the socket. */
+/* Close now: unregister (broadcasting the delete), drop the socket. why is
+ * for the log (TE); the owner of a peer is told why as well. */
 void sess_close(session *s, const char *why);
+/* The same for a reason that a peer's user may read, in their language. */
+void sess_close_told(session *s, text_ref why);
 /* Unregister now and close once queued output is flushed (or 2 s pass). */
-void sess_close_after_flush(session *s, const char *why);
+void sess_close_after_flush(session *s, text_ref why);
 
 /* ---- routing (route.c) --------------------------------------------------- */
 

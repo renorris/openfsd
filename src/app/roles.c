@@ -15,6 +15,7 @@
 #include "crypto/keytext.h"
 #include "net/svc.h"
 #include "net/udp.h"
+#include "text/server.h"
 #include "transport/driver.h"
 
 #define MAX_EDGE_KEYS 256u
@@ -29,22 +30,6 @@ struct roles {
     char host[128];
 };
 
-const char roles_usage[] =
-    "Roles (docs/deployment.md):\n"
-    "  --role R          all (default: core and edge in one process), core, edge or relay\n"
-    "                    (env OPENFSD_ROLE)\n"
-    "  --core LINK       edge, relay: the core's join link; repeat for each node of a core\n"
-    "                    group, in failover order (env OPENFSD_CORE, comma-separated)\n"
-    "  --edge-keys KEYS  core: the keys of the edges and relays that may register,\n"
-    "                    comma-separated key texts, or \"any\" (labs only; env OPENFSD_EDGE_KEYS)\n"
-    "  --region NAME     edge, relay: a relay serves the edges of its region (env OPENFSD_REGION)\n"
-    "  --relay-policy P  edge: never, auto (to edges of other regions, default) or always\n"
-    "                    (env OPENFSD_RELAY_POLICY)\n"
-    "  --margin-nm N     edge: subscribe this far beyond what clients see (default 30;\n"
-    "                    env OPENFSD_MARGIN_NM)\n"
-    "  --edge-id N names an edge or relay (unique in the network); --v2-public-host is what\n"
-    "  clients and other edges connect to.\n";
-
 static const char *env(const char *name, const char *def)
 {
     const char *v = getenv(name);
@@ -54,7 +39,7 @@ static const char *env(const char *name, const char *def)
 static int add_core(roles_opts *o, const char *link)
 {
     if (o->ncores == CTL_MAX_CORES) {
-        log_error("too many --core links (at most %u)", (unsigned)CTL_MAX_CORES);
+        log_error(TE(server_roles_log_too_many_cores), (unsigned)CTL_MAX_CORES);
         return -1;
     }
     o->cores[o->ncores++] = link;
@@ -73,7 +58,7 @@ static int set_role(roles_opts *o, const char *v)
     else if (strcmp(v, "relay") == 0)
         o->role = ROLE_RELAY;
     else {
-        log_error("bad --role %s (all, core, edge or relay)", v);
+        log_error(TE(server_roles_log_bad_role), v);
         return -1;
     }
     return 0;
@@ -152,23 +137,23 @@ int roles_check(const roles_opts *o)
 {
     int m;
     if ((o->role == ROLE_EDGE || o->role == ROLE_RELAY) && o->ncores == 0) {
-        log_error("--role %s needs --core (the core's join link)", o->role_text);
+        log_error(TE(server_roles_log_needs_core), o->role_text);
         return -1;
     }
     if ((o->role == ROLE_ALL || o->role == ROLE_CORE) && o->ncores > 0) {
-        log_error("--core is for edges and relays (this node is a core)");
+        log_error(TE(server_roles_log_core_not_here));
         return -1;
     }
     if (relay_policy(o->relay_policy) < 0) {
-        log_error("bad --relay-policy %s (never, auto or always)", o->relay_policy);
+        log_error(TE(server_roles_log_bad_relay_policy), o->relay_policy);
         return -1;
     }
     if (strlen(o->region) > CTL_REGION_MAX) {
-        log_error("--region is at most %u characters", (unsigned)CTL_REGION_MAX);
+        log_error(TE(server_roles_log_region_too_long), (unsigned)CTL_REGION_MAX);
         return -1;
     }
     if (o->margin_nm[0] && slice_to_int(slice_cstr(o->margin_nm), 0, 1000, &m) != 0) {
-        log_error("bad --margin-nm %s (0..1000)", o->margin_nm);
+        log_error(TE(server_roles_log_bad_margin), o->margin_nm);
         return -1;
     }
     return 0;
@@ -180,11 +165,11 @@ static int link_peer(const char *link, tp_peer *p)
     joinlink jl;
     udp_addr ua;
     if (joinlink_parse(slice_cstr(link), &jl) != 0) {
-        log_error("bad --core link: %s", link);
+        log_error(TE(server_roles_log_bad_core_link), link);
         return -1;
     }
     if (udp_resolve(&ua, jl.host, jl.port) != 0) {
-        log_error("--core: cannot resolve %s", jl.host);
+        log_error(TE(server_roles_log_cannot_resolve), jl.host);
         return -1;
     }
     memset(p, 0, sizeof *p);
@@ -197,7 +182,7 @@ static int parse_edge_keys(roles *r, const char *spec, ctl_config *cc)
 {
     const char *p = spec;
     if (strcmp(spec, "any") == 0) {
-        log_warn("ctl: --edge-keys any: any server may join as an edge (labs only)");
+        log_warn(TE(server_roles_log_any_edge));
         cc->allow_any_edge = 1;
         return 0;
     }
@@ -211,7 +196,7 @@ static int parse_edge_keys(roles *r, const char *spec, ctl_config *cc)
         size_t n = q ? (size_t)(q - p) : strlen(p);
         if (n > 0) {
             if (r->n_edge_keys == MAX_EDGE_KEYS || key_text_parse(slice_make(p, n), r->edge_keys[r->n_edge_keys]) != 0) {
-                log_error("bad --edge-keys entry: %.*s", (int)n, p);
+                log_error(TE(server_roles_log_bad_edge_key), (int)n, p);
                 return -1;
             }
             r->n_edge_keys++;
@@ -312,10 +297,14 @@ roles *roles_new(const roles_opts *o, v2srv_config *vc, store *d, workers *w, gr
         return NULL;
     }
     ctl_v2srv_config(r->c, vc);
-    if (o->role == ROLE_EDGE)
-        log_info("ctl: edge %u (%s) of core %s", vc->edge_id, o->region[0] ? o->region : "no region", o->cores[0]);
+    if (o->role == ROLE_EDGE && o->region[0])
+        log_info(TE(server_roles_log_edge), vc->edge_id, o->region, o->cores[0]);
+    else if (o->role == ROLE_EDGE)
+        log_info(TE(server_roles_log_edge_no_region), vc->edge_id, o->cores[0]);
+    else if (o->role == ROLE_CORE && grp)
+        log_info(TE(server_roles_log_core_in_group));
     else if (o->role == ROLE_CORE)
-        log_info("ctl: core (no clients here)%s", grp ? ", leading while this node leads the group" : "");
+        log_info(TE(server_roles_log_core));
     return r;
 }
 
@@ -357,9 +346,10 @@ void roles_tick(roles *r, long long now_ms)
     (void)now_ms;
 }
 
-int roles_ready_cb(void *ctx, char *why, size_t cap)
+int roles_ready_cb(void *ctx, text_lang lang, char *why, size_t cap)
 {
     roles *r = ctx;
+    (void)lang; /* the control plane's reasons are in English for now */
     return r == NULL || r->c == NULL || ctl_ready(r->c, why, cap);
 }
 
@@ -438,14 +428,14 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
         goto out;
     host[0] = '\0';
     if (cnet_parse_hostport(listen, strlen(listen), host, sizeof host, &port) != 0) {
-        log_error("relay: bad listen address %s", listen);
+        log_error(TE(server_roles_log_relay_bad_address), listen);
         goto out;
     }
     l = loop_new();
     if (l == NULL)
         goto out;
     if (udp_open(&sock, host[0] ? host : NULL, port, 0) != 0) {
-        log_error("relay: cannot listen on %s", listen);
+        log_error(TE(server_roles_log_relay_cannot_listen), listen);
         goto out;
     }
     sock_open = 1;
@@ -470,7 +460,10 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
         goto out;
     if (ctl_attach_endpoint(r->c, ep) != 0)
         goto out;
-    log_info("relay %u (%s) listening on %s", id, o->region[0] ? o->region : "no region", listen);
+    if (o->region[0])
+        log_info(TE(server_roles_log_relay), id, o->region, listen);
+    else
+        log_info(TE(server_roles_log_relay_no_region), id, listen);
     while (!*stop) {
         uint64_t now = tp_driver_now(), next = ctl_poll(r->c, now);
         int wait = tp_driver_timeout_ms(drv);
@@ -483,7 +476,7 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
         if (wd >= 0 && (wait < 0 || wd < wait))
             wait = wd;
         if (loop_run_once(l, wait) < 0) {
-            log_error("relay: event loop failed");
+            log_error(TE(server_roles_log_relay_loop_failed));
             goto out;
         }
         tp_driver_service(drv);

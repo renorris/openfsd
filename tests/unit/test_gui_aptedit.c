@@ -7,10 +7,12 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "core/text.h"
 #include "gui/aptedit.h"
 #include "harness.h"
 #include "suites.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 #define TOL 20.0 /* feet of a few pixels */
 #define FT_LAT (1.0 / (60.0 * 6076.115486))
@@ -123,6 +125,14 @@ static void there_and_back(ape *e, const char *label)
     sbx_apt_free(&b);
 }
 
+/* The same; label: a text of the locale with {name}. */
+#define THERE_AND_BACK(e, key, name)                          \
+    do {                                                      \
+        char want_[APE_LABEL];                                \
+        (void)text_snprintf(want_, sizeof want_, T(key), name); \
+        there_and_back(e, want_);                             \
+    } while (0)
+
 static void document(void)
 {
     ape e;
@@ -203,6 +213,7 @@ static void selection(void)
     ape e;
     int a, b, r;
     sbx_pt lo, hi;
+    char z[APE_LABEL];
     field(&e);
     a = find(&e, SBX_TAXIWAY, "A");
     b = find(&e, SBX_TAXIWAY, "B");
@@ -235,7 +246,8 @@ static void selection(void)
     drag(&e, ft(-850, 3900), ft(100, 4100), APE_M_ADD);
     T_ASSERT(ape_selected(&e, a, 2) && !ape_selected(&e, a, 0) && ape_selected(&e, r, 1));
     T_CASE("choosing is no change");
-    T_ASSERT(ape_undo_label(&e) != NULL && strcmp(ape_undo_label(&e), "add stand S3") == 0);
+    (void)text_snprintf(z, sizeof z, T(gui_airport_step_add_stand), "S3");
+    T_EQ_STR(ape_undo_label(&e) != NULL ? ape_undo_label(&e) : "", z);
     T_EQ_INT(ape_bounds(&e, 0, &lo, &hi), 0);
     T_AT(lo, ft(-800, 4000));
     T_AT(hi, ft(0, 4000));
@@ -314,7 +326,7 @@ static void pointer(void)
     drag(&e, ft(-800, 2000), ft(-900, 2000), 0);
     T_EQ_INT((long long)e.now.d.s[a].npt, 4);
     T_AT(e.now.d.s[a].pt[2], ft(-900, 2000));
-    there_and_back(&e, "add a point");
+    there_and_back(&e, T(gui_airport_step_add_point));
     T_EQ_INT(ape_undo(&e), 0);
     T_CASE("a point dropped on a line meets it");
     drag(&e, ft(-60, 0), ft(-6, 5), 0);
@@ -345,7 +357,7 @@ static void pointer(void)
         T_EQ_INT(h.kind, APE_H_HEADING);
         drag(&e, sbx_offset(at, 180.0, APE_HANDLE * TOL / 6076.115486), sbx_offset(at, 90.0, 0.1), 0);
         T_ASSERT(fabs(e.now.d.s[s].heading - 90.0) < 0.6);
-        there_and_back(&e, "turn a stand");
+        there_and_back(&e, T(gui_airport_step_turn_stand));
     }
     T_CASE("where its handle lies on another stand, a click means that one and a drag turns the first");
     {
@@ -391,8 +403,7 @@ static void drawing(void)
     ape_hover(&e, ft(300, 4000), TOL, 0);
     T_EQ_INT(ape_draft_measure(&e, &total, &leg, &course), 0);
     T_ASSERT(fabs(total - 1100.0) < 2.0 && fabs(leg - 700.0) < 2.0 && (course < 0.5 || course > 359.5));
-    T_ASSERT(!strcmp(ape_undo_label(&e) != NULL ? ape_undo_label(&e) : "", "remove the last point") ||
-             ape_undo_label(&e) != NULL);
+    T_EQ_STR(ape_undo_label(&e) != NULL ? ape_undo_label(&e) : "", T(gui_airport_step_last_point));
     click(&e, ft(300, 3000), 0);
     click(&e, ft(900, 3000), 0);
     T_CASE("undo while drawing takes the last point");
@@ -402,7 +413,7 @@ static void drawing(void)
     s = surf(&e, SBX_TAXIWAY, "C");
     T_ASSERT(s->npt == 4); /* three and the runway's */
     T_ASSERT(surf(&e, SBX_RUNWAY, "09")->npt == 3);
-    there_and_back(&e, "draw taxiway C");
+    THERE_AND_BACK(&e, gui_airport_step_draw_taxiway, "C");
     T_CASE("one point alone is none");
     click(&e, ft(2000, 0), 0);
     T_EQ_INT(ape_finish(&e), 1);
@@ -412,7 +423,7 @@ static void drawing(void)
     click(&e, ft(900, 2000), 0);
     T_EQ_INT(ape_finish(&e), 1);
     T_EQ_INT((long long)surf(&e, SBX_TAXIWAY, "C")->npt, 5);
-    there_and_back(&e, "extend C");
+    THERE_AND_BACK(&e, gui_airport_step_extend, "C");
     T_CASE("a fork is another part of the same taxiway");
     T_EQ_INT(ape_branch(&e, find(&e, SBX_TAXIWAY, "C"), 4), 0);
     click(&e, ft(1500, 2500), 0);
@@ -764,7 +775,7 @@ static void pavement(void)
     click(&e, ft(-1200, 100), 0);
     T_EQ_INT(ape_drop_pavement(&e, e.ring), 0);
     T_EQ_INT((long long)e.now.d.nring, 1); /* its hole went too */
-    there_and_back(&e, "remove a piece of pavement");
+    there_and_back(&e, T(gui_airport_step_remove_piece));
     T_EQ_INT(ape_drop_pavement(&e, 5), -1);
     T_EQ_INT(ape_drop_pavement(&e, -1), 0);
     T_EQ_INT((long long)e.now.d.nring, 0);
@@ -898,7 +909,7 @@ static void more_drawing(void)
     T_CASE("coordinates typed");
     T_EQ_INT(ape_set_point(&e, find(&e, SBX_PARKING, "S1"), 0, ft(-1111, -222)), 0);
     T_AT(surf(&e, SBX_PARKING, "S1")->pt[0], ft(-1111, -222));
-    there_and_back(&e, "change coordinates");
+    there_and_back(&e, T(gui_airport_step_change_point));
     T_EQ_INT(ape_set_point(&e, 0, 77, ft(0, 0)), -1);
     T_EQ_INT(ape_set_point(&e, 0, 0, pt(95.0, 0.0)), -1);
     T_CASE("runway names: parallels, north, the sequence");
@@ -913,7 +924,7 @@ static void more_drawing(void)
     T_EQ_INT(ape_add(&e, SBX_RUNWAY, "37", p, 2, why, sizeof why), -1);
     T_EQ_INT(ape_add(&e, SBX_TAXIWAY, "Q", p, 1, why, sizeof why), -1);
     T_EQ_INT(ape_add(&e, SBX_PARKING, "ABCDEFGHIJKLMNOPQ", p, 1, why, sizeof why), -1);
-    T_ASSERT(strstr(why, "15") != NULL);
+    T_EQ_STR(why, T(gui_airport_why_name_long));
     ape_next_name(&e, SBX_HOLD, "", one);
     T_ASSERT(one[0] != '\0');
     ape_next_name(&e, SBX_PARKING, "", one);
@@ -1223,7 +1234,7 @@ static void limits(void)
     sbx_pt p;
     size_t ns;
     int i;
-    char name[16];
+    char name[16], want[APE_WHY];
     ape_init(&e);
     T_CASE("runways and taxiways have so many points, no more");
     comb(&e, 0, 98, 100, 1000.0);
@@ -1233,7 +1244,8 @@ static void limits(void)
     T_EQ_INT(ape_undo(&e), 0); /* there is something to do again */
     ape_select_range(&e, 0, 4);
     T_EQ_INT(ape_duplicate(&e), -1);
-    T_ASSERT(strstr(e.refused, "10000 points together") != NULL);
+    (void)text_snprintf(want, sizeof want, T(gui_airport_too_many_points), (int)SBX_APT_MAX_WAY_POINTS);
+    T_EQ_STR(e.refused, want);
     T_EQ_INT((long long)e.now.d.ns, (long long)ns);
     T_ASSERT(ape_selected(&e, 0, -1) && e.now.nsel == 5 && ape_fits(&e));
     T_EQ_INT(ape_redo(&e), 0);
@@ -1245,7 +1257,7 @@ static void limits(void)
         for (i = 0; i < 400; i++)
             q[i] = ft(-9000.0, 150.0 * i);
         T_EQ_INT(ape_add(&e, SBX_TAXIWAY, "Z", q, 400, why, sizeof why), -1);
-        T_ASSERT(strstr(why, "10000 points together") != NULL);
+        T_EQ_STR(why, want);
         T_EQ_INT((long long)e.now.d.ns, (long long)ns + 1);
     }
     ape_free(&e);
@@ -1260,7 +1272,7 @@ static void limits(void)
         T_EQ_INT(ape_duplicate(&e), e.refused[0] ? -1 : 0);
         ape_select_all(&e);
     }
-    T_ASSERT(strstr(e.refused, "lie on each other") != NULL || strstr(e.refused, "points together") != NULL);
+    T_ASSERT(strcmp(e.refused, T(gui_airport_too_many_joins)) == 0 || strcmp(e.refused, want) == 0);
     T_EQ_INT((long long)e.now.d.ns, (long long)ns);
     T_ASSERT(ape_fits(&e));
     ape_free(&e);
@@ -1274,7 +1286,8 @@ static void limits(void)
     }
     T_EQ_STR(e.refused, "");
     T_EQ_INT(ape_add(&e, SBX_PARKING, "5000", &p, 1, why, sizeof why), -1);
-    T_ASSERT(strstr(why, "an airport can have 2000 runways") != NULL);
+    (void)text_snprintf(want, sizeof want, T(gui_airport_too_many_surfaces), (int)SBX_APT_MAX_SURFACES);
+    T_EQ_STR(why, want);
     e.refused[0] = '\0';
     ape_select(&e, 0, -1, 0);
     T_EQ_INT(ape_duplicate(&e), -1);

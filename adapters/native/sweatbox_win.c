@@ -18,6 +18,7 @@
 #include "client.h"
 #include "guard.h"
 #include "sweatbox_view.h"
+#include "text/adapters.h"
 #include "ui.h"
 #include "wire.h"
 
@@ -78,54 +79,55 @@ static WNDPROC line_below;
 int osw_broken(void) { return broken != 0; }
 
 static const struct {
-    const wchar_t *cls, *text;
+    const wchar_t *cls;
+    text_ref text;             /* NULL: none, or it comes later */
     DWORD style, ex;
 } parts[OSW_PARTS] = {
-#define LABEL WC_STATICW, L"", SS_OWNERDRAW, 0
+#define LABEL(t) WC_STATICW, t, SS_OWNERDRAW, 0
 #define PUSH(t) WC_BUTTONW, t, BS_PUSHBUTTON | WS_TABSTOP, 0
-#define CHOICE WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0
-    [OSW_STATUS] = {LABEL},
-    [OSW_ON_TOP] = {WC_BUTTONW, L"Keep on &top", BS_AUTOCHECKBOX | WS_TABSTOP, 0},
-    [OSW_SWITCH] = {PUSH(L"")},
-    [OSW_SESSION_LABEL] = {LABEL},
+#define CHOICE WC_COMBOBOXW, NULL, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0
+    [OSW_STATUS] = {LABEL(NULL)},
+    [OSW_ON_TOP] = {WC_BUTTONW, TR(adapters_sweatbox_keep_on_top), BS_AUTOCHECKBOX | WS_TABSTOP, 0},
+    [OSW_SWITCH] = {PUSH(NULL)},
+    [OSW_SESSION_LABEL] = {LABEL(TR(adapters_sweatbox_session))},
     [OSW_SESSION] = {CHOICE},
-    [OSW_JOIN] = {PUSH(L"&Join")},
-    [OSW_NEW] = {PUSH(L"&New")},
-    [OSW_LEAVE] = {PUSH(L"Lea&ve")},
-    [OSW_CLOSE] = {PUSH(L"&Close\x2026")},
-    [OSW_PAUSE] = {PUSH(L"&Pause")},
-    [OSW_BACK] = {PUSH(L"&Back 30 s")},
-    [OSW_SKIP] = {PUSH(L"S&kip 30 s")},
-    [OSW_CLOCK] = {LABEL},
-    [OSW_AIRPORT_LABEL] = {LABEL},
+    [OSW_JOIN] = {PUSH(TR(adapters_sweatbox_join))},
+    [OSW_NEW] = {PUSH(TR(adapters_sweatbox_new))},
+    [OSW_LEAVE] = {PUSH(TR(adapters_sweatbox_leave))},
+    [OSW_CLOSE] = {PUSH(TR(adapters_sweatbox_close))},
+    [OSW_PAUSE] = {PUSH(TR(adapters_sweatbox_pause))},
+    [OSW_BACK] = {PUSH(TR(adapters_sweatbox_back))},
+    [OSW_SKIP] = {PUSH(TR(adapters_sweatbox_skip))},
+    [OSW_CLOCK] = {LABEL(NULL)},
+    [OSW_AIRPORT_LABEL] = {LABEL(TR(adapters_sweatbox_airport))},
     [OSW_AIRPORT] = {CHOICE},
-    [OSW_AIRPORT_LOAD] = {PUSH(L"Load")},
-    [OSW_AIRPORT_UPLOAD] = {PUSH(L"Upload\x2026")},
-    [OSW_AIRPORT_MORE] = {PUSH(L"\x25BE")},
-    [OSW_SCENARIO_LABEL] = {LABEL},
+    [OSW_AIRPORT_LOAD] = {PUSH(TR(adapters_sweatbox_load))},
+    [OSW_AIRPORT_UPLOAD] = {PUSH(TR(adapters_sweatbox_upload))},
+    [OSW_AIRPORT_MORE] = {PUSH(NULL)},
+    [OSW_SCENARIO_LABEL] = {LABEL(TR(adapters_sweatbox_scenario))},
     [OSW_SCENARIO] = {CHOICE},
-    [OSW_SCENARIO_LOAD] = {PUSH(L"Load")},
-    [OSW_SCENARIO_UPLOAD] = {PUSH(L"Upload\x2026")},
-    [OSW_SCENARIO_MORE] = {PUSH(L"\x25BE")},
-    [OSW_SAVED_LABEL] = {LABEL},
+    [OSW_SCENARIO_LOAD] = {PUSH(TR(adapters_sweatbox_load))},
+    [OSW_SCENARIO_UPLOAD] = {PUSH(TR(adapters_sweatbox_upload))},
+    [OSW_SCENARIO_MORE] = {PUSH(NULL)},
+    [OSW_SAVED_LABEL] = {LABEL(TR(adapters_sweatbox_saved))},
     [OSW_SAVED] = {CHOICE},
-    [OSW_SAVED_LOAD] = {PUSH(L"Resume")},
-    [OSW_SAVED_SAVE] = {PUSH(L"Save\x2026")},
-    [OSW_SAVED_MORE] = {PUSH(L"\x25BE")},
-    [OSW_FILE_TEXT] = {LABEL},
-    [OSW_FILE_BAR] = {PROGRESS_CLASSW, L"", PBS_SMOOTH, 0},
-    [OSW_FILE_CANCEL] = {PUSH(L"Cancel")},
-    [OSW_LIST] = {WC_LISTVIEWW, L"Aircraft", LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP,
-                  WS_EX_CLIENTEDGE},
-    [OSW_CHOSEN] = {LABEL},
-#define ACTION(i) [OSW_ACTION + i] = {PUSH(L"")}
+    [OSW_SAVED_LOAD] = {PUSH(TR(adapters_sweatbox_resume))},
+    [OSW_SAVED_SAVE] = {PUSH(TR(adapters_sweatbox_save))},
+    [OSW_SAVED_MORE] = {PUSH(NULL)},
+    [OSW_FILE_TEXT] = {LABEL(NULL)},
+    [OSW_FILE_BAR] = {PROGRESS_CLASSW, NULL, PBS_SMOOTH, 0},
+    [OSW_FILE_CANCEL] = {PUSH(TR(adapters_sweatbox_cancel))},
+    [OSW_LIST] = {WC_LISTVIEWW, TR(adapters_sweatbox_aircraft_table),
+                  LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP, WS_EX_CLIENTEDGE},
+    [OSW_CHOSEN] = {LABEL(NULL)},
+#define ACTION(i) [OSW_ACTION + i] = {PUSH(NULL)}
     ACTION(0), ACTION(1), ACTION(2), ACTION(3), ACTION(4), ACTION(5),
     ACTION(6), ACTION(7), ACTION(8), ACTION(9), ACTION(10), ACTION(11),
-    [OSW_LOG] = {WC_EDITW, L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE},
-    [OSW_LINE_LABEL] = {LABEL},
-    [OSW_LINE] = {WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE},
-    [OSW_SEND] = {WC_BUTTONW, L"&Send", BS_DEFPUSHBUTTON | WS_TABSTOP, 0},
-    [OSW_HINT] = {LABEL},
+    [OSW_LOG] = {WC_EDITW, NULL, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE},
+    [OSW_LINE_LABEL] = {LABEL(NULL)},
+    [OSW_LINE] = {WC_EDITW, NULL, ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE},
+    [OSW_SEND] = {WC_BUTTONW, TR(adapters_sweatbox_send), BS_DEFPUSHBUTTON | WS_TABSTOP, 0},
+    [OSW_HINT] = {LABEL(NULL)},
 };
 
 /* ---- what Windows has only since some version ---------------------------- */
@@ -294,7 +296,7 @@ static void on_top(HWND h)
     (void)SetWindowPos(h, W.place.on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     is = is_on_top(h);
     if (is != (W.place.on_top != 0))
-        oan_log("sweatbox: Windows does not %s the window on top (error %lu)", is ? "stop keeping" : "keep", GetLastError());
+        oan_log(is ? TE(adapters_sweatbox_log_still_on_top) : TE(adapters_sweatbox_log_not_kept_on_top), (unsigned)GetLastError());
 }
 
 static void columns(int read)
@@ -366,7 +368,7 @@ static uint32_t command(uint64_t aircraft, const char *line)
     n = oa_sweatbox_command(k, aircraft, line);
     osw_done();
     if (n == 0) {
-        set_text(OSW_HINT, "That could not be sent now.");
+        set_text(OSW_HINT, T(adapters_sweatbox_not_sent));
         MessageBeep(MB_ICONWARNING);
     }
     return n;
@@ -374,22 +376,25 @@ static uint32_t command(uint64_t aircraft, const char *line)
 
 static void command_named(const char *word, const char *name)
 {
-    char t[120];
+    char t[140];
     (void)snprintf(t, sizeof t, "%s %s", word, name);
     (void)command(0, t);
 }
 
-static int box(const wchar_t *what, UINT kind)
+static int box(const char *what, UINT kind)
 {
+    wchar_t *w = oan_wide(what), *title = oan_wide(T(adapters_sweatbox_title));
     int r;
     osw_asking(1);
-    r = MessageBoxW(W.h, what, L"openfsd sweatbox", kind);
+    r = MessageBoxW(W.h, w, title, kind);
     osw_asking(-1);
+    free(w);
+    free(title);
     return r;
 }
 
 /* A question with "no" as the answer that a careless Enter gives. */
-static int sure(const wchar_t *what) { return box(what, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES; }
+static int sure(const char *what) { return box(what, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES; }
 
 /* The beginning of a command, for the user to finish. */
 static void begin_line(const char *s)
@@ -421,9 +426,9 @@ static void act(const oa_sbx_action a)
         return;
     }
     if (a.danger) {
-        wchar_t cs[32], what[120];
-        oan_clean_wide(ac->callsign, cs, 32, 31);
-        (void)_snwprintf_s(what, 120, _TRUNCATE, L"Take %ls out of the training session?", cs);
+        char cs[32], what[300];
+        oan_clean_text(ac->callsign, cs, sizeof cs, 31);
+        (void)text_snprintf(what, sizeof what, T(adapters_sweatbox_question_remove_aircraft), cs);
         if (!sure(what))
             return;
     }
@@ -457,7 +462,7 @@ static void send_line(void)
 
 /* ---- files on this computer ---------------------------------------------- */
 
-static void say(const wchar_t *what)
+static void say(const char *what)
 {
     (void)box(what, MB_OK | MB_ICONWARNING);
 }
@@ -479,9 +484,9 @@ static int file_under_way(void) { return W.file.cmd != 0 && W.file.ended == 0; }
 
 static void upload(int kind)
 {
-    wchar_t *path = osw_file_ask(W.h, kind, NULL), *base, what[200];
-    const wchar_t *why = NULL;
-    char *utf = NULL, *data = NULL, name[OA_SBX_NAME_MAX + 1u];
+    wchar_t *path = osw_file_ask(W.h, kind, NULL), *base;
+    const char *why = NULL;
+    char *utf = NULL, *data = NULL, name[OA_SBX_NAME_MAX + 1u], what[400];
     size_t n = 0;
     int is, replace;
     oa *k;
@@ -491,9 +496,9 @@ static void upload(int kind)
     base = wcsrchr(path, L'\\');
     utf = oan_utf8(base != NULL ? base + 1 : path);
     if (utf == NULL || osw_library_name(utf, name, &is) != 0)
-        why = L"The file needs another name.";
+        why = T(adapters_sweatbox_file_needs_name);
     else if (is != 0 && is != kind)
-        why = is == OA_SBX_AIRPORT ? L"This file is an airport, not a scenario." : L"This file is a scenario, not an airport.";
+        why = is == OA_SBX_AIRPORT ? T(adapters_sweatbox_file_is_airport) : T(adapters_sweatbox_file_is_scenario);
     else
         data = osw_file_read(path, &n, &why);
     osw_file_free(path);
@@ -503,15 +508,15 @@ static void upload(int kind)
         return;
     }
     replace = osw_free_name(name, kind, W.files, W.nfiles);
-    (void)_snwprintf_s(what, 200, _TRUNCATE, L"The server has \"%hs\" already. Replace it?", name); /* ASCII */
+    (void)text_snprintf(what, sizeof what, T(adapters_sweatbox_question_replace), name);
     if ((!replace || sure(what)) && !file_under_way() && (k = osw_session()) != NULL) {
         cmd = oa_sweatbox_upload(k, kind, name, data, n);
         osw_done();
         if (cmd != 0) {
             new_transfer(cmd, 1, kind, name, NULL);
-            oan_log("sweatbox: a file goes to the server as %s \"%s\", %u bytes", osw_kind_word(kind), name, (unsigned)n);
+            oan_log(TE(adapters_sweatbox_log_file_goes), osw_kind_word(kind), name, (unsigned)n);
         } else {
-            say(L"The file could not be sent now.");
+            say(T(adapters_sweatbox_file_not_sent));
         }
     }
     free(data);
@@ -536,7 +541,7 @@ static void download(int kind, const char *name)
         new_transfer(cmd, 0, kind, name, path);
     } else {
         osw_file_free(path);
-        say(L"The file could not be fetched now.");
+        say(T(adapters_sweatbox_file_not_fetched));
     }
 }
 
@@ -546,7 +551,7 @@ static void store_file(char *data, size_t n)
     int r = osw_file_write(W.file.to, data, n);
     free(data);
     if (r != 0)
-        say(L"The file could not be written there.");
+        say(T(adapters_sweatbox_file_not_written));
 }
 
 /* ---- the lists to choose from -------------------------------------------- */
@@ -576,10 +581,10 @@ static const oa_sbx_file *chosen_file(int part)
 /* Puts the entry at place i of a list unless it is there. 1: it was not. */
 static int entry_at(int part, int i, const char *text, int value)
 {
-    wchar_t want[200], have[200];
-    oan_clean_wide(text, want, 200, 199);
+    wchar_t want[300], have[300];
+    oan_clean_wide(text, want, 300, 299);
     have[0] = L'\0';
-    if (i < combo(part, CB_GETCOUNT, 0, 0) && combo(part, CB_GETLBTEXTLEN, (WPARAM)i, 0) < 200)
+    if (i < combo(part, CB_GETCOUNT, 0, 0) && combo(part, CB_GETLBTEXTLEN, (WPARAM)i, 0) < 300)
         (void)combo(part, CB_GETLBTEXT, (WPARAM)i, (LPARAM)have);
     if (wcscmp(want, have) == 0 && want[0] != L'\0') {
         (void)combo(part, CB_SETITEMDATA, (WPARAM)i, value);
@@ -602,7 +607,7 @@ static void end_entries(int part, int n, int select)
 
 static void show_sessions(uint32_t was)
 {
-    char t[200];
+    char t[300];
     size_t i;
     int select = -1;
     if (was == 0)
@@ -624,11 +629,15 @@ static void show_files(int part, int kind, const char *was)
         was = W.pick[kind];
     for (i = 0; i < W.nfiles; i++) {
         const oa_sbx_file *f = &W.files[i];
-        char t[160];
+        const char *icao = f->icao[0] ? f->icao : "?";
+        char t[300], count[100];
         if (f->kind != kind)
             continue;
-        (void)snprintf(t, sizeof t, kind == OA_SBX_SCENARIO ? "%s  (%s, %u aircraft)" : "%s  (%s)", f->name,
-                       f->icao[0] ? f->icao : "?", (unsigned)f->aircraft);
+        (void)text_snprintf(count, sizeof count, TN(adapters_sweatbox_aircraft, f->aircraft), (unsigned)f->aircraft);
+        if (kind == OA_SBX_SCENARIO)
+            (void)snprintf(t, sizeof t, "%s  (%s, %s)", f->name, icao, count);
+        else
+            (void)snprintf(t, sizeof t, "%s  (%s)", f->name, icao);
         (void)entry_at(part, n, t, (int)i);
         if (strcmp(f->name, was) == 0) {
             select = n;
@@ -745,8 +754,8 @@ static void show_chosen(int now)
     int i, same;
     memset(a, 0, sizeof a);
     if (ac == NULL) {
-        (void)snprintf(t, sizeof t, "%s", W.table.n > 0 ? "Choose an aircraft to see what you can tell it." : "");
-        set_text(OSW_LINE_LABEL, "Command");
+        (void)snprintf(t, sizeof t, "%s", W.table.n > 0 ? T(adapters_sweatbox_choose_aircraft) : "");
+        set_text(OSW_LINE_LABEL, T(adapters_sweatbox_command));
     } else {
         (void)snprintf(t, sizeof t, "%s  %s  %s", ac->callsign, ac->type, ac->status);
         n = oa_sweatbox_actions(ac, sizeof *ac, a, sizeof a[0], OSW_ACTIONS);
@@ -755,7 +764,7 @@ static void show_chosen(int now)
     }
     set_text(OSW_CHOSEN, t);
     if (ac != NULL) {
-        (void)snprintf(t, sizeof t, "For %s", ac->callsign);
+        (void)text_snprintf(t, sizeof t, T(adapters_sweatbox_command_for), ac->callsign);
         set_text(OSW_LINE_LABEL, t);
     }
     same = (int)n == W.nactions && memcmp(a, W.action, sizeof a) == 0;
@@ -893,7 +902,7 @@ static void complete(void)
         osw_done();
     }
     if (n == 0) {
-        set_text(OSW_HINT, t[0] != '\0' ? "" : "Write a command, or \"help\". The arrow keys bring back earlier ones.");
+        set_text(OSW_HINT, t[0] != '\0' ? "" : T(adapters_sweatbox_hint));
         (void)ShowWindow(W.list, SW_HIDE);
         return;
     }
@@ -1040,8 +1049,8 @@ static void show_state(void)
     set_text(OSW_STATUS, W.state.status);
     set_text(OSW_CLOCK, W.state.clock);
     if (W.state.button[0]) /* no switch for who may not use it */
-        set_button(OSW_SWITCH, W.state.button);
-    set_text(OSW_PAUSE, W.state.paused ? "&Go on" : "&Pause");
+        set_text(OSW_SWITCH, W.state.button);
+    set_text(OSW_PAUSE, W.state.paused ? T(adapters_sweatbox_go_on) : T(adapters_sweatbox_pause));
     for (i = 0; i < OSW_PARTS; i++) {
         int can = W.state.can[i];
         if (parts[i].cls == NULL || (parts[i].style & WS_TABSTOP) == 0 || i == OSW_LOG || i == OSW_LIST)
@@ -1060,7 +1069,7 @@ static void show_state(void)
 static void show_transfer(void)
 {
     oa_sbx_progress p;
-    char t[160], *data = NULL;
+    char t[400], *data = NULL;
     size_t n = 0;
     oa *k;
     int got = 0;
@@ -1160,6 +1169,14 @@ static void look(void)
 /* Menu ids, above those of the parts. */
 enum { M_DISK = 1, M_REMOVE = 2, M_COPY = 3, M_ACTION = 10 };
 
+static void menu_text(HMENU m, UINT flags, UINT_PTR id, const char *text)
+{
+    wchar_t *w = oan_wide(text);
+    if (w != NULL)
+        (void)AppendMenuW(m, MF_STRING | flags, id, w);
+    free(w);
+}
+
 static void more(int part, int list_part, int kind)
 {
     const oa_sbx_file *f = chosen_file(list_part);
@@ -1172,17 +1189,17 @@ static void more(int part, int list_part, int kind)
     (void)snprintf(name, sizeof name, "%s", f->name);
     mine = f->mine;
     if (kind != OA_SBX_SAVED)
-        (void)AppendMenuW(m, MF_STRING | (file_under_way() ? MF_GRAYED : 0u), M_DISK, L"Save on this computer\x2026");
-    (void)AppendMenuW(m, MF_STRING | (mine ? 0u : MF_GRAYED), M_REMOVE, L"Delete from the server\x2026");
+        menu_text(m, file_under_way() ? MF_GRAYED : 0u, M_DISK, T(adapters_sweatbox_file_save_here));
+    menu_text(m, mine ? 0u : MF_GRAYED, M_REMOVE, T(adapters_sweatbox_file_delete));
     (void)GetWindowRect(W.part[part], &r);
     id = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTALIGN, r.right, r.bottom, 0, W.h, NULL);
     (void)DestroyMenu(m);
     if (id == M_DISK) {
         download(kind, name);
     } else if (id == M_REMOVE) {
-        wchar_t what[160], w[64];
-        oan_clean_wide(name, w, 64, 63);
-        (void)_snwprintf_s(what, 160, _TRUNCATE, L"Delete \"%ls\" from the server?", w);
+        char what[400], clean[OA_SBX_NAME_MAX + 9u];
+        oan_clean_text(name, clean, sizeof clean, 63);
+        (void)text_snprintf(what, sizeof what, T(adapters_sweatbox_question_delete), clean);
         if (sure(what)) {
             (void)snprintf(word, sizeof word, "rm %s", osw_kind_word(kind));
             command_named(word, name);
@@ -1240,7 +1257,7 @@ static void press(int part)
     case OSW_SWITCH:
         if (!W.st.enabled)
             (void)command(0, "sweatbox on");
-        else if (W.st.sessions == 0 || sure(L"Turn the sweatbox off for everyone? The training sessions end."))
+        else if (W.st.sessions == 0 || sure(T(adapters_sweatbox_question_turn_off)))
             (void)command(0, "sweatbox off");
         break;
     case OSW_JOIN:
@@ -1252,7 +1269,7 @@ static void press(int part)
     case OSW_NEW: (void)command(0, "open"); break;
     case OSW_LEAVE: (void)command(0, "leave"); break;
     case OSW_CLOSE:
-        if (sure(L"Close this training session? Its aircraft are deleted, for the other operators too."))
+        if (sure(T(adapters_sweatbox_question_close)))
             (void)command(0, "close");
         break;
     case OSW_PAUSE: (void)command(0, W.state.paused ? "un" : "p"); break;
@@ -1379,27 +1396,29 @@ static LRESULT CALLBACK line_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 static void create(HWND h, HINSTANCE self)
 {
-    static const wchar_t *const labels[] = {L"Session", L"Airport", L"Scenario", L"Saved"};
-    static const int label_of[] = {OSW_SESSION_LABEL, OSW_AIRPORT_LABEL, OSW_SCENARIO_LABEL, OSW_SAVED_LABEL};
     LVCOLUMNW c;
     int i;
     size_t n;
     LONG_PTR p;
     W.h = h;
-    for (i = 0; i < OSW_PARTS; i++)
-        W.part[i] = CreateWindowExW(parts[i].ex, parts[i].cls, parts[i].text, WS_CHILD | WS_CLIPSIBLINGS | parts[i].style, 0, 0, 10, 10,
-                                    h, (HMENU)(LONG_PTR)(OSW_ID + i), self, NULL);
+    for (i = 0; i < OSW_PARTS; i++) {
+        wchar_t *text = parts[i].text != NULL ? oan_wide(text_get(text_lang_now, parts[i].text)) : NULL;
+        W.part[i] = CreateWindowExW(parts[i].ex, parts[i].cls, text != NULL ? text : L"", WS_CHILD | WS_CLIPSIBLINGS | parts[i].style,
+                                    0, 0, 10, 10, h, (HMENU)(LONG_PTR)(OSW_ID + i), self, NULL);
+        free(text);
+    }
     W.list = CreateWindowExW(0, WC_LISTBOXW, L"", WS_CHILD | WS_BORDER | WS_VSCROLL | WS_CLIPSIBLINGS | LBS_NOTIFY | LBS_USETABSTOPS |
                              LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, h, (HMENU)(LONG_PTR)(OSW_ID + OSW_PARTS), self, NULL);
-    for (i = 0; i < 4; i++)
-        (void)SetWindowTextW(W.part[label_of[i]], labels[i]);
+    (void)SetWindowTextW(W.part[OSW_AIRPORT_MORE], L"\x25BE");
+    (void)SetWindowTextW(W.part[OSW_SCENARIO_MORE], L"\x25BE");
+    (void)SetWindowTextW(W.part[OSW_SAVED_MORE], L"\x25BE");
     (void)list(LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_HEADERDRAGDROP);
     memset(&c, 0, sizeof c);
     c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
     for (i = 0; i < OSW_COLS; i++) {
-        wchar_t t[40];
-        oan_clean_wide(osw_col_name[i], t, 40, 39);
+        wchar_t t[100];
+        oan_clean_wide(text_get(text_lang_now, osw_col_name[i]), t, 100, 99);
         c.pszText = t;
         c.cx = 50;
         c.fmt = i == OSW_C_ALT || i == OSW_C_SPEED ? LVCFMT_RIGHT : LVCFMT_LEFT;
@@ -1662,7 +1681,7 @@ static ULONG_PTR newer_controls(HINSTANCE self, HANDLE *ctx)
     a.lpResourceName = MAKEINTRESOURCEW(ACTIVE_ID);
     *ctx = CreateActCtxW(&a);
     if (*ctx == INVALID_HANDLE_VALUE || !ActivateActCtx(*ctx, &cookie)) {
-        oan_log("sweatbox: the window has the client's kind of controls (error %lu)", GetLastError());
+        oan_log(TE(adapters_sweatbox_log_old_controls), (unsigned)GetLastError());
         cookie = 0;
     }
     m = LoadLibraryW(L"comctl32.dll"); /* the one of the context; it stays loaded */
@@ -1703,6 +1722,7 @@ static HWND open_it(HINSTANCE self)
 {
     WNDCLASSEXW c;
     HWND h;
+    wchar_t *title = oan_wide(T(adapters_sweatbox_title));
     memset(&c, 0, sizeof c);
     c.cbSize = sizeof c;
     c.lpfnWndProc = proc;
@@ -1715,19 +1735,20 @@ static HWND open_it(HINSTANCE self)
     memset(&W, 0, sizeof W);
     W.help = calloc(HELP, sizeof *W.help);
     load_place();
-    h = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT | (W.place.on_top ? WS_EX_TOPMOST : 0u), OSW_CLASS, L"openfsd sweatbox", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    h = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT | (W.place.on_top ? WS_EX_TOPMOST : 0u), OSW_CLASS, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                         CW_USEDEFAULT, CW_USEDEFAULT, 800, 640, NULL, NULL, self, NULL);
-    if (h == NULL) {
-        oan_log("sweatbox: no window (error %lu)", GetLastError());
+    if (h == NULL)
+        oan_log(TE(adapters_sweatbox_log_no_window), (unsigned)GetLastError());
+    free(title);
+    if (h == NULL)
         return NULL;
-    }
     go_there(h);
     osw_window(h);
     (void)ShowWindow(h, W.place.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     (void)SetForegroundWindow(h);
     if (W.place.on_top)
         on_top(h);
-    oan_log("sweatbox: the window is open");
+    oan_log(TE(adapters_sweatbox_log_opened));
     return h;
 }
 
@@ -1765,9 +1786,9 @@ static void loop(HINSTANCE self)
     if (broken) { /* what W has is not to be trusted: the little memory stays */
         if (h != NULL)
             (void)DestroyWindow(h); /* otherwise it goes with the thread */
-        oan_log("sweatbox: its window closed after a fault, and does not open again");
+        oan_log(TE(adapters_sweatbox_log_fault));
     } else if (h != NULL) {
-        oan_log("sweatbox: the window is closed");
+        oan_log(TE(adapters_sweatbox_log_closed));
     }
 }
 

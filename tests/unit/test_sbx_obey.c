@@ -16,7 +16,7 @@
     do {                                                                                  \
         OK(id, line);                                                                     \
         t_checks++;                                                                       \
-        if (strstr(play_said, (what)) == NULL)                                            \
+        if (!play_like(play_said, (what)))                                                \
             t_fail(__FILE__, __LINE__, "\"%s\": \"%s\", want \"%s\"", (line), play_said, (what)); \
     } while (0)
 #define NEAR(got, want, within)                                                                  \
@@ -40,8 +40,8 @@ static void test_adding(void)
     uint32_t id;
     T_CASE("add: its three forms, and what is wrong with others");
     id = play_add(s, "v s p @GA2");
-    T_ASSERT(strncmp(play_said, "Aircraft added: ", 16) == 0);
-    T_EQ_STR(play_at(s, id)->status, "Parked at GA2");
+    T_ASSERT(play_like(play_said, TE(sweatbox_answer_added)));
+    T_EQ_STR(play_at(s, id)->status, play_text(TE(sweatbox_status_parked_at), "GA2"));
     T_ASSERT(play_at(s, id)->on_ground && play_at(s, id)->rules == 'V');
     id = play_add(s, "i h j 28r 15");
     T_EQ_INT(play_at(s, id)->st, SBX_ST_FINAL);
@@ -53,39 +53,40 @@ static void test_adding(void)
     T_ASSERT(off(mag(s, id), 90.0) < 1.0); /* towards the airport */
     id = play_add(s, "v s h -90 5 1500 r44");
     T_EQ_STR(play_at(s, id)->type, "R44");
-    NO(0, "add", "Missing parameters. Example: \"add i h j 4r 15\"");
-    NO(0, "add i h j", "Missing parameters.");
-    NO(0, "add v s p -270 10 2500 c172 c152", "too many parameters");
-    NO(0, "add x s p @GA1", "Invalid flight rules. Must be V or I.");
-    NO(0, "add v x p @GA1", "Invalid weight class. Must be S, M, L or H.");
-    NO(0, "add v s x @GA1", "Invalid engine type. Must be P, T, J or H.");
-    NO(0, "add v h p @GA1", "Invalid combination of weight class and engine type.");
-    NO(0, "add v s p @GA99", "Parking space GA99 not found in airport file.");
-    NO(0, "add v s p @GA2", "Parking space GA2 is taken by ");
-    NO(0, "add v s p 99", "4th parameter must be a parking space");
-    NO(0, "add v s p 99 5", "Runway not found in airport file.");
-    NO(0, "add v s p 28r 0", "Invalid distance. Must be between 1 and 500.");
-    NO(0, "add v s p 28r 501", "Invalid distance.");
-    NO(0, "add v s p -270 10", "Must be at least 6 parameters");
-    NO(0, "add v s p -400 10 2500", "Invalid radial.");
-    NO(0, "add v s p -270 x 2500", "Invalid distance.");
-    NO(0, "add v s p -270 10 x", "Invalid altitude.");
-    NO(0, "add v s p -270 10 100", "Specified altitude is below field elevation.");
+    NO(0, "add", TE(sweatbox_refused_add_missing));
+    NO(0, "add i h j", TE(sweatbox_refused_add_missing));
+    NO(0, "add v s p -270 10 2500 c172 c152", TE(sweatbox_refused_add_parameters));
+    NO(0, "add x s p @GA1", TE(sweatbox_refused_add_rules));
+    NO(0, "add v x p @GA1", TE(sweatbox_refused_add_weight));
+    NO(0, "add v s x @GA1", TE(sweatbox_refused_add_engine));
+    NO(0, "add v h p @GA1", TE(sweatbox_refused_add_combination));
+    NO(0, "add v s p @GA99", play_text(TE(sweatbox_refused_add_no_stand), "GA99"));
+    NO(0, "add v s p @GA2", play_text(TE(sweatbox_refused_stand_taken), "GA2", sbx_sim_at(s, 0)->callsign));
+    NO(0, "add v s p 99", TE(sweatbox_refused_add_fourth));
+    NO(0, "add v s p 99 5", TE(sweatbox_refused_no_runway));
+    NO(0, "add v s p 28r 0", TE(sweatbox_refused_add_distance));
+    NO(0, "add v s p 28r 501", TE(sweatbox_refused_add_distance));
+    NO(0, "add v s p -270 10", TE(sweatbox_refused_add_radial_parameters));
+    NO(0, "add v s p -400 10 2500", TE(sweatbox_refused_add_radial));
+    NO(0, "add v s p -270 x 2500", TE(sweatbox_refused_add_distance));
+    NO(0, "add v s p -270 10 x", TE(sweatbox_refused_add_altitude));
+    NO(0, "add v s p -270 10 100", play_text(TE(sweatbox_refused_add_low), 100.0, 442.0));
 
     T_CASE("arrivals, departures");
     sbx_sim_delete_all(s);
-    SAYS(0, "arrivals 28r 4 6 jt", "4 arrivals for 28R, ");
+    SAYS(0, "arrivals 28r 4 6 jt", TE(sweatbox_answer_arrivals_other));
+    T_ASSERT(play_said[0] == '4' && strstr(play_said, " 28R") != NULL);
     T_EQ_INT(sbx_sim_count(s), 4);
-    NO(0, "arrivals", "Which runway, and how many?");
-    NO(0, "arrivals 99 4", "Runway not found in airport file.");
-    NO(0, "arrivals 28r 51", "How many? 1 to 50.");
-    NO(0, "arrivals 28r 4 1", "Miles between them are 2 to 50");
-    NO(0, "arrivals 28r 4 xyz", "the mix is of the letters j, t, p and h");
+    NO(0, "arrivals", TE(sweatbox_refused_arrivals_what));
+    NO(0, "arrivals 99 4", TE(sweatbox_refused_no_runway));
+    NO(0, "arrivals 28r 51", TE(sweatbox_refused_arrivals_count));
+    NO(0, "arrivals 28r 4 1", TE(sweatbox_refused_arrivals_mix));
+    NO(0, "arrivals 28r 4 xyz", TE(sweatbox_refused_arrivals_mix));
     sbx_sim_delete_all(s);
-    SAYS(0, "departures 3 jpt", "3 aircraft: ");
+    SAYS(0, "departures 3 jpt", play_text(TE(sweatbox_answer_departures_other), 3u, "%s"));
     T_EQ_INT(sbx_sim_count(s), 3);
-    NO(0, "departures", "How many? 1 to 50.");
-    NO(0, "departures 3 q", "The mix is of the letters");
+    NO(0, "departures", TE(sweatbox_refused_departures_count));
+    NO(0, "departures 3 q", TE(sweatbox_refused_departures_mix));
     play_run(s, 5);
     sbx_sim_free(s);
 }
@@ -99,35 +100,36 @@ static void test_ground(void)
     char line[500];
     int i;
     T_CASE("parked, it can only taxi");
-    NO(id, "hold", "Not taxiing.");
-    NO(id, "res", "Not holding.");
-    NO(id, "cross", "Cross what?");
-    NO(id, "cross zz", "Runway/taxiway not found in airport file.");
-    NO(id, "cross 16", "Not holding short of that runway/taxiway, and not planning to.");
-    NO(id, "nostop", "Not landed or on final.");
-    NO(id, "pass", "Not taxiing.");
-    NO(id, "pos", "Not taxiing or holding short.");
-    NO(id, "hs", "Not commanded to position and hold or cleared for takeoff.");
-    NO(id, "cto", "Not taxiing, holding short or in position.");
-    NO(id, "ctomlt", "Not taxiing, holding short or in position.");
-    NO(id, "ctomrt", "Not taxiing, holding short or in position.");
-    NO(id, "ctoc", "Not cleared for takeoff.");
-    NO(id, "ctopp", "Not a helo.");
+    NO(id, "hold", TE(sweatbox_refused_not_taxiing));
+    T_EQ_STR(play_said, play_text(TE(sweatbox_refused_now), play_at(s, id)->status, TE(sweatbox_refused_not_taxiing)));
+    NO(id, "res", TE(sweatbox_refused_not_holding));
+    NO(id, "cross", TE(sweatbox_refused_cross_what));
+    NO(id, "cross zz", TE(sweatbox_refused_cross_unknown));
+    NO(id, "cross 16", TE(sweatbox_refused_cross_not_there));
+    NO(id, "nostop", TE(sweatbox_refused_not_landing));
+    NO(id, "pass", TE(sweatbox_refused_not_taxiing));
+    NO(id, "pos", TE(sweatbox_refused_pos_when));
+    NO(id, "hs", TE(sweatbox_refused_hs_when));
+    NO(id, "cto", TE(sweatbox_refused_cto_when));
+    NO(id, "ctomlt", TE(sweatbox_refused_cto_when));
+    NO(id, "ctomrt", TE(sweatbox_refused_cto_when));
+    NO(id, "ctoc", TE(sweatbox_refused_not_cleared));
+    NO(id, "ctopp", TE(sweatbox_refused_not_helicopter));
 
     T_CASE("taxi routes that are none");
-    NO(id, "taxi", "Must specify at least one taxiway, runway or parking space to taxi to.");
-    NO(id, "taxi zz 28l", "Taxiway ZZ not defined in airport file.");
-    NO(id, "taxi m 99", "99");
-    NO(id, "taxi g1 @nope", "Parking space NOPE not defined in airport file.");
-    NO(id, "taxi m b7 28l", "M and B7 do not intersect.");
-    NO(id, "taxi g1 @GA2 m", "Only the last step can be a parking space.");
-    NO(id, "taxi g1 g1 m", "G1 occurs twice in a row in the taxi route.");
-    NO(id, "taxi g1 m hs @GA2", "Can't hold short of a parking space.");
+    NO(id, "taxi", TE(sweatbox_route_nothing));
+    NO(id, "taxi zz 28l", play_text(TE(sweatbox_route_no_taxiway), "ZZ"));
+    NO(id, "taxi m 99", play_text(TE(sweatbox_route_unknown_step), "99"));
+    NO(id, "taxi g1 @nope", play_text(TE(sweatbox_route_no_stand), "NOPE"));
+    NO(id, "taxi m b7 28l", play_text(TE(sweatbox_route_no_crossing), "M", "B7"));
+    NO(id, "taxi g1 @GA2 m", TE(sweatbox_route_stand_last));
+    NO(id, "taxi g1 g1 m", play_text(TE(sweatbox_route_twice), "G1"));
+    NO(id, "taxi g1 m hs @GA2", TE(sweatbox_route_hold_stand));
     copy_str(line, sizeof line, "taxi");
     for (i = 0; i < 101; i++)
         snprintf(line + strlen(line), sizeof line - strlen(line), i % 2 ? " m" : " f");
-    NO(id, line, "Too many taxi steps. Maximum of 100.");
-    NO(id, "taxi g1 m hs a b b2 b4 b7 f f1 k n n1 n4", "Too many hold points. Maximum of 10 including the destination runway.");
+    NO(id, line, play_text(TE(sweatbox_route_too_many_steps), 100));
+    NO(id, "taxi g1 m hs a b b2 b4 b7 f f1 k n n1 n4", play_text(TE(sweatbox_route_too_many_holds), 10));
 
     T_CASE("hold, res, cross");
     OK(id, "taxi g1 m f b b7 28l hs f");
@@ -138,67 +140,72 @@ static void test_ground(void)
     play_run(s, 15);
     T_ASSERT(play_at(s, id)->gs_kt < 0.01);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_HOLD);
-    NO(id, "hold", "Not taxiing.");
-    NO(id, "pass", "Nobody is in the way.");
+    NO(id, "hold", TE(sweatbox_refused_holding_already));
+    NO(id, "pass", TE(sweatbox_refused_nobody_in_front));
     OK(id, "res");
     play_run(s, 10);
     T_ASSERT(play_at(s, id)->gs_kt > 2.0);
-    NO(id, "res", "Not holding.");
+    NO(id, "res", TE(sweatbox_refused_not_holding));
     OK(id, "stop");
     play_run(s, 10);
     OK(id, "res");
     UNTIL(id, SBX_ST_HOLD_SHORT, 400);
     T_EQ_STR(play_at(s, id)->hold_short, "F");
+    NO(id, "hold", TE(sweatbox_refused_standing_already));
+    NO(id, "pos", play_text(TE(sweatbox_refused_pos_not_there), "F", "F"));
     OK(id, "cross f");
-    NO(id, "cross f", "Not holding short of that runway/taxiway, and not planning to.");
-    NO(id, "cross 28l", "Can't resume taxi while holding short of departure runway, use the \"pos\" command.");
+    NO(id, "cross f", TE(sweatbox_refused_cross_not_there));
+    NO(id, "cross 28l", TE(sweatbox_refused_at_departure_runway));
     OK(id, "taxi f b b7 28l hs b7"); /* on the way, another way */
     OK(id, "cross b7");              /* before it is there */
-    NO(id, "cross b7", "not planning to.");
-    NO(id, "ctopp", "Not a helo.");
+    NO(id, "cross b7", TE(sweatbox_refused_cross_not_there));
+    NO(id, "ctopp", TE(sweatbox_refused_not_helicopter));
 
     T_CASE("pos, hs, cto, ctoc and their other names, before it is there");
     OK(id, "pos");
     OK(id, "hs");
-    NO(id, "hs", "Not commanded to position and hold");
+    NO(id, "hs", TE(sweatbox_refused_hs_when));
     OK(id, "ph");
     OK(id, "cto 140");
     OK(id, "pos"); /* takes the clearance back, but lines up */
-    NO(id, "ctoc", "Not cleared for takeoff.");
+    NO(id, "ctoc", TE(sweatbox_refused_not_cleared));
     OK(id, "ctomrt");
     OK(id, "cancel");
     OK(id, "ctomlt");
     OK(id, "can");
     UNTIL(id, SBX_ST_HOLD_SHORT, 600);
     T_EQ_STR(play_at(s, id)->hold_short, "28L");
-    NO(id, "res", "use the \"pos\" command.");
+    NO(id, "res", TE(sweatbox_refused_at_departure_runway));
     OK(id, "pos");
     UNTIL(id, SBX_ST_POSITION, 60);
     play_run(s, 60);
-    NO(id, "pos", "Not taxiing or holding short.");
-    NO(id, "hs", "Not commanded to position and hold");
+    NO(id, "pos", TE(sweatbox_refused_pos_already));
+    NO(id, "hs", TE(sweatbox_refused_hs_past));
     OK(id, "cto");
-    NO(id, "hs", "Already past the hold line.");
+    NO(id, "hs", TE(sweatbox_refused_hs_past));
     OK(id, "ctoc");
     OK(id, "cto");
     UNTIL(id, SBX_ST_TAKEOFF, 10);
     play_run(s, 4);
-    NO(id, "taxi b", "Not taxiing, parked, holding short, holding in position, or landed.");
-    NO(id, "cto", "Not taxiing, holding short or in position.");
+    NO(id, "taxi b", TE(sweatbox_refused_taxi_takeoff));
+    NO(id, "cto", TE(sweatbox_refused_taking_off));
+    NO(id, "pos", TE(sweatbox_refused_taking_off));
+    NO(id, "hs", TE(sweatbox_refused_hs_past));
     OK(id, "ctoc"); /* gives up */
     play_run(s, 30);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_POSITION);
-    T_ASSERT(strstr(play_heard, "Stopped on runway 28L.") != NULL && play_at(s, id)->gs_kt < 0.01);
-    SAYS(id, "cto 999", "Invalid heading, using runway heading.");
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_stopped), "28L")) && play_at(s, id)->gs_kt < 0.01);
+    SAYS(id, "cto 999", TE(sweatbox_answer_cto_runway_heading));
     UNTIL(id, SBX_ST_TAKEOFF, 10);
     while (play_at(s, id)->gs_kt < 50.0 && play_at(s, id)->st == SBX_ST_TAKEOFF)
         play_step(s);
-    NO(id, "ctoc", "Too fast to stop.");
+    NO(id, "ctoc", TE(sweatbox_refused_ctoc_too_fast));
     UNTIL(id, SBX_ST_DEPARTING, 30);
     play_run(s, 60);
     T_ASSERT(off(mag(s, id), to_mag(s, xy_bearing(s->g.rw[1].b, s->g.rw[1].a))) < 1.0);
-    NO(id, "taxi b", "Not taxiing, parked,");
-    NO(id, "res", "Not holding.");
+    NO(id, "taxi b", TE(sweatbox_refused_taxi_when));
+    NO(id, "res", TE(sweatbox_refused_not_on_ground));
+    NO(id, "cto", TE(sweatbox_refused_not_on_ground));
     sbx_sim_delete_all(s);
 
     T_CASE("behind another one: it waits, or passes");
@@ -213,9 +220,9 @@ static void test_ground(void)
     play_run(s, 20);
     T_ASSERT(play_at(s, id)->gs_kt < 0.01);
     T_ASSERT(sbx_dist_ft(play_at(s, id)->pos, play_at(s, b)->pos) > 40.0);
-    NO(id, "res", "goes on by itself. Use \"pass\" to taxi past.");
+    NO(id, "res", play_text(TE(sweatbox_refused_waiting_behind), play_at(s, b)->callsign));
     play_run(s, 100);
-    T_ASSERT(strstr(play_heard, "who is not moving.") != NULL);
+    T_ASSERT(play_was_heard(TE(sweatbox_report_stopped_behind)));
     OK(id, "pass");
     play_run(s, 60);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
@@ -288,18 +295,18 @@ static void test_air(void)
     double sum = 0.0, last;
     int i;
     T_CASE("nothing of it on the ground");
-    NO(g, "fh 100", "Not airborne or taking off.");
-    NO(g, "tl 100", "Not airborne or taking off.");
-    NO(g, "tr 100", "Not airborne or taking off.");
-    NO(g, "fph", "Not airborne.");
-    NO(g, "cm 2000", "Not airborne or taking off.");
-    NO(g, "spd 100", "Not airborne or taking off.");
-    NO(g, "dct 28l", "Not airborne.");
-    NO(g, "app 28l", "Not airborne.");
-    NO(g, "orbit l", "Not airborne.");
-    NO(g, "land", "Not a helo.");
-    NO(g, "fhn 100", "Not airborne.");
-    NO(g, "sln 100", "Not airborne.");
+    NO(g, "fh 100", TE(sweatbox_refused_not_flying));
+    NO(g, "tl 100", TE(sweatbox_refused_not_flying));
+    NO(g, "tr 100", TE(sweatbox_refused_not_flying));
+    NO(g, "fph", TE(sweatbox_refused_not_airborne));
+    NO(g, "cm 2000", TE(sweatbox_refused_not_flying));
+    NO(g, "spd 100", TE(sweatbox_refused_not_flying));
+    NO(g, "dct 28l", TE(sweatbox_refused_not_airborne));
+    NO(g, "app 28l", TE(sweatbox_refused_not_airborne));
+    NO(g, "orbit l", TE(sweatbox_refused_not_airborne));
+    NO(g, "land", TE(sweatbox_refused_not_helicopter));
+    NO(g, "fhn 100", TE(sweatbox_refused_not_airborne));
+    NO(g, "sln 100", TE(sweatbox_refused_not_airborne));
 
     T_CASE("headings");
     OK(id, "fh 45");
@@ -319,9 +326,9 @@ static void test_air(void)
         last = play_at(s, id)->hdg;
     }
     NEAR(sum, 350.0, 1.0);
-    NO(id, "fh 361", "Invalid heading.");
-    NO(id, "tl", "Invalid heading.");
-    NO(id, "tr x", "Invalid heading.");
+    NO(id, "fh 361", TE(sweatbox_refused_heading));
+    NO(id, "tl", TE(sweatbox_refused_heading));
+    NO(id, "tr x", TE(sweatbox_refused_heading));
     OK(id, "fh 200");
     play_run(s, 15);
     OK(id, "fph"); /* stops the turn */
@@ -340,15 +347,16 @@ static void test_air(void)
     OK(id, "dm 2500");
     play_run(s, 200);
     NEAR(play_at(s, id)->alt_ft, 2500.0, 2.0);
-    NO(id, "cm 100", "Specified altitude is below field elevation.");
-    NO(id, "cm high", "Invalid altitude.");
+    NO(id, "cm 100", play_text(TE(sweatbox_refused_below_field), 100.0, 242.0));
+    NO(id, "cm high", TE(sweatbox_refused_altitude));
     for (i = 0; i < 6; i++) {
         OK(id, slower[i]);
         play_run(s, 30);
         NEAR(play_at(s, id)->gs_kt, kt[i], 0.5);
     }
-    NO(id, "spd x", "Invalid speed.");
-    SAYS(id, "spd 900", "Unable 900 knots, flying ");
+    NO(id, "spd x", TE(sweatbox_refused_speed));
+    SAYS(id, "spd 900", TE(sweatbox_answer_speed));
+    T_ASSERT(strstr(play_said, " 900 ") != NULL);
     play_run(s, 60);
     T_ASSERT(play_at(s, id)->gs_kt < 170.0);
     OK(id, "spd 100");
@@ -365,7 +373,7 @@ static void test_air(void)
         play_heard[0] = '\0';
         snprintf(line, sizeof line, "dct %.6f %.6f", q.lat, q.lon);
         OK(id, line);
-        for (k = 0; k < 3000 && strstr(play_heard, "Passed the point") == NULL; k++)
+        for (k = 0; k < 3000 && !play_was_heard(TE(sweatbox_report_passed_point)); k++)
             play_step(s);
         c = sim_get(s, id);
         v = ac_fps(c);
@@ -375,10 +383,11 @@ static void test_air(void)
     }
 
     T_CASE("direct, orbit");
-    NO(id, "dct 99", "Invalid runway.");
-    NO(id, "dct @nope", "Unknown parking space.");
-    NO(id, "dct 53 x", "Invalid coordinates.");
-    NO(id, "dct 10 100", "Too far away.");
+    NO(id, "dct", TE(sweatbox_refused_place_which));
+    NO(id, "dct 99", TE(sweatbox_refused_runway));
+    NO(id, "dct @nope", TE(sweatbox_refused_stand));
+    NO(id, "dct 53 x", TE(sweatbox_refused_coordinates));
+    NO(id, "dct 10 100", TE(sweatbox_refused_too_far));
     OK(id, "dct 28L");
     to = s->g.rw[1].b;
     for (i = 0; i < 9000 && sbx_xy_dist(sim_get(s, id)->p, to) > 600.0; i++)
@@ -389,7 +398,7 @@ static void test_air(void)
     OK(id, "dct 53.35 -6.1");
     play_run(s, 90);
     T_ASSERT(off(play_at(s, id)->hdg, sbx_bearing(play_at(s, id)->pos, (sbx_pt){53.35, -6.1})) < 3.0);
-    NO(id, "orbit", "Left or right?");
+    NO(id, "orbit", TE(sweatbox_refused_orbit_which));
     OK(id, "orbit r");
     play_run(s, 60);
     was = sim_get(s, id)->p;
@@ -409,8 +418,8 @@ static void test_air(void)
     T_CASE("app: the final from here, down and landed");
     j = play_add(s, "i l j -100 14 4000 A320");
     OK(j, "fh 250");
-    NO(j, "app 99", "Invalid runway.");
-    NO(j, "app", "Invalid runway.");
+    NO(j, "app 99", TE(sweatbox_refused_runway));
+    NO(j, "app", play_text(TE(sweatbox_refused_runway_which), "app"));
     OK(j, "app 28r");
     UNTIL(j, SBX_ST_FINAL, 900);
     UNTIL(j, SBX_ST_LANDING, 900);
@@ -430,7 +439,7 @@ static void test_air(void)
             play_run(s, 20);
             NEAR(mag(s, j), hdg, 2.0);
         } else {
-            SAYS(j, "app 28r", "This heading does not lead to the final.");
+            SAYS(j, "app 28r", TE(sweatbox_answer_app_turns));
         }
         for (last = 0.0; last < 900.0 && sim_get(s, j) != NULL && play_at(s, j)->st != SBX_ST_LANDING; last += 0.2) {
             double out = rv.thr - rw_u(&rv, sim_get(s, j)->p), above = play_at(s, j)->alt_ft - s->apt.field_ft;
@@ -447,15 +456,15 @@ static void test_air(void)
 
     T_CASE("helicopters");
     h = play_add(s, "v s h @GA3 R44");
-    SAYS(h, "ctopp 400", "Invalid heading, using due north.");
+    SAYS(h, "ctopp 400", TE(sweatbox_answer_ctopp_north));
     play_run(s, 90);
     T_ASSERT(!play_at(s, h)->on_ground && off(mag(s, h), 360.0) < 1.0);
-    NO(h, "ctopp", "Not taxiing, parked or holding short.");
-    NO(h, "land @nope", "Unknown parking space.");
+    NO(h, "ctopp", TE(sweatbox_refused_ctopp_when));
+    NO(h, "land @nope", TE(sweatbox_refused_stand));
     OK(h, "land @GA3");
     for (i = 0; i < 4000 && sbx_sim_get(s, h) != NULL; i++)
         play_step(s);
-    T_ASSERT(strstr(play_heard, "Deleted: reached parking space GA3.") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_notice_deleted_parked), "GA3")));
     h = play_add(s, "v s h -270 3 1200 EC35");
     OK(h, "land"); /* where it is */
     was = sim_get(s, h)->p;
@@ -481,16 +490,17 @@ static void test_air(void)
     sbx_check_init(&play_check);
     OK(id, "fhn 120");
     T_ASSERT(off(mag(s, id), 120.0) < 0.01);
-    NO(id, "fhn x", "Invalid heading.");
+    NO(id, "fhn x", TE(sweatbox_refused_heading));
     OK(id, "sln 110");
     NEAR(play_at(s, id)->gs_kt, 110.0, 0.01);
     OK(id, "isn 90");
     NEAR(play_at(s, id)->gs_kt, 90.0, 0.01);
-    NO(id, "sln x", "Invalid speed.");
+    NO(id, "sln x", TE(sweatbox_refused_speed));
     OK(id, "moveto 53.42 -6.27");
     NEAR(sbx_dist_ft(play_at(s, id)->pos, (sbx_pt){53.42, -6.27}), 0.0, 1.0);
-    SAYS(id, "getcoords", "53.42000 -6.27000, ");
-    NO(id, "moveto 53", "Invalid coordinates.");
+    SAYS(id, "getcoords", TE(sweatbox_answer_coordinates));
+    T_ASSERT(strstr(play_said, "53.42000 -6.27000") != NULL);
+    NO(id, "moveto 53", TE(sweatbox_refused_coordinates));
     OK(g, "moveto 53.42593 -6.27");
     T_ASSERT(play_at(s, g)->on_ground);
     play_run(s, 5);
@@ -518,7 +528,7 @@ static void test_entries(void)
             snprintf(line, sizeof line, "v s p %s C172", from[k]);
             id = play_add(s, line);
             snprintf(line, sizeof line, "%s 99", e[i].cmd);
-            NO(id, line, "Invalid runway.");
+            NO(id, line, TE(sweatbox_refused_runway));
             snprintf(line, sizeof line, "%s 28L", e[i].cmd);
             OK(id, line);
             UNTIL(id, e[i].st, 900);
@@ -556,35 +566,35 @@ static void test_pattern(void)
     rwview rv;
     int i;
     T_CASE("who is not in the pattern");
-    NO(id, "fs", "Not in pattern or arriving.");
-    NO(id, "tg", "Not in pattern or arriving.");
-    NO(id, "sg 5", "Not in pattern or arriving.");
-    NO(id, "la", "Not in pattern or arriving.");
-    NO(id, "go", "Not stopping on runway.");
-    NO(id, "ga", "Not on final.");
-    NO(g, "ga", "Not on final.");
-    NO(id, "ext", "Not in pattern.");
-    NO(id, "tc", "Not in pattern.");
-    NO(id, "td", "Not in pattern.");
-    NO(id, "tb", "Not in pattern.");
-    NO(id, "msa", "Not in pattern.");
-    NO(id, "mna", "Not in pattern.");
-    NO(id, "m2", "Not in the pattern.");
-    NO(id, "no270", "Not in the pattern.");
-    NO(id, "mls", "Not on final.");
-    NO(id, "mrs 2", "Not on final.");
-    NO(id, "lahso 16", "Not in pattern or arriving.");
-    NO(id, "el", "Not landed or on final.");
-    NO(id, "er", "Not landed or on final.");
-    NO(g, "ml3", "Not airborne.");
-    NO(g, "mr3", "Not airborne.");
-    NO(id, "mlt", "Not taxiing, holding short, in position, taking off or on final.");
-    NO(id, "mrt", "Not taxiing, holding short, in position, taking off or on final.");
-    NO(g, "elc 28l", "Not airborne.");
-    NO(g, "ef 28l", "Not airborne.");
-    NO(id, "ps", "Invalid pattern size.");
-    NO(id, "ps 0.4", "Minimum pattern size is 0.5 nautical miles.");
-    NO(id, "ps 21", "Maximum pattern size is 20 nautical miles.");
+    NO(id, "fs", TE(sweatbox_refused_not_arriving));
+    NO(id, "tg", TE(sweatbox_refused_not_arriving));
+    NO(id, "sg 5", TE(sweatbox_refused_not_arriving));
+    NO(id, "la", TE(sweatbox_refused_not_arriving));
+    NO(id, "go", TE(sweatbox_refused_not_stopped));
+    NO(id, "ga", TE(sweatbox_refused_not_on_final));
+    NO(g, "ga", TE(sweatbox_refused_not_on_final));
+    NO(id, "ext", TE(sweatbox_refused_not_in_pattern));
+    NO(id, "tc", TE(sweatbox_refused_not_in_pattern));
+    NO(id, "td", TE(sweatbox_refused_not_in_pattern));
+    NO(id, "tb", TE(sweatbox_refused_not_in_pattern));
+    NO(id, "msa", TE(sweatbox_refused_not_in_pattern));
+    NO(id, "mna", TE(sweatbox_refused_not_in_pattern));
+    NO(id, "m2", TE(sweatbox_refused_m2_when));
+    NO(id, "no270", TE(sweatbox_refused_m2_when));
+    NO(id, "mls", TE(sweatbox_refused_not_on_final));
+    NO(id, "mrs 2", TE(sweatbox_refused_not_on_final));
+    NO(id, "lahso 16", TE(sweatbox_refused_not_arriving));
+    NO(id, "el", TE(sweatbox_refused_not_landing));
+    NO(id, "er", TE(sweatbox_refused_not_landing));
+    NO(g, "ml3", TE(sweatbox_refused_not_airborne));
+    NO(g, "mr3", TE(sweatbox_refused_not_airborne));
+    NO(id, "mlt", TE(sweatbox_refused_traffic_when));
+    NO(id, "mrt", TE(sweatbox_refused_traffic_when));
+    NO(g, "elc 28l", TE(sweatbox_refused_not_airborne));
+    NO(g, "ef 28l", TE(sweatbox_refused_not_airborne));
+    NO(id, "ps", TE(sweatbox_refused_pattern_size));
+    NO(id, "ps 0.4", TE(sweatbox_refused_pattern_small));
+    NO(id, "ps 21", TE(sweatbox_refused_pattern_large));
     sbx_sim_delete_all(s);
     sbx_check_init(&play_check);
 
@@ -592,20 +602,20 @@ static void test_pattern(void)
     id = in_traffic(s, "C172");
     T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
     T_EQ_INT(play_at(s, id)->traffic, -1);
-    NO(id, "td", "Not on crosswind leg of pattern.");
-    NO(id, "tb", "Not on downwind leg of pattern.");
+    NO(id, "td", TE(sweatbox_refused_not_on_crosswind));
+    NO(id, "tb", TE(sweatbox_refused_not_on_downwind));
     OK(id, "ext");
     play_run(s, 150);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_UPWIND); /* on and on */
     OK(id, "tc");
     UNTIL(id, SBX_ST_CROSSWIND, 30);
-    NO(id, "tc", "Not on upwind leg of pattern.");
+    NO(id, "tc", TE(sweatbox_refused_not_on_upwind));
     OK(id, "ext");
     play_run(s, 90);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_CROSSWIND);
     OK(id, "td");
     UNTIL(id, SBX_ST_DOWNWIND, 30);
-    NO(id, "tb", "Haven't passed threshold yet.");
+    NO(id, "tb", TE(sweatbox_refused_threshold));
     OK(id, "ps 1.5");
     OK(id, "ext");
     while (rw_u(&rv, sim_get(s, id)->p) > -3.0 * NM_FT && play_at(s, id)->st == SBX_ST_DOWNWIND)
@@ -613,10 +623,10 @@ static void test_pattern(void)
     T_EQ_INT(play_at(s, id)->st, SBX_ST_DOWNWIND);
     OK(id, "tb");
     UNTIL(id, SBX_ST_BASE, 30);
-    NO(id, "ext", "Can only extend upwind, crosswind or downwind leg.");
+    NO(id, "ext", TE(sweatbox_refused_ext_leg));
     UNTIL(id, SBX_ST_FINAL, 200);
-    NO(id, "msa", "Already on final.");
-    NO(id, "m2", "Not set up to make a 270 to the next leg.");
+    NO(id, "msa", TE(sweatbox_refused_already_on_final));
+    NO(id, "m2", TE(sweatbox_refused_m2_final));
     UNTIL(id, SBX_ST_UPWIND, 400); /* touched and gone */
     OK(id, "tcn");
     UNTIL(id, SBX_ST_CROSSWIND, 60);
@@ -627,14 +637,14 @@ static void test_pattern(void)
     play_run(s, 20);
     last = play_at(s, id)->hdg;
     OK(id, "ml3");
-    NO(id, "mr3", "Already making a 360.");
+    NO(id, "mr3", TE(sweatbox_refused_making_360));
     for (i = 0, sum = 0.0; i < 1500 && (sim_get(s, id)->man == MAN_360 || fabs(play_at(s, id)->turn_dps) > 0.01); i++) {
         play_step(s);
         sum += sbx_angle(last, play_at(s, id)->hdg);
         last = play_at(s, id)->hdg;
     }
     NEAR(sum, -360.0, 3.0);
-    NO(id, "mrs", "Not on final.");
+    NO(id, "mrs", TE(sweatbox_refused_not_on_final));
     OK(id, "mr3");
     for (i = 0, sum = 0.0; i < 1500 && (sim_get(s, id)->man == MAN_360 || fabs(play_at(s, id)->turn_dps) > 0.01); i++) {
         play_step(s);
@@ -648,9 +658,9 @@ static void test_pattern(void)
     UNTIL(id, SBX_ST_UPWIND, 30);
     UNTIL(id, SBX_ST_DOWNWIND, 300);
     OK(id, "m2");
-    NO(id, "m270", "Already making a 270 to the next leg.");
+    NO(id, "m270", TE(sweatbox_refused_m2_already));
     OK(id, "no270");
-    NO(id, "no270", "Not set up to make a 270 to the next leg.");
+    NO(id, "no270", TE(sweatbox_refused_m2_none));
     OK(id, "m270");
     last = play_at(s, id)->hdg;
     for (i = 0, sum = 0.0; i < 3000 && play_at(s, id)->st != SBX_ST_FINAL; i++) {
@@ -680,7 +690,7 @@ static void test_pattern(void)
     OK(id, "msa");
     UNTIL(id, SBX_ST_FINAL, 400);
     T_ASSERT(rv.thr - rw_u(&rv, sim_get(s, id)->p) < 1.0 * NM_FT);
-    NO(id, "mls 3", "Not enough distance remaining on final for 3 s-turns.");
+    NO(id, "mls 3", play_text(TE(sweatbox_refused_s_turns_room_other), 3));
     OK(id, "ps 5");
     OK(id, "mlt");
     OK(id, "la");
@@ -688,9 +698,9 @@ static void test_pattern(void)
     UNTIL(id, SBX_ST_FINAL, 1500);
     T_EQ_INT(play_at(s, id)->traffic, -1);
     play_run(s, 20);
-    NO(id, "mls 0", "Invalid number of s-turns.");
+    NO(id, "mls 0", TE(sweatbox_refused_s_turns_count));
     OK(id, "mls 2");
-    NO(id, "mrs", "Already making s-turns.");
+    NO(id, "mrs", TE(sweatbox_refused_s_turns_already));
     for (i = 0, low = 0.0, last = 0.0; i < 1500 && play_at(s, id)->st == SBX_ST_FINAL; i++) {
         double w = rw_w(&rv, sim_get(s, id)->p);
         play_step(s);
@@ -703,7 +713,7 @@ static void test_pattern(void)
     T_CASE("low approach: down to 200 feet over the runway, no further");
     UNTIL(id, SBX_ST_FINAL, 1500);
     OK(id, "la");
-    NO(id, "mrs", "Not established on final.");
+    NO(id, "mrs", TE(sweatbox_refused_not_established));
     play_run(s, 20);
     OK(id, "sturn");
     play_run(s, 60);
@@ -719,11 +729,11 @@ static void test_pattern(void)
     OK(id, "ps 1");
 
     T_CASE("stop and go");
-    NO(id, "sg x", "Invalid number of seconds.");
+    NO(id, "sg x", TE(sweatbox_refused_sg_seconds));
     OK(id, "sg 12");
     UNTIL(id, SBX_ST_STOPPED, 600);
     T_ASSERT(play_at(s, id)->gs_kt < 0.1);
-    NO(id, "ga", "Already landed.");
+    NO(id, "ga", TE(sweatbox_refused_already_landed));
     play_run(s, 8);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_STOPPED);
     UNTIL(id, SBX_ST_TAKEOFF, 8);
@@ -736,9 +746,10 @@ static void test_pattern(void)
     UNTIL(id, SBX_ST_STOPPED, 600);
     play_run(s, 60);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_STOPPED); /* until told */
+    NO(id, "cto", TE(sweatbox_refused_go_again));
     OK(id, "go");
     UNTIL(id, SBX_ST_TAKEOFF, 5);
-    NO(id, "go", "Not stopping on runway.");
+    NO(id, "go", TE(sweatbox_refused_not_stopped));
     UNTIL(id, SBX_ST_DOWNWIND, 900);
     while (rw_u(&rv, sim_get(s, id)->p) > -0.2 * NM_FT)
         play_step(s);
@@ -759,7 +770,7 @@ static void test_far_point(void)
     T_EQ_INT(sbx_apt_read(slice_cstr(far_away), &a, NULL), 0);
     s = play_start_on(&a, 3);
     id = play_add(s, "v s p @1 C172");
-    NO(id, "taxi z", "Too far to taxi.");
+    NO(id, "taxi z", TE(sweatbox_route_too_far));
     sbx_sim_free(s);
     sbx_apt_free(&a);
 }
@@ -767,29 +778,32 @@ static void test_far_point(void)
 /* The answer to a command already says what it does now, before the next step. */
 static void test_right_away(void)
 {
-    static const struct {
+    const char *up = play_text(TE(sweatbox_status_lining_up), "28L"), *behind;
+    const char *holding = play_text(TE(sweatbox_status_holding_short), "28L");
+    const struct {
         const char *cmd, *status;
     } now[] = {
-        {"cto", "Lining up on 28L, cleared for takeoff"},
-        {"hs", "Holding short of 28L"},
-        {"pos", "Lining up on 28L"},
-        {"hs", "Holding short of 28L"},
-        {"ctomlt", "Lining up on 28L, cleared, left traffic"},
-        {"ctoc", "Holding short of 28L"},
+        {"cto", play_text(TE(sweatbox_status_with), up, TE(sweatbox_remark_cleared))},
+        {"hs", holding},
+        {"pos", up},
+        {"hs", holding},
+        {"ctomlt", play_text(TE(sweatbox_status_with), up, TE(sweatbox_remark_cleared_left))},
+        {"ctoc", holding},
     };
     sbx_sim *s = play_start(16);
     uint32_t id = play_add(s, "v s p @GA1 C172"), other;
     unsigned i;
     T_CASE("the status right after a command");
     OK(id, "taxi g1 m f b b7 28l");
-    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    T_EQ_STR(play_at(s, id)->status, TE(sweatbox_status_taxiing));
     play_run(s, 30);
     OK(id, "hold");
-    T_EQ_STR(play_at(s, id)->status, "Taxiing, stopping");
+    T_EQ_STR(play_at(s, id)->status, play_text(TE(sweatbox_status_with), TE(sweatbox_status_taxiing),
+                                                 TE(sweatbox_remark_stopping)));
     play_run(s, 10);
-    T_EQ_STR(play_at(s, id)->status, "Holding position");
+    T_EQ_STR(play_at(s, id)->status, TE(sweatbox_status_holding));
     OK(id, "res");
-    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    T_EQ_STR(play_at(s, id)->status, TE(sweatbox_status_taxiing));
     UNTIL(id, SBX_ST_HOLD_SHORT, 900);
     for (i = 0; i < sizeof now / sizeof now[0]; i++) {
         OK(id, now[i].cmd);
@@ -800,12 +814,13 @@ static void test_right_away(void)
     OK(other, "taxi g1 m f b b7 28l");
     UNTIL(other, SBX_ST_FOLLOW, 900);
     OK(other, "cto");
-    T_ASSERT(strncmp(play_at(s, other)->status, "Waiting behind ", 15) == 0);
-    T_ASSERT(strstr(play_at(s, other)->status, ", cleared for takeoff on 28L") != NULL);
+    behind = play_text(TE(sweatbox_status_waiting_behind), play_at(s, id)->callsign);
+    T_EQ_STR(play_at(s, other)->status, play_text(TE(sweatbox_status_with), behind,
+                                                    play_text(TE(sweatbox_remark_cleared_on), "28L")));
     OK(other, "taxi b b7 28l");
-    T_ASSERT(strncmp(play_at(s, other)->status, "Waiting behind ", 15) == 0);
+    T_EQ_STR(play_at(s, other)->status, behind);
     OK(other, "pass");
-    T_EQ_STR(play_at(s, other)->status, "Taxiing");
+    T_EQ_STR(play_at(s, other)->status, TE(sweatbox_status_taxiing));
     sbx_sim_free(s);
 }
 
@@ -833,14 +848,15 @@ static void test_lahso(void)
         id = play_add(s, "v s p 9 5 C172");
         T_EQ_INT(rw_find(&s->g, "9", &rv), 0);
         OK(id, "lahso 36");
-        T_ASSERT(strstr(play_at(s, id)->todo, "hold short of ") != NULL);
+        T_EQ_STR(play_at(s, id)->todo, play_text(TE(sweatbox_status_with), TE(sweatbox_todo_full_stop),
+                                                 play_text(TE(sweatbox_remark_hold_short), "18")));
         UNTIL(id, SBX_ST_STOPPED, 600);
-        T_ASSERT(strstr(play_heard, "Holding short of ") != NULL);
+        T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_holding_short), "18")));
         left = sbx_xy_dist(rw_at(&rv, 0.0, 0.0), sbx_to_xy(&s->g.pl, (sbx_pt){53.0, -5.978})) - rw_u(&rv, sim_get(s, id)->p);
         T_ASSERT(left > 150.0 && left < 400.0);
         play_run(s, 60);
         T_EQ_INT(play_at(s, id)->st, SBX_ST_STOPPED); /* until told */
-        NO(id, "go", "Not stopping on runway.");
+        NO(id, "go", TE(sweatbox_refused_not_stopped));
         OK(id, on[i]);
         T_EQ_INT(play_at(s, id)->st, SBX_ST_LANDING);
         UNTIL(id, SBX_ST_CLEAR, 300);
@@ -858,9 +874,9 @@ static void test_landing(void)
     unsigned i;
     T_CASE("land and hold short");
     T_EQ_INT(rw_find(&s->g, "10R", &rv), 0);
-    NO(id, "lahso", "Must specify runway to hold short of.");
-    NO(id, "lahso 99", "Runway not found in airport file.");
-    NO(id, "lahso 28R", "Runway 10R and runway 28R do not intersect.");
+    NO(id, "lahso", TE(sweatbox_refused_lahso_what));
+    NO(id, "lahso 99", TE(sweatbox_refused_no_runway));
+    NO(id, "lahso 28R", play_text(TE(sweatbox_refused_lahso_no_crossing), "10R", "28R"));
     OK(id, "lahso 34");
     OK(id, "nohold");
     UNTIL(id, SBX_ST_LANDING, 600);
@@ -871,14 +887,14 @@ static void test_landing(void)
     id = play_add(s, "v s p 10R 6 C172");
     UNTIL(id, SBX_ST_CLEARING, 600);
     OK(id, "taxi b2 b f m g1 @GA1");
-    T_EQ_STR(play_at(s, id)->status, "Leaving 10R");
+    T_EQ_STR(play_at(s, id)->status, play_text(TE(sweatbox_status_leaving), "10R"));
     play_heard[0] = '\0';
     UNTIL(id, SBX_ST_CLEAR, 60);
-    T_ASSERT(strstr(play_heard, "Clear of runway 10R on B2.") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B2")));
     play_run(s, 60);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_CLEAR); /* until told */
     OK(id, "res");
-    T_EQ_STR(play_at(s, id)->status, "Taxiing");
+    T_EQ_STR(play_at(s, id)->status, TE(sweatbox_status_taxiing));
     sbx_sim_delete_all(s);
     sbx_check_init(&play_check);
     id = play_add(s, "v s p 10R 6 C172");
@@ -888,24 +904,24 @@ static void test_landing(void)
     play_heard[0] = '\0';
     for (i = 0; i < 300 && play_heard[0] == '\0'; i++)
         play_step(s);
-    T_ASSERT(strstr(play_heard, "Clear of runway 10R on B2.") != NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B2")));
     UNTIL(id, SBX_ST_TAXI, 10);
     sbx_sim_delete_all(s);
     sbx_check_init(&play_check);
     id = play_add(s, "i l j 28L 6 B738");
-    NO(id, "lahso 16", "Unable: only ");
+    NO(id, "lahso 16", TE(sweatbox_refused_lahso_room));
 
     T_CASE("which side to leave the runway");
     OK(id, "el"); /* there is nothing on that side of 28L: it takes the other */
     OK(id, "er");
-    NO(id, "taxi b", "Not taxiing, parked");
+    NO(id, "taxi b", TE(sweatbox_refused_taxi_when));
     UNTIL(id, SBX_ST_LANDING, 300);
-    NO(id, "la", "Not in pattern or arriving.");
-    NO(id, "fh 200", "Not airborne or taking off.");
+    NO(id, "la", TE(sweatbox_refused_landing_late));
+    NO(id, "fh 200", TE(sweatbox_refused_not_flying));
     UNTIL(id, SBX_ST_CLEAR, 200);
     T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
     T_ASSERT(rw_w(&rv, sim_get(s, id)->p) > 200.0);
-    NO(id, "nostop", "Not landed or on final.");
+    NO(id, "nostop", TE(sweatbox_refused_not_landing));
     sbx_sim_delete_all(s);
     sbx_check_init(&play_check);
 
@@ -933,11 +949,11 @@ static void test_others(void)
     T_CASE("transponder");
     OK(id, "sq 3401");
     T_EQ_INT(play_at(s, id)->squawk, 3401);
-    NO(id, "sq 3481", "Invalid squawk code.");
-    NO(id, "sq 34011", "Invalid squawk code.");
+    NO(id, "sq 3481", TE(sweatbox_refused_squawk));
+    NO(id, "sq 34011", TE(sweatbox_refused_squawk));
     OK(id, "sqi 4306");
     T_ASSERT(play_at(s, id)->squawk == 4306 && play_at(s, id)->xpdr == SBX_XPDR_IDENT);
-    NO(id, "sqi", "Invalid squawk code.");
+    NO(id, "sqi", TE(sweatbox_refused_squawk));
     play_run(s, 60);
     T_EQ_INT(play_at(s, id)->xpdr, SBX_XPDR_NORMAL); /* that ends by itself */
     OK(id, "id");
@@ -954,8 +970,8 @@ static void test_others(void)
     T_EQ_STR(play_heard, "Ready for departure, 28L; with information K\n");
     OK(id, "say hello");
     T_EQ_INT(play_khz, 0);
-    NO(id, "say", "Say what?");
-    NO(id, "say 118.6", "Say what?");
+    NO(id, "say", TE(sweatbox_refused_say_what));
+    NO(id, "say 118.6", TE(sweatbox_refused_say_what));
 
     T_CASE("flight plan");
     OK(id, "fp a320/l 340 eidw nevri ul975 lifff egll");
@@ -966,26 +982,27 @@ static void test_others(void)
     T_EQ_STR(play_at(s, id)->route, "NEVRI UL975 LIFFF");
     OK(id, "vp c172 2500 eidw dct eick");
     T_ASSERT(play_at(s, id)->rules == 'V' && play_at(s, id)->cruise_ft == 2500);
-    NO(id, "fp a320 340 eidw", "Not enough parameters. Example: \"fp ");
-    NO(id, "vp a320", "Not enough parameters. Example: \"vp ");
-    NO(id, "fp a320 high eidw dct egll", "Invalid altitude.");
-    NO(id, "fp a320 340 eidw dct somewhere", "The route begins and ends with the airports.");
+    NO(id, "fp a320 340 eidw",
+       play_text(TE(sweatbox_refused_plan_parameters), "fp a320 340 eidw nevri ul975 lifff egll"));
+    NO(id, "vp a320", play_text(TE(sweatbox_refused_plan_parameters), "vp c172 2500 eidw dct eick"));
+    NO(id, "fp a320 high eidw dct egll", TE(sweatbox_refused_plan_altitude));
+    NO(id, "fp a320 340 eidw dct somewhere", TE(sweatbox_refused_plan_airports));
     OK(id, "remarks request closed traffic");
     T_EQ_STR(play_at(s, id)->remarks, "request closed traffic");
-    NO(id, "remarks", "Not enough parameters.");
+    NO(id, "remarks", TE(sweatbox_refused_remarks_parameters));
     OK(id, "rename ein45p");
     T_EQ_STR(play_at(s, id)->callsign, "EIN45P");
-    NO(b, "rename EIN45P", "EIN45P is taken.");
-    NO(b, "rename e", "is not a callsign, or taken.");
+    NO(b, "rename EIN45P", play_text(TE(sweatbox_refused_callsign_taken), "EIN45P"));
+    NO(b, "rename e", TE(sweatbox_refused_callsign));
     OK(id, "rename EIN45P");
 
     T_CASE("pause");
-    SAYS(0, "p", "Paused.");
+    SAYS(0, "p", TE(sweatbox_answer_paused));
     x = sim_get(s, id)->p.x;
     sbx_sim_step(s);
     sbx_sim_step(s);
     NEAR(sim_get(s, id)->p.x, x, 0.0);
-    SAYS(0, "un", "Unpaused.");
+    SAYS(0, "un", TE(sweatbox_answer_unpaused));
     play_run(s, 3);
     T_ASSERT(sim_get(s, id)->p.x != x || sim_get(s, id)->pub.gs_kt > 0.0);
     OK(0, "pause");
@@ -1000,61 +1017,67 @@ static void test_others(void)
     T_ASSERT(!st.paused);
 
     T_CASE("counting, time");
-    NO(0, "ops", "No operations yet!");
-    NO(0, "stats", "No operations yet!");
+    NO(0, "ops", TE(sweatbox_refused_no_operations));
+    NO(0, "stats", TE(sweatbox_refused_no_operations));
     s->st.arrivals = 3;
     s->st.departures = 2;
-    SAYS(0, "ops", "Total operations: (arr/dep/both) 3/2/5");
-    SAYS(0, "stats", "Elapsed time: 1 minutes.");
-    NO(0, "in", "How many seconds? 1 to 86400.");
-    NO(0, "in 0 p", "How many seconds?");
-    NO(0, "in 5", "Which command?");
-    NO(0, "in 5 dance", "Invalid command: dance");
-    NO(0, "in 5 back 5", "\"back\" cannot wait.");
-    NO(0, "in 5 list", "\"list\" cannot wait.");
-    NO(0, "in 5 sn", "\"sn\" needs an aircraft.");
+    x = s->st.ms / 60000.0;
+    T_ASSERT(x > 0.5 && x < 1.5);
+    SAYS(0, "ops", play_text(TE(sweatbox_answer_ops), 1.0, 3u, 2u, 5u, 3.0 / x, 2.0 / x, 5.0 / x));
+    SAYS(0, "stats", play_text(TE(sweatbox_answer_ops), 1.0, 3u, 2u, 5u, 3.0 / x, 2.0 / x, 5.0 / x));
+    NO(0, "in", play_text(TE(sweatbox_refused_seconds), 86400));
+    NO(0, "in 0 p", TE(sweatbox_refused_seconds));
+    NO(0, "in 5", TE(sweatbox_refused_in_which));
+    NO(0, "in 5 dance", play_text(TE(sweatbox_refused_command), "dance"));
+    NO(0, "in 5 back 5", play_text(TE(sweatbox_refused_cannot_wait), "back"));
+    NO(0, "in 5 list", play_text(TE(sweatbox_refused_cannot_wait), "list"));
+    NO(0, "in 5 sn", play_text(TE(sweatbox_refused_needs_aircraft), "sn"));
     OK(id, "in 5 sq 1234");
     OK(id, "in 5 in 5 sq 4321");
     play_run(s, 6);
     T_EQ_INT(play_at(s, id)->squawk, 1234);
     play_run(s, 5);
     T_EQ_INT(play_at(s, id)->squawk, 4321);
-    NO(0, "skip", "How many seconds? 1 to 1800.");
+    OK(id, "in 1 go"); /* without what it is doing: several aircraft answer the same */
+    play_heard[0] = '\0';
+    play_run(s, 2);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_notice_later), "go", TE(sweatbox_refused_not_stopped))));
+    NO(0, "skip", play_text(TE(sweatbox_refused_seconds), 1800));
     x = s->st.ms;
-    SAYS(0, "skip 100", "Went on 100 seconds.");
+    SAYS(0, "skip 100", play_text(TE(sweatbox_answer_went_on_other), 100));
     NEAR((double)s->st.ms, x + 100000.0, 0.0);
-    NO(0, "back 0", "How many seconds? 1 to 900.");
-    SAYS(0, "back 60", "Went back ");
+    NO(0, "back 0", play_text(TE(sweatbox_refused_seconds), 900));
+    SAYS(0, "back 60", TE(sweatbox_answer_went_back_other));
     sbx_sim_get_state(s, &st);
     T_ASSERT(st.paused);
     OK(0, "un");
     sbx_check_init(&play_check);
 
     T_CASE("switches");
-    SAYS(0, "spacing off", "spacing is off.");
-    SAYS(0, "spacing", "spacing is off.");
-    SAYS(0, "spacing on", "spacing is on.");
-    NO(0, "spacing maybe", "On or off?");
-    SAYS(0, "autodel off", "autodel is off.");
-    NO(0, "autodel x", "On or off?");
-    SAYS(0, "autodel on", "autodel is on.");
-    NO(0, "reports x", "On or off?");
-    SAYS(0, "reports off", "reports is off.");
+    SAYS(0, "spacing off", play_text(TE(sweatbox_answer_is_off), "spacing"));
+    SAYS(0, "spacing", play_text(TE(sweatbox_answer_is_off), "spacing"));
+    SAYS(0, "spacing on", play_text(TE(sweatbox_answer_is_on), "spacing"));
+    NO(0, "spacing maybe", TE(sweatbox_refused_on_or_off));
+    SAYS(0, "autodel off", play_text(TE(sweatbox_answer_is_off), "autodel"));
+    NO(0, "autodel x", TE(sweatbox_refused_on_or_off));
+    SAYS(0, "autodel on", play_text(TE(sweatbox_answer_is_on), "autodel"));
+    NO(0, "reports x", TE(sweatbox_refused_on_or_off));
+    SAYS(0, "reports off", play_text(TE(sweatbox_answer_is_off), "reports"));
     OK(0, "reports on");
     OK(0, "seed 7");
-    NO(0, "seed", "Which number?");
+    NO(0, "seed", TE(sweatbox_refused_seed_which));
     OK(0, "appmode approach");
-    NO(0, "setairline ab", "An airline has three letters.");
+    NO(0, "setairline ab", TE(sweatbox_refused_airline));
     OK(0, "setairline KLM");
     T_ASSERT(strncmp(play_at(s, play_add(s, "i l j 28R 10"))->callsign, "KLM", 3) == 0);
-    SAYS(0, "setairline", "Airliners get the airport's airlines again.");
+    SAYS(0, "setairline", TE(sweatbox_answer_airlines_again));
 
     T_CASE("gone");
     OK(id, "del");
     play_run(s, 1);
     T_ASSERT(sbx_sim_get(s, id) == NULL);
     NO(id, "del", "");
-    SAYS(0, "delall", " aircraft deleted.");
+    SAYS(0, "delall", play_text(TE(sweatbox_answer_deleted_other), 2u));
     T_EQ_INT(sbx_sim_count(s), 0);
     sbx_sim_free(s);
 }
@@ -1114,11 +1137,11 @@ static void test_docs(void)
         t_checks++;
         q = strstr(p, "\n- **`");
         if (c->group != group) {
-            snprintf(entry, sizeof entry, "\n## %s\n", sbx_group_name(c->group));
+            snprintf(entry, sizeof entry, "\n## %s\n", sbx_group_name(c->group, TEXT_ENGLISH));
             group = c->group;
             p = strstr(p, entry);
             if (p == NULL || q == NULL || q < p) {
-                t_fail(__FILE__, __LINE__, "want the group \"%s\" before %s", sbx_group_name(c->group), c->name);
+                t_fail(__FILE__, __LINE__, "want the group \"%s\" before %s", sbx_group_name(c->group, TEXT_ENGLISH), c->name);
                 return;
             }
         }

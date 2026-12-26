@@ -20,6 +20,7 @@
 
 #include "core/buf.h"
 #include "core/slice.h"
+#include "core/text.h"
 #include "net/loop.h"
 
 typedef struct http_server http_server;
@@ -80,6 +81,8 @@ int http_is_head(const http_req *r);
 /* Per-request pointer for the handler's own use. */
 void http_set_user(http_req *r, void *user);
 void *http_user(const http_req *r);
+/* What whoever asked reads: the few words this server says itself are in it. English until it is set. */
+void http_set_lang(http_req *r, text_lang lang);
 
 /* ---- response ---- */
 /* extra_headers: zero or more "Name: value\r\n" lines, or NULL. A

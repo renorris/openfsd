@@ -31,6 +31,7 @@
 #include "gui/session.h"
 #include "gui/settings.h"
 #include "net/loop.h"
+#include "text/gui.h"
 
 #define TIMEOUT_MS 15000 /* to come online */
 #define KEY_MS 2000      /* then, for the device key's registration */
@@ -40,6 +41,8 @@ typedef struct {
     const gopts *o;
     char network[65];
     int key_done; /* the server answered about the device key */
+    int code;     /* V2_EC_* it refused the login with, 0 none */
+    int wrong;    /* the CID or the password is not right */
 } signin;
 
 static void sink(void *ud, log_level lvl, const char *line)
@@ -61,6 +64,14 @@ static void on_device(void *ud, int registered)
     (void)gset_save(&disk, w->o->dir);
 }
 
+static void on_event(void *ud, v2c *c, const v2c_event *ev)
+{
+    signin *w = ud;
+    (void)c;
+    if (ev->type == V2C_EV_LOGIN_FAILED)
+        w->code = ev->code;
+}
+
 /* m: what the server said, NULL when it said nothing. */
 static void result(const signin *w, const char *leaf, int state, const char *reason, const gm_model *m)
 {
@@ -73,8 +84,12 @@ static void result(const signin *w, const char *leaf, int state, const char *rea
     st.auth = -1;
     st.p2p_offered = m != NULL ? m->st.p2p_offered : -1;
     st.sweatbox = m != NULL ? m->st.sweatbox : -1;
-    if (m != NULL)
+    if (m != NULL) {
         app_copy(st.network, sizeof st.network, m->st.network);
+        st.language_said = m->st.language_said;
+        app_copy(st.language, sizeof st.language, m->st.language);
+    }
+    st.wrong_password = w->wrong;
     app_copy(st.reason, sizeof st.reason, reason);
     n = gms_format(&st, text, sizeof text);
     gm_str_init(&s, path, sizeof path);
@@ -130,6 +145,7 @@ int signin_run(const gopts *o)
     c.device_login = have_dev && !pw[0] && gset_device_registered(&set, w.network, c.cid);
     c.p2p_mode = V2_P2P_OFF;
     c.on_device = on_device;
+    c.on_event = on_event;
     c.ud = &w;
     s = gs_new(&c, m, err, sizeof err);
     crypto_wipe_mem(pw, sizeof pw);
@@ -149,13 +165,14 @@ int signin_run(const gopts *o)
         }
     }
     refused = !ok && m->st.refused;
+    w.wrong = refused && w.code == V2_EC_AUTH_FAILED && !m->st.need_password;
     if (ok)
         result(&w, "signin.json", GMS_ONLINE, "", m);
     else
         result(&w, "signin.json", GMS_FAILED,
-               s == NULL                    ? err
+               s == NULL                                     ? err
                : m->st.state == GM_FAILED && m->st.reason[0] ? m->st.reason
-                                            : "the server does not answer",
+                                                             : T(gui_session_no_answer),
                NULL);
     if (s != NULL)
         gs_free(s);

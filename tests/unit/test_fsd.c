@@ -6,10 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "fsd/control.h"
 #include "fsd_client.h"
 #include "harness.h"
 #include "suites.h"
+#include "text/server.h"
+
+/* A text as the program has them, a reason to disconnect. */
+static const char *const suspended[TEXT_LANGS] = {"account suspended"};
 
 static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
 {
@@ -214,8 +219,9 @@ static void ev_cb(void *ctx, fsd_event ev, const fsd_online *o)
     else c->updates++;
 }
 
-static const char *test_admin_notice(void *ctx)
+static const char *test_admin_notice(void *ctx, text_lang lang)
 {
+    (void)lang;
     (void)ctx;
     return "Administrators: openfsd v9.9.9 is available";
 }
@@ -289,8 +295,8 @@ static void motd_blank_lines(void)
     T_CASE("MOTD: blank lines are not sent");
     motd_case("\nWelcome\n\n \t\n  Second line\n\n\n", "Welcome|  Second line|");
     motd_case("Welcome\r\n\r\nSecond line\r\n", "Welcome|Second line|");
-    motd_case("\n \r\n\n", "Connected to openfsd|"); /* nothing but blank lines: as if none is set */
-    motd_case("", "Connected to openfsd|");
+    motd_case("\n \r\n\n", TE(server_fsd_greeting) "|"); /* nothing but blank lines: as if none is set */
+    motd_case("", TE(server_fsd_greeting) "|");
 }
 
 void suite_fsd(void)
@@ -434,7 +440,7 @@ void suite_fsd(void)
     T_ASSERT(tc_expect(&e, &a1, "#PCEIDW_APP:EIDW_TWR:CCP:VER", NULL, 0) == 0);
     tc_send(&e, &a2, "#PCEIDW_APP:EIDW_TWR:CCP:IH:AAL1"); /* tracking an aircraft is not */
     T_ASSERT(tc_expect(&e, &a2, "$ERserver:EIDW_APP:", line, sizeof line) == 0);
-    T_ASSERT(strstr(line, "Invalid control") != NULL);
+    T_ASSERT(strstr(line, TE(server_fsd_error_not_allowed)) != NULL);
     tc_send(&e, &a2, "$HOEIDW_APP:EIDW_TWR:AAL1");
     T_ASSERT(tc_none(&e, &a1, "$HO"));
     T_ASSERT(tc_none(&e, &a1, "#PCEIDW_APP:EIDW_TWR:CCP:IH"));
@@ -459,7 +465,7 @@ void suite_fsd(void)
     T_ASSERT(tc_none(&e, &a2, "#PCAAL1"));
     tc_send(&e, &a1, "#PCEIDW_TWR::CCP:IH:AAL1");
     T_ASSERT(tc_expect(&e, &a1, "$ERserver:EIDW_TWR:", line, sizeof line) == 0);
-    T_ASSERT(strstr(line, "Invalid recipient") != NULL);
+    T_ASSERT(strstr(line, TE(server_fsd_error_bad_recipient)) != NULL);
     tc_close(&a2);
     T_ASSERT(tc_expect(&e, &a1, "#DAEIDW_APP:1000", NULL, 0) == 0);
 
@@ -491,7 +497,7 @@ void suite_fsd(void)
     T_ASSERT(fsd_kick(e.srv, slice_cstr("NOBODY"), "x") != 0);
 
     T_CASE("control API: disconnect by CID");
-    T_EQ_INT(fsd_disconnect_cid(e.srv, 1000, "account suspended"), 2);
+    T_EQ_INT(fsd_disconnect_cid(e.srv, 1000, suspended), 2);
     pump(&e, 3);
     T_ASSERT(tc_expect(&e, &p1, "$!!SERVER:AAL1:account suspended", NULL, 0) == 0);
     T_ASSERT(tc_closed(&e, &p1));

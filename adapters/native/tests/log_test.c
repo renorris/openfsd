@@ -5,6 +5,7 @@
  * "file" here is a pipe that nobody reads from, which is a disk that stands
  * still for good: a line written by the thread that logs would never return.
  * No client, desktop or network. Exit code 0: all passed. */
+#include "text/adapters.h"
 #include "winutil.h"
 
 #include <stdio.h>
@@ -149,7 +150,7 @@ int main(int argc, char **argv)
             whole &= b == seen[a]++;
         else if (sscanf(p, "many %d", &b) == 1)
             whole &= b == many++ + missing;
-        else if (sscanf(p, "log: %lu lines are missing here", &lost) == 1) {
+        else if (sscanf(p, TE(adapters_log_lines_missing), &lost) == 1) {
             missing += (int)lost;
             lost_said++;
         } else

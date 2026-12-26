@@ -7,11 +7,13 @@
 #include "gui/airedit.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "gui/model.h"
 #include "sweatbox/types.h"
+#include "text/gui.h"
 
 /* Airports with airline traffic, for places to come from and go to. Public
  * facts, rounded: good enough for a distance and a direction. */
@@ -440,15 +442,26 @@ static void put_type(sbx_acdef *d, const sbx_type *t)
     d->engine = t->engine;
 }
 
-static int fail(char *why, size_t cap, const char *a, const char *b, const char *c)
+static int fail(char *why, size_t cap, const char *text)
 {
     gm_str s;
     if (cap == 0)
         return -1;
     gm_str_init(&s, why, cap);
-    gm_str_puts(&s, a);
-    gm_str_puts(&s, b);
-    gm_str_puts(&s, c);
+    gm_str_puts(&s, text);
+    return -1;
+}
+
+/* The same with a text that has placeholders. */
+static int fail_with(char *why, size_t cap, const char *fmt, ...) TEXT_PRINTF(3, 4);
+static int fail_with(char *why, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    if (cap == 0)
+        return -1;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(why, cap, fmt, ap);
+    va_end(ap);
     return -1;
 }
 
@@ -458,7 +471,7 @@ static int departures(maker *m, char *why, size_t cap)
     size_t *v = malloc((e->apt->ns + 1u) * sizeof *v), n = 0, i, all = 0;
     int pass, rc = 0;
     if (v == NULL)
-        return fail(why, cap, "Out of memory.", "", "");
+        return fail(why, cap, T(gui_scenario_why_no_memory));
     for (i = 0; i < e->apt->ns; i++)
         if (e->apt->s[i].kind == SBX_PARKING) {
             all++;
@@ -499,7 +512,8 @@ static int departures(maker *m, char *why, size_t cap)
             d.delay_s = m->g->first_s + (int)m->out->n * m->g->every_s;
             if (d.delay_s > 86399)
                 d.delay_s = 86399;
-            if (sbx_place_parking(&d, e->apt, s->name, why, cap) != 0 || sbx_air_insert(m->out, m->out->n, &d) != 0)
+            if (sbx_place_parking(&d, e->apt, s->name, text_lang_now, why, cap) != 0 ||
+                sbx_air_insert(m->out, m->out->n, &d) != 0)
                 rc = -1;
             d.have_alt = d.have_speed = 0;
             sbx_acdef_free(&d);
@@ -507,9 +521,9 @@ static int departures(maker *m, char *why, size_t cap)
         }
     free(v);
     if (rc == 0 && m->out->n == 0)
-        return all == 0 ? fail(why, cap, "This airport has no stands yet.", "", "")
-               : n == 0 ? fail(why, cap, "All stands are taken.", "", "")
-                        : fail(why, cap, "None of these types fits a free stand.", "", "");
+        return all == 0 ? fail(why, cap, T(gui_scenario_why_make_no_stands))
+               : n == 0 ? fail(why, cap, T(gui_scenario_why_make_stands_taken))
+                        : fail(why, cap, T(gui_scenario_why_make_no_fit));
     return rc;
 }
 
@@ -519,10 +533,9 @@ static int arrivals(maker *m, char *why, size_t cap)
     int i;
     double at = 0.0;
     if (g->first_nm < 1.0 || g->first_nm > 100.0 || g->every_nm < 0.5 || g->every_nm > 50.0)
-        return fail(why, cap, "The first one 1 to 100 nm out, and 0.5 to 50 nm between them.", "", "");
+        return fail(why, cap, T(gui_scenario_why_make_arrivals));
     if (g->all_there && g->first_nm + g->every_nm * (g->count - 1) > 100.0)
-        return fail(why, cap, "The last ones would be more than 100 nm out: take fewer, closer together, or one after another.",
-                    "", "");
+        return fail(why, cap, T(gui_scenario_why_make_arrivals_too_far));
     for (i = 0; i < g->count; i++) {
         sbx_acdef d;
         group gr = G_NARROW;
@@ -531,13 +544,13 @@ static int arrivals(maker *m, char *why, size_t cap)
         double nm = g->all_there ? g->first_nm + g->every_nm * i : g->first_nm;
         int rc;
         if (t == NULL)
-            return fail(why, cap, "No aircraft of that mix was found.", "", "");
+            return fail(why, cap, T(gui_scenario_why_make_no_aircraft));
         sbx_acdef_init(&d);
         put_type(&d, t);
         callsign(m, al, d.callsign);
         plan(m, &d, gr, 0);
         next_squawk(m, &d, 1);
-        rc = sbx_place_final(&d, m->e->apt, g->runway, nm, why, cap);
+        rc = sbx_place_final(&d, m->e->apt, g->runway, nm, text_lang_now, why, cap);
         d.have_alt = d.have_speed = 0;
         if (!g->all_there) {
             d.delay_s = g->first_s + (int)(at + 0.5);
@@ -558,7 +571,7 @@ static int pattern(maker *m, char *why, size_t cap)
     sbx_runway r;
     int i;
     if (sbx_apt_runway(a, g->runway, &r) != 0)
-        return fail(why, cap, "There is no runway ", g->runway, " at this airport.");
+        return fail_with(why, cap, T(gui_scenario_why_make_no_runway), g->runway);
     for (i = 0; i < g->count; i++) {
         /* inbound to the downwind, from its side of the field and at its height */
         sbx_acdef d;
@@ -570,9 +583,9 @@ static int pattern(maker *m, char *why, size_t cap)
         int rc;
         t = pick_type(m, NULL, &gr, al);
         if (t == NULL)
-            return fail(why, cap, "No aircraft of that mix was found.", "", "");
+            return fail(why, cap, T(gui_scenario_why_make_no_aircraft));
         if (nm > 60.0)
-            return fail(why, cap, "So many at once would begin too far out: let them come one after another.", "", "");
+            return fail(why, cap, T(gui_scenario_why_make_circuits_too_far));
         sbx_acdef_init(&d);
         put_type(&d, t);
         callsign(m, al, d.callsign);
@@ -583,7 +596,7 @@ static int pattern(maker *m, char *why, size_t cap)
         next_squawk(m, &d, 1);
         b = sbx_norm360(r.course + (g->right ? 45.0 : -45.0) + a->magvar);
         b = floor(b + 0.5);
-        rc = sbx_place_radial(&d, a, b > 0.0 ? b : 360.0, nm, a->pattern_ft, why, cap);
+        rc = sbx_place_radial(&d, a, b > 0.0 ? b : 360.0, nm, a->pattern_ft, text_lang_now, why, cap);
         d.have_alt = 1;
         d.have_speed = 0;
         gm_str_init(&s, line, sizeof line);
@@ -645,13 +658,13 @@ int aed_generate(const aed *e, const aed_gen *g, sbx_air *out, char *why, size_t
     if (cap > 0)
         why[0] = '\0';
     if (e->apt == NULL || sbx_apt_centre(e->apt, &m.centre) != 0)
-        return fail(why, cap, "This needs the airport.", "", "");
+        return fail(why, cap, T(gui_scenario_why_make_needs_airport));
     if (g->count < 1 || g->count > 100)
-        return fail(why, cap, "1 to 100 aircraft at a time.", "", "");
+        return fail(why, cap, T(gui_scenario_why_make_count));
     for (i = 0; i < n; i++) {
         list_at(g->types, i, w, sizeof w);
         if (sbx_type_find(w) == NULL)
-            return fail(why, cap, "There is no aircraft type ", w, ".");
+            return fail_with(why, cap, T(gui_scenario_why_make_type), w);
     }
     for (i = 0; i < list_count(g->airlines); i++) {
         size_t k;
@@ -659,18 +672,17 @@ int aed_generate(const aed *e, const aed_gen *g, sbx_air *out, char *why, size_t
         for (k = 0; w[k] >= 'A' && w[k] <= 'Z'; k++)
             ;
         if (k != 3 || w[k])
-            return fail(why, cap, "Airlines have three letters, as in EIN: not ", w, ".");
+            return fail_with(why, cap, T(gui_scenario_why_make_airlines), w);
     }
     for (i = 0; i < list_count(g->places); i++) {
         list_at(g->places, i, w, sizeof w);
         if (strlen(w) != 4)
-            return fail(why, cap, "Airports have four letters, as in EIDW: not ", w, ".");
+            return fail_with(why, cap, T(gui_scenario_why_make_airports), w);
     }
     if (n == 0 && g->jets + g->turboprops + g->props <= 0)
-        return fail(why, cap, "Choose at least one kind of aircraft.", "", "");
+        return fail(why, cap, T(gui_scenario_why_make_kinds));
     if (g->kind != AED_G_DEPARTURES && sbx_apt_find(e->apt, SBX_RUNWAY, g->runway, NULL) < 0)
-        return fail(why, cap, g->runway[0] ? "There is no runway " : "Choose a runway.", g->runway,
-                    g->runway[0] ? " at this airport." : "");
+        return g->runway[0] ? fail_with(why, cap, T(gui_scenario_why_make_no_runway), g->runway) : fail(why, cap, T(gui_scenario_why_make_runway));
     m.e = e;
     m.g = g;
     m.r = g->seed * 2654435761u + (uint32_t)g->kind;
@@ -684,7 +696,7 @@ int aed_generate(const aed *e, const aed_gen *g, sbx_air *out, char *why, size_t
                                                                                            : pattern(&m, why, cap);
     if (rc != 0) {
         if (cap > 0 && why[0] == '\0')
-            (void)fail(why, cap, "Out of memory.", "", "");
+            (void)fail(why, cap, T(gui_scenario_why_no_memory));
         sbx_air_free(out);
         sbx_air_init(out);
     }

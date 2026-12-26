@@ -3,12 +3,14 @@
 
 /* Operations: metrics text, worker stats, the health monitor, FSD login
  * shedding and drain, online backups and their schedule, sd_notify. */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/buf.h"
 #include "core/metrics.h"
+#include "core/text.h"
 #include "db/backup.h"
 #include "store/store.h"
 #include "fsd/control.h"
@@ -22,6 +24,7 @@
 #include "ops/backup.h"
 #include "ops/health.h"
 #include "suites.h"
+#include "text/server.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #ifndef _WIN32
@@ -171,11 +174,18 @@ static int ping_slow(void *ctx)
     return 0;
 }
 
-static int has_reason(const health_report *r, const char *prefix)
+/* One of the reasons is this text. */
+static int has_reason(const health_report *r, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static int has_reason(const health_report *r, const char *fmt, ...)
 {
+    char want[HEALTH_REASON_MAX];
+    va_list ap;
     int i;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(want, sizeof want, fmt, ap);
+    va_end(ap);
     for (i = 0; i < r->n_reasons; i++)
-        if (strncmp(r->reasons[i], prefix, strlen(prefix)) == 0)
+        if (strcmp(r->reasons[i], want) == 0)
             return 1;
     return 0;
 }
@@ -194,7 +204,7 @@ static void until_probed(loop *l, health *h, health_report *r)
 {
     int i;
     for (i = 0; i < 400; i++) {
-        health_check(h, loop_now_ms(), r);
+        health_check(h, loop_now_ms(), text_lang_now, r);
         if (r->store_ms >= 0)
             return;
         loop_run_once(l, 5);
@@ -226,10 +236,10 @@ static void test_health(void)
 
     T_CASE("health: draining is not ready");
     health_set_draining(h, 1);
-    health_check(h, loop_now_ms(), &r);
+    health_check(h, loop_now_ms(), text_lang_now, &r);
     T_EQ_INT(r.ready, 0);
     T_EQ_INT(r.draining, 1);
-    T_ASSERT(has_reason(&r, "draining"));
+    T_ASSERT(has_reason(&r, "%s", T(server_health_draining)));
     health_set_draining(h, 0);
 
     T_CASE("health: overload after 3 bad seconds, recovery after 5 good ones");
@@ -240,9 +250,9 @@ static void test_health(void)
     tick(l, h, now += 1000, &load);
     tick(l, h, now += 1000, &load);
     T_EQ_INT(overload_calls, 0);
-    health_check(h, now, &r);
+    health_check(h, now, text_lang_now, &r);
     T_EQ_INT(r.ready, 0); /* not ready at once; shedding waits */
-    T_ASSERT(has_reason(&r, "worker queue 1000 jobs (limit 256)"));
+    T_ASSERT(has_reason(&r, T(server_health_worker_queue), 1000u, 256u));
     tick(l, h, now += 1000, &load);
     T_EQ_INT(overload_calls, 1);
     T_EQ_INT(overload_on, 1);
@@ -261,17 +271,17 @@ static void test_health(void)
     load.connections = 5;
     load.max_connections = 5;
     tick(l, h, now += 1000, &load);
-    health_check(h, now, &r);
-    T_ASSERT(has_reason(&r, "output backlog "));
-    T_ASSERT(has_reason(&r, "fsd: at the connection limit (5)"));
+    health_check(h, now, text_lang_now, &r);
+    T_ASSERT(has_reason(&r, T(server_health_backlog), 300ull << 20, 256ull << 20));
+    T_ASSERT(has_reason(&r, T(server_health_connection_limit), 5ul));
     memset(&load, 0, sizeof load);
     tick(l, h, now += 1000, &load);
 
     T_CASE("health: event-loop lag");
     now = loop_now_ms();
     health_poll(h, now + 10000); /* the timer fires ~10 s late */
-    health_check(h, now + 10000, &r);
-    T_ASSERT(has_reason(&r, "event loop lag "));
+    health_check(h, now + 10000, text_lang_now, &r);
+    T_ASSERT(has_reason(&r, T(server_health_loop_lag), r.loop_lag_ms, 500));
     T_ASSERT(r.loop_lag_ms >= 9000);
     T_ASSERT(health_wait_ms(h, now + 10000, 1000) <= HEALTH_TIMER_MS);
     health_get_stats(h, &hs);
@@ -279,8 +289,8 @@ static void test_health(void)
     T_ASSERT(hs.loop_lag.counts[hs.loop_lag.n] >= 1); /* over 5 s: the +Inf bucket */
     for (i = 0; i < 6; i++) /* rolls out of the 5 s window */
         tick(l, h, now += 1000, &load);
-    health_check(h, now, &r);
-    T_ASSERT(!has_reason(&r, "event loop lag "));
+    health_check(h, now, text_lang_now, &r);
+    T_ASSERT(!has_reason(&r, T(server_health_loop_lag), r.loop_lag_ms, 500));
 
     T_CASE("health: a failing store");
     c.store_ping = ping_fail;
@@ -288,7 +298,7 @@ static void test_health(void)
     h2 = health_new(&c, w);
     until_probed(l, h2, &r);
     T_EQ_INT(r.ready, 0);
-    T_ASSERT(has_reason(&r, "store: last probe failed"));
+    T_ASSERT(has_reason(&r, "%s", T(server_health_store_failed)));
     health_get_stats(h2, &hs);
     T_EQ_INT(hs.probe_failures, 1);
 
@@ -298,7 +308,7 @@ static void test_health(void)
     h3 = health_new(&c, w);
     until_probed(l, h3, &r);
     T_EQ_INT(r.ready, 0);
-    T_ASSERT(has_reason(&r, "store: last probe took "));
+    T_ASSERT(has_reason(&r, T(server_health_store_slow), r.store_ms, 1));
 
     workers_stop(w); /* delivers probes still in flight */
     health_free(h);
@@ -355,7 +365,7 @@ static void test_fsd_auth_gate(void)
     T_EQ_INT(jobgate_submit(g, &b.g), JOBGATE_OK); /* e.g. a v2 login's check, still running */
     login_pilot(&e, &x, "GATE1", 1000, 101);
     T_ASSERT(tc_expect(&e, &x, "$ERserver:", line, sizeof line) == 0);
-    T_ASSERT(strstr(line, ":012::Server busy") != NULL);
+    T_ASSERT(strstr(line, ":012::" TE(server_fsd_login_busy)) != NULL);
     T_ASSERT(tc_closed(&e, &x));
     tc_close(&x);
     fsd_get_stats(e.srv, &st);
@@ -376,7 +386,7 @@ static void test_fsd_auth_gate(void)
     jobgate_set_shed(g, 1);
     login_pilot(&e, &x, "GATE3", 1000, 101);
     T_ASSERT(tc_expect(&e, &x, "$ERserver:", line, sizeof line) == 0);
-    T_ASSERT(strstr(line, ":012::Server busy") != NULL);
+    T_ASSERT(strstr(line, ":012::" TE(server_fsd_login_busy)) != NULL);
     tc_close(&x);
     jobgate_set_shed(g, 0);
     fsd_server_stop(e.srv);
@@ -405,7 +415,7 @@ static void test_fsd_shed_drain(void)
     fsd_set_login_shed(e.srv, 1);
     login_pilot(&e, &x, "SHED1", 1000, 101);
     T_ASSERT(tc_expect(&e, &x, "$ERserver:", line, sizeof line) == 0);
-    T_ASSERT(strstr(line, ":012::Server busy") != NULL);
+    T_ASSERT(strstr(line, ":012::" TE(server_fsd_login_busy)) != NULL);
     T_ASSERT(tc_closed(&e, &x));
     tc_close(&x);
     fsd_get_stats(e.srv, &st);
@@ -436,9 +446,14 @@ static void test_fsd_shed_drain(void)
     T_EQ_INT(st.kicks, 0);
 
     T_CASE("fsd ops: drain tells everyone, closes, stops listening");
-    fsd_drain(e.srv, "Server shutting down");
-    T_ASSERT(tc_expect(&e, &a, "#TMserver:OPS1:Server shutting down", NULL, 0) == 0);
-    T_ASSERT(tc_expect(&e, &b, "#TMserver:OPS_TWR:Server shutting down", NULL, 0) == 0);
+    fsd_drain(e.srv, TR(server_notice_shutting_down));
+    {
+        char want[600];
+        snprintf(want, sizeof want, "#TMserver:OPS1:%s", TL(TEXT_ENGLISH, server_notice_shutting_down));
+        T_ASSERT(tc_expect(&e, &a, want, NULL, 0) == 0);
+        snprintf(want, sizeof want, "#TMserver:OPS_TWR:%s", TL(TEXT_ENGLISH, server_notice_shutting_down));
+        T_ASSERT(tc_expect(&e, &b, want, NULL, 0) == 0);
+    }
     T_ASSERT(tc_closed(&e, &a));
     T_ASSERT(tc_closed(&e, &b));
     /* Nobody heard a delete for the other: everyone is leaving. */
@@ -613,7 +628,7 @@ static void test_backup(void)
         nap_ms(1);
     }
     T_EQ_INT(db_backup(d, b1, NULL, NULL, &bytes, err, sizeof err), 0);
-    T_EQ_INT(db_backup_file(live, b2, NULL, err, sizeof err), 0);
+    T_EQ_INT(db_backup_file(live, b2, NULL, TEXT_ENGLISH, err, sizeof err), 0);
     mutex_lock(&wr.mu);
     wr.stop = 1;
     written = wr.written;
@@ -622,8 +637,8 @@ static void test_backup(void)
     mutex_destroy(&wr.mu);
     T_ASSERT(written > 0);
     T_ASSERT(bytes > 0);
-    T_EQ_INT(db_check_file(b1, err, sizeof err), 0);
-    T_EQ_INT(db_check_file(b2, err, sizeof err), 0);
+    T_EQ_INT(db_check_file(b1, TEXT_ENGLISH, err, sizeof err), 0);
+    T_EQ_INT(db_check_file(b2, TEXT_ENGLISH, err, sizeof err), 0);
     copy = store_open(b1);
     T_ASSERT(copy != NULL);
     if (copy) {
@@ -643,8 +658,8 @@ static void test_backup(void)
     {
         char junk[512];
         path_join(junk, sizeof junk, dir, "junk.db");
-        T_ASSERT(db_check_file(junk, err, sizeof err) != 0);
-        T_ASSERT(db_backup_file(junk, b3, NULL, err, sizeof err) != 0);
+        T_ASSERT(db_check_file(junk, TEXT_ENGLISH, err, sizeof err) != 0);
+        T_ASSERT(db_backup_file(junk, b3, NULL, TEXT_ENGLISH, err, sizeof err) != 0);
         T_ASSERT(!file_exists(b3));
     }
 
@@ -654,7 +669,7 @@ static void test_backup(void)
     if (md) {
         T_EQ_INT(store_ping(md), 0);
         T_EQ_INT(db_backup(md, mem, NULL, NULL, NULL, err, sizeof err), 0);
-        T_EQ_INT(db_check_file(mem, err, sizeof err), 0);
+        T_EQ_INT(db_check_file(mem, TEXT_ENGLISH, err, sizeof err), 0);
         store_close(md);
     }
 
@@ -697,7 +712,7 @@ static void test_backup(void)
         {
             char p[512];
             path_join(p, sizeof p, sched, dc.newest);
-            T_EQ_INT(db_check_file(p, err, sizeof err), 0);
+            T_EQ_INT(db_check_file(p, TEXT_ENGLISH, err, sizeof err), 0);
             path_join(p, sizeof p, sched, "openfsd-20200102T000000Z.db");
             T_ASSERT(!file_exists(p)); /* the oldest went */
             path_join(p, sizeof p, sched, "unrelated.db");

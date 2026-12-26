@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/text.h"
 #include "crypto/noise.h"
 #include "fsd/server.h"
 #include "net/loop.h"
@@ -100,6 +101,7 @@ enum { V2SRV_LOGIN_OK = 0, V2SRV_LOGIN_BAD, V2SRV_LOGIN_BANNED, V2SRV_LOGIN_UNAV
 typedef struct {
     int result;              /* V2SRV_LOGIN_* */
     int max_rating;
+    char language[36];       /* the account's, as a tag; "" = none */
 } v2srv_login_res;
 typedef void (*v2srv_login_done)(void *ctx, const v2srv_login_res *r);
 /* A stored plan (rc 0), STORE_NOT_FOUND, or -1. */
@@ -284,7 +286,7 @@ typedef struct {
     void *motd_ctx;
     /* One more SERVER_NOTICE line for administrators (rating 12) after the
      * welcome text; NULL or "" sends nothing. Loop thread, at login. */
-    const char *(*admin_notice)(void *ctx);
+    const char *(*admin_notice)(void *ctx, text_lang lang);
     void *admin_notice_ctx;
     size_t max_sessions;         /* sessions online at most (20000; 0: no limit) */
     size_t max_per_ip;           /* sessions online per address, IPv6 per /64 (16, as FSD; 0: no
@@ -401,8 +403,8 @@ void v2srv_config_defaults(v2srv_config *c);
 v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd);
 /* Close every session (they may resume elsewhere) and free. */
 void v2srv_stop(v2srv *v);
-/* Tell everyone, stop accepting logins; sessions close as they leave. */
-void v2srv_drain(v2srv *v, const char *text);
+/* Tell everyone, in their language, stop accepting logins; sessions close as they leave. */
+void v2srv_drain(v2srv *v, text_ref text);
 
 /* Real mode: after every loop pass. */
 void v2srv_service(v2srv *v);
@@ -542,6 +544,9 @@ void v2srv_each(v2srv *v, v2srv_each_fn fn, void *ctx);
 /* Only this server's sessions. */
 void v2srv_each_local(v2srv *v, v2srv_each_fn fn, void *ctx);
 int v2srv_kick(v2srv *v, unsigned long long id, const char *reason);
+/* An account has another language now (tag; "" none): its sessions on this
+ * server follow at once, those on other edges at their next login. */
+void v2srv_account_language(v2srv *v, int cid, const char *tag);
 
 /* ---- for the control plane (src/ctl) ----------------------------------------------- */
 

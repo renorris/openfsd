@@ -8,8 +8,10 @@
 #include <string.h>
 
 #include "cluster/rsm.h"
+#include "core/text.h"
 #include "net/loop.h"
 #include "net/udp.h"
+#include "text/server.h"
 #include "transport/driver.h"
 
 struct cadmin {
@@ -40,7 +42,7 @@ static void on_event(void *ud, const tp_event *ev)
         uint64_t rid;
         long long st;
         if (rc < 0) {
-            tp_conn_close(ev->conn, TP_CLOSE_PROTOCOL, "bad cluster message");
+            tp_conn_close(ev->conn, TP_CLOSE_PROTOCOL, TE(server_cluster_log_closed_bad_message));
             break;
         }
         if (rc == 0 || a->rx.kind != CNET_ADMIN_RESP)
@@ -94,7 +96,7 @@ void cadmin_close(cadmin *a)
     if (a == NULL)
         return;
     if (a->c) {
-        tp_conn_close(a->c, TP_CLOSE_NORMAL, "done");
+        tp_conn_close(a->c, TP_CLOSE_NORMAL, TE(server_cluster_log_closed_done));
         tp_driver_flush(a->drv);
     }
     if (a->drv)

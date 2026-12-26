@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 /* ---- small things ------------------------------------------------------------- */
 
@@ -85,15 +86,6 @@ uint32_t sim_random(sbx_sim *s, uint32_t n)
     return n == 0 ? 0 : (uint32_t)((z >> 32) % n);
 }
 
-const char *sbx_status_name(int st)
-{
-    static const char *const name[SBX_ST_COUNT] = {
-        "",         "Parked",    "Taxiing", "Holding position", "Holding short", "Waiting",  "In position",
-        "Takeoff",  "Departing", "Flying",  "Upwind",           "Crosswind",     "Downwind", "Base",
-        "Final",    "Landing",   "Stopped", "Leaving the runway", "Clear of the runway"};
-    return st > 0 && st < SBX_ST_COUNT ? name[st] : "";
-}
-
 /* ---- talking -------------------------------------------------------------------- */
 
 int sim_emit(sbx_sim *s, int kind, uint32_t id, uint32_t khz, const char *text)
@@ -106,10 +98,10 @@ int sim_emit(sbx_sim *s, int kind, uint32_t id, uint32_t khz, const char *text)
 
 void sim_say(sbx_sim *s, int kind, const ac *c, const char *fmt, ...)
 {
-    char text[400];
+    char text[SAY_MAX];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(text, sizeof text, fmt, ap);
+    text_vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
     sbxt_mend(text, sizeof text);
     sim_emit(s, kind, c != NULL ? c->pub.id : 0, 0, text);
@@ -117,12 +109,12 @@ void sim_say(sbx_sim *s, int kind, const ac *c, const char *fmt, ...)
 
 void sim_report(sbx_sim *s, const ac *c, const char *fmt, ...)
 {
-    char text[400];
+    char text[SAY_MAX];
     va_list ap;
     if (!s->st.reports)
         return;
     va_start(ap, fmt);
-    vsnprintf(text, sizeof text, fmt, ap);
+    text_vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
     sbxt_mend(text, sizeof text);
     sim_emit(s, SBX_SAY_REPORT, c->pub.id, 0, text);
@@ -408,6 +400,7 @@ sbx_sim *sbx_sim_new(const sbx_sim_config *cfg)
     if (s == NULL)
         return NULL;
     s->cfg = *cfg;
+    s->cfg.lang = text_lang_ok(cfg->lang);
     if (s->cfg.max_aircraft == 0 || s->cfg.max_aircraft > SBX_SIM_MAX_AIRCRAFT)
         s->cfg.max_aircraft = SBX_SIM_MAX_AIRCRAFT;
     if (s->cfg.history_bytes == 0)
@@ -437,7 +430,7 @@ static int no_aircraft(const sbx_sim *s, char *err, size_t cap)
 {
     if (s->st.n == 0 && s->st.nw == 0)
         return 0;
-    copy_str(err, cap, "There are aircraft: delete them first.");
+    copy_str(err, cap, TL(s->cfg.lang, sweatbox_load_aircraft_there));
     return -1;
 }
 
@@ -477,7 +470,7 @@ int sbx_sim_set_airport(sbx_sim *s, const sbx_apt *a, char *err, size_t cap)
     buf_init(&none, SBX_FILE_MAX);
     rc = sbx_apt_copy(&copy, a) != 0 ? NET_NO_MEMORY : sim_use_airport(s, &copy, &none);
     if (rc != 0)
-        copy_str(err, cap, net_error(rc));
+        copy_str(err, cap, net_error(rc, s->cfg.lang));
     return rc != 0 ? -1 : 0;
 }
 
@@ -490,9 +483,10 @@ int sbx_sim_set_airport_file(sbx_sim *s, slice file, char *err, size_t cap)
     if (no_aircraft(s, err, cap) != 0)
         return -1;
     sbx_issues_init(&is);
+    is.lang = s->cfg.lang;
     rc = sbx_airport_read(file, &a, &is, NULL);
     if (rc != 0)
-        copy_str(err, cap, is.n > 0 ? is.v[is.n - 1u].text : "This is not an airport file.");
+        copy_str(err, cap, is.n > 0 ? is.v[is.n - 1u].text : TL(s->cfg.lang, sweatbox_load_not_airport));
     sbx_issues_free(&is);
     if (rc != 0)
         return -1;
@@ -502,12 +496,12 @@ int sbx_sim_set_airport_file(sbx_sim *s, slice file, char *err, size_t cap)
     if (text.err) {
         sbx_apt_free(&a);
         buf_free(&text);
-        copy_str(err, cap, "Out of memory.");
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_load_no_memory));
         return -1;
     }
     rc = sim_use_airport(s, &a, &text);
     if (rc != 0)
-        copy_str(err, cap, net_error(rc));
+        copy_str(err, cap, net_error(rc, s->cfg.lang));
     return rc != 0 ? -1 : 0;
 }
 
@@ -516,7 +510,7 @@ int sbx_sim_take_airport(sbx_sim *s, sbx_sim *from, char *err, size_t cap)
     if (no_aircraft(s, err, cap) != 0)
         return -1;
     if (!from->have_apt || from == s) {
-        copy_str(err, cap, "No airport loaded.");
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_refused_no_airport));
         return -1;
     }
     sbx_sim_delete_all(from);
@@ -863,266 +857,306 @@ int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, co
 
 /* ---- what others read ---------------------------------------------------------------------- */
 
-typedef struct {
-    char *p;
-    size_t n, cap;
-} txt;
-
-static void put_s(txt *t, const char *s)
-{
-    copy_str(t->p + t->n, t->cap - t->n, s);
-    t->n += strlen(t->p + t->n);
-}
-
-static void put_n(txt *t, int v, int digits)
-{
-    char d[12];
-    int i = 0;
-    if (v < 0) {
-        put_s(t, "-");
-        v = -v;
-    }
-    do {
-        d[i++] = (char)('0' + v % 10);
-        v /= 10;
-    } while ((v > 0 || i < digits) && i < 11);
-    while (i > 0 && t->n + 1u < t->cap)
-        t->p[t->n++] = d[--i];
-    t->p[t->n] = '\0';
-}
-
-static txt text_in(char *p, size_t cap)
-{
-    txt t;
-    t.p = p;
-    t.n = 0;
-    t.cap = cap;
-    p[0] = '\0';
-    return t;
-}
-
 static int degrees(const sbx_sim *s, double true_deg)
 {
     int d = (int)floor(to_mag(s, true_deg) + 0.5);
     return d <= 0 ? 360 : d > 360 ? d - 360 : d;
 }
 
-static const char *side_of(const ac *c)
+/* A status or an instruction, and what is put behind it. It is written with room to
+ * spare, and cut where the network's records end when it is done. */
+typedef struct {
+    text_lang lang;
+    char s[400];
+} wording;
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+static void put(wording *l, const char *fmt, ...)
 {
-    return c->pub.traffic < 0 ? "Left " : c->pub.traffic > 0 ? "Right " : "";
+    va_list ap;
+    va_start(ap, fmt);
+    text_vsnprintf(l->s, sizeof l->s, fmt, ap);
+    va_end(ap);
 }
 
-static const char *leg_word(int leg)
+static void put_text(wording *l, const char *text) { copy_str(l->s, sizeof l->s, text); }
+
+/* What there is, a comma, and something more: one of [sweatbox.remark]. */
+static void add_text(wording *l, const char *text)
 {
-    switch (leg) {
-    case SBX_ST_UPWIND: return "upwind";
-    case SBX_ST_CROSSWIND: return "crosswind";
-    case SBX_ST_DOWNWIND: return "downwind";
-    case SBX_ST_BASE: return "base";
-    default: return "final";
-    }
+    char before[sizeof l->s];
+    copy_str(before, sizeof before, l->s);
+    text_snprintf(l->s, sizeof l->s, TL(l->lang, sweatbox_status_with), before, text);
 }
 
-static void maneuver(txt *t, const ac *c)
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+static void add(wording *l, const char *fmt, ...)
 {
+    char text[200];
+    va_list ap;
+    va_start(ap, fmt);
+    text_vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    add_text(l, text);
+}
+
+static void maneuver(wording *t, const ac *c)
+{
+    text_lang l = t->lang;
     if (c->man == MAN_360)
-        put_s(t, c->man_dir < 0 ? ", left 360" : ", right 360");
+        add_text(t, c->man_dir < 0 ? TL(l, sweatbox_remark_left_360) : TL(l, sweatbox_remark_right_360));
     else if (c->man == MAN_ORBIT)
-        put_s(t, c->man_dir < 0 ? ", circling left" : ", circling right");
+        add_text(t, c->man_dir < 0 ? TL(l, sweatbox_remark_circling_left) : TL(l, sweatbox_remark_circling_right));
     else if (c->man == MAN_S)
-        put_s(t, ", S-turns");
+        add_text(t, TL(l, sweatbox_remark_s_turns));
     else if (c->turn_270)
-        put_s(t, ", 270 to this leg");
+        add_text(t, TL(l, sweatbox_remark_turn_270));
     else if (c->want_270)
-        put_s(t, ", then a 270");
-    if (c->turn_now && c->leg != SBX_ST_FINAL) {
-        put_s(t, ", turning ");
-        put_s(t, c->leg == SBX_ST_UPWIND ? "crosswind" : c->leg == SBX_ST_CROSSWIND ? "downwind" : c->leg == SBX_ST_DOWNWIND ? "base" : "final");
-    }
+        add_text(t, TL(l, sweatbox_remark_then_270));
+    if (c->turn_now && c->leg != SBX_ST_FINAL)
+        add_text(t, c->leg == SBX_ST_UPWIND      ? TL(l, sweatbox_remark_turning_crosswind)
+                    : c->leg == SBX_ST_CROSSWIND ? TL(l, sweatbox_remark_turning_downwind)
+                    : c->leg == SBX_ST_DOWNWIND  ? TL(l, sweatbox_remark_turning_base)
+                                                 : TL(l, sweatbox_remark_turning_final));
     if (c->extend)
-        put_s(t, ", extending");
+        add_text(t, TL(l, sweatbox_remark_extending));
     if (c->short_app)
-        put_s(t, ", short approach");
+        add_text(t, TL(l, sweatbox_remark_short_approach));
 }
 
-static void landing_word(txt *t, const ac *c)
+static void landing_word(wording *t, const ac *c)
 {
+    text_lang l = t->lang;
     switch (c->pub.landing) {
-    case SBX_LAND_TOUCH_GO: put_s(t, "Touch and go"); break;
+    case SBX_LAND_TOUCH_GO: put_text(t, TL(l, sweatbox_todo_touch_and_go)); break;
     case SBX_LAND_STOP_GO:
-        put_s(t, "Stop and go");
-        if (c->sg_s >= 0.0) {
-            put_s(t, ", ");
-            put_n(t, (int)c->sg_s, 1);
-            put_s(t, " s");
-        }
+        if (c->sg_s >= 0.0)
+            put(t, TL(l, sweatbox_todo_stop_and_go_for), (int)c->sg_s);
+        else
+            put_text(t, TL(l, sweatbox_todo_stop_and_go));
         break;
-    case SBX_LAND_LOW_APP: put_s(t, "Low approach"); break;
-    default: put_s(t, "Full stop"); break;
+    case SBX_LAND_LOW_APP: put_text(t, TL(l, sweatbox_todo_low_approach)); break;
+    default: put_text(t, TL(l, sweatbox_todo_full_stop)); break;
     }
 }
 
 /* It stands, but knows already what to do at its runway. */
-static void for_later(txt *t, const ac *c)
+static void for_later(wording *t, const ac *c)
 {
     if (c->rw_surf < 0 || !(c->pub.cleared_takeoff || c->line_up))
         return;
-    put_s(t, c->pub.cleared_takeoff ? ", cleared for takeoff on " : ", then line up on ");
-    put_s(t, c->pub.runway);
+    if (c->pub.cleared_takeoff)
+        add(t, TL(t->lang, sweatbox_remark_cleared_on), c->pub.runway);
+    else
+        add(t, TL(t->lang, sweatbox_remark_line_up_on), c->pub.runway);
 }
 
-static void write_status(sbx_sim *s, ac *c)
+/* On its way into a leg of the pattern. */
+static void entering(wording *t, const ac *c)
 {
-    txt t = text_in(c->pub.status, sizeof c->pub.status);
+    text_lang l = t->lang;
+    const char *rw = c->pub.runway;
+    int left = c->pub.traffic < 0;
+    switch (c->leg) {
+    case SBX_ST_UPWIND:
+        put(t, left ? TL(l, sweatbox_status_entering_left_upwind) : TL(l, sweatbox_status_entering_right_upwind), rw);
+        break;
+    case SBX_ST_CROSSWIND:
+        put(t, left ? TL(l, sweatbox_status_entering_left_crosswind) : TL(l, sweatbox_status_entering_right_crosswind), rw);
+        break;
+    case SBX_ST_DOWNWIND:
+        put(t, left ? TL(l, sweatbox_status_entering_left_downwind) : TL(l, sweatbox_status_entering_right_downwind), rw);
+        break;
+    case SBX_ST_BASE:
+        put(t, left ? TL(l, sweatbox_status_entering_left_base) : TL(l, sweatbox_status_entering_right_base), rw);
+        break;
+    default: put(t, TL(l, sweatbox_status_entering_final), rw); break;
+    }
+}
+
+static void on_leg(wording *t, const ac *c)
+{
+    text_lang l = t->lang;
+    const char *rw = c->pub.runway;
+    int side = c->pub.traffic;
+    switch (c->pub.st) {
+    case SBX_ST_UPWIND:
+        put(t, side < 0   ? TL(l, sweatbox_status_left_upwind)
+               : side > 0 ? TL(l, sweatbox_status_right_upwind)
+                          : TL(l, sweatbox_status_upwind), rw);
+        break;
+    case SBX_ST_CROSSWIND:
+        put(t, side < 0   ? TL(l, sweatbox_status_left_crosswind)
+               : side > 0 ? TL(l, sweatbox_status_right_crosswind)
+                          : TL(l, sweatbox_status_crosswind), rw);
+        break;
+    case SBX_ST_DOWNWIND:
+        put(t, side < 0   ? TL(l, sweatbox_status_left_downwind)
+               : side > 0 ? TL(l, sweatbox_status_right_downwind)
+                          : TL(l, sweatbox_status_downwind), rw);
+        break;
+    default:
+        put(t, side < 0   ? TL(l, sweatbox_status_left_base)
+               : side > 0 ? TL(l, sweatbox_status_right_base)
+                          : TL(l, sweatbox_status_base), rw);
+        break;
+    }
+}
+
+static void status_line(sbx_sim *s, const ac *c, wording *t)
+{
+    text_lang l = t->lang;
     const char *rw = c->pub.runway;
     sbx_status st = c->pub.st;
     switch (st) {
     case SBX_ST_HOLD_SHORT:
-        put_s(&t, "Holding short of ");
-        put_s(&t, c->pub.hold_short);
-        for_later(&t, c);
+        put(t, TL(l, sweatbox_status_holding_short), c->pub.hold_short);
+        for_later(t, c);
         return;
     case SBX_ST_FOLLOW: {
         const ac *o = sim_get(s, c->behind);
-        put_s(&t, "Waiting behind ");
-        put_s(&t, o != NULL ? o->pub.callsign : "traffic");
-        for_later(&t, c);
+        if (o != NULL)
+            put(t, TL(l, sweatbox_status_waiting_behind), o->pub.callsign);
+        else
+            put_text(t, TL(l, sweatbox_status_waiting_behind_traffic));
+        for_later(t, c);
         return;
     }
     case SBX_ST_PARKED:
-        put_s(&t, "Parked");
-        if (c->pub.on[0] != '\0') {
-            put_s(&t, " at ");
-            put_s(&t, c->pub.on);
-        }
+        if (c->pub.on[0] != '\0')
+            put(t, TL(l, sweatbox_status_parked_at), c->pub.on);
+        else
+            put_text(t, TL(l, sweatbox_status_parked));
         return;
     case SBX_ST_TAXI:
-        put_s(&t, c->way != NULL && c->way->back > c->s ? "Pushing back" : "Taxiing");
+        put_text(t, c->way != NULL && c->way->back > c->s ? TL(l, sweatbox_status_pushing_back) : TL(l, sweatbox_status_taxiing));
         break;
     case SBX_ST_POSITION:
-        put_s(&t, c->way != NULL || c->pub.gs_kt > 0.1 ? "Lining up on " : "In position on ");
-        put_s(&t, rw);
+        put(t, c->way != NULL || c->pub.gs_kt > 0.1 ? TL(l, sweatbox_status_lining_up) : TL(l, sweatbox_status_in_position), rw);
         break;
     case SBX_ST_TAKEOFF:
-        put_s(&t, c->abort ? "Rejected takeoff, " : "Takeoff ");
-        put_s(&t, rw);
+        put(t, c->abort ? TL(l, sweatbox_status_takeoff_rejected) : TL(l, sweatbox_status_takeoff), rw);
         return;
     case SBX_ST_DEPARTING:
-        put_s(&t, "Departing, heading ");
-        put_n(&t, degrees(s, c->dep_hdg >= 0.0 ? c->dep_hdg : c->want), 3);
+        put(t, TL(l, sweatbox_status_departing), degrees(s, c->dep_hdg >= 0.0 ? c->dep_hdg : c->want));
         return;
     case SBX_ST_FLYING:
-        if (c->nav == NAV_PATH) {
-            put_s(&t, "Entering ");
-            if (c->leg != SBX_ST_FINAL)
-                put_s(&t, c->pub.traffic < 0 ? "left " : "right ");
-            put_s(&t, leg_word(c->leg));
-            put_s(&t, ", runway ");
-            put_s(&t, rw);
-        } else if (c->nav == NAV_DIRECT) {
-            put_s(&t, "Flying direct");
-        } else {
-            put_s(&t, "Flying heading ");
-            put_n(&t, degrees(s, c->want), 3);
-        }
-        maneuver(&t, c);
+        if (c->nav == NAV_PATH)
+            entering(t, c);
+        else if (c->nav == NAV_DIRECT)
+            put_text(t, TL(l, sweatbox_status_direct));
+        else
+            put(t, TL(l, sweatbox_status_heading), degrees(s, c->want));
+        maneuver(t, c);
         return;
     case SBX_ST_UPWIND:
     case SBX_ST_CROSSWIND:
     case SBX_ST_DOWNWIND:
     case SBX_ST_BASE:
-        put_s(&t, side_of(c));
-        put_s(&t, leg_word((int)st));
-        put_s(&t, " ");
-        put_s(&t, rw);
+        on_leg(t, c);
         if (c->going_around)
-            put_s(&t, ", going around");
-        maneuver(&t, c);
+            add_text(t, TL(l, sweatbox_remark_going_around));
+        maneuver(t, c);
         return;
     case SBX_ST_FINAL:
         if (c->nav == NAV_SPOT) {
-            put_s(&t, "Landing");
-            if (c->spot >= 0) {
-                put_s(&t, " at ");
-                put_s(&t, s->apt.s[c->spot].name);
-            }
+            if (c->spot >= 0)
+                put(t, TL(l, sweatbox_status_landing_at), s->apt.s[c->spot].name);
+            else
+                put_text(t, TL(l, sweatbox_status_landing));
             return;
         }
-        put_s(&t, "Final ");
-        put_s(&t, rw);
-        maneuver(&t, c);
+        put(t, TL(l, sweatbox_status_final), rw);
+        maneuver(t, c);
         return;
-    case SBX_ST_LANDING:
-        put_s(&t, "Landing on ");
-        put_s(&t, rw);
-        return;
+    case SBX_ST_LANDING: put(t, TL(l, sweatbox_status_landing_on), rw); return;
     case SBX_ST_STOPPED:
-        put_s(&t, "Stopped on ");
-        put_s(&t, rw);
+        put(t, TL(l, sweatbox_status_stopped), rw);
         if (c->waiting_go && c->lahso < 0)
-            put_s(&t, ", waiting for go");
+            add_text(t, TL(l, sweatbox_remark_waiting_for_go));
         return;
-    case SBX_ST_CLEARING:
-        put_s(&t, "Leaving ");
-        put_s(&t, rw);
-        break;
-    default:
-        put_s(&t, sbx_status_name((int)st));
-        for_later(&t, c);
+    case SBX_ST_CLEARING: put(t, TL(l, sweatbox_status_leaving), rw); break;
+    case SBX_ST_HOLD:
+    case SBX_ST_CLEAR:
+        put_text(t, st == SBX_ST_HOLD ? TL(l, sweatbox_status_holding) : TL(l, sweatbox_status_clear));
+        for_later(t, c);
         return;
+    default: return;
     }
     if (c->stop && c->way != NULL)
-        put_s(&t, ", stopping");
+        add_text(t, TL(l, sweatbox_remark_stopping));
     if (c->pub.cleared_takeoff)
-        put_s(&t, c->pub.traffic < 0 ? ", cleared, left traffic" : c->pub.traffic > 0 ? ", cleared, right traffic" : ", cleared for takeoff");
+        add_text(t, c->pub.traffic < 0   ? TL(l, sweatbox_remark_cleared_left)
+                    : c->pub.traffic > 0 ? TL(l, sweatbox_remark_cleared_right)
+                                         : TL(l, sweatbox_remark_cleared));
     else if (c->line_up && st != SBX_ST_POSITION)
-        put_s(&t, ", line up and wait");
+        add_text(t, TL(l, sweatbox_remark_line_up));
 }
 
-static void write_todo(sbx_sim *s, ac *c)
+/* The altitude it flies, and the speed when it was given one. */
+static void altitude(wording *t, const ac *c)
 {
-    txt t = text_in(c->pub.todo, sizeof c->pub.todo);
+    text_lang l = t->lang;
+    int level = fabs(c->hold_alt - c->pub.alt_ft) < 50.0, up = c->hold_alt > c->pub.alt_ft;
+    int ft = (int)floor(c->hold_alt + 0.5), kt = (int)floor(c->hold_kt + 0.5);
+    if (c->hold_kt > 0.0)
+        put(t, level ? TL(l, sweatbox_todo_maintain_at) : up ? TL(l, sweatbox_todo_climb_at) : TL(l, sweatbox_todo_descend_at), ft, kt);
+    else
+        put(t, level ? TL(l, sweatbox_todo_maintain) : up ? TL(l, sweatbox_todo_climb) : TL(l, sweatbox_todo_descend), ft);
+}
+
+static void todo_line(const sbx_sim *s, const ac *c, wording *t)
+{
+    text_lang l = t->lang;
     if (c->pub.on_ground) {
         if (c->way != NULL && c->way->todo[0] != '\0')
-            put_s(&t, c->way->todo);
-        else if (c->pend[0] != '\0') {
-            put_s(&t, "Then taxi ");
-            put_s(&t, c->pend);
-        } else if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED)
-            landing_word(&t, c);
+            copy_str(t->s, sizeof t->s, c->way->todo);
+        else if (c->pend[0] != '\0')
+            put(t, TL(l, sweatbox_todo_then_taxi), c->pend);
+        else if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED)
+            landing_word(t, c);
         if ((c->pub.cleared_takeoff || c->pub.st == SBX_ST_TAKEOFF) && c->dep_hdg >= 0.0) {
-            put_s(&t, t.n > 0 ? ", then heading " : "Heading ");
-            put_n(&t, degrees(s, c->dep_hdg), 3);
+            if (t->s[0] != '\0')
+                add(t, TL(l, sweatbox_remark_then_heading), degrees(s, c->dep_hdg));
+            else
+                put(t, TL(l, sweatbox_todo_heading), degrees(s, c->dep_hdg));
         }
         return;
     }
     if (c->nav == NAV_LEG || c->nav == NAV_PATH) {
-        landing_word(&t, c);
-        if (c->lahso >= 0) {
-            put_s(&t, ", hold short of ");
-            put_s(&t, rw_name(&s->g, c->lahso, 0));
-        }
-        if (c->ps_nm > 0.0) {
-            put_s(&t, ", pattern ");
-            put_n(&t, (int)c->ps_nm, 1);
-            put_s(&t, ".");
-            put_n(&t, (int)floor((c->ps_nm - floor(c->ps_nm)) * 10.0 + 0.01), 1);
-            put_s(&t, " NM");
-        }
+        landing_word(t, c);
+        if (c->lahso >= 0)
+            add(t, TL(l, sweatbox_remark_hold_short), rw_name(&s->g, c->lahso, 0));
+        if (c->ps_nm > 0.0) /* 1.25 is 1.2: cut, not rounded */
+            add(t, TL(l, sweatbox_remark_pattern), floor(c->ps_nm) + floor((c->ps_nm - floor(c->ps_nm)) * 10.0 + 0.01) / 10.0);
         if (c->exit_side != 0)
-            put_s(&t, c->exit_side == SBX_TURNOFF_LEFT ? ", exit left" : ", exit right");
+            add_text(t, c->exit_side == SBX_TURNOFF_LEFT ? TL(l, sweatbox_remark_exit_left) : TL(l, sweatbox_remark_exit_right));
         return;
     }
-    if (c->nav == NAV_SPOT)
-        return;
-    put_s(&t, fabs(c->hold_alt - c->pub.alt_ft) < 50.0 ? "Maintain " : c->hold_alt > c->pub.alt_ft ? "Climb to " : "Descend to ");
-    put_n(&t, (int)floor(c->hold_alt + 0.5), 1);
-    put_s(&t, " ft");
-    if (c->hold_kt > 0.0) {
-        put_s(&t, ", ");
-        put_n(&t, (int)floor(c->hold_kt + 0.5), 1);
-        put_s(&t, " kt");
-    }
+    if (c->nav != NAV_SPOT)
+        altitude(t, c);
+}
+
+static void write_status(sbx_sim *s, ac *c)
+{
+    wording t;
+    t.lang = s->cfg.lang;
+    t.s[0] = '\0';
+    status_line(s, c, &t);
+    copy_str(c->pub.status, sizeof c->pub.status, t.s);
+}
+
+static void write_todo(sbx_sim *s, ac *c)
+{
+    wording t;
+    t.lang = s->cfg.lang;
+    t.s[0] = '\0';
+    todo_line(s, c, &t);
+    copy_str(c->pub.todo, sizeof c->pub.todo, t.s);
 }
 
 /* Gear, flaps, lights: what a pilot would have set by now. */
@@ -1178,19 +1212,17 @@ void ac_refresh(sbx_sim *s, ac *c)
         if (q->kind == SBX_RUNWAY && c->rw_surf == c->surf) /* in the direction it uses it */
             copy_str(c->pub.on, sizeof c->pub.on, c->pub.runway);
         else if (q->kind == SBX_RUNWAY && q->name2[0] != '\0') {
-            txt t = text_in(c->pub.on, sizeof c->pub.on);
-            char end[8];
-            copy_str(end, sizeof end, q->name);
-            put_s(&t, end);
-            put_s(&t, "/");
-            copy_str(end, sizeof end, q->name2);
-            put_s(&t, end);
+            char one[8], other[8];
+            copy_str(one, sizeof one, q->name);
+            copy_str(other, sizeof other, q->name2);
+            snprintf(c->pub.on, sizeof c->pub.on, "%s/%s", one, other);
         }
     } else
         c->pub.on[0] = '\0';
     c->pub.want_hdg = !c->pub.on_ground && c->nav == NAV_HEADING ? to_mag(s, c->want) : c->dep_hdg >= 0.0 ? to_mag(s, c->dep_hdg) : -1.0;
     c->pub.want_alt = c->pub.on_ground ? -1.0 : c->hold_alt;
     c->pub.want_kt = c->hold_kt > 0.0 ? c->hold_kt : -1.0;
+    c->pub.todo_told = !c->pub.on_ground && c->nav != NAV_LEG && c->nav != NAV_PATH && c->nav != NAV_SPOT;
     write_config(s, c);
     write_status(s, c);
     write_todo(s, c);
@@ -1200,25 +1232,27 @@ void ac_refresh(sbx_sim *s, ac *c)
 
 static void later_out(void *ctx, const char *line)
 {
-    copy_str(ctx, 300, line);
+    copy_str(ctx, SAY_MAX, line);
 }
 
 /* Carries out the command that waits at i. */
 static void run_line(sbx_sim *s, size_t i)
 {
     later l = s->st.l[i];
-    char text[300] = "";
+    char text[SAY_MAX] = "";
     int paused = s->st.paused, rc;
     l.line->by.refs++;
     later_remove(&s->st, i);
     s->queued = 1;
+    s->about = l.line->text;
     rc = sbx_sim_command(s, l.id, l.line->text, later_out, text);
     s->queued = 0;
     if (l.first)
         s->st.paused = paused; /* a scenario begins when the operator says so */
     if (text[0] != '\0' && (rc != 0 || !l.first))
-        sim_say(s, SBX_SAY_NOTICE, sim_get(s, l.id), "%s: %s", l.line->text, text);
+        sim_say(s, SBX_SAY_NOTICE, sim_get(s, l.id), TL(s->cfg.lang, sweatbox_notice_later), l.line->text, text);
     line_drop(l.line);
+    s->about = NULL;
 }
 
 int sim_first_lines(sbx_sim *s, uint32_t id)
@@ -1244,7 +1278,9 @@ int sim_first_lines(sbx_sim *s, uint32_t id)
 static int do_next(sbx_sim *s)
 {
     size_t i;
-    if (gen_next(s))
+    int came = gen_next(s);
+    s->about = NULL;
+    if (came)
         return 1;
     for (i = 0; i < s->st.nl; i++)
         if (s->st.l[i].at_ms <= s->st.ms) {
@@ -1252,6 +1288,21 @@ static int do_next(sbx_sim *s)
             return 1;
         }
     return 0;
+}
+
+void sbx_sim_set_lang(sbx_sim *s, text_lang lang) { s->cfg.lang = lang; }
+
+const char *sbx_sim_alike(const sbx_sim *s, const char *text)
+{
+    size_t n = s->about != NULL ? strlen(s->about) : 0;
+    const char *rest = text + n;
+    if (n == 0 || strncmp(text, s->about, n) != 0)
+        return text;
+    rest += strspn(rest, " ");
+    if (*rest != ':')
+        return text;
+    rest += 1u + strspn(rest + 1, " ");
+    return *rest != '\0' ? rest : text;
 }
 
 size_t sbx_sim_due(const sbx_sim *s)
@@ -1289,7 +1340,7 @@ static void move(sbx_sim *s)
         }
         if (!c->pub.on_ground && (fabs(c->p.x) > FAR_FT || fabs(c->p.y) > FAR_FT)) {
             c->dead = 1;
-            sim_say(s, SBX_SAY_NOTICE, c, "Deleted: far away.");
+            sim_say(s, SBX_SAY_NOTICE, c, "%s", TL(s->cfg.lang, sweatbox_notice_deleted_far));
         }
         if (!c->dead)
             ac_refresh(s, c);
@@ -1310,7 +1361,7 @@ int sim_advance(sbx_sim *s, sbx_more_fn more, void *ctx, int paused_too)
             return 1;
         if (st->ms >= MS_MAX) {
             st->paused = 1;
-            sim_say(s, SBX_SAY_NOTICE, NULL, TOO_OLD);
+            sim_say(s, SBX_SAY_NOTICE, NULL, "%s", TL(s->cfg.lang, sweatbox_refused_too_old));
             return 1;
         }
         if (st->ms % SNAP_MS == 0 || s->nsnap == 0) /* the beginning too, whenever that was */
@@ -1383,7 +1434,7 @@ int sbx_sim_rewind(sbx_sim *s, int seconds)
             c->pub.jumps++;
         if (holder == NULL && s->cfg.callsign_free != NULL && !s->cfg.callsign_free(s->cfg.ud, c->pub.callsign)) {
             c->dead = 1;
-            sim_say(s, SBX_SAY_NOTICE, c, "%s does not come back: somebody else has that callsign now.", c->pub.callsign);
+            sim_say(s, SBX_SAY_NOTICE, c, TL(s->cfg.lang, sweatbox_notice_not_back), c->pub.callsign);
         }
     }
     sim_remove_dead(s);

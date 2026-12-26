@@ -10,7 +10,9 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/crypto.h"
+#include "text/server.h"
 #include "v2srv/internal.h"
 #include "v2srv/p2p.h"
 /* after internal.h: winsock2.h (net/) must come before windows.h */
@@ -398,7 +400,7 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
     buf_reset(&v->mb);
     r = v2_msg_encode(&v->mb, m);
     if (r != V2_MSG_OK || v->mb.err) {
-        log_debug("v2: cannot encode %s for %016llx: %s", v2_msg_name(m->type), (unsigned long long)s->id,
+        log_debug(TE(server_v2_log_cannot_encode), v2_msg_name(m->type), (unsigned long long)s->id,
                   v2_status_name(r));
         return -1;
     }
@@ -408,7 +410,7 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
     if (tp_conn_send_message(s->conn, v->mb.p, v->mb.len) != 0) {
         /* The send buffer is full: a client this far behind is gone. */
         if (s->state != VS_CLOSING)
-            v2s_close(s, V2_UNBIND_TIMEOUT, "send buffer full");
+            v2s_close(s, V2_UNBIND_TIMEOUT, TE(server_v2_log_closed_send_buffer));
         return -1;
     }
     s->written += tp_conn_stream_pending(s->conn) - before;
@@ -429,43 +431,36 @@ void v2s_error(v2s_sess *s, uint8_t code, uint32_t ref_type, uint64_t subject, c
     (void)v2s_send(s, &m);
 }
 
-void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, const char *message)
+void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, text_ref message)
 {
     v2_msg m;
     v2_msg_init(&m, V2_MSG_ERROR);
     m.u.error.code = code;
     m.u.error.flags = V2_ERROR_FATAL;
     m.u.error.ref_type = ref_type;
-    m.u.error.message = slice_cstr(message ? message : "");
+    m.u.error.message = slice_cstr(text_get(s->lang, message));
     (void)v2s_send(s, &m);
-    v2s_close(s, V2_UNBIND_LOGOFF, message);
+    v2s_close(s, V2_UNBIND_LOGOFF, text_get(TEXT_ENGLISH, message));
 }
 
-static void login_fail(v2s_sess *s, uint8_t code, const char *message)
+static void login_fail(v2s_sess *s, uint8_t code, text_ref message)
 {
     v2_msg m;
-    const char *name = v2_error_name(code);
-    char who[48];
+    const char *name = v2_error_name(code), *why = text_get(TEXT_ENGLISH, message);
     int cid = s->cid > 0 ? s->cid : s->asked_cid;
-    who[0] = '\0';
-    if (cid > 0) {
-        size_t n;
-        v2s_strcpy(who, sizeof who, " (cid ");
-        n = v2s_putu(who, sizeof who, strlen(who), (unsigned long long)cid, 10);
-        if (n + 2u <= sizeof who) {
-            who[n++] = ')';
-            who[n] = '\0';
-        }
-    }
     /* Who was refused and why, never what they sent: no secrets. */
-    log_limited_info(&s->srv->login_log, v2s_wall_ms(s->srv), "v2: login from %s%s refused: %s (%s)", s->ip, who,
-                     name ? name : "error", message);
+    if (cid > 0)
+        log_limited_info(&s->srv->login_log, v2s_wall_ms(s->srv), TE(server_v2_log_login_refused_cid), s->ip, cid,
+                         name ? name : "error", why);
+    else
+        log_limited_info(&s->srv->login_log, v2s_wall_ms(s->srv), TE(server_v2_log_login_refused), s->ip,
+                         name ? name : "error", why);
     v2_msg_init(&m, V2_MSG_LOGIN_RESULT);
     m.u.login_result.result = code;
-    m.u.login_result.message = slice_cstr(message);
+    m.u.login_result.message = slice_cstr(text_get(s->lang, message));
     (void)v2s_send(s, &m);
     s->srv->st.login_failures++;
-    v2s_close(s, V2_UNBIND_LOGOFF, message);
+    v2s_close(s, V2_UNBIND_LOGOFF, why);
 }
 
 /* ---- closing -------------------------------------------------------------------------- */
@@ -485,7 +480,7 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
         v->cfg.hooks.killed != NULL)
         v->cfg.hooks.killed(v->cfg.hooks.ud, s->id);
     s->unbind_reason = unbind_reason;
-    s->close_why = why ? why : "closed";
+    s->close_why = why ? why : TE(server_v2_log_closed_unknown);
     if (s->virt != NULL) {
         v->nvirtual -= s->state == VS_ONLINE;
         if (s->owner != NULL)
@@ -532,7 +527,7 @@ static int finish_close(v2srv *v, v2s_sess *s)
         if (tp_conn_stream_pending(s->conn) > 0 && v2s_wall_ms(v) - s->created_ms < CLOSE_GRACE_MS && !v->stopping)
             return 0;
         tp_conn_set_user(s->conn, NULL);
-        tp_conn_close(s->conn, TP_CLOSE_APP, s->close_why ? s->close_why : "closed");
+        tp_conn_close(s->conn, TP_CLOSE_APP, s->close_why ? s->close_why : TE(server_v2_log_closed_unknown));
         s->conn = NULL;
     }
     if (s->virt != NULL) {
@@ -545,7 +540,7 @@ static int finish_close(v2srv *v, v2s_sess *s)
         }
     } else if (s->logged_in) {
         v2s_voice_drop(s);
-        log_info("v2: %s (%016llx, cid %d) left: %s", s->label, (unsigned long long)s->id, s->cid,
+        log_info(TE(server_v2_log_left), s->label, (unsigned long long)s->id, s->cid,
                  s->close_why ? s->close_why : "");
         s->logged_in = 0;
         v2s_sbx_left(v, s->id);
@@ -706,7 +701,7 @@ static int killed_add(v2srv *v, uint64_t id)
         size_t ncap = v->capkilled ? v->capkilled * 2u : 16u;
         void *n = realloc(v->killed, ncap * sizeof *v->killed);
         if (n == NULL) {
-            log_error("v2: no memory: the resume tokens of %016llx stay valid", (unsigned long long)id);
+            log_error(TE(server_v2_log_no_memory_killed), (unsigned long long)id);
             return 0;
         }
         v->killed = n;
@@ -869,6 +864,71 @@ void v2s_world_info(const v2s_sess *s, world_info *in)
     memcpy(in->real_name, s->real_name, sizeof in->real_name);
 }
 
+/* What the person reads from here on: the first language of these that this
+ * server has. */
+static void language_settle(v2s_sess *s)
+{
+    text_lang l = s->lang_chosen ? s->lang_asked : -1;
+    if (l < 0)
+        l = text_lang_find(s->account_lang);
+    if (l < 0)
+        l = s->lang_asked;
+    if (l < 0)
+        l = TEXT_ENGLISH;
+    if (l == s->lang)
+        return;
+    s->lang = l;
+    if (s->peer != NULL)
+        fsd_peer_set_language(s->peer, l);
+    v2s_sbx_language(s);
+}
+
+static void account_language(v2s_sess *s, const char *tag)
+{
+    v2s_strcpy(s->account_lang, sizeof s->account_lang, tag);
+    s->lang_known = 1;
+    language_settle(s);
+}
+
+void v2s_on_language(v2s_sess *s, const v2_language *m)
+{
+    char tag[V2_LANGUAGE_MAX + 1u];
+    copy_slice(tag, sizeof tag, m->tag);
+    s->lang_asked = text_lang_find(tag);
+    s->lang_chosen = m->chosen;
+    language_settle(s);
+}
+
+/* The account's, for a program that has none chosen. */
+static void send_language(v2s_sess *s)
+{
+    v2_msg m;
+    if (!s->lang_known || !(s->client_caps & V2_CAP_LANGUAGE))
+        return;
+    v2_msg_init(&m, V2_MSG_LANGUAGE);
+    m.u.language.tag = slice_cstr(s->account_lang);
+    m.u.language.chosen = s->account_lang[0] != '\0';
+    (void)v2s_send(s, &m);
+}
+
+void v2srv_account_language(v2srv *v, int cid, const char *tag)
+{
+    v2s_sess *s;
+    for (s = v->all; s; s = s->all_next)
+        if (s->state == VS_ONLINE && s->virt == NULL && s->cid == cid) {
+            account_language(s, tag);
+            send_language(s);
+        }
+}
+
+/* s goes on with the connection of the client that `with` is. */
+static void language_takeover(v2s_sess *s, const v2s_sess *with)
+{
+    s->lang_asked = with->lang_asked;
+    s->lang_chosen = with->lang_chosen;
+    language_settle(s);
+}
+
 static void send_admin_notice(v2s_sess *s)
 {
     v2srv *v = s->srv;
@@ -876,7 +936,7 @@ static void send_admin_notice(v2s_sess *s)
     v2_msg m;
     if (s->max_rating < 12 || v->cfg.admin_notice == NULL) /* the account holds ADM (12) */
         return;
-    text = v->cfg.admin_notice(v->cfg.admin_notice_ctx);
+    text = v->cfg.admin_notice(v->cfg.admin_notice_ctx, s->lang);
     if (text == NULL || *text == '\0' || strlen(text) > 1024)
         return;
     v2_msg_init(&m, V2_MSG_SERVER_NOTICE);
@@ -897,7 +957,7 @@ static void send_motd(v2s_sess *s)
     v2_msg_init(&m, V2_MSG_SERVER_NOTICE);
     m.u.notice.kind = V2_NOTICE_MOTD;
     if (!slice_next_line(&rest, &line))
-        line = slice_cstr("Connected to openfsd");
+        line = slice_cstr(TL(s->lang, server_v2_greeting));
     do {
         m.u.notice.text = slice_make(line.p, line.n > 1024 ? 1024 : line.n);
         if (v2_text_valid(m.u.notice.text))
@@ -943,18 +1003,19 @@ static int send_raw(v2s_sess *s, const uint8_t *p, size_t n)
 static void go_online(v2s_sess *s, int resumed)
 {
     v2srv *v = s->srv;
+    const char *role;
     world_info in;
     v2_msg m;
     v2_demand d;
     if (v2s_idmap_add(&v->ids, s->id, s) != 0) {
-        login_fail(s, V2_EC_INTERNAL, "Session id in use");
+        login_fail(s, V2_EC_INTERNAL, TR(server_v2_login_session_id_used));
         return;
     }
     v2s_world_info(s, &in);
     s->slot = world_add(v->wd, s->id, WE_V2, &in, s);
     if (s->slot == WORLD_NONE) {
         v2s_idmap_del(&v->ids, s->id, s);
-        login_fail(s, V2_EC_SERVER_FULL, "Server busy");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_no_room));
         return;
     }
     v2_demand_default(V2_TIER_A, 0, &d);
@@ -971,8 +1032,10 @@ static void go_online(v2s_sess *s, int resumed)
     m.u.login_result.cid = (uint32_t)s->cid;
     m.u.login_result.rating = (uint8_t)s->rating;
     m.u.login_result.role = s->role;
-    m.u.login_result.message = slice_cstr(resumed ? "Resumed" : "Welcome");
+    m.u.login_result.message = slice_cstr(
+        text_get(s->lang, resumed ? TR(server_v2_login_resumed) : TR(server_v2_login_welcome)));
     (void)v2s_send(s, &m);
+    send_language(s);
     send_token(s);
     if (v->edge_list != NULL)
         (void)send_raw(s, v->edge_list, v->edge_list_len);
@@ -988,9 +1051,11 @@ static void go_online(v2s_sess *s, int resumed)
         v->st.logins++;
     }
     v2s_fp_lookup(s); /* its stored plan, if any, relinks */
-    log_info("v2: %s %s (%016llx, cid %d, %s) from %s", s->label, resumed ? "resumed" : "logged in",
-             (unsigned long long)s->id, s->cid, s->role == V2_ROLE_ATC ? "atc" : s->role == V2_ROLE_PILOT ? "pilot" : "observer",
-             s->ip);
+    role = s->role == V2_ROLE_ATC ? "atc" : s->role == V2_ROLE_PILOT ? "pilot" : "observer";
+    if (resumed)
+        log_info(TE(server_v2_log_resumed), s->label, (unsigned long long)s->id, s->cid, role, s->ip);
+    else
+        log_info(TE(server_v2_log_logged_in), s->label, (unsigned long long)s->id, s->cid, role, s->ip);
 }
 
 typedef struct {
@@ -1057,32 +1122,33 @@ static void auth_done(job *j)
         return;
     if (!ran) {
         v->st.login_busy++;
-        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
+        login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_busy));
         return;
     }
     if (!res.ok) {
-        login_fail(s, V2_EC_AUTH_FAILED, "Invalid CID/password");
+        login_fail(s, V2_EC_AUTH_FAILED, TR(server_v2_login_bad_credentials));
         return;
     }
+    account_language(s, res.language); /* the refusals below are in it too */
     /* The same account checks as a plaintext login, and bans. */
     if (banned || res.max_rating < 1 || s->rating < 1) {
-        login_fail(s, V2_EC_SUSPENDED, "Certificate inactive or suspended");
+        login_fail(s, V2_EC_SUSPENDED, TR(server_v2_login_suspended));
         return;
     }
     if (s->rating > res.max_rating) {
-        login_fail(s, V2_EC_RATING_TOO_HIGH, "Requested level too high");
+        login_fail(s, V2_EC_RATING_TOO_HIGH, TR(server_v2_login_level_too_high));
         return;
     }
     s->max_rating = res.max_rating;
     if (v->stopping || v->draining) {
-        login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_shutting_down));
         return;
     }
     if (over_session_limits(s)) /* again: others got in while the check ran */
         return;
     s->id = v2s_new_session_id(v);
     if (s->id == 0) {
-        login_fail(s, V2_EC_INTERNAL, "No session id");
+        login_fail(s, V2_EC_INTERNAL, TR(server_v2_login_no_session_id));
         return;
     }
     go_online(s, 0);
@@ -1110,38 +1176,39 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
         return;
     if (r->result == V2SRV_LOGIN_UNAVAILABLE) {
         login_rate_refund(v, s->ipkey);
-        login_fail(s, V2_EC_UNAVAILABLE, "Login temporarily unavailable; try again shortly");
+        login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_unavailable));
         return;
     }
     if (r->result == V2SRV_LOGIN_BUSY) {
         /* Not the address's fault: its attempt is given back. */
         login_rate_refund(v, s->ipkey);
         v->st.login_busy++;
-        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
+        login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_busy));
         return;
     }
     if (r->result == V2SRV_LOGIN_BAD) {
-        login_fail(s, V2_EC_AUTH_FAILED, "Invalid CID/password");
+        login_fail(s, V2_EC_AUTH_FAILED, TR(server_v2_login_bad_credentials));
         return;
     }
+    account_language(s, r->language);
     if (r->result == V2SRV_LOGIN_BANNED || r->max_rating < 1 || s->rating < 1) {
-        login_fail(s, V2_EC_SUSPENDED, "Certificate inactive or suspended");
+        login_fail(s, V2_EC_SUSPENDED, TR(server_v2_login_suspended));
         return;
     }
     if (s->rating > r->max_rating) {
-        login_fail(s, V2_EC_RATING_TOO_HIGH, "Requested level too high");
+        login_fail(s, V2_EC_RATING_TOO_HIGH, TR(server_v2_login_level_too_high));
         return;
     }
     s->max_rating = r->max_rating;
     if (v->stopping || v->draining) {
-        login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_shutting_down));
         return;
     }
     if (over_session_limits(s)) /* again: others got in while the check ran */
         return;
     s->id = v2s_new_session_id(v);
     if (s->id == 0) {
-        login_fail(s, V2_EC_INTERNAL, "No session id");
+        login_fail(s, V2_EC_INTERNAL, TR(server_v2_login_no_session_id));
         return;
     }
     go_online(s, 0);
@@ -1251,12 +1318,12 @@ static int over_session_limits(v2s_sess *s)
     v2s_addr *a;
     if (v->cfg.max_sessions && v->nonline >= v->cfg.max_sessions) {
         v->st.refused_full++;
-        login_fail(s, V2_EC_SERVER_FULL, "Server full");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_full));
         return 1;
     }
     if (per_ip_on(v) && (a = addr_find(v, s->ipkey)) != NULL && a->online >= v->cfg.max_per_ip) {
         v->st.refused_per_ip++;
-        login_fail(s, V2_EC_SERVER_FULL, "Too many sessions from your address");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_too_many_from_address));
         return 1;
     }
     return 0;
@@ -1289,12 +1356,12 @@ static void resume(v2s_sess *s, const v2_login *lg)
     if (token_check(v, lg->secret, &ti) != 0 || (uint64_t)(v2s_unix_ms(v) / 1000) > ti.expiry ||
         ti.cid != (int)lg->cid || was_killed(v, ti.id)) {
         v->st.resume_failures++;
-        login_fail(s, V2_EC_RESUME_EXPIRED, "Resume token expired or invalid");
+        login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_expired));
         return;
     }
     old = v2s_find(v, ti.id);
     if (old != NULL && old->virt != NULL) { /* no token names one */
-        login_fail(s, V2_EC_RESUME_EXPIRED, "Resume token expired or invalid");
+        login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_expired));
         return;
     }
     /* Taking over a session still online here adds nothing; anything else
@@ -1304,7 +1371,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         return;
     if (!nonce_take(v, ti.nonce, ti.expiry, v2s_p2p_conn_key(s))) {
         v->st.resume_failures++;
-        login_fail(s, V2_EC_RESUME_EXPIRED, "Resume token already used");
+        login_fail(s, V2_EC_RESUME_EXPIRED, TR(server_v2_login_resume_used));
         return;
     }
     s->id = ti.id;
@@ -1316,14 +1383,16 @@ static void resume(v2s_sess *s, const v2_login *lg)
     old = v2s_find(v, ti.id);
     if (old != NULL && old->closing_queued) {
         /* Already going: finish it now, and this login starts afresh. */
+        if (old->lang_known)
+            account_language(s, old->account_lang);
         if (old->conn) {
             tp_conn_set_user(old->conn, NULL);
-            tp_conn_close(old->conn, TP_CLOSE_APP, "resumed elsewhere");
+            tp_conn_close(old->conn, TP_CLOSE_APP, TE(server_v2_log_closed_resumed_elsewhere));
             old->conn = NULL;
         }
         v2s_close_pending(v);
         if (v2s_find(v, ti.id) != NULL) {
-            login_fail(s, V2_EC_UNAVAILABLE, "Session busy; try again");
+            login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_resume_busy));
             return;
         }
         old = NULL;
@@ -1335,7 +1404,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         tp_conn *nc = s->conn;
         if (old->conn) {
             tp_conn_set_user(old->conn, NULL);
-            tp_conn_close(old->conn, TP_CLOSE_APP, "resumed elsewhere");
+            tp_conn_close(old->conn, TP_CLOSE_APP, TE(server_v2_log_closed_resumed_elsewhere));
         }
         old->conn = nc;
         tp_conn_set_user(nc, old);
@@ -1358,6 +1427,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         old->have_disc = 0;
         old->client_proto = s->client_proto;
         old->client_caps = s->client_caps;
+        language_takeover(old, s);
         v2s_names_forget(old);
         v2_hist_init(&old->hist);
         if (old->slot != WORLD_NONE)
@@ -1365,7 +1435,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         /* The handshake session itself goes away quietly. */
         s->closing_queued = 1;
         s->state = VS_CLOSING;
-        s->close_why = "merged";
+        s->close_why = TE(server_v2_log_closed_merged);
         s->close_next = v->closing;
         v->closing = s;
         {
@@ -1376,9 +1446,10 @@ static void resume(v2s_sess *s, const v2_login *lg)
             m.u.login_result.cid = (uint32_t)old->cid;
             m.u.login_result.rating = (uint8_t)old->rating;
             m.u.login_result.role = old->role;
-            m.u.login_result.message = slice_cstr("Resumed");
+            m.u.login_result.message = slice_cstr(TL(old->lang, server_v2_login_resumed));
             (void)v2s_send(old, &m);
         }
+        send_language(old);
         send_token(old);
         if (v->edge_list != NULL)
             (void)send_raw(old, v->edge_list, v->edge_list_len);
@@ -1387,7 +1458,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         v2s_sectors_resume(old);
         v2s_demand_resume(old);
         v->st.resumes++;
-        log_info("v2: %s resumed (%016llx) on a new connection", old->label, (unsigned long long)old->id);
+        log_info(TE(server_v2_log_resumed_new_connection), old->label, (unsigned long long)old->id);
         return;
     }
     if (s->role == V2_ROLE_PILOT && lg->label.n > 0 && v2s_label_ok(lg->label))
@@ -1403,20 +1474,20 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
     const v2_login *lg = &m->u.login;
     auth_job *a;
     if (s->state != VS_HELLO) {
-        v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, V2_MSG_LOGIN, "Already logged in");
+        v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, V2_MSG_LOGIN, TR(server_v2_login_already_logged_in));
         return;
     }
     s->asked_cid = lg->cid <= 0x7fffffff ? (int)lg->cid : 0;
     if (v->draining || v->stopping) {
-        login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_shutting_down));
         return;
     }
     if (lg->role < V2_ROLE_PILOT || lg->role > V2_ROLE_OBSERVER || lg->cid < 1 || lg->cid > 0x7fffffffu) {
-        login_fail(s, V2_EC_SYNTAX, "Invalid login");
+        login_fail(s, V2_EC_SYNTAX, TR(server_v2_login_invalid));
         return;
     }
     if (!v2s_label_ok(lg->label)) {
-        login_fail(s, V2_EC_LABEL_INVALID, "Label invalid");
+        login_fail(s, V2_EC_LABEL_INVALID, TR(server_v2_login_label_invalid));
         return;
     }
     if (lg->auth != V2_AUTH_RESUME && auth_busy(v)) {
@@ -1426,7 +1497,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
          * Resumes need no password check and still go through. Clients
          * retry UNAVAILABLE later, with backoff. */
         v->st.login_busy++;
-        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
+        login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_busy));
         return;
     }
     /* Session limits first, so a full server does not spend the address's
@@ -1435,7 +1506,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
     if (lg->auth != V2_AUTH_RESUME && over_session_limits(s))
         return;
     if (!login_rate_ok(v, s->ipkey)) {
-        login_fail(s, V2_EC_SERVER_FULL, "Too many login attempts from your address; try again later");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_too_many_attempts));
         return;
     }
     s->role = lg->role;
@@ -1450,17 +1521,17 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         return;
     }
     if (lg->auth != V2_AUTH_PASSWORD && lg->auth != V2_AUTH_TOKEN && lg->auth != V2_AUTH_DEVICE) {
-        login_fail(s, V2_EC_AUTH_FAILED, "Login method not supported by this server");
+        login_fail(s, V2_EC_AUTH_FAILED, TR(server_v2_login_method_unsupported));
         return;
     }
     if (lg->secret.n == 0 || lg->secret.n >= sizeof a->secret ||
         (lg->auth == V2_AUTH_DEVICE && lg->secret.n != 96)) {
-        login_fail(s, V2_EC_AUTH_FAILED, "Invalid CID/password");
+        login_fail(s, V2_EC_AUTH_FAILED, TR(server_v2_login_bad_credentials));
         return;
     }
     a = calloc(1, sizeof *a);
     if (a == NULL) {
-        login_fail(s, V2_EC_SERVER_FULL, "Server busy");
+        login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_no_room));
         return;
     }
     a->g.base.run = auth_run;
@@ -1492,7 +1563,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         if (s->conn == NULL || tp_conn_handshake_hash(s->conn, a->hash) != 0) {
             crypto_wipe_mem(a, sizeof *a);
             free(a);
-            login_fail(s, V2_EC_AUTH_FAILED, "Invalid device key");
+            login_fail(s, V2_EC_AUTH_FAILED, TR(server_v2_login_device_key_invalid));
             return;
         }
     }
@@ -1502,7 +1573,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         if (h == NULL) {
             crypto_wipe_mem(a, sizeof *a);
             free(a);
-            login_fail(s, V2_EC_SERVER_FULL, "Server busy");
+            login_fail(s, V2_EC_SERVER_FULL, TR(server_v2_login_no_room));
             return;
         }
         h->v = v;
@@ -1531,7 +1602,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         crypto_wipe_mem(a, sizeof *a);
         free(a);
         v->st.login_busy++;
-        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
+        login_fail(s, V2_EC_UNAVAILABLE, TR(server_v2_login_busy));
     }
 }
 
@@ -1617,6 +1688,7 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     s->srv = v;
     s->state = VS_HELLO;
     s->slot = WORLD_NONE;
+    s->lang_asked = -1;
     s->created_ms = v2s_wall_ms(v);
     s->msg_tokens = 100.0;
     s->msg_t = s->created_ms;
@@ -1660,7 +1732,7 @@ uint64_t v2s_caps(const v2srv *v)
 {
     return V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
            V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG |
-           V2_CAP_GROUND | (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v2s_voice_on(v) ? V2_CAP_VOICE : 0u) |
+           V2_CAP_GROUND | V2_CAP_LANGUAGE | (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v2s_voice_on(v) ? V2_CAP_VOICE : 0u) |
            (v->sbx ? V2_CAP_SWEATBOX : 0u);
 }
 
@@ -1716,7 +1788,8 @@ static void on_event(void *ud, const tp_event *ev)
     case TP_EV_CLOSED:
         s->conn = NULL;
         v2s_close(s, ev->code == TP_CLOSE_IDLE ? V2_UNBIND_TIMEOUT : V2_UNBIND_LOGOFF,
-                  ev->code == TP_CLOSE_IDLE ? "timed out" : "connection closed");
+                  ev->code == TP_CLOSE_IDLE ? TE(server_v2_log_closed_timed_out)
+                                            : TE(server_v2_log_closed_connection));
         break;
     default:
         break;
@@ -1733,9 +1806,9 @@ static void housekeep(v2srv *v)
     for (s = v->all; s; s = s->all_next) {
         if ((s->state == VS_HELLO || s->state == VS_AUTH) && now - s->created_ms > (long long)v->cfg.login_timeout_ms) {
             if (s->state == VS_HELLO)
-                v2s_fatal(s, V2_EC_AUTH_TIMEOUT, 0, "No login in time");
+                v2s_fatal(s, V2_EC_AUTH_TIMEOUT, 0, TR(server_v2_login_timed_out));
             else
-                v2s_close(s, V2_UNBIND_LOGOFF, "auth timeout");
+                v2s_close(s, V2_UNBIND_LOGOFF, TE(server_v2_log_closed_auth_timeout));
         } else if (s->state == VS_ONLINE && s->conn && now - s->token_ms >= TOKEN_REFRESH_MS) {
             send_token(s);
         }
@@ -1970,13 +2043,13 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     tc.time_offset_us = v->net_off_us;
     v->ep = tp_endpoint_new(&tc, v->now_us);
     if (v->ep == NULL) {
-        log_error("v2: cannot create the transport endpoint");
+        log_error(TE(server_v2_log_no_endpoint));
         v2srv_stop(v);
         return NULL;
     }
     if (!v->cfg.external) {
         if (split_hostport(v->cfg.listen ? v->cfg.listen : "0.0.0.0:6810", host, sizeof host, &port) != 0) {
-            log_error("v2: bad listen address %s", v->cfg.listen);
+            log_error(TE(server_v2_log_bad_listen_address), v->cfg.listen);
             v2srv_stop(v);
             return NULL;
         }
@@ -2001,10 +2074,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         (void)udp_set_buffers(&v->sock, V2SRV_RCVBUF, snd, NULL, NULL);
         snd = udp_send_buffer(&v->sock);
         if (v2s_voice_on(v) && snd >= 0 && snd < V2SRV_SNDBUF_LOW)
-            log_warn("voice: the kernel gives the v2 socket a send buffer of only %d KiB, so listeners will miss frames "
-                     "when many hear one talker. On Linux: sysctl -w net.core.wmem_max=%d, and the same setting in "
-                     "/etc/sysctl.d/ to keep it",
-                     snd / 1024, V2SRV_SNDBUF);
+            log_warn(TE(server_v2_log_voice_send_buffer), snd / 1024, V2SRV_SNDBUF);
         for (i = 1; i < nrx; i++) {
             if (udp_open(&extra[i - 1u], host, udp_local_port(&v->sock), UDP_REUSEPORT) != 0)
                 break;
@@ -2050,28 +2120,28 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v->join[0] = '\0';
     }
     if (v2s_voice_start(v) != 0) {
-        log_error("v2: cannot start voice");
+        log_error(TE(server_v2_log_no_voice));
         v2srv_stop(v);
         return NULL;
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
     if (v2s_demo_start(v) != 0) {
-        log_error("v2: cannot start the demo traffic");
+        log_error(TE(server_v2_log_no_demo));
         v2srv_stop(v);
         return NULL;
     }
     if (v2s_sbx_start(v) != 0) {
-        log_error("v2: cannot start the sweatbox");
+        log_error(TE(server_v2_log_no_sweatbox));
         v2srv_stop(v);
         return NULL;
     }
-    log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads, %u handshake threads, %u receive sockets)",
-             (unsigned)v->port, v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads, v->rx_sockets);
+    log_info(TE(server_v2_log_listening), (unsigned)v->port, v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads,
+             v->rx_sockets);
     return v;
 }
 
-void v2srv_drain(v2srv *v, const char *text)
+void v2srv_drain(v2srv *v, text_ref text)
 {
     v2s_sess *s;
     if (v == NULL || v->draining)
@@ -2079,11 +2149,11 @@ void v2srv_drain(v2srv *v, const char *text)
     v2s_sbx_drain(v); /* its sessions are put away, and stand still */
     v->draining = 1;
     for (s = v->all; s; s = s->all_next) {
-        if (s->state == VS_ONLINE && text && *text) {
+        if (s->state == VS_ONLINE && text) {
             v2_msg m;
             v2_msg_init(&m, V2_MSG_SERVER_NOTICE);
             m.u.notice.kind = V2_NOTICE_MAINTENANCE;
-            m.u.notice.text = slice_cstr(text);
+            m.u.notice.text = slice_cstr(text_get(s->lang, text));
             (void)v2s_send(s, &m);
         }
     }
@@ -2108,7 +2178,7 @@ void v2srv_stop(v2srv *v)
     for (s = v->all; s; s = next) {
         next = s->all_next;
         /* Sessions are held for resume: they may come back after a restart. */
-        v2s_close(s, V2_UNBIND_TIMEOUT, "server stopping");
+        v2s_close(s, V2_UNBIND_TIMEOUT, TE(server_v2_log_closed_stopping));
     }
     v2s_sbx_free(v);
     v2s_close_pending(v);
@@ -2203,7 +2273,7 @@ int v2srv_kick(v2srv *v, unsigned long long id, const char *reason)
     m.u.kill.reason = slice_cstr(reason ? reason : "");
     (void)v2s_send(s, &m);
     v->st.kicks++;
-    v2s_close(s, V2_UNBIND_KILLED, "kicked");
+    v2s_close(s, V2_UNBIND_KILLED, TE(server_v2_log_closed_kicked));
     return 0;
 }
 
@@ -2278,8 +2348,8 @@ int v2srv_moved(v2srv *v, uint64_t id)
     v2s_sess *s = v2s_find(v, id);
     if (s == NULL || s->state != VS_ONLINE)
         return -1;
-    log_info("v2: %s (%016llx) resumed on another edge", s->label, (unsigned long long)s->id);
-    v2s_close(s, V2_UNBIND_TIMEOUT, "Resumed on another server");
+    log_info(TE(server_v2_log_resumed_other_edge), s->label, (unsigned long long)s->id);
+    v2s_close(s, V2_UNBIND_TIMEOUT, TE(server_v2_log_closed_other_server));
     return 0;
 }
 

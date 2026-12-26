@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "text/vrc.h"
+
 #define ROWS 12
 #define COMMS_HWND 4
 #define SUPERVISOR 11
@@ -118,8 +120,8 @@ static void heard(const char *callsigns)
 
 static const oan_voice_client voice = {
     "VRC",
-    "PRIM, TX and RX in the Communications window switch text and voice together. The switches here change voice alone.",
-    "You have no primary frequency, so nobody can hear you. Tick PRIM for one in the Communications window.",
+    TR(vrc_voice_list_says),
+    TR(vrc_voice_no_primary),
     0,
     poll,
     push_position,

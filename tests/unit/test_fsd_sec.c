@@ -7,10 +7,13 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "fsd/control.h"
 #include "fsd_client.h"
 #include "harness.h"
+#include "log_args.h"
 #include "suites.h"
+#include "text/server.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 /* ---- helpers ---- */
@@ -362,8 +365,10 @@ static int refusal_lines;
 
 static void refusal_sink(void *ud, log_level lvl, const char *line)
 {
+    log_args a;
     (void)ud;
-    if (lvl == LOG_INFO && strstr(line, "fsd: refused 127.0.0.1: too many connections from this address") != NULL)
+    if (lvl == LOG_INFO && log_args_get(line, TE(server_fsd_log_refused_per_address), &a) &&
+        strcmp(a.a[0], "127.0.0.1") == 0)
         refusal_lines++;
 }
 
@@ -392,7 +397,7 @@ static void conn_cap_cases(void)
     }
     tc_connect(&e, &t[3]);
     T_ASSERT(tc_expect(&e, &t[3], "$ERserver:unknown:012:", line, sizeof line) == 0);
-    T_ASSERT(strstr(line, "Too many connections") != NULL);
+    T_ASSERT(strstr(line, TE(server_fsd_login_too_many_from_address)) != NULL);
     T_ASSERT(tc_closed(&e, &t[3]));
     log_set_sink(NULL, NULL);
     log_set_level(was);
@@ -419,7 +424,7 @@ static void conn_cap_cases(void)
     T_ASSERT(tc_expect(&e, &t[0], "$DI", NULL, 0) == 0);
     T_ASSERT(tc_expect(&e, &t[1], "$DI", NULL, 0) == 0);
     tc_connect(&e, &t[2]);
-    T_ASSERT(tc_expect(&e, &t[2], "$ERserver:unknown:012::Server full", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &t[2], "$ERserver:unknown:012::" TE(server_fsd_login_full), NULL, 0) == 0);
     for (i = 0; i < 3; i++)
         tc_close(&t[i]);
     env_stop(&e);
@@ -463,7 +468,7 @@ static void login_cases(void)
     T_EQ_INT(read_counter(&auth_calls), 5);
     bad_login(&e, &t[0], "RL4", "nope");
     T_ASSERT(tc_expect(&e, &t[0], "$ERserver:RL4:012:", line, sizeof line) == 0);
-    T_ASSERT(strstr(line, "Too many login attempts") != NULL);
+    T_ASSERT(strstr(line, TE(server_fsd_login_too_many_attempts)) != NULL);
     T_ASSERT(tc_closed(&e, &t[0]));
     tc_close(&t[0]);
     login_pilot(&e, &t[0], "RL5", 1000, 101); /* the right password waits too */

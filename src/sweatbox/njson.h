@@ -18,7 +18,8 @@ typedef struct {
     json_tok *t;
     int n;
     sbx_issues *is;
-    char where[48];          /* what is being read, for the issues: "stand 101" */
+    text_lang lang;          /* its */
+    char where[100];         /* what is being read, for the issues: "stand 101", in that language */
     size_t at;               /* the line of a place in the text: found so far */
     int line;
 } nj_doc;
@@ -29,25 +30,32 @@ int nj_open(nj_doc *d, slice text, sbx_issues *is);
 void nj_close(nj_doc *d);
 int nj_line(nj_doc *d, int tok);
 
+/* Below, `member` is the name of the value at tok in the file, for the issue when
+ * the value is wrong. NULL: no issue, the caller has one of its own. */
+
 /* Sort the members of an object: at[k] becomes the value of names[k], or -1. The
  * others are appended to extra as "name":value,... (may be NULL: dropped with an
  * issue). A name that is there twice: the first counts, with an issue. Returns 0,
- * or -1 when tok is not an object (all at[] -1, with an issue about `what`). */
-int nj_members(nj_doc *d, int tok, const char *what, const char *const *names, int n, int *at, buf *extra);
+ * or -1 when tok is not an object (all at[] -1, with an issue about `member`). */
+int nj_members(nj_doc *d, int tok, const char *member, const char *const *names, int n, int *at, buf *extra);
 /* Append `"name":{inner}` to extra when inner has something. */
 void nj_nest(buf *extra, const char *name, const buf *inner);
 /* extra as a JSON object text: malloc'd, or NULL when there is nothing. */
 char *nj_extra(const buf *extra);
 
-/* Values. 0, or -1 with an issue that says what `what` must be; tok < 0: -1 without one. */
-int nj_number(nj_doc *d, int tok, const char *what, double lo, double hi, int decimals, double *out);
-int nj_text(nj_doc *d, int tok, const char *what, char *out, size_t cap);     /* one line; cut with an issue */
-int nj_word(nj_doc *d, int tok, const char *what, const char *const *words, int n, int *out); /* one of these: its index */
-int nj_point(nj_doc *d, int tok, const char *what, sbx_pt *out);              /* [latitude, longitude] */
-int nj_array(nj_doc *d, int tok, const char *what);
+/* Values. 0, or -1 with an issue that says what it must be; tok < 0: -1 without one. */
+int nj_number(nj_doc *d, int tok, const char *member, double lo, double hi, int decimals, double *out);
+/* One line; cut with an issue, or without a member with 1. */
+int nj_text(nj_doc *d, int tok, const char *member, char *out, size_t cap);
+int nj_word(nj_doc *d, int tok, const char *member, const char *const *words, int n, int *out); /* one of these: its index */
+int nj_point(nj_doc *d, int tok, const char *member, sbx_pt *out);            /* [latitude, longitude] */
+int nj_array(nj_doc *d, int tok, const char *member);
 /* Lines of text, "one" or ["one", "two"]: malloc'd, joined with LF. NULL when it is
  * not there or wrong. */
-char *nj_lines(nj_doc *d, int tok, const char *what);
+char *nj_lines(nj_doc *d, int tok, const char *member);
+/* A number as an issue has it: "0.001", "60000". Returns out. */
+#define NJ_NUMBER_MAX 24
+const char *nj_plain(double v, char *out);
 /* An issue at a token: "stand 101: ..." */
 #if defined(__GNUC__)
 __attribute__((format(printf, 4, 5)))

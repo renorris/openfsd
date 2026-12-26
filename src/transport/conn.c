@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "crypto/aead.h"
+#include "text/common.h"
 #include "transport/internal.h"
 
 #define DEFAULT_RTT_US 100000u
@@ -551,7 +552,7 @@ static int msg_feed(tp_conn *c, const uint8_t *data, size_t n)
             (void)v2_get_varint(&r, &l);
             c->mhdr_len = 0;
             if (l > TP_MAX_MESSAGE) {
-                conn_close_local(c, c->ep->now, TP_CLOSE_PROTOCOL, "message too large", 17);
+                conn_close_why(c, c->ep->now, TP_CLOSE_PROTOCOL, TR(common_transport_message_too_large));
                 return -1;
             }
             c->mlen = (size_t)l;
@@ -578,7 +579,7 @@ static int msg_feed(tp_conn *c, const uint8_t *data, size_t n)
             if (c->mbuf == NULL) {
                 c->mbuf = malloc(c->mlen);
                 if (c->mbuf == NULL) {
-                    conn_close_local(c, c->ep->now, TP_CLOSE_INTERNAL, "out of memory", 13);
+                    conn_close_why(c, c->ep->now, TP_CLOSE_INTERNAL, TR(common_transport_out_of_memory));
                     return -1;
                 }
             }
@@ -627,7 +628,7 @@ static int stream_recv(tp_conn *c, uint64_t off, const uint8_t *data, size_t len
     if (c->rring == NULL) {
         c->rring = malloc(TP_STREAM_WINDOW);
         if (c->rring == NULL) {
-            conn_close_local(c, c->ep->now, TP_CLOSE_INTERNAL, "out of memory", 13);
+            conn_close_why(c, c->ep->now, TP_CLOSE_INTERNAL, TR(common_transport_out_of_memory));
             return -1;
         }
     }
@@ -1008,7 +1009,7 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
             break;
     }
     if (rc < 0 || n == 0) {
-        conn_close_local(c, now, TP_CLOSE_PROTOCOL, "malformed frame", 15);
+        conn_close_why(c, now, TP_CLOSE_PROTOCOL, TR(common_transport_malformed_frame));
         return;
     }
     if (nstream && c->rhave.n + nstream > TP_RECV_RANGES)
@@ -1174,6 +1175,12 @@ void conn_close_local(tp_conn *c, uint64_t now, uint64_t code, const char *reaso
         ep_kill(c);
     else
         ep_ready(c);
+}
+
+void conn_close_why(tp_conn *c, uint64_t now, uint64_t code, text_ref why)
+{
+    const char *s = text_get(c->initiator ? text_lang_now : TEXT_ENGLISH, why);
+    conn_close_local(c, now, code, s, strlen(s));
 }
 
 void tp_conn_close(tp_conn *c, uint64_t code, const char *reason)
@@ -1749,7 +1756,7 @@ void conn_on_timer(tp_conn *c, uint64_t now)
         return;
     case CS_SERVER_HANDSHAKE:
         if (now >= given_up_at(c, c->created, cfg->handshake_timeout_us))
-            conn_close_local(c, now, TP_CLOSE_HANDSHAKE_TIMEOUT, "handshake timeout", 17);
+            conn_close_why(c, now, TP_CLOSE_HANDSHAKE_TIMEOUT, TR(common_transport_handshake_timeout));
         return;
     case CS_ESTABLISHED:
         break;
@@ -1763,7 +1770,7 @@ void conn_on_timer(tp_conn *c, uint64_t now)
         if (c->initiator)
             ep_client_failover(c, now);
         else
-            conn_close_local(c, now, TP_CLOSE_IDLE, "idle timeout", 12);
+            conn_close_why(c, now, TP_CLOSE_IDLE, TR(common_transport_idle_timeout));
         return;
     }
     if (c->loss_time && now >= c->loss_time)

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 #define TAN3 0.0524078
 #define TURN_PART 0.88   /* legs are laid out for that part of the usual bank */
@@ -450,8 +451,9 @@ void pattern_climb_out(sbx_sim *s, ac *c)
     c->dep_alt = -1.0;
 }
 
-void pattern_go_around(sbx_sim *s, ac *c, const char *why)
+void pattern_go_around(sbx_sim *s, ac *c, int why)
 {
+    text_lang l = s->cfg.lang;
     if (c->pub.traffic == 0)
         c->pub.traffic = -1;
     c->man = MAN_NONE;
@@ -462,8 +464,12 @@ void pattern_go_around(sbx_sim *s, ac *c, const char *why)
     pattern_geometry(s, c);
     go_leg(c, SBX_ST_UPWIND);
     c->going_around = 1;
-    if (why != NULL)
-        sim_report(s, c, "Going around, %s.", why);
+    switch (why) {
+    case AROUND_NOT_LINED_UP: sim_report(s, c, "%s", TL(l, sweatbox_report_around_not_lined_up)); break;
+    case AROUND_TOO_HIGH: sim_report(s, c, "%s", TL(l, sweatbox_report_around_too_high)); break;
+    case AROUND_TOO_FAST: sim_report(s, c, "%s", TL(l, sweatbox_report_around_too_fast)); break;
+    default: break; /* the operator said so */
+    }
 }
 
 /* ---- along it ----------------------------------------------------------------------- */
@@ -592,15 +598,15 @@ static void final_step(sbx_sim *s, ac *c, const rwview *rv, want *w)
     if (dtg < near_ft && h > 12.0) {
         double down = fmax(0.0, h - 15.0) / (c->t->descend_fpm * 0.9 / 60.0) * v;
         if (fabs(x) > fmax(rv->half + 60.0, fabs(dtg) * 0.12 + 60.0)) {
-            pattern_go_around(s, c, "not lined up");
+            pattern_go_around(s, c, AROUND_NOT_LINED_UP);
             return;
         }
         if (dtg - down < -0.55 * len || (dtg < 0.0 && fabs(x) > rv->half * 0.8)) {
-            pattern_go_around(s, c, fabs(x) > rv->half * 0.8 ? "not lined up" : "too high");
+            pattern_go_around(s, c, fabs(x) > rv->half * 0.8 ? AROUND_NOT_LINED_UP : AROUND_TOO_HIGH);
             return;
         }
         if (dtg < v * 3.0 && c->pub.gs_kt > c->t->final_kt * 1.2 + 5.0) {
-            pattern_go_around(s, c, "too fast");
+            pattern_go_around(s, c, AROUND_TOO_FAST);
             return;
         }
     }
@@ -697,7 +703,7 @@ void pattern_step(sbx_sim *s, ac *c, want *w)
     }
     if (c->leg == SBX_ST_DOWNWIND && !c->midfield && !c->turning && u < rv.len * 0.5 && u > 0.0) {
         c->midfield = 1;
-        sim_report(s, c, "Midfield on the downwind, runway %s.", rw_name(&s->g, c->rw_surf, c->rw_end));
+        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_midfield), rw_name(&s->g, c->rw_surf, c->rw_end));
     }
     if (c->turning || c->leg == SBX_ST_FINAL)
         return;

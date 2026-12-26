@@ -15,6 +15,7 @@
 
 #include "harness.h"
 #include "sbx_check.h"
+#include "sbx_play.h"
 #include "suites.h"
 #include "v2/msg.h"
 
@@ -130,7 +131,7 @@ static void heard(void *ud, int kind, uint32_t id, uint32_t khz, const char *tex
     (void)id;
     (void)khz;
     (void)kind;
-    if (strstr(text, "Parked at") != NULL || strstr(text, "reached parking") != NULL)
+    if (play_like(text, TE(sweatbox_report_parked)) || play_like(text, TE(sweatbox_notice_deleted_parked)))
         t->parked++;
 }
 
@@ -408,13 +409,14 @@ static buf load_file(const char *file)
     return out;
 }
 
-static sbx_sim *start(slice apt, uint64_t seed, tally *t)
+static sbx_sim *start(slice apt, uint64_t seed, text_lang lang, tally *t)
 {
     sbx_sim_config cfg;
     sbx_sim *s;
     char err[200];
     memset(&cfg, 0, sizeof cfg);
     cfg.seed = seed;
+    cfg.lang = lang;
     cfg.say = heard;
     cfg.ud = t;
     s = sbx_sim_new(&cfg);
@@ -436,7 +438,7 @@ static unsigned env(const char *name, unsigned otherwise)
 static void one_seed(slice a, uint64_t seed, double minutes, const char *what, tally *t)
 {
     rnd r;
-    sbx_sim *s = start(a, seed, t);
+    sbx_sim *s = start(a, seed, TEXT_ENGLISH, t);
     t->nlast = 0;
     if (s == NULL)
         return;
@@ -448,6 +450,74 @@ static void one_seed(slice a, uint64_t seed, double minutes, const char *what, t
     add_some(s, NULL, &r, 12);
     fly(s, &r, t, minutes, 15, what, seed);
     sbx_sim_free(s);
+}
+
+/* ---- languages ---------------------------------------------------------------- */
+
+static void count_line(void *ctx, const char *line)
+{
+    (void)line;
+    ++*(unsigned *)ctx;
+}
+
+/* What it says is in the language it was made with, what it does is the same in
+ * every one: English beside the last there is (the made-up one of a PSEUDO build). */
+static void two_languages(slice apt, uint64_t seed)
+{
+    static const char *const all[] = {"arrivals 28r 3 4 jtp", "departures 3 jp", "add v s p @GA1",   "add i h j 99 5", "in 5 autodel on",
+                                      "in 3 taxi nowhere",    "back 20",         "skip 30",          "autodel off",    "autodel on",
+                                      "seed 5",               "ops",             "arrivals 28l 4 6", "back 5",         "reports off"};
+    tally t[2];
+    sbx_sim *s[2];
+    rnd r;
+    unsigned i, k, other = 0;
+    buf x[2];
+    memset(t, 0, sizeof t);
+    r.x = seed * 7919u + 1u;
+    for (k = 0; k < 2; k++)
+        s[k] = start(apt, seed, k == 0 ? TEXT_ENGLISH : TEXT_LANGS - 1, &t[k]);
+    if (s[0] == NULL || s[1] == NULL)
+        return;
+    add_some(s[0], s[1], &r, 6);
+    for (i = 0; i < 9000; i++) {
+        char line[SBX_LINE_MAX + 1] = "";
+        uint32_t id = 0;
+        sbx_sim_step(s[0]);
+        sbx_sim_step(s[1]);
+        if (any(&r, 300) == 0)
+            outside(s[0], s[1], &r);
+        if (any(&r, 150) == 0)
+            snprintf(line, sizeof line, "%s", all[any(&r, sizeof all / sizeof all[0])]);
+        else if (any(&r, 15) == 0 && s[0]->st.n > 0) {
+            const ac *c = &s[0]->st.a[any(&r, (uint32_t)s[0]->st.n)];
+            command(s[0], &r, c, line, sizeof line);
+            id = c->pub.id;
+        }
+        if (line[0] != '\0') {
+            unsigned lines[2] = {0, 0};
+            int rc[2];
+            for (k = 0; k < 2; k++) {
+                rc[k] = sbx_sim_command(s[k], id, line, count_line, &lines[k]);
+                sbx_sim_set_paused(s[k], 0);
+            }
+            t_checks++;
+            if (rc[0] != rc[1] || lines[0] != lines[1])
+                t_fail(__FILE__, __LINE__, "seed %llu, \"%s\": %d and %d, %u and %u lines", (unsigned long long)seed, line, rc[0], rc[1],
+                       lines[0], lines[1]);
+        }
+        if (s[0]->st.n > 0 && s[1]->st.n > 0)
+            other += strcmp(s[0]->st.a[0].pub.status, s[1]->st.a[0].pub.status) != 0;
+    }
+    for (k = 0; k < 2; k++) {
+        buf_init(&x[k], 1u << 24);
+        T_EQ_INT(sbx_sim_save(s[k], &x[k]), 0);
+    }
+    T_ASSERT(slice_eq(buf_slice(&x[0]), buf_slice(&x[1])));
+    T_ASSERT((other > 0) == (strcmp(TL(TEXT_ENGLISH, sweatbox_status_taxiing), TL(TEXT_LANGS - 1, sweatbox_status_taxiing)) != 0)); /* a translation may lack them */
+    for (k = 0; k < 2; k++) {
+        buf_free(&x[k]);
+        sbx_sim_free(s[k]);
+    }
 }
 
 /* ---- the corpus: real airports and scenarios, not in the repository ---------- */
@@ -493,7 +563,6 @@ void suite_sbx_fly(void)
     else if (dir == NULL)
         for (i = 1; i <= seeds; i++)
             one_seed(buf_slice(&a), i, minutes, "EIDW.apt", &t);
-    buf_free(&a);
     if (dir != NULL)
         corpus(dir, 0, minutes, &t);
     if (dir != NULL || getenv("SBX_FLY_SEEDS") != NULL)
@@ -501,4 +570,8 @@ void suite_sbx_fly(void)
                 t.takeoffs, t.parked, t.circles);
     T_ASSERT(only != 0 || (t.landings > 20 && t.takeoffs > 20));
     T_ASSERT(t.circles <= 1u + t.done / 2000u); /* there and back on short taxiways, as random routes go */
+    T_CASE("the same in every language");
+    for (i = 1; only == 0 && dir == NULL && i <= 6; i++)
+        two_languages(buf_slice(&a), i);
+    buf_free(&a);
 }

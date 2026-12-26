@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "glue.h"
+#include "text/euroscope.h"
 #include "voice.h"
 
 enum { A_ROWS = 0xac, A_COUNT = 0xb0, A_PRIMARY = 0xe0 };   /* ES_ACTIVE */
@@ -98,9 +99,8 @@ static void heard(const char *callsigns)
 
 static const oan_voice_client voice = {
     .name = "EuroScope",
-    .list_says = "PRIM, RCV and XMT in EuroScope's Voice Communication Setup switch text and voice together. "
-                 "The switches here change voice alone.",
-    .no_primary = "You have no primary frequency, so nobody can hear you. Choose one under PRIM in EuroScope's Voice Communication Setup.",
+    .list_says = TR(euroscope_voice_list_says),
+    .no_primary = TR(euroscope_voice_no_primary),
     .dark = 1,
     .poll = poll,
     .announce = announce,

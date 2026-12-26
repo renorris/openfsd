@@ -3,11 +3,13 @@
 
 #include "http/http.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "core/log.h"
 #include "net/sock.h"
+#include "text/server.h"
 
 #define MAX_HEADERS 64
 
@@ -24,6 +26,7 @@ struct http_req {
     void (*on_close)(void *ud);
     void *ud;
     void *user;
+    text_lang lang;
     char ip[64];
 };
 
@@ -642,20 +645,20 @@ http_server *http_start(const http_config *cfg, loop *l, int *bound_port)
         /* HTTP alone must not use up the descriptors FSD and SQLite need. */
         size_t fds = sock_fd_limit();
         if (fds > 0 && srv->cfg.max_conns > fds / 2) {
-            log_warn("http: max_conns %lu is over half the descriptor limit %lu; using %lu",
+            log_warn(TE(server_http_log_too_many_conns),
                      (unsigned long)srv->cfg.max_conns, (unsigned long)fds, (unsigned long)(fds / 2));
             srv->cfg.max_conns = fds / 2;
         }
     }
     srv->listener = sock_listen(cfg->listen_addr, 128, bound_port);
     if (srv->listener == SOCK_INVALID || loop_add(l, srv->listener, LOOP_READ, on_accept, srv) != 0) {
-        log_error("http: cannot listen on %s", cfg->listen_addr);
+        log_error(TE(server_http_log_cannot_listen), cfg->listen_addr);
         if (srv->listener != SOCK_INVALID)
             sock_close(srv->listener);
         free(srv);
         return NULL;
     }
-    log_info("http: listening on %s", cfg->listen_addr);
+    log_info(TE(server_http_log_listening), cfg->listen_addr);
     return srv;
 }
 
@@ -684,7 +687,7 @@ void http_tick(http_server *srv)
          * connection. */
         if (c->out.len > 0 && (now - c->write_ms > srv->cfg.idle_timeout_ms ||
                                (c->req && c->req->streaming && now - c->pending_ms > srv->cfg.idle_timeout_ms))) {
-            log_info("http: %s is not reading its output; closing", c->ip);
+            log_info(TE(server_http_log_slow_reader), c->ip);
             conn_close(c);
             continue;
         }
@@ -693,7 +696,7 @@ void http_tick(http_server *srv)
              * its per-address slot) forever. A late answer just frees r. */
             if (!c->req->streaming && srv->cfg.handler_timeout_ms > 0 &&
                 now - c->req_ms > srv->cfg.handler_timeout_ms) {
-                log_warn("http: %s request unanswered after %d ms; closing", c->ip, srv->cfg.handler_timeout_ms);
+                log_warn(TE(server_http_log_no_answer), c->ip, srv->cfg.handler_timeout_ms);
                 conn_close(c);
             }
             continue;
@@ -739,6 +742,7 @@ const char *http_peer_ip(const http_req *r) { return r->ip; }
 int http_is_head(const http_req *r) { return r->head_only; }
 void http_set_user(http_req *r, void *user) { r->user = user; }
 void *http_user(const http_req *r) { return r->user; }
+void http_set_lang(http_req *r, text_lang lang) { r->lang = lang; }
 
 slice http_header_last(const http_req *r, const char *name)
 {
@@ -799,22 +803,29 @@ static void put_status(buf *o, int status)
     buf_puts(o, "\r\n");
 }
 
+/* A text and a newline; the length. */
+static size_t text_line(char *out, size_t cap, const char *text)
+{
+    int n = snprintf(out, cap, "%s\n", text);
+    return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1u;
+}
+
 void http_respond(http_req *r, int status, const char *content_type, const char *extra_headers, const void *body,
                   size_t n)
 {
     conn *c = r->c;
+    char line[512];
     if (c == NULL || c->dead) {
         free_req(r);
         return;
     }
     if ((content_type && !value_ok(content_type)) || (extra_headers && !headers_ok(extra_headers))) {
-        log_error("http: handler built a malformed response header for %.*s; sending 500", (int)r->path.n,
-                  r->path.p);
+        log_error(TE(server_http_log_bad_header), (int)r->path.n, r->path.p);
         status = 500;
-        content_type = "text/plain";
+        content_type = "text/plain; charset=utf-8";
         extra_headers = NULL;
-        body = "bad response header\n";
-        n = 20;
+        body = line;
+        n = text_line(line, sizeof line, TL(r->lang, server_http_bad_header));
     }
     count_status(c->srv, status);
     out_queue(c);
@@ -849,7 +860,9 @@ void http_respond(http_req *r, int status, const char *content_type, const char 
 void http_respond_buf(http_req *r, int status, const char *content_type, const char *extra_headers, const buf *b)
 {
     if (b->err) {
-        http_respond(r, 500, "text/plain", NULL, "response too large\n", 19);
+        char line[512];
+        size_t n = text_line(line, sizeof line, TL(r->lang, server_http_too_large));
+        http_respond(r, 500, "text/plain; charset=utf-8", NULL, line, n);
         return;
     }
     http_respond(r, status, content_type, extra_headers, b->p, b->len);
@@ -862,7 +875,7 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
     if (c == NULL || c->dead)
         return -1;
     if (content_type == NULL || !value_ok(content_type) || (extra_headers && !headers_ok(extra_headers))) {
-        log_error("http: malformed stream header for %.*s", (int)r->path.n, r->path.p);
+        log_error(TE(server_http_log_bad_stream_header), (int)r->path.n, r->path.p);
         return -1; /* the caller still owns r and answers it */
     }
     r->streaming = 1;
@@ -893,14 +906,14 @@ int http_stream_write(http_req *r, const void *p, size_t n)
      * stream_out_limit. One write while caught up may be bigger (a full
      * snapshot), bounded by out_limit. */
     if (c->out.len > 0 && c->out.len + n > c->srv->cfg.stream_out_limit) {
-        log_warn("http: %s stream fell %lu bytes behind; closing", c->ip, (unsigned long)c->out.len);
+        log_warn(TE(server_http_log_stream_behind), c->ip, (unsigned long)c->out.len);
         conn_close(c); /* runs on_close and frees r */
         return -1;
     }
     out_queue(c);
     buf_put(&c->out, p, n);
     if (c->out.err) {
-        log_warn("http: %s stream overflow; closing", c->ip);
+        log_warn(TE(server_http_log_stream_overflow), c->ip);
         conn_close(c); /* runs on_close and frees r */
         return -1;
     }

@@ -11,10 +11,12 @@
 #include <string.h>
 
 #include "gui/model.h" /* on Windows its sockets have to come before core/thread.h */
+#include "core/text.h"
 #include "core/thread.h"
 #include "gui/fetch.h"
 #include "gui/platform.h"
 #include "gui/widgets.h"
+#include "text/gui.h"
 
 #define PIECE ((size_t)1 << 20)
 #define AIRPORT_MAX ((uint64_t)64 << 20) /* the text of one airport */
@@ -238,7 +240,7 @@ static aptdat_index *list_file(xpd *x, const open_order *o, uint64_t *size, int6
     int bad = 0, stop = 0;
     why[0] = name[0] = '\0';
     if (look_at(o->path, size, time) != 0) {
-        gw_copy(why, XPD_WHY, "The file is not there any more.");
+        gw_copy(why, XPD_WHY, T(gui_xplane_why_gone));
         return NULL;
     }
     if (x->dir[0] && fl_join(x->dir, LIST_NAME, plat_is_windows(), name, sizeof name) != 0)
@@ -249,9 +251,9 @@ static aptdat_index *list_file(xpd *x, const open_order *o, uint64_t *size, int6
     p = malloc(PIECE);
     f = plat_fopen(o->path, "rb");
     if (l == NULL || p == NULL)
-        gw_copy(why, XPD_WHY, "Out of memory.");
+        gw_copy(why, XPD_WHY, T(gui_xplane_why_no_memory));
     else if (f == NULL)
-        gw_copy(why, XPD_WHY, "The file cannot be opened.");
+        gw_copy(why, XPD_WHY, T(gui_xplane_why_not_opened));
     while (why[0] == '\0' && !stop && !bad && (n = fread(p, 1, PIECE, f)) > 0) {
         bad = aptdat_index_feed(l, p, n) != 0;
         mutex_lock(&x->m);
@@ -262,11 +264,11 @@ static aptdat_index *list_file(xpd *x, const open_order *o, uint64_t *size, int6
     }
     if (why[0] == '\0' && !stop) {
         if (bad)
-            gw_copy(why, XPD_WHY, "Out of memory.");
+            gw_copy(why, XPD_WHY, T(gui_xplane_why_no_memory));
         else if (ferror(f))
-            gw_copy(why, XPD_WHY, "The file cannot be read to its end.");
+            gw_copy(why, XPD_WHY, T(gui_xplane_why_not_to_end));
         else if (aptdat_index_done(l) != 0 || aptdat_index_count(l) == 0)
-            gw_copy(why, XPD_WHY, "This is not an apt.dat of X-Plane: there is no airport in it.");
+            gw_copy(why, XPD_WHY, T(gui_xplane_why_not_apt_dat));
     }
     if (f != NULL)
         fclose(f);
@@ -304,18 +306,18 @@ static xpd_result *read_airport(const pick_order *o, int *stale)
     sbx_issues_init(&r->notes);
     r->how = o->how;
     if (look_at(o->path, &size, &time) != 0)
-        gw_copy(r->why, sizeof r->why, "The file is not there any more.");
+        gw_copy(r->why, sizeof r->why, T(gui_xplane_why_gone));
     else if (size != o->file_size || time != o->file_time) {
         *stale = 1;
-        gw_copy(r->why, sizeof r->why, "The file has changed. Its airports are listed again.");
+        gw_copy(r->why, sizeof r->why, T(gui_xplane_why_changed));
     } else if (o->len == 0 || o->len > AIRPORT_MAX || o->off > (uint64_t)2147483647 || (p = malloc((size_t)o->len)) == NULL)
-        gw_copy(r->why, sizeof r->why, "There is too much of it in the file.");
+        gw_copy(r->why, sizeof r->why, T(gui_xplane_why_too_much));
     else if ((f = plat_fopen(o->path, "rb")) == NULL || fseek(f, (long)o->off, SEEK_SET) != 0 || fread(p, 1, (size_t)o->len, f) != (size_t)o->len)
-        gw_copy(r->why, sizeof r->why, "The file cannot be read.");
+        gw_copy(r->why, sizeof r->why, T(gui_xplane_why_not_read));
     else if (aptdat_parse(slice_make(p, (size_t)o->len), &r->raw) != 0 || strcmp(r->raw.info.id, o->id) != 0)
-        gw_copy(r->why, sizeof r->why, "What the file has of this airport cannot be read.");
+        gw_copy(r->why, sizeof r->why, T(gui_xplane_why_airport_not_read));
     else if (aptdat_convert(&r->raw, &o->how, &r->apt, &r->notes) != 0)
-        gw_copy(r->why, sizeof r->why, "The file has no runway and no taxiway of this airport.");
+        gw_copy(r->why, sizeof r->why, T(gui_xplane_why_airport_empty));
     else
         r->ok = 1;
     r->have_raw = strcmp(r->raw.info.id, o->id) == 0 && r->raw.nring + r->raw.nramp + r->raw.nsign + r->raw.nedge + r->raw.nrw > 0;
@@ -428,7 +430,7 @@ void xpd_open(xpd *x, const char *path)
     x->why[0] = '\0';
     if (begin_work(x) != 0) {
         x->state = XPD_FAILED;
-        gw_copy(x->why, sizeof x->why, "Out of memory.");
+        gw_copy(x->why, sizeof x->why, T(gui_xplane_why_no_memory));
         return;
     }
     x->state = XPD_LISTING;

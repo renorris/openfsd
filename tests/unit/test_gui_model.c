@@ -17,6 +17,7 @@
 #include "gui/model.h"
 #include "gui/png.h"
 #include "gui/settings.h"
+#include "text/gui.h"
 
 /* ---- text ---------------------------------------------------------------------------------- */
 
@@ -353,6 +354,7 @@ static void ev_msg(gm_model *m, const v2_msg *msg, uint32_t t)
 static void test_events(void)
 {
     gm_model *m = gm_new();
+    char said[160];
     v2c_aircraft a = mk_ac(0x0001000000000011ull, 5, "DLH123", "A320", V2_ROLE_PILOT);
     v2c_aircraft b = mk_ac(0x0001000000000022ull, 6, "EDDF_TWR", "", V2_ROLE_ATC);
     v2c_event ev;
@@ -378,7 +380,8 @@ static void test_events(void)
     T_EQ_INT(m->st.state, GM_ONLINE);
     T_EQ_INT(m->st.logins, 1);
     T_ASSERT(m->st.session == 0x0001aaaaaaaaaaaaull);
-    T_ASSERT(strstr(gm_log_at(m, m->log_count - 1u)->text, "online as OBS1") != NULL);
+    (void)text_snprintf(said, sizeof said, T(gui_map_events_online), "OBS1", "0001aaaaaaaaaaaa");
+    T_EQ_STR(gm_log_at(m, m->log_count - 1u)->text, said);
     /* binds */
     ev_ac(m, V2C_EV_BIND, &a);
     ev_ac(m, V2C_EV_BIND, &b);
@@ -510,7 +513,8 @@ static void test_events(void)
     T_EQ_STR(m->st.reason, "Invalid CID/password");
     T_EQ_INT(m->ntr, 0); /* a refused login forgets the view */
     ev_simple(m, V2C_EV_KILLED, 0, "bye", 2400);
-    T_EQ_STR(m->st.reason, "disconnected by the server: bye");
+    (void)text_snprintf(said, sizeof said, T(gui_map_events_disconnected_said), "bye");
+    T_EQ_STR(m->st.reason, said);
     gm_free(m);
 }
 

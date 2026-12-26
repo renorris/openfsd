@@ -18,7 +18,7 @@ CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/Versions/A/Co
     _CFBundleGetBundleWithIdentifier _CFBundleGetDataPointerForName _CFBundleGetFunctionPointerForName
     _CFBundleGetMainBundle _CFDataCreate _CFDataGetBytePtr _CFDataGetLength _CFDataGetTypeID
     _CFDictionaryCreateMutable _CFDictionaryGetValue _CFDictionaryGetValueIfPresent
-    _CFDictionarySetValue _CFGetTypeID _CFNumberCreate _CFNumberGetValue _CFRelease _CFRunLoopGetMain
+    _CFDictionarySetValue _CFGetTypeID _CFLocaleCopyPreferredLanguages _CFNumberCreate _CFNumberGetValue _CFRelease _CFRunLoopGetMain
     _CFRunLoopRunInMode _CFStringCompare _CFStringCreateWithCString _CFStringCreateWithCharactersNoCopy
     _CFStringGetCString _CFStringGetLength _CFStringGetMaximumSizeForEncoding
     _CFURLCopyLastPathComponent _CFURLCreateCopyAppendingPathComponent _CFURLGetFileSystemRepresentation

@@ -6,11 +6,14 @@
  * second the phase: 0 offline, 1 connecting, 2 online, 3 reconnecting, 4 closed: the adapter has not said that it is ready,
  * or it stopped. In 4 the connect window does not open, and closes if it is open; asking again (disconnectFromNetwork)
  * brings either phase 0 or the sentence why not.
+ * What a person reads there is in locale/: @WORDS@ in capitals stand for it (UI_WORDS, and rcc.h).
  *
  * A message that begins with U+0002 is about voice: '1' or '0' for whether this network has it, a digit for the radios that
  * transmit (1 COM1, 2 COM2), '1' or '0' for whether the sound page is of use, and a text for the state line. Without voice
  * none comes, and the client looks as it does on a network without voice: no sound page, no switches beside the radios. */
 #include "rcc.h"
+#include "text/adapters.h"
+#include "text/xpilot.h"
 
 #define MAIN "Resources/Views/MainWindow.qml"
 #define CONN "Resources/Views/ConnectWindow.qml"
@@ -21,11 +24,25 @@
 #define SETN "Resources/Views/Settings/SettingsNetwork.qml"
 #define RADIO "Resources/Components/RadioStack.qml"
 
+const ui_word UI_WORDS[] = {
+    {"@STARTING@", TR(xpilot_state_starting)},
+    {"@MODELS@", TR(xpilot_message_models)},
+    {"@CHANGE@", TR(adapters_account_change)},
+    {"@CONNECT@", TR(xpilot_window_connect)},
+    {"@CANCEL@", TR(xpilot_window_cancel)},
+    {"@NOVOICE@", TR(xpilot_message_no_voice)},
+    {"@LNET@", TR(xpilot_window_network)},
+    {"@LNAME@", TR(xpilot_window_name)},
+    {"@LCID@", TR(xpilot_window_cid)},
+    {"@SETTINGS@", TR(xpilot_window_settings)},
+};
+const size_t UI_NWORDS = sizeof UI_WORDS / sizeof UI_WORDS[0];
+
 const ui_edit UI_EDITS[] = {
     /* ---- the main window ---- */
     {MAIN, "title: \"xPilot\"", NULL, ED_REPLACE, "title: \"xPilot - @NET@\""},
     {MAIN, "property bool towerviewConnection: false", NULL, ED_AFTER,
-     "\n    property string openfsdState: \"Starting\""
+     "\n    property string openfsdState: \"@STARTING@\""
      "\n    property int openfsdPhase: 4"
      "\n    property bool openfsdVoice: false"
      "\n    property int openfsdTx: 0"
@@ -62,7 +79,7 @@ const ui_edit UI_EDITS[] = {
      "\n                return"
      "\n            }"},
     {MAIN, "function createCslDownloadWindow() {", NULL, ED_AFTER,
-     "\n        appendMessage(\"To install aircraft models, start xPilot by itself (not from the openfsd app) and enter .downloadcsl there.\", Enum.MessageType.Error)"
+     "\n        appendMessage(\"@MODELS@\", Enum.MessageType.Error)"
      "\n        return"},
     {MAIN, "message.linkify()", NULL, ED_REPLACE,
      "String(message).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\").linkify()"},
@@ -95,7 +112,7 @@ const ui_edit UI_EDITS[] = {
      "\n            renderType: Text.NativeRendering"
      "\n            ToolTip {"
      "\n                visible: openfsdWho.containsMouse"
-     "\n                text: \"Change in the openfsd app\""
+     "\n                text: \"@CHANGE@\""
      "\n                delay: 400"
      "\n                x: parent.width - width"
      "\n                y: -4"
@@ -106,7 +123,7 @@ const ui_edit UI_EDITS[] = {
      "\n                hoverEnabled: true"
      "\n            }"
      "\n        }"},
-    {CONN, "text: \"Connect to VATSIM\"", NULL, ED_REPLACE, "text: \"Connect\""},
+    {CONN, "text: \"Connect to VATSIM\"", NULL, ED_REPLACE, "text: \"@CONNECT@\""},
     {CONN, "id: blueButton", "MouseArea {", ED_AFTER, "\n                    id: openfsdConnect"},
     {FIELD, "property bool initializing: true", NULL, ED_AFTER,
      "\n\n    function openfsdFocus() {"
@@ -116,7 +133,7 @@ const ui_edit UI_EDITS[] = {
 
     /* ---- the toolbar ---- */
     {TOOL, "\"Disconnect\" : \"Connect\"", NULL, ED_REPLACE,
-     "\"Disconnect\" : mainWindow.openfsdPhase === 1 ? \"Cancel\" : \"Connect\""},
+     "\"Disconnect\" : mainWindow.openfsdPhase === 1 ? \"@CANCEL@\" : \"Connect\""},
     {TOOL, "id: btnConnectMouseArea", "if(networkConnected) {", ED_BEFORE,
      "if(mainWindow.openfsdPhase === 4) {"
      "\n                        networkManager.disconnectFromNetwork()"
@@ -133,7 +150,7 @@ const ui_edit UI_EDITS[] = {
     {RADIO, "function onPttPressed() {", NULL, ED_AFTER,
      "\n            if (networkConnected && !mainWindow.openfsdVoice && !mainWindow.openfsdVoiceTold) {"
      "\n                mainWindow.openfsdVoiceTold = true"
-     "\n                appendMessage(\"Voice is not available on this network. Please use text.\", Enum.MessageType.Error)"
+     "\n                appendMessage(\"@NOVOICE@\", Enum.MessageType.Error)"
      "\n            }"
      "\n            return"},
     {RADIO, "networkConnected && isCom1Tx", NULL, ED_REPLACE, "networkConnected && (mainWindow.openfsdTx & 1) !== 0"},
@@ -153,7 +170,7 @@ const ui_edit UI_EDITS[] = {
     {SETN, "spacing: 10", NULL, ED_AFTER,
      "\n"
      "\n        Repeater {"
-     "\n            model: [[\"Network\", \"@NET@\"], [\"Name\", \"@NAME@\"], [\"CID\", \"@CID@\"]]"
+     "\n            model: [[\"@LNET@\", \"@NET@\"], [\"@LNAME@\", \"@NAME@\"], [\"@LCID@\", \"@CID@\"]]"
      "\n            Column {"
      "\n                spacing: 3"
      "\n                Text { text: modelData[0]; color: \"#555555\"; font.pixelSize: 13; renderType: Text.NativeRendering }"
@@ -163,7 +180,7 @@ const ui_edit UI_EDITS[] = {
      "\n        Text {"
      "\n            Layout.preferredWidth: 480"
      "\n            Layout.topMargin: 10"
-     "\n            text: \"Change these in the openfsd app. Settings you change here apply to sessions started from it; xPilot started by itself keeps its own.\""
+     "\n            text: \"@SETTINGS@\""
      "\n            wrapMode: Text.Wrap"
      "\n            color: \"#555555\""
      "\n            font.pixelSize: 13"

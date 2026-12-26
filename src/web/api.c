@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "core/json.h"
+#include "text/web.h"
 #include "v2/msg.h"
 #include "web/internal.h"
 
@@ -15,42 +16,60 @@
 
 /* ---- shared plumbing ---- */
 
+/* Why it failed (fail, fail_store), in the caller's language. */
+static const char *why_text(const wreq *q)
+{
+    if (q->store_why != NULL)
+        return q->store_why;
+    return q->why != NULL ? text_get(q->lang, q->why) : TL(q->lang, web_api_internal);
+}
+
 static void api_finish(wreq *q)
 {
     if (q->disconnect_cid > 0)
-        fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, q->str2[0] ? q->str2 : "Account changed");
+        fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, q->told);
+    if (q->new_language > 0 && q->w->dep.v2 != NULL)
+        v2srv_account_language(q->w->dep.v2, q->new_language, q->str2);
     if (q->status >= 200 && q->status < 300)
         respond_api_ok(q->r, q->status, q->out.len ? &q->out : NULL);
     else if ((q->status == 0 || q->status == 500) && store_unavailable(q->w->dep.d))
         respond_api_error(q->r, 503, store_unavailable(q->w->dep.d)); /* a cluster without a majority */
     else
-        respond_api_error(q->r, q->status ? q->status : 500, q->msg[0] ? q->msg : "internal server error");
+        respond_api_error(q->r, q->status ? q->status : 500, why_text(q));
     wreq_free(q);
 }
 
-static void fail(wreq *q, int status, const char *msg)
+/* install.sh (api_err) tells some of these texts apart by words in them:
+ * locale/en.toml says at each what has to stay. */
+static void fail(wreq *q, int status, text_ref why)
 {
-    size_t n = strlen(msg);
     q->status = status;
-    if (n >= sizeof q->msg)
-        n = sizeof q->msg - 1;
-    memcpy(q->msg, msg, n);
-    q->msg[n] = '\0';
+    q->why = why;
+}
+
+/* 503 when that is what it was: a cluster without a majority. */
+static int fail_store(wreq *q)
+{
+    q->store_why = store_unavailable(q->w->dep.d);
+    if (q->store_why == NULL)
+        return 0;
+    q->status = 503;
+    return 1;
 }
 
 /* Bearer auth gate, with main's messages. */
 static int require(wreq *q, int rating)
 {
     if (q->bearer[0] == '\0') {
-        fail(q, 400, "bad bearer token");
+        fail(q, 400, TR(web_api_no_bearer));
         return 0;
     }
     if (!q->v.authed) {
-        fail(q, 401, "invalid bearer token");
+        fail(q, 401, TR(web_api_bad_bearer));
         return 0;
     }
     if (q->v.u.network_rating < rating) {
-        fail(q, 403, "forbidden");
+        fail(q, 403, TR(web_api_forbidden));
         return 0;
     }
     return 1;
@@ -59,7 +78,7 @@ static int require(wreq *q, int rating)
 static int parse_body(wreq *q, json_tok *t)
 {
     if (json_parse(http_body(q->r), t, MAX_TOKS) < 0 || t[0].kind != JSON_OBJECT) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return -1;
     }
     return 0;
@@ -130,12 +149,19 @@ static void fsdjwt_finish(wreq *q)
         buf_putc(&b, '}');
     } else {
         buf_puts(&b, "{\"success\":false,\"error_msg\":");
-        json_put_string(&b, q->msg);
+        json_put_string(&b, why_text(q));
         buf_putc(&b, '}');
     }
     respond_json(q->r, q->status, &b);
     buf_free(&b);
     wreq_free(q);
+}
+
+static void fsdjwt_too_many(buf *b, text_lang lang)
+{
+    buf_puts(b, "{\"success\":false,\"error_msg\":");
+    json_put_string(b, TL(lang, web_api_fsd_jwt_too_many));
+    buf_putc(b, '}');
 }
 
 static void fsdjwt_work(wreq *q)
@@ -145,25 +171,23 @@ static void fsdjwt_work(wreq *q)
     buf tok;
     if (form_or_json(q->r, "cid", cid_s, sizeof cid_s) != 0 || form_or_json(q->r, "password", pw, sizeof pw) != 0 ||
         slice_to_int(slice_cstr(cid_s), 1, 2147483647, &cid) != 0) {
-        fail(q, 400, "Invalid CID");
+        fail(q, 400, TR(web_api_fsd_jwt_invalid_cid));
         return;
     }
     /* main issued this token without checking the password; we check it. */
     if (auth_check_password(q->w->dep.a, cid, slice_cstr(pw), &q->user) != 0) {
-        if (store_unavailable(q->w->dep.d))
-            fail(q, 503, store_unavailable(q->w->dep.d)); /* a cluster without a majority */
-        else
-            fail(q, 401, "Invalid CID and/or password");
+        if (!fail_store(q))
+            fail(q, 401, TR(web_api_fsd_jwt_wrong));
         return;
     }
     if (q->user.network_rating <= FSD_RATING_SUSPENDED) {
-        fail(q, 403, "Certificate suspended or inactive");
+        fail(q, 403, TR(web_api_fsd_jwt_suspended));
         return;
     }
     buf_init(&tok, 4096);
     if (sign(q, "fsd", &q->user, 300, &tok) != 0) {
         buf_free(&tok);
-        fail(q, 500, "Internal server error");
+        fail(q, 500, TR(web_api_fsd_jwt_internal));
         return;
     }
     json_put_string_n(&q->out, tok.p, tok.len);
@@ -172,6 +196,8 @@ static void fsdjwt_work(wreq *q)
 }
 
 /* ---- POST /api/v1/auth/login, /auth/refresh ---- */
+
+static void login_too_many(buf *b, text_lang lang) { put_api_error(b, TL(lang, web_api_too_many)); }
 
 static void login_work(wreq *q)
 {
@@ -183,7 +209,7 @@ static void login_work(wreq *q)
     if (parse_body(q, t) != 0)
         return;
     if (get_int(t, "cid", 1, 2147483647, &cid) != 0 || get_str(t, "password", pw, sizeof pw) != 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     i = json_get(t, 0, "remember_me");
@@ -191,17 +217,15 @@ static void login_work(wreq *q)
         json_bool(&t[i], &remember);
     if (auth_check_password(q->w->dep.a, (int)cid, slice_cstr(pw), &q->user) != 0 ||
         q->user.network_rating < FSD_RATING_OBSERVER) {
-        if (store_unavailable(q->w->dep.d))
-            fail(q, 503, store_unavailable(q->w->dep.d)); /* a cluster without a majority */
-        else
-            fail(q, 401, "Bad CID and/or password");
+        if (!fail_store(q))
+            fail(q, 401, TR(web_api_login_wrong));
         return;
     }
     buf_init(&a, 4096);
     buf_init(&rf, 4096);
     if (sign(q, "access", &q->user, 15 * 60, &a) != 0 ||
         sign(q, "refresh", &q->user, remember ? 30LL * 24 * 3600 : 24LL * 3600, &rf) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
     } else {
         buf_puts(&q->out, "{\"access_token\":");
         json_put_string_n(&q->out, a.p, a.len);
@@ -223,19 +247,19 @@ static void refresh_work(wreq *q)
     if (parse_body(q, t) != 0)
         return;
     if (get_str(t, "refresh_token", tok, sizeof tok) != 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     settings_jwt_secret(q->w->dep.s, key);
     if (auth_jwt_verify(key, slice_cstr(tok), now_unix(), &c) != 0 || strcmp(c.token_type, "refresh") != 0 ||
         store_user_get(q->w->dep.d, c.cid, &q->user) != 0 || q->user.token_epoch != c.epoch ||
         q->user.network_rating < FSD_RATING_OBSERVER) {
-        fail(q, 401, "bad token");
+        fail(q, 401, TR(web_api_bad_refresh_token));
         return;
     }
     buf_init(&a, 4096);
     if (sign(q, "access", &q->user, 15 * 60, &a) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
     } else {
         buf_puts(&q->out, "{\"access_token\":");
         json_put_string_n(&q->out, a.p, a.len);
@@ -254,15 +278,15 @@ static void user_load_work(wreq *q)
     if (!require(q, FSD_RATING_INACTIVE) || parse_body(q, t) != 0)
         return;
     if (get_int(t, "cid", 1, 2147483647, &cid) != 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     if (cid != q->v.u.cid && q->v.u.network_rating < FSD_RATING_SUPERVISOR) {
-        fail(q, 403, "forbidden");
+        fail(q, 403, TR(web_api_forbidden));
         return;
     }
     if (store_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
-        fail(q, 404, "not found");
+        fail(q, 404, TR(web_api_not_found));
         return;
     }
     put_user(&q->out, &q->user, 0);
@@ -279,16 +303,16 @@ static int apply_user_fields(wreq *q, const json_tok *t, store_user *u, int *pw_
     *pw_changed = 0;
     rc = get_str(t, "password", pw, sizeof pw);
     if (rc < 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return -1;
     }
     if (rc == 0) {
-        if (password_problem(pw) != NULL) {
-            fail(q, 400, password_problem(pw));
+        if (!password_ok(pw)) {
+            fail(q, 400, TR(web_api_password_length));
             return -1;
         }
         if (auth_hash_password(slice_cstr(pw), u->password_hash) != 0) {
-            fail(q, 500, "internal server error");
+            fail(q, 500, TR(web_api_internal));
             return -1;
         }
         *pw_changed = 1;
@@ -296,17 +320,17 @@ static int apply_user_fields(wreq *q, const json_tok *t, store_user *u, int *pw_
     if (get_str(t, "first_name", u->first_name, sizeof u->first_name) < 0 ||
         get_str(t, "last_name", u->last_name, sizeof u->last_name) < 0 ||
         get_str(t, "email", u->email, sizeof u->email) < 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return -1;
     }
     rc = get_int(t, "network_rating", -1, 12, &rating);
     if (rc < 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return -1;
     }
     if (rc == 0) {
         if (rating > q->v.u.network_rating) {
-            fail(q, 403, "cannot grant a network rating higher than your own");
+            fail(q, 403, TR(web_api_rating_too_high));
             return -1;
         }
         u->network_rating = (int)rating;
@@ -325,15 +349,15 @@ static void user_update_work(wreq *q)
     if (!require(q, FSD_RATING_SUPERVISOR) || parse_body(q, t) != 0)
         return;
     if (get_int(t, "cid", 1, 2147483647, &cid) != 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     if (store_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
-        fail(q, 404, "not found");
+        fail(q, 404, TR(web_api_not_found));
         return;
     }
     if (!viewer_can_manage(&q->v, &q->user)) {
-        fail(q, 403, "cannot update user with equal or higher network rating");
+        fail(q, 403, TR(web_api_update_refused));
         return;
     }
     old_rating = q->user.network_rating;
@@ -342,13 +366,13 @@ static void user_update_work(wreq *q)
     if (pw_changed || q->user.network_rating < old_rating)
         q->user.token_epoch++; /* invalidates the user's JWTs */
     if (store_user_update(q->w->dep.d, &q->user) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     if (pw_changed || q->user.network_rating < old_rating) {
         auth_revoke_sessions(q->w->dep.a, q->user.cid, NULL, pw_changed);
         q->disconnect_cid = q->user.cid;
-        memcpy(q->str2, "Your account was changed by a supervisor", 41);
+        q->told = TR(web_disconnect_account_changed);
     }
     put_user(&q->out, &q->user, 0);
     q->status = 200;
@@ -364,13 +388,13 @@ static void user_create_work(wreq *q)
     memset(&q->user, 0, sizeof q->user);
     if (get_int(t, "network_rating", -1, 12, &rating) != 0 || json_get(t, 0, "password") < 0 ||
         t[json_get(t, 0, "password")].kind != JSON_STRING) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     if (apply_user_fields(q, t, &q->user, &pw_changed) != 0)
         return;
     if (store_user_create(q->w->dep.d, &q->user) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     put_user(&q->out, &q->user, 0);
@@ -389,7 +413,7 @@ static void users_list_work(wreq *q)
     if (http_form_get(http_query(q->r), "page", page_s, sizeof page_s) == 0)
         slice_to_int(slice_cstr(page_s), 1, 1000000, &q->page);
     if (store_user_list(q->w->dep.d, query, (q->page - 1) * LIST_PAGE, q->users, LIST_PAGE, &q->n, &q->total) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     buf_puts(&q->out, "{\"users\":[");
@@ -414,23 +438,23 @@ static void user_delete_work(wreq *q)
     if (!require(q, FSD_RATING_SUPERVISOR))
         return;
     if (q->cid == q->v.u.cid) {
-        fail(q, 400, "cannot delete yourself");
+        fail(q, 400, TR(web_api_delete_yourself));
         return;
     }
     if (store_user_get(q->w->dep.d, q->cid, &q->user) != 0) {
-        fail(q, 404, "not found");
+        fail(q, 404, TR(web_api_not_found));
         return;
     }
     if (!viewer_can_manage(&q->v, &q->user)) {
-        fail(q, 403, "cannot delete user with equal or higher network rating");
+        fail(q, 403, TR(web_api_delete_refused));
         return;
     }
     if (store_user_delete(q->w->dep.d, q->cid) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     q->disconnect_cid = q->cid;
-    memcpy(q->str2, "Account deleted", 16);
+    q->told = TR(web_disconnect_account_deleted);
     q->status = 200;
 }
 
@@ -468,7 +492,7 @@ static void config_update_work(wreq *q)
         return;
     arr = json_get(t, 0, "key_value_pairs");
     if (arr < 0 || t[arr].kind != JSON_ARRAY) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     /* Validate every pair before changing anything. */
@@ -476,11 +500,11 @@ static void config_update_work(wreq *q)
         int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value");
         if (ki < 0 || vi < 0 || json_string(&t[ki], key, sizeof key) != 0 ||
             json_string(&t[vi], q->str, sizeof q->str) != 0) {
-            fail(q, 400, "invalid JSON body");
+            fail(q, 400, TR(web_api_invalid_json));
             return;
         }
         if (setting_allowed(key, q->str) != 0) {
-            fail(q, 400, "unknown key or value not allowed");
+            fail(q, 400, TR(web_api_setting_refused));
             return;
         }
     }
@@ -490,11 +514,11 @@ static void config_update_work(wreq *q)
         json_string(&t[vi], q->str, sizeof q->str);
         rc = settings_set(q->w->dep.s, key, q->str);
         if (rc == -2) {
-            fail(q, 400, "unknown key or value too long");
+            fail(q, 400, TR(web_api_setting_too_long));
             return;
         }
         if (rc != 0) {
-            fail(q, 500, "Error writing key/value into persistent storage");
+            fail(q, 500, TR(web_api_setting_not_stored));
             return;
         }
     }
@@ -506,7 +530,7 @@ static void config_rotate_work(wreq *q)
     if (!require(q, FSD_RATING_ADMINISTRATOR))
         return;
     if (settings_rotate_secret(q->w->dep.s) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     store_session_purge(q->w->dep.d, 1LL << 62); /* sign everyone out of the web too */
@@ -549,15 +573,15 @@ static void config_createtoken_work(wreq *q)
     if (!require(q, FSD_RATING_ADMINISTRATOR) || parse_body(q, t) != 0)
         return;
     if (get_str(t, "expiry_date_time", when, sizeof when) != 0 || parse_rfc3339(when, &exp) != 0) {
-        fail(q, 400, "invalid JSON body");
+        fail(q, 400, TR(web_api_invalid_json));
         return;
     }
     if (exp <= now_unix()) {
-        fail(q, 400, "expiry_date_time cannot be in the past");
+        fail(q, 400, TR(web_api_expiry_past));
         return;
     }
     if (auth_api_token_create(q->w->dep.a, q->v.u.cid, "api (config/createtoken)", exp, tok, &q->id) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     buf_puts(&q->out, "{\"token\":");
@@ -568,13 +592,59 @@ static void config_createtoken_work(wreq *q)
 
 /* ---- API tokens (own) ---- */
 
+/* GET, PUT /api/v1/account/language: the language that one's own account
+ * reads openfsd in, and those there are. */
+static void language_work(wreq *q)
+{
+    char tag[STORE_LANGUAGE_MAX] = "";
+    int i;
+    if (!require(q, FSD_RATING_OBSERVER))
+        return;
+    if (slice_eq_cstr(http_method(q->r), "PUT")) {
+        json_tok t[MAX_TOKS];
+        text_lang l = -1;
+        int rc;
+        if (parse_body(q, t) != 0)
+            return;
+        if (get_str(t, "language", tag, sizeof tag) != 0 || (tag[0] != '\0' && (l = text_lang_find(tag)) < 0)) {
+            fail(q, 400, TR(web_api_language_unknown));
+            return;
+        }
+        if (l >= 0)
+            language_tag(l, tag);
+        rc = store_language_set(q->w->dep.d, q->v.u.cid, tag);
+        if (rc != 0) {
+            fail(q, rc == STORE_TOO_OLD ? 409 : 500,
+                 rc == STORE_TOO_OLD ? TR(web_api_language_too_old) : TR(web_api_internal));
+            return;
+        }
+        memcpy(q->str2, tag, sizeof tag);
+        q->new_language = q->v.u.cid;
+    } else if (store_language_get(q->w->dep.d, q->v.u.cid, tag, sizeof tag) != 0) {
+        fail(q, 500, TR(web_api_internal));
+        return;
+    }
+    buf_puts(&q->out, "{\"language\":");
+    json_put_string(&q->out, tag);
+    buf_puts(&q->out, ",\"available\":[");
+    for (i = 0; i < TEXT_LANGS; i++) {
+        buf_puts(&q->out, i ? ",{\"tag\":" : "{\"tag\":");
+        json_put_string(&q->out, text_langs[i].tag);
+        buf_puts(&q->out, ",\"name\":");
+        json_put_string(&q->out, text_langs[i].name);
+        buf_putc(&q->out, '}');
+    }
+    buf_puts(&q->out, "]}");
+    q->status = 200;
+}
+
 static void tokens_list_work(wreq *q)
 {
     int i;
     if (!require(q, FSD_RATING_OBSERVER))
         return;
     if (store_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     buf_puts(&q->out, "{\"tokens\":[");
@@ -619,19 +689,19 @@ static void tokens_create_work(wreq *q)
         return;
     if (get_str(t, "name", name, sizeof name) != 0 || name[0] == '\0' ||
         get_int(t, "expires_in_days", 1, 3650, &days) < 0) {
-        fail(q, 400, "invalid JSON body (need name, optional expires_in_days)");
+        fail(q, 400, TR(web_api_token_fields));
         return;
     }
     {
         int n = 0;
         if (store_token_count(q->w->dep.d, q->v.u.cid, &n) != 0 || n >= MAX_TOKENS_PER_USER) {
-            fail(q, 409, "token limit reached; delete an unused token first");
+            fail(q, 409, TR(web_api_token_limit));
             return;
         }
     }
     if (auth_api_token_create(q->w->dep.a, q->v.u.cid, name, days ? now_unix() + days * 86400 : 0, tok, &q->id) !=
         0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     buf_puts(&q->out, "{\"id\":");
@@ -647,7 +717,7 @@ static void tokens_delete_work(wreq *q)
     if (!require(q, FSD_RATING_OBSERVER))
         return;
     if (store_token_delete(q->w->dep.d, q->cid, q->v.u.cid) != 0) {
-        fail(q, 404, "not found");
+        fail(q, 404, TR(web_api_not_found));
         return;
     }
     q->status = 200;
@@ -658,7 +728,7 @@ static void tokens_delete_work(wreq *q)
 static int plans_enabled(wreq *q)
 {
     if (q->w->dep.fp_relink_s <= 0) {
-        fail(q, 404, "flight plans are kept by the core; prefile there");
+        fail(q, 404, TR(web_api_plans_kept_by_core));
         return 0;
     }
     return 1;
@@ -695,7 +765,7 @@ static void plans_list_work(wreq *q)
     if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q))
         return;
     if (web_plans_load(q) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     buf_puts(&q->out, "{\"flightplans\":[");
@@ -713,7 +783,7 @@ static void plan_get_work(wreq *q)
     if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q))
         return;
     if (store_fp_find(q->w->dep.d, q->v.u.cid, q->str2, now_unix() - q->w->dep.fp_relink_s, &q->fps[0]) != 0) {
-        fail(q, 404, "not found");
+        fail(q, 404, TR(web_api_not_found));
         return;
     }
     put_plan(q, &q->fps[0]);
@@ -724,14 +794,15 @@ static void plan_post_work(wreq *q)
 {
     json_tok t[MAX_TOKS];
     char vals[WEB_PLAN_FIELDS][STORE_PLAN_MAX];
-    const char *f[WEB_PLAN_FIELDS], *why = NULL;
+    const char *f[WEB_PLAN_FIELDS];
+    text_ref why = NULL;
     store_flightplan fp;
     int i, have = 0, rc;
     if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q) || parse_body(q, t) != 0)
         return;
     memset(&fp, 0, sizeof fp);
     if (get_str(t, "callsign", fp.callsign, sizeof fp.callsign) != 0) {
-        fail(q, 400, "callsign must be 2-10 of A-Z, 0-9, - and _");
+        fail(q, 400, TR(web_plans_refused_callsign));
         return;
     }
     for (i = 0; fp.callsign[i]; i++)
@@ -740,7 +811,7 @@ static void plan_post_work(wreq *q)
     for (i = 0; i < WEB_PLAN_FIELDS; i++) {
         rc = get_str(t, web_plan_names[i], vals[i], sizeof vals[i]);
         if (rc < 0) {
-            fail(q, 400, "a flight plan field is not a string or is too long");
+            fail(q, 400, TR(web_api_plan_field));
             return;
         }
         if (rc > 0)
@@ -752,18 +823,18 @@ static void plan_post_work(wreq *q)
         return;
     }
     if (web_plans_load(q) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     for (i = 0; i < q->n; i++)
         have |= strcmp(q->fps[i].callsign, fp.callsign) == 0;
     if (!have && q->n >= WEB_PLANS_PER_ACCOUNT) {
-        fail(q, 409, "flight plan limit reached; delete one first");
+        fail(q, 409, TR(web_api_plan_limit));
         return;
     }
     fp.cid = q->v.u.cid;
     if (store_fp_put(q->w->dep.d, &fp, now_unix()) != 0 || store_fp_get(q->w->dep.d, fp.cid, fp.callsign, &fp) != 0) {
-        fail(q, 500, "internal server error");
+        fail(q, 500, TR(web_api_internal));
         return;
     }
     put_plan(q, &fp);
@@ -775,7 +846,7 @@ static void plan_delete_work(wreq *q)
     if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q))
         return;
     if (store_fp_delete(q->w->dep.d, q->v.u.cid, q->str2) != 0) {
-        fail(q, 404, "not found");
+        fail(q, 404, TR(web_api_not_found));
         return;
     }
     q->status = 200;
@@ -832,11 +903,11 @@ static void kick_finish(wreq *q)
     fsd_online o;
     if (q->status == 200) {
         if (q->str2[0] == '\0') {
-            fail(q, 400, "invalid JSON body");
+            fail(q, 400, TR(web_api_invalid_json));
         } else if (target_find(q->w, q->str2, &o) == 0 && !viewer_can_kick(&q->v, o.cid, o.max_rating)) {
-            fail(q, 403, "cannot kick a user with equal or higher network rating");
-        } else if (target_kick(q->w, q->str2, q->str[0] ? q->str : "Disconnected by a supervisor") != 0) {
-            fail(q, 404, "Callsign not found");
+            fail(q, 403, TR(web_api_kick_refused));
+        } else if (target_kick(q->w, q->str2, q->str) != 0) {
+            fail(q, 404, TR(web_api_callsign_not_found));
         }
         q->str2[0] = '\0';
     }
@@ -847,9 +918,9 @@ static void message_finish(wreq *q)
 {
     if (q->status == 200) {
         if (q->str2[0] == '\0' || q->str[0] == '\0')
-            fail(q, 400, "need callsign and text");
+            fail(q, 400, TR(web_api_need_callsign_and_text));
         else if (target_message(q->w, q->str2, q->str) != 0)
-            fail(q, 404, "Callsign not found");
+            fail(q, 404, TR(web_api_callsign_not_found));
         q->str2[0] = '\0';
     }
     api_finish(q);
@@ -859,7 +930,7 @@ static void broadcast_finish(wreq *q)
 {
     if (q->status == 200) {
         if (q->str[0] == '\0')
-            fail(q, 400, "need text");
+            fail(q, 400, TR(web_api_need_text));
         else
             fsd_broadcast(q->w->dep.fsd, q->str);
         q->str2[0] = '\0';
@@ -887,13 +958,11 @@ int api_route(web *w, http_req *r)
     if (!slice_has_prefix(p, "/api/v1/") && !slice_eq_cstr(p, "/j"))
         return 0;
     if (post && (slice_eq_cstr(p, "/api/v1/fsd-jwt") || slice_eq_cstr(p, "/j"))) {
-        start_password_job(w, r, fsdjwt_work, fsdjwt_finish,
-                           "{\"success\":false,\"error_msg\":\"Too many attempts; try again later\"}");
+        start_password_job(w, r, fsdjwt_work, fsdjwt_finish, fsdjwt_too_many);
         return 1;
     }
     if (post && slice_eq_cstr(p, "/api/v1/auth/login")) {
-        start_password_job(w, r, login_work, api_finish,
-                           "{\"version\":\"v1\",\"err\":\"too many attempts; try again later\",\"data\":null}");
+        start_password_job(w, r, login_work, api_finish, login_too_many);
         return 1;
     }
     if (post && slice_eq_cstr(p, "/api/v1/auth/refresh"))
@@ -916,6 +985,8 @@ int api_route(web *w, http_req *r)
         return start(w, r, config_rotate_work, api_finish, 0);
     if (post && slice_eq_cstr(p, "/api/v1/config/createtoken"))
         return start(w, r, config_createtoken_work, api_finish, 0);
+    if ((get || slice_eq_cstr(m, "PUT")) && slice_eq_cstr(p, "/api/v1/account/language"))
+        return start(w, r, language_work, api_finish, 0);
     if (get && slice_eq_cstr(p, "/api/v1/tokens"))
         return start(w, r, tokens_list_work, api_finish, 0);
     if (post && slice_eq_cstr(p, "/api/v1/tokens"))
@@ -929,7 +1000,7 @@ int api_route(web *w, http_req *r)
     if (slice_has_prefix(p, "/api/v1/flightplans/")) {
         char cs[STORE_CALLSIGN_MAX];
         if (plan_path(p, cs, sizeof cs) != 0) {
-            respond_api_error(r, 404, "not found");
+            respond_api_error(r, 404, TL(request_lang(r, NULL), web_api_not_found));
             return 1;
         }
         if (get)
@@ -945,6 +1016,6 @@ int api_route(web *w, http_req *r)
         return start(w, r, fsdconn_work, broadcast_finish, 0);
     if (slice_has_prefix(p, "/api/v1/data/") || slice_eq_cstr(p, "/api/v1/online") || slice_eq_cstr(p, "/api/v1/live"))
         return 0; /* data_route handles GET; other methods fall through to 404 */
-    respond_api_error(r, 404, "not found");
+    respond_api_error(r, 404, TL(request_lang(r, NULL), web_api_not_found));
     return 1;
 }

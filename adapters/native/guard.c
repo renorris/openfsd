@@ -20,6 +20,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 /* oan_guard.regs: x64 rbx rbp rsi rdi r12-r15 rsp rip; x86 ebx ebp esi edi esp eip, the SEH chain.
  * regs[10] exception code, regs[11] its address. */
 #define REG_CODE 10
@@ -390,7 +393,7 @@ int oan_guard_begin(oan_guard *g)
 static uintptr_t lib_lo, lib_hi;
 static DWORD lib_tls = TLS_OUT_OF_INDEXES; /* a thread of the library: its guard at the bottom */
 static volatile LONG dying, gone;
-static char gone_why[240];              /* written before gone is set */
+static char gone_why[400];              /* written before gone is set */
 static HANDLE gone_event;               /* set for good */
 static SRWLOCK table = SRWLOCK_INIT;
 static CRITICAL_SECTION *locks[LOCKS];  /* all it has; whose one is, it says itself */
@@ -467,7 +470,7 @@ static VOID WINAPI lib_init(CRITICAL_SECTION *c)
         locks[i] = c;
     ReleaseSRWLockExclusive(&table);
     if (i == LOCKS)
-        oan_log("adapter: the library has more locks than are watched");
+        oan_log(TE(adapters_log_library_locks));
 }
 static VOID WINAPI lib_delete(CRITICAL_SECTION *c)
 {
@@ -580,11 +583,12 @@ static DWORD WINAPI lib_thread(void *arg)
     (void)TlsSetValue(lib_tls, NULL);
     code = (DWORD)g.regs[REG_CODE];
     if (code != 0 && code != LIB_GONE) {
-        char at[160], why[240];
+        char at[160], number[16], why[400];
         if (code == EXCEPTION_STACK_OVERFLOW)
             (void)_resetstkoflw();
         oan_describe_address((const void *)g.regs[REG_ADDR], at, sizeof at);
-        (void)snprintf(why, sizeof why, "fault 0x%08lX at %s, in a thread of the library", (unsigned long)code, at);
+        (void)snprintf(number, sizeof number, "0x%08lX", (unsigned long)code);
+        (void)text_snprintf(why, sizeof why, T(adapters_off_fault_library), number, at);
         lib_dies(why);
         oan_disable(why);
     }
@@ -675,7 +679,7 @@ int oan_lib_watch(HMODULE m)
 static int leave(oan_guard *g, char *why, size_t cap)
 {
     DWORD code = (DWORD)g->regs[REG_CODE];
-    char at[160];
+    char at[160], number[16];
     g->active = 0;
     (void)TlsSetValue(tls, g->prev);
     if (code == 0)
@@ -687,7 +691,8 @@ static int leave(oan_guard *g, char *why, size_t cap)
     if (code == EXCEPTION_STACK_OVERFLOW)
         (void)_resetstkoflw();
     oan_describe_address((const void *)g->regs[REG_ADDR], at, sizeof at);
-    (void)snprintf(why, cap, "fault 0x%08lX at %s", (unsigned long)code, at);
+    (void)snprintf(number, sizeof number, "0x%08lX", (unsigned long)code);
+    (void)text_snprintf(why, cap, T(adapters_off_fault), number, at);
     /* in the middle of the library, on a thread that is not its own: the same end */
     if (lib_lo != 0 && ((g->regs[REG_ADDR] >= lib_lo && g->regs[REG_ADDR] < lib_hi) || own_locks(0) > 0)) {
         lib_dies(why);
@@ -698,7 +703,7 @@ static int leave(oan_guard *g, char *why, size_t cap)
 
 void oan_guard_end(oan_guard *g)
 {
-    char why[240];
+    char why[400];
     if (!g->active)
         return;
     if (leave(g, why, sizeof why))
@@ -722,12 +727,12 @@ int oan_soft_begin_always(oan_soft *s, volatile LONG *broken)
 
 void oan_soft_end(oan_soft *s)
 {
-    char why[240];
+    char why[400];
     if (!s->g.active)
         return;
     if (leave(&s->g, why, sizeof why)) {
         InterlockedExchange(s->broken, 1);
-        oan_log("adapter: %s; that part of it is off now", why);
+        oan_log(TE(adapters_log_part_off), why);
     }
     SetLastError(s->g.last_error);
 }

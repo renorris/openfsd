@@ -10,6 +10,7 @@
 #include "core/buf.h"
 #include "core/log.h"
 #include "db/internal.h"
+#include "text/server.h"
 
 /* Pages copied per step: with 4 KiB pages, 16 MiB. A typical openfsd
  * database fits in one step, which copies a single consistent snapshot. */
@@ -20,39 +21,28 @@
 #define MAX_RESTARTS 3
 #define BUSY_RETRIES 500
 
-static void set_err(char *err, size_t cap, const char *a, const char *b)
+/* A message cut at the limit is still worth showing. */
+static void set_err(char *err, size_t cap, const char *s)
 {
-    buf t;
-    if (err == NULL || cap == 0)
-        return;
-    buf_init(&t, cap - 1);
-    buf_puts(&t, a);
-    if (b) {
-        buf_puts(&t, ": ");
-        buf_puts(&t, b);
-    }
-    /* A message cut at the limit is still worth showing. */
-    memcpy(err, t.p ? t.p : "", t.len);
-    err[t.len] = '\0';
-    buf_free(&t);
+    snprintf(err, cap, "%s", s);
 }
 
 /* First row of a PRAGMA that answers "ok" when all is well. */
-static int pragma_ok(sqlite3 *h, const char *sql, char *msg, size_t cap)
+static int pragma_ok(sqlite3 *h, const char *sql, text_lang lang, char *msg, size_t cap)
 {
     sqlite3_stmt *st;
     int ok = 0;
     if (sqlite3_prepare_v2(h, sql, -1, &st, NULL) != SQLITE_OK) {
-        set_err(msg, cap, sqlite3_errmsg(h), NULL);
+        set_err(msg, cap, sqlite3_errmsg(h));
         return -1;
     }
     if (sqlite3_step(st) == SQLITE_ROW) {
         const char *t = (const char *)sqlite3_column_text(st, 0);
         ok = t && strcmp(t, "ok") == 0;
         if (!ok)
-            set_err(msg, cap, t ? t : "no result", NULL);
+            set_err(msg, cap, t ? t : TL(lang, server_db_backup_no_result));
     } else {
-        set_err(msg, cap, sqlite3_errmsg(h), NULL);
+        set_err(msg, cap, sqlite3_errmsg(h));
     }
     sqlite3_finalize(st);
     return ok ? 0 : -1;
@@ -78,7 +68,7 @@ static long long db_size(sqlite3 *h)
 /* Copy src into a new file at tmp. mu (may be NULL) is held around each
  * step when src is a connection other threads use. */
 static int copy_to(sqlite3 *src, mutex_t *mu, const char *tmp, int (*cancel)(void *), void *ctx, long long *bytes,
-                   char *err, size_t cap)
+                   text_lang lang, char *err, size_t cap)
 {
     sqlite3 *dst = NULL;
     sqlite3_backup *b;
@@ -86,13 +76,14 @@ static int copy_to(sqlite3 *src, mutex_t *mu, const char *tmp, int (*cancel)(voi
     int prev_remaining = -1;
     remove(tmp); /* a leftover from an interrupted run */
     if (sqlite3_open_v2(tmp, &dst, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
-        set_err(err, cap, "cannot create the backup file", dst ? sqlite3_errmsg(dst) : "out of memory");
+        text_snprintf(err, cap, TL(lang, server_db_backup_cannot_create),
+                      dst ? sqlite3_errmsg(dst) : TL(lang, server_db_backup_out_of_memory));
         sqlite3_close(dst);
         return -1;
     }
     b = sqlite3_backup_init(dst, "main", src, "main");
     if (b == NULL) {
-        set_err(err, cap, "backup init", sqlite3_errmsg(dst));
+        text_snprintf(err, cap, TL(lang, server_db_backup_cannot_begin), sqlite3_errmsg(dst));
         sqlite3_close(dst);
         remove(tmp);
         return -1;
@@ -113,14 +104,14 @@ static int copy_to(sqlite3 *src, mutex_t *mu, const char *tmp, int (*cancel)(voi
         }
         if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
             if (++busy > BUSY_RETRIES) {
-                set_err(err, cap, "backup step", "database stayed busy");
+                set_err(err, cap, TL(lang, server_db_backup_stayed_busy));
                 break;
             }
             sqlite3_sleep(10);
             continue;
         }
         if (rc != SQLITE_OK) {
-            set_err(err, cap, "backup step", sqlite3_errstr(rc));
+            text_snprintf(err, cap, TL(lang, server_db_backup_step_failed), sqlite3_errstr(rc));
             break;
         }
         {
@@ -132,24 +123,24 @@ static int copy_to(sqlite3 *src, mutex_t *mu, const char *tmp, int (*cancel)(voi
     }
     rc = sqlite3_backup_finish(b);
     if (result == 0 && rc != SQLITE_OK) {
-        set_err(err, cap, "backup finish", sqlite3_errmsg(dst));
+        text_snprintf(err, cap, TL(lang, server_db_backup_finish_failed), sqlite3_errmsg(dst));
         result = -1;
     }
     if (result == 0) {
         char msg[256];
         /* One self-contained file: no -wal next to it to forget. */
         if (sqlite3_exec(dst, "PRAGMA journal_mode = DELETE", NULL, NULL, NULL) != SQLITE_OK) {
-            set_err(err, cap, "backup journal mode", sqlite3_errmsg(dst));
+            text_snprintf(err, cap, TL(lang, server_db_backup_journal_mode_failed), sqlite3_errmsg(dst));
             result = -1;
-        } else if (pragma_ok(dst, "PRAGMA quick_check", msg, sizeof msg) != 0) {
-            set_err(err, cap, "backup failed its check", msg);
+        } else if (pragma_ok(dst, "PRAGMA quick_check", lang, msg, sizeof msg) != 0) {
+            text_snprintf(err, cap, TL(lang, server_db_backup_check_failed), msg);
             result = -1;
         } else if (bytes) {
             *bytes = db_size(dst);
         }
     }
     if (sqlite3_close(dst) != SQLITE_OK && result == 0) {
-        set_err(err, cap, "backup close", "failed");
+        set_err(err, cap, TL(lang, server_db_backup_close_failed));
         result = -1;
     }
     if (result != 0)
@@ -159,23 +150,23 @@ static int copy_to(sqlite3 *src, mutex_t *mu, const char *tmp, int (*cancel)(voi
 
 /* tmp -> dest. rename() replaces dest atomically on POSIX; on Windows it
  * refuses an existing dest, so that one is removed first. */
-static int put_in_place(const char *tmp, const char *dest, char *err, size_t cap)
+static int put_in_place(const char *tmp, const char *dest, text_lang lang, char *err, size_t cap)
 {
     if (rename(tmp, dest) == 0)
         return 0;
     remove(dest);
     if (rename(tmp, dest) == 0)
         return 0;
-    set_err(err, cap, "cannot rename the backup into place", dest);
+    text_snprintf(err, cap, TL(lang, server_db_backup_cannot_rename), dest);
     remove(tmp);
     return -1;
 }
 
-static int tmp_name(const char *dest, char *out, size_t cap, char *err, size_t err_cap)
+static int tmp_name(const char *dest, char *out, size_t cap, text_lang lang, char *err, size_t err_cap)
 {
     size_t n = strlen(dest);
     if (n == 0 || n + 5 > cap) {
-        set_err(err, err_cap, "backup path too long", NULL);
+        set_err(err, err_cap, TL(lang, server_db_backup_path_too_long));
         return -1;
     }
     memcpy(out, dest, n);
@@ -184,23 +175,23 @@ static int tmp_name(const char *dest, char *out, size_t cap, char *err, size_t e
 }
 
 static int backup_from(sqlite3 *src, mutex_t *mu, const char *dest, int (*cancel)(void *), void *ctx,
-                       long long *bytes, char *err, size_t cap)
+                       long long *bytes, text_lang lang, char *err, size_t cap)
 {
     char tmp[4096];
     int rc;
-    if (tmp_name(dest, tmp, sizeof tmp, err, cap) != 0)
+    if (tmp_name(dest, tmp, sizeof tmp, lang, err, cap) != 0)
         return -1;
-    rc = copy_to(src, mu, tmp, cancel, ctx, bytes, err, cap);
+    rc = copy_to(src, mu, tmp, cancel, ctx, bytes, lang, err, cap);
     if (rc != 0)
         return rc;
-    return put_in_place(tmp, dest, err, cap);
+    return put_in_place(tmp, dest, lang, err, cap);
 }
 
-static sqlite3 *open_ro(const char *path, char *err, size_t cap)
+static sqlite3 *open_ro(const char *path, text_lang lang, char *err, size_t cap)
 {
     sqlite3 *h = NULL;
     if (sqlite3_open_v2(path, &h, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
-        set_err(err, cap, path, h ? sqlite3_errmsg(h) : "out of memory");
+        snprintf(err, cap, "%s: %s", path, h ? sqlite3_errmsg(h) : TL(lang, server_db_backup_out_of_memory));
         sqlite3_close(h);
         return NULL;
     }
@@ -216,48 +207,49 @@ int db_backup(store *s, const char *dest, int (*cancel)(void *ctx), void *ctx, l
     sqlite3 *src;
     int rc;
     if (strcmp(store_backend(s), "sqlite") != 0) {
-        set_err(err, err_cap, "backups are for SQLite stores; back up PostgreSQL with its own tools (pg_dump)", NULL);
+        set_err(err, err_cap, TL(TEXT_ENGLISH, server_db_backup_only_sqlite));
         return -1;
     }
     path = sqlite3_db_filename(d->h, "main");
     if (path == NULL || path[0] == '\0') /* in memory: copy through the shared connection */
-        return backup_from(d->h, &d->mu, dest, cancel, ctx, bytes, err, err_cap);
+        return backup_from(d->h, &d->mu, dest, cancel, ctx, bytes, TEXT_ENGLISH, err, err_cap);
     /* A connection of our own: in WAL mode its reads never block the
      * server's writes, and the server's lock is never held. */
-    src = open_ro(path, err, err_cap);
+    src = open_ro(path, TEXT_ENGLISH, err, err_cap);
     if (src == NULL)
         return -1;
-    rc = backup_from(src, NULL, dest, cancel, ctx, bytes, err, err_cap);
+    rc = backup_from(src, NULL, dest, cancel, ctx, bytes, TEXT_ENGLISH, err, err_cap);
     sqlite3_close(src);
     return rc;
 }
 
-int db_backup_file(const char *src_path, const char *dest, long long *bytes, char *err, size_t err_cap)
+int db_backup_file(const char *src_path, const char *dest, long long *bytes, text_lang lang, char *err,
+                   size_t err_cap)
 {
     sqlite3 *src;
     int rc;
     char msg[256];
-    src = open_ro(src_path, err, err_cap);
+    src = open_ro(src_path, lang, err, err_cap);
     if (src == NULL)
         return -1;
     /* Refuse what is not a database before creating anything. */
-    if (pragma_ok(src, "PRAGMA quick_check", msg, sizeof msg) != 0) {
-        set_err(err, err_cap, src_path, msg);
+    if (pragma_ok(src, "PRAGMA quick_check", lang, msg, sizeof msg) != 0) {
+        snprintf(err, err_cap, "%s: %s", src_path, msg);
         sqlite3_close(src);
         return -1;
     }
-    rc = backup_from(src, NULL, dest, NULL, NULL, bytes, err, err_cap);
+    rc = backup_from(src, NULL, dest, NULL, NULL, bytes, lang, err, err_cap);
     sqlite3_close(src);
     return rc;
 }
 
-int db_check_file(const char *path, char *msg, size_t cap)
+int db_check_file(const char *path, text_lang lang, char *msg, size_t cap)
 {
-    sqlite3 *h = open_ro(path, msg, cap);
+    sqlite3 *h = open_ro(path, lang, msg, cap);
     int rc;
     if (h == NULL)
         return -1;
-    rc = pragma_ok(h, "PRAGMA integrity_check", msg, cap);
+    rc = pragma_ok(h, "PRAGMA integrity_check", lang, msg, cap);
     sqlite3_close(h);
     return rc;
 }
@@ -283,7 +275,7 @@ int db_image(store *s, buf *out)
     mutex_unlock(&d->mu);
     if (p == NULL || sz <= 0) {
         sqlite3_free(p);
-        log_error("db: cannot take a database image");
+        log_error(TE(server_db_log_no_image));
         return -1;
     }
     buf_put(out, p, (size_t)sz);
@@ -319,7 +311,7 @@ int db_set_level(store *s, int schema, int level)
     mutex_unlock(&d->mu);
     buf_free(&q);
     if (rc != 0)
-        log_error("db: moving the replica to schema %d (level %d) failed", schema, level);
+        log_error(TE(server_db_log_level_failed), schema, level);
     return rc;
 }
 
@@ -347,12 +339,12 @@ int db_replace(store *s, const void *image, size_t n, int schema)
     }
     if (sqlite3_deserialize(mem, "main", copy, (sqlite3_int64)n, (sqlite3_int64)n,
                             SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY) != SQLITE_OK) {
-        log_error("db: snapshot image rejected: %s", sqlite3_errmsg(mem));
+        log_error(TE(server_db_log_image_rejected), sqlite3_errmsg(mem));
         sqlite3_close(mem);
         return -1;
     }
-    if (pragma_ok(mem, "PRAGMA quick_check", msg, sizeof msg) != 0) {
-        log_error("db: snapshot image fails its check: %s", msg);
+    if (pragma_ok(mem, "PRAGMA quick_check", TEXT_ENGLISH, msg, sizeof msg) != 0) {
+        log_error(TE(server_db_log_image_damaged), msg);
         sqlite3_close(mem);
         return -1;
     }
@@ -364,13 +356,13 @@ int db_replace(store *s, const void *image, size_t n, int schema)
             rc = 0;
     }
     if (rc != 0)
-        log_error("db: restoring a snapshot image failed: %s", sqlite3_errmsg(d->h));
+        log_error(TE(server_db_log_image_not_restored), sqlite3_errmsg(d->h));
     /* An image of an older schema: bring it up to the group's, the same way
      * on every member (migrations are deterministic). */
     if (schema > 0 && schema <= DB_SCHEMA_VERSION)
         d->target = schema;
     if (rc == 0 && db_migrate(d) != 0) {
-        log_error("db: migrating a restored snapshot image failed");
+        log_error(TE(server_db_log_image_not_migrated));
         rc = -1;
     }
     mutex_unlock(&d->mu);

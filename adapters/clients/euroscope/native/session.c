@@ -21,6 +21,7 @@
 #include "radio.h"
 #include "voice.h"
 #include "names.h"
+#include "text/euroscope.h"
 
 int(OAN_THISCALL *o_disconnect)(void *);
 void(OAN_THISCALL *o_sink)(void *, const es_str *, int, void *, const es_str *);
@@ -55,31 +56,36 @@ const char *es_own(void) { return g.own; }
 
 const char *es_state_text(void)
 {
-    static char t[440];
+    static char t[800];
     switch (g.state) {
-    case S_LOGIN: snprintf(t, sizeof t, "Connecting as %s ...", g.own); break;
+    case S_LOGIN: text_snprintf(t, sizeof t, T(euroscope_state_connecting), g.own); break;
     case S_ON:
-        snprintf(t, sizeof t,
-                 g.lost      ? "Reconnecting, your session is kept (%s)"
-                 : g.nowhere ? "Online as %s, without a position: open a sector file"
-                             : "Online as %s",
-                 g.own);
+        text_snprintf(t, sizeof t,
+                      g.lost      ? T(euroscope_state_reconnecting)
+                      : g.nowhere ? T(euroscope_state_online_nowhere)
+                                  : T(euroscope_state_online),
+                      g.own);
         break;
-    case S_ENDING: snprintf(t, sizeof t, "%s", g.again ? "Connecting again ..." : "Disconnecting ..."); break;
-    default: snprintf(t, sizeof t, g.why[0] ? "Offline: %s" : "Offline", g.why); break;
+    case S_ENDING:
+        snprintf(t, sizeof t, "%s", g.again ? T(euroscope_state_connecting_again) : T(euroscope_state_disconnecting));
+        break;
+    default:
+        if (g.why[0])
+            text_snprintf(t, sizeof t, T(euroscope_state_offline_why), g.why);
+        else
+            snprintf(t, sizeof t, "%s", T(euroscope_state_offline));
+        break;
     }
     return t;
 }
 
 /* The program has no sector file, so it does not know where the user sits (out.c).
  * In its message window alone this is easily missed, and nothing works without it. */
-#define NOWHERE_TEXT "EuroScope does not know where you are, so you see no traffic and nobody sees you.\n\n" \
-                     "Open a sector file: OPEN SCT, Load Sector File. Your position follows by itself."
 static void nowhere_box(void *arg)
 {
     (void)arg;
     if (g.nowhere)
-        MessageBoxA(GetActiveWindow(), NOWHERE_TEXT, "EuroScope", MB_OK | MB_ICONINFORMATION);
+        es_ui_box(T(euroscope_nowhere));
 }
 void es_session_nowhere(int nowhere)
 {
@@ -87,7 +93,7 @@ void es_session_nowhere(int nowhere)
         return;
     g.nowhere = nowhere;
     if (nowhere) {
-        es_say(NOWHERE_TEXT);
+        es_say(T(euroscope_nowhere));
         oan_post(nowhere_box, NULL);
     }
     es_ui_state();
@@ -145,7 +151,7 @@ static void *slot(void *obj, int offset) { return *(void **)(*(char **)obj + off
 void es_say(const char *text)
 {
     void *chat = es_service(ES_CHAT);
-    char line[512];
+    char line[1000];
     es_clean(line, sizeof line, text, 0);
     if (chat && a_message)
         ((message_fn)a_message)(chat, "Message", "", line, 1, 1, 1, 1, 0, 0, NULL);
@@ -211,7 +217,7 @@ static void login(void)
 {
     char *conn = (char *)g.st + ES_ST_CONN;
     oa_login l;
-    char callsign[16];
+    char callsign[16], text[800];
     int facility = *(int *)(conn + ES_C_FACILITY);
     es_clean(callsign, sizeof callsign, es_std(conn + ES_C_CALLSIGN), ' ');
     memset(&l, 0, sizeof l);
@@ -226,8 +232,9 @@ static void login(void)
     if (oan_connect(&l) != 0) {
         g.state = S_OFF;
         own_set("");
-        snprintf(g.why, sizeof g.why, "the callsign is not valid (2 to 10 letters, digits, - or _).");
-        es_say("Not connected: the callsign is not valid (2 to 10 letters, digits, - or _).");
+        snprintf(g.why, sizeof g.why, "%s", T(euroscope_callsign_invalid));
+        text_snprintf(text, sizeof text, T(euroscope_not_connected), g.why);
+        es_say(text);
         es_ui_state();
         return;
     }
@@ -247,7 +254,7 @@ void es_session_connect(void *st)
     else if (g.state == S_OFF)
         login();
     else
-        es_say("Already connecting.");
+        es_say(T(euroscope_connecting_already));
 }
 
 /* The user wants a fresh session: the same position, with the info lines as they are now. */
@@ -313,15 +320,15 @@ static void on_online(void)
 static void on_offline(const oa_event *ev)
 {
     int was = g.state;
-    char text[400];
+    char text[800];
     g.state = S_OFF;
     if (was == S_LOGIN || was == S_ON) {
         if (was == S_LOGIN)
             auth_flag(0);
         else
             o_disconnect(g.st);
-        es_clean(g.why, sizeof g.why, ev->text && ev->text[0] ? ev->text : "the session ended.", 0);
-        snprintf(text, sizeof text, "%s%.360s", was == S_LOGIN ? "Not connected: " : "Disconnected: ", g.why);
+        es_clean(g.why, sizeof g.why, ev->text && ev->text[0] ? ev->text : T(euroscope_session_ended), 0);
+        text_snprintf(text, sizeof text, was == S_LOGIN ? T(euroscope_not_connected) : T(euroscope_disconnected), g.why);
         es_say(text);
     }
     own_set("");
@@ -398,7 +405,7 @@ static void aircraft(const oa_peer *p, const oa_pose *q)
     if (!loaded) { /* let go of the only reference: strong, then weak */
         ((void(OAN_THISCALL *)(void *))slot(pos.ctl, 0))(pos.ctl);
         ((void(OAN_THISCALL *)(void *))slot(pos.ctl, 4))(pos.ctl);
-        oan_log("an aircraft position was not taken");
+        oan_log(TE(euroscope_log_aircraft));
         return;
     }
     /* by value: the callee owns the reference now */
@@ -696,14 +703,14 @@ void es_on_event(const oa_event *ev)
             on_online();
         else if (g.state == S_ON) {
             g.lost = 0;
-            es_say("Online again. Your session was kept.");
+            es_say(T(euroscope_online_again));
             es_ui_state();
         }
         return;
     case OA_EV_RECONNECTING:
         if (g.state == S_ON) {
             g.lost = 1;
-            es_say("Reconnecting. Your session is kept, and the traffic stays on the screen.");
+            es_say(T(euroscope_reconnecting));
             es_ui_state();
         }
         return;

@@ -72,7 +72,7 @@ mkdir -p "$obj"
 # Neither where this checkout is nor where the client's part is shows in what is built; the last match
 # wins, and the client's part is below the checkout.
 maps="-ffile-prefix-map=$root=. -ffile-prefix-map=$src=$id"
-cflags="-O2 -g $maps -Wall -Wextra $archflags -I$root/src -I$root/adapters/native -DOA_USE_DLL $(conf CFLAGS)"
+cflags="-O2 -g $maps -Wall -Wextra $archflags -I$root/src -I$nat/gen -I$root/adapters/native -DOA_USE_DLL $(conf CFLAGS)"
 objs=''
 if [ $faults = 1 ]; then # it stands before the glue, which gets another name
     # shellcheck disable=SC2086
@@ -121,12 +121,16 @@ for f in "$src"/*.c "$src"/*.cpp $voice; do
 done
 [ -n "${objs#"$obj/test-fault.o"}" ] || die "no glue in $src"
 
+# The words that the client's own part says ([ID] in locale/en.toml); the tests' sample client has none.
+text=$nat/gen/text/$id.o
+[ -f "$text" ] || text=
+
 # Static runtimes: Windows has no libgcc, libstdc++ or winpthread DLLs.
 # shellcheck disable=SC2086
 $triple-g++ -shared -static -static-libgcc -static-libstdc++ -Wl,--kill-at -o "$obj/openfsd-$id.dll" \
-    $objs $wraps "$obj/product.c.o" "$nat/sweatbox-res.o" "$nat/libhost.a" ${voice:+"$nat/libcodec.a"} "$implib" $(conf LIBS) ${libs:-} -luser32 -lgdi32 -lcomctl32 -ladvapi32
+    $objs $wraps "$obj/product.c.o" $text "$nat/sweatbox-res.o" "$nat/libhost.a" ${voice:+"$nat/libcodec.a"} "$implib" $(conf LIBS) ${libs:-} -luser32 -lgdi32 -lcomctl32 -ladvapi32
 $triple-gcc -static -static-libgcc -mwindows -municode -o "$obj/openfsd-$id.exe" \
-    "$nat/adapters/native/launch.o" "$nat/launch-res.o" "$obj/product.c.o" "$nat/liblaunch.a" \
+    "$nat/adapters/native/launch.o" "$nat/launch-res.o" "$obj/product.c.o" $text "$nat/liblaunch.a" \
     -lshell32 -ladvapi32 -luser32 -lole32 -luuid -lbcrypt
 # not strip: some versions leave a string table for the one long section name
 strip() { $triple-objcopy --strip-all --long-section-names=disable "$1" "$2"; }

@@ -32,8 +32,8 @@
 /* The callbacks run on the home thread. */
 typedef struct {
     const char *name;             /* the client's */
-    const char *list_says;        /* what its own list does for voice: a sentence or two at the window's foot */
-    const char *no_primary;       /* how to get a primary frequency there: a sentence or two */
+    const char *const *list_says; /* TR(key), what its own list does for voice: a sentence or two at the window's foot */
+    const char *const *no_primary; /* TR(key), how to get a primary frequency there: a sentence or two */
     int dark;                     /* the window's colours */
     void (*poll)(void);           /* five times a second */
     void (*announce)(void);       /* oan_voice_freqs has changed: oa_set_controller */

@@ -14,6 +14,7 @@
 #include "core/thread.h"
 #include "crypto/crypto.h"
 #include "net/fs.h"
+#include "text/adapter.h"
 #include "v2/msg.h"
 
 int astate_path(const astate *s, const char *name, char *out, size_t cap)
@@ -86,7 +87,7 @@ int astate_load(astate *s, const char *dir)
     n = fread(data, 1, sizeof data, f);
     fclose(f);
     if (n == sizeof data) {
-        log_error("adapter: %s is too long", path);
+        log_error(TE(adapter_log_too_long), path);
         return -1;
     }
     while (off < n) {
@@ -130,7 +131,7 @@ int astate_save(const astate *s)
         return -1;
     f = file_open(tmp, "wb");
     if (f == NULL) {
-        log_error("adapter: cannot write %s", tmp);
+        log_error(TE(adapter_log_cannot_write), tmp);
         return -1;
     }
     ok = fputs("# openfsd adapter settings\n", f) >= 0;
@@ -144,7 +145,7 @@ int astate_save(const astate *s)
     if (fclose(f) != 0)
         ok = 0;
     if (!ok || file_move(tmp, path) != 0) {
-        log_error("adapter: cannot write %s", path);
+        log_error(TE(adapter_log_cannot_write), path);
         (void)file_remove(tmp);
         return -1;
     }
@@ -218,7 +219,7 @@ int astate_device_key(const astate *s, uint8_t secret[64])
     uint8_t pub[32];
     int created = 0;
     if (fs_mkdir_utf8(s->dir) != 0) {
-        log_error("adapter: cannot create %s", s->dir);
+        log_error(TE(adapter_log_cannot_create), s->dir);
         return -1;
     }
     if (astate_path(s, "device.key", path, sizeof path) != 0)
@@ -226,7 +227,7 @@ int astate_device_key(const astate *s, uint8_t secret[64])
     if (keys_load_or_create_identity(path, pub, secret, &created) != 0)
         return -1;
     if (created)
-        log_info("adapter: new device key in %s", path);
+        log_info(TE(adapter_log_new_key), path);
     return 0;
 }
 
@@ -474,7 +475,7 @@ int astate_resume_read(const char *path, long long unix_now, astate_resume *out)
     r = r == 0 ? astate_resume_valid(text, n, unix_now, out) : 0; /* one that is not ours alone is left as it is */
     crypto_wipe_mem(text, sizeof text);
     if (r < 0)
-        log_info("adapter: the saved session in %s has expired or is unreadable; logging in afresh", path);
+        log_info(TE(adapter_log_session_expired), path);
     return r;
 }
 
@@ -485,5 +486,5 @@ void astate_remember(astate *s, const char *network, uint32_t cid, int registere
     if (astate_set_device(s, network, cid, registered) == 0)
         (void)astate_save(s);
     if (registered)
-        log_info("adapter: device key registered; the next logins send no password");
+        log_info(TE(adapter_log_key_registered));
 }

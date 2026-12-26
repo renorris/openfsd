@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/text.h"
 #include "gui/adapters.h"
 #include "gui/clistat.h"
 #include "gui/geo.h"
@@ -32,6 +33,7 @@
 #include "gui/settings.h"
 #include "gui/voiceset.h"
 #include "gui/widgets.h"
+#include "text/gui.h"
 
 /* ==== the map window ==================================================================== */
 
@@ -105,14 +107,15 @@ enum {
     GUI_LREQ_CLIENT,    /* start client req_index (adapters.h) on it */
     GUI_LREQ_DIR,       /* client req_index is in dir_text ("" to look for it again) */
     GUI_LREQ_JOIN,      /* the join page: yes */
-    GUI_LREQ_JOIN_NO
+    GUI_LREQ_JOIN_NO,
+    GUI_LREQ_LANGUAGE   /* req_index: a text_lang, -1 automatic */
 };
 /* One of a network's windows (GUI_WIN_*), as its status file says (mapstat.h). */
 enum { GUI_MAP_NONE = 0, GUI_MAP_STARTING, GUI_MAP_CONNECTING, GUI_MAP_ONLINE, GUI_MAP_RECONNECTING,
        GUI_MAP_FAILED };
 /* Whether the selected network's account works. */
 enum { GUI_SIGN_NONE = 0, GUI_SIGN_CHECKING, GUI_SIGN_OK, GUI_SIGN_FAILED };
-enum { GUI_PAGE_NET = 0, GUI_PAGE_VOICE, GUI_PAGE_PROGRAMS, GUI_PAGE_JOIN };
+enum { GUI_PAGE_NET = 0, GUI_PAGE_VOICE, GUI_PAGE_PROGRAMS, GUI_PAGE_JOIN, GUI_PAGE_LANGUAGE };
 /* What a clicked join link asks (request.h). */
 enum { GUI_JOIN_NEW = 0, GUI_JOIN_MOVED, GUI_JOIN_BAD, GUI_JOIN_FULL };
 #define GUI_NETS 16
@@ -129,11 +132,12 @@ typedef struct {
     int win[GUI_WINS][GUI_NETS]; /* GUI_MAP_* of each network's windows */
     int nnet, sel;
     int page;          /* GUI_PAGE_* */
-    char store[48];    /* the OS key store's name, "" if there is none */
+    int language;      /* the one the user chose (text_lang), -1 automatic */
+    int store;         /* the OS key store: PLAT_STORE_* (platform.h) */
     int saved;         /* a password is saved for the selected network's account */
-    char win_text[GUI_WINS][160]; /* the selected network's windows, in words */
+    char win_text[GUI_WINS][400]; /* the selected network's windows, in words */
     int sign;          /* GUI_SIGN_* */
-    char sign_text[200]; /* FAILED: why */
+    char sign_text[400]; /* FAILED: why */
     gui_client cl[GAD_COUNT];
     int show_all;      /* also the clients that are not here */
     int dir_for;       /* the client whose folder is being typed, + 1; 0 none */
@@ -154,7 +158,7 @@ typedef struct {
     int state;       /* GUI_UPD_* */
     char version[64];
     int percent;     /* downloading: 0..100, -1 unknown */
-    char why[200];   /* failed */
+    char why[400];   /* failed */
     int request;     /* GUI_UREQ_* */
 } gui_update;
 
@@ -166,7 +170,7 @@ enum { GUI_PREQ_NONE = 0, GUI_PREQ_CHECK, GUI_PREQ_REMOVE };
 typedef struct {
     char id[16];
     char title[48];
-    char about[120];
+    char about[400];
     char installed[64]; /* "" when it is not */
     int state;          /* GUI_AD_* */
     int percent;        /* GUI_AD_WORKING: 0..100, -1 unknown */
@@ -175,7 +179,7 @@ typedef struct {
 typedef struct {
     char version[64]; /* this client's */
     int release;      /* a release build: it updates itself */
-    char note[160];   /* the last update check */
+    char note[400];   /* the last update check */
     gui_adapter ad[GUI_ADAPTERS];
     int nad;
     int request;      /* GUI_PREQ_* */
@@ -206,7 +210,7 @@ typedef struct {
     gui_update upd;
     gui_programs prog;
     gui_voice voice;
-    char form_error[160];
+    char form_error[400];
     int settings_open; /* the network's connection settings are unfolded */
     int account_open;  /* ... and its account */
     int settings_for;  /* ... for this network (they fold when another is chosen) */
@@ -216,9 +220,9 @@ typedef struct {
     int tab;           /* the account field Tab goes to next frame: 1 CID, 2 password, 3 name */
 } gui_lwin;
 
+#define GUI_P2P_NONE T(gui_common_p2p_none)
 /* The map's callsign when the user gives none: from the CID, so that two
  * users do not meet on the same one. */
-#define GUI_P2P_NONE "This network doesn't offer direct connections. Your traffic goes through the server."
 void gui_map_label(const char *cid, char out[V2_LABEL_MAX + 1u]);
 void gui_launcher_init(gui_lwin *g);
 void gui_launcher_free(gui_lwin *g);

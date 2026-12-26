@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "sweatbox/text.h"
+#include "text/sweatbox.h"
 
 /* What one sweep looks at. The most that an airport of X-Plane's needs is
  * 45000 comparisons and 3200 pairs. */
@@ -471,11 +472,11 @@ void sbx_say_too_much(sbx_issues *is, int line, int points)
 {
     if (points)
         sbx_issue_add_code(is, SBX_I_TOO_MUCH, SBX_ERROR, line, -1, -1, -1,
-                           "The runways and taxiways have more than %u points together. Leave out points where they are straight.",
+                           TL(sbxt_lang(is), sweatbox_joints_points),
                            SBX_APT_MAX_WAY_POINTS);
     else
         sbx_issue_add_code(is, SBX_I_TOO_MUCH, SBX_ERROR, line, -1, -1, -1,
-                           "The runways and taxiways meet in too many places, or lie on each other. Draw each taxiway once.");
+                           "%s", TL(sbxt_lang(is), sweatbox_joints_crossings));
 }
 
 void sbx_refuse_too_much(sbx_issues *is, int line, int points)

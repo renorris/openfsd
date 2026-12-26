@@ -26,11 +26,15 @@
 
 #include <string.h>
 
+#include "core/text.h"
 #include "crypto/aead.h"
+#include "gui/lang.h"
+#include "gui/platform.h"
 #include "gui/settings.h"
+#include "text/gui.h"
 
 #define NAV_W 248.0f
-#define FOOT_H 120.0f
+#define FOOT_H (TEXT_LANGS > 1 ? 156.0f : 120.0f)
 #define LABEL_W GUI_LABEL_W
 
 void gui_launcher_init(gui_lwin *g)
@@ -103,7 +107,7 @@ static void draw_nav(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
         nk_layout_row_dynamic(ctx, g->f.small->height + 8.0f, 1);
         b = nk_widget_bounds(ctx);
         gw_skip(ctx, 1);
-        gw_text(cv, b.x + 8.0f, b.y + 2.0f, "NETWORKS", g->f.small, GW_FAINT);
+        gw_text(cv, b.x + 8.0f, b.y + 2.0f, T(gui_launcher_networks), g->f.small, GW_FAINT);
         for (i = 0; i < l->nnet; i++) {
             struct nk_rect rr;
             char fit[64];
@@ -122,7 +126,7 @@ static void draw_nav(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
                        map_color(l->win[l->win[GUI_WIN_MAP][i] != GUI_MAP_NONE ? GUI_WIN_MAP : GUI_WIN_SWEATBOX][i]));
             else
                 nk_stroke_circle(cv, nk_rect(rr.x + 10.0f, rr.y + rr.h / 2.0f - 4.0f, 8.0f, 8.0f), 1.0f, GW_FAINT);
-            gw_fit(g->f.ui, l->title[i][0] ? l->title[i] : "Untitled network", rr.w - 40.0f, fit, sizeof fit);
+            gw_fit(g->f.ui, l->title[i][0] ? l->title[i] : T(gui_launcher_untitled), rr.w - 40.0f, fit, sizeof fit);
             gw_text(cv, rr.x + 28.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f - up, fit, g->f.ui,
                     sel ? GW_TEXT : GW_DIM);
             if (l->where[i][0]) {
@@ -139,7 +143,7 @@ static void draw_nav(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
             }
             cv = nk_window_get_canvas(ctx);
             gw_text(cv, rr.x + 9.0f, rr.y + (rr.h - g->f.bold->height) / 2.0f - 2.0f, "+", g->f.bold, GW_ACCENT);
-            gw_text(cv, rr.x + 28.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, "Add a network", g->f.ui,
+            gw_text(cv, rr.x + 28.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, T(gui_launcher_add), g->f.ui,
                     GW_ACCENT);
         }
     }
@@ -159,31 +163,32 @@ static void draw_nav_foot(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
     if (nk_begin(ctx, "nav-foot", r, NK_WINDOW_NO_SCROLLBAR)) {
         struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
         struct nk_rect rr;
-        char z[96];
-        size_t n;
+        char z[200];
         nk_stroke_line(cv, r.x, r.y + 0.5f, r.x + r.w, r.y + 0.5f, 1.0f, GW_LINE);
         if (gw_row(ctx, 34.0f, l->page == GUI_PAGE_VOICE, &rr))
             l->page = GUI_PAGE_VOICE;
-        gw_text(nk_window_get_canvas(ctx), rr.x + 10.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, "Voice", g->f.ui,
+        gw_text(nk_window_get_canvas(ctx), rr.x + 10.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, T(gui_voice_title), g->f.ui,
                 l->page == GUI_PAGE_VOICE ? GW_TEXT : GW_DIM);
         if (gw_row(ctx, 34.0f, l->page == GUI_PAGE_PROGRAMS, &rr))
             l->page = GUI_PAGE_PROGRAMS;
         cv = nk_window_get_canvas(ctx);
-        gw_text(cv, rr.x + 10.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, "Updates and adapters", g->f.ui,
+        gw_text(cv, rr.x + 10.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, T(gui_launcher_updates), g->f.ui,
                 l->page == GUI_PAGE_PROGRAMS ? GW_TEXT : GW_DIM);
         if (g->upd.state == GUI_UPD_READY || g->upd.state == GUI_UPD_FAILED)
             gw_dot(cv, rr.x + rr.w - 14.0f, rr.y + rr.h / 2.0f, 4.0f, g->upd.state == GUI_UPD_READY ? GW_ACCENT : GW_WARN);
-        memcpy(z, "openfsd client ", 16u);
-        n = strlen(g->prog.version);
-        if (n > sizeof z - 16u)
-            n = sizeof z - 16u;
-        memcpy(z + 15, g->prog.version, n);
-        z[15 + n] = '\0';
+        if (TEXT_LANGS > 1) { /* else there is nothing to choose */
+            if (gw_row(ctx, 34.0f, l->page == GUI_PAGE_LANGUAGE, &rr))
+                l->page = GUI_PAGE_LANGUAGE;
+            cv = nk_window_get_canvas(ctx);
+            gw_text(cv, rr.x + 10.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, T(gui_launcher_language_title), g->f.ui,
+                    l->page == GUI_PAGE_LANGUAGE ? GW_TEXT : GW_DIM);
+        }
+        text_snprintf(z, sizeof z, T(gui_launcher_version), g->prog.version);
         nk_layout_row_dynamic(ctx, g->f.small->height + 8.0f, 1);
         rr = nk_widget_bounds(ctx);
         gw_skip(ctx, 1);
         {
-            char fit[96];
+            char fit[200];
             gw_fit(g->f.small, z, rr.w - 14.0f, fit, sizeof fit);
             gw_text(cv, rr.x + 10.0f, rr.y + 4.0f, fit, g->f.small, GW_FAINT);
         }
@@ -199,18 +204,14 @@ static void draw_nav_foot(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
 static void draw_update(gui_lwin *g, struct nk_context *ctx)
 {
     gui_update *u = &g->upd;
-    char z[256];
-    gm_str s;
+    char z[600];
     if (u->state == GUI_UPD_NONE)
         return;
     if (!gw_card_begin(ctx, "update", 62.0f))
         return;
-    gm_str_init(&s, z, sizeof z);
     if (u->state == GUI_UPD_DOWNLOADING) {
         static const float cols[] = {0.62f, 0.38f};
-        gm_str_puts(&s, "Downloading openfsd client ");
-        gm_str_puts(&s, u->version);
-        gm_str_puts(&s, "\xe2\x80\xa6");
+        text_snprintf(z, sizeof z, T(gui_launcher_update_downloading), u->version);
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, cols);
         gw_label(ctx, z, g->f.ui, GW_DIM, NK_TEXT_LEFT);
         if (u->percent >= 0) {
@@ -221,35 +222,30 @@ static void draw_update(gui_lwin *g, struct nk_context *ctx)
         }
     } else if (u->state == GUI_UPD_READY) {
         static const float cols[] = {0.43f, 0.21f, 0.20f, 0.16f};
-        gm_str_puts(&s, "Version ");
-        gm_str_puts(&s, u->version);
-        gm_str_puts(&s, " is ready");
+        text_snprintf(z, sizeof z, T(gui_launcher_update_ready), u->version);
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 4, cols);
         gw_label(ctx, z, g->f.bold, GW_TEXT, NK_TEXT_LEFT);
-        if (gw_button_primary(ctx, "Restart now", 1))
+        if (gw_button_primary(ctx, T(gui_launcher_update_restart), 1))
             u->request = GUI_UREQ_RESTART;
-        if (gw_button(ctx, "When I quit", 1))
+        if (gw_button(ctx, T(gui_launcher_update_on_quit), 1))
             u->request = GUI_UREQ_ON_QUIT;
-        if (gw_button_flat(ctx, "Skip it", GW_DIM))
+        if (gw_button_flat(ctx, T(gui_launcher_update_skip), GW_DIM))
             u->request = GUI_UREQ_SKIP;
     } else {
         static const float cols[] = {0.60f, 0.24f, 0.16f};
-        gm_str_puts(&s, "Couldn't update to ");
-        gm_str_puts(&s, u->version);
-        gm_str_puts(&s, ": ");
-        gm_str_puts(&s, u->why);
+        text_snprintf(z, sizeof z, T(gui_launcher_update_failed), u->version, u->why);
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 3, cols);
         {
-            char fit[256];
+            char fit[600];
             struct nk_rect b = nk_widget_bounds(ctx);
             gw_fit(g->f.ui, z, b.w, fit, sizeof fit);
             if (nk_widget_is_hovered(ctx))
                 nk_tooltip(ctx, z);
             gw_label(ctx, fit, g->f.ui, GW_WARN, NK_TEXT_LEFT);
         }
-        if (gw_button(ctx, "Download page", 1))
+        if (gw_button(ctx, T(gui_launcher_update_page), 1))
             u->request = GUI_UREQ_PAGE;
-        if (gw_button_flat(ctx, "Dismiss", GW_DIM))
+        if (gw_button_flat(ctx, T(gui_launcher_update_dismiss), GW_DIM))
             u->request = GUI_UREQ_DISMISS;
     }
     gw_card_end(ctx);
@@ -290,24 +286,27 @@ void gui_section(gui_lwin *g, struct nk_context *ctx, const char *title)
 
 static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags *fl)
 {
-    static const char *const p2p_names[] = {"Off", "Group", "Nearby"};
+    const char *p2p_names[3];
     static const int p2p_modes[] = {V2_P2P_OFF, V2_P2P_GROUP, V2_P2P_NEARBY};
     gui_form *f = &g->form;
     int k, cur = 0;
-    gui_field_row(g, ctx, "Join link");
+    p2p_names[0] = T(gui_launcher_connection_p2p_off);
+    p2p_names[1] = T(gui_launcher_connection_p2p_group);
+    p2p_names[2] = T(gui_launcher_connection_p2p_nearby);
+    gui_field_row(g, ctx, T(gui_launcher_connection_link));
     *fl |= gw_edit(ctx, f->link, (int)sizeof f->link, nk_filter_ascii, "openfsd://host:port#key", NK_EDIT_SIG_ENTER);
     if (f->link[0] && !link_ok(f->link))
-        gui_field_note(g, ctx, "A join link looks like openfsd://host:port#key", GW_WARN);
+        gui_field_note(g, ctx, T(gui_launcher_connection_link_wrong), GW_WARN);
     else if (!f->link[0])
-        gui_field_note(g, ctx, "Your network publishes it. It names the server and its key.", GW_FAINT);
+        gui_field_note(g, ctx, T(gui_launcher_connection_link_about), GW_FAINT);
     if (!link_ok(f->link))
         return; /* the rest can wait */
-    gui_field_row(g, ctx, "Name");
-    (void)gw_edit(ctx, f->title, (int)sizeof f->title, nk_filter_default, "Empty: what it calls itself", 0);
+    gui_field_row(g, ctx, T(gui_launcher_connection_name));
+    (void)gw_edit(ctx, f->title, (int)sizeof f->title, nk_filter_default, T(gui_launcher_connection_name_hint), 0);
     {
         static const float r[] = {LABEL_W, 0.74f / 3.0f, 0.74f / 3.0f, 0.74f / 3.0f};
         nk_layout_row(ctx, NK_DYNAMIC, 28.0f, 4, r);
-        gw_label(ctx, "Peer to peer", g->f.ui, GW_DIM, NK_TEXT_LEFT);
+        gw_label(ctx, T(gui_launcher_connection_p2p), g->f.ui, GW_DIM, NK_TEXT_LEFT);
         for (k = 0; k < 3; k++)
             if (p2p_modes[k] == f->p2p)
                 cur = k;
@@ -315,14 +314,15 @@ static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags 
             f->p2p = p2p_modes[cur];
     }
     if (f->p2p == V2_P2P_GROUP) {
-        gui_field_row(g, ctx, "Group code");
-        *fl |= gw_edit(ctx, f->group, (int)sizeof f->group, gw_filter_label, "Shared by your group", NK_EDIT_SIG_ENTER);
+        gui_field_row(g, ctx, T(gui_launcher_connection_group));
+        *fl |= gw_edit(ctx, f->group, (int)sizeof f->group, gw_filter_label, T(gui_launcher_connection_group_hint),
+                       NK_EDIT_SIG_ENTER);
     }
     gui_field_note(g, ctx,
                g->p2p_there < 0         ? GUI_P2P_NONE
-               : f->p2p == V2_P2P_OFF   ? "Everything goes through the server."
-               : f->p2p == V2_P2P_GROUP ? "Direct links to others with the same code."
-                                        : "Direct links to traffic near you.",
+               : f->p2p == V2_P2P_OFF   ? T(gui_launcher_connection_p2p_off_about)
+               : f->p2p == V2_P2P_GROUP ? T(gui_launcher_connection_p2p_group_about)
+                                        : T(gui_launcher_connection_p2p_nearby_about),
                g->p2p_there < 0 && f->p2p != V2_P2P_OFF ? GW_WARN : GW_FAINT);
 }
 
@@ -340,43 +340,44 @@ static void tab_from(gui_lwin *g, struct nk_context *ctx, int k, nk_flags fl)
 static void account_fields(gui_lwin *g, struct nk_context *ctx, gui_form *f, int saved, nk_flags *fl)
 {
     gui_launcher *l = &g->launch;
-    const char *pw_hint = saved && f->remember ? "Saved: no need to type it" : f->device_ready ? "Not needed on this computer" : "";
+    const char *pw_hint = saved && f->remember ? T(gui_launcher_account_password_saved)
+                          : f->device_ready    ? T(gui_launcher_account_password_not_needed)
+                                               : "";
     int to = g->tab ? g->tab : !g->focus ? 0 : f->cid[0] == '\0' ? 1 : 2;
     nk_flags e;
     g->focus = g->tab = 0;
-    gui_field_row(g, ctx, "CID");
+    gui_field_row(g, ctx, T(gui_launcher_account_cid));
     if (to == 1)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
-    e = gw_edit(ctx, f->cid, (int)sizeof f->cid, nk_filter_decimal, "Your account number", NK_EDIT_SIG_ENTER);
+    e = gw_edit(ctx, f->cid, (int)sizeof f->cid, nk_filter_decimal, T(gui_launcher_account_cid_hint),
+                NK_EDIT_SIG_ENTER);
     tab_from(g, ctx, 1, e);
     *fl |= e;
-    gui_field_row(g, ctx, "Password");
+    gui_field_row(g, ctx, T(gui_launcher_account_password));
     if (to == 2)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
     e = gw_password(ctx, f->password, sizeof f->password, pw_hint);
     tab_from(g, ctx, 2, e);
     *fl |= e;
-    gui_field_row(g, ctx, "Your name");
+    gui_field_row(g, ctx, T(gui_launcher_account_name));
     if (to == 3)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
-    e = gw_edit(ctx, f->name, (int)sizeof f->name, nk_filter_default, "Optional: shown to others", NK_EDIT_SIG_ENTER);
+    e = gw_edit(ctx, f->name, (int)sizeof f->name, nk_filter_default, T(gui_launcher_account_name_hint),
+                NK_EDIT_SIG_ENTER);
     tab_from(g, ctx, 3, e);
     *fl |= e;
     {
         static const float r[] = {LABEL_W, 1.0f - LABEL_W};
         nk_layout_row(ctx, NK_DYNAMIC, 26.0f, 2, r);
         gw_skip(ctx, 1);
-        if (l->store[0]) {
-            char z[96];
-            gm_str s;
-            gm_str_init(&s, z, sizeof z);
-            gm_str_puts(&s, "Remember the password in ");
-            gm_str_puts(&s, l->store);
-            nk_checkbox_label(ctx, z, &f->remember);
-        } else {
-            gw_label(ctx, "This computer has no key store to remember the password in.", g->f.small, GW_FAINT,
-                     NK_TEXT_LEFT);
-        }
+        if (l->store != PLAT_STORE_NONE)
+            nk_checkbox_label(ctx,
+                              l->store == PLAT_STORE_KEYCHAIN  ? T(gui_launcher_account_remember_keychain)
+                              : l->store == PLAT_STORE_WINDOWS ? T(gui_launcher_account_remember_windows)
+                                                               : T(gui_launcher_account_remember_keyring),
+                              &f->remember);
+        else
+            gw_label(ctx, T(gui_launcher_account_no_key_store), g->f.small, GW_FAINT, NK_TEXT_LEFT);
     }
 }
 
@@ -399,7 +400,7 @@ static int folded(gui_lwin *g, struct nk_context *ctx, const char *title, const 
     }
     gw_fit(g->f.ui, z, b.x + b.w - x, fit, sizeof fit);
     gw_text(cv, x, b.y + (b.h - g->f.ui->height) / 2.0f - 1.0f, fit, g->f.ui, GW_DIM);
-    return gw_button_flat(ctx, "Change", GW_ACCENT);
+    return gw_button_flat(ctx, T(gui_launcher_change), GW_ACCENT);
 }
 
 static void state_line(gui_lwin *g, struct nk_context *ctx, const char *z, struct nk_color c)
@@ -433,34 +434,28 @@ static void draw_account(gui_lwin *g, struct nk_context *ctx, int configured)
     gui_launcher *l = &g->launch;
     nk_flags fl = 0;
     if (l->sign == GUI_SIGN_OK && !g->account_open) {
-        char z[128];
-        gm_str s;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "Signed in as ");
-        if (f->name[0]) {
-            gm_str_puts(&s, f->name);
-            gm_str_puts(&s, " (");
-        }
-        gm_str_puts(&s, "CID ");
-        gm_str_puts(&s, f->cid);
+        char z[300];
         if (f->name[0])
-            gm_str_putc(&s, ')');
-        if (folded(g, ctx, "Account", z, GW_OK))
+            text_snprintf(z, sizeof z, T(gui_launcher_account_signed_in_name), f->name, f->cid);
+        else
+            text_snprintf(z, sizeof z, T(gui_launcher_account_signed_in), f->cid);
+        if (folded(g, ctx, T(gui_launcher_account_title), z, GW_OK))
             g->account_open = g->focus = 1;
         return;
     }
-    gui_section(g, ctx, "Account");
+    gui_section(g, ctx, T(gui_launcher_account_title));
     account_fields(g, ctx, f, l->saved, &fl);
     {
         static const float r[] = {LABEL_W, 0.28f, 0.28f, 0.18f};
         int busy = l->sign == GUI_SIGN_CHECKING;
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 4, r);
         gw_skip(ctx, 1);
-        if (gw_button_primary(ctx, busy ? "Signing in\xe2\x80\xa6" : "Sign in", configured && f->cid[0] && !busy) ||
+        if (gw_button_primary(ctx, busy ? T(gui_launcher_account_signing_in) : T(gui_launcher_account_sign_in),
+                              configured && f->cid[0] && !busy) ||
             (configured && f->cid[0] && !busy && (fl & NK_EDIT_COMMITED)))
             l->request = GUI_LREQ_SIGNIN;
         if (l->saved) {
-            if (gw_button_flat(ctx, "Forget password", GW_DIM))
+            if (gw_button_flat(ctx, T(gui_launcher_account_forget), GW_DIM))
                 l->request = GUI_LREQ_FORGET;
         } else {
             gw_skip(ctx, 1);
@@ -496,13 +491,13 @@ static void draw_dir(gui_lwin *g, struct nk_context *ctx, int i)
     gui_launcher *l = &g->launch;
     nk_flags fl;
     nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 3, r);
-    fl = gw_edit(ctx, l->dir_text, (int)sizeof l->dir_text, nk_filter_default, "The folder it is installed in",
+    fl = gw_edit(ctx, l->dir_text, (int)sizeof l->dir_text, nk_filter_default, T(gui_launcher_clients_folder_hint),
                  NK_EDIT_SIG_ENTER);
-    if (gw_button(ctx, "Use it", 1) || (fl & NK_EDIT_COMMITED)) {
+    if (gw_button(ctx, T(gui_launcher_clients_use_folder), 1) || (fl & NK_EDIT_COMMITED)) {
         l->request = GUI_LREQ_DIR;
         l->req_index = i;
     }
-    if (gw_button_flat(ctx, "Cancel", GW_DIM))
+    if (gw_button_flat(ctx, T(gui_common_cancel), GW_DIM))
         l->dir_for = 0;
 }
 
@@ -525,7 +520,7 @@ static void draw_client(gui_lwin *g, struct nk_context *ctx, int i, int ready)
     x = b.x + gw_text_w(g->f.bold, a->name) + 8.0f;
     if (c->version[0])
         gw_text(cv, x, b.y + 3.0f, c->version, g->f.small, GW_FAINT);
-    gw_fit(g->f.small, a->about, b.w, fit, sizeof fit);
+    gw_fit(g->f.small, text_get(text_lang_now, a->about), b.w, fit, sizeof fit);
     gw_text(cv, b.x, b.y + 20.0f, fit, g->f.small, GW_DIM);
     if (c->found) {
         int go = c->st.state == GCS_READY || c->st.state == GCS_FAILED || c->st.state == GCS_UNSUPPORTED;
@@ -533,7 +528,7 @@ static void draw_client(gui_lwin *g, struct nk_context *ctx, int i, int ready)
             l->request = GUI_LREQ_CLIENT;
             l->req_index = i;
         }
-    } else if (gw_button(ctx, "Choose its folder", l->dir_for != i + 1)) {
+    } else if (gw_button(ctx, T(gui_launcher_clients_choose_folder), l->dir_for != i + 1)) {
         l->dir_for = i + 1;
         l->dir_text[0] = '\0';
     }
@@ -549,7 +544,7 @@ static void draw_client(gui_lwin *g, struct nk_context *ctx, int i, int ready)
         nk_layout_row(ctx, NK_DYNAMIC, 22.0f, 2, w);
         gw_fit(g->f.small, c->dir, b.w / 0.62f * 0.76f, fit, sizeof fit);
         gw_label(ctx, fit, g->f.small, GW_FAINT, NK_TEXT_LEFT);
-        if (gw_button_flat(ctx, "Other folder", GW_DIM)) {
+        if (gw_button_flat(ctx, T(gui_launcher_clients_other_folder), GW_DIM)) {
             l->dir_for = i + 1;
             gw_copy(l->dir_text, sizeof l->dir_text, c->dir);
         }
@@ -566,9 +561,10 @@ static void draw_clients(gui_lwin *g, struct nk_context *ctx, int ready)
     for (i = 0; i < GAD_COUNT; i++)
         n += l->cl[i].found;
     nk_layout_row(ctx, NK_DYNAMIC, 24.0f, 2, head);
-    gw_label(ctx, "Your clients", g->f.bold, GW_TEXT, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_launcher_clients_title), g->f.bold, GW_TEXT, NK_TEXT_LEFT);
     if (n < GAD_COUNT) {
-        if (gw_button_flat(ctx, l->show_all ? "Show fewer" : "Show all", GW_ACCENT)) {
+        if (gw_button_flat(ctx, l->show_all ? T(gui_launcher_clients_show_fewer) : T(gui_launcher_clients_show_all),
+                           GW_ACCENT)) {
             l->show_all = !l->show_all;
             l->dir_for = 0;
         }
@@ -576,15 +572,9 @@ static void draw_clients(gui_lwin *g, struct nk_context *ctx, int ready)
         gw_skip(ctx, 1);
     }
     if (n > 0)
-        gw_wrapped(ctx,
-                   "Started from here, your client opens signed in to this network, without its own server and "
-                   "login fields. Started the usual way it is the same as ever, and not on this network.",
-                   g->f.small, GW_DIM);
+        gw_wrapped(ctx, T(gui_launcher_clients_about), g->f.small, GW_DIM);
     else
-        gw_wrapped(ctx,
-                   "No pilot or controller client was found on this computer. Install the one you want from its own "
-                   "website and it shows up here, or choose \"Show all\" to say where it is.",
-                   g->f.small, GW_DIM);
+        gw_wrapped(ctx, T(gui_launcher_clients_none_found), g->f.small, GW_DIM);
     for (i = 0; i < GAD_COUNT; i++) {
         if (l->cl[i].found) {
             draw_client(g, ctx, i, ready);
@@ -595,7 +585,7 @@ static void draw_clients(gui_lwin *g, struct nk_context *ctx, int ready)
         if (here < GAD_COUNT) {
             gw_space(ctx, 8.0f);
             nk_layout_row_dynamic(ctx, 20.0f, 1);
-            gw_label(ctx, "Not on this computer", g->f.small, GW_FAINT, NK_TEXT_LEFT);
+            gw_label(ctx, T(gui_launcher_clients_absent), g->f.small, GW_FAINT, NK_TEXT_LEFT);
         }
         for (i = 0; i < GAD_COUNT; i++)
             if (!l->cl[i].found)
@@ -629,26 +619,26 @@ static void draw_map(gui_lwin *g, struct nk_context *ctx, int ready)
     gui_map_label(f->cid, label);
 
     nk_layout_row(ctx, NK_DYNAMIC, 20.0f, 3, r);
-    gw_label(ctx, "Traffic map", g->f.bold, GW_TEXT, NK_TEXT_LEFT);
-    gw_label(ctx, "Callsign", g->f.small, GW_FAINT, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_launcher_windows_map), g->f.bold, GW_TEXT, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_launcher_windows_map_callsign), g->f.small, GW_FAINT, NK_TEXT_LEFT);
     gw_skip(ctx, 1);
     if (map == GUI_MAP_NONE || map == GUI_MAP_FAILED) {
         nk_flags fl;
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 3, r);
-        gw_label(ctx, "Watch the network live, as an observer", g->f.small, GW_DIM, NK_TEXT_LEFT);
+        gw_label(ctx, T(gui_launcher_windows_map_about), g->f.small, GW_DIM, NK_TEXT_LEFT);
         fl = gw_edit(ctx, f->label, (int)sizeof f->label, gw_filter_label, label, NK_EDIT_SIG_ENTER);
         gw_upper(f->label);
-        if (gw_button(ctx, "Open map", ready) || (ready && (fl & NK_EDIT_COMMITED)))
+        if (gw_button(ctx, T(gui_launcher_windows_open_map), ready) || (ready && (fl & NK_EDIT_COMMITED)))
             ask_window(l, GUI_LREQ_OPEN, GUI_WIN_MAP);
     } else {
         /* its window is open: bring it up, or close it */
         static const float rr[] = {0.44f, 0.18f, 0.19f, 0.19f};
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 4, rr);
-        gw_label(ctx, "Watch the network live, as an observer", g->f.small, GW_DIM, NK_TEXT_LEFT);
+        gw_label(ctx, T(gui_launcher_windows_map_about), g->f.small, GW_DIM, NK_TEXT_LEFT);
         gw_label(ctx, f->label[0] ? f->label : label, g->f.bold, GW_TEXT, NK_TEXT_LEFT);
-        if (gw_button(ctx, "Show", 1))
+        if (gw_button(ctx, T(gui_launcher_windows_show), 1))
             ask_window(l, GUI_LREQ_SHOW, GUI_WIN_MAP);
-        if (gw_button(ctx, "Close", 1))
+        if (gw_button(ctx, T(gui_common_close), 1))
             ask_window(l, GUI_LREQ_CLOSE, GUI_WIN_MAP);
     }
     window_line(g, ctx, GUI_WIN_MAP, map);
@@ -661,29 +651,44 @@ static void draw_sweatbox(gui_lwin *g, struct nk_context *ctx, int ready)
     struct nk_rect b, end;
     int st = l->sel >= 0 && l->sel < l->nnet ? l->win[GUI_WIN_SWEATBOX][l->sel] : GUI_MAP_NONE;
     int open = st != GUI_MAP_NONE && st != GUI_MAP_FAILED, none = g->sbx_there < 0;
-    char z[100];
+    char z[300];
     nk_layout_row_dynamic(ctx, 20.0f, 1);
-    gw_label(ctx, "Sweatbox", g->f.bold, GW_TEXT, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_launcher_windows_sweatbox), g->f.bold, GW_TEXT, NK_TEXT_LEFT);
     nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, open ? 4 : 3, open ? rr : r);
     b = nk_widget_bounds(ctx);
     gw_skip(ctx, 1);
     end = nk_widget_bounds(ctx);
     gw_skip(ctx, 1);
-    gw_fit(g->f.small,
-           none ? "This network has no sweatbox. You can still write scenarios"
-                : "Steer simulated aircraft, to train controllers",
+    gw_fit(g->f.small, none ? T(gui_launcher_windows_sweatbox_none) : T(gui_launcher_windows_sweatbox_about),
            end.x + end.w - b.x, z, sizeof z);
     gw_text(nk_window_get_canvas(ctx), b.x, b.y + (b.h - g->f.small->height) / 2.0f, z, g->f.small, GW_DIM);
     if (!open) {
-        if (gw_button(ctx, none ? "Open the editors" : "Open sweatbox", ready))
+        if (gw_button(ctx, none ? T(gui_launcher_windows_open_editors) : T(gui_launcher_windows_open_sweatbox), ready))
             ask_window(l, GUI_LREQ_OPEN, GUI_WIN_SWEATBOX);
     } else {
-        if (gw_button(ctx, "Show", 1))
+        if (gw_button(ctx, T(gui_launcher_windows_show), 1))
             ask_window(l, GUI_LREQ_SHOW, GUI_WIN_SWEATBOX);
-        if (gw_button(ctx, "Close", 1))
+        if (gw_button(ctx, T(gui_common_close), 1))
             ask_window(l, GUI_LREQ_CLOSE, GUI_WIN_SWEATBOX);
     }
     window_line(g, ctx, GUI_WIN_SWEATBOX, st);
+}
+
+/* What the connection's settings are now. */
+static void connection_line(const gui_form *f, int p2p_there, char *z, size_t cap)
+{
+    int none = p2p_there < 0;
+    if (f->p2p == V2_P2P_GROUP && f->group[0])
+        text_snprintf(z, cap,
+                      none ? T(gui_launcher_connection_is_group_code_none) : T(gui_launcher_connection_is_group_code),
+                      f->group);
+    else
+        gw_copy(z, cap,
+                f->p2p == V2_P2P_GROUP
+                    ? none ? T(gui_launcher_connection_is_group_none) : T(gui_launcher_connection_is_group)
+                : f->p2p == V2_P2P_NEARBY
+                    ? none ? T(gui_launcher_connection_is_nearby_none) : T(gui_launcher_connection_is_nearby)
+                    : T(gui_launcher_connection_is_off));
 }
 
 static void draw_connection(gui_lwin *g, struct nk_context *ctx, int configured)
@@ -692,29 +697,20 @@ static void draw_connection(gui_lwin *g, struct nk_context *ctx, int configured)
     gui_form *f = &g->form;
     nk_flags fl = 0;
     if (configured && !g->settings_open) {
-        char z[256];
-        gm_str s;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "Peer to peer ");
-        gm_str_puts(&s, gset_p2p_name(f->p2p));
-        if (f->p2p == V2_P2P_GROUP && f->group[0]) {
-            gm_str_puts(&s, ", group ");
-            gm_str_puts(&s, f->group);
-        }
-        if (f->p2p != V2_P2P_OFF && g->p2p_there < 0)
-            gm_str_puts(&s, ": not offered by this network");
-        if (folded(g, ctx, "Connection", z, none))
+        char z[300];
+        connection_line(f, g->p2p_there, z, sizeof z);
+        if (folded(g, ctx, T(gui_launcher_connection_title), z, none))
             g->settings_open = 1;
         return;
     }
     if (configured)
-        gui_section(g, ctx, "Connection");
+        gui_section(g, ctx, T(gui_launcher_connection_title));
     draw_network_settings(g, ctx, &fl);
     if (configured) {
         static const float r[] = {0.84f, 0.16f};
         nk_layout_row(ctx, NK_DYNAMIC, 26.0f, 2, r);
         gw_skip(ctx, 1);
-        if (gw_button_flat(ctx, "Done", GW_ACCENT) || (fl & NK_EDIT_COMMITED))
+        if (gw_button_flat(ctx, T(gui_launcher_connection_done), GW_ACCENT) || (fl & NK_EDIT_COMMITED))
             g->settings_open = 0;
     }
 }
@@ -735,11 +731,10 @@ static void draw_network(gui_lwin *g, struct nk_context *ctx)
     /* header */
     link_host(f->link, host, sizeof host);
     nk_layout_row_dynamic(ctx, 30.0f, 1);
-    gw_label(ctx, !configured ? "Add a network" : f->title[0] ? f->title : host, g->f.title, GW_TEXT, NK_TEXT_LEFT);
+    gw_label(ctx, !configured ? T(gui_launcher_add) : f->title[0] ? f->title : host, g->f.title, GW_TEXT, NK_TEXT_LEFT);
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     if (!configured)
-        gw_label(ctx, "Click your network's join link in your browser, or paste it here.", g->f.ui, GW_DIM,
-                 NK_TEXT_LEFT);
+        gw_label(ctx, T(gui_launcher_add_how), g->f.ui, GW_DIM, NK_TEXT_LEFT);
     else
         gw_label(ctx, host, g->f.ui, GW_DIM, NK_TEXT_LEFT);
     if (g->form_error[0]) {
@@ -771,7 +766,7 @@ static void draw_network(gui_lwin *g, struct nk_context *ctx)
         gui_separator(ctx);
         nk_layout_row(ctx, NK_DYNAMIC, 28.0f, 2, r);
         gw_skip(ctx, 1);
-        if (gw_button_danger(ctx, "Remove this network"))
+        if (gw_button_danger(ctx, T(gui_launcher_remove)))
             l->request = GUI_LREQ_REMOVE;
     }
 }
@@ -784,72 +779,50 @@ static void draw_join(gui_lwin *g, struct nk_context *ctx)
     gui_form *f = &g->join;
     gui_launcher *l = &g->launch;
     nk_flags fl = 0;
-    char host[200], z[320];
-    gm_str s;
+    char host[200], z[1000];
     int yes, ok = 1;
-    const char *button = "Join";
     link_host(f->link, host, sizeof host);
     nk_layout_row_dynamic(ctx, 30.0f, 1);
     if (l->join_kind == GUI_JOIN_BAD || l->join_kind == GUI_JOIN_FULL) {
         static const float one[] = {0.24f, 0.76f};
-        gw_label(ctx, l->join_kind == GUI_JOIN_BAD ? "That link does not work" : "There is no room for another network",
+        gw_label(ctx, l->join_kind == GUI_JOIN_BAD ? T(gui_launcher_join_bad) : T(gui_launcher_join_full),
                  g->f.title, GW_TEXT, NK_TEXT_LEFT);
-        gw_wrapped(ctx,
-                   l->join_kind == GUI_JOIN_BAD
-                       ? "It is not a whole openfsd join link. Ask your network for its join link and click that, or "
-                         "copy all of it and paste it under \"Add a network\"."
-                       : "Remove one you no longer use, then click the link again.",
+        gw_wrapped(ctx, l->join_kind == GUI_JOIN_BAD ? T(gui_launcher_join_bad_about) : T(gui_launcher_join_full_about),
                    g->f.ui, GW_DIM);
         gw_space(ctx, 8.0f);
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, one);
-        if (gw_button(ctx, "OK", 1))
+        if (gw_button(ctx, T(gui_common_ok), 1))
             l->request = GUI_LREQ_JOIN_NO;
         gw_skip(ctx, 1);
         return;
     }
-    gm_str_init(&s, z, sizeof z);
-    if (l->join_kind == GUI_JOIN_MOVED) {
-        gm_str_puts(&s, "Has ");
-        gm_str_puts(&s, l->join_name);
-        gm_str_puts(&s, " moved?");
-    } else {
-        gm_str_puts(&s, "Join ");
-        gm_str_puts(&s, host);
-        gm_str_putc(&s, '?');
-    }
+    if (l->join_kind == GUI_JOIN_MOVED)
+        text_snprintf(z, sizeof z, T(gui_launcher_join_moved), l->join_name);
+    else
+        text_snprintf(z, sizeof z, T(gui_launcher_join_new), host);
     gw_label(ctx, z, g->f.title, GW_TEXT, NK_TEXT_LEFT);
-    gm_str_init(&s, z, sizeof z);
-    if (l->join_kind == GUI_JOIN_MOVED) {
-        gm_str_puts(&s, "The link you opened has the key of this network, at the address ");
-        gm_str_puts(&s, host);
-        gm_str_puts(&s, ". Saved here is ");
-        gm_str_puts(&s, l->join_was);
-        gm_str_puts(&s, ".");
-        button = "Use the new address";
-    } else {
-        gm_str_puts(&s, "You opened a link to this network. Go on if you know it: its server gets the CID and "
-                        "password you type here, and sees what you do on it.");
-    }
-    gw_wrapped(ctx, z, g->f.ui, GW_DIM);
+    if (l->join_kind == GUI_JOIN_MOVED)
+        text_snprintf(z, sizeof z, T(gui_launcher_join_moved_about), host, l->join_was);
+    gw_wrapped(ctx, l->join_kind == GUI_JOIN_MOVED ? z : T(gui_launcher_join_new_about), g->f.ui, GW_DIM);
     gw_space(ctx, 4.0f);
-    gui_field_row(g, ctx, "Server");
+    gui_field_row(g, ctx, T(gui_launcher_join_server));
     gw_label(ctx, host, g->f.ui, GW_TEXT, NK_TEXT_LEFT);
-    gui_field_row(g, ctx, "Its key begins");
+    gui_field_row(g, ctx, T(gui_launcher_join_key));
     gw_label(ctx, l->join_key, g->f.mono, GW_DIM, NK_TEXT_LEFT);
     if (l->join_kind == GUI_JOIN_NEW) {
         gui_separator(ctx);
-        gui_section(g, ctx, "Your account there");
+        gui_section(g, ctx, T(gui_launcher_join_account));
         account_fields(g, ctx, f, 0, &fl);
         ok = f->cid[0] != '\0' && f->password[0] != '\0';
-        button = "Join and sign in";
     }
     gw_space(ctx, 6.0f);
     nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 4, two);
     gw_skip(ctx, 1);
-    yes = gw_button_primary(ctx, button, ok);
+    yes = gw_button_primary(
+        ctx, l->join_kind == GUI_JOIN_MOVED ? T(gui_launcher_join_use_address) : T(gui_launcher_join_join), ok);
     if (yes || (ok && (fl & NK_EDIT_COMMITED)))
         l->request = GUI_LREQ_JOIN;
-    if (gw_button_flat(ctx, "Not now", GW_DIM))
+    if (gw_button_flat(ctx, T(gui_launcher_join_not_now), GW_DIM))
         l->request = GUI_LREQ_JOIN_NO;
     gw_skip(ctx, 1);
 }
@@ -865,55 +838,77 @@ static void program_request(gui_lwin *g, int req, const char *id)
 static void draw_programs(gui_lwin *g, struct nk_context *ctx)
 {
     gui_programs *p = &g->prog;
-    char z[256];
-    gm_str s;
+    char z[300];
     int i;
     static const float head[] = {0.66f, 0.34f};
     nk_layout_row_dynamic(ctx, 30.0f, 1);
-    gw_label(ctx, "Updates and adapters", g->f.title, GW_TEXT, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_launcher_updates), g->f.title, GW_TEXT, NK_TEXT_LEFT);
     nk_layout_row_dynamic(ctx, 20.0f, 1);
-    gw_label(ctx, "This client keeps itself and its adapters up to date.", g->f.ui, GW_DIM, NK_TEXT_LEFT);
+    gw_label(ctx, T(gui_launcher_programs_about), g->f.ui, GW_DIM, NK_TEXT_LEFT);
     gw_space(ctx, 6.0f);
     gui_separator(ctx);
 
-    gui_section(g, ctx, "This client");
+    gui_section(g, ctx, T(gui_launcher_programs_client));
     nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, head);
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, "openfsd client ");
-    gm_str_puts(&s, p->version);
+    text_snprintf(z, sizeof z, T(gui_launcher_version), p->version);
     gw_label(ctx, z, g->f.ui, GW_TEXT, NK_TEXT_LEFT);
-    if (gw_button(ctx, "Check for updates", p->release))
+    if (gw_button(ctx, T(gui_launcher_programs_check), p->release))
         program_request(g, GUI_PREQ_CHECK, "");
     gw_wrapped(ctx,
-               p->release ? (p->note[0] ? p->note : "Up to date.")
-                          : "A build from source: it does not update itself.",
+               !p->release  ? T(gui_launcher_programs_from_source)
+               : p->note[0] ? p->note
+                            : T(gui_launcher_programs_up_to_date),
                g->f.small, GW_DIM);
 
     gui_separator(ctx);
-    gui_section(g, ctx, "Adapters");
-    gw_wrapped(ctx,
-               "An adapter lets one of your clients use openfsd networks. It comes when you first start that client "
-               "from here, and keeps itself up to date.",
-               g->f.small, GW_DIM);
+    gui_section(g, ctx, T(gui_launcher_programs_adapters));
+    gw_wrapped(ctx, T(gui_launcher_programs_adapters_about), g->f.small, GW_DIM);
     if (p->nad == 0) {
         gw_space(ctx, 4.0f);
-        gw_wrapped(ctx, "None is installed.", g->f.ui, GW_FAINT);
+        gw_wrapped(ctx, T(gui_launcher_programs_none), g->f.ui, GW_FAINT);
     }
     for (i = 0; i < p->nad; i++) {
         gui_adapter *a = &p->ad[i];
         static const float row[] = {0.82f, 0.18f};
         gw_space(ctx, 6.0f);
         nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, row);
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, a->title);
-        gm_str_puts(&s, " adapter ");
-        gm_str_puts(&s, a->installed);
+        text_snprintf(z, sizeof z, T(gui_launcher_programs_adapter), a->title, a->installed);
         gw_label(ctx, z, g->f.bold, GW_TEXT, NK_TEXT_LEFT);
-        if (gw_button_flat(ctx, "Remove", GW_ERR))
+        if (gw_button_flat(ctx, T(gui_launcher_programs_remove), GW_ERR))
             program_request(g, GUI_PREQ_REMOVE, a->id);
         if (a->about[0])
             gw_wrapped(ctx, a->about, g->f.small, GW_DIM);
     }
+}
+
+/* ---- the language page ----------------------------------------------------------------- */
+
+/* Choice 0 is automatic, then every language by its own name. */
+static const char *language_name(const void *automatic, int i)
+{
+    return i == 0 ? automatic : text_langs[i - 1].name;
+}
+
+static void draw_language(gui_lwin *g, struct nk_context *ctx)
+{
+    static const float r[] = {0.5f, 0.5f};
+    gui_launcher *l = &g->launch;
+    char automatic[200];
+    int sel = l->language + 1;
+    nk_layout_row_dynamic(ctx, 30.0f, 1);
+    gw_label(ctx, T(gui_launcher_language_title), g->f.title, GW_TEXT, NK_TEXT_LEFT);
+    gw_wrapped(ctx, T(gui_launcher_language_about), g->f.ui, GW_DIM);
+    gw_space(ctx, 6.0f);
+    nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, r);
+    text_snprintf(automatic, sizeof automatic, T(gui_launcher_language_automatic), text_langs[glang_automatic()].name);
+    if (gw_choice(ctx, language_name, automatic, TEXT_LANGS + 1, &sel)) {
+        l->request = GUI_LREQ_LANGUAGE;
+        l->req_index = sel - 1;
+    }
+    gw_skip(ctx, 1);
+    gw_space(ctx, 4.0f);
+    gw_wrapped(ctx, T(gui_launcher_language_automatic_about), g->f.small, GW_DIM);
+    gw_wrapped(ctx, T(gui_launcher_language_open_windows), g->f.small, GW_DIM);
 }
 
 /* ---- the frame ------------------------------------------------------------------------ */
@@ -934,6 +929,8 @@ void gui_launcher_draw(gui_lwin *g, struct nk_context *ctx, float w, float h)
             draw_programs(g, ctx);
         else if (g->launch.page == GUI_PAGE_VOICE)
             gui_voice_draw(g, ctx);
+        else if (g->launch.page == GUI_PAGE_LANGUAGE)
+            draw_language(g, ctx);
         else if (g->launch.page == GUI_PAGE_JOIN)
             draw_join(g, ctx);
         else

@@ -19,6 +19,7 @@
 
 #include "core/buf.h"
 #include "core/slice.h"
+#include "core/text.h"
 #include "sweatbox/air.h"
 #include "sweatbox/apt.h"
 #include "sweatbox/types.h"
@@ -49,7 +50,6 @@ typedef enum {
     SBX_ST_CLEAR,            /* off the runway, waiting for taxi instructions */
     SBX_ST_COUNT
 } sbx_status;
-const char *sbx_status_name(int st);      /* "Holding short" */
 
 enum { SBX_XPDR_STANDBY = 0, SBX_XPDR_NORMAL = 1, SBX_XPDR_IDENT = 2 };
 enum { SBX_LAND_FULL_STOP = 0, SBX_LAND_TOUCH_GO = 1, SBX_LAND_STOP_GO = 2, SBX_LAND_LOW_APP = 3 };
@@ -86,6 +86,7 @@ typedef struct {
     /* what it was told; < 0: nothing */
     double want_hdg;         /* magnetic */
     double want_alt, want_kt;
+    int todo_told;           /* `todo` says want_alt and want_kt */
     int landing;             /* SBX_LAND_* */
     int cleared_takeoff;
     int traffic;             /* -1 left, 1 right, 0 not in the pattern */
@@ -102,6 +103,7 @@ typedef struct {
     uint64_t seed;
     unsigned max_aircraft;   /* 0: SBX_SIM_MAX_AIRCRAFT */
     size_t history_bytes;    /* what the past to go back to may take, the oldest goes first; 0: SBX_HISTORY_BYTES */
+    text_lang lang;          /* what it says is in this language */
     void *ud;
     /* May the callsign be used (nobody else on the network has it)? NULL: yes. */
     int (*callsign_free)(void *ud, const char *callsign);
@@ -112,6 +114,12 @@ typedef struct {
 
 sbx_sim *sbx_sim_new(const sbx_sim_config *cfg);
 void sbx_sim_free(sbx_sim *s);
+/* From now on it speaks this language: the one it is for has come back with another. */
+void sbx_sim_set_lang(sbx_sim *s, text_lang lang);
+/* For `say`, during the call: the part of a notice that is the same when other aircraft
+ * have the same problem, so that many can be told together: "No taxiway Q." of
+ * "taxi q: No taxiway Q.", and of "EIN123: ..." what follows the callsign. */
+const char *sbx_sim_alike(const sbx_sim *s, const char *text);
 
 /* Load (or replace, only while there are no aircraft) the airport: copied.
  * 0, or -1 with a reason in err. */
@@ -210,8 +218,8 @@ typedef struct {
     double length_ft;
 } sbx_route;
 /* Where "taxi PATH" would lead from a place (on or near a surface): 0, or -1
- * with TWRTrainer's reason in err ("A and C do not intersect."). */
-int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *out, char *err, size_t cap);
+ * with the reason in err ("A and C do not meet."). */
+int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *out, text_lang lang, char *err, size_t cap);
 void sbx_route_free(sbx_route *r);
 
 #endif

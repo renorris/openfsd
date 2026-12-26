@@ -5,6 +5,7 @@
  * the client runs, all or none; without them it does not start, since its own ask for the account of another network. */
 #include "xp.h"
 #include "rcc.h"
+#include "text/xpilot.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -24,13 +25,13 @@ int ui_prepare(void)
 {
     const oan_settings *s = oan_get_settings();
     const uint8_t *code = oan_address("screens"); /* the client's own call that registers the table */
-    char err[200] = "it is not where it should be", cid[16];
+    char err[200] = TE(xpilot_log_screens_missing), cid[16];
     ui_names who;
     rcc r;
     fault_at("screens");
     (void)snprintf(cid, sizeof cid, "%u", (unsigned)s->cid);
     who.network = s->network[0] ? s->network : "openfsd";
-    who.name = s->real_name[0] ? s->real_name : "your account";
+    who.name = s->real_name[0] ? s->real_name : T(xpilot_window_your_account);
     who.cid = cid;
     if (code != NULL) {
         r.data = lea(code + 4);
@@ -38,11 +39,11 @@ int ui_prepare(void)
         r.tree = lea(code + 23);
         if (ui_patch(&r, UI_EDITS, UI_NEDITS, &who, &g_tree2, &g_data2, err, sizeof err) == 0) {
             g_tree = r.tree;
-            oan_log("the client's screens are adapted: %u changes", (unsigned)UI_NEDITS);
+            oan_log(TE(xpilot_log_screens), (unsigned)UI_NEDITS);
             return 0;
         }
     }
-    oan_log("the client's screens cannot be adapted (%s): not started, because they would ask for another network's password", err);
+    oan_log(TE(xpilot_log_screens_failed), err);
     return -1;
 }
 uint8_t h_res_register(int version, const uint8_t *tree, const uint8_t *names, const uint8_t *data)
@@ -55,7 +56,7 @@ uint8_t h_res_register(int version, const uint8_t *tree, const uint8_t *names, c
 /* What the windows show of voice: the same way (edits.c). It changes with everyone who is heard: not for the log. */
 void ui_voice(int voice, uint32_t transmitting, int page, const char *text)
 {
-    char line[300];
+    char line[440];
     qstr q;
     void *args[2];
     if (g_nm == NULL)
@@ -70,10 +71,10 @@ void ui_voice(int voice, uint32_t transmitting, int page, const char *text)
 /* The state line is a message to the main window that only the edited one understands. */
 void ui_state(xp_state s, const char *text)
 {
-    char line[440];
+    char line[1240];
     qstr q;
     void *args[2];
-    oan_log("state: %s", text);
+    oan_log(TE(xpilot_log_state), text);
     if (g_nm == NULL)
         return;
     (void)snprintf(line, sizeof line, "\x01%c%s", '0' + (int)s, text);

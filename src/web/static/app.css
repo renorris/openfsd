@@ -22,6 +22,16 @@ header {
 nav { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center }
 nav a { color: var(--fg); text-decoration: none }
 nav a:hover { color: var(--accent) }
+.lang { position: relative }
+.lang summary { cursor: pointer; display: flex; align-items: center; gap: .35rem; list-style: none }
+.lang summary::-webkit-details-marker { display: none }
+.lang form {
+  position: absolute; right: 0; top: 100%; z-index: 1100; margin-top: .4rem; padding: .3rem; min-width: 100%;
+  display: grid; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+}
+.lang button { background: none; border: 0; color: var(--fg); padding: .4rem .7rem; text-align: start; white-space: nowrap }
+.lang button:hover { color: var(--accent) }
+.lang button[aria-current] { font-weight: 700 }
 main { max-width: 1200px; margin: 0 auto; padding: 1.5rem }
 footer { color: var(--muted); text-align: center; padding: 2rem; font-size: .85rem }
 h1 { font-size: 1.5rem; margin: .5rem 0 1rem }

@@ -10,8 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "fsd/internal.h"
 #include "proto/build.h"
+#include "text/server.h"
 
 #define RECIPIENT_RANGED_ATC "@94835"
 
@@ -48,11 +50,11 @@ static void forward_query(fsd_server *srv, session *s, const fsd_packet *p)
     slice to = fsd_field(p, 1);
     const buf *b;
     if (to.n == 0) {
-        sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", "Invalid recipient");
+        sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", TL(s->lang, server_fsd_error_bad_recipient));
         return;
     }
     if (slice_eq_cstr(to, "*") && !s->is_atc) {
-        sess_error(s, FSD_ERR_INVALID_CONTROL, "", "Invalid control");
+        sess_error(s, FSD_ERR_INVALID_CONTROL, "", TL(s->lang, server_fsd_error_not_allowed));
         return;
     }
     b = fwd(srv, p);
@@ -86,7 +88,7 @@ static void server_query(fsd_server *srv, session *s, const fsd_packet *p)
         return;
     if (slice_eq_cstr(type, "ATC")) {
         if (target.n == 0) {
-            sess_error(s, FSD_ERR_SYNTAX, "", "Invalid ATC request");
+            sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_atc_request));
             return;
         }
         t = registry_find(srv->reg, target);
@@ -107,7 +109,7 @@ static void server_query(fsd_server *srv, session *s, const fsd_packet *p)
         if (!s->is_atc)
             return;
         if (target.n == 0) {
-            sess_error(s, FSD_ERR_SYNTAX, "", "Invalid flightplan request syntax");
+            sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_plan_request));
             return;
         }
         n = target.n <= CALLSIGN_MAX ? target.n : CALLSIGN_MAX;
@@ -115,12 +117,12 @@ static void server_query(fsd_server *srv, session *s, const fsd_packet *p)
         acid[n] = '\0';
         t = registry_find(srv->reg, target);
         if (t == NULL) {
-            sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, acid, "No such callsign");
+            sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, acid, TL(s->lang, server_fsd_error_no_such_callsign));
             return;
         }
         if (t->flight_plan == NULL) {
             /* vatSys and VRC expect $ER 008 with the callsign as param. */
-            sess_error(s, FSD_ERR_NO_FLIGHT_PLAN, acid, "No flightplan");
+            sess_error(s, FSD_ERR_NO_FLIGHT_PLAN, acid, TL(s->lang, server_fsd_error_no_flight_plan));
             return;
         }
         buf_reset(b);
@@ -154,13 +156,13 @@ void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p)
     }
     if (in_list(type, atc_open)) {
         if (!s->is_atc) {
-            sess_error(s, FSD_ERR_INVALID_CONTROL, "", "Invalid control");
+            sess_error(s, FSD_ERR_INVALID_CONTROL, "", TL(s->lang, server_fsd_error_not_allowed));
             return;
         }
         forward_query(srv, s, p);
     } else if (in_list(type, atc_active)) {
         if (!active_controller(s)) {
-            sess_error(s, FSD_ERR_INVALID_CONTROL, "", "Invalid control");
+            sess_error(s, FSD_ERR_INVALID_CONTROL, "", TL(s->lang, server_fsd_error_not_allowed));
             return;
         }
         /* Remember beacon codes so $CQ SERVER:FP can report them. */
@@ -182,7 +184,7 @@ void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p)
         } else if (s->rating >= FSD_RATING_SUPERVISOR) {
             forward_query(srv, s, p);
         } else {
-            sess_error(s, FSD_ERR_INVALID_CONTROL, "", "Invalid control");
+            sess_error(s, FSD_ERR_INVALID_CONTROL, "", TL(s->lang, server_fsd_error_not_allowed));
         }
     }
     /* Unknown query types: dropped silently, like the clients do. */
@@ -203,7 +205,7 @@ void handle_pro_controller(fsd_server *srv, session *s, const fsd_packet *p)
     if (!s->is_atc)
         return;
     if (to.n < 2) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid recipient");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_recipient));
         return;
     }
     if (in_list(type, open_types)) {
@@ -211,7 +213,7 @@ void handle_pro_controller(fsd_server *srv, session *s, const fsd_packet *p)
         route_direct(srv, s, to, b->p, b->len);
     } else if (in_list(type, active_types)) {
         if (!active_controller(s)) {
-            sess_error(s, FSD_ERR_INVALID_CONTROL, "", "Invalid control");
+            sess_error(s, FSD_ERR_INVALID_CONTROL, "", TL(s->lang, server_fsd_error_not_allowed));
             return;
         }
         if (slice_eq_cstr(type, "BC")) {
@@ -264,7 +266,7 @@ void handle_fp_amendment(fsd_server *srv, session *s, const fsd_packet *p)
         return;
     t = registry_find(srv->reg, target);
     if (t == NULL) {
-        sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+        sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", TL(s->lang, server_fsd_error_no_such_callsign));
         return;
     }
     if (store_plan(t, plan) != 0)
@@ -300,9 +302,9 @@ void handle_secondary_vis(fsd_server *srv, session *s, const fsd_packet *p)
         return;
     if (slice_to_int(fsd_field(p, 1), 0, 100, &idx) != 0 || slice_to_double(fsd_field(p, 2), &lat) != 0 ||
         slice_to_double(fsd_field(p, 3), &lon) != 0 || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid secondary visibility centre");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_vis_centre));
         return;
     }
     if (registry_set_secondary(srv->reg, s, idx % FSD_MAX_SEC_CENTERS, lat, lon) != 0)
-        sess_close(s, "out of memory");
+        sess_close_told(s, TR(server_fsd_closed_no_memory));
 }

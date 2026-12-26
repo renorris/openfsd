@@ -31,8 +31,9 @@
 #include "core/slice.h"
 #include "core/thread.h"
 #include "store/backend.h"
+#include "text/server.h"
 
-#define PG_SCHEMA_VERSION 4
+#define PG_SCHEMA_VERSION 5
 /* pg_advisory_xact_lock key every openfsd server takes to migrate ("ofsd") */
 #define PG_MIGRATE_LOCK 0x6f667364
 #define MAX_ATTEMPTS 12
@@ -143,6 +144,10 @@ static const char *const migrations[] = {
      * migration 7). */
     ("ALTER TABLE flight_plans ADD COLUMN IF NOT EXISTS changed_ms BIGINT NOT NULL DEFAULT 0;"
      "UPDATE flight_plans SET changed_ms = updated_at * 1000 WHERE changed_ms = 0;"),
+    /* 5: the language an account chose (src/db/db.c migration 8). */
+    "CREATE TABLE IF NOT EXISTS user_languages ("
+    "  cid      INTEGER PRIMARY KEY REFERENCES users(cid) ON DELETE CASCADE,"
+    "  language TEXT    NOT NULL);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == PG_SCHEMA_VERSION ? 1 : -1];
@@ -183,7 +188,7 @@ static void log_pq(log_level lvl, const char *what, const char *msg)
     char line[512];
     size_t n = msg ? strcspn(msg, "\n") : 0;
     store_copy_text(line, sizeof line, msg, n);
-    log_msg(lvl, "store: postgres: %s: %s", what, line);
+    log_msg(lvl, TE(server_store_postgres_log_failed), what, line);
 }
 
 static PGconn *connect_one(const char *spec, const char *setup)
@@ -207,12 +212,12 @@ static PGconn *connect_one(const char *spec, const char *setup)
     vals[n] = NULL;
     c = PQconnectdbParams(keys, vals, 1);
     if (c == NULL) {
-        log_error("store: postgres: out of memory");
+        log_error(TE(server_store_postgres_log_out_of_memory));
         return NULL;
     }
     if (PQstatus(c) != CONNECTION_OK) {
         /* libpq's message names the host, never the password */
-        log_pq(LOG_WARN, "connect", PQerrorMessage(c));
+        log_pq(LOG_WARN, TE(server_store_postgres_log_what_connect), PQerrorMessage(c));
         PQfinish(c);
         return NULL;
     }
@@ -221,7 +226,8 @@ static PGconn *connect_one(const char *spec, const char *setup)
         PGresult *r = PQexec(c, setup);
         int ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
         if (!ok)
-            log_pq(LOG_WARN, "connect", r ? PQresultErrorMessage(r) : PQerrorMessage(c));
+            log_pq(LOG_WARN, TE(server_store_postgres_log_what_connect),
+                   r ? PQresultErrorMessage(r) : PQerrorMessage(c));
         PQclear(r);
         if (!ok) {
             PQfinish(c);
@@ -352,7 +358,7 @@ static int simple(op *o, const char *sql)
     PGresult *r = PQexec(o->c, sql);
     int ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
     if (!ok)
-        note_fail(o, r, "statement");
+        note_fail(o, r, TE(server_store_postgres_log_what_statement));
     PQclear(r);
     return ok ? 0 : -1;
 }
@@ -397,7 +403,7 @@ static int op_finish(op *o, int *rc)
                 if (classify(o->c, r) == F_RETRY) {
                     o->fail = F_RETRY; /* the server refused the commit: nothing applied */
                 } else {
-                    log_pq(LOG_ERROR, "commit failed; the write may or may not have applied",
+                    log_pq(LOG_ERROR, TE(server_store_postgres_log_what_commit),
                            r ? PQresultErrorMessage(r) : PQerrorMessage(o->c));
                     o->fail = F_OTHER;
                 }
@@ -421,7 +427,7 @@ static int op_finish(op *o, int *rc)
         return 1;
     }
     if (*rc < 0 && (o->fail == F_RETRY || o->fail == F_CONN) && !o->no_retry)
-        log_error("store: postgres: gave up after %d attempts", o->attempt + 1);
+        log_error(TE(server_store_postgres_log_gave_up), o->attempt + 1);
     return 0;
 }
 
@@ -620,7 +626,7 @@ static int next_id(op *o, const char *counter, long long *id)
     if (r == NULL)
         return -1;
     if (PQntuples(r) != 1) {
-        log_error("store: postgres: id counter %s is missing", counter);
+        log_error(TE(server_store_postgres_log_no_counter), counter);
         PQclear(r);
         o->errored = 1;
         o->fail = F_OTHER;
@@ -715,13 +721,11 @@ static int migrate_steps(op *o, pgs *p, const char *schema)
         int legacy = rel_exists(o, "users");
         if (legacy != 0) {
             if (legacy > 0)
-                log_error("store: postgres: this database holds tables from an earlier openfsd release; export "
-                          "it with tools/legacy-export.sh and import that with \"openfsd migrate\" into a new "
-                          "database");
+                log_error(TE(server_store_postgres_log_older_release));
             return -1;
         }
         if (p->readonly) {
-            log_error("store: postgres: no openfsd data in this database");
+            log_error(TE(server_store_postgres_log_no_data));
             return -1;
         }
         if (simple(o, "CREATE TABLE IF NOT EXISTS store_schema (id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -732,7 +736,7 @@ static int migrate_steps(op *o, pgs *p, const char *schema)
     if (schema_version(o, &v) != 0)
         return -1;
     if (v > PG_SCHEMA_VERSION) {
-        log_error("store: postgres: schema version %d is newer than this binary (%d)", v, PG_SCHEMA_VERSION);
+        log_error(TE(server_store_postgres_log_too_new), v, PG_SCHEMA_VERSION);
         o->fail = F_OTHER; /* not worth retrying */
         return -1;
     }
@@ -754,7 +758,7 @@ static int migrate_steps(op *o, pgs *p, const char *schema)
         PQclear(r);
         if (simple(o, "COMMIT") != 0)
             return -1;
-        log_info("store: postgres: migrated schema to version %d", v + 1);
+        log_info(TE(server_store_postgres_log_migrated), v + 1);
     }
     return 0;
 }
@@ -789,11 +793,11 @@ store *pg_store_open(const store_options *o)
     buf b;
     int n = o->pool > 0 ? o->pool : 8;
     if (!PQisthreadsafe()) {
-        log_error("store: postgres: this libpq is not thread-safe");
+        log_error(TE(server_store_postgres_log_not_thread_safe));
         return NULL;
     }
     if (o->pg_schema && !valid_schema_name(o->pg_schema)) {
-        log_error("store: postgres: schema names are lowercase letters, digits and _");
+        log_error(TE(server_store_postgres_log_bad_schema_name));
         return NULL;
     }
     if (strncmp(spec, "pg:", 3) == 0)
@@ -855,7 +859,7 @@ static int pg_ping(store *s)
     }
     op_finish(&o, &rc);
     if (rc != 0)
-        log_warn("store: postgres: health probe failed");
+        log_warn(TE(server_store_postgres_log_probe_failed));
     return rc;
 }
 
@@ -1608,6 +1612,35 @@ static int pg_block_list(store *s, int cid, int *out, int cap, int *n)
     OP_END
 }
 
+/* ---- languages ---- */
+
+static int pg_language_set(store *s, int cid, const char *tag)
+{
+    OP_BEGIN(s, 1)
+    if (tag[0] == '\0')
+        rc = run_r(&o, q(&o, "DELETE FROM user_languages WHERE cid = $1", "i", cid));
+    else
+        rc = changed(&o, run_r(&o, q(&o,
+                                     "INSERT INTO user_languages (cid, language) SELECT cid, $1::text FROM users "
+                                     "WHERE cid = $2 ON CONFLICT (cid) DO UPDATE SET language = excluded.language",
+                                     "ti", tag, cid)));
+    OP_END
+}
+
+static int pg_language_get(store *s, int cid, char *out, size_t cap)
+{
+    PGresult *r;
+    OP_BEGIN(s, 0)
+    r = q(&o, "SELECT language FROM user_languages WHERE cid = $1", "i", cid);
+    if (r == NULL)
+        continue;
+    if (PQntuples(r))
+        gt(r, 0, 0, out, cap);
+    PQclear(r);
+    rc = 0;
+    OP_END
+}
+
 static int pg_audit_append(store *s, store_audit *a)
 {
     long long id;
@@ -1856,6 +1889,8 @@ static const store_ops pg_ops = {
     .ban_list = pg_ban_list,
     .block_set = pg_block_set,
     .block_list = pg_block_list,
+    .language_set = pg_language_set,
+    .language_get = pg_language_get,
     .audit_append = pg_audit_append,
     .audit_list = pg_audit_list,
     .dump = pg_dump,

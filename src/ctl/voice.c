@@ -43,6 +43,7 @@
 #include "ctl/vwire.h"
 #include "radio/path.h"
 #include "radio/router.h"
+#include "text/server.h"
 
 #define HF_BELOW_KHZ 30000u
 #define ANY 255u                  /* a cell's lat, lon or height: anywhere */
@@ -2027,7 +2028,7 @@ void edge_voice_attach(ctl_edge *e)
     x = calloc(1, sizeof *x);
     if (x == NULL || (x->out = calloc(65536u, sizeof *x->out)) == NULL) {
         free(x);
-        log_error("ctl: out of memory for voice: other edges will not hear this one");
+        log_error(TE(server_ctl_log_voice_no_memory));
         return;
     }
     x->e = e;

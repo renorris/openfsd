@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "harness.h"
+#include "log_args.h"
 #include "suites.h"
 
 #include "cluster/cnet.h"
@@ -18,6 +19,7 @@
 #include "cluster/raft_node.h"
 #include "cluster/rsm.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "core/compat.h"
@@ -27,6 +29,7 @@
 #include "net/loop.h"
 #include "sqlite3.h"
 #include "store_env.h"
+#include "text/server.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 static void test_cnet(void)
@@ -486,6 +489,13 @@ static int wait_level(group *g, int level, long long ms)
     return -1;
 }
 
+/* why says: the group runs at this level, which is above this release's. */
+static int halted_by_level(const char *why, int level)
+{
+    log_args a;
+    return log_args_get(why, TE(server_cluster_log_halt_level_new), &a) && atoi(a.a[0]) == level;
+}
+
 static void test_group_level(void)
 {
     char dirs[N3][512];
@@ -498,6 +508,7 @@ static void test_group_level(void)
     int i;
     group_status st;
     char why[256];
+    log_args la;
 
     T_CASE("group level: held while a member lacks it");
     memset(g, 0, sizeof g);
@@ -542,6 +553,20 @@ static void test_group_level(void)
     }
     group_status_get(g[leader - 1], &st);
     T_EQ_INT(st.level_target, 1);
+    /* What needs the next level says so, and nothing reaches the log. */
+    {
+        store_user u;
+        char tag[STORE_LANGUAGE_MAX];
+        memset(&u, 0, sizeof u);
+        u.cid = 77;
+        memcpy(u.password_hash, "h", 2);
+        u.network_rating = 1;
+        T_EQ_INT(store_user_create(group_store(g[1]), &u), 0);
+        T_EQ_INT(group_level(g[1]), 1);
+        T_EQ_INT(store_language_set(group_store(g[1]), 77, "de"), STORE_TOO_OLD);
+        T_EQ_INT(store_language_get(group_store(g[1]), 77, tag, sizeof tag), 0);
+        T_EQ_STR(tag, "");
+    }
     {
         int seen = 0;
         size_t k;
@@ -561,6 +586,14 @@ static void test_group_level(void)
     for (i = 0; i < N3; i++)
         T_EQ_INT(wait_level(g[i], 2, 10000), 0);
     T_EQ_INT(store_config_set(group_store(g[0]), "WELCOME_MESSAGE", "two"), 0);
+    T_EQ_INT(store_language_set(group_store(g[0]), 78, "de"), STORE_NOT_FOUND);
+    T_EQ_INT(store_language_set(group_store(g[0]), 77, "de"), 0);
+    for (i = 0; i < N3; i++) {
+        char tag[STORE_LANGUAGE_MAX];
+        T_EQ_INT(group_barrier(g[i]), 0);
+        T_EQ_INT(store_language_get(group_store(g[i]), 77, tag, sizeof tag), 0);
+        T_EQ_STR(tag, "de");
+    }
 
     T_CASE("group level: a member put back on the older release stops");
     T_EQ_INT(wait_leader(g, -1, &leader, 10000), 0);
@@ -581,9 +614,10 @@ static void test_group_level(void)
         } while (loop_now_ms() < end);
     }
     T_EQ_INT(st.failed, 1);
-    T_ASSERT(strstr(st.halted, "update this server") != NULL);
+    T_ASSERT(halted_by_level(st.halted, 2));
     T_EQ_INT(group_ready(g[i], why, sizeof why), 0);
-    T_ASSERT(strstr(why, "level 2") != NULL);
+    T_ASSERT(log_args_get(why, TE(server_cluster_log_not_ready_halted), &la));
+    T_EQ_STR(la.a[0], st.halted);
     {
         buf j;
         buf_init(&j, 1 << 14);
@@ -795,6 +829,7 @@ static void seed_fill(store *d, int n)
     T_EQ_INT(store_sector_claim(d, &sc, 1, &out), 0);
     if (n > 1)
         T_EQ_INT(store_block_set(d, first, first + 1, 1, 5), 0);
+    T_EQ_INT(store_language_set(d, first, "de"), 0);
 }
 
 static int seed_sql(const char *path, const char *sql)
@@ -1181,6 +1216,7 @@ static void test_rsm_level(void)
     rsm *a = rsm_open(":memory:", NULL), *b = rsm_open(":memory:", NULL), *c = rsm_open(":memory:", NULL);
     buf op, res, snap;
     char why[200];
+    log_args la;
     int schema = -1, level = -1;
     uint64_t applied;
 
@@ -1190,6 +1226,8 @@ static void test_rsm_level(void)
     T_EQ_INT(db_schema_for_level(OPENFSD_COMPAT + 1), -1);
     T_ASSERT(OPENFSD_COMPAT_MIN >= 1 && OPENFSD_COMPAT_MIN <= OPENFSD_COMPAT);
     T_EQ_INT(rsm_op_level(RSM_USER_INSERT), 1);
+    T_EQ_INT(rsm_op_level(RSM_FP_DEL), 1);
+    T_EQ_INT(rsm_op_level(RSM_LANGUAGE_SET), 2);
     T_EQ_INT(rsm_op_level(RSM_LEVEL_SET), 1);
     T_EQ_INT(rsm_op_level(RSM_LEVEL_SET + 1), 0);
     T_EQ_INT(rsm_op_level(RSM_OP_STORE_MAX + 1), 0);
@@ -1212,7 +1250,7 @@ static void test_rsm_level(void)
         for (i = 0; i + 16 <= snap.len && memcmp(p + i, "SQLite format 3", 16) != 0; i++)
             ;
         T_EQ_INT(db_image_info(p + i, snap.len - i, &schema, &level), 0);
-        T_EQ_INT(schema, DB_SCHEMA_VERSION);
+        T_EQ_INT(schema, db_schema_for_level(1));
         T_EQ_INT(level, 0); /* not recorded yet: level 1 */
     }
 
@@ -1237,20 +1275,22 @@ static void test_rsm_level(void)
     T_EQ_INT(rsm_level(c), 2);
 
     T_CASE("compat levels: an older member stops before it misreads");
+    rsm_set_compat(b, 1, 1);
     T_EQ_INT(rsm_sm.restore(b, (const unsigned char *)snap.p, snap.len), -1);
     T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
-    T_ASSERT(strstr(why, "update this server") != NULL);
+    T_ASSERT(halted_by_level(why, 2));
     T_EQ_INT(rsm_level(b), 1); /* nothing taken from the snapshot */
     rsm_close(b);
     b = rsm_open(":memory:", NULL);
     T_ASSERT(b != NULL);
     if (b == NULL)
         goto out;
+    rsm_set_compat(b, 1, 1);
     applied = rsm_applied(b);
     level_op(&op, 2, 3);
     apply_op(b, &op, &res);
     T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
-    T_ASSERT(strstr(why, "level 2") != NULL);
+    T_ASSERT(halted_by_level(why, 2));
     T_ASSERT(rsm_applied(b) == applied); /* the record does not count */
     buf_reset(&op);
     rsm_enc_config_set(&op, "WELCOME_MESSAGE", "x");
@@ -1271,7 +1311,8 @@ static void test_rsm_level(void)
     rsm_op_set_id(&op, 9, 4);
     apply_op(b, &op, &res);
     T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
-    T_ASSERT(strstr(why, "newer openfsd") != NULL);
+    T_ASSERT(log_args_get(why, TE(server_cluster_log_halt_unknown_write), &la));
+    T_EQ_INT(atoi(la.a[0]), RSM_LEVEL_SET + 1);
     rsm_close(b);
     b = rsm_open(":memory:", NULL);
     T_ASSERT(b != NULL);
@@ -1296,7 +1337,8 @@ static void test_rsm_level(void)
     rsm_op_set_id(&op, 9, 6);
     apply_op(b, &op, &res);
     T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
-    T_ASSERT(strstr(why, "needs at least 2") != NULL);
+    T_ASSERT(log_args_get(why, TE(server_cluster_log_halt_level_old), &la));
+    T_EQ_STR(la.a[2], "2"); /* the lowest level it runs */
 out:
     buf_free(&op);
     buf_free(&res);

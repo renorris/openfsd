@@ -34,6 +34,7 @@
 #include "crypto/noise.h"
 #include "net/loop.h"
 #include "store/store.h"
+#include "text/adapter.h"
 #include "v2srv/internal.h"
 #include "v2srv/v2srv.h"
 
@@ -150,6 +151,9 @@ static void promises(promised *p, const oa_event *ev)
         return;
     case OA_EV_TRANSMIT:
         T_ASSERT(ev->code == 0 || p->state >= 2);
+        return;
+    case OA_EV_LANGUAGE:
+        T_ASSERT(text_lang_find(ev->text) >= 0);
         return;
     default: break;
     }
@@ -277,6 +281,8 @@ static void h_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_
         return;
     out->ok = 1;
     out->max_rating = cid == 1000 ? 12 : 5;
+    if (cid == 1009) /* has chosen a language on the website */
+        (void)snprintf(out->language, sizeof out->language, "%s", text_langs[TEXT_LANGS - 1].tag);
 }
 
 static const char *h_motd(void *ctx)
@@ -542,6 +548,13 @@ static at *a_new(ah *h, void (*tune)(at *t))
     t->a = acore_new(&t->cfg, t->hb, a_now(t));
     T_ASSERT(t->hb != NULL && t->a != NULL);
     return t;
+}
+
+static void reads_english(at *t) { t->cfg.language = "en"; }
+static void chose_english(at *t)
+{
+    t->cfg.language = "en";
+    t->cfg.language_chosen = 1;
 }
 
 static void with_device(at *t)
@@ -3997,10 +4010,10 @@ static void test_library(void)
         memset(long_code, 'x', sizeof long_code - 1u);
         long_code[sizeof long_code - 1u] = '\0';
         cfg.p2p_group = long_code;
-        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "peer-to-peer") != NULL);
+        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strcmp(err, T(adapter_setup_peer_to_peer)) == 0);
         cfg.p2p_group = NULL;
         cfg.p2p = 3;
-        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "peer-to-peer") != NULL);
+        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strcmp(err, T(adapter_setup_peer_to_peer)) == 0);
         cfg.p2p = OA_P2P_UNSET;
         (void)remove("build/test-adapter-choice/device.key");
         (void)remove("build/test-adapter-choice/link.conf");
@@ -4772,11 +4785,49 @@ done:
     h_free(&h);
 }
 
+/* The words of the adapter library and of what the server writes: the language
+ * chosen in openfsd's client, then the account's, then the computer's. */
+static void test_language(void)
+{
+    const text_lang was = text_lang_now, other = TEXT_LANGS - 1;
+    const char *tag = text_langs[other].tag;
+    static ah h;
+    at *a, *chosen, *silent;
+    const rec *e;
+    T_CASE("adapter: the language of the account, unless the user chose another");
+    h_init(&h, 5);
+    text_lang_set(TEXT_ENGLISH);
+    chosen = a_new(&h, chose_english);
+    a_pilot(chosen, "EIN2", 1009);
+    silent = a_new(&h, NULL); /* an adapter that says none keeps what it has */
+    a_pilot(silent, "EIN3", 1009);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(state_of(chosen), 2);
+    T_EQ_INT(state_of(silent), 2);
+    T_EQ_INT(text_lang_now, TEXT_ENGLISH);
+    T_EQ_INT(count(chosen, 0, OA_EV_LANGUAGE, NULL) + count(silent, 0, OA_EV_LANGUAGE, NULL), 0);
+    a = a_new(&h, reads_english);
+    a_pilot(a, "EIN1", 1009);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(text_lang_now, other);
+    T_EQ_INT(count(a, 0, OA_EV_LANGUAGE, NULL), other != TEXT_ENGLISH); /* only when it changes something */
+    e = find(a, 0, OA_EV_LANGUAGE, NULL, 0);
+    if (e != NULL)
+        T_EQ_STR(e->text, tag);
+    v2srv_account_language(h.v, 1009, ""); /* on the website, meanwhile: none any more */
+    h_run(&h, SEC);
+    T_EQ_INT(text_lang_now, TEXT_ENGLISH); /* the computer's */
+    T_EQ_INT(count(a, 0, OA_EV_LANGUAGE, NULL), other != TEXT_ENGLISH ? 2 : 0);
+    h_free(&h);
+    text_lang_set(was);
+}
+
 static void test_abi(void)
 {
     static const uint32_t others[] = {0, 1, OA_ABI + 1, 0xffffffffu};
     oa_config cfg;
-    char err[200], tiny[8];
+    char err[200], tiny[8], why[200];
     size_t i;
     T_CASE("adapter ABI: the size and the ABI in the configuration are the adapter's own");
     memset(&cfg, 0xa5, sizeof cfg);
@@ -4790,16 +4841,21 @@ static void test_abi(void)
     for (i = 0; i < sizeof others / sizeof others[0]; i++) {
         cfg.abi = others[i];
         T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL);
-        T_ASSERT(strstr(err, "do not belong together: install the adapter again (library ABI ") != NULL);
-        T_ASSERT(err[strlen(err) - 1u] == ')' && strlen(err) < 128u); /* whole, in a buffer like the one in docs/adapters.md */
-        T_ASSERT(oa_new(&cfg, tiny, sizeof tiny) == NULL && strlen(tiny) == sizeof tiny - 1u);
+        (void)text_snprintf(why, sizeof why, T(adapter_setup_versions), (unsigned)OA_ABI, (unsigned)others[i]);
+        T_EQ_STR(err, why);
+        T_ASSERT(strlen(err) < 128u || text_lang_now != TEXT_ENGLISH); /* it fits in a buffer like the one in docs/adapters.md */
+        T_ASSERT(oa_new(&cfg, tiny, sizeof tiny) == NULL && strncmp(tiny, why, strlen(tiny)) == 0);
+        T_ASSERT(strlen(tiny) == sizeof tiny - 1u || text_lang_now != TEXT_ENGLISH); /* else cut where a character ends */
+        T_ASSERT(v2_text_valid(slice_cstr(tiny)));
         T_ASSERT(oa_new(&cfg, NULL, 0) == NULL);
     }
     (oa_config_init)(&cfg); /* the exported function alone does not say who calls */
-    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "do not belong together") != NULL);
+    (void)text_snprintf(why, sizeof why, T(adapter_setup_versions), (unsigned)OA_ABI, 0u);
+    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL);
+    T_EQ_STR(err, why);
     oa_config_init(&cfg);
     cfg.size = (uint32_t)offsetof(oa_config, ud);
-    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "oa_config_init") != NULL);
+    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strcmp(err, T(adapter_setup_configuration)) == 0);
 
     T_CASE("adapter ABI: structs with a size may be shorter or longer than the library's");
     {
@@ -4944,6 +5000,7 @@ void suite_adapter(void)
     test_ground();
     test_no_sweatbox();
     test_sweatbox();
+    test_language();
     test_abi();
     test_library();
 }

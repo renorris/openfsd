@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 #define OUT_RATE 48000u
 #define PEAK 0.7f
 
@@ -47,7 +50,7 @@ int vwav_open(vwav *w, const void *file, size_t n, char *why, size_t cap)
     float peak = 0.0f;
     memset(w, 0, sizeof *w);
     if (n < 12u || memcmp(p, "RIFF", 4) != 0 || memcmp(p + 8, "WAVE", 4) != 0)
-        return refuse(why, cap, "This is not a WAV file.");
+        return refuse(why, cap, T(adapters_voice_recording_not_wav));
     for (p += 12; (size_t)(end - p) >= 8u && data == NULL;) {
         size_t left = (size_t)(end - p) - 8u, size = le(p + 4, 4);
         if (memcmp(p, "data", 4) == 0) {
@@ -66,20 +69,20 @@ int vwav_open(vwav *w, const void *file, size_t n, char *why, size_t cap)
         p += 8u + size + (size & 1u && size < left);
     }
     if (data == NULL || format == 0)
-        return refuse(why, cap, "This WAV file is damaged.");
+        return refuse(why, cap, T(adapters_voice_recording_damaged));
     if (format != 1u || bits != 16u || w->channels < 1u || w->channels > 2u || w->rate < 8000u || w->rate > 96000u)
-        return refuse(why, cap, "This WAV file has another format. Save it as 16-bit PCM, mono or stereo.");
+        return refuse(why, cap, T(adapters_voice_recording_other_format));
     w->pcm = data;
     w->samples = (uint32_t)(bytes / (2u * w->channels));
     if (w->samples > w->rate * VWAV_SECONDS)
-        return refuse(why, cap, "This recording is longer than 60 seconds.");
+        return refuse(why, cap, T(adapters_voice_recording_too_long));
     for (i = 0; i < w->samples; i++) {
         float v = fabsf(sample(w, i));
         if (v > peak)
             peak = v;
     }
     if (w->samples < w->rate / 2u || peak < 0.003f)
-        return refuse(why, cap, "There is no sound in this file.");
+        return refuse(why, cap, T(adapters_voice_recording_no_sound));
     w->gain = peak >= PEAK ? 1.0f : PEAK / peak < 4.0f ? PEAK / peak : 4.0f;
     w->frames = (uint32_t)(((uint64_t)w->samples * OUT_RATE + (uint64_t)w->rate * VWAV_FRAME - 1u) /
                            ((uint64_t)w->rate * VWAV_FRAME));

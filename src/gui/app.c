@@ -8,6 +8,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gui/lang.h"
+#include "gui/platform.h"
+#include "gui/settings.h"
+#include "v2/msg.h"
+
+void app_language(const char *dir)
+{
+    static gset disk; /* large: not on the stack */
+    char tag[V2_LANGUAGE_MAX + 1u];
+    if (dir == NULL) {
+        glang_init(plat_language(tag, sizeof tag) == 0 ? tag : "");
+        return;
+    }
+    gset_defaults(&disk);
+    if (gset_load(&disk, dir) == 0)
+        glang_set(disk.language, disk.account_language);
+}
+
 int app_default_dir(char *out, size_t cap)
 {
 #ifdef _WIN32
@@ -37,6 +55,16 @@ void app_copy(char *dst, size_t cap, const char *src)
         n = cap - 1u;
     memmove(dst, src, n);
     dst[n] = '\0';
+}
+
+void app_complain(const char *fmt, ...)
+{
+    char text[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "openfsd-client: %s\n", text);
 }
 
 int app_write_file(const char *path, const buf *b)

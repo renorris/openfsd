@@ -150,8 +150,9 @@ void sbx_acdef_remove_cmd(sbx_acdef *d, size_t i);
  * bearing from the field): the place by name (at...) and position, altitude,
  * heading, speed. What `add`
  * does and what the editor's "place" does. 0, or -1 with a reason in err. */
-int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, char *err, size_t cap);
-int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, char *err, size_t cap);
-int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, double alt_ft, char *err, size_t cap);
+int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, text_lang lang, char *err, size_t cap);
+int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, text_lang lang, char *err, size_t cap);
+int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, double alt_ft, text_lang lang, char *err,
+                     size_t cap);
 
 #endif

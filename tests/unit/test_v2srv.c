@@ -22,15 +22,18 @@
 #include "client/internal.h"
 #include "v2srv/internal.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
 #include "net/gate.h"
 #include "net/loop.h"
 #include "net/sock.h"
 #include "store/store.h"
+#include "text/server.h"
 #include "transport/driver.h"
 #include "v2/filter.h"
 #include "v2srv/v2srv.h"
+#include "log_args.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #define SEC 1000000ull
@@ -64,8 +67,11 @@ struct tcl {
     int tokens;  /* V2C_EV_TOKEN */
     char notices[256];
     int grounds; /* V2C_EV_GROUND */
+    int languages; /* V2C_EV_LANGUAGE */
     int errors[64];
     int nerrors;
+    char error_text[256]; /* the last one's */
+    char fail_text[256];  /* of a refused login */
     int binds, unbinds, states, demands;
     int tiers[64];
     int ntiers;
@@ -108,6 +114,10 @@ static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_au
         out->max_rating = 1;
     else
         out->max_rating = 5;
+    if (cid == 1777) /* reads the last language there is: with PSEUDO=1, not English */
+        snprintf(out->language, sizeof out->language, "%s", text_langs[TEXT_LANGS - 1].tag);
+    else if (cid == 1778)
+        memcpy(out->language, "xx", 3); /* one this server does not have */
 }
 
 static uint64_t srv_clock(void *ud) { return ((h2 *)ud)->sm.now; /* the server node runs on sim time */ }
@@ -199,6 +209,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_LOGIN_FAILED:
         t->failed++;
         t->fail_code = ev->code;
+        snprintf(t->fail_text, sizeof t->fail_text, "%s", ev->text ? ev->text : "");
         break;
     case V2C_EV_KILLED:
         t->killed++;
@@ -212,6 +223,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_PRESSURE_DELTA: t->pdeltas++; break;
     case V2C_EV_TOKEN: t->tokens++; break;
     case V2C_EV_GROUND: t->grounds++; break;
+    case V2C_EV_LANGUAGE: t->languages++; break;
     case V2C_EV_DEMAND:
         t->demands++;
         if (t->ntiers < 64)
@@ -237,6 +249,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
         } else if (m->type == V2_MSG_ERROR) {
             if (t->nerrors < 64)
                 t->errors[t->nerrors++] = m->u.error.code;
+            snprintf(t->error_text, sizeof t->error_text, "%.*s", (int)m->u.error.message.n, m->u.error.message.p);
         } else if (m->type == V2_MSG_SECTOR_RESULT) {
             if (t->nsector < 16) {
                 t->sector_res[t->nsector] = m->u.sector_result.result;
@@ -346,6 +359,8 @@ static const uint8_t *client_priv;
 static const v2c_resume *client_resume;
 static struct { sim *sm; const uint8_t *priv; } fixed_rng;
 static uint64_t client_caps = V2C_CAPS; /* h_client_key: what the next clients announce */
+static const char *client_language;     /* and say that their user reads */
+static int client_chose_language;
 
 static void fixed_first_cb(void *ud, void *out, size_t n)
 {
@@ -388,6 +403,8 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
     cc.rating = rating;
     cc.real_name = "Test User";
     cc.caps = client_caps;
+    cc.language = client_language;
+    cc.language_chosen = client_chose_language;
     cc.random = sim_random_cb;
     cc.random_ud = &h->sm;
     if (client_priv != NULL) {
@@ -442,20 +459,23 @@ static int send_text(tcl *from, uint8_t kind, uint64_t to, const char *text)
 typedef struct {
     int refusals;
     int secret_seen;
-    char auth_failed[256];
+    log_args auth_failed; /* server.v2.log login_refused_cid: address, CID, code, reason */
 } login_log_seen;
 
 static void login_log_sink(void *ud, log_level lvl, const char *line)
 {
     login_log_seen *ls = ud;
+    log_args a;
+    int cid;
     (void)lvl;
     if (strstr(line, "wrong-s3cret") != NULL)
         ls->secret_seen = 1;
-    if (strstr(line, "v2: login from ") == NULL)
+    cid = log_args_get(line, TE(server_v2_log_login_refused_cid), &a);
+    if (!cid && !log_line_is(line, TE(server_v2_log_login_refused)))
         return;
     ls->refusals++;
-    if (strstr(line, "AUTH_FAILED") != NULL)
-        snprintf(ls->auth_failed, sizeof ls->auth_failed, "%s", line);
+    if (cid && strcmp(a.a[2], "AUTH_FAILED") == 0)
+        ls->auth_failed = a;
 }
 
 static void test_login(void)
@@ -514,8 +534,9 @@ static void test_login(void)
 
     T_CASE("v2srv refused logins are logged at info, without what was sent");
     T_ASSERT(ls.refusals >= 3);
-    T_ASSERT(strstr(ls.auth_failed, "(cid 1004) refused: AUTH_FAILED") != NULL);
-    T_ASSERT(strstr(ls.auth_failed, "10.0.1.") != NULL);
+    T_EQ_INT(ls.auth_failed.n, 4);
+    T_ASSERT(strncmp(ls.auth_failed.a[0], "10.0.1.", 7) == 0);
+    T_EQ_STR(ls.auth_failed.a[1], "1004");
     T_EQ_INT(ls.secret_seen, 0);
 }
 
@@ -1527,8 +1548,9 @@ static void test_client_time(void)
     h_free(&h);
 }
 
-static const char *update_notice(void *ctx)
+static const char *update_notice(void *ctx, text_lang lang)
 {
+    (void)lang;
     (void)ctx;
     return "Administrators: openfsd v9.9.9 is available";
 }
@@ -1547,8 +1569,122 @@ static void test_admin_notice(void)
     sup = h_client(&h, 1000, "pw", "SUP_X", V2_ROLE_ATC, 11);
     run_for(&h, 3 * SEC);
     T_ASSERT(v2c_online(p->c) && v2c_online(sup->c));
-    T_EQ_STR(p->notices, "Connected to openfsd|");
-    T_EQ_STR(sup->notices, "Connected to openfsd|Administrators: openfsd v9.9.9 is available|");
+    T_EQ_STR(p->notices, TE(server_v2_greeting) "|");
+    T_EQ_STR(sup->notices, TE(server_v2_greeting) "|Administrators: openfsd v9.9.9 is available|");
+    h_free(&h);
+}
+
+/* The language that the server writes to t in: that of a refusal. */
+static text_lang spoken_to(h2 *h, tcl *t)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_SECTOR_RELEASE); /* a pilot has none */
+    m.u.sector_release.sector = slice_cstr("EIDW_TWR");
+    t->error_text[0] = '\0';
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+    v2_msg_init(&m, V2_MSG_SECTOR_CLAIM);
+    m.u.sector_claim.sector = slice_cstr("EIDW_TWR");
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+    run_for(h, SEC);
+    if (strcmp(t->error_text, TL(TEXT_ENGLISH, server_v2_error_controllers_only)) == 0)
+        return TEXT_ENGLISH;
+    T_EQ_STR(t->error_text, TL(TEXT_LANGS - 1, server_v2_error_controllers_only));
+    return TEXT_LANGS - 1;
+}
+
+static tcl *reader(h2 *h, int cid, const char *pw, const char *label, const char *tag, int chosen)
+{
+    tcl *t;
+    client_language = tag;
+    client_chose_language = chosen;
+    t = h_client(h, cid, pw, label, V2_ROLE_PILOT, 1);
+    client_language = NULL;
+    client_chose_language = 0;
+    return t;
+}
+
+/* The last language there is stands for the one that is not English (make
+ * PSEUDO=1; with English alone, these are the same). */
+static void test_language_choice(void)
+{
+    const char *other = text_langs[TEXT_LANGS - 1].tag;
+    const text_lang o = TEXT_LANGS - 1;
+    h2 h;
+    tcl *none, *computer, *chosen, *account, *over, *unknown, *bad, *old;
+    v2c_resume tok;
+    T_CASE("v2srv: the language of the program, the account, the computer");
+    h_init(&h, 21);
+    none = reader(&h, 1004, "pw", "EIN1", NULL, 0);
+    computer = reader(&h, 1005, "pw", "EIN2", other, 0);
+    chosen = reader(&h, 1006, "pw", "EIN3", other, 1);
+    account = reader(&h, 1777, "pw", "EIN4", "en", 0); /* the account has the other one */
+    over = reader(&h, 1777, "pw", "EIN5", "en", 1);
+    unknown = reader(&h, 1777, "pw", "EIN6", "xx", 1); /* chosen, but the server has no such language */
+    bad = reader(&h, 1004, "no", "EIN7", other, 0);
+    client_caps = V2C_CAPS & ~(uint64_t)V2_CAP_LANGUAGE;
+    old = h_client(&h, 1777, "pw", "EIN8", V2_ROLE_PILOT, 1);
+    client_caps = V2C_CAPS;
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(spoken_to(&h, none), TEXT_ENGLISH);
+    T_EQ_INT(spoken_to(&h, computer), o);
+    T_EQ_INT(spoken_to(&h, chosen), o);
+    T_EQ_INT(spoken_to(&h, account), o);
+    T_EQ_INT(spoken_to(&h, over), TEXT_ENGLISH);
+    T_EQ_INT(spoken_to(&h, unknown), o);
+    T_EQ_INT(spoken_to(&h, old), o);
+    /* said before the login: its refusal is in it */
+    T_EQ_INT(bad->fail_code, V2_EC_AUTH_FAILED);
+    T_EQ_STR(bad->fail_text, TL(o, server_v2_login_bad_credentials));
+
+    T_CASE("v2srv: a client is told the language of the account");
+    T_EQ_INT(none->languages, 1);
+    T_EQ_STR(v2c_account_language(none->c), "");
+    T_EQ_INT(account->languages, 1);
+    T_EQ_STR(v2c_account_language(account->c), other);
+    T_EQ_INT(old->languages, 0);
+    T_ASSERT(v2c_account_language(old->c) == NULL);
+    T_ASSERT(v2c_account_language(bad->c) == NULL);
+
+    T_CASE("v2srv: another language while online, from the website and from the program");
+    v2srv_account_language(h.v, 1777, "en");
+    run_for(&h, SEC);
+    T_EQ_INT(account->languages, 2);
+    T_EQ_STR(v2c_account_language(account->c), "en");
+    T_EQ_INT(none->languages, 1); /* another account */
+    T_EQ_INT(spoken_to(&h, account), TEXT_ENGLISH);
+    T_EQ_INT(spoken_to(&h, over), TEXT_ENGLISH);
+    v2srv_account_language(h.v, 1777, other);
+    run_for(&h, SEC);
+    T_EQ_INT(spoken_to(&h, account), o);
+    T_EQ_INT(spoken_to(&h, over), TEXT_ENGLISH); /* the program's comes first */
+    v2c_set_language(over->c, "en", 0);          /* it is Automatic again */
+    T_EQ_INT(spoken_to(&h, over), o);
+    v2c_set_language(none->c, other, 1);
+    T_EQ_INT(spoken_to(&h, none), o);
+    v2srv_account_language(h.v, 1777, "");
+    run_for(&h, SEC);
+    T_EQ_STR(v2c_account_language(account->c), "");
+    T_EQ_INT(spoken_to(&h, account), TEXT_ENGLISH);
+
+    T_CASE("v2srv: the language stays after a new connection, here and on a server that has not read the account");
+    v2srv_account_language(h.v, 1777, other);
+    run_for(&h, SEC);
+    account->n->out.down = account->n->in_down = 1;
+    run_for(&h, 5 * SEC);
+    account->n->out.down = account->n->in_down = 0;
+    run_for(&h, 4 * SEC);
+    T_ASSERT(v2c_online(account->c));
+    T_EQ_INT(account->resumed, 1);
+    T_EQ_INT(spoken_to(&h, account), o);
+    /* The session's own copy goes, so the token makes a new one, as another
+     * edge would. */
+    T_EQ_INT(v2c_resume_get(account->c, sim_node_now(account->n), fake_unix(&h) / 1000, &tok), 0);
+    h_restart(&h);
+    run_for(&h, 40 * SEC);
+    T_ASSERT(v2c_online(account->c));
+    T_EQ_INT(account->resumed, 2);
+    T_EQ_INT(spoken_to(&h, account), o);
+    T_EQ_INT(spoken_to(&h, chosen), o);
     h_free(&h);
 }
 
@@ -1559,8 +1695,8 @@ static void test_motd_blank_lines(void)
     static const char *const CASES[][2] = {
         {"\nWelcome\n\n \t\n  Second line\n\n\n", "Welcome|  Second line|"},
         {"Welcome\r\n\r\nSecond line\r\n", "Welcome|Second line|"},
-        {"\n \r\n\n", "Connected to openfsd|"}, /* nothing but blank lines: as if none is set */
-        {"", "Connected to openfsd|"},
+        {"\n \r\n\n", TE(server_v2_greeting) "|"}, /* nothing but blank lines: as if none is set */
+        {"", TE(server_v2_greeting) "|"},
     };
     size_t i;
     T_CASE("v2srv MOTD: blank lines are not sent");
@@ -3582,10 +3718,50 @@ static void run_case(const char *name, void (*fn)(void))
     fn();
 }
 
+/* What the server says to somebody is in the language of their account; to
+ * others, and where it has no such language, in English. */
+static void test_language(void)
+{
+    static const struct {
+        int cid;
+        int last;
+    } who[] = {{1777, 1}, {1778, 0}, {1004, 0}};
+    h2 h;
+    size_t i;
+    T_CASE("v2srv: a person reads the language of their account");
+    h_init(&h, 5);
+    for (i = 0; i < sizeof who / sizeof who[0]; i++) {
+        const text_lang l = who[i].last ? TEXT_LANGS - 1 : TEXT_ENGLISH;
+        char label[16];
+        tcl *c;
+        v2_msg m;
+        snprintf(label, sizeof label, "EIN%u", (unsigned)i);
+        c = h_client(&h, who[i].cid, "pw", label, V2_ROLE_PILOT, 1);
+        run_for(&h, 2 * SEC);
+        T_ASSERT(c->online);
+        v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+        m.u.fp.op = V2_FP_AMEND;
+        m.u.fp.subject = c->session + 1u;
+        T_EQ_INT(v2c_send(c->c, &m), 0);
+        run_for(&h, 1 * SEC);
+        T_EQ_INT(count_errors(c, V2_EC_NOT_AUTHORIZED), 1);
+        T_EQ_STR(c->error_text, TL(l, server_v2_error_amend_controller));
+    }
+    /* refused after the right password: in it too */
+    {
+        tcl *c = h_client(&h, 1777, "pw", "EIDW_TWR", V2_ROLE_ATC, 11);
+        run_for(&h, 2 * SEC);
+        T_ASSERT(!c->online && c->failed);
+        T_EQ_STR(c->fail_text, TL(TEXT_LANGS - 1, server_v2_login_level_too_high));
+    }
+    h_free(&h);
+}
+
 void suite_v2srv(void)
 {
     log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
     run_case("login", test_login);
+    run_case("language", test_language);
     run_case("tiers", test_tiers);
     run_case("loss", test_loss);
     run_case("cookies", test_cookie_kinds);
@@ -3609,6 +3785,7 @@ void suite_v2srv(void)
     run_case("client time", test_client_time);
     run_case("admin notice", test_admin_notice);
     run_case("motd blank lines", test_motd_blank_lines);
+    run_case("language choice", test_language_choice);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_pressure", test_fsd_pressure);

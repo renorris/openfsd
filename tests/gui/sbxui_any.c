@@ -24,6 +24,7 @@
 #include "gui/sbxeds.h"
 #include "sbxui.h"
 #include "sweatbox/native.h"
+#include "text/gui.h"
 
 #define SEEDS 5
 #define STEPS 220
@@ -177,7 +178,7 @@ static void crash(void)
         if (dirty[k] && ok[k]) {
             sbw_go(bn_w, k ? SBW_SCENARIO : SBW_AIRPORT);
             bn_wait(0.3);
-            CHECK(bn_click_on("Bring it back"));
+            CHECK(bn_click_on(T(gui_edit_left_back)));
             bn_wait(0.6);
             CHECK(written(k, &now) == 0);
             same(k, &was[k], &now, "after a crash");

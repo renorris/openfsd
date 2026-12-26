@@ -10,6 +10,8 @@
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
+#include "gui/lang.h"
+#include "text/gui.h"
 #include "transport/driver.h"
 
 /* How often the observer's position goes to the client core's filter, and
@@ -93,6 +95,11 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
                 s->cfg.on_device(s->cfg.ud, 0);
         }
         break;
+    case V2C_EV_LANGUAGE:
+        s->m->st.language_said = 1;
+        text_snprintf(s->m->st.language, sizeof s->m->st.language, "%s", v2c_account_language(c));
+        glang_account(s->m->st.language);
+        break;
     case V2C_EV_MESSAGE:
         if (ev->msg != NULL && ev->msg->type == V2_MSG_DEVICE_KEY_RESULT && s->cfg.on_device != NULL &&
             ev->msg->u.device_key_result.result == V2_EC_OK)
@@ -105,42 +112,41 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
         s->cfg.on_event(s->cfg.ud, c, ev);
     if (ev->type == V2C_EV_LOGIN_FAILED && s->device_refused_nopw) {
         s->m->st.need_password = 1;
-        {
-            gm_str r;
-            gm_str_init(&r, s->m->st.reason, sizeof s->m->st.reason);
-            gm_str_puts(&r, "this device is not registered for the account: enter the password once");
-        }
+        text_snprintf(s->m->st.reason, sizeof s->m->st.reason, "%s", T(gui_session_device_unknown));
     }
 }
+
+#define WHY(key) text_snprintf(err, err_cap, "%s", T(key))
 
 gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
 {
     gs *s;
     v2c_config vc;
     joinlink jl;
-    gm_str e, srv;
+    gm_str srv;
     char server[80];
-    gm_str_init(&e, err, err_cap);
+    if (err_cap > 0)
+        err[0] = '\0';
     if (cfg->link == NULL || joinlink_parse(slice_cstr(cfg->link), &jl) != 0) {
-        gm_str_puts(&e, "the join link is malformed (openfsd://host:port#key)");
+        WHY(gui_session_bad_link);
         return NULL;
     }
     if (cfg->cid < 1u || cfg->cid > 0x7fffffffu) {
-        gm_str_puts(&e, "enter your CID");
+        WHY(gui_session_no_cid);
         return NULL;
     }
     if (cfg->label == NULL || !v2_label_valid(slice_cstr(cfg->label))) {
-        gm_str_puts(&e, "the callsign needs 2 to 10 of A-Z 0-9 - _");
+        WHY(gui_session_bad_callsign);
         return NULL;
     }
     if (!cfg->look && (cfg->password == NULL || cfg->password[0] == '\0') &&
         !(cfg->device_login && cfg->device_secret)) {
-        gm_str_puts(&e, "enter your password (this device is not registered yet)");
+        WHY(gui_session_no_password);
         return NULL;
     }
     s = calloc(1, sizeof *s);
     if (s == NULL) {
-        gm_str_puts(&e, "out of memory");
+        WHY(gui_session_no_memory);
         return NULL;
     }
     s->cfg = *cfg;
@@ -159,7 +165,7 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     }
     v2c_config_defaults(&vc);
     if (v2c_config_link(&vc, cfg->link) != 0) {
-        gm_str_puts(&e, "the server's host name does not resolve");
+        WHY(gui_session_no_host);
         gs_free(s);
         return NULL;
     }
@@ -173,6 +179,7 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     vc.rating = cfg->rating ? cfg->rating : 1;
     vc.client_name = "openfsd-client";
     vc.client_version = 1;
+    vc.language = glang_tag(&vc.language_chosen);
     if (s->have_dev) {
         vc.device_secret = s->dev;
         vc.device_name = s->dev_name;
@@ -192,13 +199,13 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
         s->own_loop = 1;
     }
     if (s->l == NULL) {
-        gm_str_puts(&e, "event loop setup failed");
+        WHY(gui_session_no_loop);
         gs_free(s);
         return NULL;
     }
     s->c = v2c_new(&vc, tp_driver_now());
     if (s->c == NULL || v2c_attach(s->c, s->l) != 0) {
-        gm_str_puts(&e, "cannot open a UDP socket");
+        WHY(gui_session_no_socket);
         gs_free(s);
         return NULL;
     }
@@ -216,13 +223,16 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     m->st.p2p_mode = cfg->p2p_mode;
     m->st.p2p_offered = m->st.sweatbox = -1;
     m->st.network[0] = '\0';
+    m->st.language_said = 0;
     if (v2c_start(s->c, tp_driver_now()) != 0) {
-        gm_str_puts(&e, "cannot connect");
+        WHY(gui_session_cannot_connect);
         gs_free(s);
         return NULL;
     }
-    log_info("client: connecting to %s as %s (CID %u, %s)", server, s->label, (unsigned)cfg->cid,
-             cfg->look ? "no login" : cfg->device_login && s->have_dev ? "device key" : "password");
+    log_info(cfg->look                          ? TE(gui_log_connecting_no_login)
+             : cfg->device_login && s->have_dev ? TE(gui_log_connecting_device_key)
+                                                : TE(gui_log_connecting_password),
+             server, s->label, (unsigned)cfg->cid);
     return s;
 }
 

@@ -16,6 +16,7 @@
 #include "adapter/sbxhub.h"
 #include "adapter/sbxlink.h"
 #include "sweatbox/cmd.h"
+#include "text/adapter.h"
 
 static uint64_t plus_100(void *ud, uint64_t sid)
 {
@@ -432,6 +433,7 @@ static void test_actions(void)
 {
     oa_sbx_aircraft ac;
     oa_sbx_action a[SBXHELP_ACTIONS_MAX];
+    char label[96];
     size_t n, i, k;
     int st;
     T_CASE("adapter sweatbox: every button is a command there is");
@@ -467,7 +469,8 @@ static void test_actions(void)
     put(ac.runway, sizeof ac.runway, "28L");
     n = sbxhelp_actions(&ac, a);
     T_EQ_STR(a[0].line, "cross 16");
-    T_EQ_STR(a[0].label, "Cross 16");
+    (void)text_snprintf(label, sizeof label, T(adapter_button_cross), "16");
+    T_EQ_STR(a[0].label, label);
     T_ASSERT(action(a, n, "cto") != NULL && action(a, n, "ctoc") == NULL);
     put(ac.hold_short, sizeof ac.hold_short, "28L"); /* its own runway: nothing to cross */
     n = sbxhelp_actions(&ac, a);

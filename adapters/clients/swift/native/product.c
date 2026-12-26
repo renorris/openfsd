@@ -3,6 +3,7 @@
 
 /* The official swift pilot client as a product: where it is, which builds, how it starts. */
 #include "client.h"
+#include "text/swift.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -97,8 +98,7 @@ static int never_set_up(const char *client_dir, const char *state_dir)
 
 static const oan_prepare set_up = {
     never_set_up,
-    "swift is new on this computer: go through its own set-up once, then close swift's launcher window, and swift opens for "
-    "openfsd.",
+    TR(swift_first_start),
     "bin\\swiftlauncher.exe", NULL, 0,
 };
 
@@ -112,7 +112,7 @@ const oan_product oan_product_info = {
     args, sizeof args / sizeof args[0],
     refused, sizeof refused / sizeof refused[0],
     0, /* positions are asked for when they are written */
-    "You get it at https://github.com/swift-project/pilotclient/releases (swift's own page).",
+    TR(swift_unsupported),
     &set_up,
     &start_in,
 };

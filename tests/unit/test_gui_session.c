@@ -19,6 +19,7 @@
 #include "crypto/aead.h"
 #include "gui/model.h"
 #include "gui/session.h"
+#include "text/gui.h"
 #include "transport/driver.h"
 
 #define WAIT_MS 20000
@@ -351,13 +352,15 @@ static void test_observer(void)
         c.label = "OBS1";
         c.l = f.l;
         T_ASSERT(gs_new(&c, f.m, err, sizeof err) == NULL);
-        T_ASSERT(strstr(err, "password") != NULL);
+        T_EQ_STR(err, T(gui_session_no_password));
         c.password = "x";
         c.label = "bad label";
         T_ASSERT(gs_new(&c, f.m, err, sizeof err) == NULL);
+        T_EQ_STR(err, T(gui_session_bad_callsign));
         c.label = "OBS1";
         c.link = "openfsd://nokey";
         T_ASSERT(gs_new(&c, f.m, err, sizeof err) == NULL);
+        T_EQ_STR(err, T(gui_session_bad_link));
     }
     {
         /* only a look: what the server says of itself, and nobody logs in */

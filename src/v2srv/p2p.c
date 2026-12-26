@@ -10,8 +10,10 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
+#include "text/server.h"
 #include "v2/p2p.h"
 
 #define RANGE_HYST_PCT 120u        /* a ticket survives up to 120% of the range */
@@ -318,7 +320,7 @@ static void edge_release(v2srv *v, const uint8_t *tp, size_t tn, uint64_t which)
     v2_msg m;
     v2s_sess *a, *b;
     if (edge_verify(v, tp, tn, &m) != 0) {
-        log_warn("v2: p2p: a ticket failed verification at the edge; no addresses released");
+        log_warn(TE(server_v2_log_p2p_ticket_invalid));
         return;
     }
     a = v2s_find(v, m.u.ticket.session_a);
@@ -569,8 +571,8 @@ static void issue(v2srv *v, v2s_sess *x, v2s_sess *y)
     (void)v2s_send(b, &m);
     /* The edge releases addresses against the signed bytes, nothing else. */
     edge_release(v, (const uint8_t *)p->tb.p, p->tb.len, 0);
-    log_debug("v2: p2p: ticket %016llx for %s (%016llx) and %s (%016llx)", (unsigned long long)t->id, a->label,
-              (unsigned long long)a->id, b->label, (unsigned long long)b->id);
+    log_debug(TE(server_v2_log_p2p_ticket), (unsigned long long)t->id, a->label, (unsigned long long)a->id, b->label,
+              (unsigned long long)b->id);
 }
 
 /* Resend a party's candidates to its peers (its address changed, or it
@@ -701,8 +703,7 @@ static void blocks_done(v2s_job *vj)
             ps(s)->nblocks = (size_t)b->n;
             ps(s)->blocks_loaded = 1;
         } else {
-            log_warn("v2: p2p: cannot read the blocks of cid %d; no tickets for %016llx", b->cid,
-                     (unsigned long long)b->session);
+            log_warn(TE(server_v2_log_p2p_blocks_unread), b->cid, (unsigned long long)b->session);
         }
     }
     free(b);
@@ -724,8 +725,7 @@ static void blocks_hook_done(void *ctx, int rc, const int *cids, int n)
             ps(s)->nblocks = (size_t)n;
             ps(s)->blocks_loaded = 1;
         } else {
-            log_warn("v2: p2p: cannot read the blocks of cid %d from the core; no tickets for %016llx", h->cid,
-                     (unsigned long long)h->session);
+            log_warn(TE(server_v2_log_p2p_blocks_unread_core), h->cid, (unsigned long long)h->session);
         }
     }
     free(h);
@@ -978,7 +978,7 @@ void v2s_p2p_housekeep(v2srv *v)
 static void refuse(v2s_sess *s, uint8_t code, uint32_t type)
 {
     s->srv->st.p2p_refused++;
-    v2s_error(s, code, type, 0, NULL, code == V2_EC_P2P_REFUSED ? "Peering not available" : NULL);
+    v2s_error(s, code, type, 0, NULL, code == V2_EC_P2P_REFUSED ? TL(s->lang, server_v2_error_p2p_refused) : NULL);
 }
 
 static void on_prefs(v2s_sess *s, const v2_p2p_prefs *pr)
@@ -1142,9 +1142,8 @@ static void on_sample(v2s_sess *s, const v2_peer_sample *smp)
     if (d <= tol)
         return;
     v->st.p2p_mismatches++;
-    log_warn("v2: p2p: %s (%016llx) sent %s (%016llx) a state %u m from its own uplink (seq %u, tolerance %u m)",
-             o->label, (unsigned long long)o->id, s->label, (unsigned long long)s->id, d / 100u, (unsigned)m.seq,
-             tol / 100u);
+    log_warn(TE(server_v2_log_p2p_mismatch), o->label, (unsigned long long)o->id, s->label, (unsigned long long)s->id,
+             d / 100u, (unsigned)m.seq, tol / 100u);
     {
         psess *op = ps(o);
         unsigned k;
@@ -1157,8 +1156,8 @@ static void on_sample(v2s_sess *s, const v2_peer_sample *smp)
         if (op->nreporters >= SUSPEND_REPORTERS && !op->suspended) {
             /* Two different peers saw it: no longer in good standing. */
             op->suspended = 1;
-            log_warn("v2: p2p: %s (%016llx, cid %d) suspended from peer to peer: mismatches reported by %u peers",
-                     o->label, (unsigned long long)o->id, o->cid, (unsigned)op->nreporters);
+            log_warn(TE(server_v2_log_p2p_suspended), o->label, (unsigned long long)o->id, o->cid,
+                     (unsigned)op->nreporters);
             revoke_all(v, o, V2_REVOKE_ENDED);
         }
     }
@@ -1175,7 +1174,7 @@ static void block_run(v2s_job *vj)
 {
     block_job *b = (block_job *)vj;
     if (store_block_set(b->db, b->cid, b->blocked, b->on, b->now) != 0)
-        log_warn("v2: p2p: storing a block of cid %d by cid %d failed", b->blocked, b->cid);
+        log_warn(TE(server_v2_log_p2p_block_store_failed), b->blocked, b->cid);
 }
 
 static void block_done(v2s_job *vj) { free(vj); }
@@ -1324,9 +1323,8 @@ int v2srv_p2p_ticket_in(v2srv *v, const uint8_t *tp, size_t tn)
     t->not_after = m.u.ticket.not_after;
     (void)v2s_send(mine, &m);
     edge_release(v, tp, tn, mine->id);
-    log_debug("v2: p2p: ticket %016llx from the core for %s (%016llx) and %016llx on another edge",
-              (unsigned long long)t->id, mine->label, (unsigned long long)mine->id,
-              (unsigned long long)other_of(t, mine->id));
+    log_debug(TE(server_v2_log_p2p_ticket_from_core), (unsigned long long)t->id, mine->label,
+              (unsigned long long)mine->id, (unsigned long long)other_of(t, mine->id));
     return 0;
 }
 

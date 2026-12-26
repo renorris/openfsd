@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "sw_glue.h"
+#include "text/swift.h"
 
 static uint32_t sim_flags;
 
@@ -78,7 +79,7 @@ void hk_h_line(void *nc, const sw_str *line)
     OAN_TRY {
         char b[24];
         if (InterlockedIncrement(&said) <= 20)
-            oan_log("dropped a line of the old protocol: %.8s", sw_u8(line, b, sizeof b));
+            oan_log(TE(swift_log_old_protocol), sw_u8(line, b, sizeof b));
     } OAN_END;
 }
 
@@ -106,7 +107,7 @@ static void one_text(void *nc, const void *t)
             return;
     }
     if (send_(&m) != 0) {
-        sw_say(SW_SAY_WARNING, "Not connected: your message was not sent.");
+        sw_say(SW_SAY_WARNING, T(swift_message_text_not_sent));
         return;
     }
     sw.txt_copy(&copy, t);
@@ -243,7 +244,7 @@ static void file_plan(const sw_plan *p)
     m.op = 1;
     m.plan = &o;
     if (send_(&m) != 0)
-        sw_say(SW_SAY_ERROR, "Not connected: your flight plan was not filed.");
+        sw_say(SW_SAY_ERROR, T(swift_message_plan_not_filed));
 }
 
 void hk_h_plan(void *nc, const sw_plan *p)

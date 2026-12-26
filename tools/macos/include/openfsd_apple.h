@@ -156,6 +156,7 @@ Boolean CFStringGetCString(CFStringRef s, char *out, CFIndex cap, CFStringEncodi
 CFIndex CFStringGetLength(CFStringRef s);
 CFIndex CFStringGetMaximumSizeForEncoding(CFIndex n, CFStringEncoding e);
 CFComparisonResult CFStringCompare(CFStringRef a, CFStringRef b, CFStringCompareFlags f);
+CFArrayRef CFLocaleCopyPreferredLanguages(void);
 CFBundleRef CFBundleGetMainBundle(void);
 CFBundleRef CFBundleGetBundleWithIdentifier(CFStringRef id_);
 void *CFBundleGetFunctionPointerForName(CFBundleRef b, CFStringRef name);

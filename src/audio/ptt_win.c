@@ -32,6 +32,7 @@ const ptt_source *const ptt_system = NULL;
 #include "audio/backend.h"
 #include "core/log.h"
 #include "core/thread.h"
+#include "text/voice.h"
 
 #define PATH_CHARS 512u
 #define RANGES_MAX 16u
@@ -367,7 +368,7 @@ static void publish(win *w, stick *s, const WCHAR *path)
             }
         mutex_unlock(&w->mu);
         if (i < PTT_JOYS_MAX) {
-            log_debug("voice: joystick %s (%s) is there", s->joy.name, s->joy.id);
+            log_debug(TE(voice_log_joystick), s->joy.name, s->joy.id);
             return;
         }
     }
@@ -434,7 +435,7 @@ static void finder(void *arg)
     win *w = arg;
     int usable = load_fns(&w->f);
     if (!usable)
-        log_debug("voice: joysticks cannot be read on this system");
+        log_debug(TE(voice_log_no_joysticks));
     for (;;) {
         wishes x;
         size_t i, k;

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "core/slice.h"
+#include "text/adapters.h"
 
 #if defined(__GNUC__)
 __attribute__((format(printf, 3, 4)))
@@ -21,7 +22,7 @@ static void put(char *out, size_t cap, const char *fmt, ...)
     if (n + 1u >= cap)
         return;
     va_start(ap, fmt);
-    (void)vsnprintf(out + n, cap - n, fmt, ap);
+    (void)text_vsnprintf(out + n, cap - n, fmt, ap);
     va_end(ap);
     for (n = strlen(out); n > 0 && ((unsigned char)out[n - 1u] & 0xC0) == 0x80; n--) { /* a character cut in half? */
     }
@@ -211,12 +212,13 @@ void osw_session_text(const oa_sbx_session *s, char *out, size_t cap)
 {
     out[0] = '\0';
     put(out, cap, "%u", (unsigned)s->id);
-    put(out, cap, "  %s", s->name[0] ? s->name : "no name");
+    put(out, cap, "  %s", s->name[0] ? s->name : T(adapters_sweatbox_no_name));
     if (s->icao[0])
         put(out, cap, ", %s", s->icao);
     if (s->owner[0])
         put(out, cap, ", %s", s->owner);
-    put(out, cap, ", %u aircraft", (unsigned)s->aircraft);
+    put(out, cap, ", ");
+    put(out, cap, TN(adapters_sweatbox_aircraft, s->aircraft), (unsigned)s->aircraft);
 }
 
 static const char *rating(int r)
@@ -229,41 +231,45 @@ static void sentence(const oa_sbx_status *st, char *out, size_t cap)
 {
     const char *r = rating(st->min_rating);
     switch (st->state) {
-    case OA_SBX_UNSUPPORTED: put(out, cap, "This server has no sweatbox."); return;
+    case OA_SBX_UNSUPPORTED: put(out, cap, "%s", T(adapters_sweatbox_state_none)); return;
     case OA_SBX_OFF:
-        put(out, cap, "The sweatbox is off on this server.");
-        put(out, cap, st->may_admin ? " You can turn it on." : " An administrator can turn it on.");
+        put(out, cap, "%s", st->may_admin ? T(adapters_sweatbox_state_off_admin) : T(adapters_sweatbox_state_off));
         return;
     case OA_SBX_FORBIDDEN:
-        put(out, cap, "The sweatbox is on.");
         if (r[0])
-            put(out, cap, " To use it, log in with the rating %s or higher.", r);
+            put(out, cap, T(adapters_sweatbox_state_needs_rating), r);
         else
-            put(out, cap, " This account may not use it.");
+            put(out, cap, "%s", T(adapters_sweatbox_state_not_allowed));
         return;
     case OA_SBX_READY:
-        put(out, cap, "The sweatbox is on.");
         if (r[0] && st->min_rating > 1)
-            put(out, cap, " For ratings from %s.", r);
+            put(out, cap, T(adapters_sweatbox_state_on_from_rating), r);
+        else
+            put(out, cap, "%s", T(adapters_sweatbox_state_on));
         return;
-    default: put(out, cap, "Not connected."); return;
+    default: put(out, cap, "%s", T(adapters_sweatbox_state_not_connected)); return;
     }
 }
 
 static void session_line(const oa_sbx_session *s, char *out, size_t cap)
 {
-    osw_clock(s->elapsed_s, out, cap);
+    char t[16];
+    osw_clock(s->elapsed_s, t, sizeof t);
+    out[0] = '\0';
     if (s->paused)
-        put(out, cap, " paused");
+        put(out, cap, T(adapters_sweatbox_paused), t);
+    else
+        put(out, cap, "%s", t);
     if (s->icao[0])
         put(out, cap, "  \xc2\xb7  %s", s->icao);
     if (s->freq_khz != 0)
         put(out, cap, "  \xc2\xb7  %u.%03u", (unsigned)(s->freq_khz / 1000u), (unsigned)(s->freq_khz % 1000u));
-    put(out, cap, "  \xc2\xb7  %u aircraft", (unsigned)s->aircraft);
+    put(out, cap, "  \xc2\xb7  ");
+    put(out, cap, TN(adapters_sweatbox_aircraft, s->aircraft), (unsigned)s->aircraft);
     if (s->waiting > 0) {
-        char t[16];
         osw_clock(s->next_s, t, sizeof t);
-        put(out, cap, ", %u to come (next in %s)", (unsigned)s->waiting, t);
+        put(out, cap, ", ");
+        put(out, cap, TN(adapters_sweatbox_to_come, s->waiting), (unsigned)s->waiting, t);
     }
 }
 
@@ -279,7 +285,7 @@ void osw_state_of(const oa_sbx_status *st, const oa_sbx_session *cur, uint32_t c
     out->can[OSW_ON_TOP] = 1;
     sentence(st, out->status, sizeof out->status);
     if (st->may_admin && !st->forced && st->state >= OA_SBX_OFF) {
-        put(out->button, sizeof out->button, st->enabled ? "Turn off" : "Turn on");
+        put(out->button, sizeof out->button, "%s", st->enabled ? T(adapters_sweatbox_state_turn_off) : T(adapters_sweatbox_state_turn_on));
         out->can[OSW_SWITCH] = 1;
     }
     if (st->state != OA_SBX_READY)
@@ -291,7 +297,7 @@ void osw_state_of(const oa_sbx_status *st, const oa_sbx_session *cur, uint32_t c
     out->can[OSW_SAVED_LOAD] = 1; /* it opens a session of its own if there is none */
     if (cur == NULL) {
         out->can[OSW_AIRPORT_LOAD] = out->can[OSW_SCENARIO_LOAD] = out->can[OSW_NEW]; /* they open one, too */
-        put(out->clock, sizeof out->clock, "Load an airport or a scenario, or join a session.");
+        put(out->clock, sizeof out->clock, "%s", T(adapters_sweatbox_load_or_join));
         return;
     }
     out->joined = 1;
@@ -309,7 +315,11 @@ void osw_state_of(const oa_sbx_status *st, const oa_sbx_session *cur, uint32_t c
 
 /* ---- the list of aircraft ------------------------------------------------ */
 
-const char *const osw_col_name[OSW_COLS] = {"Callsign", "Type", "Status", "Instruction", "Altitude", "Speed", "From, to"};
+const text_ref osw_col_name[OSW_COLS] = {
+    [OSW_C_CALLSIGN] = TR(adapters_sweatbox_column_callsign), [OSW_C_TYPE] = TR(adapters_sweatbox_column_type),
+    [OSW_C_STATUS] = TR(adapters_sweatbox_column_status),     [OSW_C_TODO] = TR(adapters_sweatbox_column_instruction),
+    [OSW_C_ALT] = TR(adapters_sweatbox_column_altitude),      [OSW_C_SPEED] = TR(adapters_sweatbox_column_speed),
+    [OSW_C_PLAN] = TR(adapters_sweatbox_column_from_to)};
 const int osw_col_width[OSW_COLS] = {76, 52, 180, 180, 66, 50, 84};
 
 static void row_of(const oa_sbx_aircraft *a, osw_row *r)
@@ -560,15 +570,17 @@ void osw_file_text(int up, const char *name, const oa_sbx_progress *p, char *out
 {
     out[0] = '\0';
     if (p->state == OA_SBX_P_RUNNING) {
-        put(out, cap, up ? "Sending %s" : "Fetching %s", name);
-        if (p->all > 0 && p->done >= p->all)
-            put(out, cap, up ? ": the server checks it" : "");
-        else if (p->all > 0)
-            put(out, cap, ", %u of %u KB", (unsigned)(p->done / 1024u), (unsigned)((p->all + 1023u) / 1024u));
+        unsigned done = (unsigned)(p->done / 1024u), all = (unsigned)((p->all + 1023u) / 1024u);
+        if (p->all > 0 && p->done < p->all)
+            put(out, cap, up ? T(adapters_sweatbox_file_sending_part) : T(adapters_sweatbox_file_fetching_part), name, done, all);
+        else if (p->all > 0 && up)
+            put(out, cap, T(adapters_sweatbox_file_checked), name);
+        else
+            put(out, cap, up ? T(adapters_sweatbox_file_sending) : T(adapters_sweatbox_file_fetching), name);
     } else if (p->state == OA_SBX_P_DONE) {
-        put(out, cap, up ? "%s is on the server" : "%s is here", name);
+        put(out, cap, up ? T(adapters_sweatbox_file_stored) : T(adapters_sweatbox_file_fetched), name);
     } else {
-        put(out, cap, up ? "%s was not stored: see below" : "%s did not arrive: see below", name);
+        put(out, cap, up ? T(adapters_sweatbox_file_not_stored) : T(adapters_sweatbox_file_not_arrived), name);
     }
 }
 
@@ -583,7 +595,10 @@ void osw_line_text(const oa_sbx_line *l, int at, char *out, size_t cap)
     put(out, cap, "%02d:%02d  ", at / 3600 % 24, at / 60 % 60);
     switch (l->kind) {
     case OA_SBX_L_SENT: put(out, cap, cs[0] ? "> %s, %s" : "> %s%s", cs, t); break;
-    case OA_SBX_L_ERROR: put(out, cap, "    Error: %s", t); break;
+    case OA_SBX_L_ERROR:
+        put(out, cap, "    ");
+        put(out, cap, T(adapters_sweatbox_error), t);
+        break;
     case OA_SBX_L_TEXT:
     case OA_SBX_L_OK: put(out, cap, "    %s", t); break;
     default: put(out, cap, cs[0] ? "%s: %s" : "%s%s", cs, t); break;

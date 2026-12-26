@@ -8,6 +8,7 @@
 
 #include "core/buf.h"
 #include "core/slice.h"
+#include "text/voice.h"
 
 #define HF_BELOW_KHZ 30000u
 
@@ -118,7 +119,7 @@ static const char *read_device(voice_conf_device *d, slice v)
     if (id.n == 0)
         return NULL;
     if (!id_ok(id))
-        return "is not a device; the system's is used";
+        return TE(voice_conf_log_device);
     memcpy(d->id, id.p, id.n);
     copy_name(d->name, v);
     return NULL;
@@ -131,7 +132,7 @@ static const char *read_switch(uint8_t *at, slice v)
     else if (slice_eq_cstr(v, "off"))
         *at = 0;
     else
-        return "is neither on nor off";
+        return TE(voice_conf_log_switch);
     return NULL;
 }
 
@@ -139,9 +140,9 @@ static const char *read_number(uint16_t *at, unsigned max, slice v)
 {
     int64_t k;
     if (slice_to_i64(v, &k) != 0)
-        return "is not a number";
+        return TE(voice_conf_log_not_a_number);
     *at = (uint16_t)(k < 0 ? 0 : k > (int64_t)max ? (int64_t)max : k);
-    return k < 0 ? "is too low; 0 is used" : k > (int64_t)max ? "is too high; the highest there is is used" : NULL;
+    return k < 0 ? TE(voice_conf_log_too_low) : k > (int64_t)max ? TE(voice_conf_log_too_high) : NULL;
 }
 
 static const char *read_latency(uint8_t *at, slice v)
@@ -152,7 +153,7 @@ static const char *read_latency(uint8_t *at, slice v)
             *at = (uint8_t)i;
             return NULL;
         }
-    return "is not normal, low or safe";
+    return TE(voice_conf_log_latency);
 }
 
 static const char *read_ptt(voice_conf *c, slice v)
@@ -169,7 +170,7 @@ static const char *read_ptt(voice_conf *c, slice v)
     }
     memset(c->ptt, 0, sizeof c->ptt);
     c->nptt = ptt_parse_list(v, c->ptt, PTT_BINDINGS_MAX);
-    return c->nptt < given ? "has keys that cannot be read; they are left out" : NULL;
+    return c->nptt < given ? TE(voice_conf_log_keys) : NULL;
 }
 
 /* 1: the line's setting is known, *wrong is what is the matter with it. */
@@ -200,24 +201,19 @@ static int known(voice_conf *c, slice key, slice v, const char **wrong)
     return 1;
 }
 
+/* wrong NULL: the line is no setting, and there is no room to keep it. */
 static void write_note(char *note, size_t cap, uint64_t line, slice key, const char *wrong)
 {
-    buf t;
-    size_t n;
+    char name[41];
+    size_t n = key.n < sizeof name ? key.n : sizeof name - 1u;
     if (note == NULL || cap == 0 || note[0] != '\0')
         return;
-    buf_init(&t, VOICE_CONF_NOTE_MAX);
-    buf_puts(&t, "line ");
-    buf_put_u64(&t, line);
-    buf_puts(&t, ": ");
-    buf_put_slice(&t, key);
-    buf_putc(&t, ' ');
-    buf_puts(&t, wrong);
-    n = t.err ? 0 : t.len < cap ? t.len : cap - 1u;
-    if (n > 0)
-        memcpy(note, t.p, n);
-    note[n] = '\0';
-    buf_free(&t);
+    memcpy(name, key.p, n);
+    name[n] = '\0';
+    if (wrong != NULL)
+        (void)text_snprintf(note, cap, TE(voice_conf_log_line), (unsigned long long)line, name, wrong);
+    else
+        (void)text_snprintf(note, cap, TE(voice_conf_log_not_kept), (unsigned long long)line);
 }
 
 size_t voice_conf_parse(voice_conf *c, const char *text, size_t n, char *note, size_t cap)
@@ -232,6 +228,7 @@ size_t voice_conf_parse(voice_conf *c, const char *text, size_t n, char *note, s
         const char *nl = memchr(p, '\n', (size_t)(end - p));
         slice raw = slice_make(p, (size_t)((nl != NULL ? nl : end) - p)), v, key;
         const char *wrong = NULL;
+        int lost = 0;
         at++;
         p = nl != NULL ? nl + 1 : end;
         if (raw.n > 0 && raw.p[raw.n - 1] == '\r')
@@ -242,8 +239,7 @@ size_t voice_conf_parse(voice_conf *c, const char *text, size_t n, char *note, s
             continue;
         if (key.p[0] == '#' || !known(c, key, v, &wrong)) {
             if (memchr(raw.p, '\0', raw.n) != NULL || raw.n + 2u > sizeof c->keep - kept) {
-                key = slice_cstr("this line");
-                wrong = "cannot be kept";
+                lost = 1;
             } else {
                 memcpy(c->keep + kept, raw.p, raw.n);
                 kept += raw.n;
@@ -251,9 +247,9 @@ size_t voice_conf_parse(voice_conf *c, const char *text, size_t n, char *note, s
                 c->keep[kept] = '\0';
             }
         }
-        if (wrong != NULL) {
+        if (wrong != NULL || lost) {
             bad++;
-            write_note(note, cap, at, key.n > 40u ? slice_make(key.p, 40u) : key, wrong);
+            write_note(note, cap, at, key, lost ? NULL : wrong);
         }
     }
     return bad;

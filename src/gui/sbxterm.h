@@ -11,6 +11,7 @@
 #define OPENFSD_GUI_SBXTERM_H
 
 #include "core/buf.h"
+#include "core/text.h"
 #include "gui/sbxctl.h"
 
 /* ---- its own words -------------------------------------------------------------- */
@@ -19,7 +20,7 @@ enum { ST_PUT = 0, ST_USE, ST_GET, ST_WATCH, ST_WAIT, ST_RUN, ST_QUIT, ST_WORDS 
 typedef struct {
     const char *name, *also; /* also: other names, blanks between */
     const char *params;      /* written as in cmd.h */
-    const char *help;
+    text_ref help;
 } st_word;
 const st_word *st_word_at(int i);         /* 0..ST_WORDS-1 */
 int st_word_find(const char *s, size_t n); /* ST_*, or -1. ASCII case ignored */
@@ -50,6 +51,8 @@ void st_clean(buf *out, const char *z, size_t n);
 /* A line as lines of at most `width` columns, broken between words, "\n" and two
  * blanks where it goes on. */
 void st_wrap(buf *out, const char *z, size_t n, int width);
+/* "error: No." */
+void st_error(buf *out, const char *z);
 /* One line of the conversation, without its end. Nothing for an answer that
  * says nothing. */
 void st_line(buf *out, const sbxc_line *l, int colour);

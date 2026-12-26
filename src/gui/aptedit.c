@@ -8,9 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "gui/model.h"
 #include "sweatbox/aptdat.h"
 #include "sweatbox/geom.h"
+#include "text/gui.h"
 
 #define PI 3.14159265358979323846
 #define DEG (PI / 180.0)
@@ -39,17 +41,25 @@ static void put(char *out, size_t cap, const char *a, const char *b, const char 
         gm_str_puts(&s, c);
 }
 
-static int refuse(char *why, size_t cap, const char *a, const char *b, const char *c)
+/* Why not: a whole text. -1. */
+static int refuse(char *why, size_t cap, const char *text)
 {
-    put(why, cap, a, b, c);
+    put(why, cap, text, NULL, NULL);
     return -1;
 }
+
+static int no_memory(char *why, size_t cap) { return refuse(why, cap, T(gui_airport_no_memory)); }
+
+/* A text of which there is one for each kind of surface; {name} is its only placeholder. */
+#define KIND_TEXT(z, cap, kind, runway, taxiway, hold, stand, name)       \
+    ((void)((kind) == SBX_RUNWAY    ? text_snprintf(z, cap, T(runway), name)  \
+            : (kind) == SBX_TAXIWAY ? text_snprintf(z, cap, T(taxiway), name) \
+            : (kind) == SBX_HOLD    ? text_snprintf(z, cap, T(hold), name)    \
+                                    : text_snprintf(z, cap, T(stand), name)))
 
 static char up(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c; }
 static int is_digit(char c) { return c >= '0' && c <= '9'; }
 static int is_alpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
-
-static char low(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
 static int same_name(const char *a, const char *b)
 {
@@ -288,24 +298,12 @@ int ape_fits(const ape *e)
     return fits(&e->now.d, &points);
 }
 
-/* Why a step is not taken: "Not done: A 2000 B". */
-static void too_many(ape *e, const char *a, unsigned n, const char *b)
-{
-    gm_str z;
-    gm_str_init(&z, e->refused, sizeof e->refused);
-    gm_str_puts(&z, "Not done: ");
-    gm_str_puts(&z, a);
-    if (n > 0)
-        gm_str_u64(&z, n);
-    gm_str_puts(&z, b);
-}
-
 /* 1: there is room for n more things. */
 static int room_for(ape *e, size_t n)
 {
     if (e->now.d.ns + n <= SBX_APT_MAX_SURFACES)
         return 1;
-    too_many(e, "an airport can have ", SBX_APT_MAX_SURFACES, " runways, taxiways, stands and hold points together.");
+    (void)text_snprintf(e->refused, sizeof e->refused, T(gui_airport_too_many_surfaces), (int)SBX_APT_MAX_SURFACES);
     return 0;
 }
 
@@ -328,9 +326,9 @@ static int seal(ape *e)
     if (e->npast > 0 && !fits(&e->now.d, &points) && fits(&e->past[e->npast - 1u].d, &before)) {
         give_up(e);
         if (points)
-            too_many(e, "runways and taxiways can have ", SBX_APT_MAX_WAY_POINTS, " points together, and this would be more.");
+            (void)text_snprintf(e->refused, sizeof e->refused, T(gui_airport_too_many_points), (int)SBX_APT_MAX_WAY_POINTS);
         else
-            too_many(e, "runways and taxiways would meet in too many places, or lie on each other.", 0, "");
+            put(e->refused, sizeof e->refused, T(gui_airport_too_many_joins), NULL, NULL);
         return -1;
     }
     e->open = 0;
@@ -760,7 +758,7 @@ int ape_undo(ape *e)
         return ape_cancel(e) ? 0 : -1;
     if (e->ndraft > 0) {
         e->ndraft--;
-        put(e->last, sizeof e->last, "the last point", NULL, NULL);
+        put(e->last, sizeof e->last, T(gui_airport_step_last_point), NULL, NULL);
         return 0;
     }
     ape_seal(e);
@@ -794,7 +792,7 @@ int ape_redo(ape *e)
 const char *ape_undo_label(const ape *e)
 {
     if (e->ndraft > 0)
-        return "the last point";
+        return T(gui_airport_step_last_point);
     if (e->npast == 0)
         return NULL;
     if (e->open && same_doc(&e->past[e->npast - 1u], &e->now))
@@ -813,26 +811,25 @@ const char *ape_redo_label(const ape *e)
 
 /* ---- names ------------------------------------------------------------------------------------ */
 
-const char *ape_kind_name(sbx_kind k)
+/* "A", "10L/28R". */
+static void full_name(const sbx_surface *f, char *out, size_t cap)
 {
-    return k == SBX_RUNWAY ? "Runway" : k == SBX_TAXIWAY ? "Taxiway" : k == SBX_HOLD ? "Hold point" : "Stand";
+    put(out, cap, f->name, f->kind == SBX_RUNWAY ? "/" : NULL, f->kind == SBX_RUNWAY ? f->name2 : NULL);
+}
+
+void ape_title_of(sbx_kind k, const char *name, char *out, size_t cap)
+{
+    KIND_TEXT(out, cap, k, gui_airport_name_runway, gui_airport_name_taxiway, gui_airport_name_hold, gui_airport_name_stand, name);
 }
 
 void ape_title(const ape *e, int s, char *out, size_t cap)
 {
-    const sbx_surface *f;
-    gm_str z;
-    gm_str_init(&z, out, cap);
+    char name[2 * SBX_NAME_MAX + 2];
+    put(out, cap, "", NULL, NULL);
     if (s < 0 || (size_t)s >= e->now.d.ns)
         return;
-    f = &e->now.d.s[s];
-    gm_str_puts(&z, ape_kind_name(f->kind));
-    gm_str_putc(&z, ' ');
-    gm_str_puts(&z, f->name);
-    if (f->kind == SBX_RUNWAY) {
-        gm_str_putc(&z, '/');
-        gm_str_puts(&z, f->name2);
-    }
+    full_name(&e->now.d.s[s], name, sizeof name);
+    ape_title_of(e->now.d.s[s].kind, name, out, cap);
 }
 
 int ape_parts(const ape *e, int s, int *nth)
@@ -924,30 +921,32 @@ int ape_name_check(const ape *e, sbx_kind kind, const char *name, int except, ch
     if (kind == SBX_RUNWAY) {
         char one[SBX_NAME_MAX + 1];
         if (runway_ends(name, one, b) != 0)
-            return refuse(why, cap, "A runway is 1 to 36, with L, C or R if it has a parallel: 9L/27R.",
-                          NULL, NULL);
+            return refuse(why, cap, T(gui_airport_why_runway_name));
         put(a, sizeof a, one, NULL, NULL);
         by = taken(e, kind, a, except);
         if (by < 0)
             by = taken(e, kind, b, except);
     } else {
         if (tidy(name, a, sizeof a) != 0 || strlen(a) > SBX_NAME_MAX)
-            return refuse(why, cap, "A name has at most 15 characters.", NULL, NULL);
+            return refuse(why, cap, T(gui_airport_why_name_long));
         if (a[0] == '\0')
-            return refuse(why, cap, "It needs a name.", NULL, NULL);
-        if (kind != SBX_PARKING && sbx_name_ok(SBX_RUNWAY, a, 0)) /* "taxi a 27" would mean the runway */
-            return refuse(why, cap, a, " is what a runway is called; commands could not tell them apart.", NULL);
+            return refuse(why, cap, T(gui_airport_why_name_empty));
+        if (kind != SBX_PARKING && sbx_name_ok(SBX_RUNWAY, a, 0)) { /* "taxi a 27" would mean the runway */
+            (void)text_snprintf(why, cap, T(gui_airport_why_name_of_runway), a);
+            return -1;
+        }
         if (!sbx_name_ok(kind, a, 0))
-            return refuse(why, cap, "One word of letters, digits, - and _: ", kind == SBX_PARKING ? "GA1, 104R." : "A, B1.",
-                          NULL);
+            return refuse(why, cap, kind == SBX_PARKING ? T(gui_airport_why_name_stand) : T(gui_airport_why_name_taxiway));
         by = taken(e, kind, a, except);
         if (by >= 0 && kind == SBX_TAXIWAY && e->now.d.s[by].kind == SBX_TAXIWAY)
             return 1;
     }
     if (by >= 0) {
-        char t[64];
-        ape_title(e, by, t, sizeof t);
-        return refuse(why, cap, "There is a ", t, " already.");
+        char t[2 * SBX_NAME_MAX + 2];
+        full_name(&e->now.d.s[by], t, sizeof t);
+        KIND_TEXT(why, cap, e->now.d.s[by].kind, gui_airport_why_taken_runway, gui_airport_why_taken_taxiway,
+                  gui_airport_why_taken_hold, gui_airport_why_taken_stand, t);
+        return -1;
     }
     return 0;
 }
@@ -1368,33 +1367,67 @@ static int point_at(const sbx_surface *s, sbx_pt at)
     return -1;
 }
 
-static int plural(char *z, size_t cap, const char *verb, size_t n, const char *one, const char *many)
-{
-    gm_str s;
-    gm_str_init(&s, z, cap);
-    gm_str_puts(&s, verb);
-    gm_str_putc(&s, ' ');
-    if (n != 1u) {
-        gm_str_u64(&s, (uint64_t)n);
-        gm_str_putc(&s, ' ');
-    }
-    gm_str_puts(&s, n == 1u ? one : many);
-    return 0;
-}
+typedef enum { V_MOVE, V_DELETE, V_REVERSE, V_DUPLICATE } verb;
 
-static void sel_words(const ape *e, const char *verb, char *z, size_t cap)
+/* What a step does to the selection. One thing is named, several are counted. */
+static void sel_words(const ape *e, verb v, char *z, size_t cap)
 {
-    size_t whole = ape_selected_whole(e), pts = e->now.nsel - whole;
-    if (e->now.nsel == 1 && whole == 1) {
-        char t[48];
-        ape_title(e, e->now.sel[0].s, t, sizeof t);
-        if (t[0] >= 'A' && t[0] <= 'Z')
-            t[0] = (char)(t[0] - 'A' + 'a');
-        put(z, cap, verb, " ", t);
-    } else if (whole > 0) {
-        plural(z, cap, verb, e->now.nsel, "item", "items");
-    } else {
-        plural(z, cap, verb, pts, "a point", "points");
+    size_t whole = ape_selected_whole(e);
+    int n = (int)e->now.nsel;
+    if (n == 1 && whole == 1) {
+        const sbx_surface *f = &e->now.d.s[e->now.sel[0].s];
+        char t[2 * SBX_NAME_MAX + 2];
+        full_name(f, t, sizeof t);
+        switch (v) {
+        case V_MOVE:
+            KIND_TEXT(z, cap, f->kind, gui_airport_step_move_runway, gui_airport_step_move_taxiway, gui_airport_step_move_hold,
+                      gui_airport_step_move_stand, t);
+            return;
+        case V_DELETE:
+            KIND_TEXT(z, cap, f->kind, gui_airport_step_delete_runway, gui_airport_step_delete_taxiway,
+                      gui_airport_step_delete_hold, gui_airport_step_delete_stand, t);
+            return;
+        case V_REVERSE: /* only runways and taxiways have a direction */
+            (void)text_snprintf(z, cap,
+                                f->kind == SBX_RUNWAY ? T(gui_airport_step_reverse_runway) : T(gui_airport_step_reverse_taxiway), t);
+            return;
+        case V_DUPLICATE:
+        default:
+            KIND_TEXT(z, cap, f->kind, gui_airport_step_duplicate_runway, gui_airport_step_duplicate_taxiway,
+                      gui_airport_step_duplicate_hold, gui_airport_step_duplicate_stand, t);
+            return;
+        }
+    }
+    if (whole > 0) {
+        switch (v) {
+        case V_MOVE: (void)text_snprintf(z, cap, TN(gui_airport_step_move_items, n), n); return;
+        case V_DELETE: (void)text_snprintf(z, cap, TN(gui_airport_step_delete_items, n), n); return;
+        case V_REVERSE: (void)text_snprintf(z, cap, TN(gui_airport_step_reverse_items, n), n); return;
+        case V_DUPLICATE:
+        default: (void)text_snprintf(z, cap, TN(gui_airport_step_duplicate_items, n), n); return;
+        }
+    }
+    switch (v) { /* points: they are not duplicated */
+    case V_DELETE:
+        if (n == 1)
+            put(z, cap, T(gui_airport_step_delete_point), NULL, NULL);
+        else
+            (void)text_snprintf(z, cap, TN(gui_airport_step_delete_points, n), n);
+        return;
+    case V_REVERSE:
+        if (n == 1)
+            put(z, cap, T(gui_airport_step_reverse_point), NULL, NULL);
+        else
+            (void)text_snprintf(z, cap, TN(gui_airport_step_reverse_points, n), n);
+        return;
+    case V_MOVE:
+    case V_DUPLICATE:
+    default:
+        if (n == 1)
+            put(z, cap, T(gui_airport_step_move_point), NULL, NULL);
+        else
+            (void)text_snprintf(z, cap, TN(gui_airport_step_move_points, n), n);
+        return;
     }
 }
 
@@ -1568,12 +1601,12 @@ int ape_drag(ape *e, sbx_pt at, double tol, int mods)
             return e->drag;
         ape_seal(e);
         if (e->grab.kind == APE_H_HEADING) {
-            if (step(e, "turn a stand", K_DRAG) != 0) {
+            if (step(e, T(gui_airport_step_turn_stand), K_DRAG) != 0) {
                 e->grab.kind = APE_H_NONE;
                 return e->drag;
             }
         } else if (e->grab.kind == APE_H_MID) {
-            if (step(e, "add a point", K_DRAG) != 0 ||
+            if (step(e, T(gui_airport_step_add_point), K_DRAG) != 0 ||
                 sbx_surface_insert(&e->now.d.s[e->grab.s], (size_t)e->grab.p + 1u, e->grab.at) != 0) {
                 give_up(e);
                 e->grab.kind = APE_H_NONE;
@@ -1583,7 +1616,7 @@ int ape_drag(ape *e, sbx_pt at, double tol, int mods)
             e->grab.p++;
             ape_select(e, e->grab.s, e->grab.p, 0);
         } else {
-            sel_words(e, "move", z, sizeof z);
+            sel_words(e, V_MOVE, z, sizeof z);
             if (step(e, z, K_DRAG) != 0) {
                 e->grab.kind = APE_H_NONE;
                 return e->drag;
@@ -1633,7 +1666,7 @@ static void draft_add(ape *e, ape_snap s)
     if (e->ndraft > 0 && same_place(e->draft[e->ndraft - 1u].at, s.at))
         return;
     if (e->ndraft >= SBX_APT_MAX_POINTS - 1u) {
-        too_many(e, "a line can have ", SBX_APT_MAX_POINTS, " points. End this one, and go on with another.");
+        (void)text_snprintf(e->refused, sizeof e->refused, T(gui_airport_too_many_line_points), (int)SBX_APT_MAX_POINTS);
         return;
     }
     if (grow((void **)&e->draft, &e->capdraft, e->ndraft + 1u, sizeof *e->draft) != 0)
@@ -1675,7 +1708,7 @@ static void click_parking(ape *e, ape_snap s, sbx_kind kind)
     ape_next_name(e, kind, e->next[t], name);
     if (name[0] == '\0' || !room_for(e, 1))
         return;
-    put(title, sizeof title, kind == SBX_HOLD ? "add hold point " : "add stand ", name, NULL);
+    (void)text_snprintf(title, sizeof title, kind == SBX_HOLD ? T(gui_airport_step_add_hold) : T(gui_airport_step_add_stand), name);
     if (step(e, title, 0) != 0)
         return;
     f = sbx_apt_add(&e->now.d, kind, name, "");
@@ -1795,7 +1828,7 @@ static int finish_runway(ape *e)
         ape_runway_name(e, p0, p1, -1, name, sizeof name);
     if (runway_ends(name, a, b) != 0)
         return -1;
-    put(z, sizeof z, "draw runway ", name, NULL);
+    (void)text_snprintf(z, sizeof z, T(gui_airport_step_draw_runway), name);
     if (!room_for(e, 1) || step(e, z, 0) != 0)
         return -1;
     s = sbx_apt_add(&e->now.d, SBX_RUNWAY, a, b);
@@ -1841,14 +1874,14 @@ static int finish_taxiway(ape *e)
     int i = e->draft_s;
     sbx_surface *s;
     if (i >= 0) {
-        put(z, sizeof z, "extend ", e->now.d.s[i].name, NULL);
+        (void)text_snprintf(z, sizeof z, T(gui_airport_step_extend), e->now.d.s[i].name);
         if (step(e, z, 0) != 0)
             return -1;
     } else {
         /* the name that was typed, also when it makes this another part of that taxiway */
         if (tidy(e->next[APE_T_TAXIWAY], name, sizeof name) != 0 || ape_name_check(e, SBX_TAXIWAY, name, -1, NULL, 0) < 0)
             ape_next_name(e, SBX_TAXIWAY, e->next[APE_T_TAXIWAY], name);
-        put(z, sizeof z, "draw taxiway ", name, NULL);
+        (void)text_snprintf(z, sizeof z, T(gui_airport_step_draw_taxiway), name);
         if (name[0] == '\0' || !room_for(e, 1) || step(e, z, 0) != 0)
             return -1;
         i = add_taxiway(e, name);
@@ -1986,21 +2019,21 @@ int ape_draft_measure(const ape *e, double *total, double *leg, double *course)
 /* ---- changes: the header ------------------------------------------------------------------------ */
 
 static const struct {
-    const char *what; /* for the undo label */
+    text_ref step; /* for the undo label */
     double lo, hi;
-    const char *why;
+    text_ref why;
 } FIELD[APE_FIELDS] = {
-    {"the ICAO code", 0, 0, "Four letters or digits, as in EIDW."},
-    {"the name", 0, 0, "At most 63 characters."},
-    {"the magnetic variation", -180.0, 180.0, "Degrees and W or E, as in 2.4W."},
-    {"the field elevation", -2000.0, 20000.0, "Feet above sea level, -2000 to 20000."},
-    {"the pattern altitude", -1000.0, 25000.0, "Feet above sea level, -1000 to 25000."},
-    {"the pattern size", 0.1, 20.0, "Nautical miles, 0.1 to 20."},
-    {"the props' first altitude", 100.0, 60000.0, "Feet above sea level, 100 to 60000."},
-    {"the jets' first altitude", 100.0, 60000.0, "Feet above sea level, 100 to 60000."},
-    {"the jet airlines", 0, 0, "Codes of two or three letters with commas between: DLH,EIN,RYR."},
-    {"the turboprop airlines", 0, 0, "Codes of two or three letters with commas between: EAI,STK."},
-    {"the registration prefix", 0, 0, "One to three letters or digits: N, G, EI."},
+    {TR(gui_airport_step_set_icao), 0, 0, TR(gui_airport_why_icao)},
+    {TR(gui_airport_step_set_name), 0, 0, TR(gui_airport_why_name)},
+    {TR(gui_airport_step_set_variation), -180.0, 180.0, TR(gui_airport_why_variation)},
+    {TR(gui_airport_step_set_elevation), -2000.0, 20000.0, TR(gui_airport_why_elevation)},
+    {TR(gui_airport_step_set_pattern), -1000.0, 25000.0, TR(gui_airport_why_pattern)},
+    {TR(gui_airport_step_set_pattern_size), 0.1, 20.0, TR(gui_airport_why_pattern_size)},
+    {TR(gui_airport_step_set_climb_props), 100.0, 60000.0, TR(gui_airport_why_climb_props)},
+    {TR(gui_airport_step_set_climb_jets), 100.0, 60000.0, TR(gui_airport_why_climb_jets)},
+    {TR(gui_airport_step_set_jets), 0, 0, TR(gui_airport_why_jets)},
+    {TR(gui_airport_step_set_turboprops), 0, 0, TR(gui_airport_why_turboprops)},
+    {TR(gui_airport_step_set_registration), 0, 0, TR(gui_airport_why_registration)},
 };
 
 static double *field_num(sbx_apt *a, ape_field f)
@@ -2134,11 +2167,11 @@ int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
         [APE_F_AIR_PROPS] = SBX_APT_UNSAID_TURBOPROPS,
         [APE_F_REGISTRATION] = SBX_APT_UNSAID_REGISTRATION,
     };
-    char z[SBX_AIRLINES_MAX + 1], label[APE_LABEL], name[sizeof e->now.d.name];
+    char z[SBX_AIRLINES_MAX + 1], name[sizeof e->now.d.name];
     double v = 0.0;
     int ok;
     if (tidy(text, z, sizeof z) != 0)
-        return refuse(why, cap, FIELD[f].why, NULL, NULL);
+        return refuse(why, cap, text_get(text_lang_now, FIELD[f].why));
     switch (f) {
     case APE_F_ICAO: ok = strlen(z) == 4 && all_codes(z); break;
     case APE_F_NAME: ok = one_line(text, name, sizeof name) == 0; break;
@@ -2157,10 +2190,9 @@ int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
     if (ok && FIELD[f].lo < FIELD[f].hi)
         ok = v >= FIELD[f].lo && v <= FIELD[f].hi;
     if (!ok)
-        return refuse(why, cap, FIELD[f].why, NULL, NULL);
-    put(label, sizeof label, "change ", FIELD[f].what, NULL);
-    if (step(e, label, K_FIELD + (unsigned)f) != 0)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return refuse(why, cap, text_get(text_lang_now, FIELD[f].why));
+    if (step(e, text_get(text_lang_now, FIELD[f].step), K_FIELD + (unsigned)f) != 0)
+        return no_memory(why, cap);
     switch (f) {
     case APE_F_ICAO: put(e->now.d.icao, sizeof e->now.d.icao, z, NULL, NULL); break;
     case APE_F_NAME: put(e->now.d.name, sizeof e->now.d.name, name, NULL, NULL); break;
@@ -2175,7 +2207,7 @@ int ape_set(ape *e, ape_field f, const char *text, char *why, size_t cap)
 
 int ape_set_magvar(ape *e, double west)
 {
-    if (!(west >= -180.0 && west <= 180.0) || step(e, "change the magnetic variation", 0) != 0)
+    if (!(west >= -180.0 && west <= 180.0) || step(e, T(gui_airport_step_set_variation), 0) != 0)
         return -1;
     e->now.d.magvar = floor(west * 10.0 + 0.5) / 10.0;
     if (e->now.d.magvar == 0.0)
@@ -2198,26 +2230,27 @@ int ape_add(ape *e, sbx_kind kind, const char *name, const sbx_pt *pt, size_t n,
         return -1;
     if (n < (kind == SBX_RUNWAY || kind == SBX_TAXIWAY ? 2u : 1u) || n > SBX_APT_MAX_POINTS ||
         ((kind == SBX_PARKING || kind == SBX_HOLD) && n != 1u))
-        return refuse(why, cap, "That is not a line.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_not_a_line));
     if (!room_for(e, 1))
-        return refuse(why, cap, e->refused, NULL, NULL);
+        return refuse(why, cap, e->refused);
     if (kind == SBX_RUNWAY)
         (void)runway_ends(name, a, b);
     else
         (void)tidy(name, a, sizeof a);
-    put(z, sizeof z, kind == SBX_RUNWAY ? "add runway " : kind == SBX_TAXIWAY ? "add taxiway " : kind == SBX_HOLD ? "add hold point " : "add stand ", a, NULL);
+    KIND_TEXT(z, sizeof z, kind, gui_airport_step_add_runway, gui_airport_step_add_taxiway, gui_airport_step_add_hold,
+              gui_airport_step_add_stand, a);
     if (step(e, z, 0) != 0)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return no_memory(why, cap);
     s = sbx_apt_add(&e->now.d, kind, a, b);
     for (k = 0; s != NULL && k < n; k++)
         if (sbx_surface_insert(s, k, pt[k]) != 0)
             s = NULL;
     if (s == NULL) {
         give_up(e);
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return no_memory(why, cap);
     }
     ape_select(e, (int)e->now.d.ns - 1, -1, 0);
-    return done(e) == 0 ? (int)e->now.d.ns - 1 : refuse(why, cap, e->refused, NULL, NULL);
+    return done(e) == 0 ? (int)e->now.d.ns - 1 : refuse(why, cap, e->refused);
 }
 
 int ape_delete(ape *e)
@@ -2226,7 +2259,7 @@ int ape_delete(ape *e)
     size_t i;
     if (e->now.nsel == 0)
         return -1;
-    sel_words(e, "delete", z, sizeof z);
+    sel_words(e, V_DELETE, z, sizeof z);
     if (step(e, z, 0) != 0)
         return -1;
     for (i = e->now.nsel; i > 0; i--) { /* from the back, so that what is left keeps its index */
@@ -2251,7 +2284,7 @@ int ape_move(ape *e, double north, double east)
     char z[APE_LABEL];
     if (e->now.nsel == 0 || e->drag != APE_D_NONE)
         return -1;
-    sel_words(e, "move", z, sizeof z);
+    sel_words(e, V_MOVE, z, sizeof z);
     if (step(e, z, K_NUDGE) != 0)
         return -1;
     hold_all(e, 0);
@@ -2264,7 +2297,7 @@ int ape_move(ape *e, double north, double east)
 int ape_set_point(ape *e, int s, int p, sbx_pt at)
 {
     if (bad(e, s) || p < 0 || (size_t)p >= e->now.d.s[s].npt || !(fabs(at.lat) <= 90.0) || !(fabs(at.lon) <= 180.0) ||
-        step(e, "change coordinates", K_POINT + (unsigned)(s * 64 + p)) != 0)
+        step(e, T(gui_airport_step_change_point), K_POINT + (unsigned)(s * 64 + p)) != 0)
         return -1;
     e->now.d.s[s].pt[p] = at;
     return done(e);
@@ -2273,7 +2306,7 @@ int ape_set_point(ape *e, int s, int p, sbx_pt at)
 int ape_insert(ape *e, int s, int before, sbx_pt at)
 {
     if (bad(e, s) || !is_line(&e->now.d.s[s]) || before < 0 || (size_t)before > e->now.d.s[s].npt ||
-        e->now.d.s[s].npt >= SBX_APT_MAX_POINTS || step(e, "add a point", 0) != 0)
+        e->now.d.s[s].npt >= SBX_APT_MAX_POINTS || step(e, T(gui_airport_step_add_point), 0) != 0)
         return -1;
     if (sbx_surface_insert(&e->now.d.s[s], (size_t)before, at) != 0) {
         give_up(e);
@@ -2303,7 +2336,7 @@ int ape_split(ape *e, int s, int p, int rename)
         ape_next_name(e, SBX_TAXIWAY, base, name);
     else
         put(name, sizeof name, e->now.d.s[s].name, NULL, NULL);
-    put(z, sizeof z, "split taxiway ", e->now.d.s[s].name, NULL);
+    (void)text_snprintf(z, sizeof z, T(gui_airport_step_split_taxiway), e->now.d.s[s].name);
     if (name[0] == '\0' || step(e, z, 0) != 0)
         return -1;
     b = sbx_apt_add(&e->now.d, SBX_TAXIWAY, name, "");
@@ -2334,13 +2367,13 @@ int ape_join_lines(ape *e, char *why, size_t cap)
     int ea = 0, eb = 0;
     if (e->now.nsel != 2 || e->now.sel[0].p >= 0 || e->now.sel[1].p >= 0 ||
         e->now.d.s[e->now.sel[0].s].kind != SBX_TAXIWAY || e->now.d.s[e->now.sel[1].s].kind != SBX_TAXIWAY)
-        return refuse(why, cap, "Choose two taxiways to make one of them.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_join_two));
     a = e->now.sel[0].s; /* the first in the file keeps its name */
     b = e->now.sel[1].s;
     sa = &e->now.d.s[a];
     sb = &e->now.d.s[b];
     if (sa->npt == 0 || sb->npt == 0 || sa->npt + sb->npt > SBX_APT_MAX_POINTS)
-        return refuse(why, cap, "Together they would have too many points.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_join_long));
     for (ia = 0; ia < 2; ia++)
         for (ib = 0; ib < 2; ib++) {
             double d = sbx_dist_ft(sa->pt[ia ? sa->npt - 1u : 0u], sb->pt[ib ? sb->npt - 1u : 0u]);
@@ -2350,23 +2383,17 @@ int ape_join_lines(ape *e, char *why, size_t cap)
                 eb = ib;
             }
         }
-    {
-        gm_str s;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, same_name(sa->name, sb->name) ? "join parts of taxiway " : "join taxiways ");
-        gm_str_puts(&s, sa->name);
-        if (!same_name(sa->name, sb->name)) {
-            gm_str_puts(&s, " and ");
-            gm_str_puts(&s, sb->name);
-        }
-    }
+    if (same_name(sa->name, sb->name))
+        (void)text_snprintf(z, sizeof z, T(gui_airport_step_join_parts), sa->name);
+    else
+        (void)text_snprintf(z, sizeof z, T(gui_airport_step_join_taxiways), sa->name, sb->name);
     if (step(e, z, 0) != 0)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return no_memory(why, cap);
     for (k = best <= SAME_FT ? 1u : 0u; k < sb->npt; k++) {
         sbx_pt p = sb->pt[eb ? sb->npt - 1u - k : k];
         if (sbx_surface_insert(sa, ea ? sa->npt : 0u, p) != 0) {
             give_up(e);
-            return refuse(why, cap, "Out of memory.", NULL, NULL);
+            return no_memory(why, cap);
         }
     }
     if (sb->lead != NULL && sa->lead == NULL) { /* its comment stays in the file */
@@ -2385,7 +2412,7 @@ int ape_reverse(ape *e)
     char z[APE_LABEL];
     for (i = 0; i < e->now.nsel; i++)
         any |= is_line(&e->now.d.s[e->now.sel[i].s]);
-    sel_words(e, "reverse", z, sizeof z);
+    sel_words(e, V_REVERSE, z, sizeof z);
     if (!any || step(e, z, 0) != 0)
         return -1;
     for (i = 0; i < e->now.nsel; i++) {
@@ -2421,7 +2448,7 @@ int ape_straighten(ape *e)
 {
     int s, p0, p1, k;
     sbx_surface *f;
-    if (run_of(e, &s, &p0, &p1) != 0 || step(e, "straighten a line", 0) != 0)
+    if (run_of(e, &s, &p0, &p1) != 0 || step(e, T(gui_airport_step_straighten), 0) != 0)
         return -1;
     f = &e->now.d.s[s];
     for (k = p0 + 1; k < p1; k++) {
@@ -2458,7 +2485,7 @@ int ape_simplify(ape *e, double ft)
 {
     size_t i, k;
     int any = 0;
-    if (e->now.nsel == 0 || step(e, "simplify lines", 0) != 0)
+    if (e->now.nsel == 0 || step(e, T(gui_airport_step_simplify), 0) != 0)
         return -1;
     for (i = 0; i < e->now.nsel; i++) {
         int si = e->now.sel[i].s;
@@ -2498,7 +2525,7 @@ int ape_duplicate(ape *e)
     char z[APE_LABEL];
     if (n == 0 || ape_selected_whole(e) != n || !room_for(e, n))
         return -1;
-    sel_words(e, "duplicate", z, sizeof z);
+    sel_words(e, V_DUPLICATE, z, sizeof z);
     if (step(e, z, 0) != 0)
         return -1;
     first = e->now.d.ns;
@@ -2547,7 +2574,7 @@ fail:
 int ape_reorder(ape *e, int from, int to)
 {
     int whole;
-    if (bad(e, from) || bad(e, to) || from == to || step(e, "change the order", 0) != 0)
+    if (bad(e, from) || bad(e, to) || from == to || step(e, T(gui_airport_step_change_order), 0) != 0)
         return -1;
     whole = ape_touched(e, from) != 0;
     if (sbx_apt_move(&e->now.d, (size_t)from, (size_t)to) != 0) {
@@ -2563,11 +2590,11 @@ int ape_reorder(ape *e, int from, int to)
 
 int ape_rename(ape *e, int s, const char *name, int parts, char *why, size_t cap)
 {
-    char a[SBX_NAME_MAX + 1], b[SBX_NAME_MAX + 1], old[2][SBX_NAME_MAX + 1], z[APE_LABEL], t[48];
+    char a[SBX_NAME_MAX + 1], b[SBX_NAME_MAX + 1], old[2][SBX_NAME_MAX + 1], z[APE_LABEL], t[2 * SBX_NAME_MAX + 2];
     sbx_surface *f;
     size_t i;
     if (bad(e, s))
-        return refuse(why, cap, "It is not there any more.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_gone));
     f = &e->now.d.s[s];
     if (ape_name_check(e, f->kind, name, s, why, cap) < 0)
         return -1;
@@ -2576,11 +2603,11 @@ int ape_rename(ape *e, int s, const char *name, int parts, char *why, size_t cap
         (void)runway_ends(name, a, b);
     else
         (void)tidy(name, a, sizeof a);
-    ape_title(e, s, t, sizeof t);
-    t[0] = low(t[0]);
-    put(z, sizeof z, "rename ", t, NULL);
+    full_name(f, t, sizeof t);
+    KIND_TEXT(z, sizeof z, f->kind, gui_airport_step_rename_runway, gui_airport_step_rename_taxiway, gui_airport_step_rename_hold,
+              gui_airport_step_rename_stand, t);
     if (step(e, z, 0) != 0)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return no_memory(why, cap);
     f = &e->now.d.s[s];
     put(old[0], sizeof old[0], f->name, NULL, NULL);
     put(old[1], sizeof old[1], f->name2, NULL, NULL);
@@ -2606,14 +2633,14 @@ int ape_set_displaced(ape *e, int s, int end, int ft, char *why, size_t cap)
     double l;
     size_t k;
     if (bad(e, s) || e->now.d.s[s].kind != SBX_RUNWAY)
-        return refuse(why, cap, "It is not there any more.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_gone));
     f = &e->now.d.s[s];
     for (k = 1, l = 0.0; k < f->npt; k++)
         l += sbx_dist_ft(f->pt[k - 1u], f->pt[k]);
     if (ft < 0 || (double)ft + (double)f->displaced_ft[end ? 0 : 1] >= l)
-        return refuse(why, cap, "Feet from the pavement's end to the threshold, less than the runway is long.", NULL, NULL);
-    if (step(e, "change a displaced threshold", K_DISPLACED + (unsigned)(2 * s + (end != 0))) != 0)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_displaced));
+    if (step(e, T(gui_airport_step_change_displaced), K_DISPLACED + (unsigned)(2 * s + (end != 0))) != 0)
+        return no_memory(why, cap);
     f = &e->now.d.s[s];
     f->displaced_ft[end != 0] = ft;
     f->have_displaced = f->displaced_ft[0] != 0 || f->displaced_ft[1] != 0;
@@ -2623,7 +2650,7 @@ int ape_set_displaced(ape *e, int s, int end, int ft, char *why, size_t cap)
 int ape_set_turnoff(ape *e, int s, int turnoff)
 {
     if (bad(e, s) || e->now.d.s[s].kind != SBX_RUNWAY || turnoff < 0 || turnoff > 2 ||
-        step(e, "change the turnoff side", 0) != 0)
+        step(e, T(gui_airport_step_change_turnoff), 0) != 0)
         return -1;
     e->now.d.s[s].turnoff = turnoff;
     return done(e);
@@ -2632,7 +2659,7 @@ int ape_set_turnoff(ape *e, int s, int turnoff)
 int ape_set_width(ape *e, int s, double ft)
 {
     if (bad(e, s) || !is_line(&e->now.d.s[s]) || !(ft >= 0.0 && ft <= 1000.0) ||
-        step(e, "change a width", K_WIDTH + (unsigned)s) != 0)
+        step(e, T(gui_airport_step_change_width), K_WIDTH + (unsigned)s) != 0)
         return -1;
     e->now.d.s[s].width_ft = ft;
     return done(e);
@@ -2659,7 +2686,7 @@ int ape_set_notes(ape *e, int s, const char *text)
         }
         z[k] = '\0';
     }
-    if (step(e, "change notes", K_NOTES + (unsigned)(s + 1)) != 0) {
+    if (step(e, T(gui_airport_step_change_notes), K_NOTES + (unsigned)(s + 1)) != 0) {
         free(z);
         return -1;
     }
@@ -2680,19 +2707,19 @@ static sbx_surface *next_of(ape *e, sbx_kind kind, size_t *i)
     return NULL;
 }
 
-static int stands_step(ape *e, const char *verb, unsigned key)
+static int stands_step(ape *e, const char *label, unsigned key)
 {
     size_t i = 0;
     if (next_of(e, SBX_PARKING, &i) == NULL)
         return -1;
-    return step(e, verb, key);
+    return step(e, label, key);
 }
 
 int ape_set_heading(ape *e, double heading)
 {
     size_t i = 0;
     sbx_surface *s;
-    if (stands_step(e, "turn stands", K_HEADING) != 0)
+    if (stands_step(e, T(gui_airport_step_turn_stands), K_HEADING) != 0)
         return -1;
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL) {
         s->have_heading = heading >= 0.0;
@@ -2706,7 +2733,7 @@ int ape_face_away(ape *e)
 {
     size_t i = 0, j, k;
     sbx_surface *s;
-    if (stands_step(e, "turn stands", 0) != 0)
+    if (stands_step(e, T(gui_airport_step_turn_stands), 0) != 0)
         return -1;
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL) {
         double best = -1.0;
@@ -2737,7 +2764,7 @@ int ape_set_size(ape *e, char size)
     size_t i = 0;
     sbx_surface *s;
     size = up(size);
-    if ((size != 0 && (size < 'A' || size > 'F')) || stands_step(e, "change stand sizes", 0) != 0)
+    if ((size != 0 && (size < 'A' || size > 'F')) || stands_step(e, T(gui_airport_step_change_sizes), 0) != 0)
         return -1;
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL)
         s->size = size;
@@ -2748,7 +2775,7 @@ int ape_set_use(ape *e, int use)
 {
     size_t i = 0;
     sbx_surface *s;
-    if (use < 0 || use > SBX_USE_HELICOPTER || stands_step(e, "change what stands are for", 0) != 0)
+    if (use < 0 || use > SBX_USE_HELICOPTER || stands_step(e, T(gui_airport_step_change_uses), 0) != 0)
         return -1;
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL)
         s->use = use;
@@ -2761,9 +2788,9 @@ int ape_set_airlines(ape *e, const char *text, char *why, size_t cap)
     size_t i = 0;
     sbx_surface *s;
     if (parse_airlines(text, list, sizeof list) != 0)
-        return refuse(why, cap, "Codes of two or three letters with commas between, at most 15: DLH,EIN,RYR.", NULL, NULL);
-    if (stands_step(e, "change the airlines of stands", K_AIRLINES) != 0)
-        return refuse(why, cap, "Choose stands first.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_airlines));
+    if (stands_step(e, T(gui_airport_step_change_airlines), K_AIRLINES) != 0)
+        return refuse(why, cap, T(gui_airport_why_no_stands));
     while ((s = next_of(e, SBX_PARKING, &i)) != NULL)
         memcpy(s->airlines, list, sizeof list);
     return done(e);
@@ -2776,12 +2803,14 @@ int ape_set_hold(ape *e, int kind, const char *runway, char *why, size_t cap)
     int w = -1, end = 0;
     sbx_surface *s;
     if (kind < 0 || kind > SBX_HOLD_INTERMEDIATE || tidy(runway, name, sizeof name) != 0 ||
-        (name[0] && (w = sbx_apt_find(&e->now.d, SBX_RUNWAY, name, &end)) < 0))
-        return refuse(why, cap, "There is no runway ", runway, ".");
+        (name[0] && (w = sbx_apt_find(&e->now.d, SBX_RUNWAY, name, &end)) < 0)) {
+        (void)text_snprintf(why, cap, T(gui_airport_why_no_runway), runway);
+        return -1;
+    }
     if (w >= 0)
         put(name, sizeof name, end ? e->now.d.s[w].name2 : e->now.d.s[w].name, NULL, NULL);
-    if (next_of(e, SBX_HOLD, &i) == NULL || step(e, "change hold points", 0) != 0)
-        return refuse(why, cap, "Choose hold points first.", NULL, NULL);
+    if (next_of(e, SBX_HOLD, &i) == NULL || step(e, T(gui_airport_step_change_holds), 0) != 0)
+        return refuse(why, cap, T(gui_airport_why_no_holds));
     i = 0;
     while ((s = next_of(e, SBX_HOLD, &i)) != NULL) {
         s->hold = kind;
@@ -2797,15 +2826,16 @@ int ape_set_freq(ape *e, int i, const char *name, const char *mhz, char *why, si
     sbx_freq *f;
     size_t most = sizeof e->now.d.freq / sizeof e->now.d.freq[0];
     if (i < 0 || (size_t)i > e->now.d.nfreq || (size_t)i >= most)
-        return refuse(why, cap, "There is no room for more.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_freqs_full));
     if (mhz == NULL && (size_t)i < e->now.d.nfreq)
         khz = e->now.d.freq[i].khz;
     else if (mhz == NULL || gm_parse_freq(mhz, &khz) != 0 || khz < 108000u || khz > 137000u)
-        return refuse(why, cap, "A frequency from 108 to 137 MHz, as in 118.6.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_freq));
     if (name != NULL && one_line(name, called, sizeof called) != 0)
-        return refuse(why, cap, "At most 31 characters.", NULL, NULL);
-    if (step(e, (size_t)i == e->now.d.nfreq ? "add a frequency" : "change a frequency", K_FREQ + (unsigned)i) != 0)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_freq_name));
+    if (step(e, (size_t)i == e->now.d.nfreq ? T(gui_airport_step_add_freq) : T(gui_airport_step_change_freq),
+             K_FREQ + (unsigned)i) != 0)
+        return no_memory(why, cap);
     f = &e->now.d.freq[i];
     if ((size_t)i == e->now.d.nfreq) {
         memset(f, 0, sizeof *f);
@@ -2819,7 +2849,7 @@ int ape_set_freq(ape *e, int i, const char *name, const char *mhz, char *why, si
 
 int ape_drop_freq(ape *e, int i)
 {
-    if (i < 0 || (size_t)i >= e->now.d.nfreq || step(e, "remove a frequency", 0) != 0)
+    if (i < 0 || (size_t)i >= e->now.d.nfreq || step(e, T(gui_airport_step_remove_freq), 0) != 0)
         return -1;
     free(e->now.d.freq[i].extra);
     memmove(&e->now.d.freq[i], &e->now.d.freq[i + 1], (e->now.d.nfreq - (size_t)i - 1u) * sizeof e->now.d.freq[0]);
@@ -2863,7 +2893,7 @@ int ape_drop_pavement(ape *e, int ring)
             }
         }
     }
-    if (step(e, ring < 0 ? "remove the pavement" : "remove a piece of pavement", 0) != 0) {
+    if (step(e, ring < 0 ? T(gui_airport_step_remove_pavement) : T(gui_airport_step_remove_piece), 0) != 0) {
         pave_drop(p);
         return -1;
     }
@@ -2882,16 +2912,16 @@ int ape_renumber(ape *e, const char *prefix, int first, char *why, size_t cap)
     int *order;
     uint64_t num = (uint64_t)(first < 0 ? 0 : first);
     if (tidy(prefix, base, sizeof base) != 0 || (base[0] && !sbx_name_ok(SBX_PARKING, base, 0)))
-        return refuse(why, cap, "One word of letters, digits, - and _: GA, 1.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_number_letters));
     order = malloc((e->now.nsel + 1u) * sizeof *order);
     if (order == NULL)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return no_memory(why, cap);
     for (i = 0; i < e->now.nsel; i++)
         if (e->now.d.s[e->now.sel[i].s].kind == SBX_PARKING)
             order[n++] = e->now.sel[i].s;
     if (n == 0) {
         free(order);
-        return refuse(why, cap, "Choose the stands to number.", NULL, NULL);
+        return refuse(why, cap, T(gui_airport_why_number_none));
     }
     /* from the one that is farthest out, always on to the nearest that is left */
     {
@@ -2924,10 +2954,13 @@ int ape_renumber(ape *e, const char *prefix, int first, char *why, size_t cap)
             }
         }
     }
-    plural(z, sizeof z, "number", n, "a stand", "stands");
+    if (n == 1u)
+        put(z, sizeof z, T(gui_airport_step_number_stand), NULL, NULL);
+    else
+        (void)text_snprintf(z, sizeof z, TN(gui_airport_step_number_stands, n), (int)n);
     if (step(e, z, 0) != 0) {
         free(order);
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+        return no_memory(why, cap);
     }
     for (i = 0; i < n; i++)
         e->now.d.s[order[i]].name[0] = '\0';
@@ -2941,7 +2974,7 @@ int ape_renumber(ape *e, const char *prefix, int first, char *why, size_t cap)
             if (s.n >= SBX_NAME_MAX || num > 99999u) {
                 free(order);
                 give_up(e);
-                return refuse(why, cap, "The name would be too long.", NULL, NULL);
+                return refuse(why, cap, T(gui_airport_why_number_long));
             }
             num++;
         } while (taken(e, SBX_PARKING, name, -1) >= 0); /* another one has it: go on */
@@ -2956,7 +2989,7 @@ int ape_connect(ape *e, int s)
     int n;
     ape_ref keep = e->now.prime;
     sbx_pt at = {0, 0};
-    if (step(e, "connect lines", 0) != 0)
+    if (step(e, T(gui_airport_step_connect), 0) != 0)
         return -1;
     if (keep.s >= 0 && keep.p >= 0)
         at = e->now.d.s[keep.s].pt[keep.p];
@@ -3063,7 +3096,7 @@ void ape_route_update(ape *e)
         p++;
     if (!r->have_start || *p == '\0')
         return;
-    r->ok = sbx_route_plan(&e->now.d, r->start, p, &r->r, r->err, sizeof r->err) == 0;
+    r->ok = sbx_route_plan(&e->now.d, r->start, p, &r->r, text_lang_now, r->err, sizeof r->err) == 0;
 }
 
 /* ---- what is wrong ---------------------------------------------------------------------------- */
@@ -3203,7 +3236,7 @@ static int reach(ape *e, int s, int p, int other)
             to = unflat(from, q.x, q.y);
         }
     }
-    if (step(e, "extend a line", 0) != 0)
+    if (step(e, T(gui_airport_step_extend_line), 0) != 0)
         return -1;
     if (sbx_surface_insert(&e->now.d.s[s], last ? e->now.d.s[s].npt : 0u, to) != 0 || meet(&e->now.d.s[other], to) != 0) {
         give_up(e);
@@ -3229,21 +3262,21 @@ int ape_fix_label(const ape *e, const sbx_issue *i, char *label, size_t cap)
         return APE_FIX_NONE;
     f = i->surface >= 0 ? &e->now.d.s[i->surface] : NULL;
     switch (i->code) {
-    case SBX_I_ICAO: put(label, cap, "Enter it", NULL, NULL); return APE_FIX_USER;
+    case SBX_I_ICAO: put(label, cap, T(gui_airport_fix_enter), NULL, NULL); return APE_FIX_USER;
     case SBX_I_VALUE:
         if (i->surface >= 0)
             break;
-        put(label, cap, "Change it", NULL, NULL);
+        put(label, cap, T(gui_airport_fix_change), NULL, NULL);
         return APE_FIX_USER;
     case SBX_I_VARIATION_SIGN:
         put_variation(-e->now.d.magvar, z, sizeof z);
-        put(label, cap, "Make it ", z, NULL);
+        (void)text_snprintf(label, cap, T(gui_airport_fix_make), z);
         return APE_FIX_DO;
     case SBX_I_VARIATION:
         if (ape_model_variation(e, &west) != 0)
             return APE_FIX_NONE;
         put_variation(west, z, sizeof z);
-        put(label, cap, "Set ", z, NULL);
+        (void)text_snprintf(label, cap, T(gui_airport_fix_set_variation), z);
         return APE_FIX_DO;
     default: break;
     }
@@ -3259,10 +3292,10 @@ int ape_fix_label(const ape *e, const sbx_issue *i, char *label, size_t cap)
         else
             z[0] = '\0';
         if (z[0] == '\0') {
-            put(label, cap, "Rename it", NULL, NULL);
+            put(label, cap, T(gui_airport_fix_rename), NULL, NULL);
             return APE_FIX_USER;
         }
-        put(label, cap, "Call it ", z, NULL);
+        (void)text_snprintf(label, cap, T(gui_airport_fix_call), z);
         return APE_FIX_DO;
     case SBX_I_RUNWAY_NUMBER:
         if (f->kind != SBX_RUNWAY || f->npt < 2)
@@ -3270,30 +3303,30 @@ int ape_fix_label(const ape *e, const sbx_issue *i, char *label, size_t cap)
         ape_runway_name(e, f->pt[0], f->pt[f->npt - 1u], i->surface, z, sizeof z);
         if (z[0] == '\0')
             return APE_FIX_NONE;
-        put(label, cap, "Call it ", z, NULL);
+        (void)text_snprintf(label, cap, T(gui_airport_fix_call), z);
         return APE_FIX_DO;
-    case SBX_I_FEW_POINTS: put(label, cap, "Remove it", NULL, NULL); return APE_FIX_DO;
-    case SBX_I_FAR_AWAY: put(label, cap, f->npt > 2 ? "Remove the point" : "Remove it", NULL, NULL); return APE_FIX_DO;
+    case SBX_I_FEW_POINTS: put(label, cap, T(gui_airport_fix_remove), NULL, NULL); return APE_FIX_DO;
+    case SBX_I_FAR_AWAY: put(label, cap, f->npt > 2 ? T(gui_airport_fix_remove_point) : T(gui_airport_fix_remove), NULL, NULL); return APE_FIX_DO;
     case SBX_I_ALONE:
         if (!has_neighbour(e, i->surface))
             return APE_FIX_NONE;
-        put(label, cap, "Connect", NULL, NULL);
+        put(label, cap, T(gui_airport_fix_connect), NULL, NULL);
         return APE_FIX_DO;
-    case SBX_I_CROSSING: put(label, cap, "Connect", NULL, NULL); return APE_FIX_DO;
+    case SBX_I_CROSSING: put(label, cap, T(gui_airport_fix_connect), NULL, NULL); return APE_FIX_DO;
     case SBX_I_NEAR_MISS:
         if (bad(e, i->other))
             return APE_FIX_NONE;
-        put(label, cap, "Extend to ", e->now.d.s[i->other].name, NULL);
+        (void)text_snprintf(label, cap, T(gui_airport_fix_extend), e->now.d.s[i->other].name);
         return APE_FIX_DO;
     case SBX_I_HOLD_RUNWAY: {
         sbx_surface t = *f; /* what guess_hold would say */
         t.hold_runway[0] = '\0';
         nearest_runway(e, &t);
         if (f->kind != SBX_HOLD || t.hold_runway[0] == '\0') {
-            put(label, cap, "Choose one", NULL, NULL);
+            put(label, cap, T(gui_airport_fix_choose_runway), NULL, NULL);
             return APE_FIX_USER;
         }
-        put(label, cap, "Set ", t.hold_runway, NULL);
+        (void)text_snprintf(label, cap, T(gui_airport_fix_set_runway), t.hold_runway);
         return APE_FIX_DO;
     }
     default: return APE_FIX_NONE;
@@ -3303,7 +3336,7 @@ int ape_fix_label(const ape *e, const sbx_issue *i, char *label, size_t cap)
 /* The document is the one the issue was found in. */
 static int fix_now(ape *e, const sbx_issue *i)
 {
-    char label[64], name[2 * SBX_NAME_MAX + 2];
+    char label[APE_LABEL], name[2 * SBX_NAME_MAX + 2];
     int how = ape_fix_label(e, i, label, sizeof label), s = i->surface;
     double west;
     if (how == APE_FIX_NONE)
@@ -3330,7 +3363,7 @@ static int fix_now(ape *e, const sbx_issue *i)
     case SBX_I_CROSSING: return ape_connect(e, s) > 0 ? 0 : -1;
     case SBX_I_NEAR_MISS: return reach(e, s, i->point, i->other);
     case SBX_I_HOLD_RUNWAY:
-        if (step(e, "change a hold point", 0) != 0)
+        if (step(e, T(gui_airport_step_change_hold), 0) != 0)
             return -1;
         guess_hold(e, s);
         return done(e);
@@ -3372,7 +3405,7 @@ static int fix_many(ape *e, int code)
 {
     int round, n = 0;
     ape_check(e);
-    if (step(e, "fix problems", 0) != 0)
+    if (step(e, T(gui_airport_step_fix_problems), 0) != 0)
         return -1;
     e->nest++;
     for (round = 0; round < (code ? 40 : 3); round++) {
@@ -3391,7 +3424,7 @@ static int fix_many(ape *e, int code)
         memcpy(v, e->issues.v, m * sizeof *v);
         qsort(v, m, sizeof *v, by_surface); /* from the back: what goes moves nothing that is still to come */
         for (k = 0; k < m; k++) {
-            char z[64];
+            char z[APE_LABEL];
             int last = -1; /* the surface dealt with: one at a time, for its points have moved */
             size_t j;
             for (j = k; j > 0 && last < 0 && v[j - 1u].surface == v[k].surface; j--)

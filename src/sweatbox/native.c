@@ -11,6 +11,7 @@
 
 #include "sweatbox/geom.h"
 #include "sweatbox/nformat.h"
+#include "text/sweatbox.h"
 
 /* ---- telling them apart --------------------------------------------------------- */
 
@@ -101,29 +102,35 @@ int nf_version_ok(nj_doc *d, int tok)
     int64_t v = 0;
     int at = json_get(d->t, tok, "version");
     if (at < 0) {
-        nj_say(d, SBX_WARN, tok, "\"version\" is missing: read as version %d.", SBX_NATIVE_VERSION);
+        nj_say(d, SBX_WARN, tok, TL(d->lang, sweatbox_file_format_no_version), SBX_NATIVE_VERSION);
         return 1;
     }
     if (json_int(&d->t[at], 1, INT64_MAX, &v) != 0) {
-        nj_say(d, SBX_ERROR, at, "\"version\" must be a number.");
+        nj_say(d, SBX_ERROR, at, TL(d->lang, sweatbox_file_format_bad_version));
         return 0;
     }
     if (v <= SBX_NATIVE_VERSION)
         return 1;
-    nj_say(d, SBX_ERROR, at, "The file has version %lld, made by a newer openfsd. This one reads up to version %d: update it.",
-           (long long)v, SBX_NATIVE_VERSION);
+    nj_say(d, SBX_ERROR, at, TL(d->lang, sweatbox_file_format_newer), (long long)v, SBX_NATIVE_VERSION);
     return 0;
 }
 
 static int wrong_format(slice text, sbx_format f, int scenario, sbx_issues *is)
 {
     int json = text.n > 0 && memchr(text.p, '{', text.n < 8u ? text.n : 8u) != NULL;
-    sbx_issue_add(is, SBX_ERROR, 0, -1, -1, "%s",
-                  f == SBX_FMT_AIRPORT || f == SBX_FMT_APT ? "This is an airport, not a scenario." :
-                  f == SBX_FMT_SCENARIO || f == SBX_FMT_AIR ? "This is a scenario, not an airport." :
-                  json ? (scenario ? "This is not a scenario: \"format\" must be \"" NF_SCENARIO "\"." :
-                                     "This is not an airport: \"format\" must be \"" NF_AIRPORT "\".") :
-                  scenario ? "This is not a scenario file." : "This is not an airport file.");
+    text_lang lang = sbx_issues_lang(is);
+    if (f == SBX_FMT_AIRPORT || f == SBX_FMT_APT)
+        sbx_issue_add(is, SBX_ERROR, 0, -1, -1, TL(lang, sweatbox_file_format_is_airport));
+    else if (f == SBX_FMT_SCENARIO || f == SBX_FMT_AIR)
+        sbx_issue_add(is, SBX_ERROR, 0, -1, -1, TL(lang, sweatbox_file_format_is_scenario));
+    else if (json)
+        sbx_issue_add(is, SBX_ERROR, 0, -1, -1,
+                      scenario ? TL(lang, sweatbox_file_format_not_scenario) : TL(lang, sweatbox_file_format_not_airport),
+                      scenario ? NF_SCENARIO : NF_AIRPORT);
+    else
+        sbx_issue_add(is, SBX_ERROR, 0, -1, -1,
+                      scenario ? TL(lang, sweatbox_file_format_not_scenario_file) :
+                                 TL(lang, sweatbox_file_format_not_airport_file));
     return -1;
 }
 
@@ -278,7 +285,7 @@ static int name_stand(sbx_acdef *d, const sbx_apt *a, const sbx_plane *pl)
     if (stand < 0 || sbx_apt_find(a, SBX_PARKING, a->s[stand].name, NULL) != stand)
         return 0;
     t = *d;
-    if (sbx_place_parking(&t, a, a->s[stand].name, NULL, 0) != 0)
+    if (sbx_place_parking(&t, a, a->s[stand].name, TEXT_ENGLISH, NULL, 0) != 0)
         return 0;
     if (heading != 360 && fabs(sbx_angle(t.heading, heading)) > 10) { /* 360 is what stands there when nobody cared */
         t.heading = heading;
@@ -306,7 +313,7 @@ static int name_final(sbx_acdef *d, const sbx_apt *a)
             nm = sbxt_round(sbx_dist_nm(r.threshold, d->pos), SBX_DEC_NM);
             if (nm < 0.3 || nm > 40 || fabs(sbx_angle(r.course + a->magvar, d->heading)) > 5 ||
                 sbx_dist_ft(d->pos, sbx_offset(r.threshold, r.course + 180.0, nm)) > FINAL_FT ||
-                sbx_place_final(&t, a, e ? a->s[i].name2 : a->s[i].name, nm, NULL, 0) != 0)
+                sbx_place_final(&t, a, e ? a->s[i].name2 : a->s[i].name, nm, TEXT_ENGLISH, NULL, 0) != 0)
                 continue;
             if (fabs(t.alt_ft - d->alt_ft) > 20) {
                 t.alt_ft = d->alt_ft;

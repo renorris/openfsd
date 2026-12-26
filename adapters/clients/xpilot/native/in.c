@@ -4,6 +4,7 @@
 /* Messages from the network, given to the client's own handlers. */
 #include "xp.h"
 #include "ui.h"
+#include "text/xpilot.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -90,7 +91,7 @@ static void atis_none(const char *name)
     char who[24];
     (void)snprintf(who, sizeof who, "%s", name);
     atis_done(who);
-    to_client_reply(who, CQ_ATIS, "T", "No answer.");
+    to_client_reply(who, CQ_ATIS, "T", T(xpilot_message_no_atis));
     to_client_reply(who, CQ_ATIS, "E", "1");
 }
 void in_tick(double now)
@@ -164,7 +165,7 @@ static void query(const oa_msg *m, const char *from)
         char t[320];
         oa_msg r;
         const oan_settings *s = oan_get_settings();
-        (void)snprintf(t, sizeof t, "xPilot %s with openfsd, %s (%u)", s->version, s->real_name, (unsigned)s->cid);
+        text_snprintf(t, sizeof t, TE(xpilot_log_identity), s->version, s->real_name, (unsigned)s->cid);
         memset(&r, 0, sizeof r);
         r.size = sizeof r;
         r.type = OA_MSG_TEXT;
@@ -191,17 +192,20 @@ static void atis_part(const oa_msg *m, const char *from)
 static void error(const oa_msg *m)
 {
     const char *who = m->target_name[0] ? m->target_name : m->name;
-    char t[400];
-    oan_log("refused: code %d, message type %d, about \"%s\": %s", (int)m->code, (int)m->op, who, m->text);
+    char t[1000];
+    oan_log(TE(xpilot_log_refused), (int)m->code, (int)m->op, who, m->text);
     switch (m->op) {
     case OA_MSG_TEXT:
         if (m->code == 7 && who[0]) /* no such session */
-            (void)snprintf(t, sizeof t, "%s is not online. Your message was not delivered.", who);
+            text_snprintf(t, sizeof t, T(xpilot_message_not_online), who);
         else
-            (void)snprintf(t, sizeof t, "Your message was not delivered. %s", m->text);
+            text_snprintf(t, sizeof t, T(xpilot_message_not_delivered), m->text);
         break;
     case OA_MSG_METAR_REQUEST:
-        (void)snprintf(t, sizeof t, "There is no weather report for %s.", who[0] ? who : "that station");
+        if (who[0])
+            text_snprintf(t, sizeof t, T(xpilot_message_no_metar), who);
+        else
+            text_snprintf(t, sizeof t, T(xpilot_message_no_metar_unnamed));
         break;
     case OA_MSG_QUERY: { /* the only one the user makes */
         size_t i;
@@ -263,8 +267,8 @@ void in_message(const oa_msg *m)
         return;
     }
     case OA_MSG_SQUAWK: {
-        char t[80];
-        (void)snprintf(t, sizeof t, "%s: please squawk %04d.", from, (int)m->code);
+        char t[240];
+        text_snprintf(t, sizeof t, T(xpilot_message_squawk), from, (int)m->code);
         note(MSG_INFO, t);
         return;
     }

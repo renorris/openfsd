@@ -8,6 +8,7 @@
 
 #include "core/log.h"
 #include "net/workers.h"
+#include "text/common.h"
 
 /* Receive at most this many datagrams per readiness callback, so one busy
  * socket cannot starve the rest of the loop (level-triggered: the loop
@@ -762,7 +763,7 @@ tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep)
         }
     }
     if (loop_add(l, sock.fd, LOOP_READ, on_socket, d) != 0) {
-        log_error("transport: cannot watch the UDP socket");
+        log_error(TE(common_transport_log_cannot_watch_udp));
         free(d->grobuf);
         free(d);
         return NULL;
@@ -770,7 +771,7 @@ tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep)
     /* An AF_XDP path is a second descriptor; either being readable means
      * udp_recv_batch has something. */
     if (udp_xdp_fd(&sock) != SOCK_INVALID && loop_add(l, udp_xdp_fd(&sock), LOOP_READ, on_socket, d) != 0) {
-        log_error("transport: cannot watch the AF_XDP socket");
+        log_error(TE(common_transport_log_cannot_watch_xdp));
         loop_remove(l, sock.fd);
         free(d->grobuf);
         free(d);
@@ -898,7 +899,7 @@ int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n)
     }
     return 0;
 fail:
-    log_error("transport: cannot set up the receive sockets");
+    log_error(TE(common_transport_log_cannot_receive));
     shards_free(d);
     return -1;
 }

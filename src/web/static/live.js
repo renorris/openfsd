@@ -8,7 +8,8 @@
  * no cost. Positions are projected to Web Mercator once per update, so a
  * redraw is a multiply-add per client plus a pre-rotated sprite blit. Data
  * updates, table writes and redraws coalesce into one animation frame.
- * All text reaches the DOM through textContent. */
+ * All text reaches the DOM through textContent. Its words are in locale/
+ * ([web.live] of web.toml); the page has them in the reader's language. */
 (function () {
   'use strict';
 
@@ -22,14 +23,40 @@
   var LABEL_ZOOM = 7; /* always label at or above this zoom ... */
   var LABEL_MAX = 150; /* ... or when this few are in view */
 
-  var RATINGS = ['Inactive', 'Suspended', 'OBS', 'S1', 'S2', 'S3', 'C1', 'C2', 'C3', 'I1', 'I2', 'I3', 'SUP', 'ADM'];
+  /* ---------- texts ---------- */
+
+  var TEXT = JSON.parse(document.getElementById('text').textContent);
+  var plural;
+  try {
+    plural = new Intl.PluralRules(document.documentElement.lang);
+  } catch (e) {
+    plural = new Intl.PluralRules('en'); /* a language the browser has not heard of */
+  }
+
+  /* The text with its {placeholders} filled in: t('range', {miles: 40}). One
+   * with plural forms (range.one, range.other) goes by its first value that
+   * is a number. */
+  function t(key, values) {
+    var text = TEXT[key], n;
+    if (text === undefined) {
+      n = Object.values(values || {}).find(function (v) { return typeof v === 'number'; });
+      text = TEXT[key + '.' + plural.select(n || 0)];
+      if (text === undefined) text = TEXT[key + '.other'];
+      if (text === undefined) return key;
+    }
+    return text.replace(/\{(\w+)\}/g, function (whole, name) {
+      return values && name in values ? String(values[name]) : whole;
+    });
+  }
+
+  var RATINGS = [t('rating_inactive'), t('rating_suspended'), 'OBS', 'S1', 'S2', 'S3', 'C1', 'C2', 'C3', 'I1', 'I2', 'I3', 'SUP', 'ADM'];
   var FACILITIES = ['OBS', 'FSS', 'DEL', 'GND', 'TWR', 'APP', 'CTR'];
   var FACILITY_COLORS = ['#8a8a85', '#7b2d26', '#2e8b57', '#2e8b57', '#2e8b57', '#d4880f', '#c0392b'];
   var BANDS = [
-    { label: 'Ground', color: '#8a8a85' },
-    { label: '< FL100', color: '#16a085' },
-    { label: '< FL240', color: '#2f6fdf' },
-    { label: 'FL240+', color: '#8e44ad' }
+    { label: t('legend_ground'), color: '#8a8a85' },
+    { label: t('legend_low'), color: '#16a085' },
+    { label: t('legend_middle'), color: '#2f6fdf' },
+    { label: t('legend_high'), color: '#8e44ad' }
   ];
   /* Top-down airliner, nose up, in a 24x24 box. */
   var AIRCRAFT = new Path2D('M12 1.8c.8 0 1.3.9 1.3 2.2v5l7.9 4.6v1.8l-7.9-2.4v5.3l2.5 1.8v1.5L12 20.6l-3.8 1v-1.5l2.5-1.8v-5.3l-7.9 2.4v-1.8l7.9-4.6V4c0-1.3.5-2.2 1.3-2.2z');
@@ -70,7 +97,7 @@
     return RATINGS[r + 1] || '?';
   }
   function altitudeText(ft) {
-    return ft >= 18000 ? 'FL' + String(Math.round(ft / 100)).padStart(3, '0') : ft.toLocaleString() + ' ft';
+    return ft >= 18000 ? 'FL' + String(Math.round(ft / 100)).padStart(3, '0') : t('altitude', { feet: ft.toLocaleString() });
   }
   function band(c) {
     if (c.groundspeed < 40) return 0;
@@ -178,7 +205,7 @@
       tr.cells[0].textContent = c.callsign;
       if (c.v2) {
         var mark = el('span', 'muted', 'v2');
-        mark.title = 'v2 session';
+        mark.title = t('v2_session');
         tr.cells[0].append(' ', mark);
       }
     }
@@ -190,10 +217,10 @@
     if (c.kind === 'atc') {
       setText(tr.cells[3], c.frequency || '—');
       setText(tr.cells[4], FACILITIES[c.facility] || '?');
-      setText(tr.cells[5], c.visual_range + ' nm');
+      setText(tr.cells[5], t('range', { miles: c.visual_range }));
     } else {
-      setText(tr.cells[3], c.altitude + ' ft');
-      setText(tr.cells[4], c.groundspeed + ' kt');
+      setText(tr.cells[3], t('altitude', { feet: c.altitude }));
+      setText(tr.cells[4], t('speed', { knots: c.groundspeed }));
       setText(tr.cells[5], c.transponder);
     }
     setText(tr.cells[6], c.client || '—');
@@ -209,7 +236,8 @@
           var tb = e.tr.parentNode;
           e.tr.remove();
           if (tb && !tb.querySelector('tr[data-cs]')) {
-            var row = el('tr', 'empty'), td = el('td', null, tb.parentNode.id === 'atc' ? 'No controllers online.' : 'No pilots online.');
+            var row = el('tr', 'empty');
+            var td = el('td', null, tb.parentNode.id === 'atc' ? t('no_controllers') : t('no_pilots'));
             td.colSpan = tb.parentNode.tHead.rows[0].cells.length;
             row.appendChild(td);
             tb.appendChild(row);
@@ -250,7 +278,7 @@
     card.hidden = true;
     var close = el('button', null, '×');
     close.type = 'button';
-    close.setAttribute('aria-label', 'Close');
+    close.setAttribute('aria-label', t('close'));
     close.addEventListener('click', function () { select(null); });
     card.append(close, el('h3'), el('div', 'sub'), el('dl'));
     L.DomEvent.disableClickPropagation(card);
@@ -265,14 +293,15 @@
     if (!c) return;
     var rows = [], fp = c.flight_plan, sub = c.name + ' · ' + c.cid;
     if (c.kind === 'atc') {
-      rows.push(['Frequency', c.frequency], ['Facility', FACILITIES[c.facility] || '?'],
-        ['Rating', rating(c.network_rating)], ['Range', c.visual_range + ' nm']);
+      rows.push([t('card_frequency'), c.frequency], [t('card_facility'), FACILITIES[c.facility] || '?'],
+        [t('card_rating'), rating(c.network_rating)], [t('card_range'), t('range', { miles: c.visual_range })]);
     } else {
       if (fp && fp.aircraft_short) sub += ' · ' + fp.aircraft_short;
-      rows.push(['Altitude', altitudeText(c.altitude)], ['Speed', c.groundspeed + ' kt'],
-        ['Heading', String(c.heading).padStart(3, '0') + '°'], ['Squawk', c.transponder]);
-      if (fp) rows.push(['Flight', (fp.departure || '????') + ' → ' + (fp.arrival || '????')],
-        ['Cruise', fp.altitude || '—']);
+      rows.push([t('card_altitude'), altitudeText(c.altitude)],
+        [t('card_speed'), t('speed', { knots: c.groundspeed })],
+        [t('card_heading'), String(c.heading).padStart(3, '0') + '°'], [t('card_squawk'), c.transponder]);
+      if (fp) rows.push([t('card_flight'), (fp.departure || '????') + ' → ' + (fp.arrival || '????')],
+        [t('card_cruise'), fp.altitude || '—']);
     }
     card.children[1].textContent = c.callsign;
     card.children[2].textContent = sub;
@@ -515,7 +544,7 @@
 
   function legend(container) {
     var box = el('div', 'map-legend');
-    BANDS.concat([{ label: 'ATC', color: FACILITY_COLORS[6], ring: true }]).forEach(function (b) {
+    BANDS.concat([{ label: t('legend_atc'), color: FACILITY_COLORS[6], ring: true }]).forEach(function (b) {
       var item = el('span', null, b.label), dot = el('i');
       dot.style.background = b.color;
       if (b.ring) dot.style.boxShadow = '0 0 0 1.5px #fff inset';
@@ -523,6 +552,14 @@
       box.appendChild(item);
     });
     container.appendChild(box);
+  }
+
+  /* Leaflet takes the credit as HTML: ours is the link, and the words around
+   * and in it are escaped. */
+  function credit() {
+    return t('map_credit', { link_start: '\u0001', link_end: '\u0002' })
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace('\u0001', '<a href="https://www.openstreetmap.org/copyright">').replace('\u0002', '</a>');
   }
 
   function startMap() {
@@ -534,7 +571,7 @@
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 12,
       referrerPolicy: 'strict-origin-when-cross-origin',
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+      attribution: credit()
     }).addTo(map);
 
     var pane = map.createPane('traffic');
@@ -602,9 +639,8 @@
     if (!state || now === live) return;
     live = now;
     state.classList.toggle('stale', !live);
-    setText(state, live ? 'The map and the tables update by themselves.'
-      : 'Not updating since ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
-        ': there is no live connection to the server. Trying again…');
+    setText(state, live ? t('updating')
+      : t('not_updating', { time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
   }
 
   /* The browser reopens a stream that broke, but gives up for good on an

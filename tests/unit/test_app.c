@@ -349,6 +349,45 @@ static void test_db_newer_schema(void)
     remove(path);
 }
 
+/* A member of a group at level 1 keeps schema 7: no languages yet, and
+ * that is said, not an error. The next schema has them. */
+static void test_db_languages(void)
+{
+    static const char path[] = "build/unit-lang.db";
+    store_options o;
+    store_user u;
+    store *d;
+    char tag[STORE_LANGUAGE_MAX];
+    T_CASE("db: languages of accounts from schema 8");
+    remove(path);
+    memset(&o, 0, sizeof o);
+    o.spec = path;
+    o.schema = 7;
+    d = store_open_ex(&o);
+    T_ASSERT(d != NULL);
+    if (d == NULL)
+        return;
+    memset(&u, 0, sizeof u);
+    memcpy(u.password_hash, "x", 2);
+    u.network_rating = 1;
+    T_EQ_INT(store_user_create(d, &u), 0);
+    T_EQ_INT(store_language_set(d, u.cid, "de"), STORE_TOO_OLD);
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "");
+    store_close(d);
+    d = store_open(path);
+    T_ASSERT(d != NULL);
+    if (d == NULL)
+        return;
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "");
+    T_EQ_INT(store_language_set(d, u.cid, "de"), 0);
+    T_EQ_INT(store_language_get(d, u.cid, tag, sizeof tag), 0);
+    T_EQ_STR(tag, "de");
+    store_close(d);
+    remove(path);
+}
+
 /* Schema 6: plans by (cid, callsign). A schema 5 file with plans per
  * session keeps the newest of each account's label, and its ID counter. */
 static void test_db_fp_migration(void)
@@ -372,6 +411,7 @@ static void test_db_fp_migration(void)
     store_close(d);
     ok = sqlite3_open(path, &h) == SQLITE_OK &&
          sqlite3_exec(h,
+                      "DROP TABLE user_languages;" /* of schema 8 */
                       "DROP TABLE flight_plans;"
                       "CREATE TABLE flight_plans (id INTEGER PRIMARY KEY AUTOINCREMENT,"
                       "  cid INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
@@ -418,4 +458,5 @@ void suite_app(void)
     test_db_secure_delete();
     test_db_newer_schema();
     test_db_fp_migration();
+    test_db_languages();
 }

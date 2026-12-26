@@ -3,50 +3,56 @@
 
 /* What someone may have meant who wrote a word that is no command: the words
  * people try first lead to the right one, a slip of the fingers to the
- * nearest. */
+ * nearest. The words are the same in every language, as the commands are. */
 #include <string.h>
 
 #include "v2srv/sweatbox.h"
 
+#include "text/server.h"
+
+const char *const sb_group_words[SBX_G_COUNT] = {
+    "", "adding aircraft", "ground", "takeoff departure", "air flying", "pattern landing",
+    "transponder radio xpdr", "plan flightplan", "simulation sim", "session sessions", "file files", "debugging debug"};
+
 static const sb_hint_row rows[] = {
-    {"status state show where look position report", "For one aircraft", "info", ""},
-    {"planes aircraft traffic all", "The aircraft", "list", ""},
-    {"delete remove kill despawn erase", "To delete an aircraft", "del", ""},
-    {"new create spawn insert", "To add an aircraft", "add", "i l j RUNWAY 10"},
-    {"takeoff depart departure cleared", "For takeoff", "cto", ""},
-    {"clear clearance", "For takeoff: cto. To land", "app", "RUNWAY, or fs in the pattern"},
-    {"landing", "To land", "app", "RUNWAY, or fs in the pattern"},
-    {"lineup line luaw", "To line up", "pos", ""},
-    {"goaround go-around abort", "To go around", "ga", ""},
-    {"heading hdg turn vector", "For a heading", "fh", "180 (tl to the left, tr to the right)"},
-    {"left", "For a left turn", "tl", "180"},
-    {"right", "For a right turn", "tr", "180"},
-    {"climb descend altitude alt level maintain", "For an altitude", "cm", "6000"},
-    {"direct proceed", "To fly direct", "dct", "RUNWAY"},
-    {"approach ils final visual", "To the final of a runway", "app", "RUNWAY"},
-    {"pattern circuit", "The commands of the pattern", "help", "pattern"},
-    {"wait halt", "To stop taxiing", "hold", ""},
-    {"push pushback", "To leave a stand", "taxi", "PATH RUNWAY"},
-    {"continue", "After a pause: un. After hold", "res", ""},
-    {"start run play begin unfreeze", "To go on after a pause", "un", ""},
-    {"freeze", "To pause", "p", ""},
-    {"rewind undo", "To go back in time", "back", "60"},
-    {"forward ff fast", "To go forward in time", "skip", "60"},
-    {"squawk code transponder", "For a code", "sq", "3401"},
-    {"ident", "To ident", "id", ""},
-    {"tell speak radio text", "The pilot says something", "say", "118.600 TEXT"},
-    {"plan flightplan route", "To file a flight plan", "help", "fp"},
-    {"callsign", "Another callsign", "rename", "CALLSIGN"},
-    {"load", "To load", "airport", "NAME, or scenario NAME"},
-    {"runways runway", "The runways", "airport", ""},
-    {"stand gate gates parking", "The stands", "stands", ""},
-    {"library file", "What is on the server", "files", ""},
-    {"quit exit bye", "To leave the session", "leave", ""},
-    {"end finish", "To end the session", "close", ""},
-    {"invite", "To let someone in", "allow", "CALLSIGN"},
-    {"operators users", "Who is in the session", "who", ""},
-    {"frequency", "The session's frequency", "freq", ""},
-    {"commands ? h man", "The commands", "help", ""},
+    {"status state show where look position report", "info", TR(server_sweatbox_hint_info)},
+    {"planes aircraft traffic all", "list", TR(server_sweatbox_hint_list)},
+    {"delete remove kill despawn erase", "del", TR(server_sweatbox_hint_delete)},
+    {"new create spawn insert", "add", TR(server_sweatbox_hint_add)},
+    {"takeoff depart departure cleared", "cto", TR(server_sweatbox_hint_takeoff)},
+    {"clear clearance", "app", TR(server_sweatbox_hint_clear)},
+    {"landing", "app", TR(server_sweatbox_hint_land)},
+    {"lineup line luaw", "pos", TR(server_sweatbox_hint_line_up)},
+    {"goaround go-around abort", "ga", TR(server_sweatbox_hint_go_around)},
+    {"heading hdg turn vector", "fh", TR(server_sweatbox_hint_heading)},
+    {"left", "tl", TR(server_sweatbox_hint_left)},
+    {"right", "tr", TR(server_sweatbox_hint_right)},
+    {"climb descend altitude alt level maintain", "cm", TR(server_sweatbox_hint_altitude)},
+    {"direct proceed", "dct", TR(server_sweatbox_hint_direct)},
+    {"approach ils final visual", "app", TR(server_sweatbox_hint_approach)},
+    {"pattern circuit", "help", TR(server_sweatbox_hint_pattern)},
+    {"wait halt", "hold", TR(server_sweatbox_hint_hold)},
+    {"push pushback", "taxi", TR(server_sweatbox_hint_push)},
+    {"continue", "res", TR(server_sweatbox_hint_continue)},
+    {"start run play begin unfreeze", "un", TR(server_sweatbox_hint_start)},
+    {"freeze", "p", TR(server_sweatbox_hint_pause)},
+    {"rewind undo", "back", TR(server_sweatbox_hint_back)},
+    {"forward ff fast", "skip", TR(server_sweatbox_hint_forward)},
+    {"squawk code transponder", "sq", TR(server_sweatbox_hint_squawk)},
+    {"ident", "id", TR(server_sweatbox_hint_ident)},
+    {"tell speak radio text", "say", TR(server_sweatbox_hint_say)},
+    {"plan flightplan route", "help", TR(server_sweatbox_hint_plan)},
+    {"callsign", "rename", TR(server_sweatbox_hint_rename)},
+    {"load", "airport", TR(server_sweatbox_hint_load)},
+    {"runways runway", "airport", TR(server_sweatbox_hint_runways)},
+    {"stand gate gates parking", "stands", TR(server_sweatbox_hint_stands)},
+    {"library file", "files", TR(server_sweatbox_hint_files)},
+    {"quit exit bye", "leave", TR(server_sweatbox_hint_leave)},
+    {"end finish", "close", TR(server_sweatbox_hint_close)},
+    {"invite", "allow", TR(server_sweatbox_hint_allow)},
+    {"operators users", "who", TR(server_sweatbox_hint_who)},
+    {"frequency", "freq", TR(server_sweatbox_hint_frequency)},
+    {"commands ? h man", "help", TR(server_sweatbox_hint_commands)},
 };
 
 const sb_hint_row *sb_hint_at(size_t i) { return i < sizeof rows / sizeof rows[0] ? &rows[i] : NULL; }
@@ -123,17 +129,17 @@ static const char *nearest(const char *w)
     return found;
 }
 
-void sb_hint(const char *w, sb_text *t)
+void sb_hint(const char *w, text_lang lang, sb_text *t)
 {
     const char *n;
     size_t i;
     for (i = 0; i < sizeof rows / sizeof rows[0]; i++)
         if (listed(rows[i].words, w)) {
-            sbt_cat(t, " ", rows[i].what, ": ", rows[i].cmd, *rows[i].more ? " " : "", rows[i].more, (const char *)NULL);
+            sbt_cat(t, text_get(lang, rows[i].text), (const char *)NULL);
             return;
         }
     if ((n = nearest(w)) != NULL)
-        sbt_cat(t, " Did you mean ", n, "?", (const char *)NULL);
+        sbt_put(t, TL(lang, server_sweatbox_hint_nearest), n);
     else
-        sbt_cat(t, " See: help", (const char *)NULL);
+        sbt_put(t, "%s", TL(lang, server_sweatbox_hint_see_help));
 }

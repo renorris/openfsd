@@ -18,7 +18,11 @@ usage: python3 tests/crash/crash_restart.py ./openfsd [rounds]
 import json, os, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../locale"))
+import texts
+
 TARGET_S = 5.0
+PASSWORD = texts.pattern("server.log.created_administrator", password="@").replace("@", r"(\S+)")
 
 
 def free_port():
@@ -115,7 +119,7 @@ def main():
         ready, fsd = srv.wait_ready()
         print(f"first start: ready in {ready * 1000:.0f} ms (FSD accepting in {fsd * 1000:.0f} ms)")
         with open(srv.log) as f:
-            pw = re.search(r"password (\S+)", f.read()).group(1)
+            pw = re.search(PASSWORD, f.read()).group(1)
         s, b = srv.call("POST", "/api/v1/auth/login", {"cid": 1, "password": pw})
         token = b["data"]["access_token"]
 

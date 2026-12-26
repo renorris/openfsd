@@ -8,8 +8,10 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "fsd/internal.h"
 #include "proto/build.h"
+#include "text/server.h"
 
 /* ---- session ids -------------------------------------------------------------- */
 
@@ -230,8 +232,12 @@ void peer_close_pending(fsd_server *srv)
         session *s = srv->peer_close;
         srv->peer_close = s->peer_next;
         s->peer_next = NULL;
-        if (!s->dead)
-            sess_close(s, s->peer_why ? s->peer_why : "closed");
+        if (s->dead)
+            continue;
+        if (s->peer_why != NULL)
+            sess_close(s, s->peer_why);
+        else
+            sess_close_told(s, TR(server_fsd_closed_unknown));
     }
 }
 
@@ -304,6 +310,8 @@ static int register_alias(fsd_server *srv, session *s, const char *label)
     return -1;
 }
 
+void fsd_peer_set_language(fsd_peer *p, text_lang lang) { p->lang = lang; }
+
 fsd_peer *fsd_peer_add(fsd_server *srv, const fsd_peer_info *in)
 {
     session *s;
@@ -318,6 +326,7 @@ fsd_peer *fsd_peer_add(fsd_server *srv, const fsd_peer_info *in)
     copy_str(s->label, sizeof s->label, in->label);
     copy_str(s->client_name, sizeof s->client_name, in->client_name);
     copy_str(s->ip, sizeof s->ip, in->ip);
+    s->lang = in->lang;
     s->rating = in->rating;
     s->max_rating = in->max_rating;
     s->is_atc = in->is_atc != 0;
@@ -327,12 +336,12 @@ fsd_peer *fsd_peer_add(fsd_server *srv, const fsd_peer_info *in)
     s->range_m = srv->cfg.pilot_range_nm * METERS_PER_NM;
     if (register_alias(srv, s, s->label) != 0) {
         s->peer_quiet = 1;
-        sess_close(s, "no alias");
+        sess_close(s, TE(server_fsd_log_closed_no_alias));
         return NULL;
     }
     if (peer_ids_add(srv, s) != 0) {
         s->peer_quiet = 1;
-        sess_close(s, "duplicate id");
+        sess_close(s, TE(server_fsd_log_closed_duplicate_id));
         return NULL;
     }
     s->state = SESS_ONLINE;
@@ -347,7 +356,7 @@ void fsd_peer_remove(fsd_peer *s, const char *why)
     if (s == NULL || s->dead)
         return;
     s->peer_quiet = 1;
-    sess_close(s, why ? why : "logoff");
+    sess_close(s, why ? why : TE(server_fsd_log_closed_peer_logoff));
 }
 
 const char *fsd_peer_alias(const fsd_peer *s) { return s->callsign; }
@@ -369,11 +378,11 @@ int fsd_peer_relabel(fsd_peer *s, const char *label)
     }
     copy_str(s->label, sizeof s->label, label);
     if (register_alias(srv, s, s->label) != 0 && register_alias(srv, s, old) != 0) {
-        sess_close(s, "relabel failed");
+        sess_close_told(s, TR(server_fsd_closed_relabel_failed));
         return -1;
     }
     if (peer_ids_add(srv, s) != 0) {
-        sess_close(s, "relabel failed");
+        sess_close_told(s, TR(server_fsd_closed_relabel_failed));
         return -1;
     }
     {

@@ -10,6 +10,7 @@
 #include "core/log.h"
 #include "core/thread.h"
 #include "crypto/crypto.h"
+#include "text/server.h"
 
 struct settings {
     store *d;
@@ -87,9 +88,7 @@ settings *settings_load(store *d)
             /* main's config update accepted any value, so a migrated DB may
              * hold an empty or guessable key that would let anyone mint
              * admin tokens. Replace it (the value itself is never logged). */
-            log_warn("settings: stored JWT secret is shorter than %d characters; generated a new one, "
-                     "existing tokens are now invalid",
-                     SETTINGS_JWT_SECRET_MIN);
+            log_warn(TE(server_settings_log_secret_too_short), SETTINGS_JWT_SECRET_MIN);
             rc = STORE_NOT_FOUND;
         }
         if (rc == STORE_NOT_FOUND) {
@@ -196,6 +195,6 @@ int settings_rotate_secret(settings *s)
     rc = store_value_set(s, SETTINGS_KEY_JWT_SECRET, secret);
     memset(secret, 0, sizeof secret);
     if (rc == 0)
-        log_info("settings: JWT secret rotated; existing tokens are now invalid");
+        log_info(TE(server_settings_log_secret_rotated));
     return rc;
 }

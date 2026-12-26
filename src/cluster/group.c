@@ -17,6 +17,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "core/metrics.h"
+#include "core/text.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
@@ -25,6 +26,7 @@
 #include "net/sock.h"
 #include "net/udp.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+#include "text/server.h"
 #include "transport/driver.h"
 
 #define TICK_MS 25u
@@ -190,9 +192,9 @@ static void conn_forget(group *g, tp_conn *c)
 static void peer_close(group *g, peer *p)
 {
     if (p->out)
-        tp_conn_close(p->out, TP_CLOSE_NORMAL, "peer changed");
+        tp_conn_close(p->out, TP_CLOSE_NORMAL, TE(server_cluster_log_closed_peer_changed));
     if (p->in)
-        tp_conn_close(p->in, TP_CLOSE_NORMAL, "peer changed");
+        tp_conn_close(p->in, TP_CLOSE_NORMAL, TE(server_cluster_log_closed_peer_changed));
     (void)g;
     p->out = p->in = NULL;
 }
@@ -794,7 +796,7 @@ static void on_event(void *ud, const tp_event *ev)
         }
         rc = cnet_rx_feed(&cs->rx, ev->data, ev->len);
         if (rc < 0) {
-            tp_conn_close(ev->conn, TP_CLOSE_PROTOCOL, "bad cluster message");
+            tp_conn_close(ev->conn, TP_CLOSE_PROTOCOL, TE(server_cluster_log_closed_bad_message));
             break;
         }
         if (rc == 1)
@@ -933,7 +935,7 @@ static void maint_done(group *g, req *r)
     int rc = r->status == 0 ? rsm_result_rc(&rd, r->res.p, r->res.len) : r->status;
     g->maint_busy = 0;
     if (rc != 0)
-        log_warn("cluster: maintenance write failed (%d)", rc);
+        log_warn(TE(server_cluster_log_maintenance_failed), rc);
 }
 
 static int conf_kind(const raft_conf *c, uint64_t id)
@@ -953,19 +955,36 @@ static void transfer_away(group *g, const raft_status *st)
             continue;
         if (raft_peer(raft_node_core(g->node), m->id, &pi) == RAFT_OK && pi.match >= st->commit) {
             if (raft_node_transfer(g->node, m->id, (uint64_t)now_ms()) == RAFT_OK)
-                log_info("cluster: handing leadership to %llu before leaving", (unsigned long long)m->id);
+                log_info(TE(server_cluster_log_leader_leaving), (unsigned long long)m->id);
             return;
         }
     }
 }
 
-static void conf_change(group *g, int op, uint64_t id, const char *what)
+/* op: RAFT_CONF_ADD_LEARNER, _DEMOTE or _REMOVE. */
+static void conf_change(group *g, int op, uint64_t id)
 {
     int rc = raft_node_conf(g->node, op, id, (uint64_t)now_ms());
-    if (rc == RAFT_OK)
-        log_info("cluster: %s %llu", what, (unsigned long long)id);
-    else if (rc != RAFT_ENOTREADY && rc != RAFT_EBUSY)
-        log_warn("cluster: %s %llu failed: %s", what, (unsigned long long)id, raft_strerror(rc));
+    unsigned long long node = (unsigned long long)id;
+    const char *err = raft_strerror(rc);
+    if (rc == RAFT_ENOTREADY || rc == RAFT_EBUSY)
+        return;
+    if (op == RAFT_CONF_ADD_LEARNER) {
+        if (rc == RAFT_OK)
+            log_info(TE(server_cluster_log_adding), node);
+        else
+            log_warn(TE(server_cluster_log_adding_failed), node, err);
+    } else if (op == RAFT_CONF_DEMOTE) {
+        if (rc == RAFT_OK)
+            log_info(TE(server_cluster_log_demoting), node);
+        else
+            log_warn(TE(server_cluster_log_demoting_failed), node, err);
+    } else {
+        if (rc == RAFT_OK)
+            log_info(TE(server_cluster_log_removing), node);
+        else
+            log_warn(TE(server_cluster_log_removing_failed), node, err);
+    }
 }
 
 /* Drive the Raft configuration toward the directory, one change at a
@@ -979,7 +998,7 @@ static void reconcile(group *g, const raft_status *st, const rsm_member *dir, si
     for (i = 0; i < nd; i++) {
         int k = conf_kind(&st->conf, dir[i].id);
         if (k < 0) {
-            conf_change(g, RAFT_CONF_ADD_LEARNER, dir[i].id, "adding learner");
+            conf_change(g, RAFT_CONF_ADD_LEARNER, dir[i].id);
             return;
         }
         if (k == RAFT_LEARNER && (dir[i].role == RSM_ROLE_VOTER || dir[i].role == RSM_ROLE_WITNESS)) {
@@ -987,8 +1006,7 @@ static void reconcile(group *g, const raft_status *st, const rsm_member *dir, si
                                                                          : RAFT_CONF_PROMOTE_WITNESS,
                                     dir[i].id, (uint64_t)now_ms());
             if (rc == RAFT_OK) {
-                log_info("cluster: promoted %llu to %s", (unsigned long long)dir[i].id,
-                         cnet_role_name(dir[i].role));
+                log_info(TE(server_cluster_log_promoted), (unsigned long long)dir[i].id, cnet_role_name(dir[i].role));
                 return;
             }
             pending_promotion = 1;
@@ -1002,7 +1020,7 @@ static void reconcile(group *g, const raft_status *st, const rsm_member *dir, si
             if (dir[i].id == g->cfg.node_id)
                 transfer_away(g, st);
             else
-                conf_change(g, RAFT_CONF_DEMOTE, dir[i].id, "demoting to spare");
+                conf_change(g, RAFT_CONF_DEMOTE, dir[i].id);
             return;
         }
     }
@@ -1018,7 +1036,7 @@ static void reconcile(group *g, const raft_status *st, const rsm_member *dir, si
         if (id == g->cfg.node_id)
             transfer_away(g, st);
         else
-            conf_change(g, RAFT_CONF_REMOVE, id, "removing");
+            conf_change(g, RAFT_CONF_REMOVE, id);
         return;
     }
 }
@@ -1058,8 +1076,8 @@ static void promote_spare(group *g, const raft_status *st, const rsm_member *dir
             rsm_put_u64(&r->op, dir[k].id);
             g->maint_busy = 1;
             internal_submit(g, r);
-            log_warn("cluster: node %llu silent for %lld s: promoting spare %llu in its place",
-                     (unsigned long long)m->id, (now - last) / 1000, (unsigned long long)dir[k].id);
+            log_warn(TE(server_cluster_log_spare_promoted), (unsigned long long)m->id, (now - last) / 1000,
+                     (unsigned long long)dir[k].id);
             return;
         }
     }
@@ -1114,9 +1132,7 @@ static void raise_level(group *g, const raft_status *st, const rsm_member *dir, 
     }
     if (g->level_since == 0) {
         g->level_since = now;
-        log_info("cluster: every member supports compatibility level %d; raising the group to it in %llu s "
-                 "unless one goes back",
-                 level + 1, (unsigned long long)(g->cfg.level_after_ms / 1000));
+        log_info(TE(server_cluster_log_level_soon), level + 1, (unsigned long long)(g->cfg.level_after_ms / 1000));
     }
     if ((uint64_t)(now - g->level_since) < g->cfg.level_after_ms || g->maint_busy)
         return;
@@ -1130,7 +1146,7 @@ static void raise_level(group *g, const raft_status *st, const rsm_member *dir, 
         g->maint_busy = 1;
         g->level_since = 0;
         internal_submit(g, r);
-        log_info("cluster: raising the group to compatibility level %d", level + 1);
+        log_info(TE(server_cluster_log_level_raising), level + 1);
     }
 }
 
@@ -1172,9 +1188,9 @@ static void maintenance(group *g, long long now)
                 rsm_enc_members(&r->op, xs, n);
                 g->maint_busy = 1;
                 internal_submit(g, r);
-                log_info("cluster: recording the %u founding members", (unsigned)n);
+                log_info(TE(server_cluster_log_founding), (unsigned)n);
             } else if (xs && n != st.conf.n) {
-                log_warn("cluster: --peers does not list every member of the configuration");
+                log_warn(TE(server_cluster_log_peers_incomplete));
             }
             free(xs);
         }
@@ -1193,7 +1209,7 @@ static void maintenance(group *g, long long now)
                 crypto_wipe_mem(key, sizeof key);
                 g->maint_busy = 1;
                 internal_submit(g, r);
-                log_info("cluster: created the group's token-signing key");
+                log_info(TE(server_cluster_log_token_key_made));
             } else {
                 req_free(r);
             }
@@ -1227,15 +1243,14 @@ static void publish(group *g, long long now)
             if (st.leader == g->cfg.node_id) {
                 g->elections++;
                 g->leader_since = now;
-                log_info("cluster: this node leads term %llu", (unsigned long long)st.term);
+                log_info(TE(server_cluster_log_leading), (unsigned long long)st.term);
             } else {
-                log_info("cluster: node %llu leads term %llu", (unsigned long long)st.leader,
-                         (unsigned long long)st.term);
+                log_info(TE(server_cluster_log_leader), (unsigned long long)st.leader, (unsigned long long)st.term);
             }
             g->leaderless_since = 0;
         } else {
             g->leaderless_since = now;
-            log_warn("cluster: no leader (term %llu)", (unsigned long long)st.term);
+            log_warn(TE(server_cluster_log_no_leader), (unsigned long long)st.term);
         }
         g->last_leader = st.leader;
     }
@@ -1478,6 +1493,12 @@ static int call_nothing(group *g, void *arg)
     return 0;
 }
 
+/* Refused, and why: in English, as the group does not know who asks. */
+static void admin_refuse(group *g, conn_st *cs, uint64_t rid, const char *why)
+{
+    admin_reply(g, cs, rid, -1, why, strlen(why));
+}
+
 static void handle_admin(group *g, conn_st *cs, const unsigned char *p, size_t n)
 {
     rsm_rd rd;
@@ -1509,7 +1530,7 @@ static void handle_admin(group *g, conn_st *cs, const unsigned char *p, size_t n
     case CNET_ADM_DRILL_WRITE: {
         req *r;
         if (g->rs == NULL) {
-            admin_reply(g, cs, rid, -1, "a witness has no store", 22);
+            admin_refuse(g, cs, rid, TE(server_cluster_log_admin_witness));
             return;
         }
         r = internal_write(g, admin_write_done);
@@ -1523,7 +1544,7 @@ static void handle_admin(group *g, conn_st *cs, const unsigned char *p, size_t n
             cnet_peer cp;
             rsm_member m;
             if (t == NULL || cnet_parse_peer((const char *)t, len, &cp) != 0) {
-                admin_reply(g, cs, rid, -1, "bad peer", 8);
+                admin_refuse(g, cs, rid, TE(server_cluster_log_admin_bad_peer));
                 req_free(r);
                 return;
             }
@@ -1561,7 +1582,7 @@ static void handle_admin(group *g, conn_st *cs, const unsigned char *p, size_t n
                 rd.err = 1;
         }
         if (rd.err) {
-            admin_reply(g, cs, rid, -1, "bad request", 11);
+            admin_refuse(g, cs, rid, TE(server_cluster_log_admin_bad_request));
             req_free(r);
             return;
         }
@@ -1589,7 +1610,7 @@ static void handle_admin(group *g, conn_st *cs, const unsigned char *p, size_t n
     case CNET_ADM_DIGEST: {
         req *r;
         if (g->rs == NULL) {
-            admin_reply(g, cs, rid, -1, "a witness has no store", 22);
+            admin_refuse(g, cs, rid, TE(server_cluster_log_admin_witness));
             return;
         }
         int local = (int)rsm_get_u8(&rd);
@@ -1607,14 +1628,14 @@ static void handle_admin(group *g, conn_st *cs, const unsigned char *p, size_t n
         }
         if (rd.err) {
             req_free(r);
-            admin_reply(g, cs, rid, -1, "bad request", 11);
+            admin_refuse(g, cs, rid, TE(server_cluster_log_admin_bad_request));
             return;
         }
         enqueue_local(g, r);
         return;
     }
     default:
-        admin_reply(g, cs, rid, -1, "unknown command", 15);
+        admin_refuse(g, cs, rid, TE(server_cluster_log_admin_unknown));
         return;
     }
 }
@@ -1652,7 +1673,7 @@ static void group_thread(void *arg)
         if (g->pend && wait > 10)
             wait = 10;
         if (loop_run_once(g->l, wait) < 0) {
-            log_error("cluster: event loop failed");
+            log_error(TE(server_cluster_log_loop_failed));
             break;
         }
         now = now_ms();
@@ -1664,11 +1685,11 @@ static void group_thread(void *arg)
         }
         if (g->node && !g->failed && raft_node_failed(g->node)) {
             g->failed = 1;
-            log_error("cluster: storage failed; this node no longer takes part (restart it)");
+            log_error(TE(server_cluster_log_storage_failed));
         }
         if (g->rs && !g->failed && rsm_halted(g->rs, NULL, 0)) {
             g->failed = 1;
-            log_error("cluster: this node no longer takes part until it runs a newer openfsd");
+            log_error(TE(server_cluster_log_halted_for_good));
         }
         if (g->rs && (meta = rsm_meta_version(g->rs)) != g->meta_seen) {
             g->meta_seen = meta;
@@ -1741,8 +1762,7 @@ static int open_node(group *g)
         }
         boot.n = (uint32_t)g->cfg.n_peers;
         if (!raft_conf_valid(&boot)) {
-            log_error("cluster: the peers do not make a valid configuration (at least one voter, no more "
-                      "witnesses than voters)");
+            log_error(TE(server_cluster_log_peers_invalid));
             return -1;
         }
         has_boot = 1;
@@ -1751,16 +1771,16 @@ static int open_node(group *g)
     rc = raft_node_open(&g->node, &o, &rfs_stdio, &g->fsc, g->raft_prefix, g->rs ? &rsm_sm : NULL, g->rs, &io,
                         has_boot ? &boot : NULL, (uint64_t)now_ms());
     if (g->node == NULL) {
-        log_error("cluster: cannot open the Raft log in %s: %s", g->dir, raft_strerror(rc));
+        log_error(TE(server_cluster_log_no_raft_log), g->dir, raft_strerror(rc));
         return -1;
     }
     {
         raft_status st;
         raft_status_get(raft_node_core(g->node), &st);
         if (st.last_index == 0 && st.snap_index == 0)
-            log_info("cluster: empty log: waiting to be added to the group (openfsd cluster add)");
+            log_info(TE(server_cluster_log_log_empty));
         else
-            log_info("cluster: node %llu: log %llu..%llu, term %llu", (unsigned long long)g->cfg.node_id,
+            log_info(TE(server_cluster_log_log_position), (unsigned long long)g->cfg.node_id,
                      (unsigned long long)st.snap_index, (unsigned long long)st.last_index,
                      (unsigned long long)st.term);
     }
@@ -1790,7 +1810,7 @@ static int rstore_empty(const char *prefix, rfs_stdio_ctx *fsc, raft_status *out
     rstore_state_free(&s);
     rstore_close(&st);
     if (rc != RAFT_OK) {
-        log_error("cluster: seed: cannot read the Raft log at %s: %s", prefix, raft_strerror(rc));
+        log_error(TE(server_cluster_log_seed_no_raft_log), prefix, raft_strerror(rc));
         return -1;
     }
     return out->term == 0 && out->snap_index == 0 && out->last_index == 0 ? 1 : 0;
@@ -1818,32 +1838,29 @@ int group_seed(const group_config *c, const char *source, long long *rows, uint6
     rfs_stdio_init(&fsc);
     if (c->dir == NULL || strlen(c->dir) > 400 || c->n_peers == 0 || c->n_peers > GROUP_MAX_PEERS ||
         c->n_peers > RSM_MAX_MEMBERS) {
-        log_error("cluster: seed: bad configuration (directory, peers)");
+        log_error(TE(server_cluster_log_seed_bad_config));
         goto out;
     }
     for (i = 0; i < c->n_peers; i++)
         if (c->peers[i].id == c->node_id)
             self = &c->peers[i];
     if (self == NULL || self->role != CNET_ROLE_VOTER) {
-        log_error("cluster: seed: node %llu must be a voter in --peers (the seed runs on a full member)",
-                  (unsigned long long)c->node_id);
+        log_error(TE(server_cluster_log_seed_not_voter), (unsigned long long)c->node_id);
         goto out;
     }
     snprintf(prefix, sizeof prefix, "%s/raft", c->dir);
     snprintf(db_path, sizeof db_path, "%s/store.db", c->dir);
     snprintf(work, sizeof work, "%s/seed-source.db", c->dir);
     if (fs_mkdir(c->dir) != 0) {
-        log_error("cluster: seed: cannot create %s", c->dir);
+        log_error(TE(server_cluster_log_seed_no_directory), c->dir);
         goto out;
     }
     e = rstore_empty(prefix, &fsc, &st);
     if (e < 0)
         goto out;
     if (e == 0) {
-        log_error("cluster: seed: %s already holds a Raft log (term %llu, entries up to %llu): this node "
-                  "belongs to a group. A group is seeded once, on a new directory; to start over from a "
-                  "database, found a new group (new --cluster-id, empty --cluster-dir on every member)",
-                  c->dir, (unsigned long long)st.term, (unsigned long long)st.last_index);
+        log_error(TE(server_cluster_log_seed_not_empty), c->dir, (unsigned long long)st.term,
+                  (unsigned long long)st.last_index);
         goto out;
     }
 
@@ -1861,8 +1878,7 @@ int group_seed(const group_config *c, const char *source, long long *rows, uint6
     if (m == NULL || rsm_seed(m, source, work, dir, c->n_peers, SEED_INDEX, rows) != 0)
         goto out;
     if (rsm_sm.save(m, &img) != 0 || img.err) {
-        log_error("cluster: seed: the database does not fit in a snapshot (at most %llu MiB)",
-                  (unsigned long long)(o.max_snapshot >> 20));
+        log_error(TE(server_cluster_log_seed_too_large), (unsigned long long)(o.max_snapshot >> 20));
         goto out;
     }
     rsm_close(m);
@@ -1891,7 +1907,7 @@ int group_seed(const group_config *c, const char *source, long long *rows, uint6
         e = rstore_sync(&rs);
     rstore_close(&rs);
     if (e != RAFT_OK) {
-        log_error("cluster: seed: writing the snapshot to %s failed: %s", c->dir, raft_strerror(e));
+        log_error(TE(server_cluster_log_seed_write_failed), c->dir, raft_strerror(e));
         goto out;
     }
     if (bytes)
@@ -1966,7 +1982,7 @@ group *group_start(const group_config *c)
 
     if (c->cluster_id == NULL || strlen(c->cluster_id) == 0 || strlen(c->cluster_id) > CNET_CLUSTER_ID_MAX ||
         c->node_id == 0 || c->dir == NULL || strlen(c->dir) > 400 || c->n_peers > GROUP_MAX_PEERS) {
-        log_error("cluster: bad configuration (cluster id, node id, directory)");
+        log_error(TE(server_cluster_log_bad_config));
         return NULL;
     }
     g = calloc(1, sizeof *g);
@@ -2009,13 +2025,13 @@ group *group_start(const group_config *c)
 
     self = cfg_peer(g, c->node_id);
     if (self == NULL) {
-        log_error("cluster: node %llu is not in --peers", (unsigned long long)c->node_id);
+        log_error(TE(server_cluster_log_not_in_peers), (unsigned long long)c->node_id);
         goto fail;
     }
     g->role = self->role;
     if (c->listen && c->listen[0]) {
         if (cnet_parse_hostport(c->listen, strlen(c->listen), host, sizeof host, &port) != 0) {
-            log_error("cluster: bad listen address %s (want ip:port)", c->listen);
+            log_error(TE(server_cluster_log_bad_listen_address), c->listen);
             goto fail;
         }
     } else {
@@ -2023,7 +2039,7 @@ group *group_start(const group_config *c)
         port = self->port;
     }
     if (fs_mkdir(c->dir) != 0) {
-        log_error("cluster: cannot create %s", c->dir);
+        log_error(TE(server_cluster_log_no_directory), c->dir);
         goto fail;
     }
     if (g->role != CNET_ROLE_WITNESS) {
@@ -2044,7 +2060,7 @@ group *group_start(const group_config *c)
     if (g->l == NULL || loop_add(g->l, g->wake[0], LOOP_READ, on_wake, g) != 0)
         goto fail;
     if (udp_open(&g->us, host, port, 0) != 0) {
-        log_error("cluster: cannot listen on %s:%u", host, (unsigned)port);
+        log_error(TE(server_cluster_log_no_listen), host, (unsigned)port);
         goto fail;
     }
     tp_config_default(&tc);
@@ -2078,8 +2094,8 @@ group *group_start(const group_config *c)
     if (thread_start(&g->th, group_thread, g) != 0)
         goto fail;
     g->thread_started = 1;
-    log_info("cluster: node %llu (%s) of \"%s\" listening on %s:%u with %u peers", (unsigned long long)c->node_id,
-             cnet_role_name(g->role), g->cluster_id, host, (unsigned)port, (unsigned)c->n_peers);
+    log_info(TE(server_cluster_log_listening), (unsigned long long)c->node_id, cnet_role_name(g->role), g->cluster_id,
+             host, (unsigned)port, (unsigned)c->n_peers);
     return g;
 fail:
     group_free(g);
@@ -2148,24 +2164,23 @@ int group_ready(group *g, char *why, size_t cap)
     group_status st;
     group_status_get(g, &st);
     if (st.halted[0]) {
-        snprintf(why, cap, "cluster: %s", st.halted);
+        snprintf(why, cap, TE(server_cluster_log_not_ready_halted), st.halted);
         return 0;
     }
     if (st.failed) {
-        snprintf(why, cap, "cluster: storage failed");
+        snprintf(why, cap, TE(server_cluster_log_not_ready_storage));
         return 0;
     }
     if (st.leader == 0) {
-        snprintf(why, cap, "cluster: no leader known (read-only)");
+        snprintf(why, cap, TE(server_cluster_log_not_ready_no_leader));
         return 0;
     }
     if (!st.writable) {
-        snprintf(why, cap, "cluster: leader without a majority (read-only)");
+        snprintf(why, cap, TE(server_cluster_log_not_ready_no_majority));
         return 0;
     }
     if (st.role != CNET_ROLE_WITNESS && st.commit > st.applied + 1000) {
-        snprintf(why, cap, "cluster: catching up (%llu entries behind)",
-                 (unsigned long long)(st.commit - st.applied));
+        snprintf(why, cap, TE(server_cluster_log_not_ready_behind), (unsigned long long)(st.commit - st.applied));
         return 0;
     }
     return 1;
@@ -2194,6 +2209,8 @@ int group_propose(group *g, const void *op, size_t n, buf *result)
     req_free(r);
     return st;
 }
+
+int group_level(group *g) { return g != NULL && g->rs != NULL ? rsm_level(g->rs) : 0; }
 
 int group_barrier(group *g)
 {
@@ -2532,42 +2549,44 @@ void group_metrics(group *g, buf *out)
     if (st == NULL)
         return;
     group_status_get(g, st);
-    prom_gauge1(out, "openfsd_cluster_term", "Current Raft term.", (double)st->term);
-    prom_gauge1(out, "openfsd_cluster_leader", "Node id of the known leader (0: none).", (double)st->leader);
-    prom_gauge1(out, "openfsd_cluster_is_leader", "1 on the leader.", st->raft_role == RAFT_LEADER);
-    prom_gauge1(out, "openfsd_cluster_writable", "1 while a leader with a majority is known.", st->writable);
+    prom_gauge1(out, "openfsd_cluster_term", TE(server_cluster_metrics_log_term), (double)st->term);
+    prom_gauge1(out, "openfsd_cluster_leader", TE(server_cluster_metrics_log_leader), (double)st->leader);
+    prom_gauge1(out, "openfsd_cluster_is_leader", TE(server_cluster_metrics_log_is_leader),
+                st->raft_role == RAFT_LEADER);
+    prom_gauge1(out, "openfsd_cluster_writable", TE(server_cluster_metrics_log_writable), st->writable);
     if (st->level > 0)
-        prom_gauge1(out, "openfsd_cluster_level", "The group's compatibility level (docs/upgrades.md).",
-                    (double)st->level);
-    prom_gauge1(out, "openfsd_cluster_halted",
-                "1 when this node stopped because the group moved to a level its release cannot run.",
-                st->halted[0] != 0);
-    prom_gauge1(out, "openfsd_cluster_leaderless_seconds", "How long no leader has been known.",
+        prom_gauge1(out, "openfsd_cluster_level", TE(server_cluster_metrics_log_level), (double)st->level);
+    prom_gauge1(out, "openfsd_cluster_halted", TE(server_cluster_metrics_log_halted), st->halted[0] != 0);
+    prom_gauge1(out, "openfsd_cluster_leaderless_seconds", TE(server_cluster_metrics_log_leaderless_seconds),
                 (double)st->leaderless_ms / 1000.0);
-    prom_counter1(out, "openfsd_cluster_elections_total", "Elections this node won.", st->elections);
-    prom_counter1(out, "openfsd_cluster_leader_changes_total", "Leader changes seen.", st->leader_changes);
-    prom_counter1(out, "openfsd_cluster_term_changes_total", "Term changes seen.", st->term_changes);
-    prom_gauge1(out, "openfsd_cluster_commit_index", "Highest committed log index known.", (double)st->commit);
-    prom_gauge1(out, "openfsd_cluster_applied_index", "Highest log index applied to the local store.",
+    prom_counter1(out, "openfsd_cluster_elections_total", TE(server_cluster_metrics_log_elections), st->elections);
+    prom_counter1(out, "openfsd_cluster_leader_changes_total", TE(server_cluster_metrics_log_leader_changes),
+                  st->leader_changes);
+    prom_counter1(out, "openfsd_cluster_term_changes_total", TE(server_cluster_metrics_log_term_changes),
+                  st->term_changes);
+    prom_gauge1(out, "openfsd_cluster_commit_index", TE(server_cluster_metrics_log_commit_index), (double)st->commit);
+    prom_gauge1(out, "openfsd_cluster_applied_index", TE(server_cluster_metrics_log_applied_index),
                 (double)st->applied);
-    prom_gauge1(out, "openfsd_cluster_apply_lag", "Committed entries not yet applied locally.",
+    prom_gauge1(out, "openfsd_cluster_apply_lag", TE(server_cluster_metrics_log_apply_lag),
                 (double)(st->commit - st->applied));
-    prom_counter1(out, "openfsd_cluster_snapshots_saved_total", "Snapshots taken.", st->snapshots_saved);
-    prom_counter1(out, "openfsd_cluster_snapshots_restored_total", "Snapshots installed.", st->snapshots_restored);
-    prom_counter1(out, "openfsd_cluster_snapshot_chunks_sent_total", "Snapshot chunks sent to followers.",
-                  st->snapshot_chunks_sent);
-    prom_counter1(out, "openfsd_cluster_writes_total", "Writes committed for this node's callers.", st->writes_ok);
-    prom_counter1(out, "openfsd_cluster_writes_failed_total", "Writes refused or timed out (read-only).",
+    prom_counter1(out, "openfsd_cluster_snapshots_saved_total", TE(server_cluster_metrics_log_snapshots_saved),
+                  st->snapshots_saved);
+    prom_counter1(out, "openfsd_cluster_snapshots_restored_total", TE(server_cluster_metrics_log_snapshots_restored),
+                  st->snapshots_restored);
+    prom_counter1(out, "openfsd_cluster_snapshot_chunks_sent_total",
+                  TE(server_cluster_metrics_log_snapshot_chunks_sent), st->snapshot_chunks_sent);
+    prom_counter1(out, "openfsd_cluster_writes_total", TE(server_cluster_metrics_log_writes), st->writes_ok);
+    prom_counter1(out, "openfsd_cluster_writes_failed_total", TE(server_cluster_metrics_log_writes_failed),
                   st->writes_failed);
-    prom_counter1(out, "openfsd_cluster_writes_retried_total", "Writes proposed again after a leader change.",
+    prom_counter1(out, "openfsd_cluster_writes_retried_total", TE(server_cluster_metrics_log_writes_retried),
                   st->writes_retried);
-    prom_counter1(out, "openfsd_cluster_forwarded_writes_total", "Followers' writes this node proposed as leader.",
+    prom_counter1(out, "openfsd_cluster_forwarded_writes_total", TE(server_cluster_metrics_log_forwarded_writes),
                   st->forwards_served);
-    prom_counter1(out, "openfsd_cluster_reads_total", "Linearizable reads served.", st->reads_ok);
-    prom_counter1(out, "openfsd_cluster_reads_failed_total", "Linearizable reads refused or timed out.",
+    prom_counter1(out, "openfsd_cluster_reads_total", TE(server_cluster_metrics_log_reads), st->reads_ok);
+    prom_counter1(out, "openfsd_cluster_reads_failed_total", TE(server_cluster_metrics_log_reads_failed),
                   st->reads_failed);
     if (st->raft_role == RAFT_LEADER) {
-        prom_head(out, "openfsd_cluster_replication_lag", "gauge", "Log entries a member is behind the leader.");
+        prom_head(out, "openfsd_cluster_replication_lag", "gauge", TE(server_cluster_metrics_log_replication_lag));
         for (i = 0; i < st->n_members; i++) {
             char lbl[64];
             snprintf(lbl, sizeof lbl, "node=\"%llu\"", (unsigned long long)st->members[i].id);
@@ -2575,7 +2594,7 @@ void group_metrics(group *g, buf *out)
                      st->last_index > st->members[i].match ? st->last_index - st->members[i].match : 0);
         }
         prom_head(out, "openfsd_cluster_member_last_ack_seconds", "gauge",
-                  "Seconds since a member last answered the leader (-1: not in this term).");
+                  TE(server_cluster_metrics_log_last_ack_seconds));
         for (i = 0; i < st->n_members; i++) {
             char lbl[64];
             snprintf(lbl, sizeof lbl, "node=\"%llu\"", (unsigned long long)st->members[i].id);

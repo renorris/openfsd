@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 #define NOTICE_MS 10000u
 #define SAVE_MS 2000u
 #define PAUSE_MS 500u             /* silence behind an ATIS, on top of what the server leaves between two rounds */
@@ -28,7 +31,7 @@ static struct {
     int refused;                  /* the network takes no recordings from this session */
 } atis;
 static int holding;
-static char notice[200];
+static char notice[400];
 static uint32_t notice_at;
 static int dirty;
 static uint32_t dirty_at;
@@ -179,7 +182,7 @@ void vc_apply(void)
         if (!taken) {
             atis.on = 0;
             (void)vl_loop(&list, 0);
-            say("The recording was not taken.");
+            say(T(adapters_voice_atis_not_taken));
         }
         vc_unlock();
         if (!taken)
@@ -226,7 +229,7 @@ void vc_event(const oa_event *ev)
         if (ev->type == OA_EV_OFFLINE && atis.on) { /* the next login begins without: nobody would remember it */
             atis.on = 0;
             (void)vl_loop(&list, 0);
-            say("The ATIS has stopped, because you are not connected any more.");
+            say(T(adapters_voice_atis_stopped_offline));
         }
         vc_unlock();
         if (sending && client->transmit != NULL)
@@ -262,9 +265,11 @@ static size_t key_label(const char *p, size_t n, char *out, size_t cap)
         return len;
     }
     if (sscanf(t, "mouse %3d", &button) == 1)
-        (void)snprintf(out, cap, "Mouse %d", button);
-    else if (sscanf(t, "joy %63s %3d %n", id, &button, &from) == 2)
-        (void)snprintf(out, cap, "%s, button %d", from > 0 && t[from] != '\0' ? t + from : "Joystick", button);
+        (void)text_snprintf(out, cap, T(adapters_voice_key_mouse), button);
+    else if (sscanf(t, "joy %63s %3d %n", id, &button, &from) == 2 && from > 0 && t[from] != '\0')
+        (void)text_snprintf(out, cap, T(adapters_voice_key_joystick), t + from, button);
+    else if (sscanf(t, "joy %63s %3d", id, &button) == 2)
+        (void)text_snprintf(out, cap, T(adapters_voice_key_joystick_unnamed), button);
     else
         out[0] = '\0';
     return strlen(out);
@@ -285,18 +290,21 @@ void vc_keys(const char *conf, size_t n, char *out, size_t cap)
         used = 0;
         out[0] = '\0';
         for (at = i + sizeof name - 1u; at < end; at = next + 2u) {
-            char t[200];
-            size_t len, sep = used > 0 ? 4u : 0;
+            char t[200], both[400];
+            size_t len;
+            int all;
             for (next = at; next < end && !(conf[next] == ';' && (next + 1u == end || conf[next + 1u] == ' ')); next++)
                 ;
             if (next - at < 4u || memcmp(conf + at, "tx ", 3) != 0) /* those of single radios mean nothing here */
                 continue;
             len = key_label(conf + at + 3, next - at - 3u, t, sizeof t);
-            if (len == 0 || used + sep + len + 1u > cap)
+            if (len == 0)
                 continue;
-            memcpy(out + used, " or ", sep);
-            memcpy(out + used + sep, t, len + 1u);
-            used += sep + len;
+            all = used > 0 ? text_snprintf(both, sizeof both, T(adapters_voice_key_more), out, t) : snprintf(both, sizeof both, "%s", t);
+            if (all < 0 || (size_t)all >= cap || (size_t)all >= sizeof both) /* no room: a shorter one may have it */
+                continue;
+            used = (size_t)all;
+            memcpy(out, both, used + 1u);
         }
     }
 }
@@ -308,8 +316,8 @@ void vc_look(vv_state *v, vlist *l)
     oa_voice_status st;
     memset(v, 0, sizeof *v);
     v->client = client != NULL ? client->name : "";
-    v->list_says = client != NULL ? client->list_says : "";
-    v->no_primary = client != NULL ? client->no_primary : "";
+    v->list_says = client != NULL ? text_get(text_lang_now, client->list_says) : "";
+    v->no_primary = client != NULL ? text_get(text_lang_now, client->no_primary) : "";
     memset(&st, 0, sizeof st);
     st.size = (uint32_t)sizeof st;
     if (session != NULL && !over)
@@ -353,14 +361,13 @@ void vc_press(int id, int index)
         default: break;
         }
         if (what == VL_TOO_MANY)
-            say("You can transmit on 8 frequencies at most. Switch TX off for another one first.");
+            say(T(adapters_voice_notice_too_many));
         else if (what > 0)
             notice[0] = '\0';
         if (id == VV_XC && what > 0 && vl_coupled(&list) == 1 && list.s[index].xc)
-            say("Switch XC on for a second station too: one alone is coupled with nothing.");
+            say(T(adapters_voice_notice_couple_second));
         if ((id == VV_TX || (id == VV_XC && s->xc)) && what > 0 && s->tx && !vl_airs(&list, index)) /* on, but not lit: why */
-            say(list.primary == 0 && client != NULL ? client->no_primary
-                                                    : "You can transmit on 8 frequencies at most. Switch TX off for another one first.");
+            say(list.primary == 0 && client != NULL ? text_get(text_lang_now, client->no_primary) : T(adapters_voice_notice_too_many));
     }
     r = what > 0;
     if (r)
@@ -387,10 +394,9 @@ int vc_add(const char *text)
     int i = VL_NONE;
     vc_lock();
     if (khz == 0)
-        say(text[strspn(text, " ")] == '\0' ? "Type a frequency first, such as 121.500."
-                                            : "That is not a frequency for voice. Type one such as 121.500.");
+        say(text[strspn(text, " ")] == '\0' ? T(adapters_voice_notice_frequency_empty) : T(adapters_voice_notice_frequency_wrong));
     else if ((i = vl_add(&list, khz)) < 0)
-        say("There is no room for another frequency.");
+        say(T(adapters_voice_notice_no_room));
     else
         notice[0] = '\0';
     if (i >= 0)
@@ -425,7 +431,7 @@ void vc_atis_file(const char *path, vwav_recording *r, uint32_t seconds, const c
     if (r == NULL || atis.on) {
         if (r != NULL)
             old = *r;
-        say(r == NULL ? why : "Stop the ATIS first.");
+        say(r == NULL ? why : T(adapters_voice_atis_stop_first));
     } else {
         old = atis.r;
         atis.r = *r;
@@ -465,21 +471,21 @@ void vc_atis_run(const char *text)
         (void)vl_loop(&list, 0);
         notice[0] = '\0';
     } else if (atis.r.npackets == 0) {
-        say("Choose a recording first.");
+        say(T(adapters_voice_atis_choose_first));
     } else if (st.state < OA_VOICE_LISTEN_ONLY) { /* or it would begin by itself with the next login */
-        say("Connect first. The ATIS can start when voice is ready.");
+        say(T(adapters_voice_atis_connect_first));
     } else if (st.state < OA_VOICE_READY) {
-        say("Voice is not ready yet. Try again in a moment.");
+        say(T(adapters_voice_atis_not_ready));
     } else if (atis.refused) {
-        say("The network takes no ATIS from an observer. Connect with a controller's position.");
+        say(T(adapters_voice_atis_observer));
     } else if (khz == 0) {
-        say("Type the frequency of the ATIS, such as 124.525.");
+        say(T(adapters_voice_atis_frequency_empty));
     } else if (vl_channel(khz) == VL_GUARD_KHZ) {
-        say("The network takes no ATIS on 121.500. Type another frequency.");
+        say(T(adapters_voice_atis_frequency_guard));
     } else if (list.primary == 0 && !list.anywhere) {
-        say("An ATIS needs a primary frequency too. Choose yours first."); /* the window's first line says where */
+        say(T(adapters_voice_atis_needs_primary)); /* the window's first line says where */
     } else if (vl_loop(&list, khz) < 0) {
-        say("You can transmit on 8 frequencies at most, the ATIS among them. Switch TX off for one first.");
+        say(T(adapters_voice_atis_too_many));
     } else {
         atis.on = 1;
         if (++atis.run == 0)

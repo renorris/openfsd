@@ -11,8 +11,11 @@
  *        "reason":""}
  *       state: connecting, online, reconnecting, failed or closed
  *       network: what the server calls itself, if it does
+ *       language: of the user's account, a tag or "", once the server said
  *       p2p_offered, sweatbox: whether the network has these, once the
  *       server has said
+ *       wrong_password: true when the server refused the CID and password
+ *       (the sign-in check's file, signin.c)
  *   DIR/run/map-NETWORK-CID.cmd   a command for it: "show" (come to the
  *       front) or "close" (log off and close); it removes the file
  *
@@ -46,7 +49,10 @@ typedef struct {
     int p2p_offered;              /* the network has peer to peer: 1, 0, -1 not known */
     int sweatbox;                 /* ... a sweatbox, also one that is switched off */
     char network[V2_NETWORK_MAX + 1]; /* what the server calls the network, as it came; "" nothing */
+    int language_said;            /* 1: the server said which language the account has: */
+    char language[V2_LANGUAGE_MAX + 1u]; /* a tag, "" none */
     unsigned draw_ms;             /* a frame, drawn without a graphics driver; 0 with one */
+    int wrong_password;           /* 1: FAILED because the CID or the password is wrong */
     char reason[160];             /* why it failed or is reconnecting */
 } gms_status;
 

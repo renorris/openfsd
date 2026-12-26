@@ -19,6 +19,7 @@
 #include "net/child.h"
 #include "store/store.h"
 #include "suites.h"
+#include "text/server.h"
 #include "transport/driver.h"
 #include "v2srv/v2srv.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
@@ -232,13 +233,22 @@ static void no_children(void)
 }
 
 static int log_lines;
-static const char *log_want;
+static char log_want[2][256];
 static void count_log(void *ud, log_level lvl, const char *line)
 {
     (void)ud;
     (void)lvl;
-    if (strstr(line, log_want) != NULL)
+    if (strstr(line, log_want[0]) != NULL || strstr(line, log_want[1]) != NULL)
         log_lines++;
+}
+
+/* Count the lines of these two texts, up to the first value in them. */
+static void count_lines(const char *a, const char *b)
+{
+    log_lines = 0;
+    snprintf(log_want[0], sizeof log_want[0], "%.*s", (int)strcspn(a, "%"), a);
+    snprintf(log_want[1], sizeof log_want[1], "%.*s", (int)strcspn(b, "%"), b);
+    log_set_sink(count_log, NULL);
 }
 
 /* ---- pure parts ----------------------------------------------------------------------- */
@@ -467,9 +477,7 @@ static void test_failing(void)
     buf b;
     got g;
     fake_now = 1000;
-    log_lines = 0;
-    log_want = "the source of weather reports";
-    log_set_sink(count_log, NULL);
+    count_lines(TE(server_metar_log_source_failing), TE(server_metar_log_source_works));
     m = start(l, 10);
     T_CASE("metar: a failing source is left alone, longer each time");
     (void)ask(l, m, "DOWN");
@@ -602,9 +610,7 @@ static void test_off(void)
         T_EQ_INT(child_find("no-such-program", path, sizeof path), -1);
         T_EQ_INT(setenv("PATH", "/no/such/dir:.:", 1), 0);
         c.curl = NULL;
-        log_lines = 0;
-        log_want = "curl was not found";
-        log_set_sink(count_log, NULL);
+        count_lines(TE(server_metar_log_no_curl), TE(server_metar_log_no_curl));
         m = metar_new(l, &c);
         T_ASSERT(m != NULL);
         T_EQ_STR(ask(l, m, "EIDW"), "");

@@ -11,6 +11,7 @@
 #ifndef OPENFSD_TESTS_GUI_BENCH_H
 #define OPENFSD_TESTS_GUI_BENCH_H
 
+#include "core/text.h"
 #include "gui/sbxwin.h"
 
 /* ---- checks ---- */
@@ -66,9 +67,18 @@ typedef struct {
 } bn_text;
 /* The nth text that is exactly z (exact 0: has z in it) and in view. 1 or 0. */
 int bn_find(const char *z, int exact, int nth, bn_text *out);
-int bn_sees(const char *z);           /* has it somewhere, on a part or on the map */
+int bn_sees(const char *z);           /* has it somewhere, on a part or on the map; also over several lines */
+/* Has a text of the program, all of it, also in several lines: T(key), or what text_snprintf made of it.
+ * A placeholder in it stands for anything, so "%s" can be given for a value that does not matter. */
+int bn_says(const char *text);
 int bn_count(const char *z);          /* how many texts are exactly z */
 int bn_click_on(const char *z);       /* the last text that is exactly z: 1, or 0 and a failed check */
+/* The words of the screens are in locale/: a test looks for T(key). With values, bn_fill(T(key), ...): eight at a
+ * time. bn_ask: as it is on a button that asks for more, with an ellipsis. */
+const char *bn_fill(const char *text, ...) TEXT_PRINTF(1, 2);
+const char *bn_ask(const char *text);
+int bn_like(const char *z, const char *pattern); /* z is as the pattern says: a '*' in it is anything */
+int bn_sees_like(const char *pattern);           /* a text is so, all of it */
 /* Text cut off at the side of what it is in, of the last frame: how many (they are printed). */
 int bn_cut_text(void);
 /* Texts written over each other, on the screens or on the map: how many (they are printed). */

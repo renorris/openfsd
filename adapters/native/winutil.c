@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
 #include "wire.h"
 
 wchar_t *oan_wide(const char *s)
@@ -29,6 +31,19 @@ char *oan_utf8(const wchar_t *w)
         s = NULL;
     }
     return s;
+}
+
+void oan_windows_language(char *out, size_t cap)
+{
+    wchar_t list[512]; /* names with a NUL after each, the most wanted first */
+    ULONG n = 0, len = (ULONG)(sizeof list / sizeof list[0]);
+    char *first = NULL;
+    out[0] = '\0';
+    if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &n, list, &len) && n > 0)
+        first = oan_utf8(list);
+    if (first != NULL && strlen(first) < cap)
+        memcpy(out, first, strlen(first) + 1u);
+    free(first);
 }
 
 wchar_t *oan_join(const wchar_t *dir, const wchar_t *name)
@@ -189,7 +204,7 @@ static DWORD WINAPI log_thread(void *arg)
         (void)WriteFile(queue_file, out, (DWORD)n, &done, NULL);
         if (lost > 0) { /* they came after these */
             char say[80];
-            (void)snprintf(say, sizeof say, "log: %lu lines are missing here: the disk was too slow", lost);
+            (void)snprintf(say, sizeof say, TE(adapters_log_lines_missing), lost);
             oan_log_line(queue_file, say);
         }
     }

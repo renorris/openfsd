@@ -14,6 +14,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/text.h"
+
 #define GUZ_NAME_MAX 200u
 
 typedef struct {
@@ -26,7 +28,7 @@ typedef struct {
 /* The entry at *off (start at 0): 1 and *off moved past it, 0 at the end
  * of the entries, -1 (why set) for anything not a stored, unencrypted zip
  * entry with a safe name and a matching CRC-32. */
-int guz_next(const uint8_t *zip, size_t n, size_t *off, guz_entry *e, const char **why);
+int guz_next(const uint8_t *zip, size_t n, size_t *off, guz_entry *e, text_ref *why);
 
 /* CRC-32 (IEEE, as zip and PNG use). */
 uint32_t guz_crc32(const uint8_t *p, size_t n);

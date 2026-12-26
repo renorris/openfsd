@@ -120,11 +120,11 @@ static void tag_text(const ctl *t, const v2_sbx_aircraft *a, const ctl_pose *p, 
         return;
     }
     if (sct_waits(a) == 2) {
-        if (a->st == SBX_ST_HOLD_SHORT) {
-            gm_str_puts(&s, "short of ");
-            gm_str_puts(&s, a->hold_short);
-        } else
-            gm_str_puts(&s, a->st == SBX_ST_POSITION ? "lined up" : a->st == SBX_ST_STOPPED ? "waits: go" : "clear, waits");
+        if (a->st == SBX_ST_HOLD_SHORT)
+            gm_str_fmt(&s, T(gui_sweatbox_map_tag_short_of), a->hold_short);
+        else
+            gm_str_puts(&s, a->st == SBX_ST_POSITION ? T(gui_sweatbox_map_tag_lined_up) : a->st == SBX_ST_STOPPED ? T(gui_sweatbox_map_tag_go)
+                            : T(gui_sweatbox_map_tag_clear));
         return;
     }
     gm_str_puts(&s, a->type);
@@ -277,7 +277,7 @@ void ctl_plan(ctl *t)
     t->plan_err[0] = '\0';
     t->ncross = 0;
     path += strspn(path, " ");
-    t->planned = sbx_route_plan(t->apt, from, path, &t->plan, t->plan_err, sizeof t->plan_err) == 0 ? 1 : -1;
+    t->planned = sbx_route_plan(t->apt, from, path, &t->plan, text_lang_now, t->plan_err, sizeof t->plan_err) == 0 ? 1 : -1;
     if (t->planned == 1) {
         goes_to(t->line, to, sizeof to);
         t->ncross = sbr_crossings(t->apt, t->plan.pt, t->plan.npt, to, t->cross, sizeof t->cross / sizeof t->cross[0]);
@@ -301,17 +301,11 @@ static int ready_route(ctl *t)
 
 static void taxi_click(ctl *t, const sbc_hit *h)
 {
-    char keep[24];
     if (ready_route(t) != 0)
         return;
     if (sbr_click(t->ways, &t->route, h->surface, sbc_pt(t->c, h->at)) != 0) {
-        gm_str s;
-        char z[120];
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "There is no way to ");
-        gw_copy(keep, sizeof keep, t->apt->s[h->surface].name);
-        gm_str_puts(&s, keep);
-        gm_str_puts(&s, " from there.");
+        char z[240];
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_no_way), t->apt->s[h->surface].name);
         sbw_say(t->w, SBW_WARN, z);
         return;
     }
@@ -323,7 +317,7 @@ static void taxi_hold(ctl *t, const char *name)
     if (ready_route(t) != 0)
         return;
     if (sbr_hold(t->ways, &t->route, name) != 0) {
-        sbw_say(t->w, SBW_WARN, "That is as many hold short points as a taxi instruction can have.");
+        sbw_say(t->w, SBW_WARN, T(gui_sweatbox_map_holds_full));
         return;
     }
     ctl_write(t, t->route.line);
@@ -379,16 +373,13 @@ static void draw_way(ctl *t)
     }
     for (i = 0; i < t->plan.nhold; i++) {
         sbc_tag_def d;
-        char z[40];
-        gm_str s;
+        char z[96];
         if (t->plan.hold[i].at >= t->plan.npt)
             continue;
         memset(&d, 0, sizeof d);
         d.at = sbc_xy(t->c, t->plan.pt[t->plan.hold[i].at]);
         sbc_symbol(t->c, SBC_OVER, d.at, SBC_SQUARE, 5.0f, 0.0f, GW_WARN);
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "hold short ");
-        gm_str_puts(&s, t->plan.hold[i].name);
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_hold_short), t->plan.hold[i].name);
         d.key = (1ull << 47) + i + 1u;
         d.prio = 99;
         d.gap = 11.0f;
@@ -433,8 +424,7 @@ static void taxi_mode(ctl *t)
 {
     sbc_mouse m = sbc_mouse_of(t->c);
     sbc_hit h;
-    char z[80];
-    gm_str s;
+    char z[160];
     size_t i;
     draw_way(t);
     if (!m.over || t->apt == NULL)
@@ -444,9 +434,8 @@ static void taxi_mode(ctl *t)
         sbv_screen(sbc_view(t->c), sbc_xy(t->c, t->cross[i].at), &x, &y);
         if (hypot(x - (double)m.x, y - (double)m.y) > 12.0)
             continue;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, held_short(t, t->cross[i].name) ? "cross " : "hold short of ");
-        gm_str_puts(&s, t->cross[i].name);
+        (void)text_snprintf(z, sizeof z, held_short(t, t->cross[i].name) ? T(gui_sweatbox_map_click_cross) : T(gui_sweatbox_map_click_hold),
+                            t->cross[i].name);
         beside(t, z, GW_WARN);
         if (m.click)
             taxi_hold(t, t->cross[i].name);
@@ -455,16 +444,15 @@ static void taxi_mode(ctl *t)
     if (!sbc_pick(t->c, m.x, m.y, 16.0, SBC_ON_ANY, &h))
         return;
     glow(t, &h, m.menu ? GW_WARN : GW_ACCENT);
-    gm_str_init(&s, z, sizeof z);
     if (h.on == SBC_ON_STAND)
-        gm_str_puts(&s, "to stand ");
-    if (h.on == SBC_ON_RUNWAY) {
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_stand), t->apt->s[h.surface].name);
+    else if (h.on == SBC_ON_RUNWAY) {
         const sbx_surface *r = &t->apt->s[h.surface];
         sbv_xy a = sbc_xy(t->c, r->pt[0]), b = sbc_xy(t->c, r->pt[r->npt - 1u]);
-        gm_str_puts(&s, "to runway ");
-        gm_str_puts(&s, hypot(a.x - m.at.x, a.y - m.at.y) <= hypot(b.x - m.at.x, b.y - m.at.y) ? r->name : r->name2);
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_runway),
+                            hypot(a.x - m.at.x, a.y - m.at.y) <= hypot(b.x - m.at.x, b.y - m.at.y) ? r->name : r->name2);
     } else
-        gm_str_puts(&s, t->apt->s[h.surface].name);
+        gw_copy(z, sizeof z, t->apt->s[h.surface].name);
     beside(t, z, GW_TEXT);
     if (m.click)
         taxi_click(t, &h);
@@ -496,7 +484,7 @@ static void half_miles(gm_str *s, double nm)
 static void add_mode(ctl *t)
 {
     sbc_mouse m = sbc_mouse_of(t->c);
-    char where[64], z[96];
+    char where[64], z[200], miles[24];
     gm_str s, q;
     size_t i;
     sbx_pt mid;
@@ -504,7 +492,7 @@ static void add_mode(ctl *t)
     if (t->apt == NULL)
         return;
     gm_str_init(&s, where, sizeof where);
-    gm_str_init(&q, z, sizeof z);
+    gm_str_init(&q, miles, sizeof miles);
     if (t->add_how == ADD_STAND) {
         sbc_hit h;
         if (!m.over || !sbc_pick(t->c, m.x, m.y, 40.0, SBC_ON_STAND, &h))
@@ -512,8 +500,7 @@ static void add_mode(ctl *t)
         glow(t, &h, GW_ACCENT);
         gm_str_putc(&s, '@');
         gm_str_puts(&s, t->apt->s[h.surface].name);
-        gm_str_puts(&q, "on stand ");
-        gm_str_puts(&q, t->apt->s[h.surface].name);
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_add_stand), t->apt->s[h.surface].name);
         add_at(t, where, z);
         return;
     }
@@ -565,8 +552,7 @@ static void add_mode(ctl *t)
         gm_str_putc(&s, ' ');
         half_miles(&s, nm);
         half_miles(&q, nm);
-        gm_str_puts(&q, " miles on final ");
-        gm_str_puts(&q, end);
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_add_final), miles, end);
         add_at(t, where, z);
         return;
     }
@@ -588,7 +574,7 @@ static void add_mode(ctl *t)
         l[1] = m.at;
         sbc_line(t->c, SBC_LINES, l, 2, 1.0f, 0.0f, nk_rgba(86, 166, 255, 150));
         if (slice_to_int(slice_cstr(t->add_alt), 0, 60000, &alt) != 0) {
-            beside(t, "say an altitude first", GW_WARN);
+            beside(t, T(gui_sweatbox_map_add_no_altitude), GW_WARN);
             return;
         }
         gm_str_putc(&s, '-');
@@ -598,11 +584,7 @@ static void add_mode(ctl *t)
         gm_str_putc(&s, ' ');
         gm_str_zpad(&s, (uint64_t)alt, 1);
         half_miles(&q, nm);
-        gm_str_puts(&q, " miles out on bearing ");
-        gm_str_zpad(&q, b, 3);
-        gm_str_puts(&q, " at ");
-        gm_str_zpad(&q, (uint64_t)alt, 1);
-        gm_str_puts(&q, " ft");
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_add_in), miles, (int)b, alt);
         add_at(t, where, z);
     }
 }
@@ -615,7 +597,7 @@ static void banner(ctl *t, struct nk_rect r, const char *z, const char *brief, s
     const struct nk_user_font *f = t->f->f->small;
     float w = gw_text_w(f, z) + 24.0f;
     struct nk_rect b;
-    char o[200];
+    char o[320];
     if (w > r.w - 186.0f) {
         z = brief;
         w = gw_text_w(f, z) + 24.0f;
@@ -634,6 +616,7 @@ static struct nk_rect away_at(const ctl *t, struct nk_rect r, char *z, size_t ca
     const sbv_view *v = sbc_view(t->c);
     struct nk_rect b = {0, 0, 0, 0};
     double x, y, mx = (double)(r.x + r.w / 2.0f), my = (double)(r.y + r.h / 2.0f), dx, dy, k, hw, hh, kx, ky;
+    char n[24];
     gm_str s;
     if (p == NULL || v->ppf <= 0.0 || v->w <= 0.0f)
         return b;
@@ -642,11 +625,9 @@ static struct nk_rect away_at(const ctl *t, struct nk_rect r, char *z, size_t ca
         return b;
     dx = x - mx;
     dy = y - my;
-    gm_str_init(&s, z, cap);
-    gm_str_puts(&s, t->sel_cs);
-    gm_str_putc(&s, ' ');
+    gm_str_init(&s, n, sizeof n);
     gm_str_fixed(&s, hypot(dx, dy) / v->ppf / NM, 1);
-    gm_str_puts(&s, " nm");
+    (void)text_snprintf(z, cap, T(gui_sweatbox_map_away), t->sel_cs, n);
     b.w = gw_text_w(t->f->f->small, z) + 38.0f;
     b.h = 24.0f;
     hw = (double)(r.w - b.w) / 2.0 - 10.0;
@@ -717,7 +698,7 @@ void ctl_map(ctl *t, struct nk_rect r)
     uint64_t hover = 0;
     int taxi = ctl_taxiing(t), add = t->side == SIDE_ADD && !taxi;
     struct nk_rect away = {0, 0, 0, 0};
-    char away_z[40];
+    char away_z[96];
     mark_stands(t);
     sbc_block(t->c, tools);
     if (t->sel != 0)
@@ -753,23 +734,24 @@ void ctl_map(ctl *t, struct nk_rect r)
         sbc_fill(t->c, SBC_TOP, nk_rect(r.x + r.w - k, r.y, k, r.h), 0.0f, c);
     }
     if (taxi)
-        banner(t, r, "Taxi: click the way, a runway or a stand", "Click the way", nk_rgb(26, 54, 96), GW_TEXT);
+        banner(t, r, T(gui_sweatbox_map_banner_taxi), T(gui_sweatbox_map_banner_taxi_short), nk_rgb(26, 54, 96), GW_TEXT);
     else if (add)
-        banner(t, r, t->add_how == ADD_STAND ? "Add: click a stand" : t->add_how == ADD_FINAL ? "Add: click a final"
-               : "Add: click where it comes in", t->add_how == ADD_STAND ? "Click a stand" : t->add_how == ADD_FINAL ? "Click a final"
-               : "Click where", nk_rgb(26, 54, 96), GW_TEXT);
+        banner(t, r, t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final)
+               : T(gui_sweatbox_map_banner_in),
+               t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand_short) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final_short)
+               : T(gui_sweatbox_map_banner_in_short), nk_rgb(26, 54, 96), GW_TEXT);
     else if (t->apt == NULL)
-        banner(t, r, "No airport is loaded: Session, Airports", "No airport", nk_rgb(60, 48, 20), GW_TEXT);
+        banner(t, r, T(gui_sweatbox_map_banner_no_airport), T(gui_sweatbox_map_banner_no_airport_short), nk_rgb(60, 48, 20), GW_TEXT);
     else if (t->s->paused)
-        banner(t, r, "Paused: nothing moves", "Paused", nk_rgb(70, 54, 18), GW_TEXT);
+        banner(t, r, T(gui_sweatbox_map_banner_paused), T(gui_sweatbox_map_banner_paused_short), nk_rgb(70, 54, 18), GW_TEXT);
     sbc_end(t->c);
     if (away.w > 0.0f)
         draw_away(t, r, away, away_z);
     nk_fill_rect(nk_window_get_canvas(ctx), nk_rect(tools.x - 4.0f, tools.y - 4.0f, tools.w + 8.0f, tools.h + 8.0f), 6.0f,
                  nk_rgba(12, 16, 22, 215));
-    if (ctl_button(t, nk_rect(tools.x, tools.y, 58.0f, 26.0f), "Airport", "", SCT_PLAIN))
+    if (ctl_button(t, nk_rect(tools.x, tools.y, 58.0f, 26.0f), T(gui_sweatbox_map_fit_airport), "", SCT_PLAIN))
         sbc_fit_airport(t->c);
-    if (ctl_button(t, nk_rect(tools.x + 62.0f, tools.y, 34.0f, 26.0f), "All", "", SCT_PLAIN))
+    if (ctl_button(t, nk_rect(tools.x + 62.0f, tools.y, 34.0f, 26.0f), T(gui_sweatbox_map_fit_all), "", SCT_PLAIN))
         ctl_fit_all(t);
     if (ctl_button(t, nk_rect(tools.x + 100.0f, tools.y, 26.0f, 26.0f), "+", "", SCT_PLAIN))
         sbc_step(t->c, 1);

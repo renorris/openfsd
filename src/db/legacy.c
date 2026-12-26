@@ -19,6 +19,7 @@
 #include "core/buf.h"
 #include "core/log.h"
 #include "sqlite3.h"
+#include "text/server.h"
 
 enum { C_PASSWORD_HASH, C_PASSWORD, C_FSD_PASSWORD, C_FIRST, C_LAST, C_EMAIL, C_RATING, C_PILOT, C_CREATED,
        C_UPDATED, N_COLS };
@@ -26,17 +27,6 @@ static const char *const col_names[N_COLS] = {"password_hash", "password",   "fs
                                               "first_name",    "last_name",  "email",
                                               "network_rating", "pilot_rating", "created_at",
                                               "updated_at"};
-
-static void put_kind(char *out, size_t cap, const char *s)
-{
-    size_t n = strlen(s);
-    if (cap == 0)
-        return;
-    if (n >= cap)
-        n = cap - 1;
-    memcpy(out, s, n);
-    out[n] = '\0';
-}
 
 static int has_table(sqlite3 *h, const char *name)
 {
@@ -133,7 +123,7 @@ static int read_users(sqlite3 *h, const int have[N_COLS], const legacy_sink *sin
     buf_puts(&q, " FROM users ORDER BY cid");
     buf_putc(&q, '\0');
     if (q.err || sqlite3_prepare_v2(h, q.p, -1, &st, NULL) != SQLITE_OK) {
-        log_error("migrate: reading users: %s", sqlite3_errmsg(h));
+        log_error(TE(server_migrate_log_cannot_read_users), sqlite3_errmsg(h));
         buf_free(&q);
         return -1;
     }
@@ -157,7 +147,7 @@ static int read_users(sqlite3 *h, const int have[N_COLS], const legacy_sink *sin
     }
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) {
-        log_error("migrate: reading users: %s", sqlite3_errmsg(h));
+        log_error(TE(server_migrate_log_cannot_read_users), sqlite3_errmsg(h));
         return -1;
     }
     return 0;
@@ -171,7 +161,7 @@ static int read_config(sqlite3 *h, const legacy_sink *sink)
         return 0;
     if (sqlite3_prepare_v2(h, "SELECT COALESCE(key, ''), COALESCE(value, '') FROM config ORDER BY key", -1, &st,
                            NULL) != SQLITE_OK) {
-        log_error("migrate: reading config: %s", sqlite3_errmsg(h));
+        log_error(TE(server_migrate_log_cannot_read_config), sqlite3_errmsg(h));
         return -1;
     }
     while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
@@ -183,7 +173,7 @@ static int read_config(sqlite3 *h, const legacy_sink *sink)
     }
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) {
-        log_error("migrate: reading config: %s", sqlite3_errmsg(h));
+        log_error(TE(server_migrate_log_cannot_read_config), sqlite3_errmsg(h));
         return -1;
     }
     return 0;
@@ -244,8 +234,7 @@ static void scratch_remove(const char *scratch)
 
 static void log_damaged(const char *path)
 {
-    log_error("migrate: %s is damaged. Use a copy from before the damage, or save what is readable with "
-              "sqlite3 OLD.db .recover | sqlite3 SAVED.db and bring over SAVED.db", path);
+    log_error(TE(server_migrate_log_damaged), path);
 }
 
 /* A damaged file must not lose accounts quietly. */
@@ -269,11 +258,12 @@ static sqlite3 *open_copy(const char *path, const char *scratch)
     scratch_remove(scratch);
     if (with_suffix(path, "-wal", from, sizeof from) != 0 || with_suffix(scratch, "-wal", to, sizeof to) != 0 ||
         copy_file(path, scratch) != 0 || copy_file(from, to) != 0) {
-        log_error("migrate: cannot copy %s to %s (is the disk full, or its directory not writable?)", path, scratch);
+        log_error(TE(server_migrate_log_cannot_copy), path, scratch);
         return NULL;
     }
     if (sqlite3_open_v2(scratch, &h, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
-        log_error("migrate: open a copy of %s: %s", path, h ? sqlite3_errmsg(h) : "out of memory");
+        log_error(TE(server_migrate_log_cannot_open_copy), path,
+                  h ? sqlite3_errmsg(h) : TE(server_migrate_log_why_no_memory));
         sqlite3_close(h);
         return NULL;
     }
@@ -305,9 +295,7 @@ static sqlite3 *open_ro(const char *path, const char *scratch, int quiet)
         buf_free(&uri);
         if (scratch != NULL)
             return open_copy(path, scratch);
-        log_error("migrate: %s cannot be read where it is, and its -wal file holds recent changes; stop the "
-                  "old server and run the migration with the database in a writable directory",
-                  path);
+        log_error(TE(server_migrate_log_wal_not_readable), path);
         return NULL;
     }
 
@@ -332,7 +320,8 @@ static sqlite3 *open_ro(const char *path, const char *scratch, int quiet)
         if (!quiet && (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB))
             log_damaged(path);
         else if (!quiet)
-            log_error("migrate: open %s: %s", path, h ? sqlite3_errmsg(h) : "out of memory");
+            log_error(TE(server_migrate_log_cannot_open_why), path,
+                      h ? sqlite3_errmsg(h) : TE(server_migrate_log_why_no_memory));
         sqlite3_close(h);
         h = NULL;
     }
@@ -442,11 +431,11 @@ void legacy_lock_drop(legacy_lock *l)
     free(l);
 }
 
-int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink *sink, char *kind, size_t kind_cap)
+int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink *sink, text_ref *kind)
 {
     sqlite3 *h;
     int have[N_COLS], rc;
-    put_kind(kind, kind_cap, "");
+    *kind = NULL;
     h = open_ro(path, scratch, 0);
     if (h == NULL) {
         scratch_remove(scratch);
@@ -458,7 +447,7 @@ int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink 
         if (rc == SQLITE_CORRUPT || rc == SQLITE_NOTADB)
             log_damaged(path);
         else
-            log_error("migrate: %s: %s", path, sqlite3_errmsg(h));
+            log_error(TE(server_migrate_log_failed), path, sqlite3_errmsg(h));
         rc = -1;
     } else if (have[C_PASSWORD_HASH] || !have[C_PASSWORD]) {
         rc = LEGACY_NOT_LEGACY;
@@ -467,11 +456,11 @@ int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink 
         rc = -1;
     } else {
         if (have[C_FSD_PASSWORD])
-            put_kind(kind, kind_cap, "openfsd v0.1 (SQLite)");
+            *kind = TR(server_migrate_v0_1);
         else if (have[C_PILOT] || has_table(h, "cluster_nodes"))
-            put_kind(kind, kind_cap, "openfsd Go dev line (SQLite or rqlite)");
+            *kind = TR(server_migrate_go_dev_line);
         else
-            put_kind(kind, kind_cap, "openfsd v1.0 (SQLite)");
+            *kind = TR(server_migrate_v1_0);
         /* One read transaction, so users and config come from the same moment
          * even if the old server is still writing. */
         rc = sqlite3_exec(h, "BEGIN", NULL, NULL, NULL) == SQLITE_OK && read_users(h, have, sink) == 0 &&

@@ -65,6 +65,7 @@ void es_web_no_new_version(void) {}
 void es_metar_in(const char *station, const char *text) { (void)station, (void)text; }
 void es_ui_init(void) {}
 void es_ui_state(void) {}
+void es_ui_box(const char *t) { (void)t; }
 int d_save_last_session(void *st, void *conn) { (void)st, (void)conn; return 0; }
 
 /* ---- the program: its senders, its objects and its handler of text ------------- */

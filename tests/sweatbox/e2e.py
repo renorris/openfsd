@@ -16,6 +16,8 @@ import json, os, queue, re, signal, socket, subprocess, sys, tempfile, threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIX = os.path.join(ROOT, "tests/fixtures/sweatbox")
+sys.path.insert(0, os.path.join(ROOT, "tests/locale"))
+from texts import pattern, text
 failures = 0
 
 
@@ -252,27 +254,37 @@ def lesson(txt, gnd):
     def same(what, got, *want):
         ok("chat: " + what, len(got) == len(want) and all(w in g for g, w in zip(got, want)), got)
 
-    ok("chat: a session with an airport and aircraft", any("EIDW: runways 10L/28R" in x for x in
-                                                           txt.chat("SWEATBOX", "scenario morning; un", 1.5)), txt.lines)
-    f = "@" + "".join(re.search(r" on 1(\d\d)\.(\d{3})\.", " ".join(txt.chat("SWEATBOX", "freq"))).groups())
-    same("taxi on the frequency", txt.chat(f, "EIN123, taxi f b4 28l"), "EIN123: Taxiing. Taxi to 28L via F B4")
-    same("a clearance", txt.chat(f, "EIN123, cto"), "cleared for takeoff")
-    same("two at once, one answer", txt.chat("EIN123", "sq 4321; id"), "Squawk 4321, ident")
-    same("forward", txt.chat("SWEATBOX", "skip 60", 1.5), ", running")
-    same("another callsign", txt.chat("RYR45P", "rename RYR9"), "The callsign is RYR9 now.")
-    same("say: which of two controllers", txt.chat("EIN123", "say hello"), "On which frequency? say 118.600 TEXT")
+    def says(key, number=None, **values):
+        return text("server.sweatbox." + key, number, **values)
+
+    def unknown(word, hint, **values):
+        return says("answer.unknown_command", word=word) + " " + says("hint." + hint, **values)
+
+    ok("chat: a session with an airport and aircraft",
+       any(says("airport.runways", airport="EIDW") + " 10L/28R" in x
+           for x in txt.chat("SWEATBOX", "scenario morning; un", 1.5)), txt.lines)
+    f = "@" + "".join(re.search(pattern("server.sweatbox.session.frequency", khz="KHZ").replace("KHZ", r"1(\d\d)\.(\d{3})"),
+                                " ".join(txt.chat("SWEATBOX", "freq"))).groups())
+    # What the aircraft does are the simulation's words.
+    same("taxi on the frequency", txt.chat(f, "EIN123, taxi f b4 28l"), "EIN123: " + says("answer.sentences", line=text("sweatbox.status.taxiing"),
+                                                                                   next=text("sweatbox.todo.taxi_to_via", place="28L", path="F B4")))
+    same("a clearance", txt.chat(f, "EIN123, cto"), text("sweatbox.remark.cleared"))
+    same("two at once, one answer", txt.chat("EIN123", "sq 4321; id"), says("aircraft.ident", code=4321))
+    same("forward", txt.chat("SWEATBOX", "skip 60", 1.5), says("answer.clock_running", time=""))
+    same("another callsign", txt.chat("RYR45P", "rename RYR9"), says("aircraft.renamed", callsign="RYR9"))
+    same("say: which of two controllers", txt.chat("EIN123", "say hello"), says("notice.which_frequency"))
     gnd.send(f"#TM{gnd.cs}:@21800:EIN123, good morning")
     time.sleep(0.3)
-    same("say: the one who called", txt.chat("EIN123", "say hello"), "EIN123: Said on 121.800")
+    same("say: the one who called", txt.chat("EIN123", "say hello"), "EIN123: " + says("aircraft.said", khz="121.800"))
     ok("chat: and the student reads it", gnd.heard("#TMEIN123:@21800:hello"), gnd.lines)
-    same("what is no command", txt.chat("EIN123", "status"), "Unknown command: status. For one aircraft: info")
-    same("a slip", txt.chat("EIN123", "tixi f"), "Did you mean taxi?")
-    same("saved", txt.chat("SWEATBOX", "save lesson", 1.0), "Saved as lesson")
-    same("closed", txt.chat("SWEATBOX", "close"), "The session is closed.")
+    same("what is no command", txt.chat("EIN123", "status"), unknown("status", "info"))
+    same("a slip", txt.chat("EIN123", "tixi f"), unknown("tixi", "nearest", command="taxi"))
+    same("saved", txt.chat("SWEATBOX", "save lesson", 1.0), says("file.saved_as", name="lesson"))
+    same("closed", txt.chat("SWEATBOX", "close"), says("session.closed"))
     ok("chat: and resumed", any("lesson" in x for x in txt.chat("SWEATBOX", "resume lesson", 1.5)), txt.lines)
     same("as it was", [x for x in txt.chat("SWEATBOX", "list") if "EIN123" in x], "28L")
-    same("deleted", txt.chat("EIN123", "del"), "Deleted.")
-    same("closed again", txt.chat("SWEATBOX", "rm saved lesson; close", 1.0), "", "The session is closed.")
+    same("deleted", txt.chat("EIN123", "del"), says("aircraft.deleted"))
+    same("closed again", txt.chat("SWEATBOX", "rm saved lesson; close", 1.0), "", says("session.closed"))
 
 
 def main():
@@ -299,16 +311,18 @@ def main():
         ok("a student cannot switch it on", stu.tell("SWEATBOX", "sweatbox on", "$ER"), stu.lines)
         ok("an administrator can, by text", adm.tell("SWEATBOX", "sweatbox on", "#TMSWEATBOX:ADMIN:"), adm.lines)
         ok("it is on", until("on", lambda: call("GET", "/readyz")["sweatbox"]["enabled"]))
-        ok("a student is told why not", stu.tell("SWEATBOX", "list", "This account may not operate the sweatbox"), stu.lines)
+        ok("a student is told why not",
+           stu.tell("SWEATBOX", "list", text("server.sweatbox.power.rating_low", rating="8 (I1)")), stu.lines)
 
         ins = Probe(probe, link, tmp, "EIDW_I_TWR", ins_cid, "password123", 5)
         ok("the instructor is an operator", ins.until("sweatbox", state="ready")[0])
         good, say = ins.do(f"upload airport EIDW.apt {FIX}/EIDW.apt")
-        ok("an .apt is taken", good and "TWRTrainer airport" in say, say)
+        ok("an .apt is taken", good and text("server.sweatbox.upload.read_apt") in say, say)
         good, say = ins.do(f"upload scenario morning.air {FIX}/EIDW.air")
-        ok("an .air is taken", good and "TWRTrainer scenario" in say, say)
+        ok("an .air is taken", good and re.search(pattern("server.sweatbox.upload.read_air") + "|" +
+                                                  pattern("server.sweatbox.upload.read_air_named", 2), say), say)
         good, say = ins.do(f"upload scenario wrong {FIX}/EIDW.apt")
-        ok("an airport is no scenario", not good and "this is an airport" in say, say)
+        ok("an airport is no scenario", not good and text("server.sweatbox.upload.is_airport") in say, say)
         txt = Fsd("EIDW_X_OBS", txt_cid, "password123", 8, 99998)
         time.sleep(0.5)
         lesson(txt, stu)
@@ -329,7 +343,8 @@ def main():
         stu.lines.clear()
         stu.send("$CQEIDW_GND:SERVER:FP:EIN123")
         ok("a plan for whoever asks", (stu.heard("$FPEIN123:") or "").find(":EIDW:") > 0, stu.lines)
-        ok("a student's words are a notice for the instructor", ins.until("sweatbox-line", text="EIDW_GND to EIN123: hello")[0])
+        ok("a student's words are a notice for the instructor", ins.until(
+            "sweatbox-line", text=text("server.sweatbox.notice.message", who="EIDW_GND", callsign="EIN123", text="hello"))[0])
 
         acs = ins.list("aircraft", "sweatbox-aircraft")
         ok("the instructor's list has it on its way", any(a["callsign"] == "EIN123" and a["gs_kt"] > 0 for a in acs), acs)
@@ -386,7 +401,7 @@ def main():
         good, say = ins.do(f"upload scenario slow {tmp}/slow.scenario.json") if good else (good, say)
         good, say = ins.do("close") if good else (good, say)
         good, say = ins.do("airport slow; scenario slow") if good else (good, say)
-        ok("a scenario with 3200 commands is answered at once", good and "The first commands follow" in say, say)
+        ok("a scenario with 3200 commands is answered at once", good and text("server.sweatbox.scenario.commands_follow") in say, say)
         m, seen = [], metrics()["openfsd_sweatbox_due"]
 
         def done():

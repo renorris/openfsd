@@ -31,6 +31,7 @@
 #include "gui/session.h"
 #include "gui/settings.h"
 #include "gui/ui.h"
+#include "text/gui.h"
 
 #define FRAME_S (1.0 / 60.0)
 #define NET_POLL_MS 15 /* the longest a datagram waits before the loop reads it */
@@ -82,7 +83,7 @@ static void settings_update(mapwin *w, int device, int registered, int view)
         disk.range_nm = w->g.want_range > 0.0 ? w->g.want_range : gm_view_range_nm(&w->g.v);
     }
     if (gset_save(&disk, w->o->dir) != 0)
-        log_msg(LOG_WARN, "client: cannot save the settings in %s", w->o->dir);
+        log_msg(LOG_WARN, TE(gui_log_cannot_save_settings), w->o->dir);
 }
 
 static void on_device(void *ud, int registered)
@@ -114,7 +115,7 @@ static void connect_now(mapwin *w)
     w->g.s = gs_new(&c, w->m, err, sizeof err);
     if (w->g.s == NULL) {
         w->m->st.state = GM_FAILED;
-        app_copy(w->m->st.reason, sizeof w->m->st.reason, err[0] ? err : "cannot connect");
+        app_copy(w->m->st.reason, sizeof w->m->st.reason, err[0] ? err : T(gui_session_cannot_connect));
         log_msg(LOG_ERROR, "client: %s", w->m->st.reason);
     }
 }
@@ -134,6 +135,8 @@ static void write_status(mapwin *w, int closing)
     st.sweatbox = w->g.s != NULL ? w->m->st.sweatbox : -1;
     if (w->g.s != NULL)
         app_copy(st.network, sizeof st.network, w->m->st.network);
+    st.language_said = w->m->st.language_said;
+    app_copy(st.language, sizeof st.language, w->m->st.language);
     if (closing)
         st.state = GMS_CLOSED;
     else if (w->g.slow)
@@ -250,12 +253,12 @@ int mapwin_run(const gopts *o)
     w.cid = (uint32_t)o->cid;
     app_copy(w.link, sizeof w.link, o->link);
     if (gset_network_of(w.link, w.network) != 0) {
-        fputs("openfsd-client: a join link looks like openfsd://host:port#key\n", stderr);
+        app_complain("%s", T(gui_cli_bad_link));
         return 2;
     }
     w.m = gm_new();
     if (w.m == NULL) {
-        fputs("openfsd-client: out of memory\n", stderr);
+        app_complain("%s", T(gui_cli_no_memory));
         return 1;
     }
     gui_map_init(&w.g, w.m);
@@ -268,11 +271,11 @@ int mapwin_run(const gopts *o)
     if (o->have_dir) {
         size_t k;
         if (gset_load(&set, o->dir) != 0)
-            log_msg(LOG_WARN, "client: cannot read the settings in %s", o->dir);
+            log_msg(LOG_WARN, TE(gui_log_cannot_read_settings), o->dir);
         gset_migrate(&set);
         w.have_dev = gset_device_key(o->dir, w.dev) == 0;
         if (!w.have_dev)
-            log_msg(LOG_WARN, "client: no device key in %s: every login needs the password", o->dir);
+            log_msg(LOG_WARN, TE(gui_log_no_device_key), o->dir);
         w.registered = w.have_dev && gset_device_registered(&set, w.network, w.cid);
         for (k = 0; k < set.nnet; k++)
             if (strcmp(set.net[k].link, w.link) == 0 && set.net[k].cid == w.cid) {
@@ -298,7 +301,7 @@ int mapwin_run(const gopts *o)
         app_copy(w.g.group, sizeof w.g.group, o->group);
     gw_upper(w.label);
     if (w.label[0] == '\0') {
-        fputs("openfsd-client: a map window needs a callsign (--label)\n", stderr);
+        app_complain("%s", T(gui_cli_map_needs_callsign));
         rc = 2;
         goto out_ui;
     }
@@ -307,9 +310,9 @@ int mapwin_run(const gopts *o)
     w.b = gb_open("openfsd", o->win_w > 0 ? o->win_w : 1280, o->win_h > 0 ? o->win_h : 800, 800, 520,
                   (float)o->scale, err, sizeof err);
     if (w.b == NULL) {
-        fprintf(stderr, "openfsd-client: %s\n", err);
+        app_complain("%s", err);
         if (o->exit_after <= 0.0)
-            plat_alert("openfsd client", CANNOT_OPEN);
+            plat_alert(T(gui_common_program), CANNOT_OPEN);
         rc = 1;
         goto out_ui;
     }
@@ -355,8 +358,8 @@ int mapwin_run(const gopts *o)
         if (w.g.s != NULL && gs_pump(w.g.s, 0) != 0) {
             gs_free(w.g.s);
             w.g.s = NULL;
-            gm_disconnected(w.m, "the network loop failed");
-            log_msg(LOG_ERROR, "client: the network loop failed");
+            gm_disconnected(w.m, T(gui_session_loop_failed));
+            log_msg(LOG_ERROR, TE(gui_log_loop_failed));
         }
         if (gb_should_close(w.b))
             break;
@@ -407,9 +410,9 @@ int mapwin_run(const gopts *o)
                 rc = 1;
             if (shoot && o->shot) {
                 if (rc == 0 && !shot.err && app_write_file(o->shot, &shot) == 0) {
-                    log_msg(LOG_INFO, "client: wrote %s", o->shot);
+                    log_msg(LOG_INFO, TE(gui_log_wrote), o->shot);
                 } else {
-                    log_msg(LOG_ERROR, "client: cannot write %s", o->shot);
+                    log_msg(LOG_ERROR, TE(gui_log_cannot_write), o->shot);
                     rc = 1;
                 }
             }
@@ -420,7 +423,7 @@ int mapwin_run(const gopts *o)
             if (gb_soft_s(w.b) > 0.0 && !w.g.slow) {
                 gm_pace_add(&w.pace, gb_soft_s(w.b));
                 if (gm_pace_slow(&w.pace)) { /* say so, and leave the network */
-                    log_msg(LOG_WARN, "client: no graphics driver, a frame takes %d ms", (int)(w.pace.avg * 1000.0));
+                    log_msg(LOG_WARN, TE(gui_log_no_driver), (int)(w.pace.avg * 1000.0));
                     w.g.slow = 1;
                     if (w.g.s != NULL) {
                         gs_free(w.g.s);

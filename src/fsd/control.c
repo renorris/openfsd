@@ -4,9 +4,11 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "fsd/control.h"
 #include "fsd/internal.h"
 #include "proto/build.h"
+#include "text/server.h"
 
 void fsd_view(const session *s, fsd_online *o)
 {
@@ -16,6 +18,7 @@ void fsd_view(const session *s, fsd_online *o)
     o->callsign = s->is_peer ? s->label : s->callsign;
     o->alias = s->callsign;
     o->cid = s->cid;
+    o->lang = s->lang;
     o->real_name = s->real_name;
     o->rating = s->rating;
     o->max_rating = s->max_rating;
@@ -93,7 +96,7 @@ static void kill_session(fsd_server *srv, session *s, const char *reason)
     fsd_put_text(&srv->scratch, slice_cstr(reason ? reason : ""));
     buf_puts(&srv->scratch, "\r\n");
     sess_send_buf(s, &srv->scratch);
-    sess_close_after_flush(s, "kicked");
+    sess_close_after_flush(s, TR(server_fsd_closed_kicked));
 }
 
 int fsd_kick(fsd_server *srv, slice callsign, const char *reason)
@@ -101,7 +104,7 @@ int fsd_kick(fsd_server *srv, slice callsign, const char *reason)
     session *s = registry_find(srv->reg, callsign);
     if (s == NULL || s->state != SESS_ONLINE)
         return -1;
-    log_info("fsd: kicking %s: %s", s->callsign, reason ? reason : "");
+    log_info(TE(server_fsd_log_kicking), s->callsign, reason ? reason : "");
     srv->st.kicks++;
     kill_session(srv, s, reason);
     return 0;
@@ -112,13 +115,13 @@ int fsd_kick_id(fsd_server *srv, unsigned long long id, const char *reason)
     session *s = peer_ids_find(srv, (uint64_t)id);
     if (s == NULL || s->state != SESS_ONLINE)
         return -1;
-    log_info("fsd: kicking %s (%016llx): %s", s->callsign, id, reason ? reason : "");
+    log_info(TE(server_fsd_log_kicking_id), s->callsign, id, reason ? reason : "");
     srv->st.kicks++;
     kill_session(srv, s, reason);
     return 0;
 }
 
-int fsd_disconnect_cid(fsd_server *srv, int cid, const char *reason)
+int fsd_disconnect_cid(fsd_server *srv, int cid, text_ref reason)
 {
     session *s, *next;
     int n = 0;
@@ -126,9 +129,9 @@ int fsd_disconnect_cid(fsd_server *srv, int cid, const char *reason)
         next = s->all_next;
         if (s->cid == cid && (s->state == SESS_ONLINE || s->state == SESS_AUTH)) {
             if (s->state == SESS_ONLINE)
-                kill_session(srv, s, reason);
+                kill_session(srv, s, text_get(s->lang, reason));
             else
-                sess_close(s, reason);
+                sess_close(s, text_get(TEXT_ENGLISH, reason)); /* for the log */
             srv->st.kicks++;
             n++;
         }
@@ -207,7 +210,7 @@ void fsd_set_login_shed(fsd_server *srv, int on) { srv->shed = on != 0; }
 
 size_t fsd_connections(fsd_server *srv) { return srv->n_clients; }
 
-void fsd_drain(fsd_server *srv, const char *text)
+void fsd_drain(fsd_server *srv, text_ref text)
 {
     session *s, *next;
     size_t i;
@@ -220,16 +223,17 @@ void fsd_drain(fsd_server *srv, const char *text)
     }
     srv->n_listeners = 0;
     for (s = srv->all; s; s = next) {
+        const char *t = text ? text_get(s->lang, text) : "";
         next = s->all_next;
         if (s->is_peer)
             continue; /* the v2 server drains its own sessions */
         if (s->state == SESS_ONLINE) {
-            if (text && *text)
-                send_text(srv, s, text);
-            sess_close_after_flush(s, "server shutting down");
+            if (*t)
+                send_text(srv, s, t);
+            sess_close_after_flush(s, TR(server_fsd_closed_shutting_down));
         } else if (s->state != SESS_CLOSING) {
-            sess_fail(s, FSD_ERR_SERVER_FULL, text && *text ? text : "Server shutting down");
+            sess_fail(s, FSD_ERR_SERVER_FULL, *t ? text : TR(server_fsd_login_shutting_down));
         }
     }
-    log_info("fsd: draining %lu connections", (unsigned long)srv->n_clients);
+    log_info(TE(server_fsd_log_draining), (unsigned long)srv->n_clients);
 }

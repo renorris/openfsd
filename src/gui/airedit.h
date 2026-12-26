@@ -33,8 +33,8 @@
 
 #define AED_UNDO_MAX 1000u
 #define AED_UNDO_BYTES (128u << 20)
-#define AED_LABEL 64u
-#define AED_WHY 200u
+#define AED_LABEL 160u  /* what an undo step or a fix is called */
+#define AED_WHY 400u
 #define AED_CELL 768u   /* the longest cell text */
 
 typedef enum {
@@ -300,7 +300,7 @@ void aed_next_callsign(const aed *e, const char *like, char out[SBX_CALLSIGN_MAX
 void aed_next_stand(const aed *e, const char *after, const char *type, char out[SBX_NAME_MAX + 1]);
 /* What a stand is for: SBX_USE_*, as it says or as its name does ("GA 3", "Cargo 12"). */
 int aed_stand_use(const sbx_surface *s);
-/* A place in words, and back: "101", "final 28R 8 nm", "radial 200 6 nm 1500 ft",
+/* A place in words, and back: "101", "final 28R 8 NM", "radial 200 6 NM 1500 ft",
  * "53.4211 -6.2700 1500 ft 90 kt 270". */
 void aed_put_place(const sbx_acdef *d, char *out, size_t cap);
 int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, size_t cap);

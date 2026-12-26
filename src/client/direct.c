@@ -32,6 +32,7 @@
 #include "client/p2p.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
+#include "text/client.h"
 
 #define MS 1000ull
 #define TIMEOUT_US (5000u * MS)     /* no way yet: the server path carries it meanwhile */
@@ -357,10 +358,10 @@ static uint64_t nat_run(v2c *c, uint64_t now)
         pp->nat_open = 0;
         for (i = 0; i < pp->nat.n; i++)
             answers += pp->nat.pr[i].answered != 0;
-        log_debug("v2: p2p: %u of %u STUN servers answered: %s", answers, pp->nat.n,
-                  pp->nat.kind == NAT_EASY   ? "peers can reach the port we have"
-                  : pp->nat.kind == NAT_HARD ? "our NAT gives every destination another port"
-                                             : "no telling how our NAT works");
+        log_debug(pp->nat.kind == NAT_EASY   ? TE(client_log_stun_easy)
+                  : pp->nat.kind == NAT_HARD ? TE(client_log_stun_hard)
+                                             : TE(client_log_stun_unknown),
+                  answers, pp->nat.n);
         if (pp->nat.kind != NAT_UNKNOWN) {
             pp->nat_kind = pp->nat.kind;
             pp->nat_tries = 0;

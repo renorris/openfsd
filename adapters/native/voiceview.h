@@ -20,7 +20,7 @@ typedef struct {
     int state, problems, offered;
     uint32_t seconds, transmitting, keyed, receiving;
     float mic;
-    char text[256];
+    char text[256];               /* the library's own sentence, "" none */
     /* the rest */
     int broken;                   /* our own part had a fault: voice is off */
     const char *client;           /* "Example Radar" */
@@ -29,7 +29,7 @@ typedef struct {
     char key[200];                /* the user's keys to talk, for the user; "" none */
     int holding;                  /* the window's own button is held */
     int top;                      /* stays above other windows */
-    char notice[200];             /* the answer to the last thing the user did, "" none */
+    char notice[400];             /* the answer to the last thing the user did, "" none */
     char atis_file[64];           /* "" none chosen */
     uint32_t atis_seconds, atis_khz;
     int atis_on;

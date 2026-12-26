@@ -14,8 +14,12 @@
 #include "gui/model.h"
 #include "gui/update.h"
 #include "net/fs.h"
+#include "text/gui.h"
 
-#define NO_NAME "New network"
+/* The name of a network without one, as clients before the languages wrote it into their files. */
+#define OLD_NO_NAME "New network"
+
+static void no_name(gset_net *n) { text_snprintf(n->title, sizeof n->title, "%s", T(gui_settings_new_network)); }
 
 void gset_defaults(gset *s)
 {
@@ -64,7 +68,7 @@ void gset_net_init(gset_net *n, const char *link)
 {
     memset(n, 0, sizeof *n);
     n->p2p = V2_P2P_OFF;
-    memcpy(n->title, NO_NAME, sizeof NO_NAME);
+    no_name(n);
     if (link == NULL || link[0] == '\0')
         return;
     if (strlen(link) < sizeof n->link)
@@ -153,7 +157,7 @@ void gset_net_typed(gset_net *n, const char *title)
     n->own_title = 0;
     if (len == 0) {
         if (host_title(n->link, n->title) != 0 && n->link[0])
-            memcpy(n->title, NO_NAME, sizeof NO_NAME);
+            no_name(n);
     } else if (len <= GSET_TITLE_MAX) {
         memcpy(n->title, title, len + 1u);
         n->own_title = 1;
@@ -169,7 +173,7 @@ void gset_net_set_link(gset_net *n, const char *link)
         return;
     memcpy(n->link, link, strlen(link) + 1u);
     if (!n->own_title && (!moved || by_host) && host_title(link, n->title) != 0)
-        memcpy(n->title, NO_NAME, sizeof NO_NAME);
+        no_name(n);
 }
 
 static char fold(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
@@ -462,6 +466,12 @@ static void parse_line(gset *s, slice line)
         put_z(z, sizeof z, rest);
         if (gup_is_version(z))
             memcpy(s->update_skip, z, strlen(z) + 1u);
+    } else if (slice_eq_cstr(key, "language")) {
+        if (token_ok(rest, V2_LANGUAGE_MAX))
+            put_z(s->language, sizeof s->language, rest);
+    } else if (slice_eq_cstr(key, "language-account")) {
+        if (token_ok(rest, V2_LANGUAGE_MAX))
+            put_z(s->account_language, sizeof s->account_language, rest);
     } else if (slice_eq_cstr(key, "net-selected")) {
         if (slice_to_u64(rest, 10, &u) == 0 && u >= 1u && u <= GSET_NETS)
             s->sel = (int)u - 1;
@@ -572,7 +582,7 @@ int gset_parse(gset *s, const char *text, size_t n)
         gset_net *t = &s->net[i];
         char host[GSET_TITLE_MAX + 1];
         if (t->own_title < 0)
-            t->own_title = t->title[0] != '\0' && strcmp(t->title, NO_NAME) != 0 &&
+            t->own_title = t->title[0] != '\0' && strcmp(t->title, OLD_NO_NAME) != 0 &&
                            (host_title(t->link, host) != 0 || strcmp(host, t->title) != 0);
     }
     return 0;
@@ -583,7 +593,9 @@ int gset_format(const gset *s, char *out, size_t cap)
     gm_str t;
     size_t i;
     gm_str_init(&t, out, cap);
-    gm_str_puts(&t, "# openfsd client settings (docs/client.md). No password is kept here.\n");
+    gm_str_puts(&t, "# ");
+    gm_str_puts(&t, T(gui_settings_header));
+    gm_str_putc(&t, '\n');
     if (s->link[0]) {
         gm_str_puts(&t, "link ");
         gm_str_puts(&t, s->link);
@@ -631,6 +643,16 @@ int gset_format(const gset *s, char *out, size_t cap)
     if (s->update_skip[0]) {
         gm_str_puts(&t, "update-skip ");
         gm_str_puts(&t, s->update_skip);
+        gm_str_putc(&t, '\n');
+    }
+    if (s->language[0]) {
+        gm_str_puts(&t, "language ");
+        gm_str_puts(&t, s->language);
+        gm_str_putc(&t, '\n');
+    }
+    if (s->account_language[0]) {
+        gm_str_puts(&t, "language-account ");
+        gm_str_puts(&t, s->account_language);
         gm_str_putc(&t, '\n');
     }
     for (i = 0; i < s->nnet; i++) {
@@ -794,7 +816,7 @@ int gset_device_key(const char *dir, uint8_t secret[64])
     uint8_t pub[32];
     int created = 0;
     if (fs_mkdir(dir) != 0) {
-        log_error("client: cannot create %s", dir);
+        log_error(TE(gui_log_cannot_create), dir);
         return -1;
     }
     if (path_of(dir, "device.key", path, sizeof path) != 0)
@@ -802,6 +824,6 @@ int gset_device_key(const char *dir, uint8_t secret[64])
     if (keys_load_or_create_identity(path, pub, secret, &created) != 0)
         return -1;
     if (created)
-        log_info("client: new device key in %s", path);
+        log_info(TE(gui_log_new_device_key), path);
     return 0;
 }

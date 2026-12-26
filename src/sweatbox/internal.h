@@ -128,7 +128,7 @@ typedef struct {
 #define NET_LINKS_MAX 20000u
 enum { NET_NO_MEMORY = -1, NET_TOO_MUCH = -2 };
 int net_make(net *g, const sbx_apt *a);   /* 0 or NET_*; the airport must outlive it */
-const char *net_error(int rc);
+const char *net_error(int rc, text_lang lang);
 void net_free(net *g);
 const net_rwy *net_runway(const net *g, int surf); /* NULL: not a runway */
 
@@ -226,13 +226,13 @@ typedef struct {
     int dep_surf, dep_end; /* the departure runway, or -1 */
     int park;             /* the parking space it ends on, or -1 */
     double s_off;         /* W_EXIT: where it begins to leave the runway */
-    char todo[96];
-    char note[120];       /* something the operator should know, "" */
+    char todo[96];        /* what it was told, for people: worked out again after loading, like note */
+    char note[300];       /* something the operator should know, "" */
     long *work;           /* while it is made: how much more may be looked at */
 } way;
 
 #define WAY_WORK_MAX 800000L /* most things looked at for one way: at the largest airports 8 steps need up to half of it */
-way *way_plan(const net *g, const wayreq *r, long *work, char *err, size_t cap); /* counts *work down */
+way *way_plan(const net *g, const wayreq *r, long *work, text_lang lang, char *err, size_t cap); /* counts *work down */
 size_t way_bytes(const way *w);
 way *way_keep(way *w);
 void way_drop(way *w);
@@ -390,6 +390,7 @@ struct sbx_sim {
     size_t past;          /* bytes of all of them, with what they share */
     int depth;            /* commands inside commands */
     int queued;           /* the command is one that has waited */
+    const char *about;    /* that command, or the callsign of who comes now: a notice may begin with it. NULL */
     long work;            /* things that may still be looked at for the command or the step */
 };
 #define FIRST_WORK (WAY_WORK_MAX / 4) /* for the first commands an operator's command finds waiting */
@@ -403,6 +404,8 @@ ac *sim_get(sbx_sim *s, uint32_t id);
 ac *sim_find(sbx_sim *s, const char *callsign);
 ac *sim_new_ac(sbx_sim *s);              /* zeroed, with an id; NULL: full. Moves the others in memory */
 void sim_remove_dead(sbx_sim *s);
+/* What it says to people, in cfg.lang: fmt is TL(s->cfg.lang, key). At most SAY_MAX bytes with the NUL. */
+#define SAY_MAX 1000
 #if defined(__GNUC__)
 __attribute__((format(printf, 4, 5)))
 #endif
@@ -419,7 +422,6 @@ int sim_later(sbx_sim *s, uint32_t id, uint32_t at_ms, const char *line, int fir
 int sim_first_lines(sbx_sim *s, uint32_t id); /* those of that aircraft that are due: 0, or -1 when they take too long */
 int sim_wait_for(sbx_sim *s, waitdef *d, uint32_t at_ms); /* takes the reference; 0 or -1 */
 #define MS_MAX 3000000000u /* the longest a session runs: 34 days */
-#define TOO_OLD "This session has run for 34 days, as long as one can. Open a new one."
 int sim_advance(sbx_sim *s, sbx_more_fn more, void *ctx, int paused_too); /* sbx_sim_step_some */
 void state_clear(state *st);
 void ac_set_type(ac *c, const char *type, char engine, char weight);
@@ -497,7 +499,8 @@ double glide_ft(double dtg, double aim);          /* height above the field that
 int pattern_enter(sbx_sim *s, ac *c, const rwview *rv, int side, int leg); /* fly there and go on from it */
 void pattern_final_from(sbx_sim *s, ac *c, const rwview *rv);              /* established on final where it is */
 void pattern_climb_out(sbx_sim *s, ac *c);        /* airborne from the runway, or going around */
-void pattern_go_around(sbx_sim *s, ac *c, const char *why);
+enum { AROUND_TOLD, AROUND_NOT_LINED_UP, AROUND_TOO_HIGH, AROUND_TOO_FAST };
+void pattern_go_around(sbx_sim *s, ac *c, int why); /* AROUND_*: the pilot says so, unless told to */
 void pattern_geometry(sbx_sim *s, ac *c);         /* where its legs are, from its type and pattern size */
 double pattern_alt(const sbx_sim *s, const ac *c);
 int in_pattern(const ac *c);
@@ -516,7 +519,8 @@ int word_num(const char *w, double min, double max, double *out); /* 0 or -1 */
 int gen_add(sbx_sim *s, const char *args, char *text, size_t cap);
 int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
-int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id); /* err: also what did not work of it */
+/* err: also what did not work of it, in that language */
+int gen_from_def(sbx_sim *s, const sbx_acdef *d, text_lang lang, char *err, size_t cap, uint32_t *id);
 double needs_ft(const sbx_type *t);      /* of a runway, to land and to take off again */
 const char *fleet_at(size_t i, const char **types); /* NULL: no more */
 int type_private(const sbx_type *t);  /* not an airliner */

@@ -9,7 +9,9 @@
 #include <string.h>
 
 #include "sweatbox/geom.h"
+#include "sweatbox/njson.h"
 #include "sweatbox/text.h"
+#include "text/sweatbox.h"
 
 /* ---- reading --------------------------------------------------------------- */
 
@@ -26,6 +28,7 @@ static const char *const KEYS[K_COUNT] = {
 typedef struct {
     sbx_apt *a;
     sbx_issues *is;
+    text_lang lang;
     int line;
     int cur;                /* the section being read, or -1 */
     int skip;               /* in a section that was left out: its lines too */
@@ -86,10 +89,6 @@ static void odd(reader *r)
         keep_line((r), (what));                                                  \
     } while (0)
 
-static const char *kind_name(sbx_kind k)
-{
-    return k == SBX_PARKING ? "Parking space" : k == SBX_RUNWAY ? "Runway" : k == SBX_TAXIWAY ? "Taxiway" : "Hold point";
-}
 
 /* The section is over: keep it, or leave it out when it has too few points. */
 static void end_section(reader *r)
@@ -101,9 +100,14 @@ static void end_section(reader *r)
     s = &r->a->s[r->cur];
     min = s->kind == SBX_PARKING || s->kind == SBX_HOLD ? 1u : 2u;
     if (s->npt < min) {
+        char name[SBX_FULL_NAME_MAX];
         buf t;
-        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "%s %s%s%s has %s: left out.", kind_name(s->kind), s->name,
-                      s->name2[0] ? "/" : "", s->name2, min == 1u ? "no point" : "fewer than two points");
+        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1,
+                      SBX_BY_KIND(s->kind, TL(r->lang, sweatbox_apt_read_no_point_parking),
+                                  TL(r->lang, sweatbox_apt_read_few_points_runway),
+                                  TL(r->lang, sweatbox_apt_read_few_points_taxiway),
+                                  TL(r->lang, sweatbox_apt_read_no_point_hold)),
+                      sbx_full_name(s, name, sizeof name));
         /* its comments go to whatever follows */
         buf_init(&t, r->pending.limit);
         take(&t, &r->lead);
@@ -165,7 +169,7 @@ static void read_section(reader *r, slice line)
     for (k = 0; k < 4u && !sbxt_ieq(word, kinds[k].word); k++)
         ;
     if (k == 4u) {
-        LEFT_OUT(r, all, "There is no section \"%s\": left out.", sbxt_quote(word, q, sizeof q));
+        LEFT_OUT(r, all, TL(r->lang, sweatbox_apt_read_no_section), sbxt_quote(word, q, sizeof q));
         return;
     }
     if (!slice_eq_cstr(word, kinds[k].word))
@@ -177,51 +181,57 @@ static void read_section(reader *r, slice line)
         size_t a = sl ? (size_t)(sl - in.p) : 0;
         if (sl == NULL || runway_end(r, slice_make(in.p, a), name, sizeof name) != 0 ||
             runway_end(r, slice_drop(in, a + 1u), name2, sizeof name2) != 0) {
-            LEFT_OUT(r, all, "\"%s\" is not a runway such as 10L/28R: left out.", sbxt_quote(in, q, sizeof q));
+            LEFT_OUT(r, all, TL(r->lang, sweatbox_apt_read_not_a_runway), sbxt_quote(in, q, sizeof q));
             return;
         }
         if (sbx_apt_find(r->a, SBX_RUNWAY, name, NULL) >= 0 || sbx_apt_find(r->a, SBX_RUNWAY, name2, NULL) >= 0) {
-            LEFT_OUT(r, all, "Runway %s/%s is there already: left out.", name, name2);
+            LEFT_OUT(r, all, TL(r->lang, sweatbox_apt_read_runway_twice), name, name2);
             return;
         }
     } else {
         int cut = kind == SBX_PARKING ? sbxt_copy(name, sizeof name, in) : sbxt_copy_up(name, sizeof name, in);
         if (cut)
-            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1, "The name \"%s\" was cut to %u characters.",
+            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1, TL(r->lang, sweatbox_apt_read_name_cut),
                           sbxt_quote(in, q, sizeof q), SBX_NAME_MAX);
         if (!sbx_name_ok(kind, name, 0) ||
             (cut && kind != SBX_TAXIWAY && sbx_apt_find(r->a, (int)kind, name, NULL) >= 0)) {
             char base[SBX_NAME_MAX + 1];
             memcpy(base, name, sizeof base);
             if (r->renamed >= RENAMES_MAX || sbxt_free_name(r->a, kind, base, 0, name, sizeof name) != 0) {
-                LEFT_OUT(r, all, "\"%s\" is not a name for a %s: left out.", sbxt_quote(in, q, sizeof q),
-                         kind == SBX_PARKING ? "parking space" : kind == SBX_HOLD ? "hold point" : "taxiway");
+                LEFT_OUT(r, all, kind == SBX_PARKING ? TL(r->lang, sweatbox_apt_read_bad_name_parking) :
+                         kind == SBX_HOLD ? TL(r->lang, sweatbox_apt_read_bad_name_hold) :
+                                            TL(r->lang, sweatbox_apt_read_bad_name_taxiway), sbxt_quote(in, q, sizeof q));
                 return;
             }
             r->renamed++;
-            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1, "%s \"%s\" is called %s now.", kind_name(kind),
+            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1,
+                          kind == SBX_PARKING ? TL(r->lang, sweatbox_apt_read_renamed_parking) :
+                          kind == SBX_HOLD ? TL(r->lang, sweatbox_apt_read_renamed_hold) :
+                                             TL(r->lang, sweatbox_apt_read_renamed_taxiway),
                           sbxt_quote(in, q, sizeof q), name);
         } else if (!sbx_name_ok(kind, name, 1)) {
-            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1, "TWRTrainer would refuse the name \"%s\".", name);
+            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1, TL(r->lang, sweatbox_apt_read_name_refused), name);
         }
         if (kind == SBX_TAXIWAY && sbx_apt_find(r->a, SBX_TAXIWAY, name, NULL) >= 0) {
             sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1,
-                          "There are several sections for taxiway %s: taken as parts of one taxiway.", name);
+                          TL(r->lang, sweatbox_apt_read_taxiway_parts), name);
         } else if (kind != SBX_TAXIWAY && sbx_apt_find(r->a, (int)kind, name, NULL) >= 0) {
             char base[SBX_NAME_MAX + 1];
             memcpy(base, name, sizeof base);
             if (r->renamed >= RENAMES_MAX || sbxt_free_name(r->a, kind, base, 0, name, sizeof name) != 0) {
-                LEFT_OUT(r, all, "%s %s is there already: left out.", kind_name(kind), base);
+                LEFT_OUT(r, all, kind == SBX_PARKING ? TL(r->lang, sweatbox_apt_read_twice_parking) :
+                                                       TL(r->lang, sweatbox_apt_read_twice_hold), base);
                 return;
             }
             r->renamed++;
-            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1, "%s %s is there already: this one is called %s now.",
-                          kind_name(kind), base, name);
+            sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->ns, -1,
+                          kind == SBX_PARKING ? TL(r->lang, sweatbox_apt_read_twice_renamed_parking) :
+                                                TL(r->lang, sweatbox_apt_read_twice_renamed_hold), base, name);
         }
     }
     s = sbx_apt_add(r->a, kind, name, name2);
     if (s == NULL) {
-        LEFT_OUT(r, all, "There are more than %u sections: left out.", SBX_APT_MAX_SURFACES);
+        LEFT_OUT(r, all, TL(r->lang, sweatbox_apt_read_too_many_sections), SBX_APT_MAX_SURFACES);
         return;
     }
     r->cur = (int)r->a->ns - 1;
@@ -232,15 +242,16 @@ static void read_section(reader *r, slice line)
 /* A number in lo..hi. 0 or -1 with an issue. */
 static int number(reader *r, int key, slice v, double lo, double hi, double *out)
 {
-    char q[48];
+    char q[48], low[NJ_NUMBER_MAX], high[NJ_NUMBER_MAX];
     double d;
     if (v.n == 0)
-        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "There is no value for %s.", KEYS[key]);
+        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_apt_read_no_value), KEYS[key]);
     else if (slice_to_double(v, &d) != 0)
-        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "\"%s\" is not a number (%s).", sbxt_quote(v, q, sizeof q),
-                      KEYS[key]);
+        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_apt_read_not_a_number),
+                      sbxt_quote(v, q, sizeof q), KEYS[key]);
     else if (!(d >= lo && d <= hi))
-        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "%s cannot be %s.", KEYS[key], sbxt_quote(v, q, sizeof q));
+        sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_apt_read_out_of_range), KEYS[key],
+                      sbxt_quote(v, q, sizeof q), nj_plain(lo, low), nj_plain(hi, high));
     else {
         *out = d;
         return 0;
@@ -252,10 +263,9 @@ static void read_airlines(reader *r, char *dst, size_t cap, slice v)
 {
     int bad = sbxt_airlines(dst, cap, v);
     if (bad > 0)
-        sbx_issue_add(r->is, SBX_WARN, r->line, -1, -1, "%d of the airlines were left out: a code has two or three letters.",
-                      bad);
+        sbx_issue_add(r->is, SBX_WARN, r->line, -1, -1, TNL(r->lang, sweatbox_apt_read_airlines_left_out, bad), bad);
     if (dst[0] == '\0')
-        sbx_issue_add(r->is, SBX_WARN, r->line, -1, -1, "The list of airlines is empty.");
+        sbx_issue_add(r->is, SBX_WARN, r->line, -1, -1, TL(r->lang, sweatbox_apt_read_airlines_none));
 }
 
 static int read_displaced(reader *r, slice v)
@@ -267,7 +277,7 @@ static int read_displaced(reader *r, slice v)
     int a, b;
     if (sl == NULL || slice_to_int(sbxt_trim(slice_make(v.p, k)), 0, 30000, &a) != 0 ||
         slice_to_int(sbxt_trim(slice_drop(v, k + 1u)), 0, 30000, &b) != 0) {
-        sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, "\"%s\" are not two displaced thresholds such as 500/0.",
+        sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, TL(r->lang, sweatbox_apt_read_displaced),
                       sbxt_quote(v, q, sizeof q));
         return -1;
     }
@@ -286,7 +296,8 @@ static int read_key(reader *r, int key, slice v)
     if (key == K_TURNOFF || key == K_DISPLACED) {
         if (r->cur < 0 || a->s[r->cur].kind != SBX_RUNWAY) {
             if (!r->skip)
-                sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, "%s belongs into the section of a runway.", KEYS[key]);
+                sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, TL(r->lang, sweatbox_apt_read_needs_runway),
+                              KEYS[key]);
             return -1;
         }
         take(&r->lead, &r->pending);
@@ -297,20 +308,20 @@ static int read_key(reader *r, int key, slice v)
         } else if (sbxt_ieq(v, "right")) {
             a->s[r->cur].turnoff = SBX_TURNOFF_RIGHT;
         } else {
-            sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, "turnoff can be left or right, not \"%s\".",
+            sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, TL(r->lang, sweatbox_apt_read_turnoff),
                           sbxt_quote(v, q, sizeof q));
             return -1;
         }
         return 0;
     }
     if (r->seen & (1u << key))
-        sbx_issue_add(r->is, SBX_WARN, r->line, -1, -1, "%s is there twice: the later one counts.", KEYS[key]);
+        sbx_issue_add(r->is, SBX_WARN, r->line, -1, -1, TL(r->lang, sweatbox_apt_read_key_twice), KEYS[key]);
     r->seen |= 1u << key;
     take(&r->top, &r->pending);
     switch (key) {
     case K_ICAO:
         if (v.n == 0 || v.n > SBX_NAME_MAX) {
-            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "The ICAO code has four characters.");
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_apt_read_icao));
             return -1;
         }
         sbxt_copy_up(a->icao, sizeof a->icao, v);
@@ -357,7 +368,7 @@ static int read_key(reader *r, int key, slice v)
     default: /* K_REG */
         sbxt_copy_up(q, sizeof q, v);
         if (v.n >= sizeof a->registration || !sbx_name_ok(SBX_PARKING, q, 1)) {
-            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, "The registration prefix is one letter.");
+            sbx_issue_add(r->is, SBX_ERROR, r->line, -1, -1, TL(r->lang, sweatbox_apt_read_registration));
             return -1;
         }
         if (v.n > 1)
@@ -398,24 +409,25 @@ static void read_point(reader *r, slice line)
         return;
     }
     if (read_pair(r, s, &p) != 0) {
-        LEFT_OUT(r, s, "Unknown line: left out.");
+        LEFT_OUT(r, s, TL(r->lang, sweatbox_apt_read_unknown_line));
         return;
     }
     if (r->cur < 0) {
-        LEFT_OUT(r, s, "A point outside of any section: left out.");
+        LEFT_OUT(r, s, TL(r->lang, sweatbox_apt_read_point_outside));
         return;
     }
     if (!(p.lat >= -90 && p.lat <= 90 && p.lon >= -180 && p.lon <= 180)) {
-        LEFT_OUT(r, s, "Not a latitude and longitude: left out.");
+        LEFT_OUT(r, s, TL(r->lang, sweatbox_apt_read_not_a_point));
         return;
     }
     sf = &r->a->s[r->cur];
     if ((sf->kind == SBX_PARKING || sf->kind == SBX_HOLD) && sf->npt == 1) {
-        LEFT_OUT(r, s, "%s %s has one point: this one was left out.", kind_name(sf->kind), sf->name);
+        LEFT_OUT(r, s, sf->kind == SBX_PARKING ? TL(r->lang, sweatbox_apt_read_one_point_parking) :
+                                                 TL(r->lang, sweatbox_apt_read_one_point_hold), sf->name);
         return;
     }
     if (sf->npt >= SBX_APT_MAX_POINTS) {
-        sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, "%s has more than %u points: the rest was left out.",
+        sbx_issue_add(r->is, SBX_ERROR, r->line, r->cur, -1, TL(r->lang, sweatbox_apt_read_too_many_points),
                       sf->name, SBX_APT_MAX_POINTS);
         r->skip = 1;
         return;
@@ -480,11 +492,10 @@ static void after_reading(reader *r)
     if (!(r->seen & (1u << K_PATTERN)))
         r->a->pattern_ft = r->a->field_ft + 1000;
     if (miss[0] != '\0')
-        sbx_issue_add(r->is, SBX_WARN, 0, -1, -1, "The file does not say: %s.", miss);
+        sbx_issue_add(r->is, SBX_WARN, 0, -1, -1, TL(r->lang, sweatbox_apt_read_not_said), miss);
     if (r->odd > 0)
-        sbx_issue_add(r->is, SBX_WARN, r->odd_line, -1, -1,
-                      "%d lines, the first is line %d, are written in a way TWRTrainer may refuse. They were read all the same.",
-                      r->odd, r->odd_line);
+        sbx_issue_add(r->is, SBX_WARN, r->odd_line, -1, -1, TNL(r->lang, sweatbox_file_odd_lines, r->odd), r->odd,
+                      r->odd_line);
 }
 
 /* Can it be joined? What was read can be written then, and used. */
@@ -512,6 +523,7 @@ int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
     memset(&r, 0, sizeof r);
     r.a = a;
     r.is = issues;
+    r.lang = sbx_issues_lang(issues);
     r.cur = -1;
     buf_init(&r.pending, 4u * SBX_FILE_MAX);
     buf_init(&r.lead, 4u * SBX_FILE_MAX);
@@ -525,14 +537,14 @@ int sbx_apt_read(slice text, sbx_apt *a, sbx_issues *issues)
         sbx_refuse_too_much(issues, r.much ? r.line : 0, r.much);
         rc = -1;
     } else if (r.seen == 0 && a->ns == 0) {
-        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "There is no airport in this file.");
+        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, TL(r.lang, sweatbox_apt_read_no_airport));
         rc = -1;
     } else {
         after_reading(&r);
         if (r.top.len > 0 && (a->lead = sbxt_dup(r.top.p, r.top.len)) == NULL)
             rc = -1;
         if (rc != 0 || r.pending.err || r.lead.err || r.top.err) {
-            sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "There is not enough memory for the airport.");
+            sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, TL(r.lang, sweatbox_apt_read_no_memory));
             rc = -1;
         }
     }
@@ -594,6 +606,7 @@ static void apt_name(sbx_kind kind, const char *in, char *out, size_t cap)
  * those that can keep theirs, then new ones for the others. 0 or -1. */
 static int apt_names(const sbx_apt *a, name_buf *out, sbx_issues *lost)
 {
+    text_lang lang = sbx_issues_lang(lost);
     name_set way = {NULL, 8191u}, park = {NULL, 8191u};
     size_t i;
     int rc = -1;
@@ -655,11 +668,13 @@ static int apt_names(const sbx_apt *a, name_buf *out, sbx_issues *lost)
         memcpy(out[i], s->kind == SBX_PARKING ? try : up, sizeof(name_buf));
         if (s->kind == SBX_TAXIWAY && sbx_apt_find(a, SBX_TAXIWAY, s->name, NULL) != (int)i) {
             if (strcmp(kept, s->name) != 0 || lost == NULL || lost->n < 100u)
-                sbx_issue_add(lost, SBX_WARN, 0, (int)i, -1, "A part of taxiway %s is called %s in the .apt.", s->name, out[i]);
+                sbx_issue_add(lost, SBX_WARN, 0, (int)i, -1, TL(lang, sweatbox_apt_write_taxiway_part), s->name, out[i]);
             memcpy(kept, s->name, sizeof kept);
         } else {
-            sbx_issue_add(lost, SBX_WARN, 0, (int)i, -1, "%s %s is called %s in the .apt.", kind_name(s->kind), s->name,
-                          out[i]);
+            sbx_issue_add(lost, SBX_WARN, 0, (int)i, -1,
+                          s->kind == SBX_PARKING ? TL(lang, sweatbox_apt_write_renamed_parking) :
+                          s->kind == SBX_TAXIWAY ? TL(lang, sweatbox_apt_write_renamed_taxiway) :
+                                                   TL(lang, sweatbox_apt_write_renamed_hold), s->name, out[i]);
         }
     }
     rc = 0;
@@ -684,6 +699,7 @@ static void put_key_num(buf *b, int key, double v, int dec)
 
 static void put_header(const sbx_apt *a, buf *b, sbx_issues *lost)
 {
+    text_lang lang = sbx_issues_lang(lost);
     char icao[SBX_NAME_MAX + 1];
     size_t n = 0, i;
     char reg = '\0';
@@ -698,8 +714,7 @@ static void put_header(const sbx_apt *a, buf *b, sbx_issues *lost)
             n++;
         }
         icao[4] = '\0';
-        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, "The airport is called %s in the .apt: TWRTrainer wants four characters.",
-                      icao);
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, TL(lang, sweatbox_apt_write_icao), icao);
     }
     put_key(b, K_ICAO);
     buf_puts(b, icao);
@@ -713,8 +728,8 @@ static void put_header(const sbx_apt *a, buf *b, sbx_issues *lost)
     for (i = 0; i < 2; i++) {
         const char *list = i ? a->turboprops : a->jets;
         if (list[0] == '\0') { /* TWRTrainer refuses an empty list, and has one of its own */
-            sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "There are no %s: TWRTrainer takes those it knows.",
-                          KEYS[i ? K_TURBOLIST : K_JETLIST]);
+            sbx_issue_add(lost, SBX_INFO, 0, -1, -1,
+                          i ? TL(lang, sweatbox_apt_write_no_turboprops) : TL(lang, sweatbox_apt_write_no_jets));
             continue;
         }
         put_key(b, i ? K_TURBOLIST : K_JETLIST);
@@ -729,7 +744,7 @@ static void put_header(const sbx_apt *a, buf *b, sbx_issues *lost)
         buf_puts(b, EOL);
     }
     if (a->registration[0] != '\0' && (reg == '\0' || a->registration[1] != '\0'))
-        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, "The registration prefix %s is only %c in the .apt.", a->registration,
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, TL(lang, sweatbox_apt_write_registration), a->registration,
                       reg ? reg : '-');
 }
 
@@ -773,27 +788,36 @@ static void put_surface(const sbx_surface *s, buf *b)
 /* What TWRTrainer would refuse, and cannot be put into its terms. */
 static int refused(const sbx_apt *a, sbx_issues *lost)
 {
+    text_lang lang = sbx_issues_lang(lost);
     size_t i, k;
     int bad = 0;
     for (i = 0; i < a->ns; i++) {
         const sbx_surface *s = &a->s[i];
         int one = s->kind == SBX_PARKING || s->kind == SBX_HOLD, here = 0;
         if (one ? s->npt != 1 : s->npt < 2) {
-            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, "%s %s has %s.", kind_name(s->kind), s->name,
-                          !one ? "fewer than two points" : s->npt ? "more than one point" : "no point");
+            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1,
+                          SBX_BY_KIND(s->kind,
+                                      s->npt ? TL(lang, sweatbox_apt_write_points_parking) :
+                                               TL(lang, sweatbox_apt_write_no_point_parking),
+                                      TL(lang, sweatbox_apt_write_few_points_runway),
+                                      TL(lang, sweatbox_apt_write_few_points_taxiway),
+                                      s->npt ? TL(lang, sweatbox_apt_write_points_hold) :
+                                               TL(lang, sweatbox_apt_write_no_point_hold)), s->name);
             here = 1;
         }
         if (s->kind == SBX_RUNWAY && (!sbx_name_ok(SBX_RUNWAY, s->name, 1) || !sbx_name_ok(SBX_RUNWAY, s->name2, 1) ||
                                       sbx_apt_find(a, SBX_RUNWAY, s->name, NULL) != (int)i ||
                                       sbx_apt_find(a, SBX_RUNWAY, s->name2, NULL) != (int)i)) {
-            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, "Runway %s/%s: not a runway's name, or there twice.", s->name,
-                          s->name2);
+            sbx_issue_add(lost, SBX_ERROR, 0, (int)i, -1, TL(lang, sweatbox_apt_write_runway_name), s->name, s->name2);
             here = 1;
         }
         for (k = 0; k < s->npt && !here; k++) {
             if (!(s->pt[k].lat >= -90 && s->pt[k].lat <= 90 && s->pt[k].lon >= -180 && s->pt[k].lon <= 180)) {
-                sbx_issue_add(lost, SBX_ERROR, 0, (int)i, (int)k, "%s %s: point %d is nowhere on earth.",
-                              kind_name(s->kind), s->name, (int)k + 1);
+                sbx_issue_add(lost, SBX_ERROR, 0, (int)i, (int)k,
+                              SBX_BY_KIND(s->kind, TL(lang, sweatbox_apt_write_nowhere_parking),
+                                          TL(lang, sweatbox_apt_write_nowhere_runway),
+                                          TL(lang, sweatbox_apt_write_nowhere_taxiway),
+                                          TL(lang, sweatbox_apt_write_nowhere_hold)), s->name, (int)k + 1);
                 here = 1;
             }
         }
@@ -805,6 +829,7 @@ static int refused(const sbx_apt *a, sbx_issues *lost)
 /* What an .apt has no place for, a line for each kind of thing. */
 static void say_lost(const sbx_apt *a, sbx_issues *lost)
 {
+    text_lang lang = sbx_issues_lang(lost);
     int wid = 0, stand = 0, hold = 0, extra = a->extra != NULL;
     size_t i;
     for (i = 0; i < a->ns; i++) {
@@ -815,20 +840,19 @@ static void say_lost(const sbx_apt *a, sbx_issues *lost)
         extra += s->extra != NULL;
     }
     if (a->name[0] != '\0')
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: the airport's name.");
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TL(lang, sweatbox_apt_write_left_name));
     if (wid)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: the width of %d runways and taxiways.", wid);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_apt_write_left_width, wid), wid);
     if (stand)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: heading, size, use or airlines of %d parking spaces.", stand);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_apt_write_left_parking, stand), stand);
     if (hold)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1,
-                      "Left out: what %d hold points belong to. Name them in the taxi command to have aircraft stop there.", hold);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_apt_write_left_hold, hold), hold);
     if (a->nring)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: the pavement (it is only drawn).");
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TL(lang, sweatbox_apt_write_left_pavement));
     if (a->nfreq)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: %d frequencies.", (int)a->nfreq);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_apt_write_left_frequencies, a->nfreq), (int)a->nfreq);
     if (extra)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "Left out: things this version does not know, in %d places.", extra);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(lang, sweatbox_file_unknown_left_out, extra), extra);
 }
 
 int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
@@ -851,7 +875,7 @@ int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
     if (n < 0)
         goto done;
     if (n > 0)
-        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "%d points were added where runways and taxiways meet.", n);
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TNL(sbx_issues_lang(lost), sweatbox_apt_write_points_added, n), n);
     if (a.lead != NULL)
         sbxt_put_comment(out, a.lead, EOL);
     put_header(&a, out, lost);
@@ -859,7 +883,8 @@ int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
         put_surface(&a.s[i], out);
     say_lost(&a, lost);
     if (!out->err && out->len - start > SBX_FILE_MAX) {
-        sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, "The .apt would be larger than %u kB.", SBX_FILE_MAX / 1024u);
+        sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, TL(sbx_issues_lang(lost), sweatbox_apt_write_too_large),
+                      SBX_FILE_MAX / 1024u);
         goto done;
     }
     rc = out->err ? -1 : 0;

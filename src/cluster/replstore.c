@@ -17,7 +17,9 @@
 #include "cluster/group.h"
 #include "cluster/rsm.h"
 #include "core/log.h"
+#include "core/text.h"
 #include "store/backend.h"
+#include "text/server.h"
 
 typedef struct {
     store base;
@@ -39,7 +41,7 @@ static int write_op(store *s, buf *op, buf *res, rsm_rd *rd)
     rc = group_propose(R(s)->g, op->p, op->len, res);
     if (rc != 0) {
         if (rc == GROUP_EUNAVAILABLE)
-            log_warn("store: write refused: %s", GROUP_READONLY_TEXT);
+            log_warn(TE(server_cluster_log_write_refused), GROUP_READONLY_TEXT);
         return -1;
     }
     return rsm_result_rc(rd, res->p, res->len);
@@ -62,7 +64,7 @@ static int barrier(store *s)
 {
     int rc = group_barrier(R(s)->g);
     if (rc != 0 && rc == GROUP_EUNAVAILABLE)
-        log_warn("store: read refused: %s", GROUP_READONLY_TEXT);
+        log_warn(TE(server_cluster_log_read_refused), GROUP_READONLY_TEXT);
     return rc == 0 ? 0 : -1;
 }
 
@@ -79,7 +81,7 @@ static int r_commit(store *s) { (void)s; return 0; }
 static int r_rollback(store *s)
 {
     (void)s;
-    log_error("store: a replicated store cannot roll back; earlier writes of this transaction stay");
+    log_error(TE(server_cluster_log_no_rollback));
     return -1;
 }
 
@@ -580,6 +582,25 @@ static int r_block_list(store *s, int cid, int *out, int cap, int *n)
     return LOPS(s)->block_list(LOCAL(s), cid, out, cap, n);
 }
 
+/* ---- languages ---- */
+
+static int r_language_set(store *s, int cid, const char *tag)
+{
+    buf op;
+    if (group_level(R(s)->g) < rsm_op_level(RSM_LANGUAGE_SET))
+        return STORE_TOO_OLD;
+    buf_init(&op, 128);
+    rsm_op_begin(&op, RSM_LANGUAGE_SET);
+    rsm_put_i64(&op, cid);
+    rsm_put_str(&op, tag);
+    return simple(s, &op);
+}
+
+static int r_language_get(store *s, int cid, char *out, size_t cap)
+{
+    return LOPS(s)->language_get(LOCAL(s), cid, out, cap);
+}
+
 static int r_audit_list(store *s, long long before_id, store_audit *out, int cap, int *n)
 {
     return LOPS(s)->audit_list(LOCAL(s), before_id, out, cap, n);
@@ -661,6 +682,8 @@ static const store_ops repl_store_ops = {
     .ban_list = r_ban_list,
     .block_set = r_block_set,
     .block_list = r_block_list,
+    .language_set = r_language_set,
+    .language_get = r_language_get,
     .audit_append = r_audit_append,
     .audit_list = r_audit_list,
     .dump = r_dump,

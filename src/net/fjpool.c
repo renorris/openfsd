@@ -7,6 +7,7 @@
 
 #include "core/log.h"
 #include "core/thread.h"
+#include "text/common.h"
 
 /* Helpers sleep on `go` between runs. fj_run publishes a run under the
  * mutex, wakes as many helpers as there are chunks to share, and hands out
@@ -92,7 +93,7 @@ fjpool *fj_start(unsigned helpers)
         p->args[i].p = p;
         p->args[i].index = i + 1u;
         if (thread_start(&p->threads[i], helper_main, &p->args[i]) != 0) {
-            log_warn("fjpool: started %u of %u threads", i, helpers);
+            log_warn(TE(common_threads_log_fjpool_fewer), i, helpers);
             break;
         }
         p->nthreads++;

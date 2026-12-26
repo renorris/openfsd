@@ -8,7 +8,9 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "core/thread.h"
+#include "text/server.h"
 
 /* ------------------------------------------------------------------ */
 /* CRC-32C, 4 bits at a time (small table, portable).                  */
@@ -555,7 +557,7 @@ int rstore_open(rstore *s, const rfs_ops *fs, void *fsc, const char *prefix, rst
     if (rc == 0) {
         if (decode_snap((const unsigned char *)raw.p, raw.len, &fsnap, &out->snap_data) != 0) {
             buf_free(&raw);
-            log_error("raft store: snapshot %s is damaged", s->snap_path);
+            log_error(TE(server_cluster_log_store_snapshot_damaged), s->snap_path);
             return RAFT_ECORRUPT;
         }
         has_fsnap = 1;
@@ -568,7 +570,7 @@ int rstore_open(rstore *s, const rfs_ops *fs, void *fsc, const char *prefix, rst
         return RAFT_EIO;
     if (rc == 1) {
         if (has_fsnap) {
-            log_error("raft store: %s missing next to a snapshot", s->log_path);
+            log_error(TE(server_cluster_log_store_log_missing), s->log_path);
             return RAFT_ECORRUPT;
         }
         rc = rewrite_log(s, NULL, NULL, 0);
@@ -579,19 +581,19 @@ int rstore_open(rstore *s, const rfs_ops *fs, void *fsc, const char *prefix, rst
     rc = parse_log((const unsigned char *)out->log_bytes.p, out->log_bytes.len, &pl);
     if (rc != 0) {
         free(pl.e);
-        log_error("raft store: %s is damaged", s->log_path);
+        log_error(TE(server_cluster_log_store_log_damaged), s->log_path);
         return rc;
     }
     if (pl.valid_end < out->log_bytes.len) {
         out->repaired = 1;
-        log_warn("raft store: discarding a torn tail of %llu bytes in %s",
-                 (unsigned long long)(out->log_bytes.len - pl.valid_end), s->log_path);
+        log_warn(TE(server_cluster_log_store_torn_tail), (unsigned long long)(out->log_bytes.len - pl.valid_end),
+                 s->log_path);
     }
     /* Reconcile with the snapshot file, which may be newer than the log's
      * compaction marker if we crashed between the two writes. */
     if (pl.has_snap && (!has_fsnap || fsnap.index < pl.snap.index)) {
         free(pl.e);
-        log_error("raft store: log compacted past the snapshot in %s", s->snap_path);
+        log_error(TE(server_cluster_log_store_compacted_past), s->snap_path);
         return RAFT_ECORRUPT;
     }
     if (has_fsnap) {

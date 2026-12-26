@@ -4,6 +4,7 @@
 /* The Control tab without a window: see sbxctl.h. */
 #include "gui/sbxctl.h"
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,6 +12,7 @@
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
 #include "sweatbox/types.h"
+#include "text/gui.h"
 
 static char low(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
 
@@ -217,20 +219,21 @@ static void act(acts *o, int kind, const char *label, const char *line)
     o->v[o->n++].kind = kind;
 }
 
-static void act_of(acts *o, int kind, const char *label, const char *cmd, const char *what, const char *tail)
+/* fmt: the label, which may name the runway (or taxiway) `what`. */
+static void act_of(acts *o, int kind, const char *cmd, const char *what, const char *fmt, ...) TEXT_PRINTF(5, 6);
+static void act_of(acts *o, int kind, const char *cmd, const char *what, const char *fmt, ...)
 {
-    char l[28], z[40];
+    char l[sizeof o->v[0].label], z[40];
+    va_list ap;
     gm_str s;
-    gm_str_init(&s, l, sizeof l);
-    gm_str_puts(&s, label);
-    if (label[0] != '\0' && label[strlen(label) - 1u] == ' ')
-        gm_str_puts(&s, what);
+    va_start(ap, fmt);
+    (void)text_vsnprintf(l, sizeof l, fmt, ap);
+    va_end(ap);
     gm_str_init(&s, z, sizeof z);
     gm_str_puts(&s, cmd);
     gm_str_putc(&s, ' ');
     for (; *what; what++)
         gm_str_putc(&s, low(*what));
-    gm_str_puts(&s, tail);
     act(o, kind, l, z);
 }
 
@@ -242,32 +245,32 @@ int sct_flies(const v2_sbx_aircraft *a)
 static void departures(acts *o, const v2_sbx_aircraft *a, int first)
 {
     int go = a->cleared_takeoff;
-    act(o, go ? SCT_ON : first ? SCT_FIRST : SCT_PLAIN, "Take off", "cto");
-    act(o, SCT_ASK, "Take off, heading", "cto ");
-    act(o, go && a->traffic < 0 ? SCT_ON : SCT_PLAIN, "Take off, left traffic", "ctomlt");
-    act(o, go && a->traffic > 0 ? SCT_ON : SCT_PLAIN, "Take off, right traffic", "ctomrt");
+    act(o, go ? SCT_ON : first ? SCT_FIRST : SCT_PLAIN, T(gui_sweatbox_action_take_off), "cto");
+    act(o, SCT_ASK, T(gui_sweatbox_action_take_off_heading), "cto ");
+    act(o, go && a->traffic < 0 ? SCT_ON : SCT_PLAIN, T(gui_sweatbox_action_take_off_left), "ctomlt");
+    act(o, go && a->traffic > 0 ? SCT_ON : SCT_PLAIN, T(gui_sweatbox_action_take_off_right), "ctomrt");
     if (go)
-        act(o, SCT_PLAIN, "Cancel takeoff", "ctoc");
+        act(o, SCT_PLAIN, T(gui_sweatbox_action_cancel_takeoff), "ctoc");
 }
 
 static void rounds(acts *o)
 {
-    act(o, SCT_PLAIN, "Left 360", "ml3");
-    act(o, SCT_PLAIN, "Right 360", "mr3");
+    act(o, SCT_PLAIN, T(gui_sweatbox_action_left_360), "ml3");
+    act(o, SCT_PLAIN, T(gui_sweatbox_action_right_360), "mr3");
 }
 
 static void joins(acts *o, const char *rw)
 {
     if (rw[0] == '\0')
         return;
-    act_of(o, SCT_PLAIN, "Approach ", "app", rw, "");
-    act_of(o, SCT_PLAIN, "Final ", "ef", rw, "");
-    act_of(o, SCT_PLAIN, "Left downwind", "eld", rw, "");
-    act_of(o, SCT_PLAIN, "Right downwind", "erd", rw, "");
-    act_of(o, SCT_PLAIN, "Left base", "elb", rw, "");
-    act_of(o, SCT_PLAIN, "Right base", "erb", rw, "");
-    act_of(o, SCT_PLAIN, "Left crosswind", "elc", rw, "");
-    act_of(o, SCT_PLAIN, "Right crosswind", "erc", rw, "");
+    act_of(o, SCT_PLAIN, "app", rw, T(gui_sweatbox_action_join_approach), rw);
+    act_of(o, SCT_PLAIN, "ef", rw, T(gui_sweatbox_action_join_final), rw);
+    act_of(o, SCT_PLAIN, "eld", rw, "%s", T(gui_sweatbox_action_join_left_downwind));
+    act_of(o, SCT_PLAIN, "erd", rw, "%s", T(gui_sweatbox_action_join_right_downwind));
+    act_of(o, SCT_PLAIN, "elb", rw, "%s", T(gui_sweatbox_action_join_left_base));
+    act_of(o, SCT_PLAIN, "erb", rw, "%s", T(gui_sweatbox_action_join_right_base));
+    act_of(o, SCT_PLAIN, "elc", rw, "%s", T(gui_sweatbox_action_join_left_crosswind));
+    act_of(o, SCT_PLAIN, "erc", rw, "%s", T(gui_sweatbox_action_join_right_crosswind));
 }
 
 size_t sct_actions(const v2_sbx_aircraft *a, const char *rw, sct_action *out, size_t cap)
@@ -281,117 +284,117 @@ size_t sct_actions(const v2_sbx_aircraft *a, const char *rw, sct_action *out, si
     switch (a->st) {
     case SBX_ST_PARKED:
         if (a->helo) {
-            act(&o, SCT_FIRST, "Take off from here", "ctopp");
-            act(&o, SCT_ASK, "Take off, heading", "ctopp ");
+            act(&o, SCT_FIRST, T(gui_sweatbox_action_take_off_here), "ctopp");
+            act(&o, SCT_ASK, T(gui_sweatbox_action_take_off_heading), "ctopp ");
         }
-        act(&o, a->helo ? SCT_ASK : SCT_FIRST, "Taxi", "taxi ");
+        act(&o, a->helo ? SCT_ASK : SCT_FIRST, T(gui_sweatbox_action_taxi), "taxi ");
         break;
     case SBX_ST_TAXI:
-        act(&o, SCT_PLAIN, "Hold position", "hold");
-        act(&o, SCT_ASK, "Taxi another way", "taxi ");
-        act(&o, SCT_ASK, "Cross", "cross ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_hold), "hold");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_taxi_other), "taxi ");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_cross), "cross ");
         if (dep) {
-            act(&o, SCT_PLAIN, "Line up", "pos");
+            act(&o, SCT_PLAIN, T(gui_sweatbox_action_line_up), "pos");
             departures(&o, a, 0);
         }
         break;
     case SBX_ST_HOLD:
-        act(&o, SCT_FIRST, "Go on", "res");
-        act(&o, SCT_ASK, "Taxi another way", "taxi ");
+        act(&o, SCT_FIRST, T(gui_sweatbox_action_go_on), "res");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_taxi_other), "taxi ");
         break;
     case SBX_ST_FOLLOW:
-        act(&o, SCT_FIRST, "Pass it", "pass");
-        act(&o, SCT_PLAIN, "Hold position", "hold");
-        act(&o, SCT_ASK, "Taxi another way", "taxi ");
+        act(&o, SCT_FIRST, T(gui_sweatbox_action_pass), "pass");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_hold), "hold");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_taxi_other), "taxi ");
         break;
     case SBX_ST_HOLD_SHORT:
         if (a->hold_short[0] != '\0' && text_cmp(a->hold_short, a->runway) == 0) {
-            act(&o, SCT_FIRST, "Line up", "pos");
+            act(&o, SCT_FIRST, T(gui_sweatbox_action_line_up), "pos");
             departures(&o, a, 1);
         } else {
             if (a->hold_short[0] != '\0')
-                act_of(&o, SCT_FIRST, "Cross ", "cross", a->hold_short, "");
-            act(&o, SCT_PLAIN, "Go on", "res");
+                act_of(&o, SCT_FIRST, "cross", a->hold_short, T(gui_sweatbox_action_cross_runway), a->hold_short);
+            act(&o, SCT_PLAIN, T(gui_sweatbox_action_go_on), "res");
         }
-        act(&o, SCT_ASK, "Taxi another way", "taxi ");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_taxi_other), "taxi ");
         break;
     case SBX_ST_POSITION:
         departures(&o, a, 1);
-        act(&o, SCT_PLAIN, "Back to holding short", "hs");
-        act(&o, SCT_ASK, "Taxi", "taxi ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_back_to_hold), "hs");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_taxi), "taxi ");
         break;
     case SBX_ST_TAKEOFF:
     case SBX_ST_DEPARTING:
     case SBX_ST_UPWIND:
         if (a->st == SBX_ST_TAKEOFF)
-            act(&o, SCT_PLAIN, "Cancel takeoff", "ctoc");
+            act(&o, SCT_PLAIN, T(gui_sweatbox_action_cancel_takeoff), "ctoc");
         else if (a->traffic != 0 || a->st == SBX_ST_UPWIND)
-            act(&o, SCT_FIRST, "Turn crosswind", "tc");
-        act(&o, a->traffic < 0 ? SCT_ON : SCT_PLAIN, "Left traffic", "mlt");
-        act(&o, a->traffic > 0 ? SCT_ON : SCT_PLAIN, "Right traffic", "mrt");
+            act(&o, SCT_FIRST, T(gui_sweatbox_action_turn_crosswind), "tc");
+        act(&o, a->traffic < 0 ? SCT_ON : SCT_PLAIN, T(gui_sweatbox_action_left_traffic), "mlt");
+        act(&o, a->traffic > 0 ? SCT_ON : SCT_PLAIN, T(gui_sweatbox_action_right_traffic), "mrt");
         if (a->st != SBX_ST_TAKEOFF) {
-            act(&o, SCT_PLAIN, "Extend upwind", "ext");
-            act(&o, SCT_PLAIN, "Present heading", "fph");
-            act(&o, SCT_ASK, "Direct to", "dct ");
+            act(&o, SCT_PLAIN, T(gui_sweatbox_action_extend_upwind), "ext");
+            act(&o, SCT_PLAIN, T(gui_sweatbox_action_present_heading), "fph");
+            act(&o, SCT_ASK, T(gui_sweatbox_action_direct), "dct ");
         }
         break;
     case SBX_ST_CROSSWIND:
-        act(&o, SCT_FIRST, "Turn downwind", "td");
-        act(&o, SCT_PLAIN, "Extend crosswind", "ext");
+        act(&o, SCT_FIRST, T(gui_sweatbox_action_turn_downwind), "td");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_extend_crosswind), "ext");
         rounds(&o);
-        act(&o, SCT_PLAIN, "Turn by a 270", "m2");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_turn_270), "m2");
         break;
     case SBX_ST_DOWNWIND:
-        act(&o, SCT_FIRST, "Turn base", "tb");
-        act(&o, SCT_PLAIN, "Extend downwind", "ext");
-        act(&o, SCT_PLAIN, "Short approach", "msa");
-        act(&o, SCT_PLAIN, "Turn by a 270", "m2");
+        act(&o, SCT_FIRST, T(gui_sweatbox_action_turn_base), "tb");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_extend_downwind), "ext");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_short_approach), "msa");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_turn_270), "m2");
         rounds(&o);
-        act(&o, SCT_PLAIN, "Normal approach", "mna");
-        act(&o, SCT_ASK, "Pattern size", "ps ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_normal_approach), "mna");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_pattern_size), "ps ");
         break;
     case SBX_ST_BASE:
-        act(&o, SCT_PLAIN, "Go around", "ga");
-        act(&o, SCT_PLAIN, "Short approach", "msa");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_go_around), "ga");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_short_approach), "msa");
         rounds(&o);
-        act(&o, SCT_PLAIN, "Turn by a 270", "m2");
-        act(&o, SCT_ASK, "Land, hold short", "lahso ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_turn_270), "m2");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_land_hold_short), "lahso ");
         break;
     case SBX_ST_FINAL:
-        act(&o, SCT_PLAIN, "Go around", "ga");
-        act(&o, SCT_ASK, "Land, hold short", "lahso ");
-        act(&o, SCT_PLAIN, "S-turns, left first", "mls");
-        act(&o, SCT_PLAIN, "S-turns, right first", "mrs");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_go_around), "ga");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_land_hold_short), "lahso ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_s_turns_left), "mls");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_s_turns_right), "mrs");
         rounds(&o);
-        act(&o, SCT_PLAIN, "Exit left", "el");
-        act(&o, SCT_PLAIN, "Exit right", "er");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_exit_left), "el");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_exit_right), "er");
         break;
     case SBX_ST_LANDING:
-        act(&o, SCT_PLAIN, "Exit left", "el");
-        act(&o, SCT_PLAIN, "Exit right", "er");
-        act(&o, SCT_PLAIN, "Go around", "ga");
-        act(&o, SCT_PLAIN, "Do not stop clear", "nostop");
-        act(&o, SCT_ASK, "Then taxi", "taxi ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_exit_left), "el");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_exit_right), "er");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_go_around), "ga");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_no_stop), "nostop");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_then_taxi), "taxi ");
         break;
     case SBX_ST_STOPPED:
-        act(&o, SCT_FIRST, "Go", "go");
-        act(&o, SCT_ASK, "Taxi", "taxi ");
-        act(&o, SCT_PLAIN, "Exit left", "el");
-        act(&o, SCT_PLAIN, "Exit right", "er");
+        act(&o, SCT_FIRST, T(gui_sweatbox_action_go), "go");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_taxi), "taxi ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_exit_left), "el");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_exit_right), "er");
         break;
     case SBX_ST_CLEARING:
-        act(&o, SCT_ASK, "Then taxi", "taxi ");
-        act(&o, SCT_PLAIN, "Do not stop clear", "nostop");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_then_taxi), "taxi ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_no_stop), "nostop");
         break;
-    case SBX_ST_CLEAR: act(&o, SCT_FIRST, "Taxi", "taxi "); break;
+    case SBX_ST_CLEAR: act(&o, SCT_FIRST, T(gui_sweatbox_action_taxi), "taxi "); break;
     case SBX_ST_FLYING:
-        act(&o, SCT_PLAIN, "Present heading", "fph");
-        act(&o, SCT_ASK, "Direct to", "dct ");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_present_heading), "fph");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_direct), "dct ");
         joins(&o, rw);
-        act(&o, SCT_PLAIN, "Circle left", "orbit l");
-        act(&o, SCT_PLAIN, "Circle right", "orbit r");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_circle_left), "orbit l");
+        act(&o, SCT_PLAIN, T(gui_sweatbox_action_circle_right), "orbit r");
         if (a->helo)
-            act(&o, SCT_PLAIN, "Land here", "land");
+            act(&o, SCT_PLAIN, T(gui_sweatbox_action_land_here), "land");
         break;
     default: break;
     }
@@ -401,10 +404,11 @@ size_t sct_actions(const v2_sbx_aircraft *a, const char *rw, sct_action *out, si
 size_t sct_landings(const v2_sbx_aircraft *a, sct_action out[4])
 {
     static const struct {
-        const char *label, *line;
+        text_ref label;
+        const char *line;
         int kind;
-    } L[4] = {{"Full stop", "fs", SBX_LAND_FULL_STOP}, {"Touch and go", "tg", SBX_LAND_TOUCH_GO},
-              {"Stop and go", "sg", SBX_LAND_STOP_GO}, {"Low approach", "la", SBX_LAND_LOW_APP}};
+    } L[4] = {{TR(gui_sweatbox_action_full_stop), "fs", SBX_LAND_FULL_STOP}, {TR(gui_sweatbox_action_touch_and_go), "tg", SBX_LAND_TOUCH_GO},
+              {TR(gui_sweatbox_action_stop_and_go), "sg", SBX_LAND_STOP_GO}, {TR(gui_sweatbox_action_low_approach), "la", SBX_LAND_LOW_APP}};
     acts o;
     int i;
     switch (a->st) {
@@ -423,7 +427,7 @@ size_t sct_landings(const v2_sbx_aircraft *a, sct_action out[4])
     o.n = 0;
     o.cap = 4;
     for (i = 0; i < 4; i++)
-        act(&o, a->landing == L[i].kind ? SCT_ON : SCT_PLAIN, L[i].label, L[i].line);
+        act(&o, a->landing == L[i].kind ? SCT_ON : SCT_PLAIN, text_get(text_lang_now, L[i].label), L[i].line);
     return o.n;
 }
 
@@ -464,18 +468,17 @@ static void offer(sct_hint *h, const char *text, const char *tail, const char *n
 
 static void offer_command(sct_hint *h, const sbx_cmd *c, const char *alias, const char *tail)
 {
-    char note[SBX_HELP_MAX + 48], name[32];
+    char note[sizeof h->v[0].note], name[32];
     gm_str s;
     gm_str_init(&s, note, sizeof note);
     if (alias != NULL) {
-        gm_str_puts(&s, "as ");
-        gm_str_puts(&s, c->name);
-        gm_str_puts(&s, ". ");
+        gm_str_fmt(&s, T(gui_sweatbox_offer_alias), c->name);
+        gm_str_putc(&s, ' ');
     } else if (c->params[0]) {
         gm_str_puts(&s, strlen(c->params) < 40u ? c->params : "...");
         gm_str_puts(&s, "  ");
     }
-    gm_str_puts(&s, c->help);
+    gm_str_puts(&s, sbx_cmd_what(c, text_lang_now));
     if (alias != NULL) {
         gm_str_init(&s, name, sizeof name);
         gm_str_putn(&s, alias, strcspn(alias, " "));
@@ -546,8 +549,9 @@ static void offer_surfaces(sct_hint *h, const sct_names *x, unsigned kinds, cons
                     lower(e ? s->name2 : s->name, z, sizeof z);
                 if (z[0] != '\0' && begins(z, word, n))
                     offer(h, z, " ",
-                          s->kind == SBX_RUNWAY ? "runway" : s->kind == SBX_TAXIWAY ? "taxiway" : s->kind == SBX_HOLD ? "hold point"
-                          : stand_taken(x, s->name) ? "stand, taken" : "stand, free");
+                          s->kind == SBX_RUNWAY ? T(gui_sweatbox_offer_runway) : s->kind == SBX_TAXIWAY ? T(gui_sweatbox_offer_taxiway)
+                          : s->kind == SBX_HOLD ? T(gui_sweatbox_offer_hold) : stand_taken(x, s->name) ? T(gui_sweatbox_offer_stand_taken)
+                          : T(gui_sweatbox_offer_stand_free));
             }
         }
 }
@@ -621,7 +625,7 @@ static void offer_value(sct_hint *h, const sct_names *x, const sbx_cmd *c, const
         if (n > 0 && word[0] == '@')
             offer_surfaces(h, x, 1u << SBX_PARKING, word, n);
         else if (n == 0)
-            offer(h, "@", "", "a stand");
+            offer(h, "@", "", T(gui_sweatbox_offer_stand));
     } else if (part_is(p, pn, "PATH")) {
         offer_surfaces(h, x, n > 0 && word[0] == '@' ? 1u << SBX_PARKING : 1u << SBX_TAXIWAY | 1u << SBX_RUNWAY, word, n);
     } else if (part_is(p, pn, "POINTS"))
@@ -760,7 +764,7 @@ void sct_complete(const char *line, size_t cursor, const sct_names *x, sct_hint 
             from += m + 1u;
         }
         if (part_is(h->cmd->params + h->p0, h->p1 - h->p0, "PATH") && wn == 0)
-            offer(h, "hs", " ", "hold short of these");
+            offer(h, "hs", " ", T(gui_sweatbox_offer_hold_short));
     }
 }
 
@@ -803,7 +807,7 @@ int sct_next(const char **at, char to[16], char *cmd, size_t cap, char *err, siz
         const char *from = *at + strspn(*at, " \t");
         *at = sbx_cmd_split(*at, one, sizeof one);
         if (one[0] == '\0' && from[0] != '\0' && from[0] != ';') { /* it did not fit */
-            copy(err, ecap, "That is too long.");
+            copy(err, ecap, T(gui_sweatbox_line_too_long));
             return -1;
         }
         rest = one;
@@ -816,16 +820,12 @@ int sct_next(const char **at, char to[16], char *cmd, size_t cap, char *err, siz
             continue;
         n = strlen(rest);
         if (n >= cap) {
-            copy(err, ecap, "That is too long.");
+            copy(err, ecap, T(gui_sweatbox_line_too_long));
             return -1;
         }
         memcpy(cmd, rest, n + 1u);
         if (sct_for_aircraft(cmd) && to[0] == '\0') {
-            gm_str s;
-            gm_str_init(&s, err, ecap);
-            gm_str_puts(&s, "\"");
-            gm_str_putn(&s, cmd, strcspn(cmd, " "));
-            gm_str_puts(&s, "\" is for an aircraft: select one, or write its callsign and a comma in front.");
+            (void)text_snprintf(err, ecap, T(gui_sweatbox_line_for_aircraft), (int)strcspn(cmd, " "), cmd);
             return -1;
         }
         return 1;

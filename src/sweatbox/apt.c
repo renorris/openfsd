@@ -20,12 +20,18 @@
 
 /* ---- issues --------------------------------------------------------------- */
 
-void sbx_issues_init(sbx_issues *l) { memset(l, 0, sizeof *l); }
+void sbx_issues_init(sbx_issues *l)
+{
+    memset(l, 0, sizeof *l);
+    l->lang = text_lang_now;
+}
 
 void sbx_issues_free(sbx_issues *l)
 {
+    text_lang lang = l->lang;
     free(l->v);
     sbx_issues_init(l);
+    l->lang = lang;
 }
 
 /* The next issue, its text still to come. NULL: only counted, or no list. */
@@ -60,7 +66,7 @@ static void set_issue(sbx_issue *is, int code, int line, int surface, int point,
     is->surface = surface;
     is->point = point;
     is->other = other;
-    vsnprintf(is->text, sizeof is->text, fmt, ap);
+    text_vsnprintf(is->text, sizeof is->text, fmt, ap);
     sbxt_mend(is->text, sizeof is->text);
 }
 
@@ -362,6 +368,12 @@ static int runway_end_ok(const char *s)
     if (s[k] != '\0' && strchr("LRC", sbxt_up(s[k])) != NULL)
         k++;
     return s[k] == '\0';
+}
+
+const char *sbx_full_name(const sbx_surface *s, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s%s%s", s->name, s->name2[0] != '\0' ? "/" : "", s->name2);
+    return out;
 }
 
 int sbx_name_ok(sbx_kind kind, const char *name, int apt)

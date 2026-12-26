@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/text.h"
+#include "text/server.h"
 #include "v2srv/internal.h"
 #include "v2srv/p2p.h"
 
@@ -31,9 +33,8 @@ static void strike(v2s_sess *s, int n)
     s->bad += n;
     if (s->bad > BAD_LIMIT && s->state != VS_CLOSING) {
         v->st.abuse_closes++;
-        log_warn("v2: %s (%016llx) from %s dropped: too many refused messages", s->label, (unsigned long long)s->id,
-                 s->ip);
-        v2s_fatal(s, V2_EC_RATE_LIMITED, 0, "Too many refused messages");
+        log_warn(TE(server_v2_log_dropped_refused_messages), s->label, (unsigned long long)s->id, s->ip);
+        v2s_fatal(s, V2_EC_RATE_LIMITED, 0, TR(server_v2_error_too_many_refused));
     }
 }
 
@@ -59,7 +60,7 @@ int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject)
      * over the burst, faster than strikes decay) ends the session. */
     v->st.rate_limited++;
     v->st.writes_limited++;
-    refuse(s, V2_EC_RATE_LIMITED, type, subject, "Too many changes; try again shortly");
+    refuse(s, V2_EC_RATE_LIMITED, type, subject, TL(s->lang, server_v2_error_too_many_changes));
     return 0;
 }
 
@@ -67,7 +68,7 @@ int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject)
 static int fix_from(v2s_sess *s, uint64_t *from, uint32_t type)
 {
     if (*from != 0 && *from != s->id) {
-        refuse(s, V2_EC_SOURCE_INVALID, type, 0, "Source invalid");
+        refuse(s, V2_EC_SOURCE_INVALID, type, 0, TL(s->lang, server_v2_error_source_invalid));
         return 0;
     }
     *from = s->id;
@@ -208,13 +209,14 @@ static int route_dest(v2s_sess *s, const v2_dest *d, const v2_msg *m)
         return 0;
     case V2_DEST_SESSION:
         if (to_session(s, d->session, m) != 0) {
-            v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, d->session, NULL, "No such session");
+            v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, d->session, NULL,
+                      TL(s->lang, server_v2_error_no_such_session));
             return V2_EC_NO_SUCH_SESSION;
         }
         return 0;
     case V2_DEST_ALL:
         if (!is_supervisor(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Broadcasts need a supervisor");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_broadcast_supervisor));
             return V2_EC_NOT_AUTHORIZED;
         }
         deliver_all(s, m, ALL_ANY);
@@ -224,21 +226,21 @@ static int route_dest(v2s_sess *s, const v2_dest *d, const v2_msg *m)
         break;
     case V2_DEST_ALL_ATC:
         if (m->type != V2_MSG_TEXT && !is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_controllers_only));
             return V2_EC_NOT_AUTHORIZED;
         }
         deliver_all(s, m, ALL_ATC);
         break;
     case V2_DEST_ALL_PILOTS:
         if (!is_atc(s) && !is_supervisor(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_controllers_only));
             return V2_EC_NOT_AUTHORIZED;
         }
         deliver_all(s, m, ALL_PILOTS);
         break;
     case V2_DEST_ATC_CHAT:
         if (!is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_controllers_only));
             return V2_EC_NOT_AUTHORIZED;
         }
         deliver_in_view(s, m, 1);
@@ -304,7 +306,8 @@ static void on_query(v2s_sess *s, v2_msg *m)
             if (t == NULL && to_remote(v, q->target, &fq) == 0)
                 return; /* the subject's edge answers */
             if (t == NULL || t->fp == NULL) {
-                v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->target, NULL, "No flightplan");
+                v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->target, NULL,
+                          TL(s->lang, server_v2_error_no_flight_plan));
                 return;
             }
             {
@@ -383,7 +386,7 @@ static void on_query(v2s_sess *s, v2_msg *m)
         return;
     }
     if (q->to.kind == V2_DEST_ALL && m->type == V2_MSG_QUERY && !is_atc(s)) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_controllers_only));
         return;
     }
     if (q->to.kind == V2_DEST_ALL && m->type == V2_MSG_QUERY) {
@@ -399,7 +402,7 @@ static void on_peer_to_peer(v2s_sess *s, v2_msg *m, uint64_t *from, uint64_t to)
     if (!fix_from(s, from, m->type))
         return;
     if (to_session(s, to, m) != 0)
-        v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, to, NULL, "No such session");
+        v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, to, NULL, TL(s->lang, server_v2_error_no_such_session));
 }
 
 static void on_atc_config(v2s_sess *s, v2_msg *m)
@@ -411,11 +414,11 @@ static void on_atc_config(v2s_sess *s, v2_msg *m)
     if (!fix_from(s, &c->from, m->type))
         return;
     if (s->role == V2_ROLE_PILOT) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_controllers_only));
         return;
     }
     if (!fsd_facility_allowed(s->rating, c->facility)) {
-        v2s_fatal(s, V2_EC_POSITION_NOT_ALLOWED, m->type, "Invalid position for rating");
+        v2s_fatal(s, V2_EC_POSITION_NOT_ALLOWED, m->type, TR(server_v2_error_position_not_allowed));
         return;
     }
     if (range > (uint32_t)v->cfg.max_vis_range_nm)
@@ -441,11 +444,13 @@ static void on_vis_center(v2s_sess *s, v2_msg *m)
     if (!fix_from(s, &c->from, m->type))
         return;
     if (s->role == V2_ROLE_PILOT) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_controllers_only));
         return;
     }
     if (c->index >= WORLD_MAX_VIS) {
-        v2s_error(s, V2_EC_SYNTAX, m->type, 0, NULL, "Visibility centre index out of range");
+        char why[300];
+        text_snprintf(why, sizeof why, TL(s->lang, server_v2_error_vis_centre_index), WORLD_MAX_VIS);
+        v2s_error(s, V2_EC_SYNTAX, m->type, 0, NULL, why);
         return;
     }
     if (s->slot != WORLD_NONE) {
@@ -466,14 +471,14 @@ static void on_flight_plan(v2s_sess *s, v2_msg *m)
         return;
     if (fp->op == V2_FP_FILE) {
         if (s->role != V2_ROLE_PILOT || (fp->subject != 0 && fp->subject != s->id)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, fp->subject, "Only the pilot files a plan");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, fp->subject, TL(s->lang, server_v2_error_only_pilot_files));
             return;
         }
         fp->subject = s->id;
         subj = s;
     } else if (fp->op == V2_FP_AMEND) {
         if (!is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, fp->subject, "Amendments need a controller");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, fp->subject, TL(s->lang, server_v2_error_amend_controller));
             return;
         }
         subj = v2s_find(v, fp->subject);
@@ -487,11 +492,12 @@ static void on_flight_plan(v2s_sess *s, v2_msg *m)
             }
             if (to_remote(v, fp->subject, m) == 0)
                 return; /* the subject's edge keeps the plan and tells every controller */
-            v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, fp->subject, NULL, "No such session");
+            v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, fp->subject, NULL,
+                      TL(s->lang, server_v2_error_no_such_session));
             return;
         }
     } else {
-        refuse(s, V2_EC_SYNTAX, m->type, 0, "Clients file or amend");
+        refuse(s, V2_EC_SYNTAX, m->type, 0, TL(s->lang, server_v2_error_file_or_amend));
         return;
     }
     if (!v2s_write_ok(s, m->type, fp->subject))
@@ -561,7 +567,7 @@ static void on_fp_query(v2s_sess *s, v2_msg *m)
     if (t == NULL && to_remote(v, q->subject, m) == 0)
         return; /* the subject's edge answers */
     if (t == NULL || t->fp == NULL) {
-        v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->subject, NULL, "No flightplan");
+        v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->subject, NULL, TL(s->lang, server_v2_error_no_flight_plan));
         return;
     }
     {
@@ -583,16 +589,15 @@ static void on_kill(v2s_sess *s, v2_msg *m)
     if (!fix_from(s, &k->from, m->type))
         return;
     if (!is_supervisor(s)) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->target, "Kills need a supervisor");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->target, TL(s->lang, server_v2_error_kill_supervisor));
         return;
     }
     t = v2s_find(v, k->target);
     if (t != NULL && v2s_reachable(t)) {
-        log_info("v2: %s (%016llx) killed %s (%016llx)", s->label, (unsigned long long)s->id, t->label,
-                 (unsigned long long)t->id);
+        log_info(TE(server_v2_log_killed), s->label, (unsigned long long)s->id, t->label, (unsigned long long)t->id);
         (void)v2s_send(t, m);
         v->st.kicks++;
-        v2s_close(t, V2_UNBIND_KILLED, "killed");
+        v2s_close(t, V2_UNBIND_KILLED, TE(server_v2_log_closed_killed));
         return;
     }
     if (v2s_is_fsd(v, k->target)) {
@@ -600,12 +605,12 @@ static void on_kill(v2s_sess *s, v2_msg *m)
         return;
     }
     if (to_remote(v, k->target, m) == 0) {
-        log_info("v2: %s (%016llx) killed %016llx on another edge", s->label, (unsigned long long)s->id,
+        log_info(TE(server_v2_log_killed_on_other_edge), s->label, (unsigned long long)s->id,
                  (unsigned long long)k->target);
         v->st.kicks++;
         return;
     }
-    v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, k->target, NULL, "No such session");
+    v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, k->target, NULL, TL(s->lang, server_v2_error_no_such_session));
 }
 
 typedef struct {
@@ -621,7 +626,7 @@ static void on_voice_message(v2s_sess *s, const v2_msg *m, const uint8_t *p, siz
     const char *why = "";
     uint8_t r;
     if (s->voice == NULL) { /* off, or the client did not say that it has it */
-        refuse(s, V2_EC_UNKNOWN_MESSAGE, m->type, 0, "Not supported by this server");
+        refuse(s, V2_EC_UNKNOWN_MESSAGE, m->type, 0, TL(s->lang, server_v2_error_unsupported));
         return;
     }
     r = v2s_voice_message(s, m, p, n, &why);
@@ -635,27 +640,30 @@ static void on_voice_mute(v2s_sess *s, v2_msg *m)
     const v2_voice_mute *k = &m->u.voice_mute;
     v2s_sess *t;
     if (s->voice == NULL) {
-        refuse(s, V2_EC_UNKNOWN_MESSAGE, m->type, k->session, "Not supported by this server");
+        refuse(s, V2_EC_UNKNOWN_MESSAGE, m->type, k->session, TL(s->lang, server_v2_error_unsupported));
         return;
     }
     if (!is_supervisor(s)) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->session, "Mutes need a supervisor");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->session, TL(s->lang, server_v2_voice_mute_supervisor));
         return;
     }
     t = v2s_find(v, k->session);
     if (t != NULL && t->virt != NULL) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->session, "The sweatbox's aircraft have no voice");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->session, TL(s->lang, server_v2_voice_mute_sweatbox));
         return;
     }
     if (t != NULL && v2s_online(t)) {
-        log_info("v2: %s (%016llx) %s %s (%016llx, cid %d) for %lu minutes", s->label, (unsigned long long)s->id,
-                 k->minutes ? "muted" : "unmuted", t->label, (unsigned long long)t->id, t->cid,
-                 (unsigned long)k->minutes);
+        if (k->minutes)
+            log_info(TE(server_v2_log_voice_muted), s->label, (unsigned long long)s->id, t->label,
+                     (unsigned long long)t->id, t->cid, (unsigned long)k->minutes);
+        else
+            log_info(TE(server_v2_log_voice_unmuted), s->label, (unsigned long long)s->id, t->label,
+                     (unsigned long long)t->id, t->cid);
         v2s_voice_mute(v, t, k->minutes, k->reason);
         return;
     }
     if (to_remote(v, k->session, m) != 0)
-        v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, k->session, NULL, "No such session");
+        v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, k->session, NULL, TL(s->lang, server_v2_error_no_such_session));
 }
 
 static int cand_cmp(const void *a, const void *b)
@@ -725,7 +733,7 @@ static void on_label_search(v2s_sess *s, v2_msg *m)
     int32_t alt;
     if (!rate_ok(&s->search_tokens, &s->search_t, v2s_wall_ms(v), SEARCH_RATE_PER_S, SEARCH_BURST)) {
         v->st.rate_limited++;
-        refuse(s, V2_EC_RATE_LIMITED, m->type, 0, "Too many searches");
+        refuse(s, V2_EC_RATE_LIMITED, m->type, 0, TL(s->lang, server_v2_error_too_many_searches));
         return;
     }
     (void)v2s_sbx_call(v, s->id, q->label, slice_make(NULL, 0));
@@ -783,7 +791,7 @@ static void on_label_search(v2s_sess *s, v2_msg *m)
 static void on_pressure_delta(v2s_sess *s, const v2_msg *m)
 {
     if (s->role != V2_ROLE_PILOT || m->u.pdelta.handle != 0) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Only for your own aircraft");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_own_aircraft_only));
         return;
     }
     v2s_pdelta_set(s->srv, s->slot, &s->pd, m->u.pdelta.delta_ft);
@@ -793,7 +801,7 @@ static void on_pressure_delta(v2s_sess *s, const v2_msg *m)
 static void on_ground(v2s_sess *s, const v2_msg *m)
 {
     if (s->role != V2_ROLE_PILOT || m->u.ground.handle != 0) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Only for your own aircraft");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, TL(s->lang, server_v2_error_own_aircraft_only));
         return;
     }
     v2s_ground_set(s->srv, s->slot, m->u.ground.known, m->u.ground.ground_ft);
@@ -805,13 +813,15 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
     long long now = v2s_wall_ms(v);
     world_info in;
     if (s->label_t != 0 && now - s->label_t < LABEL_SET_MIN_MS) {
+        char why[300];
+        text_snprintf(why, sizeof why, TL(s->lang, server_v2_error_label_too_soon), LABEL_SET_MIN_MS / 1000);
         v->st.rate_limited++;
-        refuse(s, V2_EC_RATE_LIMITED, m->type, 0, "Label changed too recently");
+        refuse(s, V2_EC_RATE_LIMITED, m->type, 0, why);
         return;
     }
     s->label_t = now;
     if (!v2s_label_ok(m->u.label_set.label)) {
-        refuse(s, V2_EC_LABEL_INVALID, m->type, 0, "Label invalid");
+        refuse(s, V2_EC_LABEL_INVALID, m->type, 0, TL(s->lang, server_v2_error_label_invalid));
         return;
     }
     /* The plan stays stored under the old label (its window starts now);
@@ -855,7 +865,7 @@ static void send_metar(v2s_sess *s, const char *station, const char *text)
 {
     v2_msg m;
     if (text == NULL) {
-        v2s_error(s, V2_EC_NO_WEATHER, V2_MSG_METAR_REQUEST, 0, station, "No weather profile");
+        v2s_error(s, V2_EC_NO_WEATHER, V2_MSG_METAR_REQUEST, 0, station, TL(s->lang, server_v2_error_no_weather));
         return;
     }
     v2_msg_init(&m, V2_MSG_METAR);
@@ -890,7 +900,7 @@ static void on_metar_request(v2s_sess *s, v2_msg *m)
     memcpy(st, m->u.metar_request.station.p, n);
     st[n] = '\0';
     if (v->cfg.metar == NULL || s->metar_jobs >= V2S_METAR_PER_SESSION || v->metar_inflight >= V2S_METAR_TOTAL) {
-        v2s_error(s, V2_EC_NO_WEATHER, m->type, 0, st, "No weather profile");
+        v2s_error(s, V2_EC_NO_WEATHER, m->type, 0, st, TL(s->lang, server_v2_error_no_weather));
         return;
     }
     q = calloc(1, sizeof *q);
@@ -907,7 +917,7 @@ static void on_metar_request(v2s_sess *s, v2_msg *m)
 static void on_logoff(v2s_sess *s)
 {
     s->release_sectors = 1;
-    v2s_close(s, V2_UNBIND_LOGOFF, "logoff");
+    v2s_close(s, V2_UNBIND_LOGOFF, TE(server_v2_log_closed_logoff));
 }
 
 /* ---- dispatch -------------------------------------------------------------------------------- */
@@ -919,16 +929,18 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     int r;
     v->st.messages_in++;
     if (n > V2_MSG_MAX) {
-        refuse(s, V2_EC_TOO_LARGE, 0, 0, "Message too large");
+        refuse(s, V2_EC_TOO_LARGE, 0, 0, TL(s->lang, server_v2_error_too_large));
         return;
     }
     r = v2_msg_decode(slice_make((const char *)p, n), &m);
     if (r == V2_MSG_UNKNOWN) {
-        refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Unknown message");
+        refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, TL(s->lang, server_v2_error_unknown_message));
         return;
     }
     if (r != V2_MSG_OK) {
-        refuse(s, V2_EC_SYNTAX, 0, 0, v2_status_name(r));
+        char why[256];
+        (void)text_snprintf(why, sizeof why, TL(s->lang, server_v2_error_malformed), v2_status_name(r));
+        refuse(s, V2_EC_SYNTAX, 0, 0, why);
         return;
     }
     if (s->state == VS_HELLO) {
@@ -942,31 +954,38 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             (void)tp_conn_set_caps(s->conn, v2s_caps(s->srv), s->client_caps);
             return;
         }
+        if (m.type == V2_MSG_LANGUAGE) {
+            v2s_on_language(s, &m.u.language);
+            return;
+        }
         if (m.type == V2_MSG_LOGIN) {
             v2s_login(s, &m);
             return;
         }
-        refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Log in first");
+        refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, TL(s->lang, server_v2_error_log_in_first));
         return;
     }
     if (s->state == VS_AUTH) {
-        /* Nothing but LOGIN is meaningful before the answer; a second one is refused. */
+        /* Little else is meaningful before the answer; a second LOGIN is refused. */
+        if (m.type == V2_MSG_LANGUAGE)
+            v2s_on_language(s, &m.u.language);
         if (m.type == V2_MSG_LOGIN)
-            v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, "Already logged in");
+            v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, TR(server_v2_error_already_logged_in));
         return;
     }
     if (s->state != VS_ONLINE)
         return;
     if (!v2s_sbx_piece(s, &m) && !rate_ok(&s->msg_tokens, &s->msg_t, v2s_wall_ms(v), MSG_RATE_PER_S, MSG_BURST)) {
         v->st.rate_limited++;
-        refuse(s, V2_EC_RATE_LIMITED, m.type, 0, "Slow down");
+        refuse(s, V2_EC_RATE_LIMITED, m.type, 0, TL(s->lang, server_v2_error_slow_down));
         return;
     }
     switch (m.type) {
     case V2_MSG_CLIENT_INFO: break;
-    case V2_MSG_LOGIN: v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, "Already logged in"); break;
+    case V2_MSG_LOGIN: v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, TR(server_v2_error_already_logged_in)); break;
     case V2_MSG_LOGOFF: on_logoff(s); break;
     case V2_MSG_LABEL_SET: on_label_set(s, &m); break;
+    case V2_MSG_LANGUAGE: v2s_on_language(s, &m.u.language); break;
     case V2_MSG_LABEL_SEARCH: on_label_search(s, &m); break;
     case V2_MSG_DEVICE_KEY_REGISTER: v2s_devkey_register(s, &m); break;
     case V2_MSG_TEXT: on_text(s, &m); break;
@@ -981,7 +1000,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     case V2_MSG_GROUND: on_ground(s, &m); break;
     case V2_MSG_SECTOR_CLAIM:
         if (!is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, TL(s->lang, server_v2_error_controllers_only));
             break;
         }
         v2s_sector_claim(s, &m.u.sector_claim);
@@ -996,28 +1015,28 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     }
     case V2_MSG_HANDOFF:
         if (!is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, TL(s->lang, server_v2_error_controllers_only));
             break;
         }
         on_peer_to_peer(s, &m, &m.u.handoff.from, m.u.handoff.to);
         break;
     case V2_MSG_POINTOUT:
         if (!is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, TL(s->lang, server_v2_error_controllers_only));
             break;
         }
         on_peer_to_peer(s, &m, &m.u.pointout.from, m.u.pointout.to);
         break;
     case V2_MSG_SQUAWK_ASSIGN:
         if (!is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, TL(s->lang, server_v2_error_controllers_only));
             break;
         }
         on_peer_to_peer(s, &m, &m.u.squawk.from, m.u.squawk.to);
         break;
     case V2_MSG_ATC_DATA:
         if (!is_atc(s)) {
-            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, TL(s->lang, server_v2_error_controllers_only));
             break;
         }
         if (fix_from(s, &m.u.atc_data.from, m.type))
@@ -1049,7 +1068,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     default:
         /* The sweatbox, peer to peer (p2p.c), then server-to-client types. */
         if (!v2s_sbx_message(s, &m) && !v2s_p2p_on_message(s, &m))
-            refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Not supported by this server");
+            refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, TL(s->lang, server_v2_error_unsupported));
         break;
     }
 }
@@ -1101,7 +1120,7 @@ static void fp_reply_remote(v2srv *v, v2s_sess *t, uint64_t to, uint32_t ref_typ
         e.u.error.code = V2_EC_NO_FLIGHT_PLAN;
         e.u.error.ref_type = ref_type;
         e.u.error.subject = t->id;
-        e.u.error.message = slice_cstr("No flightplan");
+        e.u.error.message = slice_cstr(text_get(TEXT_ENGLISH, TR(server_v2_error_no_flight_plan)));
         (void)to_remote(v, to, &e);
         return;
     }
@@ -1166,13 +1185,18 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
         break;
     case V2_MSG_KILL:
         if (m.u.kill.target == to) {
-            log_info("v2: %s (%016llx) killed from another edge by %016llx", t->label, (unsigned long long)t->id,
+            log_info(TE(server_v2_log_killed_from_other_edge), t->label, (unsigned long long)t->id,
                      (unsigned long long)m.u.kill.from);
             (void)v2s_send(t, &m);
             v->st.kicks++;
-            v2s_close(t, V2_UNBIND_KILLED, "killed");
+            v2s_close(t, V2_UNBIND_KILLED, TE(server_v2_log_closed_killed));
             return 0;
         }
+        break;
+    case V2_MSG_ERROR:
+        /* fp_reply_remote on another edge: in the language of who reads it. */
+        if (m.u.error.code == V2_EC_NO_FLIGHT_PLAN)
+            m.u.error.message = slice_cstr(TL(t->lang, server_v2_error_no_flight_plan));
         break;
     case V2_MSG_VOICE_MUTE: /* by a supervisor on another edge, which checked the rating */
         if (m.u.voice_mute.session == to)

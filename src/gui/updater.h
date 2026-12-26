@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/text.h"
 #include "gui/update.h"
 
 typedef struct gupd gupd;
@@ -43,8 +44,8 @@ typedef struct {
     int state;
     char version[GUP_VERSION_MAX];
     int percent; /* downloading: 0..100, -1 unknown */
-    char why[200];
-    char note[160];  /* the last check's outcome, for the Programs window */
+    text_ref why;    /* GUPD_FAILED; else NULL */
+    char note[400];  /* the last check's outcome, for the Programs window */
     unsigned serial; /* changes whenever anything here does */
 } gupd_view;
 
@@ -61,8 +62,8 @@ void gupd_view_get(const gupd *u, gupd_view *v);
  * caller remembers the version (settings update-skip). */
 void gupd_skip(gupd *u);
 /* Put the downloaded release in place of the running one. 0, or -1 with
- * why[] set (the running build stays as it was). */
-int gupd_install(gupd *u, char *why, size_t cap);
+ * *why set (the running build stays as it was). */
+int gupd_install(gupd *u, text_ref *why);
 /* After gupd_install: start the new build. 0 or -1. */
 int gupd_relaunch(gupd *u);
 /* The release's page on GitHub (for a failed update: download it by hand). */

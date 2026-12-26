@@ -104,7 +104,7 @@ LIB_SRC  = $(filter-out src/gui/% src/voice/% src/audio/%,$(sort $(wildcard src/
 # The GUI client's headless half (view model, settings, session, PNG): pure
 # or socket code only, so the unit tests link it; the window half is below.
 GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c src/gui/session.c src/gui/settings.c \
-               src/gui/mapstat.c
+               src/gui/mapstat.c src/gui/lang.c
 # updates, the pure half: version order, release choice, the signed manifest
 GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
 # the user's clients, the pure half: where each is, its row's words, requests from outside

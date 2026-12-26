@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 #include "client.h"
+#include "core/text.h"
 
 #include "sample_gen.h"
 
@@ -33,8 +34,11 @@ static int setup_needed(const char *client_dir, const char *state_dir)
     return client_dir[0] != '\0' && state_dir[0] != '\0' && getenv("OPENFSD_SAMPLE_SETUP") != NULL;
 }
 static const char *const setup_args[] = {"--setup", "a value with \"quotes\""};
+/* For tests only, and so not from locale/. */
+static const char *const setup_text[TEXT_LANGS] = {"Sample Client has to be set up once. Its own window opens now."};
+static const char *const unsupported[TEXT_LANGS] = {"You find them at example.com."};
 static const oan_prepare setup = {
-    setup_needed, "Sample Client has to be set up once. Its own window opens now.", "sample.exe",
+    setup_needed, setup_text, "sample.exe",
     setup_args, sizeof setup_args / sizeof setup_args[0],
 };
 
@@ -45,7 +49,7 @@ const oan_product oan_product_info = {
     args, sizeof args / sizeof args[0],
     refused, sizeof refused / sizeof refused[0],
     5000,
-    "You find them at example.com.",
+    unsupported,
     &setup,
     &start_in,
 };

@@ -11,6 +11,8 @@
 #include <string.h>
 
 #include "client.h"
+#include "core/text.h"
+#include "text/adapters.h"
 #include "voicecore.h"
 
 #define WM_CLOSE_NOW (WM_APP + 1)
@@ -597,8 +599,10 @@ static void hold(int key)
 static void choose_recording(void)
 {
     static wchar_t file[520];     /* large, and one dialog at a time */
-    char was[520];
+    wchar_t filter[128] = L"", title[128];
+    char was[520], t[256];
     OPENFILENAMEW o;
+    size_t n;
     if (W.busy)
         return;
     W.busy = 1;
@@ -606,13 +610,17 @@ static void choose_recording(void)
     (void)wide(was, file, 520);
     if (GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES)
         file[0] = L'\0';
+    (void)text_snprintf(t, sizeof t, T(adapters_voice_atis_recordings), "*.wav");
+    n = wide(t, filter, 128 - 8); /* two strings, and an empty one at the end */
+    memcpy(filter + n + 1u, L"*.wav\0", sizeof L"*.wav\0");
+    (void)wide(T(adapters_voice_atis_choose_title), title, 128);
     memset(&o, 0, sizeof o);
     o.lStructSize = sizeof o;
     o.hwndOwner = W.h;
-    o.lpstrFilter = L"Recordings (*.wav)\0*.wav\0";
+    o.lpstrFilter = filter;
     o.lpstrFile = file;
     o.nMaxFile = 520;
-    o.lpstrTitle = L"A recording of your ATIS";
+    o.lpstrTitle = title;
     /* the client's own files are relative to the current directory: it stays */
     o.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
     if (GetOpenFileNameW(&o) && oan_voice_condition() == VOICE_RUNS) {
@@ -1001,12 +1009,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     } VOICE_END;
     if (oan_voice_check() == 2) { /* what it shows is not true any more, and it cannot paint: the title says so */
         if (!blank) {
+            wchar_t title[128];
             int e;
             blank = 1;
             for (e = 0; e < EDITS; e++)
                 if (GetDlgItem(h, 100 + e) != NULL)
                     (void)ShowWindow(GetDlgItem(h, 100 + e), SW_HIDE);
-            (void)SetWindowTextW(h, L"Voice has stopped working (openfsd)");
+            (void)wide(T(adapters_voice_title_broken), title, 128);
+            (void)SetWindowTextW(h, title);
             (void)InvalidateRect(h, NULL, TRUE);
         }
         if (m == WM_ERASEBKGND) {
@@ -1041,6 +1051,7 @@ DWORD WINAPI oan_voicewin_thread(void *arg)
     void *p = user32("SetThreadDpiAwarenessContext");
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE); /* for the file dialog */
     HMODULE self = NULL;
+    wchar_t title[128];
     WNDCLASSEXW c;
     HWND h;
     MSG m;
@@ -1058,11 +1069,12 @@ DWORD WINAPI oan_voicewin_thread(void *arg)
     c.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     (void)EnumResourceNamesW(NULL, (LPCWSTR)RT_GROUP_ICON, first_icon, (LONG_PTR)&c.hIcon);
     (void)RegisterClassExW(&c);
-    h = CreateWindowExW(WS_EX_APPWINDOW, class_name, L"Voice (openfsd)",
+    (void)wide(T(adapters_voice_title), title, 128);
+    h = CreateWindowExW(WS_EX_APPWINDOW, class_name, title,
                         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME, CW_USEDEFAULT, CW_USEDEFAULT, 500, 400, NULL, NULL,
                         self, NULL);
     if (h == NULL) {
-        oan_log("voice: no window (error %lu)", GetLastError());
+        oan_log(TE(adapters_voice_log_no_window), (unsigned)GetLastError());
         if (SUCCEEDED(com))
             CoUninitialize();
         return 1;

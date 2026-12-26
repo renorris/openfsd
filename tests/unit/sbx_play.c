@@ -3,14 +3,60 @@
 
 #include "sbx_play.h"
 
+#include <stdarg.h>
 #include <string.h>
 
-char play_said[400];       /* the last line a command answered */
+char play_said[SAY_MAX];   /* the last line a command answered */
 unsigned play_lines;       /* and how many */
 char play_heard[4000];     /* what was reported since the last time it was cleared */
 uint32_t play_khz;
 sbx_check play_check;
 unsigned char play_done[200][8], play_refused[200];
+
+int play_like(const char *got, const char *sentence)
+{
+    const char *w = sentence;
+    if (*sentence == '\0')
+        return 1;
+    for (; *w != '\0' && *w != '%'; w++, got++)
+        if (*got != *w)
+            return 0;
+    if (*w == '\0')
+        return *got == '\0';
+    w += 1 + strcspn(w + 1, "cdfgsux"); /* to the end of the placeholder: something is there */
+    if (*w == '\0' || w[1] == '\0')
+        return *w != '\0' && *got != '\0';
+    while (*got != '\0')
+        if (play_like(++got, w + 1))
+            return 1;
+    return 0;
+}
+
+const char *play_text(const char *fmt, ...)
+{
+    static char kept[16][SAY_MAX];
+    static unsigned at;
+    char *out = kept[at++ % 16u];
+    va_list ap;
+    va_start(ap, fmt);
+    text_vsnprintf(out, SAY_MAX, fmt, ap);
+    va_end(ap);
+    return out;
+}
+
+int play_was_heard(const char *sentence)
+{
+    char line[SAY_MAX];
+    const char *p = play_heard;
+    while (*p != '\0') {
+        size_t n = strcspn(p, "\n");
+        snprintf(line, sizeof line, "%.*s", (int)n, p);
+        if (play_like(line, sentence))
+            return 1;
+        p += n + (p[n] == '\n');
+    }
+    return 0;
+}
 
 static void on_line(void *ctx, const char *line)
 {

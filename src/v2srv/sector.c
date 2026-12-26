@@ -21,6 +21,8 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/text.h"
+#include "text/server.h"
 #include "v2srv/internal.h"
 
 #define RENEW_MS 30000
@@ -247,7 +249,7 @@ void v2s_sectors_load(v2srv *v)
     }
     free(rows);
     if (held)
-        log_info("v2: holding %d sectors for their owners to resume", held);
+        log_info(TE(server_v2_log_sectors_held), held);
 }
 
 /* ---- sessions -------------------------------------------------------------------------- */
@@ -344,8 +346,7 @@ static void claim_answer(void *vctx, const v2srv_claim_result *r)
         }
         cache_set(v, &r->row, 0);
         (void)own_add(s, c->name);
-        log_info("v2: %s (%016llx) owns sector %s, term %lld", s->label, (unsigned long long)s->id, c->name,
-                 r->row.term);
+        log_info(TE(server_v2_log_sector_owned), s->label, (unsigned long long)s->id, c->name, r->row.term);
         result(s, c->name, V2_SECTOR_GRANTED, r->row.term, 0, NULL);
         rebind(s);
     } else if (s != NULL && s->state == VS_ONLINE) {
@@ -354,9 +355,9 @@ static void claim_answer(void *vctx, const v2srv_claim_result *r)
             int held = o == NULL ? !r->owner_elsewhere : o->state != VS_ONLINE;
             cache_set(v, &r->row, held);
             result(s, c->name, held ? V2_SECTOR_HELD : V2_SECTOR_DENIED, r->row.term, (uint64_t)r->row.owner_session,
-                   held ? "Held for its owner to resume" : "Sector owned by another session");
+                   held ? TL(s->lang, server_v2_sector_held) : TL(s->lang, server_v2_sector_owned));
         } else {
-            result(s, c->name, V2_SECTOR_DENIED, 0, 0, "Sector authority unavailable");
+            result(s, c->name, V2_SECTOR_DENIED, 0, 0, TL(s->lang, server_v2_sector_unavailable));
         }
     }
     free(c);
@@ -379,17 +380,19 @@ void v2s_sector_claim(v2s_sess *s, const v2_sector_claim *cl)
     name[n] = '\0';
     x = sector_find(v, name);
     if (x != NULL && x->owner == s->id && own_has(s, name)) {
-        result(s, name, V2_SECTOR_GRANTED, x->term, 0, "Already yours");
+        result(s, name, V2_SECTOR_GRANTED, x->term, 0, TL(s->lang, server_v2_sector_already_yours));
         return;
     }
     if (!own_has(s, name) && own_count(s) >= V2S_MAX_SECTORS) {
-        result(s, name, V2_SECTOR_DENIED, 0, 0, "Too many sectors");
+        char why[300];
+        text_snprintf(why, sizeof why, TL(s->lang, server_v2_sector_too_many), V2S_MAX_SECTORS);
+        result(s, name, V2_SECTOR_DENIED, 0, 0, why);
         return;
     }
     if (x != NULL && x->owner != s->id && x->lease_until > now) {
         v2s_sess *o = v2s_find(v, x->owner);
         if (o != NULL && o->state == VS_ONLINE) {
-            result(s, name, V2_SECTOR_DENIED, x->term, x->owner, "Sector owned by another session");
+            result(s, name, V2_SECTOR_DENIED, x->term, x->owner, TL(s->lang, server_v2_sector_owned));
             return;
         }
         if (x->cid == s->cid)
@@ -399,7 +402,7 @@ void v2s_sector_claim(v2s_sess *s, const v2_sector_claim *cl)
         return;
     c = calloc(1, sizeof *c);
     if (c == NULL) {
-        result(s, name, V2_SECTOR_DENIED, 0, 0, "Server busy");
+        result(s, name, V2_SECTOR_DENIED, 0, 0, TL(s->lang, server_v2_sector_busy));
         return;
     }
     c->v = v;
@@ -423,7 +426,8 @@ void v2s_sector_release(v2s_sess *s, const char *name, int notify)
     long long term;
     if (x == NULL || x->owner != s->id || !own_has(s, name)) {
         if (notify)
-            result(s, name, V2_SECTOR_DENIED, x ? x->term : 0, x ? x->owner : 0, "Not your sector");
+            result(s, name, V2_SECTOR_DENIED, x ? x->term : 0, x ? x->owner : 0,
+                   TL(s->lang, server_v2_sector_not_yours));
         return;
     }
     term = x->term;
@@ -490,7 +494,7 @@ static void sectors_resume_now(v2s_sess *s)
             continue;
         x->held = 0;
         renew(v, s, x, now + (long long)v->cfg.sector_grace_ms);
-        result(s, x->name, V2_SECTOR_GRANTED, x->term, 0, "Resumed");
+        result(s, x->name, V2_SECTOR_GRANTED, x->term, 0, TL(s->lang, server_v2_sector_resumed));
         any = 1;
     }
     if (any)
@@ -617,7 +621,7 @@ void v2s_sectors_expire(v2srv *v)
     for (i = 0; i < v->nsectors; i++) {
         v2s_sector *x = &v->sectors[i];
         if (x->used && x->held && now >= x->lease_until) {
-            log_info("v2: sector %s released: its owner did not come back", x->name);
+            log_info(TE(server_v2_log_sector_released), x->name);
             memset(x, 0, sizeof *x); /* the lease lapsed in the authority too */
         }
     }
@@ -663,10 +667,9 @@ static void fp_run(v2s_job *vj)
     case FP_PUT:
         f->rc = store_fp_put(f->db, &f->fp, f->now);
         if (f->rc == STORE_CONFLICT)
-            log_info("v2: the flight plan of %s (cid %d) changed since; this older change is not stored",
-                     f->fp.callsign, f->fp.cid);
+            log_info(TE(server_v2_log_plan_changed_since), f->fp.callsign, f->fp.cid);
         else if (f->rc != 0)
-            log_warn("v2: storing the flight plan of %s (cid %d) failed", f->fp.callsign, f->fp.cid);
+            log_warn(TE(server_v2_log_plan_store_failed), f->fp.callsign, f->fp.cid);
         break;
     case FP_TOUCH:
         f->rc = store_fp_touch(f->db, f->fp.cid, f->fp.callsign, f->fp.session_id, f->now);
@@ -677,7 +680,7 @@ static void fp_run(v2s_job *vj)
     default:
         f->rc = store_fp_purge(f->db, f->since);
         if (f->rc != 0)
-            log_warn("v2: purging expired flight plans failed");
+            log_warn(TE(server_v2_log_plan_purge_failed));
         break;
     }
 }
@@ -745,13 +748,12 @@ out:
 static void fp_attach(v2srv *v, v2s_sess *s, const store_flightplan *fp)
 {
     if (v2s_fp_set_fields(s, slice_cstr(fp->plan), fp->revision > 0 ? (uint32_t)fp->revision : 1u) != 0) {
-        log_warn("v2: the stored flight plan of %s (cid %d) does not parse; not relinked", s->label, s->cid);
+        log_warn(TE(server_v2_log_plan_malformed), s->label, s->cid);
         return;
     }
     s->fp_changed_ms = fp->changed_ms; /* unchanged: a write of it again never beats a newer change */
     v->st.fp_relinked++;
-    log_info("v2: %s (%016llx, cid %d): flight plan relinked (revision %u)", s->label, (unsigned long long)s->id,
-             s->cid, (unsigned)s->fp_rev);
+    log_info(TE(server_v2_log_plan_relinked), s->label, (unsigned long long)s->id, s->cid, (unsigned)s->fp_rev);
     v2s_fp_announce(s);
     v2s_fp_touch(s); /* attached: its window restarts, and it names this session */
 }

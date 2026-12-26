@@ -14,6 +14,7 @@
 #include "core/thread.h"
 #include "crypto/crypto.h"
 #include "db/internal.h"
+#include "text/server.h"
 
 #define BUSY_MS 5000 /* how long a statement waits for another process's write */
 
@@ -141,6 +142,12 @@ static const char *const migrations[] = {
      * their last update. */
     "ALTER TABLE flight_plans ADD COLUMN changed_ms INTEGER NOT NULL DEFAULT 0;"
     "UPDATE flight_plans SET changed_ms = updated_at * 1000;",
+    /* 8: the language an account chose; no row = none chosen. A table of its
+     * own, so that writes of accounts stay what they are in a group whose
+     * members run different releases. */
+    "CREATE TABLE user_languages ("
+    "  cid      INTEGER PRIMARY KEY REFERENCES users(cid) ON DELETE CASCADE,"
+    "  language TEXT    NOT NULL);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == DB_SCHEMA_VERSION ? 1 : -1];
@@ -153,7 +160,7 @@ static int exec(db *d, const char *sql)
 {
     char *err = NULL;
     if (sqlite3_exec(d->h, sql, NULL, NULL, &err) != SQLITE_OK) {
-        log_error("db: %s", err ? err : sqlite3_errmsg(d->h));
+        log_error(TE(server_db_log_failed), err ? err : sqlite3_errmsg(d->h));
         sqlite3_free(err);
         return -1;
     }
@@ -164,7 +171,7 @@ static sqlite3_stmt *prep(db *d, const char *sql)
 {
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(d->h, sql, -1, &st, NULL) != SQLITE_OK) {
-        log_error("db: prepare: %s", sqlite3_errmsg(d->h));
+        log_error(TE(server_db_log_prepare_failed), sqlite3_errmsg(d->h));
         return NULL;
     }
     return st;
@@ -206,7 +213,7 @@ static sqlite3_stmt *q(db *d, const char *sql, const char *types, ...)
         }
         if (rc != SQLITE_OK) {
             va_end(ap);
-            log_error("db: bind: %s", sqlite3_errmsg(d->h));
+            log_error(TE(server_db_log_bind_failed), sqlite3_errmsg(d->h));
             sqlite3_finalize(st);
             return NULL;
         }
@@ -227,7 +234,7 @@ static int done(db *d, sqlite3_stmt *st)
         return 0;
     if (rc == SQLITE_CONSTRAINT)
         return STORE_CONFLICT;
-    log_error("db: %s", sqlite3_errmsg(d->h));
+    log_error(TE(server_db_log_failed), sqlite3_errmsg(d->h));
     return -1;
 }
 
@@ -249,7 +256,7 @@ static int count(db *d, sqlite3_stmt *st, int *out)
         *out = sqlite3_column_int(st, 0);
     sqlite3_finalize(st);
     if (rc != SQLITE_ROW)
-        log_error("db: %s", sqlite3_errmsg(d->h));
+        log_error(TE(server_db_log_failed), sqlite3_errmsg(d->h));
     return rc == SQLITE_ROW ? 0 : -1;
 }
 
@@ -261,7 +268,7 @@ static int one(db *d, sqlite3_stmt *st, int rc)
         return 0;
     if (rc == SQLITE_DONE)
         return STORE_NOT_FOUND;
-    log_error("db: %s", sqlite3_errmsg(d->h));
+    log_error(TE(server_db_log_failed), sqlite3_errmsg(d->h));
     return -1;
 }
 
@@ -271,7 +278,7 @@ static int rows_end(db *d, sqlite3_stmt *st, int rc)
     sqlite3_finalize(st);
     if (rc == SQLITE_DONE || rc == SQLITE_ROW)
         return 0;
-    log_error("db: %s", sqlite3_errmsg(d->h));
+    log_error(TE(server_db_log_failed), sqlite3_errmsg(d->h));
     return -1;
 }
 
@@ -315,6 +322,7 @@ static int user_version(db *d)
 static const int level_schema[] = {
     -1, /* level 0: none */
     7,  /* level 1: the first v2 releases */
+    8,  /* level 2: languages of accounts */
 };
 typedef char level_schema_covers[(int)(sizeof level_schema / sizeof level_schema[0]) == OPENFSD_COMPAT + 1 ? 1 : -1];
 
@@ -334,7 +342,7 @@ int db_migrate(db *d)
         if (v < 0)
             return -1;
         if (v > DB_SCHEMA_VERSION) {
-            log_error("db: schema version %d is newer than this binary (%d)", v, DB_SCHEMA_VERSION);
+            log_error(TE(server_db_log_too_new), v, DB_SCHEMA_VERSION);
             return -1;
         }
         if (d->readonly || v >= n)
@@ -360,7 +368,7 @@ int db_migrate(db *d)
         }
         if (exec(d, "COMMIT") != 0)
             return -1;
-        log_info("db: migrated schema to version %d", ++v);
+        log_info(TE(server_db_log_migrated), ++v);
     }
 }
 
@@ -375,7 +383,7 @@ static int refuse_legacy(db *d, const char *path)
         return 0;
     if (sqlite3_prepare_v2(d->h, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN "
                                  "('users', 'config', 'schema_migrations')", -1, &st, NULL) != SQLITE_OK) {
-        log_error("db: open %s: %s", path, sqlite3_errmsg(d->h));
+        log_error(TE(server_db_log_cannot_open), path, sqlite3_errmsg(d->h));
         return -1;
     }
     found = sqlite3_step(st) == SQLITE_ROW;
@@ -384,9 +392,7 @@ static int refuse_legacy(db *d, const char *path)
      * another server that has just made this database. */
     if (!found || user_version(d) != 0)
         return 0;
-    log_error("db: %s was written by an earlier openfsd release and was left unchanged; convert it with "
-              "\"openfsd migrate --db NEW.db %s\"",
-              path, path);
+    log_error(TE(server_db_log_older_release), path, path);
     return -1;
 }
 
@@ -404,7 +410,7 @@ static int use_wal(db *d)
             break;
         thread_sleep_ms(10);
     }
-    log_error("db: cannot switch to WAL: %s", sqlite3_errmsg(d->h));
+    log_error(TE(server_db_log_no_wal), sqlite3_errmsg(d->h));
     return -1;
 }
 
@@ -429,7 +435,7 @@ store *sqlite_store_open(const store_options *o)
     d->readonly = o->readonly;
     d->target = o->schema > 0 && o->schema <= DB_SCHEMA_VERSION ? o->schema : DB_SCHEMA_VERSION;
     if (sqlite3_open_v2(path, &d->h, flags | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK) {
-        log_error("db: open %s: %s", path, d->h ? sqlite3_errmsg(d->h) : "out of memory");
+        log_error(TE(server_db_log_cannot_open), path, d->h ? sqlite3_errmsg(d->h) : TE(server_db_log_out_of_memory));
         sqlite3_close(d->h);
         free(d);
         return NULL;
@@ -442,7 +448,7 @@ store *sqlite_store_open(const store_options *o)
     }
     if (o->readonly) {
         if (user_version(d) == 0) {
-            log_error("db: %s holds no openfsd data", path);
+            log_error(TE(server_db_log_no_data), path);
             sq_close(&d->base);
             return NULL;
         }
@@ -477,7 +483,7 @@ static int sq_ping(store *s)
         sqlite3_finalize(st);
     }
     if (rc != 0)
-        log_warn("db: health probe failed: %s", sqlite3_errmsg(d->h));
+        log_warn(TE(server_db_log_probe_failed), sqlite3_errmsg(d->h));
     UNLOCK(d);
     return rc;
 }
@@ -1253,6 +1259,46 @@ static int sq_block_list(store *s, int cid, int *out, int cap, int *n)
     return rc;
 }
 
+/* ---- languages ---- */
+
+static int sq_language_set(store *s, int cid, const char *tag)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    if (user_version(d) < 8)
+        rc = STORE_TOO_OLD;
+    else if (tag[0] == '\0')
+        rc = done(d, q(d, "DELETE FROM user_languages WHERE cid = ?", "i", cid));
+    else
+        rc = done_changed(d, q(d,
+                               "INSERT INTO user_languages (cid, language) SELECT cid, ? FROM users WHERE cid = ? "
+                               "ON CONFLICT(cid) DO UPDATE SET language = excluded.language",
+                               "ti", tag, cid));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_language_get(store *s, int cid, char *out, size_t cap)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    if (user_version(d) < 8) {
+        rc = 0; /* nobody can have chosen one yet */
+    } else if ((st = q(d, "SELECT language FROM user_languages WHERE cid = ?", "i", cid)) != NULL) {
+        if ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+            const char *t = (const char *)sqlite3_column_text(st, 0);
+            store_copy_text(out, cap, t, t ? (size_t)sqlite3_column_bytes(st, 0) : 0);
+            rc = SQLITE_DONE;
+        }
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
 /* ---- audit log ---- */
 
 #define AUDIT_COLS "id, at, actor_cid, action, target, detail"
@@ -1457,6 +1503,8 @@ static const store_ops sqlite_ops = {
     .ban_list = sq_ban_list,
     .block_set = sq_block_set,
     .block_list = sq_block_list,
+    .language_set = sq_language_set,
+    .language_get = sq_language_get,
     .audit_append = sq_audit_append,
     .audit_list = sq_audit_list,
     .dump = sq_dump,

@@ -16,10 +16,14 @@
 #include <commctrl.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "glue.h"
+#include "text/adapters.h"
+#include "text/euroscope.h"
 #include "ui.h"
+#include "winutil.h"
 
 enum {
     C_MODE = 1016, C_CALLSIGN = 1037, C_FACILITY = 1018, C_NAME = 1078, C_RATING = 1019, C_CERT = 1079, C_SERVER = 1020,
@@ -154,11 +158,19 @@ static void network_line(wchar_t *out, size_t cap)
 
 void es_ui_state(void)
 {
-    wchar_t t[240];
+    wchar_t t[400];
     if (!d.w || !d.line[2])
         return;
-    oan_clean_wide(es_state_text(), t, 240, 200);
+    oan_clean_wide(es_state_text(), t, 400, 380);
     SetWindowTextW(d.line[2], t);
+}
+
+void es_ui_box(const char *text)
+{
+    wchar_t *t = oan_wide(text);
+    if (t)
+        MessageBoxW(GetActiveWindow(), t, L"EuroScope", MB_OK | MB_ICONINFORMATION);
+    free(t);
 }
 
 /* The modes: the network by its name, and playback. */
@@ -206,7 +218,7 @@ static void box(HWND w, HWND frame, HWND simulator)
     HFONT font = (HFONT)SendMessageW(w, WM_GETFONT, 0, 0);
     int i, left = server ? place(w, server).left : f.left + (a.top - f.top) / 2;
     int step = (b.bottom - a.top) / 3, high = step > 2 ? step - 1 : step, last = s.bottom - (a.top - f.top) / 2 - 2 * high;
-    wchar_t text[200];
+    wchar_t text[200], *hint = oan_wide(T(adapters_account_change)), *missing = oan_wide(T(euroscope_missing_in_connect_window));
     for (i = 0; i < (int)(sizeof gone / sizeof *gone); i++)
         hide(GetDlgItem(w, gone[i]));
     hide(server);
@@ -217,18 +229,16 @@ static void box(HWND w, HWND frame, HWND simulator)
     SetWindowTextW(frame, L"openfsd");
     network_line(text, 200);
     for (i = 0; i < 4; i++) {
-        d.line[i] = CreateWindowExW(0, L"Static",
-                                    i == 0   ? text
-                                    : i == 1 ? L"Change in the openfsd app"
-                                    : i == 3 ? L"Simulator sessions, proxy connections and shift changes are not available on "
-                                               L"openfsd networks."
-                                             : L"",
+        const wchar_t *says = i == 0 ? text : i == 1 ? hint : i == 3 ? missing : NULL;
+        d.line[i] = CreateWindowExW(0, L"Static", says ? says : L"",
                                     WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | (i < 3 ? SS_ENDELLIPSIS : 0), left,
                                     i < 3 ? a.top + i * step : last, f.right - (left - f.left) - left, i < 3 ? high : 2 * high,
                                     w, NULL, GetModuleHandleW(NULL), NULL);
         if (d.line[i])
             SendMessageW(d.line[i], WM_SETFONT, (WPARAM)font, FALSE);
     }
+    free(hint);
+    free(missing);
 }
 
 /* The program has set the dialog up; it is not visible yet. */
@@ -240,7 +250,7 @@ static void opened(HWND w)
     int i;
     memset(&d, 0, sizeof d);
     if (!frame || !group || !simulator) {
-        oan_log("ui: connect dialog: a box is missing, left as it is");
+        oan_log(TE(euroscope_log_box_missing));
         return;
     }
     g = place(w, group);
@@ -249,7 +259,7 @@ static void opened(HWND w)
     for (i = 0; i < ITEMS; i++) {
         d.item[i] = items[i].id ? GetDlgItem(w, items[i].id) : by_text(w, "Static", items[i].label, g.left, g.right);
         if (!d.item[i]) {
-            oan_log("ui: connect dialog: item %d is missing, left as it is", i);
+            oan_log(TE(euroscope_log_item_missing), i);
             memset(&d, 0, sizeof d);
             return;
         }
@@ -297,10 +307,10 @@ void es_ui_init(void)
 {
     const char *net = oan_get_settings()->network;
     if (oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof *dialogs) != 0)
-        oan_log("ui: the connect dialog stays as it is");
+        oan_log(TE(euroscope_log_dialog_as_is));
     if (oan_title_add("#32770", "EuroScope v", net[0] ? net : "openfsd") != 0)
-        oan_log("ui: the window title stays as it is");
+        oan_log(TE(euroscope_log_title_as_is));
     oan_sweatbox_use();
     if (oan_sweatbox_button("#32770", "EuroScope v", &bar) != 0)
-        oan_log("ui: no entry for the sweatbox");
+        oan_log(TE(euroscope_log_no_sweatbox_entry));
 }

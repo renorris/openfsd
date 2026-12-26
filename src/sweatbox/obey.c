@@ -2,16 +2,18 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The commands (cmd.h has the table): what each one asks of the aircraft, and
- * when it cannot be done. The sentences are TWRTrainer's where it has one. */
+ * when it cannot be done. */
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 #define IDENT_S 20.0
 #define SKIP_MAX_S 1800
+#define IN_MAX_S 86400
 
 typedef struct {
     sbx_sim *s;
@@ -21,8 +23,10 @@ typedef struct {
     const char *args;     /* without blanks around it */
     sbx_out_fn out;
     void *ctx;
-    char err[200];
+    char err[400];
 } call;
+
+static text_lang lang(const call *k) { return k->s->cfg.lang; }
 
 /* ---- words ----------------------------------------------------------------------- */
 
@@ -70,21 +74,42 @@ __attribute__((format(printf, 2, 3)))
 #endif
 static void tell(call *k, const char *fmt, ...)
 {
-    char text[400];
+    char text[SAY_MAX];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(text, sizeof text, fmt, ap);
+    text_vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
     sbxt_mend(text, sizeof text);
     if (k->out != NULL)
         k->out(k->ctx, text);
 }
 
-static int no(call *k, const char *text)
+static int no_because(call *k, const char *why)
 {
-    tell(k, "%s", text);
+    tell(k, "%s", why);
     return -1;
 }
+
+static int no(call *k, text_ref why) { return no_because(k, text_get(lang(k), why)); }
+
+/* The same, with what the aircraft is doing now in front. Not for a command that has waited: what several
+ * aircraft answer to it is told once, and has to be the same for that. */
+static int no_now(call *k, text_ref why)
+{
+    if (k->s->queued)
+        return no(k, why);
+    tell(k, TL(lang(k), sweatbox_refused_now), k->c->pub.status, text_get(lang(k), why));
+    return -1;
+}
+
+static int too_long(call *k)
+{
+    tell(k, TL(lang(k), sweatbox_refused_too_long), SBX_LINE_MAX);
+    return -1;
+}
+
+/* The same, with the command itself in the example: "A heading is 0 to 360, for example: fh 120". */
+#define NO_EXAMPLE(k, why) (tell((k), TL(lang(k), why), (k)->cmd->name), -1)
 
 /* A heading as the operator says it, magnetic: 0..360. */
 static int heading(const call *k, const char *w, double *true_deg)
@@ -143,15 +168,17 @@ static void break_off(call *k)
 static int do_taxi(call *k)
 {
     ac *c = k->c;
-    char note[160] = "";
-    if (airborne(c) || c->pub.st == SBX_ST_TAKEOFF)
-        return no(k, "Not taxiing, parked, holding short, holding in position, or landed.");
+    char note[sizeof c->way->note] = "";
+    if (airborne(c))
+        return no_now(k, TR(sweatbox_refused_taxi_when));
+    if (c->pub.st == SBX_ST_TAKEOFF)
+        return no_now(k, TR(sweatbox_refused_taxi_takeoff));
     if (rolling(c) && c->pub.landing != SBX_LAND_FULL_STOP)
-        return no(k, "Not making a full stop. Use \"fs\" first.");
+        return no(k, TR(sweatbox_refused_taxi_full_stop));
     if (strlen(k->args) > SBX_LINE_MAX)
-        return no(k, "Too long.");
+        return too_long(k);
     if (ground_taxi(k->s, c, k->args, k->err, sizeof k->err, note, sizeof note) != 0)
-        return no(k, k->err);
+        return no_because(k, k->err);
     if (c->pub.st == SBX_ST_STOPPED || c->pub.st == SBX_ST_CLEAR)
         c->pub.st = SBX_ST_TAXI;
     c->waiting_go = 0;
@@ -164,8 +191,12 @@ static int do_taxi(call *k)
 static int do_hold(call *k)
 {
     ac *c = k->c;
-    if (airborne(c) || c->way == NULL || c->stop || at_hold(c) >= 0 || c->pub.st == SBX_ST_LANDING)
-        return no(k, "Not taxiing.");
+    if (airborne(c) || c->way == NULL || c->pub.st == SBX_ST_LANDING)
+        return no_now(k, TR(sweatbox_refused_not_taxiing));
+    if (c->stop)
+        return no(k, TR(sweatbox_refused_holding_already));
+    if (at_hold(c) >= 0)
+        return no_now(k, TR(sweatbox_refused_standing_already));
     c->stop = 1;
     return 0;
 }
@@ -175,7 +206,7 @@ static int do_res(call *k)
     ac *c = k->c;
     int h = airborne(c) ? -1 : at_hold(c);
     if (airborne(c))
-        return no(k, "Not holding.");
+        return no_now(k, TR(sweatbox_refused_not_on_ground));
     if (c->pub.st == SBX_ST_STOPPED && c->lahso >= 0) {
         c->lahso = -1;
         c->waiting_go = 0;
@@ -189,16 +220,18 @@ static int do_res(call *k)
     }
     if (h >= 0) {
         if (c->way->hold[h].flags & H_DEPARTURE)
-            return no(k, "Can't resume taxi while holding short of departure runway, use the \"pos\" command.");
+            return no(k, TR(sweatbox_refused_at_departure_runway));
         c->held &= ~(1u << h);
         return 0;
     }
     if (c->pub.st == SBX_ST_FOLLOW) {
         const ac *o = sim_get(k->s, c->behind);
-        tell(k, "Waiting behind %s, goes on by itself. Use \"pass\" to taxi past.", o != NULL ? o->pub.callsign : "traffic");
+        if (o == NULL)
+            return no(k, TR(sweatbox_refused_waiting_behind_traffic));
+        tell(k, TL(lang(k), sweatbox_refused_waiting_behind), o->pub.callsign);
         return -1;
     }
-    return no(k, "Not holding.");
+    return no_now(k, TR(sweatbox_refused_not_holding));
 }
 
 static int do_cross(call *k)
@@ -208,14 +241,16 @@ static int do_cross(call *k)
     int surf, i, dep = 0;
     next_word(k->args, w, sizeof w);
     if (w[0] == '\0')
-        return no(k, "Cross what?");
+        return no(k, TR(sweatbox_refused_cross_what));
     surf = sbx_apt_find(&k->s->apt, SBX_RUNWAY, w, NULL);
     if (surf < 0)
         surf = sbx_apt_find(&k->s->apt, SBX_TAXIWAY, w, NULL);
     if (surf < 0)
         surf = sbx_apt_find(&k->s->apt, SBX_HOLD, w, NULL);
-    if (surf < 0)
-        return no(k, "Runway/taxiway not found in airport file.");
+    if (surf < 0) {
+        tell(k, TL(lang(k), sweatbox_refused_cross_unknown), w);
+        return -1;
+    }
     surf = k->s->g.head[surf];
     if (c->pub.on_ground && c->pub.st == SBX_ST_STOPPED && c->lahso >= 0 && k->s->g.head[c->lahso] == surf)
         return do_res(k);
@@ -232,15 +267,16 @@ static int do_cross(call *k)
             return 0;
         }
     if (dep)
-        return no(k, "Can't resume taxi while holding short of departure runway, use the \"pos\" command.");
-    return no(k, "Not holding short of that runway/taxiway, and not planning to.");
+        return no(k, TR(sweatbox_refused_at_departure_runway));
+    tell(k, TL(lang(k), sweatbox_refused_cross_not_there), w);
+    return -1;
 }
 
 static int do_nostop(call *k)
 {
     ac *c = k->c;
     if (!(on_final(c) || (c->pub.on_ground && (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_CLEARING))))
-        return no(k, "Not landed or on final.");
+        return no_now(k, TR(sweatbox_refused_not_landing));
     c->no_stop = 1;
     return 0;
 }
@@ -249,9 +285,9 @@ static int do_pass(call *k)
 {
     ac *c = k->c;
     if (airborne(c) || c->way == NULL)
-        return no(k, "Not taxiing.");
+        return no_now(k, TR(sweatbox_refused_not_taxiing));
     if (c->behind == 0)
-        return no(k, "Nobody is in the way.");
+        return no(k, TR(sweatbox_refused_nobody_in_front));
     memmove(c->pass + 1, c->pass, sizeof c->pass - sizeof c->pass[0]);
     c->pass[0] = c->behind;
     c->behind = 0;
@@ -272,25 +308,42 @@ static int past_line(const ac *c)
     return 1; /* it began on the runway */
 }
 
+/* It is not on its way to a runway, nor on it: why neither pos nor cto can be. */
+static int not_departing(call *k, text_ref taxi_first)
+{
+    const ac *c = k->c;
+    if (airborne(c))
+        return no_now(k, TR(sweatbox_refused_not_on_ground));
+    if (c->pub.st == SBX_ST_TAKEOFF && !c->abort)
+        return no(k, TR(sweatbox_refused_taking_off));
+    if (c->pub.st == SBX_ST_STOPPED && c->pub.landing == SBX_LAND_STOP_GO)
+        return no_now(k, TR(sweatbox_refused_go_again));
+    return no_now(k, taxi_first);
+}
+
 static int do_pos(call *k)
 {
     ac *c = k->c;
     int h;
     if (airborne(c) || !(c->pub.st == SBX_ST_TAXI || c->pub.st == SBX_ST_HOLD_SHORT || c->pub.st == SBX_ST_FOLLOW ||
                          c->pub.st == SBX_ST_POSITION))
-        return no(k, "Not taxiing or holding short.");
+        return not_departing(k, TR(sweatbox_refused_pos_when));
     if (c->pub.st == SBX_ST_POSITION) {
         if (!c->pub.cleared_takeoff)
-            return no(k, "Not taxiing or holding short.");
+            return no(k, TR(sweatbox_refused_pos_already));
         c->pub.cleared_takeoff = 0;
         c->line_up = 1;
         return 0;
     }
     if (c->way == NULL || c->way->dep_surf < 0)
-        return no(k, "Not on the way to a runway for departure.");
+        return no(k, TR(sweatbox_refused_pos_no_runway));
     h = next_hold(c);
-    if (h >= 0 && !(c->way->hold[h].flags & H_DEPARTURE))
-        return no(k, "Not holding short of or approaching departure runway.");
+    if (h >= 0 && !(c->way->hold[h].flags & H_DEPARTURE)) {
+        if (c->way->hold[h].flags & H_CLEAR)
+            return no(k, TR(sweatbox_refused_pos_clear_first));
+        tell(k, TL(lang(k), sweatbox_refused_pos_not_there), c->way->hold[h].name, c->way->hold[h].name);
+        return -1;
+    }
     c->line_up = 1;
     c->pub.cleared_takeoff = 0;
     return 0;
@@ -300,13 +353,15 @@ static int do_hs(call *k)
 {
     ac *c = k->c;
     unsigned i;
-    if (airborne(c) || !(c->line_up || c->pub.cleared_takeoff) || c->pub.st == SBX_ST_TAKEOFF)
-        return no(k, "Not commanded to position and hold or cleared for takeoff.");
+    if (!airborne(c) && (c->pub.st == SBX_ST_TAKEOFF || (c->pub.st == SBX_ST_POSITION && past_line(c))))
+        return no(k, TR(sweatbox_refused_hs_past));
+    if (airborne(c) || !(c->line_up || c->pub.cleared_takeoff))
+        return no_now(k, TR(sweatbox_refused_hs_when));
     if (past_line(c))
-        return no(k, "Already past the hold line. Use \"ctoc\" or \"taxi\".");
+        return no(k, TR(sweatbox_refused_hs_past));
     for (i = 0; i < c->way->nhold; i++)
         if ((c->way->hold[i].flags & H_DEPARTURE) && c->way->hold[i].s - c->s < stop_ft(ac_fps(c), 5.0))
-            return no(k, "Too late to hold short.");
+            return no(k, TR(sweatbox_refused_hs_late));
     c->line_up = 0;
     c->pub.cleared_takeoff = 0;
     return 0;
@@ -319,13 +374,13 @@ static int clear_takeoff(call *k, int side)
     double hdg = -1.0;
     if (airborne(c) || !(c->pub.st == SBX_ST_TAXI || c->pub.st == SBX_ST_HOLD_SHORT || c->pub.st == SBX_ST_FOLLOW ||
                          c->pub.st == SBX_ST_POSITION))
-        return no(k, "Not taxiing, holding short or in position.");
+        return not_departing(k, TR(sweatbox_refused_cto_when));
     if (c->rw_surf < 0 || (c->way != NULL && c->way->dep_surf < 0) || (c->way == NULL && c->pub.st != SBX_ST_POSITION))
-        return no(k, "No departure runway assigned.");
+        return no(k, TR(sweatbox_refused_cto_no_runway));
     if (side == 0) {
         next_word(k->args, w, sizeof w);
         if (w[0] != '\0' && heading(k, w, &hdg) != 0)
-            tell(k, "Invalid heading, using runway heading.");
+            tell(k, "%s", TL(lang(k), sweatbox_answer_cto_runway_heading));
     }
     c->pub.cleared_takeoff = 1;
     c->pub.traffic = side;
@@ -343,12 +398,12 @@ static int do_ctopp(call *k)
     char w[16];
     double hdg = c->pub.hdg;
     if (c->t->engine != 'H')
-        return no(k, "Not a helo.");
+        return no(k, TR(sweatbox_refused_not_helicopter));
     if (airborne(c) || c->pub.st == SBX_ST_TAKEOFF || c->pub.st == SBX_ST_LANDING || ac_fps(c) > 40.0)
-        return no(k, "Not taxiing, parked or holding short.");
+        return no_now(k, TR(sweatbox_refused_ctopp_when));
     next_word(k->args, w, sizeof w);
     if (w[0] != '\0' && heading(k, w, &hdg) != 0) {
-        tell(k, "Invalid heading, using due north.");
+        tell(k, "%s", TL(lang(k), sweatbox_answer_ctopp_north));
         hdg = to_true(k->s, 360.0);
     }
     fly_lift(k->s, c, hdg);
@@ -359,12 +414,12 @@ static int do_ctoc(call *k)
 {
     ac *c = k->c;
     if (airborne(c) || !(c->pub.cleared_takeoff || c->pub.st == SBX_ST_TAKEOFF))
-        return no(k, "Not cleared for takeoff.");
+        return no(k, TR(sweatbox_refused_not_cleared));
     if (c->pub.st == SBX_ST_TAKEOFF) {
         if (c->abort)
-            return no(k, "Not cleared for takeoff.");
+            return no(k, TR(sweatbox_refused_not_cleared));
         if (c->pub.gs_kt > 0.85 * c->t->rotate_kt)
-            return no(k, "Too fast to stop.");
+            return no(k, TR(sweatbox_refused_ctoc_too_fast));
         c->abort = 1;
     }
     c->pub.cleared_takeoff = 0;
@@ -382,10 +437,10 @@ static int turn(call *k, int dir)
     double hdg;
     int before = c->pub.on_ground && (c->pub.st == SBX_ST_TAKEOFF);
     if (c->pub.on_ground && !before)
-        return no(k, "Not airborne or taking off.");
+        return no_now(k, TR(sweatbox_refused_not_flying));
     next_word(k->args, w, sizeof w);
     if (heading(k, w, &hdg) != 0)
-        return no(k, "Invalid heading.");
+        return NO_EXAMPLE(k, sweatbox_refused_heading);
     if (before) {
         c->dep_hdg = hdg;
         c->pub.traffic = 0;
@@ -413,7 +468,7 @@ static int do_fph(call *k)
 {
     ac *c = k->c;
     if (!airborne(c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     break_off(k);
     c->dep_hdg = -1.0;
     if (c->nav != NAV_LIFT)
@@ -429,12 +484,14 @@ static int do_cm(call *k)
     double alt;
     int up;
     if (c->pub.on_ground && c->pub.st != SBX_ST_TAKEOFF)
-        return no(k, "Not airborne or taking off.");
+        return no_now(k, TR(sweatbox_refused_not_flying));
     next_word(k->args, w, sizeof w);
     if (word_num(w, -2000.0, 60000.0, &alt) != 0)
-        return no(k, "Invalid altitude.");
-    if (alt < sim_field(k->s))
-        return no(k, "Specified altitude is below field elevation.");
+        return no(k, TR(sweatbox_refused_altitude));
+    if (alt < sim_field(k->s)) {
+        tell(k, TL(lang(k), sweatbox_refused_below_field), alt, sim_field(k->s));
+        return -1;
+    }
     if (c->pub.on_ground) {
         c->dep_alt = alt;
         return 0;
@@ -447,10 +504,10 @@ static int do_cm(call *k)
             hdg = rv.course;
         break_off(k);
         fly_heading(c, hdg, 0);
-        tell(k, "Leaves the final, heading %03.0f.", to_mag(k->s, hdg));
+        tell(k, TL(lang(k), sweatbox_answer_leaves_final), to_mag(k->s, hdg));
     }
     if (c->nav == NAV_SPOT)
-        return no(k, "Landing.");
+        return no(k, TR(sweatbox_refused_landing));
     c->hold_alt = alt;
     return 0;
 }
@@ -461,13 +518,13 @@ static int do_spd(call *k)
     char w[16];
     double kt, can;
     if (c->pub.on_ground && c->pub.st != SBX_ST_TAKEOFF)
-        return no(k, "Not airborne or taking off.");
+        return no_now(k, TR(sweatbox_refused_not_flying));
     next_word(k->args, w, sizeof w);
     if (word_num(w, 0.0, 2000.0, &kt) != 0)
-        return no(k, "Invalid speed.");
+        return NO_EXAMPLE(k, sweatbox_refused_speed);
     can = clampd(kt, fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, c->pub.alt_ft));
     if (fabs(can - kt) > 1.0)
-        tell(k, "Unable %.0f knots, flying %.0f.", kt, can);
+        tell(k, TL(lang(k), sweatbox_answer_speed), kt, can);
     c->hold_kt = can;
     return 0;
 }
@@ -482,8 +539,10 @@ static int place(call *k, xy *out)
     next_word(p, b, sizeof b);
     if (a[0] == '@') {
         int i = sbx_apt_find(&k->s->apt, SBX_PARKING, a + 1, NULL);
-        if (i < 0)
-            return no(k, "Unknown parking space.");
+        if (i < 0) {
+            tell(k, TL(lang(k), sweatbox_refused_stand), a + 1);
+            return -1;
+        }
         *out = k->s->g.p[k->s->g.first[i]];
         return 0;
     }
@@ -493,16 +552,20 @@ static int place(call *k, xy *out)
         if (n > 0 && a[n - 1u] == ',')
             a[n - 1u] = '\0';
         if (word_num(a, -89.0, 89.0, &lat) != 0 || word_num(b, -180.0, 180.0, &lon) != 0)
-            return no(k, "Invalid coordinates.");
+            return no(k, TR(sweatbox_refused_coordinates));
         q.lat = lat;
         q.lon = lon;
         *out = sbx_to_xy(&k->s->g.pl, q);
         if (fabs(out->x) > FAR_FT || fabs(out->y) > FAR_FT)
-            return no(k, "Too far away.");
+            return no(k, TR(sweatbox_refused_too_far));
         return 0;
     }
-    if (rw_find(&k->s->g, a, &rv) != 0)
-        return no(k, "Invalid runway.");
+    if (a[0] == '\0')
+        return no(k, TR(sweatbox_refused_place_which));
+    if (rw_find(&k->s->g, a, &rv) != 0) {
+        tell(k, TL(lang(k), sweatbox_refused_runway), a);
+        return -1;
+    }
     *out = rw_at(&rv, rv.thr, 0.0);
     return 0;
 }
@@ -511,7 +574,7 @@ static int do_dct(call *k)
 {
     xy to;
     if (!airborne(k->c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     if (place(k, &to) != 0)
         return -1;
     break_off(k);
@@ -525,8 +588,12 @@ static int find_runway(call *k, rwview *rv)
 {
     char w[16];
     next_word(k->args, w, sizeof w);
-    if (w[0] == '\0' || rw_find(&k->s->g, w, rv) != 0)
-        return no(k, "Invalid runway.");
+    if (w[0] == '\0')
+        return NO_EXAMPLE(k, sweatbox_refused_runway_which);
+    if (rw_find(&k->s->g, w, rv) != 0) {
+        tell(k, TL(lang(k), sweatbox_refused_runway), w);
+        return -1;
+    }
     return 0;
 }
 
@@ -535,13 +602,13 @@ static int enter(call *k, int side, int leg)
     rwview rv;
     ac *c = k->c;
     if (!airborne(c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     if (find_runway(k, &rv) != 0)
         return -1;
     c->dep_hdg = -1.0;
     c->lahso = -1;
     if (pattern_enter(k->s, c, &rv, side != 0 ? side : c->pub.traffic, leg) != 0)
-        return no(k, "Unable.");
+        return no(k, TR(sweatbox_refused_unable));
     return 0;
 }
 
@@ -559,16 +626,16 @@ static int do_app(call *k)
     ac *c = k->c;
     int rc;
     if (!airborne(c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     if (find_runway(k, &rv) != 0)
         return -1;
     c->dep_hdg = -1.0;
     c->lahso = -1;
     rc = pattern_app(k->s, c, &rv);
     if (rc < 0)
-        return no(k, "Unable.");
+        return no(k, TR(sweatbox_refused_unable));
     if (rc > 0)
-        tell(k, "This heading does not lead to the final. Turning to it now.");
+        tell(k, "%s", TL(lang(k), sweatbox_answer_app_turns));
     return 0;
 }
 
@@ -580,11 +647,13 @@ static int do_orbit(call *k)
     next_word(k->args, w, sizeof w);
     dir = upper(w[0]) == 'L' ? -1 : upper(w[0]) == 'R' ? 1 : 0;
     if (!airborne(c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     if (dir == 0)
-        return no(k, "Left or right? Example: \"orbit l\"");
-    if (agl(k) < 300.0 || c->nav == NAV_LIFT || c->nav == NAV_SPOT)
-        return no(k, "Too low to circle.");
+        return no(k, TR(sweatbox_refused_orbit_which));
+    if (c->nav == NAV_SPOT)
+        return no(k, TR(sweatbox_refused_landing));
+    if (agl(k) < 300.0 || c->nav == NAV_LIFT)
+        return no(k, TR(sweatbox_refused_orbit_low));
     if (c->nav == NAV_PATH) {
         break_off(k);
         fly_free(c);
@@ -604,14 +673,16 @@ static int do_land(call *k)
     int park = -1;
     xy to;
     if (c->t->engine != 'H')
-        return no(k, "Not a helo.");
+        return no(k, TR(sweatbox_refused_not_helicopter));
     if (!airborne(c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     next_word(k->args, w, sizeof w);
     if (w[0] != '\0') {
         park = sbx_apt_find(&k->s->apt, SBX_PARKING, w[0] == '@' ? w + 1 : w, NULL);
-        if (park < 0)
-            return no(k, "Unknown parking space.");
+        if (park < 0) {
+            tell(k, TL(lang(k), sweatbox_refused_stand), w[0] == '@' ? w + 1 : w);
+            return -1;
+        }
         to = k->s->g.p[k->s->g.first[park]];
     } else {
         double v = ac_fps(c);
@@ -643,7 +714,7 @@ static int make_traffic(call *k, int side)
         return 0;
     }
     if (!ok)
-        return no(k, "Not taxiing, holding short, in position, taking off or on final.");
+        return no_now(k, TR(sweatbox_refused_traffic_when));
     c->pub.traffic = side;
     c->dep_hdg = -1.0;
     return 0;
@@ -661,8 +732,10 @@ static int landing_type(call *k, int type)
         ok = type == SBX_LAND_FULL_STOP || type == c->pub.landing ||
              (type != SBX_LAND_LOW_APP && ground_rolling_view(k->s, c, &rv) == 0 && rw_u(&rv, c->p) < 0.4 * rv.len);
     }
+    if (!ok && c->pub.on_ground && c->pub.st == SBX_ST_LANDING)
+        return no(k, TR(sweatbox_refused_landing_late));
     if (!ok)
-        return no(k, "Not in pattern or arriving.");
+        return no_now(k, TR(sweatbox_refused_not_arriving));
     if (c->lahso >= 0 && type != SBX_LAND_FULL_STOP)
         c->lahso = -1;
     if (c->pub.st == SBX_ST_STOPPED && type == SBX_LAND_FULL_STOP) { /* leaves the runway after all */
@@ -684,7 +757,7 @@ static int do_sg(call *k)
     int secs = -1;
     next_word(k->args, w, sizeof w);
     if (w[0] != '\0' && slice_to_int(slice_cstr(w), 0, 3600, &secs) != 0)
-        return no(k, "Invalid number of seconds.");
+        return no(k, TR(sweatbox_refused_sg_seconds));
     if (landing_type(k, SBX_LAND_STOP_GO) != 0)
         return -1;
     k->c->sg_s = secs;
@@ -699,7 +772,7 @@ static int do_go(call *k)
 {
     ac *c = k->c;
     if (airborne(c) || c->pub.st != SBX_ST_STOPPED || c->pub.landing != SBX_LAND_STOP_GO)
-        return no(k, "Not stopping on runway.");
+        return no_now(k, TR(sweatbox_refused_not_stopped));
     c->pause_s = 0.0;
     ground_begin_roll(k->s, c);
     return 0;
@@ -709,11 +782,12 @@ static int do_ga(call *k)
 {
     ac *c = k->c;
     if (c->pub.on_ground)
-        return no(k, c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED || c->pub.st == SBX_ST_CLEARING ? "Already landed."
-                                                                                                           : "Not on final.");
+        return c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED || c->pub.st == SBX_ST_CLEARING
+                   ? no(k, TR(sweatbox_refused_already_landed))
+                   : no_now(k, TR(sweatbox_refused_not_on_final));
     if (!on_final(c) && !(c->nav == NAV_PATH && c->leg == SBX_ST_FINAL && c->pub.st == SBX_ST_BASE))
-        return no(k, "Not on final.");
-    pattern_go_around(k->s, c, NULL);
+        return no_now(k, TR(sweatbox_refused_not_on_final));
+    pattern_go_around(k->s, c, AROUND_TOLD);
     return 0;
 }
 
@@ -721,25 +795,25 @@ static int do_ext(call *k)
 {
     ac *c = k->c;
     if (!in_pattern(c))
-        return no(k, "Not in pattern.");
+        return no_now(k, TR(sweatbox_refused_not_in_pattern));
     if (c->leg != SBX_ST_UPWIND && c->leg != SBX_ST_CROSSWIND && c->leg != SBX_ST_DOWNWIND)
-        return no(k, "Can only extend upwind, crosswind or downwind leg.");
+        return no_now(k, TR(sweatbox_refused_ext_leg));
     c->extend = 1;
     c->turn_now = 0;
     return 0;
 }
 
-static int turn_leg(call *k, int leg, const char *not_there)
+static int turn_leg(call *k, int leg, text_ref not_there)
 {
     ac *c = k->c;
     if (!in_pattern(c))
-        return no(k, "Not in pattern.");
+        return no_now(k, TR(sweatbox_refused_not_in_pattern));
     if (c->leg != leg)
-        return no(k, not_there);
+        return no_now(k, not_there);
     if (leg == SBX_ST_DOWNWIND) {
         rwview rv;
         if (ground_rolling_view(k->s, c, &rv) == 0 && rw_u(&rv, c->p) > rv.thr)
-            return no(k, "Haven't passed threshold yet.");
+            return no(k, TR(sweatbox_refused_threshold));
     }
     c->turn_now = 1;
     c->extend = 0;
@@ -749,17 +823,17 @@ static int turn_leg(call *k, int leg, const char *not_there)
     return 0;
 }
 
-static int do_tc(call *k) { return turn_leg(k, SBX_ST_UPWIND, "Not on upwind leg of pattern."); }
-static int do_td(call *k) { return turn_leg(k, SBX_ST_CROSSWIND, "Not on crosswind leg of pattern."); }
-static int do_tb(call *k) { return turn_leg(k, SBX_ST_DOWNWIND, "Not on downwind leg of pattern."); }
+static int do_tc(call *k) { return turn_leg(k, SBX_ST_UPWIND, TR(sweatbox_refused_not_on_upwind)); }
+static int do_td(call *k) { return turn_leg(k, SBX_ST_CROSSWIND, TR(sweatbox_refused_not_on_crosswind)); }
+static int do_tb(call *k) { return turn_leg(k, SBX_ST_DOWNWIND, TR(sweatbox_refused_not_on_downwind)); }
 
 static int do_msa(call *k)
 {
     ac *c = k->c;
     if (!in_pattern(c))
-        return no(k, "Not in pattern.");
+        return no_now(k, TR(sweatbox_refused_not_in_pattern));
     if (c->leg == SBX_ST_FINAL)
-        return no(k, "Already on final.");
+        return no(k, TR(sweatbox_refused_already_on_final));
     c->short_app = 1;
     c->extend = 0;
     c->want_270 = 0;
@@ -770,9 +844,9 @@ static int do_mna(call *k)
 {
     ac *c = k->c;
     if (c->nav == NAV_PATH && c->leg == SBX_ST_FINAL && c->pub.st == SBX_ST_BASE)
-        return no(k, "Already turning in.");
+        return no(k, TR(sweatbox_refused_turning_in));
     if (!in_pattern(c))
-        return no(k, "Not in pattern.");
+        return no_now(k, TR(sweatbox_refused_not_in_pattern));
     c->short_app = 0;
     return 0;
 }
@@ -783,11 +857,11 @@ static int do_ps(call *k)
     double nm;
     next_word(k->args, w, sizeof w);
     if (word_num(w, -1e6, 1e6, &nm) != 0)
-        return no(k, "Invalid pattern size.");
+        return no(k, TR(sweatbox_refused_pattern_size));
     if (nm < 0.5)
-        return no(k, "Minimum pattern size is 0.5 nautical miles.");
+        return no(k, TR(sweatbox_refused_pattern_small));
     if (nm > 20.0)
-        return no(k, "Maximum pattern size is 20 nautical miles.");
+        return no(k, TR(sweatbox_refused_pattern_large));
     k->c->ps_nm = nm;
     if (in_pattern(k->c))
         pattern_resize(k->s, k->c);
@@ -797,14 +871,16 @@ static int do_ps(call *k)
 static int full_circle(call *k, int dir)
 {
     ac *c = k->c;
-    if (!airborne(c) || c->nav == NAV_LIFT || c->nav == NAV_SPOT)
-        return no(k, "Not airborne.");
+    if (!airborne(c))
+        return no_now(k, TR(sweatbox_refused_not_airborne));
+    if (c->nav == NAV_SPOT)
+        return no(k, TR(sweatbox_refused_landing));
     if (c->man == MAN_360)
-        return no(k, "Already making a 360.");
+        return no(k, TR(sweatbox_refused_making_360));
     if (c->turn_270)
-        return no(k, "Already making a 270.");
-    if (agl(k) < 300.0)
-        return no(k, "Too low for a 360.");
+        return no(k, TR(sweatbox_refused_making_270));
+    if (agl(k) < 300.0 || c->nav == NAV_LIFT)
+        return no(k, TR(sweatbox_refused_low_360));
     fly_360(k->s, c, dir, 1);
     return 0;
 }
@@ -816,11 +892,11 @@ static int do_m2(call *k)
 {
     ac *c = k->c;
     if (!in_pattern(c))
-        return no(k, "Not in the pattern.");
+        return no_now(k, TR(sweatbox_refused_m2_when));
     if (c->turn_270 || c->want_270)
-        return no(k, "Already making a 270 to the next leg.");
+        return no(k, TR(sweatbox_refused_m2_already));
     if (c->leg == SBX_ST_FINAL)
-        return no(k, "Not set up to make a 270 to the next leg.");
+        return no(k, TR(sweatbox_refused_m2_final));
     c->want_270 = 1;
     c->short_app = 0;
     return 0;
@@ -830,9 +906,9 @@ static int do_no270(call *k)
 {
     ac *c = k->c;
     if (!in_pattern(c))
-        return no(k, "Not in the pattern.");
+        return no_now(k, TR(sweatbox_refused_m2_when));
     if (!c->want_270)
-        return no(k, "Not set up to make a 270 to the next leg.");
+        return no(k, TR(sweatbox_refused_m2_none));
     c->want_270 = 0;
     return 0;
 }
@@ -844,19 +920,19 @@ static int s_turns(call *k, int dir)
     int n = 1;
     next_word(k->args, w, sizeof w);
     if (w[0] != '\0' && slice_to_int(slice_cstr(w), 1, 20, &n) != 0)
-        return no(k, "Invalid number of s-turns.");
+        return NO_EXAMPLE(k, sweatbox_refused_s_turns_count);
     if (!on_final(c))
-        return no(k, "Not on final.");
+        return no_now(k, TR(sweatbox_refused_not_on_final));
     if (c->man == MAN_S)
-        return no(k, "Already making s-turns.");
+        return no(k, TR(sweatbox_refused_s_turns_already));
     if (c->man == MAN_360)
-        return no(k, "Already making a 360.");
+        return no(k, TR(sweatbox_refused_making_360));
     if (c->turn_270)
-        return no(k, "Already making a 270.");
+        return no(k, TR(sweatbox_refused_making_270));
     if (c->turning || c->man != MAN_NONE)
-        return no(k, "Not established on final.");
+        return no_now(k, TR(sweatbox_refused_not_established));
     if (pattern_s_turns(k->s, c, dir, n) != 0) {
-        tell(k, "Not enough distance remaining on final for %d s-turn%s.", n, n == 1 ? "" : "s");
+        tell(k, TNL(lang(k), sweatbox_refused_s_turns_room, n), n);
         return -1;
     }
     return 0;
@@ -875,14 +951,16 @@ static int do_lahso(call *k)
     double t, room, need, v;
     next_word(k->args, w, sizeof w);
     if (w[0] == '\0')
-        return no(k, "Must specify runway to hold short of.");
+        return no(k, TR(sweatbox_refused_lahso_what));
     surf = sbx_apt_find(&k->s->apt, SBX_RUNWAY, w, &end);
-    if (surf < 0 || (x = net_runway(&k->s->g, surf)) == NULL)
-        return no(k, "Runway not found in airport file.");
+    if (surf < 0 || (x = net_runway(&k->s->g, surf)) == NULL) {
+        tell(k, TL(lang(k), sweatbox_refused_no_runway), w);
+        return -1;
+    }
     if (!(arriving(c) || (c->pub.on_ground && c->pub.st == SBX_ST_LANDING && c->way == NULL)) || ground_rolling_view(k->s, c, &rv) != 0)
-        return no(k, "Not in pattern or arriving.");
+        return no_now(k, TR(sweatbox_refused_not_arriving));
     if (surf == c->rw_surf || !seg_cross(rv.o, rw_at(&rv, rv.len, 0.0), x->a, x->b, &t)) {
-        tell(k, "Runway %s and runway %s do not intersect.", runway_of(k), rw_name(&k->s->g, surf, end));
+        tell(k, TL(lang(k), sweatbox_refused_lahso_no_crossing), runway_of(k), rw_name(&k->s->g, surf, end));
         return -1;
     }
     /* room to land and stop before it */
@@ -890,7 +968,7 @@ static int do_lahso(call *k)
     room = t * rv.len - HOLD_RUNWAY_FT - c->t->length_ft / 2.0 - (c->pub.on_ground ? rw_u(&rv, c->p) : rv.thr + aim_ft(&rv, c->t));
     need = v * 1.5 + v * v / (2.0 * 0.85 * c->t->brake * KT);
     if (room < need) {
-        tell(k, "Unable: only %.0f feet to stop before runway %s.", fmax(room, 0.0), rw_name(&k->s->g, surf, end));
+        tell(k, TL(lang(k), sweatbox_refused_lahso_room), fmax(room, 0.0), rw_name(&k->s->g, surf, end));
         return -1;
     }
     c->lahso = surf;
@@ -904,12 +982,12 @@ static int leave_to(call *k, int side)
     if (c->pub.on_ground && c->pub.st == SBX_ST_LANDING) {
         if (c->way != NULL && c->way->req.kind == W_EXIT) {
             if (c->s > c->way->s_off - 60.0)
-                return no(k, "Already leaving the runway.");
+                return no(k, TR(sweatbox_refused_already_leaving));
             ground_no_way(c); /* chooses again */
             c->pause_s = 5.0;
         }
     } else if (!on_final(c) && !(c->nav == NAV_PATH && c->leg == SBX_ST_FINAL && airborne(c)))
-        return no(k, "Not landed or on final.");
+        return no_now(k, TR(sweatbox_refused_not_landing));
     c->exit_side = side;
     return 0;
 }
@@ -927,7 +1005,7 @@ static int squawk(call *k)
     for (i = 0; i < 4 && w[i] >= '0' && w[i] <= '7'; i++)
         v = v * 10 + (w[i] - '0');
     if (i != 4 || w[4] != '\0')
-        return no(k, "Invalid squawk code.");
+        return NO_EXAMPLE(k, sweatbox_refused_squawk);
     k->c->pub.squawk = v;
     return 0;
 }
@@ -969,14 +1047,14 @@ static int do_say(call *k)
         text = rest;
     }
     if (text[0] == '\0')
-        return no(k, "Say what?");
+        return no(k, TR(sweatbox_refused_say_what));
     sim_emit(k->s, SBX_SAY_RADIO, k->id, khz, text);
     return 0;
 }
 
 /* ---- flight plan ------------------------------------------------------------------------------------- */
 
-static int file_plan(call *k, char rules, const char *example)
+static int file_plan(call *k, char rules)
 {
     char type[SBX_TYPE_MAX + 2], alt[16], dep[16], word[64], last[64] = "", route[SBX_ROUTE_MAX + 1];
     const char *p = next_word(k->args, type, sizeof type);
@@ -985,22 +1063,22 @@ static int file_plan(call *k, char rules, const char *example)
     p = next_word(p, alt, sizeof alt);
     p = next_word(p, dep, sizeof dep);
     if (p[0] == '\0') {
-        tell(k, "Not enough parameters. Example: \"%s\"", example);
+        tell(k, TL(lang(k), sweatbox_refused_plan_parameters), k->cmd->example);
         return -1;
     }
     if (word_num(alt, 1.0, 60000.0, &ft) != 0)
-        return no(k, "Invalid altitude.");
+        return no(k, TR(sweatbox_refused_plan_altitude));
     if (ft < 1000.0)
         ft *= 100.0; /* 220: a flight level */
     if (ft > 60000.0)
-        return no(k, "Invalid altitude.");
+        return no(k, TR(sweatbox_refused_plan_altitude));
     route[0] = '\0';
     while (p[0] != '\0') { /* all but the last word are the route */
         p = next_word(p, word, sizeof word);
         if (last[0] != '\0') {
             size_t len = strlen(last);
             if (n + len + 2u > sizeof route)
-                return no(k, "Too long.");
+                return too_long(k);
             if (n > 0)
                 route[n++] = ' ';
             memcpy(route + n, last, len + 1u);
@@ -1014,18 +1092,18 @@ static int file_plan(call *k, char rules, const char *example)
     for (i = 0; route[i] != '\0'; i++)
         route[i] = upper(route[i]);
     if (strlen(type) > SBX_TYPE_MAX || strlen(dep) > 7u || strlen(last) > 7u)
-        return no(k, "The route begins and ends with the airports.");
+        return no(k, TR(sweatbox_refused_plan_airports));
     sbx_sim_amend(k->s, k->id, type, dep, last, (int)ft, rules, route, NULL);
     return 0;
 }
 
-static int do_fp(call *k) { return file_plan(k, 'I', "fp b738 220 kbos lucos sey parch ccc rober kjfk"); }
-static int do_vp(call *k) { return file_plan(k, 'V', "vp c172 8500 kbos dct gps kalb"); }
+static int do_fp(call *k) { return file_plan(k, 'I'); }
+static int do_vp(call *k) { return file_plan(k, 'V'); }
 
 static int do_remarks(call *k)
 {
     if (k->args[0] == '\0')
-        return no(k, "Not enough parameters.");
+        return no(k, TR(sweatbox_refused_remarks_parameters));
     return sbx_sim_amend(k->s, k->id, NULL, NULL, NULL, -1, 0, NULL, k->args);
 }
 
@@ -1039,10 +1117,10 @@ static int do_rename(call *k)
     if (other == k->c)
         return 0;
     if (!callsign_ok(k->s, cs)) {
-        if (other != NULL)
-            tell(k, "%s is taken.", cs);
+        if (callsign_form(cs))
+            tell(k, TL(lang(k), sweatbox_refused_callsign_taken), cs);
         else
-            tell(k, "%s is not a callsign, or taken.", cs);
+            tell(k, TL(lang(k), sweatbox_refused_callsign), cs);
         return -1;
     }
     copy_str(k->c->pub.callsign, sizeof k->c->pub.callsign, cs);
@@ -1054,16 +1132,16 @@ static int do_rename(call *k)
 static int do_p(call *k)
 {
     k->s->st.paused = 1;
-    tell(k, "Paused.");
+    tell(k, "%s", TL(lang(k), sweatbox_answer_paused));
     return 0;
 }
 
 static int do_un(call *k)
 {
     if (k->s->st.ms >= MS_MAX)
-        return no(k, TOO_OLD);
+        return no(k, TR(sweatbox_refused_too_old));
     k->s->st.paused = 0;
-    tell(k, "Unpaused.");
+    tell(k, "%s", TL(lang(k), sweatbox_answer_unpaused));
     return 0;
 }
 
@@ -1077,7 +1155,7 @@ static int do_delall(call *k)
 {
     size_t n = k->s->st.n + k->s->st.nw;
     sbx_sim_delete_all(k->s);
-    tell(k, "%u aircraft deleted.", (unsigned)n);
+    tell(k, TNL(lang(k), sweatbox_answer_deleted, n), (unsigned)n);
     return 0;
 }
 
@@ -1086,10 +1164,16 @@ static int seconds(call *k, int max, int *out, const char **rest)
     char w[16];
     *rest = next_word(k->args, w, sizeof w);
     if (slice_to_int(slice_cstr(w), 1, max, out) != 0) {
-        tell(k, "How many seconds? 1 to %d.", max);
+        tell(k, TL(lang(k), sweatbox_refused_seconds), max);
         return -1;
     }
     return 0;
+}
+
+static int cannot_wait(call *k, const sbx_cmd *cmd)
+{
+    tell(k, TL(lang(k), sweatbox_refused_cannot_wait), cmd->name);
+    return -1;
 }
 
 static int do_in(call *k)
@@ -1099,35 +1183,35 @@ static int do_in(call *k)
     int secs, inner;
     const sbx_cmd *cmd;
     uint32_t id;
-    if (seconds(k, 86400, &secs, &rest) != 0)
+    if (seconds(k, IN_MAX_S, &secs, &rest) != 0)
         return -1;
     /* What will be asked then has to make sense now. */
     p = next_word(rest, w, sizeof w);
     cmd = sbx_cmd_find(w, strlen(w));
     while (cmd != NULL && strcmp(cmd->name, "in") == 0) {
         p = next_word(p, w, sizeof w);
-        if (slice_to_int(slice_cstr(w), 1, 86400, &inner) != 0)
-            return no(k, "How many seconds? 1 to 86400.");
+        if (slice_to_int(slice_cstr(w), 1, IN_MAX_S, &inner) != 0) {
+            tell(k, TL(lang(k), sweatbox_refused_seconds), IN_MAX_S);
+            return -1;
+        }
         p = next_word(p, w, sizeof w);
         cmd = sbx_cmd_find(w, strlen(w));
     }
     if (w[0] == '\0')
-        return no(k, "Which command? Example: \"in 30 cto\"");
+        return no(k, TR(sweatbox_refused_in_which));
     if (cmd == NULL) {
-        tell(k, "Invalid command: %s", w);
+        tell(k, TL(lang(k), sweatbox_refused_command), w);
         return -1;
     }
-    if ((cmd->flags & SBX_C_DESK) || strcmp(cmd->name, "back") == 0 || strcmp(cmd->name, "skip") == 0) {
-        tell(k, "\"%s\" cannot wait.", cmd->name);
-        return -1;
-    }
+    if ((cmd->flags & SBX_C_DESK) || strcmp(cmd->name, "back") == 0 || strcmp(cmd->name, "skip") == 0)
+        return cannot_wait(k, cmd);
     if ((cmd->flags & SBX_C_AIRCRAFT) && k->c == NULL) {
-        tell(k, "\"%s\" needs an aircraft.", cmd->name);
+        tell(k, TL(lang(k), sweatbox_refused_needs_aircraft), cmd->name);
         return -1;
     }
     id = (cmd->flags & SBX_C_AIRCRAFT) ? k->id : 0;
     if (sim_later(k->s, id, k->s->st.ms + (uint32_t)secs * 1000u, rest, 0) != 0)
-        return no(k, "Too many commands are waiting.");
+        return no(k, TR(sweatbox_refused_too_many_wait));
     return 0;
 }
 
@@ -1138,12 +1222,12 @@ static int do_back(call *k)
     if (seconds(k, SBX_REWIND_S, &secs, &rest) != 0)
         return -1;
     if (k->s->queued)
-        return no(k, "\"back\" cannot wait.");
+        return cannot_wait(k, k->cmd);
     got = sbx_sim_rewind(k->s, secs);
     k->c = NULL;
     if (got < 0)
-        return no(k, "There is nothing to go back to.");
-    tell(k, "Went back %d seconds. Paused.", got);
+        return no(k, TR(sweatbox_refused_nothing_before));
+    tell(k, TNL(lang(k), sweatbox_answer_went_back, got), got);
     return 0;
 }
 
@@ -1155,9 +1239,9 @@ static int do_skip(call *k)
     if (seconds(k, SKIP_MAX_S, &secs, &rest) != 0)
         return -1;
     if (k->s->queued)
-        return no(k, "\"skip\" cannot wait.");
+        return cannot_wait(k, k->cmd);
     if ((uint32_t)secs * 1000u > MS_MAX - k->s->st.ms)
-        return no(k, TOO_OLD);
+        return no(k, TR(sweatbox_refused_too_old));
     k->s->depth--;
     for (i = 0; i < secs * 1000 / (int)SBX_STEP_MS; i++)
         sim_advance(k->s, NULL, NULL, 1);
@@ -1165,7 +1249,7 @@ static int do_skip(call *k)
     k->c = NULL;
     for (j = 0; j < k->s->st.n; j++)
         k->s->st.a[j].pub.jumps++;
-    tell(k, "Went on %d seconds.", secs);
+    tell(k, TNL(lang(k), sweatbox_answer_went_on, secs), secs);
     return 0;
 }
 
@@ -1178,9 +1262,14 @@ static int on_off(call *k, int *v)
         *v = 1;
     else if (strcmp(w, "OFF") == 0)
         *v = 0;
-    else if (w[0] != '\0')
-        return no(k, "On or off?");
-    tell(k, "%s is %s.", k->cmd->name, *v ? "on" : "off");
+    else if (w[0] != '\0') {
+        tell(k, TL(lang(k), sweatbox_refused_on_or_off), k->cmd->name, k->cmd->name);
+        return -1;
+    }
+    if (*v)
+        tell(k, TL(lang(k), sweatbox_answer_is_on), k->cmd->name);
+    else
+        tell(k, TL(lang(k), sweatbox_answer_is_off), k->cmd->name);
     return 0;
 }
 
@@ -1194,10 +1283,10 @@ static int do_ops(call *k)
     unsigned a = st->arrivals, d = st->departures;
     double min = st->ms / 60000.0;
     if (st->ms < 1000u)
-        return no(k, "No elapsed time yet!");
+        return no(k, TR(sweatbox_refused_no_time));
     if (a + d == 0)
-        return no(k, "No operations yet!");
-    tell(k, "Elapsed time: %.0f minutes. Total operations: (arr/dep/both) %u/%u/%u - Operations per minute: (arr/dep/both) %.2f/%.2f/%.2f",
+        return no(k, TR(sweatbox_refused_no_operations));
+    tell(k, TL(lang(k), sweatbox_answer_ops),
          min, a, d, a + d, a / min, d / min, (a + d) / min);
     return 0;
 }
@@ -1208,7 +1297,7 @@ static int do_seed(call *k)
     uint64_t v;
     next_word(k->args, w, sizeof w);
     if (slice_to_u64(slice_cstr(w), 10, &v) != 0)
-        return no(k, "Which number? Example: \"seed 7\"");
+        return no(k, TR(sweatbox_refused_seed_which));
     k->s->st.rng = v;
     return 0;
 }
@@ -1221,10 +1310,10 @@ static int do_fhn(call *k)
     double hdg;
     char w[16];
     if (!airborne(c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     next_word(k->args, w, sizeof w);
     if (heading(k, w, &hdg) != 0)
-        return no(k, "Invalid heading.");
+        return NO_EXAMPLE(k, sweatbox_refused_heading);
     break_off(k);
     c->dep_hdg = -1.0;
     c->pub.hdg = c->pub.track = hdg;
@@ -1238,7 +1327,7 @@ static int do_sln(call *k)
 {
     ac *c = k->c;
     if (!airborne(c))
-        return no(k, "Not airborne.");
+        return no_now(k, TR(sweatbox_refused_not_airborne));
     if (do_spd(k) != 0)
         return -1;
     c->pub.gs_kt = c->hold_kt;
@@ -1249,7 +1338,7 @@ static int do_sln(call *k)
 static int do_getcoords(call *k)
 {
     const sbx_ac *p = &k->c->pub;
-    tell(k, "%.5f %.5f, %.0f ft, heading %03.0f, %.0f kt", p->pos.lat, p->pos.lon, p->alt_ft, to_mag(k->s, p->hdg), p->gs_kt);
+    tell(k, TL(lang(k), sweatbox_answer_coordinates), p->pos.lat, p->pos.lon, p->alt_ft, to_mag(k->s, p->hdg), p->gs_kt);
     return 0;
 }
 
@@ -1260,7 +1349,7 @@ static int do_moveto(call *k)
     xy to;
     next_word(next_word(k->args, a, sizeof a), b, sizeof b);
     if (b[0] == '\0')
-        return no(k, "Invalid coordinates.");
+        return no(k, TR(sweatbox_refused_coordinates));
     if (place(k, &to) != 0)
         return -1;
     c->pub.jumps++;
@@ -1288,7 +1377,7 @@ static int do_moveto(call *k)
 
 static int do_appmode(call *k)
 {
-    tell(k, "Nothing to change: approach and tower work the same here.");
+    tell(k, "%s", TL(lang(k), sweatbox_answer_appmode));
     return 0;
 }
 
@@ -1300,12 +1389,12 @@ static int do_setairline(call *k)
     copy_upper(w, sizeof w, w);
     for (i = 0; w[i] != '\0'; i++)
         if (!((w[i] >= 'A' && w[i] <= 'Z')) || i >= 3u)
-            return no(k, "An airline has three letters. Example: \"setairline EIN\"");
+            return no(k, TR(sweatbox_refused_airline));
     if (i != 0 && i != 3u)
-        return no(k, "An airline has three letters. Example: \"setairline EIN\"");
+        return no(k, TR(sweatbox_refused_airline));
     copy_str(k->s->st.airline, sizeof k->s->st.airline, w);
     if (i == 0)
-        tell(k, "Airliners get the airport's airlines again.");
+        tell(k, "%s", TL(lang(k), sweatbox_answer_airlines_again));
     return 0;
 }
 
@@ -1313,7 +1402,7 @@ static int do_setairline(call *k)
 
 static int do_add(call *k)
 {
-    char text[300] = "";
+    char text[600] = "";
     int rc = gen_add(k->s, k->args, text, sizeof text);
     k->c = NULL; /* the others have moved in memory */
     if (text[0] != '\0')
@@ -1390,32 +1479,32 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
     while (n > 0 && blank(p[n - 1u]))
         n--;
     if (n > SBX_LINE_MAX)
-        return no(&k, "Too long.");
+        return too_long(&k);
     memcpy(args, p, n);
     args[n] = '\0';
     k.args = args;
     k.cmd = sbx_cmd_find(word, strlen(word));
     if (k.cmd == NULL) {
-        tell(&k, "Invalid command: %s", word);
+        tell(&k, TL(lang(&k), sweatbox_refused_command), word);
         return -1;
     }
     if (k.cmd->flags & SBX_C_DESK) {
-        tell(&k, "\"%s\" is not a command for the simulation.", k.cmd->name);
+        tell(&k, TL(lang(&k), sweatbox_refused_not_simulation), k.cmd->name);
         return -1;
     }
     k.c = id != 0 ? sim_get(s, id) : NULL;
     if ((k.cmd->flags & SBX_C_AIRCRAFT) && k.c == NULL) {
-        tell(&k, "\"%s\" needs an aircraft.", k.cmd->name);
+        tell(&k, TL(lang(&k), sweatbox_refused_needs_aircraft), k.cmd->name);
         return -1;
     }
     if (!s->have_apt && (k.cmd->group == SBX_G_ADD || k.c != NULL))
-        return no(&k, "No airport loaded.");
+        return no(&k, TR(sweatbox_refused_no_airport));
     if (s->depth == 0 && !s->queued && k.c != NULL) {
         if (sim_first_lines(s, id) != 0)
-            return no(&k, "Its first commands are still being carried out. Try again in a moment.");
+            return no(&k, TR(sweatbox_refused_first_commands));
         k.c = sim_get(s, id);
         if (k.c == NULL)
-            return no(&k, "The aircraft is gone.");
+            return no(&k, TR(sweatbox_refused_gone));
     }
     if (s->depth == 0)
         s->work = WAY_WORK_MAX;

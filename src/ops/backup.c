@@ -13,6 +13,7 @@
 #include "core/thread.h"
 #include "db/backup.h"
 #include "net/fs.h"
+#include "text/server.h"
 
 #define CHECK_EVERY_MS 60000LL    /* how often to look whether one is due */
 #define RETRY_AFTER_MS 300000LL   /* after a failure */
@@ -151,12 +152,12 @@ static void job_run(job *base)
     l.stale = calloc(64, sizeof *l.stale);
     if (l.names == NULL || l.stale == NULL) {
         j->rc = -1;
-        memcpy(j->err, "out of memory", 14);
+        snprintf(j->err, sizeof j->err, "%s", TE(server_backup_log_why_no_memory));
         goto out;
     }
     if (fs_mkdir(j->dir) != 0 || list_backups(j->dir, &l) != 0) {
         j->rc = -1;
-        memcpy(j->err, "cannot create or read the backup directory", 43);
+        snprintf(j->err, sizeof j->err, "%s", TE(server_backup_log_why_directory));
         goto out;
     }
     for (i = 0; i < l.n_stale; i++)
@@ -170,7 +171,7 @@ static void job_run(job *base)
     stamp_name(j->now_unix, j->name);
     if (join(path, sizeof path, j->dir, j->name) != 0) {
         j->rc = -1;
-        memcpy(j->err, "backup path too long", 21);
+        snprintf(j->err, sizeof j->err, "%s", TE(server_backup_log_why_path_too_long));
         goto out;
     }
     t0 = loop_now_us();
@@ -210,15 +211,16 @@ static void job_done(job *base)
         b->st.last_seconds = j->seconds;
         b->st.last_bytes = j->bytes;
         b->next_ms = now + CHECK_EVERY_MS;
-        log_info("backup: wrote %s/%s (%lld bytes, %.2f s)%s", b->dir, j->name, j->bytes, j->seconds,
-                 j->removed ? "; removed older backups" : "");
+        if (j->removed)
+            log_info(TE(server_backup_log_wrote_and_removed), b->dir, j->name, j->bytes, j->seconds);
+        else
+            log_info(TE(server_backup_log_wrote), b->dir, j->name, j->bytes, j->seconds);
     } else if (j->rc == DB_BACKUP_CANCELLED) {
-        log_info("backup: cancelled");
+        log_info(TE(server_backup_log_cancelled));
     } else {
         b->st.failed++;
         b->next_ms = now + RETRY_AFTER_MS;
-        log_error("backup: %s failed: %s (retrying in %lld min)", j->name[0] ? j->name : b->dir, j->err,
-                  RETRY_AFTER_MS / 60000);
+        log_error(TE(server_backup_log_failed), j->name[0] ? j->name : b->dir, j->err, (int)(RETRY_AFTER_MS / 60000));
     }
     mutex_destroy(&j->mu);
     free(j);

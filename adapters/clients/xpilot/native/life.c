@@ -5,6 +5,7 @@
  * ONLINE to the end, and never hears of a reconnect. */
 #include "xp.h"
 #include "ui.h"
+#include "text/xpilot.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -24,10 +25,10 @@ static int g_leaving;               /* logging off: the library takes no new log
 static int g_again;                 /* and one is waiting for that */
 static volatile LONG g_sim_lost;    /* set on any thread */
 
-static const char *network(void)
+static const char *network(void) /* NULL: it has no name */
 {
     const char *n = oan_get_settings()->network;
-    return n != NULL && n[0] ? n : "the network";
+    return n != NULL && n[0] ? n : NULL;
 }
 void note(int kind, const char *text)
 {
@@ -50,7 +51,7 @@ static void set_state(xp_state s, const char *text)
 static void login(void)
 {
     oa_login l;
-    char text[160];
+    char text[400];
     memset(&l, 0, sizeof l);
     l.size = sizeof l;
     l.role = g_observer ? OA_OBSERVER : OA_PILOT;
@@ -61,17 +62,17 @@ static void login(void)
     if (!g_observer && own_fresh())
         (void)oa_set_own(oan_session(), &g_own); /* the login already says where the aircraft is */
     if (oan_connect(&l) == 0) {
-        set_state(ST_CONNECTING, "Connecting");
+        set_state(ST_CONNECTING, T(xpilot_state_connecting));
         return;
     }
     if (g_leaving) { /* the last session is still logging off */
         g_again = 1;
-        set_state(ST_CONNECTING, "Connecting");
+        set_state(ST_CONNECTING, T(xpilot_state_connecting));
         return;
     }
-    (void)snprintf(text, sizeof text, "%s is not a valid callsign. Use 2 to 10 letters and digits.", g_callsign);
+    text_snprintf(text, sizeof text, T(xpilot_message_callsign_invalid), g_callsign);
     note(MSG_ERROR, text);
-    set_state(ST_OFFLINE, "Offline");
+    set_state(ST_OFFLINE, T(xpilot_state_offline));
 }
 
 /* ---- the gates: every way to connect --------------------------------------
@@ -90,7 +91,7 @@ void refuse(void *nm)
         if (nm != NULL)
             g_nm = nm;
         note(MSG_ERROR, oan_refusal()); /* in the client's own window, so no message box (oan_refused) */
-        ui_state(ST_CLOSED, "Stopped");
+        ui_state(ST_CLOSED, T(xpilot_state_stopped));
         ui_voice(0, 0, 0, ""); /* nor is there voice any more */
     } OAN_END;
 }
@@ -166,7 +167,7 @@ void h_fsd_disconnect(void *fsd)
                 oa_disconnect(oan_session());
                 g_leaving = 1;
             }
-            set_state(ST_OFFLINE, g_sim_lost ? "Offline: the connection to X-Plane was lost" : "Offline");
+            set_state(ST_OFFLINE, g_sim_lost ? T(xpilot_state_offline_simulator) : T(xpilot_state_offline));
         }
     } OAN_END;
     o_fsd_disconnect(fsd);
@@ -175,9 +176,9 @@ static void ready(void) /* the window may offer Connect */
 {
     if (g_defaults) {
         g_defaults = 0;
-        note(MSG_INFO, "Your xPilot settings could not be read. This session uses xPilot's defaults; your file was not changed.");
+        note(MSG_INFO, T(xpilot_message_default_settings));
     }
-    ui_state(ST_OFFLINE, "Offline");
+    ui_state(ST_OFFLINE, T(xpilot_state_offline));
     voice_window();
 }
 void life_ready(void)
@@ -204,8 +205,8 @@ void h_nm_disconnect(void *nm)
                 g_leaving = 1;
             }
             g_again = 0;
-            note(MSG_INFO, "Connecting was cancelled.");
-            set_state(ST_OFFLINE, "Offline");
+            note(MSG_INFO, T(xpilot_message_cancelled));
+            set_state(ST_OFFLINE, T(xpilot_state_offline));
         }
     } OAN_END;
     if (!ours)
@@ -236,7 +237,7 @@ static void online(void)
 {
     qstr none;
     memset(&none, 0, sizeof none);
-    set_state(ST_ONLINE, "Online");
+    set_state(ST_ONLINE, T(xpilot_state_online));
     AT(g_nm, NM_FSD + FSD_CONNECTED, uint8_t) = 1;
     f_nm_connected(g_nm);
     f_nm_login(g_nm, &none); /* starts the client's own timers; its login message is caught */
@@ -250,8 +251,9 @@ static void end_session(void) /* the client's own way to end a connection, witho
 }
 static void offline(const oa_event *ev)
 {
-    char text[400], line[400];
-    char why[320];
+    char text[1200], line[1200];
+    char why[820];
+    const char *net = network();
     xp_state was = g_state;
     if (!g_current) { /* the end of a session from before */
         g_leaving = 0;
@@ -270,24 +272,40 @@ static void offline(const oa_event *ev)
     case OA_OFF_REFUSED:
         if (why[0] && why[strlen(why) - 1] == '.')
             why[strlen(why) - 1] = 0;
-        (void)snprintf(text, sizeof text, "%s did not accept the login: %s. Your CID and password are set in the openfsd app.", network(), why[0] ? why : "no reason given");
-        (void)snprintf(line, sizeof line, "Offline: login refused");
+        if (net != NULL && why[0])
+            text_snprintf(text, sizeof text, T(xpilot_message_refused), net, why);
+        else if (net != NULL)
+            text_snprintf(text, sizeof text, T(xpilot_message_refused_no_reason), net);
+        else if (why[0])
+            text_snprintf(text, sizeof text, T(xpilot_message_refused_unnamed), why);
+        else
+            text_snprintf(text, sizeof text, T(xpilot_message_refused_unnamed_no_reason));
+        text_snprintf(line, sizeof line, T(xpilot_state_offline_refused));
         break;
     case OA_OFF_UNREACHABLE:
-        (void)snprintf(text, sizeof text, "%s does not answer. Check your internet connection, or try again later.", network());
-        (void)snprintf(line, sizeof line, "Offline: no answer");
+        if (net != NULL)
+            text_snprintf(text, sizeof text, T(xpilot_message_unreachable), net);
+        else
+            text_snprintf(text, sizeof text, T(xpilot_message_unreachable_unnamed));
+        text_snprintf(line, sizeof line, T(xpilot_state_offline_unreachable));
         break;
     case OA_OFF_KILLED:
         (void)snprintf(text, sizeof text, "%s", why);
-        (void)snprintf(line, sizeof line, "Offline: removed from the network%s%s", why[0] ? ": " : "", why);
+        if (why[0])
+            text_snprintf(line, sizeof line, T(xpilot_state_offline_removed), why);
+        else
+            text_snprintf(line, sizeof line, T(xpilot_state_offline_removed_no_reason));
         break;
     case OA_OFF_REQUESTED:
         text[0] = 0;
-        (void)snprintf(line, sizeof line, "Offline");
+        text_snprintf(line, sizeof line, T(xpilot_state_offline));
         break;
     default:
-        (void)snprintf(text, sizeof text, "The connection ended. %s", why);
-        (void)snprintf(line, sizeof line, "Offline: the connection ended");
+        if (why[0])
+            text_snprintf(text, sizeof text, T(xpilot_message_ended), why);
+        else
+            text_snprintf(text, sizeof text, T(xpilot_message_ended_no_reason));
+        text_snprintf(line, sizeof line, T(xpilot_state_offline_ended));
     }
     if (was != ST_CONNECTING) {
         if (ev->code == OA_OFF_KILLED) { /* makes the client say it was disconnected by force, and why */
@@ -319,12 +337,12 @@ void life_event(const oa_event *ev)
         if (g_state == ST_CONNECTING)
             online();
         else
-            set_state(ST_ONLINE, "Online");
+            set_state(ST_ONLINE, T(xpilot_state_online));
         return;
     case OA_EV_RECONNECTING:
         voice_lost();
         if (g_state == ST_ONLINE)
-            set_state(ST_RECONNECTING, "Reconnecting, your session is kept");
+            set_state(ST_RECONNECTING, T(xpilot_state_reconnecting));
         return;
     case OA_EV_OFFLINE:
         offline(ev);

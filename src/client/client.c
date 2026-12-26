@@ -15,6 +15,7 @@
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "net/udp.h"
+#include "text/client.h"
 #include "transport/driver.h"
 
 /* ---- config ----------------------------------------------------------------------- */
@@ -589,6 +590,30 @@ int v2c_send_msg(v2c *c, const v2_msg *m)
     return 0;
 }
 
+/* What the user reads. A user who chose nothing in the program goes on with
+ * the language of their account on a server that has not read it. */
+static void send_language(v2c *c)
+{
+    v2_msg m;
+    const char *account = c->account_known ? c->account_language : "";
+    if (c->language[0] == '\0' || c->conn == NULL || !(c->server_caps & V2_CAP_LANGUAGE))
+        return;
+    v2_msg_init(&m, V2_MSG_LANGUAGE);
+    m.u.language.chosen = c->language_chosen;
+    m.u.language.tag = slice_cstr(!c->language_chosen && account[0] != '\0' ? account : c->language);
+    (void)v2c_send_msg(c, &m);
+}
+
+void v2c_set_language(v2c *c, const char *tag, int chosen)
+{
+    copy_str(c->language, sizeof c->language, tag != NULL ? tag : "");
+    c->language_chosen = chosen != 0;
+    if (!c->login_due)
+        send_language(c);
+}
+
+const char *v2c_account_language(const v2c *c) { return c->account_known ? c->account_language : NULL; }
+
 static void send_login(v2c *c)
 {
     v2_msg m;
@@ -599,6 +624,8 @@ static void send_login(v2c *c)
     m.u.client_info.cid = c->cfg.cid;
     m.u.client_info.caps = c->cfg.caps;
     (void)v2c_send_msg(c, &m);
+    c->login_due = 0;
+    send_language(c); /* before the login: its answer is in it */
     v2_msg_init(&m, V2_MSG_LOGIN);
     m.u.login.role = c->cfg.role;
     m.u.login.cid = c->cfg.cid;
@@ -632,6 +659,7 @@ static void connect_now(v2c *c, uint64_t now)
 {
     c->conn = tp_endpoint_connect(c->ep, now, c->cfg.servers, c->cfg.nservers, NULL, 0, NULL, 0, c);
     c->server_caps = 0;
+    c->login_due = 0;
     v2c_voice_reset(c);
     if (c->conn == NULL) {
         c->state = C_WAIT;
@@ -955,6 +983,11 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         v2c_voice_tell(c, now);
         copy_slice(c->network, sizeof c->network, m.u.server_info.network);
         break;
+    case V2_MSG_LANGUAGE:
+        copy_slice(c->account_language, sizeof c->account_language, m.u.language.tag);
+        c->account_known = 1;
+        emit_simple(c, V2C_EV_LANGUAGE, 0, NULL);
+        return;
     case V2_MSG_KILL:
         if (m.u.kill.target == c->session || m.u.kill.target == 0) {
             char t[257];
@@ -1006,11 +1039,16 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         c->time_set = 0;
         c->time_kept = c->time_known;
         c->time_samples = 0;
-        if (!c->cfg.look)
+        /* What a server says first is SERVER_INFO, at once. Whether it takes
+         * LANGUAGE is in there, and that comes before the login. */
+        c->login_due = !c->cfg.look && c->language[0] != '\0';
+        if (!c->cfg.look && !c->login_due)
             send_login(c);
         break;
     case TP_EV_MESSAGE:
         on_message(c, ev->data, ev->len, now);
+        if (c->login_due && c->conn != NULL)
+            send_login(c);
         break;
     case TP_EV_DATAGRAM:
         if (ev->dgram_type == V2_DGRAM_STATE)
@@ -1031,6 +1069,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
             c->lost_at = now != 0 ? now : 1u;
         v2c_p2p_offline(c);
         c->server_caps = 0; /* the other server says its own */
+        c->login_due = 0;
         v2c_voice_reset(c);
         c->state = C_CONNECTING;
         emit_simple(c, V2C_EV_FAILOVER, (int)ev->server_index, NULL);
@@ -1112,11 +1151,11 @@ static void v2c_keylog(void *ud, uint64_t dcid, const uint8_t key[32])
     line[n++] = '\n';
     f = fopen(path, "a");
     if (f == NULL) {
-        log_warn("OPENFSD_KEYLOG: cannot open %s", path);
+        log_warn(TE(client_log_keylog_cannot_open), path);
         return;
     }
     if (fwrite(line, 1, n, f) != n)
-        log_warn("OPENFSD_KEYLOG: cannot write %s", path);
+        log_warn(TE(client_log_keylog_cannot_write), path);
     fclose(f);
     crypto_wipe_mem(line, sizeof line);
 }
@@ -1143,6 +1182,8 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
     copy_str(c->label, sizeof c->label, cfg->label ? cfg->label : "");
     copy_str(c->real_name, sizeof c->real_name, cfg->real_name ? cfg->real_name : "");
     copy_str(c->client_name, sizeof c->client_name, cfg->client_name ? cfg->client_name : "");
+    copy_str(c->language, sizeof c->language, cfg->language ? cfg->language : "");
+    c->language_chosen = cfg->language_chosen != 0;
     v2c_set_device(c, cfg->device_secret, cfg->device_name, cfg->device_login, cfg->device_register);
     c->cfg.device_secret = NULL;
     c->cfg.device_name = NULL;
@@ -1150,6 +1191,7 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
     c->cfg.label = NULL;
     c->cfg.real_name = NULL;
     c->cfg.client_name = NULL;
+    c->cfg.language = NULL;
     if (c->cfg.max_aircraft == 0)
         c->cfg.max_aircraft = 8192;
     if (c->cfg.reconnect_min_us == 0)
@@ -1194,7 +1236,7 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
             const char *kl = getenv("OPENFSD_KEYLOG");
             if (kl != NULL && kl[0] != '\0') {
                 tc.keylog = v2c_keylog;
-                log_warn("OPENFSD_KEYLOG is set: writing this client's session keys to %s", kl);
+                log_warn(TE(client_log_keylog_on), kl);
             }
         }
         c->ep = tp_endpoint_new(&tc, now);

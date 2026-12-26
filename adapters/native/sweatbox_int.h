@@ -46,7 +46,7 @@ void osw_asking(int by);
 wchar_t *osw_file_ask(HWND owner, int kind, const wchar_t *name);
 void osw_file_free(wchar_t *path);
 /* All of it, malloc'd, or NULL and the reason in *why. */
-char *osw_file_read(const wchar_t *path, size_t *n, const wchar_t **why);
+char *osw_file_read(const wchar_t *path, size_t *n, const char **why);
 int osw_file_write(const wchar_t *path, const void *data, size_t n); /* 0, or -1 */
 
 #endif

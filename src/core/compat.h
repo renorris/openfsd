@@ -20,11 +20,13 @@
  * holding back newer requests). A group at a lower level refuses it; so
  * that a rolling update stays possible, raise it only after a release that
  * served the older level beside the newer one.
+ *
+ * 1: the first v2 releases. 2: the language of an account.
  */
 #ifndef OPENFSD_CORE_COMPAT_H
 #define OPENFSD_CORE_COMPAT_H
 
-#define OPENFSD_COMPAT 1
+#define OPENFSD_COMPAT 2
 #define OPENFSD_COMPAT_MIN 1
 
 #endif

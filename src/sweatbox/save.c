@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 #define SAVE_HEAD "openfsd sweatbox session "
 #define SAVE_VERSION 2 /* 1 was never in a release */
@@ -40,7 +41,9 @@ typedef struct {
     slice rec;            /* the fields of the record */
     size_t at;            /* where the last one was found */
     const char *bad;      /* the first key that is not good */
+    int why;              /* what is wrong when it is no key: "" is in bad then */
 } io;
+enum { WHY_TOO_MANY = 1, WHY_MEMORY };
 
 /* ---- one field ------------------------------------------------------------------ */
 
@@ -48,6 +51,14 @@ static void wrong(io *f, const char *key)
 {
     if (f->bad == NULL)
         f->bad = key;
+}
+
+static void wrong_record(io *f, int why)
+{
+    if (f->bad == NULL) {
+        f->bad = "";
+        f->why = why;
+    }
 }
 
 /* The value of a key, or nothing. They are in order as a rule: the search goes on
@@ -674,13 +685,13 @@ static const char *check_ac(const sbx_sim *s, const ac *c)
  * (made by another version), is not used: it stops where it is. */
 static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned holds)
 {
-    char err[160];
+    char err[400];
     way *w = NULL;
     waypt q;
     long work = WAY_WORK_MAX;
     int ok = 0;
     if (r->kind != 0) {
-        w = way_plan(&s->g, r, &work, err, sizeof err);
+        w = way_plan(&s->g, r, &work, s->cfg.lang, err, sizeof err);
         if (w != NULL && c->pub.on_ground && fabs(w->len - len) < 1.0 && w->nhold == holds && c->s <= w->len + 1.0) {
             way_at(w, c->s, &c->wi, &q);
             ok = sbx_xy_dist(q.p, c->p) < 1500.0 && (r->rw_surf < 0 || c->rw_surf >= 0 || c->s > w->s_off) &&
@@ -720,7 +731,7 @@ static int read_ac(sbx_sim *s, io *f)
     double len = 0.0;
     unsigned holds = 0;
     if (c == NULL) {
-        wrong(f, "too many");
+        wrong_record(f, WHY_TOO_MANY);
         return -1;
     }
     memset(&r, 0, sizeof r);
@@ -752,7 +763,7 @@ static int read_wait(sbx_sim *s, io *f)
     waitdef *q = calloc(1, sizeof *q);
     memset(&w, 0, sizeof w);
     if (q == NULL) {
-        wrong(f, "memory");
+        wrong_record(f, WHY_MEMORY);
         return -1;
     }
     q->by.refs = 1;
@@ -762,7 +773,7 @@ static int read_wait(sbx_sim *s, io *f)
         return -1;
     }
     if (sim_wait_for(s, q, w.at_ms) != 0) {
-        wrong(f, "too many");
+        wrong_record(f, WHY_TOO_MANY);
         return -1;
     }
     s->st.w[s->st.nw - 1u].told = w.told;
@@ -779,7 +790,7 @@ static int read_later(sbx_sim *s, io *f)
     if (f->bad == NULL && l.id != 0 && sim_get(s, l.id) == NULL)
         wrong(f, "id");
     if (f->bad == NULL && sim_later(s, l.id, l.at_ms, line, l.first) != 0)
-        wrong(f, "too many");
+        wrong_record(f, WHY_TOO_MANY);
     return f->bad == NULL ? 0 : -1;
 }
 
@@ -806,8 +817,24 @@ static int next_record(slice *text, char name[16], slice *rec)
     return 1;
 }
 
+/* What is wrong with a record, and which one it is. */
+static void say_damaged(const io *f, const char *name, int number, text_lang l, char *err, size_t cap)
+{
+    char key[40];
+    if (f->why == WHY_TOO_MANY)
+        text_snprintf(err, cap, TL(l, sweatbox_load_damaged_too_many), name, number);
+    else if (f->why == WHY_MEMORY)
+        text_snprintf(err, cap, TL(l, sweatbox_load_damaged_no_memory), name, number);
+    else {
+        snprintf(key, sizeof key, "%.*s", (int)strcspn(f->bad, "\n"), f->bad);
+        text_snprintf(err, cap, TL(l, sweatbox_load_damaged), name, key, number);
+    }
+    sbxt_mend(err, cap);
+}
+
 static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t cap)
 {
+    text_lang l = t->cfg.lang;
     slice line = {"", 0}, rest;
     char name[16];
     int version = 0, seen_state = 0, records = 1, rc;
@@ -816,33 +843,32 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t ca
     uint64_t bytes = 0;
     io f;
     if (!slice_has_prefix(text, SAVE_HEAD) || !next_record(&text, name, &line)) {
-        copy_str(err, cap, "This is not a saved sweatbox session.");
+        copy_str(err, cap, TL(l, sweatbox_load_not_session));
         return -1;
     }
     if (!sbxt_is_text(text)) {
-        copy_str(err, cap, "This session is damaged: there are characters in it that are no text.");
+        copy_str(err, cap, TL(l, sweatbox_load_not_text));
         return -1;
     }
     rest = slice_drop(line, strlen(SAVE_HEAD) - strlen("openfsd "));
     if (slice_to_int(rest, 1, 1000000, &version) != 0 || version != SAVE_VERSION) {
-        copy_str(err, cap, version > 0 && version < SAVE_VERSION ? "This session was saved by an old version of openfsd and cannot be used any more."
-                                                                 : "This session was saved by a newer version of openfsd.");
+        copy_str(err, cap, version > 0 && version < SAVE_VERSION ? TL(l, sweatbox_load_too_old) : TL(l, sweatbox_load_too_new));
         return -1;
     }
     if (!next_record(&text, name, &line) || strcmp(name, "airport") != 0 || !slice_has_prefix(line, "bytes=") ||
         slice_to_u64(slice_drop(line, 6), 10, &bytes) != 0 || bytes >= text.n) {
-        copy_str(err, cap, "The airport is missing in this session.");
+        copy_str(err, cap, TL(l, sweatbox_load_no_airport));
         return -1;
     }
     if (sbx_airport_read(slice_make(text.p, (size_t)bytes), &a, NULL, NULL) != 0) {
-        copy_str(err, cap, "The airport in this session cannot be read.");
+        copy_str(err, cap, TL(l, sweatbox_load_bad_airport));
         return -1;
     }
     buf_init(&own, SBX_FILE_MAX);
     buf_put(&own, text.p, (size_t)bytes);
     rc = sim_use_airport(t, &a, &own);
     if (rc != 0 || t->apt_text.err) {
-        copy_str(err, cap, net_error(rc));
+        copy_str(err, cap, net_error(rc, l));
         return -1;
     }
     text = slice_drop(text, (size_t)bytes + 1u);
@@ -867,11 +893,11 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t ca
         else if (strcmp(name, "later") == 0)
             read_later(t, &f);
         if (f.bad != NULL) {
-            snprintf(err, cap, "This session is damaged: %s %.*s in record %d.", name, (int)strcspn(f.bad, "\n"), f.bad, records);
+            say_damaged(&f, name, records, l, err, cap);
             return -1;
         }
     }
-    copy_str(err, cap, "This session is not complete.");
+    copy_str(err, cap, TL(l, sweatbox_load_not_complete));
     return -1;
 }
 
@@ -913,7 +939,7 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     cfg.say = NULL;
     t = sbx_sim_new(&cfg);
     if (t == NULL) {
-        copy_str(err, cap, "Out of memory.");
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_load_no_memory));
         return -1;
     }
     if (read_all(t, text, &next, err, cap) != 0) {
@@ -927,7 +953,7 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     if (next <= last)
         next = last + 1u;
     if (shift > ID_MAX / 2u) {
-        copy_str(err, cap, "Too many aircraft were here before.");
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_load_too_many_before));
         sbx_sim_free(t);
         return -1;
     }
@@ -960,7 +986,7 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     s->st.paused = 1;
     for (i = 0; i < s->st.n; i++)
         if (s->st.a[i].dead)
-            sim_say(s, SBX_SAY_NOTICE, &s->st.a[i], "%s is left out: somebody else has that callsign.", s->st.a[i].pub.callsign);
+            sim_say(s, SBX_SAY_NOTICE, &s->st.a[i], TL(s->cfg.lang, sweatbox_notice_left_out), s->st.a[i].pub.callsign);
     sim_remove_dead(s);
     return 0;
 }

@@ -49,8 +49,6 @@ void roles_opts_env(roles_opts *o);
 int roles_flag(roles_opts *o, const char *arg, const char *val);
 /* Check the combination (logs why not). 0 ok. */
 int roles_check(const roles_opts *o);
-/* Usage text for the role flags. */
-extern const char roles_usage[];
 
 typedef struct roles roles;
 
@@ -73,7 +71,7 @@ ctl *roles_ctl(roles *r);
 void roles_tick(roles *r, long long now_ms);
 
 /* health and web hooks (ctx: the roles) */
-int roles_ready_cb(void *ctx, char *why, size_t cap);
+int roles_ready_cb(void *ctx, text_lang lang, char *why, size_t cap);
 void roles_json_cb(void *ctx, buf *out);
 void roles_metrics_cb(void *ctx, buf *out);
 

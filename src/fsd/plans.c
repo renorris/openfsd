@@ -15,8 +15,10 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "fsd/internal.h"
 #include "proto/build.h"
+#include "text/server.h"
 
 #define PLAN_TEXT_MAX 1024 /* store_flightplan.plan */
 
@@ -50,7 +52,7 @@ static void pj_run(job *j)
     case PJ_PUT:
         p->rc = c->put(c->ctx, p->cid, p->callsign, p->plan, p->session_id, p->now, p->changed_ms);
         if (p->rc != 0)
-            log_warn("fsd: storing the flight plan of %s (cid %d) failed", p->callsign, p->cid);
+            log_warn(TE(server_fsd_log_plan_store_failed), p->callsign, p->cid);
         break;
     case PJ_TOUCH:
         p->rc = c->touch ? c->touch(c->ctx, p->cid, p->callsign, p->session_id, p->now) : 0;
@@ -72,7 +74,7 @@ static void attach(session *s, const char *plan)
         return;
     memcpy(copy, plan, n + 1u);
     s->flight_plan = copy;
-    log_info("fsd: %s (cid %d): flight plan relinked", s->callsign, s->cid);
+    log_info(TE(server_fsd_log_plan_relinked), s->callsign, s->cid);
     fsd_emit(srv, FSD_EVENT_UPDATE, s);
     /* As if just filed: every controller, plaintext and (through their
      * peers) v2. */

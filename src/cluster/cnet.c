@@ -7,8 +7,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "crypto/keytext.h"
 #include "net/udp.h"
+#include "text/server.h"
 #include "transport/driver.h"
 
 #define HELLO_MAGIC "OFCL"
@@ -256,24 +258,23 @@ int cnet_parse_peers(const char *spec, cnet_peer *out, size_t cap, size_t *n, ch
     size_t i;
     *n = 0;
     if (spec == NULL || spec[0] == '\0') {
-        snprintf(err, err_cap, "no peers");
+        snprintf(err, err_cap, TE(server_cluster_log_peers_none));
         return -1;
     }
     while (*p) {
         const char *e = strchr(p, ',');
         size_t len = e ? (size_t)(e - p) : strlen(p);
         if (*n == cap) {
-            snprintf(err, err_cap, "more than %u peers", (unsigned)cap);
+            snprintf(err, err_cap, TE(server_cluster_log_peers_too_many), (unsigned)cap);
             return -1;
         }
         if (cnet_parse_peer(p, len, &out[*n]) != 0) {
-            snprintf(err, err_cap, "bad peer \"%.*s\" (want id@ip:port#key[/voter|/witness|/spare])",
-                     (int)(len > 200 ? 200 : len), p);
+            snprintf(err, err_cap, TE(server_cluster_log_peers_bad), (int)(len > 200 ? 200 : len), p);
             return -1;
         }
         for (i = 0; i < *n; i++)
             if (out[i].id == out[*n].id) {
-                snprintf(err, err_cap, "node id %llu listed twice", (unsigned long long)out[i].id);
+                snprintf(err, err_cap, TE(server_cluster_log_peers_twice), (unsigned long long)out[i].id);
                 return -1;
             }
         (*n)++;

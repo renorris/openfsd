@@ -165,6 +165,7 @@ void hub_lost(hub *h);
 
 /* CONNECTING, ONLINE, RECONNECTING. */
 void hub_session(hub *h, int type, int flags, uint64_t session, const char *text);
+void hub_language(hub *h, const char *tag);
 /* The session of oa_connect number gen is over: everyone leaves, then OFFLINE. */
 void hub_end(hub *h, unsigned gen, int code, int error, const char *text);
 

@@ -55,18 +55,22 @@ void ctl_scroll_end(ctl *t)
 
 typedef struct {
     int by;
-    const char *name;
+    text_ref name; /* NULL: "!" */
     float w;      /* > 0 units; < 0 a share of what is left */
     int right;    /* against the right edge of its column */
 } column;
 
-static const column TABLE[] = {{SCT_BY_WAITS, "!", 20, 0}, {SCT_BY_CALLSIGN, "Callsign", 80, 0}, {SCT_BY_TYPE, "Type", 46, 0},
-                               {SCT_BY_RULES, "R", 20, 0}, {SCT_BY_STATUS, "Status", -0.45f, 0}, {SCT_BY_TODO, "Instruction", -0.55f, 0},
-                               {SCT_BY_ALT, "Alt", 50, 1}, {SCT_BY_SPEED, "Spd", 36, 1}, {SCT_BY_HEADING, "Hdg", 36, 1},
-                               {SCT_BY_SQUAWK, "Sqwk", 44, 1}};
+static const column TABLE[] = {
+    {SCT_BY_WAITS, NULL, 20, 0}, {SCT_BY_CALLSIGN, TR(gui_sweatbox_list_callsign), 80, 0}, {SCT_BY_TYPE, TR(gui_sweatbox_list_type), 46, 0},
+    {SCT_BY_RULES, TR(gui_sweatbox_list_rules_short), 20, 0}, {SCT_BY_STATUS, TR(gui_sweatbox_list_status), -0.45f, 0},
+    {SCT_BY_TODO, TR(gui_sweatbox_list_instruction), -0.55f, 0}, {SCT_BY_ALT, TR(gui_sweatbox_list_altitude), 50, 1},
+    {SCT_BY_SPEED, TR(gui_sweatbox_list_speed), 36, 1}, {SCT_BY_HEADING, TR(gui_sweatbox_list_heading), 36, 1},
+    {SCT_BY_SQUAWK, TR(gui_sweatbox_list_squawk), 44, 1}};
 /* Two lines to an aircraft: the second has what it does. */
-static const column SMALL_LIST[] = {{SCT_BY_WAITS, "!", 20, 0}, {SCT_BY_CALLSIGN, "Callsign", 80, 0}, {SCT_BY_TYPE, "Type", 50, 0},
-                                    {SCT_BY_RULES, "Rules", 48, 0}, {-1, "", -1.0f, 0}, {SCT_BY_ALT, "Alt", 50, 1}, {SCT_BY_SPEED, "Spd", 42, 1}};
+static const column SMALL_LIST[] = {
+    {SCT_BY_WAITS, NULL, 20, 0}, {SCT_BY_CALLSIGN, TR(gui_sweatbox_list_callsign), 80, 0}, {SCT_BY_TYPE, TR(gui_sweatbox_list_type), 50, 0},
+    {SCT_BY_RULES, TR(gui_sweatbox_list_rules), 48, 0}, {-1, NULL, -1.0f, 0}, {SCT_BY_ALT, TR(gui_sweatbox_list_altitude), 50, 1},
+    {SCT_BY_SPEED, TR(gui_sweatbox_list_speed), 42, 1}};
 #define COLUMNS 10
 
 static int widths(const column *c, int n, float w, float x[COLUMNS + 1])
@@ -83,8 +87,9 @@ static int widths(const column *c, int n, float w, float x[COLUMNS + 1])
 }
 
 /* A word over the list: a click sorts by it, a second one the other way round. */
-static void head(ctl *t, struct nk_rect q, int by, const char *name, int right)
+static void head(ctl *t, struct nk_rect q, int by, text_ref called, int right)
 {
+    const char *name = called != NULL ? text_get(text_lang_now, called) : "!";
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     const struct nk_user_font *f = t->f->f->small;
@@ -118,8 +123,8 @@ static void header(ctl *t, struct nk_rect r, const column *c, int n, const float
             head(t, nk_rect(r.x + x[i], r.y, x[i + 1] - x[i], r.h > 30.0f && c[i].by != SCT_BY_WAITS ? r.h / 2.0f : r.h), c[i].by, c[i].name,
                  c[i].right);
     if (r.h > 30.0f) { /* as the rows below: what it does is in the second line */
-        head(t, nk_rect(r.x + x[1], r.y + r.h / 2.0f, 58.0f, r.h / 2.0f), SCT_BY_STATUS, "Status", 0);
-        head(t, nk_rect(r.x + x[1] + 58.0f, r.y + r.h / 2.0f, 84.0f, r.h / 2.0f), SCT_BY_TODO, "Instruction", 0);
+        head(t, nk_rect(r.x + x[1], r.y + r.h / 2.0f, 58.0f, r.h / 2.0f), SCT_BY_STATUS, TR(gui_sweatbox_list_status), 0);
+        head(t, nk_rect(r.x + x[1] + 58.0f, r.y + r.h / 2.0f, 84.0f, r.h / 2.0f), SCT_BY_TODO, TR(gui_sweatbox_list_instruction), 0);
     }
 }
 
@@ -163,7 +168,7 @@ static void draw_row(ctl *t, const sct_row *w, struct nk_rect r, const float *x,
         z[0] = a->rules ? (char)a->rules : '-';
         z[1] = '\0';
         ctl_text(t, r.x + x[3] + 5.0f, y, x[4] - x[3], z, f->small, dim);
-        ctl_text(t, r.x + x[4] + 5.0f, y, x[5] - x[4] - 8.0f, gone ? "gone" : a->status, f->small, st);
+        ctl_text(t, r.x + x[4] + 5.0f, y, x[5] - x[4] - 8.0f, gone ? T(gui_sweatbox_list_gone) : a->status, f->small, st);
         ctl_text(t, r.x + x[5] + 5.0f, y, x[6] - x[5] - 8.0f, gone ? "" : e != NULL ? e->text : a->todo, f->small, e != NULL ? st : dim);
         if (gone)
             return;
@@ -181,7 +186,7 @@ static void draw_row(ctl *t, const sct_row *w, struct nk_rect r, const float *x,
     gw_copy(z, sizeof z, a->type);
     ctl_text(t, r.x + x[2] + 5.0f, r.y + 5.0f, x[3] - x[2] - 5.0f, z, f->small, dim);
     ctl_text(t, r.x + x[3] + 5.0f, r.y + 5.0f, x[4] - x[3] - 5.0f, a->rules == 'I' ? "IFR" : a->rules == 'V' ? "VFR" : "", f->small, dim);
-    ctl_text(t, r.x + x[1] + 5.0f, r.y + 21.0f, r.w - x[1] - 10.0f, gone ? "gone" : e != NULL ? e->text : text, f->small, st);
+    ctl_text(t, r.x + x[1] + 5.0f, r.y + 21.0f, r.w - x[1] - 10.0f, gone ? T(gui_sweatbox_list_gone) : e != NULL ? e->text : text, f->small, st);
     if (gone)
         return;
     if (!a->on_ground) {
@@ -208,13 +213,12 @@ void ctl_list(ctl *t, struct nk_rect r)
     n = table ? 10 : 7;
     /* the search */
     gm_str_init(&s, z, sizeof z);
-    if (t->filter[0] != '\0') {
-        gm_str_zpad(&s, t->list.n, 1);
-        gm_str_puts(&s, " of ");
-    }
-    gm_str_zpad(&s, t->v->nac, 1);
+    if (t->filter[0] != '\0')
+        gm_str_fmt(&s, T(gui_sweatbox_list_matching), (int)t->list.n, (int)t->v->nac);
+    else
+        gm_str_zpad(&s, t->v->nac, 1);
     gw_at(ctx, nk_rect(r.x + 8.0f, y, r.w - 78.0f, 26.0f));
-    (void)sbw_edit(t->f, EDIT_FILTER, t->filter, (int)sizeof t->filter, nk_filter_default, "Search: callsign, waiting, ifr, ground",
+    (void)sbw_edit(t->f, EDIT_FILTER, t->filter, (int)sizeof t->filter, nk_filter_default, T(gui_sweatbox_list_search),
                    NK_EDIT_FIELD);
     if (t->filter[0] != '\0') {
         gw_at(ctx, nk_rect(r.x + r.w - 98.0f, y + 2.0f, 24.0f, 22.0f));
@@ -242,7 +246,7 @@ void ctl_list(ctl *t, struct nk_rect r)
     (void)widths(c, n, width, x);
     header(t, nk_rect(r.x, y, r.w, hh), c, n, x);
     if (t->list.n == 0) {
-        const char *none = t->filter[0] ? "No aircraft matches." : "No aircraft yet. Add puts some on the map; Session has scenarios.";
+        const char *none = t->filter[0] ? T(gui_sweatbox_list_no_match) : T(gui_sweatbox_list_empty);
         (void)gw_lines(nk_window_get_canvas(ctx), f->ui, none, r.x + 14.0f, body.y + 16.0f, r.w - 28.0f, GW_FAINT, 1);
         return;
     }
@@ -371,7 +375,7 @@ static void now_want(char *out, size_t cap, long long now, long long want, int w
 static void press(ctl *t, uint64_t ac, const char *line)
 {
     if (t->f->now - t->guard_at < PRESS_S) {
-        sbw_say(t->w, SBW_WARN, "Not sent: the buttons had just changed under the mouse. Press again.");
+        sbw_say(t->w, SBW_WARN, T(gui_sweatbox_aircraft_changed));
         return;
     }
     if (line[0] != '\0' && line[strlen(line) - 1u] == ' ')
@@ -396,17 +400,17 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
     }
     turn = off ? off : ground ? ground : t->hdg[0] == '\0' ? LOOK_WHY(OFF_HDG) : SCT_PLAIN;
     now_want(z, sizeof z, a->hdg == 0 ? 360 : a->hdg, a->want_hdg == 0 ? 360 : a->want_hdg, 3);
-    if (number(t, EDIT_HDG, nk_rect(x, y, 66.0f, 0), z, t->hdg, (int)sizeof t->hdg, "HDG", ground) & NK_EDIT_COMMITED)
+    if (number(t, EDIT_HDG, nk_rect(x, y, 66.0f, 0), z, t->hdg, (int)sizeof t->hdg, T(gui_sweatbox_aircraft_heading), ground) & NK_EDIT_COMMITED)
         tell(t, a->session, "fh", t->hdg);
-    if (ctl_button(t, nk_rect(x + 69.0f, y + 16.0f, 27.0f, 27.0f), "L", "", turn))
+    if (ctl_button(t, nk_rect(x + 69.0f, y + 16.0f, 27.0f, 27.0f), T(gui_sweatbox_aircraft_left), "", turn))
         tell(t, a->session, "tl", t->hdg);
-    if (ctl_button(t, nk_rect(x + 99.0f, y + 16.0f, 27.0f, 27.0f), "R", "", turn))
+    if (ctl_button(t, nk_rect(x + 99.0f, y + 16.0f, 27.0f, 27.0f), T(gui_sweatbox_aircraft_right), "", turn))
         tell(t, a->session, "tr", t->hdg);
     now_want(z, sizeof z, a->alt_ft, a->want_alt, 0);
-    if (number(t, EDIT_ALT, nk_rect(x + 134.0f, y, 74.0f, 0), z, t->alt, (int)sizeof t->alt, "ALT", ground) & NK_EDIT_COMMITED)
+    if (number(t, EDIT_ALT, nk_rect(x + 134.0f, y, 74.0f, 0), z, t->alt, (int)sizeof t->alt, T(gui_sweatbox_aircraft_altitude), ground) & NK_EDIT_COMMITED)
         tell(t, a->session, "cm", t->alt);
     now_want(z, sizeof z, a->gs_kt, a->want_kt, 0);
-    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, "SPD", ground) & NK_EDIT_COMMITED)
+    if (number(t, EDIT_SPD, nk_rect(x + 214.0f, y, w - 214.0f, 0), z, t->spd, (int)sizeof t->spd, T(gui_sweatbox_aircraft_speed), ground) & NK_EDIT_COMMITED)
         tell(t, a->session, "spd", t->spd);
     y += 53.0f;
     if (a->st == SBX_ST_FLYING) {
@@ -429,7 +433,7 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
     y += ACT_H * (float)((na + 1u) / 2u) + 6.0f;
     na = sct_landings(a, v);
     if (na > 0) {
-        gw_text(nk_window_get_canvas(t->f->ctx), x, y, "LANDING", f->small, GW_FAINT);
+        gw_text(nk_window_get_canvas(t->f->ctx), x, y, T(gui_sweatbox_aircraft_landing), f->small, GW_FAINT);
         y += 17.0f;
         for (k = 0; k < na; k++)
             if (ctl_button(t, nk_rect(x + (k & 1u ? half + 6.0f : 0.0f), y + ACT_H * (float)(k / 2u), half, ACT_H - 4.0f), v[k].label, v[k].line,
@@ -444,13 +448,15 @@ static float side_aircraft(ctl *t, const v2_sbx_aircraft *a, float x, float y, f
 static void side_foot(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w)
 {
     static const struct {
-        const char *label, *line;
-    } B[6] = {{"Ident", "id"}, {"Squawk", "sq "}, {"Say", "say "}, {"Plan", "fp "}, {"Rename", "rename "}, {"Delete", "del"}};
+        text_ref label;
+        const char *line;
+    } B[6] = {{TR(gui_sweatbox_aircraft_ident), "id"}, {TR(gui_sweatbox_aircraft_squawk), "sq "}, {TR(gui_sweatbox_aircraft_say), "say "},
+              {TR(gui_sweatbox_aircraft_plan), "fp "}, {TR(gui_sweatbox_aircraft_rename), "rename "}, {TR(gui_sweatbox_aircraft_delete), "del"}};
     float third = (w - 12.0f) / 3.0f;
     int i, off = ctl_off(t);
     for (i = 0; i < 6; i++) {
         const char *line = i == 3 && a->rules != 'I' ? "vp " : B[i].line;
-        if (ctl_button(t, nk_rect(x + (third + 6.0f) * (float)(i % 3), y + 32.0f * (float)(i / 3), third, 28.0f), B[i].label, line,
+        if (ctl_button(t, nk_rect(x + (third + 6.0f) * (float)(i % 3), y + 32.0f * (float)(i / 3), third, 28.0f), text_get(text_lang_now, B[i].label), line,
                        (i == 5 ? LOOK_DANGER : line[strlen(line) - 1u] == ' ' ? SCT_ASK : SCT_PLAIN) | off)) {
             if (line[strlen(line) - 1u] == ' ')
                 ctl_write(t, line);
@@ -462,8 +468,9 @@ static void side_foot(ctl *t, const v2_sbx_aircraft *a, float x, float y, float 
 
 static const char *kind_of(const v2_sbx_aircraft *a)
 {
-    return a->engine == 'H' ? "helicopter" : a->engine == 'J' ? a->weight == 'H' ? "heavy jet" : "jet" : a->engine == 'T' ? "turboprop"
-           : a->engine == 'P' ? "piston" : "";
+    return a->engine == 'H' ? T(gui_sweatbox_aircraft_helicopter)
+           : a->engine == 'J' ? a->weight == 'H' ? T(gui_sweatbox_aircraft_heavy_jet) : T(gui_sweatbox_aircraft_jet)
+           : a->engine == 'T' ? T(gui_sweatbox_aircraft_turboprop) : a->engine == 'P' ? T(gui_sweatbox_aircraft_piston) : "";
 }
 
 static void altitude(gm_str *s, uint32_t ft)
@@ -471,10 +478,8 @@ static void altitude(gm_str *s, uint32_t ft)
     if (ft >= 18000u) {
         gm_str_puts(s, "FL");
         gm_str_zpad(s, ft / 100u, 3);
-    } else {
-        gm_str_zpad(s, ft, 1);
-        gm_str_puts(s, " ft");
-    }
+    } else
+        gm_str_fmt(s, T(gui_sweatbox_aircraft_feet), (int)ft);
 }
 
 static void side_head(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w)
@@ -483,7 +488,7 @@ static void side_head(ctl *t, const v2_sbx_aircraft *a, float x, float y, float 
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     const gui_fonts *f = t->f->f;
     const ctl_error *e = ctl_error_of(t, a->session);
-    char z[120];
+    char z[200], code[8];
     gm_str s;
     float cw = gw_text_w(f->title, a->callsign);
     gw_text(cv, x, y, a->callsign, f->title, GW_TEXT);
@@ -513,11 +518,17 @@ static void side_head(ctl *t, const v2_sbx_aircraft *a, float x, float y, float 
             gm_str_puts(&s, "  ");
             altitude(&s, a->cruise_ft);
         } else
-            gm_str_puts(&s, "no flight plan");
+            gm_str_puts(&s, T(gui_sweatbox_aircraft_no_plan));
         ctl_text(t, x, y + 3.0f, w - 60.0f, z, f->mono, GW_DIM);
-        gm_str_init(&s, z, sizeof z);
+        gm_str_init(&s, code, sizeof code);
         gm_str_zpad(&s, a->squawk, 4);
-        gm_str_puts(&s, a->xpdr == SBX_XPDR_STANDBY ? " sby" : a->xpdr == SBX_XPDR_IDENT ? " id" : "");
+        gm_str_init(&s, z, sizeof z);
+        if (a->xpdr == SBX_XPDR_STANDBY)
+            gm_str_fmt(&s, T(gui_sweatbox_aircraft_code_standby), code);
+        else if (a->xpdr == SBX_XPDR_IDENT)
+            gm_str_fmt(&s, T(gui_sweatbox_aircraft_code_ident), code);
+        else
+            gm_str_puts(&s, code);
         ctl_text_right(t, x + w, y + 3.0f, z, f->mono, a->xpdr == SBX_XPDR_IDENT ? GW_OK : GW_DIM);
         ctl_text(t, x, y + 20.0f, w, a->route[0] ? a->route : a->remarks, f->small, GW_FAINT);
     }
@@ -572,8 +583,10 @@ static const char *free_stand(const ctl *t)
 
 static float side_add(ctl *t, float x, float y, float w)
 {
-    static const char *const how[] = {"On a stand", "On final", "Inbound"}, *const rules[] = {"IFR", "VFR"},
-                      *const weight[] = {"Small", "Small+", "Large", "Heavy"}, *const engine[] = {"Piston", "Turboprop", "Jet", "Helicopter"};
+    static const char *const rules[] = {"IFR", "VFR"};
+    const char *const how[] = {T(gui_sweatbox_add_on_stand), T(gui_sweatbox_add_on_final), T(gui_sweatbox_add_inbound)};
+    const char *const weight[] = {T(gui_sweatbox_add_small), T(gui_sweatbox_add_small_plus), T(gui_sweatbox_add_large), T(gui_sweatbox_add_heavy)};
+    const char *const engine[] = {T(gui_sweatbox_add_piston), T(gui_sweatbox_add_turboprop), T(gui_sweatbox_add_jet), T(gui_sweatbox_add_helicopter)};
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     const gui_fonts *f = t->f->f;
     char names[24][SBX_NAME_MAX + 1], where[48], line[80];
@@ -589,7 +602,7 @@ static float side_add(ctl *t, float x, float y, float w)
     y += 33.0f;
     (void)choices(t, x, y, w * 0.4f, rules, 2, &t->add_rules);
     gw_at(t->f->ctx, nk_rect(x + w * 0.4f + 8.0f, y, w * 0.6f - 8.0f, 25.0f));
-    (void)sbw_edit(t->f, EDIT_ADD_TYPE, t->add_type, (int)sizeof t->add_type, gw_filter_label, "any type, or A320", NK_EDIT_FIELD);
+    (void)sbw_edit(t->f, EDIT_ADD_TYPE, t->add_type, (int)sizeof t->add_type, gw_filter_label, T(gui_sweatbox_add_type), NK_EDIT_FIELD);
     gw_upper(t->add_type);
     y += 29.0f;
     (void)choices(t, x, y, w, weight, 4, &t->add_weight);
@@ -600,8 +613,7 @@ static float side_add(ctl *t, float x, float y, float w)
     gm_str_init(&s, where, sizeof where);
     if (t->add_how == ADD_STAND) {
         stand = free_stand(t);
-        ctl_text(t, x, y + 53.0f, w, stand != NULL ? "Click a stand on the map, or take the next free one:"
-                                                   : "No stand is free.", f->small, GW_DIM);
+        ctl_text(t, x, y + 53.0f, w, stand != NULL ? T(gui_sweatbox_add_click_stand) : T(gui_sweatbox_off_stand), f->small, GW_DIM);
         y += 28.0f;
         if (stand != NULL) {
             gm_str_putc(&s, '@');
@@ -609,8 +621,8 @@ static float side_add(ctl *t, float x, float y, float w)
         }
         y += 49.0f; /* as high as the others, so that the button stays where it is */
     } else if (t->add_how == ADD_FINAL) {
-        (void)number(t, EDIT_ADD_MILES, nk_rect(x, y, third, 0), "Miles out", t->add_miles, (int)sizeof t->add_miles, "8", 0);
-        ctl_text(t, x + third + 6.0f, y + 23.0f, w - third - 6.0f, "or click a final on the map", f->small, GW_DIM);
+        (void)number(t, EDIT_ADD_MILES, nk_rect(x, y, third, 0), T(gui_sweatbox_add_miles), t->add_miles, (int)sizeof t->add_miles, "8", 0);
+        ctl_text(t, x + third + 6.0f, y + 23.0f, w - third - 6.0f, T(gui_sweatbox_add_click_final), f->small, GW_DIM);
         y += 77.0f;
         if (n > 0 && t->add_miles[0]) {
             gm_str_puts(&s, names[t->add_runway]);
@@ -618,10 +630,10 @@ static float side_add(ctl *t, float x, float y, float w)
             gm_str_puts(&s, t->add_miles);
         }
     } else {
-        (void)number(t, EDIT_ADD_BEARING, nk_rect(x, y, third, 0), "From bearing", t->add_bearing, (int)sizeof t->add_bearing, "360", 0);
-        (void)number(t, EDIT_ADD_MILES, nk_rect(x + third + 6.0f, y, third, 0), "Miles out", t->add_miles, (int)sizeof t->add_miles, "8", 0);
-        (void)number(t, EDIT_ADD_ALT, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), "Altitude, ft", t->add_alt, (int)sizeof t->add_alt, "2500", 0);
-        ctl_text(t, x, y + 53.0f, w, "Magnetic. Or click on the map where it is.", f->small, GW_DIM);
+        (void)number(t, EDIT_ADD_BEARING, nk_rect(x, y, third, 0), T(gui_sweatbox_add_bearing), t->add_bearing, (int)sizeof t->add_bearing, "360", 0);
+        (void)number(t, EDIT_ADD_MILES, nk_rect(x + third + 6.0f, y, third, 0), T(gui_sweatbox_add_miles), t->add_miles, (int)sizeof t->add_miles, "8", 0);
+        (void)number(t, EDIT_ADD_ALT, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), T(gui_sweatbox_add_altitude), t->add_alt, (int)sizeof t->add_alt, "2500", 0);
+        ctl_text(t, x, y + 53.0f, w, T(gui_sweatbox_add_click_where), f->small, GW_DIM);
         y += 77.0f;
         if (t->add_bearing[0] && t->add_miles[0] && t->add_alt[0]) {
             gm_str_putc(&s, '-');
@@ -637,23 +649,23 @@ static float side_add(ctl *t, float x, float y, float w)
         int why = off ? off : t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : where[0] != '\0' ? 0
                   : t->add_how == ADD_STAND ? LOOK_WHY(OFF_STAND) : t->add_how != ADD_FINAL ? LOOK_WHY(OFF_WHERE)
                   : none ? none : LOOK_WHY(OFF_MILES);
-        if (ctl_button(t, nk_rect(x, y, w, 30.0f), "Add", where[0] ? line : "", why ? why : SCT_FIRST))
+        if (ctl_button(t, nk_rect(x, y, w, 30.0f), T(gui_sweatbox_add_add), where[0] ? line : "", why ? why : SCT_FIRST))
             ctl_say(t, 0, line);
     } else
-        ctl_text(t, x, y + 8.0f, w, "There is no type of that weight and engine.", f->small, GW_WARN);
+        ctl_text(t, x, y + 8.0f, w, T(gui_sweatbox_add_no_type), f->small, GW_WARN);
     y += 40.0f;
     if (n > 0) {
-        gw_text(cv, x, y, "RUNWAY, FOR FINALS AND ARRIVALS", f->small, GW_FAINT);
+        gw_text(cv, x, y, T(gui_sweatbox_add_runway), f->small, GW_FAINT);
         y += 17.0f;
         y += runways(t, x, y, w, names, n, &t->add_runway) + 8.0f;
     }
     nk_stroke_line(cv, x, y, x + w, y, 1.0f, GW_LINE);
     y += 10.0f;
-    gw_text(cv, x, y, "MANY AT ONCE", f->small, GW_FAINT);
+    gw_text(cv, x, y, T(gui_sweatbox_add_many), f->small, GW_FAINT);
     y += 19.0f;
-    (void)number(t, EDIT_ARR_N, nk_rect(x, y, third, 0), "Arrivals", t->arr_n, (int)sizeof t->arr_n, "5", 0);
-    (void)number(t, EDIT_ARR_NM, nk_rect(x + third + 6.0f, y, third, 0), "Miles apart", t->arr_nm, (int)sizeof t->arr_nm, "5", 0);
-    (void)number(t, EDIT_ARR_MIX, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), "Mix: j t p h", t->arr_mix, (int)sizeof t->arr_mix, "jjt", 0);
+    (void)number(t, EDIT_ARR_N, nk_rect(x, y, third, 0), T(gui_sweatbox_add_arrivals), t->arr_n, (int)sizeof t->arr_n, "5", 0);
+    (void)number(t, EDIT_ARR_NM, nk_rect(x + third + 6.0f, y, third, 0), T(gui_sweatbox_add_apart), t->arr_nm, (int)sizeof t->arr_nm, "5", 0);
+    (void)number(t, EDIT_ARR_MIX, nk_rect(x + 2.0f * (third + 6.0f), y, third, 0), T(gui_sweatbox_add_mix), t->arr_mix, (int)sizeof t->arr_mix, "jjt", 0);
     y += 48.0f;
     gm_str_init(&s, line, sizeof line);
     gm_str_puts(&s, "arrivals ");
@@ -671,12 +683,12 @@ static float side_add(ctl *t, float x, float y, float w)
     }
     for (n = 0; line[n] != '\0'; n++)
         line[n] = line[n] >= 'A' && line[n] <= 'Z' ? (char)(line[n] - 'A' + 'a') : line[n];
-    if (ctl_button(t, nk_rect(x, y, w, 28.0f), "Add arrivals", line,
+    if (ctl_button(t, nk_rect(x, y, w, 28.0f), T(gui_sweatbox_add_add_arrivals), line,
                    off ? off : none ? none : t->arr_n[0] == '\0' ? LOOK_WHY(OFF_COUNT) : SCT_PLAIN))
         ctl_say(t, 0, line);
     y += 38.0f;
-    (void)number(t, EDIT_DEP_N, nk_rect(x, y, third, 0), "Departures", t->dep_n, (int)sizeof t->dep_n, "5", 0);
-    (void)number(t, EDIT_DEP_MIX, nk_rect(x + third + 6.0f, y, third, 0), "Mix: j t p h", t->dep_mix, (int)sizeof t->dep_mix, "jjt", 0);
+    (void)number(t, EDIT_DEP_N, nk_rect(x, y, third, 0), T(gui_sweatbox_add_departures), t->dep_n, (int)sizeof t->dep_n, "5", 0);
+    (void)number(t, EDIT_DEP_MIX, nk_rect(x + third + 6.0f, y, third, 0), T(gui_sweatbox_add_mix), t->dep_mix, (int)sizeof t->dep_mix, "jjt", 0);
     y += 48.0f;
     gm_str_init(&s, line, sizeof line);
     gm_str_puts(&s, "departures ");
@@ -685,7 +697,7 @@ static float side_add(ctl *t, float x, float y, float w)
         gm_str_putc(&s, ' ');
         gm_str_puts(&s, t->dep_mix);
     }
-    if (ctl_button(t, nk_rect(x, y, w, 28.0f), "Add departures", line,
+    if (ctl_button(t, nk_rect(x, y, w, 28.0f), T(gui_sweatbox_add_add_departures), line,
                    off ? off : t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : t->dep_n[0] == '\0' ? LOOK_WHY(OFF_COUNT) : SCT_PLAIN))
         ctl_say(t, 0, line);
     return y + 34.0f - y0;
@@ -704,7 +716,7 @@ void ctl_side(ctl *t, struct nk_rect r)
     nk_fill_rect(cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(cv, r.x + 0.5f, r.y, r.x + 0.5f, r.y + r.h, 1.0f, GW_LINE);
     if (t->side == SIDE_ADD) {
-        gw_text(cv, x, y, "Add aircraft", f->title, GW_TEXT);
+        gw_text(cv, x, y, T(gui_sweatbox_add_title), f->title, GW_TEXT);
         gw_at(ctx, nk_rect(x + w - 26.0f, y - 2.0f, 28.0f, 28.0f));
         if (gw_button_flat(ctx, "x", GW_DIM))
             t->side = SIDE_AIRCRAFT;
@@ -716,16 +728,16 @@ void ctl_side(ctl *t, struct nk_rect r)
         }
         y = r.y + r.h - foot;
         nk_stroke_line(cv, r.x + 1.0f, y, r.x + r.w, y, 1.0f, GW_LINE);
-        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Scenario", "", LOOK_ASK | ctl_off(t)))
+        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), T(gui_sweatbox_add_scenario), "", LOOK_ASK | ctl_off(t)))
             t->desk = DESK_SCENARIOS;
-        if (ctl_button(t, nk_rect(x + (w + 6.0f) / 2.0f, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Delete all", "delall",
+        if (ctl_button(t, nk_rect(x + (w + 6.0f) / 2.0f, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), T(gui_sweatbox_add_delete_all), "delall",
                        LOOK_DANGER | (ctl_off(t) ? ctl_off(t) : t->v->nac + t->s->waiting > 0 ? 0 : LOOK_WHY(OFF_EMPTY)))) {
             sbw_question q;
             memset(&q, 0, sizeof q);
-            q.title = "Delete all aircraft?";
-            q.text = "Those that are still to come go too. \"back\" in the command line brings them back.";
-            q.answer[0] = "Delete all";
-            q.answer[1] = "Cancel";
+            q.title = T(gui_sweatbox_add_delete_title);
+            q.text = T(gui_sweatbox_add_delete_text);
+            q.answer[0] = T(gui_sweatbox_add_delete_yes);
+            q.answer[1] = T(gui_sweatbox_add_delete_no);
             q.danger = 0;
             q.done = delete_all;
             q.ud = t;
@@ -736,18 +748,14 @@ void ctl_side(ctl *t, struct nk_rect r)
     if (a == NULL) {
         int n = 0;
         size_t i;
-        char z[80];
-        gm_str s;
+        char z[160];
         for (i = 0; i < t->v->nac; i++)
             n += sct_waits(&t->v->ac[i]) == 2;
-        gw_text(cv, x, y, "No aircraft selected", f->bold, GW_DIM);
+        gw_text(cv, x, y, T(gui_sweatbox_aircraft_none), f->bold, GW_DIM);
         y += 26.0f;
-        y += gw_lines(cv, f->ui, "Click one on the map or on the list to tell it something. Its buttons show the commands they send.", x, y,
-                      w, GW_FAINT, 1) + 10.0f;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_zpad(&s, (uint64_t)n, 1);
-        gm_str_puts(&s, n == 1 ? " aircraft waits for you" : " aircraft wait for you");
-        ctl_text(t, x, y, w, n == 0 ? "No aircraft waits for you." : z, f->ui, n ? GW_WARN : GW_FAINT);
+        y += gw_lines(cv, f->ui, T(gui_sweatbox_aircraft_none_hint), x, y, w, GW_FAINT, 1) + 10.0f;
+        (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_aircraft_waiting, n), n);
+        ctl_text(t, x, y, w, n == 0 ? T(gui_sweatbox_control_nobody_waits) : z, f->ui, n ? GW_WARN : GW_FAINT);
         y += 24.0f;
         for (i = 0; i < t->v->nac && y + 60.0f < r.y + r.h; i++) {
             const v2_sbx_aircraft *q = &t->v->ac[i];
@@ -759,7 +767,7 @@ void ctl_side(ctl *t, struct nk_rect r)
             ctl_text(t, x + 96.0f, y + 6.0f, w - 104.0f, q->status, f->small, GW_WARN);
             y += 29.0f;
         }
-        if (t->brief != NULL && ctl_button(t, nk_rect(x, r.y + r.h - 36.0f, w, 27.0f), "Briefing", "", SCT_PLAIN))
+        if (t->brief != NULL && ctl_button(t, nk_rect(x, r.y + r.h - 36.0f, w, 27.0f), T(gui_sweatbox_aircraft_briefing), "", SCT_PLAIN))
             t->brief_open = !t->brief_open;
         return;
     }
@@ -791,7 +799,8 @@ static int log_shows(const ctl *t, const sbxc_line *l)
 
 void ctl_log(ctl *t, struct nk_rect r)
 {
-    static const char *const names[LOG_FILTERS] = {"All", "This aircraft", "Reports", "Errors"};
+    const char *const names[LOG_FILTERS] = {T(gui_sweatbox_conversation_all), T(gui_sweatbox_conversation_this), T(gui_sweatbox_conversation_reports),
+                                            T(gui_sweatbox_conversation_errors)};
     static const sbxc_line *l[SBXC_LINES];
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
@@ -822,14 +831,14 @@ void ctl_log(ctl *t, struct nk_rect r)
     else {
         gw_at(ctx, nk_rect(r.x + r.w - 86.0f, r.y + 3.0f, 78.0f, 25.0f));
         nk_style_push_font(ctx, f->small);
-        if (gw_button_flat(ctx, "Newest \xe2\x96\xbc", GW_ACCENT))
+        if (gw_button_flat(ctx, T(gui_sweatbox_conversation_newest), GW_ACCENT))
             t->log_follow = 1;
         nk_style_pop_font(ctx);
     }
     if (shown == 0) {
         ctl_text(t, r.x + 14.0f, body.y + 10.0f, r.w - 28.0f,
-                 t->log == LOG_THIS && t->sel == 0 ? "Select an aircraft to see what was said to it."
-                 : t->log == LOG_ERRORS ? "No errors." : "Commands, answers and what the pilots report come here.", f->small, GW_FAINT);
+                 t->log == LOG_THIS && t->sel == 0 ? T(gui_sweatbox_conversation_select)
+                 : t->log == LOG_ERRORS ? T(gui_sweatbox_conversation_no_errors) : T(gui_sweatbox_conversation_empty), f->small, GW_FAINT);
         return;
     }
     if (!ctl_scroll_begin(t, "sbx-log", body, &t->log_x, &t->log_y, total, GW_BG, &o, &width))

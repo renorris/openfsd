@@ -24,11 +24,12 @@
 #include <stddef.h>
 
 #include "core/metrics.h"
+#include "core/text.h"
 #include "net/workers.h"
 
 #define HEALTH_TIMER_MS 250
 #define HEALTH_MAX_REASONS 8
-#define HEALTH_REASON_MAX 128
+#define HEALTH_REASON_MAX 256
 
 typedef struct {
     int loop_lag_ms;        /* not ready above this event-loop lag; 0 = no limit */
@@ -43,12 +44,12 @@ typedef struct {
     void (*on_overload)(void *ctx, int overloaded);
     void *overload_ctx;
     /* Loop thread, cheap: a clustered node's group state. 1 ready; 0 not,
-     * with the reason in why. NULL = not clustered. */
-    int (*cluster_ready)(void *ctx, char *why, size_t cap);
+     * with the reason in why, in `lang`. NULL = not clustered. */
+    int (*cluster_ready)(void *ctx, text_lang lang, char *why, size_t cap);
     void *cluster_ctx;
     /* The same for the node's role in a multi-server network (an edge that
      * cannot reach its core, a relay without a core). NULL = none. */
-    int (*roles_ready)(void *ctx, char *why, size_t cap);
+    int (*roles_ready)(void *ctx, text_lang lang, char *why, size_t cap);
     void *roles_ctx;
 } health_config;
 
@@ -85,7 +86,8 @@ typedef struct {
     char reasons[HEALTH_MAX_REASONS][HEALTH_REASON_MAX];
 } health_report;
 
-void health_check(const health *h, long long now_ms, health_report *out);
+/* The reasons are in `lang`. */
+void health_check(const health *h, long long now_ms, text_lang lang, health_report *out);
 
 typedef struct {
     metric_hist loop_lag;      /* seconds */

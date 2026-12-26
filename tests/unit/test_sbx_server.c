@@ -6,6 +6,7 @@
  * FSD server beside it on loopback sockets, operators and students on both.
  * Time is the simulation's, so minutes pass in milliseconds; the FSD server and
  * the worker threads get their turns in between. */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,13 +14,17 @@
 
 #include "fsd_client.h"
 #include "harness.h"
+#include "sbx_text.h"
 #include "sim.h"
 #include "suites.h"
+#include "text/server.h"
 
 #include "client/client.h"
 #include "client/sweatbox.h"
 #include "app/migrate.h"
+#include "core/text.h"
 #include "store/store.h"
+#include "text/server.h"
 #include "v2srv/internal.h"
 #include "v2srv/sweatbox.h"
 
@@ -509,6 +514,27 @@ static int f_expect(sw *w, tclient *c, const char *prefix, char *out, size_t cap
     return 0;
 }
 
+/* A text of locale/ with its values. The last eight are kept. */
+static const char *txt(const char *fmt, ...) TEXT_PRINTF(1, 2);
+static const char *txt(const char *fmt, ...)
+{
+    static char kept[8][1200];
+    static unsigned next;
+    char *s = kept[next++ % 8u];
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(s, sizeof kept[0], fmt, ap);
+    va_end(ap);
+    return s;
+}
+
+/* A private message to `to` that begins with text. */
+static int f_told(sw *w, tclient *c, const char *from, const char *to, const char *text)
+{
+    char line[1200];
+    return f_expect(w, c, txt("#TM%s:%s:%s", from, to, text), line, sizeof line);
+}
+
 /* ---- virtual sessions ------------------------------------------------------------- */
 
 typedef struct {
@@ -763,7 +789,7 @@ static void test_virtual(void)
 
     T_CASE("virtual sessions: the server stops");
     s1 = v_open(w, &o1, "SIM101", 53.4275, -6.2441);
-    v2srv_drain(w->v, "bye");
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
     {
         world_info in;
         memset(&in, 0, sizeof in);
@@ -917,9 +943,9 @@ static void test_session(void)
     T_EQ_INT(v->state, SBXC_READY);
     T_ASSERT(v->server.may_operate && !v->server.may_admin && v->server.forced && v->server.min_rating == 8);
     T_EQ_INT(cmd(w, ins, "add i l j 28l 8"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "You are in no session") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_session_in_none_open)) != NULL);
     T_EQ_INT(put_fixture(w, ins, V2_SBX_F_AIRPORT, "EIDW.apt", "EIDW Dublin.apt"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "a TWRTrainer airport (.apt), kept in openfsd's format") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_read_apt)) != NULL);
     T_EQ_INT(put_fixture(w, ins, V2_SBX_F_SCENARIO, "EIDW.air", "EIDW morning.air"), V2_SBX_R_OK);
     v = sbxc_get(ins->s);
     T_EQ_INT((long long)v->nfiles, 2);
@@ -957,7 +983,8 @@ static void test_session(void)
 
     T_CASE("sweatbox: commands, their answers, and what moves");
     T_EQ_INT(cmd(w, ins, "un; EIN123, taxi f b4 28l; info"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "EIN123 A320") != NULL && strstr(ans, "IFR EIDW to EGLL, 24000 ft") != NULL);
+    T_ASSERT(strstr(ans, "EIN123 A320") != NULL &&
+             strstr(ans, txt(T(server_sweatbox_aircraft_plan), "IFR", "EIDW", "EGLL", 24000)) != NULL);
     d0 = sbxc_by_callsign(ins->s, "EIN123")->lat_e7 / 1e7;
     for (i = 0; i < 300; i++) {
         const v2c_aircraft *a;
@@ -986,11 +1013,13 @@ static void test_session(void)
     T_EQ_INT(cmd_ac(w, ins, id, "sq 3401"), V2_SBX_R_OK);
     T_EQ_INT((long long)sbxc_by_callsign(ins->s, "EIN123")->squawk, 3401);
     T_EQ_INT(cmd(w, ins, "RYR45P, sq 2001; nonsense; EIN123, hold; p"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "Unknown command: nonsense") != NULL && strstr(ans, "2 more commands were not done") != NULL);
+    T_ASSERT(strstr(ans, txt(TN(server_sweatbox_answer_not_done, 2),
+                             txt("%s %s", txt(T(server_sweatbox_answer_unknown_command), "nonsense"),
+                                 T(server_sweatbox_hint_see_help)), 2)) != NULL);
     T_EQ_INT(cmd(w, ins, "BAW1, hold"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "There is no BAW1 in this session") != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_aircraft_unknown), "BAW1")) != NULL);
     T_EQ_INT(cmd(w, ins, "taxi f"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "Which aircraft?") != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_aircraft_which), "taxi f")) != NULL);
 
     T_CASE("sweatbox: what controllers do to an aircraft");
     {
@@ -1017,10 +1046,11 @@ static void test_session(void)
     ac = sbxc_by_callsign(ins->s, "EIN123");
     T_ASSERT(strcmp(ac->type, "A21N") == 0 && strcmp(ac->arr, "LFPG") == 0 && strcmp(ac->route, "DCT DVL") == 0 &&
              ac->cruise_ft == 28000);
-    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, "EIDW_TWR amended the flight plan of EIN123"));
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, txt(T(server_sweatbox_notice_amended), "EIDW_TWR", "EIN123")));
     c_say(stu, id, 0, "request pushback time");
     run(w, 1000);
-    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, "EIDW_GND to EIN123: request pushback time"));
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE,
+                   txt(T(server_sweatbox_notice_message), "EIDW_GND", "EIN123", "request pushback time")));
     T_ASSERT(strstr(stu->texts, "EIN123>") == NULL);
 
     T_CASE("sweatbox: what it says when it goes and comes");
@@ -1129,24 +1159,25 @@ static void test_text(void)
     id = adm->label_first;
     c_say(adm, id, 0, "sweatbox");
     run(w, 500);
-    T_ASSERT(strstr(adm->texts,
-                    "SWEATBOX>The sweatbox is off. Operators need rating 8 (I1) or higher. Switch it on with: "
-                                "sweatbox on|") != NULL);
+    T_ASSERT(strstr(adm->texts, txt("SWEATBOX>%s %s %s|", T(server_sweatbox_off),
+                                    txt(T(server_sweatbox_power_rating), "8 (I1)"),
+                                    T(server_sweatbox_power_switch_on))) != NULL);
     c_say(adm, id, 0, "sweatbox on");
     run(w, 500);
-    T_ASSERT(strstr(adm->texts, "SWEATBOX>The sweatbox is on.") != NULL);
+    T_ASSERT(strstr(adm->texts, txt("SWEATBOX>%s|", T(server_sweatbox_power_is_on))) != NULL);
     T_ASSERT(store_config_get(w->db, "sweatbox.enabled", b, sizeof b) == 0 && strcmp(b, "1") == 0);
 
     T_CASE("sweatbox by text: a whole session of an instructor on plaintext FSD");
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "help");
-    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:Write CALLSIGN, command", line, sizeof line));
+    T_ASSERT(f_told(w, &fi, "SWEATBOX", "EIDW_I", T(server_sweatbox_help_how)));
     for (n = 1; f_take(&fi, "#TMSWEATBOX:EIDW_I:", line, sizeof line) && n < 100; n++)
         T_ASSERT(strlen(line) < 220);
     T_ASSERT(n >= 3 && n <= 6);
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "files");
-    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:Airports: EIDW Dublin", line, sizeof line));
+    T_ASSERT(f_told(w, &fi, "SWEATBOX", "EIDW_I", txt("%s EIDW Dublin", T(server_sweatbox_file_airports))));
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "airport EIDW");
-    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:EIDW Dublin: runways 10L/28R", line, sizeof line));
+    T_ASSERT(f_told(w, &fi, "SWEATBOX", "EIDW_I",
+                    txt("%s 10L/28R", txt(T(server_sweatbox_airport_runways), "EIDW Dublin"))));
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "add i l j @101; un");
     run(w, 1000);
     T_ASSERT(w->v->sbx->ss != NULL && w->v->sbx->ss->npl == 1 && w->v->sbx->ss->pl[0]->s != NULL);
@@ -1163,8 +1194,7 @@ static void test_text(void)
         line[i] = (char)(line[i] >= 'A' && line[i] <= 'Z' ? line[i] + 32 : line[i]);
     T_ASSERT(strstr(line, "taxi") != NULL && strstr(line, "28l") != NULL);
     f_text(w, &fi, "EIDW_I", cs, "sq 3401; nonsense"); /* in private to it */
-    snprintf(b, sizeof b, "#TM%s:EIDW_I:Unknown command: nonsense", cs);
-    T_ASSERT(f_expect(w, &fi, b, line, sizeof line));
+    T_ASSERT(f_told(w, &fi, cs, "EIDW_I", txt(T(server_sweatbox_answer_unknown_command), "nonsense")));
     T_EQ_INT(sbx_sim_find(w->v->sbx->ss->sim, cs)->squawk, 3401);
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "list");
     snprintf(b, sizeof b, "#TMSWEATBOX:EIDW_I:%s ", cs);
@@ -1183,7 +1213,7 @@ static void test_text(void)
     f_text(w, &fs, "EIDW_TWR", "@36975", "EIN1, hold"); /* a student's is no command */
     T_ASSERT(f_expect(w, &fi, "#TMEIDW_TWR:@36975:EIN1, hold", line, sizeof line));
     f_text(w, &fs, "EIDW_TWR", "SWEATBOX", "delall");
-    T_ASSERT(f_expect(w, &fs, "#TMSWEATBOX:EIDW_TWR:This account may not operate the sweatbox", line, sizeof line));
+    T_ASSERT(f_told(w, &fs, "SWEATBOX", "EIDW_TWR", txt(T(server_sweatbox_power_rating_low), "8 (I1)")));
     T_EQ_INT((long long)w->v->sbx->ss->npl, 1);
 
     T_CASE("sweatbox by text: another instructor with the frequency hears it all");
@@ -1198,9 +1228,10 @@ static void test_text(void)
         c_say(in2, 0, 136975, b); /* not let in: nothing but text */
         T_ASSERT(f_expect(w, &fi, "#TMEIDW_I2:@36975:", line, sizeof line));
         f_text(w, &fi, "EIDW_I", "SWEATBOX", "allow EIDW_I2");
-        T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:EIDW_I2 can join now", line, sizeof line));
+        T_ASSERT(f_told(w, &fi, "SWEATBOX", "EIDW_I", txt(T(server_sweatbox_session_allowed), "EIDW_I2")));
         run(w, 300);
-        T_ASSERT(strstr(in2->texts, "SWEATBOX>EIDW_I lets you into the session") != NULL);
+        T_ASSERT(strstr(in2->texts, txt("SWEATBOX>%s|", txt(T(server_sweatbox_session_invited), "EIDW_I",
+                                                             w->v->sbx->ss->name, (unsigned)w->v->sbx->ss->id))) != NULL);
         snprintf(b, sizeof b, "%s, res", cs);
         c_say(in2, 0, 136975, b);
         /* the sender of the last one listens here */
@@ -1209,9 +1240,9 @@ static void test_text(void)
     }
     T_CASE("sweatbox by text: save, close, resume, off");
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "save day one");
-    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:Saved as day one", line, sizeof line));
+    T_ASSERT(f_told(w, &fi, "SWEATBOX", "EIDW_I", txt(T(server_sweatbox_file_saved_as), "day one", "day one")));
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "close");
-    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:The session is closed", line, sizeof line));
+    T_ASSERT(f_told(w, &fi, "SWEATBOX", "EIDW_I", T(server_sweatbox_session_closed)));
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "resume day one");
     T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:2: day one, EIDW", line, sizeof line));
     snprintf(b, sizeof b, "%s, info", cs);
@@ -1220,12 +1251,12 @@ static void test_text(void)
     T_ASSERT(f_expect(w, &fi, "#TM", line, sizeof line));
     c_say(adm, id, 0, "sweatbox rating 11");
     run(w, 500);
-    T_ASSERT(strstr(adm->texts, "Operators need rating 11 (SUP) or higher now") != NULL);
+    T_ASSERT(strstr(adm->texts, txt(T(server_sweatbox_power_rating_set), "11 (SUP)")) != NULL);
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "delall");
-    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:This account may not operate the sweatbox", line, sizeof line));
+    T_ASSERT(f_told(w, &fi, "SWEATBOX", "EIDW_I", txt(T(server_sweatbox_power_rating_low), "11 (SUP)")));
     c_say(adm, id, 0, "sweatbox off");
     run(w, 1000);
-    T_ASSERT(strstr(adm->texts, "SWEATBOX>The sweatbox is off.|") != NULL);
+    T_ASSERT(strstr(adm->texts, txt("SWEATBOX>%s|", T(server_sweatbox_off))) != NULL);
     T_ASSERT(w->v->sbx->ss == NULL && w->v->nvirtual == 1);
     for (i = 0; i < 13; i++)
         run(w, 50000);
@@ -1285,11 +1316,27 @@ static void chat_afresh(sw *w, tclient *c)
     T_ASSERT(w->v->sbx->ss != NULL && sbx_sim_find(w->v->sbx->ss->sim, "EIN123") != NULL);
 }
 
+/* What the only session's aircraft does, as the simulation says it. */
+static const char *doing(sw *w, const char *callsign)
+{
+    const sbx_ac *ac = w->v->sbx->ss != NULL ? sbx_sim_find(w->v->sbx->ss->sim, callsign) : NULL;
+    if (ac == NULL)
+        return "(it is not there)";
+    return ac->todo[0] ? txt(T(server_sweatbox_answer_sentences), ac->status, ac->todo) : txt("%s", ac->status);
+}
+
+/* What comes back to a word that is no command. */
+static const char *unknown_word(const char *word, const char *hint)
+{
+    return txt("%s %s|", txt(T(server_sweatbox_answer_unknown_command), word), hint);
+}
+
 static void test_chat(void)
 {
     sw *w = w_new(28);
     ucl *ins;
     tclient fi, ft, fg;
+    const sbx_ac *ac;
     char line[1024], text[SBX_HELP_MAX + 64];
     size_t i, k;
     w->cfg.sweatbox = V2SRV_SBX_ON;
@@ -1305,21 +1352,29 @@ static void test_chat(void)
 
     T_CASE("sweatbox by text: each line is answered, once, with what the aircraft does or how the session is");
     T_EQ_INT(chat(w, &fi, "EIN123", "taxi f b4 28l"), 1);
-    T_EQ_STR(ans, "EIN123>Taxiing. Taxi to 28L via F B4|");
+    ac = sbx_sim_find(w->v->sbx->ss->sim, "EIN123");
+    T_EQ_INT(ac->st, SBX_ST_TAXI);
+    T_ASSERT(strstr(ac->todo, "28L") != NULL && strstr(ac->todo, "F B4") != NULL);
+    T_EQ_STR(ans, txt("EIN123>%s|", doing(w, "EIN123")));
     T_EQ_INT(chat(w, &fi, "EIN123", "sq 4321; id"), 1);
-    T_EQ_STR(ans, "EIN123>Taxiing. Taxi to 28L via F B4. Squawk 4321, ident|");
+    T_EQ_STR(ans, txt("EIN123>%s|", txt(T(server_sweatbox_answer_sentences), doing(w, "EIN123"),
+                                        txt(T(server_sweatbox_aircraft_ident), 4321))));
     T_EQ_INT(chat(w, &fi, "@36975", "EIN123, cto"), 1);
-    T_ASSERT(strstr(ans, "EIN123>Taxiing, cleared for takeoff. ") == ans);
+    ac = sbx_sim_find(w->v->sbx->ss->sim, "EIN123");
+    T_ASSERT(ac->st == SBX_ST_TAXI && ac->cleared_takeoff);
+    T_ASSERT(strstr(ans, txt("EIN123>%s", doing(w, "EIN123"))) == ans);
     T_EQ_INT(chat(w, &fi, "EIN123", "remarks hello"), 1);
-    T_ASSERT(strstr(ans, "Remarks: hello|") != NULL);
+    T_ASSERT(strstr(ans, txt("%s|", txt(T(server_sweatbox_aircraft_remarks), "hello"))) != NULL);
     T_EQ_INT(chat(w, &fi, "SWEATBOX", "EIN123, hold; RYR45P, sq 1111"), 2); /* each for itself */
-    T_ASSERT(strstr(ans, "EIN123>") == ans && strstr(ans, "|RYR45P>Parked") != NULL);
+    T_EQ_INT(sbx_sim_find(w->v->sbx->ss->sim, "RYR45P")->st, SBX_ST_PARKED);
+    T_ASSERT(strstr(ans, "EIN123>") == ans && strstr(ans, txt("|RYR45P>%s", doing(w, "RYR45P"))) != NULL);
     T_EQ_INT(chat(w, &fi, "EIN123", "in 30 res"), 1);
-    T_EQ_STR(ans, "EIN123>In 30 s: res|");
+    T_EQ_STR(ans, txt("EIN123>%s|", txt(T(server_sweatbox_aircraft_later), "30", "res")));
     T_EQ_INT(chat(w, &fi, "SWEATBOX", "seed 7"), 1);
-    T_ASSERT(strstr(ans, "SWEATBOX>0:00:") == ans && strstr(ans, ", running|") != NULL);
+    T_ASSERT(text_like(ans, T(server_sweatbox_answer_clock_running)) != NULL && strstr(ans, "0:00:") != NULL);
     f_text(w, &fi, "EIDW_I", "SWEATBOX", "skip 60");
-    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:0:01:", line, sizeof line));
+    T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:", line, sizeof line));
+    T_ASSERT(text_like(line, T(server_sweatbox_answer_clock_running)) != NULL && strstr(line, "0:01:") != NULL);
     T_EQ_INT(chat(w, &fi, "EIN123", ";"), 1);
     T_EQ_INT(chat(w, &fi, "EIN123", "EIN123,"), 1);
     T_ASSERT(strstr(ans, "EIN123>") == ans);
@@ -1328,16 +1383,18 @@ static void test_chat(void)
         char cs[16];
         T_ASSERT(sscanf(ans, "%15[A-Z0-9]>", cs) == 1);
         T_EQ_INT(chat(w, &fi, cs, "tg; mlt"), 1);
-        T_ASSERT(strstr(ans, "Touch and go") != NULL && strstr(ans, "Done") == NULL);
+        ac = sbx_sim_find(w->v->sbx->ss->sim, cs);
+        T_EQ_INT(ac->landing, SBX_LAND_TOUCH_GO);
+        T_ASSERT(ac->todo[0] != '\0' && strstr(ans, ac->todo) != NULL && strstr(ans, T(server_sweatbox_answer_done)) == NULL);
         T_EQ_INT(chat(w, &fi, cs, "ga"), 1);
         T_EQ_INT(chat(w, &fi, cs, "fh 180; cm 6000; spd 210"), 1);
-        T_ASSERT(strstr(ans, "180") != NULL && strstr(ans, "6000 ft") != NULL && strstr(ans, "210 kt") != NULL);
+        T_ASSERT(strstr(ans, "180") != NULL && strstr(ans, "6000") != NULL && strstr(ans, "210") != NULL);
         T_EQ_INT(chat(w, &fi, cs, "land"), 1);
-        T_ASSERT(strstr(ans, "Not a helo. To land: app RUNWAY") != NULL);
+        T_ASSERT(strstr(ans, T(server_sweatbox_aircraft_no_helo)) != NULL);
         T_EQ_INT(chat(w, &fi, cs, "rename EIABC"), 1);
-        T_ASSERT(strstr(ans, "The callsign is EIABC now.") != NULL);
+        T_ASSERT(strstr(ans, txt(T(server_sweatbox_aircraft_renamed), "EIABC")) != NULL);
         T_EQ_INT(chat(w, &fi, "EIABC", "del"), 1);
-        T_ASSERT(strstr(ans, "Deleted.") != NULL);
+        T_ASSERT(strstr(ans, T(server_sweatbox_aircraft_deleted)) != NULL);
     }
     for (i = 0; i < sbx_cmd_count(); i++) { /* all there are */
         const sbx_cmd *c = sbx_cmd_at(i);
@@ -1353,48 +1410,48 @@ static void test_chat(void)
     T_CASE("sweatbox by text: say, without a frequency");
     chat_afresh(w, &fi);
     T_EQ_INT(chat(w, &fi, "EIN123", "say hello"), 1); /* no controller at all */
-    T_EQ_STR(ans, "EIN123>On which frequency? say 118.600 TEXT|");
+    T_EQ_STR(ans, txt("EIN123>%s|", T(server_sweatbox_notice_which_frequency)));
     T_EQ_INT(chat(w, &fi, "EIN123", "say"), 1);
     login_atc(&w->e, &ft, "EIDW_TWR", CID_STU2, 5);
     run(w, 200);
     f_send(w, &ft, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
     run(w, 500);
     T_EQ_INT(chat(w, &fi, "EIN123", "say hello"), 1); /* the only one */
-    T_EQ_STR(ans, "EIN123>Said on 118.600|");
+    T_EQ_STR(ans, txt("EIN123>%s|", txt(T(server_sweatbox_aircraft_said), "118.600")));
     T_ASSERT(f_expect(w, &ft, "#TMEIN123:@18600:hello", line, sizeof line));
     login_atc(&w->e, &fg, "EIDW_GND", CID_STU, 5);
     run(w, 200);
     f_send(w, &fg, "%EIDW_GND:21800:3:100:5:53.42640:-6.24990:0");
     run(w, 500);
     T_EQ_INT(chat(w, &fi, "EIN123", "say hello"), 1); /* two: which? */
-    T_ASSERT(strstr(ans, "On which frequency?") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_notice_which_frequency)) != NULL);
     f_text(w, &fg, "EIDW_GND", "@21800", "good morning EIN123, go ahead");
     run(w, 200);
     T_EQ_INT(chat(w, &fi, "EIN123", "say ready to taxi"), 1);
-    T_EQ_STR(ans, "EIN123>Said on 121.800|");
+    T_EQ_STR(ans, txt("EIN123>%s|", txt(T(server_sweatbox_aircraft_said), "121.800")));
     T_ASSERT(f_expect(w, &fg, "#TMEIN123:@21800:ready to taxi", line, sizeof line));
     T_EQ_INT(chat(w, &fi, "RYR45P", "say hello"), 1); /* spoken to nobody yet */
-    T_ASSERT(strstr(ans, "On which frequency?") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_notice_which_frequency)) != NULL);
     T_EQ_INT(chat(w, &fi, "EIN123", "say 118.6 hello tower"), 1);
-    T_EQ_STR(ans, "EIN123>Said on 118.600|");
+    T_EQ_STR(ans, txt("EIN123>%s|", txt(T(server_sweatbox_aircraft_said), "118.600")));
     T_ASSERT(f_expect(w, &ft, "#TMEIN123:@18600:hello tower", line, sizeof line));
     T_EQ_INT(chat(w, &fi, "RYR45P", "in 1 say later"), 1);
     run(w, 2000);
-    T_ASSERT(f_expect(w, &fi, "#TMRYR45P:@36975:On which frequency?", line, sizeof line));
+    T_ASSERT(f_told(w, &fi, "RYR45P", "@36975", T(server_sweatbox_notice_which_frequency)));
 
     T_CASE("sweatbox by text: a word that is no command leads to the right one");
     (void)chat(w, &fi, "EIN123", "status");
-    T_EQ_STR(ans, "EIN123>Unknown command: status. For one aircraft: info|");
+    T_EQ_STR(ans, txt("EIN123>%s", unknown_word("status", T(server_sweatbox_hint_info))));
     (void)chat(w, &fi, "EIN123", "climb 6000");
-    T_EQ_STR(ans, "EIN123>Unknown command: climb. For an altitude: cm 6000|");
+    T_EQ_STR(ans, txt("EIN123>%s", unknown_word("climb", T(server_sweatbox_hint_altitude))));
     (void)chat(w, &fi, "EIN123", "go around");
-    T_EQ_STR(ans, "EIN123>Unknown command: go-around. To go around: ga|");
+    T_EQ_STR(ans, txt("EIN123>%s", unknown_word("go-around", T(server_sweatbox_hint_go_around))));
     (void)chat(w, &fi, "EIN123", "taix f 28l");
-    T_EQ_STR(ans, "EIN123>Unknown command: taix. Did you mean taxi?|");
+    T_EQ_STR(ans, txt("EIN123>%s", unknown_word("taix", txt(T(server_sweatbox_hint_nearest), "taxi"))));
     (void)chat(w, &fi, "SWEATBOX", "EIN123");
-    T_EQ_STR(ans, "SWEATBOX>Unknown command: EIN123. For one aircraft: EIN123, info|");
+    T_EQ_STR(ans, txt("SWEATBOX>%s", unknown_word("EIN123", txt(T(server_sweatbox_hint_callsign), "EIN123"))));
     (void)chat(w, &fi, "SWEATBOX", "xyzzy");
-    T_EQ_STR(ans, "SWEATBOX>Unknown command: xyzzy. See: help|");
+    T_EQ_STR(ans, txt("SWEATBOX>%s", unknown_word("xyzzy", T(server_sweatbox_hint_see_help))));
     (void)chat(w, &fi, "SWEATBOX", "wat"); /* watch is not for people */
     T_ASSERT(strstr(ans, "watch") == NULL);
     for (i = 0; sb_hint_at(i) != NULL; i++) {
@@ -1412,6 +1469,77 @@ static void test_chat(void)
     f_close(&fi);
     f_close(&ft);
     f_close(&fg);
+    w_free(w);
+}
+
+static void reads(sw *w, const ucl *t, text_lang lang)
+{
+    v2s_sess *s = v2s_find(w->v, t->session);
+    sb_client *c = sb_client_find(w->v->sbx, t->session);
+    T_ASSERT(s != NULL);
+    if (s != NULL)
+        s->lang = lang;
+    if (c != NULL)
+        c->lang = lang;
+}
+
+/* The last language there is: English, unless this is a build with more (make PSEUDO=1). */
+static void test_languages(void)
+{
+    const text_lang other = TEXT_LANGS - 1;
+    sw *w = w_new(40);
+    ucl *ins, *in2, *ear, *stu;
+    const char *cs;
+    uint64_t id;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    in2 = w_client(w, CID_INS2, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    ear = w_client(w, CID_STU, "EIDW_OBS", V2_ROLE_ATC, 5, 0);
+    stu = w_client(w, CID_STU2, "EIDW_GND", V2_ROLE_ATC, 5, 0);
+    run(w, 500);
+    reads(w, in2, other);
+    reads(w, ear, other);
+
+    T_CASE("sweatbox: an answer is in the language of whoever asked");
+    morning(w, ins);
+    T_EQ_INT(cmd(w, ins, "allow EIDW_I2"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(TL(TEXT_ENGLISH, server_sweatbox_session_allowed), "EIDW_I2")) != NULL);
+    run(w, 300);
+    T_ASSERT(heard(in2, V2_SBX_R_NOTICE, txt(TL(other, server_sweatbox_session_invited), "EIDW_I1",
+                                             w->v->sbx->ss->name, (unsigned)w->v->sbx->ss->id)));
+    T_EQ_INT(cmd(w, in2, "join 1"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, in2, "taxi f"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(TL(other, server_sweatbox_aircraft_which), "taxi f")) != NULL);
+    T_EQ_INT(put_file(w, in2, V2_SBX_F_AIRPORT, "x", "hello\n", 6), V2_SBX_R_ERROR); /* a worker wrote it */
+    T_ASSERT(strstr(ans, TL(other, server_sweatbox_upload_no_airport)) != NULL);
+    T_EQ_INT(cmd(w, ins, "taxi f"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(TL(TEXT_ENGLISH, server_sweatbox_aircraft_which), "taxi f")) != NULL);
+
+    T_CASE("sweatbox: what everybody in a session is told each reads in their own");
+    cs = w->v->sbx->ss->pl[0]->s->label;
+    id = w->v->sbx->ss->pl[0]->s->id;
+    c_atc(ear, 53.4264, -6.2499, 0, w->v->sbx->ss->khz); /* it listens to the session's frequency */
+    run(w, 500);
+    ear->texts[0] = '\0';
+    c_say(stu, id, 0, "good morning");
+    run(w, 1000);
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE,
+                   txt(TL(TEXT_ENGLISH, server_sweatbox_notice_message), "EIDW_GND", cs, "good morning")));
+    T_ASSERT(heard(in2, V2_SBX_R_NOTICE, txt(TL(other, server_sweatbox_notice_message), "EIDW_GND", cs, "good morning")));
+    T_ASSERT(strstr(ear->texts, txt(TL(other, server_sweatbox_notice_message), "EIDW_GND", cs, "good morning")) != NULL);
+    T_EQ_INT(cmd(w, ins, "close"), V2_SBX_R_OK);
+    run(w, 500);
+    T_ASSERT(heard(in2, V2_SBX_R_NOTICE, txt(TL(other, server_sweatbox_notice_closed_by), "EIDW_I1")));
+    T_ASSERT(strstr(ear->texts, txt(TL(other, server_sweatbox_notice_closed_by), "EIDW_I1")) != NULL);
+    if (strcmp(TL(TEXT_ENGLISH, server_sweatbox_notice_closed_by), TL(other, server_sweatbox_notice_closed_by)) != 0) {
+        T_ASSERT(!heard(in2, V2_SBX_R_NOTICE, txt(TL(TEXT_ENGLISH, server_sweatbox_notice_closed_by), "EIDW_I1")));
+        T_ASSERT(strstr(ear->texts, txt(TL(TEXT_ENGLISH, server_sweatbox_notice_closed_by), "EIDW_I1")) == NULL);
+    }
+
+    T_CASE("sweatbox: a session without a name gets one in its owner's");
+    T_EQ_INT(cmd(w, in2, "open"), V2_SBX_R_OK);
+    T_EQ_STR(w->v->sbx->ss->name, txt(TL(other, server_sweatbox_session_name), (unsigned)w->v->sbx->ss->id));
     w_free(w);
 }
 
@@ -1446,7 +1574,7 @@ static void test_operators(void)
         };
         for (n = 0; n < sizeof line / sizeof line[0]; n++) {
             T_EQ_INT(cmd(w, stu, line[n]), V2_SBX_R_ERROR);
-            T_ASSERT(strstr(ans, "This account may not operate the sweatbox: it takes rating 8 (I1) or ") == ans);
+            T_ASSERT(strstr(ans, txt(T(server_sweatbox_power_rating_low), "8 (I1)")) == ans);
         }
         T_EQ_INT(cmd(w, stu, "sweatbox off"), V2_SBX_R_ERROR);
         T_EQ_INT(cmd(w, stu, "sweatbox rating 1"), V2_SBX_R_ERROR);
@@ -1454,7 +1582,7 @@ static void test_operators(void)
         T_EQ_INT(cmd(w, stu, "help taxi"), V2_SBX_R_OK);
     }
     T_EQ_INT(put_fixture(w, stu, V2_SBX_F_AIRPORT, "EIDW.apt", "Mine"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "may not store files") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_account)) != NULL);
     T_EQ_INT(answer(w, stu, sbxc_download(stu->s, stu->c, V2_SBX_F_AIRPORT, "EIDW Dublin", w_ms(w)), 5000),
              V2_SBX_R_ERROR);
     T_EQ_INT((long long)w->v->sbx->ss->npl, (long long)sbx_sim_count(w->v->sbx->ss->sim));
@@ -1463,23 +1591,26 @@ static void test_operators(void)
     v = sbxc_get(in2->s);
     T_ASSERT(v->state == SBXC_READY && v->nsessions == 1 && !v->sessions[0].mine && v->current == 0 && v->nac == 0);
     T_EQ_INT(cmd(w, in2, "join 1"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "This session is EIDW_I1's") != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_session_join_not), "EIDW_I1", "EIDW_I2")) != NULL);
     T_EQ_INT(cmd(w, in2, "EIN123, del"), V2_SBX_R_ERROR);
     T_EQ_INT(cmd_ac(w, in2, w->v->sbx->ss->pl[0]->s->id, "del"), V2_SBX_R_ERROR); /* by its number on the network */
-    T_ASSERT(strstr(ans, "not in your session") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_aircraft_not_yours)) != NULL);
     c_say(in2, w->v->sbx->ss->pl[0]->s->id, 0, "del"); /* and in private: a notice, no more */
     run(w, 500);
-    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, "EIDW_I2 to ") && w->v->sbx->ss->npl == sbx_sim_count(w->v->sbx->ss->sim));
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE,
+                   txt(T(server_sweatbox_notice_message), "EIDW_I2", w->v->sbx->ss->pl[0]->s->label, "del")));
+    T_ASSERT(w->v->sbx->ss->npl == sbx_sim_count(w->v->sbx->ss->sim));
     T_EQ_INT(cmd(w, in2, "rm airport EIDW Dublin"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "Only EIDW_I1 or an administrator") != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_delete_not), "EIDW_I1")) != NULL);
     T_EQ_INT(put_fixture(w, in2, V2_SBX_F_AIRPORT, "EIDW.apt", "eidw dublin"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "already a file of this name, by EIDW_I1") != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_upload_name_taken), "EIDW_I1")) != NULL);
     T_EQ_INT(cmd(w, ins, "allow EIDW_GND"), V2_SBX_R_ERROR);
     T_EQ_INT(cmd(w, ins, "allow NOBODY"), V2_SBX_R_ERROR);
     T_EQ_INT(cmd(w, ins, "allow eidw_i2"), V2_SBX_R_OK);
     run(w, 500);
     T_ASSERT(sbxc_get(in2->s)->sessions[0].mine);
-    T_ASSERT(heard(in2, V2_SBX_R_NOTICE, "EIDW_I1 lets you into the session"));
+    T_ASSERT(heard(in2, V2_SBX_R_NOTICE,
+                   txt(T(server_sweatbox_session_invited), "EIDW_I1", w->v->sbx->ss->name, (unsigned)w->v->sbx->ss->id)));
     T_EQ_INT(cmd(w, in2, "join 1"), V2_SBX_R_OK);
     run(w, 500);
     v = sbxc_get(in2->s);
@@ -1547,7 +1678,7 @@ static void test_operators(void)
     ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
     run(w, 2000);
     T_ASSERT(sbxc_get(ins->s)->current == id); /* back where they were */
-    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, "paused while nobody was here"));
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, T(server_sweatbox_notice_paused_alone)));
     v2c_stop(ins->c, w->sm.now);
     run(w, 3590000);
     T_EQ_INT((long long)w->v->sbx->nss, 1);
@@ -1572,7 +1703,7 @@ static void test_desk(void)
     tc_connect(&w->e, &f);
     tc_send(&w->e, &f, "$IDSWEATBOX:SERVER:88e4:vatSys:3:2:1005:123");
     tc_send(&w->e, &f, "#AASWEATBOX:SERVER:Mallory:1005:pw:5:100");
-    T_ASSERT(f_expect(w, &f, "$ERserver:", line, sizeof line) && strstr(line, "Callsign invalid") != NULL);
+    T_ASSERT(f_expect(w, &f, "$ERserver:", line, sizeof line) && strstr(line, TE(server_fsd_login_callsign_invalid)) != NULL);
     tc_close(&f);
     imp = w_client(w, CID_STU, "SWEATBOX", V2_ROLE_ATC, 5, 0);
     T_ASSERT(imp->failed && !imp->online);
@@ -1764,7 +1895,7 @@ static void test_files(void)
     sbx_apt_free(&a);
     snprintf(was, sizeof was, "%s", stored(w, V2_SBX_F_AIRPORT, "EIDW"));
     T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "EIDW.airport.json", data, n), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "Read as openfsd's airport format.") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_read_airport)) != NULL);
     T_EQ_STR(stored(w, V2_SBX_F_AIRPORT, "EIDW"), was); /* the same bytes */
     free(data);
     T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 2);
@@ -1776,11 +1907,11 @@ static void test_files(void)
 
     T_CASE("sweatbox files: what is something else is not stored");
     T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "x", apt, na), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "Not stored: this is an airport, not a scenario.") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_is_airport)) != NULL);
     T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "x", air, ns), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "Not stored: this is a scenario, not an airport.") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_is_scenario)) != NULL);
     T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "x", "hello\n", 6), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "Not stored: this is no file of the sweatbox") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_no_airport)) != NULL);
     T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 2);
 
     T_CASE("sweatbox files: pieces that are late, doubled, out of order or of another upload do no harm");
@@ -1913,7 +2044,7 @@ static void test_files(void)
     T_CASE("sweatbox files: the share of an account, and of everyone");
     w->v->cfg.sweatbox_lib_mb = 1;
     T_EQ_INT(put_file(w, in2, V2_SBX_F_AIRPORT, "Q1", apt, na), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "space for sweatbox files is full") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_server_full)) != NULL);
     T_EQ_INT(cmd(w, ins, "rm airport big"), V2_SBX_R_OK);
     for (i = 0; i < 60; i++) {
         char nm[16];
@@ -1921,7 +2052,7 @@ static void test_files(void)
         if (put_file(w, in2, V2_SBX_F_AIRPORT, nm, apt, na) != V2_SBX_R_OK)
             break;
     }
-    T_ASSERT(i > 10 && i < 60 && strstr(ans, "reached your share") != NULL);
+    T_ASSERT(i > 10 && i < 60 && strstr(ans, T(server_sweatbox_upload_share_full)) != NULL);
     {
         size_t bytes;
         (void)sb_lib_count(w->v->sbx, &bytes);
@@ -1934,7 +2065,7 @@ static void test_files(void)
     for (i = 0; i < 20; i++)
         if (put_file(w, ins, V2_SBX_F_AIRPORT, "Big", big, n) != V2_SBX_R_OK)
             break;
-    T_ASSERT(i >= 4 && i < 20 && strstr(ans, "too much was stored in a short time") != NULL);
+    T_ASSERT(i >= 4 && i < 20 && strstr(ans, T(server_sweatbox_upload_too_fast)) != NULL);
     {
         sb_client *c = sb_client_find(w->v->sbx, ins->session);
         T_ASSERT(c != NULL && !c->storing);
@@ -1942,7 +2073,7 @@ static void test_files(void)
     ins = w_client(w, CID_INS, "EIDW_I3", V2_ROLE_ATC, 8, 1); /* the same person's next client */
     run(w, 500);
     T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Big", big, n), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "too much was stored in a short time") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_upload_too_fast)) != NULL);
     T_EQ_INT(put_file(w, in2, V2_SBX_F_AIRPORT, "In time", apt, na), V2_SBX_R_OK); /* another's */
     run(w, 60000);
     T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Big", big, n), V2_SBX_R_OK);
@@ -1971,7 +2102,7 @@ static void test_restart(void)
     T_ASSERT(sbxc_get(adm->s)->server.may_admin && !sbxc_get(ins->s)->server.may_admin);
     T_EQ_INT(cmd(w, ins, "sweatbox on"), V2_SBX_R_ERROR);
     T_EQ_INT(cmd(w, ins, "open"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "The sweatbox is off. An administrator can switch it on.") != NULL);
+    T_ASSERT(strstr(ans, txt("%s %s", T(server_sweatbox_off), T(server_sweatbox_power_ask_admin))) != NULL);
     T_EQ_INT(put_fixture(w, ins, V2_SBX_F_AIRPORT, "EIDW.apt", "x"), V2_SBX_R_ERROR);
     T_EQ_INT(cmd(w, adm, "sweatbox on"), V2_SBX_R_OK);
     run(w, 500);
@@ -1985,7 +2116,7 @@ static void test_restart(void)
     snprintf(cs[0], sizeof cs[0], "EIN123");
     lat = sbxc_by_callsign(ins->s, "EIN123")->lat_e7;
     i = (int)sbxc_get(ins->s)->nac;
-    v2srv_drain(w->v, "restarting");
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
     run(w, 1500);
     T_EQ_INT(cmd(w, ins, "delall"), -1); /* nothing is obeyed any more */
     w_stop(w);
@@ -2053,7 +2184,7 @@ static int kept_row(sw *w, int n)
 
 static void restart(sw *w)
 {
-    v2srv_drain(w->v, "restarting");
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
     run(w, 200);
     w_stop(w);
     w_server(w);
@@ -2082,7 +2213,7 @@ static void test_kept(void)
     run(w, 1000);
 
     T_CASE("sweatbox kept: a server that stops while it brings them back loses none");
-    v2srv_drain(w->v, "restarting");
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
     run(w, 200);
     w_stop(w);
     T_ASSERT(kept_row(w, 0));
@@ -2092,7 +2223,7 @@ static void test_kept(void)
         (void)sim_run(&w->sm, w->sm.now + 1000u, NULL, NULL);
     }
     T_ASSERT(w->v->sbx->on && w->v->sbx->nss == 0);
-    v2srv_drain(w->v, "restarting");
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
     run(w, 200);
     w_stop(w);
     T_ASSERT(kept_row(w, 0));
@@ -2117,7 +2248,7 @@ static void test_kept(void)
     T_ASSERT(kept_row(w, 0));
     copy = store_open(":memory:"); /* the database as it is now */
     buf_init(&rep, 65536);
-    T_EQ_INT(migrate_copy(w->db, copy, &rep), 0);
+    T_EQ_INT(migrate_copy(w->db, copy, TEXT_ENGLISH, &rep), 0);
     buf_free(&rep);
     restart(w);
     T_ASSERT(sessions(w, 1));
@@ -2138,7 +2269,7 @@ static void test_kept(void)
     run(w, 1000);
     T_EQ_INT(cmd(w, ins, "open second; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
     T_EQ_INT(cmd(w, ins, "open third; airport EIDW Dublin"), V2_SBX_R_OK);
-    v2srv_drain(w->v, "restarting");
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
     run(w, 200);
     w_stop(w);
     T_ASSERT(kept_row(w, 0) && kept_row(w, 1) && kept_row(w, 2) && !kept_row(w, 3));
@@ -2227,8 +2358,8 @@ static void test_library(void)
     T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "Own.scenario.json", p, n), V2_SBX_R_OK);
     free(p);
     T_EQ_INT(cmd(w, ins, "scenario own"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "The airport is the one in the scenario's own file.") != NULL &&
-             strstr(ans, "EIDW: runways 10L/28R") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_scenario_own_airport)) != NULL &&
+             strstr(ans, txt("%s 10L/28R", txt(T(server_sweatbox_airport_runways), "EIDW"))) != NULL);
     T_ASSERT(sbxc_get(ins->s)->nac > 0 && sbxc_get(ins->s)->airport != NULL);
     T_EQ_INT(cmd(w, ins, "EIN123, taxi f b4 28l; save on its way; close"), V2_SBX_R_OK);
 
@@ -2239,7 +2370,7 @@ static void test_library(void)
     copy_db = store_open(":memory:");
     buf_init(&rep, 65536);
     T_ASSERT(copy_db != NULL);
-    T_EQ_INT(migrate_copy(w->db, copy_db, &rep), 0);
+    T_EQ_INT(migrate_copy(w->db, copy_db, TEXT_ENGLISH, &rep), 0);
     T_EQ_INT(store_compare(w->db, copy_db, NULL), 0);
     buf_free(&rep);
     w_stop(w);
@@ -2280,7 +2411,7 @@ static void test_library(void)
     T_ASSERT(store_config_get(w->db, key, part, sizeof part) == 0 && part[0] != 0);
     T_EQ_INT(store_config_set(w->db, key, "{\"x\":"), 0);
     T_EQ_INT(cmd(w, ins, "open; airport big"), V2_SBX_R_ERROR);
-    T_ASSERT(strstr(ans, "The file in the store is damaged") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_file_damaged)) != NULL);
     T_EQ_INT(answer(w, ins, sbxc_download(ins->s, ins->c, V2_SBX_F_AIRPORT, "Big", w_ms(w)), 5000), V2_SBX_R_ERROR);
     T_EQ_INT(cmd(w, ins, "scenario own; un"), V2_SBX_R_OK);
     w_free(w);
@@ -2334,6 +2465,30 @@ static char *dense_scenario(size_t *n)
 
 /* Notices to an operator with these words in them; *more: what they add to
  * "N more like it". */
+/* "9 more like it (EIN1, EIN2): ..." */
+static int alike_named(const char *said)
+{
+    return text_like(said, TN(server_sweatbox_notice_alike_all, 2)) != NULL ||
+           text_like(said, TN(server_sweatbox_notice_alike_some, 2)) != NULL;
+}
+
+static long number_in(const char *said)
+{
+    said += strcspn(said, "0123456789");
+    return strtol(said, NULL, 10);
+}
+
+/* How many are messages that were left out. */
+static int left_out(const ucl *t)
+{
+    const sbxc_line *l[SBXC_LINES];
+    size_t n = sbxc_lines(t->s, 0, l, SBXC_LINES), i;
+    int k = 0;
+    for (i = 0; i < n; i++)
+        k += text_like(l[i]->text, TN(server_sweatbox_notice_left_out, 2)) != NULL;
+    return k;
+}
+
 static int notices(const ucl *t, const char *what, long *more)
 {
     const sbxc_line *l[SBXC_LINES];
@@ -2343,8 +2498,8 @@ static int notices(const ucl *t, const char *what, long *more)
     for (i = 0; i < n; i++)
         if (l[i]->kind == V2_SBX_R_NOTICE && strstr(l[i]->text, what) != NULL) {
             k++;
-            if (strstr(l[i]->text, " more like it") != NULL)
-                *more += strtol(l[i]->text, NULL, 10);
+            if (text_like(l[i]->text, TN(server_sweatbox_notice_alike, 2)) != NULL || alike_named(l[i]->text))
+                *more += number_in(l[i]->text);
         }
     return k;
 }
@@ -2359,6 +2514,13 @@ static int said(const ucl *t)
 
 /* 500 aircraft with 16 commands each that nobody can obey; all the same, or
  * each another. */
+/* The end of a scenario's answer. */
+static const char *commands_follow(void)
+{
+    return txt(T(server_sweatbox_answer_sentences), T(server_sweatbox_scenario_commands_follow),
+               T(server_sweatbox_answer_go_on));
+}
+
 static void refused_scenario(sw *w, ucl *ins, int same)
 {
     buf b;
@@ -2388,7 +2550,8 @@ static void refused_scenario(sw *w, ucl *ins, int same)
     T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "bad.scenario.json", b.p, b.len), V2_SBX_R_OK);
     buf_free(&b);
     T_EQ_INT(cmd(w, ins, "delall; scenario bad"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "500 aircraft. ") != NULL && strstr(ans, "The first commands follow. It is paused") != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_answer_sentences), txt(TN(server_sweatbox_aircraft_count, 500), 500u), "")) != NULL);
+    T_ASSERT(strstr(ans, commands_follow()) != NULL);
 }
 
 static void test_refused(void)
@@ -2404,7 +2567,7 @@ static void test_refused(void)
     ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
     run(w, 500);
     morning(w, ins);
-    T_ASSERT(strstr(ans, "first commands follow") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_scenario_commands_follow)) != NULL);
 
     before = said(ins);
     refused_scenario(w, ins, 1);
@@ -2414,8 +2577,15 @@ static void test_refused(void)
     k = notices(ins, "QQ", &more);
     T_ASSERT(k >= 2 && k <= 8);
     T_EQ_INT(more, 500 * 16 - 1); /* the first is told as it is */
-    T_EQ_INT(notices(ins, " more like it (BAD", &more), k - 1);
-    T_EQ_INT(notices(ins, "left out", &more), 0);
+    {   /* all but the first name some of them */
+        const sbxc_line *l[SBXC_LINES];
+        size_t n = sbxc_lines(ins->s, 0, l, SBXC_LINES), at;
+        int named = 0;
+        for (at = 0; at < n; at++)
+            named += l[at]->kind == V2_SBX_R_NOTICE && alike_named(l[at]->text) && strstr(l[at]->text, "BAD") != NULL;
+        T_EQ_INT(named, k - 1);
+    }
+    T_EQ_INT(left_out(ins), 0);
     T_ASSERT(said(ins) - before < 20);
 
     before = said(ins);
@@ -2424,7 +2594,7 @@ static void test_refused(void)
         run(w, 1000);
     run(w, 7000);
     T_ASSERT(notices(ins, "QQ0X0", &more) > 0);
-    T_ASSERT(notices(ins, "left out", &more) > 0);
+    T_ASSERT(left_out(ins) > 0);
     T_ASSERT(said(ins) - before < 60);
     if (getenv("OPENFSD_SBX_TIMES"))
         printf("8000 refusals, each another: %d lines\n", said(ins) - before);
@@ -2440,6 +2610,15 @@ static sb_sess *owned(sw *w, int cid)
 }
 
 /* Command frequencies: such as every controller client can tune, and free. */
+/* The answer to `open NAME`. */
+static const char *opened(sw *w, const char *name, const char *khz)
+{
+    const sb_sess *s;
+    for (s = w->v->sbx->ss; s != NULL && strcmp(s->name, name) != 0; s = s->next) {
+    }
+    return s == NULL ? "(it is not open)" : txt(T(server_sweatbox_session_opened), (unsigned)s->id, name, khz);
+}
+
 static void test_freqs(void)
 {
     sw *w = w_new(35);
@@ -2466,23 +2645,24 @@ static void test_freqs(void)
 
     T_CASE("sweatbox: a session has a frequency that nobody else works on");
     T_EQ_INT(cmd(w, ins, "open one"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "Its frequency is 136.975.") != NULL);
+    T_ASSERT(strstr(ans, opened(w, "one", "136.975")) != NULL);
     T_EQ_INT(cmd(w, two, "open two"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "Its frequency is 136.900.") != NULL);
+    T_ASSERT(strstr(ans, opened(w, "two", "136.900")) != NULL);
     c_atc(twr, 53.4264, -6.2499, 4, 118600);
     run(w, 200);
     T_EQ_INT(cmd(w, two, "open three"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "Its frequency is 136.950.") != NULL);
+    T_ASSERT(strstr(ans, opened(w, "three", "136.950")) != NULL);
 
     T_CASE("sweatbox: the frequency of a session can be another");
     T_EQ_INT(cmd(w, two, "freq 136.975"), V2_SBX_R_ERROR);
     T_EQ_INT(cmd(w, two, "freq 136.970"), V2_SBX_R_ERROR); /* the same one */
     T_EQ_INT(cmd(w, two, "freq 130.120"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "takes commands on 130.125.") != NULL && strstr(ans, "cannot tune") == NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_session_frequency), "130.125")) != NULL &&
+             strstr(ans, T(server_sweatbox_session_frequency_odd)) == NULL);
     T_EQ_INT(cmd(w, two, "freq 199.997"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "Some controller clients cannot tune it: they go from 118.000 to 136.975.") != NULL);
+    T_ASSERT(strstr(ans, T(server_sweatbox_session_frequency_odd)) != NULL);
     T_EQ_INT(cmd(w, two, "freq"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, "199.997") != NULL && strstr(ans, "cannot tune") == NULL);
+    T_ASSERT(strstr(ans, "199.997") != NULL && strstr(ans, T(server_sweatbox_session_frequency_odd)) == NULL);
 
     T_CASE("sweatbox: a client that cuts the last digit off gives and hears commands there");
     f_close(&fi);
@@ -2586,8 +2766,9 @@ static void test_dense(void)
 
     w->worst_ms = 0.0;
     T_EQ_INT(cmd(w, ins, "scenario S"), V2_SBX_R_OK);
-    T_ASSERT(strstr(ans, SLOW > 1.0 ? "40 aircraft. " : "200 aircraft. ") != NULL);
-    T_ASSERT(strstr(ans, "The first commands follow. It is paused") != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_answer_sentences),
+                             txt(TN(server_sweatbox_aircraft_count, SLOW > 1.0 ? 40 : 200), SLOW > 1.0 ? 40u : 200u), "")) != NULL);
+    T_ASSERT(strstr(ans, commands_follow()) != NULL);
     T_ASSERT(sbx_sim_due(z->sim) > 0);
     /* Meanwhile everybody goes on: another session with commands as slow, one
      * after another, and those for this session. */
@@ -2683,7 +2864,8 @@ static void test_table(void)
         snprintf(line, sizeof line, "EIN123, %s", c->example);
         r = cmd(w, adm, line);
         T_ASSERT(r == V2_SBX_R_OK || r == V2_SBX_R_ERROR);
-        T_ASSERT(strstr(ans, "nknown") == NULL && strstr(ans, "cannot do this yet") == NULL);
+        T_ASSERT(text_like(ans, T(server_sweatbox_answer_unknown_command)) == NULL &&
+                 text_like(ans, T(server_sweatbox_answer_not_yet)) == NULL);
         snprintf(line, sizeof line, "help %s", c->name);
         T_EQ_INT(cmd(w, adm, line), V2_SBX_R_OK);
     }
@@ -2944,6 +3126,7 @@ void suite_sbx_server(void)
     test_session();
     test_text();
     test_operators();
+    test_languages();
     test_files();
     test_restart();
     test_desk();

@@ -9,6 +9,7 @@
 
 #include "adapter/sbxhub.h"
 #include "client/sweatbox.h"
+#include "text/adapter.h"
 
 struct sbxlink {
     sbxlink_config cfg;
@@ -141,7 +142,7 @@ void sbxlink_again(sbxlink *l) { l->shown = 0; }
 void sbxlink_call(sbxlink *l, hub *h, hub_cmd *c, long long unix_s)
 {
     if (l == NULL || !l->online) {
-        refuse(h, c, "Not connected.", unix_s);
+        refuse(h, c, T(adapter_sweatbox_not_connected), unix_s);
         hub_cmd_free(h, c);
         return;
     }
@@ -177,7 +178,7 @@ static void send_one(sbxlink *l, v2c *c, const hub_cmd *q)
         n = sbxc_download(l->s, c, q->kind, q->name, ms(l->now));
     if (n == 0) {
         lines(l); /* those before it */
-        refuse(l->h, q, "It could not be sent.", l->cfg.unix_s(l->cfg.ud));
+        refuse(l->h, q, T(adapter_sweatbox_not_sent), l->cfg.unix_s(l->cfg.ud));
         return;
     }
     l->map[l->nmap].ours = n;
@@ -225,7 +226,7 @@ void sbxlink_offline(sbxlink *l)
         return;
     l->online = 0;
     sbxc_offline(l->s);
-    refuse_all(l, "The connection was lost.");
+    refuse_all(l, T(adapter_sweatbox_connection_lost));
 }
 
 void sbxlink_free(sbxlink *l)

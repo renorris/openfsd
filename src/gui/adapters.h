@@ -18,6 +18,8 @@
 
 #include <stddef.h>
 
+#include "core/text.h"
+
 #define GAD_DIR_MAX 512u
 #define GAD_COUNT 6
 
@@ -28,10 +30,12 @@ enum { GAD_WINDOWS = 0, GAD_MACOS, GAD_LINUX };
 typedef struct {
     const char *id;    /* the adapter's id: vpilot, xpilot, swift, euroscope, vatsys, vrc */
     const char *name;  /* the client's, for people */
-    const char *about; /* one line */
+    text_ref about;    /* one line */
     int kind;          /* GAD_PILOT, GAD_ATC */
     const char *program; /* the adapter's program without .exe */
     int other_version;   /* its program file has another version than the one its users know */
+    int tells_updates;   /* an adapter of it that does not say so (clistat.h, updates_told): what it says about an
+                            unsupported client ends with how support for it comes */
     /* Windows. The client's program below its directory, each place it may
      * be; `key`\`value`: where its installer records the directory (HKCU,
      * then HKLM); `listed`: how its name begins in the list of installed

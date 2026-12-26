@@ -18,6 +18,7 @@
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
 #include "sweatbox/types.h"
+#include "text/gui.h"
 
 #define BAR 40.0f
 #define GRAB_H 7.0f
@@ -32,14 +33,6 @@ void air_words(char *out, size_t cap, const char *a, const char *b, const char *
     gm_str_puts(&s, a);
     gm_str_puts(&s, b);
     gm_str_puts(&s, c);
-}
-
-static void count_words(char *out, size_t cap, long n, const char *one, const char *many)
-{
-    gm_str s;
-    gm_str_init(&s, out, cap);
-    gm_str_u64(&s, (uint64_t)(n < 0 ? 0 : n));
-    gm_str_puts(&s, n == 1 ? one : many);
 }
 
 static void number(char *out, size_t cap, double v, int decimals)
@@ -76,16 +69,22 @@ void air_go(airtab *t, size_t row, int col, int extend)
 void air_type_words(const char *type, char *out, size_t cap)
 {
     const sbx_type *y = sbx_type_find(type);
-    gm_str s;
-    gm_str_init(&s, out, cap);
+    char size;
+    if (cap > 0)
+        out[0] = '\0';
     if (y == NULL)
         return;
-    gm_str_puts(&s, y->engine == 'J' ? "jet" : y->engine == 'T' ? "turboprop" : y->engine == 'H' ? "helicopter" : "piston");
-    gm_str_puts(&s, y->weight == 'H' ? ", heavy" : y->weight == 'L' ? ", large" : ", small");
-    if (y->engine != 'H') {
-        gm_str_puts(&s, ", size ");
-        gm_str_putc(&s, sbx_type_size(y));
-    }
+    size = sbx_type_size(y);
+#define KIND(engine) (y->weight == 'H' ? T(gui_scenario_kind_##engine##_heavy) : y->weight == 'L' ? T(gui_scenario_kind_##engine##_large) : T(gui_scenario_kind_##engine##_small))
+    if (y->engine == 'J')
+        (void)text_snprintf(out, cap, KIND(jet), size);
+    else if (y->engine == 'T')
+        (void)text_snprintf(out, cap, KIND(turboprop), size);
+    else if (y->engine == 'H')
+        gw_copy(out, cap, KIND(helicopter));
+    else
+        (void)text_snprintf(out, cap, KIND(piston), size);
+#undef KIND
 }
 
 /* ---- the document --------------------------------------------------------------------------- */
@@ -171,7 +170,7 @@ static int doc_load(void *ud, slice text, const char *path, int saved, sbx_issue
     sbx_air a;
     sbx_format fmt = SBX_FMT_UNKNOWN;
     if (sbx_scenario_read(text, &a, bad, &fmt) != 0) {
-        gw_copy(why, cap, bad->n > 0 ? bad->v[bad->n - 1u].text : "this is not a scenario.");
+        gw_copy(why, cap, bad->n > 0 ? bad->v[bad->n - 1u].text : T(gui_scenario_not_a_scenario));
         return -1;
     }
     no_source(t);
@@ -270,10 +269,9 @@ static unsigned long about_in(void *ud, int id, unsigned long kept)
     return id == AF_CELL ? of * 32ul + rest + 1ul : of * 2ul;
 }
 
-static const edd_ops OPS = {"scenario", "A scenario", V2_SBX_F_SCENARIO, "Scenarios", SBW_EXT_SCENARIO, SBX_SCENARIO_EXT, ".air",
+static const edd_ops OPS = {"scenario", V2_SBX_F_SCENARIO, SBW_EXT_SCENARIO, SBX_SCENARIO_EXT, ".air",
                             doc_write, doc_old, doc_load, doc_fresh, doc_dirty, doc_rev, doc_saved, doc_changes, doc_label, doc_undo,
-                            doc_suggest, doc_send, ours, about_out, about_in,
-                            "Make two scenarios of it (a session holds 500 aircraft at most), or take the airport out of it.", NULL};
+                            doc_suggest, doc_send, ours, about_out, about_in, NULL};
 
 /* ---- fields ----------------------------------------------------------------------------------- */
 
@@ -333,7 +331,7 @@ static int gen_field(airtab *t, aed_gen *g, int id, const char *text, char *why,
 #define GF_TIME(set)                                                                     \
     do {                                                                              \
         if (aed_parse_time(text[0] ? text : "0", &s) != 0) {                          \
-            gw_copy(why, cap, "A time, as in 90, 1:30 or 2 min.");                    \
+            gw_copy(why, cap, T(gui_scenario_many_time));                    \
             return -1;                                                                \
         }                                                                             \
         set;                                                                          \
@@ -341,38 +339,38 @@ static int gen_field(airtab *t, aed_gen *g, int id, const char *text, char *why,
 #define GF_TEXT(f)                                                        \
     do {                                                               \
         if (strlen(text) >= sizeof g->f) {                             \
-            gw_copy(why, cap, "That is too long.");                    \
+            gw_copy(why, cap, T(gui_scenario_why_too_long));                    \
             return -1;                                                 \
         }                                                              \
         gw_copy(g->f, sizeof g->f, text);                              \
         gw_upper(g->f);                                                \
     } while (0)
     switch (id) {
-    case AG_COUNT: GF_NUM(1, 100, "From 1 to 100 aircraft.", g->count = (int)v); break;
+    case AG_COUNT: GF_NUM(1, 100, T(gui_scenario_many_count_range), g->count = (int)v); break;
     case AG_AIRLINES: GF_TEXT(airlines); break;
     case AG_TYPES: GF_TEXT(types); break;
     case AG_PLACES: GF_TEXT(places); break;
-    case AG_JETS: GF_NUM(0, 99, "From 0 to 99 parts.", g->jets = (int)v); break;
-    case AG_TURBOPROPS: GF_NUM(0, 99, "From 0 to 99 parts.", g->turboprops = (int)v); break;
-    case AG_PROPS: GF_NUM(0, 99, "From 0 to 99 parts.", g->props = (int)v); break;
+    case AG_JETS: GF_NUM(0, 99, T(gui_scenario_many_parts_range), g->jets = (int)v); break;
+    case AG_TURBOPROPS: GF_NUM(0, 99, T(gui_scenario_many_parts_range), g->turboprops = (int)v); break;
+    case AG_PROPS: GF_NUM(0, 99, T(gui_scenario_many_parts_range), g->props = (int)v); break;
     case AG_FIRST_S: GF_TIME(g->first_s = s); break;
     case AG_EVERY_S: GF_TIME(g->every_s = s); break;
-    case AG_FIRST_NM: GF_NUM(1, 60, "From 1 to 60 nm.", g->first_nm = v); break;
-    case AG_EVERY_NM: GF_NUM(1, 30, "From 1 to 30 nm.", g->every_nm = v); break;
+    case AG_FIRST_NM: GF_NUM(1, 60, T(gui_scenario_many_first_range), g->first_nm = v); break;
+    case AG_EVERY_NM: GF_NUM(1, 30, T(gui_scenario_many_spacing_range), g->every_nm = v); break;
     case AG_SQUAWK:
         if (text[0] == '\0') {
             g->squawk = 0;
             break;
         }
         if (strlen(text) != 4 || strspn(text, "01234567") != 4) {
-            gw_copy(why, cap, "Four digits from 0 to 7. The next aircraft get the next codes.");
+            gw_copy(why, cap, T(gui_scenario_many_squawk_range));
             return -1;
         }
         g->squawk = (text[0] - '0') * 1000 + (text[1] - '0') * 100 + (text[2] - '0') * 10 + (text[3] - '0');
         break;
     case AG_HEADING:
         if (strlen(text) >= sizeof t->g_heading) {
-            gw_copy(why, cap, "That is too long.");
+            gw_copy(why, cap, T(gui_scenario_why_too_long));
             return -1;
         }
         gw_copy(t->g_heading, sizeof t->g_heading, text);
@@ -395,13 +393,13 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
         return 0;
     switch (id) {
     case AF_NM:
-        if (numeric(text, 0.1, 100, &v, "From 0.1 to 100 nautical miles.", why, cap) != 0)
+        if (numeric(text, 0.1, 100, &v, T(gui_scenario_range_distance), why, cap) != 0)
             return -1;
         if (commit)
             rc = d->at == SBX_AT_RADIAL ? aed_place_radial(e, d->at_bearing, v, d->alt_ft, why, cap) : aed_place_final(e, d->at_name, v, t->every_nm, why, cap);
         break;
     case AF_EVERY_NM:
-        if (numeric(text, 0, 50, &v, "From 0 to 50 nautical miles.", why, cap) != 0)
+        if (numeric(text, 0, 50, &v, T(gui_scenario_range_spacing), why, cap) != 0)
             return -1;
         if (commit) {
             t->every_nm = v;
@@ -409,7 +407,7 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
         }
         break;
     case AF_BEARING:
-        if (numeric(text, 0, 360, &v, "A magnetic bearing, from 0 to 360.", why, cap) != 0)
+        if (numeric(text, 0, 360, &v, T(gui_scenario_range_bearing), why, cap) != 0)
             return -1;
         if (commit)
             rc = aed_place_radial(e, v, d->at_nm, d->alt_ft, why, cap);
@@ -425,13 +423,13 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
     case AF_SPEED:
         if (dflt)
             v = AED_AUTO;
-        else if (numeric(text, 0, 600, &v, "Knots, up to 600.", why, cap) != 0)
+        else if (numeric(text, 0, 600, &v, T(gui_scenario_range_speed), why, cap) != 0)
             return -1;
         if (commit)
             (void)aed_set_speed(e, v);
         break;
     case AF_HDG:
-        if (numeric(text, 0, 360, &v, "A magnetic heading, from 0 to 360.", why, cap) != 0)
+        if (numeric(text, 0, 360, &v, T(gui_scenario_range_heading), why, cap) != 0)
             return -1;
         if (commit)
             (void)aed_set_heading(e, v);
@@ -439,7 +437,7 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
     case AF_POS: {
         sbx_pt at;
         if (ape_parse_pt(text, &at) != 0) {
-            gw_copy(why, cap, "Two numbers, with points: 53.42 -6.27.");
+            gw_copy(why, cap, T(gui_scenario_range_position));
             return -1;
         }
         if (commit)
@@ -448,7 +446,7 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
     }
     default: /* AF_FIRST_S, AF_EVERY_S */
         if (aed_parse_time(dflt ? "0" : text, &s) != 0) {
-            gw_copy(why, cap, "A time after the start, as in 90, 1:30 or 2 min.");
+            gw_copy(why, cap, T(gui_scenario_range_time));
             return -1;
         }
         if (commit) {
@@ -483,7 +481,7 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
     if (id == AF_NEW_CODE) {
         size_t n = strlen(text);
         if (n > 4u || strspn(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != n) {
-            gw_copy(why, cap, "Four letters or digits, as in EIDW.");
+            gw_copy(why, cap, T(gui_scenario_why_airport_code));
             return -1;
         }
         if (commit) {
@@ -587,7 +585,7 @@ static void suggest_commands(airtab *t, const char *now)
         gm_str_puts(&s, c->name);
         gm_str_puts(&s, c->params[0] ? " " : "");
         it[n].text = full[n];
-        it[n].note = c->help;
+        it[n].note = sbx_cmd_what(c, text_lang_now);
         it[n].id = (int)n + 1;
         it[n].flags = c->params[0] ? EDK_MORE : 0;
         n++;
@@ -634,7 +632,7 @@ static size_t stands(const airtab *t, stand **out)
 static void suggest_places(airtab *t, const char *now)
 {
     edk_item it[SUGGEST];
-    static char note[SUGGEST][40], fin[8][24];
+    static char note[SUGGEST][160], fin[8][24];
     stand *v;
     size_t n = 0, k, i, nf = 0;
     const sbx_apt *a = t->e.apt;
@@ -647,7 +645,7 @@ static void suggest_places(airtab *t, const char *now)
             air_words(fin[nf], sizeof fin[nf], "final ", end ? a->s[i].name2 : a->s[i].name, " ");
             if ((now[0] == '\0' || begins(fin[nf], now) || begins(fin[nf] + 6, now)) && strlen(now) < strlen(fin[nf])) {
                 it[n].text = fin[nf];
-                it[n].note = "then how many miles out";
+                it[n].note = T(gui_scenario_suggest_final);
                 it[n].flags = EDK_MORE;
                 it[n].id = (int)n + 1;
                 n++;
@@ -656,7 +654,7 @@ static void suggest_places(airtab *t, const char *now)
         }
     if (begins("radial ", now)) {
         it[n].text = "radial ";
-        it[n].note = "then bearing, miles, altitude";
+        it[n].note = T(gui_scenario_suggest_radial);
         it[n].flags = EDK_MORE;
         it[n].id = (int)n + 1;
         n++;
@@ -665,7 +663,10 @@ static void suggest_places(airtab *t, const char *now)
     for (i = 0; i < k && n < SUGGEST; i++) {
         if (!begins(v[i].name, now))
             continue;
-        air_words(note[n], sizeof note[n], v[i].who != NULL ? "taken by " : "free", v[i].who != NULL ? v[i].who : "", "");
+        if (v[i].who != NULL)
+            (void)text_snprintf(note[n], sizeof note[n], T(gui_scenario_suggest_taken), v[i].who);
+        else
+            gw_copy(note[n], sizeof note[n], T(gui_scenario_suggest_free));
         it[n].text = v[i].name;
         it[n].note = note[n];
         it[n].id = (int)n + 1;
@@ -678,12 +679,14 @@ static void suggest_places(airtab *t, const char *now)
 void air_suggest(airtab *t, aed_col c, const char *now)
 {
     edk_item it[SUGGEST];
-    static char note[SUGGEST][40];
+    static char note[SUGGEST][160];
     size_t i, n = 0;
-    static const struct {
+    const struct {
         const char *z, *note;
-    } R[] = {{"IFR", "with a clearance"}, {"VFR", "by sight"}, {"SVFR", "special VFR"}, {"DVFR", "defense VFR"}},
-      X[] = {{"normal", "it answers with altitude"}, {"standby", "it does not answer"}}, M[] = {{"jet", ""}, {"turboprop", ""}, {"piston", ""}, {"helicopter", ""}};
+    } R[] = {{"IFR", T(gui_scenario_suggest_ifr)}, {"VFR", T(gui_scenario_suggest_vfr)},
+             {"SVFR", T(gui_scenario_suggest_svfr)}, {"DVFR", T(gui_scenario_suggest_dvfr)}},
+      X[] = {{T(gui_scenario_suggest_normal), T(gui_scenario_suggest_normal_note)}, {T(gui_scenario_suggest_standby), T(gui_scenario_suggest_standby_note)}},
+      M[] = {{T(gui_scenario_suggest_jet), ""}, {T(gui_scenario_suggest_turboprop), ""}, {T(gui_scenario_suggest_piston), ""}, {T(gui_scenario_suggest_helicopter), ""}};
     memset(it, 0, sizeof it);
     switch (c) {
     case AED_C_TYPE: {
@@ -720,7 +723,7 @@ void air_suggest(airtab *t, aed_col c, const char *now)
         const char *here = t->e.apt != NULL ? t->e.apt->icao : t->e.head.airport;
         if (here[0] && begins(here, now)) {
             it[n].text = here;
-            it[n].note = "this airport";
+            it[n].note = T(gui_scenario_suggest_this_airport);
             it[n].id = 1;
             n++;
         }
@@ -736,13 +739,13 @@ void air_suggest(airtab *t, aed_col c, const char *now)
 static void copy(airtab *t)
 {
     buf b;
-    char z[60];
-    long n = t->e.nmark > 0 ? (long)t->e.nmark : 0;
+    char z[160];
+    int n = (int)t->e.nmark;
     buf_init(&b, SBX_COPY_MAX);
     if (aed_copy(&t->e, &b) == 0 && b.len > 0 && t->k.ctx->clip.copy != NULL) {
         t->k.ctx->clip.copy(t->k.ctx->clip.userdata, b.p, (int)b.len);
-        count_words(z, sizeof z, n, " row copied.", " rows copied.");
-        sbw_say(t->w, SBW_NOTE, n > 0 ? z : "The cell is copied.");
+        (void)text_snprintf(z, sizeof z, TN(gui_scenario_say_copied, n), n);
+        sbw_say(t->w, SBW_NOTE, n > 0 ? z : T(gui_scenario_say_cell_copied));
     }
     buf_free(&b);
 }
@@ -751,7 +754,7 @@ static void paste(airtab *t, struct nk_rect at)
 {
     struct nk_context *ctx = t->k.ctx;
     struct nk_text_edit ed;
-    char why[AED_WHY], z[60], *mem = malloc(SBX_COPY_MAX);
+    char why[AED_WHY], z[160], *mem = malloc(SBX_COPY_MAX);
     int n;
     if (mem == NULL || ctx->clip.paste == NULL) {
         free(mem);
@@ -761,7 +764,7 @@ static void paste(airtab *t, struct nk_rect at)
     ed.mode = NK_TEXT_EDIT_MODE_INSERT; /* it takes nothing as it begins */
     ctx->clip.paste(ctx->clip.userdata, &ed);
     if (ed.string.buffer.allocated == 0)
-        air_refuse(t, at, "There is no text in the clipboard, or it is larger than 8 MB.");
+        air_refuse(t, at, T(gui_scenario_no_clipboard));
     else {
         why[0] = '\0';
         if (t->at_new) { /* below everything */
@@ -771,11 +774,11 @@ static void paste(airtab *t, struct nk_rect at)
         }
         n = aed_paste(&t->e, slice_make(mem, ed.string.buffer.allocated), why, sizeof why);
         if (n < 0)
-            air_refuse(t, at, why[0] ? why : "That cannot be pasted here.");
+            air_refuse(t, at, why[0] ? why : T(gui_scenario_no_paste));
         else {
             t->at_new = 0;
             t->reveal = 2;
-            count_words(z, sizeof z, n, t->e.nmark > 0 ? " row pasted." : " cell pasted.", t->e.nmark > 0 ? " rows pasted." : " cells pasted.");
+            (void)text_snprintf(z, sizeof z, t->e.nmark > 0 ? TN(gui_scenario_say_pasted, n) : TN(gui_scenario_say_cells_pasted, n), n);
             sbw_say(t->w, SBW_GOOD, z);
         }
     }
@@ -785,7 +788,7 @@ static void paste(airtab *t, struct nk_rect at)
 void air_do(airtab *t, int what, struct nk_rect at)
 {
     aed *e = &t->e;
-    char why[AED_WHY], z[60];
+    char why[AED_WHY], z[200];
     int n;
     why[0] = '\0';
     aed_seal(e);
@@ -805,7 +808,7 @@ void air_do(airtab *t, int what, struct nk_rect at)
     case AM_HEADING:
         if (t->at_new && e->nview > 0)
             aed_go(e, e->nview - 1u, -1, 0);
-        if (aed_new_heading(e, "New heading", why, sizeof why) != 0)
+        if (aed_new_heading(e, T(gui_scenario_new_heading), why, sizeof why) != 0)
             air_refuse(t, at, why);
         else {
             t->at_new = 0;
@@ -817,7 +820,7 @@ void air_do(airtab *t, int what, struct nk_rect at)
         break;
     case AM_DUPLICATE:
         if (t->at_new)
-            air_refuse(t, at, "Choose an aircraft first.");
+            air_refuse(t, at, T(gui_scenario_why_choose_one));
         else if (aed_duplicate(e, why, sizeof why) != 0)
             air_refuse(t, at, why);
         else
@@ -826,32 +829,31 @@ void air_do(airtab *t, int what, struct nk_rect at)
     case AM_DELETE:
         n = e->nmark > 0 ? (int)e->nmark : 1;
         if (t->at_new || aed_delete(e) != 0)
-            air_refuse(t, at, "Choose a row first.");
+            air_refuse(t, at, T(gui_scenario_why_choose_row));
         else {
             t->reveal = 1;
             t->at_new = e->nview == 0;
-            count_words(z, sizeof z, n, " row deleted. Undo brings it back.", " rows deleted. Undo brings them back.");
+            (void)text_snprintf(z, sizeof z, TN(gui_scenario_say_deleted, n), n);
             sbw_say(t->w, SBW_NOTE, z);
         }
         break;
     case AM_CLEAR:
         if (!t->at_new && aed_clear(e, (aed_col)e->col) != 0)
-            air_refuse(t, at, "This cell cannot be empty.");
+            air_refuse(t, at, T(gui_scenario_no_empty));
         break;
     case AM_FILL:
         n = aed_fill_down(e, (aed_col)e->col, why, sizeof why);
         if (n < 0)
-            air_refuse(t, at, why[0] ? why : "Choose several rows first: Shift and the arrows, or drag over them.");
+            air_refuse(t, at, why[0] ? why : T(gui_scenario_no_fill));
         else {
-            count_words(z, sizeof z, n, " cell filled: ", " cells filled: ");
-            air_words(why, sizeof why, z, aed_col_name((aed_col)e->col), ".");
-            sbw_say(t->w, SBW_NOTE, why);
+            (void)text_snprintf(z, sizeof z, TN(gui_scenario_say_filled, n), n, aed_col_name((aed_col)e->col));
+            sbw_say(t->w, SBW_NOTE, z);
         }
         break;
     case AM_UP:
     case AM_DOWN:
         if (e->sort >= 0)
-            air_refuse(t, at, "The table is sorted. Go back to the order of the file first: click # at its top left.");
+            air_refuse(t, at, T(gui_scenario_no_sorted));
         else if (aed_move(e, what == AM_DOWN) == 0)
             t->reveal = 1;
         break;
@@ -882,7 +884,7 @@ void air_do(airtab *t, int what, struct nk_rect at)
         break;
     case AM_SORT_KEEP:
         if (aed_sort_apply(e) == 0) {
-            sbw_say(t->w, SBW_NOTE, "The file has this order now.");
+            sbw_say(t->w, SBW_NOTE, T(gui_scenario_say_order_kept));
             t->reveal = 1;
         }
         break;
@@ -897,7 +899,7 @@ void air_do(airtab *t, int what, struct nk_rect at)
         else if (what >= AM_FIX && what < AM_FIX + t->menu_issues) {
             aed_check(e);
             if (aed_fix(e, &t->menu_issue[what - AM_FIX]) < 0)
-                air_refuse(t, at, "That problem is gone already, or it cannot be fixed this way.");
+                air_refuse(t, at, T(gui_scenario_no_fix));
         }
         break;
     }
@@ -929,7 +931,7 @@ static void field(airtab *t, struct nk_rect r, aed_col c, const char *hint, int 
     common(t, c, z, sizeof z, &same);
     if (typed != NULL && !(flags & EDK_MULTI))
         air_suggest(t, c, strcmp(typed, z) == 0 ? "" : typed);
-    (void)edk_field(&t->k, AF_ONE + (int)c, r, z, same ? hint : "various", flags);
+    (void)edk_field(&t->k, AF_ONE + (int)c, r, z, same ? hint : T(gui_scenario_one_various), flags);
 }
 
 static void unit(airtab *t, struct nk_rect r, const char *z) { edk_label(&t->k, r, z, t->k.f.f->ui, GW_DIM, 0); }
@@ -940,19 +942,14 @@ static void stand_menu(airtab *t, struct nk_rect at)
     stand *v;
     size_t n = stands(t, &v), i;
     edk_item *it = calloc(n + 1u, sizeof *it);
-    char (*note)[40] = calloc(n + 1u, sizeof *note);
+    char (*note)[160] = calloc(n + 1u, sizeof *note);
     const sbx_acdef *d = shown(t);
     for (i = 0; it != NULL && note != NULL && i < n; i++) {
-        gm_str s;
         it[i].text = v[i].name;
-        gm_str_init(&s, note[i], sizeof note[i]);
-        if (v[i].who != NULL) {
-            gm_str_puts(&s, "taken by ");
-            gm_str_puts(&s, v[i].who);
-        } else if (v[i].fits) {
-            gm_str_puts(&s, "size ");
-            gm_str_putc(&s, v[i].fits);
-        }
+        if (v[i].who != NULL)
+            (void)text_snprintf(note[i], sizeof note[i], T(gui_scenario_suggest_taken), v[i].who);
+        else if (v[i].fits)
+            (void)text_snprintf(note[i], sizeof note[i], T(gui_scenario_suggest_size), v[i].fits);
         it[i].note = note[i];
         it[i].id = sbx_apt_find(t->e.apt, SBX_PARKING, v[i].name, NULL) + 1;
         it[i].flags = (d != NULL && d->at == SBX_AT_PARKING && strcmp(d->at_name, v[i].name) == 0 ? EDK_MARK : 0) |
@@ -961,7 +958,7 @@ static void stand_menu(airtab *t, struct nk_rect at)
     if (it != NULL && note != NULL && n > 0)
         edk_menu(&t->k, AO_STAND, at, it, n, 200.0f);
     else
-        air_refuse(t, at, "This airport has no stands.");
+        air_refuse(t, at, T(gui_scenario_no_stands));
     free(it);
     free(note);
     free(v);
@@ -984,7 +981,7 @@ static void runway_menu(airtab *t, struct nk_rect at, int owner, const char *now
     if (n > 0)
         edk_menu(&t->k, owner, at, it, n, 90.0f);
     else
-        air_refuse(t, at, "This airport has no runway.");
+        air_refuse(t, at, T(gui_scenario_no_runways));
 }
 
 static const char *runway_picked(airtab *t, int owner)
@@ -1013,7 +1010,7 @@ static const char *some_runway(const airtab *t)
 /* How it is placed, always in three rows, whatever is chosen. */
 static void place(airtab *t)
 {
-    static const char *const AT[] = {"Stand", "Final", "Radial", "Free"};
+    const char *const AT[] = {T(gui_scenario_place_stand), T(gui_scenario_place_final), T(gui_scenario_place_radial), T(gui_scenario_place_free)};
     static const int KIND[] = {SBX_AT_PARKING, SBX_AT_FINAL, SBX_AT_RADIAL, SBX_AT_POSITION};
     edk *k = &t->k;
     aed *e = &t->e;
@@ -1030,14 +1027,14 @@ static void place(airtab *t)
     i = edk_choices(k, r, AT, 4, now);
     why[0] = '\0';
     if (i >= 0 && e->apt == NULL && i != 3)
-        air_refuse(t, r, "The airport is needed for that. Choose it on the map.");
+        air_refuse(t, r, T(gui_scenario_no_airport));
     else if (i >= 0 && (i != now || many)) {
         aed_seal(e);
         if (i == 0) {
             char s[SBX_NAME_MAX + 1];
             aed_next_stand(e, "", d->type, s);
             if (s[0] == '\0' || aed_place_stand(e, s, why, sizeof why) != 0)
-                air_refuse(t, r, s[0] ? why : "No stand is free.");
+                air_refuse(t, r, s[0] ? why : T(gui_scenario_no_free_stand));
         } else if (i == 1) {
             if (aed_place_final(e, some_runway(t), 8.0, many ? 4.0 : 0.0, why, sizeof why) != 0)
                 air_refuse(t, r, why);
@@ -1055,60 +1052,60 @@ static void place(airtab *t)
             now = d->at == KIND[i] ? i : now;
     }
     if (now == 0) {
-        r = edk_row(k, "Stand");
+        r = edk_row(k, T(gui_scenario_place_stand_label));
         q = edk_part(r, 0, 2);
-        if (edk_drop_button(k, q, d->at_name, EDK_PLAIN, e->apt != NULL, e->apt != NULL ? "Choose another one; you can also drag it on the map" : "The airport is needed for that"))
+        if (edk_drop_button(k, q, d->at_name, EDK_PLAIN, e->apt != NULL, e->apt != NULL ? T(gui_scenario_place_stand_hint) : T(gui_scenario_place_stand_needs_airport)))
             stand_menu(t, q);
-        if (edk_button(k, edk_part(r, 1, 2), "Next free", EDK_PLAIN, e->apt != NULL, "The next free stand that fits its type")) {
+        if (edk_button(k, edk_part(r, 1, 2), T(gui_scenario_place_next), EDK_PLAIN, e->apt != NULL, T(gui_scenario_place_next_hint))) {
             char s[SBX_NAME_MAX + 1];
             aed_next_stand(e, d->at_name, d->type, s);
             if (s[0] == '\0' || aed_place_stand(e, s, why, sizeof why) != 0)
-                air_refuse(t, r, s[0] ? why : "No other stand is free.");
+                air_refuse(t, r, s[0] ? why : T(gui_scenario_no_other_stand));
             aed_seal(e);
             t->reveal = 2;
             return;
         }
-        r = edk_row(k, "Heading");
+        r = edk_row(k, T(gui_scenario_place_heading));
         number(z, sizeof z, d->heading, 0);
         (void)edk_field(k, AF_HDG, edk_part(r, 0, 2), d->have_heading ? z : "", z, 0);
-        unit(t, edk_part(r, 1, 2), d->have_heading ? "\xc2\xb0 magnetic" : "of the stand");
+        unit(t, edk_part(r, 1, 2), d->have_heading ? T(gui_scenario_place_magnetic) : T(gui_scenario_place_of_stand));
         r = edk_row(k, "");
-        unit(t, r, many ? "The others: next free ones" : "It stands there, ready to go");
+        unit(t, r, many ? T(gui_scenario_place_others) : T(gui_scenario_place_ready));
     } else if (now == 1) {
-        r = edk_row(k, "Runway");
+        r = edk_row(k, T(gui_scenario_place_runway));
         q = nk_rect(r.x, r.y, 62.0f, r.h);
-        if (edk_drop_button(k, q, d->at_name, EDK_PLAIN, e->apt != NULL, "The runway it is on final for"))
+        if (edk_drop_button(k, q, d->at_name, EDK_PLAIN, e->apt != NULL, T(gui_scenario_place_runway_hint)))
             runway_menu(t, q, AO_RUNWAY, d->at_name);
         miles(z, sizeof z, d->at_nm);
         (void)edk_field(k, AF_NM, nk_rect(r.x + 68.0f, r.y, 54.0f, r.h), z, "8", 0);
-        unit(t, nk_rect(r.x + 128.0f, r.y, r.w - 128.0f, r.h), "nm out");
-        r = edk_row(k, "Height");
+        unit(t, nk_rect(r.x + 128.0f, r.y, r.w - 128.0f, r.h), T(gui_scenario_place_miles_out));
+        r = edk_row(k, T(gui_scenario_place_height));
         number(z, sizeof z, d->alt_ft, 0);
         (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), d->have_alt ? z : "", z, 0);
-        unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_alt ? "ft" : "ft, on the glide path");
-        r = edk_row(k, many ? "Spacing" : "Speed");
+        unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_alt ? T(gui_scenario_place_feet) : T(gui_scenario_place_feet_auto));
+        r = edk_row(k, many ? T(gui_scenario_place_spacing) : T(gui_scenario_place_speed));
         if (many) {
             miles(z, sizeof z, t->every_nm);
             (void)edk_field(k, AF_EVERY_NM, nk_rect(r.x, r.y, 62.0f, r.h), z, "4", 0);
-            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), "nm behind another");
+            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), T(gui_scenario_place_miles_behind));
         } else {
             number(z, sizeof z, d->speed_kt, 0);
             (void)edk_field(k, AF_SPEED, nk_rect(r.x, r.y, 62.0f, r.h), d->have_speed ? z : "", z, 0);
-            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_speed ? "kt" : "kt, as usual");
+            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_speed ? T(gui_scenario_place_knots) : T(gui_scenario_place_knots_auto));
         }
     } else {
         char lat[24];
         gm_str s;
         if (now == 2) {
-            r = edk_row(k, "Bearing");
+            r = edk_row(k, T(gui_scenario_place_bearing));
             number(z, sizeof z, d->at_bearing, 0);
             (void)edk_field(k, AF_BEARING, nk_rect(r.x, r.y, 46.0f, r.h), z, "360", 0);
             unit(t, nk_rect(r.x + 50.0f, r.y, 14.0f, r.h), "\xc2\xb0");
             miles(z, sizeof z, d->at_nm);
             (void)edk_field(k, AF_NM, nk_rect(r.x + 66.0f, r.y, 50.0f, r.h), z, "8", 0);
-            unit(t, nk_rect(r.x + 122.0f, r.y, r.w - 122.0f, r.h), "nm out");
+            unit(t, nk_rect(r.x + 122.0f, r.y, r.w - 122.0f, r.h), T(gui_scenario_place_miles_out));
         } else {
-            r = edk_row(k, "Position");
+            r = edk_row(k, T(gui_scenario_place_position));
             gm_str_init(&s, z, sizeof z);
             gm_str_fixed(&s, d->pos.lat, 5);
             gm_str_putc(&s, ' ');
@@ -1116,17 +1113,17 @@ static void place(airtab *t)
             gm_str_puts(&s, lat);
             (void)edk_field(k, AF_POS, r, z, "53.42 -6.27", 0);
         }
-        r = edk_row(k, "Height");
+        r = edk_row(k, T(gui_scenario_place_height));
         number(z, sizeof z, d->alt_ft, 0); /* what nobody gave is only worked out, or not known yet */
-        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) ? "" : z, "ground", 0);
-        unit(t, nk_rect(r.x + 66.0f, r.y, 20.0f, r.h), "ft");
+        (void)edk_field(k, AF_ALT, nk_rect(r.x, r.y, 62.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) ? "" : z, T(gui_scenario_place_ground), 0);
+        unit(t, nk_rect(r.x + 66.0f, r.y, 20.0f, r.h), T(gui_scenario_place_feet));
         number(z, sizeof z, d->speed_kt, 0);
         (void)edk_field(k, AF_SPEED, nk_rect(r.x + 90.0f, r.y, 46.0f, r.h), sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) ? "" : z, z, 0);
-        unit(t, nk_rect(r.x + 142.0f, r.y, r.w - 142.0f, r.h), "kt");
-        r = edk_row(k, "Heading");
+        unit(t, nk_rect(r.x + 142.0f, r.y, r.w - 142.0f, r.h), T(gui_scenario_place_knots));
+        r = edk_row(k, T(gui_scenario_place_heading));
         number(z, sizeof z, d->heading, 0);
         (void)edk_field(k, AF_HDG, nk_rect(r.x, r.y, 62.0f, r.h), z, "360", 0);
-        unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), "\xc2\xb0 magnetic");
+        unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), T(gui_scenario_place_magnetic));
     }
     id = edk_picked(k, AO_STAND);
     if (id > 0 && e->apt != NULL && (size_t)id <= e->apt->ns) {
@@ -1156,7 +1153,7 @@ static void commands(airtab *t)
     struct nk_rect r;
     if (air_chosen(t) > 1u) {
         field(t, edk_line(k, 28.0f), AED_C_DO, "taxi A B 27; hold", 0);
-        edk_words(k, "Several with ; between them. All that are chosen get them.", GW_DIM, 0);
+        edk_words(k, T(gui_scenario_one_commands_many), GW_DIM, 0);
         return;
     }
     for (i = 0; i <= n && i < SBX_AIR_MAX_DO; i++) {
@@ -1166,16 +1163,16 @@ static void commands(airtab *t)
         edk_label(k, nk_rect(r.x, r.y, 16.0f, r.h), "", k->f.f->small, GW_FAINT, 0);
         if (typed != NULL)
             suggest_commands(t, typed);
-        (void)edk_field(k, AF_CMD + (int)i, nk_rect(r.x, r.y, r.w - (is ? 78.0f : 0.0f), r.h), is ? d->cmd[i] : "", is ? "" : n ? "And then" : "taxi A B 27", 0);
+        (void)edk_field(k, AF_CMD + (int)i, nk_rect(r.x, r.y, r.w - (is ? 78.0f : 0.0f), r.h), is ? d->cmd[i] : "", is ? "" : n ? T(gui_scenario_one_commands_next) : "taxi A B 27", 0);
         d = shown(t); /* leaving a field can have changed it */
         if (d == NULL || d->ncmd != n)
             break;
         if (is) {
-            if (edk_icon_button(k, nk_rect(r.x + r.w - 74.0f, r.y, 24.0f, r.h), EDK_UP_ARROW, i > 0, "Earlier") && aed_move_command(e, subject(t), i, 0) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 74.0f, r.y, 24.0f, r.h), EDK_UP_ARROW, i > 0, T(gui_scenario_one_earlier)) && aed_move_command(e, subject(t), i, 0) == 0)
                 break;
-            if (edk_icon_button(k, nk_rect(r.x + r.w - 49.0f, r.y, 24.0f, r.h), EDK_DOWN_ARROW, i + 1u < n, "Later") && aed_move_command(e, subject(t), i, 1) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 49.0f, r.y, 24.0f, r.h), EDK_DOWN_ARROW, i + 1u < n, T(gui_scenario_one_later)) && aed_move_command(e, subject(t), i, 1) == 0)
                 break;
-            if (edk_icon_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), EDK_CROSS, 1, "Remove it")) {
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), EDK_CROSS, 1, T(gui_scenario_one_remove))) {
                 char why[AED_WHY];
                 (void)aed_set_command(e, subject(t), i, "", why, sizeof why);
                 break;
@@ -1190,7 +1187,7 @@ static void own_problems(airtab *t)
     aed *e = &t->e;
     size_t i, n = 0;
     int entry = e->cur < e->nview ? (int)e->view[e->cur] : -1;
-    char label[80];
+    char label[AED_LABEL];
     if (e->checked != e->rev || entry < 0)
         return;
     for (i = 0; i < e->issues.n && n < 6u; i++) {
@@ -1201,7 +1198,7 @@ static void own_problems(airtab *t)
         if (x.surface != entry)
             continue;
         if (n++ == 0)
-            edk_head(k, "What is wrong with it");
+            edk_head(k, T(gui_scenario_one_problems));
         can = aed_fix_label(e, &x, label, sizeof label);
         w = k->pw - 14.0f;
         h = edk_wrap(k->cv, k->f.f->small, x.text, 0, 0, w, 0, GW_DIM, 0);
@@ -1221,7 +1218,7 @@ static void own_problems(airtab *t)
 
 static void panel_one(airtab *t)
 {
-    static const char *const RULES[] = {"IFR", "VFR", "SVFR", "DVFR"}, *const MODE[] = {"Normal", "Standby"};
+    const char *const RULES[] = {"IFR", "VFR", "SVFR", "DVFR"}, *const MODE[] = {T(gui_scenario_cell_normal), T(gui_scenario_cell_standby)};
     edk *k = &t->k;
     aed *e = &t->e;
     const sbx_acdef *d = shown(t);
@@ -1233,34 +1230,33 @@ static void panel_one(airtab *t)
     if (d == NULL) {
         const sbx_air_entry *x = t->at_new ? NULL : aed_row(e, e->cur);
         if (x != NULL) { /* a heading */
-            edk_head(k, "Heading");
+            edk_head(k, T(gui_scenario_one_heading));
             k->about = (unsigned long)air_id(t, e->cur) * 2ul;
             (void)edk_field(k, AF_HEADING_TEXT, edk_line(k, 130.0f), x->text, "", EDK_MULTI);
-            edk_words(k, "Words between groups of aircraft, for the people who read the scenario.", GW_DIM, 0);
+            edk_words(k, T(gui_scenario_one_heading_about), GW_DIM, 0);
             return;
         }
-        edk_head(k, "One more aircraft");
-        edk_words(k, "The cursor is in the empty row at the end. Type a callsign there, or a type, or a place: the rest is filled in like the one above. "
-                     "Or double-click a free stand on the map.", GW_DIM, 0);
+        edk_head(k, T(gui_scenario_one_new));
+        edk_words(k, T(gui_scenario_one_new_about), GW_DIM, 0);
         edk_space(k, 4.0f);
         r = edk_line(k, 28.0f);
-        if (edk_button(k, edk_part(r, 0, 2), "New aircraft", EDK_PLAIN, 1, "One like the last, on the next free stand (Insert)"))
+        if (edk_button(k, edk_part(r, 0, 2), T(gui_scenario_new), EDK_PLAIN, 1, T(gui_scenario_one_new_hint)))
             air_do(t, AM_NEW, edk_part(r, 0, 2));
-        else if (edk_button(k, edk_part(r, 1, 2), "Add many", EDK_PLAIN, 1, "Departures, arrivals, circuits by the dozen"))
+        else if (edk_button(k, edk_part(r, 1, 2), T(gui_scenario_add_many), EDK_PLAIN, 1, T(gui_scenario_add_many_hint)))
             t->panel = AIR_MANY;
         return;
     }
     k->about = about(t);
     if (many > 1u) {
-        count_words(z, sizeof z, (long)many, "", " aircraft chosen");
+        (void)text_snprintf(z, sizeof z, TN(gui_scenario_one_chosen, many), (int)many);
         edk_head(k, z);
-        r = edk_row(k, "Callsign");
-        unit(t, r, "each has its own");
+        r = edk_row(k, T(gui_scenario_one_callsign));
+        unit(t, r, T(gui_scenario_one_callsign_each));
     } else {
-        edk_head(k, "Aircraft");
-        field(t, edk_row(k, "Callsign"), AED_C_CALLSIGN, "EIN123", 0);
+        edk_head(k, T(gui_scenario_one_aircraft));
+        field(t, edk_row(k, T(gui_scenario_one_callsign)), AED_C_CALLSIGN, "EIN123", 0);
     }
-    r = edk_row(k, "Type");
+    r = edk_row(k, T(gui_scenario_one_type));
     field(t, nk_rect(r.x, r.y, 72.0f, r.h), AED_C_TYPE, "A320", 0);
     d = shown(t);
     if (d == NULL)
@@ -1269,7 +1265,7 @@ static void panel_one(airtab *t)
     if (same) {
         air_type_words(d->type, z, sizeof z);
         if (z[0] == '\0')
-            gw_copy(z, sizeof z, "flies like a usual one");
+            gw_copy(z, sizeof z, T(gui_scenario_kind_unknown));
         edk_label(k, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), z, k->f.f->small, GW_DIM, 0);
     }
     common(t, AED_C_RULES, z, sizeof z, &same);
@@ -1279,24 +1275,24 @@ static void panel_one(airtab *t)
         (void)aed_set_marked(e, AED_C_RULES, RULES[i], why, sizeof why);
         return;
     }
-    edk_head(k, "Where it is");
+    edk_head(k, T(gui_scenario_one_where));
     place(t);
     d = shown(t);
     if (d == NULL)
         return;
-    edk_head(k, "Flight plan");
-    r = edk_row(k, "From, to");
+    edk_head(k, T(gui_scenario_one_plan));
+    r = edk_row(k, T(gui_scenario_one_from_to));
     field(t, edk_part(r, 0, 2), AED_C_DEP, "EIDW", 0);
     field(t, edk_part(r, 1, 2), AED_C_ARR, "EGLL", 0);
-    r = edk_row(k, "Cruise");
+    r = edk_row(k, T(gui_scenario_one_cruise));
     field(t, edk_part(r, 0, 2), AED_C_CRUISE, "FL350", 0);
-    unit(t, edk_part(r, 1, 2), "FL or feet");
-    edk_label(k, edk_line(k, 16.0f), "Route", k->f.f->ui, GW_DIM, 0);
+    unit(t, edk_part(r, 1, 2), T(gui_scenario_one_cruise_unit));
+    edk_label(k, edk_line(k, 16.0f), T(gui_scenario_one_route), k->f.f->ui, GW_DIM, 0);
     field(t, edk_line(k, 48.0f), AED_C_ROUTE, "", EDK_MULTI);
-    field(t, edk_row(k, "Remarks"), AED_C_REMARKS, "", 0);
-    edk_head(k, "Transponder");
+    field(t, edk_row(k, T(gui_scenario_one_remarks)), AED_C_REMARKS, "", 0);
+    edk_head(k, T(gui_scenario_one_transponder));
     r = edk_line(k, 28.0f);
-    field(t, nk_rect(r.x, r.y, 72.0f, r.h), AED_C_SQUAWK, "none", 0);
+    field(t, nk_rect(r.x, r.y, 72.0f, r.h), AED_C_SQUAWK, T(gui_scenario_one_no_squawk), 0);
     common(t, AED_C_XPDR, z, sizeof z, &same);
     d = shown(t);
     if (d == NULL)
@@ -1306,28 +1302,28 @@ static void panel_one(airtab *t)
         (void)aed_set_marked(e, AED_C_XPDR, i ? "standby" : "normal", why, sizeof why);
         return;
     }
-    edk_head(k, "When it joins");
+    edk_head(k, T(gui_scenario_one_when));
     if (many > 1u) {
-        r = edk_row(k, "The first");
+        r = edk_row(k, T(gui_scenario_one_first));
         aed_put_time(d->delay_s, z, sizeof z);
         (void)edk_field(k, AF_FIRST_S, nk_rect(r.x, r.y, 72.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), "after the start");
-        r = edk_row(k, "Each other");
+        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), T(gui_scenario_one_first_unit));
+        r = edk_row(k, T(gui_scenario_one_each));
         aed_put_time(t->every_s, z, sizeof z);
         (void)edk_field(k, AF_EVERY_S, nk_rect(r.x, r.y, 72.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), "later");
+        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), T(gui_scenario_one_each_unit));
     } else {
-        r = edk_row(k, "After");
+        r = edk_row(k, T(gui_scenario_one_after));
         field(t, nk_rect(r.x, r.y, 72.0f, r.h), AED_C_AFTER, "0:00", 0);
-        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), "min:sec");
+        unit(t, nk_rect(r.x + 78.0f, r.y, r.w - 78.0f, r.h), T(gui_scenario_one_time_unit));
     }
-    edk_head(k, "First commands");
+    edk_head(k, T(gui_scenario_one_commands));
     commands(t);
     d = shown(t);
     if (d == NULL)
         return;
-    edk_head(k, "Note");
-    field(t, edk_line(k, 28.0f), AED_C_NOTE, "for you", 0);
+    edk_head(k, T(gui_scenario_one_note));
+    field(t, edk_line(k, 28.0f), AED_C_NOTE, T(gui_scenario_one_note_empty), 0);
     if (many < 2u)
         own_problems(t);
 }
@@ -1336,7 +1332,7 @@ static void panel_one(airtab *t)
 
 static void gen_kind(airtab *t, aed_gen_kind kind)
 {
-    static const char *const HEAD[] = {"Departures", "Arrivals", "Circuits"};
+    const char *const HEAD[] = {T(gui_scenario_many_departures), T(gui_scenario_many_arrivals), T(gui_scenario_many_circuits)};
     char rw[SBX_NAME_MAX + 1];
     aed_gen_defaults(&t->e, kind, &t->g);
     if (t->g.runway[0] == '\0') {
@@ -1377,8 +1373,10 @@ static void gen_text(airtab *t, const char *label, int id, const char *value, co
 
 static void panel_many(airtab *t)
 {
-    static const char *const KIND[] = {"Departures", "Arrivals", "Circuits"}, *const HOW[] = {"All there", "One by one"},
-                      *const TURN[] = {"Left", "Right"}, *const LAND[] = {"Touch and go", "Full stop"};
+    const char *const KIND[] = {T(gui_scenario_many_departures), T(gui_scenario_many_arrivals), T(gui_scenario_many_circuits)},
+               *const HOW[] = {T(gui_scenario_many_all_there), T(gui_scenario_many_one_by_one)},
+               *const TURN[] = {T(gui_scenario_many_left), T(gui_scenario_many_right)},
+               *const LAND[] = {T(gui_scenario_many_touch_and_go), T(gui_scenario_many_full_stop)};
     edk *k = &t->k;
     aed_gen *g = &t->g;
     struct nk_rect r, q;
@@ -1390,40 +1388,40 @@ static void panel_many(airtab *t)
     if (!t->g_ready)
         gen_kind(t, AED_G_DEPARTURES);
     k->about = 0;
-    edk_head(k, "Many aircraft in one go");
+    edk_head(k, T(gui_scenario_many_title));
     i = edk_choices(k, edk_line(k, 28.0f), KIND, 3, (int)g->kind);
     if (i >= 0)
         gen_kind(t, (aed_gen_kind)i);
-    r = edk_row(k, "How many");
+    r = edk_row(k, T(gui_scenario_many_count));
     number(z, sizeof z, g->count, 0);
     (void)edk_field(k, AG_COUNT, nk_rect(r.x, r.y, 54.0f, r.h), z, "8", 0);
     if (g->kind != AED_G_DEPARTURES) {
-        unit(t, nk_rect(r.x + 62.0f, r.y, 52.0f, r.h), "runway");
+        unit(t, nk_rect(r.x + 62.0f, r.y, 52.0f, r.h), T(gui_scenario_many_runway));
         q = nk_rect(r.x + r.w - 66.0f, r.y, 66.0f, r.h);
-        if (edk_drop_button(k, q, g->runway[0] ? g->runway : "-", EDK_PLAIN, t->e.apt != NULL, "Where they land"))
+        if (edk_drop_button(k, q, g->runway[0] ? g->runway : "-", EDK_PLAIN, t->e.apt != NULL, T(gui_scenario_many_runway_hint)))
             runway_menu(t, q, AO_GEN_RWY, g->runway);
     } else
-        unit(t, nk_rect(r.x + 62.0f, r.y, r.w - 62.0f, r.h), "on free stands");
+        unit(t, nk_rect(r.x + 62.0f, r.y, r.w - 62.0f, r.h), T(gui_scenario_many_on_stands));
     rw = runway_picked(t, AO_GEN_RWY);
     if (rw != NULL)
         gw_copy(g->runway, sizeof g->runway, rw);
     if (g->kind != AED_G_PATTERN) {
-        gen_text(t, "Airlines", AG_AIRLINES, g->airlines, "those of the airport");
-        gen_text(t, "Types", AG_TYPES, g->types, "usual ones");
-        gen_text(t, g->kind == AED_G_DEPARTURES ? "They go to" : "They are from", AG_PLACES, g->places, "in reach");
-        r = edk_row(k, "Jets, props");
+        gen_text(t, T(gui_scenario_many_airlines), AG_AIRLINES, g->airlines, T(gui_scenario_many_airlines_empty));
+        gen_text(t, T(gui_scenario_many_types), AG_TYPES, g->types, T(gui_scenario_many_types_empty));
+        gen_text(t, g->kind == AED_G_DEPARTURES ? T(gui_scenario_many_to) : T(gui_scenario_many_from), AG_PLACES, g->places, T(gui_scenario_many_places_empty));
+        r = edk_row(k, T(gui_scenario_many_mix));
         number(z, sizeof z, g->jets, 0);
         (void)edk_field(k, AG_JETS, edk_part(r, 0, 3), z, "0", 0);
-        edk_tip(k, edk_part(r, 0, 3), "Parts of the mix: jets");
+        edk_tip(k, edk_part(r, 0, 3), T(gui_scenario_many_jets_hint));
         number(z, sizeof z, g->turboprops, 0);
         (void)edk_field(k, AG_TURBOPROPS, edk_part(r, 1, 3), z, "0", 0);
-        edk_tip(k, edk_part(r, 1, 3), "Parts of the mix: turboprops");
+        edk_tip(k, edk_part(r, 1, 3), T(gui_scenario_many_turboprops_hint));
         number(z, sizeof z, g->props, 0);
         (void)edk_field(k, AG_PROPS, edk_part(r, 2, 3), z, "0", 0);
-        edk_tip(k, edk_part(r, 2, 3), "Parts of the mix: pistons");
+        edk_tip(k, edk_part(r, 2, 3), T(gui_scenario_many_pistons_hint));
     } else {
-        gen_text(t, "Types", AG_TYPES, g->types, "usual ones");
-        i = edk_choices(k, edk_row(k, "Turns"), TURN, 2, g->right);
+        gen_text(t, T(gui_scenario_many_types), AG_TYPES, g->types, T(gui_scenario_many_types_empty));
+        i = edk_choices(k, edk_row(k, T(gui_scenario_many_turns)), TURN, 2, g->right);
         g->right = i >= 0 ? i : g->right;
         i = edk_choices(k, edk_line(k, 28.0f), LAND, 2, g->land);
         g->land = i >= 0 ? i : g->land;
@@ -1432,71 +1430,61 @@ static void panel_many(airtab *t)
     if (g->kind == AED_G_ARRIVALS) {
         i = edk_choices(k, edk_line(k, 28.0f), HOW, 2, g->all_there ? 0 : 1);
         g->all_there = i >= 0 ? i == 0 : g->all_there;
-        r = edk_row(k, "First at");
+        r = edk_row(k, T(gui_scenario_many_first_at));
         miles(z, sizeof z, g->first_nm);
         (void)edk_field(k, AG_FIRST_NM, nk_rect(r.x, r.y, 54.0f, r.h), z, "8", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), "nm from the runway");
-        r = edk_row(k, "Spacing");
+        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_miles_from));
+        r = edk_row(k, T(gui_scenario_many_spacing));
         miles(z, sizeof z, g->every_nm);
         (void)edk_field(k, AG_EVERY_NM, nk_rect(r.x, r.y, 54.0f, r.h), z, "5", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), "nm behind another");
+        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_miles_behind));
     } else {
-        r = edk_row(k, "First after");
+        r = edk_row(k, T(gui_scenario_many_first_after));
         aed_put_time(g->first_s, z, sizeof z);
         (void)edk_field(k, AG_FIRST_S, nk_rect(r.x, r.y, 54.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), "min:sec");
-        r = edk_row(k, "Others every");
+        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_time_unit));
+        r = edk_row(k, T(gui_scenario_many_others_every));
         aed_put_time(g->every_s, z, sizeof z);
         (void)edk_field(k, AG_EVERY_S, nk_rect(r.x, r.y, 54.0f, r.h), z, "0:00", 0);
-        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), g->every_s ? "min:sec" : "all at once");
+        unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), g->every_s ? T(gui_scenario_many_time_unit) : T(gui_scenario_many_at_once));
         gap += 34.0f;
     }
-    r = edk_row(k, "Squawk from");
+    r = edk_row(k, T(gui_scenario_many_squawk));
     z[0] = '\0';
     if (g->squawk) {
         gm_str s;
         gm_str_init(&s, z, sizeof z);
         gm_str_zpad(&s, (unsigned)g->squawk, 4);
     }
-    (void)edk_field(k, AG_SQUAWK, nk_rect(r.x, r.y, 54.0f, r.h), z, "none", 0);
-    unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), "and counting");
-    gen_text(t, "Heading", AG_HEADING, t->g_heading, "none");
+    (void)edk_field(k, AG_SQUAWK, nk_rect(r.x, r.y, 54.0f, r.h), z, T(gui_scenario_many_squawk_empty), 0);
+    unit(t, nk_rect(r.x + 60.0f, r.y, r.w - 60.0f, r.h), T(gui_scenario_many_squawk_unit));
+    gen_text(t, T(gui_scenario_many_heading), AG_HEADING, t->g_heading, T(gui_scenario_many_heading_empty));
     preview(t);
     n = t->have_made ? sbx_air_count(&t->made) : 0;
     edk_space(k, 4.0f + gap); /* the buttons are at the same place for all three */
     r = edk_line(k, 28.0f);
-    count_words(z, sizeof z, (long)n, "Add it", "");
-    if (n != 1)
-        air_words(z, sizeof z, "Add these", "", "");
-    if (edk_button(k, nk_rect(r.x, r.y, r.w - 96.0f, r.h), z, EDK_PRIMARY, n > 0, n > 0 ? "At the end of the table. One Undo takes all of them away again." : t->made_why)) {
+    if (edk_button(k, nk_rect(r.x, r.y, r.w - 96.0f, r.h), n == 1 ? T(gui_scenario_many_add_one) : T(gui_scenario_many_add), EDK_PRIMARY, n > 0, n > 0 ? T(gui_scenario_many_add_hint) : t->made_why)) {
         aed_seal(&t->e);
         if (aed_take(&t->e, &t->made, t->g_heading) == 0) {
             t->at_new = 0;
             t->reveal = 1;
             t->g.seed++;
-            count_words(z, sizeof z, (long)n, " aircraft added.", " aircraft added.");
+            (void)text_snprintf(z, sizeof z, TN(gui_scenario_say_added, n), (int)n);
             sbw_say(t->w, SBW_GOOD, z);
         }
         return;
     }
-    if (edk_button(k, nk_rect(r.x + r.w - 90.0f, r.y, 90.0f, r.h), "Other ones", EDK_PLAIN, n > 0, "The same mix, other aircraft"))
+    if (edk_button(k, nk_rect(r.x + r.w - 90.0f, r.y, 90.0f, r.h), T(gui_scenario_many_other), EDK_PLAIN, n > 0, T(gui_scenario_many_other_hint)))
         g->seed++;
     if (!t->have_made) {
         edk_words(k, t->made_why, GW_ERR, 0);
         return;
     }
-    {
-        gm_str s;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_u64(&s, (uint64_t)n);
-        gm_str_puts(&s, " aircraft");
-        if (n < (size_t)t->made_g.count) {
-            gm_str_puts(&s, " of ");
-            gm_str_u64(&s, (uint64_t)t->made_g.count);
-            gm_str_puts(&s, ": no more stands are free");
-        }
-        edk_label(k, edk_line(k, 18.0f), z, k->f.f->small, n < (size_t)t->made_g.count ? GW_WARN : GW_DIM, 0);
-    }
+    if (n < (size_t)t->made_g.count)
+        (void)text_snprintf(z, sizeof z, TN(gui_scenario_many_made_fewer, n), (int)n, t->made_g.count);
+    else
+        (void)text_snprintf(z, sizeof z, TN(gui_scenario_many_made, n), (int)n);
+    edk_label(k, edk_line(k, 18.0f), z, k->f.f->small, n < (size_t)t->made_g.count ? GW_WARN : GW_DIM, 0);
     k->py -= 2.0f;
     for (i = 0; (size_t)i < t->made.n; i++) {
         const sbx_acdef *d = &t->made.e[i].ac;
@@ -1526,7 +1514,7 @@ static void take_session(void *ud)
     const sbx_apt *apt = sbw_apt(t->w, SBW_APT_SESSION, &gen);
     sbx_air a;
     size_t i;
-    char z[80];
+    char z[200];
     sbx_air_init(&a);
     for (i = 0; i < v->nac; i++) {
         const v2_sbx_aircraft *s = &v->ac[i];
@@ -1570,25 +1558,25 @@ static void take_session(void *ud)
         gw_copy(t->src_code, sizeof t->src_code, t->e.head.airport);
     }
     t->fit = 1;
-    count_words(z, sizeof z, (long)i, " aircraft of the session, as it is now. It is not saved yet.",
-                " aircraft of the session, as they are now. It is not saved yet.");
+    (void)text_snprintf(z, sizeof z, TN(gui_scenario_say_taken, i), (int)i);
     sbw_say(t->w, SBW_GOOD, z);
 }
 
 static void session_button(airtab *t, struct nk_rect r)
 {
     size_t n = sbxc_get(sbw_box(t->w))->nac;
-    if (edk_button(&t->k, r, "Take the session's aircraft", EDK_PLAIN, n > 0,
-                   n > 0 ? "A new scenario with what flies in the session now, to edit it or to begin there again" : "There is no session with aircraft in this window"))
+    if (edk_button(&t->k, r, T(gui_scenario_file_take), EDK_PLAIN, n > 0,
+                   n > 0 ? T(gui_scenario_file_take_hint) : T(gui_scenario_file_take_none)))
         edd_then(&t->d, take_session);
 }
 
 void air_name_places(airtab *t)
 {
-    char z[80];
+    char z[160];
     int n = aed_name_places(&t->e);
-    count_words(z, sizeof z, n, " place has its name now.", " places have their names now.");
-    sbw_say(t->w, n > 0 ? SBW_GOOD : SBW_NOTE, n > 0 ? z : "None of them is on a stand or a final of this airport.");
+    n = n < 0 ? 0 : n;
+    (void)text_snprintf(z, sizeof z, TN(gui_scenario_say_named, n), n);
+    sbw_say(t->w, n > 0 ? SBW_GOOD : SBW_NOTE, n > 0 ? z : T(gui_scenario_say_none_named));
     t->offer = 0;
 }
 
@@ -1597,36 +1585,36 @@ static void panel_file(airtab *t)
     edk *k = &t->k;
     aed *e = &t->e;
     struct nk_rect r;
-    char z[120];
+    char z[300];
     int n;
     k->about = 0;
-    edk_head(k, "Scenario");
-    (void)edk_field(k, AF_TITLE, edk_row(k, "Title"), e->head.title, "Evening rush", 0);
-    (void)edk_field(k, AF_AIRPORT, edk_part(edk_row(k, "Airport"), 0, 2), e->head.airport, e->apt != NULL ? e->apt->icao : "EIDW", 0);
-    r = edk_row(k, "Taken from");
+    edk_head(k, T(gui_scenario_file_title));
+    (void)edk_field(k, AF_TITLE, edk_row(k, T(gui_scenario_file_name)), e->head.title, T(gui_scenario_file_name_empty), 0);
+    (void)edk_field(k, AF_AIRPORT, edk_part(edk_row(k, T(gui_scenario_file_airport)), 0, 2), e->head.airport, e->apt != NULL ? e->apt->icao : "EIDW", 0);
+    r = edk_row(k, T(gui_scenario_file_source));
     air_source_words(t, z, sizeof z);
     edk_label(k, nk_rect(r.x, r.y, r.w - 78.0f, r.h), z, k->f.f->small, e->apt != NULL ? GW_TEXT : GW_WARN, 0);
     edk_tip(k, nk_rect(r.x, r.y, r.w - 78.0f, r.h), t->src == AIR_FROM_FILE ? t->src_path : NULL);
     r = nk_rect(r.x + r.w - 72.0f, r.y, 72.0f, r.h);
-    if (edk_drop_button(k, r, "Other", EDK_PLAIN, 1, "Another airport for this scenario"))
+    if (edk_drop_button(k, r, T(gui_scenario_file_other), EDK_PLAIN, 1, T(gui_scenario_file_other_hint)))
         air_source_menu(t, r);
-    if (edk_check(k, edk_line(k, 24.0f), "Keep the airport in the file", e->head.embed, "The scenario then works alone, wherever it is opened. The file gets larger."))
+    if (edk_check(k, edk_line(k, 24.0f), T(gui_scenario_file_embed), e->head.embed, T(gui_scenario_file_embed_hint)))
         (void)aed_set_embed(e, !e->head.embed);
-    edk_label(k, edk_line(k, 18.0f), "Briefing", k->f.f->ui, GW_DIM, 0);
+    edk_label(k, edk_line(k, 18.0f), T(gui_scenario_file_briefing), k->f.f->ui, GW_DIM, 0);
     (void)edk_field(k, AF_BRIEF, edk_line(k, 150.0f), e->head.briefing != NULL ? e->head.briefing : "", "", EDK_MULTI);
-    edk_words(k, "For the instructor: shown when the scenario is loaded.", GW_DIM, 0);
-    edk_head(k, "Places");
+    edk_words(k, T(gui_scenario_file_briefing_about), GW_DIM, 0);
+    edk_head(k, T(gui_scenario_file_places));
     n = aed_unnamed(e);
     if (n > 0)
-        count_words(z, sizeof z, n, " aircraft on the ground has coordinates only.", " aircraft on the ground have coordinates only.");
+        (void)text_snprintf(z, sizeof z, TN(gui_scenario_file_unnamed, n), n);
     else
-        gw_copy(z, sizeof z, "All that stand have the name of their stand.");
+        gw_copy(z, sizeof z, T(gui_scenario_file_all_named));
     edk_words(k, z, GW_DIM, 0);
-    if (edk_button(k, edk_line(k, 28.0f), "Name the places", EDK_PLAIN, n > 0 && e->apt != NULL,
-                   n > 0 ? "Stands and finals by their names: they then stay right when the airport is corrected" : "There is nothing to name"))
+    if (edk_button(k, edk_line(k, 28.0f), T(gui_scenario_file_name_places), EDK_PLAIN, n > 0 && e->apt != NULL,
+                   n > 0 ? T(gui_scenario_file_name_places_hint) : T(gui_scenario_file_name_places_none)))
         air_name_places(t);
     edd_server(&t->d, AF_SERVER);
-    edk_head(k, "The session");
+    edk_head(k, T(gui_scenario_file_session));
     session_button(t, edk_line(k, 28.0f));
 }
 
@@ -1639,26 +1627,27 @@ static void panel_problems(airtab *t, struct nk_rect r)
     aed *e = &t->e;
     size_t which = 0, i;
     int did;
-    char z[80];
+    char z[AED_LABEL];
     if (t->can_of != e->checked) {
         t->can_of = e->checked;
         t->can = 0;
         for (i = 0; i < e->issues.n; i++)
             t->can += aed_fix_label(e, &e->issues.v[i], z, sizeof z) == 1;
     }
+    t->problems.none = T(gui_scenario_no_problems);
     did = edk_issues(&t->k, AO_ISSUES, r, &t->problems, &e->issues, t->can, &which);
     if (did == EDK_FIX_ALL || did == EDK_FIX_KIND) {
         size_t had = e->issues.n;
         int n = did == EDK_FIX_ALL ? aed_fix_all(e) : aed_fix_kind(e, e->issues.v[which].code);
         aed_check(e);
         n = n <= 0 ? 0 : had > e->issues.n ? (int)(had - e->issues.n) : 1;
-        count_words(z, sizeof z, n, " problem fixed.", " problems fixed.");
+        (void)text_snprintf(z, sizeof z, TN(gui_scenario_say_fixed, n), n);
         sbw_say(t->w, n > 0 ? SBW_GOOD : SBW_NOTE, z);
     } else if (did == EDK_FIX || did == EDK_SHOW) {
         sbx_issue x = e->issues.v[which];
         int rc = did == EDK_FIX ? aed_fix(e, &x) : 1;
         if (rc < 0)
-            sbw_say(t->w, SBW_WARN, "That problem is gone already, or it cannot be fixed this way.");
+            sbw_say(t->w, SBW_WARN, T(gui_scenario_no_fix));
         if (x.surface >= 0) {
             size_t row = aed_row_of(e, (size_t)x.surface);
             if (did == EDK_SHOW && row < e->nview) {
@@ -1677,7 +1666,7 @@ static void panel_problems(airtab *t, struct nk_rect r)
 
 static void panel(airtab *t, struct nk_rect r)
 {
-    static const char *const NAME[AIR_PANELS] = {"Aircraft", "Add many", "Scenario", "Problems"};
+    const char *const NAME[AIR_PANELS] = {T(gui_scenario_tab_aircraft), T(gui_scenario_add_many), T(gui_scenario_tab_scenario), T(gui_scenario_tab_problems)};
     static const char *const ID[AIR_PANELS] = {"air-one", "air-many", "air-file", ""};
     edk *k = &t->k;
     struct nk_rect in = nk_rect(r.x + 1.0f, r.y + 38.0f, r.w - 1.0f, r.h - 38.0f);
@@ -1742,7 +1731,7 @@ static void begin(airtab *t, struct nk_rect r)
     if (!t->code_touched && a != NULL && strcmp(t->new_code, a->icao) != 0)
         gw_copy(t->new_code, sizeof t->new_code, a->icao);
     k->about = 0;
-    gw_text(k->cv, x, y, "Begin with a scenario", k->f.f->title, GW_TEXT);
+    gw_text(k->cv, x, y, T(gui_scenario_begin_title), k->f.f->title, GW_TEXT);
     y += 40.0f;
 #define CARD(h, title, says)                                                                                                          \
     do {                                                                                                                              \
@@ -1752,29 +1741,29 @@ static void begin(airtab *t, struct nk_rect r)
         edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), (says), k->f.f->small, GW_DIM, 0);                          \
         y += (h) + 12.0f;                                                                                                             \
     } while (0)
-    CARD(92.0f, "A new one", "For which airport? Its stands and runways are the places aircraft can be put on.");
+    CARD(92.0f, T(gui_scenario_begin_new), T(gui_scenario_begin_new_about));
     if (edk_field(k, AF_NEW_CODE, nk_rect(b.x + 16.0f, b.y + 56.0f, 90.0f, 28.0f), t->new_code, "EIDW", 0))
         t->code_touched = 1;
-    if (edk_button(k, nk_rect(b.x + 114.0f, b.y + 56.0f, 110.0f, 28.0f), "Begin", EDK_PRIMARY, 1, "An empty scenario")) {
+    if (edk_button(k, nk_rect(b.x + 114.0f, b.y + 56.0f, 110.0f, 28.0f), T(gui_scenario_begin_new_button), EDK_PRIMARY, 1, T(gui_scenario_begin_new_hint))) {
         (void)edk_flush(k);
         edd_then(&t->d, begin_new);
     }
-    CARD(92.0f, "A file", "openfsd's own (.scenario.json) or TWRTrainer's (.air). You can also drop it on this window.");
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file", EDK_PLAIN, 1, "Open a scenario (Ctrl+O)")) {
+    CARD(92.0f, T(gui_scenario_begin_file), T(gui_scenario_begin_file_about));
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), T(gui_scenario_begin_file_button), EDK_PLAIN, 1, T(gui_scenario_begin_file_hint))) {
         filebox_ask f;
         memset(&f, 0, sizeof f);
-        f.title = "Open a scenario";
-        f.what = "Scenarios";
+        f.title = T(gui_scenario_begin_dialog);
+        f.what = T(gui_scenario_begin_dialog_files);
         f.exts = SBW_EXT_SCENARIO;
         f.done = ask_open;
         f.ud = t;
         sbw_file(t->w, &f);
     }
     q = nk_rect(b.x + 154.0f, b.y + 56.0f, 160.0f, 28.0f);
-    if (edk_drop_button(k, q, "From the server", EDK_PLAIN, lib,
-                        lib ? "The scenarios in the server's library" : sbw_can_send(t->w) ? "The server has no scenarios yet" : "This window has no connection to a server"))
+    if (edk_drop_button(k, q, T(gui_scenario_begin_library), EDK_PLAIN, lib,
+                        lib ? T(gui_scenario_begin_library_hint) : sbw_can_send(t->w) ? T(gui_scenario_begin_library_empty) : T(gui_scenario_begin_library_offline)))
         edd_library(&t->d, q);
-    CARD(92.0f, "What flies now", "The aircraft of the session this window has joined, as they are at this moment.");
+    CARD(92.0f, T(gui_scenario_begin_session), T(gui_scenario_begin_session_about));
     session_button(t, nk_rect(b.x + 16.0f, b.y + 56.0f, 200.0f, 28.0f));
 #undef CARD
 }
@@ -1814,12 +1803,12 @@ static void frame(void *p, const sbw_frame *f)
     if (!beginning(t)) {
         float x = q.x + q.w, y = a.y + 6.0f;
         x -= 132.0f;
-        edd_use_button(&t->d, nk_rect(x, y, 126.0f, 28.0f), "Load into session");
+        edd_use_button(&t->d, nk_rect(x, y, 126.0f, 28.0f), T(gui_scenario_load));
         x -= 82.0f;
-        if (edk_button(k, nk_rect(x, y, 76.0f, 28.0f), "Add many", t->panel == AIR_MANY ? EDK_ON : EDK_PLAIN, 1, "Departures, arrivals, circuits by the dozen"))
+        if (edk_button(k, nk_rect(x, y, 76.0f, 28.0f), T(gui_scenario_add_many), t->panel == AIR_MANY ? EDK_ON : EDK_PLAIN, 1, T(gui_scenario_add_many_hint)))
             t->panel = AIR_MANY;
         x -= 102.0f;
-        if (edk_button(k, nk_rect(x, y, 96.0f, 28.0f), "New aircraft", EDK_PLAIN, 1, "One like this one, on the next free stand (Insert)"))
+        if (edk_button(k, nk_rect(x, y, 96.0f, 28.0f), T(gui_scenario_new), EDK_PLAIN, 1, T(gui_scenario_new_hint)))
             air_do(t, AM_NEW, nk_rect(x, y, 96.0f, 28.0f));
     }
     off = edd_offer(&t->d, nk_rect(a.x, a.y + BAR, a.w, a.h - BAR));
@@ -1895,7 +1884,6 @@ static void *open_tab(sbw *w)
     t->back_col = t->over = -1;
     t->problems.fix = fix_label;
     t->problems.ud = t;
-    t->problems.none = "Nothing is wrong with it.";
     t->low = strcmp(sbw_conf(w, "air.low"), "times") == 0 ? AIR_TIMES : AIR_TABLE;
     if (slice_to_int(slice_cstr(sbw_conf(w, "air.split")), 140, 4000, &v) == 0)
         t->split = (float)v;
@@ -1932,11 +1920,14 @@ static int save(void *p)
 static int waits(void *p) { return edd_waits(&((airtab *)p)->d); }
 static void poll(void *p) { edd_transfers(&((airtab *)p)->d); }
 
-static const char *const HELP[] = {"Type", "Change the cell, or begin a new aircraft in the last row", "Enter", "Change it; again: down to the next",
-                                   "Tab", "The next cell to the right", "Shift+Down", "Choose several rows", "Ctrl+D", "Fill down, or duplicate one aircraft",
-                                   "Ctrl+Enter", "What is typed, for all chosen rows", "Insert", "A new aircraft like this one",
-                                   "Ctrl+C, X, V", "Copy, cut, paste rows, also from other programs", "Del", "Empty the cell, or delete the chosen rows",
-                                   "Ctrl+F", "Find", "Ctrl+Z", "Undo, with Shift do again", "Ctrl+S", "Save, with Shift under a new name",
-                                   "Double-click", "On the map: a new aircraft there", "Ctrl+drag", "Put it anywhere, without a stand or final catching it", NULL};
+static const text_ref HELP[] = {
+    TR(gui_sweatbox_key_type), TR(gui_sweatbox_help_scenario_type), TR(gui_sweatbox_key_enter), TR(gui_sweatbox_help_scenario_enter),
+    TR(gui_sweatbox_key_tab), TR(gui_sweatbox_help_scenario_tab), TR(gui_sweatbox_key_shift_down), TR(gui_sweatbox_help_scenario_several),
+    TR(gui_sweatbox_key_ctrl_d), TR(gui_sweatbox_help_scenario_fill), TR(gui_sweatbox_key_ctrl_enter), TR(gui_sweatbox_help_scenario_all_rows),
+    TR(gui_sweatbox_key_insert), TR(gui_sweatbox_help_scenario_like), TR(gui_sweatbox_key_ctrl_c_x_v), TR(gui_sweatbox_help_scenario_copy),
+    TR(gui_sweatbox_key_del), TR(gui_sweatbox_help_scenario_del), TR(gui_sweatbox_key_ctrl_f), TR(gui_sweatbox_help_scenario_find),
+    TR(gui_sweatbox_key_ctrl_z), TR(gui_sweatbox_help_scenario_undo), TR(gui_sweatbox_key_ctrl_s), TR(gui_sweatbox_help_scenario_save),
+    TR(gui_sweatbox_key_double_click), TR(gui_sweatbox_help_scenario_double_click), TR(gui_sweatbox_key_ctrl_drag), TR(gui_sweatbox_help_scenario_drag),
+    NULL};
 
-const sbw_tab sbx_tab_scenario = {"Scenario", open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};
+const sbw_tab sbx_tab_scenario = {TR(gui_sweatbox_tab_scenario), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits};

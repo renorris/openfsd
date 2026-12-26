@@ -7,29 +7,31 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "text/gui.h"
+
 static const gad_info known[GAD_COUNT] = {
-    {"vpilot", "vPilot", "Pilot client for MSFS, Prepar3D and FSX", GAD_PILOT, "OpenfsdVpilot", 0,
+    {"vpilot", "vPilot", TR(gui_clients_vpilot_about), GAD_PILOT, "OpenfsdVpilot", 0, 0,
      {"vPilot.exe", NULL, NULL}, "Software\\vPilot", "Install_Dir", "vPilot",
      {"%LOCALAPPDATA%\\vPilot", NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}},
-    {"xpilot", "xPilot", "Pilot client for X-Plane", GAD_PILOT, "openfsd-xpilot", 0,
+    {"xpilot", "xPilot", TR(gui_clients_xpilot_about), GAD_PILOT, "openfsd-xpilot", 0, 1,
      {"xPilot.exe", NULL, NULL}, NULL, NULL, "xPilot",
      {"%ProgramFiles%\\xPilot", "%ProgramFiles(x86)%\\xPilot", "%LOCALAPPDATA%\\xPilot", NULL},
      {"/Applications/xPilot/xPilot.app", "/Applications/xPilot.app", "~/Applications/xPilot.app"},
      {"~/xPilot/xPilot.AppImage", "/opt/xPilot/xPilot.AppImage", NULL}},
-    {"swift", "swift", "Pilot client for MSFS, X-Plane, Prepar3D and FlightGear", GAD_PILOT, "openfsd-swift", 0,
+    {"swift", "swift", TR(gui_clients_swift_about), GAD_PILOT, "openfsd-swift", 0, 1,
      {"bin\\swiftguistd.exe", "swiftguistd.exe", NULL}, NULL, NULL, "swift",
      {"%ProgramFiles%\\swift", "%ProgramFiles(x86)%\\swift", "%LOCALAPPDATA%\\swift", NULL},
      {"/Applications/swift/swiftguistd.app", "/Applications/swiftguistd.app", NULL},
      {"/opt/swift/bin/swiftguistd", "~/swift/bin/swiftguistd", NULL}},
-    {"euroscope", "EuroScope", "Controller client", GAD_ATC, "openfsd-euroscope", 0,
+    {"euroscope", "EuroScope", TR(gui_clients_controller_about), GAD_ATC, "openfsd-euroscope", 0, 1,
      {"EuroScope.exe", NULL, NULL}, NULL, NULL, "EuroScope",
      {"%ProgramFiles(x86)%\\EuroScope", "%ProgramFiles%\\EuroScope", "%LOCALAPPDATA%\\EuroScope", NULL},
      {NULL, NULL, NULL}, {NULL, NULL, NULL}},
-    {"vatsys", "vatSys", "Controller client", GAD_ATC, "openfsd-vatsys", 1,
+    {"vatsys", "vatSys", TR(gui_clients_controller_about), GAD_ATC, "openfsd-vatsys", 1, 0,
      {"bin\\vatSys.exe", "vatSys.exe", NULL}, NULL, NULL, "vatSys",
      {"%ProgramFiles(x86)%\\vatSys", "%ProgramFiles%\\vatSys", "%LOCALAPPDATA%\\vatSys", NULL},
      {NULL, NULL, NULL}, {NULL, NULL, NULL}},
-    {"vrc", "VRC", "Controller client", GAD_ATC, "openfsd-vrc", 0,
+    {"vrc", "VRC", TR(gui_clients_controller_about), GAD_ATC, "openfsd-vrc", 0, 1,
      {"VRC.exe", NULL, NULL}, NULL, NULL, "VRC",
      {"%ProgramFiles(x86)%\\VRC", "%ProgramFiles%\\VRC", "%LOCALAPPDATA%\\VRC", NULL},
      {NULL, NULL, NULL}, {NULL, NULL, NULL}},

@@ -9,6 +9,9 @@
 #include <math.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/gui.h"
+
 #define BUBBLE_S 8.0
 #define MENU_ROW 26.0f
 #define MENU_FIND 14u     /* from so many entries on, typing narrows a menu */
@@ -53,16 +56,18 @@ static struct nk_color fade(struct nk_color c, int a)
     return c;
 }
 
-/* "Ctrl+S" as this computer's keyboard has it. */
+/* "Ctrl+S" as this computer's keyboard has it: every shortcut in a text begins with gui.edit.keys.ctrl. */
 static const char *key_text(const char *z, char *out, size_t cap)
 {
 #ifdef __APPLE__
+    const char *ctrl = T(gui_edit_keys_ctrl);
+    size_t n = strlen(ctrl);
     gm_str s;
     gm_str_init(&s, out, cap);
     while (*z)
-        if (strncmp(z, "Ctrl+", 5) == 0) {
-            gm_str_puts(&s, "Cmd+");
-            z += 5;
+        if (n > 0 && strncmp(z, ctrl, n) == 0) {
+            gm_str_puts(&s, T(gui_edit_keys_mac));
+            z += n;
         } else
             gm_str_putc(&s, *z++);
     return out;
@@ -358,7 +363,7 @@ static void commit_later(edk *k)
         return;
     }
     if (k->nlate == (int)(sizeof k->late / sizeof k->late[0]) || (x->text = dup_text(k->text)) == NULL)
-        keep(k, k->ed, k->ed_about, k->text, "This was not taken yet. Press Enter in it.", 0);
+        keep(k, k->ed, k->ed_about, k->text, T(gui_edit_field_not_taken), 0);
     else {
         x->id = k->ed;
         x->about = k->ed_about;
@@ -439,7 +444,7 @@ int edk_pending(edk *k, int (*ours)(int id), edk_each fn, void *ud)
     int i, n = 0;
     for (i = 0; i < k->nkept;) { /* first those that belong to nothing any more */
         why[0] = '\0';
-        if (k->apply(k->ud, k->kept[i].id, k->kept[i].about, k->kept[i].text, 0, why, sizeof why) < 0 && strcmp(why, EDK_GONE) == 0)
+        if (k->apply(k->ud, k->kept[i].id, k->kept[i].about, k->kept[i].text, 0, why, sizeof why) == EDK_GONE)
             kept_drop(k, k->kept[i].id, k->kept[i].about);
         else
             i++;
@@ -471,7 +476,7 @@ void edk_retype(edk *k, int id, unsigned long about, const char *text, const cha
     }
     why[0] = '\0';
     rc = k->apply(k->ud, id, about, text, 1, why, sizeof why);
-    if (rc != 0 && strcmp(why, EDK_GONE) != 0)
+    if (rc != 0 && rc != EDK_GONE)
         keep(k, id, about, text, why, rc > 0);
 }
 
@@ -782,7 +787,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
             gw_fit(font, z, r.w - 2.0f * pad, k->shown, EDK_TEXT);
             nk_fill_rect(k->cv, r, was.rounding, GW_PANEL);
             gw_text(k->cv, r.x + pad, r.y + 6.0f, k->shown, font, GW_DIM);
-            edk_tip(k, r, "This text is too long to be changed here. It stays in the file as it is.");
+            edk_tip(k, r, T(gui_edit_field_too_long));
             return 0;
         }
         if ((flags & EDK_MULTI) || k->to == id)
@@ -966,7 +971,7 @@ static void menu_draw(edk *k)
     nk_fill_rect(k->cv, r, 8.0f, GW_CARD);
     nk_stroke_rect(k->cv, r, 8.0f, 1.0f, GW_LINE);
     if (find) {
-        const char *z = k->mn_find[0] ? k->mn_find : "Type to narrow the list";
+        const char *z = k->mn_find[0] ? k->mn_find : T(gui_edit_list_filter);
         edk_label(k, nk_rect(r.x + 14.0f, r.y + 4.0f, r.w - 28.0f, 26.0f), z, f->ui, k->mn_find[0] ? GW_TEXT : GW_FAINT, 0);
         nk_stroke_line(k->cv, r.x + 1.0f, r.y + 31.5f, r.x + r.w - 1.0f, r.y + 31.5f, 1.0f, GW_LINE);
     }
@@ -1018,7 +1023,7 @@ static void menu_draw(edk *k)
         }
         nk_push_scissor(k->cv, a);
         if (rows == 0)
-            edk_label(k, nk_rect(r.x + 14.0f, r.y + head, r.w - 28.0f, MENU_ROW), "Nothing is called that.", f->ui, GW_FAINT, 0);
+            edk_label(k, nk_rect(r.x + 14.0f, r.y + head, r.w - 28.0f, MENU_ROW), T(gui_edit_list_none), f->ui, GW_FAINT, 0);
         if (all > room + 1.0f) {
             float bh = maxf(20.0f, room * room / all);
             nk_fill_rect(k->cv, nk_rect(r.x + r.w - 6.0f, r.y + head + (room - bh) * k->mn_top / (all - room), 4.0f, bh), 2.0f, GW_LINE);
@@ -1122,7 +1127,7 @@ static void card(edk *k, struct nk_rect r, const char *z, struct nk_color edge, 
 
 void edk_tip(edk *k, struct nk_rect r, const char *text)
 {
-    char z[320];
+    char z[EDK_TIP];
     if (text == NULL || text[0] == '\0' || !edk_over(k, r) || k->mn_owner)
         return;
     (void)key_text(text, z, sizeof z);
@@ -1484,34 +1489,65 @@ void edk_words(edk *k, const char *z, struct nk_color c, int lines)
 
 /* ---- problems ----------------------------------------------------------------------------------- */
 
-/* Several of a kind, in words after their number, and what repairs them all. */
-static const struct {
-    int code;
-    const char *many, *fix;
-} KIND[] = {
-    {SBX_I_NAME_BAD, "names that cannot be used", "Rename all"},
-    {SBX_I_NAME_TWICE, "names that are used twice", "Rename all"},
-    {SBX_I_FEW_POINTS, "lines with a single point", "Remove all"},
-    {SBX_I_ALONE, "lines that meet no other", "Connect all"},
-    {SBX_I_NEAR_MISS, "lines that end just short of another", "Extend all"},
-    {SBX_I_CROSSING, "crossings without a point", "Connect all"},
-    {SBX_I_RUNWAY_NUMBER, "runway numbers that do not fit the course", "Rename all"},
-    {SBX_I_FAR_AWAY, "points far away from the airport", "Remove all"},
-    {SBX_I_HOLD_RUNWAY, "hold points for a runway that is not there", "Set all"},
-    {SBX_I_VALUE, "values that can hardly be right", "Fix all of them"},
-    {SBX_I_RUNWAY_ENDS, "runways with two numbers that do not belong together", "Fix all of them"},
-    {SBX_I_DISPLACED, "thresholds displaced too far", "Fix all of them"},
-    {SBX_I_ORDER, "places where a line doubles back", "Fix all of them"},
-    {SBX_I_HOLD_ALONE, "hold points that are on no taxiway", "Fix all of them"},
-    {SBX_I_CALLSIGN_BAD, "callsigns that cannot be used", "Rename all"},
-    {SBX_I_CALLSIGN_TWICE, "callsigns that are used twice", "Rename all"},
-    {SBX_I_SAME_SPOT, "aircraft where another one stands", "Move all"},
-    {SBX_I_BELOW_FIELD, "aircraft below the ground", "Put all on the ground"},
-    {SBX_I_NO_SURFACE, "aircraft on the ground, away from any surface", "Move all"},
-    {SBX_I_SPEED, "speeds that can hardly be right", "Fix all of them"},
-    {SBX_I_COMMAND, "first commands that do not exist", "Fix all of them"},
-    {SBX_I_PLACE, "places that this airport does not have", "Fix all of them"},
-};
+/* What repairs all of a kind, on its button. NULL: problems of that code are never put together. */
+static const char *kind_fix(int code)
+{
+    switch (code) {
+    case SBX_I_NAME_BAD:
+    case SBX_I_NAME_TWICE:
+    case SBX_I_RUNWAY_NUMBER:
+    case SBX_I_CALLSIGN_BAD:
+    case SBX_I_CALLSIGN_TWICE: return T(gui_edit_problems_fix_rename);
+    case SBX_I_FEW_POINTS:
+    case SBX_I_FAR_AWAY: return T(gui_edit_problems_fix_remove);
+    case SBX_I_ALONE:
+    case SBX_I_CROSSING: return T(gui_edit_problems_fix_connect);
+    case SBX_I_NEAR_MISS: return T(gui_edit_problems_fix_extend);
+    case SBX_I_HOLD_RUNWAY: return T(gui_edit_problems_fix_set);
+    case SBX_I_SAME_SPOT:
+    case SBX_I_NO_SURFACE: return T(gui_edit_problems_fix_move);
+    case SBX_I_BELOW_FIELD: return T(gui_edit_problems_fix_ground);
+    case SBX_I_VALUE:
+    case SBX_I_RUNWAY_ENDS:
+    case SBX_I_DISPLACED:
+    case SBX_I_ORDER:
+    case SBX_I_HOLD_ALONE:
+    case SBX_I_SPEED:
+    case SBX_I_COMMAND:
+    case SBX_I_PLACE: return T(gui_edit_problems_fix_any);
+    default: return NULL;
+    }
+}
+
+/* Several of a kind in words. */
+static void kind_many(int code, int n, char *z, size_t cap)
+{
+    switch (code) {
+    case SBX_I_NAME_BAD: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_name_bad, n), n); return;
+    case SBX_I_NAME_TWICE: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_name_twice, n), n); return;
+    case SBX_I_FEW_POINTS: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_few_points, n), n); return;
+    case SBX_I_ALONE: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_alone, n), n); return;
+    case SBX_I_NEAR_MISS: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_near_miss, n), n); return;
+    case SBX_I_CROSSING: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_crossing, n), n); return;
+    case SBX_I_RUNWAY_NUMBER: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_runway_number, n), n); return;
+    case SBX_I_FAR_AWAY: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_far_away, n), n); return;
+    case SBX_I_HOLD_RUNWAY: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_hold_runway, n), n); return;
+    case SBX_I_VALUE: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_value, n), n); return;
+    case SBX_I_RUNWAY_ENDS: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_runway_ends, n), n); return;
+    case SBX_I_DISPLACED: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_displaced, n), n); return;
+    case SBX_I_ORDER: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_order, n), n); return;
+    case SBX_I_HOLD_ALONE: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_hold_alone, n), n); return;
+    case SBX_I_CALLSIGN_BAD: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_callsign_bad, n), n); return;
+    case SBX_I_CALLSIGN_TWICE: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_callsign_twice, n), n); return;
+    case SBX_I_SAME_SPOT: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_same_spot, n), n); return;
+    case SBX_I_BELOW_FIELD: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_below_field, n), n); return;
+    case SBX_I_NO_SURFACE: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_no_surface, n), n); return;
+    case SBX_I_SPEED: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_speed, n), n); return;
+    case SBX_I_COMMAND: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_command, n), n); return;
+    case SBX_I_PLACE: (void)text_snprintf(z, cap, TN(gui_edit_problems_many_place, n), n); return;
+    default: gw_copy(z, cap, ""); return;
+    }
+}
 
 #define ALIKE 3u /* so many of a kind are one row */
 
@@ -1554,30 +1590,29 @@ static int issue_row(edk *k, struct nk_rect list, float *y, int severity, const 
 int edk_issues(edk *k, int owner, struct nk_rect r, edk_problems *p, const sbx_issues *l, int can_all, size_t *which)
 {
     const gui_fonts *f = k->f.f;
-    char z[160], fix[80];
-    gm_str s;
+    char z[320], fix[160];
     unsigned count[sizeof p->open] = {0};
     float y = r.y + 40.0f, all;
     struct nk_rect clip = k->cv->clip, list = nk_rect(r.x, y, r.w, r.h - 44.0f);
-    size_t i, j, g;
+    size_t i, j;
     int did = 0;
-    gm_str_init(&s, z, sizeof z);
+    z[0] = '\0';
     if (l->n == 0)
-        gm_str_puts(&s, p->none);
+        gw_copy(z, sizeof z, p->none);
     else {
-        if (l->errors > 0) {
-            gm_str_u64(&s, (uint64_t)l->errors);
-            gm_str_puts(&s, l->errors == 1 ? " error" : " errors");
-        }
-        if (l->warnings > 0) {
-            gm_str_puts(&s, l->errors > 0 ? ", " : "");
-            gm_str_u64(&s, (uint64_t)l->warnings);
-            gm_str_puts(&s, l->warnings == 1 ? " warning" : " warnings");
-        }
+        char e[120] = "", w[120] = "";
+        if (l->errors > 0)
+            (void)text_snprintf(e, sizeof e, TN(gui_edit_problems_errors, l->errors), (int)l->errors);
+        if (l->warnings > 0)
+            (void)text_snprintf(w, sizeof w, TN(gui_edit_problems_warnings, l->warnings), (int)l->warnings);
+        if (e[0] && w[0])
+            (void)text_snprintf(z, sizeof z, T(gui_edit_problems_both), e, w);
+        else
+            gw_copy(z, sizeof z, e[0] ? e : w);
     }
     edk_label(k, nk_rect(r.x + 14.0f, r.y + 6.0f, r.w - (can_all > 0 ? 120.0f : 28.0f), 28.0f), z, f->ui, l->n ? GW_TEXT : GW_DIM, 0);
-    if (can_all > 0 && edk_button(k, nk_rect(r.x + r.w - 98.0f, r.y + 7.0f, 84.0f, 26.0f), "Fix all", EDK_PLAIN, 1,
-                                  "Everything below with a button that needs no decision, as one step to undo"))
+    if (can_all > 0 && edk_button(k, nk_rect(r.x + r.w - 98.0f, r.y + 7.0f, 84.0f, 26.0f), T(gui_edit_problems_fix_all), EDK_PLAIN, 1,
+                                  T(gui_edit_problems_fix_all_tip)))
         did = EDK_FIX_ALL;
     for (i = 0; i < l->n; i++)
         if (l->v[i].code > 0 && (size_t)l->v[i].code < sizeof p->open)
@@ -1592,10 +1627,9 @@ int edk_issues(edk *k, int owner, struct nk_rect r, edk_problems *p, const sbx_i
     for (i = 0; i < l->n; i++) {
         const sbx_issue *x = &l->v[i];
         unsigned c = x->code > 0 && (size_t)x->code < sizeof p->open ? (unsigned)x->code : 0u;
+        const char *repair = c != 0 && count[c] >= ALIKE ? kind_fix((int)c) : NULL;
         int hit, can = 0;
-        for (g = 0; g < sizeof KIND / sizeof KIND[0] && KIND[g].code != (int)c; g++)
-            ;
-        if (c == 0 || count[c] < ALIKE || g == sizeof KIND / sizeof KIND[0]) {
+        if (repair == NULL) {
             fix[0] = '\0';
             (void)p->fix(p->ud, x, fix, sizeof fix);
             hit = issue_row(k, list, &y, x->severity, x->text, fix, 0, 0);
@@ -1612,11 +1646,8 @@ int edk_issues(edk *k, int owner, struct nk_rect r, edk_problems *p, const sbx_i
         for (j = i; j < l->n && can != 1; j++)
             if (l->v[j].code == (int)c)
                 can = p->fix(p->ud, &l->v[j], fix, sizeof fix);
-        gm_str_init(&s, z, sizeof z);
-        gm_str_u64(&s, count[c]);
-        gm_str_putc(&s, ' ');
-        gm_str_puts(&s, KIND[g].many);
-        hit = issue_row(k, list, &y, x->severity, z, can == 1 ? KIND[g].fix : "", p->open[c] ? 2 : 1, 0);
+        kind_many((int)c, (int)count[c], z, sizeof z);
+        hit = issue_row(k, list, &y, x->severity, z, can == 1 ? repair : "", p->open[c] ? 2 : 1, 0);
         if (hit == EDK_FIX) {
             did = EDK_FIX_KIND;
             *which = i;

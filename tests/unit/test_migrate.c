@@ -3,6 +3,7 @@
 
 /* openfsd migrate: data from every earlier release, using what those releases
  * actually wrote (tests/fixtures/legacy/). */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,11 +13,13 @@
 #include "db/legacy.h"
 #include "app/settings.h"
 #include "core/buf.h"
+#include "core/text.h"
 #include "crypto/crypto.h"
 #include "store/store.h"
 #include "harness.h"
 #include "suites.h"
 #include "sqlite3.h"
+#include "text/server.h"
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -97,6 +100,7 @@ static int run(const char *src, const char *target, int dry, migrate_pw pw, buf 
     o.target = target;
     o.dry_run = dry;
     o.password = pw;
+    o.lang = text_lang_now;
     buf_reset(rep);
     return migrate_run(&o, rep);
 }
@@ -106,6 +110,28 @@ static int report_has(buf *rep, const char *s)
     buf_putc(rep, '\0');
     rep->len--;
     return !rep->err && strstr(rep->p, s) != NULL;
+}
+
+/* A whole line of the report, but for the blanks before a note. */
+static int report_says(buf *rep, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static int report_says(buf *rep, const char *fmt, ...)
+{
+    char want[1024];
+    const char *p;
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(want, sizeof want, fmt, ap);
+    va_end(ap);
+    buf_putc(rep, '\0');
+    rep->len--;
+    for (p = rep->err ? NULL : strstr(rep->p, want); p != NULL; p = strstr(p + 1, want)) {
+        const char *b = p;
+        while (b > rep->p && b[-1] == ' ')
+            b--;
+        if ((b == rep->p || b[-1] == '\n') && p[strlen(want)] == '\n')
+            return 1;
+    }
+    return 0;
 }
 
 static int logs_in(store *d, int cid, const char *pw)
@@ -146,15 +172,15 @@ static void test_v1_sqlite(buf *rep)
 
     T_CASE("migrate: dry run reports and writes nothing");
     T_EQ_INT(run(src, dst, 1, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "accounts: 4 to import"));
-    T_ASSERT(report_has(rep, "dry run: nothing written"));
+    T_ASSERT(report_says(rep, T(server_migrate_accounts_dry), 4ul));
+    T_ASSERT(report_says(rep, "%s", T(server_migrate_dry_run)));
     T_ASSERT(!exists(dst));
 
     T_CASE("migrate: v1.0-beta.9 SQLite keeps CIDs, hashes, names and settings");
     T_EQ_INT(run(src, dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "source: openfsd v1.0 (SQLite)"));
-    T_ASSERT(report_has(rep, "accounts: 4 imported"));
-    T_ASSERT(report_has(rep, "administrator: CID 1\n"));
+    T_ASSERT(report_says(rep, T(server_migrate_source), T(server_migrate_v1_0)));
+    T_ASSERT(report_says(rep, T(server_migrate_accounts), 4ul));
+    T_ASSERT(report_says(rep, T(server_migrate_administrator), 1));
     d = store_open(dst);
     T_ASSERT(d != NULL);
     if (d == NULL)
@@ -193,16 +219,16 @@ static void test_v1_sqlite(buf *rep)
     T_CASE("migrate: a database of this release is copied whole and verified");
     rm_db("build/unit-migrated-again.db");
     T_EQ_INT(run(dst, "build/unit-migrated-again.db", 1, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "users: 4 rows"));
+    T_ASSERT(report_says(rep, TN(server_migrate_table_rows, 4), "users", 4ll));
     T_ASSERT(!exists("build/unit-migrated-again.db"));
     T_EQ_INT(run(dst, "build/unit-migrated-again.db", 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "source: this release's database (sqlite)"));
-    T_ASSERT(report_has(rep, "verified: every table matches the source row for row"));
+    T_ASSERT(report_says(rep, T(server_migrate_source_this_release), "sqlite"));
+    T_ASSERT(report_says(rep, "%s", T(server_migrate_verified)));
     {
         store *a = store_open(dst), *b = store_open("build/unit-migrated-again.db");
         T_ASSERT(a != NULL && b != NULL);
         if (a && b) {
-            T_EQ_INT(migrate_verify(a, b, NULL), 0);
+            T_EQ_INT(migrate_verify(a, b, TEXT_ENGLISH, NULL), 0);
             T_ASSERT(logs_in(b, 3, "ctrl-pass-2"));
         }
         store_close(a);
@@ -237,8 +263,8 @@ static void test_dev_rqlite(buf *rep)
     T_ASSERT(from_dump(FIX "dev-rqlite.sql", src) == 0);
     rm_db(dst);
     T_EQ_INT(run(src, dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "Go dev line"));
-    T_ASSERT(report_has(rep, "REQUIRE_PILOT_PPL: no equivalent in this release; dropped"));
+    T_ASSERT(report_says(rep, T(server_migrate_source), T(server_migrate_go_dev_line)));
+    T_ASSERT(report_says(rep, T(server_migrate_setting_dropped), "REQUIRE_PILOT_PPL"));
     d = store_open(dst);
     T_ASSERT(d != NULL);
     if (d) {
@@ -255,15 +281,16 @@ static void test_postgres_export(buf *rep)
     static const char dst[] = "build/unit-migrated-pg.db";
     store *d;
     store_user u;
-    char v[2048];
+    char v[2048], from[256];
     T_CASE("migrate: PostgreSQL export; bad hashes and ratings are imported and reported");
     rm_db(dst);
     T_EQ_INT(run(FIX "v1.0-postgres.jsonl", dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "source: export from openfsd v1.0 (PostgreSQL)"));
-    T_ASSERT(report_has(rep, "CID 1000003: password is not a bcrypt hash"));
-    T_ASSERT(report_has(rep, "CID 1000004: network rating 99 is out of range; imported as OBS"));
-    T_ASSERT(report_has(rep, "SOMETHING_ELSE: no equivalent"));
-    T_ASSERT(report_has(rep, "1 without a usable password"));
+    text_snprintf(from, sizeof from, T(server_migrate_export_from), "openfsd v1.0 (PostgreSQL)");
+    T_ASSERT(report_says(rep, T(server_migrate_source), from));
+    T_ASSERT(report_says(rep, T(server_migrate_password_no_hash), 1000003ll));
+    T_ASSERT(report_says(rep, T(server_migrate_rating_out_of_range), 1000004ll, 99ll));
+    T_ASSERT(report_says(rep, T(server_migrate_setting_dropped), "SOMETHING_ELSE"));
+    T_ASSERT(report_says(rep, T(server_migrate_no_password), 1ul));
     d = store_open(dst);
     T_ASSERT(d != NULL);
     if (d == NULL)
@@ -289,7 +316,7 @@ static void test_mysql_export(buf *rep)
     T_CASE("migrate: v0.1 MySQL export uses the FSD password by default");
     rm_db(fsd);
     T_EQ_INT(run(FIX "v0.1-mysql.jsonl", fsd, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "keep their FSD password"));
+    T_ASSERT(report_says(rep, "%s", T(server_migrate_kept_fsd_password)));
     d = store_open(fsd);
     T_ASSERT(d != NULL);
     if (d) {
@@ -355,11 +382,11 @@ static void test_bad_input(buf *rep)
              hash, hash, hash, hash);
     T_ASSERT(write_file(exp, sql) == 0);
     T_EQ_INT(run(exp, dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "CID 0: CID out of range; skipped"));
-    T_ASSERT(report_has(rep, "CID 3000000000: CID out of range; skipped"));
-    T_ASSERT(report_has(rep, "CID 7: duplicate CID; kept the first"));
-    T_ASSERT(report_has(rep, "accounts: 1 imported, 3 skipped"));
-    T_ASSERT(report_has(rep, "JWT_SECRET_KEY: unusable length"));
+    T_ASSERT(report_says(rep, T(server_migrate_cid_out_of_range), 0ll));
+    T_ASSERT(report_says(rep, T(server_migrate_cid_out_of_range), 3000000000ll));
+    T_ASSERT(report_says(rep, T(server_migrate_cid_twice), 7ll));
+    T_ASSERT(report_says(rep, T(server_migrate_accounts_skipped), 1ul, 3ul));
+    T_ASSERT(report_says(rep, T(server_migrate_setting_secret), "JWT_SECRET_KEY"));
     d = store_open(dst);
     T_ASSERT(d != NULL);
     if (d) {
@@ -398,7 +425,7 @@ static void test_bad_input(buf *rep)
     sqlite3_close(h);
     rm_db(dst);
     T_EQ_INT(run(src, dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "CID 9: name or email shortened or cleaned to fit"));
+    T_ASSERT(report_says(rep, T(server_migrate_name_changed), 9ll));
     d = store_open(dst);
     T_ASSERT(d != NULL);
     if (d) {
@@ -435,7 +462,7 @@ static void test_read_only_wal(buf *rep)
     T_ASSERT(chmod(dir, 0555) == 0);
     rm_db(dst);
     T_EQ_INT(run(db_path, dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "accounts: 4 imported"));
+    T_ASSERT(report_says(rep, T(server_migrate_accounts), 4ul));
     rm_db(dst);
 
     T_CASE("migrate: unmerged WAL changes in a read-only directory are read from a copy");
@@ -448,7 +475,7 @@ static void test_read_only_wal(buf *rep)
     /* "pending" is no WAL SQLite would replay: what counts is that a copy is
      * opened, and gone afterwards. test_unmerged_wal has a real one. */
     T_EQ_INT(run(db_path, dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "accounts: 4 imported"));
+    T_ASSERT(report_says(rep, T(server_migrate_accounts), 4ul));
     T_ASSERT(!exists("build/unit-migrated-ro.db.source") && !exists("build/unit-migrated-ro.db.source-wal"));
     /* a dry run writes nothing, so it has no copy to read (root reads it anyway) */
     if (geteuid() != 0)
@@ -516,7 +543,7 @@ static void test_unmerged_wal(buf *rep)
     T_ASSERT(chmod(dir, 0555) == 0);
     rm_db(dst);
     T_EQ_INT(run(db_path, dst, 0, MIGRATE_PW_FSD, rep), 0);
-    T_ASSERT(report_has(rep, "accounts: 5 imported"));
+    T_ASSERT(report_says(rep, T(server_migrate_accounts), 5ul));
     d = store_open(dst);
     T_ASSERT(d != NULL && logs_in(d, 5, "pilot-pass-1"));
     store_close(d);
@@ -567,7 +594,8 @@ static void test_set_and_json(buf *rep)
                  strcmp(v, "https://fsd.example.org") == 0);
         T_ASSERT(store_config_get(d, "WELCOME_MESSAGE", v, sizeof v) == 0 && strcmp(v, "Welcome: hello\nDublin") == 0);
         T_ASSERT(store_config_get(d, "JWT_SECRET_KEY", v, sizeof v) == 0 && secret[0] && strcmp(v, secret) == 0);
-        T_ASSERT(store_config_get(d, MIGRATE_KEY_FROM, v, sizeof v) == 0 && strcmp(v, "openfsd v1.0 (SQLite)") == 0);
+        T_ASSERT(store_config_get(d, MIGRATE_KEY_FROM, v, sizeof v) == 0 &&
+                 strcmp(v, TL(TEXT_ENGLISH, server_migrate_v1_0)) == 0);
     }
     store_close(d);
     for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
@@ -584,10 +612,12 @@ static void test_set_and_json(buf *rep)
     o.source = src;
     o.dry_run = 1;
     o.json = 1;
+    o.lang = text_lang_now;
     buf_reset(rep);
     T_EQ_INT(migrate_run(&o, rep), 0);
-    T_ASSERT(report_has(rep, "\"source\":\"openfsd v1.0 (SQLite)\",\"older\":true,\"accounts\":4,\"skipped\":0,"
-                             "\"administrators\":[1],\"settings\":{"));
+    snprintf(v, sizeof v, "{\"source\":\"%s\",\"older\":true,\"accounts\":4,\"skipped\":0,"
+             "\"administrators\":[1],\"settings\":{", T(server_migrate_v1_0));
+    T_ASSERT(report_has(rep, v));
     T_ASSERT(report_has(rep, "\"FSD_SERVER_IDENT\":"));
     T_ASSERT(!report_has(rep, "JWT") && !report_has(rep, secret));
 
@@ -621,7 +651,7 @@ static void test_in_place(buf *rep)
     T_ASSERT(migrate_in_place_needed(path));
     buf_reset(rep);
     T_EQ_INT(migrate_in_place(path, kept, sizeof kept, rep), 1);
-    T_ASSERT(report_has(rep, "accounts: 5 imported"));
+    T_ASSERT(report_says(rep, TL(TEXT_ENGLISH, server_migrate_accounts), 5ul));
     T_ASSERT(strcmp(kept, old) == 0);
     T_ASSERT(same_file(old, db_before, n_db) && same_file(old_wal, wal_before, n_wal));
     T_ASSERT(!exists(wal) && !exists(conv));

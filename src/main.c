@@ -4,6 +4,7 @@
 /* openfsd: one process, one event loop. v2 (UDP) on :6810, plaintext FSD on
  * 127.0.0.1:6809, web on :8000, SQLite (or PostgreSQL with make PG=1). */
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 #include "app/oldenv.h"
 #include "app/plans.h"
 #include "app/settings.h"
+#include "app/usage.h"
 #include "core/compat.h"
 #include "core/log.h"
 #include "db/backup.h"
@@ -32,6 +34,7 @@
 #include "ops/backup.h"
 #include "ops/health.h"
 #include "app/roles.h"
+#include "text/server.h"
 #include "v2srv/v2srv.h"
 #include "web/web.h"
 
@@ -56,158 +59,26 @@ static void on_signal(int sig)
     request_stop();
 }
 
+/* What is said at the terminal, in this program's own language: one line of a text with placeholders. */
+static void say(FILE *out, const char *fmt, ...) TEXT_PRINTF(2, 3);
+static void say(FILE *out, const char *fmt, ...)
+{
+    char line[16384]; /* two paths and the words */
+    va_list ap;
+    va_start(ap, fmt);
+    (void)text_vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    fputs(line, out);
+    putc('\n', out);
+}
+
 static void usage(FILE *out)
 {
-    fputs("usage: openfsd [options]\n"
-          "  --v2-listen ADDR  v2 (encrypted UDP) listen address, off to disable\n"
-          "                    (default 0.0.0.0:6810; env OPENFSD_V2_LISTEN)\n"
-          "  --v2-key PATH     the server's static key, created on first run (default: beside\n"
-          "                    the database, openfsd-v2.key; on a cluster node in --cluster-dir;\n"
-          "                    env OPENFSD_V2_KEY)\n"
-          "  --v2-public-host HOST  host named in the join link (default: the listen address,\n"
-          "                    or this machine's address; env OPENFSD_V2_PUBLIC_HOST)\n"
-          "  --update-notice PATH  a file naming a newer openfsd release (one line, written by\n"
-          "                    openfsdctl); administrators get a notice of it when they log in\n"
-          "                    (default: beside the database, update-available; off to disable;\n"
-          "                    env OPENFSD_UPDATE_NOTICE)\n"
-          "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
-          "                    (1..65535, default 1, in a cluster the node id; env OPENFSD_EDGE_ID)\n"
-          "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
-          "                    0 also lifts the per-address handshake and session limits: load\n"
-          "                    tests only; env OPENFSD_V2_LOGINS_PER_MIN)\n"
-          "  --v2-max-sessions N    v2 sessions online in all (default 20000, 0 = none; env\n"
-          "                    OPENFSD_V2_MAX_SESSIONS): more logins get SERVER_FULL\n"
-          "  --v2-max-per-ip N      v2 sessions online per address, IPv6 per /64 (default 16, as\n"
-          "                    FSD; 0 = none; env OPENFSD_V2_MAX_PER_IP). Raise for shared NAT\n"
-          "                    at events\n"
-          "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500 per\n"
-          "                    handshake thread, 500 on one CPU; 0 = no limit; env\n"
-          "                    OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a reconnect\n"
-          "                    storm cannot starve the sessions already up\n"
-          "  --p2p on|off      server-vetted peer to peer between pilots who both opt in (default off;\n"
-          "                    env OPENFSD_P2P); see docs/p2p.md\n"
-          "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
-          "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
-          "  --voice on|off    voice over the radios of the v2 clients (default on; env OPENFSD_VOICE);\n"
-          "                    see docs/v2-server.md\n"
-          "  --terrain FILE    packed terrain, so that hills block radio waves: tools/terrain.py makes\n"
-          "                    it; off: a smooth earth (default: terrain.bin beside this program or\n"
-          "                    the database, also when it comes later; env OPENFSD_TERRAIN)\n"
-          "  --voice-sunspots N  smoothed sunspot number, for HF radio (default 100, 0..200; env\n"
-          "                    OPENFSD_VOICE_SUNSPOTS)\n"
-          "  --flight-plan-relink D  a stored flight plan is attached again when its account connects\n"
-          "                    with its callsign within D of its last use: 90m, 24h, 2d (default 24h,\n"
-          "                    at least 1m; env OPENFSD_FLIGHT_PLAN_RELINK)\n"
-          "  --metar-url URL   where weather reports (METARs) come from, with {station} for the\n"
-          "                    airport's code; off: none (default: the US National Weather\n"
-          "                    Service; env OPENFSD_METAR_URL). Needs curl; see docs/operations.md\n"
-          "  --demo-pilots N   demo traffic: N simulated aircraft (1..1000) the server flies itself,\n"
-          "                    seen by every client and the web view (default 0 = none; env\n"
-          "                    OPENFSD_DEMO_PILOTS). All-in-one only\n"
-          "  --demo-center LAT,LON  where they fly (default 53.42,-6.27, Dublin\n"
-          "                    Airport; latitude within 80; env OPENFSD_DEMO_CENTER)\n"
-          ,
-          out);
-    fputs("  --sweatbox on|off|auto  aircraft the server flies for controllers in training, steered by\n"
-          "                    instructors; auto: as an administrator switched it (default auto, off\n"
-          "                    at first; env OPENFSD_SWEATBOX). All-in-one only; see docs/sweatbox.md\n"
-          "  --sweatbox-min-rating N  account rating it takes to steer them, 1..12 (default: as set with\n"
-          "                    the command 'sweatbox rating', 8 = I1 at first; env\n"
-          "                    OPENFSD_SWEATBOX_MIN_RATING)\n"
-          "  --sweatbox-sessions N  training sessions at once (default 16, 1..64; env\n"
-          "                    OPENFSD_SWEATBOX_SESSIONS)\n"
-          "  --sweatbox-aircraft N  aircraft in one session (default 200, 1..500; env\n"
-          "                    OPENFSD_SWEATBOX_AIRCRAFT)\n"
-          "  --sweatbox-total N     aircraft in all sessions (default 500, 1..2000; env\n"
-          "                    OPENFSD_SWEATBOX_TOTAL)\n"
-          "  --sweatbox-library-mb N  airports, scenarios and saved sessions kept in the database, in\n"
-          "                    all (default 64, 1..1024; env OPENFSD_SWEATBOX_LIBRARY_MB)\n"
-          ,
-          out);
-    fputs("  --fsd-legacy ADDR[,ADDR...]  plaintext FSD, which is OFFICIALLY UNSUPPORTED (see\n"
-          "                    docs/v2-server.md): its listen address, off to disable (default\n"
-          "                    127.0.0.1:6809, this machine only; :6809 when the database was\n"
-          "                    brought over from an older openfsd, whose users connect that way;\n"
-          "                    env OPENFSD_FSD_LEGACY). On another address passwords and traffic\n"
-          "                    cross the network unencrypted, and the server warns.\n"
-          "  --fsd ADDR        the same as --fsd-legacy (env OPENFSD_FSD_ADDR)\n"
-          "  --http ADDR       web listen address, empty to disable (default :8000; env OPENFSD_HTTP_ADDR)\n"
-          "  --trusted-proxy IP  reverse proxy whose X-Forwarded-For is believed for rate limits\n"
-          "                    (env OPENFSD_TRUSTED_PROXY)\n"
-          "  --db PATH|URL     database: a SQLite file (default openfsd.db), or with a PG=1 build\n"
-          "                    a postgres:// URL (env OPENFSD_DB). A file written by an older openfsd\n"
-          "                    is converted at the first start and kept as NAME-old-server.db\n"
-          "  --store URL       the same as --db (env OPENFSD_STORE, which wins over OPENFSD_DB)\n"
-          "  --workers N       worker threads for bcrypt and the database (default 4)\n"
-          "  --fsd-max-clients N      FSD connections in total (default 1024; env OPENFSD_FSD_MAX_CLIENTS)\n"
-          "  --fsd-max-per-ip N       FSD connections per address, IPv6 per /64 (default 16;\n"
-          "                           env OPENFSD_FSD_MAX_PER_IP). Raise for shared NAT at events.\n"
-          "  --fsd-logins-per-min N   FSD login attempts per address per minute, also the burst\n"
-          "                           (default 10; env OPENFSD_FSD_LOGINS_PER_MIN)\n"
-          "  Limits accept 0 to disable.\n"
-          "  --fsd-idle-timeout D     an FSD client that sends nothing for D is disconnected: 90s, 5m\n"
-          "                           (default 5m, at least 30s; env OPENFSD_FSD_IDLE_TIMEOUT)\n"
-          "  --fsd-flush-ms N         relayed positions and broadcasts wait up to N ms to share a\n"
-          "                           write per client; 0 writes at once (default 25; env\n"
-          "                           OPENFSD_FSD_FLUSH_MS)\n"
-          "  --fsd-flush-leading 0|1  1: a client written nothing for N ms gets its next line at\n"
-          "                           once; only lines that follow wait (default 1; env\n"
-          "                           OPENFSD_FSD_FLUSH_LEADING)\n"
-          "  --fsd-tiers SPEC         fast positions (^) to pilots by distance: off, default\n"
-          "                           (" FSD_TIERS_DEFAULT "), or NM:MS,...,*:MS\n"
-          "                           (env OPENFSD_FSD_TIERS)\n"
-          "  --fsd-write-threads N    threads that share socket writes with the event loop\n"
-          "                           (default: one per CPU beyond the first, at most 7;\n"
-          "                           0 = the loop writes alone; env OPENFSD_FSD_WRITE_THREADS)\n"
-          "  --log-level LVL   debug|info|warn|error (default info)\n"
-          "  --log-file PATH   append the log to PATH instead of stderr (env OPENFSD_LOG_FILE)\n"
-          "\n",
-          out);
-    fputs(roles_usage, out);
-    fputs("Operations (see docs/operations.md):\n"
-          "  --metrics-token T  /metrics needs \"Authorization: Bearer T\"; without it /metrics is\n"
-          "                     served to loopback only (env OPENFSD_METRICS_TOKEN, preferred)\n"
-          "  --backup-dir DIR   scheduled online backups into DIR (env OPENFSD_BACKUP_DIR)\n"
-          "  --backup-interval D  how often: 90s, 30m, 6h, 1d (default 6h with --backup-dir;\n"
-          "                     0 or off disables; env OPENFSD_BACKUP_INTERVAL)\n"
-          "  --backup-keep N    newest backups kept (default 12; env OPENFSD_BACKUP_KEEP)\n"
-          "  --shutdown-grace-ms N  on SIGTERM, wait up to N ms for clients to be told and\n"
-          "                     flushed (default 5000; env OPENFSD_SHUTDOWN_GRACE_MS)\n"
-          "  --overload-loop-lag-ms N  not ready above this event-loop lag (default 500)\n"
-          "  --overload-store-ms N     store probe deadline (default 2000)\n"
-          "  --overload-queue N        worker jobs waiting (default 256)\n"
-          "  --overload-backlog-mb N   FSD output queued in total (default 256)\n"
-          "  --overload-shed on|off    refuse new logins (FSD and v2) while overloaded (default on)\n"
-          "                     The thresholds accept 0 to disable; env OPENFSD_OVERLOAD_LOOP_LAG_MS,\n"
-          "                     _STORE_MS, _QUEUE, _BACKLOG_MB, _SHED.\n"
-          "  --auth-queue N     password checks waiting for a worker at most, FSD and v2 logins\n"
-          "                     together (default 256; 8 run at once); more logins are refused\n"
-          "                     \"busy\" and v2 clients retry later (env OPENFSD_AUTH_QUEUE)\n"
-          "  --service          Windows only: run under the Service Control Manager (see\n"
-          "                     docs/operations.md)\n"
-          "  --version, --help\n"
-          "  --compat           print the highest and lowest compatibility level this release\n"
-          "                     runs at (docs/upgrades.md)\n"
-          "\n"
-          "       openfsd migrate [--dry-run] [--once] [--json] [--password fsd|web]\n"
-          "                       [--set KEY=VALUE]... --db TARGET SOURCE\n"
-          "  Copy data into a new, empty database. TARGET is a SQLite file that must not\n"
-          "  exist, or a postgres:// URL whose database holds no openfsd data yet. SOURCE\n"
-          "  is this release's database (SQLite file or postgres:// URL: copied row for\n"
-          "  row and verified), an earlier release's SQLite database (v1.0, the Go dev\n"
-          "  line, an rqlite backup), an export made by tools/legacy-export.sh\n"
-          "  (PostgreSQL, MySQL), or - for an export on stdin. The source is only read.\n"
-          "  --set changes a server setting on the way (FSD_SERVER_IDENT=EUROPE), --json\n"
-          "  reports for programs, and --once succeeds without doing anything when TARGET\n"
-          "  exists already or SOURCE does not (docker-compose.yml runs that).\n"
-          "\n"
-          "       openfsd backup [--db PATH] FILE\n"
-          "  Copy the SQLite database (safe while the server runs) to FILE, checked, as one\n"
-          "  file. PostgreSQL is backed up with its own tools (pg_dump).\n"
-          "       openfsd backup --check FILE\n"
-          "  Run SQLite's integrity check on a database or backup file.\n\n",
-          out);
-    fputs(cluster_usage(), out);
+    buf b;
+    buf_init(&b, 1u << 20);
+    usage_put(&b);
+    fwrite(b.p, 1, b.len, out);
+    buf_free(&b);
 }
 
 static int cluster_main(int argc, char **argv)
@@ -251,7 +122,11 @@ static int config_watch_take(config_watch *cw)
     return d;
 }
 
-static int cluster_ready_cb(void *ctx, char *why, size_t cap) { return group_ready(ctx, why, cap); }
+static int cluster_ready_cb(void *ctx, text_lang lang, char *why, size_t cap)
+{
+    (void)lang; /* the group's reasons are in English for now */
+    return group_ready(ctx, why, cap);
+}
 
 /* v2 resume tokens signed with the group's replicated keys verify on every node. */
 static size_t cluster_token_keys(void *ctx, uint8_t (*out)[32], size_t cap)
@@ -275,7 +150,7 @@ static int witness_main(group *g)
     long long last = 0;
     if (l == NULL)
         return 1;
-    svc_ready("cluster witness");
+    svc_ready(T(server_cli_service_witness));
     while (!stop_requested) {
         long long now;
         if (loop_run_once(l, 250) < 0)
@@ -286,8 +161,7 @@ static int witness_main(group *g)
         if (now - last >= 60000) {
             uint64_t term, leader = group_leader(g, &term);
             last = now;
-            log_info("cluster: witness; leader %llu, term %llu", (unsigned long long)leader,
-                     (unsigned long long)term);
+            log_info(TE(server_log_witness), (unsigned long long)leader, (unsigned long long)term);
         }
     }
     loop_free(l);
@@ -304,6 +178,7 @@ static int migrate_main(int argc, char **argv)
     int i, rc, once = 0;
     memset(&o, 0, sizeof o);
     o.set = sets;
+    o.lang = text_lang_now;
     log_set_level(LOG_WARN); /* the report is the output; schema steps are noise here */
     o.target = getenv("OPENFSD_STORE") ? getenv("OPENFSD_STORE") : getenv("OPENFSD_DB");
     o.password = MIGRATE_PW_FSD;
@@ -342,9 +217,9 @@ static int migrate_main(int argc, char **argv)
         int have = file_exists(o.target), old = file_exists(o.source);
         if (have || !old) {
             if (!old)
-                printf("no older openfsd's database at %s: nothing to bring over\n", o.source);
+                say(stdout, T(server_migrate_no_source), o.source);
             else
-                printf("%s exists: nothing to bring over (delete it to import %s again)\n", o.target, o.source);
+                say(stdout, T(server_migrate_target_exists), o.target, o.source);
             return 0;
         }
     }
@@ -386,29 +261,29 @@ static int backup_main(int argc, char **argv)
         return 2;
     }
     if (!check && store_spec_is_pg(db_path)) {
-        fprintf(stderr, "openfsd backup: backups are for SQLite databases; back up PostgreSQL with pg_dump\n");
+        say(stderr, "%s", T(server_cli_backup_postgres));
         return 2;
     }
     log_set_level(LOG_WARN);
     if (check) {
-        if (db_check_file(file, err, sizeof err) != 0) {
-            fprintf(stderr, "openfsd backup: %s: %s\n", file, err);
+        if (db_check_file(file, text_lang_now, err, sizeof err) != 0) {
+            say(stderr, T(server_cli_backup_check_failed), file, err);
             return 1;
         }
-        printf("%s: ok\n", file);
+        say(stdout, T(server_cli_backup_check_ok), file);
         return 0;
     }
     if (strcmp(file, db_path) == 0) {
-        fprintf(stderr, "openfsd backup: the backup file must not be the database itself\n");
+        say(stderr, "%s", T(server_cli_backup_same_file));
         return 2;
     }
-    if (db_backup_file(db_path, file, &bytes, err, sizeof err) != 0) {
-        fprintf(stderr, "openfsd backup: %s\n", err);
+    if (db_backup_file(db_path, file, &bytes, text_lang_now, err, sizeof err) != 0) {
+        say(stderr, T(server_cli_backup_failed), err);
         return 1;
     }
     fs_dirname(file, dir, sizeof dir);
     (void)fs_sync_dir(dir);
-    printf("backed up %s to %s (%lld bytes)\n", db_path, file, bytes);
+    say(stdout, T(server_cli_backup_done), db_path, file, bytes);
     return 0;
 }
 
@@ -439,31 +314,22 @@ static const char *network_name(void *ctx)
 typedef struct {
     char path[1024];
     long long next_ms;
-    char text[320];
+    char version[65]; /* of the newer release; "": none */
+    char text[640];   /* for whoever was asked for last */
 } notice_ctx;
 
-static void notice_cat(char *out, size_t cap, size_t *n, const char *s)
-{
-    size_t k = strlen(s);
-    if (*n + k >= cap)
-        k = *n + 1u < cap ? cap - 1u - *n : 0;
-    memcpy(out + *n, s, k);
-    *n += k;
-    out[*n] = '\0';
-}
-
-static const char *admin_notice(void *ctx)
+static const char *admin_notice(void *ctx, text_lang lang)
 {
     notice_ctx *nc = ctx;
     long long now = loop_now_ms();
     if (nc->path[0] == '\0')
         return NULL;
     if (now >= nc->next_ms) {
-        char ver[65];
-        size_t len = 0, i, n = 0;
+        char ver[sizeof nc->version];
+        size_t len = 0, i;
         FILE *f = fopen(nc->path, "rb");
         nc->next_ms = now + 60000;
-        nc->text[0] = '\0';
+        nc->version[0] = '\0';
         if (f == NULL)
             return NULL;
         len = fread(ver, 1, sizeof ver - 1u, f);
@@ -479,13 +345,12 @@ static const char *admin_notice(void *ctx)
         }
         if (len == 0 || strcmp(ver, OPENFSD_VERSION) == 0)
             return NULL;
-        notice_cat(nc->text, sizeof nc->text, &n, "Administrators: openfsd ");
-        notice_cat(nc->text, sizeof nc->text, &n, ver);
-        notice_cat(nc->text, sizeof nc->text, &n, " is available (this server runs ");
-        notice_cat(nc->text, sizeof nc->text, &n, OPENFSD_VERSION);
-        notice_cat(nc->text, sizeof nc->text, &n, "). Update with: sudo openfsdctl");
+        memcpy(nc->version, ver, len + 1u);
     }
-    return nc->text[0] ? nc->text : NULL;
+    if (nc->version[0] == '\0')
+        return NULL;
+    text_snprintf(nc->text, sizeof nc->text, TL(lang, server_notice_update), nc->version, OPENFSD_VERSION);
+    return nc->text;
 }
 
 static const char *env_or(const char *name, const char *def)
@@ -508,7 +373,7 @@ static void find_terrain(const char *opt, const char *db_path, char *out, size_t
         if (strlen(opt) < cap)
             memcpy(out, opt, strlen(opt) + 1u);
         else
-            log_error("--terrain: the path is too long");
+            log_error(TE(server_log_terrain_path_too_long));
         return;
     }
     for (i = 0; i < 2; i++) {
@@ -559,13 +424,13 @@ static int parse_duration(const char *v, long long *out)
     return 0;
 }
 
-/* An optional numeric setting: "" keeps the default. */
+/* An optional numeric setting: "" keeps the default. what: its option, for the log. */
 static int opt_int(const char *what, const char *v, int min, int max, int *out)
 {
     if (v[0] == '\0')
         return 0;
     if (slice_to_int(slice_cstr(v), min, max, out) != 0) {
-        log_error("bad %s: %s", what, v);
+        log_error(TE(server_log_bad_setting), what, v, min, max);
         return -1;
     }
     return 0;
@@ -624,8 +489,7 @@ static int v2_key_path(char *out, size_t cap, const char *opt, const char *db_pa
         out[n] = '/';
         memcpy(out + n + 1u, name, sizeof name);
         if (!file_exists(out) && file_exists(old)) {
-            log_info("v2: using the key %s; the default on a cluster node is now %s (move it there, or "
-                     "pass --v2-key)", old, out);
+            log_info(TE(server_log_v2_key_elsewhere), old, out);
             memcpy(out, old, strlen(old) + 1u);
         }
         return 0;
@@ -662,25 +526,20 @@ static void on_overload(void *ctx, int on)
 
 static void put_status(fsd_server *fsd, health *h)
 {
-    buf line;
+    char line[512];
     health_report rep;
     fsd_stats st;
     if (!svc_active())
         return;
     fsd_get_stats(fsd, &st);
-    health_check(h, loop_now_ms(), &rep);
-    buf_init(&line, 512);
-    buf_put_u64(&line, st.pilots);
-    buf_puts(&line, " pilots, ");
-    buf_put_u64(&line, st.controllers);
-    buf_puts(&line, " ATC online; ");
-    buf_puts(&line, rep.ready ? "ready" : "not ready: ");
-    if (!rep.ready && rep.n_reasons)
-        buf_puts(&line, rep.reasons[0]);
-    buf_putc(&line, '\0');
-    if (!line.err)
-        svc_status(line.p);
-    buf_free(&line);
+    health_check(h, loop_now_ms(), text_lang_now, &rep);
+    if (rep.ready)
+        text_snprintf(line, sizeof line, T(server_cli_service_online_ready), (unsigned long)st.pilots,
+                      (unsigned long)st.controllers);
+    else
+        text_snprintf(line, sizeof line, T(server_cli_service_online_not_ready), (unsigned long)st.pilots,
+                      (unsigned long)st.controllers, rep.reasons[0]);
+    svc_status(line);
 }
 
 /* First boot: create an administrator with a random password, shown once. */
@@ -707,13 +566,11 @@ static int bootstrap_admin(store *d)
     /* This line is the only copy of the password (only its hash is
      * stored), so it must survive --log-level error. */
     log_msg(log_get_level() > LOG_WARN ? LOG_ERROR : LOG_WARN,
-            "created administrator: CID 1, password %s (change it under Account)", pw);
+            TE(server_log_created_administrator), pw);
     memset(pw, 0, sizeof pw);
     return 0;
 }
 
-
-#define DRAIN_TEXT "Server shutting down. Please reconnect in a minute."
 
 /* --demo-pilots N and --demo-center LAT,LON (either may be empty). 0, or
  * -1 (logged). */
@@ -721,7 +578,7 @@ static int parse_demo(const char *n, const char *at, int *pilots, double *lat, d
 {
     const char *comma;
     if (n[0] && slice_to_int(slice_cstr(n), 0, (int)V2SRV_DEMO_MAX, pilots) != 0) {
-        log_error("bad --demo-pilots: %s (0..%u)", n, V2SRV_DEMO_MAX);
+        log_error(TE(server_log_bad_demo_pilots), n, V2SRV_DEMO_MAX);
         return -1;
     }
     if (!at[0])
@@ -730,7 +587,7 @@ static int parse_demo(const char *n, const char *at, int *pilots, double *lat, d
     if (comma == NULL || slice_to_double(slice_make(at, (size_t)(comma - at)), lat) != 0 ||
         slice_to_double(slice_cstr(comma + 1), lon) != 0 || !(*lat >= -80.0 && *lat <= 80.0) ||
         !(*lon >= -180.0 && *lon <= 180.0)) {
-        log_error("bad --demo-center: %s (LAT,LON in degrees, latitude within 80)", at);
+        log_error(TE(server_log_bad_demo_center), at);
         return -1;
     }
     return 0;
@@ -752,10 +609,10 @@ static int parse_sweatbox(const sweatbox_opts *o, int have_v2, int all_in_one, v
     } else if (strcmp(o->mode, "off") == 0) {
         mode = V2SRV_SBX_OFF;
     } else {
-        log_error("bad --sweatbox: %s (on, off or auto)", o->mode);
+        log_error(TE(server_log_bad_sweatbox), o->mode);
         return -1;
     }
-    if (opt_int("--sweatbox-min-rating (1..12)", o->rating, 1, 12, &rating) != 0 ||
+    if (opt_int(TE(server_log_what_sweatbox_min_rating), o->rating, 1, 12, &rating) != 0 ||
         opt_int("--sweatbox-sessions", o->sessions, 1, (int)V2SRV_SBX_MAX_SESSIONS, &sessions) != 0 ||
         opt_int("--sweatbox-aircraft", o->aircraft, 1, (int)V2SRV_SBX_MAX_AIRCRAFT, &aircraft) != 0 ||
         opt_int("--sweatbox-total", o->total, 1, (int)V2SRV_SBX_MAX_TOTAL, &total) != 0 ||
@@ -763,8 +620,8 @@ static int parse_sweatbox(const sweatbox_opts *o, int have_v2, int all_in_one, v
         return -1;
     if (!have_v2 || !all_in_one) {
         if (mode == V2SRV_SBX_ON) {
-            log_error(all_in_one ? "--sweatbox on needs the v2 server (--v2-listen)"
-                                 : "--sweatbox on needs an all-in-one server: an edge, core or relay has none");
+            log_error(all_in_one ? TE(server_log_sweatbox_needs_v2)
+                                 : TE(server_log_sweatbox_needs_all_in_one));
             return -1;
         }
         mode = V2SRV_SBX_NONE;
@@ -816,32 +673,33 @@ static const char *process_env(void *ctx, const char *name)
 static void use_oldenv(oldenv *e, const char **fsd_addr, const char **http_addr, const char **db_path,
                        const char **fsd_idle)
 {
-    static const char hint[] = "a setting of the older openfsd";
     if (oldenv_read(e, process_env, NULL)) {
         if (*fsd_addr == NULL && e->fsd_listen != NULL) {
             *fsd_addr = e->fsd_listen;
-            log_info("FSD_LISTEN_ADDRS=%s is %s: used as OPENFSD_FSD_LEGACY", e->fsd_listen, hint);
+            log_info(TE(server_older_log_listen_used), e->fsd_listen);
         }
         if (*http_addr == NULL && e->http_addr != NULL) {
             *http_addr = e->http_addr;
-            log_info("LISTEN_ADDR=%s is %s: used as OPENFSD_HTTP_ADDR", e->http_addr, hint);
+            log_info(TE(server_older_log_http_used), e->http_addr);
         }
         if ((*fsd_idle)[0] == '\0' && e->idle_s != NULL) {
             int s;
             if (slice_to_int(slice_cstr(e->idle_s), 1, 86400, &s) != 0) {
-                log_warn("CONNECTION_TIMEOUT_SECONDS=%s is not a number of seconds: ignored", e->idle_s);
+                log_warn(TE(server_older_log_timeout_ignored), e->idle_s);
             } else {
                 *fsd_idle = s < 30 ? "30s" : e->idle_s;
-                log_info("CONNECTION_TIMEOUT_SECONDS=%s is %s: used as OPENFSD_FSD_IDLE_TIMEOUT%s", e->idle_s, hint,
-                         s < 30 ? " (at least 30 s)" : "");
+                if (s < 30)
+                    log_info(TE(server_older_log_timeout_raised), e->idle_s);
+                else
+                    log_info(TE(server_older_log_timeout_used), e->idle_s);
             }
         }
         if (*db_path == NULL && e->db[0]) {
             *db_path = e->db;
-            log_info("DATABASE_SOURCE_NAME is %s: its file %s is used as OPENFSD_DB", hint, e->db);
+            log_info(TE(server_older_log_database_used), e->db);
         }
         if (e->unused[0])
-            log_info("not needed any more: %s", e->unused);
+            log_info(TE(server_older_log_not_needed), e->unused);
     }
     if (*http_addr == NULL)
         *http_addr = ":8000";
@@ -868,8 +726,7 @@ static int old_ports_free(const char *fsd_addr, const char *http_addr)
     for (i = 0; i < n; i++) {
         sock_t s = sock_listen(addrs[i], 1, NULL);
         if (s == SOCK_INVALID) {
-            log_error("cannot listen on %s: is the old openfsd server still running? Stop it (close its window), "
-                      "then start this one again; the old database was not touched", addrs[i]);
+            log_error(TE(server_older_log_still_running), addrs[i]);
             return 0;
         }
         sock_close(s);
@@ -894,22 +751,19 @@ static int adopt_old_database(const oldenv *e, const char *db_path, const char *
     if (migrate_in_place_needed(db_path)) {
         rc = old_ports_free(fsd_addr, http_addr) ? migrate_in_place(db_path, kept, sizeof kept, &rep) : -1;
         if (rc == 1)
-            log_warn("%s was written by an older openfsd and has been converted: every account keeps its number, "
-                     "password and rating. The old file is unchanged, now named %s", db_path, kept);
+            log_warn(TE(server_older_log_converted), db_path, kept);
     } else if (!file_exists(db_path) && e->other_db) {
-        log_error("DATABASE_DRIVER says the older server kept its accounts in PostgreSQL, which this server does not "
-                  "read by itself. Bring them over first (docs/install.md, \"Moving from an older openfsd\"), or unset "
-                  "DATABASE_DRIVER to start with an empty database");
+        log_error(TE(server_older_log_other_database));
         rc = -1;
     } else if (!file_exists(db_path) && e->db[0] && strcmp(e->db, db_path) != 0 && file_exists(e->db)) {
         migrate_opts o;
         memset(&o, 0, sizeof o);
         o.source = e->db;
         o.target = db_path;
+        o.target_unnamed = 1; /* the next line says it */
         rc = old_ports_free(fsd_addr, http_addr) && migrate_run(&o, &rep) == 0 ? 1 : -1;
         if (rc == 1)
-            log_warn("brought the accounts and settings of the older openfsd over from %s into %s; the old file was "
-                     "only read", e->db, db_path);
+            log_warn(TE(server_older_log_brought_over), e->db, db_path);
     }
     if (rc == 1) {
         char *p = rep.p, *nl;
@@ -918,8 +772,7 @@ static int adopt_old_database(const oldenv *e, const char *db_path, const char *
             nl = strchr(p, '\n');
             if (nl)
                 *nl++ = '\0';
-            if (strncmp(p, "wrote ", 6) != 0) /* a name the file no longer has */
-                log_info("  %s", p);
+            log_info("  %s", p);
         }
     }
     buf_free(&rep);
@@ -1207,33 +1060,33 @@ static int server_main(int argc, char **argv)
     }
 
     if (log_file[0] && freopen(log_file, "a", stderr) == NULL) {
-        fprintf(stdout, "openfsd: cannot open log file %s\n", log_file);
+        say(stdout, TE(server_log_no_log_file), log_file);
         return 1;
     }
-    log_info("openfsd %s starting", OPENFSD_VERSION);
+    log_info(TE(server_log_starting), OPENFSD_VERSION);
     use_oldenv(&old_env, &fsd_addr, &http_addr, &db_path, &fsd_idle);
 
     /* Operations settings, checked before anything starts. */
     health_config_defaults(&hc_cfg);
-    if (opt_int("shutdown grace", grace_opt, 0, 600000, &grace_ms) != 0 ||
-        opt_int("overload loop lag", ov_lag, 0, 600000, &hc_cfg.loop_lag_ms) != 0 ||
-        opt_int("overload store deadline", ov_store, 0, 600000, &hc_cfg.store_ms) != 0 ||
-        opt_int("overload worker queue", ov_queue, 0, 1000000, &queue) != 0 ||
-        opt_int("overload backlog", ov_backlog, 0, 1000000, &backlog_mb) != 0 ||
-        opt_int("backup keep", backup_keep, 1, 100000, &keep) != 0 ||
-        opt_int("auth queue", auth_queue_opt, 0, 100000, &auth_queue) != 0 ||
-        opt_int("edge id", edge_opt, 1, 65535, &edge_id) != 0)
+    if (opt_int(TE(server_log_what_shutdown_grace), grace_opt, 0, 600000, &grace_ms) != 0 ||
+        opt_int(TE(server_log_what_loop_lag), ov_lag, 0, 600000, &hc_cfg.loop_lag_ms) != 0 ||
+        opt_int(TE(server_log_what_store_deadline), ov_store, 0, 600000, &hc_cfg.store_ms) != 0 ||
+        opt_int(TE(server_log_what_worker_queue), ov_queue, 0, 1000000, &queue) != 0 ||
+        opt_int(TE(server_log_what_backlog), ov_backlog, 0, 1000000, &backlog_mb) != 0 ||
+        opt_int(TE(server_log_what_backup_keep), backup_keep, 1, 100000, &keep) != 0 ||
+        opt_int(TE(server_log_what_auth_queue), auth_queue_opt, 0, 100000, &auth_queue) != 0 ||
+        opt_int(TE(server_log_what_edge_id), edge_opt, 1, 65535, &edge_id) != 0)
         return 2;
     if (roles_check(&ro) != 0)
         return 2;
     if (ro.role != ROLE_ALL && (!v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
-        log_error("--role %s needs the v2 server (--v2-listen)", ro.role_text);
+        log_error(TE(server_log_role_needs_v2), ro.role_text);
         return 2;
     }
     if (parse_demo(demo_n, demo_at, &demo_pilots, &demo_lat, &demo_lon) != 0)
         return 2;
     if (demo_pilots > 0 && (ro.role != ROLE_ALL || !v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
-        log_error("--demo-pilots needs an all-in-one server with the v2 server on (--v2-listen)");
+        log_error(TE(server_log_demo_needs_all_in_one));
         return 2;
     }
     {
@@ -1243,7 +1096,7 @@ static int server_main(int argc, char **argv)
             return 2;
     }
     if (metar_url[0] && strcmp(metar_url, "off") != 0 && metar_url_problem(metar_url) != NULL) {
-        log_error("bad --metar-url: %s (e.g. " METAR_URL_DEFAULT ", or off)", metar_url_problem(metar_url));
+        log_error(TE(server_log_bad_metar_url), metar_url_problem(metar_url), METAR_URL_DEFAULT);
         return 2;
     }
     if (queue >= 0)
@@ -1252,36 +1105,36 @@ static int server_main(int argc, char **argv)
         hc_cfg.backlog_bytes = (size_t)backlog_mb * 1024u * 1024u;
     if (ov_shed[0]) {
         if (strcmp(ov_shed, "on") != 0 && strcmp(ov_shed, "off") != 0) {
-            log_error("bad --overload-shed: %s (on or off)", ov_shed);
+            log_error(TE(server_log_bad_overload_shed), ov_shed);
             return 2;
         }
         hc_cfg.shed = ov_shed[1] == 'n';
     }
     if (fp_relink[0] && (parse_duration(fp_relink, &relink_s) != 0 || relink_s < 60)) {
-        log_error("bad --flight-plan-relink: %s (at least 1m; e.g. 90m, 24h, 2d)", fp_relink);
+        log_error(TE(server_log_bad_flight_plan_relink), fp_relink);
         return 2;
     }
     if (fsd_idle[0] && (parse_duration(fsd_idle, &idle_s) != 0 || idle_s < 30 || idle_s > 86400)) {
-        log_error("bad --fsd-idle-timeout: %s (30s to 1d)", fsd_idle);
+        log_error(TE(server_log_bad_fsd_idle_timeout), fsd_idle);
         return 2;
     }
     if (backup_interval[0] && parse_duration(backup_interval, &interval_s) != 0) {
-        log_error("bad backup interval: %s (e.g. 30m, 6h, 1d, off)", backup_interval);
+        log_error(TE(server_log_bad_backup_interval), backup_interval);
         return 2;
     }
     if (interval_s > 0 && interval_s < 60) {
-        log_error("backup interval must be at least 60 s");
+        log_error(TE(server_log_backup_interval_too_short));
         return 2;
     }
     if (interval_s < 0)
         interval_s = 6 * 3600;
     if (backup_dir[0] == '\0' && backup_interval[0] && interval_s > 0) {
-        log_error("--backup-interval needs --backup-dir");
+        log_error(TE(server_log_backup_interval_needs_dir));
         return 2;
     }
 
     if (sock_global_init() != 0) {
-        log_error("socket init failed");
+        log_error(TE(server_log_socket_init_failed));
         return 1;
     }
     signal(SIGINT, on_signal);
@@ -1312,7 +1165,7 @@ static int server_main(int argc, char **argv)
         if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path, NULL) != 0 ||
             keys_load_or_create_static(key_path, &rk, &created) != 0)
             goto out;
-        svc_ready("relaying");
+        svc_ready(T(server_cli_service_relaying));
         rc = roles_relay_main(&ro, v2_listen, &rk, v2_host, (unsigned)edge_id, &stop_requested);
         crypto_wipe_mem(&rk, sizeof rk);
         goto out;
@@ -1330,8 +1183,10 @@ static int server_main(int argc, char **argv)
         /* Everything below reads the store: wait until this copy holds
          * every write committed before now. */
         while (!stop_requested && (i = group_barrier(grp)) != 0) {
-            log_info("cluster: waiting for a leader with a majority (%s)",
-                     i == GROUP_EUNAVAILABLE ? "none yet" : "not reachable");
+            if (i == GROUP_EUNAVAILABLE)
+                log_info(TE(server_log_no_leader_yet));
+            else
+                log_info(TE(server_log_group_not_reachable));
             thread_sleep_ms(1000);
         }
         if (stop_requested)
@@ -1347,7 +1202,7 @@ static int server_main(int argc, char **argv)
     }
     if (d == NULL)
         goto out;
-    log_info("store: %s", store_backend(d));
+    log_info(TE(server_log_store), store_backend(d));
     st = settings_load(d);
     if (st == NULL || bootstrap_admin(d) != 0)
         goto out;
@@ -1360,9 +1215,7 @@ static int server_main(int argc, char **argv)
         if (grp == NULL && ro.role == ROLE_ALL &&
             store_config_get(d, MIGRATE_KEY_FROM, from, sizeof from) == 0) {
             fsd_addr = ":6809";
-            log_info("this network came from an older server (%s): the classic FSD port stays open for the clients "
-                     "its users have. Connecting there is officially unsupported: move them to the openfsd client, "
-                     "then close it with --fsd-legacy 127.0.0.1:6809 (OPENFSD_FSD_LEGACY)", from);
+            log_info(TE(server_log_fsd_port_stays_open), from);
         }
     }
 
@@ -1370,7 +1223,7 @@ static int server_main(int argc, char **argv)
     w = l ? workers_start(l, (unsigned)n_workers) : NULL;
     if (w == NULL)
         goto out;
-    log_info("net: event loop uses %s", loop_backend());
+    log_info(TE(server_log_event_loop), loop_backend());
 
     fsd_config_defaults(&fc);
     /* One gate for every password check: FSD logins, v2 logins, and the
@@ -1381,21 +1234,21 @@ static int server_main(int argc, char **argv)
     fc.auth_gate = auth_gate;
     if (fsd_max_clients[0]) {
         if (slice_to_int(slice_cstr(fsd_max_clients), 0, 1000000, &lim) != 0) {
-            log_error("bad FSD max clients: %s", fsd_max_clients);
+            log_error(TE(server_log_bad_fsd_max_clients), fsd_max_clients);
             goto out;
         }
         fc.max_clients = (size_t)lim;
     }
     if (fsd_max_per_ip[0]) {
         if (slice_to_int(slice_cstr(fsd_max_per_ip), 0, 1000000, &lim) != 0) {
-            log_error("bad FSD max per IP: %s", fsd_max_per_ip);
+            log_error(TE(server_log_bad_fsd_max_per_ip), fsd_max_per_ip);
             goto out;
         }
         fc.max_clients_per_ip = (size_t)lim;
     }
     if (fsd_logins[0]) {
         if (slice_to_int(slice_cstr(fsd_logins), 0, 100000, &lim) != 0) {
-            log_error("bad FSD logins per minute: %s", fsd_logins);
+            log_error(TE(server_log_bad_fsd_logins), fsd_logins);
             goto out;
         }
         fc.login_burst = (unsigned)lim;
@@ -1403,25 +1256,25 @@ static int server_main(int argc, char **argv)
     }
     if (fsd_flush[0]) {
         if (slice_to_int(slice_cstr(fsd_flush), 0, 1000, &lim) != 0) {
-            log_error("bad FSD flush interval: %s", fsd_flush);
+            log_error(TE(server_log_bad_fsd_flush), fsd_flush);
             goto out;
         }
         fc.flush_ms = lim;
     }
     if (fsd_leading[0]) {
         if (slice_to_int(slice_cstr(fsd_leading), 0, 1, &lim) != 0) {
-            log_error("bad FSD flush leading setting (0 or 1): %s", fsd_leading);
+            log_error(TE(server_log_bad_fsd_flush_leading), fsd_leading);
             goto out;
         }
         fc.flush_leading = lim;
     }
     if (fsd_tiers[0] && fsd_tiers_parse(fsd_tiers, fc.tiers, &fc.n_tiers) != 0) {
-        log_error("bad FSD tiers (off, default, or NM:MS,...,*:MS): %s", fsd_tiers);
+        log_error(TE(server_log_bad_fsd_tiers), fsd_tiers);
         goto out;
     }
     if (fsd_writers[0]) {
         if (slice_to_int(slice_cstr(fsd_writers), 0, 63, &lim) != 0) {
-            log_error("bad FSD write thread count: %s", fsd_writers);
+            log_error(TE(server_log_bad_fsd_write_threads), fsd_writers);
             goto out;
         }
         fc.write_threads = lim;
@@ -1430,7 +1283,7 @@ static int server_main(int argc, char **argv)
         /* Plaintext FSD logs in against the local store: not on an edge
          * (accounts are the core's) or a core (no clients). */
         if (fsd_addr[0] && strcmp(fsd_addr, "off") != 0 && strcmp(fsd_addr, "127.0.0.1:6809") != 0)
-            log_warn("--fsd is off with --role %s", ro.role_text);
+            log_warn(TE(server_log_fsd_off_with_role), ro.role_text);
         fsd_addr = "off";
     }
     fc.n_listen = 0;
@@ -1438,7 +1291,7 @@ static int server_main(int argc, char **argv)
         int n = split_addrs(fsd_addr, fsd_list, sizeof fsd_list, fc.listen_addrs,
                             sizeof fc.listen_addrs / sizeof fc.listen_addrs[0]);
         if (n < 1) {
-            log_error("bad --fsd-legacy: %s (an address such as :6809, or up to 8 with commas between them)", fsd_addr);
+            log_error(TE(server_log_bad_fsd_legacy), fsd_addr);
             goto out;
         }
         for (fc.n_listen = 0; fc.n_listen < (size_t)n; fc.n_listen++)
@@ -1476,9 +1329,7 @@ static int server_main(int argc, char **argv)
     if (fsd == NULL)
         goto out;
     if (fsd_public)
-        log_warn("plaintext FSD is enabled on %s: it is officially unsupported, and passwords and traffic are "
-                 "readable on the network (the openfsd client is encrypted; see docs/v2-server.md)",
-                 fsd_addr);
+        log_warn(TE(server_log_plaintext_fsd), fsd_addr);
 
     if (v2_listen[0] && strcmp(v2_listen, "off") != 0) {
         v2srv_config vc;
@@ -1487,13 +1338,13 @@ static int server_main(int argc, char **argv)
         v2srv_config_defaults(&vc);
         if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path,
                         grp ? (cf.dir && cf.dir[0] ? cf.dir : "cluster") : NULL) != 0) {
-            log_error("v2: the key path is too long");
+            log_error(TE(server_log_v2_key_path_too_long));
             goto out;
         }
         if (keys_load_or_create_static(key_path, &vc.key, &created) != 0)
             goto out;
         if (created)
-            log_info("v2: created the server key %s (back it up: clients pin it)", key_path);
+            log_info(TE(server_log_v2_created_key), key_path);
         vc.listen = v2_listen;
         vc.join_host = v2_host[0] ? v2_host : NULL;
         vc.edge_id = (unsigned)edge_id;
@@ -1526,7 +1377,7 @@ static int server_main(int argc, char **argv)
         vc.auth_queue = (unsigned)auth_queue;
         if (v2_logins[0]) {
             if (slice_to_int(slice_cstr(v2_logins), 0, 100000, &lim) != 0) {
-                log_error("bad v2 logins per minute: %s", v2_logins);
+                log_error(TE(server_log_bad_v2_logins), v2_logins);
                 crypto_wipe_mem(&vc.key, sizeof vc.key);
                 goto out;
             }
@@ -1534,7 +1385,7 @@ static int server_main(int argc, char **argv)
         }
         if (v2_max[0]) {
             if (slice_to_int(slice_cstr(v2_max), 0, 10000000, &lim) != 0) {
-                log_error("bad v2 max sessions: %s", v2_max);
+                log_error(TE(server_log_bad_v2_max_sessions), v2_max);
                 crypto_wipe_mem(&vc.key, sizeof vc.key);
                 goto out;
             }
@@ -1542,7 +1393,7 @@ static int server_main(int argc, char **argv)
         }
         if (v2_per_ip[0]) {
             if (slice_to_int(slice_cstr(v2_per_ip), 0, 1000000, &lim) != 0) {
-                log_error("bad v2 max per IP: %s", v2_per_ip);
+                log_error(TE(server_log_bad_v2_max_per_ip), v2_per_ip);
                 crypto_wipe_mem(&vc.key, sizeof vc.key);
                 goto out;
             }
@@ -1550,7 +1401,7 @@ static int server_main(int argc, char **argv)
         }
         if (v2_hs[0]) {
             if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {
-                log_error("bad v2 handshakes per second: %s", v2_hs);
+                log_error(TE(server_log_bad_v2_handshakes), v2_hs);
                 crypto_wipe_mem(&vc.key, sizeof vc.key);
                 goto out;
             }
@@ -1559,20 +1410,20 @@ static int server_main(int argc, char **argv)
         if (strcmp(p2p_opt, "on") == 0 || strcmp(p2p_opt, "off") == 0) {
             vc.p2p = strcmp(p2p_opt, "on") == 0;
         } else {
-            log_error("bad --p2p: %s (on or off)", p2p_opt);
+            log_error(TE(server_log_bad_p2p), p2p_opt);
             crypto_wipe_mem(&vc.key, sizeof vc.key);
             goto out;
         }
         if (strcmp(voice_opt, "on") == 0 || strcmp(voice_opt, "off") == 0) {
             vc.voice = strcmp(voice_opt, "on") == 0;
         } else {
-            log_error("bad --voice: %s (on or off)", voice_opt);
+            log_error(TE(server_log_bad_voice), voice_opt);
             crypto_wipe_mem(&vc.key, sizeof vc.key);
             goto out;
         }
         if (sunspots[0]) {
             if (slice_to_int(slice_cstr(sunspots), 0, 200, &lim) != 0) {
-                log_error("bad --voice-sunspots: %s (0..200)", sunspots);
+                log_error(TE(server_log_bad_voice_sunspots), sunspots);
                 crypto_wipe_mem(&vc.key, sizeof vc.key);
                 goto out;
             }
@@ -1585,7 +1436,7 @@ static int server_main(int argc, char **argv)
         if (p2p_range[0]) {
             double nm;
             if (slice_to_double(slice_cstr(p2p_range), &nm) != 0 || !(nm >= 0.5 && nm <= 50.0)) {
-                log_error("bad --p2p-range-nm: %s (0.5..50)", p2p_range);
+                log_error(TE(server_log_bad_p2p_range), p2p_range);
                 crypto_wipe_mem(&vc.key, sizeof vc.key);
                 goto out;
             }
@@ -1593,7 +1444,7 @@ static int server_main(int argc, char **argv)
         }
         if (p2p_peers[0]) {
             if (slice_to_int(slice_cstr(p2p_peers), 1, 16, &lim) != 0) {
-                log_error("bad --p2p-peers: %s (1..16)", p2p_peers);
+                log_error(TE(server_log_bad_p2p_peers), p2p_peers);
                 crypto_wipe_mem(&vc.key, sizeof vc.key);
                 goto out;
             }
@@ -1616,7 +1467,7 @@ static int server_main(int argc, char **argv)
         if (v2 == NULL || roles_attach(rl, v2) != 0)
             goto out;
         /* The join link is what users paste into their client: always shown. */
-        log_msg(log_get_level() > LOG_WARN ? LOG_ERROR : LOG_WARN, "v2 join link: %s", v2srv_join_link(v2));
+        log_msg(log_get_level() > LOG_WARN ? LOG_ERROR : LOG_WARN, TE(server_log_join_link), v2srv_join_link(v2));
     }
 
     hc_cfg.store_ping = probe_store;
@@ -1644,12 +1495,12 @@ static int server_main(int argc, char **argv)
         bc.keep = keep;
         bk = backup_new(&bc, group_local_store(grp), w); /* this node's copy */
         if (bk == NULL) {
-            log_error("bad backup directory: %s", backup_dir);
+            log_error(TE(server_log_bad_backup_dir), backup_dir);
             goto out;
         }
-        log_info("backup: every %lld s of this node's copy into %s, keeping %d", interval_s, backup_dir, keep);
+        log_info(TE(server_log_backups_of_node), interval_s, backup_dir, keep);
     } else if (backup_dir[0] && interval_s > 0 && strcmp(store_backend(d), "sqlite") != 0) {
-        log_warn("backup: scheduled backups are for SQLite stores; back up PostgreSQL with its own tools (pg_dump)");
+        log_warn(TE(server_log_backups_need_sqlite));
     } else if (backup_dir[0] && interval_s > 0) {
         backup_config bc;
         bc.dir = backup_dir;
@@ -1657,10 +1508,10 @@ static int server_main(int argc, char **argv)
         bc.keep = keep;
         bk = backup_new(&bc, d, w);
         if (bk == NULL) {
-            log_error("bad backup directory: %s", backup_dir);
+            log_error(TE(server_log_bad_backup_dir), backup_dir);
             goto out;
         }
-        log_info("backup: every %lld s into %s, keeping %d", interval_s, backup_dir, keep);
+        log_info(TE(server_log_backups), interval_s, backup_dir, keep);
     }
 
     if (http_addr[0]) {
@@ -1713,7 +1564,7 @@ static int server_main(int argc, char **argv)
         web_set_http(wb, http);
     }
 
-    svc_ready("listening");
+    svc_ready(T(server_cli_service_listening));
     last_tick = last_status = loop_now_ms();
     while (!force_stop) {
         long long now = loop_now_ms();
@@ -1724,13 +1575,13 @@ static int server_main(int argc, char **argv)
             draining = 1;
             drain_start = now;
             drain_deadline = now + grace_ms;
-            log_info("shutting down: draining for up to %d ms", grace_ms);
-            svc_stopping("draining");
+            log_info(TE(server_log_draining), grace_ms);
+            svc_stopping(T(server_cli_service_draining));
             health_set_draining(hl, 1);
             backup_cancel(bk);
-            fsd_drain(fsd, DRAIN_TEXT);
+            fsd_drain(fsd, TR(server_notice_shutting_down));
             roles_drain(rl); /* clients move to other edges, where there are any */
-            v2srv_drain(v2, DRAIN_TEXT);
+            v2srv_drain(v2, TR(server_notice_shutting_down));
         }
         if (draining &&
             ((fsd_connections(fsd) == 0 && !backup_busy(bk) && roles_to_move(rl) == 0) || now >= drain_deadline))
@@ -1744,7 +1595,7 @@ static int server_main(int argc, char **argv)
         if (draining && wait > 20)
             wait = 20;
         if (loop_run_once(l, wait) < 0) {
-            log_error("event loop failed");
+            log_error(TE(server_log_event_loop_failed));
             goto out;
         }
         now = loop_now_ms();
@@ -1785,9 +1636,8 @@ static int server_main(int argc, char **argv)
         }
     }
     if (draining)
-        log_info("drained in %lld ms (%lu connections left)", loop_now_ms() - drain_start,
-                 (unsigned long)fsd_connections(fsd));
-    log_info("shutting down");
+        log_info(TE(server_log_drained), loop_now_ms() - drain_start, (unsigned long)fsd_connections(fsd));
+    log_info(TE(server_log_shutting_down));
     rc = 0;
 
 out:
@@ -1819,7 +1669,7 @@ out:
     mutex_destroy(&cw.mu);
     sock_global_cleanup();
     if (rc == 0)
-        log_info("stopped");
+        log_info(TE(server_log_stopped));
     svc_shutdown(rc);
     return rc;
 }
@@ -1827,6 +1677,7 @@ out:
 int main(int argc, char **argv)
 {
     int i;
+    text_lang_set(text_lang_env()); /* for who types a command; the server speaks to each user in their own */
     if (argc > 1 && strcmp(argv[1], "migrate") == 0)
         return migrate_main(argc - 1, argv + 1);
     if (argc > 1 && strcmp(argv[1], "backup") == 0)
@@ -1834,13 +1685,7 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "cluster") == 0)
         return cluster_main(argc - 1, argv + 1);
     if (argc > 1 && strcmp(argv[1], "link") == 0) { /* removed: say what to use instead */
-        fputs("openfsd link does not exist any more. Use the openfsd client: it takes the same join link and,\n"
-              "on Windows, starts your pilot or controller client signed in. Get openfsd-client from\n"
-              "https://github.com/renorris/openfsd/releases\n"
-              "There is no supported way yet to connect a client that has no adapter (docs/adapters.md), or any\n"
-              "pilot or controller client on macOS or Linux. Connecting to a server's classic FSD port is\n"
-              "officially unsupported (docs/v2-server.md).\n",
-              stderr);
+        say(stderr, "%s", T(server_cli_link_removed));
         return 2;
     }
     if (argc > 1 && strcmp(argv[1], "serve") == 0) {
@@ -1853,7 +1698,7 @@ int main(int argc, char **argv)
         if (strcmp(argv[i], "--service") == 0) {
             int rc = svc_run_service(server_main, request_stop, argc, argv);
             if (rc == -1 && !svc_active()) {
-                fputs("openfsd: --service: not started by the Windows Service Control Manager\n", stderr);
+                say(stderr, "%s", T(server_cli_not_a_service));
                 return 2;
             }
             return rc;

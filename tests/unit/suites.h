@@ -64,6 +64,7 @@
     X(gui_mapstat)  \
     X(gui_session)  \
     X(gui_update)   \
+    X(gui_lang)     \
     X(gui_clients)  \
     X(gui_input)    \
     X(gui_sbxview)  \

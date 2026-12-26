@@ -2,7 +2,9 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Delivery primitives. Same audiences as main's broadcast* helpers. */
+#include "core/text.h"
 #include "fsd/internal.h"
+#include "text/server.h"
 
 typedef struct {
     fsd_server *srv;
@@ -72,7 +74,7 @@ void route_direct(fsd_server *srv, session *from, slice to, const char *p, size_
 {
     session *t = registry_find(srv->reg, to);
     if (t == NULL || t->state != SESS_ONLINE) {
-        sess_error(from, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+        sess_error(from, FSD_ERR_NO_SUCH_CALLSIGN, "", TL(from->lang, server_fsd_error_no_such_callsign));
         return;
     }
     if (from->is_peer && t->is_peer)

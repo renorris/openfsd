@@ -10,6 +10,7 @@
 #include "core/atomic.h"
 #include "core/buf.h"
 #include "core/thread.h"
+#include "text/adapter.h"
 #include "v2/opus.h"
 #include "voice/codec.h"
 
@@ -252,14 +253,14 @@ static void free_run(avoice *av)
 static const char *check_config(const oa_voice_config *c)
 {
     if (c->mode != OA_VOICE_OPUS && c->mode != OA_VOICE_DEVICES && c->mode != OA_VOICE_PCM)
-        return "voice: no such mode";
+        return T(adapter_voice_bad_mode);
     if (c->mode == OA_VOICE_OPUS) {
         if (c->receive != OA_RECEIVE_RENDERED && c->receive != OA_RECEIVE_RAW)
-            return "voice: no such way to receive";
+            return T(adapter_voice_bad_receive);
         if (c->format != OA_SOUND_OPUS && c->format != OA_SOUND_F32 && c->format != OA_SOUND_S16)
-            return "voice: no such format";
+            return T(adapter_voice_bad_format);
         if (c->bitrate != 0 && (c->bitrate < 64000 || c->bitrate > 256000))
-            return "voice: the bit rate is not between 64000 and 256000";
+            return T(adapter_voice_bad_bitrate);
     }
     return NULL;
 }
@@ -273,10 +274,10 @@ const char *avoice_open(avoice *av, const oa_voice_config *in)
     int raw;
     memset(&c, 0, sizeof c);
     if (in == NULL)
-        return "voice: no configuration";
+        return T(adapter_voice_no_config);
     memcpy(&c, in, theirs(in->size, sizeof c));
     if (av->e != NULL)
-        return "voice: started already";
+        return T(adapter_voice_started);
     if ((why = check_config(&c)) != NULL)
         return why;
     raw = c.mode == OA_VOICE_OPUS && c.receive == OA_RECEIVE_RAW;
@@ -297,7 +298,7 @@ const char *avoice_open(avoice *av, const oa_voice_config *in)
     if (av->e == NULL ||
         (c.mode == OA_VOICE_OPUS && (av->out == NULL || (raw ? av->held == NULL : av->ready_mem == NULL)))) {
         free_run(av);
-        return "out of memory";
+        return T(adapter_voice_no_memory);
     }
     av->mode = c.mode;
     av->receive = c.receive;
@@ -1353,12 +1354,12 @@ static void find_names(avoice *av, const avoice_session *s)
 static const char *text_of(int state)
 {
     switch (state) {
-    case OA_VOICE_OFFLINE: return "Not connected";
-    case OA_VOICE_NONE: return "This network has no voice";
-    case OA_VOICE_ELSEWHERE: return "Another program on this computer has voice for this account";
-    case OA_VOICE_LISTEN_ONLY: return "Receive only: the server does not know yet where your radios are";
-    case OA_VOICE_MUTED: return "A supervisor has muted you: you hear the others, but they do not hear you";
-    case OA_VOICE_CUT: return "You transmitted for too long: release the key";
+    case OA_VOICE_OFFLINE: return T(adapter_voice_offline);
+    case OA_VOICE_NONE: return T(adapter_voice_none);
+    case OA_VOICE_ELSEWHERE: return T(adapter_voice_elsewhere);
+    case OA_VOICE_LISTEN_ONLY: return T(adapter_voice_listen_only);
+    case OA_VOICE_MUTED: return T(adapter_voice_muted);
+    case OA_VOICE_CUT: return T(adapter_voice_cut);
     default: return "";
     }
 }

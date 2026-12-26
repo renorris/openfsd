@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "text/xpilot.h"
 #include "voice_302.inc"
 
 #define AGAIN ", again"
@@ -67,18 +68,18 @@ int voice_match(const voice_env *e, char *why, size_t cap)
         (void)snprintf(again, sizeof again, "%s" AGAIN, PLACES[i]);
         va[i] = e->address(e->ud, PLACES[i]);
         if (va[i] == 0 || va[i] != e->address(e->ud, again)) {
-            (void)snprintf(why, cap, "%s: two ways to find it do not agree", PLACES[i]);
+            (void)snprintf(why, cap, TE(xpilot_voice_log_places_differ), PLACES[i]);
             return -1;
         }
         for (k = 0; k < i; k++)
             if (va[k] == va[i]) {
-                (void)snprintf(why, cap, "%s: the same place as %s", PLACES[i], PLACES[k]);
+                (void)snprintf(why, cap, TE(xpilot_voice_log_same_place), PLACES[i], PLACES[k]);
                 return -1;
             }
     }
     for (i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
         if (cell == 0 || !named(e, cell, NAMES[i].number, NAMES[i].name)) {
-            (void)snprintf(why, cap, "voice object: its part %u has another name than expected", (unsigned)NAMES[i].number);
+            (void)snprintf(why, cap, TE(xpilot_voice_log_part_name), (unsigned)NAMES[i].number);
             return -1;
         }
     return 0;

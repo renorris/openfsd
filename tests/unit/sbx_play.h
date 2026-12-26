@@ -8,10 +8,11 @@
 
 #include "harness.h"
 #include "sbx_check.h"
+#include "text/sweatbox.h"
 
 #define EIDW "tests/fixtures/sweatbox/EIDW.apt"
 
-extern char play_said[400];      /* the last line a command answered */
+extern char play_said[SAY_MAX];  /* the last line a command answered */
 extern unsigned play_lines;      /* and how many */
 extern char play_heard[4000];    /* what was reported since the last time it was cleared */
 extern uint32_t play_khz;
@@ -30,7 +31,13 @@ int play_until(sbx_sim *s, uint32_t id, int st, double secs); /* until it is in 
 uint32_t play_add(sbx_sim *s, const char *args);              /* `add`, and which one that was */
 const sbx_ac *play_at(const sbx_sim *s, uint32_t id);         /* never NULL */
 
-/* Done, or refused with that sentence ("" any). */
+/* What was said is compared with the texts of locale/en.toml: TE(key) is any sentence that
+ * text can be, play_text(TE(key), ...) the one with these values. "" is anything at all. */
+int play_like(const char *got, const char *sentence);
+const char *play_text(const char *fmt, ...) TEXT_PRINTF(1, 2); /* kept until sixteen more were made */
+int play_was_heard(const char *sentence);                      /* a whole line of play_heard */
+
+/* Done, or refused with that sentence ("" any), with or without what the aircraft is doing in front. */
 #define OK(id, line)                                                             \
     do {                                                                         \
         t_checks++;                                                              \
@@ -42,7 +49,8 @@ const sbx_ac *play_at(const sbx_sim *s, uint32_t id);         /* never NULL */
         t_checks++;                                                              \
         if (play_cmd(s, (id), (line)) == 0)                                           \
             t_fail(__FILE__, __LINE__, "\"%s\" was done", (line));               \
-        else if (play_lines != 1 || strstr(play_said, (why)) == NULL)                      \
+        else if (play_lines != 1 || !(play_like(play_said, (why)) ||               \
+                                      play_like(play_said, play_text(TE(sweatbox_refused_now), "%s", (why))))) \
             t_fail(__FILE__, __LINE__, "\"%s\": \"%s\" (%u lines), want \"%s\"", (line), play_said, play_lines, (why)); \
     } while (0)
 
@@ -50,7 +58,7 @@ const sbx_ac *play_at(const sbx_sim *s, uint32_t id);         /* never NULL */
     do {                                                                                                   \
         t_checks++;                                                                                        \
         if (!play_until(s, (id), (state), (secs)))                                                              \
-            t_fail(__FILE__, __LINE__, "not \"%s\" within %g s, but \"%s\"", sbx_status_name(state), (double)(secs), \
+            t_fail(__FILE__, __LINE__, "not " #state " within %g s, but \"%s\"", (double)(secs), \
                    sbx_sim_get(s, (id)) != NULL ? sbx_sim_get(s, (id))->status : "gone");                  \
     } while (0)
 

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "text/web.h"
 #include "v2/fsdmap.h"
 #include "web/internal.h"
 
@@ -94,7 +95,7 @@ static int read_line(v2_fsdmap *map, const char *callsign, const char *plan, siz
 }
 
 int web_plan_compose(const char *callsign, const char *const fields[WEB_PLAN_FIELDS], char *out, size_t cap,
-                     const char **why)
+                     text_ref *why)
 {
     v2_msg m;
     v2_plan back;
@@ -105,13 +106,13 @@ int web_plan_compose(const char *callsign, const char *const fields[WEB_PLAN_FIE
     const char *end, *c1, *c2;
     size_t n;
     int i, rc = -1;
-    *why = "invalid flight plan";
+    *why = TR(web_plans_refused_invalid);
     if (!v2_label_valid(slice_cstr(callsign))) {
-        *why = "callsign must be 2-10 of A-Z, 0-9, - and _";
+        *why = TR(web_plans_refused_callsign);
         return -1;
     }
     if (fields[3][0] == '\0' || fields[7][0] == '\0') {
-        *why = "departure and arrival are required";
+        *why = TR(web_plans_refused_need_airports);
         return -1;
     }
     v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
@@ -127,7 +128,7 @@ int web_plan_compose(const char *callsign, const char *const fields[WEB_PLAN_FIE
     buf_init(&line, 8192);
     /* The v2 rules: field sizes, printable text. */
     if (v2_msg_encode(&b, &m) != V2_MSG_OK || b.err) {
-        *why = "a field is too long or holds characters a flight plan cannot";
+        *why = TR(web_plans_refused_characters);
         goto out;
     }
     /* The FSD form, as the server stores what a pilot files. */
@@ -146,7 +147,7 @@ int web_plan_compose(const char *callsign, const char *const fields[WEB_PLAN_FIE
     while (n > 0 && (c2[n] == '\n' || c2[n] == '\r'))
         n--;
     if (n >= cap) {
-        *why = "the flight plan is too long";
+        *why = TR(web_plans_refused_too_long);
         goto out;
     }
     /* Read back: a field that does not survive the FSD form (a ':' inside
@@ -155,7 +156,7 @@ int web_plan_compose(const char *callsign, const char *const fields[WEB_PLAN_FIE
         goto out;
     for (i = 0; i < WEB_PLAN_FIELDS; i++)
         if (!slice_eq_cstr(*plan_slot(&back, i), fields[i])) {
-            *why = "a field holds ':' or a character an FSD flight plan cannot carry";
+            *why = TR(web_plans_refused_colon);
             goto out;
         }
     memcpy(out, c2 + 1, n);

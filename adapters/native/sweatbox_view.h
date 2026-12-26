@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "adapter/adapter.h"
+#include "core/text.h"
 
 /* ---- the parts of the window --------------------------------------------- */
 
@@ -51,9 +52,9 @@ void osw_smallest(int dpi, int text_h, int *w, int *h); /* of the client area */
 /* ---- what can be done ---------------------------------------------------- */
 
 typedef struct {
-    char status[200];          /* a sentence */
-    char button[24];           /* the switch: "Turn on", "Turn off"; "": not for this account */
-    char clock[120];
+    char status[400];          /* a sentence */
+    char button[80];           /* the switch: "Turn on", "Turn off"; "": not for this account */
+    char clock[300];
     int steer;                 /* the session joined is this account's to steer */
     int joined;
     int paused;
@@ -70,7 +71,7 @@ void osw_session_text(const oa_sbx_session *s, char *out, size_t cap);
 
 enum { OSW_C_CALLSIGN = 0, OSW_C_TYPE, OSW_C_STATUS, OSW_C_TODO, OSW_C_ALT, OSW_C_SPEED, OSW_C_PLAN, OSW_COLS };
 #define OSW_CELL 96u
-extern const char *const osw_col_name[OSW_COLS];
+extern const text_ref osw_col_name[OSW_COLS];
 extern const int osw_col_width[OSW_COLS]; /* at 96 dpi */
 
 typedef struct {

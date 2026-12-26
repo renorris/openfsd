@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "text/sweatbox.h"
+
 size_t sbxt_char(slice s)
 {
     const unsigned char *p = (const unsigned char *)s.p;
@@ -57,6 +59,8 @@ void sbxt_mend(char *text, size_t cap)
         text[k - 1u] = '\0'; /* the last character begins there */
 }
 
+text_lang sbxt_lang(const sbx_issues *is) { return is != NULL ? is->lang : TEXT_ENGLISH; }
+
 char *sbxt_load(slice in, size_t max, size_t *n, sbx_issues *issues)
 {
     const unsigned char *p = (const unsigned char *)in.p;
@@ -64,18 +68,18 @@ char *sbxt_load(slice in, size_t max, size_t *n, sbx_issues *issues)
     char *out;
     *n = 0;
     if (in.n > max) {
-        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "The file is too large: at most %u kB are read.",
+        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, TL(sbxt_lang(issues), sweatbox_reading_too_large),
                       (unsigned)(max / 1024u));
         return NULL;
     }
     if (in.n > 0 && memchr(in.p, '\0', in.n) != NULL) {
         sbx_issue_add(issues, SBX_ERROR, 0, -1, -1,
-                      "This is not a text file, or it was saved as UTF-16: save it as UTF-8.");
+                      "%s", TL(sbxt_lang(issues), sweatbox_reading_not_text));
         return NULL;
     }
     out = malloc(2u * in.n + 1u);
     if (out == NULL) {
-        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "There is not enough memory for the file.");
+        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "%s", TL(sbxt_lang(issues), sweatbox_reading_no_memory));
         return NULL;
     }
     i = in.n >= 3 && memcmp(in.p, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;

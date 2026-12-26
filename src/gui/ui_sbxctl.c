@@ -62,26 +62,26 @@ void ctl_time(char *out, size_t cap, unsigned long sec)
     gm_str_zpad(&s, sec % 60u, 2);
 }
 
-static const char *const why_off[OFF_REASONS] = {
-    "",
-    "There is no connection to the server.",
-    "Join a session first, or begin one.",
-    "Another operator steers this session: you can watch it. They can let you steer it, too, under Session, Settings.",
-    "Only for an aircraft that flies.",
-    "Write the heading first.",
-    "Write a command first.",
-    "There is nothing to go back to yet.",
-    "Give it a name first.",
-    "A name has letters, digits, blanks and . _ - ( ), and neither begins nor ends with a dot.",
-    "Only who stored it or an administrator can delete it.",
-    "Write the new value first.",
-    "The session needs an airport first.",
-    "This airport has no runway.",
-    "No stand is free.",
-    "Write how many miles out first.",
-    "Write the bearing, the miles and the altitude first.",
-    "Write how many first.",
-    "The session has no aircraft.",
+static const text_ref why_off[OFF_REASONS] = {
+    NULL,
+    TR(gui_sweatbox_off_net),
+    TR(gui_sweatbox_off_join),
+    TR(gui_sweatbox_off_watch),
+    TR(gui_sweatbox_off_on_ground),
+    TR(gui_sweatbox_off_heading),
+    TR(gui_sweatbox_off_line),
+    TR(gui_sweatbox_off_back),
+    TR(gui_sweatbox_off_name),
+    TR(gui_sweatbox_off_bad_name),
+    TR(gui_sweatbox_off_owner),
+    TR(gui_sweatbox_off_value),
+    TR(gui_sweatbox_off_airport),
+    TR(gui_sweatbox_off_runway),
+    TR(gui_sweatbox_off_stand),
+    TR(gui_sweatbox_off_miles),
+    TR(gui_sweatbox_off_where),
+    TR(gui_sweatbox_off_count),
+    TR(gui_sweatbox_off_empty),
 };
 
 int ctl_off_net(const ctl *t) { return sbw_can_send(t->w) ? 0 : LOOK_WHY(OFF_NET); }
@@ -106,7 +106,7 @@ void ctl_grey(ctl *t, struct nk_rect r, int look)
     t->why_next = why;
     t->why_at_next = r;
     if (nk_input_is_mouse_pressed(in, NK_BUTTON_LEFT) && nk_input_has_mouse_click_in_rect(in, NK_BUTTON_LEFT, r))
-        sbw_say(t->w, SBW_NOTE, why_off[why]);
+        sbw_say(t->w, SBW_NOTE, text_get(text_lang_now, why_off[why]));
 }
 
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look)
@@ -118,7 +118,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
     int kind = look & 7, hit = 0;
     struct nk_color text = GW_TEXT, dim = GW_FAINT, fill = C_NONE, over = GW_HOVER, edge = GW_LINE;
     float lw, cw, room;
-    char z[80], q[80];
+    char z[160], q[80];
     gm_str s;
     gm_str_init(&s, z, sizeof z);
     gm_str_puts(&s, label);
@@ -246,17 +246,13 @@ void ctl_say(ctl *t, uint64_t ac, const char *line)
 {
     const v2_sbx_aircraft *a = ac != 0 ? sbxc_aircraft(sbw_box(t->w), ac) : NULL;
     const char *at = line;
-    char to[16], cmd[V2_SBX_LINE_MAX + 1], err[240];
+    char to[16], cmd[V2_SBX_LINE_MAX + 1], err[480];
     int r;
     gw_copy(to, sizeof to, a != NULL ? a->callsign : "");
     while ((r = sct_next(&at, to, cmd, sizeof cmd, err, sizeof err)) == 1) {
         a = to[0] != '\0' ? sbxc_by_callsign(sbw_box(t->w), to) : NULL;
         if (a == NULL && to[0] != '\0') {
-            gm_str s;
-            gm_str_init(&s, err, sizeof err);
-            gm_str_puts(&s, "There is no ");
-            gm_str_puts(&s, to);
-            gm_str_puts(&s, " in this session.");
+            (void)text_snprintf(err, sizeof err, T(gui_sweatbox_line_not_here), to);
             r = -1;
             break;
         }
@@ -493,7 +489,7 @@ static void draw_offers(ctl *t, struct nk_rect p)
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     int i, first, shown = (int)t->hint.n > OFFERS_SHOWN ? OFFERS_SHOWN : (int)t->hint.n;
-    char z[80];
+    char z[200];
     float wide = 90.0f;
     first = t->offer >= shown ? t->offer - shown + 1 : 0;
     nk_fill_rect(cv, nk_rect(p.x + 2, p.y + 3, p.w, p.h), 6.0f, nk_rgba(0, 0, 0, 90));
@@ -520,11 +516,8 @@ static void draw_offers(ctl *t, struct nk_rect p)
         ctl_text(t, r.x + wide, r.y + 5.0f, r.w - wide - 6.0f, t->hint.v[i].note, t->f->f->small, GW_DIM);
     }
     if (t->hint.more > 0 || (int)t->hint.n > shown) {
-        gm_str s;
-        gm_str_init(&s, z, sizeof z);
-        gm_str_puts(&s, "and ");
-        gm_str_zpad(&s, t->hint.more + t->hint.n - (size_t)shown, 1);
-        gm_str_puts(&s, " more: go on typing");
+        int more = (int)(t->hint.more + t->hint.n - (size_t)shown);
+        (void)text_snprintf(z, sizeof z, TN(gui_sweatbox_offer_more, more), more);
         ctl_text(t, p.x + 12.0f, p.y + p.h - 20.0f, p.w - 24.0f, z, t->f->f->small, GW_FAINT);
     }
 }
@@ -543,7 +536,7 @@ static void hint_line(ctl *t, struct nk_rect r)
         ctl_text(t, x, y, right - x, t->tip, mono, GW_ACCENT);
         x += gw_text_w(mono, t->tip) + 14.0f;
         if (b != NULL)
-            ctl_text(t, x, y, right - x, b->help, thin, GW_DIM);
+            ctl_text(t, x, y, right - x, sbx_cmd_what(b, text_lang_now), thin, GW_DIM);
         return;
     }
     if (ctl_taxiing(t) && t->planned != 0) {
@@ -555,27 +548,31 @@ static void hint_line(ctl *t, struct nk_rect r)
         {
             gm_str s;
             size_t i;
-            char big[320];
-            gm_str_init(&s, big, sizeof big);
-            gm_str_zpad(&s, (uint64_t)(t->plan.length_ft + 0.5), 1);
-            gm_str_puts(&s, " ft");
+            char big[800], names[SBX_MAX_HOLDS * (SBX_NAME_MAX + 2u) + 1u];
+            int feet = (int)(t->plan.length_ft + 0.5);
+            gm_str_init(&s, names, sizeof names);
             for (i = 0; i < t->plan.nhold; i++) {
-                gm_str_puts(&s, i == 0 ? ", holds short of " : ", ");
+                gm_str_puts(&s, i == 0 ? "" : ", ");
                 gm_str_puts(&s, t->plan.hold[i].name);
             }
-            gm_str_puts(&s, ".  Enter sends it. Click to go on, right-click: hold short there. Backspace and Esc take back.");
+            gm_str_init(&s, big, sizeof big);
+            if (names[0] != '\0')
+                gm_str_fmt(&s, T(gui_sweatbox_control_way_holds), feet, names);
+            else
+                gm_str_fmt(&s, T(gui_sweatbox_control_way), feet);
+            gm_str_puts(&s, "  ");
+            gm_str_puts(&s, T(gui_sweatbox_control_way_keys));
             ctl_text(t, x, y, right - x, big, thin, GW_DIM);
             return;
         }
     }
     if (t->hint.unknown && t->line[0] != '\0') {
         gw_dot(cv, x + 4.0f, y + 7.0f, 3.5f, GW_WARN);
-        ctl_text(t, x + 14.0f, y, right - x - 14.0f, "There is no such command. Tab completes, F1 has help.", thin, GW_TEXT);
+        ctl_text(t, x + 14.0f, y, right - x - 14.0f, T(gui_sweatbox_control_unknown), thin, GW_TEXT);
         return;
     }
     if (c == NULL || t->line[0] == '\0') {
-        ctl_text(t, x, y, right - x, t->sel != 0 ? "Commands go to the aircraft selected. Tab completes, Up brings back the last one."
-                                                 : "Type a command, or select an aircraft on the map or the list.", thin, GW_FAINT);
+        ctl_text(t, x, y, right - x, t->sel != 0 ? T(gui_sweatbox_control_begin_selected) : T(gui_sweatbox_control_begin), thin, GW_FAINT);
         return;
     }
     ctl_text(t, x, y, right - x, c->name, mono, GW_TEXT);
@@ -599,7 +596,7 @@ static void hint_line(ctl *t, struct nk_rect r)
         x += 14.0f;
     }
     if (right - x > 80.0f)
-        ctl_text(t, x, y, right - x, c->help, thin, GW_DIM);
+        ctl_text(t, x, y, right - x, sbx_cmd_what(c, text_lang_now), thin, GW_DIM);
 }
 
 static int key_taken(struct nk_context *ctx, enum nk_keys k)
@@ -656,7 +653,7 @@ static void command_line(ctl *t, struct nk_rect r)
     }
     hint_line(t, nk_rect(r.x, r.y, r.w, 22.0f));
     /* whom it is for */
-    gw_copy(who, sizeof who, mine ? z : t->sel_cs[0] ? t->sel_cs : "Session");
+    gw_copy(who, sizeof who, mine ? z : t->sel_cs[0] ? t->sel_cs : T(gui_sweatbox_control_for_session));
     w = 92.0f;
     nk_fill_rect(cv, nk_rect(x, y, w, 28.0f), 5.0f, mine || t->sel_cs[0] ? GW_ACCENT_DIM : nk_rgb(32, 40, 51));
     ctl_text(t, x + 9.0f, y + 6.0f, w - 14.0f, who, mine || t->sel_cs[0] ? f->bold : f->ui, mine || t->sel_cs[0] ? GW_TEXT : GW_DIM);
@@ -666,16 +663,16 @@ static void command_line(ctl *t, struct nk_rect r)
     gw_at(ctx, edit);
     nk_style_push_font(ctx, f->mono);
     fl = sbw_edit(t->f, EDIT_CMD, t->line, (int)sizeof t->line, nk_filter_default,
-                  t->sel_cs[0] ? "What should it do?" : "Command", (nk_flags)NK_EDIT_FIELD | (nk_flags)NK_EDIT_SIG_ENTER);
+                  t->sel_cs[0] ? T(gui_sweatbox_control_hint_selected) : T(gui_sweatbox_control_hint), (nk_flags)NK_EDIT_FIELD | (nk_flags)NK_EDIT_SIG_ENTER);
     nk_style_pop_font(ctx);
     if (strcmp(t->line, t->hint_line) != 0 && t->hist_at < t->nhist && strcmp(t->line, t->hist[t->hist_at]) != 0)
         t->hist_at = t->nhist; /* changed: it is a line of its own now */
-    if (ctl_button(t, nk_rect(r.x + r.w - 88.0f, y, 78.0f, 28.0f), "Send", "",
+    if (ctl_button(t, nk_rect(r.x + r.w - 88.0f, y, 78.0f, 28.0f), T(gui_sweatbox_control_send), "",
                    ctl_off_net(t) ? ctl_off_net(t) : t->line[0] == '\0' ? LOOK_WHY(OFF_LINE) : SCT_FIRST) || (fl & NK_EDIT_COMMITED)) {
         if (sbw_can_send(t->w) || t->line[0] == '\0')
             send_line(t);
         else {
-            sbw_say(t->w, SBW_ERROR, "Not sent: there is no connection to the server.");
+            sbw_say(t->w, SBW_ERROR, T(gui_sweatbox_not_connected));
             sbw_focus(t->w, EDIT_CMD, 0);
         }
     }
@@ -689,12 +686,12 @@ static void session_bar(ctl *t, struct nk_rect r)
     const gui_fonts *f = t->f->f;
     const v2_sbx_session *s = t->s;
     float x = r.x + 10.0f, y = r.y + 8.0f, right = r.x + r.w - 10.0f, w;
-    char z[120], q[24];
+    char z[320], q[24];
     gm_str o;
     int off = ctl_off(t), lost = sbw_net(t->w, NULL) != SBW_ONLINE ? LOOK_WHY(OFF_NET) : 0;
     nk_fill_rect(cv, r, 0.0f, s->paused ? nk_rgb(50, 40, 20) : GW_PANEL);
     nk_stroke_line(cv, r.x, r.y + r.h - 0.5f, r.x + r.w, r.y + r.h - 0.5f, 1.0f, s->paused ? nk_rgb(120, 92, 36) : GW_LINE);
-    if (ctl_button(t, nk_rect(x, y, 128.0f, 30.0f), s->paused ? "Go on" : "Pause", s->paused ? "un" : "p",
+    if (ctl_button(t, nk_rect(x, y, 128.0f, 30.0f), s->paused ? T(gui_sweatbox_control_go_on) : T(gui_sweatbox_control_pause), s->paused ? "un" : "p",
                    (s->paused ? SCT_FIRST : SCT_PLAIN) | off))
         ctl_say(t, 0, s->paused ? "un" : "p");
     x += 140.0f;
@@ -702,43 +699,40 @@ static void session_bar(ctl *t, struct nk_rect r)
     gw_text(cv, x, r.y + 13.0f, z, f->title, s->paused ? GW_WARN : GW_TEXT);
     x += 92.0f; /* the same with 10 hours as with none */
     if (s->paused)
-        (void)gw_pill(cv, x, r.y + 14.0f, "PAUSED", f->small, GW_WARN, nk_rgb(30, 24, 8));
+        (void)gw_pill(cv, x, r.y + 14.0f, T(gui_sweatbox_control_paused), f->small, GW_WARN, nk_rgb(30, 24, 8));
     x += 66.0f;
     w = 92.0f;
     right -= w;
-    if (ctl_button(t, nk_rect(right, y, w, 30.0f), "Session", "", (t->desk ? SCT_ON : SCT_PLAIN) | lost))
+    if (ctl_button(t, nk_rect(right, y, w, 30.0f), T(gui_sweatbox_control_session), "", (t->desk ? SCT_ON : SCT_PLAIN) | lost))
         t->desk = t->desk ? DESK_SHUT : DESK_SESSIONS;
     w = 72.0f;
     right -= w + 6.0f;
-    if (ctl_button(t, nk_rect(right, y, w, 30.0f), "Add", "add", (t->side == SIDE_ADD ? SCT_ON : SCT_PLAIN) | lost)) {
+    if (ctl_button(t, nk_rect(right, y, w, 30.0f), T(gui_sweatbox_control_add), "add", (t->side == SIDE_ADD ? SCT_ON : SCT_PLAIN) | lost)) {
         t->side = t->side == SIDE_ADD ? SIDE_AIRCRAFT : SIDE_ADD;
         t->side_y = 0;
     }
     w = r.w > 1100.0f ? 128.0f : 78.0f;
     right -= w + 14.0f;
-    if (ctl_button(t, nk_rect(right, y, w, 30.0f), "+1 min", "skip 60", off))
+    if (ctl_button(t, nk_rect(right, y, w, 30.0f), T(gui_sweatbox_control_forward), "skip 60", off))
         ctl_say(t, 0, "skip 60");
     right -= w + 6.0f;
-    if (ctl_button(t, nk_rect(right, y, w, 30.0f), "\xe2\x88\x92" "1 min", "back 60", off ? off : s->rewind_s >= 10u ? 0 : LOOK_WHY(OFF_BACK)))
+    if (ctl_button(t, nk_rect(right, y, w, 30.0f), T(gui_sweatbox_control_back), "back 60", off ? off : s->rewind_s >= 10u ? 0 : LOOK_WHY(OFF_BACK)))
         ctl_say(t, 0, "back 60");
     right -= 14.0f;
     /* what it is, and how much there was to do */
     ctl_text(t, x, r.y + 7.0f, right - x, s->name, f->bold, GW_TEXT);
     gm_str_init(&o, z, sizeof z);
-    gm_str_puts(&o, s->icao[0] ? s->icao : "no airport");
+    gm_str_puts(&o, s->icao[0] ? s->icao : T(gui_sweatbox_control_no_airport));
     gm_str_puts(&o, "   ");
-    gm_str_zpad(&o, (uint64_t)t->v->nac, 1);
-    gm_str_puts(&o, " aircraft   ");
-    gm_str_zpad(&o, s->arrivals, 1);
-    gm_str_puts(&o, " arr  ");
-    gm_str_zpad(&o, s->departures, 1);
-    gm_str_puts(&o, " dep");
+    gm_str_fmt(&o, TN(gui_sweatbox_control_aircraft, t->v->nac), (int)t->v->nac);
+    gm_str_puts(&o, "   ");
+    gm_str_fmt(&o, TN(gui_sweatbox_control_arrivals, s->arrivals), (int)s->arrivals);
+    gm_str_puts(&o, "  ");
+    gm_str_fmt(&o, TN(gui_sweatbox_control_departures, s->departures), (int)s->departures);
     if (s->waiting > 0) {
         gm_str_puts(&o, "   ");
-        gm_str_zpad(&o, s->waiting, 1);
-        gm_str_puts(&o, " to come, next in ");
         ctl_time(q, sizeof q, s->next_s);
-        gm_str_puts(&o, s->next_s < 600u ? q + 3 : q + 2);
+        gm_str_fmt(&o, TN(gui_sweatbox_control_to_come, s->waiting), (int)s->waiting, s->next_s < 600u ? q + 3 : q + 2);
     }
     ctl_text(t, x, r.y + 25.0f, right - x, z, f->small, GW_DIM);
 }
@@ -803,7 +797,7 @@ static void next_waiting(ctl *t)
             return;
         }
     }
-    sbw_say(t->w, SBW_NOTE, "No aircraft waits for you.");
+    sbw_say(t->w, SBW_NOTE, T(gui_sweatbox_control_nobody_waits));
 }
 
 static void shortcuts(ctl *t)
@@ -933,7 +927,7 @@ static void toast(ctl *t, struct nk_rect map)
         t->toast_on = 0;
     if (t->toast.line[0] != '\0') {
         right -= 92.0f;
-        if (ctl_button(t, nk_rect(right, r.y + 6.0f, 86.0f, 27.0f), "Edit again", "", SCT_PLAIN)) {
+        if (ctl_button(t, nk_rect(right, r.y + 6.0f, 86.0f, 27.0f), T(gui_sweatbox_control_edit_again), "", SCT_PLAIN)) {
             if (t->toast.ac != 0 && sbxc_aircraft(sbw_box(t->w), t->toast.ac) != NULL)
                 ctl_select(t, t->toast.ac, 1);
             ctl_write(t, t->toast.line);
@@ -944,7 +938,7 @@ static void toast(ctl *t, struct nk_rect map)
         gw_text(cv, x, r.y + 9.0f, t->toast.who, f->bold, GW_TEXT);
         x += gw_text_w(f->bold, t->toast.who) + 10.0f;
     }
-    ctl_text(t, x, r.y + 11.0f, right - x - 8.0f, t->toast.line[0] ? t->toast.line : "Not done", f->mono, nk_rgb(224, 168, 168));
+    ctl_text(t, x, r.y + 11.0f, right - x - 8.0f, t->toast.line[0] ? t->toast.line : T(gui_sweatbox_control_not_done), f->mono, nk_rgb(224, 168, 168));
     nk_push_scissor(cv, r);
     (void)gw_lines(cv, f->ui, t->toast.text, r.x + 14.0f, r.y + 36.0f, r.w - 28.0f, GW_TEXT, 1);
     nk_push_scissor(cv, clip);
@@ -1085,7 +1079,7 @@ static void ctl_frame(void *p, const sbw_frame *f)
         return;
     cv = nk_window_get_canvas(f->ctx);
     nk_push_scissor(cv, f->area);
-    edk_card(cv, f->f->small, f->area, t->why_at, why_off[t->why], GW_LINE, 0);
+    edk_card(cv, f->f->small, f->area, t->why_at, text_get(text_lang_now, why_off[t->why]), GW_LINE, 0);
 }
 
 static double ctl_next(void *p, double now)
@@ -1097,20 +1091,20 @@ static double ctl_next(void *p, double now)
     return at;
 }
 
-static const char *const help[] = {
-    "Type", "A command for the aircraft selected; CALLSIGN, in front for another",
-    "Enter", "Send it",
-    "Tab", "Complete; Up and Down choose, or bring back earlier commands",
-    "Esc", "Close what is open, clear the line, let go of the aircraft",
-    "Ctrl+Up, Ctrl+Down", "The aircraft before or after on the list",
-    "F2", "The next aircraft that waits for you",
-    "Ctrl+P or Pause", "Pause, go on",
-    "Ctrl+T", "Taxi: click the way on the map, right-click to hold short",
-    "Ctrl+N or Insert", "Add aircraft",
-    "Ctrl+F", "Search the list",
-    "Ctrl+D", "Sessions, files and settings",
-    "Ctrl+G", "The map goes to the aircraft selected",
-    "Ctrl+0, Ctrl+9", "Show the airport, or all aircraft",
+static const text_ref help[] = {
+    TR(gui_sweatbox_key_type), TR(gui_sweatbox_help_control_type),
+    TR(gui_sweatbox_key_enter), TR(gui_sweatbox_help_control_enter),
+    TR(gui_sweatbox_key_tab), TR(gui_sweatbox_help_control_tab),
+    TR(gui_sweatbox_key_esc), TR(gui_sweatbox_help_control_esc),
+    TR(gui_sweatbox_key_ctrl_up_down), TR(gui_sweatbox_help_control_next),
+    TR(gui_sweatbox_key_f2), TR(gui_sweatbox_help_control_waits),
+    TR(gui_sweatbox_key_ctrl_p), TR(gui_sweatbox_help_control_pause),
+    TR(gui_sweatbox_key_ctrl_t), TR(gui_sweatbox_help_control_taxi),
+    TR(gui_sweatbox_key_ctrl_n_insert), TR(gui_sweatbox_help_control_add),
+    TR(gui_sweatbox_key_ctrl_f), TR(gui_sweatbox_help_control_find),
+    TR(gui_sweatbox_key_ctrl_d), TR(gui_sweatbox_help_control_desk),
+    TR(gui_sweatbox_key_ctrl_g), TR(gui_sweatbox_help_control_look),
+    TR(gui_sweatbox_key_ctrl_0_9), TR(gui_sweatbox_help_control_fit),
     NULL};
 
-const sbw_tab sbx_tab_control = {"Control", ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll, NULL};
+const sbw_tab sbx_tab_control = {TR(gui_sweatbox_tab_control), ctl_open, ctl_close, ctl_frame, ctl_next, NULL, NULL, NULL, help, ctl_poll, NULL};

@@ -11,6 +11,7 @@
  * sender, length, ranges, and against the values the client gets. When none that fits comes, the values of the
  * client's subscriptions are used, which are raised to 30 Hz as well. */
 #include "xp.h"
+#include "text/xpilot.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -67,7 +68,7 @@ void own_push(void)
     if (g_state == ST_ONLINE) {
         g_new_place = 0;
         if (g_first_at > 0) {
-            oan_log("own aircraft: its place went to the network %.0f ms after the login", (clock_s() - g_first_at) * 1000);
+            oan_log(TE(xpilot_log_first_position), (clock_s() - g_first_at) * 1000);
             g_first_at = 0;
         }
     }
@@ -107,13 +108,12 @@ void own_tick(double now)
         g_none_at = now;
     else if (g_none_at > 0 && now > g_none_at + 8) {
         g_none_at = -1; /* said once, until there was a place again */
-        note(MSG_ERROR, "X-Plane does not give a position. Load a flight: until then the others do not see you, and you do not see them.");
+        note(MSG_ERROR, T(xpilot_message_nowhere));
     }
     if (now >= g_told + 60) {
         g_told = now;
-        oan_log("own aircraft: %u samples, %u sent on, %u replaced by newer ones, %u messages not usable, %s, frame %.1f ms",
-                (unsigned)g_own_stats.taken, (unsigned)g_own_stats.sent, (unsigned)g_own_stats.dropped,
-                (unsigned)g_own_stats.bad, now - g_rpos_at < 2 ? "exact places" : "places from single values", g_frame * 1000);
+        oan_log(now - g_rpos_at < 2 ? TE(xpilot_log_rates_exact) : TE(xpilot_log_rates_single), (unsigned)g_own_stats.taken,
+                (unsigned)g_own_stats.sent, (unsigned)g_own_stats.dropped, (unsigned)g_own_stats.bad, g_frame * 1000);
     }
 }
 
@@ -179,7 +179,7 @@ static void from_rpos(double now)
     if (!fine(&o) || (now - g_ref_at < 1 && (g_have >> ID_LAT & 7) == 7 &&
                       (fabs(o.lat - (double)g_ref[ID_LAT]) > 0.05 || fabs(o.alt_ft - (double)g_ref[18] * FT) > 3000))) {
         if (g_own_stats.bad++ == 0)
-            oan_log("a position message from the simulator does not fit: single values are used instead");
+            oan_log(TE(xpilot_log_position_wrong));
         return;
     }
     g_rpos_at = now;
@@ -231,7 +231,7 @@ static void parse(const char *d, int64_t n)
     } else if (n >= 4 && memcmp(d, "RPOS", 4) == 0) {
         if (n != RPOS_LEN) {
             if (g_own_stats.bad++ == 0)
-                oan_log("a position message of %d bytes from the simulator is not what was expected", (int)n);
+                oan_log(TE(xpilot_log_position_size), (int)n);
             return;
         }
         memcpy(&g_rpos.lon, d + 5, 8);

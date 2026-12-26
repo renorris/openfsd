@@ -5,6 +5,7 @@
 #include "bench.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -503,7 +504,131 @@ int bn_find(const char *z, int exact, int nth, bn_text *out)
     return 0;
 }
 
-int bn_sees(const char *z) { return bn_find(z, 0, 0, NULL); }
+/* From text number i on, line under line, is z: broken where it has a blank. */
+static int broken(int i, const char *z)
+{
+    for (; i < ntext && *z != '\0'; i++) {
+        size_t n = strlen(texts[i].text);
+        if (!visible(&texts[i]) || n == 0 || strncmp(z, texts[i].text, n) != 0)
+            return 0;
+        z += n;
+        while (*z == ' ')
+            z++;
+    }
+    return *z == '\0';
+}
+
+int bn_sees(const char *z)
+{
+    int i;
+    if (bn_find(z, 0, 0, NULL))
+        return 1;
+    for (i = 0; i < ntext; i++)
+        if (broken(i, z))
+            return 1;
+    return 0;
+}
+
+static char *filled(void)
+{
+    static char z[8][1024];
+    static int at;
+    at = (at + 1) % 8;
+    return z[at];
+}
+
+const char *bn_fill(const char *text, ...)
+{
+    char *z = filled();
+    va_list ap;
+    va_start(ap, text);
+    (void)text_vsnprintf(z, 1024, text, ap);
+    va_end(ap);
+    return z;
+}
+
+const char *bn_ask(const char *text)
+{
+    char *z = filled();
+    snprintf(z, 1024, "%s\xe2\x80\xa6", text);
+    return z;
+}
+
+int bn_like(const char *z, const char *pattern)
+{
+    for (; *pattern != '*'; z++, pattern++)
+        if (*z != *pattern || *z == '\0')
+            return *z == *pattern;
+    for (;; z++) {
+        if (bn_like(z, pattern + 1))
+            return 1;
+        if (*z == '\0')
+            return 0;
+    }
+}
+
+int bn_sees_like(const char *pattern)
+{
+    int i;
+    for (i = 0; i < ntext; i++)
+        if (visible(&texts[i]) && bn_like(texts[i].text, pattern))
+            return 1;
+    return 0;
+}
+
+/* The length of a placeholder of printf's at z, 0 when there is none: "%s", "%2$d", "%.1f". */
+static size_t placeholder(const char *z)
+{
+    size_t n = 1;
+    if (z[0] != '%')
+        return 0;
+    n += strspn(z + n, "0123456789$.l");
+    return z[n] != '\0' && strchr("sdiufgxc", z[n]) != NULL ? n + 1u : 0;
+}
+
+/* Does what is on the screen go on with this text? same: how many of its characters were found so far. */
+static int goes_on(const char *z, const char *text, int same)
+{
+    for (; *text; z++, text++, same++) {
+        size_t n = placeholder(text), i;
+        if (n > 0) {
+            for (i = 0; i < 300u; i++) {
+                if (goes_on(z + i, text + n, same))
+                    return 1;
+                if (z[i] == '\0')
+                    return 0;
+            }
+            return 0;
+        }
+        if (same >= 12 && strncmp(z, "\xe2\x80\xa6\n", 4) == 0)
+            return 1; /* the rest had no room */
+        if (text[0] == '%' && text[1] == '%')
+            text++;
+        if (*z != *text && !((*text == ' ' || *text == '\n') && *z == '\n'))
+            return 0;
+    }
+    return 1;
+}
+
+int bn_says(const char *text)
+{
+    static char all[1u << 16];
+    size_t n = 0, k;
+    int i;
+    for (i = 0; i < ntext; i++) {
+        k = strlen(texts[i].text);
+        if (!visible(&texts[i]) || n + k + 2u > sizeof all)
+            continue;
+        memcpy(all + n, texts[i].text, k);
+        n += k;
+        all[n++] = '\n';
+    }
+    all[n] = '\0';
+    for (k = 0; k < n; k++)
+        if (goes_on(all + k, text, 0))
+            return 1;
+    return 0;
+}
 
 int bn_count(const char *z)
 {

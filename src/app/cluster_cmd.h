@@ -31,7 +31,6 @@ void cluster_flags_env(cluster_flags *f);
  * how many arguments it used (1 or 2); 0 if it is not one. */
 int cluster_flag(cluster_flags *f, const char *arg, const char *val);
 int cluster_enabled(const cluster_flags *f);
-const char *cluster_usage(void);
 
 /* Start this node's group. *role gets its CNET_ROLE_*. NULL on error (logged). */
 group *cluster_start(const cluster_flags *f, void (*on_config)(void *ctx, const char *key), void *ctx, int *role);

@@ -16,6 +16,7 @@
 #include "app/settings.h"
 #include "core/buf.h"
 #include "core/slice.h"
+#include "core/text.h"
 #include "store/store.h"
 #include "fsd/server.h"
 
@@ -54,7 +55,7 @@ int auth_looks_like_jwt(slice token);
 int auth_check_password(auth *a, int cid, slice password, store_user *u);
 /* NULL if `password` is acceptable as a new password (AUTH_MIN_PASSWORD to
  * AUTH_MAX_PASSWORD bytes), else a message to show the user. */
-const char *auth_password_problem(slice password);
+text_ref auth_password_problem(slice password);
 /* bcrypt hash for storage. Worker thread. Fails (-1) if auth_password_problem
  * objects, so callers should check that first to give a useful message. */
 int auth_hash_password(slice password, char out[STORE_HASH_MAX]);

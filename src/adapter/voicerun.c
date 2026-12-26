@@ -21,6 +21,7 @@
 #include "core/thread.h"
 #include "net/fs.h"
 #include "net/loop.h"
+#include "text/adapter.h"
 #include "voice/bridge.h"
 #include "voice/ring.h"
 
@@ -190,7 +191,7 @@ static int locked(vrun *r)
     if (busy)
         let_lock_go(r);
     else if (r->lock == NULL) /* a folder that cannot be written to: no reason to be silent */
-        log_warn("adapter: voice: cannot make %s", r->lock_path);
+        log_warn(TE(adapter_log_voice_no_lock), r->lock_path);
     return !busy;
 }
 
@@ -427,7 +428,7 @@ static void take_file(vrun *r, conf_job *j, unsigned run)
         (c = malloc(sizeof *c)) == NULL)
         return;
     if (voice_conf_parse(c, j->text, j->n, note, sizeof note) > 0)
-        log_warn("adapter: voice settings: %s", note);
+        log_warn(TE(adapter_log_voice_settings), note);
     avoice_settings_conf(c, &s);
     free(c);
     free(r->text);
@@ -437,11 +438,14 @@ static void take_file(vrun *r, conf_job *j, unsigned run)
     r->have_text = take_settings(r, &s, run);
 }
 
-/* The settings cannot be read: voice goes on with what it has, and says so. */
+/* The settings cannot be read: voice goes on with what it has, and says so. path NULL: the disk does not answer. */
 static void without_file(vrun *r, const char *path)
 {
     r->no_file = 1;
-    log_warn("adapter: voice: cannot read the settings in %s: voice goes on with the defaults", path);
+    if (path != NULL)
+        log_warn(TE(adapter_log_voice_unreadable), path);
+    else
+        log_warn(TE(adapter_log_voice_unanswered));
 }
 
 /* Look at the file when it is time to. 1: go on, 0: not yet, no device may be
@@ -472,7 +476,7 @@ static int look_at_file(vrun *r, unsigned run, uint64_t now)
         r->file_at = now + FILE_US;
         if (!bad || r->have_text) {
             if (r->no_file)
-                log_info("adapter: voice: the settings can be read again");
+                log_info(TE(adapter_log_voice_readable));
             r->no_file = r->tries = 0;
             r->known_file = 1;
         } else if (!r->no_file && ++r->tries > FILE_TRIES) {
@@ -483,7 +487,7 @@ static int look_at_file(vrun *r, unsigned run, uint64_t now)
         files_ask_free(r->reading);
         r->reading = NULL;
     } else if (r->reading != NULL && !r->known_file && !r->no_file && now - r->asked_file >= FILE_SLOW_US) {
-        without_file(r, "a file on a disk that does not answer");
+        without_file(r, NULL);
     }
     return r->known_file || r->no_file;
 }
@@ -601,13 +605,13 @@ static const char *open_devices(vrun *r)
     int devices = r->mode == OA_VOICE_DEVICES, keys = !r->client_ptt && ptt_system != NULL;
     if (devices && (voice_pcm_init(&r->mic, RING) != 0 || voice_pcm_init(&r->headset, RING) != 0 ||
                     voice_bridge_init(&r->speaker) != 0))
-        return "out of memory";
+        return T(adapter_voice_no_memory);
     if (keys) {
         memset(&pc, 0, sizeof pc);
         pc.source = ptt_system;
         r->keys = ptt_new(&pc);
         if (r->keys == NULL)
-            return "out of memory";
+            return T(adapter_voice_no_memory);
         r->p = r->keys;
     }
     if (!devices && !keys)
@@ -625,7 +629,7 @@ static const char *open_devices(vrun *r)
     tc.ud = r;
     r->t = vthread_start(&tc);
     if (r->t == NULL)
-        return "cannot start a thread";
+        return T(adapter_voice_no_thread);
     if (devices) {
         config_devices(&ac);
         if (r->test != NULL && r->test->backend != NULL) {
@@ -638,7 +642,7 @@ static const char *open_devices(vrun *r)
         ac.ud = r;
         a = audio_new(&ac);
         if (a == NULL)
-            return "cannot start the sound system";
+            return T(adapter_voice_no_sound);
         r->a = a; /* nobody looks before run is set */
     }
     return NULL;
@@ -667,7 +671,7 @@ int vrun_start(vrun *r, const oa_voice_config *in, char *err, size_t cap)
     why = avoice_open(r->av, in);
     if (why == NULL) {
         if (c.settings_file != NULL && strlen(c.settings_file) >= sizeof r->file)
-            why = "voice: the path of the settings file is too long";
+            why = T(adapter_voice_path_too_long);
         mutex_lock(&r->dev);
         memset(r->file, 0, sizeof r->file);
         if (why == NULL && c.settings_file != NULL)
@@ -862,9 +866,7 @@ static void look(vrun *r)
     const char *name[AUDIO_STREAMS], *text = "";
     int i, problems = r->no_file ? OA_VOICE_NO_SETTINGS : 0;
     if (r->no_file)
-        text = r->mode == OA_VOICE_DEVICES ? "Your voice settings cannot be read: voice uses the computer's default "
-                                             "microphone and headset, and there is no push-to-talk key"
-                                           : "Your voice settings cannot be read: voice uses the default settings";
+        text = r->mode == OA_VOICE_DEVICES ? T(adapter_voice_defaults_devices) : T(adapter_voice_defaults);
     if (r->a == NULL) { /* the other modes: there is nothing else to look at */
         static const char *const none[AUDIO_STREAMS] = {"", "", ""};
         avoice_devices(r->av, problems, text, none);
@@ -934,7 +936,7 @@ uint64_t vrun_poll(vrun *r, uint64_t now)
             news = 1;
             listed |= ev.type == AUDIO_EV_LIST;
             if (ev.text[0] != '\0')
-                log_info("adapter: voice: %s", ev.text);
+                log_info(TE(adapter_log_voice), ev.text);
         }
         if (news || now >= r->look_at) {
             r->look_at = now + LOOK_US;

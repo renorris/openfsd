@@ -13,6 +13,7 @@
 
 #include "conf.h"
 #include "guard.h"
+#include "text/xpilot.h"
 
 void (*o_tc_validate)(void *, qstr *);
 
@@ -54,12 +55,12 @@ int store_prepare(void) /* before the client runs: only system calls */
     buf_init(&out, CONF_MAX + 4096);
     k = MultiByteToWideChar(CP_UTF8, 0, oan_get_settings()->state_dir, -1, dir, 560);
     if (k <= 0) {
-        oan_log("the state directory's name is too long");
+        oan_log(TE(xpilot_log_state_name_long));
         return -1;
     }
     wcscat(dir, L"\\client\\");
     if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
-        oan_log("cannot make the client's data directory (%lu)", (unsigned long)GetLastError());
+        oan_log(TE(xpilot_log_no_directory), (unsigned long)GetLastError());
         return -1;
     }
     for (i = 0; dir[i] != 0; i++)
@@ -97,14 +98,14 @@ int store_prepare(void) /* before the client runs: only system calls */
     if (taken)
         g_defaults = 0;
     else if (g_defaults)
-        oan_log("the client's settings cannot be read: starting with its defaults");
+        oan_log(TE(xpilot_log_settings_unreadable));
     f = out.err ? INVALID_HANDLE_VALUE : CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     k = f != INVALID_HANDLE_VALUE && WriteFile(f, out.p, (DWORD)out.len, &put, NULL) && put == out.len;
     if (f != INVALID_HANDLE_VALUE)
         CloseHandle(f);
     buf_free(&out);
     if (!k || !MoveFileExW(tmp, file, MOVEFILE_REPLACE_EXISTING)) {
-        oan_log("cannot write the client's settings for openfsd (%lu)", (unsigned long)GetLastError());
+        oan_log(TE(xpilot_log_settings_not_written), (unsigned long)GetLastError());
         return -1;
     }
     return 0;
@@ -127,7 +128,7 @@ void h_net_version(void *self) { (void)self; }
 void h_net_models(void *self)
 {
     OAN_TRY_ALWAYS {
-        qstr s = qs("To install aircraft models, start xPilot by itself (not from the openfsd app) and enter .downloadcsl there.");
+        qstr s = qs(T(xpilot_message_models));
         void *args[2];
         args[0] = NULL;
         args[1] = &s;
@@ -140,7 +141,7 @@ void h_net_ctaf(void *nm, qstr *station)
     OAN_TRY_ALWAYS {
         g_nm = nm;
         qs_free(station);
-        note(MSG_ERROR, "Looking up common frequencies is not available on this network.");
+        note(MSG_ERROR, T(xpilot_message_no_common_frequency));
     } OAN_END;
 }
 

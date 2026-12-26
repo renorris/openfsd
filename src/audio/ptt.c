@@ -9,6 +9,7 @@
 #include "audio/backend.h"
 #include "core/buf.h"
 #include "core/thread.h"
+#include "text/voice.h"
 
 #define RELEASE_US 15000u     /* a contact open for less is still closed */
 #define ALTGR_US 40000u       /* AltGr is Left Ctrl and, a moment later, Right Alt */
@@ -61,22 +62,63 @@ static void bit_clear(uint8_t *m, size_t i) { m[i / 8] = (uint8_t)(m[i / 8] & ~(
 
 static const struct {
     uint16_t code;
-    const char *name;         /* in the settings; the label has blanks between its words */
+    const char *name;         /* in the settings */
+    text_ref label;           /* what the user sees; NULL: the character itself */
 } key_names[] = {
-    {32, "Space"},       {39, "Apostrophe"},   {44, "Comma"},       {45, "Minus"},      {46, "Period"},
-    {47, "Slash"},       {59, "Semicolon"},    {61, "Equal"},       {91, "BracketLeft"}, {92, "Backslash"},
-    {93, "BracketRight"}, {96, "Grave"},       {161, "World1"},     {162, "World2"},    {256, "Escape"},
-    {257, "Enter"},      {258, "Tab"},         {259, "Backspace"},  {260, "Insert"},    {261, "Delete"},
-    {262, "Right"},      {263, "Left"},        {264, "Down"},       {265, "Up"},        {266, "PageUp"},
-    {267, "PageDown"},   {268, "Home"},        {269, "End"},        {280, "CapsLock"},  {281, "ScrollLock"},
-    {282, "NumLock"},    {283, "PrintScreen"}, {284, "Pause"},      {330, "NumDecimal"}, {331, "NumDivide"},
-    {332, "NumMultiply"}, {333, "NumSubtract"}, {334, "NumAdd"},    {335, "NumEnter"},  {336, "NumEqual"},
-    {340, "LeftShift"},  {341, "LeftCtrl"},    {342, "LeftAlt"},    {343, "LeftSuper"}, {344, "RightShift"},
-    {345, "RightCtrl"},  {346, "RightAlt"},    {347, "RightSuper"}, {348, "Menu"},
+    {32, "Space", TR(voice_key_space)},
+    {39, "Apostrophe", NULL},
+    {44, "Comma", NULL},
+    {45, "Minus", NULL},
+    {46, "Period", NULL},
+    {47, "Slash", NULL},
+    {59, "Semicolon", NULL},
+    {61, "Equal", NULL},
+    {91, "BracketLeft", NULL},
+    {92, "Backslash", NULL},
+    {93, "BracketRight", NULL},
+    {96, "Grave", NULL},
+    {161, "World1", TR(voice_key_world_1)},
+    {162, "World2", TR(voice_key_world_2)},
+    {256, "Escape", TR(voice_key_escape)},
+    {257, "Enter", TR(voice_key_enter)},
+    {258, "Tab", TR(voice_key_tab)},
+    {259, "Backspace", TR(voice_key_backspace)},
+    {260, "Insert", TR(voice_key_insert)},
+    {261, "Delete", TR(voice_key_delete)},
+    {262, "Right", TR(voice_key_right)},
+    {263, "Left", TR(voice_key_left)},
+    {264, "Down", TR(voice_key_down)},
+    {265, "Up", TR(voice_key_up)},
+    {266, "PageUp", TR(voice_key_page_up)},
+    {267, "PageDown", TR(voice_key_page_down)},
+    {268, "Home", TR(voice_key_home)},
+    {269, "End", TR(voice_key_end)},
+    {280, "CapsLock", TR(voice_key_caps_lock)},
+    {281, "ScrollLock", TR(voice_key_scroll_lock)},
+    {282, "NumLock", TR(voice_key_num_lock)},
+    {283, "PrintScreen", TR(voice_key_print_screen)},
+    {284, "Pause", TR(voice_key_pause)},
+    {330, "NumDecimal", TR(voice_key_num_decimal)},
+    {331, "NumDivide", TR(voice_key_num_divide)},
+    {332, "NumMultiply", TR(voice_key_num_multiply)},
+    {333, "NumSubtract", TR(voice_key_num_subtract)},
+    {334, "NumAdd", TR(voice_key_num_add)},
+    {335, "NumEnter", TR(voice_key_num_enter)},
+    {336, "NumEqual", TR(voice_key_num_equal)},
+    {340, "LeftShift", TR(voice_key_left_shift)},
+    {341, "LeftCtrl", TR(voice_key_left_ctrl)},
+    {342, "LeftAlt", TR(voice_key_left_alt)},
+    {343, "LeftSuper", TR(voice_key_left_super)},
+    {344, "RightShift", TR(voice_key_right_shift)},
+    {345, "RightCtrl", TR(voice_key_right_ctrl)},
+    {346, "RightAlt", TR(voice_key_right_alt)},
+    {347, "RightSuper", TR(voice_key_right_super)},
+    {348, "Menu", TR(voice_key_menu)},
 };
 
 #define KEY_NAMES (sizeof key_names / sizeof key_names[0])
 #define KEY_NAME_MAX 16u
+#define NUM_0 320u                /* the number pad's digits */
 
 static int letter_or_digit(unsigned c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
 
@@ -100,9 +142,9 @@ static int key_name(unsigned code, char out[KEY_NAME_MAX])
         out[i] = '\0';
         return 1;
     }
-    if (code >= 320 && code <= 329) {
+    if (code >= NUM_0 && code <= NUM_0 + 9) {
         memcpy(out, "Num", 3);
-        out[3] = (char)('0' + (code - 320));
+        out[3] = (char)('0' + (code - NUM_0));
         out[4] = '\0';
         return 1;
     }
@@ -308,47 +350,49 @@ size_t ptt_parse_list(slice s, ptt_binding *out, size_t max)
     return n;
 }
 
+/* A key's name for the user. here: the source knows what is printed on it. */
+static void key_label(ptt *p, unsigned code, char *out, size_t cap)
+{
+    char name[KEY_NAME_MAX];
+    size_t i;
+    /* Punctuation differs from keyboard to keyboard. */
+    if ((code > 32 && code < 0x7f && !letter_or_digit(code)) || code == 161 || code == 162) {
+        if (p != NULL && p->src != NULL && p->cfg.source->label != NULL && p->cfg.source->label(p->src, code, out, cap))
+            return;
+        if (code < 0x7f) {
+            out[0] = (char)code;
+            out[1] = '\0';
+            return;
+        }
+    }
+    if (code >= NUM_0 && code <= NUM_0 + 9) {
+        (void)text_snprintf(out, cap, T(voice_key_num_digit), code - NUM_0);
+        return;
+    }
+    (void)key_name(code, name);
+    for (i = 0; i < KEY_NAMES; i++)
+        if (key_names[i].code == code)
+            break;
+    (void)text_snprintf(out, cap, "%s", i < KEY_NAMES ? text_get(text_lang_now, key_names[i].label) : name);
+}
+
 size_t ptt_label(ptt *p, const ptt_binding *b, char *out, size_t cap)
 {
     buf t;
-    char name[KEY_NAME_MAX], here[16];
-    size_t i;
+    char z[PTT_TEXT_MAX];
     buf_init(&t, PTT_TEXT_MAX);
     if (!ptt_valid(b))
         t.err = 1;
-    else if (b->kind == PTT_KEY) {
-        int got = 0;
-        (void)key_name(b->code, name);
-        /* Punctuation differs from keyboard to keyboard. */
-        if ((b->code > 32 && b->code < 0x7f && !letter_or_digit(b->code)) || b->code == 161 || b->code == 162) {
-            if (p != NULL && p->src != NULL && p->cfg.source->label != NULL)
-                got = p->cfg.source->label(p->src, b->code, here, sizeof here);
-            if (got)
-                buf_puts(&t, here);
-            else if (b->code < 0x7f) {
-                buf_putc(&t, (char)b->code);
-                got = 1;
-            }
-        }
-        for (i = 0; !got && name[i] != '\0'; i++) {
-            int big = letter_or_digit((unsigned char)name[i]);
-            if (i > 0 && big && name[i - 1] >= 'a' && name[i - 1] <= 'z')
-                buf_putc(&t, ' ');
-            buf_putc(&t, name[i]);
-        }
-    } else if (b->kind == PTT_MOUSE) {
-        buf_puts(&t, "Mouse ");
-        buf_put_u64(&t, b->code);
-    } else {
-        if (b->name[0] != '\0')
-            buf_puts(&t, b->name);
-        else {
-            buf_puts(&t, "Joystick ");
-            buf_puts(&t, b->joy);
-        }
-        buf_puts(&t, ", button ");
-        buf_put_u64(&t, b->code);
-    }
+    else if (b->kind == PTT_KEY)
+        key_label(p, b->code, z, sizeof z);
+    else if (b->kind == PTT_MOUSE)
+        (void)text_snprintf(z, sizeof z, T(voice_key_mouse), (unsigned)b->code);
+    else if (b->name[0] != '\0')
+        (void)text_snprintf(z, sizeof z, T(voice_key_joystick), b->name, (unsigned)b->code);
+    else
+        (void)text_snprintf(z, sizeof z, T(voice_key_joystick_nameless), b->joy, (unsigned)b->code);
+    if (!t.err)
+        buf_puts(&t, z);
     return finish(&t, out, cap);
 }
 

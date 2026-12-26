@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "glue.h"
+#include "text/euroscope.h"
 #include "winutil.h"
 
 int(OAN_THISCALL *o_save_last_session)(void *, void *);
@@ -102,7 +103,7 @@ static void store(const char *conn)
     keep_int(K_RANGE, *(const int *)(conn + ES_C_RANGE));
     f = open_store(L"wb");
     if (!f) {
-        oan_log("the last session could not be saved");
+        oan_log(TE(euroscope_log_session_not_saved));
         return;
     }
     for (k = 0; k < K_N; k++)

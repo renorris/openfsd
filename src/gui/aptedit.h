@@ -33,8 +33,8 @@
 #define APE_UNDO_MAX 1000u              /* steps kept ... */
 #define APE_UNDO_BYTES (128u << 20)     /* ... and their memory */
 #define APE_HANDLE 6.0                  /* a stand's heading handle is this many tolerances away */
-#define APE_LABEL 64u
-#define APE_WHY 200u                    /* a reason: one sentence for the user */
+#define APE_LABEL 160u                  /* what a step did, or what a button does: a few words, in any language */
+#define APE_WHY 400u                    /* a reason: one sentence for the user, in any language */
 #define APE_LINKED_FT 25.0              /* points of others this close move along when one is dragged */
 
 #define APE_MODEL_YEAR 2025.0 /* of the magnetic model, as the checks and a file without a variation have it */
@@ -304,9 +304,9 @@ void ape_runway_name(const ape *e, sbx_pt a, sbx_pt b, int except, char *out, si
 /* The other end of "9L" is "27R". 0, or -1: not a runway end. */
 int ape_other_end(const char *name, char out[SBX_NAME_MAX + 1]);
 void ape_title(const ape *e, int s, char *out, size_t cap); /* "Taxiway A", "Runway 10/28" */
+void ape_title_of(sbx_kind k, const char *name, char *out, size_t cap);
 /* How many parts a taxiway has, and which one s is (*nth, 1..). */
 int ape_parts(const ape *e, int s, int *nth);
-const char *ape_kind_name(sbx_kind k);
 
 /* ---- a route ---------------------------------------------------------------------------- */
 

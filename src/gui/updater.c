@@ -13,6 +13,7 @@
 #include "core/slice.h"
 #include "gui/fetch.h"
 #include "gui/platform.h"
+#include "text/gui.h"
 
 #define FIRST_CHECK_S 20.0
 #define CHECK_EVERY_S (6.0 * 3600.0)
@@ -42,8 +43,8 @@ struct gupd {
     double next_check, now;
     char tag[GUP_VERSION_MAX];
     gup_manifest man;
-    char why[200];
-    char note[160];
+    text_ref why; /* S_FAILED */
+    char note[400];
     unsigned serial;
 };
 
@@ -70,24 +71,24 @@ static void set_step(gupd *u, int step)
 
 static void set_note(gupd *u, const char *note)
 {
-    snprintf(u->note, sizeof u->note, "%s", note);
+    text_snprintf(u->note, sizeof u->note, "%s", note);
     u->serial++;
 }
 
-static void fail(gupd *u, const char *why)
+static void fail(gupd *u, text_ref why)
 {
-    snprintf(u->why, sizeof u->why, "%s", why);
-    log_msg(LOG_WARN, "client: update to %s: %s", u->tag, why);
-    set_note(u, "The last update could not be installed.");
+    u->why = why;
+    log_msg(LOG_WARN, TE(gui_log_update_failed), u->tag, text_get(TEXT_ENGLISH, why));
+    set_note(u, T(gui_updates_not_installed));
     set_step(u, S_FAILED);
 }
 
 /* A check that did not work: say so in the log only, and try later. */
 static void check_failed(gupd *u, const char *what)
 {
-    log_msg(LOG_INFO, "client: update check: %s; trying again in an hour", what);
+    log_msg(LOG_INFO, TE(gui_log_check_failed), what);
     u->next_check = u->now + RETRY_S;
-    set_note(u, "Could not reach GitHub to look for updates; trying again in an hour.");
+    set_note(u, T(gui_updates_unreachable));
     set_step(u, S_IDLE);
 }
 
@@ -125,7 +126,7 @@ static void start_check(gupd *u)
     pairs[1] = url;
     pairs[2] = NULL;
     if (curl(u, 60, pairs) != 0) {
-        check_failed(u, "cannot run curl");
+        check_failed(u, TE(gui_log_no_curl));
         return;
     }
     set_step(u, S_LIST);
@@ -155,41 +156,42 @@ static int start_manifest(gupd *u)
 
 static void listed(gupd *u)
 {
-    char list[GFT_PATH], note[160];
+    char list[GFT_PATH];
     buf b;
     int r;
     buf_init(&b, LIST_MAX);
     if (gft_join(list, sizeof list, u->dir, PLAT_SEP, "releases.json") != 0 || gft_read(list, LIST_MAX, &b) != 0) {
         buf_free(&b);
-        check_failed(u, "cannot read the release list");
+        check_failed(u, TE(gui_log_releases_unreadable));
         return;
     }
     r = gup_pick(slice_make(b.p, b.len), u->channel, u->version, u->skip, u->platform, u->tag);
     buf_free(&b);
     (void)plat_remove(list);
     if (r < 0) {
-        check_failed(u, "GitHub's answer is not a release list");
+        check_failed(u, TE(gui_log_releases_none));
         return;
     }
     if (r == 0) {
-        log_msg(LOG_INFO, "client: openfsd client %s is the newest on the %s channel", u->version,
-                gup_channel_name(u->channel));
-        snprintf(note, sizeof note, "Up to date: %s is the newest on the %s channel.", u->version,
-                 gup_channel_name(u->channel));
-        set_note(u, note);
+        log_msg(LOG_INFO, TE(gui_log_newest), u->version, gup_channel_name(u->channel));
+        text_snprintf(u->note, sizeof u->note,
+                      u->channel == GUP_DEV    ? T(gui_updates_newest_dev)
+                      : u->channel == GUP_BETA ? T(gui_updates_newest_beta)
+                                               : T(gui_updates_newest_stable),
+                      u->version);
         u->next_check = u->now + CHECK_EVERY_S;
         set_step(u, S_IDLE);
         return;
     }
-    log_msg(LOG_INFO, "client: openfsd client %s is out", u->tag);
+    log_msg(LOG_INFO, TE(gui_log_update_out), u->tag);
     if (start_manifest(u) != 0)
-        check_failed(u, "cannot run curl");
+        check_failed(u, TE(gui_log_no_curl));
 }
 
 /* The new build is downloaded and checked. */
 static void client_ready(gupd *u)
 {
-    log_msg(LOG_INFO, "client: openfsd client %s is ready: it starts next time", u->tag);
+    log_msg(LOG_INFO, TE(gui_log_update_ready), u->tag);
     set_step(u, S_READY);
 }
 
@@ -203,7 +205,7 @@ static void start_download(gupd *u)
     int bad = u->kind == K_EXE ? gft_join(u->dl, sizeof u->dl, u->self, ".new", "")
                                : gft_join(u->dl, sizeof u->dl, u->dir, PLAT_SEP, u->man.name);
     if (bad) {
-        fail(u, "the path is too long");
+        fail(u, TR(gui_updates_path_too_long));
         return;
     }
     if (gft_matches(u->dl, u->man.sha256, u->man.size)) { /* downloaded before (a check since) */
@@ -213,7 +215,7 @@ static void start_download(gupd *u)
     /* Can the new build be put where this one is? Say so now, not after the download. */
     f = plat_fopen(u->dl, "wb");
     if (f == NULL) {
-        fail(u, "no permission to replace the app");
+        fail(u, TR(gui_updates_no_permission));
         return;
     }
     fclose(f);
@@ -222,7 +224,7 @@ static void start_download(gupd *u)
     pairs[1] = url;
     pairs[2] = NULL;
     if (curl(u, 900, pairs) != 0) {
-        fail(u, "cannot run curl");
+        fail(u, TR(gui_updates_no_curl));
         return;
     }
     set_step(u, S_DOWNLOAD);
@@ -240,11 +242,10 @@ static void manifest_fetched(gupd *u)
          gft_read(spath, 1024, &s) == 0;
     if (ok && gup_manifest_read(slice_make(m.p, m.len), slice_make(s.p, s.len), u->src.key, u->platform, &u->man, why,
                                 sizeof why) != 0) {
-        log_msg(LOG_ERROR, "client: the manifest of openfsd client %s fails its check (%s): not updating", u->tag,
-                why);
+        log_msg(LOG_ERROR, TE(gui_log_manifest_refused), u->tag, why);
         ok = 0;
     } else if (ok && strcmp(u->man.version, u->tag) != 0) {
-        log_msg(LOG_ERROR, "client: the manifest of %s names %s: not updating", u->tag, u->man.version);
+        log_msg(LOG_ERROR, TE(gui_log_manifest_other), u->tag, u->man.version);
         ok = 0;
     } else if (ok && (u->man.size == 0 || u->man.size > GFT_DOWNLOAD_MAX)) {
         ok = 0;
@@ -266,7 +267,7 @@ static void downloaded(gupd *u)
 {
     if (!gft_matches(u->dl, u->man.sha256, u->man.size)) {
         (void)plat_remove(u->dl);
-        fail(u, "the download was damaged"); /* not what the signed manifest names */
+        fail(u, TR(gui_updates_damaged)); /* not what the signed manifest names */
         return;
     }
     if (u->kind == K_EXE) {
@@ -281,7 +282,7 @@ static void downloaded(gupd *u)
                               "sh", u->unpack, u->dl, NULL};
         u->proc = plat_spawn(argv, NULL, NULL);
         if (u->proc == NULL) {
-            fail(u, "cannot unpack the download");
+            fail(u, TR(gui_updates_cannot_unpack));
             return;
         }
         set_step(u, S_UNPACK);
@@ -293,7 +294,7 @@ static void unpacked(gupd *u, int code)
     char bin[GFT_PATH];
     if (code != 0 || gft_join(u->staged, sizeof u->staged, u->unpack, PLAT_SEP, "openfsd-client.app") != 0 ||
         gft_join(bin, sizeof bin, u->staged, "/Contents/MacOS/openfsd-client", "") != 0 || !plat_exists(bin, NULL)) {
-        fail(u, "no permission to replace the app");
+        fail(u, TR(gui_updates_cannot_unpack));
         return;
     }
     (void)plat_remove(u->dl);
@@ -327,7 +328,10 @@ void gupd_step(gupd *u, double now)
         e[0] = '\0';
         if (gft_join(err, sizeof err, u->dir, PLAT_SEP, "curl.err") == 0)
             gft_curl_error(err, e, sizeof e);
-        snprintf(line, sizeof line, "download failed%s%s", e[0] ? ": " : "", e);
+        if (e[0])
+            snprintf(line, sizeof line, TE(gui_log_download_failed_why), e);
+        else
+            snprintf(line, sizeof line, "%s", TE(gui_log_download_failed));
         if (u->step == S_DOWNLOAD) {
             /* the network, most likely: no banner, just try again later */
             (void)plat_remove(u->dl);
@@ -380,7 +384,7 @@ void gupd_view_get(const gupd *u, gupd_view *v)
         break;
     case S_FAILED:
         v->state = GUPD_FAILED;
-        memcpy(v->why, u->why, sizeof v->why);
+        v->why = u->why;
         break;
     default:
         v->state = GUPD_IDLE;
@@ -412,15 +416,15 @@ void gupd_skip(gupd *u)
     set_step(u, S_IDLE);
 }
 
-static int install_files(gupd *u, char *why, size_t cap)
+static int install_files(gupd *u, text_ref *why)
 {
     char old[GFT_PATH];
     if (u->step != S_READY) {
-        snprintf(why, cap, "no update is ready");
+        *why = TR(gui_updates_none_ready);
         return -1;
     }
     if (gft_join(old, sizeof old, u->target, ".old", "") != 0) {
-        snprintf(why, cap, "the path is too long");
+        *why = TR(gui_updates_path_too_long);
         return -1;
     }
 #ifdef _WIN32
@@ -428,18 +432,18 @@ static int install_files(gupd *u, char *why, size_t cap)
      * (removed at the next start). */
     (void)plat_remove(old);
     if (plat_rename(u->target, old) != 0) {
-        snprintf(why, cap, "cannot move the old version aside");
+        *why = TR(gui_updates_cannot_move_old);
         return -1;
     }
 #else
     if (u->kind == K_APP) {
         if (plat_exists(old, NULL)) {
-            snprintf(why, cap, "an earlier update is being tidied up: try again");
+            *why = TR(gui_updates_tidying);
             remove_tree(old);
             return -1;
         }
         if (plat_rename(u->target, old) != 0) {
-            snprintf(why, cap, "cannot move the old version aside");
+            *why = TR(gui_updates_cannot_move_old);
             return -1;
         }
     }
@@ -451,25 +455,25 @@ static int install_files(gupd *u, char *why, size_t cap)
         if (u->kind == K_APP)
             (void)plat_rename(old, u->target);
 #endif
-        snprintf(why, cap, "cannot put the new version in place");
+        *why = TR(gui_updates_cannot_place_new);
         return -1;
     }
     if (u->kind == K_APP) {
         remove_tree(old);
         remove_tree(u->unpack);
     }
-    log_msg(LOG_INFO, "client: installed openfsd client %s", u->tag);
+    log_msg(LOG_INFO, TE(gui_log_update_installed), u->tag);
     set_step(u, S_IDLE);
     u->next_check = u->now + CHECK_EVERY_S;
     return 0;
 }
 
-int gupd_install(gupd *u, char *why, size_t cap)
+int gupd_install(gupd *u, text_ref *why)
 {
-    if (install_files(u, why, cap) == 0)
+    if (install_files(u, why) == 0)
         return 0;
     if (u->step == S_READY)
-        fail(u, why); /* the banner says why; the running build is untouched */
+        fail(u, *why); /* the banner says why; the running build is untouched */
     return -1;
 }
 
@@ -492,7 +496,7 @@ void gupd_check_now(gupd *u)
     }
     if (u->step == S_IDLE) {
         u->next_check = u->now;
-        set_note(u, "Looking for updates...");
+        set_note(u, T(gui_updates_looking));
     }
 }
 
@@ -547,7 +551,7 @@ static void tidy(gupd *u)
         return;
     }
     if (plat_exists(old, NULL) && plat_remove(old) != 0)
-        log_msg(LOG_INFO, "client: cannot remove %s yet", old);
+        log_msg(LOG_INFO, TE(gui_log_old_stays), old);
     if (gft_join(fresh, sizeof fresh, u->self, ".new", "") == 0 && plat_exists(fresh, NULL))
         (void)plat_remove(fresh);
 }
@@ -563,7 +567,7 @@ gupd *gupd_new(const gupd_config *c)
 {
     gupd *u;
     if (!gup_is_version(c->version)) {
-        log_msg(LOG_INFO, "client: %s is not a release build: no updates", c->version);
+        log_msg(LOG_INFO, TE(gui_log_no_updates_build), c->version);
         return NULL;
     }
     if (gupd_platform() == NULL || c->work_dir == NULL || c->work_dir[0] == '\0')
@@ -582,7 +586,7 @@ gupd *gupd_new(const gupd_config *c)
     }
     if (gft_join(u->dir, sizeof u->dir, c->work_dir, PLAT_SEP, "update") != 0 || plat_mkdir(c->work_dir) != 0 ||
         plat_mkdir(u->dir) != 0 || locate(u) != 0) {
-        log_msg(LOG_INFO, "client: updates are off (cannot find where openfsd client is installed)");
+        log_msg(LOG_INFO, TE(gui_log_no_updates_place));
         free(u);
         return NULL;
     }
@@ -591,7 +595,7 @@ gupd *gupd_new(const gupd_config *c)
     tidy(u);
     u->step = S_IDLE;
     u->next_check = -1.0; /* set on the first step */
-    snprintf(u->note, sizeof u->note, "Looks for updates shortly after it starts, then every 6 hours.");
+    text_snprintf(u->note, sizeof u->note, "%s", T(gui_updates_first_check));
     return u;
 }
 

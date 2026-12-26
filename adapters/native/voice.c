@@ -10,6 +10,8 @@
 #include <string.h>
 
 #include "client.h"
+#include "core/text.h"
+#include "text/adapters.h"
 #include "voice/codec.h"
 #include "voicecore.h"
 
@@ -39,7 +41,7 @@ void vc_lock(void)
     unsigned n = 0;
     while (InterlockedCompareExchange(&lock_owner, me, 0) != 0) {
         if (GetTickCount() - t0 > 2000u) {
-            oan_log("voice: a lock was not given back");
+            oan_log(TE(adapters_voice_log_lock));
             InterlockedExchange(&lock_owner, me);
             return;
         }
@@ -58,7 +60,7 @@ static void failed(void)
     static volatile LONG said;
     vc_unlock();
     if (InterlockedExchange(&said, 1) == 0)
-        oan_log("voice: switched off after a fault; the rest goes on");
+        oan_log(TE(adapters_voice_log_fault));
 }
 
 static void home_end(oan_soft *s)
@@ -108,7 +110,7 @@ static void stop_voice(void)
         }
     }
     if (InterlockedExchange(&said, 1) == 0)
-        oan_log("voice: stopped");
+        oan_log(TE(adapters_voice_log_stopped));
 }
 
 /* On the window's thread, once. */
@@ -156,7 +158,7 @@ static int home_stops(void)
     done = 1;
     late_thread = CreateThread(NULL, 0, late_stop, NULL, 0, NULL);
     if (late_thread == NULL)
-        oan_log("voice: no thread to stop it (error %lu)", GetLastError());
+        oan_log(TE(adapters_voice_log_no_stop_thread), (unsigned)GetLastError());
     return 1;
 }
 
@@ -206,7 +208,7 @@ static void save(int now)
         BOOL ok = WriteFile(h, text, (DWORD)n, &done, NULL) && done == n;
         CloseHandle(h);
         if (!ok || !MoveFileExW(fresh, path, MOVEFILE_REPLACE_EXISTING))
-            oan_log("voice: the window's settings could not be saved (error %lu)", GetLastError());
+            oan_log(TE(adapters_voice_log_settings_not_saved), (unsigned)GetLastError());
     }
     free(path);
     free(fresh);
@@ -245,21 +247,22 @@ static int encode(void *e, const float *pcm, uint8_t out[VWAV_PACKET_MAX]) { ret
 void oan_voice_recording(const wchar_t *path)
 {
     size_t n = 0;
-    char *name = oan_utf8(path), *file = read_file(path, VWAV_FILE_MAX, &n), why[200] = "This file cannot be read, or it is too large.";
+    char *name = oan_utf8(path), *file = read_file(path, VWAV_FILE_MAX, &n), why[400];
     voice_encoder *e = NULL;
     vwav w;
     vwav_recording r;
     int ok = 0;
     memset(&r, 0, sizeof r);
+    (void)snprintf(why, sizeof why, "%s", T(adapters_voice_recording_unreadable));
     if (file != NULL && vwav_open(&w, file, n, why, sizeof why) == 0) {
         e = voice_encoder_new(16000, 5);
         ok = e != NULL && vwav_record(&w, encode, e, &r) == 0;
         if (!ok)
-            (void)snprintf(why, sizeof why, "This recording could not be prepared.");
+            (void)snprintf(why, sizeof why, "%s", T(adapters_voice_recording_not_prepared));
     }
     vc_atis_file(name != NULL ? name : "", ok ? &r : NULL, ok ? (w.samples + w.rate - 1u) / w.rate : 0, why);
     if (ok)
-        oan_log("voice: a recording of %u packets", (unsigned)w.frames);
+        oan_log(TE(adapters_voice_log_recording), (unsigned)w.frames);
     voice_encoder_free(e);
     free(file);
     free(name);
@@ -314,7 +317,7 @@ void oan_voice_begin(const oan_voice_client *c)
     client = c;
     HOME_TRY {
         oa_voice_config v;
-        char why[200] = "";
+        char why[400] = "";
         size_t n = 0;
         wchar_t *path = place_file(L"voice-window.txt");
         char *saved = path != NULL ? read_file(path, VV_FILE_MAX, &n) : NULL;
@@ -324,20 +327,20 @@ void oan_voice_begin(const oan_voice_client *c)
         v.settings_file = oan_get_settings()->voice_file;
         if (oa_voice_start(oan_session(), &v, why, sizeof why) != 0) {
             if (why[0] == '\0')
-                (void)snprintf(why, sizeof why, "Voice could not start.");
-            oan_log("voice: %s", why);
+                (void)snprintf(why, sizeof why, "%s", T(adapters_voice_state_not_started));
+            oan_log(TE(adapters_voice_log_not_started), why);
         } else {
-            oan_log("voice: started%s", v.settings_file != NULL ? "" : ", without the user's settings");
+            oan_log(v.settings_file != NULL ? TE(adapters_voice_log_started) : TE(adapters_voice_log_started_no_settings));
         }
         vc_begin(c, oan_session(), saved != NULL ? saved : "", n, why);
         free(saved);
         free(path);
         timer = SetTimer(NULL, 0, POLL_MS, on_timer);
         if (timer == 0)
-            oan_log("voice: no timer (error %lu)", GetLastError());
+            oan_log(TE(adapters_voice_log_no_timer), (unsigned)GetLastError());
         window_thread = CreateThread(NULL, 0, oan_voicewin_thread, c->dark ? (void *)&broken : NULL, 0, NULL);
         if (window_thread == NULL)
-            oan_log("voice: no window (error %lu)", GetLastError());
+            oan_log(TE(adapters_voice_log_no_window), (unsigned)GetLastError());
     } HOME_END;
 }
 
@@ -411,7 +414,7 @@ void oan_voice_end(void)
             return;
     }
     if (n > 0)
-        oan_log("voice: its window does not close, or the sound devices do not");
+        oan_log(TE(adapters_voice_log_window_stays));
 }
 
 /* ---- the window's thread ------------------------------------------------- */

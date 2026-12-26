@@ -13,6 +13,7 @@
 #include "sweatbox/cmd.h"
 #include "sweatbox/geom.h"
 #include "sweatbox/text.h"
+#include "text/sweatbox.h"
 
 #define GLIDE_FT_PER_NM 318.4   /* 3 degrees */
 #define SAME_SPOT_FT 30.0
@@ -125,12 +126,25 @@ static void put_on_position(sbx_acdef *d, const sbx_apt *a)
     d->resolved = 1;
 }
 
-static int fail(char *err, size_t cap, const char *text, const char *name)
+static int fail(char *err, size_t cap, const char *why)
 {
-    char q[48];
-    if (err != NULL && cap > 0)
-        snprintf(err, cap, "%s%s%s", text, name ? " " : "", name ? sbxt_quote(slice_cstr(name), q, sizeof q) : "");
+    if (err != NULL && cap > 0) {
+        snprintf(err, cap, "%s", why);
+        sbxt_mend(err, cap);
+    }
     return -1;
+}
+
+/* There is no stand (runway) of that name. */
+static int no_name(char *err, size_t cap, text_lang lang, int at, const char *name)
+{
+    char q[48], why[400];
+    (void)sbxt_quote(slice_cstr(name), q, sizeof q);
+    if (at == SBX_AT_PARKING)
+        text_snprintf(why, sizeof why, TL(lang, sweatbox_place_no_stand), q);
+    else
+        text_snprintf(why, sizeof why, TL(lang, sweatbox_place_no_runway), q);
+    return fail(err, cap, why);
 }
 
 static int nm_ok(double nm) { return nm > 0 && nm <= 500; }
@@ -146,39 +160,40 @@ static void name_place(sbx_acdef *d, int at, const char *name, double nm, double
     d->unsaid &= ~(SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
 }
 
-int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, char *err, size_t cap)
+int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, text_lang lang, char *err, size_t cap)
 {
     int i = sbx_apt_find(a, SBX_PARKING, space, NULL);
     if (i < 0 || a->s[i].npt == 0)
-        return fail(err, cap, "There is no parking space", space);
+        return no_name(err, cap, lang, SBX_AT_PARKING, space);
     name_place(d, SBX_AT_PARKING, a->s[i].name, 0, 0);
     put_on_stand(d, a, i, stand_heading(a, i));
     return 0;
 }
 
-int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, char *err, size_t cap)
+int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, text_lang lang, char *err, size_t cap)
 {
     sbx_runway r;
     if (sbx_apt_runway(a, runway, &r) != 0)
-        return fail(err, cap, "There is no runway", runway);
+        return no_name(err, cap, lang, SBX_AT_FINAL, runway);
     if (!nm_ok(sbxt_round(nm, SBX_DEC_NM)))
-        return fail(err, cap, "The distance must be up to 500 nm.", NULL);
+        return fail(err, cap, TL(lang, sweatbox_place_distance));
     name_place(d, SBX_AT_FINAL, r.end ? a->s[r.surface].name2 : a->s[r.surface].name, nm, 0);
     put_on_final(d, a, &r);
     return 0;
 }
 
-int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, double alt_ft, char *err, size_t cap)
+int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, double alt_ft, text_lang lang, char *err,
+                     size_t cap)
 {
     sbx_pt centre;
     if (sbx_apt_centre(a, &centre) != 0)
-        return fail(err, cap, "The airport has no runway to measure from.", NULL);
+        return fail(err, cap, TL(lang, sweatbox_place_nothing_to_measure));
     if (!(bearing >= 0 && bearing <= 360))
-        return fail(err, cap, "The bearing must be from 0 to 360.", NULL);
+        return fail(err, cap, TL(lang, sweatbox_place_bearing));
     if (!nm_ok(sbxt_round(nm, SBX_DEC_NM)))
-        return fail(err, cap, "The distance must be up to 500 nm.", NULL);
+        return fail(err, cap, TL(lang, sweatbox_place_distance));
     if (!(alt_ft >= -2000 && alt_ft <= 60000))
-        return fail(err, cap, "The altitude must be up to 60000 ft.", NULL);
+        return fail(err, cap, TL(lang, sweatbox_place_altitude));
     name_place(d, SBX_AT_RADIAL, "", nm, heading_of(bearing));
     d->alt_ft = sbxt_round(alt_ft, SBX_DEC_NUM);
     d->have_alt = 1;
@@ -202,7 +217,8 @@ int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
         case SBX_AT_PARKING:
             k = sbx_apt_find(apt, SBX_PARKING, d->at_name, NULL);
             if (k < 0 || apt->s[k].npt == 0) {
-                sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1, "%s: there is no parking space %s.",
+                sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1,
+                                   TL(sbxt_lang(issues), sweatbox_scenario_no_stand),
                                    d->callsign, d->at_name);
                 d->resolved = 0;
                 bad++;
@@ -224,7 +240,8 @@ int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
             break;
         case SBX_AT_FINAL:
             if (sbx_apt_runway(apt, d->at_name, &r) != 0 || !nm_ok(d->at_nm)) {
-                sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1, "%s: there is no runway %s.",
+                sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1,
+                                   TL(sbxt_lang(issues), sweatbox_scenario_no_runway),
                                    d->callsign, d->at_name);
                 d->resolved = 0;
                 bad++;
@@ -235,7 +252,7 @@ int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
         case SBX_AT_RADIAL:
             if (!have_centre || !nm_ok(d->at_nm)) {
                 sbx_issue_add_code(issues, SBX_I_PLACE, SBX_ERROR, line, (int)i, -1, -1,
-                                   "%s: the airport has no runway to measure a radial from.", d->callsign);
+                                   TL(sbxt_lang(issues), sweatbox_scenario_no_radial), d->callsign);
                 d->resolved = 0;
                 bad++;
                 break;
@@ -325,7 +342,8 @@ static void check_spots(const sbx_air *a, sbx_issues *is)
     sbx_seg_pairs(v, n, SAME_SPOT_FT, 1, same_spot, &x);
     for (i = 0; i < a->n; i++)
         if (other[i] >= 0)
-            sbx_issue_add_code(is, SBX_I_SAME_SPOT, SBX_WARN, a->e[i].line, (int)i, -1, other[i], "%s stands on top of %s.",
+            sbx_issue_add_code(is, SBX_I_SAME_SPOT, SBX_WARN, a->e[i].line, (int)i, -1, other[i],
+                               TL(sbxt_lang(is), sweatbox_scenario_same_place),
                                a->e[i].ac.callsign, a->e[other[i]].ac.callsign);
 done:
     free(v);
@@ -363,7 +381,7 @@ static void check_ground(const sbx_air *a, const sbx_apt *apt, sbx_pt mid, sbx_i
             for (i = 0; i < a->n; i++)
                 if (a->e[i].is_ac && usable(&a->e[i].ac) && on_ground(&a->e[i].ac, apt) && !x.other[i])
                     sbx_issue_add_code(is, SBX_I_NO_SURFACE, SBX_WARN, a->e[i].line, (int)i, -1, -1,
-                                       "%s is on the ground, but on no runway, taxiway or parking space.",
+                                       TL(sbxt_lang(is), sweatbox_scenario_no_surface),
                                        a->e[i].ac.callsign);
     }
     free(v);
@@ -406,10 +424,10 @@ static void check_callsigns(const sbx_air *a, sbx_issues *is)
                 continue;
             if (len < 2 || strspn(cs, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != len)
                 sbx_issue_add_code(is, SBX_I_CALLSIGN_BAD, SBX_ERROR, a->e[i].line, (int)i, -1, -1,
-                                   "\"%s\" is not a callsign: 2 to 10 capital letters and digits.", cs);
+                                   TL(sbxt_lang(is), sweatbox_scenario_bad_callsign), cs);
             else if (first[i] >= 0)
                 sbx_issue_add_code(is, SBX_I_CALLSIGN_TWICE, SBX_ERROR, a->e[i].line, (int)i, -1, first[i],
-                                   "There is another %s.", cs);
+                                   TL(sbxt_lang(is), sweatbox_scenario_callsign_twice), cs);
         }
     }
     free(v);
@@ -433,7 +451,8 @@ static void check_commands(const sbx_air *a, int i, sbx_issues *is)
             c = sbx_cmd_find(one, n);
             if (c == NULL || (c->flags & (SBX_C_DESK | SBX_C_ADMIN))) {
                 sbx_issue_add_code(is, SBX_I_COMMAND, SBX_WARN, a->e[i].line, i, (int)k, -1,
-                                   c == NULL ? "%s: there is no command \"%s\"." : "%s: \"%s\" is not a command for an aircraft.",
+                                   c == NULL ? TL(sbxt_lang(is), sweatbox_scenario_no_command)
+                                             : TL(sbxt_lang(is), sweatbox_scenario_not_for_aircraft),
                                    d->callsign, sbxt_quote(slice_make(one, n), q, sizeof q));
                 break;
             }
@@ -447,11 +466,13 @@ static void check_flying(const sbx_air *a, int i, const sbx_apt *apt, sbx_issues
     int line = a->e[i].line;
     if (d->alt_ft < apt->field_ft - 20) /* on the ground many files say 0 ft */
         sbx_issue_add_code(is, SBX_I_BELOW_FIELD, d->speed_kt < 40 ? SBX_INFO : SBX_WARN, line, i, -1, -1,
-                           "%s is at %.0f ft, below the field (%.0f ft).", d->callsign, d->alt_ft, apt->field_ft);
+                           TL(sbxt_lang(is), sweatbox_scenario_below_field), d->callsign, d->alt_ft, apt->field_ft);
     if (d->alt_ft > apt->field_ft + 200 && d->speed_kt < 40 && d->engine != 'H')
-        sbx_issue_add_code(is, SBX_I_SPEED, SBX_WARN, line, i, -1, -1, "%s cannot fly at %.0f kt.", d->callsign, d->speed_kt);
+        sbx_issue_add_code(is, SBX_I_SPEED, SBX_WARN, line, i, -1, -1,
+                           TL(sbxt_lang(is), sweatbox_scenario_too_slow), d->callsign, d->speed_kt);
     else if (d->speed_kt > (d->engine == 'J' ? 600 : d->engine == 'T' ? 400 : 300))
-        sbx_issue_add_code(is, SBX_I_SPEED, SBX_WARN, line, i, -1, -1, "%s cannot be as fast as %.0f kt.", d->callsign,
+        sbx_issue_add_code(is, SBX_I_SPEED, SBX_WARN, line, i, -1, -1,
+                           TL(sbxt_lang(is), sweatbox_scenario_too_fast), d->callsign,
                            d->speed_kt);
 }
 
@@ -473,11 +494,12 @@ void sbx_air_check(const sbx_air *a, const sbx_apt *apt, sbx_issues *is)
             }
         }
         if (a->airport[0] != '\0' && sbxt_icmp(a->airport, apt->icao) != 0) {
-            sbx_issue_add_code(is, SBX_I_AIRPORT, SBX_WARN, 0, -1, -1, -1, "The scenario was made for %s, this airport is %s.",
+            sbx_issue_add_code(is, SBX_I_AIRPORT, SBX_WARN, 0, -1, -1, -1,
+                               TL(sbxt_lang(is), sweatbox_scenario_other_airport),
                                a->airport, apt->icao);
         } else if (n > 0 && 2 * far_away > n) {
             sbx_issue_add_code(is, SBX_I_AIRPORT, SBX_WARN, 0, -1, -1, -1,
-                               "Most aircraft are far away from %s: the scenario was made for another airport.", apt->icao);
+                               TL(sbxt_lang(is), sweatbox_scenario_far_away), apt->icao);
             here = 0;
         }
     }

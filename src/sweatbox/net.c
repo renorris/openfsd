@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 #define NEAR_MAX 24      /* surfaces one point can meet */
 #define SCAN_MAX 600     /* neighbours looked at: an airport with more is nonsense */
@@ -551,9 +552,9 @@ fail:
     return rc;
 }
 
-const char *net_error(int rc)
+const char *net_error(int rc, text_lang lang)
 {
-    return rc == NET_TOO_MUCH ? "This airport has more points, or more places where taxiways meet, than can be used." : "Out of memory.";
+    return rc == NET_TOO_MUCH ? TL(lang, sweatbox_load_too_much) : TL(lang, sweatbox_load_no_memory);
 }
 
 void net_free(net *g)

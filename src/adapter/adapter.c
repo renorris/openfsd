@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "adapter/convert.h"
 #include "adapter/core.h"
 #include "adapter/files.h"
 #include "adapter/hub.h"
@@ -23,6 +24,7 @@
 #include "net/loop.h"
 #include "net/sock.h"
 #include "sweatbox/cmd.h"
+#include "text/adapter.h"
 #include "transport/driver.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
@@ -78,30 +80,15 @@ const char *oa_version(void) { return "openfsd-adapter " OPENFSD_VERSION; }
 
 static void set_err(char *err, size_t cap, const char *msg)
 {
-    size_t n = strlen(msg);
-    if (err == NULL || cap == 0)
-        return;
-    if (n >= cap)
-        n = cap - 1u;
-    memcpy(err, msg, n);
-    err[n] = '\0';
+    if (err != NULL && cap > 0)
+        conv_clean(err, cap, msg); /* cut where a character ends */
 }
 
 /* Who reads this has files of two builds in one folder. */
 static void refuse_abi(uint32_t theirs, char *err, size_t cap)
 {
-    char text[128];
-    buf b;
-    buf_init(&b, sizeof text - 1u);
-    buf_puts(&b, "the adapter and openfsd_adapter do not belong together: install the adapter again (library ABI ");
-    buf_put_u64(&b, OA_ABI);
-    buf_puts(&b, ", adapter ABI ");
-    buf_put_u64(&b, theirs);
-    buf_putc(&b, ')');
-    memset(text, 0, sizeof text);
-    if (!b.err)
-        memcpy(text, b.p, b.len);
-    buf_free(&b);
+    char text[512];
+    (void)text_snprintf(text, sizeof text, T(adapter_setup_versions), (unsigned)OA_ABI, (unsigned)theirs);
     set_err(err, cap, text);
 }
 
@@ -146,7 +133,7 @@ static int v2_created(void *ud, v2c *c)
 {
     oa *k = ud;
     if (k->nv2 == MAX_V2C || v2c_attach(c, k->lp) != 0) {
-        log_error("adapter: cannot open a UDP socket");
+        log_error(TE(adapter_log_no_udp));
         return -1;
     }
     k->v2[k->nv2++] = c;
@@ -445,21 +432,23 @@ static const char *start(oa *k, const oa_config *cfg)
     ready = sockets_ready = sockets_ready || sock_global_init() == 0;
     process_unlock();
     if (!ready)
-        return "socket setup failed";
+        return T(adapter_setup_sockets);
     memset(&cc, 0, sizeof cc);
     v2c_config_defaults(&vc);
     if (cfg->join_link == NULL || v2c_config_link(&vc, cfg->join_link) != 0)
-        return "the join link is malformed or its host does not resolve";
+        return T(adapter_setup_join_link);
     hex_encode(vc.servers[0].pub, 32, network);
     network[64] = '\0';
     memcpy(cc.servers, vc.servers, sizeof cc.servers);
     cc.nservers = vc.nservers;
     cc.network = network;
     cc.client_name = cfg->client_name;
+    cc.language = cfg->language;
+    cc.language_chosen = cfg->language_chosen;
     if (cfg->state_dir != NULL && open_state(k, cfg->state_dir, &cc, dev) != 0)
-        return "cannot use the state directory";
+        return T(adapter_setup_state_directory);
     if (choose_p2p(k, cfg, &cc) != 0)
-        return "bad peer-to-peer setting";
+        return T(adapter_setup_peer_to_peer);
     cc.hold_ms = cfg->hold_s > 0 ? (uint32_t)(cfg->hold_s > HOLD_MAX_S ? HOLD_MAX_S : cfg->hold_s) * 1000u : 0u;
     cc.position_ms = cfg->position_ms;
     cc.v2c_created = v2_created;
@@ -467,24 +456,24 @@ static const char *start(oa *k, const oa_config *cfg)
     cc.ud = k;
     k->lp = loop_new();
     if (k->lp == NULL || sock_pair(k->wake) != 0)
-        return "event loop setup failed";
+        return T(adapter_setup_event_loop);
     (void)sock_set_nonblocking(k->wake[0]);
     (void)sock_set_nonblocking(k->wake[1]);
     if (loop_add(k->lp, k->wake[0], LOOP_READ, on_wake, k) != 0)
-        return "event loop setup failed";
+        return T(adapter_setup_event_loop);
     k->h = hub_new(poke, k);
     if (k->h == NULL)
-        return "out of memory";
+        return T(adapter_setup_no_memory);
     k->vr = vrun_new(k->h, voice_poke, k, k->have_state ? k->st.dir : NULL);
     if (k->vr == NULL)
-        return "out of memory";
+        return T(adapter_setup_no_memory);
     cc.voice = vrun_voice(k->vr);
     k->core = acore_new(&cc, k->h, tp_driver_now());
     crypto_wipe_mem(dev, sizeof dev);
     if (k->core == NULL)
-        return "out of memory";
+        return T(adapter_setup_no_memory);
     if (thread_start(&k->thr, run, k) != 0)
-        return "cannot start a thread";
+        return T(adapter_setup_thread);
     k->threaded = 1;
     return NULL;
 }
@@ -500,18 +489,20 @@ oa *oa_new(const oa_config *in, char *err, size_t err_cap)
         return NULL;
     }
     if (in == NULL || in->size < HUB_FIRST(oa_config, ud)) {
-        set_err(err, err_cap, "bad configuration: oa_config_init first");
+        set_err(err, err_cap, T(adapter_setup_configuration));
         return NULL;
     }
     oa_config_init(&cfg);
     memcpy(&cfg, in, in->size < sizeof cfg ? in->size : sizeof cfg);
+    if (cfg.language != NULL)
+        text_lang_set(text_lang_find(cfg.language)); /* also what is wrong below */
     k = calloc(1, sizeof *k);
     if (k == NULL) {
-        set_err(err, err_cap, "out of memory");
+        set_err(err, err_cap, T(adapter_setup_no_memory));
         return NULL;
     }
     k->cfg = cfg;
-    k->cfg.join_link = k->cfg.state_dir = k->cfg.client_name = k->cfg.p2p_group = NULL;
+    k->cfg.join_link = k->cfg.state_dir = k->cfg.client_name = k->cfg.p2p_group = k->cfg.language = NULL;
     k->wake[0] = k->wake[1] = SOCK_INVALID;
     mutex_init(&k->mu);
     files_use();
@@ -661,9 +652,9 @@ int oa_sweatbox_help(size_t i, oa_sbx_command *out, size_t item)
     c.name = t->name;
     c.aliases = t->aliases;
     c.params = t->params;
-    c.help = t->help;
+    c.help = sbx_cmd_what(t, text_lang_now);
     c.example = t->example;
-    c.group_name = sbx_group_name(t->group);
+    c.group_name = sbx_group_name(t->group, text_lang_now);
     c.group = t->group;
     c.flags = t->flags;
     (void)sbx_copy_out(out, item, 1, &c, sizeof c, 1);

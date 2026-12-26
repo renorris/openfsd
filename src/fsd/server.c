@@ -9,9 +9,11 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/text.h"
 #include "fsd/internal.h" /* before core/thread.h: winsock2.h must precede windows.h */
 #include "core/thread.h"
 #include "proto/build.h"
+#include "text/server.h"
 
 #define IN_LIMIT (FSD_MAX_LINE * 4u)
 #define READ_SLICE (64u * 1024u) /* bytes per readable callback, for fairness */
@@ -19,7 +21,6 @@
 /* An idle output queue larger than this is given back at the next tick. */
 #define OUT_IDLE_KEEP 2048u
 #define CLOSE_GRACE_MS 2000
-#define DEFAULT_MOTD "Connected to openfsd"
 
 static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud);
 static void process_input(session *s);
@@ -101,7 +102,7 @@ void sess_send_buf(session *s, const buf *b)
     if (b->err) {
         /* A server-built packet that did not fit: sending the truncated
          * prefix would glue the next packet onto it. */
-        log_warn("fsd: dropped an oversized packet for %s", s->callsign_len ? s->callsign : s->ip);
+        log_warn(TE(server_fsd_log_packet_dropped), s->callsign_len ? s->callsign : s->ip);
         return;
     }
     sess_send(s, b->p, b->len);
@@ -197,11 +198,12 @@ static void unlink_all(session *s)
     }
 }
 
-void sess_close(session *s, const char *why)
+/* told: what the owner of a peer hears; why: the same for the log. */
+static void close_now(session *s, const char *told, const char *why)
 {
     if (s->dead)
         return;
-    log_debug("fsd: close %s (%s) %s", s->callsign_len ? s->callsign : "-", s->ip, why);
+    log_debug(TE(server_fsd_log_close), s->callsign_len ? s->callsign : "-", s->ip, why);
     unregister(s);
     if (s->is_peer) {
         /* No socket. Its owner hears of it unless it asked for it. */
@@ -210,7 +212,7 @@ void sess_close(session *s, const char *why)
         s->grave_next = s->srv->graveyard;
         s->srv->graveyard = s;
         if (!s->peer_quiet && s->srv->hooks.closed)
-            s->srv->hooks.closed(s->srv->hooks.ud, s->peer_user, why);
+            s->srv->hooks.closed(s->srv->hooks.ud, s->peer_user, told);
         return;
     }
     if (s->out.len > s->out_off)
@@ -224,22 +226,34 @@ void sess_close(session *s, const char *why)
     s->srv->graveyard = s;
 }
 
-void sess_close_after_flush(session *s, const char *why)
+void sess_close(session *s, const char *why) { close_now(s, why, why); }
+
+void sess_close_told(session *s, text_ref why)
+{
+    close_now(s, text_get(s->lang, why), text_get(TEXT_ENGLISH, why));
+}
+
+static void close_after_flush(session *s, const char *told, const char *why)
 {
     if (s->dead || s->state == SESS_CLOSING)
         return;
-    log_debug("fsd: closing %s (%s) %s", s->callsign_len ? s->callsign : "-", s->ip, why);
+    log_debug(TE(server_fsd_log_closing), s->callsign_len ? s->callsign : "-", s->ip, why);
     if (s->is_peer && s->peer_why == NULL)
-        peer_set_why(s, slice_cstr(why), 0);
+        peer_set_why(s, slice_cstr(told), 0);
     unregister(s);
     s->state = SESS_CLOSING;
     s->close_deadline_ms = loop_now_ms() + CLOSE_GRACE_MS;
     mark_dirty(s);
 }
 
-void sess_fail(session *s, int code, const char *msg)
+void sess_close_after_flush(session *s, text_ref why)
 {
-    sess_error(s, code, "", msg);
+    close_after_flush(s, text_get(s->lang, why), text_get(TEXT_ENGLISH, why));
+}
+
+void sess_fail(session *s, int code, text_ref msg)
+{
+    sess_error(s, code, "", text_get(s->lang, msg));
     sess_close_after_flush(s, msg);
 }
 
@@ -298,7 +312,7 @@ void sess_input_line(session *s, slice line)
     s->last_rx_ms = loop_now_ms();
     if (memchr(line.p, '\r', line.n) != NULL || memchr(line.p, '\n', line.n) != NULL ||
         memchr(line.p, '\0', line.n) != NULL || line.n > FSD_MAX_LINE) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid character in packet");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_character));
         return;
     }
     if (line.n > 0 && fsd_parse(line, &pkt) == 0)
@@ -381,13 +395,13 @@ static void batch_apply(fsd_server *srv, size_t n)
             continue;
         if (s->overflow) {
             srv->st.overflows++;
-            log_warn("fsd: %s output queue full, disconnecting", s->callsign_len ? s->callsign : s->ip);
-            sess_close(s, "output overflow");
+            log_warn(TE(server_fsd_log_queue_full), s->callsign_len ? s->callsign : s->ip);
+            sess_close(s, TE(server_fsd_log_closed_output_overflow));
         } else if (it->status == SEND_ERROR) {
-            sess_close(s, "write error");
+            sess_close(s, TE(server_fsd_log_closed_write_error));
         } else if (s->out.len == s->out_off) {
             if (s->state == SESS_CLOSING) {
-                sess_close(s, "flushed");
+                sess_close(s, TE(server_fsd_log_closed_flushed));
             } else if (s->write_armed) {
                 s->write_armed = 0;
                 update_events(s);
@@ -501,12 +515,14 @@ int fsd_server_wait_ms(const fsd_server *srv, int max_ms)
 /* ---- accept ---------------------------------------------------------------- */
 
 /* Over a connection limit: one best-effort $ER (clients show its text), then
- * close without reading. */
-static void refuse(sock_t c, const char *why)
+ * close without reading. In English: there is no session, and nothing is known
+ * of who connects. */
+static void refuse(sock_t c, text_ref why)
 {
     buf b;
     buf_init(&b, 256);
-    fsd_build_error(&b, slice_cstr("unknown"), FSD_ERR_SERVER_FULL, slice_cstr(""), slice_cstr(why));
+    fsd_build_error(&b, slice_cstr("unknown"), FSD_ERR_SERVER_FULL, slice_cstr(""),
+                    slice_cstr(text_get(TEXT_ENGLISH, why)));
     if (!b.err)
         (void)sock_send(c, b.p, b.len);
     buf_free(&b);
@@ -533,15 +549,14 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         a = addr_lookup(srv->addrs, ip, (double)srv->cfg.login_burst);
         if (a == NULL || (srv->cfg.max_clients && srv->n_clients >= srv->cfg.max_clients)) {
             srv->st.refused_full++;
-            log_limited_info(&srv->addr_log, loop_now_ms(), "fsd: refused %s: server full", ip);
-            refuse(c, "Server full");
+            log_limited_info(&srv->addr_log, loop_now_ms(), TE(server_fsd_log_refused_full), ip);
+            refuse(c, TR(server_fsd_login_full));
             continue;
         }
         if (srv->cfg.max_clients_per_ip && a->conns >= srv->cfg.max_clients_per_ip) {
             srv->st.refused_per_ip++;
-            log_limited_info(&srv->addr_log, loop_now_ms(), "fsd: refused %s: too many connections from this address",
-                             ip);
-            refuse(c, "Too many connections from your address");
+            log_limited_info(&srv->addr_log, loop_now_ms(), TE(server_fsd_log_refused_per_address), ip);
+            refuse(c, TR(server_fsd_login_too_many_from_address));
             continue;
         }
         s = session_alloc();
@@ -565,7 +580,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         s->addr = a;
         a->conns++;
         if (loop_add(l, c, LOOP_READ, on_readable, s) != 0) {
-            sess_close(s, "loop full");
+            sess_close(s, TE(server_fsd_log_closed_loop_full));
             continue;
         }
         /* $DI carries a random server challenge; clients that authenticate
@@ -577,7 +592,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         buf_reset(&srv->scratch);
         fsd_build_server_ident(&srv->scratch, slice_cstr(srv->cfg.server_version), slice_make(chal, 16));
         sess_send_buf(s, &srv->scratch);
-        log_debug("fsd: accepted %s", ip);
+        log_debug(TE(server_fsd_log_accepted), ip);
     }
 }
 
@@ -619,12 +634,12 @@ static void send_motd(session *s)
     const char *motd = srv->cfg.motd ? srv->cfg.motd(srv->cfg.motd_ctx) : NULL;
     slice rest = slice_cstr(motd ? motd : ""), line;
     if (!slice_next_line(&rest, &line))
-        line = slice_cstr(DEFAULT_MOTD);
+        line = slice_cstr(TL(s->lang, server_fsd_greeting));
     do
         send_server_line(s, line);
     while (slice_next_line(&rest, &line));
     if (s->max_rating >= FSD_RATING_ADMINISTRATOR && srv->cfg.admin_notice != NULL) {
-        const char *n = srv->cfg.admin_notice(srv->cfg.admin_notice_ctx);
+        const char *n = srv->cfg.admin_notice(srv->cfg.admin_notice_ctx, s->lang);
         if (n != NULL && *n != '\0' && strchr(n, '\n') == NULL)
             send_server_line(s, slice_cstr(n));
     }
@@ -652,22 +667,22 @@ static void auth_done(job *j)
 
     if (!res.ok && res.unavailable) {
         srv->st.login_fail_credentials++;
-        sess_fail(s, FSD_ERR_SERVER_FULL, "Logins are paused (server cluster read-only); try again shortly");
+        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_paused));
         return;
     }
     if (!res.ok) {
         srv->st.login_fail_credentials++;
-        sess_fail(s, FSD_ERR_INVALID_LOGON, "Invalid CID/password");
+        sess_fail(s, FSD_ERR_INVALID_LOGON, TR(server_fsd_login_bad_credentials));
         return;
     }
     if (res.max_rating < FSD_RATING_OBSERVER || s->rating < FSD_RATING_OBSERVER) {
         srv->st.login_fail_rating++;
-        sess_fail(s, FSD_ERR_CERTIFICATE_SUSPENDED, "Certificate inactive or suspended");
+        sess_fail(s, FSD_ERR_CERTIFICATE_SUSPENDED, TR(server_fsd_login_suspended));
         return;
     }
     if (s->rating > res.max_rating) {
         srv->st.login_fail_rating++;
-        sess_fail(s, FSD_ERR_REQUESTED_LEVEL_TOO_HIGH, "Requested level too high");
+        sess_fail(s, FSD_ERR_REQUESTED_LEVEL_TOO_HIGH, TR(server_fsd_login_level_too_high));
         return;
     }
     s->max_rating = res.max_rating;
@@ -680,23 +695,23 @@ static void auth_done(job *j)
     case 0: break;
     case REG_ERR_IN_USE:
         srv->st.login_fail_callsign++;
-        sess_fail(s, FSD_ERR_CALLSIGN_IN_USE, "Callsign already in use");
+        sess_fail(s, FSD_ERR_CALLSIGN_IN_USE, TR(server_fsd_login_callsign_in_use));
         return;
     default:
-        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy");
+        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_no_room));
         return;
     }
     if (peer_ids_add(srv, s) != 0) {
         registry_remove(srv->reg, s);
-        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy");
+        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_no_room));
         return;
     }
     s->state = SESS_ONLINE;
     srv->n_real_online++;
     srv->st.logins++;
     s->logon_unix = s->last_update_unix = unix_now();
-    log_info("fsd: %s logged in (cid %d, %s, %s, rev %d) from %s", s->callsign, s->cid,
-             s->is_atc ? "atc" : "pilot", s->client_name[0] ? s->client_name : "?", s->proto_rev, s->ip);
+    log_info(TE(server_fsd_log_logged_in), s->callsign, s->cid, s->is_atc ? "atc" : "pilot",
+             s->client_name[0] ? s->client_name : "?", s->proto_rev, s->ip);
 
     fsd_emit(srv, FSD_EVENT_LOGIN, s);
     if (srv->hooks.client_login) {
@@ -742,7 +757,7 @@ static void handle_ident(session *s, const fsd_packet *p)
 {
     uint64_t id;
     if (p->type != FSD_CLIENT_IDENT) {
-        sess_fail(s, FSD_ERR_SYNTAX, "Expected client identification");
+        sess_fail(s, FSD_ERR_SYNTAX, TR(server_fsd_login_no_client_ident));
         return;
     }
     s->got_ident = 1;
@@ -750,7 +765,7 @@ static void handle_ident(session *s, const fsd_packet *p)
     /* Clients that support VATSIM auth send 9 fields: id(hex) in 2, challenge in 8. */
     if (p->nf >= 9) {
         if (slice_to_u64(fsd_field(p, 2), 16, &id) != 0 || id > 0xffffu) {
-            sess_fail(s, FSD_ERR_SYNTAX, "Error parsing client ID");
+            sess_fail(s, FSD_ERR_SYNTAX, TR(server_fsd_login_bad_client_id));
             return;
         }
         s->client_id = (uint16_t)id;
@@ -783,21 +798,21 @@ static void handle_add(session *s, const fsd_packet *p)
         if (ok)
             copy_name(s->real_name, sizeof s->real_name, fsd_rest(p, 7));
     } else {
-        sess_fail(s, FSD_ERR_SYNTAX, "Expected add packet");
+        sess_fail(s, FSD_ERR_SYNTAX, TR(server_fsd_login_no_add_packet));
         return;
     }
     if (!ok) {
-        sess_fail(s, FSD_ERR_SYNTAX, "Invalid add packet");
+        sess_fail(s, FSD_ERR_SYNTAX, TR(server_fsd_login_bad_add_packet));
         return;
     }
     /* 9 = classic (vatSys LocalHost profile), 100 = VATSIM auth, 101 = Vatsim2022. */
     if (s->proto_rev != 9 && s->proto_rev != FSD_PROTO_REV_CLASSIC && s->proto_rev != FSD_PROTO_REV_VATSIM2022) {
-        sess_fail(s, FSD_ERR_INVALID_PROTOCOL_REVISION, "Invalid protocol revision");
+        sess_fail(s, FSD_ERR_INVALID_PROTOCOL_REVISION, TR(server_fsd_login_bad_revision));
         return;
     }
     cs = fsd_source(p);
     if (!fsd_callsign_valid(cs) || slice_eq_cstr(cs, FSD_DESK_CALLSIGN)) {
-        sess_fail(s, FSD_ERR_CALLSIGN_INVALID, "Callsign invalid");
+        sess_fail(s, FSD_ERR_CALLSIGN_INVALID, TR(server_fsd_login_callsign_invalid));
         return;
     }
     memcpy(s->callsign, cs.p, cs.n);
@@ -810,12 +825,11 @@ static void handle_add(session *s, const fsd_packet *p)
         if (vatsim_auth_init(&s->client_auth, s->client_id, slice_cstr(s->client_challenge)) == 0)
             s->has_client_auth = 1;
         else
-            log_warn("fsd: %.*s uses unknown client id 0x%04x; client auth unavailable", (int)cs.n, cs.p,
-                     (unsigned)s->client_id);
+            log_warn(TE(server_fsd_log_unknown_client), (int)cs.n, cs.p, (unsigned)s->client_id);
     }
     if (token.n == 0 || token.n >= sizeof a->secret) {
         srv->st.login_fail_credentials++;
-        sess_fail(s, FSD_ERR_INVALID_LOGON, "Invalid CID/password");
+        sess_fail(s, FSD_ERR_INVALID_LOGON, TR(server_fsd_login_bad_credentials));
         return;
     }
     if (srv->shed || jobgate_check(srv->gate) != JOBGATE_OK) {
@@ -824,23 +838,22 @@ static void handle_add(session *s, const fsd_packet *p)
          * spending one (and before the address's login budget, which is
          * not this client's fault). */
         srv->st.login_shed++;
-        log_limited_info(&srv->busy_log, loop_now_ms(), "fsd: login from %s (%s) refused: server busy", s->ip,
-                         s->callsign);
-        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy; try again in a minute");
+        log_limited_info(&srv->busy_log, loop_now_ms(), TE(server_fsd_log_login_refused_busy), s->ip, s->callsign);
+        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_busy));
         return;
     }
     if (srv->cfg.login_burst && s->addr &&
         !addr_login_take(s->addr, loop_now_ms(), (double)srv->cfg.login_burst, (double)srv->cfg.login_per_minute)) {
         srv->st.login_rate_limited++;
-        log_limited_info(&srv->addr_log, loop_now_ms(),
-                         "fsd: login from %s (%s) refused: too many attempts from this address", s->ip, s->callsign);
-        sess_fail(s, FSD_ERR_SERVER_FULL, "Too many login attempts from your address; try again later");
+        log_limited_info(&srv->addr_log, loop_now_ms(), TE(server_fsd_log_login_refused_attempts), s->ip,
+                         s->callsign);
+        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_too_many_attempts));
         return;
     }
 
     a = calloc(1, sizeof *a);
     if (a == NULL) {
-        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy");
+        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_no_room));
         return;
     }
     a->g.base.run = auth_run;
@@ -859,7 +872,7 @@ static void handle_add(session *s, const fsd_packet *p)
         memset(a->secret, 0, sizeof a->secret);
         free(a);
         srv->st.login_shed++;
-        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy; try again in a minute");
+        sess_fail(s, FSD_ERR_SERVER_FULL, TR(server_fsd_login_busy));
     }
 }
 
@@ -887,16 +900,16 @@ static void handle_online(session *s, const fsd_packet *p)
 {
     slice src;
     if (p->type == FSD_UNKNOWN) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Unknown packet type");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_unknown_packet));
         return;
     }
     src = fsd_source(p);
     if (!slice_eq(src, slice_make(s->callsign, s->callsign_len))) {
-        sess_error(s, FSD_ERR_SOURCE_INVALID, s->callsign, "Source invalid");
+        sess_error(s, FSD_ERR_SOURCE_INVALID, s->callsign, TL(s->lang, server_fsd_error_source_invalid));
         return;
     }
     if (p->nf < min_fields(p->type)) {
-        sess_error(s, FSD_ERR_SYNTAX, "", "Minimum field count requirement not satisfied");
+        sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_too_few_fields));
         return;
     }
     handle_packet(s->srv, s, p);
@@ -919,7 +932,7 @@ static size_t process_lines(session *s, const char *p, size_t n)
         if (r == 0)
             break;
         if (r < 0) {
-            sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
+            sess_fail(s, FSD_ERR_SYNTAX, TR(server_fsd_error_line_too_long));
             break;
         }
         s->srv->st.lines_in++;
@@ -928,7 +941,7 @@ static size_t process_lines(session *s, const char *p, size_t n)
         if (memchr(line.p, '\r', line.n) != NULL || memchr(line.p, '\0', line.n) != NULL) {
             /* Relayed verbatim, a bare CR would split the line for clients
              * that frame on CR, letting it carry a forged packet. */
-            sess_error(s, FSD_ERR_SYNTAX, "", "Invalid character in packet");
+            sess_error(s, FSD_ERR_SYNTAX, "", TL(s->lang, server_fsd_error_bad_character));
         } else if (line.n > 0 && fsd_parse(line, &pkt) == 0) {
             if (s->state == SESS_IDENT) {
                 if (!s->got_ident)
@@ -989,13 +1002,13 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
         while ((r = sock_recv(s->sock, sink, sizeof sink)) > 0)
             ;
         if (r == 0 || r == -2 || (ev & LOOP_ERROR))
-            sess_close(s, "peer closed");
+            sess_close(s, TE(server_fsd_log_closed_peer));
         return;
     }
     if (s->read_paused) {
         /* Only a hang-up or error is reported while paused. */
         if (ev & LOOP_ERROR)
-            sess_close(s, "hang-up while throttled");
+            sess_close(s, TE(server_fsd_log_closed_throttled));
         return;
     }
     now = loop_now_ms();
@@ -1017,7 +1030,7 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
         } else {
             if (buf_reserve(&s->in, 4096) != 0) {
                 /* A full input buffer without a complete line. */
-                sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
+                sess_fail(s, FSD_ERR_SYNTAX, TR(server_fsd_error_line_too_long));
                 return;
             }
             dst = s->in.p + s->in.len;
@@ -1046,7 +1059,7 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
                 if (used < (size_t)r) {
                     buf_put(&s->in, dst + used, (size_t)r - used);
                     if (s->in.err) {
-                        sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
+                        sess_fail(s, FSD_ERR_SYNTAX, TR(server_fsd_error_line_too_long));
                         return;
                     }
                 }
@@ -1065,7 +1078,7 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
         }
         if (r == -1)
             return;
-        sess_close(s, r == 0 ? "peer closed" : "read error");
+        sess_close(s, r == 0 ? TE(server_fsd_log_closed_peer) : TE(server_fsd_log_closed_read_error));
         return;
     }
 }
@@ -1101,9 +1114,9 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
         free(srv);
         return NULL;
     }
-    log_info("fsd: range index uses %s", registry_kernel(srv->reg));
+    log_info(TE(server_fsd_log_range_index), registry_kernel(srv->reg));
     if (cfg->n_tiers == 0) {
-        log_info("fsd: fast positions go to every pilot in range (tiers off)");
+        log_info(TE(server_fsd_log_tiers_off));
     } else {
         char desc[160];
         size_t k, off = 0;
@@ -1118,7 +1131,7 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
                 break;
             off += (size_t)wr;
         }
-        log_info("fsd: fast positions to pilots, at most one line per interval by 3D distance: %s", desc);
+        log_info(TE(server_fsd_log_tiers), desc);
     }
     {
         int nw = cfg->write_threads;
@@ -1132,13 +1145,13 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
             return NULL;
         }
         sendpool_set_min_batch(srv->sp, cfg->write_batch_min);
-        log_info("fsd: %u write threads", sendpool_helpers(srv->sp));
+        log_info(TE(server_fsd_log_write_threads), sendpool_helpers(srv->sp));
     }
     for (i = 0; i < cfg->n_listen && i < 8; i++) {
         int port = 0;
         sock_t ls = sock_listen(cfg->listen_addrs[i], LISTEN_BACKLOG, &port);
         if (ls == SOCK_INVALID || loop_add(l, ls, LOOP_READ, on_accept, srv) != 0) {
-            log_error("fsd: cannot listen on %s", cfg->listen_addrs[i]);
+            log_error(TE(server_fsd_log_no_listen), cfg->listen_addrs[i]);
             sock_close(ls);
             fsd_server_stop(srv);
             return NULL;
@@ -1146,7 +1159,7 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
         srv->listeners[srv->n_listeners++] = ls;
         if (bound_ports)
             bound_ports[i] = port;
-        log_info("fsd: listening on %s (port %d)", cfg->listen_addrs[i], port);
+        log_info(TE(server_fsd_log_listening), cfg->listen_addrs[i], port);
     }
     return srv;
 }
@@ -1168,15 +1181,15 @@ void fsd_server_tick(fsd_server *srv)
         case SESS_IDENT:
         case SESS_AUTH:
             if (now - s->login_at_ms > srv->cfg.login_timeout_ms)
-                sess_close(s, "login timeout");
+                sess_close(s, TE(server_fsd_log_closed_login_timeout));
             break;
         case SESS_ONLINE:
             if (!s->is_peer && now - s->last_rx_ms > srv->cfg.idle_timeout_ms)
-                sess_close(s, "idle timeout");
+                sess_close(s, TE(server_fsd_log_closed_idle));
             break;
         case SESS_CLOSING:
             if (now > s->close_deadline_ms)
-                sess_close(s, "close deadline");
+                sess_close(s, TE(server_fsd_log_closed_deadline));
             break;
         }
         if (!s->dead && s->read_paused) {
@@ -1208,7 +1221,7 @@ void fsd_server_stop(fsd_server *srv)
         return;
     srv->stopping = 1;
     while (srv->all)
-        sess_close(srv->all, "server stopping");
+        sess_close(srv->all, TE(server_fsd_log_closed_stopping));
     for (i = 0; i < srv->n_listeners; i++) {
         loop_remove(srv->l, srv->listeners[i]);
         sock_close(srv->listeners[i]);

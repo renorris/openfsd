@@ -8,9 +8,11 @@
 #include "web/web.h"
 
 #include "core/buf.h"
+#include "core/text.h"
 #include "proto/fsd.h"
 
 #define SESSION_COOKIE "ofsd_session"
+#define LANGUAGE_COOKIE "ofsd_language" /* a language's tag, for who is not signed in */
 #define SESSION_TTL (30LL * 24 * 3600)
 #define LIST_PAGE 50
 #define MAX_TOKENS 64
@@ -95,6 +97,9 @@ struct wreq {
     web *w;
     http_req *r;
     viewer v;
+    text_lang lang;            /* what the viewer reads: every text of the answer is in it */
+    int lang_chosen;           /* by the viewer: their account's, or the cookie's */
+    int lang_kept;             /* the account has it */
     char cookie_sid[64];       /* raw session id from the cookie, if any */
     char bearer[2048];         /* raw bearer token, if any */
     wreq_fn work;              /* worker: after auth resolution */
@@ -106,7 +111,11 @@ struct wreq {
     int cid;
     long long id;
     int disconnect_cid;
-    char msg[256];
+    text_ref told;             /* with disconnect_cid: what those clients are told, each in its language */
+    int new_language;          /* cid (0: none) has the language str2 now: its clients are told */
+    text_ref why;              /* why it was not done: at the top of the page, or the API's "err" */
+    const char *store_why;     /* instead of why: store_unavailable()'s own text */
+    text_ref title;            /* pages_note */
     char str[2048];
     char str2[256];
     store_user user;
@@ -122,11 +131,11 @@ struct wreq {
  * their API and form names. compose: callsign and fields (each
  * NUL-terminated) -> the stored text (store_flightplan.plan), checked with
  * the v2 and FSD plan rules (departure and arrival required); 0, or -1
- * with *why. fields: the stored text back, each field NUL-terminated in
+ * with *why, a text. fields: the stored text back, each field NUL-terminated in
  * text (cap: 2 * STORE_PLAN_MAX + WEB_PLAN_FIELDS holds any). */
 extern const char *const web_plan_names[WEB_PLAN_FIELDS];
 int web_plan_compose(const char *callsign, const char *const fields[WEB_PLAN_FIELDS], char *out, size_t cap,
-                     const char **why);
+                     text_ref *why);
 int web_plan_fields(const char *callsign, const char *plan, char *text, size_t cap, const char *out[WEB_PLAN_FIELDS]);
 /* The viewer's plans still within their relink window into q->fps, q->n
  * (worker). 0 or -1. */
@@ -137,8 +146,17 @@ wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish);
 void wreq_submit(wreq *q);
 void wreq_free(wreq *q);
 int viewer_at_least(const viewer *v, int rating);
-/* NULL if pw fits the password policy (8 to 72 bytes), else a message. */
-const char *password_problem(const char *pw);
+/* Does pw fit the password policy (8 to 72 bytes)? */
+int password_ok(const char *pw);
+/* What the sender of a request reads, as far as the request itself says: the
+ * cookie's language, or the browser's. For answers without a wreq, and where
+ * a wreq begins; the account's choice comes before both (resolve_viewer).
+ * The API answers in English: programs compare its texts. *chosen (may be
+ * NULL): it is the cookie's. */
+text_lang request_lang(const http_req *r, int *chosen);
+/* The browser's language alone, or English. */
+text_lang browser_lang(const http_req *r);
+void language_tag(text_lang l, char *out); /* STORE_LANGUAGE_MAX bytes */
 /* May the viewer edit/delete target? Admins: anyone. Others: themselves or
  * users rated strictly below them. */
 int viewer_can_manage(const viewer *v, const store_user *target);
@@ -158,14 +176,18 @@ int setting_allowed(const char *key, const char *value);
 /* Password endpoints: 1 if this client may try now (consumes a token). */
 int rate_allow(web *w, const http_req *r);
 int rate_allow_key(web *w, const char *key, long long now_ms);
+/* Writes the JSON body of a 429 answer. */
+typedef void (*too_many_fn)(buf *b, text_lang lang);
 /* Start a job that verifies a password: rate limited per client IP and
- * capped in flight. When refused it responds itself (429 with json_429 as
- * the body, or plain text if NULL; 503 when busy) and returns 0. */
-int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const char *json_429);
+ * capped in flight. When refused it responds itself (429 with too_many's
+ * body, or a page if NULL; 503 when busy) and returns 0. */
+int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, too_many_fn too_many);
 void respond_json(http_req *r, int status, const buf *b);
+void put_api_error(buf *b, const char *msg);
 void respond_api_error(http_req *r, int status, const char *msg);
 void respond_api_ok(http_req *r, int status, const buf *data); /* data = JSON value, or NULL for null */
-void respond_text(http_req *r, int status, const char *text);
+/* One line of plain text. headers: NOSNIFF, and more. */
+void respond_text(http_req *r, int status, const char *headers, const char *text);
 void respond_redirect(http_req *r, const char *location, const char *extra_headers);
 void put_rfc3339(buf *b, long long unix_s);
 long long now_unix(void);
@@ -177,6 +199,7 @@ int form_or_json(const http_req *r, const char *key, char *out, size_t cap);
  * Reads both fields into out (cap >= 18). 0 if one was given. */
 int target_read(const http_req *r, char *out, size_t cap);
 int target_find(web *w, const char *target, fsd_online *o);
+/* reason "": a supervisor did it, in the client's language. */
 int target_kick(web *w, const char *target, const char *reason);
 int target_message(web *w, const char *target, const char *text);
 
@@ -191,7 +214,7 @@ void put_online_json(buf *b, const fsd_online *o, const char *server_ident);
 /* pages.c */
 int pages_route(web *w, http_req *r);
 /* Answer with a page that only says something: title (a few words), text. */
-void pages_note(web *w, http_req *r, int status, const char *title, const char *text);
+void pages_note(web *w, http_req *r, int status, text_ref title, text_ref text);
 /* ops.c: /healthz, /readyz, /metrics */
 int ops_route(web *w, http_req *r);
 /* assets.c */

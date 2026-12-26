@@ -3,6 +3,8 @@
 /* The connect dialog and the window titles. A failure here is logged and
  * nothing else: the client still connects. */
 #include "vrc.h"
+#include "text/adapters.h"
+#include "text/vrc.h"
 
 #include <commctrl.h>
 #include <stdio.h>
@@ -84,7 +86,7 @@ static int text_width(void *dc, const char *utf8)
 /* Who is about to connect, and where: complete in the hint, shortened in the line when there is too little room. */
 static void name_line(HWND dlg, HWND line)
 {
-    static WCHAR tip[700];
+    static WCHAR tip[1000];
     char t[600], full[600];
     WCHAR w[600];
     RECT r = {0, 0, 0, 0};
@@ -106,7 +108,7 @@ static void name_line(HWND dlg, HWND line)
     } else {
         tip[0] = 0;
     }
-    wcscat(tip, L"Change in the openfsd app");
+    wide(tip + wcslen(tip), (int)(1000 - wcslen(tip)), T(adapters_account_change));
     hint(dlg, line, tip);
 }
 
@@ -125,7 +127,7 @@ void ui_connect_dialog(HWND dlg)
     size_t i;
     if (!line || !callsign || !facility || !rating || !ok || !cancel || !l_name || !l_cid || !l_password ||
         !l_callsign || !l_facility || !l_rating) {
-        oan_log("ui: the connect dialog is not as expected: left as it is");
+        oan_log(TE(vrc_log_dialog_as_is));
         return;
     }
     /* The client still reads the hidden fields: profile.c filled them. */
@@ -155,7 +157,7 @@ void ui_connect_dialog(HWND dlg)
     GetWindowRect(dlg, &r);
     SetWindowPos(dlg, NULL, 0, 0, r.right - r.left, r.bottom - r.top - cut.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
-    (void)snprintf(t, sizeof t, "Connect to %s", net_name());
+    text_snprintf(t, sizeof t, T(vrc_connect_title), net_name());
     wide(w, 256, t);
     SetWindowTextW(dlg, w);
     SendMessageA(callsign, EM_SETSEL, 0, -1);
@@ -187,7 +189,7 @@ int OAN_CDECL d_chooser(void)
             if (dlg != NULL) {
                 SendMessageA(GetDlgItem(dlg, C_PROFILES), LB_SETCURSEL, 0, 0);
                 PostMessageA(dlg, WM_COMMAND, IDOK, (LPARAM)GetDlgItem(dlg, IDOK));
-                oan_log("ui: one session profile: taken without asking");
+                oan_log(TE(vrc_log_one_profile));
             }
         } OAN_END;
     }
@@ -235,7 +237,8 @@ INT_PTR OAN_STDCALL d_connect_dialog(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
 
 void OAN_THISCALL d_title(void *wnd)
 {
-    static const char *const SAY[] = {"Offline", "Connecting", "Online", "Reconnecting (your session is kept)"};
+    static const text_ref SAY[] = {TR(vrc_state_offline), TR(vrc_state_connecting), TR(vrc_state_online),
+                                   TR(vrc_state_reconnecting)}; /* by PH_* */
     o_title(wnd);
     OAN_TRY {
         HWND h = *(HWND *)((char *)wnd + WND_HWND);
@@ -248,7 +251,7 @@ void OAN_THISCALL d_title(void *wnd)
         /* the profile's name is in the system's code page, ours is UTF-8 */
         if (GetWindowTextW(h, w, 300) > 0 && WideCharToMultiByte(CP_UTF8, 0, w, -1, t, sizeof t, NULL, NULL) > 0) {
             (void)snprintf(net, sizeof net, "%s", net_name());
-            if (ui_title(t, net, SAY[G.phase], title, sizeof title)) {
+            if (ui_title(t, net, text_get(text_lang_now, SAY[G.phase]), title, sizeof title)) {
                 wide(w, 600, title);
                 SetWindowTextW(h, w);
             }

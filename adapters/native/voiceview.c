@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 /* ---- words --------------------------------------------------------------- */
 
 static int any_tx(const vlist *l)
@@ -20,65 +23,62 @@ static int any_tx(const vlist *l)
 
 int vv_sentence(const vv_state *v, const vlist *l, char *out, size_t cap)
 {
-    const char *text = "", *unit;
-    unsigned long left;
+    const char *text = "";
+    unsigned left;
     int colour = VV_WARN, waits;
     if (v->broken && v->text[0] != '\0') {
         (void)snprintf(out, cap, "%s", v->text);
         return VV_WARN;
     }
     if (v->broken) {
-        (void)snprintf(out, cap, "Voice has stopped working. The rest of %s goes on; start it again to have voice back.", v->client);
+        (void)text_snprintf(out, cap, T(adapters_voice_state_broken), v->client);
         return VV_WARN;
     }
     switch (v->state) {
-    case OA_VOICE_NONE: text = "This network has no voice. Text works as always."; colour = VV_TEXT; break;
-    case OA_VOICE_STOPPED: text = v->text[0] != '\0' ? v->text : "Voice is switched off."; break;
-    case OA_VOICE_OFFLINE: text = "Not connected. Voice begins when you connect."; colour = VV_TEXT; break;
-    case OA_VOICE_ELSEWHERE:
-        text = "Another program on this computer has voice for your account. Close it to have voice here.";
-        break;
+    case OA_VOICE_NONE: text = T(adapters_voice_state_none); colour = VV_TEXT; break;
+    case OA_VOICE_STOPPED: text = v->text[0] != '\0' ? v->text : T(adapters_voice_state_off); break;
+    case OA_VOICE_OFFLINE: text = T(adapters_voice_state_offline); colour = VV_TEXT; break;
+    case OA_VOICE_ELSEWHERE: text = T(adapters_voice_state_elsewhere); break;
     case OA_VOICE_MUTED:
         left = v->seconds < 90u ? v->seconds : (v->seconds + 59u) / 60u;
-        unit = v->seconds < 90u ? "second" : "minute";
-        if (left > 0)
-            (void)snprintf(out, cap, "A supervisor has muted you for %lu more %s%s. You can still listen.", left, unit, left == 1u ? "" : "s");
+        if (left == 0)
+            (void)snprintf(out, cap, "%s", T(adapters_voice_state_muted));
+        else if (v->seconds < 90u)
+            (void)text_snprintf(out, cap, TN(adapters_voice_state_muted_seconds, left), left);
         else
-            (void)snprintf(out, cap, "A supervisor has muted you. You can still listen.");
+            (void)text_snprintf(out, cap, TN(adapters_voice_state_muted_minutes, left), left);
         return VV_WARN;
-    case OA_VOICE_CUT: text = "You talked for too long and were cut off. Let go of the key, then press it again."; break;
-    case OA_VOICE_LISTEN_ONLY: text = "You can listen, but not talk yet: the network does not know where you are."; break;
+    case OA_VOICE_CUT: text = T(adapters_voice_state_cut); break;
+    case OA_VOICE_LISTEN_ONLY: text = T(adapters_voice_state_listen_only); break;
     default: break;
     }
     if (text[0] == '\0' && v->text[0] != '\0')
         text = v->text;
     if (text[0] == '\0' && v->problems != 0)
-        text = (v->problems & OA_VOICE_NO_MIC) ? "Your microphone cannot be used. Choose one in the openfsd app, page Voice."
-               : (v->problems & OA_VOICE_NO_SOUND_IN)
-                   ? "Your microphone is silent. Is it switched off, or closed to programs in the Windows privacy settings?"
-               : (v->problems & OA_VOICE_NO_HEADSET) ? "Your headset cannot be used. Choose one in the openfsd app, page Voice."
-               : (v->problems & OA_VOICE_NO_SPEAKER) ? "Your speaker cannot be used. Choose one in the openfsd app, page Voice."
-               : (v->problems & OA_VOICE_NO_SETTINGS)
-                   ? "Your voice settings cannot be read. Voice uses the computer's default devices, and there is no key for talking."
-                   : "Something is wrong with your sound devices. See page Voice in the openfsd app.";
+        text = (v->problems & OA_VOICE_NO_MIC)        ? T(adapters_voice_state_no_microphone)
+               : (v->problems & OA_VOICE_NO_SOUND_IN) ? T(adapters_voice_state_microphone_silent)
+               : (v->problems & OA_VOICE_NO_HEADSET)  ? T(adapters_voice_state_no_headset)
+               : (v->problems & OA_VOICE_NO_SPEAKER)  ? T(adapters_voice_state_no_speaker)
+               : (v->problems & OA_VOICE_NO_SETTINGS) ? T(adapters_voice_state_no_settings)
+                                                      : T(adapters_voice_state_devices_wrong);
     if (text[0] == '\0' && vl_unheard(l))
         text = v->no_primary;
     if (text[0] == '\0' && (waits = vl_waits(l)) >= 0) {
         char khz[16];
         vl_khz_text(l->s[waits].khz, khz);
-        (void)snprintf(out, cap, "You can transmit on 8 frequencies at most, and %s is one too many. Switch TX off for another one.", khz);
+        (void)text_snprintf(out, cap, T(adapters_voice_state_too_many), khz);
         return VV_WARN;
     }
     if (text[0] == '\0' && v->transmitting == 0 && (v->keyed != 0 || v->holding) && !any_tx(l))
-        text = "Nobody hears you: no station has TX. Switch it on for the station you want to talk on.";
+        text = T(adapters_voice_state_no_tx);
     if (text[0] == '\0' && v->state == OA_VOICE_READY && v->holding && v->keyed == 0 && v->transmitting == 0) /* the library let go of it */
-        text = "Voice was away while you held the button. Let go of it, then press it again to talk.";
+        text = T(adapters_voice_state_press_again);
     if (text[0] == '\0' && v->transmitting != 0) {
-        text = "You are talking.";
+        text = T(adapters_voice_state_talking);
         colour = VV_GOOD;
     }
     if (text[0] == '\0') {
-        text = "Voice is ready.";
+        text = T(adapters_voice_state_ready);
         colour = VV_GOOD;
     }
     (void)snprintf(out, cap, "%s", text);
@@ -88,20 +88,20 @@ int vv_sentence(const vv_state *v, const vlist *l, char *out, size_t cap)
 const char *vv_hint(int id)
 {
     switch (id) {
-    case VV_RX: return "RX: listen to this station. It lights up while someone talks.";
-    case VV_TX: return "TX: your key to talk transmits here too. It lights up while you talk.";
-    case VV_XC: return "XC: stations with XC are coupled. What is heard on one goes out on the others.";
-    case VV_SPEAKER: return "Where you hear this station: headset or speaker. Both are chosen in the openfsd app, page Voice.";
+    case VV_RX: return T(adapters_voice_hint_rx);
+    case VV_TX: return T(adapters_voice_hint_tx);
+    case VV_XC: return T(adapters_voice_hint_xc);
+    case VV_SPEAKER: return T(adapters_voice_hint_output);
     case VV_SOFTER:
-    case VV_LOUDER: return "How loud you hear this station. 100 % is as received.";
-    case VV_REMOVE: return "Take this frequency off the list. Only those added here can be.";
-    case VV_TALK: return "Talk on all stations with TX, for as long as you hold this (or the space bar on it).";
-    case VV_TOP: return "Keep this window above the others.";
+    case VV_LOUDER: return T(adapters_voice_hint_volume);
+    case VV_REMOVE: return T(adapters_voice_hint_remove);
+    case VV_TALK: return T(adapters_voice_hint_talk);
+    case VV_TOP: return T(adapters_voice_hint_on_top);
     case VV_ADD_KHZ:
-    case VV_ADD: return "Listen to another frequency, such as 121.500. It is not added to the client's own list.";
-    case VV_ATIS_FILE: return "A recording of your ATIS: WAV, 16 bit, at most 60 seconds.";
+    case VV_ADD: return T(adapters_voice_hint_add);
+    case VV_ATIS_FILE: return T(adapters_voice_hint_atis_file);
     case VV_ATIS_KHZ:
-    case VV_ATIS_RUN: return "The network repeats the recording on this frequency until you stop it or disconnect.";
+    case VV_ATIS_RUN: return T(adapters_voice_hint_atis_run);
     default: return "";
     }
 }
@@ -213,7 +213,7 @@ static columns measure(const page *p)
     c.gap = S(p, 4);
     c.button = p->m->height[VV_NORMAL] + S(p, 8);
     c.rx = widest(p, VV_BOLD, "RX", "XC") + S(p, 14);
-    c.out = widest(p, VV_NORMAL, "Headset", "Speaker") + S(p, 14);
+    c.out = widest(p, VV_NORMAL, T(adapters_voice_window_headset), T(adapters_voice_window_speaker)) + S(p, 14);
     c.step = c.button;
     c.percent = text_w(p, VV_NORMAL, "200 %") + S(p, 4);
     c.freq = text_w(p, VV_BOLD, "188.888") + S(p, 8);
@@ -236,8 +236,9 @@ int vv_min_width(const vv_metrics *m)
     p.m = m;
     c = measure(&p);
     rows = c.freq + text_w(&p, VV_NORMAL, "EIDW_M_TWR") + 2 * c.gap + switches(&c);
-    atis = text_w(&p, VV_NORMAL, "Choose a recording\xe2\x80\xa6") + S(&p, 16) + text_w(&p, VV_NORMAL, "recording.wav") + 4 * c.gap +
-           text_w(&p, VV_NORMAL, "on") + c.freq + S(&p, 10) + widest(&p, VV_NORMAL, "Start", "Stop") + S(&p, 24);
+    atis = text_w(&p, VV_NORMAL, T(adapters_voice_atis_choose)) + S(&p, 16) + text_w(&p, VV_NORMAL, "recording.wav") + 4 * c.gap +
+           text_w(&p, VV_NORMAL, T(adapters_voice_atis_on_frequency)) + c.freq + S(&p, 10) +
+           widest(&p, VV_NORMAL, T(adapters_voice_atis_start), T(adapters_voice_atis_stop)) + S(&p, 24);
     return (rows > atis ? rows : atis) + 2 * c.pad;
 }
 
@@ -262,10 +263,12 @@ static const char *difference(const vl_station *s)
     if (!vl_apart(s))
         return "";
     if (s->rx && !s->client_rx && !s->client_tx)
-        return "voice only, no text";
+        return T(adapters_voice_station_voice_only);
     if (!s->rx)
-        return "text only, no voice";
-    return s->tx && !s->client_tx ? "TX: voice only" : !s->tx && s->client_tx ? "TX: text only" : "";
+        return T(adapters_voice_station_text_only);
+    return s->tx && !s->client_tx   ? T(adapters_voice_station_tx_voice_only)
+           : !s->tx && s->client_tx ? T(adapters_voice_station_tx_text_only)
+                                    : "";
 }
 
 static void station(page *p, const columns *c, const vv_state *v, const vlist *l, int index)
@@ -275,21 +278,26 @@ static void station(page *p, const columns *c, const vv_state *v, const vlist *l
     int top = p->y, two = p->m->height[VV_NORMAL] + p->m->height[VV_SMALL] + S(p, 2);
     int row = two > c->button ? two : c->button, by = top + (row - c->button) / 2;
     int x = p->width - c->pad - switches(c), names = c->pad + c->freq, colour = VV_DIM;
-    char t[96], who[72];
+    char t[200], who[72];
     vv_item *i;
     vl_khz_text(s->khz, t);
     (void)line(p, c->pad, top, c->freq, VV_BOLD, s->rx ? VV_TEXT : VV_DIM, t);
-    (void)line(p, names, top, x - c->gap - names, VV_NORMAL, s->rx ? VV_TEXT : VV_DIM, s->name[0] ? s->name : s->listed ? "" : "added here");
+    (void)line(p, names, top, x - c->gap - names, VV_NORMAL, s->rx ? VV_TEXT : VV_DIM,
+               s->name[0]  ? s->name
+               : s->listed ? ""
+                           : T(adapters_voice_station_added));
     if (vl_talkers(l, index, who, sizeof who) > 0 || (v->receiving & bit)) {
-        (void)snprintf(t, sizeof t, "Talking: %s", who[0] ? who : "...");
+        (void)text_snprintf(t, sizeof t, T(adapters_voice_station_talking), who[0] ? who : "...");
         colour = VV_GOOD;
     } else if (s->tx && !vl_airs(l, index)) {
-        (void)snprintf(t, sizeof t, "%s", l->primary == 0 ? "TX waits: no primary" : "TX waits: 8 others");
+        (void)snprintf(t, sizeof t, "%s", l->primary == 0 ? T(adapters_voice_station_waits_no_primary) : T(adapters_voice_station_waits_others));
         colour = VV_WARN;
     } else if (difference(s)[0] != '\0') {
         (void)snprintf(t, sizeof t, "%s", difference(s));
+    } else if (s->last[0] != '\0') {
+        (void)text_snprintf(t, sizeof t, T(adapters_voice_station_last), s->last);
     } else {
-        (void)snprintf(t, sizeof t, "%s%s", s->last[0] ? "Last: " : "", s->last);
+        t[0] = '\0';
     }
     (void)line(p, c->pad, top + p->m->height[VV_NORMAL] + S(p, 2), x - c->gap - c->pad, VV_SMALL, colour, t);
 
@@ -302,7 +310,8 @@ static void station(page *p, const columns *c, const vv_state *v, const vlist *l
     i = button(p, VV_XC, index, x, by, c->rx, c->button, s->xc ? VV_ON : VV_PLAIN, "XC");
     i->font = VV_BOLD;
     x += c->rx + 2 * c->gap;
-    (void)button(p, VV_SPEAKER, index, x, by, c->out, c->button, VV_PLAIN, s->speaker ? "Speaker" : "Headset");
+    (void)button(p, VV_SPEAKER, index, x, by, c->out, c->button, VV_PLAIN,
+                 s->speaker ? T(adapters_voice_window_speaker) : T(adapters_voice_window_headset));
     x += c->out + 2 * c->gap;
     button(p, VV_SOFTER, index, x, by, c->step, c->button, VV_PLAIN, "\xe2\x88\x92")->disabled = s->volume <= 0;
     x += c->step;
@@ -321,7 +330,7 @@ size_t vv_build(const vv_state *v, const vlist *l, const vv_metrics *m, int widt
 {
     page p;
     columns c;
-    char t[208];
+    char t[208], how[500];
     int order[VL_MAX], w, x, colour, inner;
     size_t i, n;
     vv_item *b;
@@ -335,35 +344,36 @@ size_t vv_build(const vv_state *v, const vlist *l, const vv_metrics *m, int widt
     p.y = c.pad;
 
     /* how it stands */
-    colour = vv_sentence(v, l, t, sizeof t);
+    colour = vv_sentence(v, l, how, sizeof how);
     if (v->broken || v->state == OA_VOICE_NONE) { /* one sentence, and nothing that does not work */
-        block(&p, c.pad, inner, VV_NORMAL, colour, t);
+        block(&p, c.pad, inner, VV_NORMAL, colour, how);
         *height = p.y + c.pad;
         return p.n;
     }
-    w = text_w(&p, VV_NORMAL, "On top") + S(&p, 16);
-    (void)button(&p, VV_TOP, 0, width - c.pad - w, p.y, w, c.button, v->top ? VV_ON : VV_PLAIN, "On top");
+    w = text_w(&p, VV_NORMAL, T(adapters_voice_window_on_top)) + S(&p, 16);
+    (void)button(&p, VV_TOP, 0, width - c.pad - w, p.y, w, c.button, v->top ? VV_ON : VV_PLAIN,
+                 T(adapters_voice_window_on_top));
     x = p.y;
     p.y += (c.button - m->height[VV_NORMAL]) / 2;
-    block(&p, c.pad, inner - w - 2 * c.gap, VV_NORMAL, colour, t);
+    block(&p, c.pad, inner - w - 2 * c.gap, VV_NORMAL, colour, how);
     if (p.y < x + c.button)
         p.y = x + c.button;
     p.y += S(&p, 6);
 
     /* talking */
-    w = widest(&p, VV_BOLD, "Hold to talk", "Talking") + S(&p, 28);
+    w = widest(&p, VV_BOLD, T(adapters_voice_window_hold_to_talk), T(adapters_voice_window_talking)) + S(&p, 28);
     b = button(&p, VV_TALK, 0, c.pad, p.y, w, c.button + S(&p, 6), v->transmitting ? VV_SENDS : VV_PLAIN,
-               v->transmitting ? "Talking" : "Hold to talk");
+               v->transmitting ? T(adapters_voice_window_talking) : T(adapters_voice_window_hold_to_talk));
     b->font = VV_BOLD;
     b->disabled = v->state < OA_VOICE_READY || v->state == OA_VOICE_MUTED;
     x = c.pad + w + S(&p, 12);
     if (v->key[0] != '\0')
-        (void)snprintf(t, sizeof t, "Key: %.190s", v->key);
+        (void)text_snprintf(t, sizeof t, T(adapters_voice_window_key), v->key);
     else
-        (void)snprintf(t, sizeof t, "No key to talk yet: set one in the openfsd app, page Voice.");
+        (void)snprintf(t, sizeof t, "%s", T(adapters_voice_window_no_key));
     (void)line(&p, x, p.y, width - c.pad - x, VV_SMALL, v->key[0] ? VV_DIM : VV_WARN, t);
-    w = text_w(&p, VV_SMALL, "Microphone") + S(&p, 8);
-    (void)line(&p, x, p.y + m->height[VV_SMALL] + S(&p, 3), w, VV_SMALL, VV_DIM, "Microphone");
+    w = text_w(&p, VV_SMALL, T(adapters_voice_window_microphone)) + S(&p, 8);
+    (void)line(&p, x, p.y + m->height[VV_SMALL] + S(&p, 3), w, VV_SMALL, VV_DIM, T(adapters_voice_window_microphone));
     b = add(&p, VV_METER, 0, 0, x + w, p.y + m->height[VV_SMALL] + S(&p, 3) + (m->height[VV_SMALL] - S(&p, 8)) / 2, width - c.pad - x - w,
             S(&p, 8), "");
     b->value = vv_level(v->mic);
@@ -375,18 +385,18 @@ size_t vv_build(const vv_state *v, const vlist *l, const vv_metrics *m, int widt
     for (i = 0; i < n; i++)
         station(&p, &c, v, l, order[i]);
     if (n == 0) {
-        block(&p, c.pad, inner, VV_NORMAL, VV_TEXT, "No station yet.");
+        block(&p, c.pad, inner, VV_NORMAL, VV_TEXT, T(adapters_voice_window_no_station));
         p.y += S(&p, 6);
     }
     /* one more */
     x = c.pad;
-    w = text_w(&p, VV_NORMAL, "Frequency") + S(&p, 8);
-    (void)line(&p, x, p.y + (c.button - m->height[VV_NORMAL]) / 2, w, VV_NORMAL, VV_TEXT, "Frequency");
+    w = text_w(&p, VV_NORMAL, T(adapters_voice_window_frequency)) + S(&p, 8);
+    (void)line(&p, x, p.y + (c.button - m->height[VV_NORMAL]) / 2, w, VV_NORMAL, VV_TEXT, T(adapters_voice_window_frequency));
     x += w;
     (void)add(&p, VV_EDIT, VV_ADD_KHZ, 0, x, p.y, c.freq + S(&p, 10), c.button, "");
     x += c.freq + S(&p, 10) + c.gap;
-    w = text_w(&p, VV_NORMAL, "Add") + S(&p, 24);
-    (void)button(&p, VV_ADD, 0, x, p.y, w, c.button, VV_PLAIN, "Add");
+    w = text_w(&p, VV_NORMAL, T(adapters_voice_window_add)) + S(&p, 24);
+    (void)button(&p, VV_ADD, 0, x, p.y, w, c.button, VV_PLAIN, T(adapters_voice_window_add));
     x += w + 2 * c.gap;
     if (v->notice[0] != '\0') {
         w = p.y;
@@ -399,19 +409,20 @@ size_t vv_build(const vv_state *v, const vlist *l, const vv_metrics *m, int widt
     rule(&p, &c);
 
     /* the ATIS */
-    w = text_w(&p, VV_NORMAL, "Choose a recording\xe2\x80\xa6") + S(&p, 16);
-    button(&p, VV_ATIS_FILE, 0, c.pad, p.y, w, c.button, VV_PLAIN, "Choose a recording\xe2\x80\xa6")->disabled = v->atis_on;
+    w = text_w(&p, VV_NORMAL, T(adapters_voice_atis_choose)) + S(&p, 16);
+    button(&p, VV_ATIS_FILE, 0, c.pad, p.y, w, c.button, VV_PLAIN, T(adapters_voice_atis_choose))->disabled = v->atis_on;
     colour = c.pad + w + 2 * c.gap;     /* where the file's name begins */
-    w = widest(&p, VV_NORMAL, "Start", "Stop") + S(&p, 24);
+    w = widest(&p, VV_NORMAL, T(adapters_voice_atis_start), T(adapters_voice_atis_stop)) + S(&p, 24);
     x = width - c.pad - w;
-    button(&p, VV_ATIS_RUN, 0, x, p.y, w, c.button, v->atis_on ? VV_ON : VV_PLAIN, v->atis_on ? "Stop" : "Start")->disabled =
-        !v->atis_on && (v->atis_file[0] == '\0' || v->state < OA_VOICE_READY);
+    button(&p, VV_ATIS_RUN, 0, x, p.y, w, c.button, v->atis_on ? VV_ON : VV_PLAIN,
+           v->atis_on ? T(adapters_voice_atis_stop) : T(adapters_voice_atis_start))
+        ->disabled = !v->atis_on && (v->atis_file[0] == '\0' || v->state < OA_VOICE_READY);
     x -= c.gap + c.freq + S(&p, 10);
     vl_khz_text(v->atis_khz, t);
     add(&p, VV_EDIT, VV_ATIS_KHZ, 0, x, p.y, c.freq + S(&p, 10), c.button, v->atis_khz ? t : "")->disabled = v->atis_on;
-    w = text_w(&p, VV_NORMAL, "on") + S(&p, 4);
+    w = text_w(&p, VV_NORMAL, T(adapters_voice_atis_on_frequency)) + S(&p, 4);
     x -= c.gap + w;
-    (void)line(&p, x, p.y + (c.button - m->height[VV_NORMAL]) / 2, w, VV_NORMAL, VV_TEXT, "on");
+    (void)line(&p, x, p.y + (c.button - m->height[VV_NORMAL]) / 2, w, VV_NORMAL, VV_TEXT, T(adapters_voice_atis_on_frequency));
     if (v->atis_file[0] != '\0')
         (void)snprintf(t, sizeof t, "%s, %u:%02u", v->atis_file, (unsigned)(v->atis_seconds / 60u), (unsigned)(v->atis_seconds % 60u));
     else

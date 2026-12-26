@@ -15,12 +15,18 @@
 #include <stdint.h>
 #include <stdio.h>
 
+#include "core/text.h"
+#include "text/gui.h"
+
 #ifdef _WIN32
 #define PLAT_SEP "\\"
 #else
 #define PLAT_SEP "/"
 #endif
 int plat_is_windows(void);
+/* The language this computer shows its user, a tag ("de-AT"; as it is in the
+ * environment on Linux: "de_AT.UTF-8"). 0, or -1: not known. */
+int plat_language(char *out, size_t cap);
 
 typedef struct plat_proc plat_proc;
 
@@ -64,7 +70,8 @@ int plat_age_s(const char *path, double *age);
  * secret is named by `account` (the launcher uses "NETWORK:CID") under the
  * service "openfsd-client"; `label` is what the store's own window shows.
  * The calls may block briefly (the store may ask the user to unlock it). */
-const char *plat_secret_store(void); /* its name for people, or NULL: none here */
+enum { PLAT_STORE_NONE = 0, PLAT_STORE_KEYCHAIN, PLAT_STORE_WINDOWS, PLAT_STORE_KEYRING };
+int plat_secret_store(void); /* PLAT_STORE_*: which one this computer has */
 int plat_secret_set(const char *account, const char *label, const char *secret); /* 0 or -1 */
 int plat_secret_get(const char *account, char *out, size_t cap); /* 1 found, 0 none, -1 error */
 int plat_secret_delete(const char *account);                     /* 0 (also when there is none) or -1 */
@@ -98,6 +105,8 @@ int plat_list(const char *path, void (*fn)(void *ud, const char *name, int is_di
  * downloads, and on Windows every drive ("C:\\"); those that are there. fn
  * gets a name for people and the path. */
 void plat_places(void (*fn)(void *ud, const char *name, const char *path), void *ud);
+/* The user's home directory. 0 or -1. */
+int plat_home(char *out, size_t cap);
 /* Mark a file executable (POSIX 0755; nothing on Windows). */
 int plat_make_exec(const char *path);
 FILE *plat_fopen(const char *path, const char *mode);
@@ -114,10 +123,7 @@ int plat_open_url(const char *url);
  * message box, since nobody sees its stderr; elsewhere nothing). */
 void plat_alert(const char *title, const char *text);
 /* For it, when no window opens. */
-#define CANNOT_OPEN                                                                                                    \
-    "openfsd can't open its window, because the graphics driver of this computer is missing or broken.\n\n"            \
-    "Install the newest driver from the maker of your graphics card (NVIDIA, AMD or Intel), restart the computer and "  \
-    "open openfsd again."
+#define CANNOT_OPEN T(gui_common_cannot_open_window)
 
 /* ---- a terminal (--sweatbox-cli) ---- */
 

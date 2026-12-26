@@ -8,11 +8,15 @@
 #include <stdlib.h>
 #include "vrc.h"
 #include "core/thread.h"
+#include "text/vrc.h"
 ULONGLONG host_ms = 1000;
 static int fails, checks, enabled = 1, connects, disconnects, connect_rc, sets, real_reads, real_writes, dirty;
 #define OK(c) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 static char log_[1 << 16], S[0x400], NM[0x100], *nm = NM; static oa_msg M[8]; static int nm_; static char T[8][3][256]; static oa_controller C;
 #define HAS(x) (strstr(log_, x) != NULL)
+/* BEFORE and then a text of locale/ */
+static int said(const char *before, const char *text) { char t[1200]; (void)snprintf(t, sizeof t, "%s%s", before, text); return HAS(t); }
+#define NOT_SENT T(vrc_no_frequency)
 static void rec(const char *f, ...) { va_list a; size_t n = strlen(log_); va_start(a, f); vsnprintf(log_ + n, sizeof log_ - n, f, a); va_end(a); strcat(log_, "|"); }
 static void clear(void) { log_[0] = 0; nm_ = 0; memset(M, 0, sizeof M); }
 /* engine and library */
@@ -115,7 +119,7 @@ static void radios(void)
     vatc p;
     memset(&p, 0, sizeof p); p.freq = 118600; p.facility = 4; p.range = 50; p.lat = 53.42; p.lon = -6.27;
     d_own_position(S, &p);
-    oan_client_glue.on_start(); OK(V != NULL && V->poll != NULL && V->announce != NULL && V->no_primary[0] != 0 && V->list_says[0] != 0);
+    oan_client_glue.on_start(); OK(V != NULL && V->poll != NULL && V->announce != NULL && V->no_primary == TR(vrc_voice_no_primary) && V->list_says == TR(vrc_voice_list_says));
     V->poll(); OK(nr == 0 && prim == 118600); /* that window is not there yet */
     p_comms = &comms_; p_settings = &settings_; f_row_rx = c_rx; f_row_tx = c_tx; o_get_int = c_geti; o_get_string = c_get;
     V->poll(); OK(nr == 0);
@@ -172,9 +176,9 @@ int main(void)
     clear(); ev(OA_EV_ONLINE, 0, 0, NULL); OK(HAS("state2>3"));
     { /* no sector file: said once, later, in the client's own words; then a real place */
         vatc p; double zero = 0.0; memset(&p, 0, sizeof p); p.freq = 119550; p.facility = 5; p.range = 150;
-        clear(); d_own_position(S, &p); OK(sets == 1 && C.lat[0] == 0.0); OK(!HAS("No traffic")); posted(); OK(HAS("No traffic is shown yet"));
-        clear(); p.range = 151; p.lat = -70.0; p.lon = 83.0; d_own_position(S, &p); posted(); OK(sets == 2 && C.lat[0] == 0.0 && !HAS("No traffic"));
-        p.lat = p.lon = zero / zero; d_own_position(S, &p); posted(); OK(sets == 2 && C.lat[0] == 0.0 && !HAS("No traffic"));
+        clear(); d_own_position(S, &p); OK(sets == 1 && C.lat[0] == 0.0); OK(!HAS(T(vrc_nowhere))); posted(); OK(HAS(T(vrc_nowhere)));
+        clear(); p.range = 151; p.lat = -70.0; p.lon = 83.0; d_own_position(S, &p); posted(); OK(sets == 2 && C.lat[0] == 0.0 && !HAS(T(vrc_nowhere)));
+        p.lat = p.lon = zero / zero; d_own_position(S, &p); posted(); OK(sets == 2 && C.lat[0] == 0.0 && !HAS(T(vrc_nowhere)));
         p.lat = 0.0; p.lon = -6.27; d_own_position(S, &p); OK(sets == 3 && C.lon[0] == -6.27); /* on the equator is a place */
         sets = 0;
     }
@@ -190,10 +194,10 @@ int main(void)
     clear(); d_text(S, "SWEATBOX", "p"); OK(nm_ == 1 && LAST.dest == OA_TO_PEER && !strcmp(LT[0], "SWEATBOX") && !strcmp(LT[2], "p")); d_text(S, "AAL123", "in 30 cto 28L"); OK(LAST.dest == OA_TO_PEER && !strcmp(LT[0], "AAL123") && !strcmp(LT[2], "in 30 cto 28L"));
     { int f[2] = {119550, 121800}, c = VRC_ATC_CHAT; d_freq_text(S, 2, f, "hi"); OK(LAST.dest == OA_TO_FREQUENCY && LAST.nfreq == 2 && LAST.freq_khz[0] == 119550); d_freq_text(S, 1, &c, "hi"); OK(LAST.dest == OA_TO_ATC_CHAT && LAST.nfreq == 0); }
     { int none = VRC_NO_FREQ, two[2] = {VRC_NO_FREQ, 119550}, was = nm_; /* no primary frequency: said, not lost in silence */
-      clear(); d_freq_text(S, 1, &none, "x"); OK(nm_ == 0 && HAS("err5 Not sent: you have no primary frequency.")); clear(); d_text(S, "@99998", "x"); OK(nm_ == 0 && HAS("Not sent"));
-      clear(); d_freq_text(S, 2, two, "x"); OK(nm_ == 1 && LAST.nfreq == 1 && LAST.freq_khz[0] == 119550 && !HAS("Not sent")); clear(); d_text(S, "@99998&@19550", "x"); OK(nm_ == 1 && LAST.nfreq == 1 && !HAS("Not sent")); (void)was; }
-    { o_radio_text = r_radio; radio_n = 0; clear(); d_radio_text(NULL, str("typed")); OK(nm_ == 0 && HAS("Not sent")); clear(); d_radio_text(NULL, str("")); OK(!HAS("Not sent"));
-      radio_n = 1; clear(); d_radio_text(NULL, str("typed")); OK(nm_ == 1 && LAST.freq_khz[0] == 118600 && !HAS("Not sent")); }
+      clear(); d_freq_text(S, 1, &none, "x"); OK(nm_ == 0 && said("err5 ", NOT_SENT)); clear(); d_text(S, "@99998", "x"); OK(nm_ == 0 && HAS(NOT_SENT));
+      clear(); d_freq_text(S, 2, two, "x"); OK(nm_ == 1 && LAST.nfreq == 1 && LAST.freq_khz[0] == 119550 && !HAS(NOT_SENT)); clear(); d_text(S, "@99998&@19550", "x"); OK(nm_ == 1 && LAST.nfreq == 1 && !HAS(NOT_SENT)); (void)was; }
+    { o_radio_text = r_radio; radio_n = 0; clear(); d_radio_text(NULL, str("typed")); OK(nm_ == 0 && HAS(NOT_SENT)); clear(); d_radio_text(NULL, str("")); OK(!HAS(NOT_SENT));
+      radio_n = 1; clear(); d_radio_text(NULL, str("typed")); OK(nm_ == 1 && LAST.freq_khz[0] == 118600 && !HAS(NOT_SENT)); }
     d_query(S, VQ_ATC, "EIDW_APP"); OK(LAST.op == OA_Q_ATC && LAST.dest == OA_TO_SERVER && LAST.target == 9); d_query(S, VQ_ATC, "EIDW_TWR"); OK(LAST.target == 0 && !strcmp(LT[1], "EIDW_TWR"));
     d_query(S, VQ_PLAN, "EIN123"); OK(LAST.type == OA_MSG_PLAN_REQUEST && !strcmp(LT[1], "EIN123")); d_query(S, VQ_ATIS, "EIDW_TWR"); OK(LAST.op == OA_Q_ATIS && !strcmp(LT[0], "EIDW_TWR")); d_query(S, VQ_CAPS, "SERVER"); OK(LAST.op == OA_Q_CAPS && LAST.dest == OA_TO_SERVER);
     d_reply(S, VQ_REALNAME, "EIN123", "sector"); OK(LAST.type == OA_MSG_REPLY && LAST.argc == 3); d_atis(S, "EIN123", 'T', "line"); OK(LAST.type == OA_MSG_ATIS && LAST.op == 2);
@@ -203,7 +207,7 @@ int main(void)
     { const char *n[] = {"a", "b", NULL}; d_strip(S, "EISN_CTR", "EIN123", 2, n); OK(LAST.op == OA_ATC_STRIP && LAST.argc == 3); }
     { vplan p = {'I', "A320/L", 440, "EIDW", 1200, 0, "35000", "EGLL", 1, 5, 3, 0, "EGKK", "RMK/", "DCT"}; d_amend(S, "EIN123", &p); OK(LAST.type == OA_MSG_FLIGHT_PLAN && LAST.op == 2 && !strcmp(LT[1], "EIN123")); }
     d_kill(S, "EIN123", "why"); OK(LAST.type == OA_MSG_KILL); d_metar(S, "EIDW"); OK(LAST.type == OA_MSG_METAR_REQUEST); d_relief(S, 1); OK(LAST.op == OA_ATC_RELIEF); d_help(S, 0, ""); OK(LAST.op == OA_ATC_HELP_CANCEL);
-    clear(); d_ping(S, "SERVER"); OK(HAS("err5 Your own connection to the network server: 42 ms.")); clear(); d_ping(S, "EIN123"); OK(HAS("cannot measure") && !HAS("42 ms")); clear(); d_ver(S, "EISN_CTR"); d_ob(S, "x"); OK(HAS("which version") && HAS("not available")); OK(nm_ == 0);
+    clear(); d_ping(S, "SERVER"); { char t[240]; text_snprintf(t, sizeof t, T(vrc_command_ping), 42ul); OK(said("err5 ", t)); } clear(); d_ping(S, "EIN123"); OK(HAS(T(vrc_command_ping_other)) && !HAS("42")); clear(); d_ver(S, "EISN_CTR"); d_ob(S, "x"); OK(HAS(T(vrc_command_version)) && HAS(T(vrc_command_not_available))); OK(nm_ == 0);
     /* events */
     clear(); peer(OA_EV_PEER_APPEAR, 3, OA_PILOT, "EIN123", NULL); OK(HAS("pos EIN123 53.42 -6.27 3000 gs180 sq7000 N d-280")); clear(); peer(OA_EV_POSITION, 3, OA_PILOT, "EIN123", NULL); OK(HAS("pos EIN123"));
     clear(); peer(OA_EV_PEER_RENAMED, 3, OA_PILOT, "EIN123_2", "EIN123"); OK(HAS("one EIN123|pos EIN123_2")); clear(); peer(OA_EV_PEER_LEAVE, 3, OA_PILOT, "EIN123_2", NULL); OK(HAS("one EIN123_2"));
@@ -218,10 +222,10 @@ int main(void)
     { oa_msg *m = msg(OA_MSG_ERROR, 0); clear(); m->code = 7; m->text = "No such callsign"; m->target_name = "XX"; go(); OK(HAS("err7 No such callsign [XX]")); m->code = 11; go(); OK(HAS("err5 ")); }
     radios();
     /* a server restart drops nothing */
-    clear(); ev(OA_EV_RECONNECTING, 0, 0, "x"); d_purge(NULL); ev(OA_EV_ONLINE, 0, OA_ONLINE_AGAIN, NULL); OK(!HAS("state")); OK(!HAS("one ")); OK(HAS("title3") && HAS("title2")); OK(HAS("text SERVER>EIDW_APP:Online again.") && HAS("err5 The connection was lost.")); OK(*(int *)(void *)(S + S_STATE) == VST_CONNECTED);
+    clear(); ev(OA_EV_RECONNECTING, 0, 0, "x"); d_purge(NULL); ev(OA_EV_ONLINE, 0, OA_ONLINE_AGAIN, NULL); OK(!HAS("state")); OK(!HAS("one ")); OK(HAS("title3") && HAS("title2")); OK(said("text SERVER>EIDW_APP:", T(vrc_online_again)) && said("err5 ", T(vrc_reconnecting))); OK(*(int *)(void *)(S + S_STATE) == VST_CONNECTED);
     /* the ends */
     d_disconnect(S, -1); OK(disconnects == 1); clear(); ev(OA_EV_OFFLINE, OA_OFF_REQUESTED, 0, ""); OK(HAS("state3>4")); d_disconnect(S, -1); OK(disconnects == 1);
-    clear(); OK(d_connect(S)); { oa_event e; memset(&e, 0, sizeof e); e.type = OA_EV_OFFLINE; e.code = OA_OFF_REFUSED; e.error = 1; e.text = "Callsign in use"; oan_client_glue.on_event(&e); } OK(HAS("This callsign is in use")); OK(HAS("state2>5"));
+    clear(); OK(d_connect(S)); { oa_event e; memset(&e, 0, sizeof e); e.type = OA_EV_OFFLINE; e.code = OA_OFF_REFUSED; e.error = 1; e.text = "Callsign in use"; oan_client_glue.on_event(&e); } OK(said("err5 ", T(vrc_refused_callsign_in_use))); OK(HAS("state2>5"));
     clear(); OK(d_connect(S)); ev(OA_EV_ONLINE, 0, 0, NULL); ev(OA_EV_OFFLINE, OA_OFF_KILLED, 0, "bye"); OK(HAS("one bye") && HAS("state3>4"));
     clear(); connect_rc = -1; OK(!d_connect(S)); OK(HAS("state2>5")); connect_rc = 0;
     /* adapter off: no fallback to the client's own network */
@@ -229,7 +233,7 @@ int main(void)
       *(int *)(void *)(S + S_STATE) = VST_IDLE; clear(); oan_client_glue.on_disabled("x"); OK(!HAS("state"));
       *(int *)(void *)(S + S_STATE) = VST_CONNECTED; clear(); oan_client_glue.on_disabled("x"); OK(HAS("state3>4"));
       *(int *)(void *)(S + S_STATE) = was; }
-    enabled = 0; clear(); { int c = connects; vstr t; unsigned char n[0x100] = {0}; OK(!d_connect(S)); OK(connects == c); OK(HAS("REFUSED")); OK(HAS(">5") && !HAS("callsign cannot")); d_token(NULL, &t); OK(!strcmp(vs(&t), "openfsd")); d_server_list(n); OK(n[NM_SERVERS_READY] == 1); d_wire(S, "#AA%s"); }
+    enabled = 0; clear(); { int c = connects; vstr t; unsigned char n[0x100] = {0}; OK(!d_connect(S)); OK(connects == c); OK(HAS("REFUSED")); OK(HAS(">5") && !HAS(T(vrc_callsign_invalid))); d_token(NULL, &t); OK(!strcmp(vs(&t), "openfsd")); d_server_list(n); OK(n[NM_SERVERS_READY] == 1); d_wire(S, "#AA%s"); }
     { /* the gates' refusals: nothing connects, the seven account keys hold and take nothing, the other settings go on */
         static const char *const SEVEN[] = {"Callsign", "RealName", "CID", "Password", "Server"};
         int c = connects, reads, i; vstr r;

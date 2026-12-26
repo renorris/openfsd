@@ -226,6 +226,8 @@ PY
     mkdir "$t/cfg"
     # install VERSION [ID]: as a client of that release
     install() { build/clients-test --install "$t/cfg" "${2:-vpilot}" "$1"; }
+    # ours KEY: a reason of the client's own (locale/en.toml)
+    ours() { python3 "$here/tests/locale/texts.py" "gui.adapters.$1" || echo "no text $1"; }
     says() { checks=$((checks + 1)); install "${@:3}" >"$t/log" 2>&1 || true; grep -qF -- "$2" "$t/log" || { echo "FAIL $1: does not say \"$2\""; sed 's/^/    /' "$t/log"; fails=$((fails + 1)); }; }
     here() { [ "$(cat "$t/adapters/$1/current")" = "$2" ] && [ -s "$t/adapters/$1/$2/$3" ]; }
     says "the first press" "installed 1.0.0, works with 1.0 1.1" v1.0.0
@@ -233,20 +235,20 @@ PY
     says "after the client's update" "installed 1.1.0-rc.1, works with" v1.1.0-rc.1
     ok "the update's is there" here vpilot 1.1.0-rc.1 OpenfsdVpilot.exe
     says "an older client, installed again" "installed 1.0.0, works with" v1.0.0
-    says "a client built from source" "built from source" dev vrc
-    says "a release without adapters" "this release of the openfsd client has no adapters" v0.9.0 vrc
+    says "a client built from source" "$(ours from_source)" dev vrc
+    says "a release without adapters" "$(ours release_has_none)" v0.9.0 vrc
     says "one that is not on the list" "installed 1.0.0" v1.0.0 vrc
     cp -R "$www/v1.0.0" "$www/v1.2.0"
-    says "the list of another release" "list of adapters is damaged" v1.2.0
+    says "the list of another release" "$(ours list_damaged)" v1.2.0
     ok "a release to damage" put v1.3.0
     printf x | dd of="$www/v1.3.0/openfsd-adapter-vpilot-windows-x86_64.zip" bs=1 seek=300 conv=notrunc 2>/dev/null
-    says "a package that was changed" "the download was damaged" v1.3.0
+    says "a package that was changed" "$(ours damaged)" v1.3.0
     sed -i.bak 's/ 1.3.0 / 1.4.0 /' "$www/v1.3.0/$list"
     rm -r "$t/cfg/update" # the good one, kept from before
-    says "a list that was changed" "list of adapters is damaged" v1.3.0 vrc
+    says "a list that was changed" "$(ours list_damaged)" v1.3.0 vrc
     ok "nothing of these was installed" here vpilot 1.0.0 OpenfsdVpilot.exe
     kill "$server"; wait "$server" 2>/dev/null || true; server=
-    says "no network" "openfsd's downloads cannot be reached" v1.1.0-rc.1.dev.7 vrc
+    says "no network" "$(ours unreachable)" v1.1.0-rc.1.dev.7 vrc
 else
     echo "FAIL no build/clients-test"; fails=$((fails + 1))
 fi

@@ -15,6 +15,11 @@
 #include "../../adapters/native/scan.h"
 #include "../../adapters/native/wire.h"
 #include "core/json.h"
+#include "text/adapters.h"
+
+/* A text of locale/ with its values. */
+static char filled[600];
+#define FILLED(...) ((void)text_snprintf(filled, sizeof filled, __VA_ARGS__), filled)
 
 /* ---- patterns ------------------------------------------------------------ */
 
@@ -264,7 +269,7 @@ static void test_resolve(int ptr)
 
     /* code patterns: once, none, twice, cut off at the end of the section, only in code */
     T_EQ_INT(resolve(&m, by_code, "55 8B EC", OAN_HOOK_INLINE), 0);
-    T_EQ_STR(why, "spot: step 1: not found");
+    T_EQ_STR(why, FILLED(T(adapters_fit_step_not_found), "spot", 1u));
     memcpy(m.p + DATA + 0x20, fn, sizeof fn);
     T_EQ_INT(resolve(&m, by_code, "55 8B EC", OAN_HOOK_INLINE), 0);
     memcpy(m.p + TEXT + 0x1000 - 4, fn, 4); /* 0x11 would be the next section's first byte */
@@ -278,12 +283,12 @@ static void test_resolve(int ptr)
     T_EQ_INT(resolve(&m, by_fwd, "C3", OAN_HOOK_NONE), TEXT + 0x110);
     T_EQ_INT(resolve(&m, by_fwd_short, "C3", OAN_HOOK_NONE), 0);
     T_EQ_INT(resolve(&m, by_code, "55 8B EC 91", OAN_HOOK_INLINE), 0);
-    T_EQ_STR(why, "spot: other bytes there than expected");
+    T_EQ_STR(why, FILLED(T(adapters_fit_other_bytes), "spot"));
     T_EQ_INT(resolve(&m, by_code, NULL, OAN_HOOK_INLINE), 0);
-    T_EQ_STR(why, "spot: gives no expected bytes");
+    T_EQ_STR(why, FILLED(T(adapters_fit_no_expected), "spot"));
     memcpy(m.p + TEXT + 0x300, fn, sizeof fn);
     T_EQ_INT(resolve(&m, by_code, "55 8B EC", OAN_HOOK_INLINE), 0);
-    T_EQ_STR(why, "spot: found 2 times, not once");
+    T_EQ_STR(why, FILLED(T(adapters_fit_found_times), "spot", 2u));
     memset(m.p + TEXT + 0x300, 0xcc, sizeof fn);
 
     /* data, symbols, anchors */
@@ -291,7 +296,7 @@ static void test_resolve(int ptr)
     memcpy(m.p + HIDDEN + 0x40, "\xde\xad\xbe\xef", 4); /* not looked at */
     T_EQ_INT(resolve(&m, by_data, "DE AD", OAN_HOOK_NONE), DATA + 0x40);
     T_EQ_INT(resolve(&m, by_data, "DE AD", OAN_HOOK_INLINE), 0);
-    T_EQ_STR(why, "spot: not in code");
+    T_EQ_STR(why, FILLED(T(adapters_fit_not_in_code), "spot"));
     wptr(&m, DATA + 0x48, m.base + TEXT + 0x100);
     T_EQ_INT(resolve(&m, by_ptr, "55 8B", OAN_HOOK_INLINE), TEXT + 0x100);
     T_EQ_INT(resolve(&m, by_symbol, NULL, OAN_HOOK_INLINE), TEXT + 0x10);
@@ -306,7 +311,7 @@ static void test_resolve(int ptr)
     memcpy(m.p + DATA + 0x60, "Hello", 6);
     memcpy(m.p + DATA + 0x70, "Hello there", 12); /* another text: the NUL counts */
     T_EQ_INT(resolve(&m, by_string, "55", OAN_HOOK_INLINE), 0);
-    T_EQ_STR(why, "spot: step 2: not found");
+    T_EQ_STR(why, FILLED(T(adapters_fit_step_not_found), "spot", 2u));
     refer(&m, TEXT + 0x108, DATA + 0x60, 0);
     T_EQ_INT(resolve(&m, by_string, "55", OAN_HOOK_INLINE), TEXT + 0x100);
     refer(&m, TEXT + 0x120, DATA + 0x60, 0); /* a second use in the same function is the same function */
@@ -314,7 +319,7 @@ static void test_resolve(int ptr)
     memcpy(m.p + TEXT + 0x200, fn, 3);
     refer(&m, TEXT + 0x208, DATA + 0x60, 0);
     T_EQ_INT(resolve(&m, by_string, "55", OAN_HOOK_INLINE), 0); /* in another one it is not */
-    T_EQ_STR(why, "spot: found 2 times, not once");
+    T_EQ_STR(why, FILLED(T(adapters_fit_found_times), "spot", 2u));
     memset(m.p + TEXT + 0x200, 0xcc, 16);
     memcpy(m.p + DATA + 0x90, "W\0i\0d\0e\0\0", 10);
     refer(&m, TEXT + 0x142, DATA + 0x90, 1); /* an instruction with a byte after the operand */
@@ -344,7 +349,7 @@ static void test_resolve(int ptr)
     T_EQ_INT(resolve(&m, by_ordinal, NULL, OAN_HOOK_POINTER), DATA + 0x4c0);
     T_EQ_INT(resolve(&m, by_no_import, NULL, OAN_HOOK_POINTER), 0);
     T_EQ_INT(resolve(&m, by_bad_import, NULL, OAN_HOOK_POINTER), 0);
-    T_EQ_STR(why, "spot: step 1: not library!name");
+    T_EQ_STR(why, FILLED(T(adapters_fit_step_import), "spot", 1u));
     w32(m.p + DATA + 0x400, 0xfffffff0u); /* a table that points nowhere */
     T_EQ_INT(resolve(&m, by_import, NULL, OAN_HOOK_POINTER), 0);
 
@@ -386,7 +391,7 @@ static void test_resolve(int ptr)
     T_EQ_INT(resolve(&m, bad_pattern, "55", 0), 0);
     T_EQ_INT(resolve(&m, by_code, "nonsense", 0), 0);
     T_EQ_INT(resolve(&m, by_much, "CC", 0), 0);
-    T_EQ_STR(why, "spot: step 1: too many matches");
+    T_EQ_STR(why, FILLED(T(adapters_fit_step_too_many), "spot", 1u));
     free(m.p);
 }
 
@@ -427,30 +432,33 @@ static int parse(const char *const *args, oan_opts *o)
 
 static void test_options(void)
 {
+    static const char *const own[TEXT_LANGS] = {"You find it at example.com."};
+    const char *newer = T(adapters_launch_unsupported_newer);
     oan_opts o;
-    char text[300];
+    char text[600], works[300], two[60];
     oan_product p;
     T_CASE("adapter_native options");
     T_EQ_INT(parse(ARGS("--headless", "--no-dialogs", "--join", "openfsd://h:1#k", "--state", "C:\\s", "--p2p", "group", "--p2p-group",
                         "AB", "--cid", "1000001", "--name", "A B", "--network", "Net", "--client", "D:\\c", "--password-stdin",
-                        "--hold", "0", "--voice", "C:\\u\\voice.conf", "--", "-x", "--join"), &o), 0);
+                        "--hold", "0", "--voice", "C:\\u\\voice.conf", "--language", "pt-BR", "--", "-x", "--join"), &o), 0);
     T_ASSERT(o.headless && o.no_dialogs && o.password_stdin && !o.no_prepare);
     T_EQ_STR(o.voice, "C:\\u\\voice.conf");
+    T_EQ_STR(o.language, "pt-BR");
     T_EQ_INT(o.p2p, OA_P2P_GROUP);
     T_EQ_INT(o.cid, 1000001);
     T_EQ_INT(o.hold_s, 0);
-    T_EQ_INT(o.rest, 25);
+    T_EQ_INT(o.rest, 27);
     T_EQ_INT(parse(ARGS("--headless", "--no-prepare"), &o), 0);
     T_ASSERT(o.headless && o.no_prepare);
     T_EQ_INT(parse(ARGS("--headless"), &o), 0);
-    T_ASSERT(o.p2p == OA_P2P_UNSET && o.hold_s == 60 && o.join == NULL && o.voice == NULL && o.rest == 2);
+    T_ASSERT(o.p2p == OA_P2P_UNSET && o.hold_s == 60 && o.join == NULL && o.voice == NULL && o.language == NULL && o.rest == 2);
     T_EQ_INT(parse(ARGS("--cid", "0"), &o), -1);
     T_EQ_INT(parse(ARGS("--cid", "12x"), &o), -1);
     T_EQ_INT(parse(ARGS("--cid", "99999999999"), &o), -1);
     T_EQ_INT(parse(ARGS("--hold", "-1"), &o), -1);
     T_EQ_INT(parse(ARGS("--p2p", "maybe"), &o), -1);
     T_EQ_INT(parse(ARGS("--join"), &o), -1);
-    T_EQ_STR(why, "--join needs a value");
+    T_EQ_STR(why, FILLED(T(adapters_launch_option_no_value), "--join"));
     T_EQ_INT(parse(ARGS("--password", "x"), &o), -1); /* there is no such option, on purpose */
     T_EQ_INT(parse(ARGS("--", "-HOST"), &o), -1);
     T_EQ_INT(parse(ARGS("--", "--host=a"), &o), -1);
@@ -459,17 +467,17 @@ static void test_options(void)
 
     p = product(1);
     oan_unsupported_text(&p, text, sizeof text);
-    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with version 1.0. "
-                    "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
-    p.unsupported = "You find it at example.com.";
+    (void)text_snprintf(works, sizeof works, TN(adapters_launch_unsupported, 1), "Example", "1.0");
+    T_EQ_STR(text, FILLED("%s %s", works, newer));
+    p.unsupported = own;
     oan_unsupported_text(&p, text, sizeof text);
-    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with version 1.0. "
-                    "You find it at example.com. "
-                    "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
+    T_EQ_STR(text, FILLED("%s %s %s", works, own[TEXT_ENGLISH], newer));
     p = product(3);
     oan_unsupported_text(&p, text, sizeof text);
-    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with versions 1.0, 1.1 and 2.0. "
-                    "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
+    (void)text_snprintf(two, sizeof two, T(adapters_launch_versions_more), "1.0", "1.1");
+    (void)text_snprintf(works, sizeof works, TN(adapters_launch_unsupported, 3), "Example",
+                        FILLED(T(adapters_launch_versions_last), two, "2.0"));
+    T_EQ_STR(text, FILLED("%s %s", works, newer));
 }
 
 static void quoted(const char *arg, const char *want)
@@ -514,6 +522,8 @@ static void test_settings(void)
     (void)snprintf(s.name, sizeof s.name, "A \\ B");
     (void)snprintf(s.network, sizeof s.network, "Net");
     (void)snprintf(s.voice, sizeof s.voice, "C:\\Users\\J\xc3\xbcrgen\\voice.conf");
+    (void)snprintf(s.language, sizeof s.language, "zh-Hant-TW");
+    s.language_chosen = 1;
     memset(s.password, '"', OAN_PASSWORD_MAX); /* the longest, all of it escaped */
     s.p2p = OA_P2P_UNSET;
     s.hold_s = 60;
@@ -758,7 +768,7 @@ static void test_kinds(void)
     t[1].kind = 0; /* forgotten: every one is named */
     t[2].kind = 0;
     T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
-    T_EQ_STR(names, "neither a gate with a refusal nor a pass: pass, gate");
+    T_EQ_STR(names, FILLED(T(adapters_fit_neither), "pass, gate"));
     T_EQ_INT(oan_check_kinds(t, 5, small, sizeof small), -1); /* cut, not overrun */
     T_EQ_INT(strlen(small), sizeof small - 1u);
     t[1].kind = OAN_PASS;

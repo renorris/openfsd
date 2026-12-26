@@ -21,6 +21,9 @@
 #include "ui_int.h"
 #include "wire.h"
 
+#include "core/text.h"
+#include "text/adapters.h"
+
 #define SETS 16u
 #define TITLES 8u
 #define LABEL_ID 0x6f00     /* ids of added labels: above what resource editors give out */
@@ -141,8 +144,9 @@ HWND oan_ui_control(HWND dialog, const oan_ctl *c)
     match m = find_control(dialog, c);
     if (m.count == 1)
         return m.found;
-    oan_log("ui: control %d: %s", c->id,
-            m.count > 1 ? "there more than once" : m.same_id > 0 ? "not what was expected" : "not there");
+    oan_log(m.count > 1     ? TE(adapters_window_log_control_twice)
+            : m.same_id > 0 ? TE(adapters_window_log_control_other)
+                            : TE(adapters_window_log_control_missing), c->id);
     return NULL;
 }
 
@@ -213,7 +217,7 @@ static void hide(HWND h)
     (void)EnableWindow(h, FALSE);
     (void)ShowWindow(h, SW_HIDE);
     if (subclass(h, hidden_proc) != 0)
-        oan_log("ui: control %d may come back", GetDlgCtrlID(h));
+        oan_log(TE(adapters_window_log_control_may_return), GetDlgCtrlID(h));
 }
 
 /* ---- one dialog ---------------------------------------------------------- */
@@ -426,7 +430,7 @@ static void apply(HWND dialog, const oan_ui_dialog *d)
             if (after != NULL && after != h)
                 (void)SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             else
-                oan_log("ui: %s: control %d is not there", d->name, e->other);
+                oan_log(TE(adapters_window_log_no_control), d->name, e->other);
             break;
         }
         case OAN_UI_FOCUS: focus = h; break;
@@ -438,7 +442,7 @@ static void apply(HWND dialog, const oan_ui_dialog *d)
                     (void)SendMessageW(v->h[k], BM_SETSTYLE, BS_PUSHBUTTON, TRUE);
             (void)SendMessageW(h, BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE);
             break;
-        default: oan_log("ui: %s: unknown change %d", d->name, e->op); break;
+        default: oan_log(TE(adapters_window_log_unknown_change), d->name, e->op); break;
         }
     }
     /* The dialog first: a client that lays out its controls when the size changes has done it by then. */
@@ -500,7 +504,7 @@ static void refuse_dialog(HWND dialog, const oan_ui_dialog *d)
     (void)SetLayeredWindowAttributes(dialog, 0, 0, LWA_ALPHA);
     (void)EnableWindow(dialog, FALSE);
     cancel(dialog);
-    oan_log("ui: %s is not opened: the adapter is off", d->name);
+    oan_log(TE(adapters_window_log_not_opened), d->name);
     oan_refused();
 }
 
@@ -555,7 +559,7 @@ void oan_ui_off(void)
     }
     if (any) {
         oan_kick();
-        oan_log("ui: an open window for connecting is closed: the adapter is off");
+        oan_log(TE(adapters_window_log_closed));
         oan_refused();
     }
 }
@@ -595,7 +599,7 @@ static void dialog_opened(HWND dialog)
             apply(dialog, d);
             if (d->opened != NULL)
                 d->opened(dialog);
-            oan_log("ui: adapted %s", d->name);
+            oan_log(TE(adapters_window_log_adapted), d->name);
             if (!oan_enabled()) /* turned off meanwhile: oan_ui_off may have come too early */
                 oan_ui_off();
             return;
@@ -651,7 +655,7 @@ static void check_title(HWND h)
             return;
         if (subclass(h, title_proc) != 0) {
             (void)RemovePropW(h, title_prop);
-            oan_log("ui: the title of a window cannot be kept");
+            oan_log(TE(adapters_window_log_title));
             return;
         }
         if (IsWindowUnicode(h)) {
@@ -764,7 +768,7 @@ void oan_ui_thread(void)
         if (h != NULL)
             (void)TlsSetValue(hooked_tls, h);
         else
-            oan_log("ui: no window hook (error %lu)", GetLastError());
+            oan_log(TE(adapters_window_log_no_hook), (unsigned)GetLastError());
     }
     SetLastError(err);
 }
@@ -813,6 +817,6 @@ int oan_dialogs_adapt(const oan_ui_dialog *d, size_t n)
     }
     ReleaseSRWLockExclusive(&lock);
     if (r != 0)
-        oan_log("ui: the client's dialogs stay as they are");
+        oan_log(TE(adapters_window_log_not_adapted));
     return r;
 }

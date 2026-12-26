@@ -11,12 +11,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/text.h"
 #include "guard_lib.h"
+#include "text/adapters.h"
 
 /* ---- host.c's part ------------------------------------------------------- */
 
 static volatile LONG off, closed;
-static char why_off[300];
+static char why_off[400];
 
 void oan_log(const char *fmt, ...)
 {
@@ -65,14 +67,33 @@ static int ask(int what, void *arg)
     return r;
 }
 
-static void is_off(const char *where)
+/* Whether why_off is this text of locale/, whatever its values are: its pieces, in their order. */
+static int is_text(const char *text)
+{
+    char t[400], *p = t;
+    const char *at = why_off;
+    size_t n;
+    (void)snprintf(t, sizeof t, text, "\n", "\n");
+    for (; *p != '\0'; p += n) {
+        n = strcspn(p, "\n");
+        if (p[n] != '\0')
+            p[n++] = '\0';
+        if ((at = strstr(at, p)) == NULL)
+            return 0;
+        at += strlen(p);
+    }
+    return 1;
+}
+
+/* fault: the reason that is expected, a text; where: something it has to say besides. */
+static void is_off(const char *fault, const char *where)
 {
     int i;
     for (i = 0; i < 100 && off == 0; i++)
         Sleep(20);
     check(off && closed && oan_lib_gone(), "the adapter is off, its gates are closed");
     printf("     %s\n", why_off);
-    check(strncmp(why_off, "fault 0xC00000", 14) == 0, "the reason is a fault");
+    check(is_text(fault) && strstr(why_off, "0xC00000") != NULL, "the reason is a fault");
     check(strstr(why_off, where) != NULL, "the reason says where");
 }
 
@@ -81,7 +102,7 @@ enum { WORKS, HANDLED, PLAIN, LOCKED, SLIM, SYSTEM, OVERFLOW, JOINED, HERE, HERE
 
 static int run(int c)
 {
-    static const char ours[] = "guard-lib.dll", thread[] = "in a thread of the library";
+    static const char ours[] = "guard-lib.dll", here[] = TE(adapters_off_fault), thread[] = TE(adapters_off_fault_library);
     DWORD t0;
     void *s;
     if (oan_guard_init(GetModuleHandleW(NULL)) != 0)
@@ -107,8 +128,7 @@ static int run(int c)
         break;
     case PLAIN:
         lib_begin(AT_PLAIN, 100);
-        is_off(ours);
-        check(strstr(why_off, thread) != NULL, "the reason says whose thread");
+        is_off(thread, ours); /* and whose thread */
         check(ask(ASK, NULL) == -1, "the library is not asked any more");
         lib_begin(AT_NOTHING, 0); /* not in a guard: no thread, and no waiting for it either */
         check(lib_ask() == 42, "outside a guard a lock is had, not waited for");
@@ -122,33 +142,33 @@ static int run(int c)
     case LOCKED: /* the client waits for the lock at that moment */
         lib_begin(AT_LOCKED, 300);
         check(ask(ASK, NULL) == -1, "the client comes out of the wait");
-        is_off(ours);
+        is_off(thread, ours);
         check(ask(ASK, NULL) == -1, "and is not held up again");
         break;
     case SLIM:
         lib_begin(AT_SLIM, 300);
         check(ask(ASK_SLIM, NULL) == -1, "the client comes out of the wait");
-        is_off(ours);
+        is_off(thread, ours);
         break;
     case SYSTEM: /* in a function the library called */
         lib_begin(AT_SYSTEM, 0);
-        is_off(thread);
+        is_off(thread, "0xC00000");
         break;
     case OVERFLOW:
         lib_begin(AT_OVERFLOW, 0);
-        is_off(thread);
+        is_off(thread, "0xC00000");
         break;
     case JOINED: /* the client waits for a thread of the library, and that one for ever */
         s = lib_sleeper();
         lib_begin(AT_PLAIN, 300);
         check(ask(JOIN, s) == -1, "the client comes out of the wait");
         check(WaitForSingleObject(s, 3000) == WAIT_OBJECT_0, "the library's other threads end");
-        is_off(ours);
+        is_off(thread, ours);
         break;
     case HERE:
     case HERE_LOCKED: /* on the client's own thread, inside the library */
         check(ask(c == HERE ? FAULT : FAULT_LOCKED, NULL) == -1, "the fault is caught");
-        is_off(ours);
+        is_off(here, ours);
         check(ask(ASK, NULL) == -1, "the library is not asked any more");
         lib_ask(); /* and has no lock left behind */
         break;

@@ -19,6 +19,7 @@
 #include <string.h>
 
 #include "glue.h"
+#include "text/euroscope.h"
 #include "winutil.h"
 
 enum { CURL_URL = 10002, CURL_WRITEDATA = 10001, CURL_WRITEFUNCTION = 20011, CURL_CODE = 0x200002 };
@@ -59,14 +60,14 @@ void es_web_no_new_version(void)
     uint8_t *data = es_service_early(ES_CHAT);
     if (data && !data[ES_CHAT_VERSION_ASKED]) {
         data[ES_CHAT_VERSION_ASKED] = 1;
-        oan_log("the program does not look for a newer version of itself");
+        oan_log(TE(euroscope_log_no_version_check));
     }
 }
 
 int OAN_CDECL d_sentry_init(void *options)
 {
     (void)options;
-    oan_log("crash reports to the vendor are off");
+    oan_log(TE(euroscope_log_no_crash_reports));
     return 1;
 }
 int OAN_CDECL r_sentry_init(void *options) { return d_sentry_init(options); }

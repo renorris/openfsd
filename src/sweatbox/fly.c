@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "sweatbox/internal.h"
+#include "text/sweatbox.h"
 
 double roll_rate(const ac *c)
 {
@@ -296,7 +297,7 @@ static void spot_step(sbx_sim *s, ac *c)
         if (park >= 0)
             ground_parked(s, c, park);
         else
-            sim_report(s, c, "On the ground.");
+            sim_report(s, c, "%s", TL(s->cfg.lang, sweatbox_report_on_the_ground));
     }
 }
 
@@ -348,7 +349,7 @@ void fly_step(sbx_sim *s, ac *c)
         double d = sbx_xy_dist(c->p, c->aim), e = sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim));
         if (d < ac_fps(c) * 1.5 || (d < ac_fps(c) * 4.0 && fabs(e) > 80.0)) {
             fly_heading(c, c->pub.hdg, 0);
-            sim_report(s, c, "Passed the point, flying heading %03.0f.", to_mag(s, c->pub.hdg));
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_passed_point), to_mag(s, c->pub.hdg));
         } else if (!turn_leads_to(c, c->aim, e < 0.0 ? -1.0 : 1.0)) {
             e = 0.0; /* too close beside it: away from it first, then back */
         }

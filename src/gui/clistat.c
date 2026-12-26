@@ -9,6 +9,7 @@
 #include "core/json.h"
 #include "core/slice.h"
 #include "gui/model.h"
+#include "text/gui.h"
 
 /* The bytes of the character at p, or 0: not UTF-8. */
 static size_t char_len(const unsigned char *p)
@@ -28,7 +29,7 @@ static void say(const json_tok *t, char out[GCS_SAY_MAX], const char *unreadable
     const unsigned char *p = (const unsigned char *)z;
     size_t n = 0, m;
     if (json_string(t, z, sizeof z) != 0) {
-        memcpy(out, unreadable, strlen(unreadable) + 1u);
+        text_snprintf(out, GCS_SAY_MAX, "%s", unreadable);
         return;
     }
     for (; *p; p += m > 0 ? m : 1u) {
@@ -63,6 +64,7 @@ int gcs_parse(gcs_file *f, const char *text, size_t n)
     if (nt <= 0 || t[0].kind != JSON_OBJECT)
         return -1;
     f->have = 1;
+    f->updates_told = -1;
     if ((k = json_get(t, 0, "client_connected")) >= 0)
         (void)json_bool(&t[k], &f->client_connected);
     if ((k = json_get(t, 0, "online")) >= 0)
@@ -74,7 +76,9 @@ int gcs_parse(gcs_file *f, const char *text, size_t n)
     if ((k = json_get(t, 0, "callsign")) >= 0 && json_string(&t[k], f->callsign, sizeof f->callsign) != 0)
         f->callsign[0] = '\0';
     if ((k = json_get(t, 0, "error")) >= 0)
-        say(&t[k], f->error, "It stopped with an error.");
+        say(&t[k], f->error, T(gui_clients_error_unreadable));
+    if ((k = json_get(t, 0, "updates_told")) >= 0 && json_bool(&t[k], &f->updates_told) != 0)
+        f->updates_told = -1;
     if ((k = json_get(t, 0, "preparing")) >= 0)
         (void)json_bool(&t[k], &f->preparing);
     if ((k = json_get(t, 0, "message")) >= 0)
@@ -92,70 +96,67 @@ int gcs_parse(gcs_file *f, const char *text, size_t n)
     return 0;
 }
 
+#define NAMED_MAX 128u
 /* "vPilot 3.12.1", or the name alone */
-static void named(gm_str *s, const gcs_in *in)
+static const char *named(const gcs_in *in, char out[NAMED_MAX])
 {
-    gm_str_puts(s, in->a->name);
-    if (in->version[0]) {
-        gm_str_putc(s, ' ');
-        gm_str_puts(s, in->version);
-    }
+    if (in->version[0])
+        text_snprintf(out, NAMED_MAX, "%s %s", in->a->name, in->version);
+    else
+        text_snprintf(out, NAMED_MAX, "%s", in->a->name);
+    return out;
 }
 
 /* "3.12.1 3.12.2" as "3.12.1 and 3.12.2" */
-void gcs_versions(gm_str *s, const char *list)
+void gcs_versions(const char *list, char out[GCS_VERSIONS_MAX])
 {
-    size_t left = 0, i;
-    const char *p;
-    for (p = list; *p;) {
-        size_t n = strcspn(p, " ");
-        left += n > 0;
+    char so_far[GCS_VERSIONS_MAX], one[64];
+    const char *p = list;
+    int i;
+    out[0] = '\0';
+    while (*p == ' ')
+        p++;
+    for (i = 0; *p; i++) {
+        size_t n = strcspn(p, " "), k = n < sizeof one ? n : sizeof one - 1u;
+        memcpy(one, p, k);
+        one[k] = '\0';
         p += n;
         while (*p == ' ')
             p++;
-    }
-    for (i = 0, p = list; *p; i++) {
-        size_t n = strcspn(p, " ");
-        if (i > 0)
-            gm_str_puts(s, i + 1u == left ? " and " : ", ");
-        gm_str_putn(s, p, n);
-        p += n;
-        while (*p == ' ')
-            p++;
+        memcpy(so_far, out, sizeof so_far);
+        if (i == 0)
+            text_snprintf(out, GCS_VERSIONS_MAX, "%s", one);
+        else
+            text_snprintf(out, GCS_VERSIONS_MAX, *p ? T(gui_clients_list_more) : T(gui_clients_list_and), so_far, one);
     }
 }
 
-static void unsupported(gm_str *s, const gcs_in *in, const char *said)
+/* said: the adapter's own words, or "" */
+static void unsupported(gcs_out *out, const gcs_in *in, const char *said)
 {
-    static const char more[] = "A new adapter installs by itself as soon as there is one.";
+    const char *more = in->looking ? T(gui_clients_looking) : T(gui_clients_adapter_comes);
+    char client[NAMED_MAX], versions[GCS_VERSIONS_MAX];
+    size_t n;
     if (in->version[0] && in->supports[0] && gad_version_listed(in->version, in->supports) && !in->looking) {
         /* the right version, but not the file its makers publish: patched for an
            older openfsd server, most likely */
-        gm_str_puts(s, "This copy of ");
-        gm_str_puts(s, in->a->name);
-        gm_str_puts(s, " has been changed, and openfsd starts only the original: install ");
-        named(s, in);
-        gm_str_puts(s, " again from its own website");
+        text_snprintf(out->text, sizeof out->text, T(gui_clients_changed), in->a->name, named(in, client));
         return;
     }
-    if (said[0]) { /* the adapter's own words: they may say where to get a version that works */
-        gm_str_puts(s, said);
-        if (in->looking || strstr(said, "by itself") == NULL) { /* some end with that themselves */
-            gm_str_putc(s, ' ');
-            gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
-        }
-        return;
+    if (said[0]) { /* they may say where to get a version that works */
+        int told = in->file.updates_told >= 0 ? in->file.updates_told : in->a->tells_updates;
+        text_snprintf(out->text, sizeof out->text, "%s", said);
+        if (told && !in->looking)
+            return;
+    } else if (in->supports[0]) {
+        gcs_versions(in->supports, versions);
+        text_snprintf(out->text, sizeof out->text, T(gui_clients_unsupported_knows), named(in, client), in->a->name,
+                      versions);
+    } else {
+        text_snprintf(out->text, sizeof out->text, T(gui_clients_unsupported), named(in, client));
     }
-    named(s, in);
-    gm_str_puts(s, " is not supported yet");
-    if (in->supports[0]) {
-        gm_str_puts(s, ": openfsd works with ");
-        gm_str_puts(s, in->a->name);
-        gm_str_putc(s, ' ');
-        gcs_versions(s, in->supports);
-    }
-    gm_str_puts(s, ". ");
-    gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
+    n = strlen(out->text);
+    text_snprintf(out->text + n, sizeof out->text - n, " %s", more);
 }
 
 int gcs_live(const gcs_file *f, int proc)
@@ -164,7 +165,7 @@ int gcs_live(const gcs_file *f, int proc)
 }
 
 size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *cid, const char *state,
-                const char *network, const char *client_dir, const char *voice)
+                const char *network, const char *client_dir, const char *voice, const char *language)
 {
     size_t m = 0;
     if (cap < GCS_ARGS_MAX)
@@ -199,6 +200,10 @@ size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *ci
         argv[m++] = "--voice";
         argv[m++] = voice;
     }
+    if (language[0]) {
+        argv[m++] = "--language";
+        argv[m++] = language;
+    }
     argv[m++] = "--password-stdin";
     argv[m] = NULL;
     return m;
@@ -219,40 +224,76 @@ int gcs_window_step(gcs_window *w, int found, int in_front)
     return found > 0 && in_front;
 }
 
-static void starting(const gcs_in *in, gcs_out *out, gm_str *s)
+/* The row's line: a text with what is put into it, or one as it is. */
+#define SAY(key, ...) text_snprintf(out->text, sizeof out->text, T(key), __VA_ARGS__)
+#define SAY_AS(z) text_snprintf(out->text, sizeof out->text, "%s", (z))
+
+static void starting(const gcs_in *in, gcs_out *out)
 {
     out->state = GCS_STARTING;
-    gm_str_puts(s, "Starting ");
-    gm_str_puts(s, in->a->name);
-    gm_str_puts(s, "\xe2\x80\xa6");
-    if (in->since_start >= GCS_SLOW_S)
-        gm_str_puts(s, " The first start can take longer.");
+    text_snprintf(out->text, sizeof out->text,
+                  in->since_start >= GCS_SLOW_S ? T(gui_clients_starting_slow) : T(gui_clients_starting), in->a->name);
+}
+
+/* The client is open, and in->on is the network it is on when the page shows another. */
+static void open_text(const gcs_in *in, gcs_out *out)
+{
+    const char *name = in->a->name, *on = in->on;
+    const gcs_file *f = &in->file;
+    char callsign[4u * sizeof f->callsign];
+    gm_str s;
+    gm_str_init(&s, callsign, sizeof callsign);
+    gm_str_text(&s, f->callsign, strlen(f->callsign));
+    if (f->online && f->callsign[0]) {
+        if (on[0])
+            SAY(gui_clients_online_as_on, callsign, on);
+        else
+            SAY(gui_clients_online_as, callsign);
+    } else if (f->online) {
+        if (on[0])
+            SAY(gui_clients_online_on, on);
+        else
+            SAY_AS(T(gui_clients_online));
+    } else if (f->reconnecting) {
+        if (on[0])
+            SAY(gui_clients_reconnecting_on, on);
+        else
+            SAY_AS(T(gui_clients_reconnecting));
+    } else if (f->client_connected) {
+        if (on[0])
+            SAY(gui_clients_signing_in_on, on);
+        else
+            SAY_AS(T(gui_clients_signing_in));
+    } else if (in->a->kind == GAD_ATC) {
+        if (on[0])
+            SAY(gui_clients_open_controller_on, name, on);
+        else
+            SAY(gui_clients_open_controller, name);
+    } else if (on[0]) {
+        SAY(gui_clients_open_pilot_on, name, on);
+    } else {
+        SAY(gui_clients_open_pilot, name);
+    }
 }
 
 /* What there is to say about voice, after "Online as EIN123". */
-static void voice_words(const gcs_file *f, gcs_out *out, gm_str *s)
+static void voice_words(const gcs_file *f, gcs_out *out)
 {
+    char online[sizeof out->text];
+    memcpy(online, out->text, sizeof online);
     switch (f->voice) {
-    case GCS_VOICE_NONE: gm_str_puts(s, ". This network has no voice"); break;
-    case GCS_VOICE_ELSEWHERE:
-        gm_str_puts(s, ". Another program here has the voice of this account: close it to use voice in this one");
-        out->warn = 1;
-        break;
-    case GCS_VOICE_LISTEN: gm_str_puts(s, ". Voice: you hear others, and can talk once your position is known"); break;
-    case GCS_VOICE_READY: gm_str_puts(s, ", with voice"); break;
-    case GCS_VOICE_MUTED:
-        gm_str_puts(s, ". A supervisor has muted you: you hear others, they do not hear you");
-        out->warn = 1;
-        break;
-    case GCS_VOICE_CUT:
-        gm_str_puts(s, ". You talked for too long: let go of the key and press it again");
-        out->warn = 1;
-        break;
+    case GCS_VOICE_NONE: SAY(gui_clients_voice_none, online); break;
+    case GCS_VOICE_ELSEWHERE: SAY(gui_clients_voice_elsewhere, online); break;
+    case GCS_VOICE_LISTEN: SAY(gui_clients_voice_listen, online); break;
+    case GCS_VOICE_READY: SAY(gui_clients_voice_ready, online); break;
+    case GCS_VOICE_MUTED: SAY(gui_clients_voice_muted, online); break;
+    case GCS_VOICE_CUT: SAY(gui_clients_voice_cut, online); break;
     default: return;
     }
+    out->warn = f->voice == GCS_VOICE_ELSEWHERE || f->voice == GCS_VOICE_MUTED || f->voice == GCS_VOICE_CUT;
     if (f->voice >= GCS_VOICE_LISTEN && f->voice_error[0]) {
-        gm_str_puts(s, ". ");
-        gm_str_puts(s, f->voice_error);
+        memcpy(online, out->text, sizeof online);
+        SAY(gui_clients_voice_error, online, f->voice_error);
         out->warn = 1;
     }
 }
@@ -265,148 +306,107 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
     int mine = in->since_start >= 0.0; /* started by this launcher */
     /* what a status file says about the end, unless it is from before this start */
     int ended = f->have && f->stopped && (!mine || f->age <= in->since_start + 1.0);
-    gm_str s, b;
 
     memset(out, 0, sizeof *out);
-    gm_str_init(&s, out->text, sizeof out->text);
-    gm_str_init(&b, out->button, sizeof out->button);
-    gm_str_puts(&b, in->a->kind == GAD_ATC ? "Control with " : "Fly with ");
-    gm_str_puts(&b, name);
+    text_snprintf(out->button, sizeof out->button, in->a->kind == GAD_ATC ? T(gui_clients_control) : T(gui_clients_fly),
+                  name);
 
     if (f->preparing && !f->online && gcs_live(f, in->alive)) {
         out->state = GCS_PREPARING;
-        if (f->message[0]) {
-            gm_str_puts(&s, f->message);
-        } else {
-            gm_str_puts(&s, "Finish the set-up of ");
-            gm_str_puts(&s, name);
-            gm_str_puts(&s, " that is open: it starts after that");
-        }
+        if (f->message[0])
+            SAY_AS(f->message);
+        else
+            SAY(gui_clients_finish_setup, name);
         return;
     }
     if (fresh && f->error[0] && !f->online && !f->reconnecting && !f->client_connected) {
         out->state = GCS_FAILED; /* open, and only closing it or connecting there helps: no button */
-        gm_str_puts(&s, f->error);
+        SAY_AS(f->error);
         return;
     }
     /* its adapter runs, but there is nothing to press Connect in yet */
     if (fresh && !f->online && !f->reconnecting && !f->client_connected && mine && in->no_window &&
         in->since_start < GCS_START_S) {
-        starting(in, out, &s);
+        starting(in, out);
         return;
     }
     if (fresh) {
-        if (f->online) {
-            out->state = GCS_ONLINE;
-            gm_str_puts(&s, "Online");
-            if (f->callsign[0]) {
-                gm_str_puts(&s, " as ");
-                gm_str_text(&s, f->callsign, strlen(f->callsign));
-            }
-        } else {
-            out->state = GCS_RUNNING;
-            if (f->reconnecting) {
-                gm_str_puts(&s, "Reconnecting\xe2\x80\xa6");
-            } else if (f->client_connected) {
-                gm_str_puts(&s, "Signing in\xe2\x80\xa6");
-            } else {
-                gm_str_puts(&s, name);
-                gm_str_puts(&s, in->a->kind == GAD_ATC ? " is open: choose your position there and connect"
-                                                       : " is open: press Connect there");
-            }
-        }
-        if (in->on[0]) {
-            gm_str_puts(&s, " (on ");
-            gm_str_puts(&s, in->on);
-            gm_str_putc(&s, ')');
-        }
+        out->state = f->online ? GCS_ONLINE : GCS_RUNNING;
+        open_text(in, out);
         if (f->online)
-            voice_words(f, out, &s);
+            voice_words(f, out);
         return;
     }
     if (in->working) {
         out->state = GCS_WORKING;
-        gm_str_puts(&s, "Getting the ");
-        gm_str_puts(&s, name);
-        gm_str_puts(&s, " adapter\xe2\x80\xa6");
-        if (in->percent > 0) {
-            gm_str_putc(&s, ' ');
-            gm_str_u64(&s, (uint64_t)in->percent);
-            gm_str_putc(&s, '%');
-        }
+        if (in->percent > 0)
+            SAY(gui_clients_getting_percent, name, in->percent);
+        else
+            SAY(gui_clients_getting, name);
         return;
     }
     /* it has said why it ends, and which kind of end that is comes a moment later: its exit code */
     if (mine && ended && in->alive && !in->seen && f->error[0] && f->age <= GCS_END_S) {
-        starting(in, out, &s);
+        starting(in, out);
         return;
     }
     /* its program may end at once and leave the status to the adapter in the client */
     if (mine && !ended && !in->seen && in->exit_code <= 0 && in->since_start < GCS_START_S) {
-        starting(in, out, &s);
+        starting(in, out);
         return;
     }
     if (mine && !ended && in->alive) {
         out->state = GCS_FAILED;
         out->enabled = 1;
-        gm_str_puts(&s, name);
-        gm_str_puts(&s, in->seen ? " does not answer" : " has not started yet: close it and try again if it hangs");
+        text_snprintf(out->text, sizeof out->text,
+                      in->seen ? T(gui_clients_no_answer) : T(gui_clients_not_started_yet), name);
         return;
     }
     if (!in->found) {
         out->state = GCS_ABSENT;
-        gm_str_puts(&s, "Not found on this computer");
+        SAY_AS(T(gui_clients_absent));
         return;
     }
     /* once it ran, the exit code is the client's own and says nothing here */
     if (mine && !in->seen && in->exit_code == GCS_EXIT_UNSUPPORTED) {
         out->state = GCS_UNSUPPORTED;
         out->enabled = !in->looking;
-        unsupported(&s, in, ended ? f->error : "");
+        unsupported(out, in, ended ? f->error : "");
         return;
     }
     if (in->why[0]) {
         out->state = GCS_FAILED;
         out->enabled = 1;
-        gm_str_puts(&s, "Couldn't get the ");
-        gm_str_puts(&s, name);
-        gm_str_puts(&s, " adapter: ");
-        gm_str_puts(&s, in->why);
+        SAY(gui_clients_get_failed, name, in->why);
         return;
     }
     if (ended && f->error[0] && f->age <= GCS_FRESH_ERR_S) {
         out->state = GCS_FAILED;
         out->enabled = 1;
-        gm_str_puts(&s, f->error);
+        SAY_AS(f->error);
         return;
     }
     if (mine && !in->seen && in->exit_code > 0) {
         out->state = GCS_FAILED;
         out->enabled = 1;
-        gm_str_puts(&s, name);
-        gm_str_puts(&s, " did not start (the adapter ended with code ");
-        gm_str_u64(&s, (uint64_t)in->exit_code);
-        gm_str_putc(&s, ')');
+        SAY(gui_clients_start_failed, name, in->exit_code);
         return;
     }
     if (in->installed[0] == '\0') {
         if (in->listed == GCS_LIST_NO) {
             out->state = GCS_NONE;
-            gm_str_puts(&s, name);
-            gm_str_puts(&s, in->windows ? " is not supported yet" : " is not supported on this kind of computer yet");
+            text_snprintf(out->text, sizeof out->text,
+                          in->windows ? T(gui_clients_no_adapter) : T(gui_clients_no_adapter_here), name);
             return;
         }
     }
     out->state = GCS_READY;
     out->enabled = 1;
     if (!gad_version_listed(in->version, in->supports)) {
-        named(&s, in);
-        gm_str_puts(&s, " may not work yet: openfsd knows ");
-        gm_str_puts(&s, name);
-        gm_str_putc(&s, ' ');
-        gcs_versions(&s, in->supports);
+        char client[NAMED_MAX], versions[GCS_VERSIONS_MAX];
+        gcs_versions(in->supports, versions);
+        SAY(gui_clients_may_not_work, named(in, client), name, versions);
     } else if (mine && !in->alive) {
-        gm_str_puts(&s, name);
-        gm_str_puts(&s, " closed");
+        SAY(gui_clients_closed, name);
     }
 }

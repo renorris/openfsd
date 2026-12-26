@@ -9,6 +9,8 @@
 #include <time.h>
 
 #include "core/atomic.h"
+#include "text/common.h"
+
 
 /* Set by one thread while others log: a program may start a second adapter. */
 static a32 g_level = {LOG_INFO};
@@ -165,7 +167,7 @@ void log_limited(log_limit *ll, log_level lvl, long long now_ms, const char *fmt
         return;
     if (now_ms - ll->window_ms >= LOG_LIMIT_WINDOW_MS || now_ms < ll->window_ms) {
         if (ll->suppressed > 0)
-            log_msg(lvl, "(%llu more lines like these not logged)", ll->suppressed);
+            log_msg(lvl, TE(common_log_more_not_logged), ll->suppressed);
         ll->window_ms = now_ms;
         ll->lines = 0;
         ll->suppressed = 0;
