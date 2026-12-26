@@ -184,7 +184,7 @@ got=$(
     grep -qx 'MYSQL_USER=u' <<<"${LG["0|dsn"]}" && old_changes 0 | tr '\0' '|'
 )
 t_eq "$got" "fsd.example.org|caddy|example.org|:8000|:6809|https://example.org|Welcome: hello
-Dublin|FSD_SERVER_IDENT=X|FSD_SERVER_HOSTNAME=fsd.example.org|API_SERVER_BASE_URL=https://example.org|WELCOME_MESSAGE=Welcome: hello
+Dublin|FSD_SERVER_IDENT=X|FSD_SERVER_HOSTNAME=fsd.example.org|API_SERVER_BASE_URL=|WELCOME_MESSAGE=Welcome: hello
 Dublin|" "version 0.1 with its own certificate"
 # an older server's DATABASE_SOURCE_NAME, in the forms its Go driver took
 dsn() { dsn_pg_env "$1" | LC_ALL=C sort | tr '\n' '|'; }
@@ -785,6 +785,156 @@ rm -f "${TMPDIR:-/tmp}/ctl-check.$$"
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"
 t_eq "$(curlq 'x"y')" '"x\"y"' "curlq"
 
+# ---- wizard: the setup, its ports and its undo -------------------------------------------
+# options are checked before anything is changed; an option can come first, as after "sudo bash -s --"
+opt() { bash "$S" "$@" 2>&1 >/dev/null </dev/null | sed 's/\x1b\[[0-9;]*m//g' | head -n 1; }
+wz_opts() {
+    t_eq "$(opt --fresh --nonsense)" "error: unknown option: --nonsense" "an option without 'install' before it"
+    t_eq "$(opt install --server-name)" "error: --server-name needs a value" "an option without its value"
+    t_eq "$(opt install --host --yes)" "error: --host needs a value" "an option in the place of a value"
+    t_eq "$(opt install --web-port 99999)" "error: --web-port 99999: a number from 1 to 65535" "a bad port"
+    t_eq "$(opt install --domain 192.0.2.1)" "error: --domain 192.0.2.1: that is an IP address, not a name" "an address as a domain"
+    t_eq "$(opt install --bundle /nonexistent.tgz)" "error: there is no file /nonexistent.tgz; nothing was changed" "a bundle that is not there"
+    t_eq "$(opt install --source ./nonexistent)" "error: there is no folder ./nonexistent; nothing was changed" "a source that is not there"
+    t_eq "$(opt install --fresh --migrate x)" "error: --fresh and --migrate do not go together" "options that contradict"
+}
+wz_opts
+# shellcheck disable=SC2030,SC2031,SC2034 # used by the functions of install.sh
+(
+    shopt -s extglob
+    wz=$(mktemp -d)
+    trap 'rm -rf "$wz"' EXIT
+    is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    yes_no() { if "$@" >/dev/null; then echo yes; else echo no; fi; }
+    for t in v_host:203.0.113.10:yes v_host:1.2.3:no v_host:999.1.1.1:no v_host:..:no v_host:-x.org:no v_host:https://fsd.example.org/:yes v_domain:fsd.example.org:yes \
+        v_domain:example:no v_domain:10.0.0.1:no v_port:0:no v_port:8080:yes v_port:80a:no v_pw:äöüäöüä:yes v_pw:short:no v_name:a:yes 'v_name: :no'; do
+        v=${t#*:}; is "$(yes_no "${t%%:*}" "${v%:*}")" "${v##*:}" "$t"
+    done
+    is "$(yes_no v_pw "$(printf 'ä%.0s' {1..40})")" no "a password of 80 bytes"
+    is "$(norm_host ' HTTPS://Fsd.Example.org/map ')" fsd.example.org "a pasted address"
+
+    # a key that comes just when the time to wait is up: read has it, and says that nothing came
+    is "$(UI_RESIZED=0; n=0; read() { k=x; [ $((++n)) = 1 ] || exit; return 142; }; ui_key; echo "$KEY")" x "a key at the end of the wait"
+    is "$(UI_RESIZED=0; n=0; read() { k=$'\n'; [ $((++n)) = 1 ] || exit; return 142; }; ui_key; echo "$KEY")" enter "Enter at the end of the wait"
+
+    # ports: this server (also when its program was just replaced) and Caddy on its own two do not count; others do
+    BIN=/usr/local/bin/openfsd QUIET=1 RUN_LOG='' LOGF=/dev/null RUN=$wz
+    as_root() { "$@"; }
+    root_fn() { "$@"; }
+    readlink() { echo "$EXE"; }
+    port_holder() { case $1:$2 in $HELD) echo "$BY" ;; esac; }
+    HELD=tcp:8000 BY="openfsd 7" EXE='/usr/local/bin/openfsd (deleted)'; is "$(yes_no port_taken tcp 8000)" no "a server that was just updated has its own port"
+    EXE=/srv/openfsd; is "$(yes_no port_taken tcp 8000)" yes "another openfsd"
+    BY="Main Thread 12"; port_taken tcp 8000; is "$PORT_NAME|$PORT_PID" "Main Thread|12" "a program with a space in its name"
+    HELD=tcp:80 BY="caddy 9"; is "$(yes_no port_taken tcp 80)" no "Caddy on port 80"
+    HELD=tcp:8000; is "$(yes_no port_taken tcp 8000)" yes "Caddy on the website's port"
+    is "$(free_port tcp 8000) $(free_port udp 6810)" "8080 6811" "other ports"
+    HELD=none
+
+    # a second setup: Enter through it changes nothing (finding of the audit: it reset five settings)
+    ETC=$wz/etc ENVF=$wz/etc/openfsd.env CONF=$wz/etc/openfsdctl.conf DATA=$wz/data OLDD=$wz/etc/old-server CADDY_DIR=$wz/caddy DROPIN_DIR=$wz/dropin SHARE=$wz/share CACHE=$wz/cache REPO=example/openfsd HAS_SYSTEMD=0
+    mkdir -p "$ETC" "$DATA" "$CADDY_DIR"
+    installed() { :; }; first_login() { false; }; places_taken() { false; }; legacy_scan() { LG_N=0; }; health() { :; }
+    public_ip() { echo 203.0.113.10; }; primary_ip() { echo 192.168.1.5; }; fw_kind() { echo none; }; busy() { :; }; cfg_begin() { :; }; chgrp() { :; }
+    site_read() { IS_NAME=EUROPE IS_HOST=list.example.org IS_LOC=Dublin IS_URL=https://club.example.org IS_COUNT=12; }
+    caddy_works() { :; }
+    : >"$DATA/openfsd.db"
+    printf '%s\n' OPENFSD_V2_PUBLIC_HOST=fsd.example.org OPENFSD_V2_LISTEN=0.0.0.0:6999 OPENFSD_HTTP_ADDR=127.0.0.1:8001 OPENFSD_TRUSTED_PROXY=192.0.2.9 \
+        OPENFSD_DEMO_PILOTS=50 OPENFSD_BACKUP_INTERVAL=1h OPENFSD_METRICS_TOKEN=x >"$ENVF"
+    printf '%s\n' SERVER_NAME=OLDNAME HTTPS=none AUTO_UPDATE=off >"$CONF"
+    cp "$ENVF" "$wz/env"
+    LC_ALL=C.UTF-8 ui_locale 2>/dev/null
+    G_UTF=1
+    ui_glyphs
+    NO_COLOR=1 ui_colors
+    ROWS=24 COLS=80 UI_RESIZED=0 W=76 PAD='  ' UI_HR=$(hr 76) UI_STEP='' UI_ACTIVE=0 OS_NAME=Linux ARCH=amd64
+    ui_size() { :; }; ui_draw() { SEEN+=("$UI_TITLE"); }; ui_flush() { :; }; ui_behind() { return 1; }
+    ui_key() { [ ${#KEYS[@]} -gt 0 ] || { echo "no more keys at: $UI_TITLE"; exit 1; }; KEY=${KEYS[0]}; KEYS=("${KEYS[@]:1}"); }
+    answers() { # KEY...: the questions, started anew
+        for v in "${!W_@}"; do unset "$v"; done
+        KEYS=("$@") SEEN=()
+        wiz_given keep
+        wizard welcome
+    }
+    keep_settings() { sa_settings >/dev/null 2>&1; site_changes; }
+    answers enter || echo "Enter on a server that is set up does not go on"
+    is "${SEEN[*]}" Ready "the first screen of a second setup"
+    is "$W_NAME|$W_HOST|$(web_url)|$W_AUTOUPD|$W_DEMO|$W_ASK_PW" "EUROPE|fsd.example.org|https://club.example.org|0|50|0" "the answers read back"
+    is "$(IS_URL=''; web_url)" http://127.0.0.1:8001 "a website that only this machine reaches"
+    keep_settings
+    cmp -s "$wz/env" "$ENVF" || echo "a second setup without a change changes: $(diff "$wz/env" "$ENVF" | tr '\n' ' ')"
+    is "${#CH[@]}|$(conf_or AUTO_UPDATE on)" "0|off" "a second setup leaves the name, the web address and the updates"
+    # one answer is changed from the list, and only that: name (down, enter), then back on the list
+    answers down enter ctrl-u N E W enter enter down enter # ... sign in: go on without
+    is "${SEEN[-1]}|$W_NAME" "Sign in to change the name or address|NEW" "one answer changed"
+    keep_settings
+    is "${CH[*]}" "FSD_SERVER_IDENT=NEW" "only the name is changed"
+    # quit changes nothing, and says so with its status
+    answers end enter && echo "Quit goes on"
+
+    # what a setup changed goes back to what it was, files that were not there too
+    install() { mkdir -p "${@: -1}"; }
+    UNIT=$wz/unit
+    cp "$ENVF" "$wz/env"
+    echo 'import other' >"$CADDY_DIR/Caddyfile"
+    setup_keep
+    echo X=1 >>"$ENVF"; echo site >"$CADDY_DIR/openfsd.caddy"; echo 'import openfsd' >>"$CADDY_DIR/Caddyfile"; rm "$CONF"
+    systemctl() { :; }
+    setup_undo
+    cmp -s "$wz/env" "$ENVF" && [ -s "$CONF" ] && [ ! -e "$CADDY_DIR/openfsd.caddy" ] && [ "$(cat "$CADDY_DIR/Caddyfile")" = 'import other' ] && [ ! -e "$RUN/setup-open" ] || echo "setup_undo leaves something changed"
+
+    # a first setup: the steps in order, two passwords that differ, back from the first question
+    rm -f "$ENVF" "$CONF" "$DATA/openfsd.db"
+    site_read() { IS_NAME='' IS_HOST='' IS_LOC='' IS_URL=''; }
+    answers enter enter down enter s e c r e t s s enter s e c r e t s x enter s e c r e t s s enter s e c r e t s s enter enter enter ||
+        echo "a first setup does not come to its end: ${SEEN[-1]}"
+    is "$(printf '%s\n' "${SEEN[@]}" | awk '$0 != l {printf "%s|", $0; l = $0}')" "Name your server|How will people reach this server?|Administrator password|Administrator password, again|Administrator password|Administrator password, again|Extras|Ready|" "the screens of a first setup"
+    is "$W_ADMIN_PW|$W_HOST|$W_HTTPS|$W_AUTOUPD|$W_BACKUPS|$W_LEGACY" "secretss|192.168.1.5|none|1|1|0" "the answers of a first setup"
+    # the port another program has is found on the screen of the address
+    HELD=tcp:8000 BY="nginx 5"
+    answers enter enter enter enter enter enter enter || echo "a taken port ends the setup"
+    case "${SEEN[*]}" in *"How will people reach this server? Port 8000 is in use Administrator"*) ;; *) echo "a taken port is not said where it matters: ${SEEN[*]}" ;; esac
+    is "$W_WEB" :8080 "another port for the website"
+    # the end: the link in one piece in a narrow window, the password, and that a private address does not do for all
+    join_link() { echo "openfsd://192.168.1.5:6810#WEZMT6BNsSrwrFz4NmC_y-2C50NodewLcpB6eJgsGF0"; }
+    printf Ab3dEf6hIj9k >"$RUN/admin_pw"
+    W_HOST=192.168.1.5
+    end=$(setup_summary_text)
+    grep -qx 'openfsd://192.168.1.5:6810#WEZMT6BNsSrwrFz4NmC_y-2C50NodewLcpB6eJgsGF0' <<<"$end" || echo "the join link is not on a line of its own"
+    grep -q 'CID 1, password Ab3dEf6hIj9k ' <<<"$end" || echo "no password in the summary"
+    grep -q '192.168.1.5 is a private address' <<<"$end" || echo "nothing says that the address is private"
+    case $end in *$'\e'*) echo "colour codes in a file" ;; esac
+    echo "fsd.example.org leads nowhere yet" >"$RUN/https-why"
+    grep -q 'No HTTPS yet: fsd.example.org leads nowhere yet' < <(W_HTTPS=caddy W_DOMAIN=fsd.example.org; setup_summary_text) || echo "HTTPS that does not work is not said"
+
+    # GitHub cannot be reached: that is not "no release", and does not lead to building from source
+    I_BUNDLE='' I_SOURCE='' I_REF='' I_VERSION='' I_CHANNEL='' REL_JSON_CACHE='' QUIET=0 LOGF=$wz/log
+    rel_json() { return 6; }
+    grep -q 'GitHub could not be reached' < <(ins_get_bundle 2>&1) || echo "no connection is not said"
+    [ ! -e "$RUN/why" ] || echo "no connection is taken for no release"
+    QUIET=1
+
+    # the firewall: a rule that is there already may be somebody else's; ours are found by their comment
+    fw_kind() { echo ufw; }
+    ufw() {
+        [ "$1 $2" != "show added" ] || { printf '%s\n' "Added user rules:" "ufw allow 22/tcp" "ufw allow 6810/udp" "ufw allow 80/tcp comment 'openfsd'" "ufw allow from 192.0.2.4 to any port 7100 proto udp comment 'openfsd'"; return; }
+        echo "$*" >>"$wz/ufw"
+    }
+    if sed --version >/dev/null 2>&1; then # ufw is on Linux
+        is "$(fw_ours | tr '\n' ' ')" "80/tcp 7100/udp@192.0.2.4 " "our rules"
+        fw_close 22/tcp; fw_close 80/tcp; fw_close 7100/udp@192.0.2.4
+        is "$(tr '\n' '|' <"$wz/ufw")" "delete allow 80/tcp|delete allow proto udp from 192.0.2.4 to any port 7100|" "only our rules are taken out"
+        : >"$wz/ufw"
+    fi
+    fw_open 6810/udp; fw_open 8000/tcp
+    is "$(tail -n 1 "$wz/ufw")|$(grep -c 6810 "$wz/ufw")" "allow 8000/tcp comment openfsd|0" "a rule of somebody else's stays theirs"
+    # the site in Caddy goes, the operator's own sites stay
+    printf 'example.com {\n}\nimport %s\n' "$CADDY_DIR/openfsd.caddy" >"$CADDY_DIR/Caddyfile"; echo x >"$CADDY_DIR/openfsd.caddy"
+    caddy_remove
+    is "$(tr '\n' ' ' <"$CADDY_DIR/Caddyfile")$(ls "$CADDY_DIR")" "example.com { } Caddyfile" "the site is taken out of Caddy"
+) >"$together/wizard" 2>&1 || fail "the setup: $(cat "$together/wizard")"
+while read -r l; do fail "the setup: $l"; done <"$together/wizard"
+
 # ---- working files: secrets among them, so nothing stays --------------------------------
 (
     mine=$(mktemp -d) && echo keep >"$mine/file" || exit 1
@@ -914,12 +1064,14 @@ moving() ( # ours|own|none|rest: where the databases are, or the tests after tho
     if (
         SHARE=$moves/share CACHE=$moves/cache UNIT=$moves/sys/openfsd.service DROPIN_DIR=$moves/sys/openfsd.service.d
         DROPIN=$DROPIN_DIR/10-openfsdctl.conf UPD_SERVICE=$moves/sys/u.service UPD_TIMER=$moves/sys/u.timer
-        CTL=$moves/ctl NOT_OURS=$ETC/not-ours SVC_USER=openfsd
-        for v in DATA ETC OLDD NOT_OURS SHARE CACHE UNIT DROPIN_DIR DROPIN UPD_SERVICE UPD_TIMER CTL BIN; do
+        CTL=$moves/ctl NOT_OURS=$ETC/not-ours SVC_USER=openfsd COMPLETION=$moves/sys/completion CADDY_DIR=$moves/sys/caddy
+        for v in DATA ETC OLDD NOT_OURS SHARE CACHE UNIT DROPIN_DIR DROPIN UPD_SERVICE UPD_TIMER CTL BIN COMPLETION CADDY_DIR; do
             case ${!v} in "$moves"/?*) ;; *) bad "purge: $v is not in the test's folder"; exit 0 ;; esac
         done
         svc() { :; }
         systemctl() { :; }
+        fw_ours() { echo 8000/tcp; }
+        fw_close() { echo "$1" >>"$moves/sys/closed"; }
         stat() { case $2 in %a) echo 700 ;; *) echo "$OWNER" ;; esac; }
         id() { [ "${1:-}" = -u ] && echo 0; return 0; } # there is a user of every name
         install() { # without the owner, which takes root and a real user
@@ -931,7 +1083,9 @@ moving() ( # ours|own|none|rest: where the databases are, or the tests after tho
         machine() { # what an installation of ours leaves
             begin none
             rm -rf "${moves:?}"/{share,cache,sys,user-gone}
-            mkdir -p "$DROPIN_DIR" "$SHARE" "$CACHE"
+            mkdir -p "$DROPIN_DIR" "$SHARE" "$CACHE" "$CADDY_DIR"
+            printf 'example.com {\n}\nimport %s\n' "$CADDY_DIR/openfsd.caddy" >"$CADDY_DIR/Caddyfile"
+            : >"$CADDY_DIR/openfsd.caddy"
             OWNER=openfsd
             echo 'EnvironmentFile=-/etc/openfsd/openfsd.env' >"$UNIT"
             printf '%b' "$stand_in" >"$BIN"
@@ -948,6 +1102,7 @@ moving() ( # ours|own|none|rest: where the databases are, or the tests after tho
         machine
         cmd_uninstall --purge --yes
         [ ! -e "$DATA" ] && [ ! -e "$ETC" ] && [ ! -e "$SHARE" ] && [ ! -e "$UNIT" ] && [ ! -e "$BIN" ] && [ -e "$moves/user-gone" ] || bad "purge: something of ours is left: $(find "$moves" | tr '\n' ' ')"
+        [ "$(cat "$moves/sys/closed")" = 8000/tcp ] && [ ! -e "$CADDY_DIR/openfsd.caddy" ] && [ "$(tr '\n' ' ' <"$CADDY_DIR/Caddyfile")" = "example.com { } " ] || bad "purge: the firewall or Caddy keeps what was opened for this server"
         machine; echo "folder $DATA" >"$NOT_OURS"; echo "user openfsd" >>"$NOT_OURS"
         stays "the folder was there before"
         machine; rm "$NOT_OURS"; echo 'an old one' >"$DATA/openfsd.db"

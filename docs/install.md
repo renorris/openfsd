@@ -30,12 +30,40 @@ Docker ([configuration](configuration.md)). Moving from an older server: [below]
    build from source instead.
 3. Installs `/usr/local/bin/openfsd`, `/usr/local/bin/openfsdctl` and the systemd units, and
    creates the `openfsd` system user.
-4. Asks the setup questions (or takes them from flags), then writes the settings, opens the
-   firewall (ufw or firewalld), starts the server, sets up HTTPS with Caddy if asked, names the
-   server and sets the administrator password.
-5. Prints the website, the sign-in, the join link and the ports to open.
+4. Asks the setup questions (or takes them from flags). There are four: the name, the address, the
+   administrator's password, and backups, updates and the firewall. A list with all answers follows;
+   choose one to change it.
+5. Sets up HTTPS with Caddy if you want it, writes the settings, opens the firewall (ufw or firewalld),
+   starts the server, names it and sets the administrator's password. If one of these fails, everything
+   is put back as it was, and it says why.
+6. Prints what to do next: the website and the sign-in, the join link, and the ports to open.
 
-Run again on a machine that has openfsd, it offers the console, an update or the setup again.
+A port that another program uses is found while you answer, with the name of that program, and another
+port is offered. `Ctrl-C` ends the installer at any time; it says what it left behind.
+
+Run again on a machine that has openfsd, it offers the console, an update or the setup again. With
+options, it does what they say, and a server that runs is updated with a backup and a way back, as by
+`openfsdctl update`.
+
+**Without internet access**, bring `openfsd-linux-ARCH.tar.gz` and `install.sh` of a
+[release](https://github.com/renorris/openfsd/releases) to the machine and run
+`sudo bash install.sh --bundle openfsd-linux-ARCH.tar.gz`.
+
+### The setup again
+
+`sudo openfsdctl setup` (in the console: **This server**, then **The setup questions again**) starts with the
+list of answers as the server is set up now. **Apply** without a change only puts the service, the firewall and HTTPS right. Settings
+the setup does not ask about stay as they are. The name and the address in the server list are kept in the
+database, so changing them takes an administrator's sign-in. If a step fails, the server goes on with the
+settings it had.
+
+### On a private network
+
+A server at home, or at a provider that gives machines private addresses, is behind a router or a cloud
+firewall. The setup says so when it notices. Its join link works from outside only when the ports are
+forwarded to the machine in the router, or opened at the provider: UDP 6810 for clients, and TCP 8000 for the
+website (with HTTPS TCP 80 and 443 instead). A link with an address such as `192.168.1.5` works only in the
+same network.
 
 ### Options
 
@@ -47,6 +75,7 @@ Run again on a machine that has openfsd, it offers the console, an update or the
 | `--server-name NAME` | the name clients and the website show |
 | `--host HOST` | the name or address clients connect to (default: this machine's public IP) |
 | `--domain DOMAIN` | the server's domain; also sets up HTTPS with Caddy (`--no-https` to skip) |
+| `--web-port N`, `--client-port N` | other ports than TCP 8000 for the website and UDP 6810 for clients |
 | `--location TEXT` | the location shown in the server list |
 | `--legacy-fsd` | also accept classic FSD clients on TCP 6809, unencrypted. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** |
 | `--demo N` | N demo aircraft fly around Dublin |
@@ -62,7 +91,7 @@ Run again on a machine that has openfsd, it offers the console, an update or the
 | `--no-start` | install only; `sudo openfsdctl setup` later |
 
 `OPENFSD_ADMIN_PASSWORD` sets the administrator password with `--yes`; without it, a random
-one is printed once.
+one is printed. Options and values are checked first: a wrong one changes nothing.
 
 ### Files
 
@@ -165,6 +194,36 @@ Caddy's own package repository), writes `/etc/caddy/openfsd.caddy`, and moves th
 it: `https://DOMAIN` on ports 80 and 443, with a certificate renewed by Caddy. openfsd then
 listens on `127.0.0.1:8000` and trusts Caddy's `X-Forwarded-For`. v2 clients are unaffected
 (they use UDP 6810 and pin the server's key).
+
+The certificate comes when the domain leads to this machine (a DNS record of type A) and ports 80 and 443
+are open to the internet. Until then the website stays on plain `http://ADDRESS:8000`, and the setup says what is
+missing. Caddy goes on trying by itself. Once `https://DOMAIN` opens, run `sudo openfsdctl setup` and choose
+**Apply**: the website then listens on `127.0.0.1` only, and the firewall closes port 8000.
+
+### Behind your own web server
+
+When nginx, Apache or another web server has ports 80 and 443 already, let it pass the website on. Choose
+"No, plain http" in the setup, then:
+
+```sh
+sudo openfsdctl set http_addr=127.0.0.1:8000 trusted_proxy=127.0.0.1
+```
+
+For nginx, in the `server` block of your domain, with the certificate you have there:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+In the console, under **Name and welcome message**, set the website's address to `https://` and your domain,
+so that openfsdctl shows it. Clients do not go through this web server: they use UDP 6810 of this machine. For the same reason a proxy service such as
+Cloudflare's has to be off for the name in the join link. The setup leaves these settings alone when you run it
+again.
 
 ## On Windows
 
@@ -502,3 +561,7 @@ change.
 sudo openfsdctl uninstall            # stops and removes openfsd; keeps /var/lib/openfsd and /etc/openfsd
 sudo openfsdctl uninstall --purge    # also deletes the data, settings and backups
 ```
+
+Both say first what goes and what stays, and ask. Both close the ports openfsdctl opened in the firewall (not
+rules you made yourself) and take the website out of Caddy. Caddy itself stays installed. What belongs to an
+older server is never deleted. `--purge` cannot be undone: `sudo openfsdctl backup FILE` keeps a copy of the accounts.

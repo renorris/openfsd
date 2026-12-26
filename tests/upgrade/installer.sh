@@ -331,8 +331,10 @@ s_one_key_docker() {
 # Everything typed on the question screens arrives in the new server (name, address, website, ports, extras).
 s_questions() {
     old_units fsd
-    install_ui 'Move over now=>down,enter' 'Name your server=>clear,NEW-NAME,enter' 'How will people reach=>down,down,down,enter' \
-        'The address clients use=>clear,sim.example.net,enter' 'How should clients connect=>down,enter' 'Extras=>enter' 'Ready=>enter' -- || fail "install"
+    # each answer is chosen from the list, which comes back after it
+    install_ui 'Move over now=>down,enter' 'Ready=>down,enter' 'Name your server=>clear,NEW-NAME,enter' \
+        'Ready=>down,down,enter' 'How will people reach=>down,down,down,enter' 'The address people use=>clear,sim.example.net,enter' \
+        'Ready=>down,down,down,down,enter' 'How should clients connect=>down,enter' 'Ready=>enter' -- || fail "install"
     ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "port 6809 is open to others"
     probe check "$state" "$WEB" - FSD_SERVER_IDENT=NEW-NAME FSD_SERVER_HOSTNAME=sim.example.net API_SERVER_BASE_URL=
     grep -qx 'OPENFSD_FSD_LEGACY=127.0.0.1:6809' /etc/openfsd/openfsd.env || fail "the old port is open"
@@ -340,7 +342,7 @@ s_questions() {
     grep -qE '^OPENFSD_(BACKUP_INTERVAL|DEMO_PILOTS)=' /etc/openfsd/openfsd.env && fail "backups are off or demo traffic is on, and nobody chose that"
     if [ "$(ufw status 2>/dev/null | head -n 1)" = 'Status: active' ]; then
         grep -q '^6810/udp' < <(ufw status) || fail "the firewall was not opened"
-        grep -q 'opened in ufw' "$work/screens" || fail "the first screen does not say that the firewall is opened"
+        grep -q 'opens its ports in ufw' "$work/screens" || fail "the first screen does not say that the firewall is opened"
     else
         echo "(no ufw here: the firewall is not tested)"
     fi
@@ -348,8 +350,9 @@ s_questions() {
     check_old
     step "a new server, all questions"
     wipe
-    install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' 'How should clients connect=>enter' \
-        'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Backups on, updates manual=>enter' -- || fail "install"
+    install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' \
+        'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Ready=>enter' -- || fail "install"
+    grep -q 'Updates  *manual' "$work/screens" || fail "the list does not show the answers"
     curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"cid":1,"password":"long enough"}' "$WEB/api/v1/auth/login" >/dev/null || fail "the password chosen does not work"
     ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "a new server opened port 6809 and nobody chose that"
 }
@@ -566,7 +569,7 @@ s_fail_damaged() {
 }
 # after_stop COMMAND...: run it the moment the installer has stopped the old server
 after_stop() {
-    (while ! grep -qsE '^stopped the (service|container|program)' /tmp/openfsd-install.*; do sleep 0.02; done; "$@") >/dev/null 2>&1 &
+    (while ! grep -qsE '^[^ ]+ stopped the (service|container|program)' /tmp/openfsd-install.*; do sleep 0.02; done; "$@") >/dev/null 2>&1 &
 }
 fill() { dd if=/dev/zero of=/var/lib/openfsd/full bs=4k; }
 s_fail_import() {
@@ -577,7 +580,7 @@ s_fail_import() {
     after_stop fill
     install_new && fail "it says it worked"
     grep -q 'Bring over its accounts and settings.*failed' "$work/install.out" || fail "it is not the import that failed"
-    grep -hE '^(== |stopped|migrate: |.*ERROR|bringing|the old server)' /tmp/openfsd-install.* | sed 's/^/  log: /'
+    grep -hE '^(== |migrate: |.*ERROR|[^ ]+ (stopped|bringing|the old server))' /tmp/openfsd-install.* | sed 's/^/  log: /'
     grep -q 'the old server runs again' /tmp/openfsd-install.* || fail "no word that the old server is back"
     check_old
     [ "$(systemctl is-enabled fsd fsdweb | sort -u)" = enabled ] || fail "the old services do not start at boot"
