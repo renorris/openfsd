@@ -2607,7 +2607,7 @@ legacy_pick() {
         n=$LG_N LG_N=$((LG_N + 1)) REPLY=$n
         LG["$n|title"]="its PostgreSQL database" LG["$n|src"]=postgres LG["$n|dsn"]=$1 LG["$n|active"]=0
         # a password in the address would stay in the shell's history: it can be left out
-        if ! grep -q '^PGPASSWORD=' < <(dsn_pg_env "$1"); then
+        if ! grep -q '^PGPASSWORD=' <<<"$(dsn_pg_env "$1")"; then
             LG["$n|pw"]=${PGPASSWORD:-}
             if [ -z "${LG["$n|pw"]}" ] && [ "${UI_ACTIVE:-0}" = 0 ] && [ -t 0 ]; then
                 read -rsp "Password of that database (empty for none): " f && echo >&2
@@ -8383,8 +8383,9 @@ sa_settings() {
 }
 sa_firewall() { cmd_firewall; } # what is needed now
 sa_fw_close() { # what this setup made needless, or opened for nothing (HTTPS that Caddy refused): when nothing can go back any more
-    local p
-    while IFS= read -r p; do grep -qxF "$p" < <(fw_ports) || fw_close "$p"; done < <(cat "$RUN/ports-before" "$RUN/fw-new" 2>/dev/null | sort -u)
+    local p needed
+    needed=$(fw_ports) # (read to its end: grep -q leaves early, and where SIGPIPE is ignored fw_ports then complains)
+    while IFS= read -r p; do grep -qxF "$p" <<<"$needed" || fw_close "$p"; done < <(cat "$RUN/ports-before" "$RUN/fw-new" 2>/dev/null | sort -u)
     return 0
 }
 # The service user may only listen below 1024 when the unit allows it (an old server on port 80 did, as root).

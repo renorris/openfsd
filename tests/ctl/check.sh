@@ -14,6 +14,9 @@ S=install.sh
 fails=0
 fail() { printf 'ctl-check: FAIL: %s\n' "$*" >&2; fails=$((fails + 1)); }
 ok() { :; }
+# As CI's runner and systemd's services have it: a program whose reader has gone is not ended, it says "Broken pipe".
+# Ignored here too, so that this finds the same on every machine.
+trap '' PIPE
 
 # ---- the script parses and lints --------------------------------------------
 bash -n "$S" || fail "bash -n $S"
@@ -28,8 +31,9 @@ else
 fi
 # the second of two functions of one name silently takes the place of the first
 for f in $(grep -oE '^[A-Za-z0-9_]+\(\) *\{' "$S" | tr -d '(){ ' | sort | uniq -d); do fail "the function $f is defined twice"; done
-# grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
-grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...)"
+# grep -q ends at the first match, and with pipefail the pipe then fails although the line was there. A function that
+# prints line by line is read to its end first (<<<"$(...)"): where SIGPIPE is ignored it says "Broken pipe" otherwise
+grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...), or <<<\"\$(...)\" for a function that prints line by line"
 
 # Whoever reads about the classic port here also reads that it is unsupported (AGENTS.md)
 grep -nE '[Cc]lassic|port 6809|port \$\(fsd_port_list' "$S" | grep -vE '^[0-9]+: *#' | grep -vi 'unsupported' && fail "the classic FSD port without \"officially unsupported\" on the same line"
@@ -1213,12 +1217,12 @@ wz_opts
     grep -q '192.168.1.5 is a private address' <<<"$end" || echo "nothing says that the address is private"
     case $end in *$'\e'*) echo "colour codes in a file" ;; esac
     echo "fsd.example.org leads nowhere yet" >"$RUN/https-why"
-    grep -q 'No HTTPS yet: fsd.example.org leads nowhere yet' < <(W_HTTPS=caddy W_DOMAIN=fsd.example.org; setup_summary_text) || echo "HTTPS that does not work is not said"
+    grep -q 'No HTTPS yet: fsd.example.org leads nowhere yet' <<<"$(W_HTTPS=caddy W_DOMAIN=fsd.example.org; setup_summary_text)" || echo "HTTPS that does not work is not said"
 
     # GitHub cannot be reached: that is not "no release", and does not lead to building from source
     I_BUNDLE='' I_SOURCE='' I_REF='' I_VERSION='' I_CHANNEL='' REL_JSON_CACHE='' QUIET=0 LOGF=$wz/log
     rel_json() { return 6; }
-    grep -q 'GitHub could not be reached' < <(ins_get_bundle 2>&1) || echo "no connection is not said"
+    grep -q 'GitHub could not be reached' <<<"$(ins_get_bundle 2>&1)" || echo "no connection is not said"
     [ ! -e "$RUN/why" ] || echo "no connection is taken for no release"
     QUIET=1
 
