@@ -127,6 +127,7 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     const v2_sbx_aircraft *c;
     uint64_t id;
     bn_text t;
+    double end;
     int i;
     bn_open(1360, 800, 1.0f, "");
     bn_net(SBW_ONLINE, NULL);
@@ -136,7 +137,8 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     bn_wait(1.0);
     /* 3. everything is there, and stands */
     CHECK(desk_find("EIN123") != NULL && desk_session[0].paused);
-    while (!bn_sees("EIN123") && bn_now < 60.0)
+    end = bn_now + 10.0;
+    while (!bn_sees("EIN123") && bn_now < end)
         bn_frames(1);
     CHECK(bn_click_on("EIN123"));
     sbc_fit_airport(tab()->c);
