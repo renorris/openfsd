@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 """The schemas of the sweatbox's files (docs/schemas/) against the files the unit tests read and
-write (tests/fixtures/sweatbox/): each is valid, the two every.* files, which have every member the
+write (tests/fixtures/sweatbox/) and those of the manual (docs/examples/sweatbox/): each is valid, the two every.* files, which have every member the
 reader knows (test_sbx_native.c), have nothing the schemas do not describe and nothing is missing in
 them, and files that are wrong are refused.
 
@@ -15,6 +15,7 @@ import jsonschema
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIXTURES = os.path.join(ROOT, "tests/fixtures/sweatbox")
+EXAMPLES = os.path.join(ROOT, "docs/examples/sweatbox")
 failures = 0
 
 
@@ -108,7 +109,7 @@ WRONG = {
 for kind in ("airport", "scenario"):
     schema = load(os.path.join(ROOT, f"docs/schemas/{kind}.schema.json"))
     jsonschema.Draft202012Validator.check_schema(schema)
-    files = sorted(glob.glob(os.path.join(FIXTURES, f"*.{kind}.json")))
+    files = sorted(glob.glob(os.path.join(FIXTURES, f"*.{kind}.json")) + glob.glob(os.path.join(EXAMPLES, f"*.{kind}.json")))
     seen = set()
     for path in files:
         wrong = check(schema, load(path))

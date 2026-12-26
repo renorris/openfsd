@@ -158,11 +158,11 @@ static void test_example_plays(void)
     for (n = 0; n < s.n; n++) {
         if (strcmp(s.e[n].ac.callsign, "EIDEF") == 0) {
             sbx_acdef_remove_cmd(&s.e[n].ac, 0);
-            T_EQ_INT(sbx_acdef_add_cmd(&s.e[n].ac, "taxi m k 16"), 0);
+            T_EQ_INT(sbx_acdef_add_cmd(&s.e[n].ac, "taxi m zz 16"), 0);
         }
     }
     T_EQ_INT(play(&a, &s, 900, &l, &there, st), 1);
-    text_snprintf(want, sizeof want, TE(sweatbox_route_no_crossing), "M", "K");
+    text_snprintf(want, sizeof want, TE(sweatbox_route_no_taxiway), "ZZ");
     T_ASSERT(strstr(l.last, want) != NULL);
     sbx_air_free(&s);
     sbx_apt_free(&a);

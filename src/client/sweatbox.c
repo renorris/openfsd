@@ -46,6 +46,8 @@ typedef struct {
 struct sbxc {
     sbxc_view v;
     size_t capsessions, capac, capfiles;
+    v2_sbx_route **route;    /* of aircraft that taxi or did */
+    size_t nroute, caproute;
     int online, supported;
     int stale;               /* the view is of an earlier connection: the first SERVER clears it */
     uint32_t last_cmd;
@@ -463,7 +465,49 @@ static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
 
 /* ---- what the server says --------------------------------------------------------- */
 
-static void ac_clear(sbxc *s) { s->v.nac = 0; }
+static void ac_clear(sbxc *s)
+{
+    s->v.nac = 0;
+    while (s->nroute > 0)
+        free(s->route[--s->nroute]);
+}
+
+static size_t route_index(const sbxc *s, uint64_t session)
+{
+    size_t i;
+    for (i = 0; i < s->nroute && s->route[i]->session != session; i++) {}
+    return i;
+}
+
+static void route_gone(sbxc *s, uint64_t session)
+{
+    size_t i = route_index(s, session);
+    if (i < s->nroute) {
+        free(s->route[i]);
+        s->route[i] = s->route[--s->nroute];
+    }
+}
+
+static void route_put(sbxc *s, const v2_sbx_route *r)
+{
+    size_t i = route_index(s, r->session);
+    if (i == s->nroute) {
+        if (s->nroute == AIRCRAFT_MAX)
+            return;
+        if (s->nroute == s->caproute) {
+            size_t cap = s->caproute ? 2u * s->caproute : 16u;
+            v2_sbx_route **q = realloc(s->route, cap * sizeof *q);
+            if (q == NULL)
+                return;
+            s->route = q;
+            s->caproute = cap;
+        }
+        if ((s->route[i] = malloc(sizeof **s->route)) == NULL)
+            return;
+        s->nroute++;
+    }
+    *s->route[i] = *r;
+}
 
 /* All that only an operator is told. */
 static void clear_all(sbxc *s)
@@ -539,7 +583,9 @@ static void on_record(sbxc *s, const v2_sbx_record *r)
     case V2_SBX_K_GONE:
         if ((at = ac_index(s, r->u.gone)) < s->v.nac)
             remove_at(s->v.ac, &s->v.nac, sizeof *s->v.ac, at);
+        route_gone(s, r->u.gone);
         break;
+    case V2_SBX_K_ROUTE: route_put(s, &r->u.route); break;
     case V2_SBX_K_FILE:
         p = put_sorted(s->v.files, &s->v.nfiles, &s->capfiles, FILES_MAX, sizeof *s->v.files, &r->u.file, by_kind_name);
         if (p != NULL)
@@ -738,6 +784,8 @@ void sbxc_free(sbxc *s)
     free(s->live);
     free(s->v.airport);
     free(s->v.sessions);
+    ac_clear(s);
+    free(s->route);
     free(s->v.ac);
     free(s->v.files);
     free(s->line);
@@ -759,6 +807,13 @@ const v2_sbx_aircraft *sbxc_aircraft(const sbxc *s, uint64_t session)
 {
     size_t i = ac_index(s, session);
     return i < s->v.nac ? &s->v.ac[i] : NULL;
+}
+
+const v2_sbx_route *sbxc_route(const sbxc *s, uint64_t session)
+{
+    const v2_sbx_aircraft *a = sbxc_aircraft(s, session);
+    size_t i = route_index(s, session);
+    return a != NULL && a->way != 0 && i < s->nroute && s->route[i]->way == a->way && s->route[i]->npoint >= 2u ? s->route[i] : NULL;
 }
 
 const v2_sbx_aircraft *sbxc_by_callsign(const sbxc *s, const char *callsign)

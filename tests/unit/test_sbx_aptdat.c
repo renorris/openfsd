@@ -258,7 +258,7 @@ static void can_taxi(const sbx_apt *a, const char *stand, const char *path)
     const sbx_surface *s = get(a, SBX_PARKING, stand);
     char err[200] = "";
     sbx_route r;
-    int rc = s != NULL ? sbx_route_plan(a, s->pt[0], path, &r, TEXT_ENGLISH, err, sizeof err) : -1;
+    int rc = s != NULL ? sbx_route_plan(a, s->pt[0], NULL, 0, path, &r, TEXT_ENGLISH, err, sizeof err) : -1;
     t_checks++;
     if (rc != 0)
         t_fail(__FILE__, __LINE__, "from %s: taxi %s: %s", stand, path, err);

@@ -38,6 +38,8 @@ void desk_scene(int n);
  * aircraft at EIZZ, which are none at first, and obeys their commands, `speed`
  * times as fast as the window's clock. */
 void desk_fly(double speed);
+/* The same at this airport, with the aircraft of this scenario, paused: a session called name. */
+void desk_lesson(const sbx_apt *a, const sbx_air *air, const char *name, double speed);
 sbx_sim *desk_sim(void);
 v2c *desk_client(void);
 void desk_step(sbw *w, int first); /* the bench calls it each frame */

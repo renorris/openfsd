@@ -1,0 +1,76 @@
+{
+  "format": "openfsd scenario",
+  "version": 1,
+  "title": "Morning at Dublin",
+  "airport": "EIDW",
+  "briefing": [
+    "Westerly wind. EIN123 departs from 28L, the arrivals come to 28R.",
+    "Runway 16 is for the two Cessnas."
+  ],
+  "aircraft": [
+    {"notes": "Departures"},
+    {
+      "callsign": "EIN123",
+      "type": "A320",
+      "at": {"stand": "401R"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "EGLL", "altitude": 24000, "route": "NUGRA1A NUGRA L10 HON", "remarks": "/V/"},
+      "squawk": "2000"
+    },
+    {
+      "callsign": "RYR45P",
+      "type": "B738",
+      "at": {"stand": "110R"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "LEMD", "altitude": 36000, "route": "PESIT2B PESIT UN20"},
+      "squawk": "2000"
+    },
+    {
+      "callsign": "DAL177",
+      "type": "A333",
+      "at": {"stand": "406C"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "KJFK", "altitude": 36000},
+      "squawk": "2000"
+    },
+    {
+      "callsign": "BAW83K",
+      "type": "A20N",
+      "at": {"stand": "201"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "EGLL", "altitude": 26000},
+      "squawk": "2000"
+    },
+    {
+      "callsign": "EAI31K",
+      "type": "AT76",
+      "at": {"stand": "412"},
+      "plan": {"rules": "IFR", "from": "EIDW", "to": "EGPH", "altitude": 16000},
+      "squawk": "2000",
+      "after": 120
+    },
+    {"notes": "Arrivals"},
+    {
+      "callsign": "BAW834",
+      "type": "A319",
+      "at": {"final": "28R", "distance": 8},
+      "plan": {"rules": "IFR", "from": "EGLL", "to": "EIDW", "altitude": 30000},
+      "squawk": "6312",
+      "after": 60
+    },
+    {"notes": "The Cessnas"},
+    {
+      "callsign": "EIDEF",
+      "type": "C172",
+      "at": {"stand": "GA1"},
+      "plan": {"rules": "VFR", "from": "EIDW", "to": "EIWT", "altitude": 1500},
+      "squawk": "7000",
+      "do": ["taxi w3 exit5 16"]
+    },
+    {
+      "callsign": "EIABC",
+      "type": "C172",
+      "at": {"radial": 340, "distance": 6.5, "altitude": 1500},
+      "plan": {"rules": "VFR", "from": "EIWT", "to": "EIDW", "altitude": 1500, "remarks": "/T/ student"},
+      "squawk": "7000",
+      "after": 300,
+      "do": ["ef 16", "tg"]
+    }
+  ]
+}

@@ -62,6 +62,9 @@ static void ground(list *l)
     char label[96];
     switch (ac->st) {
     case OA_SBX_ST_PARKED:
+        add(l, T(adapter_button_taxi), "taxi ", NULL);
+        add(l, T(adapter_button_push_back), "push", NULL);
+        break;
     case OA_SBX_ST_CLEAR:
         add(l, T(adapter_button_taxi), "taxi ", NULL);
         break;

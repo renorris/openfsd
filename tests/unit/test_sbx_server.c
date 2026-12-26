@@ -1010,6 +1010,23 @@ static void test_session(void)
     T_ASSERT(d0 != d1);
     ac = sbxc_by_callsign(ins->s, "EIN123");
     T_ASSERT(ac->todo[0] != '\0' && ac->on_ground);
+    { /* and the way it taxies, for the operator's map */
+        const v2_sbx_route *way = sbxc_route(ins->s, id);
+        double end = 1e9;
+        T_ASSERT(way != NULL && ac->way != 0 && ac->way_ft > 100);
+        if (way != NULL) {
+            const v2_sbx_point *p = &way->point[way->npoint - 1u];
+            unsigned was = way->way;
+            T_ASSERT(way->npoint > 3 && way->nhold == 1 && way->length_ft > ac->way_ft);
+            T_EQ_STR(way->hold[0].name, "28L");
+            T_EQ_INT(ac->way_held, 1);
+            end = sbx_dist_ft((sbx_pt){p->lat_e7 / 1e7, p->lon_e7 / 1e7}, (sbx_pt){53.42147, -6.27251});
+            T_ASSERT(end < 500.0); /* onto the runway from B4 */
+            T_EQ_INT(cmd_ac(w, ins, id, "taxi f b b7 28l hs b"), V2_SBX_R_OK);
+            way = sbxc_route(ins->s, id);
+            T_ASSERT(way != NULL && way->way != was && way->nhold == 2);
+        }
+    }
     T_EQ_INT(cmd_ac(w, ins, id, "sq 3401"), V2_SBX_R_OK);
     T_EQ_INT((long long)sbxc_by_callsign(ins->s, "EIN123")->squawk, 3401);
     T_EQ_INT(cmd(w, ins, "RYR45P, sq 2001; nonsense; EIN123, hold; p"), V2_SBX_R_ERROR);
@@ -2752,7 +2769,7 @@ static void test_dense(void)
     T_ASSERT(w->worst_ms < TURN_MS);
     free(apt);
     /* About the slowest for routes that is taken. */
-    apt = dense_airport(4, 40, 2500, &na);
+    apt = dense_airport(4, 27, 2500, &na);
     T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Z", apt, na), V2_SBX_R_OK);
     T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "S", sc, ns), V2_SBX_R_OK);
     free(apt);

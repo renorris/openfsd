@@ -498,12 +498,13 @@ int net_make(net *g, const sbx_apt *a)
     g->p = malloc((n + 1) * sizeof *g->p);
     g->surf = malloc((n + 1) * sizeof *g->surf);
     g->hpos = malloc((n + 1) * sizeof *g->hpos);
+    g->dir = malloc((n + 1) * sizeof *g->dir);
     g->first = malloc((a->ns + 1) * sizeof *g->first);
     g->head = malloc((a->ns + 1) * sizeof *g->head);
     g->hcount = calloc(a->ns + 1, sizeof *g->hcount);
     g->hold_rw = malloc((a->ns + 1) * sizeof *g->hold_rw);
     g->rw = malloc((a->ns + 1) * sizeof *g->rw);
-    if (g->p == NULL || g->surf == NULL || g->hpos == NULL || g->first == NULL || g->head == NULL || g->hcount == NULL ||
+    if (g->p == NULL || g->surf == NULL || g->hpos == NULL || g->dir == NULL || g->first == NULL || g->head == NULL || g->hcount == NULL ||
         g->hold_rw == NULL || g->rw == NULL)
         goto fail;
     n = 0;
@@ -527,6 +528,9 @@ int net_make(net *g, const sbx_apt *a)
             g->p[n] = sbx_to_xy(&g->pl, s->pt[j]);
             g->surf[n] = (int)i;
             g->hpos[n] = g->hcount[g->head[i]]++;
+            g->dir[n] = 0.0f;
+            if (j > 0)
+                g->dir[n - 1u] = (float)xy_bearing(g->p[n - 1u], g->p[n]);
             n++;
         }
         if (s->kind == SBX_RUNWAY && s->npt >= 2) {
@@ -567,6 +571,7 @@ void net_free(net *g)
     free(g->p);
     free(g->surf);
     free(g->hpos);
+    free(g->dir);
     free(g->hcount);
     free(g->hold_rw);
     free(g->first);

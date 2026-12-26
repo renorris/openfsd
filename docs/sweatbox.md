@@ -73,12 +73,14 @@ This uses text from a controller client. In a window, type the same lines withou
 
 1. As an administrator, once: a private message `sweatbox on` to `SWEATBOX`.
 2. Bring an airport. The windows and the terminal send files from your computer, openfsd's own and those of
-   TWRTrainer (`.apt`, `.air`). `files` shows what is on the server.
+   TWRTrainer (`.apt`, `.air`). `files` shows what is on the server. Here it is
+   [Dublin](examples/sweatbox/README.md), the airport of the manual.
 3. `airport EIDW` opens a session with that airport. The answer names its runways and stands.
-4. `add i l j @101` puts a large IFR jet on stand 101. `add i l j 28l 10` puts one on a 10 mile final for runway 28L. The answer
+4. `add i l j @401r` puts a large IFR jet on stand 401R. `add i l j 28l 10` puts one on a 10 mile final for runway 28L. The answer
    comes from the new aircraft, so you know its callsign, say `EIN123`.
 5. `p` pauses everything, and `un` lets it go on. After `scenario NAME` a session is always paused.
-6. `EIN123, taxi f b4 28l`: it taxies along F and B4 to runway 28L and says when it holds short.
+6. `EIN123, push 230` pushes it back onto the taxiway, with the nose to the southwest. `EIN123, taxi f1 e1 28l`: it taxies
+   along F1 and E1 to runway 28L and says when it holds short.
 7. `EIN123, pos` lines it up. `EIN123, cto 280` clears it for takeoff, then heading 280. `EIN123, cm 5000` lets it climb
    to 5000 feet.
 8. `EIN123, del` takes it away.
@@ -106,7 +108,7 @@ group, and `help COMMAND` explains one with an example.
 | Group | Some of it |
 |---|---|
 | `adding` | `add`, `arrivals 28l 6 5` (six, five miles apart), `departures 8` |
-| `ground` | `taxi F B4 28L hs 34` (hold short of 34), `hold`, `res`, `cross 34`, `pass` |
+| `ground` | `push F 280` (back from the stand), `taxi F B4 28L hs 34` (hold short of 34), `hold`, `res`, `cross 34`, `pass` |
 | `takeoff` | `pos`, `cto 280`, `ctomlt` (left closed traffic), `ctoc` |
 | `air` | `fh 120`, `cm 14000`, `spd 210`, `app 28r` |
 | `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `lahso 34` |

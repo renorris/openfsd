@@ -16,7 +16,9 @@ enum {
     R_VU64,/* uint64_t varint */
     R_U64, /* uint64_t, eight bytes */
     R_I32, /* int32_t, four bytes */
-    R_STR  /* char[size]: at most size - 1 bytes */
+    R_STR, /* char[size]: at most size - 1 bytes */
+    R_PTS, /* v2_sbx_point[size], how many in the uint32_t before it: varint, then two times four bytes each */
+    R_HOLDS /* v2_sbx_hold[size], the same: varint, then varint and text each */
 };
 
 typedef struct {
@@ -30,6 +32,7 @@ typedef struct {
 #define F_U64(s, m) {R_U64, (unsigned short)offsetof(s, m), 8}
 #define F_I32(s, m) {R_I32, (unsigned short)offsetof(s, m), 4}
 #define F_STR(s, m) {R_STR, (unsigned short)offsetof(s, m), (unsigned short)sizeof(((s *)0)->m)}
+#define F_LIST(k, s, m) {k, (unsigned short)offsetof(s, m), (unsigned short)NF(((s *)0)->m)}
 #define NF(a) (sizeof(a) / sizeof((a)[0]))
 
 static const field f_server[] = {
@@ -68,7 +71,17 @@ static const field f_aircraft[] = {
     F_I32(v2_sbx_aircraft, want_alt),   F_I32(v2_sbx_aircraft, want_kt),
     F_U8(v2_sbx_aircraft, landing),     F_U8(v2_sbx_aircraft, cleared_takeoff),
     F_I32(v2_sbx_aircraft, traffic),    F_U8(v2_sbx_aircraft, helo),
+    F_VU(v2_sbx_aircraft, way),         F_VU(v2_sbx_aircraft, way_ft),
+    F_VU(v2_sbx_aircraft, way_held),
 };
+static const field f_route[] = {
+    F_U64(v2_sbx_route, session),       F_VU(v2_sbx_route, way),
+    F_VU(v2_sbx_route, length_ft),      F_VU(v2_sbx_route, back),
+    F_LIST(R_PTS, v2_sbx_route, point), F_LIST(R_HOLDS, v2_sbx_route, hold),
+};
+/* The count of a list is right before it. */
+typedef char points_after_count[offsetof(v2_sbx_route, point) == offsetof(v2_sbx_route, npoint) + 4u ? 1 : -1];
+typedef char holds_after_count[offsetof(v2_sbx_route, hold) == offsetof(v2_sbx_route, nhold) + 4u ? 1 : -1];
 static const field f_file[] = {
     F_U8(v2_sbx_file, kind),            F_STR(v2_sbx_file, name),
     F_STR(v2_sbx_file, icao),           F_STR(v2_sbx_file, owner),
@@ -92,6 +105,7 @@ static const field *fields_of(uint8_t kind, size_t *n)
     case V2_SBX_K_FILE: *n = NF(f_file); return f_file;
     case V2_SBX_K_FILE_GONE: *n = 2; return f_file; /* its kind and name */
     case V2_SBX_K_RESET: *n = 0; return f_id;
+    case V2_SBX_K_ROUTE: *n = NF(f_route); return f_route;
     default: return NULL;
     }
 }
@@ -137,6 +151,33 @@ static void put_fixed(buf *b, uint64_t v, unsigned bytes)
         buf_putc(b, (char)(unsigned char)(v >> (8u * bytes)));
 }
 
+static void put_text(buf *b, const char *z, size_t size)
+{
+    char t[256];
+    const char *end = memchr(z, '\0', size);
+    size_t k = clean(slice_make(z, end ? (size_t)(end - z) : size), t, size - 1u < sizeof t ? size - 1u : sizeof t);
+    v2_msg_put_varint(b, k);
+    buf_put(b, t, k);
+}
+
+static void put_list(buf *b, const field *f, const void *at)
+{
+    uint32_t n, i;
+    memcpy(&n, (const char *)at - sizeof n, sizeof n);
+    n = n > f->size ? f->size : n;
+    v2_msg_put_varint(b, n);
+    for (i = 0; i < n; i++)
+        if (f->kind == R_PTS) {
+            const v2_sbx_point *p = (const v2_sbx_point *)at + i;
+            put_fixed(b, (uint32_t)p->lat_e7, 4);
+            put_fixed(b, (uint32_t)p->lon_e7, 4);
+        } else {
+            const v2_sbx_hold *h = (const v2_sbx_hold *)at + i;
+            v2_msg_put_varint(b, h->at);
+            put_text(b, h->name, sizeof h->name);
+        }
+}
+
 static void put_fields(buf *b, const field *f, size_t n, const char *base)
 {
     size_t i;
@@ -148,15 +189,9 @@ static void put_fields(buf *b, const field *f, size_t n, const char *base)
         case R_VU64: v2_msg_put_varint(b, *(const uint64_t *)at); break;
         case R_U64: put_fixed(b, *(const uint64_t *)at, 8); break;
         case R_I32: put_fixed(b, (uint32_t)*(const int32_t *)at, 4); break;
-        default: {
-            char t[256];
-            const char *z = at, *end = memchr(z, '\0', f[i].size);
-            size_t k = clean(slice_make(z, end ? (size_t)(end - z) : f[i].size), t,
-                             f[i].size - 1u < sizeof t ? f[i].size - 1u : sizeof t);
-            v2_msg_put_varint(b, k);
-            buf_put(b, t, k);
-            break;
-        }
+        case R_PTS:
+        case R_HOLDS: put_list(b, &f[i], at); break;
+        default: put_text(b, at, f[i].size); break;
         }
     }
 }
@@ -196,6 +231,60 @@ static int get_fixed(slice s, size_t *i, unsigned bytes, uint64_t *out)
     return 0;
 }
 
+static int32_t signed32(uint64_t v)
+{
+    return v >= 0x80000000u ? (int32_t)((int64_t)v - 0x100000000LL) : (int32_t)v;
+}
+
+/* v bytes of text at *at. 0 or -1. */
+static int get_text(slice s, size_t *at, uint64_t v, char *to, size_t size)
+{
+    slice t;
+    size_t k;
+    if (v > s.n - *at)
+        return -1;
+    t = slice_make(s.p + *at, (size_t)v);
+    *at += (size_t)v;
+    if (!v2_text_valid(t))
+        return -1;
+    k = clean(t, to, size - 1u); /* longer than we know it: a newer writer's */
+    to[k] = '\0';
+    return 0;
+}
+
+/* n things of a list; those there is no room for are passed over. */
+static int get_list(slice s, size_t *at, uint64_t n, const field *f, char *to)
+{
+    uint32_t have = 0;
+    uint64_t v, w;
+    if (n > s.n - *at) /* each takes more than a byte */
+        return -1;
+    for (; n > 0; n--)
+        if (f->kind == R_PTS) {
+            v2_sbx_point *p = (v2_sbx_point *)(void *)to + have;
+            if (get_fixed(s, at, 4, &v) != 0 || get_fixed(s, at, 4, &w) != 0)
+                return -1;
+            if (have == f->size)
+                continue;
+            p->lat_e7 = signed32(v);
+            p->lon_e7 = signed32(w);
+            have++;
+        } else {
+            v2_sbx_hold h;
+            memset(&h, 0, sizeof h);
+            if (v2_msg_get_varint((const unsigned char *)s.p, s.n, at, &v) != V2_MSG_OK || v > 0xFFFFFFFFu ||
+                v2_msg_get_varint((const unsigned char *)s.p, s.n, at, &w) != V2_MSG_OK ||
+                get_text(s, at, w, h.name, sizeof h.name) != 0)
+                return -1;
+            if (have == f->size)
+                continue;
+            h.at = (uint32_t)v;
+            memcpy((v2_sbx_hold *)(void *)to + have++, &h, sizeof h);
+        }
+    memcpy(to - sizeof have, &have, sizeof have);
+    return 0;
+}
+
 /* The fields present; those missing at the end stay zero. 0 or -1. */
 static int get_fields(slice s, const field *f, size_t n, char *base)
 {
@@ -213,26 +302,21 @@ static int get_fields(slice s, const field *f, size_t n, char *base)
         case R_U8: *(uint8_t *)to = (uint8_t)v; break;
         case R_U64:
         case R_VU64: *(uint64_t *)to = v; break;
-        case R_I32: *(int32_t *)to = v >= 0x80000000u ? (int32_t)((int64_t)v - 0x100000000LL) : (int32_t)v; break;
+        case R_I32: *(int32_t *)to = signed32(v); break;
         case R_VU:
             if (v > 0xFFFFFFFFu)
                 return -1;
             *(uint32_t *)to = (uint32_t)v;
             break;
-        default: {
-            slice t;
-            size_t k;
-            if (v > s.n - at)
+        case R_PTS:
+        case R_HOLDS:
+            if (get_list(s, &at, v, &f[i], to) != 0)
                 return -1;
-            t = slice_make(s.p + at, (size_t)v);
-            at += (size_t)v;
-            if (!v2_text_valid(t))
-                return -1;
-            /* longer than we know it: a newer writer's */
-            k = clean(t, to, f[i].size - 1u);
-            ((char *)to)[k] = '\0';
             break;
-        }
+        default:
+            if (get_text(s, &at, v, to, f[i].size) != 0)
+                return -1;
+            break;
         }
     }
     return 0;

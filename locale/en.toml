@@ -2196,7 +2196,6 @@ direct = "To fly direct: dct RUNWAY"
 approach = "To the final of a runway: app RUNWAY"
 pattern = "For the traffic circuit: help pattern"
 hold = "To stop taxiing: hold"
-push = "To leave a stand: taxi PATH RUNWAY"
 # Somebody wrote "continue": un after a pause of the session, res for an aircraft that was told to hold.
 continue = "After a pause: un. After hold: res"
 start = "To go on after a pause: un"
@@ -3312,14 +3311,19 @@ add = "Add an aircraft by rules, weight and engine: on final, on a stand, or on 
 
 # RUNWAY, COUNT, MILES, MIX: parameters. j, t, p and h are letters to type.
 # max 120
-arrivals = "Add COUNT arrivals, MILES apart. MIX is letters: j jet, t turboprop, p piston, h helicopter."
+arrivals = "Add COUNT arrivals, MILES apart (5 if left out). MIX is letters: j jet, t turboprop, p piston, h helicopter."
 
 # "arrivals" is the command.
 # max 120
 departures = "Add COUNT aircraft on free stands, ready to taxi. MIX is the same as in arrivals."
 
+# PATH is the parameter of the command. "hs" is a word to type.
 # max 120
-taxi = "Taxi along taxiways and runways, to a departure runway or @STAND. After hs: where to hold short."
+taxi = "Taxi by PATH: taxiways, runways, LAT/LON points, at the end @STAND. It finds what is missing. hs: hold short of."
+
+# TAXIWAY and HEADING are parameters of the command. A tug pushes the aircraft, tail first.
+# max 120
+push = "Push back onto TAXIWAY, or the nearest one, the nose towards HEADING. On a taxiway alone: straight back."
 
 # "hold": the command to stop a taxiing aircraft.
 # max 120
@@ -3331,7 +3335,7 @@ res = "Taxi on after hold, or after holding short."
 
 # "it" is the aircraft.
 # max 120
-cross = "Cross the runway or taxiway it holds short of, now or later on its way."
+cross = "Cross the runway, taxiway or hold point it holds short of, now or later on its way."
 
 # Without this command the aircraft stops when it is clear of the runway. "It" is this command.
 # max 120
@@ -3357,8 +3361,9 @@ ctomlt = "Cleared for take-off, then a left traffic circuit."
 # max 120
 ctomrt = "Cleared for take-off, then a right traffic circuit."
 
+# HEADING is the parameter of the command.
 # max 120
-ctopp = "Helicopter: cleared for take-off from where it is."
+ctopp = "Helicopter: cleared for take-off from where it is. Then it flies HEADING, or the way it points."
 
 # max 120
 ctoc = "Cancel the take-off clearance, or stop the take-off roll."
@@ -3482,11 +3487,13 @@ m2 = "Turn to the next leg the long way round (a 270), to make room."
 # max 120
 no270 = "Take back m2: turn to the next leg the usual way."
 
+# COUNT is the parameter of the command: how many turns.
 # max 120
-mls = "Make S-turns on final, the first to the left."
+mls = "Make COUNT S-turns on final, the first to the left. Without COUNT, it makes one."
 
+# COUNT is the parameter of the command: how many turns.
 # max 120
-mrs = "Make S-turns on final, the first to the right."
+mrs = "Make COUNT S-turns on final, the first to the right. Without COUNT, it makes one."
 
 # max 120
 lahso = "Land and hold short of a crossing runway."
@@ -3517,13 +3524,13 @@ ss = "Squawk standby."
 # max 120
 say = "The pilot says this as text, on FREQUENCY or where a controller called last."
 
-# ROUTE is the parameter of the command.
+# ALTITUDE and ROUTE are parameters of the command. 340 is flight level 340, 8500 is feet.
 # max 120
-fp = "File an IFR flight plan. ROUTE begins with the departure and ends with the destination."
+fp = "File an IFR flight plan. ALTITUDE below 1000 is a flight level. ROUTE is from departure to destination."
 
-# ROUTE is the parameter of the command, "fp" is a command.
+# ALTITUDE and ROUTE are parameters of the command, "fp" is a command.
 # max 120
-vp = "File a VFR flight plan. ROUTE is written as in fp."
+vp = "File a VFR flight plan. ALTITUDE and ROUTE are written as in fp."
 
 # max 120
 remarks = "Change the remarks of the flight plan."
@@ -3585,8 +3592,9 @@ list = "The aircraft and what they do. With WORD: only those that have it."
 # max 120
 info = "Everything about one aircraft."
 
+# "free" is a word to type after the command.
 # max 120
-stands = "The stands of the airport and who is on them."
+stands = "The stands of the airport and who is on them. With the word free: only the free ones."
 
 # A training session: one simulated airport with its aircraft and the instructors who use it.
 # max 120
@@ -3656,8 +3664,9 @@ moveto = "Move the aircraft to other coordinates at once."
 # max 120
 appmode = "Does nothing here: approach and tower work the same."
 
+# AIRLINE is the parameter of the command: three letters.
 # max 120
-setairline = "Give airliners added from now on callsigns of this airline."
+setairline = "Give airliners added from now on callsigns of AIRLINE. Without it: of the airport's airlines."
 
 
 # The groups of commands: headings in the help and in the list of commands.
@@ -3724,6 +3733,10 @@ at_departure_runway = "This is its departure runway. To line up: pos. To take of
 waiting_behind = "It waits behind {callsign} and goes on by itself. To taxi past: pass"
 # res, when the aircraft in front is gone
 waiting_behind_traffic = "It waits behind another aircraft and goes on by itself. To taxi past: pass"
+# push
+push_when = "It has to stand on the ground to be pushed back."
+# push. `hold` is a command.
+push_moving = "It has to stand still to be pushed back. Stop it first: hold"
 # cross, without a name
 cross_what = "Which runway or taxiway? For example: cross 28R"
 # cross. {name}: what was typed
@@ -4000,6 +4013,14 @@ too_many_holds = "It can hold short of at most {most:u} places, the departure ru
 # {most}: 100
 too_many_steps = "A taxi instruction can have at most {most:u} taxiways and runways."
 stand_last = "A stand can only be at the end of the way."
+hold_point = "It cannot hold short of a point, only of a runway or a taxiway."
+# Not an error: the aircraft taxies. {one}, {next}: two taxiways that were given one after the other, M and K. {todo}: the
+# line of [sweatbox.todo] that says how it taxies: Taxi to 34 via M F K
+gap = "{one} and {next} do not meet, so it found a way between them. {todo}"
+# The command `push`
+push_how = "After push comes a taxiway, a heading, or both, for example: push f 280"
+push_far = "Taxiway {taxiway} is too far away to push it back onto."
+push_nowhere = "There is no taxiway near enough to push it back onto."
 # {step}: a taxiway or runway
 twice = "{step} is there twice in a row."
 nothing = "Give it at least one taxiway, runway or stand to taxi to."
@@ -4224,7 +4245,14 @@ taxi_to_hold = "Taxi to {place}, hold short {points}"
 taxi_to_via = "Taxi to {place} via {path}"
 # max 60
 taxi_to_via_hold = "Taxi to {place} via {path}, hold short {points}"
-# After the landing. {path}: the route as it was typed
+# In the place of {path} or a part of it: points that somebody clicked on the map, which have no names: Taxi via (points) F B4
+points = "(points)"
+# {taxiway}: F. {heading}: where the nose points then: 280
+# max 60
+push_onto = "Push back onto {taxiway}, facing {heading:03d}"
+# max 60
+push = "Push back, facing {heading:03d}"
+# After the landing, or after the pushback. {path}: the route as it was typed
 # max 60
 then_taxi = "Then taxi {path}"
 # Off the runway. {taxiway}: B4
@@ -4270,6 +4298,9 @@ clear_on = "Clear of runway {runway} on {taxiway}."
 clear = "Clear of runway {runway}."
 # The taxi instruction is at its end. {surface}: a taxiway or runway
 end = "Holding at the end of {surface}."
+# The same, at a point that somebody clicked on the map
+end_point = "Holding at the point."
+pushed = "Pushed back, ready to taxi."
 # {place}: a runway or taxiway
 holding_short = "Holding short of {place}."
 stopped = "Stopped on runway {runway}."
@@ -6406,6 +6437,7 @@ ctrl_t = "Ctrl+T"
 ctrl_z = "Ctrl+Z"
 double_click = "Double-click"
 ctrl_drag = "Ctrl+drag"
+shift_click = "Shift+click"
 # The keys 0, + and -.
 zoom = "0 + -"
 f = "F"
@@ -6442,6 +6474,7 @@ next = "Select the aircraft before or after it in the list"
 waits = "Select the next aircraft that waits for you"
 pause = "Pause or continue"
 taxi = "Taxi: click the route on the map; right-click: hold short"
+point = "Taxi: exactly to this point, not to the taxiway there"
 add = "Add aircraft"
 find = "Search the list"
 desk = "Sessions, files and settings"
@@ -6554,6 +6587,11 @@ unknown = "There is no command with this name. Tab completes a word, F1 shows he
 way = "Route: {feet:d} ft."
 way_holds = "Route: {feet:d} ft, holds short of {names}."
 way_keys = "Enter sends it. Click to continue it, right-click to hold short there. Esc clears it."
+# In its place while a click means exactly that point (the button [gui.sweatbox.map] click_points)
+way_keys_points = "Enter sends it. Click to add a point, right-click to take back the last one. Esc clears it."
+# {what}: how an aircraft will be pushed back, as in [sweatbox.todo], or that two taxiways do not meet, as in
+# [sweatbox.route] gap. No full stop at its end.
+push_keys = "{what}. Enter sends it. Esc clears it."
 
 # A command the server refused, over the line: a title when the command is not known any more, and a button that puts
 # it back in the line.
@@ -6601,6 +6639,8 @@ cancel_takeoff = "Cancel take-off"
 # On the ground. "Cross": a runway.
 taxi = "Taxi"
 taxi_other = "Change taxi route"
+# A tug pushes it, tail first. The place is clicked next.
+push = "Push back"
 hold = "Hold position"
 cross = "Cross"
 cross_runway = "Cross {runway}"
@@ -6696,6 +6736,7 @@ tag_clear = "off the runway"
 # While a taxi route is clicked. {point}: a taxiway, runway or stand, "A".
 no_way = "There is no taxi route to {point} from there."
 holds_full = "A taxi instruction cannot have more points to hold short of."
+points_full = "A taxi instruction cannot be longer. Send it, then continue from where the aircraft stops."
 # On the map, where the aircraft will stop.
 hold_short = "hold short of {point}"
 # Beside the mouse: what a click does.
@@ -6703,6 +6744,15 @@ click_cross = "cross {runway}"
 click_hold = "hold short of {runway}"
 click_stand = "to stand {stand}"
 click_runway = "to runway {runway}"
+click_point = "to this point"
+# {taxiway}: "F"; {heading}: where the nose will point, "280".
+click_push = "push back onto {taxiway}"
+click_push_facing = "push back onto {taxiway}, facing {heading:03d}"
+
+# Two buttons over the map while a taxi route is clicked, one of them chosen: a click means the taxiway there, or exactly
+# that point. About 12 letters fit.
+click_names = "Taxiways"
+click_points = "Any point"
 
 # Beside the mouse while an aircraft is added: where a click puts it. {miles}: "4.5"; {bearing}: "045", degrees from
 # the airport.
@@ -6714,8 +6764,12 @@ add_in = "{miles} NM from the airport, bearing {bearing:03d}, at {feet:d} ft"
 add_no_altitude = "enter an altitude first"
 
 # In the corner: what the map is for just now, and the same in few words for a small map (`_short`).
-banner_taxi = "Taxi: click taxiways, a runway or a stand"
+banner_taxi = "Taxi: click taxiways, a runway, a stand or any point"
 banner_taxi_short = "Click the route"
+banner_points = "Taxi: click any points, right-click takes the last one back"
+banner_points_short = "Click any points"
+banner_push = "Push back: click the taxiway on the side where the nose will point"
+banner_push_short = "Click the taxiway"
 banner_stand = "Add: click a stand"
 banner_stand_short = "Click a stand"
 banner_final = "Add: click a final"
@@ -9670,6 +9724,9 @@ connection_lost = "The connection was lost before the answer came. Check if this
 # To a runway or stand; the user types which way.
 # max 23
 taxi = "Taxi…"
+# From its stand onto the nearest taxiway, tail first.
+# max 23
+push_back = "Push back"
 # It stops where it is.
 # max 23
 hold_position = "Hold position"

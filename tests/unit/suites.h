@@ -93,6 +93,7 @@
     X(adapter_sweatbox) \
     X(sbx_sim)          \
     X(sbx_obey)          \
+    X(sbx_taxi)          \
     X(sbx_fly)          \
     X(sbx_life)        \
     X(sbx_due)         \

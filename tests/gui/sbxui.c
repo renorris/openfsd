@@ -345,6 +345,97 @@ static void test_flight(void)
     bn_close();
 }
 
+/* Pushed back by a click, shown on its way, told another one by points beside the taxiways. */
+static void test_ways(void)
+{
+    const v2_sbx_aircraft *a;
+    const v2_sbx_route *r;
+    char cs[11];
+    uint64_t id;
+    double was;
+    control(1360, 860, 1.0f, 0);
+    desk_fly(4.0);
+    bn_wait(0.5);
+    CHECK(sbx_sim_command(desk_sim(), 0, "add i l j @104 A320", NULL, NULL) == 0);
+    bn_wait(1.0);
+    CHECK(desk_nac == 1);
+    snprintf(cs, sizeof cs, "%s", desk_ac[0].callsign);
+    id = desk_ac[0].session;
+    CHECK(bn_click_on(cs));
+    bn_wait(0.5);
+    CHECK(sbxc_route(sbw_box(bn_w), id) == NULL); /* it stands */
+    /* the taxiway, on the side where its nose is to be */
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_push))));
+    CHECK(strcmp(cmd_line(), "push ") == 0 && bn_sees(T(gui_sweatbox_map_banner_push)));
+    CHECK(tab()->planned == 1 && tab()->plan.back + 1u == tab()->plan.npt); /* where it goes without more */
+    click_map(-1840, 300, 0);
+    printf("pushed: %s\n", cmd_line());
+    CHECK(strcmp(cmd_line(), "push k 003") == 0); /* the way K goes there */
+    CHECK(tab()->planned == 1);
+    ctl_look(tab());
+    sbc_look(tab()->c, tab()->pose[0].at, 0.5);
+    bn_frames(3);
+    shot("push");
+    bn_key(NK_KEY_ENTER);
+    bn_wait(4.0);
+    r = sbxc_route(sbw_box(bn_w), id);
+    CHECK(r != NULL && r->back > 0 && r->back + 1u == r->npoint);
+    shot("push-going");
+    a = until(cs, SBX_ST_HOLD, 60.0);
+    CHECK(a != NULL && a->on[0] != '\0');
+    bn_wait(0.5);
+    CHECK(sbxc_route(sbw_box(bn_w), id) == NULL);
+    /* told a way: it is on the map while the aircraft is selected */
+    bn_type("taxi 28r");
+    bn_key(NK_KEY_ENTER);
+    sbc_fit_airport(tab()->c);
+    bn_wait(5.0);
+    r = sbxc_route(sbw_box(bn_w), id);
+    CHECK(r != NULL && r->nhold > 0);
+    CHECK(bn_sees(bn_fill(T(gui_sweatbox_map_hold_short), "28R")));
+    shot("way");
+    bn_chord(GK_ESC, 0);
+    bn_wait(0.5);
+    ctl_select(tab(), 0, 0);
+    bn_wait(0.2);
+    CHECK(!bn_sees(bn_fill(T(gui_sweatbox_map_hold_short), "28R")));
+    ctl_select(tab(), id, 1);
+    bn_wait(0.2);
+    /* off the taxiways, by points: a click beside them is one, with Shift anywhere, and with the button */
+    CHECK(bn_click_on(T(gui_sweatbox_action_hold)));
+    until(cs, SBX_ST_HOLD, 60.0);
+    bn_wait(0.5);
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi_other))));
+    click_map(300, 500, 0);
+    CHECK(sbr_is_point(cmd_line() + 5, strlen(cmd_line()) - 5u, &(sbx_pt){0, 0}));
+    bn_hold(NK_KEY_SHIFT, 1);
+    click_map(200, 1700, 0);
+    bn_hold(NK_KEY_SHIFT, 0);
+    CHECK(tab()->planned == 1 && tab()->route.nclick == 2);
+    CHECK(bn_click_on(T(gui_sweatbox_map_click_points)));
+    CHECK(bn_sees(T(gui_sweatbox_map_banner_points)));
+    click_map(900, 1300, 0);
+    CHECK(tab()->route.nclick == 3);
+    click_map(1000, 1500, 0);
+    CHECK(tab()->route.nclick == 4);
+    click_map(1000, 1500, 1); /* the right button takes the last one back */
+    CHECK(tab()->route.nclick == 3);
+    CHECK(bn_click_on(T(gui_sweatbox_map_click_names)));
+    click_map(4500, 2600, 0);
+    printf("by points: %s\n", cmd_line());
+    CHECK(tab()->planned == 1 && strstr(cmd_line(), "28r") != NULL);
+    shot("points");
+    was = tab()->plan.length_ft;
+    CHECK(was > 1000.0);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(1.0);
+    r = sbxc_route(sbw_box(bn_w), id);
+    CHECK(r != NULL && fabs((double)r->length_ft - was) < 60.0); /* it goes as it was shown */
+    until(cs, SBX_ST_HOLD_SHORT, 200.0);
+    CHECK(bn_cut_text() == 0);
+    bn_close();
+}
+
 /* The runways' numbers are always there and never move for aircraft, whose tags go around them. */
 static void test_numbers(void)
 {
@@ -1915,7 +2006,13 @@ int main(int argc, char **argv)
             anything();
         else if (strcmp(getenv("SBXUI_ONLY"), "xp") == 0)
             xplane_page(shots);
-        else
+        else if (strcmp(getenv("SBXUI_ONLY"), "manual") == 0)
+            manual_lesson(shots);
+        else if (strcmp(getenv("SBXUI_ONLY"), "ways") == 0) {
+            test_flight();
+            test_ways();
+            test_signs();
+        } else
             airport_tab(shots);
         printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
         return bn_fails != 0;
@@ -1926,6 +2023,7 @@ int main(int argc, char **argv)
     test_canvas();
     test_control();
     test_flight();
+    test_ways();
     test_numbers();
     test_errors();
     test_keys();
@@ -1948,6 +2046,7 @@ int main(int argc, char **argv)
     scenario_tab(shots);
     nothing_lost(shots);
     xplane_page(shots);
+    manual_lesson(shots);
     anything();
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;

@@ -5,7 +5,8 @@ as a private message, or on the session's frequency.
 
 - In what follows, `RUNWAY` is one end of a runway (`28l`), `@STAND` a parking space (`@101`), `[...]` can be left out,
   and `A|B` is one or the other. Capital and small letters are the same.
-- Headings are magnetic, altitudes feet above sea level, speeds knots, distances nautical miles.
+- Headings are magnetic, altitudes feet above sea level, speeds knots, distances nautical miles. Only `fp` and `vp` take
+  flight levels.
 - The commands marked *new* are openfsd's own. All others are those of TWRTrainer, with the same names, and mean the
   same.
 - `help` and a command's name show the short version anywhere.
@@ -21,26 +22,39 @@ A command that cannot be done is refused with the reason, and the aircraft goes 
   `TYPE` it gets a common type of that kind, and one of the airport's airlines that flies it. Light aircraft, business
   jets and everything VFR go by a registration. One on final lands by itself. One on a bearing flies towards the airport
   and waits to be told more. Example: `add i l j 28r 12`.
-- **`arrivals RUNWAY COUNT [MILES] [MIX]`** (*new*): adds a stream of arrivals, 5 miles apart if you do not say. It
-  begins behind those who are on their way to that runway already. Slow ones get more room, so that nobody catches up.
+- **`arrivals RUNWAY COUNT [MILES] [MIX]`** (*new*): adds a stream of up to 50 arrivals, 2 to 50 miles apart, or 5 if you
+  do not say. It begins behind those who are on their way to that runway already. Slow ones get more room, so that nobody
+  catches up.
   `MIX` is what they are drawn from: `jjt` gives two jets for each turboprop. Without it the length of the runway
   decides. Example: `arrivals 28r 6 5 jjt`.
-- **`departures COUNT [MIX]`** (*new*): puts aircraft on free stands, where they fit and where their airline parks,
-  ready to taxi. Example: `departures 8 jjjt`.
+- **`departures COUNT [MIX]`** (*new*): puts up to 50 aircraft on free stands, where they fit and where their airline
+  parks, ready to taxi. `MIX` is the same as in `arrivals`. Example: `departures 8 jjjt`.
 
 ## On the ground
 
-- **`taxi PATH [hs POINTS]`**: taxi along these taxiways and runways, one after the other. Each must meet the next one,
-  and the first must meet where the aircraft is. At the end there may be a departure runway, a stand with `@`, or
-  nothing: then it stops where the last one ends. After `hs` come runways, taxiways and hold points to stop at on the
-  way. Before the departure runway it stops by itself, before other runways it does **not**, unless they are in the
-  list. Parked at a stand, it is deleted ([`autodel`](#simulation)). Given on the landing roll or while it leaves the
-  runway, it stops clear of the runway first and goes on after `res`. With `nostop` it does not stop there.
-  Example: `taxi k c d 27 hs 33l`.
+- **`taxi PATH [hs POINTS]`**: taxi along these taxiways and runways, one after the other. At the end there may be a
+  departure runway, a stand with `@`, or nothing: then it stops where the last one ends. After `hs` come runways,
+  taxiways and hold points to stop at on the way. Parked at a stand, it is deleted ([`autodel`](#simulation)). Given on
+  the landing roll or while it leaves the runway, it stops clear of the runway first and goes on after `res`. With
+  `nostop` it does not stop there. Example: `taxi k c d 27 hs 33l`.
+  - **What you leave out, it finds.** `taxi 27` is enough, and so is `taxi @101`. When two names do not meet, it looks for
+    a way between them, and the answer says which one it took. It does not mention `LINK5` and `EXIT2`: these are taxiways
+    without a name in [an airport from X-Plane's data](sweatbox-files.md#airports-from-x-planes-data).
+  - **Runways.** Before the departure runway it always stops. On the taxiways you named it crosses other runways without
+    stopping, unless they are after `hs`. On a way it found by itself it holds short of every runway.
+  - **Points.** `53.42134/-6.27011`, latitude and longitude, is a point to taxi to, on a taxiway or not. Up to there it goes
+    in a straight line. Points and names can be mixed: `taxi 53.42134/-6.27011 k 27`. It is for an aircraft that is stuck,
+    and easiest with the mouse ([the window](client.md#control)).
+- **`push [TAXIWAY] [HEADING]`**, also `pushback` (*new*): a tug pushes the aircraft back, tail first, and then it stands on
+  the taxiway, ready for `taxi`. Without `TAXIWAY` that is the nearest one. With `HEADING` its nose points about that
+  way, along the taxiway. An aircraft that already stands on a taxiway goes straight back with `push` alone. `hold` stops
+  the tug, and `res` lets it go on. Without `push`, `taxi` begins with it where a stand has no other way out.
+  Example: `push f 280`.
 - **`hold`**, also `stop`: stop taxiing, right here. Example: `hold`.
-- **`res`**: taxi on after `hold`, or cross what it holds short of. For the departure runway use `pos` or `cto`.
+- **`res`**: go on after `hold`, or cross what it holds short of. For the departure runway use `pos` or `cto`.
   Example: `res`.
-- **`cross RUNWAY|TAXIWAY`**: cross what it holds short of. Given before it is there, it does not stop at all.
+- **`cross RUNWAY|TAXIWAY|HOLD`**: cross what it holds short of: a runway, a taxiway or a hold point of the airport file.
+  Given before it is there, it does not stop at all.
   Example: `cross 27`.
 - **`nostop`**, also `nohold`: after landing, do not stop clear of the runway, but taxi on. It needs taxi instructions
   by then. Example: `nostop`.
@@ -105,7 +119,8 @@ Jets fly wider, because they cannot turn that tightly.
 - **`mrt`**: the same to the right. Example: `mrt`.
 - **`fs`**: make a full stop landing. That is what everybody does who was not told otherwise. Example: `fs`.
 - **`tg`**: make touch and goes, round after round, until told otherwise. Example: `tg`.
-- **`sg [SECONDS]`**: make stop and goes: stop on the runway for this long, or until `go`. Example: `sg 15`.
+- **`sg [SECONDS]`**: make stop and goes: stop on the runway for this long, at most 3600 seconds, or until `go`. Without
+  `SECONDS` it always waits for `go`. Example: `sg 15`.
 - **`la`**: make low approaches, 200 feet above the runway. Example: `la`.
 - **`go`**: take off again after stopping on the runway. Example: `go`.
 - **`ga`**: go around: climb to pattern altitude and fly the pattern back to final. Example: `ga`.
@@ -120,8 +135,8 @@ Jets fly wider, because they cannot turn that tightly.
 - **`mr3`**, also `mr360`: the same to the right. Example: `mr3`.
 - **`m2`**, also `m270`: turn to the next leg the long way round, by a 270, to make room. Example: `m2`.
 - **`no270`**: takes `m2` back. Example: `no270`.
-- **`mls [COUNT]`**, also `sturn`, `sturns`: make S-turns on final, the first to the left. Refused when there is not
-  enough of the final left. Example: `mls 3`.
+- **`mls [COUNT]`**, also `sturn`, `sturns`: make this many S-turns on final, 1 to 20, the first to the left. Without
+  `COUNT` it makes one. Refused when there is not enough of the final left. Example: `mls 3`.
 - **`mrs [COUNT]`**: the same, the first to the right. Example: `mrs`.
 - **`lahso RUNWAY`**: land and hold short of this crossing runway. Refused when it cannot stop in time. Then `cross` or
   `res`. Example: `lahso 34`.
@@ -143,8 +158,10 @@ Jets fly wider, because they cannot turn that tightly.
 ## Flight plan
 
 - **`fp TYPE ALTITUDE ROUTE`**: file an IFR flight plan. The route begins with the airport of departure and ends with
-  the destination. An altitude below 1000 is a flight level. The aircraft flies as before: only its type changes, and
-  with that how it flies. Example: `fp a320 340 eidw nevri ul975 lifff egll`.
+  the destination. An altitude below 1000 is a flight level: `340` is FL340, `8500` is 8500 feet. There is no parameter for
+  the speed: controllers see the cruise speed of the type. What the aircraft is doing does not change. If it stands still
+  on the ground, it flies like the new type from then on. Otherwise only the type in the plan changes.
+  Example: `fp a320 340 eidw nevri ul975 lifff egll`.
 - **`vp TYPE ALTITUDE ROUTE`**: the same for a VFR flight plan. Example: `vp c172 2500 eidw dct eick`.
 - **`remarks TEXT`**: change the remarks of the flight plan. Example: `remarks request closed traffic`.
 - **`rename CALLSIGN`** (*new*): give the aircraft another callsign. Example: `rename EIN45P`.
@@ -155,15 +172,15 @@ Jets fly wider, because they cannot turn that tightly.
 - **`un`**, also `unpause`, `unp`, `u`, `up`: go on after a pause. Example: `un`.
 - **`del`**: delete the aircraft. One that flies more than 600 miles away is deleted by itself. Example: `del`.
 - **`delall`** (*new*): delete all aircraft, those of a scenario that are still to come too. Example: `delall`.
-- **`in SECONDS COMMAND`** (*new*): give a command later, up to a day. It can be for an aircraft or for none. If it is
-  refused then, you get a notice. Example: `in 30 cto`.
+- **`in SECONDS COMMAND`** (*new*): give a command later, up to a day (86400). It can be for an aircraft or for none.
+  If it is refused then, you get a notice. Example: `in 30 cto`.
 - **`back SECONDS`** (*new*): go back in time and pause there, at most 15 minutes and in steps of 10 seconds. With
   several hundred aircraft it is less: a session keeps 32 MB of its past. Example: `back 60`.
 - **`skip SECONDS`** (*new*): go forward at once, at most 30 minutes. Example: `skip 120`.
-- **`spacing on|off`** (*new*): on at first: aircraft on the ground wait behind others by themselves.
-  Example: `spacing off`.
-- **`autodel on|off`** (*new*): on at first: arrivals are deleted once they are parked. Example: `autodel off`.
-- **`reports on|off`** (*new*): on at first: pilots report to the operators: holding short, midfield downwind, clear of
+- **`spacing [on|off]`** (*new*): on at first: aircraft on the ground wait behind others by themselves. Without `on` or
+  `off`, this command and the next two say what is set. Example: `spacing off`.
+- **`autodel [on|off]`** (*new*): on at first: arrivals are deleted once they are parked. Example: `autodel off`.
+- **`reports [on|off]`** (*new*): on at first: pilots report to the operators: holding short, midfield downwind, clear of
   the runway and so on. They never report to students. Example: `reports off`.
 - **`ops`**, also `stats`: arrivals and departures so far, and per minute. Pauses do not count. Example: `ops`.
 - **`seed NUMBER`** (*new*): makes what comes at random the same every time: types, callsigns, stands.
@@ -177,7 +194,8 @@ More about sessions is in [the guide](sweatbox.md#sessions).
 - **`list [WORD]`** (*new*): the aircraft and what they do, all of them or those with this word.
   Example: `list holding`.
 - **`info`** (*new*): all about one aircraft. Example: `info`.
-- **`stands [free]`** (*new*): the stands of the airport and who is on them. Example: `stands free`.
+- **`stands [free]`** (*new*): the stands of the airport and who is on them. With `free` only the free ones.
+  Example: `stands free`.
 - **`sessions`** (*new*): the sessions running on this server. Example: `sessions`.
 - **`open [NAME]`** (*new*): open a session of your own. Example: `open tower exam`.
 - **`join NUMBER|NAME`** (*new*): join a session. Example: `join 2`.
@@ -185,9 +203,10 @@ More about sessions is in [the guide](sweatbox.md#sessions).
 - **`close`** (*new*): close the session and delete its aircraft. Example: `close`.
 - **`allow CALLSIGN`** (*new*): let another operator steer this session. Example: `allow EIDW_I_GND`.
 - **`who`** (*new*): the operators of this session. Example: `who`.
-- **`freq [FREQUENCY]`** (*new*): the frequency on which this session takes commands. Example: `freq 136.975`.
+- **`freq [FREQUENCY]`** (*new*): change the frequency on which this session takes commands, or show it.
+  Example: `freq 136.975`.
 - **`sweatbox [status|on|off|rating NUMBER]`** (*new*): whether the sweatbox is on, and who may use it. Administrators
-  change it. Example: `sweatbox on`.
+  change it: `rating` and a number is the lowest rating that may, from 1 (OBS) to 12 (ADM). Example: `sweatbox on`.
 
 ## Files
 
@@ -209,6 +228,6 @@ These break the laws of physics. Students see the aircraft jump.
 - **`sln KNOTS`**, also `isn`: fly this speed at once. Example: `sln 210`.
 - **`getcoords`**: where the aircraft is, in coordinates. Example: `getcoords`.
 - **`moveto LAT LON`**: put the aircraft somewhere else. Example: `moveto 53.42 -6.27`.
-- **`appmode approach|tower`**: taken for old habits: there is no difference here. Example: `appmode tower`.
+- **`appmode [approach|tower]`**: taken for old habits: there is no difference here. Example: `appmode tower`.
 - **`setairline [AIRLINE]`**: airliners added from now on get this airline. Without one, the airport's airlines again.
   Example: `setairline EIN`.

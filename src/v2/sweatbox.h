@@ -9,7 +9,8 @@
  * in the primitives of msg.h. A reader skips kinds it does not know and bytes
  * after the last field it knows; a field that is missing at the end reads as
  * zero. So both sides can grow without a new version. Strings that are too
- * long are cut at a character by the writer.
+ * long are cut at a character by the writer; of a list that is longer than the
+ * reader knows, the rest is passed over.
  */
 #ifndef OPENFSD_V2_SWEATBOX_H
 #define OPENFSD_V2_SWEATBOX_H
@@ -36,7 +37,8 @@ enum { V2_SBX_R_LINE = 1 /* more follows */, V2_SBX_R_OK = 2 /* done; the last l
        V2_SBX_R_NOTICE = 5 /* id 0: from the session */, V2_SBX_R_COMMAND = 6 /* id 0: what another operator did */ };
 
 enum { V2_SBX_K_SERVER = 1, V2_SBX_K_SESSION = 2, V2_SBX_K_CURRENT = 3, V2_SBX_K_SESSION_GONE = 4,
-       V2_SBX_K_AIRCRAFT = 5, V2_SBX_K_GONE = 6, V2_SBX_K_FILE = 7, V2_SBX_K_FILE_GONE = 8, V2_SBX_K_RESET = 9 };
+       V2_SBX_K_AIRCRAFT = 5, V2_SBX_K_GONE = 6, V2_SBX_K_FILE = 7, V2_SBX_K_FILE_GONE = 8, V2_SBX_K_RESET = 9,
+       V2_SBX_K_ROUTE = 10 };
 
 typedef struct {                 /* SERVER: what this operator may do here */
     uint8_t enabled;             /* the sweatbox is on */
@@ -83,7 +85,30 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     uint8_t landing, cleared_takeoff;
     int32_t traffic;
     uint8_t helo;
+    uint32_t way;                /* the ROUTE it taxies along: its number, 0 none */
+    uint32_t way_ft;             /* so far along it */
+    uint32_t way_held;           /* bit by bit the holds of the ROUTE that still hold it */
 } v2_sbx_aircraft;
+
+#define V2_SBX_ROUTE_POINTS 240u
+#define V2_SBX_ROUTE_HOLDS 11u
+typedef struct {
+    int32_t lat_e7, lon_e7;
+} v2_sbx_point;
+typedef struct {
+    uint32_t at;                 /* the number of its point, 0.. */
+    char name[16];               /* "": clear of the runway that it leaves */
+} v2_sbx_hold;
+typedef struct {                 /* ROUTE: the way an aircraft taxies along */
+    uint64_t session;            /* the aircraft */
+    uint32_t way;                /* v2_sbx_aircraft.way: with another number there, this one is over */
+    uint32_t length_ft;
+    uint32_t back;               /* up to this point it is pushed, tail first; 0: not at all */
+    uint32_t npoint;
+    v2_sbx_point point[V2_SBX_ROUTE_POINTS];
+    uint32_t nhold;
+    v2_sbx_hold hold[V2_SBX_ROUTE_HOLDS];
+} v2_sbx_route;
 
 typedef struct {                 /* FILE of the server's library */
     uint8_t kind;                /* V2_SBX_F_* */
@@ -105,6 +130,7 @@ typedef struct {
         uint32_t id;             /* CURRENT (0: none), SESSION_GONE */
         v2_sbx_aircraft ac;
         uint64_t gone;           /* GONE: the aircraft's session */
+        v2_sbx_route route;
         v2_sbx_file file;        /* FILE, FILE_GONE (kind and name) */
         /* RESET: forget the aircraft; all of them follow (joined another session, or went back in time) */
     } u;

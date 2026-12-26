@@ -791,6 +791,12 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
     return ss;
 }
 
+static void plane_free(sb_plane *p)
+{
+    free(p->route);
+    free(p);
+}
+
 static void plane_remove(sb_sess *ss, size_t i, uint8_t reason)
 {
     sb_plane *p = ss->pl[i];
@@ -801,7 +807,7 @@ static void plane_remove(sb_sess *ss, size_t i, uint8_t reason)
     memmove(ss->pl + i, ss->pl + i + 1u, (ss->npl - i - 1u) * sizeof *ss->pl);
     ss->npl--;
     ss->b->planes--;
-    free(p);
+    plane_free(p);
 }
 
 void sb_sess_close(sbox *b, sb_sess *ss, const sb_notice *why)
@@ -1089,6 +1095,44 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     r->cleared_takeoff = ac->cleared_takeoff != 0;
     r->traffic = ac->traffic;
     r->helo = ac->engine == 'H';
+    r->way = p->route_chg != 0 ? ac->way : 0;
+    r->way_ft = r->way != 0 ? (uint32_t)clamp(ac->way_ft + 0.5, 1e9) : 0;
+    r->way_held = r->way != 0 ? ac->way_held : 0;
+}
+
+/* The way it taxies, when that is another one. */
+static void plane_route(sb_plane *p, const sbx_ac *ac)
+{
+    v2_sbx_route *r = p->route;
+    sbx_way w;
+    size_t i;
+    if (ac->way == 0) {
+        p->route_chg = 0;
+        return;
+    }
+    if (p->route_chg != 0 && r->way == ac->way && r->session == (p->s != NULL ? p->s->id : 0))
+        return;
+    p->route_chg = 0;
+    if (r == NULL && (r = p->route = malloc(sizeof *r)) == NULL)
+        return;
+    if (!sbx_sim_way(p->ss->sim, ac->id, &w))
+        return;
+    memset(r, 0, sizeof *r);
+    r->session = p->s != NULL ? p->s->id : 0;
+    r->way = w.no;
+    r->length_ft = (uint32_t)clamp(w.length_ft + 0.5, 1e9);
+    r->back = (uint32_t)w.back;
+    for (i = 0; i < w.npt && i < V2_SBX_ROUTE_POINTS; i++) {
+        r->point[i].lat_e7 = clamp(w.pt[i].lat * 1e7, 900000000.0);
+        r->point[i].lon_e7 = clamp(w.pt[i].lon * 1e7, 1800000000.0);
+    }
+    r->npoint = (uint32_t)i;
+    for (i = 0; i < w.nhold && i < V2_SBX_ROUTE_HOLDS; i++) {
+        r->hold[i].at = (uint32_t)w.hold[i].at;
+        v2s_strcpy(r->hold[i].name, sizeof r->hold[i].name, w.hold[i].name);
+    }
+    r->nhold = (uint32_t)i;
+    p->route_chg = ++p->ss->seq;
 }
 
 /* What changed about it, for the operators: at once, but where it is once a
@@ -1110,6 +1154,7 @@ static void plane_told(sb_plane *p, const sbx_ac *ac, const sbx_apt *apt)
         q.gs_kt = p->rec.gs_kt;
         q.hdg = p->rec.hdg;
         q.track = p->rec.track;
+        q.way_ft = p->rec.way_ft;
         if (memcmp(&q, &p->rec, sizeof q) == 0 && v2_time_diff(now, p->told_ms) < 1000)
             return;
     }
@@ -1185,6 +1230,7 @@ void sb_sync(sb_sess *ss)
             v2s_virtual_relabel(p->s, ac->callsign);
         if (p->plan_rev != ac->plan_rev)
             plane_plan(p, ac);
+        plane_route(p, ac);
         plane_told(p, ac, apt);
     }
     for (i = ss->npl; i > 0; i--)
@@ -1675,7 +1721,7 @@ void v2s_sbx_free(v2srv *v)
     }
     while ((ss = b->ss) != NULL) {
         while (ss->npl > 0)
-            free(ss->pl[--ss->npl]); /* their virtual sessions are closed */
+            plane_free(ss->pl[--ss->npl]); /* their virtual sessions are closed */
         b->ss = ss->next;
         sb_sess_free(ss);
     }

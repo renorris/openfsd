@@ -5,7 +5,8 @@
  *
  *   dubins.c   turns of a given radius on the flat map of the airport
  *   net.c      where surfaces meet, and the way a taxi instruction means
- *   way.c      the line an aircraft drives along: turns, speeds, holds
+ *   route.c    from the words of a taxi instruction to corners: which taxiways
+ *   way.c      the line an aircraft drives along: turns, speeds, holds, pushback
  *   ground.c   driving: taxi, spacing, takeoff roll, landing roll, exits
  *   fly.c      flying: headings, altitudes, speeds, helicopters
  *   pattern.c  legs, entries, final, landing, going around
@@ -106,6 +107,7 @@ typedef struct {
     size_t np;
     xy *p;                /* the points of all surfaces, one after the other */
     int *surf;            /* whose each is */
+    float *dir;           /* the direction from each to the next one of its surface */
     size_t *first;        /* ns + 1: where each surface's begin */
     int *head;            /* the first part of the same taxiway */
     uint32_t *hpos;       /* each point's number among those of the whole taxiway */
@@ -192,7 +194,7 @@ typedef struct {
 
 /* What a way was made from. Making it again gives the same way, so that a
  * saved session has only this. */
-enum { W_TAXI = 1, W_EXIT = 2 };
+enum { W_TAXI = 1, W_EXIT = 2, W_PUSH = 3 };
 typedef struct {
     int kind;
     pose from;
@@ -200,11 +202,12 @@ typedef struct {
     int surf;             /* on, or -1 */
     int parked;           /* may be pushed back */
     int any_heading;      /* a route by itself: it has no aircraft */
+    int strict;           /* every name has to meet the next one: nothing is found between them */
     int rw_surf, rw_end;  /* the runway it has landed on and is leaving, or -1 */
     uint32_t point;       /* W_EXIT: the taxiway's point where it leaves the runway */
     int step;             /* ...and which way along the taxiway from there: 1 or -1 */
     char type[8];
-    char path[SBX_LINE_MAX + 1]; /* W_TAXI: "A B 27 HS 33L" */
+    char path[SBX_LINE_MAX + 1]; /* W_TAXI: "A B 27 HS 33L"; W_PUSH: "F 270", "" */
 } wayreq;
 
 /* Things that never change once they are made are shared by the state and the
@@ -216,6 +219,7 @@ typedef struct {
 
 typedef struct {
     shared by;
+    uint32_t no;          /* another one for each that somebody drives along */
     wayreq req;
     waypt *p;
     size_t n, room;
@@ -226,12 +230,67 @@ typedef struct {
     int dep_surf, dep_end; /* the departure runway, or -1 */
     int park;             /* the parking space it ends on, or -1 */
     double s_off;         /* W_EXIT: where it begins to leave the runway */
+    int loose;            /* W_TAXI: it was not told how to get from where it is to the first name */
     char todo[96];        /* what it was told, for people: worked out again after loading, like note */
     char note[300];       /* something the operator should know, "" */
     long *work;           /* while it is made: how much more may be looked at */
 } way;
 
-#define WAY_WORK_MAX 800000L /* most things looked at for one way: at the largest airports 8 steps need up to half of it */
+/* ---- route.c -------------------------------------------------------------- */
+
+/* A step: one of sbx_kind or STEP_POINT. */
+#define STEP_POINT 100
+typedef struct {
+    int kind, surf, end;  /* surf: the first part; -1 for a point */
+    char name[SBX_NAME_MAX + 1];
+    xy at;                /* STEP_POINT */
+} rstep;
+
+typedef struct {
+    rstep st[SBX_TAXI_MAX_STEPS + 2];
+    unsigned n;
+    rstep hs[SBX_MAX_HOLDS]; /* what to hold short of */
+    unsigned nhs;
+    unsigned asked;       /* the first ones, which the instruction names. The rest are its own */
+} rwords;
+int route_words(const net *g, const char *path, rwords *out, text_lang lang, char *err, size_t cap);
+
+/* Errors of a list that grows. */
+enum { LIST_NO_MEMORY = 1, LIST_TOO_LONG };
+
+typedef struct {
+    xy p;
+    int surf;             /* from here on, or -1 */
+} rcorner;
+
+typedef struct {
+    rcorner *v;
+    size_t n, cap;
+    int err;              /* LIST_* */
+} corners;
+void corner_add(corners *c, xy p, int surf);
+/* Where two surfaces meet that were not drawn to the same point: the corner their lines make, when there is one. */
+xy surfaces_meet(const xy *before, xy i, xy j, const xy *after);
+
+#define ROUTE_VIA_MAX 40u
+typedef struct {
+    corners c;
+    int straight;         /* from one stand to the next: no pavement between */
+    int by_points;        /* it begins with a point, and this is the first one */
+    xy first;
+    unsigned npoint;
+    int loose;            /* the first name is not where it is: it found how to get there */
+    char via[ROUTE_VIA_MAX][SBX_NAME_MAX + 1]; /* what it takes, as people read it; "" points */
+    unsigned nvia;
+    char gap[2][SBX_NAME_MAX + 1]; /* two names that do not meet, although one was said after the other; "" none */
+} taxiroute;
+/* The corners of the way that the words mean, from where the aircraft is. Runways that it crosses without
+ * having been told to are added to w->hs. 0, or -1 with the reason in err. With work used up (< 0): 0, and
+ * nothing is found. c.err says that there was no memory, or too many corners. */
+int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *work, text_lang lang, char *err, size_t cap);
+void route_free(taxiroute *o);
+
+#define WAY_WORK_MAX 300000L /* most things looked at for one way, about 2 ms: at the largest airports it needs a third */
 way *way_plan(const net *g, const wayreq *r, long *work, text_lang lang, char *err, size_t cap); /* counts *work down */
 size_t way_bytes(const way *w);
 way *way_keep(way *w);
@@ -385,6 +444,7 @@ struct sbx_sim {
     net g;
     state st;
     uint32_t next_id;
+    uint32_t ways;        /* how many were given a number (way.no) */
     snap ring[SNAPS];
     size_t nsnap, snap0;  /* snap0 is the oldest */
     size_t past;          /* bytes of all of them, with what they share */
@@ -393,8 +453,8 @@ struct sbx_sim {
     const char *about;    /* that command, or the callsign of who comes now: a notice may begin with it. NULL */
     long work;            /* things that may still be looked at for the command or the step */
 };
-#define FIRST_WORK (WAY_WORK_MAX / 4) /* for the first commands an operator's command finds waiting */
-#define STEP_WORK WAY_WORK_MAX        /* ways off the runway for all who land */
+#define FIRST_WORK (WAY_WORK_MAX * 2 / 3) /* for the first commands an operator's command finds waiting */
+#define STEP_WORK (WAY_WORK_MAX * 2)      /* ways off the runway for all who land */
 #define WAYS_BYTES (32u * 1024u * 1024u) /* all ways of a session */
 
 
@@ -456,6 +516,8 @@ int at_hold(const ac *c);                /* standing at it: its index, or -1 */
 void ground_touchdown(sbx_sim *s, ac *c);
 void ground_make_req(const sbx_sim *s, const ac *c, wayreq *r);
 int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap);
+int ground_push(sbx_sim *s, ac *c, const char *where, char *err, size_t cap); /* "F 270", "": 0 or -1 */
+int ground_pushing(const ac *c);         /* tail first, or the tug is still there */
 void ground_begin_roll(sbx_sim *s, ac *c);
 void ground_parked(sbx_sim *s, ac *c, int park); /* arrived there */
 int ground_rolling_view(const sbx_sim *s, const ac *c, rwview *v); /* its runway: 0 or -1 */

@@ -288,6 +288,8 @@ size_t sct_actions(const v2_sbx_aircraft *a, const char *rw, sct_action *out, si
             act(&o, SCT_ASK, T(gui_sweatbox_action_take_off_heading), "ctopp ");
         }
         act(&o, a->helo ? SCT_ASK : SCT_FIRST, T(gui_sweatbox_action_taxi), "taxi ");
+        if (!a->helo)
+            act(&o, SCT_ASK, T(gui_sweatbox_action_push), "push ");
         break;
     case SBX_ST_TAXI:
         act(&o, SCT_PLAIN, T(gui_sweatbox_action_hold), "hold");
@@ -301,11 +303,13 @@ size_t sct_actions(const v2_sbx_aircraft *a, const char *rw, sct_action *out, si
     case SBX_ST_HOLD:
         act(&o, SCT_FIRST, T(gui_sweatbox_action_go_on), "res");
         act(&o, SCT_ASK, T(gui_sweatbox_action_taxi_other), "taxi ");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_push), "push ");
         break;
     case SBX_ST_FOLLOW:
         act(&o, SCT_FIRST, T(gui_sweatbox_action_pass), "pass");
         act(&o, SCT_PLAIN, T(gui_sweatbox_action_hold), "hold");
         act(&o, SCT_ASK, T(gui_sweatbox_action_taxi_other), "taxi ");
+        act(&o, SCT_ASK, T(gui_sweatbox_action_push), "push ");
         break;
     case SBX_ST_HOLD_SHORT:
         if (a->hold_short[0] != '\0' && text_cmp(a->hold_short, a->runway) == 0) {
@@ -621,6 +625,8 @@ static void offer_value(sct_hint *h, const sct_names *x, const sbx_cmd *c, const
         offer_surfaces(h, x, 1u << SBX_RUNWAY, word, n);
     else if (part_is(p, pn, "TAXIWAY"))
         offer_surfaces(h, x, 1u << SBX_TAXIWAY, word, n);
+    else if (part_is(p, pn, "HOLD"))
+        offer_surfaces(h, x, 1u << SBX_HOLD, word, n);
     else if (part_is(p, pn, "@STAND")) {
         if (n > 0 && word[0] == '@')
             offer_surfaces(h, x, 1u << SBX_PARKING, word, n);

@@ -334,7 +334,10 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
 static void rec_way(io *f, wayreq *r, const net *g)
 {
     int ns = (int)g->apt->ns;
-    f_int(f, "way", &r->kind, 0, W_EXIT);
+    int kind = r->kind == W_PUSH ? 0 : r->kind, push = r->kind == W_PUSH;
+    f_int(f, "way", &kind, 0, W_EXIT);
+    f_int(f, "push", &push, 0, 1); /* a server that does not know it leaves the aircraft where it is */
+    r->kind = push ? W_PUSH : kind;
     if (r->kind == 0)
         return;
     f_pose(f, "way.x", "way.y", "way.h", &r->from);
@@ -699,6 +702,7 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
         }
         if (ok) {
             c->way = w;
+            w->no = ++s->ways;
             if (fabs(q.p.x + c->off.x - c->p.x) + fabs(q.p.y + c->off.y - c->p.y) > 1e-6) { /* made anew from a rounded airport: not a jump */
                 c->off.x = c->p.x - q.p.x;
                 c->off.y = c->p.y - q.p.y;

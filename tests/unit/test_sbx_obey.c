@@ -121,7 +121,6 @@ static void test_ground(void)
     NO(id, "taxi zz 28l", play_text(TE(sweatbox_route_no_taxiway), "ZZ"));
     NO(id, "taxi m 99", play_text(TE(sweatbox_route_unknown_step), "99"));
     NO(id, "taxi g1 @nope", play_text(TE(sweatbox_route_no_stand), "NOPE"));
-    NO(id, "taxi m b7 28l", play_text(TE(sweatbox_route_no_crossing), "M", "B7"));
     NO(id, "taxi g1 @GA2 m", TE(sweatbox_route_stand_last));
     NO(id, "taxi g1 g1 m", play_text(TE(sweatbox_route_twice), "G1"));
     NO(id, "taxi g1 m hs @GA2", TE(sweatbox_route_hold_stand));
@@ -130,6 +129,15 @@ static void test_ground(void)
         snprintf(line + strlen(line), sizeof line - strlen(line), i % 2 ? " m" : " f");
     NO(id, line, play_text(TE(sweatbox_route_too_many_steps), 100));
     NO(id, "taxi g1 m hs a b b2 b4 b7 f f1 k n n1 n4", play_text(TE(sweatbox_route_too_many_holds), 10));
+
+    T_CASE("push");
+    NO(id, "push zz", play_text(TE(sweatbox_route_no_taxiway), "ZZ"));
+    OK(id, "push");
+    UNTIL(id, SBX_ST_HOLD, 300);
+    OK(id, "pushback");
+    sbx_sim_free(s);
+    s = play_start(12);
+    id = play_add(s, "v s p @GA1 C172");
 
     T_CASE("hold, res, cross");
     OK(id, "taxi g1 m f b b7 28l hs f");
@@ -160,6 +168,9 @@ static void test_ground(void)
     OK(id, "cross b7");              /* before it is there */
     NO(id, "cross b7", TE(sweatbox_refused_cross_not_there));
     NO(id, "ctopp", TE(sweatbox_refused_not_helicopter));
+    OK(id, "taxi f b b7 28l hs hb7"); /* a hold point of the airport file */
+    OK(id, "cross hb7");
+    NO(id, "cross hb7", TE(sweatbox_refused_cross_not_there));
 
     T_CASE("pos, hs, cto, ctoc and their other names, before it is there");
     OK(id, "pos");
@@ -1110,6 +1121,29 @@ static void test_none_forgotten(void)
     }
 }
 
+/* What the table says of a parameter is what the command does: the first one can be
+ * left out where it is in brackets, and only there. */
+static void test_parameters(void)
+{
+    sbx_sim *s = play_start(29);
+    uint32_t ground = play_add(s, "v s p @GA1 C172"), air = play_add(s, "v s p -270 10 2500 C172");
+    size_t i;
+    T_CASE("parameters that can be left out, and those that cannot");
+    for (i = 0; i < sbx_cmd_count(); i++) {
+        const sbx_cmd *c = sbx_cmd_at(i);
+        if ((c->flags & SBX_C_DESK) || c->params[0] == '\0')
+            continue;
+        t_checks++;
+        if (c->params[0] != '[') {
+            if (play_cmd(s, ground, c->name) == 0 || play_cmd(s, air, c->name) == 0)
+                t_fail(__FILE__, __LINE__, "%s was done without %s", c->name, c->params);
+        } else if (!(c->flags & SBX_C_AIRCRAFT) && play_cmd(s, 0, c->name) != 0) {
+            t_fail(__FILE__, __LINE__, "%s was refused without %s: %s", c->name, c->params, play_said);
+        }
+    }
+    sbx_sim_free(s);
+}
+
 /* docs/sweatbox-commands.md has every command under its group, in the order of
  * the table, with the same syntax, names and example, and no other. */
 static void test_docs(void)
@@ -1182,5 +1216,6 @@ void suite_sbx_obey(void)
     test_far_point();
     test_others();
     test_none_forgotten();
+    test_parameters();
     test_docs();
 }

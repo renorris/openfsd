@@ -81,9 +81,9 @@ void ground_no_way(ac *c)
 
 void ground_drive(sbx_sim *s, ac *c, way *w)
 {
-    (void)s;
     ground_no_way(c);
     c->way = w;
+    w->no = ++s->ways;
     c->held = (1u << w->nhold) - 1u;
     c->off.x = c->p.x - w->p[0].p.x;
     c->off.y = c->p.y - w->p[0].p.y;
@@ -144,11 +144,30 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_many_routes));
         return -1;
     }
+    if (c->way != NULL && c->way->req.kind == W_PUSH && !c->stop && c->s < c->way->len - 0.1) {
+        /* Once it has been pushed back. */
+        waypt end;
+        size_t wi = 0;
+        way_at(c->way, c->way->len, &wi, &end);
+        r.from.p = end.p;
+        r.from.h = end.h;
+        r.surf = end.surf;
+        r.v = 0.0;
+        r.parked = end.surf < 0;
+        w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+        if (w == NULL)
+            return -1;
+        copy_str(note, ncap, w->note);
+        way_drop(w);
+        copy_str(c->pend, sizeof c->pend, path);
+        return 0;
+    }
     w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
-    if (w == NULL && landed) {
-        /* Not from here, but perhaps from where it will be clear: try it then. */
+    if (landed && (w == NULL || (w->loose && c->way != NULL))) {
+        /* Not from here, or only by a way that it was not told, and it turns off already: from where it will be clear. */
         wayreq q = r;
         char e2[400];
+        way *then;
         if (c->way != NULL) {
             waypt end;
             size_t wi = 0;
@@ -158,17 +177,17 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
             q.surf = end.surf;
             q.v = 0.0;
             q.rw_surf = q.rw_end = -1;
-            w = way_plan(&s->g, &q, &s->work, s->cfg.lang, e2, sizeof e2);
-            if (w == NULL) {
-                copy_str(err, cap, e2);
-                return -1;
+            then = way_plan(&s->g, &q, &s->work, s->cfg.lang, e2, sizeof e2);
+            if (then != NULL) {
+                copy_str(note, ncap, then->note);
+                way_drop(then);
+                way_drop(w);
+                copy_str(c->pend, sizeof c->pend, path);
+                return 0;
             }
-            copy_str(note, ncap, w->note);
-            way_drop(w);
-            copy_str(c->pend, sizeof c->pend, path);
-            return 0;
+            if (w == NULL)
+                copy_str(err, cap, e2);
         }
-        return -1;
     }
     if (w == NULL)
         return -1;
@@ -185,6 +204,37 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         c->pub.landing = w->dep_surf >= 0 ? c->pub.landing : SBX_LAND_FULL_STOP;
     }
     return 0;
+}
+
+int ground_push(sbx_sim *s, ac *c, const char *where, char *err, size_t cap)
+{
+    wayreq r;
+    way *w;
+    ground_make_req(s, c, &r);
+    r.kind = W_PUSH;
+    r.v = 0.0;
+    copy_str(r.path, sizeof r.path, where);
+    if (ways_bytes(s) > WAYS_BYTES) {
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_many_routes));
+        return -1;
+    }
+    w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+    if (w == NULL)
+        return -1;
+    c->pend[0] = '\0';
+    c->pub.cleared_takeoff = 0;
+    c->line_up = c->no_stop = 0;
+    c->lahso = -1;
+    c->dep_hdg = -1.0;
+    ground_drive(s, c, w);
+    c->pub.st = SBX_ST_TAXI;
+    return 0;
+}
+
+int ground_pushing(const ac *c)
+{
+    const way *w = c->way;
+    return w != NULL && w->back > 0.0 && (w->back > c->s || w->back >= w->len - 0.5);
 }
 
 /* ---- the attitude on wheels ------------------------------------------------- */
@@ -278,10 +328,28 @@ static void way_ended(sbx_sim *s, ac *c)
         c->line_up = 0;
         c->pub.st = SBX_ST_POSITION;
     } else {
+        int push = w->req.kind == W_PUSH, surf = c->surf;
+        if (surf < 0) { /* at a point: what is it on there? */
+            surf = sim_surface_at(s, c->p, 60.0, SBX_TAXIWAY);
+            surf = surf < 0 ? sim_surface_at(s, c->p, 60.0, SBX_RUNWAY) : surf;
+        }
         ground_no_way(c);
+        c->surf = surf;
         c->rw_surf = c->rw_end = -1;
         c->pub.st = SBX_ST_HOLD;
-        sim_report(s, c, TL(s->cfg.lang, sweatbox_report_end), surf_name(s, c->surf));
+        if (c->pend[0] != '\0') {
+            char path[SBX_LINE_MAX + 1], err[400], note[8];
+            copy_str(path, sizeof path, c->pend);
+            c->pend[0] = '\0';
+            if (ground_taxi(s, c, path, err, sizeof err, note, sizeof note) == 0)
+                return;
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_unable), err);
+        } else if (push)
+            sim_report(s, c, "%s", TL(s->cfg.lang, sweatbox_report_pushed));
+        else if (surf < 0)
+            sim_report(s, c, "%s", TL(s->cfg.lang, sweatbox_report_end_point));
+        else
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_end), surf_name(s, surf));
     }
 }
 

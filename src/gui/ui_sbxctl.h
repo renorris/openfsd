@@ -124,10 +124,11 @@ typedef struct {
     sbr *ways;
     sbr_route route;
     uint64_t route_ac;
-    char plan_line[320];     /* what `plan` is the way of */
+    int points;              /* a click is a point, not the taxiway there */
+    char plan_line[SBX_LINE_MAX + 1]; /* what `plan` is the way of */
     sbx_route plan;
     int planned;             /* 1 there, -1 it cannot go that way (plan_err) */
-    char plan_err[200];
+    char plan_err[400];
     double plan_at;
     sbx_pt plan_from;
     sbr_cross cross[12];
@@ -187,6 +188,7 @@ void ctl_write(ctl *t, const char *line);
 const ctl_error *ctl_error_of(const ctl *t, uint64_t ac);
 void ctl_forgive(ctl *t, uint64_t ac);         /* its error was seen */
 int ctl_taxiing(const ctl *t);                 /* the command line is a taxi instruction for the aircraft selected */
+int ctl_pushing(const ctl *t);                 /* or one to push it back */
 /* A button: what it says, and the command it stands for. look: SCT_*. Between
  * nk_layout_space_begin and _end, r in the window. */
 enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32 }; /* or'ed to look: red; it cannot be pressed; a dialog follows ("…") */

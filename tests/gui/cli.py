@@ -262,7 +262,10 @@ def files():
     p = bare("route", f"{FIX}/EIDW.airport.json", "101", "f", "b4", "28l")
     ok("route", p.returncode == 0 and re.search(pattern("gui.terminal.file.route_hold", point="28L"), p.stdout) is not None, p.stdout + p.stderr)
     p = bare("route", f"{FIX}/EIDW.airport.json", "101", "m k 16")
-    ok("route: why not, as the planner says it", p.returncode == 1 and text("sweatbox.route.no_crossing", step="M", next="K") in p.stderr, p.stderr)
+    ok("route: a way it found by itself, with the note", p.returncode == 0 and re.search(pattern("sweatbox.route.gap", one="M", next="K"), p.stdout) is not None,
+       p.stdout + p.stderr)
+    p = bare("route", f"{FIX}/EIDW.airport.json", "101", "zz 16")
+    ok("route: why not, as the planner says it", p.returncode == 1 and text("sweatbox.route.no_taxiway", taxiway="ZZ") in p.stderr, p.stderr)
     p = bare("--json", "route", f"{FIX}/EIDW.airport.json", "@101", "f b4 28l")
     ok("route --json", p.returncode == 0 and json.loads(p.stdout)["holds"] == ["28L"] and len(json.loads(p.stdout)["points"]) > 3, p.stdout)
 

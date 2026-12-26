@@ -297,6 +297,7 @@ the end as zero (or empty). A text longer than its limit is cut at a character.
 | 7 | [FILE](#record-7-file) | A file of the server's library: new, or changed. |
 | 8 | [FILE_GONE](#record-8-file_gone) | A file was deleted. |
 | 9 | [RESET](#record-9-reset) | Forget the aircraft; all of them follow (the operator joined another session, or it went back in time). |
+| 10 | [ROUTE](#record-10-route) | The way that an aircraft of the session taxies along: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number. |
 
 #### Record 1 SERVER
 
@@ -422,17 +423,20 @@ An aircraft of the session the operator is in: new, or changed (its position onc
 | 32 | `cleared_takeoff` | u8 | 1: cleared for takeoff. |
 | 33 | `traffic` | i32 | Pattern: -1 left, 1 right, 0 not in it. |
 | 34 | `helo` | u8 | 1: a helicopter. |
+| 35 | `way` | vu | The number of the way it taxies along, as in `ROUTE`; 0: none. |
+| 36 | `way_ft` | vu | How far along it, feet. |
+| 37 | `way_held` | vu | The holds of that way that still hold it: bit 0 for the first. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 
 ```text
-hex 05 9c 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
+hex 05 a0 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
 hex 32 2f 4c 4a 48 49 04 45 49 44 57 04 4b 4a 46 4b b8 91 02 11 53 55 52 4f
 hex 58 20 44 43 54 20 35 34 4e 30 31 35 57 03 2f 56 2f d9 10 01 1f d7 71 88
 hex fc 43 42 38 00 00 00 f2 00 00 00 00 00 67 65 01 04 14 48 6f 6c 64 69 6e
 hex 67 20 73 68 6f 72 74 20 6f 66 20 32 38 4c 13 54 61 78 69 20 74 6f 20 32
 hex 38 4c 20 76 69 61 20 41 20 42 03 32 38 4c 03 32 38 4c 01 42 ff ff ff ff
-hex ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00
+hex ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 07 86 12 02
 ```
 
 #### Record 6 GONE
@@ -495,6 +499,31 @@ Example (`sweatbox.tsv`, `reset`): Another session: forget the aircraft.
 
 ```text
 hex 09 00
+```
+
+#### Record 10 ROUTE
+
+The way that an aircraft of the session taxies along: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `session` | u64 | The aircraft's session id. |
+| 2 | `way` | vu | The number of this way. |
+| 3 | `length_ft` | vu | Its length, feet. |
+| 4 | `back` | vu | Up to this point the aircraft is pushed back, tail first; 0: not at all. |
+| 5 | `points` | list, 0..240 | Points from its start to its end; between them the way is straight within some feet. |
+| | `points[].lat_e7` | i32 | Latitude, degrees × 10^7. |
+| | `points[].lon_e7` | i32 | Longitude, degrees × 10^7. |
+| 6 | `holds` | list, 0..11 | Where it holds short, in their order. |
+| | `holds[].at` | vu | The number of its point, 0 for the first. |
+| | `holds[].name` | str TEXT, 0..15 bytes | What it holds short of; empty: clear of the runway that it leaves. |
+
+Example (`sweatbox.tsv`, `route`): Pushed back to the second point, then to runway 28L, with a hold short of 34 on the way.
+
+```text
+hex 0a 3f 00 02 d8 8b 87 d0 49 d0 07 94 14 01 05 1f d8 02 10 fc 44 cc c0 1f
+hex d7 ee 88 fc 44 9d e0 1f d7 b3 f0 fc 44 09 70 1f d7 71 88 fc 43 42 38 1f
+hex d7 69 b8 fc 43 22 f8 02 02 02 33 34 03 03 32 38 4c
 ```
 
 <!-- sweatbox:end -->
