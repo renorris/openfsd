@@ -33,6 +33,13 @@ grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "
 
 # Whoever reads about the classic port here also reads that it is unsupported (AGENTS.md)
 grep -nE '[Cc]lassic|port 6809|port \$\(fsd_port_list' "$S" | grep -vE '^[0-9]+: *#' | grep -vi 'unsupported' && fail "the classic FSD port without \"officially unsupported\" on the same line"
+# ... also where a part of the line stands alone: a setting's label in the console and in its history, and what it expects
+while IFS= read -r l; do fail "a text about the classic FSD port without \"officially unsupported\": $l"; done < <(
+    # shellcheck disable=SC1090
+    OPENFSDCTL_SOURCE_ONLY=1 . "./$S"
+    catalog | cut -d'|' -f4 | grep -E '[Cc]lassic|6809' | grep -vi 'officially unsupported'
+    validate OPENFSD_FSD_LEGACY nonsense | grep -vi 'officially unsupported')
+grep -nE '[Cc]lassic|6809' README.md docs/install.md | grep -vi 'officially unsupported' && fail "the classic FSD port in the docs without \"officially unsupported\" on the same line"
 grep -niE '(classic|old port|6809).*\(?recommended' "$S" && fail "the classic FSD port is recommended"
 
 # ---- settings catalog <-> the server's environment variables ------------------
@@ -533,6 +540,7 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
         out=$(CLI_CMD=fleet; ulimit -t 5; ("$@") 2>&1 </dev/null) # five seconds of work: an endless loop fails too
         rc=$?
         case $rc:$out in 0:*) echo "$*: taken" ;; *"$want"*) ;; *) echo "$*: '$out' does not say '$want'" ;; esac
+        [ $rc = "${RC:-2}" ] || echo "$*: status $rc, not ${RC:-2}"
     }
     for f in fleet_add fleet_make_group fleet_remove_node fleet_update fleet_restart fleet_set_all fleet_ensure_self ssh_to svc cfg_begin cfg_set cfg_unset cfg_commit as_root log_start; do eval "$f() { echo \"DID $f \$*\"; }"; done
     run_dir() { :; }
@@ -543,11 +551,11 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     bad "is not an address and port" cmd_fleet make-group --id x --addr 10.0.0.1:7100 s2 n2 10.0.0.2 h2 s3 n3 10.0.0.3:7100 h3
     bad "which server" cmd_fleet add
     bad "--role takes" cmd_fleet add root@h --role boss
-    bad "Make it redundant first" cmd_fleet add root@h --role voter
+    RC=1 bad "Make it redundant first" cmd_fleet add root@h --role voter
     bad "--cluster-addr is for members of the core" cmd_fleet add root@h --cluster-addr 10.0.0.2:7100
     bad "unknown option: --rolle" cmd_fleet add root@h --rolle edge
     bad "openfsdctl fleet restart" cmd_fleet restrat
-    bad "fleet connect root@SERVER" cmd_fleet restart # not a server, and it knows none
+    RC=1 bad "fleet connect root@SERVER" cmd_fleet restart # not a server, and it knows none
     printf 'node\tdub\troot@h\tcore\th\n' >"$FLEET"
     bad "There are: dub" cmd_fleet remove dubb
     bad "which server" cmd_fleet remove
@@ -561,11 +569,22 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     fleet_has_cluster() { :; }; target_look() { :; }
     vets=''; fleet_vet() { VET_NO='' VET_ASK=$vets; }
     t_is "$(cmd_fleet add root@h2 --name b --role voter --cluster-addr 10.0.0.2:7100 --host h2 2>/dev/null | grep fleet_add)" "DID fleet_add root@h2 b voter h2  10.0.0.2:7100" "fleet add"
-    vets="openfsd runs there."; bad "--replace" cmd_fleet add root@h2 --name b --yes --host h2
+    vets="openfsd runs there."; RC=1 bad "--replace" cmd_fleet add root@h2 --name b --yes --host h2
     t_is "$(cmd_fleet | head -n1)" "Usage: openfsdctl fleet COMMAND" "fleet alone"
     case $(cmd_set p2p=off --no-restart 2>&1; ENVF=$top/e2; echo 'OPENFSD_P2P=off' >"$ENVF"; cmd_unset p2p --no-restart 2>&1) in *"from the next restart"*"back to its default"*"from the next restart"*) ;; *) echo "set or unset --no-restart says nothing" ;; esac
     CLI_CMD=set
     bad "openfsdctl needs the website" cmd_set OPENFSD_HTTP_ADDR=
+    bad "from 0 to 1000" cmd_set demo_pilots=5000
+    bad "from 0 to 1000" cmd_set p2p=off demo_pilots=5000
+    bad "there is no setting demo. " cmd_get demo
+    bad "there is no setting demo. " cmd_set demo=1
+    bad "there is no setting demo. " cmd_unset demo
+    bad "no setting about" cmd_settings xyzzy
+    bad "one FILE" cmd_backup a b
+    bad "unknown argument: --jsn" cmd_status --jsn
+    bad "unknown argument: x" cmd_status --json x
+    bad "unknown argument: x" cmd_legacy_rollback --yes x
+    bad "one DATABASE" cmd_migrate_legacy a b
     [ ! -s "$ENVF" ] || echo "a refused setting was written"
     case $(cmd_set OPENFSD_CLUSTER_ID=x 2>&1)$(OPENFSD_CTL_CALLER=1 cmd_set OPENFSD_CLUSTER_ID=y 2>&1 | grep -c warning) in *"set by openfsdctl itself"*0) ;; *) echo "no warning about a setting of openfsdctl's own" ;; esac
     printf 'OPENFSD_HTTP_ADDR=\n' >"$ENVF"; health && echo "healthy without a way to see it"
@@ -576,12 +595,137 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     cli_elevate() { :; }
     ctl_consts() { :; }
     for c in link key get set unset start stop restart logs health backup backups restore update rollback auto-update firewall bundle cluster settings version console setup; do
-        bad "openfsd is not installed on this machine. To install it: sudo openfsdctl install" main "$c"
+        RC=1 bad "openfsd is not installed on this machine. To install it: sudo openfsdctl install" main "$c"
     done
     bad "Did you mean: openfsdctl status" main statsu
+    bad "Did you mean: openfsdctl help status" main help statsu
     rm -rf "$top"
 ) >"$together/arguments" 2>&1
 while IFS= read -r l; do fail "arguments: $l"; done <"$together/arguments"
+# ---- commands: settings that are put back, who may look, the log, passwords ------------------
+# shellcheck disable=SC2034,SC2030,SC2031,SC2329
+(
+    d=$(mktemp -d)
+    ETC=$d/etc ENVF=$d/etc/openfsd.env CONF=$d/conf RUN=$d DATA=$d HAS_SYSTEMD=0 SVC_USER=$(id -un) BIN=true OS=Linux OS_NAME=x ARCH=x86_64
+    H=$ETC/history QUIET=0 LOGF=/dev/null ARGS=$d/args DID=$d/did
+    mkdir -p "$H"
+    is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    has() { [[ $1 == *"$2"* ]] || echo "$3: '$2' is not in '$1'"; }
+    hasnt() { [[ $1 != *"$2"* ]] || echo "$3: '$2' is in '$1'"; }
+    as_root() { printf '%s\n' "$*" >>"$ARGS"; "$@"; }
+    root_fn() { "$@"; }
+    svc() { echo "svc $*" >>"$DID"; }
+    wait_healthy() { HEALTH="refused"; ! grep -q BAD "$ENVF"; }
+    did() { cat "$DID" 2>/dev/null; rm -f "$DID"; }
+    env1() { grep '^OPENFSD_NAME_X=' "$ENVF" | cut -d= -f2; }
+    setting() { REPLY=$1; }
+    validate() { :; }
+
+    # a bad value is taken back, also when the file has an old date and the history is full of newer ones
+    for i in {10..45}; do echo "OPENFSD_NAME_X=old$i" >"$H/openfsd.env.202512$((i % 20 + 10))-1000$i.1"; done
+    oldest=$(ls "$H"/* | sort | head -n1)
+    echo 'OPENFSD_NAME_X=good' >"$ENVF"
+    touch -t 202001010000 "$ENVF"
+    said=$(cmd_set OPENFSD_NAME_X=BAD 2>&1); is $? 1 "status of a setting that was taken back"
+    has "$said" "runs with the settings it had before" "a setting that was taken back"
+    is "$(env1)" good "the settings after a bad value"
+    is "$(ls "$H" | wc -l | tr -d ' ')" 30 "files in the history"
+    [ ! -e "$oldest" ] || echo "the oldest of the history is still there"
+    # going back to the oldest entry of a full history
+    oldest=$(ls "$H"/* | sort | head -n1) was=$(cut -d= -f2 "$oldest")
+    sh_restore_env "$oldest" >/dev/null 2>&1 || echo "the oldest entry of the history cannot be put back"
+    is "$(env1)" "$was" "the settings after going back to the oldest entry"
+    # what cannot be kept or written changes nothing, and nothing is restarted
+    echo 'OPENFSD_NAME_X=good' >"$ENVF"; did >/dev/null
+    said=$(put_file() { return 1; }; cmd_set OPENFSD_NAME_X=new 2>&1); is $? 1 "status without a copy of the settings"
+    has "$said" "nothing was changed" "no copy of the settings"; is "$(env1)$(did)" good "the settings without a copy"
+    said=$(kv_set() { [ "$2" != OPENFSD_Y ] && echo "$2=$3" >"$1"; }; cmd_set OPENFSD_NAME_X=new OPENFSD_Y=2 2>&1); is $? 1 "status when a value cannot be written"
+    has "$said" "nothing was changed" "a value that cannot be written"; hasnt "$said" "set OPENFSD" "a value that cannot be written"
+    is "$(env1)$(did)" good "the settings when the second value cannot be written"
+    said=$(kv_unset() { return 1; }; cmd_unset OPENFSD_NAME_X 2>&1); is $? 1 "status of unset when nothing can be written"; is "$(env1)$(did)" good "unset when nothing can be written"
+
+    # a password is no argument of a process: everyone on the machine can read those
+    jq() { printf 'jq %s\n' "$*" >>"$ARGS"; command jq "$@"; }
+    api_raw() { API_BODY=$3; echo "$3" >"$d/body"; return 1; }
+    api() { api_raw "$@"; }
+    : >"$ARGS"
+    api_login 7 'hunter2"\ü' >/dev/null 2>&1; is "$(cat "$d/body")" '{"cid":7,"password":"hunter2\"\\ü","remember_me":true}' "what a sign-in sends"
+    user_patch 7 password "$(json_str hunter2)" >/dev/null; is "$(cat "$d/body")" '{"cid":7,"password":"hunter2"}' "what a new password sends"
+    user_patch 7 network_rating 5 >/dev/null; is "$(cat "$d/body")" '{"cid":7,"network_rating":5}' "what a new rating sends"
+    (   id() { if [ "$1" = -u ]; then echo 1000; else command id "$@"; fi; }
+        eval "$(OPENFSDCTL_SOURCE_ONLY=1; . "./$S"; declare -f root_fn)"
+        as_root() { printf '%s\n' "$*" >>"$ARGS"; }
+        cfg_set OPENFSD_DB pg:password=hunter2) >/dev/null 2>&1
+    [ -s "$ARGS" ] || echo "the arguments of processes are not seen any more"
+    hasnt "$(cat "$ARGS")" hunter2 "the arguments of processes"
+    unset -f jq
+    grep -nE -- '--(arg|argjson) [a-z]+ "\$(p|pw|W_ADMIN_PW|API_[A-Z]*)"' "$S" | grep -vE 'site_save|key_value_pairs|key:\$k'
+    # and nobody reads it on the screen, however the address is written
+    cat_load
+    for v in 'pg:host=h user=u password=hunter2' 'pg:password=hunter2 host=h' "pg:host=h password = 'hunter2 \\' hunter2' user=u" 'postgres://h/db?user=u&password=hunter2' \
+        'postgres://h/db?password=hunter2@x&user=u' 'postgresql://u:hunter2@h/db' 'pg:postgres://u:hunter2@x/hunter2@h/db' 'postgres://u:hunter2@h/db?sslpassword=hunter2'; do
+        R=$(show_value OPENFSD_DB "$v"); hasnt "$R" hunter2 "a password"; has "$R" "(hidden)" "a password"; [[ $R =~ (^|[:@=/])h([[:space:]/]|$) ]] || echo "the host is hidden too: $R"
+        set_ OPENFSD_DB "$v" 1; is "$R" "$(show_value OPENFSD_DB "$v")" "the console hides what the command line hides"
+    done
+    for v in 'pg:host=h user=u dbname=password' 'postgres://u@h/db' '0.0.0.0:6810' '/var/lib/openfsd/openfsd.db' 'https://example.org/metar/{station}'; do is "$(show_value OPENFSD_DB "$v")" "$v" "a value without a password"; done
+
+    # the server's own log file: the command shows it, and the reason of a failed start is found next to systemd's lines
+    printf 'OPENFSD_LOG_FILE=%s\n' "$d/log" >"$ENVF"
+    printf '%s\n' '2026-12-25T10:00:00Z INFO  openfsd v2 starting' '2026-12-25T10:00:01Z INFO  ready' '2026-12-25T11:00:00Z INFO  openfsd v2 starting' '2026-12-25T11:00:01Z ERROR http: cannot listen on :8000' >"$d/log"
+    journalctl() { printf '%s\n' '-- Boot 1 --' '2026-12-25T09:00:00+0000 host openfsd[1]: 2026-12-25T09:00:00Z ERROR from before the log file' '2026-12-25T10:00:01+0000 host systemd[1]: Started openfsd.service - openfsd.' '2026-12-25T11:00:01+0000 host systemd[1]: Failed to start openfsd.service - openfsd.'; }
+    HAS_SYSTEMD=1
+    said=$(cmd_logs -n 2 2>&1); has "$said" "cannot listen on :8000" "logs with a log file"; hasnt "$said" "INFO  ready" "logs -n 2 with a log file"
+    has "$(srv_why)" "cannot listen on :8000" "why the server does not start, with a log file"
+    : >"$ENVF"; has "$(cmd_logs)" "Started openfsd.service" "logs without a log file"
+    journalctl() { printf '%s\n' 'Started openfsd.service - openfsd.' 'openfsd: cannot open log file /nope/log'; }
+    is "$(srv_why)" "cannot open log file /nope/log" "why the server does not start, without its log file"
+
+    # the timer's service updates; anybody else sees the settings
+    OWN_CGROUP=$d/cgroup
+    turn() { (cli_elevate() { :; }; ctl_consts() { :; }; installed() { :; }; cmd_auto_update() { echo updates; }; cmd_auto_update_config() { echo "settings $*"; }; main auto-update "$@"); }
+    echo '0::/system.slice/openfsd-update.service' >"$OWN_CGROUP"; is "$(turn)" updates "auto-update by the timer"
+    is "$(turn off)" "settings off" "auto-update with arguments"
+    echo '0::/user.slice/user-0.slice/session-4.scope' >"$OWN_CGROUP"; is "$(INVOCATION_ID=1 turn)" "settings " "auto-update over SSH"
+    is "${UPD_SERVICE##*/}" openfsd-update.service "the timer's service, which by_timer looks for"
+
+    # status --json has the exit status of status
+    for i in 'installed=1 healthy=1 0' 'installed=1 healthy=0 3' 'installed=0 x=1 3'; do
+        # shellcheck disable=SC2086
+        set -- $i
+        said=$(eval "cmd_facts() { printf '%s\\n' $1 $2; }"; cmd_status --json); is $? "$3" "status --json with $1 $2"; jq -e . >/dev/null 2>&1 <<<"$said" || echo "status --json is no JSON: $said"
+    done
+
+    # an ordinary user, for whom sudo does nothing (monitoring): what everyone can see
+    (
+        eval "$(OPENFSDCTL_SOURCE_ONLY=1; . "./$S"; declare -f as_root)"
+        id() { if [ "$1" = -u ]; then echo 1000; else command id "$@"; fi; }
+        installed() { :; }
+        for i in health status facts link key; do is "$(cli_elevate $i 2>&1 && echo "goes on")" "goes on" "$i without root"; done
+        has "$(cli_elevate set p2p=off 2>&1)" "this needs root: sudo openfsdctl set p2p=off" "set without root"
+        cli_elevate facts
+        is "$(as_root echo seen 2>&1)" seen "looking without root"
+        said=$(cmd_facts 2>&1); has "$said" "healthy=" "facts without root"; has "$said" "version=" "facts without root"
+        for i in role fsd_legacy auto_update cluster_id fleet_serial fleet_sum v2_key; do hasnt $'\n'"$said" $'\n'"$i=" "facts without root guess"; done
+    ) 2>&1
+
+    # a list for programs: three columns, as managers and scripts read it
+    backup_list() { printf '1766679844\t2048\t/b/x.db\tby hand\n'; }
+    date() { echo then; }
+    is "$(cmd_backups | awk -F'\t' '{print NF, $3}')" "3 /b/x.db" "backups in a pipe"
+    rm -rf "$d"
+) >"$together/settings" 2>&1
+while IFS= read -r l; do fail "commands: $l"; done <"$together/settings"
+# what the server refuses is not written: src/app/metar.c, src/fsd/tiers.c, split_addrs in src/main.c
+takes() { # KEY no|ok VALUE...
+    local k=$1 want=$2 v got
+    for v in "${@:3}"; do validate "$k" "$v" >/dev/null && got=ok || got=no; [ $got = "$want" ] || fail "validate $k=$v: $got"; done
+}
+takes OPENFSD_METAR_URL ok off 'https://example.org/{station}' 'http://h:8080/a?ids={station}&f=raw'
+takes OPENFSD_METAR_URL no 'https://h/{station}/{station}' 'https://{station}.h/x' 'https://{station}/{station}' 'https://u:p@h/{station}' 'https://h/' 'ftp://h/{station}' 'https:///{station}' 'https://h/{station} x' "https://h/{station}/$(printf 'x%.0s' {1..500})"
+takes OPENFSD_FSD_TIERS ok off on 0 default '*:400' '5:400,15.5:1200,*:2400' '1:1,2:2,3:3,4:4,5:5,6:6,7:7,*:8'
+takes OPENFSD_FSD_TIERS no bogus 5:400 '5:400,*:300' '5:400,5:500,*:600' '*:400,5:500' '*:60001' '1001:1,*:2' '0:1,*:2' '5:400,,*:500' '*:400,' '1:1,2:2,3:3,4:4,5:5,6:6,7:7,8:8,*:9'
+takes OPENFSD_FSD_LEGACY ok off 127.0.0.1:6809 '1.1.1.1:1, 1.1.1.1:2' 1.1.1.1:{1,2},1.1.1.1:3
+takes OPENFSD_FSD_LEGACY no 6809 '1.1.1.1:1 1.1.1.1:2' "$(printf '1.1.1.1:%s,' {1..8})1.1.1.1:9"
 # a shell that cannot read the file says so; a download cut short runs nothing, wherever the cut is
 if [ "$(/bin/bash -c 'echo ${BASH_VERSINFO[0]}')" = 3 ]; then
     case $(/bin/bash <"$S" 2>&1) in "openfsdctl needs bash 4.2 or newer; this is bash 3."*"brew install bash"*) ;; *) fail "bash 3.2 does not say that it is too old" ;; esac

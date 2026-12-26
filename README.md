@@ -100,9 +100,8 @@ sudo openfsdctl legacy-rollback
 - **Staying with Docker Compose?** Run `git pull && docker compose up -d` in your old checkout.
 - **On Windows?** Stop the old server and start the new `run-windows.bat` in its folder.
 
-Port 6809 stays open after the move, so that nobody is cut off, but connecting that way is
-[officially unsupported](docs/v2-server.md#plaintext-fsd-officially-unsupported). Move your users to the
-openfsd client, then close it.
+Port 6809 is [officially unsupported](docs/v2-server.md#plaintext-fsd-officially-unsupported). It stays open
+after the move, so that nobody is cut off. Move your users to the openfsd client, then close it.
 
 Everything else, such as an old server on another machine, is in
 [moving from an older openfsd](docs/install.md#moving-from-an-older-openfsd).

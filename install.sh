@@ -55,6 +55,7 @@ ctl_consts() {
     BIN=/usr/local/bin/openfsd
     CTL=/usr/local/bin/openfsdctl
     COMPLETION=/usr/share/bash-completion/completions/openfsdctl
+    OWN_CGROUP=/proc/self/cgroup
     SHARE=/usr/local/share/openfsd
     ETC=/etc/openfsd
     ENVF=$ETC/openfsd.env
@@ -140,10 +141,11 @@ run_clean() {
     unset RUN
 }
 
+wrong() { DIE_RC=2 die "$@"; } # a name or a value that cannot be: status 2, as for wrong options
 die() {
     [ "${UI_ACTIVE:-0}" = 1 ] && [ "$BASHPID" = "$$" ] && ui_stop # a step that fails leaves the screen alone
     printf '%serror:%s %s\n' "${C_ERR:-}" "${C_0:-}" "$*" >&2
-    exit 1
+    exit "${DIE_RC:-1}"
 }
 
 # Run as root: directly when we are root, else through sudo (asking for the
@@ -151,6 +153,8 @@ die() {
 as_root() {
     if [ "$(id -u)" = 0 ]; then
         "$@"
+    elif [ -n "${NO_ROOT:-}" ]; then # cli_elevate: only looking, and not allowed more
+        "$@" 2>/dev/null
     elif sudo -n true 2>/dev/null; then
         sudo -n "$@"
     elif [ "${UI_ACTIVE:-0}" = 1 ]; then
@@ -187,9 +191,10 @@ as_svc() {
 }
 
 # JSON string literal for $1 (jq when present, else a careful escape).
+# Passwords and tokens reach jq in its environment: the arguments of a process can be read by everyone on the machine.
 json_str() {
     if have jq; then
-        jq -Rn --arg s "$1" '$s'
+        S=$1 jq -n 'env.S'
         return
     fi
     local s=$1
@@ -1745,14 +1750,20 @@ srv_unit() {
 srv_log() { # LINES: the newest lines the server and systemd wrote about it, oldest first
     local f
     f=$(env_or OPENFSD_LOG_FILE "")
-    [ -z "$f" ] || as_root tail -n "$1" "$f" 2>/dev/null
-    [ "$HAS_SYSTEMD" != 1 ] || as_root journalctl -u openfsd --no-pager -o cat -n "$1" 2>/dev/null
+    if [ "$HAS_SYSTEMD" != 1 ]; then [ -z "$f" ] || as_root tail -n "$1" "$f" 2>/dev/null; return; fi
+    if [ -z "$f" ]; then as_root journalctl -u openfsd --no-pager -o cat -n "$1" 2>/dev/null; return; fi
+    # with a log file, what the server says is there and what systemd says is in the journal, together with everything
+    # from before there was a file: put in order by their times, or an old start looks like the last one
+    { as_root tail -n "$1" "$f" 2>/dev/null | awk '/^[0-9-]+T[0-9:]+/ { t = substr($0, 1, 19) } { print t "\t" $0 }'
+      as_root journalctl -u openfsd --no-pager --utc -o short-iso -n "$1" 2>/dev/null |
+          awk '/^[0-9-]+T[0-9:]+[^ ]* [^ ]+ [^ ]+: / { t = substr($0, 1, 19); sub(/^[^ ]+ [^ ]+ [^ ]+: /, "") } { print t "\t" $0 }'
+    } | LC_ALL=C sort -s -t "$(printf '\t')" -k1,1 | cut -f2-
 }
 # srv_why: why the server does not start, in one line: the last error of its last try, and who has the port it wants.
 srv_why() {
     local e port proto who listen='cannot listen on [^ ]*:([0-9]+)'
     # an error from before a start that worked has nothing to do with it
-    e=$(srv_log 120 | awk '/ starting$/{if(ok)p="";else if(e!="")p=e; e="";ok=0} /^Started /{ok=1} / ERROR /{sub(/^[^ ]* +ERROR +/,"");e=$0} END{if(e=="" && !ok)e=p; print e}')
+    e=$(srv_log 120 | awk '/ starting$/{if(ok)p="";else if(e!="")p=e; e="";ok=0} /^Started /{ok=1} / ERROR /{sub(/^[^ ]* +ERROR +/,"");e=$0} /^openfsd: cannot /{sub(/^openfsd: /,"");e=$0} END{if(e=="" && !ok)e=p; print e}')
     if [ -z "$e" ]; then
         case ${U_RESULT:-} in
         oom-kill) e="the machine ran out of memory" ;;
@@ -1806,7 +1817,11 @@ health() {
         HEALTH="its website is turned off (OPENFSD_HTTP_ADDR is empty), so openfsdctl cannot see whether it is well. To turn it on for this machine only: sudo openfsdctl set http_addr=127.0.0.1:8000"
         return 1
     fi
-    j=$(readyz) || { HEALTH="no answer on $(http_base 2>/dev/null)/readyz"; return 1; }
+    j=$(readyz) || {
+        HEALTH="no answer on $(http_base 2>/dev/null)/readyz"
+        [ -z "${NO_ROOT:-}" ] || HEALTH+=" (only root can read which address the website has: sudo openfsdctl health)"
+        return 1
+    }
     if [ "$(printf '%s' "$j" | jq -r '.ready' 2>/dev/null)" = true ]; then
         if [ "$(node_role)" = edge ] && [ "$(printf '%s' "$j" | jq -r '.roles.registered')" = false ]; then
             HEALTH="not registered with the core yet"
@@ -1879,30 +1894,39 @@ svc() { # start|stop|restart
 
 # Configuration changes are transactions: cfg_begin keeps a copy of the
 # environment file, cfg_commit restarts and waits for the server to be
-# healthy, and puts the copy back (and restarts again) when it is not.
-cfg_begin() {
+# healthy, and puts the copy back (and restarts again) when it is not. Without
+# a copy there is no way back, so cfg_begin fails and nothing may be changed.
+cfg_begin() { # [FILE]: a file of the history that is about to be put back, and stays
     as_root install -d -m 0750 "$ETC/history"
-    CFG_SNAP="$ETC/history/openfsd.env.$(date +%Y%m%d-%H%M%S).$$"
-    if ! as_root test -f "$ENVF"; then
-        as_root touch "$CFG_SNAP"
-    elif ! root_fn put_file "$ENVF" "$CFG_SNAP"; then
-        CFG_SNAP='' # half a copy is nothing to go back to
-    fi
-    # keep the newest 30
-    as_root sh -c "ls -1t '$ETC/history'/openfsd.env.* 2>/dev/null | tail -n +31 | xargs -r rm -f"
+    CFG_SNAP="$ETC/history/openfsd.env.$(date +%Y%m%d-%H%M%S.%N).$$"
+    if as_root test -f "$ENVF"; then root_fn put_file "$ENVF" "$CFG_SNAP"; else as_root touch "$CFG_SNAP"; fi || {
+        as_root rm -f "$CFG_SNAP"
+        CFG_SNAP=''
+        log "nothing was changed: no copy of the settings could be kept in $ETC/history (is the disk full?)"
+        return 1
+    }
+    # the newest 30 stay, by the time in their names: a file that was put back has the date from back then
+    as_root sh -c 'ls -1 "$1"/openfsd.env.* 2>/dev/null | LC_ALL=C sort -r | tail -n +31 |
+        while IFS= read -r f; do [ "$f" = "$2" ] || [ "$f" = "$3" ] || rm -f "$f"; done' sh "$ETC/history" "$CFG_SNAP" "${1:-}"
+}
+cfg_undo() { # the settings as cfg_begin found them. On a full disk a copy fails, but not a move
+    [ -n "${CFG_SNAP:-}" ] && as_root test -f "$CFG_SNAP" || return 1
+    QUIET=1 root_fn put_file "$CFG_SNAP" "$ENVF" || as_root mv -f "$CFG_SNAP" "$ENVF"
+}
+cfg_unwritten() { # a value could not be written: none of them counts
+    cfg_undo
+    log "nothing was changed: the settings could not be written (is the disk full?)"
+    return 1
 }
 cfg_set() { KV_MODE=0640 as_root_kv set "$ENVF" "$1" "$2"; }
 cfg_unset() { KV_MODE=0640 as_root_kv unset "$ENVF" "$1"; }
-as_root_kv() { # set|unset FILE KEY [VALUE]: kv_* as root
-    local q rc
-    if [ "$(id -u)" = 0 ]; then
-        if [ "$1" = set ]; then kv_set "$2" "$3" "$4"; else kv_unset "$2" "$3"; fi
-        rc=$?
-        [ "$2" = "$ENVF" ] && chgrp "$SVC_USER" "$ENVF" 2>/dev/null
-        return $rc
-    fi
-    q=$(printf '%q ' "$@")
-    as_root bash -c "$(declare -f kv_set kv_unset kv_quote kv_done); KV_MODE=${KV_MODE:-0640}; set -- $q; if [ \"\$1\" = set ]; then kv_set \"\$2\" \"\$3\" \"\$4\"; else kv_unset \"\$2\" \"\$3\"; fi"
+as_root_kv() { root_fn kv_root "${KV_MODE:-0640}" "$@"; } # set|unset FILE KEY [VALUE]: kv_* as root; a value can be a password, and root_fn makes it no argument
+kv_root() { # MODE set|unset FILE KEY [VALUE]
+    local KV_MODE=$1 rc
+    if [ "$2" = set ]; then kv_set "$3" "$4" "$5"; else kv_unset "$3" "$4"; fi
+    rc=$?
+    [ "$3" = "$ENVF" ] && chgrp "$SVC_USER" "$ENVF" 2>/dev/null
+    return $rc
 }
 cfg_commit() {
     svc restart 2>/dev/null || true # wait_healthy says what is wrong, in the server's words
@@ -1912,8 +1936,8 @@ cfg_commit() {
     fi
     log "the server is not healthy with the new settings ($HEALTH): putting the old ones back"
     CFG_WHY=$HEALTH
-    if [ -n "${CFG_SNAP:-}" ] && as_root test -f "$CFG_SNAP"; then
-        root_fn put_file "$CFG_SNAP" "$ENVF"
+    if ! cfg_undo; then log "the old settings could not be put back: their copy in $ETC/history is gone. The server stays down until the setting is right: sudo openfsdctl set"
+    else
         svc restart || true
         if wait_healthy 60; then log "nothing has changed: ${CFG_WHY#it does not start: }. The server runs with the settings it had before"; else log "still not healthy after the rollback: $HEALTH"; fi
     fi
@@ -1951,7 +1975,10 @@ first_admin_password() {
 
 # facts: one KEY=VALUE per line about this node, for managers and the
 # console. Values are single lines. Stable: managers parse it (CTL_PROTO).
+# what comes from files that only root can read: left out rather than guessed
+ROOT_FACTS() { echo 'node_name|role|edge_id|region|http_base|v2_listen|v2_host|http|fsd_legacy|cluster_id|cluster_node|witness|v2_key|cluster_key|auto_update|channel|last_check|last_update|update_[a-z]*|fleet_[a-z]*'; }
 cmd_facts() {
+    if [ -n "${NO_ROOT:-}" ] && [ -z "${1:-}" ]; then cmd_facts all | grep -vE "^($(ROOT_FACTS))="; return; fi
     local j v active since
     printf 'ctl_proto=%s\nctl_version=%s\n' "$CTL_PROTO" "$CTL_VERSION"
     printf 'hostname=%s\nos=%s\narch=%s\nsystemd=%s\n' "$(hostname)" "$OS_NAME" "$ARCH" "$HAS_SYSTEMD"
@@ -3559,7 +3586,7 @@ cmd_update() {
         esac
         return 0
     fi
-    [ -z "$bundle" ] || [ -f "$bundle" ] || die "there is no file $bundle"
+    [ -z "$bundle" ] || [ -f "$bundle" ] || wrong "there is no file $bundle"
     UPDATE_FORCE=$force
     if [ $force = 0 ] && ! health; then
         die "not updating: this server has a problem that an update may make worse ($HEALTH). Put that right first, or update all the same with --force"
@@ -3667,6 +3694,10 @@ in_window() { # HOUR WINDOW
     if [ $from -lt $to ]; then [ $h -ge $from ] && [ $h -lt $to ]; else [ $h -ge $from ] || [ $h -lt $to ]; fi
 }
 
+# Is this openfsd-update.service, which the timer starts? Anybody else who runs auto-update wants to see the settings, and
+# not have the server restarted. Its name is in our control group, also with the units of older versions.
+by_timer() { grep -qs '/openfsd-update\.service' "$OWN_CGROUP"; }
+
 # auto-update: what the timer runs every hour. It always looks, and installs what there is when automatic updates are on
 # and nothing speaks against it now; UPDATE_STATUS says what does.
 cmd_auto_update() {
@@ -3747,7 +3778,7 @@ api_err() { # why the last call did not work, for people
 api_login() { # CID PASSWORD
     local tok=$API_TOKEN
     API_TOKEN=''
-    if ! api_raw POST /api/v1/auth/login "$(jq -cn --argjson c "$1" --arg p "$2" '{cid:$c,password:$p,remember_me:true}')"; then
+    if ! api_raw POST /api/v1/auth/login "$(P=$2 jq -cn --argjson c "$1" '{cid:$c,password:env.P,remember_me:true}')"; then
         API_TOKEN=$tok
         return 1
     fi
@@ -3761,7 +3792,7 @@ api_call() { # METHOD PATH [JSON]: refreshes the access token when it is due
     if [ -n "$API_REFRESH" ] && [ "$(now)" -ge "$API_EXP" ]; then
         local t=$API_TOKEN
         API_TOKEN=''
-        if api_raw POST /api/v1/auth/refresh "$(jq -cn --arg r "$API_REFRESH" '{refresh_token:$r}')"; then
+        if api_raw POST /api/v1/auth/refresh "$(P=$API_REFRESH jq -cn '{refresh_token:env.P}')"; then
             API_TOKEN=$(printf '%s' "$API_BODY" | jq -r '.data.access_token')
             API_EXP=$(($(now) + 840))
         else
@@ -4010,8 +4041,8 @@ cmd_bundle() { # [FILE]
         out=$a
     done
     out=${out:-/tmp/openfsd-$(bin_version)-linux-$ARCH.tar.gz}
-    [ -d "$(dirname -- "$out")" ] || die "there is no folder $(dirname -- "$out")"
-    [ ! -d "$out" ] || die "$out is a folder; give the name of a file"
+    [ -d "$(dirname -- "$out")" ] || wrong "there is no folder $(dirname -- "$out")"
+    [ ! -d "$out" ] || wrong "$out is a folder; give the name of a file"
     bundle_make "$out" || die "$out could not be written: is the disk full?"
     log "to install it on another machine, copy the file there and run: tar -xzf $(basename -- "$out") && sudo bash openfsd/install.sh install --bundle $(basename -- "$out")"
 }
@@ -4752,13 +4783,10 @@ fs_group_seed() { # CID ME A1 N2 A2 N3 A3 ROLE3
 fs_group_start_first() { # CID A1
     local peers
     peers=$(cat "$RUN/peers")
-    cfg_begin
-    cfg_set OPENFSD_CLUSTER_ID "$1"
-    cfg_set OPENFSD_CLUSTER_NODE_ID 1
-    cfg_set OPENFSD_CLUSTER_PEERS "$peers"
-    cfg_set OPENFSD_CLUSTER_DIR "$(cluster_dir)"
-    cfg_set OPENFSD_CLUSTER_LISTEN "0.0.0.0:$(port_of "$2")"
-    cfg_set OPENFSD_V2_KEY "$(v2_key_path)"
+    cfg_begin || return 1
+    { cfg_set OPENFSD_CLUSTER_ID "$1" && cfg_set OPENFSD_CLUSTER_NODE_ID 1 && cfg_set OPENFSD_CLUSTER_PEERS "$peers" &&
+        cfg_set OPENFSD_CLUSTER_DIR "$(cluster_dir)" && cfg_set OPENFSD_CLUSTER_LISTEN "0.0.0.0:$(port_of "$2")" &&
+        cfg_set OPENFSD_V2_KEY "$(v2_key_path)"; } || { cfg_unwritten; return 1; }
     cfg_commit
 }
 fs_group_start_other() { # TARGET CID ID HOST ADDR EDGE-NUMBER NAME
@@ -5185,14 +5213,14 @@ OPENFSD_V2_MAX_SESSIONS|Limits|int:0-10000000|Clients online at most|More logins
 OPENFSD_V2_MAX_PER_IP|Limits|int:0-1000000|Clients per address|Raise it for events where many people share one address. 0: no limit.|16
 OPENFSD_V2_LOGINS_PER_MIN|Limits|int:0-100000|Logins per address per minute|Also how many at once. 0 lifts every per-address limit: for load tests only.|10
 OPENFSD_V2_HANDSHAKES_PER_S|Limits|int:0-1000000|New connections per second|For everyone together, so that a rush of reconnects cannot starve the people already online.|500 per thread
-OPENFSD_FSD_MAX_CLIENTS|Limits|int:0-1000000|Classic FSD connections in total|Connecting this way is officially unsupported.|1024
-OPENFSD_FSD_MAX_PER_IP|Limits|int:0-1000000|Classic FSD connections per address|IPv6: per /64. Connecting this way is officially unsupported.|16
-OPENFSD_FSD_LOGINS_PER_MIN|Limits|int:0-100000|Classic FSD logins per address per minute|Connecting this way is officially unsupported.|10
-OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur:30-86400|Classic FSD idle time|A client that sends nothing for this long is disconnected. Connecting this way is officially unsupported.|5m
+OPENFSD_FSD_MAX_CLIENTS|Limits|int:0-1000000|Classic FSD connections (officially unsupported)|Connecting this way is officially unsupported.|1024
+OPENFSD_FSD_MAX_PER_IP|Limits|int:0-1000000|Classic FSD per address (officially unsupported)|Connections. IPv6: per /64. Connecting this way is officially unsupported.|16
+OPENFSD_FSD_LOGINS_PER_MIN|Limits|int:0-100000|Classic FSD logins a minute (officially unsupported)|Per address. Connecting this way is officially unsupported.|10
+OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur:30-86400|Classic FSD idle time (officially unsupported)|A client that sends nothing for this long is disconnected. Connecting this way is officially unsupported.|5m
 OPENFSD_AUTH_QUEUE|Limits|int:0-100000|Password checks waiting|More logins are refused as busy.|256
 OPENFSD_FSD_FLUSH_MS|Performance|int:0-1000|Write batching (ms)|Relayed positions wait up to this long to share one write per client. 0: written at once.|25
 OPENFSD_FSD_FLUSH_LEADING|Performance|01|Leading write|1: a client written nothing for that long gets its next line at once.|1
-OPENFSD_FSD_TIERS|Performance|text|Fast position tiers|default, off, or NM:MS,...,*:MS (see openfsd --help).|default
+OPENFSD_FSD_TIERS|Performance|tiers|Fast position tiers|default, off, or NM:MS,...,*:MS (see openfsd --help).|default
 OPENFSD_FSD_WRITE_THREADS|Performance|int:0-63|Write threads|Threads that share the writing to clients: one per CPU beyond the first, 7 at most, unless set. 0: none.|one per CPU
 OPENFSD_OVERLOAD_LOOP_LAG_MS|Health|int:0-600000|Overload: event loop lag (ms)|Above this the server counts as overloaded. 0: not looked at.|500
 OPENFSD_OVERLOAD_STORE_MS|Health|int:0-600000|Overload: database deadline (ms)|When the database takes longer to answer, the server counts as overloaded. 0: not looked at.|2000
@@ -5208,7 +5236,7 @@ OPENFSD_DB|Storage|text|Database|A SQLite file, or postgres://... with a Postgre
 OPENFSD_STORE|Storage|text|Database (wins over the above)|The same as the database setting.|
 OPENFSD_UPDATE_NOTICE|-|text|Update notice file|The file naming a newer release, for the notice administrators get at login. openfsdctl writes it.|beside the database
 OPENFSD_V2_KEY|Storage|text|Server key file|The v2 static key; clients pin it, so keep it with the database.|beside the database
-OPENFSD_LOG_FILE|Storage|text|Log file|Append the log to a file instead of the journal.|the journal
+OPENFSD_LOG_FILE|Storage|text|Log file|Append the log to a file instead of the journal. It has to be in /var/lib/openfsd: systemd lets the server write nowhere else.|the journal
 OPENFSD_ROLE|-|enum:all,core,edge,relay|Role|all-in-one, core, edge or relay (managed from Network).|all
 OPENFSD_CORE|-|list|Core links|Edges and relays: the core's join links.|
 OPENFSD_EDGE_KEYS|-|list|Edge keys|Core: keys of the edges and relays that may register.|
@@ -5229,9 +5257,29 @@ CATALOG
 
 cat_field() { catalog | awk -F'|' -v k="$1" -v f="$2" '$1==k{print $f}'; }
 
+is_metar() { # as metar_url_problem in src/app/metar.c
+    local LC_ALL=C h rest=${1#*'{station}'}
+    [[ $1 =~ ^https?://[^/@]+/ ]] && [ ${#1} -lt 512 ] || return 1
+    h=${BASH_REMATCH[0]}
+    case $1 in *[!!-~]* | *\"* | *\\*) return 1 ;; esac
+    case $h$rest in *'{station}'*) return 1 ;; esac
+    [ "$rest" != "$1" ]
+}
+is_tiers() { # as fsd_tiers_parse in src/fsd/tiers.c
+    case $1 in off | 0 | default | on) return 0 ;; esac
+    awk -F, '{ for (i = 1; i <= NF; i++) {
+            if (NF > 8 || split($i, p, ":") != 2 || p[2] !~ /^[0-9]+$/ || p[2] + 0 > 60000 || p[2] + 0 < ms) exit 1
+            ms = p[2] + 0
+            if ((p[1] == "*") != (i == NF)) exit 1
+            if (i < NF && (p[1] !~ /^[0-9]+(\.[0-9]+)?$/ || p[1] + 0 <= nm || p[1] + 0 > 1000)) exit 1
+            nm = p[1] + 0
+        } }' <<<"$1"
+}
+
 # validate KEY VALUE: prints what is expected and fails when VALUE does not fit. An empty value is the default.
 validate() {
     local k=$1 v=$2 t min='' max='' n
+    local -a list=()
     t=$(cat_field "$k" 3)
     case $v in *$'\n'*) echo "one line"; return 1 ;; esac
     [ -z "$v" ] && return 0
@@ -5266,10 +5314,13 @@ validate() {
             return 1
         fi
         [ "$v" = off ] && return 0
+        read -ra list <<<"${v//,/ }"
+        if [ ${#list[@]} -gt 8 ]; then echo "8 addresses at most"; return 1; fi
+        if [[ $v =~ [^,\ ]\ +[^,\ ] ]]; then echo "commas between the addresses"; return 1; fi
         for n in ${v//,/ }; do
             if [ "$t" = addr ] && [ "$n" != "$v" ] || ! is_listen "$n"; then
                 if [ "$t" = addr ]; then echo "an address and port such as 0.0.0.0:6810 or :8000$([ "$k" = OPENFSD_HTTP_ADDR ] || echo ", or off")"
-                else echo "an address and port such as 127.0.0.1:6809, several with commas between them, or off"; fi
+                else echo "an address and port such as 127.0.0.1:6809 (officially unsupported), several with commas between them, or off"; fi
                 return 1
             fi
         done
@@ -5280,7 +5331,8 @@ validate() {
         n=${v#*,}
         if [ "$n" = "$v" ] || ! in_range "${v%%,*}" -80 80 || ! in_range "$n" -180 180; then echo "LAT,LON in degrees, such as 53.42,-6.27"; return 1; fi
         ;;
-    metar) case $v in off | http://*'{station}'* | https://*'{station}'*) ;; *) echo "off, or an address such as https://example.org/metar/{station}"; return 1 ;; esac ;;
+    metar) [ "$v" = off ] || is_metar "$v" || { echo "off, or an address with {station} in it once, after the host name, such as https://example.org/metar/{station}"; return 1; } ;;
+    tiers) is_tiers "$v" || { echo "default, off, or up to 8 pairs of nautical miles and milliseconds, both growing and with * for the last distance, such as 5:400,15:1200,*:2400"; return 1; } ;;
     enum:*) list_has "${t#enum:}" "$v" || { echo "one of ${t#enum:}"; return 1; } ;;
     esac
     return 0
@@ -5309,9 +5361,22 @@ is_listen() { # [ADDRESS]:PORT
 # A value as people may see it: secrets hidden, also the password inside a database's address.
 show_value() { # KEY VALUE
     if [ -n "$2" ] && [ "$(cat_field "$1" 3)" = secret ]; then printf '(hidden)'; return; fi
-    hide_pw "$2"
+    hide_ "$2"
+    printf '%s' "$R"
 }
-hide_pw() { if [[ $1 =~ ^([^:]*://[^/@:]*:).*(@[^@]*)$ ]]; then printf '%s(hidden)%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else printf '%s' "$1"; fi; }
+hide_() { # VALUE -> R: without the passwords in a database's address, however it is written (docs/storage.md)
+    local v=$1 h='' t='' re="^(.*[[:space:]:])?([A-Za-z_]*password[[:space:]]*=[[:space:]]*)('([^'\\]|\\\\.)*'?|([^[:space:]\\]|\\\\.)*)(.*)\$" n=6
+    if [[ $v =~ ^(pg:)?[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
+        h=${BASH_REMATCH[0]} re='^(.*[?&])([A-Za-z_]*password=)([^&]*)(.*)$' n=4
+        v=${v:${#h}}
+        [[ ! $v =~ ^([^:@/]*:)[^@/]*(@.*)$ ]] || v="${BASH_REMATCH[1]}(hidden)${BASH_REMATCH[2]}"
+    fi
+    # from the last one to the first
+    while [[ $v =~ $re ]]; do v=${BASH_REMATCH[1]} t="${BASH_REMATCH[2]}(hidden)${BASH_REMATCH[n]}$t"; done
+    # a password with / or @ in it as it is: everything up to the last @ goes
+    if [ -n "$h" ] && [[ $v =~ ^([^:@/?]*:).*(@[^@]*)$ ]]; then v="${BASH_REMATCH[1]}(hidden)${BASH_REMATCH[2]}"; fi
+    R=$h$v$t
+}
 
 # ----------------------------------------------------------------------------
 # Node commands (also what a manager runs on a node over SSH)
@@ -5334,23 +5399,23 @@ cmd_set() {
     [ ${#pairs[@]} -gt 0 ] || bad_use "nothing to set"
     for kv in "${pairs[@]}"; do
         k=${kv%%=*} v=${kv#*=}
-        case $k in OPENFSD_*) ;; *) die "not a server setting: $k" ;; esac
+        case $k in OPENFSD_*) ;; *) wrong "not a server setting: $k" ;; esac
         local why
         # empty is the default for every setting but this one: the server takes it for "no website"
         [ "$k=$v" != OPENFSD_HTTP_ADDR= ] || v=off
-        why=$(validate "$k" "$v") || die "$k: expected $why"
+        why=$(validate "$k" "$v") || wrong "$k: expected $why"
         [ -n "${OPENFSD_CTL_CALLER:-}" ] || [ "$(cat_field "$k" 2)" != - ] || log "warning: $k is set by openfsdctl itself when servers become a network (Network, or openfsdctl fleet). A wrong value keeps this server out of it"
     done
-    cfg_begin
+    cfg_begin || return 1
     for kv in "${pairs[@]}"; do
         k=${kv%%=*} v=${kv#*=}
         if [ "$(env_get "$k" 2>/dev/null)" != "$v" ] || ! env_get "$k" >/dev/null 2>&1; then
-            if [ -z "$v" ]; then cfg_unset "$k"; else cfg_set "$k" "$v"; fi
-            any=1
-            log "set $k"
+            if [ -z "$v" ]; then cfg_unset "$k"; else cfg_set "$k" "$v"; fi || { cfg_unwritten; return 1; }
+            any+=" $k"
         fi
     done
-    [ $any = 0 ] && { log "no change"; return 0; }
+    [ "$any" = 0 ] && { as_root rm -f "$CFG_SNAP"; log "no change"; return 0; }
+    for k in ${any#0}; do log "set $k"; done
     [ $restart = 0 ] && { log "$APPLIES_LATER"; return 0; }
     if [ $wait = 0 ]; then svc restart; return; fi
     cfg_commit
@@ -5364,8 +5429,9 @@ cmd_unset() {
     done
     [ "${any:-0}" = 1 ] || bad_use "which setting?"
     [ ${#keys[@]} -gt 0 ] || { log "no change: not set, the default applies already"; return 0; }
-    cfg_begin
-    for k in "${keys[@]}"; do cfg_unset "$k" || return 1; log "$k is back to its default"; done
+    cfg_begin || return 1
+    for k in "${keys[@]}"; do cfg_unset "$k" || { cfg_unwritten; return 1; }; done
+    for k in "${keys[@]}"; do log "$k is back to its default"; done
     if [ $restart = 0 ]; then log "$APPLIES_LATER"; else cfg_commit; fi
 }
 cmd_list_edit() { # add|del KEY ITEM [--no-restart]
@@ -5404,23 +5470,31 @@ cmd_get() { # NAME
     echo
 }
 cmd_logs() { # [-f] [-n N]
-    local follow=0 n=200
+    local follow=0 n=200 f
     while [ $# -gt 0 ]; do
         case $1 in -f | --follow) follow=1 ;; -n | --lines) need_val "$@"; n=$2; shift ;; -n[0-9]*) n=${1#-n} ;; *) bad_use "unknown argument: $1" ;; esac
         shift
     done
     case $n in *[!0-9]*) bad_use "-n takes a number of lines" ;; esac
+    f=$(env_or OPENFSD_LOG_FILE "")
+    if [ -n "$f" ] && as_root test -f "$f"; then
+        [ ! -t 2 ] || log "from $f. What systemd says about the service: sudo journalctl -u openfsd"
+        if [ $follow = 1 ]; then as_root tail -n "$n" -F "$f"; else as_root tail -n "$n" "$f"; fi
+        return
+    fi
+    [ -z "$f" ] || log "the server has not written its log file $f yet. What systemd knows:"
     if [ $follow = 1 ]; then as_root journalctl -u openfsd -o cat -f -n "$n"; else as_root journalctl -u openfsd --no-pager -o short-iso -n "$n"; fi
 }
 
 cmd_backup() { # [FILE]
     local f=${1:-} out='' db
+    [ $# -le 1 ] || bad_use "one FILE, please"
     case $f in "" | "$DATA"/*) ;; -*) bad_use "unknown option: $f" ;; *) out=$f f='' ;; esac
     if in_cluster; then db=$(cluster_dir)/store.db; else db=$(db_sqlite_path) || die "this server's database is PostgreSQL: back it up with its own tools (pg_dump)"; fi
     as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA/backups"
     if [ -n "$out" ]; then
         # made in our own folder, then moved: a folder that is not ours keeps its owner and rights
-        [ -d "$(dirname -- "$out")" ] || die "there is no folder $(dirname -- "$out")"
+        [ -d "$(dirname -- "$out")" ] || wrong "there is no folder $(dirname -- "$out")"
         f=$DATA/backups/.out.$$
     fi
     f=${f:-$DATA/backups/openfsd-$(in_cluster && echo cluster-)$(date +%Y%m%d-%H%M%S).db}
@@ -5472,11 +5546,12 @@ size_() { # BYTES -> R
     if [ "$1" -lt 1024000 ]; then R="$((($1 + 1023) / 1024)) KB"; elif [ "$1" -lt 1048576000 ]; then R="$(($1 / 1048576)).$(($1 % 1048576 * 10 / 1048576)) MB"
     else R="$(($1 / 1073741824)).$(($1 % 1073741824 / 1024 * 10 / 1048576)) GB"; fi
 }
-cmd_backups() { # one a line, newest first: DATE, SIZE, FILE, KIND
+cmd_backups() { # one a line, newest first: DATE, SIZE, FILE; on a terminal also what it is. Programs read the file as the rest of the line
     local t s f w n=0
     while IFS=$'\t' read -r t s f w; do
         size_ "$s"
-        printf '%s\t%s\t%s\t%s\n' "$(date -d "@$t" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$R" "$f" "$w"
+        [ -t 1 ] || w=''
+        printf '%s\t%s\t%s\n' "$(date -d "@$t" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$R" "$f${w:+$'\t'$w}"
         n=1
     done < <(backup_list)
     [ $n = 1 ] || [ ! -t 1 ] || echo "There is no backup yet. To make one: sudo openfsdctl backup"
@@ -5489,7 +5564,7 @@ cmd_restore() {
     in_cluster && die "a cluster member is restored by seeding a new group (docs/runbook.md)"
     db=$(db_sqlite_path) || die "this server's database is PostgreSQL: restore it with its own tools (pg_restore)"
     case $f in */*) ;; *) as_root test -f "$f" || f=$DATA/backups/$f ;; esac
-    as_root test -f "$f" || die "there is no backup $1. 'openfsdctl backups' lists them"
+    as_root test -f "$f" || wrong "there is no backup $1. 'openfsdctl backups' lists them"
     as_root "$BIN" backup --check "$f" >&2 || die "$(basename "$f") is damaged, or not a database. Nothing was changed"
     as_root grep -aq password_hash "$f" || die "$(basename "$f") is not a database of openfsd. Nothing was changed"
     ask_first "Replace the database with $(basename "$f")? Everyone is disconnected, and what changed since then is lost: new accounts, passwords, ratings, flight plans, the server's name and welcome message."
@@ -5629,9 +5704,11 @@ cli_help_text() {
 status [--json]
 Whether the server runs, who is online, the join link, version and updates.
 Exit status: 0 healthy, 3 not. --json: the same for scripts.
+Without root it leaves out what only root can read.
 @logs
 logs [-f] [-n LINES]
-What the server wrote: the last 200 lines, oldest first.
+What the server wrote: the last 200 lines, oldest first. With the setting
+log_file they come from that file.
   -f, --follow      keep printing new lines (ctrl-c ends it, not the server)
   -n, --lines N     how many lines
 @link
@@ -5640,6 +5717,7 @@ The join link: your users open it, or paste it into the openfsd client.
 @health
 health
 For monitoring: "healthy" and exit status 0, or what is wrong and 1.
+It needs no root, unless the website has another address than port 8000.
 @version
 version
 The version of the server. 'openfsdctl --version' also says openfsdctl's own.
@@ -5717,6 +5795,8 @@ Automatic updates: show how they are set, or change it.
   --window any      at any time
   --soak 24         hours to wait after a release is published
   --stagger 30      minutes between the servers of a network
+The timer looks every hour. To have it look, and update, now:
+  sudo systemctl start openfsd-update
 @firewall
 firewall
 Open the ports this server needs in ufw or firewalld, and list them for a
@@ -5849,11 +5929,16 @@ ask_first() { # QUESTION [if-asked]: with if-asked, no terminal to ask on is a y
 cli_elevate() { # ARG...
     [ "$(id -u)" = 0 ] && return 0
     [ "$OS" = Linux ] && installed || return 0 # another machine that only manages servers needs no root
-    local me
+    local me look=0
     me=$(self_script) || return 0
-    have sudo || die "run this as root (sudo is not installed)"
-    [ -t 2 ] || sudo -n true 2>/dev/null || die "this needs root: sudo openfsdctl $*"
-    exec sudo -- "$me" "$@"
+    case $1 in health | status | facts | link | key) look=1 ;; esac
+    if have sudo; then
+        if sudo -n true 2>/dev/null || { [ -t 2 ] && [ $look = 0 ]; }; then exec sudo -- "$me" "$@"; fi
+        if [ -t 2 ] && [ "$1" != health ] && sudo -v; then exec sudo -- "$me" "$@"; fi
+    fi
+    # monitoring and people without the right to be root: these answer all the same, with what everyone can see
+    [ $look = 1 ] || { have sudo || die "run this as root (sudo is not installed)"; die "this needs root: sudo openfsdctl $*"; }
+    NO_ROOT=1
 }
 
 # setting NAME -> its full name in REPLY; also short and in small letters (demo_pilots)
@@ -5866,7 +5951,7 @@ setting() {
     local n
     n=${k#OPENFSD_}
     n=$(catalog | cut -d'|' -f1 | sed 's/^OPENFSD_//' | tr A-Z a-z | nearest "${n,,}") && n=" Did you mean $n?" || n=''
-    die "there is no setting $1.$n All of them: openfsdctl settings"
+    wrong "there is no setting $1.$n All of them: openfsdctl settings"
 }
 cmd_settings() {
     local w='' changed=0 json=0 g k grp t label help def cur n=0 last=''
@@ -5893,7 +5978,7 @@ cmd_settings() {
         done < <(catalog)
     done
     if [ $n = 0 ]; then
-        [ -n "$w" ] && die "no setting about \"$w\". All of them: openfsdctl settings"
+        [ -n "$w" ] && wrong "no setting about \"$w\". All of them: openfsdctl settings"
         echo "Every setting is at its default."
         return 0
     fi
@@ -5918,15 +6003,16 @@ st_row() { # LABEL TEXT [COLOUR]: on a terminal, long text goes on below itself
 }
 cmd_status() { # [--json]
     local -A F=()
-    local k v b word
-    if [ "${1:-}" = --json ]; then
-        cmd_facts | jq -Rn '[inputs | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries
+    local k v b word a json=0
+    for a in "$@"; do case $a in --json) json=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
+    if [ $json = 1 ]; then
+        v=$(cmd_facts)
+        jq -Rn '[inputs | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries
             | with_entries(if .key == "healthy" or .key == "installed" or .key == "systemd" or .key == "witness" then .value = (.value == "1")
                 elif .value == "" then .value = null
-                elif (.key | test("_(mb|ms|serial|proto|level)$|^(sessions|fsd_clients|compat)$")) then .value = ((.value | tonumber?) // .value) else . end)'
-        return
+                elif (.key | test("_(mb|ms|serial|proto|level)$|^(sessions|fsd_clients|compat)$")) then .value = ((.value | tonumber?) // .value) else . end)' <<<"$v"
+        case $'\n'$v$'\n' in *$'\n'healthy=1$'\n'*) return 0 ;; *) return 3 ;; esac
     fi
-    no_args "$@"
     while IFS='=' read -r k v; do F[$k]=$v; done < <(cmd_facts 2>/dev/null)
     if [ "${F[installed]}" != 1 ]; then
         echo "openfsd is not installed on this machine. To install it: sudo openfsdctl install"
@@ -5943,7 +6029,7 @@ cmd_status() { # [--json]
         [ "${F[active]}" = active ] || st_row "Start it" "sudo openfsdctl start"
         st_row "Find out" "sudo openfsdctl logs -n 30"
     fi
-    [ "${F[role]}" = all ] || st_row Role "${F[role]}${F[edge_id]:+ (edge ${F[edge_id]})}"
+    [ "${F[role]:-all}" = all ] || st_row Role "${F[role]}${F[edge_id]:+ (edge ${F[edge_id]})}"
     [ -z "${F[cluster_id]}" ] || st_row Cluster "${F[cluster_id]}, member ${F[cluster_node]}, $([ "${F[cluster_writable]:-}" = true ] && echo "in order" || echo "cannot write: too few members answer")"
     for k in $(fsd_public_ports); do st_row "Port $k" "open to classic clients: officially unsupported, unencrypted"; done
     v="${F[version]}"
@@ -5953,11 +6039,15 @@ cmd_status() { # [--json]
         k=$(epoch "${F[last_check]}") && [ $(($(now) - k)) -gt 172800 ] && v+=" when it last looked, $(when "$k")"
     fi
     st_row Version "$v"
-    st_row Updates "$([ "${F[auto_update]}" = on ] && echo "automatic (${F[channel]})" || echo "by hand; automatic: sudo openfsdctl auto-update on")"
-    case ${F[update_kind]}:${F[update_status]} in new:* | newest:* | updated:* | undone:* | :*) ;; *) st_row "" "${F[update_status]}" ;; esac
-    [ -z "${F[update_undone]}" ] || st_row Undone "${F[update_undone]}" "$C_WARN"
-    b=$(cmd_backups | head -n1)
-    if [ -n "$b" ]; then st_row Backup "newest from ${b%%$'\t'*}"; else st_row Backup "${C_WARN}none yet${C_0}: sudo openfsdctl backup"; fi
+    if [ -n "${NO_ROOT:-}" ]; then
+        st_row "" "Settings, updates and backups are left out: only root can read them (sudo openfsdctl status)"
+    else
+        st_row Updates "$([ "${F[auto_update]}" = on ] && echo "automatic (${F[channel]})" || echo "by hand; automatic: sudo openfsdctl auto-update on")"
+        case ${F[update_kind]}:${F[update_status]} in new:* | newest:* | updated:* | undone:* | :*) ;; *) st_row "" "${F[update_status]}" ;; esac
+        [ -z "${F[update_undone]}" ] || st_row Undone "${F[update_undone]}" "$C_WARN"
+        b=$(cmd_backups | head -n1)
+        if [ -n "$b" ]; then st_row Backup "newest from ${b%%$'\t'*}"; else st_row Backup "${C_WARN}none yet${C_0}: sudo openfsdctl backup"; fi
+    fi
     [ "${F[disk_free_mb]:-9999}" -ge 1024 ] || st_row Disk "${C_WARN}${F[disk_free_mb]} MB left${C_0}"
     [ "${F[clock_synced]}" != no ] || st_row Clock "${C_WARN}not synchronized${C_0}: sudo timedatectl set-ntp true"
     [ "${F[healthy]}" = 1 ] || return 3
@@ -6820,7 +6910,7 @@ sa_settings() {
     local web=$W_WEB low='' p was
     root_fn keep_files "$ENVF" "$CONF" "$DROPIN_DIR/20-low-ports.conf" || return 1
     at settings || return 1
-    cfg_begin
+    cfg_begin || return 1
     fw_ports >"$RUN/ports-before"
     was=$(conf_or HTTPS none)
     sa_put OPENFSD_V2_PUBLIC_HOST "$W_HOST" "" || return 1
@@ -6948,7 +7038,7 @@ sa_server_settings() {
     fi
     as_root_kv set "$CONF" SERVER_NAME "$W_NAME"
     if [ -n "$W_ADMIN_PW" ] && [ -z "$same" ]; then
-        api PATCH /api/v1/user/update "$(jq -cn --arg p "$W_ADMIN_PW" '{cid:1,password:$p}')" || { log "the server does not take the password: $(api_err)"; return 1; }
+        api PATCH /api/v1/user/update "$(P=$W_ADMIN_PW jq -cn '{cid:1,password:env.P}')" || { log "the server does not take the password: $(api_err)"; return 1; }
         first=chosen
     fi
     [ -z "$first" ] || { printf '%s' "$first" >"$RUN/admin_pw" && chmod 600 "$RUN/admin_pw"; }
@@ -7501,7 +7591,7 @@ scr_user_create() {
         create)
             [ -n "${f// /}" ] || { err="A first name, please."; def=first; continue; }
             pw=${p:-$(rand_pw)}
-            if ! api POST /api/v1/user/create "$(jq -cn --arg f "$f" --arg l "$l" --arg e "$e" --argjson r "$r" --arg p "$pw" '{first_name:$f,last_name:$l,email:$e,network_rating:$r,password:$p}')"; then err=$(api_err); continue; fi
+            if ! api POST /api/v1/user/create "$(P=$pw jq -cn --arg f "$f" --arg l "$l" --arg e "$e" --argjson r "$r" '{first_name:$f,last_name:$l,email:$e,network_rating:$r,password:env.P}')"; then err=$(api_err); continue; fi
             cid=$(jq -r '.data.cid' <<<"$API_BODY")
             show_login "Account created" "$cid" "$f${l:+ $l}" "$pw"
             say_ok "$f${l:+ $l} has CID $cid."
@@ -7527,7 +7617,7 @@ user_get() {
     A_NAME="$A_FIRST $A_LAST" A_NAME=${A_NAME# } A_NAME=${A_NAME% }
     [ -n "$A_NAME" ] || A_NAME="CID $1"
 }
-user_patch() { api PATCH /api/v1/user/update "$(jq -cn --argjson c "$1" --arg k "$2" --argjson v "$3" '{cid:$c} + {($k):$v}')"; } # CID FIELD JSON
+user_patch() { api PATCH /api/v1/user/update "$(V=$3 jq -cn --argjson c "$1" --arg k "$2" '{cid:$c} + {($k):(env.V | fromjson)}')"; } # CID FIELD JSON
 # Suspended and Inactive are ratings, so the one before is gone from the server. It is kept here, for the day they
 # come back: $ETC/history/ratings.json, one line each, the newest last.
 RATING_HISTORY() { printf '%s/history/ratings.json' "$ETC"; }
@@ -7617,7 +7707,7 @@ scr_user() { # CID
         password)
             ui_input "$(crumb "$t" "New password")" "8 to 72 characters. Leave it empty for a random one." "" secret v_pw_opt || continue
             v=$REPLY p=${REPLY:-$(rand_pw)}
-            if ! user_patch "$cid" password "$(jq -cn --arg p "$p" '$p')"; then ui_msg "Not changed" "$(api_err)" err; continue; fi
+            if ! user_patch "$cid" password "$(json_str "$p")"; then ui_msg "Not changed" "$(api_err)" err; continue; fi
             [ $me = 0 ] || api_login "$cid" "$p" || api_forget # the change signed us out as well
             if [ $me = 1 ] && [ -n "$v" ]; then say_ok "Your password is changed."; else show_login "New password for $A_NAME" "$cid" "$A_NAME" "$p"; fi
             ;;
@@ -7810,7 +7900,7 @@ cat_load() {
 declare -A CAT_G=() CAT_T=() CAT_L=() CAT_H=() CAT_D=()
 set_() { # KEY VALUE IS-SET(1|0)
     if [ "$3" = 0 ] || [ -z "$2" ]; then R="${CAT_D[$1]:-not set}"; [ "$R" = "not set" ] || R+=" (default)"; return; fi
-    if [ "${CAT_T[$1]:-}" = secret ]; then R="(hidden)"; elif [[ $2 =~ ^([^:]*://[^/@:]*:).*(@[^@]*)$ ]]; then R="${BASH_REMATCH[1]}(hidden)${BASH_REMATCH[2]}"; else R=$2; fi
+    if [ "${CAT_T[$1]:-}" = secret ]; then R="(hidden)"; else hide_ "$2"; fi
     case ${CAT_T[$1]:-}:$R in 01:1) R=on ;; 01:0) R=off ;; esac
 }
 env_all() { # FILE...: every setting in them, unquoted: FILE-NUMBER \x1f KEY \x1f VALUE
@@ -7999,11 +8089,11 @@ hist_managed() { # FROM TO: did one of these changes touch what the Network scre
 sh_undo() { # HOW-MANY KEY... KEY=VALUE...: the first ones are unset
     local n=$1 kv
     shift
-    cfg_begin
-    for kv in "$@"; do if [ "$n" -gt 0 ]; then cfg_unset "$kv" || return 1; n=$((n - 1)); else cfg_set "${kv%%=*}" "${kv#*=}" || return 1; fi; done
+    cfg_begin || return 1
+    for kv in "$@"; do if [ "$n" -gt 0 ]; then cfg_unset "$kv"; else cfg_set "${kv%%=*}" "${kv#*=}"; fi || { cfg_unwritten; return 1; }; n=$((n - 1)); done
     cfg_commit
 }
-sh_restore_env() { cfg_begin; root_fn put_file "$1" "$ENVF" && cfg_commit; }
+sh_restore_env() { cfg_begin "$1" || return 1; root_fn put_file "$1" "$ENVF" || { cfg_unwritten; return 1; }; cfg_commit; }
 
 # ---- backups ---------------------------------------------------------------------------
 
@@ -8858,9 +8948,9 @@ cmd_install() {
         esac
         shift
     done
-    [ -z "$I_BUNDLE" ] || [ -f "$I_BUNDLE" ] || die "there is no file $I_BUNDLE; nothing was changed"
-    [ -z "$I_SOURCE" ] || { [ -f "$I_SOURCE/Makefile" ] && [ -f "$I_SOURCE/install.sh" ]; } || die "$I_SOURCE does not have openfsd's source; nothing was changed"
-    case $I_REF in /* | ./* | ../*) die "there is no folder $I_REF; nothing was changed" ;; esac
+    [ -z "$I_BUNDLE" ] || [ -f "$I_BUNDLE" ] || wrong "there is no file $I_BUNDLE; nothing was changed"
+    [ -z "$I_SOURCE" ] || { [ -f "$I_SOURCE/Makefile" ] && [ -f "$I_SOURCE/install.sh" ]; } || wrong "$I_SOURCE does not have openfsd's source; nothing was changed"
+    case $I_REF in /* | ./* | ../*) wrong "there is no folder $I_REF; nothing was changed" ;; esac
     [ "${W_FRESH:-0}" = 0 ] || [ -z "${W_MIGRATE_ARG:-}" ] || bad_use "--fresh and --migrate do not go together"
     if [ -n "${W_DOMAIN:-}" ]; then W_HOST=${host:-$W_DOMAIN} W_HTTPS=caddy; elif [ -n "$host" ]; then W_HOST=$host; fi
     [ $nohttps = 0 ] || W_HTTPS=none
@@ -8984,8 +9074,10 @@ legacy_choose() {
 }
 
 # migrate-legacy [DATABASE]: replace this server's accounts and settings with an older server's
-cmd_migrate_legacy() {
+cmd_migrate_legacy() { # [DATABASE]
     local n i k
+    case ${1:-} in -*) bad_use "unknown option: $1" ;; esac
+    [ $# -le 1 ] || bad_use "one DATABASE, please"
     need_root
     installed || die "install the new server first: openfsdctl install (it finds the older one by itself)"
     run_dir
@@ -9038,12 +9130,13 @@ cml_start() {
 }
 
 # legacy-rollback: the older server runs again, this one stops
-cmd_legacy_rollback() {
+cmd_legacy_rollback() { # [--yes]
     local a
+    for a in "$@"; do case $a in --yes | -y) ASSUME_YES=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
     need_root
     run_dir
     as_root test -f "$OLDD/parts" || die "no older server was replaced on this machine (or it is back already)"
-    if [ "${1:-}" != --yes ] && [ "${ASSUME_YES:-0}" != 1 ] && { exec 4<>/dev/tty; } 2>/dev/null; then
+    if [ "${ASSUME_YES:-0}" != 1 ] && { exec 4<>/dev/tty; } 2>/dev/null; then
         printf 'Stop the new openfsd and start the old one again (%s)?\nEveryone online is disconnected. Accounts and passwords changed since the move stay with the new server. [y/N] ' "$(as_root cat "$OLDD/title")" >&4
         read -r a <&4
         exec 4>&-
@@ -9069,7 +9162,7 @@ cmd_auto_update_config() { # what automatic updates do; with arguments, changes 
         shift
     done
     for v in "${sets[@]}"; do upd_conf "${v%%=*}" "${v#*=}" || return 1; done
-    cmd_auto_update_units
+    [ ${#sets[@]} = 0 ] || cmd_auto_update_units
     update_settings
     if [ ! -t 1 ]; then # one line for scripts
         printf 'auto_update=%s channel=%s window=%s soak_hours=%s stagger_min=%s\n' "$(conf_or AUTO_UPDATE on)" "$U_CHANNEL" "$U_WINDOW" "$U_SOAK" "$U_STAGGER"
@@ -9097,7 +9190,7 @@ fleet_known() { # NAME: a server of the network, or the end
     [ -n "$1" ] || bad_use "which server? openfsdctl fleet list shows them"
     [ -z "$(fleet_field "$1" 1)" ] || return 0
     fleet_need
-    die "there is no server $1 in the network. There are: $(fleet_names | paste -sd, - | sed 's/,/, /g')"
+    wrong "there is no server $1 in the network. There are: $(fleet_names | paste -sd, - | sed 's/,/, /g')"
 }
 fleet_need() { # a network to manage
     [ "$(fleet_count)" = 0 ] || return 0
@@ -9209,7 +9302,7 @@ cmd_fleet_add() { # USER@HOST [--name N] [--role R] [--host ADDRESS] [--region G
     [ -z "$region" ] || why=$(v_region "$region") || bad_use "--region takes $why"
     [ -z "$host" ] || why=$(validate OPENFSD_V2_PUBLIC_HOST "$host") || bad_use "--host takes $why"
     [ -z "$name" ] || why=$(v_node "$name") || bad_use "--name takes $why"
-    [ -z "$name" ] || [ -z "$(fleet_field "$name" 1)" ] || die "there is a server $name in the network already"
+    [ -z "$name" ] || [ -z "$(fleet_field "$name" 1)" ] || wrong "there is a server $name in the network already"
     installed || fleet_need
     run_dir
     fleet_ensure_self
@@ -9289,13 +9382,13 @@ cmd_fleet_set() { # NAME=VALUE... [SERVER...] [--yes]
         *) [ -n "$(fleet_field "$kv" 1)" ] || bad_use "expected NAME=VALUE, got: $kv"; FLEET_ONLY+=("$kv"); continue ;;
         esac
         setting "${kv%%=*}"
-        why=$(validate "$REPLY" "${kv#*=}") || die "$REPLY: expected $why"
+        why=$(validate "$REPLY" "${kv#*=}") || wrong "$REPLY: expected $why"
         pairs+=("$REPLY=${kv#*=}")
     done
     [ ${#pairs[@]} -gt 0 ] || bad_use "nothing to set"
     for kv in "${pairs[@]}"; do
         k=${kv%%=*}
-        setting_shared "$k" || [ ${#FLEET_ONLY[@]} = 1 ] || die "${k#OPENFSD_} belongs to each server alone (it is not the same on two). Name the one: openfsdctl fleet set $kv SERVER"
+        setting_shared "$k" || [ ${#FLEET_ONLY[@]} = 1 ] || wrong "${k#OPENFSD_} belongs to each server alone (it is not the same on two). Name the one: openfsdctl fleet set $kv SERVER"
     done
     ask_first "Change this on ${FLEET_ONLY[*]:-every server of the network}? They restart one at a time; clients resume." if-asked
     fleet_set_all "${pairs[@]}"
@@ -9329,7 +9422,7 @@ cmd_fleet_edit() { # NAME [--ssh USER@HOST] [--host ADDRESS] [--region G] [--nam
     [ -z "$host" ] || why=$(validate OPENFSD_V2_PUBLIC_HOST "$host") || bad_use "--host takes $why"
     [ -z "$region" ] || [ "$region" = - ] || why=$(v_region "$region") || bad_use "--region takes $why"
     [ -z "$new" ] || why=$(v_node "$new") || bad_use "--name takes $why"
-    [ -z "$new" ] || [ "$new" = "$n" ] || [ -z "$(fleet_field "$new" 1)" ] || die "there is a server $new in the network already"
+    [ -z "$new" ] || [ "$new" = "$n" ] || [ -z "$(fleet_field "$new" 1)" ] || wrong "there is a server $new in the network already"
     run_dir
     fleet_newest || return 1
     fleet_known "$n"
@@ -9520,7 +9613,7 @@ main() {
     [ -t 2 ] || { C_0='' C_B='' C_D='' C_ACC='' C_ACC2='' C_OK='' C_WARN='' C_ERR='' C_SEL=''; }
     shopt -s extglob
     W_MOVER=$$
-    unset RUN # ours, whatever the environment says: it is deleted at the end
+    unset RUN NO_ROOT # ours, whatever the environment says: it is deleted at the end
     # a move from an older server that is cut short (Ctrl-C, a lost connection) brings that server back
     trap 'ui_stop; log_clean; ins_clean; setup_undo; legacy_undo; run_clean' EXIT
     trap 'ui_stop; stop_note; exit 130' INT TERM HUP
@@ -9530,8 +9623,8 @@ main() {
     help | -h | --help)
         [ -z "${2:-}" ] && { usage; return; }
         cli_help "$2" && return
-        a=$(cli_commands | nearest "$2") && die "there is no command $2. Did you mean: openfsdctl help $a"
-        die "there is no command $2. All of them: openfsdctl help"
+        a=$(cli_commands | nearest "$2") && wrong "there is no command $2. Did you mean: openfsdctl help $a"
+        wrong "there is no command $2. All of them: openfsdctl help"
         ;;
     --version | -V)
         [ $# -gt 1 ] || { printf 'openfsdctl %s\nopenfsd %s\n' "$CTL_VERSION" "$(installed && bin_version || echo "(not installed)")"; return; }
@@ -9571,7 +9664,12 @@ main() {
     health) no_args "$@"; if health; then echo healthy; else echo "$HEALTH"; return 1; fi ;;
     version) no_args "$@"; bin_version ;;
     link) no_args "$@"; join_link || die "no join link: the server is not running. sudo openfsdctl status says more" ;;
-    key) no_args "$@"; v2_pubkey ;;
+    key)
+        no_args "$@"
+        if [ -z "${NO_ROOT:-}" ]; then v2_pubkey; return; fi
+        [[ $(join_link) =~ \#([A-Za-z0-9_-]{43}) ]] || die "only root can read the server's key file: sudo openfsdctl key"
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        ;;
     cluster-key) cluster_pubkey ;;
     get) cmd_get "$@" ;;
     set) cmd_set "$@" ;;
@@ -9593,7 +9691,7 @@ main() {
         ;;
     update) cmd_update "$@" ;;
     rollback) cmd_rollback "$@" ;;
-    auto-update) if [ $# -gt 0 ] || [ -t 1 ]; then CLI_CMD=auto-update; cmd_auto_update_config "$@"; else cmd_auto_update; fi ;;
+    auto-update) if [ $# = 0 ] && by_timer; then cmd_auto_update; else cmd_auto_update_config "$@"; fi ;;
     auto-update-config) cmd_auto_update_config "$@" ;;
     firewall) cmd_firewall "$@" ;;
     firewall-allow) fw_open "$1" "${2:-}" ;;

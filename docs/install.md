@@ -81,7 +81,7 @@ same network.
 | `--demo N` | N demo aircraft fly around Dublin |
 | `--migrate DB` | bring over the accounts and settings of this older openfsd's database (an older server on this machine is found by itself) |
 | `--fresh` | leave an older server on this machine alone |
-| `--no-legacy-fsd` | with an older server: close port 6809 at once |
+| `--no-legacy-fsd` | with an older server: close port 6809 ([officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)) at once |
 | `--version V` | install release V instead of the newest |
 | `--channel C` | `stable` (the default), `beta` or `dev`: which releases it installs and updates to (below) |
 | `--bundle FILE` | install from a bundle file (`make dist`) |
@@ -148,7 +148,7 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl` or `openfsdctl console` | the menus |
 | `openfsdctl status [--json]` | whether the server runs, who is online, version, updates, the join link; exit status 3 when it is not healthy |
 | `openfsdctl health` | for monitoring: `healthy` and exit status 0, or what is wrong and 1 |
-| `openfsdctl logs [-f] [-n LINES]` | what the server wrote |
+| `openfsdctl logs [-f] [-n LINES]` | what the server wrote, also when it writes to a file (`OPENFSD_LOG_FILE`) |
 | `openfsdctl link`, `openfsdctl key`, `openfsdctl version` | the join link, the server's public key, its version |
 | `openfsdctl start`, `openfsdctl stop`, `openfsdctl restart [--force]` | `--force`: also when the other servers of its group cannot spare it |
 | `openfsdctl settings [WORD] [--changed] [--json]` | every setting with its value; with a word, those about it, explained |
@@ -159,7 +159,7 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 | `openfsdctl backup [FILE]`, `openfsdctl backups` | copy the database; list the copies |
 | `openfsdctl restore FILE [--yes]` | go back to one |
 | `openfsdctl update [--check] [--version V\|--bundle FILE] [--force] [--yes]`, `openfsdctl rollback [--yes]` | [Updates](#updates) |
-| `openfsdctl auto-update [on\|off] [--channel C] [--window HH-HH\|any] [--soak HOURS] [--stagger MINUTES]` | show or change automatic updates |
+| `openfsdctl auto-update [on\|off] [--channel C] [--window HH-HH\|any] [--soak HOURS] [--stagger MINUTES]` | show or change automatic updates; `sudo systemctl start openfsd-update` looks for one now |
 | `openfsdctl fleet COMMAND` | [several servers](#networks-of-servers): `list`, `status`, `add`, `remove NAME`, `restart`, `update [VERSION]`, `set NAME=VALUE...`, `make-group`, `sync`, `push` |
 | `openfsdctl cluster ARGUMENTS` | `openfsd cluster` with this server's settings |
 | `openfsdctl firewall` | open the ports in ufw or firewalld, and list them for a firewall elsewhere |
@@ -171,7 +171,9 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 What cannot be undone, or disconnects people for more than a moment, asks first on a terminal; `--yes`
 does not ask. In a script, `restore` and `uninstall` need `--yes`. A wrong option or value changes
 nothing and has the exit status 2. Run as an ordinary user, openfsdctl asks for the password once and
-goes on as root.
+goes on as root. `health`, `status`, `facts`, `link` and `key` also answer an ordinary user who cannot
+become root, for monitoring for example: they leave out what only root can read. `health` never asks for
+a password.
 
 The website cannot be turned off here (`OPENFSD_HTTP_ADDR=`): openfsdctl asks it whether the server
 is well. `127.0.0.1:8000` hides it from everyone else.
@@ -292,7 +294,7 @@ Useful options, after `sudo bash -s --`:
 |---|---|
 | `--migrate DATABASE` | use this database file, when there is more than one old server |
 | `--fresh` | leave the old server alone and start with no accounts (stop it yourself first: both use the same ports) |
-| `--no-legacy-fsd` | close port 6809 at once; nobody can connect until they have changed to the openfsd client |
+| `--no-legacy-fsd` | close port 6809 ([officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)) at once; nobody can connect until they have changed to the openfsd client |
 
 **To go back** to the old server, at any time:
 
@@ -306,15 +308,14 @@ with the new server. `sudo openfsdctl install` moves over again.
 **When you are sure** you will not go back, the old server can go: its containers and volumes, its folder and
 service files, and in `/var/lib/openfsd` any file with `.old-server.` in its name. openfsdctl never deletes these.
 
-### Port 6809 after the move
+### Port 6809 (officially unsupported) after the move
 
-The port your users connect to today, 6809, stays open after the move, so that nobody is cut off.
-Connecting that way is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** from this version
-on: it is unencrypted, there is no help with it, and it may go away in any release. Move your users to the
+Port 6809, which your users connect to today, is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**
+from this version on. It stays open after the move, so that nobody is cut off, but it is unencrypted, there is no help with it, and it may go away in any release. Move your users to the
 [openfsd client](client.md), then close the port:
 
 ```sh
-sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809
+sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809   # officially unsupported: this machine only
 ```
 
 `sudo openfsdctl` shows on its first screen how many people are still connected that way.
@@ -356,14 +357,13 @@ If you changed the old `docker-compose.yml`, `git pull` stops and says so. Note 
 The new server converts `openfsd.db`, says so, and keeps the old file next to it, unchanged, as
 `openfsd-old-server.db`. If the old server still runs, it stops and tells you.
 
-The port your users connect to today, 6809, stays open after the move, so that nobody is cut off.
-Connecting that way is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** from this version
-on: it is unencrypted, there is no help with it, and it may go away in any release. Move your users to the
+Port 6809, which your users connect to today, is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**
+from this version on. It stays open after the move, so that nobody is cut off, but it is unencrypted, there is no help with it, and it may go away in any release. Move your users to the
 [openfsd client](client.md), then close the port with this option, from then on at every start (a shortcut to
 `run-windows.bat` can hold it):
 
 ```powershell
-.\run-windows.bat --fsd-legacy 127.0.0.1:6809
+.\run-windows.bat --fsd-legacy 127.0.0.1:6809   # officially unsupported: this machine only
 ```
 
 To go back: stop the new server, move `openfsd.db` and the files that start with `openfsd.db-` somewhere else,
@@ -497,7 +497,8 @@ administrators still hear about new releases.
 What clients see: a v2 client whose server restarts fails over to another server of the network
 or resumes on the same one within seconds, keeping its session. Measured on a four-server
 network updated with `fleet update` (an edge, two core members and a witness): no session lost,
-the longest pause in deliveries 3 to 5 s per restarted server. Classic FSD clients reconnect.
+the longest pause in deliveries 3 to 5 s per restarted server.
+Classic FSD clients ([officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)) reconnect.
 
 ## Releases
 
