@@ -117,6 +117,7 @@ struct group {
     uint64_t next_id, next_seq, next_fwd;
     conn_st *conns;
     uint64_t meta_seen;
+    uint64_t conf_seen; /* the Raft configuration refresh_peers() last went by */
     uint64_t last_leader, last_term;
     long long leader_since, leaderless_since;
     long long last_push;
@@ -286,8 +287,13 @@ static void refresh_peers(group *g)
 {
     rsm_member *dir = calloc(RSM_MAX_MEMBERS, sizeof *dir);
     size_t nd = 0, i, k;
+    raft_status st;
     if (dir == NULL)
         return;
+    memset(&st, 0, sizeof st);
+    if (g->node)
+        raft_status_get(raft_node_core(g->node), &st);
+    g->conf_seen = st.conf_index;
     if (g->rs)
         nd = rsm_members(g->rs, dir, RSM_MAX_MEMBERS);
     for (i = 0; i < g->n_peers; i++)
@@ -304,12 +310,15 @@ static void refresh_peers(group *g)
         (void)peer_set(g, dir[i].id, dir[i].role, dir[i].addr, dir[i].pub, SRC_DIR);
     /* Drop peers no source names any more (removed members). A member in
      * the directory but not in the config is kept, and so is one that a
-     * newer directory removed only once the directory is non-empty. */
+     * newer directory removed only once the directory is non-empty. One
+     * that left the directory but is still in the Raft configuration is
+     * kept too: its vote counts until reconcile() has removed it there,
+     * and in a group of two nothing can be decided without it. */
     for (i = 0, k = 0; i < g->n_peers; i++) {
         peer *p = &g->peers[i];
         int keep = p->src != 0;
         if (nd > 0 && !(p->src & SRC_DIR) && p->id != g->cfg.node_id)
-            keep = 0;
+            keep = raft_conf_find(&st.conf, p->id) >= 0;
         if (!keep) {
             peer_close(g, p);
             continue;
@@ -1668,6 +1677,12 @@ static void group_thread(void *arg)
         if (now >= next_maint) {
             size_t i;
             next_maint = now + MAINT_MS;
+            if (g->node && !g->failed) {
+                raft_status st;
+                raft_status_get(raft_node_core(g->node), &st);
+                if (st.conf_index != g->conf_seen && st.conf_index <= st.commit)
+                    refresh_peers(g); /* a removed member has left the configuration */
+            }
             /* Reopen an outgoing connection the transport closed. */
             for (i = 0; i < g->n_peers; i++)
                 if (g->peers[i].id != g->cfg.node_id && g->peers[i].out == NULL)

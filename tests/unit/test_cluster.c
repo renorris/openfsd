@@ -589,6 +589,97 @@ done:
     }
 }
 
+/* From three members to one, the leader leaving each time: whoever stays
+ * takes over and still takes writes. With two members the one that stays
+ * needs the vote of the one that leaves, so they have to keep talking until
+ * the configuration has let it go. */
+static void test_group_remove(void)
+{
+    char dirs[N3][512];
+    cnet_peer peers[N3];
+    group_config cfg[N3];
+    group *g[N3];
+    const char *tmp = tmp_root();
+    uint16_t base;
+    uint64_t leader = 0, r;
+    int i, left, rc;
+
+    T_CASE("group members leave, the leader first");
+    if (crypto_random(&r, sizeof r) != 0)
+        return;
+    base = (uint16_t)(20000 + (r % 20000));
+    for (i = 0; i < N3; i++) {
+        group_config_defaults(&cfg[i]);
+        T_EQ_INT(noise_keypair_generate(&cfg[i].key), 0);
+        peers[i].id = (uint64_t)i + 1;
+        peers[i].role = CNET_ROLE_VOTER;
+        memcpy(peers[i].host, "127.0.0.1", 10);
+        peers[i].port = (uint16_t)(base + i);
+        memcpy(peers[i].pub, cfg[i].key.pub, 32);
+        snprintf(dirs[i], sizeof dirs[i], "%s/openfsd-remove-%llu-%d", tmp, (unsigned long long)(r >> 20), i + 1);
+    }
+    for (i = 0; i < N3; i++) {
+        cfg[i].cluster_id = "unit";
+        cfg[i].node_id = (uint64_t)i + 1;
+        cfg[i].dir = dirs[i];
+        cfg[i].peers = peers;
+        cfg[i].n_peers = N3;
+        cfg[i].bootstrap = 1;
+        cfg[i].heartbeat_ms = 50;
+        cfg[i].election_ms = 300;
+        cfg[i].write_timeout_ms = 3000;
+        cfg[i].read_timeout_ms = 3000;
+        g[i] = group_start(&cfg[i]);
+        T_ASSERT(g[i] != NULL);
+    }
+    if (g[0] == NULL || g[1] == NULL || g[2] == NULL)
+        goto done;
+    T_EQ_INT(wait_leader(g, -1, &leader, 10000), 0);
+    T_EQ_INT(store_config_set(group_store(g[0]), "WELCOME_MESSAGE", "three"), 0);
+    for (left = 2; left >= 1; left--) {
+        long long end = loop_now_ms() + 10000;
+        int gone = (int)leader - 1, ok = 0;
+        group_status st;
+        char why[256];
+        /* refused until the leader has recorded the founding members */
+        while ((rc = group_member_remove(g[gone], leader)) == 1 && loop_now_ms() < end)
+            thread_sleep_ms(50);
+        T_EQ_INT(rc, 0);
+        while (!ok && loop_now_ms() < end) {
+            thread_sleep_ms(20);
+            for (i = 0; i < N3 && !ok; i++) {
+                if (g[i] == NULL || i == gone)
+                    continue;
+                group_status_get(g[i], &st);
+                ok = st.leader == (uint64_t)i + 1 && st.n_members == (size_t)left &&
+                     group_ready(g[i], why, sizeof why) == 1;
+                if (ok)
+                    leader = (uint64_t)i + 1;
+            }
+        }
+        T_ASSERT(ok);
+        group_stop(g[gone]);
+        g[gone] = NULL;
+        if (!ok)
+            goto done;
+        T_EQ_INT(store_config_set(group_store(g[leader - 1]), "WELCOME_MESSAGE", left == 2 ? "two" : "one"), 0);
+    }
+done:
+    for (i = 0; i < N3; i++)
+        group_stop(g[i]);
+    for (i = 0; i < N3; i++) {
+        char p[2048];
+        static const char *files[] = {"raft.log", "raft.snap", "raft.snap.tmp", "raft.hs", "store.db",
+                                      "store.db-wal", "store.db-shm", "store.db-journal", "raft.log.tmp"};
+        size_t k;
+        for (k = 0; k < sizeof files / sizeof files[0]; k++) {
+            snprintf(p, sizeof p, "%s/%s", dirs[i], files[k]);
+            remove(p);
+        }
+        remove(dirs[i]);
+    }
+}
+
 /* ---- seeding a group from a database ---- */
 
 static char seed_tmp[512];
@@ -1206,6 +1297,7 @@ void suite_cluster(void)
     test_group_level();
     log_set_level(LOG_ERROR);
     test_group();
+    test_group_remove();
     test_seed();
     log_set_level(lvl);
 }

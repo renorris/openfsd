@@ -191,7 +191,12 @@ member that answers and follows "not leader" answers to the leader.
 - **Remove:** `cluster remove ID` takes it out of the directory; the leader
   demotes and removes it one step at a time, and hands leadership away first
   if it is the one leaving. Removing voters below a majority of what is left
-  is refused by Raft's single-server rule, so remove one at a time.
+  is refused by Raft's single-server rule, so remove one at a time. "ok" means
+  that the directory has changed; stop the removed member only when a member
+  that stays leads and takes writes (`/readyz`: `cluster.leader`,
+  `cluster.writable`). Of two members, the one that stays needs the vote of the
+  one that leaves: the two stay connected until the Raft configuration has let
+  it go.
 - **Disk loss:** a member whose directory is gone must not rejoin under its
   old id (it could vote twice in a term). Remove the old id, give the host a
   new id and add it as above.
