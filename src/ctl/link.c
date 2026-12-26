@@ -11,8 +11,12 @@
 #include "crypto/crypto.h"
 #include "ctl/edge.h"
 #include "transport/driver.h"
+#include "v2/msg.h"
 
 #define TICK_US 33333u
+/* What a link between servers may send, in place of the limit for one client:
+ * the positions of a crowded edge, and the voice of hundreds of talkers. */
+#define LINK_BUDGET (16u << 20)
 
 /* ---- maps ------------------------------------------------------------------------- */
 
@@ -168,6 +172,12 @@ static ctl_link *link_new(ctl *c, int kind)
     return l;
 }
 
+/* What we take on links between edges and relays. */
+static uint32_t our_caps(const ctl *c)
+{
+    return (c->relay != NULL ? c->cfg.voice_out != NULL : c->edge != NULL && c->edge->voice != NULL) ? CTL_CAP_VOICE : 0u;
+}
+
 ctl_link *link_open(ctl *c, const tp_peer *to, uint8_t lk, int role, void *user)
 {
     ctl_link *l;
@@ -182,6 +192,7 @@ ctl_link *link_open(ctl *c, const tp_peer *to, uint8_t lk, int role, void *user)
     h.link = lk;
     h.id = c->cfg.id;
     h.inc = c->inc;
+    h.caps = our_caps(c);
     (void)ctl_hello_encode(&h, hello, sizeof hello);
     l->hello = h;
     l->opener = 1;
@@ -375,8 +386,6 @@ int ctl_tp_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t c
     ctl_hello h;
     ctl_link *l;
     int r = -1;
-    (void)reply;
-    (void)cap;
     *reply_len = 0;
     if (ctl_hello_decode(info->payload, info->len, &h) != 0)
         return c->v2 ? -2 : -1;
@@ -398,6 +407,10 @@ int ctl_tp_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t c
     if (r != 0) {
         l->dead = 1;
         return -1;
+    }
+    if (h.link != CTL_LINK_CORE && cap >= CTL_CAPS_LEN) {
+        ctl_caps_encode(our_caps(c), reply);
+        *reply_len = CTL_CAPS_LEN;
     }
     l->tp_held = 1;
     *user = l;
@@ -424,6 +437,12 @@ void ctl_tp_event(void *ud, const tp_event *ev)
         }
         l->conn = ev->conn;
         l->up = 1;
+        if (l->role != LR_CORE_EDGE && l->role != LR_EDGE_CORE) {
+            uint32_t theirs = l->opener ? ctl_caps_decode(ev->data, ev->len) : l->hello.caps;
+            tp_conn_set_budget(l->conn, LINK_BUDGET);
+            l->voice = tp_conn_set_caps(l->conn, our_caps(c) & CTL_CAP_VOICE ? V2_CAP_VOICE : 0u,
+                                        theirs & CTL_CAP_VOICE ? V2_CAP_VOICE : 0u);
+        }
         if (l->role == LR_CORE_EDGE) {
             /* the core speaks when the edge registers */
         } else if (l->role != LR_RELAY_IN && c->edge) {
@@ -658,6 +677,8 @@ void ctl_drain(ctl *c)
         edge_drain(c->edge);
 }
 
+size_t ctl_to_move(ctl *c) { return c->edge ? edge_to_move(c->edge) : 0; }
+
 void ctl_get_stats(ctl *c, ctl_stats *st)
 {
     memset(st, 0, sizeof *st);
@@ -755,6 +776,10 @@ void ctl_metrics(ctl *c, buf *out)
         put_num(out, st.relayed_dgrams);
         buf_puts(out, "\n# TYPE openfsd_relay_dropped_total counter\nopenfsd_relay_dropped_total ");
         put_num(out, st.relay_drops);
+        buf_puts(out, "\n# TYPE openfsd_relay_voice_total counter\nopenfsd_relay_voice_total{result=\"forwarded\"} ");
+        put_num(out, st.relayed_voice);
+        buf_puts(out, "\nopenfsd_relay_voice_total{result=\"dropped\"} ");
+        put_num(out, st.relay_voice_drops);
         buf_putc(out, '\n');
     }
 }

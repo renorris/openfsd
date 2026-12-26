@@ -32,6 +32,7 @@
 #define RTO_US 1000000u
 #define LSR_MS 250u
 #define BODY_MAX 1100u
+#define SAME_LIFE 4096u           /* incarnations this close are one process that started over (my_inc) */
 
 /* Our incarnation toward one peer: bumped when we drop what we knew of it,
  * so it starts both streams over with us too. */
@@ -64,6 +65,8 @@ int plane_dir_key_ok(ctl_edge *e, uint16_t id, const uint8_t key[32])
 }
 
 static int alive(const ctl_peer *p) { return p->used && ((p->flags & CTL_DF_ALIVE) || p->dp_keep); }
+int plane_alive(const ctl_peer *p) { return alive(p); }
+uint32_t plane_my_inc(ctl_edge *e, const ctl_peer *p) { return my_inc(e, p); }
 
 #define DP_KEEP_US 1500000u     /* a peer the core lost stays while it answered within this */
 #define CELLS_OLD_US 10000000u  /* after a full subscription push, old subscriptions count this long */
@@ -168,6 +171,7 @@ void plane_on_dir(ctl_edge *e, cr *r)
             if (p == NULL)
                 continue;
             p->used = 1;
+            p->voice_path = -1;
             p->id = id;
             p->role = (uint8_t)role;
             buf_init(&p->unacked, CTL_UNACKED_MAX + 64u);
@@ -283,6 +287,19 @@ static int path_alive(const ctl_peer *p, int path, uint64_t now)
     return p->pong_us[path] != 0 && now - p->pong_us[path] < PATH_DEAD_US;
 }
 
+/* The path everything else takes, so that loss and round trip are those of
+ * one path. Another one only while that cannot carry voice: its server is of
+ * an older release, or its link is gone and nothing else is chosen yet. */
+ctl_link *plane_voice_link(ctl_edge *e, const ctl_peer *p)
+{
+    ctl_link *l = path_link(e, p, p->path);
+    if ((l == NULL || !l->voice) && p->voice_path >= 0)
+        l = path_link(e, p, p->voice_path);
+    return l != NULL && l->voice ? l : NULL;
+}
+
+int plane_voice_deaf(const ctl_peer *p) { return p->out != NULL && p->out->up && !p->out->voice; }
+
 int plane_peer_up(ctl_edge *e, const ctl_peer *p)
 {
     uint64_t now = ctl_now_us(e->c);
@@ -379,6 +396,8 @@ static void e2e_send(ctl_edge *e, ctl_peer *p, const buf *inner)
     }
     e2e_transmit(e, p, seq, (const uint8_t *)inner->p, inner->len);
 }
+
+void plane_send(ctl_edge *e, ctl_peer *p, const buf *inner) { e2e_send(e, p, inner); }
 
 static void e2e_resend(ctl_edge *e, ctl_peer *p)
 {
@@ -607,6 +626,7 @@ static void tx_reset(ctl_edge *e, ctl_peer *p)
     buf_reset(&p->unacked);
     p->unacked.err = 0;
     p->ring_head = p->ring_len = 0;
+    edge_voice_tx_reset(e, p);
 }
 
 static void rx_reset(ctl_edge *e, ctl_peer *p)
@@ -616,6 +636,7 @@ static void rx_reset(ctl_edge *e, ctl_peer *p)
     p->rx_any = 0;
     p->rx_highest = 0;
     p->rx_mask = 0;
+    edge_voice_rx_reset(e, p);
 }
 
 static void learn_inc(ctl_edge *e, ctl_peer *p, uint32_t inc)
@@ -624,6 +645,12 @@ static void learn_inc(ctl_edge *e, ctl_peer *p, uint32_t inc)
         return;
     if (p->have_inc)
         log_info("ctl: edge %u: edge %u restarted", (unsigned)e->c->cfg.id, (unsigned)p->id);
+    if (p->have_inc && inc - p->their_inc32 > SAME_LIFE && p->out != NULL && p->out != e->rx_link) {
+        /* The process that our link goes to is gone. Waiting until the link is
+         * silent for long enough would take seconds. */
+        link_close(p->out, "peer restarted");
+        p->out_retry_us = 0;
+    }
     tx_reset(e, p);
     rx_reset(e, p);
     p->their_inc32 = inc;
@@ -972,6 +999,10 @@ static void on_e2e(ctl_edge *e, ctl_peer *p, cr *r)
     case PB_ROUTE: on_route(e, r); break;
     case PB_NAME: on_name(e, r); break;
     case PB_SLOW: on_slow(e, p, r); break;
+    case PB_VOICE_SUBS:
+    case PB_VOICE_COUPLE:
+    case PB_VOICE_MUTE:
+    case PB_VOICE_TX: edge_voice_on_msg(e, p, type, r); break;
     default: break;
     }
 }
@@ -1066,6 +1097,10 @@ static void on_ack(ctl_edge *e, ctl_peer *p, cr *r)
     if (has)
         ring_ack(p, highest, mask);
     e2e_acked(e, p, ack);
+    if (r->n - r->pos >= 8u) {
+        uint32_t got = cr_u32(r), lost = cr_u32(r);
+        edge_voice_on_ack(p, got, lost);
+    }
 }
 
 static void reply_dgram(ctl_edge *e, ctl_link *l, uint16_t src, uint8_t type, const buf *b)
@@ -1129,7 +1164,7 @@ static void on_pong(ctl_edge *e, ctl_peer *p, cr *r)
 }
 
 /* Which peer a datagram or message on this link comes from. */
-static ctl_peer *from_peer(ctl_edge *e, ctl_link *l, uint16_t relayed_src)
+ctl_peer *plane_from(ctl_edge *e, ctl_link *l, uint16_t relayed_src)
 {
     if (l->role == LR_RELAY_OUT)
         return peer_by_id(e, relayed_src);
@@ -1143,6 +1178,7 @@ static void dgram_in(ctl_edge *e, ctl_link *l, ctl_peer *p, uint8_t type, const 
     cr r;
     if (p == NULL || !alive(p) || p->role != CTL_ROLE_EDGE)
         return;
+    e->rx_link = l;
     cr_init(&r, data, n);
     switch (type) {
     case CTD_STATE: on_state(e, p, &r); break;
@@ -1169,10 +1205,10 @@ void edge_on_dgram(ctl_edge *e, ctl_link *l, uint8_t type, const uint8_t *data, 
         body = cr_rest(&r, &m);
         if (r.err || body == NULL)
             return;
-        dgram_in(e, l, from_peer(e, l, src), (uint8_t)inner, body, m);
+        dgram_in(e, l, plane_from(e, l, src), (uint8_t)inner, body, m);
         return;
     }
-    dgram_in(e, l, from_peer(e, l, 0), type, data, n);
+    dgram_in(e, l, plane_from(e, l, 0), type, data, n);
 }
 
 void plane_on_msg(ctl_edge *e, ctl_link *l, unsigned type, cr *r)
@@ -1180,13 +1216,14 @@ void plane_on_msg(ctl_edge *e, ctl_link *l, unsigned type, cr *r)
     ctl_peer *p;
     if (type == CT_RELAY && l->role == LR_RELAY_OUT) {
         uint16_t src = (uint16_t)cr_u16(r);
-        p = from_peer(e, l, src);
+        p = plane_from(e, l, src);
         type = cr_u8(r);
     } else {
-        p = from_peer(e, l, 0);
+        p = plane_from(e, l, 0);
     }
     if (p == NULL || !alive(p) || p->role != CTL_ROLE_EDGE || r->err)
         return;
+    e->rx_link = l;
     if (type == CT_E2E)
         on_e2e(e, p, r);
 }
@@ -1512,7 +1549,8 @@ static void ping(ctl_edge *e, ctl_peer *p, int path, uint64_t now)
 
 static void send_ack(ctl_edge *e, ctl_peer *p)
 {
-    uint8_t b[25];
+    uint8_t b[33];
+    uint32_t got, lost;
     buf w;
     buf_init(&w, sizeof b);
     cw_u32(&w, my_inc(e, p));
@@ -1521,9 +1559,13 @@ static void send_ack(ctl_edge *e, ctl_peer *p)
     cw_u32(&w, p->rx_highest);
     cw_u64(&w, p->rx_mask);
     cw_u32(&w, p->rx_seq);
-    if (!w.err && w.len == sizeof b) {
-        memcpy(b, w.p, sizeof b);
-        (void)path_dgram(e, p, p->path, CTD_ACK, b, sizeof b);
+    if (edge_voice_ack(p, &got, &lost)) {
+        cw_u32(&w, got);
+        cw_u32(&w, lost);
+    }
+    if (!w.err) {
+        memcpy(b, w.p, w.len);
+        (void)path_dgram(e, p, p->path, CTD_ACK, b, w.len);
     }
     buf_free(&w);
     p->ack_due = 0;
@@ -1605,6 +1647,12 @@ void plane_tick(ctl_edge *e, uint64_t now)
                 ping(e, p, opt[k], now);
         }
         choose_path(e, p, opt, nopt, now);
+        p->voice_path = -1;
+        for (k = 0; k < nopt && p->voice_path < 0; k++) {
+            const ctl_link *l = opt[k] != p->path && path_alive(p, opt[k], now) ? path_link(e, p, opt[k]) : NULL;
+            if (l != NULL && l->voice)
+                p->voice_path = opt[k];
+        }
         if (plane_peer_up(e, p))
             p->down_since_us = 0;
         else if (p->down_since_us == 0)
@@ -1625,7 +1673,7 @@ void plane_tick(ctl_edge *e, uint64_t now)
             }
         }
         flush_states(e, p);
-        if (p->ack_due || (ping_now && p->rx_seq > 0))
+        if (p->ack_due || (ping_now && (p->rx_seq > 0 || edge_voice_ack_due(p))))
             send_ack(e, p);
     }
     /* Aircraft of lost edges that nobody adopted. */

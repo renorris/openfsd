@@ -55,6 +55,7 @@ struct ctl_link {
     buf inbox;                   /* LK_LOCAL: u32 length + message, queued by the far end */
     int opener;                  /* we opened it */
     int up;                      /* established */
+    int voice;                   /* both ends take VOICE frames on it */
     int dead;                    /* closed: freed at the next sweep */
     int tp_held;                 /* accepted, not yet established: its connection (not known to
                                   * us until then) points here, so it is not freed before the
@@ -161,6 +162,8 @@ typedef struct {
 
 #define CTL_MAX_PATHS 8u         /* direct + relays tried per peer */
 
+struct voice_peer;               /* voice.c */
+
 /* Another edge, or a relay. */
 typedef struct {
     uint16_t id;
@@ -213,6 +216,8 @@ typedef struct {
     uint64_t down_since_us;      /* no path answers (0: up) */
     uint32_t gen;                /* times we started over with it (see my_inc) */
     int broken;                  /* its backlog overflowed: start over at the next tick */
+    int voice_path;              /* the best other path that answers and takes voice; -1: none */
+    struct voice_peer *voice;    /* NULL: no voice here */
 } ctl_peer;
 
 /* An aircraft of another edge seen here. */
@@ -269,6 +274,7 @@ void edge_tick(ctl_edge *e, uint64_t now_us);
 void edge_pass(ctl_edge *e);
 void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core);
 void edge_drain(ctl_edge *e);
+size_t edge_to_move(ctl_edge *e);
 void edge_stats(ctl_edge *e, ctl_stats *st);
 void edge_metrics(ctl_edge *e, buf *out);
 int edge_registered(ctl_edge *e);

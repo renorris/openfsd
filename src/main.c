@@ -88,6 +88,13 @@ static void usage(FILE *out)
           "                    env OPENFSD_P2P); see docs/p2p.md\n"
           "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
           "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
+          "  --voice on|off    voice over the radios of the v2 clients (default on; env OPENFSD_VOICE);\n"
+          "                    see docs/v2-server.md\n"
+          "  --terrain FILE    packed terrain, so that hills block radio waves: tools/terrain.py makes\n"
+          "                    it; off: a smooth earth (default: terrain.bin beside this program or\n"
+          "                    the database, also when it comes later; env OPENFSD_TERRAIN)\n"
+          "  --voice-sunspots N  smoothed sunspot number, for HF radio (default 100, 0..200; env\n"
+          "                    OPENFSD_VOICE_SUNSPOTS)\n"
           "  --flight-plan-relink D  a stored flight plan is attached again when its account connects\n"
           "                    with its callsign within D of its last use: 90m, 24h, 2d (default 24h,\n"
           "                    at least 1m; env OPENFSD_FLIGHT_PLAN_RELINK)\n"
@@ -485,6 +492,46 @@ static const char *env_or(const char *name, const char *def)
 {
     const char *v = getenv(name);
     return v ? v : def;
+}
+
+/* The terrain file: the one named, or terrain.bin beside this program, or
+ * in the data directory: beside the database, and with PostgreSQL the
+ * directory we run in (as for the v2 key). With neither there it is the last
+ * of them, where the server goes on looking. out stays empty for off. */
+static void find_terrain(const char *opt, const char *db_path, char *out, size_t cap)
+{
+    static const char name[] = "/terrain.bin";
+    int i;
+    if (strcmp(opt, "off") == 0)
+        return;
+    if (opt[0] != '\0') {
+        if (strlen(opt) < cap)
+            memcpy(out, opt, strlen(opt) + 1u);
+        else
+            log_error("--terrain: the path is too long");
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        char dir[1000];
+        FILE *f;
+        if (i == 0) {
+            if (fs_exe_dir(dir, sizeof dir) != 0)
+                continue;
+        } else if (store_spec_is_pg(db_path)) {
+            memcpy(dir, ".", 2);
+        } else {
+            fs_dirname(db_path, dir, sizeof dir);
+        }
+        if (strlen(dir) + sizeof name > cap)
+            continue;
+        memcpy(out, dir, strlen(dir));
+        memcpy(out + strlen(dir), name, sizeof name);
+        f = fopen(out, "rb");
+        if (f != NULL) {
+            fclose(f);
+            return;
+        }
+    }
 }
 
 /* "90", "90s", "30m", "6h", "1d" -> seconds; "off" -> 0. */
@@ -895,6 +942,10 @@ static int server_main(int argc, char **argv)
     const char *p2p_opt = env_or("OPENFSD_P2P", "off");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
+    const char *voice_opt = env_or("OPENFSD_VOICE", "on");
+    const char *terrain_opt = env_or("OPENFSD_TERRAIN", "");
+    const char *sunspots = env_or("OPENFSD_VOICE_SUNSPOTS", "");
+    char terrain_path[1024] = "";
     const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
     const char *metar_url = env_or("OPENFSD_METAR_URL", "");
     const char *demo_n = env_or("OPENFSD_DEMO_PILOTS", "");
@@ -1026,6 +1077,15 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
             p2p_opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--voice") == 0) {
+            voice_opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--terrain") == 0) {
+            terrain_opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--voice-sunspots") == 0) {
+            sunspots = val;
             i++;
         } else if (val && strcmp(arg, "--p2p-range-nm") == 0) {
             p2p_range = val;
@@ -1503,6 +1563,25 @@ static int server_main(int argc, char **argv)
             crypto_wipe_mem(&vc.key, sizeof vc.key);
             goto out;
         }
+        if (strcmp(voice_opt, "on") == 0 || strcmp(voice_opt, "off") == 0) {
+            vc.voice = strcmp(voice_opt, "on") == 0;
+        } else {
+            log_error("bad --voice: %s (on or off)", voice_opt);
+            crypto_wipe_mem(&vc.key, sizeof vc.key);
+            goto out;
+        }
+        if (sunspots[0]) {
+            if (slice_to_int(slice_cstr(sunspots), 0, 200, &lim) != 0) {
+                log_error("bad --voice-sunspots: %s (0..200)", sunspots);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.voice_sunspots = (double)lim;
+        }
+        if (vc.voice) {
+            find_terrain(terrain_opt, db_path, terrain_path, sizeof terrain_path);
+            vc.terrain = terrain_path[0] ? terrain_path : NULL;
+        }
         if (p2p_range[0]) {
             double nm;
             if (slice_to_double(slice_cstr(p2p_range), &nm) != 0 || !(nm >= 0.5 && nm <= 50.0)) {
@@ -1653,7 +1732,8 @@ static int server_main(int argc, char **argv)
             roles_drain(rl); /* clients move to other edges, where there are any */
             v2srv_drain(v2, DRAIN_TEXT);
         }
-        if (draining && ((fsd_connections(fsd) == 0 && !backup_busy(bk)) || now >= drain_deadline))
+        if (draining &&
+            ((fsd_connections(fsd) == 0 && !backup_busy(bk) && roles_to_move(rl) == 0) || now >= drain_deadline))
             break;
         wait = health_wait_ms(hl, now, fsd_server_wait_ms(fsd, 250));
         if (v2)

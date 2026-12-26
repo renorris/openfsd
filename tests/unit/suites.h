@@ -53,6 +53,8 @@
     X(client_voice) \
     X(sbx_server)   \
     X(roles)        \
+    X(roles_voice)  \
+    X(ctl_voice)    \
     X(p2p)          \
     X(nat)          \
     X(portmap)      \

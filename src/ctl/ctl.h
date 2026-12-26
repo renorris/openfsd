@@ -115,6 +115,10 @@ typedef struct {
     uint32_t orphan_ms;          /* sessions of a dead edge wait this long to resume elsewhere (120000) */
     long long (*unix_ms)(void *ud); /* wall clock for store calls (NULL: time()) */
     void *unix_ud;
+    /* A relay's voice: VOICE frames for its links, now (as v2srv_voice_link).
+     * NULL: it says that it takes none, and edges look for another path. */
+    void (*voice_out)(void *ud, const v2srv_voice_out *o, size_t n);
+    void *voice_ud;
     /* clocks and randomness (tests) */
     uint64_t (*clock)(void *ud); /* microseconds; NULL: the endpoint's notion (tp_endpoint_now) */
     void *clock_ud;
@@ -143,6 +147,10 @@ void ctl_tp_event(void *ud, const tp_event *ev);
 int ctl_tp_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t cap, size_t *reply_len,
                   void **user);
 int ctl_attach_endpoint(ctl *c, tp_endpoint *ep);
+/* A relay with voice_out: tp_config.on_voice (ud: the ctl), and what passes on
+ * all that came since, to be called after every receive round. */
+void ctl_tp_voice(void *ud, const tp_voice_rx *rx);
+void ctl_voice_flush(ctl *c);
 
 /* Without a v2 server (relay, core-only): run timers. Returns when to call
  * again (us). With a v2 server the hooks do it. */
@@ -151,8 +159,28 @@ uint64_t ctl_poll(ctl *c, uint64_t now_us);
 /* Edge drain (upgrade): clients are told to migrate (EDGE_LIST with this
  * edge draining), the core stops steering new clients here. */
 void ctl_drain(ctl *c);
+/* Sessions here that could still go to another edge: what a server that stops
+ * waits for. 0 when no other edge is up. */
+size_t ctl_to_move(ctl *c);
 
 /* ---- status --------------------------------------------------------------------- */
+
+/* Voice between edges (voice.c). */
+typedef struct {
+    int on;
+    unsigned tx_out, tx_in;      /* transmissions now: of sessions here, of other edges */
+    unsigned own_cells, peer_cells;       /* interest: ours, all peers' */
+    unsigned own_couplers, peer_couplers; /* stations that couple radios */
+    unsigned lossy;              /* peers that get every frame twice */
+    unsigned mutes;              /* accounts muted now, on any edge */
+    unsigned long long work;     /* looking for who may hear: pairs of places */
+    unsigned long long unsure;   /* and transmissions sent on without looking at everything */
+    unsigned long long frames_out, datagrams_out, bytes_out; /* a frame to three edges counts three times */
+    unsigned long long frames_in, datagrams_in, bytes_in;
+    unsigned long long dropped_path;      /* datagrams: no link to the peer takes voice */
+    unsigned long long dropped_unknown;   /* of a transmission or a peer not known (yet) */
+    unsigned long long dropped_limit, dropped_malformed;
+} ctl_voice_stats;
 
 typedef struct {
     /* edge */
@@ -173,6 +201,8 @@ typedef struct {
     unsigned long long p2p_issued, p2p_renewed, p2p_ended;
     /* relay */
     unsigned long long relayed_msgs, relayed_dgrams, relay_drops;
+    unsigned long long relayed_voice, relay_voice_drops;
+    ctl_voice_stats voice;
 } ctl_stats;
 
 void ctl_get_stats(ctl *c, ctl_stats *st);

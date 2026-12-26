@@ -5,7 +5,8 @@
  * that connect to it. Stateless beyond its links: an edge that loses its
  * relay goes direct or through another one (plane.c). It registers with
  * the core like an edge (edge.c, core link only) to learn which keys
- * belong to which edges. */
+ * belong to which edges. Voice passes in VOICE frames of the links, never kept
+ * longer than to the end of the receive round. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,13 +14,22 @@
 #include "ctl/edge.h"
 
 #define RELAY_MAX_EDGES 1024u
+#define VOICE_QUEUE 256u      /* datagrams of one round; more: they go out in between */
+
+typedef struct {
+    uint16_t to;
+    size_t len;
+    uint8_t p[TP_MAX_VOICE];
+} rvoice;
 
 struct ctl_relay {
     ctl *c;
     ctl_link *by_edge[RELAY_MAX_EDGES];
     uint16_t ids[RELAY_MAX_EDGES];
     size_t n;
-    unsigned long long msgs, dgrams, drops;
+    unsigned long long msgs, dgrams, drops, voice, voice_drops;
+    rvoice *vq;                  /* VOICE_QUEUE; NULL: no voice */
+    size_t nvq;
 };
 
 static ctl_link *find(ctl_relay *r, uint16_t id)
@@ -120,20 +130,79 @@ void relay_on_dgram(ctl_relay *r, ctl_link *l, uint8_t type, const uint8_t *p, s
         r->drops++;
 }
 
+void ctl_voice_flush(ctl *c)
+{
+    ctl_relay *r = c->relay;
+    v2srv_voice_out o[VOICE_QUEUE];
+    size_t i, n = 0;
+    if (r == NULL || r->nvq == 0)
+        return;
+    for (i = 0; i < r->nvq; i++) {
+        rvoice *q = &r->vq[i];
+        const ctl_link *to = find(r, q->to); /* now: it may have gone meanwhile */
+        if (to == NULL || !to->up || !to->voice || to->conn == NULL) {
+            r->voice_drops++;
+            continue;
+        }
+        o[n].conn = to->conn;
+        o[n].type = CTD_RELAY;
+        o[n].body = q->p;
+        o[n++].len = q->len;
+    }
+    r->nvq = 0;
+    r->voice += n;
+    if (n > 0)
+        c->cfg.voice_out(c->cfg.voice_ud, o, n);
+}
+
+void ctl_tp_voice(void *ud, const tp_voice_rx *rx)
+{
+    ctl *c = ud;
+    ctl_relay *r = c->relay;
+    const ctl_link *l = rx->user;
+    rvoice *q;
+    if (r == NULL || r->vq == NULL || l == NULL || l->magic != V2SRV_FOREIGN_MAGIC || l->dead || !l->up)
+        return;
+    if (l->role != LR_RELAY_IN || rx->type != CTD_RELAY || rx->len < 4u || rx->len > TP_MAX_VOICE ||
+        rx->data[2] != CTD_VOICE || (uint16_t)(rx->data[0] << 8 | rx->data[1]) == l->hello.id) {
+        r->voice_drops++;
+        return;
+    }
+    if (r->nvq == VOICE_QUEUE)
+        ctl_voice_flush(c);
+    q = &r->vq[r->nvq++];
+    q->to = (uint16_t)(rx->data[0] << 8 | rx->data[1]);
+    q->len = rx->len;
+    memcpy(q->p, rx->data, rx->len);
+    q->p[0] = (uint8_t)(l->hello.id >> 8); /* who it is from: the key says so, not the edge */
+    q->p[1] = (uint8_t)l->hello.id;
+}
+
 ctl_relay *relay_new(ctl *c)
 {
     ctl_relay *r = calloc(1, sizeof *r);
     if (r == NULL)
         return NULL;
     r->c = c;
+    if (c->cfg.voice_out != NULL && (r->vq = malloc(VOICE_QUEUE * sizeof *r->vq)) == NULL) {
+        free(r);
+        return NULL;
+    }
     return r;
 }
 
-void relay_free(ctl_relay *r) { free(r); }
+void relay_free(ctl_relay *r)
+{
+    if (r != NULL)
+        free(r->vq);
+    free(r);
+}
 
 void relay_stats(ctl_relay *r, ctl_stats *st)
 {
     st->relayed_msgs = r->msgs;
     st->relayed_dgrams = r->dgrams;
     st->relay_drops = r->drops;
+    st->relayed_voice = r->voice;
+    st->relay_voice_drops = r->voice_drops;
 }

@@ -19,13 +19,14 @@ size_t ctl_hello_encode(const ctl_hello *h, uint8_t *out, size_t cap)
     out[8] = (uint8_t)h->id;
     for (i = 0; i < 8; i++)
         out[9 + i] = (uint8_t)(h->inc >> (56 - 8 * i));
+    ctl_caps_encode(h->caps, out + CTL_HELLO_MIN);
     return CTL_HELLO_LEN;
 }
 
 int ctl_hello_decode(const uint8_t *p, size_t n, ctl_hello *h)
 {
     int i;
-    if (n < CTL_HELLO_LEN || memcmp(p, "OFCT", 4) != 0 || p[4] != CTL_VERSION)
+    if (n < CTL_HELLO_MIN || memcmp(p, "OFCT", 4) != 0 || p[4] != CTL_VERSION)
         return -1;
     h->role = p[5];
     h->link = p[6];
@@ -33,9 +34,24 @@ int ctl_hello_decode(const uint8_t *p, size_t n, ctl_hello *h)
     h->inc = 0;
     for (i = 0; i < 8; i++)
         h->inc = h->inc << 8 | p[9 + i];
+    h->caps = ctl_caps_decode(p + CTL_HELLO_MIN, n - CTL_HELLO_MIN);
     if (h->role < CTL_ROLE_EDGE || h->role > CTL_ROLE_CANARY || h->link < CTL_LINK_CORE || h->link > CTL_LINK_RELAY)
         return -1;
     return 0;
+}
+
+void ctl_caps_encode(uint32_t caps, uint8_t out[CTL_CAPS_LEN])
+{
+    int i;
+    for (i = 0; i < 4; i++)
+        out[i] = (uint8_t)(caps >> (24 - 8 * i));
+}
+
+uint32_t ctl_caps_decode(const uint8_t *p, size_t n)
+{
+    if (p == NULL || n < CTL_CAPS_LEN)
+        return 0;
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
 /* ---- writing ------------------------------------------------------------------------- */

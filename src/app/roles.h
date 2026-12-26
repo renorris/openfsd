@@ -66,6 +66,8 @@ void roles_stop(roles *r);
 void roles_free(roles *r);
 /* Shutdown or upgrade: an edge tells its clients to move to other edges. */
 void roles_drain(roles *r);
+/* Its clients that can still do so (0: none, or there is no other edge). */
+size_t roles_to_move(roles *r);
 ctl *roles_ctl(roles *r);
 /* After each loop turn: canaries (when on). */
 void roles_tick(roles *r, long long now_ms);

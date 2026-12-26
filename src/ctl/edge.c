@@ -935,6 +935,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->hooks.fp_put = h_fp_put;
     vc->hooks.fp_touch = h_fp_touch;
     vc->hooks.fp_get = h_fp_get;
+    edge_voice_hooks(vc);
     if (remote_core) {
         vc->hooks.login = h_login;
         vc->hooks.devkey_put = h_devkey_put;
@@ -1207,8 +1208,10 @@ void edge_tick(ctl_edge *e, uint64_t now_us)
         e->next_pos_ms = now + CTL_POS_MS;
     }
     pending_expire(e);
-    if (!e->c->relay)
+    if (!e->c->relay) {
         plane_tick(e, now_us);
+        edge_voice_tick(e, now_us);
+    }
 }
 
 void edge_pass(ctl_edge *e)
@@ -1224,6 +1227,21 @@ void edge_drain(ctl_edge *e)
     e->draining = 1;
     e->next_load_ms = 0;
     log_info("ctl: edge %u draining: clients are told to move", (unsigned)e->c->cfg.id);
+}
+
+size_t edge_to_move(ctl_edge *e)
+{
+    v2srv_stats vs;
+    size_t i;
+    for (i = 0; i < e->npeers; i++) {
+        const ctl_peer *p = e->peers[i];
+        if (p->role == CTL_ROLE_EDGE && !(p->flags & CTL_DF_DRAINING) && plane_peer_up(e, p))
+            break;
+    }
+    if (i == e->npeers || e->v == NULL)
+        return 0;
+    v2srv_get_stats(e->v, &vs);
+    return vs.sessions;
 }
 
 /* ---- lifecycle --------------------------------------------------------------------------------------------- */
@@ -1259,6 +1277,7 @@ void edge_attach(ctl_edge *e, v2srv *v)
     e->w = v ? v2srv_world(v) : NULL;
     if (e->w)
         world_set_forward_hook(e->w, plane_forward_hook, e);
+    edge_voice_attach(e);
 }
 
 void edge_free(ctl_edge *e)
@@ -1273,6 +1292,7 @@ void edge_free(ctl_edge *e)
         free(e->pq[i].local);
     }
     free(e->pq);
+    edge_voice_free(e);
     plane_free(e);
     free(e->want_ms);
     free(e->my_cells);
@@ -1312,6 +1332,7 @@ void edge_stats(ctl_edge *e, ctl_stats *st)
         }
     }
     plane_stats(e, st);
+    edge_voice_stats(e, &st->voice);
 }
 
 static void put_u(buf *b, unsigned long long v)
@@ -1324,6 +1345,43 @@ static void put_u(buf *b, unsigned long long v)
     } while (v);
     while (n)
         buf_putc(b, t[--n]);
+}
+
+static void voice_metrics(const ctl_voice_stats *st, buf *out)
+{
+    const struct {
+        const char *head;
+        unsigned long long n;
+    } row[] = {
+        {"# TYPE openfsd_edge_voice_transmissions gauge\nopenfsd_edge_voice_transmissions{dir=\"out\"} ", st->tx_out},
+        {"openfsd_edge_voice_transmissions{dir=\"in\"} ", st->tx_in},
+        {"# TYPE openfsd_edge_voice_interest gauge\nopenfsd_edge_voice_interest{of=\"own\"} ", st->own_cells},
+        {"openfsd_edge_voice_interest{of=\"peers\"} ", st->peer_cells},
+        {"# TYPE openfsd_edge_voice_couplers gauge\nopenfsd_edge_voice_couplers{of=\"own\"} ", st->own_couplers},
+        {"openfsd_edge_voice_couplers{of=\"peers\"} ", st->peer_couplers},
+        {"# TYPE openfsd_edge_voice_lossy_peers gauge\nopenfsd_edge_voice_lossy_peers ", st->lossy},
+        {"# TYPE openfsd_edge_voice_mutes gauge\nopenfsd_edge_voice_mutes ", st->mutes},
+        {"# TYPE openfsd_edge_voice_unsure_total counter\nopenfsd_edge_voice_unsure_total ", st->unsure},
+        {"# TYPE openfsd_edge_voice_frames_total counter\nopenfsd_edge_voice_frames_total{dir=\"out\"} ",
+         st->frames_out},
+        {"openfsd_edge_voice_frames_total{dir=\"in\"} ", st->frames_in},
+        {"# TYPE openfsd_edge_voice_datagrams_total counter\nopenfsd_edge_voice_datagrams_total{dir=\"out\"} ",
+         st->datagrams_out},
+        {"openfsd_edge_voice_datagrams_total{dir=\"in\"} ", st->datagrams_in},
+        {"# TYPE openfsd_edge_voice_bytes_total counter\nopenfsd_edge_voice_bytes_total{dir=\"out\"} ", st->bytes_out},
+        {"openfsd_edge_voice_bytes_total{dir=\"in\"} ", st->bytes_in},
+        {"# TYPE openfsd_edge_voice_dropped_total counter\nopenfsd_edge_voice_dropped_total{reason=\"path\"} ",
+         st->dropped_path},
+        {"openfsd_edge_voice_dropped_total{reason=\"unknown\"} ", st->dropped_unknown},
+        {"openfsd_edge_voice_dropped_total{reason=\"limit\"} ", st->dropped_limit},
+        {"openfsd_edge_voice_dropped_total{reason=\"malformed\"} ", st->dropped_malformed},
+    };
+    size_t i;
+    for (i = 0; i < sizeof row / sizeof row[0]; i++) {
+        buf_puts(out, row[i].head);
+        put_u(out, row[i].n);
+        buf_putc(out, '\n');
+    }
 }
 
 void edge_metrics(ctl_edge *e, buf *out)
@@ -1366,4 +1424,6 @@ void edge_metrics(ctl_edge *e, buf *out)
     buf_puts(out, "\n# TYPE openfsd_edge_pending_requests gauge\nopenfsd_edge_pending_requests ");
     put_u(out, st.pending);
     buf_putc(out, '\n');
+    if (st.voice.on)
+        voice_metrics(&st.voice, out);
 }

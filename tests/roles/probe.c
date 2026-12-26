@@ -6,7 +6,7 @@
  * would see while the drill breaks things:
  *
  *   roles-probe --a LINK --b LINK --cid N --secret S [--seconds 30]
- *               [--lat 53.42 --lon -6.27] [--every-ms 200] [--file-plans]
+ *               [--lat 53.42 --lon -6.27] [--every-ms 200] [--file-plans] [--voice]
  *
  * Every --every-ms, the first client on A (a1) sends a text to the other
  * one on A (a2, same edge) and to b1 (across edges), b1 sends one to a1,
@@ -19,6 +19,12 @@
  * when it first comes online. Every client reports a stored plan the server
  * attaches to it (relinked at a login or resume, docs/v2-server.md "Flight
  * plans") as "flight plan relinked".
+ *
+ * With --voice a1 and b1 talk all the time, 50 frames a second, a1 on a
+ * channel that a2 and b1 listen to and b1 on another one that a1 listens to.
+ * A frame says when it was sent. (No codec and no sound device: the frames
+ * are not speech.) Frames that never came are counted too. Every 9 s they let
+ * go of the key: "over" counts how often the other side heard that at once.
  *
  * Printed: events as they happen (t=seconds: client online/resumed/offline/
  * failover, flight plans), and at the end per path: samples, p50, p95, max (ms), and the
@@ -38,15 +44,24 @@
 #define MAXS 20000
 #define NCL 3
 
-enum { P_TEXT_SAME, P_TEXT_CROSS, P_TEXT_BACK, P_POS_SAME, P_POS_CROSS, NPATH };
+enum { P_TEXT_SAME, P_TEXT_CROSS, P_TEXT_BACK, P_POS_SAME, P_POS_CROSS, P_VOICE_SAME, P_VOICE_CROSS, P_VOICE_BACK,
+       NPATH };
 static const char *const path_name[NPATH] = {"text a1->a2 (same edge)", "text a1->b1 (across edges)",
                                              "text b1->a1 (across edges)", "position a1->a2 (same edge)",
-                                             "position a1->b1 (across edges)"};
+                                             "position a1->b1 (across edges)",
+                                             "voice a1->a2 (same edge)",
+                                             "voice a1->b1 (across edges)",
+                                             "voice b1->a1 (across edges)"};
 
 typedef struct {
     double v[MAXS];
     int n;
     long long last_us, gap_us, first_us;
+    long long lost;              /* voice: frames that did not come */
+    uint16_t seq;                /* the newest one */
+    unsigned long long got;      /* it and the 63 before it, by bits */
+    uint16_t tx;                 /* the transmission, 0: it is over */
+    long long over;              /* times that the talker's end of it came */
 } series;
 
 typedef struct {
@@ -54,6 +69,10 @@ typedef struct {
     const char *name, *label;
     int idx, online, filed;
     long long offline_at;
+    uint32_t say;                /* --voice: the radios it talks on; 0: it listens */
+    uint16_t seq;
+    long long next_say, key_at;
+    int ends;                    /* datagrams that still say that the transmission is over */
 } pcl;
 
 static int file_plans;
@@ -158,6 +177,96 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
     }
 }
 
+/* ---- voice ---- */
+
+#define FRAME 60u
+#define KEY_US 9000000LL /* then it lets go of the key for a moment */
+
+static void on_voice(void *ud, v2c *c, const v2_voice_down *d, uint64_t t)
+{
+    const pcl *p = ud;
+    long long now = now_us();
+    unsigned i;
+    (void)c;
+    (void)t;
+    if (d->audio.n == 0) {
+        series *s = &S[p->idx == 0 ? P_VOICE_BACK : p->idx == 1 ? P_VOICE_SAME : P_VOICE_CROSS];
+        if (s->tx == d->tx) {
+            s->tx = 0;
+            s->over += now - s->last_us < 200000; /* else the server gave up waiting for more */
+        }
+    }
+    for (i = 0; i < d->audio.n; i++) {
+        const uint8_t *f = (const uint8_t *)d->audio.frame[i].p;
+        long long sent = 0;
+        int k, path, step;
+        series *s;
+        if (d->audio.frame[i].n != FRAME)
+            continue;
+        path = f[1] == 0 ? (p->idx == 1 ? P_VOICE_SAME : P_VOICE_CROSS) : P_VOICE_BACK;
+        s = &S[path];
+        step = s->n > 0 ? (int16_t)(uint16_t)(d->audio.seq + i - (unsigned)s->seq) : 1;
+        if (step > 0) {
+            s->lost += step - 1;
+            s->got = step < 64 ? s->got << step | 1u : 1u;
+            s->seq = (uint16_t)(d->audio.seq + i);
+        } else {
+            if (step <= -64 || (s->got >> -step & 1u))
+                continue; /* it came before */
+            s->got |= 1ull << -step; /* late, not lost */
+            s->lost--;
+        }
+        for (k = 0; k < 8; k++)
+            sent = sent << 8 | f[2 + k];
+        s->tx = d->tx;
+        add(path, sent, now);
+    }
+}
+
+static void say(pcl *p, long long now)
+{
+    uint8_t f[FRAME];
+    v2_voice_audio a;
+    v2c_voice_info in;
+    int k;
+    if (p->say == 0 || now < p->next_say)
+        return;
+    p->next_say = (now - p->next_say > 200000 ? now : p->next_say) + 20000;
+    if (!p->online)
+        return;
+    if (now - p->key_at > KEY_US) {
+        p->ends = p->key_at ? 3 : 0;
+        p->key_at = now;
+    }
+    v2c_voice_get(p->c, &in);
+    memset(&a, 0, sizeof a);
+    if (p->ends > 0) {
+        p->ends--;
+        a.seq = (uint16_t)(p->seq + 1u); /* the frame that would come next */
+    } else {
+        memset(f, 0x55, sizeof f);
+        f[0] = 0x78; /* one frame of 20 ms, mono */
+        f[1] = (uint8_t)p->idx;
+        for (k = 0; k < 8; k++)
+            f[2 + k] = (uint8_t)((unsigned long long)now >> (56 - 8 * k));
+        a.seq = ++p->seq;
+        a.n = 1;
+        a.frame[0] = slice_make((const char *)f, sizeof f);
+    }
+    (void)v2c_voice_send(p->c, p->say, in.gen, &a, (uint64_t)now);
+}
+
+static int tune(v2c *c)
+{
+    v2c_radio r[2];
+    memset(r, 0, sizeof r);
+    r[0].freq_khz = 122800;
+    r[1].index = 1;
+    r[1].freq_khz = 118600;
+    r[0].flags = r[1].flags = V2_RADIO_RX | V2_RADIO_TX;
+    return v2c_voice_radios(c, r, 2, (uint64_t)now_us());
+}
+
 static void text(pcl *from, pcl *to, int path)
 {
     char b[40];
@@ -193,7 +302,7 @@ static void own(pcl *p, double lat, double lon, uint16_t code)
 static void usage(void)
 {
     fprintf(stderr, "usage: roles-probe --a LINK --b LINK --cid N --secret S [--seconds 30] [--lat D --lon D] "
-                    "[--every-ms 200] [--file-plans]\n");
+                    "[--every-ms 200] [--file-plans] [--voice]\n");
     exit(2);
 }
 
@@ -212,15 +321,17 @@ static void real(const char *s, double *out)
 int main(int argc, char **argv)
 {
     const char *la = NULL, *lb = NULL, *secret = NULL;
-    int cid = 0, seconds = 30, every_ms = 200, i;
+    int cid = 0, seconds = 30, every_ms = 200, i, voice = 0;
     double lat = 53.42, lon = -6.27; /* EIDW, Dublin Airport */
     loop *l;
     long long next_send = 0, end;
     uint16_t seq = 0;
     int k = 1;
-    for (i = 1; i < argc; i++) { /* the one flag without a value */
+    for (i = 1; i < argc; i++) { /* the flags without a value */
         if (strcmp(argv[i], "--file-plans") == 0)
             file_plans = 1;
+        else if (strcmp(argv[i], "--voice") == 0)
+            voice = 1;
         else
             argv[k++] = argv[i];
     }
@@ -270,12 +381,14 @@ int main(int argc, char **argv)
         cc.rating = 1;
         cc.real_name = "Drill Probe";
         cc.on_event = on_event;
+        cc.on_voice = voice ? on_voice : NULL;
         cc.ud = &C[i];
         C[i].name = names[i];
         C[i].label = labels[i];
         C[i].idx = i;
+        C[i].say = !voice ? 0u : i == 0 ? 1u : i == 2 ? 2u : 0u;
         C[i].c = v2c_new(&cc, (uint64_t)now_us());
-        if (C[i].c == NULL || v2c_attach(C[i].c, l) != 0 || v2c_start(C[i].c, (uint64_t)now_us()) != 0) {
+        if (C[i].c == NULL || (voice && tune(C[i].c) != 0) || v2c_attach(C[i].c, l) != 0 || v2c_start(C[i].c, (uint64_t)now_us()) != 0) {
             fprintf(stderr, "roles-probe: client %s did not start\n", names[i]);
             return 1;
         }
@@ -284,12 +397,16 @@ int main(int argc, char **argv)
     while (now_us() < end) {
         long long now = now_us();
         int wait = 20;
-        for (i = 0; i < NCL; i++)
+        for (i = 0; i < NCL; i++) {
             wait = v2c_timeout_ms(C[i].c, wait);
+            if (C[i].say && C[i].next_say - now < wait * 1000LL)
+                wait = C[i].next_say > now ? (int)((C[i].next_say - now + 999) / 1000) : 0;
+        }
         loop_run_once(l, wait);
         now = now_us();
         for (i = 0; i < NCL; i++) {
             (void)v2c_poll(C[i].c, (uint64_t)now);
+            say(&C[i], now);
             v2c_service(C[i].c);
         }
         if (now >= next_send) {
@@ -319,8 +436,11 @@ int main(int argc, char **argv)
             continue;
         }
         qsort(s->v, (size_t)s->n, sizeof s->v[0], cmp);
-        printf("%-32s %7d %8.1f %8.1f %8.1f %9.0f ms\n", path_name[i], s->n, s->v[s->n / 2],
+        printf("%-32s %7d %8.1f %8.1f %8.1f %9.0f ms", path_name[i], s->n, s->v[s->n / 2],
                s->v[(int)floor((double)s->n * 0.95)], s->v[s->n - 1], (double)s->gap_us / 1000.0);
+        if (i >= P_VOICE_SAME)
+            printf("  %lld missing, %lld over", s->lost, s->over);
+        printf("\n");
     }
     for (i = 0; i < NCL; i++) {
         v2c_stop(C[i].c, (uint64_t)now_us());

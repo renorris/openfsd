@@ -248,12 +248,38 @@ to the aircraft's cell, from the cached subscription map:
 - **Clock offsets** between edges are measured on the data-plane pings and taken out of every
   state.
 
+### Voice between edges
+
+People on different edges hear each other as if they were on one server. It needs no setting.
+
+- **Interest.** Every edge tells the others on which channels it has receivers, in which cells of
+  the world (1.4° squares) and how high. A transmission goes to the edges where somebody may hear
+  it. On VHF, an edge whose receivers are all beyond the radio horizon is left out; that bound is
+  never too small, and HF counts as heard anywhere. In doubt it is sent.
+- **One copy per edge**, however many people listen there. The receiving edge decides who hears
+  it and how well, as for its own talkers. The audio is passed on as it is, in both.
+- **Sent at once, never again.** Voice goes over the same links and the same path as positions,
+  as datagrams that are neither queued nor resent. When a link loses more than 1 % of them, each
+  frame brings the one before it along, until the loss is under 0.5 %.
+- **Who talks, and from where** goes along when a transmission begins and once a second, so an
+  edge that comes late hears the rest.
+- **Coupled frequencies** work across edges too: the pilots, the controller who couples and the
+  listeners may each be on an edge of their own.
+- **Muted accounts** are muted on every edge ([muting](v2-server.md#voice)). The edge where a supervisor's
+  decision takes effect tells the others how much time is left, so their clocks need not agree, and
+  every edge tells what it knows to one that joins or comes back.
+- **What came from an edge is never sent on** to another, so nothing goes round. If a transmission
+  just stops arriving, it ends after half a second.
+- **Bandwidth.** One talker (16 kbit/s of audio) is about 5.5 kB/s from their edge to each edge
+  that hears them, and about 8 kB/s on a link with loss. Many talkers cost less each, because
+  their frames share datagrams: 100 who talk at once are about 0.25 MB/s, 500 about 1.3 MB/s.
+
 ## Failure behaviour
 
 | Failure | What happens | What users notice | Measured |
 |---|---|---|---|
 | Edge lost (`kill -9`, power) | Its clients hear nothing for 3 s and resume on the next edge of their list with their token: same session, same sectors. The core expires the lease after 3 s and publishes the sessions' new locations. | a 3–5 s freeze for that edge's users | clients resumed after a 3.9 s gap |
-| Edge drained (`SIGTERM`, upgrade) | The edge tells its clients to migrate (an `EDGE_LIST` marking it draining), and the core steers new clients elsewhere. | nothing | in-process test: no gap |
+| Edge drained (`SIGTERM`, upgrade) | The edge tells its clients to migrate (an `EDGE_LIST` marking it draining), waits until they have gone (at most `--shutdown-grace-ms`), and the core steers new clients elsewhere. | nothing, or a syllable of who is talking | longest gap 0.4 s in text, 0.2 s in [voice](#voice-between-edges) |
 | Core leader lost | The group elects a new leader. Edges reconnect and re-register. Logins and writes wait at the edges and are retried. | flying and chat go on; logins and plan filing wait a few seconds | new leader in 1.1 s; longest gap in positions and text 0.4 s; a login during the election was online 2.6 s after it started |
 | Majority of the core group lost | The core is read-only: existing sessions keep flying and talking, and resumes with valid tokens are admitted. New logins, sector claims and flight plan writes are refused with a clear message. | "login temporarily unavailable" for new users | — |
 | Network partition | The majority side carries on, and minority leaders step down (term fencing). Edges cut off from the core keep serving their sessions and keep exchanging positions with the edges they can reach. | users on the cut-off edge cannot log in anew | edge cut off for 15 s: no gap between its clients and the other edge's (longest 0.3 s, as without a fault) |
@@ -277,7 +303,16 @@ to the aircraft's cell, from the cached subscription map:
     `openfsd_edge_routed_total{dir}`, `openfsd_edge_path_switches_total`,
     `openfsd_edge_pending_requests`; and `openfsd_metar_*`, since each edge fetches the
     [weather reports](operations.md#weather-reports) its own clients ask for;
-  - relay: `openfsd_relay_forwarded_total{kind}`, `openfsd_relay_dropped_total`;
+  - edge, [voice](#voice-between-edges): `openfsd_edge_voice_transmissions{dir}`,
+    `openfsd_edge_voice_frames_total{dir}`, `openfsd_edge_voice_datagrams_total{dir}`,
+    `openfsd_edge_voice_bytes_total{dir}`, `openfsd_edge_voice_dropped_total{reason}` (`path`: no
+    link to that edge takes voice; `unknown`: it was not yet known whose it is; `limit`,
+    `malformed`), `openfsd_edge_voice_lossy_peers` (edges that get every frame twice),
+    `openfsd_edge_voice_interest{of}`, `openfsd_edge_voice_couplers{of}`,
+    `openfsd_edge_voice_mutes` (accounts muted now), `openfsd_edge_voice_unsure_total` (transmissions sent
+    to more edges than needed, since looking for listeners [took too long](abuse-limits.md));
+  - relay: `openfsd_relay_forwarded_total{kind}`, `openfsd_relay_dropped_total`,
+    `openfsd_relay_voice_total{result}`;
   - canaries, when results are reported: `openfsd_canary_ok{path}`,
     `openfsd_canary_latency_ms{path}`, `openfsd_canary_failures_total{path}`.
 - Load reports steer new connections: the signed edge list puts the least loaded edges first,
@@ -323,6 +358,22 @@ transponder change waits for the next filter frame, interest pass and snapshot.
 | `partition`: edge B cut off from all three cores for 15 s | The core expired edge B's lease, but edge A kept its data path to B. Longest gap 0.3 s, as without a fault. B re-registered when the partition healed. |
 | `relay`: edges through a relay, `kill -9` the relay | The edges went direct. Longest gap 0.6 s for text and 0.7 s for positions. |
 
+Voice in the same drill, on a container with 2 CPUs, 30 s per scenario: a1 and b1 talk all the
+time, 50 frames a second. One-way latency in ms, without what sound devices and jitter buffers add.
+
+| Path | p50 | p95 | max | frames lost |
+|---|---|---|---|---|
+| voice, same edge (A) | 41 | 55 | 61 | 0 |
+| voice, across edges (A → B) | 96 | 107 | 113 | 0 |
+
+| Scenario | Longest gap across edges | Frames lost |
+|---|---|---|
+| core leader killed; edge cut off from the cores for 15 s | 0.05 s, as without a fault | 0 |
+| relay killed | 0.66 s | 32 |
+| edge drained (`SIGTERM`) | 0.2 s | 12 |
+| edge killed | 3.2 s (the client notices after 3 s) | 161 |
+| 5 %, then 20 % loss between the edges, 6 s each | 0.08 s | 14 of 600 |
+
 ## Tests
 
 - `make test` runs the in-process role tests (`tests/unit/test_roles.c`). They use 2–3 edges, a
@@ -330,11 +381,16 @@ transponder change waits for the next filter frame, interest pass and snapshot.
   and text across edges, subscriptions that follow movement, sectors across edges, edge failover
   with resume, edge drain, core restart and soft-state rebuild, relay loss, device-key logins and
   queries, and peer to peer across edges. A short seeded simulation of every role also runs.
+  The suite `roles_voice` does the same for voice: one copy per edge, interest that comes and
+  goes, loss, relays, lost links and edges and a drain while somebody talks, coupled frequencies
+  over three edges, muted accounts, servers of an older release, and users and edges that send
+  nonsense or too much.
 - `make sim-roles` runs the long simulation: 200 seeds × 60 s of drop, delay, duplication,
   reordering, partitions, crashes and restarts of edges, core and relay. It checks the
   invariants: at most one sector owner per term; every client with a valid token resumes;
   positions keep flowing between healthy edges while the core is down; no acknowledged flight
-  plan is lost. `ROLES_SIM_SEEDS`, `ROLES_SIM_SECONDS` and `ROLES_SIM_FIRST` change the sweep.
+  plan is lost; nobody hears their own voice or a frame twice, no transmission outlives its
+  talker, and in the end everybody hears everybody. `ROLES_SIM_SEEDS`, `ROLES_SIM_SECONDS` and `ROLES_SIM_FIRST` change the sweep.
 
 ## Not yet
 

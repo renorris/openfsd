@@ -1,6 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
+/* Two suites, so that they can run side by side: roles, and roles_voice at the
+ * end (voice between edges). ROLES_TEST=name picks a case of either. */
+
 /* Multi-server roles (src/ctl) in one process on the simulated network
  * (sim.h): an all-in-one node (core + edge 1), more edges, a relay, and
  * v2 client cores. Positions and text between clients on different edges,
@@ -19,11 +22,13 @@
 #include "sim.h"
 #include "suites.h"
 
-#include "client/client.h"
+#include "client/internal.h"
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "ctl/ctl.h"
 #include "ctl/edge.h"
+#include "ctl/vwire.h"
+#include "net/loop.h"
 #include "net/gate.h"
 #include "store/store.h"
 #include "transport/driver.h"
@@ -55,12 +60,27 @@ typedef struct {
     v2srv_config vc;
     ctl_keys keys;
     int relay_policy;
+    int no_voice;                /* like a server of an older release */
 } node;
+
+#define HEARD 6
 
 typedef struct {
     rn *r;
     int idx;
     v2c *c;
+    /* voice */
+    int talk;                    /* the button is held */
+    uint16_t seq;
+    uint32_t said;               /* frames of its own */
+    uint64_t next_say;
+    uint32_t on;                 /* the radios it talks on */
+    struct {
+        uint32_t frames, twice, wrong;
+        uint64_t at, gap, first; /* the last one, the longest time between two, the first (sim) */
+        uint16_t seq;
+        int coupled;
+    } heard[HEARD];              /* by the talker's idx */
     sim_node *n;
     int online, resumed, failed, fail_code, offline, failovers;
     uint64_t session, first_session;
@@ -154,12 +174,27 @@ static void node_emit(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
         sim_transmit(&x->r->sm, x->sn, to, p, n);
 }
 
+static void relay_voice_out(void *ud, const v2srv_voice_out *o, size_t n)
+{
+    node *x = ud;
+    size_t i;
+    for (i = 0; i < n; i++) {
+        uint8_t p[V2_MAX_PACKET];
+        tp_addr to;
+        size_t k = tp_conn_voice(o[i].conn, node_clock(x), o[i].type, o[i].body, o[i].len, p, sizeof p, &to);
+        if (k > 0)
+            node_emit(x, &to, p, k);
+    }
+}
+
 static uint64_t node_pump(sim *s, sim_node *sn, uint64_t now)
 {
     node *x = sn->ud;
     (void)s;
     if (!x->up)
         return UINT64_MAX;
+    if (x->c && x->kind == NK_RELAY)
+        ctl_voice_flush(x->c);
     if (x->v)
         return v2srv_poll(x->v, now);
     if (x->c)
@@ -211,6 +246,10 @@ static void node_start(node *x)
     } else {
         cc.edge = x->kind == NK_EDGE;
         cc.relay = x->kind == NK_RELAY;
+        if (cc.relay && !x->no_voice) {
+            cc.voice_out = relay_voice_out;
+            cc.voice_ud = x;
+        }
         cc.cores[0].addr = core->addr;
         memcpy(cc.cores[0].pub, core->key.pub, 32);
         cc.ncores = 1;
@@ -224,6 +263,7 @@ static void node_start(node *x)
         tc.accept_incoming = 1;
         tc.on_event = ctl_tp_event;
         tc.on_accept = ctl_tp_accept;
+        tc.on_voice = x->no_voice ? NULL : ctl_tp_voice;
         tc.ud = x->c;
         tc.random = sim_random_cb;
         tc.random_ud = &r->sm;
@@ -235,6 +275,7 @@ static void node_start(node *x)
         char listen[40];
         v2srv_config_defaults(vc);
         vc->p2p = 1;
+        vc->voice = !x->no_voice;
         vc->external = 1;
         snprintf(listen, sizeof listen, "%s:6810", x->host);
         vc->listen = listen;
@@ -273,6 +314,8 @@ static void node_start(node *x)
     x->up = 1;
 }
 
+static int g_next_no_voice; /* the next nodes are like servers of an older release */
+
 static node *add_node(rn *r, int kind, uint16_t id, const char *region)
 {
     node *x = &r->n[r->nn];
@@ -290,6 +333,7 @@ static node *add_node(rn *r, int kind, uint16_t id, const char *region)
     snprintf(x->region, sizeof x->region, "%s", region ? region : "");
     x->off = (int64_t)r->nn * 7000003; /* every node has its own clock */
     x->relay_policy = CTL_RELAY_AUTO;
+    x->no_voice = g_next_no_voice;
     r->nn++;
     node_start(x);
     return x;
@@ -400,6 +444,75 @@ static void truth_at(const cl *t, uint64_t now, v2_motion *m)
     m->disc.xpdr_mode = V2_XPDR_MODE_C;
 }
 
+/* 60 bytes that say whose frame it is and which. */
+static void say_frame(int idx, uint16_t seq, uint8_t f[60])
+{
+    int i;
+    f[0] = 0x78; /* 20 ms, mono, one frame */
+    f[1] = (uint8_t)idx;
+    f[2] = (uint8_t)(seq >> 8);
+    f[3] = (uint8_t)seq;
+    for (i = 4; i < 60; i++)
+        f[i] = (uint8_t)(f[i - 1] * 31 + idx + i);
+}
+
+static void cl_say(cl *t, uint64_t now)
+{
+    uint8_t f[60];
+    v2_voice_audio a;
+    v2c_voice_info in;
+    v2c_voice_get(t->c, &in);
+    memset(&a, 0, sizeof a);
+    a.seq = ++t->seq;
+    a.n = t->talk == 1;
+    say_frame(t->idx, t->seq, f);
+    a.frame[0] = slice_make((const char *)f, sizeof f);
+    if (v2c_voice_send(t->c, t->on, in.gen, &a, now) && a.n)
+        t->said++;
+    if (t->talk > 1 && ++t->talk == 5) /* END, three times */
+        t->talk = 0;
+    if (t->talk > 1)
+        t->seq--;
+}
+
+static void cl_heard(void *ud, v2c *c, const v2_voice_down *d, uint64_t now)
+{
+    cl *t = ud;
+    unsigned i;
+    (void)c;
+    (void)now;
+    for (i = 0; i < d->audio.n; i++) {
+        const uint8_t *p = (const uint8_t *)d->audio.frame[i].p;
+        uint16_t seq = (uint16_t)(d->audio.seq + i);
+        uint8_t f[60];
+        int k;
+        if (d->audio.frame[i].n != 60 || p[1] >= HEARD) {
+            T_EQ_INT((long long)d->audio.frame[i].n, 60); /* a frame of nobody */
+            continue;
+        }
+        k = p[1];
+        say_frame(k, seq, f);
+        t->heard[k].wrong += memcmp(f, p, 60) != 0;
+        if (t->heard[k].frames > 0 && (int16_t)(uint16_t)(seq - t->heard[k].seq) <= 0) {
+            t->heard[k].twice += seq == t->heard[k].seq && d->audio.n == 1;
+            continue;
+        }
+        if (t->heard[k].frames++ == 0)
+            t->heard[k].first = t->r->sm.now;
+        else if (t->r->sm.now - t->heard[k].at > t->heard[k].gap)
+            t->heard[k].gap = t->r->sm.now - t->heard[k].at;
+        t->heard[k].at = t->r->sm.now;
+        t->heard[k].seq = seq;
+        t->heard[k].coupled = d->coupled;
+    }
+}
+
+static void cl_voice_out(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
+{
+    cl *t = ud;
+    sim_transmit(&t->r->sm, t->n, to, p, n);
+}
+
 static uint64_t cl_pump(sim *s, sim_node *n, uint64_t now)
 {
     cl *t = n->ud;
@@ -408,6 +521,15 @@ static uint64_t cl_pump(sim *s, sim_node *n, uint64_t now)
     if (t->c == NULL)
         return UINT64_MAX;
     next = v2c_poll(t->c, now);
+    if (t->talk) {
+        if (now >= t->next_say) {
+            t->next_say = (now - t->next_say > SEC ? now : t->next_say) + 20 * MS;
+            if (v2c_online(t->c))
+                cl_say(t, now);
+        }
+        if (t->talk && t->next_say < next)
+            next = t->next_say;
+    }
     if (t->fly && v2c_online(t->c)) {
         if (now >= t->next_frame) {
             v2_motion m;
@@ -552,6 +674,8 @@ static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t r
     cc.ud = t;
     t->devkey_rc = -1;
     cc.p2p_mode = g_p2p_mode;
+    cc.on_voice = cl_heard;
+    cc.voice_out = cl_voice_out;
     if (device) {
         memcpy(t->dev, dev, 64);
         cc.device_secret = t->dev;
@@ -1781,6 +1905,42 @@ static void test_relay(void)
     rn_free(&r);
 }
 
+/* ---- talking ------------------------------------------------------------------------------------ */
+
+#define RXTX (V2_RADIO_RX | V2_RADIO_TX)
+
+static void tune2(cl *t, uint32_t khz, uint32_t khz2, unsigned group)
+{
+    v2c_radio r[2];
+    memset(r, 0, sizeof r);
+    r[0].freq_khz = khz;
+    r[1].index = 1;
+    r[1].freq_khz = khz2;
+    r[0].flags = r[1].flags = RXTX;
+    r[0].group = r[1].group = (uint8_t)group;
+    T_EQ_INT(v2c_voice_radios(t->c, r, khz2 ? 2 : khz ? 1 : 0, sim_node_now(t->n)), 0);
+    t->on = 1;
+}
+
+static void tune(cl *t, uint32_t khz) { tune2(t, khz, 0, 0); }
+
+static void talk(cl *t)
+{
+    t->talk = 1;
+    t->next_say = 0;
+}
+
+static void hush(cl *t) { t->talk = t->talk ? 2 : 0; }
+
+static void forget_all(rn *r)
+{
+    int i;
+    for (i = 0; i < r->nc; i++) {
+        memset(r->c[i].heard, 0, sizeof r->c[i].heard);
+        r->c[i].said = 0;
+    }
+}
+
 /* ---- the simulation -------------------------------------------------------------------------- */
 
 typedef struct {
@@ -1820,13 +1980,60 @@ static void dump_sess(void *ctx, const v2srv_session_view *v)
     fprintf(stderr, "  node %u: %016llx %s pos %d %.3f %.3f\n", x->id, v->id, v->label, v->has_pos, v->lat, v->lon);
 }
 
+static int sim_voice(rn *r, node *const *nodes, cl *const *cs, unsigned long long seed)
+{
+    int i, k, ok = 1;
+    for (i = 0; i < 8; i++)
+        hush(cs[i]);
+    run_for(r, 5 * SEC);
+    for (i = 0; i < 5; i++) {
+        v2srv_stats vs;
+        ctl_stats st = stats_of(nodes[i]);
+        if (nodes[i]->v == NULL)
+            continue;
+        v2srv_get_stats(nodes[i]->v, &vs);
+        if (vs.voice_transmitting != 0 || st.voice.tx_in != 0 || st.voice.tx_out != 0) {
+            ok = 0;
+            if (verbose())
+                fprintf(stderr, "sim %llu: node %u: a transmission is stuck\n", seed, nodes[i]->id);
+        }
+    }
+    for (i = 0; i < 8; i++)
+        for (k = 0; k < HEARD; k++)
+            if (cs[i]->heard[k].wrong || cs[i]->heard[k].twice || (i == k && cs[i]->heard[k].frames)) {
+                ok = 0;
+                if (verbose())
+                    fprintf(stderr, "sim %llu: client %d heard %d: %u, %u wrong, %u twice\n", seed, i, k,
+                            cs[i]->heard[k].frames, cs[i]->heard[k].wrong, cs[i]->heard[k].twice);
+            }
+    for (k = 2; k < 6; k++) {
+        for (i = 0; i < 8; i++)
+            memset(cs[i]->heard, 0, sizeof cs[i]->heard);
+        cs[k]->said = 0;
+        talk(cs[k]);
+        run_for(r, 1 * SEC);
+        hush(cs[k]);
+        run_for(r, 300 * MS);
+        for (i = 2; i < 8; i++)
+            if (i != k && cs[i]->heard[k].frames != cs[k]->said) {
+                ok = 0;
+                if (verbose())
+                    fprintf(stderr, "sim %llu: client %d heard %u of %u frames of client %d\n", seed, i,
+                            cs[i]->heard[k].frames, cs[k]->said, k);
+            }
+    }
+    return ok;
+}
+
 /* One seeded run: an all-in-one core, three edges, a relay, pilots and
  * controllers; random faults for `chaos` seconds (crash and restart edges,
  * the core or the relay; partitions; loss, duplication, reordering), then
  * everything heals. Invariants: at most one owner per sector and term; every
  * client that had a session resumes it (tokens stay valid); positions flow
  * between edges while the core is down; every flight plan a client filed is
- * in the store at the end (no lost acknowledged writes). */
+ * in the store at the end (no lost acknowledged writes); nobody ever hears
+ * their own voice, or a frame twice or changed, no transmission outlives its talker,
+ * and at the end everybody hears everybody. */
 static int sim_roles_run(uint64_t seed, unsigned chaos_s)
 {
     rn r;
@@ -1853,6 +2060,8 @@ static int sim_roles_run(uint64_t seed, unsigned chaos_s)
     for (i = 0; i < 8; i++) {
         fly(cs[i], 50.0 + 0.02 * i, 8.0, i < 2 ? 0.0 : 3000.0, i < 2 ? 0.0 : 120.0);
         cs[i]->wobble = i >= 2;
+        if (i >= 2)
+            tune(cs[i], 122800);
         if (i < 2)
             claim(cs[i], i == 0 ? "EDDF_TWR" : "EDDF_APP");
     }
@@ -1945,6 +2154,12 @@ static int sim_roles_run(uint64_t seed, unsigned chaos_s)
             int k = (int)(sim_rand(&r.sm) % 2u);
             if (v2c_online(cs[k]->c))
                 claim(cs[k], sim_rand(&r.sm) % 2u ? "EDDF_TWR" : "EDDF_APP");
+        } else if (x < 75) {
+            cl *t = cs[2 + sim_rand(&r.sm) % 4u];
+            if (t->talk == 1)
+                hush(t);
+            else
+                talk(t);
         }
         run_for(&r, 1 * SEC);
     }
@@ -1996,6 +2211,7 @@ static int sim_roles_run(uint64_t seed, unsigned chaos_s)
             }
         }
     }
+    ok &= sim_voice(&r, nodes, cs, (unsigned long long)seed);
     /* pilots see each other again */
     for (i = 3; i < 8; i++) {
         if (!sees(cs[2], cs[i])) {
@@ -2089,5 +2305,1642 @@ void suite_roles(void)
     run_case("backlog", test_backlog);
     run_case("map", test_map);
     run_case("sim", test_sim);
+    log_set_level(LOG_INFO);
+}
+
+/* ---- voice between edges ------------------------------------------------------------------ */
+
+/* t talks for so long, and everything about it arrives. */
+static void say_for(rn *r, cl *t, uint64_t us)
+{
+    talk(t);
+    run_for(r, us);
+    hush(t);
+    run_for(r, 300 * MS);
+}
+
+static cl *pilot(rn *r, node *at, int cid, const char *label, double lat, double lon, uint32_t khz)
+{
+    cl *t = add_client(r, at, cid, label, V2_ROLE_PILOT);
+    fly(t, lat, lon, 3000.0, 0.0);
+    tune(t, khz);
+    return t;
+}
+
+static void nobody_wrong(rn *r)
+{
+    int i, k;
+    for (i = 0; i < r->nc; i++) {
+        T_EQ_INT(r->c[i].heard[i < HEARD ? i : 0].frames * (unsigned)(i < HEARD), 0); /* nobody hears their own voice */
+        for (k = 0; k < HEARD; k++) {
+            T_EQ_INT(r->c[i].heard[k].wrong, 0);
+            T_EQ_INT(r->c[i].heard[k].twice, 0);
+        }
+    }
+}
+
+static void test_voice_edges(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *b2, *c, *far_;
+    ctl_stats st, was;
+    int i;
+    T_CASE("roles: one talker is heard on two other edges, and each gets every frame once");
+    rn_init(&r, 41);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    b2 = pilot(&r, n2, 1006, "EIN3", 53.70, -6.27, 122805); /* another name of the same channel */
+    c = pilot(&r, n3, 1007, "EIN4", 53.30, -6.27, 122800);
+    far_ = pilot(&r, n3, 1008, "QFA5", -33.9, 151.2, 122800);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 5 * SEC);
+    T_ASSERT(a->said >= 249);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    T_EQ_INT(b2->heard[0].frames, a->said);
+    T_EQ_INT(c->heard[0].frames, a->said);
+    T_EQ_INT(far_->heard[0].frames, 0);
+    T_ASSERT(c->heard[0].gap <= 40 * MS);
+    st = stats_of(n1);
+    T_EQ_INT((long long)st.voice.frames_out, 2 * ((long long)a->said + 3)); /* one copy an edge, and the ENDs */
+    T_EQ_INT((long long)st.voice.frames_in, 0);
+    T_EQ_INT(st.voice.tx_out, 0);
+    st = stats_of(n2);
+    T_EQ_INT((long long)st.voice.frames_out, 0); /* what came from an edge goes to none */
+    T_EQ_INT((long long)st.voice.frames_in, a->said);
+    T_EQ_INT((long long)(st.voice.dropped_unknown + st.voice.dropped_limit + st.voice.dropped_malformed), 0);
+    {
+        buf mt;
+        char want[96];
+        buf_init(&mt, 1u << 20);
+        ctl_metrics(n1->c, &mt);
+        buf_putc(&mt, '\0');
+        snprintf(want, sizeof want, "\nopenfsd_edge_voice_frames_total{dir=\"out\"} %llu\n", stats_of(n1).voice.frames_out);
+        T_ASSERT(strstr(mt.p, want) != NULL);
+        T_ASSERT(strstr(mt.p, "openfsd_edge_voice_dropped_total{reason=\"malformed\"} 0\n") != NULL);
+        buf_free(&mt);
+    }
+    /* who it is came along */
+    T_EQ_INT(v2c_callsign(b->c, a->session, NULL) != NULL, 1);
+    T_EQ_STR(v2c_callsign(b->c, a->session, NULL), "EIN1");
+    nobody_wrong(&r);
+
+    T_CASE("roles: everybody talks at once, and across");
+    forget_all(&r);
+    talk(a);
+    run_for(&r, 1 * SEC);
+    hush(a);
+    talk(b);
+    run_for(&r, 1 * SEC);
+    hush(b);
+    talk(c);
+    run_for(&r, 1 * SEC);
+    hush(c);
+    run_for(&r, 300 * MS);
+    /* whoever is still ending, or begins, does not hear */
+    T_ASSERT(b->heard[a->idx].frames + 2 >= a->said && b->heard[a->idx].frames <= a->said);
+    T_ASSERT(a->heard[b->idx].frames + 5 >= b->said && a->heard[b->idx].frames <= b->said);
+    T_EQ_INT(b2->heard[b->idx].frames, b->said);
+    T_EQ_INT(a->heard[c->idx].frames, c->said);
+    T_ASSERT(b->heard[c->idx].frames + 5 >= c->said);
+    nobody_wrong(&r);
+
+    T_CASE("roles: an edge where nobody listens any more, or nobody can hear it, gets nothing");
+    tune(c, 118600);
+    run_for(&r, 25 * SEC);
+    was = stats_of(n1);
+    forget_all(&r);
+    say_for(&r, a, 2 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT((long long)(st.voice.frames_out - was.voice.frames_out), (long long)a->said + 3); /* edge 2 only: the
+                                                             * other one listens on this channel in Sydney */
+    T_EQ_INT(c->heard[0].frames, 0);
+
+    T_CASE("roles: whoever tunes in the middle of a transmission hears the rest");
+    forget_all(&r);
+    talk(a);
+    run_for(&r, 1 * SEC);
+    tune(c, 122800);
+    run_for(&r, 2 * SEC);
+    hush(a);
+    run_for(&r, 300 * MS);
+    T_ASSERT(c->heard[0].frames > 90);
+    nobody_wrong(&r);
+
+    T_CASE("roles: HF is sent everywhere somebody listens");
+    tune(a, 8891);
+    tune(far_, 8891);
+    run_for(&r, 1 * SEC);
+    was = stats_of(n1);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT((long long)(st.voice.frames_out - was.voice.frames_out), (long long)a->said + 3);
+
+    T_CASE("roles: gone listeners are forgotten");
+    for (i = 0; i < r.nc; i++)
+        tune(&r.c[i], 0);
+    run_for(&r, 40 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.own_cells, 0);
+    T_EQ_INT(st.voice.peer_cells, 0);
+    rn_free(&r);
+}
+
+static void test_voice_loss(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    ctl_stats st, was;
+    uint32_t lost;
+    T_CASE("roles: a link that loses packets carries every frame twice, and one that does not, once");
+    rn_init(&r, 42);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    run_for(&r, 4 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 5 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.lossy, 0);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    /* only the way from edge 1 loses: a's own way, and b's from its edge, are clean */
+    n1->sn->out.loss = 0.05;
+    say_for(&r, a, 6 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.lossy, 1);
+    forget_all(&r);
+    was = stats_of(n1);
+    say_for(&r, a, 20 * SEC);
+    st = stats_of(n1);
+    lost = a->said - b->heard[0].frames;
+    if (verbose())
+        fprintf(stderr, "roles: 5 %% loss: %u of %u frames missing, %llu bytes a frame\n", lost, a->said,
+                (st.voice.bytes_out - was.voice.bytes_out) / a->said);
+    T_ASSERT(lost * 100u < a->said); /* 5 % of 5 %, not 5 % */
+    n1->sn->out.loss = 0;
+    say_for(&r, a, 20 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.lossy, 0);
+    nobody_wrong(&r);
+    rn_free(&r);
+}
+
+static void test_voice_relay(void)
+{
+    rn r;
+    node *n2, *n3, *rl;
+    cl *b, *c;
+    ctl_stats st;
+    uint64_t gap;
+    T_CASE("roles: voice through a relay, and around it when it dies");
+    rn_init(&r, 43);
+    (void)add_node(&r, NK_AIO, 1, "eu");
+    rl = add_node(&r, NK_RELAY, 9, "eu");
+    n2 = add_node(&r, NK_EDGE, 2, "na");
+    n3 = add_node(&r, NK_EDGE, 3, "eu");
+    run_for(&r, 3 * SEC);
+    b = pilot(&r, n2, 1005, "EIN2", 53.42, -6.27, 122800);
+    c = pilot(&r, n3, 1006, "EIN3", 53.60, -6.27, 122800);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    say_for(&r, b, 2 * SEC);
+    T_EQ_INT(c->heard[0].frames, b->said);
+    st = stats_of(rl);
+    T_EQ_INT((long long)st.relayed_voice, (long long)b->said + 3);
+    T_EQ_INT((long long)st.relay_voice_drops, 0);
+    forget_all(&r);
+    talk(b);
+    run_for(&r, 1 * SEC);
+    node_crash(rl);
+    run_for(&r, 3 * SEC);
+    gap = c->heard[0].gap;
+    if (verbose())
+        fprintf(stderr, "roles: relay lost: heard again after %.0f ms\n", (double)gap / 1e3);
+    T_ASSERT(gap > 100 * MS && gap <= 1100 * MS);
+    /* and back, without anybody noticing */
+    node_restart(rl);
+    c->heard[0].gap = 0;
+    run_for(&r, 10 * SEC);
+    hush(b);
+    run_for(&r, 300 * MS);
+    st = stats_of(rl);
+    T_ASSERT(st.relayed_voice > 100);
+    T_ASSERT(c->heard[0].gap <= 60 * MS);
+    nobody_wrong(&r);
+    rn_free(&r);
+}
+
+static void test_voice_old(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *c;
+    ctl_stats st;
+    int i;
+    T_CASE("roles: an edge of an older release gets no voice, and does not break");
+    rn_init(&r, 45);
+    g_next_no_voice = 0;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    g_next_no_voice = 1;
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    g_next_no_voice = 0;
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    c = pilot(&r, n3, 1006, "EIN3", 53.50, -6.27, 122800);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 3 * SEC);
+    T_EQ_INT(c->heard[0].frames, a->said);
+    T_EQ_INT(b->heard[0].frames, 0);
+    st = stats_of(n1);
+    T_EQ_INT((long long)st.voice.frames_out, (long long)a->said + 3);
+    T_EQ_INT((long long)st.path_switches, 0);
+    T_EQ_INT(st.peers_up, 2);
+    st = stats_of(n2);
+    T_EQ_INT(st.voice.on, 0);
+    T_EQ_INT((long long)st.path_switches, 0);
+    T_ASSERT(sees(a, b) && sees(b, a) && sees(b, c));
+    T_CASE("roles: it is updated, and hears");
+    node_crash(n2);
+    n2->no_voice = 0;
+    node_restart(n2);
+    for (i = 0; i < 40 && !(b->resumed && b->online); i++)
+        run_for(&r, 1 * SEC);
+    run_for(&r, 3 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    rn_free(&r);
+    T_CASE("roles: a relay of an older release: voice goes around it");
+    rn_init(&r, 44);
+    n1 = add_node(&r, NK_AIO, 1, "eu");
+    g_next_no_voice = 1;
+    n2 = add_node(&r, NK_RELAY, 9, "eu");
+    g_next_no_voice = 0;
+    n3 = add_node(&r, NK_EDGE, 3, "na");
+    run_for(&r, 3 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    c = pilot(&r, n3, 1006, "EIN3", 53.50, -6.27, 122800);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(c->heard[0].frames, a->said);
+    st = stats_of(n2);
+    T_ASSERT(st.relayed_dgrams > 0); /* everything else still takes it */
+    T_EQ_INT((long long)st.relayed_voice, 0);
+    rn_free(&r);
+}
+
+static void test_voice_failures(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *c;
+    v2srv_stats vs;
+    uint64_t at;
+    int i;
+    T_CASE("roles: the talker's edge dies in the middle of a word");
+    rn_init(&r, 46);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    c = pilot(&r, n3, 1006, "EIN3", 53.50, -6.27, 122800);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    talk(b);
+    run_for(&r, 1 * SEC);
+    T_ASSERT(a->heard[1].frames > 40 && c->heard[1].frames > 40);
+    node_crash(n2);
+    run_for(&r, 700 * MS);
+    v2srv_get_stats(n1->v, &vs);
+    T_EQ_INT((long long)vs.voice_transmitting, 0); /* nothing is stuck */
+    for (i = 0; i < 100 && b->resumed == 0; i++)
+        run_for(&r, 100 * MS);
+    T_EQ_INT(b->resumed, 1);
+    at = b->online_at;
+    a->heard[1].first = c->heard[1].first = 0;
+    a->heard[1].frames = c->heard[1].frames = 0;
+    run_for(&r, 2 * SEC);
+    T_ASSERT(a->heard[1].frames > 40 && c->heard[1].frames > 40); /* the button is still held */
+    if (verbose())
+        fprintf(stderr, "roles: talker resumed: heard %.0f and %.0f ms after it was online\n",
+                (double)(int64_t)(a->heard[1].first - at) / 1e3, (double)(int64_t)(c->heard[1].first - at) / 1e3);
+    hush(b);
+    run_for(&r, 300 * MS);
+
+    T_CASE("roles: the listener's edge restarts while somebody talks");
+    node_restart(n2);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    talk(a);
+    run_for(&r, 1 * SEC);
+    node_crash(n3);
+    run_for(&r, 200 * MS);
+    node_restart(n3);
+    for (i = 0; i < 200 && c->resumed == 0; i++)
+        run_for(&r, 100 * MS);
+    T_EQ_INT(c->resumed, 1);
+    c->heard[0].first = 0;
+    c->heard[0].frames = 0;
+    run_for(&r, 2 * SEC);
+    T_ASSERT(c->heard[0].frames > 40);
+    if (verbose())
+        fprintf(stderr, "roles: listener resumed: hears %.0f ms after it was online\n",
+                (double)(int64_t)(c->heard[0].first - c->online_at) / 1e3);
+    hush(a);
+    run_for(&r, 300 * MS);
+
+    T_CASE("roles: somebody new on the edge that has just started");
+    {
+        node *n4 = add_node(&r, NK_EDGE, 4, NULL);
+        cl *d;
+        run_for(&r, 3 * SEC);
+        d = pilot(&r, n4, 1007, "EIN4", 53.45, -6.27, 122800);
+        run_for(&r, 4 * SEC);
+        talk(a);
+        run_for(&r, 1 * SEC);
+        T_ASSERT(d->heard[0].frames > 40);
+        node_crash(n4);
+        run_for(&r, 50 * MS);
+        node_restart(n4); /* before anybody has noticed */
+        at = r.sm.now;
+        for (i = 0; i < 200 && d->resumed == 0; i++)
+            run_for(&r, 100 * MS);
+        d->heard[0].first = 0;
+        d->heard[0].frames = 0;
+        run_for(&r, 2 * SEC);
+        T_ASSERT(d->heard[0].frames > 40);
+        if (verbose())
+            fprintf(stderr, "roles: edge restarted at once: online %.0f ms later, hears %.0f ms after that\n",
+                    (double)(d->online_at - at) / 1e3, (double)(int64_t)(d->heard[0].first - d->online_at) / 1e3);
+        hush(a);
+        run_for(&r, 300 * MS);
+
+        T_CASE("roles: an edge restarts, and somebody new is there before its old clients");
+        talk(a);
+        node_crash(n4);
+        run_for(&r, 50 * MS);
+        node_restart(n4);
+        at = r.sm.now;
+        run_for(&r, 100 * MS);
+        d = pilot(&r, n4, 1008, "EIN5", 53.45, -6.27, 122800);
+        for (i = 0; i < 100 && d->heard[0].frames == 0; i++)
+            run_for(&r, 50 * MS);
+        if (verbose())
+            fprintf(stderr, "roles: new client online %.0f ms after the restart, hears %.0f ms after that\n",
+                    (double)(d->online_at - at) / 1e3, (double)(int64_t)(d->heard[0].first - d->online_at) / 1e3);
+        T_ASSERT(d->heard[0].frames > 0 && d->heard[0].first - d->online_at < 1100 * MS);
+        hush(a);
+        run_for(&r, 300 * MS);
+    }
+    nobody_wrong(&r);
+    rn_free(&r);
+}
+
+static void test_voice_link(void)
+{
+    rn r;
+    node *n1, *n2, *n3, *rl;
+    cl *b, *c;
+    T_CASE("roles: the way between two edges breaks while somebody talks: voice goes through the relay");
+    rn_init(&r, 47);
+    n1 = add_node(&r, NK_AIO, 1, "eu");
+    rl = add_node(&r, NK_RELAY, 9, "eu");
+    n2 = add_node(&r, NK_EDGE, 2, "eu");
+    n3 = add_node(&r, NK_EDGE, 3, "eu");
+    run_for(&r, 3 * SEC);
+    b = pilot(&r, n2, 1005, "EIN2", 53.42, -6.27, 122800);
+    c = pilot(&r, n3, 1006, "EIN3", 53.60, -6.27, 122800);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    talk(b);
+    run_for(&r, 1 * SEC);
+    T_ASSERT(c->heard[0].gap <= 40 * MS);
+    T_EQ_INT((long long)stats_of(rl).relayed_voice, 0);
+    g_cut_a = &n2->addr;
+    g_cut_b = &n3->addr;
+    r.sm.pass = cut_pass;
+    run_for(&r, 3 * SEC);
+    if (verbose())
+        fprintf(stderr, "roles: link lost: heard again after %.0f ms\n", (double)c->heard[0].gap / 1e3);
+    T_ASSERT(c->heard[0].gap > 100 * MS && c->heard[0].gap <= 1100 * MS);
+    T_ASSERT(stats_of(rl).relayed_voice > 50);
+    c->heard[0].gap = 0;
+    r.sm.pass = NULL;
+    run_for(&r, 10 * SEC); /* and back */
+    T_ASSERT(c->heard[0].gap <= 60 * MS);
+    hush(b);
+    run_for(&r, 300 * MS);
+    nobody_wrong(&r);
+
+    T_CASE("roles: the core is gone: voice between edges carries on");
+    node_crash(n1);
+    run_for(&r, 6 * SEC);
+    forget_all(&r);
+    say_for(&r, b, 2 * SEC);
+    T_EQ_INT(c->heard[0].frames, b->said);
+    rn_free(&r);
+}
+
+static void test_voice_drain(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *c;
+    uint64_t bs;
+    T_CASE("roles: an edge drains while its clients talk and listen");
+    rn_init(&r, 48);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    c = pilot(&r, n2, 1006, "EIN3", 53.50, -6.27, 122800);
+    run_for(&r, 5 * SEC);
+    forget_all(&r);
+    bs = b->session;
+    talk(b);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((long long)ctl_to_move(n2->c), 2);
+    ctl_drain(n2->c);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT((long long)ctl_to_move(n2->c), 0); /* it can stop: src/main.c waits for this */
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(b->resumed, 1);
+    T_EQ_INT(c->resumed, 1);
+    T_EQ_INT((long long)b->session, (long long)bs);
+    if (verbose())
+        fprintf(stderr, "roles: drain: %.0f ms without voice at one that stayed, %.0f ms at one that moved too\n",
+                (double)a->heard[1].gap / 1e3, (double)c->heard[1].gap / 1e3);
+    T_ASSERT(a->heard[1].gap < 1100 * MS);
+    T_ASSERT(c->heard[1].gap < 1500 * MS);
+    T_ASSERT(r.sm.now - a->heard[1].at < 60 * MS && r.sm.now - c->heard[1].at < 60 * MS);
+    hush(b);
+    run_for(&r, 300 * MS);
+    nobody_wrong(&r); /* b's own words come back from its old edge to nobody */
+    (void)n3;
+    rn_free(&r);
+}
+
+static void test_voice_coupling(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *ctr;
+    v2_msg m;
+    v2_site site[2];
+    v2c_radio rd[2];
+    ctl_stats st;
+    T_CASE("roles: talker, coupling controller and listener on three edges");
+    rn_init(&r, 49);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.4, -6.3, 124650);
+    b = pilot(&r, n2, 1005, "BAW2", 57.4, -6.3, 132150);
+    ctr = add_client(&r, n3, 1006, "EISN_CTR", V2_ROLE_ATC);
+    run_for(&r, 2 * SEC);
+    v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+    m.u.atc_config.facility = 5;
+    m.u.atc_config.range_nm = 150;
+    m.u.atc_config.nfreq = 2;
+    m.u.atc_config.freq_khz[0] = 124650;
+    m.u.atc_config.freq_khz[1] = 132150;
+    T_EQ_INT(v2c_send(ctr->c, &m), 0);
+    fly(ctr, 53.4, -6.3, 0.0, 0.0);
+    memset(site, 0, sizeof site);
+    site[0].id = 1;
+    site[0].ref = V2_SITE_AGL;
+    site[0].lat_e7 = 534000000;
+    site[0].lon_e7 = -63000000;
+    site[0].height_ft = 100;
+    site[1] = site[0];
+    site[1].id = 2;
+    site[1].lat_e7 = 574000000;
+    T_EQ_INT(v2c_voice_sites(ctr->c, site, 2, sim_node_now(ctr->n)), 0);
+    memset(rd, 0, sizeof rd);
+    rd[0].freq_khz = 124650;
+    rd[1].freq_khz = 132150;
+    rd[1].index = 1;
+    rd[0].flags = rd[1].flags = RXTX;
+    rd[0].nsites = rd[1].nsites = 1;
+    rd[0].site[0] = 1;
+    rd[1].site[0] = 2;
+    T_EQ_INT(v2c_voice_radios(ctr->c, rd, 2, sim_node_now(ctr->n)), 0);
+    ctr->on = 3;
+    run_for(&r, 3 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(ctr->heard[0].frames, a->said);
+    T_EQ_INT(b->heard[0].frames, 0); /* not coupled, and far away */
+    rd[0].group = rd[1].group = 1;
+    T_EQ_INT(v2c_voice_radios(ctr->c, rd, 2, sim_node_now(ctr->n)), 0);
+    run_for(&r, 1 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.peer_couplers, 1);
+    T_EQ_INT((int)stats_of(n3).voice.own_couplers, 1);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    T_EQ_INT(b->heard[0].coupled, 1);
+    T_EQ_INT(ctr->heard[0].frames, a->said);
+    T_EQ_INT(a->heard[0].frames, 0);
+    /* the other way, and while the controller talks it repeats nobody */
+    say_for(&r, b, 1 * SEC);
+    T_EQ_INT(a->heard[1].frames, b->said);
+    forget_all(&r);
+    talk(ctr);
+    run_for(&r, 500 * MS);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(b->heard[0].frames, 0);
+    T_ASSERT(b->heard[2].frames > 60);
+    hush(ctr);
+    run_for(&r, 300 * MS);
+    /* it uncouples, or goes */
+    rd[0].group = rd[1].group = 0;
+    T_EQ_INT(v2c_voice_radios(ctr->c, rd, 2, sim_node_now(ctr->n)), 0);
+    run_for(&r, 500 * MS);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.peer_couplers, 0);
+    rd[0].group = rd[1].group = 1;
+    T_EQ_INT(v2c_voice_radios(ctr->c, rd, 2, sim_node_now(ctr->n)), 0);
+    run_for(&r, 500 * MS);
+    T_EQ_INT((int)stats_of(n1).voice.peer_couplers, 1);
+    node_crash(n3);
+    run_for(&r, 6 * SEC);
+    T_EQ_INT(ctr->resumed, 1); /* on edge 1 or 2: the other one knows it as a peer's */
+    T_EQ_INT(v2c_send(ctr->c, &m), 0); /* its frequencies: the client core does not keep them */
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((int)(stats_of(n1).voice.peer_couplers + stats_of(n2).voice.peer_couplers), 1);
+    T_EQ_INT((int)(stats_of(n1).voice.own_couplers + stats_of(n2).voice.own_couplers), 1);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    nobody_wrong(&r);
+    rn_free(&r);
+}
+
+/* 400 people of edge 1 talk at the same time: as its v2 server would say it. */
+static void test_voice_many(void)
+{
+    rn r;
+    node *n1, *n2;
+    ctl_stats st, was;
+    v2srv_config vc;
+    v2srv_voice_place p;
+    v2srv_voice_radio q;
+    v2srv_voice_tx t;
+    unsigned i, f;
+    T_CASE("roles: many talkers share datagrams, and a link has room for them");
+    rn_init(&r, 51);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    (void)pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    run_for(&r, 4 * SEC);
+    memset(&vc, 0, sizeof vc);
+    edge_voice_hooks(&vc);
+    memset(&q, 0, sizeof q);
+    memset(&t, 0, sizeof t);
+    p.lat = deg_lat(53.4);
+    p.lon = deg_lon(-6.3);
+    p.alt_cm = 300000;
+    q.freq_khz = 122800;
+    q.nplaces = 1;
+    q.place = &p;
+    t.kind = V2_ROLE_PILOT;
+    t.label = "XXX1";
+    t.nradios = 1;
+    t.radio = &q;
+    was = stats_of(n1);
+    for (f = 0; f < 50; f++) {
+        for (i = 0; i < 400; i++) {
+            v2_voice_audio au;
+            uint8_t fr[60], tail[V2_VOICE_TAIL_MAX];
+            size_t n;
+            memset(&au, 0, sizeof au);
+            say_frame(1, (uint16_t)f, fr);
+            au.seq = (uint16_t)f;
+            au.n = 1;
+            au.frame[0] = slice_make((const char *)fr, sizeof fr);
+            n = v2_voice_put_tail(tail, sizeof tail, &au);
+            t.tx = i + 1u;
+            t.session = 0x0001000000100000ull + i;
+            if (f == 0)
+                vc.hooks.voice(n1->c, V2SRV_VOICE_BEGIN, &t, 0, NULL, 0);
+            vc.hooks.voice(n1->c, V2SRV_VOICE_FRAME, &t, 1, tail, n);
+        }
+        vc.hooks.voice(n1->c, V2SRV_VOICE_FLUSH, NULL, 0, NULL, 0);
+        run_for(&r, 20 * MS);
+    }
+    st = stats_of(n1);
+    T_EQ_INT((long long)(st.voice.frames_out - was.voice.frames_out), 50 * 400);
+    T_ASSERT((st.voice.datagrams_out - was.voice.datagrams_out) * 10u < 50u * 400u);
+    T_ASSERT(st.voice.bytes_out - was.voice.bytes_out > 1300000u); /* a client's connection may send 512 KiB/s */
+    T_EQ_INT((long long)stats_of(n2).voice.frames_in, 50 * 400);
+    T_EQ_INT(stats_of(n2).voice.tx_in, 400);
+    for (i = 0; i < 400; i++) {
+        t.tx = i + 1u;
+        t.session = 0x0001000000100000ull + i;
+        vc.hooks.voice(n1->c, V2SRV_VOICE_END, &t, 0, NULL, 0);
+    }
+    vc.hooks.voice(n1->c, V2SRV_VOICE_FLUSH, NULL, 0, NULL, 0);
+    run_for(&r, 4 * SEC);
+    T_EQ_INT(stats_of(n1).voice.tx_out, 0);
+    T_EQ_INT(stats_of(n2).voice.tx_in, 0);
+    rn_free(&r);
+}
+
+/* A controller with as many radios and antennas as there can be: more than
+ * one datagram has room for. */
+static void test_voice_wide(void)
+{
+    static v2srv_voice_place at[2][V2_MAX_SITES];
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    v2srv_config vc;
+    v2srv_voice_radio q[32];
+    v2srv_voice_tx t;
+    uint8_t info[VW_INFO_MAX];
+    unsigned i, f;
+    T_CASE("roles: 32 radios with 64 sites each arrive whole");
+    rn_init(&r, 52);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800); /* near the last site */
+    b = pilot(&r, n2, 1006, "EIN3", 53.60, -6.27, 118100); /* a radio without that site */
+    run_for(&r, 4 * SEC);
+    memset(&vc, 0, sizeof vc);
+    edge_voice_hooks(&vc);
+    memset(q, 0, sizeof q);
+    memset(&t, 0, sizeof t);
+    for (i = 0; i < V2_MAX_SITES; i++) {
+        at[0][i].lat = deg_lat(-34.0 + 0.1 * i); /* Australia */
+        at[0][i].lon = deg_lon(148.0);
+        at[0][i].alt_cm = 5000;
+        at[1][i] = at[0][i];
+    }
+    at[0][V2_MAX_SITES - 1].lat = deg_lat(53.4);
+    at[0][V2_MAX_SITES - 1].lon = deg_lon(-6.3);
+    for (i = 0; i < 32; i++) {
+        q[i].freq_khz = i == 31 ? 122800 : 118000 + 100 * i;
+        q[i].ground = 1;
+        q[i].nplaces = i == 31 ? V2_MAX_SITES : V2_MAX_SITES - 1;
+        q[i].place = at[i != 31];
+    }
+    t.tx = 77;
+    t.session = 0x0001000000100000ull;
+    t.kind = V2_ROLE_ATC;
+    t.label = "EIDW_W_CTR";
+    t.nradios = 32;
+    t.radio = q;
+    T_ASSERT(vw_info_put(info, sizeof info, &t) > TP_MAX_VOICE);
+    vc.hooks.voice(n1->c, V2SRV_VOICE_BEGIN, &t, 0, NULL, 0);
+    for (f = 0; f < 50; f++) {
+        v2_voice_audio au;
+        uint8_t fr[60], tail[V2_VOICE_TAIL_MAX];
+        size_t n;
+        memset(&au, 0, sizeof au);
+        say_frame(5, (uint16_t)f, fr);
+        au.seq = (uint16_t)f;
+        au.n = 1;
+        au.frame[0] = slice_make((const char *)fr, sizeof fr);
+        n = v2_voice_put_tail(tail, sizeof tail, &au);
+        vc.hooks.voice(n1->c, V2SRV_VOICE_FRAME, &t, 1, tail, n);
+        vc.hooks.voice(n1->c, V2SRV_VOICE_FLUSH, NULL, 0, NULL, 0);
+        run_for(&r, 20 * MS);
+    }
+    T_ASSERT(a->heard[5].frames >= 48); /* it travels by itself: the first frame may overtake it */
+    T_EQ_INT(b->heard[5].frames, 0);
+    T_EQ_INT((long long)stats_of(n2).voice.dropped_malformed, 0);
+    rn_free(&r);
+}
+
+/* ---- a hostile or broken edge --------------------------------------------------------------- */
+
+/* A VOICE frame straight from x to edge id, as if its voice.c had made it. */
+static int raw_voice(node *x, uint16_t id, uint8_t type, const uint8_t *body, size_t n)
+{
+    ctl_edge *e = x->c->edge;
+    v2srv_voice_out o;
+    size_t i;
+    for (i = 0; i < e->npeers; i++)
+        if (e->peers[i]->id == id && e->peers[i]->out != NULL && e->peers[i]->out->up) {
+            o.conn = e->peers[i]->out->conn;
+            o.type = type;
+            o.body = body;
+            o.len = n;
+            v2srv_voice_link(x->v, &o, 1);
+            return 0;
+        }
+    return -1;
+}
+
+static uint32_t inc_to(node *x, uint16_t id)
+{
+    ctl_edge *e = x->c->edge;
+    size_t i;
+    for (i = 0; i < e->npeers; i++)
+        if (e->peers[i]->id == id)
+            return plane_my_inc(e, e->peers[i]);
+    return 0;
+}
+
+static size_t raw_info(uint8_t *to, size_t cap, uint64_t session)
+{
+    v2srv_voice_place p;
+    v2srv_voice_radio q;
+    v2srv_voice_tx t;
+    memset(&q, 0, sizeof q);
+    memset(&t, 0, sizeof t);
+    p.lat = deg_lat(53.4);
+    p.lon = deg_lon(-6.3);
+    p.alt_cm = 100000;
+    q.freq_khz = 122800;
+    q.nplaces = 1;
+    q.place = &p;
+    t.session = session;
+    t.kind = V2_ROLE_PILOT;
+    t.label = "XXX1";
+    t.nradios = 1;
+    t.radio = &q;
+    return vw_info_put(to, cap, &t);
+}
+
+static void test_voice_hostile(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    ctl_stats st, was;
+    v2srv_stats vs;
+    uint8_t p[TP_MAX_VOICE], info[256];
+    size_t ni, i, n;
+    uint32_t inc;
+    unsigned tx;
+    T_CASE("roles: a client cannot put voice on a link's path");
+    rn_init(&r, 50);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    run_for(&r, 4 * SEC);
+    inc = inc_to(n2, 1);
+    ni = raw_info(info, sizeof info, 0x000200000000aaaaull);
+    T_ASSERT(ni > 0);
+    vw_head_put(p, inc, 1);
+    vw_rec_put(p + VW_HEAD, VW_INFO, 7, ni);
+    memcpy(p + VW_HEAD + VW_REC, info, ni);
+    n = VW_HEAD + VW_REC + ni;
+    {
+        uint8_t pk[V2_MAX_PACKET];
+        tp_addr to;
+        size_t k = tp_conn_voice(b->c->conn, sim_node_now(b->n), CTD_VOICE, p, n, pk, sizeof pk, &to);
+        T_ASSERT(k > 0);
+        sim_transmit(&r.sm, b->n, &to, pk, k);
+    }
+    run_for(&r, 100 * MS);
+    st = stats_of(n2);
+    T_EQ_INT((long long)st.voice.datagrams_in, 0);
+    T_EQ_INT(st.voice.tx_in, 0);
+    v2srv_get_stats(n2->v, &vs);
+    T_EQ_INT((long long)vs.voice_dropped[V2SRV_VDROP_MALFORMED], 1);
+
+    T_CASE("roles: broken voice from an edge");
+    was = stats_of(n1);
+    for (i = 0; i < n; i++) { /* cut anywhere */
+        uint8_t q[TP_MAX_VOICE];
+        memcpy(q, p, n);
+        if (i > VW_HEAD + VW_REC) /* a record whose info is cut, not the datagram */
+            vw_rec_put(q + VW_HEAD, VW_INFO, 7, i - VW_HEAD - VW_REC);
+        T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, q, i), 0);
+        run_for(&r, 1 * MS);
+    }
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.tx_in, 0);
+    T_EQ_INT((long long)(st.voice.dropped_malformed + st.voice.dropped_unknown - was.voice.dropped_malformed -
+                         was.voice.dropped_unknown), (long long)n - 1); /* VW_HEAD bytes alone are an empty datagram */
+    was = st;
+    vw_head_put(p, inc + 8u, 1); /* of a life that never was */
+    T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, p, n), 0);
+    vw_head_put(p, inc, 2);
+    T_EQ_INT(raw_voice(n2, 1, CTD_RELAY, p, n), 0); /* only a relay relays */
+    T_EQ_INT(raw_voice(n2, 1, 0x7f, p, n), 0);
+    run_for(&r, 100 * MS);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.tx_in, 0);
+    T_EQ_INT((long long)(st.voice.dropped_unknown - was.voice.dropped_unknown), 1);
+    T_EQ_INT((long long)(st.voice.dropped_malformed - was.voice.dropped_malformed), 2);
+    /* a frame that is none, of a transmission that is known */
+    T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, p, n), 0);
+    vw_rec_put(p + VW_HEAD, VW_ONE, 7, 5);
+    memset(p + VW_HEAD + VW_REC, 0xff, 5);
+    T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, p, VW_HEAD + VW_REC + 5u), 0);
+    run_for(&r, 100 * MS);
+    T_EQ_INT((long long)(stats_of(n1).voice.dropped_malformed - st.voice.dropped_malformed), 1);
+    T_EQ_INT(a->heard[1].frames, 0);
+
+    T_CASE("roles: an edge with too many transmissions, and one that sends too fast");
+    was = stats_of(n1);
+    for (i = 1; i <= 4500 + 2500; i++) {
+        tx = i <= 2500 ? (unsigned)i : (unsigned)i - 2500u; /* those again, or they are forgotten */
+        ni = raw_info(info, sizeof info, 0x000200000000bbbbull + tx);
+        vw_rec_put(p + VW_HEAD, VW_INFO, (uint16_t)(tx + 100u), ni);
+        memcpy(p + VW_HEAD + VW_REC, info, ni);
+        T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, p, VW_HEAD + VW_REC + ni), 0);
+        if (i % 50 == 0) /* 1,024 at once, then 1,000 a second */
+            run_for(&r, (i < 1000 || (i > 2500 && i <= 5000) ? 2 : 50) * MS);
+    }
+    run_for(&r, 100 * MS);
+    st = stats_of(n1);
+    T_EQ_INT(st.voice.tx_in, 4096);
+    T_ASSERT(st.voice.dropped_limit - was.voice.dropped_limit >= 400);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(stats_of(n1).voice.tx_in, 0); /* they said nothing */
+    was = stats_of(n1);
+    ni = raw_info(info, sizeof info, 0x000200000000cccc);
+    vw_rec_put(p + VW_HEAD, VW_INFO, 9, ni);
+    memcpy(p + VW_HEAD + VW_REC, info, ni);
+    T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, p, VW_HEAD + VW_REC + ni), 0);
+    for (tx = 0; tx < 500; tx++) { /* one transmission, 500 frames at once */
+        v2_voice_audio au;
+        uint8_t f[60], tail[V2_VOICE_TAIL_MAX];
+        memset(&au, 0, sizeof au);
+        say_frame(1, (uint16_t)tx, f);
+        au.seq = (uint16_t)tx;
+        au.n = 1;
+        au.frame[0] = slice_make((const char *)f, sizeof f);
+        n = v2_voice_put_tail(tail, sizeof tail, &au);
+        vw_rec_put(p + VW_HEAD, VW_ONE, 9, n);
+        memcpy(p + VW_HEAD + VW_REC, tail, n);
+        T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, p, VW_HEAD + VW_REC + n), 0);
+    }
+    run_for(&r, 100 * MS);
+    st = stats_of(n1);
+    T_ASSERT(st.voice.frames_in - was.voice.frames_in >= 25 && st.voice.frames_in - was.voice.frames_in < 60);
+    T_ASSERT(st.voice.dropped_limit - was.voice.dropped_limit > 400);
+    run_for(&r, 5 * SEC);
+    /* and the links live */
+    T_EQ_INT(stats_of(n1).peers_up, 1);
+    forget_all(&r);
+    say_for(&r, b, 1 * SEC);
+    T_EQ_INT(a->heard[1].frames, b->said);
+    rn_free(&r);
+}
+
+/* An observer with 32 radios of 64 antennas each, all on f; coupler: all but
+ * one of them receive, and that one repeats them on g. */
+static void many_radios(cl *t, double lat, uint32_t f, uint32_t g, int coupler)
+{
+    v2_site s[V2_MAX_SITES];
+    v2c_radio rd[32];
+    unsigned i, k;
+    memset(s, 0, sizeof s);
+    memset(rd, 0, sizeof rd);
+    for (i = 0; i < V2_MAX_SITES; i++) {
+        s[i].id = (uint8_t)(i + 1u);
+        s[i].ref = V2_SITE_MSL;
+        s[i].lat_e7 = (int32_t)((lat + 0.01 * i) * 1e7);
+        s[i].lon_e7 = -62700000;
+        s[i].height_ft = (int32_t)(100u + i);
+    }
+    T_EQ_INT(v2c_voice_sites(t->c, s, V2_MAX_SITES, sim_node_now(t->n)), 0);
+    for (i = 0; i < 32u; i++) {
+        rd[i].index = (uint8_t)i;
+        rd[i].freq_khz = coupler && i == 31u ? g : f;
+        rd[i].flags = !coupler ? V2_RADIO_TX : i == 31u ? V2_RADIO_TX : V2_RADIO_RX;
+        rd[i].group = coupler ? 1 : 0;
+        rd[i].nsites = V2_MAX_SITES;
+        for (k = 0; k < V2_MAX_SITES; k++)
+            rd[i].site[k] = (uint8_t)(k + 1u);
+    }
+    T_EQ_INT(v2c_voice_radios(t->c, rd, 32, sim_node_now(t->n)), 0);
+    t->on = coupler ? 1u << 31 : 0xffffffffu;
+}
+
+/* Pairs of places that an edge may look at in 10 ms: two buckets of 131,072
+ * and what they get in that time. At 2 ns each a millisecond at most. */
+#define WORK_10MS (2u * (131072u + 80000u))
+
+/* Runs for so long; the most work of an edge in 10 ms. */
+static unsigned long long most_work(rn *r, node *x, uint64_t us)
+{
+    unsigned long long was = stats_of(x).voice.work, most = 0;
+    uint64_t t;
+    for (t = 0; t < us; t += 10 * MS) {
+        unsigned long long now;
+        run_for(r, 10 * MS);
+        now = stats_of(x).voice.work;
+        most = now - was > most ? now - was : most;
+        was = now;
+    }
+    return most;
+}
+
+static void test_voice_work(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b, *c[5], *t[5];
+    ctl_stats st;
+    unsigned long long most;
+    int i, with;
+    for (with = 0; with < 2; with++) {
+        T_CASE(with ? "roles: five couple and five talk, with 64 antennas on each of 32 radios"
+                    : "roles: the same on a server without other edges");
+        rn_init(&r, 60);
+        n1 = add_node(&r, NK_AIO, 1, NULL);
+        n2 = with ? add_node(&r, NK_EDGE, 2, NULL) : n1;
+        run_for(&r, 2 * SEC);
+        a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 124650);
+        b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 124650);
+        for (i = 0; i < 5; i++) {
+            char nm[24];
+            snprintf(nm, sizeof nm, "C%d_OBS", i);
+            c[i] = add_client(&r, n1, 1010 + i, nm, V2_ROLE_OBSERVER);
+            snprintf(nm, sizeof nm, "T%d_OBS", i);
+            t[i] = add_client(&r, n1, 1020 + i, nm, V2_ROLE_OBSERVER);
+        }
+        run_for(&r, 3 * SEC);
+        for (i = 0; i < 5; i++) { /* out of reach of each other, and of b */
+            many_radios(c[i], -34.0 + i, 122800, 118100, 1);
+            many_radios(t[i], 10.0 + i, 122800, 0, 0);
+        }
+        if (with) /* edge 2 has a receiver on it that is out of reach too */
+            tune2(b, 124650, 122800, 0);
+        run_for(&r, 3 * SEC);
+        forget_all(&r);
+        for (i = 0; i < 5; i++)
+            talk(t[i]);
+        talk(a);
+        most = most_work(&r, n1, 3 * SEC);
+        for (i = 0; i < 5; i++)
+            hush(t[i]);
+        hush(a);
+        run_for(&r, 300 * MS);
+        st = stats_of(n1);
+        T_ASSERT(t[0]->said > 100);
+        if (!with) {
+            T_EQ_INT((long long)st.voice.work, 0); /* nobody to tell: nothing to look for */
+            T_EQ_INT((long long)st.voice.datagrams_out, 0);
+        } else {
+            if (verbose())
+                fprintf(stderr, "roles: at most %llu pairs in 10 ms, %llu answers without looking at all\n", most,
+                        st.voice.unsure);
+            T_EQ_INT((int)st.voice.own_couplers, 5);
+            T_ASSERT(most > 0 && most <= WORK_10MS);
+            T_EQ_INT(b->heard[0].frames, a->said); /* and nothing is missed */
+            T_EQ_INT(b->heard[0].wrong, 0);
+        }
+        rn_free(&r);
+    }
+}
+
+static ctl_peer *peer_of(node *x, uint16_t id)
+{
+    ctl_edge *e = x->c->edge;
+    size_t i;
+    for (i = 0; i < e->npeers; i++)
+        if (e->peers[i]->id == id)
+            return e->peers[i];
+    return NULL;
+}
+
+/* Edge x says that it has receivers in n cells of one channel, none of them in
+ * reach of Ireland. */
+static void say_cells(node *x, uint16_t to, uint32_t khz, unsigned n, uint8_t height)
+{
+    unsigned c = 0, la, lo;
+    buf b;
+    for (la = 0; la < 255u && c < n; la++)
+        for (lo = 0; lo < 255u && c < n; lo++) {
+            uint8_t e[VW_CELL];
+            vw_cell w;
+            if (la >= 80u && la <= 120u && (lo >= 220u || lo <= 30u))
+                continue;
+            if (c % 2500u == 0) {
+                buf_init(&b, CTL_MSG_MAX);
+                cw_u8(&b, PB_VOICE_SUBS);
+                cw_u16(&b, n - c < 2500u ? n - c : 2500u);
+            }
+            w.khz = khz;
+            w.lat = (uint8_t)la;
+            w.lon = (uint8_t)lo;
+            w.height = height;
+            vw_cell_put(e, &w);
+            cw_fix(&b, e, sizeof e);
+            if (++c % 2500u == 0 || c == n) {
+                plane_send(x->c->edge, peer_of(x, to), &b);
+                buf_free(&b);
+            }
+        }
+}
+
+static void test_voice_cells(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    ctl_stats st;
+    unsigned long long out, most;
+    unsigned cells;
+    int i;
+    T_CASE("roles: an edge with too many cells of one channel gets all of it, for a while");
+    rn_init(&r, 61);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 124650);
+    run_for(&r, 3 * SEC);
+    cells = stats_of(n1).voice.peer_cells;
+    say_cells(n2, 1, 122800, 1000, 20);
+    run_for(&r, 500 * MS);
+    T_EQ_INT((int)stats_of(n1).voice.peer_cells, (int)cells + 1000);
+    out = stats_of(n1).voice.frames_out;
+    say_for(&r, a, 500 * MS);
+    T_EQ_INT((long long)(stats_of(n1).voice.frames_out - out), 0); /* none of them can hear it */
+    talk(a);
+    say_cells(n2, 1, 122800, 32000, 21);
+    most = most_work(&r, n1, 1 * SEC);
+    for (i = 0; i < 5; i++) {
+        unsigned long long m;
+        say_cells(n2, 1, 122800, 32000, (uint8_t)(22 + i));
+        m = most_work(&r, n1, 200 * MS);
+        most = m > most ? m : most;
+    }
+    hush(a);
+    run_for(&r, 300 * MS);
+    st = stats_of(n1);
+    T_EQ_INT((int)st.voice.peer_cells, (int)cells + 1); /* the channel, anywhere */
+    T_ASSERT(most <= WORK_10MS);
+    T_ASSERT(st.voice.frames_out - out > 70); /* in doubt it is sent */
+    out = st.voice.frames_out;
+    say_for(&r, a, 500 * MS);
+    T_ASSERT(stats_of(n1).voice.frames_out - out >= 24);
+    /* few again: exact again, once all of them were said again */
+    for (i = 0; i < 10; i++) {
+        run_for(&r, 55 * SEC);
+        say_cells(n2, 1, 122800, 100, 21);
+    }
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((int)stats_of(n1).voice.peer_cells, (int)cells + 100);
+    out = stats_of(n1).voice.frames_out;
+    say_for(&r, a, 500 * MS);
+    T_EQ_INT((long long)(stats_of(n1).voice.frames_out - out), 0);
+    tune(b, 122800);
+    run_for(&r, 2 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 500 * MS);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    rn_free(&r);
+}
+
+static void say_coupler(node *x, uint16_t to, uint64_t session, uint32_t khz)
+{
+    v2srv_voice_place at;
+    v2srv_voice_radio q[2];
+    uint8_t body[VW_RADIOS_MAX];
+    size_t len;
+    buf b;
+    memset(q, 0, sizeof q);
+    at.lat = deg_lat(53.4);
+    at.lon = deg_lon(-6.3);
+    at.alt_cm = 3000;
+    q[0].freq_khz = khz;
+    q[1].freq_khz = khz + 1000u;
+    q[0].flags = q[1].flags = V2SRV_VOICE_RX | V2SRV_VOICE_TX;
+    q[0].group = q[1].group = q[0].ground = q[1].ground = 1;
+    q[0].nplaces = q[1].nplaces = 1;
+    q[0].place = q[1].place = &at;
+    len = vw_radios_put(body, sizeof body, q, 2);
+    buf_init(&b, CTL_MSG_MAX);
+    cw_u8(&b, PB_VOICE_COUPLE);
+    cw_u64(&b, session);
+    cw_fix(&b, body, len);
+    plane_send(x->c->edge, peer_of(x, to), &b);
+    buf_free(&b);
+}
+
+/* A controller with a station for each of its two frequencies, 4 degrees apart. */
+static cl *coupling(rn *r, node *at, int cid)
+{
+    cl *t = add_client(r, at, cid, "EISN_CTR", V2_ROLE_ATC);
+    run_for(r, 2 * SEC);
+    fly(t, 53.4, -6.3, 0.0, 0.0);
+    return t;
+}
+
+static void couple(cl *t)
+{
+    v2_msg m;
+    v2_site site[2];
+    v2c_radio rd[2];
+    v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+    m.u.atc_config.facility = 5;
+    m.u.atc_config.range_nm = 150;
+    m.u.atc_config.nfreq = 2;
+    m.u.atc_config.freq_khz[0] = 124650;
+    m.u.atc_config.freq_khz[1] = 132150;
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+    memset(site, 0, sizeof site);
+    site[0].id = 1;
+    site[0].ref = V2_SITE_AGL;
+    site[0].lat_e7 = 534000000;
+    site[0].lon_e7 = -63000000;
+    site[0].height_ft = 100;
+    site[1] = site[0];
+    site[1].id = 2;
+    site[1].lat_e7 = 574000000;
+    T_EQ_INT(v2c_voice_sites(t->c, site, 2, sim_node_now(t->n)), 0);
+    memset(rd, 0, sizeof rd);
+    rd[0].freq_khz = 124650;
+    rd[1].freq_khz = 132150;
+    rd[1].index = 1;
+    rd[0].flags = rd[1].flags = RXTX;
+    rd[0].group = rd[1].group = 1;
+    rd[0].nsites = rd[1].nsites = 1;
+    rd[0].site[0] = 1;
+    rd[1].site[0] = 2;
+    T_EQ_INT(v2c_voice_radios(t->c, rd, 2, sim_node_now(t->n)), 0);
+}
+
+/* 32 radios on as many channels, each with the same 64 antennas; or, for a
+ * station that couples, receivers in 31 groups and the transmitter of one. */
+static void wide_radios(v2srv_voice_radio *q, v2srv_voice_place *at, double lat, int coupler)
+{
+    unsigned i;
+    memset(q, 0, 32u * sizeof *q);
+    for (i = 0; i < 64u; i++) {
+        at[i].lat = deg_lat(lat + 0.01 * i);
+        at[i].lon = deg_lon(-6.27);
+        at[i].alt_cm = (int32_t)(3000u + 15240u * i); /* a height of its own each: distances are not in the cache */
+    }
+    for (i = 0; i < 32u; i++) {
+        q[i].freq_khz = 118000u + 25u * i;
+        q[i].ground = 1;
+        q[i].flags = coupler ? V2SRV_VOICE_RX | V2SRV_VOICE_TX : 0u;
+        q[i].group = coupler ? (uint8_t)(1u + i / 2u) : 0u;
+        q[i].nplaces = 64;
+        q[i].place = at;
+    }
+}
+
+static void test_voice_worst(void)
+{
+    rn r;
+    node *n1, *n2;
+    ctl_stats st;
+    v2srv_voice_radio q[32];
+    v2srv_voice_place at[64];
+    v2srv_voice_tx t;
+    unsigned long long work;
+    unsigned i, round;
+    long long t0, took = 0, most_us = 0, taken_us = 0;
+    T_CASE("roles: the most that users and another edge can give an edge to look at");
+    rn_init(&r, 67);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 3 * SEC);
+    for (i = 0; i < 32; i++) {
+        say_cells(n2, 1, 118000u + 25u * i, 1000, (uint8_t)(1 + i));
+        run_for(&r, 20 * MS);
+    }
+    wide_radios(q, at, -60.0, 1);
+    for (i = 0; i < 256; i++) {
+        uint8_t body[VW_RADIOS_MAX];
+        size_t len = vw_radios_put(body, sizeof body, q, 32);
+        buf b;
+        buf_init(&b, CTL_MSG_MAX);
+        cw_u8(&b, PB_VOICE_COUPLE);
+        cw_u64(&b, 0x0002000000100000ull + i);
+        cw_fix(&b, body, len);
+        plane_send(n2->c->edge, peer_of(n2, 1), &b);
+        buf_free(&b);
+        if (i % 16 == 15)
+            run_for(&r, 50 * MS);
+        if (i % 16 == 0 && i > 0) {
+            t0 = loop_now_us();
+            run_for(&r, 1 * MS);
+            t0 = loop_now_us() - t0;
+            taken_us = t0 > taken_us ? t0 : taken_us;
+        }
+    }
+    for (i = 0; i < 300; i++) {
+        t0 = loop_now_us();
+        run_for(&r, 10 * MS);
+        t0 = loop_now_us() - t0;
+        taken_us = t0 > taken_us ? t0 : taken_us;
+    }
+    st = stats_of(n1);
+    T_EQ_INT((int)st.voice.peer_couplers, 256);
+    T_ASSERT(st.voice.peer_cells >= 32000);
+    wide_radios(q, at, 53.42, 0);
+    memset(&t, 0, sizeof t);
+    t.kind = V2_ROLE_ATC;
+    t.label = "EIDW_CTR";
+    t.nradios = 32;
+    t.radio = q;
+    work = st.voice.work;
+    for (round = 0; round < 3; round++) { /* 300 at the same moment, and all of them again a second later */
+        t0 = loop_now_us();
+        for (i = 0; i < 300; i++) {
+            t.tx = i + 1u;
+            t.session = 0x0001000000100000ull + i;
+            n1->vc.hooks.voice(n1->vc.hooks.ud, round == 0 ? V2SRV_VOICE_BEGIN : V2SRV_VOICE_PLACE, &t, 0, NULL, 0);
+        }
+        t0 = loop_now_us() - t0;
+        took = t0 > took ? t0 : took;
+        T_ASSERT(stats_of(n1).voice.work - work <= 131072u);
+        T_EQ_INT(stats_of(n1).peers_up, 1);
+        for (i = 0; i < 100; i++) { /* and everything changes all the time */
+            unsigned long long w = stats_of(n1).voice.work;
+            if (i % 10 == 0)
+                say_cells(n2, 1, 118000u + 25u * (i / 10u), 1000, (uint8_t)(100u + i + round));
+            t0 = loop_now_us();
+            run_for(&r, 10 * MS);
+            t0 = loop_now_us() - t0;
+            most_us = t0 > most_us ? t0 : most_us;
+            T_ASSERT(stats_of(n1).voice.work - w <= WORK_10MS);
+        }
+        work = stats_of(n1).voice.work;
+    }
+    st = stats_of(n1);
+    T_ASSERT(st.voice.unsure > 500);
+    T_EQ_INT((int)stats_of(n2).voice.tx_in, 300); /* 390 KB of places got there, and the link lives */
+    if (verbose())
+        fprintf(stderr, "roles: at most: 300 begin in %.2f ms, 10 ms take %.2f ms, with stations that couple %.2f ms\n",
+                (double)took / 1e3, (double)most_us / 1e3, (double)taken_us / 1e3);
+    for (i = 0; i < 300; i++) { /* in doubt all of them go there */
+        t.tx = i + 1u;
+        t.session = 0x0001000000100000ull + i;
+        n1->vc.hooks.voice(n1->vc.hooks.ud, V2SRV_VOICE_END, &t, 0, NULL, 0);
+    }
+    T_EQ_INT((int)stats_of(n1).voice.tx_out, 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(stats_of(n1).peers_up, 1);
+    rn_free(&r);
+}
+
+static void test_voice_couplers(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *ctr;
+    unsigned i;
+    T_CASE("roles: one edge with more coupling stations than it may have");
+    rn_init(&r, 62);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.4, -6.3, 124650);
+    b = pilot(&r, n1, 1005, "BAW2", 57.4, -6.3, 132150);
+    run_for(&r, 2 * SEC);
+    for (i = 0; i < 5000; i++) {
+        say_coupler(n2, 1, 0x0002000000100000ull + i, 118000);
+        if (i % 500 == 0)
+            run_for(&r, 50 * MS);
+    }
+    run_for(&r, 2 * SEC);
+    T_EQ_INT((int)stats_of(n1).voice.peer_couplers, 256);
+    ctr = coupling(&r, n1, 1006); /* one here has its place */
+    couple(ctr);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((int)stats_of(n1).voice.own_couplers, 1);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    say_coupler(n3, 1, 0x0003000000100000ull, 118000); /* and one of another edge */
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((int)stats_of(n1).voice.peer_couplers, 257);
+    T_EQ_INT(stats_of(n1).peers_up, 2);
+    rn_free(&r);
+}
+
+static void test_voice_couple_move(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *ctr;
+    int i, silent = 0;
+    T_CASE("roles: a coupling controller goes on at another edge, and the old one keeps its session");
+    rn_init(&r, 63);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n3, 1004, "EIN1", 53.4, -6.3, 124650);
+    b = pilot(&r, n2, 1005, "BAW2", 57.4, -6.3, 132150);
+    ctr = coupling(&r, n2, 1006);
+    couple(ctr);
+    run_for(&r, 3 * SEC);
+    forget_all(&r);
+    say_for(&r, a, 1 * SEC);
+    T_EQ_INT(b->heard[0].frames, a->said);
+    g_cut_a = &ctr->n->addr; /* edge 2 loses it, and the core that would tell of its move */
+    g_cut_b = &n2->addr;
+    g_cut_c = &n1->addr;
+    g_cut_d = &n2->addr;
+    r.sm.pass = cut_pass;
+    for (i = 0; i < 40 && ctr->resumed == 0; i++)
+        run_for(&r, 1 * SEC);
+    T_EQ_INT(ctr->resumed, 1);
+    couple(ctr);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((int)stats_of(n2).voice.own_couplers, 1); /* two edges say it */
+    T_EQ_INT((int)stats_of(n2).voice.peer_couplers, 1);
+    for (i = 0; i < 20; i++) {
+        forget_all(&r);
+        say_for(&r, a, 700 * MS);
+        silent += b->heard[0].frames < a->said;
+        T_EQ_INT(b->heard[0].twice, 0);
+    }
+    T_ASSERT(silent <= 1); /* the change itself */
+    T_EQ_INT((int)stats_of(n2).voice.own_couplers, 0);
+    T_EQ_INT((int)stats_of(n2).voice.peer_couplers, 1);
+    r.sm.pass = NULL;
+    g_cut_a = g_cut_b = g_cut_c = g_cut_d = NULL;
+    rn_free(&r);
+}
+
+static void test_voice_begins(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    v2srv_stats was, vs;
+    unsigned d, k, sess = 0;
+    uint16_t number = 0;
+    T_CASE("roles: an edge that begins without end, each time another session under the same number");
+    rn_init(&r, 64);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    run_for(&r, 4 * SEC);
+    v2srv_get_stats(n1->v, &was);
+    for (d = 0; d < 1000; d++) {
+        uint8_t p[TP_MAX_VOICE], info[256], f[60], tail[V2_VOICE_TAIL_MAX];
+        size_t len = VW_HEAD, ni, nt;
+        vw_head_put(p, inc_to(n2, 1), ++number);
+        for (k = 0; k < 7; k++) {
+            v2_voice_audio au;
+            ni = raw_info(info, sizeof info, 0x0002000000010000ull + ++sess);
+            memset(&au, 0, sizeof au);
+            say_frame(1, 1, f);
+            au.seq = 1;
+            au.n = 1;
+            au.frame[0] = slice_make((const char *)f, sizeof f);
+            nt = v2_voice_put_tail(tail, sizeof tail, &au);
+            if (len + 2u * VW_REC + ni + nt > sizeof p - 3u)
+                break;
+            vw_rec_put(p + len, VW_INFO, 7, ni);
+            memcpy(p + len + VW_REC, info, ni);
+            len += VW_REC + ni;
+            vw_rec_put(p + len, VW_ONE, 7, nt);
+            memcpy(p + len + VW_REC, tail, nt);
+            len += VW_REC + nt;
+        }
+        T_EQ_INT(raw_voice(n2, 1, CTD_VOICE, p, len), 0);
+        if (d % 40 == 39)
+            run_for(&r, 1 * MS);
+    }
+    run_for(&r, 100 * MS);
+    v2srv_get_stats(n1->v, &vs);
+    T_ASSERT(sess > 4000);
+    T_ASSERT(vs.voice_transmissions - was.voice_transmissions > 0);
+    T_ASSERT(vs.voice_transmissions - was.voice_transmissions <= 1024 + 200); /* 1,000 a second */
+    T_ASSERT(stats_of(n1).voice.dropped_limit > 2500);
+    run_for(&r, 5 * SEC);
+    forget_all(&r); /* what is honest gets through again */
+    say_for(&r, b, 1 * SEC);
+    T_EQ_INT(a->heard[1].frames, b->said);
+    rn_free(&r);
+}
+
+/* A supervisor at edge x decides about t, wherever t is. */
+static void mute(node *x, const cl *t, uint32_t minutes)
+{
+    v2_msg m;
+    buf b;
+    v2_msg_init(&m, V2_MSG_VOICE_MUTE);
+    m.u.voice_mute.session = t->session;
+    m.u.voice_mute.minutes = minutes;
+    buf_init(&b, V2_MSG_MAX + 64u);
+    T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+    if (v2srv_has_session(x->v, t->session))
+        T_EQ_INT(v2srv_route_in(x->v, t->session, 0, (const uint8_t *)b.p, b.len), 0);
+    else
+        T_EQ_INT(x->vc.hooks.route(x->vc.hooks.ud, t->session, (const uint8_t *)b.p, b.len), 0);
+    buf_free(&b);
+}
+
+/* How many of t's words a heard, of 100. */
+static unsigned hears(rn *r, const cl *a, cl *t)
+{
+    forget_all(r);
+    say_for(r, t, 1 * SEC);
+    return t->said > 0 ? a->heard[t->idx].frames * 100u / t->said : 0;
+}
+
+static void say_mute(node *x, uint16_t to, uint32_t cid, uint32_t version, uint16_t by, uint32_t left, uint32_t keep)
+{
+    uint8_t e[VW_MUTE];
+    vw_mute w;
+    buf b;
+    w.cid = cid;
+    w.version = version;
+    w.by = by;
+    w.left_s = left;
+    w.keep_s = keep;
+    vw_mute_put(e, &w);
+    buf_init(&b, CTL_MSG_MAX);
+    cw_u8(&b, PB_VOICE_MUTE);
+    cw_u16(&b, 1);
+    cw_fix(&b, e, sizeof e);
+    plane_send(x->c->edge, peer_of(x, to), &b);
+    buf_free(&b);
+}
+
+static void test_voice_mutes(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *b, *b2, *b3;
+    unsigned i;
+    unsigned long long was;
+    T_CASE("roles: a mute goes with the account, to every edge");
+    rn_init(&r, 65);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    b = pilot(&r, n2, 1005, "EIN2", 53.60, -6.27, 122800);
+    run_for(&r, 4 * SEC);
+    T_EQ_INT((int)hears(&r, a, b), 100);
+    mute(n1, b, 30);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((int)hears(&r, a, b), 0);
+    T_EQ_INT((int)stats_of(n1).voice.mutes, 1);
+    T_EQ_INT((int)stats_of(n2).voice.mutes, 1);
+    T_EQ_INT((int)stats_of(n3).voice.mutes, 1);
+    b2 = pilot(&r, n3, 1005, "EIN22", 53.61, -6.27, 122800); /* another login, on another edge */
+    run_for(&r, 3 * SEC);
+    T_EQ_INT((int)hears(&r, a, b2), 0);
+    node_crash(n3); /* and one that comes back knows it */
+    run_for(&r, 8 * SEC);
+    node_restart(n3);
+    run_for(&r, 8 * SEC);
+    T_EQ_INT((int)stats_of(n3).voice.mutes, 1);
+    b3 = pilot(&r, n3, 1005, "EIN23", 53.62, -6.27, 122800);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT((int)hears(&r, a, b3), 0);
+    ctl_drain(n2->c); /* it moves */
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(b->resumed, 1);
+    T_EQ_INT((int)hears(&r, a, b), 0);
+
+    T_CASE("roles: a mute is lifted everywhere, and an edge that was away does not bring it back");
+    g_cut_a = &n1->addr;
+    g_cut_b = &n3->addr;
+    r.sm.pass = cut_pass;
+    run_for(&r, 1 * SEC);
+    if (!v2srv_has_session(n1->v, b->session))
+        b = b2; /* the one that edge 1 has decides for all of them */
+    T_ASSERT(v2srv_has_session(n1->v, b->session));
+    mute(n1, b, 0);
+    run_for(&r, 40 * SEC);
+    g_cut_a = g_cut_b = NULL;
+    r.sm.pass = NULL;
+    run_for(&r, 40 * SEC);
+    T_EQ_INT((int)(stats_of(n1).voice.mutes + stats_of(n2).voice.mutes + stats_of(n3).voice.mutes), 0);
+    T_EQ_INT((int)hears(&r, a, b), 100);
+    T_EQ_INT((int)hears(&r, a, b2), 100);
+    T_EQ_INT((int)hears(&r, a, b3), 100);
+
+    T_CASE("roles: a mute runs out on all edges at the same time");
+    mute(n1, b3, 1);
+    run_for(&r, 55 * SEC);
+    T_EQ_INT((int)hears(&r, a, b), 0);
+    T_EQ_INT((int)hears(&r, a, b3), 0);
+    run_for(&r, 3500 * MS);
+    T_EQ_INT((int)(stats_of(n1).voice.mutes + stats_of(n2).voice.mutes + stats_of(n3).voice.mutes), 0);
+    T_EQ_INT((int)hears(&r, a, b), 100);
+    T_EQ_INT((int)hears(&r, a, b3), 100);
+
+    T_CASE("roles: the newest decision holds");
+    say_mute(n3, 1, 1005, 0xfffffff0u, 3, 600, 1200); /* far from what was: still another decision */
+    run_for(&r, 200 * MS);
+    i = stats_of(n1).voice.mutes;
+    say_mute(n3, 1, 77, 5, 3, 600, 1200);
+    run_for(&r, 200 * MS);
+    T_EQ_INT((int)stats_of(n1).voice.mutes, (int)i + 1);
+    say_mute(n3, 1, 77, 4, 9, 0, 1200); /* older */
+    say_mute(n3, 1, 77, 5, 2, 0, 1200); /* the same number, by a lower edge */
+    run_for(&r, 200 * MS);
+    T_EQ_INT((int)stats_of(n1).voice.mutes, (int)i + 1);
+    say_mute(n3, 1, 77, 5, 4, 0, 1200);
+    run_for(&r, 200 * MS);
+    T_EQ_INT((int)stats_of(n1).voice.mutes, (int)i);
+    say_mute(n3, 1, 77, 0x80000004u, 3, 600, 1200); /* half way round is still newer */
+    run_for(&r, 200 * MS);
+    T_EQ_INT((int)stats_of(n1).voice.mutes, (int)i + 1);
+    say_mute(n3, 1, 77, 3, 3, 0, 1200); /* and on, across zero */
+    run_for(&r, 200 * MS);
+    T_EQ_INT((int)stats_of(n1).voice.mutes, (int)i);
+    was = stats_of(n1).voice.dropped_malformed;
+    say_mute(n3, 1, 0, 1, 3, 60, 60);
+    say_mute(n3, 1, 0x80000000u, 1, 3, 60, 60);
+    say_mute(n3, 1, 78, 1, 3, 61, 60);
+    say_mute(n3, 1, 78, 1, 3, 1, 65535u * 60u + 1u);
+    run_for(&r, 200 * MS);
+    T_EQ_INT((long long)(stats_of(n1).voice.dropped_malformed - was), 4);
+
+    T_CASE("roles: more mutes than there is room for");
+    was = stats_of(n1).voice.dropped_limit;
+    for (i = 0; i < 5000; i++) {
+        say_mute(n3, 1, 100000u + i, 1, 3, 3000, 3000);
+        if (i % 500 == 499)
+            run_for(&r, 100 * MS);
+    }
+    run_for(&r, 3 * SEC);
+    i = stats_of(n1).voice.mutes; /* with those that were lifted: 4,096 */
+    T_ASSERT(i > 4090 && i <= 4096);
+    T_ASSERT(stats_of(n1).voice.dropped_limit - was >= 900);
+    mute(n3, a, 5); /* a decision of our own has room */
+    run_for(&r, 1 * SEC);
+    T_ASSERT(stats_of(n1).voice.mutes >= i && stats_of(n1).voice.mutes <= 4096);
+    T_EQ_INT((int)hears(&r, b, a), 0);
+    rn_free(&r);
+}
+
+static void test_voice_stop(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a;
+    T_CASE("roles: a server that stops waits only when somebody can take its clients");
+    rn_init(&r, 66);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    run_for(&r, 2 * SEC);
+    a = pilot(&r, n1, 1004, "EIN1", 53.42, -6.27, 122800);
+    (void)add_node(&r, NK_RELAY, 9, NULL);
+    run_for(&r, 4 * SEC);
+    T_EQ_INT(v2c_online(a->c), 1);
+    T_EQ_INT(stats_of(n1).relays_up, 1);
+    T_EQ_INT((int)ctl_to_move(n1->c), 0); /* a relay cannot */
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 4 * SEC);
+    T_EQ_INT((int)ctl_to_move(n1->c), 1);
+    ctl_drain(n2->c); /* nor an edge that stops itself */
+    run_for(&r, 2 * SEC);
+    T_EQ_INT((int)ctl_to_move(n1->c), 0);
+    rn_free(&r);
+}
+
+void suite_roles_voice(void)
+{
+    log_set_level(verbose() ? LOG_INFO : LOG_ERROR);
+    run_case("voice_edges", test_voice_edges);
+    run_case("voice_loss", test_voice_loss);
+    run_case("voice_relay", test_voice_relay);
+    run_case("voice_old", test_voice_old);
+    run_case("voice_failures", test_voice_failures);
+    run_case("voice_link", test_voice_link);
+    run_case("voice_drain", test_voice_drain);
+    run_case("voice_coupling", test_voice_coupling);
+    run_case("voice_many", test_voice_many);
+    run_case("voice_wide", test_voice_wide);
+    run_case("voice_hostile", test_voice_hostile);
+    run_case("voice_work", test_voice_work);
+    run_case("voice_worst", test_voice_worst);
+    run_case("voice_cells", test_voice_cells);
+    run_case("voice_couplers", test_voice_couplers);
+    run_case("voice_couple_move", test_voice_couple_move);
+    run_case("voice_begins", test_voice_begins);
+    run_case("voice_mutes", test_voice_mutes);
+    run_case("voice_stop", test_voice_stop);
     log_set_level(LOG_INFO);
 }

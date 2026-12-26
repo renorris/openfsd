@@ -7,8 +7,11 @@
 
 #include "ctl/internal.h"
 
+typedef struct ctl_voice ctl_voice;
+
 struct ctl_edge {
     ctl *c;
+    ctl_voice *voice;            /* NULL: no voice here */
     v2srv *v;
     world *w;
     int remote_core;             /* logins, plans and sectors go to the core */
@@ -39,6 +42,7 @@ struct ctl_edge {
     ctl_peer *peers[CTL_MAX_PEERS];
     size_t npeers;
     uint32_t dir_serial;
+    const ctl_link *rx_link;     /* what is being read came on it */
     /* aircraft of other edges */
     ctl_rent *rents;
     uint32_t nrents, caprents;
@@ -78,5 +82,25 @@ void plane_free(ctl_edge *e);
 void plane_dump(ctl_edge *e);
 /* The relay's directory check: is key the registered key of node id? */
 int plane_dir_key_ok(ctl_edge *e, uint16_t id, const uint8_t key[32]);
+/* What voice.c needs of the data plane. */
+int plane_alive(const ctl_peer *p);
+uint32_t plane_my_inc(ctl_edge *e, const ctl_peer *p);
+ctl_peer *plane_from(ctl_edge *e, ctl_link *l, uint16_t relayed_src); /* whose link it is; NULL: nobody's */
+void plane_send(ctl_edge *e, ctl_peer *p, const buf *inner);          /* one reliable message */
+ctl_link *plane_voice_link(ctl_edge *e, const ctl_peer *p);           /* where voice for p goes now; NULL: nowhere */
+int plane_voice_deaf(const ctl_peer *p);                              /* its link says that it takes no voice */
+
+/* voice.c */
+void edge_voice_hooks(v2srv_config *vc);
+void edge_voice_attach(ctl_edge *e);
+void edge_voice_free(ctl_edge *e);
+void edge_voice_tick(ctl_edge *e, uint64_t now_us);
+void edge_voice_tx_reset(ctl_edge *e, ctl_peer *p);
+void edge_voice_rx_reset(ctl_edge *e, ctl_peer *p);
+void edge_voice_on_msg(ctl_edge *e, ctl_peer *p, unsigned type, cr *r);
+int edge_voice_ack(ctl_peer *p, uint32_t *got, uint32_t *lost); /* 1: say it */
+int edge_voice_ack_due(const ctl_peer *p);
+void edge_voice_on_ack(ctl_peer *p, uint32_t got, uint32_t lost);
+void edge_voice_stats(const ctl_edge *e, ctl_voice_stats *st);
 
 #endif

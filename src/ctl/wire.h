@@ -10,11 +10,14 @@
  *
  * Connections. A role opens a connection with a hello in Noise message 1:
  *
- *     "OFCT" u8 version(1) u8 role u8 link u16 id u64 incarnation
+ *     "OFCT" u8 version(1) u8 role u8 link u16 id u64 incarnation u32 caps
  *
  * role: CTL_ROLE_* of the connecting node; link: CTL_LINK_* (what the
  * connection is for); id: its edge (or relay) number; incarnation: random
- * per process start, so a peer can tell a restart from a reconnect.
+ * per process start, so a peer can tell a restart from a reconnect; caps:
+ * CTL_CAP_*, what it takes on this connection. The other end answers with its
+ * own caps in Noise message 2: u32 caps. Neither end needs them: an older one
+ * leaves them out and does not look at them, and both then count as 0.
  *
  * Reliable messages are `u8 type || fields`; integers are big-endian,
  * strings are u16 length + bytes, byte strings likewise. A reader that
@@ -31,7 +34,9 @@
 #include "core/buf.h"
 
 #define CTL_VERSION 1u
-#define CTL_HELLO_LEN 17u
+#define CTL_HELLO_LEN 21u
+#define CTL_HELLO_MIN 17u  /* without caps */
+#define CTL_CAPS_LEN 4u    /* the answer */
 #define CTL_MSG_MAX 16000u /* one reliable message (below TP_MAX_MESSAGE) */
 
 enum { CTL_ROLE_EDGE = 1, CTL_ROLE_RELAY = 2, CTL_ROLE_CORE = 3, CTL_ROLE_CANARY = 4 };
@@ -41,15 +46,22 @@ enum {
     CTL_LINK_RELAY = 3  /* edge -> relay: the data plane through a relay */
 };
 
+/* VOICE frames (transport.h): sent only when both ends say this, since an
+ * older one closes the connection that brings one. */
+#define CTL_CAP_VOICE 0x01u
+
 typedef struct {
     uint8_t role, link;
     uint16_t id;
     uint64_t inc;
+    uint32_t caps;
 } ctl_hello;
 
 size_t ctl_hello_encode(const ctl_hello *h, uint8_t *out, size_t cap);
 /* 0, or -1 if it is not a control-plane hello. */
 int ctl_hello_decode(const uint8_t *p, size_t n, ctl_hello *h);
+void ctl_caps_encode(uint32_t caps, uint8_t out[CTL_CAPS_LEN]);
+uint32_t ctl_caps_decode(const uint8_t *p, size_t n); /* 0: none said */
 
 /* ---- message types ------------------------------------------------------------ */
 
@@ -118,17 +130,34 @@ enum {
     PB_ACK = 84,       /* nothing: carries the cumulative ack */
     PB_NAME = 85,      /* u64 session, u8 kind, str label: who a session is that the next PB_ROUTE is from or
                         * about and the receiver has no PB_BIND for (an older edge ignores it) */
-    PB_SLOW = 86       /* u32 handle, i32 pressure altitude minus altitude, u8 terrain known, i32 terrain: one of
+    PB_SLOW = 86,      /* u32 handle, i32 pressure altitude minus altitude, u8 terrain known, i32 terrain: one of
                         * them changed (an older edge ignores the message, or stops before the terrain) */
+    /* voice (vwire.h, voice.c); an older edge ignores all three */
+    PB_VOICE_SUBS = 87,/* u16 n, n x (u24 channel_khz, u8 lat cell, u8 lon cell, u8 height): where the sender has
+                        * receivers. Cells as below; height: no receiver is above it, in 500 ft, 0: none left,
+                        * 255: any height. Cell 255, 255: anywhere. Channel 0: every channel. Said again within
+                        * a minute; what is not said for three is forgotten */
+    PB_VOICE_COUPLE = 88, /* u64 session, radios: a session of the sender that couples them; no radio: it does no
+                        * longer */
+    PB_VOICE_TX = 89,  /* u16 tx, info: what does not fit in a CTD_VOICE */
+    PB_VOICE_MUTE = 90 /* u16 n, n x (u32 cid, u32 version, u16 by, u32 left_s, u32 keep_s): accounts that a
+                        * supervisor muted, for left_s seconds from now, 0: lifted. The newest decision about an
+                        * account holds: the higher version (serial numbers, RFC 1982), and of equal ones the
+                        * higher by, the edge that decided. Kept for keep_s seconds, as long as an older one could
+                        * still be running anywhere. Told by the edge that decided, and by every edge, all it
+                        * knows, to one that begins anew */
 };
 
 /* Datagram types on control-plane connections. */
 enum {
     CTD_STATE = 0x10,  /* u32 inc32, u32 pkt, v2 STATE body (handles are the sender's per-peer handles) */
-    CTD_ACK = 0x11,    /* u32 inc32 (acker), u32 for_inc32, u32 highest, u64 mask, u32 e2e_ack */
+    CTD_ACK = 0x11,    /* u32 inc32 (acker), u32 for_inc32, u8 any, u32 highest, u64 mask, u32 e2e_ack; from an edge
+                        * that got CTD_VOICE also: u32 received, u32 lost of them */
     CTD_PING = 0x12,   /* u32 inc32, u32 id, u64 t_us */
     CTD_PONG = 0x13,   /* u32 inc32, u32 id, u64 t_us (echoed), u64 t_remote_us */
-    CTD_RELAY = 0x14   /* u16 edge, u8 inner type, inner body */
+    CTD_RELAY = 0x14,  /* u16 edge, u8 inner type, inner body */
+    CTD_VOICE = 0x15   /* u32 inc32, u16 number, records (vwire.h). In a VOICE frame of the transport, not in a
+                        * DATAGRAM, and so is the CTD_RELAY around one */
 };
 
 enum { CTL_SES_UP = 1, CTL_SES_DOWN = 2, CTL_SES_UPDATE = 3, CTL_SES_HELD = 4 };

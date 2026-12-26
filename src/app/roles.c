@@ -344,6 +344,11 @@ void roles_drain(roles *r)
         ctl_drain(r->c);
 }
 
+size_t roles_to_move(roles *r)
+{
+    return r && r->c && (r->o.role == ROLE_EDGE || r->o.role == ROLE_ALL) ? ctl_to_move(r->c) : 0;
+}
+
 ctl *roles_ctl(roles *r) { return r ? r->c : NULL; }
 
 void roles_tick(roles *r, long long now_ms)
@@ -376,6 +381,31 @@ void roles_metrics_cb(void *ctx, buf *out)
 
 /* ---- relay ------------------------------------------------------------------------------------ */
 
+typedef struct {
+    ctl *c;
+    tp_driver *drv;
+} relay_voice;
+
+static void relay_voice_out(void *ud, const v2srv_voice_out *o, size_t n)
+{
+    relay_voice *rv = ud;
+    uint64_t now = tp_driver_now();
+    size_t i;
+    for (i = 0; rv->drv != NULL && i < n; i++) {
+        tp_voice_to to;
+        to.conn = o[i].conn;
+        to.head_len = 0;
+        tp_driver_voice_fan(rv->drv, now, o[i].type, &to, 1, o[i].body, o[i].len);
+    }
+}
+
+static void relay_round(void *ud, tp_driver *d, uint64_t now)
+{
+    (void)d;
+    (void)now;
+    ctl_voice_flush(((relay_voice *)ud)->c);
+}
+
 int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypair *key, const char *public_host,
                      unsigned id, volatile sig_atomic_t *stop)
 {
@@ -390,6 +420,7 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
     uint16_t port = 6810;
     int rc = 1, sock_open = 0;
     v2srv_config fake;
+    relay_voice rv = {NULL, NULL};
     if (r == NULL)
         return 1;
     r->o = *o;
@@ -399,6 +430,8 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
         goto out;
     public_address(r, &fake, listen, &cc);
     cc.relay = 1;
+    cc.voice_out = relay_voice_out;
+    cc.voice_ud = &rv;
     r->c = ctl_new(&cc);
     crypto_wipe_mem(&cc.key, sizeof cc.key);
     if (r->c == NULL)
@@ -421,6 +454,7 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
     tc.accept_incoming = 1;
     tc.on_event = ctl_tp_event;
     tc.on_accept = ctl_tp_accept;
+    tc.on_voice = ctl_tp_voice;
     tc.ud = r->c;
     ep = tp_endpoint_new(&tc, tp_driver_now());
     crypto_wipe_mem(&tc.static_key, sizeof tc.static_key);
@@ -430,6 +464,10 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
     if (drv == NULL)
         goto out;
     sock_open = 0; /* the driver's now */
+    rv.c = r->c;
+    rv.drv = drv;
+    if (tp_driver_on_round(drv, relay_round, &rv) != 0)
+        goto out;
     if (ctl_attach_endpoint(r->c, ep) != 0)
         goto out;
     log_info("relay %u (%s) listening on %s", id, o->region[0] ? o->region : "no region", listen);
@@ -456,6 +494,7 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
 out:
     if (r->c)
         ctl_stop(r->c);
+    rv.drv = NULL;
     tp_driver_free(drv);
     if (sock_open)
         udp_close(&sock);

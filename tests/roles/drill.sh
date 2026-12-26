@@ -5,7 +5,8 @@
 # Multi-role drills with real processes on one Linux machine (docs/deployment.md,
 # "Measured"). A 3-node core group, two edges and a relay run in network
 # namespaces; build/roles-probe (three clients: a1, a2 on edge A, b1 on edge
-# B) measures what users see while a scenario breaks something.
+# B) measures what users see and hear while a scenario breaks something: a1 and
+# b1 talk all the time.
 #
 #   sudo is needed (namespaces, tc, nftables); the servers run as $USER.
 #   tests/roles/drill.sh SCENARIO...      (or: all)
@@ -19,6 +20,8 @@
 #   kill-leader  kill -9 the core leader: flying and chat go on; a login during the
 #                election waits until the new leader answers, and gets the flight plans
 #                the first probe filed before the kill (same account and labels)
+#   drain        SIGTERM edge B, like an update: b1 moves to edge A and nobody notices
+#   loss         5 % of what edge A sends to edge B gets lost for a while, then 20 %
 #   partition    cut edge B off from every core for 15 s: its clients keep flying and
 #                talking to edge A's; then heal
 #
@@ -162,7 +165,7 @@ edge_start() { # a|b [extra]
     for l in "${CORE_LINK[@]}"; do cores+=(--core "$l"); done
     run "e$k" "${NS[$k]}" --role edge "${cores[@]}" --edge-id "$id" --region eu \
         --v2-listen "$(ip_of "$k"):6810" --v2-key "$BASE/e$k.key" --db "$BASE/e$k.db" \
-        --http "$(ip_of "$k"):8080" "$@"
+        --http "$(ip_of "$k"):8080" --metrics-token drill "$@"
 }
 
 relay_start() {
@@ -192,13 +195,13 @@ bring_up() { # [edge flags...]
 
 probe() { # seconds out
     sudo ip netns exec "${NS[p]}" runuser -u "$ME" -- timeout $(($1 + 20)) "$PROBE" --a "$(join_link ea)" \
-        --b "$(join_link eb)" --cid 1 --secret "$ADMIN_PW" --seconds "$1" --file-plans > "$2" 2>&1
+        --b "$(join_link eb)" --cid 1 --secret "$ADMIN_PW" --seconds "$1" --file-plans --voice > "$2" 2>&1
 }
 
 summary() { # scenario out
     {
         echo "== $1"
-        grep -E '^(path|text|position)' "$2" | sed 's/^/  /'
+        grep -E '^(path|text|position|voice)' "$2" | sed 's/^/  /'
         grep -E '^t=' "$2" | grep -vE '^t=[0-9.]+ [ab][12] online \(session' | sed 's/^/  /'
     } | tee -a "$RESULTS"
 }
@@ -207,6 +210,11 @@ s_latency() {
     bring_up || return 1
     probe "$DUR" "$BASE/probe.out"
     summary latency "$BASE/probe.out"
+    if grep -E '^voice' "$BASE/probe.out" | grep -q ' 0 over'; then
+        log "FAILED: the end of no transmission came through"
+        echo "  FAILED: the end of no transmission came through" >> "$RESULTS"
+        return 1
+    fi
 }
 
 s_relay() {
@@ -231,6 +239,41 @@ s_kill_edge() {
     kill9 eb
     wait "$p"
     summary "kill-edge (edge B killed at 10 s)" "$BASE/probe.out"
+}
+
+s_drain() {
+    bring_up || return 1
+    probe "$DUR" "$BASE/probe.out" &
+    local p=$!
+    sleep 10
+    log "SIGTERM to edge B"
+    kill -TERM "$(cat "${PIDF[eb]}")"
+    wait "$p"
+    summary "drain (SIGTERM to edge B at 10 s)" "$BASE/probe.out"
+}
+
+voice_total() { # a|b series: a counter of an edge
+    sudo ip netns exec "${NS[$1]}" curl -s --max-time 2 -H 'Authorization: Bearer drill' \
+        "http://$(ip_of "$1"):8080/metrics" | awk -v s="$2" '$1 == s { print $2 }'
+}
+
+s_loss() {
+    bring_up || return 1
+    probe "$DUR" "$BASE/probe.out" &
+    local p=$! dev=eth0 ns=${NS[a]} pc
+    sleep $((DUR / 5))
+    for pc in 5 20; do
+        log "$pc % loss from edge A to edge B"
+        sudo ip netns exec "$ns" tc qdisc add dev $dev root handle 1: prio bands 4 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+        sudo ip netns exec "$ns" tc qdisc add dev $dev parent 1:4 handle 40: netem loss "$pc%"
+        sudo ip netns exec "$ns" tc filter add dev $dev parent 1: protocol ip prio 1 u32 match ip dst "$(ip_of b)/32" flowid 1:4
+        sleep $((DUR / 5))
+        log "edges that get every frame twice: $(voice_total a openfsd_edge_voice_lossy_peers)"
+        sudo ip netns exec "$ns" tc qdisc del dev $dev root
+        sleep $((DUR / 10))
+    done
+    wait "$p"
+    summary "loss (edge A to edge B, 5 % and 20 % for $((DUR / 5)) s each)" "$BASE/probe.out"
 }
 
 s_kill_leader() {
@@ -280,6 +323,8 @@ run_one() {
     latency) s_latency ;;
     relay) s_relay ;;
     kill-edge) s_kill_edge ;;
+    drain) s_drain ;;
+    loss) s_loss ;;
     kill-leader) s_kill_leader ;;
     partition) s_partition ;;
     *) echo "unknown scenario $1" >&2; return 1 ;;
@@ -288,8 +333,8 @@ run_one() {
     sleep 1
 }
 
-[ $# -gt 0 ] || { sed -n '2,25p' "$0"; exit 2; }
-[ "$1" = all ] && set -- latency relay kill-edge kill-leader partition
+[ $# -gt 0 ] || { sed -n '5,37p' "$0"; exit 2; }
+[ "$1" = all ] && set -- latency relay kill-edge drain loss kill-leader partition
 mkdir -p "$BASE"
 : > "$RESULTS.tmp" && mv "$RESULTS.tmp" "$RESULTS"
 net_up
