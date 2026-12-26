@@ -71,6 +71,9 @@
     X(gui_icon)     \
     X(opus)         \
     X(v2_voice)     \
+    X(radio)        \
+    X(hf)           \
+    X(router)       \
     X(aead_many)    \
     X(adapter)          \
     X(adapter_start)    \
