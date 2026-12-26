@@ -24,7 +24,7 @@ static const sbx_cmd table[] = {
     {"taxi", "", "PATH [hs POINTS]", TR(sweatbox_cmd_taxi), "taxi k c d 27 hs 33l", SBX_G_GROUND, AC},
     {"hold", "stop", "", TR(sweatbox_cmd_hold), "hold", SBX_G_GROUND, AC},
     {"res", "", "", TR(sweatbox_cmd_res), "res", SBX_G_GROUND, AC},
-    {"cross", "", "RUNWAY|TAXIWAY", TR(sweatbox_cmd_cross), "cross 27", SBX_G_GROUND, AC},
+    {"cross", "", "RUNWAY|TAXIWAY|HOLD", TR(sweatbox_cmd_cross), "cross 27", SBX_G_GROUND, AC},
     {"nostop", "nohold", "", TR(sweatbox_cmd_nostop), "nostop", SBX_G_GROUND, AC},
     {"pass", "", "", TR(sweatbox_cmd_pass), "pass", SBX_G_GROUND, AC | EXT},
 
@@ -104,9 +104,9 @@ static const sbx_cmd table[] = {
     {"in", "", "SECONDS COMMAND", TR(sweatbox_cmd_in), "in 30 cto", SBX_G_SIM, EXT},
     {"back", "", "SECONDS", TR(sweatbox_cmd_back), "back 60", SBX_G_SIM, EXT},
     {"skip", "", "SECONDS", TR(sweatbox_cmd_skip), "skip 120", SBX_G_SIM, EXT},
-    {"spacing", "", "on|off", TR(sweatbox_cmd_spacing), "spacing off", SBX_G_SIM, EXT},
-    {"autodel", "", "on|off", TR(sweatbox_cmd_autodel), "autodel off", SBX_G_SIM, EXT},
-    {"reports", "", "on|off", TR(sweatbox_cmd_reports), "reports off", SBX_G_SIM, EXT},
+    {"spacing", "", "[on|off]", TR(sweatbox_cmd_spacing), "spacing off", SBX_G_SIM, EXT},
+    {"autodel", "", "[on|off]", TR(sweatbox_cmd_autodel), "autodel off", SBX_G_SIM, EXT},
+    {"reports", "", "[on|off]", TR(sweatbox_cmd_reports), "reports off", SBX_G_SIM, EXT},
     {"ops", "stats", "", TR(sweatbox_cmd_ops), "ops", SBX_G_SIM, 0},
     {"seed", "", "NUMBER", TR(sweatbox_cmd_seed), "seed 7", SBX_G_SIM, EXT},
 
@@ -140,7 +140,7 @@ static const sbx_cmd table[] = {
     {"sln", "isn", "KNOTS", TR(sweatbox_cmd_sln), "sln 210", SBX_G_DEBUG, AC},
     {"getcoords", "", "", TR(sweatbox_cmd_getcoords), "getcoords", SBX_G_DEBUG, AC},
     {"moveto", "", "LAT LON", TR(sweatbox_cmd_moveto), "moveto 53.42 -6.27", SBX_G_DEBUG, AC},
-    {"appmode", "", "approach|tower", TR(sweatbox_cmd_appmode), "appmode tower", SBX_G_DEBUG, 0},
+    {"appmode", "", "[approach|tower]", TR(sweatbox_cmd_appmode), "appmode tower", SBX_G_DEBUG, 0},
     {"setairline", "", "[AIRLINE]", TR(sweatbox_cmd_setairline), "setairline EIN", SBX_G_DEBUG, 0},
 };
 

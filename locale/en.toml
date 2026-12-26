@@ -3312,7 +3312,7 @@ add = "Add an aircraft by rules, weight and engine: on final, on a stand, or on 
 
 # RUNWAY, COUNT, MILES, MIX: parameters. j, t, p and h are letters to type.
 # max 120
-arrivals = "Add COUNT arrivals, MILES apart. MIX is letters: j jet, t turboprop, p piston, h helicopter."
+arrivals = "Add COUNT arrivals, MILES apart (5 if left out). MIX is letters: j jet, t turboprop, p piston, h helicopter."
 
 # "arrivals" is the command.
 # max 120
@@ -3331,7 +3331,7 @@ res = "Taxi on after hold, or after holding short."
 
 # "it" is the aircraft.
 # max 120
-cross = "Cross the runway or taxiway it holds short of, now or later on its way."
+cross = "Cross the runway, taxiway or hold point it holds short of, now or later on its way."
 
 # Without this command the aircraft stops when it is clear of the runway. "It" is this command.
 # max 120
@@ -3357,8 +3357,9 @@ ctomlt = "Cleared for take-off, then a left traffic circuit."
 # max 120
 ctomrt = "Cleared for take-off, then a right traffic circuit."
 
+# HEADING is the parameter of the command.
 # max 120
-ctopp = "Helicopter: cleared for take-off from where it is."
+ctopp = "Helicopter: cleared for take-off from where it is. Then it flies HEADING, or the way it points."
 
 # max 120
 ctoc = "Cancel the take-off clearance, or stop the take-off roll."
@@ -3482,11 +3483,13 @@ m2 = "Turn to the next leg the long way round (a 270), to make room."
 # max 120
 no270 = "Take back m2: turn to the next leg the usual way."
 
+# COUNT is the parameter of the command: how many turns.
 # max 120
-mls = "Make S-turns on final, the first to the left."
+mls = "Make COUNT S-turns on final, the first to the left. Without COUNT, it makes one."
 
+# COUNT is the parameter of the command: how many turns.
 # max 120
-mrs = "Make S-turns on final, the first to the right."
+mrs = "Make COUNT S-turns on final, the first to the right. Without COUNT, it makes one."
 
 # max 120
 lahso = "Land and hold short of a crossing runway."
@@ -3517,13 +3520,13 @@ ss = "Squawk standby."
 # max 120
 say = "The pilot says this as text, on FREQUENCY or where a controller called last."
 
-# ROUTE is the parameter of the command.
+# ALTITUDE and ROUTE are parameters of the command. 340 is flight level 340, 8500 is feet.
 # max 120
-fp = "File an IFR flight plan. ROUTE begins with the departure and ends with the destination."
+fp = "File an IFR flight plan. ALTITUDE below 1000 is a flight level. ROUTE is from departure to destination."
 
-# ROUTE is the parameter of the command, "fp" is a command.
+# ALTITUDE and ROUTE are parameters of the command, "fp" is a command.
 # max 120
-vp = "File a VFR flight plan. ROUTE is written as in fp."
+vp = "File a VFR flight plan. ALTITUDE and ROUTE are written as in fp."
 
 # max 120
 remarks = "Change the remarks of the flight plan."
@@ -3585,8 +3588,9 @@ list = "The aircraft and what they do. With WORD: only those that have it."
 # max 120
 info = "Everything about one aircraft."
 
+# "free" is a word to type after the command.
 # max 120
-stands = "The stands of the airport and who is on them."
+stands = "The stands of the airport and who is on them. With the word free: only the free ones."
 
 # A training session: one simulated airport with its aircraft and the instructors who use it.
 # max 120
@@ -3656,8 +3660,9 @@ moveto = "Move the aircraft to other coordinates at once."
 # max 120
 appmode = "Does nothing here: approach and tower work the same."
 
+# AIRLINE is the parameter of the command: three letters.
 # max 120
-setairline = "Give airliners added from now on callsigns of this airline."
+setairline = "Give airliners added from now on callsigns of AIRLINE. Without it: of the airport's airlines."
 
 
 # The groups of commands: headings in the help and in the list of commands.

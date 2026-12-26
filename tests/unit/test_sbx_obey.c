@@ -1110,6 +1110,29 @@ static void test_none_forgotten(void)
     }
 }
 
+/* What the table says of a parameter is what the command does: the first one can be
+ * left out where it is in brackets, and only there. */
+static void test_parameters(void)
+{
+    sbx_sim *s = play_start(29);
+    uint32_t ground = play_add(s, "v s p @GA1 C172"), air = play_add(s, "v s p -270 10 2500 C172");
+    size_t i;
+    T_CASE("parameters that can be left out, and those that cannot");
+    for (i = 0; i < sbx_cmd_count(); i++) {
+        const sbx_cmd *c = sbx_cmd_at(i);
+        if ((c->flags & SBX_C_DESK) || c->params[0] == '\0')
+            continue;
+        t_checks++;
+        if (c->params[0] != '[') {
+            if (play_cmd(s, ground, c->name) == 0 || play_cmd(s, air, c->name) == 0)
+                t_fail(__FILE__, __LINE__, "%s was done without %s", c->name, c->params);
+        } else if (!(c->flags & SBX_C_AIRCRAFT) && play_cmd(s, 0, c->name) != 0) {
+            t_fail(__FILE__, __LINE__, "%s was refused without %s: %s", c->name, c->params, play_said);
+        }
+    }
+    sbx_sim_free(s);
+}
+
 /* docs/sweatbox-commands.md has every command under its group, in the order of
  * the table, with the same syntax, names and example, and no other. */
 static void test_docs(void)
@@ -1182,5 +1205,6 @@ void suite_sbx_obey(void)
     test_far_point();
     test_others();
     test_none_forgotten();
+    test_parameters();
     test_docs();
 }
