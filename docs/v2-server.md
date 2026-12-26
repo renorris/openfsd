@@ -476,6 +476,8 @@ resident; idle, 0.2 % and 6.4 MiB.
 - `/readyz` and `/metrics` show the tick, build and pass times: a pass (a round's steps
   together) near the pass period (1 s), a longest step
   (`openfsd_v2_interest_step_seconds`) or ticks above 30 ms mean the box is near its limit.
+  `sudo openfsdctl performance` shows it live, tick by tick, with what the event loop's thread does
+  in them ([Performance](install.md#performance)).
 
 ## Operations
 

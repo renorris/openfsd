@@ -14501,6 +14501,376 @@ last = "What it said last:"
 # Above the lines.
 newest = "The newest lines. All of them: {command}"
 
+# The live page about how the server does ("Performance" on the Home screen, openfsdctl performance).
+[ctl.perf]
+
+title = "Performance"
+# Under the item of the menu.
+tells = "Live: how long ticks take, what the server does with its time, traffic, voice, the machine."
+# An ellipsis follows.
+busy = "Reading the first figures"
+
+# Why there is no such page. A relay is a server that only passes traffic on, a witness one that only votes in the group of
+# the core servers.
+no_relay = "A relay only passes traffic on. It has no figures of its own."
+no_witness = "A witness only votes. It has no figures of its own."
+# OPENFSD_HTTP_ADDR is the name of a setting.
+no_website = "The figures come from the server's website, which is turned off here: OPENFSD_HTTP_ADDR is empty."
+# {name}: another server of the network.
+no_clients = "{name} takes no clients. It has no figures of its own."
+no_answer = "{name} did not answer, or its openfsd is older and has no live figures yet. Update it first: openfsdctl fleet update"
+# Errors on the command line.
+one_server = "name one server only"
+no_such_server = "there is no server {name} in the network. All of them: openfsdctl fleet"
+# {url}: an address for programs that want the figures.
+needs_terminal = "this page needs a terminal. For programs: {url}"
+
+# In place of the graphs. An ellipsis follows. {why}: what the program said that brought the figures.
+stopped_why = "The figures stopped: {why}. Trying again"
+stopped = "The figures stopped, because the connection ended. Trying again"
+
+# In the last line of the screen: keys, and what they do.
+keys_view = "1-6 or tab view"
+keys_pause = "space pause"
+keys_go_on = "space go on"
+keys_time = "+/- time"
+keys_help = "? help"
+# At the top right: whether the picture moves.
+paused = "paused"
+live = "live"
+
+# The six views, each with its number before it.
+# max 10
+view_overview = "Overview"
+# max 10
+view_ticks = "Ticks"
+# max 10
+view_work = "Work"
+# max 10
+view_traffic = "Traffic"
+# max 10
+view_voice = "Voice"
+# max 10
+view_machine = "Machine"
+
+# How the server is, in one sentence, with a sign before it. Every client is told 30 times a second where the aircraft around
+# it are: one such round is a tick. The main thread is the part of the server that does everything one after the other.
+# {time}, {limit}: such as "1.24 ms". {share}: such as "12 %".
+old = "This server has no live figures yet, because its openfsd is older. Update it: openfsdctl update"
+refused = "The server refuses to give its figures. Check that the metrics token here is the one it was started with."
+silent = "The server does not answer."
+silent_before = "The server does not answer. The graphs show what was before."
+behind = { one = "The server cannot keep up: {count} tick was left out in the last 10 s. People see aircraft move late.", other = "The server cannot keep up: {count} ticks were left out in the last 10 s. People see aircraft move late." }
+slow = "Some ticks take longer than the {limit} there are for one. People see aircraft move late."
+nearly = "The server keeps up, but some ticks take {share} of the time there is. View 3 shows what takes it."
+overloaded = "The server is overloaded. It refuses new sign-ins until that is over."
+limit_near = "The server is close to its limit: its main thread is busy {share} of the time. View 3 shows with what."
+voice_waits = "Voice waited {time} in the server. People might hear gaps."
+first = "The server answers. The first figures come in a second."
+well_ticks = "The server keeps up: a tick takes {time} of the {limit} there are, and the main thread rests {share} of the time."
+well = "The server keeps up: its main thread rests {share} of the time."
+# The same in a small window.
+well_busy = "The server keeps up, and is busy {share} of the time."
+
+# Names of graphs, with the value of now beside them. "/s": in a second.
+# max 16
+tick = "Tick"
+# max 16
+main_thread = "Main thread busy"
+# max 16
+people = "People online"
+# max 16
+processor = "Processor"
+# max 16
+packets_out = "Packets out /s"
+# max 16
+packets_in = "Packets in /s"
+# max 16
+voice_wait = "Voice waits"
+# max 16
+memory = "Memory"
+# max 16
+data_in = "Data in"
+# max 16
+data_out = "Data out"
+# max 16
+positions_in = "Positions in /s"
+# max 16
+positions_out = "Positions out /s"
+# max 16
+messages_in = "Messages in /s"
+# max 16
+messages_out = "Messages out /s"
+# max 16
+longest_wait = "Longest wait"
+# max 16
+talking = "Talking"
+# max 16
+voice_out = "Voice out /s"
+# max 16
+voice_in = "Voice in /s"
+# max 16
+voice_thread = "Main thread"
+# The processor time of openfsd itself, beside "All programs".
+# max 16
+own = "openfsd"
+# max 16
+all_programs = "All programs"
+# max 16
+own_memory = "openfsd's memory"
+# max 16
+memory_used = "Memory in use"
+
+# Small, below the name of a graph.
+# 99 of 100 ticks took less than {time}. Also in a line with "typical" and "longest".
+# max 18
+under = "99 of 100 under {time}"
+# The most a tick may take.
+# max 18
+limit = "limit {time}"
+# {value}: the highest one in the last minute.
+# max 18
+highest = "highest {value}"
+# max 25
+all_it_can = "100 % is all it can do"
+# max 20
+pilots = { one = "{count} pilot", other = "{count} pilots" }
+# max 20
+controllers = { one = "{count} controller", other = "{count} controllers" }
+# 100 % is one core. {count}: how many the machine has.
+# max 22
+one_core = "of one core, of {count}"
+# The processor time of all programs together.
+# max 18
+machine = "machine {share}"
+# max 17
+talking_now = "{count} talking now"
+# How long a voice packet waits in this server, at most.
+# max 25
+longest_here = "longest in the server"
+# {size}: all the memory of the machine.
+# max 18
+of_size = "of {size}"
+# {count}: packets in a second.
+# max 20
+each_client = "{count} for each client"
+# {size}: how much was sent or received.
+# max 18
+since_start = "{size} since the start"
+# max 25
+from_aircraft = "from aircraft"
+# {count}: pairs of a person and an aircraft they see.
+# max 18
+in_view = "{count} in view"
+# What the messages are.
+# max 25
+messages_are = "texts, plans, weather"
+# max 25
+voice_here = "of voice in this server"
+# "Them": those who talk now.
+# max 20
+hear_them = { one = "{count} hears them", other = "{count} hear them" }
+# max 20
+have_radio = { one = "{count} has a radio", other = "{count} have a radio" }
+# {count}: how many voice packets a second the server may send.
+# max 18
+room_for = "room for {count}"
+# How often somebody has transmitted since the server started.
+# max 18
+transmissions = "transmissions: {count}"
+# max 25
+share_voice = "its share for voice"
+# max 20
+threads = { one = "{count} thread", other = "{count} threads" }
+# max 25
+of_machine = "of the machine"
+# {value}: the load average of Linux.
+# max 18
+load = "load {value}"
+# max 18
+free = "{size} free"
+
+# Under a graph, at its left and right end. {time}: such as "30 s" or "5 min".
+ago = "{time} ago"
+# max 6
+now = "now"
+
+# In place of the graphs.
+no_ticks = "This server has no clients of its own, so there are no ticks. The edge servers have them."
+no_ticks_yet = "There are no ticks yet."
+no_traffic = "This server has no clients of its own. The edge servers have the traffic."
+no_voice = "This server has no clients of its own. The edge servers have the voice."
+# OPENFSD_VOICE is the name of a setting.
+voice_off = "Voice is turned off on this server. The setting is OPENFSD_VOICE."
+
+# The view Ticks. Above a graph whose columns are coloured.
+ticks_about = "Each column is the time from one tick to the next, and what the main thread did in it."
+# In one line, with "longest", "99 of 100 under", "limit". {time}: half of the ticks take less.
+typical = "Typical {time}"
+# The same with more room.
+typical_tick = "A tick alone: typical {time}"
+longest = "longest {time}"
+# Ticks that the server had no time for.
+left_out = "{count} left out"
+none_left_out = "none left out"
+# Heads of a table in capitals: how long ticks took, when, and how many of them.
+# max 13
+head_took = "THEY TOOK"
+# {time}: how far back it goes. Also over the graphs of the view Work.
+head_last = "LAST {time}"
+# max 23
+head_share = "SHARE, LAST MINUTE"
+# The rows of that table. {from}, {to}: numbers of milliseconds.
+# max 9
+took_over = "over {from} ms"
+# max 8
+took_from = "{from} to {to} ms"
+# max 9
+took_under = "under {to} ms"
+
+# The view Work.
+work_about = "The main thread does one thing after the other. When it is always busy, the server is at its limit."
+# Heads of a table in capitals: a part of the work, its share of the whole, and how long it takes in each second.
+# max 14
+head_work = "WORK"
+# max 13
+head_part = "SHARE"
+# max 12
+head_second = "IN A SECOND"
+# The parts of the work. Also beside the colours of a graph.
+# max 15
+part_receive = "Receiving"
+# max 15
+part_interest = "Who sees whom"
+# max 15
+part_snapshot = "Snapshots"
+# max 15
+part_send = "Sending"
+# max 15
+part_voice = "Voice"
+# Work for clients on plaintext FSD, which is officially unsupported.
+# max 15
+part_fsd = "FSD bridge"
+# max 15
+part_web = "Website"
+# max 15
+part_other = "Everything else"
+# What each part is, beside its graph.
+# max 38
+part_receive_is = "packets read, decrypted and handled"
+# max 38
+part_interest_is = "which aircraft each client is told of"
+# max 38
+part_snapshot_is = "where aircraft are, for each client"
+# max 38
+part_send_is = "messages, receipts and what was lost"
+# max 38
+part_voice_is = "passing on what people say"
+# max 38
+part_fsd_is = "plaintext FSD, officially unsupported"
+# max 38
+part_web_is = "pages, and programs that ask"
+# max 38
+part_other_is = "upkeep, demo traffic, training"
+
+# The view Traffic, under the graphs: what was lost or refused.
+lost_kernel = { one = "{count} packet was lost in the last minute, before the server could read it.", other = "{count} packets were lost in the last minute, before the server could read them." }
+lost_positions = { one = "{count} position was refused in the last minute, because it was not possible.", other = "{count} positions were refused in the last minute, because they were not possible." }
+lost_messages = { one = "{count} message was refused in the last minute, because somebody sent too many.", other = "{count} messages were refused in the last minute, because somebody sent too many." }
+lost_logins = { one = "{count} sign-in was refused in the last minute.", other = "{count} sign-ins were refused in the last minute." }
+lost_abuse = { one = "{count} client was disconnected in the last minute, because it sent too much or nonsense.", other = "{count} clients were disconnected in the last minute, because they sent too much or nonsense." }
+# "Officially unsupported" has to be in it, in every language.
+lost_plaintext = { one = "{count} plaintext FSD client (officially unsupported) was disconnected in the last minute, because it read too slowly.", other = "{count} plaintext FSD clients (officially unsupported) were disconnected in the last minute, because they read too slowly." }
+lost_connections = { one = "{count} new connection was turned away in the last minute, because of a limit.", other = "{count} new connections were turned away in the last minute, because of a limit." }
+lost_nothing = "Nothing was lost in the last minute."
+
+# The view Voice, under the graphs: voice packets that did not reach a listener, and why.
+drop_overload = { one = "{count} voice packet was left out in the last minute: the server had too much to do.", other = "{count} voice packets were left out in the last minute: the server had too much to do." }
+drop_budget = { one = "{count} voice packet was left out in the last minute: there was no room for more listeners.", other = "{count} voice packets were left out in the last minute: there was no room for more listeners." }
+drop_late = { one = "{count} voice packet was left out in the last minute: it came too late to be heard.", other = "{count} voice packets were left out in the last minute: they came too late to be heard." }
+drop_old = { one = "{count} voice packet was left out in the last minute: a later one had overtaken it.", other = "{count} voice packets were left out in the last minute: later ones had overtaken them." }
+drop_path = { one = "{count} voice packet was left out in the last minute: the connection to a listener was full.", other = "{count} voice packets were left out in the last minute: the connection to a listener was full." }
+drop_socket = { one = "{count} voice packet was left out in the last minute: the machine could not send it.", other = "{count} voice packets were left out in the last minute: the machine could not send them." }
+drop_cut = { one = "{count} voice packet was left out in the last minute: there were too many listeners.", other = "{count} voice packets were left out in the last minute: there were too many listeners." }
+drop_rate = { one = "{count} voice packet was left out in the last minute: somebody sent too many.", other = "{count} voice packets were left out in the last minute: somebody sent too many." }
+drop_stale = { one = "{count} voice packet was left out in the last minute: it came after the end of its transmission.", other = "{count} voice packets were left out in the last minute: they came after the end of their transmission." }
+drop_refused = { one = "{count} voice packet was left out in the last minute: the radio may not transmit.", other = "{count} voice packets were left out in the last minute: the radio may not transmit." }
+drop_muted = { one = "{count} voice packet was left out in the last minute: the person is muted.", other = "{count} voice packets were left out in the last minute: the person is muted." }
+drop_malformed = { one = "{count} voice packet was left out in the last minute: it was not voice.", other = "{count} voice packets were left out in the last minute: they were not voice." }
+drop_closed = { one = "{count} voice packet was left out in the last minute: the listener had gone.", other = "{count} voice packets were left out in the last minute: the listener had gone." }
+drop_none = "No voice packet was left out in the last minute."
+no_terrain = "Radio waves go over a smooth earth: there is no terrain file."
+
+# The view Machine. Before a small bar for every core of the processor.
+cores = "Cores"
+# On a virtual machine: time that others on the same hardware took. {share}: such as "4.2 %".
+taken = "{share} is taken by other virtual machines"
+only_linux = "The figures of the machine itself are only known on Linux."
+# A list: a name, and its value beside it. How long a question to the database takes.
+# max 26
+row_database = "Database answers in"
+# Password checks and other slow work, done by threads that are called workers.
+# max 26
+row_jobs = "Jobs waiting for a worker"
+# max 26
+row_workers = "Workers"
+# max 26
+row_website = "Website connections"
+# max 26
+row_late = "Ticks started late by"
+# How often the main thread looks for work.
+# max 26
+row_loops = "Main thread wakes up"
+loops = "{count} times a second"
+# Threads that prepare what clients are told of the aircraft around them.
+# max 26
+row_builders = "Snapshot threads"
+# max 26
+row_plaintext = "FSD clients"
+# "Officially unsupported" has to be in it, in every language.
+plaintext = "{count} (plaintext FSD, officially unsupported)"
+# The servers that keep the accounts, and whether they can save changes now.
+# max 26
+row_core = "Core servers"
+core_saves = "can save"
+core_cannot = "cannot save now"
+
+# The help of the page (?): a heading, and what it is.
+help_title = "What it shows"
+help_tick = "Tick"
+help_tick_is = """
+The server tells every client 30 times a second where the aircraft around it are. One such round is a tick, and there are \
+33.3 ms for it. A server with room needs a few of them. When ticks take longer than that, some are left out, and people see \
+aircraft move late."""
+help_thread = "Main thread"
+help_thread_is = """
+One thread of the server does everything that has an order. It reads what clients send, decides who sees whom, passes on \
+messages and voice, and answers the website. It cannot be spread over more cores, so its share of the time shows best how \
+much room is left. Under 50 % is good. Above 80 % the server is close to its limit."""
+help_work = "Work"
+help_work_is = """
+This is what the main thread does with its time, part by part. The part that grows with the number of people shows what to \
+look at. Voice grows with the number of people who hear somebody. "Snapshots" and "Who sees whom" grow with the number of \
+aircraft that are close to each other."""
+help_graphs = "Graphs"
+help_graphs_is = """
+The newest is on the right. The solid part is the average, and the pale part above it is the longest or highest in that time. \
+The keys + and - change how much time a graph shows. The number on the right is the top of the graph. It changes with what \
+there is to show."""
+help_took = "How long ticks took"
+help_took_is = """
+In the view Ticks, each row of the table is a range of milliseconds, and each column is a moment. The darker a square is, the \
+more ticks took that long. The bar on the right is the share of the last minute."""
+help_voice = "Voice"
+help_voice_is = """
+"Longest wait" is how long a voice packet was in this server, from its arrival until it was sent on. People do not notice \
+20 ms. Above 60 ms they might hear gaps."""
+help_source = "Where the figures come from"
+# {url}: the address of the live figures. Prometheus is a program that collects figures.
+help_source_is = """
+openfsdctl asks the server twice a second, at {url}. That takes less than a thousandth of the server's time. Prometheus gets \
+the same figures at /metrics, for graphs over days and for alerts."""
+
 # Join link: how people reach the server.
 [ctl.join]
 # A warning on the terminal. {command}: closes the port, to be copied.
@@ -15267,6 +15637,10 @@ Show what the server wrote: the last 200 lines, oldest first. With the setting l
 logs_follow = "Keep printing new lines. Ctrl-C ends this, not the server."
 # Beside "-n, --lines N".
 logs_lines = "How many lines to print."
+# openfsdctl help performance. SERVER is the word in the usage above it, the keys are those of the keyboard.
+performance = """
+Show live how the server does: how long its ticks take, what its main thread does with its time, traffic, voice and the \
+machine. SERVER is another server of the network. Without it, the page is about this one. The key ? explains the page."""
 
 link = "Print the join link. People open it, or paste it into the openfsd client."
 
@@ -15461,6 +15835,7 @@ all_console = "without a command: the console (menus)"
 # Beside the command status, and so on for those below.
 all_status = "Show if it runs, who is online, and the join link."
 all_logs = "Show what the server wrote. -f keeps following."
+all_performance = "Show live how the server does."
 all_link = "Print the join link that people connect with."
 all_settings = "Show all settings, or explain those about WORD."
 # Beside set NAME=VALUE. At most 26 characters: "(get NAME, unset NAME)" follows in a column of its own.

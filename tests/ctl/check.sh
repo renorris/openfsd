@@ -120,6 +120,11 @@ done
 for f in access_token refresh_token key_value_pairs total clients; do
     grep -rqF -- "\\\"$f\\\"" src/web || fail "API field $f"
 done
+need src/web/ops.c '"/metrics/live"' "what the performance page reads"
+need src/web/ops.c 'buf_puts(b, "tick_parts");' "the ticks in the live metrics"
+for m in $(grep -oE '\bopenfsd_(v2|fsd|loop|store|worker|http|cluster|ready|overloaded)[a-z0-9_]*' "$S" | sed 's/_count$//;s/_sum$//' | sort -u); do
+    grep -rqF --include='*.c' -- "\"$m\"" src || fail "install.sh reads the metric $m, which the server does not have"
+done
 need deploy/openfsd.service 'EnvironmentFile=-/etc/openfsd/openfsd.env' "the unit's environment file"
 need deploy/openfsd.service 'StateDirectory=openfsd' "the unit's state directory"
 need deploy/openfsd.service 'ExecStart=/usr/local/bin/openfsd' "the unit's binary path"
@@ -542,7 +547,7 @@ while IFS= read -r l; do fail "updates: $l"; done <"$together/updates"
     silent=" -y set:--no-wait install:--from-source install:--location install:--no-console fleet:-y fleet:--version "
     labels=$(declare -f main | sed -n '/^    case \$cmd in *$/,/^    esac/s/^        \([a-z][a-z |-]*\))$/\1/p' | tr '|' '\n' | tr -d ' ' | grep '^[a-z]' | sort -u)
     # for managers and for the timer, not for people
-    inner=" facts cluster-key list-add list-del stop-disable firewall-allow cluster-caught-up fleet-receive group-off group-on auto-update-config help "
+    inner=" facts perf-feed cluster-key list-add list-del stop-disable firewall-allow cluster-caught-up fleet-receive group-off group-on auto-update-config help "
     [ "$(wc -l <<<"$labels")" -gt 30 ] || echo "the commands in main are not found any more"
     for c in $labels; do
         case $inner in *" $c "*) continue ;; esac
@@ -2543,7 +2548,7 @@ EOF
     FACTS['b|fleet_serial']=1; net_items; has "$M_INTRO" "$T_servers_old_list" "two lists"
     FACTS['a|cluster_cut']=1; net_items; has "$M_INTRO" "$(tf T_servers_cut_on a "$T_servers_group")" "a try that was cut short"; FACTS['a|cluster_cut']=''
     node_items e; has " ${M_KEYS[*]} " " fix again edit remove " "what a server that is off offers"; has "$M_INTRO" "$(tf T_server_last_answer_version "$(when "${FACTS['e|seen']}")" v2.1.0)" "since when it is off"
-    node_items a; has " ${M_KEYS[*]} " " facts logs restart backup edit remove " "what a core server offers"
+    node_items a; has " ${M_KEYS[*]} " " facts perf logs restart backup edit remove " "what a core server offers"
     node_items b; has " ${M_KEYS[*]} " " update " "a server that is behind"
     FACTS['b|active']=inactive FACTS['b|healthy']=0 FACTS['b|state']=stopped FACTS['b|state_kind']=err FACTS['b|health']="stopped since 1 Jan 10:00"
     node_items b; case " ${M_KEYS[*]} " in *" restart "*) echo "a stopped server can be restarted, but it can only be started" ;; *" start "*) ;; *) echo "a stopped server cannot be started" ;; esac
@@ -3195,6 +3200,95 @@ while read -r l; do fail "language: $l"; done < <(
 )
 [ -e "$lang/ended" ] || fail "the language tests did not run to their end"
 rm -rf "${lang:?}"
+
+# ---- the performance page: what is drawn from figures made up here --------------------------
+perf=$(mktemp -d) || exit 2
+perf_samples() { # HOW COUNT: what perf_feed says, a sample every half second
+    awk -v how="$1" -v count="$2" 'BEGIN {
+        for (s = 1; s <= count; s++) {
+            print "begin"
+            if (how == "down" && s > 3) { print ""; print "http 000"; print "end"; continue }
+            if (how == "old") { print "404 not found"; print "http 404"; print "end"; continue }
+            t = s / 2; busy = how == "behind" ? 0.95 : 0.2
+            print "process_start_time_seconds 1800000000"; print "openfsd_ready 1"; print "openfsd_overloaded 0"
+            split("other wait receive interest snapshot send voice fsd web", P, " ")
+            for (i = 1; i <= 9; i++) print "openfsd_loop_seconds_total{part=\"" P[i] "\"} " (P[i] == "wait" ? t * (1 - busy) : t * busy / 8)
+            print "openfsd_loop_passes_total " t * 1000
+            if (how != "core") {
+                print "openfsd_v2_connections 1234567"; print "openfsd_v2_sessions{role=\"pilot\"} 1234567"; print "openfsd_v2_sessions{role=\"atc\"} 40"
+                print "openfsd_v2_sent_packets_total " t * 7654321; print "openfsd_v2_received_packets_total " t * 1200
+                print "openfsd_v2_sent_bytes_total " t * 2e9; print "openfsd_v2_received_bytes_total " t * 90000
+                print "openfsd_v2_tick_period_seconds 0.033333"; print "openfsd_v2_ticks_skipped_total " (how == "behind" ? s * 3 : 0)
+                print "openfsd_v2_voice_enabled 1"; print "openfsd_v2_voice_transmitting 12"; print "openfsd_v2_voice_dropped_total{reason=\"late\"} " s
+                print "openfsd_v2_receive_kernel_drops_total " s * 5
+                print "now_us " t * 1000000
+                print "tick_parts other wait receive interest snapshot send voice fsd web"
+                for (i = 1; i <= 15; i++) {
+                    n = (s - 1) * 15 + i; k = how == "behind" ? 41000 : 900 + n % 7 * 100
+                    print "tick", n, n * 33333, 33333, 40, k, 100, 2000, 5000, 100, 33333 * (1 - busy), 700, 900, 1500, 300, 2000, 50, 20
+                }
+            } else print "now_us " t * 1000000
+            for (i = -1; i < 4; i++) print "cpu" (i < 0 ? "" : i), s * 60 * (i < 0 ? 4 : 1), 0, 0, s * 40 * (i < 0 ? 4 : 1), 0, 0, 0, 0
+            print "load 1.23 1.10 0.90 2/345 6789"; print "mem 8000000 5000000"; print "proc 4321 " s * 120 " 123456 17"; print "http 200"; print "end"
+        }
+    }'
+}
+perf_views() { # HOW COUNT COLUMNS ROWS [VAR=VALUE...]: draws them into $perf/HOW.COLUMNS
+    local how=$1 n=$2 w=$3 h=$4 d
+    shift 4
+    d=$perf/$how.$w$*
+    mkdir -p "$d"
+    echo "$w $h 1 1" >"$d/ctl"
+    perf_samples "$how" "$n" | env TERM=xterm-256color LC_ALL=C.UTF-8 "$@" bash -c 'OPENFSDCTL_SOURCE_ONLY=1 . "$1"; ctl_consts; text_load; eval "${PERF_WORDS:-}"; ui_locale; ui_glyphs; ui_colors; perf_draw "$2"' x "$S" "$d" >"$d/said" 2>"$d/err"
+    # (into a file: several run at once, each in a shell of its own)
+    [ ! -s "$d/err" ] || echo "$how at $w columns: $(head -n 1 "$d/err")" >>"$perf/failed"
+    [ "$(cut -d' ' -f1 "$d/said" | sort -u | tr -d '\n')" = 123456 ] || echo "$how at $w columns: not every view was drawn" >>"$perf/failed"
+}
+# mawk may refuse a program in which a function's argument has the name of a function
+while read -r l; do fail "performance: in perf_awk, $l"; done < <(perf_awk | sed -n 's/^function \([a-z0-9_]*\)(\([^)]*\)).*/\1,\2/p' | tr -d ' ' |
+    awk -F, '{ f[$1] = 1; for (i = 2; i <= NF; i++) a[$1 "," $i]++ } END { for (k in a) { split(k, p, ","); if (p[2] in f) print p[1] "() has an argument with the name of the function " p[2] "()"; if (a[k] > 1) print p[1] "() has the argument " p[2] " twice" } }')
+perf_plain() { LC_ALL=C sed $'s/\e\\[[0-9;]*m//g' "$@"; }
+for size in "36 7" "76 17" "96 33" "136 40" "236 60"; do
+    # shellcheck disable=SC2086
+    set -- $size
+    for how in well behind; do perf_views $how 8 "$1" "$2" & done
+    for how in down core old; do perf_views $how 8 "$1" "$2" & done
+    perf_views well 8 "$1" "$2" NO_COLOR=1 LC_ALL=C LANG=C &
+    wait
+done
+for d in "$perf"/*/; do
+    read -r w h _ <"$d/ctl"
+    for f in "$d"v*; do
+        # a byte of 0x80 to 0xbf goes on with a character: every other one is a column
+        perf_plain "$f" | LC_ALL=C tr -d '\200-\277' | LC_ALL=C awk -v w="$w" -v h="$h" 'length($0) > w { bad = NR ": " length($0) " columns" } /nan|inf[^o]|-[0-9.]+ (ms|%)/ { bad = NR ": " $0 } END { if (NR > h) bad = NR " rows"; if (bad) { print bad; exit 1 } }' >"$perf/bad" ||
+            fail "performance: ${f#"$perf/"}, row $(cat "$perf/bad")"
+    done
+done
+grep -q $'\e' "$perf"/well.96NO_COLOR*/v* && fail "performance: colours with NO_COLOR"
+LC_ALL=C grep -q $'[\x80-\xff]' "$perf"/well.96NO_COLOR*/v* && fail "performance: characters that are not ASCII without UTF-8"
+perf_has() { grep -qF -- "$2" < <(perf_plain "$perf/$1".[ab] | tr -s '\n ' ' ') || fail "performance: $1 does not say \"$2\""; }
+perf_has well.96/v1 "$(tf T_perf_well_ticks "1.20 ms" "33.3 ms" "80 %")"
+perf_has well.96/v1 "$T_perf_processor 120 %" # of one core, which has 100 ticks in a sample
+perf_has well.96/v2 "$(tf T_perf_limit "33.3 ms")"
+perf_has well.96/v2 "$T_perf_none_left_out"
+perf_has well.96/v3 "$T_perf_main_thread 20 %"
+perf_has well.96/v4 "${T_perf_lost_kernel_other#%s }" # how many depends on when it was drawn
+perf_has well.96/v5 "${T_perf_drop_late_other#%s }"
+perf_has well.96/v6 "$(tf T_perf_one_core 4)"
+perf_has well.76/v2 "$T_perf_part_other" # the whole legend, on two lines
+perf_has well.76/v4 "${T_perf_lost_kernel_other#%s }"
+perf_has behind.96/v1 "$(tf T_perf_behind_other 21)"
+perf_has behind.96/v2 "$(tf T_perf_left_out 21)"
+perf_has down.96/v1 "$T_perf_silent_before"
+perf_has old.96/v1 "$T_perf_old"
+perf_has core.96/v1 "$(tf T_perf_well "80 %")"
+perf_has core.96/v2 "$T_perf_no_ticks"
+# a translation with its arguments in another order, and its own words
+PERF_WORDS="T_perf_well_ticks='%s %% frei, %s von %s' T_perf_well_ticks_o='3 1 2' T_perf_view_work=Arbeit" perf_views words 8 96 33
+while read -r l; do fail "performance: $l"; done < <(cat "$perf/failed" 2>/dev/null)
+perf_has words.96/v1 "80 % % frei, 1.20 ms von 33.3 ms"
+perf_has words.96/v1 "3 Arbeit"
+rm -rf "${perf:?}"
 
 if [ "$fails" -gt 0 ]; then
     printf 'ctl-check: %d failure(s)\n' "$fails" >&2
