@@ -10,9 +10,12 @@
 #include <time.h>
 
 #include "adapter/core.h"
+#include "adapter/files.h"
 #include "adapter/hub.h"
 #include "adapter/sbxhelp.h"
 #include "adapter/state.h"
+#include "adapter/voicerun.h"
+#include "core/atomic.h"
 #include "core/buf.h"
 #include "core/log.h"
 #include "crypto/aead.h"
@@ -40,6 +43,8 @@ struct oa {
     loop *lp;
     acore *core;
     sock_t wake[2];
+    vrun *vr;
+    a32 voice_poked;
     thread_t thr;
     int threaded;
     mutex_t mu;
@@ -161,7 +166,11 @@ static void v2_freeing(void *ud, v2c *c)
 
 /* Several adapters may share a state directory (a controller client's ATIS is
  * a session of its own): read it again before each use, and keep one resume
- * file per role and callsign. */
+ * file per role and callsign.
+ *
+ * This thread waits for the disk only to read, at a login, when there is no
+ * session yet. Everything else goes to files.h, and what still waits there
+ * comes before what the disk has. */
 static void reload(oa *k)
 {
     char dir[sizeof k->st.dir]; /* astate_load clears the struct first */
@@ -169,20 +178,75 @@ static void reload(oa *k)
     (void)astate_load(&k->st, dir);
 }
 
+/* The device key is registered for this account here, or not any more. */
+typedef struct {
+    char dir[sizeof ((astate *)0)->dir], network[65];
+    uint32_t cid;
+    int registered;
+} reg_job;
+
+static void reg_key(const reg_job *j, char *out, size_t cap)
+{
+    buf b;
+    buf_init(&b, cap - 1u);
+    buf_puts(&b, j->dir);
+    buf_puts(&b, "/link.conf ");
+    buf_puts(&b, j->network);
+    buf_putc(&b, ' ');
+    buf_put_u64(&b, j->cid);
+    if (b.len > 0)
+        memcpy(out, b.p, b.len);
+    out[b.len] = '\0';
+    buf_free(&b);
+}
+
+static void reg_of(const oa *k, const char *network, uint32_t cid, int registered, reg_job *j)
+{
+    memset(j, 0, sizeof *j);
+    memcpy(j->dir, k->st.dir, sizeof j->dir);
+    set_err(j->network, sizeof j->network, network);
+    j->cid = cid;
+    j->registered = registered;
+}
+
+static void reg_save(const char *key, const void *data, size_t n)
+{
+    reg_job j;
+    astate *s = malloc(sizeof *s);
+    (void)key;
+    if (s == NULL || n != sizeof j) {
+        free(s);
+        return;
+    }
+    memcpy(&j, data, sizeof j);
+    files_lock();
+    if (astate_load(s, j.dir) == 0)
+        astate_remember(s, j.network, j.cid, j.registered);
+    files_unlock();
+    free(s);
+}
+
 static int dev_registered(void *ud, const char *network, uint32_t cid)
 {
     oa *k = ud;
+    char key[700];
+    reg_job j;
+    size_t n;
+    reg_of(k, network, cid, 0, &j);
+    reg_key(&j, key, sizeof key);
+    if (files_waiting(key, &j, sizeof j, &n) && n == sizeof j)
+        return j.registered;
     reload(k);
     return astate_device_registered(&k->st, network, cid);
 }
 
 static void dev_remember(void *ud, const char *network, uint32_t cid, int registered)
 {
-    oa *k = ud;
-    process_lock();
-    reload(k);
-    astate_remember(&k->st, network, cid, registered);
-    process_unlock();
+    char key[700];
+    reg_job j;
+    reg_of(ud, network, cid, registered, &j);
+    reg_key(&j, key, sizeof key);
+    files_put(key, reg_save, &j, sizeof j);
 }
 
 static int resume_path(oa *k, int role, const char *callsign, char *out, size_t cap)
@@ -202,18 +266,33 @@ static int resume_path(oa *k, int role, const char *callsign, char *out, size_t 
     return r;
 }
 
+static void resume_put(const char *path, const void *text, size_t n) { astate_resume_put(path, text, n); }
+
 static void resume_save(void *ud, int role, const char *callsign, const astate_resume *r)
 {
-    char path[640];
-    if (resume_path(ud, role, callsign, path, sizeof path) == 0)
-        astate_resume_write(path, r);
+    char path[640], text[ASTATE_RESUME_MAX];
+    int n = r != NULL ? astate_resume_format(r, text, sizeof text) : 0;
+    if (n >= 0 && resume_path(ud, role, callsign, path, sizeof path) == 0)
+        files_put(path, resume_put, text, (size_t)n);
+    crypto_wipe_mem(text, sizeof text);
 }
 
 static int resume_load(void *ud, int role, const char *callsign, astate_resume *out)
 {
-    char path[640];
-    return resume_path(ud, role, callsign, path, sizeof path) == 0 &&
-           astate_resume_read(path, (long long)time(NULL), out);
+    char path[640], text[ASTATE_RESUME_MAX];
+    long long now = (long long)time(NULL);
+    size_t n = 0;
+    int r;
+    if (resume_path(ud, role, callsign, path, sizeof path) != 0)
+        return 0;
+    if (files_waiting(path, text, sizeof text, &n))
+        r = n > 0 ? astate_resume_valid(text, n, now, out) : 0; /* n 0: it is about to be deleted */
+    else
+        r = astate_resume_read(path, now, out);
+    crypto_wipe_mem(text, sizeof text);
+    if (r < 0)
+        files_put(path, resume_put, "", 0);
+    return r > 0;
 }
 
 /* ---- the thread --------------------------------------------------------------------- */
@@ -223,6 +302,14 @@ static void poke(void *ud)
 {
     oa *k = ud;
     (void)sock_send(k->wake[1], "w", 1);
+}
+
+/* The same for voice: from any thread, sound callbacks too, and no mutex. */
+static void voice_poke(void *ud)
+{
+    oa *k = ud;
+    if (a32_swap(&k->voice_poked, 1u) == 0)
+        (void)sock_send(k->wake[1], "v", 1);
 }
 
 static void on_wake(loop *l, sock_t s, unsigned events, void *ud)
@@ -254,16 +341,18 @@ static int stopping(oa *k)
 /* One pass: wait (until next at most), then everything that is due. */
 static uint64_t pass(oa *k, uint64_t next)
 {
-    uint64_t now = tp_driver_now(), wait = next > now ? (next - now + 999u) / 1000u : 0u;
+    uint64_t now = tp_driver_now(), wait = next > now ? (next - now + 999u) / 1000u : 0u, voice;
     int t = wait > 1000u ? 1000 : (int)wait;
     size_t i;
     for (i = 0; i < k->nv2; i++)
         t = v2c_timeout_ms(k->v2[i], t);
     (void)loop_run_once(k->lp, t);
+    (void)a32_swap(&k->voice_poked, 0u); /* before looking: what comes from now on wakes again */
     service(k);
     next = acore_poll(k->core, tp_driver_now());
+    voice = vrun_poll(k->vr, tp_driver_now());
     service(k);
-    return next;
+    return voice < next ? voice : next;
 }
 
 static void run(void *arg)
@@ -296,9 +385,9 @@ static void run(void *arg)
 static int open_state(oa *k, const char *dir, acore_config *cc, uint8_t dev[64])
 {
     int r;
-    process_lock(); /* the first one makes the device key */
+    files_lock(); /* the first one makes the device key */
     r = astate_load(&k->st, dir) != 0 || astate_device_key(&k->st, dev) != 0 ? -1 : 0;
-    process_unlock();
+    files_unlock();
     if (r != 0)
         return -1;
     k->have_state = 1;
@@ -328,8 +417,17 @@ static int choose_p2p(oa *k, const oa_config *cfg, acore_config *cc)
         k->st.p2p = cfg->p2p;
         changed = 1;
     }
-    if (changed && k->have_state)
-        (void)astate_save(&k->st);
+    if (changed && k->have_state) {
+        astate *s = malloc(sizeof *s); /* another adapter may have written meanwhile */
+        files_lock();
+        if (s != NULL && astate_load(s, k->st.dir) == 0) {
+            s->p2p = k->st.p2p;
+            memcpy(s->p2p_group, k->st.p2p_group, sizeof s->p2p_group);
+            (void)astate_save(s);
+        }
+        files_unlock();
+        free(s);
+    }
     cc->p2p = k->st.p2p;
     cc->p2p_group = k->st.p2p_group;
     return 0;
@@ -377,6 +475,10 @@ static const char *start(oa *k, const oa_config *cfg)
     k->h = hub_new(poke, k);
     if (k->h == NULL)
         return "out of memory";
+    k->vr = vrun_new(k->h, voice_poke, k, k->have_state ? k->st.dir : NULL);
+    if (k->vr == NULL)
+        return "out of memory";
+    cc.voice = vrun_voice(k->vr);
     k->core = acore_new(&cc, k->h, tp_driver_now());
     crypto_wipe_mem(dev, sizeof dev);
     if (k->core == NULL)
@@ -412,6 +514,7 @@ oa *oa_new(const oa_config *in, char *err, size_t err_cap)
     k->cfg.join_link = k->cfg.state_dir = k->cfg.client_name = k->cfg.p2p_group = NULL;
     k->wake[0] = k->wake[1] = SOCK_INVALID;
     mutex_init(&k->mu);
+    files_use();
     if (cfg.log != NULL)
         log_add(k);
     log_set_level(cfg.log_level <= OA_LOG_DEBUG  ? LOG_DEBUG
@@ -431,6 +534,8 @@ void oa_free(oa *k)
 {
     if (k == NULL)
         return;
+    if (k->vr != NULL)
+        vrun_stop(k->vr); /* while the thread is there to send the end of what is being said */
     if (k->threaded) {
         mutex_lock(&k->mu);
         k->stop = 1;
@@ -439,6 +544,7 @@ void oa_free(oa *k)
         thread_join(k->thr);
     }
     acore_free(k->core);
+    vrun_free(k->vr);
     hub_free(k->h);
     if (k->wake[0] != SOCK_INVALID) {
         loop_remove(k->lp, k->wake[0]);
@@ -447,6 +553,7 @@ void oa_free(oa *k)
     }
     if (k->lp != NULL)
         loop_free(k->lp);
+    files_release(); /* the log-off deleted the token, or a new one was just saved */
     log_remove(k);
     mutex_destroy(&k->mu);
     free(k);
@@ -465,6 +572,37 @@ int oa_pose_now(oa *k, uint64_t session, oa_pose *out) { return hub_pose(k->h, s
 size_t oa_peers(oa *k, oa_peer *out, size_t cap) { return hub_peers(k->h, out, cap); }
 int oa_find(oa *k, const char *callsign, oa_peer *out) { return hub_find(k->h, callsign, out); }
 void oa_get_status(oa *k, oa_status *out) { hub_get_status(k->h, out); }
+
+/* ---- voice */
+
+int oa_voice_start(oa *k, const oa_voice_config *cfg, char *err, size_t cap) { return vrun_start(k->vr, cfg, err, cap); }
+void oa_voice_stop(oa *k) { vrun_stop(k->vr); }
+int oa_set_radios(oa *k, const oa_radios *r) { return r != NULL ? avoice_radios(vrun_voice(k->vr), r) : -1; }
+int oa_set_sites(oa *k, const oa_sites *s) { return s != NULL ? avoice_sites(vrun_voice(k->vr), s) : -1; }
+void oa_ptt(oa *k, uint32_t radios, int on) { avoice_ptt(vrun_voice(k->vr), radios, on); }
+int oa_voice_send(oa *k, uint32_t radios, const void *opus, size_t len, int last)
+{
+    return avoice_send(vrun_voice(k->vr), radios, opus, len, last, tp_driver_now());
+}
+int oa_voice_next(oa *k, oa_voice_frame *out, int timeout_ms) { return vrun_next(k->vr, out, timeout_ms); }
+void oa_voice_put_pcm(oa *k, const float *pcm, size_t n)
+{
+    avoice_put(vrun_voice(k->vr), pcm, n, tp_driver_now());
+}
+void oa_voice_get_pcm(oa *k, float *headset, float *speaker, size_t n)
+{
+    avoice_get(vrun_voice(k->vr), headset, speaker, n, tp_driver_now());
+}
+int oa_voice_set(oa *k, const oa_voice_settings *s) { return s != NULL ? vrun_set(k->vr, s) : -1; }
+void oa_voice_focus(oa *k, int in_front) { avoice_focus(vrun_voice(k->vr), in_front); }
+size_t oa_voice_devices(oa *k, oa_audio_device *out, size_t cap)
+{
+    (void)k;
+    return vrun_devices(out, cap);
+}
+void oa_voice_learn(oa *k, int on) { vrun_learn(k->vr, on); }
+int oa_voice_loop(oa *k, int nth, const oa_recording *r) { return avoice_loop(vrun_voice(k->vr), nth, r); }
+void oa_get_voice_status(oa *k, oa_voice_status *out) { avoice_get_status(vrun_voice(k->vr), out); }
 
 /* ---- the sweatbox -------------------------------------------------------------------------- */
 

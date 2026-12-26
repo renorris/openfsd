@@ -55,15 +55,16 @@
  * ABI: an adapter and the library it was packed with belong together. Both
  * have OA_ABI compiled in, and oa_new refuses an adapter whose OA_ABI is not
  * the library's. It stays the same as long as structs change only like this:
- *   - oa_config, oa_login, oa_own, oa_controller, oa_msg and oa_status begin
- *     with their size and grow at the end. The library reads and writes no
- *     more of a struct than its size says; 0 stands for the size it had when
- *     this OA_ABI began.
+ *   - oa_config, oa_login, oa_own, oa_controller, oa_msg, oa_status and the
+ *     structs of voice that have a size begin with it and grow at the end.
+ *     The library reads and writes no more of a struct than its size says; 0
+ *     stands for the size it had when this OA_ABI began (voice: when voice
+ *     did).
  *   - oa_event grows only as oa_msg does, which is its last field.
  *   - oa_pose and oa_peer have no size and lie inside oa_event: they never
  *     grow. A new field takes the place of reserved ones, which are 0 until
  *     then, so 0 has to mean "not known" in it.
- *   - oa_plan never changes.
+ *   - oa_plan never changes, nor do the structs of voice without a size.
  *   - The oa_sbx_* structs of a list have no size of their own: the caller
  *     says how large one of its own is, and they grow at the end.
  *   - An event of a type the adapter does not know is to be ignored. A new
@@ -130,7 +131,9 @@ typedef struct {
     int32_t log_level;         /* OA_LOG_* (INFO) */
     void (*wake)(void *ud);    /* events are waiting (see Threads) */
     /* The library's log, from any thread, also inside your own calls; one line
-     * at a time. Call nothing of the library from it. NULL: stderr. */
+     * at a time. Call nothing of the library from it, and wait for nothing in
+     * it, a disk least of all: the thread may be the one with the socket, and
+     * a session whose thread stands still for seconds is lost. NULL: stderr. */
     void (*log)(void *ud, int32_t level, const char *line);
     void *ud;
 } oa_config;
@@ -284,7 +287,9 @@ typedef enum {
     OA_MSG_PLAN_REQUEST,   /* out: target */
     OA_MSG_METAR_REQUEST,  /* out: name = station */
     OA_MSG_METAR,          /* in: name = station, text */
-    OA_MSG_KILL            /* out (supervisors): target, text = reason */
+    OA_MSG_KILL,           /* out (supervisors): target, text = reason */
+    OA_MSG_VOICE_MUTE      /* out (supervisors): target's account may not transmit for `code` minutes, 0: may
+                            * again; text = reason. -1 from oa_send also when the network has no voice */
 } oa_msg_type;
 
 /* QUERY and REPLY kinds, and ATC_DATA operations: the same numbers as
@@ -341,8 +346,20 @@ typedef enum {
     OA_EV_PEER_LEAVE,      /* peer; code: 1 out of view 2 logged off 3 killed 4 timed out */
     OA_EV_POSITION,        /* peer, pose: aircraft every cfg.position_ms, controllers on a change */
     OA_EV_MESSAGE,         /* msg */
-    OA_EV_SWEATBOX         /* only after oa_sweatbox_enable: oa_sbx_status.state (code) or what this account may do
+    OA_EV_SWEATBOX,        /* only after oa_sweatbox_enable: oa_sbx_status.state (code) or what this account may do
                             * (flags: OA_SBX_MAY_*) is not what it was. Not for what goes on in it: poll that */
+    /* Only after oa_voice_start (see "voice" below). */
+    OA_EV_VOICE,           /* code: OA_VOICE_* state; flags: OA_VOICE_NO_*; msg.code: seconds (oa_voice_status);
+                            * text: a sentence for the user, "" when all is well */
+    OA_EV_TALK,            /* someone is heard on a radio. code: 1 begins, 0 ended, 2 who it is came only now;
+                            * flags: the radio's index; session: who, 0 not known (yet); peer: session,
+                            * callsign, label and kind, the rest only for someone in view;
+                            * msg.freq_khz[0]: the radio's; msg.op: transmission; msg.code: quality 26..255 */
+    OA_EV_TRANSMIT,        /* the own voice goes out. code: 1 begins, or is on other radios now, 0 ended;
+                            * flags: the radios, bit n for index n; msg.code: 1 cut, it took too long */
+    OA_EV_VOICE_KEY,       /* oa_voice_learn: code 1 text: the key, as oa_voice_settings.ptt takes it,
+                            * msg.name: for the user; code 0: none was pressed */
+    OA_EV_VOICE_DEVICES    /* sound devices came or went: oa_voice_devices */
 } oa_event_type;
 
 enum { OA_ONLINE_AGAIN = 1 };  /* back after RECONNECTING: the client was connected all along */
@@ -377,6 +394,300 @@ typedef struct {
     uint64_t events, messages_in, messages_out, states_in, states_out, reconnects, resumes;
     char callsign[16];
 } oa_status;
+
+/* ---- voice --------------------------------------------------------------- *
+ *
+ * The network carries voice on the session's own connection. The client says
+ * what its radios are tuned to (oa_set_radios); the server decides who hears
+ * whom. Radios are named by an index from 0 to 31 that the client chooses.
+ * All sound is mono at 48 kHz in frames of 20 ms.
+ *
+ * Three modes (oa_voice_config.mode):
+ *
+ *   OA_VOICE_OPUS     The client has an audio engine of its own: devices,
+ *                     push-to-talk, codec, buffer. The library gives it what
+ *                     is received (oa_voice_next) and takes the frames of its
+ *                     microphone (oa_voice_send). No device is opened here.
+ *   OA_VOICE_DEVICES  The client has none: the library has the microphone,
+ *                     headset and speaker, the sound of radio and the
+ *                     push-to-talk keys. The client gives radios, and oa_ptt
+ *                     if it has a key of its own. When the microphone is open:
+ *                     see "The microphone" below.
+ *   OA_VOICE_PCM      As DEVICES, but the caller moves the samples
+ *                     (oa_voice_put_pcm, oa_voice_get_pcm). For tests and
+ *                     programs without a sound card.
+ *
+ * In mode OPUS there are two ways to receive (oa_voice_config.receive):
+ *
+ *   OA_RECEIVE_RENDERED  The default. The library orders, decodes, conceals
+ *                     and mixes, makes the sound of a radio out of it (noise
+ *                     by the strength of the signal, several stations over
+ *                     each other, squelch) and gives one finished stream for
+ *                     each radio. The client plays it as it is, with effects
+ *                     of its own switched off. Each frame says who is heard.
+ *                     As Opus, encoded here at a high rate, or as samples,
+ *                     where the client can take them: that saves a codec.
+ *   OA_RECEIVE_RAW    The talkers' frames as they came, one stream for each
+ *                     transmission, in order and without duplicates, with the
+ *                     strength of the signal for the client's own effect.
+ *
+ * Lifecycle. oa_voice_start and oa_voice_stop say whether the client wants
+ * voice; they are independent of oa_connect. The library waits for a session,
+ * for a network that has voice, and until no other program on this computer
+ * has voice for the same account, and says how it stands with OA_EV_VOICE.
+ * Radios, sites and recordings are kept until they are set again, over
+ * reconnects and logins, and the library tells every server anew. Against a
+ * network without voice all calls are allowed and do nothing.
+ *
+ * The microphone (mode DEVICES) is open only while the session is connected
+ * and has voice and at least one radio of oa_set_radios has tx, or while the
+ * user tests it (oa_voice_settings.listen). It is closed 3 seconds after the
+ * last radio lost tx, so that another frequency or the other radio does not
+ * close and open it, 10 seconds after the connection was lost, and at once
+ * when voice is gone: logged off, stopped, a network without voice, another
+ * program has it. It is opened again with the reason, not with the key. A
+ * microphone needs a moment to open (some, over Bluetooth, a second or two):
+ * a key pressed before it gives sound transmits nothing, what is said until
+ * then is lost and is not sent later, and OA_EV_TRANSMIT comes with the first
+ * sound. oa_voice_status.keyed says meanwhile that the key is down. Headset
+ * and speaker are open while the session is connected and has voice, or for the
+ * test, and are closed 10 seconds after the connection was lost too. So give tx
+ * to no radio that the user cannot transmit on: the system shows that the
+ * microphone is in use.
+ *
+ * Whoever is heard may be far out of view: then there is no peer, no
+ * position and no PEER_APPEAR for them, only session and callsign. The
+ * callsign is the one messages from them have (unique in this session). It
+ * comes over the network a moment after the first sound at the latest; the
+ * library waits for it for up to 60 ms with the first frame and with
+ * OA_EV_TALK. After that they come with session 0 and callsign "", and the
+ * name follows as soon as it is there.
+ *
+ * Threads. oa_voice_next has a consumer of its own: one thread that does
+ * nothing else, never the client's UI thread. oa_voice_send, oa_ptt,
+ * oa_get_voice_status and the two calls for samples may come from any thread
+ * at any rate, sound callbacks too (each of the two from one thread at a
+ * time): they never wait for the network, for other calls or for whoever
+ * drains oa_next. The other calls of voice are like oa_set_controller, but
+ * oa_voice_stop, oa_free and oa_voice_devices can take as long as a sound
+ * driver does (up to a few seconds). None may be made from cfg.wake, from
+ * cfg.log or from DllMain. */
+
+#define OA_RADIOS 32
+#define OA_SITES 64
+#define OA_LOOPS 4
+#define OA_SOUND_SAMPLES 960   /* 20 ms */
+#define OA_HEARD_MAX 8
+
+enum { OA_VOICE_OPUS = 1, OA_VOICE_DEVICES = 2, OA_VOICE_PCM = 3 }; /* oa_voice_config.mode */
+enum { OA_RECEIVE_RENDERED = 0, OA_RECEIVE_RAW = 1 };
+enum { OA_SOUND_OPUS = 0, OA_SOUND_F32 = 1, OA_SOUND_S16 = 2 }; /* what a frame has; samples: -1..1, or 16 bits */
+enum { OA_LATENCY_NORMAL = 0, OA_LATENCY_LOW = 1, OA_LATENCY_SAFE = 2 };
+
+typedef struct {
+    uint32_t size;             /* sizeof(oa_voice_config) */
+    int32_t mode;              /* OA_VOICE_* */
+    int32_t receive;           /* mode OPUS: OA_RECEIVE_* */
+    int32_t format;            /* RENDERED: OA_SOUND_* */
+    int32_t bitrate;           /* RENDERED as Opus: 64000..256000 bit/s; 0: 160000. It stays on this computer */
+    /* RAW: give up to three frames for a gap that a decoder takes for "lost"
+     * (OA_FRAME_STAND_IN), for clients that do not conceal gaps themselves. */
+    int32_t stand_ins;
+    int32_t client_ptt;        /* DEVICES, PCM: 1: only oa_ptt transmits, the keys in the settings do not count */
+    int32_t reserved;          /* 0 */
+    /* The user's settings, as the openfsd client writes them (voice.conf); the
+     * library reads the file again whenever it changes. One that is not there
+     * yet, in a folder that is, means the defaults. When it cannot be read,
+     * voice goes on with the defaults too, but says so: OA_VOICE_NO_SETTINGS.
+     * NULL: those of oa_voice_set. */
+    const char *settings_file;
+} oa_voice_config;
+
+/* What the user can set. Devices, volumes and keys are for the modes DEVICES
+ * and PCM; mode OPUS uses `effects` alone. */
+typedef struct {
+    uint32_t size;             /* sizeof(oa_voice_settings), before oa_voice_settings_init */
+    int32_t latency;           /* OA_LATENCY_* (NORMAL) */
+    /* oa_audio_device.id; NULL or "": the system's default, also when it
+     * changes. One that is unplugged is waited for. */
+    const char *input, *headset, *speaker;
+    float mic_volume;          /* 0..16 (1): of the samples, before the automatic gain */
+    float headset_volume, speaker_volume; /* 0..4 (1) */
+    float sidetone;            /* 0..1 (0): the own voice while transmitting */
+    int32_t auto_gain;         /* (1) */
+    int32_t effects;           /* (1) voices sound as over a radio, 0: clear */
+    int32_t hf_squelch;        /* (1) no noise on HF between transmissions; mode OPUS: always so */
+    int32_t listen;            /* (0) microphone test: the own voice is heard all the time */
+    /* Push-to-talk: up to 16 of "tx key LeftCtrl", "tx mouse 4" or "radio2 joy
+     * 044f:b10a 5 NAME", joined by "; ". tx: all radios that transmit;
+     * radio2: the one with index 1. From oa_voice_learn or voice.conf. */
+    const char *ptt;
+} oa_voice_settings;
+
+typedef struct {
+    char id[256];              /* stable: fit for a settings file */
+    char name[128];            /* for the user */
+    int32_t input;             /* 1 a microphone, 0 headset or speaker */
+    int32_t is_default;
+    int32_t reserved[2];       /* 0 */
+} oa_audio_device;
+
+/* One radio. All fields count: a volume of 0 is silence, not a default. */
+typedef struct {
+    int32_t index;             /* 0..31, no two alike */
+    uint32_t freq_khz;         /* the name as tuned: 118025. 118020 and 118025 are the same channel */
+    int32_t rx, tx;            /* receives; transmits when the key is down. Both 0: off */
+    int32_t group;             /* 1..32: cross-coupled with the radios of the same number, by the server; 0 none */
+    /* The modes DEVICES and PCM; in mode OPUS the client does these itself. */
+    int32_t mute;              /* receives, unheard */
+    int32_t speaker;           /* 1: on the speaker, 0: the headset */
+    float volume;              /* 0..4, 1: as received */
+    int32_t reserved[3];       /* 0 */
+    uint32_t nsites;           /* its antennas: the ids of oa_site; 0: at the aircraft or position itself */
+    uint8_t site[OA_SITES];
+} oa_radio;
+
+typedef struct {
+    uint32_t size;             /* sizeof(oa_radios) */
+    uint32_t n;
+    oa_radio radio[OA_RADIOS];
+} oa_radios;
+
+/* An antenna of a controller or observer. */
+typedef struct {
+    double lat, lon;
+    double height_ft;
+    int32_t above_ground;      /* height_ft is above the 1: ground, 0: mean sea level */
+    uint32_t id;               /* 0..255, no two alike */
+} oa_site;
+
+typedef struct {
+    uint32_t size;             /* sizeof(oa_sites) */
+    uint32_t n;
+    oa_site site[OA_SITES];
+} oa_sites;
+
+/* An ATIS: Opus packets of one 20 ms frame each, mono, which the server
+ * repeats on a frequency for as long as the session is there. */
+typedef struct {
+    uint32_t size;             /* sizeof(oa_recording) */
+    uint32_t freq_khz;
+    const uint8_t *data;       /* the packets, one right behind the other */
+    const uint16_t *len;       /* the length of each, 1..160 */
+    uint32_t npackets;         /* with the pause at most 262144 bytes: about two minutes at 16 kbit/s */
+    uint32_t pause_ms;         /* silence before it begins again, at most 10000 */
+    uint32_t nsites;           /* as in oa_radio */
+    uint8_t site[OA_SITES];
+} oa_recording;
+
+enum { /* oa_voice_frame.flags */
+    OA_FRAME_BEGIN = 1,        /* the first of a stream */
+    OA_FRAME_END = 2,          /* the last. RAW: it has a stand-in for data */
+    OA_FRAME_STAND_IN = 4,     /* RAW: in place of a lost frame; a decoder conceals 20 ms */
+    OA_FRAME_COUPLED = 8       /* RAW: heard only by way of a cross-coupled station */
+};
+enum { OA_TALKER_BEGIN = 1, OA_TALKER_END = 2 }; /* oa_talker.flags: heard from this frame on; no longer */
+
+/* Someone who is heard. */
+typedef struct {
+    uint64_t session;          /* 0: not known yet */
+    char callsign[16];         /* "" with session 0; fixed once it is there, until the transmission ends */
+    uint32_t transmission;     /* 1..65535: tells several at once apart, also of the same talker */
+    int32_t flags;             /* OA_TALKER_* */
+    float ratio;               /* 0.1..1, see oa_heard */
+    uint32_t quality;          /* 26..255 */
+} oa_talker;
+
+/* A radio of the own on which something is heard. */
+typedef struct {
+    int32_t index;
+    uint32_t freq_khz;         /* as oa_set_radios has it at this moment */
+    /* For a radio effect of the client's own that is driven by a ratio, or by
+     * a distance: from 0.1, the edge of reception, to 1, no noise. */
+    float ratio;
+    uint32_t quality;          /* signal to noise: 26 (6 dB, the edge) .. 255 (40 dB or better) */
+} oa_heard;
+
+/* 20 ms of a stream.
+ *
+ * RENDERED: a stream is a radio (nheard is 1). While it is open there is a
+ * frame every 20 ms, also when nothing arrives; it ends after the squelch
+ * tail, some frames after the last talker did. talker[] has who is heard in
+ * this frame, the one that began first in front; each is listed once more
+ * with OA_TALKER_END. In the tail the last one stays there with that flag, so
+ * talker[0] is always someone. quality is the best of them. seq is the
+ * radio's own: 1, 2, 3 ... from oa_voice_start on, over all its streams.
+ *
+ * RAW: a stream is a transmission (ntalkers is 1). Its frames come as they
+ * arrive: 20 ms apart, several at once after the network stood still. A
+ * client without a buffer of its own is not for it. heard[] has all radios
+ * it is heard on, best first; it may change from frame to frame. seq rises by
+ * one with each frame and by one for each that is missing, and it always
+ * rises: the first frame of a stream has a higher number than any frame
+ * before it, of whomever. */
+typedef struct {
+    uint32_t size;             /* sizeof(oa_voice_frame), set by the caller */
+    int32_t flags;             /* OA_FRAME_* */
+    uint32_t seq;
+    uint32_t lost;             /* RAW: frames missing right before this one */
+    int32_t format;            /* OA_SOUND_*, of data */
+    uint32_t len;              /* bytes: an Opus packet (up to 1275), or 960 samples */
+    const void *data;          /* valid until the next call */
+    uint32_t nheard;
+    uint32_t ntalkers;
+    oa_heard heard[OA_HEARD_MAX];
+    oa_talker talker[OA_HEARD_MAX];
+} oa_voice_frame;
+
+/* oa_voice_status.state, and the code of OA_EV_VOICE */
+enum {
+    OA_VOICE_STOPPED = 0,      /* oa_voice_start was not called */
+    OA_VOICE_OFFLINE = 1,      /* waits for a session */
+    OA_VOICE_NONE = 2,         /* this network has no voice */
+    OA_VOICE_ELSEWHERE = 3,    /* another program on this computer has it for this account */
+    OA_VOICE_LISTEN_ONLY = 4,  /* the server knows no place for the radios yet (oa_set_own, oa_set_controller) */
+    OA_VOICE_READY = 5,
+    OA_VOICE_MUTED = 6,        /* by a supervisor: hears, does not transmit */
+    OA_VOICE_CUT = 7           /* transmitted too long: silent until the key is released */
+};
+enum { /* what else is wrong, in the mode DEVICES (NO_SETTINGS: in all); the rest goes on working */
+    OA_VOICE_NO_MIC = 1,       /* not there, or it cannot be opened */
+    OA_VOICE_NO_HEADSET = 2,
+    OA_VOICE_NO_SPEAKER = 4,
+    OA_VOICE_NO_SOUND_IN = 8,  /* the microphone gives digital silence: switched off, or kept from us */
+    OA_VOICE_NO_SETTINGS = 16  /* oa_voice_config.settings_file cannot be read: the defaults, not the user's choice */
+};
+
+typedef struct {
+    uint64_t session;          /* who is heard, the last to begin; 0: nobody, or not known yet */
+    char callsign[16];
+    uint32_t freq_khz;         /* 0: no such radio */
+    int32_t receiving;         /* someone is heard on it now */
+    int32_t transmitting;
+    uint32_t quality;          /* 26..255; 0: nobody */
+} oa_radio_state;
+
+typedef struct {
+    uint32_t size;             /* sizeof(oa_voice_status), set by the caller */
+    int32_t state;             /* OA_VOICE_STOPPED .. */
+    int32_t offered;           /* the network has voice: 1, 0, or -1 not known, never connected. Without start too */
+    int32_t problems;          /* OA_VOICE_NO_* bits */
+    uint32_t seconds;          /* MUTED: still to go; else the longest transmission allowed, 0 not known */
+    uint32_t receiving, transmitting, keyed; /* radios, bit n for index n; keyed: the key is down */
+    float mic_level, headset_level, speaker_level; /* peaks, 0..1, falling slowly */
+    uint32_t delay_ms;         /* what the buffer adds now (not in RAW) */
+    uint32_t jitter_ms;
+    uint32_t loss_in, loss_out; /* per mille of the frames, or datagrams, of the last seconds */
+    int32_t copies;            /* each frame is sent twice, because of loss_out */
+    /* frames, since oa_voice_start */
+    uint32_t frames_in;        /* that came in time */
+    uint32_t copies_in;        /* of those: only thanks to a copy */
+    uint32_t lost, late, duplicate, dropped_in, concealed_ms;
+    uint32_t frames_out, dropped_out;
+    char input[128], headset[128], speaker[128]; /* devices in use, "" none */
+    char text[256];            /* what is wrong, a sentence for the user, or "" */
+    oa_radio_state radio[OA_RADIOS]; /* by index */
+} oa_voice_status;
 
 /* ---- the sweatbox -------------------------------------------------------- */
 
@@ -606,6 +917,76 @@ OA_API int oa_find(oa *k, const char *callsign, oa_peer *out);
 
 OA_API void oa_get_status(oa *k, oa_status *out);
 OA_API const char *oa_version(void); /* "openfsd-adapter <version>" */
+
+/* ---- functions for voice ("voice" above says from which threads) ---------- */
+
+/* From now on the client wants voice. 0, or -1 with the reason in err (may be
+ * NULL): it has started already, a field is not valid, out of memory. No
+ * device that is missing makes it fail. */
+OA_API int oa_voice_start(oa *k, const oa_voice_config *cfg, char *err, size_t err_cap);
+/* No longer. Ends a transmission, closes the devices, and lets oa_voice_next
+ * return -1; it waits until that call has returned. oa_free does it too: the
+ * consumer must be out of the library before that. */
+OA_API void oa_voice_stop(oa *k);
+
+/* The whole set each time, when anything in it changes. 0, or -1: not valid,
+ * nothing changes. What is said on a radio that is retuned meanwhile does not
+ * go out on the new frequency; the other radios go on. New sites first, then
+ * the radios on them. Pilots' radios are at the aircraft: they need no sites,
+ * and theirs do not count. */
+OA_API int oa_set_radios(oa *k, const oa_radios *r);
+OA_API int oa_set_sites(oa *k, const oa_sites *s);
+
+/* The key, in the modes DEVICES and PCM: down (1) or up (0) for these radios,
+ * bit n for index n; 0: all radios with tx, the usual case. Every call
+ * replaces the last. It counts beside the keys of the settings. When the
+ * session is lost, or the server mutes one or switches voice off, it is up,
+ * until it is pressed anew after that: pressing it meanwhile does not count. */
+OA_API void oa_ptt(oa *k, uint32_t radios, int on);
+
+/* Mode OPUS: 20 ms of the client's microphone, one Opus packet of one frame,
+ * mono, at most 160 bytes (a client's encoder is best set to 16 kbit/s, voice,
+ * variable rate; padding is taken off). Only while the user transmits; the
+ * first call begins a transmission. radios: bit n for index n, of those with
+ * tx. last: it ends with this frame, or with len 0 before it; without, it
+ * ends when nothing came for 200 ms. Faster than real time is allowed for up
+ * to 5 seconds (tones made at once): the library sends them at the right pace.
+ * 0, or -1: not sent, as oa_voice_status says why. */
+OA_API int oa_voice_send(oa *k, uint32_t radios, const void *opus, size_t len, int last);
+/* Mode OPUS: the next received frame. Waits for up to timeout_ms (100 is
+ * good). 1, or 0: nothing yet; -1: voice is not started in mode OPUS, or has
+ * been stopped: leave the loop. */
+OA_API int oa_voice_next(oa *k, oa_voice_frame *out, int timeout_ms);
+
+/* Mode PCM: n samples of the microphone, and the next n of each output, in
+ * real time and in pieces of up to 960. speaker NULL: headset has both. */
+OA_API void oa_voice_put_pcm(oa *k, const float *pcm, size_t n);
+OA_API void oa_voice_get_pcm(oa *k, float *headset, float *speaker, size_t n);
+
+/* Defaults for every field up to s->size; set that first. */
+OA_API void oa_voice_settings_init(oa_voice_settings *s);
+/* The user's settings, also before oa_voice_start and while it runs. With a
+ * settings file they count until it changes the next time. 0, or -1: a key or
+ * a device id is not valid, nothing changes. */
+OA_API int oa_voice_set(oa *k, const oa_voice_settings *s);
+/* The client's window is in front (1, as at the start) or not (0): then
+ * nothing is heard if the user chose that in the settings file. */
+OA_API void oa_voice_focus(oa *k, int in_front);
+/* The sound devices there are: fills up to cap and returns how many. Opens
+ * none. k may be NULL. */
+OA_API size_t oa_voice_devices(oa *k, oa_audio_device *out, size_t cap);
+/* "Press a key or button to bind", in mode DEVICES on Windows: 1 waits for
+ * one, for 15 s, and nothing transmits meanwhile; OA_EV_VOICE_KEY says which.
+ * 0: no longer. Only when the user asks for it. */
+OA_API void oa_voice_learn(oa *k, int on);
+
+/* A recording for the server to repeat: nth 0..3; NULL: stop it. It needs no
+ * oa_voice_start, only a session that may transmit on the frequency (an ATIS
+ * has one of its own). 0, or -1: not valid. */
+OA_API int oa_voice_loop(oa *k, int nth, const oa_recording *r);
+
+/* Cheap enough for every picture of a level meter. */
+OA_API void oa_get_voice_status(oa *k, oa_voice_status *out);
 
 /* The sweatbox. Say once that the adapter has a window for it, before
  * oa_connect: it counts from the next login on. Only then does the server

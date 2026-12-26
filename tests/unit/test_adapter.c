@@ -23,6 +23,7 @@
 #include "adapter/alias.h"
 #include "adapter/convert.h"
 #include "adapter/core.h"
+#include "adapter/files.h"
 #include "adapter/hub.h"
 #include "adapter/state.h"
 #include "adapter/track.h"
@@ -133,6 +134,22 @@ static void promises(promised *p, const oa_event *ev)
         p->sbx_state = 0;
         p->offlines++;
         p->nearly = p->ngone = 0;
+        return;
+    /* Voice has a life of its own: how it stands, keys and sound devices at
+     * any time; who begins to talk only in a session. */
+    case OA_EV_VOICE:
+        T_ASSERT(ev->code >= OA_VOICE_STOPPED && ev->code <= OA_VOICE_CUT);
+        return;
+    case OA_EV_VOICE_KEY:
+    case OA_EV_VOICE_DEVICES:
+        return;
+    case OA_EV_TALK:
+        T_ASSERT(ev->flags >= 0 && ev->flags < OA_RADIOS && ev->code >= 0 && ev->code <= 2);
+        T_ASSERT(ev->code == 0 || p->state >= 2);
+        T_EQ_INT(ev->session != 0, ev->peer.callsign[0] != '\0'); /* the name comes with who it is */
+        return;
+    case OA_EV_TRANSMIT:
+        T_ASSERT(ev->code == 0 || p->state >= 2);
         return;
     default: break;
     }
@@ -3916,6 +3933,15 @@ static void serve(loop *lp, gw *w, long long ms, lib *l, const int *v, int want,
     mutex_unlock(&checks);
 }
 
+/* The library writes and deletes its files on a thread of its own, and a disk
+ * that has other work can take its time. */
+static void serve_until(loop *lp, gw *w, lib *l, const char *path, int there)
+{
+    long long until = loop_now_ms() + 20000;
+    while (exists(path) != there && loop_now_ms() < until)
+        serve(lp, w, 20, l, NULL, 0, 0);
+}
+
 static void test_library(void)
 {
     static const char dir[] = "build/test-adapter-state";
@@ -4023,6 +4049,9 @@ static void test_library(void)
     }
     serve(lp, w, 20000, l, &l[0].seen, 3, 2); /* both see all the traffic */
     serve(lp, w, 700, l, NULL, 0, 0);
+    serve_until(lp, w, l, res1, 1);
+    serve_until(lp, w, l, res2, 1);
+    serve_until(lp, w, l, "build/test-adapter-state/device.key", 1);
     mutex_lock(&checks);
     T_ASSERT(exists(res1) && exists(res2) && exists("build/test-adapter-state/device.key"));
     T_ASSERT(lib_get(&l[0], &l[0].wakes) > 0 && lib_get(&l[0], &l[0].lines) > 0);
@@ -4030,6 +4059,7 @@ static void test_library(void)
     oa_disconnect(l[0].k);
     serve(lp, w, 20000, l, &l[0].offlines, 1, 1);
     serve(lp, w, 100, l, NULL, 0, 0);
+    serve_until(lp, w, l, res1, 0);
     mutex_lock(&checks);
     T_ASSERT(!exists(res1) && exists(res2)); /* each its own */
     T_EQ_INT(lib_get(&l[1], &l[1].offlines), 0);
@@ -4264,18 +4294,185 @@ static void test_resume_file(void)
     T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
     T_EQ_INT(keys_private_remove(path), 0); /* none: not an error */
 
-    T_CASE("adapter state: a saved session that has expired or cannot be read is deleted");
-    astate_resume_write(path, &x);
+    T_CASE("adapter state: a saved session that has expired or cannot be read is none");
+    T_EQ_INT(astate_resume_read(path, 0, &y), 0); /* none */
+    astate_resume_put(path, text, (size_t)len);
     T_EQ_INT(astate_resume_read(path, x.r.expires - 1, &y), 1);
     T_ASSERT(memcmp(&x, &y, sizeof x) == 0);
-    T_EQ_INT(astate_resume_read(path, x.r.expires, &y), 0);
-    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+#ifndef _WIN32
+    {
+        struct stat st;
+        T_EQ_INT(stat(path, &st), 0);
+        T_EQ_INT((int)(st.st_mode & 0777), 0600);
+    }
+#endif
+    T_EQ_INT(astate_resume_read(path, x.r.expires, &y), -1);
+    T_EQ_INT(astate_resume_valid(text, (size_t)len, x.r.expires - 1, &y), 1);
+    T_EQ_INT(astate_resume_valid(text, (size_t)len, x.r.expires, &y), -1);
     T_EQ_INT(keys_private_write(path, "openfsd-resume-v1\ngarbage\n", 26), 0);
-    T_EQ_INT(astate_resume_read(path, 0, &y), 0);
+    T_EQ_INT(astate_resume_read(path, 0, &y), -1);
+    T_EQ_INT(keys_private_write_cached(path, "", 0), 0); /* what a power cut may leave */
+    T_EQ_INT(astate_resume_read(path, 0, &y), -1);
+    astate_resume_put(path, "", 0); /* a logoff */
     T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
-    astate_resume_write(path, &x);
-    astate_resume_write(path, NULL); /* a logoff */
-    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+}
+
+/* ---- file work on its own threads ----------------------------------------------------------- */
+
+typedef struct {
+    mutex_t mu;
+    int hold, begun, ran, dropped, told;
+    char done[64];               /* what was saved, in order */
+} filed;
+static filed fw;
+
+static int fw_get(const int *v)
+{
+    int r;
+    mutex_lock(&fw.mu);
+    r = *v;
+    mutex_unlock(&fw.mu);
+    return r;
+}
+
+static void fw_hold(int on)
+{
+    mutex_lock(&fw.mu);
+    fw.hold = on;
+    mutex_unlock(&fw.mu);
+}
+
+static void fw_wait(void)
+{
+    while (fw_get(&fw.hold))
+        thread_sleep_ms(1);
+}
+
+static void fw_at(void *ud, const char *key)
+{
+    (void)ud;
+    if (key == NULL)
+        return;
+    mutex_lock(&fw.mu);
+    fw.begun++;
+    mutex_unlock(&fw.mu);
+    fw_wait();
+}
+
+/* The save number n is being made: a later one no longer replaces it. */
+static int fw_begun(int n)
+{
+    int i;
+    for (i = 0; i < 5000 && fw_get(&fw.begun) < n; i++)
+        thread_sleep_ms(1);
+    return fw_get(&fw.begun) == n;
+}
+
+static void fw_save(const char *key, const void *data, size_t n)
+{
+    size_t pos;
+    mutex_lock(&fw.mu);
+    pos = strlen(fw.done);
+    (void)snprintf(fw.done + pos, sizeof fw.done - pos, "%s=%.*s ", key, (int)n, (const char *)data);
+    mutex_unlock(&fw.mu);
+}
+
+typedef struct { int in, out, wait; } fw_job;
+static void fw_run(void *what)
+{
+    fw_job *j = what;
+    if (j->wait)
+        fw_wait();
+    j->out = j->in * 2;
+    mutex_lock(&fw.mu);
+    fw.ran++;
+    mutex_unlock(&fw.mu);
+}
+static void fw_drop(void *what)
+{
+    (void)what;
+    mutex_lock(&fw.mu);
+    fw.dropped++;
+    mutex_unlock(&fw.mu);
+}
+static void fw_told(void *ud)
+{
+    (void)ud;
+    mutex_lock(&fw.mu);
+    fw.told++;
+    mutex_unlock(&fw.mu);
+}
+
+static void test_files(void)
+{
+    static const files_kind kind = {sizeof(fw_job), fw_run, fw_drop};
+    fw_job j = {21, 0, 0}, *back = NULL;
+    files_ask *q, *q2;
+    char got[8];
+    size_t n = 0;
+    long long t;
+    int i;
+    memset(&fw, 0, sizeof fw);
+    mutex_init(&fw.mu);
+    files_set_test(fw_at, NULL);
+    files_use();
+    T_CASE("adapter files: only the newest of each is saved");
+    fw.hold = 1;
+    files_put("a", fw_save, "1", 1);
+    T_ASSERT(fw_begun(1));
+    files_put("a", fw_save, "2", 1);
+    files_put("b", fw_save, "x", 1);
+    files_put("a", fw_save, "3", 1);
+    T_ASSERT(files_waiting("a", got, sizeof got, &n) && n == 1 && got[0] == '3');
+    T_ASSERT(files_waiting("b", got, sizeof got, &n) && n == 1 && got[0] == 'x');
+    T_ASSERT(!files_waiting("c", got, sizeof got, &n));
+    T_CASE("adapter files: a question does not wait for a save");
+    q = files_ask_new(&kind, &j, fw_told, NULL);
+    T_ASSERT(q != NULL);
+    for (i = 0; i < 2000 && (back = files_ask_done(q)) == NULL; i++)
+        thread_sleep_ms(1);
+    T_ASSERT(back != NULL && back->out == 42);
+    T_EQ_INT(fw_get(&fw.told), 1);
+    files_ask_free(q);
+    T_EQ_INT(fw_get(&fw.dropped), 1);
+    T_CASE("adapter files: questions that nobody waits for any more");
+    j.wait = 1;
+    q = files_ask_new(&kind, &j, fw_told, NULL);
+    q2 = files_ask_new(&kind, &j, fw_told, NULL);
+    T_ASSERT(q != NULL && q2 != NULL && files_ask_done(q) == NULL);
+    thread_sleep_ms(20);
+    files_ask_free(q2); /* not begun */
+    files_ask_free(q);  /* in the middle of it */
+    files_ask_free(NULL);
+    fw_hold(0);
+    T_ASSERT(files_settle(5000));
+    T_EQ_STR(fw.done, "a=1 b=x a=3 ");
+    T_ASSERT(!files_waiting("a", got, sizeof got, &n));
+    T_EQ_INT(fw.ran, 2);
+    T_EQ_INT(fw.dropped, 3);
+    T_EQ_INT(fw.told, 1);
+
+    T_CASE("adapter files: the end writes what is left");
+    files_put("a", fw_save, "4", 1);
+    files_release();
+    T_EQ_STR(fw.done, "a=1 b=x a=3 a=4 ");
+    T_CASE("adapter files: the end does not wait for ever, and what is late is still done, in order");
+    files_use();
+    fw_hold(1);
+    files_put("a", fw_save, "5", 1);
+    T_ASSERT(fw_begun(5));
+    files_put("b", fw_save, "y", 1);
+    t = loop_now_us();
+    files_release();
+    t = loop_now_us() - t;
+    T_ASSERT(t > 900 * 1000 && t < 2000 * 1000);
+    files_use(); /* a new adapter: its save comes after the late ones */
+    files_put("a", fw_save, "6", 1);
+    fw_hold(0);
+    files_release();
+    T_EQ_STR(fw.done + 16, "a=5 b=y a=6 ");
+    files_set_test(NULL, NULL);
+    mutex_destroy(&fw.mu);
 }
 
 /* ---- adapters of other builds ("ABI" in adapter.h) ------------------------------------------- */
@@ -4743,6 +4940,7 @@ void suite_adapter(void)
     test_alias();
     test_state();
     test_resume_file();
+    test_files();
     test_ground();
     test_no_sweatbox();
     test_sweatbox();

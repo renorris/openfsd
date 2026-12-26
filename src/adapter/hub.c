@@ -32,13 +32,14 @@ static size_t theirs(uint32_t size, size_t first, size_t ours)
 
 struct hub_node {
     hub_node *prev, *next;
-    hub_node *mnext;       /* messages only: the next message */
+    hub_node *mnext;       /* messages and voice: the next of its kind */
     int type;
     int code, error, flags;
     unsigned gen;          /* OFFLINE: which oa_connect it ends */
     uint64_t session;
     hub_peer *p;           /* peer events */
-    oa_msg *msg;           /* messages (one allocation) */
+    oa_msg *msg;           /* messages (one allocation), voice */
+    oa_peer *who;          /* voice: who talks */
     size_t bytes;
     char text[1];
 };
@@ -51,6 +52,9 @@ struct hub {
     /* events */
     hub_node *head, *tail;
     hub_node *mhead, *mtail;
+    hub_node *vhead, *vtail;       /* voice */
+    size_t nvoice;
+    int offered;           /* the network has voice */
     size_t nmsgs, msg_bytes, nq, ends;
     unsigned lost;         /* events there was no memory for; logged without the mutex */
     log_limit dropping;
@@ -97,6 +101,7 @@ hub *hub_new(void (*poke)(void *ud), void *ud)
     h->poke = poke;
     h->ud = ud;
     h->st.size = sizeof h->st;
+    h->offered = -1;
     return h;
 }
 
@@ -129,6 +134,7 @@ static void node_free(hub_node *e)
     if (e == NULL)
         return;
     free(e->msg);
+    free(e->who);
     free(e);
 }
 
@@ -599,6 +605,58 @@ void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of)
                     "adapter: the client does not take its events: dropping the oldest messages");
 }
 
+/* ---- voice ------------------------------------------------------------------------ */
+
+/* The oldest one is taken, or there are too many: off its list. */
+static void voice_off(hub *h)
+{
+    h->vhead = h->vhead->mnext;
+    if (h->vhead == NULL)
+        h->vtail = NULL;
+    h->nvoice--;
+}
+
+void hub_voice(hub *h, const oa_event *ev)
+{
+    size_t bytes = 0;
+    hub_node *e = node_new(ev->type, ev->text), *old = NULL;
+    if (e != NULL) {
+        e->code = ev->code;
+        e->flags = ev->flags;
+        e->session = ev->session;
+        e->msg = conv_dup(&ev->msg, &bytes);
+        if (ev->peer.session != 0 && (e->who = malloc(sizeof *e->who)) != NULL)
+            *e->who = ev->peer;
+    }
+    mutex_lock(&h->mu);
+    if (e == NULL || e->msg == NULL) {
+        h->lost++;
+        old = e;
+    } else {
+        if (h->nvoice >= HUB_VOICE_MAX) {
+            old = h->vhead;
+            voice_off(h);
+            unlink_node(h, old);
+        }
+        push(h, e);
+        if (h->vtail)
+            h->vtail->mnext = e;
+        else
+            h->vhead = e;
+        h->vtail = e;
+        h->nvoice++;
+    }
+    mutex_unlock(&h->mu);
+    node_free(old);
+}
+
+void hub_set_offered(hub *h, int offered)
+{
+    mutex_lock(&h->mu);
+    h->offered = offered;
+    mutex_unlock(&h->mu);
+}
+
 /* ---- time and poses ---------------------------------------------------------------- */
 
 void hub_clock(hub *h, const v2c_clock *k, int shift_ms)
@@ -735,6 +793,20 @@ static const char *told_name(hub *h, uint64_t id, const char *name, char out[16]
     return out;
 }
 
+/* Who is heard: in view, as the client was told; else what voice knows. */
+static void talks(hub *h, const oa_peer *who, oa_peer *out)
+{
+    const hub_peer *p;
+    char name[16];
+    *out = *who;
+    memcpy(out->callsign, told_name(h, who->session, who->callsign, name), sizeof out->callsign);
+    for (p = h->bucket[bucket_of(who->session)]; p != NULL; p = p->hnext)
+        if (p->info.session == who->session && p->is_told) {
+            *out = p->told;
+            return;
+        }
+}
+
 /* One event from the head of the queue into *ev. 1 returned, 0 this node held
  * nothing new (it is gone; try the next). */
 static int take(hub *h, uint64_t now, oa_event *ev, pose_src *ps, int *with_pose)
@@ -786,6 +858,16 @@ static int take(hub *h, uint64_t now, oa_event *ev, pose_src *ps, int *with_pose
             h->msg_bytes -= e->bytes;
         }
         p = NULL;
+        break;
+    case OA_EV_VOICE:
+    case OA_EV_TALK:
+    case OA_EV_TRANSMIT:
+    case OA_EV_VOICE_KEY:
+    case OA_EV_VOICE_DEVICES:
+        voice_off(h);
+        ev->msg = *e->msg;
+        if (e->who != NULL)
+            talks(h, e->who, &ev->peer);
         break;
     case OA_EV_OFFLINE:
         h->ends--;
@@ -1010,6 +1092,14 @@ int hub_send(hub *h, const oa_msg *m)
     int r = -1;
     if (m == NULL || conv_out(m, &v, &to, &target) != 0)
         return -1;
+    if (m->type == OA_MSG_VOICE_MUTE) {
+        int offered;
+        mutex_lock(&h->mu);
+        offered = h->offered;
+        mutex_unlock(&h->mu);
+        if (offered != 1)
+            return -1;
+    }
     buf_init(&b, V2_MSG_MAX);
     if (v2_msg_encode(&b, &v) != V2_MSG_OK || b.err || (c = cmd_new(HUB_SEND, b.len)) == NULL) {
         buf_free(&b);

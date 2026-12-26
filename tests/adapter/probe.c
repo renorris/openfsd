@@ -9,6 +9,7 @@
  *   build/adapter-probe --join LINK [--state DIR] [--hold S] [--position-ms N]
  *                       [--p2p off|group|nearby] [--p2p-group CODE]
  *                       [--name CLIENT] [--hz N] [--log debug|info|warn|error]
+ *                       [--real-devices]
  *
  * Commands (one per line; # starts a comment; CS is a callsign):
  *
@@ -32,6 +33,19 @@
  *   plan file KEY=VALUE ... | plan amend CS KEY=VALUE ...   keys as in oa_plan; route= takes the rest of the line
  *   plan-request CS | metar STATION | kill CS REASON
  *   pose CS | peers | find CS | status
+ *   voice on [pcm|rendered|raw|devices] [SETTINGS]   pcm (the default) and rendered: the probe is the sound
+ *                       card, with the commands below; raw only counts the frames. devices: those that the
+ *                       file SETTINGS (voice.conf) names, "null" and "file:PATH.wav" for the time being:
+ *                       the computer's own only with --real-devices, for machines without a person nearby
+ *   voice off | voice devices | voice learn 0|1
+ *   voice status [HZ]   how it stands, and of the last second heard: rms, and the share of the tone HZ (1000)
+ *   radio INDEX KHZ|off [rx|tx|rxtx] [volume=N] [mute=0|1] [speaker=0|1] [group=N] [sites=ID,ID,...]
+ *   site ID LAT LON HEIGHT_FT [msl|ground] | site clear
+ *   ptt 0|1 [RADIOS]    RADIOS: bits, 1 is index 0; without: all that transmit
+ *   tone HZ | file-in PATH.wav   what the microphone hears; 0: nothing. Files: 48 kHz, 16 bits, mono
+ *   file-out PATH.wav|- what is heard goes there, from now on
+ *   recording NTH KHZ PATH.wav|- [PAUSE_MS]   an ATIS, on the radio's own sites
+ *   voice-mute CS MINUTES [REASON]
  *   sbx enable 0|1      the sweatbox (before connect). Its lines are then printed as they come ("sweatbox-line"),
  *                       and "wait sweatbox STATE" waits for off, forbidden, ready or unsupported
  *   sbx status | sbx sessions | sbx aircraft | sbx files
@@ -43,6 +57,7 @@
  *   sleep MS
  *   wait EVENT [CS] [SECONDS]   until such an event came since the last wait (10 s); EVENT: the "ev" of
  *                       the output, or "text", "query", ... for a message. Not seen: "wait-timeout", exit 1.
+ *                       For "voice" CS is the state ("ready"), for "talk", "talk-name" and "talk-end" who.
  *                       It skips what came before the event it finds: a later wait does not see that any more
  *   seen EVENT [CS] [SECONDS]   the same, but events from before the last wait count too (the newest 256)
  *
@@ -56,8 +71,11 @@
 #include "adapter/adapter.h"
 #include "core/buf.h"
 #include "core/json.h"
+#include "audio/audio.h"
+#include "audio/wavout.h"
 #include "core/slice.h"
 #include "net/loop.h"
+#include "voice/codec.h"
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #define MAX_ARGS 40
@@ -69,10 +87,13 @@ static const char *const ev_names[] = {"",       "connecting", "online",  "recon
 static const char *const sbx_states[] = {"unknown", "unsupported", "off", "forbidden", "ready"};
 static const char *const sbx_kinds[] = {"", "airport", "scenario", "saved"};
 static const char *const sbx_lines[] = {"sent", "text", "ok", "error", "report", "notice", "other"};
+static const char *const voice_states[] = {"stopped",     "offline", "none",  "elsewhere",
+                                           "listen-only", "ready",   "muted", "cut"};
 static const char *const msg_names[] = {"",         "text",    "notice",     "error",        "query",
                                         "reply",    "plane-request", "plane-info", "atis",   "atc-config",
                                         "handoff",  "pointout", "atc-data",  "squawk",       "plan",
-                                        "plan-request", "metar-request", "metar", "kill"};
+                                        "plan-request", "metar-request", "metar", "kill",
+                                        "voice-mute"};
 static const char *const plan_keys[] = {"rules",        "aircraft",    "tas",       "dep",      "dep_time",
                                         "act_dep_time", "alt",         "dest",      "hrs_enroute", "min_enroute",
                                         "hrs_fuel",     "min_fuel",    "alternate", "remarks",  "route"};
@@ -199,7 +220,7 @@ static void put_pose(buf *b, const oa_pose *p)
 static void put_msg(buf *b, const oa_msg *m)
 {
     uint32_t i;
-    put_s(b, "type", m->type > 0 && m->type <= OA_MSG_KILL ? msg_names[m->type] : "?");
+    put_s(b, "type", m->type > 0 && m->type <= OA_MSG_VOICE_MUTE ? msg_names[m->type] : "?");
     put_s(b, "from", m->from_name);
     put_id(b, "from_id", m->from);
     put_i(b, "dest", m->dest);
@@ -263,12 +284,27 @@ static void remember(const char *ev, const char *cs)
     ring_n++;
 }
 
+/* A name for each thing one may wait for. */
+static const char *name_of(const oa_event *e)
+{
+    switch (e->type) {
+    case OA_EV_VOICE: return "voice";
+    case OA_EV_TALK: return e->code == 0 ? "talk-end" : e->code == 2 ? "talk-name" : "talk";
+    case OA_EV_TRANSMIT: return e->code == 0 ? "transmit-end" : "transmit";
+    case OA_EV_VOICE_KEY: return "voice-key";
+    case OA_EV_VOICE_DEVICES: return "voice-devices";
+    default: return e->type > 0 && e->type <= OA_EV_MESSAGE ? ev_names[e->type] : "?";
+    }
+}
+
+static const char *voice_state(int state) { return state >= 0 && state <= OA_VOICE_CUT ? voice_states[state] : "?"; }
+
 static const char *sbx_name(const char *const *names, int n, int i) { return i >= 0 && i < n ? names[i] : "?"; }
 
 static void print_event(const oa_event *e)
 {
     buf b;
-    begin(&b, e->type > 0 && e->type <= OA_EV_SWEATBOX ? ev_names[e->type] : "?");
+    begin(&b, name_of(e));
     switch (e->type) {
     case OA_EV_ONLINE:
         put_id(&b, "id", e->session);
@@ -300,6 +336,30 @@ static void print_event(const oa_event *e)
         put_pose(&b, &e->pose);
         break;
     case OA_EV_MESSAGE: put_msg(&b, &e->msg); break;
+    case OA_EV_VOICE:
+        put_s(&b, "state", voice_state(e->code));
+        put_i(&b, "problems", e->flags);
+        put_i(&b, "seconds", e->msg.code);
+        put_s(&b, "text", e->text);
+        break;
+    case OA_EV_TALK:
+        put_s(&b, "callsign", e->peer.callsign);
+        put_s(&b, "label", e->peer.label);
+        put_id(&b, "id", e->session);
+        put_i(&b, "radio", e->flags);
+        put_i(&b, "khz", e->msg.freq_khz[0]);
+        put_i(&b, "transmission", e->msg.op);
+        put_i(&b, "quality", e->msg.code);
+        break;
+    case OA_EV_TRANSMIT:
+        put_i(&b, "radios", (uint32_t)e->flags);
+        put_i(&b, "cut", e->msg.code);
+        break;
+    case OA_EV_VOICE_KEY:
+        put_i(&b, "bound", e->code);
+        put_s(&b, "key", e->text);
+        put_s(&b, "label", e->msg.name);
+        break;
     case OA_EV_SWEATBOX:
         put_s(&b, "state", sbx_name(sbx_states, 5, e->code));
         put_i(&b, "may_operate", (e->flags & OA_SBX_MAY_OPERATE) != 0);
@@ -310,11 +370,11 @@ static void print_event(const oa_event *e)
     mutex_lock(&mu);
     end(&b);
     if (e->type == OA_EV_MESSAGE)
-        remember(e->msg.type > 0 && e->msg.type <= OA_MSG_KILL ? msg_names[e->msg.type] : "?", e->msg.from_name);
+        remember(e->msg.type > 0 && e->msg.type <= OA_MSG_VOICE_MUTE ? msg_names[e->msg.type] : "?", e->msg.from_name);
     else if (e->type == OA_EV_SWEATBOX)
         remember("sweatbox", sbx_name(sbx_states, 5, e->code));
-    else if (e->type > 0 && e->type < OA_EV_MESSAGE)
-        remember(ev_names[e->type], e->peer.callsign);
+    else
+        remember(name_of(e), e->type == OA_EV_VOICE ? voice_state(e->code) : e->peer.callsign);
     mutex_unlock(&mu);
 }
 
@@ -925,11 +985,541 @@ static int message_command(char **a, int n, const char *rest)
         m.type = OA_MSG_KILL;
         m.target_name = a[1];
         m.text = rest;
+    } else if (strcmp(c, "voice-mute") == 0 && n >= 3) {
+        m.type = OA_MSG_VOICE_MUTE;
+        m.target_name = a[1];
+        m.code = whole(a[2]);
+        m.text = n > 3 ? a[3] : "";
     } else {
         return 0;
     }
     send_msg(c, &m);
     return 1;
+}
+
+/* ---- voice: the probe is the microphone and the headset ---------------------------- */
+
+#define SECOND 48000u
+
+static mutex_t vm;              /* everything below, but not the calls that wait */
+static struct {
+    int mode, stop, running, raw, consumer;
+    thread_t clock, taker;
+    double tone, phase;
+    float *in;                  /* file-in */
+    size_t nin, at;
+    wavout *out;                /* file-out */
+    float last[SECOND];         /* the last second heard */
+    size_t nlast;
+    int keyed;                  /* mode OPUS: the probe encodes */
+    uint32_t radios;
+    voice_encoder *enc;
+    unsigned long frames, lost, begins, ends, stand_ins, refused;
+} vo;
+static oa_radios radios;
+static oa_sites sites;
+
+/* 48 kHz, 16 bits, mono; the caller frees *out. */
+static int read_wav(const char *path, float **out, size_t *n)
+{
+    uint8_t h[12], c[8], fmt[16] = {0};
+    float *x = NULL;
+    size_t i, size = 0;
+    int ok = 0;
+    FILE *f = fopen(path, "rb");
+    *out = NULL;
+    *n = 0;
+    if (f == NULL)
+        return -1;
+    if (fread(h, 1, 12, f) == 12 && memcmp(h, "RIFF", 4) == 0 && memcmp(h + 8, "WAVE", 4) == 0) {
+        while (!ok && fread(c, 1, 8, f) == 8) {
+            size = c[4] | (size_t)c[5] << 8 | (size_t)c[6] << 16 | (size_t)c[7] << 24;
+            if (memcmp(c, "data", 4) == 0)
+                ok = 1;
+            else if (memcmp(c, "fmt ", 4) == 0 && size >= 16 && fread(fmt, 1, 16, f) == 16)
+                (void)fseek(f, (long)(size - 16u + size % 2u), SEEK_CUR);
+            else if (fseek(f, (long)(size + size % 2u), SEEK_CUR) != 0)
+                break;
+        }
+    }
+    ok = ok && fmt[0] == 1 && fmt[2] == 1 && fmt[4] == 0x80 && fmt[5] == 0xbb && fmt[6] == 0 && fmt[14] == 16 &&
+         size > 1 && size <= 64u << 20;
+    if (ok)
+        x = malloc(size / 2u * sizeof *x);
+    for (i = 0; x != NULL && i < size / 2u && fread(c, 1, 2, f) == 2; i++)
+        x[i] = (float)(int16_t)(uint16_t)(c[0] | c[1] << 8) / 32768.0f;
+    (void)fclose(f);
+    if (x == NULL)
+        return -1;
+    *out = x;
+    *n = i;
+    return i > 0 ? 0 : -1;
+}
+
+/* vm is held. */
+static void microphone(float *x, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        if (vo.nin > 0) {
+            x[i] = vo.in[vo.at];
+            vo.at = (vo.at + 1u) % vo.nin;
+        } else {
+            x[i] = vo.tone > 0.0 ? (float)(0.3 * sin(vo.phase)) : 0.0f;
+            vo.phase = fmod(vo.phase + 2.0 * 180.0 * DEG * vo.tone / 48000.0, 360.0 * DEG);
+        }
+    }
+}
+static void hear(const float *x, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        vo.last[vo.nlast++ % SECOND] = x[i];
+    if (vo.out != NULL)
+        wavout_put(vo.out, x, n);
+}
+
+/* Samples at the pace of a sound card. */
+static void card(void *arg)
+{
+    long long next = loop_now_us();
+    int stop = 0;
+    (void)arg;
+    while (!stop) {
+        float x[960];
+        uint8_t opus[VOICE_OPUS_MAX];
+        long long now = loop_now_us();
+        size_t n = vo.mode == OA_VOICE_PCM ? 480 : 960;
+        if (now < next) {
+            thread_sleep_ms((unsigned)((next - now) / 1000 + 1));
+            continue;
+        }
+        next = now - next > 200000 ? now : next + (long long)n * 1000 / 48;
+        mutex_lock(&vm);
+        stop = vo.stop;
+        microphone(x, n);
+        if (vo.mode == OA_VOICE_OPUS && vo.keyed) {
+            int k = voice_encode(vo.enc, x, opus);
+            if (k <= 0 || oa_voice_send(K, vo.radios, opus, (size_t)k, 0) != 0)
+                vo.refused++;
+        }
+        mutex_unlock(&vm);
+        if (vo.mode == OA_VOICE_PCM) {
+            oa_voice_put_pcm(K, x, n);
+            oa_voice_get_pcm(K, x, NULL, n);
+            mutex_lock(&vm);
+            hear(x, n);
+            mutex_unlock(&vm);
+        }
+    }
+}
+
+/* Mode OPUS: what is received. */
+static void take(void *arg)
+{
+    static oa_voice_frame f;
+    float x[960];
+    int r;
+    (void)arg;
+    f.size = sizeof f;
+    while ((r = oa_voice_next(K, &f, 100)) >= 0) {
+        if (r == 0)
+            continue;
+        mutex_lock(&vm);
+        vo.frames++;
+        vo.lost += f.lost;
+        vo.begins += (f.flags & OA_FRAME_BEGIN) != 0;
+        vo.ends += (f.flags & OA_FRAME_END) != 0;
+        vo.stand_ins += (f.flags & OA_FRAME_STAND_IN) != 0;
+        if (f.format == OA_SOUND_F32 && f.len == sizeof x) {
+            memcpy(x, f.data, sizeof x);
+            hear(x, 960);
+        }
+        mutex_unlock(&vm);
+    }
+}
+
+static void voice_off(void)
+{
+    if (!vo.running)
+        return;
+    mutex_lock(&vm);
+    vo.stop = 1;
+    mutex_unlock(&vm);
+    if (vo.mode != OA_VOICE_DEVICES)
+        thread_join(vo.clock);
+    oa_voice_stop(K);
+    if (vo.consumer)
+        thread_join(vo.taker);
+    voice_encoder_free(vo.enc);
+    vo.enc = NULL;
+    vo.running = vo.consumer = vo.keyed = 0;
+}
+
+static void voice_on(const char *how, const char *settings)
+{
+    static const char *const modes[] = {"pcm", "rendered", "raw", "devices"};
+    oa_voice_config c;
+    char err[200];
+    int m = how != NULL ? index_of(how, modes, 4) : 0;
+    if (m < 0) {
+        complain("voice on", "pcm, rendered, raw or devices");
+        return;
+    }
+    voice_off();
+    memset(&c, 0, sizeof c);
+    c.size = sizeof c;
+    c.mode = m == 0 ? OA_VOICE_PCM : m == 3 ? OA_VOICE_DEVICES : OA_VOICE_OPUS;
+    c.receive = m == 2 ? OA_RECEIVE_RAW : OA_RECEIVE_RENDERED;
+    c.format = m == 1 ? OA_SOUND_F32 : OA_SOUND_OPUS;
+    c.settings_file = settings;
+    if (oa_voice_start(K, &c, err, sizeof err) != 0) {
+        complain("voice on", err);
+        return;
+    }
+    mutex_lock(&vm);
+    vo.mode = c.mode;
+    vo.stop = 0;
+    vo.nlast = 0;
+    vo.frames = vo.lost = vo.begins = vo.ends = vo.stand_ins = vo.refused = 0;
+    vo.running = 1;
+    mutex_unlock(&vm);
+    if (c.mode == OA_VOICE_OPUS) {
+        vo.enc = voice_encoder_new(16000, 5);
+        vo.consumer = vo.enc != NULL && thread_start(&vo.taker, take, NULL) == 0;
+    }
+    if (c.mode != OA_VOICE_DEVICES && ((c.mode == OA_VOICE_OPUS && !vo.consumer) || thread_start(&vo.clock, card, NULL) != 0)) {
+        (void)fputs("adapter-probe: out of memory or threads\n", stderr);
+        exit(2);
+    }
+}
+
+static void show_voice(double pitch)
+{
+    static oa_voice_status s;
+    double all = 0.0, tone = 0.0, s1 = 0.0, s2 = 0.0, k = 2.0 * cos(360.0 * DEG * pitch / 48000.0);
+    size_t i, n;
+    buf b;
+    memset(&s, 0, sizeof s);
+    s.size = sizeof s;
+    oa_get_voice_status(K, &s);
+    mutex_lock(&vm);
+    n = vo.nlast < SECOND ? vo.nlast : SECOND;
+    for (i = 0; i < n; i++) {
+        double x = (double)vo.last[(vo.nlast - n + i) % SECOND], s0 = x + k * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+        all += x * x;
+        if ((i + 1u) % 960u == 0) {
+            tone += (s1 * s1 + s2 * s2 - k * s1 * s2) * 2.0 / 960.0;
+            s1 = s2 = 0.0;
+        }
+    }
+    begin(&b, "voice-status");
+    put_s(&b, "state", voice_state(s.state));
+    put_i(&b, "offered", s.offered);
+    put_i(&b, "problems", s.problems);
+    put_i(&b, "seconds", s.seconds);
+    put_i(&b, "receiving", s.receiving);
+    put_i(&b, "transmitting", s.transmitting);
+    put_i(&b, "keyed", s.keyed);
+    put_d(&b, "mic_level", (double)s.mic_level, 3);
+    put_d(&b, "headset_level", (double)s.headset_level, 3);
+    put_d(&b, "speaker_level", (double)s.speaker_level, 3);
+    put_i(&b, "delay_ms", s.delay_ms);
+    put_i(&b, "jitter_ms", s.jitter_ms);
+    put_i(&b, "loss_in", s.loss_in);
+    put_i(&b, "loss_out", s.loss_out);
+    put_i(&b, "copies", s.copies);
+    put_i(&b, "frames_in", s.frames_in);
+    put_i(&b, "copies_in", s.copies_in);
+    put_i(&b, "lost", s.lost);
+    put_i(&b, "late", s.late);
+    put_i(&b, "duplicate", s.duplicate);
+    put_i(&b, "dropped_in", s.dropped_in);
+    put_i(&b, "concealed_ms", s.concealed_ms);
+    put_i(&b, "frames_out", s.frames_out);
+    put_i(&b, "dropped_out", s.dropped_out);
+    put_s(&b, "input", s.input);
+    put_s(&b, "headset", s.headset);
+    put_s(&b, "speaker", s.speaker);
+    put_s(&b, "text", s.text);
+    put_d(&b, "rms", n > 0 ? sqrt(all / (double)n) : 0.0, 4);
+    put_d(&b, "tone", all > 0.0 ? tone / all : 0.0, 3);
+    if (vo.mode == OA_VOICE_OPUS) {
+        put_i(&b, "taken", (long long)vo.frames);
+        put_i(&b, "taken_lost", (long long)vo.lost);
+        put_i(&b, "begins", (long long)vo.begins);
+        put_i(&b, "ends", (long long)vo.ends);
+        put_i(&b, "stand_ins", (long long)vo.stand_ins);
+        put_i(&b, "refused", (long long)vo.refused);
+    }
+    mutex_unlock(&vm);
+    key(&b, "radios");
+    buf_putc(&b, '[');
+    for (i = 0, n = 0; i < OA_RADIOS; i++) {
+        if (s.radio[i].freq_khz == 0)
+            continue;
+        if (n++ > 0)
+            buf_putc(&b, ',');
+        buf_putc(&b, '{');
+        put_i(&b, "index", (long long)i);
+        put_i(&b, "khz", s.radio[i].freq_khz);
+        put_i(&b, "receiving", s.radio[i].receiving);
+        put_i(&b, "transmitting", s.radio[i].transmitting);
+        put_s(&b, "callsign", s.radio[i].callsign);
+        put_i(&b, "quality", s.radio[i].quality);
+        buf_putc(&b, '}');
+    }
+    buf_putc(&b, ']');
+    end(&b);
+}
+
+static void show_devices(void)
+{
+    static oa_audio_device d[64];
+    size_t i, n = oa_voice_devices(K, d, 64);
+    for (i = 0; i < n && i < 64u; i++) {
+        buf b;
+        begin(&b, "device");
+        put_s(&b, "id", d[i].id);
+        put_s(&b, "name", d[i].name);
+        put_i(&b, "input", d[i].input);
+        put_i(&b, "default", d[i].is_default);
+        end(&b);
+    }
+}
+
+/* ID,ID,... */
+static uint32_t site_list(const char *s, uint8_t out[OA_SITES])
+{
+    uint32_t n = 0;
+    while (*s && n < OA_SITES) {
+        const char *e = strchr(s, ',');
+        size_t k = e ? (size_t)(e - s) : strlen(s);
+        uint64_t v;
+        if (slice_to_u64(slice_make(s, k), 10, &v) != 0 || v > 255u) {
+            complain("site", s);
+            break;
+        }
+        out[n++] = (uint8_t)v;
+        s += k + (e != NULL);
+    }
+    return n;
+}
+
+static void set_radio(char **a, int n)
+{
+    static const char *const how[] = {"", "rx", "tx", "rxtx"};
+    oa_radio r;
+    uint32_t i, khz[8];
+    int k;
+    memset(&r, 0, sizeof r);
+    r.index = whole(a[1]);
+    r.volume = 1.0f;
+    r.rx = r.tx = 1;
+    for (i = 0; i < radios.n && radios.radio[i].index != r.index; i++) {
+    }
+    if (strcmp(a[2], "off") == 0) {
+        if (i < radios.n)
+            radios.radio[i] = radios.radio[--radios.n];
+    } else {
+        r.freq_khz = khz_list(a[2], khz) == 1 ? khz[0] : 0;
+        for (k = 3; k < n; k++) {
+            int m = index_of(a[k], how, 4);
+            if (m > 0) {
+                r.rx = m & 1;
+                r.tx = m >> 1;
+            } else if (strncmp(a[k], "volume=", 7) == 0) {
+                r.volume = (float)num(a[k] + 7);
+            } else if (strncmp(a[k], "mute=", 5) == 0) {
+                r.mute = whole(a[k] + 5);
+            } else if (strncmp(a[k], "speaker=", 8) == 0) {
+                r.speaker = whole(a[k] + 8);
+            } else if (strncmp(a[k], "group=", 6) == 0) {
+                r.group = whole(a[k] + 6);
+            } else if (strncmp(a[k], "sites=", 6) == 0) {
+                r.nsites = site_list(a[k] + 6, r.site);
+            } else {
+                complain("radio", a[k]);
+            }
+        }
+        if (i == OA_RADIOS) {
+            complain("radio", "32 at most");
+            return;
+        }
+        radios.radio[i] = r;
+        radios.n += i == radios.n;
+    }
+    radios.size = sizeof radios;
+    if (oa_set_radios(K, &radios) != 0)
+        complain("radio", "refused: not valid");
+}
+
+static void set_site(char **a, int n)
+{
+    if (n == 2 && strcmp(a[1], "clear") == 0) {
+        sites.n = 0;
+    } else if (n >= 5 && sites.n < OA_SITES) {
+        oa_site *s;
+        uint32_t i, id = natural(a[1]);
+        for (i = 0; i < sites.n && sites.site[i].id != id; i++) {
+        }
+        s = &sites.site[i];
+        memset(s, 0, sizeof *s);
+        s->id = id;
+        s->lat = num(a[2]);
+        s->lon = num(a[3]);
+        s->height_ft = num(a[4]);
+        s->above_ground = n > 5 && strcmp(a[5], "ground") == 0;
+        sites.n += i == sites.n;
+    } else {
+        complain("site", "site ID LAT LON HEIGHT_FT [msl|ground]");
+        return;
+    }
+    sites.size = sizeof sites;
+    if (oa_set_sites(K, &sites) != 0)
+        complain("site", "refused: not valid");
+}
+
+static void record(char **a, int n)
+{
+    static uint16_t len[13000];
+    float *x, y[960];
+    size_t nx, i, k, at = 0;
+    voice_encoder *enc;
+    uint8_t *data;
+    oa_recording r;
+    if (strcmp(a[3], "-") == 0) {
+        if (oa_voice_loop(K, whole(a[1]), NULL) != 0)
+            complain("recording", "refused");
+        return;
+    }
+    if (read_wav(a[3], &x, &nx) != 0) {
+        complain("recording", "not a WAV file of 48 kHz, 16 bits, mono");
+        return;
+    }
+    memset(&r, 0, sizeof r);
+    enc = voice_encoder_new(16000, 5);
+    data = malloc(262144u + VOICE_OPUS_MAX);
+    for (i = 0; enc != NULL && data != NULL && i < nx && r.npackets < 13000u && at < 262144u; i += 960) {
+        int m;
+        for (k = 0; k < 960; k++)
+            y[k] = i + k < nx ? x[i + k] : 0.0f;
+        m = voice_encode(enc, y, data + at);
+        if (m <= 0)
+            break;
+        len[r.npackets++] = (uint16_t)m;
+        at += (size_t)m;
+    }
+    r.size = sizeof r;
+    r.freq_khz = natural(a[2]);
+    r.data = data;
+    r.len = len;
+    r.pause_ms = n > 4 ? natural(a[4]) : 2000u;
+    if (oa_voice_loop(K, whole(a[1]), &r) != 0)
+        complain("recording", "refused: not valid, or too long");
+    voice_encoder_free(enc);
+    free(data);
+    free(x);
+}
+
+static void file_in(const char *path)
+{
+    float *x = NULL;
+    size_t n = 0;
+    if (strcmp(path, "-") != 0 && read_wav(path, &x, &n) != 0)
+        complain("file-in", "not a WAV file of 48 kHz, 16 bits, mono");
+    mutex_lock(&vm);
+    free(vo.in);
+    vo.in = x;
+    vo.nin = n;
+    vo.at = 0;
+    mutex_unlock(&vm);
+}
+
+static void file_out(const char *path)
+{
+    wavout *was, *now = NULL;
+    mutex_lock(&vm);
+    was = vo.out;
+    vo.out = NULL;
+    mutex_unlock(&vm);
+    wavout_close(was); /* may take a moment: not while the sound waits. First, for it may be the same file. */
+    if (strcmp(path, "-") != 0 && (now = wavout_open(path)) == NULL)
+        complain("file-out", path);
+    mutex_lock(&vm);
+    vo.out = now;
+    mutex_unlock(&vm);
+}
+
+static void press(int on, uint32_t which)
+{
+    uint32_t i;
+    if (vo.mode != OA_VOICE_OPUS) {
+        oa_ptt(K, which, on);
+        return;
+    }
+    mutex_lock(&vm);
+    for (i = 0; which == 0 && i < radios.n; i++)
+        vo.radios |= radios.radio[i].tx ? 1u << radios.radio[i].index : 0u;
+    if (which != 0)
+        vo.radios = which;
+    if (vo.keyed && !on)
+        (void)oa_voice_send(K, vo.radios, NULL, 0, 1);
+    vo.keyed = on;
+    if (!on)
+        vo.radios = 0;
+    mutex_unlock(&vm);
+}
+
+/* 0 if it is no such command. */
+static int voice_command(char **a, int n)
+{
+    const char *c = a[0], *v = n > 1 ? a[1] : "";
+    if (strcmp(c, "voice") == 0 && strcmp(v, "on") == 0) {
+        voice_on(n > 2 ? a[2] : NULL, n > 3 ? a[3] : NULL);
+    } else if (strcmp(c, "voice") == 0 && strcmp(v, "off") == 0) {
+        voice_off();
+    } else if (strcmp(c, "voice") == 0 && strcmp(v, "status") == 0) {
+        show_voice(n > 2 ? num(a[2]) : 1000.0);
+    } else if (strcmp(c, "voice") == 0 && strcmp(v, "devices") == 0) {
+        show_devices();
+    } else if (strcmp(c, "voice") == 0 && strcmp(v, "learn") == 0 && n == 3) {
+        oa_voice_learn(K, whole(a[2]));
+    } else if (strcmp(c, "radio") == 0 && n >= 3) {
+        set_radio(a, n);
+    } else if (strcmp(c, "site") == 0 && n >= 2) {
+        set_site(a, n);
+    } else if (strcmp(c, "ptt") == 0 && n >= 2) {
+        press(whole(v), n > 2 ? natural(a[2]) : 0u);
+    } else if (strcmp(c, "tone") == 0 && n == 2) {
+        file_in("-");
+        mutex_lock(&vm);
+        vo.tone = num(v);
+        mutex_unlock(&vm);
+    } else if (strcmp(c, "file-in") == 0 && n == 2) {
+        file_in(v);
+    } else if (strcmp(c, "file-out") == 0 && n == 2) {
+        file_out(v);
+    } else if (strcmp(c, "recording") == 0 && n >= 4) {
+        record(a, n);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+/* The computer's devices are out of reach, for this program and the library:
+ * nobody who runs a test is listened to by mistake. */
+static void no_devices(void)
+{
+    audio_no_devices();
+#ifdef _WIN32
+    (void)_putenv("OPENFSD_VOICE_TEST=1");
+#else
+    (void)setenv("OPENFSD_VOICE_TEST", "1", 1);
+#endif
 }
 
 /* "sbx ...", but `end`; 0 if there is no such command. rest: from the third word on. */
@@ -1081,7 +1671,7 @@ static int command(char *line)
         put_i(&b, "found", oa_find(K, a[1], &p) == 0);
         end(&b);
     } else {
-        known = fly_command(a, n) || message_command(a, n, rest);
+        known = fly_command(a, n) || message_command(a, n, rest) || voice_command(a, n);
     }
     if (!known)
         complain(c, "unknown, or arguments missing");
@@ -1103,7 +1693,11 @@ int main(int argc, char **argv)
     oa_config cfg;
     thread_t thr;
     char err[200];
-    int i;
+    int i, real_devices = argc > 1 && strcmp(argv[argc - 1], "--real-devices") == 0;
+    if (real_devices)
+        argc--;
+    else
+        no_devices(); /* before all else */
     oa_config_init(&cfg);
     cfg.client_name = "adapter-probe";
     cfg.log_level = OA_LOG_WARN;
@@ -1134,6 +1728,7 @@ int main(int argc, char **argv)
     if (i < argc || cfg.join_link == NULL || hz < 1 || hz > 100 || failed) {
         (void)fputs("usage: adapter-probe --join LINK [--state DIR] [--hold S] [--position-ms N] [--p2p MODE]\n"
                     "                     [--p2p-group CODE] [--name CLIENT] [--hz N] [--log LEVEL]\n"
+                    "                     [--real-devices]   (the last)\n"
                     "commands on standard input: see tests/adapter/probe.c\n",
                     stderr);
         return 2;
@@ -1148,6 +1743,7 @@ int main(int argc, char **argv)
         return 2;
     }
     mutex_init(&mu);
+    mutex_init(&vm);
     if (thread_start(&thr, pump, NULL) != 0) {
         oa_free(K);
         return 2;
@@ -1159,8 +1755,10 @@ int main(int argc, char **argv)
         if (!command(line))
             break;
     }
+    voice_off();
     oa_disconnect(K);
     thread_sleep_ms(200); /* its last events */
+    file_out("-");
     mutex_lock(&mu);
     done = 1;
     mutex_unlock(&mu);

@@ -834,6 +834,14 @@ static void send_waiting(acore *a)
             if (m.type == V2_MSG_FLIGHT_PLAN && m.u.fp.op == V2_FP_FILE)
                 target = a->own_id;
             conv_set_refs(&m, to, target);
+            if (m.type == V2_MSG_VOICE_MUTE && !v2c_voice_on(a->c)) { /* it had, before the reconnect */
+                *at = c->next;
+                if (a->out_last == c)
+                    a->out_last = last;
+                deliver_error(a, V2_EC_UNKNOWN_MESSAGE, c->msg_type, "", "This network has no voice");
+                hub_cmd_free(a->h, c);
+                continue;
+            }
             if (v2c_send(a->c, &m) != 0 && ++c->tries < SEND_TRIES)
                 return; /* the send buffer is full: later */
             a->st.messages_out++;
@@ -982,6 +990,61 @@ static void reattach(acore *a)
 
 static void on_v2(void *ud, v2c *c, const v2c_event *ev);
 
+/* ---- voice (voice.c) ---- */
+
+static void on_voice(void *ud, v2c *c, const v2_voice_down *d, uint64_t now)
+{
+    acore *a = ud;
+    if (c == a->c && !a->hold)
+        avoice_packet(a->cfg.voice, d, now);
+}
+
+static void voice_out(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
+{
+    acore *a = ud;
+    if (a->cfg.voice_out != NULL)
+        a->cfg.voice_out(a->cfg.voice_out_ud, to, p, n);
+}
+
+/* Who is heard, under the callsign their messages have. Most are out of view:
+ * the server has said the name before VOICE_TALK. */
+static int talker_is(void *ud, uint64_t sid, oa_peer *out)
+{
+    acore *a = ud;
+    const hub_peer *p = peer_of(a, sid);
+    const char *name = known(a, sid), *label;
+    const alias *al = a->sweep_at != 0 ? alias_find(&a->al, sid) : NULL;
+    uint8_t kind = 0;
+    if (name == NULL || (al != NULL && !al->seen))
+        return 0; /* as name_known */
+    memset(out, 0, sizeof *out);
+    if (p != NULL) {
+        *out = p->info;
+        return 1;
+    }
+    out->session = sid;
+    copy_str(out->callsign, sizeof out->callsign, name);
+    label = v2c_callsign(a->c, sid, &kind);
+    copy_str(out->label, sizeof out->label, label != NULL ? label : name);
+    out->kind = kind;
+    return 1;
+}
+
+static uint64_t poll_voice(acore *a)
+{
+    avoice_session s;
+    if (a->cfg.voice == NULL)
+        return UINT64_MAX;
+    memset(&s, 0, sizeof s);
+    s.c = a->c;
+    s.up = !a->hold && a->c != NULL && (a->state == S_ONLINE || a->state == S_RECONNECTING);
+    s.online = s.up && a->state == S_ONLINE && v2c_online(a->c);
+    s.cid = a->cid;
+    s.who = talker_is;
+    s.ud = a;
+    return avoice_poll(a->cfg.voice, &s, a->now);
+}
+
 static int jwt_shaped(const char *s, size_t n)
 {
     size_t i, dots = 0;
@@ -1061,6 +1124,10 @@ static int start_v2(acore *a, const hub_login *l)
         cc.device_login = registered || l->password_n == 0;
         cc.device_register = !cc.device_login;
     }
+    if (a->cfg.voice != NULL) {
+        cc.on_voice = on_voice;
+        cc.voice_out = voice_out;
+    }
     start_sbx(a, &cc);
     a->c = v2c_new(&cc, a->now);
     if (a->c == NULL) {
@@ -1068,6 +1135,8 @@ static int start_v2(acore *a, const hub_login *l)
         a->sbx = NULL;
         return -1;
     }
+    if (a->cfg.voice != NULL)
+        avoice_attach(a->cfg.voice, a->c);
     if (a->cfg.v2c_created && a->cfg.v2c_created(a->cfg.ud, a->c) != 0)
         return -1;
     try_saved(a, l);
@@ -1256,8 +1325,6 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     if (c != a->c)
         return; /* logged off, on its way out */
     switch (ev->type) {
-    case V2C_EV_VOICE: /* not passed on yet */
-    case V2C_EV_TALK: break;
     case V2C_EV_ONLINE: on_online(a, ev); break;
     case V2C_EV_LOGIN_FAILED:
         if (a->have_dev && a->cfg.dev_remember && ev->code == V2_EC_AUTH_FAILED)
@@ -1302,6 +1369,11 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         if (ev->ac->user != NULL && ((const arec *)ev->ac->user)->p != NULL)
             hub_peer_ground(a->h, ((const arec *)ev->ac->user)->p, &ev->ac->ground);
         break;
+    case V2C_EV_TALK:
+        if (a->cfg.voice != NULL && !a->hold)
+            avoice_talk(a->cfg.voice, &ev->msg->u.voice_talk, a->now);
+        break;
+    case V2C_EV_VOICE: /* the next poll asks for it */
     case V2C_EV_DEMAND:
     case V2C_EV_PEER: break;
     }
@@ -1388,6 +1460,12 @@ static void publish(acore *a)
         st.demand_hz = (float)v2c_demand(a->c)->ceiling_mhz / 1000.0f;
         v2c_get_stats(a->c, &vs);
         st.device_login = a->device_login;
+        if (a->cfg.voice != NULL) {
+            v2c_voice_info vi;
+            v2c_voice_get(a->c, &vi);
+            if (vi.offered >= 0)
+                hub_set_offered(a->h, vi.offered);
+        }
     }
     hub_set_status(a->h, &st);
 }
@@ -1419,7 +1497,7 @@ static void tick(acore *a)
 
 uint64_t acore_poll(acore *a, uint64_t now)
 {
-    uint64_t next;
+    uint64_t next, voice;
     a->now = now;
     if (a->c != NULL)
         heard(a);
@@ -1443,16 +1521,15 @@ uint64_t acore_poll(acore *a, uint64_t now)
     if (a->sweep_at != 0 && now >= a->sweep_at && a->state == S_ONLINE)
         sweep(a);
     send_waiting(a);
+    voice = poll_voice(a);
     if (a->sbx != NULL)
         sbxlink_poll(a->sbx, a->c, now, now >= a->next_tick && !a->hold && a->state >= S_ONLINE);
     if (now >= a->next_tick) {
         a->next_tick = now + TICK_US;
         tick(a);
     }
-    if (a->c == NULL && a->dying == NULL)
-        return now + 1000000u;
-    next = a->next_tick;
-    return next;
+    next = a->c == NULL && a->dying == NULL ? now + 1000000u : a->next_tick;
+    return voice < next ? voice : next;
 }
 
 /* ---- lifecycle ------------------------------------------------------------------------------------- */

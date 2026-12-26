@@ -14,6 +14,7 @@
 
 #include "adapter/hub.h"
 #include "adapter/state.h"
+#include "adapter/voice.h"
 #include "client/client.h"
 
 typedef struct {
@@ -39,7 +40,13 @@ typedef struct {
     int (*v2c_created)(void *ud, v2c *c);
     void (*v2c_freeing)(void *ud, v2c *c);
     void *ud;
-    /* Tests: transport settings, randomness, the wall clock. */
+    /* Voice, polled with the session; outlives the core. NULL: none, and the
+     * server is not told that the client has it. */
+    avoice *voice;
+    /* Tests: how voice leaves without v2c_created's sockets, transport
+     * settings, randomness, the wall clock. */
+    v2c_out_fn voice_out;
+    void *voice_out_ud;
     const tp_config *tp;
     void (*random)(void *ud, void *out, size_t n);
     void *random_ud;

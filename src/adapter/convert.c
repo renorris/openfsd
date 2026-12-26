@@ -192,6 +192,13 @@ int conv_out(const oa_msg *in, v2_msg *o, conv_ref *to, conv_ref *target)
             return -1;
         o->u.kill.reason = text_of(m->text);
         break;
+    case OA_MSG_VOICE_MUTE:
+        v2_msg_init(o, V2_MSG_VOICE_MUTE);
+        if (ref_of(target, m->target, m->target_name, 1) != 0 || !small(m->code, 65535))
+            return -1;
+        o->u.voice_mute.minutes = (uint32_t)m->code;
+        o->u.voice_mute.reason = text_of(m->text);
+        break;
     default: return -1;
     }
     conv_set_refs(o, 1, 1);
@@ -233,6 +240,7 @@ void conv_set_refs(v2_msg *m, uint64_t to, uint64_t target)
     case V2_MSG_FLIGHT_PLAN: m->u.fp.subject = target; break;
     case V2_MSG_FLIGHT_PLAN_QUERY: m->u.fp_query.subject = target; break;
     case V2_MSG_KILL: m->u.kill.target = target; break;
+    case V2_MSG_VOICE_MUTE: m->u.voice_mute.session = target; break;
     default: break;
     }
 }
@@ -303,6 +311,7 @@ static int32_t type_of(uint32_t v2_type)
     case V2_MSG_FLIGHT_PLAN_QUERY: return OA_MSG_PLAN_REQUEST;
     case V2_MSG_METAR_REQUEST: return OA_MSG_METAR_REQUEST;
     case V2_MSG_KILL: return OA_MSG_KILL;
+    case V2_MSG_VOICE_MUTE: return OA_MSG_VOICE_MUTE;
     default: return 0;
     }
 }

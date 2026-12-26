@@ -12,7 +12,8 @@
  *     so the client gets the newest;
  *   - a peer that leaves before the client was told of it leaves no trace,
  *     and one that comes back before the client was told it left never left;
- *   - messages are limited in number and bytes: the oldest go first;
+ *   - messages are limited in number and bytes: the oldest go first. So are
+ *     the events of voice, and oa_voice_status has what they said;
  *   - of the sweatbox at most one event is queued. The rest about it is
  *     polled, and kept in sbxhub.h's part.
  *
@@ -38,6 +39,7 @@
 #define HUB_MSGS_MAX 8192u             /* messages waiting for oa_next */
 #define HUB_MSG_BYTES_MAX (4u << 20)
 #define HUB_OUT_MAX (1u << 20)         /* bytes of messages waiting to be sent */
+#define HUB_VOICE_MAX 512u             /* events of voice waiting */
 #define HUB_ENDS_MAX 64u               /* OFFLINE events waiting: no new session meanwhile */
 #define HUB_PASSWORD_MAX 2048u
 
@@ -181,6 +183,12 @@ void hub_peer_drop(hub *h, hub_peer *p, int code);
 /* atc_of: the controller whose ATC_CONFIG this is (the newest replaces one
  * not taken yet), else NULL. */
 void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of);
+
+/* An OA_EV_VOICE, _TALK, _TRANSMIT, _VOICE_KEY or _VOICE_DEVICES: type, code,
+ * flags, session, text (may be NULL), peer (session 0: none) and msg count. */
+void hub_voice(hub *h, const oa_event *ev);
+/* Whether the network has voice: 1, 0, -1 not known (for OA_MSG_VOICE_MUTE). */
+void hub_set_offered(hub *h, int offered);
 
 /* The sweatbox (sbxlink.c). wanted: the next login asks for it. A view
  * (taken over, NULL: none) or a line that is new, and how a file gets on. */

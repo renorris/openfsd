@@ -450,35 +450,32 @@ bad:
     return -1;
 }
 
-void astate_resume_write(const char *path, const astate_resume *r)
+void astate_resume_put(const char *path, const char *text, size_t n)
 {
-    char text[ASTATE_RESUME_MAX];
-    int n;
-    if (r == NULL) {
+    if (n == 0)
         (void)keys_private_remove(path);
-        return;
-    }
-    n = astate_resume_format(r, text, sizeof text);
-    if (n > 0)
-        (void)keys_private_write(path, text, (size_t)n);
-    crypto_wipe_mem(text, sizeof text);
+    else
+        (void)keys_private_write_cached(path, text, n);
+}
+
+int astate_resume_valid(const char *text, size_t n, long long unix_now, astate_resume *out)
+{
+    if (astate_resume_parse(text, n, out) == 0 && out->r.expires > unix_now)
+        return 1;
+    crypto_wipe_mem(out, sizeof *out);
+    return -1;
 }
 
 int astate_resume_read(const char *path, long long unix_now, astate_resume *out)
 {
     char text[ASTATE_RESUME_MAX];
     size_t n = 0;
-    int ok = 0;
-    if (keys_private_read(path, text, sizeof text, &n) == 0) {
-        ok = astate_resume_parse(text, n, out) == 0 && out->r.expires > unix_now;
-        if (!ok) {
-            log_info("adapter: the saved session in %s has expired or is unreadable; logging in afresh", path);
-            crypto_wipe_mem(out, sizeof *out);
-            (void)keys_private_remove(path);
-        }
-    }
+    int r = keys_private_read(path, text, sizeof text, &n);
+    r = r == 0 ? astate_resume_valid(text, n, unix_now, out) : 0; /* one that is not ours alone is left as it is */
     crypto_wipe_mem(text, sizeof text);
-    return ok;
+    if (r < 0)
+        log_info("adapter: the saved session in %s has expired or is unreadable; logging in afresh", path);
+    return r;
 }
 
 void astate_remember(astate *s, const char *network, uint32_t cid, int registered)

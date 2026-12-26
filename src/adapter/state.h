@@ -65,7 +65,14 @@ int astate_device_key(const astate *s, uint8_t secret[64]);
  *   token <base64url>
  *
  * Every line must be there, in any order after the version line; comments
- * and blank lines are ignored. Never logged. */
+ * and blank lines are ignored. Never logged.
+ *
+ * It is replaced atomically, but nobody waits until it is on the disk: it is
+ * for a program that crashed, and that does not lose what the system has yet
+ * to write. After a power cut the file may be old, empty or damaged; all of
+ * that is noticed, and costs one login with the password. Deleting does wait,
+ * after zeros were written over it: until the server has heard of the logoff
+ * the token is as good as the password. */
 #define ASTATE_RESUME_MAX 2048u
 typedef struct {
     v2c_resume r;
@@ -79,11 +86,13 @@ void astate_resume_check(const uint8_t salt[16], const char *pw, size_t n, uint8
 int astate_resume_format(const astate_resume *x, char *out, size_t cap);
 /* 0 and *x, or -1 (malformed, unknown version). */
 int astate_resume_parse(const char *text, size_t n, astate_resume *x);
-/* The file at path: write it (r NULL: delete it, the session ended), and read
- * it (1 if it holds a state still valid at unix_now; an expired or
- * unreadable file is deleted). */
-void astate_resume_write(const char *path, const astate_resume *r);
+/* The file at path: write its text (n 0: delete it, the session ended). */
+void astate_resume_put(const char *path, const char *text, size_t n);
+/* And read it: 1 if it holds a state still valid at unix_now, 0 if there is
+ * none, -1 if it is unreadable or has expired: delete it. The same for a text
+ * that is still to be written. */
 int astate_resume_read(const char *path, long long unix_now, astate_resume *out);
+int astate_resume_valid(const char *text, size_t n, long long unix_now, astate_resume *out);
 /* dir/name. 0, or -1 if it does not fit. */
 int astate_path(const astate *s, const char *name, char *out, size_t cap);
 /* The device key is (or no longer is) registered for this account on this

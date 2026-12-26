@@ -85,6 +85,7 @@
     X(voice_conf)   \
     X(codec)        \
     X(adapter)          \
+    X(adapter_voice)    \
     X(adapter_start)    \
     X(adapter_sweatbox) \
     X(sbx_sim)          \
