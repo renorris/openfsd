@@ -101,13 +101,18 @@ static int from_sockaddr(udp_addr *a, const struct sockaddr_storage *ss)
     return -1;
 }
 
+typedef union {
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+} sa_any;
+
 /* udp_addr -> sockaddr for this socket. Returns the length, 0 if the
  * socket cannot reach that family. */
-static sa_len_t to_sockaddr(const udp_sock *u, const udp_addr *a, struct sockaddr_storage *ss)
+static sa_len_t put_sockaddr(const udp_sock *u, const udp_addr *a, sa_any *to)
 {
-    memset(ss, 0, sizeof *ss);
+    memset(to, 0, sizeof *to);
     if (!u->v6) {
-        struct sockaddr_in *s4 = (struct sockaddr_in *)ss;
+        struct sockaddr_in *s4 = &to->v4;
         if (a->family != 4)
             return 0;
         s4->sin_family = AF_INET;
@@ -115,7 +120,7 @@ static sa_len_t to_sockaddr(const udp_sock *u, const udp_addr *a, struct sockadd
         s4->sin_port = htons(a->port);
         return (sa_len_t)sizeof *s4;
     } else {
-        struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)ss;
+        struct sockaddr_in6 *s6 = &to->v6;
         uint8_t *b = (uint8_t *)&s6->sin6_addr;
         s6->sin6_family = AF_INET6;
         s6->sin6_port = htons(a->port);
@@ -129,6 +134,15 @@ static sa_len_t to_sockaddr(const udp_sock *u, const udp_addr *a, struct sockadd
         }
         return (sa_len_t)sizeof *s6;
     }
+}
+
+static sa_len_t to_sockaddr(const udp_sock *u, const udp_addr *a, struct sockaddr_storage *ss)
+{
+    sa_any any;
+    sa_len_t n = put_sockaddr(u, a, &any);
+    memset(ss, 0, sizeof *ss);
+    memcpy(ss, &any, sizeof any);
+    return n;
 }
 
 int udp_addr_parse(udp_addr *a, const char *ip, uint16_t port)
@@ -335,6 +349,15 @@ static int set_buf(sock_t fd, int name, int force_name, int want, int *got)
     if (got != NULL)
         *got = v;
     return v >= want;
+}
+
+int udp_send_buffer(const udp_sock *u)
+{
+    int v = get_int_opt(u->fd, SOL_SOCKET, SO_SNDBUF);
+#ifdef __linux__
+    v = v > 0 ? v / 2 : v;
+#endif
+    return v;
 }
 
 int udp_set_buffers(udp_sock *u, int rcv, int snd, int *rcv_out, int *snd_out)
@@ -646,6 +669,51 @@ static int kernel_send_batch(udp_sock *u, const udp_msg *m, int n)
     return done;
 }
 
+int udp_send_many(udp_sock *u, const udp_msg *m, int n)
+{
+    struct mmsghdr mh[UDP_SEND_MANY];
+    struct iovec iov[UDP_SEND_MANY];
+    sa_any sa[UDP_SEND_MANY];
+    int done = 0;
+    if (u->xdp != NULL)
+        return udp_send_batch(u, m, n);
+    while (done < n) {
+        int k, sent;
+        for (k = 0; k < UDP_SEND_MANY && done + k < n; k++) {
+            const udp_msg *x = &m[done + k];
+            struct msghdr *h = &mh[k].msg_hdr;
+            sa_len_t sl = put_sockaddr(u, &x->addr, &sa[k]);
+            if (sl == 0)
+                break; /* unreachable from this socket: skipped below */
+            iov[k].iov_base = x->buf;
+            iov[k].iov_len = x->len;
+            memset(h, 0, sizeof *h);
+            h->msg_name = &sa[k];
+            h->msg_namelen = sl;
+            h->msg_iov = &iov[k];
+            h->msg_iovlen = 1;
+        }
+        if (k == 0) {
+            done++;
+            continue;
+        }
+        sent = sendmmsg(u->fd, mh, (unsigned)k, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent > 0) {
+            done += sent;
+            continue;
+        }
+        if (sent < 0 && INTERRUPTED(errno))
+            continue;
+        if (sent < 0 && WOULD_BLOCK(errno))
+            return done;
+        /* The first one failed: drop it and go on. */
+        if (sent < 0 && !transient_error(errno))
+            log_debug("udp: sendmmsg: error %d", errno);
+        done++;
+    }
+    return done;
+}
+
 #else /* one system call per datagram */
 
 int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
@@ -738,6 +806,8 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
     }
     return done;
 }
+
+int udp_send_many(udp_sock *u, const udp_msg *m, int n) { return udp_send_batch(u, m, n); }
 
 #endif
 

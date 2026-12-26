@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The few file-system operations backups need that standard C lacks
- * (POSIX or Win32). Blocking: call from workers or at startup.
+/* The few file-system operations that backups and the terrain file need and
+ * standard C lacks (POSIX or Win32). Blocking: call from workers or at startup.
  */
 #ifndef OPENFSD_NET_FS_H
 #define OPENFSD_NET_FS_H
@@ -23,5 +23,40 @@ int fs_sync_dir(const char *dir);
 void fs_utc_stamp(long long unix_s, char out[17]);
 /* The directory part of path ("." if none) into out. */
 void fs_dirname(const char *path, char *out, size_t cap);
+/* The directory of the running program. 0, or -1 if the system does not say. */
+int fs_exe_dir(char *out, size_t cap);
+/* A whole file, read-only, in memory shared with every process that maps it;
+ * its pages are read when they are touched. NULL if it cannot be read or is
+ * empty, or if there are 16 already. Replace such a file by renaming another
+ * over it: writing to it changes what is mapped, so whoever checked it has to
+ * check it again (fs_identify tells), or to be content with whatever is there.
+ * Making it shorter takes away what was mapped: all of it is zeros from when
+ * the first byte that is gone is read, also if the disk fails, and
+ * fs_map_broken is 1. For that the first call of fs_map installs a handler for
+ * SIGBUS, which leaves every other one to the handler from before. */
+const void *fs_map(const char *path, size_t *len);
+void fs_unmap(const void *p, size_t len);
+int fs_map_broken(const void *p);
+/* Asks the system to read n bytes from off on of such a file soon, so that
+ * whoever touches them first need not wait for the disk. Returns at once; a
+ * hint, and what cannot be done is left out. */
+void fs_will_need(const void *p, size_t len, size_t off, size_t n);
+/* What tells one version of a file from the next: equal for as long as nobody
+ * writes to it or puts another in its place. All zero: there is none. */
+typedef struct {
+    unsigned long long size, mtime, ino; /* ino: 0 on Windows */
+} fs_id;
+/* 0, or -1 and all zero when path is no regular file that can be looked at. */
+int fs_identify(const char *path, fs_id *id);
+
+/* A lock between programs of one user: only one at a time holds path, which is
+ * made if it is not there and stays. It is let go by fs_unlock and when the
+ * program ends, however it does. Two locks of one path within one program do
+ * not exclude each other everywhere: keep count of them yourself. path is
+ * UTF-8 (core/thread.h, file_open). */
+typedef struct fs_lock fs_lock;
+/* *busy: another program has it. NULL also when the file cannot be opened. */
+fs_lock *fs_lock_take(const char *path, int *busy);
+void fs_unlock(fs_lock *l);
 
 #endif

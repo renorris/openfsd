@@ -45,6 +45,37 @@ void aead_seal_ietf(const uint8_t key[32], const uint8_t nonce[12], const uint8_
 int aead_open_ietf(const uint8_t key[32], const uint8_t nonce[12], const uint8_t *ad, size_t ad_len,
                    const uint8_t *ct, size_t len, const uint8_t tag[16], uint8_t *pt);
 
+/* ---- many messages at once ------------------------------------------------ */
+
+/* aead_seal and aead_open for a batch of messages, each with its own key,
+ * packet number and length: one voice frame to many listeners, or what one
+ * read of a socket brought. Results are byte for byte those of the
+ * single calls. Where the processor has the vector instructions
+ * (core/cpu.h) the ChaCha20 blocks of all messages share the vectors, which
+ * takes a fraction of the time; elsewhere this is a loop over the single
+ * calls. Any number of jobs; nothing is allocated, but the vector code uses
+ * about 16 KB of stack.
+ *
+ * A job's ct may equal its pt. Apart from that no job's output may overlap
+ * anything another job of the batch reads or writes; what is only read (a
+ * key, the plaintext of a frame that goes to everyone) may be shared. */
+typedef struct {
+    const uint8_t *key; /* 32 bytes */
+    uint64_t n;
+    const uint8_t *ad;
+    size_t ad_len;
+    const uint8_t *pt; /* what is read: plaintext to seal, ciphertext to open */
+    size_t len;
+    uint8_t *ct;  /* what is written: ciphertext when sealing, plaintext when opening */
+    uint8_t *tag; /* 16 bytes: written when sealing, only read when opening */
+} aead_job;
+
+void aead_seal_many(const aead_job *job, size_t njobs);
+/* ok[i] = 1, or 0 when job i is forged; its len bytes at ct are wiped then.
+ * One forged message does not affect the others. No message is decrypted
+ * before its tag was checked. */
+void aead_open_many(const aead_job *job, size_t njobs, uint8_t *ok);
+
 /* ---- X25519 (RFC 7748) --------------------------------------------------- */
 
 /* Any 32 bytes are a valid private key (clamped internally). */

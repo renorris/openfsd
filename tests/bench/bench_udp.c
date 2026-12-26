@@ -8,6 +8,11 @@
  *                                     framing, acks, congestion control)
  *   bench_udp udp [conns] [seconds]   the same over 127.0.0.1 through the
  *                                     event loop and the UDP driver, one thread
+ *   bench_udp voice [listeners] [seconds]   a server passes a talker's voice on
+ *                                     to that many listeners, a frame of
+ *                                     VOICE_BYTES every 20 ms of simulated
+ *                                     time, in memory: what one listener costs
+ *                                     (build and encrypt, no system calls)
  *
  * Two machines (or two shells), the server first:
  *
@@ -56,6 +61,7 @@
 #include "net/udp.h"
 #include "transport/driver.h"
 #include "transport/transport.h"
+#include "v2/msg.h"
 
 #define DGRAM_BYTES 100
 #define CHUNK 256 /* mem mode: packets moved per send/receive phase */
@@ -65,6 +71,13 @@ typedef struct {
     size_t n, cap;
     uint64_t dgrams_rx, acked, lost;
 } side;
+
+static uint64_t voice_rx;
+static void on_voice(void *ud, const tp_voice_rx *v)
+{
+    (void)ud;
+    voice_rx += v->len > 0;
+}
 
 static void on_event(void *ud, const tp_event *ev)
 {
@@ -107,6 +120,7 @@ static tp_endpoint *make(side *s, const noise_keypair *kp, int server, uint64_t 
     if (env_ack_threshold > 0 && env_ack_threshold <= 64)
         c.max_ack_threshold = (unsigned)env_ack_threshold;
     c.on_event = on_event;
+    c.on_voice = on_voice;
     c.ud = s;
     return tp_endpoint_new(&c, now);
 }
@@ -193,60 +207,178 @@ static uint64_t move(tp_endpoint *from, tp_endpoint *to, const tp_addr *src, uin
     }
 }
 
-static int bench_mem(size_t conns, double seconds)
-{
-    noise_keypair sk, ck;
+/* Two endpoints in memory and conns connections between them. */
+typedef struct {
     side ss, cs;
     tp_endpoint *srv, *cli;
+    uint64_t now;
+} mem_net;
+
+static int mem_open(mem_net *m, size_t conns)
+{
+    noise_keypair sk, ck;
     tp_peer peer;
-    uint64_t now = 1000000000ull, start, c2s = 0, s2c = 0, q0, elapsed;
-    uint64_t cli_tx = 0, srv_rx = 0, srv_tx = 0, cli_rx = 0, srv_timer = 0, t;
+    uint64_t q0;
     size_t i;
-    static const uint8_t body[DGRAM_BYTES];
-    memset(&ss, 0, sizeof ss);
-    memset(&cs, 0, sizeof cs);
-    ss.cap = cs.cap = conns;
-    ss.conns = calloc(conns, sizeof *ss.conns);
-    cs.conns = calloc(conns, sizeof *cs.conns);
-    if (ss.conns == NULL || cs.conns == NULL || noise_keypair_generate(&sk) || noise_keypair_generate(&ck))
-        return 1;
-    srv = make(&ss, &sk, 1, now);
-    cli = make(&cs, &ck, 0, now);
-    if (srv == NULL || cli == NULL)
-        return 1;
+    memset(m, 0, sizeof *m);
+    m->now = 1000000000ull;
+    m->ss.cap = m->cs.cap = conns;
+    m->ss.conns = calloc(conns, sizeof *m->ss.conns);
+    m->cs.conns = calloc(conns, sizeof *m->cs.conns);
+    if (m->ss.conns == NULL || m->cs.conns == NULL || noise_keypair_generate(&sk) || noise_keypair_generate(&ck))
+        return -1;
+    m->srv = make(&m->ss, &sk, 1, m->now);
+    m->cli = make(&m->cs, &ck, 0, m->now);
+    if (m->srv == NULL || m->cli == NULL)
+        return -1;
     peer.addr = SRV;
     memcpy(peer.pub, sk.pub, 32);
     q0 = (uint64_t)loop_now_us();
     for (i = 0; i < conns; i++)
-        if (tp_endpoint_connect(cli, now, &peer, 1, "bench", 5, NULL, 0, NULL) == NULL)
-            return 1;
-    while (cs.n < conns || ss.n < conns) {
+        if (tp_endpoint_connect(m->cli, m->now, &peer, 1, "bench", 5, NULL, 0, NULL) == NULL)
+            return -1;
+    while (m->cs.n < conns || m->ss.n < conns) {
         uint64_t d1 = 0, d2 = 0;
-        move(cli, srv, &CLI, now, &d1, &d2);
-        move(srv, cli, &SRV, now, &d1, &d2);
-        now += 1000;
-        tp_endpoint_on_timeout(srv, now);
-        tp_endpoint_on_timeout(cli, now);
+        move(m->cli, m->srv, &CLI, m->now, &d1, &d2);
+        move(m->srv, m->cli, &SRV, m->now, &d1, &d2);
+        m->now += 1000;
+        tp_endpoint_on_timeout(m->srv, m->now);
+        tp_endpoint_on_timeout(m->cli, m->now);
     }
     printf("mem: %lu connections established in %.1f ms (both sides' handshake CPU)\n", (unsigned long)conns,
            (double)((uint64_t)loop_now_us() - q0) / 1000.0);
+    return 0;
+}
+
+static void mem_close(mem_net *m)
+{
+    tp_endpoint_free(m->cli);
+    tp_endpoint_free(m->srv);
+    free(m->ss.conns);
+    free(m->cs.conns);
+}
+
+#define VOICE_HEAD 5   /* flags, radio, quality, transmission */
+#define VOICE_BYTES 80 /* the shared rest: seq and a 20 ms Opus frame at about 30 kbit/s */
+
+/* One frame to every listener, as tp_driver_voice_fan does it but with the
+ * clients' endpoint (not timed) in the place of the socket. */
+static uint64_t voice_fan(mem_net *m, tp_voice_batch *b, tp_voice_to *to, uint64_t us[2])
+{
+    static const uint8_t tail[VOICE_BYTES];
+    size_t i = 0, k, j;
+    uint64_t n = 0, t0, t1;
+    while (i < m->ss.n) {
+        const tp_voice_packet *p;
+        t0 = (uint64_t)loop_now_us();
+        i += tp_voice_add(b, m->now, V2_DGRAM_VOICE, to + i, m->ss.n - i, tail, sizeof tail);
+        t1 = (uint64_t)loop_now_us();
+        tp_voice_seal(b);
+        us[0] += t1 - t0;
+        us[1] += (uint64_t)loop_now_us() - t1;
+        k = tp_voice_packets(b, &p);
+        for (j = 0; j < k; j++)
+            tp_endpoint_receive(m->cli, m->now, &SRV, p[j].data, p[j].len);
+        tp_voice_clear(b);
+        n += k;
+    }
+    tp_voice_settle(m->srv, b);
+    return n;
+}
+
+static int by_value(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static double median(uint64_t *v, size_t n)
+{
+    qsort(v, n, sizeof *v, by_value);
+    return n ? (double)v[n / 2] : 0.0;
+}
+
+#define VOICE_FANS 8192 /* frames whose time is kept, for the median */
+
+static int bench_voice(size_t conns, double seconds)
+{
+    mem_net m;
+    uint64_t start, elapsed, sent = 0, acks = 0, other = 0, d1 = 0, d2 = 0;
+    static uint64_t build[VOICE_FANS], crypt[VOICE_FANS], whole[VOICE_FANS];
+    size_t fans = 0;
+    tp_conn_stats cst;
+    tp_voice_batch *b;
+    tp_voice_to *to = calloc(conns, sizeof *to);
+    size_t i;
+    if (mem_open(&m, conns) != 0 || to == NULL || (b = tp_voice_batch_new(m.srv)) == NULL)
+        return 1;
+    for (i = 0; i < m.ss.n; i++) {
+        to[i].conn = m.ss.conns[i];
+        to[i].head_len = VOICE_HEAD;
+        if (!tp_conn_set_caps(m.ss.conns[i], V2_CAP_VOICE, V2_CAP_VOICE))
+            return 1;
+    }
     start = (uint64_t)loop_now_us();
     do {
-        for (i = 0; i < cs.n; i++)
-            tp_conn_queue_datagram(cs.conns[i], 1, body, sizeof body, 0, i);
-        c2s += move(cli, srv, &CLI, now, &cli_tx, &srv_rx);
-        s2c += move(srv, cli, &SRV, now, &srv_tx, &cli_rx);
-        now += 1000;
+        unsigned ms;
+        uint64_t us[2] = {0, 0};
+        sent += voice_fan(&m, b, to, us);
+        if (fans < VOICE_FANS) {
+            build[fans] = us[0];
+            crypt[fans] = us[1];
+            whole[fans++] = us[0] + us[1];
+        }
+        for (ms = 0; ms < 20; ms += 5) {
+            acks += move(m.cli, m.srv, &CLI, m.now, &d1, &d2);
+            other += move(m.srv, m.cli, &SRV, m.now, &d1, &d2);
+            m.now += 5000;
+            tp_endpoint_on_timeout(m.srv, m.now);
+            tp_endpoint_on_timeout(m.cli, m.now);
+        }
+        elapsed = (uint64_t)loop_now_us() - start;
+    } while ((double)elapsed < seconds * 1e6);
+    tp_conn_get_stats(m.ss.conns[0], &cst);
+    printf("voice: %lu listeners, %llu frames sent, %llu heard; the first listener: %llu acked, %llu lost\n",
+           (unsigned long)conns, (unsigned long long)sent, (unsigned long long)voice_rx,
+           (unsigned long long)cst.voice_acked, (unsigned long long)cst.voice_lost);
+    if (sent == 0)
+        return 1;
+    printf("voice: per frame and listener, median of %lu frames: %.0f ns (build %.0f, encrypt %.0f); from the "
+           "clients %.3f packets, to them besides voice %.3f\n",
+           (unsigned long)fans, median(whole, fans) * 1e3 / (double)conns, median(build, fans) * 1e3 / (double)conns,
+           median(crypt, fans) * 1e3 / (double)conns, (double)acks / (double)sent, (double)other / (double)sent);
+    tp_voice_batch_free(b);
+    free(to);
+    mem_close(&m);
+    return 0;
+}
+
+static int bench_mem(size_t conns, double seconds)
+{
+    mem_net m;
+    uint64_t start, c2s = 0, s2c = 0, elapsed;
+    uint64_t cli_tx = 0, srv_rx = 0, srv_tx = 0, cli_rx = 0, srv_timer = 0, t;
+    size_t i;
+    static const uint8_t body[DGRAM_BYTES];
+    if (mem_open(&m, conns) != 0)
+        return 1;
+    start = (uint64_t)loop_now_us();
+    do {
+        for (i = 0; i < m.cs.n; i++)
+            tp_conn_queue_datagram(m.cs.conns[i], 1, body, sizeof body, 0, i);
+        c2s += move(m.cli, m.srv, &CLI, m.now, &cli_tx, &srv_rx);
+        s2c += move(m.srv, m.cli, &SRV, m.now, &srv_tx, &cli_rx);
+        m.now += 1000;
         t = (uint64_t)loop_now_us();
-        tp_endpoint_on_timeout(srv, now);
+        tp_endpoint_on_timeout(m.srv, m.now);
         srv_timer += ((uint64_t)loop_now_us() - t) * 1000u;
-        tp_endpoint_on_timeout(cli, now);
+        tp_endpoint_on_timeout(m.cli, m.now);
         elapsed = (uint64_t)loop_now_us() - start;
     } while ((double)elapsed < seconds * 1e6);
     printf("mem: %llu packets client->server, %llu server->client (acks) in %.2f s wall\n",
            (unsigned long long)c2s, (unsigned long long)s2c, (double)elapsed / 1e6);
     printf("mem: server received %llu datagrams; client saw %llu acked, %llu lost\n",
-           (unsigned long long)ss.dgrams_rx, (unsigned long long)cs.acked, (unsigned long long)cs.lost);
+           (unsigned long long)m.ss.dgrams_rx, (unsigned long long)m.cs.acked, (unsigned long long)m.cs.lost);
     printf("mem: ns per packet: client send %.0f, server receive %.0f, server send (ack) %.0f, client receive %.0f\n",
            c2s ? (double)cli_tx / (double)c2s : 0.0, c2s ? (double)srv_rx / (double)c2s : 0.0,
            s2c ? (double)srv_tx / (double)s2c : 0.0, s2c ? (double)cli_rx / (double)s2c : 0.0);
@@ -255,10 +387,7 @@ static int bench_mem(size_t conns, double seconds)
         printf("mem: server endpoint (receive + acks + timers): %.0f ns per client packet = %.0f packets/s per core\n",
                c2s ? srv_ns / (double)c2s : 0.0, srv_ns > 0 ? (double)c2s / (srv_ns / 1e9) : 0.0);
     }
-    tp_endpoint_free(cli);
-    tp_endpoint_free(srv);
-    free(ss.conns);
-    free(cs.conns);
+    mem_close(&m);
     return 0;
 }
 
@@ -678,8 +807,10 @@ int main(int argc, char **argv)
     }
     if (strcmp(mode, "mem") == 0)
         return bench_mem((size_t)conns, (double)secs);
+    if (strcmp(mode, "voice") == 0)
+        return bench_voice((size_t)conns, (double)secs);
     if (strcmp(mode, "udp") == 0)
         return bench_loopback((size_t)conns, (double)secs);
-    fprintf(stderr, "usage: bench_udp mem|udp [conns] [seconds] | server ... | client ...\n");
+    fprintf(stderr, "usage: bench_udp mem|voice|udp [conns] [seconds] | server ... | client ...\n");
     return 2;
 }

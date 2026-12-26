@@ -8,10 +8,13 @@
 #include <string.h>
 #include <time.h>
 
-static log_level g_level = LOG_INFO;
+#include "core/atomic.h"
 
-void log_set_level(log_level lvl) { g_level = lvl; }
-log_level log_get_level(void) { return g_level; }
+/* Set by one thread while others log: a program may start a second adapter. */
+static a32 g_level = {LOG_INFO};
+
+void log_set_level(log_level lvl) { a32_store(&g_level, (uint32_t)lvl); }
+log_level log_get_level(void) { return (log_level)a32_load(&g_level); }
 
 int log_parse_level(const char *s, log_level *out)
 {
@@ -120,7 +123,7 @@ static void log_vmsg(log_level lvl, const char *fmt, va_list ap)
     size_t n, len;
     int r;
 
-    if (lvl < g_level)
+    if (lvl < log_get_level())
         return;
     if ((unsigned)lvl > (unsigned)LOG_ERROR)
         lvl = LOG_ERROR;
@@ -158,7 +161,7 @@ void log_msg(log_level lvl, const char *fmt, ...)
 void log_limited(log_limit *ll, log_level lvl, long long now_ms, const char *fmt, ...)
 {
     va_list ap;
-    if (lvl < g_level)
+    if (lvl < log_get_level())
         return;
     if (now_ms - ll->window_ms >= LOG_LIMIT_WINDOW_MS || now_ms < ll->window_ms) {
         if (ll->suppressed > 0)

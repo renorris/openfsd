@@ -12,6 +12,7 @@ yet; the UDP transport and the v2 server come later.
 | Primitive | Standard | Implementation | openfsd API |
 |---|---|---|---|
 | ChaCha20-Poly1305 AEAD | RFC 8439 | Monocypher `crypto_aead_init_ietf` + `crypto_aead_write`/`read`, one message per context | `aead_seal`, `aead_open` (Noise nonce), `aead_seal_ietf`, `aead_open_ietf` (any 12-byte nonce) |
+| ChaCha20-Poly1305, many messages at once | RFC 8439 | ours (`src/crypto/aead_many.c`) with AVX2 or NEON; elsewhere a loop over the row above | `aead_seal_many`, `aead_open_many` (Noise nonce) |
 | X25519 | RFC 7748 | Monocypher `crypto_x25519`, `crypto_x25519_public_key` | `x25519_public`, `x25519_shared` (fails on an all-zero result) |
 | Ed25519 (pure, SHA-512) | RFC 8032 | Monocypher `optional/monocypher-ed25519` | `ed25519_keypair`, `ed25519_sign`, `ed25519_verify` |
 | BLAKE2b | RFC 7693 | Monocypher `crypto_blake2b*` | `blake2b`, `blake2b_cat` |
@@ -27,6 +28,39 @@ fixes a timing leak in EdDSA signing; do not go back to an older release.
 The AEAD nonce for `aead_seal`/`aead_open` is Noise's: 4 zero bytes followed by the 64-bit counter
 `n`, little-endian. RFC 8439's test vector in appendix A.5 uses exactly that layout and is one of the
 unit tests.
+
+## Many messages at once
+
+`aead_seal_many` and `aead_open_many` do what `aead_seal` and `aead_open` do, for a batch of messages that
+each have their own key, packet number and length. They exist for voice: one frame of 60 to 120 bytes goes to
+every listener, sealed for each. Their results are byte for byte those of the single calls. The single calls
+stay on Monocypher, which is also what the batch code is tested against.
+
+A packet that short is two or three ChaCha20 blocks and six to ten Poly1305 blocks, too little to be parallel
+in itself, so the work is parallel across messages (`src/crypto/aead_many.c`):
+
+- **ChaCha20:** every vector lane computes another block, of any message, including the block 0 that gives a
+  message its Poly1305 key. The lanes are filled from all messages in turn, so messages of unequal length
+  waste next to nothing. AVX2 has 8 lanes. NEON has 4, and two vectors of 4 are interleaved.
+- **Poly1305:** four messages in step; when one ends, the next takes its place. On AVX2 that is a message per
+  vector lane with 26-bit limbs. On AArch64 it is 64-bit limbs with 128-bit products in ordinary registers,
+  which took half the time of NEON code on an Apple M4.
+- **Opening** computes the tags of a chunk of messages first and decrypts only those that match, as the single
+  call does. The output of a forged message is wiped, and the others are not affected.
+
+`src/core/cpu.h` says when vector code is used: AVX2 if the processor has it, NEON on every AArch64 processor.
+Other processors, 32-bit builds, other compilers and Windows builds made with GCC run a loop over the single
+calls, and so does a message longer than 11,200 bytes. `-DOPENFSD_NO_SIMD` builds only that loop.
+
+`tests/bench/bench_seal.c` measures it; the command is at the top of the file. On an Apple M4 Pro, in
+nanoseconds per packet, with 13 bytes of associated data:
+
+| Data | `aead_seal` | 1 job | 8 jobs | 200 jobs |
+|---|---|---|---|---|
+| 60 bytes | 310 | 215 | 66 | 61 |
+| 90 bytes | 386 | 219 | 94 | 89 |
+| 120 bytes | 399 | 230 | 99 | 94 |
+| 1,100 bytes | 1,770 | 856 | 561 | 580 |
 
 ## Noise handshake
 
@@ -181,6 +215,24 @@ branch, a loop count or a memory address.
 - `noise_keypair` and `noise_handshake` hold secrets inline. Callers own their copies and must wipe
   them (`crypto_wipe_mem`) when done; the handshake wipes its own.
 
+**Batches** (`src/crypto/aead_many.c`):
+
+- ChaCha20 is additions, xors, fixed rotations and shuffles with fixed patterns. Poly1305 is additions,
+  shifts, masks and multiplications: 32x32 to 64 bits in AVX2 vectors, 64x64 to 128 bits in ordinary
+  registers. Both are constant time on x86-64 and AArch64. The final reduction selects with a mask.
+- Branches, loop counts and addresses depend on the number of jobs, their lengths and whether a tag matched.
+- **Carries are never taken from a comparison.** Written as `sum < block` on 128-bit integers, a carry became
+  a jump on secret data with GCC for x86-64, at the flags we build with. The code takes the upper half of a
+  wider sum instead.
+- The compiled code was checked for this. `chacha_1`, `chacha_2`, `mac_rows1`, `mac_rows2`, `mac_rows4`,
+  `poly4_rows` and `poly_finish`, which hold all arithmetic on secrets except the splitting of keys into
+  limbs, are kept out of line so that this is easy: the only conditional jumps in them are those of the loops,
+  on the number of blocks. That was so with clang (Apple 17, LLVM 23) and GCC 11, 15 and 16 for AArch64, and
+  with clang 17 and GCC 13, 15 and 16 for x86-64, at `-O2`. Look again after a change to these functions or
+  with a new compiler.
+- Keystream, Poly1305 states and the tags computed when opening are wiped, the keystream once per call. A last
+  function call overwrites the part of the stack where the functions above kept keys and cipher states.
+
 **Limits of wiping:** the compiler may leave copies of secrets in registers or spilled to the stack.
 Memory is not locked, so secrets can reach swap, and core dumps can contain them. Turn off core dumps
 for production servers.
@@ -188,8 +240,9 @@ for production servers.
 ## What an external review should check
 
 1. The constant-time properties above in **compiled code**, not just the source: `fe_cswap`,
-   `fe_ccopy`, `lookup_add`, `crypto_verify16` and our `crypto_ct_equal`, for the compilers that build
-   releases (clang on macOS, gcc on Linux, mingw-w64 gcc for Windows) at the flags in the `Makefile`.
+   `fe_ccopy`, `lookup_add`, `crypto_verify16`, our `crypto_ct_equal` and the functions of `aead_many.c`
+   named above, for the compilers that build releases (clang on macOS, gcc on Linux, mingw-w64 gcc for
+   Windows) at the flags in the `Makefile`.
    Monocypher's `tests/ctgrind.c` (in the release tarball) under Valgrind is one way to do it.
 2. `noise.c` against the Noise specification, revision 34, sections 5 and 7.5: the token order, which
    DH each side computes for `es`/`se`, MixHash of the prologue and of the pre-message `s`, nonce
@@ -212,6 +265,13 @@ for production servers.
   the appendix E self-test (keyed and unkeyed); the last keyed BLAKE2b KAT entry; HMAC-BLAKE2b and the
   cookie MAC against Python's `hmac` and `hashlib`; every single-bit change to an AEAD ciphertext, tag
   and AD rejected; Wycheproof subsets.
+- `tests/unit/test_aead_many.c`: every implementation the processor can run, the vector code and the portable
+  loop, against `aead_seal` and `aead_open`: RFC 8439 A.5 in every place of batches of 1 to 21; messages made
+  so that Poly1305's final reduction has something to do, which random ones never bring about; random batches
+  of 1 to 100 messages of 0 to 1,300 bytes, unaligned, in place and not, with bytes around every output that
+  must stay as they are; changed tags, data, associated data, keys and packet numbers, one bad message among
+  good ones; every single bit of a message changed. `AEAD_MANY_ROUNDS=N` makes the random part longer. Under
+  an emulator that runs AVX2 but does not say so, build with `-DOPENFSD_ASSUME_AVX2`.
 - `tests/unit/test_noise.c`: the cacophony and snow vectors; every single-bit change to either
   handshake message rejected with nothing left in the payload buffer; wrong server key, wrong
   prologue, low-order ephemeral; message 1 replay; truncation to every length; the largest payload and

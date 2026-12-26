@@ -403,7 +403,7 @@ static void test_key_names(void)
 
 static void zoe_clean(void)
 {
-    static const char *const leaf[] = {"/device.key", "/note", "/moved"};
+    static const char *const leaf[] = {"/device.key", "/note", "/moved", "/lock"};
     char path[80];
     size_t i;
     for (i = 0; i < sizeof leaf / sizeof leaf[0]; i++) {
@@ -447,6 +447,12 @@ static void test_accent(void)
         T_EQ_INT((long long)fread(back, 1, sizeof back, f), 4);
         fclose(f);
     }
+    {
+        int busy = 0;
+        fs_lock *l = fs_lock_take(ZOE "/lock", &busy);
+        T_ASSERT(l != NULL && !busy);
+        fs_unlock(l);
+    }
     T_EQ_INT(keys_load_or_create_identity(ZOE "/device.key", pub, secret, &created), 0);
     T_EQ_INT(created, 1);
     T_EQ_INT(keys_load_or_create_identity(ZOE "/device.key", pub, again, &created), 0);
@@ -455,6 +461,7 @@ static void test_accent(void)
     T_CASE("files by UTF-8 path on Windows: the folder has the right name");
     T_ASSERT(GetFileAttributesW(L"build/unit Zo\x00eb/device.key") != INVALID_FILE_ATTRIBUTES);
     T_ASSERT(GetFileAttributesW(L"build/unit Zo\x00eb/moved") != INVALID_FILE_ATTRIBUTES);
+    T_ASSERT(GetFileAttributesW(L"build/unit Zo\x00eb/lock") != INVALID_FILE_ATTRIBUTES);
     if (GetACP() != CP_UTF8) {
         T_CASE("a device key an earlier release made in the code page is found, not made anew");
         T_ASSERT(GetFileAttributesA(ZOE) == INVALID_FILE_ATTRIBUTES);

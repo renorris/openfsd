@@ -69,6 +69,7 @@
     X(gui_aptedit)  \
     X(gui_airedit)  \
     X(gui_icon)     \
+    X(aead_many)    \
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_sweatbox) \

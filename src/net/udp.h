@@ -87,12 +87,21 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n);
  * the destination is unusable (wrong family, ICMP errors). Stops early only
  * when the socket buffer is full; send the rest when the socket is writable. */
 int udp_send_batch(udp_sock *u, const udp_msg *m, int n);
+/* The same for datagrams that all go to different addresses, up to
+ * UDP_SEND_MANY in one system call (Linux): voice for many listeners. It
+ * looks for no runs to segment and changes nothing in *u, so threads may
+ * send on one socket at once, unless it has an AF_XDP path. */
+#define UDP_SEND_MANY 128
+int udp_send_many(udp_sock *u, const udp_msg *m, int n);
 
 /* Socket buffer sizes in bytes (0 leaves one alone). Tries the normal
  * option, then the privileged one that ignores net.core.[rw]mem_max.
  * Writes what the kernel granted (Linux reports twice the request) to
  * *rcv_out / *snd_out when not NULL. 0 if both reached the request. */
 int udp_set_buffers(udp_sock *u, int rcv, int snd, int *rcv_out, int *snd_out);
+/* The send buffer there is, in the bytes one asks for (Linux reports twice
+ * that); -1 if the kernel does not say. */
+int udp_send_buffer(const udp_sock *u);
 
 /* 1 where sockets sharing a port with UDP_REUSEPORT split incoming
  * datagrams between them by address (Linux); elsewhere 0 (on BSD and macOS
