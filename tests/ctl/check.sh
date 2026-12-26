@@ -1325,6 +1325,19 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
     echo its-wal >"$db.from-1-wal"
     root_fn backup_copy "$db.from-1" "$top/usb/copy.db"; is "$(paste -sd' ' "$top/usb/copy.db")|$(ls "$top/usb" | grep -c new)" "$h kept its-wal|0" "a copy of a database that was put aside"
     if grep -qE 'install .*"\$f" "\$(s|home)' < <(declare -f scr_backup backup_to_computer); then echo "the console copies a database without its -wal"; fi
+    # a USB disk or a network folder that knows no owners and no rights
+    (
+        cp() { case $* in *-p*) return 1 ;; *) command cp "$@" ;; esac; }; chown() { return 1; }; chmod() { return 1; }; install() { case $1 in -d) mkdir -p "${@: -1}" ;; *) return 1 ;; esac; }
+        rm -f "$db.from-1-wal"
+        root_fn backup_copy "$db.from-1" "$top/usb/fat.db" || echo "the console cannot copy to a disk without owners"
+        is "$(cat "$top/usb/fat.db")|$(ls -l "$top/usb/fat.db" | cut -c1-10)" "$h kept|-rw-------" "a copy on a disk without owners"
+        root_fn backup_copy "$db.from-1" "$top/usb/bob.db" bob && echo "a copy for somebody who does not get it"
+        cmd_backup "$top/usb/fat2.db" || echo "no backup to a disk without owners"
+    )
+    # beside the database: only the names that we use ourselves are taken
+    for f in .bak .bak .1 .old .old; do (cmd_backup "$db$f") 2>/dev/null || echo "no backup to openfsd.db$f"; done
+    for f in .before-restore.1 .before-import.1 .new-server.1 .old-server.1 .unused.1 .restore; do echo "$h aside" >"$db$f"; (cmd_backup "$db$f") 2>/dev/null; is "$?|$(cat "$db$f")" "2|$h aside" "a backup to openfsd.db$f"; rm -f "$db$f"; done
+    rm -f "$db.bak" "$db.1" "$db.old"
     rm -rf "$db-wal" "$db".from-1* "$DATA/cluster" "$DATA/mine.db" "$DATA/openfsd-v2.key" "${top:?}/usb" "$DATA/backups"; mkdir -p "$top/usb" "$DATA/backups"
 
     # a database that was kept aside has its last changes in a -wal
@@ -1384,7 +1397,7 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
         # shellcheck disable=SC2016
         echo 'OPENFSDCTL_SOURCE_ONLY=1 . "$1"; ctl_consts; lab "$2"; shopt -s extglob
             at() { [ "$1" != "$CUT" ] || kill -9 $$; }; ensure_user() { :; }; note_not_ours() { :; }; places_taken() { false; }; env_file_init() { :; }
-            cmd_backup() { echo "SQLite format 3 $(cat "$BIN")" >"$1"; }; on_disk() { :; }
+            cmd_backup() { echo "SQLite format 3 $(cat "$BIN")" >"$1"; }; on_disk() { :; }; svc() { [ "$(cat "$BIN")" != "$BROKEN" ]; }
             bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.2.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
             case $3 in update) update_apply x ;; settle) update_lock && update_settle ;; esac'
     } >"$together/killed"
@@ -1415,9 +1428,93 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
         echo v2.2.0 >"$BIN"; echo v2.1.0 >"$SHARE/openfsd.prev"; echo v2.1.0 >"$SHARE/openfsd.prev.version"; BROKEN=v2.2.0
         SYS=stopping; update_settle && echo "an update is finished while the machine shuts down"
         is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "")|$(ls "$SHARE" | grep -c unfinished)" "v2.2.0||1" "an update during a shutdown"
+        update_check v2.1.0 v2.2.0 && echo "an update is called good while the machine shuts down"
+        is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "")|$(ls "$SHARE" | grep -c unfinished)" "v2.2.0||1" "an update that runs when the machine shuts down"
         SYS=running; cmd_rollback --yes 2>/dev/null || echo "no rollback from an update that was cut short"
         is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "")|$(ls "$SHARE" | grep -c unfinished)" "v2.1.0|v2.2.0|0" "a rollback from an update that was cut short"
     )
+    # what finishes it by itself takes back nothing that people have worked with, and leaves nothing worse than it was
+    (
+        HAS_SYSTEMD=1; db=$DATA/openfsd.db; on_disk() { :; }; sleep() { :; }; srv_log() { printf '%b' "$LOG"; }
+        ok() { case " $RUNS " in *" $(cat "$BIN"):$(cat "$db") "*) ;; *) return 1 ;; esac; } # PROGRAM:DATABASE that work together
+        wait_healthy() { HEALTH=''; ok && return 0; HEALTH=$SICK; [ "$(cat "$BIN"):$(cat "$db")$NEWER" != v2.1.0:live1 ] || HEALTH="it does not start: db: schema version 9 is newer than this binary (8)"; return 1; }
+        svc() { echo "$1 $(cat "$BIN")" >>"$top/did"; [ "$1" = stop ] || ok; }
+        systemctl() { case $* in *MainPID*) echo MainPID=1 ;; show*) echo "ActiveState=$ACTIVE" ;; is-active*) [ "$ACTIVE" = active ] ;; esac; }
+        journalctl() { case $* in *--list-boots*) printf '%b' "$BOOTS" ;; *--until*-r*) printf '%s' "$BEFORE" ;; *"-b $B1"*) printf '%b' "$LOG1" ;; *"-b $B2"* | *"-b 0"*) printf '%b' "$LOG2" ;; esac; }
+        B1=0123456789abcdef0123456789abcdef B2=fedcba9876543210fedcba9876543210
+        ran() { printf '2026-12-25T10:00:00.000Z INFO  openfsd %s starting\\nStarted openfsd.service - openfsd.\\n' "$1"; }
+        found() { # STEP PROGRAM RUNS [KEY=VALUE...]: this is what the timer finds
+            rm -rf "${SHARE:?}"/* "$db"* "$DATA/backups"; mkdir -p "$DATA/backups"; : >"$CONF"; : >"$top/did"
+            echo live >"$db"; echo "OPENFSD_DB=$db" >"$ENVF"; echo copy >"$DATA/backups/pre-update-v2.1.0-20260101-000000.db"; echo "$DATA/backups/pre-update-v2.1.0-20260101-000000.db" >"$SHARE/$PRE_UPDATE_FILE"
+            echo "$2" >"$BIN"; echo v2.1.0 >"$SHARE/openfsd.prev"; echo v2.0.0 >"$SHARE/openfsd.prev.before"; chmod +x "$BIN" "$SHARE"/openfsd.prev*
+            echo v2.1.0 >"$SHARE/openfsd.prev.version"; echo v2.0.0 >"$SHARE/openfsd.prev.version.before"
+            printf '%s\n' FROM=v2.1.0 TO=v2.2.0 STEP="$1" AT=1000 BOOT=$B1 "${@:4}" >"$SHARE/$UPD_MARK"
+            RUNS=$3 ACTIVE=failed NEWER='' BEFORE=x BOOTS=" -1 $B1 Fri\n  0 $B2 Fri\n" LOG='' LOG1='' LOG2='' SICK="it does not start: port 8000 is used by python3"
+        }
+        is_now() { is "$(cat "$BIN")|$(cat "$db")|$(conf_or BAD_VERSIONS "")|$(conf_or UPDATE_KIND "")|$(grep -c . "$SHARE/$UPD_MARK" 2>/dev/null | sed 's/[1-9].*/1/')" "$@"; }
+        stays='v2.2.0|live||waits|1'
+        found files v2.2.0 v2.2.0:live; ACTIVE=active; update_settle; is_now 'v2.2.0|live||updated|' "a new version that runs, whatever was still to be done"
+        is "$(cat "$SHARE/openfsd.prev" "$SHARE/openfsd.prev.version" | paste -sd' ' -)|$(cat "$top/did")" "v2.1.0 v2.1.0|" "the way back from it, and restarts"
+        found check v2.2.0 '' UP=1; NEWER=1; update_settle; is "$?" 2 "a version that ran, and has a problem now"; is_now "$stays" "a version that ran, and has a problem now"
+        has "$(conf_or UPDATE_STATUS "")" "openfsd v2.2.0 had a problem on $(when "$(now)" | cut -d: -f1)" "what status says of it"
+        has "$(conf_or UPDATE_STATUS "")" ": it does not start: port 8000 is used by python3. It ran here before, so it is not taken back by itself. To go back to v2.1.0: sudo openfsdctl rollback" "what status says of it"
+        for f in check files; do
+            found $f v2.2.0 v2.1.0:live; LOG1=$(ran v2.2.0); update_settle; is_now "$stays" "a version that ran before the machine was started again ($f)"
+            found $f v2.2.0 v2.1.0:live; LOG2=$(ran v2.2.0); update_settle; is_now "$stays" "a version that ran after the machine was started again ($f)"
+        done
+        found check v2.2.0 v2.1.0:live; LOG1='Started openfsd.service - openfsd.\n'; update_settle; is_now "$stays" "a version that ran, with a log that does not name it"
+        found check v2.2.0 v2.1.0:live; LOG1=$(ran v2.1.0); update_settle; is_now 'v2.1.0|live|v2.2.0|undone|' "a version that never ran"
+        found files v2.2.0 v2.1.0:live; update_settle; is_now 'v2.1.0|live||held|' "a version that was never tried"
+        is "$(cat "$SHARE/openfsd.prev" "$SHARE/openfsd.prev.version" | paste -sd' ' -)" "v2.0.0 v2.0.0" "the way back after that"
+        found check v2.2.0 v2.1.0:copy; NEWER=1; update_settle; is_now 'v2.1.0|copy|v2.2.0|undone|' "a version that never ran, and changed the database"
+        is "$(cat "$db".from-*)" live "its database"
+        for f in '' v2.1.0:copy; do found check v2.2.0 "$f"; NEWER=1 BOOTS=" 0 $B2 Fri\n" BEFORE=''; update_settle; is_now "$stays" "a version of which nobody knows whether it ran"; done
+        # the version from before does not run either
+        found check v2.2.0 ''; NEWER=1; update_settle; is "$?" 2 "neither of the two runs"; is_now "$stays" "neither of the two runs"
+        is "$(ls "$DATA")|$(cat "$SHARE/openfsd.prev")" "backups"$'\n'"openfsd.db|v2.1.0" "what is left of the try"
+        : >"$top/did"; update_settle; is_now "$stays" "neither of the two runs, an hour later"
+        has "$(conf_or UPDATE_STATUS "")" "port 8000 is used by python3), and v2.1.0 did not either" "what status says of it then"; case $(cat "$top/did") in *v2.1.0*) echo "every hour the version from before is tried again" ;; esac
+        RUNS=v2.2.0:live; update_settle; is_now 'v2.2.0|live||updated|' "... and when the problem is gone"
+        # cut short again on its way back, with the copy in the place of the database
+        found check v2.1.0 v2.1.0:copy WHY=broken ASIDE="$db.from-1"; mv "$db" "$db.from-1"; echo copy >"$db"; update_settle
+        is_now 'v2.1.0|copy|v2.2.0|undone|' "a way back that was cut short"
+        found check v2.1.0 '' WHY=broken ASIDE="$db.from-1"; mv "$db" "$db.from-1"; echo copy >"$db"; echo v2.2.0 >"$SHARE/openfsd.prev"; update_settle; is_now "$stays" "a way back that was cut short, and does not help"
+        is "$(ls "$db"*)" "$db" "the copy that did not help"
+        found check v2.1.0 '' WHY=broken ASIDE="$db.from-1"; mv "$db" "$db.from-1"; echo used >"$db"; echo v2.2.0 >"$SHARE/openfsd.prev"; update_settle; is_now "$stays" "a way back that does not help, after people worked with it"
+        is "$(cat "$db".unused.*)" used "what people did with the copy"
+        # somebody stopped it; the others of the network are away
+        for f in check files; do found $f v2.2.0 v2.2.0:live; ACTIVE=inactive; update_settle; is "$?" 2 "a server that somebody stopped"; is_now "$stays" "a server that somebody stopped"; is "$(cat "$top/did")" "" "a server that somebody stopped is started"; done
+        found aside v2.1.0 v2.1.0:live; ACTIVE=inactive; update_settle; is_now 'v2.1.0|live||held|' "a stopped server on the old version"; is "$(cat "$top/did")" "" "a stopped server is started"
+        for f in "not registered with the core yet" "edge: not registered with a core" "it lost the core and tries to reach it again" "it reaches no core server that leads" "cluster: no leader known (read-only)"; do
+            found check v2.2.0 v2.1.0:live; ACTIVE=active SICK=$f; update_settle; is_now "$stays" "a server on its own: $f"
+        done
+        found check v2.2.0 v2.1.0:live; in_cluster() { :; }; is_witness() { false; }; SICK="it does not start: it took too long to start"
+        LOG='x INFO  openfsd v2.2.0 starting\nx INFO  cluster: waiting for a leader with a majority (none yet)\nx INFO  openfsd v2.2.0 starting\n'; update_settle; is_now "$stays" "a member that waits for the others"
+        LOG+='x ERROR cluster: storage failed\n'; health_others && echo "a broken member is taken for one that waits"
+        in_cluster() { return 1; }
+        # the timer ends well when there is nothing to do; "update" by hand goes on from there
+        installed() { :; }; found check v2.2.0 '' UP=1; (cmd_auto_update) || echo "the timer's run fails while an update waits"
+        is "$(update_lock() { :; }; bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.3.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }; pre_update_backup() { :; }; update_swap() { echo "$2 $3"; }; update_apply x)" "v2.2.0 v2.3.0" "another update after one that waits"
+        # the question before a rollback, and an update that ends while it is open
+        found check v2.2.0 "v2.2.0:live v2.1.0:live v2.0.0:live" UP=1; upd_end; ACTIVE=active; update_lock() { :; }
+        ask_first() { echo v2.1.0 >"$BIN"; echo v2.0.0 >"$SHARE/openfsd.prev"; echo v2.0.0 >"$SHARE/openfsd.prev.version"; }
+        (cmd_rollback) 2>/dev/null && echo "a rollback that nobody agreed to"; is "$(cat "$BIN")" v2.1.0 "a rollback one version further than the question said"
+        (sh_rollback v2.2.0 v2.1.0) 2>/dev/null && echo "a rollback in the console that nobody agreed to"; is "$(cat "$BIN")" v2.1.0 "a rollback in the console one version further"
+        (sh_rollback v2.1.0 v2.0.0) || echo "the rollback that somebody agreed to does not go on"; is "$(cat "$BIN")" v2.0.0 "a rollback in the console"
+        grep -q 'sh_rollback "$cur" "$prev"' < <(declare -f scr_updates) || echo "the console does not say which versions the question was about"
+        # the installer over a damaged program, with the way back gone
+        found files v2.2.0 v2.2.0:live; : >"$BIN"; rm "$SHARE/openfsd.prev"; is_set_up() { :; }; legacy_settle() { :; }; legacy_scan() { LG_N=0; }; bundle_install() { echo v2.2.0 >"$BIN"; }; echo x >"$RUN/bundle"
+        (update_settle); is_now '|live||waits|1' "a damaged program without a way back"
+        ins_install || echo "the installer does not repair a server with an unfinished update"; is_now 'v2.2.0|live|||' "a repair by the installer"
+        found check v2.2.0 "v2.2.0:live v2.1.0:live"; : >"$BIN"; ins_install; is_now 'v2.2.0|live|||' "a repair by the installer, with a way back"; is "$(cat "$top/did")" "" "the version from before runs in between"
+        : >"$top/settled"
+    ) 2>/dev/null
+    [ -e "$top/settled" ] || echo "the tests of an update that is finished by itself end in the middle"
+    rm -rf "${SHARE:?}"/* "$DATA/openfsd.db"*; : >"$CONF"
+    # what it goes by: when the update began, and that the new version came up
+    (HAS_SYSTEMD=1; on_disk() { :; }; upd_begin v1 v2; case $(upd_mark AT) in [1-9]*) ;; *) echo "nobody knows when an update began" ;; esac; grep -q '^BOOT=' "$SHARE/$UPD_MARK" || echo "nobody knows in which start of the machine an update began")
+    grep -q 'svc restart 2> */dev/null || upd_step UP 1' < <(declare -f update_swap) || echo "nobody knows whether the new version came up"
+    rm -f "$SHARE/$UPD_MARK"
     (update_settle() { echo settles; exit; }; is "$(installed() { :; }; cmd_auto_update)" settles "what the timer's run begins with")
     grep -q '"TimeoutStopSec=[1-3][0-9]"' < <(declare -f write_units) || echo "a shutdown waits for an update"
     rm -rf "${SHARE:?}"/*

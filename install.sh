@@ -2985,7 +2985,8 @@ db_replace() {
     return 1
 }
 db_copy() { # FROM TO: a database kept aside after a crash has its last changes in a -wal beside it
-    if [ -s "$1-wal" ]; then "$BIN" backup --db "$1" "$2" >/dev/null; else cp -p "$1" "$2" && cmp -s "$1" "$2"; fi
+    # (not cp -p: a USB disk or a network folder may know no owners. The caller sets those it needs)
+    if [ -s "$1-wal" ]; then "$BIN" backup --db "$1" "$2" >/dev/null; else (umask 077; cp "$1" "$2") && cmp -s "$1" "$2"; fi
 }
 # (root) put_file FROM TO: replace a file whole or not at all
 put_file() {
@@ -3534,19 +3535,22 @@ prog_put() {
 }
 on_disk() { as_root sync "$@" 2>/dev/null || :; } # what must be there after a power cut
 
-# The record of an update that is going on: FROM and TO (versions), STEP (aside: the way back is put aside; files: the new
-# files are put in place; check: the new version has to show that it runs), and WHY once it goes back. It is written before
-# what it describes is done, and goes at the end. So whoever has the lock and finds one knows that a power cut, a shutdown or
-# kill -9 cut an update short, and finishes it: update_settle, which the timer's next run begins with.
+# The record of an update that is going on: FROM and TO (versions), AT and BOOT (when it began), STEP (aside: the way back is
+# put aside; files: the new files are put in place; check: the new version has to show that it runs), UP once the new version
+# ran (or "neither", when the old one turned out not to run any more), WHY once it goes back, and ASIDE (where the live
+# database is while a copy has its place). It is written before what it describes is done, and goes at the end. So whoever has
+# the lock and finds one knows that a power cut, a shutdown or kill -9 cut an update short, and finishes it: update_settle,
+# which the timer's next run begins with.
 UPD_MARK=update-unfinished
 upd_mark() { kv_get "$SHARE/$UPD_MARK" "$1"; } # KEY
 upd_step() { # KEY VALUE
     KV_MODE=0644 as_root_kv set "$SHARE/$UPD_MARK" "$1" "$2" 2>/dev/null || return 1
     on_disk "$SHARE/$UPD_MARK"
-    if [ "$1" = STEP ]; then at "upd-$2"; else at upd-why; fi
+    case $1 in STEP) at "upd-$2" ;; WHY) at upd-why ;; esac
 }
+upd_unstep() { KV_MODE=0644 as_root_kv unset "$SHARE/$UPD_MARK" "$1"; }
 upd_begin() { # FROM TO
-    printf 'FROM=%s\nTO=%s\nSTEP=aside\n' "$1" "$2" | as_root tee "$SHARE/$UPD_MARK.new" >/dev/null 2>&1 &&
+    printf 'FROM=%s\nTO=%s\nSTEP=aside\nAT=%s\nBOOT=%s\n' "$1" "$2" "$(now)" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d -)" | as_root tee "$SHARE/$UPD_MARK.new" >/dev/null 2>&1 &&
         as_root mv -f "$SHARE/$UPD_MARK.new" "$SHARE/$UPD_MARK" || { as_root rm -f "$SHARE/$UPD_MARK.new"; return 1; }
     on_disk "$SHARE/$UPD_MARK" "$SHARE"
     at upd-aside
@@ -3565,7 +3569,8 @@ update_apply() {
     local b=$1 d new old
     UPDATE_WHY=''
     update_lock || { UPDATE_WHY="another update is running"; log "not updating: $UPDATE_WHY"; return 1; }
-    update_settle || { log "not updating: $UPDATE_WHY"; return 1; }
+    update_settle
+    [ $? != 1 ] || { log "not updating: $UPDATE_WHY"; return 1; }
     old=$(bin_version)
     d=$(bundle_unpack "$b") || { UPDATE_WHY="the file $b cannot be used"; return 1; }
     new=$(bin_version "$d/openfsd")
@@ -3616,7 +3621,7 @@ update_swap() { # BUNDLE OLD NEW (of update_apply): from the first change until 
         return 1
     fi
     upd_step STEP check
-    svc restart 2>/dev/null || true # wait_healthy says what is wrong, in the server's words
+    ! svc restart 2>/dev/null || upd_step UP 1 # when it fails, wait_healthy says what is wrong, in the server's words
     at upd-restarted
     update_check "$old" "$new"
 }
@@ -3624,29 +3629,30 @@ prev_return() { # cut short while it was put aside: whatever is aside comes back
     local f
     for f in $(prev_files); do [ ! -e "$SHARE/$f.before" ] || as_root mv -f "$SHARE/$f.before" "$SHARE/$f"; done
 }
-update_check() { # OLD NEW: the new version was started. It runs, or the old one comes back
-    local old=$1 new=$2 i=0
-    if wait_healthy "${UPDATE_WAIT:-180}"; then
-        if in_cluster && ! is_witness; then
-            while ! cluster_caught_up && [ $i -lt 60 ]; do
-                [ $((i % 10)) != 1 ] || log "waiting until this server has what the others of the core have: $CLUSTER_WHY"
-                sleep 2; i=$((i + 1))
-            done
-        fi
-        upd_conf LAST_UPDATE "$(date -u +%Y-%m-%dT%H:%M:%SZ) $old -> $new"
-        KV_MODE=0640 as_root_kv unset "$CONF" UPDATE_FAILED
-        upd_good "$new"
-        upd_say updated "updated from $old to $new"
-        upd_end
-        notice_settle "$new"
-        log "updated to $new"
-        return 0
-    fi
+update_check() { # OLD NEW: the new version was started just now. It runs, or the old one comes back
+    local old=$1 new=$2
+    if wait_healthy "${UPDATE_WAIT:-180}"; then update_good "$old" "$new"; return 0; fi
     if sys_stopping; then update_later; return 1; fi
     upd_step WHY "$HEALTH"
     log "openfsd $new does not work here ($HEALTH): going back to $old"
     rollback_binary
     update_undone $? "$old" "$new"
+}
+update_good() { # OLD NEW: the new version runs
+    local i=0
+    if in_cluster && ! is_witness; then
+        while ! cluster_caught_up && [ $i -lt 60 ]; do
+            [ $((i % 10)) != 1 ] || log "waiting until this server has what the others of the core have: $CLUSTER_WHY"
+            sleep 2; i=$((i + 1))
+        done
+    fi
+    upd_conf LAST_UPDATE "$(date -u +%Y-%m-%dT%H:%M:%SZ) $1 -> $2"
+    KV_MODE=0640 as_root_kv unset "$CONF" UPDATE_FAILED
+    upd_good "$2"
+    upd_say updated "updated from $1 to $2"
+    upd_end
+    notice_settle "$2"
+    log "updated to $2"
 }
 update_later() { UPDATE_WHY="this machine is shutting down"; log "this machine is shutting down: the update is finished after its next start"; }
 update_undone() { # STATUS OLD NEW: what is known when the way back is through (WHY in the record: what was wrong with NEW)
@@ -3664,57 +3670,171 @@ update_undone() { # STATUS OLD NEW: what is known when the way back is through (
     return 1
 }
 
-# update_settle: finishes an update that was cut short. The caller has the lock, so no update is going on. Status 1: it is
-# still not finished, and nothing else may be done with the program now.
+# update_settle: finishes an update that was cut short. The caller has the lock, so no update is going on. Status 1: that
+# failed, and nothing else may be done with the program now. 2: it is left as it is, and the next run looks again.
+#
+# The timer does this without anybody watching, perhaps long after the update. So first of all: a version that ran here is
+# not taken back, because people have worked with its database since, and what is wrong with it now may be something else.
+# And what does not help is undone: this never leaves a server worse than it found it.
 update_settle() {
     update_unfinished || return 0
     held update_settle_now
 }
 update_settle_now() {
-    local old new step cur rc=0
-    old=$(upd_mark FROM) new=$(upd_mark TO) step=$(upd_mark STEP) cur=$(bin_version)
+    local old new step why cur ran=1 rc=0
+    old=$(upd_mark FROM) new=$(upd_mark TO) step=$(upd_mark STEP) why=$(upd_mark WHY) cur=$(bin_version)
     if [ -z "$old" ] || [ -z "$new" ] || { [ -n "$cur" ] && [ "$cur" != "$old" ] && [ "$cur" != "$new" ]; }; then
         upd_end # another version was installed since
         return 0
     fi
+    if [ "$cur" != "$old" ] && [ -z "$why" ] && srv_stopped; then
+        upd_waits "on $(when "$(now)") openfsd was not running, so nobody knows yet whether $new works here. Start it (sudo openfsdctl start): the next look is within the hour"
+        return
+    fi
     log "the update from openfsd $old to $new was cut short: finishing it"
     as_root rm -f "$BIN.new" "$CTL.new"
-    if [ "$step" = check ] && [ "$cur" = "$new" ]; then
-        srv_fresh
-        update_check "$old" "$new" && return 0
-        update_unfinished || return 0
-        return 1
-    fi
-    # it was still being put in place, or already on its way back
-    if [ "$step" = aside ]; then prev_return
-    elif [ "$cur" != "$old" ] && ! prog_put "$SHARE/openfsd.prev"; then
-        UPDATE_WHY="the program of openfsd $old could not be put back: make room on the disk, then run the installer again"
-        log "$UPDATE_WHY"
-        return 1
-    fi
-    version_note
-    srv_fresh
-    wait_healthy 120 || pre_update_restore || rc=1
-    if [ "$step" = check ]; then
-        update_undone $rc "$old" "$new"
-        update_unfinished && return 1
+    if [ "$cur" = "$old" ] && [ -z "$why" ]; then # the new program never got to its place
+        srv_stopped || { srv_fresh; settle_wait || log "openfsd $old has a problem: $HEALTH"; }
+        if [ "$step" = aside ]; then prev_return; else prev_back; fi
+        settle_held "$old" "$new"
         return 0
     fi
+    if [ "$cur" != "$old" ]; then
+        upd_ran "$new"; ran=$?
+        HEALTH=''
+        if [ -z "$cur" ]; then HEALTH="its program is damaged"
+        elif [ "$step" = check ] || [ $ran = 0 ] || srv_runs_it; then
+            srv_fresh
+            if settle_wait; then update_good "$old" "$new"; return 0; fi
+            if sys_stopping; then update_later; return 1; fi
+            if health_others; then
+                upd_waits "whether openfsd $new works here is not known yet: this server does not reach its core, or too few members of the core answer"
+                return
+            fi
+            upd_ran "$new"; ran=$?
+        fi
+        why=${HEALTH:-it has not run yet}
+        if [ -z "$cur" ] && { [ $ran = 0 ] || [ ! -x "$SHARE/openfsd.prev" ]; }; then
+            upd_waits "the program of openfsd here is damaged. To repair it, run the installer again"
+            return
+        elif [ "$(upd_mark UP)" = neither ]; then settle_neither "$old" "$new"; return
+        elif [ $ran = 0 ]; then
+            upd_waits "openfsd $new had a problem on $(when "$(now)"): $why. It ran here before, so it is not taken back by itself$([ ! -x "$SHARE/openfsd.prev" ] || echo ". To go back to $old: sudo openfsdctl rollback")"
+            return
+        fi
+        upd_step WHY "$why"
+        if [ -n "$HEALTH" ]; then log "openfsd $new does not work here ($why): going back to $old"
+        else log "openfsd $new was not put in place completely, and never ran: going back to $old"; fi
+        ROLL_BAD=0 ROLL_DB=$ran rollback_binary || rc=1
+        if [ "$(bin_version)" != "$old" ]; then
+            upd_unstep WHY
+            upd_waits "openfsd $new does not work here ($why), and $old could not be put back. The reason is in $LOGF"
+            return
+        fi
+    else # it was on its way back
+        ROLL_ASIDE=$(upd_mark ASIDE)
+        [ -z "$ROLL_ASIDE" ] || as_root test -e "$ROLL_ASIDE" || ROLL_ASIDE=''
+        srv_fresh
+        if ! settle_wait && ! sys_stopping && ! upd_ran "$old"; then
+            upd_ran "$new"
+            [ $? = 1 ] && [ -z "$ROLL_ASIDE" ] && pre_update_restore || rc=1
+        fi
+    fi
     if sys_stopping; then update_later; return 1; fi
-    [ "$step" = aside ] || prev_back
-    upd_say held "the update from $old to $new was cut short before $new ran. This server is on $old"
-    upd_end
-    if [ $rc = 0 ]; then log "openfsd $new was not installed. This server stays on $old"
-    else log "openfsd $new was not installed. This server is on $old, but it has a problem: $HEALTH"; fi
+    if [ $rc != 0 ] && ! health_others; then update_forth "$old" "$new" "$why"; return; fi
+    if [ "$step" = check ]; then update_undone 0 "$old" "$new"; else prev_back; settle_held "$old" "$new"; fi
     return 0
 }
-srv_fresh() { # the program that is installed runs: not one that was replaced meanwhile, and not none
-    local pid
-    if [ "$HAS_SYSTEMD" = 1 ] && systemctl is-active -q openfsd; then
-        pid=$(systemctl show openfsd -p MainPID 2>/dev/null)
-        case $(as_root readlink "/proc/${pid#MainPID=}/exe" 2>/dev/null) in *' (deleted)') ;; *) return 0 ;; esac
+settle_held() { # OLD NEW
+    version_note
+    upd_say held "the update from $1 to $2 was cut short before $2 ran. This server is on $1"
+    upd_end
+    log "openfsd $2 was not installed. This server stays on $1"
+}
+settle_wait() { # what has just been started gets the time an update gives it; what runs for longer has had it
+    local s=${UPDATE_WAIT:-180} up=0
+    srv_unit
+    [ "$U_ACTIVE" != active ] || [ -z "$U_SINCE" ] || up=$(($(now) - U_SINCE))
+    if [ $up -ge $s ]; then s=5; elif [ $up -gt 0 ]; then s=$((s - up + 5)); fi
+    wait_healthy $s
+}
+upd_waits() { # SENTENCE: why the update stays as it is until the next run. It is shown until then, so it says when that was
+    UPDATE_WHY=$1
+    log "$1"
+    upd_say waits "$1"
+    return 2
+}
+# update_forth OLD NEW WHY: going back did not help, so it was not the update. NEW is put in place again, with the database
+# it had, and nothing goes back by itself any more.
+update_forth() {
+    local old=$1 new=$2 why=$3 rc
+    if [ "$(bin_version "$SHARE/openfsd.prev")" != "$new" ]; then update_undone 1 "$old" "$new"; return; fi
+    log "openfsd $old does not run here either ($HEALTH): putting $new back"
+    upd_step UP neither
+    live_back
+    ROLL_BAD=0 ROLL_DB=0 rollback_binary
+    rc=$?
+    upd_unstep WHY
+    if [ $rc = 0 ]; then update_good "$old" "$new"; return 0; fi
+    if sys_stopping; then update_later; return 1; fi
+    settle_neither "$old" "$new"
+}
+settle_neither() { upd_waits "openfsd $2 did not run on $(when "$(now)") ($HEALTH), and $1 did not either. Nothing goes back by itself now. To try $1 again: sudo openfsdctl rollback"; }
+# upd_ran VERSION: did it run here since the update began, so that people may have worked with it? 0: yes. 1: never. 2: nobody
+# knows, because the journal does not go back that far (on some systems it is gone after a restart)
+upd_ran() {
+    local at boot b later
+    [ "$1" != "$(upd_mark TO)" ] || [ -z "$(upd_mark UP)" ] || return 0
+    at=$(upd_mark AT) boot=$(upd_mark BOOT)
+    [ "$HAS_SYSTEMD" = 1 ] && [ -n "$at" ] && [ -n "$boot" ] || return 2
+    # by the machine's starts and not only by time: a clock can be wrong for a while after a power cut
+    later=$(as_root journalctl -q --no-pager --list-boots 2>/dev/null | grep -oE '(^|[[:space:]])[0-9a-f]{32}([[:space:]]|$)' | tr -d '[:blank:]')
+    case $'\n'$later$'\n' in *$'\n'"$boot"$'\n'*) later=${later#*"$boot"} ;; *) later=0 ;; esac
+    # systemd says "Started" once the server is ready; the line before it says which version that is
+    if {
+        as_root journalctl -q -u openfsd --no-pager -o cat -b "$boot" --since "@$at"
+        for b in $later; do as_root journalctl -q -u openfsd --no-pager -o cat -b "$b"; done
+    } 2>/dev/null | awk -v v="$1" '/openfsd [^ ]+ starting$/ { w = $(NF - 1) } /^Started / { if (w == "" || w == v) y = 1; w = "" } END { exit !y }'; then
+        return 0
     fi
-    svc restart 2>/dev/null || true
+    # (backwards: from the front, -n counts from the end of the journal, whatever --until says)
+    [ -n "$(as_root journalctl -q --no-pager -o cat -b "$boot" --until "@$at" -r -n 1 2>/dev/null)" ] || return 2
+    return 1
+}
+# health_others: what HEALTH says is about the others of the network. This server runs, and waits for its core, or for
+# enough members of it
+health_others() {
+    case $HEALTH in
+    *"; "*) return 1 ;;
+    *"not registered with "* | "it lost the core"* | "it reaches no core server"* | "cluster: no leader"* | "cluster: leader without a majority"* | "cluster: catching up"*) return 0 ;;
+    esac
+    # a member that starts waits for them before it is ready; systemd ends and starts it again meanwhile
+    in_cluster && srv_log 120 | awk '/ starting$/ { p = y; y = 0 } / ERROR / { p = y = 0 } /cluster: waiting for a leader/ { y = 1 } END { exit !(y || p) }'
+}
+srv_stopped() { # by somebody: not one that failed, or is about to start again
+    [ "$HAS_SYSTEMD" = 1 ] || return 1
+    srv_unit
+    [ "$U_ACTIVE" = inactive ]
+}
+srv_runs_it() { # the program that is installed runs: not one that was replaced meanwhile
+    local pid
+    [ "$HAS_SYSTEMD" = 1 ] && systemctl is-active -q openfsd || return 1
+    pid=$(systemctl show openfsd -p MainPID 2>/dev/null)
+    case $(as_root readlink "/proc/${pid#MainPID=}/exe" 2>/dev/null) in *' (deleted)') return 1 ;; esac
+}
+srv_fresh() {
+    srv_runs_it && return 0
+    svc restart 2>/dev/null || return 0
+    [ "$(bin_version)" != "$(upd_mark TO)" ] || upd_step UP 1
+}
+# update_repaired: the installer put a whole program in place, so what was cut short is over
+update_repaired() {
+    update_unfinished || return 0
+    if [ "$(bin_version)" = "$(upd_mark FROM)" ]; then
+        if [ "$(upd_mark STEP)" = aside ]; then prev_return; else prev_back; fi
+    fi
+    upd_say "" ""
+    upd_end
 }
 
 ctl_install_from_bundle() {
@@ -3759,7 +3879,7 @@ pre_update_named() { [ ! -e "$SHARE/$PRE_UPDATE_FILE.new" ] || as_root mv -f "$S
 # database as the newer release left it is kept beside it: ROLL_ASIDE.
 pre_update_restore() {
     local f db aside
-    in_cluster && return 1
+    in_cluster || [ "${ROLL_DB:-1}" != 1 ] && return 1
     db=$(db_sqlite_path) || return 1
     f=$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)
     [ -n "$f" ] && as_root test -f "$f" || return 1
@@ -3768,11 +3888,24 @@ pre_update_restore() {
     aside="$db.from-$(date +%Y%m%d-%H%M%S)"
     log "openfsd $(bin_version) cannot read the database the update migrated: restoring the copy from before it"
     svc stop
+    ! update_unfinished || upd_step ASIDE "$aside"
     root_fn db_replace "$db" "$f" "$aside" || { svc start 2>/dev/null; return 1; }
     ROLL_ASIDE=$aside
     log "restored $f; the database as the update left it is in $aside (changes made since the update are only there)"
     svc start 2>/dev/null
     wait_healthy 120
+}
+live_back() { # the database that pre_update_restore put aside, in its place again: the copy did not help
+    local db bad
+    [ -n "$ROLL_ASIDE" ] || return 0
+    db=$(db_sqlite_path) bad=$db.unused.$(date +%Y%m%d-%H%M%S)
+    svc stop 2>/dev/null
+    if root_fn db_putback "$db" "$ROLL_ASIDE" "$bad"; then
+        log "the database is the one from before again, with every change"
+        # the copy is still in the backups; only when somebody worked with this one, there is more in it
+        if ! as_root test -s "$bad-wal" && as_root cmp -s "$bad" "$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)"; then as_root rm -f "$bad" "$bad-wal" "$bad-shm"
+        else log "what was in its place until now is kept in $bad"; fi
+    else log "the database from before could not be put back: it is in $ROLL_ASIDE"; fi
 }
 # back_tells OLD: what going back to OLD can do to the accounts, before anybody agrees to it. One sentence or nothing.
 back_tells() {
@@ -3825,8 +3958,10 @@ rollback_binary() {
     else as_root rm -f "$SHARE/openfsd.prev" "$SHARE/openfsd.prev.version"; fi
     version_note
     at upd-back
-    upd_good "$old"
-    if ver_lt "$old" "$cur"; then upd_bad "$cur"; fi
+    if [ "${ROLL_BAD:-1}" = 1 ]; then
+        upd_good "$old"
+        if ver_lt "$old" "$cur"; then upd_bad "$cur"; fi
+    fi
     notice_settle "$old"
     svc restart 2>/dev/null || true
     wait_healthy 120 || pre_update_restore || return 1
@@ -3836,37 +3971,39 @@ rollback_binary() {
 # rollback_try: rollback_binary, and back again when that version does not work and the one before did
 rollback_try() { held rollback_swap; }
 rollback_swap() {
-    local cur was=0 why db bad
+    local cur was=0 why
     cur=$(bin_version)
     health && was=1
-    ROLL_SAFE=$was rollback_binary && { upd_end; return 0; } # (also an update that was cut short: this was its way back)
+    ! update_unfinished || upd_step WHY "somebody went back from it" # this is how that update ends
+    ROLL_SAFE=$was rollback_binary && { upd_end; return 0; }
     why=$HEALTH
-    [ "$(bin_version)" != "$cur" ] || return 1 # it was refused, nothing has changed
-    [ $was = 1 ] || { log "openfsd $(bin_version) does not work here either ($why). See: sudo openfsdctl status"; return 1; }
+    if [ "$(bin_version)" = "$cur" ]; then ! update_unfinished || upd_unstep WHY; return 1; fi # it was refused, nothing has changed
+    [ $was = 1 ] || { upd_end; log "openfsd $(bin_version) does not work here either ($why). See: sudo openfsdctl status"; return 1; }
     why="openfsd $(bin_version) does not work here ($why)"
     log "$why: going back to $cur"
     # the copy from before the update did not help: with $cur comes the database that was live until now
-    if [ -n "$ROLL_ASIDE" ]; then
-        db=$(db_sqlite_path) bad=$db.unused.$(date +%Y%m%d-%H%M%S)
-        svc stop 2>/dev/null
-        if root_fn db_putback "$db" "$ROLL_ASIDE" "$bad"; then
-            as_root rm -f "$bad" "$bad-wal" "$bad-shm" # a copy of the copy
-            log "the database is the one from before again, with every change"
-        else log "the database from before could not be put back: it is in $ROLL_ASIDE"; fi
-    fi
+    live_back
     if rollback_binary; then log "$why. openfsd $cur runs again"; else log "$why, and openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"; fi
+    ! update_unfinished || upd_unstep WHY
     return 1
 }
-# rollback_ready: before a rollback, an update that was cut short. When only the check of the new version is left, going
-# back finishes it. Else it is finished here, and that is all: what anybody saw and agreed to is not there any more.
-# Status 2: that was done
+# rollback_ready: before a rollback, an update that was cut short. When its version is in place, going back finishes it. Else
+# it is finished here, and that is all: what anybody saw and agreed to is not there any more. Status 2: that was done
 rollback_ready() {
     update_unfinished || return 0
-    [ "$(upd_mark STEP)" != check ] || [ "$(bin_version)" != "$(upd_mark TO)" ] || return 0
+    if [ -z "${UPD_LOCKED:-}" ] && upd_running; then log "$UPDATE_BUSY"; return 1; fi
+    [ "$(bin_version)" != "$(upd_mark TO)" ] || return 0
     update_lock 60 || { log "$UPDATE_BUSY"; return 1; }
     update_settle || return 1
     log "openfsd $(bin_version) is installed now. To go back further, do this again"
     return 2
+}
+# rollback_same NOW BEFORE: (with the lock) the two versions are still those that somebody was asked about. An update can have
+# begun or gone back while the question was open
+rollback_same() {
+    [ "$(bin_version)" = "$1" ] && { [ "$(cat "$SHARE/openfsd.prev.version" 2>/dev/null)" = "$2" ] || [ "$(bin_version "$SHARE/openfsd.prev")" = "$2" ]; } && return 0
+    log "nothing was done: openfsd was updated in the meantime, or went back by itself. $(bin_version) is installed now. Look again before you go back"
+    return 1
 }
 cmd_rollback() { # [--yes]
     local a cur old back
@@ -3879,6 +4016,7 @@ cmd_rollback() { # [--yes]
     if ver_lt "$old" "$cur"; then back="Go back from openfsd $cur to $old? $(back_tells "$old")"; else back="Go on to openfsd $old again (this server went back from it)?"; fi
     ask_first "$back The server restarts; everyone online is connected again within seconds." if-asked
     update_lock || die "another update is running"
+    rollback_same "$cur" "$old" || return 1
     rollback_try || return 1
     log "openfsd $old runs now"
     ver_lt "$old" "$cur" && log "openfsd $cur is not installed again by itself. To install it all the same: sudo openfsdctl update --version $cur"
@@ -3931,7 +4069,8 @@ cmd_update() {
     installed || die "openfsd is not installed on this machine"
     if [ $check = 0 ] && update_unfinished; then
         update_lock 60 || die "$UPDATE_BUSY"
-        update_settle || return 1
+        update_settle
+        [ $? != 1 ] || return 1
     fi
     cur=$(bin_version)
     if [ $check = 1 ]; then
@@ -4062,7 +4201,8 @@ cmd_auto_update() {
     installed || return 0
     update_lock || { log "another update is running"; return 0; }
     auto_say() { upd_say "$1" "$2$U_NOTE"; log "auto-update: $2$U_NOTE"; }
-    update_settle || return 1
+    update_settle
+    case $? in 0) ;; 2) return 0 ;; *) return 1 ;; esac
     cur=$(bin_version)
     update_look || { log "auto-update: $(conf_or UPDATE_STATUS "")"; return 0; }
     if [ "$(conf_or AUTO_UPDATE on)" != on ]; then log "auto-update: $(conf_or UPDATE_STATUS ""); automatic updates are off"; return 0; fi
@@ -6149,7 +6289,8 @@ cmd_backup() { # [FILE]
     # a folder that is not ours, and that folder keeps its owner and rights: then it is made in ours, and copied
     BK_TMP=("$f.new.$$" "$DATA/backups/.out.$$")
     if [ -z "$out" ]; then as_svc "$BIN" backup --db "$db" "${BK_TMP[0]}" >/dev/null
-    else as_svc "$BIN" backup --db "$db" "${BK_TMP[1]}" >/dev/null && as_root install -m 0600 -- "${BK_TMP[1]}" "${BK_TMP[0]}"; fi &&
+    else as_svc "$BIN" backup --db "$db" "${BK_TMP[1]}" >/dev/null &&
+        as_root sh -c 'umask 077; cp -- "$1" "$2" && cmp -s -- "$1" "$2"' sh "${BK_TMP[1]}" "${BK_TMP[0]}"; fi &&
         as_root mv -f -- "${BK_TMP[0]}" "$f"
     rc=$?
     backup_clean
@@ -6174,7 +6315,12 @@ backup_place() {
             BK_NOT="$f is the server's database itself, not a place for a copy of it. Nothing was changed: choose another name"
             return 1
         done
-        case $real in "$(real_place "$d")".*) ! as_root test -e "$f" || { BK_NOT="$f is a database that was kept aside. Nothing was changed: choose another name"; return 1; } ;; esac
+        case ${real#"$(real_place "$d")"} in
+        .before-restore.* | .before-import.* | .from-* | .new-server.* | .old-server.* | .unused.* | .restore)
+            BK_NOT="$f is a name that openfsdctl uses for a database it keeps aside. Nothing was changed: choose another name"
+            return 1
+            ;;
+        esac
     done
     as_root test -s "$f" || return 0
     [ "$(as_root head -c 15 -- "$f" 2>/dev/null | tr -d '\0')" != "SQLite format 3" ] || return 0
@@ -8921,7 +9067,7 @@ scr_backup() { # FILE
 }
 # (root) backup_copy FILE TO [OWNER]: a copy that is whole, in one file (db_copy), and only then has that name
 backup_copy() {
-    if (umask 077; db_copy "$1" "$2.new.$$") && chmod 0600 "$2.new.$$" && chown "${3:-root}" "$2.new.$$" && mv -f "$2.new.$$" "$2"; then return 0; fi
+    if (umask 077; db_copy "$1" "$2.new.$$") && { [ -z "${3:-}" ] || chown "$3" "$2.new.$$"; } && mv -f "$2.new.$$" "$2"; then return 0; fi
     rm -f "$2.new.$$" "$2.new.$$.tmp"
     return 1
 }
@@ -9715,7 +9861,8 @@ scr_updates() {
         [ -x "$SHARE/openfsd.prev" ] && { prev=$(cat "$SHARE/openfsd.prev.version" 2>/dev/null); prev=${prev:-$(bin_version "$SHARE/openfsd.prev")}; }
         menu_reset
         if update_unfinished && ! upd_running; then
-            menu_add finish "Finish the update now" "openfsd $(upd_mark TO) stays if it runs well here. Else openfsd $(upd_mark FROM) comes back."
+            if [ "$(conf_or UPDATE_KIND "")" = waits ]; then menu_add finish "Look again now" "The update is finished if openfsd $(upd_mark TO) runs well now."
+            else menu_add finish "Finish the update now" "openfsd $(upd_mark TO) stays if it runs well here. If it never did, openfsd $(upd_mark FROM) comes back."; fi
             [ -n "$def" ] || def=finish
         fi
         [ -z "$new" ] || menu_add install "Install openfsd $new$G_ELL" "Shows what is new, and asks first."
@@ -9744,6 +9891,8 @@ scr_updates() {
             if upd_running; then t+=$'\n'"An update to openfsd $(upd_mark TO) is being installed right now."
             else t+=$'\n'"$C_WARN$G_WARN$C_0 The update from openfsd $(upd_mark FROM) to $(upd_mark TO) was cut short. Within the hour it is finished by itself."; fi
             ;;
+        waits:openfsd*) t+=$'\n'"$C_WARN$G_WARN$C_0 $u." ;; # (its name has no capital letter)
+        waits:*) t+=$'\n'"$C_WARN$G_WARN$C_0 ${u^}." ;;
         updated:*) t+=$'\n'"It ${u/#updated/was updated} on $(when "$(epoch "$(conf_or LAST_UPDATE "" | cut -d' ' -f1)")")." ;;
         *) [ -n "$new" ] || t+=$'\n'"The last check said: $u." ;;
         esac
@@ -9786,7 +9935,7 @@ scr_updates() {
             else
                 ui_confirm "Go to openfsd $prev again?" "The server restarts. $R" no "Go to $prev" "Cancel" || continue
             fi
-            scr_do "Go to openfsd $prev" "openfsd $prev runs now." sh_rollback
+            scr_do "Go to openfsd $prev" "openfsd $prev runs now." sh_rollback "$cur" "$prev"
             ;;
         esac
     done
@@ -9799,7 +9948,11 @@ sh_update() { # TAG: when it is taken back, the last line says why, not only tha
     return 1
 }
 sh_finish() { update_lock || { log "another update is running"; return 1; }; update_settle && health; }
-sh_rollback() { update_lock || { log "another update is running"; return 1; }; rollback_ready; case $? in 0) rollback_try ;; 2) health ;; *) return 1 ;; esac; }
+sh_rollback() { # NOW BEFORE, as in the question
+    update_lock || { log "another update is running"; return 1; }
+    rollback_ready
+    case $? in 0) rollback_same "$1" "$2" && rollback_try ;; 2) health ;; *) return 1 ;; esac
+}
 scr_update_offer() { # CURRENT NEW [PUBLISHED]
     local cur=$1 new=$2 def=go many=0 t
     [ "$(fleet_count)" -lt 2 ] || many=1
@@ -10109,27 +10262,31 @@ ins_newer() {
 ins_install() {
     local n
     update_lock 60 || { log "$UPDATE_BUSY"; return 1; }
-    update_settle || return 1
+    if [ -n "$(bin_version)" ]; then # (a damaged one is replaced now, whatever became of the update)
+        update_settle
+        [ $? != 1 ] || return 1
+    fi
     root_fn legacy_settle || return 1
     legacy_scan
     # an older server in use here goes on starting at boot until it is replaced, also after legacy-rollback
     for ((n = 0; n < LG_N; n++)); do [ -n "${LG["$n|parts"]:-}" ] && ! systemctl is-active -q openfsd 2>/dev/null && NO_ENABLE=1; done
     # nor does a server without answers: the setup's last step sees to that (with --no-start, whoever installs it does)
     [ "${nostart:-0}" = 1 ] || is_set_up || NO_ENABLE=1
-    bundle_install "$(cat "$RUN/bundle")"
+    bundle_install "$(cat "$RUN/bundle")" && update_repaired
 }
 # A server that runs well gets the new version as an update: with a backup first, and back to the old one if it fails.
 ins_update() {
     local b d same=0
     update_lock 60 || { log "$UPDATE_BUSY"; return 1; }
     root_fn legacy_settle || return 1
-    update_settle || return 1
+    update_settle
+    [ $? != 1 ] || return 1
     b=$(cat "$RUN/bundle")
     # the same version, but not the same program: damaged, or another build. The setup restarts the server with it
     d=$(bundle_unpack "$b") || return 1
     [ "$(bin_version "$d/openfsd")" = "$(bin_version)" ] && ! cmp -s "$d/openfsd" "$BIN" && same=1
     rm -rf "$(dirname "$d")"
-    if [ $same = 1 ]; then bundle_install "$b"; return; fi
+    if [ $same = 1 ]; then bundle_install "$b" && update_repaired; return; fi
     UPDATE_FORCE=0 update_apply "$b"
 }
 # ins_elevate ARG...: the installer as a whole as root, so that sudo asks once and nothing is half readable. It may have

@@ -178,8 +178,8 @@ nothing and has the exit status 2. A setting, an update, a rollback and a restor
 the server is being changed, also after `Ctrl-C` or when the connection is lost: a server that does not come
 back healthy gets back what it had. `restore`, `uninstall` and the setup wait up to a minute for an update that
 is running. `backup FILE` replaces an older copy of that name only when the new one is complete; when FILE is a
-folder, the copy gets a name with the date. It never replaces the database itself or a file that is not a
-backup. Run as an ordinary user, openfsdctl asks for the password once and
+folder, the copy gets a name with the date. It never replaces the database itself, a database that was
+kept aside, or a file that is not a backup. Run as an ordinary user, openfsdctl asks for the password once and
 goes on as root. `health`, `status`, `facts`, `link` and `key` also answer an ordinary user who cannot
 become root, for monitoring for example: they leave out what only root can read. `health` never asks for
 a password.
@@ -522,8 +522,16 @@ binary goes back, and the release is recorded in `BAD_VERSIONS` so it is not tri
 
 While an update is going on, `/usr/local/share/openfsd/update-unfinished` says from which version to which. If
 a power cut or a shutdown ends it in the middle, the next run of the timer (up to half an hour after the
-start, else within the hour) finishes it: the new version stays when the server is healthy with it, else the
-previous one comes back as above. `openfsdctl update`, or **Updates** in the console, finishes it at once.
+start, else within the hour) finishes it:
+
+- The server is healthy with the new version: it stays.
+- The new version never ran: the previous one comes back as above. When that one does not run either, the new
+  version and its database are put in place again.
+- The new version ran, and has a problem now: nothing goes back by itself, because people may have worked with
+  its database since. `openfsdctl status` says what is wrong; `sudo openfsdctl rollback` goes back.
+- Somebody stopped the server, or it does not reach its core: the next run looks again.
+
+`openfsdctl update`, or **Updates** in the console, does the same at once.
 
 `openfsdctl update` does the same by hand, at once; `openfsdctl update --check` only looks.
 `openfsdctl rollback` goes back to the previous binary, and the version it leaves is recorded in
