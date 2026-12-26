@@ -137,7 +137,7 @@ jobs:
         with:
           persist-credentials: false
       - run: tools/ci-apt.sh mingw-w64
-      - run: make VERSION="$VERSION" windows
+      - run: make -j"$(nproc)" VERSION="$VERSION" windows
         env:
           VERSION: ${{ needs.version.outputs.tag }}
       - run: mkdir -p dist && cp openfsd.exe dist/openfsd-windows-x86_64.exe

@@ -17,6 +17,14 @@ permissions:
 # Third-party actions are pinned to full commit SHAs (tag in the comment).
 # To update: gh api repos/<owner>/<repo>/git/ref/tags/<tag> --jq .object.sha
 
+# The runners have four cores: every make here, also one that a script starts,
+# compiles and tests (`make test`) four at a time.
+env:
+  MAKEFLAGS: -j4
+
+# What does not need another job's result is a job of its own. A push starts 17
+# at once; a free account gets 20 at a time, for all its pushes together, so
+# many more would only wait for each other.
 # timeout-minutes: 360 is the most GitHub allows a job.
 jobs:
   linux:
@@ -33,10 +41,35 @@ jobs:
           persist-credentials: false
       - run: make CC=${{ matrix.cc }}
       - run: make CC=${{ matrix.cc }} test
+
+  # The same tests with AddressSanitizer and UBSan, which share no object file
+  # with the others.
+  linux-asan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: make CC=${{ matrix.cc }} asan
+
+  # What needs no build.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: make hygiene
       # the overview page's script; the runners have node
       - run: make web-check
+      - name: Every adapters/PART/ci.sh is in the matrix of the adapters job
+        run: diff <(printf 'adapters/%s/ci.sh\n' clients managed native) <(ls adapters/*/ci.sh)
 
   # install.sh (openfsdctl) against this tree: every server setting, API
   # path and log line it relies on still exists (AGENTS.md).
@@ -85,41 +118,46 @@ jobs:
           persist-credentials: false
       - run: tools/ci-apt.sh mingw-w64
       - run: make windows
-      - run: make adapter-windows adapter-probe-windows
+      # one after the other: they share a build directory
+      - run: make adapter-windows
+      - run: make adapter-probe-windows
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openfsd-windows
           path: openfsd.exe
           if-no-files-found: error
 
-  # The client adapters (docs/adapters.md): each adapters/PART/ci.sh builds
-  # its part and runs its tests: the generic ones, native and managed, and
-  # what can be tested of the six clients' own without them. And the openfsd
-  # client's side of them: the launcher against a fake adapter, and how the
-  # adapters of a release are built, checked, signed and installed.
-  adapters:
+  # The openfsd client's side of the adapters, the launcher against a fake one,
+  # and its other programs without a display.
+  client-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: make clients-check pixelformat-check
+
+  # The client adapters (docs/adapters.md): each adapters/PART/ci.sh builds
+  # its part and runs its tests: the generic ones, native and managed, and
+  # what can be tested of the six clients' own without them.
+  adapters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [clients, managed, native] # the checks job compares this with the tree
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: tools/ci-apt.sh mingw-w64
-      - run: make -j"$(nproc)" clients-check pixelformat-check
-      - name: Each part's own build and tests
-        run: |
-          ran=0
-          for ci in adapters/*/ci.sh; do
-            [ -f "$ci" ] || continue
-            echo "::group::$ci"
-            bash "$ci"
-            echo "::endgroup::"
-            ran=$((ran + 1))
-          done
-          echo "$ran parts"
-          [ "$ran" -gt 0 ]
-      # after the parts: it needs the copy of Harmony that adapters/managed made
-      - run: make adapters-check NEED_HARMONY=1
+      - run: bash adapters/${{ matrix.part }}/ci.sh
+      # How the adapters of a release are built, checked, signed and installed:
+      # here, because it needs the copy of Harmony that adapters/managed made.
+      - if: matrix.part == 'managed'
+        run: make adapters-check NEED_HARMONY=1
 
   # The six adapters as a release has them, built and checked, but not signed:
   # to test with the real clients, also from a pull request.
@@ -134,7 +172,6 @@ jobs:
       - run: tools/adapters-build.sh "$VERSION" dist/adapters
         env: # as in release.yml, VERSION too
           VERSION: v0.0.0-ci
-          MAKEFLAGS: -j4
           JOBS: 4
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -162,19 +199,25 @@ jobs:
   upgrade:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        drill: [convert, compose]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: tools/ci-apt.sh sqlite3 musl-tools
-      - run: make -j"$(nproc)" LDFLAGS=-static openfsd
+      - run: make LDFLAGS=-static openfsd
       - name: Conversion drill
+        if: matrix.drill == 'convert'
         run: |
           c=$(docker create ghcr.io/renorris/openfsd:fsd-latest)
           docker cp "$c:/fsd" ./old-fsd
           docker rm "$c"
           sudo tests/upgrade/convert.sh ./openfsd ./old-fsd
       - name: Docker Compose drill
+        if: matrix.drill == 'compose'
         run: |
           docker build -q --build-arg BINARY=prebuilt -t openfsd:drill .
           tests/upgrade/compose.sh openfsd:drill
@@ -184,7 +227,7 @@ jobs:
   # tag a commit that changes a workflow and is no branch's head any more.
   newest:
     if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'beta')
-    needs: [linux, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, adapter-packages, upgrade]
+    needs: [linux, linux-asan, checks, ctl-check, api-contract, macos-cross, windows-cross, windows-native, client-checks, adapters, adapter-packages, upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
