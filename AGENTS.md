@@ -220,6 +220,9 @@ branches, one for each update channel (`docs/install.md`, "Releases"):
 
 - `dev`: all work goes here. Every green push publishes a development build of the version in progress
   (`v2.1.0-dev.N`, or `v2.1.0-rc.1.dev.N` after a candidate).
+  **Every new feature must be based on `dev`**: start its branch or worktree from the latest `origin/dev`, never
+  from `beta` or `main`, and open its pull request against `dev`. Name the base, because a clone's default is
+  another branch: `git fetch origin && git switch --no-track -c feat/NAME origin/dev`.
 - `beta`: every green push publishes the next release candidate (`v2.1.0-rc.N`). It is only ever moved
   up to a commit of `dev`: `git push origin origin/dev:beta`.
 - `main`: stable releases only. It is moved up to `beta` for a release, which is a tag on it (`v2.1.0`).
