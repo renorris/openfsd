@@ -30,6 +30,17 @@
  * "acconfig" reads arbitrary bytes as an aircraft configuration (the JSON of
  * FSD's ACC queries): refused ones change nothing, and what is written back,
  * whole or as a change, must read as the same configuration.
+ * "opus" reads arbitrary bytes as an Opus packet: what it says about a well-
+ * formed one must add up, and without its padding it is the same packet.
+ *
+ * "v2voice" reads arbitrary bytes as each kind of VOICE body and as a loop
+ * recording (seeds: tests/fixtures/v2/voice/bodies.tsv); whatever is accepted
+ * must re-encode to the same bytes, and a client's body forwarded behind a
+ * listener's head must read as the same audio.
+ * "ctlvoice" reads arbitrary bytes as what servers say to each other about
+ * voice (seeds: tests/fixtures/ctl/voice.tsv): what is accepted stays within
+ * the limits, and written again it reads the same.
+ *
  * "stun" reads answers of STUN servers; "router" reads what a home router
  * may say when asked for a port: PCP, NAT-PMP, and UPnP's search replies, HTTP
  * responses (in two pieces, cut anywhere) and XML.
@@ -73,6 +84,8 @@
 #include "crypto/aead.h"
 #include "crypto/keytext.h"
 #include "crypto/noise.h"
+#include "ctl/vwire.h"
+#include "ctl/wire.h"
 #include "net/portmap_wire.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
@@ -83,10 +96,12 @@
 #include "v2/acconfig.h"
 #include "v2/fsdmap.h"
 #include "v2/msg.h"
+#include "v2/opus.h"
 #include "transport/internal.h"
 #include "transport/transport.h"
 #include "v2/packet.h"
 #include "v2/state.h"
+#include "v2/voice.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define FUZZ_SANITIZER 1
@@ -104,12 +119,12 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
-    T_V2DEMAND, T_RAFT, T_ACCONFIG, T_STUN, T_ROUTER, T_SWEATBOX, T_SESSION, T_APT, T_AIR,
+    T_V2DEMAND, T_RAFT, T_ACCONFIG, T_OPUS, T_V2VOICE, T_CTLVOICE, T_STUN, T_ROUTER, T_SWEATBOX, T_SESSION, T_APT, T_AIR,
     T_AIRPORT, T_SCENARIO, T_APTDAT, T_APTINDEX, T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
-                                                  "v2demand", "raft", "acconfig", "stun", "router", "sweatbox", "session",
+                                                  "v2demand", "raft", "acconfig", "opus", "v2voice", "ctlvoice", "stun", "router", "sweatbox", "session",
                                                   "apt",   "air",   "airport",  "scenario", "aptdat",  "aptindex"};
 
 typedef struct {
@@ -465,6 +480,38 @@ static void fuzz_json(const char *data, size_t n)
         CHECK(strlen(dec) == n && memcmp(dec, data, n) == 0);
     }
     buf_free(&b);
+}
+
+/* ---- target: Opus framing ---------------------------------------------------- */
+
+static void fuzz_opus(const char *data, size_t n)
+{
+    static char bare[MAX_INPUT];
+    slice pkt = slice_make(data, n);
+    v2_opus_info in, again;
+    size_t counting = 1;
+    if (v2_opus_parse(pkt, &in) != 0) {
+        CHECK(v2_opus_parse(pkt, NULL) == -1 && v2_opus_check(pkt, 20000, n) == -1);
+        return;
+    }
+    g_accept[T_OPUS]++;
+    CHECK(n >= 1 && in.config == (unsigned char)data[0] >> 3 && in.stereo <= 1 && in.vbr <= 1);
+    CHECK(in.frames >= 1 && in.frames <= 48 && in.us >= in.frames * 2500u && in.us <= 120000);
+    CHECK(in.largest <= V2_OPUS_FRAME_MAX && (size_t)in.largest + in.padding < n);
+    CHECK(n <= 100u + in.padding + (size_t)in.frames * in.largest); /* TOC, count, 47 lengths of two bytes */
+    CHECK((v2_opus_check(pkt, in.us, n) == 0) == (!in.stereo && in.padding == 0));
+    CHECK(v2_opus_check(pkt, in.us, n - 1) == -1 && v2_opus_check(pkt, in.us + 1, n) == -1);
+    if (in.padding == 0)
+        return;
+    CHECK((data[0] & 3) == 3 && (data[1] & 0x40) != 0);
+    while (data[1 + counting] == '\xff')
+        counting++;
+    bare[0] = data[0];
+    bare[1] = (char)(data[1] & ~0x40);
+    memcpy(bare + 2, data + 2 + counting, n - 2 - in.padding);
+    CHECK(v2_opus_parse(slice_make(bare, n - in.padding), &again) == 0 && again.padding == 0);
+    in.padding = 0;
+    CHECK(memcmp(&in, &again, sizeof in) == 0);
 }
 
 /* ---- target: aircraft configuration ----------------------------------------- */
@@ -1101,6 +1148,186 @@ static void fuzz_v2demand(const char *data, size_t n)
     if (r == 0) {
         g_accept[T_V2DEMAND]++;
         CHECK(v2_demand_end(&w) == n && memcmp(again, p, n) == 0);
+    }
+}
+
+/* ---- target: v2 VOICE bodies and recordings ------------------------------------ */
+
+static int same_audio(const v2_voice_audio *a, const v2_voice_audio *b)
+{
+    unsigned i;
+    if (a->seq != b->seq || a->n != b->n)
+        return 0;
+    for (i = 0; i < a->n; i++)
+        if (!slice_eq(a->frame[i], b->frame[i]))
+            return 0;
+    return 1;
+}
+
+static void check_audio(const v2_voice_audio *a, const char *data, size_t n)
+{
+    unsigned i;
+    CHECK(a->n <= 2);
+    for (i = 0; i < a->n; i++)
+        CHECK(a->frame[i].n >= 1 && a->frame[i].n <= V2_VOICE_FRAME_MAX && within(a->frame[i], data, n));
+}
+
+static void fuzz_v2voice(const char *data, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    uint8_t again[V2_VOICE_DOWN_MAX];
+    v2_voice_up up;
+    v2_voice_down down;
+    size_t len, pos = 0;
+    slice frame;
+    buf b;
+    int r;
+    if (v2_voice_up_decode(p, n, &up) == 0) {
+        v2_voice_heard heard[V2_VOICE_HEARD_MAX];
+        size_t i, k = 1 + rnd(V2_VOICE_HEARD_MAX), first = rnd(32);
+        uint16_t tx = (uint16_t)(1 + rnd(65535));
+        g_accept[T_V2VOICE]++;
+        CHECK(n <= V2_VOICE_UP_MAX && up.radios != 0);
+        check_audio(&up.audio, data, n);
+        len = v2_voice_up_encode(again, sizeof again, up.gen, up.radios, &up.audio);
+        CHECK(len == n && memcmp(again, p, n) == 0);
+        CHECK(v2_voice_up_encode(again, n - 1, up.gen, up.radios, &up.audio) == 0);
+        /* as a server forwards it */
+        CHECK(within(up.tail, data, n) && up.tail.p + up.tail.n == data + n && up.tail.n <= V2_VOICE_TAIL_MAX);
+        for (i = 0; i < k; i++) {
+            heard[i].radio = (uint8_t)((first + i) % 32u);
+            heard[i].quality = (uint8_t)(V2_VOICE_QUALITY_MIN + rnd(230));
+        }
+        len = v2_voice_put_head(again, V2_VOICE_HEAD_MAX, tx, up.audio.n, (int)rnd(2), heard, k);
+        CHECK(len == 3 + 2 * k);
+        memcpy(again + len, up.tail.p, up.tail.n);
+        CHECK(v2_voice_down_decode(again, len + up.tail.n, &down) == 0);
+        CHECK(down.tx == tx && down.nheard == k && memcmp(down.heard, heard, 2 * k) == 0);
+        CHECK(same_audio(&up.audio, &down.audio));
+        /* and with the frame before it, of a transmission this one goes on with */
+        {
+            static v2_voice_run run;
+            v2_voice_tails t;
+            v2_voice_audio a;
+            uint16_t was = run.top;
+            int had = run.seen != 0;
+            if (rnd(4) == 0)
+                run.top = (uint16_t)(up.audio.seq - 1u + rnd(4) - rnd(4));
+            else if (rnd(8) == 0)
+                v2_voice_run_init(&run);
+            had = had && run.seen != 0;
+            was = run.top;
+            if (v2_voice_forward(&run, &up.audio, up.tail, &t) == 0) {
+                CHECK(up.audio.n != 0 && had);
+            } else {
+                CHECK(t.one.p != NULL || t.two.p != NULL);
+                CHECK(run.seen != 0 || up.audio.n == 0);
+                /* never back; a packet of two that jumps as far ahead as numbers go ends one further */
+                CHECK(!had || (uint16_t)(run.top - was) <= (up.audio.n == 2 ? 0x8000u : 0x7fffu));
+                for (i = 1; i <= 2; i++) {
+                    slice tail = i == 1 ? t.one : t.two;
+                    if (tail.p == NULL)
+                        continue;
+                    CHECK(tail.n <= V2_VOICE_TAIL_MAX);
+                    len = v2_voice_put_head(again, V2_VOICE_HEAD_MAX, tx, i == 1 ? t.one_frames : 2u, 0, heard, 1);
+                    memcpy(again + len, tail.p, tail.n);
+                    CHECK(v2_voice_down_decode(again, len + tail.n, &down) == 0);
+                    a = down.audio;
+                    CHECK(a.n == (i == 1 ? t.one_frames : 2u));
+                    CHECK(a.n == 0 || v2_voice_run_add(&run, &a) == 0); /* all of it was taken in */
+                }
+            }
+        }
+    }
+    if (v2_voice_down_decode(p, n, &down) == 0) {
+        g_accept[T_V2VOICE]++;
+        CHECK(n <= V2_VOICE_DOWN_MAX && down.tx != 0);
+        check_audio(&down.audio, data, n);
+        len = v2_voice_put_head(again, sizeof again, down.tx, down.audio.n, down.coupled, down.heard, down.nheard);
+        CHECK(len != 0);
+        len += v2_voice_put_tail(again + len, sizeof again - len, &down.audio);
+        CHECK(len == n && memcmp(again, p, n) == 0);
+    }
+    buf_init(&b, n + 1);
+    while ((r = v2_voice_rec_next(slice_make(data, n), &pos, &frame)) == 1) {
+        CHECK(within(frame, data, n) && pos <= n);
+        CHECK(v2_voice_rec_put(&b, frame) == 0);
+        CHECK(b.len == pos && memcmp(b.p, data, pos) == 0);
+    }
+    CHECK(r == -1 || (r == 0 && pos == n));
+    buf_free(&b);
+}
+
+static void check_radios(const v2srv_voice_radio *r, size_t n)
+{
+    size_t i;
+    CHECK(n <= VW_RADIOS);
+    for (i = 0; i < n; i++) {
+        CHECK(r[i].freq_khz != 0 && r[i].nplaces <= VW_PLACES);
+        CHECK(r[i].nplaces == 0 || r[i].place != NULL);
+    }
+}
+
+static void fuzz_ctlvoice(const char *data, size_t n)
+{
+    static vw_room room, room2;
+    const uint8_t *p = (const uint8_t *)data;
+    uint8_t one[VW_INFO_MAX], two[VW_INFO_MAX];
+    v2srv_voice_tx t, u;
+    ctl_hello h;
+    vw_rec r;
+    size_t k, m, pos = VW_HEAD, a, b;
+    uint32_t inc;
+    uint16_t number;
+    int rc;
+    if (vw_info_get(p, n, &room, &t) == 0) {
+        g_accept[T_CTLVOICE]++;
+        CHECK(t.session != 0 && t.nradios > 0 && (t.label == NULL || strlen(t.label) <= V2_LABEL_MAX));
+        check_radios(t.radio, t.nradios);
+        a = vw_info_put(one, sizeof one, &t);
+        CHECK(a > 0 && a <= n); /* a place twice, or one nobody has, is not written again */
+        CHECK(vw_info_get(one, a, &room2, &u) == 0);
+        CHECK(u.session == t.session && u.nradios == t.nradios && u.kind == t.kind && u.recording == t.recording);
+        b = vw_info_put(two, sizeof two, &u);
+        CHECK(b == a && memcmp(one, two, a) == 0);
+    }
+    if (vw_radios_get(p, n, &room, &k) == 0) {
+        static vw_table t1;
+        g_accept[T_CTLVOICE]++;
+        CHECK(vw_radios_table(p, n, &t1) == 0 && t1.nradios == k && t1.nplaces <= VW_PLACES);
+        check_radios(room.radio, k);
+        a = vw_radios_put(one, sizeof one, room.radio, k);
+        CHECK(a > 0 && a <= n);
+        CHECK(vw_radios_get(one, a, &room2, &m) == 0 && m == k);
+        b = vw_radios_put(two, sizeof two, room2.radio, m);
+        CHECK(b == a && memcmp(one, two, a) == 0);
+    }
+    if (vw_head_get(p, n, &inc, &number) == 0) {
+        g_accept[T_CTLVOICE]++;
+        vw_head_put(one, inc, number);
+        CHECK(memcmp(one, p, VW_HEAD) == 0);
+        while ((rc = vw_rec_get(p, n, &pos, &r)) == 1) {
+            CHECK(r.body + r.n == p + pos && pos <= n);
+            vw_rec_put(one, r.kind, r.tx, r.n);
+            CHECK(memcmp(one, r.body - VW_REC, VW_REC) == 0);
+        }
+        CHECK(rc == -1 || (rc == 0 && pos == n));
+    }
+    if (n >= VW_CELL) {
+        vw_cell c;
+        vw_cell_get(p, &c);
+        vw_cell_put(one, &c);
+        CHECK(memcmp(one, p, VW_CELL) == 0);
+    }
+    if (n >= VW_MUTE) {
+        vw_mute w;
+        vw_mute_get(p, &w);
+        vw_mute_put(one, &w);
+        CHECK(memcmp(one, p, VW_MUTE) == 0);
+    }
+    if (ctl_hello_decode(p, n, &h) == 0) {
+        g_accept[T_CTLVOICE]++;
+        CHECK(ctl_hello_encode(&h, one, sizeof one) == CTL_HELLO_LEN && memcmp(one, p, CTL_HELLO_MIN) == 0);
     }
 }
 
@@ -2090,6 +2317,7 @@ static void check_frame_roundtrip(const v2_frame *f)
     case V2_FRAME_ACK: v2_put_ack(&w, f->ranges, f->nranges, f->ack_delay_us); break;
     case V2_FRAME_STREAM: v2_put_stream(&w, f->offset, f->data, f->len); break;
     case V2_FRAME_DATAGRAM: v2_put_datagram(&w, f->dgram_type, f->data, f->len); break;
+    case V2_FRAME_VOICE: v2_put_voice(&w, f->dgram_type, f->data, f->len); break;
     case V2_FRAME_TIME_REQUEST: v2_put_time_request(&w, f->t1); break;
     case V2_FRAME_TIME_RESPONSE: v2_put_time_response(&w, f->t1, f->t2, f->t3); break;
     case V2_FRAME_CLOSE: v2_put_close(&w, f->code, f->data, f->len); break;
@@ -2114,9 +2342,10 @@ static void check_frame_roundtrip(const v2_frame *f)
     case V2_FRAME_CLOSE:
     case V2_FRAME_RESUME_TOKEN:
     case V2_FRAME_DATAGRAM:
+    case V2_FRAME_VOICE:
         CHECK(g.len == f->len && memcmp(g.data, f->data, f->len) == 0);
         CHECK(f->type != V2_FRAME_CLOSE || g.code == f->code);
-        CHECK(f->type != V2_FRAME_DATAGRAM || g.dgram_type == f->dgram_type);
+        CHECK((f->type != V2_FRAME_DATAGRAM && f->type != V2_FRAME_VOICE) || g.dgram_type == f->dgram_type);
         break;
     case V2_FRAME_TIME_RESPONSE: CHECK(g.t2 == f->t2 && g.t3 == f->t3); /* fall through */
     case V2_FRAME_TIME_REQUEST: CHECK(g.t1 == f->t1); break;
@@ -2343,7 +2572,7 @@ static void load_v2(const char *path)
     fclose(fp);
 }
 
-/* STATE/DEMAND body fixtures (tests/fixtures/v2/state): name, state|demand, hex body. */
+/* Body fixtures (tests/fixtures/v2/state, voice, tests/fixtures/ctl): name, state|demand or a kind of voice body, hex body. */
 static void load_v2_bodies(const char *path)
 {
     char line[8192], body[4096];
@@ -2359,7 +2588,9 @@ static void load_v2_bodies(const char *path)
             continue;
         for (t2++; hexval(t2[0]) >= 0 && hexval(t2[1]) >= 0 && bn < sizeof body; t2 += 2)
             body[bn++] = (char)(hexval(t2[0]) * 16 + hexval(t2[1]));
-        add_seed(strncmp(t1 + 1, "demand", 6) == 0 ? T_V2DEMAND : T_V2STATE, body, bn);
+        add_seed(strstr(path, "fixtures/ctl/") != NULL ? T_CTLVOICE
+                 : strstr(path, "v2/voice/") != NULL ? T_V2VOICE
+                 : strncmp(t1 + 1, "demand", 6) == 0 ? T_V2DEMAND : T_V2STATE, body, bn);
     }
     fclose(fp);
 }
@@ -2451,12 +2682,26 @@ static void builtin_seeds(void)
         add_seed_cstr(T_LINK, "OPENFSD://[::ffff:192.0.2.1]:1/#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     }
     add_seed(T_V2MSG, "\x18\x00\x00\x00\x00\x00\x00\x00\x01\x02\x01x", 12);
-    add_seed(T_V2MSG, "\x60\x01\x02", 3);
+    add_seed(T_V2MSG, "\x67\x01\x02", 3);
     /* one parked full record, one empty delta; one tier-A demand */
     add_seed(T_V2STATE, "\x40\x42\x0f\x00\x02\x01\x10\x01\x00\x27\xf0\xd8\x3a\x5d\x35\xab\x85\xcb\xb0\x04\x00"
                         "\x00\x40\x00\x00\x01\x14\x02\x00\x01\x00\x00", 32);
     add_seed(T_V2DEMAND, "\x01\x01\x01\x00\x00\x00\xb0\xea\x01\x28\xa1\x03\xb0\x0b\x1e\x98\x75", 17);
+    /* a client's frame, two frames and END; a server's frame, for two radios */
+    add_seed(T_V2VOICE, "\x00\x05\x02\xe8\x03xyz", 8);
+    add_seed(T_V2VOICE, "\x02\x05\x81\x80\x80\x80\x08\xe8\x03\x02xyzz", 14);
+    add_seed(T_V2VOICE, "\x01\x05\x02\xec\x03", 5);
+    add_seed(T_V2VOICE, "\x24\x02\xff\x00\x1a\x2c\x01\xe9\x03x", 10);
     add_seed_cstr(T_V2FSD, "#TMN1:N2:caf\xe9");
+    /* one frame; two; two with a length; three, padded; four with lengths (2, 252, 1, then 17 are left), padded */
+    add_seed_cstr(T_OPUS, "\x48Shamrock one two three");
+    add_seed_cstr(T_OPUS, "\x41" "aaaabbbb");
+    add_seed_cstr(T_OPUS, "\x42\x03" "aaabbbbb");
+    add_seed(T_OPUS, "\x43\x43\x05" "aabbcc\0\0\0\0\0", 14);
+    {
+        static const char four[280] = "\xe3\xc4\x01\x02\xfc\x00\x01";
+        add_seed(T_OPUS, four, sizeof four);
+    }
     v2_seeds();
     raft_seeds();
     seed_net();
@@ -2577,6 +2822,9 @@ static void run_target(int target, const char *p, size_t n)
     case T_V2DEMAND: fuzz_v2demand(p, n); break;
     case T_RAFT: fuzz_raft(p, n); break;
     case T_ACCONFIG: fuzz_acconfig(p, n); break;
+    case T_OPUS: fuzz_opus(p, n); break;
+    case T_V2VOICE: fuzz_v2voice(p, n); break;
+    case T_CTLVOICE: fuzz_ctlvoice(p, n); break;
     case T_SWEATBOX: fuzz_sweatbox(p, n); break;
     case T_SESSION: fuzz_session(p, n); break;
     case T_APT: fuzz_airport(p, n, 1); break;
@@ -2607,7 +2855,7 @@ static int replay(const char *target, const char *path)
             break;
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
-                        "v2state|v2demand|raft|acconfig|stun|router|sweatbox|session|"
+                        "v2state|v2demand|raft|acconfig|opus|v2voice|ctlvoice|stun|router|sweatbox|session|"
                         "apt|air|airport|scenario|aptdat|aptindex <file>\n");
         if (fp)
             fclose(fp);
@@ -2665,7 +2913,8 @@ int main(int argc, char **argv)
                 load_v2(argv[i]);
             else if (strstr(argv[i], "/sweatbox/") != NULL)
                 load_sweatbox(argv[i]);
-            else if (strstr(argv[i], "v2/state/") != NULL)
+            else if (strstr(argv[i], "v2/state/") != NULL || strstr(argv[i], "v2/voice/") != NULL ||
+                     strstr(argv[i], "fixtures/ctl/") != NULL)
                 load_v2_bodies(argv[i]);
             else
                 load_tsv(argv[i]);
