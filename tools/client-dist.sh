@@ -32,6 +32,14 @@ update_file=
 # icon ico|icns: draws it (tools/icon.c) and says where it is
 icon() { "${MAKE:-make}" -s -C "$here" BUILD=build "build/gen/openfsd.$1" >&2 && echo "$here/build/gen/openfsd.$1"; }
 
+# The licences of what is built into the client have to come with every copy: they are in the program
+# itself (--licenses), which is all that an update or the bare program is, and a file in each package.
+"${MAKE:-make}" -s -C "$here" BUILD=build build/gen/third-party-licenses.txt >&2
+notices=$here/build/gen/third-party-licenses.txt
+python3 -I -c 'import sys
+sys.exit(open(sys.argv[2], "rb").read() not in open(sys.argv[1], "rb").read())' "$bin" "$notices" ||
+    { echo "client-dist: $bin does not have the licences in $notices" >&2; exit 1; }
+
 case $plat in
 macos)
     app="$work/openfsd-client.app"
@@ -40,6 +48,7 @@ macos)
     chmod 0755 "$app/Contents/MacOS/openfsd-client"
     icns=$(icon icns)
     cp "$icns" "$app/Contents/Resources/openfsd.icns"
+    cp "$notices" "$app/Contents/Resources/"
     short=${version#v}
     short=${short%%-*}
     cat >"$app/Contents/Info.plist" <<PLIST
@@ -80,6 +89,8 @@ macos)
 	<string>11.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>openfsd uses the microphone for voice on the radio.</string>
 </dict>
 </plist>
 PLIST
@@ -110,6 +121,7 @@ windows-x86_64)
     if command -v makensis >/dev/null; then
         cp "$bin" "$work/openfsd-client.exe"
         cp "$here/LICENSE" "$work/LICENSE.txt"
+        cp "$notices" "$work/"
         ico=$(icon ico)
         makensis -V2 -DVERSION="$version" -DSRC="$work" -DICON="$ico" -DOUT="$out/openfsd-client-setup-windows-x86_64.exe" \
             "$here/tools/client-setup.nsi"
@@ -125,7 +137,7 @@ linux-*)
     mkdir -p "$d"
     cp "$bin" "$d/openfsd-client"
     chmod 0755 "$d/openfsd-client"
-    cp "$here/LICENSE" "$d/"
+    cp "$here/LICENSE" "$notices" "$d/"
     cat >"$d/install.sh" <<'SH'
 #!/bin/sh
 # Install openfsd client for this user: ~/.local/lib/openfsd-client, a

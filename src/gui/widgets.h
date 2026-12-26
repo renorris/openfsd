@@ -102,6 +102,14 @@ nk_flags gw_password(struct nk_context *ctx, char *pw, size_t cap, const char *h
 /* One choice of several, side by side (segmented control): 1 when *sel changed. */
 int gw_segmented(struct nk_context *ctx, const char *const *names, int n, int *sel);
 
+/* A slider for whole numbers from 0 to max: 1 when *v changed. */
+int gw_slider(struct nk_context *ctx, int *v, int max, int step);
+/* A list to choose from, folded into one row: 1 when *sel changed. name(ud, i)
+ * is choice i; too long ones are cut. */
+int gw_choice(struct nk_context *ctx, const char *(*name)(const void *ud, int i), const void *ud, int n, int *sel);
+/* A level from 0 to 1, as a bar in a layout slot. */
+void gw_meter(struct nk_context *ctx, float level, struct nk_color c);
+
 /* A tab in a tab strip, with an unread count (0: none): 1 when clicked. */
 int gw_tab(struct nk_context *ctx, const char *label, int active, unsigned badge, const struct nk_user_font *small);
 /* A row of a list, the whole width: 1 when clicked. *r gets its bounds for

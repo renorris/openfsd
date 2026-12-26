@@ -8,9 +8,10 @@
  *
  * The status file (docs/adapters.md "The launch contract") is one JSON
  * object an adapter rewrites every second. Read here: client_connected,
- * online, reconnecting, callsign, stopped, error, and preparing with message:
- * a program of the client's own, its first set-up say, is open and has to end
- * before the client starts. Both texts are for the user, and untrusted.
+ * online, reconnecting, callsign, stopped, error, preparing with message: a
+ * program of the client's own, its first set-up say, is open and has to end
+ * before the client starts; and voice with voice_error. The texts are for the
+ * user, and untrusted.
  */
 #ifndef OPENFSD_GUI_CLISTAT_H
 #define OPENFSD_GUI_CLISTAT_H
@@ -30,20 +31,39 @@
 
 #define GCS_SAY_MAX 520u /* what an adapter says is cut to this, the final 0 included */
 
+/* How the client stands with voice: "voice" in the file, one of these words.
+ * An adapter without voice says nothing or "off": the row does not either. */
+enum {
+    GCS_VOICE_OFF = 0, /* "off", or a word not known here */
+    GCS_VOICE_OFFLINE,
+    GCS_VOICE_NONE,      /* the network has none */
+    GCS_VOICE_ELSEWHERE, /* another program has it for this account */
+    GCS_VOICE_LISTEN,    /* hears, cannot talk yet */
+    GCS_VOICE_READY,
+    GCS_VOICE_MUTED,     /* by a supervisor */
+    GCS_VOICE_CUT        /* talked too long: until the key is let go */
+};
+
 typedef struct {
     int have;   /* there is one, and it parses */
     double age; /* seconds since it was written */
     int client_connected, online, reconnecting, stopped, preparing;
     char callsign[16];
     char error[GCS_SAY_MAX], message[GCS_SAY_MAX]; /* one line of plain text */
+    int voice;  /* GCS_VOICE_* */
+    char voice_error[GCS_SAY_MAX]; /* a sound device is missing, say; "" for nothing */
 } gcs_file;
 
 /* An adapter's arguments after its program (docs/adapters.md "The launch
- * contract"), NULL at the end. network and client_dir: "" to leave them out.
- * Their number, or 0 if argv has not room for GCS_ARGS_MAX. */
-#define GCS_ARGS_MAX 20u
+ * contract"), NULL at the end. network, client_dir and voice (the settings
+ * for voice, a file): "" to leave them out. Their number, or 0 if argv has not
+ * room for GCS_ARGS_MAX. */
+#define GCS_ARGS_MAX 22u
 size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *cid, const char *state,
-                const char *network, const char *client_dir);
+                const char *network, const char *client_dir, const char *voice);
+/* An adapter ("2.1.0") is of the same release as this client ("v2.1.0"), so it
+ * knows every option there is. Older ones refuse what they do not know. */
+int gcs_same_release(const char *client, const char *adapter);
 
 /* 0, or -1 (not a status; f->have is 0). The age is the caller's. */
 int gcs_parse(gcs_file *f, const char *text, size_t n);
@@ -88,7 +108,8 @@ typedef struct {
 
 typedef struct {
     int state;       /* GCS_* */
-    char text[GCS_SAY_MAX + 100u]; /* the line under the name */
+    char text[GCS_SAY_MAX + 300u]; /* the line under the name */
+    int warn;        /* online, but something is wrong with voice */
     char button[48]; /* "Fly with vPilot" */
     int enabled;
 } gcs_out;

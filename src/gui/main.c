@@ -14,6 +14,7 @@
 #include "gui/adapters.h"
 #include "gui/app.h"
 #include "gui/settings.h"
+#include "gui_notices.h" /* generated: $(BUILD)/gen/gui_notices.h */
 #include "net/sock.h"
 
 static void usage(void)
@@ -37,8 +38,10 @@ static void usage(void)
           "  --exit-after S      exit after S seconds\n"
           "  --quiet             no log on stderr\n"
           "  --version           print the version and exit\n"
+          "  --licenses          print the licences of what is built in and exit\n"
           "launcher:\n"
           "  --programs          open on updates and adapters\n"
+          "  --voice             open on the settings for voice\n"
           "  --all-clients       show the clients that are not on this computer too\n"
           "  --launch CLIENT     press that client's button: vpilot, xpilot, swift, euroscope, vatsys, vrc,\n"
           "                      map or sweatbox\n"
@@ -118,8 +121,14 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--version") == 0) {
             puts("openfsd-client " OPENFSD_VERSION);
             return 0;
+        } else if (strcmp(a, "--licenses") == 0) {
+            fputs(NOTICES_TXT, stdout);
+            return 0;
         } else if (strcmp(a, "--programs") == 0) {
             o.programs = 1;
+            takes = 0;
+        } else if (strcmp(a, "--voice") == 0) {
+            o.voice = 1;
             takes = 0;
         } else if (strcmp(a, "--all-clients") == 0) {
             o.show_all = 1;

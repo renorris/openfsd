@@ -447,6 +447,59 @@ int gw_segmented(struct nk_context *ctx, const char *const *names, int n, int *s
     return changed;
 }
 
+int gw_slider(struct nk_context *ctx, int *v, int max, int step)
+{
+    struct nk_style_slider keep = ctx->style.slider, *s = &ctx->style.slider;
+    int was = *v;
+    s->normal = s->hover = s->active = nk_style_item_color(nk_rgba(0, 0, 0, 0));
+    s->border = 0.0f;
+    s->bar_normal = s->bar_hover = s->bar_active = GW_LINE;
+    s->bar_filled = GW_ACCENT;
+    s->bar_height = 4.0f;
+    s->rounding = 2.0f;
+    s->cursor_size = nk_vec2(14.0f, 14.0f);
+    s->cursor_normal = s->cursor_hover = s->cursor_active = nk_style_item_color(GW_TEXT);
+    s->show_buttons = nk_false;
+    s->padding = nk_vec2(2.0f, 2.0f);
+    (void)nk_slider_int(ctx, 0, v, max, step);
+    ctx->style.slider = keep;
+    return *v != was;
+}
+
+int gw_choice(struct nk_context *ctx, const char *(*name)(const void *ud, int i), const void *ud, int n, int *sel)
+{
+    struct nk_rect b = nk_widget_bounds(ctx);
+    const struct nk_user_font *f = ctx->style.font;
+    float row = 28.0f, h = row * (float)(n < 8 ? n : 8) + 4.0f * (float)(n < 8 ? n : 8) + 18.0f;
+    char fit[256];
+    int i, was = *sel;
+    gw_fit(f, name(ud, *sel), b.w - 46.0f, fit, sizeof fit);
+    if (nk_combo_begin_label(ctx, fit, nk_vec2(b.w, h))) {
+        nk_layout_row_dynamic(ctx, row, 1);
+        for (i = 0; i < n; i++) {
+            gw_fit(f, name(ud, i), b.w - 46.0f, fit, sizeof fit);
+            if (nk_combo_item_label(ctx, fit, NK_TEXT_LEFT))
+                *sel = i;
+        }
+        nk_combo_end(ctx);
+    }
+    return *sel != was;
+}
+
+void gw_meter(struct nk_context *ctx, float level, struct nk_color c)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
+    struct nk_rect r = nk_widget_bounds(ctx);
+    gw_skip(ctx, 1);
+    r.y += (r.h - 8.0f) / 2.0f;
+    r.h = 8.0f;
+    nk_fill_rect(cv, r, 4.0f, GW_FIELD);
+    nk_stroke_rect(cv, r, 4.0f, 1.0f, GW_LINE);
+    r.w *= level < 0.0f ? 0.0f : level > 1.0f ? 1.0f : level;
+    if (r.w >= 8.0f)
+        nk_fill_rect(cv, r, 4.0f, c);
+}
+
 int gw_tab(struct nk_context *ctx, const char *label, int active, unsigned badge, const struct nk_user_font *small)
 {
     struct nk_rect r = nk_widget_bounds(ctx);

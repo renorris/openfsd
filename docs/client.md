@@ -11,7 +11,9 @@ launcher for your networks and accounts, and a map window for each network you o
 The map's coastlines and borders come from [Natural Earth](https://www.naturalearthdata.com/)
 (public domain), and its fonts are [Inter](https://rsms.me/inter/) and
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (SIL Open Font License), both compiled into
-the client.
+the client. Voice is coded with [Opus](https://opus-codec.org/), and
+[miniaudio](https://miniaud.io/) talks to the sound devices. The licences of all of these are in the
+client (`openfsd-client --licenses`) and, as `third-party-licenses.txt`, in its packages.
 
 ```text
 openfsd-client ──UDP, Noise──▶ openfsd v2 server
@@ -58,10 +60,11 @@ compiler is zig's clang, which has macOS' C library headers. Of Apple's framewor
 declarations of just what the client calls (`tools/macos/include/`, `stubs.txt`), nothing of Apple's SDK.
 `make macos-check`, on a Mac, compiles the code that uses them against both and compares the
 instructions: run it after changing them, after using something new of macOS in the client, and after an
-update of GLFW. `tools/client-dist.sh` packages the app on Linux too.
+update of GLFW or miniaudio. `tools/client-dist.sh` packages the app on Linux too.
 
-GLFW and Nuklear are compiled with their own flags, without the project's warnings, the way SQLite
-and Monocypher are. Project code is built with `-Werror`. GLFW's Wayland backend is not vendored.
+GLFW, Nuklear, Opus and miniaudio are compiled with their own flags, without the project's warnings, the way
+SQLite and Monocypher are. miniaudio opens the system's sound libraries when they are needed (Core Audio,
+WASAPI; PulseAudio or ALSA on Linux), so the client starts without them. Project code is built with `-Werror`. GLFW's Wayland backend is not vendored.
 On Linux the client runs under X11, or under XWayland on a Wayland desktop. OpenGL 1.1 is enough:
 the client draws with the fixed-function pipeline, so Mesa's software renderer (llvmpipe) works too, and
 so does Windows without a graphics driver, on a virtual machine say. There the processor draws, and
@@ -84,7 +87,7 @@ and another window (*Two processes* under *How it works*), so the launcher stays
 while you watch, and closing it leaves the maps running.
 
 On the left are your saved networks, each with a dot while its map is open (green online, amber
-connecting, red failed), *+ Add a network*, and at the bottom *Updates and adapters* and the
+connecting, red failed), *+ Add a network*, and at the bottom [*Voice*](#voice), *Updates and adapters* and the
 client's version. On the right is the selected network:
 
 **Account.** Your CID, your password and, if you like, a name shown to others. *Sign in* checks them
@@ -102,8 +105,8 @@ sign-in stays as it was.
 one that is installed somewhere unusual. The button installs the client's
 [adapter](adapters.md) if it is not here yet, then starts the client with this network and account.
 A line under the client follows it: getting the adapter, starting, a set-up of the client's own that
-you have to finish first, open and waiting for you to connect, online with its callsign,
-reconnecting, or what went wrong. It also says when openfsd does not work with a client, or with its
+you have to finish first, open and waiting for you to connect, online with its callsign (and
+how it stands with [voice](#voice)), reconnecting, or what went wrong. It also says when openfsd does not work with a client, or with its
 version, yet. On Windows, "starting" lasts until the client has a window (a minute at most), which
 then comes to the front, once, unless you have gone to another program meanwhile. The launcher looks for a client only where its
 installer puts it: Windows' list of installed programs and the usual folders. Each adapter keeps its
@@ -167,7 +170,9 @@ Windows adapters as this computer's and starts them as `COMMAND PROGRAM ARGUMENT
 `OPENFSD_CLIENT_FIND=FILE` which clients there are (lines `ID DIRECTORY|VERSION`, with what the program
 file says for a version, or `#` and its size in bytes).
 `OPENFSD_CLIENT_KEYSTORE=off` leaves the key store alone. `OPENFSD_CLIENT_DRAW_MS=N` pretends that
-the processor draws, N ms a frame.
+the processor draws, N ms a frame. `OPENFSD_CLIENT_AUDIO=test` opens no sound device: the microphone and the
+headset are silence, and `voice.conf` may name a WAV file as one (`file:PATH`). `test:mic`, `test:headset`,
+`test:speaker` and `test:key` also press that button of the voice page, with `--screenshot`.
 
 Options (`openfsd-client --help`):
 
@@ -178,6 +183,7 @@ Options (`openfsd-client --help`):
 | `--password-stdin` | take it from the first line of standard input (how the launcher hands it to a map) |
 | `--p2p off\|group\|nearby`, `--group CODE` | peer-to-peer choice |
 | `--programs` | open the launcher on *Updates and adapters* |
+| `--voice` | open it on *Voice* |
 | `--all-clients` | show the clients that are not on this computer too |
 | `--launch CLIENT` | press that client's button: `vpilot`, `xpilot`, `swift`, `euroscope`, `vatsys` or `vrc`; or *Open map* (`map`) or *Open sweatbox* (`sweatbox`) |
 | `--url LINK` | a join link the user clicked. It must come last |
@@ -188,6 +194,7 @@ Options (`openfsd-client --help`):
 | `--press TEXT` | for tests of the launcher: click on this text half way to `--exit-after`; `2:TEXT` is the second one on the screen |
 | `--quiet` | no log on stderr (the map's *Log* tab still shows it) |
 | `--version` | print the version and exit |
+| `--licenses` | print the licences of what is built into the client and exit |
 
 With `--map` the client opens a map window instead of the launcher, as the launcher does for
 *Open map*. It needs `--link` and `--cid`; `--connect` is the same (the option of clients before
@@ -199,6 +206,64 @@ the launcher). The map's own options:
 | `--center LAT,LON`, `--range NM` | where the map looks, and its range from the centre to the nearer edge (0.5 to 25000; past about 5400 nm the whole globe is in view and larger values make it smaller) |
 | `--select CALLSIGN` | select that aircraft once it is in view (and ask for its flight plan) |
 | `--tune FREQ` | open a frequency channel, e.g. `122.800` |
+
+### Voice
+
+*Voice*, at the bottom left, is where you choose your microphone, your headset and the key you talk with.
+The settings are for this computer, the same on every network. A change counts at once, also in a client
+that is already open.
+
+EuroScope, VRC and xPilot, started from here, take all of it from this page. vPilot, vatSys and swift have
+settings of their own for sound and keys: set them there. Of this page, only *Voices sound as over a radio*
+is for them too.
+
+**Microphone.** Choose it, or leave it at the system's default, which follows when you change that.
+*Keep my voice equally loud by itself* evens out quiet and loud, so *Volume* seldom needs a change.
+*Test microphone* records you for four seconds and then plays it in your headset the way others hear
+you. The recording stays in memory and is gone after the test. The microphone is open only during those
+seconds, never because the page is.
+
+If your system asks whether openfsd may use the microphone, allow it. If it was refused earlier, the page
+says so, and where to allow it:
+
+| System | Where |
+|---|---|
+| Windows | *Settings*, *Privacy & security*, *Microphone*: microphone access on, also for desktop apps |
+| macOS | *System Settings*, *Privacy & Security*, *Microphone*: openfsd on. Then close openfsd and open it again |
+
+**Push to talk.** Press *Add a key or button*, then the key, or the button of your mouse or joystick, that
+you want to talk with. *Escape* cancels. The left and right mouse buttons cannot be used. You can have up
+to 16. Each works for the radios you talk on, or only for radio 1 or 2 (COM 1 or COM 2 in an aircraft).
+The dot beside the button turns green while you hold one of them, so you can try it on the page.
+
+- On Windows your keys work whichever window is in front, the simulator's too. There is one exception:
+  while a program that was started as administrator is in front, Windows shows your keys to no other
+  program. Start such a program without administrator rights if you can.
+- On macOS and Linux, keys and mouse buttons work only while an openfsd window is in front.
+
+**Headset and speaker.** Each has a device, a volume and a *Test* that plays two notes. *My own voice* is
+how loud you hear yourself while you talk. The lists follow what you plug in and out. A device you chose
+stays chosen while it is not connected, and is used again when it is back.
+
+**Sound.**
+
+| Setting | |
+|---|---|
+| *Voices sound as over a radio* | noise and the narrow sound of a radio, more of it the weaker the signal is. Off: clear voices |
+| *No noise on shortwave (HF) while nobody talks* | off, you hear HF hiss all the time, as on a real set |
+| *Silent while the client is not the window in front* | you hear nothing while you use another program |
+| *Delay* | *Normal* suits most computers. *Long* helps when the sound breaks up or crackles, *Short* saves about a hundredth of a second |
+
+In EuroScope, VRC and xPilot your microphone is open only while you are connected to a network with voice and at
+least one of your radios is set to transmit, and it closes a few seconds after that ends. Speak a moment after you
+set a radio to transmit for the first time: some microphones, above all Bluetooth ones, need a second or two to
+start, and what you say before is not heard.
+
+The line under a client in the launcher says how it stands with voice once it is online: *with voice*, that
+the network has none, that a supervisor has muted you, or that your microphone is not connected.
+
+The settings are in `voice.conf` (below). On macOS and Linux you can set and test everything, but the
+clients that use it run on Windows. The traffic map has no voice.
 
 ### Settings and keys
 
@@ -219,6 +284,19 @@ The settings directory holds these files, all owner-only:
   before the launcher used; a file with only those (from such a client) becomes network 1. There is
   no line for a password. A file the client cannot read (another user's, or readable by others) is
   left as it is and nothing is saved over it.
+- `voice.conf`: the settings for [voice](#voice), one per line, once you have changed one. Only the launcher
+  writes it, a moment after a change and whole each time; the clients that use it read it again when it
+  changes. A line it does not know stays, and a value that makes no sense counts as the default. Without
+  the file everything is at its default.
+
+  | Line | Is |
+  |---|---|
+  | `input ID NAME`, `headset ID NAME`, `speaker ID NAME` | a device; without the line, the system's |
+  | `microphone-volume 0..400`, `microphone-auto on\|off` | per cent (100); evened out by itself (on) |
+  | `headset-volume 0..200`, `speaker-volume 0..200`, `side-tone 0..100` | per cent (100, 100, 0) |
+  | `radio-effects on\|off`, `hf-squelch on\|off`, `mute-unfocused on\|off` | the page's boxes (on, on, off) |
+  | `latency normal\|low\|safe` | the delay: *Normal*, *Short*, *Long* |
+  | `push-to-talk LIST` | the keys: `tx key LeftCtrl; radio2 joy 044f:b10a 5 T.16000M` |
 - `sweatbox.conf`: how you left the sweatbox window: its size, the parts of its tabs, and the files you opened last. With
   two of them open each writes only what was changed in it.
 
@@ -591,6 +669,8 @@ password in the key store if the network says so.
 | `adapters.c`, `clistat.c` | the six clients and how each is found; a client's row: its state, words and button. No I/O | `tests/unit/test_gui_clients.c` |
 | `clients.c` | finds the clients, starts their adapters and reads what they say | `make clients-check` |
 | `adchan.c`, `fetch.c` | the release's list of adapters and the adapters on this computer; downloads with `curl` | `make clients-check`, `make adapters-check` |
+| `voiceset.c` | the voice page without its drawing: `voice.conf`, the sound devices, the tests, the push-to-talk keys. Devices are opened, listed and closed on a thread of their own (`src/audio/`), so nothing waits for a sound driver while the window draws | `tests/unit/test_gui_voice.c`, with files in place of devices |
+| `ui_voice.c` | that page, in Nuklear | the screenshots |
 | `mapwin.c` | a map window: its session, its status file, the main loop | |
 | `sbxwin.c`, `ui_sbx.c` | the sweatbox window: the process, and what its tabs share: tab bar, status line, questions, opening files, settings | `make sbx-check` |
 | `ui_sbxctl.c`, `ui_sbxmap.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the Control tab, its map, its right side, its pages for sessions and files | `make sbx-check`, `tests/gui/live.sh` |
@@ -602,7 +682,8 @@ password in the key store if the network says so.
 | `update.c` | updates, the pure half: version order, channels, picking the release from GitHub's list, reading and checking a signed manifest | `tests/unit/test_gui_update.c` |
 | `updater.c`, `platform.c` | updates, the rest: runs `curl` as a child process polled from the main loop (no threads), checks the download, swaps the program; `platform.c` has the processes, files and paths for POSIX and Win32 | the update drills below |
 
-**One thread.** The client core has no threads, so the window's thread runs it. Each pass of the
+**One thread.** The client core has no threads, so the window's thread runs it. (The launcher has one more
+while the voice page is used, for the sound devices.) Each pass of the
 main loop does three things. It waits for window events for at most 15 ms. It runs the network loop
 without blocking. Then it draws, but only if something changed. A change is input, something the
 model shows (a message, a login, traffic entering or leaving), or motion. The motion interval is how
@@ -709,8 +790,12 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   programs, usual folders, none), every state and wording of a client's row, also over the seconds of
   a start, status files, join links and command lines (quotes, extra arguments, control characters,
   near misses), requests between two starts, and the settings for all of it.
+- `test_voice_conf.c` and `test_gui_voice.c` (`make test`, `make asan`) check `voice.conf` (every line, bad values,
+  lines from later versions, a file that cannot be read) and the voice page without its window: devices that
+  come and go, a refused, silent, quiet and distorting microphone, the recording and what is played back,
+  and binding keys, mouse and joystick buttons. No test opens a sound device.
 - `make clients-check` runs the code that starts adapters against one that follows the contract with
-  no client behind it. `make adapters-check` tests how the adapters of a release are built: packages that must be refused,
+  no client behind it, with and without voice. `make adapters-check` tests how the adapters of a release are built: packages that must be refused,
   signatures and changed files, and the client installing them from a release server on
   loopback. CI runs both.
 - `make sbx-check` drives the sweatbox window's real screens without a display: real fonts and widgets,
@@ -751,7 +836,8 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
 ## Limits
 
 - The map is an observer only. To fly or control, start a pilot or controller client
-  ([adapters](adapters.md)).
+  ([adapters](adapters.md)). It has no voice.
+- On macOS and Linux, push-to-talk keys work only while an openfsd window is in front.
 - The base map has coastlines and land borders only: no airports, airspace, lakes or rivers.
 - Natural Earth draws borders as the line of control in force, which some countries dispute.
 - ASCII and Latin-1 text, and a few symbols (dashes, arrows, quotes): other characters show as `?`

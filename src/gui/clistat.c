@@ -79,6 +79,16 @@ int gcs_parse(gcs_file *f, const char *text, size_t n)
         (void)json_bool(&t[k], &f->preparing);
     if ((k = json_get(t, 0, "message")) >= 0)
         say(&t[k], f->message, "");
+    if ((k = json_get(t, 0, "voice")) >= 0) {
+        static const char *const words[] = {"off", "offline", "none", "elsewhere", "listen", "ready", "muted", "cut"};
+        char w[16];
+        size_t i;
+        for (i = 0; json_string(&t[k], w, sizeof w) == 0 && i < sizeof words / sizeof words[0]; i++)
+            if (strcmp(w, words[i]) == 0)
+                f->voice = (int)i;
+    }
+    if ((k = json_get(t, 0, "voice_error")) >= 0)
+        say(&t[k], f->voice_error, "");
     return 0;
 }
 
@@ -154,7 +164,7 @@ int gcs_live(const gcs_file *f, int proc)
 }
 
 size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *cid, const char *state,
-                const char *network, const char *client_dir)
+                const char *network, const char *client_dir, const char *voice)
 {
     size_t m = 0;
     if (cap < GCS_ARGS_MAX)
@@ -185,9 +195,20 @@ size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *ci
         argv[m++] = "--client";
         argv[m++] = client_dir;
     }
+    if (voice[0]) {
+        argv[m++] = "--voice";
+        argv[m++] = voice;
+    }
     argv[m++] = "--password-stdin";
     argv[m] = NULL;
     return m;
+}
+
+int gcs_same_release(const char *client, const char *adapter)
+{
+    if (client[0] == 'v')
+        client++;
+    return client[0] != '\0' && strcmp(client, adapter) == 0;
 }
 
 int gcs_window_step(gcs_window *w, int found, int in_front)
@@ -206,6 +227,34 @@ static void starting(const gcs_in *in, gcs_out *out, gm_str *s)
     gm_str_puts(s, "\xe2\x80\xa6");
     if (in->since_start >= GCS_SLOW_S)
         gm_str_puts(s, " The first start can take longer.");
+}
+
+/* What there is to say about voice, after "Online as EIN123". */
+static void voice_words(const gcs_file *f, gcs_out *out, gm_str *s)
+{
+    switch (f->voice) {
+    case GCS_VOICE_NONE: gm_str_puts(s, ". This network has no voice"); break;
+    case GCS_VOICE_ELSEWHERE:
+        gm_str_puts(s, ". Another program here has the voice of this account: close it to use voice in this one");
+        out->warn = 1;
+        break;
+    case GCS_VOICE_LISTEN: gm_str_puts(s, ". Voice: you hear others, and can talk once your position is known"); break;
+    case GCS_VOICE_READY: gm_str_puts(s, ", with voice"); break;
+    case GCS_VOICE_MUTED:
+        gm_str_puts(s, ". A supervisor has muted you: you hear others, they do not hear you");
+        out->warn = 1;
+        break;
+    case GCS_VOICE_CUT:
+        gm_str_puts(s, ". You talked for too long: let go of the key and press it again");
+        out->warn = 1;
+        break;
+    default: return;
+    }
+    if (f->voice >= GCS_VOICE_LISTEN && f->voice_error[0]) {
+        gm_str_puts(s, ". ");
+        gm_str_puts(s, f->voice_error);
+        out->warn = 1;
+    }
 }
 
 void gcs_decide(const gcs_in *in, gcs_out *out)
@@ -271,6 +320,8 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
             gm_str_puts(&s, in->on);
             gm_str_putc(&s, ')');
         }
+        if (f->online)
+            voice_words(f, out, &s);
         return;
     }
     if (in->working) {

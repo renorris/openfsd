@@ -665,6 +665,8 @@ gadc *gadc_new(const char *dir, const char *version, int online)
     return c;
 }
 
+const char *gadc_version(const gadc *c) { return c->version; }
+
 void gadc_free(gadc *c)
 {
     if (c == NULL)

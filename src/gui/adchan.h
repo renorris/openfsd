@@ -36,6 +36,8 @@ typedef struct gadc gadc;
 /* dir: the settings directory. version: this client's. online 0: only what
  * is on disk, no downloads. NULL when out of memory or without a directory. */
 gadc *gadc_new(const char *dir, const char *version, int online);
+/* This client's version, as gadc_new got it. */
+const char *gadc_version(const gadc *c);
 void gadc_free(gadc *c);
 /* Advance; now: seconds, any monotonic clock. */
 void gadc_step(gadc *c, double now);

@@ -985,6 +985,16 @@ static void test_quoting(void)
     T_EQ_INT(greq_quote(tiny, sizeof tiny, &at, "1 34567"), -1);
 }
 
+static void test_release(void)
+{
+    T_CASE("which adapters are of this client's release");
+    T_ASSERT(gcs_same_release("v2.1.0", "2.1.0") && gcs_same_release("v2.1.0-dev.7", "2.1.0-dev.7"));
+    T_ASSERT(!gcs_same_release("v2.1.0", "2.0.9") && !gcs_same_release("v2.1.0", "2.1.0-rc.1") &&
+             !gcs_same_release("v2.1.0-rc.1", "2.1.0") && !gcs_same_release("v2.1.0", "2.1.01"));
+    T_ASSERT(!gcs_same_release("v1.0.0", "v1.0.0")); /* from before the adapters had a list */
+    T_ASSERT(!gcs_same_release("", "") && !gcs_same_release("v", "") && !gcs_same_release("v2.1.0", ""));
+}
+
 static int read_args(size_t m, const char **v, const oan_product *p, oan_opts *o, char *why, size_t cap)
 {
     char *w[GCS_ARGS_MAX + 1];
@@ -1012,7 +1022,8 @@ static void test_contract(void)
     memcpy(n.p2p_group, "REDARROWS", 10);
     memcpy(n.real_name, "Ann \"--hold 1\" EIDW", 20);
     v[0] = "openfsd-vrc.exe";
-    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc", "--headless", "C:\\Program Files\\VRC");
+    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc", "--headless", "C:\\Program Files\\VRC",
+                     "C:\\s\\voice.conf");
     T_ASSERT(m > 1 && m <= GCS_ARGS_MAX && v[m] == NULL);
     T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
     T_ASSERT(o.headless && o.no_dialogs && o.password_stdin && o.rest == (int)m);
@@ -1025,7 +1036,9 @@ static void test_contract(void)
     T_EQ_STR(o.network, "--headless"); /* a value, whatever it looks like */
     T_EQ_STR(o.state, "C:\\s\\vrc");
     T_EQ_STR(o.client, "C:\\Program Files\\VRC");
-    T_EQ_INT((long long)gcs_args(v, GCS_ARGS_MAX - 1u, &n, "1", "s", "", ""), 0);
+    T_EQ_STR(o.voice, "C:\\s\\voice.conf");
+    T_EQ_INT((long long)m, GCS_ARGS_MAX); /* all there are, and the NULL for the program */
+    T_EQ_INT((long long)gcs_args(v, GCS_ARGS_MAX - 1u, &n, "1", "s", "", "", ""), 0);
     { /* the network's name, from the server's settings to the client's windows */
         static gset s;
         static char got[GCS_ARGS_MAX + 1][600];
@@ -1037,7 +1050,8 @@ static void test_contract(void)
         (void)gset_net_add(&s, &n);
         T_EQ_INT(gset_net_named(&s.net[0], said), 1);
         gset_net_shown(&s, 0, name);
-        m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc\\", name, "C:\\Program Files\\VRC\\");
+        m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc\\", name, "C:\\Program Files\\VRC\\",
+                         "C:\\s\\J\xc3\xbcrgen H\\voice.conf");
         for (i = 0; i < m; i++)
             T_EQ_INT(greq_quote(line, sizeof line, &at, v[i]), 0);
         for (i = 0; i < m; i++) {
@@ -1046,14 +1060,15 @@ static void test_contract(void)
         }
         T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
         T_EQ_STR(o.client, "C:\\Program Files\\VRC\\");
+        T_EQ_STR(o.voice, "C:\\s\\J\xc3\xbcrgen H\\voice.conf");
         oan_network_name(o.network, o.join, shown, sizeof shown);
         T_EQ_STR(shown, want);
     }
     n.p2p = V2_P2P_OFF;
     n.real_name[0] = '\0';
-    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "7", "s", "", "");
+    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "7", "s", "", "", "");
     T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
-    T_ASSERT(o.p2p == OA_P2P_OFF && o.name == NULL && o.network == NULL && o.client == NULL && o.p2p_group == NULL);
+    T_ASSERT(o.p2p == OA_P2P_OFF && o.name == NULL && o.network == NULL && o.client == NULL && o.p2p_group == NULL && o.voice == NULL);
 
     T_EQ_INT(OAN_EXIT_UNSUPPORTED, GCS_EXIT_UNSUPPORTED);
     memset(&st, 0, sizeof st);
@@ -1067,6 +1082,7 @@ static void test_contract(void)
     T_ASSERT(f.have && f.client_connected && f.online && !f.reconnecting && !f.stopped);
     T_EQ_STR(f.callsign, "EIN123");
     T_EQ_STR(f.error, "");
+    T_ASSERT(f.voice == GCS_VOICE_OFF && f.voice_error[0] == '\0');
     T_ASSERT(!f.preparing && f.message[0] == '\0');
     buf_free(&b);
     buf_init(&b, 4096);
@@ -1076,6 +1092,55 @@ static void test_contract(void)
     T_ASSERT(f.stopped && !f.online);
     T_EQ_STR(f.error, "It says \"no\".");
     buf_free(&b);
+
+    { /* voice: every state of the library, in the file, on the row */
+        static const struct {
+            int oa, gcs, warn;
+            const char *text;
+        } w[] = {
+            {OA_VOICE_STOPPED, GCS_VOICE_OFF, 0, "Online as EIN123"},
+            {OA_VOICE_OFFLINE, GCS_VOICE_OFFLINE, 0, "Online as EIN123"},
+            {OA_VOICE_NONE, GCS_VOICE_NONE, 0, "Online as EIN123. This network has no voice"},
+            {OA_VOICE_ELSEWHERE, GCS_VOICE_ELSEWHERE, 1,
+             "Online as EIN123. Another program here has the voice of this account: close it to use voice in this one"},
+            {OA_VOICE_LISTEN_ONLY, GCS_VOICE_LISTEN, 0,
+             "Online as EIN123. Voice: you hear others, and can talk once your position is known"},
+            {OA_VOICE_READY, GCS_VOICE_READY, 0, "Online as EIN123, with voice"},
+            {OA_VOICE_MUTED, GCS_VOICE_MUTED, 1,
+             "Online as EIN123. A supervisor has muted you: you hear others, they do not hear you"},
+            {OA_VOICE_CUT, GCS_VOICE_CUT, 1,
+             "Online as EIN123. You talked for too long: let go of the key and press it again"},
+        };
+        oa_status up;
+        static oa_voice_status vs;
+        size_t i;
+        int gone;
+        memset(&up, 0, sizeof up);
+        up.state = 2;
+        memcpy(up.callsign, "EIN123", 7);
+        memset(&vs, 0, sizeof vs);
+        memcpy(vs.text, "The microphone is not connected.", 33);
+        for (i = 0; i < sizeof w / sizeof w[0]; i++)
+            for (gone = 0; gone < 2; gone++) {
+                gcs_in in = row("vrc");
+                gcs_out out;
+                char want[400];
+                int can = w[i].gcs >= GCS_VOICE_LISTEN;
+                vs.state = w[i].oa;
+                vs.problems = gone ? OA_VOICE_NO_MIC : 0;
+                oan_status_from(&st, &up, &vs);
+                buf_init(&b, 4096);
+                oan_status_json(&b, &st, 0, "", NULL);
+                T_EQ_INT(gcs_parse(&in.file, (const char *)b.p, b.len), 0);
+                T_EQ_INT(in.file.voice, w[i].gcs);
+                gcs_decide(&in, &out);
+                T_EQ_INT(out.state, GCS_ONLINE);
+                (void)snprintf(want, sizeof want, "%s%s", w[i].text, gone && can ? ". The microphone is not connected." : "");
+                T_EQ_STR(out.text, want);
+                T_EQ_INT(out.warn, w[i].warn || (gone && can));
+                buf_free(&b);
+            }
+    }
 
     /* a program of the client's own runs first */
     buf_init(&b, 4096);
@@ -1119,6 +1184,7 @@ static void test_contract(void)
 
 void suite_gui_clients(void)
 {
+    test_release();
     test_contract();
     test_table();
     test_detect();

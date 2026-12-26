@@ -19,6 +19,7 @@
 
 #include <GLFW/glfw3.h>
 
+#include "audio/ptt.h"
 #include "core/log.h"
 #include "gui/fonts.h"
 #include "gui/model.h"
@@ -72,6 +73,9 @@ struct gb {
     unsigned events;
     gin in;
     char *clip; /* the last copied text */
+    int (*raw)(void *ud, int kind, unsigned code, int down); /* gb_on_key */
+    void (*raw_away)(void *ud);
+    void *raw_ud;
     char *drop[DROPS]; /* files dropped on the window, oldest first */
     int ndrop;
     const char *press; /* gb_press: for the next frame */
@@ -193,6 +197,14 @@ static void key(gb *b, enum nk_keys k, int action)
     put(b, kind, (int)k, action != GLFW_RELEASE, 0, 0);
 }
 
+/* For push-to-talk (gb_on_key): 1 when it took the press. */
+static int raw_key(gb *b, int kind, int code, int action)
+{
+    if (b->raw == NULL || action == GLFW_REPEAT || code < 0)
+        return 0;
+    return b->raw(b->raw_ud, kind, (unsigned)code, action == GLFW_PRESS);
+}
+
 static int key_char(int k, int scancode)
 {
     const char *name[26];
@@ -235,6 +247,8 @@ static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
     int letter;
     letter = cmd ? key_char(k, scancode) : 0;
     b->events++;
+    if (raw_key(b, PTT_KEY, k, action))
+        return;
     if (action != GLFW_RELEASE) {
         int c = chord_of(k, letter, cmd);
         /* copy, paste, cut, select all and undo are the widgets' */
@@ -287,6 +301,9 @@ static void on_button(GLFWwindow *w, int button, int action, int mods)
     float lx, ly;
     enum nk_buttons nb;
     (void)mods;
+    b->events++;
+    if (raw_key(b, PTT_MOUSE, button + 1, action)) /* GLFW's first is 0 */
+        return;
     if (button == GLFW_MOUSE_BUTTON_LEFT)
         nb = NK_BUTTON_LEFT;
     else if (button == GLFW_MOUSE_BUTTON_RIGHT)
@@ -332,8 +349,9 @@ static void on_refresh(GLFWwindow *w)
 static void on_focus(GLFWwindow *w, int focused)
 {
     gb *b = glfwGetWindowUserPointer(w);
-    (void)focused;
     b->events++;
+    if (!focused && b->raw_away != NULL)
+        b->raw_away(b->raw_ud);
 }
 
 static void on_scale(GLFWwindow *w, float xs, float ys)
@@ -573,6 +591,34 @@ void gb_focus(gb *b)
     glfwShowWindow(b->win);
     glfwFocusWindow(b->win);
     b->events++;
+}
+
+void gb_on_key(gb *b, int (*pressed)(void *ud, int kind, unsigned code, int down), void (*away)(void *ud), void *ud)
+{
+    b->raw = pressed;
+    b->raw_away = away;
+    b->raw_ud = ud;
+}
+
+void gb_joys(void (*each)(void *ud, const char *guid, unsigned nth, const char *name, const unsigned char *buttons,
+                          size_t n), void *ud)
+{
+    const char *seen[GLFW_JOYSTICK_LAST + 1];
+    int j, i, had = 0;
+    for (j = 0; j <= GLFW_JOYSTICK_LAST; j++) {
+        const char *guid, *name;
+        const unsigned char *buttons;
+        unsigned nth = 1;
+        int n = 0;
+        if (!glfwJoystickPresent(j) || (guid = glfwGetJoystickGUID(j)) == NULL ||
+            (buttons = glfwGetJoystickButtons(j, &n)) == NULL || n <= 0)
+            continue;
+        for (i = 0; i < had; i++)
+            nth += strcmp(seen[i], guid) == 0; /* two of the same make */
+        seen[had++] = guid;
+        name = glfwGetJoystickName(j);
+        each(ud, guid, nth, name != NULL ? name : "Joystick", buttons, (size_t)n);
+    }
 }
 
 unsigned gb_wait(gb *b, int timeout_ms)

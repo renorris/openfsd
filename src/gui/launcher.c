@@ -3,8 +3,8 @@
 
 /* The launcher (app.h): the saved networks and their accounts, what it
  * starts on them (the user's pilot and controller clients, map windows),
- * joining a network from a clicked link, the client's updates and its
- * adapters.
+ * joining a network from a clicked link, the settings for voice, the
+ * client's updates and its adapters.
  *
  * A map window is a process of its own (mapwin.c): this binary with --map
  * and the network's settings on its command line, the password on its
@@ -39,11 +39,14 @@
 #include "gui/settings.h"
 #include "gui/ui.h"
 #include "gui/updater.h"
+#include "gui/voiceset.h"
+#include "net/loop.h"
 
 #define FRAME_S (1.0 / 60.0)
 #define POLL_S 1.0        /* maps, clients and adapters: looked at this often */
 #define POLL_START_S 0.25 /* and while the window of a client is awaited */
 #define CMD_S 0.25        /* requests from other starts: this often */
+#define VOICE_MS 15       /* a sound test runs, or keys are watched: look this often */
 #define MAP_START_S 15.0  /* how long a new map window may take to write its first status */
 
 #define WANT_WINDOW ((int)GAD_COUNT) /* launcher.want: this and GUI_WIN_*, a window of our own */
@@ -62,6 +65,7 @@ typedef struct {
     int relaunch;       /* start the new build once this one has closed */
     gadc *ad;           /* the adapters; NULL without a settings directory */
     gcl *cl;            /* the clients; NULL without a settings directory */
+    gvo *vo;            /* the settings for voice; NULL: out of memory */
     double prog_next;   /* the updates page: when to look at the installed adapters again */
     double poll_next;   /* maps and clients */
     double cmd_next;
@@ -863,6 +867,8 @@ static void want_step(launcher *a, double now)
     }
     a->want = -1;
     gset_net_shown(&a->set, (size_t)a->set.sel, name);
+    if (a->vo != NULL)
+        (void)gvo_flush(a->vo); /* it reads them */
     if (gcl_start(a->cl, i, &a->set.net[a->set.sel], name, pw, now, why, sizeof why) != 0)
         app_copy(g->form_error, sizeof g->form_error, why);
     else
@@ -1334,6 +1340,97 @@ static void programs_request(launcher *a)
     a->poll_next = 0.0;
 }
 
+/* ---- the voice page (voiceset.h) --------------------------------------------------------- */
+
+static int on_ptt_key(void *ud, int kind, unsigned code, int down)
+{
+    launcher *a = ud;
+    return gvo_key(a->vo, (ptt_kind)kind, code, down);
+}
+
+static void on_ptt_away(void *ud)
+{
+    launcher *a = ud;
+    gvo_unfocus(a->vo);
+}
+
+static void on_ptt_joy(void *ud, const char *guid, unsigned nth, const char *name, const unsigned char *buttons, size_t n)
+{
+    launcher *a = ud;
+    gvo_joy(a->vo, guid, nth, name, buttons, n);
+}
+
+/* OPENFSD_CLIENT_AUDIO (voiceset.h) opens no sound device of this computer. */
+static void voice_open(launcher *a)
+{
+    const char *t = getenv("OPENFSD_CLIENT_AUDIO");
+    gvo_config c;
+    memset(&c, 0, sizeof c);
+    c.dir = a->o->have_dir ? a->o->dir : NULL;
+#if defined(_WIN32)
+    c.os = GVO_WINDOWS;
+#elif defined(__APPLE__)
+    c.os = GVO_MACOS;
+#else
+    c.os = GVO_LINUX;
+#endif
+    c.keys = ptt_system;
+    if (t != NULL && strncmp(t, "test", 4) == 0) {
+        c.backend = &audio_backend_null;
+        c.test_devices = 1;
+        c.keys = NULL;
+    }
+    a->vo = gvo_new(&c);
+    a->g.voice.os = c.os;
+    a->g.voice.v = a->vo != NULL ? gvo_look(a->vo) : NULL;
+}
+
+/* The page's devices, tests and keys, and saving. 1 when the page changed. */
+static int voice_poll(launcher *a)
+{
+    uint64_t now = (uint64_t)loop_now_us();
+    if (a->vo == NULL)
+        return 0;
+    gvo_show(a->vo, a->g.launch.page == GUI_PAGE_VOICE, now);
+    if (gvo_wants_joys(a->vo))
+        gb_joys(on_ptt_joy, a);
+    return gvo_step(a->vo, now);
+}
+
+/* A button or a setting on the voice page. */
+static void voice_request(launcher *a)
+{
+    gui_voice *v = &a->g.voice;
+    uint64_t now = (uint64_t)loop_now_us();
+    int req = v->request;
+    v->request = GUI_VREQ_NONE;
+    if (a->vo == NULL)
+        return;
+    switch (req) {
+    case GUI_VREQ_SET: gvo_set(a->vo, &v->set, now); break;
+    case GUI_VREQ_TEST: gvo_test(a->vo, v->req_test, now); break;
+    case GUI_VREQ_LEARN: gvo_learn(a->vo, 1); break;
+    case GUI_VREQ_LEARN_NO: gvo_learn(a->vo, 0); break;
+    default: break;
+    }
+}
+
+/* A scripted run presses a button of the page. */
+static void voice_script(launcher *a)
+{
+    const char *t = getenv("OPENFSD_CLIENT_AUDIO");
+    if (a->vo == NULL || a->o->shot == NULL || t == NULL || strncmp(t, "test:", 5) != 0)
+        return;
+    (void)voice_poll(a); /* the page shows */
+    if (strcmp(t + 5, "key") == 0)
+        gvo_learn(a->vo, 1);
+    else
+        gvo_test(a->vo, strcmp(t + 5, "mic") == 0       ? GVO_TEST_MIC
+                        : strcmp(t + 5, "headset") == 0 ? GVO_TEST_HEADSET
+                        : strcmp(t + 5, "speaker") == 0 ? GVO_TEST_SPEAKER
+                                                        : GVO_TEST_NONE, (uint64_t)loop_now_us());
+}
+
 /* What the user chose on the banner. 1: close now and start the new build. */
 static int update_request(launcher *a)
 {
@@ -1494,7 +1591,10 @@ int launcher_run(const gopts *o)
     }
     ctx = gb_nk(a.b);
     gw_style(ctx);
-    a.g.launch.page = o->programs ? GUI_PAGE_PROGRAMS : GUI_PAGE_NET;
+    a.g.launch.page = o->programs ? GUI_PAGE_PROGRAMS : o->voice ? GUI_PAGE_VOICE : GUI_PAGE_NET;
+    voice_open(&a);
+    if (a.vo != NULL)
+        gb_on_key(a.b, on_ptt_key, on_ptt_away, &a);
     a.g.launch.show_all = o->show_all;
     {
         gui_form *f = &a.g.form;
@@ -1523,6 +1623,7 @@ int launcher_run(const gopts *o)
     take_request(&a, &o->req);
     if (a.g.launch.request != GUI_LREQ_NONE)
         launcher_request(&a);
+    voice_script(&a);
 
     for (;;) {
         double now = gb_time(), until;
@@ -1539,6 +1640,8 @@ int launcher_run(const gopts *o)
             wait_ms = 0;
         if (wait_ms > 250)
             wait_ms = 250; /* requests, and the downloads' steps */
+        if (wait_ms > VOICE_MS && a.vo != NULL && gvo_busy(a.vo))
+            wait_ms = VOICE_MS;
         ev = gb_wait(a.b, wait_ms);
         now = gb_time();
         if (a.upd != NULL && update_poll(&a, now))
@@ -1552,6 +1655,8 @@ int launcher_run(const gopts *o)
             }
         }
         if (a.g.launch.page == GUI_PAGE_PROGRAMS && programs_poll(&a, now))
+            followup = 2;
+        if (voice_poll(&a))
             followup = 2;
         if (sign_poll(&a) || cmd_poll(&a, now))
             followup = 2;
@@ -1594,6 +1699,10 @@ int launcher_run(const gopts *o)
                 programs_request(&a);
                 followup = 2;
             }
+            if (a.g.voice.request != GUI_VREQ_NONE) {
+                voice_request(&a);
+                followup = 2;
+            }
         }
         if (a.g.launch.request != GUI_LREQ_NONE) {
             launcher_request(&a);
@@ -1615,6 +1724,10 @@ int launcher_run(const gopts *o)
     if (a.look != NULL)
         plat_kill(a.look);
     gui_launcher_free(&a.g);
+    gb_on_key(a.b, NULL, NULL, NULL);
+    a.g.voice.v = NULL;
+    gvo_free(a.vo);
+    a.vo = NULL;
     gb_close(a.b);
 early: /* no window */
     log_set_sink(NULL, NULL);

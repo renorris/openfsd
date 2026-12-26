@@ -12,12 +12,13 @@
  *   | + Add        |    vPilot 3.12.1            [Fly with vPilot]  |
  *   |              |    EuroScope 3.2.14 [Control with EuroScope]   |
  *   +--------------+  TRAFFIC MAP    [OBS1] [Open map]              |
- *   | Updates and  |  CONNECTION     peer to peer off      Change   |
+ *   | Voice        |  CONNECTION     peer to peer off      Change   |
+ *   | Updates and  |                                                |
  *   | adapters     |                                                |
  *   +--------------+------------------------------------------------+
  *
- * The left bar picks the page: a network, or updates and adapters; a
- * clicked join link brings up the page that asks about it. A network page
+ * The left bar picks the page: a network, voice (ui_voice.c), or updates
+ * and adapters; a clicked join link brings up the page that asks about it. A network page
  * starts with who the user is, because that is all a first start needs, then
  * has what to start. What works folds into one line with a way to change it.
  */
@@ -29,8 +30,8 @@
 #include "gui/settings.h"
 
 #define NAV_W 248.0f
-#define FOOT_H 84.0f
-#define LABEL_W 0.26f
+#define FOOT_H 120.0f
+#define LABEL_W GUI_LABEL_W
 
 void gui_launcher_init(gui_lwin *g)
 {
@@ -54,7 +55,7 @@ static struct nk_color map_color(int st)
 }
 
 /* A field's label on the left of a two-column row; the caller adds the field. */
-static void field_row(gui_lwin *g, struct nk_context *ctx, const char *label)
+void gui_field_row(gui_lwin *g, struct nk_context *ctx, const char *label)
 {
     static const float r[] = {LABEL_W, 1.0f - LABEL_W};
     nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, r);
@@ -62,7 +63,7 @@ static void field_row(gui_lwin *g, struct nk_context *ctx, const char *label)
 }
 
 /* A note under a field, in the field's column. */
-static void field_note(gui_lwin *g, struct nk_context *ctx, const char *z, struct nk_color c)
+void gui_field_note(gui_lwin *g, struct nk_context *ctx, const char *z, struct nk_color c)
 {
     static const float r[] = {LABEL_W, 1.0f - LABEL_W};
     nk_layout_row(ctx, NK_DYNAMIC, g->f.small->height + 6.0f, 2, r);
@@ -70,7 +71,7 @@ static void field_note(gui_lwin *g, struct nk_context *ctx, const char *z, struc
     gw_label(ctx, z, g->f.small, c, NK_TEXT_LEFT);
 }
 
-static void separator(struct nk_context *ctx)
+void gui_separator(struct nk_context *ctx)
 {
     struct nk_rect r;
     nk_layout_row_dynamic(ctx, 13.0f, 1);
@@ -161,6 +162,10 @@ static void draw_nav_foot(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
         char z[96];
         size_t n;
         nk_stroke_line(cv, r.x, r.y + 0.5f, r.x + r.w, r.y + 0.5f, 1.0f, GW_LINE);
+        if (gw_row(ctx, 34.0f, l->page == GUI_PAGE_VOICE, &rr))
+            l->page = GUI_PAGE_VOICE;
+        gw_text(nk_window_get_canvas(ctx), rr.x + 10.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, "Voice", g->f.ui,
+                l->page == GUI_PAGE_VOICE ? GW_TEXT : GW_DIM);
         if (gw_row(ctx, 34.0f, l->page == GUI_PAGE_PROGRAMS, &rr))
             l->page = GUI_PAGE_PROGRAMS;
         cv = nk_window_get_canvas(ctx);
@@ -276,7 +281,7 @@ static int link_ok(const char *link)
     return gset_network_of(link, net) == 0;
 }
 
-static void section(gui_lwin *g, struct nk_context *ctx, const char *title)
+void gui_section(gui_lwin *g, struct nk_context *ctx, const char *title)
 {
     nk_layout_row_dynamic(ctx, 22.0f, 1);
     gw_label(ctx, title, g->f.bold, GW_TEXT, NK_TEXT_LEFT);
@@ -289,15 +294,15 @@ static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags 
     static const int p2p_modes[] = {V2_P2P_OFF, V2_P2P_GROUP, V2_P2P_NEARBY};
     gui_form *f = &g->form;
     int k, cur = 0;
-    field_row(g, ctx, "Join link");
+    gui_field_row(g, ctx, "Join link");
     *fl |= gw_edit(ctx, f->link, (int)sizeof f->link, nk_filter_ascii, "openfsd://host:port#key", NK_EDIT_SIG_ENTER);
     if (f->link[0] && !link_ok(f->link))
-        field_note(g, ctx, "A join link looks like openfsd://host:port#key", GW_WARN);
+        gui_field_note(g, ctx, "A join link looks like openfsd://host:port#key", GW_WARN);
     else if (!f->link[0])
-        field_note(g, ctx, "Your network publishes it. It names the server and its key.", GW_FAINT);
+        gui_field_note(g, ctx, "Your network publishes it. It names the server and its key.", GW_FAINT);
     if (!link_ok(f->link))
         return; /* the rest can wait */
-    field_row(g, ctx, "Name");
+    gui_field_row(g, ctx, "Name");
     (void)gw_edit(ctx, f->title, (int)sizeof f->title, nk_filter_default, "Empty: what it calls itself", 0);
     {
         static const float r[] = {LABEL_W, 0.74f / 3.0f, 0.74f / 3.0f, 0.74f / 3.0f};
@@ -310,10 +315,10 @@ static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags 
             f->p2p = p2p_modes[cur];
     }
     if (f->p2p == V2_P2P_GROUP) {
-        field_row(g, ctx, "Group code");
+        gui_field_row(g, ctx, "Group code");
         *fl |= gw_edit(ctx, f->group, (int)sizeof f->group, gw_filter_label, "Shared by your group", NK_EDIT_SIG_ENTER);
     }
-    field_note(g, ctx,
+    gui_field_note(g, ctx,
                g->p2p_there < 0         ? GUI_P2P_NONE
                : f->p2p == V2_P2P_OFF   ? "Everything goes through the server."
                : f->p2p == V2_P2P_GROUP ? "Direct links to others with the same code."
@@ -339,19 +344,19 @@ static void account_fields(gui_lwin *g, struct nk_context *ctx, gui_form *f, int
     int to = g->tab ? g->tab : !g->focus ? 0 : f->cid[0] == '\0' ? 1 : 2;
     nk_flags e;
     g->focus = g->tab = 0;
-    field_row(g, ctx, "CID");
+    gui_field_row(g, ctx, "CID");
     if (to == 1)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
     e = gw_edit(ctx, f->cid, (int)sizeof f->cid, nk_filter_decimal, "Your account number", NK_EDIT_SIG_ENTER);
     tab_from(g, ctx, 1, e);
     *fl |= e;
-    field_row(g, ctx, "Password");
+    gui_field_row(g, ctx, "Password");
     if (to == 2)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
     e = gw_password(ctx, f->password, sizeof f->password, pw_hint);
     tab_from(g, ctx, 2, e);
     *fl |= e;
-    field_row(g, ctx, "Your name");
+    gui_field_row(g, ctx, "Your name");
     if (to == 3)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
     e = gw_edit(ctx, f->name, (int)sizeof f->name, nk_filter_default, "Optional: shown to others", NK_EDIT_SIG_ENTER);
@@ -444,7 +449,7 @@ static void draw_account(gui_lwin *g, struct nk_context *ctx, int configured)
             g->account_open = g->focus = 1;
         return;
     }
-    section(g, ctx, "Account");
+    gui_section(g, ctx, "Account");
     account_fields(g, ctx, f, l->saved, &fl);
     {
         static const float r[] = {LABEL_W, 0.28f, 0.28f, 0.18f};
@@ -533,7 +538,7 @@ static void draw_client(gui_lwin *g, struct nk_context *ctx, int i, int ready)
         l->dir_text[0] = '\0';
     }
     if (c->st.text[0]) {
-        struct nk_color col = client_color(c->st.state);
+        struct nk_color col = c->st.warn ? GW_WARN : client_color(c->st.state);
         if (gw_text_w(g->f.small, c->st.text) > b.w / 0.62f - 20.0f) /* more than a line */
             gw_wrapped(ctx, c->st.text, g->f.small, col.r == GW_FAINT.r ? GW_DIM : col);
         else
@@ -703,7 +708,7 @@ static void draw_connection(gui_lwin *g, struct nk_context *ctx, int configured)
         return;
     }
     if (configured)
-        section(g, ctx, "Connection");
+        gui_section(g, ctx, "Connection");
     draw_network_settings(g, ctx, &fl);
     if (configured) {
         static const float r[] = {0.84f, 0.16f};
@@ -744,26 +749,26 @@ static void draw_network(gui_lwin *g, struct nk_context *ctx)
     gw_space(ctx, 6.0f);
 
     if (!configured || (g->settings_open && !link_ok(f->link))) {
-        separator(ctx);
+        gui_separator(ctx);
         draw_connection(g, ctx, 0);
         return;
     }
-    separator(ctx);
+    gui_separator(ctx);
     draw_account(g, ctx, configured);
 
     ready = f->cid[0] != '\0' && l->sign != GUI_SIGN_CHECKING;
-    separator(ctx);
+    gui_separator(ctx);
     draw_clients(g, ctx, ready);
     gw_space(ctx, 6.0f);
-    separator(ctx);
+    gui_separator(ctx);
     draw_map(g, ctx, ready);
     draw_sweatbox(g, ctx, ready);
-    separator(ctx);
+    gui_separator(ctx);
     draw_connection(g, ctx, 1);
 
     if (l->nnet > 0 && l->sel >= 0) {
         static const float r[] = {0.70f, 0.30f};
-        separator(ctx);
+        gui_separator(ctx);
         nk_layout_row(ctx, NK_DYNAMIC, 28.0f, 2, r);
         gw_skip(ctx, 1);
         if (gw_button_danger(ctx, "Remove this network"))
@@ -827,13 +832,13 @@ static void draw_join(gui_lwin *g, struct nk_context *ctx)
     }
     gw_wrapped(ctx, z, g->f.ui, GW_DIM);
     gw_space(ctx, 4.0f);
-    field_row(g, ctx, "Server");
+    gui_field_row(g, ctx, "Server");
     gw_label(ctx, host, g->f.ui, GW_TEXT, NK_TEXT_LEFT);
-    field_row(g, ctx, "Its key begins");
+    gui_field_row(g, ctx, "Its key begins");
     gw_label(ctx, l->join_key, g->f.mono, GW_DIM, NK_TEXT_LEFT);
     if (l->join_kind == GUI_JOIN_NEW) {
-        separator(ctx);
-        section(g, ctx, "Your account there");
+        gui_separator(ctx);
+        gui_section(g, ctx, "Your account there");
         account_fields(g, ctx, f, 0, &fl);
         ok = f->cid[0] != '\0' && f->password[0] != '\0';
         button = "Join and sign in";
@@ -869,9 +874,9 @@ static void draw_programs(gui_lwin *g, struct nk_context *ctx)
     nk_layout_row_dynamic(ctx, 20.0f, 1);
     gw_label(ctx, "This client keeps itself and its adapters up to date.", g->f.ui, GW_DIM, NK_TEXT_LEFT);
     gw_space(ctx, 6.0f);
-    separator(ctx);
+    gui_separator(ctx);
 
-    section(g, ctx, "This client");
+    gui_section(g, ctx, "This client");
     nk_layout_row(ctx, NK_DYNAMIC, GW_ROW, 2, head);
     gm_str_init(&s, z, sizeof z);
     gm_str_puts(&s, "openfsd client ");
@@ -884,8 +889,8 @@ static void draw_programs(gui_lwin *g, struct nk_context *ctx)
                           : "A build from source: it does not update itself.",
                g->f.small, GW_DIM);
 
-    separator(ctx);
-    section(g, ctx, "Adapters");
+    gui_separator(ctx);
+    gui_section(g, ctx, "Adapters");
     gw_wrapped(ctx,
                "An adapter lets one of your clients use openfsd networks. It comes when you first start that client "
                "from here, and keeps itself up to date.",
@@ -927,6 +932,8 @@ void gui_launcher_draw(gui_lwin *g, struct nk_context *ctx, float w, float h)
         draw_update(g, ctx);
         if (g->launch.page == GUI_PAGE_PROGRAMS)
             draw_programs(g, ctx);
+        else if (g->launch.page == GUI_PAGE_VOICE)
+            gui_voice_draw(g, ctx);
         else if (g->launch.page == GUI_PAGE_JOIN)
             draw_join(g, ctx);
         else

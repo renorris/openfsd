@@ -2,7 +2,7 @@
 ; SPDX-License-Identifier: MIT
 
 ; The Windows installer of the GUI client (tools/client-dist.sh runs makensis):
-;   makensis -DVERSION=v2.1.0 -DSRC=dir-with-openfsd-client.exe-and-LICENSE.txt -DICON=openfsd.ico -DOUT=setup.exe client-setup.nsi
+;   makensis -DVERSION=v2.1.0 -DSRC=dir-with-openfsd-client.exe-and-the-licences -DICON=openfsd.ico -DOUT=setup.exe client-setup.nsi
 ; Per user, no administrator: %LOCALAPPDATA%\Programs\openfsd-client, so the
 ; client can replace itself and its adapters when it updates (docs/client.md).
 ; A Start menu entry, openfsd:// links, an optional desktop shortcut and an
@@ -54,6 +54,7 @@ Section "${APP}" SecMain
         Rename "$INSTDIR\${EXE}" "$INSTDIR\${EXE}.old"
     File "${SRC}\${EXE}"
     File "${SRC}\LICENSE.txt"
+    File "${SRC}\third-party-licenses.txt"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
     CreateShortcut "$SMPROGRAMS\${APP} - Programs and updates.lnk" "$INSTDIR\${EXE}" "--programs"
@@ -83,6 +84,7 @@ Section "Uninstall"
     Delete "$INSTDIR\${EXE}.old"
     Delete "$INSTDIR\${EXE}.new"
     Delete "$INSTDIR\LICENSE.txt"
+    Delete "$INSTDIR\third-party-licenses.txt"
     Delete "$INSTDIR\uninstall.exe"
     RMDir /r "$INSTDIR\adapters"
     RMDir "$INSTDIR"

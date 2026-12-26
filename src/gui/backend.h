@@ -45,6 +45,16 @@ void gb_set_title(gb *b, const char *title);
 /* Bring the window to the front (restored if minimised) and focus it. */
 void gb_focus(gb *b);
 
+/* Push-to-talk keys, for the voice page (voiceset.h). key: every key and
+ * mouse button while the window has the focus, kind and code as audio/ptt.h
+ * counts them; 1: nothing else is to see this press. away: the focus is gone,
+ * and what was held counts as released. Both come from inside gb_wait. */
+void gb_on_key(gb *b, int (*key)(void *ud, int kind, unsigned code, int down), void (*away)(void *ud), void *ud);
+/* The joysticks there are and their buttons (!= 0: held), whether the window
+ * has the focus or not. The first call starts looking for them. */
+void gb_joys(void (*each)(void *ud, const char *guid, unsigned nth, const char *name, const unsigned char *buttons,
+                          size_t n), void *ud);
+
 /* Wait up to timeout_ms for window events (0: only those pending). Returns
  * how many arrived since the last frame (input, resize, focus, refresh). */
 unsigned gb_wait(gb *b, int timeout_ms);

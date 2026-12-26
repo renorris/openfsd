@@ -10,14 +10,17 @@
 #   make VERSION=v2.0.0-test.1 client && make openfsd build/release-sign && tests/gui/launcher.sh DIR
 #
 # macOS and Linux with a display. It has settings of its own (DIR/cfg) and
-# leaves the user's key store alone.
+# leaves the user's key store and sound devices alone: the voice page gets a
+# file for a microphone and silence for a headset. CLIENT, SERVER and SIGN name
+# builds in other places.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
 dir=${1:?usage: tests/gui/launcher.sh DIR}
+client=${CLIENT:-$here/openfsd-client} server=${SERVER:-$here/openfsd} sign=${SIGN:-$here/build/release-sign}
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
 rm -rf "$dir/cfg" "$dir/cfg2" "$dir/cfg3" "$dir/client.log" "$dir/shots" "$dir/www" "$dir/fake" "$dir/srv" "$dir/adapters" "$dir/pk"
-v=$("$here/openfsd-client" --version | grep -oE ' v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' | tr -d ' ') ||
+v=$("$client" --version | grep -oE ' v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' | tr -d ' ') ||
     { echo "launcher.sh: the client needs a release's version to have adapters: make VERSION=v2.0.0-test.1 client" >&2; exit 2; }
 www=$dir/www/download/$v
 mkdir -p "$dir/shots" "$www" "$dir/fake" "$dir/srv" "$dir/pk"
@@ -29,7 +32,7 @@ is() { checks=$((checks + 1)); if "${@:2}" >/dev/null 2>&1; then :; else echo "F
 until_ok() { for _ in $(seq 1 60); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 # ---- the network
-"$here/openfsd" --db "$dir/srv/openfsd.db" --http "127.0.0.1:$http" --v2-listen "127.0.0.1:$((http - 2000))" \
+"$server" --db "$dir/srv/openfsd.db" --http "127.0.0.1:$http" --v2-listen "127.0.0.1:$((http - 2000))" \
     --v2-public-host 127.0.0.1 --fsd-legacy off --demo-pilots 6 --sweatbox on >"$dir/srv/log" 2>&1 &
 pids+=($!)
 until_ok grep -q 'v2 join link' "$dir/srv/log" || { tail "$dir/srv/log"; exit 1; }
@@ -38,7 +41,7 @@ PW=$(sed -n 's/.*created administrator: CID 1, password \([^ ]*\).*/\1/p' "$dir/
 export PW
 
 # ---- the releases: no newer client, and this one's adapters
-eval "$("$here/build/release-sign" keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
+eval "$("$sign" keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
 echo '[]' >"$dir/www/releases"
 : >"$dir/pk/lines"
 # adapter ID PROGRAM VERSION SUPPORTS [BUILDS]: on the list, in place of an earlier one
@@ -56,8 +59,8 @@ print(hashlib.sha256(d).hexdigest(),len(d))' "$www/$z")" >>"$dir/pk/lines"
 }
 publish() {
     l=$www/openfsd-adapters.manifest
-    "$here/build/release-sign" adapters "$v" "$dir/pk/lines" >"$l"
-    OPENFSD_RELEASE_SIGNING_KEY=$sec "$here/build/release-sign" sign "$l" >"$l.sig"
+    "$sign" adapters "$v" "$dir/pk/lines" >"$l"
+    OPENFSD_RELEASE_SIGNING_KEY=$sec "$sign" sign "$l" >"$l.sig"
 }
 adapter vpilot OpenfsdVpilot.exe 1.0.0 "3.12.0 3.12.1"
 adapter euroscope openfsd-euroscope.exe 1.0.0 "3.2.14"
@@ -69,6 +72,7 @@ python3 -m http.server --bind 127.0.0.1 --directory "$dir/www" $((http + 1)) >"$
 pids+=($!)
 until_ok curl -fsS "http://127.0.0.1:$((http + 1))/releases"
 export OPENFSD_CLIENT_UPDATE_URL=http://127.0.0.1:$((http + 1)) OPENFSD_CLIENT_UPDATE_KEY=$pub OPENFSD_CLIENT_KEYSTORE=off
+export OPENFSD_CLIENT_AUDIO=test
 export OPENFSD_CLIENT_WINE=/bin/sh OPENFSD_CLIENT_FIND=$dir/find OPENFSD_CLIENT_ADAPTERS=$dir/adapters FAKE_DIR=$dir/fake
 
 # rename NAME: the network, in the server's settings
@@ -83,7 +87,7 @@ rename() {
 
 # ---- the launcher
 # go SECONDS SHOT ARGS...: run it for so long, then take its picture
-go() { "$here/openfsd-client" --config "$dir/cfg" --exit-after "$1" --screenshot "$dir/shots/$2.png" "${@:3}" >>"$dir/client.log" 2>&1; }
+go() { "$client" --config "$dir/cfg" --exit-after "$1" --screenshot "$dir/shots/$2.png" "${@:3}" >>"$dir/client.log" 2>&1; }
 found() { printf '%s\n' "$@" >"$dir/find"; }
 account=(--link "$link" --cid 1 --name "Jane Doe" --password-env PW)
 
@@ -143,8 +147,47 @@ is "a wrong password starts nothing more" test "$(grep -c '^vpilot' "$dir/fake/s
 go 2 13-updates --programs
 is "whether the network offers peer to peer is known" grep -qx 'net 1 p2p-offered off' "$dir/cfg/client.conf"
 go 2 14-no-peer-to-peer --link "$link" --cid 1 --p2p nearby
-"$here/openfsd-client" --map --config "$dir/cfg3" --link "$link" --cid 1 --label OBS2 --password-env PW --p2p nearby \
+"$client" --map --config "$dir/cfg3" --link "$link" --cid 1 --label OBS2 --password-env PW --p2p nearby \
     --exit-after 5 --screenshot "$dir/shots/15-map-no-peer-to-peer.png" >>"$dir/client.log" 2>&1
+
+# ---- voice
+is "nothing was said about voice so far, so there is no file" test ! -f "$dir/cfg/voice.conf"
+is "adapters of another release are not told of it" bash -c "! grep -qxF -- --voice '$dir/fake/vpilot.args'"
+tall=(--voice --size 920x1240)
+go 2 19-voice "${tall[@]}"
+OPENFSD_CLIENT_AUDIO=test:key go 2 20-voice-press-a-key "${tall[@]}"
+OPENFSD_CLIENT_AUDIO=test:mic go 18 21-voice-silent-microphone "${tall[@]}"
+# half a second of a hum that swells, half a second of nothing: about what speech does to the meter
+mic=$(python3 -I -c 'import math, struct, sys, urllib.parse, wave
+w = wave.open(sys.argv[1], "wb")
+w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000)
+tone = lambda i: sum(math.sin(i * math.tau * f / 48000) / k for k, f in enumerate((140, 280, 560, 1120), 1))
+w.writeframes(b"".join(struct.pack("<h", int(5000 * tone(i) * math.sin(math.pi * i / 24000) if i < 24000 else 0) + i % 3) for i in range(48000)))
+print(urllib.parse.quote(sys.argv[1]))' "$dir/mic.wav")
+printf '%s\n' "input file:$mic Desk microphone" "speaker usb-1234 USB speaker" "headset-volume 80" \
+    "push-to-talk tx key LeftCtrl; radio2 joy 044f:b10a 5 T.16000M" >"$dir/cfg/voice.conf"
+chmod 600 "$dir/cfg/voice.conf" # as the launcher writes it: it reads no other
+cp "$dir/cfg/voice.conf" "$dir/voice.was"
+OPENFSD_CLIENT_AUDIO=test:mic go 2.3 22-voice-recording "${tall[@]}"
+OPENFSD_CLIENT_AUDIO=test:mic go 7 23-voice-playing "${tall[@]}"
+go 2 24-voice-first-screen --voice
+is "looking changes nothing" cmp "$dir/voice.was" "$dir/cfg/voice.conf"
+# an adapter of this release has voice, and says how it stands
+adapter vpilot OpenfsdVpilot.exe "${v#v}" "3.12.0 3.12.1"
+adapter vrc openfsd-vrc.exe "${v#v}" "1.3.0 1.3.1"
+publish
+echo run >"$dir/fake/vpilot"
+echo run >"$dir/fake/vrc"
+echo ready >"$dir/fake/vpilot.voice"
+echo "ready The microphone is not connected." >"$dir/fake/vrc.voice"
+found 'vpilot C:\Clients\vPilot|3.12.1' 'vrc C:\Clients\VRC|1.3.1'
+rm -rf "${dir:?}/adapters"
+go 3 13-updates --programs # the new list
+go 9 25-online-with-voice "${account[@]}" --launch vpilot
+is "an adapter of this release gets the settings for voice" grep -qxF "$dir/cfg/voice.conf" "$dir/fake/vpilot.args"
+go 9 26-online-without-microphone "${account[@]}" --launch vrc
+is "each of them" grep -qxF "$dir/cfg/voice.conf" "$dir/fake/vrc.args"
+touch "$dir/fake/vpilot.close" "$dir/fake/vrc.close"; sleep 2
 
 # the sweatbox: a window of its own, which goes on when the launcher closes
 sbx() { cat "$dir"/cfg/run/sbx-*."$1"; }
@@ -193,10 +236,10 @@ is "and is gone from the settings" bash -c "! grep -q '^net 1 link' '$dir/cfg/cl
 is "every button was there to be pressed" bash -c "! grep -q 'cannot press' '$dir/client.log'"
 
 # one launcher: a second start hands over its link and ends
-"$here/openfsd-client" --config "$dir/cfg2" --exit-after 6 >>"$dir/client.log" 2>&1 &
+"$client" --config "$dir/cfg2" --exit-after 6 >>"$dir/client.log" 2>&1 &
 first=$!
 sleep 2
-"$here/openfsd-client" --config "$dir/cfg2" --url "$link" >>"$dir/client.log" 2>&1 &
+"$client" --config "$dir/cfg2" --url "$link" >>"$dir/client.log" 2>&1 &
 second=$!
 sleep 1.5
 is "a second start ends at once" bash -c "! kill -0 $second"

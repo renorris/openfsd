@@ -59,6 +59,8 @@ while read -r name kind; do
         *Harmony*) cp adapters/managed/licenses/Harmony.txt "\$1/\$name" ;;
         *MinHook*) cp third_party/minhook/LICENSE.txt "\$1/\$name" ;;
         *onocypher*) cp third_party/monocypher/LICENCE.md "\$1/\$name" ;;
+        *pus*) cp third_party/opus/COPYING "\$1/\$name" ;;
+        *miniaudio*) cp third_party/miniaudio/LICENSE "\$1/\$name" ;;
         *) cp LICENSE "\$1/\$name" ;;
         esac ;;
     text) echo "text \$2" >"\$1/\$name" ;;
@@ -81,7 +83,8 @@ echo "adapters-build: what a package may hold"
 package vrc
 package vpilot
 mine="LICENSE.txt licence"
-ship vrc "openfsd-vrc.exe" "openfsd-vrc.dll" "openfsd_adapter.dll" "$mine" "LICENSE-Monocypher.txt licence"
+inside=("LICENSE-Monocypher.txt licence" "LICENSE-Opus.txt licence" "LICENSE-miniaudio.txt licence") # the adapter library
+ship vrc "openfsd-vrc.exe" "openfsd-vrc.dll" "openfsd_adapter.dll" "$mine" "${inside[@]}"
 ok "a good package" build vrc
 ok "its zip" test -s "$t/out/openfsd-adapter-vrc-windows-x86_64.zip"
 cp "$t/out/openfsd-adapter-vrc-windows-x86_64.zip" "$t/first.zip"
@@ -113,9 +116,12 @@ for form in has wide; do # as ASCII and as UTF-16
     bad "another computer's directories ($form)" "openfsd-vrc.dll $form:/home/runner/work/x.c" "home directory"
     bad "a Windows computer's directories ($form)" "openfsd-vrc.dll $form:C:\\\\Users\\\\someone\\\\x.cs" "home directory"
     bad "a test build ($form)" "openfsd-vrc.dll $form:never publish this file" "a test build"
+    bad "a WAV file for a microphone ($form)" "openfsd-vrc.test.dll $form:TEST BUILD, never publish this file: a WAV file" "a test build"
 done
-dotnet=("licenses/openfsd.txt licence" "licenses/Harmony.txt licence" "licenses/monocypher.txt licence")
-native=("$mine" "LICENSE-MinHook.txt licence" "LICENSE-Monocypher.txt licence")
+bad "a test module" "test/Openfsd.Vatsys.Test.dll" "a test module"
+dotnet=("licenses/openfsd.txt licence" "licenses/Harmony.txt licence" "licenses/monocypher.txt licence"
+    "licenses/opus.txt licence" "licenses/miniaudio.txt licence")
+native=("$mine" "LICENSE-MinHook.txt licence" "${inside[@]}")
 ship vrc "openfsd-vrc.exe" "${dotnet[@]}" "${native[@]}"
 ok "every licence text the builds add" build vrc
 hooks="openfsd-vrc.dll has:MH_ERROR_ALREADY_INITIALIZED" glue="Openfsd.Adapter.vrc.dll has:HarmonyLib"
@@ -135,6 +141,11 @@ lacks Harmony "$glue" "$mine" "licenses/Harmony.txt text"
 lacks Monocypher "openfsd_adapter.dll" "${dotnet[@]:0:2}"
 lacks Monocypher "openfsd_adapter.dll" "${native[@]:0:2}"
 lacks Monocypher "openfsd-vrc.dll has:openfsd-adapter v1.0.1" "$mine"
+lacks Opus "openfsd_adapter.dll" "${dotnet[@]:0:3}"
+lacks Opus "openfsd_adapter.dll" "${native[@]:0:3}"
+lacks Opus "openfsd-vrc.dll has:libopus 1.6.1" "$mine"
+lacks miniaudio "openfsd_adapter.dll" "${dotnet[@]:0:4}"
+lacks miniaudio "openfsd_adapter.dll" "${native[@]:0:4}"
 bad "Harmony under its makers' name" "0Harmony.dll" "not a file an adapter ships"
 if [ -f "$harmony" ]; then
     ship vrc "openfsd-vrc.exe" "Openfsd.Harmony.dll harmony" "$mine"

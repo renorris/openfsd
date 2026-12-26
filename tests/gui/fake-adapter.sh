@@ -16,6 +16,9 @@
 #   wrong        the server refuses the account
 #   prepare      a program of the client's own is open for three seconds first, then as run
 #   prepare-no   the same, but then exit code 3
+# FAKE_DIR/<id>.voice: what it says about voice while online, the word and,
+# after a space, what is wrong. Version 1 is from before voice: it refuses
+# --voice, as every adapter does with an option it does not know.
 # It writes its command line to FAKE_DIR/<id>.args and "password" or "none"
 # to FAKE_DIR/<id>.pw: whether it was given one, never the password.
 set -u
@@ -31,6 +34,9 @@ while [ $# -gt 0 ]; do
     --state) state=$2; shift ;;
     --cid) cid=$2; shift ;;
     --join | --name | --network | --p2p | --p2p-group | --client | --hold) shift ;;
+    --voice)
+        case $version in 1.*) echo "fake adapter: unknown option $1" >&2; exit 2 ;; esac
+        shift ;;
     --password-stdin | --headless | --no-dialogs) ;;
     --) break ;;
     *) echo "fake adapter: unknown option $1" >&2; exit 2 ;;
@@ -40,8 +46,10 @@ done
 IFS= read -r pw || pw=
 if [ -n "$pw" ]; then echo password; else echo none; fi >"$dir/$id.pw"
 pw=
+voice=off voice_error=
 say() {
-    printf '{"client_connected":%s,"online":%s,"reconnecting":false,"callsign":"%s","stopped":%s,"error":"%s"}' "$@" \
+    printf '{"client_connected":%s,"online":%s,"reconnecting":false,"callsign":"%s","stopped":%s,"error":"%s","voice":"%s","voice_error":"%s"}' \
+        "$@" "$voice" "$voice_error" \
         >"$state/status.json.new" && mv -f "$state/status.json.new" "$state/status.json"
 }
 mode=run
@@ -79,6 +87,9 @@ prepare*)
 esac
 say false false "" false ""
 sleep 1
+if [ -f "$dir/$id.voice" ]; then
+    read -r voice voice_error <"$dir/$id.voice" || true
+fi
 i=0
 while [ ! -f "$dir/$id.close" ] && [ $i -lt 120 ]; do
     if [ "$mode" = open ]; then say false false "" false ""; else say true true "TST$cid" false ""; fi

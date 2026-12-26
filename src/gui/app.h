@@ -36,6 +36,7 @@ typedef struct {
     int pw_stdin;        /* ... or from the first line of stdin */
     /* the launcher */
     int programs;        /* open on updates and adapters */
+    int voice;           /* open on the voice page */
     int show_all;        /* --all-clients: also those that are not here */
     greq req;            /* --url LINK, --launch ID: what this start is for */
     /* the sign-in check */

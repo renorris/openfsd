@@ -6,7 +6,8 @@
  *
  *   - the launcher (ui_launcher.c): the saved networks and their accounts,
  *     what to start on each (the user's pilot and controller clients, a map
- *     window), joining a network from a link, updates and adapters;
+ *     window), joining a network from a link, the settings for voice
+ *     (ui_voice.c), updates and adapters;
  *   - a map window (ui_map.c): one session on one network: the traffic
  *     map, the traffic list, the selected aircraft and its flight plan,
  *     chat and the log.
@@ -29,6 +30,7 @@
 #include "gui/nk.h"
 #include "gui/session.h"
 #include "gui/settings.h"
+#include "gui/voiceset.h"
 #include "gui/widgets.h"
 
 /* ==== the map window ==================================================================== */
@@ -110,7 +112,7 @@ enum { GUI_MAP_NONE = 0, GUI_MAP_STARTING, GUI_MAP_CONNECTING, GUI_MAP_ONLINE, G
        GUI_MAP_FAILED };
 /* Whether the selected network's account works. */
 enum { GUI_SIGN_NONE = 0, GUI_SIGN_CHECKING, GUI_SIGN_OK, GUI_SIGN_FAILED };
-enum { GUI_PAGE_NET = 0, GUI_PAGE_PROGRAMS, GUI_PAGE_JOIN };
+enum { GUI_PAGE_NET = 0, GUI_PAGE_VOICE, GUI_PAGE_PROGRAMS, GUI_PAGE_JOIN };
 /* What a clicked join link asks (request.h). */
 enum { GUI_JOIN_NEW = 0, GUI_JOIN_MOVED, GUI_JOIN_BAD, GUI_JOIN_FULL };
 #define GUI_NETS 16
@@ -180,6 +182,22 @@ typedef struct {
     char req_id[16];
 } gui_programs;
 
+/* The voice page: the settings, and how a test goes (voiceset.h). */
+enum {
+    GUI_VREQ_NONE = 0,
+    GUI_VREQ_SET,       /* `set` is what the user wants now */
+    GUI_VREQ_TEST,      /* req_test: GVO_TEST_*, NONE to stop */
+    GUI_VREQ_LEARN,     /* wait for a key to add */
+    GUI_VREQ_LEARN_NO
+};
+typedef struct {
+    const gvo_view *v;  /* NULL: no page (out of memory) */
+    int os;             /* GVO_WINDOWS.. */
+    voice_conf set;
+    int request;        /* GUI_VREQ_* */
+    int req_test;
+} gui_voice;
+
 typedef struct {
     gui_fonts f;
     gui_form form;
@@ -187,6 +205,7 @@ typedef struct {
     gui_launcher launch;
     gui_update upd;
     gui_programs prog;
+    gui_voice voice;
     char form_error[160];
     int settings_open; /* the network's connection settings are unfolded */
     int account_open;  /* ... and its account */
@@ -204,5 +223,15 @@ void gui_map_label(const char *cid, char out[V2_LABEL_MAX + 1u]);
 void gui_launcher_init(gui_lwin *g);
 void gui_launcher_free(gui_lwin *g);
 void gui_launcher_draw(gui_lwin *g, struct nk_context *ctx, float w, float h);
+
+/* What the launcher's pages share. */
+#define GUI_LABEL_W 0.26f /* the part of a row for its label */
+/* A field's label on the left of a two-column row; the caller adds the field. */
+void gui_field_row(gui_lwin *g, struct nk_context *ctx, const char *label);
+/* A note under a field, in the field's column. */
+void gui_field_note(gui_lwin *g, struct nk_context *ctx, const char *z, struct nk_color c);
+void gui_separator(struct nk_context *ctx);
+void gui_section(gui_lwin *g, struct nk_context *ctx, const char *title);
+void gui_voice_draw(gui_lwin *g, struct nk_context *ctx); /* ui_voice.c */
 
 #endif

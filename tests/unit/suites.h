@@ -83,6 +83,7 @@
     X(audio)        \
     X(aead_many)    \
     X(voice_conf)   \
+    X(gui_voice)    \
     X(codec)        \
     X(adapter)          \
     X(adapter_voice)    \

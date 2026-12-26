@@ -73,11 +73,15 @@ static void test_channels(void)
     T_ASSERT(gup_on_channel(GUP_DEV, "v2.0.0-dev.3", 1));
     T_ASSERT(gup_on_channel(GUP_DEV, "v2.0.0", 0));
     T_ASSERT(!gup_on_channel(GUP_DEV, "v1.0-beta.9", 1)); /* not a version */
+    T_ASSERT(!gup_on_channel(GUP_DEV, "terrain-1", 1));
+    T_ASSERT(!gup_on_channel(GUP_STABLE, "terrain-1", 0));
 }
 
 /* A trimmed GitHub release list: newest first by date, not by version. */
 static const char releases[] =
-    "[{\"tag_name\":\"v2.1.0-rc.1.dev.50\",\"prerelease\":true,\"draft\":false,\"assets\":["
+    "[{\"tag_name\":\"terrain-1\",\"prerelease\":true,\"draft\":false,\"assets\":[" /* data for servers */
+    "{\"name\":\"openfsd-terrain.bin.gz\"}]},"
+    "{\"tag_name\":\"v2.1.0-rc.1.dev.50\",\"prerelease\":true,\"draft\":false,\"assets\":["
     "{\"name\":\"openfsd-client-linux-x86_64.manifest\"},{\"name\":\"openfsd-client-linux-x86_64.manifest.sig\"}]},"
     "{\"tag_name\":\"v2.1.0-rc.1\",\"prerelease\":true,\"draft\":false,\"assets\":["
     "{\"name\":\"openfsd-client-linux-x86_64.manifest\"},{\"name\":\"openfsd-client-linux-x86_64.manifest.sig\"}]},"

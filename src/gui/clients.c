@@ -13,6 +13,7 @@
 #include "gui/fetch.h"
 #include "gui/platform.h"
 #include "gui/updater.h"
+#include "voice/conf.h" /* its file's name */
 
 #define LOOK_EVERY_S 10.0
 
@@ -168,7 +169,7 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
     one *k = &c->cl[i];
     gadc_view v;
     gcs_file was;
-    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], cid[16], pw[130], reason[160], network[65];
+    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], voice[GFT_PATH], cid[16], pw[130], reason[160], network[65];
     const char *argv[32];
     size_t m = 0, len;
     plat_proc *p;
@@ -197,6 +198,11 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
     (void)plat_remove(status);
     gadc_view_get(c->ch, i, &v);
     snprintf(cid, sizeof cid, "%lu", (unsigned long)n->cid);
+    /* the settings of the voice page; the adapter follows the file, which may
+       not be there yet: then they are the defaults */
+    if (!gcs_same_release(gadc_version(c->ch), v.installed) ||
+        gft_join(voice, sizeof voice, c->dir, PLAT_SEP VOICE_CONF_FILE, "") != 0)
+        voice[0] = '\0';
     if (gadc_runner() != NULL)
         argv[m++] = gadc_runner();
     argv[m++] = prog;
@@ -204,7 +210,7 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
                   /* adapters released with a client, before the list, have a version
                      with a v and do not know these */
                   v.installed[0] != 'v' ? name : "",
-                  v.installed[0] != 'v' && k->found.found ? k->found.dir : "");
+                  v.installed[0] != 'v' && k->found.found ? k->found.dir : "", voice);
     len = strlen(password);
     memcpy(pw, password, len);
     pw[len] = '\n';
