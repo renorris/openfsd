@@ -282,13 +282,13 @@ one_key() { # WHAT [WEB]
     grep -q 'officially' "$work/screens" || fail "the first screen does not say that the old port is unsupported"
     # the console says it as long as the port is open, and how many use it
     exec 9<>/dev/tcp/127.0.0.1/6809
-    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Port 6809=>q' -- "$CTL" >/dev/null || fail "the console"
     exec 9>&-
-    grep -A3 'Port 6809 is open to classic clients (1' "$work/screens" || { cat "$work/screens"; fail "the console does not say that the old port is open"; }
+    grep 'Port 6809 (officially unsupported) is open.* 1 connected' "$work/screens" || { cat "$work/screens"; fail "the console does not say that the old port is open"; }
     "$CTL" set OPENFSD_FSD_LEGACY=127.0.0.1:6809 >/dev/null 2>&1 || fail "the command to close it"
     ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "the port is still open"
-    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
-    grep -q 'classic clients' "$work/screens" && fail "the console says that the port is open, and it is not"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Running since=>q' -- "$CTL" >/dev/null || fail "the console"
+    grep -q 'Port 6809' "$work/screens" && fail "the console says that the port is open, and it is not"
     quiet go_back
 }
 s_one_key() {

@@ -22,7 +22,7 @@ features that need the new level stay off until the last server has the release 
 | `openfsd --compat` | `HIGHEST LOWEST`: the levels this binary can run at |
 | `/readyz` | `version`, `compat` (this server's highest level); on a cluster member `cluster.level` |
 | `openfsd cluster status` | `level` (the group's), `compat`, `version`, and each member's `compat` and `version` |
-| `openfsdctl status`, the console's Overview | the release, and the group's level |
+| `openfsdctl status`, the console's **This server**, **Details** | the release, and the group's level |
 | metrics | `openfsd_cluster_level`, `openfsd_cluster_halted` |
 
 ### Clusters

@@ -261,7 +261,8 @@ sha256_of() {
 # A random password: 16 characters from [A-Za-z0-9].
 rand_pw() {
     local s
-    s=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 16)
+    # (not "tr </dev/urandom | head": where SIGPIPE is ignored, tr never ends)
+    s=$(head -c 600 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 16)
     printf '%s' "$s"
 }
 
@@ -586,6 +587,11 @@ wrap_() { # COLUMNS TEXT [INDENT] -> WRAP
         [ -n "${cur// /}" ] && WRAP+=("$cur")
     done
 }
+clip_() { # LINES: WRAP has no more than these; "…" says that something is left out
+    [ ${#WRAP[@]} -gt "$1" ] || return 0
+    WRAP=("${WRAP[@]:0:$1}")
+    WRAP[$1 - 1]="${WRAP[$1 - 1]% } $G_ELL"
+}
 wrap_into() { wrap_ "$2" "$3"; eval "$1=(\"\${WRAP[@]}\")"; }
 
 # ---- drawing ---------------------------------------------------------------
@@ -718,6 +724,7 @@ menu_keep() { # after a refresh: stay on the item with KEY, wherever it is now; 
     n=${#M_KEYS[@]}
     for ((i = 0; i < n; i++)); do [ "${M_KEYS[i]}" = "$1" ] && { sel=$i; return; }; done
     ((sel >= n)) && sel=$((n > 0 ? n - 1 : 0))
+    while [ $sel -gt 0 ] && [ "${M_KEYS[sel]:0:2}" = -- ]; do sel=$((sel - 1)); done # it has gone: not on a heading
 }
 ui_menu() {
     local title=$1 intro=${2:-} def=${3:-} sel=0 top=0 i n=${#M_KEYS[@]} k find='' avail end line mark right lw was='' moved=1
@@ -730,7 +737,7 @@ ui_menu() {
             ui_size
             UI_TITLE=$title il=() dl=()
             [ -n "${M_INTRO:-$intro}" ] && { wrap_ "$W" "${M_INTRO:-$intro}"; il=("${WRAP[@]}" ""); }
-            [ -n "${M_DESCS[sel]:-}" ] && { wrap_ $((W - 5)) "${M_DESCS[sel]}"; dl=("${WRAP[@]}"); }
+            [ -n "${M_DESCS[sel]:-}" ] && { wrap_ $((W - 6)) "${M_DESCS[sel]}"; clip_ $((ROWS / 5)); dl=("${WRAP[@]}"); }
             avail=$((ROWS - 8 - ${#il[@]} - ${#dl[@]} - (${#M_HEADER} > 0)))
             if [ $avail -lt 4 ] && [ $avail -lt $n ]; then # a small window: the choices matter more than the words above them
                 k=$((${#il[@]} - (n < 4 ? n : 4) + avail))
@@ -832,7 +839,8 @@ ui_input() {
     while :; do
         if ! ui_behind; then
             ui_size
-            wrap_ "$W" "$text"
+            wrap_ $((W - 2)) "$text"
+            clip_ $((ROWS - 7 - 1 - 3 - 2)) # the field and what is wrong with it are always seen
             UI_TITLE=$title UI_BODY=("${WRAP[@]}" "")
             shown=${val//$'\n'/$G_NL}
             if [ "$secret" = secret ]; then printf -v shown '%*s' ${#val} ''; shown=${shown// /$G_BULLET}; fi
@@ -898,7 +906,7 @@ ui_msg() { # TITLE TEXT [ok|warn|err] [keep]: keep = only Enter closes it (a pas
         [ "${4:-}" = keep ] && UI_HINT="$K_EN when you have it  p print to copy"
         ui_draw
         ui_key
-        case ${4:-}:$KEY in *:resize) ui_msg "$@"; return 0 ;; keep:enter) return 0 ;; keep:p) ui_print ;; keep:*) ;; *) return 0 ;; esac
+        case ${4:-}:$KEY in *:resize) ui_msg "$@"; return 0 ;; keep:enter) return 0 ;; keep:p) mapfile -t VIEW_LINES <<<"$2"; ui_print; ui_msg "$@"; return 0 ;; keep:*) ;; *) return 0 ;; esac
     done
 }
 
@@ -909,6 +917,8 @@ ui_msg() { # TITLE TEXT [ok|warn|err] [keep]: keep = only Enter closes it (a pas
 # Scrolls; long lines are wrapped, "/" finds and "p" prints it all for copying.
 # REFRESH_FN fills VIEW_LINES again ("r", and every SECONDS when given). "end"
 # is for logs: it opens at the end and follows it until the user scrolls up.
+# VIEW_KEYFN (with VIEW_HINT for the footer) gets the keys nothing else is done with; status 0 when it has filled
+# VIEW_LINES anew. It may also change "title". Set both before, and empty them after.
 view_rows() { # VIEW_LINES -> VR (rows on the screen), VI (each row's line)
     local i r
     VR=() VI=()
@@ -938,7 +948,7 @@ ui_view() {
                 [ "$N" -gt "$W" ] && { fit_ "${UI_BODY[i]}" "$W"; UI_BODY[i]=$R; }
                 [ -n "$find" ] && [[ ${UI_BODY[i],,} == *"${find,,}"* ]] && UI_BODY[i]="$C_SEL${UI_BODY[i]//$'\e'\[*([0-9;])m/}$C_0"
             done
-            UI_HINT="esc back  p print to copy"
+            UI_HINT="${VIEW_HINT:+$VIEW_HINT  }esc back  p print to copy"
             [ $n -gt $avail ] && UI_HINT="$K_UD scroll  / find  $UI_HINT"
             [ -n "$refresh" ] && UI_HINT+="  r refresh"
             UI_STEP="$((n > 0 ? top + 1 : 0))-$((top + ${#UI_BODY[@]}))/$n"
@@ -966,6 +976,7 @@ ui_view() {
             ;;
         p) ui_print ;;
         esc | q | left | enter) return 0 ;;
+        *) if [ -n "${VIEW_KEYFN:-}" ] && "$VIEW_KEYFN" "$KEY"; then view_rows; [ "${4:-}" != end ] || follow=1; fi ;;
         esac
         [ "${4:-}" = end ] && ((top >= n - avail)) && follow=1
     done
@@ -990,6 +1001,9 @@ ui_print() { # VIEW_LINES on the plain terminal, each in one piece, to be copied
 # A step is never cut in half: on Ctrl-C, or when the terminal goes away, the
 # running one is finished and the next one is not started (status 1, as when a
 # step fails).
+#
+# S_SAID is the last thing a step that failed said, as a sentence. With S_QUIET=1 the log is not opened: the caller
+# shows it (scr_do).
 steps_reset() { S_LABELS=() S_CMDS=() S_STATE=(); }
 step_add() {
     S_LABELS+=("$1")
@@ -1041,7 +1055,8 @@ steps_run() {
         [ -z "$S_STOP" ] || break
         S_STATE[i]=run S_T0=$SECONDS last=${S_LABELS[i]}
         printf '\n== %s\n' "${S_LABELS[i]}" >>"$RUN_LOG"
-        (trap '' INT HUP; eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null &
+        # (a step that dies must not leave the screen to the shell: that is ours)
+        (trap '' INT HUP; ui_stop() { :; }; eval "${S_CMDS[i]}") >>"$RUN_LOG" 2>&1 </dev/null &
         pid=$!
         while kill -0 "$pid" 2>/dev/null; do
             [ "$S_STOP" = hup ] && break # nobody is there any more: the step ends, then we do
@@ -1058,8 +1073,9 @@ steps_run() {
     S_NOTE='' S_RUNNING=''
     if [ "$S_STOP" = hup ]; then log "the terminal went away during: $last (it was finished; the steps after it were not started)"; exit 130; fi
     if [ $i -lt ${#S_LABELS[@]} ]; then
-        if [ "${S_STATE[i]}" = fail ]; then k="${S_LABELS[i]} failed."; else k="Stopped before: ${S_LABELS[i]}."; fi
+        if [ "${S_STATE[i]}" = fail ]; then k="${S_LABELS[i]} failed." S_SAID=$(step_said); else k="Stopped before: ${S_LABELS[i]}." S_SAID=$k; fi
         log "$k"
+        [ "${S_QUIET:-0}" = 0 ] || return 1
         mapfile -t VIEW_LINES < <(tail -n 200 "$RUN_LOG")
         VIEW_LINES+=("" "Log: $RUN_LOG")
         ui_view "$C_ERR$G_NO $k$C_0" "" "" end
@@ -1068,6 +1084,14 @@ steps_run() {
     LOG_KEEP=$keep
     steps_draw "$title" "$intro" -1 0
     return 0
+}
+step_said() { # the last thing the last step said, as a sentence
+    local l
+    l=$(awk '/^== /{l=""; next} NF{l=$0} END{print l}' "$RUN_LOG" | sed -E $'s/\e\\[[0-9;]*m//g; s/^[0-9]{4}-[0-9-]+T[0-9:]+ //; s/^(error|openfsd [a-z]+): //')
+    [ -n "$l" ] || return 0
+    case $l in openfsd*) ;; *) l=${l^} ;; esac # its name is written small
+    case $l in *[.!?]) ;; *) l+=. ;; esac
+    printf '%s' "$l"
 }
 steps_run_plain() { # without a screen: one line for each step
     local i rc keep=${LOG_KEEP:-0}
@@ -3267,8 +3291,9 @@ rollback_try() {
     why=$HEALTH
     [ "$(bin_version)" != "$cur" ] || return 1 # it was refused, nothing has changed
     [ $was = 1 ] || { log "openfsd $(bin_version) does not work here either ($why). See: sudo openfsdctl status"; return 1; }
-    log "openfsd $(bin_version) does not work here ($why): going back to $cur"
-    if rollback_binary; then log "openfsd $cur runs again"; else log "openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"; fi
+    why="openfsd $(bin_version) does not work here ($why)"
+    log "$why: going back to $cur"
+    if rollback_binary; then log "$why. openfsd $cur runs again"; else log "$why, and openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"; fi
     return 1
 }
 cmd_rollback() { # [--yes]
@@ -3481,9 +3506,10 @@ cmd_auto_update() {
 # curl's stdin (never on a command line). Results: API_CODE and API_BODY.
 # ----------------------------------------------------------------------------
 
-API_TOKEN='' API_REFRESH='' API_EXP=0 API_NODE='' API_CID=''
+API_TOKEN='' API_REFRESH='' API_EXP=0 API_NODE='' API_CID='' API_RATING='' API_NAME=''
 api_raw() { # METHOD PATH [JSON]
     local m=$1 p=$2 body=${3:-} cfg base out
+    API_CODE=000 API_BODY=''
     if [ -z "$API_NODE" ]; then base=$(http_base) || return 1; else base=$(fleet_fact "$API_NODE" http_base); fi
     cfg="url = $(curlq "$base$p")"$'\n'"request = $(curlq "$m")"$'\n'
     cfg+="header = \"Content-Type: application/json\""$'\n'
@@ -3499,7 +3525,29 @@ api_raw() { # METHOD PATH [JSON]
     API_BODY=${out%$'\n'*}
     [ "$API_CODE" -ge 200 ] 2>/dev/null && [ "$API_CODE" -lt 300 ]
 }
-api_err() { printf '%s' "$API_BODY" | jq -r '.err // empty' 2>/dev/null || printf 'HTTP %s' "$API_CODE"; }
+api_err() { # why the last call did not work, for people
+    local e
+    e=$(jq -r '.err // empty' <<<"$API_BODY" 2>/dev/null)
+    case $API_CODE:$e in
+    2*) ;;
+    401:*CID*) echo "Wrong CID or password." ;;
+    401:*) echo "You are not signed in any more, so nothing was changed." ;;
+    403:forbidden) echo "This account may not do that${API_CID:+: you are signed in as CID $API_CID$([ -z "$API_RATING" ] || echo " ($(rating_name "$API_RATING"))")}." ;;
+    403:*suspended*) echo "This account is suspended or inactive, so it cannot sign in." ;;
+    403:*"higher than your own"*) echo "Nobody can give a higher rating than their own." ;;
+    403:*"equal or higher"*) echo "Only an administrator can do that to somebody with the same rating or a higher one." ;;
+    400:*"delete yourself"*) echo "Nobody can delete the account they are signed in with." ;;
+    400:*"too long"*) echo "That is too long." ;;
+    400:*"not allowed"*) echo "The server does not take this value: a ':' or another character in it is not allowed here." ;;
+    404:*allsign*) echo "They are not online any more." ;;
+    404:*) echo "That is not there any more." ;;
+    429:*) echo "Too many attempts. Wait a minute, then try again." ;;
+    503:*) echo "The server is busy, or its database does not answer. Try again in a moment.${e:+ ($e)}" ;;
+    [1-9]*:?*) echo "The server says: $e." ;;
+    [1-9]*) echo "The server answered with an error ($API_CODE). The logs may say more." ;;
+    *) echo "The server does not answer, so nothing was changed." ;;
+    esac
+}
 
 api_login() { # CID PASSWORD
     local tok=$API_TOKEN
@@ -3513,7 +3561,8 @@ api_login() { # CID PASSWORD
     API_EXP=$(($(now) + 840))
     API_CID=$1
 }
-api() { # METHOD PATH [JSON]: refreshes the access token when it is due
+api_forget() { API_TOKEN='' API_REFRESH='' API_RATING='' API_NAME=''; } # signed out here; the CID stays as the next default
+api_call() { # METHOD PATH [JSON]: refreshes the access token when it is due
     if [ -n "$API_REFRESH" ] && [ "$(now)" -ge "$API_EXP" ]; then
         local t=$API_TOKEN
         API_TOKEN=''
@@ -3524,6 +3573,13 @@ api() { # METHOD PATH [JSON]: refreshes the access token when it is due
             API_TOKEN=$t
         fi
     fi
+    api_raw "$@"
+}
+api() { # METHOD PATH [JSON]: in the console, a sign-in that has expired is asked for again, and the call is made again
+    api_call "$@" && return 0
+    [ "$API_CODE" = 401 ] && [ "${UI_ACTIVE:-0}" = 1 ] && [ -n "$API_TOKEN" ] || return 1
+    api_forget
+    need_api "Your sign-in is not valid any more (it expired, the password was changed, or everyone was signed out)." || { API_CODE=401 API_BODY=''; return 1; }
     api_raw "$@"
 }
 
@@ -4206,8 +4262,8 @@ catalog() {
 OPENFSD_V2_PUBLIC_HOST|Network|host|Public address|The name or IP address clients connect to; it is part of the join link.|this machine's address
 OPENFSD_V2_LISTEN|Network|addr|Client port (encrypted)|Where the openfsd client connects (UDP). off: nobody can.|0.0.0.0:6810
 OPENFSD_HTTP_ADDR|Network|addr|Website address and port|Website and API. 127.0.0.1:8000: only for a reverse proxy on this machine.|:8000
-OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD listen address (officially unsupported)|Plaintext FSD for unmodified clients. Officially unsupported: unencrypted, no help with it, and it may go away in any release (docs/v2-server.md). 127.0.0.1:6809: this machine only, the default of a new server. 0.0.0.0:6809: everyone, the default after moving from an older openfsd, until your users have changed over. off: nobody. Several addresses with commas between them.|127.0.0.1:6809
-OPENFSD_FSD_ADDR|Network|addr|Classic FSD address (old name)|The same as the classic FSD listen address, officially unsupported like it; kept for older setups.|
+OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD (officially unsupported)|Plaintext FSD for unmodified clients. Officially unsupported: unencrypted, no help with it, and it may go away in any release (docs/v2-server.md). 127.0.0.1:6809: this machine only, the default of a new server. 0.0.0.0:6809: everyone, the default after moving from an older openfsd, until your users have changed over. off: nobody. Several addresses with commas between them.|127.0.0.1:6809
+OPENFSD_FSD_ADDR|Network|addr|Classic FSD, old name (officially unsupported)|The same as the classic FSD listen address, officially unsupported like it; kept for older setups.|
 OPENFSD_TRUSTED_PROXY|Network|ip|Trusted reverse proxy|The address of a reverse proxy whose X-Forwarded-For is believed (127.0.0.1 with HTTPS through Caddy).|
 OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (not yet reviewed by outside security experts).|off
 OPENFSD_P2P_RANGE_NM|Network|num:0.5-50|Peer-to-peer range (nm)|Pilots closer than this may peer.|5
@@ -4455,46 +4511,113 @@ cmd_logs() { # [-f] [-n N]
 }
 
 cmd_backup() { # [FILE]
-    local f=${1:-} out=''
+    local f=${1:-} out='' db
     case $f in "" | "$DATA"/*) ;; -*) bad_use "unknown option: $f" ;; *) out=$f f='' ;; esac
+    if in_cluster; then db=$(cluster_dir)/store.db; else db=$(db_sqlite_path) || die "this server's database is PostgreSQL: back it up with its own tools (pg_dump)"; fi
     as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA/backups"
     if [ -n "$out" ]; then
         # made in our own folder, then moved: a folder that is not ours keeps its owner and rights
         [ -d "$(dirname -- "$out")" ] || die "there is no folder $(dirname -- "$out")"
         f=$DATA/backups/.out.$$
     fi
-    if in_cluster; then
-        f=${f:-$DATA/backups/openfsd-cluster-$(date +%Y%m%d-%H%M%S).db}
-        as_svc "$BIN" backup --db "$(cluster_dir)/store.db" "$f"
-    else
-        f=${f:-$DATA/backups/openfsd-$(date +%Y%m%d-%H%M%S).db}
-        as_svc "$BIN" backup --db "$(env_or OPENFSD_DB "$DATA/openfsd.db")" "$f"
-    fi >/dev/null || return 1
-    if [ -n "$out" ]; then { as_root install -m 0600 "$f" "$out" && as_root rm -f "$f"; } || return 1; f=$out; fi
+    f=${f:-$DATA/backups/openfsd-$(in_cluster && echo cluster-)$(date +%Y%m%d-%H%M%S).db}
+    if ! as_svc "$BIN" backup --db "$db" "$f" >/dev/null; then
+        as_root rm -f "$f" # half a copy is none
+        return 1
+    fi
+    if [ -n "$out" ]; then
+        if ! as_root install -m 0600 "$f" "$out"; then as_root rm -f "$f"; return 1; fi
+        as_root rm -f "$f"
+        f=$out
+    fi
     log "backup: $f"
 }
-cmd_backups() { as_root sh -c "ls -1t '$DATA/backups'/*.db 2>/dev/null" | while read -r f; do
-    printf '%s\t%s\t%s\n' "$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$(du -h "$f" 2>/dev/null | cut -f1)" "$f"
-done; }
+backup_dirs() { # our own folder, and the one the server writes its regular copies to
+    local d
+    d=$(env_or OPENFSD_BACKUP_DIR "$DATA/backups")
+    printf '%s\n' "$DATA/backups"
+    [ "${d%/}" = "$DATA/backups" ] || printf '%s\n' "${d%/}"
+}
+# backup_list: the copies of the database there are, newest first, one a line: SECONDS SINCE 1970, BYTES, PATH, WORDS
+# (tab-separated). When it was made comes from its name: a copy that was brought back from elsewhere has a new date.
+backup_list() {
+    local d t s f
+    { while IFS='' read -r d; do as_root sh -c 'stat -c "%Y %s %n" "$1"/*.db 2>/dev/null' sh "$d"; done < <(backup_dirs)
+      # what is left of a restore or an update that went wrong
+      d=$(db_sqlite_path) && as_root sh -c 'stat -c "%Y %s %n" "$1".before-restore.* "$1".from-* 2>/dev/null' sh "$d" | grep -vE -- '-(wal|shm)$'
+    } | while read -r t s f; do
+        backup_words "$f" "$t"
+        printf '%s\t%s\t%s\t%s\n' "$T" "$s" "$f" "$R"
+    done | sort -rn
+}
+backup_words() { # FILE SECONDS -> R: what kind of copy it is; T: when it was made
+    local n=${1##*/}
+    T=$2 R=$n
+    if [[ $n =~ ([0-9]{4})([0-9]{2})([0-9]{2})[T-]([0-9]{2})([0-9]{2})([0-9]{2})(Z?)(\.db)?$ ]]; then
+        T=$(epoch "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}${BASH_REMATCH[7]}") || T=$2
+        case $n in
+        openfsd.db.*) R="kept aside by a restore or an update" ;;
+        openfsd-*Z.db) R="scheduled" ;;
+        openfsd-cluster-*) R="by hand (the group's data)" ;;
+        openfsd-*) R="by hand" ;;
+        before-restore-*) R="before a restore" ;;
+        pre-update-*) R=${n#pre-update-} R="before the update from ${R%-*-*.db}" ;;
+        esac
+    fi
+}
+size_() { # BYTES -> R
+    if [ "$1" -lt 1024000 ]; then R="$((($1 + 1023) / 1024)) KB"; elif [ "$1" -lt 1048576000 ]; then R="$(($1 / 1048576)).$(($1 % 1048576 * 10 / 1048576)) MB"
+    else R="$(($1 / 1073741824)).$(($1 % 1073741824 / 1024 * 10 / 1048576)) GB"; fi
+}
+cmd_backups() { # one a line, newest first: DATE, SIZE, FILE, KIND
+    local t s f w n=0
+    while IFS=$'\t' read -r t s f w; do
+        size_ "$s"
+        printf '%s\t%s\t%s\t%s\n' "$(date -d "@$t" '+%Y-%m-%d %H:%M' 2>/dev/null)" "$R" "$f" "$w"
+        n=1
+    done < <(backup_list)
+    [ $n = 1 ] || [ ! -t 1 ] || echo "There is no backup yet. To make one: sudo openfsdctl backup"
+}
 
 # restore FILE: replace the database with a backup (single server only).
+# Status 0 means that the server runs with it. Otherwise it runs with the data it had before, as far as that is possible.
 cmd_restore() {
-    local f=$1 db kept rc
+    local f=$1 db kept copy bad why stamp
     in_cluster && die "a cluster member is restored by seeding a new group (docs/runbook.md)"
+    db=$(db_sqlite_path) || die "this server's database is PostgreSQL: restore it with its own tools (pg_restore)"
     case $f in */*) ;; *) as_root test -f "$f" || f=$DATA/backups/$f ;; esac
     as_root test -f "$f" || die "there is no backup $1. 'openfsdctl backups' lists them"
-    as_root "$BIN" backup --check "$f" >&2 || die "$f is damaged, or not a database"
-    as_root grep -aq password_hash "$f" || die "$f is not a database of openfsd"
-    ask_first "Replace the database with $(basename "$f")? Everyone is disconnected, and changes since then are lost."
-    db=$(env_or OPENFSD_DB "$DATA/openfsd.db")
-    cmd_backup "$DATA/backups/before-restore-$(date +%Y%m%d-%H%M%S).db" || true
+    as_root "$BIN" backup --check "$f" >&2 || die "$(basename "$f") is damaged, or not a database. Nothing was changed"
+    as_root grep -aq password_hash "$f" || die "$(basename "$f") is not a database of openfsd. Nothing was changed"
+    ask_first "Replace the database with $(basename "$f")? Everyone is disconnected, and what changed since then is lost: new accounts, passwords, ratings, flight plans, the server's name and welcome message."
+    stamp=$(date +%Y%m%d-%H%M%S)
+    copy=$DATA/backups/before-restore-$stamp.db
+    cmd_backup "$copy" || copy='' # a damaged database cannot be copied; then its file is kept as it is
     svc stop
-    kept=$db.before-restore.$(date +%Y%m%d-%H%M%S)
-    root_fn db_replace "$db" "$f" "$kept"
-    rc=$?
-    [ $rc = 0 ] && log "the database as it was before is kept: $kept"
-    svc start
-    wait_healthy 90 && return $rc
+    kept=$db.before-restore.$stamp
+    if ! root_fn db_replace "$db" "$f" "$kept"; then
+        svc start 2>/dev/null
+        wait_healthy 90 || true
+        log "nothing was restored: the backup could not be put in place (is the disk full?). The server has the data it had before"
+        return 1
+    fi
+    svc start 2>/dev/null
+    if ! wait_healthy 90; then
+        why=${HEALTH#it does not start: } bad=$db.unused.$stamp
+        log "the server is not well with this backup ($why): putting the data from before back"
+        svc stop
+        root_fn db_putback "$db" "$kept" "$bad" && as_root rm -f "$bad" "$bad-wal" "$bad-shm"
+        svc start 2>/dev/null
+        if wait_healthy 90; then log "nothing was restored: the server does not run with this backup ($why). It runs again with the data it had before"
+        else log "nothing was restored: the server did not run with this backup ($why), and it does not run with the data it had before either: ${HEALTH#it does not start: }"; fi
+        return 1
+    fi
+    if [ -n "$copy" ]; then
+        as_root rm -f "$kept" "$kept-wal" "$kept-shm" # the copy in the backups has the same data
+        as_root sh -c "ls -1t '$DATA/backups'/before-restore-*.db 2>/dev/null | tail -n +4 | xargs -r rm -f"
+        kept=$copy
+    fi
+    log "restored: the server runs with the data of $(basename "$f"). The data from before is kept as $kept"
 }
 
 cmd_uninstall() { # [--purge]
@@ -5508,39 +5631,11 @@ cmd_setup() { # the interactive setup on an installed node
 
 # ----------------------------------------------------------------------------
 # The console
+#
+# Every screen that shows a list keeps the bar on what was chosen last. A
+# small change is confirmed in the next screen's first line (NOTE); something
+# that restarts the server or can fail half way runs as a step (scr_do).
 # ----------------------------------------------------------------------------
-
-# While classic clients can connect from the network: one line for the console's first screen
-old_port_note() {
-    local ports n
-    ports=$(fsd_public_ports | paste -sd, -)
-    [ -n "$ports" ] || return 0
-    n=$(curl -s -m 2 -H @<(printf 'Authorization: Bearer %s\n' "$(env_or OPENFSD_METRICS_TOKEN "")") "$(http_base)/metrics" 2>/dev/null | sed -n 's/^openfsd_fsd_connections \([0-9]*\).*/\1/p')
-    printf 'Port %s is open to classic clients%s. That is officially unsupported: unencrypted, and it may go away in any release. Close it: %s' \
-        "$ports" "${n:+ ($n connected now)}" "sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
-}
-hdr_refresh() {
-    local net me st
-    net=$(fleet_network)
-    me=$(fleet_self)
-    HDR_CONTEXT="${net:+$net · }${me:-$(hostname -s)}"
-    if health; then st="${C_OK}${G_DOT} running${C_0}"; else st="${C_ERR}${G_DOT} ${HEALTH:0:30}${C_0}"; fi
-    HDR_STATUS="$st  ${C_D}$(bin_version)${C_0}"
-}
-
-# Sign in for the API screens (once per console session).
-need_api() {
-    [ -n "$API_TOKEN" ] && return 0
-    local cid
-    ui_input "Sign in" "The users, clients and settings screens act as an administrator or supervisor on the website. Your CID:" "${API_CID:-1}" "" || return 1
-    cid=$REPLY
-    case $cid in "" | *[!0-9]*) ui_msg "Sign in" "A CID is a number." err; return 1 ;; esac
-    ui_input "Sign in" "Password for CID $cid:" "" secret || return 1
-    if ! api_login "$cid" "$REPLY"; then
-        ui_msg "Sign in failed" "$(api_err)" err
-        return 1
-    fi
-}
 
 busy() { # MESSAGE: a one-line "working" screen
     UI_TITLE=${UI_TITLE:-}
@@ -5548,313 +5643,1010 @@ busy() { # MESSAGE: a one-line "working" screen
     UI_HINT=''
     ui_draw
 }
+NOTE=''
+say_ok() { NOTE="$C_OK$G_OK$C_0 $1"$'\n'; } # shown once, above the next menu
+crumb() { local IFS=$'\n' s; s="$*"; printf '%s' "${s//$'\n'/ $G_ARROW }"; } # A B C -> "A › B › C"
 
-# ---- overview ----------------------------------------------------------------
-
-scr_overview_build() {
-    local k v n=0 j
-    VIEW_LINES=()
-    local -A F=()
-    while IFS='=' read -r k v; do F[$k]=$v; done < <(cmd_facts 2>/dev/null)
-    VIEW_LINES+=("${C_B}This server${C_0}")
-    VIEW_LINES+=("  Status        $([ "${F[healthy]:-0}" = 1 ] && echo "${C_OK}${G_DOT} healthy${C_0}" || echo "${C_ERR}${G_DOT} ${F[health]:-down}${C_0}")   since ${F[since]:-?}")
-    VIEW_LINES+=("  Version       ${F[version]:-?}$([ -n "${F[previous_version]:-}" ] && echo "   ${C_D}(previous ${F[previous_version]}, kept for rollback)${C_0}")")
-    VIEW_LINES+=("  Role          ${F[role]:-all}$([ -n "${F[cluster_id]:-}" ] && echo ", member ${F[cluster_node]} of group ${F[cluster_id]} (leader ${F[cluster_leader]:-?}, $([ "${F[cluster_writable]:-}" = true ] && echo writable || echo read-only))")")
-    [ -n "${F[cluster_level]:-}" ] && VIEW_LINES+=("  Level         compatibility level ${F[cluster_level]} (this release supports up to ${F[compat]:-1})")
-    [ -n "${F[cluster_halted]:-}" ] && VIEW_LINES+=("                ${C_ERR}${G_DOT} stopped: ${F[cluster_halted]}${C_0}")
-    VIEW_LINES+=("  Clients       ${F[fsd_clients]:-0} online   ${C_D}v2 sessions here ${F[sessions]:-0}${C_0}")
-    VIEW_LINES+=("  Join link     ${F[join_link]:-?}")
-    VIEW_LINES+=("  Machine       ${F[os]:-?}, ${F[arch]:-?}, load ${F[load]:-?}, ${F[mem_free_mb]:-?} MB free, disk ${F[disk_free_mb]:-?} MB free")
-    VIEW_LINES+=("  Clock synced  ${F[clock_synced]:-unknown}")
-    VIEW_LINES+=("  Updates       ${F[auto_update]:-on} (${F[channel]:-stable})   ${C_D}${F[update_status]:-not checked yet}${C_0}")
-    [ -n "${F[update_available]:-}" ] && VIEW_LINES+=("                ${C_WARN}${G_DOT} openfsd ${F[update_available]} is available${C_0} (Updates)")
-    n=$(fleet_count 2>/dev/null)
-    if [ "${n:-0}" -gt 1 ]; then
-        VIEW_LINES+=("" "${C_B}Network${C_0} ($n servers)")
-        fleet_refresh
-        local name ssh role host
-        while IFS=$'\t' read -r name ssh role host _; do
-            local h ver cl
-            if [ "$(fleet_fact "$name" unreachable)" = 1 ]; then
-                h="${C_ERR}${G_DOT} unreachable${C_0}"
-            elif [ "$(fleet_fact "$name" healthy)" = 1 ]; then h="${C_OK}${G_DOT} healthy${C_0}"; else h="${C_WARN}${G_DOT} $(fleet_fact "$name" health)${C_0}"; fi
-            ver=$(fleet_fact "$name" version)
-            cl=$(fleet_fact "$name" fsd_clients)
-            VIEW_LINES+=("  $(fit "$name" 16) $(fit "$role" 8) $(fit "$ver" 22) $(fit "${cl:-0} clients" 12) $h")
-        done < <(fleet_nodes)
-    fi
-    j=$(curl -s -m 3 "$(http_base)/api/v1/online" 2>/dev/null)
-    if [ -n "$j" ]; then
-        VIEW_LINES+=("" "${C_B}Online now${C_0}")
-        while IFS='' read -r v; do VIEW_LINES+=("  $v"); done < <(printf '%s' "$j" | jq -r '.clients | group_by(.kind)[] | "\(.[0].kind)s: \(length)"' 2>/dev/null)
-    fi
+# While classic clients can connect from the network: one line for the console and after a move
+old_port_note() {
+    local ports n
+    ports=$(fsd_public_ports | paste -sd, -)
+    [ -n "$ports" ] || return 0
+    n=$(old_port_users)
+    printf 'Port %s is open to classic clients%s. That is officially unsupported: unencrypted, and it may go away in any release. Close it: %s' \
+        "$ports" "${n:+ ($n connected now)}" "sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
 }
-scr_overview() { busy "Looking at the servers…"; scr_overview_build; ui_view "Overview" scr_overview_build 10; }
+old_port_users() { curl -s -m 2 -H @<(printf 'Authorization: Bearer %s\n' "$(env_or OPENFSD_METRICS_TOKEN "")") "$(http_base)/metrics" 2>/dev/null | sed -n 's/^openfsd_fsd_connections \([0-9]*\).*/\1/p'; }
 
-# ---- clients online ------------------------------------------------------------
+hdr_refresh() { srv_state; H_VERSION=$(bin_version); hdr_set; }
+hdr_set() { # from the last srv_state: one word, the sentence is on Home
+    local c=$C_OK w=$ST_WORD net me
+    case $ST_KIND in warn) c=$C_WARN ;; err) c=$C_ERR ;; esac
+    case $w in "running, "*) w="needs attention" ;; esac
+    net=$(fleet_network) me=$(fleet_self)
+    HDR_CONTEXT="${net:+$net $G_ARROW }${me:-$(hostname -s)}"
+    HDR_STATUS="$c$G_DOT $w$C_0  $C_D${H_VERSION:-}$C_0"
+}
 
-scr_clients_fill() {
+# online_look: ON_ALL people and simulated aircraft, ON_DEMO of them simulated, ON_OLD on classic clients (officially
+# unsupported). Status 1, and ON_ALL empty, when the server does not answer.
+online_look() {
     local j
+    ON_ALL='' ON_DEMO=0 ON_OLD=0
+    j=$(curl -s -m 3 "$(http_base)/api/v1/online" 2>/dev/null) || return 1
+    read -r ON_ALL ON_DEMO ON_OLD < <(jq -r '.clients | "\(length) \(map(select(.client == "openfsd demo")) | length) \(map(select(.v2 == false)) | length)"' <<<"$j" 2>/dev/null)
+    [ -n "$ON_ALL" ]
+}
+# who_notices: what a restart means for the people online, as a sentence in R (empty: nobody is there)
+who_notices() {
+    local n
+    R=''
+    online_look || return 0
+    n=$((ON_ALL - ON_DEMO))
+    if [ $n = 0 ]; then R="Nobody is online."; return 0; fi
+    if [ $n = 1 ]; then R="One person is online."; else R="$n people are online."; fi
+    if [ "$ON_OLD" -lt $n ]; then R+=" With the openfsd client they are back by themselves within seconds."; fi
+    if [ "$ON_OLD" -gt 0 ]; then R+=" $ON_OLD on classic clients (officially unsupported) have to connect again by hand."; fi
+}
+
+# scr_do TITLE DONE CMD...: runs a change as one step and says what came of it. DONE is the sentence for when it worked,
+# or a function (one word) that prints it. When it did not work: what the step said last, and how the server is now.
+scr_do() {
+    local title=$1 good=$2 said
+    shift 2
+    steps_reset
+    step_add "$title" "$@"
+    if S_QUIET=1 steps_run "$title"; then
+        hdr_refresh
+        case $good in *' '* | *.) ;; *) good=$("$good") ;; esac
+        ui_msg "$title" "$good" ok
+        return 0
+    fi
+    hdr_refresh
+    said=${S_SAID:-It did not work.}
+    if [ "$ST_KIND" = err ]; then state_text; said+=$'\n\n'"Now: $R"; fi
+    while :; do
+        menu_reset
+        menu_add ok "Back"
+        menu_add log "Show what it did, line by line"
+        ui_menu "$C_ERR$G_NO $title: this did not work$C_0" "$said" ok || return 1
+        [ "$REPLY_KEY" = log ] || return 1
+        mapfile -t VIEW_LINES < <(tail -n 300 "$RUN_LOG")
+        VIEW_LINES+=("" "All of it: $RUN_LOG")
+        ui_view "What it did" "" "" end
+    done
+}
+scr_apply() { local t=$1; shift; scr_do "$t" "Done." "$@"; } # TITLE CMD...
+
+# ---- starting, stopping, signing in ----------------------------------------------
+
+state_text() { # -> R: how the server is, in sentences (from the last srv_state)
+    local since=''
+    [ -z "$ST_SINCE" ] || since=" since $(when "$ST_SINCE")"
+    case $ST_WORD in
+    running) R="Running$since." ;;
+    "running, disk nearly full") R="Running$since, but the disk is nearly full: $ST_WHY." ;;
+    "running, with a problem") case $ST_WHY in
+        "event loop lag"* | "worker queue"* | "output backlog"*) R="Running$since, but overloaded: $ST_WHY. People may see delays." ;;
+        store:*) R="Running$since, but its database is slow or does not answer ($ST_WHY)." ;;
+        *) R="Running$since, with a problem: $ST_WHY." ;;
+        esac ;;
+    stopped) R="Stopped$since. Nobody can connect, and the website is off." ;;
+    "does not start") R="The server does not start: $ST_WHY. Nobody can connect." ;;
+    starting) R="Starting$G_ELL" ;;
+    *) R="${ST_WORD^}$since${ST_WHY:+: $ST_WHY}." ;;
+    esac
+}
+sh_start() { svc start 2>/dev/null; wait_healthy 120; } # wait_healthy says what is wrong, in the server's words
+sh_restart() { cluster_step_down; svc restart 2>/dev/null; wait_healthy 120; }
+sh_stop() { cluster_step_down; svc stop; }
+srv_start() { scr_do "Start the server" "The server runs. People can connect." sh_start; }
+srv_restart() {
+    local t
+    if ! cluster_spare_me; then
+        ui_confirm "Restart all the same?" "Better not now: $CLUSTER_WHY." no "Restart" "Leave it running" || return 1
+    fi
+    who_notices; t=$R
+    ui_confirm "Restart the server?" "${t:-Everybody is disconnected for a few seconds.}" yes "Restart" "Cancel" || return 1
+    scr_do "Restart the server" "The server runs again." sh_restart
+}
+srv_stop() {
+    online_look
+    ui_confirm "Stop the server?" "$([ "${ON_ALL:-0}" -gt "${ON_DEMO:-0}" ] && echo "$((ON_ALL - ON_DEMO)) people are online now and are disconnected. ")Until you start it again nobody can connect, and the website is off. It also starts when this machine is restarted." no "Stop it" "Leave it running" || return 1
+    scr_do "Stop the server" "The server is stopped. To start it again: Home, or sudo openfsdctl start." sh_stop
+}
+
+# need_server TITLE: the server answers; if not, the user is told why and can start it. Status 1: it still does not.
+need_server() {
+    while :; do
+        srv_state
+        [ "$ST_KIND" = err ] || return 0
+        hdr_set
+        state_text
+        ui_confirm "$1" "$R This screen needs the running server." yes "Start the server" "Back" || return 1
+        srv_start || return 1
+    done
+}
+v_cid() { case $1 in "" | *[!0-9]* | ??????????*) echo "A CID is a number. The first administrator has 1."; return 1 ;; esac; }
+
+# need_api [WHY]: signed in, or asked for it until it works. Status 1: the user went back.
+need_api() {
+    local cid=${API_CID:-1} err=${1:-}
+    [ -n "$API_TOKEN" ] && return 0
+    need_server "Sign in" || return 1
+    while :; do
+        ui_input "Sign in" "${err:+$C_WARN$G_WARN$C_0 $err$'\n\n'}Users and the server's name are changed by somebody with an account on this server: a supervisor or an administrator. The first administrator is CID 1; its password was shown when openfsd was installed."$'\n\n'"Your CID:" "$cid" "" v_cid || return 1
+        cid=$REPLY err=''
+        while ui_input "Sign in" "${err:+$C_ERR$G_NO $err$C_0$'\n\n'}Password for CID $cid:" "" secret; do
+            [ -n "$REPLY" ] || { err="Type the password, or go back with esc."; continue; }
+            busy "Signing in$G_ELL"
+            if ! api_login "$cid" "$REPLY"; then
+                err=$(api_err)
+                [ "$API_CODE" != 000 ] || need_server "Sign in" || return 1
+                continue
+            fi
+            # the password was right; who is it?
+            api_raw POST /api/v1/user/load "{\"cid\":$cid}" &&
+                IFS=$'\x1f' read -r API_RATING API_NAME < <(jq -r '.data | [(.network_rating | tostring), ((.first_name // "") + " " + (.last_name // "") | gsub("[[:cntrl:]]"; " ") | sub(" +$"; ""))] | join("\u001f")' <<<"$API_BODY")
+            [ "${API_RATING:-12}" -lt 11 ] || return 0
+            err="CID $cid is $(rating_name "$API_RATING"). This needs a supervisor or an administrator."
+            api_forget
+            break
+        done
+    done
+}
+need_admin() { # TITLE
+    need_api || return 1
+    while [ "${API_RATING:-12}" -lt 12 ]; do
+        ui_confirm "$1" "Only an administrator can change this. You are signed in as $API_NAME (CID $API_CID, $(rating_name "$API_RATING"))." yes "Sign in as somebody else" "Back" || return 1
+        api_forget
+        need_api || return 1
+    done
+}
+item_signout() { menu_add signout "Sign out" "Or sign in as somebody else: the console asks again when it needs to know." "$C_D${API_NAME:0:24} (CID $API_CID)$C_0"; }
+
+# On an edge or a relay the accounts and the name are somewhere else
+at_core() { # TITLE
+    case $(node_role) in edge | relay) ;; *) return 0 ;; esac
+    ui_msg "$1" "This server is $(node_role | sed 's/^edge/an edge/; s/^relay/a relay/') of a network. Accounts, the name and the backups are kept by the network's core server: open the console there (sudo openfsdctl)." warn
+    return 1
+}
+
+# ---- who is online ---------------------------------------------------------------
+
+CL_ROWS=() # one a session: ID CALLSIGN CID NAME KIND WHERE CLIENT (separated by \x1f)
+CL_WAS=''
+scr_clients_fill() { # (was: the item the bar is on, of ui_menu)
+    local j sel_id=${was:-} rows=() r id cs cid name kind where client wn n=0 atc=0 t
+    if j=$(curl -s -m 5 "$(http_base)/api/v1/online" 2>/dev/null) && mapfile -t rows < <(jq -r '
+        .clients | sort_by(.callsign)[] | [.id, .callsign, (.cid | tostring), .name, (if .kind == "atc" then "controller" else .kind end),
+        (if .kind == "atc" then .frequency else "\(.altitude // 0) ft" end), .client] | map(tostring | gsub("[[:cntrl:]]"; " ")) | join("\u001f"), "end"' <<<"$j" 2>/dev/null) && [ "${j:0:1}" = '{' ]; then
+        case $sel_id in c:*) for r in "${CL_ROWS[@]}"; do [ "${r%%$'\x1f'*}" != "${sel_id#c:}" ] || { IFS=$'\x1f' read -r id CL_WAS _ <<<"$r"; }; done ;; *) CL_WAS='' ;; esac
+        CL_ROWS=(); for r in "${rows[@]}"; do [ "$r" = end ] || CL_ROWS+=("$r"); done
+        t=''
+    else
+        t="$C_ERR$G_NO The server does not answer.$C_0 This is who was online before."$'\n' # not "nobody is online"
+        hdr_refresh
+    fi
     menu_reset
     M_REFRESH=scr_clients_fill M_TICK=5
-    j=$(API_TOKEN='' api_raw GET /api/v1/online && printf '%s' "$API_BODY")
-    M_HEADER=$(printf '%-10s %-8s %-24s %-9s %s' CALLSIGN CID NAME KIND WHERE)
-    local cs cid name kind lat lon alt id
-    while IFS=$'\x1f' read -r id cs cid name kind lat lon alt; do
-        menu_add "$id|$cs" "$(printf '%-10s %-8s %-24s %-9s %s' "$cs" "$cid" "${name:0:24}" "$kind" "$lat,$lon ${alt}ft")"
-    done < <(printf '%s' "$j" | jq -r '.clients | sort_by(.callsign)[] | [.id, .callsign, (.cid|tostring), .name, .kind, ((.latitude*100|round)/100|tostring), ((.longitude*100|round)/100|tostring), ((.altitude // 0)|tostring)] | join("\u001f")' 2>/dev/null)
-    [ ${#M_KEYS[@]} = 0 ] && menu_add none "Nobody is online."
-    return 0
+    [ ${#CL_ROWS[@]} = 0 ] || menu_add bc "Message everyone"
+    wn=$((W - 6 - 12 - 9 - 12 - 10)) # a name gets what the others leave (each column is followed by a space)
+    row_ 11 CALLSIGN 8 CID $((wn - 1)) NAME 11 "" 0 ""
+    menu_sep "   $R"
+    for r in "${CL_ROWS[@]}"; do
+        IFS=$'\x1f' read -r id cs cid name kind where client <<<"$r"
+        n=$((n + 1)); [ "$kind" = controller ] && atc=$((atc + 1))
+        row_ 11 "$cs" 8 "$cid" $((wn - 1)) "$name" 11 "$kind" 0 "$where"
+        menu_add "c:$id" "$R"
+    done
+    # the bar is on somebody else now: said until the next key
+    [ -z "$CL_WAS" ] || [[ " ${M_KEYS[*]} " == *" $sel_id "* ]] || t+="$C_WARN$CL_WAS has left.$C_0 "
+    if [ $n = 0 ]; then t+="Nobody is online."; else t+="$n online: $((n - atc)) pilots, $atc controllers. Choose one to send a message or to disconnect."; fi
+    M_INTRO="$NOTE$t"
 }
+v_text() { [ -n "${1// /}" ] || { echo "Type the message first."; return 1; }; [ ${#1} -le 1000 ] || { echo "At most 1000 characters."; return 1; }; }
 scr_clients() {
-    local id cs
+    local def='' next=''
+    need_server "Who is online" || return 0
     while :; do
+        busy "Looking who is online$G_ELL"
         scr_clients_fill
-        ui_menu "Clients online" "Everyone connected now (refreshes every 5 s). Select one to message or disconnect them." || return 0
-        [ "$REPLY_KEY" = none ] && continue
-        id=${REPLY_KEY%%|*} cs=${REPLY_KEY#*|}
-        menu_reset
-        menu_add msg "Send $cs a message"
-        menu_add kick "Disconnect $cs"
-        menu_add bc "Message everyone"
-        ui_menu "$cs" "" msg || continue
-        need_api || continue
-        case $REPLY_KEY in
-        msg)
-            ui_input "Message $cs" "Shown to them as a message from the server." "" || continue
-            api POST /api/v1/fsdconn/message "$(jq -cn --arg i "$id" --arg t "$REPLY" '{id:$i,text:$t}')" && ui_msg "Sent" "Message sent to $cs." ok || ui_msg "Not sent" "$(api_err)" err
-            ;;
-        kick)
-            ui_input "Disconnect $cs" "The reason they are shown (optional)." "Disconnected by a supervisor" || continue
-            api POST /api/v1/fsdconn/kickuser "$(jq -cn --arg i "$id" --arg r "$REPLY" '{id:$i,reason:$r}')" && ui_msg "Disconnected" "$cs was disconnected." ok || ui_msg "Failed" "$(api_err)" err
-            ;;
+        NOTE=''
+        [[ " ${M_KEYS[*]} " == *" $def "* ]] || def=$next
+        ui_menu "Who is online" "" "$def" || return 0
+        def=$REPLY_KEY
+        case $def in
         bc)
-            ui_input "Message everyone" "Every client online gets it." "" || continue
-            api POST /api/v1/fsdconn/broadcast "$(jq -cn --arg t "$REPLY" '{text:$t}')" && ui_msg "Sent" "Broadcast sent." ok || ui_msg "Not sent" "$(api_err)" err
+            need_api || continue
+            ui_input "$(crumb "Who is online" "Message everyone")" "Everybody who is online gets it, as a message from the server." "" "" v_text || continue
+            if api POST /api/v1/fsdconn/broadcast "$(jq -cn --arg t "$REPLY" '{text:$t}')"; then say_ok "Sent to everyone."; else ui_msg "Not sent" "$(api_err)" err; fi
+            ;;
+        c:*)
+            next=$(printf '%s\n' "${M_KEYS[@]}" | grep -A1 -xF "$def" | tail -n1) # when they are gone, the bar is on the one after them
+            scr_client "${def#c:}"
             ;;
         esac
     done
+}
+scr_client() { # SESSION-ID
+    local id cs cid name kind where client r t
+    for r in "${CL_ROWS[@]}"; do IFS=$'\x1f' read -r id cs cid name kind where client <<<"$r"; [ "$id" != "$1" ] || break; done
+    t=$(crumb "Who is online" "$cs")
+    menu_reset
+    menu_add msg "Send a message"
+    menu_add kick "Disconnect" "They can connect again at once. To keep somebody out, suspend the account."
+    if [ "$client" != "openfsd demo" ]; then
+        menu_add suspend "Suspend the account" "CID $cid is disconnected and cannot sign in until you lift it. Nothing is deleted."
+        menu_add account "Open the account" "Name, rating, password."
+    fi
+    ui_menu "$t" "$name, CID $cid, $kind, $where$([ "$client" = "openfsd demo" ] && echo ". Simulated by the server's demo traffic" || echo "${client:+, with $client}")." msg || return 0
+    need_api || return 0
+    case $REPLY_KEY in
+    msg)
+        ui_input "$t" "The message for $name. They see it as a message from the server." "" "" v_text || return 0
+        if api POST /api/v1/fsdconn/message "$(jq -cn --arg i "$id" --arg t "$REPLY" '{id:$i,text:$t}')"; then say_ok "Sent to $cs."; else ui_msg "Not sent" "$(api_err)" err; fi
+        ;;
+    kick)
+        ui_input "$t" "Disconnect $name (CID $cid). This is the reason they are shown; change it if you like." "Disconnected by a supervisor" || return 0
+        if api POST /api/v1/fsdconn/kickuser "$(jq -cn --arg i "$id" --arg r "$REPLY" '{id:$i,reason:$r}')"; then say_ok "$cs is disconnected."; else ui_msg "Not disconnected" "$(api_err)" err; fi
+        ;;
+    suspend) user_suspend "$cid" "$name" ;;
+    account) scr_user "$cid" ;;
+    esac
 }
 
 # ---- users -----------------------------------------------------------------------
 
-RATINGS="-1 Inactive,0 Suspended,1 Observer,2 Student 1,3 Student 2,4 Student 3,5 Controller 1,6 Controller 2,7 Controller 3,8 Instructor 1,9 Instructor 2,10 Instructor 3,11 Supervisor,12 Administrator"
-rating_name() { local IFS=, r; for r in $RATINGS; do [ "${r%% *}" = "$1" ] && { printf '%s' "${r#* }"; return; }; done; printf '%s' "$1"; }
-pick_rating() { # DEFAULT -> REPLY
-    local IFS=, r
+RATINGS=("-1 Inactive" "0 Suspended" "1 Observer" "2 Student 1" "3 Student 2" "4 Student 3" "5 Controller 1" "6 Controller 2" "7 Controller 3" "8 Instructor 1" "9 Instructor 2" "10 Instructor 3" "11 Supervisor" "12 Administrator")
+rating_() { local r; R=$1; for r in "${RATINGS[@]}"; do [ "${r%% *}" != "$1" ] || R=${r#* }; done; } # NUMBER -> R
+rating_name() { rating_ "$1"; printf '%s' "$R"; }
+pick_rating() { # TITLE DEFAULT -> REPLY: up to one's own
+    local r t
     menu_reset
-    for r in $RATINGS; do menu_add "${r%% *}" "${r#* }"; done
-    unset IFS
-    ui_menu "Rating" "" "$1" || return 1
+    for r in "${RATINGS[@]}"; do
+        case ${r%% *} in
+        -1) t="Cannot sign in: an account that is not used any more." ;;
+        0) t="Cannot sign in." ;;
+        1) t="The usual one: pilots, and controllers who only watch." ;;
+        11) t="May also message and disconnect people, and manage the accounts below supervisor." ;;
+        12) t="May do everything, also change the server's name and settings on the website." ;;
+        *) t='' ;;
+        esac
+        [ "${r%% *}" -gt "${API_RATING:-12}" ] || menu_add "${r%% *}" "${r#* }" "$t"
+    done
+    ui_menu "$1" "What this person may do." "$2" || return 1
     REPLY=$REPLY_KEY
 }
 
+v_name_opt() { [ ${#1} -le 60 ] || { echo "At most 60 characters."; return 1; }; }
+v_person() { [ -n "${1// /}" ] || { echo "Type a name."; return 1; }; v_name_opt "$1"; }
+v_email() { case $1 in "") ;; *" "* | *@*@*) echo "An address like name@example.org, or nothing."; return 1 ;; ?*@?*) [ ${#1} -le 120 ] || { echo "At most 120 characters."; return 1; } ;; *) echo "An address like name@example.org, or nothing."; return 1 ;; esac; }
+v_pilot() { [[ $1 =~ ^[0-9]{1,3}$ ]] && [ $((10#$1)) -le 255 ] || { echo "A whole number from 0 to 255. Most servers leave it at 0."; return 1; }; }
+
 scr_users() {
-    local q='' page=1 total cid
+    local q='' page=1 total def=search c f l r e wn t
+    at_core "Users" || return 0
     need_api || return 0
     while :; do
-        busy "Loading users…"
+        busy "Loading the users$G_ELL"
         api GET "/api/v1/users?page=$page&query=$(jq -rn --arg q "$q" '$q|@uri')" || { ui_msg "Users" "$(api_err)" err; return 0; }
-        total=$(printf '%s' "$API_BODY" | jq -r '.data.total')
+        total=$(jq -r '.data.total // 0' <<<"$API_BODY")
+        [ "$page" = 1 ] || [ $(((page - 1) * 50)) -lt "$total" ] || { page=$((page - 1)); continue; } # the last one on a page was deleted
         menu_reset
-        menu_add new "+ Create a user"
-        menu_add search "Search: ${q:-everyone}"
-        [ "$page" -gt 1 ] && menu_add prev "‹ Previous page"
-        menu_sep "Users $(((page - 1) * 50 + 1))–$((page * 50 < total ? page * 50 : total)) of $total"
-        local c f l r e
-        # \x1f, not a tab: read collapses empty tab-separated fields
-        while IFS=$'\x1f' read -r c f l r; do
-            menu_add "u$c" "$(printf '%-8s %-34s %s' "$c" "${f} ${l}" "$(rating_name "$r")")"
-        done < <(printf '%s' "$API_BODY" | jq -r '.data.users[] | [(.cid|tostring), .first_name, .last_name, (.network_rating|tostring)] | join("\u001f")')
-        [ $((page * 50)) -lt "$total" ] && menu_add next "Next page ›"
-        ui_menu "Users" "" || return 0
-        case $REPLY_KEY in
+        menu_add search "Find somebody$G_ELL" "By CID, or part of a name or email address."
+        [ -z "$q" ] || menu_add all "Show everybody again"
+        menu_add new "+ Create an account"
+        item_signout
+        [ "$page" = 1 ] || menu_add prev "Previous 50"
+        wn=$((W - 6 - 9 - 14 - 1)); [ "$W" -lt 90 ] || wn=$((wn - 32))
+        row_ 8 CID $wn NAME 13 RATING 0 "$([ "$W" -lt 90 ] || echo EMAIL)"
+        [ "$total" = 0 ] || menu_sep "   $R"
+        while IFS=$'\x1f' read -r c f l r e; do # \x1f, not a tab: read makes one of several empty fields
+            t="$f $l"; [ -n "${t// /}" ] || t="$C_D(no name)$C_0"
+            rating_ "$r"; [ "$r" -gt 0 ] || R="$C_WARN$R$C_0"
+            row_ 8 "$c" $wn "$t" 13 "$R" 0 "$([ "$W" -lt 90 ] || printf %s "$e")"
+            menu_add "u$c" "$R"
+        done < <(jq -r '.data.users[] | [.cid, .first_name // "", .last_name // "", .network_rating, .email // ""] | map(tostring | gsub("[[:cntrl:]]"; " ")) | join("\u001f")' <<<"$API_BODY")
+        [ $((page * 50)) -ge "$total" ] || menu_add next "Next 50"
+        if [ "$total" = 0 ]; then t="Nobody matches \"$q\"."
+        else
+            t="$total users"; [ "$total" != 1 ] || t="One user"
+            [ -z "$q" ] || t+=" with \"$q\""
+            [ "$total" -le 50 ] || t+=", here $(((page - 1) * 50 + 1)) to $((page * 50 < total ? page * 50 : total))"
+            t+=.
+        fi
+        t=$NOTE$t NOTE=''
+        ui_menu "Users" "$t" "$def" || return 0
+        def=$REPLY_KEY
+        case $def in
         new) scr_user_create ;;
-        search) ui_input "Search users" "A CID prefix, or part of a name or email. Empty lists everyone." "$q" && { q=$REPLY; page=1; } ;;
-        prev) page=$((page - 1)) ;;
-        next) page=$((page + 1)) ;;
-        u*) scr_user "${REPLY_KEY#u}" ;;
+        search) ui_input "$(crumb Users "Find somebody")" "A CID, or part of a name or email address." "$q" && { q=$REPLY; page=1; } ;;
+        all) q='' page=1 def=search ;;
+        prev) page=$((page - 1)); [ $page -gt 1 ] || def=next ;;
+        next) page=$((page + 1)); [ $((page * 50)) -lt "$total" ] || def=prev ;;
+        signout) api_forget; need_api || return 0 ;;
+        u*) scr_user "${def#u}" ;;
         esac
     done
+}
+
+# The website as people reach it: the address in the server's own feed (its web address setting, or else the name it was
+# asked by). Status 1: only this machine can open it.
+web_addr() {
+    local h a
+    a=$(http_addr) h=$(env_or OPENFSD_V2_PUBLIC_HOST "$(primary_ip)")
+    case $h in *:*:*) h="[$h]" ;; esac
+    h=$(curl -s -m 3 -H "Host: $h$([ "${a##*:}" = 80 ] || echo ":${a##*:}")" "$(http_base)/api/v1/data/status.json" 2>/dev/null | jq -r '.data.v3[0] // empty' 2>/dev/null)
+    h=${h%/api/*}
+    if [ "$(conf_or HTTPS off)" = caddy ] && [ -n "$(conf_or DOMAIN "")" ]; then h=https://$(conf_or DOMAIN ""); fi
+    [ -n "$h" ] || return 1
+    case $h in https:*) ;; *) case $a in 127.* | localhost:* | "[::1]"*) return 1 ;; esac ;; esac
+    printf '%s' "$h"
+}
+show_login() { # TITLE CID NAME PASSWORD: what to send to somebody, in one piece
+    local w l
+    w=$(web_addr) l=$(join_link)
+    ui_msg "$1" "The password is not shown again. Send this to $3:"$'\n\n'"CID: $2"$'\n'"Password: $4${w:+$'\n'Website: $w}${l:+$'\n'Join link: $l}" ok keep
 }
 scr_user_create() {
-    local f l e r p
-    ui_input "New user: first name" "" "" || return
-    f=$REPLY
-    ui_input "New user: last name" "" "" || return
-    l=$REPLY
-    ui_input "New user: email" "Optional." "" || return
-    e=$REPLY
-    pick_rating 1 || return
-    r=$REPLY
-    ui_input "New user: password" "8 to 72 characters. Leave empty for a random one." "" secret v_pw_opt || return
-    p=${REPLY:-$(rand_pw)}
-    if api POST /api/v1/user/create "$(jq -cn --arg f "$f" --arg l "$l" --arg e "$e" --argjson r "$r" --arg p "$p" '{first_name:$f,last_name:$l,email:$e,network_rating:$r,password:$p}')"; then
-        ui_msg "User created" "CID $(printf '%s' "$API_BODY" | jq -r '.data.cid'), password: $p" ok
-    else
-        ui_msg "Not created" "$(api_err)" err
-    fi
-}
-scr_user() {
-    local cid=$1 j
-    while :; do
-        api POST /api/v1/user/load "{\"cid\":$cid}" || { ui_msg "User $cid" "$(api_err)" err; return; }
-        j=$(printf '%s' "$API_BODY" | jq -c '.data')
+    local f='' l='' e='' r=1 p='' err='' def=first cid
+    while :; do # a form: what was typed stays until it is created or left
         menu_reset
-        menu_add first "First name: $(jq -r .first_name <<<"$j")"
-        menu_add last "Last name: $(jq -r .last_name <<<"$j")"
-        menu_add email "Email: $(jq -r .email <<<"$j")"
-        menu_add rating "Rating: $(rating_name "$(jq -r .network_rating <<<"$j")")"
-        menu_add pilot "Pilot rating: $(jq -r .pilot_rating <<<"$j")"
-        menu_add password "Set a new password" "Signs them out everywhere and disconnects their sessions."
-        menu_add delete "Delete this user"
-        ui_menu "User $cid" "Created $(jq -r .created_at <<<"$j"), changed $(jq -r .updated_at <<<"$j")." || return
-        local body=''
-        case $REPLY_KEY in
-        first) ui_input "First name" "" "$(jq -r .first_name <<<"$j")" && body=$(jq -cn --argjson c "$cid" --arg v "$REPLY" '{cid:$c,first_name:$v}') ;;
-        last) ui_input "Last name" "" "$(jq -r .last_name <<<"$j")" && body=$(jq -cn --argjson c "$cid" --arg v "$REPLY" '{cid:$c,last_name:$v}') ;;
-        email) ui_input "Email" "" "$(jq -r .email <<<"$j")" && body=$(jq -cn --argjson c "$cid" --arg v "$REPLY" '{cid:$c,email:$v}') ;;
-        rating) pick_rating "$(jq -r .network_rating <<<"$j")" && body=$(jq -cn --argjson c "$cid" --argjson v "$REPLY" '{cid:$c,network_rating:$v}') ;;
-        pilot) ui_input "Pilot rating" "0 to 255." "$(jq -r .pilot_rating <<<"$j")" && body=$(jq -cn --argjson c "$cid" --argjson v "${REPLY:-0}" '{cid:$c,pilot_rating:$v}') ;;
+        row_ 14 "First name" 0 "$f"; menu_add first "$R"
+        row_ 14 "Last name" 0 "$l"; menu_add last "$R"
+        row_ 14 "Email" 0 "${e:-${C_D}none$C_0}"; menu_add email "$R" "Only supervisors and administrators see it."
+        rating_ "$r"; row_ 14 "Rating" 0 "$R"; menu_add rating "$R"
+        row_ 14 "Password" 0 "$([ -n "$p" ] && echo "chosen" || echo "${C_D}a random one$C_0")"; menu_add pw "$R"
+        menu_add create "Create the account"
+        ui_menu "$(crumb Users "Create an account")" "${err:+$C_ERR$G_NO $err$C_0$'\n'}The server gives out the CID, the number they sign in with." "$def" || {
+            [ -z "$f$l$e$p" ] && return
+            ui_confirm "Leave without creating the account?" "What you typed is not kept." no "Leave" "Go on" && return
+            continue
+        }
+        def=$REPLY_KEY err=''
+        case $def in
+        first) ui_input "First name" "" "$f" "" v_person && { f=$REPLY; def=last; } ;;
+        last) ui_input "Last name" "" "$l" "" v_name_opt && { l=$REPLY; def=create; } ;;
+        email) ui_input "Email" "Not needed. It helps to find somebody." "$e" "" v_email && { e=$REPLY; def=create; } ;;
+        rating) pick_rating "Rating" "$r" && { r=$REPLY; def=create; } ;;
+        pw) ui_input "Password" "8 to 72 characters. Leave it empty for a random one." "" secret v_pw_opt && { p=$REPLY; def=create; } ;;
+        create)
+            [ -n "${f// /}" ] || { err="A first name, please."; def=first; continue; }
+            [ -n "$p" ] || p=$(rand_pw)
+            if ! api POST /api/v1/user/create "$(jq -cn --arg f "$f" --arg l "$l" --arg e "$e" --argjson r "$r" --arg p "$p" '{first_name:$f,last_name:$l,email:$e,network_rating:$r,password:$p}')"; then err=$(api_err); continue; fi
+            cid=$(jq -r '.data.cid' <<<"$API_BODY")
+            show_login "Account created" "$cid" "$f${l:+ $l}" "$p"
+            say_ok "$f${l:+ $l} has CID $cid."
+            return
+            ;;
+        esac
+    done
+}
+
+# user_get CID -> A_FIRST A_LAST A_EMAIL A_RATING A_PILOT A_CREATED A_CHANGED, and A_NAME for sentences.
+# (POST /user/load has only the names and the rating.)
+user_get() {
+    local page=1 n row
+    while :; do
+        api GET "/api/v1/users?page=$page&query=$1" || return 1
+        { read -r n; IFS='' read -r row; } < <(jq -r --argjson c "$1" '(.data.users | length), (.data.users[] | select(.cid == $c)
+            | [.first_name, .last_name, .email, .network_rating, .pilot_rating, .created_at, .updated_at] | map(. // "" | tostring | gsub("[[:cntrl:]]"; " ")) | join("\u001f"))' <<<"$API_BODY")
+        [ -z "$row" ] || break
+        [ "${n:-0}" -ge 50 ] || { API_CODE=404 API_BODY=''; return 1; }
+        page=$((page + 1))
+    done
+    IFS=$'\x1f' read -r A_FIRST A_LAST A_EMAIL A_RATING A_PILOT A_CREATED A_CHANGED <<<"$row"
+    A_NAME="$A_FIRST $A_LAST" A_NAME=${A_NAME# } A_NAME=${A_NAME% }
+    [ -n "$A_NAME" ] || A_NAME="CID $1"
+}
+user_patch() { api PATCH /api/v1/user/update "$(jq -cn --argjson c "$1" --arg k "$2" --argjson v "$3" '{cid:$c} + {($k):$v}')"; } # CID FIELD JSON
+user_suspend() { # CID NAME
+    ui_confirm "Suspend $2 (CID $1)?" "They are disconnected and signed out, and cannot sign in until you lift the suspension. Nothing is deleted." no "Suspend" "Cancel" || return 1
+    if user_patch "$1" network_rating 0; then say_ok "$2 is suspended. To lift it: Users, CID $1."; else ui_msg "Not suspended" "$(api_err)" err; fi
+}
+scr_user() { # CID
+    local cid=$1 def=first t p me=0 v above
+    [ "$cid" = "$API_CID" ] && me=1
+    while :; do
+        user_get "$cid" || { [ "$API_CODE" != 404 ] || API_BODY='{"err":"x"}'; ui_msg "$(crumb Users "CID $cid")" "$([ "$API_CODE" = 404 ] && echo "There is no account with CID $cid." || api_err)" err; return; }
+        t=$(crumb Users "$A_NAME")
+        menu_reset
+        row_ 14 "First name" 0 "$A_FIRST"; menu_add first "$R"
+        row_ 14 "Last name" 0 "${A_LAST:-${C_D}none$C_0}"; menu_add last "$R"
+        row_ 14 "Email" 0 "${A_EMAIL:-${C_D}none$C_0}"; menu_add email "$R"
+        rating_ "$A_RATING"; [ "$A_RATING" -gt 0 ] || R="$C_WARN$R$C_0 (cannot sign in)"
+        row_ 14 "Rating" 0 "$R"; menu_add rating "$R"
+        row_ 14 "Pilot rating" 0 "$A_PILOT"; menu_add pilot "$R"
+        # a supervisor changes only accounts below their own
+        above=0; [ $me = 1 ] || [ "$API_RATING" -ge 12 ] || [ "$A_RATING" -lt "$API_RATING" ] || above=1
+        [ $above = 1 ] || menu_add password "Set a new password" "For somebody who forgot theirs. They are signed out everywhere and disconnected."
+        if [ $above = 1 ]; then :
+        elif [ "$A_RATING" -lt 1 ]; then menu_add lift "$([ "$A_RATING" = 0 ] && echo "Lift the suspension" || echo "Let them sign in again")" "They can sign in again, with the rating you choose."
+        elif [ $me = 0 ]; then menu_add suspend "Suspend" "They are disconnected and cannot sign in until you lift it. Nothing is deleted."; fi
+        [ $((me + above)) -gt 0 ] || menu_add delete "Delete the account"
+        v="CID $cid$([ $me = 1 ] && echo ", the account you are signed in with")."
+        [ -z "$A_CREATED" ] || v+=" Created $(when "$(epoch "$A_CREATED")"), last changed $(when "$(epoch "$A_CHANGED")")."
+        [ $above = 0 ] || v+=" Only an administrator can change this account: its rating is not below yours."
+        v=$NOTE$v NOTE=''
+        ui_menu "$t" "$v" "$def" || return
+        def=$REPLY_KEY
+        [ $above = 0 ] || continue
+        case $def in
+        first) ui_input "$(crumb "$t" "First name")" "" "$A_FIRST" "" v_person && user_field "$cid" first_name "$A_FIRST" "The first name is now $REPLY." ;;
+        last) ui_input "$(crumb "$t" "Last name")" "" "$A_LAST" "" v_name_opt && user_field "$cid" last_name "$A_LAST" "The last name is now ${REPLY:-empty}." ;;
+        email) ui_input "$(crumb "$t" "Email")" "" "$A_EMAIL" "" v_email && user_field "$cid" email "$A_EMAIL" "The email address is now ${REPLY:-empty}." ;;
+        pilot) ui_input "$(crumb "$t" "Pilot rating")" "A number from 0 to 255 that other programs can show. It gives no rights here." "$A_PILOT" "" v_pilot && REPLY=$((10#$REPLY)) && user_field "$cid" pilot_rating "$A_PILOT" "The pilot rating is now $REPLY." ;;
+        rating | lift)
+            pick_rating "$(crumb "$t" "Rating")" "$([ "$def" = lift ] && echo 1 || echo "$A_RATING")" || continue
+            def=rating
+            [ "$REPLY" != "$A_RATING" ] || continue
+            if [ "$REPLY" -lt "$A_RATING" ]; then
+                v=$REPLY
+                ui_confirm "Make $A_NAME $(rating_name "$v")?" "That is less than now ($(rating_name "$A_RATING")), so they are signed out and disconnected once." yes "Yes" "Cancel" || continue
+                REPLY=$v
+            fi
+            user_field "$cid" network_rating "$A_RATING" "$A_NAME is now $(rating_name "$REPLY")."
+            ;;
         password)
-            ui_input "New password for $cid" "8 to 72 characters. Leave empty for a random one." "" secret v_pw_opt || continue
-            local p=${REPLY:-$(rand_pw)}
-            if api PATCH /api/v1/user/update "$(jq -cn --argjson c "$cid" --arg p "$p" '{cid:$c,password:$p}')"; then ui_msg "Password set" "New password for CID $cid: $p" ok; else ui_msg "Not changed" "$(api_err)" err; fi
-            continue
+            ui_input "$(crumb "$t" "New password")" "8 to 72 characters. Leave it empty for a random one." "" secret v_pw_opt || continue
+            v=$REPLY p=${REPLY:-$(rand_pw)}
+            if ! user_patch "$cid" password "$(jq -cn --arg p "$p" '$p')"; then ui_msg "Not changed" "$(api_err)" err; continue; fi
+            [ $me = 0 ] || api_login "$cid" "$p" || api_forget # the change signed us out as well
+            if [ $me = 1 ] && [ -n "$v" ]; then say_ok "Your password is changed."; else show_login "New password for $A_NAME" "$cid" "$A_NAME" "$p"; fi
             ;;
+        suspend) user_suspend "$cid" "$A_NAME"; def=lift ;;
         delete)
-            ui_confirm "Delete CID $cid?" "This removes the account and disconnects its sessions. It cannot be undone (backups still hold it)." no "Delete" "Keep" || continue
-            if api DELETE "/api/v1/user/$cid"; then ui_msg "Deleted" "CID $cid was deleted." ok; return; else ui_msg "Not deleted" "$(api_err)" err; fi
-            continue
+            ui_confirm "Delete $A_NAME (CID $cid)?" "The account and its flight plans are removed, and they are disconnected. There is no undo; only an earlier backup still has it. To keep somebody out for a while, suspend them instead." no "Delete" "Keep" || continue
+            if api DELETE "/api/v1/user/$cid"; then say_ok "$A_NAME (CID $cid) was deleted."; return; else ui_msg "Not deleted" "$(api_err)" err; fi
             ;;
         esac
-        if [ -n "$body" ]; then api PATCH /api/v1/user/update "$body" || ui_msg "Not saved" "$(api_err)" err; fi
     done
 }
+user_field() { # CID FIELD OLD DONE: saves REPLY, when it is something new
+    local v
+    [ "$REPLY" != "$3" ] || return 0
+    case $2 in *_rating) v=$REPLY ;; *) v=$(jq -cn --arg v "$REPLY" '$v') ;; esac
+    if user_patch "$1" "$2" "$v"; then say_ok "$4"; else ui_msg "Not saved" "$(api_err)" err; fi
+}
 
-# ---- website settings (stored in the database) ----------------------------------
+# ---- name and welcome message (stored in the database) ----------------------------
 
+declare -A SITE=()
+site_label() {
+    case $1 in
+    FSD_SERVER_IDENT) echo "Name" ;;
+    WELCOME_MESSAGE) echo "Welcome message" ;;
+    FSD_SERVER_LOCATION) echo "Location" ;;
+    API_SERVER_BASE_URL) echo "Website address" ;;
+    FSD_SERVER_HOSTNAME) echo "Host in the server list" ;;
+    *) echo "$1" ;;
+    esac
+}
+site_load() { # -> SITE
+    local k v
+    api GET /api/v1/config/load || return 1
+    SITE=()
+    while IFS=$'\x1f' read -r -d $'\x1e' k v; do SITE[$k]=$v; done < <(jq -rj '.data.key_value_pairs[] | .key, "\u001f", (.value | gsub("\r"; "")), "\u001e"' <<<"$API_BODY")
+}
+# site_save KEY VALUE: what it was goes to the history first, one line of JSON a change
+SITE_HISTORY() { printf '%s/history/site.json' "$ETC"; }
+site_save() {
+    local line
+    api POST /api/v1/config/update "$(jq -cn --arg k "$1" --arg v "$2" '{key_value_pairs:[{key:$k,value:$v}]}')" || return 1
+    line=$(jq -cn --arg t "$(now)" --arg k "$1" --arg o "${SITE[$1]:-}" --arg v "$2" '{at:($t | tonumber), key:$k, old:$o, new:$v}')
+    as_root install -d -m 0750 "$ETC/history"
+    printf '%s\n' "$line" | as_root sh -c 'umask 077; f=$1; { tail -n 49 "$f" 2>/dev/null; cat; } >"$f.new" && mv -f "$f.new" "$f"' sh "$(SITE_HISTORY)"
+    SITE[$1]=$2
+}
+bytes() { local LC_ALL=C; printf '%s' ${#1}; } # the server counts bytes; called in $(...) only
+v_site() { # the validator for SITE_KEY
+    local max=127
+    case $SITE_KEY in
+    FSD_SERVER_IDENT) max=63; [ -n "${1// /}" ] || { echo "The server needs a name."; return 1; } ;;
+    FSD_SERVER_HOSTNAME) case $1 in *[[:space:]/]*) echo "Only the host, such as fsd.example.org: no address with http:// and no spaces."; return 1 ;; esac ;;
+    API_SERVER_BASE_URL)
+        [ -z "$1" ] || [[ $1 =~ ^https?://[A-Za-z0-9.:@%~_-]|^https?://\[ ]] && [[ ! $1 =~ [^]A-Za-z0-9.:@%~_/[-] ]] || { echo "An address such as https://fsd.example.org, or nothing."; return 1; }
+        return 0
+        ;;
+    esac
+    case $1 in *:*) echo "A ':' is not possible here: it separates fields in what the server sends."; return 1 ;; esac
+    [ "$(bytes "$1")" -le $max ] || { echo "That is too long: $max letters at most."; return 1; }
+}
+one_line() { # TEXT -> R: its first line, and how many there are
+    local n=${1//[!$'\n']/}
+    R=${1%%$'\n'*}
+    [ -z "$n" ] || R+=" $C_D(${#n} more)$C_0"
+}
 scr_site() {
-    need_api || return 0
-    local k v label
+    local k def=FSD_SERVER_IDENT t help typed title="Name and welcome message"
+    at_core "$title" || return 0
+    need_admin "$title" || return 0
     while :; do
-        api GET /api/v1/config/load || { ui_msg "Server settings" "$(api_err)" err; return; }
+        site_load || { ui_msg "$title" "$(api_err)" err; return; }
         menu_reset
-        while IFS=$'\t' read -r k v; do
+        for k in FSD_SERVER_IDENT WELCOME_MESSAGE FSD_SERVER_LOCATION API_SERVER_BASE_URL FSD_SERVER_HOSTNAME; do
+            one_line "${SITE[$k]:-}"
             case $k in
-            FSD_SERVER_IDENT) label="Server name" ;;
-            FSD_SERVER_HOSTNAME) label="Public hostname" ;;
-            FSD_SERVER_LOCATION) label="Location" ;;
-            API_SERVER_BASE_URL) label="Public web URL" ;;
-            WELCOME_MESSAGE) label="Welcome message"; v=${v//\\n/ } ;;
-            *) label=$k ;;
+            FSD_SERVER_IDENT) help="People see it on the website and in their client." ;;
+            WELCOME_MESSAGE) help="Everybody who connects gets it, one message a line."; R=${R/ more)/ more lines)} R=${R/(1 more lines)/(1 more line)} ;;
+            FSD_SERVER_LOCATION) help="Where the server is, for lists of servers: a town or a country." ;;
+            API_SERVER_BASE_URL) help="How people reach the website, such as https://fsd.example.org. Empty: the address each of them used." ;;
+            FSD_SERVER_HOSTNAME) help="For programs that read lists of servers. It is not the address in the join link; that one is in Server settings, Network." ;;
             esac
-            menu_add "$k" "$(printf '%-18s %s' "$label" "$v")"
-        done < <(printf '%s' "$API_BODY" | jq -r '.data.key_value_pairs[] | [.key, (.value|gsub("\n";"\\n"))] | @tsv')
-        menu_add rotate "Sign everyone out" "Replaces the token signing secret: every web session and FSD token becomes invalid."
-        ui_menu "Server settings" "Stored in the database and shared by every server of the network. Changes apply at once." || return
-        case $REPLY_KEY in
-        rotate)
-            ui_confirm "Sign everyone out?" "Everyone has to sign in again, you included." no "Sign everyone out" "Cancel" || continue
-            api POST /api/v1/config/resetsecretkey && { API_TOKEN=''; API_REFRESH=''; ui_msg "Done" "Everyone was signed out. Sign in again to go on." ok; return; }
-            ui_msg "Failed" "$(api_err)" err
-            ;;
+            row_ 25 "$(site_label "$k")" 0 "${R:-${C_D}empty$C_0}"
+            menu_add "$k" "$R" "$help"
+        done
+        as_root test -s "$(SITE_HISTORY)" && menu_add history "What was changed, and undo" "The changes made with openfsdctl."
+        item_signout
+        t="$NOTE"'A change is there at once; nothing is restarted. All servers of a network share it.' NOTE=''
+        ui_menu "$title" "$t" "$def" || return
+        def=$REPLY_KEY
+        case $def in
+        history) scr_site_history ;;
+        signout) api_forget; need_admin "$title" || return 0 ;;
+        WELCOME_MESSAGE) scr_welcome ;;
         *)
-            local cur
-            cur=$(printf '%s' "$API_BODY" | jq -r --arg k "$REPLY_KEY" '.data.key_value_pairs[] | select(.key==$k) | .value')
-            local help="One line, no colons."
-            [ "$REPLY_KEY" = WELCOME_MESSAGE ] && help="Shown to every client that logs in. Write \\n for a new line."
-            [ "$REPLY_KEY" = API_SERVER_BASE_URL ] && help="https://... (empty: taken from each request)."
-            ui_input "$REPLY_KEY" "$help" "${cur//$'\n'/\\n}" || continue
-            v=$REPLY
-            [ "$REPLY_KEY" = WELCOME_MESSAGE ] && v=${v//\\n/$'\n'}
-            api POST /api/v1/config/update "$(jq -cn --arg k "$REPLY_KEY" --arg v "$v" '{key_value_pairs:[{key:$k,value:$v}]}')" || ui_msg "Not saved" "$(api_err)" err
+            SITE_KEY=$def typed=${SITE[$def]:-}
+            while ui_input "$(crumb "$title" "$(site_label "$def")")" "$(site_help "$def")" "$typed" "" v_site; do
+                typed=$REPLY
+                [ "$typed" != "${SITE[$def]:-}" ] || break
+                if site_save "$def" "$typed"; then say_ok "$(site_label "$def") is now ${typed:-empty}."; break; fi
+                ui_msg "Not saved" "$(api_err)" err # and again, with what was typed
+            done
             ;;
         esac
     done
 }
-
-# ---- configuration (the server's environment) -------------------------------------
-
-scr_config() {
-    local g k grp t label help cur
+site_help() {
+    case $1 in
+    FSD_SERVER_IDENT) echo "The name of your server, as people see it on the website and in their client." ;;
+    FSD_SERVER_LOCATION) echo "A town or a country, for lists of servers." ;;
+    API_SERVER_BASE_URL) echo "How people reach the website, such as https://fsd.example.org. Empty: the address each of them used." ;;
+    *) echo "The host for lists of servers, such as fsd.example.org." ;;
+    esac
+}
+v_welcome() { [ "$(bytes "$1")" -le 500 ] || { echo "That is too long for one line. Make two of it."; return 1; }; }
+scr_welcome() { # line by line; the server sends each as a message of its own, and no empty ones
+    local -a L=() R0=()
+    local t i def=add dirty=0 v title
+    title=$(crumb "Name and welcome message" "Welcome message")
+    mapfile -t R0 <<<"${SITE[WELCOME_MESSAGE]:-}"
+    for t in "${R0[@]}"; do [ -z "${t//[[:space:]]/}" ] || L+=("$t"); done
     while :; do
         menu_reset
-        for g in Network Limits Performance Health Backups Storage Cluster; do
-            menu_add "g:$g" "$g"
-        done
-        menu_add "g:-" "Managed by openfsdctl (read only)"
-        menu_add history "History and undo" "Earlier versions of the settings file; put one back."
-        ui_menu "Configuration" "Server settings in $ENVF. A change restarts the server (clients resume within seconds) and is undone by itself if the server does not come back healthy." || return
-        [ "$REPLY_KEY" = history ] && { scr_config_history; continue; }
-        g=${REPLY_KEY#g:}
-        while :; do
+        for i in "${!L[@]}"; do menu_add "l$i" "${L[i]}"; done
+        menu_add add "+ Add a line"
+        [ $dirty = 0 ] || menu_add save "Save"
+        t="Everybody who connects gets these lines, from top to bottom."
+        [ ${#L[@]} -gt 0 ] || t="There is no welcome message. Add a line to have one."
+        [ $dirty = 0 ] || t+=" ${C_WARN}Not saved yet.$C_0"
+        if ! ui_menu "$title" "$t" "$def"; then
+            [ $dirty = 1 ] || return 0
+            menu_reset; menu_add save "Save"; menu_add drop "Throw the changes away"; menu_add on "Go on editing"
+            ui_menu "$title" "The changes are not saved yet." save || continue
+            case $REPLY_KEY in drop) return 0 ;; on) continue ;; esac
+        fi
+        def=$REPLY_KEY
+        case $def in
+        add) ui_input "$(crumb "$title" "New line")" "" "" "" v_welcome && [ -n "${REPLY// /}" ] && { L+=("$REPLY"); dirty=1; } ;;
+        l*)
+            i=${def#l}
             menu_reset
-            while IFS='|' read -r k grp t label help def; do
-                [ "$grp" = "$g" ] || continue
-                if cur=$(env_get "$k" 2>/dev/null); then :; else cur="${C_D}default${C_0}"; fi
-                [ "$t" = secret ] && [ -n "$cur" ] && [ "$cur" != "${C_D}default${C_0}" ] && cur="••••••"
-                menu_add "$k" "$(printf '%-34s' "$label") $cur" "$help ($k)"
-            done < <(catalog)
-            ui_menu "Configuration › $([ "$g" = - ] && echo managed || echo "$g")" "" || break
-            [ "$g" = - ] && { ui_msg "Managed setting" "$REPLY_KEY is set by the Network screens (roles, clusters, edges), so they stay consistent across servers." warn; continue; }
-            scr_config_edit "$REPLY_KEY"
-        done
+            menu_add edit "Change it"
+            menu_add above "Add a line above it"
+            menu_add del "Remove it"
+            ui_menu "$(crumb "$title" "Line $((i + 1))")" "${L[i]}" || continue
+            case $REPLY_KEY in
+            edit) ui_input "$(crumb "$title" "Line $((i + 1))")" "" "${L[i]}" "" v_welcome && [ "$REPLY" != "${L[i]}" ] && { dirty=1; if [ -n "${REPLY// /}" ]; then L[i]=$REPLY; else L=("${L[@]:0:i}" "${L[@]:i+1}"); fi; } ;;
+            above) ui_input "$(crumb "$title" "New line")" "It goes above: ${L[i]}" "" "" v_welcome && [ -n "${REPLY// /}" ] && { L=("${L[@]:0:i}" "$REPLY" "${L[@]:i}"); dirty=1; } ;;
+            del) L=("${L[@]:0:i}" "${L[@]:i+1}"); dirty=1 ;;
+            esac
+            [ -n "${L[i]+x}" ] || def=add
+            ;;
+        save)
+            v=$(printf '%s\n' "${L[@]}")
+            if [ "$(bytes "$v")" -gt 2000 ]; then ui_msg "Not saved" "The welcome message is too long: 2000 letters at most, now $(bytes "$v"). Remove or shorten a line." err; continue; fi
+            if site_save WELCOME_MESSAGE "$v"; then say_ok "The welcome message is saved (${#L[@]} $([ ${#L[@]} = 1 ] && echo line || echo lines))."; return 0; fi
+            ui_msg "Not saved" "$(api_err)" err
+            ;;
+        esac
     done
 }
-scr_config_edit() {
-    local k=$1 t label help cur
-    CFG_KEY=$k
-    t=$(cat_field "$k" 3)
-    label=$(cat_field "$k" 4)
-    help=$(cat_field "$k" 5)
-    cur=$(env_get "$k" 2>/dev/null)
+scr_site_history() {
+    local -a T=() WHAT=() FROM=() TO=()
+    local t k o v i title
+    title=$(crumb "Name and welcome message" "What was changed")
+    while IFS=$'\x1f' read -r -d $'\x1e' t k o v; do T+=("$t") WHAT+=("$k") FROM+=("$o") TO+=("$v"); done < <(as_root cat "$(SITE_HISTORY)" | jq -rj '"\(.at)\u001f\(.key)\u001f\(.old)\u001f\(.new)\u001e"' 2>/dev/null)
+    menu_reset
+    for ((i = ${#T[@]} - 1; i >= 0; i--)); do
+        one_line "${TO[i]}"; v=${R:-empty}; one_line "${FROM[i]}"
+        row_ 14 "$(when "${T[i]}")" 0 "$(site_label "${WHAT[i]}"): from ${R:-empty} to $v"
+        menu_add "$i" "$R"
+    done
+    ui_menu "$title" "Choose a change to put back what was there before it." || return 0
+    i=$REPLY_KEY
+    ui_confirm "Put this back?" "$(site_label "${WHAT[i]}"):"$'\n\n'"${FROM[i]:-(empty)}" yes "Put it back" "Cancel" || return 0
+    if site_save "${WHAT[i]}" "${FROM[i]}"; then say_ok "$(site_label "${WHAT[i]}") is as it was before $(when "${T[i]}")."; else ui_msg "Not changed" "$(api_err)" err; fi
+}
+
+# ---- server settings (the server's environment) -----------------------------------
+
+# The catalog in arrays: a list of settings is drawn without a process for each. set_ KEY VALUE [SET] -> R: the value
+# for people (secrets hidden, a default marked as one).
+cat_load() {
+    [ "${#CAT_L[@]}" = 0 ] || return 0
+    local k g t l h d
+    CAT_KEYS=()
+    while IFS='|' read -r k g t l h d; do CAT_KEYS+=("$k"); CAT_G[$k]=$g CAT_T[$k]=$t CAT_L[$k]=$l CAT_H[$k]=$h CAT_D[$k]=$d; done < <(catalog)
+}
+declare -A CAT_G=() CAT_T=() CAT_L=() CAT_H=() CAT_D=()
+set_() { # KEY VALUE IS-SET(1|0)
+    if [ "$3" = 0 ] || [ -z "$2" ]; then R="${CAT_D[$1]:-not set}"; [ "$R" = "not set" ] || R+=" (default)"; return; fi
+    if [ "${CAT_T[$1]:-}" = secret ]; then R="(hidden)"; elif [[ $2 =~ ^([^:]*://[^/@:]*:).*(@[^@]*)$ ]]; then R="${BASH_REMATCH[1]}(hidden)${BASH_REMATCH[2]}"; else R=$2; fi
+    case ${CAT_T[$1]:-}:$R in 01:1) R=on ;; 01:0) R=off ;; esac
+}
+env_all() { # FILE...: every setting in them, unquoted: FILE-NUMBER \x1f KEY \x1f VALUE
+    local f
+    for f in "$@"; do printf '\034\n'; as_root cat "$f" 2>/dev/null; echo; done | awk '
+        /^\034$/ { n++; next }
+        /^OPENFSD_[A-Z0-9_]+=/ {
+            i = index($0, "="); v = substr($0, i + 1)
+            if (v ~ /^".*"$/ && length(v) > 1) { v = substr(v, 2, length(v) - 2); gsub(/\\"/, "\"", v); gsub(/\\\\/, "\\", v) }
+            else if (v ~ /^\047.*\047$/ && length(v) > 1) v = substr(v, 2, length(v) - 2)
+            printf "%d\037%s\037%s\n", n - 1, substr($0, 1, i - 1), v
+        }'
+}
+
+CAT_GROUPS=("Network|Addresses and ports, peer to peer, weather, demo traffic." "Limits|How many people, and how many logins from one address."
+    "Backups|Where to, how often, and how many are kept." "Health|When the server counts as overloaded, and what it does then."
+    "Performance|How positions are written to classic clients (officially unsupported)." "Storage|The database, the server's key, the log file." "Cluster|A core of several servers.")
+scr_config() {
+    local g l n k def=Network title="Server settings" _
+    local -A NOW=()
+    cat_load
+    while :; do
+        NOW=()
+        while IFS=$'\x1f' read -r _ k l; do NOW[$k]=$l; done < <(env_all "$ENVF")
+        menu_reset
+        for l in "${CAT_GROUPS[@]}" "-|Set by the Network screens and the setup. Only to look at."; do
+            g=${l%%|*} n=0
+            for k in "${CAT_KEYS[@]}"; do [ "${CAT_G[$k]}" != "$g" ] || [ -z "${NOW[$k]:-}" ] || [ "${NOW[$k]}" = "${CAT_D[$k]}" ] || n=$((n + 1)); done
+            case $g in
+            -) [ $n -gt 0 ] || continue; g="Roles and groups" ;;
+            Cluster) in_cluster || [ $n -gt 0 ] || continue ;;
+            esac
+            [ $n = 0 ] && n='' || n="$C_D$n changed$C_0"
+            menu_add "${l%%|*}" "$g" "${l#*|}" "$n"
+        done
+        menu_add history "What was changed, and undo" "Every change of these settings, with the way back."
+        ui_menu "$title" "$NOTE"'Ports, limits, backups and the like. A change restarts the server; people with the openfsd client are back within seconds. If the server does not start with it, the old setting is put back by itself.' "$def" || return
+        NOTE='' def=$REPLY_KEY
+        if [ "$def" = history ]; then scr_config_history; else scr_config_group "$def"; fi
+    done
+}
+scr_config_group() { # GROUP
+    local g=$1 k l lw=0 def='' name=$1 set _
+    local -A NOW=()
+    cat_load
+    [ "$g" = - ] && name="Roles and groups"
+    for k in "${CAT_KEYS[@]}"; do [ "${CAT_G[$k]}" != "$g" ] || [ "${#CAT_L[$k]}" -le $lw ] || lw=${#CAT_L[$k]}; done
+    while :; do
+        NOW=()
+        while IFS=$'\x1f' read -r _ k l; do NOW[$k]=$l; done < <(env_all "$ENVF")
+        menu_reset
+        [ $((lw + 2)) -le $((W - 6 - 16)) ] || lw=$((W - 6 - 18)) # the value keeps 16 columns; the label wraps nowhere else
+        for k in "${CAT_KEYS[@]}"; do
+            [ "${CAT_G[$k]}" = "$g" ] || continue
+            set=0; [ -z "${NOW[$k]+x}" ] || set=1
+            # a second name for another setting, and what only matters in a network: seen when somebody uses it
+            case $k in OPENFSD_FSD_ADDR | OPENFSD_STORE) [ $set = 1 ] || continue ;; OPENFSD_RELAY_POLICY | OPENFSD_MARGIN_NM) [ $set = 1 ] || [ "$(node_role)" != all ] || continue ;; esac
+            [ "$g" != - ] || [ $set = 1 ] || continue
+            set_ "$k" "${NOW[$k]:-}" $set
+            [ $set = 1 ] && [ -n "${NOW[$k]}" ] || R="$C_D$R$C_0"
+            row_ $((lw + 2)) "${CAT_L[$k]}" 0 "$R"
+            menu_add "$k" "$R" "${CAT_H[$k]} (${k#OPENFSD_})"
+        done
+        l=$NOTE NOTE=''
+        ui_menu "$(crumb "Server settings" "$name")" "$l" "$def" || return
+        def=$REPLY_KEY
+        if [ "$g" = - ]; then ui_msg "${CAT_L[$def]}" "The Network screens and the setup set this one, so that the servers of a network fit together. If you know what you are doing: sudo openfsdctl set ${def#OPENFSD_}=VALUE" warn; continue; fi
+        scr_config_edit "$def"
+    done
+}
+scr_config_edit() { # KEY
+    local k=$1 t cur o title def set=1 new say
+    local -a opts=()
+    cat_load
+    CFG_KEY=$k t=${CAT_T[$k]} def=${CAT_D[$k]}
+    title=$(crumb "Server settings" "${CAT_L[$k]}")
+    cur=$(env_get "$k") || set=0
+    say=" Enter saves it and restarts the server$(online_look && [ "$ON_ALL" -gt "$ON_DEMO" ] && echo " ($((ON_ALL - ON_DEMO)) people online; with the openfsd client they are back within seconds)")."
     case $t in
     onoff | 01 | enum:*)
         menu_reset
-        local opts o
-        case $t in onoff) opts=on,off ;; 01) opts=1,0 ;; *) opts=${t#enum:} ;; esac
-        local IFS=,
-        for o in $opts; do menu_add "$o" "$o"; done
-        unset IFS
-        menu_add "" "default (remove the setting)"
-        ui_menu "$label" "$help" "$cur" || return
-        REPLY=$REPLY_KEY
+        case $t in onoff) opts=(on off) ;; 01) opts=(1 0) ;; *) IFS=, read -ra opts <<<"${t#enum:}" ;; esac
+        for o in "${opts[@]}"; do set_ "$k" "$o" 1; menu_add "$o" "$R" "" "$C_D$([ "$o" != "$def" ] || echo default)$C_0"; done
+        [ $set = 1 ] && [ -n "$cur" ] || cur=$def
+        ui_menu "$title" "${CAT_H[$k]}$say" "$cur" || return
+        new=$REPLY_KEY
+        [ "$new" != "$cur" ] || return
         ;;
     *)
-        ui_input "$label" "$help Empty: the default." "$cur" "$([ "$t" = secret ] && echo secret)" v_cfg || return
+        ui_input "$title" "${CAT_H[$k]}"$'\n'"Default: ${def:-not set}. Leave it empty for the default.$say" "$cur" "$([ "$t" = secret ] && echo secret)" v_cfg || return
+        new=$REPLY
+        [ "$new" != "$cur" ] || return
         ;;
     esac
-    [ "$REPLY" = "$cur" ] && return
-    scr_apply "Apply $label" cmd_set "$k=$REPLY"
+    set_ "$k" "$new" 1
+    say="${CAT_L[$k]} is now $R."
+    [ "$t" != secret ] || [ -z "$new" ] || say="${CAT_L[$k]}: the new value is saved."
+    case $k in OPENFSD_V2_LISTEN | OPENFSD_HTTP_ADDR) say+=" If this machine has a firewall: sudo openfsdctl firewall opens the port there. Your router or hoster may need to know too." ;;
+    OPENFSD_V2_PUBLIC_HOST) say+=" The join link has changed with it: give people the new one." ;; esac
+    if [ -z "$new" ]; then scr_do "Change: ${CAT_L[$k]}" "$say" cmd_unset "$k"; else scr_do "Change: ${CAT_L[$k]}" "$say" cmd_set "$k=$new"; fi
 }
 # the validator for the setting being edited (CFG_KEY)
-v_cfg() { local w; w=$(validate "$CFG_KEY" "$1") || { echo "expected $w"; return 1; }; }
+v_cfg() { local w; w=$(validate "$CFG_KEY" "$1") || { echo "Expected: $w"; return 1; }; }
 
+# hist_load: every change of the settings, newest first. Each file in the history is what was there before a change, so a
+# change is the difference to the next file. HI_AT time, HI_FILE the file, HI_N how many, and for each change
+# HI_K[i.n] key, HI_OLD[i.n] and HI_NEW[i.n] values ($'\x1d' in front: it was not set).
+hist_load() {
+    local -a files=()
+    local f i k v n c=-1 s
+    local -A V=() KEYS=()
+    HI_AT=() HI_FILE=() HI_N=() HI_K=() HI_OLD=() HI_NEW=()
+    mapfile -t files < <(as_root sh -c "ls -1 '$ETC/history'/openfsd.env.* 2>/dev/null" | sort)
+    [ ${#files[@]} -gt 0 ] || return 0
+    while IFS=$'\x1f' read -r i k v; do V[$i.$k]=$v KEYS[$k]=1; done < <(env_all "${files[@]}" "$ENVF")
+    for ((i = ${#files[@]} - 1; i >= 0; i--)); do
+        n=0 f=${files[i]##*/openfsd.env.}
+        for k in "${!KEYS[@]}"; do
+            [ "${V[$i.$k]-$'\x1d'}" != "${V[$((i + 1)).$k]-$'\x1d'}" ] || continue
+            [ $n -gt 0 ] || c=$((c + 1))
+            HI_K[$c.$n]=$k HI_OLD[$c.$n]=${V[$i.$k]-$'\x1d'} HI_NEW[$c.$n]=${V[$((i + 1)).$k]-$'\x1d'}
+            n=$((n + 1))
+        done
+        [ $n -gt 0 ] || continue # refused by the server and put back
+        s=${f%%.*}
+        HI_FILE[c]=${files[i]} HI_N[c]=$n
+        HI_AT[c]=$(epoch "${s:0:4}-${s:4:2}-${s:6:2} ${s:9:2}:${s:11:2}:${s:13:2}")
+    done
+}
+declare -A HI_K=() HI_OLD=() HI_NEW=()
+hist_words() { # KEY OLD NEW -> R
+    local o
+    if [ "${2:0:1}" = $'\x1d' ]; then set_ "$1" "" 0; else set_ "$1" "$2" 1; fi
+    o=$R
+    if [ "${3:0:1}" = $'\x1d' ]; then set_ "$1" "" 0; else set_ "$1" "$3" 1; fi
+    if [ "$o" = "$R" ]; then R="${CAT_L[$1]:-$1}: another value, $R"; else R="${CAT_L[$1]:-$1}: from $o to $R"; fi
+}
 scr_config_history() {
-    local f
-    menu_reset
-    while IFS='' read -r f; do
-        menu_add "$f" "$(date -r "$f" '+%Y-%m-%d %H:%M:%S')  $(diff <(grep -v '^#' "$f") <(grep -v '^#' "$ENVF") 2>/dev/null | grep -c '^[<>]') line(s) differ from now"
-    done < <(as_root sh -c "ls -1t '$ETC/history'/openfsd.env.* 2>/dev/null" | head -n 30)
-    [ ${#M_KEYS[@]} = 0 ] && { ui_msg "History" "No earlier settings yet." ; return; }
-    ui_menu "Settings history" "Select a version to see how it differs and put it back." || return
-    f=$REPLY_KEY
-    mapfile -t VIEW_LINES < <(diff -u "$ENVF" "$f" 2>/dev/null | sed "s/^-/${C_ERR}-/;s/^+/${C_OK}+/;s/\$/${C_0}/")
-    ui_view "Now → $(basename "$f")"
-    ui_confirm "Put this version back?" "The server restarts with it (and the current one goes to the history)." no "Put it back" "Cancel" || return
-    scr_apply "Restore settings" sh_restore_env "$f"
+    local c n t def='' title k v later
+    local -a pairs keys
+    title=$(crumb "Server settings" "What was changed")
+    cat_load
+    while :; do
+        busy "Looking through the changes$G_ELL"
+        hist_load
+        [ ${#HI_N[@]} -gt 0 ] || { ui_msg "$title" "Nothing has been changed yet."; return; }
+        menu_reset
+        for c in "${!HI_N[@]}"; do
+            hist_words "${HI_K[$c.0]}" "${HI_OLD[$c.0]}" "${HI_NEW[$c.0]}"
+            [ "${HI_N[c]}" = 1 ] || R+=", and $((HI_N[c] - 1)) more"
+            row_ 14 "$(when "${HI_AT[c]}")" 0 "$R"
+            menu_add "${HI_FILE[c]}" "$R"
+        done
+        ui_menu "$title" "$NOTE"'Newest first. Choose a change to see all of it, or to undo it.' "$def" || return
+        NOTE='' def=$REPLY_KEY
+        for c in "${!HI_N[@]}"; do [ "${HI_FILE[c]}" != "$def" ] || break; done
+        t='' pairs=() keys=() later=''
+        for ((n = 0; n < HI_N[c]; n++)); do
+            k=${HI_K[$c.$n]}
+            hist_words "$k" "${HI_OLD[$c.$n]}" "${HI_NEW[$c.$n]}"
+            t+="$R"$'\n'
+            if [ "${HI_OLD[$c.$n]:0:1}" = $'\x1d' ]; then keys+=("$k"); else pairs+=("$k=${HI_OLD[$c.$n]}"); fi
+            v=$(env_get "$k") || v=$'\x1d'
+            [ "$v" = "${HI_NEW[$c.$n]}" ] || later=1
+        done
+        menu_reset
+        if hist_managed 0 "$c"; then # only the Network screens know what else belongs to it
+            t+=$'\n'"This, or a change after it, was made for the network (roles, groups). Such changes are undone in Network, not here."
+        else
+            menu_add undo "Undo this change" "Only what is shown here; what was changed after it stays.$([ -z "$later" ] || echo " It was changed again since then; that is undone with it.")"
+            [ "$c" = 0 ] || menu_add all "Put everything back as it was before $(when "${HI_AT[c]}")" "This change and the $c after it are undone."
+        fi
+        menu_add back "Back"
+        ui_menu "$(crumb "$title" "$(when "${HI_AT[c]}")")" "$t" || continue
+        case $REPLY_KEY in
+        undo) scr_do "Undo the change" "Undone. The server runs with the setting it had before." sh_undo "${#keys[@]}" "${keys[@]}" "${pairs[@]}" ;;
+        all) scr_do "Put the settings back" "The settings are as they were before $(when "${HI_AT[c]}"). What was there until now is in this list too." sh_restore_env "$def" ;;
+        esac
+    done
+}
+hist_managed() { # FROM TO: did one of these changes touch what the Network screens look after?
+    local c n
+    for ((c = $1; c <= $2; c++)); do for ((n = 0; n < HI_N[c]; n++)); do [ "${CAT_G[${HI_K[$c.$n]}]:-}" != - ] || [ "${HI_K[$c.$n]}" = OPENFSD_UPDATE_NOTICE ] || return 0; done; done
+    return 1
+}
+sh_undo() { # HOW-MANY KEY... KEY=VALUE...: the first ones are unset
+    local n=$1 kv
+    shift
+    cfg_begin
+    for kv in "$@"; do if [ "$n" -gt 0 ]; then cfg_unset "$kv" || return 1; n=$((n - 1)); else cfg_set "${kv%%=*}" "${kv#*=}" || return 1; fi; done
+    cfg_commit
 }
 sh_restore_env() { cfg_begin; root_fn put_file "$1" "$ENVF" && cfg_commit; }
 
-# scr_apply TITLE CMD...: run a change as one step, show the outcome.
-scr_apply() {
-    local title=$1
-    shift
-    steps_reset
-    step_add "$title" "$@"
-    if steps_run "$title"; then ui_msg "$title" "Done." ok; else :; fi
-    hdr_refresh
+# ---- backups ---------------------------------------------------------------------------
+
+free_mb() { df -Pm "$DATA" 2>/dev/null | awk 'NR==2{print $4}'; }
+mb_() { if [ "$1" -lt 1024 ]; then R="$1 MB"; else R="$(($1 / 1024)).$(($1 % 1024 * 10 / 1024)) GB"; fi; } # MB -> R
+dur_s() { # 90s, 30m, 6h, 1d -> seconds; 0: off
+    case $1 in off | 0 | "") echo 0 ;; *s) echo "${1%s}" ;; *m) echo $((${1%m} * 60)) ;; *h) echo $((${1%h} * 3600)) ;; *d) echo $((${1%d} * 86400)) ;; *) echo "$1" ;; esac
+}
+# backup_age: BK_AT the newest backup (empty: none), BK_DUE=1 when it is older than it should be, BK_WHY in words
+backup_age() {
+    local every t
+    BK_DUE=0 BK_WHY='' BK_AT=''
+    db_sqlite_path >/dev/null || return 0
+    case $(node_role) in edge | relay) return 0 ;; esac
+    IFS=$'\t' read -r BK_AT _ < <(backup_list)
+    every=$(dur_s "$(env_or OPENFSD_BACKUP_INTERVAL 6h)")
+    if [ -z "$BK_AT" ]; then BK_DUE=1 BK_WHY="There is no backup yet"; return 0; fi
+    t=$(($(now) - BK_AT))
+    if [ "$every" = 0 ]; then every=604800; fi # by hand only: once a week is not too much
+    [ $t -le $((every * 2 + 600)) ] || BK_DUE=1 BK_WHY="The newest backup is $(span $t) old"
+}
+scr_backups() {
+    local t s f w wn def=now free head every keep
+    at_core Backups || return 0
+    db_sqlite_path >/dev/null || { ui_msg "Backups" "This server's database is PostgreSQL: back it up with its own tools (pg_dump)." warn; return 0; }
+    while :; do
+        every=$(env_or OPENFSD_BACKUP_INTERVAL 6h) keep=$(env_or OPENFSD_BACKUP_KEEP 12)
+        backup_age
+        menu_reset
+        menu_add now "Back up now"
+        menu_add plan "How often, and how many are kept" "Restarts the server when you change it." "$C_D$([ "$(dur_s "$every")" = 0 ] && echo "only by hand" || echo "every $every, $keep kept")$C_0"
+        wn=$((W - 6 - 14 - 10 - 9))
+        row_ 13 "MADE" 9 "" $((wn - 1)) "KIND" 0 SIZE; head=$R
+        [ -z "$BK_AT" ] || menu_sep "   $head"
+        while IFS=$'\t' read -r t s f w; do
+            size_ "$s"; s=$R
+            row_ 13 "$(when "$t")" 9 "$C_D$(span $(($(now) - t)))$C_0" $((wn - 1)) "$w" 0 "$s"
+            menu_add "f:$f" "$R"
+        done < <(backup_list)
+        free=$(free_mb); mb_ "${free:-0}"
+        t="Copies of the accounts, passwords, flight plans, the server's name and welcome message. $R are free on the disk. Keep a copy on another computer too."
+        [ $BK_DUE = 0 ] || t="$C_WARN$G_WARN $BK_WHY.$C_0"$'\n'"$t"
+        t=$NOTE$t NOTE=''
+        ui_menu "Backups" "$t" "$def" || return
+        def=$REPLY_KEY
+        case $def in
+        now) scr_do "Back up now" said_backup cmd_backup ;;
+        plan) scr_config_group Backups ;;
+        f:*) scr_backup "${def#f:}" || true ;;
+        esac
+    done
+}
+said_backup() { local f; f=$(sed -n 's/.* backup: //p' "$RUN_LOG" | tail -n1); size_ "$(as_root stat -c %s "$f" 2>/dev/null || echo 0)"; echo "Saved as $(basename "$f") ($R). It is on this machine; choose it to copy it to your computer."; }
+scr_backup() { # FILE
+    local f=$1 t s p w title made n
+    while IFS=$'\t' read -r t s p w; do [ "$p" != "$f" ] || break; done < <(backup_list)
+    [ "$p" = "$f" ] || return 0
+    made=$(when "$t"); size_ "$s"
+    title=$(crumb Backups "$made")
+    menu_reset
+    menu_add restore "Go back to this backup$G_ELL" "Asks first."
+    menu_add computer "Copy it to your computer" "Shows the command for it."
+    menu_add folder "Copy it to a folder on this machine" "A USB disk, or a network drive."
+    menu_add delete "Delete it"
+    ui_menu "$title" "From $made ($(span $(($(now) - t))) ago), $w, $R."$'\n'"$C_D$f$C_0" || return 0
+    case $REPLY_KEY in
+    restore)
+        in_cluster && { ui_msg "$title" "This server is a member of a group: its data comes back by making a new group from the backup (docs/runbook.md)." warn; return 0; }
+        n='' && online_look && [ "$ON_ALL" -gt "$ON_DEMO" ] && n=" $((ON_ALL - ON_DEMO)) people are online and are disconnected."
+        ui_confirm "Go back to $made?" "Everything that changed since then is lost: accounts that were created, new passwords and ratings, flight plans, the server's name and welcome message.$n"$'\n\n'"The data as it is now is kept as a backup first, and if the server does not run with the old data, it is put back by itself." no "Go back to $made" "Cancel" || return 0
+        scr_do "Go back to $made" "The server runs with the data of $made. The data from before is in Backups, as \"before a restore\"." cmd_restore "$f"
+        ;;
+    computer) backup_to_computer "$f" ;;
+    folder)
+        ui_input "$title" "The folder it goes to. It has to be there already." "" "" v_dir || return 0
+        s=${REPLY%/}/$(basename "$f")
+        if as_root test -e "$s" && ! ui_confirm "Replace it?" "There is a file $s already." no "Replace it" "Cancel"; then return 0; fi
+        scr_do "Copy the backup" "It is there: $s" as_root install -m 0600 "$f" "$s"
+        ;;
+    delete)
+        ui_confirm "Delete the backup of $made?" "$(basename "$f"), $w. It cannot be brought back." no "Delete" "Keep" || return 0
+        if as_root rm -f "$f" "$f-wal" "$f-shm"; then say_ok "The backup of $made is deleted."; else ui_msg "Not deleted" "The file could not be removed: $f" err; fi
+        ;;
+    esac
+}
+v_dir() { case $1 in /*) as_root test -d "$1" || { echo "There is no folder $1."; return 1; } ;; *) echo "The whole path of a folder, such as /mnt/usb."; return 1 ;; esac; }
+backup_to_computer() { # FILE: a command to run over there. Only root can read our folder, so somebody else gets a copy at home
+    local f=$1 u=${SUDO_USER:-root} home host key
+    host=$(env_or OPENFSD_V2_PUBLIC_HOST "$(primary_ip)")
+    key=$(v2_key_path)
+    if [ "$u" != root ]; then
+        home=$(getent passwd "$u" 2>/dev/null | cut -d: -f6)
+        [ -d "${home:-/nonexistent}" ] || { u=root home=''; }
+    fi
+    if [ "$u" != root ]; then
+        ui_confirm "Copy it to your computer" "Only root can read the backups. A copy goes to $home, for $u alone, and you fetch it from there." yes "Make the copy" "Cancel" || return 0
+        as_root install -m 0600 -o "$u" "$f" "$home/$(basename "$f")" || { ui_msg "Not copied" "$home could not be written to." err; return 0; }
+        f=$home/$(basename "$f")
+    fi
+    ui_msg "Copy it to your computer" "Run this on your computer, in a terminal (Windows, macOS and Linux have scp):"$'\n\n'"scp $u@$host:$f ."$'\n\n'"It holds everybody's password (scrambled) and email address, so keep it safe.$([ "$u" = root ] || echo " Then delete the copy here: rm $f")"$'\n\n'"For a whole new machine you also need the server's key, or the join link changes: $key" ok keep
+}
+
+# ---- logs ---------------------------------------------------------------------------------
+
+# LOG_ONLY=1: warnings and errors. Times are this machine's; the server's own stamp (UTC) and the program's name go, so
+# that the message is what is seen.
+scr_logs_build() {
+    local f n=2000
+    f=$(env_or OPENFSD_LOG_FILE "")
+    [ "${LOG_ONLY:-0}" = 0 ] || n=20000
+    mapfile -t VIEW_LINES < <(
+        { if [ -n "$f" ]; then as_root tail -n $n "$f" 2>&1; else as_root journalctl -u openfsd --no-pager -o short --no-hostname -n $n 2>&1; fi; } | awk -v only="${LOG_ONLY:-0}" \
+            -v red="$C_ERR" -v yel="$C_WARN" -v dim="$C_D" -v off="$C_0" -v max=600 '
+            /^-- / { next }
+            {
+                day = ""; t = ""
+                if ($0 ~ /^[A-Z][a-z][a-z] [ 0-9][0-9] [0-9:]+ /) { day = ($2 + 0) " " $1; t = $3; $0 = substr($0, 17); sub(/^[^ ]+: /, "") }
+                if ($0 ~ /^[0-9]+-[0-9]+-[0-9]+T[0-9:]+Z +/) { if (t == "") { day = substr($0, 1, 10) " (UTC)"; t = substr($0, 12, 8) } sub(/^[^ ]+ +/, "") }
+                if (only && $0 ~ /v2 join link:/) next # a warning only so that nobody misses it
+                lev = $1; c = ""
+                if (lev == "ERROR") c = red; else if (lev == "WARN") c = yel; else if (only) next
+                if (lev == "INFO" || c != "") { sub(/^[A-Z]+ +/, ""); s = dim t off " " c (c == "" ? "" : lev " ") $0 off } else s = dim t " " $0 off
+                if (day != "" && day != last) { a[++n] = ""; a[++n] = "-- " day " --"; last = day }
+                a[++n] = s
+            }
+            END { for (i = (n > max ? n - max + 1 : 1); i <= n; i++) if (i > 1 || a[i] != "") print a[i] }')
+    [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("$([ "${LOG_ONLY:-0}" = 1 ] && echo "No warnings and no errors." || echo "Nothing yet.")")
+    VIEW_LINES=("${C_D}The newest lines. All of them: sudo openfsdctl logs -n 100000$C_0" "${VIEW_LINES[@]}")
+}
+# shellcheck disable=SC2034 # title, VIEW_HINT: ui_view's
+logs_key() { # e: everything, or warnings and errors only
+    [ "$1" = e ] || return 1
+    LOG_ONLY=$((1 - ${LOG_ONLY:-0}))
+    logs_title
+    title=$R
+    scr_logs_build
+}
+logs_title() { if [ "${LOG_ONLY:-0}" = 1 ]; then R=$(crumb Logs "warnings and errors") VIEW_HINT="e everything"; else R=Logs VIEW_HINT="e errors only"; fi; }
+scr_logs() { # [errors]
+    LOG_ONLY=0
+    [ "${1:-}" != errors ] || LOG_ONLY=1
+    busy "Reading the logs$G_ELL"
+    scr_logs_build
+    logs_title
+    VIEW_KEYFN=logs_key
+    ui_view "$R" scr_logs_build 3 end
+    VIEW_KEYFN='' VIEW_HINT=''
+}
+
+# ---- join link and ports ---------------------------------------------------------------------
+
+scr_share() {
+    local link web p old
+    need_server "Join link" || return 0
+    busy "Looking up the link$G_ELL"
+    link=$(join_link)
+    web=$(web_addr)
+    old=$(fsd_public_ports | paste -sd, -)
+    VIEW_LINES=("${C_B}Join link$C_0" "${link:-The server has none: its client port is off (Server settings, Network).}" "")
+    VIEW_LINES+=("Pilots and controllers paste it into the openfsd client.${web:+ Or they open the website and click \"Join this network\".} Everybody also needs an account (Users)." "")
+    if [ -n "$web" ]; then VIEW_LINES+=("${C_B}Website$C_0" "$web" ""); else VIEW_LINES+=("${C_B}Website$C_0" "Only this machine can open it (Server settings, Network, Website address and port)." ""); fi
+    VIEW_LINES+=("${C_B}Ports that have to be open$C_0, in this machine's firewall and in your router or at your hoster:")
+    for p in $(fw_ports); do
+        case $p in
+        */udp) VIEW_LINES+=("  ${p%/*} UDP   the openfsd client") ;;
+        *) if [[ ,$old, == *,"${p%/*}",* ]]; then VIEW_LINES+=("  ${p%/*} TCP   classic clients (officially unsupported, unencrypted)"); else VIEW_LINES+=("  ${p%/*} TCP   the website"); fi ;;
+        esac
+    done
+    [ -z "$old" ] || VIEW_LINES+=("" "Port $old for classic clients is officially unsupported and may go away in any release. Move people to the openfsd client, then close it: Home shows how many still use it.")
+    ui_view "Join link"
 }
 
 # ---- network (fleet) -----------------------------------------------------------------
@@ -6047,36 +6839,116 @@ scr_fleet_update() {
 
 # ---- updates (this server) ------------------------------------------------------------
 
+upd_newer() { # -> R: the release that waits for this server, as the last check found it. Status 1: none
+    R=$(cat "$(notice_file)" 2>/dev/null)
+    [ -n "$R" ] && ver_lt "$1" "$R"
+}
 scr_updates() {
-    local cur latest
+    local cur new prev t def='' u undone
     while :; do
-        cur=$(bin_version)
+        cur=$(bin_version) prev=''
+        upd_newer "$cur" && new=$R || new=''
+        update_settings
+        [ -x "$SHARE/openfsd.prev" ] && { prev=$(cat "$SHARE/openfsd.prev.version" 2>/dev/null); prev=${prev:-$(bin_version "$SHARE/openfsd.prev")}; }
         menu_reset
-        menu_add check "Check for a new release"
-        menu_add auto "Automatic updates: $(conf_or AUTO_UPDATE on)" "Checked hourly; a release is installed $(conf_or SOAK_HOURS 24) h after it is published$([ "$(conf_or WINDOW any)" != any ] && echo ", between $(conf_or WINDOW any) h"). Servers of a network take turns $(conf_or STAGGER_MIN 30) min apart."
-        menu_add channel "Channel: $(conf_or CHANNEL stable)" "stable: releases only. beta: also release candidates. dev: also every development build."
-        menu_add window "Update window: $(conf_or WINDOW any)" "Hours (local time) when automatic updates may run, such as 02-05."
-        menu_add soak "Wait after a release: $(conf_or SOAK_HOURS 24) h" "Let a release prove itself elsewhere first."
-        [ -x "$SHARE/openfsd.prev" ] && menu_add rollback "Roll back to $(cat "$SHARE/openfsd.prev.version" 2>/dev/null)" "The version that ran before the last update."
-        ui_menu "Updates" "This server runs openfsd $cur. Last check: $(conf_or LAST_CHECK never). $(conf_or UPDATE_STATUS "")" || return
-        case $REPLY_KEY in
+        [ -z "$new" ] || menu_add install "Install openfsd $new$G_ELL" "Shows what is new, and asks first."
+        t=$(conf_or LAST_CHECK "")
+        menu_add check "Look for a new release now" "" "$C_D$([ -n "$t" ] && echo "checked $(when "$(epoch "$t")")" || echo "never checked")$C_0"
+        t=$(conf_or AUTO_UPDATE on)
+        menu_add auto "Automatic updates" "$([ "$t" = on ] && echo "New releases are installed by themselves, and undone by themselves when they do not work here." || echo "Off: administrators are told about new releases when they log in, and you install them here.") Enter switches it $([ "$t" = on ] && echo off || echo on)." "$t"
+        menu_add channel "Which releases" "stable: finished releases. beta: also release candidates. dev: also every development build." "$U_CHANNEL"
+        if [ "$t" = on ]; then
+            menu_add window "At what time of day" "Between these hours, this machine's time." "$([ "$U_WINDOW" = any ] && echo "any time" || echo "$U_WINDOW h")"
+            menu_add soak "How long to wait after a release" "So that problems show up elsewhere first." "$U_SOAK h"
+            [ "$(fleet_count)" -lt 2 ] || menu_add stagger "Time between two servers of the network" "They take turns, so they are never away together." "$U_STAGGER min"
+        fi
+        # what was taken back because it did not work is no way back
+        undone=$(upd_undone)
+        if [ -n "$prev" ] && [ "${undone#"openfsd $prev "}" = "$undone" ]; then
+            if ver_lt "$prev" "$cur"; then menu_add rollback "Go back to openfsd $prev$G_ELL" "The version from before the last update."
+            else menu_add rollback "Go to openfsd $prev again$G_ELL" "This server went back from it."; fi
+        fi
+        t="This server runs openfsd $cur."
+        u=$(conf_or UPDATE_STATUS "")
+        [ -z "$new" ] || t+=" ${C_WARN}openfsd $new is out.$C_0"
+        case $(conf_or UPDATE_KIND ""):$u in
+        *: | new:* | undone:*) ;;
+        updated:*) t+=$'\n'"It ${u/#updated/was updated} on $(when "$(epoch "$(conf_or LAST_UPDATE "" | cut -d' ' -f1)")")." ;;
+        *) [ -n "$new" ] || t+=$'\n'"The last check said: $u." ;;
+        esac
+        [ -z "$undone" ] || t+=$'\n'"$C_WARN$G_WARN$C_0 $undone."
+        t=$NOTE$t NOTE=''
+        ui_menu "Updates" "$t" "${def:-${new:+install}}" || return
+        def=$REPLY_KEY
+        case $def in
+        install) scr_update_offer "$cur" "$new" ;;
         check)
-            busy "Asking GitHub…"
-            if latest=$(rel_pick "$cur" "$(conf_or CHANNEL stable)" 0); then
-                if [ "$(fleet_count)" -gt 1 ]; then
-                    ui_confirm "openfsd $latest is out" "Update every server of the network, one at a time?" yes "Update the network" "Not now" && { run_dir new; fleet_update "$latest" && ui_msg "Updated" "Every server runs $latest." ok; }
-                else
-                    ui_confirm "openfsd $latest is out" "Install it now? The server restarts (clients resume) and goes back to $cur by itself if $latest does not come up healthy." yes "Update now" "Not now" && scr_apply "Update to $latest" cmd_update --version "$latest"
-                fi
-            else
-                ui_msg "Up to date" "openfsd $cur is the newest release for this server." ok
-            fi
+            busy "Asking GitHub$G_ELL"
+            update_look
+            case $? in
+            0) scr_update_offer "$cur" "$REL_TAG" "$REL_PUB" ;;
+            1)
+                if [ "$REL_KIND" = refused ] && [[ $REL_WHY =~ --version\ (v[^ ]+) ]]; then
+                    new=${BASH_REMATCH[1]}
+                    ui_confirm "openfsd $new is out" "This server went back from it before, so it is not installed by itself. You can try it again: if it does not work, $cur comes back as it did then." no "Try it again" "Leave it" && scr_update_offer "$cur" "$new"
+                else ui_msg "No update" "$REL_WHY." "$(case $REL_KIND in newest | ahead) echo ok ;; *) echo warn ;; esac)"; fi
+                ;;
+            *) ui_msg "Nothing was checked" "$REL_WHY. Try again later." err ;;
+            esac
             ;;
-        auto) as_root_kv set "$CONF" AUTO_UPDATE "$([ "$(conf_or AUTO_UPDATE on)" = on ] && echo off || echo on)"; cmd_auto_update_units ;;
-        channel) menu_reset; menu_add stable stable; menu_add beta beta; menu_add dev dev; ui_menu "Channel" "" "$(conf_or CHANNEL stable)" && as_root_kv set "$CONF" CHANNEL "$REPLY_KEY" ;;
-        window) ui_input "Update window" "HH-HH in local time, or any." "$(conf_or WINDOW any)" && as_root_kv set "$CONF" WINDOW "$REPLY" ;;
-        soak) ui_input "Wait after a release (hours)" "" "$(conf_or SOAK_HOURS 24)" && as_root_kv set "$CONF" SOAK_HOURS "$REPLY" ;;
-        rollback) ui_confirm "Roll back?" "To $(cat "$SHARE/openfsd.prev.version" 2>/dev/null)." no "Roll back" "Cancel" && scr_apply "Roll back" rollback_try ;;
+        auto) if [ "$(conf_or AUTO_UPDATE on)" = on ]; then u=off; else u=on; fi; upd_conf AUTO_UPDATE $u && cmd_auto_update_units; say_ok "Automatic updates are $u." ;;
+        channel)
+            menu_reset
+            menu_add stable "stable" "Finished releases. For servers people rely on."
+            menu_add beta "beta" "Also release candidates: nearly finished, and tried by few."
+            menu_add dev "dev" "Also a build of every change. Expect trouble."
+            ui_menu "$(crumb Updates "Which releases")" "" "$U_CHANNEL" && upd_conf CHANNEL "$REPLY_KEY" && say_ok "Releases are taken from $REPLY_KEY."
+            ;;
+        window) ui_input "$(crumb Updates "At what time of day")" "Two hours such as 02-05: updates start from 2 in the night until 5. Or any. It is $(date '+%H:%M') on this machine now." "$U_WINDOW" "" v_window && upd_conf WINDOW "$REPLY" && say_ok "Updates are installed $([ "$REPLY" = any ] && echo "at any time" || echo "between $REPLY h")." ;;
+        soak) ui_input "$(crumb Updates "How long to wait after a release")" "In hours. 24 is a good value; 0: at once." "$U_SOAK" "" v_soak && upd_conf SOAK_HOURS "$REPLY" && say_ok "Releases are installed when they are $REPLY h old." ;;
+        stagger) ui_input "$(crumb Updates "Time between two servers")" "In minutes." "$U_STAGGER" "" v_stagger && upd_conf STAGGER_MIN "$REPLY" && say_ok "The servers are updated $REPLY min apart." ;;
+        rollback)
+            who_notices
+            if ver_lt "$prev" "$cur"; then
+                ui_confirm "Go back to openfsd $prev?" "The server restarts. $R"$'\n\n'"openfsd $cur is not installed by itself again after this; you can still install it here." no "Go back" "Cancel" || continue
+            else
+                ui_confirm "Go to openfsd $prev again?" "The server restarts. $R" no "Go to $prev" "Cancel" || continue
+            fi
+            scr_do "Go to openfsd $prev" "openfsd $prev runs now." sh_rollback
+            ;;
+        esac
+    done
+}
+sh_update() { # TAG: when it is taken back, the last line says why, not only that the old one runs
+    local t
+    (cmd_update --version "$1") && return 0
+    t=$(upd_undone)
+    case $t in "openfsd $1 "*) log "$t. openfsd $(bin_version) $(srv_state; [ "$ST_KIND" = err ] && echo "is back, but does not run either" || echo "runs again")" ;; esac
+    return 1
+}
+sh_rollback() { update_lock || { log "another update is running"; return 1; }; rollback_try; }
+scr_update_offer() { # CURRENT NEW [PUBLISHED]
+    local cur=$1 new=$2 def=go many=0 t
+    [ "$(fleet_count)" -lt 2 ] || many=1
+    who_notices; t=$R
+    while :; do
+        menu_reset
+        [ $many = 0 ] || menu_add net "Update the whole network$G_ELL" "One server at a time, each healthy before the next."
+        menu_add go "Install it$([ $many = 0 ] || echo " on this server only")"
+        menu_add notes "What is new"
+        menu_add no "Not now"
+        ui_menu "openfsd $new is out" "${3:+Published $(when "$3"). }This server runs $cur."$'\n\n'"The database is backed up first, then the server restarts. ${t:+$t }If $new does not work here, $cur comes back by itself." "$def" || return 0
+        def=$REPLY_KEY
+        case $def in
+        notes)
+            busy "Asking GitHub$G_ELL"
+            mapfile -t VIEW_LINES < <(rel_notes "$new")
+            [ ${#VIEW_LINES[@]} -gt 0 ] || VIEW_LINES=("There are no notes for it here. Its page: https://github.com/$REPO/releases/tag/$new")
+            ui_view "What is new in $new"
+            ;;
+        net) scr_fleet_update; return 0 ;;
+        go) scr_do "Update to $new" "openfsd $new runs now." sh_update "$new"; return 0 ;;
+        *) return 0 ;;
         esac
     done
 }
@@ -6086,84 +6958,220 @@ cmd_auto_update_units() {
     as_root systemctl enable --now openfsd-update.timer >/dev/null 2>&1
 }
 
-# ---- backups, logs, sharing ------------------------------------------------------------
+# ---- this server -------------------------------------------------------------------------
 
-scr_backups() {
-    local d s f
+scr_details_build() {
+    local k v w
+    VIEW_LINES=()
+    local -A F=()
+    while IFS='=' read -r k v; do F[$k]=$v; done < <(cmd_facts 2>/dev/null)
+    det() { [ -z "$2" ] || { row_ 15 "$1" 0 ""; VIEW_LINES+=("  ${R% }$2"); }; }
+    srv_state; state_text
+    VIEW_LINES+=("${C_B}Server$C_0")
+    det State "$R"
+    det Version "${F[version]:-?}$([ -z "${F[previous_version]:-}" ] || echo " (${F[previous_version]} is kept as well)")"
+    [ "${F[role]:-all}" = all ] && det Role "everything on one server" || det Role "${F[role]} server of a network"
+    if [ -n "${F[cluster_id]:-}" ]; then
+        det Group "${F[cluster_id]}, member ${F[cluster_node]}, leader ${F[cluster_leader]:-?}, $([ "${F[cluster_writable]:-}" = true ] && echo "in order" || echo "${C_ERR}cannot write: too few members answer$C_0")"
+        det "" "compatibility level ${F[cluster_level]:-?} (this release goes up to ${F[compat]:-1})"
+        [ -z "${F[cluster_halted]:-}" ] || det "" "${C_ERR}stopped: ${F[cluster_halted]}$C_0"
+    fi
+    det Online "${F[fsd_clients]:-0}"
+    det "Join link" "${F[join_link]:-}"
+    det Website "$(web_addr || echo "only this machine can open it")"
+    VIEW_LINES+=("" "${C_B}Machine$C_0")
+    mb_ "${F[disk_free_mb]:-0}"; det "Disk free" "$R"
+    mb_ "${F[mem_free_mb]:-0}"; det "Memory free" "$R"
+    det Load "${F[load]:-?} (with $(nproc 2>/dev/null || echo "?") processors)"
+    case ${F[clock_synced]:-} in yes) w="set from the network" ;; no) w="${C_WARN}not set from the network$C_0" ;; *) w="" ;; esac
+    det Clock "$(when "$(now)")${w:+, $w}"
+    det System "${F[os]:-?}, ${F[arch]:-?}, $(hostname)"
+    VIEW_LINES+=("" "${C_B}Where things are$C_0")
+    det Settings "$ENVF"
+    det Database "$(show_value OPENFSD_DB "$(env_or OPENFSD_DB "$DATA/openfsd.db")")"
+    det "Server's key" "$(v2_key_path)"
+    det Backups "$(backup_dirs | paste -sd' ' -)"
+    det "What we did" "$LOGF"
+}
+scr_server() {
+    local def='' title="This server"
     while :; do
+        hdr_refresh
+        state_text; [ "$ST_KIND" = ok ] || R="$C_WARN$G_WARN$C_0 $R"
         menu_reset
-        menu_add now "Back up now"
-        menu_sep "Backups (newest first)"
-        while IFS=$'\t' read -r d s f; do menu_add "f:$f" "$(printf '%-17s %6s  %s' "$d" "$s" "$(basename "$f")")"; done < <(cmd_backups)
-        ui_menu "Backups" "Copies of the database in $DATA/backups. Scheduled: every $(env_or OPENFSD_BACKUP_INTERVAL 6h), the newest $(env_or OPENFSD_BACKUP_KEEP 12) kept. Copy them off this machine too." || return
-        case $REPLY_KEY in
-        now) scr_apply "Back up now" cmd_backup ;;
-        f:*)
-            in_cluster && { ui_msg "Restore" "A cluster member is restored by seeding a new group from a backup (docs/runbook.md)." warn; continue; }
-            ui_confirm "Restore $(basename "${REPLY_KEY#f:}")?" "The database is replaced with this backup (the current one is backed up first). Changes since the backup are lost." no "Restore" "Cancel" &&
-                scr_apply "Restore" cmd_restore "${REPLY_KEY#f:}"
+        if [ "$ST_KIND" = err ]; then
+            menu_add start "Start it"
+            [ "$ST_WORD" = stopped ] || menu_add stop "Stop trying" "It is started again every few seconds until you stop it."
+        else
+            menu_add restart "Restart it$G_ELL"
+            menu_add stop "Stop it$G_ELL"
+        fi
+        menu_add details "Details" "Version, addresses, disk, memory, clock, and where the files are."
+        case $(node_role) in edge | relay) ;; *) menu_add everyone "Sign everyone out$G_ELL" "When a password or a sign-in may have got into the wrong hands." ;; esac
+        menu_add setup "The setup questions again$G_ELL" "Address, HTTPS, ports, firewall, backups, updates. Nothing changes until the last question is answered."
+        R=$NOTE$R NOTE=''
+        ui_menu "$title" "$R" "$def" || return
+        def=$REPLY_KEY
+        case $def in
+        start) srv_start ;;
+        restart) srv_restart ;;
+        stop) if [ "$ST_KIND" = err ]; then scr_do "Stop the server" "It is stopped." sh_stop; else srv_stop; fi ;;
+        details) busy "Looking at this machine$G_ELL"; scr_details_build; ui_view "$(crumb "$title" Details)" scr_details_build 10 ;;
+        everyone)
+            need_admin "Sign everyone out" || continue
+            ui_confirm "Sign everyone out?" "Everybody has to sign in again on the website and in other programs, you included. People who are online now stay online." no "Sign everyone out" "Cancel" || continue
+            if api POST /api/v1/config/resetsecretkey; then api_forget; say_ok "Everybody was signed out."; else ui_msg "Not done" "$(api_err)" err; fi
+            ;;
+        setup)
+            root_fn legacy_settle >>"${RUN_LOG:-/dev/null}" 2>&1
+            if wizard; then
+                if setup_apply; then ui_msg "Setup" "The server runs with your answers." ok; else ui_start; ui_msg "Setup" "A step failed; what was there before still runs. Details: $RUN_LOG" err; fi
+            fi
             ;;
         esac
     done
 }
-scr_logs_build() { mapfile -t VIEW_LINES < <(as_root journalctl -u openfsd --no-pager -o short-iso -n 500 2>&1 | sed -E "s/(ERROR|error)/${C_ERR}\1${C_0}/; s/(WARN)/${C_WARN}\1${C_0}/"); }
-scr_logs() { scr_logs_build; ui_view "Logs (live)" scr_logs_build 2; }
-scr_share() {
-    local link host ports p
-    link=$(join_link)
-    host=$(env_or OPENFSD_V2_PUBLIC_HOST "")
-    ports=''
-    for p in $(fw_ports); do ports="$ports $p"; done
-    VIEW_LINES=("${C_B}Join link${C_0}" "  $link" ""
-        "Pilots and controllers paste it into the openfsd client, or click" "\"Join this network\" on the website." "")
-    case $(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809) in
-    127.* | off | "") ;;
-    *) VIEW_LINES+=("${C_B}Classic clients${C_0} (officially unsupported, unencrypted)" "  server $host, port $(fsd_public_ports | paste -sd, -). It may go away in any release: move people to" "  the openfsd client, then close it: sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809" "") ;;
-    esac
-    VIEW_LINES+=("${C_B}Ports to open${C_0}" "  ${ports# }")
-    ui_view "Share"
-}
 
+# ---- home --------------------------------------------------------------------------------
+#
+# How the server is, what needs attention, and the way to everything else. It is drawn with what was known last and
+# looks again at once and every five seconds; what takes longer or changes slowly is looked at once a minute (H_SLOW).
+H_SLOW=0
+home_look() {
+    srv_state
+    ON_ALL=''
+    [ "$ST_KIND" = err ] || online_look
+    if [ $(($(now) - H_SLOW)) -ge 60 ]; then home_look_slow; fi
+    hdr_set
+}
+home_look_slow() {
+    local t
+    H_SLOW=$(now)
+    H_VERSION=$(bin_version)
+    upd_newer "$H_VERSION" && H_NEW=$R || H_NEW=''
+    H_UNDONE=''; [ "$(conf_or UPDATE_KIND "")" != undone ] || H_UNDONE=$(upd_undone)
+    backup_age
+    H_PORT=$(fsd_public_ports | paste -sd, -) H_PORT_N=''
+    [ -z "$H_PORT" ] || [ "$ST_KIND" = err ] || H_PORT_N=$(old_port_users)
+    H_FREE=$(free_mb)
+    H_CLOCK=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
+    H_NODES=$(fleet_count 2>/dev/null)
+    t=$(env_or OPENFSD_LOG_FILE "")
+    H_ERRORS=$(if [ -n "$t" ]; then as_root tail -n 5000 "$t" 2>/dev/null | grep "^$(date -u +%Y-%m-%d)"; else as_root journalctl -u openfsd --no-pager -o cat --since today -n 5000 2>/dev/null; fi | grep -c '^[0-9TZ:-]* *ERROR ')
+}
+home_undo() { # is there a change of the settings to undo when the server does not start? -> R what it was
+    cat_load
+    hist_load
+    [ ${#HI_N[@]} -gt 0 ] && ! hist_managed 0 0 || return 1
+    hist_words "${HI_K[0.0]}" "${HI_OLD[0.0]}" "${HI_NEW[0.0]}"
+    R="$(when "${HI_AT[0]}"), $R"
+}
+home_todo() { # what needs attention, as items: Enter does something about it
+    local w="$C_WARN$G_WARN$C_0"
+    case $ST_WORD in
+    "not installed") return 0 ;;
+    stopped) menu_add start "$w Start the server" ;;
+    "does not start")
+        case $ST_WHY in
+        "port "*" is used by "*) menu_add start "$w Try to start it again" "First stop ${ST_WHY##* is used by }, or give openfsd another port in Server settings, Network." ;;
+        *) menu_add start "$w Try to start it again" ;;
+        esac
+        home_undo && menu_add undo "$w Undo the last change of the settings" "$R"
+        menu_add errors "$w See what it says" "The errors in the logs."
+        ;;
+    "running, with a problem") menu_add errors "$w See what it says" "The warnings and errors in the logs." ;;
+    esac
+    [ -z "$H_FREE" ] || [ "$H_FREE" -ge $DISK_LOW_MB ] || menu_add disk "$w The disk is nearly full: $H_FREE MB are free" "Without room the server cannot save anything. Delete backups you do not need, or make the disk larger."
+    [ -z "$H_UNDONE" ] || menu_add undone "$w An update was undone" "$H_UNDONE."
+    [ "$ST_KIND" != err ] || return 0 # the rest can wait until it runs
+    [ -z "$H_NEW" ] || menu_add new "$w openfsd $H_NEW is out" "$([ "$(conf_or AUTO_UPDATE on)" = on ] && echo "It is installed by itself. Enter installs it now, or shows what is new." || echo "Enter shows what is new, and installs it.")"
+    [ -z "$H_PORT" ] || menu_add port "$w Port $H_PORT (officially unsupported) is open$G_ELL" "$(home_port_text) Enter closes it." "$([ "${H_PORT_N:-0}" = 0 ] || echo "$C_WARN$H_PORT_N connected$C_0")"
+    [ $BK_DUE = 0 ] || menu_add backup "$w $BK_WHY" "Enter goes to Backups."
+    [ "$H_CLOCK" != no ] || menu_add clock "$w The clock is not set from the network" "Sign-ins and links with other servers need the right time. Enter switches it on."
+}
+home_port_text() { printf 'It is for classic clients: officially unsupported, unencrypted, and it may go away in any release.%s' "$(case ${H_PORT_N:-} in "") ;; 0) echo " Nobody uses it now." ;; 1) echo " 1 client uses it now." ;; *) echo " $H_PORT_N clients use it now." ;; esac)"; }
+home_items() {
+    local dot=$C_OK t="" n
+    case $ST_KIND in warn) dot=$C_WARN ;; err) dot=$C_ERR ;; esac
+    menu_reset
+    M_TOP=1 M_REFRESH=home_fill M_TICK=5
+    state_text; t="$dot$G_DOT$C_0 $R"
+    if [ -n "$ON_ALL" ]; then
+        t+=" $ON_ALL online"
+        [ "$ON_DEMO" = 0 ] || t+=" ($ON_DEMO simulated)"
+        t+=.
+    fi
+    [ "${BK_DUE:-0}" = 1 ] || [ -z "${BK_AT:-}" ] || t+=" Last backup $(span $(($(now) - BK_AT))) ago."
+    M_INTRO=${H_NOTE:-}$t
+    home_todo
+    n=${#M_KEYS[@]}
+    # a line between the two, where there is room for all of it
+    [ "$n" = 0 ] || [ $((n + 23)) -gt "${ROWS:-24}" ] || menu_sep ""
+    if [ "$ST_WORD" != "not installed" ]; then
+        menu_add clients "Who is online" "Send messages, disconnect or suspend somebody." "$C_D$ON_ALL$C_0"
+        menu_add users "Users" "Create accounts, find somebody, ratings, forgotten passwords."
+        menu_add share "Join link" "What to give your users, and the ports that have to be open."
+        menu_add site "Name and welcome message" "Also the location and the website's address."
+        menu_add config "Server settings" "Ports, limits, backups, demo traffic; and undoing a change."
+        menu_add backups "Backups" "Make one, go back to one, copy one to your computer." "$C_D$([ -z "${BK_AT:-}" ] || echo "$(span $(($(now) - BK_AT))) ago")$C_0"
+        menu_add updates "Updates" "New releases, automatic updates, and going back." "$([ -n "$H_NEW" ] && echo "$C_WARN$H_NEW is out$C_0" || echo "$C_D$H_VERSION$C_0")"
+        menu_add logs "Logs" "What the server says." "$([ "${H_ERRORS:-0}" = 0 ] || echo "$C_WARN$H_ERRORS $([ "$H_ERRORS" = 1 ] && echo error || echo errors) today$C_0")"
+        menu_add network "Network" "More servers: add, remove, update them, and make the core redundant." "$([ "${H_NODES:-0}" -lt 2 ] || echo "$C_D$H_NODES servers$C_0")"
+        menu_add server "This server" "Start, stop, restart, details, and the setup questions."
+    else
+        menu_add network "Network" "The servers you manage from this machine."
+    fi
+}
+home_fill() { home_look; home_items; }
+sh_close_port() { # PORTS: the classic listener (officially unsupported) answers this machine only
+    local p
+    cmd_set OPENFSD_FSD_LEGACY=127.0.0.1:6809 || return 1
+    for p in ${1//,/ }; do fw_close "$p/tcp"; done
+    return 0
+}
+sh_clock() {
+    as_root timedatectl set-ntp true || return 1
+    local i
+    for ((i = 0; i < 20; i++)); do [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ] || return 0; sleep 1; done
+    log "it is switched on, but no time has arrived yet. If it stays like this, the network may keep it out (UDP port 123)"
+    return 1
+}
 console() {
+    local def=''
     ui_start || die "the console needs a terminal (try: openfsdctl help)"
     log_start
     run_dir
+    busy "Looking at this server$G_ELL"
+    home_look
     while :; do
-        hdr_refresh
-        menu_reset
-        menu_add overview "Overview" "This server and the network at a glance."
-        menu_add clients "Clients online" "Who is connected; message or disconnect them."
-        menu_add users "Users" "Accounts: create, search, change ratings and passwords."
-        menu_add site "Server settings" "Name, hostname, location, web address and welcome message."
-        menu_add config "Configuration" "Every server setting: ports, limits, performance, backups."
-        menu_add network "Network" "The servers of this network: add, remove, update, make the core redundant."
-        menu_add updates "Updates" "Versions, automatic updates and rollback."
-        menu_add backups "Backups" "Back up and restore the database."
-        menu_add logs "Logs" "What the server says, live."
-        menu_add share "Join link and ports" "What to give your users."
-        menu_add setup "Run the setup again" "The questions from the first install."
-        menu_add quit "Quit"
-        ui_menu "Home" "$(old_port_note)" "${LAST_HOME:-overview}" || break
-        LAST_HOME=$REPLY_KEY
-        case $REPLY_KEY in
-        overview) scr_overview ;;
+        H_NOTE=$NOTE NOTE=''
+        [ "$ST_KIND" != err ] || def='' # what to do about it is at the top
+        home_items
+        [ -n "$def" ] && [ "$H_SLOW" = 0 ] && M_TICK=0.05 # drawn with what was known; then it looks at once
+        ui_menu Home "" "$def" || break
+        def=$REPLY_KEY
+        case $def in
+        start) srv_start ;;
+        undo) ui_confirm "Undo the last change of the settings?" "$(home_undo && echo "$R")"$'\n\n'"The server is started again with what was there before." yes "Undo it" "Cancel" && scr_do "Undo the change" "Undone, and the server runs again." sh_restore_env "${HI_FILE[0]:-}" ;;
+        errors) scr_logs errors ;;
+        undone) scr_updates ;;
+        new) busy "Asking GitHub$G_ELL"; REL_PUB=''; update_look; scr_update_offer "$H_VERSION" "${REL_TAG:-$H_NEW}" "$REL_PUB" ;;
+        port)
+            ui_confirm "Close port $H_PORT?" "$(home_port_text) People who still use such a client need the openfsd client and the join link then."$'\n\n'"The server restarts. To open it again (officially unsupported): Server settings, Network." no "Close it" "Leave it open" && scr_do "Close port $H_PORT (officially unsupported)" "Closed: from outside nobody can connect that way any more." sh_close_port "$H_PORT"
+            ;;
+        clock) scr_do "Set the clock from the network" "The clock is right now, and stays right." sh_clock ;;
         clients) scr_clients ;;
         users) scr_users ;;
+        share) scr_share ;;
         site) scr_site ;;
         config) scr_config ;;
-        network) scr_network ;;
+        backups | backup | disk) scr_backups ;;
         updates) scr_updates ;;
-        backups) scr_backups ;;
         logs) scr_logs ;;
-        share) scr_share ;;
-        setup)
-            root_fn legacy_settle >>"${RUN_LOG:-/dev/null}" 2>&1
-            if wizard; then
-                if setup_apply; then ui_msg "Setup" "Applied." ok; else ui_start; ui_msg "Setup" "A step failed; what was there before still runs. Details: $RUN_LOG" err; fi
-            fi
-            ;;
-        quit) break ;;
+        network) scr_network ;;
+        server) scr_server ;;
         esac
+        H_SLOW=0
     done
     ui_stop
 }

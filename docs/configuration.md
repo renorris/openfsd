@@ -2,13 +2,13 @@
 
 Every server setting, as a command-line flag or an environment variable. A server installed with
 `install.sh` keeps them in `/etc/openfsd/openfsd.env`: change them with `sudo openfsdctl`
-(**Configuration**) or `sudo openfsdctl set NAME=VALUE`, which restarts the server and puts the
+(**Server settings**) or `sudo openfsdctl set NAME=VALUE`, which restarts the server and puts the
 old value back if it does not come up healthy ([install guide](install.md)). Settings that
 describe a network of servers (roles, cluster members, edge keys) are managed by the **Network**
 screens so they stay consistent across servers.
 
-Server settings such as its name, public URL and welcome message are stored in the database
-instead: on the website under **Settings**, or **Server settings** in `sudo openfsdctl`.
+The server's name, public URL and welcome message are stored in the database instead: on the website
+under **Settings**, or **Name and welcome message** in `sudo openfsdctl`.
 
 | Flag | Environment | Default |  |
 |---|---|---|---|
@@ -61,8 +61,7 @@ instead: on the website under **Settings**, or **Server settings** in `sudo open
 | `--edge-keys KEYS` | `OPENFSD_EDGE_KEYS` |  | core: the key texts of the edges and relays that may register |
 
 Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where many pilots share
-one address. Server settings such as its name, public URL and welcome message live in the
-web interface under **Settings**.
+one address.
 
 ### Settings of an older openfsd
 

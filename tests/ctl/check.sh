@@ -26,6 +26,8 @@ else
     lint=''
     echo "ctl-check: shellcheck not installed: lint skipped" >&2
 fi
+# the second of two functions of one name silently takes the place of the first
+for f in $(grep -oE '^[A-Za-z0-9_]+\(\) *\{' "$S" | tr -d '(){ ' | sort | uniq -d); do fail "the function $f is defined twice"; done
 # grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
 grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...)"
 
@@ -53,7 +55,7 @@ for v in $(grep -oE 'OPENFSD_[A-Z0-9_]+' "$S" | sort -u); do
 done
 
 # ---- HTTP API paths --------------------------------------------------------------
-for p in $(grep -oE '/api/v1/[A-Za-z0-9_/{}$-]+' "$S" | sed -E 's/\$[A-Za-z_]+/{x}/g; s/\{[a-z]+\}/{x}/g' | sort -u); do
+for p in $(grep -oE '/api/v1/[A-Za-z0-9_/{}$.-]+' "$S" | sed -E 's/\$[A-Za-z_]+/{x}/g; s/\{[a-z]+\}/{x}/g' | sort -u); do
     pat=$(printf '%s' "$p" | sed 's/{x}/{[a-z_]*}/g')
     grep -qE "^  ${pat}:" docs/api/openapi.yaml || fail "$S calls $p, which docs/api/openapi.yaml does not define"
 done
@@ -639,6 +641,119 @@ done
     keys a esc x enter; ui_msg T "the password: abc" ok keep; is "${#KEYS[@]}" 0 "only Enter closes what must be read"
 ) >"$together/screens" 2>&1 || fail "the screens: $(cat "$together/screens")"
 while read -r l; do fail "the screens: $l"; done <"$together/screens"
+
+# ---- screens: accounts, settings, backups, logs --------------------------------------------
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317 # used by the functions of install.sh
+(
+    shopt -s extglob
+    LC_ALL=C.UTF-8 ui_locale 2>/dev/null
+    G_UTF=1
+    ui_glyphs
+    NO_COLOR=1 ui_colors
+    d=$(mktemp -d)
+    trap 'rm -rf "$d"' EXIT
+    is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    has() { [[ $1 == *"$2"* ]] || echo "$3: '$2' is not in '$1'"; }
+    hasnt() { [[ $1 != *"$2"* ]] || echo "$3: '$2' is in '$1'"; }
+    ROWS=24 COLS=80 UI_RESIZED=0 W=76 PAD='  ' UI_HR=$(hr 76) UI_STEP='' UI_ACTIVE=1 QUIET=1 LOGF=/dev/null
+    ETC=$d ENVF=$d/openfsd.env CONF=$d/ctl.conf DATA=$d/data
+    mkdir -p "$d/history" "$d/data/backups"
+    ui_size() { :; }
+    ui_draw() { :; }
+    ui_flush() { :; }
+    ui_start() { :; }
+    ui_behind() { return 1; }
+    ui_key() { [ ${#KEYS[@]} -gt 0 ] || { echo "no more keys"; exit 1; }; KEY=${KEYS[0]}; KEYS=("${KEYS[@]:1}"); }
+    keys() { KEYS=("$@"); }
+    as_root() { "$@"; }
+    hdr_refresh() { ST_KIND=ok ST_WORD=running; }
+    in_cluster() { return 1; }
+
+    # the answers of the API, in words
+    why() { API_CODE=$1 API_BODY=$2; api_err; }
+    is "$(why 000 '')" "The server does not answer, so nothing was changed." "no answer"
+    has "$(why 429 '{"err":"x"}')" "Wait a minute" "too many attempts"
+    is "$(why 401 '{"err":"invalid CID or password"}')" "Wrong CID or password." "a wrong password"
+    hasnt "$(why 500 '<html>')" html "an answer that is not JSON"
+    # a sign-in that has expired: asked for again, and the call is made again, once
+    r=$(API_TOKEN=old
+        api_raw() { echo "$API_TOKEN $*"; API_CODE=401 API_BODY='{"err":"invalid bearer token"}'; [ "$API_TOKEN" != new ] || API_CODE=200; [ $API_CODE = 200 ]; }
+        need_api() { API_TOKEN=new; }
+        api GET /x && echo done)
+    is "$r" $'old GET /x\nnew GET /x\ndone' "an expired sign-in"
+
+    # nobody becomes "null", and Inactive (-1) is an item, not a heading
+    API_RATING=12
+    keys home enter; pick_rating T 1; is "$REPLY" -1 "the rating Inactive"
+    API_RATING=11; pick() { keys end enter; pick_rating T 1; echo "$REPLY"; }
+    is "$(pick)" 11 "nobody gives a higher rating than their own"
+    api() { API_CODE=200 API_BODY='{"data":{"users":[{"cid":7,"first_name":null,"last_name":"Öz","email":null,"network_rating":1,"pilot_rating":null,"created_at":null}]}}'; }
+    user_get 7; is "$A_FIRST|$A_LAST|$A_EMAIL|$A_NAME" "|Öz||Öz" "empty fields of an account"
+
+    # what kind of backup a file is, from its name
+    kind() { backup_words "/x/$1" 5; echo "$R"; }
+    is "$(kind openfsd-20261225T154937Z.db)" scheduled "a scheduled backup"
+    is "$(kind openfsd-20261225-162404.db)" "by hand" "a backup made by hand"
+    is "$(kind pre-update-v2.0.0-rc.1-20261225-162404.db)" "before the update from v2.0.0-rc.1" "a backup before an update"
+    is "$(kind friday.db)" friday.db "a backup with another name"
+    # the restore gets the file, whatever keys were pressed on the way to it
+    f=$d/data/backups/openfsd-20261225-162404.db; echo x >"$f"
+    has "$( (backup_list() { printf '1766679844\t2\t%s\tby hand\n' "$f"; }; when() { echo then; }; online_look() { return 1; }
+        cmd_restore() { echo "restore: $*"; }; steps_run() { eval "${S_CMDS[0]}"; }; keys home enter home enter x; scr_backup "$f") )" "restore: $f" "restore from the console"
+
+    # settings: what is not set shows its default, and nothing shows a secret
+    cat_load
+    set_ OPENFSD_FSD_LEGACY '' 0; is "$R" "127.0.0.1:6809 (default)" "a default"
+    set_ METRICS 'postgres://fsd:hunter2@db/fsd' 1; is "$R" "postgres://fsd:(hidden)@db/fsd" "a password in an address"
+    printf 'OPENFSD_DEMO_PILOTS=20\nOPENFSD_METRICS_TOKEN=first1\n' >"$d/history/openfsd.env.20261224-100000.1"
+    printf 'OPENFSD_DEMO_PILOTS="7"\nOPENFSD_METRICS_TOKEN=first1\n' >"$d/history/openfsd.env.20261225-100000.1"
+    printf 'OPENFSD_DEMO_PILOTS=7\nOPENFSD_METRICS_TOKEN=second2\n' >"$ENVF"
+    hist_load
+    is "${#HI_FILE[@]}" 2 "changes in the history"
+    hist_words "${HI_K[0.0]}" "${HI_OLD[0.0]}" "${HI_NEW[0.0]}"; is "$R" "Metrics token: another value, (hidden)" "a secret in the history"
+    hist_words "${HI_K[1.0]}" "${HI_OLD[1.0]}" "${HI_NEW[1.0]}"; is "$R" "Demo traffic: from 20 to 7" "a change in the history"
+
+    # logs: the time and what was said, not the name of the machine and the program
+    journalctl() { printf '%s\n' 'Dec 25 11:15:09 openfsd[7]: 2026-12-25T16:15:09Z INFO  http: fine' 'Dec 25 11:15:10 openfsd[7]: 2026-12-25T16:15:10Z ERROR http: cannot listen' 'Dec 25 11:15:10 openfsd[7]: 2026-12-25T16:15:10Z WARN  v2 join link: openfsd://x'; }
+    LOG_ONLY=0; scr_logs_build; r=$(printf '%s\n' "${VIEW_LINES[@]}"); has "$r" $'\n11:15:09 http: fine\n11:15:10 ERROR http: cannot listen' "a line of the logs"
+    LOG_ONLY=1; scr_logs_build; r=$(printf '%s\n' "${VIEW_LINES[@]}"); hasnt "$r" fine "errors only"; hasnt "$r" "join link" "errors only"; has "$r" "cannot listen" "errors only"
+
+    # the last line of a step is its outcome
+    RUN_LOG=$d/run; printf '== One\nerror: not this\n== Two\n2026-12-25T16:24:38 openfsd v2 runs again\n' >"$RUN_LOG"
+    is "$(step_said)" "openfsd v2 runs again." "what a step said"
+    printf '== Two\nerror: the disk is full\n' >"$RUN_LOG"; is "$(step_said)" "The disk is full." "what a step said"
+
+    # a refresh that takes the chosen item away: on the next one, never on a heading
+    menu_reset; menu_add a A; menu_sep H; menu_add b B; sel=3; menu_keep gone; is $sel 2 "after a refresh"
+    menu_reset; menu_add a A; menu_sep H; sel=1; menu_keep gone; is $sel 0 "after a refresh, not on a heading"
+    # who is online: the bar stays on the same person, and when they leave it says so
+    http_base() { echo http://127.0.0.1:8000; }
+    on() { local c; printf '{"clients":['; for c in "$@"; do printf '%s{"id":"i%s","callsign":"%s","cid":1,"name":"N","kind":"pilot","altitude":1,"client":""}' "$s" "$c" "$c"; local s=,; done; printf ']}'; }
+    s='' CL_ROWS=() was='' n=0 sel=0
+    curl() { on AAA BBB CCC; }; scr_clients_fill; is "${M_KEYS[*]:2}" "c:iAAA c:iBBB c:iCCC" "who is online"
+    was=c:iBBB sel=3; curl() { on BBB CCC; }; scr_clients_fill; menu_keep $was; is "${M_KEYS[sel]}" c:iBBB "the same person after a refresh"
+    curl() { on AAA CCC; }; scr_clients_fill; has "$M_INTRO" "BBB has left" "somebody left"
+    curl() { return 7; }; scr_clients_fill; is "${#CL_ROWS[@]}" 2 "the list when the server does not answer"; has "$M_INTRO" "does not answer" "the list when the server does not answer"
+    unset -f curl
+    # a small window: the field is seen under a long text
+    ROWS=18 W=56 UI_HR=$(hr 56); keys esc; ui_input T "$(for i in {1..90}; do printf 'word%s ' $i; done)" abc
+    is "$([ ${#UI_BODY[@]} -le $((ROWS - 7 - 2)) ] && printf '%s\n' "${UI_BODY[@]}" | grep -c abc)" 1 "the field in a small window"
+    ROWS=24 W=76 UI_HR=$(hr 76)
+    # a link in a message is printed in one piece
+    link="openfsd://fsd.example.org:6810#$(printf 'x%.0s' {1..90})"
+    ui_print() { printf '%s\n' "${VIEW_LINES[@]}" | grep -cxF "$link" >"$d/printed"; }
+    keys p enter; ui_msg T "Join link:"$'\n'"$link" ok keep; is "$(cat "$d/printed")" 1 "a link to copy"
+    # an address only this machine can open is not given to people
+    curl() { echo '{"data":{"v3":["http://fsd.example.org:8000/api/v1/data/v3"]}}'; }
+    http_base() { echo http://127.0.0.1:8000; }
+    for r in 127.0.0.1:8000 '[::1]:8000' localhost:8000; do http_addr() { echo "$r"; }; web_addr >/dev/null && echo "the website of $r is given to people"; done
+    http_addr() { echo :8000; }; is "$(web_addr)" http://fsd.example.org:8000 "the website's address"
+    # an update that was taken back says why, not only that the old release runs
+    log() { echo "$*"; }; cmd_update() { return 1; }; srv_state() { ST_KIND=ok; }; bin_version() { echo v2.0.1; }
+    upd_undone() { echo "openfsd v2.9.9 was installed on 25 Dec and taken back: it does not start"; }
+    has "$(sh_update v2.9.9)" "it does not start. openfsd v2.0.1 runs again" "an update that failed"
+) >"$together/scr" 2>&1 || fail "screens: $(cat "$together/scr")"
+while read -r l; do fail "screens: $l"; done <"$together/scr"
 
 # ---- a server that does not start: why, and a way back that works ------------------------
 # shellcheck disable=SC2034 # used by the functions of install.sh

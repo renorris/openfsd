@@ -83,19 +83,29 @@ one is printed once.
 
 ## openfsdctl
 
-`sudo openfsdctl` opens the console:
+`sudo openfsdctl` opens the console. Its first screen, **Home**, says in words how the server is and
+since when, and looks again every few seconds. What needs attention is at the top, and Enter does
+something about it: a server that does not start (with the reason, and undoing the last change of the
+settings), a new release, a disk that is nearly full, no backup for too long, a clock that is not set
+from the network, port 6809 open to everyone (officially unsupported). Below that:
 
-- **Overview**: this server and the network at a glance, refreshed every 10 s.
-- **Clients online**: who is connected; message one, everyone, or disconnect one.
-- **Users**: search, create, change names, ratings and passwords, delete.
-- **Server settings**: the name, hostname, location, web address and welcome message, and
-  signing everyone out.
-- **Configuration**: every server setting, with its help; a change restarts the server and is
-  undone by itself if the server does not come back healthy. **History and undo** puts an
-  earlier version back.
-- **Network**: the servers of the network; add, update, restart, remove, make the core
-  redundant, change a setting everywhere.
-- **Updates**, **Backups**, **Logs**, **Join link and ports**, and the setup questions.
+- **Who is online**: message one or everyone, disconnect somebody, or suspend their account.
+- **Users**: find somebody, create an account, change names, ratings and passwords, suspend, delete.
+- **Join link**: what to give your users, and the ports that have to be open.
+- **Name and welcome message**: also the location and the website's address. The welcome message is
+  edited line by line; every line reaches people as a message of its own. **What was changed, and undo**
+  has the changes made here.
+- **Server settings**: every other setting, with its help, its value or its default. A change restarts
+  the server and is undone by itself if the server does not come back healthy. **What was changed, and
+  undo** lists the changes, and takes back one of them or everything since a day. Passwords and tokens
+  are never shown.
+- **Backups**: make one, go back to one, copy one to your computer or to another folder, delete one.
+- **Updates**: look for a release, read what is new, install it, go back; and how automatic updates work.
+- **Logs**: what the server says; `e` shows only warnings and errors, `/` finds a word.
+- **Network**: the servers of the network; add, update, restart, remove, make the core redundant,
+  change a setting everywhere.
+- **This server**: start, stop, restart, details (version, addresses, disk, memory, clock, where the
+  files are), signing everyone out, and the setup questions again.
 
 Everything is also a command. `openfsdctl help` lists them on one screen, `openfsdctl help COMMAND`
 explains one, and the tab key completes commands, options and settings (with the `bash-completion`
@@ -141,8 +151,12 @@ join link, update status); the console and other nodes read them.
 `set` checks each value against the setting's type before writing it, keeps the old file in the
 history, restarts, waits for `/readyz`, and restores the old file if the server is not healthy.
 
-The console's users, clients and settings screens sign in to the server's HTTP API as an
-administrator or supervisor; the token stays in memory.
+**Users**, **Name and welcome message**, and messages to people need an account on the server: a
+supervisor or an administrator. The console asks for the CID and the password when it needs them, and
+again when the sign-in has expired; it keeps them in memory only.
+
+`restore` keeps the present data as a backup first (`before-restore-...`, the last three are kept). If
+the server does not run with the restored data, the data from before is put back, and it says so.
 
 ### HTTPS
 
