@@ -47,12 +47,16 @@
 #                   (python3, standard library only)
 #   make sweatbox-check  the sweatbox over loopback: ./openfsd, an instructor on the adapter library and a
 #                   student on a plaintext client, a restart, 200 aircraft (python3, standard library only)
+#   make text       after a change to [ctl...] in locale/en.toml: its texts into install.sh (locale/README.md)
+#   make text-check locale/ against the code: every text used, none written in the code
 #   make clean
 #
 #   PG=1            add the PostgreSQL-wire storage backend (links libpq, found with pg_config,
 #                   or set PG_CONFIG, PG_CFLAGS, PG_LIBS). Objects go to build/pg; the default
 #                   build needs nothing beyond libc. OPENFSD_TEST_PG=conninfo runs the store and
 #                   web tests on that database too (docs/storage.md).
+#   PSEUDO=1        with a made-up language, en-XA, to look for text that is not from locale/ (use a
+#                   BUILD of its own)
 #
 # Works with GNU make 3.81+ and any C99 compiler (cc/gcc/clang/mingw).
 
@@ -115,10 +119,10 @@ GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sb
 GUI_CORE_SRC += src/gui/sbxterm.c src/gui/lineedit.c
 # its editors without their screens
 GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
-GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
+GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o) $(call text_obj,gui)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
-                  $(BUILD)/adapters/native/sweatbox_view.o
+                  $(BUILD)/adapters/native/sweatbox_view.o $(call text_obj,adapters)
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -178,8 +182,20 @@ OPUS_FLAGS = -std=c99 -fvisibility=hidden -DOPUS_BUILD -DOPUS_EXPORT= -DVAR_ARRA
 # that before glibc 2.34 Linux has dlopen in a library of its own.
 MA_OBJ     = $(BUILD)/src/audio/ma_impl.o
 VOICE_LIBS := $(if $(findstring linux,$(shell $(CC) -dumpmachine 2>/dev/null)),-ldl)
-VOICE_LIB_OBJ = $(VOICE_OBJ) $(OPUS_OBJ) $(MA_OBJ)
+VOICE_LIB_OBJ = $(VOICE_OBJ) $(OPUS_OBJ) $(MA_OBJ) $(call text_obj,voice)
 $(VOICE_OBJ) $(BUILD)/tests/unit/test_codec.o: ALL_CFLAGS += -isystem third_party/opus/include -isystem third_party/miniaudio
+# The words people read: locale/ (its README), made into C by tools/text.c, one file for each component (the first
+# part of a section's name). PSEUDO=1 adds a made-up language, en-XA, to find text that is not from there.
+PSEUDO     ?=
+LOCALE_EN   = locale/en.toml
+LOCALE_MORE = $(filter-out locale/en.toml,$(sort $(wildcard locale/*.toml)))
+TEXT_ARGS   = --lang en $(LOCALE_EN) $(foreach f,$(LOCALE_MORE),--lang $(basename $(notdir $(f))) $(f)) $(if $(filter 1,$(PSEUDO)),--pseudo)
+TEXT_TOOL   = $(BUILD)/tools/text
+TEXT_STAMP  = $(BUILD)/gen/text/stamp
+TEXT_COMPS := $(shell sed -n 's/^\[\([a-z0-9_]*\)[].].*/\1/p' $(LOCALE_EN) | sort -u)
+text_obj    = $(patsubst %,$(BUILD)/gen/text/%.o,$(filter $(TEXT_COMPS),$(1)))
+TEXT_BOTH   = $(BUILD)/gen/text/langs.o $(call text_obj,common client sweatbox)
+LIB_OBJ    += $(TEXT_BOTH) $(call text_obj,server web adapter)
 
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
@@ -192,7 +208,7 @@ SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
         adapters-native-stub-x86 adapters-native-stub-x64 \
-        motion-replay motion-check motion-vectors dist ctl-check
+        motion-replay motion-check motion-vectors dist ctl-check text text-check
 
 all: $(BIN)
 
@@ -206,7 +222,7 @@ $(VARIANT): FORCE
 
 # The adapter library is for client programs and needs the voice libraries: neither
 # the server nor the tools and benchmarks beside it have it.
-SRV_OBJ = $(filter-out $(BUILD)/src/adapter/%,$(LIB_OBJ))
+SRV_OBJ = $(filter-out $(BUILD)/src/adapter/% $(BUILD)/gen/text/adapter.o,$(LIB_OBJ))
 $(BIN): $(MAIN_OBJ) $(SRV_OBJ) $(VARIANT)
 	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
@@ -303,7 +319,7 @@ $(BUILD)/loadtest: $(LOAD_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # v2 motion contract: synthetic corpus replay (tools/motion-replay.c).
-MR_OBJ = $(BUILD)/tools/motion-replay.o $(filter $(BUILD)/src/core/% $(BUILD)/src/v2/motion.o $(BUILD)/src/v2/filter.o \
+MR_OBJ = $(BUILD)/tools/motion-replay.o $(BUILD)/gen/text/langs.o $(filter $(BUILD)/src/core/% $(BUILD)/src/v2/motion.o $(BUILD)/src/v2/filter.o \
          $(BUILD)/src/v2/state.o,$(LIB_OBJ))
 
 $(BUILD)/motion-replay: $(MR_OBJ)
@@ -348,12 +364,12 @@ CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD
                           $(BUILD)/src/sweatbox/% $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
                           $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
                           $(BUILD)/src/net/netif.o $(BUILD)/src/net/portmap.o $(BUILD)/src/net/portmap_wire.o \
-                          $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
+                          $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH)
 
 # The adapter library (src/adapter/adapter.h, docs/adapters.md). Only the oa_*
 # functions are exported from the shared library. The Windows DLLs need
 # nothing that Windows does not have (no mingw runtime DLLs).
-ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/% $(BUILD)/src/sweatbox/cmd.o,$(LIB_OBJ)) \
+ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/% $(BUILD)/gen/text/adapter.o $(BUILD)/src/sweatbox/cmd.o,$(LIB_OBJ)) \
                   $(filter-out $(BUILD)/src/sweatbox/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ)) $(VOICE_LIB_OBJ)
 ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
 ADAPTER_LIBS ?= -lm -lpthread
@@ -408,7 +424,11 @@ adapter-probe-windows:
 # launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
 # them with a client's own part. scan.c, wire.c, layout.c and sweatbox_view.c are pure
 # and in the unit tests (NATIVE_PURE_OBJ, above).
-NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o $(BUILD)/src/core/thread.o
+NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o $(BUILD)/src/core/thread.o \
+                $(BUILD)/src/core/text.o \
+                $(BUILD)/gen/text/langs.o $(call text_obj,adapters)
+# the texts of each client's own part: build.sh links the one of its client
+NATIVE_TEXT   = $(call text_obj,euroscope vrc swift xpilot)
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
                 $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/gate.o $(BUILD)/adapters/native/scan.o \
@@ -441,7 +461,8 @@ $(BUILD)/sweatbox-res.o: adapters/native/sweatbox.rc adapters/native/sweatbox.ma
 	@mkdir -p $(dir $@)
 	$(WINDRES) -I adapters/native -o $@ $<
 
-native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o $(BUILD)/sweatbox-res.o
+native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o $(BUILD)/sweatbox-res.o \
+              $(NATIVE_TEXT)
 
 # SSE arithmetic: a client may run its threads with the x87 unit in single
 # precision. The stack is realigned: the client's compiler keeps it at 4 bytes.
@@ -584,7 +605,7 @@ $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute \
                                                   aptedit airedit airgen fetch) \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
-                         $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
+                         $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ) $(TEXT_BOTH) $(call text_obj,gui)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
 # ... and against a real server (tests/gui/live.sh).
@@ -612,8 +633,8 @@ clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui $(BUILD)
 # The overview page's script, run by node against a stand-in for the page, the
 # stream and the map (tests/web/live_check.js). Without node it says so and
 # passes, except in CI.
-web-check:
-	@if command -v node >/dev/null 2>&1; then node tests/web/live_check.js; \
+web-check: $(TEXT_TOOL)
+	@if command -v node >/dev/null 2>&1; then BUILD=$(BUILD) TEXT_ARGS="$(TEXT_ARGS)" node tests/web/live_check.js; \
 	elif [ -n "$$CI" ]; then echo "web-check: no node here, and CI has to run it" >&2; exit 1; \
 	else echo "web-check: NOT RUN: it needs node"; fi
 
@@ -632,7 +653,7 @@ FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
                        $(BUILD)/src/v2/% $(BUILD)/src/transport/% $(BUILD)/src/sweatbox/% \
                        $(BUILD)/src/cluster/raft_wire.o $(BUILD)/src/ctl/wire.o $(BUILD)/src/ctl/vwire.o,$(LIB_OBJ))) $(MONO_OBJ) \
            $(BUILD)/src/client/stun.o $(BUILD)/src/net/portmap_wire.o $(BUILD)/src/net/udp.o $(BUILD)/src/net/xdp.o \
-           $(BUILD)/src/net/sock.o
+           $(BUILD)/src/net/sock.o $(TEXT_BOTH)
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -661,6 +682,41 @@ $(ASSETS_H): $(EMBED) $(ASSETS)
 	$(EMBED) $@ APP_CSS=src/web/static/app.css LIVE_JS=src/web/static/live.js
 
 $(BUILD)/src/web/assets.o: $(ASSETS_H)
+
+# locale/ -> $(BUILD)/gen/text/*.{h,c}. The tool leaves a file alone when nothing in it changes, so a changed text
+# compiles again only what has texts of its component.
+$(TEXT_TOOL): tools/text.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -o $@ $<
+
+$(TEXT_STAMP): $(TEXT_TOOL) $(LOCALE_EN) $(LOCALE_MORE) $(BUILD)/gen/text/args
+	@mkdir -p $(dir $@)
+	$(TEXT_TOOL) $(TEXT_ARGS) --c $(dir $@)
+	@touch $@
+
+$(BUILD)/gen/text/args: FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(TEXT_ARGS)' | cmp -s - $@ || echo '$(TEXT_ARGS)' > $@
+
+TEXT_FILES = $(addprefix $(BUILD)/gen/text/,langs $(TEXT_COMPS))
+$(TEXT_FILES:%=%.h) $(TEXT_FILES:%=%.c): $(TEXT_STAMP) ;
+
+$(TEXT_FILES:%=%.o): %.o: %.c
+	$(CC) $(filter-out -Woverlength-strings,$(ALL_CFLAGS)) -MMD -MP -c -o $@ $<
+
+# The same in C#, for the .NET adapters (adapters/managed): a class with the texts of one component.
+$(BUILD)/gen/text/cs/%.cs: $(TEXT_TOOL) $(LOCALE_EN) $(LOCALE_MORE) $(BUILD)/gen/text/args
+	@mkdir -p $(dir $@)
+	$(TEXT_TOOL) $(TEXT_ARGS) --cs $* $@
+	@touch $@
+
+# The texts of [ctl...] into install.sh, which has to be one file.
+text: $(TEXT_TOOL)
+	$(TEXT_TOOL) $(TEXT_ARGS) --sh install.sh
+
+# locale/ against the code: every text is used, install.sh has its texts, no text is written elsewhere.
+text-check: $(TEXT_TOOL)
+	BUILD=$(BUILD) TEXT_ARGS="$(TEXT_ARGS)" python3 tests/locale/check.py
 
 # The GUI client's coastlines and borders (third_party/naturalearth), the same way.
 GEO_H = $(BUILD)/gen/gui_geo.h
@@ -723,7 +779,7 @@ $(MA_OBJ): src/audio/ma_impl.c src/audio/ma.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) -std=gnu99 -fvisibility=hidden -Isrc -Ithird_party/miniaudio $(CFLAGS) -w -c -o $@ $<
 
-$(BUILD)/%.o: %.c
+$(BUILD)/%.o: %.c | $(TEXT_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -MMD -MP -c -o $@ $<
 
@@ -767,6 +823,6 @@ hooks:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(VOICE_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(SBXUI_OBJ:.o=.d) $(BUILD)/tests/gui/live.d $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
+-include $(TEXT_FILES:%=%.d) $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(VOICE_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(SBXUI_OBJ:.o=.d) $(wildcard $(BUILD)/tests/gui/*.d) $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d) $(BUILD)/adapters/native/tests/stub.d

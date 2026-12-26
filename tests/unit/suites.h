@@ -8,6 +8,7 @@
 #define TEST_SUITES \
     X(slice)        \
     X(buf)          \
+    X(text)         \
     X(proto)        \
     X(crypto)       \
     X(aead)         \
