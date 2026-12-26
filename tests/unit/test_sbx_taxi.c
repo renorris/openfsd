@@ -7,9 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "crypto_util.h"
 #include "sbx_play.h"
 #include "suites.h"
 #include "sweatbox/internal.h"
+#include "sweatbox/native.h"
 
 static double mag(const sbx_sim *s, uint32_t id) { return sbx_norm360(play_at(s, id)->hdg + s->g.apt->magvar); }
 
@@ -346,8 +348,99 @@ static void test_outline(void)
     sbx_sim_free(s);
 }
 
+static uint32_t called(const sbx_sim *s, const char *callsign)
+{
+    size_t i;
+    for (i = 0; i < sbx_sim_count(s); i++)
+        if (strcmp(sbx_sim_at(s, i)->callsign, callsign) == 0)
+            return sbx_sim_at(s, i)->id;
+    return 0;
+}
+
+/* docs/sweatbox-manual.md: its files, and what it says to type. The lesson itself is in tests/gui/sbxui_manual.c. */
+static void test_manual(void)
+{
+    static const char *const TAXI[] = {"taxi 28l", "taxi f1 e1 28l", "push 270", "push"};
+    char *file[2];
+    size_t n[2];
+    sbx_apt a;
+    sbx_air air;
+    sbx_issues is;
+    sbx_sim *s;
+    uint32_t id;
+    size_t i;
+    file[0] = t_read_file("docs/examples/sweatbox/EIDW.airport.json", &n[0]);
+    file[1] = t_read_file("docs/examples/sweatbox/EIDW.scenario.json", &n[1]);
+    T_ASSERT(file[0] != NULL && file[1] != NULL);
+    if (file[0] == NULL || file[1] == NULL)
+        return;
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_airport_read(slice_make(file[0], n[0]), &a, &is, NULL), 0);
+    T_EQ_INT(sbx_scenario_read(slice_make(file[1], n[1]), &air, &is, NULL), 0);
+    s = play_start_on(&a, 11);
+    T_ASSERT(sbx_sim_add_scenario(s, &air, &is) > 0);
+    T_EQ_INT(is.errors + is.warnings, 0);
+    sbx_sim_set_paused(s, 0);
+    play_run(s, 1);
+
+    T_CASE("the manual: ways and pushing back");
+    id = called(s, "EIN123");
+    for (i = 0; i < sizeof TAXI / sizeof TAXI[0]; i++) {
+        OK(id, TAXI[i]);
+    }
+    OK(id, "taxi fo k 28r"); /* what is said when something was left out */
+    T_ASSERT(play_like(play_said, play_text(TE(sweatbox_route_gap), "FO", "K", "%s")));
+    OK(id, "taxi fi c k n1 28r"); /* between these are only taxiways without a name: nothing to say */
+    T_ASSERT(!play_like(play_said, play_text(TE(sweatbox_route_gap), "%s", "%s", "%s")));
+    OK(called(s, "RYR45P"), "push c 100");
+    UNTIL(called(s, "RYR45P"), SBX_ST_HOLD, 200);
+    T_EQ_STR(play_at(s, called(s, "RYR45P"))->on, "C");
+    T_ASSERT(fabs(sbx_angle(mag(s, called(s, "RYR45P")), 100.0)) < 30.0);
+
+    T_CASE("the manual: exercises");
+    id = play_add(s, "i l j @618r");
+    OK(id, "taxi @311l");
+    UNTIL(id, SBX_ST_HOLD_SHORT, 400);
+    T_EQ_STR(play_at(s, id)->hold_short, "16");
+    OK(id, "cross 16");
+    T_CASE("along 16 to 28L, which meet: one hold, before 16, and none while it is on 16");
+    id = play_add(s, "i l j @619c1 A320");
+    OK(id, "taxi 28l");
+    {
+        sbx_way w;
+        T_EQ_INT(sbx_sim_way(s, id, &w), 1);
+        T_EQ_INT(w.nhold, 1);
+        T_EQ_STR(w.hold[0].name, "28L");
+        T_ASSERT(strstr(play_at(s, id)->todo, " 16 ") != NULL);
+    }
+    OK(id, "del");
+
+    T_CASE("the manual: an arrival, and its way to the stand");
+    if (called(s, "BAW834") != 0)
+        OK(called(s, "BAW834"), "del"); /* it waits right behind the runway */
+    id = play_add(s, "i l j 28r 3");
+    UNTIL(id, SBX_ST_CLEAR, 300);
+    OK(id, "taxi n fo @311l hs 16");
+    OK(0, "departures 6");
+    OK(0, "arrivals 28r 6 5");
+    id = play_add(s, "v s p @GA2 c172");
+    OK(id, "taxi 16");
+    OK(id, "ctomlt");
+    OK(id, "tg");
+    id = play_add(s, "i l j -90 20 5000");
+    OK(id, "cm 3000");
+    OK(id, "fh 260");
+    sbx_sim_free(s);
+    sbx_air_free(&air);
+    sbx_apt_free(&a);
+    sbx_issues_free(&is);
+    free(file[0]);
+    free(file[1]);
+}
+
 void suite_sbx_taxi(void)
 {
+    test_manual();
     test_push();
     test_push_everywhere();
     test_finds();

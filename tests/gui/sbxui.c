@@ -2006,7 +2006,13 @@ int main(int argc, char **argv)
             anything();
         else if (strcmp(getenv("SBXUI_ONLY"), "xp") == 0)
             xplane_page(shots);
-        else
+        else if (strcmp(getenv("SBXUI_ONLY"), "manual") == 0)
+            manual_lesson(shots);
+        else if (strcmp(getenv("SBXUI_ONLY"), "ways") == 0) {
+            test_flight();
+            test_ways();
+            test_signs();
+        } else
             airport_tab(shots);
         printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
         return bn_fails != 0;
@@ -2040,6 +2046,7 @@ int main(int argc, char **argv)
     scenario_tab(shots);
     nothing_lost(shots);
     xplane_page(shots);
+    manual_lesson(shots);
     anything();
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;

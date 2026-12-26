@@ -87,7 +87,7 @@ and to trace over, and do not go into the file. **Show** on the map, *X-Plane's 
 *Trace over it* puts what the file has behind the airport that is open, and changes nothing in that. Use it to correct an airport of your own, or
 to draw one that has no usable taxi routes in the data.
 
-**The licence.** openfsd comes with none of this data: it reads your own copy. X-Plane's airports are under the GNU General Public License,
+**The licence.** The openfsd client comes with none of this data: it reads your own copy. X-Plane's airports are under the GNU General Public License,
 version 2 or later, and an airport made from them is too. A line in the airport's notes says where it is from. Leave it there
 when you pass the airport on. What is in the data and what is made up is in
 [Sweatbox files](sweatbox-files.md#airports-from-x-planes-data).

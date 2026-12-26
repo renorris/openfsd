@@ -343,6 +343,29 @@ void desk_fly(double speed)
     reset_ac = tell = 1;
 }
 
+void desk_lesson(const sbx_apt *a, const sbx_air *air, const char *name, double speed)
+{
+    v2_sbx_session *s;
+    sbx_issues is;
+    char err[200] = "";
+    desk_fly(speed);
+    if ((s = current()) == NULL)
+        return;
+    CHECK(sbx_sim_set_airport(sim, a, err, sizeof err) == 0);
+    if (err[0])
+        printf("desk_lesson: %s\n", err);
+    sbx_issues_init(&is);
+    CHECK(sbx_sim_add_scenario(sim, air, &is) > 0 && is.errors == 0 && is.warnings == 0);
+    if (is.n > 0)
+        printf("desk_lesson: %s\n", is.v[0].text);
+    sbx_issues_free(&is);
+    sbx_sim_set_paused(sim, 1);
+    gw_copy(s->name, sizeof s->name, name);
+    gw_copy(s->icao, sizeof s->icao, a->icao);
+    gw_copy(s->airport, sizeof s->airport, a->icao);
+    desk_airport(a);
+}
+
 sbx_sim *desk_sim(void) { return sim; }
 
 static int whole(double v) { return (int)floor(v + 0.5); }
