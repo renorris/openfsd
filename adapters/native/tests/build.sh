@@ -9,9 +9,11 @@
 # makes build/adapters-native/tests/ARCH/ with run.exe, the sample client in
 # client/ (and in other builds beside it), and its adapter in adapter/, made by
 # adapters/native/build.sh the way a real one is. Copy the directory to a
-# Windows computer and start run.exe there. It needs no network; the sweatbox's window
-# needs a desktop. When the adapter library is built (make adapter-windows), adapter-real/
-# is the same adapter with it, for run.exe server.
+# Windows computer and start run.exe there, on the desktop of a user who is
+# signed in: in a session without one (over SSH) windows are never really shown
+# and Windows does some things in another order. It needs no network. When the
+# adapter library is built (make adapter-windows), adapter-real/ is the same
+# adapter with it, for run.exe server.
 set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 here=$root/adapters/native/tests
@@ -55,4 +57,17 @@ for arch in ${1:-x86 x64}; do
     fi
     $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -I"$root/src" -I"$root/adapters/native" -o "$out/run.exe" \
         "$here/run.c" "$root/build/adapters-native/$arch/liblaunch.a" -ladvapi32 -lshell32 -lole32 -luuid -lbcrypt
+    # the fault guard by itself, with a library that faults
+    [ "$arch" = x64 ] || flags='-msse2 -mfpmath=sse -mstackrealign'
+    # shellcheck disable=SC2086 # flags are words
+    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -shared -static -o "$out/guard-lib.dll" "$here/guard_lib.c" \
+        -Wl,--out-implib,"$out/libguard.a"
+    # shellcheck disable=SC2086
+    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -static -I"$root/src" -I"$root/adapters/native" -o "$out/guard-test.exe" \
+        "$here/guard_test.c" "$root/adapters/native/guard.c" "$root/adapters/native/winutil.c" "$out/libguard.a"
+    # the log's own thread by itself
+    # shellcheck disable=SC2086
+    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror ${flags:-} -static -I"$root/src" -I"$root/adapters/native" -o "$out/log-test.exe" \
+        "$here/log_test.c" "$root/adapters/native/winutil.c"
+    flags=''
 done

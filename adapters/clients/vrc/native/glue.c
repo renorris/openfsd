@@ -563,7 +563,14 @@ static void tell_nowhere(void *arg)
     if (s != NULL && G.phase != PH_OFFLINE)
         say(s, "No traffic is shown yet: VRC does not know where you are. Open the sector file of your area (File > Open Sector).");
 }
-static void push_position(void)
+uint32_t own_primary(void) { return O.have && O.p.freq != VRC_NO_FREQ && O.p.freq > 0 ? (uint32_t)O.p.freq : 0; }
+int own_rating(void)
+{
+    char *s = sess();
+    return s != NULL ? FIELD(s, S_RATING, int) : 0;
+}
+
+void push_position(void)
 {
     oa_controller c;
     ULONGLONG now = GetTickCount64();
@@ -574,10 +581,7 @@ static void push_position(void)
     c.size = sizeof c;
     c.facility = O.p.facility;
     c.range_nm = O.p.range > 0 ? (uint32_t)O.p.range : 0;
-    if (O.p.freq != VRC_NO_FREQ && O.p.freq > 0) {
-        c.nfreq = 1;
-        c.freq_khz[0] = (uint32_t)O.p.freq;
-    }
+    c.nfreq = oan_voice_freqs(own_primary(), c.freq_khz); /* the primary one first, then others that voice transmits on */
     c.ncentres = 1;
     if (!nowhere(O.p.lat, O.p.lon)) {
         c.lat[0] = O.p.lat;
@@ -1092,6 +1096,7 @@ static const char *refused(const oa_event *ev)
 static void on_event(const oa_event *ev)
 {
     char *s = sess();
+    oan_voice_event(ev);
     if (s == NULL)
         return;
     switch (ev->type) {
@@ -1185,12 +1190,14 @@ static int on_loaded(void)
 static void on_start(void)
 {
     ui_titles();
+    radio_start();
 }
 static void on_disabled(const char *why)
 {
     char *s = sess();
     (void)why;
     G.phase = PH_OFFLINE;
+    radio_off();
     /* Only when it was connected: before its first window the client's own
      * handler of this faults, and "disconnected" starts its reconnect. */
     if (s != NULL && (FIELD(s, S_STATE, int) == VST_CONNECTING || FIELD(s, S_STATE, int) == VST_CONNECTED))
@@ -1199,4 +1206,4 @@ static void on_disabled(const char *why)
 
 extern const oan_target vrc_targets[];
 #include "ntargets.h"
-const oan_client oan_client_glue = {OAN_ABI, vrc_targets, VRC_NTARGETS, on_loaded, on_start, on_event, NULL, on_disabled};
+const oan_client oan_client_glue = {OAN_ABI, vrc_targets, VRC_NTARGETS, on_loaded, on_start, on_event, oan_voice_end, on_disabled};

@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -27,8 +28,17 @@ typedef unsigned short WCHAR; typedef unsigned long long ULONGLONG;
 #define lstrcmpiA strcasecmp
 extern ULONGLONG host_ms;
 #define GetTickCount64() host_ms
+#define IsWindow(h) ((h) != NULL)
 #define CharUpperA(s) do { char *p_; for (p_ = (s); *p_; p_++) *p_ = (char)toupper((unsigned char)*p_); } while (0)
-/* Latin-1 stands for the ANSI code page */
+/* Latin-1 stands for the ANSI code page: so a path in UTF-8 that goes to fopen names another folder, as on Windows */
+static inline const char *host_ansi(const char *p)
+{
+    static char b[2048]; size_t o = 0;
+    for (; *p != 0 && o < sizeof b - 3u; p++) { unsigned c = (unsigned char)*p; if (c < 0x80) b[o++] = (char)c; else { b[o++] = (char)(0xc0u | c >> 6); b[o++] = (char)(0x80u | (c & 63u)); } }
+    b[o] = 0; return b;
+}
+#define fopen(p, m) (fopen)(host_ansi(p), m)
+#define remove(p) (remove)(host_ansi(p))
 static inline int MultiByteToWideChar(UINT cp, int f, const char *s, int n, WCHAR *w, int cap)
 {
     int o = 0, i; (void)f;

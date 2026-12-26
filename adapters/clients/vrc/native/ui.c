@@ -261,3 +261,23 @@ void ui_titles(void)
     if (p_main != NULL && *p_main != NULL)
         f_all_titles(*p_main);
 }
+
+/* Who is heard, in the title of the Communications window: the client keeps no
+ * other place for it. Its own title comes back when it is quiet. */
+void ui_comms_title(HWND h, const char *text)
+{
+    static HWND of;
+    static WCHAR own[80], shown[300];
+    WCHAR w[300];
+    if (h != of) {
+        of = h;
+        shown[0] = 0;
+        if (GetWindowTextW(h, own, 80) <= 0)
+            own[0] = 0;
+    }
+    wide(w, 300, text);
+    if (wcscmp(w, shown) == 0)
+        return;
+    memcpy(shown, w, sizeof shown);
+    SetWindowTextW(h, w[0] != 0 ? w : own);
+}

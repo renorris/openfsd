@@ -6,7 +6,7 @@
  *
  *   openfsd-ID.exe --join LINK --cid N [--name NAME] [--network NAME] [--password-stdin]
  *                  [--p2p off|group|nearby] [--p2p-group CODE] [--state DIR] [--client DIR]
- *                  [--hold SECONDS] [--headless] [--no-dialogs] [--no-prepare] [-- client options]
+ *                  [--hold SECONDS] [--voice FILE] [--headless] [--no-dialogs] [--no-prepare] [-- client options]
  *
  * --headless is there because every adapter has it: this launcher has no
  * window but its messages, which --no-dialogs turns off. --no-prepare leaves
@@ -222,6 +222,7 @@ static DWORD WINAPI reader(void *arg)
         if (type == OAN_F_STATUS && n == sizeof w->st) {
             memcpy(&w->st, p, sizeof w->st);
             w->st.callsign[sizeof w->st.callsign - 1u] = '\0';
+            w->st.voice_error[sizeof w->st.voice_error - 1u] = '\0';
         } else if (((type == OAN_F_DISABLED || type == OAN_F_LOST) && w->error[0] == '\0') || type == OAN_F_FAILED ||
                    type == OAN_F_REMOVED) {
             (void)snprintf(w->error, sizeof w->error, "%s", p);
@@ -274,6 +275,8 @@ static int watch_client(const run *r, oan_child *c)
     (void)GetExitCodeProcess(c->process, &code);
     CloseHandle(c->process);
     st.attached = st.client_connected = st.online = st.reconnecting = 0;
+    st.voice = OA_VOICE_STOPPED;
+    st.voice_error[0] = '\0';
     if (code >= 0xC0000000u) {
         char at[128];
         (void)snprintf(at, sizeof at, "the client ended with 0x%08lX", (unsigned long)code);
@@ -451,6 +454,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     oan_network_name(o->network, o->join, s.network, sizeof s.network);
     oan_clean_text(o->name, s.name, sizeof s.name, 100);
     if (copy_text(s.join, sizeof s.join, o->join) != 0 || copy_text(s.p2p_group, sizeof s.p2p_group, o->p2p_group) != 0 ||
+        copy_text(s.voice, sizeof s.voice, o->voice) != 0 ||
         copy_text(s.version, sizeof s.version, build->version) != 0 || copy_wide(s.client_dir, sizeof s.client_dir, client) != 0 ||
         copy_wide(s.state_dir, sizeof s.state_dir, r->state) != 0) {
         code = fail(r, NULL, OAN_EXIT_USAGE, "An option is too long.");

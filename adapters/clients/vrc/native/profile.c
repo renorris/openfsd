@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/thread.h"
+
 /* The client's real functions (oan_target.real): for every key but the seven. */
 void *(OAN_THISCALL *o_get_string)(void *, vstr *, vstr);
 int (OAN_THISCALL *o_get_int)(void *, vstr);
@@ -54,7 +56,7 @@ static void load(void)
 {
     char path[1024], line[64];
     FILE *f;
-    if (state_path(path, sizeof path) != 0 || (f = fopen(path, "r")) == NULL)
+    if (state_path(path, sizeof path) != 0 || (f = file_open(path, "r")) == NULL)
         return;
     while (fgets(line, sizeof line, f) != NULL) {
         int v;
@@ -73,7 +75,7 @@ static void save(void)
 {
     char path[1024];
     FILE *f;
-    if (state_path(path, sizeof path) != 0 || (f = fopen(path, "w")) == NULL)
+    if (state_path(path, sizeof path) != 0 || (f = file_open(path, "w")) == NULL)
         return;
     fprintf(f, "callsign=%s\nfacility=%d\nrating=%d\n", P.callsign, P.facility, P.rating);
     fclose(f);
@@ -296,7 +298,7 @@ void test_fault(const char *where)
     volatile uintptr_t at = 16u; /* a plain access violation */
     char path[1024];
     (void)snprintf(path, sizeof path, "%s\\fault-%s", oan_get_settings()->state_dir, where);
-    if (remove(path) == 0) {
+    if (file_remove(path) == 0) {
         oan_log("TEST: a forced fault (%s)", where);
         *(volatile int *)at = 1;
     }

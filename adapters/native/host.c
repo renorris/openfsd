@@ -66,7 +66,8 @@ void oan_log(const char *fmt, ...)
     va_start(ap, fmt);
     (void)vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
-    oan_log_line(log_file, line);
+    if (oan_log_put(line) != 0)
+        oan_log_line(log_file, line);
     SetLastError(err);
 }
 
@@ -106,6 +107,12 @@ static int tell(uint32_t type, const void *p, size_t n)
     return r;
 }
 
+void oan_kick(void)
+{
+    if (kick_event != NULL)
+        SetEvent(kick_event);
+}
+
 void oan_disable(const char *why)
 {
     DWORD err = GetLastError();
@@ -117,9 +124,10 @@ void oan_disable(const char *why)
         InterlockedExchange(&why_done, 1);
         oan_ui_off();
         oan_sweatbox_off();
-        if (kick_event != NULL)
-            SetEvent(kick_event);
+        oan_kick();
         nudge();
+    } else if (oan_lib_gone()) { /* it may have died only now: the keeper has something to do */
+        oan_kick();
     }
     SetLastError(err);
 }
@@ -127,7 +135,7 @@ void oan_disable(const char *why)
 int oan_connect(const oa_login *l)
 {
     oa_login in;
-    if (session == NULL || !oan_enabled())
+    if (session == NULL || !oan_enabled() || oan_lib_gone())
         return -1;
     in = *l;
     in.size = (uint32_t)sizeof in;
@@ -144,6 +152,7 @@ int oan_connect(const oa_login *l)
 static void end_client(uint32_t frame, const char *why)
 {
     oan_log("adapter: the client is ended: %s", why);
+    (void)oan_log_flush(500, 0);
     (void)tell(frame, why, strlen(why));
     (void)TerminateProcess(GetCurrentProcess(), 1);
 }
@@ -357,6 +366,7 @@ static void drain(void)
     static ULONGLONG ui_last;
     static oa_event ev; /* home thread only, and never nested */
     post p;
+    volatile int got;
     int more = 1;
     InterlockedExchange(&wake_pending, 0);
     if (t0 - ui_last >= 1000u && off != 3) {
@@ -392,7 +402,11 @@ static void drain(void)
         if (in_event) /* inside on_event: its event must stay valid, so no other one now */
             continue;
         ev.size = (uint32_t)sizeof ev;
-        if (oan_enabled() && oa_next(session, &ev) == 1) {
+        got = 0;
+        OAN_TRY {
+            got = oa_next(session, &ev) == 1;
+        } OAN_END;
+        if (got && oan_enabled()) {
             more = 1;
             in_event = 1;
             if (ev.type == OA_EV_ONLINE || ev.type == OA_EV_OFFLINE)
@@ -464,22 +478,80 @@ static LRESULT CALLBACK on_pump(int code, WPARAM w, LPARAM l)
 
 /* ---- status, and the end ------------------------------------------------- */
 
+/* The library, asked by the keeper: guarded like all else, and never when it is gone. */
+enum { L_STATUS, L_DISCONNECT, L_FREE };
+static void library(int what, oa_status *st, oa_voice_status *voice)
+{
+    oan_guard g __attribute__((cleanup(oan_guard_end)));
+    g.active = 0;
+    if (session == NULL || oan_lib_gone() || !oan_guard_begin_always(&g) || oan_guard_mark(&g) != 0)
+        return;
+    switch (what) {
+    case L_STATUS:
+        oa_get_status(session, st);
+        oa_get_voice_status(session, voice);
+        break;
+    case L_DISCONNECT: oa_disconnect(session); break;
+    default: oa_free(session); break;
+    }
+}
+
 static int send_status(void)
 {
     oa_status in;
+    static oa_voice_status voice; /* large; the keeper is the only one here */
     oan_status st;
     memset(&in, 0, sizeof in);
     in.size = (uint32_t)sizeof in;
-    if (session != NULL)
-        oa_get_status(session, &in);
-    oan_status_from(&st, &in);
+    memset(&voice, 0, sizeof voice);
+    voice.size = (uint32_t)sizeof voice;
+    library(L_STATUS, &in, &voice);
+    oan_status_from(&st, &in, session != NULL ? &voice : NULL);
     return tell(OAN_F_STATUS, &st, sizeof st);
+}
+
+/* After a fault nothing of the library runs any more, but Windows still has
+ * its sound streams, the microphone's among them, until the client ends. On a
+ * thread of its own, for the calls may take a moment; and again, for one that
+ * was just being opened. */
+static DWORD WINAPI close_streams(void *arg)
+{
+    static volatile LONG faulted;
+    void (*stop)(void);
+    HRESULT(WINAPI *com)(void *, DWORD) = NULL;
+    FARPROC f = GetProcAddress(GetModuleHandleW(L"ole32.dll"), "CoInitializeEx"); /* there when streams are */
+    int i;
+    memcpy(&stop, &arg, sizeof stop);
+    memcpy(&com, &f, sizeof f);
+    if (com != NULL)
+        (void)com(NULL, 0); /* COINIT_MULTITHREADED, like the library's threads */
+    for (i = 0; i < 4; i++) {
+        oan_soft s __attribute__((cleanup(oan_soft_end)));
+        if (oan_soft_begin_always(&s, &faulted) && oan_guard_mark(&s.g) == 0)
+            stop();
+        Sleep(250);
+    }
+    return 0;
+}
+
+static void library_streams(void)
+{
+    FARPROC f;
+    void *arg = NULL;
+    HANDLE t;
+    f = GetProcAddress(GetModuleHandleW(L"openfsd_adapter.dll"), "oa_sound_stop");
+    memcpy(&arg, &f, sizeof f);
+    t = f != NULL ? CreateThread(NULL, 0, close_streams, arg, 0, NULL) : NULL;
+    if (t != NULL)
+        CloseHandle(t);
+    else
+        oan_log("adapter: the library's sound devices may stay in use until the client ends");
 }
 
 static DWORD WINAPI keeper(void *arg)
 {
     HANDLE ev[2];
-    int launcher = 1, told_off = 0;
+    int launcher = 1, told_off = 0, streams = 0;
     DWORD wait = 25;
     (void)arg;
     ev[0] = quit_event;
@@ -488,6 +560,12 @@ static DWORD WINAPI keeper(void *arg)
         DWORD r = WaitForMultipleObjects(2, ev, FALSE, wait);
         if (r == WAIT_OBJECT_0)
             break;
+        if (oan_lib_gone() && !streams) { /* whenever that is: often after the adapter was turned off for something else */
+            streams = 1;
+            library_streams();
+        }
+        while (oan_ui_close() && WaitForSingleObject(quit_event, 5) == WAIT_TIMEOUT) {
+        }
         if (home == NULL && running) {
             /* fails until the main thread has a message queue */
             if (pump_hook == NULL)
@@ -497,7 +575,7 @@ static DWORD WINAPI keeper(void *arg)
         }
         if (why_done && !told_off) {
             told_off = 1;
-            oa_disconnect(session);
+            library(L_DISCONNECT, NULL, NULL);
             if (launcher)
                 launcher = tell(OAN_F_DISABLED, off_why, strlen(off_why)) == 0;
         }
@@ -521,11 +599,10 @@ static DWORD WINAPI keeper(void *arg)
     if (why_done && !told_off && launcher) /* a fault just before the end */
         launcher = tell(OAN_F_DISABLED, off_why, strlen(off_why)) == 0;
     if (session != NULL) {
-        oa *k = session;
-        oa_disconnect(k);
+        library(L_DISCONNECT, NULL, NULL);
         if (launcher)
             (void)send_status();
-        oa_free(k);
+        library(L_FREE, NULL, NULL);
     }
     SecureZeroMemory(&wire, sizeof wire);
     SetEvent(done_event);
@@ -557,6 +634,7 @@ static VOID WINAPI on_exit_process(LONG status)
         else if (WaitForSingleObject(keeper_thread, 1000) != WAIT_OBJECT_0)
             oan_log("adapter: its thread does not end");
         close_box();
+        (void)oan_log_flush(500, 1); /* the last thread of ours */
     }
     exit_orig(status);
 }
@@ -575,6 +653,8 @@ static int same_dir_library(void)
     if (a == NULL || b == NULL || a - mine != b - lib || _wcsnicmp(mine, lib, (size_t)(a - mine)) != 0)
         return -1;
     oan_guard_add_module(m);
+    if (oan_lib_watch(m) != 0) /* before its first thread */
+        oan_log("adapter: the library's threads cannot be watched");
     return 0;
 }
 
@@ -597,6 +677,7 @@ static int read_settings(HANDLE in)
     settings.cid = wire.cid;
     settings.real_name = wire.name;
     settings.network = wire.network;
+    settings.voice_file = wire.voice[0] != '\0' ? wire.voice : NULL;
     return r;
 }
 
@@ -697,6 +778,7 @@ __declspec(dllexport) DWORD WINAPI oan_entry(void *param)
         path = dir != NULL ? oan_join(dir, L"adapter.log") : NULL;
         if (path != NULL)
             log_file = oan_log_open(path);
+        (void)oan_log_start(log_file);
         free(path);
         free(dir);
         if (start(why, sizeof why) == 0) {
@@ -706,6 +788,7 @@ __declspec(dllexport) DWORD WINAPI oan_entry(void *param)
     }
     CloseHandle(in);
     oan_log("adapter: not started: %s", why);
+    (void)oan_log_flush(500, 0); /* the launcher ends the client now */
     (void)oan_frame_write(to_launcher, OAN_F_FAILED, why, strlen(why));
     return 1;
 }

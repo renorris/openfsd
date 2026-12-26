@@ -51,6 +51,13 @@ int oan_post(void (*fn)(void *), void *arg) { (void)fn, (void)arg; return 0; }
 const char *oan_refusal(void) { return ""; }
 void oan_refused(void) {}
 const char *oan_sweatbox_news(void) { const char *n = news; news = NULL; return n; }
+/* voice */
+static int voice_events;
+void oan_voice_event(const oa_event *ev) { (void)ev; voice_events++; }
+uint32_t oan_voice_freqs(uint32_t primary, uint32_t out[VL_FREQS]) { memset(out, 0, VL_FREQS * sizeof out[0]); out[0] = primary; return primary != 0; }
+void oan_voice_off(void) {}
+void es_radio_start(void) {}
+uint32_t es_radio_khz(double mhz) { return mhz > 0 ? (uint32_t)(mhz * 1000.0 + 0.5) : 0; }
 int es_store_load(void) { return 0; }
 void es_store_started(void) {}
 int es_web_init(void) { return 0; }
@@ -154,6 +161,7 @@ int main(void)
     news = "This network has a sweatbox.";
     es_on_event(&ev);
     OK(strcmp(said, "This network has a sweatbox.") == 0);
+    OK(voice_events == 5); /* voice hears of every event too */
 
     printf("%d of %d checks passed\n", checks - fails, checks);
     return fails != 0;

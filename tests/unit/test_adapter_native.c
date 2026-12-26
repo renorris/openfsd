@@ -408,7 +408,8 @@ static oan_product product(size_t nbuilds)
 
 static int parse(const char *const *args, oan_opts *o)
 {
-    char *argv[32], text[32][64];
+    static char text[32][64]; /* the options point into it: good until the next call */
+    char *argv[32];
     oan_product p = product(1);
     int n = 0;
     for (; args[n] != NULL; n++) {
@@ -432,16 +433,17 @@ static void test_options(void)
     T_CASE("adapter_native options");
     T_EQ_INT(parse(ARGS("--headless", "--no-dialogs", "--join", "openfsd://h:1#k", "--state", "C:\\s", "--p2p", "group", "--p2p-group",
                         "AB", "--cid", "1000001", "--name", "A B", "--network", "Net", "--client", "D:\\c", "--password-stdin",
-                        "--hold", "0", "--", "-x", "--join"), &o), 0);
+                        "--hold", "0", "--voice", "C:\\u\\voice.conf", "--", "-x", "--join"), &o), 0);
     T_ASSERT(o.headless && o.no_dialogs && o.password_stdin && !o.no_prepare);
+    T_EQ_STR(o.voice, "C:\\u\\voice.conf");
     T_EQ_INT(o.p2p, OA_P2P_GROUP);
     T_EQ_INT(o.cid, 1000001);
     T_EQ_INT(o.hold_s, 0);
-    T_EQ_INT(o.rest, 23);
+    T_EQ_INT(o.rest, 25);
     T_EQ_INT(parse(ARGS("--headless", "--no-prepare"), &o), 0);
     T_ASSERT(o.headless && o.no_prepare);
     T_EQ_INT(parse(ARGS("--headless"), &o), 0);
-    T_ASSERT(o.p2p == OA_P2P_UNSET && o.hold_s == 60 && o.join == NULL && o.rest == 2);
+    T_ASSERT(o.p2p == OA_P2P_UNSET && o.hold_s == 60 && o.join == NULL && o.voice == NULL && o.rest == 2);
     T_EQ_INT(parse(ARGS("--cid", "0"), &o), -1);
     T_EQ_INT(parse(ARGS("--cid", "12x"), &o), -1);
     T_EQ_INT(parse(ARGS("--cid", "99999999999"), &o), -1);
@@ -511,6 +513,7 @@ static void test_settings(void)
     (void)snprintf(s.version, sizeof s.version, "1.0");
     (void)snprintf(s.name, sizeof s.name, "A \\ B");
     (void)snprintf(s.network, sizeof s.network, "Net");
+    (void)snprintf(s.voice, sizeof s.voice, "C:\\Users\\J\xc3\xbcrgen\\voice.conf");
     memset(s.password, '"', OAN_PASSWORD_MAX); /* the longest, all of it escaped */
     s.p2p = OA_P2P_UNSET;
     s.hold_s = 60;
@@ -541,7 +544,8 @@ static void test_status(void)
     in.peers = 7;
     in.messages_in = 12;
     memset(in.callsign, 'A', sizeof in.callsign); /* not terminated */
-    oan_status_from(&s, &in);
+    oan_status_from(&s, &in, NULL);
+    T_ASSERT(s.voice == OA_VOICE_STOPPED && s.voice_error[0] == '\0');
     T_ASSERT(s.attached && s.client_connected && !s.online && s.reconnecting);
     T_EQ_INT(strlen(s.callsign), 15);
     memcpy(s.callsign, "EIN123", 7);
@@ -567,7 +571,30 @@ static void test_status(void)
     T_ASSERT(json_string(&t[json_get(t, 0, "message")], text, sizeof text) == 0);
     T_EQ_STR(text, "Its own \"window\" opens now.");
     T_ASSERT(json_bool(&t[json_get(t, 0, "stopped")], &v) == 0 && !v);
+    T_ASSERT(json_string(&t[json_get(t, 0, "voice")], text, sizeof text) == 0);
+    T_EQ_STR(text, "off");
+    T_ASSERT(json_string(&t[json_get(t, 0, "voice_error")], text, sizeof text) == 0);
+    T_EQ_STR(text, "");
     buf_free(&b);
+    {
+        static const char *const words[] = {"off", "offline", "none", "elsewhere", "listen", "ready", "muted", "cut", "off"};
+        static oa_voice_status vs;
+        memset(&vs, 0, sizeof vs);
+        (void)snprintf(vs.text, sizeof vs.text, "The \"mic\" is gone.");
+        for (n = 0; n < 9; n++) {
+            vs.state = n;
+            vs.problems = n == OA_VOICE_READY ? OA_VOICE_NO_MIC : 0; /* the sentence is for these alone */
+            oan_status_from(&s, &in, &vs);
+            buf_init(&b, 4096);
+            oan_status_json(&b, &s, 0, "", NULL);
+            T_ASSERT(json_parse(buf_slice(&b), t, 64) > 0);
+            T_ASSERT(json_string(&t[json_get(t, 0, "voice")], text, sizeof text) == 0);
+            T_EQ_STR(text, words[n]);
+            T_ASSERT(json_string(&t[json_get(t, 0, "voice_error")], text, sizeof text) == 0);
+            T_EQ_STR(text, n == OA_VOICE_READY ? "The \"mic\" is gone." : "");
+            buf_free(&b);
+        }
+    }
 }
 
 static void cleaned(const char *in, size_t max, const char *want)

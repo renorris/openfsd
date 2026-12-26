@@ -91,9 +91,10 @@ typedef struct {
      * client.h), so once the adapter is off the client's own form of it must not
      * be seen: the user could type a real password into it. One that opens then
      * is cancelled before it is visible, one that is open when the adapter is
-     * turned off is cancelled too, and oan_refused() says why. The client gets
-     * IDCANCEL, as from its Cancel button. Where one function of the client
-     * opens the window, make that a gate as well: then nothing opens at all. */
+     * turned off is hidden and then cancelled, and oan_refused() says why. The
+     * client gets IDCANCEL, as from its Cancel button. Where one function of the
+     * client opens the window, make that a gate as well: then nothing opens at
+     * all. */
     int gate;
 } oan_ui_dialog;
 

@@ -296,6 +296,8 @@ typedef struct {
     uint32_t cid;           /* 0: not given */
     const char *real_name;  /* the user's name, "" when not given */
     const char *network;    /* the network's name for display, cleaned (oan_clean_text); "" when not given */
+    /* The user's settings for voice (--voice FILE), for oa_voice_config.settings_file; NULL when not given. */
+    const char *voice_file;
 } oan_settings;
 
 const oan_settings *oan_get_settings(void);

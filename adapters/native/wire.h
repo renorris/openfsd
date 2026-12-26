@@ -19,6 +19,7 @@ enum { OAN_EXIT_OK = 0, OAN_EXIT_USAGE = 2, OAN_EXIT_UNSUPPORTED = 3, OAN_EXIT_A
 
 typedef struct {
     const char *join, *name, *network, *p2p_group, *state, *client;
+    const char *voice;      /* the user's settings for voice, voice.conf (src/voice/conf.h) */
     int p2p;                /* OA_P2P_* */
     uint32_t cid;
     int hold_s;
@@ -65,6 +66,7 @@ typedef struct {
 typedef struct {
     char join[1024], client_dir[1100], state_dir[1100], version[64], name[256], network[256], p2p_group[128];
     char password[OAN_PASSWORD_MAX + 1u];
+    char voice[1100];       /* "": none given */
     int32_t p2p, hold_s;
     uint32_t cid, build;
 } oan_wire_settings;
@@ -76,12 +78,17 @@ int oan_settings_get(slice in, oan_wire_settings *s); /* 0, or -1: s is cleared 
 
 typedef struct {
     uint32_t attached, client_connected, online, reconnecting;
-    uint32_t peers, peers_direct, rtt_ms, reserved;
+    uint32_t peers, peers_direct, rtt_ms;
+    uint32_t voice;         /* OA_VOICE_* */
     uint64_t messages_in, messages_out, states_in, states_out, resumes;
     char callsign[16];
+    char voice_error[256];  /* what is wrong with the sound devices, for the user, or "" */
 } oan_status;
 
-void oan_status_from(oan_status *out, const oa_status *in);
+/* v: NULL when there is no session. */
+void oan_status_from(oan_status *out, const oa_status *in, const oa_voice_status *v);
+/* The word status.json has for OA_VOICE_*. */
+const char *oan_voice_name(uint32_t state);
 /* error: NULL or "" for none. preparing: oan_prepare.text while that program runs, else NULL. */
 void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error, const char *preparing);
 

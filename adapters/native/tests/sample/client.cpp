@@ -198,9 +198,9 @@ static void last_words(void)
     HANDLE h;
     int r, tries = 0;
     const char *a;
-    /* something else may be reading the file it has just closed */
+    /* something else may be reading the file it has just closed, a virus scanner for seconds */
     while ((h = CreateFileA(out_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0,
-                            NULL)) == INVALID_HANDLE_VALUE && ++tries < 200) {
+                            NULL)) == INVALID_HANDLE_VALUE && ++tries < 3000) {
         error = GetLastError();
         Sleep(10);
     }

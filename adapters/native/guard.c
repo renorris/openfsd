@@ -6,7 +6,15 @@
  * the registers a function must preserve, and a vectored exception handler
  * sends the thread back there when the faulting code is the adapter's (or a
  * system function the adapter called). A fault in the client's own code is
- * never touched: the client may handle it, and if not, that is its crash. */
+ * never touched: the client may handle it, and if not, that is its crash.
+ *
+ * The adapter library has threads of its own in the client: network, voice,
+ * sound. Below all they do lies a frame of ours (oan_lib_watch); a fault that
+ * nobody above handles ends in it, and with it the thread, the library and
+ * the adapter, but not the client. What locks the thread had are given back,
+ * and from then on nobody waits for the library: a thread that asks it for a
+ * lock, or waits for one of its threads, is taken out of the call to the
+ * guard it runs in, as after a fault. */
 #include "guard.h"
 
 #include <stdio.h>
@@ -101,6 +109,70 @@ __asm__(".text\n"
         "  movl 16(%ecx), %esp\n"
         "  movl $1, %eax\n"
         "  jmp *20(%ecx)\n");
+#endif
+
+/* Runs a thread of the library with oan_lib_handler as its last resort. */
+DWORD oan_lib_run(LPTHREAD_START_ROUTINE fn, void *arg, oan_guard *g);
+EXCEPTION_DISPOSITION __cdecl oan_lib_handler(EXCEPTION_RECORD *x, void *frame, CONTEXT *c, void *d);
+
+#ifdef __x86_64__
+void oan_lib_fell(void);
+__asm__(".text\n"
+        ".globl oan_lib_run\n"
+        ".def oan_lib_run; .scl 2; .type 32; .endef\n"
+        ".seh_proc oan_lib_run\n"
+        "oan_lib_run:\n"
+        "  subq $56, %rsp\n"
+        "  .seh_stackalloc 56\n"
+        "  .seh_handler oan_lib_handler, @except\n"
+        "  .seh_endprologue\n"
+        "  movq %r8, 40(%rsp)\n" /* the guard, for the handler */
+        "  movq %rcx, %rax\n"
+        "  movq %rdx, %rcx\n"
+        "  call *%rax\n"
+        "  nop\n"
+        "  addq $56, %rsp\n"
+        "  ret\n"
+        ".globl oan_lib_fell\n"
+        "oan_lib_fell:\n"
+        "  movq 40(%rsp), %rcx\n"
+        "  jmp oan_guard_land\n"
+        ".seh_endproc\n");
+static void go(oan_guard *g) { oan_guard_land(g); }
+#else
+void oan_lib_unwind(void *frame, EXCEPTION_RECORD *x, oan_guard *g);
+void __attribute__((fastcall)) oan_lib_go(oan_guard *g);
+__asm__(".text\n"
+        ".globl _oan_lib_run\n"
+        "_oan_lib_run:\n"
+        "  pushl %ebp\n"
+        "  movl %esp, %ebp\n"
+        "  pushl 16(%ebp)\n" /* the guard, for the handler */
+        "  pushl $_oan_lib_handler\n"
+        "  pushl %fs:0\n"
+        "  movl %esp, %fs:0\n"
+        "  pushl 12(%ebp)\n"
+        "  call *8(%ebp)\n"
+        "  movl (%esp), %ecx\n"
+        "  movl %ecx, %fs:0\n"
+        "  leave\n"
+        "  ret\n"
+        ".globl _oan_lib_unwind\n"
+        "_oan_lib_unwind:\n"
+        "  pushl %ebp\n"
+        "  movl %esp, %ebp\n"
+        "  pushl $0\n"
+        "  pushl 12(%ebp)\n"
+        "  pushl $1f\n"
+        "  pushl 8(%ebp)\n"
+        "  call _RtlUnwind@16\n" /* what lies above our frame lets go of what it holds */
+        "1:\n"
+        "  movl 16(%ebp), %ecx\n"
+        "  jmp _oan_guard_land\n"
+        ".globl @oan_lib_go@4\n"
+        "@oan_lib_go@4:\n"
+        "  jmp _oan_guard_land\n");
+static void go(oan_guard *g) { oan_lib_go(g); }
 #endif
 
 static DWORD tls = TLS_OUT_OF_INDEXES;
@@ -309,6 +381,296 @@ int oan_guard_begin(oan_guard *g)
     return oan_guard_begin_always(g);
 }
 
+/* ---- the adapter library's threads and locks ------------------------------ */
+
+#define LOCKS 256
+#define SLIMS 8
+#define LIB_GONE 0xE0A0FD01u            /* regs[REG_CODE]: no fault, but the library is gone */
+
+static uintptr_t lib_lo, lib_hi;
+static DWORD lib_tls = TLS_OUT_OF_INDEXES; /* a thread of the library: its guard at the bottom */
+static volatile LONG dying, gone;
+static char gone_why[240];              /* written before gone is set */
+static HANDLE gone_event;               /* set for good */
+static SRWLOCK table = SRWLOCK_INIT;
+static CRITICAL_SECTION *locks[LOCKS];  /* all it has; whose one is, it says itself */
+static struct {                         /* a slim one does not */
+    SRWLOCK *volatile lock;
+    volatile LONG owner;
+} slims[SLIMS];
+
+int oan_lib_gone(void) { return gone != 0; }
+int oan_lib_thread(void) { return lib_tls != TLS_OUT_OF_INDEXES && TlsGetValue(lib_tls) != NULL; }
+
+/* The library's locks that this thread has. give: they are free again. */
+static int own_locks(int give)
+{
+    HANDLE me = (HANDLE)(ULONG_PTR)GetCurrentThreadId();
+    int i, n = 0;
+    AcquireSRWLockExclusive(&table);
+    for (i = 0; i < LOCKS; i++)
+        if (locks[i] != NULL && locks[i]->OwningThread == me) {
+            n++;
+            while (give && locks[i]->OwningThread == me)
+                LeaveCriticalSection(locks[i]);
+        }
+    ReleaseSRWLockExclusive(&table);
+    for (i = 0; i < SLIMS; i++)
+        if (slims[i].owner == (LONG)GetCurrentThreadId()) {
+            n++;
+            if (give) {
+                InterlockedExchange(&slims[i].owner, 0);
+                ReleaseSRWLockExclusive(slims[i].lock);
+            }
+        }
+    return n;
+}
+
+/* A fault in the library, on this thread: it is over for all. */
+static void lib_dies(const char *why)
+{
+    if (InterlockedExchange(&dying, 1) == 0) {
+        (void)snprintf(gone_why, sizeof gone_why, "%s", why);
+        InterlockedExchange(&gone, 1);
+        (void)SetEvent(gone_event);
+    } else {
+        while (gone == 0)
+            Sleep(0);
+    }
+    (void)own_locks(1); /* whoever waits for one gets it now, and sees that the library is gone */
+}
+
+/* Out of a call of the library that is gone, if there is a way: a thread of its
+ * own ends, one of the client's or ours lands in the guard it runs in. */
+static void escape(void)
+{
+    oan_guard *g = TlsGetValue(lib_tls);
+    if (g == NULL) {
+        g = TlsGetValue(tls);
+        if (g == NULL || !g->active || g->regs[REG_CODE] != 0)
+            return;
+    }
+    g->regs[REG_CODE] = LIB_GONE;
+    g->regs[REG_ADDR] = 0;
+    (void)own_locks(1);
+    go(g);
+}
+
+static VOID WINAPI lib_init(CRITICAL_SECTION *c)
+{
+    int i;
+    InitializeCriticalSection(c);
+    AcquireSRWLockExclusive(&table);
+    for (i = 0; i < LOCKS && locks[i] != NULL; i++) {
+    }
+    if (i < LOCKS)
+        locks[i] = c;
+    ReleaseSRWLockExclusive(&table);
+    if (i == LOCKS)
+        oan_log("adapter: the library has more locks than are watched");
+}
+static VOID WINAPI lib_delete(CRITICAL_SECTION *c)
+{
+    int i;
+    AcquireSRWLockExclusive(&table);
+    for (i = 0; i < LOCKS; i++)
+        if (locks[i] == c)
+            locks[i] = NULL;
+    ReleaseSRWLockExclusive(&table);
+    DeleteCriticalSection(c);
+}
+static VOID WINAPI lib_enter(CRITICAL_SECTION *c)
+{
+    if (gone)
+        escape();
+    EnterCriticalSection(c);
+    if (gone)
+        escape(); /* gives it back */
+}
+static BOOL WINAPI lib_cond(CONDITION_VARIABLE *v, CRITICAL_SECTION *c, DWORD ms)
+{
+    /* For ever, but looking now and then: a wait may always end too early. */
+    BOOL r = SleepConditionVariableCS(v, c, ms == INFINITE ? 500u : ms);
+    if (gone)
+        escape();
+    return r || (ms == INFINITE && GetLastError() == ERROR_TIMEOUT);
+}
+static VOID WINAPI lib_slim(SRWLOCK *s)
+{
+    int i;
+    if (gone)
+        escape();
+    AcquireSRWLockExclusive(s);
+    for (i = 0; i < SLIMS; i++)
+        if (slims[i].lock == s || InterlockedCompareExchangePointer((void *volatile *)&slims[i].lock, s, NULL) == NULL ||
+            slims[i].lock == s) {
+            InterlockedExchange(&slims[i].owner, (LONG)GetCurrentThreadId());
+            break;
+        }
+    if (gone)
+        escape();
+}
+static VOID WINAPI lib_slim_release(SRWLOCK *s)
+{
+    int i;
+    for (i = 0; i < SLIMS; i++)
+        if (slims[i].lock == s)
+            InterlockedExchange(&slims[i].owner, 0);
+    ReleaseSRWLockExclusive(s);
+}
+static DWORD WINAPI lib_waits(DWORD n, const HANDLE *h, BOOL all, DWORD ms)
+{
+    HANDLE more[MAXIMUM_WAIT_OBJECTS];
+    DWORD r;
+    if (ms == 0 || all || n >= MAXIMUM_WAIT_OBJECTS)
+        return WaitForMultipleObjects(n, h, all, ms);
+    memcpy(more, h, n * sizeof h[0]);
+    more[n] = gone_event;
+    r = WaitForMultipleObjects(n + 1u, more, FALSE, ms);
+    if (r != WAIT_OBJECT_0 + n)
+        return r;
+    escape();
+    Sleep(ms < 100u ? ms : 100u); /* no guard here: whoever asks again and again must not spin */
+    return WAIT_TIMEOUT;
+}
+static DWORD WINAPI lib_wait(HANDLE h, DWORD ms) { return lib_waits(1, &h, FALSE, ms); }
+
+EXCEPTION_DISPOSITION __cdecl oan_lib_handler(EXCEPTION_RECORD *x, void *frame, CONTEXT *c, void *d)
+{
+    oan_guard *g;
+    (void)c;
+    (void)d;
+    if ((x->ExceptionFlags & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND)) != 0 || !is_fault(x->ExceptionCode))
+        return ExceptionContinueSearch;
+#ifdef __x86_64__
+    memcpy(&g, (const char *)frame + 40, sizeof g);
+#else
+    memcpy(&g, (const char *)frame + 8, sizeof g);
+#endif
+    g->regs[REG_CODE] = x->ExceptionCode;
+    g->regs[REG_ADDR] = (uintptr_t)x->ExceptionAddress;
+#ifdef __x86_64__
+    {
+        union { void (*fn)(void); void *p; } to;
+        to.fn = oan_lib_fell;
+        RtlUnwind(frame, to.p, x, NULL);
+    }
+#else
+    oan_lib_unwind(frame, x, g);
+#endif
+    return ExceptionContinueSearch; /* not reached */
+}
+
+typedef struct {
+    LPTHREAD_START_ROUTINE fn;
+    void *arg;
+} job;
+
+static DWORD WINAPI lib_thread(void *arg)
+{
+    job j = *(job *)arg;
+    volatile DWORD r = 0;
+    DWORD code;
+    oan_guard g;
+    (void)HeapFree(GetProcessHeap(), 0, arg);
+    memset(&g, 0, sizeof g);
+    (void)TlsSetValue(lib_tls, &g);
+    if (oan_guard_mark(&g) == 0)
+        r = oan_lib_run(j.fn, j.arg, &g);
+    (void)TlsSetValue(lib_tls, NULL);
+    code = (DWORD)g.regs[REG_CODE];
+    if (code != 0 && code != LIB_GONE) {
+        char at[160], why[240];
+        if (code == EXCEPTION_STACK_OVERFLOW)
+            (void)_resetstkoflw();
+        oan_describe_address((const void *)g.regs[REG_ADDR], at, sizeof at);
+        (void)snprintf(why, sizeof why, "fault 0x%08lX at %s, in a thread of the library", (unsigned long)code, at);
+        lib_dies(why);
+        oan_disable(why);
+    }
+    return r;
+}
+
+static HANDLE WINAPI lib_create(SECURITY_ATTRIBUTES *a, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags, DWORD *id)
+{
+    job *j = gone ? NULL : HeapAlloc(GetProcessHeap(), 0, sizeof *j);
+    HANDLE t;
+    if (j == NULL) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    j->fn = fn;
+    j->arg = arg;
+    t = CreateThread(a, stack, lib_thread, j, flags, id);
+    if (t == NULL) {
+        DWORD err = GetLastError();
+        (void)HeapFree(GetProcessHeap(), 0, j);
+        SetLastError(err);
+    }
+    return t;
+}
+
+oan_fn oan_lib_import(const char *name, oan_fn to)
+{
+    unsigned char *m = (unsigned char *)lib_lo;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(const void *)(m + ((const IMAGE_DOS_HEADER *)(const void *)m)->e_lfanew);
+    const IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    const IMAGE_IMPORT_DESCRIPTOR *d;
+    if (m == NULL || dir->VirtualAddress == 0)
+        return NULL;
+    for (d = (const IMAGE_IMPORT_DESCRIPTOR *)(const void *)(m + dir->VirtualAddress); d->Name != 0; d++) {
+        const IMAGE_THUNK_DATA *n = (const IMAGE_THUNK_DATA *)(const void *)(m + d->OriginalFirstThunk);
+        oan_fn volatile *cell = (oan_fn volatile *)(void *)(m + d->FirstThunk);
+        if (d->OriginalFirstThunk == 0)
+            continue;
+        for (; n->u1.AddressOfData != 0; n++, cell++) {
+            DWORD was;
+            oan_fn old;
+            if (IMAGE_SNAP_BY_ORDINAL(n->u1.Ordinal) ||
+                strcmp((const char *)((const IMAGE_IMPORT_BY_NAME *)(const void *)(m + n->u1.AddressOfData))->Name, name) != 0)
+                continue;
+            if (to == NULL)
+                return *cell;
+            if (!VirtualProtect((void *)(uintptr_t)cell, sizeof *cell, PAGE_READWRITE, &was))
+                return NULL;
+            old = *cell;
+            *cell = to;
+            (void)VirtualProtect((void *)(uintptr_t)cell, sizeof *cell, was, &was);
+            return old;
+        }
+    }
+    return NULL;
+}
+
+int oan_lib_watch(HMODULE m)
+{
+    static const struct {
+        const char *name;
+        oan_fn to;
+        int needed;
+    } all[] = {
+        {"InitializeCriticalSection", (oan_fn)lib_init, 1},
+        {"DeleteCriticalSection", (oan_fn)lib_delete, 1},
+        {"EnterCriticalSection", (oan_fn)lib_enter, 1},
+        {"SleepConditionVariableCS", (oan_fn)lib_cond, 0},
+        {"AcquireSRWLockExclusive", (oan_fn)lib_slim, 0},
+        {"ReleaseSRWLockExclusive", (oan_fn)lib_slim_release, 0},
+        {"WaitForSingleObject", (oan_fn)lib_wait, 0},
+        {"WaitForMultipleObjects", (oan_fn)lib_waits, 0},
+        {"CreateThread", (oan_fn)lib_create, 1},
+    };
+    size_t i;
+    if (m == NULL || lib_lo != 0 || (lib_tls = TlsAlloc()) == TLS_OUT_OF_INDEXES ||
+        (gone_event = CreateEventW(NULL, TRUE, FALSE, NULL)) == NULL)
+        return -1;
+    lib_lo = (uintptr_t)m;
+    lib_hi = lib_lo + image_size(m);
+    for (i = 0; i < sizeof all / sizeof all[0]; i++)
+        if (oan_lib_import(all[i].name, all[i].to) == NULL && all[i].needed)
+            return -1;
+    return 0;
+}
+
 /* Out of the guard. 1 and what happened, if there was a fault. */
 static int leave(oan_guard *g, char *why, size_t cap)
 {
@@ -318,16 +680,25 @@ static int leave(oan_guard *g, char *why, size_t cap)
     (void)TlsSetValue(tls, g->prev);
     if (code == 0)
         return 0;
+    if (code == LIB_GONE) {
+        (void)snprintf(why, cap, "%s", gone_why);
+        return 1;
+    }
     if (code == EXCEPTION_STACK_OVERFLOW)
         (void)_resetstkoflw();
     oan_describe_address((const void *)g->regs[REG_ADDR], at, sizeof at);
     (void)snprintf(why, cap, "fault 0x%08lX at %s", (unsigned long)code, at);
+    /* in the middle of the library, on a thread that is not its own: the same end */
+    if (lib_lo != 0 && ((g->regs[REG_ADDR] >= lib_lo && g->regs[REG_ADDR] < lib_hi) || own_locks(0) > 0)) {
+        lib_dies(why);
+        oan_disable(why);
+    }
     return 1;
 }
 
 void oan_guard_end(oan_guard *g)
 {
-    char why[200];
+    char why[240];
     if (!g->active)
         return;
     if (leave(g, why, sizeof why))
@@ -351,7 +722,7 @@ int oan_soft_begin_always(oan_soft *s, volatile LONG *broken)
 
 void oan_soft_end(oan_soft *s)
 {
-    char why[200];
+    char why[240];
     if (!s->g.active)
         return;
     if (leave(&s->g, why, sizeof why)) {

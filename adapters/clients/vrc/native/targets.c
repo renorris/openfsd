@@ -53,6 +53,10 @@ static const oan_step s_delete[] = {{OAN_S_ANCHOR, "saving a text setting", 0}, 
 static const oan_step s_position_cb[] = {{OAN_S_CODE, "8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 15 8B 0D ?? ?? ?? ?? 6A 01 FF 74 24 10 FF", 0}, {OAN_S_END, NULL, 0}};
 static const oan_step s_manager[] = {{OAN_S_ANCHOR, "aircraft position", 0}, {OAN_S_ADD, NULL, 2}, {OAN_S_PTR, NULL, 0}, {OAN_S_END, NULL, 0}};
 static const oan_step s_main[] = {{OAN_S_ANCHOR, "settings changed", 0}, {OAN_S_ADD, NULL, 9}, {OAN_S_PTR, NULL, 0}, {OAN_S_END, NULL, 0}};
+static const oan_step s_comms[] = {{OAN_S_ANCHOR, "typed radio text", 0}, {OAN_S_ADD, NULL, 0x4b}, {OAN_S_PTR, NULL, 0}, {OAN_S_END, NULL, 0}};
+static const oan_step s_settings[] = {{OAN_S_ANCHOR, "window title", 0}, {OAN_S_ADD, NULL, 0xbc}, {OAN_S_PTR, NULL, 0}, {OAN_S_END, NULL, 0}};
+static const oan_step s_row_rx[] = {{OAN_S_CODE, "8B 41 6C 8B 51 68 2B C2 56 8B 74 24 08 C1 F8 02 3B F0 72 06 32 C0 5E C2 04 00 FF 34 B2 FF 71 04 FF 15 ?? ?? ?? ?? 85 C0 5E 0F 95 C0 C2 04 00", 0}, {OAN_S_END, NULL, 0}};
+static const oan_step s_row_tx[] = {{OAN_S_CODE, "8B 41 60 8B 51 5C 2B C2 56 8B 74 24 08 C1 F8 02 3B F0 72 06 32 C0 5E C2 04 00 FF 34 B2 FF 71 04 FF 15 ?? ?? ?? ?? 85 C0 5E 0F 95 C0 C2 04 00", 0}, {OAN_S_END, NULL, 0}};
 static const oan_step s_getaddrinfo[] = {{OAN_S_IMPORT, "WS2_32.dll!getaddrinfo", 0}, {OAN_S_END, NULL, 0}};
 static const oan_step s_gethostbyname[] = {{OAN_S_IMPORT, "WS2_32.dll!#52", 0}, {OAN_S_END, NULL, 0}};
 static const oan_step s_ws_connect[] = {{OAN_S_IMPORT, "WS2_32.dll!#4", 0}, {OAN_S_END, NULL, 0}};
@@ -106,6 +110,10 @@ const oan_target vrc_targets[] = {
     {"aircraft position", NULL, 0, s_position_cb, "8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 15 8B 0D ?? ?? ?? ?? 6A 01 FF 74 24 10 FF", NULL, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
     {"connection state", NULL, 0, s_manager, "00 00 00 00", (void *)&p_manager, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
     {"main window", NULL, 0, s_main, "00 00 00 00", (void *)&p_main, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"Communications window", NULL, 0, s_comms, "00 00 00 00", (void *)&p_comms, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"settings", NULL, 0, s_settings, "00 00 00 00", (void *)&p_settings, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"RX of a frequency", NULL, 0, s_row_rx, "8B 41 6C 8B 51 68 2B C2 56 8B 74 24 08 C1 F8 02 3B F0 72 06 32 C0 5E C2 04 00 FF 34 B2 FF 71 04 FF 15 ?? ?? ?? ?? 85 C0 5E 0F 95 C0 C2 04 00", (void *)&f_row_rx, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"TX of a frequency", NULL, 0, s_row_tx, "8B 41 60 8B 51 5C 2B C2 56 8B 74 24 08 C1 F8 02 3B F0 72 06 32 C0 5E C2 04 00 FF 34 B2 FF 71 04 FF 15 ?? ?? ?? ?? 85 C0 5E 0F 95 C0 C2 04 00", (void *)&f_row_tx, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
     {"looking up an address", NULL, 0, s_getaddrinfo, NULL, NULL, OAN_HOOK_POINTER, (oan_fn)d_getaddrinfo, NULL, OAN_GATE, (oan_fn)r_getaddrinfo, NULL},
     {"looking up a computer", NULL, 0, s_gethostbyname, NULL, NULL, OAN_HOOK_POINTER, (oan_fn)d_gethostbyname, NULL, OAN_GATE, (oan_fn)r_gethostbyname, (void *)&o_gethostbyname},
     {"outside connection", NULL, 0, s_ws_connect, NULL, NULL, OAN_HOOK_POINTER, (oan_fn)d_ws_connect, NULL, OAN_GATE, (oan_fn)r_ws_connect, (void *)&o_ws_connect},

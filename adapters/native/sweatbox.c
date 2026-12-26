@@ -64,7 +64,7 @@ oa *osw_session(void)
             return NULL;
         Sleep(0);
     }
-    k = ended ? NULL : oan_session();
+    k = ended || oan_lib_gone() ? NULL : oan_session();
     if (k == NULL)
         ReleaseSRWLockShared(&calls);
     return k;
@@ -249,6 +249,8 @@ void oan_sweatbox_end(void)
     int said = 0;
     InterlockedExchange(&ended, 1);
     while (!TryAcquireSRWLockExclusive(&calls)) { /* a call under way takes no time; after a fault in one it is never free */
+        if (oan_lib_gone()) /* a thread that was in it then does not come back here, and nothing calls it any more */
+            break;
         if (GetTickCount64() - t0 > END_MS / 3u) {
             oan_log("sweatbox: a call to the library does not end");
             break;

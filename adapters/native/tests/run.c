@@ -175,12 +175,44 @@ static DWORD client_pid(void)
     return pid;
 }
 
+/* What an earlier run left there would count as this one's. */
 static void start_case(const char *name)
 {
+    char path[2 * MAX_PATH], file[2 * MAX_PATH + 300];
+    WIN32_FIND_DATAA e;
+    HANDLE h;
     current = name;
     printf("     %s\n", name);
     fflush(stdout);
+    (void)snprintf(path, sizeof path, "%s\\state\\%s", dir, name);
+    (void)snprintf(file, sizeof file, "%s\\*", path);
+    h = FindFirstFileA(file, &e);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        (void)snprintf(file, sizeof file, "%s\\%s", path, e.cFileName);
+        (void)DeleteFileA(file); /* not the directories */
+    } while (FindNextFileA(h, &e));
+    (void)FindClose(h);
 }
+
+/* Until that is in the file: a busy computer starts a client in seconds, not in half of one. */
+static void wait_text(const char *name, const char *file, const char *text)
+{
+    static char b[65536];
+    char what[200];
+    int i;
+    for (i = 0; i < 1500; i++) {
+        read_state(name, file, b, sizeof b);
+        if (strstr(b, text) != NULL)
+            return;
+        Sleep(20);
+    }
+    (void)snprintf(what, sizeof what, "%s did not get \"%s\" in 30 s", file, text);
+    check(0, what);
+}
+
+static void wait_up(const char *name) { wait_text(name, "adapter.log", "the client is up"); }
 
 static void run_case(const char *name, const char *client, const char *mode, const char *password, DWORD code)
 {
@@ -282,7 +314,8 @@ static void refused(const char *name, const char *client, const char *mode, DWOR
 /* Gates: whatever goes wrong and whenever, the client does not become the original program. */
 static void gate_cases(void)
 {
-    static const char *const moments[] = {"before-ready", "online", "after-logoff"};
+    static const char streams[] = "the library's sound devices may stay in use";
+    static const char *const moments[] = {"before-ready", "online", "after-logoff", "library", "library-locked"};
     static const char box[] = "\nbox=openfsd has stopped working in this window. Close it and start Sample Client again from the openfsd app.";
     const char *p;
     size_t i;
@@ -375,8 +408,8 @@ static void gate_cases(void)
     }
 
     /* the common switch of test builds */
-    for (i = 0; i < 3; i++) {
-        char name[40];
+    for (i = 0; i < 5; i++) {
+        char name[60];
         (void)snprintf(name, sizeof name, "forced-%s", moments[i]);
         (void)SetEnvironmentVariableA("OPENFSD_TEST_FAULT", moments[i]);
         run_case(name, "client", "normal", "test-password", 4);
@@ -389,12 +422,25 @@ static void gate_cases(void)
             want_text(log_text, "on_disabled is not called", "adapter.log");
             no_text(log_text, "sample: disabled", "adapter.log");
         } else {
-            want_text(log_text, i == 1 ? "home 1, was online 1" : "home 1, was online 0", "adapter.log");
+            want_text(log_text, i != 2 ? "home 1, was online 1" : "home 1, was online 0", "adapter.log");
+        }
+        if (i > 2) { /* on a thread of the library: the client did not notice, and nobody waited */
+            want_text(log_text, "in a thread of the library", "adapter.log");
+            no_text(log_text, "the logoff took too long", "adapter.log");
         }
         gates_on("early");
         gates_off("late");
         sealed();
     }
+    /* the library dies after the adapter was turned off for something else: its sound streams are looked after all the
+     * same, once. The stand-in has no function for that, which the log says. */
+    (void)SetEnvironmentVariableA("OPENFSD_TEST_FAULT", "library-late");
+    run_case("forced-library-late", "client", "normal", "test-password", 4);
+    want_text(log_text, "test build: a fault, library-late", "adapter.log");
+    p = strstr(log_text, "test build: a fault, library\r\n");
+    check(p != NULL && strstr(p, streams) != NULL && strstr(strstr(p, streams) + 1, streams) == NULL, "its streams are not looked after once");
+    want("end", 1);
+    sealed();
     (void)SetEnvironmentVariableA("OPENFSD_TEST_FAULT", NULL);
 }
 
@@ -668,7 +714,7 @@ static void setup(void)
     start_case("setup");
     (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", path);
     p = begin("client", "normal", "test-password", "", "setup"); /* with --headless --no-dialogs, as always */
-    Sleep(1500);
+    wait_text("setup", "status.json", "\"preparing\":true"); /* the set-up takes 2.5 s */
     read_state("setup", "status.json", status_text, sizeof status_text);
     want_text(status_text, "\"preparing\":true,\"message\":\"Sample Client has to be set up once. Its own window opens now.\"",
               "status.json");
@@ -866,6 +912,27 @@ static int summary(void)
     return failures ? 1 : 0;
 }
 
+/* A test of its own, beside this one: what it says goes where ours goes. */
+static void alone(const char *exe)
+{
+    char path[MAX_PATH + 40];
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 99;
+    current = exe;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    (void)snprintf(path, sizeof path, "%s\\%s", dir, exe);
+    (void)fflush(stdout);
+    if (CreateProcessA(path, NULL, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        (void)WaitForSingleObject(pi.hProcess, 300000);
+        (void)GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    check(code == 0, "it failed");
+}
+
 int main(int argc, char **argv)
 {
     HANDLE a, b;
@@ -887,14 +954,17 @@ int main(int argc, char **argv)
         return server_case(argv[2], argv[3]) != 0 ? 1 : summary();
 
     while (again-- > 0) {
-        const char *m = again % 2 != 0 ? "fault-late" : "normal";
-        run_case(m, "client", m, "test-password", again % 2 != 0 ? 4 : 0);
+        const char *m = argc > 3 ? argv[2] : again % 2 != 0 ? "fault-late" : "normal";
+        run_case(m, "client", m, "test-password", argc > 3 ? atoi(argv[3]) : again % 2 != 0 ? 4 : 0);
         sealed();
         if (value("exit_error") != 0)
             printf("     the client's file was in use: error %lld, %lld times\n", value("exit_error"), value("exit_tries"));
         if (again == 0)
             return summary();
     }
+
+    alone("guard-test.exe");
+    alone("log-test.exe");
 
     normal("normal", "normal");
     normal("modal", "modal");
@@ -934,7 +1004,7 @@ int main(int argc, char **argv)
     /* one client per state directory; the running one is not disturbed */
     start_case("second-start");
     a = begin("client", "slow", "test-password", "", "second-start");
-    Sleep(500);
+    wait_up("second-start");
     b = begin("client", "normal", "test-password", "", "second-start");
     check(finish(b, "second-start") == 2, "the second start is not refused");
     no_text(status_text, "running already", "status.json");
@@ -947,7 +1017,7 @@ int main(int argc, char **argv)
     no_text(log_text, "sample: shutdown", "adapter.log");
     start_case("killed");
     a = begin("client", "slow", "test-password", "", "killed");
-    Sleep(500);
+    wait_up("killed");
     b = OpenProcess(PROCESS_TERMINATE, FALSE, client_pid());
     check(b != NULL && TerminateProcess(b, 1), "no client to kill");
     CloseHandle(b);
@@ -958,7 +1028,7 @@ int main(int argc, char **argv)
     /* the launcher dies: the client goes on as before, to its orderly end */
     start_case("launcher-killed");
     a = begin("client", "slow", "test-password", "", "launcher-killed");
-    Sleep(500);
+    wait_up("launcher-killed");
     TerminateProcess(a, 1);
     b = OpenProcess(SYNCHRONIZE, FALSE, client_pid());
     check(b != NULL && WaitForSingleObject(b, 20000) == WAIT_OBJECT_0, "the client did not end by itself");

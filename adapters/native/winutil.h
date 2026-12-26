@@ -28,4 +28,16 @@ int oan_frame_read(HANDLE h, uint32_t *type, char **payload, size_t *n);
 void oan_log_line(HANDLE file, const char *line);
 HANDLE oan_log_open(const wchar_t *path); /* appends; starts again above 4 MB */
 
+/* The same from a thread of the log's own, so that nobody who logs waits for
+ * the disk: the adapter library calls its log on the thread with the socket,
+ * and a session whose thread stands still for seconds is lost. */
+#define OAN_LOG_LINE 2300u
+#define OAN_LOG_QUEUE 65536u                /* more than this behind the disk is left out, and counted */
+int oan_log_start(HANDLE file);             /* 0, or -1: oan_log_line is all there is */
+int oan_log_put(const char *line);          /* with the time of now. 0, or -1: not started, write it yourself */
+/* Waits until all is written, at most this long. end: and until its thread has ended, for good, as the end of
+ * a process wants it (host.c, on_exit_process); from then on oan_log_put takes lines and leaves them out, for the
+ * file may hang. 0, or -1: something is left. */
+int oan_log_flush(DWORD ms, int end);
+
 #endif

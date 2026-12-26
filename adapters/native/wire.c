@@ -47,6 +47,7 @@ int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *
                             : strcmp(a, "--p2p-group") == 0 ? &o->p2p_group
                             : strcmp(a, "--state") == 0     ? &o->state
                             : strcmp(a, "--client") == 0    ? &o->client
+                            : strcmp(a, "--voice") == 0     ? &o->voice
                                                             : NULL;
         int number = strcmp(a, "--cid") == 0 || strcmp(a, "--hold") == 0 || strcmp(a, "--p2p") == 0;
         if (strcmp(a, "--") == 0) {
@@ -254,6 +255,7 @@ void oan_settings_put(buf *b, const oan_wire_settings *s)
     put_str(b, "network", s->network);
     put_str(b, "p2p_group", s->p2p_group);
     put_str(b, "password", s->password);
+    put_str(b, "voice", s->voice);
     put_num(b, "p2p", s->p2p);
     put_num(b, "hold_s", s->hold_s);
     put_num(b, "cid", s->cid);
@@ -287,6 +289,7 @@ int oan_settings_get(slice in, oan_wire_settings *s)
         get_str(t, "network", s->network, sizeof s->network) != 0 ||
         get_str(t, "p2p_group", s->p2p_group, sizeof s->p2p_group) != 0 ||
         get_str(t, "password", s->password, sizeof s->password) != 0 ||
+        get_str(t, "voice", s->voice, sizeof s->voice) != 0 ||
         get_num(t, "p2p", OA_P2P_UNSET, OA_P2P_NEARBY, &p2p) != 0 || get_num(t, "hold_s", 0, 86400, &hold) != 0 ||
         get_num(t, "cid", 0, 2147483647, &cid) != 0 || get_num(t, "build", 0, 0xffffffffLL, &build) != 0) {
         memset(s, 0, sizeof *s);
@@ -301,7 +304,21 @@ int oan_settings_get(slice in, oan_wire_settings *s)
 
 /* ---- status.json --------------------------------------------------------- */
 
-void oan_status_from(oan_status *out, const oa_status *in)
+const char *oan_voice_name(uint32_t state)
+{
+    switch (state) {
+    case OA_VOICE_OFFLINE: return "offline";
+    case OA_VOICE_NONE: return "none";
+    case OA_VOICE_ELSEWHERE: return "elsewhere";
+    case OA_VOICE_LISTEN_ONLY: return "listen";
+    case OA_VOICE_READY: return "ready";
+    case OA_VOICE_MUTED: return "muted";
+    case OA_VOICE_CUT: return "cut";
+    default: return "off";
+    }
+}
+
+void oan_status_from(oan_status *out, const oa_status *in, const oa_voice_status *v)
 {
     memset(out, 0, sizeof *out);
     out->attached = 1;
@@ -318,6 +335,13 @@ void oan_status_from(oan_status *out, const oa_status *in)
     out->resumes = in->resumes;
     memcpy(out->callsign, in->callsign, sizeof out->callsign);
     out->callsign[sizeof out->callsign - 1u] = '\0';
+    if (v == NULL)
+        return;
+    out->voice = (uint32_t)v->state;
+    if (v->problems != 0) { /* what the state means needs no sentence from here */
+        memcpy(out->voice_error, v->text, sizeof out->voice_error);
+        out->voice_error[sizeof out->voice_error - 1u] = '\0';
+    }
 }
 
 static void put_bool(buf *b, const char *key, int v)
@@ -362,6 +386,10 @@ void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error
         buf_puts(b, ",\"message\":");
         json_put_string(b, preparing);
     }
+    buf_puts(b, ",\"voice\":");
+    json_put_string(b, oan_voice_name(s->voice));
+    buf_puts(b, ",\"voice_error\":");
+    json_put_string(b, s->voice_error);
     buf_puts(b, "}\n");
 }
 

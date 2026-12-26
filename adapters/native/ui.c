@@ -531,6 +531,14 @@ static void forget_gate(HWND dialog)
         (void)InterlockedCompareExchangePointer(&open_gates[i], NULL, dialog);
 }
 
+/* Hidden first, then cancelled. Windows may take a posted Cancel before a hide
+ * that was asked for earlier, so the Cancel waits until the window is out of
+ * sight, or for this long. Not on the caller's thread: that may be the window's
+ * own, in the middle of a fault. */
+#define HIDE_MS 500u
+static PVOID volatile closing[sizeof open_gates / sizeof open_gates[0]];
+static volatile LONG closing_at;
+
 void oan_ui_off(void)
 {
     size_t i;
@@ -539,14 +547,36 @@ void oan_ui_off(void)
         HWND h = InterlockedExchangePointer(&open_gates[i], NULL);
         if (h == NULL || !IsWindow(h))
             continue;
+        InterlockedExchange(&closing_at, (LONG)GetTickCount());
         (void)ShowWindowAsync(h, SW_HIDE);
-        cancel(h);
+        if (InterlockedCompareExchangePointer(&closing[i], h, NULL) != NULL)
+            cancel(h);
         any = 1;
     }
     if (any) {
+        oan_kick();
         oan_log("ui: an open window for connecting is closed: the adapter is off");
         oan_refused();
     }
+}
+
+int oan_ui_close(void)
+{
+    size_t i;
+    int left = 0;
+    for (i = 0; i < sizeof closing / sizeof closing[0]; i++) {
+        HWND h = closing[i];
+        if (h == NULL)
+            continue;
+        if (IsWindow(h) && IsWindowVisible(h) && GetTickCount() - (DWORD)closing_at < HIDE_MS) {
+            left = 1;
+            continue;
+        }
+        (void)InterlockedExchangePointer(&closing[i], NULL);
+        if (IsWindow(h))
+            cancel(h);
+    }
+    return left;
 }
 
 static void dialog_opened(HWND dialog)

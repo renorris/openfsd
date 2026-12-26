@@ -23,6 +23,8 @@ X=[ # found by the text they send
 ('ho_request',0x441140,'d_ho_request',r'$HO%s:%s:%s\r\n'),('ob',0x440c30,'d_ob',r'$OB%s:%s\r\n'),
 ('kill',0x440d10,'d_kill',r'$!!%s:%s:%s\r\n'),('metar',0x441100,'d_metar',r'$AX%s:SERVER:METAR:%s\r\n'),
 ('plane_request',0x4413c0,'d_plane_request',r'#SB%s:%s:PIR\r\n'),('text',0x441ce0,'d_text',r'#TM%s:%s:%s\r\n')]
+# is a row's button in: the two differ in the list they look into
+ROW='8B 41 %s 8B 51 %s 2B C2 56 8B 74 24 08 C1 F8 02 3B F0 72 06 32 C0 5E C2 04 00 FF 34 B2 FF 71 04 FF 15 ?? ?? ?? ?? 85 C0 5E 0F 95 C0 C2 04 00'
 HEAD='8B 4C 24 04 83 B9 A8 00 00 00 0F 8D 81 94 00 00 00 76 02 8B 00'
 o=['/* SPDX-FileCopyrightText: 2026 Reese Norris */','/* SPDX-License-Identifier: MIT */',
 '/* Written by tools/gentargets.py from the 1.3.0 program; checked by tools/check.sh. */','#include "vrc.h"','','/* A pass needs a place for its original; these two are never called, whatever happens. */','static oan_fn o_never;','']
@@ -38,7 +40,7 @@ def kind(name,hook,orig):
     if name in REAL: return 'NULL, OAN_GATE, %s, %s'%(r,orig)
     return '%s, OAN_GATE, %s, NULL'%('NULL' if orig.endswith('o_never') else orig,r)
 # What the user and the log see when something is wrong with a target: plain words, nothing from inside the client.
-PLAIN={'get_string': 'saved text setting', 'get_int': 'saved number setting', 'set_string': 'saving a text setting', 'set_int': 'saving a number setting', 'set_dirty': 'settings changed', 'token': 'login', 'server_list': 'list of servers', 'version_check': 'update check', 'connect_dialog': 'connect window', 'title': 'window title', 'chooser': 'choice of a profile', 'radio_text': 'typed radio text', 'purge_aircraft': 'removing aircraft', 'purge_controllers': 'removing controllers', 'connect': 'connect', 'disconnect': 'disconnect', 'wire': 'sending', 'amend': 'flight plan change', 'ho_accept': 'accepting a handoff', 'ho_cancel': 'refusing a handoff', 'newinfo': 'new ATIS notice', 'strip': 'flight strip', 'query': 'questions to others', 'own_position': 'own position', 'relief': 'asking for relief', 'help': 'asking for help', 'reply': 'answers to others', 'atis': 'own ATIS', 'ping': 'ping', 'freq_text': 'radio text', 'centre': 'second centre of range', 'shared': 'shared aircraft data', 'identify': 'greeting controllers', 'track': 'tracking', 'ver': 'version of others', 'ho_request': 'offering a handoff', 'ob': 'text to observers', 'kill': 'removing a user', 'metar': 'weather report', 'plane_request': 'aircraft types', 'text': 'private text', 'all_titles': 'all window titles', 'assign': 'copying text', 'delete': 'freeing text', 'position_cb': 'aircraft position', 'manager': 'connection state', 'main': 'main window', 'getaddrinfo': 'looking up an address', 'gethostbyname': 'looking up a computer', 'ws_connect': 'outside connection', 'ws_sendto': 'outside message'}
+PLAIN={'get_string': 'saved text setting', 'get_int': 'saved number setting', 'set_string': 'saving a text setting', 'set_int': 'saving a number setting', 'set_dirty': 'settings changed', 'token': 'login', 'server_list': 'list of servers', 'version_check': 'update check', 'connect_dialog': 'connect window', 'title': 'window title', 'chooser': 'choice of a profile', 'radio_text': 'typed radio text', 'purge_aircraft': 'removing aircraft', 'purge_controllers': 'removing controllers', 'connect': 'connect', 'disconnect': 'disconnect', 'wire': 'sending', 'amend': 'flight plan change', 'ho_accept': 'accepting a handoff', 'ho_cancel': 'refusing a handoff', 'newinfo': 'new ATIS notice', 'strip': 'flight strip', 'query': 'questions to others', 'own_position': 'own position', 'relief': 'asking for relief', 'help': 'asking for help', 'reply': 'answers to others', 'atis': 'own ATIS', 'ping': 'ping', 'freq_text': 'radio text', 'centre': 'second centre of range', 'shared': 'shared aircraft data', 'identify': 'greeting controllers', 'track': 'tracking', 'ver': 'version of others', 'ho_request': 'offering a handoff', 'ob': 'text to observers', 'kill': 'removing a user', 'metar': 'weather report', 'plane_request': 'aircraft types', 'text': 'private text', 'all_titles': 'all window titles', 'assign': 'copying text', 'delete': 'freeing text', 'position_cb': 'aircraft position', 'manager': 'connection state', 'main': 'main window', 'comms': 'Communications window', 'settings': 'settings', 'row_rx': 'RX of a frequency', 'row_tx': 'TX of a frequency', 'getaddrinfo': 'looking up an address', 'gethostbyname': 'looking up a computer', 'ws_connect': 'outside connection', 'ws_sendto': 'outside message'}
 assert len(set(PLAIN.values()))==len(PLAIN)
 S=[];T=[]
 def tgt(name,steps,expect,where,hook,det,orig):
@@ -56,6 +58,10 @@ p=P(0x50fd70); f('position_cb',['{OAN_S_CODE, "%s", 0}'%p],p,'NULL')
 T.append('#define ANY4 "?? ?? ?? 0?"')
 f('manager',['{OAN_S_ANCHOR, "aircraft position", 0}','{OAN_S_ADD, NULL, 2}','{OAN_S_PTR, NULL, 0}'],'00 00 00 00','(void *)&p_manager')
 f('main',['{OAN_S_ANCHOR, "settings changed", 0}','{OAN_S_ADD, NULL, 9}','{OAN_S_PTR, NULL, 0}'],'00 00 00 00','(void *)&p_main')
+f('comms',['{OAN_S_ANCHOR, "typed radio text", 0}','{OAN_S_ADD, NULL, 0x4b}','{OAN_S_PTR, NULL, 0}'],'00 00 00 00','(void *)&p_comms')
+f('settings',['{OAN_S_ANCHOR, "window title", 0}','{OAN_S_ADD, NULL, 0xbc}','{OAN_S_PTR, NULL, 0}'],'00 00 00 00','(void *)&p_settings')
+for n,va in ('row_rx',0x48e650),('row_tx',0x48e850):
+    p=ROW%(('6C','68') if n=='row_rx' else ('60','5C')); f(n,['{OAN_S_CODE, "%s", 0}'%p],p,'(void *)&f_'+n)
 T.remove('#define ANY4 "?? ?? ?? 0?"')
 def imp(n,sym,det,orig):
     S.append('static const oan_step s_%s[] = {{OAN_S_IMPORT, "%s", 0}, {OAN_S_END, NULL, 0}};'%(n,sym))

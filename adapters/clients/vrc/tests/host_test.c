@@ -1,12 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* glue.c and profile.c against a mock session object: what each of the client's calls
+/* glue.c, radio.c and profile.c against a mock session object: what each of the client's calls
  * becomes, what each event does to it, and that the profile's account is neither read nor written. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "vrc.h"
+#include "core/thread.h"
 ULONGLONG host_ms = 1000;
 static int fails, checks, enabled = 1, connects, disconnects, connect_rc, sets, real_reads, real_writes, dirty;
 #define OK(c) do { checks++; if (!(c)) { fails++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -42,6 +43,16 @@ static int sweatbox_used; static const char *news;
 void oan_sweatbox_use(void) { sweatbox_used++; }
 const char *oan_sweatbox_news(void) { const char *n = news; news = NULL; return n; }
 extern const oan_client oan_client_glue;
+/* voice */
+static const oan_voice_client *V; static vl_row R[VL_MAX]; static size_t nr; static uint32_t prim, extra; static int anywhere, voice_events, voice_off, voice_end; static char heard_on[12][32], title_[300];
+void oan_voice_begin(const oan_voice_client *c) { V = c; }
+void oan_voice_rows(const vl_row *r, size_t n, uint32_t p, int a) { memset(R, 0, sizeof R); memcpy(R, r, n * sizeof *r); nr = n; prim = p; anywhere = a; }
+void oan_voice_event(const oa_event *e) { (void)e; voice_events++; }
+uint32_t oan_voice_freqs(uint32_t p, uint32_t out[VL_FREQS]) { memset(out, 0, VL_FREQS * sizeof out[0]); out[0] = p; if (p != 0) out[1] = extra; return p == 0 ? 0 : extra != 0 ? 2 : 1; }
+void oan_voice_talkers(int row, char *out, size_t cap) { snprintf(out, cap, "%s", heard_on[row]); }
+void oan_voice_off(void) { voice_off++; }
+void oan_voice_end(void) { voice_end++; }
+void ui_comms_title(HWND h, const char *t) { OK(h != NULL); snprintf(title_, sizeof title_, "%s", t); }
 const oan_target vrc_targets[1];
 /* the client's callbacks */
 static void c_state(char *s, int o, int n, void *u) { (void)s; (void)u; rec("state%d>%d", o, n); }
@@ -92,6 +103,45 @@ static oa_msg *msg(int type, int op) { memset(&E, 0, sizeof E); E.type = OA_EV_M
 static void go(void) { oan_client_glue.on_event(&E); }
 static int radio_n; static void OAN_THISCALL r_radio(void *nm, vstr t) { int f = 118600; (void)nm; (void)t; if (radio_n) d_freq_text(S, 1, &f, "typed"); }
 /* a fixed-width font: one unit for each character */
+/* the Communications window and its settings */
+static struct { int khz, rx, tx; const char *name; } ROW[12]; static int keys_freed; static char COMMS[0x100], *comms_ = COMMS; static void *settings_ = COMMS;
+static int row_of(vstr k, const char *begins) { size_t n = strlen(begins); int i = strncmp(vs(&k), begins, n) == 0 ? atoi(vs(&k) + n) : -1; OK(i >= 0 && i < 12); if (k.cap > 15) { free(k.u.ptr); keys_freed++; } return i < 0 ? 0 : i; }
+static int c_geti(void *s, vstr k) { OK(s == COMMS); return ROW[row_of(k, "CommsEntryFreq")].khz; }
+static void *c_get(void *s, vstr *r, vstr k) { const char *n = ROW[row_of(k, "CommsEntryName")].name; OK(s == COMMS); *r = str(n != NULL ? n : ""); return r; }
+static unsigned char c_rx(void *s, int i) { OK(s == COMMS); return (unsigned char)ROW[i].rx; }
+static unsigned char c_tx(void *s, int i) { OK(s == COMMS); return (unsigned char)ROW[i].tx; }
+static void radios(void)
+{
+    vatc p;
+    memset(&p, 0, sizeof p); p.freq = 118600; p.facility = 4; p.range = 50; p.lat = 53.42; p.lon = -6.27;
+    d_own_position(S, &p);
+    oan_client_glue.on_start(); OK(V != NULL && V->poll != NULL && V->announce != NULL && V->no_primary[0] != 0 && V->list_says[0] != 0);
+    V->poll(); OK(nr == 0 && prim == 118600); /* that window is not there yet */
+    p_comms = &comms_; p_settings = &settings_; f_row_rx = c_rx; f_row_tx = c_tx; o_get_int = c_geti; o_get_string = c_get;
+    V->poll(); OK(nr == 0);
+    *(HWND *)(void *)(COMMS + 4) = S;
+    ROW[0].khz = 118600; ROW[0].rx = ROW[0].tx = 1; ROW[0].name = "EIDW_TWR";
+    ROW[3].khz = VRC_NO_FREQ; ROW[3].rx = 1; ROW[3].name = "none";
+    ROW[11].khz = 121800; ROW[11].rx = 1; ROW[11].name = "Caf\xe9 with a name that is longer than forty letters";
+    V->poll(); OK(nr == 2 && prim == 118600 && anywhere == 0); OK(R[0].row == 0 && R[0].khz == 118600 && R[0].rx && R[0].tx && !strcmp(R[0].name, "EIDW_TWR"));
+    OK(R[1].row == 11 && R[1].khz == 121800 && R[1].rx && !R[1].tx && strncmp(R[1].name, "Caf\xc3\xa9 with", 10) == 0 && strlen(R[1].name) == 39); OK(keys_freed == 3);
+    /* another frequency to transmit on: behind the primary one, and once */
+    sets = 0; extra = 121800; V->announce(); OK(sets == 1 && C.nfreq == 2 && C.freq_khz[0] == 118600 && C.freq_khz[1] == 121800 && C.facility == 4); V->announce(); OK(sets == 1);
+    extra = 0; V->announce(); OK(sets == 2 && C.nfreq == 1 && C.freq_khz[1] == 0);
+    p.freq = VRC_NO_FREQ; d_own_position(S, &p); V->poll(); OK(prim == 0 && C.nfreq == 0); p.freq = 118600; d_own_position(S, &p);
+    /* a supervisor needs no primary frequency */
+    { int was = *(int *)(void *)(S + S_RATING); *(int *)(void *)(S + S_RATING) = 11; V->poll(); OK(anywhere == 1); *(int *)(void *)(S + S_RATING) = was; }
+    /* who is heard, in its title */
+    V->poll(); OK(title_[0] == 0);
+    strcpy(heard_on[11], "EIN123, BAW12"); V->receive(11, 1); OK(!strcmp(title_, "RX 121.800 EIN123, BAW12"));
+    strcpy(heard_on[0], "RYR1"); V->transmit(1, 1); OK(!strcmp(title_, "TX  RX 118.600 RYR1, 121.800 EIN123, BAW12"));
+    { char small[12]; radio_title(small, sizeof small); OK(strlen(small) == 11); }
+    heard_on[0][0] = heard_on[11][0] = 0; V->heard(""); OK(!strcmp(title_, "TX")); V->transmit(1, 0); OK(title_[0] == 0);
+    voice_events = 0; ev(OA_EV_TALK, 1, 0, NULL); OK(voice_events == 1);
+    strcpy(heard_on[0], "RYR1"); V->receive(0, 1); radio_off(); OK(voice_off == 1 && title_[0] == 0); heard_on[0][0] = 0; voice_off = 0;
+    oan_client_glue.on_shutdown(); OK(voice_end == 1);
+    o_get_int = r_geti; o_get_string = r_get;
+}
 static int chars(void *ud, const char *s) { int n = 0; (void)ud; for (; *s; s++) n += ((unsigned char)*s & 0xc0) != 0x80; return n; }
 static int line_is(int room, const char *want) { char t[600]; net_line(t, sizeof t, room, chars, NULL); if (strcmp(t, want) != 0) printf("  got: %s\n", t); return strcmp(t, want) == 0; }
 int main(void)
@@ -108,6 +158,9 @@ int main(void)
     d_set_string(NULL, str("Password"), str("a password longer than fifteen")); d_set_string(NULL, str("CID"), str("999")); d_set_string(NULL, str("RealName"), str("Somebody Else Entirely")); d_set_string(NULL, str("Server"), str("X"));
     d_set_string(NULL, str("Callsign"), str("eidw_app")); d_set_int(NULL, str("Facility"), 5); d_set_int(NULL, str("Rating"), 4); d_set_dirty(NULL, 1);
     G.dialog_command = 0;
+    { FILE *f; char p[600], l[64] = ""; snprintf(p, sizeof p, "%s\\last-position.txt", SET.state_dir); f = file_open(p, "r"); /* in that very folder */
+      OK(f != NULL && fgets(l, sizeof l, f) != NULL && strcmp(l, "callsign=EIDW_APP\n") == 0); if (f != NULL) fclose(f);
+      profile_init(); OK(get_is("Callsign", "EIDW_APP")); }
     OK(real_writes == 0); OK(dirty == 0); OK(get_is("Password", "openfsd")); OK(get_is("CID", "1234567")); OK(get_is("Callsign", "EIDW_APP"));
     OK(d_get_int(NULL, str("Facility")) == 5); OK(d_get_int(NULL, str("Rating")) == 4);
     OK(get_is("SectorFile", "REAL")); OK(d_get_int(NULL, str("VisRange")) == 77); OK(real_reads == 2);
@@ -163,6 +216,7 @@ int main(void)
     { oa_msg *m = msg(OA_MSG_REPLY, OA_Q_ATC); clear(); m->from = 0; m->from_name = ""; m->target = 9; m->argc = 1; m->argv[0] = "Y"; go(); OK(HAS("reply SERVER 6 Y EIDW_APP")); m = msg(OA_MSG_REPLY, OA_Q_CAPS); m->argc = 1; m->argv[0] = "ATCINFO=1"; go(); OK(HAS("pairs EIDW_TWR|ATCINFO=1")); m = msg(OA_MSG_QUERY, OA_Q_ATIS); go(); OK(HAS("query EIDW_TWR 3")); m = msg(OA_MSG_QUERY, OA_Q_CAPS); go(); OK(LAST.type == OA_MSG_REPLY && LAST.argc == 2 && !strcmp(LAST.argv[1], "SECPOS=1")); m = msg(OA_MSG_ATIS, 2); m->text = "line"; go(); OK(HAS("atis EIDW_TWR T line")); }
     { oa_msg *m = msg(OA_MSG_FLIGHT_PLAN, 3); oa_plan p; clear(); memset(&p, 0, sizeof p); p.rules = "V"; p.aircraft = "C172"; p.tas = "110"; p.dep = "EIDW"; p.dest = "EICK"; p.alt = "4500"; p.hrs_enroute = "1"; p.min_enroute = "20"; p.route = "DCT"; m->target_name = "EIN123"; m->plan = &p; go(); OK(HAS("plan EIN123 V C172 tas110 EIDW-EICK 4500 1:20 r=DCT")); }
     { oa_msg *m = msg(OA_MSG_ERROR, 0); clear(); m->code = 7; m->text = "No such callsign"; m->target_name = "XX"; go(); OK(HAS("err7 No such callsign [XX]")); m->code = 11; go(); OK(HAS("err5 ")); }
+    radios();
     /* a server restart drops nothing */
     clear(); ev(OA_EV_RECONNECTING, 0, 0, "x"); d_purge(NULL); ev(OA_EV_ONLINE, 0, OA_ONLINE_AGAIN, NULL); OK(!HAS("state")); OK(!HAS("one ")); OK(HAS("title3") && HAS("title2")); OK(HAS("text SERVER>EIDW_APP:Online again.") && HAS("err5 The connection was lost.")); OK(*(int *)(void *)(S + S_STATE) == VST_CONNECTED);
     /* the ends */

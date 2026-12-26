@@ -18,6 +18,8 @@
 #include <string.h>
 
 #include "glue.h"
+#include "radio.h"
+#include "voice.h"
 #include "names.h"
 
 int(OAN_THISCALL *o_disconnect)(void *);
@@ -687,6 +689,7 @@ static void message_in(const oa_event *ev)
 
 void es_on_event(const oa_event *ev)
 {
+    oan_voice_event(ev);
     switch (ev->type) {
     case OA_EV_ONLINE:
         if (!(ev->flags & OA_ONLINE_AGAIN))
@@ -758,6 +761,7 @@ void es_on_start(void)
     es_web_no_new_version();
     es_store_started();
     SetTimer(NULL, 0, AGAIN_MS, again_later);
+    es_radio_start();
 #ifdef ES_TEST_KNOCK
     es_knock();
 #endif
@@ -768,6 +772,7 @@ void es_on_disabled(const char *why)
 {
     int was = g.state;
     (void)why;
+    oan_voice_off();
     oan_refused(); /* at once, not only at the next press of Connect */
     g.state = S_OFF;
     if (was == S_ON && g.st)

@@ -13,6 +13,8 @@
 #include <string.h>
 
 #include "glue.h"
+#include "radio.h"
+#include "voice.h"
 
 #define O(ret, name, args) ret(OAN_THISCALL *o_##name) args;
 O(void, send_line, (void *, char **, int, int, char **, int))
@@ -374,13 +376,8 @@ void es_controller_changed(int force)
     c.size = sizeof c;
     c.facility = *(int *)(conn + ES_C_FACILITY);
     c.range_nm = *(uint32_t *)(conn + ES_C_RANGE);
-    if (active) {
-        double mhz = *(double *)(active + 0xe0);
-        if (mhz > 100.0 && mhz < 199.99) {
-            c.nfreq = 1;
-            c.freq_khz[0] = (uint32_t)(mhz * 1000.0 + 0.5);
-        }
-    }
+    /* the primary one first, then others that voice transmits on */
+    c.nfreq = oan_voice_freqs(active ? es_radio_khz(*(double *)(active + 0xe0)) : 0, c.freq_khz);
     for (i = 0; i < 4; i++) {
         es_coord at;
         void *get = *(void **)(*(char **)state + 0x2c);

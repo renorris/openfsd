@@ -67,3 +67,7 @@ reconnect 495920
 reconnect_as 495a50
 tcp_open 4acdc0
 dialog_show 4fa040
+heard_ends_one 56c000
+heard_begins_one 56c160
+talking_ends_one 56c2c0
+talking_begins_one 56c410

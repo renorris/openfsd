@@ -14,7 +14,8 @@
 #
 # The client's own part is adapters/clients/ID/native/ (OPENFSD_ADAPTERS_DIR: another directory than
 # adapters/clients, for tests):
-#   adapter.conf   ARCH=x86|x64, and optionally LIBS=... and CFLAGS=... (one KEY=VALUE per line)
+#   adapter.conf   ARCH=x86|x64, and optionally LIBS=... and CFLAGS=... (one KEY=VALUE per line);
+#                  WITH=voice adds the voice window (adapters/native/voice.h)
 #   product.c      defines oan_product_info: goes into the launcher and the DLL
 #   *.c *.cpp      everything else, oan_client_glue among it: the DLL only
 # See adapters/native/client.h. The DLL with its symbols stays in build/adapters-native/.
@@ -79,7 +80,35 @@ if [ $faults = 1 ]; then # it stands before the glue, which gets another name
     objs=$obj/test-fault.o
     cflags="$cflags -Doan_client_glue=oan_client_glue_tested"
 fi
-for f in "$src"/*.c "$src"/*.cpp; do
+voice='' wraps=''
+case $(conf WITH) in
+'') ;;
+voice)
+    libs='-lcomdlg32 -lole32'
+    voice=$root/adapters/native/voice.c
+    for f in "$root"/adapters/native/voice?*.c; do voice="$voice $f"; done
+    # its recordings are encoded here: the codec, with the Makefile's own flags for it
+    codec=$(cd "$root" && for f in src/voice/codec.c src/v2/opus.c third_party/opus/celt/*.c third_party/opus/silk/*.c \
+        third_party/opus/silk/float/*.c third_party/opus/src/*.c; do echo "build/adapters-native/$arch/${f%.c}.o"; done)
+    # shellcheck disable=SC2086 # names without spaces, one word each
+    make -C "$root" BUILD=build/adapters-native/"$arch" CC=$triple-gcc CFLAGS="$archflags" VERSION="$version" $codec >&2
+    rm -f "$nat/libcodec.a"
+    # shellcheck disable=SC2086
+    (cd "$root" && $triple-ar rcs "$nat/libcodec.a" $codec)
+    if [ $faults = 1 ]; then
+        # shellcheck disable=SC2086
+        $triple-gcc -std=c99 $cflags -c -o "$obj/test-fault-voice.o" "$root/adapters/native/tests/fault_voice.c"
+        wraps="$obj/test-fault-voice.o"
+        case $arch in # the linker knows the decorated name of a WINAPI function on x86
+        x86) thread=oan_voicewin_thread@4 ;;
+        *) thread=oan_voicewin_thread ;;
+        esac
+        for f in oan_voice_keys oan_voice_rows oan_lib_gone $thread; do wraps="$wraps -Wl,--wrap=$f"; done
+    fi
+    ;;
+*) die "$src/adapter.conf: WITH=voice is all there is" ;;
+esac
+for f in "$src"/*.c "$src"/*.cpp $voice; do
     [ -f "$f" ] || continue
     o=$obj/$(basename "$f").o
     case $f in
@@ -95,7 +124,7 @@ done
 # Static runtimes: Windows has no libgcc, libstdc++ or winpthread DLLs.
 # shellcheck disable=SC2086
 $triple-g++ -shared -static -static-libgcc -static-libstdc++ -Wl,--kill-at -o "$obj/openfsd-$id.dll" \
-    $objs "$obj/product.c.o" "$nat/sweatbox-res.o" "$nat/libhost.a" "$implib" $(conf LIBS) -luser32 -lgdi32 -lcomctl32 -ladvapi32
+    $objs $wraps "$obj/product.c.o" "$nat/sweatbox-res.o" "$nat/libhost.a" ${voice:+"$nat/libcodec.a"} "$implib" $(conf LIBS) ${libs:-} -luser32 -lgdi32 -lcomctl32 -ladvapi32
 $triple-gcc -static -static-libgcc -mwindows -municode -o "$obj/openfsd-$id.exe" \
     "$nat/adapters/native/launch.o" "$nat/launch-res.o" "$obj/product.c.o" "$nat/liblaunch.a" \
     -lshell32 -ladvapi32 -luser32 -lole32 -luuid -lbcrypt
@@ -107,4 +136,6 @@ strip "$lib/openfsd_adapter.dll" "$out/openfsd_adapter.dll" # the stand-in has s
 cp "$root/LICENSE" "$out/LICENSE.txt"
 cp "$root/third_party/minhook/LICENSE.txt" "$out/LICENSE-MinHook.txt"
 cp "$root/third_party/monocypher/LICENCE.md" "$out/LICENSE-Monocypher.txt"
+cp "$root/third_party/opus/COPYING" "$out/LICENSE-Opus.txt"
+cp "$root/third_party/miniaudio/LICENSE" "$out/LICENSE-miniaudio.txt"
 echo "$out: openfsd-$id $version ($arch$([ $stub = 0 ] || echo ', STUB adapter library')$([ $faults = 0 ] || echo ', TEST BUILD with forced faults'))"

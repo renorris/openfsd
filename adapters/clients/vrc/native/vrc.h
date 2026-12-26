@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "client.h"
+#include "voice.h"
 #include "sweatbox.h"
 
 /* ---- the client's own types ---------------------------------------------- */
@@ -99,6 +100,15 @@ const char *vrc_ansi(const char *utf8);     /* valid until 64 KB more were conve
 const char *vrc_utf8(const char *ansi);
 const char *vs(const vstr *s);
 
+uint32_t own_primary(void);                 /* kHz, 0 none */
+int own_rating(void);
+void push_position(void);                   /* own place and frequencies to the library, when they changed */
+
+/* radio.c */
+void radio_start(void);
+void radio_off(void);                       /* the adapter was turned off */
+void radio_title(char *out, size_t cap);
+
 /* profile.c: the seven keys of the connect dialog live here, never in the client's profile */
 void profile_init(void);
 const char *profile_callsign(void);
@@ -112,6 +122,7 @@ extern int (OAN_CDECL *o_chooser)(void);
 extern void (OAN_THISCALL *o_radio_text)(void *, vstr);
 void OAN_THISCALL d_radio_text(void *nm, vstr text);
 void ui_titles(void);
+void ui_comms_title(HWND h, const char *text); /* UTF-8; "": its own again */
 int ui_title(const char *t, const char *net, const char *say, char *out, size_t cap);                       /* write every radar window's title again */
 
 /* detours, in targets.c's order */
@@ -203,6 +214,10 @@ extern void **p_main;                                       /* its main object *
 extern void (OAN_THISCALL *f_all_titles)(void *);
 extern void (OAN_THISCALL *f_assign)(vstr *, const char *, size_t);
 extern void (OAN_CDECL *f_delete)(void *, size_t);
+extern char **p_comms;                                      /* its Communications window */
+extern void **p_settings;                                   /* its settings */
+extern unsigned char (OAN_THISCALL *f_row_rx)(void *, int); /* is a row of that window switched to RX, to TX */
+extern unsigned char (OAN_THISCALL *f_row_tx)(void *, int);
 
 /* What every closed gate says once the adapter is off. */
 

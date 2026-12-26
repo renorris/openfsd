@@ -125,22 +125,127 @@ HANDLE oan_log_open(const wchar_t *path)
     return h;
 }
 
-void oan_log_line(HANDLE file, const char *line)
+/* The line with its time, as it stands in the file. Its length; 0: none. */
+static size_t stamped(char *b, size_t cap, const char *line)
 {
-    char b[2300];
     SYSTEMTIME t;
-    DWORD done;
     int n;
-    if (file == INVALID_HANDLE_VALUE || file == NULL)
-        return;
     GetLocalTime(&t);
-    n = snprintf(b, sizeof b - 2u, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+    n = snprintf(b, cap - 2u, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
                  t.wSecond, t.wMilliseconds, line);
     if (n < 0)
-        return;
-    if ((size_t)n > sizeof b - 3u)
-        n = (int)(sizeof b - 3u);
+        return 0;
+    if ((size_t)n > cap - 3u)
+        n = (int)(cap - 3u);
     b[n++] = '\r';
     b[n++] = '\n';
-    (void)WriteFile(file, b, (DWORD)n, &done, NULL);
+    return (size_t)n;
+}
+
+void oan_log_line(HANDLE file, const char *line)
+{
+    char b[OAN_LOG_LINE];
+    DWORD done;
+    size_t n;
+    if (file == INVALID_HANDLE_VALUE || file == NULL)
+        return;
+    n = stamped(b, sizeof b, line);
+    if (n > 0)
+        (void)WriteFile(file, b, (DWORD)n, &done, NULL);
+}
+
+/* ---- the log's own thread ------------------------------------------------ */
+
+static SRWLOCK queue_lock = SRWLOCK_INIT; /* held for a memcpy, never for the disk */
+static char queue[OAN_LOG_QUEUE];
+static size_t queue_len;
+static unsigned long queue_lost;        /* lines there was no room for */
+static int queue_busy;                  /* the thread writes what it has taken */
+static HANDLE queue_file, queue_wake, queue_thread;
+static volatile LONG queue_on, queue_ends;
+
+static DWORD WINAPI log_thread(void *arg)
+{
+    static char out[OAN_LOG_QUEUE];
+    (void)arg;
+    for (;;) {
+        unsigned long lost;
+        size_t n;
+        DWORD done;
+        AcquireSRWLockExclusive(&queue_lock);
+        n = queue_len;
+        lost = queue_lost;
+        memcpy(out, queue, n);
+        queue_len = 0;
+        queue_lost = 0;
+        queue_busy = n > 0;
+        ReleaseSRWLockExclusive(&queue_lock);
+        if (n == 0) {
+            if (queue_ends)
+                return 0;
+            (void)WaitForSingleObject(queue_wake, INFINITE);
+            continue;
+        }
+        (void)WriteFile(queue_file, out, (DWORD)n, &done, NULL);
+        if (lost > 0) { /* they came after these */
+            char say[80];
+            (void)snprintf(say, sizeof say, "log: %lu lines are missing here: the disk was too slow", lost);
+            oan_log_line(queue_file, say);
+        }
+    }
+}
+
+int oan_log_start(HANDLE file)
+{
+    if (file == INVALID_HANDLE_VALUE || file == NULL || queue_on || queue_ends)
+        return -1;
+    queue_file = file;
+    if (queue_wake == NULL && (queue_wake = CreateEventW(NULL, FALSE, FALSE, NULL)) == NULL)
+        return -1;
+    queue_thread = CreateThread(NULL, 0, log_thread, NULL, 0, NULL);
+    if (queue_thread == NULL)
+        return -1;
+    InterlockedExchange(&queue_on, 1);
+    return 0;
+}
+
+int oan_log_put(const char *line)
+{
+    char b[OAN_LOG_LINE];
+    size_t n;
+    if (!queue_on)
+        return queue_ends ? 0 : -1; /* after the end the file may hang, or be closed: left out */
+    n = stamped(b, sizeof b, line);
+    AcquireSRWLockExclusive(&queue_lock);
+    if (n <= sizeof queue - queue_len && queue_lost == 0) {
+        memcpy(queue + queue_len, b, n);
+        queue_len += n;
+    } else {
+        queue_lost++;
+    }
+    ReleaseSRWLockExclusive(&queue_lock);
+    SetEvent(queue_wake);
+    return 0;
+}
+
+int oan_log_flush(DWORD ms, int end)
+{
+    ULONGLONG t0 = GetTickCount64();
+    int left;
+    if (!queue_on)
+        return 0;
+    if (end) {
+        InterlockedExchange(&queue_ends, 1); /* first: oan_log_put looks at them the other way round */
+        InterlockedExchange(&queue_on, 0);
+        SetEvent(queue_wake);
+        return WaitForSingleObject(queue_thread, ms) == WAIT_OBJECT_0 ? 0 : -1;
+    }
+    for (;;) {
+        AcquireSRWLockExclusive(&queue_lock);
+        left = queue_len > 0 || queue_busy;
+        ReleaseSRWLockExclusive(&queue_lock);
+        if (!left || GetTickCount64() - t0 >= ms)
+            return left ? -1 : 0;
+        Sleep(1);
+    }
 }
