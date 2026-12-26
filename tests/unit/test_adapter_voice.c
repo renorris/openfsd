@@ -3079,7 +3079,7 @@ static void slow_at(void *ud, const char *key)
 {
     slow_disk *d = ud;
     int i, on;
-    if (key == NULL || strstr(key, "/resume-") == NULL)
+    if (key == NULL || strstr(key, "resume-pilot-") == NULL) /* Windows has a backslash before it */
         return;
     mutex_lock(&d->mu);
     d->saves++;
