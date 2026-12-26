@@ -120,6 +120,9 @@ from the network, port 6809 open to everyone (officially unsupported). Below tha
 
 - **Who is online**: message one or everyone, disconnect somebody, or suspend their account.
 - **Users**: find somebody, create an account, change names, ratings and passwords, suspend, delete.
+  The rating before a suspension is kept in `/etc/openfsd/history/ratings.json` and offered when you lift it.
+  The account you are signed in with cannot be lowered, suspended or deleted here, so that there is always an
+  administrator: sign in as another one to change it.
 - **Join link**: what to give your users, and the ports that have to be open.
 - **Name and welcome message**: also the location and the website's address. The welcome message is
   edited line by line; every line reaches people as a message of its own. **What was changed, and undo**

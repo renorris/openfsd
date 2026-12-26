@@ -611,7 +611,9 @@ done
         fit_ "山田太郎" 6; vlen_ "$R"; is $N 6 "fit_ of wide characters"
     fi
     cut_ "${C_OK}running${C_0} fine" 9; is "$R" "${C_OK}running${C_0} f" "cut_ keeps colours"
-    clean_ $'a\tb\e[2Jc\e[31mred\x07'; is "$R" $'a    bcred' "clean_"
+    clean_ $'a\tb\e[2Jc\e[31mred\x07'; is "$R" $'a    bc\e[31mred' "clean_ keeps colours, and only them"
+    clean_ $'\e]0;title\x07x\e[1;31mE\e[0m\e(B\e[?25l\e[3'; is "$R" $'x\e[1;31mE\e[0m' "clean_ of whole and broken sequences"
+    wrap_ 9 "${C_ERR}ERROR one two$C_0 three"; is "$(printf '%s|' "${WRAP[@]}")" "${C_ERR}ERROR one$C_0|${C_ERR}two$C_0 three|" "a colour that goes on in the next row"
     wrap_ 10 "one two three four"; is "$(printf '%s|' "${WRAP[@]}")" "one two|three four|" "wrap_"
     wrap_ 6 "abcdefghijkl" "  "; is "$(printf '%s|' "${WRAP[@]}")" "abcdef|  ghij|  kl|" "wrap_ of one long word"
     # keys: a list; what is on the screen when they run out is in UI_BODY
@@ -675,6 +677,7 @@ while read -r l; do fail "the screens: $l"; done <"$together/screens"
     hdr_refresh() { ST_KIND=ok ST_WORD=running; }
     in_cluster() { return 1; }
 
+    need_api0=$(declare -f need_api)
     # the answers of the API, in words
     why() { API_CODE=$1 API_BODY=$2; api_err; }
     is "$(why 000 '')" "The server does not answer, so nothing was changed." "no answer"
@@ -732,6 +735,49 @@ while read -r l; do fail "the screens: $l"; done <"$together/screens"
     # a refresh that takes the chosen item away: on the next one, never on a heading
     menu_reset; menu_add a A; menu_sep H; menu_add b B; sel=3; menu_keep gone; is $sel 2 "after a refresh"
     menu_reset; menu_add a A; menu_sep H; sel=1; menu_keep gone; is $sel 0 "after a refresh, not on a heading"
+    # the first administrator's password is in the log, and on no screen; join link and it are warnings, not problems
+    journalctl() { printf '%s\n' 'Dec 25 11:10:58 openfsd[7]: 2026-12-25T16:10:58Z WARN  created administrator: CID 1, password hAefQsyVZl (change it under Account)' 'Dec 25 11:15:10 openfsd[7]: 2026-12-25T16:15:10Z ERROR http: cannot listen'; }
+    LOG_ONLY=0; scr_logs_build; r=$(printf '%s\n' "${VIEW_LINES[@]}"); hasnt "$r" hAefQsyVZl "the logs"; has "$r" "CID 1, password (hidden) (change" "the logs"
+    LOG_ONLY=1; scr_logs_build; r=$(printf '%s\n' "${VIEW_LINES[@]}"); hasnt "$r" "created administrator" "errors only"; has "$r" "cannot listen" "errors only"
+    has "$(cmd_logs)" "password hAefQsyVZl" "logs on the command line"
+    r=$(NO_COLOR='' TERM=xterm-256color; ui_colors; LOG_ONLY=0; scr_logs_build; view_rows; printf '%s\n' "${VR[@]}"); has "$r" $'\e[38;5;167mERROR' "the colour of an error in the logs"
+
+    # the account we are signed in with keeps its rating, whatever is pressed; and a step down asks, with No as the answer
+    unset -f api
+    sent=$d/sent API_TOKEN=x API_CID=1 API_NAME=Admin API_RATING=12 USERS='[{"cid":1,"first_name":"Admin","network_rating":12},{"cid":7,"first_name":"Eve","network_rating":7}]'
+    api() {
+        case "$1 $2" in GET*) ;; *) printf '%s\n' "$1 $2 ${3:-}" >>"$sent"; USERS=$(jq -c --argjson p "${3:-null}" 'map(if $p != null and .cid == $p.cid then . + $p else . end)' <<<"$USERS") ;; esac
+        API_CODE=200 API_BODY=$(jq -c '{data:{users:.}}' <<<"$USERS")
+    }
+    is_sent() { is "$(cat "$sent" 2>/dev/null)" "$1" "$2"; : >"$sent"; }
+    : >"$sent"
+    keys down down down enter x esc; scr_user 1; is_sent '' "one's own rating"
+    keys x; user_suspend 1 Admin; is_sent '' "suspending oneself"
+    say=$(ui_msg() { echo "$2"; }; not_me 1 Admin); has "$say" "nobody could make another one" "why one's own rating stays"; has "$say" "give somebody you trust the rating Administrator" "what to do instead"
+    CL_ROWS=($'s1\x1fABC\x1f1\x1fAdmin\x1fpilot\x1f1 ft\x1fx'); need_api() { return 0; }
+    keys down down enter x; scr_client s1; is_sent '' "suspending oneself in Who is online"
+    keys down down down enter up enter enter esc; scr_user 7; is_sent '' "a step down with nothing but Enter"
+    keys down down down enter up enter y enter esc; scr_user 7; is_sent 'PATCH /api/v1/user/update {"cid":7,"network_rating":6}' "a step down"
+    # what somebody was before a suspension: in the question, afterwards, and offered again
+    r=$(ui_confirm() { echo "$2"; return 1; }; user_suspend 7 Eve); has "$r" "Their rating is Controller 2 now" "the question before a suspension"
+    keys y enter; user_suspend 7 Eve; is_sent 'PATCH /api/v1/user/update {"cid":7,"network_rating":0}' "a suspension"; has "$NOTE" "Before: Controller 2" "what is said after a suspension"
+    rating_kept 7; is "$KEPT" 6 "the rating before a suspension"
+    keys / l i f t enter enter enter esc; NOTE=''; scr_user 7; is_sent 'PATCH /api/v1/user/update {"cid":7,"network_rating":6}' "lifting a suspension gives the rating back"
+    r=$(rating_keep() { return 1; }; user_lower 7 Eve 6 0 "Eve is suspended."; echo "$NOTE"); has "$r" "Note it, it is kept nowhere: the rating before was Controller 2" "a rating that cannot be kept"
+    : >"$sent"; USERS='[]' NOTE=''
+    # names in bytes, as the server counts them
+    n58=$(printf 'Я%.0s' {1..58}); v_name_opt "$n58" >/dev/null && echo "a name of 116 bytes is taken"
+    v_name_opt "$(printf 'Я%.0s' {1..31})" >/dev/null || echo "a name of 62 bytes is refused"
+    v_email "$n58$n58@example.org" >/dev/null && echo "an address of 244 bytes is taken"
+    # a failure does not make the random password a chosen one
+    r=$(api() { API_CODE=400 API_BODY='{"err":"invalid JSON body"}'; return 1; }
+        ui_input() { REPLY=Eve; }; ui_confirm() { return 0; }
+        M=1; ui_menu() { printf '%s\n' "${M_LABELS[@]}" "$2" >>"$d/form"; case $((M++)) in 1) REPLY_KEY=first ;; 2) REPLY_KEY=create ;; *) return 1 ;; esac; }
+        scr_user_create)
+    r=$(cat "$d/form"); hasnt "$r" chosen "a random password after a failure"; hasnt "$r" JSON "a failure in words"; has "$r" "Perhaps it is too long" "a failure in words"
+    # 01 is the same account as 1
+    is "$(unset -f need_api; eval "$need_api0"; API_TOKEN='' API_CID=''; need_server() { return 0; }; busy() { :; }; ui_input() { REPLY=01; }; api_login() { echo "$1"; API_TOKEN=t; }; api_raw() { API_BODY='{"data":{"network_rating":12}}'; }; need_api)" 1 "a CID with zeros in front"
+
     # who is online: the bar stays on the same person, and when they leave it says so
     http_base() { echo http://127.0.0.1:8000; }
     on() { local c; printf '{"clients":['; for c in "$@"; do printf '%s{"id":"i%s","callsign":"%s","cid":1,"name":"N","kind":"pilot","altitude":1,"client":""}' "$s" "$c" "$c"; local s=,; done; printf ']}'; }
@@ -760,6 +806,72 @@ while read -r l; do fail "the screens: $l"; done <"$together/screens"
     has "$(sh_update v2.9.9)" "it does not start. openfsd v2.0.1 runs again" "an update that failed"
 ) >"$together/scr" 2>&1 || fail "screens: $(cat "$together/scr")"
 while read -r l; do fail "screens: $l"; done <"$together/scr"
+
+# ---- screens: small windows, and one that shrinks while a screen is open ----------------------
+# shellcheck disable=SC2034,SC2030,SC2031,SC2317 # used by the functions of install.sh
+(
+    shopt -s extglob
+    LC_ALL=C.UTF-8 ui_locale 2>/dev/null
+    G_UTF=1
+    ui_glyphs
+    NO_COLOR=1 ui_colors # (the text is compared)
+    exec 3<>"$together/tty"
+    HDR_CONTEXT=home HDR_STATUS='running' UI_ACTIVE=1 RUN_LOG=$together/tty.log
+    echo "the last line of the log" >"$RUN_LOG"
+    stty() { echo "$SZ"; }
+    ui_flush() { :; }
+    ui_behind() { return 1; }
+    ui_print() { :; }
+    ui_key() { # a key, or ROWSxCOLUMNS: the window has that size now
+        [ ${#KEYS[@]} -gt 0 ] || { echo "$what: no more keys"; exit 1; }
+        KEY=${KEYS[0]} KEYS=("${KEYS[@]:1}")
+        case $KEY in [0-9]*x[0-9]*) SZ="${KEY%x*} ${KEY#*x}" UI_RESIZED=1 KEY=resize ;; esac
+    }
+    eval "draw0() $(declare -f ui_draw | tail -n +2)"
+    ui_draw() { # nothing below the edge, nothing beyond it, and what must be seen is seen
+        draw0
+        [ "$ROWS" -ge 12 ] && [ "$COLS" -ge 40 ] || return 0
+        local l all
+        local -a words
+        [ ${#UI_BODY[@]} -le "$UI_AVAIL" ] || echo "$what at $COLS""x$ROWS: ${#UI_BODY[@]} rows, there is room for $UI_AVAIL"
+        for l in "${UI_BODY[@]}"; do [ ${#l} -le "$W" ] || echo "$what at $COLS""x$ROWS: a row of ${#l} columns: $l"; done
+        IFS=$' \n' read -r -d '' -a words <<<"${UI_BODY[*]}"
+        all="${words[*]}"
+        [[ $all == *"$must"* ]] || echo "$what at $COLS""x$ROWS: '$must' is not on the screen: $all"
+        [ -z "$cut" ] || [[ $all == *"$cut"* || $all == *"$G_ELL"* || $all == *"$G_NO"* ]] || echo "$what at $COLS""x$ROWS: words are left out and nothing says so: $all"
+    }
+    long="Everything that changed since then is lost: accounts that were created, new passwords and ratings, flight plans, the server's name and welcome message. $(for i in {1..40}; do printf 'word%s ' "$i"; done)the end."
+    bad() { echo "An address and port such as 0.0.0.0:6810 or :8000, or several of them with commas between them."; return 1; }
+    each() { # the screen "one", opened at each size, and while the window shrinks and grows again
+        local s
+        for s in 40x12 80x13; do SZ="${s#*x} ${s%x*}" UI_RESIZED=1; one "$@"; done
+        SZ="24 80" UI_RESIZED=1
+        one 18x60 15x80 13x80 12x40 11x39 1x1 16x50 "$@"
+    }
+    items() { menu_reset; for i in 1 2 3 4 5 6 7 8 9; do menu_add "$i" "Item $i" "$long" "right"; done; }
+    what=menu must="Item 1" cut=''; one() { items; KEYS=("$@"); ui_menu Title "$long"; }; each esc
+    # what just happened comes before the choices and the words about them
+    what=outcome must="Eve is suspended. Before: Controller 2"; one() { items; KEYS=("$@"); ui_menu Title "$C_OK$G_OK$C_0 $must, remembered here. $long"; }; each esc
+    what=question must="the server's name and welcome message." cut="the end."
+    one() { KEYS=("$@"); ui_confirm "Go back to 25 Dec 16:24?" "$long" no "Go back to it" "Cancel" && echo "$what: the default is yes"; :; }; each enter
+    what=input must=" ab" cut="the end."; one() { KEYS=("$@"); ui_input Title "$long" abc '' bad; }; each enter left esc
+    what=message must="Everything" cut=''; one() { KEYS=("$@"); ui_msg Title "$long" ok; }
+    for s in "12 40" "13 80" "24 80"; do SZ=$s UI_RESIZED=1; one enter; done
+    must=''; each enter
+    what=view must=word; one() { VIEW_LINES=(); for i in {1..4}; do VIEW_LINES+=("${C_ERR}line$C_0 $i $long"); done; KEYS=("$@"); ui_view Title '' '' end; }; each up end esc
+    what=steps must="Step 3" cut=''
+    one() {
+        steps_reset; for i in 1 2 3 4 5 6; do step_add "Step $i" true; done; S_STATE[2]=run S_T0=$SECONDS
+        for s in "$@"; do case $s in *x*) SZ="${s%x*} ${s#*x}" UI_RESIZED=1 ;; esac; steps_draw Title "$long" 2 0; done
+    }; each now
+    # what must be read is not lost with esc, also where it has to be scrolled
+    what=password must='' SZ="12 40" UI_RESIZED=1; KEYS=(esc q left down enter)
+    ui_msg "Account created" "The password is not shown again. Send this to them:"$'\n\nCID: 7\nPassword: abcdefgh\nWebsite: http://fsd.example.org\nJoin link: '"$long" ok keep
+    [ ${#KEYS[@]} = 0 ] || echo "$what: esc closes it in a small window"
+    # any number of lines, also none
+    for i in -5 0 1 2 9; do WRAP=(one two three); clip_ $i 20 || echo "clip_ $i fails"; [ ${#WRAP[@]} -le $((i > 0 ? i : 0)) ] || echo "clip_ $i: ${#WRAP[@]} lines"; done
+) >"$together/win" 2>&1 || fail "small windows: status $?: $(tail -n 3 "$together/win")"
+while read -r l; do fail "small windows: $l"; done < <(sort -u "$together/win" | head -n 12)
 
 # ---- a server that does not start: why, and a way back that works ------------------------
 # shellcheck disable=SC2034 # used by the functions of install.sh

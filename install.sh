@@ -461,7 +461,8 @@ ui_size() {
     [ "$COLS" -gt 0 ] 2>/dev/null || COLS=80
     W=$((COLS - 4))
     [ $W -gt 100 ] && W=100
-    MARGIN=$(((COLS - W) / 2))
+    [ $W -lt 36 ] && W=36 # smaller than what is drawn at all (ui_draw)
+    MARGIN=$((COLS > W ? (COLS - W) / 2 : 0))
     printf -v PAD '%*s' "$MARGIN" ''
     printf -v UI_HR '%*s' "$W" ''
     UI_HR=${UI_HR// /$G_H}
@@ -494,9 +495,10 @@ ui_resume() { ui_start; }
 # printing it: a screen is drawn many times, and each $(...) starts a process.
 
 vlen_() { # TEXT -> N: columns on the screen (colours 0, CJK and emoji 2, combining marks 0)
-    local s=${1//$'\e'\[*([0-9;])m/} r c i
+    local s=$1 r c i
+    case $s in *$'\e'*) s=${s//$'\e'\[*([0-9;])m/} ;; esac # (the patterns are slow, and most text is plain)
     N=${#s}
-    r=${s//[[:ascii:]]/}
+    case $s in *[![:ascii:]]*) r=${s//[[:ascii:]]/} ;; *) return 0 ;; esac
     for ((i = 0; i < ${#r}; i++)); do
         c=${r:i:1}
         [ -n "${CW[$c]:-}" ] || cw_ "$c"
@@ -550,13 +552,26 @@ row_() { # WIDTH TEXT [WIDTH TEXT]... -> R: the columns of a table (width 0: as 
     done
     R=$out
 }
-clean_() { # TEXT -> R: tabs as spaces, no control characters except colours
+clean_() { # TEXT -> R: tabs as spaces; colours stay, every other control character and sequence goes
     R=${1//$'\t'/    }
     case $R in *[[:cntrl:]]*) ;; *) return ;; esac
-    R=${R//$'\e['*([0-9;?])[A-Za-ln-z]/}
-    R=${R//$'\e['*([0-9;])m/$'\x01'}
-    R=${R//[$'\x02'-$'\x1f'$'\x7f']/}
-    R=${R//$'\x01'/}
+    local s=$R t out=''
+    while [[ $s == *$'\e'* ]]; do
+        t=${s%%$'\e'*} out+=${t//[[:cntrl:]]/} s=${s#*$'\e'}
+        case $s in
+        '['*)
+            t=${s:1} t=${t%%[!0-9;:<=>?]*} s=${s:1} s=${s:${#t}}
+            case $s in
+            m*) case $t in *[!0-9\;]*) ;; *) [ -z "$C_0" ] || out+=$'\e['${t}m ;; esac; s=${s:1} ;;
+            '' | [[:cntrl:]]*) ;; # cut off in the middle
+            *) s=${s:1} ;;
+            esac
+            ;;
+        ']'*) case $s in *$'\a'*) s=${s#*$'\a'} ;; *$'\e\\'*) s=${s#*$'\e\\'} ;; *) s=${s:1} ;; esac ;; # a window title
+        [\(\)]?*) s=${s:2} ;; # a character set
+        esac
+    done
+    R=$out${s//[[:cntrl:]]/}
 }
 vlen() { vlen_ "$1"; printf '%s' "$N"; }
 fit() { fit_ "$1" "$2"; printf '%s' "$R"; }
@@ -589,11 +604,32 @@ wrap_() { # COLUMNS TEXT [INDENT] -> WRAP
         done
         [ -n "${cur// /}" ] && WRAP+=("$cur")
     done
+    case $2 in *$'\e'*) carry_ ;; esac
 }
-clip_() { # LINES: WRAP has no more than these; "…" says that something is left out
-    [ ${#WRAP[@]} -gt "$1" ] || return 0
-    WRAP=("${WRAP[@]:0:$1}")
-    WRAP[$1 - 1]="${WRAP[$1 - 1]% } $G_ELL"
+carry_() { # WRAP: a colour that goes on in the next row is closed at the end of this one and opened again there
+    local i s t on=''
+    for i in "${!WRAP[@]}"; do
+        s=$on${WRAP[i]} t=$on${WRAP[i]} on=''
+        while [[ $t == *$'\e['* ]]; do
+            t=${t#*$'\e['}
+            case ${t%%m*} in '' | 0) on='' ;; *) on+=$'\e['${t%%m*}m ;; esac
+        done
+        [ -z "$on" ] || s+=$'\e[0m'
+        WRAP[i]=$s
+    done
+}
+clip_() { # LINES COLUMNS: WRAP has no more than these; "…" at its end says that something is left out
+    local n=$1 l e
+    [ "$n" -gt 0 ] || { WRAP=(); return 0; }
+    [ ${#WRAP[@]} -gt "$n" ] || return 0
+    while [ "$n" -gt 1 ] && [ -z "${WRAP[n - 1]// /}" ]; do n=$((n - 1)); done
+    WRAP=("${WRAP[@]:0:n}")
+    l=${WRAP[n - 1]}
+    vlen_ "$G_ELL"; e=$((N + 1))
+    vlen_ "$l"
+    if [ $((N + e)) -gt "$2" ]; then cut_ "$l" $(($2 - e)); l=$R; case $l in *[!\ ]\ *) l=${l% *} ;; esac; fi
+    case $l in *$'\e'*) l+=$C_0 ;; esac
+    WRAP[n - 1]="${l%"${l##*[! ]}"} $G_ELL"
 }
 wrap_into() { wrap_ "$2" "$3"; eval "$1=(\"\${WRAP[@]}\")"; }
 
@@ -606,10 +642,15 @@ wrap_into() { wrap_ "$2" "$3"; eval "$1=(\"\${WRAP[@]}\")"; }
 #   UI_STEP   right side of the footer
 UI_BODY=()
 UI_LAST=()
+body_() { # -> UI_AVAIL: the rows between the title and the foot. A small window has no empty rows around the title
+    local r=$((ROWS < 12 ? 12 : ROWS))
+    UI_AVAIL=$((r < 16 ? r - 5 : r - 7))
+}
 ui_draw() { # writes the rows that changed since the last frame, in one write
     ui_size
+    body_
     local -a rows=()
-    local left right lw rw i avail=$((ROWS - 7)) out=''
+    local left right lw rw i avail=$UI_AVAIL out=''
     if [ "$ROWS" -lt 12 ] || [ "$COLS" -lt 40 ]; then
         printf '\e[H\e[2J%s' "Make the window larger: 40x12 or more (now ${COLS}x$ROWS)." >&3
         UI_LAST=()
@@ -619,8 +660,10 @@ ui_draw() { # writes the rows that changed since the last frame, in one write
     vlen_ "$right"; rw=$N
     vlen_ "$left"; lw=$N
     ((lw + rw + 1 > W)) && right='' rw=0
-    fit_ "$left" $((W - rw)); rows+=("$R$right" "$C_D$UI_HR$C_0")
-    fit_ "${UI_TITLE:-}" "$W"; rows+=("$C_B$R$C_0" "")
+    fit_ "$left" $((W - rw)); rows+=("$R$right")
+    [ "$ROWS" -lt 16 ] || rows+=("$C_D$UI_HR$C_0")
+    fit_ "${UI_TITLE:-}" "$W"; rows+=("$C_B$R$C_0")
+    [ "$ROWS" -lt 16 ] || rows+=("")
     for ((i = 0; i < avail; i++)); do rows+=("${UI_BODY[i]:-}"); done
     vlen_ "${UI_STEP:-}"; rw=$N right=${UI_STEP:-}
     vlen_ "${UI_HINT:-}"
@@ -734,7 +777,7 @@ menu_keep() { # after a refresh: stay on the item with KEY, wherever it is now; 
     while [ $sel -gt 0 ] && [ "${M_KEYS[sel]:0:2}" = -- ]; do sel=$((sel - 1)); done # it has gone: not on a heading
 }
 ui_menu() {
-    local title=$1 intro=${2:-} def=${3:-} sel=0 top=0 i n=${#M_KEYS[@]} k find='' avail end line mark right lw was='' moved=1
+    local title=$1 intro=${2:-} def=${3:-} sel=0 top=0 i n=${#M_KEYS[@]} k find='' avail end line mark right lw was='' moved=1 gap hd
     local -a il dl
     for ((i = 0; i < n; i++)); do [ "${M_KEYS[i]}" = "$def" ] && sel=$i; done
     while [ "$sel" -lt "$n" ] && [ "${M_KEYS[sel]:0:2}" = -- ]; do sel=$((sel + 1)); done
@@ -742,15 +785,29 @@ ui_menu() {
     while :; do
         if ! ui_behind; then
             ui_size
-            UI_TITLE=$title il=() dl=()
-            [ -n "${M_INTRO:-$intro}" ] && { wrap_ "$W" "${M_INTRO:-$intro}"; il=("${WRAP[@]}" ""); }
-            [ -n "${M_DESCS[sel]:-}" ] && { wrap_ $((W - 6)) "${M_DESCS[sel]}"; clip_ $((ROWS / 5)); dl=("${WRAP[@]}"); }
-            avail=$((ROWS - 8 - ${#il[@]} - ${#dl[@]} - (${#M_HEADER} > 0)))
-            if [ $avail -lt 4 ] && [ $avail -lt $n ]; then # a small window: the choices matter more than the words above them
-                k=$((${#il[@]} - (n < 4 ? n : 4) + avail))
-                if [ $k -ge 2 ]; then il=("${il[@]:0:k-1}" ""); else il=(); fi
-                avail=$((ROWS - 8 - ${#il[@]} - ${#dl[@]} - (${#M_HEADER} > 0)))
-                [ $avail -lt 1 ] && dl=() avail=$((ROWS - 8 - (${#M_HEADER} > 0)))
+            body_
+            UI_TITLE=$title il=() dl=() WRAP=() gap=1 hd=$((${#M_HEADER} > 0))
+            [ -z "${M_INTRO:-$intro}" ] || wrap_ "$W" "${M_INTRO:-$intro}"
+            if [ "${M_YESNO:-0}" = 1 ] && [ $((${#WRAP[@]} + 1 + n + 1)) -gt "$UI_AVAIL" ]; then
+                # a question that does not fit: its words get every row that the answers leave
+                gap=0 avail=$n
+                [ ${#WRAP[@]} -ge $((UI_AVAIL - n)) ] || WRAP+=("")
+                clip_ $((UI_AVAIL - n)) "$W"
+                il=("${WRAP[@]}")
+            else
+                il=("${WRAP[@]}")
+                [ ${#il[@]} = 0 ] || il+=("")
+                [ -n "${M_DESCS[sel]:-}" ] && { wrap_ $((W - 6)) "${M_DESCS[sel]}"; clip_ $((ROWS / 5)) $((W - 6)); dl=("${WRAP[@]}"); }
+                avail=$((UI_AVAIL - gap - ${#il[@]} - ${#dl[@]} - hd))
+                if [ $avail -lt 4 ] && [ $avail -lt $n ]; then # a small window: the choices matter more than the words above them
+                    # but what just happened, or went wrong, is said: with two choices, and no words about them
+                    k=4
+                    case ${M_INTRO:-$intro} in "$C_OK$G_OK"* | "$C_ERR$G_NO"* | "$C_WARN$G_WARN"*) k=2 avail=$((avail + ${#dl[@]})) dl=() ;; esac
+                    k=$((${#il[@]} - (n < k ? n : k) + avail))
+                    if [ $k -ge 2 ]; then WRAP=("${il[@]:0:${#il[@]}-1}"); clip_ $((k - 1)) "$W"; il=("${WRAP[@]}" ""); else il=(); fi
+                    avail=$((UI_AVAIL - gap - ${#il[@]} - ${#dl[@]} - hd))
+                    [ $avail -lt 1 ] && dl=() avail=$((UI_AVAIL - gap - hd))
+                fi
             fi
             [ $sel -lt $top ] && top=$sel
             [ $sel -ge $((top + avail)) ] && top=$((sel - avail + 1))
@@ -770,7 +827,7 @@ ui_menu() {
                 line=$R$right
                 if [ $i = $sel ]; then UI_BODY+=("  $C_ACC$G_SEL$C_0 $C_SEL ${line//$'\e'\[*([0-9;])m/} $C_0"); else UI_BODY+=("     $line"); fi
             done
-            if [ $top -gt 0 ] || [ $end -lt $n ]; then UI_BODY+=("     $C_D$((sel + 1))/$n$C_0"); else UI_BODY+=(""); fi
+            if [ $top -gt 0 ] || [ $end -lt $n ]; then UI_BODY+=("     $C_D$((sel + 1))/$n$C_0"); elif [ $gap = 1 ]; then UI_BODY+=(""); fi
             for line in "${dl[@]}"; do UI_BODY+=("     $C_D$line$C_0"); done
             UI_HINT="$K_UD move  $K_EN select"
             [ "$M_CHECKMODE" = 1 ] && UI_HINT="$K_UD move  space on/off  $K_EN continue"
@@ -841,14 +898,20 @@ ui_ask() { # VAR: one line at the foot of the screen
 # is not acceptable.
 ui_input() {
     local title=$1 text=$2 val=${3:-} secret=${4:-} validator=${5:-} err='' shown pos off=0 fw cur c_rev='' line rule
+    local -a el
     [ -n "$C_0" ] && c_rev=$'\e[7m'
     pos=${#val}
     while :; do
         if ! ui_behind; then
             ui_size
+            # the field and what is wrong with it are always seen; the words above get the rest
+            body_
+            el=()
+            [ -z "$err" ] || { wrap_ $((W - 4)) "$err"; clip_ $((UI_AVAIL - 3)) $((W - 4)); el=("${WRAP[@]}"); }
             wrap_ $((W - 2)) "$text"
-            clip_ $((ROWS - 7 - 1 - 3 - 2)) # the field and what is wrong with it are always seen
-            UI_TITLE=$title UI_BODY=("${WRAP[@]}" "")
+            if [ "$ROWS" -lt 16 ]; then clip_ $((UI_AVAIL - 3 - ${#el[@]})) $((W - 2)); UI_BODY=("${WRAP[@]}")
+            else clip_ $((UI_AVAIL - 4 - (${#el[@]} > 2 ? ${#el[@]} : 2))) $((W - 2)); UI_BODY=("${WRAP[@]}" ""); fi
+            UI_TITLE=$title
             shown=${val//$'\n'/$G_NL}
             if [ "$secret" = secret ]; then printf -v shown '%*s' ${#val} ''; shown=${shown// /$G_BULLET}; fi
             fw=$((W - 9)) # characters seen at once; the cursor is always one of them
@@ -861,7 +924,7 @@ ui_input() {
             rule=${UI_HR:0:W-6}
             [ $off -gt 0 ] && line="$C_D$G_CUT$C_0" || line=' '
             UI_BODY+=("  $C_ACC$G_TL$rule$G_TR$C_0" "  $C_ACC$G_V$C_0$line$R $C_ACC $G_V$C_0" "  $C_ACC$G_BL$rule$G_BR$C_0")
-            if [ -n "$err" ]; then wrap_ $((W - 4)) "$err"; UI_BODY+=("  $C_ERR$G_NO ${WRAP[0]}$C_0"); for line in "${WRAP[@]:1}"; do UI_BODY+=("    $C_ERR$line$C_0"); done; fi
+            if [ -n "$err" ]; then UI_BODY+=("  $C_ERR$G_NO ${el[0]}$C_0"); for line in "${el[@]:1}"; do UI_BODY+=("    $C_ERR$line$C_0"); done; fi
             UI_HINT="$K_EN continue  esc back  ctrl-u clear"
             ui_draw
         fi
@@ -906,7 +969,8 @@ ui_msg() { # TITLE TEXT [ok|warn|err] [keep]: keep = only Enter closes it (a pas
     wrap_ $((W - 2)) "$2"
     VIEW_LINES=()
     for i in "${!WRAP[@]}"; do if [ "$i" = 0 ]; then VIEW_LINES+=("$icon${WRAP[i]}"); else VIEW_LINES+=("  ${WRAP[i]}"); fi; done
-    if [ ${#VIEW_LINES[@]} -gt $((ROWS - 7)) ]; then ui_view "$1"; return 0; fi
+    body_
+    if [ ${#VIEW_LINES[@]} -gt "$UI_AVAIL" ]; then mapfile -t VIEW_LINES <<<"$icon$2"; ui_view "$1" '' '' "${4:-}"; return 0; fi
     ui_flush
     while :; do
         UI_TITLE=$1 UI_BODY=("${VIEW_LINES[@]}") UI_HINT="press any key"
@@ -945,7 +1009,8 @@ ui_view() {
     ui_flush
     while :; do
         [ "$UI_RESIZED" = 1 ] && { ui_size; view_rows; }
-        avail=$((ROWS - 7)) n=${#VR[@]}
+        body_
+        avail=$UI_AVAIL n=${#VR[@]}
         ((follow == 1 || top > n - avail)) && top=$((n - avail))
         ((top < 0)) && top=0
         if ! ui_behind; then
@@ -956,6 +1021,7 @@ ui_view() {
                 [ -n "$find" ] && [[ ${UI_BODY[i],,} == *"${find,,}"* ]] && UI_BODY[i]="$C_SEL${UI_BODY[i]//$'\e'\[*([0-9;])m/}$C_0"
             done
             UI_HINT="${VIEW_HINT:+$VIEW_HINT  }esc back  p print to copy"
+            [ "${4:-}" = keep ] && UI_HINT="$K_EN when you have it  p print to copy"
             [ $n -gt $avail ] && UI_HINT="$K_UD scroll  / find  $UI_HINT"
             [ -n "$refresh" ] && UI_HINT+="  r refresh"
             UI_STEP="$((n > 0 ? top + 1 : 0))-$((top + ${#UI_BODY[@]}))/$n"
@@ -982,7 +1048,8 @@ ui_view() {
             [ -n "$find" ] && for ((i = 1; i <= n; i++)); do [[ ${VR[(top + i) % n],,} == *"${find,,}"* ]] && { top=$(((top + i) % n)) follow=0; break; }; done
             ;;
         p) ui_print ;;
-        esc | q | left | enter) return 0 ;;
+        enter) return 0 ;;
+        esc | q | left) [ "${4:-}" = keep ] || return 0 ;; # (keep: as in ui_msg)
         *) if [ -n "${VIEW_KEYFN:-}" ] && "$VIEW_KEYFN" "$KEY"; then view_rows; [ "${4:-}" != end ] || follow=1; fi ;;
         esac
         [ "${4:-}" = end ] && ((top >= n - avail)) && follow=1
@@ -1043,8 +1110,10 @@ steps_draw() { # TITLE INTRO CURRENT SPIN
     local cur=$3 i mark room from=0 last t
     UI_TITLE=$1 UI_BODY=()
     ui_size
-    [ -n "$2" ] && { wrap_ "$W" "$2"; UI_BODY=("${WRAP[@]}" ""); }
-    room=$((ROWS - 9 - ${#UI_BODY[@]}))
+    body_
+    i=${#S_LABELS[@]}
+    [ -n "$2" ] && { wrap_ "$W" "$2"; clip_ $((UI_AVAIL - 3 - (i < 3 ? i : 3))) "$W"; [ ${#WRAP[@]} = 0 ] || UI_BODY=("${WRAP[@]}" ""); }
+    room=$((UI_AVAIL - 2 - ${#UI_BODY[@]}))
     [ $((cur + 2)) -gt $room ] && from=$((cur + 2 - room)) # many servers: the running one stays in sight
     for ((i = from; i < ${#S_LABELS[@]} && i < from + room; i++)); do
         t=''
@@ -1114,7 +1183,7 @@ steps_run() {
     return 0
 }
 steps_log() { # TITLE: the end of the log of the steps
-    mapfile -t VIEW_LINES < <(tail -n 200 "$RUN_LOG")
+    mapfile -t VIEW_LINES < <(tail -n 200 "$RUN_LOG" | log_hide)
     VIEW_LINES+=("" "Log: $RUN_LOG")
     ui_view "$C_ERR$G_NO $1$C_0" "" "" end
 }
@@ -3663,6 +3732,7 @@ api_err() { # why the last call did not work, for people
     403:*"equal or higher"*) echo "Only an administrator can do that to somebody with the same rating or a higher one." ;;
     400:*"delete yourself"*) echo "Nobody can delete the account they are signed in with." ;;
     400:*"too long"*) echo "That is too long." ;;
+    400:*"invalid JSON"*) echo "The server cannot use one of these values. Perhaps it is too long." ;;
     400:*"not allowed"*) echo "The server does not take this value: a ':' or another character in it is not allowed here." ;;
     404:*allsign*) echo "They are not online any more." ;;
     404:*) echo "That is not there any more." ;;
@@ -7127,7 +7197,7 @@ scr_do() {
         menu_add log "Show what it did, line by line"
         ui_menu "$C_ERR$G_NO $title: this did not work$C_0" "$said" ok || return 1
         [ "$REPLY_KEY" = log ] || return 1
-        mapfile -t VIEW_LINES < <(tail -n 300 "$RUN_LOG")
+        mapfile -t VIEW_LINES < <(tail -n 300 "$RUN_LOG" | log_hide)
         VIEW_LINES+=("" "All of it: $RUN_LOG")
         ui_view "What it did" "" "" end
     done
@@ -7191,9 +7261,9 @@ need_api() {
     [ -n "$API_TOKEN" ] && return 0
     need_server "Sign in" || return 1
     while :; do
-        ui_input "Sign in" "${err:+$C_WARN$G_WARN$C_0 $err$'\n\n'}Users and the server's name are changed by somebody with an account on this server: a supervisor or an administrator. The first administrator is CID 1; its password was shown when openfsd was installed."$'\n\n'"Your CID:" "$cid" "" v_cid || return 1
-        cid=$REPLY err=''
-        while ui_input "Sign in" "${err:+$C_ERR$G_NO $err$C_0$'\n\n'}Password for CID $cid:" "" secret; do
+        ui_input "$(crumb "Sign in" "Your CID")" "${err:+$C_WARN$G_WARN$C_0 $err$'\n\n'}Users and the server's name are changed by somebody with an account on this server: a supervisor or an administrator. The first administrator is CID 1; its password was shown when openfsd was installed." "$cid" "" v_cid || return 1
+        cid=$((10#$REPLY)) err=''
+        while ui_input "$(crumb "Sign in" "Password for CID $cid")" "${err:+$C_ERR$G_NO $err$C_0}" "" secret; do
             [ -n "$REPLY" ] || { err="Type the password, or go back with esc."; continue; }
             busy "Signing in$G_ELL"
             if ! api_login "$cid" "$REPLY"; then
@@ -7293,7 +7363,7 @@ scr_client() { # SESSION-ID
     menu_add msg "Send a message"
     menu_add kick "Disconnect" "They can connect again at once. To keep somebody out, suspend the account."
     if [ "$client" != "openfsd demo" ]; then
-        menu_add suspend "Suspend the account" "CID $cid is disconnected and cannot sign in until you lift it. Nothing is deleted."
+        menu_add suspend "Suspend the account" "CID $cid is disconnected and cannot sign in until you lift it. The rating is remembered."
         menu_add account "Open the account" "Name, rating, password."
     fi
     ui_menu "$t" "$name, CID $cid, $kind, $where$([ "$client" = "openfsd demo" ] && echo ". Simulated by the server's demo traffic" || echo "${client:+, with $client}")." msg || return 0
@@ -7317,7 +7387,7 @@ scr_client() { # SESSION-ID
 RATINGS=("-1 Inactive" "0 Suspended" "1 Observer" "2 Student 1" "3 Student 2" "4 Student 3" "5 Controller 1" "6 Controller 2" "7 Controller 3" "8 Instructor 1" "9 Instructor 2" "10 Instructor 3" "11 Supervisor" "12 Administrator")
 rating_() { local r; R=$1; for r in "${RATINGS[@]}"; do [ "${r%% *}" != "$1" ] || R=${r#* }; done; } # NUMBER -> R
 rating_name() { rating_ "$1"; printf '%s' "$R"; }
-pick_rating() { # TITLE DEFAULT -> REPLY: up to one's own
+pick_rating() { # TITLE DEFAULT [MORE] -> REPLY: up to one's own
     local r t
     menu_reset
     for r in "${RATINGS[@]}"; do
@@ -7331,13 +7401,14 @@ pick_rating() { # TITLE DEFAULT -> REPLY: up to one's own
         esac
         [ "${r%% *}" -gt "${API_RATING:-12}" ] || menu_add "${r%% *}" "${r#* }" "$t"
     done
-    ui_menu "$1" "What this person may do." "$2" || return 1
+    ui_menu "$1" "What this person may do.${3:+ $3}" "$2" || return 1
     REPLY=$REPLY_KEY
 }
 
-v_name_opt() { [ ${#1} -le 60 ] || { echo "At most 60 characters."; return 1; }; }
+v_long() { [ "$(bytes "$1")" -le "$2" ] || { echo "That is too long: $2 letters at most, and a letter such as ü or Я counts as two."; return 1; }; } # TEXT BYTES
+v_name_opt() { v_long "$1" 63; }
 v_person() { [ -n "${1// /}" ] || { echo "Type a name."; return 1; }; v_name_opt "$1"; }
-v_email() { case $1 in "") ;; *" "* | *@*@*) echo "An address like name@example.org, or nothing."; return 1 ;; ?*@?*) [ ${#1} -le 120 ] || { echo "At most 120 characters."; return 1; } ;; *) echo "An address like name@example.org, or nothing."; return 1 ;; esac; }
+v_email() { case $1 in "") ;; *" "* | *@*@*) echo "An address like name@example.org, or nothing."; return 1 ;; ?*@?*) v_long "$1" 127 || return 1 ;; *) echo "An address like name@example.org, or nothing."; return 1 ;; esac; }
 v_pilot() { [[ $1 =~ ^[0-9]{1,3}$ ]] && [ $((10#$1)) -le 255 ] || { echo "A whole number from 0 to 255. Most servers leave it at 0."; return 1; }; }
 
 scr_users() {
@@ -7406,7 +7477,7 @@ show_login() { # TITLE CID NAME PASSWORD: what to send to somebody, in one piece
     ui_msg "$1" "The password is not shown again. Send this to $3:"$'\n\n'"CID: $2"$'\n'"Password: $4${w:+$'\n'Website: $w}${l:+$'\n'Join link: $l}" ok keep
 }
 scr_user_create() {
-    local f='' l='' e='' r=1 p='' err='' def=first cid
+    local f='' l='' e='' r=1 p='' pw err='' def=first cid
     while :; do # a form: what was typed stays until it is created or left
         menu_reset
         row_ 14 "First name" 0 "$f"; menu_add first "$R"
@@ -7429,10 +7500,10 @@ scr_user_create() {
         pw) ui_input "Password" "8 to 72 characters. Leave it empty for a random one." "" secret v_pw_opt && { p=$REPLY; def=create; } ;;
         create)
             [ -n "${f// /}" ] || { err="A first name, please."; def=first; continue; }
-            [ -n "$p" ] || p=$(rand_pw)
-            if ! api POST /api/v1/user/create "$(jq -cn --arg f "$f" --arg l "$l" --arg e "$e" --argjson r "$r" --arg p "$p" '{first_name:$f,last_name:$l,email:$e,network_rating:$r,password:$p}')"; then err=$(api_err); continue; fi
+            pw=${p:-$(rand_pw)}
+            if ! api POST /api/v1/user/create "$(jq -cn --arg f "$f" --arg l "$l" --arg e "$e" --argjson r "$r" --arg p "$pw" '{first_name:$f,last_name:$l,email:$e,network_rating:$r,password:$p}')"; then err=$(api_err); continue; fi
             cid=$(jq -r '.data.cid' <<<"$API_BODY")
-            show_login "Account created" "$cid" "$f${l:+ $l}" "$p"
+            show_login "Account created" "$cid" "$f${l:+ $l}" "$pw"
             say_ok "$f${l:+ $l} has CID $cid."
             return
             ;;
@@ -7457,9 +7528,42 @@ user_get() {
     [ -n "$A_NAME" ] || A_NAME="CID $1"
 }
 user_patch() { api PATCH /api/v1/user/update "$(jq -cn --argjson c "$1" --arg k "$2" --argjson v "$3" '{cid:$c} + {($k):$v}')"; } # CID FIELD JSON
+# Suspended and Inactive are ratings, so the one before is gone from the server. It is kept here, for the day they
+# come back: $ETC/history/ratings.json, one line each, the newest last.
+RATING_HISTORY() { printf '%s/history/ratings.json' "$ETC"; }
+rating_keep() { # CID RATING
+    local line
+    line=$(jq -cn --argjson t "$(now)" --argjson c "$1" --argjson r "$2" '{at:$t, cid:$c, rating:$r}') && as_root install -d -m 0750 "$ETC/history" &&
+        printf '%s\n' "$line" | as_root sh -c 'umask 077; f=$1; { tail -n 1999 "$f" 2>/dev/null; cat; } >"$f.new" && mv -f "$f.new" "$f"' sh "$(RATING_HISTORY)"
+}
+rating_kept() { # CID -> KEPT KEPT_AT; status 1 and nothing when it is not known here
+    KEPT='' KEPT_AT=''
+    IFS=' ' read -r KEPT KEPT_AT < <(as_root cat "$(RATING_HISTORY)" 2>/dev/null | jq -r --argjson c "$1" 'select(.cid == $c) | "\(.rating) \(.at)"' 2>/dev/null | tail -n1)
+    [ -n "$KEPT" ]
+}
+# The account we are signed in with keeps its rating. That also keeps the last administrator: only administrators
+# change administrators, so whoever changes another one is still there.
+not_me() { # CID NAME: status 1, and why, when it is
+    [ "$1" = "$API_CID" ] || return 0
+    if [ "${API_RATING:-12}" -ge 12 ]; then
+        ui_msg "This is your own account" "You are signed in as $2, so this account keeps its rating and cannot be suspended or deleted. If it were the last administrator, nobody could make another one."$'\n\n'"To change it, sign in as another administrator. If there is none yet, first give somebody you trust the rating Administrator." warn
+    else ui_msg "This is your own account" "You are signed in as $2, so this account keeps its rating and cannot be suspended or deleted here. An administrator can do that." warn; fi
+    return 1
+}
+user_lower() { # CID NAME OLD NEW DONE [MORE]: a rating of 0 or -1 locks them out, and the old one is kept for later
+    local kept=''
+    user_patch "$1" network_rating "$4" || { ui_msg "Not changed" "$(api_err)" err; return 1; }
+    if [ "$4" -lt 1 ] && [ "$3" -ge 1 ]; then
+        if rating_keep "$1" "$3"; then kept=" Before: $(rating_name "$3"), remembered here."; else kept=" Note it, it is kept nowhere: the rating before was $(rating_name "$3")."; fi
+    fi
+    say_ok "$5$kept${6:+ $6}"
+}
 user_suspend() { # CID NAME
-    ui_confirm "Suspend $2 (CID $1)?" "They are disconnected and signed out, and cannot sign in until you lift the suspension. Nothing is deleted." no "Suspend" "Cancel" || return 1
-    if user_patch "$1" network_rating 0; then say_ok "$2 is suspended. To lift it: Users, CID $1."; else ui_msg "Not suspended" "$(api_err)" err; fi
+    not_me "$1" "$2" || return 1
+    user_get "$1" || { ui_msg "Not suspended" "$(api_err)" err; return 1; }
+    [ "$A_RATING" -ge 1 ] || { ui_msg "$2" "This account cannot sign in already: it is $(rating_name "$A_RATING")." ok; return 1; }
+    ui_confirm "Suspend $2 (CID $1)?" "They are disconnected and cannot sign in until you lift it. Their rating is $(rating_name "$A_RATING") now; it is remembered, and offered when you lift the suspension. Nothing else changes." no "Suspend" "Cancel" || return 1
+    user_lower "$1" "$2" "$A_RATING" 0 "$2 is suspended." "To lift it: Users, CID $1."
 }
 scr_user() { # CID
     local cid=$1 def=first t p me=0 v above
@@ -7471,7 +7575,8 @@ scr_user() { # CID
         row_ 14 "First name" 0 "$A_FIRST"; menu_add first "$R"
         row_ 14 "Last name" 0 "${A_LAST:-${C_D}none$C_0}"; menu_add last "$R"
         row_ 14 "Email" 0 "${A_EMAIL:-${C_D}none$C_0}"; menu_add email "$R"
-        rating_ "$A_RATING"; [ "$A_RATING" -gt 0 ] || R="$C_WARN$R$C_0 (cannot sign in)"
+        rating_ "$A_RATING"
+        if [ "$A_RATING" -lt 1 ]; then v=$R; R="$C_WARN$v$C_0 (cannot sign in$(rating_kept "$cid" && echo ", was $(rating_name "$KEPT")"))"; fi
         row_ 14 "Rating" 0 "$R"; menu_add rating "$R"
         row_ 14 "Pilot rating" 0 "$A_PILOT"; menu_add pilot "$R"
         # a supervisor changes only accounts below their own
@@ -7479,7 +7584,7 @@ scr_user() { # CID
         [ $above = 1 ] || menu_add password "Set a new password" "For somebody who forgot theirs. They are signed out everywhere and disconnected."
         if [ $above = 1 ]; then :
         elif [ "$A_RATING" -lt 1 ]; then menu_add lift "$([ "$A_RATING" = 0 ] && echo "Lift the suspension" || echo "Let them sign in again")" "They can sign in again, with the rating you choose."
-        elif [ $me = 0 ]; then menu_add suspend "Suspend" "They are disconnected and cannot sign in until you lift it. Nothing is deleted."; fi
+        elif [ $me = 0 ]; then menu_add suspend "Suspend" "They are disconnected and cannot sign in until you lift it. The rating is remembered."; fi
         [ $((me + above)) -gt 0 ] || menu_add delete "Delete the account"
         v="CID $cid$([ $me = 1 ] && echo ", the account you are signed in with")."
         [ -z "$A_CREATED" ] || v+=" Created $(when "$(epoch "$A_CREATED")"), last changed $(when "$(epoch "$A_CHANGED")")."
@@ -7494,15 +7599,20 @@ scr_user() { # CID
         email) ui_input "$(crumb "$t" "Email")" "" "$A_EMAIL" "" v_email && user_field "$cid" email "$A_EMAIL" "The email address is now ${REPLY:-empty}." ;;
         pilot) ui_input "$(crumb "$t" "Pilot rating")" "A number from 0 to 255 that other programs can show. It gives no rights here." "$A_PILOT" "" v_pilot && REPLY=$((10#$REPLY)) && user_field "$cid" pilot_rating "$A_PILOT" "The pilot rating is now $REPLY." ;;
         rating | lift)
-            pick_rating "$(crumb "$t" "Rating")" "$([ "$def" = lift ] && echo 1 || echo "$A_RATING")" || continue
+            not_me "$cid" "$A_NAME" || { def=rating; continue; }
+            v=''
+            if [ "$A_RATING" -lt 1 ]; then
+                if rating_kept "$cid"; then v="Until $(when "$KEPT_AT"): $(rating_name "$KEPT")."; else v="Which rating they had before is not known on this server."; KEPT=1; fi
+                [ "$KEPT" -le "${API_RATING:-12}" ] || KEPT=1
+            fi
+            pick_rating "$(crumb "$t" "Rating")" "$([ "$def" = lift ] && echo "$KEPT" || echo "$A_RATING")" "$v" || continue
             def=rating
             [ "$REPLY" != "$A_RATING" ] || continue
             if [ "$REPLY" -lt "$A_RATING" ]; then
                 v=$REPLY
-                ui_confirm "Make $A_NAME $(rating_name "$v")?" "That is less than now ($(rating_name "$A_RATING")), so they are signed out and disconnected once." yes "Yes" "Cancel" || continue
-                REPLY=$v
-            fi
-            user_field "$cid" network_rating "$A_RATING" "$A_NAME is now $(rating_name "$REPLY")."
+                ui_confirm "Make $A_NAME $(rating_name "$v")?" "That is less than $(rating_name "$A_RATING"), which they are now. They are signed out and disconnected once." no "Make them $(rating_name "$v")" "Cancel" || continue
+                user_lower "$cid" "$A_NAME" "$A_RATING" "$v" "$A_NAME is now $(rating_name "$v")."
+            else user_field "$cid" network_rating "$A_RATING" "$A_NAME is now $(rating_name "$REPLY")."; fi
             ;;
         password)
             ui_input "$(crumb "$t" "New password")" "8 to 72 characters. Leave it empty for a random one." "" secret v_pw_opt || continue
@@ -7513,6 +7623,7 @@ scr_user() { # CID
             ;;
         suspend) user_suspend "$cid" "$A_NAME"; def=lift ;;
         delete)
+            not_me "$cid" "$A_NAME" || continue
             ui_confirm "Delete $A_NAME (CID $cid)?" "The account and its flight plans are removed, and they are disconnected. There is no undo; only an earlier backup still has it. To keep somebody out for a while, suspend them instead." no "Delete" "Keep" || continue
             if api DELETE "/api/v1/user/$cid"; then say_ok "$A_NAME (CID $cid) was deleted."; return; else ui_msg "Not deleted" "$(api_err)" err; fi
             ;;
@@ -7999,19 +8110,22 @@ backup_to_computer() { # FILE: a command to run over there. Only root can read o
 
 # LOG_ONLY=1: warnings and errors. Times are this machine's; the server's own stamp (UTC) and the program's name go, so
 # that the message is what is seen.
+# The server says the first administrator's password once, in its log. The screens show logs to whoever looks on, and
+# "p" prints them to be passed on, so there it is hidden; "openfsdctl logs" has it, for root.
+log_hide() { sed 's/\(created administrator: CID [0-9]*, password \)[^ ]*/\1(hidden)/'; }
 scr_logs_build() {
     local f n=2000
     f=$(env_or OPENFSD_LOG_FILE "")
     [ "${LOG_ONLY:-0}" = 0 ] || n=20000
     mapfile -t VIEW_LINES < <(
-        { if [ -n "$f" ]; then as_root tail -n $n "$f" 2>&1; else as_root journalctl -u openfsd --no-pager -o short --no-hostname -n $n 2>&1; fi; } | awk -v only="${LOG_ONLY:-0}" \
+        { if [ -n "$f" ]; then as_root tail -n $n "$f" 2>&1; else as_root journalctl -u openfsd --no-pager -o short --no-hostname -n $n 2>&1; fi; } | log_hide | awk -v only="${LOG_ONLY:-0}" \
             -v red="$C_ERR" -v yel="$C_WARN" -v dim="$C_D" -v off="$C_0" -v max=600 '
             /^-- / { next }
             {
                 day = ""; t = ""
                 if ($0 ~ /^[A-Z][a-z][a-z] [ 0-9][0-9] [0-9:]+ /) { day = ($2 + 0) " " $1; t = $3; $0 = substr($0, 17); sub(/^[^ ]+: /, "") }
                 if ($0 ~ /^[0-9]+-[0-9]+-[0-9]+T[0-9:]+Z +/) { if (t == "") { day = substr($0, 1, 10) " (UTC)"; t = substr($0, 12, 8) } sub(/^[^ ]+ +/, "") }
-                if (only && $0 ~ /v2 join link:/) next # a warning only so that nobody misses it
+                if (only && $0 ~ /v2 join link:|created administrator:/) next # warnings only so that nobody misses them
                 lev = $1; c = ""
                 if (lev == "ERROR") c = red; else if (lev == "WARN") c = yel; else if (only) next
                 if (lev == "INFO" || c != "") { sub(/^[A-Z]+ +/, ""); s = dim t off " " c (c == "" ? "" : lev " ") $0 off } else s = dim t " " $0 off
@@ -8144,7 +8258,7 @@ scr_node() {
             while IFS='=' read -r k v; do VIEW_LINES+=("$(printf '%-18s %s' "$k" "$v")"); done < <(node_ctl "$n" facts 2>&1)
             ui_view "$n"
             ;;
-        logs) busy "Reading logs…"; mapfile -t VIEW_LINES < <(node_ctl "$n" logs -n 400 2>&1); ui_view "$n › logs" ;;
+        logs) busy "Reading logs…"; mapfile -t VIEW_LINES < <(node_ctl "$n" logs -n 400 2>&1 | log_hide); ui_view "$n › logs" ;;
         restart) scr_apply "Restart $n" node_ctl "$n" restart ;;
         update) scr_apply "Update $n" fs_update_node "$n" "$(fleet_version)" ;;
         rollback) ui_confirm "Roll $n back?" "To the version it ran before ($(fleet_fact "$n" previous_version))." no "Roll back" "Cancel" && scr_apply "Roll back $n" node_ctl "$n" rollback ;;
