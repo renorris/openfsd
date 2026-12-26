@@ -1294,26 +1294,44 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
 
     # a backup that fails leaves the one that is there; a folder gets a file with a name; only our own file goes
     printf '%s\n' '#!/bin/sh' '[ "$4" ] || exit 9; echo half >"$4"; [ -z "$FAILS" ] || exit 1' 'if [ -s "$3-wal" ]; then cat "$3" "$3-wal"; else cat "$3"; fi >"$4"' >"$BIN"
-    chmod +x "$BIN"; echo live >"$DATA/openfsd.db"; echo OPENFSD_DB="$DATA/openfsd.db" >"$ENVF"; mkdir -p "$top/usb" "$DATA/backups"
+    h="SQLite format 3" # how such a file begins
+    chmod +x "$BIN"; echo "$h live" >"$DATA/openfsd.db"; echo OPENFSD_DB="$DATA/openfsd.db" >"$ENVF"; mkdir -p "$top/usb" "$DATA/backups"
     for f in "$top/usb/nightly.db" "$DATA/backups/nightly.db"; do
-        echo good >"$f"
+        echo "$h good" >"$f"
         FAILS=1 cmd_backup "$f" 2>/dev/null && echo "a failed backup is called good"
-        is "$(cat "$f" 2>/dev/null)|$(ls -A "${f%/*}")" "good|nightly.db" "the backup from before, after one that failed"
+        is "$(cat "$f" 2>/dev/null)|$(ls -A "${f%/*}")" "$h good|nightly.db" "the backup from before, after one that failed"
         (command() { [ "$1" != install ] || { echo half >"${@: -1}"; return 1; }; builtin command "$@"; }; mv() { return 1; }; cmd_backup "$f") 2>/dev/null && echo "a backup that could not be written is called good"
-        is "$(cat "$f" 2>/dev/null)|$(ls -A "${f%/*}")" "good|nightly.db" "the backup from before, with a full disk"
-        cmd_backup "$f"; is "$(cat "$f")|$(ls -A "${f%/*}")" "live|nightly.db" "a backup in the place of another"
+        is "$(cat "$f" 2>/dev/null)|$(ls -A "${f%/*}")" "$h good|nightly.db" "the backup from before, with a full disk"
+        cmd_backup "$f"; is "$(cat "$f")|$(ls -A "${f%/*}")" "$h live|nightly.db" "a backup in the place of another"
         rm "$f"
     done
     cmd_backup "$top/usb"; cmd_backup "$top/usb/"
     case $(ls -A "$top/usb") in openfsd-20*.db*) ;; *) echo "a backup into a folder: $(ls -A "$top/usb")" ;; esac
     for f in "$top/none/x.db" "$top/none/" /dev/null; do (cmd_backup "$f") 2>/dev/null && echo "a backup to $f"; done
     [ -c /dev/null ] || echo "a backup takes the place of /dev/null"
+    # never in the place of the database, by whatever name, nor of a file that is no backup
+    db=$DATA/openfsd.db
+    echo OPENFSD_V2_KEY="$DATA/openfsd-v2.key" >>"$ENVF"; echo key >"$DATA/openfsd-v2.key"; echo wal >"$db-wal"; echo "$h kept" >"$db.from-1"; echo a letter >"$top/usb/letter"
+    ln -s "$db" "$top/usb/link.db"; ln "$db" "$top/usb/second.db"; ln -s "$DATA" "$top/usb/data"; mkdir -p "$DATA/cluster"
+    was=$(cat "$db" "$db-wal" "$db.from-1" "$DATA/openfsd-v2.key" "$ENVF" "$top/usb/letter")
+    for f in "$db" "$DATA/backups/../openfsd.db" "$db-wal" "$db-shm" "$db-journal" "$top/usb/link.db" "$top/usb/second.db" "$top/usb/data/openfsd.db" "$top/usb/data/openfsd.db-shm" \
+        "$db.from-1" "$DATA/openfsd-v2.key" "$ENVF" "$DATA/cluster/store.db" "$top/usb/letter"; do
+        (cmd_backup "$f") >/dev/null 2>&1; is "$?" 2 "a backup in the place of ${f#"$top"/}"
+    done
+    (cd "$DATA" && cmd_backup openfsd.db) >/dev/null 2>&1 && echo "a backup in the place of the database, from its folder"
+    is "$(cat "$db" "$db-wal" "$db.from-1" "$DATA/openfsd-v2.key" "$ENVF" "$top/usb/letter")|$(LC_ALL=C ls "$DATA" | paste -sd' ' -)" "$was|backups cluster openfsd-v2.key openfsd.db openfsd.db-wal openfsd.db.from-1" "what backups must not touch"
+    : >"$top/usb/empty"; for f in "$top/usb/empty" "$DATA/mine.db" "$DATA/mine.db" "$top/usb/data/backups/x.db"; do (cmd_backup "$f") 2>/dev/null || echo "no backup to $f"; done
+    # copies that are made in the console: whole, in one file
+    echo its-wal >"$db.from-1-wal"
+    root_fn backup_copy "$db.from-1" "$top/usb/copy.db"; is "$(paste -sd' ' "$top/usb/copy.db")|$(ls "$top/usb" | grep -c new)" "$h kept its-wal|0" "a copy of a database that was put aside"
+    if grep -qE 'install .*"\$f" "\$(s|home)' < <(declare -f scr_backup backup_to_computer); then echo "the console copies a database without its -wal"; fi
+    rm -rf "$db-wal" "$db".from-1* "$DATA/cluster" "$DATA/mine.db" "$DATA/openfsd-v2.key" "${top:?}/usb" "$DATA/backups"; mkdir -p "$top/usb" "$DATA/backups"
 
     # a database that was kept aside has its last changes in a -wal
     db=$DATA/openfsd.db
     echo kept >"$db.from-1"; echo its-wal >"$db.from-1-wal"
     db_replace "$db" "$db.from-1" "$db.was"
-    is "$(paste -sd' ' "$db")|$(cat "$db.was")" "kept its-wal|live" "a database that was put aside, back in its place"
+    is "$(paste -sd' ' "$db")|$(cat "$db.was")" "kept its-wal|$h live" "a database that was put aside, back in its place"
     rm -f "$db".*
 
     # back to a version that does not run, also not with the copy from before the update: the live data comes back
@@ -1331,8 +1349,25 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
     has "$(back_tells v2.1.0)" "takes its place: accounts, passwords and settings that changed since then are not in it" "what a rollback can do to the accounts"
     grep -q 'back_tells "$old"' < <(declare -f cmd_rollback) && grep -q 'back_tells "$prev"' < <(declare -f scr_updates) || echo "a rollback does not say what it can do to the accounts"
 
+    # ... and on a full disk: a program that works is not given up without a way forward, one that does not is
+    (
+        ln() { return 1; }; cp() { case $3 in *rolledback) echo half >"$3"; return 1 ;; esac; command cp "$@"; }; pre_update_restore() { return 1; }
+        full() { echo v2.2.0 >"$BIN"; echo v2.1.0 >"$SHARE/openfsd.prev"; chmod +x "$SHARE/openfsd.prev"; echo v2.1.0 >"$SHARE/openfsd.prev.version"; }
+        full; BROKEN=none; rollback_try && echo "a program that works is given up for good"
+        is "$(cat "$BIN" "$SHARE/openfsd.prev")|$(ls "$SHARE" | grep -c rolled)" "v2.2.0"$'\n'"v2.1.0|0" "a rollback from a version that works, on a full disk"
+        full; BROKEN=v2.2.0; rollback_try || echo "a full disk keeps a broken version in place"
+        is "$(cat "$BIN")|$(ls "$SHARE" | grep -c 'rolled\|openfsd.prev')" "v2.1.0|0" "a rollback from a version that does not work, on a full disk"
+        # no room for the program itself either
+        unset -f ln cp; install() { echo half >"${@: -1}"; return 1; }
+        full; rollback_try || echo "a full disk keeps a broken version in place (2)"
+        is "$(cat "$BIN" "$SHARE/openfsd.prev")|$(ls "$top/bin" | grep -c new)" "v2.1.0"$'\n'"v2.2.0|0" "a rollback without room for a copy"
+        ln() { return 1; }; full; rollback_try && echo "a rollback without any room is called good"
+        [ ! -s "$BIN" ] || case $(cat "$BIN") in v2.2.0 | v2.1.0) ;; *) echo "half a program is left: $(cat "$BIN")" ;; esac
+    )
+    rm -f "$SHARE"/openfsd.*
+
     # an update whose files do not all fit: the program from before is back, and nothing half is left
-    echo v2.1.0 >"$BIN"; rm -f "$SHARE"/openfsd.prev*
+    echo v2.1.0 >"$BIN"; chmod +x "$BIN"; rm -f "$SHARE"/openfsd.prev*
     (
         pre_update_backup() { :; }; ensure_user() { :; }; note_not_ours() { :; }; places_taken() { false; }
         bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.2.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
@@ -1342,6 +1377,63 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
         has "$out" "openfsd v2.2.0 was not installed: its files could not be put in place (is the disk full?). This server stays on v2.1.0" "why an update was not installed"
         is "$(cat "$BIN")|$(ls "$top/bin" "$SHARE" | grep -c 'new\|prev')" "v2.1.0|0" "the program after half an update"
     )
+
+    # an update that is killed (a power cut, a shutdown that does not wait): the next run finishes it, wherever it was
+    {
+        declare -f lab
+        # shellcheck disable=SC2016
+        echo 'OPENFSDCTL_SOURCE_ONLY=1 . "$1"; ctl_consts; lab "$2"; shopt -s extglob
+            at() { [ "$1" != "$CUT" ] || kill -9 $$; }; ensure_user() { :; }; note_not_ours() { :; }; places_taken() { false; }; env_file_init() { :; }
+            cmd_backup() { echo "SQLite format 3 $(cat "$BIN")" >"$1"; }; on_disk() { :; }
+            bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.2.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
+            case $3 in update) update_apply x ;; settle) update_lock && update_settle ;; esac'
+    } >"$together/killed"
+    left() { # what is there now: program, bad version, way back, the copy that fits it, and anything half
+        printf '%s|%s|%s|%s|%s' "$(cat "$BIN")" "$(conf_or BAD_VERSIONS "")" "$(cat "$SHARE/openfsd.prev" "$SHARE/openfsd.prev.version" 2>/dev/null | paste -sd, -)" \
+            "$(sed 's/.*pre-update-\(v[0-9.]*\)-.*/\1/' "$SHARE/pre-update-backup")" "$(ls "$SHARE" "$top/bin" | grep -E 'before|new|unfinished|rolled' | paste -sd, -)"
+    }
+    old='v2.1.0||v2.0.0,v2.0.0|v2.0.0|' new='v2.2.0||v2.1.0,v2.1.0|v2.1.0|' bad='v2.1.0|v2.2.0|v2.0.0,v2.0.0|v2.0.0|'
+    for v in none:"$new" v2.2.0:"$bad"; do for f in "" upd-aside upd-openfsd.prev upd-files upd-program upd-check upd-restarted upd-why upd-back; do
+        BROKEN=${v%%:*} CUT=$f want=${v#*:}
+        case $BROKEN:$f in none:upd-why | none:upd-back) continue ;; *:upd-aside | *:upd-openfsd.prev | *:upd-files | *:upd-program) want=$old ;; esac
+        rm -rf "${SHARE:?}"/* "$top/bin" "$DATA/backups"; mkdir -p "$top/bin" "$DATA/backups"; : >"$CONF"
+        echo v2.1.0 >"$BIN"; echo v2.0.0 >"$SHARE/openfsd.prev"; echo v2.0.0 >"$SHARE/openfsd.prev.version"; chmod +x "$BIN" "$SHARE/openfsd.prev"
+        echo "$DATA/backups/pre-update-v2.0.0-20260101-000000.db" >"$SHARE/pre-update-backup"; : >"$DATA/backups/pre-update-v2.0.0-20260101-000000.db"
+        for i in 1 2 3 4; do : >"$DATA/backups/pre-update-v9.$i.0-20260201-00000$i.db"; done
+        BROKEN=$BROKEN CUT=$f bash "$together/killed" "$PWD/$S" "$top" update >/dev/null 2>&1; i=$?
+        if [ -n "$f" ]; then
+            is "$i|$(ls "$SHARE" | grep -c unfinished)" "137|1" "an update that was killed at $f, and is known"
+            BROKEN=$BROKEN CUT='' bash "$together/killed" "$PWD/$S" "$top" settle >"$top/said" 2>&1 || echo "an update that was killed at $f is not finished: $(cat "$top/said")"
+        fi
+        is "$(left)" "$want" "an update to a version that $([ "$BROKEN" = none ] && echo works || echo "does not work")${f:+, killed at $f}"
+        [ "${want%%|*}" = v2.2.0 ] || [ -e "$DATA/backups/pre-update-v2.0.0-20260101-000000.db" ] || echo "the copy that a rollback needs is thrown away"
+    done; done 2>/dev/null
+    # a shutdown says nothing about the new version; and going back by hand is a way to finish it
+    (
+        HAS_SYSTEMD=1; systemctl() { [ "$1" != is-system-running ] || echo "$SYS"; }; svc() { :; }; srv_fresh() { :; }; on_disk() { :; }
+        printf '%s\n' FROM=v2.1.0 TO=v2.2.0 STEP=check >"$SHARE/update-unfinished"; : >"$CONF"
+        echo v2.2.0 >"$BIN"; echo v2.1.0 >"$SHARE/openfsd.prev"; echo v2.1.0 >"$SHARE/openfsd.prev.version"; BROKEN=v2.2.0
+        SYS=stopping; update_settle && echo "an update is finished while the machine shuts down"
+        is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "")|$(ls "$SHARE" | grep -c unfinished)" "v2.2.0||1" "an update during a shutdown"
+        SYS=running; cmd_rollback --yes 2>/dev/null || echo "no rollback from an update that was cut short"
+        is "$(cat "$BIN")|$(conf_or BAD_VERSIONS "")|$(ls "$SHARE" | grep -c unfinished)" "v2.1.0|v2.2.0|0" "a rollback from an update that was cut short"
+    )
+    (update_settle() { echo settles; exit; }; is "$(installed() { :; }; cmd_auto_update)" settles "what the timer's run begins with")
+    grep -q '"TimeoutStopSec=[1-3][0-9]"' < <(declare -f write_units) || echo "a shutdown waits for an update"
+    rm -rf "${SHARE:?}"/*
+
+    # what goes on after us has neither the lock nor the pipe of held
+    (
+        fds() { apart bash -c '{ : >&9; } 2>/dev/null && printf lock; { : >&"$1"; } 2>/dev/null && printf pipe; echo .' x "$HELD_FD"; }
+        exec 9>"$top/l"; try() { (fds); }
+        is "$(held try)" . "what a program that goes on after us still has"
+        is "$(grep -c apart < <(declare -f legacy_process_start legacy_back))" 3 "older servers are started apart"
+    )
+    if have flock; then
+        # (sleep has the pipe, so the watcher does not see that we are gone)
+        { bash -c 'OPENFSDCTL_SOURCE_ONLY=1 . "$1"; ctl_consts; UPD_LOCK=$2 TTY_DEV=$3; update_lock; b() { sleep 2 9>&- & kill -9 $$; }; held b' x "$PWD/$S" "$top/l2" "$top/tty"; } >/dev/null 2>&1
+        flock -n "$top/l2" true || echo "held's watcher keeps the lock"
+    fi
 
     # the installer on a server that is newer than its channel, or went back from what is there
     installed() { :; }
@@ -1357,6 +1449,31 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
         echo v2.0.0 >"$BIN"; BROKEN=v2.0.0; ch v2.0.0; is "$(newer)" "0|$CACHE/v2.0.0|" "the installer on a server that does not start puts its version in place again"
     )
     BROKEN='' && echo v2.1.0 >"$BIN"
+    # ... with --version: what "update --version" asks counts here too, before anything is downloaded
+    (
+        rel_list() { printf 'v2.0.0\t1\t\nv2.1.0\t2\t\nv2.3.0\t3\tv2.2.0\n'; }; rel_ask() { :; }; as_root() { case $1 in bash) echo loads >&2 ;; *) "$@" ;; esac; }
+        by_name() { I_BUNDLE='' I_SOURCE='' I_REF='' I_VERSION=$1; (ins_get_bundle) 2>&1; }
+        has "$(by_name v2.0.0)" "To install v2.0.0 all the same: sudo openfsdctl update --version v2.0.0 --force" "the installer, asked for an older version"
+        case $(by_name v2.0.0; by_name v2.3.0) in *loads*) echo "the installer takes a version that cannot follow this one" ;; esac
+        has "$(by_name v2.1.0)" loads "the installer, asked for the version that is here"
+        # a damaged program: the version it was, over it; and it does not take the place of the way back
+        : >"$BIN"; echo v2.1.0 >"$SHARE/VERSION"; echo 'EnvironmentFile=-/etc/openfsd/openfsd.env' >"$UNIT"
+        rm -f "$RUN/keep"; I_VERSION=''; ins_newer 2>/dev/null; is "$REL_TAG|$(ls "$RUN" | grep -c keep)" "v2.1.0|0" "the installer over a damaged program"
+        DATA=$top/none
+        places_taken && echo "our own program, damaged, is taken for an older server's"
+        echo v2.0.0 >"$SHARE/openfsd.prev"; ensure_user() { :; }; ctl_install_file() { :; }; as_root() { "$@"; }
+        bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.1.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
+        bundle_install x 2>/dev/null; is "$(cat "$BIN" "$SHARE/openfsd.prev" | paste -sd' ' -)" "v2.1.0 v2.0.0" "a damaged program that was replaced"
+        # ... also one that can still say which version it is
+        bin_version() { head -n 1 "${1:-$BIN}"; }; legacy_settle() { :; }; echo x >"$RUN/bundle"
+        bundle_unpack() { mkdir -p "$top/u/openfsd"; printf 'v2.1.0\nwhole\n' >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
+        printf 'v2.1.0\nhal' >"$BIN"; ins_update 2>/dev/null; is "$(paste -sd' ' "$BIN")" "v2.1.0 whole" "a damaged program that says its version"
+        rm -rf "$UNIT" "${SHARE:?}"/*
+    )
+    grep -q 'was=$(bin_version) && \[ -n "$was" \] && health' < <(declare -f cmd_install) || echo "a damaged program is updated, not replaced"
+    echo v2.1.0 >"$BIN"
+    is "$(STOP_NOTE=nothing STOP_WAS=v2.1.0; stop_note 2>&1; echo v2.2.0 >"$BIN"; stop_note 2>&1)" "nothing"$'\n'"Stopped after the update from openfsd v2.1.0 to v2.2.0. How the server is: sudo openfsdctl status" "what the installer says when it is stopped"
+    echo v2.1.0 >"$BIN"
 
     # Caddy: settings it does not accept leave the operator's file alone
     HAS_SYSTEMD=1
@@ -1393,13 +1510,17 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
             esac; done
     }
     fw_kind() { echo firewalld; }
-    open() { sort "$top/fw" | paste -sd' ' -; }
+    open() { LC_ALL=C sort "$top/fw" | paste -sd' ' -; }
     fw_now() { printf '%s\n' 6810/udp 8000/tcp >"$top/fw"; printf '%s\n' FIREWALL_PORTS=6810/udp,8000/tcp >"$CONF"; echo OPENFSD_HTTP_ADDR=:8000 >"$ENVF"; }
     fw_now; setup_keep
     fw_ports >"$RUN/ports-before"; echo OPENFSD_HTTP_ADDR=:8080 >"$ENVF"
     sa_firewall >/dev/null; is "$(open)" "6810/udp 8000/tcp 8080/tcp" "the firewall before a setup is through"
     setup_undo; is "$(open)|$(cat "$CONF")" "6810/udp 8000/tcp|FIREWALL_PORTS=6810/udp,8000/tcp" "the firewall after a setup that failed"
     echo OPENFSD_HTTP_ADDR=:8080 >"$ENVF"; sa_firewall >/dev/null; sa_fw_close; is "$(open)|$(cat "$CONF")" "6810/udp 8080/tcp|FIREWALL_PORTS=6810/udp,8080/tcp" "the firewall after a setup that worked"
+    # 80 and 443, opened for a Caddy that then refused
+    fw_now; setup_keep; W_FIREWALL=1 W_DOMAIN=x W_WEB=:8000 W_MIGRATE=''
+    (caddy_setup() { HTTPS_WHY=no; return 1; }; sa_https) >/dev/null; is "$(open)" "443/tcp 6810/udp 80/tcp 8000/tcp" "the firewall, for HTTPS"
+    rm -f "$RUN/setup-open" "$RUN/ports-before"; sa_fw_close; is "$(open)|$(cat "$CONF")" "6810/udp 8000/tcp|FIREWALL_PORTS=6810/udp,8000/tcp" "the firewall after HTTPS was refused"
     # the same in a move from an older server
     fw_now; mkdir -p "$OLDD"; printf 'stamp\t1\n' >"$OLDD/parts"; : >"$RUN/old-stopped"
     keep_files "$ENVF" "$CONF"; echo OPENFSD_HTTP_ADDR=:8085 >"$ENVF"; sa_firewall >/dev/null
@@ -1440,7 +1561,9 @@ for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ct
     f=$(prog_dir x); case $f in "$RUN/x.$$."*) ;; *) echo "programs run from $f" ;; esac
     f=$(chmod() { case $2 in "$RUN"/*) command chmod 0600 "$2" ;; *) command chmod "$@" ;; esac; }; prog_dir x); case $f in "$PROG_TMP/x.$$."*) ;; *) echo "where /tmp is noexec, programs run from '$f'" ;; esac
     is "$(ls "$RUN" | grep -c '^x')" 1 "folders for programs that are left"
+    : >"$top/through"
 ) >"$together/whole.out" 2>&1
+[ -e "$together/whole/through" ] || fail "the tests of what must not be cut in half end in the middle: $(tail -n 2 "$together/whole.out")"
 wait $cut1 $cut2
 for f in whole cut-update cut-set; do while IFS= read -r l; do fail "what must not be cut in half: $l"; done <"$together/$f.out"; done
 t_eq "$(umask 077; bash -c 'OPENFSDCTL_SOURCE_ONLY=1 . "$1"; run_dir() { :; }; main --version >/dev/null; umask' bash "$S")" 0022 "the rights of new files, whoever runs it"
