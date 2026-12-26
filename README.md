@@ -15,6 +15,10 @@ like VATSIM, on a server you control.
   [sweatbox](docs/sweatbox.md) ([manual](docs/sweatbox-manual.md)).
 - It **updates itself**, safely, and grows from one small server to several around the world.
 
+**Found a bug, or have an idea for a feature?** [Open an issue](https://github.com/renorris/openfsd/issues):
+every report and request is welcome, big or small, and you do not need to write any code. For a bug, say
+what you did, what happened, and which versions of openfsd and of your pilot or controller client you use.
+
 ## Start a server
 
 On a Linux server (Debian, Ubuntu, Fedora, RHEL, Rocky, Alma, Arch or openSUSE, 1 CPU and
@@ -173,12 +177,8 @@ option and [AGENTS.md](AGENTS.md) for how the code is organised.
 
 ## Contributing
 
-Found a bug, or have an idea for a feature? [Open an issue](https://github.com/renorris/openfsd/issues):
-every report and request is welcome, big or small, and you do not need to write any code. For a bug, say
-what you did, what happened, and which versions of openfsd and of your pilot or controller client you use.
-
-If you want to write code, base every new feature on the `dev` branch, and open its pull request
-against `dev`. It is not the default branch on GitHub, so choose it yourself:
+Base every new feature on the `dev` branch, and open its pull request against `dev`. It is not the
+default branch on GitHub, so choose it yourself:
 
 ```sh
 git fetch origin
