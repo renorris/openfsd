@@ -171,6 +171,10 @@ local CATALOG = {
     [0x0b] = {name="LABEL_SET", dir="both", fields={
         {n="label", t="str", c="LABEL", lo=2, hi=10},
     }},
+    [0x0c] = {name="LANGUAGE", dir="both", fields={
+        {n="tag", t="str", c="TOKEN", lo=0, hi=35},
+        {n="chosen", t="u8"},
+    }},
     [0x10] = {name="HANDLE_BIND", dir="S→C", fields={
         {n="handle", t="vu"},
         {n="session", t="u64"},

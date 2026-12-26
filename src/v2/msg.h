@@ -39,6 +39,7 @@
 
 #define V2_LABEL_MIN 2u
 #define V2_LABEL_MAX 10u
+#define V2_LANGUAGE_MAX 35u /* bytes of a language tag */
 #define V2_NETWORK_MAX 64u /* SERVER_INFO.network, bytes */
 #define V2_MAX_FREQS 8u        /* frequencies in one dest or ATC_CONFIG */
 #define V2_MAX_ARGS 32u        /* QUERY / REPLY arguments */
@@ -85,6 +86,7 @@ typedef enum {
     V2_MSG_KILL = 0x09,
     V2_MSG_EDGE_LIST = 0x0A,
     V2_MSG_LABEL_SET = 0x0B,
+    V2_MSG_LANGUAGE = 0x0C,
     /* identity 0x10-0x17 */
     V2_MSG_HANDLE_BIND = 0x10,
     V2_MSG_HANDLE_UNBIND = 0x11,
@@ -229,6 +231,7 @@ enum {
 #define V2_CAP_AIRCRAFT_CONFIG (1u << 10) /* lights, gear... of plaintext pilots are in STATE, both ways */
 #define V2_CAP_GROUND (1u << 11) /* GROUND */
 #define V2_CAP_VOICE (1u << 12) /* messages 0x60-0x66 and the transport's VOICE frame (tp_conn_set_caps) */
+#define V2_CAP_LANGUAGE (1u << 13) /* LANGUAGE */
 #define V2_CAP_SWEATBOX (1u << 16) /* SWEATBOX_*: a server that has a sweatbox (also switched off); an operator's client */
 /* A server repeats a SESSION_NAME only once it has told a client this many
  * others since; a client remembers at least as many. */
@@ -410,6 +413,11 @@ typedef struct {
 typedef struct {
     slice label;
 } v2_label_set;
+
+typedef struct {
+    slice tag; /* BCP 47, "" none: at most 35 bytes */
+    uint8_t chosen; /* to the server: 1 chosen in the program, 0 the computer's. From it: 1 the account has one */
+} v2_language;
 
 typedef struct {
     uint32_t handle;
@@ -783,6 +791,7 @@ typedef struct {
         v2_kill kill;
         v2_edge_list edge_list;
         v2_label_set label_set;
+        v2_language language;
         v2_handle_bind bind;
         v2_handle_unbind unbind;
         v2_session_name name;
