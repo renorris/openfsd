@@ -39,11 +39,13 @@ Docker ([configuration](configuration.md)). Moving from an older server: [below]
 6. Prints what to do next: the website and the sign-in, the join link, and the ports to open.
 
 A port that another program uses is found while you answer, with the name of that program, and another
-port is offered. `Ctrl-C` ends the installer at any time; it says what it left behind.
+port is offered. `Ctrl-C` ends the installer at any time; it says what it left behind. Only an update of
+a server that runs goes on to its end, see [Updates](#updates).
 
 Run again on a machine that has openfsd, it offers the console, an update or the setup again. With
 options, it does what they say, and a server that runs is updated with a backup and a way back, as by
-`openfsdctl update`.
+`openfsdctl update`: to the newest release of its channel, never to an older one, and not to one it went back
+from. To choose the version yourself, give `--version` or `--bundle`.
 
 **Without internet access**, bring `openfsd-linux-ARCH.tar.gz` and `install.sh` of a
 [release](https://github.com/renorris/openfsd/releases) to the machine and run
@@ -170,7 +172,11 @@ package; elsewhere `source <(openfsdctl completion bash)`):
 
 What cannot be undone, or disconnects people for more than a moment, asks first on a terminal; `--yes`
 does not ask. In a script, `restore` and `uninstall` need `--yes`. A wrong option or value changes
-nothing and has the exit status 2. Run as an ordinary user, openfsdctl asks for the password once and
+nothing and has the exit status 2. A setting, an update, a rollback and a restore go on to their end once
+the server is being changed, also after `Ctrl-C` or when the connection is lost: a server that does not come
+back healthy gets back what it had. `restore`, `uninstall` and the setup wait up to a minute for an update that
+is running. `backup FILE` replaces an older copy of that name only when the new one is complete; when FILE is a
+folder, the copy gets a name with the date. Run as an ordinary user, openfsdctl asks for the password once and
 goes on as root. `health`, `status`, `facts`, `link` and `key` also answer an ordinary user who cannot
 become root, for monitoring for example: they leave out what only root can read. `health` never asks for
 a password.
@@ -468,7 +474,10 @@ binary goes back, and the release is recorded in `BAD_VERSIONS` so it is not tri
 
 `openfsdctl update` does the same by hand, at once; `openfsdctl update --check` only looks.
 `openfsdctl rollback` goes back to the previous binary, and the version it leaves is recorded in
-`BAD_VERSIONS` too, or the next automatic update would bring it back.
+`BAD_VERSIONS` too, or the next automatic update would bring it back. When the older version cannot read the
+database any more, the copy from before the update takes its place, without what changed since then; the
+newer database is kept beside it. If the older version does not run with that copy either, the newer one comes
+back with its own database.
 `openfsdctl update --version V` installs that version all the same, and forgets the mark when it
 works. Without `--force` it refuses a version older than the one that runs, and one that needs
 another release first (`min_upgrade_from`). `openfsdctl fleet update [VERSION]` updates every server, one at a time in the

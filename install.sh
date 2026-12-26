@@ -70,6 +70,7 @@ ctl_consts() {
     UPD_SERVICE=/etc/systemd/system/openfsd-update.service
     UPD_TIMER=/etc/systemd/system/openfsd-update.timer
     LOGF=/var/log/openfsdctl.log
+    UPD_LOCK=/run/openfsdctl-update.lock
     CADDY_DIR=/etc/caddy
     SVC_USER=openfsd
     CLUSTER_PORT=7100
@@ -78,6 +79,7 @@ ctl_consts() {
     UPDATE_TELL="The server restarts; everyone online is connected again within seconds. If the new version does not work, the old one comes back by itself."
     NEEDS_TERMINAL="the setup needs a terminal. Without one: sudo openfsdctl install --yes with options, or sudo openfsdctl set NAME=VALUE"
     APPLIES_LATER="it applies from the next restart: sudo openfsdctl restart"
+    UPDATE_BUSY="openfsd is being updated right now. Try again in a few minutes"
 
     if [ -w /etc ] || [ -d "$ETC" ] || [ "$(id -u)" = 0 ]; then
         FLEET=$ETC/fleet.conf
@@ -139,6 +141,51 @@ run_clean() {
     /tmp/openfsdctl-run.*) rm -rf "$RUN" 2>/dev/null || as_root rm -rf "$RUN" 2>/dev/null ;; # root_fn's are root's
     esac
     unset RUN
+    rm -rf /tmp/openfsd-*."$$".* "$PROG_TMP"/openfsd-*."$$".* 2>/dev/null
+}
+# prog_dir NAME: prints a new folder in which programs can run: with the working files, or beside the installed program
+# where /tmp is mounted noexec. run_clean removes it.
+PROG_TMP=/usr/local/share
+prog_dir() {
+    local b d
+    for b in "${RUN:-/tmp}" "$PROG_TMP"; do
+        d=$(mktemp -d "$b/$1.$$.XXXXXX" 2>/dev/null) || continue
+        if printf '#!/bin/sh\n' >"$d/try" && chmod 0700 "$d/try" && "$d/try" 2>/dev/null; then
+            rm -f "$d/try"
+            printf '%s\n' "$d"
+            return 0
+        fi
+        rm -rf "$d"
+    done
+    log "no program can be started from /tmp or $PROG_TMP on this machine (is the disk full, or are both mounted noexec?)"
+    return 1
+}
+
+# held CMD...: for what must not be cut in half, such as a restart with new settings, whose way back is a part of it.
+# Ctrl-C, a lost connection and TERM do nothing until it is through. They are ignored, not caught, so that what it runs
+# is spared too: a terminal sends Ctrl-C to every program in front. A small watcher tells who presses it (not with
+# bash 4.2, which cannot); it ends with us, because it reads from us. In the console the steps say so themselves.
+TTY_DEV=/dev/tty
+held() {
+    local rc old fd=''
+    if [ "${HELD:-0}" = 1 ]; then "$@"; return; fi
+    old=$(trap -p INT TERM HUP PIPE)
+    if [ "${UI_ACTIVE:-0}" != 1 ] && { : >>"$TTY_DEV"; } 2>/dev/null; then
+        # (in braces: exec itself would send everything we say from here on to /dev/null)
+        { exec {fd}> >(
+            trap 'trap "" INT; printf "\n%s\n" "One moment: this goes on to its end, or the server would be left half changed." >>"$TTY_DEV"' INT
+            while read -r -t 1 _ || [ $? -gt 128 ]; do :; done
+        ); } 2>/dev/null
+    fi
+    trap '' INT TERM HUP PIPE
+    HELD=1
+    "$@"
+    rc=$?
+    HELD=0
+    [ -z "$fd" ] || exec {fd}>&-
+    trap - INT TERM HUP PIPE
+    eval "$old"
+    return $rc
 }
 
 wrong() { DIE_RC=2 die "$@"; } # a name or a value that cannot be: status 2, as for wrong options
@@ -1508,7 +1555,7 @@ rel_fetch() {
 # Build a bundle from source: the folder DIR, or REF of the repository when DIR is empty. Prints the bundle's path.
 src_bundle() { # DIR OUT [REF]
     local src=$1 out=$2 ref=${3:-} tmp jobs ver
-    tmp=$(mktemp -d "${RUN:-/tmp}/openfsd-build.XXXXXX") || return 1
+    tmp=$(prog_dir openfsd-build) || return 1
     if [ -n "$src" ]; then
         log "building from $src"
         (cd "$src" && tar -cf - --exclude=./build --exclude=./.git .) | (cd "$tmp" && tar -xf -) || return 1
@@ -1546,7 +1593,7 @@ bin_compat() {
 # server). Prints the directory.
 bundle_unpack() {
     local b=$1 d v
-    d=$(mktemp -d "${RUN:-/tmp}/openfsd-bundle.XXXXXX") || return 1 # with the working files, so that it goes with them
+    d=$(prog_dir openfsd-bundle) || return 1
     tar -xzf "$b" -C "$d" || { rm -rf "$d"; return 1; }
     # always in a folder of its own: callers remove the folder above it when they are done
     if [ ! -x "$d/openfsd/openfsd" ] || [ ! -f "$d/openfsd/install.sh" ]; then
@@ -1928,7 +1975,8 @@ kv_root() { # MODE set|unset FILE KEY [VALUE]
     [ "$3" = "$ENVF" ] && chgrp "$SVC_USER" "$ENVF" 2>/dev/null
     return $rc
 }
-cfg_commit() {
+cfg_commit() { held cfg_try; }
+cfg_try() {
     svc restart 2>/dev/null || true # wait_healthy says what is wrong, in the server's words
     if wait_healthy "${CFG_WAIT:-120}"; then
         log "configuration applied"
@@ -2048,6 +2096,7 @@ fw_open() {
             as_root ufw allow proto "$proto" from "$from" to any port "$port" comment openfsd >/dev/null
         else
             grep -qE "^ufw allow $pp( |\$)" < <(as_root ufw show added 2>/dev/null) && { log "firewall: $pp is open already"; return 0; }
+            fw_note "$pp" || return 1
             as_root ufw allow "$pp" comment openfsd >/dev/null || return 1
         fi
         ;;
@@ -2056,6 +2105,7 @@ fw_open() {
             as_root firewall-cmd -q --permanent --add-rich-rule="$rule"
         else
             as_root firewall-cmd -q --permanent --query-port="$pp" && { log "firewall: $pp is open already"; return 0; }
+            fw_note "$pp" || return 1
             as_root firewall-cmd -q --permanent --add-port="$pp" || return 1
         fi
         as_root firewall-cmd -q --reload
@@ -2063,8 +2113,12 @@ fw_open() {
         ;;
     *) return 0 ;;
     esac
-    [ ! -e "${RUN:-/none}/setup-open" ] || echo "$pp" >>"$RUN/fw-new"
     log "firewall: opened $pp${from:+ from $from}"
+}
+# fw_note PORT/PROTO: it is about to be opened. A setup or a move that is undone closes it again (setup_back, legacy_back).
+fw_note() {
+    if [ -e "${RUN:-/none}/setup-open" ]; then echo "$1" >>"$RUN/fw-new" || return 1; fi
+    if [ -e "${RUN:-/none}/old-stopped" ] && root_fn legacy_unfinished; then root_fn note port "$1"; fi
 }
 # fw_ours: the rules fw_open made, as PORT/PROTO or PORT/PROTO@FROM_IP
 fw_ours() {
@@ -2149,15 +2203,30 @@ caddy_install() {
     *) pkg_install caddy ;;
     esac
 }
-# caddy_setup DOMAIN PORT: Caddy serves https://DOMAIN and passes it on to the website on PORT. HTTPS_WHY: why not
+# caddy_setup DOMAIN PORT: Caddy serves https://DOMAIN and passes it on to the website on PORT. HTTPS_WHY: why not; then
+# Caddy's files are as they were: an operator's other sites must also come up at its next start.
 caddy_setup() {
-    local domain=$1 port=$2 cf=$CADDY_DIR/Caddyfile site=$CADDY_DIR/openfsd.caddy had=1
+    local had=1 ran=0 was f cf=$CADDY_DIR/Caddyfile
     have caddy || had=0
     caddy_install || { HTTPS_WHY="Caddy, the web server for it, could not be installed"; return 1; }
     [ $had = 1 ] || KV_MODE=0640 as_root_kv set "$CONF" CADDY ours
+    ! systemctl is-active -q caddy 2>/dev/null || ran=1
     as_root install -d -m 0755 "$CADDY_DIR"
-    printf '%s\n' "# openfsd web interface (written by openfsdctl)" "$domain {" \
-        "    encode gzip" "    reverse_proxy 127.0.0.1:$port" "}" | as_root tee "$site" >/dev/null
+    was=$(mktemp -d "${RUN:-/tmp}/caddy.XXXXXX") || { HTTPS_WHY="there is no room for Caddy's settings"; return 1; }
+    for f in "$CADDY_DIR/openfsd.caddy" "$cf" "$cf.openfsdctl-orig"; do [ ! -f "$f" ] || as_root cp -p "$f" "$was/"; done
+    if caddy_site "$1" "$2"; then rm -rf "$was"; return 0; fi
+    for f in "$CADDY_DIR/openfsd.caddy" "$cf" "$cf.openfsdctl-orig"; do
+        if [ -f "$was/${f##*/}" ]; then root_fn put_file "$was/${f##*/}" "$f"; else as_root rm -f "$f"; fi
+    done
+    as_root rm -rf "$was"
+    if [ $had = 0 ]; then as_root systemctl disable --now caddy >/dev/null 2>&1
+    elif [ $ran = 1 ]; then as_root systemctl reload-or-restart caddy 2>/dev/null; fi
+    return 1
+}
+caddy_site() { # DOMAIN PORT (of caddy_setup)
+    local cf=$CADDY_DIR/Caddyfile site=$CADDY_DIR/openfsd.caddy out
+    printf '%s\n' "# openfsd web interface (written by openfsdctl)" "$1 {" \
+        "    encode gzip" "    reverse_proxy 127.0.0.1:$2" "}" | as_root tee "$site" >/dev/null
     if [ ! -f "$cf" ] || { grep -q '^:80 {' "$cf" && grep -q 'root \* /usr/share/caddy' "$cf"; }; then
         # the package's example site: replace it
         [ -f "$cf" ] && as_root cp -p "$cf" "$cf.openfsdctl-orig"
@@ -2166,10 +2235,18 @@ caddy_setup() {
         as_root cp -p "$cf" "$cf.openfsdctl-orig"
         printf '\n%s\n' "import $site" | as_root tee -a "$cf" >/dev/null
     fi
-    as_root caddy validate --config "$cf" --adapter caddyfile 2>&1 | tail -n 3
-    [ "${PIPESTATUS[0]}" = 0 ] || { HTTPS_WHY="Caddy does not accept its settings in $cf"; return 1; }
+    # Caddy reads them as a user of its own; an earlier version could leave them unreadable
+    as_root chmod 0644 "$site"
+    [ "$(cat "$cf")" != "import $site" ] || as_root chmod 0644 "$cf"
+    if ! out=$(as_root caddy validate --config "$cf" --adapter caddyfile 2>&1); then
+        printf '%s\n' "$out" | tail -n 3
+        out=${out##*$'\n'}
+        HTTPS_WHY="Caddy does not accept the website in $cf (${out#Error: }). That file is as it was"
+        return 1
+    fi
+    as_root systemctl reload-or-restart caddy || { HTTPS_WHY="Caddy does not start with the website in $cf (sudo journalctl -u caddy). That file is as it was"; return 1; }
     as_root systemctl enable caddy >/dev/null 2>&1
-    as_root systemctl reload-or-restart caddy || { HTTPS_WHY="Caddy does not start (sudo journalctl -u caddy)"; return 1; }
+    return 0
 }
 # caddy_works DOMAIN [SECONDS]: Caddy here has a certificate for it, now or within that time. Getting one takes that
 # the name leads to this machine and that its ports 80 and 443 are open to the internet, so this checks those too.
@@ -2798,6 +2875,7 @@ legacy_publishes() { # N PORT: one of its containers' ports
 #   olddb PATH KEPT          the old server's database, which was where ours goes
 #   owndb PATH KEPT          the database this server had; KEPT "-": none
 #   file PATH KEPT           a settings file (KEPT is a copy of it as it was); "-": there was none
+#   port PORT/PROTO          opened in the firewall
 #   done                     the new server runs and was checked: from here on only legacy-rollback goes back
 
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
@@ -2853,7 +2931,8 @@ db_putback() {
 }
 # (root) db_replace DB FILE KEPT: a copy of FILE becomes the database; the one that was there is at KEPT
 db_replace() {
-    if ! { cp -p "$2" "$1.restore" && cmp -s "$2" "$1.restore" && chown "$SVC_USER:$SVC_USER" "$1.restore"; }; then
+    rm -f "$1.restore"
+    if ! { db_copy "$2" "$1.restore" && chown "$SVC_USER:$SVC_USER" "$1.restore" && chmod 0600 "$1.restore"; }; then
         rm -f "$1.restore"
         log "cannot copy $2 to $1.restore (is the disk full?); the database is as it was"
         return 1
@@ -2862,6 +2941,9 @@ db_replace() {
     db_putback "$1" "$3" "$1.unused.$(date +%Y%m%d-%H%M%S)"
     log "cannot put $2 in the place of $1; the database is as it was"
     return 1
+}
+db_copy() { # FROM TO: a database kept aside after a crash has its last changes in a -wal beside it
+    if [ -s "$1-wal" ]; then "$BIN" backup --db "$1" "$2" >/dev/null; else cp -p "$1" "$2" && cmp -s "$1" "$2"; fi
 }
 # (root) put_file FROM TO: replace a file whole or not at all
 put_file() {
@@ -3020,6 +3102,8 @@ legacy_back() {
         systemctl disable --now openfsd-update.timer >/dev/null 2>&1
     fi
     at back-stopped || return 1
+    # while the settings still say which rules are ours
+    [ $undo = 0 ] || while IFS=$'\t' read -r kind a _; do [ "$kind" != port ] || fw_close "$a"; done <"$r"
     # databases and settings first: nothing may start without them
     while IFS=$'\t' read -r kind a b c; do
         case $kind in
@@ -3068,7 +3152,7 @@ legacy_back() {
         case $kind in
         container)
             $a update --restart="${d:-no}" "$b" >/dev/null 2>&1
-            [ "$c" = true ] && { $a start "$b" >/dev/null || ok=0; }
+            [ "$c" = true ] && { $a start "$b" >/dev/null 9>&- || ok=0; } # 9: not our lock (update_lock)
             ;;
         unit)
             case $c in enabled*) systemctl enable "$a" >/dev/null 2>&1 ;; esac
@@ -3144,13 +3228,16 @@ legacy_process_start() {
     # the environment (it may hold a password) is read from the file, never an argument
     # shellcheck disable=SC2016
     local run='cd "$(cat "$1/cwd")" || exit 1
-        mapfile -d "" -t args <"$1/cmdline"
+        args=()
+        while IFS= read -r -d "" kv; do args+=("$kv"); done <"$1/cmdline"
         while IFS= read -r -d "" kv; do export "$kv" 2>/dev/null; done <"$1/environ"
         exec setpriv --reuid="$3" --regid="$4" --init-groups -- "$2" "${args[@]:1}"'
+    [ -e "$log" ] || (umask 077; : >"$log") # what it prints may be a password
+    # (9: it must not keep our lock, update_lock)
     if [ "$HAS_SYSTEMD" = 1 ]; then
-        (trap - INT TERM HUP PIPE; exec systemd-run --scope --quiet --collect env -i bash -c "$run" bash "$d" "$path" "$uid" "$gid") >>"$log" 2>&1 </dev/null &
+        (trap - INT TERM HUP PIPE; exec systemd-run --scope --quiet --collect env -i bash -c "$run" bash "$d" "$path" "$uid" "$gid") >>"$log" 2>&1 </dev/null 9>&- &
     else
-        (trap - INT TERM HUP PIPE; exec setsid env -i bash -c "$run" bash "$d" "$path" "$uid" "$gid") >>"$log" 2>&1 </dev/null &
+        (trap - INT TERM HUP PIPE; exec setsid env -i bash -c "$run" bash "$d" "$path" "$uid" "$gid") >>"$log" 2>&1 </dev/null 9>&- &
     fi
     disown
     sleep 0.5
@@ -3319,11 +3406,21 @@ cluster_step_down() {
 # ----------------------------------------------------------------------------
 
 # One update at a time on a machine: by hand, by the timer or by another server. The lock is this process's until it ends.
-update_lock() {
+# Whatever else must not run beside one (setup, restore, uninstall) takes it too, and waits a little: the hourly look at
+# GitHub has it for a few seconds.
+update_lock() { # [SECONDS TO WAIT]
     [ -z "${UPD_LOCKED:-}" ] || return 0
     have flock || return 0
-    { exec 9>/run/openfsdctl-update.lock; } 2>/dev/null && flock -n 9 || return 1
+    { exec 9>"$UPD_LOCK"; } 2>/dev/null || return 1
+    if ! flock -n 9; then
+        [ "${1:-0}" = 0 ] || log "openfsd is looking for an update or installing one: waiting for that"
+        [ "${1:-0}" != 0 ] && flock -w "$1" 9 || { exec 9>&-; return 1; }
+    fi
     UPD_LOCKED=1
+}
+update_unlock() { # for the console, which goes on
+    [ -z "${UPD_LOCKED:-}" ] || exec 9>&-
+    UPD_LOCKED=''
 }
 
 # What openfsdctl remembers about updates, for status, the facts and the Updates screen.
@@ -3360,6 +3457,14 @@ prev_back() {
     done
 }
 
+# The program an update replaced, back in its place: also when the disk is full, which is why the new one makes room.
+prog_back() {
+    as_root rm -f "$BIN.new" "$CTL.new"
+    as_root install -m 0755 "$SHARE/openfsd.prev" "$BIN.new" 2>/dev/null && as_root mv -f "$BIN.new" "$BIN" && return 0
+    as_root rm -f "$BIN.new" "$BIN"
+    as_root install -m 0755 "$SHARE/openfsd.prev" "$BIN"
+}
+
 # update_apply BUNDLE: install, restart, check; on failure go back to the
 # binary that ran before and mark the version bad on this node. UPDATE_WHY says what went wrong.
 update_apply() {
@@ -3386,14 +3491,24 @@ update_apply() {
         return 1
     fi
     log "updating $old -> $new"
+    held update_swap "$b" "$old" "$new"
+}
+update_swap() { # BUNDLE OLD NEW (of update_apply): from the first change until the new version is checked, or the old one is back
+    local b=$1 old=$2 new=$3
     if in_cluster; then
         cluster_caught_up || log "warning: the cluster is not fully caught up ($CLUSTER_WHY)"
         cluster_step_down
     fi
     prev_aside
     if ! bundle_install "$b"; then
-        [ "$(bin_version)" != "$old" ] || prev_back
-        UPDATE_WHY="its files could not be installed"
+        UPDATE_WHY="its files could not be put in place (is the disk full?)"
+        as_root rm -f "$BIN.new" "$CTL.new"
+        if [ "$(bin_version)" = "$old" ] || prog_back; then
+            prev_back
+            log "openfsd $new was not installed: $UPDATE_WHY. This server stays on $old"
+        else
+            log "openfsd $new was not installed: $UPDATE_WHY. The program of $old could not be put back either: make room, then run the installer again"
+        fi
         return 1
     fi
     svc restart 2>/dev/null || true # wait_healthy says what is wrong, in the server's words
@@ -3455,22 +3570,32 @@ pre_update_backup() { # FROM-VERSION
 
 # After going back to the older binary: if it refuses the database because
 # the newer one migrated it, put back the copy from before the update. The
-# database as the newer release left it is kept beside it.
+# database as the newer release left it is kept beside it: ROLL_ASIDE.
 pre_update_restore() {
     local f db aside
     in_cluster && return 1
     db=$(db_sqlite_path) || return 1
     f=$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)
     [ -n "$f" ] && as_root test -f "$f" || return 1
-    [ "$HAS_SYSTEMD" = 1 ] || return 1
-    grep -q "is newer than this binary" < <(as_root journalctl -u openfsd -n 80 --no-pager -o cat 2>/dev/null) || return 1
+    # (HEALTH: from its last start; what an earlier version said is still in the log)
+    case $HEALTH in *"is newer than this binary"*) ;; *) return 1 ;; esac
     aside="$db.from-$(date +%Y%m%d-%H%M%S)"
     log "openfsd $(bin_version) cannot read the database the update migrated: restoring the copy from before it"
     svc stop
-    root_fn db_replace "$db" "$f" "$aside" || return 1
+    root_fn db_replace "$db" "$f" "$aside" || { svc start 2>/dev/null; return 1; }
+    ROLL_ASIDE=$aside
     log "restored $f; the database as the update left it is in $aside (changes made since the update are only there)"
-    svc start
+    svc start 2>/dev/null
     wait_healthy 120
+}
+# back_tells OLD: what going back to OLD can do to the accounts, before anybody agrees to it. One sentence or nothing.
+back_tells() {
+    local f T R
+    ! in_cluster && db_sqlite_path >/dev/null || return 0
+    f=$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)
+    [ -n "$f" ] && as_root test -f "$f" || return 0
+    backup_words "$f" "$(as_root stat -c %Y "$f")"
+    printf 'If openfsd %s cannot read the database any more, the copy from before the update (%s) takes its place: accounts, passwords and settings that changed since then are not in it. They are kept in a file.' "$1" "$(when "$T")"
 }
 
 # Back to the version from before the last update (and forward again, when it is called twice). What it leaves is marked
@@ -3478,6 +3603,7 @@ pre_update_restore() {
 rollback_binary() {
     [ -x "$SHARE/openfsd.prev" ] || { log "there is no earlier version on this machine to go back to"; return 1; }
     local cur old level hi
+    ROLL_ASIDE=''
     cur=$(bin_version)
     old=$(cat "$SHARE/openfsd.prev.version" 2>/dev/null)
     old=${old:-$(bin_version "$SHARE/openfsd.prev")}
@@ -3504,8 +3630,9 @@ rollback_binary() {
     upd_say updated "went from $cur to $old"
 }
 # rollback_try: rollback_binary, and back again when that version does not work and the one before did
-rollback_try() {
-    local cur was=0 why
+rollback_try() { held rollback_swap; }
+rollback_swap() {
+    local cur was=0 why db bad
     cur=$(bin_version)
     health && was=1
     rollback_binary && return 0
@@ -3514,6 +3641,15 @@ rollback_try() {
     [ $was = 1 ] || { log "openfsd $(bin_version) does not work here either ($why). See: sudo openfsdctl status"; return 1; }
     why="openfsd $(bin_version) does not work here ($why)"
     log "$why: going back to $cur"
+    # the copy from before the update did not help: with $cur comes the database that was live until now
+    if [ -n "$ROLL_ASIDE" ]; then
+        db=$(db_sqlite_path) bad=$db.unused.$(date +%Y%m%d-%H%M%S)
+        svc stop 2>/dev/null
+        if root_fn db_putback "$db" "$ROLL_ASIDE" "$bad"; then
+            as_root rm -f "$bad" "$bad-wal" "$bad-shm" # a copy of the copy
+            log "the database is the one from before again, with every change"
+        else log "the database from before could not be put back: it is in $ROLL_ASIDE"; fi
+    fi
     if rollback_binary; then log "$why. openfsd $cur runs again"; else log "$why, and openfsd $cur does not come up any more ($HEALTH). See: sudo openfsdctl status"; fi
     return 1
 }
@@ -3523,8 +3659,8 @@ cmd_rollback() { # [--yes]
     [ -x "$SHARE/openfsd.prev" ] || die "there is no earlier version on this machine to go back to"
     cur=$(bin_version)
     old=$(bin_version "$SHARE/openfsd.prev")
-    if ver_lt "$old" "$cur"; then back="Go back from openfsd $cur to $old"; else back="Go on to openfsd $old again (this server went back from it)"; fi
-    ask_first "$back? The server restarts; everyone online is connected again within seconds." if-asked
+    if ver_lt "$old" "$cur"; then back="Go back from openfsd $cur to $old? $(back_tells "$old")"; else back="Go on to openfsd $old again (this server went back from it)?"; fi
+    ask_first "$back The server restarts; everyone online is connected again within seconds." if-asked
     update_lock || die "another update is running"
     rollback_try || return 1
     log "openfsd $old runs now"
@@ -3880,7 +4016,7 @@ ssh_args() { # TARGET -> arguments for ssh (in SSH_ARGS) and the host (SSH_DEST)
     *@\[*\]:*) port=${t##*:}; t=${t%:*} ;;
     *@*:*) port=${t##*:}; t=${t%:*} ;;
     esac
-    mkdir -p "$HOME/.ssh" 2>/dev/null
+    [ -d "$HOME/.ssh" ] || mkdir -m 0700 "$HOME/.ssh" 2>/dev/null
     SSH_ARGS=(-o BatchMode=yes -o ConnectTimeout=$((${SSH_QUICK:-0} ? 4 : 10)) -o ServerAliveInterval=5 -o ServerAliveCountMax=3
         -o StrictHostKeyChecking=accept-new -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/openfsdctl-%C"
         -o ControlPersist=120)
@@ -5487,27 +5623,38 @@ cmd_logs() { # [-f] [-n N]
 }
 
 cmd_backup() { # [FILE]
-    local f=${1:-} out='' db
+    local f=${1:-} out='' db name rc
     [ $# -le 1 ] || bad_use "one FILE, please"
-    case $f in "" | "$DATA"/*) ;; -*) bad_use "unknown option: $f" ;; *) out=$f f='' ;; esac
+    case $f in -*) bad_use "unknown option: $f" ;; esac
     if in_cluster; then db=$(cluster_dir)/store.db; else db=$(db_sqlite_path) || die "this server's database is PostgreSQL: back it up with its own tools (pg_dump)"; fi
     as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA/backups"
-    if [ -n "$out" ]; then
-        # made in our own folder, then moved: a folder that is not ours keeps its owner and rights
-        [ -d "$(dirname -- "$out")" ] || wrong "there is no folder $(dirname -- "$out")"
-        f=$DATA/backups/.out.$$
-    fi
-    f=${f:-$DATA/backups/openfsd-$(in_cluster && echo cluster-)$(date +%Y%m%d-%H%M%S).db}
-    if ! as_svc "$BIN" backup --db "$db" "$f" >/dev/null; then
-        as_root rm -f "$f" # half a copy is none
+    name=openfsd-$(in_cluster && echo cluster-)$(date +%Y%m%d-%H%M%S).db
+    f=${f:-$DATA/backups/$name}
+    case $f in */) as_root test -d "$f" || wrong "there is no folder ${f%/}" ;; esac
+    if as_root test -d "$f"; then f=${f%/}/$name; fi
+    as_root test -d "$(dirname -- "$f")" || wrong "there is no folder $(dirname -- "$f")"
+    if as_root test -L "$f"; then f=$(as_root readlink -f -- "$f"); fi
+    ! as_root test -e "$f" || as_root test -f "$f" || wrong "$f is not a file"
+    case $f in "$DATA"/*) ;; *) out=1 ;; esac
+    # beside the one that has this name already, which stays until the new one is whole. The service user cannot write to
+    # a folder that is not ours, and that folder keeps its owner and rights: then it is made in ours, and copied
+    BK_TMP=("$f.new.$$" "$DATA/backups/.out.$$")
+    if [ -z "$out" ]; then as_svc "$BIN" backup --db "$db" "${BK_TMP[0]}" >/dev/null
+    else as_svc "$BIN" backup --db "$db" "${BK_TMP[1]}" >/dev/null && as_root install -m 0600 -- "${BK_TMP[1]}" "${BK_TMP[0]}"; fi &&
+        as_root mv -f -- "${BK_TMP[0]}" "$f"
+    rc=$?
+    backup_clean
+    if [ $rc != 0 ]; then
+        log "no backup was made$(as_root test -e "$f" && echo "; $f is the one from before")"
         return 1
     fi
-    if [ -n "$out" ]; then
-        if ! as_root install -m 0600 "$f" "$out"; then as_root rm -f "$f"; return 1; fi
-        as_root rm -f "$f"
-        f=$out
-    fi
     log "backup: $f"
+}
+BK_TMP=()
+backup_clean() { # half a copy is none; also after Ctrl-C (main)
+    local f
+    for f in "${BK_TMP[@]}"; do as_root rm -f -- "$f" "$f.tmp" "$f.tmp-journal"; done
+    BK_TMP=()
 }
 backup_dirs() { # our own folder, and the one the server writes its regular copies to
     local d
@@ -5568,9 +5715,13 @@ cmd_restore() {
     as_root "$BIN" backup --check "$f" >&2 || die "$(basename "$f") is damaged, or not a database. Nothing was changed"
     as_root grep -aq password_hash "$f" || die "$(basename "$f") is not a database of openfsd. Nothing was changed"
     ask_first "Replace the database with $(basename "$f")? Everyone is disconnected, and what changed since then is lost: new accounts, passwords, ratings, flight plans, the server's name and welcome message."
+    update_lock 60 || die "$UPDATE_BUSY"
     stamp=$(date +%Y%m%d-%H%M%S)
     copy=$DATA/backups/before-restore-$stamp.db
     cmd_backup "$copy" || copy='' # a damaged database cannot be copied; then its file is kept as it is
+    held restore_swap
+}
+restore_swap() { # (with cmd_restore's f, db, stamp and copy)
     svc stop
     kept=$db.before-restore.$stamp
     if ! root_fn db_replace "$db" "$f" "$kept"; then
@@ -5603,6 +5754,10 @@ cmd_uninstall() { # [--purge] [--yes]
     for a in "$@"; do case $a in --purge) purge=1 ;; --yes | -y) ASSUME_YES=1 ;; *) bad_use "unknown argument: $a" ;; esac; done
     [ -e "$CTL" ] || [ -e "$BIN" ] || [ -d "$ETC" ] || [ -d "$DATA" ] || die "there is no openfsd on this machine"
     ask_first "$(uninstall_text $purge)"
+    update_lock 60 || die "$UPDATE_BUSY"
+    held uninstall_go
+}
+uninstall_go() { # (with cmd_uninstall's left, data and purge)
     root_fn legacy_settle || die "a move from an older server is not finished; see above"
     if as_root test -f "$OLDD/parts"; then
         log "the older server this one replaced stays stopped, with its files where they are. To have it back, install openfsd again and run: openfsdctl legacy-rollback"
@@ -5764,8 +5919,9 @@ changes only what you change. HTTPS, firewall and service are put right too.
 @backup
 backup [FILE]
 Copy the database while the server runs, without FILE into
-/var/lib/openfsd/backups. It holds your users and their password hashes: keep
-copies on another machine, in a safe place.
+/var/lib/openfsd/backups. FILE can also be a folder, such as a USB drive's.
+It holds your users and their password hashes: keep copies on another machine,
+in a safe place.
 @backups
 backups
 The backups on this machine, newest first.
@@ -6317,7 +6473,8 @@ wiz_defaults() { # PUBLIC-IP
     [ "${W_HTTPS:-}" = caddy ] && W_DOMAIN=${W_DOMAIN:-$(conf_or DOMAIN "")}
     if [ -z "${W_WEB:-}" ]; then
         W_WEB=$(http_addr)
-        case $W_WEB in 127.0.0.1:*) [ "${W_HTTPS:-}" = caddy ] && W_WEB=:${W_WEB##*:} ;; '') W_WEB=:8000 ;; esac
+        # behind Caddy only this machine reaches it: that is not somebody's own choice, and goes with HTTPS
+        case $W_WEB in 127.0.0.1:*) if [ "${W_HTTPS:-}" = caddy ] || [ "$(conf_or HTTPS none)" = caddy ]; then W_WEB=:${W_WEB##*:}; fi ;; '') W_WEB=:8000 ;; esac
     fi
     W_V2=${W_V2:-$(env_or OPENFSD_V2_LISTEN 0.0.0.0:6810)}
     [ -n "${W_BACKUPS:-}" ] || case $(env_or OPENFSD_BACKUP_INTERVAL 6h) in off | 0) W_BACKUPS=0 ;; *) W_BACKUPS=1 ;; esac
@@ -6735,8 +6892,17 @@ wizard() {
 # SETUP_WHY says what went wrong. When an older server is replaced, everything that can go wrong is tried while it
 # still runs, and whatever goes wrong after that brings it back.
 setup_apply() {
+    local rc had=${UPD_LOCKED:-}
     run_dir
-    rm -f "$RUN/old-stopped" "$RUN/https-why" "$RUN/site-why" "$RUN/admin_pw"
+    rm -f "$RUN/old-stopped" "$RUN/https-why" "$RUN/https-none" "$RUN/site-why" "$RUN/admin_pw" "$RUN/now" "$RUN/ports-before" # of an earlier try
+    [ "${UI_ACTIVE:-0}" != 1 ] || busy "Starting$G_ELL"
+    update_lock 60 || { SETUP_WHY="$UPDATE_BUSY."; return 1; }
+    setup_steps
+    rc=$?
+    [ -n "$had" ] || update_unlock
+    return $rc
+}
+setup_steps() {
     trap 'exit 130' PIPE # so that the EXIT trap puts things back when nobody reads our output any more
     STOP_NOTE="Stopped."
     steps_reset
@@ -6768,6 +6934,7 @@ setup_apply() {
         rm -f "$RUN/setup-open"
         STOP_NOTE=''
         W_SIGN_PW=''
+        [ "$W_FIREWALL" != 1 ] || QUIET=1 sa_fw_close
         return 0
     fi
     setup_why
@@ -6787,7 +6954,7 @@ setup_why() {
 }
 
 # (root) What a setup changes, as it is now: put back by setup_undo when it does not come to its end.
-SETUP_FILES() { printf '%s\n' "$ENVF" "$CONF" "$DROPIN_DIR/20-low-ports.conf" "$ETC/node-name" "$CADDY_DIR/openfsd.caddy" "$CADDY_DIR/Caddyfile"; }
+SETUP_FILES() { printf '%s\n' "$ENVF" "$CONF" "$DROPIN_DIR/20-low-ports.conf" "$ETC/node-name" "$CADDY_DIR/openfsd.caddy" "$CADDY_DIR/Caddyfile" "$CADDY_DIR/Caddyfile.openfsdctl-orig"; }
 setup_keep() {
     local f n=0 d=$RUN/before
     rm -rf "$d" "$RUN/fw-new"
@@ -6796,7 +6963,10 @@ setup_keep() {
         n=$((n + 1))
         [ ! -f "$f" ] || cp -p "$f" "$d/$n" || return 1
     done < <(SETUP_FILES)
-    { systemctl is-active openfsd; systemctl is-enabled openfsd; } >"$d/state" 2>/dev/null
+    {
+        printf 'active=%s\nenabled=%s\n' "$(systemctl is-active openfsd)" "$(systemctl is-enabled openfsd)"
+        printf 'caddy=%s\ncaddy_active=%s\ncaddy_enabled=%s\n' "$(have caddy && echo 1)" "$(systemctl is-active caddy)" "$(systemctl is-enabled caddy)"
+    } >"$d/state" 2>/dev/null || return 1
     : >"$RUN/setup-open"
 }
 setup_undo() {
@@ -6807,23 +6977,30 @@ setup_undo() {
 setup_back() {
     local f n=0 d=$RUN/before low=0 caddy=0 env=0 p was
     trap '' INT TERM HUP PIPE # not to be cut short in turn
+    # first, while the settings still say which rules are ours
+    [ ! -f "$RUN/fw-new" ] || while IFS= read -r p; do fw_close "$p"; done <"$RUN/fw-new"
     while IFS= read -r f; do
         n=$((n + 1))
         if [ -f "$d/$n" ]; then cmp -s "$d/$n" "$f" && continue; put_file "$d/$n" "$f"
-        elif [ -f "$f" ]; then rm -f "$f"
-        else continue; fi
+        elif [ ! -f "$f" ]; then continue
+        elif [ "$f" = "$CADDY_DIR/Caddyfile" ] && [ -f "$f.openfsdctl-orig" ]; then mv -f "$f.openfsdctl-orig" "$f" # Caddy came with this setup: its own example
+        else rm -f "$f"; fi
         case $f in "$ENVF") env=1 ;; "$DROPIN_DIR"/*) low=1 ;; "$CADDY_DIR"/*) caddy=1 ;; esac
     done < <(SETUP_FILES)
-    [ ! -f "$RUN/fw-new" ] || while IFS= read -r p; do fw_close "$p"; done <"$RUN/fw-new"
-    [ $caddy = 0 ] || if [ -f "$CADDY_DIR/Caddyfile" ]; then systemctl reload-or-restart caddy; else systemctl disable --now caddy; fi 2>/dev/null
+    if [ $caddy = 1 ]; then
+        if [ "$(kv_get "$d/state" caddy_enabled)" = enabled ]; then systemctl enable caddy; else systemctl disable caddy; fi
+        if [ "$(kv_get "$d/state" caddy_active)" = active ]; then systemctl reload-or-restart caddy; else systemctl stop caddy; fi
+    fi >/dev/null 2>&1
+    # its package stays, and uninstall has to know whose it is
+    if [ -z "$(kv_get "$d/state" caddy)" ] && have caddy; then KV_MODE=0640 kv_set "$CONF" CADDY ours; fi
     [ "$HAS_SYSTEMD" = 1 ] || return 0
     [ $low = 0 ] || systemctl daemon-reload
-    if [ "$(sed -n 1p "$d/state")" = active ]; then
+    if [ "$(kv_get "$d/state" active)" = active ]; then
         if [ $((env + low)) != 0 ] || ! health; then svc restart 2>/dev/null; fi
         if wait_healthy 60; then was="The server runs as before, with the settings it had"; else was="The settings are as they were, but the server does not run: $HEALTH"; fi
     else
         svc stop 2>/dev/null
-        [ "$(sed -n 2p "$d/state")" = enabled ] || systemctl disable openfsd >/dev/null 2>&1
+        [ "$(kv_get "$d/state" enabled)" = enabled ] || systemctl disable openfsd >/dev/null 2>&1
         was="Everything is as it was before the setup; the server does not run yet"
     fi
     log "$was"
@@ -6952,9 +7129,10 @@ sa_settings() {
     [ -f "$ETC/node-name" ] || hostname -s | as_root tee "$ETC/node-name" >/dev/null
     return 0
 }
-sa_firewall() { # open what is needed now, close what this setup made needless
+sa_firewall() { cmd_firewall; } # what is needed now
+sa_fw_close() { # what this setup made needless: when nothing can go back any more
     local p
-    cmd_firewall
+    [ -f "$RUN/ports-before" ] || return 0
     while IFS= read -r p; do grep -qxF "$p" < <(fw_ports) || fw_close "$p"; done <"$RUN/ports-before"
     return 0
 }
@@ -8532,7 +8710,7 @@ scr_updates() {
         rollback)
             who_notices
             if ver_lt "$prev" "$cur"; then
-                ui_confirm "Go back to openfsd $prev?" "The server restarts. $R"$'\n\n'"openfsd $cur is not installed by itself again after this; you can still install it here." no "Go back" "Cancel" || continue
+                ui_confirm "Go back to openfsd $prev?" "The server restarts. $R"$'\n\n'"$(back_tells "$prev")"$'\n\n'"openfsd $cur is not installed by itself again after this; you can still install it here." no "Go back" "Cancel" || continue
             else
                 ui_confirm "Go to openfsd $prev again?" "The server restarts. $R" no "Go to $prev" "Cancel" || continue
             fi
@@ -8807,7 +8985,11 @@ ins_get_bundle() { # writes the bundle's path to $RUN/bundle; "none" to $RUN/why
         b=$(src_bundle "$I_SOURCE" "$RUN/openfsd-source.tar.gz" "$I_REF") || return 1
     else
         as_root install -d -m 0755 "$CACHE"
-        if [ -z "$tag" ]; then
+        if [ -z "$tag" ] && installed; then
+            ins_newer || return 1
+            [ ! -e "$RUN/keep" ] || return 0
+            tag=$REL_TAG
+        elif [ -z "$tag" ]; then
             rel_ask || { log "$REL_ERR"; return 1; }
             # the newest on this server's channel; before the first release,
             # the newest pre-release, then the newest development build
@@ -8827,8 +9009,24 @@ ins_get_bundle() { # writes the bundle's path to $RUN/bundle; "none" to $RUN/why
     fi
     printf '%s' "$b" >"$RUN/bundle"
 }
+# A server that is here only goes forward: not to an older release, to one it went back from, or to one that needs
+# another before it. The release to install is in REL_TAG; with nothing to go to, why not is in $RUN/keep.
+ins_newer() {
+    local cur
+    cur=$(bin_version)
+    rel_look "$cur" "${I_CHANNEL:-$(conf_or CHANNEL stable)}" 0
+    case $? in
+    0) ver_is_release "$cur" || REL_WHY="openfsd $cur was built from source, and stays. For a release in its place, add: --version $REL_TAG" ;;
+    1) # not well: its own files once more
+        if ! health && grep -q "^$cur"$'\t' < <(rel_list dev); then REL_TAG=$cur; else REL_TAG=''; fi ;;
+    *) log "$REL_WHY"; return 1 ;;
+    esac
+    [ -z "$REL_WHY" ] || log "$REL_WHY"
+    if [ -z "$REL_TAG" ] || ! ver_is_release "$cur"; then printf '%s\n' "$REL_WHY" >"$RUN/keep"; fi
+}
 ins_install() {
     local n
+    update_lock 60 || { log "$UPDATE_BUSY"; return 1; }
     root_fn legacy_settle || return 1
     legacy_scan
     # an older server in use here goes on starting at boot until it is replaced, also after legacy-rollback
@@ -8839,6 +9037,7 @@ ins_install() {
 }
 # A server that runs well gets the new version as an update: with a backup first, and back to the old one if it fails.
 ins_update() {
+    update_lock 60 || { log "$UPDATE_BUSY"; return 1; }
     root_fn legacy_settle || return 1
     UPDATE_FORCE=0 update_apply "$(cat "$RUN/bundle")"
 }
@@ -8993,6 +9192,7 @@ MSG
     step_add "Install the tools it needs (curl, jq)" ins_tools
     if [ -n "$I_SOURCE$I_REF" ]; then step_add "Build openfsd from source (${I_SOURCE:-$I_REF})" ins_get_bundle
     elif [ -n "$I_BUNDLE" ]; then step_add "Check the bundle $(basename "$I_BUNDLE")" ins_get_bundle
+    elif [ -z "$I_VERSION" ] && installed; then step_add "Look for a newer openfsd than $(bin_version)" ins_get_bundle
     else step_add "Download openfsd ${I_VERSION:-(latest release)} for $ARCH and check it" ins_get_bundle; fi
     if ! steps_run "Installing openfsd" "On $OS_NAME ($ARCH)."; then
         [ "$(cat "$RUN/why" 2>/dev/null)" = none ] && ! installed || ins_failed
@@ -9009,9 +9209,12 @@ MSG
     fi
     ins_hand_over "${given[@]}"
     steps_reset
-    if installed && [ "$nostart" = 0 ] && health; then
+    if [ -e "$RUN/keep" ]; then
+        [ "$UI_TTY" = 1 ] || log "$(cat "$RUN/keep")"
+        STOP_NOTE="Stopped. Nothing was changed."
+    elif installed && [ "$nostart" = 0 ] && health; then
         step_add "Back up and put the new version in place" ins_update
-        STOP_NOTE="Stopped in the middle of an update. To see how the server is: sudo openfsdctl status"
+        STOP_NOTE="Stopped after the update. How the server is: sudo openfsdctl status"
     else
         step_add "Install the server and its service" ins_install
         STOP_NOTE="Stopped in the middle of the installation. Run it again to finish it."
@@ -9020,7 +9223,7 @@ MSG
     INS_OPEN=1
     steps_run "Installing openfsd" "On $OS_NAME ($ARCH)." || { ui_stop; setup_why; die "the installation did not work out. $SETUP_WHY Run it again when the cause is fixed. (Details: $RUN_LOG)"; }
     INS_OPEN=0
-    if [ "$nostart" = 1 ]; then ui_stop; log "installed (not started)"; return 0; fi
+    if [ "$nostart" = 1 ]; then ui_stop; [ -e "$RUN/keep" ] || log "installed (not started)"; return 0; fi
 
     if [ "$UI_TTY" = 1 ]; then
         if is_set_up; then STOP_NOTE="Stopped. The settings were not changed."; else STOP_NOTE="Stopped. openfsd is installed, but not set up yet. To go on: sudo openfsdctl setup"; fi
@@ -9082,6 +9285,7 @@ cmd_migrate_legacy() { # [DATABASE]
     installed || die "install the new server first: openfsdctl install (it finds the older one by itself)"
     run_dir
     log_start
+    update_lock 60 || die "$UPDATE_BUSY"
     root_fn legacy_settle || die "see above; nothing new was started"
     legacy_scan
     if [ -n "${1:-}" ]; then
@@ -9142,6 +9346,7 @@ cmd_legacy_rollback() { # [--yes]
         exec 4>&-
         case $a in y* | Y*) ;; *) echo "Nothing was changed."; return 1 ;; esac
     fi
+    update_lock 60 || die "$UPDATE_BUSY"
     if root_fn legacy_unfinished; then root_fn legacy_settle; return; fi
     root_fn legacy_back || return 1
     log "the new server is stopped; its accounts and settings stay in $DATA. To move again: sudo openfsdctl install"
@@ -9605,6 +9810,9 @@ cli_installed() { # COMMAND
 }
 
 main() {
+    # what other programs have to read (Caddy, systemd) must not depend on who runs this; what is secret is given its
+    # own mode where it is written
+    umask 022
     ctl_consts
     sys_detect
     ui_locale
@@ -9615,7 +9823,7 @@ main() {
     W_MOVER=$$
     unset RUN NO_ROOT # ours, whatever the environment says: it is deleted at the end
     # a move from an older server that is cut short (Ctrl-C, a lost connection) brings that server back
-    trap 'ui_stop; log_clean; ins_clean; setup_undo; legacy_undo; run_clean' EXIT
+    trap 'ui_stop; log_clean; ins_clean; backup_clean; setup_undo; legacy_undo; run_clean' EXIT
     trap 'ui_stop; stop_note; exit 130' INT TERM HUP
     local cmd=${1:-} a
     CLI_CMD=''
@@ -9672,10 +9880,10 @@ main() {
         ;;
     cluster-key) cluster_pubkey ;;
     get) cmd_get "$@" ;;
-    set) cmd_set "$@" ;;
-    unset) cmd_unset "$@" ;;
-    list-add) cmd_list_edit add "$@" ;;
-    list-del) cmd_list_edit del "$@" ;;
+    set) held cmd_set "$@" ;;
+    unset) held cmd_unset "$@" ;;
+    list-add) held cmd_list_edit add "$@" ;;
+    list-del) held cmd_list_edit del "$@" ;;
     start) cmd_start "$@" ;;
     stop) cmd_stop "$@" ;;
     stop-disable) as_root systemctl disable --now openfsd ;;

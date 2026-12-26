@@ -1197,6 +1197,234 @@ wz_opts
 ) >"$together/wizard" 2>&1 || fail "the setup: $(cat "$together/wizard")"
 while read -r l; do fail "the setup: $l"; done <"$together/wizard"
 
+# ---- wizard: cut short, taken back, put aside --------------------------------------------
+# What changes a server is carried to its end, or taken back whole: with stand-ins for systemd, Caddy and the firewall
+# shellcheck disable=SC2030,SC2031,SC2034,SC2329 # used by the functions of install.sh
+lab() { # DIR: a machine of its own there
+    top=$1 ETC=$1/etc ENVF=$1/etc/openfsd.env CONF=$1/etc/openfsdctl.conf OLDD=$1/etc/old-server DATA=$1/data SHARE=$1/share CACHE=$1/cache
+    BIN=$1/bin/openfsd CTL=$1/bin/openfsdctl CADDY_DIR=$1/caddy DROPIN_DIR=$1/dropin UNIT=$1/unit RUN=$1/run LOGF=$1/log UPD_LOCK=$1/lock
+    SVC_USER=$(command id -un) QUIET=1 RUN_LOG='' HAS_SYSTEMD=0 REPO=example/openfsd ARCH=x86_64 UI_ACTIVE=0 HELD=0 TTY_DEV=$1/tty
+    mkdir -p "$ETC" "$DATA" "$SHARE" "$RUN" "$1/bin" "$CADDY_DIR" "$DROPIN_DIR"
+    is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
+    has() { case $1 in *"$2"*) ;; *) echo "$3: '$1' does not say '$2'" ;; esac; }
+    as_root() { "$@"; }
+    as_svc() { "$@"; }
+    root_fn() { "$@"; }
+    id() { echo 0; }
+    chown() { :; }
+    chgrp() { :; }
+    install() { case $1 in -d) mkdir -p "${@: -1}" ;; *) command install "$@" ;; esac; }
+    systemctl() { echo "$*" >>"$top/systemctl"; }
+    bin_version() { cat "${1:-$BIN}" 2>/dev/null; }
+    svc() { :; }
+    health() { wait_healthy; }
+    wait_healthy() { HEALTH=''; [ "$(cat "$BIN")" != "${BROKEN:-}" ] || HEALTH="it does not start: broken"; [ -z "$HEALTH" ]; }
+    ctl_install_file() { :; }
+    in_cluster() { return 1; }
+}
+cut=$together/cut
+{
+    declare -f lab
+    # shellcheck disable=SC2016
+    echo 'OPENFSDCTL_SOURCE_ONLY=1 . "$1"; ctl_consts; lab "$2"; QUIET=0'
+    # shellcheck disable=SC2016
+    echo 'wait_healthy() { : >"$top/waits"; sleep 0.4 || : >"$top/killed"; HEALTH=""; case $(cat "$BIN" "$ENVF") in *v2.2.0* | *PILOTS=7*) HEALTH="it does not start"; return 1 ;; esac; }
+        health() { :; }; cfg_begin() { cp "$ENVF" "$top/snap"; CFG_SNAP=$top/snap; }; pre_update_backup() { :; }
+        bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.2.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
+        bundle_install() { cp "$BIN" "$SHARE/openfsd.prev"; echo v2.1.0 >"$SHARE/openfsd.prev.version"; echo v2.2.0 >"$BIN"; }
+        trap "exit 130" INT TERM HUP
+        case $3 in update) update_apply x ;; *) held cmd_set OPENFSD_DEMO_PILOTS=7 ;; esac'
+} >"$cut"
+cut_short() { # update|set: every signal while it waits for the server; it must end with what was there before
+    (
+        lab "$together/cut-$1"
+        echo v2.1.0 >"$BIN"; chmod +x "$BIN"; echo OPENFSD_DEMO_PILOTS=5 >"$ENVF"
+        set -m # a process group of its own, as a terminal has it
+        bash "$cut" "$PWD/$S" "$top" "$1" >"$top/said" 2>&1 &
+        p=$!
+        set +m
+        for ((i = 0; i < 100; i++)); do [ -e "$top/waits" ] && break; sleep 0.05; done
+        for s in INT HUP TERM; do kill -$s -- -$p 2>/dev/null; sleep 0.1; done
+        wait $p
+        is "$?" 1 "$1, cut short: its status"
+        [ ! -e "$top/killed" ] || echo "$1: what it runs is killed"
+        is "$(cat "$BIN" "$ENVF" | paste -sd' ' -)" "v2.1.0 OPENFSD_DEMO_PILOTS=5" "$1, cut short: what is left"
+        case $(cat "$top/said") in *"does not work here"*"runs again"* | *"putting the old ones back"*) ;; *) echo "$1, cut short, does not say how it ended: $(cat "$top/said")" ;; esac
+        [ $can_int = 0 ] || [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" -lt 44 ] || has "$(cat "$top/tty")" "One moment: this goes on to its end" "Ctrl-C during $1"
+        [ "$1" = set ] || is "$(conf_or BAD_VERSIONS "")" v2.2.0 "an update that was cut short: the bad version"
+    ) >"$together/cut-$1.out" 2>&1
+}
+can_int=1; [ -z "$(trap -p INT)" ] || can_int=0 # ignored from the start, as in "check.sh &": nobody can catch it then
+set -m # else the shell itself ignores Ctrl-C for them
+cut_short update &
+cut1=$!
+cut_short set &
+cut2=$!
+set +m
+for f in set unset 'list_edit add'; do grep -q "held cmd_$f \"" "$S" || fail "Ctrl-C ends cmd_$f before the server is checked"; done
+(
+    lab "$together/whole"
+    shopt -s extglob
+    # held: the traps are as they were, the status comes through, and one inside another ends with the outer one
+    trap 'echo x' TERM # (INT may be ignored for all of this already, when it runs in the background)
+    f() { [ "$HELD" = 1 ] && held true && [ "$HELD" = 1 ] && [ "$(trap -p TERM)" = "trap -- '' SIGTERM" ] && return 4; }
+    held f; is "$?|$HELD|$(trap -p TERM)" "4|0|trap -- 'echo x' SIGTERM" "held"
+    trap - TERM
+
+    # a backup that fails leaves the one that is there; a folder gets a file with a name; only our own file goes
+    printf '%s\n' '#!/bin/sh' '[ "$4" ] || exit 9; echo half >"$4"; [ -z "$FAILS" ] || exit 1' 'if [ -s "$3-wal" ]; then cat "$3" "$3-wal"; else cat "$3"; fi >"$4"' >"$BIN"
+    chmod +x "$BIN"; echo live >"$DATA/openfsd.db"; echo OPENFSD_DB="$DATA/openfsd.db" >"$ENVF"; mkdir -p "$top/usb" "$DATA/backups"
+    for f in "$top/usb/nightly.db" "$DATA/backups/nightly.db"; do
+        echo good >"$f"
+        FAILS=1 cmd_backup "$f" 2>/dev/null && echo "a failed backup is called good"
+        is "$(cat "$f" 2>/dev/null)|$(ls -A "${f%/*}")" "good|nightly.db" "the backup from before, after one that failed"
+        (command() { [ "$1" != install ] || { echo half >"${@: -1}"; return 1; }; builtin command "$@"; }; mv() { return 1; }; cmd_backup "$f") 2>/dev/null && echo "a backup that could not be written is called good"
+        is "$(cat "$f" 2>/dev/null)|$(ls -A "${f%/*}")" "good|nightly.db" "the backup from before, with a full disk"
+        cmd_backup "$f"; is "$(cat "$f")|$(ls -A "${f%/*}")" "live|nightly.db" "a backup in the place of another"
+        rm "$f"
+    done
+    cmd_backup "$top/usb"; cmd_backup "$top/usb/"
+    case $(ls -A "$top/usb") in openfsd-20*.db*) ;; *) echo "a backup into a folder: $(ls -A "$top/usb")" ;; esac
+    for f in "$top/none/x.db" "$top/none/" /dev/null; do (cmd_backup "$f") 2>/dev/null && echo "a backup to $f"; done
+    [ -c /dev/null ] || echo "a backup takes the place of /dev/null"
+
+    # a database that was kept aside has its last changes in a -wal
+    db=$DATA/openfsd.db
+    echo kept >"$db.from-1"; echo its-wal >"$db.from-1-wal"
+    db_replace "$db" "$db.from-1" "$db.was"
+    is "$(paste -sd' ' "$db")|$(cat "$db.was")" "kept its-wal|live" "a database that was put aside, back in its place"
+    rm -f "$db".*
+
+    # back to a version that does not run, also not with the copy from before the update: the live data comes back
+    printf '%s\n' '#!/bin/sh' >"$BIN" # (its version is what is in it)
+    echo v2.2.0 >"$BIN"; echo v2.1.0 >"$SHARE/openfsd.prev"; chmod +x "$SHARE/openfsd.prev"; echo v2.1.0 >"$SHARE/openfsd.prev.version"
+    echo now >"$db"; echo now-wal >"$db-wal"; echo copy >"$DATA/backups/pre-update-v2.1.0-20260101-000000.db"; echo "$DATA/backups/pre-update-v2.1.0-20260101-000000.db" >"$SHARE/$PRE_UPDATE_FILE"
+    HAS_SYSTEMD=1
+    (
+        wait_healthy() { HEALTH=''; [ "$(cat "$BIN")" = v2.2.0 ] || HEALTH="it does not start: db: schema version 9 is newer than this binary (8)"; [ -z "$HEALTH" ]; }
+        rollback_try && echo "a rollback to a version that does not run is called good"
+        is "$(cat "$BIN")|$(cat "$db" "$db-wal" | paste -sd' ' -)|$(ls "$DATA")" "v2.2.0|now now-wal|backups"$'\n'"openfsd.db"$'\n'"openfsd.db-wal" "the database after a rollback that did not work"
+    )
+    HAS_SYSTEMD=0
+    stat() { now; }
+    has "$(back_tells v2.1.0)" "takes its place: accounts, passwords and settings that changed since then are not in it" "what a rollback can do to the accounts"
+    grep -q 'back_tells "$old"' < <(declare -f cmd_rollback) && grep -q 'back_tells "$prev"' < <(declare -f scr_updates) || echo "a rollback does not say what it can do to the accounts"
+
+    # an update whose files do not all fit: the program from before is back, and nothing half is left
+    echo v2.1.0 >"$BIN"; rm -f "$SHARE"/openfsd.prev*
+    (
+        pre_update_backup() { :; }; ensure_user() { :; }; note_not_ours() { :; }; places_taken() { false; }
+        bundle_unpack() { mkdir -p "$top/u/openfsd"; echo v2.2.0 >"$top/u/openfsd/openfsd"; echo "$top/u/openfsd"; }
+        ctl_install_file() { echo half >"$CTL.new"; return 1; }
+        QUIET=0
+        out=$(update_apply x 2>&1) && echo "half an update is called good"
+        has "$out" "openfsd v2.2.0 was not installed: its files could not be put in place (is the disk full?). This server stays on v2.1.0" "why an update was not installed"
+        is "$(cat "$BIN")|$(ls "$top/bin" "$SHARE" | grep -c 'new\|prev')" "v2.1.0|0" "the program after half an update"
+    )
+
+    # the installer on a server that is newer than its channel, or went back from what is there
+    installed() { :; }
+    ch() { REL_JSON_AT='' REL_JSON_CACHE=$(rels "$@"); }
+    newer() { rm -f "$RUN/keep" "$RUN/bundle"; I_BUNDLE='' I_SOURCE='' I_REF='' I_VERSION='' I_CHANNEL=''; ins_get_bundle >/dev/null 2>&1; printf '%s|%s|%s' $? "$(cat "$RUN/bundle" 2>/dev/null)" "$(cut -c1-60 "$RUN/keep" 2>/dev/null)"; }
+    (
+        as_root() { case $1 in bash) printf %s "${3##* }" ;; *) "$@" ;; esac; } # where it would download to
+        echo v2.1.0-rc.1 >"$BIN"; : >"$CONF"
+        ch v2.0.0; is "$(newer)" "0||openfsd v2.1.0-rc.1 is newer than every release on the chann" "the installer does not go back to an older release"
+        ch v2.0.0 v2.1.0; is "$(newer)" "0|$CACHE/v2.1.0|" "the installer on a server with an older version"
+        echo BAD_VERSIONS=v2.1.0 >"$CONF"; case $(newer) in "0||openfsd v2.1.0 is out, but this server went back"*) ;; *) echo "the installer brings a version this server went back from: $(newer)" ;; esac
+        echo source-beta >"$BIN"; case $(newer) in "0||openfsd source-beta was built from source, and stays"*) ;; *) echo "the installer over a build from source: $(newer)" ;; esac
+        echo v2.0.0 >"$BIN"; BROKEN=v2.0.0; ch v2.0.0; is "$(newer)" "0|$CACHE/v2.0.0|" "the installer on a server that does not start puts its version in place again"
+    )
+    BROKEN='' && echo v2.1.0 >"$BIN"
+
+    # Caddy: settings it does not accept leave the operator's file alone
+    HAS_SYSTEMD=1
+    caddy() { printf '%s\n' '{"level":"info"}' 'Error: ambiguous site definition: fsd.example.org' >&2; return "$NO"; }
+    systemctl() { echo "$*" >>"$top/systemctl"; case $* in 'is-enabled '*) echo "$EN" ;; 'is-active caddy') echo "$AC" ;; esac; }
+    printf 'fsd.example.org {\n}\n' >"$CADDY_DIR/Caddyfile"
+    EN=enabled AC=active NO=1
+    caddy_setup fsd.example.org 8000 >/dev/null && echo "settings that Caddy does not accept are called good"
+    is "$(paste -sd' ' "$CADDY_DIR/Caddyfile")|$(ls "$CADDY_DIR")" "fsd.example.org { }|Caddyfile" "Caddy's settings after it refused ours"
+    has "$HTTPS_WHY" "(ambiguous site definition: fsd.example.org). That file is as it was" "why Caddy refuses"
+    # HTTPS switched off, and that undone: Caddy starts at boot again, and we still know that it is ours
+    echo "import $CADDY_DIR/openfsd.caddy" >"$CADDY_DIR/Caddyfile"; echo site >"$CADDY_DIR/openfsd.caddy"; printf '%s\n' HTTPS=caddy CADDY=ours >"$CONF"
+    : >"$top/systemctl"
+    setup_keep; caddy_remove; : >"$top/systemctl"; setup_undo
+    is "$(ls "$CADDY_DIR" | paste -sd' ' -)|$(grep caddy "$top/systemctl" | paste -sd'|' -)" "Caddyfile openfsd.caddy|enable caddy|reload-or-restart caddy" "HTTPS switched off, and undone"
+    # HTTPS set up the first time, which installs Caddy, and that undone
+    rm -f "$CADDY_DIR"/*; : >"$CONF"; EN='' AC=inactive NO=0
+    (
+        have() { [ "$1" != caddy ] || [ -e "$top/caddy-is-here" ]; }
+        caddy_install() { : >"$top/caddy-is-here"; printf ':80 {\n root * /usr/share/caddy\n}\n' >"$CADDY_DIR/Caddyfile"; }
+        setup_keep; caddy_setup fsd.example.org 8000 >/dev/null || echo "Caddy is not set up: $HTTPS_WHY"
+        : >"$top/systemctl"; setup_undo
+    )
+    is "$(ls "$CADDY_DIR")|$(sed -n 1p "$CADDY_DIR/Caddyfile")|$(cat "$CONF")|$(grep caddy "$top/systemctl" | paste -sd'|' -)" "Caddyfile|:80 {|CADDY=ours|disable caddy|stop caddy" "HTTPS set up, and undone"
+    HAS_SYSTEMD=0
+
+    # the firewall: closed is only what a finished setup made needless; what a failed one opened is closed again
+    firewall-cmd() {
+        local a l=$top/fw
+        for a in "$@"; do case $a in
+            --query-port=*) grep -qxF -- "${a#*=}" "$l"; return ;;
+            --add-port=*) echo "${a#*=}" >>"$l" ;;
+            --remove-port=*) grep -vxF -- "${a#*=}" "$l" >"$l.n"; mv "$l.n" "$l" ;;
+            esac; done
+    }
+    fw_kind() { echo firewalld; }
+    open() { sort "$top/fw" | paste -sd' ' -; }
+    fw_now() { printf '%s\n' 6810/udp 8000/tcp >"$top/fw"; printf '%s\n' FIREWALL_PORTS=6810/udp,8000/tcp >"$CONF"; echo OPENFSD_HTTP_ADDR=:8000 >"$ENVF"; }
+    fw_now; setup_keep
+    fw_ports >"$RUN/ports-before"; echo OPENFSD_HTTP_ADDR=:8080 >"$ENVF"
+    sa_firewall >/dev/null; is "$(open)" "6810/udp 8000/tcp 8080/tcp" "the firewall before a setup is through"
+    setup_undo; is "$(open)|$(cat "$CONF")" "6810/udp 8000/tcp|FIREWALL_PORTS=6810/udp,8000/tcp" "the firewall after a setup that failed"
+    echo OPENFSD_HTTP_ADDR=:8080 >"$ENVF"; sa_firewall >/dev/null; sa_fw_close; is "$(open)|$(cat "$CONF")" "6810/udp 8080/tcp|FIREWALL_PORTS=6810/udp,8080/tcp" "the firewall after a setup that worked"
+    # the same in a move from an older server
+    fw_now; mkdir -p "$OLDD"; printf 'stamp\t1\n' >"$OLDD/parts"; : >"$RUN/old-stopped"
+    keep_files "$ENVF" "$CONF"; echo OPENFSD_HTTP_ADDR=:8085 >"$ENVF"; sa_firewall >/dev/null
+    is "$(open)" "6810/udp 8000/tcp 8085/tcp" "the firewall in a move"
+    (legacy_undo) >/dev/null 2>&1; is "$(open)|$(cat "$CONF" "$ENVF" | paste -sd' ' -)" "6810/udp 8000/tcp|FIREWALL_PORTS=6810/udp,8000/tcp OPENFSD_HTTP_ADDR=:8000" "the firewall after a move that failed"
+    fw_kind() { echo none; }
+
+    # a setup: nothing of an earlier try counts, needless ports go at its very end, and it does not run beside an update
+    (
+        steps_run() { ls "$RUN"; : >"$RUN/ports-before"; return "$NO"; }
+        setup_keep() { :; }; setup_why() { :; }; setup_undo() { :; }; sa_fw_close() { echo closes; }; hostname() { echo x; }
+        W_MIGRATE='' W_HTTPS=none W_FIREWALL=1 W_ASK_PW=0 NO=0
+        for f in https-none https-why site-why ports-before now; do : >"$RUN/$f"; done
+        is "$(setup_apply | grep -xE 'https-none|https-why|site-why|ports-before|now|closes' | paste -sd' ' -)" closes "a setup after another one"
+        NO=1; is "$(setup_apply | grep -x closes)" "" "ports are closed by a setup that failed"
+        if have flock; then
+            (flock 8; : >"$top/has-it"; sleep 3) 8>"$UPD_LOCK" & p=$!
+            for ((i = 0; i < 40; i++)); do [ -e "$top/has-it" ] && break; sleep 0.05; done
+            update_lock 1 && echo "two updates at a time"
+            update_lock() { return 1; }
+            setup_apply && echo "a setup during an update"
+            is "$SETUP_WHY" "$UPDATE_BUSY." "why a setup does not start"
+            pkill -P $p 2>/dev/null; kill $p 2>/dev/null
+        fi
+    )
+    for f in cmd_restore cmd_uninstall setup_apply ins_install ins_update cmd_migrate_legacy cmd_legacy_rollback; do grep -q 'update_lock 60' < <(declare -f $f) || echo "$f runs beside an update"; done
+    is "$(update_lock 1 && update_unlock && update_lock 1 && echo "$UPD_LOCKED")" "$(have flock && echo 1)" "the lock, twice"
+
+    # HTTPS switched off: the website is for everybody again, not for a Caddy that is gone
+    web() { for v in "${!W_@}"; do unset "$v"; done; W_HTTPS=$1; wiz_defaults 203.0.113.10; echo "$W_WEB"; }
+    printf '%s\n' OPENFSD_HTTP_ADDR=127.0.0.1:8001 OPENFSD_V2_PUBLIC_HOST=fsd.example.org >"$ENVF"; echo HTTPS=caddy >"$CONF"
+    hostname() { echo x; }
+    is "$(web none)" :8001 "the website without the HTTPS it had"
+    echo HTTPS=none >"$CONF"; is "$(web none)" 127.0.0.1:8001 "a website behind the operator's own web server"
+
+    # /tmp in which no program can run
+    PROG_TMP=$top/elsewhere; mkdir "$PROG_TMP"
+    f=$(prog_dir x); case $f in "$RUN/x.$$."*) ;; *) echo "programs run from $f" ;; esac
+    f=$(chmod() { case $2 in "$RUN"/*) command chmod 0600 "$2" ;; *) command chmod "$@" ;; esac; }; prog_dir x); case $f in "$PROG_TMP/x.$$."*) ;; *) echo "where /tmp is noexec, programs run from '$f'" ;; esac
+    is "$(ls "$RUN" | grep -c '^x')" 1 "folders for programs that are left"
+) >"$together/whole.out" 2>&1
+wait $cut1 $cut2
+for f in whole cut-update cut-set; do while IFS= read -r l; do fail "what must not be cut in half: $l"; done <"$together/$f.out"; done
+t_eq "$(umask 077; bash -c 'OPENFSDCTL_SOURCE_ONLY=1 . "$1"; run_dir() { :; }; main --version >/dev/null; umask' bash "$S")" 0022 "the rights of new files, whoever runs it"
+grep -nE 'mapfile (-[a-z]+ )*-d|\$\{[a-z_]+@[A-Z]\}|wait -[np]|EPOCHSECONDS' "$S" && fail "needs a newer bash than 4.2"
+
 # ---- working files: secrets among them, so nothing stays --------------------------------
 (
     mine=$(mktemp -d) && echo keep >"$mine/file" || exit 1
@@ -1230,7 +1458,7 @@ grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not d
 (
     net=$together/net
     mkdir "$net"
-    QUIET=1 RUN_LOG='' LOGF=/dev/null RUN=$net HAS_SYSTEMD=1 ENVF=$net/env CONF=$net/conf ETC=$net FLEET=$net/fleet.conf
+    QUIET=1 RUN_LOG=$net/log LOGF=/dev/null RUN=$net HAS_SYSTEMD=1 ENVF=$net/env CONF=$net/conf ETC=$net FLEET=$net/fleet.conf
     CACHE=$net/cache XDG_CACHE_HOME=$net/cache HOME=$net OPENFSD_SSH_KEY=''
     as_root() { "$@"; }
     is() { [ "$1" = "$2" ] || echo "$3: got '$1', want '$2'"; }
