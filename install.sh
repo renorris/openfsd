@@ -5299,7 +5299,7 @@ fs_list_drop() { # NAME KEY: off the list; a core server that was off hears from
 }
 
 # shared_from NODE TARGET: what TARGET changes to have the settings of the network, as NODE has them, in place of its own
-# -> SHARED. Not the demo traffic: one server flies it.
+# -> SHARED. Not the demo traffic and the sweatbox: one server flies them, and an edge does not start with them.
 shared_from() {
     local k v
     node_ssh "$1" "cat $ENVF" >"$RUN/env.network" 2>/dev/null </dev/null || return 1
@@ -5307,7 +5307,7 @@ shared_from() {
     SHARED=()
     while IFS='|' read -r k _; do
         case $k in
-        OPENFSD_DEMO_PILOTS | OPENFSD_DEMO_CENTER) v='' ;; # what it flew when it was a server of its own
+        OPENFSD_DEMO_PILOTS | OPENFSD_DEMO_CENTER | OPENFSD_SWEATBOX) v='' ;; # what it flew when it was a server of its own
         *) setting_shared "$k" || continue; v=$(kv_get "$RUN/env.network" "$k") ;;
         esac
         [ "$v" != "$(kv_get "$RUN/env.new" "$k")" ] || continue
@@ -11363,6 +11363,8 @@ cmd_fleet_set() { # NAME=VALUE... [SERVER...] [--stdin] [--yes]
         case $k:$(fleet_field "${FLEET_ONLY[0]:-/}" 3) in
         OPENFSD_DEMO_PILOTS:edge | OPENFSD_DEMO_PILOTS:relay | OPENFSD_DEMO_PILOTS:witness | OPENFSD_DEMO_PILOTS:core)
             [ "${kv#*=}" = 0 ] || [ -z "${kv#*=}" ] || wrong "${FLEET_ONLY[0]} has the role $(fleet_field "${FLEET_ONLY[0]}" 3), and demo traffic flies only on a core server that takes clients: $(fleet_nodes | awk -F'\t' '$3=="all"{print $1}' | paste -sd, - | sed 's/,/, /g')" ;;
+        OPENFSD_SWEATBOX:edge | OPENFSD_SWEATBOX:relay | OPENFSD_SWEATBOX:witness | OPENFSD_SWEATBOX:core)
+            [ "${kv#*=}" != on ] || wrong "${FLEET_ONLY[0]} has the role $(fleet_field "${FLEET_ONLY[0]}" 3), and the sweatbox runs only on a core server that takes clients: $(fleet_nodes | awk -F'\t' '$3=="all"{print $1}' | paste -sd, - | sed 's/,/, /g')" ;;
         esac
     done
     fleet_newest || return 1
@@ -11376,7 +11378,7 @@ setting_shared() { # KEY
     case $1 in
     OPENFSD_V2_PUBLIC_HOST | OPENFSD_V2_LISTEN | OPENFSD_HTTP_ADDR | OPENFSD_FSD_LEGACY | OPENFSD_FSD_ADDR | OPENFSD_TRUSTED_PROXY | \
         OPENFSD_DB | OPENFSD_STORE | OPENFSD_V2_KEY | OPENFSD_LOG_FILE | OPENFSD_BACKUP_DIR | OPENFSD_FSD_WRITE_THREADS) return 1 ;;
-    OPENFSD_DEMO_PILOTS | OPENFSD_DEMO_CENTER) return 1 ;; # each flies its own, and an edge does not start with it
+    OPENFSD_DEMO_PILOTS | OPENFSD_DEMO_CENTER | OPENFSD_SWEATBOX) return 1 ;; # each flies its own, and an edge does not start with it
     esac
     [ "$(cat_field "$1" 2)" != - ]
 }

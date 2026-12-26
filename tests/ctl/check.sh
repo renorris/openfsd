@@ -338,14 +338,14 @@ validate OPENFSD_FSD_LEGACY off >/dev/null || fail "validate addrs off"
 validate OPENFSD_BACKUP_INTERVAL 6h >/dev/null || fail "validate dur"
 validate OPENFSD_RELAY_POLICY sometimes >/dev/null && fail "validate enum rejects"
 # what the server refuses is refused before it is written: each wrong value costs everyone a restart to find out
-for kv in OPENFSD_DEMO_PILOTS=5000 OPENFSD_DEMO_CENTER=Dublin OPENFSD_DEMO_CENTER=91,0 OPENFSD_P2P_RANGE_NM=abc OPENFSD_P2P_RANGE_NM=0.1 \
+for kv in OPENFSD_SWEATBOX=maybe OPENFSD_SWEATBOX_MIN_RATING=0 OPENFSD_SWEATBOX_SESSIONS=65 OPENFSD_DEMO_PILOTS=5000 OPENFSD_DEMO_CENTER=Dublin OPENFSD_DEMO_CENTER=91,0 OPENFSD_P2P_RANGE_NM=abc OPENFSD_P2P_RANGE_NM=0.1 \
     OPENFSD_P2P_PEERS=17 OPENFSD_HTTP_ADDR=x:99999 OPENFSD_HTTP_ADDR=off OPENFSD_HTTP_ADDR=8000 OPENFSD_BACKUP_INTERVAL='5 potatoes' \
     OPENFSD_BACKUP_INTERVAL=30s OPENFSD_FSD_IDLE_TIMEOUT=2d OPENFSD_FLIGHT_PLAN_RELINK=off OPENFSD_V2_PUBLIC_HOST='http://x y/' \
     OPENFSD_V2_PUBLIC_HOST=fsd.example.org:6810 OPENFSD_V2_PUBLIC_HOST=10.0.0.300 OPENFSD_TRUSTED_PROXY=proxy OPENFSD_METAR_URL=https://x/ \
     OPENFSD_BACKUP_KEEP=0 $'OPENFSD_REGION=a\nb'; do
     validate "${kv%%=*}" "${kv#*=}" >/dev/null && fail "validate takes $kv"
 done
-for kv in OPENFSD_DEMO_PILOTS=1000 OPENFSD_DEMO_CENTER=53.42,-6.27 OPENFSD_P2P_RANGE_NM=0.5 OPENFSD_HTTP_ADDR=127.0.0.1:8000 'OPENFSD_HTTP_ADDR=[::1]:8000' \
+for kv in OPENFSD_SWEATBOX=on OPENFSD_SWEATBOX_MIN_RATING=12 OPENFSD_SWEATBOX_MIN_RATING= OPENFSD_DEMO_PILOTS=1000 OPENFSD_DEMO_CENTER=53.42,-6.27 OPENFSD_P2P_RANGE_NM=0.5 OPENFSD_HTTP_ADDR=127.0.0.1:8000 'OPENFSD_HTTP_ADDR=[::1]:8000' \
     OPENFSD_BACKUP_INTERVAL=off OPENFSD_FSD_IDLE_TIMEOUT=90s OPENFSD_FLIGHT_PLAN_RELINK=2d OPENFSD_V2_PUBLIC_HOST=fsd.example.org \
     OPENFSD_V2_PUBLIC_HOST=2001:db8::1 OPENFSD_V2_PUBLIC_HOST=localhost OPENFSD_TRUSTED_PROXY=127.0.0.1 OPENFSD_V2_LISTEN=off \
     'OPENFSD_METAR_URL=https://x/{station}' OPENFSD_DEMO_PILOTS= OPENFSD_CLUSTER_SPARE_AFTER=off; do
@@ -581,6 +581,9 @@ while IFS= read -r l; do fail "commands: $l"; done <"$together/help"
     bad "belongs to each server alone" cmd_fleet set demo_pilots=5
     bad "dub has the role core, and demo traffic flies only on" cmd_fleet set demo_pilots=5 dub
     t_is "$(cmd_fleet set demo_pilots=0 dub)" "DID fleet_set_all OPENFSD_DEMO_PILOTS=0" "no demo traffic on one server"
+    bad "belongs to each server alone" cmd_fleet set sweatbox=on
+    bad "dub has the role core, and the sweatbox runs only on" cmd_fleet set sweatbox=on dub
+    t_is "$(cmd_fleet set sweatbox=off dub)" "DID fleet_set_all OPENFSD_SWEATBOX=off" "no sweatbox on one server"
     fleet_has_cluster() { :; }; target_look() { :; }
     vets=''; fleet_vet() { VET_NO='' VET_ASK=$vets; }
     t_is "$(cmd_fleet add root@h2 --name b --role voter --cluster-addr 10.0.0.2:7100 --host h2 2>/dev/null | grep fleet_add)" "DID fleet_add root@h2 b voter h2  10.0.0.2:7100" "fleet add"
@@ -2155,8 +2158,8 @@ openfsd.env" "what is left of another group"; [ ! -e "$DATA/cluster" ] || echo "
     rm -f "$net"/n.*; is "$(fs_add_undo root@n n edge "" "")" "n was not added, and nothing was changed." "nothing done yet"
     # settings of the network for a new server; what it had of its own goes, and the demo traffic is not doubled
     node_ssh() { printf 'OPENFSD_V2_MAX_PER_IP=9\nOPENFSD_DEMO_PILOTS=20\nOPENFSD_METRICS_TOKEN=secret\nOPENFSD_V2_PUBLIC_HOST=a\n'; }
-    printf 'OPENFSD_DEMO_PILOTS=5\nOPENFSD_P2P=on\nOPENFSD_V2_PUBLIC_HOST=n\n' >"$net/env-there"
-    takes_stdin() { :; }; shared_from a root@n; is "$(printf '%s\n' "${SHARED[@]}" | sort | paste -sd' ' -)" "OPENFSD_DEMO_PILOTS= OPENFSD_METRICS_TOKEN=secret OPENFSD_P2P= OPENFSD_V2_MAX_PER_IP=9" "the settings of the network"
+    printf 'OPENFSD_DEMO_PILOTS=5\nOPENFSD_SWEATBOX=on\nOPENFSD_P2P=on\nOPENFSD_V2_PUBLIC_HOST=n\n' >"$net/env-there"
+    takes_stdin() { :; }; shared_from a root@n; is "$(printf '%s\n' "${SHARED[@]}" | sort | paste -sd' ' -)" "OPENFSD_DEMO_PILOTS= OPENFSD_METRICS_TOKEN=secret OPENFSD_P2P= OPENFSD_SWEATBOX= OPENFSD_V2_MAX_PER_IP=9" "the settings of the network"
     rm -f "$net/unsent"; takes_stdin() { return 1; }; shared_from a root@n; ROLL_SAID=ok; said_missing; has "$ROLL_SAID" "ok Not copied to it: metrics_token." "a secret that a new server did not get"; rm -f "$net/unsent" "$net/left"; case " ${SHARED[*]}" in *secret*) echo "a secret is copied to an older openfsdctl" ;; esac
     unset -f takes_stdin; eval "$(sed -n '/^takes_stdin() {/,/^}/p' install.sh)"
     # a value goes through standard input, never as an argument; an older openfsdctl gets no secret at all
