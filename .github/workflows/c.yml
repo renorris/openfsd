@@ -38,6 +38,19 @@ jobs:
       # the overview page's script; the runners have node
       - run: make web-check
 
+  # locale/ against the code: every text is used and none is written in the
+  # code. And the tests in a made-up language, which find what only works in
+  # English (locale/README.md).
+  texts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make text-check
+      - run: make -j"$(nproc)" PSEUDO=1 BUILD=build/pseudo BIN=build/pseudo/openfsd test
+
   # install.sh (openfsdctl) against this tree: every server setting, API
   # path and log line it relies on still exists (AGENTS.md).
   ctl-check:
@@ -184,7 +197,7 @@ jobs:
   # tag a commit that changes a workflow and is no branch's head any more.
   newest:
     if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'beta')
-    needs: [linux, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, adapter-packages, upgrade]
+    needs: [linux, texts, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, adapter-packages, upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
