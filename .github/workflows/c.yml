@@ -32,10 +32,24 @@ jobs:
           persist-credentials: false
       - run: make CC=${{ matrix.cc }}
       - run: make CC=${{ matrix.cc }} test
-      - run: make CC=${{ matrix.cc }} asan
       - run: make hygiene
       # the overview page's script; the runners have node
       - run: make web-check
+
+  # The same tests with AddressSanitizer and UBSan take more than twice as
+  # long, so they run beside the others and not after them.
+  linux-asan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make CC=${{ matrix.cc }} asan
 
   # install.sh (openfsdctl) against this tree: every server setting, API
   # path and log line it relies on still exists (AGENTS.md).
@@ -183,7 +197,7 @@ jobs:
   # tag a commit that changes a workflow and is no branch's head any more.
   newest:
     if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'beta')
-    needs: [linux, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, adapter-packages, upgrade]
+    needs: [linux, linux-asan, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, adapter-packages, upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
