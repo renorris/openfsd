@@ -2,15 +2,15 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The part of macOS' frameworks that the openfsd client uses (GLFW's Cocoa
- * files, src/gui/platform.c and backend_glfw.c), declared in our own words, so
- * that the client can be built on a computer without Apple's SDK
+ * files, miniaudio, src/gui/platform.c and backend_glfw.c), declared in our own
+ * words, so that the client can be built on a computer without Apple's SDK
  * (tools/macos/build.sh). It is not a copy of Apple's headers and has nothing
  * that the client does not use. The headers beside it, with the names the code
  * includes, all come here.
  *
  * tools/macos/check.sh compares it with the real SDK, on a Mac: the code that
  * uses it has to compile to the same instructions with either. Run it after
- * every change here and after an update of GLFW. */
+ * every change here and after an update of GLFW or miniaudio. */
 #ifndef OPENFSD_APPLE_H
 #define OPENFSD_APPLE_H
 
@@ -328,6 +328,158 @@ enum {
 enum {
     kHIDUsage_Sim_Rudder = 0xba, kHIDUsage_Sim_Throttle = 0xbb, kHIDUsage_Sim_Accelerator = 0xc4,
     kHIDUsage_Sim_Brake = 0xc5, kHIDUsage_Sim_Steering = 0xc8
+};
+
+/* ---- CoreAudio, AudioToolbox: sound (third_party/miniaudio) ----
+ * Types and numbers only: miniaudio finds the functions at run time. */
+
+typedef float Float32;
+typedef double Float64;
+typedef UInt32 AudioObjectID, AudioObjectPropertySelector, AudioObjectPropertyScope, AudioObjectPropertyElement;
+typedef struct AudioObjectPropertyAddress {
+    AudioObjectPropertySelector mSelector;
+    AudioObjectPropertyScope mScope;
+    AudioObjectPropertyElement mElement;
+} AudioObjectPropertyAddress;
+typedef OSStatus (*AudioObjectPropertyListenerProc)(AudioObjectID o, UInt32 n, const AudioObjectPropertyAddress *changed,
+                                                    void *ref);
+enum { kAudioObjectSystemObject = 1, kAudioObjectPropertyElementMain = 0 };
+enum {
+    kAudioObjectPropertyScopeGlobal = 0x676c6f62, /* 'glob' */
+    kAudioObjectPropertyScopeInput = 0x696e7074, /* 'inpt' */
+    kAudioObjectPropertyScopeOutput = 0x6f757470 /* 'outp' */
+};
+enum {
+    kAudioHardwarePropertyDevices = 0x64657623, /* 'dev#' */
+    kAudioHardwarePropertyDefaultInputDevice = 0x64496e20, /* 'dIn ' */
+    kAudioHardwarePropertyDefaultOutputDevice = 0x644f7574, /* 'dOut' */
+    kAudioDevicePropertyDeviceUID = 0x75696420, /* 'uid ' */
+    kAudioDevicePropertyDeviceNameCFString = 0x6c6e616d, /* 'lnam' */
+    kAudioDevicePropertyStreamConfiguration = 0x736c6179, /* 'slay' */
+    kAudioDevicePropertyPreferredChannelLayout = 0x73726e64, /* 'srnd' */
+    kAudioDevicePropertyNominalSampleRate = 0x6e737274, /* 'nsrt' */
+    kAudioDevicePropertyAvailableNominalSampleRates = 0x6e737223, /* 'nsr#' */
+    kAudioDevicePropertyBufferFrameSize = 0x6673697a, /* 'fsiz' */
+    kAudioDevicePropertyBufferFrameSizeRange = 0x66737a23, /* 'fsz#' */
+    kAudioStreamPropertyAvailableVirtualFormats = 0x73666d61 /* 'sfma' */
+};
+enum {
+    kAudioHardwareNotRunningError = 0x73746f70, /* 'stop' */
+    kAudioHardwareUnspecifiedError = 0x77686174, /* 'what' */
+    kAudioHardwareUnknownPropertyError = 0x77686f3f, /* 'who?' */
+    kAudioHardwareBadPropertySizeError = 0x2173697a, /* '!siz' */
+    kAudioHardwareIllegalOperationError = 0x6e6f7065, /* 'nope' */
+    kAudioHardwareBadObjectError = 0x216f626a, /* '!obj' */
+    kAudioHardwareBadDeviceError = 0x21646576, /* '!dev' */
+    kAudioHardwareBadStreamError = 0x21737472, /* '!str' */
+    kAudioHardwareUnsupportedOperationError = 0x756e6f70, /* 'unop' */
+    kAudioDeviceUnsupportedFormatError = 0x21646174, /* '!dat' */
+    kAudioDevicePermissionsError = 0x21686f67 /* '!hog' */
+};
+
+typedef struct AudioValueRange {
+    Float64 mMinimum, mMaximum;
+} AudioValueRange;
+typedef struct AudioStreamBasicDescription {
+    Float64 mSampleRate;
+    UInt32 mFormatID, mFormatFlags, mBytesPerPacket, mFramesPerPacket, mBytesPerFrame, mChannelsPerFrame;
+    UInt32 mBitsPerChannel, mReserved;
+} AudioStreamBasicDescription;
+typedef struct AudioStreamRangedDescription {
+    AudioStreamBasicDescription mFormat;
+    AudioValueRange mSampleRateRange;
+} AudioStreamRangedDescription;
+enum { kAudioFormatLinearPCM = 0x6c70636d /* 'lpcm' */ };
+enum {
+    kLinearPCMFormatFlagIsFloat = 1, kAudioFormatFlagIsBigEndian = 2, kLinearPCMFormatFlagIsSignedInteger = 4,
+    kLinearPCMFormatFlagIsAlignedHigh = 0x10, kAudioFormatFlagIsNonInterleaved = 0x20
+};
+typedef struct AudioBuffer {
+    UInt32 mNumberChannels, mDataByteSize;
+    void *mData;
+} AudioBuffer;
+typedef struct AudioBufferList {
+    UInt32 mNumberBuffers;
+    AudioBuffer mBuffers[1]; /* as many as it says */
+} AudioBufferList;
+
+typedef UInt32 AudioChannelLabel, AudioChannelLayoutTag;
+typedef struct AudioChannelDescription {
+    AudioChannelLabel mChannelLabel;
+    UInt32 mChannelFlags;
+    Float32 mCoordinates[3];
+} AudioChannelDescription;
+typedef struct AudioChannelLayout {
+    AudioChannelLayoutTag mChannelLayoutTag;
+    UInt32 mChannelBitmap, mNumberChannelDescriptions;
+    AudioChannelDescription mChannelDescriptions[1]; /* as many as it says */
+} AudioChannelLayout;
+#define AudioChannelLayoutTag_GetNumberOfChannels(tag) ((UInt32)(tag) & 0xffffu)
+enum {
+    kAudioChannelLayoutTag_UseChannelDescriptions = 0x0, kAudioChannelLayoutTag_UseChannelBitmap = 0x10000,
+    kAudioChannelLayoutTag_Mono = 0x640001, kAudioChannelLayoutTag_Stereo = 0x650002,
+    kAudioChannelLayoutTag_StereoHeadphones = 0x660002, kAudioChannelLayoutTag_MatrixStereo = 0x670002,
+    kAudioChannelLayoutTag_MidSide = 0x680002, kAudioChannelLayoutTag_XY = 0x690002,
+    kAudioChannelLayoutTag_Binaural = 0x6a0002, kAudioChannelLayoutTag_Ambisonic_B_Format = 0x6b0004,
+    kAudioChannelLayoutTag_Quadraphonic = 0x6c0004, kAudioChannelLayoutTag_Pentagonal = 0x6d0005,
+    kAudioChannelLayoutTag_Hexagonal = 0x6e0006, kAudioChannelLayoutTag_Octagonal = 0x6f0008
+};
+enum {
+    kAudioChannelLabel_Unknown = 0xffffffff, kAudioChannelLabel_Unused = 0, kAudioChannelLabel_UseCoordinates = 100,
+    kAudioChannelLabel_Left = 1, kAudioChannelLabel_Right = 2, kAudioChannelLabel_Center = 3,
+    kAudioChannelLabel_LFEScreen = 4, kAudioChannelLabel_LeftSurround = 5, kAudioChannelLabel_RightSurround = 6,
+    kAudioChannelLabel_LeftCenter = 7, kAudioChannelLabel_RightCenter = 8, kAudioChannelLabel_CenterSurround = 9,
+    kAudioChannelLabel_LeftSurroundDirect = 10, kAudioChannelLabel_RightSurroundDirect = 11,
+    kAudioChannelLabel_TopCenterSurround = 12, kAudioChannelLabel_VerticalHeightLeft = 13,
+    kAudioChannelLabel_VerticalHeightCenter = 14, kAudioChannelLabel_VerticalHeightRight = 15,
+    kAudioChannelLabel_TopBackLeft = 16, kAudioChannelLabel_TopBackCenter = 17, kAudioChannelLabel_TopBackRight = 18,
+    kAudioChannelLabel_RearSurroundLeft = 33, kAudioChannelLabel_RearSurroundRight = 34,
+    kAudioChannelLabel_LeftWide = 35, kAudioChannelLabel_RightWide = 36, kAudioChannelLabel_LFE2 = 37,
+    kAudioChannelLabel_LeftTotal = 38, kAudioChannelLabel_RightTotal = 39, kAudioChannelLabel_HearingImpaired = 40,
+    kAudioChannelLabel_Narration = 41, kAudioChannelLabel_Mono = 42, kAudioChannelLabel_DialogCentricMix = 43,
+    kAudioChannelLabel_CenterSurroundDirect = 44, kAudioChannelLabel_Haptic = 45,
+    kAudioChannelLabel_Ambisonic_W = 200, kAudioChannelLabel_Ambisonic_X = 201, kAudioChannelLabel_Ambisonic_Y = 202,
+    kAudioChannelLabel_Ambisonic_Z = 203, kAudioChannelLabel_MS_Mid = 204, kAudioChannelLabel_MS_Side = 205,
+    kAudioChannelLabel_XY_X = 206, kAudioChannelLabel_XY_Y = 207, kAudioChannelLabel_HeadphonesLeft = 301,
+    kAudioChannelLabel_HeadphonesRight = 302, kAudioChannelLabel_ClickTrack = 304,
+    kAudioChannelLabel_ForeignLanguage = 305, kAudioChannelLabel_Discrete = 400,
+    kAudioChannelLabel_Discrete_0 = 0x10000, kAudioChannelLabel_Discrete_1 = 0x10001,
+    kAudioChannelLabel_Discrete_2 = 0x10002, kAudioChannelLabel_Discrete_3 = 0x10003,
+    kAudioChannelLabel_Discrete_4 = 0x10004, kAudioChannelLabel_Discrete_5 = 0x10005,
+    kAudioChannelLabel_Discrete_6 = 0x10006, kAudioChannelLabel_Discrete_7 = 0x10007,
+    kAudioChannelLabel_Discrete_8 = 0x10008, kAudioChannelLabel_Discrete_9 = 0x10009,
+    kAudioChannelLabel_Discrete_10 = 0x1000a, kAudioChannelLabel_Discrete_11 = 0x1000b,
+    kAudioChannelLabel_Discrete_12 = 0x1000c, kAudioChannelLabel_Discrete_13 = 0x1000d,
+    kAudioChannelLabel_Discrete_14 = 0x1000e, kAudioChannelLabel_Discrete_15 = 0x1000f,
+    kAudioChannelLabel_Discrete_65535 = 0x1ffff
+};
+
+typedef struct OpaqueAudioComponent *AudioComponent;
+typedef struct ComponentInstanceRecord *AudioComponentInstance, *AudioUnit;
+typedef struct AudioTimeStamp AudioTimeStamp; /* only handed on */
+typedef UInt32 AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, AudioUnitRenderActionFlags;
+typedef struct AudioComponentDescription {
+    FourCharCode componentType, componentSubType, componentManufacturer;
+    UInt32 componentFlags, componentFlagsMask;
+} AudioComponentDescription;
+typedef void (*AudioUnitPropertyListenerProc)(void *ref, AudioUnit u, AudioUnitPropertyID p, AudioUnitScope s, AudioUnitElement e);
+typedef OSStatus (*AURenderCallback)(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *when, UInt32 bus,
+                                     UInt32 frames, AudioBufferList *data);
+typedef struct AURenderCallbackStruct {
+    AURenderCallback inputProc;
+    void *inputProcRefCon;
+} AURenderCallbackStruct;
+enum {
+    kAudioUnitType_Output = 0x61756f75, /* 'auou' */
+    kAudioUnitSubType_HALOutput = 0x6168616c, /* 'ahal' */
+    kAudioUnitManufacturer_Apple = 0x6170706c /* 'appl' */
+};
+enum { kAudioUnitScope_Global = 0, kAudioUnitScope_Input = 1, kAudioUnitScope_Output = 2 };
+enum {
+    kAudioUnitProperty_StreamFormat = 8, kAudioUnitProperty_MaximumFramesPerSlice = 14,
+    kAudioUnitProperty_AudioChannelLayout = 19, kAudioUnitProperty_SetRenderCallback = 23,
+    kAudioOutputUnitProperty_CurrentDevice = 2000, kAudioOutputUnitProperty_IsRunning = 2001,
+    kAudioOutputUnitProperty_EnableIO = 2003, kAudioOutputUnitProperty_SetInputCallback = 2005
 };
 
 #if defined(__OBJC__)

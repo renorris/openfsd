@@ -75,10 +75,15 @@
     X(gui_icon)     \
     X(opus)         \
     X(v2_voice)     \
+    X(radiofx)      \
     X(radio)        \
     X(hf)           \
     X(router)       \
+    X(voice)        \
+    X(audio)        \
     X(aead_many)    \
+    X(voice_conf)   \
+    X(codec)        \
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_sweatbox) \

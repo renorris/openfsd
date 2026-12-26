@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "audio/audio.h"
 #include "harness.h"
 #include "net/sock.h"
 #include "suites.h"
@@ -42,6 +43,7 @@ int main(int argc, char **argv)
     t_program = argv[0];
     if (argc > 1 && strcmp(argv[1], "-q") == 0)
         return metar_fake_curl(argc, argv); /* run by the metar suite in curl's place */
+    audio_no_devices(); /* no test hears or plays anything on this computer, whatever goes wrong */
     /* Sockets work in any suite run alone (Winsock needs WSAStartup first). */
     if (sock_global_init() != 0) {
         fprintf(stderr, "sock_global_init failed\n");

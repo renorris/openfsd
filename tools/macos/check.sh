@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 fails=0
 files="third_party/glfw/src/cocoa_init.m third_party/glfw/src/cocoa_joystick.m third_party/glfw/src/cocoa_monitor.m
     third_party/glfw/src/cocoa_window.m third_party/glfw/src/cocoa_time.c third_party/glfw/src/nsgl_context.m
-    third_party/glfw/src/vulkan.c third_party/glfw/src/window.c src/gui/platform.c src/gui/backend_glfw.c"
+    third_party/glfw/src/vulkan.c third_party/glfw/src/window.c src/gui/platform.c src/gui/backend_glfw.c src/audio/ma_impl.c"
 # What a file came to: its instructions, what they refer to and in which order, its data, the
 # selectors it sends, and its own methods with their types. The descriptions of protocols are left
 # out: ours have only the methods in use, and macOS has the real ones. They also shift addresses and
@@ -41,8 +41,8 @@ for arch in arm64 x86_64; do
     for f in $files; do
         o=$work/$arch-$(basename "$f")
         flags=(-target "$arch-apple-macos11" -isysroot "$sdk" -O2 -w -DOPENFSD_VERSION='"x"' -Isrc -Ibuild/gen
-            -Ithird_party/nuklear -Ithird_party/glfw/include)
-        case $f in third_party/*) flags+=(-D_GLFW_COCOA) ;; *) flags+=(-std=c99 -D_POSIX_C_SOURCE=200809L) ;; esac
+            -Ithird_party/nuklear -Ithird_party/glfw/include -Ithird_party/miniaudio)
+        case $f in third_party/*) flags+=(-D_GLFW_COCOA) ;; src/audio/*) flags+=(-std=gnu99) ;; *) flags+=(-std=c99 -D_POSIX_C_SOURCE=200809L) ;; esac
         clang "${flags[@]}" -c -o "$o.apple.o" "$f"
         clang "${flags[@]}" -Werror=implicit-function-declaration -Werror=objc-method-access -Werror=undeclared-selector \
             -Itools/macos/include -c -o "$o.ours.o" "$f"

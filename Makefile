@@ -14,6 +14,7 @@
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
 #                         or server/client on two machines)
+#   make build/bench_radio build/bench_router build/bench_seal   speed of voice's parts
 #   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
 #   make build/aptdat-check  every airport of an X-Plane apt.dat through the converter (tests/bench/aptdat-check.c)
 #   make build/p2p_nat    peer-to-peer NAT drill (tests/bench/p2p_nat.c; run by tests/bench/p2p_nat.sh)
@@ -78,14 +79,24 @@ WERROR  ?= -Werror
 # and so does a checkout with a blank in its path.
 PATH_MAP := $(if $(word 2,x$(CURDIR)x$(PWD)x),,$(shell $(CC) -Werror -ffile-prefix-map=a=b -E -x c /dev/null >/dev/null 2>&1 && \
               echo '-ffile-prefix-map=$(CURDIR)=. -ffile-prefix-map=$(or $(PWD),/nowhere)=.'))
-ALL_CFLAGS = $(STD) $(OPT) $(PATH_MAP) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite -Ithird_party/monocypher $(CFLAGS)
+# GCC for Windows x64 keeps the stack aligned to 16 bytes and still saves 32-byte
+# AVX registers there with moves that need 32: an access violation, or not,
+# depending on where the stack lies. The assembler (binutils 2.38) writes moves
+# that need no alignment instead, which cost the same. An older one: no vectors.
+# tools/win64-vectors.sh looks at the result.
+WIN64_ASM := $(if $(findstring x86_64-w64-mingw32,$(shell $(CC) -dumpmachine 2>/dev/null)),$(shell \
+               $(CC) -Wa,-muse-unaligned-vector-move -c -o /dev/null -x c /dev/null >/dev/null 2>&1 && \
+               echo '-Wa,-muse-unaligned-vector-move' || echo '-DOPENFSD_NO_SIMD'))
+ALL_CFLAGS = $(STD) $(OPT) $(PATH_MAP) $(WIN64_ASM) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite -Ithird_party/monocypher $(CFLAGS)
 LDFLAGS ?=
 LDLIBS  ?= -lm -lpthread
 BIN     ?= openfsd
 
 # First-party library sources (everything except the process entry point).
 # src/gui/ is the GUI client's (make client): never in the server binary.
-LIB_SRC  = $(filter-out src/gui/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
+# Nor are src/voice/ and src/audio/ (VOICE_LIB_OBJ, below): the server only
+# forwards voice and has no codec.
+LIB_SRC  = $(filter-out src/gui/% src/voice/% src/audio/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
 # The GUI client's headless half (view model, settings, session, PNG): pure
 # or socket code only, so the unit tests link it; the window half is below.
 GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c src/gui/session.c src/gui/settings.c \
@@ -96,6 +107,7 @@ GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
 GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 # input between two frames, in order
 GUI_CORE_SRC += src/gui/input.c
+# voice settings, sound devices and their tests: what links the core files links VOICE_LIB_OBJ too
 # the sweatbox window, the pure half: its map's geometry, file names
 GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c
 # the sweatbox terminal, the pure half: its words and lines, the line being typed
@@ -148,6 +160,26 @@ MONO_OBJ   = $(BUILD)/third_party/monocypher/monocypher.o \
 MONO_FLAGS = -std=c99 -Ithird_party/monocypher
 LIB_OBJ += $(MONO_OBJ)
 
+# Voice: the engine (src/voice/) and sound devices (src/audio/) with vendored
+# Opus and miniaudio, for the adapter library, the GUI client and the unit
+# tests. Never in the server: LIB_SRC leaves them out.
+VOICE_SRC = $(filter-out src/audio/ma_impl.c,$(sort $(wildcard src/voice/*.c src/audio/*.c)))
+VOICE_OBJ = $(VOICE_SRC:%.c=$(BUILD)/%.o)
+# Opus (third_party/opus/README.md): floating point, plain C, own flags, no
+# -Werror. Hidden: neither our libraries nor the macOS program export it.
+OPUS_OBJ   = $(patsubst %.c,$(BUILD)/%.o,$(wildcard third_party/opus/celt/*.c third_party/opus/silk/*.c \
+               third_party/opus/silk/float/*.c third_party/opus/src/*.c))
+OPUS_FLAGS = -std=c99 -fvisibility=hidden -DOPUS_BUILD -DOPUS_EXPORT= -DVAR_ARRAYS -DHAVE_LRINTF -DHAVE_LRINT \
+             -DPACKAGE_VERSION='"1.6.1"' -Ithird_party/opus/include -Ithird_party/opus/celt \
+             -Ithird_party/opus/silk -Ithird_party/opus/silk/float -Ithird_party/opus
+# miniaudio (third_party/miniaudio/README.md), as src/audio/ma.h configures it.
+# It opens the system's sound libraries at run time: nothing to link, except
+# that before glibc 2.34 Linux has dlopen in a library of its own.
+MA_OBJ     = $(BUILD)/src/audio/ma_impl.o
+VOICE_LIBS := $(if $(findstring linux,$(shell $(CC) -dumpmachine 2>/dev/null)),-ldl)
+VOICE_LIB_OBJ = $(VOICE_OBJ) $(OPUS_OBJ) $(MA_OBJ)
+$(VOICE_OBJ) $(BUILD)/tests/unit/test_codec.o: ALL_CFLAGS += -isystem third_party/opus/include -isystem third_party/miniaudio
+
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # Deterministic Raft simulation (tests/sim/): a short run is part of the unit
@@ -171,12 +203,14 @@ $(VARIANT): FORCE
 	@echo '$(BIN) $(PG)' | cmp -s - $@ || echo '$(BIN) $(PG)' > $@
 	@for f in build/*variant.stamp build/*/variant.stamp; do [ "$$f" = "$@" ] || rm -f "$$f"; done
 
-# The adapter library is for client programs: not in the server binary either.
-$(BIN): $(MAIN_OBJ) $(filter-out $(BUILD)/src/adapter/%,$(LIB_OBJ)) $(VARIANT)
+# The adapter library is for client programs and needs the voice libraries: neither
+# the server nor the tools and benchmarks beside it have it.
+SRV_OBJ = $(filter-out $(BUILD)/src/adapter/%,$(LIB_OBJ))
+$(BIN): $(MAIN_OBJ) $(SRV_OBJ) $(VARIANT)
 	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
-$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(NATIVE_PURE_OBJ) $(LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(NATIVE_PURE_OBJ) $(LIB_OBJ) $(VOICE_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(VOICE_LIBS) $(LDLIBS)
 
 test: $(BUILD)/unit-tests
 	./$(BUILD)/unit-tests
@@ -208,12 +242,12 @@ sim-roles: $(BUILD)/unit-tests
 	ROLES_SIM_FIRST=$(ROLES_SIM_FIRST) ROLES_VERBOSE=$(ROLES_VERBOSE) ./$(BUILD)/unit-tests roles
 
 # The client side of the role drills (tests/roles/drill.sh).
-$(BUILD)/roles-probe: $(BUILD)/tests/roles/probe.o $(LIB_OBJ)
+$(BUILD)/roles-probe: $(BUILD)/tests/roles/probe.o $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 roles-probe: $(BUILD)/roles-probe
 
-$(BUILD)/sim: $(BUILD)/tests/sim/main.o $(SIM_OBJ) $(LIB_OBJ)
+$(BUILD)/sim: $(BUILD)/tests/sim/main.o $(SIM_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 sim: $(BUILD)/sim
@@ -222,7 +256,7 @@ sim: $(BUILD)/sim
 BENCH_ARGS ?= 5000 600 20
 BENCH_OBJ   = $(BUILD)/tests/bench/bench_registry.o
 
-$(BUILD)/bench: $(BENCH_OBJ) $(LIB_OBJ)
+$(BUILD)/bench: $(BENCH_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 bench: $(BUILD)/bench
@@ -231,16 +265,23 @@ bench: $(BUILD)/bench
 # v2 transport packets/s, in memory or over loopback: see tests/bench/bench_udp.c.
 UDPB_OBJ = $(BUILD)/tests/bench/bench_udp.o
 
-$(BUILD)/bench_udp: $(UDPB_OBJ) $(LIB_OBJ)
+$(BUILD)/bench_udp: $(UDPB_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # v2 load test: simulated v2 clients and a bench server (tests/bench/bench_v2load.c).
 V2LOAD_OBJ = $(BUILD)/tests/bench/bench_v2load.o
 
-$(BUILD)/bench_v2load: $(V2LOAD_OBJ) $(LIB_OBJ)
+$(BUILD)/bench_v2load: $(V2LOAD_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 bench-v2load: $(BUILD)/bench_v2load
+
+# Voice: signal paths, who hears whom, encryption for many listeners (the head of each says what it takes).
+VOICEB = bench_radio bench_router bench_seal
+VOICEB_OBJ = $(VOICEB:%=$(BUILD)/tests/bench/%.o)
+$(VOICEB_OBJ): ALL_CFLAGS += -Itests/bench
+$(VOICEB:%=$(BUILD)/%): $(BUILD)/%: $(BUILD)/tests/bench/%.o $(SRV_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # The airports of an apt.dat of one's own, converted and checked: see tests/bench/aptdat-check.c.
 APTDAT_OBJ = $(BUILD)/tests/bench/aptdat-check.o
@@ -251,13 +292,13 @@ $(BUILD)/aptdat-check: $(APTDAT_OBJ) $(LIB_OBJ)
 # Peer-to-peer NAT drill: a server and single peers on real sockets (tests/bench/p2p_nat.c, p2p_nat.sh).
 P2PNAT_OBJ = $(BUILD)/tests/bench/p2p_nat.o
 
-$(BUILD)/p2p_nat: $(P2PNAT_OBJ) $(LIB_OBJ)
+$(BUILD)/p2p_nat: $(P2PNAT_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # End-to-end load test over loopback: see tests/bench/bench_load.c.
 LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o
 
-$(BUILD)/loadtest: $(LOAD_OBJ) $(LIB_OBJ)
+$(BUILD)/loadtest: $(LOAD_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # v2 motion contract: synthetic corpus replay (tools/motion-replay.c).
@@ -284,18 +325,19 @@ motion-vectors: $(BUILD)/motion-replay
 # Storage drills (tests/store/): build with PG=1 for PostgreSQL and YugabyteDB.
 WRITER_OBJ = $(BUILD)/tests/store/store_writer.o
 
-$(BUILD)/store-writer: $(WRITER_OBJ) $(LIB_OBJ)
+$(BUILD)/store-writer: $(WRITER_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # Cluster drills (tests/cluster/drill.sh).
 CDRV_OBJ = $(BUILD)/tests/cluster/driver.o
 
-$(BUILD)/cluster-driver: $(CDRV_OBJ) $(LIB_OBJ)
+$(BUILD)/cluster-driver: $(CDRV_OBJ) $(SRV_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32 -liphlpapi" openfsd.exe
+	tools/win64-vectors.sh x86_64-w64-mingw32-objdump openfsd.exe
 
 UNAME_S := $(shell uname -s)
 
@@ -311,7 +353,7 @@ CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD
 # functions are exported from the shared library. The Windows DLLs need
 # nothing that Windows does not have (no mingw runtime DLLs).
 ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/% $(BUILD)/src/sweatbox/cmd.o,$(LIB_OBJ)) \
-                  $(filter-out $(BUILD)/src/sweatbox/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ))
+                  $(filter-out $(BUILD)/src/sweatbox/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ)) $(VOICE_LIB_OBJ)
 ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
 ADAPTER_LIBS ?= -lm -lpthread
 ADAPTER_WIN_LIBS = -lws2_32 -lbcrypt -ladvapi32 -liphlpapi
@@ -328,7 +370,7 @@ $(BUILD)/libopenfsd_adapter.a: $(ADAPTER_LIB_OBJ)
 	$(AR) rcs $@ $^
 
 $(BUILD)/$(ADAPTER_SHARED): $(ADAPTER_LIB_OBJ)
-	$(CC) $(LDFLAGS) $(ADAPTER_SHARED_FLAGS) -o $@ $^ $(ADAPTER_LIBS)
+	$(CC) $(LDFLAGS) $(ADAPTER_SHARED_FLAGS) -o $@ $^ $(VOICE_LIBS) $(ADAPTER_LIBS)
 
 # What packages get has no symbols; symbols/ keeps the same file with them, for crash dumps.
 $(BUILD)/openfsd_adapter.dll: $(ADAPTER_LIB_OBJ)
@@ -337,7 +379,7 @@ $(BUILD)/openfsd_adapter.dll: $(ADAPTER_LIB_OBJ)
 	$(CC:gcc=objcopy) --strip-all --long-section-names=disable $(BUILD)/symbols/$(@F) $@
 
 $(BUILD)/adapter-probe $(BUILD)/adapter-probe.exe: $(BUILD)/tests/adapter/probe.o $(ADAPTER_LIB_OBJ)
-	$(CC) $(LDFLAGS) $(ADAPTER_PROBE_FLAGS) -o $@ $^ $(ADAPTER_LIBS)
+	$(CC) $(LDFLAGS) $(ADAPTER_PROBE_FLAGS) -o $@ $^ $(VOICE_LIBS) $(ADAPTER_LIBS)
 
 adapter-lib:
 	$(MAKE) BUILD=build/adapter CFLAGS="$(ADAPTER_CFLAGS) -fPIC" \
@@ -352,6 +394,7 @@ adapter-windows:
 	        build/adapter-win32/openfsd_adapter.dll
 	$(MAKE) BUILD=build/adapter-win64 CC=x86_64-w64-mingw32-gcc CFLAGS="$(ADAPTER_CFLAGS)" \
 	        build/adapter-win64/openfsd_adapter.dll
+	tools/win64-vectors.sh x86_64-w64-mingw32-objdump build/adapter-win64/openfsd_adapter.dll
 
 adapter-probe: $(BUILD)/adapter-probe
 
@@ -364,7 +407,7 @@ adapter-probe-windows:
 # launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
 # them with a client's own part. scan.c, wire.c, layout.c and sweatbox_view.c are pure
 # and in the unit tests (NATIVE_PURE_OBJ, above).
-NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
+NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o $(BUILD)/src/core/thread.o
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
                 $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/gate.o $(BUILD)/adapters/native/scan.o \
@@ -379,7 +422,7 @@ $(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isyst
 MINHOOK_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(wildcard third_party/minhook/src/*.c third_party/minhook/src/hde/*.c))
 $(BUILD)/third_party/minhook/%.o: third_party/minhook/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(PATH_MAP) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/libhost.a: $(NATIVE_HOST) $(NATIVE_CORE) $(MINHOOK_OBJ)
 	@rm -f $@
@@ -434,7 +477,7 @@ adapters-native-stub-x64:
 CLIENT_BIN ?= openfsd-client
 GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/backend_glfw.c src/gui/fonts.c \
               src/gui/main.c src/gui/app.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
-              src/gui/updater.c src/gui/fetch.c src/gui/platform.c
+              src/gui/updater.c src/gui/fetch.c src/gui/platform.c src/gui/ui_voice.c
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
               src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
@@ -480,7 +523,7 @@ endif
 GLFW_OBJ   = $(patsubst %,$(BUILD)/third_party/glfw/src/%.o,$(basename $(GLFW_COMMON) $(GLFW_PLAT)))
 GLFW_FLAGS = $(GLFW_DEFS) -Ithird_party/glfw/include
 
-$(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ) $(GUI_RES)
+$(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ) $(VOICE_LIB_OBJ) $(GUI_RES)
 	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)
 
 client: $(CLIENT_BIN)
@@ -496,26 +539,27 @@ macos-check:
 client-windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc GUI_OS=windows CLIENT_BIN=openfsd-client.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32 -liphlpapi" LDFLAGS="-mwindows" openfsd-client.exe
+	tools/win64-vectors.sh x86_64-w64-mingw32-objdump openfsd-client.exe
 
 $(NK_OBJ): src/gui/nk_impl.c src/gui/nk.h Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(PATH_MAP) -std=c99 -Isrc -Ithird_party/nuklear $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) -std=c99 -Isrc -Ithird_party/nuklear $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(PATH_MAP) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.m Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(PATH_MAP) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
 # A demo network for the client: a v2 server on loopback with simulated
 # pilots that fly, file flight plans and talk (tests/gui/demo.c).
 GUI_DEMO_OBJ = $(BUILD)/tests/gui/demo.o $(BUILD)/tests/unit/gui_world.o
 $(BUILD)/tests/gui/demo.o: ALL_CFLAGS += -Itests/unit
 
-$(BUILD)/gui-demo: $(GUI_DEMO_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+$(BUILD)/gui-demo: $(GUI_DEMO_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ) $(VOICE_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(VOICE_LIBS) $(LDLIBS)
 
 gui-demo: $(BUILD)/gui-demo
 
@@ -524,8 +568,8 @@ gui-demo: $(BUILD)/gui-demo
 # runs it with the fake adapter (tests/gui/clients.sh); no display needed.
 CLIENTS_TEST_OBJ = $(BUILD)/tests/gui/clients.o $(BUILD)/src/gui/clients.o $(BUILD)/src/gui/adchan.o \
                    $(BUILD)/src/gui/updater.o $(BUILD)/src/gui/fetch.o $(BUILD)/src/gui/platform.o
-$(BUILD)/clients-test: $(CLIENTS_TEST_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+$(BUILD)/clients-test: $(CLIENTS_TEST_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ) $(VOICE_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(VOICE_LIBS) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
 # Input that comes faster than frames, on the real widgets (tests/gui/input.c); no display needed.
 $(BUILD)/tests/gui/input.o: ALL_CFLAGS += -isystem third_party/nuklear
@@ -546,13 +590,13 @@ $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
 $(BUILD)/tests/gui/live.o: ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxlive: $(BUILD)/tests/gui/live.o $(BUILD)/tests/gui/bench.o $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                   $(BUILD)/src/gui/widgets.o $(BUILD)/src/gui/fonts.o $(BUILD)/src/gui/platform.o \
-                  $(BUILD)/src/gui/input.o $(BUILD)/src/gui/fetch.o $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+                  $(BUILD)/src/gui/input.o $(BUILD)/src/gui/fetch.o $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ) $(VOICE_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(VOICE_LIBS) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
 # The sweatbox terminal alone (tests/gui/cli.py); no OpenGL needed.
 $(BUILD)/sbxcli: $(patsubst %,$(BUILD)/%.o,tests/gui/cli src/gui/app src/gui/sbxcli src/gui/sbxfiles src/gui/platform) \
-                 $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+                 $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ) $(VOICE_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(VOICE_LIBS) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
 sbx-check: $(BUILD)/sbxui
 	$(BUILD)/sbxui
@@ -585,7 +629,7 @@ FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
              $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
                        $(BUILD)/src/v2/% $(BUILD)/src/transport/% $(BUILD)/src/sweatbox/% \
-                       $(BUILD)/src/cluster/raft_wire.o,$(LIB_OBJ))) $(MONO_OBJ) \
+                       $(BUILD)/src/cluster/raft_wire.o $(BUILD)/src/ctl/wire.o $(BUILD)/src/ctl/vwire.o,$(LIB_OBJ))) $(MONO_OBJ) \
            $(BUILD)/src/client/stun.o $(BUILD)/src/net/portmap_wire.o $(BUILD)/src/net/udp.o $(BUILD)/src/net/xdp.o \
            $(BUILD)/src/net/sock.o
 
@@ -597,6 +641,7 @@ fuzz:
 	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
 	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv) \
 	    $(wildcard tests/fixtures/v2/messages/*.txt) $(wildcard tests/fixtures/v2/state/*.tsv) \
+	    $(wildcard tests/fixtures/v2/voice/*.tsv) tests/fixtures/v2/opus.tsv tests/fixtures/ctl/voice.tsv \
 	    $(wildcard $(addprefix tests/fixtures/sweatbox/*,.apt .air .apt.dat .json))
 
 # Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC
@@ -634,6 +679,22 @@ $(FONTS_H): $(EMBED) third_party/fonts/Inter-Regular.ttf third_party/fonts/Inter
 
 $(BUILD)/src/gui/fonts.o: $(FONTS_H)
 
+# The licences of what is built into the GUI client: compiled in
+# (openfsd-client --licenses), and a file in its packages (tools/client-dist.sh).
+NOTICES    = $(BUILD)/gen/third-party-licenses.txt
+NOTICES_H  = $(BUILD)/gen/gui_notices.h
+NOTICES_OF = opus/COPYING miniaudio/LICENSE monocypher/LICENCE.md glfw/LICENSE.md nuklear/LICENSE \
+             fonts/OFL-Inter.txt fonts/OFL-JetBrainsMono.txt
+$(NOTICES): $(NOTICES_OF:%=third_party/%) Makefile
+	@mkdir -p $(dir $@)
+	@{ echo "The openfsd client has these in it, each under its own licence:"; \
+	   for f in $(NOTICES_OF); do printf '\n\n======== %s ========\n\n' "$$f"; cat "third_party/$$f"; done; } > $@
+
+$(NOTICES_H): $(EMBED) $(NOTICES)
+	$(EMBED) $@ NOTICES_TXT=$(NOTICES)
+
+$(BUILD)/src/gui/main.o: $(NOTICES_H)
+
 # The client's icon, drawn by a host tool: openfsd.ico is in the Windows
 # program and its installer, openfsd.icns in the macOS bundle
 # (tools/client-dist.sh asks for them by name).
@@ -647,11 +708,19 @@ $(BUILD)/gen/openfsd.ico $(BUILD)/gen/openfsd.icns: $(BUILD)/gen/openfsd.%: $(BU
 
 $(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(PATH_MAP) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/third_party/monocypher/%.o: third_party/monocypher/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(PATH_MAP) $(MONO_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) $(MONO_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/third_party/opus/%.o: third_party/opus/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) $(OPUS_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
+$(MA_OBJ): src/audio/ma_impl.c src/audio/ma.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(PATH_MAP) $(WIN64_ASM) -std=gnu99 -fvisibility=hidden -Isrc -Ithird_party/miniaudio $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -685,7 +754,7 @@ ctl-check:
 hygiene:
 	@! git ls-files | grep -E '\.(exe|dll|nupkg|pdb|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|(^|/)\.env(\..*)?$$' || \
 	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
-	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c $(wildcard src/gui/*.c) || \
+	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c $(wildcard src/gui/*.c) $(VOICE_SRC) || \
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
 	@sh tools/license-headers.sh --check
 
@@ -697,6 +766,6 @@ hooks:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(SBXUI_OBJ:.o=.d) $(BUILD)/tests/gui/live.d $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(VOICE_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(SBXUI_OBJ:.o=.d) $(BUILD)/tests/gui/live.d $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) $(APTDAT_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d) $(BUILD)/adapters/native/tests/stub.d
