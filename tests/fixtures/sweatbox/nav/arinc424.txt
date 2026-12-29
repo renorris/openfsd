@@ -1,0 +1,134 @@
+HDR01MADEUPFOR   001P000000000     2601  01-JAN-202600:00:00  INVENTED FOR THE TESTS OF OPENFSD                                     
+SXXXAS       N51W030          UNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNK047UNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNK   000012601
+SXXXAS       N52W030          UNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNK035029UNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNKUNK   000022601
+SXXXD        XDB   XX011490VDHW N52302447W014151875XDB N52302447W014151875W003000238         MADE UP                       000032601
+SXXXD        XPV   XX011235V HW N51325836W014433131                       W003000500         PLAIN                         000042601
+SXXXD        XTC   XX011060 DHW                    XTC N52330861W012201992E000000050         SEA                           000052601
+SXXXD XXDBXX IXL   XX010890 ITWN                   IXL N52300440W014162336W003000210         MADE UP                       000062601
+SXXXDB       XB    XX003390HO  BN52294191W014021335                       W0030              BEACON                        000072601
+SXXXEAENRT   QUMIX XX0    W     N52283238W015074671                       W0030                   QUMIX                    000082601
+SXXXEAENRT   TEVQA XX0    W     N52415119W015485606                       W0030                   TEVQA                    000092601
+SXXXEAENRT   NOLDA XX0    W     N52060256W014060945                       W0030                   NOLDA                    000102601
+SXXXEAENRT   GERPA XX0    W     N52453315W013363050                       W0030                   GERPA POINT              000112601
+SXXXEAENRT   BANQX XX0    W     N53150400W014060880                       W0030                   BANQX                    000122601
+SXXXEPENRT                 00NOLDAXXEA03500R   100400014000230                                                             000132601
+SXXXEPENRT                 00GERPAXXEA02405L050                                                                            000142601
+SXXXEPENRT                 00XDB  XXD 02780R   1503000                                                                     000152601
+SXXXEPXXDB                 00QX720XXPC01580L   100300008000210                                                             000162601
+SXXXER       Q10         0010TEVQAXXEA0E    OL                                     06000     24500                         000172601
+SXXXER       Q10         0020QUMIXXXEA0E    OLF                                    04000     24500                         000182601
+SXXXER       Q10         0030XDB  XXD 0V    OLB                                    05000     24500                         000192601
+SXXXER       Q10         0040GERPAXXEA0EE   OL                                                                             000202601
+SXXXER       UQ20        0010BANQXXXEA0E    OH                                     24500     46000                         000212601
+SXXXER       UQ20        0020XDB  XXD 0V    OH                                     24500     46000                         000222601
+SXXXER       UQ20        0030NOLDAXXEA0E    OH                                     24500     46000                         000232601
+SXXXER       UQ20        0040XPV  XXD 0VE   OL                                                                             000242601
+SXXXP XXDBXXAXDB     0     085Y N52300000W014150000W003000242         0500007000             MADE UP                       000252601
+SXXXP XXDBXXCQX701 XX0    W     N52233040W013591229                       W0030                   QX701                    000262601
+SXXXP XXDBXXCQX702 XX0    W     N52292009W013554081                       W0030                   QX702                    000272601
+SXXXP XXDBXXCQI28L XX0    W     N52290835W013590789                       W0030                   QI28L                    000282601
+SXXXP XXDBXXCQF28L XX0    W     N52292455W014040229                       W0030                   FINAL 28L                000292601
+SXXXP XXDBXXCSD28L XX0    W     N52294054W014085675                       W0030                   SD28L                    000302601
+SXXXP XXDBXXCQX710 XX0    W     N52310052W014264631                       W0030                   QX710                    000312601
+SXXXP XXDBXXCQXCTR XX0    W     N52330707W014191915                       W0030                   QXCTR                    000322601
+SXXXP XXDBXXCQX711 XX0    W     N52355895W014260375                       W0030                   QX711                    000332601
+SXXXP XXDBXXCQX720 XX0    W     N52430537W014250481                       W0030                   QX720                    000342601
+SXXXP XXDBXXCQX721 XX0    W     N52483122W014291772                       W0030                   QX721                    000352601
+SXXXP XXDBXXDQUMI1A4RW28B 010         0        CA                     2780        + 00740                                  000362601
+SXXXP XXDBXXDQUMI1A4RW28B 020QX710XXPC0EE  R010DFY                                  03000                                  000372601
+SXXXP XXDBXXDQUMI1A5      010QX710XXPC0E       IF                                                                          000382601
+SXXXP XXDBXXDQUMI1A5      020QX711XXPC0E   R031RF       005000            0052                     220    QXCTR XXPC -     000392601
+SXXXP XXDBXXDQUMI1A5      030QUMIXXXEA0EB   010TF                                 B 0900006000                             000402601
+SXXXP XXDBXXDQUMI1A6TEVQA 010QUMIXXXEA0E       IF                                                                          000412601
+SXXXP XXDBXXDQUMI1A6TEVQA 020TEVQAXXEA0EE      TF                                 - FL240                                  000422601
+SXXXP XXDBXXDNOLD1E2RW10R 010RW10RXXPG0G       FA XDB XX              0980    D   + 00700                                  000432601
+SXXXP XXDBXXDNOLD1E2RW10R 020         0    E   CD XDB XX              09800035D                                            000442601
+SXXXP XXDBXXDNOLD1E2RW10R 030         0    R   VIY                    1280                                                 000452601
+SXXXP XXDBXXDNOLD1E2RW10R 040NOLDAXXEA0EB      CF XDB XX      1700025017000200D                                            000462601
+SXXXP XXDBXXDNOLD1W2RW16  010         0        CI                     1580        + 00800                                  000472601
+SXXXP XXDBXXDNOLD1W2RW16  020         0        CR XDB XX      1800    1900    D                                            000482601
+SXXXP XXDBXXDNOLD1W2RW16  030         0        VR XDB XX      1900    2000    D                                            000492601
+SXXXP XXDBXXDNOLD1W2RW16  040         0        VD XDB XX              21000150D                                            000502601
+SXXXP XXDBXXDNOLD1W2RW16  050         0    L   VA                     1700        + 05000                                  000512601
+SXXXP XXDBXXDNOLD1W2RW16  060         0 E      VM                     1700                                                 000522601
+SXXXP XXDBXXDBANQ1N1RW34  010         0        CA                     3380        + 00700                                  000532601
+SXXXP XXDBXXDBANQ1N1RW34  020QX720XXPC0E       FC XDB XX              33800060D                                            000542601
+SXXXP XXDBXXDBANQ1N1RW34  030QX721XXPC0E       FD XDB XX              33800260D                                            000552601
+SXXXP XXDBXXDBANQ1N1RW34  040BANQXXXEA0EE      CF XDB XX              015T0200D                                            000562601
+SXXXP XXDBXXDQUMI1A0RW28L 010         0        CA                     2780        + 01000                                  000572601
+SXXXP XXDBXXDQUMI1A0RW28L 020QUMIXXXEA0EE      DF                                                                          000582601
+SXXXP XXDBXXETEVQ2R4TEVQA 010TEVQAXXEA0E       IF                                 + FL100                                  000592601
+SXXXP XXDBXXETEVQ2R4TEVQA 020QUMIXXXEA0EE      TF                         0265                     250                     000602601
+SXXXP XXDBXXETEVQ2R5ALL   010QUMIXXXEA0E       IF                                                                          000612601
+SXXXP XXDBXXETEVQ2R5ALL   020QX721XXPC0E       TF                                 @ 07000                                  000622601
+SXXXP XXDBXXETEVQ2R5ALL   030QX720XXPC0EE      TF                                                  180               +     000632601
+SXXXP XXDBXXETEVQ2R6RW10R 010QX720XXPC0E       IF                                                                          000642601
+SXXXP XXDBXXETEVQ2R6RW10R 020QX720XXPC0EE      FM XDB XX              2780    D                                            000652601
+SXXXP XXDBXXECODE1Z2ALL   010TEVQAXXEA0E       IF                                 G 0900008700                             000662601
+SXXXP XXDBXXECODE1Z2ALL   020QUMIXXXEA0E       TF                                 H 0800007700                             000672601
+SXXXP XXDBXXECODE1Z2ALL   030QX721XXPC0E       TF                                 I 0700006800                             000682601
+SXXXP XXDBXXECODE1Z2ALL   040BANQXXXEA0E       TF                                 J 0650006300                             000692601
+SXXXP XXDBXXECODE1Z2ALL   050GERPAXXEA0E       TF                                 V 0600005900                             000702601
+SXXXP XXDBXXECODE1Z2ALL   060NOLDAXXEA0E       TF                                 X 0550005400                             000712601
+SXXXP XXDBXXECODE1Z2ALL   070QX701XXPC0E       TF                                 Y 0500004900                             000722601
+SXXXP XXDBXXECODE1Z2ALL   080QX702XXPC0E       TF                                 C      04000                             000732601
+SXXXP XXDBXXECODE1Z2ALL   090XPV  XXD 0V       TF                                 G 03900                                  000742601
+SXXXP XXDBXXECODE1Z2ALL   100XTC  XXD 0VE      TF                                 J 03800                                  000752601
+SXXXP XXDBXXFI28L  AGERPA 010GERPAXXEA0E  A    IF                                 + 04000                                  000762601
+SXXXP XXDBXXFI28L  AGERPA 020QI28LXXPC0EE I    TF                                 + 03000                                  000772601
+SXXXP XXDBXXFI28L  ANOLDA 010NOLDAXXEA0E  C    IF                                                                          000782601
+SXXXP XXDBXXFI28L  ANOLDA 020NOLDAXXEA0E   R   HF                     3500T010    + 04000                                  000792601
+SXXXP XXDBXXFI28L  ANOLDA 030QI28LXXPC0EE      TF                                 + 03000                                  000802601
+SXXXP XXDBXXFI28L  AQX701 010QX701XXPC0E  A    IF XDB XX      12800120        D                                            000812601
+SXXXP XXDBXXFI28L  AQX701 020QX702XXPC0E   L   AF XDB XX      098001201280    D   + 02500                                  000822601
+SXXXP XXDBXXFI28L  AQX701 030QI28LXXPC0EE      CF IXL XX      2780010027800026PI                                           000832601
+SXXXP XXDBXXFI28L  I      010QI28LXXPC1E  I    IF IXL XX      27800102        PI  + 03000                             DS   000842601
+SXXXP XXDBXXFI28L  I      010QI28LXXPC2W       ZZ                                                                          000852601
+SXXXP XXDBXXFI28L  I      020QF28LXXPC0E  F    CF IXL XX      2780007227800030PI  G 021800218005000                   DS   000862601
+SXXXP XXDBXXFI28L  I      030SD28LXXPC0E S     CF IXL XX              27800030PI  + 01170                             DS   000872601
+SXXXP XXDBXXFI28L  I      040RW28LXXPG0GY M    CF IXL XX              27800030PI    00262             -300            DS   000882601
+SXXXP XXDBXXFI28L  I      050         0  M     CA                     2780        + 01500                             DS   000892601
+SXXXP XXDBXXFI28L  I      060XDB  XXD 0VY  R   DFY                                + 03000                             DS   000902601
+SXXXP XXDBXXFI28L  I      070XDB  XXD 0VE  R   HM XDB XX              27800040D   + 03000          210               -DS   000912601
+SXXXP XXDBXXFI28L  I      010QI28LXXPC1E       IF                                                                     DH   000922601
+SXXXP XXDBXXFI28L  I      010QI28LXXPC2W       ZZ                                                                          000932601
+SXXXP XXDBXXFI28L  I      020RW28LXXPG0G  M    CF IXL XX              27800090PI                                      DH   000942601
+SXXXP XXDBXXFI28L  I      030XDB  XXD 0VEM     DF                                                                     DH   000952601
+SXXXP XXDBXXFN28L  AXB    010XB   XXDB0N  D    IF                                                                          000962601
+SXXXP XXDBXXFN28L  AXB    020XB   XXDB0N   L   PI XB  XX              05300100DB  + 02000                                  000972601
+SXXXP XXDBXXFN28L  AXB    030XB   XXDB0NE      CF XB  XX              2780    DB                                           000982601
+SXXXP XXDBXXFN28L  N      010XB   XXDB0N  F    IF                                 + 01800                              C   000992601
+SXXXP XXDBXXFN28L  N      020RW28LXXPG0GB M    CF XB  XX              27800050DB                                       C   001002601
+SXXXP XXDBXXFN28L  Z      010         0        CA                     2780        + 01500                              C   001012601
+SXXXP XXDBXXFN28L  Z      020NOLDAXXEA0E       DF                                                                      C   001022601
+SXXXP XXDBXXFN28L  Z      030NOLDAXXEA0EE  R   HA                     3500T010    + 04000                              C   001032601
+SXXXP XXDBXXFR16-Z AQX721 010QX721XXPC0E  A    IF                                                                     F    001042601
+SXXXP XXDBXXFR16-Z AQX721 020QX720XXPC0EE I 031TF                                                                     F    001052601
+SXXXP XXDBXXFR16-Z R      010QX720XXPC0E       IF                                                                     FS   001062601
+SXXXP XXDBXXFR16-Z R      020RW16 XXPG0GY M 301TF                                   00290             -315            FS   001072601
+SXXXP XXDBXXFR16-Z R      030NOLDAXXEA0E M     DF                                 + 04000                             FS   001082601
+SXXXP XXDBXXFR16-Z R      040NOLDAXXEA0EE  R   HM                     3500T010    + 04000                             FS   001092601
+SXXXP XXDBXXFVORA  V      010QX701XXPC0E  F    IF                                                                      C   001102601
+SXXXP XXDBXXFVORA  V      020XDB  XXD 0V  M    CF XDB XX              30800120D                                        C   001112601
+SXXXP XXDBXXFVORA  V      030NOLDAXXEA0EEM     DF                                                                      C   001122601
+SXXXP XXDBXXGRW28L   0085002780 N52295633W014135127               00210000052                                              001132601
+SXXXP XXDBXXGRW10R   0085000980 N52300362W014160863               002300000                                                001142601
+SXXXP XXDBXXGRW16    0070001580 N52301632W014151250               00240000050                                              001152601
+SXXXP XXDBXXGRW34    0070003380 N52291904W014142864               002000600                                                001162601
+SXXXP XXDBXXIIXL 3   010890RW28LN52300440W0141623362780                                300W0030  00210                     001172601
+SXXXP XXDBXXIIXC 1   010935RW10RN52295549W0141336550980                                325W0030  00230                     001182601
+SXXXP XXDBXXIIXN 0   011010RW34 N52302984W0141522893380                                   W0030  00200                     001192601
+SXXXP XXDBXXVTWR                                                                                                           001202601
+SXXXP XXNBXXAXDB     0     048Y N51534166W014422359W003000095         05000                  MADE UP NEARBY                001212601
+SXXXP XXNBXXCNB101 XX0    W     N51495594W014572382                       W0030                   NB101                    001222601
+SXXXP XXNBXXCNB102 XX0    W     N51514904W014495402                       W0030                   NB102                    001232601
+SXXXPNXXNBXX XE    XX004120HO  BN51551141W014362280                       W0030              NEARBY                        001242601
+SXXXP XXNBXXFR07   R      010NB101XXPC0E  D    IF                                                                     JS   001252601
+SXXXP XXNBXXFR07   R      020NB102XXPC0E  F    TF                                 + 01700                             JS   001262601
+SXXXP XXNBXXFR07   R      030RW07 XXPG0GY M    TF                                   00140                             JS   001272601
+SXXXP XXNBXXFR07   R      040XE   XXPN0N M     DF                                 + 02000                             JS   001282601
+SXXXP XXNBXXFR07   R      050XE   XXPN0NE  L   HM                     2510T010                                        JS   001292601
+SXXXP XXNBXXGRW07    0048000710 N51533267W014425965               00095000045                                              001302601
+SXXXP XXNBXXGRW25    0048002510 N51535042W014414843               000900000                                                001312601
+SXXXP XXFAXXAXDB     0     090Y N50010087E004011472W003000012                                MADE UP FAR                   001322601
+SXXXUCXX     MADE UP CTA                                                                                                   001332601

@@ -4923,6 +4923,47 @@ too_many = "The scenario has more than {max:u} aircraft and headings. The rest w
 
 # The client core: connecting, signing in, peer to peer.
 
+# Navigation data: waypoints, airways and the procedures of airports (departures, arrivals, approaches), which the instructor has
+# from a provider. openfsd cuts out what is around one airport and keeps it as a file of its own.
+[sweatbox.nav]
+
+no_memory = "There is not enough memory for the navigation data."
+# {airport}: EIDW, or what was typed.
+no_airport = "The navigation data has no airport \"{airport}\"."
+# Even the smallest piece around the airport does not fit in a file.
+too_much = "There is too much navigation data around this airport for one file."
+# {n}: how many points of the source.
+odd_points = { one = "{n:u} point was left out, because its name or position is not possible.", other = "{n:u} points were left out, because their names or positions are not possible." }
+# {procedure}: a name such as NUGRA1A or I28L, or with its transition I28L.DUB. {airport}: EIDW. {point}: the name of a waypoint, a
+# runway or a radio navigation aid.
+route_no_point = "Procedure {procedure} at {airport} was left out, because it uses \"{point}\", which is not in the data."
+route_not_whole = "Procedure {procedure} at {airport} was left out, because the data does not describe all of it."
+# The aircraft can fly the procedure without that radio navigation aid.
+no_navaid = "Procedure {procedure} at {airport} uses the navigation aid \"{point}\", which is not in the data. openfsd flies it without."
+# The file has less than was asked for. {miles}: 400. {near}: 60.
+smaller = "The data did not fit in the file. It was cut to {miles:u} NM around the airport, with the procedures of airports within {near:u} NM."
+
+# Why a file with navigation data cannot be read.
+not_nav = "This is not a navigation data file of openfsd."
+newer = "This navigation data was saved by a newer version of openfsd. Update this openfsd to use it."
+# {most}: 4096
+too_large = "The file is larger than {most:u} kB, the most that navigation data can have."
+not_complete = "The navigation data file is not complete. Import the data again."
+damaged = "The navigation data file is damaged. Import the data again."
+# The file is whole, but something in it cannot be: another program made it, or somebody changed it.
+wrong_points = "The navigation data file cannot be used, because its points are wrong. Import the data again."
+wrong_airways = "The navigation data file cannot be used, because its airways are wrong. Import the data again."
+wrong_routes = "The navigation data file cannot be used, because its procedures are wrong. Import the data again."
+wrong_holds = "The navigation data file cannot be used, because its holds are wrong. Import the data again."
+wrong_altitudes = "The navigation data file cannot be used, because its minimum altitudes are wrong. Import the data again."
+
+
+# ======================================================================================================================
+# The client core, in the openfsd client and in the adapters
+# ======================================================================================================================
+
+# The client core: connecting, signing in, peer to peer.
+
 # Answers to what an instructor asked of the sweatbox (simulated aircraft for training), when the server's own does not
 # come: to a command, or to a file that was sent or asked for. In the list of errors, in the openfsd client's window and in
 # an adapter's.

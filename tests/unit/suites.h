@@ -36,6 +36,8 @@
     X(sbx_native)   \
     X(sbx_members)  \
     X(sbx_aptdat)   \
+    X(sbx_nav)      \
+    X(sbx_navimport) \
     X(v2)           \
     X(transport)    \
     X(udp)          \

@@ -1,0 +1,10 @@
+I
+1100 Version - data cycle 2601, build 20260101, metadata MadeUp. Invented for the tests of openfsd.
+
+ TEVQA XX 11  QUMIX XX 11 N 1  60 245 Q10
+ QUMIX XX 11    XDB XX  3 F 1  40 245 Q10
+   XDB XX  3  GERPA XX 11 B 1  50 245 Q10
+ BANQX XX 11    XDB XX  3 N 2 245 460 UQ20
+   XDB XX  3  NOLDA XX 11 N 2 245 460 UQ20
+ NOLDA XX 11    XPV XX  3 N 2 245 460 UQ20
+99

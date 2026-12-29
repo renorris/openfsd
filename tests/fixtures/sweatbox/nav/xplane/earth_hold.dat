@@ -1,0 +1,8 @@
+I
+1140 Version - data cycle 2601, build 20260101, metadata MadeUp. Invented for the tests of openfsd.
+
+ NOLDA XX ENRT 11  350.0  1.0  0.0 R   4000  14000  230
+ GERPA XX ENRT 11  240.5  0.0  5.0 L      0      0    0
+   XDB XX ENRT  3  278.0  1.5  0.0 R   3000      0    0
+ QX720 XX XXDB 11  158.0  1.0  0.0 L   3000   8000  210
+99
