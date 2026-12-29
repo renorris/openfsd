@@ -4,6 +4,7 @@
 #include "plugmodel.h"
 
 #include <math.h>
+#include <string.h>
 
 #define RAD 0.0174532925
 #define DEG 57.2957795
@@ -84,12 +85,43 @@ void plug_frame(plug_ac *a, double t, double dt)
     }
 }
 
+void plug_ground_update(plug_gnd *g, const plug_ac *a, double t)
+{
+    int cut = 0;
+    double n, e, d;
+    if (!g->late)
+        return;
+    g->usable = 0;
+    while (cut < g->n && g->seen[cut].t < t - g->keep_s)
+        cut++;
+    if (!g->has_agl || g->agl > 100) {
+        memmove(g->seen, g->seen + cut, (size_t)(g->n -= cut) * sizeof g->seen[0]);
+        return;
+    }
+    while (g->keep_s > 2 && cut + 1 < g->n && g->seen[cut + 1].t <= t - 2)
+        cut++;
+    memmove(g->seen, g->seen + cut, (size_t)(g->n -= cut) * sizeof g->seen[0]);
+    if (g->n == (int)(sizeof g->seen / sizeof g->seen[0]))
+        return;
+    g->seen[g->n].t = t;
+    g->seen[g->n].lat = a->tlat;
+    g->seen[g->n].lon = a->tlon;
+    g->seen[g->n++].ft = g->here;
+    if (t - g->seen[0].t < 2)
+        return;
+    n = (a->tlat - g->seen[0].lat) * M_DEG * 3.28084;
+    e = (a->tlon - g->seen[0].lon) * M_DEG * lon_scale(a->tlat) * 3.28084;
+    d = sqrt(n * n + e * e);
+    g->usable = atan(fabs(g->here - g->seen[0].ft) / (d > 10 ? d : 10)) * DEG <= 3;
+}
+
 double plug_ground(plug_gnd *g, const plug_ac *a, double field_ft, double dt)
 {
     double agl = g->has_agl ? g->agl : a->alt - field_ft, want = 0, step;
-    if (g->ground) {
+    g->here = field_ft;
+    if (g->ground || g->usable) {
         want = field_ft - (a->talt - agl);
-        if (a->talt + want > field_ft)
+        if (g->ground && a->talt + want > field_ft)
             want = field_ft - a->talt;
     }
     if (want != g->target) {

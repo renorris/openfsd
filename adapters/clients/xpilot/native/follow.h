@@ -27,6 +27,7 @@ typedef struct {
     f_quat q;
     double dlat, dlon, dalt;    /* its movement since: degrees/s, ft/s */
     double rp, ry, rr;          /* and turn, as it takes it: rad for one second */
+    double below;               /* ft: the altitude that is sent is so far below the aircraft (ground.h). Set by the caller */
 } follow;
 
 typedef struct {                /* one moment of the true motion: degrees, feet, m/s; rates as in oa_pose: */

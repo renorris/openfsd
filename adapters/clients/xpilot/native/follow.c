@@ -133,7 +133,7 @@ void follow_step(follow *f, double t, double next, const f_pose *p, f_vel *out)
     /* What it will add by itself for the difference it sees now ... */
     ep = (p->lat - f->lat) / 2;
     ey = wrap180(p->lon - f->lon) / 2;
-    er = (p->alt_ft - f->alt_ft) / 2;
+    er = (p->alt_ft - f->below - f->alt_ft) / 2;
     /* ... and what it has to do altogether to be right at the next update. */
     f->dlat = (p->lat + p->vn / M_DEG * next - f->lat) / next;
     f->dlon = wrap180(p->lon + p->ve / (M_DEG * c) * next - f->lon) / next;

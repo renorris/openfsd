@@ -137,17 +137,17 @@ static void slow(rec *r, const oa_pose *o)
     p.bank = o->bank;
     f_nm_pilot_pos(g_nm, &p);
 }
-/* alt_ft, vu: as ground.c lets the plug-in have them. first: the plug-in may not have drawn it yet. */
-static void fast(rec *r, const oa_pose *o, double alt_ft, double vu, double now, double next, int first)
+/* first: the plug-in may not have drawn it yet. */
+static void fast(rec *r, const oa_pose *o, double now, double next, int first)
 {
     pdu_fast_pos p;
     f_pose x;
     f_vel v;
     int still = fabs(o->vn) + fabs(o->ve) + fabs(o->vu) < 0.02 &&
                 fabs(o->pitch_rate) + fabs(o->bank_rate) + fabs(o->yaw_rate) < 0.02;
-    x.lat = o->lat; x.lon = o->lon; x.alt_ft = alt_ft;
+    x.lat = o->lat; x.lon = o->lon; x.alt_ft = o->alt_ft;
     x.pitch = o->pitch; x.bank = o->bank; x.heading = o->heading;
-    x.vn = o->vn; x.ve = o->ve; x.vu = vu;
+    x.vn = o->vn; x.ve = o->ve; x.vu = o->vu;
     x.pitch_rate = o->pitch_rate; x.bank_rate = o->bank_rate; x.yaw_rate = o->yaw_rate;
     if (first) {
         f_pose p0 = x;
@@ -155,14 +155,15 @@ static void fast(rec *r, const oa_pose *o, double alt_ft, double vu, double now,
     } else {
         /* The plug-in takes an update between two frames and draws the first one a whole frame's way on. */
         follow_shift(&x, -g_frame / 2);
+        r->f.below = r->g.below;
         follow_step(&r->f, now, next, &x, &v);
     }
     memset(&p, 0, sizeof p);
     p.b.from = qs(r->p.name);
     p.lat = x.lat;
     p.lon = x.lon;
-    p.alt_true = x.alt_ft;
     /* The plug-in knows the ground here itself (ground.h). */
+    p.alt_true = x.alt_ft - r->f.below;
     p.alt_agl = r->g.agl;
     p.pitch = x.pitch;
     p.heading = x.heading;
@@ -236,26 +237,25 @@ static void atc(rec *r, double now)
     r->atc_due = now + 30; /* it drops a controller it has not heard of for a minute */
 }
 
-static void ground(rec *r, double now, double *alt_ft, double *vu)
+static void ground(rec *r, double now)
 {
     const oa_pose *o = &r->pose;
-    *alt_ft = o->alt_ft;
-    *vu = o->vu;
-    (void)ground_step(&r->g, now, r->p.type, o->on_ground, o->have_ground, o->alt_ft - o->ground_alt_ft, o->gs_kt, alt_ft, vu);
+    (void)ground_step(&r->g, PLUG_LOW_NEVER, now, r->p.type, o->on_ground, o->have_ground, o->alt_ft - o->ground_alt_ft,
+                      (o->config & OA_CFG_GEAR_DOWN) != 0);
 }
 /* The client has just told the plug-in to make the aircraft, at the place where it first heard of it. The motion goes
  * out in the same moment: the plug-in takes both before the same frame, and the newer place is where it starts. */
 static void begin(rec *r)
 {
-    double now = clock_s(), alt, vu;
+    double now = clock_s();
     oa_pose o;
     if (oa_pose_now(oan_session(), r->p.id, &o) == 0) {
         r->pose = o;
         r->posed_at = now;
     }
-    ground(r, now, &alt, &vu);
-    fast(r, &r->pose, alt, vu, now, CLOCK_MS / 1000.0, 1);
-    r->started = 1;
+    ground(r, now);
+    fast(r, &r->pose, now, CLOCK_MS / 1000.0, 1);
+    r->started = r->g.shown = 1;
     r->began = now;
     r->fast_due = 0;
 }
@@ -523,7 +523,7 @@ static int type_ready(rec *r, double now)
 static void pilot(rec *r, double now)
 {
     oa_pose o;
-    double d, every, alt, vu;
+    double d, every;
     int moved;
     if (oa_pose_now(oan_session(), r->p.id, &o) == 0) {
         if (o.teleported && r->placed && r->posed) { /* it must not glide there: a new aircraft in its place */
@@ -540,16 +540,14 @@ static void pilot(rec *r, double now)
         if (r->clear > 0)
             forget(r->p.name);
         r->clear = 0;
-        r->g.early = r->g.down = 0;
-        r->g.more = r->g.back = 0;
-        r->g.agl = 1000;
-        ground(r, now, &alt, &vu); /* it is on the ground from the first frame on, if it is */
+        ground_reset(&r->g);
+        ground(r, now); /* it is on the ground from the first frame on, if it is */
         r->placed = 1;
         r->slow_due = now + 5;
         slow(r, &r->pose); /* it is new to the client, which now asks about it; then it begins to move */
         return;
     }
-    ground(r, now, &alt, &vu);
+    ground(r, now);
     if (now >= r->slow_due) { /* the client and the plug-in drop what they do not hear of */
         slow(r, &r->pose);
         r->slow_due = now + 5;
@@ -573,7 +571,7 @@ static void pilot(rec *r, double now)
     if (!moved && r->still)
         every = 1;
     if (now >= r->fast_due || (moved && r->still)) {
-        fast(r, &r->pose, alt, vu, now, every > 0 ? every : CLOCK_MS / 1000.0, now < r->began + g_frame);
+        fast(r, &r->pose, now, every > 0 ? every : CLOCK_MS / 1000.0, now < r->began + g_frame);
         r->fast_due = now + every - CLOCK_MS / 2000.0;
     }
 }

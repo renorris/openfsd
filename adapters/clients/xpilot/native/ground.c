@@ -4,13 +4,13 @@
 /* See ground.h. */
 #include "ground.h"
 
-#include <math.h>
 #include <string.h>
 
-#define LEAD_S 2.05   /* how long the plug-in takes, and the way to it */
-#define LOW_FT 30.0
-#define FLOAT_FT 4.0   /* lower than this it may float */
-#define FLOAT_S 8.0
+#define START_FT 150.0  /* 12 s before the touchdown: the offset is there long before it */
+#define NO_GEAR_FT 30.0
+#define MORE_FT 50.0    /* it climbs so much higher before it is given back */
+#define FIRST_S 0.2     /* the altitude goes ahead of "on the ground": with the old one it would be drawn onto the ground */
+#define HIGH_FT 1000.0
 
 /* Until it has been seen standing. A wrong guess only moves the moment. */
 static double guess(const char *type)
@@ -28,66 +28,40 @@ static double guess(const char *type)
             return 4;
     return 10;
 }
-static double toward0(double v, double by) { return v > by ? v - by : v < -by ? v + by : 0; }
-
-int ground_step(f_ground *g, double now, const char *type, int on_ground, int have, double height_ft, double gs_kt,
-                double *alt_ft, double *vu)
+void ground_reset(f_ground *g)
 {
-    double h, fps = *vu * 3.28084, dt = now - g->at;
-    int was = g->down;
-    if (!(dt > 0 && dt < 1))
-        dt = 0;
-    g->at = now;
+    g->down = g->low = g->shown = 0;
+    g->below = 0;
+    g->agl = HIGH_FT;
+}
+
+int ground_step(f_ground *g, int plug, double now, const char *type, int on_ground, int have, double height_ft, int gear)
+{
+    double h, most = gear ? START_FT : NO_GEAR_FT;
     if (on_ground) {
         if (have && height_ft > 0.5 && height_ft < 30) /* a slope or an old value: take it slowly */
             g->stand += g->stand > 0 ? (height_ft - g->stand) * 0.02 : height_ft;
-        if (!g->down) {
-            g->since = have ? now : -1e9;
-            g->hold = *alt_ft + g->more;
-        }
-        g->early = 0;
-        if (now - g->since < LEAD_S + 0.5)
-            g->more = g->hold - *alt_ft;
-        else
-            g->more = toward0(g->more, 0.1 * dt); /* the plug-in is through; slow enough that nobody sees it */
-        *alt_ft += g->more;
         g->agl = 0;
-        g->back = 0;
+        g->below = 0;
+        g->low = plug == PLUG_LOW_NEVER && have; /* taking off it is low from the first moment on */
+        g->since = now - FIRST_S;
         return g->down = 1;
     }
-    if (!have || (g->down && !g->early)) /* not known, or it took off */
-        g->early = g->down = 0;
-    else {
-        h = height_ft - (g->stand > 0 ? g->stand : guess(type));
-        if (!g->early) {
-            if (gs_kt > 30 && fps < -0.5 && h < LOW_FT && h < -fps * LEAD_S) {
-                g->early = 1;
-                g->since = now;
-                g->off_since = 0;
-                g->hold = *alt_ft + g->more;
-            }
-        } else {
-            int off = fps > 1 || gs_kt < 25 || h > LOW_FT || now - g->since > FLOAT_S || (h > FLOAT_FT && h > -fps * 2 * LEAD_S);
-            if (!off)
-                g->off_since = 0;
-            else if (g->off_since <= 0)
-                g->off_since = now;
-            else if (now - g->off_since > 0.2) {
-                g->early = 0;
-                g->back = now;
-            }
-        }
-        g->down = g->early;
+    /* The ground there can be 3 s old, and so the height below zero. */
+    h = have ? height_ft - (g->stand > 0 ? g->stand : guess(type)) : HIGH_FT;
+    h = h > 0 ? h : 0;
+    if (plug == PLUG_LOW_KNOWS) {
+        g->agl = h;
+        g->below = 0;
+        return g->down = 0;
     }
-    if (g->early) {
-        g->more = g->hold - *alt_ft;
-        *vu = 0;
-    } else {
-        if (was) /* the plug-in lets go of the ground over 2 or 10 s; at the same pace nobody sees either */
-            g->fade = fabs(g->more) / (g->back > 0 && now - g->back < 4 ? 2 : 10);
-        g->more = toward0(g->more, g->fade * dt);
+    if (!have || !g->shown || h > most + (g->low ? MORE_FT : 0)) {
+        g->low = 0;
+    } else if (!g->low) {
+        g->low = 1;
+        g->since = now;
     }
-    *alt_ft += g->more;
-    g->agl = g->early ? 0 : g->back > 0 && now - g->back < 4 ? 40 : 1000;
-    return g->down;
+    g->agl = g->low ? 0 : HIGH_FT;
+    g->below = g->low ? h : 0;
+    return g->down = g->low && now - g->since >= FIRST_S;
 }

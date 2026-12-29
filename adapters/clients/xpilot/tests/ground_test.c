@@ -1,159 +1,229 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Landings on a field whose ground is higher or lower here than there, drawn by the model of the plug-in:
- * with "on the ground" as the network says it, and as ground.c times it. */
+/* Aircraft near a ground that is higher or lower here than there, drawn by the model of the plug-in (standin/plugmodel.c),
+ * 3.0.2 and 4.0.0-beta.9: with the altitude and "on the ground" as the network says them, and as ground.c has them. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "../native/ground.h"
 #include "standin/plugmodel.h"
 #define FT 3.28084
+#define FIELD 242.0
+#define DT (1 / 40.0)
 static int bad;
-/* What the plug-in is sent: 0 the plain values; 1 by follow.c, begun as before; 2 begun with follow_start, as peers.c does. */
-static int feed_by;
-static double from_ft = 300; /* where a landing aircraft appears */
-static void feed(follow *f, plug_ac *a, double t, double dt, double x, double alt, double ve, double vu)
+static void fail(const char *what) { printf("  NOT GOOD: %s\n", what); bad = 1; }
+
+/* One aircraft from the glue to the screen. */
+typedef struct {
+    int plug, ours;
+    plug_ac a;
+    plug_gnd g;
+    f_ground f;
+    follow fo;
+    int told;                     /* "on the ground" goes the long way round, 50 ms */
+    double told_at;
+    double sent_ground, ground_at, was_ground; /* the ground there, as the library says it */
+    double t;
+} flight;
+static void begin(flight *x, int plug, int ours, double stand)
+{
+    memset(x, 0, sizeof *x);
+    x->plug = plug;
+    x->ours = ours;
+    x->g.keep_s = plug == PLUG_LOW_KNOWS ? 3 : 1.75;
+    x->ground_at = -1e9;
+    ground_reset(&x->f);
+    x->f.stand = stand;
+}
+/* The ground there is up to 3 s old, and eased in over 1 s. */
+static double ground_told(flight *x, double there)
+{
+    double k;
+    if (x->t - x->ground_at >= 3) {
+        x->was_ground = x->ground_at < -1e8 ? there : x->sent_ground;
+        x->sent_ground = there;
+        x->ground_at = x->t;
+    }
+    k = x->t - x->ground_at;
+    return k >= 1 ? x->sent_ground : x->was_ground + (x->sent_ground - x->was_ground) * k;
+}
+/* East of the start in m, altitude, m/s and ft/s of now; the ground there and here. Returns the altitude it is drawn at. */
+static double frame(flight *x, const char *type, double east, double alt, double ve, double fps, int on, int have, int gear, double there, double here)
 {
     f_pose p = {0}, q;
     f_vel v;
-    p.lat = 53.42; p.lon = -6.27 + x / 66000; p.alt_ft = alt; p.heading = 90; p.ve = ve; p.vu = vu;
-    if (feed_by == 0) {
-        plug_update(a, t, p.lat, p.lon, alt, 0, 0, 90, ve, vu, 0, 0, 0, 0);
-        return;
-    }
+    int say = on;
+    double height = alt - ground_told(x, there);
+    p.lat = 53.42; p.lon = -6.27 + east / 66240; p.alt_ft = alt; p.heading = 90; p.ve = ve; p.vu = fps / FT;
+    if (x->ours)
+        say = ground_step(&x->f, x->plug, x->t, type, on, have && height < 500, height, gear);
+    if (say != x->told) {
+        if (x->told_at <= 0) x->told_at = x->t + 0.05;
+        if (x->t >= x->told_at) { x->told = say; x->told_at = 0; }
+    } else
+        x->told_at = 0;
+    x->g.has_agl = 1;
+    x->g.agl = x->ours ? x->f.agl : 1000;
+    x->g.ground = x->told;
     q = p;
-    if (feed_by == 2 && t < dt)
-        follow_start(f, t, dt, dt, &p, &q, &v);
-    else {
-        follow_shift(&q, -dt / 2);
-        follow_step(f, t, dt, &q, &v);
+    if (x->t < DT) {
+        x->told = say;
+        x->g.ground = say;
+        follow_start(&x->fo, x->t, DT, DT, &p, &q, &v);
+        x->f.shown = 1;
+    } else {
+        follow_shift(&q, -DT / 2);
+        x->fo.below = x->ours ? x->f.below : 0;
+        follow_step(&x->fo, x->t, DT, &q, &v);
     }
-    plug_update(a, t, q.lat, q.lon, q.alt_ft, q.pitch, q.bank, q.heading, v.vx, v.vy, v.vz, v.rp, v.ry, v.rr);
+    plug_update(&x->a, x->t, q.lat, q.lon, q.alt_ft - x->fo.below, q.pitch, q.bank, q.heading, v.vx, v.vy, v.vz, v.rp, v.ry, v.rr);
+    plug_ground_update(&x->g, &x->a, x->t);
+    plug_frame(&x->a, x->t + DT / 2, DT);
+    x->t += DT;
+    return plug_ground(&x->g, &x->a, here, DT);
 }
-static const char *type_of(double stand, int right) { return !right ? "" : stand < 5 ? "C172" : stand > 15 ? "B772" : "A320"; }
-static void land(double there, double here, double stand, int seen, int have, int ours, double *gap, double *late, double *early, double *jump)
+static const char *type_of(double stand) { return stand < 5 ? "C172" : stand > 15 ? "B772" : "A320"; }
+
+typedef struct {
+    double gap, late;     /* ft above the ground at the touchdown; s until it is down */
+    double early;         /* s on the ground before it */
+    double high, low;     /* ft/s that it is moved up or down beside its own way: above 50 ft, and below */
+} seen;
+/* From 300 ft at 12.4 ft/s. rise: ft/s that the ground comes up below it until `flat` s before the touchdown. */
+static seen land(int plug, int ours, double diff, double stand, int known, int have, double rise, double flat)
 {
-    plug_ac a = {0};
-    plug_gnd g = {0};
-    f_ground f = {0};
-    follow fo = {0};
-    double t, dt = 1 / 40.0, h = from_ft, v = -12.4, down_at = -1, last = 1e9, x = 0;
-    int told = 0;
-    double v_sent = 0;
-    double told_at = 0;
-    if (seen) f.stand = stand;
-    *gap = *late = *early = *jump = 0;
-    for (t = 0; t < 60; t += dt) {
-        int on, say;
-        double alt, drawn;
-        if (h > 0) { v = h > 40 ? -12.4 : -(2 + 10.4 * h / 40); h += v * dt; }
-        if (h <= 0) { h = 0; v = 0; }
-        on = h <= 0;
-        if (on && down_at < 0) down_at = t;
-        alt = there + stand + h;
-        x += 72 * dt;
-        {
-            double vu = v / FT;
-            say = ours ? ground_step(&f, t, type_of(stand, 1), on, have, alt - there, 140, &alt, &vu) : on;
-            v_sent = vu;
-        }
-        if (say != told) { if (told_at <= 0) told_at = t + 0.05; if (t >= told_at) { told = say; told_at = 0; } } else told_at = 0;
-        g.has_agl = 1; g.agl = ours ? f.agl : told ? 0 : 1000; g.ground = told;
-        feed(&fo, &a, t, dt, x, alt, 72, v_sent);
-        plug_frame(&a, t + dt / 2, dt);
-        drawn = plug_ground(&g, &a, here, dt) - here;
-        if (drawn < -0.001) { printf("below the ground\n"); bad = 1; }
-        if (last < 1e8 && fabs((drawn - last) / dt) > *jump) *jump = fabs((drawn - last) / dt);
-        last = drawn;
-        if (drawn < 0.3 && *early <= 0 && down_at < 0) *early = t;
-        if (down_at >= 0 && t - down_at < dt / 2) *gap = drawn;
-        if (down_at >= 0 && drawn > 0.3) *late = t + dt - down_at;
+    static double way[8000];
+    flight x;
+    seen r = {0, 0, 0, 0, 0};
+    double h, v, t, down_at = 0, last = 1e9, first = -1;
+    int n = 0, i;
+    for (h = 300; h > 0; h += v * DT) { /* the wheels above the runway */
+        v = h > 40 ? -12.4 : -(2 + 10.4 * h / 40);
+        way[n++] = h;
     }
-    if (*early > 0) *early = down_at - *early;
+    down_at = n * DT;
+    begin(&x, plug, ours, known ? stand : 0);
+    for (i = 0; i < n + 800; i++) {
+        double wheels = i < n ? way[i] : 0, fps = i + 1 < n ? (way[i + 1] - way[i]) / DT : 0, before, there, drawn, over;
+        t = i * DT;
+        before = down_at - flat - t;
+        there = FIELD - (before > 0 ? before * rise : 0);
+        drawn = frame(&x, type_of(stand), 72 * t, FIELD + wheels + stand, 72, fps, i >= n, have, 1, there, there + diff);
+        over = drawn - (FIELD + diff + wheels); /* too high by */
+        if (drawn < there + diff - 0.001) fail("below the ground");
+        if (last < 1e8 && i < n + 200) {
+            double m = fabs(over - last) / DT;
+            if (wheels > 50) r.high = m > r.high ? m : r.high; else r.low = m > r.low ? m : r.low;
+        }
+        last = over;
+        if (i < n && wheels > 1 && drawn - there - diff < 0.3) { if (first < 0) first = t; } else if (i < n && wheels > 1) first = -1;
+        if (i == n) r.gap = drawn - there - diff;
+        if (i >= n && drawn - there - diff > 0.3) r.late = t + DT - down_at;
+    }
+    if (first >= 0) r.early = down_at - first;
+    return r;
 }
-/* Everything that comes low and does not land, or not for long. */
-enum { LOW20, LOW20_HARD, TOUCH_GO, BALKED5, HOVER10, HOVER3, HELI_FAST, FLOAT3, BALKED5_FAST, NCASES };
+
+/* Everything that comes low and does not land, or not for long: always as high above the ground here as above its own. */
+enum { LOW20, LOW20_HARD, TOUCH_GO, BALKED5, HOVER10, HOVER3, HELI_FAST, FLOAT3, NCASES };
 static const char *const names[] = {"low approach, rounds out at 20 ft", "low approach, level at 20 ft at once", "touch-and-go, 3 s on the ground",
                                     "balked landing at 5 ft", "helicopter, hovers at 10 ft for 60 s", "helicopter, hovers at 3 ft for 60 s, +-1 ft",
-                                    "helicopter, 40 kt at 10 ft for 60 s", "floats at 3 ft for 20 s, then climbs",
-                                    "balked at 5 ft, coming down at 8 ft/s"};
-static void other(int which, double here)
+                                    "helicopter, 40 kt at 10 ft for 60 s", "floats at 3 ft for 20 s, then climbs"};
+static void other(int plug, int which, double diff)
 {
-    plug_ac a = {0};
-    plug_gnd g = {0};
-    f_ground f = {0};
-    follow fo = {0};
-    double t, dt = 1 / 40.0, h = 150, v = -12.4, gs = 140, turn = -1, low = 1e9, low_there = 1e9, below = 0, on_for = 0, worst = 0, x = 0;
-    int told = 0, said = 0;
-    double told_at = 0;
-    for (t = 0; t < 100; t += dt) {
-        int on = 0, say;
-        double alt, vu, drawn, real;
+    flight x;
+    double h = 300, v = -12.4, gs = 140, turn = -1, east = 0, worst = 0, low = 0, was = 1e9;
+    begin(&x, plug, 1, 10);
+    while (x.t < 160) {
+        int on = 0, gear = 1;
+        double drawn, over;
         switch (which) {
         case LOW20: case BALKED5: case FLOAT3: {
             double to = which == LOW20 ? 20 : which == BALKED5 ? 5 : 3, stay = which == LOW20 ? 6 : which == FLOAT3 ? 20 : 0;
-            if (turn < 0) { v = h > 45 ? -12.4 : -(0.3 + 12.1 * (h - to) / (45 - to)); if (which == BALKED5) v -= 2; if (h <= to + 0.3) turn = t; }
-            else v = t - turn < stay ? 0 : v < 25 ? v + 8 * dt : 25;
+            if (turn < 0) { v = h > 45 ? -12.4 : -(0.3 + 12.1 * (h - to) / (45 - to)); if (which == BALKED5) v -= 2; if (h <= to + 0.3) turn = x.t; }
+            else v = x.t - turn < stay ? 0 : v < 25 ? v + 8 * DT : 25;
             break; }
-        case LOW20_HARD: if (h <= 20 && turn < 0) turn = t; v = turn < 0 ? -12.4 : t - turn < 6 ? 0 : 25; break;
-        case BALKED5_FAST: if (h <= 5 && turn < 0) turn = t; v = turn < 0 ? -8 : v < 25 ? v + 16 * dt : 25; break;
-        case TOUCH_GO: if (turn < 0) { v = h > 40 ? -12.4 : -(2 + 10.4 * h / 40); if (h <= 0) { turn = t; h = 0; } }
-            if (turn >= 0) { on = t - turn < 3; v = on ? 0 : v < 25 ? v + 8 * dt : 25; } break;
-        case HOVER10: case HOVER3: case HELI_FAST: {
+        case LOW20_HARD: if (h <= 20 && turn < 0) turn = x.t; v = turn < 0 ? -12.4 : x.t - turn < 6 ? 0 : 25; break;
+        case TOUCH_GO: if (turn < 0) { v = h > 40 ? -12.4 : -(2 + 10.4 * h / 40); if (h <= 0) { turn = x.t; h = 0; } }
+            if (turn >= 0) { on = x.t - turn < 3; v = on ? 0 : v < 25 ? v + 8 * DT : 25; } break;
+        default: {
             double to = which == HOVER3 ? 3 : 10;
-            if (turn < 0) { v = h - to > 12 ? -12 : -(h - to) - 0.2; gs = which == HELI_FAST ? 60 : 60 * (h - to) / 150; if (h <= to + 0.1) turn = t; }
-            else { v = t - turn > 60 ? 10 : which == HOVER3 ? cos(t - turn) : 0; gs = which == HELI_FAST ? 40 : 2; }
+            if (turn < 0) { v = h - to > 12 ? -12 : -(h - to) - 0.2; gs = which == HELI_FAST ? 60 : 60 * (h - to) / 290; if (h <= to + 0.1) turn = x.t; }
+            else { v = x.t - turn > 60 ? 10 : which == HOVER3 ? cos(x.t - turn) : 0; gs = which == HELI_FAST ? 40 : 2; }
             break; }
         }
-        h += v * dt;
-        if (h > 160) break;
-        alt = 242 + 10 + h; real = h; vu = v / FT;
-        say = ground_step(&f, t, "A320", on, 1, 10 + h, gs, &alt, &vu);
-        said |= say && !on;
-        if (say != told) { if (told_at <= 0) told_at = t + 0.05; if (t >= told_at) { told = say; told_at = 0; } } else told_at = 0;
-        g.has_agl = 1; g.agl = f.agl; g.ground = told;
-        x += gs * 0.514 * dt;
-        feed(&fo, &a, t, dt, x, alt, gs * 0.514, vu);
-        plug_frame(&a, t + dt / 2, dt);
-        drawn = plug_ground(&g, &a, 242 + here, dt) - (242 + here);
-        if (drawn < low) low = drawn;
-        if (real < low_there) low_there = real;
-        if (!on && real > 1 && drawn < 0.3) { on_for += dt; if (on_for > worst) worst = on_for; } else on_for = 0;
-        /* below its height above the ground there, although the ground here is not higher */
-        if (!on && drawn < real - 1) below += dt;
+        if (turn >= 0 && !on && h > 60) gear = 0;
+        if (turn >= 0 && h > 500) break;
+        east += gs * 0.514 * DT;
+        drawn = frame(&x, "A320", east, FIELD + 10 + h, gs * 0.514, v, on, 1, gear, FIELD, FIELD + diff);
+        over = drawn - (FIELD + diff + h);
+        if (h < 40 && fabs(over) > worst) worst = fabs(over);
+        if (h < 40 && was < 1e8 && fabs(over - was) / DT > low) low = fabs(over - was) / DT;
+        was = over;
+        h += v * DT;
     }
-    printf("  %-45s %+3.0f ft: lowest %5.1f there, %5.1f here; too low for %4.1f s in all%s; on the ground %.1f s\n", names[which], here, low_there, low, below, said ? "" : " (never told)", worst);
-    if (worst > (which == FLOAT3 ? 9 : which == BALKED5 || which == BALKED5_FAST ? 1 : which == TOUCH_GO ? 2 : 0) || ((which == HOVER10 || which == HOVER3) && said)) { printf("NOT GOOD\n"); bad = 1; }
+    printf("  %-45s %+3.0f ft: below 40 ft at most %4.1f ft off, moved by at most %4.1f ft/s; at 500 ft %.1f ft off\n", names[which], diff, worst, low, fabs(was - 10 + diff));
+    if (worst > 2.5) fail("not as high as it is");
+    if (fabs(was - 10 + diff) > 0.5) fail("not back at its altitude");
 }
-int main(int c, char **v)
+
+/* First seen when it is low already, on its way down: from its true altitude to as high above the ground here as it is
+ * above its own, and never past either. */
+static void appears(int plug, double at, double diff)
 {
-    static const double diff[] = {-25, -10, 0, 10, 25}, st[] = {3, 10, 18};
-    int i, j, k;
-    feed_by = c > 1 ? atoi(v[1]) : 2;
-    from_ft = c > 2 ? atof(v[2]) : 300;
-    printf("ground here - there | reference point | as the network says: gap, sinks for | ours: gap, late, on it before, fastest\n");
-    for (i = 0; i < 5; i++) for (j = 0; j < 3; j++) for (k = 0; k < 2; k++) {
-        double g0, l0, e0, j0, g1, l1, e1, j1;
-        land(242, 242 + diff[i], st[j], 0, 1, 0, &g0, &l0, &e0, &j0);
-        land(242, 242 + diff[i], st[j], k, 1, 1, &g1, &l1, &e1, &j1);
-        printf("%+4.0f ft %2.0f ft %s | %5.1f ft %4.1f s | %4.1f ft %4.1f s, %4.1f s, %4.1f ft/s\n", diff[i], st[j], k ? "known " : "guess ", g0, l0, g1, l1, e1, j1);
-        if (g1 > g0 + 0.01 || l1 > l0 + 0.01 || (g1 > 2 && l1 > 0.3)) { printf("worse\n"); bad = 1; }
+    flight x;
+    double h = at, low = 1e9, high = -1e9, off = 0;
+    begin(&x, plug, 1, 10);
+    (void)ground_step(&x.f, plug, -1, "A320", 0, 1, 10 + at, 1); /* it is known a while before the plug-in has made it */
+    while (h > 3) {
+        double v = h > 40 ? -12.4 : -(2 + 10.4 * h / 40), here = FIELD + diff, own = FIELD + 10 + h;
+        double drawn = frame(&x, "A320", 72 * x.t, own, 72, v, 0, 1, 1, FIELD, here), wheels = drawn - here;
+        off = wheels - h;
+        /* the least and the most that it can be off its own height, beside "never below the ground" */
+        if (wheels > 0.01 && off < low) low = off;
+        if (off > high) high = off;
+        if (x.t < 2 * DT && fabs(drawn - (own > here ? own : here)) > 1) fail("not at its altitude at first");
+        h += v * DT;
     }
-    { /* not known: exactly as before */
-        double g0, l0, e0, j0, g1, l1, e1, j1;
-        land(242, 230, 10, 0, 0, 0, &g0, &l0, &e0, &j0);
-        land(242, 230, 10, 0, 0, 1, &g1, &l1, &e1, &j1);
-        if (g0 != g1 || l0 != l1) { printf("have_ground 0 changes something\n"); bad = 1; }
-    }
-    printf("\nnot landings; height of the wheels above the ground there -> as drawn here (same ground, and 15 ft lower here)\n");
-    for (i = 0; i < NCASES; i++) for (k = 0; k < 2; k++) other(i, k ? -15 : 0);
-    { /* a take-off */
-        f_ground f = {0};
-        double vu = 0, alt = 250;
-        ground_step(&f, 1, "A320", 1, 1, 9, 0, &alt, &vu);
-        vu = 1;
-        if (ground_step(&f, 2, "A320", 0, 1, 9.5, 140, &alt, &vu) != 0 || f.agl != 1000) { printf("take-off\n"); bad = 1; }
+    printf("  first seen at %3.0f ft, %+3.0f ft: %5.1f to %5.1f ft off its height above the ground, %4.1f ft at last\n", at, diff, low, high, off);
+    /* its altitude is that of the reference point, 10 ft up */
+    if (low < fmin(0, 10 - diff) - 1 || high > fmax(0, 10 - diff) + 1) fail("past both");
+    /* 8 s from 60 ft: one looks at the ground for 2 s first, and both come closer ever more slowly */
+    if (fabs(off) > 0.5 + 0.08 * fabs(10 - diff)) fail("not as high as it is");
+}
+
+int main(void)
+{
+    static const double diff[] = {-40, -25, -10, 0, 10, 25, 40}, st[] = {3, 10, 18}, rises[][2] = {{0, 0}, {7.2, 10}, {7.2, 5}, {7.2, 3}};
+    /* ft at the touchdown. The ground there is up to 4 s old, and the offset takes 2 s: right after a slope some is left */
+    static const double most[] = {0.5, 1, 4, 10};
+    int plug, i, j, k, w;
+    for (plug = 0; plug < 2; plug++) {
+        printf("\nplug-in of %s\n", plug == PLUG_LOW_KNOWS ? "4.0.0-beta.9" : "3.0.2");
+        for (w = 0; w < 4; w++) {
+            if (w == 0) printf("landings, flat ground\n");
+            else printf("landings, the ground rises by 3 %% until %.0f s before the touchdown\n", rises[w][1]);
+            printf("ground here - there | reference point | as the network says: gap, down after, on it before, moved above and below 50 ft | ours\n");
+            for (i = 0; i < 7; i++) for (j = 0; j < 3; j++) for (k = 1; k >= 0; k--) {
+                seen a = land(plug, 0, diff[i], st[j], k, 1, rises[w][0], rises[w][1]), b = land(plug, 1, diff[i], st[j], k, 1, rises[w][0], rises[w][1]);
+                if (k == 0 && (w > 0 || (i != 1 && i != 5))) continue; /* a guess of it: some are enough */
+                printf("%+4.0f ft %2.0f ft %s | %5.1f ft %4.1f s %4.1f s %5.1f %5.1f ft/s | %5.1f ft %4.1f s %4.1f s %5.1f %5.1f ft/s\n", diff[i], st[j], k ? "known" : "guess",
+                       a.gap, a.late, a.early, a.high, a.low, b.gap, b.late, b.early, b.high, b.low);
+                if (b.gap > most[w] + (k ? 0 : 2) || b.early > (k ? 0.1 : 1)) fail("not down when it is down");
+                if (w == 0 && k && b.late > 0.1) fail("it sinks onto the ground after the touchdown");
+                if (w == 0 && k && b.low > 2) fail("it snaps");
+            }
+        }
+        { /* the ground there is not known: as before */
+            seen a = land(plug, 0, -12, 10, 0, 0, 0, 0), b = land(plug, 1, -12, 10, 0, 0, 0, 0);
+            if (memcmp(&a, &b, sizeof a) != 0) fail("without the ground there something is different");
+        }
+        printf("first seen low\n");
+        for (i = 0; i < 7; i++) { appears(plug, 140, diff[i]); appears(plug, 60, diff[i]); }
+        printf("not landings\n");
+        for (i = 0; i < NCASES; i++) for (k = 0; k < 3; k++) other(plug, i, k == 0 ? 0 : k == 1 ? -25 : 25);
     }
     printf(bad ? "FAILED\n" : "ok\n");
     return bad;

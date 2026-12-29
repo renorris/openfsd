@@ -29,7 +29,6 @@ OCR_API void xp_language(const char *tag) { text_lang_set(text_lang_find(tag)); 
 typedef struct {
     follow f;
     f_ground g;
-    double alt_ft, vu;
 } air;
 
 /* One update for the plug-in, in its own units: feet, m/s, and rad/s with its signs. As Parts.cs has it. */
@@ -44,19 +43,14 @@ OCR_API void xp_air_free(void *a) { free(a); }
 /* It is going to be made anew: on the ground from the first frame on, if it is. */
 OCR_API void xp_air_reset(void *of)
 {
-    air *a = of;
-    a->g.early = a->g.down = 0;
-    a->g.more = a->g.back = 0;
-    a->g.agl = 1000;
+    ground_reset(&((air *)of)->g);
 }
 /* Before every xp_air_move of the same moment. 1: the plug-in is told that it is on the ground. */
 OCR_API int xp_air_ground(void *of, double now, const char *type, const oa_pose *o)
 {
     air *a = of;
-    a->alt_ft = o->alt_ft;
-    a->vu = o->vu;
-    (void)ground_step(&a->g, now, type, o->on_ground, o->have_ground, o->alt_ft - o->ground_alt_ft, o->gs_kt, &a->alt_ft, &a->vu);
-    return a->g.down;
+    return ground_step(&a->g, PLUG_LOW_KNOWS, now, type, o->on_ground, o->have_ground, o->alt_ft - o->ground_alt_ft,
+                       (o->config & OA_CFG_GEAR_DOWN) != 0);
 }
 /* next: s to the next update. frame: s, of the simulator. first: the plug-in may not have drawn it yet. */
 OCR_API void xp_air_move(void *of, double now, double next, double frame, int first, const oa_pose *o, motion *m)
@@ -64,9 +58,9 @@ OCR_API void xp_air_move(void *of, double now, double next, double frame, int fi
     air *a = of;
     f_pose x;
     f_vel v;
-    x.lat = o->lat; x.lon = o->lon; x.alt_ft = a->alt_ft;
+    x.lat = o->lat; x.lon = o->lon; x.alt_ft = o->alt_ft;
     x.pitch = o->pitch; x.bank = o->bank; x.heading = o->heading;
-    x.vn = o->vn; x.ve = o->ve; x.vu = a->vu;
+    x.vn = o->vn; x.ve = o->ve; x.vu = o->vu;
     x.pitch_rate = o->pitch_rate; x.bank_rate = o->bank_rate; x.yaw_rate = o->yaw_rate;
     if (first) {
         f_pose p0 = x;

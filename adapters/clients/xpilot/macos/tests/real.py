@@ -367,6 +367,22 @@ def run(b):
     r = pilot.events.find(lambda e: e.get("ev") == "pose" and e.get("squawk") == 4321, p0, 3)
     check("the user's squawk code arrives", r, pilot.events.read()[-1])
 
+    # ---- near the ground: the plug-in draws it as high above the ground here as it is told ----
+    fast = lambda m: m["type"] == "FP" and m["body"][0] == "EIN456"
+    check("high up it is told to be high above the ground", fp and fp[-1]["body"][4] == 1000, fp and fp[-1])
+    m0 = sim.got.mark()
+    pilot.say("pos 53.43 -6.25 342 100 150 0")
+    low = sim.got.find(lambda m: fast(m) and abs(m["body"][3] - 342) < 5 and m["body"][4] < 200, m0, 8)
+    check("100 ft above the ground there it is told so, less its reference point", low and 80 <= low["body"][4] <= 100, low)
+    check("and is still in the air", not sim.got.find(lambda m: m["type"] == "AC" and m["body"][0] == "EIN456" and m["body"][2] is True, m0, 0.5))
+    m0 = sim.got.mark()
+    pilot.say("ground 1")
+    check("on the ground it is told so", sim.got.find(lambda m: m["type"] == "AC" and m["body"][0] == "EIN456" and m["body"][2] is True, m0) and
+          sim.got.find(lambda m: fast(m) and m["body"][4] == 0, m0))
+    m0 = sim.got.mark()
+    pilot.say("ground 0\npos 53.43 -6.25 1200 100 150 0")
+    check("and high up again", sim.got.find(lambda m: fast(m) and abs(m["body"][3] - 1200) < 5 and m["body"][4] == 1000, m0, 8))
+
     # ---- text ----
     m0, p0, t0 = sim.got.mark(), pilot.events.mark(), tower.events.mark()
     b.do("enter Dublin Tower, EIN123, hello")

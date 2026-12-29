@@ -499,6 +499,8 @@ static void message(const unsigned char *b, size_t n, double got, double t)
             a->moves++;
             a->g.has_agl = 1;
             a->g.agl = v[4];
+            a->g.keep_s = 1.75; /* 3.0.2 */
+            plug_ground_update(&a->g, &a->m, t);
         }
         return;
     }
