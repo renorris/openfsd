@@ -6,21 +6,21 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 
 ## Which clients work
 
-| Client | For | Works with openfsd |
-|---|---|---|
-| vPilot | pilots: MSFS, Prepar3D, FSX | Yes, version 3.12.1 |
-| xPilot | pilots: X-Plane | Yes, version 3.0.2 |
-| swift | pilots: MSFS, X-Plane, Prepar3D, FlightGear | Yes, version 0.15.170 |
-| EuroScope | controllers | Yes, version 3.2.14 |
-| vatSys | controllers | Yes, version 1.4.20 |
-| VRC | controllers | Yes, version 1.3.0 |
+| Client | For | On Windows | On macOS |
+|---|---|---|---|
+| vPilot | pilots: MSFS, Prepar3D, FSX | Yes, version 3.12.1 | |
+| xPilot | pilots: X-Plane | Yes, version 3.0.2 | Yes, version 4.0.0-beta.9 |
+| swift | pilots: MSFS, X-Plane, Prepar3D, FlightGear | Yes, version 0.15.170 | Not yet |
+| EuroScope | controllers | Yes, version 3.2.14 | |
+| vatSys | controllers | Yes, version 1.4.20 | |
+| VRC | controllers | Yes, version 1.3.0 | |
 
-Adapters are for Windows. An adapter works with the client version in the table and no other. When a
+An adapter works with the client version in the table and no other. When a
 client publishes a new version, the launcher says that it is not supported yet, and the new adapter
 installs by itself once there is one.
 
-On macOS and Linux the openfsd client has the live traffic map, but there is no supported way to connect
-a pilot or controller client. Some networks still open the classic FSD port, 6809. Connecting
+On Linux, and on macOS for the other clients, the openfsd client has the live traffic map, but there is no
+supported way to connect a pilot or controller client. Some networks still open the classic FSD port, 6809. Connecting
 there is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: your password
 crosses the internet unencrypted, nobody helps when it does not work, and it may go away in any
 release.
@@ -94,6 +94,18 @@ start from the openfsd client it has no voice there, and saves them.
   two minutes: your session goes on;
 - an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
   default model.
+
+**On macOS** the adapter is for xPilot 4.0.0-beta.9, on Apple silicon and Intel. xPilot 3 for macOS lets no adapter in.
+All of the above is the same, and:
+
+- start xPilot once the usual way first. It installs its plug-in in X-Plane then, and aircraft models;
+- *Connect in Shared Cockpit/Observer mode* and `.towerview` work. Nobody sees you then, and you see the aircraft within 100 nautical
+  miles of yours in the simulator;
+- on the *Audio* page, *Default device* is the one you chose in the openfsd client, or else the one of macOS. Besides
+  *Split output audio channels*, *Enable automatic gain control* changes nothing: openfsd's voice brings everybody to
+  one loudness by itself;
+- macOS may ask whether openfsd or xPilot may use the microphone. Allow it. If it was refused earlier:
+  [where to allow it](client.md#voice).
 
 ### swift
 
@@ -202,8 +214,8 @@ only frequencies of its profile: give the session one of them with `freq`, or wr
 ## The launch contract
 
 The openfsd client knows nothing about a client's inside, and an adapter nothing about the launcher.
-Between them is this contract, the same for all six. Each adapter has one program, `openfsd-ID.exe`
-(vPilot's is `OpenfsdVpilot.exe`):
+Between them is this contract, the same for all of them. Each adapter has one program, `openfsd-ID.exe`
+(vPilot's is `OpenfsdVpilot.exe`), on macOS `openfsd-ID`:
 
 ```text
 openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
@@ -220,9 +232,9 @@ openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
 | `--p2p`, `--p2p-group` | the [peer-to-peer](p2p.md) choice |
 | `--network NAME` | what to call the network in the client. It may come from a server or a link, so it is untrusted: plain text, limited in length, no control characters |
 | `--state DIR` | the adapter's own directory: its device key, resume state, log and `status.json` |
-| `--client DIR` | where the client is installed |
+| `--client DIR` | where the client is installed. On macOS: its app, `/Applications/xPilot.app` |
 | `--voice FILE` | the user's settings for voice, [`voice.conf`](client.md#settings-and-keys). The file may not be there yet: then they are the defaults. When it is there and cannot be read, or its folder is missing, the defaults count too, and `voice_error` says so. It is replaced whole when the user changes something, and the adapter follows it. The openfsd client passes this only to adapters of its own release: older ones refuse options they do not know |
-| `--language TAG` | the [language](languages.md) that the user chose in the openfsd client, as a BCP 47 tag (`de`, `pt-BR`). Without it the user chose none: the adapter uses the language of their account once it is known, and until then the one of Windows. Like `--voice`, only adapters of the same release get it |
+| `--language TAG` | the [language](languages.md) that the user chose in the openfsd client, as a BCP 47 tag (`de`, `pt-BR`). Without it the user chose none: the adapter uses the language of their account once it is known, and until then the one of the computer. Like `--voice`, only adapters of the same release get it |
 | `--hold SECONDS` | how long the session outlives a client that went away |
 | `--headless`, `--no-dialogs` | no window or message box of the adapter's own. The openfsd client always passes both |
 
@@ -297,12 +309,15 @@ The adapters are built from this repository, and every release has them
 |---|---|
 | `src/adapter/` | [the adapter library](#the-adapter-library): a v2 session in typed calls and events |
 | `adapters/native/` | the launcher and glue for native Windows clients |
-| `adapters/managed/` | the same for .NET clients |
-| `adapters/clients/ID/` | what is specific to one client |
+| `adapters/managed/` | the same for .NET clients on Windows |
+| `adapters/coreclr/` | the same for .NET clients on macOS |
+| `adapters/clients/ID/` | what is specific to one client; `macos/` in it is its adapter for macOS |
 
-`tools/adapters-build.sh VERSION DIR [ID...]` builds the packages into `DIR` on Linux or macOS. It needs mingw-w64,
-python3 and the .NET SDK 8 or later, and nothing of the clients. `adapters/clients/ci.sh` runs the tests that
-need no client. Each folder in `adapters/clients/` has:
+`tools/adapters-build.sh VERSION DIR [ID...]` builds the packages into `DIR` on Linux or macOS. `ID` stands for all
+that a client has, `ID/windows` and `ID/macos` for one of them. It needs mingw-w64, python3 and the .NET SDK 10 or
+later, on Linux also the compiler and signing tool for macOS (`eval "$(tools/macos/tools.sh DIR)"` gets them), and
+nothing of the clients. `adapters/clients/ci.sh` runs the tests that
+need no client. Each folder in `adapters/clients/`, and `macos/` in it, has:
 
 | File | Is |
 |---|---|
@@ -570,6 +585,45 @@ The rest needs Windows: copy `build/managed/ci` there and run `run-windows.ps1` 
 
 `host.Sweatbox` is the [sweatbox's window](#the-sweatboxs-window) again, with the same rules, for a client with a
 `ToolStrip` for a menu bar. A change to one of the two belongs in the other.
+
+## .NET clients on macOS: the generic part
+
+[`adapters/coreclr/`](../adapters/coreclr) is for clients made with today's .NET on macOS. An adapter has four files:
+the launcher, a library that the client's own .NET runtime loads before any code of the client runs, the glue in C#, and
+the [adapter library](../src/adapter/adapter.h). Each is for Apple silicon and Intel in one. The top of
+[`coreclr.h`](../adapters/coreclr/coreclr.h) says how they work together and what a client's own part gives them.
+
+The launcher starts the client only if its program has the SHA-256 of a supported build. No file of the client is
+changed, and nothing is switched off in macOS: a client works with this only if it was itself signed so that it may
+load the libraries of others.
+
+A client's own part has a list of methods, and for each a method of the glue that runs in its place. Nothing leads back
+to the client's own code. So whatever connects, logs in, downloads or contacts the client's own servers is in the list,
+and stays closed whatever happens to the adapter. A method that is not found, or cannot be replaced, ends the client
+before its first line has run.
+
+Such a client can be one file that has only the parts of .NET that it uses itself. A glue that calls something else
+would fail when it gets there, so there are two checks: `tools/members` compares the glue with the client, and
+`uses.txt` keeps what was compared, for every build after that.
+
+```bash
+adapters/coreclr/build.sh      # one adapter: its top says which options it takes
+adapters/coreclr/tests/run.sh  # on a Mac: a sample client of our own, its adapter, and ways to go wrong
+```
+
+With xPilot itself, on a Mac that has it (nothing of it is in this repository):
+
+```bash
+X=adapters/clients/xpilot/macos
+$X/package.sh DIR v0.0.0                                    # the adapter
+$X/package.sh DIR2 v0.0.0 --driver $X/tests/Driver.cs       # the same with somebody at its windows, for tests
+$X/tests/fits.sh DIR DIR2                                   # does it fit this xPilot? Runs nothing of it
+make all adapter-probe
+$X/tests/real.py DIR2 --part main                           # also: edges, start, many, launcher
+```
+
+`real.py` runs xPilot in a sandbox that reaches nothing but this computer and cannot read or change your xPilot
+settings. It has a server of its own, `sim.py` in place of X-Plane, and other pilots and controllers.
 
 ## Testing
 

@@ -109,7 +109,7 @@ you have to finish first, open and waiting for you to connect, online with its c
 how it stands with [voice](#voice)), reconnecting, or what went wrong. It also says when openfsd does not work with a client, or with its
 version, yet. On Windows, "starting" lasts until the client has a window (a minute at most), which
 then comes to the front, once, unless you have gone to another program meanwhile. The launcher looks for a client only where its
-installer puts it: Windows' list of installed programs and the usual folders. Each adapter keeps its
+installer puts it: Windows' list of installed programs and the usual folders, on macOS the two *Applications* folders. Each adapter keeps its
 state (its own device key, resume state, log and `status.json`) in a folder with its id in the settings
 directory.
 
@@ -262,8 +262,8 @@ start, and what you say before is not heard.
 The line under a client in the launcher says how it stands with voice once it is online: *Voice is on*, that
 the network has none, that a supervisor has muted you, or that your microphone is not connected.
 
-The settings are in `voice.conf` (below). On macOS and Linux you can set and test everything, but the
-clients that use it run on Windows. The traffic map has no voice.
+The settings are in `voice.conf` (below). On Linux you can set and test everything, but no client there uses it
+yet; on macOS xPilot does. The traffic map has no voice.
 
 ### Language
 
@@ -417,14 +417,14 @@ unpacked only if every entry is stored, unencrypted, matches its CRC-32 and has 
 What is specific to a client is in `adapters/clients/ID/`. An adapter has no version of its own: it is built
 with every release and has the release's version.
 
-`tools/adapters-build.sh VERSION DIR [ID...]` builds the packages from a copy of the tracked files and checks
+`tools/adapters-build.sh VERSION DIR [ID...]` builds the packages, for Windows and macOS, from a copy of the tracked files and checks
 each one (`tools/adapter-check.py`): only files an adapter may have, no debug symbols, nothing named like a file
 of the client's own, no path in anyone's home directory, no test build, and the licence texts of openfsd and of
 each library that is inside. It writes the list, and signs it when it has the release key.
 
-- **Every release** (`release.yml`), development builds included, builds and signs all six and has them beside
-  the client: `openfsd-adapter-ID-windows-x86_64.zip`, `openfsd-adapters.manifest` and its `.sig`. Without
-  them nothing is published.
+- **Every release** (`release.yml`), development builds included, builds and signs all of them and has them beside
+  the client: `openfsd-adapter-ID-windows-x86_64.zip`, `openfsd-adapter-xpilot-macos.zip`, `openfsd-adapters.manifest`
+  and its `.sig`. Without them nothing is published.
 - **Every CI run**, also of a pull request, has the packages on its page as `openfsd-adapters`, to test with
   the real clients.
 

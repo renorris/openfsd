@@ -76,13 +76,15 @@ Each user needs an account (create them on the website, or in `sudo openfsdctl` 
 The client keeps itself and its adapters up to date. It has a live traffic map too, which works
 without any other client.
 
-These clients work, on Windows, in these versions:
+These clients work on Windows, in these versions:
 
 | Pilots | Version | Controllers | Version |
 |---|---|---|---|
 | vPilot | 3.12.1 | EuroScope | 3.2.14 |
 | xPilot | 3.0.2 | vatSys | 1.4.20 |
 | swift | 0.15.170 | VRC | 1.3.0 |
+
+On macOS xPilot works, version 4.0.0-beta.9.
 
 Each opens signed in to your network, without asking for an account, password or server, and with voice.
 [Client adapters](docs/adapters.md) says what is different, client by client.
