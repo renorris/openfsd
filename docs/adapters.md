@@ -47,8 +47,16 @@ and the launcher says to install the client again from its own website.
 
 All of this is about a start from the openfsd client. A normal start is the same as ever.
 
-In all three pilot clients, others may look a little high or low until just before they touch down where your
-scenery differs from theirs.
+Two simulators often have the same runway at slightly different altitudes. So in all three pilot clients an aircraft near
+the ground is shown as high above the ground in your simulator as it is above the ground in its own, and higher up at its true
+altitude. In between, one goes over into the other: in vPilot from 450 ft down to 100 ft above the ground, in swift from
+500 ft down to the ground, and in xPilot within about two seconds: in version 3.0.2 at 150 ft, or at 30 ft without the landing
+gear down, and in version 4.0.0-beta.9 below 100 ft.
+
+- Right after a slope or a cliff in front of the runway an aircraft can still be some feet too high or too low when it
+  touches down.
+- The other pilot's client has to say how high the ground is there. Where it does not, the aircraft is moved onto your runway
+  after it has touched down.
 
 ### vPilot
 
