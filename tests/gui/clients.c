@@ -100,7 +100,7 @@ int main(int argc, char **argv)
     long long t0 = loop_now_ms();
     gadc *ch;
     gcl *c;
-    int i, which, begun = 0, busy, tried = -1;
+    int i, which, begun = 0, quiet = 0, busy, tried = -1;
     if (argc == 5 && strcmp(argv[1], "--install") == 0 && (i = gad_index(argv[3])) >= 0)
         return install(argv[2], i, argv[4]);
     if ((argc == 3 || argc == 4) && strcmp(argv[1], "--look") == 0 && (i = gad_index(argv[2])) >= 0)
@@ -154,7 +154,8 @@ int main(int argc, char **argv)
             printf("again while %s: %s\n", state_name(tried),
                    row[i].enabled ? "the button is on" : gcl_start(c, i, &n, name, pw, now, why, sizeof why) != 0 ? why : "started");
         }
-        if (!busy && (begun || now > 1.0))
+        /* its last status can be there before its process is gone, which is when the row says that it was closed */
+        if (!busy && (begun || now > 1.0) && (row[i].text[0] || ++quiet > 100))
             break;
         if (now > (double)most * (double)speed)
             break;
