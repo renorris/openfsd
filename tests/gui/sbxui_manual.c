@@ -3,7 +3,8 @@
 
 /* The first lesson of docs/sweatbox-manual.md, done as it is written there, with the files that it
  * gives people to download (docs/examples/sweatbox/). With a folder it leaves the manual's pictures
- * there:  SBXUI_ONLY=manual build/sbxui DIR  */
+ * there:  SBXUI_ONLY=manual build/sbxui DIR
+ * To take those of docs/images/sweatbox/ again, all of them:  make manual-pictures  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include "desk.h"
 #include "gui/input.h"
 #include "gui/sbxctl.h"
+#include "gui/ui_sbxact.h"
 #include "gui/ui_sbxctl.h"
 #include "sbxui.h"
 #include "sweatbox/native.h"
@@ -149,15 +151,19 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     CHECK(bn_click_on(T(gui_sweatbox_control_go_on)));
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_push))));
     look_at("EIN123", 0.18);
-    click_beside("EIN123", 266.0, 640.0); /* the taxiway, on the side of F1 */
+    CHECK(tab()->planned == 1 && fabs(sbx_angle(tab()->plan.nose, 62.0)) < 20.0); /* the outline of it, facing away from F1 */
+    {
+        sbx_pt p = sbx_offset(tab()->plan.pt[tab()->plan.npt - 1u], 242.0, 150.0 / 6076.12);
+        click_at(p.lat, p.lon); /* the taxiway, just left of that */
+    }
     printf("the lesson: %s\n", tab()->line);
-    CHECK(strncmp(tab()->line, "push ", 5) == 0 && tab()->planned == 1);
+    CHECK(strncmp(tab()->line, "push ", 5) == 0 && tab()->planned == 1 && fabs(sbx_angle(tab()->plan.nose, 223.0)) < 20.0);
     aside();
     shot("push");
     bn_key(NK_KEY_ENTER);
     until("EIN123", SBX_ST_HOLD, 60.0);
     bn_wait(1.0);
-    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi_other))));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi))));
     sbc_fit_airport(tab()->c);
     bn_frames(3);
     click_taxiway(a, "F1");
@@ -179,12 +185,12 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     CHECK(bn_click_on(T(gui_sweatbox_action_line_up)));
     until("EIN123", SBX_ST_POSITION, 60.0);
     bn_wait(1.0);
-    CHECK(bn_click_on(T(gui_sweatbox_action_take_off)));
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_action_take_off), "28L")));
     until("EIN123", SBX_ST_DEPARTING, 60.0);
     /* 6. one that lands, and where it is to park */
     CHECK(bn_click_on(T(gui_sweatbox_control_add)));
     CHECK(bn_click_on(T(gui_sweatbox_add_on_final)));
-    CHECK(bn_click_on("28R"));
+    CHECK(strcmp(tab()->add.runway, "28R") == 0); /* the one that BAW834 is about to land on */
     aside();
     shot("add");
     CHECK(bn_find(T(gui_sweatbox_add_add), 1, bn_count(T(gui_sweatbox_add_add)) - 1, &t));
@@ -192,11 +198,12 @@ static void lesson(const sbx_apt *a, const sbx_air *air)
     printf("the lesson: %s\n", desk_last());
     CHECK(strstr(desk_last(), " 28r ") != NULL);
     bn_wait(1.0);
+    CHECK(tab()->side == SIDE_AIRCRAFT && ctl_sel(tab()) != NULL && ctl_sel(tab())->st == SBX_ST_FINAL); /* it is selected, and the form is gone */
     until("BAW834", SBX_ST_CLEAR, 120.0);
     bn_chord(GK_ESC, 0);
     CHECK(bn_click_on("BAW834"));
     bn_wait(1.0);
-    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi))));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi_to_stand))));
     bn_type("@311l");
     bn_key(NK_KEY_ENTER);
     printf("the lesson: %s\n", desk_last());
@@ -228,18 +235,64 @@ static void stuck(const sbx_apt *a, const sbx_air *air)
     bn_wait(1.0);
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_taxi_other))));
     look_at("EIDEF", 0.3);
-    CHECK(bn_click_on(T(gui_sweatbox_map_click_points)));
+    CHECK(bn_sees(T(gui_sweatbox_map_banner_point)));
+    bn_hold(NK_KEY_SHIFT, 1);
     click_beside("EIDEF", 150.0, 150.0);
     click_beside("EIDEF", 190.0, 420.0);
     click_beside("EIDEF", 215.0, 800.0);
     CHECK(tab()->route.n == 3 && tab()->planned == 1);
-    CHECK(bn_sees(T(gui_sweatbox_control_way_keys_points)));
+    bn_hold(NK_KEY_SHIFT, 0);
+    CHECK(bn_sees(T(gui_sweatbox_map_banner_taxi_on)));
     printf("the lesson: %s\n", tab()->line);
     aside();
     shot("points");
     bn_key(NK_KEY_ENTER);
     bn_wait(2.0);
     until("EIDEF", SBX_ST_HOLD, 60.0);
+    bn_close();
+}
+
+/* "Radar vectors", from the exercises: the jet, two numbers and the blue button; and it lands. */
+static void vectors(const sbx_apt *a, const sbx_air *air)
+{
+    const v2_sbx_aircraft *c = NULL;
+    bn_text t;
+    size_t i;
+    bn_open(1360, 800, 1.0f, "");
+    bn_net(SBW_ONLINE, NULL);
+    desk_scene(0);
+    bn_frames(8);
+    desk_lesson(a, air, air->title, 4.0);
+    sbx_sim_set_paused(desk_sim(), 0);
+    CHECK(sbx_sim_command(desk_sim(), 0, "add i l j -90 20 5000", NULL, NULL) == 0);
+    bn_wait(1.5);
+    for (i = 0; i < tab()->v->nac; i++)
+        if (tab()->v->ac[i].alt_ft > 4500 && !tab()->v->ac[i].on_ground)
+            c = &tab()->v->ac[i];
+    CHECK(c != NULL);
+    if (c != NULL) {
+        char cs[12];
+        int n;
+        gw_copy(cs, sizeof cs, c->callsign);
+        ctl_select(tab(), c->session, 1);
+        bn_wait(1.0);
+        CHECK(bn_find(T(gui_sweatbox_aircraft_heading), 1, 0, &t));
+        bn_click(t.r.x + 6.0f, t.r.y + 24.0f);
+        bn_type("250");
+        CHECK(bn_find(T(gui_sweatbox_aircraft_altitude), 1, 0, &t));
+        bn_click(t.r.x + 6.0f, t.r.y + 24.0f);
+        bn_type("3000");
+        bn_key(NK_KEY_ENTER);
+        bn_wait(1.0);
+        c = desk_find(cs);
+        CHECK(c != NULL && (int)c->want_hdg == 250 && (int)c->want_alt == 3000);
+        bn_wait(20.0);
+        n = desk_sent();
+        CHECK(bn_click_on(bn_fill(T(gui_sweatbox_action_cleared_runway), "28R"))); /* what the manual says; not the runway that the Cessna taxies to */
+        bn_wait(1.0);
+        CHECK(desk_sent() == n + 1 && strcmp(strchr(desk_last(), ' ') + 1, "app 28r") == 0);
+        (void)until(cs, SBX_ST_LANDING, 900.0);
+    }
     bn_close();
 }
 
@@ -275,6 +328,7 @@ void manual_lesson(const char *to)
     CHECK(sbx_scenario_read(slice_make(two.p, two.len), &air, NULL, NULL) == 0);
     lesson(&a, &air);
     stuck(&a, &air);
+    vectors(&a, &air);
     editors();
     sbx_apt_free(&a);
     sbx_air_free(&air);

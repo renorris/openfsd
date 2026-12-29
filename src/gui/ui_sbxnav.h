@@ -134,13 +134,12 @@ typedef struct ctl_nav {
     int preview_kind_next;
     char preview_id_next[8];
     /* the panel */
-    int plan;                /* the side shows the flight plan, not the instructions */
     int pick;                /* PICK_*: the list that is open */
     char pick_rwy[4];
     char pick_apt[8];        /* its airport: the session's, or in the air the one that the plan leads to */
-    int more;                /* also the instructions that are seldom needed */
-    int flown_open;          /* in the list of legs also those flown long ago */
-    uint64_t folded;         /* sections of the list that are closed: a bit each */
+    int flown_open;          /* in the list of legs also those that are flown */
+    int missed_shut;         /* and not the missed approach */
+    unsigned named;          /* the procedures that have a button above it in this frame, 1 << PICK_* */
     int around;              /* it was on the missed approach when the list was last drawn */
     sgn sign[NAV_SIGNS];     /* the symbols of this frame in the list */
     size_t nsign;
@@ -163,6 +162,7 @@ void ctl_nav_frame(ctl *t);                    /* before anything is drawn */
 float ctl_nav_page(ctl *t, float x, float y, float w);  /* the desk's page: its height */
 /* What there is to do when the session has no data, "" nothing; the button for it. Returns the height. */
 float ctl_nav_offer(ctl *t, float x, float y, float w);
+float ctl_nav_offer_h(ctl *t, float w);        /* the same without drawing it */
 int ctl_nav_drop(void *t, const char *path);   /* dropped on the window: 1, it is for this */
 int ctl_nav_busy(const ctl *t);
 /* May the user pass this data on? sbx_nav_may_share, as on the server. PURE */
@@ -173,23 +173,18 @@ enum { NAV_MODE_NONE = 0, NAV_MODE_FIX /* a fix is wanted for the line */, NAV_M
 int ctl_nav_mode(const ctl *t);
 /* So much of a colour, the rest is what is behind it. */
 struct nk_color ctl_nav_mix(struct nk_color c, struct nk_color behind, float k);
-/* In ctl_map: parts that take the mouse (before sbc_begin), the map itself (free: no other mode has the mouse; 1: it is
+/* In ctl_map: parts that take the mouse (before sbc_begin), the map itself (1: the mouse is
  * used, nothing else may act on it), and what is above it (after sbc_end). */
 void ctl_nav_block(ctl *t, struct nk_rect map);
-const char *ctl_nav_banner(const ctl *t, const char **brief); /* over the map while a command needs a fix: what to do */
-int ctl_nav_map(ctl *t, struct nk_rect map, int free, uint64_t over);
+/* how: a click can be for a fix; or it is for something else, and only what the line would do is shown; or not even that. */
+enum { NAV_MAP_NOTHING = 0, NAV_MAP_SHOWS, NAV_MAP_TAKES };
+/* What the map says while a command needs a fix: what to click, in few words too, and why that cannot be done here ("" it can). */
+const char *ctl_nav_banner(const ctl *t, const char **brief, const char **why);
+int ctl_nav_map(ctl *t, struct nk_rect map, int how, uint64_t over);
 void ctl_nav_over(ctl *t, struct nk_rect map);
 int ctl_nav_esc(ctl *t);                       /* Esc: 1, something of this was closed */
 /* The commands for a fix, as buttons: two rows for "direct to", then rows of two: `leg` NULL, or the leg of the plan that ends there. Returns the
  * height; draw 0: only that. */
 float ctl_nav_actions(ctl *t, float x, float y, float w, const char *fix, const v2_sbx_leg *leg, int draw);
-
-/* ---- ui_sbxplan.c ---- */
-int ctl_plan_has(const ctl *t, const v2_sbx_aircraft *a); /* can it have a flight plan panel? */
-/* Is it in the air with a flight plan that it does not follow now? */
-int ctl_plan_off(const ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f);
-/* The buttons that bring it back to its plan, above both views of the panel. Returns their height, 0: they are not needed. */
-float ctl_plan_back(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w);
-float ctl_plan_panel(ctl *t, const v2_sbx_aircraft *a, float x, float y, float w);
 
 #endif

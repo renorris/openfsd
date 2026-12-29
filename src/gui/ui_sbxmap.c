@@ -3,6 +3,7 @@
 
 /* The Control tab's map: the aircraft, taxi routes and new aircraft by
  * clicking. See ui_sbxctl.h. */
+#include "gui/ui_sbxact.h"
 #include "gui/ui_sbxctl.h"
 #include "gui/ui_sbxnav.h"
 
@@ -15,15 +16,19 @@
 #define RAD (3.14159265358979323846 / 180.0)
 #define FINAL_NM 20.0     /* how far out a final is drawn */
 #define REST_S 0.12       /* so long the mouse is still: then what a click adds is worked out exactly */
+#define REACH 15.0        /* so near to an aircraft the mouse is on it */
 #define TIP_S 0.6         /* ... and then what can be done with a place that was clicked is said */
 
-static const struct nk_color C_AC = {206, 215, 228, 255};
-static const struct nk_color C_AC_GROUND = {150, 172, 200, 255};
+static const struct nk_color C_AC = {214, 223, 236, 255};
+static const struct nk_color C_AC_PARKED = {146, 164, 190, 255};
 static const struct nk_color C_EDGE = {8, 10, 14, 220};
-static const struct nk_color C_TAG = {18, 23, 31, 215};
+static const struct nk_color C_TAG = {18, 23, 31, 228};
 static const struct nk_color C_NEXT = {190, 218, 255, 255}; /* what a click would add to a way */
 static const struct nk_color C_PAVED = {34, 39, 47, 255};   /* the middle of what is only outlined */
 static const struct nk_color C_NONE = {0, 0, 0, 0};
+
+#define ANSWER_S 15.0       /* a command that is not answered after this is lost */
+#define OWN_S 1.5           /* the server shows the way it was told in this time after the answer */
 
 /* ---- where the aircraft are ----------------------------------------------------------------- */
 
@@ -62,31 +67,85 @@ static double length_ft(const v2_sbx_aircraft *a)
     return a->helo ? 42.0 : a->weight == 'S' ? 28.0 : a->weight == 'M' ? 58.0 : a->weight == 'H' ? 210.0 : 122.0;
 }
 
-/* The second line of a tag: what one has to know of it now. */
-static void tag_text(const ctl *t, const v2_sbx_aircraft *a, const ctl_pose *p, char *out, size_t cap)
+/* The second line of a label: in the air the altitude, the one it was told and the speed ("025â050 210"); of one that waits what
+ * for. The rest on the ground says no more than its callsign. all: selected, or under the mouse. "": no second line. */
+static void label_text(const v2_sbx_aircraft *a, const ctl_pose *p, int all, char *out, size_t cap)
 {
     gm_str s;
-    (void)t;
     gm_str_init(&s, out, cap);
     if (!a->on_ground) {
-        gm_str_zpad(&s, (uint64_t)(p->alt_ft < 0.0 ? 0.0 : (p->alt_ft + 50.0) / 100.0), 3);
-        gm_str_putc(&s, a->vs_fpm > 200 ? '+' : a->vs_fpm < -200 ? '-' : ' ');
+        int is = (int)((p->alt_ft < 0.0 ? 0.0 : p->alt_ft + 50.0) / 100.0), to = a->want_alt >= 0 ? (a->want_alt + 50) / 100 : is;
+        gm_str_zpad(&s, (uint64_t)is, 3);
+        if (to != is && a->st != SBX_ST_FINAL && a->st != SBX_ST_LANDING) { /* on final it goes by the approach */
+            gm_str_puts(&s, "\xe2\x86\x92");
+            gm_str_zpad(&s, (uint64_t)to, 3);
+        } else
+            gm_str_puts(&s, a->vs_fpm > 200 ? "\xe2\x86\x91" : a->vs_fpm < -200 ? "\xe2\x86\x93" : "");
+        gm_str_putc(&s, ' ');
         gm_str_zpad(&s, (uint64_t)(p->gs_kt + 0.5), 1);
-        return;
-    }
-    if (sct_waits(a) == 2) {
+    } else if (sct_waits(a) == V2_SBX_WAITS_YOU) {
         if (a->st == SBX_ST_HOLD_SHORT)
             gm_str_fmt(&s, T(gui_sweatbox_map_tag_short_of), a->hold_short);
         else
             gm_str_puts(&s, a->st == SBX_ST_POSITION ? T(gui_sweatbox_map_tag_lined_up) : a->st == SBX_ST_STOPPED ? T(gui_sweatbox_map_tag_go)
-                            : T(gui_sweatbox_map_tag_clear));
+                            : a->st == SBX_ST_CLEAR ? T(gui_sweatbox_map_tag_clear) : a->status);
+    } else if (all) {
+        gm_str_puts(&s, a->type);
+        if (a->runway[0] != '\0' && a->st != SBX_ST_PARKED) {
+            gm_str_puts(&s, " \xe2\x86\x92");
+            gm_str_puts(&s, a->runway);
+        }
+    }
+}
+
+/* Can it be the other one of an instruction? What is seen at a glance; the rest is for the simulation to say. */
+static int can_be_meant(const ctl *t, const v2_sbx_aircraft *a)
+{
+    const v2_sbx_aircraft *me = ctl_sel(t);
+    return me != NULL && a->session != me->session && a->st != SBX_ST_PARKED && a->on_ground == me->on_ground &&
+           (!t->act->follows || sca_may_land_behind(&t->act->seen, a));
+}
+
+/* A thin line from the aircraft selected to the one that goes before it, from ring to ring. */
+static void draw_behind(ctl *t, uint64_t ac, struct nk_color col)
+{
+    const ctl_pose *me = ctl_pose_of(t, t->sel), *it = ctl_pose_of(t, ac);
+    const double gap = 16.0 / sbc_view(t->c)->ppf;
+    sbv_xy p[2];
+    double dx, dy, far_off;
+    if (me == NULL || it == NULL)
+        return;
+    p[0] = sbc_xy(t->c, me->at);
+    p[1] = sbc_xy(t->c, it->at);
+    dx = p[1].x - p[0].x;
+    dy = p[1].y - p[0].y;
+    far_off = hypot(dx, dy);
+    if (far_off < 3.0 * gap)
+        return;
+    p[0].x += dx * gap / far_off;
+    p[0].y += dy * gap / far_off;
+    p[1].x -= dx * gap / far_off;
+    p[1].y -= dy * gap / far_off;
+    sbc_dashed(t->c, SBC_UNDER, p, 2, 1.4f, 3.0f, 5.0f, col);
+}
+
+/* The aircraft that the line names, or else the one that the aircraft selected waits for now. */
+static void draw_other(ctl *t)
+{
+    const v2_sbx_aircraft *me = ctl_sel(t), *it;
+    if (t->other_ac != 0) {
+        draw_behind(t, t->other_ac, NAV_LOOKED);
         return;
     }
-    gm_str_puts(&s, a->type);
-    if (a->runway[0] != '\0' && a->st != SBX_ST_PARKED) {
-        gm_str_puts(&s, " \xe2\x86\x92");
-        gm_str_puts(&s, a->runway);
-    }
+    it = me != NULL && me->waits == V2_SBX_WAITS_BEHIND && me->behind[0] != '\0' ? sbxc_by_callsign(sbw_box(t->w), me->behind) : NULL;
+    if (it != NULL)
+        draw_behind(t, it->session, NAV_GIVEN);
+}
+
+static struct nk_color faint(struct nk_color c)
+{
+    c.a = (nk_byte)(c.a * 2 / 5);
+    return c;
 }
 
 static void draw_aircraft(ctl *t, uint64_t hover)
@@ -97,9 +156,10 @@ static void draw_aircraft(ctl *t, uint64_t hover)
         for (i = 0; i < t->npose; i++) {
             const ctl_pose *p = &t->pose[i];
             const v2_sbx_aircraft *a = &t->v->ac[i];
-            int sel = p->id == t->sel, waits = sct_waits(a) == 2, wrong = ctl_error_of(t, p->id) != NULL;
+            int sel = p->id == t->sel, waits = sct_waits(a) == V2_SBX_WAITS_YOU, wrong = ctl_error_of(t, p->id) != NULL;
+            const int other = p->id == t->other_ac && !sel, quiet = t->naming && !sel && !other && !can_be_meant(t, a);
             sbv_xy at = sbc_xy(t->c, p->at);
-            struct nk_color col = wrong ? GW_ERR : waits ? GW_WARN : a->on_ground ? C_AC_GROUND : C_AC;
+            struct nk_color col = wrong ? GW_ERR : waits ? GW_WARN : a->st == SBX_ST_PARKED ? C_AC_PARKED : C_AC;
             double dir = sbc_dir(t->c, p->at, p->dir), feet = length_ft(a);
             float half = (float)(feet * ppf / 2.0);
             char two[40];
@@ -110,10 +170,13 @@ static void draw_aircraft(ctl *t, uint64_t hover)
             if (sel != pass)
                 continue;
             half = half < 8.0f ? 8.0f : half;
+            col = quiet ? faint(col) : col;
             sbc_aircraft(t->c, sel ? SBC_OVER : SBC_UNDER, at, dir, (char)(a->engine | 0x20), feet, 16.0f,
-                         sel ? nk_rgb(255, 255, 255) : col, sel ? GW_ACCENT : C_EDGE);
+                         sel ? nk_rgb(255, 255, 255) : col, sel ? GW_ACCENT : quiet ? faint(C_EDGE) : C_EDGE);
             if (sel)
                 sbc_symbol(t->c, SBC_UNDER, at, SBC_RING, half + 6.0f, 2.0f, GW_ACCENT);
+            else if (other)
+                sbc_symbol(t->c, SBC_UNDER, at, SBC_RING, half + 6.0f, 2.0f, NAV_LOOKED);
             else if (p->id == hover)
                 sbc_symbol(t->c, SBC_UNDER, at, SBC_RING, half + 6.0f, 1.0f, GW_DIM);
             if (!a->on_ground && ppf < 0.02) { /* where it will be in a minute */
@@ -122,7 +185,7 @@ static void draw_aircraft(ctl *t, uint64_t hover)
                 q[0] = at;
                 q[1].x = at.x + ft * sin(trk);
                 q[1].y = at.y + ft * cos(trk);
-                sbc_line(t->c, SBC_UNDER, q, 2, 1.0f, 0.0f, nk_rgba(col.r, col.g, col.b, 110));
+                sbc_line(t->c, SBC_UNDER, q, 2, 1.0f, 0.0f, nk_rgba(col.r, col.g, col.b, quiet ? 45 : 110));
             }
             v = sbc_view(t->c);
             sbv_screen(v, at, &x, &y);
@@ -133,48 +196,85 @@ static void draw_aircraft(ctl *t, uint64_t hover)
             memset(&d, 0, sizeof d);
             d.key = p->id & ((1ull << 47) - 1u);
             d.key = d.key ? d.key : 1u;
-            d.must = sel;
+            d.must = sel || other;
+            d.stays = p->id == hover;
+            d.less = d.stays;
             /* who flies there matters more than the names of fixes, but for the next one of the aircraft selected */
-            d.prio = p->id == hover ? 99 : !a->on_ground ? 97 : wrong || waits ? 80 : a->st == SBX_ST_PARKED ? 5 : 40;
+            d.prio = p->id == hover || other ? 99 : quiet ? 4 : !a->on_ground ? 97 : wrong || waits ? 80 : a->st == SBX_ST_PARKED ? 5 : 40;
             d.at = at;
             d.gap = half + 6.0f;
             d.leader = 1;
             d.far_out = a->on_ground ? 0.0f : 48.0f;
+            d.lines = a->on_ground && !d.must ? SBV_LINES_RATHER : SBV_LINES_NEVER; /* in a queue on the way there may be no other room */
             d.back = sel ? nk_rgba(24, 52, 94, 240) : C_TAG;
-            d.edge = sel ? GW_ACCENT : wrong ? GW_ERR : C_NONE;
+            d.edge = sel ? GW_ACCENT : other ? NAV_LOOKED : wrong && !quiet ? GW_ERR : C_NONE;
             if (sel) { /* away from its line */
                 d.to_x = -t->nav->lead_x;
                 d.to_y = -t->nav->lead_y;
             }
             d.line[0] = a->callsign;
             d.col[0] = sel ? nk_rgb(255, 255, 255) : col;
-            if (a->st != SBX_ST_PARKED || sel || p->id == hover || ppf > 0.12) {
-                tag_text(t, a, p, two, sizeof two);
+            label_text(a, p, sel || p->id == hover, two, sizeof two);
+            if (two[0] != '\0') {
                 d.line[1] = two;
-                d.col[1] = waits ? GW_WARN : GW_DIM;
+                d.col[1] = waits ? GW_WARN : sel ? nk_rgb(170, 192, 222) : GW_DIM;
+                d.col[1] = quiet ? faint(d.col[1]) : d.col[1];
             }
             sbc_tag(t->c, &d);
         }
 }
 
-/* The aircraft under the mouse: its tag, or the nearest symbol. */
-static uint64_t aircraft_at(const ctl *t, float mx, float my)
+/* The aircraft under the mouse, the nearest first: the one whose label it is on, else those whose symbol is there. */
+#define UNDER_MAX 12
+static int aircraft_at(const ctl *t, float mx, float my, uint64_t *out)
 {
-    uint64_t key = sbc_tag_at(t->c, mx, my), best = 0;
-    double closest = 15.0, ppf = sbc_view(t->c)->ppf;
-    int i;
+    const uint64_t key = sbc_tag_at(t->c, mx, my), low = (1ull << 47) - 1u;
+    double off[UNDER_MAX], ppf = sbc_view(t->c)->ppf;
+    int i, k, n = 0;
     for (i = 0; i < t->npose; i++) {
-        double x, y, d, half = length_ft(&t->v->ac[i]) * ppf / 2.0;
-        if (key != 0 && ((t->pose[i].id & ((1ull << 47) - 1u)) == key || (t->pose[i].id & ((1ull << 47) - 1u)) == 0))
-            return t->pose[i].id;
+        double x, y, d;
+        if (key != 0 && ((t->pose[i].id & low) == key || (t->pose[i].id & low) == 0)) {
+            out[0] = t->pose[i].id;
+            return 1;
+        }
         sbv_screen(sbc_view(t->c), sbc_xy(t->c, t->pose[i].at), &x, &y);
         d = hypot(x - (double)mx, y - (double)my);
-        if (d < closest || d < half) {
-            closest = d < closest ? d : closest;
-            best = t->pose[i].id;
+        if (d >= fmax(REACH, length_ft(&t->v->ac[i]) * ppf / 2.0))
+            continue;
+        if (n == UNDER_MAX && off[n - 1] <= d)
+            continue;
+        for (k = n < UNDER_MAX ? n++ : n - 1; k > 0 && off[k - 1] > d; k--) {
+            off[k] = off[k - 1];
+            out[k] = out[k - 1];
         }
+        off[k] = d;
+        out[k] = t->pose[i].id;
     }
-    return best;
+    return n;
+}
+
+/* Which of them a click takes: the nearest, and the next one when the last click at this place took one of them. In the order
+ * of their numbers, so that each has its turn while they move. now: the one that was taken last. */
+static uint64_t click_takes(const ctl *t, uint64_t now, float mx, float my, const uint64_t *id, int n)
+{
+    uint64_t next = 0, first = 0;
+    int i, again = 0;
+    if (n == 0)
+        return 0;
+    for (i = 0; i < n; i++) {
+        again |= id[i] == now;
+        first = first == 0 || id[i] < first ? id[i] : first;
+        next = id[i] > now && (next == 0 || id[i] < next) ? id[i] : next;
+    }
+    if (!again || t->click_ac != now || hypotf(mx - t->click_x, my - t->click_y) > 4.0f)
+        return id[0];
+    return next != 0 ? next : first;
+}
+
+/* Everything there is for one aircraft, from a right click on it: the menu "More" of its panel belongs here, at x, y. */
+static void menu_for(ctl *t, uint64_t ac, float x, float y)
+{
+    ctl_menu_open(t, ac, x, y);
 }
 
 static void mark_stands(ctl *t)
@@ -217,7 +317,7 @@ static void goes_to(const char *line, char *out, size_t cap)
 
 static void who_taxies(const ctl *t, const v2_sbx_aircraft *a, int push, sbr_who *w)
 {
-    sct_who_taxies(t->apt, a, sbxc_route(sbw_box(t->w), a->session), push, t->line, w);
+    sct_who_taxies(t->apt, a, sbxc_route(sbw_box(t->w), a->session), push, ctl_way_line(t), w);
 }
 
 /* The way that it was told and that is known here, or else where it was told to leave the runway: a number for each, 0: none. */
@@ -243,7 +343,7 @@ static const sbr *ways_of(ctl *t)
 void ctl_plan(ctl *t)
 {
     const v2_sbx_aircraft *a = ctl_sel(t);
-    const char *path = t->line + 4; /* "taxi", "push" */
+    const char *path = ctl_way_line(t) + 4; /* "taxi", "push" */
     sbr_who who;
     sbx_pt from;
     char to[24];
@@ -271,15 +371,21 @@ void ctl_plan(ctl *t)
     t->ncross = 0;
     path += strspn(path, " ");
     who_taxies(t, a, push, &who);
-    if (push)
-        t->planned = sbx_route_plan(t->apt, who.ac.from, &who.ac, 1, path, &t->plan, text_lang_now, t->plan_err, sizeof t->plan_err) == 0;
-    else
-        t->planned = sbr_plan(t->ways, &who, path, &t->plan, t->plan_err, sizeof t->plan_err) == 0;
-    t->planned = t->planned ? 1 : -1;
+    t->planned = sbr_plan(t->ways, &who, path, &t->plan, t->plan_err, sizeof t->plan_err) == 0 ? 1 : -1;
     if (t->planned == 1 && !push) {
-        goes_to(t->line, to, sizeof to);
+        goes_to(ctl_way_line(t), to, sizeof to);
         t->ncross = sbr_crossings(t->apt, t->plan.pt, t->plan.npt, to, t->cross, sizeof t->cross / sizeof t->cross[0]);
     }
+}
+
+/* The taxi route or push back in the line is this one now. Whom it lets go first stays in front of it. */
+static void write_way(ctl *t, const char *way)
+{
+    char line[sizeof t->line];
+    const size_t at = sct_way_at(t->line);
+    gw_copy(line, sizeof line, t->line);
+    gw_copy(line + at, sizeof line - at, way);
+    ctl_write(t, line);
 }
 
 /* The route on the map belongs to the line: begun with it, and begun again when it was written by hand since. */
@@ -294,15 +400,15 @@ static int ready_route(ctl *t)
         return -1;
     from.lat = a->lat_e7 * 1e-7;
     from.lon = a->lon_e7 * 1e-7;
-    if (strcmp(t->route.line, t->line) != 0 || t->route.line[0] == '\0' || t->way_ac != t->sel) {
-        who_taxies(t, a, 0, &who);
-        sbr_begin(&t->route, &who, t->line);
+    if (strcmp(t->route.line, ctl_way_line(t)) != 0 || t->route.line[0] == '\0' || t->way_ac != t->sel) {
+        who_taxies(t, a, ctl_pushing(t), &who);
+        sbr_begin(&t->route, &who, ctl_way_line(t));
         t->held = t->pen = 0;
     } else if ((gm_dist_nm(from.lat, from.lon, t->way_from.lat, t->way_from.lon) * NM > 40.0 || t->way_told != told_way(t, a)) && !t->pen) {
-        who_taxies(t, a, 0, &who);
+        who_taxies(t, a, ctl_pushing(t), &who);
         sbr_moved(t->ways, &t->route, &who);
-        if (strcmp(t->route.line, t->line) != 0) /* it leaves the runway somewhere else than it seemed */
-            ctl_write(t, t->route.line);
+        if (strcmp(t->route.line, ctl_way_line(t)) != 0) /* it leaves the runway somewhere else than it seemed */
+            write_way(t, t->route.line);
     } else
         return 0;
     t->way_ac = t->sel;
@@ -312,22 +418,84 @@ static int ready_route(ctl *t)
     return 0;
 }
 
+static void gone_free(ctl_gone *g)
+{
+    sbx_route_free(&g->way);
+    memset(g, 0, sizeof *g);
+}
+
 void ctl_way_free(ctl *t)
 {
+    int i;
     sbr_end(&t->route);
     sbr_free(t->ways);
     t->ways = NULL;
     t->held = t->pen = t->seen_is = 0;
-    sbx_route_free(&t->push_way);
-    memset(&t->push_way, 0, sizeof t->push_way);
-    t->push_line[0] = '\0';
-    t->push_ok = 0;
+    for (i = 0; i < GONE_MAX; i++)
+        gone_free(&t->gone[i]);
+}
+
+void ctl_way_sent(ctl *t)
+{
+    const ctl_sent *c = &t->sent[(t->sent_at + SENT_MAX - 1) % SENT_MAX];
+    ctl_gone *g = NULL;
+    int i;
+    if (t->planned != 1 || t->plan.npt < 2u || t->route_ac != t->sel || c->cmd == 0 || c->ac != t->sel || strcmp(c->line, t->plan_line) != 0)
+        return;
+    for (i = 0; i < GONE_MAX; i++) /* the one before for this aircraft, else a free one, else the oldest */
+        if (g == NULL || (g->ac != t->sel && (t->gone[i].ac == t->sel || (g->ac != 0 && (t->gone[i].ac == 0 || t->gone[i].at < g->at)))))
+            g = &t->gone[i];
+    gone_free(g);
+    g->ac = t->sel;
+    g->cmd = c->cmd;
+    g->routes = sbxc_routes(sbw_box(t->w), t->sel);
+    g->at = t->f->now;
+    g->push = strncmp(c->line + sct_way_at(c->line), "push", 4) == 0;
+    g->way = t->plan;
+    memset(&t->plan, 0, sizeof t->plan);
+    t->planned = 0;
+    t->plan_line[0] = '\0';
+}
+
+/* Those that the server has shown since, refused or lost go. */
+static void look_at_gone(ctl *t)
+{
+    int i;
+    for (i = 0; i < GONE_MAX; i++) {
+        ctl_gone *g = &t->gone[i];
+        const v2_sbx_aircraft *a;
+        int said;
+        if (g->ac == 0)
+            continue;
+        a = sbxc_aircraft(sbw_box(t->w), g->ac);
+        said = t->result[g->cmd % sizeof t->result];
+        if (said == 0) /* one that comes before the answer is of something else */
+            g->routes = sbxc_routes(sbw_box(t->w), g->ac);
+        if (said == 1 && g->done <= 0.0)
+            g->done = t->f->now;
+        if (a == NULL || said == 2 || sbxc_routes(sbw_box(t->w), g->ac) != g->routes || (!a->on_ground && a->st != SBX_ST_FINAL) ||
+            (said == 0 && t->f->now - g->at > ANSWER_S))
+            gone_free(g);
+        else
+            t->moving = 1;
+    }
+}
+
+static const ctl_gone *gone_of(const ctl *t, uint64_t ac)
+{
+    int i;
+    for (i = 0; i < GONE_MAX && ac != 0; i++)
+        if (t->gone[i].ac == ac)
+            return &t->gone[i];
+    return NULL;
 }
 
 /* Why a place cannot be put into the route: SBR_*. to: its name, NULL: it has none. */
-static void why_not(int why, const char *to, char *z, size_t cap)
+static void why_not(const ctl *t, int why, const char *to, char *z, size_t cap)
 {
-    if (why == SBR_NO_WAY && to != NULL)
+    if (ctl_pushing(t) && sbr_why(&t->route)[0] != '\0') /* no room to turn, too far, a runway */
+        gw_copy(z, cap, sbr_why(&t->route));
+    else if (why == SBR_NO_WAY && to != NULL)
         (void)text_snprintf(z, cap, T(gui_sweatbox_map_no_way), to);
     else
         gw_copy(z, cap, why == SBR_NO_WAY ? T(gui_sweatbox_map_no_way_there) : why == SBR_LEFT_OUT ? T(gui_sweatbox_map_left_out)
@@ -340,11 +508,11 @@ static void put_route(ctl *t, int why, const char *to)
     char z[240];
     t->seen_is = t->click_ok = 0;
     if (why == 0) {
-        ctl_write(t, t->route.line);
+        write_way(t, t->route.line);
         return;
     }
-    why_not(why, to, z, sizeof z);
-    sbw_say(t->w, SBW_WARN, why == SBR_LEFT_OUT ? T(gui_sweatbox_map_left_out_back) : z);
+    why_not(t, why, to, z, sizeof z);
+    sbw_say(t->w, SBW_WARN, why == SBR_LEFT_OUT && !ctl_pushing(t) ? T(gui_sweatbox_map_left_out_back) : z);
 }
 
 static sbr_place place_of(const ctl *t, const sbc_hit *h)
@@ -385,7 +553,7 @@ static void taxi_hold(ctl *t, const char *name)
 static int held_short(const ctl *t, const char *name)
 {
     char other[SBX_NAME_MAX + 1] = "";
-    const char *p = t->line;
+    const char *p = ctl_way_line(t);
     int in = 0, i = sbx_apt_find(t->apt, SBX_RUNWAY, name, NULL);
     if (i >= 0)
         gw_copy(other, sizeof other, strcmp(t->apt->s[i].name, name) == 0 ? t->apt->s[i].name2 : t->apt->s[i].name);
@@ -408,27 +576,46 @@ static int held_short(const ctl *t, const char *name)
     }
 }
 
-/* It holds short there: a square with a label. */
-static void draw_hold(ctl *t, sbx_pt at, const char *name, uint64_t key)
+/* It holds short there: a bar across its way, which comes from `before` (NULL: not known), and what for. */
+static void draw_hold(ctl *t, sbx_pt at, const sbx_pt *before, const char *name, uint64_t key)
 {
     sbc_tag_def d;
     char z[96];
     memset(&d, 0, sizeof d);
     d.at = sbc_xy(t->c, at);
-    sbc_symbol(t->c, SBC_OVER, d.at, SBC_SQUARE, 5.0f, 0.0f, GW_WARN);
+    if (before != NULL && sbx_dist_ft(*before, at) > 0.5) {
+        const sbv_xy from = sbc_xy(t->c, *before);
+        const double dx = d.at.x - from.x, dy = d.at.y - from.y, half = fmax(9.0 / sbc_view(t->c)->ppf, 40.0) / hypot(dx, dy);
+        sbv_xy p[2];
+        p[0].x = d.at.x - dy * half, p[0].y = d.at.y + dx * half;
+        p[1].x = d.at.x + dy * half, p[1].y = d.at.y - dx * half;
+        sbc_line(t->c, SBC_OVER, p, 2, 6.0f, 0.0f, C_PAVED);
+        sbc_line(t->c, SBC_OVER, p, 2, 3.0f, 0.0f, GW_WARN);
+    } else
+        sbc_symbol(t->c, SBC_OVER, d.at, SBC_SQUARE, 4.0f, 0.0f, GW_WARN);
     (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_hold_short), name);
     d.key = (1ull << 47) + key;
     d.must = 1; /* it is an instruction */
-    d.gap = 11.0f;
+    d.gap = 13.0f;
     d.line[0] = z;
-    d.col[0] = nk_rgb(30, 24, 8);
-    d.back = GW_WARN;
+    d.col[0] = GW_WARN;
+    d.back = C_TAG;
+    d.small = 1;
     d.leader = 1;
     sbc_tag(t->c, &d);
 }
 
-/* Points of a way, dashed where it is pushed. */
-static void draw_piece(ctl *t, const sbx_pt *pt, size_t n, float width, float dash, struct nk_color col)
+/* How a way on the ground is drawn: as a flight (ui_sbxnavmap.c). */
+enum { LOOK_NOW = 0,  /* it taxies there now */
+       LOOK_LATER,    /* where it goes after that: behind a push back, or a landing */
+       LOOK_PLANNED,  /* what the line would do */
+       LOOK_NEXT,     /* and what a click would add to it */
+       LOOK_FADES };  /* another one is being put together in its place */
+static const struct {
+    float width, tone, dash, gap;
+} LOOK[] = {{3.0f, 1.0f, 0.0f, 0.0f}, {2.6f, 0.85f, 9.0f, 6.0f}, {4.0f, 1.0f, 0.0f, 0.0f}, {3.0f, 1.0f, 0.0f, 0.0f}, {2.0f, 0.32f, 0.0f, 0.0f}};
+
+static void draw_piece(ctl *t, const sbx_pt *pt, size_t n, float width, float dash, float gap, struct nk_color col)
 {
     sbv_xy p[512];
     size_t i, k, m;
@@ -436,35 +623,130 @@ static void draw_piece(ctl *t, const sbx_pt *pt, size_t n, float width, float da
         m = n - i > 512u ? 512u : n - i;
         for (k = 0; k < m; k++)
             p[k] = sbc_xy(t->c, pt[i + k]);
-        sbc_line(t->c, SBC_UNDER, p, m, width, dash, col);
+        sbc_dashed(t->c, SBC_UNDER, p, m, width, dash, gap, col);
+    }
+}
+
+/* No name lies on it, but for those of its taxiways. */
+static void keep_off(ctl *t, const sbx_pt *pt, size_t n, float half)
+{
+    sbv_xy p[2];
+    size_t i;
+    for (i = 1; i < n; i++) {
+        p[0] = sbc_xy(t->c, pt[i - 1u]);
+        p[1] = sbc_xy(t->c, pt[i]);
+        sbc_beside(t->c, p, 2, half, 1);
+    }
+}
+
+/* Half way along it, which way it goes: where there is room. */
+static void way_arrow(ctl *t, const sbx_pt *pt, size_t n, int look, struct nk_color col)
+{
+    double all = 0.0, half, d;
+    size_t i;
+    for (i = 1; i < n; i++)
+        all += sbx_dist_ft(pt[i - 1u], pt[i]);
+    if (all * sbc_view(t->c)->ppf < 130.0)
+        return;
+    for (half = all / 2.0, i = 1; i < n; half -= d, i++) {
+        sbv_xy a = sbc_xy(t->c, pt[i - 1u]), b = sbc_xy(t->c, pt[i]);
+        d = sbx_dist_ft(pt[i - 1u], pt[i]);
+        if (d <= 0.0 || half > d)
+            continue;
+        a.x += (b.x - a.x) * half / d;
+        a.y += (b.y - a.y) * half / d;
+        sbc_sign(t->c, SBC_OVER, a, SBN_SIGN_ARROW, look == LOOK_LATER ? 4.5f : 5.0f, atan2(b.x - sbc_xy(t->c, pt[i - 1u]).x, b.y - sbc_xy(t->c, pt[i - 1u]).y) / RAD,
+                 look == LOOK_LATER ? 1.6f : 2.0f, col, C_NONE);
+        return;
+    }
+}
+
+/* A way, or a part of one. The first `back` pieces go tail first, behind a tug: hollow, as a track. */
+static void draw_line(ctl *t, const sbx_pt *pt, size_t n, size_t back, int look, struct nk_color base)
+{
+    struct nk_color col = ctl_nav_mix(base, C_PAVED, LOOK[look].tone);
+    float w = LOOK[look].width;
+    if (n < 2u)
+        return;
+    back = back < n ? back : n - 1u;
+    draw_piece(t, pt + back, n - back, w, LOOK[look].dash, LOOK[look].gap, col);
+    if (back > 0) {
+        draw_piece(t, pt, back + 1u, w + 3.0f, LOOK[look].dash, LOOK[look].gap, col);
+        draw_piece(t, pt, back + 1u, w - 0.2f, 0.0f, 0.0f, C_PAVED);
+    }
+    if (look != LOOK_FADES && look != LOOK_NEXT) { /* not of what goes with the mouse: names would jump */
+        keep_off(t, pt, n, w / 2.0f + 1.0f);
+        way_arrow(t, pt, back + 1u, look, col);
+        way_arrow(t, pt + back, n - back, look, col);
     }
 }
 
 /* Where a way ends. */
 static void way_end(ctl *t, sbx_pt at, struct nk_color col)
 {
-    struct nk_color edge = C_PAVED;
-    edge.a = col.a;
-    sbc_sign(t->c, SBC_OVER, sbc_xy(t->c, at), SBN_SIGN_END, 4.5f, 0.0, 1.0f, col, edge);
+    sbc_sign(t->c, SBC_OVER, sbc_xy(t->c, at), SBN_SIGN_END, 4.5f, 0.0, 1.0f, col, C_PAVED);
 }
 
-/* The way that the aircraft selected was told already, what is left of it. faint: another one is being put together. */
-static void draw_told(ctl *t, int faint)
+/* No name lies on this place, `half` units to each side. */
+static void keep_clear(ctl *t, sbx_pt at, float half)
 {
-    const v2_sbx_route *r = sbxc_route(sbw_box(t->w), t->sel);
+    double x, y;
+    sbv_screen(sbc_view(t->c), sbc_xy(t->c, at), &x, &y);
+    sbc_avoid(t->c, nk_rect((float)x - half, (float)y - half, 2.0f * half, 2.0f * half));
+}
+
+/* Where a push back ends: an outline of the aircraft as it will stand there. */
+static void push_end(ctl *t, sbx_pt at, double nose, struct nk_color col)
+{
     const v2_sbx_aircraft *a = ctl_sel(t);
-    const ctl_pose *pose = ctl_pose_of(t, t->sel);
-    static sbx_pt p[V2_SBX_ROUTE_POINTS + 1u];
-    struct nk_color col = NAV_GIVEN; /* the colours of a flight: ui_sbxnav.h */
-    double at[V2_SBX_ROUTE_POINTS], all = 0.0, gone;
-    size_t i, n = 0, back = 0;
-    if (r == NULL || a == NULL || pose == NULL)
+    struct nk_color fill = ctl_nav_mix(col, C_PAVED, 0.3f);
+    if (a == NULL)
         return;
-    col.a = faint ? 80 : col.a;
+    sbc_aircraft(t->c, SBC_OVER, sbc_xy(t->c, at), sbc_dir(t->c, at, nose), (char)(a->engine | 0x20), length_ft(a), 16.0f, fill, col);
+    keep_clear(t, at, fmaxf(8.0f, (float)(length_ft(a) * sbc_view(t->c)->ppf / 2.0)) * 0.8f);
+}
+
+static sbx_pt pt_of(const v2_sbx_point *p)
+{
+    sbx_pt q;
+    q.lat = p->lat_e7 * 1e-7;
+    q.lon = p->lon_e7 * 1e-7;
+    return q;
+}
+
+static void draw_holds(ctl *t, const v2_sbx_hold *h, size_t n, const v2_sbx_point *pt, size_t npt, unsigned held, uint64_t key)
+{
+    const v2_sbx_aircraft *a = ctl_sel(t);
+    size_t i;
+    for (i = 0; i < n; i++)
+        if ((held >> i & 1u) && h[i].at < npt && h[i].name[0] != '\0' &&
+            !(a->st == SBX_ST_HOLD_SHORT && strcmp(a->hold_short, h[i].name) == 0)) { /* it stands there: its own label says it */
+            const sbx_pt at = pt_of(&pt[h[i].at]), before = pt_of(&pt[h[i].at > 0 ? h[i].at - 1u : 0]);
+            draw_hold(t, at, &before, h[i].name, key + i);
+        }
+}
+
+/* The same of a way that was worked out here. */
+static void way_holds(ctl *t, const sbx_route *w, uint64_t key)
+{
+    size_t i;
+    for (i = 0; i < w->nhold; i++)
+        if (w->hold[i].at < w->npt)
+            draw_hold(t, w->pt[w->hold[i].at], w->hold[i].at > 0 ? &w->pt[w->hold[i].at - 1u] : NULL, w->hold[i].name, key + i);
+}
+
+/* What is left of the way that it is on: the points into p (room for one more than the record has), how many go tail first into *back. */
+static size_t left_of(const ctl *t, const v2_sbx_route *r, const v2_sbx_aircraft *a, sbx_pt *p, size_t *back)
+{
+    const ctl_pose *pose = ctl_pose_of(t, a->session);
+    double at[V2_SBX_ROUTE_POINTS], all = 0.0, gone;
+    size_t i, n = 0;
+    *back = 0;
+    if (pose == NULL)
+        return 0;
     for (i = 0; i < r->npoint; i++) {
         if (i > 0)
-            all += gm_dist_nm(r->point[i - 1u].lat_e7 * 1e-7, r->point[i - 1u].lon_e7 * 1e-7, r->point[i].lat_e7 * 1e-7,
-                              r->point[i].lon_e7 * 1e-7) * NM;
+            all += sbx_dist_ft(pt_of(&r->point[i - 1u]), pt_of(&r->point[i]));
         at[i] = all;
     }
     gone = (double)a->way_ft + (t->s->paused ? 0.0 : pose->gs_kt * pose->age * NM / 3600.0);
@@ -473,24 +755,56 @@ static void draw_told(ctl *t, int faint)
     for (i = 0; i < r->npoint; i++) {
         if (at[i] <= gone + 5.0)
             continue;
-        p[n].lat = r->point[i].lat_e7 * 1e-7;
-        p[n].lon = r->point[i].lon_e7 * 1e-7;
+        p[n] = pt_of(&r->point[i]);
         if (i <= r->back && r->back > 0)
-            back = n;
+            *back = n;
         n++;
     }
-    if (n < 2u)
-        return; /* it is there */
-    draw_piece(t, p, back + 1u, 3.0f, 6.0f, col);
-    draw_piece(t, p + back, n - back, 3.0f, 0.0f, col);
-    way_end(t, p[n - 1u], col);
-    for (i = 0; i < r->nhold && !faint; i++)
-        if ((a->way_held >> i & 1u) && r->hold[i].at < r->npoint && r->hold[i].name[0] != '\0') {
-            sbx_pt h;
-            h.lat = r->point[r->hold[i].at].lat_e7 * 1e-7;
-            h.lon = r->point[r->hold[i].at].lon_e7 * 1e-7;
-            draw_hold(t, h, r->hold[i].name, 32u + i);
-        }
+    return n;
+}
+
+/* Where the aircraft selected was told to go: what is left of the way it is on, and the one after that. planned: another one is being
+ * put together, or was just sent: what that will replace fades. */
+static void draw_told(ctl *t, int planned)
+{
+    static sbx_pt p[V2_SBX_ROUTE_POINTS + 1u];
+    const v2_sbx_aircraft *a = ctl_sel(t);
+    const ctl_gone *g = gone_of(t, t->sel);
+    const v2_sbx_route *r = sbxc_route(sbw_box(t->w), t->sel), *then = sbxc_route_then(sbw_box(t->w), t->sel);
+    size_t i, n, back;
+    int push, look;
+    if (a == NULL)
+        return;
+    push = r != NULL && (r->push || (r->back > 0 && r->back + 1u == r->npoint)); /* an older server does not say so */
+    planned |= g != NULL && (g->done <= 0.0 || t->f->now - g->done < OWN_S);
+    look = planned && then == NULL && !push ? LOOK_FADES : LOOK_NOW;
+    if (then != NULL) {
+        for (i = 0; i < then->nthen; i++)
+            p[i] = pt_of(&then->then[i]);
+        draw_line(t, p, then->nthen, then->then_back, planned ? LOOK_FADES : LOOK_LATER, NAV_GIVEN);
+        way_end(t, p[then->nthen - 1u], ctl_nav_mix(NAV_GIVEN, C_PAVED, LOOK[planned ? LOOK_FADES : LOOK_LATER].tone));
+        if (!planned)
+            draw_holds(t, then->then_hold, then->nthen_hold, then->then, then->nthen, ~0u, 48u);
+    }
+    if (r != NULL && (n = left_of(t, r, a, p, &back)) >= 2u) {
+        struct nk_color col = ctl_nav_mix(NAV_GIVEN, C_PAVED, LOOK[look].tone);
+        draw_line(t, p, n, back, look, NAV_GIVEN);
+        if (push)
+            push_end(t, p[n - 1u], back + 1u < n ? sbx_bearing(p[n - 2u], p[n - 1u]) : sbx_bearing(p[n - 1u], p[n - 2u]), col);
+        else if (then == NULL)
+            way_end(t, p[n - 1u], col);
+        if (look == LOOK_NOW)
+            draw_holds(t, r->hold, r->nhold, r->point, r->npoint, a->way_held, 32u);
+    }
+    if (g == NULL)
+        return;
+    look = planned ? LOOK_PLANNED : LOOK_LATER; /* done, and the server does not say where that leads: an older one */
+    draw_line(t, g->way.pt, g->way.npt, g->way.back, look, planned ? NAV_LOOKED : NAV_GIVEN);
+    if (g->push)
+        push_end(t, g->way.pt[g->way.npt - 1u], g->way.nose, planned ? NAV_LOOKED : NAV_GIVEN);
+    else
+        way_end(t, g->way.pt[g->way.npt - 1u], planned ? NAV_LOOKED : NAV_GIVEN);
+    way_holds(t, &g->way, 64u);
 }
 
 /* It holds short of a runway there by itself: nobody has to say so. */
@@ -507,8 +821,8 @@ static int held_anyway(const ctl *t, const char *name)
 /* The points in the line, and the places that were clicked, which can be dragged. */
 static void draw_points(ctl *t)
 {
-    const char *p = t->line + 4;
-    int i, clicked = strcmp(t->route.line, t->line) == 0 && t->ways != NULL;
+    const char *p = ctl_way_line(t) + 4;
+    int i, clicked = strcmp(t->route.line, ctl_way_line(t)) == 0 && t->ways != NULL;
     sbx_pt at;
     if (t->pen && t->held == HELD_AIRCRAFT) /* it is drawn anew: they go */
         return;
@@ -552,26 +866,23 @@ static size_t near_on(const ctl *t, const sbx_route *w, sbx_pt at, double along)
 /* The way of the line. next: what a click would make of it: what that leaves out is faint. */
 static void draw_way(ctl *t, const sbr_piece *next)
 {
-    struct nk_color way = NAV_LOOKED, faint = way;
-    size_t i, cut = t->plan.npt;
+    size_t i, cut = t->plan.npt, back = t->plan.back;
     draw_points(t); /* where it holds short is over them */
     if (t->planned != 1 || t->plan.npt == 0)
         return;
-    faint.a = 60;
     if (next != NULL && next->npt > 0) {
         double s = 0.0;
         for (i = 1; i <= next->from; i++)
             s += sbx_dist_ft(next->pt[i - 1u], next->pt[i]);
         cut = next->from == 0 ? 1u : near_on(t, &t->plan, next->pt[next->from], s) + 1u;
     }
-    if (cut > t->plan.back) {
-        draw_piece(t, t->plan.pt, t->plan.back + 1u, 4.0f, 7.0f, way);
-        draw_piece(t, t->plan.pt + t->plan.back, cut - t->plan.back, 4.0f, 0.0f, way);
-    }
     if (cut < t->plan.npt)
-        draw_piece(t, t->plan.pt + cut - 1u, t->plan.npt - cut + 1u, 3.0f, 0.0f, faint);
-    else
-        way_end(t, t->plan.pt[t->plan.npt - 1u], way);
+        draw_line(t, t->plan.pt + cut - 1u, t->plan.npt - cut + 1u, back + 1u > cut ? back + 1u - cut : 0, LOOK_FADES, NAV_LOOKED);
+    draw_line(t, t->plan.pt, cut, back, LOOK_PLANNED, NAV_LOOKED);
+    if (cut == t->plan.npt && ctl_pushing(t))
+        push_end(t, t->plan.pt[t->plan.npt - 1u], t->plan.nose, NAV_LOOKED);
+    else if (cut == t->plan.npt)
+        way_end(t, t->plan.pt[t->plan.npt - 1u], NAV_LOOKED);
     for (i = 0; i < t->ncross; i++) { /* runways on the way: a click holds short of one */
         sbv_xy at = sbc_xy(t->c, t->cross[i].at);
         if (held_short(t, t->cross[i].name) || held_anyway(t, t->cross[i].name))
@@ -579,20 +890,17 @@ static void draw_way(ctl *t, const sbr_piece *next)
         sbc_symbol(t->c, SBC_OVER, at, SBC_DOT, 6.0f, 0.0f, nk_rgb(30, 24, 10));
         sbc_symbol(t->c, SBC_OVER, at, SBC_RING, 6.0f, 2.0f, GW_WARN);
     }
-    for (i = 0; i < t->plan.nhold; i++)
-        if (t->plan.hold[i].at < t->plan.npt)
-            draw_hold(t, t->plan.pt[t->plan.hold[i].at], t->plan.hold[i].name, i + 1u);
+    way_holds(t, &t->plan, 1u);
 }
 
 /* What is not in the line yet: from there to the mouse, and no farther. */
 static void draw_next(ctl *t, const sbr_piece *w)
 {
-    size_t from = w->from;
-    if (from < w->back) {
-        draw_piece(t, w->pt + from, w->back - from + 1u, 3.0f, 7.0f, C_NEXT);
-        from = w->back;
+    draw_line(t, w->pt + w->from, w->npt - w->from, w->back > w->from ? w->back - w->from : 0, LOOK_NEXT, C_NEXT);
+    if (ctl_pushing(t)) {
+        push_end(t, w->pt[w->npt - 1u], w->nose, C_NEXT);
+        return;
     }
-    draw_piece(t, w->pt + from, w->npt - from, 3.0f, 0.0f, C_NEXT);
     sbc_symbol(t->c, SBC_OVER, sbc_xy(t->c, w->pt[w->npt - 1u]), SBC_RING, 4.5f, 2.0f, C_NEXT);
 }
 
@@ -602,23 +910,36 @@ void ctl_ring(ctl *t, sbx_pt at, float size, struct nk_color col)
     sbc_symbol(t->c, SBC_OVER, sbc_xy(t->c, at), SBC_RING, size, 2.5f, col);
 }
 
-/* A note beside the mouse: what a click does. */
+/* A note beside the mouse: what a click does. Not on the label that the mouse is on: that would go from under it. */
 void ctl_beside(ctl *t, const char *z, struct nk_color col)
 {
     sbc_mouse m = sbc_mouse_of(t->c);
     const sbv_view *v = sbc_view(t->c);
     const struct nk_user_font *f = t->f->f->ui;
-    float w = gw_text_w(f, z) + 16.0f, x = m.x + 16.0f, y = m.y + 18.0f;
-    x = x + w > v->x + v->w ? m.x - w - 8.0f : x;
-    y = y + 24.0f > v->y + v->h ? m.y - 32.0f : y;
-    sbc_avoid(t->c, nk_rect(x, y, w, 23.0f));
-    sbc_fill(t->c, SBC_TOP, nk_rect(x, y, w, 23.0f), 4.0f, nk_rgba(12, 16, 22, 235));
-    sbc_text(t->c, SBC_TOP, x + 8.0f, y + 4.0f, z, f, col);
+    const uint64_t on = sbc_tag_at(t->c, m.x, m.y);
+    float w = gw_text_w(f, z) + 16.0f, down = m.y + 18.0f, up = m.y - 32.0f;
+    struct nk_rect r;
+    int i;
+    for (; on != 0 && sbc_tag_at(t->c, m.x, down - 3.0f) == on; down += 3.0f) {}
+    for (; on != 0 && sbc_tag_at(t->c, m.x, up + 26.0f) == on; up -= 3.0f) {}
+    for (i = 0; i < 32; i++) { /* below it at the right, or where there is room: not under the banner, a button, the scale or a list */
+        const float by = 12.0f * (float)(i / 4);
+        r = nk_rect(i & 1 ? m.x - w - 8.0f : m.x + 16.0f, i & 2 ? up - by : down + by, w, 23.0f);
+        if (r.x >= v->x && r.x + w <= v->x + v->w && r.y >= v->y && r.y + 24.0f <= v->y + v->h && !sbc_covered(t->c, r))
+            break;
+    }
+    if (i == 32) { /* a very small map */
+        r = nk_rect(m.x + 16.0f + w > v->x + v->w ? m.x - w - 8.0f : m.x + 16.0f, down + 24.0f > v->y + v->h ? up : down, w, 23.0f);
+        r.x = r.x < v->x ? v->x : r.x;
+    }
+    sbc_avoid(t->c, r);
+    sbc_fill(t->c, SBC_TOP, r, 4.0f, nk_rgba(12, 16, 22, 235));
+    sbc_text(t->c, SBC_TOP, r.x + 8.0f, r.y + 4.0f, z, f, col);
 }
 
 int ctl_way_back(ctl *t)
 {
-    if (strcmp(t->route.line, t->line) != 0 || t->ways == NULL || sbr_undo(t->ways, &t->route) != 0)
+    if (strcmp(t->route.line, ctl_way_line(t)) != 0 || t->ways == NULL || sbr_undo(t->ways, &t->route) != 0)
         return 0;
     put_route(t, 0, NULL);
     return 1;
@@ -628,12 +949,13 @@ int ctl_way_back(ctl *t)
 static void take_back(ctl *t)
 {
     char line[sizeof t->line];
+    const size_t least = sct_way_at(t->line) + 5u;
     size_t n;
     if (ctl_way_back(t))
         return;
     gw_copy(line, sizeof line, t->line);
-    for (n = strlen(line); n > 5u && line[n - 1u] == ' '; n--) {}
-    for (; n > 5u && line[n - 1u] != ' '; n--) {}
+    for (n = strlen(line); n > least && line[n - 1u] == ' '; n--) {}
+    for (; n > least && line[n - 1u] != ' '; n--) {}
     line[n] = '\0';
     ctl_write(t, line);
 }
@@ -678,13 +1000,22 @@ static void piece_text(const sbr_piece *w, int kind, char *z, size_t cap)
         (void)text_snprintf(z, cap, T(gui_sweatbox_map_add_way_bare), feet);
 }
 
+/* The same for the heading at the end of a push back. */
+static void nose_text(const ctl *t, int surface, int hdg, char *z, size_t cap)
+{
+    if (surface >= 0 && t->route.n == 0)
+        (void)text_snprintf(z, cap, T(gui_sweatbox_map_click_push_facing), t->apt->s[surface].name, hdg);
+    else
+        (void)text_snprintf(z, cap, T(gui_sweatbox_map_push_nose), hdg);
+}
+
 /* What the mouse is on, for a route: 1, or 0: nothing, or (point) exactly that point. */
 static int taxi_at(ctl *t, const sbc_mouse *m, int point, sbr_place *p)
 {
     sbc_hit h;
     p->surface = SBR_POINT;
     p->at = sbc_pt(t->c, m->at);
-    if (point || !sbc_pick(t->c, m->x, m->y, reach_of(t), SBC_ON_ANY, &h))
+    if (point || !sbc_pick(t->c, m->x, m->y, reach_of(t), ctl_pushing(t) ? SBC_ON_TAXIWAY : SBC_ON_ANY, &h))
         return 0;
     *p = place_of(t, &h);
     if (h.on == SBC_ON_RUNWAY && h.point < 0)
@@ -726,7 +1057,7 @@ static int taxi_drag(ctl *t, const sbc_mouse *m)
     sbr_place p, from;
     sbr_piece w;
     char z[200];
-    int on, kind, mark = t->held - HELD_MARK, bad;
+    int on, kind, mark = t->held - HELD_MARK, bad, push = ctl_pushing(t), hdg = 0;
     if (!(m->drag && m->moved) && !m->drop) {
         if (t->pen)
             sbr_pen_cancel(&t->route);
@@ -741,7 +1072,7 @@ static int taxi_drag(ctl *t, const sbc_mouse *m)
         bad = !on || sbr_move_try(t->ways, &t->route, mark, &p, &w) != 0;
         draw_way(t, bad ? NULL : &w);
         if (bad)
-            ctl_beside(t, T(gui_sweatbox_map_drag_nowhere), GW_WARN);
+            ctl_beside(t, push ? T(gui_sweatbox_map_drag_no_taxiway) : T(gui_sweatbox_map_drag_nowhere), GW_WARN);
         else {
             draw_next(t, &w);
             piece_text(&w, kind, z, sizeof z);
@@ -751,6 +1082,21 @@ static int taxi_drag(ctl *t, const sbc_mouse *m)
             t->held = 0;
             if (!bad)
                 put_route(t, sbr_move(t->ways, &t->route, mark, &p), name_of(t, &p));
+        }
+        return 1;
+    }
+    if (push && t->held == HELD_END) { /* the nose turns to where it is dragged */
+        int why = sbr_nose_try(t->ways, &t->route, sbc_pt(t->c, m->at), -1, &w, &hdg);
+        draw_way(t, why == 0 ? &w : NULL);
+        if (why == 0) {
+            draw_next(t, &w);
+            nose_text(t, -1, hdg, z, sizeof z);
+        } else
+            why_not(t, why, NULL, z, sizeof z);
+        ctl_beside(t, z, why == 0 ? GW_TEXT : GW_WARN);
+        if (m->drop) {
+            t->held = 0;
+            put_route(t, sbr_nose(t->ways, &t->route, sbc_pt(t->c, m->at), -1), NULL);
         }
         return 1;
     }
@@ -792,9 +1138,15 @@ static int taxi_drag(ctl *t, const sbc_mouse *m)
 static void look_ahead(ctl *t, const sbr_place *p)
 {
     if (t->seen_is == 0 || p->surface != t->seen.surface || p->at.lat != t->seen.at.lat || p->at.lon != t->seen.at.lon) {
+        const v2_sbx_aircraft *a = ctl_sel(t);
         t->seen = *p;
         t->seen_at = t->f->now;
-        t->seen_is = sbr_try(t->ways, &t->route, p, &t->ahead) == 0 ? 1 : SBR_NO_WAY;
+        t->nose = a != NULL && sbr_by_nose(t->ways, &t->route, p, fmax(0.6 * length_ft(a), 14.0 / sbc_view(t->c)->ppf));
+        if (t->nose) {
+            t->seen_is = sbr_nose_try(t->ways, &t->route, p->at, p->surface, &t->ahead, &t->nose_hdg);
+            t->seen_is = t->seen_is == 0 ? 2 : t->seen_is;
+        } else
+            t->seen_is = sbr_try(t->ways, &t->route, p, &t->ahead) == 0 ? 1 : SBR_NO_WAY;
     }
     if (t->seen_is == 1 && t->f->now - t->seen_at > REST_S) {
         t->seen_is = sbr_settle(t->ways, &t->route, p, &t->ahead);
@@ -804,19 +1156,20 @@ static void look_ahead(ctl *t, const sbr_place *p)
         t->moving = 1;
 }
 
-static void taxi_mode(ctl *t, int choice)
+/* A taxi route, and a push back, which goes over taxiways alone and has a nose at its end. */
+static void taxi_mode(ctl *t)
 {
     sbc_mouse m = sbc_mouse_of(t->c);
     sbr_place p;
     char z[200];
     size_t i;
-    int point, on, kind, mark;
+    int point, on, kind, mark, push = ctl_pushing(t);
     draw_told(t, 1);
     if (t->apt == NULL || ready_route(t) != 0) {
         draw_way(t, NULL);
         return;
     }
-    point = (t->points && choice) || m.shift;
+    point = !push && m.shift;
     if (m.press && !point)
         taxi_press(t, &m);
     if (taxi_drag(t, &m)) {
@@ -865,7 +1218,7 @@ static void taxi_mode(ctl *t, int choice)
         if (t->f->now - t->mark_at < TIP_S) /* not right after a click: it would be over the way */
             t->moving = 1;
         else
-            ctl_beside(t, mark + 1 == t->route.n ? T(gui_sweatbox_map_mark_last) : T(gui_sweatbox_map_mark), GW_TEXT);
+            ctl_beside(t, mark + 1 < t->route.n ? T(gui_sweatbox_map_mark) : push ? T(gui_sweatbox_map_push_last) : T(gui_sweatbox_map_mark_last), GW_TEXT);
         return;
     }
     t->on_mark = 0;
@@ -873,10 +1226,15 @@ static void taxi_mode(ctl *t, int choice)
     kind = on ? (int)t->apt->s[p.surface].kind : 0;
     if (m.menu) { /* on a taxiway, runway or holding point: hold short of it; on anything else: that was not meant */
         draw_way(t, NULL);
-        if (mark >= 0 || !on || kind == SBX_PARKING)
+        if (mark >= 0 || !on || kind == SBX_PARKING || push)
             take_back(t);
         else
             taxi_hold(t, t->apt->s[p.surface].name);
+        return;
+    }
+    if (push && !on && !sbr_by_nose(t->ways, &t->route, &p, 0.0)) { /* beside a taxiway, and not clearly before or behind the aircraft */
+        draw_way(t, NULL);
+        ctl_beside(t, T(gui_sweatbox_map_push_no_taxiway), GW_WARN);
         return;
     }
     look_ahead(t, &p);
@@ -886,111 +1244,199 @@ static void taxi_mode(ctl *t, int choice)
     if (kind == SBX_PARKING || kind == SBX_HOLD)
         ctl_ring(t, t->apt->s[p.surface].pt[0], 11.0f, GW_ACCENT);
     if (t->seen_is < 0)
-        why_not(t->seen_is, on ? name_of(t, &p) : NULL, z, sizeof z);
+        why_not(t, t->seen_is, on ? name_of(t, &p) : NULL, z, sizeof z);
     else if (!on)
         (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_point), (int)(t->ahead.ft + 0.5));
+    else if (t->nose)
+        nose_text(t, p.surface, t->nose_hdg, z, sizeof z);
     else
         piece_text(&t->ahead, kind, z, sizeof z);
     ctl_beside(t, z, t->seen_is < 0 ? GW_WARN : GW_TEXT);
-    if (m.click)
+    if (m.click && t->nose) {
+        int why = sbr_nose(t->ways, &t->route, p.at, p.surface);
+        put_route(t, why, NULL);
+        t->click_ok = why == 0;
+    } else if (m.click)
         taxi_click(t, &p);
 }
 
-/* A push back: a click on the taxiway says which, and on which side of the aircraft the nose will be. */
-static void push_mode(ctl *t)
+/* A command with the name of something of the airport, as it would be typed. */
+static void put_name(ctl *t, const char *cmd, const char *name)
 {
-    const ctl_pose *p = ctl_pose_of(t, t->sel);
-    sbc_mouse m = sbc_mouse_of(t->c);
-    const sbx_surface *s;
-    double best = 1e30, along;
-    sbv_xy at, foot = {0, 0}, dir = {0, 0};
-    char line[64], z[160], name[SBX_NAME_MAX + 1];
+    char line[64];
     gm_str o;
-    sbc_hit h;
-    size_t k;
-    int hdg = 0;
-    draw_told(t, 1);
-    if (!m.over || t->apt == NULL || p == NULL || !sbc_pick(t->c, m.x, m.y, 24.0, SBC_ON_TAXIWAY, &h)) {
-        draw_way(t, NULL);
-        return;
-    }
-    s = &t->apt->s[h.surface];
-    at = sbc_xy(t->c, p->at);
-    for (k = 0; k + 1u < s->npt; k++) {
-        sbv_xy a = sbc_xy(t->c, s->pt[k]), b = sbc_xy(t->c, s->pt[k + 1u]);
-        double u, d = sbv_dist(at, a, b, &u);
-        if (d < best) {
-            best = d;
-            foot.x = a.x + u * (b.x - a.x);
-            foot.y = a.y + u * (b.y - a.y);
-            dir.x = (b.x - a.x) / fmax(1.0, hypot(b.x - a.x, b.y - a.y));
-            dir.y = (b.y - a.y) / fmax(1.0, hypot(b.x - a.x, b.y - a.y));
-        }
-    }
-    along = (m.at.x - foot.x) * dir.x + (m.at.y - foot.y) * dir.y; /* along the taxiway, where it is pushed onto it */
-    for (k = 0; k + 1u < sizeof name && s->name[k] != '\0'; k++)
-        name[k] = (char)(s->name[k] >= 'A' && s->name[k] <= 'Z' ? s->name[k] - 'A' + 'a' : s->name[k]);
-    name[k] = '\0';
     gm_str_init(&o, line, sizeof line);
-    gm_str_puts(&o, "push ");
-    gm_str_puts(&o, name);
-    if (fabs(along) > 40.0) {
-        sbv_xy to;
-        sbx_pt f, q;
-        to.x = foot.x + copysign(1000.0, along) * dir.x;
-        to.y = foot.y + copysign(1000.0, along) * dir.y;
-        f = sbc_pt(t->c, foot);
-        q = sbc_pt(t->c, to);
-        hdg = (int)(fmod(gm_bearing_deg(f.lat, f.lon, q.lat, q.lon) + t->apt->magvar + 720.0, 360.0) + 0.5);
-        hdg = hdg <= 0 ? 360 : hdg;
-        gm_str_putc(&o, ' ');
-        gm_str_zpad(&o, (uint64_t)hdg, 3);
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_push_facing), s->name, hdg);
-    } else
-        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_push), s->name);
-    if (strcmp(line, t->push_line) != 0 || t->push_ac != t->sel) { /* exactly where it goes, and nothing else */
-        sbr_who who;
-        char err[200];
-        gw_copy(t->push_line, sizeof t->push_line, line);
-        t->push_ac = t->sel;
-        sbx_route_free(&t->push_way);
-        memset(&t->push_way, 0, sizeof t->push_way);
-        who_taxies(t, ctl_sel(t), 1, &who);
-        t->push_ok = sbx_route_plan(t->apt, who.ac.from, &who.ac, 1, line + 5, &t->push_way, text_lang_now, err, sizeof err) == 0;
-    }
-    if (strcmp(line, t->line) == 0 || !t->push_ok || t->push_way.npt == 0)
-        draw_way(t, NULL);
-    else {
-        size_t back = t->push_way.back;
-        draw_piece(t, t->push_way.pt, back + 1u, 3.0f, 7.0f, C_NEXT);
-        draw_piece(t, t->push_way.pt + back, t->push_way.npt - back, 3.0f, 0.0f, C_NEXT);
-        ctl_ring(t, t->push_way.pt[t->push_way.npt - 1u], 4.5f, C_NEXT);
-    }
-    ctl_beside(t, z, GW_TEXT);
-    if (m.click)
-        ctl_write(t, line);
+    gm_str_puts(&o, cmd);
+    for (; *name != '\0'; name++)
+        gm_str_putc(&o, (char)(*name >= 'A' && *name <= 'Z' ? *name - 'A' + 'a' : *name));
+    ctl_write(t, line);
 }
 
-/* Leaving the runway: a click on the taxiway says where. */
+/* Leaving the runway: a click on the taxiway says where. Those that it can take have a small ring where they leave the runway. */
+#define EXITS_SEEN 64
 static void exit_mode(ctl *t)
 {
     sbc_mouse m = sbc_mouse_of(t->c);
-    char line[64];
+    sct_exit e[EXITS_SEEN];
+    const sct_exit *on = NULL;
+    const char *name;
+    double least = 14.0;
+    size_t n, i;
     sbc_hit h;
-    gm_str o;
-    const char *p;
-    if (!m.over || t->apt == NULL || !sbc_pick(t->c, m.x, m.y, 24.0, SBC_ON_TAXIWAY, &h) ||
-        !sct_meets(t->apt, (size_t)h.surface, ctl_sel(t)->runway))
+    if (t->apt == NULL)
+        return;
+    n = sct_exits(t->apt, ctl_sel(t), e, EXITS_SEEN);
+    for (i = 0; i < n; i++) {
+        const sbv_xy at = sbc_xy(t->c, e[i].at);
+        const double d = off_mouse(t, &m, e[i].at);
+        double x, y;
+        sbv_screen(sbc_view(t->c), at, &x, &y);
+        sbc_avoid(t->c, nk_rect((float)x - 6.0f, (float)y - 6.0f, 12.0f, 12.0f));
+        sbc_symbol(t->c, SBC_OVER, at, SBC_DOT, 4.5f, 0.0f, nk_rgb(12, 20, 32));
+        sbc_symbol(t->c, SBC_OVER, at, SBC_RING, 4.5f, 2.0f, NAV_LOOKED);
+        if (m.over && d < least) {
+            least = d;
+            on = &e[i];
+        }
+    }
+    if (!m.over)
+        return;
+    if (on != NULL) {
+        h.surface = (int)on->surface;
+        h.at = sbc_xy(t->c, on->at);
+    } else if (!sbc_pick(t->c, m.x, m.y, 24.0, SBC_ON_TAXIWAY, &h) || !sct_meets(t->apt, (size_t)h.surface, ctl_sel(t)->runway))
+        return;
+    name = t->apt->s[h.surface].name;
+    sbc_symbol(t->c, SBC_OVER, h.at, SBC_RING, 9.0f, 2.5f, GW_ACCENT);
+    ctl_beside(t, name, GW_TEXT);
+    if (m.click) {
+        char z[SBX_NAME_MAX + 4];
+        gw_copy(z, sizeof z, name);
+        if (on != NULL && on->both)
+            gw_copy(z + strlen(z), sizeof z - strlen(z), on->side < 0 ? " l" : " r");
+        put_name(t, "exit ", z);
+    }
+}
+
+/* What it may cross: a runway, a taxiway or a holding point. */
+static void cross_mode(ctl *t)
+{
+    sbc_mouse m = sbc_mouse_of(t->c);
+    const char *name;
+    char z[96];
+    sbc_hit h;
+    sbr_place p;
+    if (!m.over || t->apt == NULL || !sbc_pick(t->c, m.x, m.y, 24.0, SBC_ON_RUNWAY | SBC_ON_TAXIWAY | SBC_ON_HOLD, &h))
+        return;
+    p = place_of(t, &h);
+    name = h.on == SBC_ON_RUNWAY ? end_name(t, &p) : t->apt->s[h.surface].name;
+    if (name[0] == '\0')
         return;
     sbc_symbol(t->c, SBC_OVER, h.at, SBC_RING, 9.0f, 2.5f, GW_ACCENT);
-    ctl_beside(t, t->apt->s[h.surface].name, GW_TEXT);
-    if (!m.click)
+    (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_cross), name);
+    ctl_beside(t, z, GW_TEXT);
+    if (m.click)
+        put_name(t, "cross ", name);
+}
+
+/* ---- another aircraft in the line ---------------------------------------------------------------- */
+
+#define TWICE_S 0.4 /* as on the map: two clicks in this time send */
+
+/* It is the one that the line names now: its callsign takes the place of the one before. A second click at once sends that. */
+static void name_it(ctl *t, uint64_t ac)
+{
+    const v2_sbx_aircraft *a = sbxc_aircraft(sbw_box(t->w), ac);
+    char line[sizeof t->line], cs[sizeof a->callsign];
+    sct_other o;
+    size_t i;
+    sct_names_other(t->line, &o);
+    if (a == NULL || o.what == SCT_NO_OTHER || !can_be_meant(t, a))
         return;
-    gm_str_init(&o, line, sizeof line);
-    gm_str_puts(&o, "exit ");
-    for (p = t->apt->s[h.surface].name; *p != '\0'; p++)
-        gm_str_putc(&o, (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p));
+    if (t->other_ac == ac && t->f->now - t->other_at < TWICE_S) {
+        t->other_at = -10.0;
+        ctl_send_line(t);
+        return;
+    }
+    for (i = 0; a->callsign[i] != '\0'; i++) /* as it would be typed */
+        cs[i] = (char)(a->callsign[i] >= 'A' && a->callsign[i] <= 'Z' ? a->callsign[i] - 'A' + 'a' : a->callsign[i]);
+    cs[i] = '\0';
+    gw_copy(line, sizeof line, t->line);
+    if (o.at > 0 && line[o.at - 1u] != ' ' && o.at + 1u < sizeof line)
+        line[o.at++] = ' ';
+    gw_copy(line + o.at, sizeof line - o.at, cs);
     ctl_write(t, line);
+    t->other_ac = ac;
+    t->other_at = t->f->now;
+}
+
+void ctl_pick(ctl *t, uint64_t ac)
+{
+    if (ctl_map_mode(t) == MAP_OTHER)
+        name_it(t, ac);
+    else
+        ctl_select(t, ac, 0);
+}
+
+void ctl_row_over(ctl *t, const v2_sbx_aircraft *a, struct nk_rect r)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
+    if (!t->naming)
+        return;
+    if (a->session == t->other_ac)
+        nk_stroke_rect(cv, nk_rect(r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f), 4.0f, 1.5f, NAV_LOOKED);
+    else if (a->session != t->sel && !can_be_meant(t, a))
+        nk_fill_rect(cv, r, 0.0f, nk_rgba(GW_BG.r, GW_BG.g, GW_BG.b, 150));
+}
+
+/* Whom the line names, for this frame. */
+static void look_at_other(ctl *t, int mode)
+{
+    const v2_sbx_aircraft *a = NULL;
+    sct_other o;
+    t->naming = mode == MAP_OTHER;
+    t->act->follows = 0;
+    if (t->naming && ctl_naming(t) == SCT_FOLLOWS && !ctl_sel(t)->on_ground) {
+        ctl_seen(t, ctl_sel(t), &t->act->seen);
+        t->act->follows = 1;
+    }
+    if (t->naming || ctl_way_line(t) != t->line) {
+        sct_names_other(t->line, &o);
+        a = sct_other_of(t->v, t->line, &o);
+    }
+    t->other_ac = a != NULL && a->session != t->sel ? a->session : 0;
+}
+
+/* under: what the mouse is on, n of them. Returns the one that a click takes. */
+static uint64_t other_mode(ctl *t, const sbc_mouse *m, const uint64_t *under, int n)
+{
+    const int how = ctl_naming(t);
+    uint64_t could[UNDER_MAX], ac;
+    const v2_sbx_aircraft *a;
+    char z[96];
+    int i, k = 0;
+    for (i = 0; i < n; i++)
+        if ((a = sbxc_aircraft(sbw_box(t->w), under[i])) != NULL && can_be_meant(t, a))
+            could[k++] = under[i];
+    ac = m->click && m->twice && t->click_ok ? t->other_ac : click_takes(t, t->other_ac, m->x, m->y, could, k);
+    if (m->click)
+        t->click_ok = ac != 0;
+    if (ac == 0 || (a = sbxc_aircraft(sbw_box(t->w), ac)) == NULL)
+        return 0;
+    if (how == SCT_GIVES_WAY)
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_gives_way), a->callsign);
+    else if (how == SCT_FOLLOWS)
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_follows), a->callsign);
+    else
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_map_click_behind), a->callsign);
+    ctl_beside(t, z, GW_TEXT);
+    if (m->click) {
+        name_it(t, ac);
+        t->click_ac = ac;
+        t->click_x = m->x;
+        t->click_y = m->y;
+    }
+    return ac;
 }
 
 /* ---- new aircraft ------------------------------------------------------------------------------ */
@@ -1124,28 +1570,251 @@ static void add_mode(ctl *t)
 
 /* ---- the map ------------------------------------------------------------------------------------ */
 
-/* brief: the same in few words, for a small map. */
-static void banner(ctl *t, struct nk_rect r, const char *z, const char *brief, struct nk_color back, struct nk_color text)
+/* The buttons at the corner: what is seen, and the layers. */
+enum { TOOL_AIRPORT = 0, TOOL_ALL, TOOL_LAYERS, TOOLS };
+#define TOOL_H 26.0f
+
+static struct nk_rect tool_at(const ctl *t, struct nk_rect map, int which) /* < 0: all of them */
 {
-    const struct nk_user_font *f = t->f->f->small;
-    float w = gw_text_w(f, z) + 24.0f;
-    struct nk_rect b;
-    char o[320];
-    if (w > r.w - 186.0f) {
-        z = brief;
-        w = gw_text_w(f, z) + 24.0f;
-    }
-    w = w > r.w - 186.0f ? r.w - 186.0f : w;
-    b = nk_rect(r.x + 10.0f, r.y + 10.0f, w, 24.0f);
-    gw_fit(f, z, w - 20.0f, o, sizeof o);
-    sbc_fill(t->c, SBC_TOP, b, 5.0f, back);
-    sbc_text(t->c, SBC_TOP, b.x + 11.0f, b.y + 6.0f, o, f, text);
+    static const text_ref name[TOOLS] = {TR(gui_sweatbox_map_fit_airport), TR(gui_sweatbox_map_fit_all), TR(gui_sweatbox_navigation_layers)};
+    const struct nk_rect brief = ctl_briefing_at(t, map);
+    float w[TOOLS], all = 0.0f, x;
+    int i;
+    for (i = 0; i < TOOLS; i++)
+        all += w[i] = floorf(gw_text_w(t->f->f->small, text_get(text_lang_now, name[i]))) + 18.0f;
+    x = (brief.w > 0.0f ? brief.x : map.x + map.w) - 10.0f - all;
+    if (which < 0)
+        return nk_rect(x, map.y + 10.0f, all, TOOL_H);
+    for (i = 0; i < which; i++)
+        x += w[i];
+    return nk_rect(x, map.y + 10.0f, w[which], TOOL_H);
 }
 
-/* The selected aircraft is not in view: which way it is, at the map's edge. */
-static struct nk_rect away_at(const ctl *t, struct nk_rect r, char *z, size_t cap)
+struct nk_rect ctl_layers_at(const ctl *t, struct nk_rect map) { return tool_at(t, map, TOOL_LAYERS); }
+
+/* 1: it was pressed. on: what it opens is open, or it shows something. */
+static int tool(ctl *t, struct nk_rect map, int which, const char *name, int on)
 {
-    const ctl_pose *p = ctl_pose_of(t, t->sel);
+    struct nk_context *ctx = t->f->ctx;
+    const struct nk_rect r = tool_at(t, map, which);
+    const struct nk_user_font *f = t->f->f->small;
+    struct nk_style_button b = ctx->style.button;
+    int hit;
+    b.normal = nk_style_item_color(on ? GW_HOVER : C_NONE);
+    b.hover = b.active = nk_style_item_color(GW_HOVER);
+    b.border = 0.0f;
+    b.rounding = 5.0f;
+    gw_at(ctx, nk_rect(r.x + 1.0f, r.y + 1.0f, r.w - 2.0f, r.h - 2.0f));
+    hit = nk_button_label_styled(ctx, &b, "");
+    ctl_text(t, r.x + 9.0f, r.y + (r.h - f->height) / 2.0f, r.w - 9.0f, name, f, GW_TEXT);
+    return hit;
+}
+
+static void tools(ctl *t, struct nk_rect map)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
+    const struct nk_rect all = tool_at(t, map, -1);
+    int i;
+    nk_fill_rect(cv, all, 6.0f, nk_rgba(20, 26, 35, 235));
+    nk_stroke_rect(cv, all, 6.0f, 1.0f, GW_LINE);
+    for (i = 1; i < TOOLS; i++) {
+        const float x = tool_at(t, map, i).x;
+        nk_stroke_line(cv, x, all.y + 6.0f, x, all.y + all.h - 6.0f, 1.0f, GW_LINE);
+    }
+    if (tool(t, map, TOOL_AIRPORT, T(gui_sweatbox_map_fit_airport), 0))
+        sbc_fit_airport(t->c);
+    if (tool(t, map, TOOL_ALL, T(gui_sweatbox_map_fit_all), 0))
+        ctl_fit_all(t);
+    if (tool(t, map, TOOL_LAYERS, T(gui_sweatbox_navigation_layers), t->nav->layers_open || (t->nav->layers != 0 && t->nav->set != NULL)))
+        t->nav->layers_open = !t->nav->layers_open;
+}
+
+/* + and - while nothing is written: no command begins with one. */
+static void zoom_keys(ctl *t)
+{
+    struct nk_input *in = &t->f->ctx->input;
+    const int field = sbw_focused(t->w);
+    if (!t->f->live || t->line[0] != '\0' || (field != 0 && field != EDIT_CMD) || in->keyboard.text_len != 1)
+        return;
+    if (in->keyboard.text[0] == '+' || in->keyboard.text[0] == '=')
+        sbc_step(t->c, 1);
+    else if (in->keyboard.text[0] == '-')
+        sbc_step(t->c, -1);
+    else
+        return;
+    in->keyboard.text_len = 0;
+}
+
+int ctl_map_mode(const ctl *t)
+{
+    return ctl_taxiing(t) ? MAP_TAXI : ctl_pushing(t) ? MAP_PUSH : ctl_exiting(t) ? MAP_EXIT : ctl_crossing(t) ? MAP_CROSS
+           : ctl_naming(t) ? MAP_OTHER : t->side == SIDE_ADD ? MAP_ADD : ctl_nav_mode(t) != NAV_MODE_NONE ? MAP_FIX : MAP_SELECTS;
+}
+
+/* What the banner says: what to click, the same in few words for a small map, and what has come of it so far. */
+typedef struct {
+    const char *what, *brief;
+    char so_far[sizeof ((ctl *)0)->plan_err];
+    int bad;                 /* why it cannot be done */
+    int send;                /* there is something to send */
+    int mode;                /* MAP_* */
+} saying;
+
+/* The names of the places where the way of the line holds short: "A, 28L". */
+static void hold_names(const sbx_route *w, char *out, size_t cap)
+{
+    gm_str s;
+    size_t i;
+    gm_str_init(&s, out, cap);
+    for (i = 0; i < w->nhold; i++) {
+        gm_str_puts(&s, i == 0 ? "" : ", ");
+        gm_str_puts(&s, w->hold[i].name);
+    }
+}
+
+static void say_way(const ctl *t, int push, saying *o)
+{
+    char names[SBX_MAX_HOLDS * (SBX_NAME_MAX + 2u) + 1u];
+    const int feet = (int)(t->plan.length_ft + 0.5);
+    o->bad = t->planned < 0;
+    o->send = t->planned > 0;
+    if (t->planned < 0)
+        gw_copy(o->so_far, sizeof o->so_far, t->plan_err);
+    else if (t->planned == 0)
+        gw_copy(o->so_far, sizeof o->so_far, push ? "" : T(gui_sweatbox_map_banner_point));
+    else if (push || t->plan.note[0] != '\0')
+        gw_copy(o->so_far, sizeof o->so_far, t->plan.note[0] != '\0' ? t->plan.note : t->plan.todo);
+    else {
+        hold_names(&t->plan, names, sizeof names);
+        if (names[0] != '\0')
+            (void)text_snprintf(o->so_far, sizeof o->so_far, T(gui_sweatbox_control_way_holds), feet, names);
+        else
+            (void)text_snprintf(o->so_far, sizeof o->so_far, T(gui_sweatbox_control_way), feet);
+    }
+}
+
+/* 1, or 0: a click only selects, and the map is there to be looked at. */
+static int what_to_do(const ctl *t, saying *o)
+{
+    const char *more = t->line + strcspn(t->line, " ");
+    const int mode = ctl_map_mode(t);
+    memset(o, 0, sizeof *o);
+    o->mode = mode;
+    o->send = more[strspn(more, " ")] != '\0';
+    switch (mode) {
+    case MAP_TAXI:
+        say_way(t, 0, o);
+        o->what = t->planned > 0 ? T(gui_sweatbox_map_banner_taxi_on) : T(gui_sweatbox_map_banner_taxi);
+        o->brief = t->planned > 0 ? T(gui_sweatbox_map_banner_taxi_on_short) : T(gui_sweatbox_map_banner_taxi_short);
+        break;
+    case MAP_PUSH:
+        say_way(t, 1, o);
+        o->what = T(gui_sweatbox_map_banner_push);
+        o->brief = T(gui_sweatbox_map_banner_push_short);
+        break;
+    case MAP_EXIT:
+        o->what = T(gui_sweatbox_map_banner_exit);
+        o->brief = T(gui_sweatbox_map_banner_exit_short);
+        break;
+    case MAP_CROSS:
+        o->what = T(gui_sweatbox_map_banner_cross);
+        o->brief = T(gui_sweatbox_map_banner_cross_short);
+        break;
+    case MAP_OTHER: {
+        const int how = ctl_naming(t);
+        o->what = how == SCT_GIVES_WAY ? T(gui_sweatbox_map_banner_gives_way) : how == SCT_FOLLOWS ? T(gui_sweatbox_map_banner_follows)
+                  : T(gui_sweatbox_map_banner_behind);
+        o->brief = T(gui_sweatbox_map_banner_other_short);
+        o->send = t->other_ac != 0;
+        break;
+    }
+    case MAP_ADD:
+        o->what = t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final)
+                  : T(gui_sweatbox_map_banner_in);
+        o->brief = t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand_short) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final_short)
+                   : T(gui_sweatbox_map_banner_in_short);
+        o->send = 0;
+        break;
+    case MAP_FIX: {
+        const char *why;
+        o->what = ctl_nav_banner(t, &o->brief, &why);
+        gw_copy(o->so_far, sizeof o->so_far, why);
+        break;
+    }
+    default:
+        if (t->apt != NULL)
+            return 0;
+        o->what = T(gui_sweatbox_map_banner_no_airport);
+        o->brief = T(gui_sweatbox_map_banner_no_airport_short);
+        o->send = 0;
+    }
+    o->send &= t->can;
+    return 1;
+}
+
+/* Beside the buttons at the corner, or below them where that is too narrow. It is as wide whatever it says: its own buttons stay
+ * where they are. */
+#define BANNER_W 540.0f
+#define BANNER_LEAST 400.0f
+#define BANNER_SIDE 11.0f
+static float banner_buttons(const ctl *t) { return ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f) + ctl_fit(t, T(gui_sweatbox_control_send), 0, 0.0f) + 6.0f; }
+
+static struct nk_rect banner_at(const ctl *t, struct nk_rect map, const saying *o)
+{
+    const struct nk_rect corner = tool_at(t, map, -1);
+    float w = corner.x - 10.0f - map.x - 10.0f, h = 40.0f, y = corner.y;
+    if (w < BANNER_LEAST) {
+        w = map.w - 20.0f;
+        y = corner.y + corner.h + 8.0f;
+    }
+    w = w > BANNER_W ? BANNER_W : w;
+    if (o->so_far[0] != '\0')
+        h = 27.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, o->so_far, 0, 0, w - banner_buttons(t) - 3.0f * BANNER_SIDE - (o->bad ? 14.0f : 0.0f),
+                             GW_DIM, 0);
+    return nk_rect(map.x + 10.0f, y, w, h < 40.0f ? 40.0f : h);
+}
+
+/* Everything that was begun is taken back. */
+static void leave_mode(ctl *t)
+{
+    if (ctl_map_mode(t) == MAP_ADD) {
+        t->side = SIDE_AIRCRAFT;
+        return;
+    }
+    if (t->toast_on)
+        ctl_forgive(t, t->toast.ac);
+    ctl_write(t, "");
+}
+
+static void banner(ctl *t, const saying *o)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
+    const struct nk_rect r = t->banner;
+    const float both = banner_buttons(t), stop = ctl_fit(t, T(gui_sweatbox_map_cancel), 0, 0.0f), room = r.w - both - 3.0f * BANNER_SIDE,
+                x = r.x + BANNER_SIDE, right = r.x + r.w - 8.0f, y = r.y + (r.h > 60.0f ? 8.0f : (r.h - 26.0f) / 2.0f);
+    const struct nk_user_font *ui = t->f->f->ui;
+    ctl_card(cv, r);
+    if (o->mode != MAP_SELECTS)
+        nk_stroke_rect(cv, r, 6.0f, 1.0f, GW_ACCENT);
+    ctl_text(t, x, r.y + (o->so_far[0] != '\0' ? 5.0f : (r.h - ui->height) / 2.0f), room, gw_text_w(ui, o->what) <= room ? o->what : o->brief, ui, GW_TEXT);
+    if (o->so_far[0] != '\0') {
+        if (o->bad)
+            gw_dot(cv, x + 4.0f, r.y + 28.0f, 3.5f, GW_ERR);
+        (void)gw_lines(cv, t->f->f->small, o->so_far, x + (o->bad ? 14.0f : 0.0f), r.y + 22.0f, room - (o->bad ? 14.0f : 0.0f), o->bad ? GW_TEXT : GW_DIM, 1);
+    }
+    if (o->mode == MAP_SELECTS)
+        return;
+    if (ctl_button(t, nk_rect(right - stop, y, stop, 26.0f), o->mode == MAP_ADD ? T(gui_sweatbox_map_close) : T(gui_sweatbox_map_cancel), "",
+                   SCT_PLAIN | LOOK_STAYS))
+        leave_mode(t);
+    else if (o->send && ctl_button(t, nk_rect(right - both, y, both - stop - 6.0f, 26.0f), T(gui_sweatbox_control_send), "", SCT_FIRST | LOOK_STAYS))
+        ctl_send_line(t);
+}
+
+/* An aircraft is not in view: which way it is, at the map's edge. */
+static struct nk_rect away_at(const ctl *t, struct nk_rect r, uint64_t ac, const char *cs, char *z, size_t cap)
+{
+    const ctl_pose *p = ctl_pose_of(t, ac);
     const sbv_view *v = sbc_view(t->c);
     struct nk_rect b = {0, 0, 0, 0};
     double x, y, mx = (double)(r.x + r.w / 2.0f), my = (double)(r.y + r.h / 2.0f), dx, dy, k, hw, hh, kx, ky;
@@ -1161,7 +1830,7 @@ static struct nk_rect away_at(const ctl *t, struct nk_rect r, char *z, size_t ca
     dy = y - my;
     gm_str_init(&s, n, sizeof n);
     gm_str_fixed(&s, hypot(dx, dy) / v->ppf / NM, 1);
-    (void)text_snprintf(z, cap, T(gui_sweatbox_map_away), t->sel_cs, n);
+    (void)text_snprintf(z, cap, T(gui_sweatbox_map_away), cs, n);
     b.w = gw_text_w(t->f->f->small, z) + 38.0f;
     b.h = 24.0f;
     hw = (double)(r.w - b.w) / 2.0 - 10.0;
@@ -1190,7 +1859,20 @@ static struct nk_rect away_at(const ctl *t, struct nk_rect r, char *z, size_t ca
     return b;
 }
 
-static void draw_away(ctl *t, struct nk_rect r, struct nk_rect b, const char *z)
+/* An aircraft in the middle of the map, as near as the map is, but the field about it. */
+static void look_at(ctl *t, uint64_t ac)
+{
+    const ctl_pose *p = ctl_pose_of(t, ac);
+    const sbv_view *v = sbc_view(t->c);
+    double across = v->ppf > 0.0 ? (double)v->w / v->ppf / NM : 0.0;
+    if (p != NULL)
+        sbc_look(t->c, p->at, across > 0.0 && across < 1.0 ? 1.0 : 0.0);
+}
+
+void ctl_look(ctl *t) { look_at(t, t->sel); }
+
+/* A click there shows it. */
+static void draw_away(ctl *t, struct nk_rect r, struct nk_rect b, const char *z, uint64_t ac)
 {
     struct nk_context *ctx = t->f->ctx;
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
@@ -1201,27 +1883,17 @@ static void draw_away(ctl *t, struct nk_rect r, struct nk_rect b, const char *z)
         return;
     dx /= n;
     dy /= n;
-    s.normal = nk_style_item_color(GW_ACCENT_DIM);
+    s.normal = nk_style_item_color(ac == t->sel ? GW_ACCENT_DIM : C_TAG);
     s.hover = s.active = nk_style_item_color(nk_rgb(40, 76, 126));
-    s.border_color = GW_ACCENT;
+    s.border_color = ac == t->sel ? GW_ACCENT : NAV_LOOKED;
     s.border = 1.0f;
     s.rounding = 12.0f;
     gw_at(ctx, b);
     if (nk_button_label_styled(ctx, &s, ""))
-        ctl_look(t);
+        look_at(t, ac);
     nk_fill_triangle(cv, cx + 7.0f * dx, cy + 7.0f * dy, cx - 5.0f * dx - 5.0f * dy, cy - 5.0f * dy + 5.0f * dx,
                      cx - 5.0f * dx + 5.0f * dy, cy - 5.0f * dy - 5.0f * dx, GW_TEXT);
     gw_text(cv, b.x + 28.0f, b.y + 6.0f, z, t->f->f->small, GW_TEXT);
-}
-
-/* The selected aircraft in the middle of the map, as near as the map is, but the field about it. */
-void ctl_look(ctl *t)
-{
-    const ctl_pose *p = ctl_pose_of(t, t->sel);
-    const sbv_view *v = sbc_view(t->c);
-    double across = v->ppf > 0.0 ? (double)v->w / v->ppf / NM : 0.0;
-    if (p != NULL)
-        sbc_look(t->c, p->at, across > 0.0 && across < 1.0 ? 1.0 : 0.0);
 }
 
 /* All aircraft and the airport in view. */
@@ -1240,45 +1912,78 @@ void ctl_fit_all(ctl *t)
         sbc_fit_airport(t->c);
 }
 
+/* The colour of the runway that the aircraft selected was told, or is being told now. */
+static void light_runway(ctl *t)
+{
+    const v2_sbx_aircraft *a = ctl_sel(t);
+    char to[24] = "";
+    if (ctl_taxiing(t))
+        goes_to(ctl_way_line(t), to, sizeof to);
+    gw_upper(to);
+    if (to[0] != '\0' && t->apt != NULL && sbx_apt_find(t->apt, SBX_RUNWAY, to, NULL) >= 0)
+        sbc_runway(t->c, to, NAV_LOOKED);
+    else
+        sbc_runway(t->c, a != NULL && a->runway[0] != '\0' ? a->runway : NULL, NAV_GIVEN);
+}
+
 void ctl_map(ctl *t, struct nk_rect r)
 {
-    struct nk_context *ctx = t->f->ctx;
-    struct nk_rect tools = nk_rect(r.x + r.w - 166.0f, r.y + 10.0f, 156.0f, 26.0f);
+    const int mode = ctl_map_mode(t), route = mode == MAP_TAXI || mode == MAP_PUSH;
+    saying says;
+    int talks, used, n = 0, i;
+    uint64_t under[UNDER_MAX], hover = 0, off[2];
+    struct nk_rect away[2] = {{0, 0, 0, 0}, {0, 0, 0, 0}}; /* the one selected, and the one that the line names */
+    char away_z[2][96];
     sbc_mouse m;
-    uint64_t hover = 0;
-    int used, choice, taxi = ctl_taxiing(t), push = ctl_pushing(t), leave = ctl_exiting(t),
-        add = t->side == SIDE_ADD && !taxi && !push && !leave, wants = ctl_nav_mode(t);
-    struct nk_rect how = nk_rect(r.x + 10.0f, r.y + 40.0f, 190.0f, 26.0f), away = {0, 0, 0, 0};
-    char away_z[96];
+    look_at_other(t, mode);
+    talks = what_to_do(t, &says);
     mark_stands(t);
-    sbc_block(t->c, tools);
+    look_at_gone(t);
+    light_runway(t);
+    zoom_keys(t);
+    sbc_block(t->c, tool_at(t, r, -1));
+    t->banner = talks ? banner_at(t, r, &says) : nk_rect(0, 0, 0, 0);
+    if (talks)
+        sbc_block(t->c, t->banner);
     ctl_nav_block(t, r);
-    if (t->sel != 0)
-        away = away_at(t, r, away_z, sizeof away_z);
-    if (away.w > 0.0f)
-        sbc_block(t->c, away);
-    choice = taxi && r.w >= 520.0f && r.h >= 300.0f; /* on a small map with Shift only */
-    if (choice)
-        sbc_block(t->c, how);
-    sbc_begin(t->c, ctx, r, t->f->f, t->f->scale, t->f->now, t->f->live && t->split == 0);
+    off[0] = t->sel;
+    off[1] = t->other_ac;
+    for (i = 0; i < 2; i++) {
+        const v2_sbx_aircraft *a = i == 1 && off[i] != 0 ? sbxc_aircraft(sbw_box(t->w), off[i]) : NULL;
+        if (off[i] != 0)
+            away[i] = away_at(t, r, off[i], a != NULL ? a->callsign : t->sel_cs, away_z[i], sizeof away_z[i]);
+        if (away[i].w > 0.0f)
+            sbc_block(t->c, away[i]);
+    }
+    sbc_show(t->c, SBC_SHOW_ALL | SBC_SHOW_QUIET | (mode != MAP_SELECTS && mode != MAP_FIX && mode != MAP_OTHER ? (unsigned)SBC_SHOW_DETAIL : 0u));
+    sbc_begin(t->c, t->f->ctx, r, t->f->f, t->f->scale, t->f->now, t->f->live && t->split == 0);
     m = sbc_mouse_of(t->c);
     if (m.over)
-        hover = aircraft_at(t, m.x, m.y);
-    used = ctl_nav_map(t, r, !taxi && !push && !leave && !add, hover);
+        n = aircraft_at(t, m.x, m.y, under);
+    hover = click_takes(t, t->sel, m.x, m.y, under, n);
+    for (i = 0; i < n && under[i] != t->sel; i++) {}
+    used = ctl_nav_map(t, r, mode == MAP_OTHER ? NAV_MAP_SHOWS : mode == MAP_SELECTS || mode == MAP_FIX ? NAV_MAP_TAKES : NAV_MAP_NOTHING, i < n ? t->sel : hover);
     if (used) {
-    } else if (taxi)
-        taxi_mode(t, choice);
-    else if (push)
-        push_mode(t);
-    else if (leave)
+    } else if (m.menu && n > 0 && under[0] != t->sel && mode != MAP_SELECTS && !m.shift) /* also while something is chosen: that is kept for its aircraft */
+        menu_for(t, under[0], m.x, m.y);
+    else if (route)
+        taxi_mode(t);
+    else if (mode == MAP_EXIT)
         exit_mode(t);
-    else if (add)
+    else if (mode == MAP_CROSS)
+        cross_mode(t);
+    else if (mode == MAP_ADD)
         add_mode(t);
-    else if (m.click && hover != 0)
+    else if (mode == MAP_OTHER)
+        hover = other_mode(t, &m, under, n);
+    else if (m.menu && n > 0)
+        menu_for(t, under[0], m.x, m.y);
+    else if (m.click && hover != 0) {
         ctl_select(t, hover, 1);
-    else if (m.menu && hover != 0)
-        ctl_select(t, hover, 1);
-    else if (m.menu && t->can && ctl_sel(t) != NULL && ctl_sel(t)->on_ground && t->apt != NULL) { /* go there */
+        t->click_ac = hover;
+        t->click_x = m.x;
+        t->click_y = m.y;
+    } else if (m.menu && t->can && ctl_sel(t) != NULL && ctl_sel(t)->on_ground && t->apt != NULL) { /* go there */
         sbc_hit h;
         if (sbc_pick(t->c, m.x, m.y, 16.0, SBC_ON_ANY, &h)) {
             sbr_place p = place_of(t, &h);
@@ -1286,10 +1991,11 @@ void ctl_map(ctl *t, struct nk_rect r)
             taxi_click(t, &p);
         }
     }
-    if (!taxi && !push && t->sel != 0)
+    if (!route && t->sel != 0)
         draw_told(t, 0);
-    draw_aircraft(t, taxi || push || leave || add || wants != NAV_MODE_NONE ? 0 : hover);
-    if (t->s->paused) {
+    draw_other(t);
+    draw_aircraft(t, mode == MAP_SELECTS || mode == MAP_OTHER ? hover : 0);
+    if (t->s->paused) { /* the row above says it, in the same colour */
         struct nk_color c = GW_WARN;
         float k = 2.0f;
         sbc_fill(t->c, SBC_TOP, nk_rect(r.x, r.y, r.w, k), 0.0f, c);
@@ -1297,46 +2003,12 @@ void ctl_map(ctl *t, struct nk_rect r)
         sbc_fill(t->c, SBC_TOP, nk_rect(r.x, r.y, k, r.h), 0.0f, c);
         sbc_fill(t->c, SBC_TOP, nk_rect(r.x + r.w - k, r.y, k, r.h), 0.0f, c);
     }
-    if (taxi)
-        banner(t, r, t->points && choice ? T(gui_sweatbox_map_banner_points) : T(gui_sweatbox_map_banner_taxi),
-               t->points && choice ? T(gui_sweatbox_map_banner_points_short) : T(gui_sweatbox_map_banner_taxi_short), nk_rgb(26, 54, 96), GW_TEXT);
-    else if (push)
-        banner(t, r, T(gui_sweatbox_map_banner_push), T(gui_sweatbox_map_banner_push_short), nk_rgb(26, 54, 96), GW_TEXT);
-    else if (leave)
-        banner(t, r, T(gui_sweatbox_map_banner_exit), T(gui_sweatbox_map_banner_exit_short), nk_rgb(26, 54, 96), GW_TEXT);
-    else if (add)
-        banner(t, r, t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final)
-               : T(gui_sweatbox_map_banner_in),
-               t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand_short) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final_short)
-               : T(gui_sweatbox_map_banner_in_short), nk_rgb(26, 54, 96), GW_TEXT);
-    else if (wants != NAV_MODE_NONE) {
-        const char *brief, *z = ctl_nav_banner(t, &brief);
-        banner(t, r, z, brief, nk_rgb(26, 54, 96), GW_TEXT);
-    }
-    else if (t->apt == NULL)
-        banner(t, r, T(gui_sweatbox_map_banner_no_airport), T(gui_sweatbox_map_banner_no_airport_short), nk_rgb(60, 48, 20), GW_TEXT);
-    else if (t->s->paused)
-        banner(t, r, T(gui_sweatbox_map_banner_paused), T(gui_sweatbox_map_banner_paused_short), nk_rgb(70, 54, 18), GW_TEXT);
     sbc_end(t->c);
-    if (away.w > 0.0f)
-        draw_away(t, r, away, away_z);
-    if (choice) { /* what a click is */
-        nk_fill_rect(nk_window_get_canvas(ctx), nk_rect(how.x - 4.0f, how.y - 4.0f, how.w + 8.0f, how.h + 8.0f), 6.0f,
-                     nk_rgba(12, 16, 22, 215));
-        if (ctl_button(t, nk_rect(how.x, how.y, 93.0f, 26.0f), T(gui_sweatbox_map_click_names), "", t->points ? SCT_PLAIN : SCT_ON))
-            t->points = 0;
-        if (ctl_button(t, nk_rect(how.x + 97.0f, how.y, 93.0f, 26.0f), T(gui_sweatbox_map_click_points), "", t->points ? SCT_ON : SCT_PLAIN))
-            t->points = 1;
-    }
-    nk_fill_rect(nk_window_get_canvas(ctx), nk_rect(tools.x - 4.0f, tools.y - 4.0f, tools.w + 8.0f, tools.h + 8.0f), 6.0f,
-                 nk_rgba(12, 16, 22, 215));
-    if (ctl_button(t, nk_rect(tools.x, tools.y, 58.0f, 26.0f), T(gui_sweatbox_map_fit_airport), "", SCT_PLAIN))
-        sbc_fit_airport(t->c);
-    if (ctl_button(t, nk_rect(tools.x + 62.0f, tools.y, 34.0f, 26.0f), T(gui_sweatbox_map_fit_all), "", SCT_PLAIN))
-        ctl_fit_all(t);
-    if (ctl_button(t, nk_rect(tools.x + 100.0f, tools.y, 26.0f, 26.0f), "+", "", SCT_PLAIN))
-        sbc_step(t->c, 1);
-    if (ctl_button(t, nk_rect(tools.x + 130.0f, tools.y, 26.0f, 26.0f), "\xe2\x88\x92", "", SCT_PLAIN))
-        sbc_step(t->c, -1);
+    for (i = 0; i < 2; i++)
+        if (away[i].w > 0.0f)
+            draw_away(t, r, away[i], away_z[i], off[i]);
+    if (talks)
+        banner(t, &says);
+    tools(t, r);
     ctl_nav_over(t, r);
 }

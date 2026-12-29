@@ -504,8 +504,8 @@ an aircraft or its data block to select it.
 this is about the window. [The manual](sweatbox-manual.md) shows it step by step. It has three tabs:
 
 - **Control**: a session with its aircraft, for the instructor.
-- **Scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.
-- **Airport**: an editor for airports: runways, taxiways, stands.
+- **Edit scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.
+- **Edit airport**: an editor for airports: runways, taxiways, stands.
 
 [The airport and scenario editors](sweatbox-editors.md) has a guide to the second and third. They work without a network too:
 `openfsd-client --sweatbox` opens the window with them alone, and files named
@@ -514,23 +514,66 @@ on the command line, or dropped on the window, are opened: `.airport.json`, `.sc
 
 ### Control
 
-- **The bar at the top** has *Pause* and *Continue*, the session's time, its airport and how many aircraft it has, a minute
-  back and a minute on, *Add*, and *Session*. While the session is paused the bar and the edge of the map are amber.
-- **The list** at the left has every aircraft with what it does and what it was told. What waits for you, such as
-  an aircraft holding short, is amber and has a mark at the side. A click on a column sorts, and the search field takes a
-  callsign or words such as `waiting`, `ifr` or `ground`.
-- **The map** shows the airport to scale with the aircraft on it. The wheel zooms, dragging moves the map. The aircraft move and turn
+- **The row at the top** has the tabs, *Pause* or *Continue*, the session's time, name and airport, *Back 30 s*, *Add* and *Session*. The
+  arrow beside *Back 30 s* has other times, and forward. While the session is paused the time and the edge of the map are amber. The dot at
+  the end is the network: rest the pointer on it for its name. In a narrow window the numbers go first, then the session's name.
+- **The list** at the left has the aircraft in three groups: *Waiting for you*, *Moving* and *Parked*.
+  - Who waits is on top, the longest first, with what for and since when. A button there gives the instruction that comes next, such as
+    *Cleared for take-off 28L*, when nothing has to be added to it. The aircraft does not have to be selected for that.
+  - Nine or more that are parked are folded away. A click on *Parked* shows them.
+  - While the pointer is on the list, no row moves. The number behind a heading is always the one of now.
+  - The button beside the search has other orders: by callsign, altitude, speed or type. The search takes a callsign or words such as
+    `waiting`, `ifr` or `ground`.
+- **The map** shows the airport to scale with the aircraft on it ([more about it](#the-map-of-the-sweatbox)). The aircraft move and turn
   evenly, although the server says only once a second where they are: it also says how fast each turns, climbs and gets faster. With an
-  older server, which does not, they turn in steps of a second. While the aircraft
-  selected taxies or is pushed back, the rest of its way is drawn in green, with a bar where it will hold short.
-- **The right side** is about the aircraft selected, on the list or on the map: its flight plan, what it does, fields for
-  heading, altitude and speed, and buttons for what it can do now. Holding short that is *Line up and wait* and *Take off*, on
-  downwind *Extend*, and so on. On the ground the speed field says how fast it taxies at most: 5 to 40 kt, or `normal`.
-- **The log** has your commands, the answers and what the pilots report, all of it or one kind.
+  older server, which does not, they turn in steps of a second. The way that the aircraft selected was told to taxi is drawn in
+  green from the moment you send it until it is there ([routes on the ground](#routes-on-the-ground)).
+- **The right side** is there while an aircraft is selected, on the list or on the map, or while you add some. It lies over the map, which
+  does not move for it. Only an aircraft that would be under it comes into view. It has what the aircraft does, what it was told, and what you
+  can say to it now. [More about it](#the-aircraft-selected) below.
+- **The messages** under the map are the last three that pilots reported. The arrow at their end, or dragging their upper edge, opens all of
+  them: your commands, the answers and the reports, together or one kind.
 - **The line at the bottom** takes commands. It completes them and says what comes next.
 
-The buttons show the command they stand for, and the log has it afterwards. So you can begin with the mouse
-and type what you do often. A button that is grey says why when the pointer rests on it.
+Rest the pointer on a button, and it shows the command that it stands for. The messages have it afterwards. So you can begin with the mouse and
+type what you do often. A button that is grey says why when the pointer rests on it.
+
+**What is refused** is said once, over the line at the bottom. The command is back in the line, marked: correct it, or type another. If it
+was for an aircraft that is not selected, or something else is in the line, *Edit again* brings it back. The aircraft has a red dot on the
+list until it gets its next instruction.
+
+**A line belongs to the aircraft it was begun for.** When you select another one it is put away, and comes back with the first. So nothing
+that was begun for one aircraft is ever sent to another.
+
+**Who waits for you** is the server's word: an aircraft that holds short, lined up or stopped without a clearance, that is ready to taxi or
+off the runway without a route, that stands nose to nose with another, that gives way to one that has not moved for 90 seconds, that is far out on
+downwind because it is to land behind another, or that has nothing left to fly by, for example at the end of its arrival. One that stands behind another, or that you told to hold, does not count. An
+older server does not say it, nor since when: then the window goes by what the aircraft does.
+
+#### The aircraft selected
+
+The right side has, from the top:
+
+- **What it does**, in bold, and amber when it waits for you. Below that is what it was told, and your last instruction with its time. Click that to put
+  it into the command line again. A click on the squawk code begins a new one.
+- **Heading, altitude and speed**, while it flies. The large number is what it is, the green one what you assigned. The small cross takes that back:
+  to its flight plan, to the altitudes of its procedure, or to normal speed.
+- **What you can say now**: a few buttons for this moment, the likeliest one blue. Only what the aircraft can do is there. A button with dots needs one more
+  thing, such as a click on the map.
+- **Go around**, always at the same place, while it is coming in to land.
+- **More...** has every other instruction for the aircraft, in groups, with its command. Type a word or a command to find one, for example `slow` or
+  `hfix`. Up, Down and Enter choose, Esc closes.
+- **Flight plan**, when the session has [navigation data](#navigation-data). A click on its title closes and opens it.
+
+**To say several things together**, click a number and type the new one. Tab goes to the next number, Up, Down and the wheel change it in steps, and Esc
+empties all three. The buttons then say what they would send: with 250 and 3000 filled in, *Cleared ILS 28L* becomes *Heading 250, 3000 ft, cleared
+ILS 28L*. Enter sends the numbers alone. An aircraft at its runway has one field, *Heading after take-off*. It goes along with the take-off, and Enter there
+clears it for take-off on that heading.
+
+**The runway** in a button is the one in the aircraft's flight plan, the one it is on its way to, or the one that most others land on.
+
+**An aircraft that flies by sight** has the traffic circuit: the blue button is the nearest way into it, and *Enter the circuit...* asks for the
+runway, the side and where it begins. In the circuit one row says how it lands: *Full stop*, *Touch and go*, *Stop and go* or *Low approach*.
 
 **To taxi**, select an aircraft, press *Taxi* and click where it is to go: a runway, a stand, or taxiways one
 after the other. A taxiway clicked right before the runway is where it enters that. What you leave out, it finds: the runway
@@ -554,16 +597,28 @@ What is sent is what is drawn. The line has the taxiways by name, and where the 
 alone would give another route. A line that you type is as [the commands](sweatbox-commands.md) say: `taxi f1 e1` goes to the end of E1.
 
 **To taxi to any point**, for an aircraft that is stuck, stands in the grass or has another one in front of it, press *Taxi*,
-then *Any point* over the map, and click. It goes straight from point to point, on a taxiway or not. A right-click takes the
-last point back. *Taxiways* goes back to names, so that a way can begin with points and end at a runway. Shift+click is one
-exact point at any time, also when the map is too small for the two buttons.
+hold Shift and click. It goes straight from point to point, on a taxiway or not. A right-click with Shift takes the last point back. Without
+Shift a click is the taxiway, runway or stand there again, so that a way can begin with points and end at a runway.
 
-**To push back**, select an aircraft that stands, press *Push back* and click the taxiway, on the side where the nose will
-point. A light line shows where it will go. Enter alone takes the nearest taxiway.
+**To push back**, select an aircraft that stands and press *Push back*. The map shows where the tug takes it by itself, with an outline of
+the aircraft as it will stand. Enter sends that. To change it:
 
-**To say where an arrival leaves the runway**, select it on final or on the landing roll, press *Exit at* and click the
-taxiway. The line at the bottom offers the taxiways that lead off its runway. If it is too fast for the one you chose, the answer
-says which ones it can still take.
+- **The nose:** click beside the outline, on the side where the nose will point. That does not have to be exactly on the taxiway. Farther
+  away, where there is no taxiway, the text beside the mouse says so.
+- **The way:** click a taxiway farther on, or several one after the other, or draw along them with the button held, as for a taxi route. The
+  tail goes there first. A tug stays on taxiways, never goes over a runway, and moves an aircraft 5000 ft at most. When a place cannot be
+  reached, the text beside the mouse says why.
+- **The nose at the end of such a way:** drag from the end to where it will point. When it cannot stand like that otherwise, the tug pushes
+  it past the place and pulls it forward to it.
+
+A right-click and Backspace take back one step, and a double-click sends. What is sent is what is drawn:
+`push f1 e1 53.42122/-6.24813 facing 046`. *Taxi* already works while it is pushed back: the route begins where the push ends. Places
+clicked for a push need a server that knows them: an older one refuses the command. The nearest taxiway and the side of the nose
+work with all of them.
+
+**To say where an arrival leaves the runway**, select it on final or on the landing roll, press *Exit at* and click one of
+the blue rings: they are where it can leave the runway. Or type the taxiway: with its first letter, or Tab, the line at the bottom offers
+those that lead off the runway. If it is too fast for the one you chose, the answer says which ones it can still take.
 
 **To let an arrival taxi on without a stop**, press *Then taxi* and click where it is to go. That works on final, when the landing is a
 full stop, on the landing roll and while it leaves the runway. The route begins at the taxiway where it leaves the runway. As long as it
@@ -573,28 +628,47 @@ It can then still leave the runway somewhere else. The route is drawn again from
 **To fly by fixes and procedures**, the session needs [navigation data](sweatbox.md#navigation-data) for its airport. See
 [navigation data](#navigation-data) and [routes on the map](#routes-on-the-map) below.
 
-**To add aircraft**, press *Add*, choose what it is, and click a free stand, or choose a runway and how far out it is on
-final, or a bearing and distance. *Several aircraft* makes a stream of arrivals or departures.
+**To add aircraft**, press *Add*. Choose where it begins: *On a stand*, *On final* or *Inbound*, which is anywhere in the air. Most of the
+time that is all, because the rest has values that fit: the runway that the traffic uses now, a stand that is free, and a place behind the
+last aircraft on that final. While nobody lands yet, it is the runway where most arrivals of the scenario will land.
 
-**Session** has the sessions of this server to join, the airports, scenarios and saved sessions in its library, and settings, for example
-how fast aircraft taxi. A file from your computer is sent and used in one step. Administrators switch the sweatbox on and off there.
+- *Aircraft* has kinds such as *Airliner*, *Regional* and *Light*. For an exact type, open the list and type it, such as `A320`.
+- *How many* adds several at once, and *Spacing* is the distance between two of them in the air. *More* has the flight rules and the altitude.
+- In each list you can type to search. Up, Down and Enter choose, and Esc closes the list.
+- The blue button adds what you chose, selects the first new aircraft and closes the form. If the server refuses it, the form stays open.
+- **To add one after the other**, click free stands, finals or places on the map while the form is open. It stays open until you close it.
+
+**Session** opens a menu with the pages behind the map, the briefing of the scenario and the help. Esc, or *Back to the map*, closes a page.
+
+- *Sessions* has your session, and the others on this server to join. Without a session it is the page where you start one: press *Start*
+  beside an airport, and the form for the first aircraft opens. A scenario brings its aircraft, and a saved session goes on where it was.
+- *Airports*, *Scenarios* and *Saved sessions* are the library on the server. A file from your computer is sent and used in one step.
+  *Edit* and *Delete* are on a row while the pointer is on it.
+- *Navigation data* is described [below](#navigation-data).
+- *Settings* has what counts for the session, for example how fast aircraft taxi, and who else may give commands. Administrators also switch the
+  sweatbox on and off there.
+- *Commands* has all commands, in the order of a flight, with a search. A click puts one in the line at the bottom.
+
+**The briefing** of a scenario opens at the right of the map when you load it, while the session is paused. It closes when you press *Continue*,
+or with *x*. Selecting an aircraft hides it until you let go of the aircraft. *Session > Briefing* opens it again.
 
 | Keys | |
 |---|---|
 | just type | a command for the aircraft selected. `EIN123,` in front makes it one for another |
 | Enter, Tab, Up and Down | send, complete, and choose or bring back earlier commands |
-| Esc | close what is open, clear the line, then let go of the aircraft |
+| Esc | close what is open, clear the line, then let go of the aircraft. Every press does one of these |
 | Ctrl+Up, Ctrl+Down | the aircraft before or after on the list |
-| F2 | the next aircraft that waits for you |
+| F2 | the next aircraft that waits for you, beginning with the one that waits longest |
 | Ctrl+P or Pause | pause, go on |
 | Ctrl+T | taxi |
 | Shift+click | while you choose the way to taxi: exactly this point |
-| Backspace | while you choose the way to taxi: take back the last point |
+| Backspace | while you choose the way to taxi or to push back: take back what you did last |
 | Ctrl+N or Insert | add aircraft |
 | Ctrl+F | search the list |
 | Ctrl+D | sessions, files and settings |
 | Ctrl+G | the map goes to the aircraft selected |
 | Ctrl+0, Ctrl+9 | show the airport, or all aircraft |
+| + and - | the map closer or farther, while nothing is typed |
 | Ctrl+1, 2, 3 | the tabs |
 | Ctrl+O | open an airport or scenario file |
 | F1 | the keys of the tab you are in |
@@ -602,15 +676,42 @@ how fast aircraft taxi. A file from your computer is sent and used in one step. 
 On a Mac it is Cmd in place of Ctrl. On keyboards with other letters (Cyrillic, Greek, Hebrew, Arabic) the
 shortcuts are on the keys where these letters are on a US keyboard.
 
+#### The map of the sweatbox
+
+The wheel, or + and - while nothing is typed, zooms. Dragging moves the map. At its upper right corner *Airport* shows the airport,
+*All aircraft* everything that flies, too, and *Layers* what is [known of the airspace](#routes-on-the-map).
+
+- **Labels.** In the air an aircraft has its altitude in hundreds of feet, an arrow to the altitude it was told while that is another one,
+  and its speed: `025→050 210`. One that waits for you says what for, in amber. The others on the ground have only their callsign, and
+  the rest under the pointer or when they are selected.
+- **Colours.** Green is what was told, blue what is being chosen, amber what waits for you or holds short, red what was refused. The
+  number of the runway that the selected aircraft was told is green, too.
+- **Names.** Stands are dots. Their outlines and names show from near, under the pointer, and while you choose a route, a push back or a
+  place for a new aircraft. The names of holding points do the same. A taxiway has its name once on each stretch in view.
+  No name is half behind the banner, the buttons or the scale, and only the names of its own taxiways are on the route that you see.
+- **A click** on an aircraft or on its label selects it. Where several are on top of each other it takes the nearest, and another click
+  at the same place the next one. The ring under the pointer shows which one it will be. A right-click on an aircraft is for that one, whatever is
+  selected.
+- **When a click is for something else**, such as a taxi route or a fix, a banner at the top says what to click and how long the route
+  is or why it cannot be. *Send* there is the same as Enter, *Cancel* the same as Esc.
+- **An instruction that names another aircraft**, such as *Give way to…* and *Follow…*: click that aircraft, its label or its row in the
+  list. It gets a blue ring, a thin line leads to it, and the selection does not change. Another click chooses another one, a double-click
+  sends. Those that cannot be meant are faint: parked ones, and those in the air for one on the ground. Behind the callsign can be a
+  route: type `taxi`, and click it as always.
+- **An aircraft that waits behind another one** has a thin green line to that one while it is selected.
+
 #### Navigation data
 
-Press *Session*, then *Navigation data*. Where the session has none for its airport, the right side has a button that leads there.
+Press *Session*, then *Navigation data*. Where the session has none for its airport, *Layers* on the map leads there, too. If this
+computer has a set for it already, that is one click there.
 
-1. The page lists the X-Plane 11 and 12 installations of this computer, with the data that you added to them first. For another source, press
-   *Choose file...* or drop it on the window: a folder, a zip, or a file in ARINC 424 format.
-2. The window reads it, and says what it is, its cycle and until when it is valid. Expired data works too.
-3. Press *Import for* and the airport's code. The window takes out what is around the airport, keeps that on this computer, sends it to the
-   server, and the session uses it.
+1. The page lists the X-Plane 11 and 12 installations of this computer, with the data that you added to them first. Press *Import for* and the
+   airport's code.
+2. For another source, press *Choose file...*: a zip or a file in ARINC 424 format, or `earth_fix.dat` in a folder of X-Plane data. It is
+   imported at once. You can also drop a file or a folder on the window. It says what it found, and you press *Import for*.
+
+The window takes out what is around the airport, keeps that on this computer, sends it to the server, and the session uses it. It says until when
+the data is valid. Expired data works too.
 
 The window remembers where the data was. For the next airport or cycle, one click on *Import for* is enough.
 
@@ -622,6 +723,24 @@ The window remembers where the data was. For the next airport or cycle, one clic
   the files of all accounts there and can delete them.
 - **What your map shows** is your own set for the session's airport and cycle. Without one it is the file that the server sends, if that is yours or
   shared. Without either you still see the names and the line of each aircraft's flight plan.
+
+#### Routes on the ground
+
+Select an aircraft on the ground, or one that lands, and the map shows the way it was told:
+
+| Line | Meaning |
+|---|---|
+| green | the way it is on now |
+| green, dashed | what it does after that: the taxi route behind a push back, or behind the landing |
+| two thin lines | tail first: a tug pushes it there. Its outline shows how it will stand |
+| blue | what a command would do, before you give it |
+| white | what a click here would add |
+
+A bar across a line is where it will hold short. After *Send* the blue line stays until the server has the route, and then it is green. It
+is there while the session is paused, while the aircraft holds, and for every operator. What a new route replaces fades while you choose
+it. An arrival that has not chosen yet where to leave the runway can turn off somewhere else: then the dashed line changes to begin
+there. An older server says nothing about the way behind a push back or a landing: there the window shows the routes that you sent
+yourself, and not those of other operators.
 
 #### Routes on the map
 
@@ -641,7 +760,7 @@ fixes, a hexagon for a VOR, a dotted ring for an NDB, a cross with wide arms for
 are its limits: a line under an altitude means at or above, a line over it at or below, both mean exactly that or between the two. `250K` is
 a speed of 250 knots. The next fixes have all of it, those farther on only their names. Zoom in or point at one to see the rest.
 
-*Navigation*, over the map, switches on what else there is: *Fixes*, *Navaids*, *Airways* and *Procedures*. All are off at first.
+*Layers*, over the map, switches on what else there is: *Fixes*, *Navaids*, *Airways* and *Procedures*. All are off at first.
 
 - **Direct to a fix:** drag from the aircraft to the fix. Or press *Direct to...* and click the fix. A double-click also sends it. From
   the fix it goes on along its flight plan, also when the fix is not in it. The blue line shows where.
@@ -649,15 +768,14 @@ a speed of 250 knots. The next fixes have all of it, those farther on only their
   only* flies to the fix and no farther: then it stays on its heading, and the list keeps the rest of the plan, faint, for *On course*.
 - A click where there is no fix sends nothing.
 
-*Flight plan*, at the right, has everything about the route:
+*Flight plan*, at the right below the buttons, has everything about the route:
 
 - **Departure, arrival and approach** are buttons that read like the clearance, such as *LUMI2R from LUMIX*. Press one to choose
   another. Resting the pointer on a choice draws it on the map. For an approach choose the runway, the kind, and where it begins, or *Vectors*.
-- **The instructions that matter now**, for example *Cleared ILS 28L* or *Descend via*. *More* has the others.
 - **The legs**, with limits, miles and minutes. Point at one to find it on the map. Click it for *Direct to*, *Hold there*, *Cross at* and the
   others. A click on the name of a part, such as *Missed approach*, closes or opens it.
 
-When an aircraft is off its flight plan, *On course* above that brings it back. Rest the pointer on it: the map shows in blue the way to the fix
+When an aircraft is off its flight plan, *On course* brings it back. Rest the pointer on it: the map shows in blue the way to the fix
 where it joins, and fades what it leaves out. *As filed* also gives it the altitudes and speeds of its plan. An aircraft on final to
 land follows its plan, so there it is not offered. The line at the bottom completes the names of fixes,
 airways and procedures.
@@ -690,7 +808,7 @@ A few words are the terminal's own:
 | `put FILE [as NAME]` | sends an airport, a scenario or navigation data to the server (also `upload` and `send`). An X-Plane folder, a zip or an ARINC 424 file is read, and what is around the session's airport is sent |
 | `use FILE [as NAME]` | sends it and loads it into the session (also `load`) |
 | `get airport\|scenario\|saved\|navdata NAME [as FILE]` | fetches a file from the server (also `download`). It is written as `.apt` or `.air` when `FILE` ends so |
-| `watch [WORD\|off]` | shows the aircraft live, all of them or those with this word |
+| `watch [WORD\|off]` | shows the aircraft live, all of them or those with this word. Who waits for you is on top, the longest first |
 | `wait SECONDS [for WORD]` | waits, at most until an aircraft has all these words, as in `wait 90 for EIN123 holding short`. `for no WORD`: until none has |
 | `run FILE` | gives the commands in a file |
 | `quit` | ends the terminal (also `exit` with nothing behind it). The session goes on |
@@ -730,7 +848,7 @@ program for each.
 | `sent` | a command as it went out, with its number in `id` |
 | `reply`, `done`, `error` | a line of its answer, its end, or why it was refused. `id` is the number of the command. In a script `source` and `line` say where that is |
 | `report`, `command`, `notice` | what a pilot reports, what another operator commands, what the server says |
-| `aircraft`, `gone` | an aircraft that is new or has changed, while `watch` is on, and one that has left |
+| `aircraft`, `gone` | an aircraft that is new or has changed, while `watch` is on, and one that has left. `waits` is true for one that waits for you, and `behind` is whom one stands behind, or is to land behind |
 | `session` | the session you are in. `"id":0` is none: you have not joined one |
 | `sessions`, `files` | what there is on the server |
 | `written` | a file from `get` is on the disk |
@@ -786,8 +904,9 @@ password in the key store if the network says so.
 | `ui_voice.c` | that page, in Nuklear | the screenshots |
 | `mapwin.c` | a map window: its session, its status file, the main loop | |
 | `sbxwin.c`, `ui_sbx.c` | the sweatbox window: the process, and what its tabs share: tab bar, status line, questions, opening files, settings | `make sbx-check` |
-| `ui_sbxctl.c`, `ui_sbxmap.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the Control tab, its map, its right side, its pages for sessions and files | `make sbx-check`, `tests/gui/live.sh` |
-| `sbxctl.c`, `sbxview.c`, `sbxroute.c` | what they and the terminal work out: the list, completion, the actions for an aircraft; the map's view; the taxi route by clicks and by drawing. No I/O | `tests/unit/test_gui_sbxctl.c`, `test_gui_sbxview.c` |
+| `ui_sbxctl.c`, `ui_sbxbar.c`, `ui_sbxmap.c`, `ui_sbxlist.c`, `ui_sbxpanel.c`, `ui_sbxmenu.c`, `ui_sbxadd.c`, `ui_sbxlog.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the Control tab with its command line, the row at the top and its menus, its map, its list, the aircraft selected, the menu with all instructions for it, adding aircraft, the messages, what those share, its pages for sessions and files | `make sbx-check` (`sbxui_frame.c`: how it is laid out), `tests/gui/live.sh` |
+| `sbxctl.c`, `sbxview.c`, `sbxroute.c`, `sbxadd.c` | what they and the terminal work out: the list, completion; the map's view; the taxi route by clicks and by drawing; what is likely in the form for new aircraft, and its commands. No I/O | `tests/unit/test_gui_sbxctl.c`, `test_gui_sbxview.c`, `test_gui_sbxadd.c` |
+| `sbxact.c` | what can be said to an aircraft now: the buttons, the menu, numbers and instructions in one line. Never what the simulation refuses. No I/O | `tests/unit/test_gui_sbxact.c`, and `make sbx-check`, which says all of it to the real simulation |
 | `sbxpose.c` | where the map draws each aircraft: the motion contract's model from its newest record, blended from the one before. No I/O | `tests/unit/test_sbx_motion.c`: flights of the real simulation at 60 frames a second, compared with the simulation |
 | `sbxcanvas.c` | a map of an airport to scale, for all three tabs | `make sbx-check` |
 | `ui_sbxair*.c`, `airedit.c`, `ui_sbxapt.c`, `aptedit.c`, `edkit.c`, `eddoc.c`, `edsave.c` | the editors: their screens, the documents with undo (`airedit.c`, `aptedit.c`: no I/O), and what both share | `make sbx-check`, `test_gui_airedit.c`, `test_gui_aptedit.c` |

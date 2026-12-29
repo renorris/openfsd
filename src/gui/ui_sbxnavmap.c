@@ -22,8 +22,10 @@
 #define NM SBV_FT_PER_NM
 #define REACH 14.0f        /* units: so near a fix the mouse is on it */
 #define MENU_W 256.0f
-#define LAYERS_W 156.0f
+#define LAYERS_W 164.0f
 #define LAYERS_H 164.0f
+#define LAYERS_LOW 104.0f /* two and two side by side */
+#define OFFER_W 264.0f /* what is said where the switches would be, while the session has no data */
 #define TRY_S 1.0          /* what a command would do is worked out again after this: the aircraft flies on */
 #define OFF_LINE (3.0 * NM) /* a fix this far from the line is not on it; a turn before it cuts the corner by less */
 #define KEY(kind, id) ((1ull << 47) | (1ull << 46) | (uint64_t)(kind) << 40 | (uint64_t)(id))
@@ -838,7 +840,7 @@ static void open_menu(ctl *t, struct nk_rect map, const char *name, sbx_pt at, f
 
 /* ---- the map ----------------------------------------------------------------------------------------- */
 
-static struct nk_rect layers_at(struct nk_rect map) { return nk_rect(map.x + map.w - 10.0f - LAYERS_W, map.y + 44.0f, LAYERS_W, 26.0f); }
+
 
 /* Where it would come back to its plan, as far as the plan alone says it: the first point that is not flown. */
 static int next_of(const v2_sbx_fms *f, sbx_pt *at)
@@ -858,38 +860,43 @@ static const char *no_layers(const ctl *t) { return sbxc_has_nav(t->s) ? T(gui_s
 /* Below the button: the switches, side by side where the map is low; or what to do about it that there are none. */
 static struct nk_rect popover(ctl *t, struct nk_rect map)
 {
-    struct nk_rect b = layers_at(map);
-    float w = b.w + 8.0f, h = LAYERS_H;
-    if (t->nav->set == NULL)
+    const struct nk_rect b = ctl_layers_at(t, map), said = t->banner;
+    const float right = b.x + b.w;
+    float w = LAYERS_W, h = LAYERS_H, y = b.y + b.h + 6.0f, offer = ctl_nav_offer_h(t, OFFER_W - 20.0f);
+    if (said.w > 0.0f && said.y > b.y && said.x + said.w > right - OFFER_W) /* what a click does now is said there */
+        y = said.y + said.h + 6.0f;
+    if (offer > 0.0f) {
+        w = OFFER_W;
+        h = offer + 10.0f + (t->nav->set != NULL ? LAYERS_LOW : 0.0f);
+    } else if (t->nav->set == NULL)
         h = 10.0f + gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, no_layers(t), 0.0f, 0.0f, w - 20.0f, GW_DIM, 0) + 10.0f + 34.0f;
-    else if (b.y + 32.0f + h > map.y + map.h - 4.0f) {
-        w = fminf(2.0f * w - 8.0f, map.w - 12.0f);
-        h -= 60.0f;
+    else if (y + h > map.y + map.h - 4.0f) {
+        w = fminf(2.0f * w - 8.0f, map.w - 20.0f);
+        h = LAYERS_LOW;
     }
-    return nk_rect(b.x + b.w + 4.0f - w, b.y + 32.0f, w, h);
+    return nk_rect(right - w, y, w, h);
 }
 
-const char *ctl_nav_banner(const ctl *t, const char **brief)
+const char *ctl_nav_banner(const ctl *t, const char **brief, const char **why)
 {
     const v2_sbx_aircraft *a = ctl_sel(t);
     const v2_sbx_fms *f = a != NULL && a->fms != 0 ? sbxc_fms(sbw_box(t->w), a->session) : NULL;
+    const char *what;
     sbx_pt at;
     *brief = T(gui_sweatbox_navigation_banner_short);
+    *why = "";
     if (t->nav->set != NULL)
         return ctl_nav_mode(t) == NAV_MODE_FIX ? T(gui_sweatbox_navigation_banner_fix) : T(gui_sweatbox_navigation_banner_route);
     if (next_of(f, &at)) /* those the map has */
         return T(gui_sweatbox_navigation_banner_planned);
-    *brief = sbxc_has_nav(t->s) ? T(gui_sweatbox_navigation_banner_type_short) : T(gui_sweatbox_navigation_banner_none_short);
-    return sbxc_has_nav(t->s) ? T(gui_sweatbox_navigation_banner_type) : T(gui_sweatbox_navigation_banner_none);
+    what = sbxc_has_nav(t->s) ? T(gui_sweatbox_navigation_banner_type) : T(gui_sweatbox_navigation_banner_none);
+    *why = sbxc_has_nav(t->s) ? T(gui_sweatbox_navigation_banner_type_why) : T(gui_sweatbox_navigation_banner_none_why);
+    *brief = what;
+    return what;
 }
 
 void ctl_nav_block(ctl *t, struct nk_rect map)
 {
-    struct nk_rect b = layers_at(map);
-    const char *brief;
-    sbc_block(t->c, b);
-    if (ctl_nav_mode(t) != NAV_MODE_NONE) /* what is to be done, at the top (ui_sbxmap.c) */
-        sbc_block(t->c, nk_rect(map.x + 6.0f, map.y + 6.0f, gw_text_w(t->f->f->small, ctl_nav_banner(t, &brief)) + 40.0f, 32.0f));
     if (t->nav->layers_open)
         sbc_block(t->c, popover(t, map));
     if (t->nav->menu)
@@ -911,14 +918,15 @@ static void leads(ctl *t, const nav_course *c, sbv_xy at)
     }
 }
 
-int ctl_nav_map(ctl *t, struct nk_rect map, int free, uint64_t over)
+int ctl_nav_map(ctl *t, struct nk_rect map, int how, uint64_t over)
 {
     ctl_nav *n = t->nav;
     const v2_sbx_aircraft *a = ctl_sel(t);
     const v2_sbx_fms *f = a != NULL && a->fms != 0 ? sbxc_fms(sbw_box(t->w), a->session) : NULL;
     const v2_sbx_fms_line *l = f != NULL ? sbxc_fms_line(sbw_box(t->w), a->session) : NULL;
     sbc_mouse m = sbc_mouse_of(t->c);
-    int mode = free ? ctl_nav_mode(t) : NAV_MODE_NONE, on = 0, used = mode != NAV_MODE_NONE, told = 0, put = 0;
+    const int takes = how == NAV_MAP_TAKES;
+    int mode = takes ? ctl_nav_mode(t) : NAV_MODE_NONE, on = 0, used = mode != NAV_MODE_NONE, told = 0, put = 0;
     unsigned layers = n->layers;
     char line[V2_SBX_LINE_MAX + 1];
     size_t i;
@@ -986,7 +994,7 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int free, uint64_t over)
             sbc_line(t->c, SBC_UNDER, p, 2, 1.6f, 5.0f, mix(NAV_LOOKED, 0.55f));
             ctl_beside(t, T(gui_sweatbox_navigation_drag), GW_DIM);
         }
-        used = 1;
+        used = !m.click; /* it was not dragged: a click like any other */
     } else if (mode != NAV_MODE_NONE && on && sbn_fill(t->line, &t->hint, n->on, line, sizeof line) == 0) {
         int is = m.click ? -1 : preview(t, line, mode == NAV_MODE_FIX ? &n->on_at : NULL);
         told = is > 0;
@@ -997,7 +1005,7 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int free, uint64_t over)
             gw_copy(n->click_line, sizeof n->click_line, line);
             put = 1;
         }
-    } else if (free && t->sel != 0 && t->line[0] != '\0' && sbn_shows(&t->hint))
+    } else if (how != NAV_MAP_NOTHING && t->sel != 0 && t->line[0] != '\0' && sbn_shows(&t->hint))
         told = preview(t, t->line, NULL) > 0;
     if (m.twice && n->click_ok && strcmp(t->line, n->click_line) == 0) { /* the first click put the fix there, and nothing else was typed */
         ctl_send_line(t);
@@ -1025,7 +1033,7 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int free, uint64_t over)
                 sbc_symbol(t->c, SBC_OVER, n->now.fix[i], SBC_RING, 11.0f, 1.6f, GW_ACCENT); /* the one that is open in the panel */
     }
     points(t);
-    if (!free || used)
+    if (!takes || used)
         return used;
     if (m.press && over != 0 && over == t->sel && a != NULL && t->can && !a->on_ground) { /* drag it to a fix */
         sbc_grab(t->c);
@@ -1182,11 +1190,23 @@ static void layer_switches(ctl *t, struct nk_rect p)
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
     ctl_nav *n = t->nav;
     char z[120];
-    int wide = p.h < LAYERS_H;
+    float offer = ctl_nav_offer_h(t, p.w - 20.0f);
+    int wide = p.h < LAYERS_H || offer > 0.0f;
     float each = wide ? (p.w - 22.0f) / 2.0f : p.w - 16.0f;
     size_t i;
     nk_fill_rect(cv, p, 7.0f, nk_rgba(16, 21, 29, 248));
     nk_stroke_rect(cv, p, 7.0f, 1.0f, GW_LINE);
+    if (offer > 0.0f) { /* the session has none: one click for what this computer has */
+        float low = n->set != NULL ? LAYERS_LOW : 0.0f;
+        (void)ctl_nav_offer(t, p.x + 10.0f, p.y + 10.0f + low, p.w - 20.0f);
+        if (t->desk != DESK_SHUT) {
+            n->layers_open = 0;
+            return;
+        }
+        if (n->set == NULL)
+            return;
+        p.h = low; /* what is here can be seen all the same */
+    }
     if (n->set == NULL) { /* none to be shown: what to do about it */
         (void)gw_lines(cv, t->f->f->small, no_layers(t), p.x + 10.0f, p.y + 10.0f, p.w - 20.0f, GW_DIM, 1);
         if (ctl_button(t, nk_rect(p.x + 8.0f, p.y + p.h - 34.0f, p.w - 16.0f, 26.0f), T(gui_sweatbox_navdata_offer_page), "", LOOK_ASK)) {
@@ -1211,10 +1231,6 @@ static void layer_switches(ctl *t, struct nk_rect p)
 void ctl_nav_over(ctl *t, struct nk_rect map)
 {
     ctl_nav *n = t->nav;
-    struct nk_rect b = layers_at(map);
-    nk_fill_rect(nk_window_get_canvas(t->f->ctx), nk_rect(b.x - 4.0f, b.y - 4.0f, b.w + 8.0f, b.h + 8.0f), 6.0f, nk_rgba(12, 16, 22, 215));
-    if (ctl_button(t, b, T(gui_sweatbox_navigation_layers), "", n->layers_open || (n->layers != 0 && n->set != NULL) ? SCT_ON : SCT_PLAIN))
-        n->layers_open = !n->layers_open;
     if (n->layers_open)
         layer_switches(t, popover(t, map));
     if (n->menu)

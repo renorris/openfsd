@@ -124,6 +124,7 @@ typedef struct {
     int fixed;    /* not 0: at its first place whatever is there; the others go around it (give it the highest prio) */
     int ordered;  /* the places are tried in this order, not as they are numbered: another order does not move a label that shows */
     uint8_t order[SBV_PLACES];
+    int stays;    /* the mouse is on it: it does not go from there, but has less in it if there is no room for more */
     int nless;    /* how many smaller ones there are, in the same places */
     struct {
         float w, h;
@@ -138,6 +139,7 @@ typedef struct {
 enum {
     SBV_LINES_NEVER = 0, /* never on a line of a flight; other lines do not matter */
     SBV_LINES_AVOID,     /* that, and beside other lines if there is such a place */
+    SBV_LINES_RATHER,    /* beside the line of a flight, but on it rather than nowhere */
     SBV_LINES_ANY        /* it does not mind */
 };
 typedef struct {

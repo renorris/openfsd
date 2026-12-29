@@ -1112,6 +1112,10 @@ void edk_card(struct nk_command_buffer *cv, const struct nk_user_font *f, struct
         q.y = r.y - h - 4.0f;
     if (q.y < a.y)
         q.y = r.y + r.h + 4.0f;
+    if (above == EDK_LEFT) {
+        q.x = r.x - q.w - 6.0f;
+        q.y = maxf(a.y, minf(r.y + (r.h - h) / 2.0f, a.y + a.h - h - 4.0f));
+    }
     q.x = whole(maxf(q.x, a.x + 6.0f));
     q.y = whole(q.y);
     nk_fill_rect(cv, nk_rect(q.x + 1.0f, q.y + 3.0f, q.w, q.h), 6.0f, nk_rgba(0, 0, 0, 90));

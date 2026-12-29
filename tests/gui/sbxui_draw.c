@@ -383,20 +383,139 @@ static void sending(void)
 }
 
 /* A push back is seen before it is clicked, too: where it goes, and not the whole taxiway. */
+static int missing(sbx_pt to, double secs, int *how);
+
+static sbx_pt beside(sbx_pt p, double deg, double ft) { return sbx_offset(p, sbx_norm360(deg), ft / 6076.12); }
+
+static void drag(sbx_pt from, sbx_pt to)
+{
+    sbx_pt p[2];
+    p[0] = from;
+    p[1] = to;
+    draw(p, 2);
+    let_go();
+}
+
+static void end_of(const sbx_route *w, sbx_pt *at, double *nose)
+{
+    const sbx_pt *q = &w->pt[w->npt - 1u];
+    *at = *q;
+    *nose = w->back + 1u < w->npt ? sbx_bearing(q[-1], *q) : sbx_bearing(*q, q[-1]);
+}
+
+/* Pushed back over the taxiways: the places are clicked or drawn, tail first, and the nose is turned at the end. */
 static void pushing(void)
 {
-    sbx_pt p;
+    sbx_pt p, q, at;
+    double nose, was;
+    char said[sizeof tab()->line];
+    uint32_t id;
+    int i;
     begin();
+    id = (uint32_t)(tab()->sel - 1000u);
     bn_chord(GK_ESC, 0);
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_push))));
-    p = along("LINK1", 0.5);
+    bn_frames(2);
+    CHECK(strcmp(line(), "push ") == 0 && tab()->planned == 1); /* what `push` alone does */
+    p = along("F1", 0.3);
+    sbc_look(tab()->c, p, 0.62);
+    bn_wait(1.0);
+    end_of(&tab()->plan, &at, &was);
+    shot("push-begin");
+    p = beside(at, was + 180.0, 150.0); /* beside that, a click says where the nose points: as it always was */
     hover(p);
-    CHECK(tab()->push_ok && tab()->push_way.npt > 1 && strncmp(tab()->push_line, "push link1", 10) == 0);
-    CHECK(strcmp(line(), "push ") == 0);
-    shot("push");
+    CHECK(tab()->nose && tab()->seen_is == 2 && tab()->ahead.npt > 1);
+    shot("push-nose");
+    for (i = 0; i < 4; i++) { /* on no taxiway, but clearly on one side: that side */
+        const double deg = i < 2 ? was + (i ? 40.0 : -40.0) : was + (i == 2 ? 140.0 : -140.0);
+        ctl_write(tab(), "push ");
+        bn_wait(0.5);
+        q = beside(at, deg, 230.0);
+        hover(q);
+        CHECK(tab()->nose && !bn_sees(T(gui_sweatbox_map_push_no_taxiway)));
+        click(q);
+        CHECK(strncmp(line(), "push ", 5) == 0 && strlen(line()) > 5u && tab()->planned == 1);
+        if (i < 2)
+            CHECK(fabs(sbx_angle(tab()->plan.nose, was)) < 90.0);
+        else
+            CHECK(fabs(sbx_angle(tab()->plan.nose, was)) > 90.0);
+    }
+    ctl_write(tab(), "push ");
+    bn_wait(0.5);
+    q = beside(at, 150.0, 1900.0); /* on the grass it says why nothing can be there */
+    hover(q);
+    CHECK(bn_sees(T(gui_sweatbox_map_push_no_taxiway)));
+    shot("push-nowhere");
+    click(q);
+    CHECK(strcmp(line(), "push ") == 0 && bn_sees(T(gui_sweatbox_map_push_no_taxiway)));
     click(p);
-    CHECK(strcmp(line(), tab()->push_line) == 0 && tab()->planned == 1);
-    CHECK(tab()->planned == 1 && tab()->plan.npt == tab()->push_way.npt);
+    CHECK(strncmp(line(), "push ", 5) == 0 && strstr(line(), "facing") == NULL && strchr(line(), '/') == NULL && tab()->planned == 1);
+    end_of(&tab()->plan, &at, &nose);
+    CHECK(fabs(sbx_angle(nose, was)) > 90.0 && bn_sees(tab()->plan.todo)); /* the taxiway bends there */
+    {
+        int hdg = (int)floor(sbx_norm360(tab()->plan.nose + apt.magvar) + 0.5);
+        const char *w = strrchr(line(), ' ') + 1; /* the heading that it has there */
+        CHECK(hdg == (w[0] - '0') * 100 + (w[1] - '0') * 10 + w[2] - '0');
+    }
+    bn_wait(1.0);
+    p = along("E1", 0.5); /* farther on, over the taxiways */
+    hover(p);
+    bn_wait(0.3);
+    CHECK(!tab()->nose && tab()->seen_is == 2);
+    shot("push-ahead");
+    click(p);
+    CHECK(tab()->route.n == 1 && tab()->route.exact && tab()->planned == 1);
+    end_of(&tab()->plan, &at, &was);
+    CHECK(sbx_dist_ft(at, p) < 45.0 && tab()->plan.back + 1u == tab()->plan.npt);
+    shot("push-way");
+    snprintf(said, sizeof said, "%s", line());
+    bn_wait(1.0);
+    q = beside(at, was + 180.0, 400.0); /* the last drag: where the nose points */
+    drag(at, q);
+    CHECK(strncmp(line(), said, strlen(said)) == 0 && strstr(line(), " facing ") != NULL && tab()->planned == 1);
+    end_of(&tab()->plan, &p, &nose);
+    CHECK(sbx_dist_ft(at, p) < 5.0 && fabs(sbx_angle(nose, was)) > 150.0 && tab()->plan.back + 1u < tab()->plan.npt);
+    hover(beside(at, was + 90.0, 900.0));
+    shot("push-pull");
+    bn_wait(1.0);
+    bn_key(NK_KEY_BACKSPACE); /* taken back one after the other */
+    CHECK(strcmp(line(), said) == 0);
+    bn_key(NK_KEY_BACKSPACE);
+    CHECK(strchr(line(), '/') == NULL && strlen(line()) > 5u);
+    bn_key(NK_KEY_BACKSPACE);
+    CHECK(strcmp(line(), "push ") == 0 && tab()->planned == 1);
+    p = along("F1", 0.5);
+    q = along("E1", 0.6);
+    bn_wait(1.0);
+    drag(p, q); /* drawn */
+    CHECK(tab()->route.n == 1 && tab()->planned == 1 && tab()->route.exact);
+    end_of(&tab()->plan, &at, &nose);
+    CHECK(sbx_dist_ft(at, q) < 60.0);
+    hover(beside(at, nose + 90.0, 900.0));
+    shot("push-drawn");
+    snprintf(said, sizeof said, "%s", line());
+    {
+        static sbx_pt drawn[600];
+        size_t n = tab()->plan.npt < 600u ? tab()->plan.npt : 600u;
+        sbx_way w;
+        memcpy(drawn, tab()->plan.pt, n * sizeof drawn[0]);
+        bn_key(NK_KEY_ENTER);
+        for (i = 0; i < 40 && sbx_sim_way(desk_sim(), id, &w) != 1; i++)
+            bn_wait(0.1);
+        CHECK(sbx_sim_way(desk_sim(), id, &w) == 1 && w.push);
+        CHECK(off(drawn, n, w.pt, w.npt) < 6.0 && off(w.pt, w.npt, drawn, n) < 6.0); /* what is sent is what was drawn */
+        CHECK(sbx_dist_ft(drawn[n - 1u], w.pt[w.npt - 1u]) < 3.0);
+        at = w.pt[w.npt - 1u];
+    }
+    bn_type("taxi 34"); /* and what comes behind it begins there, and stays */
+    bn_wait(1.0);
+    CHECK(tab()->planned == 1 && sbx_dist_ft(tab()->plan.pt[0], at) < 5.0);
+    shot("push-taxi");
+    q = tab()->plan.pt[tab()->plan.npt - 1u];
+    bn_key(NK_KEY_ENTER);
+    CHECK(missing(q, 3.0, &i) == 0 && i == 3);
+    hover(beside(at, 45.0, 1500.0));
+    shot("push-told");
     bn_close();
 }
 
@@ -428,7 +547,7 @@ static void nothing_new(void)
     bn_close();
 }
 
-/* What is said of a route that was written, beside the keys: each a sentence of its own. */
+/* What is said of a route that was written, below what a click does: once, not over the line as well. */
 static void said(void)
 {
     begin();
@@ -436,7 +555,7 @@ static void said(void)
     bn_move(1200, 600); /* not on the button, which has something to say too */
     bn_wait(0.5);
     CHECK(tab()->planned == 1 && tab()->plan.note[0] != '\0');
-    CHECK(bn_sees(tab()->plan.note) && bn_sees(T(gui_sweatbox_control_push_keys)) && !bn_sees(".."));
+    CHECK(bn_says(tab()->plan.note) && bn_says(T(gui_sweatbox_map_banner_taxi_on)) && !bn_sees(".."));
     shot("note");
     bn_close();
 }
@@ -553,6 +672,136 @@ static void titles(void)
     bn_close();
 }
 
+/* The way that it was told is on the map from the click on: as it was drawn until the server has it, then as the server says,
+ * under way now and for later. */
+static double shown_to(sbx_pt to, int *how)
+{
+    static sbx_pt p[V2_SBX_ROUTE_POINTS];
+    ctl *t = tab();
+    const v2_sbx_route *r = sbxc_route(sbw_box(bn_w), t->sel), *then = sbxc_route_then(sbw_box(bn_w), t->sel);
+    double best = 1e9, d;
+    size_t i;
+    int k;
+    *how = 0;
+    for (k = 0; k < GONE_MAX; k++)
+        if (t->gone[k].ac == t->sel && t->sel != 0 && (d = sbx_dist_ft(t->gone[k].way.pt[t->gone[k].way.npt - 1u], to)) < best) {
+            best = d;
+            *how = 1;
+        }
+    for (k = 0; k < 2; k++) {
+        const v2_sbx_route *q = k ? then : r;
+        const v2_sbx_point *pt = q == NULL ? NULL : k ? q->then : q->point;
+        size_t n = q == NULL ? 0 : k ? q->nthen : q->npoint;
+        for (i = 0; i < n; i++) {
+            p[i].lat = pt[i].lat_e7 * 1e-7;
+            p[i].lon = pt[i].lon_e7 * 1e-7;
+        }
+        if (n > 1u && (d = sbx_dist_ft(p[n - 1u], to)) < best) {
+            best = d;
+            *how = 2 + k;
+        }
+    }
+    return best;
+}
+
+/* So many seconds, frame by frame: in how many the way there was missing. *how: what it was at last. */
+static int missing(sbx_pt to, double secs, int *how)
+{
+    double end = bn_now + secs;
+    int n = 0;
+    while (bn_now < end) {
+        bn_frames(1);
+        n += shown_to(to, how) > 100.0;
+    }
+    return n;
+}
+
+static void typed(const char *z)
+{
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_key(NK_KEY_BACKSPACE);
+    bn_type(z);
+    bn_key(NK_KEY_ENTER);
+}
+
+static void told(void)
+{
+    sbx_pt to = stand("106");
+    int how, i;
+    begin();
+    typed("un");
+    typed("push");
+    bn_wait(3.0);
+    CHECK(sbxc_route(sbw_box(bn_w), tab()->sel) != NULL && sbxc_route(sbw_box(bn_w), tab()->sel)->push);
+    bn_type("taxi @106");
+    bn_wait(1.0);
+    CHECK(tab()->planned == 1);
+    desk_hold = 1; /* the answer takes its time */
+    bn_key(NK_KEY_ENTER);
+    CHECK(missing(to, 0.6, &how) == 0 && how == 1);
+    shot("told-sent");
+    desk_hold = 0;
+    CHECK(missing(to, 3.0, &how) == 0 && how == 3); /* behind the push */
+    shot("told-push");
+    typed("hold");
+    CHECK(missing(to, 1.0, &how) == 0);
+    typed("res");
+    typed("p");
+    CHECK(missing(to, 1.0, &how) == 0);
+    { /* another one, and back */
+        uint64_t it = tab()->sel;
+        ctl_select(tab(), sbxc_by_callsign(sbw_box(bn_w), "BAW83K")->session, 1);
+        bn_frames(3);
+        ctl_select(tab(), it, 1);
+        CHECK(missing(to, 0.5, &how) == 0 && how == 3);
+    }
+    typed("un");
+    for (i = 0; i < 200 && how == 3; i++)
+        CHECK(missing(to, 0.5, &how) == 0);
+    CHECK(how == 2);
+    CHECK(missing(to, 8.0, &how) == 0 && how == 2); /* it taxies along it */
+    shot("told-taxi");
+
+    typed("hold"); /* a new one in its place: to another end */
+    bn_wait(1.0);
+    to = stand("200C");
+    bn_type("taxi @200c");
+    bn_wait(0.5);
+    CHECK(tab()->planned == 1);
+    shot("told-new");
+    desk_silent = 1;
+    bn_key(NK_KEY_ENTER);
+    CHECK(missing(to, 5.0, &how) == 0 && how == 1);
+    bn_wait(12.0); /* nothing comes back: it is not there for ever */
+    (void)shown_to(to, &how);
+    CHECK(how != 1);
+    desk_silent = 0;
+    desk_refuse("taxi", "no"); /* and one that is refused was not told */
+    bn_type("taxi @200c");
+    bn_wait(0.5);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    (void)shown_to(to, &how);
+    CHECK(how != 1);
+    bn_close();
+
+    begin(); /* a server that says nothing about later: what was sent stays, as something for later */
+    desk_old = 1;
+    to = stand("106");
+    typed("un");
+    typed("push");
+    bn_wait(3.0);
+    bn_type("taxi @106");
+    bn_wait(1.0);
+    bn_key(NK_KEY_ENTER);
+    CHECK(missing(to, 4.0, &how) == 0 && how == 1);
+    shot("told-older");
+    for (i = 0; i < 200 && how == 1; i++)
+        CHECK(missing(to, 0.5, &how) == 0);
+    CHECK(how == 2);
+    bn_close();
+}
+
 void draw_routes(const char *to)
 {
     buf one, two;
@@ -566,6 +815,7 @@ void draw_routes(const char *to)
     drawing();
     moving();
     sending();
+    told();
     pushing();
     nothing_new();
     said();

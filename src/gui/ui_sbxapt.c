@@ -2180,4 +2180,4 @@ static const text_ref HELP[] = {
     TR(gui_sweatbox_key_ctrl_z), TR(gui_sweatbox_help_airport_undo), TR(gui_sweatbox_key_ctrl_s), TR(gui_sweatbox_help_airport_save),
     TR(gui_sweatbox_key_ctrl_n), TR(gui_sweatbox_help_airport_new), NULL};
 
-const sbw_tab sbx_tab_airport = {TR(gui_sweatbox_tab_airport), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits, named, NULL};
+const sbw_tab sbx_tab_airport = {TR(gui_sweatbox_tab_airport), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits, named, NULL, 0};

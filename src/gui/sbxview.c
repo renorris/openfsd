@@ -769,11 +769,18 @@ static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view
     for (i = 0; i < n; i++) {
         sbv_label *a = &l[p->order[i]];
         const struct sbv_seen *was = seen_before(p, a->key);
-        int had = was != NULL && was->slot < a->nplace && was->size <= a->nless, k, got = a->fixed != 0;
+        int had = was != NULL && was->slot < a->nplace, k, got = a->fixed != 0;
+        const int size = !had ? 0 : was->size < a->nless ? was->size : a->nless; /* it may have had more of them */
         a->slot = got ? 0 : -1;
         a->size = 0;
+        for (k = 0; had && a->stays && !got && k <= a->nless; k++)
+            if (fits(p, view, a, k, was->slot, 0.0f, 0)) {
+                a->slot = was->slot;
+                a->size = k;
+                got = 1;
+            }
         /* more in it than before only with room to spare, else it would come and go; in the place that it has, if that will do */
-        for (k = 0; had && !got && k < was->size; k++) {
+        for (k = 0; had && !got && k < size; k++) {
             if (fits(p, view, a, k, was->slot, 3.0f * ROOM, 0)) {
                 a->slot = was->slot;
                 a->size = k;
@@ -781,13 +788,24 @@ static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view
             } else
                 got = find_place(p, view, a, k, 3.0f * ROOM);
         }
-        if (had && !got && fits(p, view, a, was->size, was->slot, 0.0f, 0)) {
+        if (had && !got && fits(p, view, a, size, was->slot, 0.0f, 0)) {
             a->slot = was->slot;
-            a->size = was->size;
+            a->size = size;
             got = 1;
         }
         for (k = 0; k <= a->nless && !got; k++)
             got = find_place(p, view, a, k, ROOM);
+        if (!got && a->lines == SBV_LINES_RATHER) {
+            a->lines = SBV_LINES_ANY;
+            if (had && fits(p, view, a, size, was->slot, 0.0f, 0)) {
+                a->slot = was->slot;
+                a->size = size;
+                got = 1;
+            }
+            for (k = 0; k <= a->nless && !got; k++)
+                got = find_place(p, view, a, k, ROOM);
+            a->lines = SBV_LINES_RATHER;
+        }
         if (got) {
             sbv_rect r = rect_of(a, a->size, a->slot);
             if (take(p, view, &r) != 0)

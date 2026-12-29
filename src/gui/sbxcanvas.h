@@ -43,9 +43,15 @@ int sbc_airport(sbc *c, const sbx_apt *a);
 enum {
     SBC_SHOW_PAVEMENT = 1, SBC_SHOW_RUNWAYS = 2, SBC_SHOW_TAXIWAYS = 4, SBC_SHOW_STANDS = 8, SBC_SHOW_HOLDS = 16,
     SBC_SHOW_NAMES = 32, SBC_SHOW_COAST = 64, SBC_SHOW_ALL = 127,
-    SBC_SHOW_POINTS = 128 /* every point of runways and taxiways, for editing */
+    SBC_SHOW_POINTS = 128, /* every point of runways and taxiways, for editing */
+    /* The ground under aircraft, not a drawing to work on: calmer than they are. Names of taxiways once for each stretch;
+     * stands are dots, and holding points have no names, but from near and under the mouse. */
+    SBC_SHOW_QUIET = 256,
+    SBC_SHOW_DETAIL = 512 /* and on that all the same: a way there, or a place on it, is being chosen */
 };
 void sbc_show(sbc *c, unsigned what);
+/* The number at this runway's end is in this colour: somebody was told it. NULL: none is. */
+void sbc_runway(sbc *c, const char *name, struct nk_color col);
 
 /* A stand or hold drawn in another colour, by its surface: taken, selected.
  * Kept until sbc_airport or sbc_mark_none. */
@@ -65,10 +71,17 @@ void sbc_fit_points(sbc *c, const sbx_pt *p, size_t n);
 void sbc_step(sbc *c, int in); /* one step closer (1) or farther (-1), for keys and buttons */
 /* Bring a place into view if it is not: moves the map as little as needed. */
 void sbc_reveal(sbc *c, sbx_pt at, float margin);
+/* The same in a third of a second, in which it can be seen where it goes. What the user does with the map ends it. */
+void sbc_glide(sbc *c, sbx_pt at, float margin);
+int sbc_gliding(const sbc *c); /* draw on */
+/* Before sbc_begin: its area is another one because something was put over a side of the map, or went. Nothing of the
+ * picture moves, also when all of the airport was in view, which else is fitted to a new area. */
+void sbc_keep(sbc *c);
 
 /* ---- a frame -------------------------------------------------------------------------- */
 
 int sbc_blocked(const sbc *c, struct nk_rect r); /* is a part that takes the mouse there? */
+int sbc_covered(const sbc *c, struct nk_rect r); /* can it not be seen there? As that, but one over all of the map only takes the mouse; and the scale */
 void sbc_block(sbc *c, struct nk_rect r); /* before sbc_begin, every frame */
 /* now: seconds, for double clicks. live: 0 when a question or a dialog is over
  * the window: the mouse does nothing. */
@@ -167,6 +180,7 @@ typedef struct {
     const char *tail[SBC_TAG_LINES]; /* small, behind the text of that line; copied */
     struct nk_color tail_col[SBC_TAG_LINES];
     int less;                        /* so many lines are enough when there is no room for all; 0: all or nothing */
+    int stays;                       /* the mouse is on it: it stays where it is, with `less` lines if need be */
     float to_x, to_y;                /* the side where it goes first, as a direction in the window; 0 0: any */
     int small;                       /* in the small letters */
     int on_it;                       /* its middle on the place: a name that belongs on a line */
@@ -189,6 +203,7 @@ const sbc *sbc_of(const struct nk_command_custom *k);
 /* The lines of flights (sbc_beside) of the last frame, piece by piece in the window; and the tags without a box. */
 void sbc_each_beside(const sbc *c, void (*fn)(void *ud, float x0, float y0, float x1, float y1), void *ud);
 void sbc_each_tag(const sbc *c, void (*fn)(void *ud, uint64_t key, struct nk_rect r, int boxed), void *ud);
+void sbc_each_cover(const sbc *c, void (*fn)(void *ud, struct nk_rect r), void *ud); /* what hung over it (sbc_block), and the scale */
 void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col),
                    void *ud);
 

@@ -186,12 +186,19 @@ int main(int argc, char **argv)
     from_file(T(gui_sweatbox_desk_nav_scenarios), argv[4]);
     UNTIL(ac("EIN123") != NULL);
     UNTIL(bn_sees("Morning departures"));
-    CHECK(tab()->desk == DESK_SHUT);
+    CHECK(tab()->desk == DESK_SHUT && tab()->side == SIDE_AIRCRAFT); /* not the form that the empty airport opened */
+    UNTIL(bn_sees(T(gui_sweatbox_desk_sessions_briefing)) && bn_says("RYR45P asks for the full length."));
     UNTIL(tab()->apt != NULL && tab()->apt->ns > 0);
     CHECK(is("EIN123", SBX_ST_PARKED));
     bn_wait(0.5);
     shot("loaded");
     CHECK(tab()->s->paused); /* to look at first */
+    /* its first arrival comes in two minutes: the form knows already where it will land */
+    CHECK(bn_click_on(T(gui_sweatbox_control_add)));
+    CHECK(bn_click_on(T(gui_sweatbox_add_on_final)));
+    CHECK(strcmp(tab()->add.runway, "28L") == 0);
+    bn_chord(GK_ESC, 0);
+    CHECK(tab()->side == SIDE_AIRCRAFT);
     CHECK(bn_click_on(T(gui_sweatbox_control_go_on)));
     UNTIL(!tab()->s->paused);
 
@@ -223,6 +230,9 @@ int main(int argc, char **argv)
     line("skip 300");
     UNTIL(is("EIN123", SBX_ST_HOLD_SHORT));
     bn_wait(0.6); /* a press right after the buttons have changed is not taken */
+    /* the server says that it waits, and since when; so it is on top of the list */
+    CHECK(ac("EIN123")->waits == V2_SBX_WAITS_YOU && ac("EIN123")->waits_s > 0 && ac("EIN123")->waits_s <= (int32_t)tab()->s->elapsed_s);
+    CHECK(bn_sees(T(gui_sweatbox_list_waiting)) && strcmp(tab()->list.row[0].ac.callsign, "EIN123") == 0);
     shot("holding");
 
     /* onto it, and up */
@@ -231,8 +241,9 @@ int main(int argc, char **argv)
     line("skip 60");
     UNTIL(ac("EIN123")->gs_kt == 0 && bn_sees("In position on 28L"));
     bn_wait(0.6);
-    CHECK(bn_click_on(T(gui_sweatbox_action_take_off)));
+    CHECK(bn_click_on(bn_fill(T(gui_sweatbox_action_take_off), "28L")));
     UNTIL(!is("EIN123", SBX_ST_POSITION));
+    UNTIL(ac("EIN123")->waits == V2_SBX_WAITS_NO && ac("EIN123")->waits_s == -1);
     line("skip 60");
     UNTIL(ac("EIN123") != NULL && !ac("EIN123")->on_ground);
     bn_wait(0.6);
@@ -255,14 +266,22 @@ int main(int argc, char **argv)
     /* one on final, and a minute back: it is not there any more */
     {
         size_t was = sbxc_get(box())->nac;
+        bn_text x;
         CHECK(bn_click_on(T(gui_sweatbox_control_add)));
         CHECK(bn_click_on(T(gui_sweatbox_add_on_final)));
-        CHECK(bn_click_on("28R"));
+        CHECK(bn_find(T(gui_sweatbox_add_runway), 1, 0, &x));
+        bn_click(x.r.x + 120.0f, x.r.y + 8.0f);
+        bn_type("28r");
+        bn_key(NK_KEY_ENTER);
+        CHECK(strcmp(tab()->add.runway, "28R") == 0);
         shot("adding");
-        CHECK(bn_click_on(T(gui_sweatbox_add_add)));
+        CHECK(bn_find(T(gui_sweatbox_add_add), 1, bn_count(T(gui_sweatbox_add_add)) - 1, &x)); /* the one of the form */
+        bn_click(x.r.x + 4.0f, x.r.y + 4.0f);
         UNTIL(sbxc_get(box())->nac == was + 1);
+        UNTIL(ctl_sel(tab()) != NULL && ctl_sel(tab())->st == SBX_ST_FINAL); /* it is selected, and the form is gone */
+        CHECK(tab()->side == SIDE_AIRCRAFT);
         bn_chord(GK_ESC, 0);
-        CHECK(bn_click_on(T(gui_sweatbox_control_back)));
+        CHECK(bn_click_on(bn_fill(T(gui_sweatbox_control_back), 30)));
         UNTIL(tab()->s->paused);
         UNTIL(sbxc_get(box())->nac == was);
         shot("back");
@@ -282,7 +301,12 @@ int main(int argc, char **argv)
     /* what was just stored is there for the next click */
     if (tab()->desk == DESK_SHUT)
         bn_chord('D', GK_MOD_CMD);
-    CHECK(bn_click_on(T(gui_sweatbox_desk_nav_saved)));
+    {
+        bn_text x;
+        CHECK(bn_find(T(gui_sweatbox_desk_nav_saved), 1, 0, &x)); /* at the left, not the heading on the page */
+        bn_click(x.r.x + 4.0f, x.r.y + 4.0f);
+        CHECK(tab()->desk == DESK_SAVED);
+    }
     CHECK(bn_sees("exam 4"));
     CHECK(bn_click_on("exam 4"));
     bn_wait(0.6);

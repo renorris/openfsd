@@ -1,7 +1,7 @@
 # The airport and scenario editors
 
 [The sweatbox](sweatbox.md) needs two things: an airport with its runways, taxiways and stands, and a scenario, the list of
-aircraft an exercise starts with. The openfsd client has an editor for each, in the tabs **Airport** and **Scenario** of its
+aircraft an exercise starts with. The openfsd client has an editor for each, in the tabs **Edit airport** and **Edit scenario** of its
 [sweatbox window](client.md#the-sweatbox-window).
 
 They work without a network too: `openfsd-client --sweatbox` opens the window with them alone. If you have never used the sweatbox,
@@ -44,7 +44,7 @@ begin with [the manual](sweatbox-manual.md).
 
 ### From nothing
 
-1. In the tab *Airport*, under *Draw it yourself*, type the airport's code and where it is, such as `EIDW` and
+1. In the tab *Edit airport*, under *Draw it yourself*, type the airport's code and where it is, such as `EIDW` and
    `53.42 -6.27`, and press *Begin*. The map opens there. It shows the coast, to find the place.
 2. **Runways.** The tool *Runway* is on. Click one end, then the other. The number comes from the course and the
    magnetic variation. A click on a runway with the tool *Select* shows what is known about it: names, width, how far in the
@@ -121,8 +121,8 @@ ones are far below that. What would be more, or would lay many lines on each oth
 
 ### Step by step
 
-1. In the tab *Scenario*, type the code of the airport, and press *Create*. The editor looks for that airport in the tab
-   *Airport*, beside the scenario's file, where it was the last time, in the session and in the server's library. If it finds none, choose
+1. In the tab *Edit scenario*, type the code of the airport, and press *Create*. The editor looks for that airport in the tab
+   *Edit airport*, beside the scenario's file, where it was the last time, in the session and in the server's library. If it finds none, choose
    one in the panel *Scenario*, *Taken from*, *Other*.
 2. **The first aircraft.** Type a callsign in the empty row, `EIN101`, and Tab; a type, `A320`, and Tab; a stand, `101`, and Enter. The rest is
    filled in, and can be changed.

@@ -17,6 +17,7 @@
 #include "gui/model.h"
 #include "gui/sbxview.h"
 #include "sweatbox/types.h"
+#include "text/gui.h"
 
 #define NEVER 1e30        /* what cannot be costs that much */
 #define NONE UINT32_MAX
@@ -44,6 +45,7 @@
 #define SAME_STAND 65.0    /* and two that are closer together are one place with two names */
 #define STRAIGHT_ON 300.0  /* so far it goes on beyond the end of a taxiway, or where that turns away */
 #define FULL_COST 3.0      /* a foot of the departure runway that is not used */
+#define LINE_MOST 1200.0   /* the line behind a stand along which it is pushed back: longer, it is none */
 
 typedef struct {
     double name;           /* another taxiway */
@@ -432,6 +434,7 @@ typedef struct {
     double round;          /* what it costs that the aircraft turns round where it is */
     int dep, end;          /* the runway it goes to, and which end; or -1 */
     int only;              /* onto that from this taxiway alone, or -1 */
+    int push;              /* a tug pushes it: onto or over no runway */
     spot last;             /* the best way onto it: a spot like the others, `via` the runway's point */
     unsigned long no;      /* what it was run for: this track, */
     int for_dep, for_end;  /* this runway */
@@ -534,6 +537,10 @@ static double per_foot(const sbr *g, const search *q, int surf)
     return g->s[surf].kind != SBX_RUNWAY ? 1.0 : surf == q->on_rw ? fmin(2.0, q->k->along) : q->k->along;
 }
 
+/* No tug goes there: only a way that ends in front of the runway is one, and `look` takes this off again. */
+#define WALL 1e7
+static double onto_runway(const search *q) { return q->push ? WALL : q->k->runway; }
+
 /* What going from a to b costs beyond its length: < 0 when it cannot go there. */
 static double beyond_length(const sbr *g, const search *q, uint32_t a, uint32_t b)
 {
@@ -542,7 +549,7 @@ static double beyond_length(const sbr *g, const search *q, uint32_t a, uint32_t 
         return -1.0; /* onto the departure runway, never over it */
     if (rw >= 0 && g->rw[rw].surf == q->dep)
         return g->v[b].in == rw ? 0.0 : -1.0;
-    return rw >= 0 && g->rw[rw].surf != q->on_rw ? q->k->runway : 0.0;
+    return rw >= 0 && g->rw[rw].surf != q->on_rw ? onto_runway(q) : 0.0;
 }
 
 /* Back along the runway that it rolls along: nobody turns round there after a landing. */
@@ -657,6 +664,7 @@ static int search_begin(const sbr *g, search *q, const costs *k, int dep, int en
     q->dep = dep;
     q->end = end;
     q->only = -1;
+    q->push = 0;
     q->no = 0;
     return 0;
 }
@@ -708,7 +716,7 @@ static void plant(const sbr *g, search *q, const seed *at, int start)
         if (at->h >= 0.0 && ft > 1.0)
             more = !start ? turn_cost(q->k, sbx_angle(at->h, to)) : fabs(sbx_angle(at->h, to)) > 100.0 ? q->round : 0.0;
         if (rw >= 0 && g->rw[rw].surf != q->on_rw && g->rw[rw].surf != q->dep)
-            more += q->k->runway;
+            more += onto_runway(q);
         reach(q, v, k ? FORTH : BACK, at->cost + more + per_foot(g, q, at->surf) * ft, to, 1, no, NONE);
     }
 }
@@ -899,6 +907,9 @@ typedef struct {
 } step;
 
 typedef struct {
+    int nosed;             /* pushed back: the nose points that way at the end. 0: as it comes there */
+    double nose;           /* true */
+    int onto;              /* no place was clicked yet: that taxiway, or -1 */
     int n;
     step *s[SBR_STEPS];
     int nhold;
@@ -929,6 +940,10 @@ struct sbr_way {
     track try, line;
     sbx_pt *pt;
     size_t cap;
+    char why[200];         /* why the last command was refused that was tried */
+    char stood[SBX_LINE_MAX + 1]; /* a push back: where it stands and faces at the end of this line */
+    sbv_xy stands;
+    double faces;
 };
 
 static const track nothing;
@@ -1036,7 +1051,7 @@ static const track *start_of(const sbr *g, struct sbr_way *x, const char *head)
         return &x->start;
     track_begin(&x->start, &nothing, 0);
     track_add(&x->start, sbv_to(&g->pl, begins(x)), NONE, NONE, BESIDE);
-    if (head[0] != '\0' && sbr_plan(g, &x->who, head, &r, err, sizeof err) == 0) {
+    if (head[0] != '\0' && !x->who.push && sbr_plan(g, &x->who, head, &r, err, sizeof err) == 0) {
         for (i = next_pt(g, x, &r); i < r.npt; i++)
             track_add(&x->start, sbv_to(&g->pl, r.pt[i]), NONE, NONE, TYPED);
         sbx_route_free(&r);
@@ -1096,6 +1111,22 @@ static void seed_start(const sbr *g, const struct sbr_way *x, search *q, double 
     int stand = 0;
     memset(&best, 0, sizeof best);
     best.off = 200.0;
+    q->push = x->who.push;
+    if (q->push && as->parked && h >= 0.0) { /* out along the line behind it, tail first */
+        foot f[FEET_MAX];
+        size_t n = stand_feet(g, me, h, f);
+        for (i = 0; i < n; i++) {
+            double out = dist(me, f[i].lead);
+            seed s = seed_at(f[i].p, f[i].surf, f[i].seg, BESIDE, sbx_norm360(h + 180.0), cost + f[i].cost, 1);
+            if (f[i].led && dist(f[i].lead, f[i].p) > 50.0)
+                s.cost += NOT_LED_COST; /* no way beyond the end of a taxiway */
+            else if (f[i].led)
+                s.cost += out - off_cost(f[i].off) + FAR_OFF_COST * fmax(0.0, out - LINE_MOST);
+            plant(g, q, &s, 0);
+        }
+        return;
+    }
+    h = q->push && h >= 0.0 ? sbx_norm360(h + 180.0) : h; /* it moves that way */
     for (i = 0; i < g->ns && !as->parked && as->on != NULL && as->on[0] != '\0'; i++) /* what it is on, if that is known */
         if (is_way(&g->s[i]) && g->s[i].group == (int)i && named(&g->s[i], as->on)) {
             foot f = nearest(g, (int)i, me);
@@ -1240,9 +1271,9 @@ static void look(const sbr *g, const search *q, const foot *f, double more, goal
         if (cost >= best->d)
             continue;
         rw = enters_from(g, f->p, v, 0); /* it does not get as far as that point, nor onto a runway between */
-        cost -= rw >= 0 && g->rw[rw].surf != q->on_rw ? q->k->runway : 0.0;
+        cost -= rw >= 0 && g->rw[rw].surf != q->on_rw ? onto_runway(q) : 0.0;
         rw = enters_from(g, f->p, dir == FORTH ? v - 1u : v + 1u, 1);
-        cost += rw >= 0 && g->rw[rw].surf != q->on_rw ? q->k->runway : 0.0;
+        cost += rw >= 0 && g->rw[rw].surf != q->on_rw ? onto_runway(q) : 0.0;
         if (cost < best->d) {
             best->d = cost;
             best->i = i;
@@ -1436,7 +1467,7 @@ static int extend(const sbr *g, struct sbr_way *x, const track *base, const char
     }
     for (i = 0; i < n; i++)
         look(g, q, &f[i], f[i].cost, &best);
-    if (best.d >= NEVER)
+    if (best.d >= (q->push ? WALL / 2.0 : NEVER))
         return -1;
     *cut = trace(g, q, base, best.i, &best.f, out);
     if (kind == SBX_PARKING) {
@@ -1584,15 +1615,21 @@ static int was_clicked(const sbr *g, const state *st, int group)
     return 0;
 }
 
+static int magnetic(const sbr *g, double true_deg)
+{
+    int hdg = (int)floor(sbx_norm360(true_deg + g->a->magvar) + 0.5);
+    return hdg <= 0 ? 360 : hdg;
+}
+
 /* "taxi f1 e1 28l", without what it holds short of. exit: the taxiway it begins with, "": as it comes. */
-static void draft_from(const sbr *g, const state *st, const draft *d, const char *exit, words *w)
+static void draft_from(const sbr *g, const struct sbr_way *x, const state *st, const draft *d, const char *exit, words *w)
 {
     char last[SBX_NAME_MAX + 1] = "", head[sizeof st->head];
     int v = 0, kind = d->to != NULL ? kind_of(g, d->to) : SBR_POINT, point = 0;
     size_t i;
     w->n = 0;
     w->full = 0;
-    word(w, "", "taxi ");
+    word(w, "", x->who.push ? "push " : "taxi ");
     if (exit[0] != '\0') {
         word(w, "", exit);
         memcpy(last, exit, strlen(exit) + 1u);
@@ -1646,6 +1683,17 @@ static void draft_from(const sbr *g, const state *st, const draft *d, const char
         word(w, "@", g->s[d->to->surface].name);
     else if (d->end && d->to != NULL && !point)
         word_point(g, w, d->t->c[d->t->n - 1u].p);
+    if (st->nosed) { /* onto a taxiway alone as it always was, for servers that know only that: push b 280 */
+        char z[8];
+        gm_str s;
+        if (st->n == 0 && st->onto >= 0 && !g->s[st->onto].connector)
+            word(w, "", g->s[st->onto].name);
+        else if (st->n > 0)
+            word(w, "", "facing");
+        gm_str_init(&s, z, sizeof z);
+        gm_str_zpad(&s, (uint64_t)magnetic(g, st->nose), 3);
+        word(w, "", z);
+    }
 }
 
 /* Is it the first word of z? */
@@ -1677,6 +1725,8 @@ int sbr_plan(const sbr *g, const sbr_who *who, const char *path, sbx_route *out,
 {
     int rc, rw = runway_of(g, who->runway), off;
     path += strspn(path, " ");
+    if (who->push)
+        return sbx_route_plan(g->a, who->ac.from, &who->ac, 1, path, out, text_lang_now, err, cap);
     off = rw >= 0 && leads_off(g, path, rw);
     if (off && who->latest.type != NULL) { /* it is refused at once when it may be too fast for that way off */
         rc = sbx_route_plan(g->a, who->latest.from, &who->latest, 0, path, out, text_lang_now, err, cap);
@@ -1697,7 +1747,7 @@ static void draft_words(const sbr *g, const struct sbr_way *x, const state *st, 
     int rw = runway_of(g, x->who.runway), named;
     const char *next;
     sbx_pt p;
-    draft_from(g, st, d, "", w);
+    draft_from(g, x, st, d, "", w);
     if (x->who.exit[0] == '\0' || rw < 0 || d->head > 0)
         return;
     named = leads(w->z + 5, x->who.exit);
@@ -1707,7 +1757,7 @@ static void draft_words(const sbr *g, const struct sbr_way *x, const state *st, 
         memmove(w->z + 5, next + 1, strlen(next + 1) + 1u);
     } else if (!named && (x->who.say_exit || leads_off(g, w->z + 5, rw) ||
                           (!x->who.told && sbr_is_point(w->z + 5, strcspn(w->z + 5, " "), &p))))
-        draft_from(g, st, d, x->who.exit, w);
+        draft_from(g, x, st, d, x->who.exit, w);
 }
 
 typedef struct {
@@ -1869,7 +1919,7 @@ static int has_via(const draft *d, double at)
 static int turns_round(const sbr *g, const struct sbr_way *x, const track *t)
 {
     const sbx_route_ac *as = begins_as(x);
-    double h = sbx_norm360(sbv_heading(&g->pl, as->from, as->hdg_true));
+    double h = sbx_norm360(sbv_heading(&g->pl, as->from, as->hdg_true) + (x->who.push ? 180.0 : 0.0));
     size_t i = 1;
     while (i + 1u < t->n && dist(t->c[0].p, t->c[i].p) < END_FT)
         i++;
@@ -1895,26 +1945,52 @@ static int over_grass(const sbr *g, const samples *a)
     return n >= 3;
 }
 
+/* A push back that goes past the place and then forward to it, without the piece that it goes back and forth: how many of its
+ * points are left. back: the one where it stops to go forward. */
+static size_t without_loop(sbv_xy *p, size_t n, size_t back)
+{
+    size_t i, k, from = back, to = back;
+    double u;
+    for (i = back + 1u; i < n; i++) /* as far as it goes forward along the way that it came */
+        for (k = back; k > 0; k--)
+            if (sbv_dist(p[i], p[k - 1u], p[k], &u) < 15.0) {
+                from = k - 1u;
+                to = i;
+                break;
+            }
+    if (to > back) {
+        memmove(&p[from + 1u], &p[to], (n - to) * sizeof *p);
+        n -= to - from - 1u;
+    }
+    return n;
+}
+
 /* Plan it, and see how far that goes along the way that was drawn. */
-static result tried_at(const sbr *g, const struct sbr_way *x, const draft *d, const samples *a, const keep *kept, int nkept,
+static result tried_at(const sbr *g, struct sbr_way *x, const draft *d, const samples *a, const keep *kept, int nkept,
                        const char *path)
 {
     result o = {-1.0, 0.0, 0, 0, 0, 0};
     sbx_route r;
     samples b;
     sbv_xy *p;
-    char err[200];
+    char err[200] = "";
     size_t i, j = 0;
     int kind = d->to != NULL ? kind_of(g, d->to) : SBR_POINT, into = kind == SBX_PARKING, onto = kind == SBX_RUNWAY, k;
-    if (sbr_plan(g, &x->who, path, &r, err, sizeof err) != 0)
+    if (sbr_plan(g, &x->who, path, &r, err, sizeof err) != 0) {
+        if (x->why[0] == '\0')
+            memcpy(x->why, err, sizeof err);
         return o;
+    }
     p = malloc((r.npt + 1u) * sizeof *p);
     if (p != NULL && r.npt > 1u) {
-        size_t back = x->who.rolls ? next_pt(g, x, &r) - 1u : r.back + 1u < r.npt ? r.back : 0; /* it is pushed back first */
+        size_t back = x->who.rolls ? next_pt(g, x, &r) - 1u : r.back + 1u < r.npt && !x->who.push ? r.back : 0; /* it is pushed back first */
+        size_t np = r.npt - back;
         for (i = back; i < r.npt; i++)
             p[i - back] = sbv_to(&g->pl, r.pt[i]);
         p[0] = x->who.rolls ? sbv_to(&g->pl, begins(x)) : p[0];
-        if (sample(&b, p, r.npt - back) == 0) {
+        if (x->who.push)
+            np = without_loop(p, np, r.back);
+        if (sample(&b, p, np) == 0) {
             o.along = follows(a, &b, turns_round(g, x, d->t) ? ROUND_FT : 0.0, into, onto);
             o.off = fabs(b.step * (double)(b.n - 1u) - a->step * (double)(a->n - 1u));
             o.ends = into || onto || dist(a->p[a->n - 1u], b.p[b.n - 1u]) <= END_FT;
@@ -2073,8 +2149,24 @@ static int say(const sbr *g, struct sbr_way *x, state *st, char line[SBX_LINE_MA
     d.head = head;
     d.to = st->n > 0 ? &st->s[st->n - 1]->at : NULL;
     *exact = 1;
+    x->why[0] = '\0';
     if (st->n == 0) {
         draft_words(g, x, st, &d, &best);
+        if (st->nosed) {
+            sbx_route r;
+            double was = st->nose;
+            if (sbr_plan(g, &x->who, best.z + 5, &r, x->why, sizeof x->why) != 0)
+                return SBR_NO_WAY;
+            st->nose = r.nose; /* the heading that it has there, not the one from where the mouse was */
+            sbx_route_free(&r);
+            draft_words(g, x, st, &d, &best);
+            if (sbr_plan(g, &x->who, best.z + 5, &r, x->why, sizeof x->why) == 0)
+                sbx_route_free(&r);
+            else {
+                st->nose = was;
+                draft_words(g, x, st, &d, &best);
+            }
+        }
         goto holds;
     }
     d.l = l;
@@ -2105,7 +2197,7 @@ static int say(const sbr *g, struct sbr_way *x, state *st, char line[SBX_LINE_MA
         for (k = 0, d.bare = y->bare; k < nkept && d.bare; k++)
             if (!kept[k].must)
                 (void)put_via(&d, kept[k].at);
-        if ((!y->end && !at_end(g, &t->c[t->n - 1u])) || /* with the names alone it goes to the end of the last one */
+        if ((!y->end && (x->who.push || !at_end(g, &t->c[t->n - 1u]))) || /* with the names alone it goes to the end of the last one */
             (y->again && !y->more && nkept == 0) || (y->direct && ((d.direct = begin) <= 0.0 || head > 0)))
             continue;
         do {
@@ -2136,7 +2228,7 @@ static int say(const sbr *g, struct sbr_way *x, state *st, char line[SBX_LINE_MA
                 begin = fmin(ROUND_FT, track_len(t, 0) / 2.0);
             if (o.lost == 1 && kept[0].at <= NEAR_BY_FT + ROUND_FT && pass > 0) /* or it is too near for its turn, and leaves it out */
                 begin = kept[0].at;
-            if (y->all && !y->more && typed > 0 && d.head > 0) { /* it turns off before the end of what was written */
+            if (y->all && !y->more && (typed > 0 || x->who.push) && d.head > 0) { /* it turns off before the end of what was written */
                 while (d.head > 0 && st->head[d.head - 1u] != ' ')
                     d.head--;
                 while (d.head > 0 && st->head[d.head - 1u] == ' ')
@@ -2226,6 +2318,7 @@ void sbr_begin(sbr_route *r, const sbr_who *who, const char *line)
     gm_str_puts(&o, line);
     memcpy(x->now.said, r->line, sizeof r->line);
     x->now.exact = 1;
+    x->now.onto = -1;
     sbr_moved(NULL, r, who);
     line += strspn(line, " ");
     line += strcspn(line, " "); /* "taxi" */
@@ -2235,7 +2328,7 @@ void sbr_begin(sbr_route *r, const sbr_who *who, const char *line)
         if (n == 0)
             break;
         if (n == 2u && low(line[0]) == 'h' && low(line[1]) == 's')
-            hs = 1;
+            hs = !who->push;
         else if (hs) {
             if (x->now.nhold < SBR_HOLDS && n <= SBX_NAME_MAX)
                 memcpy(x->now.hold[x->now.nhold++], line, n);
@@ -2295,6 +2388,7 @@ void sbr_moved(const sbr *g, sbr_route *r, const sbr_who *who)
     x->who.latest.on = x->who.runway;
     x->late = x->late && who->rolls && who->then.type != NULL;
     x->start.n = 0;
+    x->stood[0] = '\0';
     if (g == NULL || x->pen || x->now.n == 0 || here_on(g, x, way_of(g, x, &x->now)) >= 0)
         return;
     x->begun++;
@@ -2305,10 +2399,31 @@ void sbr_moved(const sbr *g, sbr_route *r, const sbr_who *who)
     r->exact = x->now.exact = exact;
 }
 
+/* What was written behind push: only the taxiways and points in front. The rest says how it ends. */
+static void names_only(const sbr *g, char *head)
+{
+    size_t n = 0, k;
+    sbx_pt at;
+    while (head[n] != '\0') {
+        size_t b = n + strspn(head + n, " ");
+        k = strcspn(head + b, " ");
+        if (k == 0 || (!sbr_is_point(head + b, k, &at) && first_group(g, head + b) < 0))
+            break;
+        n = b + k;
+    }
+    for (; head[n] != '\0'; n++)
+        head[n] = '\0';
+}
+
 /* The same without the runway or stand that it ends at: what is new comes instead. */
 static void open_end(const sbr *g, struct sbr_way *x, state *st)
 {
     int n;
+    if (x->who.push) {
+        st->nosed = 0; /* it faces another way by then */
+        names_only(g, st->head);
+        return;
+    }
     (void)base_of(g, x, st, &n);
     while (st->n > n) {
         step_drop(st->s[--st->n]);
@@ -2338,6 +2453,8 @@ static int add_step(state *st, const sbr_place *to, track *t)
 
 static int valid(const sbr *g, const sbr_route *r, const sbr_place *to)
 {
+    if (r->x != NULL && r->x->who.push && (to->surface < 0 || (size_t)to->surface >= g->ns || g->s[to->surface].kind != SBX_TAXIWAY))
+        return 0; /* a tug pushes it along taxiways */
     return r->x != NULL && (to->surface == SBR_POINT || (to->surface >= 0 && (size_t)to->surface < g->ns));
 }
 
@@ -2392,6 +2509,38 @@ static void leaves_late(struct sbr_way *x, int late)
 /* May it still be too fast, so that the way can begin where it leaves the runway by itself? */
 static int can_be_late(const struct sbr_way *x) { return x->who.rolls && !x->late && x->who.then.type != NULL && x->now.head[0] == '\0'; }
 
+/* A tug cannot push it there from where the line ends: what the simulation says to that. */
+static void ask_why(const sbr *g, struct sbr_way *x, const char *line, const sbr_place *to)
+{
+    char z[SBX_LINE_MAX + 40];
+    sbx_route plan;
+    gm_str s;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_puts(&s, line + 5);
+    gm_str_puts(&s, " ");
+    gm_str_fixed(&s, to->at.lat, 5);
+    gm_str_puts(&s, "/");
+    gm_str_fixed(&s, to->at.lon, 5);
+    x->why[0] = '\0';
+    if (sbr_plan(g, &x->who, z, &plan, x->why, sizeof x->why) == 0) {
+        x->why[0] = '\0';
+        sbx_route_free(&plan);
+    }
+}
+
+/* A push back cannot be put together to that place, and the simulation did not say why yet. line: what the place comes behind,
+ * NULL: not at the end. */
+static int no_push(const sbr *g, struct sbr_way *x, const char *line, const sbr_place *to, int why)
+{
+    if (why != SBR_NO_WAY || !x->who.push || x->why[0] != '\0')
+        return why;
+    if (line != NULL)
+        ask_why(g, x, line, to);
+    if (x->why[0] == '\0') /* it can be pushed about there, but ends too far from the place that was clicked */
+        (void)text_snprintf(x->why, sizeof x->why, "%s", T(gui_sweatbox_map_push_spot));
+    return why;
+}
+
 int sbr_click(const sbr *g, sbr_route *r, const sbr_place *to)
 {
     struct sbr_way *x = r->x;
@@ -2401,7 +2550,7 @@ int sbr_click(const sbr *g, sbr_route *r, const sbr_place *to)
     had = x->npast;
     why = click(g, r, to);
     if ((why == 0 && (r->exact || x->npast == had)) || !can_be_late(x))
-        return why;
+        return no_push(g, x, r->line, to, why);
     if (why == 0) /* it goes there, but not as it is drawn: perhaps because it is too fast for that */
         (void)sbr_undo(g, r);
     leaves_late(x, 1);
@@ -2564,12 +2713,46 @@ static int piece(const sbr *g, struct sbr_way *x, const track *was, const track 
     return show(g, x, t, split, out);
 }
 
+/* The same for a push back: all of it, and the nose points to where it came from. */
+static void tail_first(const struct sbr_way *x, sbr_piece *out)
+{
+    if (!x->who.push || out->npt < 2u)
+        return;
+    out->back = out->npt - 1u;
+    out->nose = sbx_bearing(out->pt[out->npt - 1u], out->pt[out->npt - 2u]);
+}
+
+/* A line as the simulation takes it: all of its way. */
+static int planned(const sbr *g, struct sbr_way *x, const char *line, sbr_piece *out)
+{
+    sbx_route plan;
+    size_t i, n = 0;
+    int bad = 0;
+    memset(out, 0, sizeof *out);
+    if (sbr_plan(g, &x->who, line + 5, &plan, x->why, sizeof x->why) != 0)
+        return SBR_NO_WAY;
+    for (i = 0; i < plan.npt && !bad; i++)
+        bad = put_pt(g, x, &n, sbv_to(&g->pl, plan.pt[i])) != 0;
+    out->back = plan.back;
+    out->ft = plan.length_ft;
+    out->nose = plan.nose;
+    sbx_route_free(&plan);
+    out->pt = x->pt;
+    out->npt = n;
+    return bad || n < 2u ? SBR_NO_WAY : 0;
+}
+
 int sbr_shown(const sbr *g, sbr_route *r, sbr_piece *out)
 {
+    int bad;
     memset(out, 0, sizeof *out);
     if (r->x == NULL)
         return -1;
-    return piece(g, r->x, &nothing, way_of(g, r->x, &r->x->now), r->n > 0 ? &r->x->now.s[r->n - 1]->at : NULL, out);
+    if (r->x->who.push && r->x->now.nosed)
+        return planned(g, r->x, r->line, out);
+    bad = piece(g, r->x, &nothing, way_of(g, r->x, &r->x->now), r->n > 0 ? &r->x->now.s[r->n - 1]->at : NULL, out) != 0;
+    tail_first(r->x, out);
+    return bad ? -1 : 0;
 }
 
 int sbr_try(const sbr *g, sbr_route *r, const sbr_place *to, sbr_piece *out)
@@ -2586,12 +2769,15 @@ int sbr_try(const sbr *g, sbr_route *r, const sbr_place *to, sbr_piece *out)
     open_end(g, x, &st);
     base = base_of(g, x, &st, &n);
     bad = extend(g, x, base, st.head, to, &CLICK, &x->try, &cut) != 0 || piece(g, x, base, &x->try, to, out) != 0;
+    tail_first(x, out);
     state_drop(&st);
     if (bad && x->now.n == 0 && can_be_late(x)) { /* there is no way off the runway from where it is slow enough */
         leaves_late(x, 1);
         bad = sbr_try(g, r, to, out) != 0;
         leaves_late(x, 0);
     }
+    if (bad && x->who.push)
+        ask_why(g, x, r->line, to);
     return bad ? -1 : 0;
 }
 
@@ -2657,12 +2843,12 @@ int sbr_settle(const sbr *g, sbr_route *r, const sbr_place *to, sbr_piece *out)
         why = late ? 0 : why == 0 ? would_say(g, r, to, out, line, &exact) : why;
     }
     if (why != 0)
-        return why;
+        return no_push(g, x, r->line, to, why);
     at = sbv_to(&g->pl, out->pt[out->from]);
     if (sbr_plan(g, &x->who, line + 5, &plan, err, sizeof err) != 0)
         return -1;
     if (out->from > 0) /* where it leaves the way there is */
-        for (i = plan.back; i < plan.npt; i++) {
+        for (i = x->who.push ? 0 : plan.back; i < plan.npt; i++) {
             double d = dist(sbv_to(&g->pl, plan.pt[i]), at);
             if (d < least) {
                 least = d;
@@ -2670,6 +2856,7 @@ int sbr_settle(const sbr *g, sbr_route *r, const sbr_place *to, sbr_piece *out)
             }
         }
     out->back = plan.back;
+    out->nose = plan.nose;
     first = out->from > 0 ? out->from : next_pt(g, x, &plan) - 1u;
     for (i = 0, bad = 0; i < plan.npt && !bad; i++)
         bad = put_pt(g, x, &n, sbv_to(&g->pl, plan.pt[i])) != 0;
@@ -2683,6 +2870,111 @@ int sbr_settle(const sbr *g, sbr_route *r, const sbr_place *to, sbr_piece *out)
     }
     return bad ? -1 : 0;
 }
+
+/* ---- where the nose points after a push back --------------------------------------------- */
+
+/* Where it stands at the end of the line as it is, and which way it faces. 0, or -1: it does not get there. */
+static int stands(const sbr *g, sbr_route *r, sbv_xy *at, double *faces)
+{
+    struct sbr_way *x = r->x;
+    sbx_route plan;
+    char err[200];
+    if (strcmp(x->stood, r->line) != 0 || r->line[0] == '\0') {
+        size_t n;
+        if (sbr_plan(g, &x->who, r->line + strcspn(r->line, " "), &plan, err, sizeof err) != 0)
+            return -1;
+        n = plan.npt;
+        if (n < 2u) {
+            sbx_route_free(&plan);
+            return -1;
+        }
+        x->stands = sbv_to(&g->pl, plan.pt[n - 1u]);
+        x->faces = sbx_norm360(sbv_heading(&g->pl, plan.pt[n - 1u], plan.nose));
+        sbx_route_free(&plan);
+        memcpy(x->stood, r->line, sizeof x->stood);
+    }
+    *at = x->stands;
+    *faces = x->faces;
+    return 0;
+}
+
+#define NOSE_FT 250.0      /* so near to where a push back ends, before a place was clicked, a click says where the nose points */
+
+#define SIDE_DEG 60.0      /* so far from the line in which it stands it is still clear which side of it is meant */
+
+int sbr_by_nose(const sbr *g, sbr_route *r, const sbr_place *to, double reach_ft)
+{
+    sbv_xy at, p = sbv_to(&g->pl, to->at);
+    double faces, off, near_ft;
+    const int point = to->surface == SBR_POINT;
+    int group;
+    if (r->x == NULL || !r->x->who.push || (!point && !valid(g, r, to)) || stands(g, r, &at, &faces) != 0)
+        return 0;
+    near_ft = r->n == 0 || point ? fmax(NOSE_FT, 1.5 * sbx_type_like(r->x->type, 'J', 'L')->length_ft) : reach_ft;
+    group = nearest(g, -1, at).surf;
+    group = group >= 0 ? g->s[group].group : -1;
+    off = fabs(sbx_angle(faces, bearing(at, p)));
+    if (point)
+        return dist(at, p) <= near_ft && (off < SIDE_DEG || off > 180.0 - SIDE_DEG);
+    return dist(at, p) <= near_ft && (g->s[to->surface].group == group || (off < 35.0 || off > 145.0));
+}
+
+/* The state in which the nose points to that side. 1: it does already. */
+static int nosed(const sbr *g, sbr_route *r, sbx_pt toward, int surface, state *st)
+{
+    struct sbr_way *x = r->x;
+    sbv_xy at, p = sbv_to(&g->pl, toward), q;
+    double faces;
+    int there;
+    if (x == NULL || !x->who.push || stands(g, r, &at, &faces) != 0)
+        return SBR_NO_WAY;
+    there = dist(at, p) < 1.0 || fabs(sbx_angle(faces, bearing(at, p))) <= 90.0;
+    if (there && r->n > 0)
+        return 1;
+    faces = there ? faces : sbx_norm360(faces + 180.0);
+    q.x = at.x + 100.0 * sin(faces * 3.14159265358979323846 / 180.0);
+    q.y = at.y + 100.0 * cos(faces * 3.14159265358979323846 / 180.0);
+    state_copy(st, &x->now, x->now.n);
+    if (st->n == 0)
+        memset(st->head, 0, sizeof st->head);
+    st->nosed = 1;
+    st->nose = sbx_bearing(sbv_from(&g->pl, at), sbv_from(&g->pl, q));
+    st->onto = surface >= 0 ? g->s[surface].group : -1;
+    return 0;
+}
+
+int sbr_nose_try(const sbr *g, sbr_route *r, sbx_pt toward, int surface, sbr_piece *out, int *heading)
+{
+    char line[SBX_LINE_MAX + 1];
+    int exact, why;
+    state st;
+    memset(out, 0, sizeof *out);
+    why = nosed(g, r, toward, surface, &st);
+    if (why < 0)
+        return why;
+    if (why > 0)
+        memcpy(line, r->line, sizeof line);
+    else {
+        why = say(g, r->x, &st, line, &exact);
+        state_drop(&st);
+        if (why != 0)
+            return why;
+    }
+    why = planned(g, r->x, line, out);
+    *heading = magnetic(g, out->nose);
+    return why;
+}
+
+int sbr_nose(const sbr *g, sbr_route *r, sbx_pt toward, int surface)
+{
+    state st;
+    int why = nosed(g, r, toward, surface, &st);
+    return why != 0 ? (why > 0 ? 0 : why) : commit(g, r, &st);
+}
+
+int sbr_can_undo(const sbr_route *r) { return r->x != NULL && r->x->npast > 0; }
+
+const char *sbr_why(const sbr_route *r) { return r->x != NULL ? r->x->why : ""; }
 
 /* ---- places that are moved --------------------------------------------------------------- */
 
@@ -2772,6 +3064,7 @@ int sbr_move_try(const sbr *g, sbr_route *r, int i, const sbr_place *to, sbr_pie
         return -1;
     track_begin(&x->try, &st.s[st.n - 1]->t, st.s[st.n - 1]->t.n);
     bad = piece(g, x, &x->now.s[r->n - 1]->t, &x->try, &st.s[st.n - 1]->at, out) != 0;
+    tail_first(x, out);
     state_drop(&st);
     return bad ? -1 : 0;
 }
@@ -2781,7 +3074,7 @@ int sbr_move(const sbr *g, sbr_route *r, int i, const sbr_place *to)
     state st;
     if (!valid(g, r, to) || i < 0 || i >= r->n || moved(g, r->x, &r->x->now, &st, i, to) != 0)
         return -1;
-    return commit(g, r, &st);
+    return no_push(g, r->x, NULL, to, commit(g, r, &st));
 }
 
 /* ---- drawing with the button held -------------------------------------------------------- */
@@ -2827,7 +3120,7 @@ static void straighten(track *t, size_t i)
 }
 
 /* The places on taxiways that a place of the mouse can mean: one for each taxiway near it. */
-static size_t meant(const sbr *g, sbv_xy p, double reach_ft, foot out[GUESSES])
+static size_t meant(const sbr *g, sbv_xy p, double reach_ft, int push, foot out[GUESSES])
 {
     size_t i, k, n = 0;
     uint32_t v;
@@ -2837,7 +3130,7 @@ static size_t meant(const sbr *g, sbv_xy p, double reach_ft, foot out[GUESSES])
         memset(&f, 0, sizeof f);
         f.off = reach_ft * (g->s[i].kind == SBX_RUNWAY ? 0.5 : 1.0);
         f.surf = -1;
-        for (v = g->s[i].first; is_way(&g->s[i]) && v + 1u < g->s[i].first + g->s[i].n; v++) {
+        for (v = g->s[i].first; is_way(&g->s[i]) && !(push && g->s[i].kind == SBX_RUNWAY) && v + 1u < g->s[i].first + g->s[i].n; v++) {
             double d = sbv_dist(p, g->v[v].p, g->v[v + 1u].p, &t);
             if (d >= f.off)
                 continue;
@@ -2927,7 +3220,7 @@ void sbr_pen_to(const sbr *g, sbr_route *r, sbx_pt at, double reach_ft)
     n = (int)fmin(12.0, 1.0 + dist(from, to) / fmax(reach_ft / 2.0, 30.0));
     for (i = 1; i <= n; i++) {
         foot f[GUESSES];
-        size_t m = meant(g, between(from, to, (double)i / (double)n), reach_ft, f);
+        size_t m = meant(g, between(from, to, (double)i / (double)n), reach_ft, x->who.push, f);
         x->pen_ft += dist(from, to) / (double)n;
         if (m > 0 && !pen_step(g, x, f, m, reach_ft, 0))
             (void)pen_step(g, x, f, m, reach_ft, 1);
@@ -2948,9 +3241,10 @@ void sbr_pen_to(const sbr *g, sbr_route *r, sbx_pt at, double reach_ft)
 int sbr_pen_shown(const sbr *g, sbr_route *r, sbr_piece *out)
 {
     memset(out, 0, sizeof *out);
-    if (r->x == NULL || !r->x->pen)
+    if (r->x == NULL || !r->x->pen || piece(g, r->x, r->x->pen_n < 0 ? &nothing : way_of(g, r->x, &r->x->now), &r->x->draw, NULL, out) != 0)
         return -1;
-    return piece(g, r->x, r->x->pen_n < 0 ? &nothing : way_of(g, r->x, &r->x->now), &r->x->draw, NULL, out);
+    tail_first(r->x, out);
+    return 0;
 }
 
 int sbr_pen_up(const sbr *g, sbr_route *r, const sbr_place *to)

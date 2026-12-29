@@ -1937,4 +1937,4 @@ static const text_ref HELP[] = {
     TR(gui_sweatbox_key_double_click), TR(gui_sweatbox_help_scenario_double_click), TR(gui_sweatbox_key_ctrl_drag), TR(gui_sweatbox_help_scenario_drag),
     NULL};
 
-const sbw_tab sbx_tab_scenario = {TR(gui_sweatbox_tab_scenario), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits, named, NULL};
+const sbw_tab sbx_tab_scenario = {TR(gui_sweatbox_tab_scenario), open_tab, close_tab, frame, next, unsaved, save, file, HELP, poll, waits, named, NULL, 0};

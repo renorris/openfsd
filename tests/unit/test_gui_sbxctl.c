@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The Control tab without a window (gui/sbxctl.h): the list, the actions, the
- * command line. */
+/* The Control tab without a window (gui/sbxctl.h): the list, the command
+ * line. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,67 +94,79 @@ static void test_list(void)
     T_EQ_INT(sct_waits(&a[0]), 0);
 }
 
-static const char *line_of(const v2_sbx_aircraft *a, const char *label, int *kind)
-{
-    static sct_action v[SCT_ACTIONS];
-    size_t i, n = sct_actions(a, "28R", v, SCT_ACTIONS);
-    for (i = 0; i < n; i++)
-        if (strcmp(v[i].label, label) == 0) {
-            *kind = v[i].kind;
-            return v[i].line;
-        }
-    return "";
-}
-
-static void test_actions(void)
+/* Who waits is the server's word; of an older one, that says nothing of it, a guess by what they do. */
+static void test_waiting(void)
 {
     v2_sbx_aircraft a;
-    sct_action v[SCT_ACTIONS];
-    int st, k = 0, helo;
-    size_t i, j, n;
-    char cross[sizeof v[0].label];
     ac(&a, 1, "EIN12A", SBX_ST_HOLD_SHORT);
-    memcpy(a.runway, "28R", 4);
-    memcpy(a.hold_short, "28R", 4);
-    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_line_up), &k), "pos");
-    T_EQ_INT(k, SCT_FIRST);
-    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_take_off_left), &k), "ctomlt");
-    memcpy(a.hold_short, "01", 3);
-    (void)text_snprintf(cross, sizeof cross, T(gui_sweatbox_action_cross_runway), "01");
-    T_EQ_STR(line_of(&a, cross, &k), "cross 01");
-    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_line_up), &k), "");
-    a.st = SBX_ST_FLYING;
-    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_join_left_downwind), &k), "eld 28r");
-    a.st = SBX_ST_DOWNWIND;
-    a.landing = SBX_LAND_TOUCH_GO;
-    T_EQ_INT(sct_landings(&a, v), 4);
-    T_EQ_INT(v[1].kind, SCT_ON);
-    a.st = SBX_ST_FINAL; /* only with a full stop there is something to taxi */
-    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_then_taxi), &k), "");
-    a.landing = SBX_LAND_FULL_STOP;
-    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_then_taxi), &k), "taxi ");
-    T_EQ_INT(k, SCT_ASK);
-    a.landing = SBX_LAND_TOUCH_GO;
-    a.st = SBX_ST_LANDING;
-    T_EQ_STR(line_of(&a, T(gui_sweatbox_action_exit_at), &k), "exit ");
-    T_EQ_INT(k, SCT_ASK);
-    /* in every state: no two alike, and every line is a command of the table */
-    for (st = 1; st < SBX_ST_COUNT; st++)
-        for (helo = 0; helo < 2; helo++) {
-            a.st = (uint8_t)st;
-            a.helo = (uint8_t)helo;
-            a.cleared_takeoff = (uint8_t)helo;
-            n = sct_actions(&a, "28R", v, SCT_ACTIONS);
-            T_ASSERT(n > 0 && n < SCT_ACTIONS);
-            for (i = 0; i < n; i++) {
-                const sbx_cmd *c = sbx_cmd_find(v[i].line, strcspn(v[i].line, " "));
-                size_t len = strlen(v[i].line);
-                T_ASSERT(c != NULL && (c->flags & SBX_C_AIRCRAFT));
-                T_ASSERT((v[i].line[len - 1u] == ' ') == (v[i].kind == SCT_ASK) || v[i].kind == SCT_FIRST);
-                for (j = 0; j < i; j++)
-                    T_ASSERT(strcmp(v[i].line, v[j].line) != 0 && strcmp(v[i].label, v[j].label) != 0);
-            }
-        }
+    T_EQ_INT(sct_waits(&a), 2);
+    T_EQ_INT(sct_waited(&a, 100), -1); /* since when, it does not say */
+    a.waits = V2_SBX_WAITS_NO;
+    a.waits_s = -1; /* it says no, whatever that looks like */
+    T_EQ_INT(sct_waits(&a), 0);
+    T_EQ_INT(sct_waited(&a, 100), -1);
+    ac(&a, 1, "EIN12A", SBX_ST_FLYING); /* no guess would have found it */
+    T_EQ_INT(sct_waits(&a), 0);
+    a.waits = V2_SBX_WAITS_YOU;
+    a.waits_s = 60;
+    T_EQ_INT(sct_waits(&a), 2);
+    T_EQ_INT(sct_waited(&a, 100), 40);
+    T_EQ_INT(sct_waited(&a, 59), 0); /* the session's clock came a moment before */
+    a.waits_s = 0; /* from the first second on */
+    T_EQ_INT(sct_waited(&a, 100), 100);
+    a.waits = V2_SBX_WAITS_BEHIND;
+    T_EQ_INT(sct_waits(&a), 1);
+    T_EQ_INT(sct_group(&a), SCT_MOVING);
+    a.waits = V2_SBX_WAITS_HELD;
+    T_EQ_INT(sct_waits(&a), 3);
+    T_EQ_INT(sct_group(&a), SCT_MOVING);
+    a.waits = V2_SBX_WAITS_YOU;
+    T_EQ_INT(sct_group(&a), SCT_WAITING);
+    ac(&a, 1, "EIN12A", SBX_ST_PARKED);
+    T_EQ_INT(sct_group(&a), SCT_PARKED);
+}
+
+/* By what they do: those that wait, the longest first; those that move; those parked. */
+static void test_situation(void)
+{
+    v2_sbx_aircraft a[6];
+    sct_list l;
+    char z[32];
+    size_t i;
+    memset(&l, 0, sizeof l);
+    l.by = SCT_BY_SITUATION;
+    ac(&a[0], 1, "AAA", SBX_ST_PARKED);
+    ac(&a[1], 2, "BBB", SBX_ST_TAXI);
+    ac(&a[2], 3, "CCC", SBX_ST_HOLD_SHORT);
+    ac(&a[3], 4, "DDD", SBX_ST_FINAL);
+    ac(&a[4], 5, "EEE", SBX_ST_CLEAR);
+    for (i = 0; i < 6; i++)
+        a[i].waits_s = -1;
+    a[2].waits = a[4].waits = V2_SBX_WAITS_YOU;
+    a[2].waits_s = 50;
+    a[4].waits_s = 20;
+    T_EQ_INT(sct_list_update(&l, a, 5, 0), 0);
+    order(&l, z, sizeof z);
+    T_EQ_STR(z, "ECBDA");
+    T_ASSERT(l.row[1].group == SCT_WAITING && l.row[2].group == SCT_MOVING && l.row[3].group == SCT_MOVING && l.row[4].group == SCT_PARKED);
+    /* under the mouse nothing moves: neither those that begin to wait, nor those that go on, nor new ones */
+    a[1].waits = V2_SBX_WAITS_YOU;
+    a[1].waits_s = 10;
+    a[4].waits = V2_SBX_WAITS_NO;
+    a[4].waits_s = -1;
+    ac(&a[5], 6, "FFF", SBX_ST_HOLD_SHORT);
+    a[5].waits = V2_SBX_WAITS_YOU;
+    a[5].waits_s = 5;
+    T_EQ_INT(sct_list_update(&l, a, 6, 1), 0);
+    order(&l, z, sizeof z);
+    T_EQ_STR(z, "ECBDAF");
+    T_ASSERT(l.row[0].group == SCT_WAITING && l.row[2].group == SCT_MOVING && l.row[5].group == SCT_NEW);
+    T_EQ_INT(sct_waits(&l.row[2].ac), 2); /* though it says so at once */
+    T_EQ_INT(sct_list_update(&l, a, 6, 0), 0);
+    order(&l, z, sizeof z);
+    T_EQ_STR(z, "FBCDEA");
+    T_EQ_INT(l.row[0].group, SCT_WAITING);
+    sct_list_free(&l);
 }
 
 static int offers(const sct_hint *h, const char *text)
@@ -247,6 +259,23 @@ static void test_complete(void)
     T_EQ_STR(h.v[0].text, "EIZZ");
     hint_at("nosuch 1", &x, &h);
     T_ASSERT(h.unknown && h.cmd == NULL);
+    /* what it holds short of */
+    hint_at("hs ", &x, &h);
+    T_ASSERT(next_is(&h, "POINTS") && offers(&h, "k ") && offers(&h, "28r "));
+    hint_at("hold short ", &x, &h);
+    T_ASSERT(offers(&h, "k ") && offers(&h, "28r "));
+    /* who goes first: another aircraft, and then a way */
+    x.mine = "RYR4CX";
+    hint_at("giveway ", &x, &h);
+    T_ASSERT(next_is(&h, "CALLSIGN"));
+    T_ASSERT(offers(&h, "EIN12A ") && h.n == 1);
+    hint_at("follow ei", &x, &h);
+    T_ASSERT(offers(&h, "EIN12A ") && h.n == 1);
+    hint_at("behind ein12a ", &x, &h);
+    T_ASSERT(offers(&h, "taxi ") && offers(&h, "push ") && h.n == 2);
+    hint_at("giveway ein12a taxi k 2", &x, &h);
+    T_ASSERT(offers(&h, "28r "));
+    x.mine = NULL;
     /* add says where in three ways */
     hint_at("add i l ", &x, &h);
     T_ASSERT(next_is(&h, "p|t|j|h"));
@@ -264,6 +293,64 @@ static void test_complete(void)
     sbx_apt_free(&a);
 }
 
+/* A line that names another aircraft, or is about to. */
+static void test_other(void)
+{
+    static const struct {
+        const char *line;
+        int what, at, n, way;
+        const char *is;
+    } L[] = {{"giveway ", SCT_GIVES_WAY, 8, 0, 0, NULL},
+             {"giveway", SCT_GIVES_WAY, 7, 0, 0, NULL},
+             {" gw ein12a ", SCT_GIVES_WAY, 4, 6, 0, "EIN12A"},
+             {"YIELD EIN12A,", SCT_GIVES_WAY, 6, 6, 0, "EIN12A"},
+             {"behind 4cx", SCT_GIVES_WAY, 7, 3, 0, "RYR4CX"},   /* its end */
+             {"follow yr4", SCT_FOLLOWS, 7, 3, 0, "RYR4CX"},     /* or a part of it, if that is enough */
+             {"follow 12", SCT_FOLLOWS, 7, 2, 0, "EIN12A"},      /* the end of none, in one */
+             {"follow 2a", SCT_FOLLOWS, 7, 2, 0, NULL},          /* two of them end so */
+             {"follow a", SCT_FOLLOWS, 7, 1, 0, NULL},           /* one letter is too little */
+             {"follow baw1", SCT_FOLLOWS, 7, 4, 0, NULL},
+             {"giveway ein12a taxi k 28r", SCT_GIVES_WAY, 8, 6, 15, "EIN12A"},
+             {"follow 4cx, push", SCT_FOLLOWS, 7, 3, 12, "RYR4CX"},
+             {"giveway ein12a taxiing", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"giveway ein12a hold", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"giveway ein12a; hold", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"visual 28l behind ", SCT_BEHIND, 18, 0, 0, NULL},
+             {"cva 28l behind ein12a", SCT_BEHIND, 15, 6, 0, "EIN12A"},
+             {"visual behind ein12a", SCT_BEHIND, 14, 6, 0, "EIN12A"},
+             {"visual 28l behind 4cx", SCT_BEHIND, 18, 3, 0, NULL}, /* it takes only all of it */
+             {"visual 28l behind ein12a x", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"visual 28l beh", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"visual 28l", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"taxi k 28r", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"behin", SCT_NO_OTHER, 0, 0, 0, NULL},
+             {"", SCT_NO_OTHER, 0, 0, 0, NULL}};
+    sbxc_view v;
+    v2_sbx_aircraft one[3];
+    size_t i;
+    memset(&v, 0, sizeof v);
+    ac(&one[0], 1, "EIN12A", SBX_ST_TAXI);
+    ac(&one[1], 2, "RYR4CX", SBX_ST_TAXI);
+    ac(&one[2], 3, "DLH92A", SBX_ST_TAXI);
+    v.ac = one;
+    v.nac = 3;
+    for (i = 0; i < sizeof L / sizeof L[0]; i++) {
+        const v2_sbx_aircraft *a;
+        sct_other o;
+        sct_names_other(L[i].line, &o);
+        a = sct_other_of(&v, L[i].line, &o);
+        if (o.what != L[i].what || (int)o.at != L[i].at || (int)o.n != L[i].n || (int)o.way != L[i].way ||
+            (a == NULL) != (L[i].is == NULL) || (a != NULL && strcmp(a->callsign, L[i].is) != 0))
+            printf("\"%s\": %d, %d + %d, way %d, %s\n", L[i].line, o.what, (int)o.at, (int)o.n, (int)o.way, a != NULL ? a->callsign : "none");
+        T_EQ_INT(o.what, L[i].what);
+        T_EQ_INT(o.at, L[i].at);
+        T_EQ_INT(o.n, L[i].n);
+        T_EQ_INT(o.way, L[i].way);
+        T_EQ_INT(sct_way_at(L[i].line), L[i].way);
+        T_ASSERT(a == NULL ? L[i].is == NULL : L[i].is != NULL && strcmp(a->callsign, L[i].is) == 0);
+    }
+}
+
 /* Names of the navigation data, where the table has a place for them. */
 static void test_complete_nav(void)
 {
@@ -279,7 +366,7 @@ static void test_complete_nav(void)
              {"at 5000 f", "fh "},            {"in 30 at kugan dct lu", "lumix "}, {"spd 180 until ku", "kugan "}, {"visual 28l b", "behind "},
              {"visual 28l behind ei", "EIN12A "}, {"hfix kugan p", "published "}, {"fp b738 90 lumi1", "lumi1a "}, {"cm 5000 ", "by "}};
     sbx_apt a;
-    v2_sbx_aircraft ac;
+    v2_sbx_aircraft ac, two[2];
     sbxc_view v;
     sct_names x = {0};
     sct_hint h;
@@ -306,6 +393,18 @@ static void test_complete_nav(void)
     }
     hint_at("dct lum", &x, &h);
     T_EQ_INT(strcmp(h.v[0].note, "") != 0, 1);
+    memset(two, 0, sizeof two); /* nobody is offered to follow itself: neither the one selected nor the one that the line is for */
+    memcpy(two[0].callsign, "EIN12A", 7);
+    memcpy(two[1].callsign, "EIN45P", 7);
+    v.ac = two;
+    v.nac = 2;
+    x.mine = "EIN12A";
+    hint_at("visual 28l behind ", &x, &h);
+    T_ASSERT(offers(&h, "EIN45P ") && !offers(&h, "EIN12A "));
+    hint_at("EIN45P, visual 28l behind ei", &x, &h);
+    T_ASSERT(offers(&h, "EIN12A ") && !offers(&h, "EIN45P "));
+    hint_at("ei", &x, &h); /* whom a line is for can be anybody */
+    T_ASSERT(offers(&h, "EIN12A, ") && offers(&h, "EIN45P, "));
     x.apt = NULL; /* before the airport is there */
     hint_at("star lumi2r.", &x, &h);
     T_ASSERT(offers(&h, "lumi2r.lumix "));
@@ -372,67 +471,44 @@ static void test_exits(void)
     sbx_apt_free(&a);
 }
 
-static int does(const sct_action *v, size_t n, const char *line)
-{
-    size_t i;
-    for (i = 0; i < n; i++)
-        if (strcmp(v[i].line, line) == 0)
-            return v[i].kind + 1;
-    return 0;
-}
+static int apt_read(sbx_apt *a);
 
-static void test_nav_actions(void)
+/* `push`: taxiways, then "facing" and a direction, then "pull forward" and a place. */
+static void test_push_words(void)
 {
-    v2_sbx_aircraft a;
-    sct_flight f;
-    sct_action v[SCT_ACTIONS];
-    size_t n, i;
-    unsigned bits;
-    memset(&a, 0, sizeof a);
-    memset(&f, 0, sizeof f);
-    a.st = SBX_ST_FLYING;
-    a.rules = 'I';
-    a.want_kt = -1;
-    T_EQ_INT(sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS), 0); /* no data */
-    f.data = 1;
-    n = sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS);
-    T_ASSERT(does(v, n, "expect 28l") && does(v, n, "app ") && does(v, n, "int ") && !does(v, n, "rejoin") && !does(v, n, "rns"));
-    f.plan = 1; /* on a heading */
-    a.want_kt = 210;
-    n = sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS);
-    T_EQ_INT(does(v, n, "rejoin"), SCT_FIRST + 1);
-    T_ASSERT(does(v, n, "asfiled"));
-    T_ASSERT(does(v, n, "rns"));
-    f.along = 1; /* on its arrival */
-    memcpy(f.star, "LUMI2R", 7);
-    memcpy(f.next, "DB501", 6);
-    n = sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS);
-    T_ASSERT(does(v, n, "dvia") == SCT_PLAIN + 1 && does(v, n, "cfix db501") == SCT_ASK + 1 && does(v, n, "hfix db501") && !does(v, n, "rejoin"));
-    f.via = 1;
-    memcpy(f.app, "R28LZ", 6);
-    n = sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS);
-    T_ASSERT(does(v, n, "dvia") == SCT_ON + 1 && does(v, n, "app") == SCT_FIRST + 1 && !does(v, n, "app "));
-    T_ASSERT(strstr(v[0].label, "RNAV Z 28L") != NULL);
-    f.cleared = 1;
-    n = sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS);
-    T_ASSERT(does(v, n, "capp") && does(v, n, "missed") && does(v, n, "circle ") && !does(v, n, "app"));
-    f.holding = 1;
-    n = sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS);
-    T_ASSERT(does(v, n, "xhold") == SCT_FIRST + 1 && does(v, n, "efc ") && !does(v, n, "hhere"));
-    for (bits = 0; bits < 256u; bits++) { /* all of them are commands, and there is room */
-        f.plan = bits & 1u;
-        f.along = (bits >> 1) & 1;
-        f.holding = (bits >> 2) & 1;
-        f.via = (bits >> 3) & 1;
-        f.cleared = (bits >> 4) & 1;
-        f.sid[0] = bits & 32u ? 'A' : '\0';
-        f.star[0] = bits & 64u ? 'L' : '\0';
-        f.app[0] = bits & 128u ? 'I' : '\0';
-        n = sct_nav_actions(&a, &f, "28L", v, SCT_ACTIONS);
-        T_ASSERT(n > 0 && n < SCT_ACTIONS);
-        for (i = 0; i < n; i++)
-            T_ASSERT(v[i].label[0] != '\0' && sbx_cmd_find(v[i].line, strcspn(v[i].line, " ")) != NULL);
+    sbx_apt a;
+    sbxc_view v;
+    v2_sbx_aircraft one;
+    sct_names x = {0};
+    sct_hint h;
+    if (apt_read(&a) != 0) {
+        T_ASSERT(0);
+        return;
     }
+    memset(&v, 0, sizeof v);
+    ac(&one, 1, "EIN12A", SBX_ST_PARKED);
+    v.ac = &one;
+    v.nac = 1;
+    x.apt = &a;
+    x.v = &v;
+    x.mine = "EIN12A";
+    hint_at("push ", &x, &h);
+    T_ASSERT(offers(&h, "facing ") && offers(&h, "pull forward ") && !offers(&h, "hs "));
+    hint_at("push f", &x, &h);
+    T_ASSERT(offers(&h, "f1 ") && offers(&h, "facing ") && !offers(&h, "28l "));
+    hint_at("push f1 e", &x, &h); /* and on, over the next one */
+    T_ASSERT(offers(&h, "e1 "));
+    hint_at("push f1 facing ", &x, &h);
+    T_ASSERT(offers(&h, "east ") && offers(&h, "northwest ") && !offers(&h, "f1 "));
+    hint_at("push f1 facing nor", &x, &h);
+    T_EQ_INT(h.n, 3);
+    hint_at("push f1 facing east pull forward ", &x, &h);
+    T_ASSERT(offers(&h, "abeam ") && offers(&h, "f1 ") && !offers(&h, "east "));
+    hint_at("push f1 facing east pull forward @40", &x, &h);
+    T_ASSERT(offers(&h, "@401r ") && !offers(&h, "f1 "));
+    hint_at("taxi ", &x, &h);
+    T_ASSERT(h.n > 0 && !offers(&h, "facing ") && !offers(&h, "pull forward "));
+    sbx_apt_free(&a);
 }
 
 static void test_split(void)
@@ -536,14 +612,15 @@ void suite_gui_sbxctl(void)
     test_title();
     T_CASE("sbxctl: list");
     test_list();
+    test_waiting();
+    test_situation();
     T_CASE("sbxctl: actions");
-    test_actions();
     T_CASE("sbxctl: completion");
     test_complete();
+    test_other();
     test_exits();
+    test_push_words();
     test_complete_nav();
-    T_CASE("sbxctl: actions with navigation data");
-    test_nav_actions();
     T_CASE("sbxctl: lines");
     test_split();
     T_CASE("sbxctl: any line");

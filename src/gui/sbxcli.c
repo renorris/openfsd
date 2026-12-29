@@ -1876,6 +1876,7 @@ int sbxcli_run(int n, char **a)
     static cli c; /* large */
     int rc;
     memset(&c, 0, sizeof c);
+    c.list.by = SCT_BY_SITUATION; /* who waits on top: a terminal has room for some of them */
     c.doing = -1;
     buf_init(&c.in, 1u << 16);
     buf_init(&c.last_session, 1u << 20);

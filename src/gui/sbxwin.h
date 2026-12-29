@@ -47,6 +47,7 @@ typedef struct {
     sbw *w;
     struct nk_context *ctx;
     struct nk_rect area; /* the tab's part of the window */
+    struct nk_rect row;  /* and what is free in the row at the top, right of the tabs: it can draw there */
     const gui_fonts *f;
     float scale;         /* pixels per unit */
     double now;          /* seconds, only goes forward */
@@ -91,6 +92,8 @@ typedef struct {
     /* A file or folder was dropped on the window, whatever is in front: 1: it is for this tab, which goes to the front.
      * 0: it is opened by what is in it. May be NULL. */
     int (*drop)(void *t, const char *path);
+    /* 1: it has the window down to its lower edge, without the status line, and shows itself what was said (sbw_said). */
+    int bare;
 } sbw_tab;
 
 extern const sbw_tab sbx_tab_control, sbx_tab_scenario, sbx_tab_airport;
@@ -111,6 +114,10 @@ int sbw_focused(const sbw *w); /* which field has it, 0 none */
 /* The status line: errors stay until something else is said or 20 s have gone. */
 enum { SBW_NOTE = 0, SBW_GOOD, SBW_WARN, SBW_ERROR };
 void sbw_say(sbw *w, int level, const char *text);
+/* For a tab without that line: what it would have now, and *level; NULL: nothing. And it was seen. */
+const char *sbw_said(sbw *w, int *level);
+void sbw_unsay(sbw *w);
+void sbw_help(sbw *w); /* as F1 */
 
 /* The file dialog. One question or dialog at a time: a second one while one is
  * open is answered with "cancelled" at once. */

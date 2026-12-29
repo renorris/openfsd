@@ -301,6 +301,57 @@ static void test_labels(void)
     sbv_placer_free(&p);
 }
 
+/* One that says more while the mouse is on it: where it is, and with less in it rather than somewhere else. */
+static void more(sbv_label *l, float x, float y)
+{
+    int i;
+    label(l, 5, 1, x, y);
+    l->stays = 1;
+    l->nless = 1;
+    l->less[0].w = l->w;
+    l->less[0].h = l->h;
+    for (i = 0; i < l->nplace; i++) {
+        l->less[0].place[i].x = l->place[i].x;
+        l->less[0].place[i].y = l->place[i].y;
+    }
+    l->h = 2.0f * l->h;
+}
+
+static void test_stays(void)
+{
+    sbv_placer p;
+    sbv_label l[2];
+    sbv_rect view = {0, 0, 1000, 800}, keep = {300, 319, 100, 20};
+    int k;
+    sbv_placer_init(&p);
+    label(&l[0], 5, 1, 300, 300);
+    label(&l[1], 6, 9, 300, 300);
+    sbv_place(&p, l, 2, view, NULL, 0);
+    label(&l[1], 6, 9, 600, 300);
+    k = l[0].slot;
+    T_ASSERT(k > 0);
+    more(&l[0], 300, 300);
+    sbv_place(&p, l, 1, view, NULL, 0); /* there is room */
+    T_ASSERT(l[0].slot == k && l[0].size == 0);
+    label(&l[0], 7, 1, 300, 300);
+    l[0].place[0].y = l[0].place[2].y;
+    l[0].nplace = 1;
+    sbv_place(&p, l, 1, view, NULL, 0);
+    T_EQ_INT(l[0].slot, 0);
+    for (k = 0; k < 3; k++) { /* and there is none below it: frame after frame the same */
+        more(&l[0], 300, 300);
+        l[0].key = 7;
+        l[0].place[0].y = l[0].less[0].place[0].y = l[0].place[2].y;
+        sbv_place(&p, l, 1, view, &keep, 1);
+        T_ASSERT(l[0].slot == 0 && l[0].size == 1);
+    }
+    label(&l[0], 7, 1, 300, 300); /* the mouse is somewhere else: it is still there */
+    l[0].place[0].y = l[0].place[2].y;
+    sbv_place(&p, l, 1, view, &keep, 1);
+    T_ASSERT(l[0].slot == 0 && l[0].size == 0);
+    sbv_placer_free(&p);
+}
+
 /* A label that stays where it is: over what is there, and the others go around it. */
 static void test_fixed(void)
 {
@@ -413,6 +464,36 @@ static void test_beside_lines(void)
     beside_lines(240.0, 1);
 }
 
+/* The only place is on the line of a flight: a label that would rather be beside it is there all the same, frame after
+ * frame, and goes beside it as soon as there is room. */
+static void test_rather(void)
+{
+    sbv_placer p;
+    sbv_label l[2];
+    sbv_rect view = {0, 0, 400, 300}, keep[3];
+    int i, k;
+    sbv_placer_init(&p);
+    for (i = 0; i < 6; i++) {
+        size_t nkeep = 0;
+        for (k = 0; k < 2; k++) {
+            label(&l[k], (uint64_t)k + 1u, 10, 100.0f + 200.0f * (float)k, 120);
+            l[k].lines = k == 0 ? SBV_LINES_RATHER : SBV_LINES_NEVER;
+            if (i < 3) { /* all its other places are taken */
+                sbv_rect r = {l[k].place[1].x, l[k].place[1].y, l[k].w, l[k].h};
+                l[k].nplace = 2;
+                keep[nkeep++] = r;
+            }
+        }
+        T_EQ_INT(sbv_lines_begin(&p, view, 0, 0), 0);
+        for (k = 0; k < 2; k++)
+            sbv_lines_add(&p, l[k].place[0].x - 5.0, l[k].place[0].y + 6.0, l[k].place[0].x + 45.0, l[k].place[0].y + 6.0, 1.0, 1);
+        sbv_place(&p, l, 2, view, keep, nkeep);
+        T_EQ_INT(l[0].slot > 0, i >= 3);
+        T_ASSERT(i < 3 ? l[0].slot == 0 && l[1].slot < 0 : l[1].slot > 0);
+    }
+    sbv_placer_free(&p);
+}
+
 static void test_bands(void)
 {
     sbv_rect r = {100, 100, 40, 12};
@@ -438,9 +519,11 @@ void suite_gui_sbxview(void)
     T_CASE("sbxview: labels");
     test_labels();
     T_CASE("sbxview: a label that stays");
+    test_stays();
     test_fixed();
     T_CASE("sbxview: names beside lines");
     test_beside_lines();
+    test_rather();
     T_CASE("sbxview: bands");
     test_bands();
 }

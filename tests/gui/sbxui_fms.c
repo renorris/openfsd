@@ -185,11 +185,24 @@ static void add(const char *line)
 
 static void say(const char *line)
 {
-    ctl_write(tab(), "");
-    bn_frames(2);
-    bn_type(line);
-    bn_key(NK_KEY_ENTER);
+    if (tab()->desk != DESK_SHUT) /* a page has no command line */
+        ctl_say(tab(), 0, line);
+    else {
+        ctl_write(tab(), "");
+        bn_frames(2);
+        bn_type(line);
+        bn_key(NK_KEY_ENTER);
+    }
     bn_wait(1.5);
+}
+
+/* The mouse goes to the which-th place with this name; its row then has what can be done with it. */
+static void on_row(const char *name, int which)
+{
+    bn_text x;
+    CHECK(bn_find(name, 1, which, &x));
+    bn_move(x.r.x + 6.0f, x.r.y + 6.0f);
+    bn_frames(2);
 }
 
 /* From no data to a session that flies by it, with the window's own import; then all of it is taken away again. */
@@ -204,12 +217,15 @@ static void pages(void)
     session(1.0);
     bn_net(SBW_ONLINE, NULL);
     bn_wait(1.0);
-    /* the panel says what is missing, and leads to the page */
+    /* the map's button for the layers says what is missing, and leads to the page */
+    CHECK(!bn_says(bn_fill(T(gui_sweatbox_navdata_offer), "XXDB")));
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+    bn_frames(3);
     CHECK(bn_says(bn_fill(T(gui_sweatbox_navdata_offer), "XXDB")));
     clean("offer");
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_navdata_offer_page))));
     bn_frames(3);
-    CHECK(tab()->desk == DESK_NAVDATA && bn_says(bn_fill(T(gui_sweatbox_navdata_session_none), "XXDB")));
+    CHECK(tab()->desk == DESK_NAVDATA && !tab()->nav->layers_open && bn_says(bn_fill(T(gui_sweatbox_navdata_session_none), "XXDB")));
     /* something that is no navigation data: the reason, and nothing is sent */
     sbw_drop(bn_w, "tests/fixtures/sweatbox/nav/gen.py");
     import_done();
@@ -227,15 +243,18 @@ static void pages(void)
     CHECK(bn_says(T(gui_sweatbox_navdata_private)) && bn_says(bn_fill(T(gui_sweatbox_navdata_done), "XXDB 2601")));
     CHECK(tab()->nav->from == NAV_OWN && tab()->nav->set != NULL);
     CHECK(strcmp(sbw_conf(bn_w, "navdata.source"), XPLANE) == 0);
-    CHECK(!bn_sees(T(gui_sweatbox_navdata_share))); /* X-Plane's: not to be passed on */
+    on_row("XXDB 2601", 1);
+    CHECK(bn_sees(T(gui_sweatbox_desk_delete)) && !bn_sees(bn_ask(T(gui_sweatbox_navdata_share)))); /* X-Plane's: not to be passed on */
     clean("imported");
-    /* off, and on again with one click, without another upload: from the list and from the panel */
+    /* off, and on again with one click, without another upload: from the list and on the map */
     CHECK(bn_click_on(T(gui_sweatbox_navdata_off)));
     bn_wait(0.5);
     CHECK(strcmp(desk_last(), "navdata off") == 0 && s->navdata[0] == '\0');
     bn_chord(GK_ESC, 0);
     bn_wait(0.5);
     CHECK(tab()->desk == DESK_SHUT);
+    CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
+    bn_frames(3);
     clean("offer-kept");
     CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_offer_kept), "XXDB 2601")));
     bn_wait(0.5);
@@ -246,12 +265,14 @@ static void pages(void)
     CHECK(owner_only(file) && nvk_count(tab()->nav->keep) == 1);
     tab()->desk = DESK_NAVDATA;
     bn_frames(3);
+    on_row("XXDB 2601", 0);
     CHECK(bn_click_on(T(gui_sweatbox_navdata_remove)));
     bn_wait(0.5);
     clean("remove");
     CHECK(bn_click_on(T(gui_sweatbox_navdata_remove)));
     bn_wait(0.5);
     CHECK(nvk_count(tab()->nav->keep) == 0 && tab()->nav->from == NAV_SERVER);
+    on_row("XXDB 2601", 0);
     CHECK(bn_click_on(T(gui_sweatbox_desk_delete)));
     bn_wait(0.5);
     CHECK(bn_click_on(T(gui_sweatbox_desk_remove_yes)));
@@ -263,6 +284,7 @@ static void pages(void)
     CHECK(bn_click_on(bn_fill(T(gui_sweatbox_navdata_import), "XXDB")));
     import_done();
     bn_wait(1.0);
+    on_row("XXDB 2601", 1);
     clean("arinc");
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_navdata_share))));
     bn_frames(3);
@@ -322,13 +344,16 @@ static void pages(void)
     bn_move(600.0f, 500.0f);
     bn_wheel(-20.0f); /* to the page's end */
     bn_wait(0.3);
-    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 3 && bn_count(bn_ask(T(gui_sweatbox_navdata_share))) == 1 && !bn_says(T(gui_sweatbox_navdata_unshare)) &&
-          bn_count(T(gui_sweatbox_desk_use)) == 0);
+    /* each row says what can be done with it while the mouse is there: the user's own is the second (below the kept one) */
+    CHECK(bn_count("XXDB 2601") == 3 && bn_count("XXNB 2601") == 1 && !bn_says(T(gui_sweatbox_navdata_unshare)) && bn_count(T(gui_sweatbox_desk_use)) == 0);
+    on_row("XXDB 2601", 1);
+    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1 && bn_count(bn_ask(T(gui_sweatbox_navdata_share))) == 1);
+    on_row("XXDB 2601", 2);
+    CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1 && bn_count(bn_ask(T(gui_sweatbox_navdata_share))) == 0 && bn_count(T(gui_sweatbox_navdata_unshare)) == 0);
     clean("administrator");
     for (i = 0; i < 2; i++) {
-        bn_text x;
-        CHECK(bn_find(T(gui_sweatbox_desk_delete), 1, i + 1, &x));
-        bn_click(x.r.x + 3.0f, x.r.y + 3.0f);
+        on_row(i == 0 ? "XXDB 2601" : "XXNB 2601", i == 0 ? 2 : 0);
+        CHECK(bn_click_on(T(gui_sweatbox_desk_delete)));
         bn_wait(0.5);
         CHECK(bn_says(bn_fill(T(gui_sweatbox_navdata_delete_other), i == 0 ? "XXDB 2601" : "XXNB 2601", "SBX2")));
         if (i == 0)
@@ -341,6 +366,8 @@ static void pages(void)
     desk_file[desk_files - 1].mine = desk_file[desk_files - 2].mine = 0;
     desk_tell();
     bn_wait(1.0);
+    CHECK(bn_count("XXDB 2601") == 2 && bn_count("XXNB 2601") == 0);
+    on_row("XXDB 2601", 1);
     CHECK(bn_count(T(gui_sweatbox_desk_delete)) == 1);
     /* somebody who only watches: it is made for this computer, and that is what the page says */
     desk_session[0].mine = 0;
@@ -457,7 +484,6 @@ static void arrival(void)
     add("add i l j LUMIX 8000 A320");
     gw_copy(cs, sizeof cs, desk_ac[0].callsign);
     pick(cs);
-    CHECK(bn_click_on(T(gui_sweatbox_plan_view_plan)));
     fit_all();
     away();
     CHECK(bn_says(T(gui_sweatbox_plan_none)) && !bn_sees("DB501")); /* nothing that was not asked for */
@@ -513,22 +539,18 @@ static void arrival(void)
     bn_frames(3);
     CHECK(n->leg_open == 0);
     tab()->side_y = 0;
-    /* off its plan: the way back is offered above both views, and seen before it is given */
-    CHECK(!bn_sees(T(gui_sweatbox_plan_on_course)));
+    /* off its plan: the way back is offered, and seen before it is given */
+    CHECK(!bn_sees(T(gui_sweatbox_action_rejoin)));
     say("fh 150");
     away();
-    CHECK(desk_ac[0].lnav == 0 && bn_says(T(gui_sweatbox_plan_on_heading)) && bn_sees(T(gui_sweatbox_plan_on_course)));
+    CHECK(desk_ac[0].lnav == 0 && bn_says(T(gui_sweatbox_plan_on_heading)) && bn_sees(T(gui_sweatbox_action_rejoin)));
     clean("off");
-    CHECK(bn_click_on(T(gui_sweatbox_plan_view_instructions)));
-    bn_frames(3);
-    CHECK(bn_sees(T(gui_sweatbox_plan_on_course)));
-    hover_text(T(gui_sweatbox_plan_on_course));
+    hover_text(T(gui_sweatbox_action_rejoin));
     CHECK(strcmp(n->try_line, "rejoin") == 0 && n->try_is == 1);
     clean("back");
-    CHECK(bn_click_on(T(gui_sweatbox_plan_on_course)));
+    CHECK(bn_click_on(T(gui_sweatbox_action_rejoin)));
     bn_wait(1.5);
-    CHECK(sent_like("*: rejoin") && desk_ac[0].lnav == 1 && !bn_sees(T(gui_sweatbox_plan_on_course)));
-    CHECK(bn_click_on(T(gui_sweatbox_plan_view_plan)));
+    CHECK(sent_like("*: rejoin") && desk_ac[0].lnav == 1 && !bn_sees(T(gui_sweatbox_action_rejoin)));
     away();
 }
 
@@ -547,7 +569,6 @@ static void around(void)
     n = tab()->nav;
     add("add i l j NOLDA 3000 A320");
     pick(desk_ac[0].callsign);
-    tab()->nav->plan = 1;
     say("app i28l nolda");
     bn_wait(1.0);
     f = sbxc_fms(sbw_box(bn_w), tab()->sel);
@@ -571,7 +592,7 @@ static void around(void)
     /* closed by hand it stays closed */
     CHECK(bn_click_on(T(gui_sweatbox_plan_missed)));
     bn_wait(0.5);
-    CHECK((n->folded & (1ull << 63)) == 0 && n->folded != 0);
+    CHECK(n->missed_shut);
     clean("missed-closed");
     bn_close();
 }
@@ -593,17 +614,16 @@ static void finals(void)
     n = tab()->nav;
     add("add i l j NOLDA 3000 A320");
     pick(desk_ac[0].callsign);
-    n->plan = 1;
     say("app i28l nolda");
     for (k = 0; k < 40 && desk_ac[0].st != SBX_ST_FINAL; k++)
         say("skip 15");
     away();
     CHECK(desk_ac[0].st == SBX_ST_FINAL && desk_ac[0].lnav == 0 && !desk_ac[0].on_ground);
-    CHECK(bn_says(T(gui_sweatbox_plan_on_plan)) && !bn_says(T(gui_sweatbox_plan_on_heading)) && !bn_sees(T(gui_sweatbox_plan_on_course)));
+    CHECK(bn_says(T(gui_sweatbox_plan_on_plan)) && !bn_says(T(gui_sweatbox_plan_on_heading)) && !bn_sees(T(gui_sweatbox_action_rejoin)));
     clean("final");
     say("fh 180"); /* and taken off it again */
     away();
-    CHECK(bn_says(T(gui_sweatbox_plan_on_heading)) && bn_sees(T(gui_sweatbox_plan_on_course)));
+    CHECK(bn_says(T(gui_sweatbox_plan_on_heading)) && bn_sees(T(gui_sweatbox_action_rejoin)));
     say("del");
     bn_wait(1.0);
     for (k = 0; k < 3; k++) {
@@ -673,7 +693,7 @@ static void clicks(void)
     CHECK(bn_sees(T(gui_sweatbox_navigation_hold)));
     clean("hold");
     /* a button that wants a fix: a click puts it into the line, a second one sends it; the map alone does nothing */
-    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_direct))));
+    CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_direct)))); shot("dbg-direct");
     bn_frames(3);
     CHECK(strcmp(tab()->line, "dct ") == 0 && ctl_nav_mode(tab()) == NAV_MODE_FIX && bn_says(T(gui_sweatbox_navigation_banner_fix)));
     sent = desk_sent();
@@ -741,7 +761,7 @@ static void clicks(void)
         CHECK(n->now.over == end && bn_says(T(gui_sweatbox_plan_over)) && !bn_says(T(gui_sweatbox_plan_gap)));
         for (i = 0; f != NULL && i < f->nleg; i++) /* the map has only what it will do */
             CHECK(i < end || n->now.end[i] < 0.0);
-        CHECK(bn_says(T(gui_sweatbox_plan_on_course))); /* and that is the way back to the rest */
+        CHECK(bn_says(T(gui_sweatbox_action_rejoin))); /* and that is the way back to the rest */
     }
 }
 
@@ -829,7 +849,7 @@ static void gliding(void)
         double nm;
         unsigned layers;
         int follow;
-    } G[] = {{"still", 70.0, 0, 0}, {"still, with layers", 70.0, 15u, 0}, {"followed", 40.0, 0, 1}, {"followed, with layers", 40.0, 15u, 1}};
+    } G[] = {{"still", 70.0, 0, 0}, {"still, with layers", 70.0, 15u, 0}, {"followed", 60.0, 0, 1}, {"followed, with layers", 60.0, 15u, 1}};
     size_t i;
     bn_open(1360, 800, 1.0f, "");
     session(1.0);
@@ -838,7 +858,6 @@ static void gliding(void)
     world(0);
     add("add i l j LUMIX 8000 A320");
     pick(desk_ac[0].callsign);
-    tab()->nav->plan = 1;
     say("star lumi2r 28l");
     say("expect i28l nolda");
     bn_wait(1.0);
@@ -915,25 +934,28 @@ static void unmeant(void)
     add("add i l j LUMIX 11000 A320");
     pick(desk_ac[0].callsign);
     n = tab()->nav;
-    n->plan = 1;
     say("star lumi2r.lumix 28l");
-    for (i = 0; i < 12; i++) { /* wherever the button is: with more or fewer above it */
-        n->more = i & 1;
-        n->folded = 0;
+    for (i = 0; i < 12; i++) { /* wherever the button is: with more or fewer above it, and with the speed in its words */
+        char z[80];
+        gw_copy(tab()->spd, sizeof tab()->spd, i & 1 ? "210" : "");
+        n->missed_shut = 0;
         n->pick = PICK_APPROACH;
         n->pick_clear = 1;
         n->pick_open = 1; /* the first in the list */
         gw_copy(n->pick_apt, sizeof n->pick_apt, "XXDB");
         gw_copy(n->pick_rwy, sizeof n->pick_rwy, i & 2 ? "28R" : "28L");
         away();
-        CHECK(bn_find(T(gui_sweatbox_plan_vectors), 1, 0, &x));
+        snprintf(z, sizeof z, "%s", bn_fill(T(gui_sweatbox_action_cleared_with), bn_fill(T(gui_sweatbox_action_say_s), "210"), i & 2 ? "ILS 28R" : "ILS 28L"));
+        CHECK(bn_find(i & 1 ? z : T(gui_sweatbox_plan_vectors), 1, 0, &x));
         at.x = x.r.x + 3.0f + 10.0f * (float)(i / 4);
         at.y = x.r.y + 4.0f;
         sent = desk_sent();
         twice_at(at);
-        CHECK(desk_sent() == sent + 1 && sent_like(i & 2 ? "*: app i28r vectors" : "*: app i28l vectors"));
+        CHECK(desk_sent() == sent + 1 + (i & 1) && tab()->spd[0] == '\0' && strstr(desk_line(sent), i & 2 ? ": app i28r vectors" : ": app i28l vectors") != NULL);
+        CHECK(!(i & 1) || sent_like("*: spd 210"));
     }
     /* a double click on a fix sends the line that the first click made; not one that was typed afterwards */
+    tab()->spd[0] = '\0'; /* it would be said together with this */
     away();
     fit_all();
     CHECK(bn_click_on(bn_ask(T(gui_sweatbox_action_direct))));
@@ -958,7 +980,9 @@ static void unmeant(void)
     ctl_write(tab(), "");
     /* on its way to the first point of its plan: so far it is from there, not from nowhere */
     add("add i l j -300 60 11000 A320");
+    n->pick_clear = 1;
     pick(desk_ac[1].callsign);
+    CHECK(!n->pick_clear); /* "Clear for it" was chosen for the one before: a click for this one only says what to expect */
     say("star lumi2r.lumix 28l");
     bn_wait(1.5);
     CHECK(ctl_sel(tab()) != NULL && ctl_sel(tab())->next_nm10 > 100);
@@ -988,11 +1012,11 @@ static void unmeant(void)
     pick(desk_ac[2].callsign);
     ctl_write(tab(), "dct ");
     away();
-    CHECK(bn_says(T(gui_sweatbox_navigation_banner_type)));
+    CHECK(bn_says(T(gui_sweatbox_navigation_banner_type)) && bn_says(T(gui_sweatbox_navigation_banner_type_why)));
     clean("banner-type");
     CHECK(desk_navdata("", 0) == 0);
     bn_wait(1.0);
-    CHECK(bn_says(T(gui_sweatbox_navigation_banner_none)));
+    CHECK(bn_says(T(gui_sweatbox_navigation_banner_none)) && bn_says(T(gui_sweatbox_navigation_banner_none_why)));
     clean("banner-none");
     bn_close();
 }
@@ -1012,8 +1036,7 @@ static void sizes(void)
         world(0);
         add("add i l j TEVKA 9000 A320");
         pick(desk_ac[0].callsign);
-        tab()->nav->plan = 1;
-        tab()->nav->layers = 15u;
+            tab()->nav->layers = 15u;
         say("star lumi2r.tevka 10l");
         say("app i10l");
         look("XDB", 80.0);
@@ -1026,6 +1049,10 @@ static void sizes(void)
         bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
         bn_frames(3);
         CHECK(tab()->nav->pick == PICK_APPROACH); /* with the button that people press */
+        away();
+        CHECK(bn_sees("28R") && bn_sees("ILS 10L")); /* there is room for the list, however low the window is */
+        snprintf(name, sizeof name, "size-%d-list", S[i].w);
+        clean(name);
         CHECK(bn_click_on(T(gui_sweatbox_navigation_layers)));
         away();
         CHECK(tab()->nav->layers_open && bn_sees(bn_fill(T(gui_sweatbox_navdata_cycle), tab()->nav->about.cycle)));
@@ -1060,7 +1087,6 @@ static void for_the_manual(void)
     /* an arrival on its way: LUMI2R, with the ILS to come */
     add("add i l j LUMIX 11000 A320");
     pick(desk_ac[0].callsign);
-    tab()->nav->plan = 1;
     bn_frames(3);
     say("star lumi2r.lumix 28l");
     say("skip 420");

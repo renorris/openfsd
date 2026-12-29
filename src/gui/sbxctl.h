@@ -26,18 +26,28 @@ void sct_session_title(char *out, size_t cap, const char *name, const char *icao
 
 /* ---- the list ------------------------------------------------------------------------- */
 
-/* Does it wait for the instructor? 2: it does nothing until told (holding
- * short, clear of the runway, lined up, stopped until `go`); 1: it was told to
- * hold, or stands behind another; 0: it is on its way. */
+/* Does it wait? V2_SBX_WAITS_*, as the simulation says it: 2: for the
+ * instructor, it does nothing until told; 1: behind another (its `behind`); 3:
+ * it was told to hold; 0: it is on its way, or parked. Of an older server,
+ * which does not say it, what can be seen from its state. */
 int sct_waits(const v2_sbx_aircraft *a);
+/* For how long, in seconds, when the session's clock (v2_sbx_session) is at elapsed_s; -1: it does not wait, or the
+ * server does not say since when. */
+int sct_waited(const v2_sbx_aircraft *a, uint32_t elapsed_s);
 
-enum { SCT_BY_CALLSIGN = 0, SCT_BY_TYPE, SCT_BY_RULES, SCT_BY_STATUS, SCT_BY_TODO, SCT_BY_ALT, SCT_BY_SPEED, SCT_BY_HEADING,
-       SCT_BY_SQUAWK, SCT_BY_WAITS, SCT_BY_COUNT };
+/* Its situation: the groups of the list. NEW: rows that came while the list was held, under everything else. */
+enum { SCT_WAITING = 0, SCT_MOVING, SCT_PARKED, SCT_NEW, SCT_GROUPS };
+int sct_group(const v2_sbx_aircraft *a);
+
+/* SITUATION: by group; who waits by how long, the longest first; the others by callsign. */
+enum { SCT_BY_CALLSIGN = 0, SCT_BY_SITUATION, SCT_BY_ALT, SCT_BY_SPEED, SCT_BY_TYPE, SCT_BY_COUNT };
 
 typedef struct {
     v2_sbx_aircraft ac;  /* as it was last */
+    int group;           /* where it stands: SCT_WAITING.. as it was when the list was sorted */
     int gone;            /* not there any more; still shown because the list is held */
     int out;             /* does not match the filter any more; the same */
+    float h;             /* for who draws it: 0 in a list sorted anew */
 } sct_row;
 
 typedef struct {
@@ -60,41 +70,28 @@ int sct_list_find(const sct_list *l, uint64_t session); /* its row, or -1 */
  * "ground" and "air" are words too. */
 int sct_match(const v2_sbx_aircraft *a, const char *filter);
 
-/* ---- what can be done with an aircraft now ------------------------------------------------ */
+/* ---- what can be done with an aircraft now: sbxact.h -------------------------------------- */
 
+/* How a button looks. */
 enum { SCT_PLAIN = 0,
        SCT_FIRST,   /* what it most likely waits for */
        SCT_ASK,     /* the line needs more: into the command line, the cursor at its end */
        SCT_ON       /* it is doing that already */ };
-typedef struct {
-    char label[64];  /* "Line up" */
-    char line[40];   /* "pos" */
-    int kind;
-} sct_action;
-#define SCT_ACTIONS 16
-/* rw: the runway chosen for joining a pattern, "" none. Never more than cap. */
-size_t sct_actions(const v2_sbx_aircraft *a, const char *rw, sct_action *out, size_t cap);
-/* How it flies by navigation data, of what the server says about the aircraft. All 0 and "": it does not. */
-typedef struct {
-    int data;            /* the session has navigation data */
-    int plan;            /* it has a flight plan to fly by */
-    int along;           /* it follows that now: 0 it flies a heading */
-    int holding;         /* it is in a hold */
-    int via;             /* it climbs or descends with the altitudes of its procedure */
-    int cleared;         /* for its approach */
-    char next[12];       /* the fix it flies to */
-    char sid[8], star[8], app[8]; /* parts of its plan that are still ahead: "LUMI2R", "I28L" */
-} sct_flight;
-/* What there is to tell it about that, the likeliest first; beside sct_actions. rw: the runway chosen, "" none. */
-size_t sct_nav_actions(const v2_sbx_aircraft *a, const sct_flight *f, const char *rw, sct_action *out, size_t cap);
-/* The four ways to end an approach, while it makes sense to say (0: it does not). */
-size_t sct_landings(const v2_sbx_aircraft *a, sct_action out[4]);
 /* Is it flying, with headings, altitudes and speeds to be told? */
 int sct_flies(const v2_sbx_aircraft *a);
 
 /* Does this surface of the airport meet the runway of that name (either end; "" any runway)? For the taxiways that `exit`
  * can name. Which of them an aircraft can take is for the server to say. */
 int sct_meets(const sbx_apt *apt, size_t surface, const char *rw);
+/* The ways off its runway that an aircraft can still take which lands, or rolls along it: `exit` takes all of these. One that it can
+ * only just take may be missing. In no order. */
+typedef struct {
+    size_t surface;      /* the taxiway, */
+    int side;            /* to the left (-1) or right of the runway, */
+    int both;            /* and there is one of the same name on the other side: `exit` has to say which */
+    sbx_pt at;           /* just off the runway */
+} sct_exit;
+size_t sct_exits(const sbx_apt *apt, const v2_sbx_aircraft *a, sct_exit *out, size_t cap);
 
 /* Who taxies, and where a way for it begins that is told now, as the simulation takes a `taxi`: where it is; where it will be
  * once it has been pushed back; and after a landing where it will be clear of the runway, once it has chosen its way off that or
@@ -134,6 +131,20 @@ typedef struct {
 void sct_complete(const char *line, size_t cursor, const sct_names *names, sct_hint *out);
 /* Put an offer in: the new cursor, or 0 when it does not fit. */
 size_t sct_take(char *line, size_t cap, const sct_hint *h, size_t i);
+
+/* Where a line names another aircraft, or ends where its callsign belongs: "giveway EIN123", "follow EIN123",
+ * "visual 28l behind EIN123". */
+enum { SCT_NO_OTHER = 0, SCT_GIVES_WAY, SCT_FOLLOWS, SCT_BEHIND };
+typedef struct {
+    int what;            /* SCT_* */
+    size_t at, n;        /* the callsign, bytes of the line; n == 0: not there yet */
+    size_t way;          /* where `taxi` or `push` begins behind it ("giveway ein123 taxi b"), 0: there is none */
+} sct_other;
+void sct_names_other(const char *line, sct_other *out);
+/* The aircraft that is meant by it, as the simulation takes it: a part of a callsign too that only one has, but for `visual`. NULL: none. */
+const v2_sbx_aircraft *sct_other_of(const sbxc_view *v, const char *line, const sct_other *o);
+/* Where the taxi route or push back of a line begins: 0, or behind the aircraft that goes first. */
+size_t sct_way_at(const char *line);
 
 /* One command out of a line, ready to be sent: 1, 0 at the end, -1 with a reason
  * in err. *at begins as the line; `to` as the aircraft selected ("" none) and is

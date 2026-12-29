@@ -10,6 +10,9 @@
  * What is sent is what is drawn: each command is planned as the server will plan it (sbx_route_plan), and where that goes
  * another way than the one drawn, it gets more names or points, until it does not.
  *
+ * A push back is put together in the same way: it goes over the places tail first, "push b f 53.42134/-6.27011", and at its end
+ * the nose points as it came there, or to the other side: "... facing 095". Then the tug pulls it forward at the end.
+ *
  * PURE: no I/O, no clocks. */
 #ifndef OPENFSD_GUI_SBXROUTE_H
 #define OPENFSD_GUI_SBXROUTE_H
@@ -35,12 +38,13 @@ typedef struct {
     sbx_pt ahead;               /* rolls: the drawn way begins here, where it is slow enough to turn off */
     sbx_route_ac then;          /* rolls: too fast for the command, it leaves the runway by itself, and taxies from here. No type: it
                                  * does not */
+    int push;                   /* 1: a tug pushes it back. Only taxiways can be clicked then, and it holds short of nothing */
     sbx_route_ac latest;        /* a way off that it was not told already has to do from here too: on the runway, on final as far along
                                  * it as it can be then. No type: from ac */
 } sbr_who;
 /* What of a command is planned from where the way begins: all but the exit, when the way begins beyond that taxiway. */
 const char *sbr_path(const sbr_who *who, const char *path);
-/* The way of a command ("taxi" is not in path), as the simulation takes it. 0 (free it with sbx_route_free), or as sbx_route_plan. */
+/* The way of a command ("taxi" or "push" is not in path), as the simulation takes it. 0 (free it with sbx_route_free), or as sbx_route_plan. */
 int sbr_plan(const sbr *g, const sbr_who *who, const char *path, sbx_route *out, char *err, size_t cap);
 
 #define SBR_STEPS 24
@@ -69,7 +73,8 @@ void sbr_moved(const sbr *g, sbr_route *r, const sbr_who *who);
 typedef struct {
     const sbx_pt *pt;           /* all of it, from the aircraft */
     size_t npt, from;           /* what is new begins at pt[from] */
-    size_t back;                /* it is pushed back to pt[back] first (sbr_settle) */
+    size_t back;                /* it is pushed back to pt[back] first (sbr_settle; a push back: always) */
+    double nose;                /* a push back: where the nose points at its end, true */
     double ft;                  /* the length of that */
     double less_ft;             /* or it ends earlier than before: by so much */
     char names[96];             /* the taxiways of what is new that have a name, "F1 E1" */
@@ -91,7 +96,19 @@ enum { SBR_NO_WAY = -1,         /* there is no way there */
 /* The next place. One after a runway or stand takes its place. Where the way ends already nothing changes, and it is 0. */
 int sbr_click(const sbr *g, sbr_route *r, const sbr_place *to);
 int sbr_undo(const sbr *g, sbr_route *r);                              /* takes back the last thing done. -1: there is none */
+int sbr_can_undo(const sbr_route *r);
 int sbr_hold(const sbr *g, sbr_route *r, const char *name);            /* hold short of it, or not after all */
+
+/* A push back: which way it faces at the end. Is a click there about that? It is near the end of the way: before a place was
+ * clicked beside it on the taxiway, and later within reach_ft, on the aircraft as it is drawn there. SBR_POINT, a place that is on no
+ * taxiway: near the end, and clearly ahead of the nose or behind the tail. */
+int sbr_by_nose(const sbr *g, sbr_route *r, const sbr_place *to, double reach_ft);
+/* The nose points to the side where that place is. surface: the taxiway that was clicked, -1: none. 0, or as for a click.
+ * _try: the way it would be, all of it, and its heading at the end. */
+int sbr_nose_try(const sbr *g, sbr_route *r, sbx_pt toward, int surface, sbr_piece *out, int *heading);
+int sbr_nose(const sbr *g, sbr_route *r, sbx_pt toward, int surface);
+/* What the simulation says about the last way that could not be: in the user's language. "": nothing. */
+const char *sbr_why(const sbr_route *r);
 
 /* The places that were clicked: 1 and where, or 0: the way does not pass it any more. They can be moved. */
 int sbr_mark(const sbr *g, const sbr_route *r, int i, sbx_pt *at);

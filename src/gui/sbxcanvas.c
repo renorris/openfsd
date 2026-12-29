@@ -16,10 +16,12 @@
 #define RAD (PI / 180.0)
 #define CLICK_MOVE 4.0f   /* units a press may move and still be a click */
 #define TWICE_S 0.4
+#define GLIDE_S 0.35       /* so long the map takes to where it is sent */
 #define COAST_FT (950.0 * SBV_FT_PER_NM)
 #define RUNWAY_FT 150.0   /* widths of an airport that does not say */
 #define TAXIWAY_FT 75.0
 #define RUNWAY_PRIO 40
+#define HERE_PRIO 35      /* the name of what the mouse is on: always there */
 #define PLACE_PRIO 130    /* the airport seen from far away: before the names of fixes and navaids round it */
 #define SMALL_AIRPORT 200.0 /* units on the screen: only below it an airport shows its name for want of room */
 #define LOD_MARKS 0.045    /* edges and centre lines of runways, wide and narrow ones alike */
@@ -37,6 +39,14 @@
 #define LOD_STAND_NAME 0.07
 #define LOD_HOLD_NAME 0.11
 #define LOD_PAINT 0.22
+/* On a quiet map (SBC_SHOW_QUIET); the second one with SBC_SHOW_DETAIL. */
+static const double LOD_QUIET_STAND[2] = {0.24, 0.06};      /* a stand's line and outline, before that a dot */
+static const double LOD_QUIET_STAND_NAME[2] = {0.27, 0.12};
+static const double LOD_QUIET_HOLD_NAME[2] = {0.42, 0.24};
+#define SAME_NAME 260.0    /* units between two of the same name */
+#define NAME_STEP 300.0    /* feet between the places where a taxiway's name can be */
+#define CORRIDOR 90.0f     /* units before a runway's end where aircraft land and take off: its number is beside that */
+#define CORRIDOR_HALF 9.0f
 #define COAST_PPF 0.04      /* closer, the coastlines are too coarse to be right */
 
 static const struct nk_color C_SEA = {15, 18, 23, 255};
@@ -44,19 +54,21 @@ static const struct nk_color C_COAST = {58, 78, 100, 255};
 static const struct nk_color C_BORDER = {60, 60, 72, 255};
 static const struct nk_color C_APRON = {38, 43, 51, 255};
 static const struct nk_color C_TAXI = {50, 56, 66, 255};
-static const struct nk_color C_RUNWAY = {74, 80, 91, 255};
-static const struct nk_color C_PAINT = {205, 211, 220, 255};
-static const struct nk_color C_CENTRE = {150, 128, 52, 255};
-static const struct nk_color C_HOLD = {226, 178, 60, 255};
-static const struct nk_color C_STAND = {104, 122, 146, 255};
-static const struct nk_color C_STAND_NAME = {146, 160, 180, 255};
-static const struct nk_color C_TAXI_NAME = {238, 200, 84, 255};
 static const struct nk_color C_NAME_BACK = {20, 23, 29, 220};
-static const struct nk_color C_RUNWAY_NAME = {240, 243, 248, 255};
-static const struct nk_color C_RUNWAY_BACK = {150, 38, 44, 255};
+static const struct nk_color C_RUNWAY_NAME = {222, 228, 237, 255};
+static const struct nk_color C_RUNWAY_BACK = {24, 29, 37, 235};
 static const struct nk_color C_TAKEN = {196, 120, 74, 255};
 static const struct nk_color C_SELECTED = {86, 166, 255, 255};
 static const struct nk_color C_WRONG = {240, 92, 92, 255};
+
+/* An airport to work on, and one that is the ground under aircraft: nothing of it is as bright as they are, or as a route. */
+typedef struct {
+    struct nk_color runway, paint, centre, hold, stand, stand_name, taxi_name, taxi_back;
+} tones;
+static const tones TONES[2] = {{{74, 80, 91, 255}, {205, 211, 220, 255}, {150, 128, 52, 255}, {226, 178, 60, 255},
+                                {104, 122, 146, 255}, {146, 160, 180, 255}, {238, 200, 84, 255}, {20, 23, 29, 220}},
+                               {{62, 68, 78, 255}, {146, 153, 165, 255}, {98, 90, 60, 255}, {150, 134, 84, 255},
+                                {82, 95, 114, 255}, {124, 137, 156, 255}, {176, 160, 104, 255}, {38, 43, 51, 235}}};
 
 /* ---- what is kept --------------------------------------------------------------------- */
 
@@ -122,6 +134,13 @@ typedef struct {
 } strip;
 
 typedef struct {
+    int surface;
+    double ft;             /* where along it */
+    double from;           /* it is there from so many units per foot on */
+    int first;             /* of its name */
+} name_at;
+
+typedef struct {
     void *v;
     size_t n, cap;
 } vec;
@@ -144,6 +163,11 @@ struct sbc {
     vec pv;                /* pave */
     sbv_tris tri;
     unsigned show;
+    vec names;             /* name_at: of taxiways, by name, those that come first when the map comes nearer first */
+    int names_done;
+    char lit[SBX_NAME_MAX + 1]; /* sbc_runway */
+    struct nk_color lit_col;
+    int under;             /* the stand or hold under the mouse on a quiet map, or -1 */
     /* the coast, on this plane */
     gg_map geo;
     int geo_state;         /* 0 not read, 1 there, -1 not to be had */
@@ -153,6 +177,10 @@ struct sbc {
     /* the view */
     sbv_view v;
     int fitted;            /* it shows all of the airport and was not moved since */
+    int keep_it;           /* sbc_keep: not fitted to its next area */
+    int glide;             /* 1: it begins with the next frame, 2: it goes */
+    sbv_xy glide_from, glide_to; /* the middle of the view */
+    double glide_at;
     int placed;            /* the area is known */
     int whole;             /* all of the airport is in it */
     double longest;        /* runway, feet */
@@ -162,7 +190,7 @@ struct sbc {
     sbv_box seen;          /* the view with its edge, on the plane */
     /* the mouse */
     struct nk_rect block[BLOCKS];
-    int nblock;
+    int nblock, nover; /* of this frame, of the last one */
     int held;              /* 0, 1 left, 2 another button */
     int grab, moved, was_down[2];
     float px, py, lx, ly;
@@ -194,6 +222,9 @@ struct sbc {
 #define PT(c) ((sbv_xy *)(c)->pt.v)
 #define CUM(c) ((double *)(c)->cum.v)
 #define SURF(c) ((surf *)(c)->s.v)
+#define QUIET(c) (((c)->show & SBC_SHOW_QUIET) != 0)
+#define DETAIL(c) (((c)->show & SBC_SHOW_DETAIL) != 0)
+#define TONE(c) (&TONES[QUIET(c)])
 #define DP(c) ((struct nk_vec2 *)(c)->dp.v)
 #define ITEM(c) ((item *)(c)->it.v)
 
@@ -232,6 +263,7 @@ sbc *sbc_new(void)
     sbv_placer_init(&c->placer);
     sbv_placer_init(&c->numbers);
     c->show = SBC_SHOW_ALL;
+    c->under = -1;
     c->v.ppf = 0.0025;
     c->v.w = 800.0f;
     c->v.h = 600.0f;
@@ -259,6 +291,7 @@ void sbc_free(sbc *c)
     drop(&c->shown);
     drop(&c->keep);
     drop(&c->strip);
+    drop(&c->names);
     drop(&c->sign);
     drop(&c->beside);
     free(c->tri.v);
@@ -403,7 +436,11 @@ static void fit_all(sbc *c)
     sbv_fit(&c->v, lo, hi, 48.0);
     c->fitted = 1;
     c->asked = 0;
+    c->glide = 0;
 }
+
+/* The user, or somebody for them, moved it. */
+static void by_hand(sbc *c) { c->fitted = c->glide = 0; }
 
 int sbc_airport(sbc *c, const sbx_apt *a)
 {
@@ -411,6 +448,8 @@ int sbc_airport(sbc *c, const sbx_apt *a)
     sbx_pt mid;
     int other, moved = 0;
     uint64_t h;
+    c->names.n = 0;
+    c->names_done = 0;
     if (a == NULL) {
         c->pt.n = c->cum.n = c->s.n = c->rpt.n = c->rfirst.n = c->pv.n = c->tri.n = 0;
         c->have_apt = 0;
@@ -503,6 +542,12 @@ int sbc_airport(sbc *c, const sbx_apt *a)
 
 void sbc_show(sbc *c, unsigned what) { c->show = what; }
 
+void sbc_runway(sbc *c, const char *name, struct nk_color col)
+{
+    gw_copy(c->lit, sizeof c->lit, name != NULL ? name : "");
+    c->lit_col = col;
+}
+
 void sbc_mark(sbc *c, int surface, int mark)
 {
     if (surface >= 0 && (size_t)surface < c->s.n)
@@ -537,7 +582,7 @@ void sbc_look(sbc *c, sbx_pt at, double across_nm)
         c->ask_at[0] = at;
         c->ask_nm = across_nm;
     }
-    c->fitted = 0;
+    by_hand(c);
     if (across_nm > 0.0) {
         double half = across_nm * SBV_FT_PER_NM / 2.0;
         sbv_xy lo, hi;
@@ -575,16 +620,17 @@ void sbc_fit_points(sbc *c, const sbx_pt *p, size_t n)
         c->ask_at[1] = sbc_pt(c, hi);
     }
     sbv_fit(&c->v, lo, hi, 48.0);
-    c->fitted = 0;
+    by_hand(c);
 }
 
 void sbc_step(sbc *c, int in)
 {
     sbv_zoom(&c->v, in > 0 ? 1.4 : 1.0 / 1.4, (double)(c->v.x + c->v.w / 2.0f), (double)(c->v.y + c->v.h / 2.0f));
-    c->fitted = 0;
+    by_hand(c);
 }
 
-void sbc_reveal(sbc *c, sbx_pt at, float margin)
+/* How far a place has to go to be in view, in units of the window: 1, or 0: it is there. */
+static int out_by(const sbc *c, sbx_pt at, float margin, double *ox, double *oy)
 {
     double x, y, dx = 0.0, dy = 0.0, l = (double)(c->v.x + margin), r = (double)(c->v.x + c->v.w - margin),
                  t = (double)(c->v.y + margin), b = (double)(c->v.y + c->v.h - margin);
@@ -597,10 +643,51 @@ void sbc_reveal(sbc *c, sbx_pt at, float margin)
         dy = t - y;
     else if (y > b)
         dy = b - y;
-    if (dx != 0.0 || dy != 0.0) {
+    *ox = dx;
+    *oy = dy;
+    return dx != 0.0 || dy != 0.0;
+}
+
+void sbc_reveal(sbc *c, sbx_pt at, float margin)
+{
+    double dx, dy;
+    if (out_by(c, at, margin, &dx, &dy)) {
         sbv_pan(&c->v, dx, dy);
-        c->fitted = 0;
+        by_hand(c);
     }
+}
+
+void sbc_glide(sbc *c, sbx_pt at, float margin)
+{
+    double dx, dy;
+    if (!out_by(c, at, margin, &dx, &dy))
+        return;
+    by_hand(c);
+    c->glide = 1;
+    c->glide_from.x = c->v.cx;
+    c->glide_from.y = c->v.cy;
+    c->glide_to.x = c->v.cx - dx / c->v.ppf;
+    c->glide_to.y = c->v.cy + dy / c->v.ppf;
+}
+
+int sbc_gliding(const sbc *c) { return c->glide != 0; }
+void sbc_keep(sbc *c) { c->keep_it = 1; }
+
+static void glide(sbc *c, double now)
+{
+    double k;
+    if (c->glide == 1) {
+        c->glide = 2;
+        c->glide_at = now;
+    }
+    k = (now - c->glide_at) / GLIDE_S;
+    if (k >= 1.0)
+        c->glide = 0;
+    k = k < 0.0 ? 1.0 : k < 1.0 ? 1.0 - k : 0.0;
+    k = 1.0 - k * k * k; /* it comes to rest slowly */
+    c->v.cx = c->glide_from.x + (c->glide_to.x - c->glide_from.x) * k;
+    c->v.cy = c->glide_from.y + (c->glide_to.y - c->glide_from.y) * k;
+    sbv_pan(&c->v, 0.0, 0.0);
 }
 
 /* ---- the display list ----------------------------------------------------------------- */
@@ -1062,6 +1149,19 @@ void sbc_avoid(sbc *c, struct nk_rect r)
     c->keep.n++;
 }
 
+/* Would a name there lie on a runway? */
+static int on_strip(const sbc *c, float x, float y, float w, float h)
+{
+    const strip *s = c->strip.v;
+    size_t k;
+    sbv_rect r;
+    r.x = x, r.y = y, r.w = w, r.h = h;
+    for (k = 0; k < c->strip.n; k++)
+        if (sbv_band_meets(s[k].x0, s[k].y0, s[k].x1, s[k].y1, s[k].half, r))
+            return 1;
+    return 0;
+}
+
 /* A name of the airport's own. off are the places for its middle, in units
  * from `at`; x and y are where its width and height count: half of them is
  * added on that side. */
@@ -1074,9 +1174,8 @@ static sbv_label *own_label(sbc *c, uint64_t key, int prio, sbv_xy at, const cha
 {
     sbv_label *l = room(&c->lab, 1, sizeof *l);
     tag *t = room(&c->tags, 1, sizeof *t);
-    size_t n = strlen(z), k;
+    size_t n = strlen(z);
     char *s = room(&c->text, n + 1u, 1);
-    const strip *w = c->strip.v;
     struct nk_vec2 p;
     int i;
     if (l == NULL || t == NULL || s == NULL || n == 0)
@@ -1089,23 +1188,20 @@ static sbv_label *own_label(sbc *c, uint64_t key, int prio, sbv_xy at, const cha
     l->w = gw_text_w(f, z) + 8.0f;
     l->h = f->height + 2.0f;
     l->nplace = noff > SBV_PLACES ? SBV_PLACES : noff;
+    l->lines = key >> 40 == 2u ? SBV_LINES_ANY : SBV_LINES_NEVER; /* a taxiway has its name on it, also where somebody taxies */
     for (i = 0; i < l->nplace; i++) {
-        sbv_rect r;
-        l->place[i].x = r.x = p.x + off[i].dx + off[i].x * l->w / 2.0f - l->w / 2.0f;
-        l->place[i].y = r.y = p.y + off[i].dy + off[i].y * l->h / 2.0f - l->h / 2.0f;
-        r.w = l->w;
-        r.h = l->h;
-        if (prio < RUNWAY_PRIO) /* on a runway it would read like the runway's name */
-            for (k = 0; k < c->strip.n; k++)
-                if (sbv_band_meets(w[k].x0, w[k].y0, w[k].x1, w[k].y1, w[k].half, r)) {
-                    l->place[i].x = NOWHERE;
-                    break;
-                }
+        l->place[i].x = p.x + off[i].dx + off[i].x * l->w / 2.0f - l->w / 2.0f;
+        l->place[i].y = p.y + off[i].dy + off[i].y * l->h / 2.0f - l->h / 2.0f;
+        if (prio < HERE_PRIO && on_strip(c, l->place[i].x, l->place[i].y, l->w, l->h)) /* it would read like the runway's name */
+            l->place[i].x = NOWHERE;
     }
     memcpy(s, z, n + 1u);
     t->text[0] = c->text.n;
     t->nline = 1;
     t->font = f;
+    t->x = p.x;
+    t->y = p.y;
+    t->must = prio == HERE_PRIO;
     t->col[0] = col;
     t->back = back;
     c->text.n += n + 1u;
@@ -1140,6 +1236,9 @@ static void avoid_line(sbc *c, sbv_xy a, sbv_xy b)
         sbc_avoid(c, nk_rect(p.x + k * dx - w / 2.0f, p.y + k * dy - h / 2.0f, w, h));
     }
 }
+
+/* How such a one looks here: where aircraft are, is seen by them on a quiet map. */
+static int mark_of(const sbc *c, const surf *s) { return QUIET(c) && s->mark == SBC_MARK_TAKEN ? SBC_MARK_NONE : s->mark; }
 
 static struct nk_color mark_col(int mark, struct nk_color none)
 {
@@ -1209,7 +1308,7 @@ static void paint(sbc *c, sbv_xy at, double dir, const char *z)
                     q = glyphs[k].path;
             while (q != NULL) {
                 if (q[0] == ' ' || q[0] == '\0' || np == 8u) {
-                    sbc_band(c, SBC_LINES, p, np, 5.0, 1.0f, C_PAINT);
+                    sbc_band(c, SBC_LINES, p, np, 5.0, 1.0f, TONE(c)->paint);
                     np = 0;
                     if (q[0] == '\0')
                         break;
@@ -1227,14 +1326,14 @@ static void draw_runway(sbc *c, const surf *s, int index)
 {
     const sbv_xy *p = PT(c) + s->first;
     double ppf = c->v.ppf, half = s->width / 2.0, dir;
-    struct nk_color pave_col = s->mark ? mark_col(s->mark, C_RUNWAY) : C_RUNWAY;
+    struct nk_color pave_col = s->mark ? mark_col(s->mark, TONE(c)->runway) : TONE(c)->runway;
     int e;
     size_t i;
     if (s->n < 2u || !box_meets(&s->box, &c->seen, 2.0 * s->width))
         return;
     if (s->mark)
         sbc_band(c, SBC_LINES, p, s->n, s->width + 6.0 / ppf, 4.0f, pave_col);
-    sbc_band(c, SBC_LINES, p, s->n, s->width, 2.0f, C_RUNWAY);
+    sbc_band(c, SBC_LINES, p, s->n, s->width, 2.0f, TONE(c)->runway);
     if (ppf > LOD_MARKS && s->width * ppf > 3.0) { /* edges and centre line */
         for (e = -1; e <= 1; e += 2) {
             sbv_xy q[2];
@@ -1242,11 +1341,11 @@ static void draw_runway(sbc *c, const surf *s, int index)
                 dir = plane_dir(p[i], p[i + 1u]);
                 q[0] = off(p[i], dir, 0.0, e * (half - 3.0));
                 q[1] = off(p[i + 1u], dir, 0.0, e * (half - 3.0));
-                sbc_line(c, SBC_LINES, q, 2, ppf > 0.33 ? (float)(3.0 * ppf) : 1.0f, 0.0f, fade(C_PAINT, ppf, 0.02, 0.2));
+                sbc_line(c, SBC_LINES, q, 2, ppf > 0.33 ? (float)(3.0 * ppf) : 1.0f, 0.0f, fade(TONE(c)->paint, ppf, 0.02, 0.2));
             }
         }
         sbc_line(c, SBC_LINES, p, s->n, ppf > 0.33 ? (float)(3.0 * ppf) : 1.0f,
-                 ppf * 120.0 < 5.0 ? 5.0f : (float)(ppf * 120.0), fade(C_PAINT, ppf, 0.02, 0.2));
+                 ppf * 120.0 < 5.0 ? 5.0f : (float)(ppf * 120.0), fade(TONE(c)->paint, ppf, 0.02, 0.2));
     }
     for (e = 0; e < 2; e++) {
         const char *name = e ? s->name2 : s->name;
@@ -1257,14 +1356,14 @@ static void draw_runway(sbc *c, const surf *s, int index)
             double k;
             q[0] = off(thr, dir, 0.0, -half);
             q[1] = off(thr, dir, 0.0, half);
-            sbc_line(c, SBC_LINES, q, 2, ppf > 0.2 ? (float)(10.0 * ppf) : 2.0f, 0.0f, C_PAINT);
+            sbc_line(c, SBC_LINES, q, 2, ppf > 0.2 ? (float)(10.0 * ppf) : 2.0f, 0.0f, TONE(c)->paint);
             if (ppf > 0.05) /* stripes, then the number */
                 for (k = 12.0; k < half - 6.0; k += 12.0)
                     for (i = 0; i < 2; i++) {
                         q[0] = off(thr, dir, 20.0, i ? -k : k);
                         q[1] = off(thr, dir, 170.0, i ? -k : k);
                         sbc_line(c, SBC_LINES, q, 2, ppf > 0.17 ? (float)(6.0 * ppf) : 1.0f, 0.0f,
-                                 fade(C_PAINT, ppf, 0.05, 0.12));
+                                 fade(TONE(c)->paint, ppf, 0.05, 0.12));
                     }
             if (moved > 0.0 && ppf > 0.03) /* arrows up to the threshold */
                 for (k = moved - 60.0; k > 40.0; k -= 160.0) {
@@ -1273,26 +1372,39 @@ static void draw_runway(sbc *c, const surf *s, int index)
                     q[1] = tip;
                     q[2] = off(tip, dir, -40.0, 20.0);
                     sbc_line(c, SBC_LINES, q, 3, ppf > 0.33 ? (float)(3.0 * ppf) : 1.0f, 0.0f,
-                             fade(C_PAINT, ppf, 0.03, 0.1));
+                             fade(TONE(c)->paint, ppf, 0.03, 0.1));
                 }
         }
         if (ppf > LOD_PAINT && in_view(c, off(thr, dir, 230.0, 0.0)))
             paint(c, off(thr, dir, 210.0, 0.0), dir, name);
         if ((c->show & SBC_SHOW_NAMES) && c->longest * ppf > 26.0 && name[0] != '\0' && in_view(c, end)) {
-            spot o[9]; /* before the end, then beside it, then farther out */
-            float sn = (float)sin(dir * RAD), cs = (float)cos(dir * RAD);
+            /* beside where aircraft land and take off, on the side that is away from the airport, where nobody waits.
+             * How far ahead of the end and to that side, in halves of the tag, and what is left free besides */
+            static const struct {
+                float ahead, more, side, wider;
+            } by[9] = {{1, 2, 1, 0}, {0, 0, 1, 0}, {1, 2, -1, 0}, {0, 0, -1, 0}, {3, 10, 1, 0}, {1, 5, 0, 0}, {3, 14, 0, 0},
+                       {3, 10, -1, 0}, {0, 0, 1, 26}};
+            const sbv_xy out = off(end, dir, 0.0, 1.0);
+            const double mx = (c->all.x0 + c->all.x1) / 2.0, my = (c->all.y0 + c->all.y1) / 2.0;
+            const float side = hypot(out.x - mx, out.y - my) >= hypot(end.x - mx, end.y - my) ? 1.0f : -1.0f;
+            const int lit = c->lit[0] != '\0' && strcmp(c->lit, name) == 0;
+            const float sn = (float)sin(dir * RAD), cs = (float)cos(dir * RAD),
+                        free_by = (float)fmin(fmax(half * ppf + 4.0, CORRIDOR_HALF * (fabsf(sn) + fabsf(cs)) + GAP), 60.0),
+                        w = (gw_text_w(c->f->small, name) + 8.0f) / 2.0f, h = (c->f->small->height + 2.0f) / 2.0f,
+                        deep = fabsf(sn) * w + fabsf(cs) * h, across = fabsf(cs) * w + fabsf(sn) * h;
+            spot o[9];
+            memset(o, 0, sizeof o);
             for (i = 0; i < 9; i++) {
-                static const float by[9][2] = {{-1, 0}, {-1, 1.2f}, {-1, -1.2f}, {0, 1.5f}, {0, -1.5f}, /* ahead, right */
-                                               {-3.4f, 0}, {-5.8f, 0}, {0, 4.2f}, {0, -4.2f}};
-                float x = by[i][0] * sn + by[i][1] * cs, y = -by[i][0] * cs + by[i][1] * sn;
-                o[i].dx = x * GAP;
-                o[i].dy = y * GAP;
-                o[i].x = x;
-                o[i].y = y;
+                const float ahead = by[i].ahead * deep + by[i].more, right = by[i].side * side * (free_by + across + by[i].wider);
+                o[i].dx = right * cs - ahead * sn;
+                o[i].dy = right * sn + ahead * cs;
             }
-            if (own_label(c, (uint64_t)1 << 40 | (uint64_t)index << 8 | (uint64_t)e, RUNWAY_PRIO, end, name, c->f->bold, C_RUNWAY_NAME,
-                          C_RUNWAY_BACK, o, 9) != NULL)
+            if (own_label(c, (uint64_t)1 << 40 | (uint64_t)index << 8 | (uint64_t)e, RUNWAY_PRIO, end, name, c->f->small,
+                          lit ? c->lit_col : C_RUNWAY_NAME, C_RUNWAY_BACK, o, 9) != NULL) {
                 c->num_n++;
+                if (lit)
+                    ((tag *)c->tags.v)[c->tags.n - 1u].edge = nk_rgba(c->lit_col.r, c->lit_col.g, c->lit_col.b, 150);
+            }
         }
     }
 }
@@ -1331,7 +1443,104 @@ static void taxi_names(sbc *c, const surf *s, int index)
             o[i].dy = q.y - p.y;
         }
         (void)own_label(c, 2ull << 40 | (uint64_t)index << 20 | (uint64_t)m << 13 | (uint64_t)k, 30 - (m > 9 ? 9 : m), at,
-                        s->name, c->f->small, s->mark ? mark_col(s->mark, C_TAXI_NAME) : C_TAXI_NAME, C_NAME_BACK, o, 5);
+                        s->name, c->f->small, s->mark ? mark_col(s->mark, TONE(c)->taxi_name) : TONE(c)->taxi_name, TONE(c)->taxi_back, o, 5);
+    }
+}
+
+/* On a quiet map a name stands once for each stretch of it that is seen, however many surfaces have it, and again only
+ * SAME_NAME units farther. Where, is worked out once for an airport: for each name the place in the middle of its longest
+ * surface, then always the one that is there from farthest away: so none goes when the map comes nearer. */
+static void name_places(sbc *c)
+{
+    unsigned char *done = calloc(c->s.n + 1u, 1);
+    size_t i, k, j;
+    c->names.n = 0;
+    c->names_done = 1;
+    for (i = 0; done != NULL && i < c->s.n; i++) {
+        const char *name = SURF(c)[i].name;
+        const double wide = 26.0 + 7.0 * (double)strlen(name);
+        const size_t from = c->names.n;
+        name_at *o;
+        size_t n;
+        if (SURF(c)[i].kind != SBX_TAXIWAY || name[0] == '\0' || done[i])
+            continue;
+        for (k = i; k < c->s.n; k++) {
+            const surf *s = &SURF(c)[k];
+            size_t parts = 1u + 2u * (size_t)fmin(s->length / (2.0 * NAME_STEP), 200.0);
+            if (s->kind != SBX_TAXIWAY || strcmp(s->name, name) != 0)
+                continue;
+            done[k] = 1;
+            o = s->n > 1u && s->length > 1.0 ? room(&c->names, parts, sizeof *o) : NULL;
+            if (o == NULL)
+                continue;
+            for (j = 0; j < parts; j++) {
+                o[j].surface = (int)k;
+                o[j].ft = s->length * ((double)j + 0.5) / (double)parts;
+                o[j].from = wide / s->length * (1.0 + 0.01 * fabs((double)j / (double)parts - 0.5)); /* its middle first */
+                o[j].first = 0;
+            }
+            c->names.n += parts;
+        }
+        n = c->names.n - from;
+        o = (name_at *)c->names.v + from;
+        for (k = 0; k < n; k++) { /* the next one, and then how far the others are from it */
+            size_t best = k;
+            name_at t;
+            sbv_xy at;
+            for (j = k + 1u; j < n; j++)
+                best = o[j].from < o[best].from ? j : best;
+            t = o[k];
+            o[k] = o[best];
+            o[best] = t;
+            o[k].first = k == 0;
+            at = along(c, &SURF(c)[o[k].surface], o[k].ft, NULL);
+            for (j = k + 1u; j < n; j++) {
+                const sbv_xy q = along(c, &SURF(c)[o[j].surface], o[j].ft, NULL);
+                const double d = hypot(q.x - at.x, q.y - at.y);
+                o[j].from = fmax(o[j].from, SAME_NAME / fmax(d, 1.0));
+            }
+        }
+    }
+    free(done);
+}
+
+static void quiet_names(sbc *c)
+{
+    const double ppf = c->v.ppf;
+    size_t i;
+    int seen = 0, over = 0;
+    if (!c->names_done)
+        name_places(c);
+    for (i = 0; i < c->names.n; i++) {
+        const name_at *a = &((const name_at *)c->names.v)[i];
+        const surf *s = &SURF(c)[a->surface];
+        const double wide = 26.0 + 7.0 * (double)strlen(s->name);
+        struct nk_vec2 p, q;
+        spot o[5];
+        int k;
+        if (a->first)
+            seen = over = 0;
+        if (over || s->length * ppf < wide)
+            continue;
+        if (a->from > ppf && seen) {
+            over = 1;
+            continue;
+        }
+        p = at_screen(c, along(c, s, a->ft, NULL));
+        if (p.x < c->area.x + 12.0f || p.x > c->area.x + c->area.w - 12.0f || p.y < c->area.y + 9.0f || p.y > c->area.y + c->area.h - 9.0f)
+            continue;
+        seen = 1; /* the first one that is in view is there, too, when none is that should be */
+        over = a->from > ppf;
+        memset(o, 0, sizeof o);
+        for (k = 1; k < 5; k++) { /* one that has no room there moves along a little */
+            const double ft = a->ft + (k & 1 ? 1.0 : -1.0) * (k > 2 ? 72.0 : 36.0) / ppf;
+            q = at_screen(c, along(c, s, fmax(0.0, fmin(s->length, ft)), NULL));
+            o[k].dx = q.x - p.x;
+            o[k].dy = q.y - p.y;
+        }
+        (void)own_label(c, 2ull << 40 | (uint64_t)a->surface << 20 | (uint64_t)(a->ft / 4.0), a->first ? 30 : 28,
+                        along(c, s, a->ft, NULL), s->name, c->f->small, s->mark ? mark_col(s->mark, TONE(c)->taxi_name) : TONE(c)->taxi_name,
+                        TONE(c)->taxi_back, o, 5);
     }
 }
 
@@ -1345,21 +1554,23 @@ static void draw_stand(sbc *c, const surf *s, int index)
 {
     double ppf = c->v.ppf;
     sbv_xy at = PT(c)[s->first];
-    struct nk_color col = mark_col(s->mark, C_STAND);
+    const int mark = mark_of(c, s), quiet = QUIET(c), here = index == c->under;
+    struct nk_color col = mark_col(mark, here ? TONE(c)->stand_name : TONE(c)->stand);
+    const double lines = quiet ? LOD_QUIET_STAND[DETAIL(c)] : 0.06, room_of = quiet ? LOD_QUIET_STAND[0] : 0.12;
     spot o[4];
     around(o, 5.0f, 5.0f);
-    if (s->n == 0 || !in_view(c, at) || (ppf < LOD_STAND && !s->mark))
+    if (s->n == 0 || !in_view(c, at) || (ppf < LOD_STAND && !mark && !here))
         return;
-    if (s->have_dir && ppf > 0.06) { /* the lead-in line, a bar where the nose stops, the room it has */
+    if (s->have_dir && (ppf > lines || (here && ppf > 0.06))) { /* the lead-in line, a bar where the nose stops, the room it has */
         double half = span_ft(s->size) / 2.0, len = half * 0.9;
         sbv_xy q[5];
         q[0] = off(at, s->dir, -len, 0.0);
         q[1] = off(at, s->dir, len, 0.0);
-        sbc_line(c, SBC_LINES, q, 2, s->mark ? 2.0f : 1.2f, 0.0f, col);
+        sbc_line(c, SBC_LINES, q, 2, mark ? 2.0f : 1.2f, 0.0f, col);
         avoid_line(c, q[0], q[1]);
         q[0] = off(at, s->dir, len, -half * 0.35);
         q[1] = off(at, s->dir, len, half * 0.35);
-        sbc_line(c, SBC_LINES, q, 2, s->mark ? 2.5f : 2.0f, 0.0f, col);
+        sbc_line(c, SBC_LINES, q, 2, mark ? 2.5f : 2.0f, 0.0f, col);
         avoid_line(c, q[0], q[1]);
         { /* the name before the nose, else behind the tail, else beside */
             float sn = (float)sin(s->dir * RAD), cs = (float)cos(s->dir * RAD), l = (float)(len * ppf) + GAP + 1.0f,
@@ -1369,7 +1580,7 @@ static void draw_stand(sbc *c, const surf *s, int index)
             o[2].dx = cs * b, o[2].dy = sn * b, o[2].x = cs, o[2].y = sn;
             o[3].dx = -cs * b, o[3].dy = -sn * b, o[3].x = -cs, o[3].y = -sn;
         }
-        if (s->size && ppf > 0.12) {
+        if (s->size && (ppf > room_of || (here && ppf > 0.06))) {
             struct nk_color thin = col;
             thin.a = 90;
             q[0] = off(at, s->dir, len, -half);
@@ -1379,26 +1590,29 @@ static void draw_stand(sbc *c, const surf *s, int index)
             q[4] = q[0];
             sbc_line(c, SBC_LINES, q, 5, 1.0f, 0.0f, thin);
         }
-        if (s->mark)
+        if (mark)
             sbc_symbol(c, SBC_LINES, at, SBC_DOT, 3.5f, 0.0f, col);
-    } else if (ppf > 0.05 || s->mark) {
+    } else if (quiet && !mark && !here) { /* a dot, larger the nearer it is */
+        sbc_symbol(c, SBC_LINES, at, SBC_DOT, (float)fmin(1.3 + ppf * 5.0, 2.2), 0.0f, fade(col, ppf, LOD_STAND * 0.8, LOD_STAND * 1.6));
+    } else if (ppf > 0.05 || mark || here) {
         struct nk_vec2 p = at_screen(c, at);
         sbc_symbol(c, SBC_LINES, at, SBC_RING, ppf > 0.15 ? 5.0f : 3.5f, 1.5f, col);
         sbc_avoid(c, nk_rect(p.x - 5.0f, p.y - 5.0f, 10.0f, 10.0f));
-        if (s->mark)
+        if (mark)
             sbc_symbol(c, SBC_LINES, at, SBC_DOT, 2.5f, 0.0f, col);
     } else
         sbc_symbol(c, SBC_LINES, at, SBC_DOT, 1.5f, 0.0f, fade(col, ppf, LOD_STAND * 0.8, LOD_STAND * 1.6));
-    if ((c->show & SBC_SHOW_NAMES) && (ppf > LOD_STAND_NAME || s->mark == SBC_MARK_SELECTED))
-        (void)own_label(c, (uint64_t)3 << 40 | (uint64_t)index, s->mark ? 25 : 12, at, s->name, c->f->small,
-                        s->mark ? col : C_STAND_NAME, nk_rgba(0, 0, 0, 0), o, 4);
+    if ((c->show & SBC_SHOW_NAMES) && (ppf > (quiet ? LOD_QUIET_STAND_NAME[DETAIL(c)] : LOD_STAND_NAME) || mark == SBC_MARK_SELECTED || here))
+        (void)own_label(c, (uint64_t)3 << 40 | (uint64_t)index, here ? HERE_PRIO : mark ? 25 : 12, at, s->name, c->f->small,
+                        mark ? col : here ? C_RUNWAY_NAME : TONE(c)->stand_name, here ? C_NAME_BACK : nk_rgba(0, 0, 0, 0), o, 4);
 }
 
 static void draw_hold(sbc *c, const surf *s, int index)
 {
     double ppf = c->v.ppf, half = s->width / 2.0;
     sbv_xy at = PT(c)[s->first], q[2];
-    struct nk_color col = mark_col(s->mark, C_HOLD);
+    struct nk_color col = mark_col(s->mark, TONE(c)->hold);
+    const int here = index == c->under;
     int i, bars = s->hold == SBX_HOLD_INTERMEDIATE ? 1 : 2;
     if (s->n == 0 || !in_view(c, at) || (ppf < LOD_STAND && !s->mark))
         return;
@@ -1411,7 +1625,7 @@ static void draw_hold(sbc *c, const surf *s, int index)
             q[1] = off(at, s->dir, k, half);
             sbc_line(c, SBC_LINES, q, 2, ppf > 0.5 ? (float)(2.0 * ppf) : 1.2f,
                      s->hold == SBX_HOLD_INTERMEDIATE || (s->hold == SBX_HOLD_ILS && i) ? 3.0f : 0.0f,
-                     fade(col, ppf, LOD_STAND * 0.8, LOD_STAND * 2.0));
+                     QUIET(c) && !DETAIL(c) ? fade(col, ppf, 0.03, 0.16) : fade(col, ppf, LOD_STAND * 0.8, LOD_STAND * 2.0));
         }
     } else
         sbc_symbol(c, SBC_LINES, at, SBC_DIAMOND, 4.0f, 0.0f, col);
@@ -1425,7 +1639,7 @@ static void draw_hold(sbc *c, const surf *s, int index)
         struct nk_vec2 p = at_screen(c, at);
         sbc_avoid(c, nk_rect(p.x - 4.0f, p.y - 4.0f, 8.0f, 8.0f));
     }
-    if ((c->show & SBC_SHOW_NAMES) && (ppf > LOD_HOLD_NAME || s->mark == SBC_MARK_SELECTED)) {
+    if ((c->show & SBC_SHOW_NAMES) && (ppf > (QUIET(c) ? LOD_QUIET_HOLD_NAME[DETAIL(c)] : LOD_HOLD_NAME) || s->mark == SBC_MARK_SELECTED || here)) {
         spot o[4];
         float rx = 4.0f, ry = 4.0f;
         if (s->have_dir) { /* across its line it needs that line's length */
@@ -1433,7 +1647,7 @@ static void draw_hold(sbc *c, const surf *s, int index)
             ry = (float)(fabs(sin(s->dir * RAD)) * half * ppf) + 2.0f;
         }
         around(o, rx, ry);
-        (void)own_label(c, (uint64_t)4 << 40 | (uint64_t)index, s->mark ? 26 : 14, at, s->name, c->f->small, col, C_NAME_BACK, o, 4);
+        (void)own_label(c, (uint64_t)4 << 40 | (uint64_t)index, here ? HERE_PRIO : s->mark ? 26 : 14, at, s->name, c->f->small, here ? C_RUNWAY_NAME : col, C_NAME_BACK, o, 4);
     }
 }
 
@@ -1583,6 +1797,33 @@ static void runways_for_names(sbc *c)
 /* The scale in the lower left corner. */
 static struct nk_rect scale_at(const sbc *c) { return nk_rect(c->area.x + 8.0f, c->area.y + c->area.h - 34.0f, 146.0f, 28.0f); }
 
+/* Such a block is there for the mouse, which a list has that hangs open: the map is seen beside that. */
+static int over_all(const sbc *c, struct nk_rect b)
+{
+    return b.x <= c->area.x && b.y <= c->area.y && b.x + b.w >= c->area.x + c->area.w && b.y + b.h >= c->area.y + c->area.h;
+}
+
+static int rects_meet(struct nk_rect a, struct nk_rect b) { return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+
+int sbc_covered(const sbc *c, struct nk_rect r)
+{
+    int i;
+    for (i = 0; i < c->nblock; i++)
+        if (rects_meet(r, c->block[i]) && !over_all(c, c->block[i]))
+            return 1;
+    return rects_meet(r, scale_at(c));
+}
+
+/* No name goes where it cannot be seen. */
+static void avoid_covers(sbc *c)
+{
+    int i;
+    for (i = 0; i < c->nblock; i++)
+        if (!over_all(c, c->block[i]))
+            sbc_avoid(c, c->block[i]);
+    sbc_avoid(c, scale_at(c));
+}
+
 /* Labels of the map itself, lab[at..at + n): each gets its place, and stays
  * there. First clear of stands and holds, then only of what is in front of the
  * map, then of the scale, then only of each other. Returns how many have none. */
@@ -1596,9 +1837,7 @@ static size_t fix_labels(sbc *c, sbv_placer *p, size_t at, size_t n)
     view.w = c->area.w - 4.0f;
     view.h = c->area.h - 4.0f;
     first = c->keep.n;
-    for (i = 0; i < (size_t)c->nblock; i++)
-        sbc_avoid(c, c->block[i]);
-    sbc_avoid(c, scale_at(c));
+    avoid_covers(c);
     for (tier = 0; tier < 4; tier++) {
         sbv_label *l = (sbv_label *)c->lab.v + at;
         const sbv_rect *keep = c->keep.v;
@@ -1617,9 +1856,9 @@ static size_t fix_labels(sbc *c, sbv_placer *p, size_t at, size_t n)
         if (none == 0)
             break;
     }
-    for (i = 0; i < n; i++) { /* one that is behind a button cannot be read or clicked */
+    for (i = 0; i < n; i++) { /* half of one says something else: not at all, then */
         sbv_label *l = (sbv_label *)c->lab.v + at + i;
-        if (l->slot >= 0 && sbc_blocked(c, nk_rect(l->place[0].x + l->w * 0.25f, l->place[0].y + l->h * 0.25f, l->w * 0.5f, l->h * 0.5f))) {
+        if (l->slot >= 0 && sbc_covered(c, nk_rect(l->place[0].x + 3.0f, l->place[0].y + 1.0f, l->w - 6.0f, l->h - 2.0f))) {
             l->slot = -1;
             l->nplace = l->fixed = 0;
         }
@@ -1633,10 +1872,36 @@ static size_t fix_labels(sbc *c, sbv_placer *p, size_t at, size_t n)
  * around. An airport so small that they have no room beside each other has its name. */
 static void number_runways(sbc *c)
 {
-    size_t none, i;
+    size_t none, i, k, keep = c->keep.n;
     if (c->num_n == 0)
         return;
+    for (i = 0; i < c->s.n; i++) { /* where aircraft are often: in front of a runway's end, and at the holding points */
+        const surf *s = &SURF(c)[i];
+        const sbv_xy *p = PT(c) + s->first;
+        struct nk_vec2 a, b;
+        if (s->kind == SBX_HOLD && s->n > 0 && in_view(c, p[0])) {
+            a = at_screen(c, p[0]);
+            sbc_avoid(c, nk_rect(a.x - 10.0f, a.y - 10.0f, 20.0f, 20.0f));
+        }
+        for (k = 0; k < 12u && s->kind == SBX_RUNWAY && s->n > 1u; k++) {
+            const int e = k >= 6u;
+            const double dir = (e ? plane_dir(p[s->n - 2u], p[s->n - 1u]) : plane_dir(p[1], p[0])) * RAD;
+            const float by = CORRIDOR * ((float)(k % 6u) + 0.5f) / 6.0f;
+            b = at_screen(c, p[e ? s->n - 1u : 0]);
+            sbc_avoid(c, nk_rect(b.x + (float)sin(dir) * by - CORRIDOR_HALF, b.y - (float)cos(dir) * by - CORRIDOR_HALF,
+                                CORRIDOR_HALF * 2.0f, CORRIDOR_HALF * 2.0f));
+        }
+    }
+    for (i = 0; i < c->num_n; i++) { /* on another runway it would read like that one's number: there last */
+        sbv_label *l = (sbv_label *)c->lab.v + c->num_at + i, was = *l;
+        int pass, n = 0, j;
+        for (pass = 0; pass < 2; pass++)
+            for (j = 0; j < was.nplace; j++)
+                if (on_strip(c, was.place[j].x, was.place[j].y, was.w, was.h) == pass)
+                    l->place[n++] = was.place[j];
+    }
     none = fix_labels(c, &c->numbers, c->num_at, c->num_n);
+    c->keep.n = keep;
     if (none > 0 && c->whole && fmax(c->all.x1 - c->all.x0, c->all.y1 - c->all.y0) * c->v.ppf < SMALL_AIRPORT) {
         spot o[4];
         sbv_xy m;
@@ -1679,7 +1944,7 @@ static void draw_airport(sbc *c)
         }
         m.x = (c->all.x0 + c->all.x1) / 2.0;
         m.y = (c->all.y0 + c->all.y1) / 2.0;
-        sbc_symbol(c, SBC_LINES, m, SBC_RING, 6.0f, 2.0f, C_STAND_NAME);
+        sbc_symbol(c, SBC_LINES, m, SBC_RING, 6.0f, 2.0f, TONE(c)->stand_name);
         if (in_view(c, m) && (c->show & SBC_SHOW_NAMES))
             (void)own_label(c, 5ull << 40, PLACE_PRIO, m, c->icao, c->f->bold, C_RUNWAY_NAME, C_NAME_BACK, by, 8);
         return;
@@ -1700,10 +1965,12 @@ static void draw_airport(sbc *c)
                     sbc_band(c, SBC_GROUND, p, s->n, s->width, 1.2f, C_TAXI);
                 if (pass == 1 && ppf > (c->pv.n ? 0.012 : LOD_CENTRE))
                     sbc_line(c, SBC_GROUND, p, s->n, ppf > 0.7 ? (float)(1.6 * ppf) : 1.1f, 0.0f,
-                             c->pv.n ? fade(C_CENTRE, ppf, 0.005, 0.05) : fade(C_CENTRE, ppf, LOD_CENTRE, 0.1));
-                if (pass == 1 && (c->show & SBC_SHOW_NAMES) && ppf > LOD_TAXI_NAME)
+                             c->pv.n ? fade(TONE(c)->centre, ppf, 0.005, 0.05) : fade(TONE(c)->centre, ppf, LOD_CENTRE, 0.1));
+                if (pass == 1 && (c->show & SBC_SHOW_NAMES) && ppf > LOD_TAXI_NAME && !QUIET(c))
                     taxi_names(c, s, (int)i);
             }
+    if ((c->show & SBC_SHOW_TAXIWAYS) && (c->show & SBC_SHOW_NAMES) && ppf > LOD_TAXI_NAME && QUIET(c))
+        quiet_names(c);
     c->num_at = c->lab.n;
     c->num_n = 0;
     if (c->show & SBC_SHOW_RUNWAYS)
@@ -1718,7 +1985,7 @@ static void draw_airport(sbc *c)
         if ((c->show & SBC_SHOW_POINTS) && ppf > LOD_TAXIWAY && SURF(c)[i].n > 1u)
             for (k = 0; k < SURF(c)[i].n; k++)
                 sbc_symbol(c, SBC_LINES, PT(c)[SURF(c)[i].first + k], SBC_SQUARE, ppf > 0.05 ? 2.5f : 1.5f, 0.0f,
-                           mark_col(SURF(c)[i].mark, C_CENTRE));
+                           mark_col(SURF(c)[i].mark, TONE(c)->centre));
     }
     number_runways(c);
 }
@@ -1926,6 +2193,7 @@ void sbc_tag(sbc *c, const sbc_tag_def *d)
     }
     l->prio = d->must ? 1000 : 100 + d->prio;
     l->lines = d->lines;
+    l->stays = d->stays;
     l->w = w[0] + pad;
     l->h = h[0] + (d->back.a ? 3.0f : 1.0f);
     l->nplace = d->on_it ? 1 : 8;
@@ -1967,13 +2235,19 @@ uint64_t sbc_tag_at(const sbc *c, float x, float y)
 
 static float held_in(float v, float lo, float hi) { return v > hi ? (hi > lo ? hi : lo) : v < lo ? lo : v; }
 
+/* Where a label was placed. */
+static struct nk_rect where_it_is(const sbv_label *l)
+{
+    return l->size == 0 ? nk_rect(l->place[l->slot].x, l->place[l->slot].y, l->w, l->h)
+                        : nk_rect(l->less[l->size - 1].place[l->slot].x, l->less[l->size - 1].place[l->slot].y, l->less[l->size - 1].w, l->less[l->size - 1].h);
+}
+
 /* A tag that must be seen, with no free place: over other names if it has to
- * be, but not over a runway's number. */
-static struct nk_rect squeezed_in(const sbc *c, size_t at, const sbv_rect *view)
+ * be, but not over a runway's number. 0: everywhere about it something hangs over the map. */
+static int squeezed_in(const sbc *c, size_t at, const sbv_rect *view, struct nk_rect *out)
 {
     const sbv_label *l = c->lab.v, *a = &l[at];
     const tag *t = (const tag *)c->tags.v + at;
-    struct nk_rect best = nk_rect(a->place[0].x, a->place[0].y, a->w, a->h);
     int far_out, k;
     size_t i;
     for (far_out = 1; far_out < 10; far_out++) /* a little farther away there may be room */
@@ -1988,31 +2262,33 @@ static struct nk_rect squeezed_in(const sbc *c, size_t at, const sbv_rect *view)
             r.h = a->h;
             r.x = held_in(r.x, view->x, view->x + view->w - r.w); /* at the edge of the map it slides along that */
             r.y = held_in(r.y, view->y, view->y + view->h - r.h);
-            if ((t->x < r.x - 4.0f || t->x > r.x + r.w + 4.0f || t->y < r.y - 4.0f || t->y > r.y + r.h + 4.0f) && sbv_is_free(&c->placer, *view, r))
-                return nk_rect(r.x, r.y, r.w, r.h);
+            if ((t->x < r.x - 4.0f || t->x > r.x + r.w + 4.0f || t->y < r.y - 4.0f || t->y > r.y + r.h + 4.0f) && sbv_is_free(&c->placer, *view, r)) {
+                *out = nk_rect(r.x, r.y, r.w, r.h);
+                return 1;
+            }
         }
     for (far_out = 0; far_out < 8; far_out++)
         for (k = 0; k < a->nplace; k++) {
             float dx = a->place[k].x + a->w / 2.0f - t->x, dy = a->place[k].y + a->h / 2.0f - t->y, d = hypotf(dx, dy),
                   by = d > 1.0f ? 14.0f * (float)far_out / d : 0.0f;
             struct nk_rect r = nk_rect(a->place[k].x + dx * by, a->place[k].y + dy * by, a->w, a->h);
-            if (r.x < view->x || r.y < view->y || r.x + r.w > view->x + view->w || r.y + r.h > view->y + view->h)
+            if (r.x < view->x || r.y < view->y || r.x + r.w > view->x + view->w || r.y + r.h > view->y + view->h || sbc_covered(c, r))
                 continue;
-            for (i = c->num_at; i < c->num_at + c->num_n && i < c->lab.n; i++)
-                if (l[i].fixed && r.x < l[i].place[0].x + l[i].w && r.x + r.w > l[i].place[0].x && r.y < l[i].place[0].y + l[i].h &&
-                    r.y + r.h > l[i].place[0].y)
+            for (i = 0; i < c->lab.n; i++) { /* not over a runway's number, nor over another that must be seen */
+                struct nk_rect o;
+                if (i == at || l[i].slot < 0 || (!l[i].fixed && !((const tag *)c->tags.v)[i].must))
+                    continue;
+                o = where_it_is(&l[i]);
+                if (r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y)
                     break;
-            if (i >= c->num_at + c->num_n || i >= c->lab.n)
-                return r;
+            }
+            if (i >= c->lab.n) {
+                *out = r;
+                return 1;
+            }
         }
-    return best;
-}
-
-/* Where a label was placed. */
-static struct nk_rect where_it_is(const sbv_label *l)
-{
-    return l->size == 0 ? nk_rect(l->place[l->slot].x, l->place[l->slot].y, l->w, l->h)
-                        : nk_rect(l->less[l->size - 1].place[l->slot].x, l->less[l->size - 1].place[l->slot].y, l->less[l->size - 1].w, l->less[l->size - 1].h);
+    *out = nk_rect(held_in(a->place[0].x, view->x, view->x + view->w - a->w), held_in(a->place[0].y, view->y, view->y + view->h - a->h), a->w, a->h);
+    return !sbc_covered(c, *out);
 }
 
 /* Nothing of what is shown is there. */
@@ -2078,7 +2354,8 @@ static void squeeze_in(sbc *c, const sbv_rect *view)
         struct nk_rect r;
         if (!t[i].must || l[i].slot >= 0)
             continue;
-        r = squeezed_in(c, i, view);
+        if (!squeezed_in(c, i, view, &r))
+            continue;
         l[i].place[0].x = r.x;
         l[i].place[0].y = r.y;
         l[i].slot = 0;
@@ -2249,7 +2526,7 @@ static void mouse(sbc *c, const struct nk_input *in, double now, int live)
     if (m->over && in->mouse.scroll_delta.y != 0.0f) {
         double f = pow(1.18, (double)in->mouse.scroll_delta.y);
         sbv_zoom(&c->v, f > 4.0 ? 4.0 : f < 0.25 ? 0.25 : f, (double)x, (double)y);
-        c->fitted = 0;
+        by_hand(c);
     }
     if (c->held) {
         int k = c->held - 1;
@@ -2257,7 +2534,7 @@ static void mouse(sbc *c, const struct nk_input *in, double now, int live)
             c->moved = 1;
         if (c->moved && !c->grab) {
             sbv_pan(&c->v, (double)(x - c->lx), (double)(y - c->ly));
-            c->fitted = 0;
+            by_hand(c);
             c->lx = x;
             c->ly = y;
         }
@@ -2306,15 +2583,21 @@ void sbc_begin(sbc *c, struct nk_context *ctx, struct nk_rect area, const gui_fo
     c->scale = scale > 0.1f ? scale : 1.0f;
     resized = !c->placed || area.w != c->v.w || area.h != c->v.h || area.x != c->v.x || area.y != c->v.y;
     if (resized) {
-        if (c->placed && !c->fitted) { /* what is seen stays where it is on the screen */
-            c->v.cx += (double)(area.x + area.w / 2.0f - c->v.x - c->v.w / 2.0f) / c->v.ppf;
-            c->v.cy -= (double)(area.y + area.h / 2.0f - c->v.y - c->v.h / 2.0f) / c->v.ppf;
+        if (c->placed && (!c->fitted || c->keep_it)) { /* what is seen stays where it is on the screen */
+            double dx = (double)(area.x + area.w / 2.0f - c->v.x - c->v.w / 2.0f) / c->v.ppf,
+                   dy = (double)(area.y + area.h / 2.0f - c->v.y - c->v.h / 2.0f) / c->v.ppf;
+            c->v.cx += dx;
+            c->v.cy -= dy;
+            c->glide_from.x += dx;
+            c->glide_from.y -= dy;
+            c->glide_to.x += dx;
+            c->glide_to.y -= dy;
         }
         c->v.x = area.x;
         c->v.y = area.y;
         c->v.w = area.w > 1.0f ? area.w : 1.0f;
         c->v.h = area.h > 1.0f ? area.h : 1.0f;
-        if (c->fitted)
+        if (c->fitted && !c->keep_it)
             fit_all(c);
         c->placed = 1;
         if (c->asked == 1)
@@ -2323,6 +2606,9 @@ void sbc_begin(sbc *c, struct nk_context *ctx, struct nk_rect area, const gui_fo
             sbv_fit(&c->v, sbc_xy(c, c->ask_at[0]), sbc_xy(c, c->ask_at[1]), 48.0);
         c->asked = 0;
     }
+    c->keep_it = 0;
+    if (c->glide)
+        glide(c, now);
     c->area = area;
     c->it.n = c->dp.n = c->text.n = c->lab.n = c->tags.n = c->keep.n = c->strip.n = c->num_at = c->num_n = 0;
     c->sign.n = c->beside.n = 0;
@@ -2334,6 +2620,12 @@ void sbc_begin(sbc *c, struct nk_context *ctx, struct nk_rect area, const gui_fo
         live = 0;
     mouse(c, &ctx->input, now, live);
     see(c);
+    {
+        sbc_hit h;
+        c->under = -1;
+        if (QUIET(c) && c->m.over && !c->held && sbc_pick(c, c->m.x, c->m.y, 5.0, SBC_ON_STAND | SBC_ON_HOLD, &h))
+            c->under = h.surface;
+    }
     {
         static const sbv_xy middle = {0.0, 0.0};
         sbv_rect view;
@@ -2362,10 +2654,7 @@ void sbc_end(sbc *c)
     gm_str s;
     size_t first;
     float x = c->area.x + 14.0f, y = c->area.y + c->area.h - 14.0f, w = (float)bar.units;
-    int i;
-    for (i = 0; i < c->nblock; i++)
-        sbc_avoid(c, c->block[i]);
-    sbc_avoid(c, scale_at(c));
+    avoid_covers(c);
     place_labels(c, c->keep.v, c->keep.n);
     sbc_fill(c, SBC_TOP, nk_rect(x - 6.0f, y - 20.0f, w + 12.0f, 26.0f), 4.0f, nk_rgba(12, 16, 22, 200));
     first = c->dp.n;
@@ -2375,6 +2664,7 @@ void sbc_end(sbc *c)
     gm_str_fixed(&s, bar.value, bar.value < 1.0 ? 1 : 0);
     (void)text_snprintf(z, sizeof z, bar.nm ? T(gui_sweatbox_map_scale_miles) : T(gui_sweatbox_map_scale_feet), n);
     sbc_text(c, SBC_TOP, x + 5.0f, y - 16.0f, z, c->f->small, GW_DIM);
+    c->nover = c->nblock;
     c->nblock = 0;
     c->stat.items = c->it.n;
     c->stat.points = c->dp.n;
@@ -2406,6 +2696,15 @@ void sbc_each_beside(const sbc *c, void (*fn)(void *ud, float x0, float y0, floa
     size_t i;
     for (i = 0; i + 1u < c->beside.n; i += 2u)
         fn(ud, (float)k[i].x, (float)k[i].y, (float)k[i + 1u].x, (float)k[i + 1u].y);
+}
+
+void sbc_each_cover(const sbc *c, void (*fn)(void *ud, struct nk_rect r), void *ud)
+{
+    int i;
+    for (i = 0; i < c->nover; i++)
+        if (!over_all(c, c->block[i]))
+            fn(ud, c->block[i]);
+    fn(ud, scale_at(c));
 }
 
 void sbc_each_tag(const sbc *c, void (*fn)(void *ud, uint64_t key, struct nk_rect r, int boxed), void *ud)

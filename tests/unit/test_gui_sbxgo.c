@@ -11,6 +11,7 @@
 #include "gui/sbxroute.h"
 #include "sbx_play.h"
 #include "suites.h"
+#include "text/gui.h"
 
 static uint32_t rnd_x;
 static unsigned rnd(unsigned n) { return ((rnd_x = rnd_x * 1664525u + 1013904223u) >> 8) % n; }
@@ -53,6 +54,7 @@ static int records(const sbx_sim *s, uint32_t id, v2_sbx_aircraft *a, v2_sbx_rou
     r->way = w.no;
     r->length_ft = (uint32_t)lround(w.length_ft);
     r->back = (uint32_t)w.back;
+    r->push = w.push != 0;
     r->npoint = (uint32_t)w.npt;
     for (i = 0; i < w.npt; i++)
         r->point[i] = point(w.pt[i]);
@@ -600,6 +602,232 @@ static void test_go(void)
     sbx_apt_free(&a);
 }
 
+/* ---- a push back ----------------------------------------------------------------------------- */
+
+static sbr_who who_is_pushed(const sbx_sim *s, uint32_t id)
+{
+    static v2_sbx_aircraft a;
+    static v2_sbx_route r;
+    sbr_who w;
+    (void)records(s, id, &a, &r);
+    sct_who_taxies(sbx_sim_airport(s), &a, NULL, 1, "push ", &w);
+    return w;
+}
+
+/* Sent: how far beside the way that was drawn (sbr_plan of the line) the aircraft's own way leads, at the most. < 0: refused. */
+static double pushed_beside(sbx_sim *s, uint32_t id, const sbr *g, const sbr_who *from, const char *line, sbx_route *drawn, sbx_way *w)
+{
+    char err[400];
+    double worst = 0.0;
+    size_t i;
+    memset(drawn, 0, sizeof *drawn);
+    if (sbr_plan(g, from, line + 5, drawn, err, sizeof err) != 0 || play_cmd(s, id, line) != 0 || !sbx_sim_way(s, id, w))
+        return -1.0;
+    for (i = 0; i < w->npt; i++)
+        worst = fmax(worst, beside_way(w->pt[i], drawn->pt, drawn->npt));
+    for (i = 0; i < drawn->npt; i++)
+        worst = fmax(worst, beside_way(drawn->pt[i], w->pt, w->npt));
+    return worst;
+}
+
+static sbr_place middle_of(const sbx_apt *a, const char *name)
+{
+    sbr_place p;
+    const sbx_surface *s;
+    size_t k;
+    p.surface = sbx_apt_find(a, SBX_TAXIWAY, name, NULL);
+    T_ASSERT(p.surface >= 0);
+    s = &a->s[p.surface];
+    k = s->npt / 2u;
+    p.at.lat = (s->pt[k - 1u].lat + s->pt[k].lat) / 2.0;
+    p.at.lon = (s->pt[k - 1u].lon + s->pt[k].lon) / 2.0;
+    return p;
+}
+
+static void test_push(void)
+{
+    static sbx_way w;
+    static v2_sbx_aircraft rec;
+    static v2_sbx_route told;
+    sbx_apt a;
+    sbr *g;
+    sbx_sim *s;
+    sbr_route r;
+    sbr_piece pc;
+    sbr_who from, then;
+    sbr_place f1, e1, st;
+    sbx_route drawn;
+    char one[SBX_LINE_MAX + 1], two[SBX_LINE_MAX + 1];
+    double nose;
+    uint32_t id;
+    int hdg = 0;
+    play_manual_airport(&a);
+    g = sbr_new(&a);
+    s = play_start_on(&a, 41);
+    id = play_add(s, "i l j @401R a320");
+    from = who_is_pushed(s, id);
+    T_ASSERT(from.push && from.ac.parked);
+    T_ASSERT(from.ac.hdg_true == a.s[sbx_apt_find(&a, SBX_PARKING, "401R", NULL)].heading); /* not what the record has room for */
+    f1 = middle_of(&a, "F1");
+    e1 = middle_of(&a, "E1");
+    st = stand(&a, "402R");
+    memset(&r, 0, sizeof r);
+
+    T_CASE("sbxgo: a push back is clicked from taxiway to taxiway");
+    sbr_begin(&r, &from, "push ");
+    T_EQ_INT(sbr_try(g, &r, &f1, &pc), 0);
+    T_ASSERT(pc.npt > 2 && pc.back == pc.npt - 1u && sbx_dist_ft(pc.pt[pc.npt - 1u], f1.at) < 45.0);
+    T_EQ_INT(sbr_click(g, &r, &f1), 0);
+    T_ASSERT(r.n == 1 && strncmp(r.line, "push ", 5) == 0 && strchr(r.line, '/') != NULL);
+    snprintf(one, sizeof one, "%s", r.line);
+    T_EQ_INT(sbr_click(g, &r, &e1), 0);
+    T_ASSERT(r.n == 2 && r.exact && strncmp(r.line, "push ", 5) == 0 && strstr(r.line, "e1 53.") != NULL);
+    snprintf(two, sizeof two, "%s", r.line);
+    T_ASSERT(sbr_click(g, &r, &st) != 0); /* a stand and a runway are nothing for a tug */
+    st.surface = sbx_apt_find(&a, SBX_RUNWAY, "28L", NULL);
+    st.at = a.s[st.surface].pt[0];
+    T_ASSERT(sbr_click(g, &r, &st) != 0);
+    T_EQ_STR(r.line, two);
+    { /* it can go there, but its end would be too far from the click: that is said, for the click and before it */
+        sbr_who big = who_is_pushed(s, play_add(s, "i l j @414 b77w"));
+        sbr_route q;
+        sbr_place l6;
+        memset(&q, 0, sizeof q);
+        l6.surface = sbx_apt_find(&a, SBX_TAXIWAY, "LINK6", NULL);
+        l6.at.lat = 53.42193;
+        l6.at.lon = -6.24725;
+        sbr_begin(&q, &big, "push ");
+        T_EQ_INT(sbr_settle(g, &q, &l6, &pc), SBR_NO_WAY);
+        T_EQ_STR(sbr_why(&q), T(gui_sweatbox_map_push_spot));
+        T_EQ_INT(sbr_click(g, &q, &l6), SBR_NO_WAY);
+        T_EQ_STR(sbr_why(&q), T(gui_sweatbox_map_push_spot));
+        T_EQ_STR(q.line, "push ");
+        sbr_end(&q);
+    }
+
+    T_CASE("sbxgo: the last click or drag turns the nose, and all of it is taken back one by one");
+    T_EQ_INT(sbr_shown(g, &r, &pc), 0);
+    nose = pc.nose;
+    T_ASSERT(sbr_by_nose(g, &r, &e1, 100.0) && !sbr_by_nose(g, &r, &f1, 100.0));
+    st.at = sbx_offset(pc.pt[pc.npt - 1u], sbx_norm360(nose + 180.0), 0.1);
+    T_EQ_INT(sbr_nose_try(g, &r, st.at, -1, &pc, &hdg), 0);
+    T_ASSERT(pc.back + 1u < pc.npt); /* it cannot turn there: farther back, and forward again */
+    T_EQ_INT(sbr_nose(g, &r, st.at, -1), 0);
+    T_ASSERT(strncmp(r.line, two, strlen(two)) == 0 && strstr(r.line, " facing ") != NULL);
+    T_EQ_INT(sbr_shown(g, &r, &pc), 0);
+    T_ASSERT(fabs(sbx_angle(pc.nose, nose)) > 150.0);
+    snprintf(one, sizeof one, "%s", r.line);
+    T_ASSERT(sbr_can_undo(&r) && sbr_undo(g, &r) == 0);
+    T_EQ_STR(r.line, two);
+    T_ASSERT(sbr_undo(g, &r) == 0 && r.n == 1 && sbr_undo(g, &r) == 0 && r.n == 0 && !sbr_can_undo(&r));
+    T_EQ_STR(r.line, "push ");
+
+    T_CASE("sbxgo: what is sent is what was drawn, and a taxi route behind it begins at its end");
+    T_ASSERT(pushed_beside(s, id, g, &from, one, &drawn, &w) >= 0.0);
+    T_ASSERT(w.push && w.back + 1u < w.npt && sbx_dist_ft(w.pt[w.npt - 1u], drawn.pt[drawn.npt - 1u]) < 3.0);
+    T_ASSERT(records(s, id, &rec, &told));
+    sct_who_taxies(&a, &rec, &told, 0, "taxi ", &then);
+    T_ASSERT(!then.push && !then.ac.parked && sbx_dist_ft(then.ac.from, w.pt[w.npt - 1u]) < 1.0);
+    T_ASSERT(fabs(sbx_angle(then.ac.hdg_true, drawn.nose)) < 5.0); /* it was pulled forward: the nose is in front */
+    told.push = 0;
+    told.back = told.npoint - 1u; /* an older server's: tail first to its end */
+    sct_who_taxies(&a, &rec, &told, 0, "taxi ", &then);
+    T_ASSERT(fabs(sbx_angle(then.ac.hdg_true, drawn.nose)) > 150.0);
+    sbx_route_free(&drawn);
+    sbr_end(&r);
+    sbr_free(g);
+    sbx_sim_free(s);
+    sbx_apt_free(&a);
+}
+
+/* From any stand, one or two clicks anywhere on the taxiways near it, and sometimes the nose: drawn, and sent. */
+static void test_push_any(void)
+{
+    static sbx_way w;
+    static const char *const TYPE[] = {"a320", "b77w", "c172", "at76"};
+    sbx_apt a;
+    sbr *g;
+    int i, k, sent = 0, refused = 0, told = 0, turned = 0, two = 0, near_ = 0;
+    play_manual_airport(&a);
+    g = sbr_new(&a);
+    rnd_x = 20261229u;
+    T_CASE("sbxgo: any push back that is clicked goes there as it was drawn");
+    for (i = 0; i < 160; i++) {
+        sbx_sim *s = play_start_on(&a, rnd_x);
+        sbr_route r;
+        sbr_piece pc;
+        sbr_who from;
+        sbr_place to, last;
+        const char *from_stand;
+        sbx_route drawn;
+        char z[80];
+        int hdg, clicks = 1 + (int)rnd(2), got = 0;
+        uint32_t id;
+        double off, end;
+        const char *type = TYPE[rnd(4)];
+        to = any(&a, SBX_PARKING);
+        snprintf(z, sizeof z, "i l j @%s %s", a.s[to.surface].name, type);
+        id = play_add(s, z);
+        from_stand = a.s[to.surface].name;
+        last = to;
+        from = who_is_pushed(s, id);
+        memset(&r, 0, sizeof r);
+        sbr_begin(&r, &from, "push ");
+        for (k = 0; k < clicks; k++) {
+            char was[SBX_LINE_MAX + 1];
+            int tries = 0, can, why;
+            do
+                to = any(&a, SBX_TAXIWAY);
+            while (sbx_dist_ft(to.at, from.ac.from) > 2200.0 && ++tries < 5000);
+            memcpy(was, r.line, sizeof was);
+            can = sbr_try(g, &r, &to, &pc);
+            if ((why = sbr_click(g, &r, &to)) == 0) {
+                T_EQ_INT(can, 0);
+                last = to;
+                got++;
+            } else {
+                T_EQ_STR(r.line, was);
+                T_ASSERT(sbr_why(&r)[0] == '\0' || strcmp(sbr_why(&r), TE(sweatbox_route_push_beside)) != 0); /* it is on one */
+                T_ASSERT(why != SBR_NO_WAY || sbr_why(&r)[0] != '\0'); /* never without a reason */
+                refused++;
+                told += sbr_why(&r)[0] != '\0';
+            }
+        }
+        if (got > 0) {
+            int nosed = 0;
+            two += got == 2;
+            if (rnd(3) == 0) {
+                sbx_pt p = sbx_offset(last.at, (double)rnd(360), 0.1);
+                if (sbr_nose_try(g, &r, p, -1, &pc, &hdg) == 0) {
+                    double nose = pc.nose;
+                    T_EQ_INT(sbr_nose(g, &r, p, -1), 0);
+                    T_ASSERT(sbr_shown(g, &r, &pc) == 0 && (strstr(r.line, "facing") == NULL || fabs(sbx_angle(pc.nose, nose)) < 5.0));
+                    nosed = 1;
+                    turned++;
+                }
+            }
+            off = pushed_beside(s, id, g, &from, r.line, &drawn, &w);
+            t_checks += 2;
+            if (off < 0.0 || off > 6.0)
+                t_fail(__FILE__, __LINE__, "%s from %s, %s: %.0f ft beside what was drawn", type, from_stand, r.line, off);
+            else {
+                end = sbx_dist_ft(w.pt[w.npt - 1u], last.at);
+                sent++;
+                near_ += end <= 45.0;
+                if (end > 120.0)
+                    t_fail(__FILE__, __LINE__, "%s, %s ends %.0f ft from the click%s", type, r.line, end, nosed ? ", nose" : "");
+            }
+            sbx_route_free(&drawn);
+        }
+        sbr_end(&r);
+        sbx_sim_free(s);
+    }
+    /* refused: beyond a runway, or farther than a tug goes, and it says so */
+    T_ASSERT(sent >= 120 && refused <= 70 && told * 4 >= refused * 3 && turned >= 30 && two >= 35 && near_ * 20 >= sent * 19);
+    sbr_free(g);
+    sbx_apt_free(&a);
+}
+
 void suite_gui_sbxgo(void)
 {
     test_begins();
@@ -608,4 +836,6 @@ void suite_gui_sbxgo(void)
     test_kept();
     test_other_exit();
     test_go();
+    test_push();
+    test_push_any();
 }

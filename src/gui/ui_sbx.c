@@ -3,6 +3,7 @@
 
 /* The sweatbox window's frame: tab bar, status line, dialogs, files, settings
  * and the operator's session (sbxwin.h). No window or OpenGL code. */
+#include "gui/edkit.h"
 #include "gui/sbxeds.h"
 #include "gui/sbxctl.h"
 #include "gui/sbxwin.h"
@@ -16,7 +17,7 @@
 #include "gui/platform.h"
 #include "sweatbox/native.h"
 
-#define BAR_H 38.0f
+#define BAR_H 40.0f
 #define STATUS_H 25.0f
 #define SAY_S 8.0       /* a note stays this long */
 #define SAY_ERROR_S 20.0
@@ -48,6 +49,7 @@ struct sbw {
     void *q_ud;
     double modal_at;      /* when the question or dialog came up; < 0: in this frame */
     int help;
+    double dot_at;        /* since when the mouse is on the network's dot, < 0: it is not */
     /* the status line */
     int say_level;
     char say[600];
@@ -358,6 +360,28 @@ void sbw_say(sbw *w, int level, const char *text)
     gw_copy(w->say, sizeof w->say, text);
     w->say_new = 1;
     w->changes++;
+}
+
+const char *sbw_said(sbw *w, int *level)
+{
+    if (w->say_new) {
+        w->say_at = w->now;
+        w->say_new = 0;
+    }
+    *level = w->say_level;
+    return w->say[0] != '\0' && w->now - w->say_at < (w->say_level >= SBW_WARN ? SAY_ERROR_S : SAY_S) ? w->say : NULL;
+}
+
+void sbw_unsay(sbw *w)
+{
+    w->say[0] = '\0';
+    w->say_new = 0;
+}
+
+void sbw_help(sbw *w)
+{
+    w->help = 1;
+    w->modal_at = -1.0;
 }
 
 static const char *leaf(const char *path) { return fl_leaf(path, plat_is_windows()); }
@@ -856,6 +880,7 @@ sbw *sbw_new(const sbw_host *h, const char *conf_path)
     if (w == NULL)
         return NULL;
     w->h = *h;
+    w->dot_at = -1.0;
     gw_copy(w->conf_path, sizeof w->conf_path, conf_path);
     if (conf_path[0] != '\0' && fl_parent(conf_path, plat_is_windows(), w->dir, sizeof w->dir) != 0)
         gw_copy(w->dir, sizeof w->dir, "."); /* only a name */
@@ -921,22 +946,38 @@ double sbw_next(sbw *w, double now)
            until = w->say_at + (w->say_level >= SBW_WARN ? SAY_ERROR_S : SAY_S);
     if (w->say[0] && until > now && (n < 0.0 || until < n))
         n = until;
+    if (w->dot_at >= 0.0 && now - w->dot_at < EDK_TIP_S && (n < 0.0 || w->dot_at + EDK_TIP_S < n))
+        n = w->dot_at + EDK_TIP_S;
     return n;
 }
 
-static void bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
+/* What the network does, for people; "" when it is up. */
+static const char *net_state(const sbw *w, struct nk_color *dot)
+{
+    switch (w->l.net) {
+    case SBW_ONLINE: *dot = GW_OK; return "";
+    case SBW_CONNECTING: *dot = GW_WARN; return T(gui_sweatbox_net_connecting);
+    case SBW_LOST: *dot = GW_WARN; return T(gui_sweatbox_net_reconnecting);
+    case SBW_FAILED: *dot = GW_ERR; return T(gui_sweatbox_net_failed);
+    default: *dot = GW_FAINT; return T(gui_sweatbox_net_none);
+    }
+}
+
+/* The row at the top: the tabs, and the network as a dot. What is between is the tab's (sbw_frame.row). */
+static struct nk_rect bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
     float x = 10.0f, right;
     int i;
-    const char *name = sbw_net_name(w), *state;
-    char z[160], u[8];
     struct nk_color dot;
+    const char *state = net_state(w, &dot), *name = w->l.net == SBW_NO_NET ? "" : sbw_net_name(w);
+    struct nk_rect spot;
+    char z[160], u[8];
     nk_fill_rect(cv, nk_rect(0, 0, width, BAR_H), 0.0f, GW_PANEL);
     nk_stroke_line(cv, 0, BAR_H - 0.5f, width, BAR_H - 0.5f, 1.0f, GW_LINE);
     for (i = 0; i < SBW_TABS; i++) {
         const char *called = text_get(text_lang_now, tabs[i]->name);
-        float tw = gw_text_w(f->ui, called) + 34.0f;
+        float tw = gw_text_w(f->ui, called) + (width < 1000.0f ? 26.0f : 34.0f);
         gw_at(ctx, nk_rect(x, 3.0f, tw, BAR_H - 4.0f));
         if (gw_tab(ctx, called, w->tab == i, 0, f->small) && w->tab != i)
             sbw_go(w, i);
@@ -946,26 +987,33 @@ static void bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
             gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 4.0f, GW_ERR);
         x += tw + 4.0f;
     }
-    switch (w->l.net) {
-    case SBW_ONLINE: dot = GW_OK, state = ""; break;
-    case SBW_CONNECTING: dot = GW_WARN, state = T(gui_sweatbox_net_connecting); break;
-    case SBW_LOST: dot = GW_WARN, state = T(gui_sweatbox_net_reconnecting); break;
-    case SBW_FAILED: dot = GW_ERR, state = T(gui_sweatbox_net_failed); break;
-    default: dot = GW_FAINT, state = T(gui_sweatbox_net_none); name = ""; break;
-    }
     right = width - 14.0f;
-    if (state[0]) {
+    if (state[0]) { /* in full while it is not up; else its name comes when the mouse is on the dot */
         right -= gw_text_w(f->small, state);
-        gw_text(cv, right, 13.0f, state, f->small, GW_DIM);
+        gw_text(cv, right, (BAR_H - f->small->height) / 2.0f, state, f->small, GW_DIM);
         right -= 10.0f;
+        if (name[0]) {
+            gw_fit(f->ui, name, width / 6.0f, z, sizeof z);
+            right -= gw_text_w(f->ui, z);
+            gw_text(cv, right, (BAR_H - f->ui->height) / 2.0f, z, f->ui, GW_TEXT);
+            right -= 10.0f;
+        }
     }
-    if (right - x > 60.0f && name[0]) {
-        gw_fit(f->ui, name, right - x - 30.0f, z, sizeof z);
-        right -= gw_text_w(f->ui, z);
-        gw_text(cv, right, 12.0f, z, f->ui, GW_TEXT);
-        right -= 10.0f;
-    }
-    gw_dot(cv, right - 2.0f, BAR_H / 2.0f, 4.0f, dot);
+    gw_dot(cv, right - 4.0f, BAR_H / 2.0f, 4.0f, dot);
+    spot = nk_rect(right - 18.0f, 6.0f, 28.0f, BAR_H - 12.0f);
+    if (state[0] != '\0' || name[0] == '\0' || !nk_input_is_mouse_hovering_rect(&ctx->input, spot))
+        w->dot_at = -1.0;
+    else if (w->dot_at < 0.0)
+        w->dot_at = w->now;
+    return nk_rect(x + 6.0f, 0.0f, spot.x - x - 12.0f, BAR_H);
+}
+
+/* The network's name, below its dot. */
+static void dot_tip(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height)
+{
+    if (w->dot_at >= 0.0 && w->now - w->dot_at >= EDK_TIP_S)
+        edk_card(nk_window_get_canvas(ctx), f->small, nk_rect(0, 0, width, height), nk_rect(width - 32.0f, 0.0f, 28.0f, BAR_H),
+                 sbw_net_name(w), GW_LINE, 0);
 }
 
 static void status(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height)
@@ -975,27 +1023,21 @@ static void status(sbw *w, struct nk_context *ctx, const gui_fonts *f, float wid
     const char *hint = T(gui_sweatbox_help_button);
     float hw = gw_text_w(f->small, hint);
     char z[sizeof w->say];
+    int level;
     nk_fill_rect(cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(cv, 0, r.y + 0.5f, width, r.y + 0.5f, 1.0f, GW_LINE);
-    if (w->say_new) {
-        w->say_at = w->now;
-        w->say_new = 0;
-    }
-    if (w->say[0] && w->now - w->say_at < (w->say_level >= SBW_WARN ? SAY_ERROR_S : SAY_S)) {
+    if (sbw_said(w, &level) != NULL) {
         static const struct nk_color none = {0, 0, 0, 0};
-        struct nk_color c = w->say_level == SBW_ERROR ? GW_ERR : w->say_level == SBW_WARN ? GW_WARN
-                            : w->say_level == SBW_GOOD ? GW_OK : none;
+        struct nk_color c = level == SBW_ERROR ? GW_ERR : level == SBW_WARN ? GW_WARN : level == SBW_GOOD ? GW_OK : none;
         if (c.a)
             gw_dot(cv, 16.0f, r.y + STATUS_H / 2.0f, 3.5f, c);
         gw_fit(f->small, w->say, width - hw - 60.0f, z, sizeof z);
-        gw_text(cv, c.a ? 26.0f : 12.0f, r.y + 6.0f, z, f->small, w->say_level == SBW_ERROR ? GW_TEXT : GW_DIM);
+        gw_text(cv, c.a ? 26.0f : 12.0f, r.y + 6.0f, z, f->small, level == SBW_ERROR ? GW_TEXT : GW_DIM);
     }
     gw_at(ctx, nk_rect(width - hw - 42.0f, r.y + 2.0f, hw + 36.0f, STATUS_H - 3.0f));
     nk_style_push_font(ctx, f->small);
-    if (gw_button_flat(ctx, hint, GW_FAINT)) {
-        w->help = 1;
-        w->modal_at = -1.0;
-    }
+    if (gw_button_flat(ctx, hint, GW_FAINT))
+        sbw_help(w);
     nk_style_pop_font(ctx);
 }
 
@@ -1146,10 +1188,9 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
     if (w->seen_gen != sbxc_get(w->x)->gen)
         w->seen_gen = sbxc_get(w->x)->gen;
     if (!was) { /* the window's own shortcuts; the rest are the tab's */
-        if (chord == GK_F1) {
-            w->help = 1;
-            w->modal_at = -1.0;
-        } else if ((mods & GK_MOD_CMD) && chord >= '1' && chord < '1' + SBW_TABS)
+        if (chord == GK_F1)
+            sbw_help(w);
+        else if ((mods & GK_MOD_CMD) && chord >= '1' && chord < '1' + SBW_TABS)
             sbw_go(w, chord - '1');
         else if ((mods & GK_MOD_CMD) && chord == 'O')
             open_any(w);
@@ -1166,11 +1207,12 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
         nk_style_pop_vec2(ctx); /* what is inside has the usual spacing */
         if (was)
             gw_mute_begin(ctx, &m, 1);
-        bar(w, ctx, f, width);
-        status(w, ctx, f, width, height);
+        fr.row = bar(w, ctx, f, width);
+        if (!tabs[w->tab]->bare)
+            status(w, ctx, f, width, height);
         fr.w = w;
         fr.ctx = ctx;
-        fr.area = nk_rect(0, BAR_H, width, height - BAR_H - STATUS_H);
+        fr.area = nk_rect(0, BAR_H, width, height - BAR_H - (tabs[w->tab]->bare ? 0.0f : STATUS_H));
         fr.f = f;
         fr.scale = scale;
         fr.now = now;
@@ -1182,6 +1224,7 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
         fields_begin(w, me);
         tabs[w->tab]->frame(w->t[w->tab], &fr);
         fields_end(w, me);
+        dot_tip(w, ctx, f, width, height);
         gw_mute_end(ctx, &m);
         nk_style_push_vec2(ctx, &ctx->style.window.spacing, nk_vec2(0, 0));
         nk_layout_space_end(ctx);

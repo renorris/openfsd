@@ -26,7 +26,7 @@ v2_sbx_aircraft desk_ac[DESK_AC];
 int desk_nac;
 v2_sbx_file desk_file[32];
 int desk_files;
-int desk_retries, desk_supported, desk_silent, desk_slow, desk_hold, desk_flood, desk_full;
+int desk_retries, desk_supported, desk_silent, desk_slow, desk_old, desk_hold, desk_flood, desk_full;
 static int aircraft_in;       /* frames until they are sent */
 
 static struct v2c client;
@@ -510,10 +510,14 @@ static void from_sim(void)
         o->missed = a->missed != 0;
         gw_copy(o->exit, sizeof o->exit, a->exit);
         o->exit_side = a->exit_side;
+        o->waits = (uint8_t)a->waits;
+        o->waits_s = a->waits == SBX_WAITS_NO ? -1 : (int32_t)a->waits_s;
+        gw_copy(o->behind, sizeof o->behind, a->behind);
+        o->cleared_land = a->cleared_land != 0;
+        gw_copy(o->contact, sizeof o->contact, a->contact);
     }
 }
 
-/* The way an aircraft taxies, as the server tells it. */
 /* Its flight plan and the line it will fly, as the server puts them into records. */
 static int plan_from_sim(uint64_t session, v2_sbx_fms *f, v2_sbx_fms_line *l)
 {
@@ -537,28 +541,55 @@ static int plan_from_sim(uint64_t session, v2_sbx_fms *f, v2_sbx_fms_line *l)
     return 1;
 }
 
+static uint32_t way_points(const sbx_way *w, v2_sbx_point *p, v2_sbx_hold *h, uint32_t *nhold)
+{
+    size_t i;
+    for (i = 0; i < w->npt; i++) {
+        p[i].lat_e7 = (int32_t)(w->pt[i].lat * 1e7);
+        p[i].lon_e7 = (int32_t)(w->pt[i].lon * 1e7);
+    }
+    for (i = 0; i < w->nhold; i++) {
+        h[i].at = (uint32_t)w->hold[i].at;
+        gw_copy(h[i].name, sizeof h[i].name, w->hold[i].name);
+    }
+    *nhold = (uint32_t)w->nhold;
+    return (uint32_t)w->npt;
+}
+
 static int route_from_sim(uint64_t session, v2_sbx_route *o)
 {
     static sbx_way w;
-    size_t i;
-    if (sim == NULL || !sbx_sim_way(sim, (uint32_t)(session - 1000u), &w))
+    const uint32_t id = (uint32_t)(session - 1000u);
+    if (sim == NULL)
         return 0;
     memset(o, 0, sizeof *o);
     o->session = session;
-    o->way = w.no;
-    o->length_ft = (uint32_t)whole(w.length_ft);
-    o->back = (uint32_t)w.back;
-    for (i = 0; i < w.npt; i++) {
-        o->point[i].lat_e7 = (int32_t)(w.pt[i].lat * 1e7);
-        o->point[i].lon_e7 = (int32_t)(w.pt[i].lon * 1e7);
+    if (sbx_sim_way(sim, id, &w)) {
+        o->way = w.no;
+        o->length_ft = (uint32_t)whole(w.length_ft);
+        o->back = (uint32_t)w.back;
+        o->push = w.push != 0;
+        o->npoint = way_points(&w, o->point, o->hold, &o->nhold);
     }
-    o->npoint = (uint32_t)w.npt;
-    for (i = 0; i < w.nhold; i++) {
-        o->hold[i].at = (uint32_t)w.hold[i].at;
-        gw_copy(o->hold[i].name, sizeof o->hold[i].name, w.hold[i].name);
+    if (!desk_old && sbx_sim_then(sim, id, &w)) {
+        o->then_back = (uint32_t)w.back;
+        o->nthen = way_points(&w, o->then, o->then_hold, &o->nthen_hold);
     }
-    o->nhold = (uint32_t)w.nhold;
-    return 1;
+    return o->way != 0 || o->nthen > 0;
+}
+
+/* The one that was sent for that aircraft last, by its place on the list? It is, from now on. NULL: it has none. */
+static int same_route(int i, const v2_sbx_route *r)
+{
+    static v2_sbx_route was[DESK_AC];
+    if (r == NULL) {
+        memset(&was[i], 0, sizeof was[i]);
+        return 1;
+    }
+    if (memcmp(&was[i], r, sizeof *r) == 0)
+        return 1;
+    was[i] = *r;
+    return 0;
 }
 
 /* What the server gives to the simulation; the rest is the desk's. */
@@ -813,13 +844,14 @@ void desk_step(sbw *w, int first)
             if (reset_ac && desk_slow)
                 aircraft_in = desk_slow;
             for (i = 0; i < desk_nac && aircraft_in == 0; i++) {
+                const int has = route_from_sim(desk_ac[i].session, &r.u.route), same = same_route(i, has ? &r.u.route : NULL);
+                if (has && (reset_ac || !same)) {
+                    r.kind = V2_SBX_K_ROUTE; /* first, and only another one: as the server does it */
+                    put(w, &r);
+                }
                 r.kind = V2_SBX_K_AIRCRAFT;
                 r.u.ac = desk_ac[i];
                 put(w, &r);
-                if (desk_ac[i].way != 0 && route_from_sim(desk_ac[i].session, &r.u.route)) {
-                    r.kind = V2_SBX_K_ROUTE;
-                    put(w, &r);
-                }
                 if (desk_ac[i].fms != 0 && plan_from_sim(desk_ac[i].session, &r.u.fms, NULL)) {
                     r.kind = V2_SBX_K_FMS;
                     put(w, &r);
@@ -871,7 +903,7 @@ void desk_reset(void)
     ninbox = noutbox = nsent = ngone = nfile_gone = 0;
     refuse_why[0] = '\0';
     tell = reset_ac = 1;
-    nwanted = desk_slow = desk_hold = desk_flood = desk_full = aircraft_in = 0;
+    nwanted = desk_slow = desk_old = desk_hold = desk_flood = desk_full = aircraft_in = 0;
     sbx_sim_free(sim);
     sim = NULL;
     desk_airport(NULL);

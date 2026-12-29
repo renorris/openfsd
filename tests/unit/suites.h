@@ -76,6 +76,8 @@
     X(gui_input)    \
     X(gui_sbxview)  \
     X(gui_sbxctl)   \
+    X(gui_sbxadd)   \
+    X(gui_sbxact)   \
     X(gui_sbxroute) \
     X(gui_sbxgo)    \
     X(gui_sbxnav)   \

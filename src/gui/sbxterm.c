@@ -709,6 +709,7 @@ void st_json_aircraft(buf *b, const v2_sbx_aircraft *a)
     str(b, "hold_short", a->hold_short);
     str(b, "on", a->on);
     yes(b, "waits", sct_waits(a) == 2);
+    str(b, "behind", a->behind);
     buf_putc(b, '}');
 }
 
