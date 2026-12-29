@@ -74,6 +74,11 @@ double sw_ground_shift(double alt_ft, double its_ground_ft, double our_ground_ft
 double sw_ground_ease(double have, double want, double after_ms); /* it comes in over a second or so */
 
 #define SW_SINK_FT 300 /* more than two sceneries differ by */
+/* How far below its altitude an aircraft on the ground is written where our ground is not known, so that X-Plane's plug-in
+ * puts it onto that (feet). No faster than SW_SINK_FPS: where our ground is lower it is seen on its way down. On taking off
+ * it follows `ground`, 0 in the air to 1 on the ground. */
+#define SW_SINK_FPS 25
+double sw_ground_sink(double have, double ground, double after_ms);
 
 /* Our ground below another aircraft, feet. swift asks its simulator about once a second and may get no answer, or a late
  * one: the last one serves for 5 s, and as long as the aircraft is within 500 m of where it was given. */

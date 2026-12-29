@@ -28,6 +28,7 @@ typedef struct {
     double ground;
     double ground_ms;
     double shift, shift_ms;   /* feet, for the difference between its scenery's ground and ours */
+    double sunk, sunk_ms;     /* feet, below its altitude while our ground is not known */
     sw_ground_seen ours;      /* our ground below it */
     double heard;             /* the simulator's last answer about it, feet; 0: used */
     const void *asks;         /* who asked last where it is: swift's copy of it in the simulator */
@@ -286,6 +287,24 @@ static double lift(const void *callsign, const oa_pose *o, double alt_ft, double
     return r;
 }
 
+/* The same for one on the ground where ours is not known (sw_ground_sink). */
+static double sink(const void *callsign, const oa_pose *o, double ground, int placing)
+{
+    char cs[24];
+    double now = ms(), r = SW_SINK_FT * ground;
+    target *t;
+    (void)sw_u8(sw.cs_string(callsign), cs, sizeof cs);
+    AcquireSRWLockExclusive(&lock);
+    if ((t = find(cs)) != NULL) {
+        if (t->sunk_ms != 0 && !o->teleported && !placing)
+            r = sw_ground_sink(t->sunk, ground, now - t->sunk_ms);
+        t->sunk = r;
+        t->sunk_ms = now;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return r;
+}
+
 /* What swift found out about the ground below and the height of the wheels stays. */
 static void put(void *in, const void *callsign, const oa_pose *o, double ground, int64_t now_utc, int placing)
 {
@@ -331,7 +350,7 @@ static void put(void *in, const void *callsign, const oa_pose *o, double ground,
     } else if (air.k != NULL && air.k->xplane) {
         /* On the ground, and swift got no answer about ours: X-Plane's plug-in lifts what is below the ground onto it, but
          * leaves in the air what is above. So below it. MSFS and P3D go by the "on ground" they are given. */
-        alt_ft -= SW_SINK_FT * ground;
+        alt_ft -= sink(callsign, o, ground, placing);
     }
     off_ft = alt_ft - o->alt_ft;
     if (placing) /* the driver adds nothing when it puts a new aircraft into the simulator */

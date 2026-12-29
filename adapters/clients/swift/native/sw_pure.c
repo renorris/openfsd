@@ -262,6 +262,12 @@ double sw_ground_ease(double have, double want, double after_ms)
     return want + (have - want) * exp(-(after_ms > 0 ? after_ms : 0) / 700);
 }
 
+double sw_ground_sink(double have, double ground, double after_ms)
+{
+    double want = SW_SINK_FT * ground, most = have + SW_SINK_FPS * (after_ms > 0 ? after_ms : 0) / 1000;
+    return want < most ? want : most;
+}
+
 double sw_ground_below(sw_ground_seen *seen, double answer_ft, double lat, double lon, double now_ms)
 {
     if (isfinite(answer_ft)) {

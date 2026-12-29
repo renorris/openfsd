@@ -80,7 +80,7 @@ static void landing(const char *what, double its, double first_s, double every_m
 {
     const double ours = 243, wheels = 8;
     sw_ground_seen seen = {0};
-    double shift = 0, next = first_s * 1000, below = 0, high = 0, step = 0, was = NAN, ms, touch = NAN;
+    double shift = 0, sunk = 0, next = first_s * 1000, below = 0, high = 0, step = 0, was = NAN, ms, touch = NAN, late = 0;
     for (ms = 0; ms <= 130000; ms += 20) {
         double agl = fmax(0, 1200 - ms / 1000 * 12), alt = its + agl + wheels, lon = -6.27 - ms / 1000 * 70 / 66000 * (agl > 0), answer = NAN, ground, sent, drawn, down = fmin(1, fmax(0, (ms - 100000) / 1000));
         if (ms >= next) { answer = ours; next = ms + every_ms; }
@@ -88,17 +88,20 @@ static void landing(const char *what, double its, double first_s, double every_m
         shift = sw_ground_ease(shift, isfinite(ground) ? sw_ground_shift(alt, its, ground) : 0, 20);
         sent = alt + shift;
         if (isfinite(ground) && (sent < ground + wheels)) sent = ground + wheels;
-        sent += down * (isfinite(ground) ? ground + wheels - sent : -SW_SINK_FT);
+        if (isfinite(ground)) sent += down * (ground + wheels - sent);
+        else sent -= sunk = sw_ground_sink(sunk, down, 20);
         drawn = fmax(sent, ours + wheels);
         if (down <= 0 && sent - ours - wheels < below) below = sent - ours - wheels;
         if (down >= 1 && drawn - ours - wheels > high) high = drawn - ours - wheels;
+        if (drawn - ours - wheels > 0.1) late = fmax(0, ms / 1000 - 100);
         if (isfinite(was) && fabs(drawn - was) > step) step = fabs(drawn - was);
         if (isnan(touch) && drawn <= ours + wheels + 0.5) touch = ms / 1000;
         was = drawn;
     }
-    printf("landing, %s: written up to %.1f ft below our runway before touchdown, drawn on it from %.1f s (it touches down at 100.0), floats at most %.1f ft from 1 s after, "
-           "largest step seen %.2f ft\n", what, -below, touch, high, step);
-    CHECK(high < 0.1 && step < (its > ours && first_s > 0 ? 10 : 1));
+    printf("landing, %s: written up to %.1f ft below our runway before touchdown, drawn on it from %.1f s (it touches down at 100.0), floats at most %.1f ft from 1 s after, down %.1f s after, "
+           "largest step seen %.2f ft\n", what, -below, touch, high, late, step);
+    /* where our ground is lower and not known it comes down to it slowly: 59 ft at 25 ft/s */
+    CHECK(step < 1 && (its > ours && first_s > 0 ? late < 2.6 : high < 0.1));
     CHECK(first_s > 0 || below > -0.5);
 }
 
