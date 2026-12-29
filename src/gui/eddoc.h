@@ -7,9 +7,10 @@
  * for both editors (ui_sbxapt.c, ui_sbxair.c), which say through edd_ops how
  * their documents are read and written.
  *
- * Saving always writes openfsd's format. A document that came from an .apt or
- * .air keeps no path: its first save asks for a new name beside it, so the
- * original is never written over.
+ * Saving puts it in the server's library. Without a connection, or with "Save as
+ * a file", it goes into a file on this computer, always in openfsd's format. A
+ * document that came from an .apt or .air keeps no path: its first save as a file
+ * asks for a new name beside it, so the original is never written over.
  */
 #ifndef OPENFSD_GUI_EDDOC_H
 #define OPENFSD_GUI_EDDOC_H
@@ -50,7 +51,7 @@ typedef struct {
     edk *k;
     const edd_ops *o;
     void *ud;
-    char path[FL_PATH];      /* where saving puts it, "" ask */
+    char path[FL_PATH];      /* its file on this computer, where saving puts it without a connection. "" none: then it asks */
     char name[FL_NAME];      /* what it is called, "" a new one */
     int open;                /* there is a document (else the tab shows how to begin) */
     eds save;
@@ -66,7 +67,7 @@ typedef struct {
     uint64_t disk;           /* the file as it was read or written last */
     int have_disk;
     int asking, sure;        /* ED_LOST, ED_OTHER: asked about, and answered with yes */
-    int home;                /* it was opened from the server's library: saving puts it back there */
+    int home;                /* it is kept in the server's library: opened from there, or saved there last */
     int saving;              /* ... and that is under way: what waits for it goes on after the answer */
     unsigned long up_rev;    /* what of it was sent */
     unsigned doc, up_doc;    /* counts the documents: an answer may come when another one is open */
@@ -110,7 +111,7 @@ float edd_offer(edd *d, struct nk_rect r);
 int edd_file(edd *d, const char *path, const char *name, slice text);
 int edd_unsaved(edd *d, char *name, size_t cap);
 int edd_named(const edd *d, char *name, size_t cap);
-int edd_save(edd *d);        /* 0 saved, -1 not, 1 a dialog is open, or the server has yet to answer */
+int edd_save(edd *d);        /* on the server when there is a connection, else in a file. 0 saved, -1 not, 1 a dialog is open, or the server has yet to answer */
 int edd_save_to_close(edd *d); /* the same, but text that no file has, as it was refused, is not left behind: -1 */
 int edd_waits(const edd *d); /* unsaved work of the last time is offered in the tab */
 

@@ -7490,7 +7490,7 @@ copy = "Copy, cut or paste rows, also from other programs"
 del = "Clear the cell, or delete the selected rows"
 find = "Find"
 undo = "Undo; with Shift: redo"
-save = "Save; with Shift: save as a new file"
+save = "Save on the server; with Shift: save as a file"
 double_click = "On the map: add an aircraft there"
 drag = "Move it freely, not onto the nearest stand or final"
 
@@ -7511,7 +7511,7 @@ arrows = "Move it by 1 ft; with Shift: by 10 ft"
 look = "Show what is selected close up"
 zoom = "Show all, zoom in, zoom out"
 undo = "Undo; with Shift: redo"
-save = "Save; with Shift: save as a new file"
+save = "Save on the server; with Shift: save as a file"
 new = "New airport"
 
 # Why a button is grey: a note beside it, and a line at the bottom when it is clicked all the same.
@@ -9033,8 +9033,10 @@ redo_nothing = "Nothing to redo"
 
 # Hints on the button Save. The first: there is nothing to save.
 save_tip_saved = "All changes are saved"
-save_tip_server = "Save on the server, where it was opened from (Ctrl+S)"
-save_tip = "Save (Ctrl+S)"
+save_tip_server = "Save on the server (Ctrl+S)"
+
+# While there is no connection to a server.
+save_tip = "Save as a file (Ctrl+S)"
 
 # In place of the document's name while it has none.
 new_airport = "New airport"
@@ -9047,10 +9049,10 @@ state_changes = { one = "{count:d} change", other = "{count:d} changes" }
 # There are changes, and it is not known how many.
 state_changed = "changed"
 
-# Its file has all of it.
+# Its file, or the server, has all of it.
 state_saved = "saved"
 
-# It has no file on this computer, and nothing was changed.
+# It is in no file and not on the server, and nothing was changed.
 state_same = "no changes"
 
 # {state}: one of the texts above. {parts}: one of the two below.
@@ -9076,11 +9078,15 @@ new_key = "Ctrl+N"
 open = "Open"
 open_key = "Ctrl+O"
 open_server = "Open from the server"
+
+# The entry with this shortcut: `save` while there is no connection to a server, else `save_server`.
 save = "Save"
+save_server = "Save on the server"
 save_key = "Ctrl+S"
+
+# On this computer.
 save_as = "Save as a file"
 save_as_key = "Ctrl+Shift+S"
-save_server = "Save on the server"
 
 # Into the training session that is running on the server.
 use = "Use in the session"
@@ -9298,9 +9304,9 @@ save_no_answer = "The server did not answer. Check if {name} is in its library b
 use_no_answer = "{name} is saved on the server, but the server did not answer after that. The tab Control shows if the session has it."
 fetch_no_answer = "The server did not send {name}. Open it again."
 
-# The question before a file of the user's own is replaced.
+# The question before a file of the user's own is replaced. "On the server" is the heading gui.edit.server.head.
 replace_title = "Replace the file on the server?"
-replace_text = "The server already has a file called {name}. This one will replace it."
+replace_text = "The server already has a file called {name}. This one will replace it. To keep both, cancel and enter another file name under \"On the server\"."
 replace = "Replace"
 cancel = "Cancel"
 

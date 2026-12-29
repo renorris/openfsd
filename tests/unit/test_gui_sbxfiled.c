@@ -29,7 +29,7 @@ static v2_sbx_aircraft plane(const char *dep, const char *route, const char *arr
     return a;
 }
 
-static void line_is(const v2_sbx_aircraft *a, const sbx_nav *n, const char *route, const char *level, int rc, const char *want)
+static void line_is(const v2_sbx_aircraft *a, const sbx_nav *n, const char *route, const char *level, int rc, const char *line)
 {
     sbf_plan p;
     char out[600];
@@ -37,7 +37,7 @@ static void line_is(const v2_sbx_aircraft *a, const sbx_nav *n, const char *rout
     snprintf(p.route, sizeof p.route, "%s", route);
     snprintf(p.level, sizeof p.level, "%s", level);
     T_EQ_INT(sbf_line(&p, a, n, "EIDW", out, sizeof out), rc);
-    T_EQ_STR(out, want);
+    T_EQ_STR(out, line);
 }
 
 static void test_text(void)
@@ -162,7 +162,7 @@ static void to_come(const v2_sbx_fms *f, char *out, size_t cap)
             snprintf(out + strlen(out), cap - strlen(out), "%s ", f->leg[i].name);
 }
 
-static void text_after(const char *const *said, const char *want, const char *flies)
+static void text_after(const char *const *said, const char *text, const char *flies)
 {
     sbx_apt apt;
     sbx_sim *s;
@@ -181,7 +181,7 @@ static void text_after(const char *const *said, const char *want, const char *fl
         OK(id, said[i]);
     records(s, id, &a, &f);
     sbf_of(&a, &f, &p);
-    T_EQ_STR(p.route, want);
+    T_EQ_STR(p.route, text);
     to_come(&f, before, sizeof before);
     T_EQ_INT(sbf_line(&p, &a, n, "XXDB", line, sizeof line), SBF_OK);
     OK(id, line);

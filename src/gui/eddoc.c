@@ -15,7 +15,7 @@
 #include "text/gui.h"
 
 enum { OWNER_FILE = 900, OWNER_LIB = 901 };
-enum { M_NEW = 1, M_OPEN, M_LIBRARY, M_SAVE, M_SAVE_AS, M_SERVER, M_USE, M_EXPORT };
+enum { M_NEW = 1, M_OPEN, M_LIBRARY, M_SAVE, M_SAVE_AS, M_USE, M_EXPORT };
 
 #define LOST_SHOWN 16u
 #define LOST_ASKED 8u      /* of what was not read, in the question */
@@ -686,19 +686,20 @@ static void over_it(void *ud, int a)
         save_ended(d, 0);
 }
 
-/* Is there something in the file that saving would destroy? Asks, once for each reason. 1: asked. */
-static int asks_first(edd *d)
+/* Is there something in the file that saving would destroy? there: the one on the server, else the one on this computer. Asks,
+ * once for each reason. 1: asked. */
+static int asks_first(edd *d, int there)
 {
     sbw_question q;
     char title[FL_NAME + 160], z[3600];
     size_t n[2], first[2];
     count_lost(&d->lost, n, first);
     memset(&q, 0, sizeof q);
-    if (n[0] + n[1] > 0 && !(d->sure & ED_LOST)) {
+    if (n[0] + n[1] > 0 && !(d->sure & ED_LOST) && (there ? d->home : d->path[0] != '\0')) { /* else the original stays */
         d->asking = ED_LOST;
         lost_list(d, 1, z, sizeof z);
         q.answer[1] = T(gui_edit_over_anyway);
-    } else if (d->path[0] && d->have_disk && !(d->sure & ED_OTHER) && plat_exists(d->path, NULL)) {
+    } else if (!there && d->path[0] && d->have_disk && !(d->sure & ED_OTHER) && plat_exists(d->path, NULL)) {
         buf b;
         int same;
         buf_init(&b, 16u * SBX_FILE_MAX);
@@ -709,7 +710,7 @@ static int asks_first(edd *d)
         d->asking = ED_OTHER;
         gw_copy(z, sizeof z, T(gui_edit_over_other_program));
         q.answer[1] = T(gui_edit_over_over);
-    } else if (!d->path[0] && d->there_changed != 0 && !(d->sure & ED_OTHER)) {
+    } else if (there && d->there_changed != 0 && !(d->sure & ED_OTHER)) {
         const sbxc_view *v = sbxc_get(sbw_box(d->w));
         int i = shelved(d, d->there);
         if (i < 0 || (v->files[i].changed == d->there_changed && v->files[i].size == d->there_size))
@@ -739,12 +740,11 @@ int edd_save_to_close(edd *d)
 
 int edd_save(edd *d)
 {
+    const int there = sbw_can_send(d->w); /* on the server, also what came from a file: a file is for "Save as a file" */
     (void)edk_flush(d->k);
-    if ((d->path[0] || d->home) && asks_first(d))
+    if (asks_first(d, there))
         return 1;
-    if (d->path[0])
-        return save_to(d, d->path);
-    if (d->home && sbw_can_send(d->w)) {
+    if (there) {
         if (d->up) {
             sbw_say(d->w, SBW_WARN, T(gui_edit_server_why_not_busy));
             return -1;
@@ -753,6 +753,8 @@ int edd_save(edd *d)
         to_server(d, 0);
         return d->saving ? 1 : -1;
     }
+    if (d->path[0])
+        return save_to(d, d->path);
     save_as(d);
     return 1;
 }
@@ -985,8 +987,10 @@ void edd_transfers(edd *d)
             d->there_size = d->up_size;
             d->there_changed = 0; /* as the next list has it */
         }
-        if (r > 0 && d->up_doc == d->doc && d->path[0] == '\0') { /* the library is where it is kept */
+        if (r > 0 && d->up_doc == d->doc && (d->path[0] == '\0' || waits)) { /* from now on the library is where it is kept */
             d->home = 1;
+            d->path[0] = '\0';
+            d->have_disk = 0;
             gw_copy(d->name, sizeof d->name, d->up_name);
             gw_copy(d->server, sizeof d->server, d->up_name);
             if (whole)
@@ -1089,7 +1093,7 @@ void edd_server(edd *d, int id)
     r = edk_line(k, 28.0f);
     if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? T(gui_edit_server_saving) : T(gui_edit_server_save), EDK_PLAIN, why[0] == '\0',
                    why[0] ? why : T(gui_edit_server_save_tip)))
-        to_server(d, 0);
+        (void)edd_save(d);
     edd_use_button(d, edk_part(r, 1, 2), T(gui_edit_server_use));
 }
 
@@ -1178,6 +1182,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     const char *u = d->open ? d->o->label(d->ud, 0) : NULL, *v = d->open ? d->o->label(d->ud, 1) : NULL;
     char tip[EDK_TIP];
     int dirty = d->open && d->o->dirty(d->ud), id, on_line = sbw_can_send(d->w);
+    int can_save = dirty || (d->open && on_line && !d->home); /* a file from this computer is not on the server yet */
     struct nk_rect b;
     nk_fill_rect(k->cv, r, 0.0f, GW_PANEL);
     nk_stroke_line(k->cv, r.x, r.y + r.h - 0.5f, r.x + r.w, r.y + r.h - 0.5f, 1.0f, GW_LINE);
@@ -1194,10 +1199,9 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         ITEM(T(gui_edit_menu_open), T(gui_edit_menu_open_key), M_OPEN, 0);
         ITEM(T(gui_edit_menu_open_server), !on ? T(gui_edit_menu_no_connection) : edd_has_library(d) ? "" : T(gui_edit_menu_nothing_there),
              M_LIBRARY, edd_has_library(d) ? 0 : EDK_OFF);
-        ITEM(T(gui_edit_menu_save), T(gui_edit_menu_save_key), M_SAVE, EDK_LINE | (d->open ? 0 : EDK_OFF));
+        ITEM(on ? T(gui_edit_menu_save_server) : T(gui_edit_menu_save), T(gui_edit_menu_save_key), M_SAVE, EDK_LINE | (d->open ? 0 : EDK_OFF));
         ITEM(T(gui_edit_menu_save_as), T(gui_edit_menu_save_as_key), M_SAVE_AS, d->open ? 0 : EDK_OFF);
-        ITEM(T(gui_edit_menu_save_server), on ? "" : T(gui_edit_menu_no_connection), M_SERVER, d->open && on ? EDK_LINE : EDK_LINE | EDK_OFF);
-        ITEM(T(gui_edit_menu_use), on ? "" : T(gui_edit_menu_no_connection), M_USE, d->open && on ? 0 : EDK_OFF);
+        ITEM(T(gui_edit_menu_use), on ? "" : T(gui_edit_menu_no_connection), M_USE, d->open && on ? EDK_LINE : EDK_LINE | EDK_OFF);
         ITEM(T(gui_edit_menu_export), d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
 #undef ITEM
         edk_menu(k, OWNER_FILE, b, it, n, 240.0f);
@@ -1214,8 +1218,8 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         undo(d, 1);
     x += 66.0f;
     right -= 64.0f;
-    if (edk_button(k, nk_rect(right, y, 64.0f, h), T(gui_edit_bar_save), dirty ? EDK_PRIMARY : EDK_PLAIN, dirty,
-                   !dirty ? T(gui_edit_bar_save_tip_saved) : d->home && on_line ? T(gui_edit_bar_save_tip_server) : T(gui_edit_bar_save_tip)))
+    if (edk_button(k, nk_rect(right, y, 64.0f, h), T(gui_edit_bar_save), dirty ? EDK_PRIMARY : EDK_PLAIN, can_save,
+                   !can_save ? T(gui_edit_bar_save_tip_saved) : on_line ? T(gui_edit_bar_save_tip_server) : T(gui_edit_bar_save_tip)))
         (void)edd_save(d);
     /* What is open, and whether it is safe: set apart from the buttons, and always as wide. */
     room = r.w < 1000.0f ? 300.0f : 420.0f;
@@ -1230,7 +1234,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         else if (n > 0)
             (void)text_snprintf(state, sizeof state, TN(gui_edit_bar_state_changes, n), n);
         else
-            gw_copy(state, sizeof state, dirty ? T(gui_edit_bar_state_changed) : d->path[0] ? T(gui_edit_bar_state_saved) : T(gui_edit_bar_state_same));
+            gw_copy(state, sizeof state, dirty ? T(gui_edit_bar_state_changed) : d->path[0] || d->home ? T(gui_edit_bar_state_saved) : T(gui_edit_bar_state_same));
         count_lost(&d->lost, bad, first);
         if (bad[0] + bad[1] > 0) { /* for as long as it is so */
             int m = (int)(bad[0] > 0 ? bad[0] : bad[1]);
@@ -1271,7 +1275,6 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
     case M_LIBRARY: edd_library(d, b); break;
     case M_SAVE: (void)edd_save(d); break;
     case M_SAVE_AS: save_as(d); break;
-    case M_SERVER: to_server(d, 0); break;
     case M_USE: to_server(d, 1); break;
     case M_EXPORT: export(d); break;
     default: break;
