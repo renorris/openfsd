@@ -1,0 +1,17 @@
+glue: start: Test Network, Pilot One, 1000001, password 6, hold 60, version 1.0
+glue: password now 0
+client: main with --with-openfsd,hello
+client: settings left in the environment: 0
+glue: session host.example 7
+glue: send one
+client: heard openfsd
+glue: send two 2
+client: names EIDW,EGLL 9
+glue: connect EIDW 5342 -627
+client: connected True
+client: many 55
+client: folder openfsd's
+client: online True
+client: who the network
+client: provided a class of the glue's
+glue: dispose

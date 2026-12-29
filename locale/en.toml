@@ -9925,6 +9925,8 @@ title = "openfsd for {client}"
 [adapters.launch]
 # Somebody starts the client a second time.
 running = "{client} is open with openfsd already. Close it before you start it again."
+# The user had started the client by itself.
+client_open = "{client} is open already, without openfsd. Close it, then start it again from the openfsd client."
 # The user's password for the network.
 password_long = "The password is too long."
 # The launcher was started by hand. The openfsd client is openfsd's own program, with the user's networks and accounts.
@@ -9956,6 +9958,8 @@ incomplete = "A file of the openfsd adapter for {client} is missing. Remove the 
 no_pipes = "Could not start {client}: no connection to it could be made (pipes, Windows error {error:u})."
 # {error} is Windows' number for what went wrong.
 not_started = "Could not start {client} (Windows error {error:u})."
+# The same on macOS. {why} is from macOS, in English: "Permission denied".
+not_started_why = "Could not start {client} ({why})."
 # "its properties": the window that Windows opens with Properties in the menu of a program file.
 administrator = "{client} is set to run as administrator, and openfsd cannot start it that way. Turn this off in the properties of its program file."
 # 32-bit and 64-bit programs do not fit together. The adapter is for one of the two.

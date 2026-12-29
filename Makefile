@@ -122,7 +122,7 @@ GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o) $(call text_obj,gui)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
-                  $(BUILD)/adapters/native/sweatbox_view.o $(call text_obj,adapters)
+                  $(BUILD)/adapters/native/sweatbox_view.o $(BUILD)/adapters/coreclr/il.o $(call text_obj,adapters)
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -208,7 +208,7 @@ SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
         clients-check-input clients-check-live clients-check-cli clients-check-launcher \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
-        adapters-native-stub-x86 adapters-native-stub-x64 \
+        adapters-native-stub-x86 adapters-native-stub-x64 coreclr-parts \
         motion-replay motion-check motion-vectors dist ctl-check text text-check
 
 all: $(BIN)
@@ -468,6 +468,21 @@ $(BUILD)/libhost.a: $(NATIVE_HOST) $(NATIVE_CORE) $(MINHOOK_OBJ)
 $(BUILD)/liblaunch.a: $(NATIVE_LAUNCH) $(NATIVE_CORE) $(BUILD)/src/crypto/sha256.o $(BUILD)/src/crypto/encode.o
 	@rm -f $@
 	$(AR) rcs $@ $^
+
+# The adapters for .NET clients on macOS (adapters/coreclr/, docs/adapters.md): what is generic, for one kind of
+# processor. adapters/coreclr/build.sh links it with a client's own part, and makes one file for both kinds.
+# il.c is pure and in the unit tests.
+CORECLR_CORE = $(BUILD)/adapters/native/wire.o $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o \
+               $(BUILD)/src/core/thread.o $(BUILD)/src/core/text.o $(BUILD)/gen/text/langs.o \
+               $(call text_obj,adapters) $(BUILD)/src/crypto/sha256.o $(BUILD)/src/crypto/encode.o \
+               $(BUILD)/src/crypto/aead.o $(BUILD)/src/crypto/aead_many.o $(MONO_OBJ)
+CORECLR_OBJ  = $(BUILD)/adapters/coreclr/il.o $(BUILD)/adapters/coreclr/nap.o $(BUILD)/adapters/coreclr/prof.o \
+               $(BUILD)/adapters/coreclr/launch.o
+$(CORECLR_OBJ): ALL_CFLAGS += -I. $(if $(filter Darwin,$(UNAME_S)),-D_DARWIN_C_SOURCE)
+$(BUILD)/libcoreclr.a: $(CORECLR_CORE) $(BUILD)/adapters/coreclr/il.o $(BUILD)/adapters/coreclr/nap.o
+	@rm -f $@
+	$(AR) rcs $@ $^
+coreclr-parts: $(BUILD)/libcoreclr.a $(CORECLR_OBJ)
 
 $(BUILD)/launch-res.o: adapters/native/launch.rc adapters/native/launch.manifest
 	@mkdir -p $(dir $@)

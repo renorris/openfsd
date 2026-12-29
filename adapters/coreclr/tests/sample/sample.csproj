@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TEST ONLY: the glue for the sample client. -->
+  <Import Project="$(OpenfsdCoreclr)/Glue.props" />
+  <ItemGroup>
+    <Reference Include="SampleClient"><HintPath>$(SampleClientDll)</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

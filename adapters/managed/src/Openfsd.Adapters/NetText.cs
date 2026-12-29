@@ -44,7 +44,11 @@ namespace Openfsd.Adapters
                     n = 2;
                 else if (char.IsSurrogate(c))
                     continue;
+#if OPENFSD_CORECLR // the client has only this one
+                var cat = CharUnicodeInfo.GetUnicodeCategory(n == 2 ? char.ConvertToUtf32(c, s[i + 1]) : c);
+#else
                 var cat = CharUnicodeInfo.GetUnicodeCategory(s, i);
+#endif
                 if (cat == UnicodeCategory.Format || cat == UnicodeCategory.PrivateUse || cat == UnicodeCategory.OtherNotAssigned ||
                     c == '\r' && i + 1 < s.Length && s[i + 1] == '\n')
                 {
@@ -70,12 +74,14 @@ namespace Openfsd.Adapters
             return b.ToString();
         }
 
+#if !OPENFSD_CORECLR
         // The read-only line of a connect window: "<network> · <name> (<CID>)".
         public static string Account(LaunchOptions o)
         {
             string name = Clean(o.RealName, NameLength).Trim();
             return name.Length == 0 ? Text.ManagedAccountNoName(o.NetworkName, o.Cid) : Text.ManagedAccountLine(o.NetworkName, name, o.Cid);
         }
+#endif
 
         // One word for where the client shows its state.
         public static string State(OaState s)

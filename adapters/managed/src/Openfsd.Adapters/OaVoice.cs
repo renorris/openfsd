@@ -600,8 +600,8 @@ namespace Openfsd.Adapters
                     break;
                 case OaSound.Short:
                     r.Short = new short[f->len / sizeof(short)];
-                    if (r.Short.Length > 0)
-                        Marshal.Copy(f->data, r.Short, 0, r.Short.Length);
+                    for (int i = 0; i < r.Short.Length; i++)
+                        r.Short[i] = ((short*)f->data)[i];
                     break;
             }
             var h = (OaNative.oa_heard*)&f->heard;

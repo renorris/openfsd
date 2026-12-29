@@ -77,6 +77,9 @@ namespace Openfsd.Adapters
             Voice = new OaVoice(k, logTo);
         }
 
+        // For code in C that works with the session itself. Not after Dispose.
+        internal OaNative.Handle Handle { get { return k; } }
+
         // Radios, push-to-talk and sound. Nothing happens there until its Start.
         public OaVoice Voice { get; private set; }
 

@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 os.chdir(ROOT)
 BUILD = os.environ.get("BUILD", "build")
 ARGS = os.environ.get("TEXT_ARGS", "").split()
-SOURCES = ("src/", "adapters/native/", "adapters/managed/src/", "adapters/managed/voice/", "adapters/clients/")
+SOURCES = ("src/", "adapters/native/", "adapters/coreclr/", "adapters/managed/src/", "adapters/managed/voice/", "adapters/clients/")
 SKIP = re.compile(r"(^|/)(tests?|tools|standin)/|^adapters/.*/tests/")
 
 STRING = re.compile(
@@ -137,7 +137,7 @@ def keys():
             known = w in names["sh"] or re.sub(r"_(one|other)$", "", w) in names["sh"]
         if not known:
             found.append(f"install.sh: {w} is not in locale/")
-    for w in sorted(cs_words - names["cs"] - {"Language", "Tags", "Find", "Use", "InEnglish"}):
+    for w in sorted(cs_words - names["cs"] - {"Language", "Tags", "Find", "Use", "Now", "InEnglish"}):
         found.append(f"C#: Text.{w} is not in locale/")
     return found
 

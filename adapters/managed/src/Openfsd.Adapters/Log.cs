@@ -8,6 +8,9 @@
 // beyond it they are counted, and the file says how many are missing. Flush before the process ends.
 //
 // Whatever goes wrong here, nobody else hears of it: an exception that leaves the thread would end the client.
+//
+// The adapters for macOS use this file too. A client there has only a part of .NET in it, which is why some of this is
+// done in a roundabout way (adapters/coreclr/tools/members says what is missing).
 using System;
 using System.IO;
 using System.Text;
@@ -20,10 +23,15 @@ namespace Openfsd.Adapters
         private const long KeepBytes = 4 * 1024 * 1024;
         internal const int MostWaiting = 1024 * 1024; // characters
         private const int Tries = 20, BetweenMs = 25; // somebody else has the file open
+#if OPENFSD_CORECLR
+        private const string End = "\n";
+#else
+        private static readonly string End = Environment.NewLine;
+#endif
 
         private readonly Action<string> append;
         private readonly object mu = new object();   // the lines that wait; never held while the disk works
-        private readonly object disk = new object(); // held while it does
+        private readonly AutoResetEvent disk = new AutoResetEvent(true); // taken while it does
         private StringBuilder waiting = new StringBuilder();
         private int lines;
         private int missing; // lost after those that wait
@@ -35,11 +43,10 @@ namespace Openfsd.Adapters
         {
             try
             {
-                var f = new FileInfo(path);
-                if (f.Exists && f.Length > KeepBytes)
+                if (File.Exists(path) && Size(path) > KeepBytes)
                 {
-                    File.Delete(path + ".1");
-                    File.Move(path, path + ".1");
+                    new FileInfo(path).CopyTo(path + ".1", true);
+                    File.Delete(path);
                 }
             }
             catch (Exception)
@@ -54,7 +61,7 @@ namespace Openfsd.Adapters
 
         public void Write(string line)
         {
-            line = Stamp() + line + Environment.NewLine;
+            line = Stamp() + line + End;
             lock (mu)
             {
                 if (waiting.Length + line.Length > MostWaiting)
@@ -90,7 +97,7 @@ namespace Openfsd.Adapters
         // Every line written before is in the file then. False: the disk has hung for that long.
         public bool Flush(int patienceMs = 2000)
         {
-            if (!Monitor.TryEnter(disk, patienceMs))
+            if (!disk.WaitOne(patienceMs))
                 return false;
             try
             {
@@ -99,7 +106,7 @@ namespace Openfsd.Adapters
             }
             finally
             {
-                Monitor.Exit(disk);
+                disk.Set();
             }
         }
 
@@ -109,7 +116,7 @@ namespace Openfsd.Adapters
             {
                 lock (mu)
                     while (lines == 0)
-                        Monitor.Wait(mu);
+                        Monitor.Wait(mu, Timeout.Infinite);
                 try
                 {
                     Flush(Timeout.Infinite);
@@ -154,9 +161,15 @@ namespace Openfsd.Adapters
                 before = n;
         }
 
+        private static long Size(string path)
+        {
+            using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                return f.Length;
+        }
+
         private static string Missing(int n)
         {
-            return Stamp() + Text.ManagedLogLinesMissing(n) + Environment.NewLine;
+            return Stamp() + Text.ManagedLogLinesMissing(n) + End;
         }
 
         private static string Stamp()

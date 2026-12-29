@@ -12,7 +12,11 @@ namespace Openfsd.Adapters
 {
     public static unsafe class OaNative
     {
+#if OPENFSD_CORECLR
+        public const string Dll = "openfsd_adapter"; // libopenfsd_adapter.dylib, beside the glue
+#else
         public const string Dll = "openfsd_adapter.dll";
+#endif
         public const uint OA_ABI = 2;
 
         public const int OA_PILOT = 1, OA_ATC = 2, OA_OBSERVER = 3;
@@ -720,7 +724,7 @@ namespace Openfsd.Adapters
                 byte[] b = Encoding.UTF8.GetBytes(s);
                 IntPtr p = Marshal.AllocHGlobal(b.Length + 1);
                 Marshal.Copy(b, 0, p, b.Length);
-                Marshal.WriteByte(p, b.Length, 0);
+                ((byte*)p)[b.Length] = 0;
                 Array.Clear(b, 0, b.Length);
                 all.Add(p);
                 sizes.Add(b.Length);
@@ -733,7 +737,7 @@ namespace Openfsd.Adapters
                 for (int i = 0; i < all.Count; i++)
                 {
                     for (int j = 0; j < sizes[i]; j++)
-                        Marshal.WriteByte(all[i], j, 0);
+                        ((byte*)all[i])[j] = 0;
                     Marshal.FreeHGlobal(all[i]);
                 }
                 all.Clear();

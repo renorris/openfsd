@@ -1,7 +1,8 @@
 name: macos-tests
 
 # The unit tests on a Mac, and the declarations that the macOS client is built
-# with on Linux (tools/macos/) against Apple's SDK. Only by hand, before a
+# with on Linux (tools/macos/) against Apple's SDK, and what the adapters for
+# macOS are made of (adapters/coreclr/). Only by hand, before a
 # release: GitHub often has no macOS runner to give, and a run that never got
 # one would mark the commit as failed. Every push builds all of it for macOS on
 # Linux (macos-cross in c.yml).
@@ -9,7 +10,8 @@ name: macos-tests
 #   gh workflow run macos-tests.yml --ref beta
 #
 # GitHub starts a workflow by hand only when the default branch has it too (beta,
-# until v2.0.0 is released). The same on a Mac: make test, make macos-check.
+# until v2.0.0 is released). The same on a Mac: make test, make macos-check,
+# adapters/coreclr/tests/run.sh.
 
 on:
   workflow_dispatch:
@@ -32,5 +34,6 @@ jobs:
       - run: make -j"$(sysctl -n hw.ncpu)"
       - run: make -j"$(sysctl -n hw.ncpu)" client
       - run: make macos-check
+      - run: bash adapters/coreclr/tests/run.sh
       - run: make -j"$(sysctl -n hw.ncpu)" test
       - run: make -j"$(sysctl -n hw.ncpu)" asan

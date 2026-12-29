@@ -100,6 +100,12 @@ src/sweatbox/(aptfile|native)\.c	initial climb	a key of an .apt file
 src/sweatbox/(aptfile|native)\.c	airlines	a key of an .apt file
 src/sweatbox/(aptfile|native)\.c	displaced threshold	a key of an .apt file
 src/audio/vthread\.c	Pro Audio	the name of a Windows thread class, as the system knows it
+adapters/coreclr/launch\.c	Application Support	the name of a folder
+adapters/clients/xpilot/macos/native/patches\.c	*	names of targets, for whoever helps
+adapters/clients/xpilot/macos/glue/Adapter\.cs	openfsd clock	name of a thread
+adapters/clients/xpilot/macos/glue/Voice\.cs	openfsd devices	name of a thread
+adapters/clients/xpilot/macos/glue/Voice\.cs	Core Audio	what Apple calls its sound system
+adapters/clients/xpilot/macos/glue/Services\.cs	Application Support	the name of a folder
 adapters/clients/xpilot/native/match\.c	voice names	name of a target, for whoever helps
 adapters/clients/xpilot/native/voice\.c	voice library: 	names of targets, for whoever helps
 adapters/clients/xpilot/native/voice\.c	voice: sound page 	names of targets, for whoever helps

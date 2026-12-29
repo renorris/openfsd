@@ -1,0 +1,51 @@
+<Project>
+  <!-- For the glue of a .NET client on macOS, adapters/clients/ID/coreclr/glue/, built by build.sh:
+
+         <Project Sdk="Microsoft.NET.Sdk">
+           <Import Project="$(OpenfsdCoreclr)/Glue.props" />
+         </Project>
+
+       It runs in the client's own runtime. A program that is one file has only those parts of .NET in it that it
+       uses, and the lists that say which library a type is in are cut down too. So the glue is compiled against the
+       runtime's own libraries, which makes it name the one that a type is really in (System.Private.CoreLib
+       mostly), never against the reference assemblies, and what it uses has to be in the client: tools/members looks at that. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Openfsd.Adapter.$(AdapterId)</AssemblyName>
+    <LangVersion>12</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <NoCompilerStandardLib>true</NoCompilerStandardLib>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <DefineConstants>$(DefineConstants);OPENFSD_CORECLR</DefineConstants>
+    <DefineConstants Condition="'$(TestDriver)' != ''">$(DefineConstants);OPENFSD_DRIVER</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup>
+    <RuntimePackVersion>10.0.16</RuntimePackVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.NETCore.App.Runtime.osx-arm64" Version="[$(RuntimePackVersion)]" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../build/gen/text/cs/adapters.cs" LinkBase="Text" />
+    <Compile Include="$(MSBuildThisFileDirectory)../../build/gen/text/cs/$(AdapterId).cs" LinkBase="Text" Condition="'$(AdapterId)' != 'sample'" />
+    <Compile Include="$(MSBuildThisFileDirectory)src/*.cs" LinkBase="Generic" />
+    <Compile Include="$(TestDriver)" LinkBase="Test" Condition="'$(TestDriver)' != ''" />
+  </ItemGroup>
+  <Target Name="RuntimeLibraries" BeforeTargets="ResolveAssemblyReferences" DependsOnTargets="ResolvePackageAssets">
+    <PropertyGroup>
+      <RuntimeLibs>$(NuGetPackageRoot)microsoft.netcore.app.runtime.osx-arm64/$(RuntimePackVersion)/runtimes/osx-arm64/lib/net10.0/</RuntimeLibs>
+    </PropertyGroup>
+    <ItemGroup>
+      <Reference Include="$(RuntimeLibs)*.dll"><Private>false</Private></Reference>
+    </ItemGroup>
+  </Target>
+</Project>

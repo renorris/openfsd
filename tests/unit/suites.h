@@ -98,6 +98,7 @@
     X(sbx_life)        \
     X(sbx_due)         \
     X(adapter_window)   \
+    X(adapter_il)       \
     X(adapter_native)
 
 #define X(name) void suite_##name(void);
