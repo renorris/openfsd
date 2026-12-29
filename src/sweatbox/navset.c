@@ -114,6 +114,7 @@ typedef struct {
 struct sbx_navb {
     blocks pts, pieces, routes, legs, holds;
     uint16_t *mora;          /* 180 * 360, hundreds of feet, or NULL */
+    nav_raw_spaces spaces;
     char cycle[8], from[12], to[12], source[48];
     size_t odd;              /* points that cannot be */
     /* points by name, made when they are needed (hash_names) */
@@ -144,6 +145,7 @@ void sbx_navb_free(sbx_navb *b)
     blocks_free(&b->routes);
     blocks_free(&b->legs);
     blocks_free(&b->holds);
+    nav_spaces_free(&b->spaces);
     free(b->mora);
     free(b->head);
     free(b->next);
@@ -386,6 +388,13 @@ int sbx_navb_mora(sbx_navb *b, int lat, int lon, int ft)
     b->mora[(lat + 90) * 360 + (lon == 180 ? 0 : lon + 180)] = (uint16_t)((ft + 99) / 100);
     return 0;
 }
+
+int sbx_navb_space(sbx_navb *b, int kind, sbx_navb_level low, sbx_navb_level high, const sbx_pt *p, size_t n)
+{
+    return nav_spaces_add(&b->spaces, kind, low, high, p, n);
+}
+
+void sbx_navb_have_spaces(sbx_navb *b) { b->spaces.have = 1; }
 
 /* ---- names ------------------------------------------------------------------------ */
 
@@ -1141,6 +1150,8 @@ static int cut_out(const cutting *c, sbx_nav **out)
         rc = cut_mora(c, n);
     if (rc == 0)
         rc = nav_index(n);
+    if (rc == 0)
+        rc = nav_spaces_cut(&b->spaces, raw(b, c->centre)->pos, c->radius, n);
     if (rc != 0) {
         sbx_nav_drop(n);
         return rc;
@@ -1159,6 +1170,8 @@ static void tell(const cutting *c, sbx_issues *is)
     size_t i, k, j;
     if (b->odd > 0)
         sbx_issue_add(is, SBX_WARN, 0, -1, -1, TNL(lang, sweatbox_nav_odd_points, b->odd), (unsigned)b->odd);
+    if (!b->spaces.have)
+        sbx_issue_add(is, SBX_INFO, 0, -1, -1, "%s", TL(lang, sweatbox_nav_no_airspaces));
     for (i = 0; i < b->routes.n; i++) {
         const raw_route *r = at(&b->routes, i);
         const sbx_navb_leg *s = r->leg;

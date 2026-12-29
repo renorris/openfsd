@@ -10,6 +10,7 @@
  *   ground.c   driving: taxi, spacing, takeoff roll, landing roll, exits
  *   fly.c      flying: headings, altitudes, speeds, helicopters
  *   pattern.c  legs, entries, final, landing, going around
+ *   law.c      keeps everybody in the air to the legal speeds: speedlaw.h
  *   fms*.c     flying by a flight plan and navigation data: fms.h
  *   obey.c     the commands; obeynav.c those of navigation and approaches: obey.h
  *   gen.c      new aircraft: add, arrivals, departures, scenarios
@@ -31,6 +32,7 @@
 #include "sweatbox/geom.h"
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
+#include "sweatbox/speedlaw.h"
 #include "sweatbox/text.h"
 
 #define DT ((double)SBX_STEP_MS / 1000.0)
@@ -349,6 +351,15 @@ typedef struct {
     uint32_t line, ms;    /* sbx_sim.lines + 1, and when; 0: never. Not saved */
 } said_at;
 
+/* What the law says where an aircraft is, and on its way: law.c. */
+typedef struct {
+    uint32_t next_ms;     /* it looks again then */
+    int lifted;           /* "no speed restrictions": what a controller may lift does not hold */
+    double kt;            /* the highest speed here, 0: any */
+    double then, then_ft; /* and that one after so many feet; 0: no lower one is near */
+    double stay;          /* it is still too fast to go below that altitude, 0: it is not */
+} lawful;
+
 typedef struct {
     sbx_ac pub;           /* also the state of the motion: pos, alt_ft, hdg, bank, pitch, gs_kt, vs_fpm */
     const sbx_type *t;
@@ -365,7 +376,8 @@ typedef struct {
     int line_up;          /* told to go into position */
     int no_stop;          /* go on when clear of the runway */
     int taxi_kt;          /* `tspd`: fastest when taxiing, 0: the session's */
-    uint32_t pilot;       /* drawn once: how it differs from others of its type (ground_pace), 0: not at all */
+    uint32_t pilot;       /* drawn once: how it differs from others of its type (pilot_habit, pilot_drift), 0: not at all */
+    double off_kt;        /* in the air: so much faster than it wants to fly, as nobody keeps a speed exactly (fly.c) */
     uint32_t pass[PASS_MAX]; /* goes past those aircraft, the last one first */
     uint32_t behind;      /* stopped for that aircraft */
     double gap_s;         /* spacing: stop at this place of the way, < 0 none */
@@ -442,6 +454,7 @@ typedef struct {
     /* flying by a flight plan: fms.h */
     fplan *plan;          /* counted; or NULL */
     fmsstate fms;         /* all zero without one, and then nothing here is different from flying without */
+    lawful law;
     /* transponder */
     double ident_s;
     int counted;          /* bit 0: its landing is counted, bit 1: its takeoff */
@@ -546,6 +559,7 @@ struct sbx_sim {
     long work;            /* things that may still be looked at for the command or the step */
     long ahead;           /* the same for ground_ahead */
     long looks;           /* the same in the navigation data; < 0: it was too much, and nobody was told yet (nav_spend) */
+    struct law_square *law; /* law.c: what is near a place, only so that it is not looked for again and again. Not part of the state */
     int utc_s;            /* the time of day while a command is given, seconds; -1: not known. Not part of the state */
 };
 #define FIRST_WORK (WAY_WORK_MAX * 2 / 3) /* for the first commands an operator's command finds waiting */
@@ -606,6 +620,14 @@ int callsign_form(const char *cs);       /* could be one: the rule every login h
 void copy_upper(char *dst, size_t cap, const char *src);
 char upper(char c);
 
+/* ---- law.c ---------------------------------------------------------------- */
+
+/* The speed it may fly of kt now, in time for lower limits on its way. It does not go down faster than vs lets it be slow enough. */
+double law_fly(sbx_sim *s, ac *c, double kt, double *vs);
+speedlaw_limit law_at(sbx_sim *s, const ac *c, sbx_pt at, double alt, int lifted); /* what holds for it there */
+double law_most(sbx_sim *s, const ac *c);             /* the same as knots; without a limit, and on the ground, more than any flies */
+void law_forget(sbx_sim *s);                          /* the navigation data is another one */
+
 /* ---- ground.c ------------------------------------------------------------- */
 
 void ground_step(sbx_sim *s, ac *c);
@@ -618,6 +640,8 @@ void ground_no_way(ac *c);
 double ac_fps(const ac *c);
 /* Feet it needs to stop from now, at a rate of ft/s2. */
 double stop_ft(double fps, double rate);
+double pilot_habit(const ac *c);                  /* -1 .. 1: its own, most are near 0. 0 for one without */
+double pilot_drift(const sbx_sim *s, const ac *c, double slow); /* -1 .. 1 and back, once in 70 to 130 seconds, or `slow` times that */
 double ground_pace(const ac *c);                  /* its taxi speed is so many times the usual one of its type: 0.93 .. 1.06 */
 double ground_taxi_kt(const sbx_sim *s, const ac *c); /* now, where nothing else is slower */
 /* The next hold that still holds, or -1. */
@@ -685,6 +709,7 @@ void fly_lift(sbx_sim *s, ac *c, double hdg_true);
 double initial_climb(const sbx_sim *s, const ac *c);
 double first_climb(const sbx_sim *s, int jet); /* the same for a jet, or any other type */
 double speed_limits(const ac *c, double kt);
+double fly_own_kt(const ac *c);                  /* its speed now, without what the pilot is off by */
 
 /* ---- pattern.c ------------------------------------------------------------ */
 
@@ -692,6 +717,7 @@ double speed_limits(const ac *c, double kt);
 typedef struct {
     double bank, kt, vs;
     double va;            /* most vertical acceleration, ft/s2 */
+    double most;          /* never faster than that, 1e9: no published limit */
 } want;
 void pattern_step(sbx_sim *s, ac *c, want *w);
 void pattern_path(sbx_sim *s, ac *c, want *w);    /* on the way into it (NAV_PATH) */

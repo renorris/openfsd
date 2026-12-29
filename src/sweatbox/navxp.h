@@ -30,6 +30,7 @@
 enum {
     SBX_NAVXP_FIX = 0, SBX_NAVXP_NAV, SBX_NAVXP_AWY, SBX_NAVXP_HOLD, SBX_NAVXP_MORA,
     SBX_NAVXP_APTMETA,       /* only X-Plane 12 has it */
+    SBX_NAVXP_AIRSPACE,      /* in the OpenAir format (navair.h). One that is something else has no airspaces, and that is all */
     SBX_NAVXP_FILES
 };
 extern const char *const sbx_navxp_name[SBX_NAVXP_FILES]; /* "earth_fix.dat" */

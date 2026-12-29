@@ -701,7 +701,7 @@ adapters-check: $(BUILD)/release-sign $(BUILD)/clients-test
 
 FUZZ_SECONDS ?= 60
 # in the order in which they are read
-NAV_XP    = $(addprefix tests/fixtures/sweatbox/nav/xplane/,cycle_info.txt earth_fix.dat earth_nav.dat earth_awy.dat earth_hold.dat \
+NAV_XP    = $(addprefix tests/fixtures/sweatbox/nav/xplane/,cycle_info.txt airspaces/airspace.txt earth_fix.dat earth_nav.dat earth_awy.dat earth_hold.dat \
                        earth_mora.dat earth_aptmeta.dat CIFP/XXDB.dat CIFP/XXNB.dat)
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(BUILD)/tests/unit/nav_world.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \

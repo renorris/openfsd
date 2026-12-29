@@ -471,6 +471,7 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_int(f, "nostop", &c->no_stop, 0, 1);
     f_int(f, "taxi.kt", &c->taxi_kt, 0, SBX_TAXI_KT_MAX);
     f_u32(f, "pilot", &c->pilot, UINT32_MAX);
+    f_dbl(f, "off.kt", &c->off_kt, -10.0, 10.0);
     f_u32(f, "pass", &c->pass[0], ID_MAX);
     f_u32(f, "pass2", &c->pass[1], ID_MAX);
     f_u32(f, "pass3", &c->pass[2], ID_MAX);
@@ -899,6 +900,17 @@ static void rec_fms(io *f, ac *c, const net *g, fplan *const *q, size_t nq)
         wrong(f, "fms.circle");
 }
 
+/* What it saw of the law at the last look, so that it goes on in the same way. */
+static void rec_law(io *f, lawful *w)
+{
+    f_u32(f, "law.next", &w->next_ms, UINT32_MAX);
+    f_int(f, "law.lifted", &w->lifted, 0, 1);
+    f_dbl(f, "law.kt", &w->kt, 0.0, 1000.0);
+    f_dbl(f, "law.then", &w->then, 0.0, 1000.0);
+    f_dbl(f, "law.then.ft", &w->then_ft, 0.0, 1e6);
+    f_dbl(f, "law.stay", &w->stay, -5000.0, 100000.0);
+}
+
 static void rec_later(io *f, later *l)
 {
     f_u32(f, "at", &l->at_ms, UINT32_MAX);
@@ -1156,6 +1168,7 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         rec_ac(&f, &c, &s->g, flies, &len, &holds);
         rec_way(&f, &r, &s->g);
         rec_fms(&f, &c, &s->g, q.v, q.n);
+        rec_law(&f, &c.law);
     }
     free(q.v);
     for (i = 0; i < s->st.nl; i++) {
@@ -1405,6 +1418,7 @@ static int read_ac(sbx_sim *s, io *f, const planning *g)
     rec_ac(f, c, &s->g, flies, &len, &holds);
     rec_way(f, &r, &s->g);
     rec_fms(f, c, &s->g, g->v, g->n);
+    rec_law(f, &c->law);
     if (f->bad != NULL)
         return -1;
     c->t = sbx_type_like(flies, c->pub.engine, c->pub.weight);

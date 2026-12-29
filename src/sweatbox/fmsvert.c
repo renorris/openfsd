@@ -450,7 +450,9 @@ static double own_knots(const sbx_sim *s, const ac *c)
         return fmin(k, t->downwind_kt);
     fast = sbx_type_max_kt(t, alt) * 0.94;
     if (t->engine == 'J' || t->engine == 'T')
-        k += (fmax(fast, k) - k) * clampd((alt - 10000.0) / 14000.0, 0.0, 1.0);
+        k += (fmax(fast, k) - k) * clampd(((c->law.lifted ? fmax(alt, 16000.0) : alt) - 10000.0) / 14000.0, 0.0, 1.0);
+    if (c->law.lifted)
+        return k; /* as fast low down as it is a little higher; law.c knows how fast it may be */
     if (alt < 10000.0)
         k = fmin(k, 250.0);
     else if (c->pub.vs_fpm < -300.0 && (c->hold_alt < 10000.0 || (c->plan != NULL && c->fms.goal < 10000.0))) /* slows down on its way through it */
@@ -458,19 +460,19 @@ static double own_knots(const sbx_sim *s, const ac *c)
     return k;
 }
 
-double fms_knots(sbx_sim *s, const ac *c)
+double fms_mach_kt(const ac *c) { return c->fms.mach * 661.48 * sqrt(1.0 - 6.8756e-6 * fmin(c->pub.alt_ft, 36089.0)); }
+
+double fms_knots(sbx_sim *s, const ac *c, double *pub)
 {
     const fmsstate *f = &c->fms;
     const fplan *p = c->plan;
-    double k = own_knots(s, c), most = 1e9, steep = 1e9, least = 0.0, d, run = c->nav == NAV_FMS ? fms_to_runway(c) : -1.0, near_nm = c->t->engine == 'J' ? 5.0 : 2.5;
+    double k = own_knots(s, c), most = 1e9, steep = 1e9, least = 0.0, d, limited = 0.0, run = c->nav == NAV_FMS ? fms_to_runway(c) : -1.0, near_nm = c->t->engine == 'J' ? 5.0 : 2.5;
     int kind = f->spd_kind, climb = 0, joins = c->nav == NAV_HEADING && f->join && f->cleared && p != NULL && p->rwy.kind != 0;
     size_t i;
     if (joins) /* on radar vectors to the final */
         run = sbx_dist_ft(c->pub.pos, p->rwy.pos);
-    if (f->mach > 0.0) {
-        double a = 661.48 * sqrt(1.0 - 6.8756e-6 * fmin(c->pub.alt_ft, 36089.0));
-        k = f->mach * a;
-    }
+    if (f->mach > 0.0)
+        k = fms_mach_kt(c);
     if (p != NULL && c->nav == NAV_FMS && (size_t)f->leg < p->n) {
         d = this_leg(c);
         if (!f->no_limits && f->limit > 0.0)
@@ -512,8 +514,9 @@ double fms_knots(sbx_sim *s, const ac *c)
                         if (l->d.spd != SBX_SPD_MOST)
                             least = fmax(least, l->d.kt);
                     } else if (l->d.spd != SBX_SPD_LEAST)
-                        most = fmin(most, before_limit(c, l->d.kt, d));
+                        most = fmin(most, before_limit(c, l->d.kt, limited)); /* from the fix with the limit before it */
                     climb = 1;
+                    limited = d;
                 } else {
                     if (l->d.spd != SBX_SPD_LEAST)
                         most = fmin(most, before_limit(c, l->d.kt, d));
@@ -538,7 +541,11 @@ double fms_knots(sbx_sim *s, const ac *c)
             k = fmin(k, before_limit(c, fmax(c->t->final_kt, 0.85 * c->t->descend_fpm / 60.0 / f->tan_gp / KT), fmax(run - meets - 0.3 * NM_FT, 0.0)));
         }
     }
+    if (pub != NULL)
+        *pub = most;
     if (c->hold_kt > 0.0 && (run < 0.0 || run > near_nm * NM_FT || kind == FSPD_FINAL)) {
+        if (pub != NULL && kind != FSPD_LEAST && kind != FSPD_MOST)
+            *pub = 1e9; /* told, instead of what is published */
         switch (kind) {
         case FSPD_LEAST: k = fmin(fmax(k, c->hold_kt), fmax(most, 0.0)); break;
         case FSPD_MOST: k = fmin(k, c->hold_kt); break;
@@ -570,8 +577,8 @@ void fms_off_plan(sbx_sim *s, ac *c, want *w)
     fms_adrift(s, c);
     if (c->nav == NAV_HEADING || c->nav == NAV_DIRECT) {
         w->vs = told_rate(c, w->vs);
-        if (c->plan != NULL || f->mach > 0.0 || (f->spd_kind != FSPD_EXACT && c->hold_kt > 0.0))
-            w->kt = fms_knots(s, c);
+        if (c->plan != NULL || c->law.lifted || f->mach > 0.0 || (f->spd_kind != FSPD_EXACT && c->hold_kt > 0.0))
+            w->kt = fms_knots(s, c, &w->most);
         return;
     }
     if (c->nav != NAV_LEG && c->nav != NAV_PATH)

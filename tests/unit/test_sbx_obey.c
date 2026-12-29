@@ -400,7 +400,7 @@ static void test_air(void)
     for (i = 0; i < 6; i++) {
         OK(id, slower[i]);
         play_run(s, 30);
-        NEAR(play_at(s, id)->gs_kt, kt[i], 0.5);
+        NEAR(fly_own_kt(sim_get(s, id)), kt[i], 0.5); /* and nobody keeps it exactly: test_sbx_steady.c */
     }
     NO(id, "spd x", TE(sweatbox_refused_speed));
     SAYS(id, "spd 900", TE(sweatbox_answer_speed));
@@ -683,7 +683,7 @@ static void test_pattern(void)
     UNTIL(id, SBX_ST_DOWNWIND, 60);
 
     T_CASE("360s and 270s");
-    play_run(s, 60); /* it has finished its turn and flies along the leg */
+    play_run(s, 40); /* it has finished its turn and flies along the leg, far from the end of it */
     last = play_at(s, id)->hdg;
     OK(id, "ml3");
     NO(id, "mr3", TE(sweatbox_refused_making_360));

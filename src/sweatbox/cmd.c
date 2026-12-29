@@ -49,7 +49,7 @@ static const sbx_cmd table[] = {
     {"tr", "", "HEADING|FIX", TR(sweatbox_cmd_tr), "tr 060", SBX_G_AIR, AC},
     {"fph", "fch", "", TR(sweatbox_cmd_fph), "fph", SBX_G_AIR, AC},
     {"cm", "dm", "ALTITUDE [by|in|now] [FIX|MILES]", TR(sweatbox_cmd_cm), "cm 14000", SBX_G_AIR, AC},
-    {"spd", "ds is slow sl speed", "KNOTS|+20|-20 [until FIX|MILES]", TR(sweatbox_cmd_spd), "spd 250", SBX_G_AIR, AC},
+    {"spd", "ds is slow sl speed", "KNOTS|+20|-20|high [until FIX|MILES]", TR(sweatbox_cmd_spd), "spd 250", SBX_G_AIR, AC},
     {"dct", "direct proceed", "FIX|RUNWAY|@STAND|LAT LON [COURSE|onc|only]", TR(sweatbox_cmd_dct), "dct dub", SBX_G_AIR, AC | EXT},
     {"orbit", "", "l|r", TR(sweatbox_cmd_orbit), "orbit l", SBX_G_AIR, AC | EXT},
     {"land", "", "[@STAND]", TR(sweatbox_cmd_land), "land @helipad", SBX_G_AIR, AC},

@@ -525,6 +525,7 @@ static int def_in(sbx_sim *s, const sbx_acdef *d, trail *t, text_lang lang, char
         }
     }
     fms_destination(c);
+    c->pub.gs_kt = fmin(c->pub.gs_kt, law_most(s, c));
     ac_refresh(s, c);
     if (s->looks < 0 && s->depth == 0) /* of a scenario: it comes all the same */
         text_snprintf(err, cap, TL(lang, sweatbox_notice_route_too_much), cs);

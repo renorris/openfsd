@@ -33,7 +33,8 @@ You can type what a controller says instead of a command. Capital letters, comma
 | "cross LUMIX at or above 5000", "cross LUMIX at 250 knots" | `cfix` |
 | "maintain 180 knots until 5 mile final", "reduce speed to 180", "reduce speed 20 knots", "do not exceed 210 knots" | `spd` |
 | "resume normal speed", "resume published speed", "comply with speed restrictions" | `rns`: published limits count |
-| "delete speed restrictions", "no speed restrictions", "speed your discretion" | `xspd`: they do not count |
+| "delete speed restrictions", "speed your discretion" | `xspd`: they do not count |
+| "no speed restrictions", "high speed approved" | `spd high`: only [the law](sweatbox.md#speed-limits) counts |
 | "reduce to final approach speed", "maintain slowest practical speed", "maintain maximum forward speed" | `fas`, `slowest`, `fastest` |
 | "expect ILS runway 28L", "expect vectors ILS 28L", "expect visual approach runway 28R" | `expect` |
 | "cleared ILS runway 28L approach", "cleared visual approach runway 28R", "cancel approach clearance" | `app`, `visual`, `capp` |
@@ -238,10 +239,14 @@ These work at any time from taxiing on. The aircraft remembers them.
   leaves it, on the runway's heading. The altitudes of a departure or arrival that are in between do not count any more: for
   those there are `cvia` and `dvia`. `now`, `by` and `in` say how soon: `cm 6000 now` is as fast as it can, `cm 6000 by dub`
   is there when it passes DUB, `cm 6000 in 20` within 20 miles, `cm 6000 in 5 min` in five minutes. Example: `cm 14000`.
-- **`spd KNOTS|+20|-20 [until FIX|MILES]`**, also `ds`, `is`, `slow`, `sl`, `speed`: fly this speed, faster or slower. What the
+- **`spd KNOTS|+20|-20|high [until FIX|MILES]`**, also `ds`, `is`, `slow`, `sl`, `speed`: fly this speed, faster or slower. What the
   type cannot do is answered with the nearest it can. On final a jet keeps it until 5 miles out, others until 2.5.
   `spd 250+` is 250 or more, `spd 210-` 210 or less, and `spd +20` or `spd -20` so much more or less than now. `spd present`
   keeps what it flies. `spd 180 until 5` ends 5 miles before the runway, and `until dub` at that fix. `spd normal` is `rns`.
+  Faster than [the law allows](sweatbox.md#speed-limits) it does not fly: it keeps the highest legal speed, the answer says which and why,
+  and the speed that you gave counts again where it is legal. `spd high` is "no speed restrictions": the speed that you gave, the published
+  limits, the usual 250 knots below 10,000 feet and every limit that a controller may lift do not count any more, until you give another
+  speed or `rns`. Where a controller may not lift the limit it is refused, with the reason.
   A speed ends with the clearance for an approach (`app`, `ptac`, `visual`) and with `dvia`, as the FAA has it, and the answer says
   so. It stays when it has an `until`, or when it is given in the same line: `spd 180; app 28l`. In the pattern it slows down for base and final, whatever it was told. Example: `spd 250`.
 - **`dct FIX|RUNWAY|@STAND|LAT LON [COURSE|onc|only]`**, also `direct`, `proceed` (*new*): fly straight to a fix, and then on
@@ -263,7 +268,7 @@ These work at any time from taxiing on. The aircraft remembers them.
 - **`block ALTITUDE ALTITUDE`** (*new*): stay between two altitudes. From outside it goes to the nearer one.
   Example: `block fl180 fl200`.
 - **`mach MACH|off`** (*new*): fly this Mach number, `.78`, `0.78` or `78`. Only for jets. Example: `mach .78`.
-- **`rns`**, also `norm` (*new*): resume normal speed. Limits on the way and the usual 250 knots below 10,000 feet count
+- **`rns`**, also `norm` (*new*): resume normal speed. Published limits and the usual 250 knots below 10,000 feet count
   again. Example: `rns`.
 - **`slowest`**, also `smin` (*new*): as slowly as it can without flaps for landing. Example: `slowest`.
 - **`fastest`**, also `smax` (*new*): as fast as it can. Example: `fastest`.
@@ -374,7 +379,7 @@ named in front: `EIN123, resume own navigation`.
   Example: `cfix lumix above fl100 250`.
 - **`xalt [FIX]`** (*new*): cancel the altitude limits of a fix, or all that are ahead. Example: `xalt lumix`.
 - **`xspd [FIX]`** (*new*): cancel the speed limits of a fix. Without `FIX` all that are ahead, and the speed that you gave. The usual
-  250 knots below 10,000 feet still count. Example: `xspd`.
+  250 knots below 10,000 feet still count: `spd high` ends them too, where the law allows it. Example: `xspd`.
 - **`hfix FIX [published|INBOUND] [l|r] [MINUTES|MILESnm]`** (*new*): hold at a fix. `hfix dub` holds as it is published
   there. Otherwise say the inbound course, the turns, and the length of the legs: `1`, `1.5min` or `5nm`. Also `hfix north of
   dub`, and `hold dub` in the air. It flies the hold as the FAA's rules say (AIM 5-3-8), and finds by itself how to enter it:

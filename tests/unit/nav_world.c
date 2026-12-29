@@ -16,6 +16,9 @@
 static double true_of(double mag) { return sbx_norm360(mag + NAV_WORLD_VAR); }
 static sbx_pt go(sbx_pt from, double mag, double nm) { return sbx_offset(from, true_of(mag), nm); }
 
+static const char *country = "XX"; /* what the region XX is this time */
+static const char *in_country(const char *region) { return strcmp(region, "XX") == 0 ? country : region; }
+
 static void put(char *dst, size_t cap, const char *s) { snprintf(dst, cap, "%s", s); }
 
 static sbx_pt arp(void)
@@ -165,7 +168,7 @@ static void point(sbx_nav_pt *p, const char *id, const char *region, const char 
 {
     memset(p, 0, sizeof *p);
     put(p->id, sizeof p->id, id);
-    put(p->region, sizeof p->region, region);
+    put(p->region, sizeof p->region, in_country(region));
     put(p->apt, sizeof p->apt, apt);
     p->kind = (unsigned char)kind;
     p->pos = at;
@@ -264,7 +267,7 @@ static void ref(sbx_navb_ref *r, const char *id, const char *region, const char 
 {
     memset(r, 0, sizeof *r);
     put(r->id, sizeof r->id, id);
-    put(r->region, sizeof r->region, region);
+    put(r->region, sizeof r->region, in_country(region));
     put(r->apt, sizeof r->apt, apt);
     r->kind = (unsigned char)kind;
 }
@@ -829,6 +832,15 @@ int nav_world_fill(sbx_navb *b)
     return fill_points(b) != 0 || fill_others(b) != 0 || fill_airways(b) != 0 || fill_sids(b) != 0 || fill_stars(b) != 0 ||
                    fill_ils(b) != 0 || fill_rnav(b) != 0 || fill_others_app(b) != 0 || fill_neighbours(b) != 0 || fill_holds(b) != 0
                ? -1 : 0;
+}
+
+int nav_world_fill_in(sbx_navb *b, const char *region)
+{
+    int rc;
+    country = region;
+    rc = nav_world_fill(b);
+    country = "XX";
+    return rc;
 }
 
 const sbx_nav *nav_world(void)

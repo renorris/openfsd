@@ -1033,6 +1033,7 @@ static int do_spd(call *k)
         tell(k, TL(lang(k), sweatbox_answer_speed), kt, can);
     c->hold_kt = can;
     fms_told_speed(c);
+    obey_speed_law(k);
     obey_speed_now(k);
     return 0;
 }
@@ -2115,7 +2116,7 @@ static int do_sln(call *k)
         return no_now(k, TR(sweatbox_refused_not_airborne));
     if (do_spd(k) != 0)
         return -1;
-    c->pub.gs_kt = c->hold_kt;
+    c->pub.gs_kt = fmin(c->hold_kt, law_most(k->s, c));
     c->pub.jumps++;
     return 0;
 }

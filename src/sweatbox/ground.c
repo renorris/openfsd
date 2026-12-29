@@ -971,20 +971,30 @@ static void way_state(sbx_sim *s, ac *c)
     }
 }
 
-/* No two pilots taxi alike. The sum of two numbers of ten bits: most are near the middle. */
-double ground_pace(const ac *c)
+/* The sum of two numbers of ten bits: most are near the middle. */
+double pilot_habit(const ac *c)
 {
-    double z = ((c->pilot >> 1 & 1023u) + (c->pilot >> 11 & 1023u)) / 1023.0 - 1.0;
-    return c->pilot == 0 ? 1.0 : 1.0 + z * (z < 0.0 ? 0.07 : 0.06);
+    return c->pilot == 0 ? 0.0 : ((c->pilot >> 1 & 1023u) + (c->pilot >> 11 & 1023u)) / 1023.0 - 1.0;
 }
 
-/* And none holds it exactly: half a knot up and down at most, once in 70 to 130 seconds. Nobody is faster than told. */
+double pilot_drift(const sbx_sim *s, const ac *c, double slow)
+{
+    double round = slow * (70.0 + 4.0 * (c->pilot >> 21 & 15u));
+    return c->pilot == 0 ? 0.0 : sin(360.0 * RAD * (s->st.ms / 1000.0 / round + (c->pilot >> 25) / 128.0));
+}
+
+/* No two pilots taxi alike. */
+double ground_pace(const ac *c)
+{
+    double z = pilot_habit(c);
+    return 1.0 + z * (z < 0.0 ? 0.07 : 0.06);
+}
+
+/* And none holds it exactly: half a knot up and down at most. Nobody is faster than told. */
 double ground_taxi_kt(const sbx_sim *s, const ac *c)
 {
     int told = c->taxi_kt > 0 ? c->taxi_kt : s->st.taxi_kt;
-    double kt = told > 0 ? told : c->t->taxi_kt, round = 70.0 + 4.0 * (c->pilot >> 21 & 15u), v = kt * ground_pace(c);
-    if (c->pilot != 0)
-        v += fmin(0.5, 0.03 * kt) * sin(360.0 * RAD * (s->st.ms / 1000.0 / round + (c->pilot >> 25) / 128.0));
+    double kt = told > 0 ? told : c->t->taxi_kt, v = kt * ground_pace(c) + fmin(0.5, 0.03 * kt) * pilot_drift(s, c, 1.0);
     return told > 0 ? fmin(v, kt) : v;
 }
 

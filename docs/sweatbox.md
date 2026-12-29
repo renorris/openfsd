@@ -128,6 +128,47 @@ to LUMIX and from there on along the route, also when LUMIX is not on it. `clear
 speeds too. `return` brings an aircraft back to this airport, wherever it is on its way to. [Follow the flight plan, and back onto it](sweatbox-commands.md#follow-the-flight-plan-and-back-onto-it) has the
 rest.
 
+### Speed limits
+
+Aircraft in the air keep to the legal speed limits by themselves, everywhere in the world and however they fly: along a route, on a
+heading, in a hold or in the circuit. They slow down before a limit begins and speed up again behind it. Limits that are published for
+a departure, an arrival or an approach hold too: on a departure up to their fix, after it on the others, until a heading or a direct
+takes the aircraft off the procedure. The lowest limit counts.
+
+Which law it is depends on where the aircraft is, not on the airport of the session: the navigation data says in which country the nearest
+airport is.
+
+| Where | Limit | May a controller lift it? |
+|---|---|---|
+| USA (14 CFR 91.117) | 250 kt below 10,000 ft | no |
+| | 200 kt beneath class B airspace | no |
+| | 200 kt within 4 NM of the airport of a class C or D area, up to 2500 ft above it | yes |
+| Canada (CAR 602.32) | 250 kt below 10,000 ft | no |
+| | 200 kt within 10 NM of a controlled airport, below 3000 ft above it | yes |
+| Europe (SERA.6001), and wherever nothing else is known (ICAO Annex 11) | 250 kt below 10,000 ft, but not in class A and B, and for IFR not in class C | no |
+| France | the same, and for IFR in class A and C too | in class A and C |
+| Australia | as Europe, and 250 kt in class D, 200 kt there within 4 NM and 2500 ft of the airport | in class D |
+| Japan, Hong Kong | 250 kt below 10,000 ft | no |
+| China | 250 kt below 10,000 ft; 200 kt within 4 NM of a controlled airport, up to 2500 ft above it | only the 200 kt |
+| South Korea | 250 kt below 10,000 ft but in class A; 200 kt within 4 NM of a class C or D airport, up to 2500 ft above it | no |
+| Singapore, Bahrain | 250 kt below 10,000 ft but in class A and B; Bahrain: for IFR not in class C and D either | no |
+| South Africa | 250 kt below 10,000 ft outside controlled airspace; 200 kt in control zones, 160 kt for piston engines | in control zones |
+| Argentina, Oman | 250 kt below 10,000 ft | yes |
+
+- Where no law asks for it, pilots keep 250 knots below 10,000 feet all the same, until you give another speed or say "no speed
+  restrictions" (`spd high`).
+- A speed that you give lifts what a controller may lift. When it is above another limit, the aircraft flies the highest legal speed,
+  and the answer says why.
+- An aircraft that cannot fly that slowly flies as slowly as it can.
+- FL100 is taken as 10,000 feet, and airspace that is not in the data as class G. The waters beyond 12 miles have the rules of the nearest
+  country.
+- The airspaces come with [navigation data](sweatbox-files.md#navigation-data) from X-Plane's files. Without them, or with data that you imported before
+  December 2026, the limits that depend on airspaces do not hold: import the data again.
+
+Aircraft with an autothrottle, as most airliner jets have, keep a speed exactly. With an autopilot alone (regional jets, turboprops, light
+aircraft on IFR flights) it drifts slowly by up to 3 knots, and by up to 5 when somebody flies by hand (VFR, helicopters, circuits; on final 3).
+Each pilot has habits of their own, and nobody is faster than a limit for that.
+
 `back 60` is worth knowing: it takes the whole session a minute back (15 at most) and pauses, so that a student can try
 again.
 

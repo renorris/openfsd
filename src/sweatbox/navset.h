@@ -30,6 +30,9 @@
 #define NAV_APT_ROUTES_MAX 4000u /* routes of one airport; some 700 */
 #define NAV_PROC_ROUTES_MAX 150u /* of one procedure; some 20 */
 #define NAV_PROC_LEGS_MAX 1500u /* legs of all of these; some 150 */
+#define NAV_SPACES_MAX 12000u   /* airspaces; the whole world has 10400 */
+#define NAV_CORNERS_MAX 400000u /* of all of them; some 280000 */
+#define NAV_SPACE_CORNERS_MAX 1000u /* of one; some 650 */
 
 struct sbx_nav {
     int refs;
@@ -50,6 +53,10 @@ struct sbx_nav {
      * south; hundreds of feet */
     int mora_lat, mora_lon, mora_nlat, mora_nlon;
     uint16_t *mora;
+    sbx_nav_space *space;
+    size_t nspace;
+    sbx_pt *corner;             /* of all of them */
+    size_t ncorner;
     /* points by square degree (nav_index) */
     uint32_t *cell;             /* npt points, those of one square together */
     uint32_t *key, *first;      /* nkey squares in order (nav_square), and where each begins; nkey + 1 */
@@ -68,6 +75,7 @@ uint32_t nav_square(sbx_pt p);  /* 0 .. 180 * 360 - 1 */
 
 int nav_pt_cmp(const sbx_nav_pt *a, const sbx_nav_pt *b); /* name, kind, region, airport, place */
 int nav_route_cmp(const sbx_nav_route *a, const sbx_nav_route *b); /* airport, kind, name, part, transition */
+int nav_space_cmp(const sbx_nav_space *a, const sbx_nav_space *b); /* kind, altitudes, corners */
 /* The first point with that name (as it is stored), or npt; and the first behind them. */
 size_t nav_first(const sbx_nav *n, const char *id);
 size_t nav_behind(const sbx_nav *n, const char *id);
@@ -78,6 +86,7 @@ double nav_var(const sbx_nav *n, sbx_pt at); /* the magnetic model's variation, 
 
 /* Fixed point: how many to one, and back. The builder rounds with these, too. */
 #define NAV_PER_DEG 1e7         /* a coordinate: about a centimetre */
+#define NAV_PER_CORNER 1e4      /* a coordinate of an airspace's corner: about 11 metres */
 #define NAV_PER_ANGLE 100.0     /* courses, bearings, slopes, variation */
 #define NAV_PER_FINE 10000.0    /* course and variation of localizers and runways: their sum is the exact true course */
 #define NAV_PER_NM 100.0
@@ -100,10 +109,33 @@ int nav_leg_ok(const sbx_nav_leg *l);       /* numbers, and what its path termin
 int nav_airway_ok(const sbx_nav_awpt *p, size_t n);
 int nav_route_ok(const sbx_nav_route *r);   /* names and kinds, not its legs */
 int nav_hold_ok(const sbx_nav_hold *h);
+int nav_space_ok(const sbx_nav *n, const sbx_nav_space *a); /* its numbers, corners and airport */
+void nav_space_box(sbx_nav_space *a);       /* works out the box around its corners */
 /* No more of anything than what is said above. */
 int nav_points_ok(const sbx_nav *n);
 int nav_airways_ok(const sbx_nav *n);
 int nav_routes_ok(const sbx_nav *n);
+
+/* ---- airspaces: navspace.c ------------------------------------------------------ */
+
+/* As they came, the outlines thinned out. */
+typedef struct {
+    unsigned char kind;
+    sbx_navb_level low, high;
+    size_t from, n;             /* corners */
+} nav_raw_space;
+typedef struct {
+    nav_raw_space *v;
+    size_t n, cap;
+    sbx_pt *p;
+    size_t np, capp;
+    int have;                   /* the source has some, if perhaps none here */
+} nav_raw_spaces;
+void nav_spaces_free(nav_raw_spaces *v);
+/* 0 (one that cannot be is left out), or -1: no memory, or more than any source has. */
+int nav_spaces_add(nav_raw_spaces *v, int kind, sbx_navb_level low, sbx_navb_level high, const sbx_pt *p, size_t n);
+/* Those near there that a speed limit needs, into a set that has its points and squares: 0, SBX_TOO_LARGE or -1. */
+int nav_spaces_cut(const nav_raw_spaces *v, sbx_pt centre, double radius_nm, sbx_nav *n);
 
 /* What a leg of that kind must have. */
 enum { NAV_NEED_FIX = 1, NAV_NEED_REC = 2, NAV_NEED_CENTER = 4, NAV_NEED_COURSE = 8, NAV_NEED_DIST = 16,

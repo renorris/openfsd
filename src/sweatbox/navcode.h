@@ -34,6 +34,7 @@ typedef struct {
     size_t lines;            /* read, with those that say nothing */
     size_t points, airways /* pieces */, holds, squares /* of minimum altitudes */;
     size_t airports, runways, routes, legs;
+    size_t spaces;           /* airspaces of the classes that a rule can be about */
     size_t left[SBX_NG_COUNT];
 } sbx_nav_got;
 

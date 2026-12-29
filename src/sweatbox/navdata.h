@@ -151,6 +151,22 @@ typedef struct {
     int32_t min_ft, max_ft, kt; /* 0: not given */
 } sbx_nav_hold;
 
+/* ---- airspaces ------------------------------------------------------------------- */
+
+/* Only those that a speed limit needs where they are (speedlaw.h), and their outlines simplified. */
+enum { SBX_NA_A = 1, SBX_NA_B, SBX_NA_C, SBX_NA_D, SBX_NA_ZONE /* a control zone: its class is not said */, SBX_NA_KINDS };
+
+typedef struct {
+    unsigned char kind;      /* SBX_NA_* */
+    unsigned char ground;    /* it begins at the ground; low_ft is 0 then */
+    int32_t low_ft, high_ft; /* above the sea. What a source gives above the ground: above that of the nearest airport */
+    uint32_t apt;            /* one from the ground up: the airport that it is for, or SBX_NAV_NONE */
+    const sbx_pt *p;         /* its corners; the last one is joined to the first */
+    size_t n;                /* 3 or more */
+    double south, north;     /* the box around them */
+    double west, wide;       /* its western side, and so many degrees to its eastern one: it can be on both sides of 180 degrees */
+} sbx_nav_space;
+
 /* ---- reading a set ------------------------------------------------------------- */
 
 const sbx_nav *sbx_nav_keep(const sbx_nav *n);  /* one more reference (not atomic: one thread at a time) */
@@ -164,6 +180,8 @@ typedef struct {
     unsigned radius_nm;      /* fixes and airways within this */
     unsigned apt_nm;         /* procedures of airports within this */
     size_t points, airways, routes, legs, holds, airports; /* airports: those with procedures */
+    int have_spaces;         /* the source had airspaces. 0: also when it is data that an older openfsd made */
+    size_t spaces;           /* so many are in it: those that a speed limit needs */
 } sbx_nav_about;
 void sbx_nav_get_about(const sbx_nav *n, sbx_nav_about *out);
 
@@ -206,6 +224,12 @@ const sbx_nav_hold *sbx_nav_hold_at(const sbx_nav *n, uint32_t fix);  /* the one
 /* Minimum altitudes, hundreds of feet as published; 0: not known. */
 int sbx_nav_mora_ft(const sbx_nav *n, sbx_pt at);
 
+size_t sbx_nav_spaces(const sbx_nav *n, const sbx_nav_space **first);
+int sbx_nav_space_near(const sbx_nav_space *a, sbx_pt at, double nm); /* does its box come so near? */
+int sbx_nav_space_has(const sbx_nav_space *a, sbx_pt at);  /* is that place above or below it, or in it? */
+/* The region of the airport nearest to a place, "K2", "EI", no farther than so many miles; "": there is none. */
+void sbx_nav_region(const sbx_nav *n, sbx_pt at, double nm, char out[3]);
+
 /* ---- making one ----------------------------------------------------------------- */
 
 /* An importer puts everything of its source in (the world, if it likes), in any
@@ -239,6 +263,12 @@ int sbx_navb_route(sbx_navb *b, const char *apt, int kind, const char *id, int p
                    const sbx_navb_leg *leg, size_t nleg);
 int sbx_navb_hold(sbx_navb *b, const sbx_navb_ref *fix, const sbx_nav_hold *h);
 int sbx_navb_mora(sbx_navb *b, int lat, int lon, int ft);  /* the square degree with that south-west corner */
+typedef struct {
+    int32_t ft;
+    int ground;              /* above the ground: 0 is the ground itself. Else above the sea */
+} sbx_navb_level;
+int sbx_navb_space(sbx_navb *b, int kind, sbx_navb_level low, sbx_navb_level high, const sbx_pt *p, size_t n);
+void sbx_navb_have_spaces(sbx_navb *b); /* the source has airspaces, if perhaps none that count */
 
 typedef struct {
     const char *icao;        /* the airport it is for; it must be in the source */

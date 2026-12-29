@@ -101,7 +101,7 @@ static void test_flying(void)
         /* back to the published speeds, or without them */
         {"resume normal speed", "rns"}, {"resume published speed", "rns"}, {"comply with speed restrictions", "rns"},
         {"speed your discretion", "xspd"}, {"speed at your discretion", "xspd"}, {"speed is your discretion", "xspd"}, {"speed is yours", "xspd"},
-        {"no speed restrictions", "xspd"}, {"delete speed restrictions", "xspd"}, {"cancel speed restrictions", "xspd"},
+        {"no speed restrictions", "spd high"}, {"no atc speed restrictions", "spd high"}, {"high speed approved", "spd high"}, {"delete speed restrictions", "xspd"}, {"cancel speed restrictions", "xspd"},
         {"reduce to final approach speed", "fas"}, {"maintain slowest practical speed", "slowest"}, {"maintain maximum forward speed", "fastest"},
         {"best forward speed", "fastest"}, {"maintain mach .78", "mach .78"},
     };

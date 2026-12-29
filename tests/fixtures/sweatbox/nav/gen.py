@@ -7,7 +7,7 @@
 Nothing in it exists: not the airports XXDB and XXNB, their fixes, frequencies or
 procedures. It is written here from one table
 
-    xplane/         in the format of X-Plane 11 and 12 (earth_*.dat, CIFP/ICAO.dat)
+    xplane/         in the format of X-Plane 11 and 12 (earth_*.dat, CIFP/ICAO.dat, airspaces/airspace.txt)
     arinc424.txt    as ARINC 424 records of 132 columns
     expected.txt    what both have to become (tests/unit/test_sbx_navimport.c)
 
@@ -234,6 +234,65 @@ def raw(leg, last):
 # ---- X-Plane ------------------------------------------------------------------------------
 
 
+# Airspaces: class, lowest and highest level as in the file, those in feet (None: no rule asks about it, or it is no airspace
+# of a class), and the outline: a circle ("C", middle, NM), a part of one ("S", middle, from bearing, to, NM) or corners.
+# The variation does not matter here: all bearings are magnetic, and written as true ones.
+AIRSPACES = [
+    ("C", "GND", "2500 MSL", (0, 2500), ("C", ARP, 12)),
+    ("C", "2500ft AMSL", "FL 95", (2500, 9500), ("S", ARP, 183, 3, 32)),
+    ("B", "1500 AGL", "UNL", (1595, 100000), ("P", [go(NB, 45, 9), go(NB, 135, 9), go(NB, 225, 9), go(NB, 315, 9)])),
+    ("A", "7000 ALT", "FL195", (7000, 19500), ("B", ARP, 93, 63, 45)),
+    ("A", "FL 195", "FL 460", None, ("C", ARP, 60)),       # above every rule
+    ("D", "SFC", "2000 AGL", None, ("C", NB, 5)),          # there no rule asks about D
+    ("CTR", "GND", "1500 AGL", None, ("C", NB, 5)),
+    ("R", "GND", "FL 95", None, ("C", ARP, 30)),
+    ("C", "GND", "FL 95", None, ("C", go(ARP, 98, 900), 9)), # too far away
+]
+
+
+def openair():
+    def at(p):
+        def one(v, hemi, w):
+            s = round(abs(v) * 36000)
+            return "%0*d:%02d:%02d.%d %s" % (w, s // 36000, s // 600 % 60, s // 10 % 60, s % 10, hemi[v < 0])
+        return one(p[0], "NS", 2) + " " + one(p[1], "EW", 3)
+    t = ["* Invented for the tests of openfsd.\n"]
+    for n, (kind, low, high, _, shape) in enumerate(AIRSPACES):
+        t.append("\nAC %s\nAN MADE UP %d\nAL %s\nAH %s\n" % (kind, n, low, high))
+        if shape[0] == "P":
+            t += ["DP %s\n" % at(p) for p in shape[1]]
+            continue
+        t.append("V X=%s\n" % at(shape[1]))
+        if shape[0] == "C":
+            t.append("DC %g\n" % shape[2])
+        elif shape[0] == "S":  # and back in a straight line
+            t.append("V D=+\nDA %g,%g,%g\n" % (shape[4], (shape[2] + VAR) % 360, (shape[3] + VAR) % 360))
+        else:  # the other way round, by its two ends
+            t.append("V D=-\nDB %s,%s\nDP %s\n" % (at(go(shape[1], shape[3], shape[4])), at(go(shape[1], shape[2], shape[4])), at(shape[1])))
+    return "".join(t)
+
+
+def is_in(p, shape):
+    """Not near an edge: there it would depend on how round a circle is."""
+    if shape[0] == "P":  # a square on its corner, seen from its middle
+        lat = sum(q[0] for q in shape[1]) / 4
+        lon = sum(q[1] for q in shape[1]) / 4
+        k = math.cos(math.radians(lat))
+        half = 9 * math.cos(math.pi / 4)
+        y, x = (p[0] - lat) * 60, (p[1] - lon) * 60 * k
+        a = math.radians(VAR)
+        return max(abs(x * math.cos(a) - y * math.sin(a)), abs(x * math.sin(a) + y * math.cos(a))) < half
+    y, x = (p[0] - shape[1][0]) * 60, (p[1] - shape[1][1]) * 60 * math.cos(math.radians(shape[1][0]))
+    crs, d = (math.degrees(math.atan2(x, y)) - VAR) % 360, math.hypot(x, y)
+    if shape[0] == "C":
+        return d < shape[2]
+    return d < shape[4] and (crs - shape[2]) % 360 < (shape[3] - shape[2]) % 360
+
+
+# Where expected.txt says whether they are inside
+PROBES = [go(ARP, crs, nm) for nm in (5, 20, 40) for crs in range(20, 380, 45)] + [NB]
+
+
 def xplane():
     out = {}
     head = "I\n%d Version - data cycle " + CYCLE + ", build 20260101, metadata MadeUp. Invented for the tests of openfsd.\n\n"
@@ -288,6 +347,7 @@ def xplane():
     for i, p, elev, ta, tl, longest, name in AIRPORTS:
         t.append("%4s %s %s %6d C %5d %s %6d %6s\n" % (i, REGION, num(p), elev, longest, "R" if i == "XXNB" else "I", ta or -1, "FL%03d" % (tl // 100) if tl else "-1"))
     out["earth_aptmeta.dat"] = "".join(t) + "99\n"
+    out["airspaces/airspace.txt"] = openair()
     out["cycle_info.txt"] = "AIRAC cycle    : %s\nVersion        : 1\nInvented for the tests of openfsd.\n" % CYCLE
 
     for apt in ("XXDB", "XXNB"):
@@ -508,6 +568,8 @@ def expected():
                 "%.1fmin" % leg["min"] if "min" in leg else opt(leg.get("nm"), "%.1f"), said(leg.get("alt")),
                 "-" if sp is None else {"-": "most", "+": "least", " ": "at"}[sp[0]] + " %d" % sp[1], leg.get("vpa", 0),
                 int(rnp[:2]) / 10 ** int(rnp[2]) if rnp else 0, ",".join(flags) or "-"))
+    for kind, low, _, ft, shape in sorted((a for a in AIRSPACES if a[3] is not None), key=lambda a: (a[0], a[1] == "GND", a[3])):
+        out.append("space %s %s %d %d %s" % (kind, "ground" if low == "GND" else "above", ft[0], ft[1], "".join("01"[is_in(p, shape)] for p in PROBES)))
     return {"expected.txt": "\n".join(out) + "\n"}
 
 

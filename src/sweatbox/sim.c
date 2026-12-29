@@ -465,6 +465,7 @@ void sbx_sim_free(sbx_sim *s)
         net_free(&s->g);
     sbx_apt_free(&s->apt);
     buf_free(&s->apt_text);
+    law_forget(s);
     sbx_nav_drop(s->nav);
     free(s);
 }
@@ -477,6 +478,7 @@ void sbx_sim_set_nav(sbx_sim *s, const sbx_nav *n, const char *name)
     if (n != NULL)
         sbx_nav_keep(n);
     sbx_nav_drop(s->nav);
+    law_forget(s);
     s->nav = n;
     copy_text(s->nav_name, sizeof s->nav_name, name != NULL ? name : "");
     if (s->have_apt)
@@ -1369,6 +1371,8 @@ static void coming_hold(wording *t, const ac *c)
 static void told_speed(wording *t, const ac *c)
 {
     text_lang l = t->lang;
+    if (c->law.kt > 0.0 && c->hold_kt > c->law.kt + 1.0 && c->fms.spd_kind != FSPD_MOST)
+        add(t, TL(l, sweatbox_remark_law), (int)floor(c->law.kt + 0.5));
     if (c->fms.mach > 0.0)
         add(t, TL(l, sweatbox_remark_mach), c->fms.mach);
     else if (c->fms.spd_kind == FSPD_SLOWEST)

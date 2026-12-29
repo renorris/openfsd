@@ -1301,6 +1301,7 @@ void fms_told_speed(ac *c)
     c->fms.spd_leg = 0;
     c->fms.spd_nm = 0.0;
     c->fms.mach = 0.0;
+    c->law.lifted = 0;
 }
 
 void fms_normal_speed(ac *c)

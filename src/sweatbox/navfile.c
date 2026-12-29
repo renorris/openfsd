@@ -51,6 +51,7 @@ enum { PF_VAR = 1, PF_NAME = 2, PF_KHZ = 4, PF_ELEV = 8, PF_DME = 16, PF_TA = 32
 enum { L_FIX = 1, L_ALT = 2, L_COURSE = 4, L_DIST = 8, L_FLAGS = 16, L_SPD = 32, L_VANGLE = 64,
        L_REC = 128, L_THETA = 256, L_RHO = 512, L_CENTER = 1024, L_RADIUS = 2048, L_RNP = 4096, L_ALL = 8191 };
 enum { H_LEFT = 1, H_MILES = 2, H_MIN = 4, H_MAX = 8, H_KT = 16, H_ALL = 31 };
+enum { A_KIND = 7, A_GROUND = 8, A_APT = 16, A_ALL = 31 };
 enum { W_DIR = 3, W_END = 4, W_MIN = 8, W_MAX = 16, W_ALL = 31 }; /* min, max: another one than of the piece before */
 
 /* ---- writing ------------------------------------------------------------------------------- */
@@ -282,6 +283,27 @@ static void put_hold(buf *b, const sbx_nav_hold *h, uint32_t before)
         put_v(b, (uint64_t)h->kt);
 }
 
+/* The corners: each from the one before it, in 1e-4 degrees. */
+static void put_space(buf *b, const sbx_nav_space *a)
+{
+    int64_t lat = 0, lon = 0;
+    size_t i;
+    buf_putc(b, (char)(a->kind | (a->ground ? A_GROUND : 0u) | (a->apt != SBX_NAV_NONE ? A_APT : 0u)));
+    if (!a->ground)
+        put_s(b, a->low_ft);
+    put_s(b, a->high_ft);
+    if (a->apt != SBX_NAV_NONE)
+        put_v(b, a->apt);
+    put_v(b, a->n);
+    for (i = 0; i < a->n; i++) {
+        int64_t la = nav_fixed(a->p[i].lat, NAV_PER_CORNER), lo = nav_fixed(a->p[i].lon, NAV_PER_CORNER);
+        put_s(b, la - lat);
+        put_s(b, lo - lon);
+        lat = la;
+        lon = lo;
+    }
+}
+
 static void put_about(buf *b, const sbx_nav_about *a)
 {
     put_text(b, a->icao);
@@ -369,6 +391,14 @@ int nav_put(const sbx_nav *n, buf *b)
         put_v(b, (uint64_t)n->mora_nlon);
         for (i = 0; i < (size_t)(n->mora_nlat * n->mora_nlon); i++)
             put_v(b, n->mora[i]);
+        end(b, s);
+    }
+    if (n->about.have_spaces) {
+        s = begin(b, "AIRS");
+        put_v(b, n->nspace);
+        put_v(b, n->ncorner);
+        for (i = 0; i < n->nspace; i++)
+            put_space(b, &n->space[i]);
         end(b, s);
     }
     free(v);
@@ -504,8 +534,9 @@ static int get_about(in *r, sbx_nav_about *a)
                    nav_text_ok(a->source) ? 0 : -1;
 }
 
-enum { S_ABOU, S_CODE, S_POIN, S_AIRW, S_ROUT, S_HOLD, S_MORA, S_COUNT };
-static const char *const names[S_COUNT] = {"ABOU", "CODE", "POIN", "AIRW", "ROUT", "HOLD", "MORA"};
+enum { S_ABOU, S_CODE, S_POIN, S_AIRW, S_ROUT, S_HOLD, S_MORA, S_AIRS, S_COUNT };
+#define OPTIONAL (1u << S_MORA | 1u << S_AIRS) /* not there: the source had none, or it is from an older openfsd */
+static const char *const names[S_COUNT] = {"ABOU", "CODE", "POIN", "AIRW", "ROUT", "HOLD", "MORA", "AIRS"};
 
 /* 0; 1: it goes on behind the end of what there is; -1: not one of ours; 2: newer. */
 static int head(slice file, in *r, uint32_t *length)
@@ -792,6 +823,42 @@ static int read_mora(in *r, sbx_nav *n)
     return r->bad || r->n > 0 ? -1 : 0;
 }
 
+static int read_spaces(in *r, sbx_nav *n)
+{
+    size_t m = get_count(r, NAV_SPACES_MAX, 3), all = get_count(r, NAV_CORNERS_MAX, 2), i;
+    n->space = calloc(m + 1u, sizeof *n->space);
+    n->corner = calloc(all + 1u, sizeof *n->corner);
+    if (n->space == NULL || n->corner == NULL)
+        return 1;
+    for (; n->nspace < m; n->nspace++) {
+        sbx_nav_space *a = &n->space[n->nspace];
+        unsigned c = get_byte(r);
+        int64_t lat = 0, lon = 0;
+        sbx_pt *p = n->corner + n->ncorner;
+        a->kind = c & A_KIND;
+        a->ground = (c & A_GROUND) != 0;
+        a->low_ft = a->ground ? 0 : get_int(r);
+        a->high_ft = get_int(r);
+        a->apt = c & A_APT ? (uint32_t)get_v(r, NAV_POINTS_MAX) : SBX_NAV_NONE;
+        a->n = get_count(r, all - n->ncorner, 2);
+        a->p = p;
+        for (i = 0; i < a->n; i++) {
+            lat += get_s(r);
+            lon += get_s(r);
+            if (lat < -900000 || lat > 900000 || lon < -1800000 || lon > 1800000)
+                return -1;
+            p[i].lat = (double)lat / NAV_PER_CORNER;
+            p[i].lon = (double)lon / NAV_PER_CORNER;
+        }
+        n->ncorner += a->n;
+        if (r->bad || c > A_ALL || !nav_space_ok(n, a) || (n->nspace > 0 && nav_space_cmp(a - 1, a) >= 0))
+            return -1;
+        nav_space_box(a);
+    }
+    n->about.have_spaces = 1;
+    return r->bad || r->n > 0 || n->ncorner != all ? -1 : 0;
+}
+
 static const char *wrong(int which, text_lang lang)
 {
     switch (which) {
@@ -800,6 +867,7 @@ static const char *wrong(int which, text_lang lang)
     case S_ROUT: return TL(lang, sweatbox_nav_wrong_routes);
     case S_HOLD: return TL(lang, sweatbox_nav_wrong_holds);
     case S_MORA: return TL(lang, sweatbox_nav_wrong_altitudes);
+    case S_AIRS: return TL(lang, sweatbox_nav_wrong_airspaces);
     default: return TL(lang, sweatbox_nav_damaged);
     }
 }
@@ -825,7 +893,7 @@ static const char *read_all(in *r, sbx_nav *n, text_lang lang)
         have |= 1u << i;
         part[i] = s;
     }
-    if (rc < 0 || (have | 1u << S_MORA) != (1u << S_COUNT) - 1u || get_about(&part[S_ABOU], &n->about) != 0)
+    if (rc < 0 || (have | OPTIONAL) != (1u << S_COUNT) - 1u || get_about(&part[S_ABOU], &n->about) != 0)
         return wrong(-1, lang);
     for (i = S_CODE; i < S_COUNT && why == NULL; i++) {
         if (!(have >> i & 1u))
@@ -836,7 +904,8 @@ static const char *read_all(in *r, sbx_nav *n, text_lang lang)
         case S_AIRW: rc = read_airways(&part[i], n); break;
         case S_ROUT: rc = read_routes(&part[i], n); break;
         case S_HOLD: rc = read_holds(&part[i], n); break;
-        default: rc = read_mora(&part[i], n); break;
+        case S_MORA: rc = read_mora(&part[i], n); break;
+        default: rc = read_spaces(&part[i], n); break;
         }
         why = rc == 0 ? NULL : rc > 0 ? TL(lang, sweatbox_nav_no_memory) : wrong(i, lang);
     }

@@ -2503,6 +2503,18 @@ static int do_xspd(call *k)
     return answered(k, fms_no_speeds(k->s, k->c, w.i < w.n ? name(&w) : NULL, &a), &a);
 }
 
+/* What the law says there: how fast, and why. */
+static void law_says(call *k, const speedlaw_limit *l)
+{
+    text_lang to = lang(k);
+    switch (l->why) {
+    case SPEEDLAW_BELOW: l->level ? tell(k, TL(to, sweatbox_law_level), l->kt, l->ft / 100) : tell(k, TL(to, sweatbox_law_below), l->kt, l->ft); break;
+    case SPEEDLAW_UNDER: tell(k, TL(to, sweatbox_law_under), l->kt); break;
+    case SPEEDLAW_NEAR: tell(k, TL(to, sweatbox_law_near), l->kt, l->nm, l->ft); break;
+    default: tell(k, TL(to, sweatbox_law_airspace), l->kt); break;
+    }
+}
+
 /* cfix FIX [at|above|below] ALTITUDE [KNOTS], cfix FIX KNOTSkt, cfix 10nm before FIX ..., cfix FIX TIME */
 static int cross_words(call *k, words *w)
 {
@@ -2595,6 +2607,14 @@ static int cross_words(call *k, words *w)
         return -1;
     if (alt >= 0.0)
         obey_said(k, &k->c->cross_said);
+    if (kt > 0.0 && spd_kind != SBX_SPD_MOST && fms_find(k->c, fix) >= 0) {
+        speedlaw_limit l = law_at(k->s, k->c, k->c->plan->v[fms_find(k->c, fix)].fix.pos, alt >= 0.0 ? alt : k->c->pub.alt_ft, 1);
+        double can = speedlaw_kt(l, k->c->t->min_kt);
+        if (kt > can + 1.0) {
+            law_says(k, &l);
+            tell(k, TL(lang(k), sweatbox_law_passes), fix, rounded(can));
+        }
+    }
     return 0;
 }
 
@@ -2661,12 +2681,51 @@ static double speed_from(const ac *c)
     return c->hold_kt > 0.0 && c->fms.spd_kind == FSPD_EXACT ? c->hold_kt : floor(c->pub.gs_kt / 5.0 + 0.5) * 5.0;
 }
 
+/* It was told a speed that the law does not allow where it is: that comes later. */
+void obey_speed_law(call *k)
+{
+    const ac *c = k->c;
+    speedlaw_limit l;
+    double can, told = c->fms.mach > 0.0 ? fms_mach_kt(c) : c->hold_kt;
+    if (c->pub.on_ground || told <= 0.0 || (c->fms.mach <= 0.0 && c->fms.spd_kind == FSPD_MOST))
+        return;
+    l = law_at(k->s, c, c->pub.pos, c->pub.alt_ft, 1);
+    can = speedlaw_kt(l, c->t->min_kt);
+    if (told <= can + 1.0)
+        return;
+    law_says(k, &l);
+    if (c->fms.mach <= 0.0)
+        tell(k, TL(lang(k), sweatbox_law_flies), rounded(can), rounded(c->hold_kt));
+}
+
+/* As fast as the law allows: without the speed that it was told, the published ones, and the 250 knots that pilots keep low down. */
+static int no_speed_limits(call *k)
+{
+    ac *c = k->c;
+    speedlaw_limit was = law_at(k->s, c, c->pub.pos, c->pub.alt_ft, 0), l = law_at(k->s, c, c->pub.pos, c->pub.alt_ft, 1);
+    if (l.kt > 0 && l.kt <= was.kt) { /* nothing is gained by it */
+        law_says(k, &l);
+        return NO(k, sweatbox_law_not_lifted);
+    }
+    k->args = "";
+    if (do_xspd(k) != 0)
+        return -1;
+    c->law.lifted = 1;
+    if (l.kt == 0) /* and lower down? */
+        l = law_at(k->s, c, c->pub.pos, fmin(c->pub.alt_ft, 9000.0), 1);
+    if (l.kt > 0)
+        law_says(k, &l);
+    return 0;
+}
+
 static int spd(call *k);
 int nav_spd(call *k)
 {
     int rc = spd(k);
-    if (rc == 0)
+    if (rc == 0) {
+        obey_speed_law(k);
         obey_speed_now(k);
+    }
     return rc;
 }
 
@@ -2691,6 +2750,10 @@ static int spd(call *k)
             return -1;
         fms_normal_speed(k->c);
         return 0;
+    }
+    if (take(&w, "high free")) {
+        skip(&w, "speed approved");
+        return no_more(k, &w) != 0 ? -1 : no_speed_limits(k);
     }
     if (take(&w, "present current this")) {
         skip(&w, "speed");
@@ -2766,7 +2829,10 @@ static int do_mach(call *k)
     w.i++;
     if (no_more(k, &w) != 0)
         return -1;
-    return answered(k, fms_mach(k->s, k->c, m, &a), &a);
+    if (answered(k, fms_mach(k->s, k->c, m, &a), &a) != 0)
+        return -1;
+    obey_speed_law(k);
+    return 0;
 }
 
 static int do_rns(call *k)
@@ -2778,7 +2844,10 @@ static int do_rns(call *k)
 static int speed_of(call *k, int kind)
 {
     fms_answer a = nothing();
-    return answered(k, fms_speed(k->s, k->c, kind, 0.0, NULL, 0.0, &a), &a);
+    if (answered(k, fms_speed(k->s, k->c, kind, 0.0, NULL, 0.0, &a), &a) != 0)
+        return -1;
+    obey_speed_law(k);
+    return 0;
 }
 
 static int do_slowest(call *k) { return speed_of(k, FSPD_SLOWEST); }

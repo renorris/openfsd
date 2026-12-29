@@ -127,6 +127,8 @@
     X(sbx_return)       \
     X(sbx_phrase)       \
     X(sbx_told)         \
+    X(sbx_law)          \
+    X(sbx_steady)       \
     X(sbx_life)        \
     X(sbx_due)         \
     X(sbx_motion)      \

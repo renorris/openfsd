@@ -492,6 +492,7 @@ What is read of X-Plane's files:
 | `earth_mora.dat` | minimum altitudes by square degree |
 | `earth_aptmeta.dat` | where airports are, their elevation, transition altitude and transition level (X-Plane 12 only) |
 | `CIFP/ICAO.dat` | the runways and procedures of one airport. Only the files of the airports within 600 NM are read |
+| `airspaces/airspace.txt` | airspaces of class A to D and control zones, for [the speed limits](sweatbox.md#speed-limits) that depend on them: only those that a limit of their country asks about, up to 10,000 ft |
 | `cycle_info.txt`, `cycle.json` | the cycle, when no other file has it |
 
 Points that you made yourself in X-Plane (`user_fix.dat`, `user_nav.dat`) are not read.
@@ -500,7 +501,7 @@ What is left out of either kind of data:
 
 - departures with an engine out, and procedures for helicopters: those in sections of their own (`HSID`, `HSTAR`,
   `HAPPCH`), and approaches that aeroplanes have by the same name,
-- communication frequencies, airspace, minimum sector altitudes, marker beacons and parking positions,
+- communication frequencies, airspaces (but for the ones above, which ARINC 424 records do not give here), minimum sector altitudes, marker beacons and parking positions,
 - whatever ARINC 424 puts into continuation records.
 
 Some data has runways without coordinates. Their places are taken from the approach paths in `earth_nav.dat`, or from
@@ -532,6 +533,7 @@ hundredths unless it says otherwise.
 | `ROUT` | how many routes, how many legs all of them have, then the routes |
 | `HOLD` | how many, then the published holds |
 | `MORA` | minimum altitudes by square degree: the south-west corner's latitude and longitude (signed), rows, columns, then hundreds of feet, row by row from the south. This section may be missing |
+| `AIRS` | how many airspaces, how many corners all of them have, then the airspaces. This section is missing when the source had none, and in files from before December 2026: limits that depend on airspaces do not hold then |
 
 Points, airways, routes and holds are sorted, and nothing is there twice. A point is named by its place in the list,
 from 0. What each record has, bit by bit, is in `src/sweatbox/navfile.c`.

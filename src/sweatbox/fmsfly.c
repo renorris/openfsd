@@ -191,7 +191,7 @@ static int leave_plan(sbx_sim *s, ac *c, size_t done)
  * are wide enough for the end of them. */
 static fcond hold_cond(sbx_sim *s, const ac *c)
 {
-    double kt = c->pub.gs_kt, soon = fmin(fms_knots(s, c), fms_holding_kt(c, &c->plan->v[c->fms.leg], c->pub.alt_ft));
+    double kt = c->pub.gs_kt, soon = fmin(fmin(fms_knots(s, c, NULL), law_most(s, c)), fms_holding_kt(c, &c->plan->v[c->fms.leg], c->pub.alt_ft));
     fcond k = fms_cond(c, soon > kt + 5.0 ? soon : kt);
     if (soon < kt - 5.0)
         k.kt = fmax(soon, c->t->min_kt);
@@ -218,7 +218,7 @@ static void lay_out(sbx_sim *s, ac *c)
     if (turns > 110.0 && !hold && c->plan->v[f->leg].d.term != SBX_PT_RF && c->plan->v[f->leg].d.term != SBX_PT_AF) {
         ac high = *c; /* after a take-off it waits with that until it is higher */
         high.pub.alt_ft = fmax(high.pub.alt_ft, sim_field(s) + 1300.0);
-        soon = fms_knots(s, &high);
+        soon = fms_knots(s, &high, NULL);
         if (soon > kt + 5.0) {
             k = fms_cond(c, kt + 0.7 * fmin(soon - kt, 60.0));
             if (!level)
@@ -536,7 +536,7 @@ void fms_step(sbx_sim *s, ac *c, want *w)
             /* just airborne: along the runway first */
             w->bank = fly_to_heading(c, c->want, 0, bank_limit(c, 3.0));
             fms_vertical(s, c, w);
-            w->kt = fms_knots(s, c);
+            w->kt = fms_knots(s, c, &w->most);
             return;
         }
         if (c->pub.st == SBX_ST_DEPARTING && f->how == FHOW_PLAN && !sid && f->leg == 0) {
@@ -560,7 +560,7 @@ void fms_step(sbx_sim *s, ac *c, want *w)
         }
         if (start_leg(s, c) != 0) {
             fms_vertical(s, c, w);
-            w->kt = fms_knots(s, c);
+            w->kt = fms_knots(s, c, &w->most);
             w->bank = 0.0;
             return;
         }
@@ -639,7 +639,7 @@ void fms_step(sbx_sim *s, ac *c, want *w)
         }
     }
     fms_vertical(s, c, w);
-    w->kt = fms_knots(s, c);
+    w->kt = fms_knots(s, c, &w->most);
     w->va = f->vnav == VNAV_GLIDE ? 3.0 : 4.0;
     if (try_land(s, c)) {
         if (c->nav == NAV_LEG)
@@ -948,6 +948,6 @@ int fms_put(sbx_sim *s, ac *c, const char *fix, double alt, fms_answer *a)
         fly_heading(c, at.h, 0);
         c->fms.leg = (int)i + 1;
     }
-    c->pub.gs_kt = speed_limits(c, fms_knots(s, c));
+    c->pub.gs_kt = speed_limits(c, fmin(fms_knots(s, c, NULL), law_most(s, c)));
     return 0;
 }

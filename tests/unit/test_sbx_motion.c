@@ -28,9 +28,9 @@ static const struct {
     {{0.8, 12, 2, 2.5, 2.5}, {1.1, 3.5, 1, 4, 4.5}}, /* jet: turns */
     {{2.6, 14, 2, 1.5, 4}, {0.9, 4.5, 1, 1, 4.5}},   /* light aircraft: turns */
     {{0.6, 6, 1, 0.1, 2}, {1, 2, 1, 0.1, 4.5}},      /* heavy: turns */
-    {{6, 13, 2.5, 3.5, 4}, {2, 6.5, 1.5, 3, 4.5}},   /* helicopter */
+    {{6, 15, 2.5, 3.5, 4}, {2, 6.5, 1.5, 3, 4.5}},   /* helicopter */
     {{0.8, 11, 2, 0.1, 2.5}, {0.8, 3, 1, 0.1, 4.5}}, /* hold */
-    {{5, 10, 2, 5.5, 5}, {2, 3, 1.5, 4.5, 4.5}},     /* approach with an arc of constant radius; leaves the runway */
+    {{7, 10, 2, 5.5, 5}, {3, 3, 1.5, 4.5, 4.5}},     /* approach with an arc of constant radius; leaves the runway */
     {{36, 18, 3, 4, 3.5}, {6.5, 4.5, 1.5, 2, 4.5}},  /* circuits; taxis */
     {{14, 10, 2, 5, 4}, {7.5, 3, 1.5, 4.5, 4.5}},    /* airliner: from stand to stand */
     {{26, 0.1, 0.1, 0.1, 4}, {4, 0.1, 0.1, 0.1, 2}}, /* corners, on the ground */
@@ -101,8 +101,9 @@ static void test_steady(void)
 {
     static const struct {
         size_t flight;
-        double from, to, dps, ft, late; /* the turn, degrees/s; how far off at most on the map, on the network */
-    } T[] = {{0, 90, 145, 2.0, 0.3, 1.0}, {1, 62, 95, 3.0, 0.3, 1.0}, {2, 135, 175, 2.0, 0.3, 1.3}, {5, 295, 340, 1.1, 0.4, 8.0}};
+        double from, to, dps, ft, late; /* the turn, degrees/s; how far off at most on the map, on the network: more without an
+                                           * autothrottle, as the speed drifts */
+    } T[] = {{0, 90, 145, 2.0, 0.3, 1.0}, {1, 62, 95, 3.0, 0.3, 4.5}, {2, 135, 175, 2.0, 0.3, 1.3}, {5, 295, 340, 1.1, 0.4, 8.0}};
     size_t i;
     T_CASE("a turn that goes on: evenly, on the map and on the network");
     for (i = 0; i < sizeof T / sizeof T[0]; i++) {

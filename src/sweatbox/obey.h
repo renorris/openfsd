@@ -47,6 +47,7 @@ int nav_dct(call *k);
 int nav_app(call *k);
 void obey_said(const call *k, said_at *w);    /* it was given that with this transmission */
 void obey_speed_now(call *k);                 /* it was just given a speed */
+void obey_speed_law(call *k);                 /* and that is more than the law allows where it is: says so */
 void obey_speed_over(call *k);                /* an approach or an arrival ends the one that it was given before this transmission */
 int nav_ga(call *k);
 int nav_cm(call *k);

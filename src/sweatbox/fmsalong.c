@@ -384,6 +384,9 @@ static double round_nm(const ac *g, const fms_line *o, size_t i)
     return deg <= 120.0 ? 0.0 : fms_cond(g, g->pub.gs_kt).r / NM_FT * (deg * RAD - sin(deg * RAD) + 0.41 * (1.0 - cos(deg * RAD)));
 }
 
+/* How fast it flies where it is: as its plan says, and never faster than the law. */
+static double knots_here(sbx_sim *s, const ac *g) { return speed_limits(g, fmin(fms_knots(s, g, NULL), law_most(s, g))); }
+
 /* Flies g, which is not there yet, to x in long steps. */
 static void fly_to(sbx_sim *s, ac *g, const fms_line *o, double x)
 {
@@ -405,7 +408,7 @@ static void fly_to(sbx_sim *s, ac *g, const fms_line *o, double x)
     fms_down_in_time(s, g);
     if (!climbs)
         settle(s, g);
-    kt = g->pub.gs_kt = speed_limits(g, fms_knots(s, g));
+    kt = g->pub.gs_kt = knots_here(s, g);
     while (at < x - 1e-6) {
         double vs, nm, secs, up;
         fms_down_in_time(s, g);
@@ -415,7 +418,7 @@ static void fly_to(sbx_sim *s, ac *g, const fms_line *o, double x)
         g->pub.vs_fpm = vs;
         secs = (more > 0.0 ? fmin(more, 1.0) : nm * o->v[i].longer) * NM_FT / fmax(ac_fps(g), 60.0);
         more = fmax(more - 1.0, 0.0);
-        kt = speed_limits(g, fms_knots(s, g));
+        kt = knots_here(s, g);
         g->pub.gs_kt += clampd(kt - g->pub.gs_kt, -g->t->decel * secs, g->t->accel * secs);
         up = f->goal - g->pub.alt_ft;
         g->pub.alt_ft += vs * up > 0.0 && fabs(vs) / 60.0 * secs > fabs(up) ? up : vs / 60.0 * secs; /* it levels off there */
@@ -494,7 +497,7 @@ int fms_begin(sbx_sim *s, ac *c, const fms_line *o, double x, double alt, fms_an
         g.fms.unable = QUIET;
         fms_down_in_time(s, &g);
         fms_goal(s, &g);
-        g.pub.gs_kt = speed_limits(&g, fms_knots(s, &g));
+        g.pub.gs_kt = knots_here(s, &g);
     } else
         fly_to(s, &g, o, x);
     at = on_piece(&o->v[i], x);

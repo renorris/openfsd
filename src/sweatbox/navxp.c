@@ -10,8 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sweatbox/navair.h"
+
 const char *const sbx_navxp_name[SBX_NAVXP_FILES] = {
     "earth_fix.dat", "earth_nav.dat", "earth_awy.dat", "earth_hold.dat", "earth_mora.dat", "earth_aptmeta.dat",
+    "airspaces/airspace.txt",
 };
 
 #define WORDS 40
@@ -60,6 +63,7 @@ struct sbx_navxp {
     airport *apt;               /* a hash table by name, half empty */
     size_t napt, capapt;
     navc_apt *one;              /* the airport being read */
+    navair *air;                /* the airspaces, while their file is read; or NULL */
     char cycle[8], from[12], to_day[12];
     const char *provider;       /* whom a file names (navc_provider), or NULL */
     double year;
@@ -87,6 +91,7 @@ void sbx_navxp_free(sbx_navxp *x)
     if (x == NULL)
         return;
     navc_apt_free(x->one);
+    navair_free(x->air);
     free(x->nav);
     free(x->thr);
     free(x->apt);
@@ -675,11 +680,13 @@ static int version_line(sbx_navxp *x, slice s)
 static int any_line(void *ud, slice s)
 {
     static int (*const of[SBX_NAVXP_FILES])(sbx_navxp *, slice) = {
-        fix_line, nav_line, airway_line, hold_line, mora_line, airport_line,
+        fix_line, nav_line, airway_line, hold_line, mora_line, airport_line, NULL,
     };
     sbx_navxp *x = ud;
     size_t row = x->row++;
     x->got.lines++;
+    if (x->file == SBX_NAVXP_AIRSPACE)
+        return navair_line(x->air, s, &x->got) == 0 ? 0 : SBX_NAVXP_MEMORY;
     if (row == 0) {
         s = navc_trim(s);
         if (s.n >= 3 && memcmp(s.p, "\xef\xbb\xbf", 3) == 0)
@@ -711,6 +718,12 @@ int sbx_navxp_feed(sbx_navxp *x, int file, const char *p, size_t n)
         x->file = file;
         x->row = 0;
         x->ended = 0;
+        navair_free(x->air);
+        x->air = file == SBX_NAVXP_AIRSPACE ? navair_new(x->to) : NULL;
+        if (x->air == NULL && file == SBX_NAVXP_AIRSPACE) {
+            x->file = -1;
+            return SBX_NAVXP_MEMORY;
+        }
     }
     return navc_feed(&x->line, p, n, any_line, x);
 }
@@ -719,8 +732,16 @@ int sbx_navxp_end(sbx_navxp *x, int file)
 {
     int r;
     if (x->file != file)
-        return SBX_NAVXP_OTHER; /* it is empty */
+        return file == SBX_NAVXP_AIRSPACE ? 0 : SBX_NAVXP_OTHER; /* it is empty */
     r = navc_last(&x->line, any_line, x);
+    if (file == SBX_NAVXP_AIRSPACE) {
+        if (r == 0 && navair_end(x->air, &x->got) != 0)
+            r = SBX_NAVXP_MEMORY;
+        navair_free(x->air);
+        x->air = NULL;
+        x->file = -1;
+        return r;
+    }
     if (r == 0 && x->row < 2)
         r = SBX_NAVXP_OTHER;
     if (r == 0 && file == SBX_NAVXP_NAV)

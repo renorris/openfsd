@@ -364,7 +364,8 @@ double fms_ahead(const ac *c, size_t leg);                 /* feet along the pla
 double fms_to_runway(const ac *c);                         /* feet to the threshold its approach leads to; < 0: not known */
 double fms_glide_at(const sbx_sim *s, const ac *c, double ft); /* the altitude of its glide path so far before the threshold */
 void fms_vertical(sbx_sim *s, ac *c, want *w);
-double fms_knots(sbx_sim *s, const ac *c);
+double fms_mach_kt(const ac *c); /* the Mach number that it was told, 0: none */
+double fms_knots(sbx_sim *s, const ac *c, double *most); /* most, or NULL: what is published there, 1e9: nothing */
 double fms_climb_fpm(const ac *c, double alt);             /* as it usually climbs there */
 double fms_holding_kt(const ac *c, const fleg *l, double alt); /* the most in that hold */
 void fms_off_plan(sbx_sim *s, ac *c, want *w);             /* another ac.nav: the rate and the speed that were told, over what it does by itself */

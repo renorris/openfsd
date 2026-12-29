@@ -121,7 +121,7 @@ void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, do
     double v = c->pub.gs_kt, dv, v2, p = roll_rate(c) * DT, w, h0 = c->pub.hdg, vs = c->pub.vs_fpm / 60.0, vs2, aoa, pitch, mid, f;
     double field = fms_ground(s, c);
     sbx_pt q = c->pub.pos;
-    kt_cmd = speed_limits(c, kt_cmd);
+    kt_cmd = speed_limits(c, law_fly(s, c, kt_cmd, &vs_cmd));
     dv = clampd((kt_cmd - v) / 1.5, -c->t->decel, c->t->accel) * DT;
     v2 = v + dv;
     c->pub.bank += clampd(bank_cmd - c->pub.bank, -p, p);
@@ -322,6 +322,34 @@ static double free_speed(const sbx_sim *s, const ac *c)
     return c->hold_alt > c->pub.alt_ft + 300.0 ? c->t->climb_kt : c->t->cruise_kt;
 }
 
+double fly_own_kt(const ac *c) { return c->pub.gs_kt - c->off_kt; }
+
+/* What is flown instead of w->kt. An autothrottle keeps a speed; people do not: each has a habit of some knots, and drifts slowly
+ * about that, more in turns, climbs and descents, less on final, where they watch it. By hand at most 5 knots in all, with an
+ * autopilot 3, on final 3, and never more than 4 % of the speed; it changes by a knot in five seconds at most. It depends on the
+ * pilot and the time alone, so it is the same again after a rewind. */
+static double fly_astray(const sbx_sim *s, ac *c, const want *w)
+{
+    double off = 0.0, low = c->t->min_kt, high = w->most;
+    if (!c->t->autothrottle) {
+        double habit = pilot_habit(c), drift = 0.6 * pilot_drift(s, c, 1.7) + 0.4 * pilot_drift(s, c, 1.0);
+        int by_hand = c->t->engine == 'H' || in_pattern(c) || (c->t->engine == 'P' && c->pub.rules != 'I');
+        int busy = fabs(c->pub.bank) > 10.0 || fabs(c->pub.vs_fpm) > 300.0;
+        if (c->pub.st == SBX_ST_FINAL || c->pub.st == SBX_ST_BASE)
+            off = by_hand ? 1.2 * habit + 1.5 * drift : 0.6 * habit + drift;
+        else
+            off = by_hand ? 2.2 * habit + (busy ? 2.5 : 1.5) * drift : 0.8 * habit + (busy ? 1.9 : 1.2) * drift;
+        off = clampd(off, -0.04 * w->kt, 0.04 * w->kt);
+    }
+    c->off_kt += clampd(off - c->off_kt, -0.2 * DT, 0.2 * DT);
+    if (c->hold_kt > 0.0) { /* "or less" and "or more" mean what they say */
+        int k = c->fms.spd_kind;
+        high = k == FSPD_FASTEST ? w->kt : k == FSPD_MOST ? fmin(high, c->hold_kt) : high;
+        low = k == FSPD_SLOWEST ? w->kt : k == FSPD_LEAST ? fmax(low, c->hold_kt) : low;
+    }
+    return clampd(w->kt + c->off_kt, fmin(low, w->kt), fmax(high, w->kt));
+}
+
 /* Not inside the circle it would turn on. Once it turns, it does not give up for a few feet. */
 static int turn_leads_to(const ac *c, xy to, double side)
 {
@@ -335,6 +363,7 @@ void fly_step(sbx_sim *s, ac *c)
     want w;
     w.bank = 0.0;
     w.va = 4.0;
+    w.most = 1e9;
     w.kt = free_speed(s, c);
     w.vs = vs_for_alt(c, c->hold_alt);
 
@@ -386,6 +415,7 @@ void fly_step(sbx_sim *s, ac *c)
     if (c->fms.join && c->nav == NAV_HEADING)
         fms_watch(s, c);
     if (c->pub.on_ground) { /* it has just touched down */
+        c->off_kt = 0.0;
         ground_step(s, c);
         return;
     }
@@ -413,5 +443,5 @@ void fly_step(sbx_sim *s, ac *c)
             }
         }
     }
-    fly_go(s, c, w.bank, w.kt, w.vs, w.va);
+    fly_go(s, c, w.bank, fly_astray(s, c, &w), w.vs, w.va);
 }

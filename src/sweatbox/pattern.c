@@ -416,7 +416,7 @@ void pattern_path(sbx_sim *s, ac *c, want *w)
     }
     c->enter_s += DT;
     if (c->man != MAN_NONE) { /* circling down before it: the way in is worked out again afterwards */
-        w->kt = fmin(fmax(c->t->downwind_kt, 0.0), c->pub.gs_kt);
+        w->kt = fmin(fmax(c->t->downwind_kt, 0.0), fly_own_kt(c));
         c->path_s = 0.0;
         c->man_alt = c->hold_alt;
         if (c->man == MAN_360 && c->man_n <= 1 && c->man_left < 20.0) {
@@ -445,7 +445,7 @@ void pattern_path(sbx_sim *s, ac *c, want *w)
     if (c->leg == SBX_ST_FINAL || c->leg == SBX_ST_BASE) {
         dtg = rest + to_go(c, &rv, c->leg, q);
         nm = dtg / NM_FT;
-        w->kt = c->hold_kt > 0.0 && nm > 4.0 ? c->hold_kt : fmin(final_speed(c, nm), fmax(c->pub.gs_kt, c->t->downwind_kt));
+        w->kt = c->hold_kt > 0.0 && nm > 4.0 ? c->hold_kt : fmin(final_speed(c, nm), fmax(fly_own_kt(c), c->t->downwind_kt));
         if (c->leg == SBX_ST_BASE)
             w->kt = fmin(w->kt, fmax(c->t->base_kt, c->t->base_kt + (nm - 4.0) * 15.0));
         w->kt = follow_kt(c, w->kt, fmax(c->t->base_kt, c->hold_kt));
@@ -454,7 +454,7 @@ void pattern_path(sbx_sim *s, ac *c, want *w)
             w->vs = vs_for_alt(c, sim_field(s) + LOW_FT);
     } else {
         double slow = fmax(0.0, c->pub.gs_kt - c->t->downwind_kt) / c->t->decel * c->pub.gs_kt * KT + 4000.0;
-        w->kt = c->hold_kt > 0.0 ? c->hold_kt : rest > slow ? c->pub.gs_kt : c->t->downwind_kt;
+        w->kt = c->hold_kt > 0.0 ? c->hold_kt : rest > slow ? fly_own_kt(c) : c->t->downwind_kt;
         w->kt = fmin(fmax(w->kt, c->t->downwind_kt), c->t->cruise_kt);
         w->vs = vs_for_alt(c, c->hold_alt);
     }

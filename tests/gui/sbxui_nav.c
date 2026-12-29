@@ -22,7 +22,8 @@
 #include "text/gui.h"
 
 #define FROM "tests/fixtures/sweatbox/nav/"
-static const char *const FILES[] = {"earth_fix.dat", "earth_nav.dat", "earth_awy.dat", "earth_hold.dat", "earth_mora.dat", "earth_aptmeta.dat", "cycle_info.txt", "CIFP/XXDB.dat", "CIFP/XXNB.dat"};
+static const char *const FILES[] = {"earth_fix.dat", "earth_nav.dat", "earth_awy.dat", "earth_hold.dat", "earth_mora.dat", "earth_aptmeta.dat", "cycle_info.txt", "airspaces/airspace.txt",
+                                    "CIFP/XXDB.dat", "CIFP/XXNB.dat"};
 #define NFILES (sizeof FILES / sizeof FILES[0])
 
 static char dir[400];
@@ -69,6 +70,8 @@ static void folder(const char *to, const char *without)
     size_t i;
     snprintf(path, sizeof path, "%s/CIFP", to);
     CHECK(plat_mkdir(to) == 0 && plat_mkdir(path) == 0);
+    snprintf(path, sizeof path, "%s/airspaces", to);
+    CHECK(plat_mkdir(path) == 0);
     for (i = 0; i < NFILES; i++) {
         char name[60];
         buf b;
@@ -239,7 +242,7 @@ static void usable(nvi *x, const char *path, int kind, int zipped, const char *e
     r = made(x, "xxdb", NULL);
     says(r->why, "");
     says(r->icao, "XXDB");
-    CHECK(r->nav != NULL && r->notes.n == 0 && r->file.len > 1000);
+    CHECK(r->nav != NULL && r->notes.n == (kind == NVI_XPLANE ? 0u : 1u) && r->file.len > 1000); /* of ARINC 424 the airspaces are not read */
     if (r->nav == NULL)
         return;
     CHECK(sbx_nav_routes(r->nav, "XXDB", &ways) == 19 && sbx_nav_routes(r->nav, "XXNB", &ways) == 1);

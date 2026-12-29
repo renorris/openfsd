@@ -39,6 +39,8 @@ void sbx_nav_drop(const sbx_nav *k)
     free(n->rt);
     free(n->hold);
     free(n->mora);
+    free(n->space);
+    free(n->corner);
     free(n->cell);
     free(n->key);
     free(n->first);
@@ -98,6 +100,7 @@ void nav_count(sbx_nav *n)
     n->about.routes = n->nrt;
     n->about.legs = 0;
     n->about.holds = n->nhold;
+    n->about.spaces = n->nspace;
     n->about.airports = 0;
     for (i = 0; i < n->nrt; i++) {
         n->about.legs += n->rt[i].nleg;

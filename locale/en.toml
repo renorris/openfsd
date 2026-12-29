@@ -3488,7 +3488,7 @@ fph = "Stop turning and fly the present heading."
 cm = "Climb or descend to an altitude, 5000 or FL120, and maintain it. It can be told where or when to be there."
 
 # max 120
-spd = "Fly a speed in knots. 250+: or faster, 210-: or slower, +20: 20 more. until: up to a fix, or MILES from the runway."
+spd = "Fly a speed in knots. 250+: or more, 210-: or less, +20: 20 more, high: as fast as legal. until: a fix, or MILES out."
 
 # max 120
 dct = "Fly direct to a fix and on along the route, or to a runway, a stand or coordinates. COURSE: join it to the fix."
@@ -4808,6 +4808,9 @@ fastest = "as fast as it can"
 # The speed it has on final
 # max 30
 final_speed = "final approach speed"
+# Behind the speed that it was told, when that is more than the law allows where it is
+# max 30
+law = "{knots:d} kt by law"
 # A controller has cleared it to land
 # max 30
 cleared_land = "cleared to land"
@@ -5089,6 +5092,24 @@ ask_two = "These do not go together: \"{words}\". Say only what counts now."
 ask_one = "Only one instruction can wait. Give each one a line of its own."
 # {words}: the part of the line that is not clear
 part = "It is not clear what \"{words}\" means, so nothing of that line was done."
+
+# The answer when an instructor wants an aircraft to fly faster than the law allows there. One of the first five says what the
+# law is, and one of the others follows as a line of its own.
+[sweatbox.law]
+
+below = "The law allows {knots:d} kt below {feet:d} ft."
+# {level}: 100, a flight level: about 10000 ft
+level = "The law allows {knots:d} kt below FL{level:03d}."
+# Class B is a kind of airspace around large airports of the USA.
+under = "The law allows {knots:d} kt beneath class B airspace."
+near = "The law allows {knots:d} kt within {miles:d} NM of this airport and up to {feet:d} ft above it."
+airspace = "The law allows {knots:d} kt in this airspace."
+
+# {knots}: what the law allows, {told}: what the instructor said
+flies = "It flies {knots:d} kt now, and up to {told:d} kt where the law allows it."
+passes = "It passes {fix} at {knots:d} kt."
+# Said when the instructor wants to end all speed limits. "xspd" is a command.
+not_lifted = "A controller cannot change that. To cancel the other speed limits: xspd"
 
 [sweatbox.navcmd]
 # Something is left at the end of the line. {word}: that, {example}: a whole command: int dub 280
@@ -5944,6 +5965,8 @@ route_not_whole = "Procedure {procedure} at {airport} was left out, because the 
 no_navaid = "Procedure {procedure} at {airport} uses the navigation aid \"{point}\", which is not in the data. openfsd flies it without."
 # The file has less than was asked for. {miles}: 400. {near}: 60.
 smaller = "The data did not fit in the file. It was cut to {miles:u} NM around the airport, with the procedures of airports within {near:u} NM."
+# Some countries have speed limits below class B airspace and near controlled airports.
+no_airspaces = "The data has no airspaces. Aircraft do not keep to speed limits that depend on them, such as 200 knots below class B airspace."
 
 # Why a file with navigation data cannot be read.
 not_nav = "This is not a navigation data file of openfsd."
@@ -5958,6 +5981,7 @@ wrong_airways = "The navigation data file cannot be used, because its airways ar
 wrong_routes = "The navigation data file cannot be used, because its procedures are wrong. Import the data again."
 wrong_holds = "The navigation data file cannot be used, because its holds are wrong. Import the data again."
 wrong_altitudes = "The navigation data file cannot be used, because its minimum altitudes are wrong. Import the data again."
+wrong_airspaces = "The navigation data file cannot be used, because its airspaces are wrong. Import the data again."
 
 
 # ======================================================================================================================

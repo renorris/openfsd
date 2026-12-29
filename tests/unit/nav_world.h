@@ -42,6 +42,8 @@
 const sbx_nav *nav_world(void);
 /* Everything an importer would find, for a builder: also what is far away, and names that mean several things. */
 int nav_world_fill(sbx_navb *b);
+/* The same in another country: with that region code in place of XX. */
+int nav_world_fill_in(sbx_navb *b, const char *region);
 /* XXDB on the ground, with the same thresholds: three runways, a taxiway beside each, stands. 0 or -1. */
 int nav_world_apt(sbx_apt *a);
 

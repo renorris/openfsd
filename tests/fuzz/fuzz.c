@@ -2139,6 +2139,8 @@ static void nav_sane(const sbx_nav *n)
     sbx_nav_about a;
     const sbx_nav_route *r;
     const sbx_nav_hold *h;
+    const sbx_nav_space *sp;
+    char region[3];
     sbx_nav_pt q;
     sbx_pt mid = {53.42, -6.27};
     uint32_t v[8], i;
@@ -2183,6 +2185,18 @@ static void nav_sane(const sbx_nav *n)
     }
     for (k = 0; k < a.holds; k++)
         CHECK(sbx_nav_point(n, h[k].fix) != NULL && sbx_nav_hold_at(n, h[k].fix) != NULL && isfinite(h[k].inbound));
+    k = sbx_nav_spaces(n, &sp);
+    CHECK(k == a.spaces && (k == 0 || a.have_spaces));
+    for (; k > 0; k--, sp++) {
+        CHECK(sp->kind >= SBX_NA_A && sp->kind < SBX_NA_KINDS && sp->low_ft <= sp->high_ft && (sp->n >= 3 || (sp->n == 0 && sp->apt != SBX_NAV_NONE)));
+        nav_there(n, sp->apt);
+        CHECK(isfinite(sp->south) && isfinite(sp->north) && isfinite(sp->west) && isfinite(sp->wide));
+        for (j = 0; j < sp->n; j++)
+            CHECK(fabs(sp->p[j].lat) <= 90 && fabs(sp->p[j].lon) <= 180 && sbx_nav_space_near(sp, sp->p[j], 0.01));
+        (void)sbx_nav_space_has(sp, mid);
+    }
+    sbx_nav_region(n, mid, 200, region);
+    CHECK(strlen(region) <= 2);
     k = sbx_nav_complete(n, "D", mid, 0, v, 8);
     CHECK(k <= 8);
     while (k-- > 0)
@@ -2227,9 +2241,18 @@ static void nav_seeds(void)
         const char *icao;
         unsigned radius, apt;
     } cuts[] = {{"XXDB", 600, 100}, {"XXDB", 30, 1}, {"XXFA", 60, 10}, {"XXDK", 40, 5}};
+    static const sbx_navb_level level[] = {{0, 1}, {2500, 0}, {1500, 1}, {9500, 0}};
     sbx_navb *b = sbx_navb_new();
     size_t i;
-    CHECK(b != NULL && nav_world_fill(b) == 0);
+    CHECK(b != NULL && nav_world_fill_in(b, "K2") == 0); /* the USA, where rules ask about airspaces */
+    for (i = 0; i < 8; i++) {
+        sbx_pt p[12], mid = {53.42 + 0.1 * (double)(i / 4u), -6.27};
+        size_t k;
+        for (k = 0; k < 12; k++)
+            p[k] = sbx_offset(mid, 30.0 * (double)k, 5.0 + 4.0 * (double)i);
+        CHECK(sbx_navb_space(b, SBX_NA_A + (int)(i % (SBX_NA_KINDS - SBX_NA_A)), level[i % 3u], level[3], p, 12) == 0);
+    }
+    sbx_navb_have_spaces(b);
     for (i = 0; i < sizeof cuts / sizeof cuts[0]; i++) {
         sbx_navb_cut c;
         const sbx_nav *n = NULL;
@@ -2482,6 +2505,8 @@ static void navxp_seed(const char *path, const char *b, size_t n)
     int m, i, cifp = strstr(path, "/CIFP/") != NULL;
     while (k > 0 && path[k - 1u] != '/')
         k--;
+    if (strstr(path, "/airspaces/") != NULL)
+        k -= strlen("airspaces/");
     m = snprintf(all + have, sizeof all - have, "=== %s\n", path + k);
     head = have + (size_t)m;
     if (m < 0 || head > sizeof all)

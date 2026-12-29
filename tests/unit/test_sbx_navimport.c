@@ -409,7 +409,31 @@ static void dump(const sbx_nav *n, text *t)
     }
 }
 
-static void compare(const sbx_nav *n)
+/* so many miles on a magnetic bearing */
+static sbx_pt off(double lat, double lon, double mag, double nm)
+{
+    sbx_pt p;
+    p.lat = lat;
+    p.lon = lon;
+    return sbx_offset(p, sbx_norm360(mag - 3.0), nm);
+}
+
+static void dump_spaces(text *t, const sbx_nav *n)
+{
+    static const double far[] = {5, 20, 40};
+    const sbx_nav_space *a;
+    size_t i, k, m = sbx_nav_spaces(n, &a);
+    int crs;
+    for (i = 0; i < m; i++) {
+        add(t, "space %c %s %d %d ", "?ABCDZ"[a[i].kind], a[i].ground ? "ground" : "above", (int)a[i].low_ft, (int)a[i].high_ft);
+        for (k = 0; k < N(far); k++)
+            for (crs = 20; crs < 380; crs += 45)
+                add(t, "%d", sbx_nav_space_has(&a[i], off(52.5, -14.25, crs, far[k])));
+        add(t, "%d\n", sbx_nav_space_has(&a[i], off(52.5, -14.25, 208, 40)));
+    }
+}
+
+static void compare(const sbx_nav *n, int spaces)
 {
     size_t len, lines = 0;
     char *want = slurp("expected.txt", &len);
@@ -419,11 +443,15 @@ static void compare(const sbx_nav *n)
     t.n = 0;
     t.p = malloc(t.cap);
     t.p[0] = '\0';
-    if (n != NULL)
+    if (n != NULL) {
         dump(n, &t);
+        dump_spaces(&t, n);
+    }
     g = slice_make(t.p, t.n);
     for (; slice_next_line(&w, &a); lines++) {
         char z[300];
+        if (!spaces && a.n > 6 && memcmp(a.p, "space ", 6) == 0) /* these records have none */
+            continue;
         if (!slice_next_line(&g, &b))
             b = slice_cstr("");
         snprintf(z, sizeof z, "%.*s", (int)(a.n < 299u ? a.n : 299u), a.p);
@@ -472,8 +500,9 @@ static void test_xplane(void)
         T_EQ_STR(a.cycle, "2601");
         T_EQ_INT(sbx_navxp_got(x)->airports, 3);
         none_left(sbx_navxp_got(x), 1, 2); /* the departure with an engine out; HSID, and an approach for helicopters */
+        T_EQ_INT(sbx_navxp_got(x)->spaces, 8);
         n = cut(b, "XXDB", NULL);
-        compare(n);
+        compare(n, 1);
         sbx_nav_drop(n);
         sbx_navxp_free(x);
         sbx_navb_free(b);
@@ -483,7 +512,7 @@ static void test_xplane(void)
 static void test_arinc(void)
 {
     static const size_t steps[] = {1u << 20, 1, 133, 1000};
-    size_t len, i, k;
+    size_t len, i, k, issues;
     char *p = slurp("arinc424.txt", &len);
     T_CASE("navigation data: ARINC 424 records");
     T_EQ_INT(sbx_nav424_is(slice_make(p, len)), 1);
@@ -501,8 +530,9 @@ static void test_arinc(void)
         T_EQ_INT(sbx_nav424_end(x), 0);
         T_EQ_STR(sbx_nav424_cycle(x), "2601");
         none_left(sbx_nav424_got(x), 1, 1);
-        n = cut(b, "XXDB", NULL);
-        compare(n);
+        n = cut(b, "XXDB", &issues);
+        T_EQ_INT(issues, 1); /* airspaces are not in there */
+        compare(n, 0);
         sbx_nav_drop(n);
         sbx_nav424_free(x);
         sbx_navb_free(b);
@@ -671,6 +701,74 @@ static void test_wrong_lines(void)
     left_out(SBX_NAVXP_APTMETA, "XXDB XX 52.4 -6.2 high C 8500 I 5000 -1", SBX_NG_NUMBER);
 }
 
+/* One airspace of class C with that in it: how many are read, and how many are left out. */
+static void airspace(const char *z, size_t read, size_t left)
+{
+    char t[2000];
+    sbx_navb *b = sbx_navb_new();
+    sbx_navxp *x = sbx_navxp_new(b);
+    const sbx_nav_got *g;
+    snprintf(t, sizeof t, "AC C\nAN MADE UP\n%s\n", z);
+    T_EQ_INT(feed_xp(x, SBX_NAVXP_AIRSPACE, t, strlen(t), 7), 0);
+    g = sbx_navxp_got(x);
+    if (g->spaces != read || g->left[SBX_NG_LINE] != left)
+        t_fail(__FILE__, __LINE__, "\"%s\": %d airspaces, %d left out", z, (int)g->spaces, (int)g->left[SBX_NG_LINE]);
+    sbx_navxp_free(x);
+    sbx_navb_free(b);
+}
+
+static void test_airspaces(void)
+{
+#define FLOOR "AL GND\nAH 2500 MSL\n"
+#define MID "V X=52:30:00 N 014:15:00 W\n"
+    static const char *const good[] = {
+        FLOOR MID "DC 5", FLOOR MID "DC 5.25", FLOOR "v x=52.5 n 14.25w\ndc 5", FLOOR "V X=52:30.0 N 014:15.0 W\nV D=-\nDA 5,90,80",
+        FLOOR MID "V W=1,2\nSP 0,1\nSB 1,2\nAT 52:30:00 N 014:15:00 W\n* DC -1\nDC 5",       /* how it is drawn, and a comment */
+        "AL 1500 AGL\nAH FL 95\n" MID "DC 5", "AL FL95\nAH UNL\n" MID "DC 5", "AL 2000ft MSL\nAH 9500 ft\n" MID "DC 5", "AL SFC\nAH 1000 SFC\n" MID "DC 5",
+        FLOOR "DP 52:30:00 N 014:15:00 W\nDP 52:40:00 N 014:15:00 W\nDP 52:40:00 N 014:30:00 W",
+        FLOOR "DP 52:30:00 N 179:50:00 E\nDP 52:40:00 N 179:50:00 E\nDP 52:40:00 N 179:50:00 W",
+    };
+    static const char *const wrong[] = {
+        "", FLOOR, "AL GND\n" MID "DC 5", "AH FL 95\n" MID "DC 5",                             /* something is missing */
+        "AL HIGH\nAH FL 95\n" MID "DC 5", "AL GND\nAH FL 9999\n" MID "DC 5", "AL -500 MSL\nAH FL95\n" MID "DC 5", "AL FL 45 AGL\nAH FL95\n" MID "DC 5",
+        "AL GND\nAH 2500 FEET\n" MID "DC 5",
+        FLOOR "DC 5", FLOOR MID "DC", FLOOR MID "DC 0", FLOOR MID "DC -5", FLOOR MID "DC 1000", FLOOR MID "DC nan", FLOOR MID "DC 1e9",
+        FLOOR MID "DA 5,90", FLOOR MID "DA 5,90,361", FLOOR MID "V D=x\nDA 5,90,180", FLOOR "V X=95:00:00 N 014:15:00 W\nDC 5", FLOOR "V X=52:61:00 N 014:15:00 W\nDC 5",
+        FLOOR "V X=52:30:00:00 N 014:15:00 W\nDC 5", FLOOR "V X=52:30:00 014:15:00\nDC 5", FLOOR "V X 52:30:00 N 014:15:00 W\nDC 5",
+        FLOOR MID "DB 52:40:00 N 014:15:00 W", FLOOR MID "DB 52:40:00 N 014:15:00 W,12:40:00 S 014:15:00 E",
+        FLOOR "DP 52:30:00 N 014:15:00 W\nDP 52:40:00 N 014:15:00 W",
+    };
+    char *z, big[1200];
+    size_t i, n = 0;
+    T_CASE("navigation data: airspaces");
+    for (i = 0; i < N(good); i++)
+        airspace(good[i], 1, 0);
+    for (i = 0; i < N(wrong); i++)
+        airspace(wrong[i], 0, 1);
+    n = (size_t)snprintf(big, sizeof big, FLOOR MID "DC 5\nAN ");
+    memset(big + n, 'x', 1000);
+    big[n + 1000] = '\0';
+    airspace(big, 1, 0);
+    /* more corners than any has: that one is left out, the next one is read */
+    z = malloc(60u * 21000u + 200u);
+    n = (size_t)snprintf(z, 200, "AC C\n" FLOOR);
+    for (i = 0; i < 21000; i++)
+        n += (size_t)snprintf(z + n, 60, "DP 52:%02d:%02d.%d N 014:%02d:00 W\n", (int)(i / 600 % 60), (int)(i / 10 % 60), (int)(i % 10), i < 10500 ? 15 : 45);
+    n += (size_t)snprintf(z + n, 150, "AC D\n" FLOOR MID "DC 5\nAC UNCLASSIFIED\nDC 5\nAC Q\n");
+    {
+        sbx_navb *b = sbx_navb_new();
+        sbx_navxp *x = sbx_navxp_new(b);
+        T_EQ_INT(feed_xp(x, SBX_NAVXP_AIRSPACE, z, n, 5000), 0);
+        T_EQ_INT(sbx_navxp_got(x)->spaces, 1);
+        T_EQ_INT(sbx_navxp_got(x)->left[SBX_NG_LINE], 1);
+        sbx_navxp_free(x);
+        sbx_navb_free(b);
+    }
+    free(z);
+#undef FLOOR
+#undef MID
+}
+
 /* Routes with a leg that is none are left out whole, and the others stay. */
 static void test_wrong_legs(void)
 {
@@ -713,8 +811,8 @@ static void test_wrong_legs(void)
  * whatever comes out is a set that can be written and read. */
 static void test_torn(void)
 {
-    static const char *const files[] = {"xplane/earth_nav.dat", "xplane/earth_awy.dat", "xplane/earth_hold.dat", "xplane/earth_aptmeta.dat"};
-    static const int which[] = {SBX_NAVXP_NAV, SBX_NAVXP_AWY, SBX_NAVXP_HOLD, SBX_NAVXP_APTMETA};
+    static const char *const files[] = {"xplane/earth_nav.dat", "xplane/earth_awy.dat", "xplane/earth_hold.dat", "xplane/earth_aptmeta.dat", "xplane/airspaces/airspace.txt"};
+    static const int which[] = {SBX_NAVXP_NAV, SBX_NAVXP_AWY, SBX_NAVXP_HOLD, SBX_NAVXP_APTMETA, SBX_NAVXP_AIRSPACE};
     size_t f, i, n, seed = 1;
     T_CASE("navigation data: torn files");
     for (f = 0; f < N(files) + 2u; f++) {
@@ -862,6 +960,7 @@ void suite_sbx_navimport(void)
     test_xplane_11();
     test_runway_places();
     test_wrong_lines();
+    test_airspaces();
     test_wrong_legs();
     test_torn();
     test_not_records();

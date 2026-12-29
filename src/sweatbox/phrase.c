@@ -199,6 +199,8 @@ static const phrase phrases[] = {
     P('S', "resume speed", "rns"),
     P('S', "comply (with) (published) speed restrictions|limits", "rns"),
     P('S', "comply (with) (published) speeds|restrictions", "rns"),
+    P('S', "no (atc) speed restrictions|restriction|limits|limit", "spd high"),
+    P('S', "(maintain|fly) high speed (approved)", "spd high"),
     P('S', DELETE " (all) (published) speed restrictions|restriction|limits|limit", "xspd"),
     P('S', "(all) speed restrictions|restriction|limits|limit cancelled|canceled|deleted", "xspd"),
     P('S', "speed (is) discretion|yours", "xspd"),

@@ -91,6 +91,8 @@ static const sbx_nav *make(sbx_navb *b, const char *icao, unsigned radius, unsig
     cut.icao = icao;
     cut.radius_nm = radius;
     cut.apt_nm = apt_nm;
+    if (is != NULL)
+        sbx_navb_have_spaces(b); /* and there are none near: nothing to say about that */
     T_EQ_INT(sbx_navb_make(b, &cut, &n, is, TEXT_ENGLISH, err, sizeof err), 0);
     T_EQ_STR(err, "");
     return n;

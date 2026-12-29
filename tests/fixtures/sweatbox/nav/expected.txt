@@ -137,3 +137,7 @@ route XXNB 3 R07 5 - typeR runway07
   TF 07/8 rec - - - center - 0.0 turn- crs - dist - alt at 140 0 spd - vpa 0.00 rnp 0.000 over,map
   DF XE/4 rec - - - center - 0.0 turn- crs - dist - alt above 2000 0 spd - vpa 0.00 rnp 0.000 missed
   HM XE/4 rec - - - center - 0.0 turnL crs 251.0 dist 1.0min alt - 0 0 spd - vpa 0.00 rnp 0.000 -
+space A above 7000 19500 1011111110111111101111111
+space B above 1595 100000 0000000000000000000010001
+space C above 2500 9500 0000111100001111000000000
+space C ground 0 2500 1111111100000000000000000
