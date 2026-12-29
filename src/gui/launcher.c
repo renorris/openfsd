@@ -1598,7 +1598,7 @@ int launcher_run(const gopts *o)
     }
     plat_on_url(on_url, &a);
 
-    a.b = gb_open("openfsd", o->win_w > 0 ? o->win_w : 920, o->win_h > 0 ? o->win_h : 680, 760, 520,
+    a.b = gb_open(T(gui_common_program), o->win_w > 0 ? o->win_w : 920, o->win_h > 0 ? o->win_h : 680, 760, 520,
                   (float)o->scale, err, sizeof err);
     if (a.b == NULL) {
         app_complain("%s", err);

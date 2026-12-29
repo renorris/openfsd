@@ -904,8 +904,25 @@ static void test_png(void)
     buf_free(&b);
 }
 
+static void test_title(void)
+{
+    char z[200], want[200], small[12];
+    gm_map_title(z, sizeof z, "EIN123", "Dublin Network");
+    text_snprintf(want, sizeof want, T(gui_map_title), "EIN123", "Dublin Network");
+    T_EQ_STR(z, want);
+    T_ASSERT(strstr(z, "EIN123") != NULL && strstr(z, "Dublin Network") != NULL);
+    gm_map_title(z, sizeof z, "EIN123", "fsd.example.org:6810"); /* a network without a name: its address */
+    T_ASSERT(strstr(z, "fsd.example.org:6810") != NULL);
+    gm_map_title(z, sizeof z, "EIN123", "");
+    text_snprintf(want, sizeof want, T(gui_map_title_alone), "EIN123");
+    T_EQ_STR(z, want);
+    gm_map_title(small, sizeof small, "EIN123", "Dublin Network"); /* cut, not over the end */
+    T_ASSERT(strlen(small) < sizeof small && memcmp(small, "EIN123", 6) == 0);
+}
+
 void suite_gui_model(void)
 {
+    test_title();
     test_text();
     test_projection();
     test_pan_zoom();

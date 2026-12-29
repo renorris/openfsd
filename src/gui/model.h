@@ -316,6 +316,8 @@ void gm_on_message(gm_model *m, const v2_msg *msg, uint32_t t_ms);
 
 /* The connection is being made (before the first event). */
 void gm_connecting(gm_model *m, const char *server, const char *label);
+/* The title of the map's window: whose map, and of which network ("": not known). */
+void gm_map_title(char *out, size_t cap, const char *callsign, const char *network);
 /* The user disconnected (logoff). */
 void gm_disconnected(gm_model *m, const char *why);
 

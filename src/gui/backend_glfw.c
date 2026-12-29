@@ -41,7 +41,7 @@ static const struct {
  * punctuation, arrows and marks the screens use (dashes, bullet, ellipsis,
  * arrows, minus, triangles, dot, check). Anything else shows as "?". */
 static const nk_rune GLYPHS[] = {0x0020, 0x017F, 0x0218, 0x021B, 0x0386, 0x03CE, 0x0400, 0x045F,
-                                 0x0490, 0x0491, 0x1E80, 0x1E85, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x25B2, 0x25B2,
+                                 0x0490, 0x0491, 0x1E80, 0x1E85, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x2264, 0x2265, 0x25B2, 0x25B2,
                                  0x25BC, 0x25BC, 0x25CF, 0x25CF, 0x2713, 0x2713, 0};
 
 struct vtx {
@@ -464,6 +464,10 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
     glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);
     if (glfwGetPlatform() == GLFW_PLATFORM_WIN32)
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); /* until it is in its place */
+    /* one program to the desktop, whatever the window's title is: the name of its .desktop file (tools/client-dist.sh) */
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, "openfsd-client");
+    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "openfsd-client");
+    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "openfsd-client");
     b->win = glfwCreateWindow(w, h, title, NULL, NULL);
     if (b->win == NULL) {
         (void)glfwGetError(&why);

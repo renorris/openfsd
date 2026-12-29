@@ -5159,7 +5159,7 @@ keys = "has keys that cannot be read; they are left out"
 
 [gui.common]
 
-# This program's name, as the title of an error message box.
+# This program's name: the title of its first window, and of an error message box.
 program = "openfsd client"
 
 # Button: leaves things as they were.
@@ -5978,6 +5978,10 @@ manifest_no_client = "the release has no openfsd client for this kind of compute
 
 # ---- the map window ----------------------------------------------------------------------------
 [gui.map]
+
+# The window's title. {callsign}: the user's own on this map; {network}: the network's name, or the server's address.
+title = "{callsign} — Traffic map — {network}"
+title_alone = "{callsign} — Traffic map"
 
 # In place of an altitude, for an aircraft on the ground: on the map and in the narrow column of the list.
 # max 6

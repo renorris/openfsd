@@ -49,6 +49,7 @@ typedef struct {
     uint32_t cid;
     char link[512];
     char label[V2_LABEL_MAX + 1];
+    char titled[200];        /* the window's title */
     char name[65];
     char password[128]; /* until a login with it works */
     char status_path[1100], cmd_path[1100];
@@ -217,14 +218,14 @@ static void on_url(void *ud, const char *url)
     }
 }
 
+/* The callsign and the network are known before it is connected; the server may give another callsign. */
 static void window_title(mapwin *w)
 {
-    char z[200];
-    gm_str s;
-    gm_str_init(&s, z, sizeof z);
-    gm_str_puts(&s, w->label);
-    gm_str_puts(&s, " \xe2\x80\x94 ");
-    gm_str_puts(&s, w->g.net_title[0] ? w->g.net_title : "openfsd");
+    char z[sizeof w->titled];
+    gm_map_title(z, sizeof z, w->m->st.label[0] ? w->m->st.label : w->label, w->g.net_title[0] ? w->g.net_title : w->m->st.server);
+    if (strcmp(z, w->titled) == 0)
+        return;
+    app_copy(w->titled, sizeof w->titled, z);
     gb_set_title(w->b, z);
 }
 
@@ -307,7 +308,7 @@ int mapwin_run(const gopts *o)
     }
 
     plat_on_url(on_url, &w);
-    w.b = gb_open("openfsd", o->win_w > 0 ? o->win_w : 1280, o->win_h > 0 ? o->win_h : 800, 800, 520,
+    w.b = gb_open(T(gui_common_program), o->win_w > 0 ? o->win_w : 1280, o->win_h > 0 ? o->win_h : 800, 800, 520,
                   (float)o->scale, err, sizeof err);
     if (w.b == NULL) {
         app_complain("%s", err);
@@ -342,6 +343,7 @@ int mapwin_run(const gopts *o)
     for (;;) {
         double now = gb_time(), until;
         int wait_ms, due, shoot;
+        window_title(&w);
         /* sleep until the next reason to draw, input, or the network's turn */
         due = ev > 0 || followup > 0 || w.m->changes != drawn || (next_anim >= 0.0 && now >= next_anim);
         until = due ? last_draw + gm_pace_gap(&w.pace, FRAME_S) : (next_anim >= 0.0 ? next_anim : now + 1.0);

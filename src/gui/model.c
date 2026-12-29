@@ -1026,6 +1026,14 @@ int gm_chat_dest(const gm_model *m, int ch, v2_dest *out)
 
 /* ---- events ----------------------------------------------------------------------------------- */
 
+void gm_map_title(char *out, size_t cap, const char *callsign, const char *network)
+{
+    if (network[0])
+        (void)text_snprintf(out, cap, T(gui_map_title), callsign, network);
+    else
+        (void)text_snprintf(out, cap, T(gui_map_title_alone), callsign);
+}
+
 void gm_connecting(gm_model *m, const char *server, const char *label)
 {
     gm_reset_session(m);

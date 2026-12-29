@@ -164,6 +164,7 @@ Comment=Fly and control on an openfsd network
 Exec=$lib/openfsd-client %u
 Terminal=false
 Categories=Game;Simulation;
+StartupWMClass=openfsd-client
 MimeType=x-scheme-handler/openfsd;
 DESKTOP
 # join links (openfsd://) in a browser open it
