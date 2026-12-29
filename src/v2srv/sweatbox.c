@@ -1140,6 +1140,11 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     r->helo = ac->engine == 'H';
     v2s_strcpy(r->exit, sizeof r->exit, ac->exit);
     r->exit_side = ac->exit_side;
+    r->waits = (uint8_t)ac->waits;
+    r->waits_s = ac->waits == SBX_WAITS_NO ? -1 : (int32_t)ac->waits_s;
+    v2s_strcpy(r->behind, sizeof r->behind, ac->behind);
+    r->cleared_land = ac->cleared_land != 0;
+    v2s_strcpy(r->contact, sizeof r->contact, ac->contact);
     r->way = p->route_chg != 0 ? ac->way : 0;
     r->way_ft = r->way != 0 ? (uint32_t)clamp(ac->way_ft + 0.5, 1e9) : 0;
     r->way_held = r->way != 0 ? ac->way_held : 0;
@@ -1160,45 +1165,57 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     r->missed = ac->missed != 0;
 }
 
-/* The way it taxies, when that is another one. */
-static void plane_route(sb_plane *p, const sbx_ac *ac)
-{
-    v2_sbx_route *r = p->route;
-    sbx_way w;
-    size_t i;
-    if (ac->way == 0) {
-        p->route_chg = 0;
-        return;
-    }
-    if (p->route_chg != 0 && r->way == ac->way && r->session == (p->s != NULL ? p->s->id : 0))
-        return;
-    p->route_chg = 0;
-    if (r == NULL && (r = p->route = malloc(sizeof *r)) == NULL)
-        return;
-    if (!sbx_sim_way(p->ss->sim, ac->id, &w))
-        return;
-    memset(r, 0, sizeof *r);
-    r->session = p->s != NULL ? p->s->id : 0;
-    r->way = w.no;
-    r->length_ft = (uint32_t)clamp(w.length_ft + 0.5, 1e9);
-    r->back = (uint32_t)w.back;
-    for (i = 0; i < w.npt && i < V2_SBX_ROUTE_POINTS; i++) {
-        r->point[i].lat_e7 = clamp(w.pt[i].lat * 1e7, 900000000.0);
-        r->point[i].lon_e7 = clamp(w.pt[i].lon * 1e7, 1800000000.0);
-    }
-    r->npoint = (uint32_t)i;
-    for (i = 0; i < w.nhold && i < V2_SBX_ROUTE_HOLDS; i++) {
-        r->hold[i].at = (uint32_t)w.hold[i].at;
-        v2s_strcpy(r->hold[i].name, sizeof r->hold[i].name, w.hold[i].name);
-    }
-    r->nhold = (uint32_t)i;
-    p->route_chg = ++p->ss->seq;
-}
-
 static void put_point(v2_sbx_point *o, sbx_pt p)
 {
     o->lat_e7 = clamp(p.lat * 1e7, 900000000.0);
     o->lon_e7 = clamp(p.lon * 1e7, 1800000000.0);
+}
+
+static uint32_t put_way(const sbx_way *w, v2_sbx_point *pt, v2_sbx_hold *hold, uint32_t *nhold)
+{
+    size_t i, n = w->npt < V2_SBX_ROUTE_POINTS ? w->npt : V2_SBX_ROUTE_POINTS;
+    for (i = 0; i < n; i++)
+        put_point(&pt[i], w->pt[i]);
+    for (i = 0; i < w->nhold && i < V2_SBX_ROUTE_HOLDS; i++) {
+        hold[i].at = (uint32_t)w->hold[i].at;
+        v2s_strcpy(hold[i].name, sizeof hold[i].name, w->hold[i].name);
+    }
+    *nhold = (uint32_t)i;
+    return (uint32_t)n;
+}
+
+/* The way it taxies and the one after that, when either is another one. */
+static void plane_route(sb_plane *p, const sbx_ac *ac)
+{
+    v2_sbx_route *r = p->route;
+    uint64_t id = p->s != NULL ? p->s->id : 0;
+    sbx_way w;
+    if (p->route_chg != 0 && r->way == ac->way && p->route_then == ac->then && r->session == id)
+        return;
+    if (ac->way == 0 && ac->then == 0 && (p->route_chg == 0 || r->way != 0)) { /* `way` of the aircraft says that it is over */
+        p->route_chg = 0;
+        return;
+    }
+    p->route_chg = 0;
+    if (r == NULL && (r = p->route = malloc(sizeof *r)) == NULL)
+        return;
+    memset(r, 0, sizeof *r);
+    r->session = id;
+    if (ac->way != 0) {
+        if (!sbx_sim_way(p->ss->sim, ac->id, &w))
+            return;
+        r->way = w.no;
+        r->length_ft = (uint32_t)clamp(w.length_ft + 0.5, 1e9);
+        r->back = (uint32_t)w.back;
+        r->push = w.push != 0;
+        r->npoint = put_way(&w, r->point, r->hold, &r->nhold);
+    }
+    if (ac->then != 0 && sbx_sim_then(p->ss->sim, ac->id, &w)) {
+        r->then_back = (uint32_t)w.back;
+        r->nthen = put_way(&w, r->then, r->then_hold, &r->nthen_hold);
+    }
+    p->route_then = ac->then;
+    p->route_chg = ++p->ss->seq;
 }
 
 /* From p to the line from a to b, in feet: flat, as good as it has to be for that. */
@@ -1437,12 +1454,12 @@ static void sync(sb_sess *ss, int moves)
             v2s_virtual_relabel(p->s, ac->callsign);
         if (p->plan_rev != ac->plan_rev)
             plane_plan(p, ac);
+        if (moves == 0 && jumped(p, ac))
+            continue; /* told with the next step: all of it, with its motion there */
         plane_route(p, ac);
         plane_fms(p, ac);
         if (moves != 0)
             plane_motion(p, ac, ss->due, moves == 2);
-        else if (jumped(p, ac))
-            continue; /* told with the next step: with its motion there */
         plane_told(p, ac, apt);
     }
     for (i = ss->npl; i > 0; i--)
@@ -1763,7 +1780,7 @@ int v2s_sbx_radio(v2srv *v, uint64_t from, const uint32_t *khz, size_t n, slice 
      * other frequencies too. */
     if (!(to_plane && n == 1) && sbx_cmd_read(first, 1, NULL) == NULL)
         return 0;
-    if (to_plane && n > 1 && sbx_sim_find(ss->sim, cs) == NULL)
+    if (to_plane && sbx_sim_find(ss->sim, cs) == NULL && (n > 1 || sb_callsign_taken(b, cs))) /* a pilot or a controller, not of a session */
         return 0;
     if ((c = sb_client_get(b, from)) == NULL)
         return 0;

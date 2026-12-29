@@ -13,6 +13,7 @@ typedef struct {
     double s;            /* along its way */
     const way *way;
     double still_s;      /* seconds without moving although nothing stops it */
+    double idle_s;       /* seconds without moving while nobody says that it waits */
     double round, round_s; /* degrees it has turned the same way on the ground, and the feet since it last did */
     sbx_pt round_at;       /* where that began */
     double air_s;        /* it takes too long to get into the pattern: said already */

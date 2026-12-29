@@ -15,7 +15,7 @@
 #define AWAY_NM 250.0      /* from the session's airport: a flight that nobody leads ends there, */
 #define ALONE_S 900.0      /* after so long */
 #define DOWN_NM 170.0      /* so far before its destination it looks for where to begin its descent */
-#define VECTORS_S 180.0    /* it waits so long for a heading that was announced */
+#define VECTORS_S FMS_VECTORS_S
 
 /* ---- where ---------------------------------------------------------------------------- */
 
@@ -232,6 +232,34 @@ static void no_open(fdraft *d)
             fdraft_cut(d, i, i + 1u);
 }
 
+void fdest_goes_to(sbx_sim *s, fdraft *d, const char *airport)
+{
+    fplan *h = &d->h;
+    uint32_t at;
+    if (airport != NULL) {
+        copy_upper(h->arr, sizeof h->arr, strlen(airport) < sizeof h->arr ? airport : "");
+        h->star[0] = h->star_trans[0] = h->app[0] = h->app_trans[0] = h->app_type = h->rwy_arr[0] = '\0';
+        memset(&h->rwy, 0, sizeof h->rwy);
+    }
+    memset(&h->there, 0, sizeof h->there);
+    if (h->arr[0] == '\0')
+        return;
+    if (s->nav != NULL && (at = fnav_find(s, h->arr, s->g.pl.o, NULL, 1u << SBX_NV_AIRPORT)) != SBX_NAV_NONE)
+        h->there = *sbx_nav_point(s->nav, at);
+    else if (s->have_apt && !fms_elsewhere(s, h)) { /* the data may not have the airport of the session */
+        h->there.kind = SBX_NV_AIRPORT;
+        copy_str(h->there.id, sizeof h->there.id, h->arr);
+        h->there.pos = s->g.pl.o;
+        h->there.elev_ft = (float)sim_field(s);
+        h->there.var = (float)fms_var(s);
+    }
+}
+
+int fdest_is_airport(const fplan *h, const fleg *l)
+{
+    return l->fix.kind == SBX_NV_AIRPORT && h->there.kind != 0 && !fleg_is_hold(l) && fleg_ends_at_fix(l) && fms_same_place(&l->fix, &h->there);
+}
+
 void fdest_complete(sbx_sim *s, fdraft *d, fms_answer *a)
 {
     text_lang l = s->cfg.lang;
@@ -239,15 +267,9 @@ void fdest_complete(sbx_sim *s, fdraft *d, fms_answer *a)
     char id[8], trans[6], only[4];
     landings all;
     size_t i;
-    uint32_t at;
     if (s->nav == NULL || d->err)
         return;
-    memset(&d->h.there, 0, sizeof d->h.there);
-    if (d->h.arr[0] == '\0')
-        return;
-    at = fnav_find(s, d->h.arr, s->g.pl.o, NULL, 1u << SBX_NV_AIRPORT);
-    if (at != SBX_NAV_NONE)
-        d->h.there = *sbx_nav_point(s->nav, at);
+    fdest_goes_to(s, d, NULL);
     if (!fms_elsewhere(s, &d->h))
         return;
     for (i = 0; i < d->n; i++)

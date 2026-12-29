@@ -216,7 +216,7 @@ static void test_complete(void)
     T_EQ_STR(h.v[0].text, "cto ");
     T_ASSERT(offers(&h, "ctomlt"));
     hint_at("sto", &x, &h); /* another name for it */
-    T_ASSERT(offers(&h, "stop"));
+    T_ASSERT(offers(&h, "stop "));
     hint_at("wat", &x, &h); /* sent by programs only */
     T_EQ_INT(h.n, 0);
     hint_at("ei", &x, &h);

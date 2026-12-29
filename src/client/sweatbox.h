@@ -76,6 +76,9 @@ const sbxc_view *sbxc_get(const sbxc *s);
 const v2_sbx_session *sbxc_current(const sbxc *s);              /* NULL: none joined */
 const v2_sbx_aircraft *sbxc_aircraft(const sbxc *s, uint64_t session);
 const v2_sbx_route *sbxc_route(const sbxc *s, uint64_t session); /* the way it taxies along now, NULL: none, or not known (yet) */
+/* The record with the way that it was told for after that, or for after its landing: `then` of it. NULL: none. */
+const v2_sbx_route *sbxc_route_then(const sbxc *s, uint64_t session);
+uint32_t sbxc_routes(const sbxc *s, uint64_t session); /* another number whenever the server has sent one of them for it; 0: none yet */
 /* The flight plan it has now, and the line it flies by that. NULL: none, or not known (yet): each comes by itself. An
  * aircraft without a plan (v2_sbx_aircraft.fms is 0, always so with an earlier server) has fms_leg, next_nm10, next_s -1. */
 const v2_sbx_fms *sbxc_fms(const sbxc *s, uint64_t session);

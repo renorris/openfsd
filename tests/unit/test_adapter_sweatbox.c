@@ -537,9 +537,14 @@ static void test_complete(void)
     T_ASSERT(offered(n, "EIN123, ") != NULL && offered(n, "EIN123, ")->kind == 1);
     T_ASSERT(strstr(offered(n, "EIN123, ")->hint, "A320") != NULL);
     n = complete(s, 0, "EIN123, ho");
-    T_ASSERT(offered(n, "hold") != NULL && offered(n, "hold")->at == 8 && offered(n, "EIN123, ") == NULL);
+    T_ASSERT(offered(n, "hold ") != NULL && offered(n, "hold ")->at == 8 && offered(n, "EIN123, ") == NULL);
     n = complete(s, 0, "EIN123, hold; t"); /* still for that aircraft */
     T_ASSERT(n > 1 && strcmp(comp[0].text, "taxi ") == 0);
+    n = complete(s, 0, "EIN123, giveway gb"); /* who goes first */
+    T_ASSERT(n == 1 && comp[0].kind == 1 && comp[0].at == 16);
+    T_EQ_STR(comp[0].text, "GBOZI ");
+    n = complete(s, 1, "follow gb");
+    T_ASSERT(n == 1 && strcmp(comp[0].text, "GBOZI ") == 0);
     n = complete(s, 0, "wat");
     T_EQ_INT(n, 0); /* for programs */
     n = complete(s, 1, "hold; cro");

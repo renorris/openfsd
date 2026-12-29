@@ -294,12 +294,12 @@ static void commands(found *f, const sbxhelp_ctx *x)
         }
 }
 
-static void aircraft(found *f, const sbxhelp_ctx *x)
+static void aircraft(found *f, const sbxhelp_ctx *x, const char *after)
 {
     size_t i;
     for (i = 0; f->len > 0 && i < x->nac; i++)
         if (starts(x->ac[i].callsign, f->word, f->len))
-            offer(f, 1, x->ac[i].callsign, ", ", x->ac[i].type, " \xe2\x80\x94 ", x->ac[i].status);
+            offer(f, 1, x->ac[i].callsign, after, x->ac[i].type, " \xe2\x80\x94 ", x->ac[i].status);
 }
 
 static void files(found *f, const sbxhelp_ctx *x, int kind)
@@ -365,6 +365,8 @@ static void parameters(found *f, const sbxhelp_ctx *x, const sbx_cmd *c, const c
         files(f, x, OA_SBX_SAVED);
     else if (strcmp(n, "join") == 0)
         sessions(f, x);
+    else if ((strcmp(n, "giveway") == 0 || strcmp(n, "follow") == 0) && start == f->word)
+        aircraft(f, x, " ");
     else if (strcmp(n, "sweatbox") == 0)
         words(f, x->admin ? c->params : "status");
     else if (strcmp(n, "rm") == 0) {
@@ -430,7 +432,7 @@ size_t sbxhelp_complete(const sbxhelp_ctx *x, const char *line, size_t n, oa_sbx
             return 0; /* nothing yet: everything is possible */
         commands(&f, &y);
         if (!addressed)
-            aircraft(&f, &y);
+            aircraft(&f, &y, ", ");
         return f.n;
     }
     c = sbx_cmd_find(p, k);

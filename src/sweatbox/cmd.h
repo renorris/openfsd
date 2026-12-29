@@ -11,6 +11,8 @@
  * are TWRTrainer's; what openfsd adds is marked SBX_C_EXT.
  *
  *   [CALLSIGN,] command [parameters] [; command ...]
+ *
+ * And it understands the words of the radio for them: "EIN123, turn left heading 200, descend and maintain 4000" (phrase.c).
  */
 #ifndef OPENFSD_SWEATBOX_CMD_H
 #define OPENFSD_SWEATBOX_CMD_H
@@ -52,12 +54,20 @@ const sbx_cmd *sbx_cmd_at(size_t i);
 /* By name or alias, in any case (n: length of word). NULL if there is none. */
 const sbx_cmd *sbx_cmd_find(const char *word, size_t n);
 /* The command that a line begins with, and what is behind its name (args, may be NULL): by name or alias, or as it is said on the
- * radio in several words: "on course", "resume own navigation", "cleared as filed". for_aircraft: the line goes to one, so that
- * `resume nav` is its own navigation; else that is the desk's `resume`, and a saved session "nav". NULL: there is none, and args
- * is behind the first word. */
+ * radio in several words: "on course", "turn left heading 250" (of these, only sbx_cmd_plain has the parameters). for_aircraft: the line
+ * goes to one, so that `resume nav` is its own navigation; else that is the desk's `resume`, and a saved session "nav". NULL: there is
+ * none, or it is not clear which (sbx_cmd_why), and args is behind the first word. */
 const sbx_cmd *sbx_cmd_read(const char *line, int for_aircraft, const char **args);
 /* Behind those words, if p begins with them for that command ("rejoin", "asfiled"): p + ..., or NULL. */
 const char *sbx_cmd_said(const char *p, const char *command);
+/* As controllers say it on the radio, as a command: "turn left heading 250" -> "tl 250", "at DUB descend and maintain 5000" -> "at DUB cm
+ * 5000". One instruction. 1: out has the command; 0: it is not said like that, and out is the line as it is; -1: it is, but not clear, or
+ * more than one: sbx_cmd_why says it. out: at least SBX_PLAIN_MAX. */
+#define SBX_PLAIN_MAX 1100u
+int sbx_cmd_plain(const char *line, char *out, size_t cap);
+/* Why nobody understands that line, for people: "Is 250 a speed or a flight level?" 0: there is no more to say than that there is no
+ * such command. */
+int sbx_cmd_why(const char *line, text_lang lang, char *out, size_t cap);
 const char *sbx_cmd_what(const sbx_cmd *c, text_lang lang);  /* "Taxi via taxiways and runways, ..." */
 const char *sbx_group_name(int group, text_lang lang);       /* "On the ground" */
 
@@ -66,7 +76,9 @@ const char *sbx_group_name(int group, text_lang lang);       /* "On the ground" 
  * selected aircraft. A callsign is 2 to 10 letters, digits, '-' and '_'. */
 int sbx_cmd_address(const char *line, char *cs, size_t cap, const char **rest);
 /* The first of several commands separated by ';', trimmed, into out. Returns
- * what comes after it, NULL after the last one. Text to the end of the line
+ * what comes after it, NULL after the last one. What is said as on the radio comes as commands, one after the other: "turn left
+ * heading 200, descend and maintain 4000" is "tl 200" and then "cm 4000". If one part of it is not understood, all of it up to the ';'
+ * comes as it was written, and sbx_cmd_read says NULL to it. "Radar contact" and the like is "": there is nothing to do. Text to the end of the line
  * belongs to `say`, `remarks`, `fp` and `vp`, also behind a callsign, `in 30` or `at DUB`.
  * out can be "" (nothing between two ';'): go on with the next. It is "" too
  * when the command does not fit: make out as long as the line may be.

@@ -58,6 +58,7 @@ int fms_route(sbx_sim *s, ac *c, const char *route, const char *dep, const char 
  * waits for fms_rejoin. -1: refused, nothing has changed; so is a route in which nothing is known. */
 int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *arr, fms_answer *a);
 int fms_route_to(sbx_sim *s, sbx_pt near, const char *route, char arr[5]); /* 1: the airport that a route ends at, also without data */
+int fms_route_says(const sbx_sim *s, const char *route); /* 0: only DCT and the session's airport */
 void fms_destination(ac *c);                           /* its route ends at an airport: that one is its destination, also in the record */
 void fms_forget(sbx_sim *s, ac *c);                   /* no plan any more; it flies on as it is */
 size_t fms_route_text(const fplan *p, size_t from, char *out, size_t cap); /* "LUMI1A.LUMIX UX14 BANOR": from that leg on */
@@ -69,6 +70,13 @@ int fms_direct(sbx_sim *s, ac *c, const char *fix, double course, fms_answer *a)
 enum { FDCT_ON = 0, FDCT_ONLY };
 #define FDCT_MOST 16u
 int fms_direct_to(sbx_sim *s, ac *c, const char *const *fix, size_t n, int then, fms_answer *a);
+/* Straight over n places (0: none) to the session's airport, which is its destination from then on: nothing of the old way is left, but
+ * an approach there that it expects. Over the airport it waits, if nobody has said how it goes on. Also without navigation data. */
+int fms_home_over(sbx_sim *s, ac *c, const char *const *fix, size_t n, fms_answer *a);
+/* It gives up its route and comes back to the session's airport: to where that approach begins (from as in fms_approach), and there it
+ * holds until it is cleared; name NULL: over the airport itself, for which no data is needed. At an altitude that suits the place, to
+ * which it comes down in time. joins: where it holds. */
+int fms_home(sbx_sim *s, ac *c, const char *name, const char *from, fms_answer *a);
 /* Straight to it with a turn that way round: dir -1 left, 1 right, 0 the shorter way. */
 int fms_direct_turn(sbx_sim *s, ac *c, const char *fix, int dir, fms_answer *a);
 /* Put a piece of route ("BANOR", "UX14 BANOR PELIX") behind a fix of the plan, or behind what was put there last or it flies to now
@@ -102,8 +110,11 @@ typedef void (*fms_line_fn)(void *ud, const char *line);
 /* What there is at an airport (NULL: the session's), a line for each: "LUMI1A 28L: LUMIX TEVKA". kind SBX_NP_*, 0 all; runway NULL
  * all. Returns how many. */
 size_t fms_procedures(sbx_sim *s, const char *airport, int kind, const char *runway, fms_line_fn out, void *ud);
-/* The legs of one of them, a line for each. 0, or -1: there is none of that name. */
-int fms_chart(sbx_sim *s, const char *airport, const char *name, fms_line_fn out, void *ud, fms_answer *a);
+/* The legs of one of them, a line for each. name as in the list, or an approach as fms_approach takes it; trans: only with that
+ * transition, NULL: with all. 0, or -1: there is none of that name. */
+int fms_chart(sbx_sim *s, const char *airport, const char *name, const char *trans, fms_line_fn out, void *ud, fms_answer *a);
+/* Does the airport have one that is called exactly so? SBX_NP_*, 0: no. trans, if not NULL: and it has that transition. */
+int froute_is(sbx_sim *s, const char *apt, const char *id, const char *trans);
 
 /* ---- approaches ------------------------------------------------------------------- */
 
@@ -113,6 +124,13 @@ int fms_chart(sbx_sim *s, const char *airport, const char *name, fms_line_fn out
 int fms_approach(sbx_sim *s, ac *c, const char *name, const char *from, int cleared, fms_answer *a);
 /* The id in the data of the approach a name means, in all the ways above ("ils y 28l": "I28LY"), NULL: there is none. */
 const char *fapp_find(sbx_sim *s, const char *apt, const char *name);
+int fapp_leads(const ac *c); /* its heading leads to the final that it is to join */
+void fapp_words(sbx_sim *s, const char *apt, const char *name, char *out, size_t cap); /* that approach for people: "ILS 28L" */
+/* Can that approach (its id) be flown from there: is it one of its transitions, or a fix on the way of one or of the approach itself? */
+int fapp_enters(sbx_sim *s, const char *apt, const char *id, const char *fix);
+/* The airport whose approach that name means for an aircraft: its destination, or the session's, to which it can come back. In the air
+ * the nearer of the two when both have one of that name. Never NULL; name NULL: only which is the nearer. */
+const char *fapp_airport(sbx_sim *s, const ac *c, const char *name);
 int fms_clear_approach(sbx_sim *s, ac *c, fms_answer *a);  /* for the one it expects */
 /* Straight in: without the procedure turn or the hold in lieu of one that is ahead before the final fix. 0 also when there is none. */
 int fms_straight_in(sbx_sim *s, ac *c, fms_answer *a);
@@ -156,6 +174,9 @@ int fms_mach(sbx_sim *s, ac *c, double mach, fms_answer *a);
 void fms_normal_speed(ac *c);                              /* the published ones and its own again */
 /* The older commands call these: `cm` and `spd` give an altitude and a speed that count from now on. */
 void fms_told_altitude(ac *c, double alt);
+int fms_on_glide(sbx_sim *s, const ac *c);                             /* on the way down the last part of its approach */
+void fms_told_and_cross(sbx_sim *s, ac *c, double alt);                /* the same, but what `cfix` said about fixes on the way counts */
+
 void fms_told_speed(ac *c);
 
 /* ---- asking ------------------------------------------------------------------------------ */
@@ -254,11 +275,20 @@ void fms_put_in(const sbx_sim *s, const ac *c, fdraft *d, size_t from, fdraft *p
 int fms_direct_over(sbx_sim *s, ac *c, const char *const *fix, size_t n, double course, int then, fms_answer *a);
 void fms_filed(sbx_sim *s, ac *c);                         /* its altitudes are its own from now on */
 
+/* ---- fmshome.c -------------------------------------------------------------------------------- */
+
+void fms_uncleared(ac *c);                                 /* not cleared for an approach any more: it keeps the altitude it has */
+void fdest_keep_approach(fdraft *d, const fplan *was);     /* behind a new way to the same airport: how it goes on from there is not known */
+
 /* ---- fmsdest.c -------------------------------------------------------------------------------- */
 
 int fms_elsewhere(const sbx_sim *s, const fplan *p);       /* it goes to another airport than the session's */
 double fms_ground(const sbx_sim *s, const ac *c);          /* the altitude of the ground: of the airport it is at */
 double fms_field(const sbx_sim *s, const fplan *p);        /* the altitude of the airport it goes to */
+/* That airport is its destination now, without the arrival, the approach and the runway of the one before: only the names, its legs are
+ * for the caller. NULL: the one it has. Where that is, is h.there then. */
+void fdest_goes_to(sbx_sim *s, fdraft *d, const char *airport);
+int fdest_is_airport(const fplan *h, const fleg *l);       /* the leg is for its destination itself, which is no part of a way to a runway */
 void fdest_complete(sbx_sim *s, fdraft *d, fms_answer *a); /* to another airport: the arrival and the approach that nobody will say */
 int fms_there(sbx_sim *s, ac *c, int ended);               /* it has landed at another airport and leaves the session: 1. ended: its plan has */
 void fms_adrift(sbx_sim *s, ac *c);                        /* nobody leads it, and it is far away: it leaves too */
@@ -283,7 +313,9 @@ const char *froute_find(sbx_sim *s, const char *apt, int kind, const char *name)
 const sbx_nav_route *fapp_best(sbx_sim *s, const char *apt, const char *name, int *rank); /* the final of the best one; rank: less is better */
 int fapp_joins(sbx_sim *s, const char *apt, const sbx_nav_route *f, const fdraft *d); /* it begins at a fix of the arrival in d */
 void fapp_append(sbx_sim *s, fdraft *d, const char *apt, const sbx_nav_route *f); /* behind the route, joined to it */
-int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared, int keep_cleared, fms_answer *a);
+/* airport: the approach is one of that airport; NULL: of the one that the name means (fapp_airport). Another one than its plan's is its
+ * destination from then on: in the air the old way there is gone. */
+int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared, const char *airport, fms_answer *a);
 
 /* ---- the path of a leg: fmspath.c ----------------------------------------------------------- */
 
@@ -309,6 +341,7 @@ double fseg_where(const fseg *g, sbx_pt at, double near, double *right, double *
 int fterm_ends_at_fix(int term);                           /* such a leg does, when it has one */
 int fleg_ends_at_fix(const fleg *l);
 int fleg_open(const fleg *l);                              /* FM, VM: the instructor ends it */
+#define FMS_VECTORS_S 180.0                                /* so long a departure waits there for a heading, then it goes on along its route */
 int fleg_is_hold(const fleg *l);
 
 /* ---- flying it: fmsfly.c, fmsvert.c --------------------------------------------------------- */

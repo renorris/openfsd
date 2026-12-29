@@ -121,7 +121,20 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     /* where it was told to leave the runway after the landing, until it has left it ("" and 0 from an older server too): */
     char exit[16];               /* along that taxiway */
     int32_t exit_side;           /* to that side: -1 left, 1 right */
+    /* whether it goes on by itself: */
+    uint8_t waits;               /* V2_SBX_WAITS_* */
+    int32_t waits_s;             /* since then, seconds as in v2_sbx_session.elapsed_s; -1: it does not wait. waits and waits_s
+                                  * both 0: an older server, which does not say */
+    char behind[11];             /* the callsign of the aircraft that it stands behind, or is to land behind, "" */
+    /* what an operator noted about it; it flies the same with and without (0 and "" from an older server too): */
+    uint8_t cleared_land;        /* 1: cleared to land, until it has landed, goes around or gets another approach */
+    char contact[24];            /* who its pilot talks to, as the operator wrote it: "TOWER 118.6" */
 } v2_sbx_aircraft;
+
+enum { V2_SBX_WAITS_NO = 0,
+       V2_SBX_WAITS_BEHIND = 1,  /* it stands behind another aircraft */
+       V2_SBX_WAITS_YOU = 2,     /* for an instruction: nothing happens before that */
+       V2_SBX_WAITS_HELD = 3     /* it was told to hold position */ };
 
 /* The motion of an aircraft into its record, whose lat_e7 and lon_e7 the caller sets, and out of it again: 1, or 0 when it has
  * none (an older server). What came over the network is put within the model's limits. */
@@ -137,15 +150,24 @@ typedef struct {
     uint32_t at;                 /* the number of its point, 0.. */
     char name[16];               /* "": clear of the runway that it leaves */
 } v2_sbx_hold;
-typedef struct {                 /* ROUTE: the way an aircraft taxies along */
+typedef struct {                 /* ROUTE: the way an aircraft taxies along, and the one that comes after it */
     uint64_t session;            /* the aircraft */
-    uint32_t way;                /* v2_sbx_aircraft.way: with another number there, this one is over */
+    uint32_t way;                /* v2_sbx_aircraft.way: with another number there, this one is over. 0: it taxies along none, npoint
+                                  * is 0, and there is only the one for later */
     uint32_t length_ft;
     uint32_t back;               /* up to this point it is pushed, tail first; 0: not at all */
     uint32_t npoint;
     v2_sbx_point point[V2_SBX_ROUTE_POINTS];
     uint32_t nhold;
     v2_sbx_hold hold[V2_SBX_ROUTE_HOLDS];
+    uint8_t push;                /* 1: a pushback, all of it: what comes after `back` too, it is pulled forward there. 0 from an older
+                                  * server too */
+    /* the way it was told for after that one, or for after its landing; nthen 0: none, or an older server */
+    uint32_t then_back;          /* up to this point of it it is pushed; 0: not at all */
+    uint32_t nthen;
+    v2_sbx_point then[V2_SBX_ROUTE_POINTS];
+    uint32_t nthen_hold;
+    v2_sbx_hold then_hold[V2_SBX_ROUTE_HOLDS];
 } v2_sbx_route;
 
 #define V2_SBX_FMS_LEGS 120u

@@ -372,7 +372,7 @@ void fly_step(sbx_sim *s, ac *c)
     default:
         if (c->pub.st == SBX_ST_DEPARTING && c->dep_hdg >= 0.0 && c->pub.alt_ft - sim_field(s) > 400.0) {
             c->want = c->dep_hdg;
-            c->want_dir = 0;
+            c->want_dir = c->dep_turn;
             c->dep_hdg = -1.0;
         }
         if (c->want_dir != 0 && fabs(sbx_angle(c->pub.hdg, c->want)) < 4.0)

@@ -4,6 +4,8 @@
 /* The table of the sweatbox's commands: see cmd.h. */
 #include "sweatbox/cmd.h"
 
+#include "sweatbox/phrase.h"
+
 #include <string.h>
 
 #include "text/sweatbox.h"
@@ -22,18 +24,20 @@ static const sbx_cmd table[] = {
 
     /* ---- on the ground ---- */
     {"taxi", "", "PATH [hs POINTS]", TR(sweatbox_cmd_taxi), "taxi k c d 27 hs 33l", SBX_G_GROUND, AC},
-    {"push", "pushback", "[TAXIWAY] [HEADING]", TR(sweatbox_cmd_push), "push f 280", SBX_G_GROUND, AC | EXT},
-    {"hold", "stop", "", TR(sweatbox_cmd_hold), "hold", SBX_G_GROUND, AC},
+    {"push", "pushback", "[PATH] [facing DIRECTION] [pull forward PLACE]", TR(sweatbox_cmd_push), "push f facing east", SBX_G_GROUND, AC | EXT},
+    {"hold", "stop", "[short POINTS]", TR(sweatbox_cmd_hold), "hold", SBX_G_GROUND, AC},
     {"res", "", "", TR(sweatbox_cmd_res), "res", SBX_G_GROUND, AC},
     {"cross", "", "RUNWAY|TAXIWAY|HOLD", TR(sweatbox_cmd_cross), "cross 27", SBX_G_GROUND, AC},
     {"nostop", "nohold", "", TR(sweatbox_cmd_nostop), "nostop", SBX_G_GROUND, AC},
+    {"giveway", "gw yield behind", "CALLSIGN [COMMAND]", TR(sweatbox_cmd_giveway), "giveway ein123", SBX_G_GROUND, AC | EXT},
+    {"follow", "", "CALLSIGN [COMMAND]", TR(sweatbox_cmd_follow), "follow ein123", SBX_G_GROUND, AC | EXT},
     {"pass", "", "", TR(sweatbox_cmd_pass), "pass", SBX_G_GROUND, AC | EXT},
     {"tspd", "", "[KNOTS|normal]", TR(sweatbox_cmd_tspd), "tspd 15", SBX_G_GROUND, AC | EXT},
 
     /* ---- taking off ---- */
-    {"pos", "ph", "", TR(sweatbox_cmd_pos), "pos", SBX_G_TAKEOFF, AC},
-    {"hs", "", "", TR(sweatbox_cmd_hs), "hs", SBX_G_TAKEOFF, AC},
-    {"cto", "", "[HEADING|rh]", TR(sweatbox_cmd_cto), "cto 140", SBX_G_TAKEOFF, AC},
+    {"pos", "ph luaw", "", TR(sweatbox_cmd_pos), "pos", SBX_G_TAKEOFF, AC},
+    {"hs", "", "[POINTS]", TR(sweatbox_cmd_hs), "hs 16", SBX_G_TAKEOFF, AC},
+    {"cto", "", "[[l|r] HEADING|rh]", TR(sweatbox_cmd_cto), "cto 140", SBX_G_TAKEOFF, AC},
     {"ctomlt", "", "", TR(sweatbox_cmd_ctomlt), "ctomlt", SBX_G_TAKEOFF, AC},
     {"ctomrt", "", "", TR(sweatbox_cmd_ctomrt), "ctomrt", SBX_G_TAKEOFF, AC},
     {"ctopp", "", "[HEADING]", TR(sweatbox_cmd_ctopp), "ctopp 250", SBX_G_TAKEOFF, AC},
@@ -45,14 +49,14 @@ static const sbx_cmd table[] = {
     {"tr", "", "HEADING|FIX", TR(sweatbox_cmd_tr), "tr 060", SBX_G_AIR, AC},
     {"fph", "fch", "", TR(sweatbox_cmd_fph), "fph", SBX_G_AIR, AC},
     {"cm", "dm", "ALTITUDE [by|in|now] [FIX|MILES]", TR(sweatbox_cmd_cm), "cm 14000", SBX_G_AIR, AC},
-    {"spd", "ds is slow sl speed", "KNOTS [until FIX|MILES]", TR(sweatbox_cmd_spd), "spd 250", SBX_G_AIR, AC},
+    {"spd", "ds is slow sl speed", "KNOTS|+20|-20 [until FIX|MILES]", TR(sweatbox_cmd_spd), "spd 250", SBX_G_AIR, AC},
     {"dct", "direct proceed", "FIX|RUNWAY|@STAND|LAT LON [COURSE|onc|only]", TR(sweatbox_cmd_dct), "dct dub", SBX_G_AIR, AC | EXT},
     {"orbit", "", "l|r", TR(sweatbox_cmd_orbit), "orbit l", SBX_G_AIR, AC | EXT},
     {"land", "", "[@STAND]", TR(sweatbox_cmd_land), "land @helipad", SBX_G_AIR, AC},
     {"tld", "", "DEGREES", TR(sweatbox_cmd_tld), "tld 30", SBX_G_AIR, AC | EXT},
     {"trd", "", "DEGREES", TR(sweatbox_cmd_trd), "trd 20", SBX_G_AIR, AC | EXT},
     {"level", "", "", TR(sweatbox_cmd_level), "level", SBX_G_AIR, AC | EXT},
-    {"exp", "expedite", "[ALTITUDE]", TR(sweatbox_cmd_exp), "exp fl120", SBX_G_AIR, AC | EXT},
+    {"exp", "expedite", "[through] [ALTITUDE]", TR(sweatbox_cmd_exp), "exp fl120", SBX_G_AIR, AC | EXT},
     {"rate", "", "FPM|normal|fast", TR(sweatbox_cmd_rate), "rate 1500", SBX_G_AIR, AC | EXT},
     {"pd", "", "ALTITUDE", TR(sweatbox_cmd_pd), "pd 8000", SBX_G_AIR, AC | EXT},
     {"block", "", "ALTITUDE ALTITUDE", TR(sweatbox_cmd_block), "block fl180 fl200", SBX_G_AIR, AC | EXT},
@@ -67,6 +71,7 @@ static const sbx_cmd table[] = {
     {"then", "", "[after FIX] ROUTE", TR(sweatbox_cmd_then), "then x7 banor", SBX_G_NAV, AC | EXT},
     {"via", "", "AIRWAY FIX", TR(sweatbox_cmd_via), "via x7 banor", SBX_G_NAV, AC | EXT},
     {"asfiled", "", "", TR(sweatbox_cmd_asfiled), "asfiled", SBX_G_NAV, AC | EXT},
+    {"return", "rtb", "[RUNWAY|APPROACH] [FIX] [at ALTITUDE]", TR(sweatbox_cmd_return), "return 28l", SBX_G_NAV, AC | EXT},
     {"rejoin", "oncourse onc own ron lnav", "[FIX]", TR(sweatbox_cmd_rejoin), "rejoin lumix", SBX_G_NAV, AC | EXT},
     {"int", "intercept", "FIX COURSE [in|out]", TR(sweatbox_cmd_int), "int dub 280", SBX_G_NAV, AC | EXT},
     {"radial", "jrad", "FIX RADIAL [in|out]", TR(sweatbox_cmd_radial), "radial dub 100 out", SBX_G_NAV, AC | EXT},
@@ -96,10 +101,10 @@ static const sbx_cmd table[] = {
 
     /* ---- approaches ---- */
     {"app", "", "[RUNWAY|APPROACH] [FIX|vectors|straight]", TR(sweatbox_cmd_app), "app 28r", SBX_G_APPROACH, AC | EXT},
-    {"expect", "eapp", "RUNWAY|APPROACH [FIX|vectors]", TR(sweatbox_cmd_expect), "expect ils28l", SBX_G_APPROACH, AC | EXT},
-    {"ptac", "", "HEADING ALTITUDE RUNWAY|APPROACH", TR(sweatbox_cmd_ptac), "ptac 250 3000 ils28l", SBX_G_APPROACH, AC | EXT},
+    {"expect", "eapp", "[visual] RUNWAY|APPROACH [FIX|vectors]", TR(sweatbox_cmd_expect), "expect ils28l", SBX_G_APPROACH, AC | EXT},
+    {"ptac", "", "HEADING [ALTITUDE] RUNWAY|APPROACH", TR(sweatbox_cmd_ptac), "ptac 250 3000 ils28l", SBX_G_APPROACH, AC | EXT},
     {"loc", "jloc", "RUNWAY", TR(sweatbox_cmd_loc), "loc 28l", SBX_G_APPROACH, AC | EXT},
-    {"visual", "cva", "RUNWAY [behind CALLSIGN]", TR(sweatbox_cmd_visual), "visual 28l behind ein123", SBX_G_APPROACH, AC | EXT},
+    {"visual", "cva", "[RUNWAY] [behind CALLSIGN]", TR(sweatbox_cmd_visual), "visual 28l behind ein123", SBX_G_APPROACH, AC | EXT},
     {"circle", "", "RUNWAY", TR(sweatbox_cmd_circle), "circle 34", SBX_G_APPROACH, AC | EXT},
     {"sidestep", "", "RUNWAY", TR(sweatbox_cmd_sidestep), "sidestep 28r", SBX_G_APPROACH, AC | EXT},
     {"capp", "", "", TR(sweatbox_cmd_capp), "capp", SBX_G_APPROACH, AC | EXT},
@@ -120,7 +125,7 @@ static const sbx_cmd table[] = {
     {"sg", "", "[SECONDS]", TR(sweatbox_cmd_sg), "sg 15", SBX_G_PATTERN, AC},
     {"la", "", "", TR(sweatbox_cmd_la), "la", SBX_G_PATTERN, AC},
     {"go", "", "", TR(sweatbox_cmd_go), "go", SBX_G_PATTERN, AC},
-    {"ga", "", "[HEADING ALTITUDE]", TR(sweatbox_cmd_ga), "ga", SBX_G_PATTERN, AC},
+    {"ga", "", "[[l|r] HEADING ALTITUDE]", TR(sweatbox_cmd_ga), "ga", SBX_G_PATTERN, AC},
     {"ext", "", "", TR(sweatbox_cmd_ext), "ext", SBX_G_PATTERN, AC},
     {"tc", "tcn", "", TR(sweatbox_cmd_tc), "tc", SBX_G_PATTERN, AC},
     {"td", "tdn", "", TR(sweatbox_cmd_td), "td", SBX_G_PATTERN, AC},
@@ -130,10 +135,11 @@ static const sbx_cmd table[] = {
     {"ps", "", "MILES", TR(sweatbox_cmd_ps), "ps 1.5", SBX_G_PATTERN, AC},
     {"ml3", "ml360", "", TR(sweatbox_cmd_ml3), "ml3", SBX_G_PATTERN, AC},
     {"mr3", "mr360", "", TR(sweatbox_cmd_mr3), "mr3", SBX_G_PATTERN, AC},
-    {"m2", "m270", "", TR(sweatbox_cmd_m2), "m2", SBX_G_PATTERN, AC},
+    {"m2", "m270", "[l|r]", TR(sweatbox_cmd_m2), "m2", SBX_G_PATTERN, AC},
     {"no270", "", "", TR(sweatbox_cmd_no270), "no270", SBX_G_PATTERN, AC},
     {"mls", "sturn sturns", "[COUNT]", TR(sweatbox_cmd_mls), "mls 3", SBX_G_PATTERN, AC},
     {"mrs", "", "[COUNT]", TR(sweatbox_cmd_mrs), "mrs", SBX_G_PATTERN, AC},
+    {"cl", "", "[RUNWAY|off]", TR(sweatbox_cmd_cl), "cl 28l", SBX_G_PATTERN, AC | EXT},
     {"lahso", "", "RUNWAY", TR(sweatbox_cmd_lahso), "lahso 34", SBX_G_PATTERN, AC},
     {"el", "", "", TR(sweatbox_cmd_el), "el", SBX_G_PATTERN, AC},
     {"er", "", "", TR(sweatbox_cmd_er), "er", SBX_G_PATTERN, AC},
@@ -145,6 +151,7 @@ static const sbx_cmd table[] = {
     {"id", "", "", TR(sweatbox_cmd_id), "id", SBX_G_XPDR, AC},
     {"sn", "", "", TR(sweatbox_cmd_sn), "sn", SBX_G_XPDR, AC},
     {"ss", "", "", TR(sweatbox_cmd_ss), "ss", SBX_G_XPDR, AC},
+    {"contact", "monitor", "WHO|FREQUENCY", TR(sweatbox_cmd_contact), "contact tower 118.6", SBX_G_XPDR, AC | EXT},
     {"say", "", "[FREQUENCY] TEXT", TR(sweatbox_cmd_say), "say 118.600 ready for departure", SBX_G_XPDR, AC | EXT},
 
     /* ---- flight plan ---- */
@@ -354,13 +361,107 @@ const char *sbx_cmd_said(const char *p, const char *command)
     return found;
 }
 
+static int takes_line(const char *p);
+
+static int is_first(const sbx_cmd *c) { return c != NULL && (strcmp(c->name, "giveway") == 0 || strcmp(c->name, "follow") == 0); }
+
+/* Is the word at p that one, all of it? */
+static int is_word(const char *p, const char *word)
+{
+    size_t n = strcspn(p, " \t;,");
+    return n == strlen(word) && same(p, word, n);
+}
+
+/* "give way to EIN123, taxi b 28l", "after EIN123 has passed, taxi via b": a taxi or push instruction behind the callsign, typed or
+ * said, belongs to it. 1: out is "giveway EIN123 taxi b 28l", and *next what is behind that. */
+static int who_first(const char *p, const char *end, char *out, size_t cap, const char **next)
+{
+    static const struct {
+        const char *words, *command;
+    } W[] = {{"give way to", "giveway"}, {"give way", "giveway"}, {"giveway to", "giveway"}, {"giveway", "giveway"}, {"gw", "giveway"},
+             {"yield to", "giveway"},    {"yield", "giveway"},    {"behind", "giveway"},     {"after", "giveway"},   {"follow behind", "follow"},
+             {"follow", "follow"}};
+    static const char *const SKIP[] = {"has", "passed", "passes", "and", "then"};
+    char then[PHRASE_MAX];
+    const char *cs = NULL, *more;
+    const sbx_cmd *c;
+    size_t i, n, k;
+    int ask, how;
+    for (i = 0; i < sizeof W / sizeof W[0] && (cs = behind_words(p, W[i].words)) == NULL; i++) {
+    }
+    if (cs == NULL)
+        return 0;
+    cs = is_word(cs, "the") ? skip_blanks(cs + 3) : cs;
+    n = strcspn(cs, " \t;,");
+    if (!phrase_is_callsign(cs, n))
+        return 0;
+    for (p = cs + n, k = 0; k < sizeof SKIP / sizeof SKIP[0];) { /* to what comes behind it */
+        p = skip_blanks(p + (*p == ','));
+        for (k = 0; k < sizeof SKIP / sizeof SKIP[0] && !is_word(p, SKIP[k]); k++) {
+        }
+        p += k < sizeof SKIP / sizeof SKIP[0] ? strlen(SKIP[k]) : 0;
+    }
+    if (p >= end)
+        return 0;
+    how = phrase_first(p, end, then, sizeof then, &more, &ask);
+    c = how == SAID_ONE ? sbx_cmd_find(then, word_len(then)) : sbx_cmd_find(p, word_len(p));
+    if (c == NULL || (strcmp(c->name, "taxi") != 0 && strcmp(c->name, "push") != 0))
+        return 0;
+    if (how != SAID_ONE) { /* as it was typed */
+        more = NULL;
+        k = (size_t)(end - p);
+        while (k > 0 && strchr(" \t,", p[k - 1u]) != NULL)
+            k--;
+        if (k >= sizeof then)
+            return 0;
+        memcpy(then, p, k);
+        then[k] = '\0';
+    }
+    *next = more;
+    (void)text_snprintf(out, cap, "%s %.*s %s", W[i].command, (int)n, cs, then);
+    return 1;
+}
+
+/* phrase_first, and that. */
+static int piece_said(const char *p, const char *end, char *out, size_t cap, const char **next, int *ask)
+{
+    *ask = 0;
+    return who_first(p, end, out, cap, next) ? SAID_ONE : phrase_first(p, end, out, cap, next, ask);
+}
+
+/* What phrase_first says about the first piece of a line. */
+static int spoken_as(const char *p, char *out, const char **next, int *ask)
+{
+    *next = NULL;
+    *ask = 0;
+    out[0] = '\0';
+    return takes_line(p) ? SAID_NOT : piece_said(p, p + strcspn(p, ";"), out, PHRASE_MAX, next, ask);
+}
+
+/* Something is not clear behind what is said, which is z ("": news). Is it the typed command c all the same? "contact" takes any words:
+ * only the phrases tell what is no part of them ("contact tower 118.6, turn left"). "spacing off" begins like news. */
+static int is_typed(const sbx_cmd *c, const char *z)
+{
+    return c != NULL && strcmp(c->name, "contact") != 0 && (z[0] == '\0' || c == sbx_cmd_find(z, word_len(z)));
+}
+
+/* The command that is at p, as people say it. NULL: none, or it is not clear; *is 1: no other command is meant either. */
+static const sbx_cmd *spoken_cmd(const char *p, const sbx_cmd *typed, int *is)
+{ /* "resume nav exam" begins as an instruction, but goes on as the name of a session */
+    char z[PHRASE_MAX];
+    const char *next;
+    int ask, how = spoken_as(p, z, &next, &ask);
+    *is = how == SAID_ONE || how == SAID_ASK || (how == SAID_PART && !is_typed(typed, z) && (typed == NULL || !(typed->flags & SBX_C_DESK)));
+    return how == SAID_ONE ? sbx_cmd_find(z, word_len(z)) : NULL;
+}
+
 const sbx_cmd *sbx_cmd_read(const char *line, int for_aircraft, const char **args)
 {
     static const char *const said[] = {"rejoin", "asfiled"};
     const char *p = skip_blanks(line), *behind = NULL, *q;
     size_t n = word_len(p), i;
     const sbx_cmd *c = sbx_cmd_find(p, n), *told = NULL;
-    int desk = c != NULL && (c->flags & SBX_C_DESK);
+    int desk = c != NULL && (c->flags & SBX_C_DESK), is;
     for (i = 0; i < sizeof said / sizeof said[0]; i++)
         if ((q = sbx_cmd_said(p, said[i])) != NULL && (behind == NULL || q > behind)) {
             behind = q;
@@ -371,8 +472,13 @@ const sbx_cmd *sbx_cmd_read(const char *line, int for_aircraft, const char **arg
                                                     behind_words(behind, "to") != NULL || behind_words(behind, "direct") != NULL)))) {
         c = told;
         p = behind;
-    } else
+    } else {
+        if (!desk || for_aircraft) {
+            told = spoken_cmd(p, c, &is);
+            c = is ? told : c;
+        }
         p = skip_blanks(p + n);
+    }
     if (args != NULL)
         *args = p;
     return c;
@@ -439,11 +545,194 @@ static int takes_line(const char *p)
     return 0;
 }
 
+/* Behind `in 30` and `at DUB`, how often they are there; p: there is none. */
+static const char *behind_later(const char *p)
+{
+    for (;;) {
+        size_t k;
+        p = skip_blanks(p);
+        k = word_len(p);
+        if (k == 2 && same(p, "at", 2))
+            p = sbx_cmd_behind_when(p + k);
+        else if (k == 2 && same(p, "in", 2)) {
+            p = skip_blanks(p + k);
+            p += word_len(p);
+        } else
+            return p;
+    }
+}
+
+int sbx_cmd_plain(const char *line, char *out, size_t cap)
+{
+    char z[PHRASE_MAX];
+    const char *p = skip_blanks(line), *q = p, *next;
+    size_t head, n;
+    int ask, how = spoken_as(p, z, &next, &ask);
+    if (how == SAID_NOT) {
+        q = behind_later(p);
+        if (q > p)
+            how = spoken_as(q, z, &next, &ask);
+    }
+    head = (size_t)(q - p);
+    n = strlen(z);
+    if (how != SAID_ONE || next != NULL || head + n >= cap) {
+        n = strlen(line);
+        n = n < cap ? n : cap - 1u;
+        memcpy(out, line, n);
+        out[n] = '\0';
+        return how == SAID_NOT || how == SAID_NEWS || (how == SAID_PART && is_typed(sbx_cmd_find(q, word_len(q)), z)) ? 0 : -1;
+    }
+    memcpy(out, p, head);
+    memcpy(out + head, z, n + 1u);
+    return 1;
+}
+
+int sbx_cmd_why(const char *line, text_lang lang, char *out, size_t cap)
+{
+    char z[PHRASE_MAX];
+    const char *p = skip_blanks(line), *next;
+    int ask, how = spoken_as(p, z, &next, &ask);
+    if (how == SAID_NOT && behind_later(p) > p) {
+        p = behind_later(p);
+        how = spoken_as(p, z, &next, &ask);
+    }
+    if (how == SAID_ONE && next != NULL)
+        (void)text_snprintf(out, cap, "%s", TL(lang, sweatbox_phrase_ask_one));
+    else if (how == SAID_PART) {
+        size_t n = strcspn(next, ";");
+        while (n > 0 && (next[n - 1u] == ' ' || next[n - 1u] == '\t'))
+            n--;
+        n = n < sizeof z ? n : sizeof z - 1u;
+        memcpy(z, next, n);
+        z[n] = '\0';
+        (void)text_snprintf(out, cap, TL(lang, sweatbox_phrase_part), z);
+    } else if (how != SAID_ASK)
+        return 0;
+    else if (ask == ASK_TURN)
+        (void)text_snprintf(out, cap, TL(lang, sweatbox_phrase_ask_turn), z);
+    else if (ask == ASK_CIRCLE)
+        (void)text_snprintf(out, cap, "%s", TL(lang, sweatbox_phrase_ask_circle));
+    else if (ask == ASK_MAINTAIN)
+        (void)text_snprintf(out, cap, TL(lang, sweatbox_phrase_ask_maintain), z, z, z);
+    else if (ask == ASK_OPTION)
+        (void)text_snprintf(out, cap, "%s", TL(lang, sweatbox_phrase_ask_option));
+    else if (ask == ASK_SIDE)
+        (void)text_snprintf(out, cap, TL(lang, sweatbox_phrase_ask_side), z);
+    else if (ask == ASK_LATER)
+        (void)text_snprintf(out, cap, TL(lang, sweatbox_phrase_ask_later), z);
+    else
+        (void)text_snprintf(out, cap, TL(lang, sweatbox_phrase_ask_two), z);
+    return 1;
+}
+
+/* The piece of a line from p to end, if it is said as on the radio. 1: out has its first instruction as a command, "" when there is
+ * nothing to do, and *more what comes behind that in the piece, or NULL. -1: it is a question, and stays in one piece. */
+static int split_spoken(const char *p, const char *end, char *out, size_t cap, const char **more)
+{
+    char z[PHRASE_MAX], cs[16];
+    const char *rest = p, *raw = z;
+    const sbx_cmd *c;
+    size_t n, head = 0;
+    int ask, how = piece_said(p, end, z, sizeof z, more, &ask);
+    if ((how == SAID_NOT || how == SAID_PART) && sbx_cmd_address(p, cs, sizeof cs, &rest) && rest < end) {
+        head = (size_t)(rest - p);
+        how = takes_line(rest) ? SAID_NOT : piece_said(rest, end, z, sizeof z, more, &ask);
+    } else
+        rest = p;
+    if (how != SAID_ONE && how != SAID_NEWS)
+        return how == SAID_ASK ? -1 : 0;
+    n = strlen(z);
+    c = sbx_cmd_find(rest, word_len(rest));
+    /* "resume normal speed": who it is for decides what it means. "hold short 27": a command as it is typed, which files keep */
+    if (c != NULL && how == SAID_ONE && ((c->flags & SBX_C_DESK) || (*more == NULL && c == sbx_cmd_find(z, word_len(z))))) {
+        raw = rest;
+        n = (size_t)((*more != NULL ? *more : end) - rest);
+        while (n > 0 && strchr(" \t,", raw[n - 1u]) != NULL)
+            n--;
+    }
+    if (head + n >= cap)
+        return 0;
+    memcpy(out, p, head);
+    memcpy(out + head, raw, n);
+    out[head + n] = '\0';
+    return 1;
+}
+
+/* "cross LUMIX at 9000" begins like a command for the ground, and is none. */
+static int not_ground(const char *p, const char *end)
+{
+    char z[PHRASE_MAX];
+    const char *more;
+    const sbx_cmd *c;
+    int ask;
+    if (phrase_first(p, end, z, sizeof z, &more, &ask) != SAID_ONE || more != NULL)
+        return 0;
+    c = sbx_cmd_find(z, word_len(z));
+    return c != NULL && c->group != SBX_G_GROUND;
+}
+
+/* "spd 210, cleared ILS 28L approach", "tl 270 and cm 4000": where a command that is typed ends when an instruction follows, and *next is
+ * that. In front of news ("radar contact, tl 270"): there is nothing to do. NULL: nowhere. */
+static const char *behind_typed(const char *p, const char *end, const char **next)
+{
+    char z[PHRASE_MAX], cs[16];
+    const char *q, *more;
+    const sbx_cmd *c;
+    int ask, how, ground;
+    if (sbx_cmd_address(p, cs, sizeof cs, &q) && q < end)
+        p = q;
+    c = sbx_cmd_find(p, word_len(p));
+    if (c != NULL && (!(c->flags & SBX_C_AIRCRAFT) || c->group == SBX_G_PLAN || same(p, "at", word_len(p)) || same(p, "in", word_len(p))))
+        return NULL;
+    ground = c != NULL && c->group == SBX_G_GROUND;
+    for (q = p; q < end; q++) {
+        const char *r = skip_blanks(q + 1);
+        int joined = r < end && word_is(r, word_len(r), "and");
+        if (*q == ',' ? r >= end || r == q + 1 : *q != ' ' || !joined)
+            continue;
+        if (joined)
+            r = skip_blanks(r + word_len(r));
+        if (word_is(r, word_len(r), "then")) { /* "then cm 4000" is no route */
+            const char *w = skip_blanks(r + 4);
+            const sbx_cmd *t = sbx_cmd_find(w, word_len(w));
+            r = t != NULL && t->group == SBX_G_AIR && strcmp(t->name, "dct") != 0 ? w : r;
+        }
+        if (r >= end)
+            continue;
+        if (ground && !not_ground(p, q)) { /* "taxi a, b": the commas are between names. "taxi a b 28l, give way to EIN123": this one is not */
+            how = phrase_first(r, end, z, sizeof z, &more, &ask);
+            *next = r;
+            if (is_first(how == SAID_ONE ? sbx_cmd_find(z, word_len(z)) : sbx_cmd_find(r, word_len(r))))
+                return q;
+            continue;
+        }
+        if (c == NULL && phrase_first(p, q, z, sizeof z, &more, &ask) != SAID_NEWS)
+            return NULL;
+        how = phrase_first(r, end, z, sizeof z, &more, &ask);
+        *next = r;
+        if (how == SAID_NOT || c == NULL) {
+            const sbx_cmd *t = sbx_cmd_find(r, word_len(r));
+            how = t != NULL && (t->flags & SBX_C_AIRCRAFT) ? SAID_ONE : how;
+        }
+        if (how == SAID_ONE || how == SAID_NEWS)
+            return c != NULL ? q : p;
+    }
+    return NULL;
+}
+
 const char *sbx_cmd_split(const char *line, char *out, size_t cap)
 {
-    const char *p = skip_blanks(line);
-    size_t n = takes_line(p) ? strlen(p) : strcspn(p, ";");
-    const char *next = p[n] == ';' ? p + n + 1u : NULL;
+    const char *p = skip_blanks(line), *more;
+    int text = takes_line(p), said;
+    size_t n = text ? strlen(p) : strcspn(p, ";");
+    const char *next = p[n] == ';' ? p + n + 1u : NULL, *behind;
+    if (!text && (said = split_spoken(p, p + n, out, cap, &more)) != 0) {
+        if (said > 0)
+            return more != NULL ? more : next;
+    } else if (!text && (more = behind_typed(p, p + n, &behind)) != NULL) { /* up to the comma, and then goes on */
+        n = (size_t)(more - p);
+        next = behind;
+    }
     while (n > 0 && (p[n - 1u] == ' ' || p[n - 1u] == '\t'))
         n--;
     if (n >= cap)

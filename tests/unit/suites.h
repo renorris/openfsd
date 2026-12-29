@@ -53,9 +53,12 @@
     X(cluster)      \
     X(world)        \
     X(v2srv)        \
+    X(v2srv_fsd)    \
     X(v2srv_voice)  \
     X(client_voice) \
     X(sbx_server)   \
+    X(sbx_chat)     \
+    X(sbx_crowd)    \
     X(sbx_navserver) \
     X(roles)        \
     X(roles_voice)  \
@@ -101,13 +104,23 @@
     X(sbx_sim)          \
     X(sbx_obey)          \
     X(sbx_taxi)          \
+    X(sbx_waits)         \
+    X(sbx_push)          \
+    X(sbx_yield)         \
+    X(sbx_number)        \
     X(sbx_fly)          \
     X(sbx_fms)          \
     X(sbx_fmsfly)       \
     X(sbx_fmstell)      \
     X(sbx_fmssave)      \
     X(sbx_nav_cmd)      \
+    X(sbx_words1)       \
+    X(sbx_words2)       \
+    X(sbx_words3)       \
     X(sbx_fmsjoin)      \
+    X(sbx_return)       \
+    X(sbx_phrase)       \
+    X(sbx_told)         \
     X(sbx_life)        \
     X(sbx_due)         \
     X(sbx_motion)      \

@@ -98,7 +98,7 @@ static void test_push(void)
     NO(id, "push zz", play_text(TE(sweatbox_route_no_taxiway), "ZZ"));
     NO(id, "push m 400", TE(sweatbox_route_push_how));
     NO(id, "push m 90 90", TE(sweatbox_route_push_how));
-    NO(id, "push b7", play_text(TE(sweatbox_route_push_far), "B7"));
+    NO(id, "push b7", TE(sweatbox_route_push_long));
     for (i = 0; i < 2; i++) {
         OK(id, i == 0 ? "push m 090" : "pushback m 270");
         copy_str(todo, sizeof todo, play_at(s, id)->todo);
@@ -346,6 +346,65 @@ static void test_outline(void)
     T_ASSERT(sbx_dist_ft(w.pt[w.npt - 1u], play_at(s, id)->pos) < 3.0);
     T_EQ_INT(sbx_sim_way(s, id, &w), 0); /* it is there */
     sbx_sim_free(s);
+}
+
+/* Taxiways with more points than a record has room for: the way that comes now and the one for later are both there, as wholes. */
+static void test_many_points(void)
+{
+    enum { MANY = 900 };
+    static sbx_way w, then;
+    static const sbx_pt RW[] = {{53.4000, -6.3000}, {53.4000, -6.2700}};
+    sbx_apt a;
+    sbx_sim *s;
+    sbx_surface *f;
+    sbx_pt p, end = {0.0, 0.0};
+    uint32_t id;
+    size_t i, k;
+    double worst = 0.0;
+    int real = 0;
+    T_CASE("the way of an aircraft, along more points than a record holds");
+    sbx_apt_init(&a);
+    T_ASSERT((f = sbx_apt_add(&a, SBX_RUNWAY, "09", "27")) != NULL && sbx_surface_insert(f, 0, RW[0]) == 0 && sbx_surface_insert(f, 1, RW[1]) == 0);
+    T_ASSERT((f = sbx_apt_add(&a, SBX_TAXIWAY, "A", "")) != NULL);
+    for (i = 0; f != NULL && i < MANY; i++) { /* 20 ft from point to point, in bends of 100 ft to either side */
+        p.lat = 53.4200 + 100.0 / 364567.0 * sin((double)i * 20.0 / 180.0);
+        p.lon = -6.2900 + (double)i * 20.0 / 217000.0;
+        end = p;
+        T_ASSERT(sbx_surface_insert(f, i, p) == 0);
+    }
+    T_ASSERT((f = sbx_apt_add(&a, SBX_PARKING, "1", "")) != NULL);
+    p.lat = 53.4208;
+    p.lon = -6.2880;
+    T_ASSERT(sbx_surface_insert(f, 0, p) == 0);
+    f->have_heading = 1;
+    f->heading = 0.0;
+    s = play_start_on(&a, 5);
+    id = play_add(s, "i l j @1 A320");
+    OK(id, "push a facing west");
+    OK(id, "taxi a");
+    T_EQ_INT(sbx_sim_way(s, id, &w), 1);
+    T_EQ_INT(sbx_sim_then(s, id, &then), 1);
+    T_ASSERT(w.push && then.npt > 20 && then.npt <= SBX_WAY_POINTS && sbx_dist_ft(then.pt[0], w.pt[w.npt - 1u]) < 3.0);
+    T_ASSERT(sbx_dist_ft(then.pt[then.npt - 1u], end) < 60.0 || sbx_dist_ft(then.pt[then.npt - 1u], a.s[1].pt[0]) < 60.0);
+    while (play_at(s, id)->st != SBX_ST_HOLD && real++ < 5 * 600)
+        play_step(s);
+    for (k = 0; k < 5 * 300; k++) { /* and it taxies along it */
+        double best = 1e9;
+        play_step(s);
+        if (play_at(s, id)->st != SBX_ST_TAXI)
+            continue;
+        p = play_at(s, id)->pos;
+        for (i = 1; i < then.npt; i++) {
+            double x0 = (then.pt[i - 1u].lon - p.lon) * 217000.0, y0 = (then.pt[i - 1u].lat - p.lat) * 364567.0,
+                   x = (then.pt[i].lon - p.lon) * 217000.0 - x0, y = (then.pt[i].lat - p.lat) * 364567.0 - y0,
+                   u = fmax(0.0, fmin(1.0, -(x0 * x + y0 * y) / fmax(1e-6, x * x + y * y)));
+            best = fmin(best, hypot(x0 + u * x, y0 + u * y));
+        }
+        worst = fmax(worst, best);
+    }
+    T_ASSERT(worst > 0.0 && worst < 40.0);
+    sbx_sim_free(s);
+    sbx_apt_free(&a);
 }
 
 static uint32_t called(const sbx_sim *s, const char *callsign)
@@ -959,6 +1018,92 @@ static double from_middle(const net *g, xy p, int runway)
     return best;
 }
 
+/* Feet from p to that line. */
+static double from_line(const net *g, const sbx_way *w, sbx_pt p)
+{
+    double best = 1e9;
+    size_t i;
+    for (i = 0; i + 1u < w->npt; i++)
+        best = fmin(best, seg_dist(sbx_to_xy(&g->pl, p), sbx_to_xy(&g->pl, w->pt[i]), sbx_to_xy(&g->pl, w->pt[i + 1u]), NULL));
+    return best;
+}
+
+/* From `taxi` until it is there: the way it is on, or the one for after that, leads to the stand; and it drives where that was drawn. */
+static void test_told_is_shown(void)
+{
+    static const struct {
+        const char *add, *first; /* told at once */
+        int st;                  /* told where to taxi so many seconds after it is in that state */
+        double secs;
+        const char *taxi;
+        double beside;           /* feet that it drives beside what was drawn when it was told */
+    } t[] = {
+        {"i l j @311L A320", "push", SBX_ST_TAXI, 0.0, "taxi @200c", 3.0},
+        {"i l j @311L A320", "push", SBX_ST_TAXI, 30.0, "taxi @200c", 3.0},
+        {"i l j 28R 4 A320", NULL, SBX_ST_FINAL, 0.0, "taxi @311l", 3.0},
+        {"i l j 28R 4 A320", NULL, SBX_ST_FINAL, 0.0, "taxi n6 m @311l", 3.0},
+        {"i l j 28R 4 A320", "exit n6", SBX_ST_FINAL, 0.0, "taxi @311l", 3.0},
+        {"i h j 34 2 B77W", NULL, SBX_ST_LANDING, 0.2, "taxi @313l", 15.0},
+        {"i h j 16 2 B77W", NULL, SBX_ST_LANDING, 3.0, "taxi @311l", 60.0},
+        {"i l t 10R 2 AT76", "exit s1", SBX_ST_LANDING, 3.0, "taxi @200c", 3.0},
+        {"v s p 28R 4 C172", "lahso 16", SBX_ST_LANDING, 3.0, "taxi n6 m @311l", 3.0},
+        {"i l j 28R 2 A320", NULL, SBX_ST_CLEARING, 0.0, "taxi @200c", 3.0},
+        {"i l j 28R 2 A320", NULL, SBX_ST_CLEARING, 6.0, "taxi @106", 3.0},
+    };
+    static sbx_way w, then, drawn, off;
+    sbx_apt a;
+    size_t i;
+    if (!the_manuals(&a))
+        return;
+    T_CASE("the way it was told is there from then on, and is the one it takes");
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        sbx_sim *s = play_start_on(&a, 7);
+        uint32_t id = play_add(s, t[i].add);
+        int stand = sbx_apt_find(&a, SBX_PARKING, strchr(t[i].taxi, '@') + 1, NULL), none = 0, wrong = 0, q, behind;
+        double worst = 0.0;
+        buf saved;
+        char err[200];
+        OK(0, "autodel off");
+        if (t[i].first != NULL)
+            OK(id, t[i].first);
+        UNTIL(id, t[i].st, 300);
+        play_run(s, t[i].secs);
+        OK(id, t[i].taxi);
+        behind = play_at(s, id)->then != 0;
+        T_ASSERT(sbx_sim_then(s, id, &drawn) == behind);
+        if (sbx_sim_way(s, id, &off) == 0)
+            off.npt = 0;
+        T_ASSERT(behind || off.npt > 1);
+        for (q = 0; q < 5 * 900 && play_at(s, id)->st != SBX_ST_PARKED; q++) {
+            const sbx_ac *c = play_at(s, id);
+            int now = sbx_sim_way(s, id, &w), next = sbx_sim_then(s, id, &then);
+            wrong += now != (c->way != 0) || next != (c->then != 0) || (now && w.no != c->way) || (next && then.no != c->then);
+            none += !(now && sbx_dist_ft(w.pt[w.npt - 1u], a.s[stand].pt[0]) < 100.0) &&
+                    !(next && sbx_dist_ft(then.pt[then.npt - 1u], a.s[stand].pt[0]) < 100.0);
+            if (now && !next && c->way_ft < w.length_ft && c->gs_kt > 0.5 && c->st != SBX_ST_LANDING)
+                worst = fmax(worst, fmin(from_line(&s->g, &off, c->pos), behind ? from_line(&s->g, &drawn, c->pos) : 1e9));
+            if (q == 20) { /* the same from a file, before anything has moved there */
+                sbx_sim *b = play_start_on(&a, 7);
+                buf_init(&saved, 16u << 20);
+                T_EQ_INT(sbx_sim_save(s, &saved), 0);
+                T_EQ_INT(sbx_sim_load(b, buf_slice(&saved), err, sizeof err), 0);
+                T_ASSERT((play_at(b, id)->way != 0) == now && (play_at(b, id)->then != 0) == next);
+                buf_free(&saved);
+                sbx_sim_free(b);
+            }
+            if (c->st == SBX_ST_HOLD_SHORT)
+                OK(id, "res");
+            play_step(s);
+        }
+        t_checks++;
+        if (none > 0 || wrong > 0 || worst > t[i].beside || play_at(s, id)->st != SBX_ST_PARKED)
+            t_fail(__FILE__, __LINE__, "%s, \"%s\": missing in %d steps, wrong in %d, %.0f ft beside what was drawn, at last %s", t[i].add,
+                   t[i].taxi, none, wrong, worst, play_at(s, id)->status);
+        sbx_sim_free(s);
+    }
+    sbx_apt_free(&a);
+}
+
 /* However it stands or rolls on a taxiway, and wherever it is to go: it leaves the pavement by no more than a half turn takes. */
 static void test_on_the_pavement(void)
 {
@@ -1080,6 +1225,7 @@ void suite_sbx_taxi(void)
 {
     test_on_the_pavement();
     test_shown_off_the_runway();
+    test_told_is_shown();
     test_shortened();
     test_told_on_the_roll();
     test_last_one_counts();
@@ -1093,4 +1239,5 @@ void suite_sbx_taxi(void)
     test_two_runways();
     test_points();
     test_outline();
+    test_many_points();
 }

@@ -675,7 +675,7 @@ static void read_route(reader *r, const char *text)
                 uint32_t k = fnav_find(r->s, w, r->near, NULL, 1u << SBX_NV_AIRPORT);
                 const sbx_nav_pt *f = k != SBX_NAV_NONE ? sbx_nav_point(n, k) : NULL;
                 if ((f != NULL && fnav_find(r->s, w, r->near, NULL, 0) == SBX_NAV_NONE) || same_word(w, r->d->h.dep) || same_word(w, r->d->h.arr)) {
-                    if (count == 1) {
+                    if (count == 1 && !(next[0] == '\0' && same_word(w, r->d->h.arr))) { /* a route that is only an airport ends there */
                         copy_str(r->d->h.dep, sizeof r->d->h.dep, w);
                         if (f != NULL)
                             r->near = f->pos;
@@ -734,8 +734,8 @@ static int no_room(sbx_sim *s, const fdraft *d, fms_answer *a)
     return fms_refuse(s, a, "%s", d->err == 2 ? TL(s->cfg.lang, sweatbox_fms_too_long) : TL(s->cfg.lang, sweatbox_fms_no_memory));
 }
 
-/* The airport a route ends at, when its last word is one: an arrival in front of it is one of that airport. It can be farther away
- * than the data goes: then it is a word like the name of an airport, and nothing else has that name. */
+/* The airport a route ends at, when its last word is one, or its only one: an arrival in front of it is one of that airport. It can be
+ * farther away than the data goes: then it is a word like the name of an airport, and nothing else has that name. */
 int fms_route_to(sbx_sim *s, sbx_pt near, const char *route, char arr[5])
 {
     char w[ROUTE_WORD], next[ROUTE_WORD];
@@ -748,11 +748,22 @@ int fms_route_to(sbx_sim *s, sbx_pt near, const char *route, char arr[5])
         copy_str(w, sizeof w, next);
     }
     w[strcspn(w, "/")] = '\0';
-    if (count == 0 || !airport_word(w) ||
+    if (!airport_word(w) ||
         (s->nav != NULL && fnav_find(s, w, near, NULL, 1u << SBX_NV_AIRPORT) == SBX_NAV_NONE && fnav_find(s, w, near, NULL, 0) != SBX_NAV_NONE))
         return 0;
     copy_str(arr, 5, w);
     return 1;
+}
+
+int fms_route_says(const sbx_sim *s, const char *route)
+{
+    char w[ROUTE_WORD];
+    const char *p = word_of(route, w, sizeof w);
+    int count = 0;
+    for (; w[0] != '\0' && count++ < 400; p = word_of(p, w, sizeof w))
+        if (!speed_level(w) && !same_word(w, "DCT") && !same_word(w, s->apt.icao) && w[strspn(w, ".")] != '\0')
+            return 1;
+    return 0;
 }
 
 /* The plan that a route means; NULL: a->err says why there is none. */
@@ -784,8 +795,15 @@ static fplan *plan_of(sbx_sim *s, const ac *c, const char *route, const char *de
     read_route(&r, route);
     if (!d.err && (d.n > 0 || r.left[0] == '\0')) /* without a word: straight to an airport that is known */
         fdest_complete(s, &d, a);
+    if (!d.err && d.n == 0 && r.left[0] == '\0' && !c->pub.on_ground && d.h.there.kind != 0) { /* back to the session's airport */
+        fleg *z = fdraft_add(&d, 0);
+        if (z != NULL)
+            *z = fleg_to(&d.h.there, SBX_PT_DF, FSEC_ENROUTE, "");
+    }
     if (d.err || d.n == 0) {
         int err = d.err;
+        if (!err && r.left[0] == '\0' && fms_elsewhere(s, &d.h)) /* there is only the airport, and the data does not have that one */
+            leave_word(&r, d.h.arr);
         fdraft_free(&d);
         d.err = err;
         (void)(err ? no_room(s, &d, a) : r.left[0] != '\0' ? fms_refuse(s, a, TL(l, sweatbox_fms_nothing_known), r.left)
@@ -912,8 +930,10 @@ int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *
         fleg *z;
         fjoin j;
         size_t at = 0;
+        char old_arr[5];
         sbx_pt pos = c->pub.pos;
         double hdg = c->pub.hdg;
+        copy_str(old_arr, sizeof old_arr, old->arr);
         if (fleg_ends_at_fix(&old->v[leg])) { /* from there, as it arrives there */
             pos = old->v[leg].fix.pos;
             if (c->fms.way.n > 0)
@@ -935,6 +955,8 @@ int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *
         fplan_drop(p);
         if (q == NULL)
             return no_room(s, &d, a);
+        if (strcmp(old_arr, q->arr) != 0) /* cleared for an approach of the other airport */
+            fms_uncleared(c);
         fms_take(s, c, q, (int)at, -1, 0.0, 0);
         c->fms.around = c->fms.spd_leg = 0;
         return 0;
@@ -953,6 +975,66 @@ int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *
     return 0;
 }
 
+/* `then` with an airport at the end: that is its destination, and nothing of the old way behind leg `at` is flown. */
+static int then_to(sbx_sim *s, ac *c, size_t at, const char *route, const char *to, fms_answer *a)
+{
+    text_lang l = s->cfg.lang;
+    const fplan *was = c->plan;
+    reader r;
+    fdraft d;
+    fplan *p;
+    size_t i, end, app;
+    int filed = c->fms.filed, same = strcmp(was->arr, to) == 0, home;
+    fdraft_init(&d, was);
+    fdraft_cut(&d, at + 1u, d.n);
+    if (!same)
+        for (i = 0; !d.err && i < d.n; i++) /* only a way now */
+            if (d.v[i].sec == FSEC_STAR)
+                d.v[i].sec = FSEC_ENROUTE;
+    fdest_goes_to(s, &d, to);
+    if (same && !d.err && d.v[at].sec == FSEC_STAR) {
+        copy_str(d.h.star, sizeof d.h.star, was->star);
+        copy_str(d.h.star_trans, sizeof d.h.star_trans, was->star_trans);
+    }
+    home = !fms_elsewhere(s, &d.h);
+    app = same && home && was->app_at < was->n && was->app_at > at ? was->app_at : was->n;
+    if (app < was->n)
+        copy_str(d.h.rwy_arr, sizeof d.h.rwy_arr, was->rwy_arr);
+    memset(&r, 0, sizeof r);
+    r.s = s;
+    r.d = &d;
+    r.procs = r.route = 1;
+    if (!d.err) {
+        d.v[at].gap = 0;
+        r.near = d.v[at].fix.pos;
+        read_route(&r, route);
+    }
+    if (!d.err && d.n == at + 1u && r.left[0] != '\0') {
+        fdraft_free(&d);
+        return fms_refuse(s, a, TL(l, sweatbox_fms_nothing_known), r.left);
+    }
+    if (home && !d.err && d.n == at + 1u && !fms_same_place(&d.v[at].fix, &d.h.there)) { /* from there straight to it */
+        fleg *z = fdraft_add(&d, d.n);
+        if (z != NULL)
+            *z = fleg_to(&d.h.there, SBX_PT_TF, FSEC_ENROUTE, "");
+    }
+    end = d.n;
+    if (home && app < was->n)
+        fdest_keep_approach(&d, was);
+    fdest_complete(s, &d, a);
+    p = fdraft_plan(s, &d);
+    if (p == NULL)
+        return no_room(s, &d, a);
+    if (r.left[0] != '\0')
+        fms_note(a, TL(l, sweatbox_fms_left_out), r.left);
+    fms_uncleared(c);
+    fms_take(s, c, p, c->fms.leg, -1, 0.0, 0);
+    c->fms.put = (int)end;
+    if (filed != FFILED_NO && c->nav == NAV_FMS)
+        fms_filed(s, c);
+    return 0;
+}
+
 int fms_then(sbx_sim *s, ac *c, const char *after, const char *route, fms_answer *a)
 {
     text_lang l = s->cfg.lang;
@@ -961,6 +1043,7 @@ int fms_then(sbx_sim *s, ac *c, const char *after, const char *route, fms_answer
     fplan *p;
     size_t at, i, rest;
     int k = -1, leg = c->fms.leg, gap, back = 0, chosen = c->fms.chosen;
+    char to[5];
     if (fms_has_plan(s, c, a) != 0 || fms_has_data(s, a) != 0)
         return -1;
     if (after != NULL && after[0] != '\0') {
@@ -977,6 +1060,22 @@ int fms_then(sbx_sim *s, ac *c, const char *after, const char *route, fms_answer
     if ((size_t)k >= c->plan->n || !fleg_ends_at_fix(&c->plan->v[k]))
         return fms_refuse(s, a, "%s", TL(l, sweatbox_fms_after_what));
     at = (size_t)k;
+    if (fms_route_to(s, c->plan->v[at].fix.pos, route, to) &&
+        (sbxt_ieq(slice_cstr(to), s->apt.icao) || strcmp(to, c->plan->arr) == 0 ||
+         fnav_find(s, to, c->plan->v[at].fix.pos, NULL, 1u << SBX_NV_AIRPORT) != SBX_NAV_NONE)) {
+        p = c->plan;
+        if (strcmp(to, p->arr) == 0 && !fms_elsewhere(s, p) && p->app[0] != '\0' && !c->fms.around) { /* its approach is the way there */
+            char name[24];
+            size_t n = strlen(to);
+            if (c->fms.cleared == 1) {
+                sbx_app_words(name, sizeof name, p->app_type, p->app, p->rwy_arr);
+                return fms_refuse(s, a, TL(l, sweatbox_navcmd_return_cleared), name);
+            }
+            if (at >= p->app_at && sbxt_ieq(slice_cstr(route), to) && route[n] == '\0')
+                return 0;
+        }
+        return then_to(s, c, at, route, to, a);
+    }
     fdraft_init(&piece, NULL);
     piece.h = c->plan[0];
     piece.h.v = NULL;
@@ -1274,6 +1373,20 @@ int fms_star(sbx_sim *s, ac *c, const char *name, const char *trans, const char 
     id = froute_find(s, d.h.arr, SBX_NP_STAR, one);
     if (id == NULL && trans != NULL && (id = froute_find(s, d.h.arr, SBX_NP_STAR, trans)) != NULL) /* "TRANS.STAR" */
         trans = one;
+    if (id == NULL && !c->pub.on_ground && fms_elsewhere(s, &d.h) && strlen(s->apt.icao) < sizeof d.h.arr) { /* one of the session's airport: */
+        const char *with = trans;                                                                            /* it comes back */
+        id = froute_find(s, s->apt.icao, SBX_NP_STAR, one);
+        if (id == NULL && trans != NULL && (id = froute_find(s, s->apt.icao, SBX_NP_STAR, trans)) != NULL)
+            with = one;
+        if (id != NULL) {
+            fdraft_cut(&d, 0, d.n);
+            fdest_goes_to(s, &d, s->apt.icao);
+            d.h.sid[0] = d.h.sid_trans[0] = '\0';
+            trans = with;
+            if (runway == NULL || runway[0] == '\0')
+                rw[0] = '\0';
+        }
+    }
     if (id == NULL) {
         fdraft_free(&d);
         return fms_refuse(s, a, TL(l, sweatbox_fms_no_star), d.h.arr, one);
@@ -1374,7 +1487,7 @@ int fms_runway(sbx_sim *s, ac *c, const char *runway, fms_answer *a)
     if (!rc)
         return 0;
     copy_str(name, sizeof name, rw);
-    return fapp_load(s, c, name, NULL, c->fms.cleared, 1, a);
+    return fapp_load(s, c, name, NULL, c->fms.cleared, c->plan->arr, a);
 }
 
 /* ---- lists ------------------------------------------------------------------------------------------- */
@@ -1438,25 +1551,56 @@ static size_t put_limits(const fleg *l, char *out, size_t cap)
     return n;
 }
 
-int fms_chart(sbx_sim *s, const char *airport, const char *name, fms_line_fn out, void *ud, fms_answer *a)
+int froute_is(sbx_sim *s, const char *apt, const char *id, const char *trans)
+{
+    const sbx_nav_route *r;
+    size_t i, n;
+    int kind;
+    if (s->nav == NULL || id == NULL || id[0] == '\0' || nav_spend(s, 200))
+        return 0;
+    for (kind = SBX_NP_SID; kind <= SBX_NP_APPROACH; kind++) {
+        n = sbx_nav_procedure(s->nav, apt, kind, id, &r);
+        if (n == 0 || nav_spend(s, n))
+            continue;
+        if (trans == NULL)
+            return kind;
+        for (i = 0; i < n; i++) /* an approach for a runway has the runway's name there */
+            if ((r[i].part == SBX_NR_TRANSITION || r[i].part == SBX_NR_ENROUTE) && same_word(trans, r[i].trans))
+                return kind;
+    }
+    return 0;
+}
+
+int fms_chart(sbx_sim *s, const char *airport, const char *name, const char *trans, fms_line_fn out, void *ud, fms_answer *a)
 {
     static const char TERM[SBX_PT_COUNT][3] = {"", "IF", "TF", "CF", "DF", "FA", "FC", "FD", "FM", "CA", "CD", "CI", "CR", "RF",
                                                "AF", "VA", "VD", "VI", "VM", "VR", "PI", "HA", "HF", "HM"};
-    const char *apt = airport != NULL && airport[0] != '\0' ? airport : s->apt.icao, *id = NULL;
+    const char *apt = airport != NULL && airport[0] != '\0' ? airport : s->apt.icao, *id = name;
     const sbx_nav_route *r;
     size_t n, i, k;
     char line[120], fix[16], lim[48], crs[8];
-    int kind;
+    int kind, only;
     if (fms_has_data(s, a) != 0)
         return -1;
-    for (kind = SBX_NP_SID; kind <= SBX_NP_APPROACH && id == NULL; kind++)
-        id = froute_find(s, apt, kind, name);
-    if (id == NULL && (id = fapp_find(s, apt, name)) != NULL)
-        kind = SBX_NP_APPROACH + 1;
-    if (id == NULL)
+    kind = froute_is(s, apt, name, NULL); /* the very one before another issue of a departure */
+    if (kind == 0 && (id = fapp_find(s, apt, name)) != NULL)
+        kind = SBX_NP_APPROACH;
+    if (kind == 0 && (id = froute_find(s, apt, SBX_NP_SID, name)) != NULL)
+        kind = SBX_NP_SID;
+    if (kind == 0 && (id = froute_find(s, apt, SBX_NP_STAR, name)) != NULL)
+        kind = SBX_NP_STAR;
+    if (kind == 0)
         return fms_refuse(s, a, TL(s->cfg.lang, sweatbox_fms_no_procedure), apt, name);
-    n = sbx_nav_procedure(s->nav, apt, kind - 1, id, &r);
+    only = trans != NULL && trans[0] != '\0';
+    if (only && froute_is(s, apt, id, trans) != kind) {
+        if (kind != SBX_NP_APPROACH || !fapp_enters(s, apt, id, trans))
+            return fms_refuse(s, a, TL(s->cfg.lang, sweatbox_fms_no_transition), id, trans);
+        only = 0; /* a fix on its way: all of it */
+    }
+    n = sbx_nav_procedure(s->nav, apt, kind, id, &r);
     for (i = 0; i < n && !nav_spend(s, 50u + 150u * r[i].nleg); i++) {
+        if (only && (r[i].part == SBX_NR_TRANSITION || r[i].part == SBX_NR_ENROUTE) && !same_word(trans, r[i].trans))
+            continue;
         text_snprintf(line, sizeof line, "%s %s", r[i].id, r[i].part == SBX_NR_FINAL ? r[i].rwy : r[i].trans);
         out(ud, line);
         for (k = 0; k < r[i].nleg; k++) {

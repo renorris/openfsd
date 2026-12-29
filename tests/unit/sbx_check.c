@@ -191,6 +191,19 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "stands for nothing at %.1f of %.1f", c->s, c->way->len);
         o->still_s = 0.0;
     }
+    /* who stands for long waits for something, and says so (waits.c); who rolls does not */
+    if (a->on_ground && a->st != SBX_ST_PARKED && a->waits == SBX_WAITS_NO && moved < 0.001 && !(a->st == SBX_ST_STOPPED && !c->waiting_go))
+        o->idle_s += DT;
+    else
+        o->idle_s = 0.0;
+    if (o->idle_s > 60.0) {
+        bad(k, s, c, "stands for a minute, and does not wait");
+        o->idle_s = 0.0;
+    }
+    if (a->on_ground && a->waits != SBX_WAITS_NO && a->gs_kt > 1.0)
+        bad(k, s, c, "waits (%d) while it rolls", a->waits);
+    if ((a->waits == SBX_WAITS_BEHIND && a->st != SBX_ST_FOLLOW) || a->waits_s > s->st.ms / 1000u || (a->waits == SBX_WAITS_NO && a->waits_s != 0))
+        bad(k, s, c, "waits %d since %u s", a->waits, (unsigned)a->waits_s);
     if (!a->on_ground && c->nav == NAV_PATH && c->man == MAN_NONE &&
         c->enter_s > c->path.total / (0.8 * fmax(c->t->min_kt, 25.0) * KT) + 60.0 + o->air_s) {
         bad(k, s, c, "never gets into the pattern: %.0f s for %.0f ft", c->enter_s, c->path.total);

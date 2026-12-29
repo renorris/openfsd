@@ -1138,7 +1138,7 @@ int fms_cross(sbx_sim *s, ac *c, const char *fix, double before_nm, int alt_kind
         c->fms.unable = 0;
         if (c->fms.vnav == VNAV_OFF) {
             c->fms.vnav = VNAV_CROSS;
-            c->fms.level = c->pub.alt_ft;
+            c->fms.level = fmin(c->pub.alt_ft, c->hold_alt); /* on its way down: it goes on, as far as that lets it */
         }
         /* an altitude to cross at is cleared too */
         if (c->fms.filed == FFILED_NO && (alt_kind == SBX_ALT_AT || alt_kind == SBX_ALT_BELOW) && c->hold_alt > alt && c->pub.alt_ft > alt)
@@ -1263,6 +1263,7 @@ void fms_rate(ac *c, int how, double fpm)
 void fms_told_altitude(ac *c, double alt)
 {
     c->hold_alt = alt;
+    c->fms.given = 1;
     c->fms.rate = 0.0;
     c->fms.alt_how = FALT_NORMAL;
     c->fms.filed = FFILED_NO;
@@ -1272,6 +1273,14 @@ void fms_told_altitude(ac *c, double alt)
     }
     c->fms.vnav = VNAV_OFF;
     c->fms.level = 0.0;
+}
+
+void fms_told_and_cross(sbx_sim *s, ac *c, double alt)
+{
+    fms_told_altitude(c, alt);
+    c->fms.vnav = VNAV_CROSS;
+    c->fms.level = fmin(alt, c->pub.alt_ft); /* down at once, as far as those let it */
+    fms_goal(s, c);
 }
 
 /* ---- speeds ------------------------------------------------------------------------------------------ */

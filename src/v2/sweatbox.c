@@ -95,11 +95,15 @@ static const field f_aircraft[] = {
     F_SVU(v2_sbx_aircraft, pitch_rate), F_SVU(v2_sbx_aircraft, acc_along),
     F_SVU(v2_sbx_aircraft, acc_vert),
     F_STR(v2_sbx_aircraft, exit),       F_SVU(v2_sbx_aircraft, exit_side),
+    F_U8(v2_sbx_aircraft, waits), F_SVU(v2_sbx_aircraft, waits_s), F_STR(v2_sbx_aircraft, behind),
+    F_U8(v2_sbx_aircraft, cleared_land), F_STR(v2_sbx_aircraft, contact),
 };
 static const field f_route[] = {
     F_U64(v2_sbx_route, session),       F_VU(v2_sbx_route, way),
     F_VU(v2_sbx_route, length_ft),      F_VU(v2_sbx_route, back),
     F_LIST(R_PTS, v2_sbx_route, point), F_LIST(R_HOLDS, v2_sbx_route, hold),
+    F_U8(v2_sbx_route, push),           F_VU(v2_sbx_route, then_back),
+    F_LIST(R_PTS, v2_sbx_route, then),  F_LIST(R_HOLDS, v2_sbx_route, then_hold),
 };
 static const field f_fms[] = {
     F_U64(v2_sbx_fms, session),         F_VU(v2_sbx_fms, fms),
@@ -128,6 +132,8 @@ typedef char legs_after_count[offsetof(v2_sbx_fms, leg) == offsetof(v2_sbx_fms, 
 typedef char line_after_count[offsetof(v2_sbx_fms_line, point) == offsetof(v2_sbx_fms_line, npoint) + 4u ? 1 : -1];
 typedef char points_after_count[offsetof(v2_sbx_route, point) == offsetof(v2_sbx_route, npoint) + 4u ? 1 : -1];
 typedef char holds_after_count[offsetof(v2_sbx_route, hold) == offsetof(v2_sbx_route, nhold) + 4u ? 1 : -1];
+typedef char then_after_count[offsetof(v2_sbx_route, then) == offsetof(v2_sbx_route, nthen) + 4u ? 1 : -1];
+typedef char then_holds_after_count[offsetof(v2_sbx_route, then_hold) == offsetof(v2_sbx_route, nthen_hold) + 4u ? 1 : -1];
 static const field f_file[] = {
     F_U8(v2_sbx_file, kind),            F_STR(v2_sbx_file, name),
     F_STR(v2_sbx_file, icao),           F_STR(v2_sbx_file, owner),

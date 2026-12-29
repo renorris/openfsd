@@ -1284,18 +1284,51 @@ static void test_session(void)
         ac = strcmp(ac_at(ins, i)->runway, "28L") == 0 && !ac_at(ins, i)->on_ground ? ac_at(ins, i) : ac;
     T_ASSERT(ac != NULL);
     T_ASSERT(ac->exit[0] == '\0' && ac->exit_side == 0); /* where it was told to leave the runway */
+    T_ASSERT(ac->cleared_land == 0 && ac->contact[0] == '\0'); /* and what is only noted */
     snprintf(cs, sizeof cs, "%s", ac->callsign);
     snprintf(line, sizeof line, "%s, er", cs);
     T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
     run(w, 1000);
     ac = sbxc_by_callsign(ins->s, cs);
     T_ASSERT(ac != NULL && ac->exit[0] == '\0' && ac->exit_side == 1);
+    snprintf(line, sizeof line, "%s, contact tower 118.6; cl 28l", cs);
+    T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
+    run(w, 1000);
+    ac = sbxc_by_callsign(ins->s, cs);
+    T_ASSERT(ac != NULL && ac->cleared_land == 1);
+    T_EQ_STR(ac->contact, "TOWER 118.6");
     snprintf(line, sizeof line, "%s, exit %s", cs, "b2");
     T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
     run(w, 1000);
     ac = sbxc_by_callsign(ins->s, cs);
     T_ASSERT(ac != NULL);
     T_EQ_STR(ac->exit, "B2");
+    T_ASSERT(ac->waits == V2_SBX_WAITS_NO && ac->waits_s == -1); /* a server that does not say has 0 there */
+
+    T_CASE("sweatbox: who waits for an instruction, and since when");
+    T_EQ_INT(cmd(w, ins, "add i s p @GA1 C172"), V2_SBX_R_OK);
+    run(w, 300);
+    for (i = 0, ac = NULL; i < sbxc_get(ins->s)->nac; i++) /* they are in the order of their callsigns */
+        ac = strcmp(ac_at(ins, i)->type, "C172") == 0 && ac_at(ins, i)->st == SBX_ST_PARKED ? ac_at(ins, i) : ac;
+    T_ASSERT(ac != NULL);
+    if (ac == NULL)
+        return;
+    snprintf(cs, sizeof cs, "%s", ac->callsign);
+    T_ASSERT(ac->waits == V2_SBX_WAITS_NO && ac->waits_s == -1);
+    snprintf(line, sizeof line, "%s, push", cs);
+    T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
+    for (i = 0; i < 240; i++) {
+        run(w, 1000);
+        ac = sbxc_by_callsign(ins->s, cs);
+        T_ASSERT(ac != NULL);
+        if (ac == NULL || ac->waits != V2_SBX_WAITS_NO)
+            break;
+    }
+    T_ASSERT(ac != NULL && ac->waits == V2_SBX_WAITS_YOU && ac->st == SBX_ST_HOLD);
+    if (ac != NULL && ac->waits == V2_SBX_WAITS_YOU) {
+        const v2_sbx_session *ses = sbxc_current(ins->s);
+        T_ASSERT(ses != NULL && ac->waits_s > 0 && (uint32_t)ac->waits_s + 3u >= ses->elapsed_s && (uint32_t)ac->waits_s <= ses->elapsed_s + 1u);
+    }
     T_EQ_INT(cmd(w, ins, "delall"), V2_SBX_R_OK);
     run(w, 1000);
     T_EQ_INT((long long)sbxc_get(ins->s)->nac, 0);
@@ -1575,7 +1608,7 @@ static void test_chat(void)
 {
     sw *w = w_new(28);
     ucl *ins;
-    tclient fi, ft, fg;
+    tclient fi, ft, fg, fp;
     const sbx_ac *ac;
     char line[1024], text[SBX_HELP_MAX + 64];
     size_t i, k;
@@ -1679,13 +1712,45 @@ static void test_chat(void)
     run(w, 2000);
     T_ASSERT(f_told(w, &fi, "RYR45P", "@36975", T(server_sweatbox_notice_which_frequency)));
 
+    T_CASE("sweatbox by text: what is said to somebody else, or to nobody, reaches no aircraft");
+    {
+        static const char *const v[] = {"BAW77, turn left heading 250, climb and maintain 4000", "turn left heading 250, climb and maintain 4000",
+                                        "squawk 4321", "EIN999, squawk 4321", "EIDW_TWR, squawk 4321", "radar contact, squawk 4321"};
+        const sbx_sim *box = w->v->sbx->ss->sim;
+        size_t n = sbx_sim_count(box);
+        login_pilot(&w->e, &fp, "BAW77", CID_STU, 101);
+        run(w, 200);
+        f_send(w, &fp, "@N:BAW77:1200:1:53.42640:-6.24990:3000:200:4290769188:0");
+        run(w, 500);
+        T_EQ_INT(chat(w, &fi, "EIN123", "sq 1000"), 1);
+        T_EQ_INT(chat(w, &fi, "RYR45P", "sq 1000"), 1);
+        for (i = 0; i < sizeof v / sizeof v[0]; i++) {
+            (void)chat(w, &fi, "@36975", v[i]);
+            T_EQ_INT((int)sbx_sim_count(box), (int)n);
+            for (k = 0; k < n; k++) {
+                const sbx_ac *x = sbx_sim_at(box, k);
+                t_checks++;
+                if (x->squawk == 4321 || x->want_alt == 4000.0 || !x->on_ground)
+                    t_fail(__FILE__, __LINE__, "\"%s\" reached %s", v[i], x->callsign);
+            }
+            if (i == 0) { /* it goes where it always went, and nobody says that there is no such aircraft */
+                T_EQ_STR(ans, "");
+                T_ASSERT(f_expect(w, &fp, "#TMEIDW_I:@36975:BAW77, turn left heading 250, climb and maintain 4000", line, sizeof line));
+            }
+        }
+        T_EQ_INT(chat(w, &fi, "@36975", "EIN123, squawk 4321"), 1);
+        T_EQ_INT(sbx_sim_find(box, "EIN123")->squawk, 4321);
+        T_EQ_INT(sbx_sim_find(box, "RYR45P")->squawk, 1000);
+        f_close(&fp);
+        run(w, 200);
+    }
     T_CASE("sweatbox by text: a word that is no command leads to the right one");
     (void)chat(w, &fi, "EIN123", "status");
     T_EQ_STR(ans, txt("EIN123>%s", unknown_word("status", T(server_sweatbox_hint_info))));
-    (void)chat(w, &fi, "EIN123", "climb 6000");
+    (void)chat(w, &fi, "EIN123", "climb now");
     T_EQ_STR(ans, txt("EIN123>%s", unknown_word("climb", T(server_sweatbox_hint_altitude))));
-    (void)chat(w, &fi, "EIN123", "go around");
-    T_EQ_STR(ans, txt("EIN123>%s", unknown_word("go-around", T(server_sweatbox_hint_go_around))));
+    (void)chat(w, &fi, "EIN123", "abort");
+    T_EQ_STR(ans, txt("EIN123>%s", unknown_word("abort", T(server_sweatbox_hint_go_around))));
     (void)chat(w, &fi, "EIN123", "taix f 28l");
     T_EQ_STR(ans, txt("EIN123>%s", unknown_word("taix", txt(T(server_sweatbox_hint_nearest), "taxi"))));
     (void)chat(w, &fi, "SWEATBOX", "EIN123");
@@ -1788,6 +1853,159 @@ static void test_languages(void)
     T_CASE("sweatbox: a session without a name gets one in its owner's");
     T_EQ_INT(cmd(w, in2, "open"), V2_SBX_R_OK);
     T_EQ_STR(w->v->sbx->ss->name, txt(TL(other, server_sweatbox_session_name), (unsigned)w->v->sbx->ss->id));
+    w_free(w);
+}
+
+/* ---- the way that an aircraft was told ------------------------------------------------- */
+
+static sbx_pt last_of(const v2_sbx_point *p, uint32_t n)
+{
+    sbx_pt q;
+    q.lat = p[n - 1u].lat_e7 / 1e7;
+    q.lon = p[n - 1u].lon_e7 / 1e7;
+    return q;
+}
+
+/* Does this operator's map have the way that leads there, as the one it is on or the one for later? */
+static int shown_to(ucl *t, uint64_t id, sbx_pt to)
+{
+    const v2_sbx_route *now = sbxc_route(t->s, id), *then = sbxc_route_then(t->s, id);
+    return (now != NULL && sbx_dist_ft(last_of(now->point, now->npoint), to) < 600.0) ||
+           (then != NULL && sbx_dist_ft(last_of(then->then, then->nthen), to) < 600.0);
+}
+
+/* In every 50 ms of so many seconds. Returns in how many it was missing. */
+static int missing(sw *w, ucl *t, uint64_t id, sbx_pt to, double secs)
+{
+    int n = 0, i;
+    for (i = 0; i < (int)(secs * 20.0); i++) {
+        run(w, 50);
+        n += !shown_to(t, id, to);
+    }
+    return n;
+}
+
+static void test_told_way(void)
+{
+    static const sbx_pt ON28L = {53.42050, -6.25467}; /* where it lines up on 28L */
+    sw *w = w_new(231);
+    ucl *ins, *two;
+    const v2_sbx_route *r;
+    uint64_t id = 0;
+    uint32_t way;
+    size_t i;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I_CTR", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, ins);
+    T_EQ_INT(cmd(w, ins, "add i l j @104 a320"), V2_SBX_R_OK);
+    run(w, 1000);
+    for (i = 0; ac_at(ins, i) != NULL; i++)
+        if (strcmp(ac_at(ins, i)->on, "104") == 0)
+            id = ac_at(ins, i)->session;
+    T_ASSERT(id != 0);
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox: the way it was told for after the pushback is there with the answer");
+    T_EQ_INT(cmd_ac(w, ins, id, "push"), V2_SBX_R_OK);
+    run(w, 5000);
+    r = sbxc_route(ins->s, id);
+    T_ASSERT(r != NULL && r->push == 1 && r->back > 0 && r->nthen == 0 && sbxc_route_then(ins->s, id) == NULL);
+    way = r != NULL ? r->way : 0;
+    T_EQ_INT(cmd_ac(w, ins, id, "taxi 28l"), V2_SBX_R_OK);
+    T_ASSERT(shown_to(ins, id, ON28L));
+    r = sbxc_route_then(ins->s, id);
+    T_ASSERT(r != NULL && r->way == way && r == sbxc_route(ins->s, id) && r->nthen_hold > 0);
+    if (r != NULL && r->nthen_hold > 0) { /* the one begins where the other ends */
+        T_ASSERT(sbx_dist_ft(last_of(r->point, r->npoint), last_of(r->then, 1)) < 3.0);
+        T_EQ_STR(r->then_hold[r->nthen_hold - 1u].name, "28L");
+    }
+    T_EQ_INT(missing(w, ins, id, ON28L, 5.0), 0);
+
+    T_CASE("sweatbox: and stays: told again, paused, stopped, for who comes later, and back in time");
+    T_EQ_INT(cmd_ac(w, ins, id, "taxi 28l"), V2_SBX_R_OK);
+    T_EQ_INT(missing(w, ins, id, ON28L, 1.0), 0);
+    T_EQ_INT(cmd(w, ins, "p"), V2_SBX_R_OK);
+    T_EQ_INT(missing(w, ins, id, ON28L, 2.0), 0);
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+    T_EQ_INT(cmd_ac(w, ins, id, "hold"), V2_SBX_R_OK);
+    T_EQ_INT(missing(w, ins, id, ON28L, 3.0), 0);
+    T_EQ_INT(cmd_ac(w, ins, id, "res"), V2_SBX_R_OK);
+    T_EQ_INT(missing(w, ins, id, ON28L, 3.0), 0);
+    two = w_client(w, CID_INS2, "EIDW_I6", V2_ROLE_ATC, 8, 1);
+    run(w, 1500);
+    T_EQ_INT(cmd(w, ins, "allow EIDW_I6"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, two, "join eidw morning"), V2_SBX_R_OK);
+    run(w, 500);
+    T_ASSERT(shown_to(two, id, ON28L));
+    { /* the push ends, and off it goes */
+        int none = 0, k;
+        for (k = 0; k < 20 * 180 && (sbxc_route(ins->s, id) == NULL || sbxc_route(ins->s, id)->way == way); k++) {
+            run(w, 50);
+            none += !shown_to(ins, id, ON28L) + !shown_to(two, id, ON28L);
+        }
+        T_EQ_INT(none, 0);
+        r = sbxc_route(ins->s, id);
+        T_ASSERT(r != NULL && r->way != way && r->push == 0 && r->nthen == 0);
+    }
+    T_EQ_INT(missing(w, ins, id, ON28L, 10.0), 0);
+    for (i = 0; i < 2; i++) { /* onto the push again; and paused */
+        T_EQ_INT(cmd(w, ins, "back 20"), V2_SBX_R_OK);
+        T_ASSERT(shown_to(ins, id, ON28L));
+        T_EQ_INT(missing(w, ins, id, ON28L, 3.0) + missing(w, two, id, ON28L, 3.0), 0);
+        if (i == 0) {
+            run(w, 25000);
+            T_EQ_INT(cmd(w, ins, "p"), V2_SBX_R_OK);
+        }
+    }
+    w_free(w);
+}
+
+/* A push back over two taxiways with a pull forward at its end, and the route behind that: both are there at once. */
+static void test_planned_push(void)
+{
+    static const sbx_pt ON28L = {53.42050, -6.25467}, END = {53.42500, -6.26884};
+    sw *w = w_new(232);
+    ucl *ins;
+    const v2_sbx_route *r;
+    uint64_t id = 0;
+    uint32_t way;
+    size_t i;
+    int none = 0;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I_CTR", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, ins);
+    T_EQ_INT(cmd(w, ins, "add i l j @104 a320"), V2_SBX_R_OK);
+    run(w, 1000);
+    for (i = 0; ac_at(ins, i) != NULL; i++)
+        if (strcmp(ac_at(ins, i)->on, "104") == 0)
+            id = ac_at(ins, i)->session;
+    T_ASSERT(id != 0);
+    T_CASE("sweatbox: a push back over several taxiways, pulled forward at its end, and the route from there");
+    T_EQ_INT(cmd_ac(w, ins, id, "push m f 53.42500/-6.26884 facing south"), V2_SBX_R_OK);
+    r = sbxc_route(ins->s, id);
+    T_ASSERT(r != NULL && r->push == 1 && r->back > 0 && r->back + 1u < r->npoint);
+    if (r != NULL) {
+        T_ASSERT(sbx_dist_ft(last_of(r->point, r->npoint), END) < 45.0);
+        T_ASSERT(sbx_dist_ft(last_of(r->point, r->back + 1u), END) > 50.0); /* past it, and forward to it */
+    }
+    way = r != NULL ? r->way : 0;
+    T_EQ_INT(cmd_ac(w, ins, id, "taxi 28l"), V2_SBX_R_OK);
+    r = sbxc_route_then(ins->s, id);
+    T_ASSERT(r != NULL && r->way == way && r->nthen > 1 && shown_to(ins, id, ON28L));
+    if (r != NULL)
+        T_ASSERT(sbx_dist_ft(last_of(r->point, r->npoint), last_of(r->then, 1)) < 3.0 && r->then_back == 0);
+    T_EQ_INT(cmd(w, ins, "un"), V2_SBX_R_OK);
+    for (i = 0; i < 20 * 600 && (sbxc_route(ins->s, id) == NULL || sbxc_route(ins->s, id)->way == way); i++) {
+        run(w, 50);
+        none += !shown_to(ins, id, ON28L);
+    }
+    T_EQ_INT(none, 0);
+    T_ASSERT(i < 20 * 600);
+    T_EQ_INT(missing(w, ins, id, ON28L, 5.0), 0);
     w_free(w);
 }
 
@@ -4464,20 +4682,28 @@ void suite_sbx_server(void)
 {
     test_virtual();
     test_session();
+    test_told_way();
+    test_planned_push();
     test_text();
     test_operators();
     test_languages();
     test_files();
     test_restart();
     test_desk();
-    test_autosave();
     test_kept();
-    test_dense();
     test_refused();
     test_freqs();
     test_table();
     test_busy();
     test_hostile();
-    test_chat();
     test_library();
+}
+
+/* These wait for the clock most of their time: beside the others they cost none (Makefile, SUITES_SLOW). */
+void suite_sbx_chat(void) { test_chat(); }
+
+void suite_sbx_crowd(void)
+{
+    test_autosave();
+    test_dense();
 }

@@ -10,9 +10,9 @@
 #include "core/slice.h"
 #include "sweatbox/cmd.h"
 
-/* TWRTrainer's language: every command, then its aliases. */
+/* TWRTrainer's language: every command, then its aliases. (`luaw` is ours: what US controllers write for `pos`.) */
 static const char *const twr[] = {
-    "add", "taxi", "hold stop", "res", "cross", "cto", "ctoc cancel can", "ctomlt", "ctomrt", "pos ph", "hs", "ctopp",
+    "add", "taxi", "hold stop", "res", "cross", "cto", "ctoc cancel can", "ctomlt", "ctomrt", "pos ph luaw", "hs", "ctopp",
     "nostop nohold", "fh", "tr", "tl", "fph fch", "cm dm", "spd ds is slow sl speed", "erc", "erd", "erb", "elc", "eld",
     "elb", "ef", "land", "tg", "sg", "la", "fs", "go", "ext", "ga", "mlt", "mrt", "msa", "mna", "ps", "tc tcn", "td tdn",
     "tb tbn", "er", "el", "lahso", "ml3 ml360", "mr3 mr360", "m2 m270", "no270", "mls sturn sturns", "mrs", "p pause",

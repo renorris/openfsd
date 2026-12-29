@@ -92,7 +92,9 @@ static void test_golden(void)
         seen |= 1u << r.kind;
         buf_reset(&b);
         T_EQ_INT(v2_sbx_put(&b, &r), 0);
-        if (b.len != s.n || memcmp(b.p, s.p, s.n) != 0)
+        if (strcmp(g_gold[i].name, "route") == 0) /* of an older server: we add the fields that came later, all of them nothing */
+            T_ASSERT(b.len == s.n + 4u && memcmp(b.p + 2, s.p + 2, s.n - 2u) == 0 && memcmp(b.p + s.n, "\0\0\0\0", 4) == 0);
+        else if (b.len != s.n || memcmp(b.p, s.p, s.n) != 0)
             t_fail(__FILE__, __LINE__, "%s: other bytes", g_gold[i].name);
         T_EQ_INT(v2_sbx_next(s, &at, &r), 0);
     }
@@ -156,6 +158,7 @@ static void test_golden(void)
     T_EQ_INT(r.u.ac.traffic, -1);
     T_ASSERT(r.u.ac.fms == 0 && r.u.ac.fms_leg == -1 && r.u.ac.next_nm10 == -1 && r.u.ac.next_s == -1);
     T_ASSERT(r.u.ac.exit[0] == '\0' && r.u.ac.exit_side == 0);
+    T_ASSERT(r.u.ac.cleared_land == 1 && r.u.ac.contact[0] == '\0');
     r = rec_of("aircraft-arrival");
     T_EQ_INT(r.u.ac.fms, 12);
     T_EQ_INT(r.u.ac.fms_leg, 1);
@@ -167,6 +170,14 @@ static void test_golden(void)
     T_EQ_INT(r.u.ac.motion, 0);
     T_EQ_STR(r.u.ac.exit, "S6");
     T_EQ_INT(r.u.ac.exit_side, -1);
+    T_ASSERT(r.u.ac.waits == V2_SBX_WAITS_NO && r.u.ac.waits_s == -1 && r.u.ac.behind[0] == '\0');
+    T_EQ_INT(r.u.ac.cleared_land, 0);
+    T_EQ_STR(r.u.ac.contact, "TOWER 118.6");
+    r = rec_of("aircraft-holding");
+    T_ASSERT(r.u.ac.waits == V2_SBX_WAITS_YOU && r.u.ac.waits_s == 714 && r.u.ac.behind[0] == '\0');
+    r = rec_of("aircraft-behind");
+    T_ASSERT(r.u.ac.waits == V2_SBX_WAITS_BEHIND && r.u.ac.waits_s == 0);
+    T_EQ_STR(r.u.ac.behind, "AAL123");
     r = rec_of("fms");
     T_ASSERT(r.u.fms.session == v2fx_session("AAL365"));
     T_EQ_INT(r.u.fms.fms, 12);
@@ -217,6 +228,15 @@ static void test_golden(void)
     T_EQ_INT(r.u.route.hold[0].at, 2);
     T_EQ_STR(r.u.route.hold[0].name, "34");
     T_EQ_STR(r.u.route.hold[1].name, "28L");
+    T_ASSERT(r.u.route.push == 0 && r.u.route.then_back == 0 && r.u.route.nthen == 0 && r.u.route.nthen_hold == 0);
+    r = rec_of("route-push");
+    T_ASSERT(r.u.route.way == 8 && r.u.route.push == 1 && r.u.route.back == 2 && r.u.route.npoint == 4 && r.u.route.nhold == 0);
+    T_EQ_INT(r.u.route.nthen, 3);
+    T_EQ_INT(r.u.route.then[0].lat_e7, r.u.route.point[3].lat_e7);
+    T_EQ_INT(r.u.route.then[2].lon_e7, -62709000);
+    T_ASSERT(r.u.route.nthen_hold == 1 && r.u.route.then_hold[0].at == 1 && strcmp(r.u.route.then_hold[0].name, "28L") == 0);
+    r = rec_of("route-landing");
+    T_ASSERT(r.u.route.way == 0 && r.u.route.npoint == 0 && r.u.route.nthen == 2);
     T_ASSERT(rec_of("gone").u.gone == v2fx_session("AAL123"));
     r = rec_of("file-scenario");
     T_EQ_INT(r.u.file.kind, V2_SBX_F_SCENARIO);
@@ -314,17 +334,32 @@ static void test_lenient(void)
     T_EQ_INT(r.u.server.max_aircraft, 0);
     T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 0);
 
-    T_CASE("sweatbox records: an aircraft of a server that says nothing of an exit");
-    g = gold_of("aircraft-arrival");
-    T_ASSERT(g.n > 130 && ((unsigned char)g.p[1] & 0x7Fu) >= 4 && (unsigned char)g.p[1] > 0x80); /* two bytes of length */
-    buf_reset(&b);
-    buf_putc(&b, g.p[0]);
-    buf_putc(&b, (char)(g.p[1] - 4)); /* without "S6" and the side */
-    buf_put(&b, g.p + 2, g.n - 6);
-    at = 0;
-    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
-    T_EQ_STR(r.u.ac.approach, "I28L");
-    T_ASSERT(at == g.n - 4 && r.u.ac.exit[0] == '\0' && r.u.ac.exit_side == 0);
+    T_CASE("sweatbox records: an aircraft of an older server, which says nothing of what is at the end");
+    for (k = 0; k < 5; k++) {
+        /* From the end: "TOWER 118.6" and the clearance to land, 13 bytes; whether it waits, 3; "S6" and the side, 4. And of one that
+         * waits: 2 and 4. */
+        static const struct {
+            const char *of;
+            size_t less;
+            int exit;
+        } old[5] = {{"aircraft-arrival", 13, 1}, {"aircraft-arrival", 16, 1}, {"aircraft-arrival", 20, 0}, {"aircraft-holding", 2, 0}, {"aircraft-holding", 6, 0}};
+        size_t less = old[k].less;
+        g = gold_of(old[k].of);
+        T_ASSERT(g.n > 130 && ((unsigned char)g.p[1] & 0x7Fu) >= less && (unsigned char)g.p[1] > 0x80); /* two bytes of length */
+        buf_reset(&b);
+        buf_putc(&b, g.p[0]);
+        buf_putc(&b, (char)(g.p[1] - (int)less));
+        buf_put(&b, g.p + 2, g.n - 2 - less);
+        at = 0;
+        T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+        T_ASSERT(at == g.n - less && r.u.ac.cleared_land == 0 && r.u.ac.contact[0] == '\0' && r.u.ac.behind[0] == '\0');
+        T_EQ_STR(r.u.ac.approach, k < 3 ? "I28L" : "");
+        T_EQ_STR(r.u.ac.hold_short, k < 3 ? "" : "28L");
+        T_EQ_STR(r.u.ac.exit, old[k].exit ? "S6" : "");
+        T_EQ_INT(r.u.ac.exit_side, old[k].exit ? -1 : 0);
+        T_EQ_INT(r.u.ac.waits, k == 3 ? V2_SBX_WAITS_YOU : 0);
+        T_EQ_INT(r.u.ac.waits_s, k == 0 ? -1 : k == 3 ? 714 : 0);
+    }
 
     T_CASE("sweatbox records: broken");
     /* cut anywhere: never a crash, and never a record longer than the body */
@@ -371,6 +406,10 @@ static void test_lenient(void)
     r.u.route.point[V2_SBX_ROUTE_POINTS - 1u].lat_e7 = -5;
     r.u.route.nhold = V2_SBX_ROUTE_HOLDS;
     memset(r.u.route.hold[V2_SBX_ROUTE_HOLDS - 1u].name, 'x', sizeof r.u.route.hold[0].name - 1u);
+    r.u.route.nthen = V2_SBX_ROUTE_POINTS;
+    r.u.route.then[V2_SBX_ROUTE_POINTS - 1u].lon_e7 = 7;
+    r.u.route.nthen_hold = V2_SBX_ROUTE_HOLDS;
+    memset(r.u.route.then_hold[V2_SBX_ROUTE_HOLDS - 1u].name, 'y', sizeof r.u.route.then_hold[0].name - 1u);
     buf_reset(&b);
     T_EQ_INT(v2_sbx_put(&b, &r), 0);
     at = 0;
@@ -380,6 +419,10 @@ static void test_lenient(void)
     T_EQ_INT(r.u.route.point[V2_SBX_ROUTE_POINTS - 1u].lat_e7, -5);
     T_EQ_INT(r.u.route.nhold, V2_SBX_ROUTE_HOLDS);
     T_EQ_INT(strlen(r.u.route.hold[V2_SBX_ROUTE_HOLDS - 1u].name), sizeof r.u.route.hold[0].name - 1u);
+    T_EQ_INT(r.u.route.nthen, V2_SBX_ROUTE_POINTS);
+    T_EQ_INT(r.u.route.then[V2_SBX_ROUTE_POINTS - 1u].lon_e7, 7);
+    T_EQ_INT(r.u.route.nthen_hold, V2_SBX_ROUTE_HOLDS);
+    T_EQ_INT(strlen(r.u.route.then_hold[V2_SBX_ROUTE_HOLDS - 1u].name), sizeof r.u.route.then_hold[0].name - 1u);
     /* one more point, of a newer server: left out; and a count that is larger than the record */
     buf_reset(&b);
     buf_put(&b, "\x0A", 1);
@@ -615,6 +658,21 @@ static void f_state(fake *f, const char *names)
         buf_put(&b, w.p, w.n);
         rest = slice_drop(rest, k < rest.n ? k + 1u : k);
     }
+    v2_msg_init(&m, V2_MSG_SWEATBOX_STATE);
+    m.u.sbx_state.body = buf_slice(&b);
+    f_send(f, &m);
+    buf_free(&b);
+}
+
+/* That aircraft says which way it is on. */
+static void f_way(fake *f, uint32_t way)
+{
+    v2_sbx_record r = rec_of("aircraft-holding");
+    v2_msg m;
+    buf b;
+    r.u.ac.way = way;
+    buf_init(&b, V2_SBX_BODY_MAX);
+    T_EQ_INT(v2_sbx_put(&b, &r), 0);
     v2_msg_init(&m, V2_MSG_SWEATBOX_STATE);
     m.u.sbx_state.body = buf_slice(&b);
     f_send(f, &m);
@@ -876,6 +934,46 @@ static void test_view(void)
     f_state(f, "route aircraft-holding"); /* before it, too */
     f_run(f, 100);
     T_ASSERT(sbxc_route(f->s, a1) != NULL);
+
+    T_CASE("sbxc: what comes after that, and a way that is told before the aircraft says it is on it");
+    {
+        const v2_sbx_route *r;
+        uint32_t n = sbxc_routes(f->s, a1);
+        T_ASSERT(sbxc_route_then(f->s, a1) == NULL); /* an older server does not say */
+        T_ASSERT(sbxc_routes(f->s, a2) == 0 && n > 0);
+        f_state(f, "route-push"); /* way 8 */
+        f_run(f, 100);
+        r = sbxc_route(f->s, a1);
+        T_ASSERT(sbxc_routes(f->s, a1) != n);
+        T_ASSERT(r != NULL && r->way == 7 && r->npoint == 5); /* it is on 7 still */
+        f_state(f, "route-push"); /* and a second one before it says so */
+        f_run(f, 100);
+        r = sbxc_route(f->s, a1);
+        T_ASSERT(r != NULL && r->way == 7);
+        f_way(f, 7); /* it moves on there, and still has not said it */
+        f_run(f, 100);
+        r = sbxc_route(f->s, a1);
+        T_ASSERT(r != NULL && r->way == 7);
+        f_way(f, 8);
+        f_run(f, 100);
+        r = sbxc_route(f->s, a1);
+        T_ASSERT(r != NULL && r->way == 8 && r->push == 1 && r->back == 2 && r->npoint == 4);
+        T_ASSERT(r != NULL && r == sbxc_route_then(f->s, a1) && r->nthen == 3 && r->nthen_hold == 1);
+        f_way(f, 7); /* the older one again: nothing false */
+        f_run(f, 100);
+        T_ASSERT(sbxc_route(f->s, a1) == NULL && sbxc_route_then(f->s, a1) == NULL);
+        f_way(f, 0); /* no way yet, and one for after it */
+        f_state(f, "route-landing");
+        f_run(f, 100);
+        r = sbxc_route_then(f->s, a1);
+        T_ASSERT(sbxc_route(f->s, a1) == NULL && r != NULL && r->way == 0 && r->nthen == 2);
+        f_state(f, "gone");
+        f_run(f, 100);
+        T_ASSERT(sbxc_route_then(f->s, a1) == NULL && sbxc_routes(f->s, a1) == 0);
+        f_state(f, "route aircraft-holding");
+        f_run(f, 100);
+        T_ASSERT(sbxc_route(f->s, a1) != NULL);
+    }
 
     T_CASE("sbxc: changes");
     gen = v->gen;

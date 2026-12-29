@@ -26,7 +26,7 @@ static const sb_hint_row rows[] = {
     {"takeoff departure cleared", "cto", TR(server_sweatbox_hint_takeoff)},
     {"clear clearance", "app", TR(server_sweatbox_hint_clear)},
     {"landing", "app", TR(server_sweatbox_hint_land)},
-    {"lineup line luaw", "pos", TR(server_sweatbox_hint_line_up)},
+    {"lineup line", "pos", TR(server_sweatbox_hint_line_up)},
     {"goaround go-around abort", "ga", TR(server_sweatbox_hint_go_around)},
     {"heading hdg turn vector", "fh", TR(server_sweatbox_hint_heading)},
     {"left", "tl", TR(server_sweatbox_hint_left)},

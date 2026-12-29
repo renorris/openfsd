@@ -313,7 +313,7 @@ aircraft is moved at once, a record comes at once.
 | 7 | [FILE](#record-7-file) | A file of the server's library: new, or changed. |
 | 8 | [FILE_GONE](#record-8-file_gone) | A file was deleted, or its owner does not share it any more. |
 | 9 | [RESET](#record-9-reset) | Forget the aircraft; all of them follow (the operator joined another session, or it went back in time). |
-| 10 | [ROUTE](#record-10-route) | The way that an aircraft of the session taxies along: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number. |
+| 10 | [ROUTE](#record-10-route) | The way that an aircraft of the session taxies along, and the one that comes after it: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number. |
 | 11 | [FMS](#record-11-fms) | The flight plan that an aircraft of the session flies by, as it is now: sent when it gets another one, and when something about it changed, such as the leg it flies. It holds as long as `fms` of its `AIRCRAFT` is the same number. |
 | 12 | [FMS_LINE](#record-12-fms_line) | The line that an aircraft will fly along its plan, with turns, arcs and holds, from about where it was at that time. Sent with `FMS`, and again when the line is another one now. |
 
@@ -478,11 +478,16 @@ An aircraft of the session the operator is in: new, or changed (where it is and 
 | 62 | `acc_vert` | svu | Acceleration up, cm/s². |
 | 63 | `exit` | str TEXT, 0..15 bytes | Taxiway along which it was told to leave the runway after the landing, or empty. Empty again when it has left it. |
 | 64 | `exit_side` | svu | Side to which it was told to leave the runway: -1 left, 1 right, 0 none. |
+| 65 | `waits` | u8 | Does it go on by itself? 0: yes, or it is parked. 1: it stands behind another aircraft, and goes on when that does. 2: it waits for an instruction, nothing happens before that. 3: it stands because it was told to hold position. |
+| 66 | `waits_s` | svu | Since when it waits, in seconds as `elapsed_s` of `SESSION`; -1: it does not wait. `waits` and `waits_s` both 0: an older server, which does not say. |
+| 67 | `behind` | str TEXT, 0..10 bytes | Callsign of the aircraft that it stands behind, or in the circuit is to land behind, or empty. |
+| 68 | `cleared_land` | u8 | 1: an operator noted that it is cleared to land. 0 again when it has landed, goes around or gets another approach. It lands without it too. |
+| 69 | `contact` | str TEXT, 0..23 bytes | Who its pilot talks to, as an operator wrote it (`TOWER 118.6`), or empty. |
 
 Example (`sweatbox.tsv`, `aircraft-holding`): Holding short at Dublin.
 
 ```text
-hex 05 c1 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
+hex 05 c7 01 00 02 d8 8b 87 d0 49 d0 06 41 41 4c 31 32 33 08 48 2f 42 37 37
 hex 32 2f 4c 4a 48 49 04 45 49 44 57 04 4b 4a 46 4b b8 91 02 11 53 55 52 4f
 hex 58 20 44 43 54 20 35 34 4e 30 31 35 57 03 2f 56 2f d9 10 01 1f d7 71 88
 hex fc 43 42 38 00 00 00 f2 00 00 00 00 00 67 65 01 04 14 48 6f 6c 64 69 6e
@@ -490,7 +495,7 @@ hex 67 20 73 68 6f 72 74 20 6f 66 20 32 38 4c 13 54 61 78 69 20 74 6f 20 32
 hex 38 4c 20 76 69 61 20 41 20 42 03 32 38 4c 03 32 38 4c 01 42 ff ff ff ff
 hex ff ff ff ff ff ff ff ff 00 00 00 00 00 00 00 07 86 12 02 00 01 00 00 00
 hex 01 01 00 00 00 01 01 80 b8 99 29 a0 73 d2 8f 01 00 00 00 00 00 00 00 00
-hex 00 00 00 00
+hex 00 00 00 00 02 94 0b 00 00 00
 ```
 
 #### Record 6 GONE
@@ -565,12 +570,12 @@ hex 09 00
 
 #### Record 10 ROUTE
 
-The way that an aircraft of the session taxies along: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number.
+The way that an aircraft of the session taxies along, and the one that comes after it: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `session` | u64 | The aircraft's session id. |
-| 2 | `way` | vu | The number of this way. |
+| 2 | `way` | vu | The number of this way; 0: it does not taxi yet, and there is only `then_points`. |
 | 3 | `length_ft` | vu | Its length, feet. |
 | 4 | `back` | vu | Up to this point the aircraft is pushed back, tail first; 0: not at all. |
 | 5 | `points` | list, 0..240 | Points from its start to its end; between them the way is straight within some feet. |
@@ -579,8 +584,16 @@ The way that an aircraft of the session taxies along: sent when it gets another 
 | 6 | `holds` | list, 0..11 | Where it holds short, in their order. |
 | | `holds[].at` | vu | The number of its point, 0 for the first. |
 | | `holds[].name` | str TEXT, 0..15 bytes | What it holds short of; empty: clear of the runway that it leaves. |
+| 7 | `push` | u8 | 1: a pushback, all of it. After the point `back` a tug pulls the aircraft forward. |
+| 8 | `then_back` | vu | As `back`, for `then_points`. |
+| 9 | `then_points` | list, 0..240 | The way that it was told for after this one: behind a pushback, or once it has landed. After a landing it begins where the aircraft is expected to leave the runway, and is sent again when that is another place. |
+| | `then_points[].lat_e7` | i32 | Latitude, degrees × 10^7. |
+| | `then_points[].lon_e7` | i32 | Longitude, degrees × 10^7. |
+| 10 | `then_holds` | list, 0..11 | Where it holds short on that, in their order. |
+| | `then_holds[].at` | vu | The number of its point, 0 for the first. |
+| | `then_holds[].name` | str TEXT, 0..15 bytes | What it holds short of; empty: clear of the runway that it leaves. |
 
-Example (`sweatbox.tsv`, `route`): Pushed back to the second point, then to runway 28L, with a hold short of 34 on the way.
+Example (`sweatbox.tsv`, `route`): Pushed back to the second point, then to runway 28L, with a hold short of 34 on the way. From an older server: it ends with `holds`.
 
 ```text
 hex 0a 3f 00 02 d8 8b 87 d0 49 d0 07 94 14 01 05 1f d8 02 10 fc 44 cc c0 1f

@@ -467,6 +467,16 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_u32(f, "pass3", &c->pass[2], ID_MAX);
     f_u32(f, "pass4", &c->pass[3], ID_MAX);
     f_u32(f, "behind", &c->behind, ID_MAX);
+    f_u32(f, "gives.to", &c->gives_to, ID_MAX);
+    f_int(f, "follows", &c->follows, 0, 1);
+    f_int(f, "giving", &c->giving, 0, 1);
+    f_dbl(f, "gives.still", &c->gives_still, 0.0, 1e9);
+    f_dbl(f, "gives.s", &c->gives_s, -1.0, FAR_OUT);
+    f_dbl(f, "gives.end", &c->gives_end, -1.0, FAR_OUT);
+    f_dbl(f, "gives.from", &c->gives_from, 0.0, FAR_OUT);
+    f_dbl(f, "gives.upto", &c->gives_upto, 0.0, FAR_OUT);
+    f_int(f, "gives.same", &c->gives_same, 0, 1);
+    f_int(f, "gives.later", &c->gives_later, 0, 1);
     f_dbl(f, "gap", &c->gap_s, -1.0, FAR_OUT);
     f_dbl(f, "wait", &c->wait_s, 0.0, 1e9);
     f_dbl(f, "pause", &c->pause_s, -1e6, 1e6);
@@ -475,8 +485,14 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
 
     f_int(f, "rw", &c->rw_surf, -1, ns - 1);
     f_int(f, "end", &c->rw_end, -1, 1);
+    f_int(f, "from.rw", &c->from_rw, 0, 2 * ns);
     f_dbl(f, "acc", &c->roll_acc, 0.0, 100.0);
     f_dbl(f, "dep.hdg", &c->dep_hdg, -1.0, 720.0);
+    f_int(f, "dep.turn", &c->dep_turn, -1, 1);
+    f_int(f, "land.rw", &c->land_rw, 0, 2 * ns);
+    f_str(f, "expects", c->expects, sizeof c->expects);
+    f_str(f, "contact", c->pub.contact, sizeof c->pub.contact);
+    f_u32(f, "contact.khz", &c->pub.contact_khz, 200000u);
     f_dbl(f, "dep.alt", &c->dep_alt, -5000.0, 100000.0);
     f_int(f, "exit", &c->exit_side, SBX_TURNOFF_NONE, SBX_TURNOFF_RIGHT);
     c->exit_to++; /* 0, or not there: none */
@@ -487,6 +503,8 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_dbl(f, "stopgo", &c->sg_s, -1.0, 1e6);
     f_int(f, "abort", &c->abort, 0, 1);
     f_str(f, "then", c->pend, sizeof c->pend);
+    f_int(f, "idle", &p->waits, SBX_WAITS_NO, SBX_WAITS_HELD); /* a file without them: from when it is loaded */
+    f_u32(f, "idle.since", &p->waits_s, MS_MAX / 1000u);
 
     {
         int plan = c->nav == NAV_FMS, nav = plan ? NAV_HEADING : c->nav;
@@ -534,6 +552,9 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_int(f, "midfield", &c->midfield, 0, 1);
     f_int(f, "around", &c->going_around, 0, 1);
     f_dbl(f, "enter", &c->enter_s, 0.0, 1e9);
+    f_u32(f, "after", &c->after, ID_MAX);
+    f_int(f, "after.far", &c->after_far, 0, 1);
+    f_dbl(f, "after.ft", &c->after_ft, -FAR_OUT, FAR_OUT);
     f_int(f, "counted", &c->counted, 0, 3);
     f_dbl(f, "way.len", way_len, 0.0, FAR_OUT);
     f_uns(f, "way.holds", way_holds, SBX_MAX_HOLDS + 1u);
@@ -915,6 +936,13 @@ static int new_surf(const net *g, const rewritten *r, int surf)
     return at;
 }
 
+/* The same for one end of a runway: 1 + 2 * surface + end, or 0. */
+static int new_rw(const net *g, const rewritten *r, int rw)
+{
+    int surf = rw > 0 ? new_surf(g, r, (rw - 1) / 2) : -1;
+    return surf >= 0 ? 1 + 2 * surf + (rw - 1) % 2 : 0;
+}
+
 static uint32_t new_point(const net *g, const rewritten *r, uint32_t point)
 {
     int surf;
@@ -1095,6 +1123,8 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         c.surf = new_surf(&s->g, &n, c.surf);
         c.at_park = new_surf(&s->g, &n, c.at_park);
         c.rw_surf = new_surf(&s->g, &n, c.rw_surf);
+        c.from_rw = new_rw(&s->g, &n, c.from_rw);
+        c.land_rw = new_rw(&s->g, &n, c.land_rw);
         c.lahso = new_surf(&s->g, &n, c.lahso);
         c.exit_to = new_surf(&s->g, &n, c.exit_to);
         c.spot = new_surf(&s->g, &n, c.spot);
@@ -1214,11 +1244,13 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
     c->s = 0.0;
     c->off.x = c->off.y = 0.0;
     c->gap_s = -1.0;
-    if (r->kind == W_TAXI && r->rw_surf < 0 && c->pub.on_ground &&
+    if ((r->kind == W_TAXI || r->kind == W_PUSH) && r->rw_surf < 0 && c->pub.on_ground &&
         (c->pub.st == SBX_ST_TAXI || c->pub.st == SBX_ST_HOLD_SHORT || c->pub.st == SBX_ST_FOLLOW || (c->pub.st == SBX_ST_HOLD && c->stop))) {
         wayreq now;
         int stop = c->stop;
         ground_make_req(s, c, &now);
+        now.kind = r->kind; /* a server that plans pushbacks in another way: from where it is now */
+        now.v = now.kind == W_PUSH ? 0.0 : now.v;
         copy_str(now.path, sizeof now.path, r->path);
         work = WAY_WORK_MAX;
         w = way_plan(&s->g, &now, &work, s->cfg.lang, err, sizeof err);
@@ -1371,6 +1403,7 @@ static int read_ac(sbx_sim *s, io *f, const planning *g)
         c->pub.gs_kt = fmax(c->pub.gs_kt, 0.6 * c->t->min_kt);
     c->pub.gs_kt = fmin(c->pub.gs_kt, 1.5 * c->t->cruise_kt + 100.0);
     way_again(s, c, &r, len, holds);
+    s->ahead = WAY_WORK_MAX;
     ac_refresh(s, c);
     return 0;
 }
@@ -1544,6 +1577,8 @@ static void small_ids(state *st)
     size_t i, k, n = 0;
     for (i = 0; i < st->n; i++) {
         st->a[i].behind = small_id(st, st->a[i].behind);
+        st->a[i].gives_to = small_id(st, st->a[i].gives_to);
+        st->a[i].after = small_id(st, st->a[i].after);
         for (k = 0; k < PASS_MAX; k++)
             st->a[i].pass[k] = small_id(st, st->a[i].pass[k]);
     }
@@ -1551,6 +1586,24 @@ static void small_ids(state *st)
         st->l[i].id = small_id(st, st->l[i].id);
     for (i = 0; i < st->n; i++)
         st->a[i].pub.id = (uint32_t)++n;
+}
+
+/* A copy with '?' for every byte that belongs to no character: a text that was cut in the middle of one is no reason to lose a whole
+ * session. NULL: no memory. */
+static char *mended(slice text)
+{
+    slice s = text;
+    char *made = text.n > 0 ? malloc(text.n) : NULL;
+    if (made == NULL)
+        return NULL;
+    memcpy(made, text.p, text.n);
+    while (s.n > 0) {
+        size_t k = sbxt_char(s);
+        if (k == 0)
+            made[text.n - s.n] = '?';
+        s = slice_drop(s, k > 0 ? k : 1u);
+    }
+    return made;
 }
 
 int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
@@ -1561,6 +1614,7 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     size_t i, k;
     state st;
     planning g;
+    char *whole = sbxt_is_text(text) ? NULL : mended(text);
     int rc;
     if (cap > 0)
         err[0] = '\0';
@@ -1568,11 +1622,13 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     t = sbx_sim_new(&cfg);
     if (t == NULL) {
         copy_str(err, cap, TL(s->cfg.lang, sweatbox_load_no_memory));
+        free(whole);
         return -1;
     }
     memset(&g, 0, sizeof g);
     t->plans = s->plans; /* a number is not given again either */
-    rc = read_all(t, text, &next, &g, err, cap);
+    rc = read_all(t, whole != NULL ? slice_make(whole, text.n) : text, &next, &g, err, cap);
+    free(whole);
     planning_free(&g);
     if (rc != 0) {
         sbx_sim_free(t);
@@ -1597,6 +1653,8 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         ac *c = &t->st.a[i];
         c->pub.id += shift;
         c->behind += c->behind != 0 ? shift : 0;
+        c->gives_to += c->gives_to != 0 ? shift : 0;
+        c->after += c->after != 0 ? shift : 0;
         for (k = 0; k < PASS_MAX; k++)
             c->pass[k] += c->pass[k] != 0 ? shift : 0;
         if (s->cfg.callsign_free != NULL && !s->cfg.callsign_free(s->cfg.ud, c->pub.callsign)) {
@@ -1623,5 +1681,9 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         if (s->st.a[i].dead)
             sim_say(s, SBX_SAY_NOTICE, &s->st.a[i], TL(s->cfg.lang, sweatbox_notice_left_out), s->st.a[i].pub.callsign);
     sim_remove_dead(s);
+    for (i = 0; i < s->st.n; i++)
+        ac_refresh(s, &s->st.a[i]); /* with the navigation data that this one has */
+    give_way_loaded(s);
+    sim_waits(s);
     return 0;
 }

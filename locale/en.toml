@@ -3416,13 +3416,14 @@ departures = "Add COUNT aircraft on free stands, ready to taxi. MIX is the same 
 # max 120
 taxi = "Taxi by PATH: taxiways, runways, LAT/LON points, at the end @STAND. It finds what is missing. hs: hold short of."
 
-# TAXIWAY and HEADING are parameters of the command. A tug pushes the aircraft, tail first.
+# PATH, DIRECTION and PLACE are parameters of the command, "facing" and "pull forward" words to type. A tug pushes the aircraft, tail
+# first, and pulls it forward at the end.
 # max 120
-push = "Push back onto TAXIWAY, or the nearest one, the nose towards HEADING. On a taxiway alone: straight back."
+push = "Push back by PATH: taxiways, points. The nose DIRECTION: east, 090. Then pull it forward to PLACE: abeam @STAND."
 
 # "hold": the command to stop a taxiing aircraft.
 # max 120
-hold = "Stop taxiing and hold position."
+hold = "Stop taxiing and hold position. short POINTS: go on, and stop before that runway or taxiway."
 
 # The command "res" (resume).
 # max 120
@@ -3437,6 +3438,10 @@ cross = "Cross the runway, taxiway or hold point it holds short of, now or later
 nostop = "After landing, taxi on without stopping beside the runway. It needs taxi instructions by then."
 
 # max 120
+giveway = "Let another aircraft go first where their ways meet. COMMAND: taxi or push, done first."
+# max 120
+follow = "In the circuit: land behind another aircraft. On the ground: stay behind it. COMMAND: taxi or push, done first."
+# max 120
 pass = "Taxi past the aircraft in front instead of waiting behind it."
 
 # KNOTS is the parameter of the command, "normal" a word to type. "taxispeed" is a command.
@@ -3448,7 +3453,7 @@ pos = "Line up and wait."
 
 # "pos" and "cto" are commands.
 # max 120
-hs = "Hold short of the runway after all: takes back pos or cto."
+hs = "Go on, and stop before that runway or taxiway. Without POINTS: takes back pos or cto."
 
 # HEADING is the parameter of the command; without it the aircraft flies on in the direction of the runway.
 # max 120
@@ -3483,7 +3488,7 @@ fph = "Stop turning and fly the present heading."
 cm = "Climb or descend to an altitude, 5000 or FL120, and maintain it. It can be told where or when to be there."
 
 # max 120
-spd = "Fly a speed in knots. +250: or faster, -210: or slower. until: only as far as a fix, or MILES before the runway."
+spd = "Fly a speed in knots. 250+: or faster, 210-: or slower, +20: 20 more. until: up to a fix, or MILES from the runway."
 
 # max 120
 dct = "Fly direct to a fix and on along the route, or to a runway, a stand or coordinates. COURSE: join it to the fix."
@@ -3510,7 +3515,7 @@ level = "Stop the climb or descent and stay at the altitude it has now."
 
 # ALTITUDE is the parameter of the command.
 # max 120
-exp = "Climb or descend as fast as it can, to ALTITUDE or the one it was given."
+exp = "Climb or descend as fast as it can, to ALTITUDE or the one it was given. through: past ALTITUDE and on."
 
 # FPM is the parameter of the command, "normal" and "fast" are words to type.
 # max 120
@@ -3556,6 +3561,9 @@ via = "Then along AIRWAY to FIX."
 rejoin = "Its own navigation again: back onto its flight plan, ahead of where it is, or at FIX."
 # max 120
 asfiled = "Everything to the pilot: the route it has filed, with all altitudes and speeds."
+# The airport is that of the session. RUNWAY, APPROACH, FIX are parameters of the command.
+# max 120
+return = "Give up the route and come back to this airport, for RUNWAY or APPROACH, else for the runway in use."
 
 # FIX and COURSE are parameters, "out" is a word to type.
 # max 120
@@ -3617,7 +3625,7 @@ xalt = "Cancel the altitude limits of FIX, or all that are ahead."
 
 # FIX is the parameter of the command.
 # max 120
-xspd = "Cancel the speed limits of FIX, or all that are ahead."
+xspd = "Cancel the speed limits of FIX. Without FIX: all that are ahead, and the speed that you gave."
 
 # INBOUND is a course to the fix. "published" is a word to type.
 # max 120
@@ -3652,7 +3660,7 @@ atx = "Forget all commands that wait for it, given with at or in."
 report = "The pilot reports when it passes a fix or an altitude, or is so many miles away."
 
 # max 120
-expect = "Expect an approach: it flies the way to it, but keeps its altitude until it is cleared (app)."
+expect = "Expect an approach: it flies the way to it and waits for app. With vectors, or visual: it only knows."
 
 # HEADING, ALTITUDE and the name of an approach are the parameters.
 # max 120
@@ -3777,6 +3785,10 @@ mrs = "Make COUNT S-turns on final, the first to the right. Without COUNT, it ma
 # max 120
 lahso = "Land and hold short of a crossing runway."
 
+# A controller has cleared it to land. The simulation shows that and changes nothing: aircraft land without it.
+# max 120
+cl = "Cleared to land. You see it in the list. It is only a note: aircraft land without it too."
+
 # max 120
 el = "Leave the runway to the left after landing."
 
@@ -3805,7 +3817,11 @@ ss = "Squawk standby."
 
 # FREQUENCY is the parameter of the command. "called": spoke to the aircraft.
 # max 120
-say = "The pilot says this as text, on FREQUENCY or where a controller called last."
+say = "The pilot says TEXT, on FREQUENCY or where a controller called last. altitude, heading or speed: the value of it."
+
+# Another controller, or a frequency: "contact tower 118.6". It is remembered and shown.
+# max 120
+contact = "The pilot calls WHO, or on FREQUENCY, from now on. It is a note, and say uses the frequency."
 
 # ALTITUDE and ROUTE are parameters of the command. 340 is flight level 340, 8500 is feet.
 # max 120
@@ -4045,6 +4061,38 @@ cross_unknown = "There is no runway or taxiway \"{name}\" at this airport."
 cross_not_there = "It does not hold short of {name}, now or later on its way."
 # nostop, el, er
 not_landing = "It has to be on final or just landed for this."
+# giveway, follow. {command}: which of the two was typed
+first_who = "Which aircraft goes first? For example: {command} EIN123"
+# {name}: what was typed
+first_unknown = "There is no aircraft \"{name}\" in this session."
+# {name}: the end of a callsign, such as 123. {one}, {other}: two callsigns that both have it
+first_several = "\"{name}\" can be {one} or {other}. Type more of the callsign."
+first_itself = "An aircraft cannot wait for itself."
+# {callsign}: the aircraft that is to go first. "behind" is a command, and PATH is its way.
+first_no_way = "Give it a way first, for example: behind {callsign} taxi PATH"
+first_each_other = "{callsign} already waits for it."
+# The other aircraft is parked, in the air, or stands without a way.
+first_stays = "{callsign} is not taxiing."
+first_apart = "The way of {callsign} does not meet its way."
+first_late = "It is too late to stop before the way of {callsign}."
+# "taxi" and "push" are commands.
+first_command = "Only taxi and push can follow the callsign, for example: behind {callsign} taxi PATH"
+# "follow EIN123" in the circuit: it is to land behind that aircraft. {callsign}: that one
+after_itself = "An aircraft cannot follow itself."
+after_on_ground = "{callsign} is on the ground."
+after_not_landing = "{callsign} does not come in to land."
+# {runway}: 16
+after_other_runway = "{callsign} lands on runway {runway}, whose approach does not cross its own."
+after_each_other = "{callsign} is to land behind it already."
+after_over_runway = "{callsign} is over the runway already."
+# Nearer to the runway than the other one
+after_behind = "{callsign} is behind it."
+# {other}: the one that lands behind {callsign}. "follow" is a command.
+after_taken = "{other} follows {callsign} already. To land behind both: follow {other}"
+# This aircraft is on base or final, and the other one is not
+after_not_turned = "{callsign} has not turned base yet."
+after_close = "It is too close to {callsign} to land behind it."
+after_far = "{callsign} is {miles:d} miles from the runway. Wait until it is within 15 miles."
 # pass
 nobody_in_front = "No aircraft is in its way."
 
@@ -4065,6 +4113,10 @@ hs_when = "It was not told to line up, and it is not cleared for take-off."
 # hs, when it is on the runway already, or on its way over the line
 hs_past = "It is past the holding point already. To cancel the take-off: ctoc. To leave the runway: taxi PATH"
 hs_late = "It is too late to stop before the runway."
+# hs, hold short of. {name}: a runway or taxiway that the aircraft was told to stop before
+hs_not_there = "{name} is not on its way."
+hs_behind = "It is past {name} already."
+hs_near = "It is too late to stop before {name}."
 # cto, ctomlt, ctomrt
 cto_when = "It has to taxi to a runway first: taxi PATH RUNWAY"
 cto_no_runway = "Its way does not lead to a departure runway. To give it one: taxi PATH RUNWAY"
@@ -4108,6 +4160,16 @@ orbit_low = "It is too low to circle: it has to be 300 ft above the airport."
 traffic_when = "It has to be taxiing, taking off, on upwind or on final for this."
 # fs, tg, sg, la, lahso
 not_arriving = "It has to be in the traffic circuit or coming in to land for this."
+# "Runway 28R, cleared for takeoff", but it is at another one. {its}: the runway it uses, {named}: the one that was said
+other_runway = "It uses runway {its}, not runway {named}."
+# "cl off"
+not_cleared_land = "It has no landing clearance to cancel."
+no_runway_yet = "It does not use a runway now, so not runway {named} either."
+# "Fly runway heading", but it has not taken off at this airport
+no_runway_heading = "It has not taken off here, so it has no runway heading. To give it a heading: fh 270"
+# "Extend your downwind", but it is on another leg of the traffic circuit
+ext_other = "It is not on that leg now. To make the leg it is on longer: ext"
+contact = "Who does the pilot call now? For example: {command} tower 118.6"
 # fs, tg, sg, la, during the landing roll
 landing_late = "It is too late to change the landing: it is on the runway already."
 sg_seconds = "The stop is 0 to 3600 seconds, for example: sg 30"
@@ -4140,6 +4202,9 @@ low_360 = "It is too low for a 360: it has to be 300 ft above the airport."
 # m2, no270. A 270: a turn of 270 degrees to the next leg, the long way round.
 m2_when = "It has to be in the traffic circuit for this."
 m2_already = "It was told to make a 270 already."
+# "make left 270" in the left circuit, "make right 270" in the right one. A 270 turns away from the runway.
+m2_left = "It flies a left circuit, so its 270 goes to the right. Say: make right 270"
+m2_right = "It flies a right circuit, so its 270 goes to the left. Say: make left 270"
 # m2
 m2_final = "Final is the last leg: there is no turn after it."
 # no270
@@ -4277,6 +4342,16 @@ departures_work = "More at once would take too long at this airport. For more, g
 
 # What a command answers when it was obeyed: one line under it, or a private message in a controller's client.
 [sweatbox.answer]
+# "hold short", without a place. {runway}: the next one on its way, 16
+short_of = "It holds short of {runway}."
+# The same: it stops at once.
+short_here = "It stops here: no runway is on its way."
+# giveway. {callsign}: the aircraft that was to go first
+first_ahead = "{callsign} is in front of it already."
+# "follow" in the circuit, without a callsign: it can be only that one
+after = "It follows {callsign}."
+# "behind EIN123 taxi b": it taxies now
+first_apart = "It does not wait for {callsign}, because their ways do not meet."
 
 # cto with a heading that is none: cleared all the same.
 cto_runway_heading = "A heading is 0 to 360. It is cleared, and will fly the runway heading."
@@ -4353,9 +4428,18 @@ hold_point = "It cannot hold short of a point, only of a runway or a taxiway."
 # line of [sweatbox.todo] that says how it taxies: Taxi to 34 via M F K
 gap = "{one} and {next} do not meet, so it found a way between them. {todo}"
 # The command `push`
-push_how = "After push comes a taxiway, a heading, or both, for example: push f 280"
-push_far = "Taxiway {taxiway} is too far away to push it back onto."
+push_how = "After push come taxiways and which way it faces, for example: push f facing east"
+# facing, nose or tail without a direction
+push_facing = "After facing or tail comes a direction or a heading, for example: facing east"
 push_nowhere = "There is no taxiway near enough to push it back onto."
+# {runway}: what it would have to be pushed onto or over: 10L/28R
+push_runway = "A tug does not push it onto runway {runway}, or over it."
+# A place that somebody clicked on the map or typed as latitude and longitude
+push_beside = "This place is not on a taxiway, so a tug cannot push it there."
+# {taxiway}: the last one, where it was told to end
+push_room = "There is not enough room to turn it on taxiway {taxiway}. Try another taxiway, or the other way round."
+# {feet}: how long the way would be, {most}: 5000
+push_long = "That is {feet:.0f} ft. A tug moves it {most:.0f} ft at most, so let it taxi there."
 # {step}: a taxiway or runway
 twice = "{step} is there twice in a row."
 nothing = "Give it at least one taxiway, runway or stand to taxi to."
@@ -4378,6 +4462,8 @@ already_there = "It is there already."
 too_far = "This way is longer than 100 NM, too far to taxi."
 # Of all aircraft together.
 too_many_routes = "The aircraft have too many long taxi routes already. Try again later."
+# taxi. The runway was named first, and the aircraft is right beside it. {runway}: 28L. {to} and {along} are typed: B 28L, 28L B
+ask_runway = "Does it taxi to runway {runway}, or along it? To it: taxi {to}. Along it: taxi via {along}"
 # Not an error: the aircraft taxies, but was told to hold short of something that it does not come to. {names}: F, 16
 holds_not_crossed = "It will not hold short of {names}: the way does not lead there."
 
@@ -4395,6 +4481,9 @@ holding_short = "Holding short of {place}"
 # {callsign}: the aircraft in front
 # max 40
 waiting_behind = "Waiting behind {callsign}"
+# It was told to let that one go first.
+# max 40
+waiting_for = "Waiting for {callsign}"
 # "traffic": some other aircraft
 # max 40
 waiting_behind_traffic = "Waiting behind traffic"
@@ -4402,13 +4491,20 @@ waiting_behind_traffic = "Waiting behind traffic"
 parked = "Parked"
 # max 40
 parked_at = "Parked at {stand}"
+# It was told to stop where it is
 # max 40
 holding = "Holding position"
+# It stands on a taxiway, pushed back or at the end of what it was told, and waits for a taxi clearance
+# max 40
+ready_to_taxi = "Ready to taxi"
 # After landing, off the runway, waiting for taxi instructions
 # max 40
 clear = "Clear of the runway"
 # max 40
 pushing_back = "Pushing back"
+# After the pushback the tug pulls it forward to where it was told to stand.
+# max 40
+pulling = "Pulling forward"
 # max 40
 taxiing = "Taxiing"
 # On its way into position on the runway
@@ -4606,6 +4702,9 @@ then_heading = "then heading {heading:03d}"
 # {departure}: the published way it will fly: LUMIX1A
 # max 30
 then_departure = "then departure {departure}"
+# Behind "Cleared ILS 28L, 5 NM": it was told to land on another runway than that of the approach. {runway}: 28R
+# max 30
+lands_on = "lands on {runway}"
 # On the runway after landing, before another one that crosses it
 # max 30
 hold_short = "hold short of {runway}"
@@ -4623,6 +4722,14 @@ exit_at = "exit at {taxiway}"
 # After the landing. {path}: the route as it was typed
 # max 60
 then_taxi = "then taxi {path}"
+# {callsign}: the aircraft that goes first where their ways meet
+# max 30
+gives_way = "give way to {callsign}"
+# max 30
+follows = "follow {callsign}"
+# In the circuit. {callsign}: the aircraft that lands before it
+# max 30
+lands_behind = "follows {callsign}"
 
 # Behind where it flies to. {approach}: ILS 28L
 # max 30
@@ -4630,6 +4737,9 @@ cleared_approach = "cleared {approach}"
 # It was not cleared for it so far.
 # max 30
 expects = "expects {approach}"
+# The visual approach
+# max 30
+expects_visual = "expects visual {runway}"
 # Behind a heading: until it meets that line, but it is not cleared for the approach.
 # max 30
 to_localizer = "to the final of {approach}"
@@ -4639,6 +4749,9 @@ to_course = "to join {course:03d} to {fix}"
 # {radial}: a line away from {fix}
 # max 30
 to_outbound = "to join {fix} radial {radial:03d}"
+# Behind an altitude: it was told to hold there, and is not there yet. {fix}: DB502
+# max 30
+then_hold = "then hold at {fix}"
 # It is in a hold and leaves it at its next chance.
 # max 30
 leaving_hold = "then on"
@@ -4665,6 +4778,9 @@ fastest = "as fast as it can"
 # The speed it has on final
 # max 30
 final_speed = "final approach speed"
+# A controller has cleared it to land
+# max 30
+cleared_land = "cleared to land"
 # Beside its route
 # max 30
 offset_left = "{miles:.0f} NM left of its route"
@@ -4697,6 +4813,14 @@ points = "(points)"
 push_onto = "Push back onto {taxiway}, facing {heading:03d}"
 # max 60
 push = "Push back, facing {heading:03d}"
+# Over other taxiways first. {path}: their names: A B
+# max 60
+push_via = "Push back via {path} onto {taxiway}, facing {heading:03d}"
+# Tail first, and then a tug pulls it forward to where it was told to stand. {heading}: where the nose points in the end
+# max 60
+push_onto_pull = "Push back onto {taxiway}, then pull forward, facing {heading:03d}"
+# max 60
+push_via_pull = "Push back via {path} onto {taxiway}, then pull forward, facing {heading:03d}"
 # After the landing, or after the pushback. {path}: the route as it was typed
 # max 60
 then_taxi = "Then taxi {path}"
@@ -4763,6 +4887,20 @@ nose_to_nose = "Nose to nose with {callsign}. One of the two needs another way, 
 # Several aircraft wait for each other in a circle. "pass" is a command.
 nobody_can_move = "Nobody can move here: waiting for {callsign}. To taxi past: pass"
 stopped_behind = "Stopped behind {callsign}, which does not move. To taxi past: pass"
+# It was told to let another aircraft go first (giveway, follow). "res" is a command.
+first_stands = "Waiting for {callsign}, which does not move. To go on: res"
+first_gone = "Taxiing on: the aircraft that was to go first is gone."
+first_apart = "Taxiing on: {callsign} does not come this way."
+# The other one got another way, and that begins to cross right in front of it.
+first_late = "Taxiing on: it is too late to stop before the way of {callsign}."
+first_each_other = "Taxiing on before {callsign}: each waited for the other."
+# In the circuit it was to land behind another aircraft (follow). It flies on as if nobody were ahead.
+after_gone = "Not following any more: the aircraft ahead is gone."
+after_away = "Not following {callsign} any more: it does not land ahead."
+# It waits for its turn to base, and that takes long. "tb" is a command.
+after_far = "Far out on downwind behind {callsign}. To turn base now: tb"
+# Some minutes later, when nobody has said anything
+after_long = "Turning base without waiting for {callsign} any longer."
 # A helicopter has landed.
 on_the_ground = "On the ground."
 # The end of "dct". {heading}: magnetic, 090
@@ -4855,6 +4993,8 @@ none_expected = "It has no approach in its flight plan. To give it one: app RUNW
 not_cleared = "It has no approach clearance to cancel."
 # To land on a runway beside that of the approach. {runway}: 28R, {other}: 28L
 not_beside = "Runway {runway} is not beside runway {other}. To circle to it: circle {runway}"
+# {other}: 28R
+too_near_to_change = "It is too close to runway {runway} to change to runway {other}. To make it go around: ga"
 no_missed = "It has no missed approach to fly now. To make it go around: ga"
 # A route, a line of names. {words}: those that are not in the navigation data
 nothing_known = "Nothing of this route is in the navigation data: {words}"
@@ -4873,6 +5013,37 @@ after_what = "Its flight plan has no fix that this could follow."
 
 # Commands for navigation and approaches: what they answer, and why they are not obeyed. "It" is the aircraft. What stands after a
 # colon is a command to type. {fix}: DUB, {approach}: ILS 28L
+# What a pilot answers on the frequency when a controller asks ("say altitude"), as text for everybody there. Short, as pilots speak.
+[sweatbox.pilot]
+altitude = "{feet:d} feet"
+# It climbs or descends. {to}: the altitude it was given
+altitude_to = "Leaving {feet:d} feet for {to:d}"
+heading = "Heading {degrees:03d}"
+speed = "{knots:d} knots"
+to_land = "We would like to land on runway {runway}"
+to_airport = "We would like to go to {airport}"
+nothing = "Nothing special"
+
+[sweatbox.phrase]
+# Somebody has typed what a controller says ("turn left heading 250"), and it can mean two things. The words behind "Say" are what
+# FAA controllers say: they stay English, because the program understands only these. {number}: 20
+ask_turn = "Is {number} the heading, or a number of degrees? Say for example: turn left heading 020, or: turn 20 degrees left"
+ask_circle = "Is that the heading 360, or a full circle? Say for example: turn left heading 360, or: make left 360"
+# Outside the traffic circuit
+ask_270 = "Is that the heading 270, or a turn of 270 degrees? Say for example: turn left heading 270, or: turn 270 degrees left"
+ask_maintain = "Is {number} a speed or a flight level? Say: maintain {knots} knots, or: maintain flight level {level}"
+ask_option = "Which one does the pilot do? Say: cleared touch and go, cleared stop and go, cleared low approach, or: make full stop"
+# "cross 5 miles north of DUB at 5000": the side of the fix is no part of the command. {words}: "cross 5 miles before DUB at 5000"
+ask_side = "An aircraft can cross so many miles before a fix on its way, but not at a side of the fix. Say for example: {words}"
+# "direct DUB, then turn left heading 090". {commands}: "dct DUB; at DUB tl 090"
+ask_later = "These are two instructions, one after the other. Type them like this: {commands}"
+# {words}: what was typed: "turn left heading 200 direct DUB"
+ask_two = "These do not go together: \"{words}\". Say only what counts now."
+# Behind "at DUB" or "in 30"
+ask_one = "Only one instruction can wait. Give each one a line of its own."
+# {words}: the part of the line that is not clear
+part = "It is not clear what \"{words}\" means, so nothing of that line was done."
+
 [sweatbox.navcmd]
 # Something is left at the end of the line. {word}: that, {example}: a whole command: int dub 280
 too_much = "It is not clear what \"{word}\" means here. For example: {example}"
@@ -4881,6 +5052,9 @@ missing = "Write: {command} {parameters}. For example: {example}"
 # Three figures can be feet or a flight level (hundreds of feet). {level}: 120
 taken_level = "Taken as flight level {level:d}."
 taken_feet = "Taken as {feet:d} ft. For the flight level: fl{level:d}"
+# "Climb and maintain 4000" to an aircraft that is above that, and the reverse. {altitude}: where it is now
+it_descends = "It is at {altitude:d} ft, so it descends."
+it_climbs = "It is at {altitude:d} ft, so it climbs."
 
 # A route without a departure, or with one that is not for the runway. {departure}, {filed}: names of departures: LUMIX1A
 sid_chosen = "It follows the departure {departure}, which leads to {fix}."
@@ -4896,6 +5070,15 @@ filed_but = "Filed, but it flies on as before. {why}"
 filed_flown = "It flies the new route now, from {fix}."
 # fp on the ground
 filed_ground = "It will fly the new route."
+# fp on the ground with a route that is only the airport of departure: DCT EIDW
+filed_no_way = "Filed. The route has no fix, so after take-off it flies on for your vectors. To bring it back then: return"
+# rte, then, dct, app or expect gave it another destination. {airport}: EGLL
+destination = "Its destination is {airport} now."
+# That is the airport of the session: it comes back. Without an approach, and when it expects one already
+destination_home = "Its destination is {airport} now. To clear it for an approach: app RUNWAY"
+destination_app = "Its destination is {airport} now."
+# dct to the airport of the session: it does not fly over it and away again
+direct_home = "It flies to {airport} and holds over it. To clear it for an approach: app RUNWAY"
 # asfiled without a route
 nothing_filed = "It has filed no route that the navigation data knows. To give it one: rte ROUTE, or fp"
 # After dct to a fix that is not on its route: {fix} is where it is on the route again.
@@ -4908,6 +5091,26 @@ only = "Nothing after that: from {fix} it flies on, on the same heading."
 on_course_fix = "From {place} it cannot go on along its route. Use a fix instead: dct DUB on course"
 route_filed = "It does not fly by its flight plan. Filed: {route}"
 route = "From here on: {route}"
+
+# return: it comes back to the airport of the session. {fix}: where the approach begins, {approach}: ILS 28L
+return_app = "It flies to {fix} for {approach} and holds there at {altitude:d} ft. To clear it: app"
+# The same when no approach is known. {airport}: EIDW
+return_over = "It flies back to {airport} and holds over it at {altitude:d} ft. To clear it to land: app {runway}"
+# For an aircraft that flies by sight. The downwind is part of the traffic pattern.
+return_left = "It flies to the left downwind of runway {runway} and lands there. For the other side: erd {runway}"
+return_right = "It flies to the right downwind of runway {runway} and lands there. For the other side: eld {runway}"
+# During the take-off. After it comes the line that says when: At 640 ft: return
+return_first = "It takes off first and then comes back. To stop it on the runway instead: ctoc"
+return_first_fast = "It is too fast to stop, so it takes off first and then comes back."
+# It is on the ground
+return_not_yet = "It has not begun its take-off yet. To cancel its clearance: ctoc"
+return_ground = "It is on the ground. This command brings back an aircraft that has taken off."
+# It is coming down to this airport anyway
+return_lands = "It is in the pattern of runway {runway} already and lands there."
+return_final = "It is on final for runway {runway} already. To make it go around first: ga"
+return_cleared = "It is cleared for {approach} here already. To cancel that: capp"
+# It was to return as soon as it is high enough after the take-off, and now it is told to fly somewhere else
+return_off = "So it does not come back to the airport by itself. To bring it back: return"
 
 # sid, star and rwy. {example}: a whole command: fp a320 340 eidw nevri ul975 lifff egll
 no_departure = "It has no departure airport. To give it one, file a flight plan. For example: {example}"
@@ -4929,8 +5132,22 @@ more_procedures = { one = "And {count:u} more. To see fewer, add a runway: procs
 
 # Which approach it flies, and from where. {fix}: where the approach begins for it
 app_vectors = "{approach}: it keeps its heading until it meets the final."
+# {name}: I28L
+app_leads_away = "{approach}: its heading does not lead to the final. Give it one that does, or let it find its own way: app {name}"
 app_from = "{approach}: it begins at {fix}."
 app_expect = "It expects {approach} from {fix}. To clear it: app"
+# "Expect vectors": it is only news for the pilot, the instructor gives headings that lead to the final. {approach}: ILS 28L, {name}: I28L
+expect_vectors = "It expects vectors for {approach} and flies on as before. When it is on a heading to the final: app {name}"
+expect_visual = "It expects the visual approach to runway {runway} and flies on as before. To clear it: visual {again}"
+# It was cleared for an approach or an arrival, and that ends a speed that it was given before
+speed_over = "It is free to choose its speed again. To keep one, give it with the clearance or with \"until\"."
+# exp through 6000, but it only goes to 5000
+exp_not_through = "It does not pass {feet:.0f} ft: it goes to {to:.0f} ft. To send it there: cm {again:.0f}"
+# "descend via the LUMI2R arrival", but its flight plan has another one. {name}: what was said, {own}: what it has
+other_star = "Its arrival is {own}, not {name}. To give it that one: star {again}"
+other_sid = "Its departure is {own}, not {name}. To give it that one: sid {again}"
+not_its_star = "It has no arrival in its flight plan. To give it one: star {name}"
+not_its_sid = "It has no departure in its flight plan. To give it one: sid {name}"
 app_none = "The navigation data has no approach for runway {runway}, so it goes straight to the final."
 # {name}: what was typed behind app or expect: neither an approach nor a fix of one
 no_approach = "There is no approach or fix \"{name}\" here. To see the approaches: procs app"
@@ -10473,9 +10690,9 @@ airport = "Airport"
 # Where the airport's stands and runways come from: one of the texts below.
 source = "Taken from"
 
-# ---- where the airport comes from: small print, about 25 characters fit ----
+# ---- where the airport comes from: small print, about 25 characters fit. "Edit airport" is the name of a tab ----
 source_file = "in the scenario's file"
-source_editor = "from the tab Airport"
+source_editor = "from Edit airport"
 source_session = "from the session"
 # {name}: the airport's file on the server, as in EIDW.
 source_server = "{name}, from the server"
@@ -10517,7 +10734,8 @@ take_none = "You are not in a session with aircraft"
 
 # Opens a dialog to choose a file on this computer.
 file = "A file on this computer"
-editor = "The airport in the tab Airport"
+# "Edit airport" is the name of a tab.
+editor = "The airport in Edit airport"
 # At its right when there is no airport in that tab.
 editor_none = "no airport is open"
 session = "The airport of the session"
@@ -10597,7 +10815,7 @@ which = "Which airport is this scenario for?"
 needed_about = "Aircraft are placed on the stands (gates and parking positions) and runways of an airport. Choose it to see and move them on this map."
 # Button: opens the menu [gui.scenario.source].
 choose = "Choose airport"
-choose_hint = "From a file, the tab Airport, the session or the server"
+choose_hint = "From a file, Edit airport, the session or the server"
 
 # ---- a card after TWRTrainer's file was opened, which has only coordinates ----
 unnamed = { one = "{count:d} aircraft has only coordinates.", other = "{count:d} aircraft have only coordinates." }

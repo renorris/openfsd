@@ -3826,6 +3826,13 @@ void suite_v2srv(void)
     run_case("motd blank lines", test_motd_blank_lines);
     run_case("language choice", test_language_choice);
     run_case("node_switch", test_node_switch);
+    log_set_level(LOG_INFO);
+}
+
+/* The bridge to plaintext clients. Both wait for the clock most of their time, and can do that side by side. */
+void suite_v2srv_fsd(void)
+{
+    log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_pressure", test_fsd_pressure);
     run_case("server_words", test_server_words);

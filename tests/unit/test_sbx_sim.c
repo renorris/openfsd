@@ -278,6 +278,65 @@ static sbx_sim *busy(void)
     return s;
 }
 
+/* An airport without its file is written anew, and its surfaces have other numbers then: every runway that an aircraft keeps
+ * the number of has to be the same one afterwards. */
+static void test_save_renumbers(void)
+{
+    sbx_apt a;
+    sbx_sim *s, *t;
+    sbx_sim_config cfg;
+    uint32_t down, up;
+    const ac *c, *d;
+    const net *g, *h;
+    buf x;
+    char err[200] = "";
+    size_t i;
+    T_CASE("saved with other numbers of the runways");
+    play_airport(EIDW, &a);
+    for (i = 0; i < a.ns / 2u; i++) { /* the last first */
+        sbx_surface q = a.s[i];
+        a.s[i] = a.s[a.ns - 1u - i];
+        a.s[a.ns - 1u - i] = q;
+    }
+    s = play_start_on(&a, 5);
+    sbx_apt_free(&a);
+    up = play_add(s, "v s p 16 1 C172");
+    OK(up, "tg");
+    UNTIL(up, SBX_ST_DEPARTING, 600);
+    down = play_add(s, "v s p 10r 5 C172");
+    OK(down, "cl 10r");
+    OK(down, "lahso 34");
+    play_run(s, 1);
+    T_EQ_INT(play_at(s, down)->cleared_land, 1);
+    memset(&cfg, 0, sizeof cfg);
+    t = sbx_sim_new(&cfg);
+    saved(s, &x);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), 0);
+    T_ASSERT(t->st.n == 2u);
+    g = &s->g;
+    h = &t->g;
+    c = sim_get(s, up);
+    d = sim_get(t, up);
+    T_ASSERT(d != NULL && c->from_rw > 0 && d->from_rw > 0 && c->from_rw != d->from_rw);
+    if (d != NULL && d->from_rw > 0)
+        T_EQ_STR(rw_name(h, (d->from_rw - 1) / 2, (d->from_rw - 1) % 2), rw_name(g, (c->from_rw - 1) / 2, (c->from_rw - 1) % 2));
+    T_EQ_INT(sbx_sim_command(t, up, "fh rh", NULL, NULL), 0); /* as it was when it took off */
+    OK(up, "fh rh");
+    T_ASSERT(d != NULL && fabs(sbx_angle(c->want, d->want)) < 0.1);
+    c = sim_get(s, down);
+    d = sim_get(t, down);
+    T_ASSERT(d != NULL && c->land_rw > 0 && d->land_rw > 0);
+    if (d != NULL) {
+        T_EQ_INT(d->pub.cleared_land, 1);
+        T_EQ_STR(d->pub.status, c->pub.status);
+        T_EQ_STR(d->pub.runway, c->pub.runway);
+        T_EQ_STR(rw_name(h, d->lahso, 0), rw_name(g, c->lahso, 0));
+    }
+    buf_free(&x);
+    sbx_sim_free(t);
+    sbx_sim_free(s);
+}
+
 static void test_save(void)
 {
     sbx_sim *s = busy(), *t;
@@ -721,6 +780,7 @@ void suite_sbx_sim(void)
     test_flight();
     test_types();
     test_save();
+    test_save_renumbers();
     test_airport();
     test_drawn();
     test_same();

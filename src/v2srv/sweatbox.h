@@ -121,6 +121,7 @@ typedef struct {
     uint32_t told_ms;
     v2_sbx_route *route;     /* where it taxies, for the operators; NULL: it never did */
     uint64_t route_chg;      /* the same for that; 0: it is over */
+    uint32_t route_then;     /* the number of the way after that in it, sbx_ac.then */
     v2_sbx_fms *fms;         /* its flight plan, for the operators; NULL: it never had one */
     v2_sbx_fms_line *line;   /* and the line it flies by that */
     uint64_t fms_chg, line_chg; /* the same for those; 0: it has none */

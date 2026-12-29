@@ -54,6 +54,11 @@ typedef enum {
 enum { SBX_XPDR_STANDBY = 0, SBX_XPDR_NORMAL = 1, SBX_XPDR_IDENT = 2 };
 enum { SBX_LAND_FULL_STOP = 0, SBX_LAND_TOUCH_GO = 1, SBX_LAND_STOP_GO = 2, SBX_LAND_LOW_APP = 3 };
 
+enum { SBX_WAITS_NO = 0,
+       SBX_WAITS_BEHIND,     /* it stands behind another one, and goes on when that does */
+       SBX_WAITS_YOU,        /* nothing happens until the instructor gives an instruction */
+       SBX_WAITS_HELD        /* it stands because it was told to hold position */ };
+
 /* An aircraft as others see it. */
 typedef struct {
     uint32_t id;             /* 1.., never given again in this simulation */
@@ -81,7 +86,7 @@ typedef struct {
     sbx_status st;
     char status[64];         /* "Holding short of 27" */
     char todo[96];           /* the instruction: "Taxi to 27 via A B, hold short 33L" */
-    char runway[SBX_NAME_MAX + 1];      /* departing from or landing on, "" */
+    char runway[SBX_NAME_MAX + 1];      /* departing from or landing on, "": also the one that its approach clearance ends at */
     char hold_short[SBX_NAME_MAX + 1];  /* waiting at it now, "" */
     /* what it was told; < 0: nothing */
     double want_hdg;         /* magnetic */
@@ -96,6 +101,7 @@ typedef struct {
     uint32_t way;            /* its number, another one for each; 0: none */
     double way_ft;           /* so far along it */
     unsigned way_held;       /* bit by bit the holds that still hold it */
+    uint32_t then;           /* the way that it was told for after that, or for after its landing (sbx_sim_then): its number; 0: none */
     /* flying by a flight plan (sbx_sim_fms): */
     uint32_t fms;            /* its number, another one for each plan; 0: none */
     int fms_leg;             /* the leg it flies, an index into sbx_fms.leg; -1: not along the plan now */
@@ -108,6 +114,14 @@ typedef struct {
     /* where it leaves the runway after the landing, as it was told, until it has left it: */
     char exit[SBX_NAME_MAX + 1]; /* along that taxiway, "": it was told none */
     int exit_side;           /* to that side: -1 left, 1 right; 0: it was told none */
+    /* does it go on by itself? (waits.c) */
+    int waits;               /* SBX_WAITS_* */
+    uint32_t waits_s;        /* since then: seconds of the simulation's time; 0 with SBX_WAITS_NO */
+    char behind[SBX_CALLSIGN_MAX + 1]; /* it stands behind that one (SBX_ST_FOLLOW), or lands behind it; "" */
+    /* what a controller has said, only to be seen: it lands without the one and flies the same with the other */
+    int cleared_land;        /* 1: `cl`, and it still comes down to that runway */
+    char contact[24];        /* `contact`: who the pilot talks to now, "TOWER 118.6"; "": nobody has said */
+    uint32_t contact_khz;    /* the frequency in it, 0: none */
 } sbx_ac;
 
 /* Lines for the operators that no command asked for. */
@@ -185,6 +199,9 @@ size_t sbx_sim_due(const sbx_sim *s);    /* how many pieces of work there are no
  * refused ("Its first commands are still being carried out..."). */
 typedef void (*sbx_out_fn)(void *ctx, const char *line);
 int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx);
+/* What comes now is another transmission: an approach clearance ends a speed that was given before it, not one that is given with it.
+ * Without this call it is another one when time has passed. */
+void sbx_sim_next_line(sbx_sim *s);
 /* The time of day, UTC, seconds since midnight, for commands with a time in them (`efc 1435z`); -1: not known, and then
  * they are refused. Say it before a command. */
 void sbx_sim_set_utc(sbx_sim *s, int seconds);
@@ -239,6 +256,7 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap);
 #define SBX_WAY_POINTS 240
 typedef struct {
     uint32_t no;             /* sbx_ac.way */
+    int push;                /* 1: a pushback, all of it: what comes after `back` too it is pulled, by the tug */
     sbx_pt pt[SBX_WAY_POINTS]; /* within some feet of it, from its start to its end */
     size_t npt;
     size_t back;             /* up to this point it is pushed, tail first; 0: not at all */
@@ -248,6 +266,9 @@ typedef struct {
     double length_ft;
 } sbx_way;
 int sbx_sim_way(const sbx_sim *s, uint32_t id, sbx_way *out); /* 1, or 0: it drives along none */
+/* The one that comes after it: behind a pushback, or once it has landed and left the runway (then it begins on the runway, where the
+ * aircraft will leave it as it looks now, and may become another one). Its number is sbx_ac.then. 1, or 0: it was told none. */
+int sbx_sim_then(const sbx_sim *s, uint32_t id, sbx_way *out);
 
 /* ---- navigation data and flight plans (navdata.h) ----------------------------- */
 
@@ -318,6 +339,7 @@ typedef struct {
     struct { size_t at; char name[SBX_NAME_MAX + 1]; } hold[SBX_MAX_HOLDS + 1]; /* index into pt */
     size_t nhold;
     double length_ft;
+    double nose;             /* where the nose points at its end, true */
     char todo[96];           /* "Taxi to 28L via F B4" */
     char note[300];          /* something that whoever asked should know, "" */
 } sbx_route;

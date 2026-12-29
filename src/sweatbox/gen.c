@@ -213,6 +213,12 @@ static int has_route(const sbx_sim *s, const ac *c)
     return s->nav != NULL && c->pub.rules == 'I' && c->pub.route[0] != '\0' && strcmp(c->pub.route, "DCT GPS") != 0;
 }
 
+/* And one that says a way: an aircraft that is put somewhere in the air near its airport is there for vectors otherwise. */
+static int has_way(const sbx_sim *s, const ac *c)
+{
+    return has_route(s, c) && (fms_route_says(s, c->pub.route) || sbxt_icmp(c->pub.arr, s->apt.icao) != 0);
+}
+
 void plan_on_ground(sbx_sim *s, ac *c)
 {
     fms_answer a;
@@ -247,7 +253,7 @@ static int put_at_fix(sbx_sim *s, ac *c, const sbx_acdef *d, text_lang lang, cha
     c->pub.st = SBX_ST_FLYING;
     fly_heading(c, h, 0);
     a.err[0] = a.note[0] = a.joins[0] = '\0';
-    if (has_route(s, c) && fms_route(s, c, c->pub.route, c->pub.dep, c->pub.arr, &a) == 0) {
+    if (has_way(s, c) && fms_route(s, c, c->pub.route, c->pub.dep, c->pub.arr, &a) == 0) {
         if (a.note[0] != '\0')
             copy_str(err, cap, a.note);
         if (fms_put(s, c, d->at_name, alt, &a) == 0 && d->at_nm > 0.0) { /* before it, on the way to it */
@@ -349,7 +355,7 @@ int gen_from_def(sbx_sim *s, const sbx_acdef *d, text_lang lang, char *err, size
         c->hold_alt = alt;
         c->pub.st = SBX_ST_FLYING;
         fly_heading(c, hdg, 0);
-        if (d->at != SBX_AT_FINAL && has_route(s, c)) { /* it follows its flight plan, as far as the data knows that */
+        if (d->at != SBX_AT_FINAL && has_way(s, c)) { /* it follows its flight plan, as far as the data knows that */
             fms_answer a;
             a.err[0] = a.note[0] = a.joins[0] = '\0';
             if (fms_file(s, c, c->pub.route, c->pub.dep, c->pub.arr, &a) >= 0 && err[0] == '\0')
@@ -1434,6 +1440,7 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
         looked += NAV_WORK_MAX - s->looks;
         waitdef_drop(q);
     }
+    sim_waits(s);
     return added;
 }
 

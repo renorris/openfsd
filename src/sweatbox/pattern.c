@@ -163,6 +163,32 @@ static double to_go(const ac *c, const rwview *rv, int leg, pose at)
     }
 }
 
+double pattern_to_go(const ac *c, const rwview *rv)
+{
+    double sg = c->pub.traffic >= 0 ? 1.0 : -1.0, lead = turn_lead_ft(c, c->pub.gs_kt, TURN_PART), u, w, d = 0.0;
+    double u_cross = c->u_cross, w_down = c->w_down, u_base = c->u_base, cut = (2.0 - PI / 2.0) * turn_radius_air(c, c->t->base_kt, TURN_PART);
+    pose at;
+    at.p = c->p;
+    at.h = c->pub.hdg;
+    if (c->nav == NAV_PATH) {
+        at = dubins_at(&c->path, c->path.total);
+        d = fmax(0.0, c->path.total - c->path_s);
+    }
+    if (c->leg != SBX_ST_UPWIND && c->leg != SBX_ST_CROSSWIND && c->leg != SBX_ST_DOWNWIND)
+        return d + to_go(c, rv, c->leg, at);
+    u = rw_u(rv, at.p);
+    w = sg * rw_w(rv, at.p);
+    if (c->leg == SBX_ST_DOWNWIND) {
+        u_base = fmin(u_base, u - lead);
+        d += u - u_base;
+    } else {
+        w_down = c->leg == SBX_ST_CROSSWIND ? fmax(w_down, w + lead) : w_down;
+        u_cross = c->leg == SBX_ST_UPWIND ? fmax(u_cross, u + lead) : u_cross;
+        d += (c->leg == SBX_ST_UPWIND ? u_cross - u + w_down - cut : w_down - w) + u_cross - u_base - cut;
+    }
+    return d + w_down + rv->thr - u_base - 2.0 * cut;
+}
+
 static int next_leg(int leg)
 {
     switch (leg) {
@@ -422,6 +448,7 @@ void pattern_path(sbx_sim *s, ac *c, want *w)
         w->kt = c->hold_kt > 0.0 && nm > 4.0 ? c->hold_kt : fmin(final_speed(c, nm), fmax(c->pub.gs_kt, c->t->downwind_kt));
         if (c->leg == SBX_ST_BASE)
             w->kt = fmin(w->kt, fmax(c->t->base_kt, c->t->base_kt + (nm - 4.0) * 15.0));
+        w->kt = follow_kt(c, w->kt, fmax(c->t->base_kt, c->hold_kt));
         glide(s, c, &rv, dtg, w);
         if (c->pub.alt_ft < sim_field(s) + LOW_FT && glide_ft(dtg, 0.0) > LOW_FT) /* told so over the runway: not all the way at that height */
             w->vs = vs_for_alt(c, sim_field(s) + LOW_FT);
@@ -447,6 +474,7 @@ void pattern_climb_out(sbx_sim *s, ac *c)
         c->pub.st = SBX_ST_DEPARTING;
         return;
     }
+    c->from_rw = 1 + 2 * rv.surf + rv.end;
     if (fms_airborne(s, c)) {
         c->dep_alt = -1.0;
         return;
@@ -478,6 +506,7 @@ void pattern_go_around(sbx_sim *s, ac *c, int why)
     pattern_geometry(s, c);
     go_leg(c, SBX_ST_UPWIND);
     c->going_around = 1;
+    follow_no_more(c);
     switch (why) {
     case AROUND_NOT_LINED_UP: sim_report(s, c, "%s", TL(l, sweatbox_report_around_not_lined_up)); break;
     case AROUND_TOO_HIGH: sim_report(s, c, "%s", TL(l, sweatbox_report_around_too_high)); break;
@@ -500,6 +529,13 @@ static void turn_now(ac *c, const rwview *rv)
         c->w_down = sg * rw_w(rv, c->p) + lead;
     else if (c->leg == SBX_ST_DOWNWIND)
         c->u_base = rw_u(rv, c->p) - lead;
+}
+
+void pattern_base_here(ac *c, const rwview *rv)
+{
+    double lead = turn_lead_ft(c, c->pub.gs_kt, TURN_PART);
+    if (c->nav == NAV_LEG && c->leg == SBX_ST_DOWNWIND && !c->extend)
+        c->u_base = fmin(c->u_base, rw_u(rv, c->p) + (c->want_270 ? lead : -lead));
 }
 
 void pattern_resize(sbx_sim *s, ac *c)
@@ -589,6 +625,7 @@ static void final_step(sbx_sim *s, ac *c, const rwview *rv, want *w)
         w->bank = fly_line(c, at, rv->course);
     near_ft = v * 6.0;
     w->kt = final_speed(c, fmax(nm, 0.0));
+    w->kt = follow_kt(c, w->kt, nm > SLOW_NM(c) ? c->t->base_kt : c->t->final_kt);
     if (c->hold_kt > 0.0 && nm > SLOW_NM(c))
         w->kt = c->hold_kt;
     if (c->pub.bank > 5.0 || c->pub.bank < -5.0)
@@ -673,6 +710,7 @@ void pattern_step(sbx_sim *s, ac *c, want *w)
     pose me;
     double course, left, lead, agl = c->pub.alt_ft - sim_field(s), u;
     double sg = c->pub.traffic >= 0 ? 1.0 : -1.0;
+    int behind = c->after != 0 && !c->after_turns && c->leg == SBX_ST_DOWNWIND; /* it cannot turn base yet */
     if (ground_rolling_view(s, c, &rv) != 0) {
         pattern_leave(c);
         fly_free(c);
@@ -728,11 +766,12 @@ void pattern_step(sbx_sim *s, ac *c, want *w)
     case SBX_ST_FINAL: w->kt = fmax(c->t->final_kt, final_speed(c, (rv.thr - u) / NM_FT)); break;
     default: w->kt = c->t->downwind_kt; break;
     }
+    w->kt = follow_kt(c, w->kt, c->leg == SBX_ST_FINAL ? c->t->final_kt : c->t->base_kt);
     if (c->hold_kt > 0.0)
         w->kt = told_kt(c, &rv, me, w->kt);
     /* height */
     w->vs = vs_for_alt(c, c->hold_alt);
-    if ((c->leg == SBX_ST_DOWNWIND && u < rv.thr && !c->extend) || c->leg == SBX_ST_BASE || c->leg == SBX_ST_FINAL) {
+    if ((c->leg == SBX_ST_DOWNWIND && u < rv.thr && !c->extend && !behind) || c->leg == SBX_ST_BASE || c->leg == SBX_ST_FINAL) {
         want g = *w;
         glide(s, c, &rv, to_go(c, &rv, c->leg, me), &g);
         w->vs = c->leg == SBX_ST_DOWNWIND ? fmin(w->vs, g.vs) : g.vs;
@@ -763,7 +802,7 @@ void pattern_step(sbx_sim *s, ac *c, want *w)
     lead = turn_lead_ft(c, c->pub.gs_kt, TURN_PART);
     if (c->turn_now)
         turn_now(c, &rv);
-    else if (c->extend)
+    else if (c->extend || behind)
         return;
     if (c->want_270 ? left <= -lead : (c->turn_now || left <= lead)) {
         int now = c->want_270 && left <= -lead;

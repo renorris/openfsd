@@ -99,7 +99,7 @@ static void test_no_data(void)
 {
     static const char *const need[] = {
         "rte kugan banor", "then kugan", "via x7 banor", "rejoin", "int dub 280", "radial dub 100 out", "offset r 5", "arc dub 12 l",
-        "depart dub 180", "skipfix dub", "sid lumi1a", "star lumi2r", "rwy 28l", "cvia", "dvia 3000", "cfix dub 5000", "xalt", "xspd",
+        "depart dub 180", "skipfix dub", "sid lumi1a", "star lumi2r", "rwy 28l", "cvia", "dvia 3000", "cfix dub 5000", "xalt", "xspd dub",
         "hfix dub", "fix dub", "at dub fh 120", "report dub", "app ils28l", "app rnav z 28l", "app 28l from dub",
         "expect 28l", "ptac 250 3000 28l", "loc 28l", "circle 34", "sidestep 28r", "procs", "chart ils28l"};
     sbx_sim *s = world_with(1, 0);
@@ -343,6 +343,10 @@ static void test_rejoin(void)
     OK(id, "ron");
     OK(id, "lnav");
     NO(id, "rejoin nowhere", "");
+    T_CASE("return: back to the airport (more of it in test_sbx_return.c)");
+    OK(id, "return 28l");
+    OK(id, "rtb");
+    NO(id, "return nowhere", "");
     sbx_sim_free(s);
     s = world(8);
     id = play_add(s, "i l j -90 60 9000 B738");
@@ -963,9 +967,11 @@ static void test_holds(void)
     int i;
     T_CASE("hfix: as published; efc and xhold leave it");
     OK(id, "hfix kugan");
+    T_ASSERT(strstr(play_at(s, id)->todo, play_text(TE(sweatbox_remark_then_hold), "KUGAN")) != NULL); /* it says so until it is there */
     for (i = 0; i < 5 * 2400 && play_at(s, id)->lnav != LNAV_HOLD; i++)
         play_step(s);
     T_EQ_INT((int)play_at(s, id)->lnav, LNAV_HOLD);
+    T_ASSERT(strstr(play_at(s, id)->todo, play_text(TE(sweatbox_remark_then_hold), "KUGAN")) == NULL);
     T_ASSERT(play_like(play_at(s, id)->status, TE(sweatbox_status_holding_left)) ||
              play_like(play_at(s, id)->status, TE(sweatbox_status_holding_right)));
     for (i = 0; i < 5 * 600; i++) {
@@ -1443,7 +1449,8 @@ static void test_parameters(void)
 
 /* More words than a command has room for, whatever they are: nothing is read or written that is not there. The
  * sanitizers (make asan) are the judges. */
-static void test_many_words(void)
+/* Every `of`th command, from `part` on: together they are all. */
+static void test_many_words(size_t part, size_t of)
 {
     static const char *const filler[] = {"at", "to", "the", "of", "and", "heading", "approach", "runway", "in", "1", "kugan", "x7"};
     static const char *const tail[] = {"", " north of", " north of kugan", " circle", " kugan", " 5 nm", " 5000 ft", " 28l", " from", " fl"};
@@ -1455,7 +1462,7 @@ static void test_many_words(void)
     sbx_sim_set_paused(s, 1);
     for (c = 0; c < sbx_cmd_count(); c++) {
         const sbx_cmd *d = sbx_cmd_at(c);
-        if (!(d->flags & SBX_C_AIRCRAFT) || (d->flags & SBX_C_DESK) || strcmp(d->name, "del") == 0)
+        if (!(d->flags & SBX_C_AIRCRAFT) || (d->flags & SBX_C_DESK) || strcmp(d->name, "del") == 0 || c % of != part)
             continue;
         for (f = 0; f < sizeof filler / sizeof filler[0]; f++)
             for (t = 0; t < sizeof tail / sizeof tail[0]; t++)
@@ -1504,5 +1511,10 @@ void suite_sbx_nav_cmd(void)
     test_parameters();
     T_CASE("every command for navigation, by every name");
     play_none_forgotten(1);
-    test_many_words(); /* the last: it does some that the check above has to find in the tests before it */
 }
+
+/* By themselves, because they take longer than all of the others: what they say must not count for "every command, by every name"
+ * there. In three parts, which can run side by side. */
+void suite_sbx_words1(void) { test_many_words(0, 3); }
+void suite_sbx_words2(void) { test_many_words(1, 3); }
+void suite_sbx_words3(void) { test_many_words(2, 3); }

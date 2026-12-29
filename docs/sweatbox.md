@@ -100,8 +100,10 @@ group, and `help COMMAND` explains one with an example.
 - Every line written as text is answered: with what the aircraft does now (`Departing, heading 180, 680 ft. Climb to 6000 ft`),
   or how long the session has run. A word that is no command leads to the right one: `There is no command "status".
   For one aircraft: info`.
+- You can also type what a controller says: `EIN123, turn left heading 200, descend and maintain 4000`. When it can mean two things,
+  you are asked. [What it understands](sweatbox-commands.md#in-the-words-of-a-controller).
 - Headings are magnetic, altitudes are feet, speeds are knots.
-- `say 118.600 TEXT` is the pilot's voice in text. Without a frequency it goes out where a controller last called this aircraft by its
+- `say 118.600 TEXT` is the pilot's voice in text. Without a frequency it goes out on the one of `contact tower 118.6`, or where a controller last called this aircraft by its
   callsign in text, else on the frequency of the only controller within 60 nautical miles. If neither tells, you are asked.
 - Commands of TWRTrainer mean the same here.
 
@@ -111,10 +113,10 @@ group, and `help COMMAND` explains one with an example.
 | `ground` | `push F 280` (back from the stand), `taxi F B4 28L hs 34` (hold short of 34), `hold`, `res`, `cross 34`, `pass`, `tspd 15` (this one taxies at 15 kt at most) |
 | `takeoff` | `pos`, `cto 280`, `ctomlt` (left closed traffic), `ctoc` |
 | `air` | `fh 120`, `cm 14000`, `spd 210`, `dct 28r` |
-| `navigation` | `dct dub`, `on course`, `rte dub x7 banor`, `star banor2r 28l`, `dvia`, `hfix dub 280 l`, `at dub fh 120`: by [fixes and procedures](sweatbox-commands.md#navigation) |
+| `navigation` | `dct dub`, `on course`, `return 28l` (back to this airport), `rte dub x7 banor`, `star banor2r 28l`, `dvia`, `hfix dub 280 l`, `at dub fh 120`: by [fixes and procedures](sweatbox-commands.md#navigation) |
 | `approaches` | `app ils28l`, `expect 28l`, `ptac 250 3000 28l`, `circle 34`, `missed` |
-| `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `lahso 34`, `exit e6` (leave the runway at E6) |
-| `radio` | `sq 3401`, `id`, `say 118.600 ready for departure` |
+| `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `cl 28l`, `lahso 34`, `exit e6` (leave the runway at E6) |
+| `radio` | `sq 3401`, `id`, `contact tower 118.6`, `say 118.600 ready for departure` |
 | `plan` | `fp`, `vp`, `remarks`, `rename` |
 | `simulation` | `p`, `un`, `in 30 cto`, `back 60`, `skip 120`, `autodel off`, `taxispeed 15` (nobody taxies faster) |
 | `session` | `list`, `info`, `stands free`, `sessions`, `join 2`, `allow EIDW_I_GND`, `who` |
@@ -123,7 +125,7 @@ group, and `help COMMAND` explains one with an example.
 With navigation data an aircraft follows its whole flight plan by itself. A heading, a hold or the traffic circuit interrupts
 the plan, and it does not forget it: `on course` or `resume own navigation` sends it back, always ahead of where it is. `dct lumix` leads
 to LUMIX and from there on along the route, also when LUMIX is not on it. `cleared as filed` gives everything back to the pilot, altitudes and
-speeds too. [Follow the flight plan, and back onto it](sweatbox-commands.md#follow-the-flight-plan-and-back-onto-it) has the
+speeds too. `return` brings an aircraft back to this airport, wherever it is on its way to. [Follow the flight plan, and back onto it](sweatbox-commands.md#follow-the-flight-plan-and-back-onto-it) has the
 rest.
 
 `back 60` is worth knowing: it takes the whole session a minute back (15 at most) and pauses, so that a student can try

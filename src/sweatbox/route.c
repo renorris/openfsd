@@ -48,6 +48,7 @@
 #define STRAIGHT_ON 300.0     /* so far it goes on beyond the end of a taxiway, or where that turns away */
 #define GRASS_COST 20000.0    /* off a runway straight to a stand, where taxiways lead there too */
 #define FULL_COST 3.0         /* a foot of the departure runway that is not used */
+#define PUSH_LOOK 3000.0      /* so much further than the nearest taxiway it looks for a place to push it to */
 #define BEYOND 6000.0         /* it looks so much further than the first place where the next taxiway begins */
 
 /* ---- the words -------------------------------------------------------------- */
@@ -155,11 +156,13 @@ static int find_step(const net *g, const char *w, int hold, rstep *st, text_lang
     return -1;
 }
 
-int route_words(const net *g, const char *path, rwords *out, text_lang lang, char *err, size_t cap)
+/* hold: what it holds short of begins at once. */
+static int read_words(const net *g, const char *path, int hold, rwords *out, text_lang lang, char *err, size_t cap)
 {
     char w[WORD_MAX + 1u];
-    int hold = 0, rc;
+    int rc;
     out->n = out->nhs = 0;
+    out->nose = -1.0;
     while ((rc = path_word(&path, w)) != 0) {
         rstep st;
         if (rc < 0) {
@@ -202,16 +205,182 @@ int route_words(const net *g, const char *path, rwords *out, text_lang lang, cha
         }
         out->st[out->n++] = st;
     }
+    out->asked = out->nhs;
+    return 0;
+}
+
+int route_words(const net *g, const char *path, rwords *out, text_lang lang, char *err, size_t cap)
+{
+    if (read_words(g, path, 0, out, lang, err, cap) != 0)
+        return -1;
     if (out->n == 0) {
         copy_str(err, cap, TL(lang, sweatbox_route_nothing));
         return -1;
     }
-    out->asked = out->nhs;
     if (out->st[out->n - 1].kind == SBX_RUNWAY && out->nhs == SBX_MAX_HOLDS) {
         text_snprintf(err, cap, TL(lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
         return -1;
     }
     return 0;
+}
+
+int route_holds(const net *g, const char *names, rwords *out, text_lang lang, char *err, size_t cap)
+{
+    return read_words(g, names, 1, out, lang, err, cap);
+}
+
+/* ---- the words of a pushback -------------------------------------------------- */
+
+/* "push onto b, tail north": words that people say, and that mean nothing here. A taxiway of that name comes first. */
+static int says_nothing(const char *w)
+{
+    static const char *const WORDS[] = {"BACK", "ONTO", "ON", "INTO", "TO", "VIA", "THEN", "AND", "THE", "OUT", "TAXIWAY"};
+    size_t i;
+    for (i = 0; i < sizeof WORDS / sizeof WORDS[0]; i++)
+        if (strcmp(w, WORDS[i]) == 0)
+            return 1;
+    return 0;
+}
+
+/* A direction as people say it: on the map, true. Or a heading, magnetic. The word after it may belong to it: NORTH EAST. */
+static int direction(const net *g, const char **path, double *h)
+{
+    static const struct { const char *is, *word; double h; } DIR[] = {
+        {"N", "NORTH", 0.0}, {"NE", "NORTHEAST", 45.0}, {"E", "EAST", 90.0}, {"SE", "SOUTHEAST", 135.0},
+        {"S", "SOUTH", 180.0}, {"SW", "SOUTHWEST", 225.0}, {"W", "WEST", 270.0}, {"NW", "NORTHWEST", 315.0}};
+    char w[WORD_MAX + 1u], two[2u * WORD_MAX + 1u], *q, *d;
+    const char *after;
+    int rc, v;
+    size_t i;
+    do {
+        rc = path_word(path, w);
+    } while (rc == 1 && (strcmp(w, "TO") == 0 || strcmp(w, "TOWARDS") == 0 || strcmp(w, "THE") == 0 || strcmp(w, "HEADING") == 0));
+    if (rc != 1)
+        return -1;
+    if (slice_to_int(slice_cstr(w), 0, 360, &v) == 0) {
+        *h = sbx_norm360(v - g->apt->magvar);
+        return 0;
+    }
+    for (q = d = w; *q != '\0'; q++) /* NORTH-EAST */
+        if (*q != '-')
+            *d++ = *q;
+    *d = '\0';
+    after = *path;
+    if ((strcmp(w, "NORTH") == 0 || strcmp(w, "SOUTH") == 0) && path_word(&after, two) == 1 &&
+        (strcmp(two, "EAST") == 0 || strcmp(two, "WEST") == 0)) {
+        copy_str(w + 5, sizeof w - 5u, two);
+        *path = after;
+    }
+    for (i = 0; i < sizeof DIR / sizeof DIR[0]; i++)
+        if (strcmp(w, DIR[i].is) == 0 || strcmp(w, DIR[i].word) == 0) {
+            *h = DIR[i].h;
+            return 0;
+        }
+    return -1;
+}
+
+/* Where two taxiways meet, nearest to p. */
+static int meeting(const net *g, int a, int b, xy p, xy *at)
+{
+    size_t f, i, e;
+    double best = FAR;
+    for (f = 0; f < g->apt->ns; f++)
+        for (i = g->first[f]; g->head[f] == a && i < g->first[f + 1]; i++)
+            for (e = g->lat[i]; e < g->lat[i + 1]; e++)
+                if (g->head[g->surf[g->link[e].to]] == b && sbx_xy_dist(p, g->p[i]) < best) {
+                    best = sbx_xy_dist(p, g->p[i]);
+                    *at = g->p[i];
+                }
+    return best < FAR;
+}
+
+/* push A B facing east; push onto B, tail north; push B 270; push B 53.4213/-6.2701 pull forward abeam 23 */
+int push_words(const net *g, const char *path, pushwords *out, text_lang lang, char *err, size_t cap)
+{
+    char w[WORD_MAX + 1u];
+    rwords *k = &out->back;
+    int rc, abeam = 0, i, v;
+    memset(out, 0, sizeof *out);
+    out->back.nose = out->fwd.nose = -1.0;
+    while ((rc = path_word(&path, w)) != 0) {
+        rstep st;
+        if (rc < 0)
+            goto how;
+        i = abeam ? -1 : sbx_apt_find(g->apt, SBX_TAXIWAY, w, NULL);
+        if (i < 0 && strcmp(w, "HS") == 0)
+            goto how; /* it is told to stand somewhere, never to wait on its way */
+        if (i < 0 && !abeam && (strcmp(w, "FACING") == 0 || strcmp(w, "FACE") == 0 || strcmp(w, "NOSE") == 0 || strcmp(w, "TAIL") == 0)) {
+            int tail = strcmp(w, "TAIL") == 0;
+            if (out->back.nose >= 0.0 || direction(g, &path, &out->back.nose) != 0) {
+                copy_str(err, cap, TL(lang, sweatbox_route_push_facing));
+                return -1;
+            }
+            out->back.nose = sbx_norm360(out->back.nose + (tail ? 180.0 : 0.0));
+            continue;
+        }
+        if (i < 0 && !abeam && strcmp(w, "PULL") == 0 && k == &out->back) {
+            const char *after = path;
+            k = &out->fwd;
+            while (path_word(&after, w) == 1 && (strcmp(w, "FORWARD") == 0 || strcmp(w, "UP") == 0 || strcmp(w, "IT") == 0))
+                path = after;
+            continue;
+        }
+        if (i < 0 && !abeam && (strcmp(w, "ABEAM") == 0 || strcmp(w, "BESIDE") == 0)) {
+            abeam = 1;
+            continue;
+        }
+        if (i < 0 && says_nothing(w))
+            continue;
+        if (i < 0 && !abeam && k == &out->back && k->nose < 0.0 && slice_to_int(slice_cstr(w), 0, 360, &v) == 0) {
+            k->nose = sbx_norm360(v - g->apt->magvar);
+            continue;
+        }
+        memset(&st, 0, sizeof st);
+        if (abeam && w[0] != '@' && (st.surf = sbx_apt_find(g->apt, SBX_PARKING, w, NULL)) >= 0 && g->apt->s[st.surf].npt > 0) {
+            st.kind = SBX_PARKING;
+            copy_str(st.name, sizeof st.name, w);
+        } else if (w[0] == '@' || strchr(w, '/') != NULL || i >= 0 || abeam || runway_name(w) || (w[0] >= 'A' && w[0] <= 'Z')) {
+            if (find_step(g, w, 0, &st, lang, err, cap) != 0)
+                return -1;
+        } else
+            goto how;
+        if (st.kind == SBX_RUNWAY) {
+            text_snprintf(err, cap, TL(lang, sweatbox_route_push_runway), st.name);
+            return -1;
+        }
+        if (k->n > 0 && k->st[k->n - 1u].kind == SBX_PARKING) {
+            copy_str(err, cap, TL(lang, sweatbox_route_stand_last));
+            return -1;
+        }
+        if (abeam && st.kind == SBX_TAXIWAY) { /* where that one meets the one it is on */
+            const rwords *on = k->n > 0 ? k : &out->back;
+            for (i = (int)on->n - 1; i >= 0 && on->st[i].kind != SBX_TAXIWAY; i--) {}
+            if (i < 0)
+                goto how;
+            if (!meeting(g, on->st[i].surf, st.surf, g->p[g->first[st.surf]], &st.at)) {
+                text_snprintf(err, cap, TL(lang, sweatbox_route_no_crossing), on->st[i].name, st.name);
+                return -1;
+            }
+            st.kind = STEP_POINT;
+            st.surf = -1;
+        }
+        abeam = 0;
+        if (k->n == SBX_TAXI_MAX_STEPS) {
+            text_snprintf(err, cap, TL(lang, sweatbox_route_too_many_steps), SBX_TAXI_MAX_STEPS);
+            return -1;
+        }
+        if (k->n > 0 && st.surf >= 0 && k->st[k->n - 1u].surf == st.surf) {
+            text_snprintf(err, cap, TL(lang, sweatbox_route_twice), st.name);
+            return -1;
+        }
+        k->st[k->n++] = st;
+    }
+    if (abeam || (k == &out->fwd && k->n == 0))
+        goto how;
+    return 0;
+how:
+    copy_str(err, cap, TL(lang, sweatbox_route_push_how));
+    return -1;
 }
 
 /* ---- corners ---------------------------------------------------------------- */
@@ -318,7 +487,7 @@ typedef struct {
     heap h;
     layer *l;
     unsigned nl, room;
-    foot seed[FEET_MAX + 2u];
+    foot seed[2u * FEET_MAX + 2u];
     unsigned nseed;
     foot goal[FEET_MAX + 2u];
     unsigned ngoal;
@@ -328,6 +497,7 @@ typedef struct {
     uint32_t end;             /* a place in it */
     int end_goal;             /* the number of the goal, or -1 */
     double best;
+    corners on;               /* a pushback: from the end on, past the junction */
 } search;
 
 /* Counts n more things looked at: 1 when that is enough. */
@@ -459,6 +629,7 @@ static void search_free(search *s)
     free(s->h.e);
     free(s->in);
     free(s->over);
+    free(s->on.v);
     memset(s, 0, sizeof *s);
 }
 
@@ -659,6 +830,8 @@ static void spread(search *s, unsigned k, const layer *next, int goals)
         }
         if (t.d > enough || (goals && t.d - s->longest > s->best))
             break;
+        if (l->any && next == NULL && !goals && enough >= FAR)
+            enough = t.d + PUSH_LOOK; /* a pushback to the next best place */
         p = point_of(l, t.i);
         f = g->surf[p];
         if (spent(s->work, 12u + g->lat[p + 1] - g->lat[p])) /* most of the time goes into the heap */
@@ -909,6 +1082,7 @@ typedef struct {
     int surf;                 /* on, or -1 */
     int know_h;               /* it comes that way, and would have to turn round */
     double stand;             /* the heading of the stand it is on, if it is a large aircraft: else -1 */
+    double line;              /* it is pushed back from beside the taxiways: its heading, and that line leads out. Else -1 */
     double round;             /* what it costs to turn round where it is: a large aircraft cannot do that on a taxiway */
 } begin;
 
@@ -920,6 +1094,8 @@ static void plant(search *s, layer *l, const foot *f, const begin *b)
     for (k = 0; k < 2; k++) {
         uint32_t p = f->a + k;
         double ft = sbx_xy_dist(f->q, g->p[p]), extra = f->cost, h = xy_bearing(g->p[f->a + 1u - k], g->p[p]);
+        if (b->line >= 0.0)
+            extra += f->turn[k ? BACK : FORTH]; /* the same as coming in the other way */
         if (s->rolling && g->surf[p] == s->rv.surf && rw_u(&s->rv, g->p[p]) < s->umin - 1.0)
             continue;
         if (b->know_h && ft > 1.0 && fabs(sbx_angle(b->h, h)) > 100.0)
@@ -948,6 +1124,8 @@ static int do_meet(const net *g, int a, int b, long *work)
     }
     return 0;
 }
+
+int route_meet(const net *g, int a, int b, long *work) { return do_meet(g, a, b, work); }
 
 /* Does the way over the last layer to that place meet something to hold short of? */
 static int passes_hold(const search *s, const layer *l, uint32_t i, const rwords *w)
@@ -1005,6 +1183,200 @@ static void last_end(search *s, const rwords *w)
         }
 }
 
+double push_past(const sbx_type *t, double turn)
+{
+    return PUSH_TURN * turn_radius_ft(t) * tan(fmin(fabs(turn), 130.0) * 0.5 * RAD) + 0.5 * t->length_ft + 20.0;
+}
+
+double route_on(const net *g, int head, xy p, double h, double ft, corners *c, long *work)
+{
+    const double STEP = 20.0;
+    foot f = nearest_foot(g, head, -1, p, work);
+    uint32_t at;
+    double got = 0.0, from[8];
+    int dir, hops;
+    size_t i;
+    if (f.off >= FAR)
+        return 0.0;
+    for (i = 0; i < g->nrw && i < 8u; i++)
+        from[i] = seg_dist(p, g->rw[i].a, g->rw[i].b, NULL);
+    dir = fabs(sbx_angle(g->dir[f.a], h)) <= 90.0 ? 1 : -1;
+    at = f.a + (dir > 0 ? 1u : 0u);
+    p = f.q;
+    for (hops = 0; hops < 400 && !spent(work, 8u); hops++) {
+        int s = g->surf[at];
+        double left = sbx_xy_dist(p, g->p[at]), to = left > 0.5 ? xy_bearing(p, g->p[at]) : h;
+        while (left > 0.5) {
+            double go = fmin(fmin(left, STEP), ft - got);
+            xy q = xy_go(p, to, go);
+            for (i = 0; i < g->nrw && i < 8u; i++) {
+                double d = seg_dist(q, g->rw[i].a, g->rw[i].b, NULL);
+                if (d < HOLD_RUNWAY_FT && d < from[i] - 1.0)
+                    break;
+            }
+            if (i < g->nrw && i < 8u) { /* a runway: no further */
+                corner_add(c, p, s);
+                return got;
+            }
+            (void)spent(work, 1u + g->nrw);
+            p = q;
+            got += go;
+            left -= go;
+            if (got >= ft - 0.1) {
+                corner_add(c, p, s);
+                return got;
+            }
+        }
+        p = g->p[at];
+        corner_add(c, p, s);
+        h = to;
+        if (dir > 0 ? at + 1u < g->first[s + 1] : at > g->first[s]) {
+            at = dir > 0 ? at + 1u : at - 1u;
+        } else { /* it ends: on along what leads straight on */
+            double best = 40.0;
+            uint32_t next = NONE;
+            size_t e;
+            for (e = g->lat[at]; e < g->lat[at + 1u]; e++) {
+                uint32_t q = g->link[e].to;
+                int o = g->surf[q], k;
+                if (g->apt->s[o].kind != SBX_TAXIWAY)
+                    continue;
+                for (k = 0; k < 2; k++) {
+                    double a;
+                    if (k ? q + 1u >= g->first[o + 1] : q <= g->first[o])
+                        continue;
+                    a = fabs(sbx_angle(h, k ? g->dir[q] : g->dir[q - 1u] + 180.0)) + (g->head[o] == head ? 0.0 : 5.0);
+                    if (a < best) {
+                        best = a;
+                        next = k ? q + 1u : q - 1u;
+                        dir = k ? 1 : -1;
+                        p = g->p[q];
+                    }
+                }
+            }
+            if (next == NONE)
+                return got;
+            at = next;
+        }
+    }
+    return got;
+}
+
+static unsigned stands_over(const net *g, xy a, xy b, long *work)
+{
+    net_iter it;
+    uint32_t k;
+    unsigned n = 0;
+    net_look(&it, a, b, OVER_STAND_FT, 1u << SBX_PARKING, work);
+    while (net_next(g, &it, &k))
+        n += seg_dist(g->p[k], a, b, NULL) < OVER_STAND_FT;
+    return n;
+}
+
+/* A pushback that ends on a taxiway, and nobody said where: past the first junction with it, so that it stands straight. Of
+ * the cheapest ways there and the two ways to turn there the first that has the room and faces as it should. */
+#define ENDS_MAX 16u
+#define NO_ROOM_COST 8.0      /* a foot that is missing to stand straight */
+static void push_end(search *s, const sbx_type *t, double nose)
+{
+    typedef struct {
+        double d, h, turn; /* what it costs, which way it goes on from there, and how far it turns for that */
+        uint32_t i;
+    } ending;
+    const net *g = s->g;
+    const layer *l = &s->l[s->nl - 1u];
+    ending e[ENDS_MAX];
+    unsigned n = 0, k;
+    uint32_t i;
+    corners on;
+    memset(&on, 0, sizeof on);
+    s->end_layer = s->nl - 1u;
+    for (i = 0; i < 2u * WAYS_IN * l->n; i++) { /* each place, and the two ways on from it */
+        const place *x = &l->v[i / 2u];
+        int dir = (int)(i / 2u % WAYS_IN), fwd = (int)(i % 2u);
+        uint32_t p;
+        ending q;
+        if (x->d >= FAR || (x->how != SEED && (dir != OVER || (!l->any && x->how != BEFORE))))
+            continue;
+        p = point_of(l, i / 2u);
+        q.d = x->d;
+        q.i = i / 2u;
+        q.turn = 0.0;
+        if (l->any && g->apt->s[g->surf[p]].kind != SBX_TAXIWAY)
+            continue;
+        if (x->how == SEED) { /* from there on: the place itself is beyond */
+            if (dir == OVER || fwd != (dir == FORTH))
+                continue;
+            q.d -= sbx_xy_dist(s->seed[x->from].q, g->p[p]);
+            q.h = x->h;
+            q.turn = s->seed[x->from].led ? 90.0 : 30.0;
+        } else {
+            if (fwd ? p + 1u >= g->first[g->surf[p] + 1] : p <= g->first[g->surf[p]])
+                continue;
+            q.h = fwd ? (double)g->dir[p] : sbx_norm360(g->dir[p - 1u] + 180.0);
+            q.turn = fabs(sbx_angle(x->h, q.h));
+            if (q.turn > 140.0)
+                continue;
+            q.d += turn_cost(q.turn);
+        }
+        if (nose >= 0.0 && fabs(sbx_angle(q.h + 180.0, nose)) > 90.0)
+            continue;
+        if (n == ENDS_MAX && q.d >= e[n - 1u].d)
+            continue;
+        n += n < ENDS_MAX;
+        for (k = n - 1u; k > 0 && e[k - 1u].d > q.d; k--)
+            e[k] = e[k - 1u];
+        e[k] = q;
+    }
+    (void)spent(s->work, l->n / 4u);
+    for (k = 0; k < n && e[k].d < s->best && *s->work >= 0; k++) {
+        const place *x = &l->v[e[k].i];
+        uint32_t p = point_of(l, e[k].i);
+        double past = push_past(t, e[k].turn), got, cost;
+        xy from = x->how == SEED ? s->seed[x->from].q : g->p[p];
+        on.n = 0;
+        got = route_on(g, g->head[g->surf[p]], from, e[k].h, past, &on, s->work);
+        cost = e[k].d + NO_ROOM_COST * fmax(0.0, past - got);
+        for (i = 0; i < on.n; i++)
+            cost += OTHERS_COST * stands_over(g, i > 0 ? on.v[i - 1u].p : from, on.v[i].p, s->work);
+        if (on.n > 0 && got >= past - 0.7 * t->length_ft && cost < s->best) {
+            corners was = s->on;
+            s->on = on;
+            on = was;
+            s->end = e[k].i;
+            s->best = cost;
+        }
+    }
+    if (on.err)
+        s->on.err = on.err;
+    free(on.v);
+}
+
+/* Where it can be pushed onto the taxiways from beside them: as stand_feet, but the line behind it is there to be used, and
+ * costs no more than a taxiway. */
+#define LINE_MOST 1200.0      /* longer, it is none */
+static unsigned feet_behind(const net *g, xy p, double h, int head, foot *out, long *work)
+{
+    unsigned n = stand_feet(g, p, h, head, out, 0, work), i;
+    for (i = 0; i < n; i++) /* no way beyond the end of a taxiway */
+        if (out[i].led && sbx_xy_dist(out[i].lead, out[i].q) > 50.0) {
+            out[i].led = 0;
+            out[i].cost += NOT_LED_COST;
+        } else if (out[i].led)
+            out[i].cost += out[i].off + FAR_OFF_COST * fmax(0.0, out[i].off - LINE_MOST) - off_cost(out[i].off);
+    return n;
+}
+
+int route_out_of(const net *g, xy p, double h, long *work)
+{
+    foot f[FEET_MAX];
+    unsigned n = feet_behind(g, p, h, -1, f, work), i, best = 0;
+    for (i = 1; i < n; i++)
+        if (f[i].cost < f[best].cost)
+            best = i;
+    return n > 0 ? g->head[g->surf[f[best].a]] : -1;
+}
+
 static void cheapest(search *s)
 {
     const layer *l = &s->l[s->nl - 1u];
@@ -1052,7 +1424,7 @@ static int hold_short(planner *q, int rw)
     for (i = 0; i < w->nhs; i++)
         if (w->hs[i].surf == surf)
             return 0;
-    if (w->nhs + (w->st[w->n - 1].kind == SBX_RUNWAY) >= SBX_MAX_HOLDS) {
+    if (w->nhs + (w->n > 0 && w->st[w->n - 1u].kind == SBX_RUNWAY) >= SBX_MAX_HOLDS) {
         text_snprintf(q->err, q->cap, TL(q->lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
         return -1;
     }
@@ -1110,10 +1482,15 @@ static int trace(planner *q, search *s, const begin *b)
         at = x->from;
     }
     seed = s->l[k].v[at].from;
-    if (s->end_goal >= 0) { /* it does not get as far as that point */
+    if (s->end_goal >= 0 || (n == 1 && s->on.n > 0)) { /* it does not get as far as that point */
         for (i = 1; i < n; i++)
             v[i - 1u] = v[i];
         n--;
+    }
+    if (b->line >= 0.0 && s->seed[seed].led) { /* straight back along the line that leads out */
+        corner_add(out, b->p, -1);
+        if (sbx_xy_dist(s->seed[seed].lead, s->seed[seed].q) > 3.0)
+            corner_add(out, s->seed[seed].lead, -1);
     }
     corner_add(out, s->seed[seed].q, n > 0 ? g->surf[v[n - 1u].p] : g->surf[s->seed[seed].a]);
     if (own_choice(&s->l[k]) && crossed(g, b->p, s->seed[seed].q, s->work) >= 0 &&
@@ -1159,6 +1536,9 @@ static int trace(planner *q, search *s, const begin *b)
             } else if (i == 1 && s->end_goal >= 0) {
                 after = s->goal[s->end_goal].q;
                 have_after = 1;
+            } else if (i == 1 && s->on.n > 0) {
+                after = s->on.v[0].p;
+                have_after = sbx_xy_dist(after, g->p[c]) > 1.0;
             } else if (i == 1 && g->apt->s[g->surf[c]].kind == SBX_RUNWAY) {
                 const net_rwy *rw = net_runway(g, g->surf[c]);
                 if (rw != NULL) {
@@ -1185,7 +1565,9 @@ static int trace(planner *q, search *s, const begin *b)
                 goto out;
         }
     }
-    rc = out->err ? -1 : 0;
+    for (i = 0; i < s->on.n; i++)
+        corner_add(out, s->on.v[i].p, s->on.v[i].surf);
+    rc = out->err || s->on.err ? -1 : 0;
 out:
     free(v);
     return rc;
@@ -1228,6 +1610,8 @@ static int only_connectors(const taxiroute *o, unsigned i, const char *one, cons
         n++;
     return n > 0 && i < o->nvia && strcmp(o->via[i], next) == 0;
 }
+
+#define PUSH_ON_FT 60.0    /* a place that is no farther from a taxiway is on it: a push back ends there */
 
 /* The names st[0..n) between a place and an end. end NULL: the last name is the end of the way.
  * Returns 0, or -1 with the reason in err; with work used up 0, and nothing is found. */
@@ -1305,7 +1689,7 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
     s.l = calloc(s.room, sizeof *s.l);
     if (s.l == NULL)
         goto nomem;
-    if (gaps > 0 || unsaid || (tail && auto_ok)) {
+    if (gaps > 0 || unsaid || (tail && auto_ok) || (r->kind == W_PUSH && end == NULL && n == 0)) {
         s.in = malloc((g->np + 1u) * sizeof *s.in);
         s.over = malloc((g->np + 1u) * sizeof *s.over);
         if (s.in == NULL || s.over == NULL)
@@ -1317,6 +1701,7 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
     if (tail) {
         xy at = end->kind == SBX_PARKING ? g->p[g->first[end->surf]] : end->at;
         double stand = end->kind == SBX_PARKING && g->apt->s[end->surf].have_heading ? sbx_norm360(g->apt->s[end->surf].heading) : -1.0;
+        int here = r->kind == W_PUSH && n > 0; /* on the taxiway that was said, and no other */
         if (nh > 0 && stand >= 0.0)
             s.ngoal = stand_feet(g, at, stand, heads[nh - 1u], s.goal, 0, q->work);
         if (nh > 0 && s.ngoal == 0) {
@@ -1324,15 +1709,28 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
             s.goal[0].cost = off_cost(s.goal[0].off);
             s.ngoal = 1;
         }
-        if (auto_ok)
+        here = here && (end->kind != STEP_POINT || s.goal[0].off <= PUSH_ON_FT); /* else it is on another one, farther on */
+        if (auto_ok && !here)
             s.ngoal = stand >= 0.0 ? stand_feet(g, at, stand, -1, s.goal, s.ngoal, q->work)
                                    : feet_around(g, at, stand, s.goal, s.ngoal, q->work);
-        if (end->kind == SBX_PARKING)
+        if (end->kind == SBX_PARKING && r->kind != W_PUSH)
             over_grass(&s);
+        if (r->kind == W_PUSH && !here && end->kind == STEP_POINT) { /* on the taxiway that is there, not on another one beside it */
+            for (k = 0, i = 0; k < s.ngoal; k++)
+                if (s.goal[k].off <= PUSH_ON_FT)
+                    s.goal[i++] = s.goal[k];
+            s.ngoal = i;
+            if (i == 0) {
+                copy_str(q->err, q->cap, TL(q->lang, sweatbox_route_push_beside));
+                goto out;
+            }
+        }
         for (k = 0; k < s.ngoal; k++)
             s.longest = fmax(s.longest, sbx_xy_dist(g->p[s.goal[k].a], g->p[s.goal[k].a + 1u]));
     }
-    for (k = 0; k < nh || (k == nh && tail && auto_ok); k++) {
+    if (r->kind == W_PUSH && end == NULL && n == 0)
+        nh = 0; /* onto any of them */
+    for (k = 0; k < nh || (k == nh && ((tail && auto_ok) || (nh == 0 && end == NULL))); k++) {
         int named = k < nh, goals;
         layer *l;
         if (!named || gap[k]) {
@@ -1343,7 +1741,9 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
                 goto done;
             if (s.nl == 1) {
                 foot f[FEET_MAX + 2u];
-                unsigned m = feet_around(g, b->p, b->stand, f, 0, q->work);
+                unsigned m = b->line >= 0.0 ? feet_behind(g, b->p, b->line, -1, f, q->work) : 0;
+                if (m == 0)
+                    m = feet_around(g, b->p, b->stand, f, 0, q->work);
                 for (i = 0; i < m; i++)
                     plant(&s, l, &f[i], b);
             } else
@@ -1368,9 +1768,15 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
         if (*q->work < 0)
             goto done;
         l->unsaid = k == 0 && unsaid;
+        if (k == 0 && b->line >= 0.0) { /* tail first: from the line that leads out of the stand. Before the others, which come there too */
+            foot f[FEET_MAX + 2u];
+            unsigned m = feet_behind(g, b->p, b->line, heads[0], f, q->work);
+            for (i = 0; i < m; i++)
+                plant(&s, l, &f[i], b);
+        }
         if (s.nl > 1)
             (void)onward(&s, s.nl - 2u);
-        if (k == 0) { /* onto it from where it is */
+        if (k == 0 && b->line < 0.0) { /* onto it from where it is */
             foot f = nearest_foot(g, heads[0], b->surf >= 0 && g->head[b->surf] == heads[0] ? b->surf : -1, b->p, q->work);
             f.cost = off_cost(f.off);
             if (heads[0] == s.dep) {
@@ -1406,7 +1812,20 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
     }
     if (s.dep >= 0)
         cheapest(&s);
-    else if (!tail)
+    else if (!tail && r->kind == W_PUSH) {
+        push_end(&s, sbx_type_like(r->type, 'J', 'L'), q->w->nose);
+        if (s.nomem || s.on.err == LIST_NO_MEMORY)
+            goto nomem;
+        if (*q->work < 0)
+            goto done;
+        if (s.best >= FAR) {
+            if (nh > 0)
+                text_snprintf(q->err, q->cap, TL(q->lang, sweatbox_route_push_room), names[nh - 1u]);
+            else
+                copy_str(q->err, q->cap, TL(q->lang, sweatbox_route_push_nowhere));
+            goto out;
+        }
+    } else if (!tail)
         last_end(&s, q->w);
     if (s.dep >= 0 && straight_cost < s.best) {
         double u = rw_u(&s.depv, straight.q);
@@ -1438,6 +1857,10 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
         rc = 0; /* the caller says so */
         goto out;
     }
+    if (r->kind == W_PUSH && end == NULL)
+        show(q->out, g->apt->s[g->surf[point_of(&s.l[s.end_layer], s.end)]].name);
+    else if (r->kind == W_PUSH && n > 0 && (s.end_goal < 0 || g->head[g->surf[s.goal[s.end_goal].a]] == heads[nh - 1u])) /* or farther on */
+        show(q->out, names[nh - 1u]);
     /* what was said and does not meet: whoever said it should know */
     for (k = 1; k < nh; k++)
         if (gap[k] && k < nh - (s.dep >= 0) && k >= nh - n - (s.dep >= 0) + 1u && q->out->gap[0][0] == '\0' &&
@@ -1478,7 +1901,7 @@ void route_free(taxiroute *o)
 static int find_with(const net *g, const wayreq *r, rwords *w, double round, taxiroute *o, long *work, text_lang lang, char *err, size_t cap)
 {
     const sbx_type *t = sbx_type_like(r->type, 'J', 'L');
-    const rstep *last = &w->st[w->n - 1];
+    const rstep *last = &w->st[w->n > 0 ? w->n - 1u : 0];
     planner q;
     begin b;
     unsigned at = 0;
@@ -1498,7 +1921,8 @@ static int find_with(const net *g, const wayreq *r, rwords *w, double round, tax
     b.know_h = r->surf >= 0 && !r->parked && !r->any_heading;
     b.round = round;
     b.stand = r->parked && !r->any_heading && (t->engine == 'J' || t->engine == 'T') && t->weight != 'S' && on_stand(g, b.p) ? r->from.h : -1.0;
-    while (at < w->n && *work >= 0 && o->c.err == 0) {
+    b.line = r->kind == W_PUSH && r->surf < 0 ? sbx_norm360(r->from.h + 180.0) : -1.0;
+    while ((at < w->n || (at == 0 && r->kind == W_PUSH)) && *work >= 0 && o->c.err == 0) {
         unsigned n = 0;
         const rstep *end = NULL;
         while (at + n < w->n && w->st[at + n].kind != STEP_POINT && w->st[at + n].kind != SBX_PARKING &&
@@ -1506,6 +1930,28 @@ static int find_with(const net *g, const wayreq *r, rwords *w, double round, tax
             n++;
         if (at + n < w->n)
             end = &w->st[at + n];
+        if (r->kind == W_PUSH) { /* from place to place on the taxiways, never straight there */
+            size_t k;
+            if (leg(&q, &b, &w->st[at], n, end) != 0)
+                return -1;
+            if (*work < 0)
+                return 0;
+            if (o->c.err != 0 || end == NULL)
+                break;
+            k = o->c.n;
+            if (end->kind == STEP_POINT && (k == 0 || sbx_xy_dist(o->c.v[k - 1u].p, end->at) > PUSH_ON_FT)) {
+                copy_str(err, cap, TL(lang, sweatbox_route_push_beside));
+                return -1;
+            }
+            b.know_h = k >= 2u && sbx_xy_dist(o->c.v[k - 2u].p, o->c.v[k - 1u].p) > 1.0;
+            if (b.know_h)
+                b.h = xy_bearing(o->c.v[k - 2u].p, o->c.v[k - 1u].p);
+            b.p = o->c.v[k - 1u].p;
+            b.surf = o->c.v[k - 1u].surf;
+            b.stand = b.line = -1.0;
+            at += n + 1u;
+            continue;
+        }
         if (n == 0 && end != NULL && end->kind == STEP_POINT) { /* straight there */
             if (o->c.n == 0) {
                 corner_add(&o->c, b.p, b.surf);
@@ -1565,7 +2011,7 @@ static int find_with(const net *g, const wayreq *r, rwords *w, double round, tax
         }
         at += n + 1u;
     }
-    if (o->c.err == 0 && last->kind == SBX_RUNWAY && o->c.n > 0) {
+    if (r->kind != W_PUSH && o->c.err == 0 && last->kind == SBX_RUNWAY && o->c.n > 0) {
         rwview rv;
         double u;
         if (rw_view(g, last->surf, last->end, &rv) != 0) {
@@ -1577,7 +2023,7 @@ static int find_with(const net *g, const wayreq *r, rwords *w, double round, tax
             o->c.v[o->c.n - 1u].p = rw_at(&rv, u, 0.0);
         o->c.v[o->c.n - 1u].surf = last->surf;
         corner_add(&o->c, rw_at(&rv, fmax(u, 0.0) + 90.0 + t->length_ft, 0.0), last->surf);
-    } else if (o->c.err == 0 && last->kind == SBX_PARKING && !o->straight) {
+    } else if (o->c.err == 0 && last->kind == SBX_PARKING && !o->straight && r->kind != W_PUSH) {
         if (o->c.n > 0)
             o->c.v[o->c.n - 1u].surf = -1;
         if (!g->apt->s[last->surf].have_heading)
@@ -1604,13 +2050,13 @@ static int over_runway(const net *g, const taxiroute *o, int to, long *work)
  * nobody has cleared it for: then it turns round where it is as if it were a small one. */
 int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *work, text_lang lang, char *err, size_t cap)
 {
-    const rstep *last = &w->st[w->n - 1];
+    int to = w->n > 0 && w->st[w->n - 1u].kind == SBX_RUNWAY ? w->st[w->n - 1u].surf : -1;
     double wide = WIDE_COST * fmax(0.0, 2.0 * turn_radius_ft(sbx_type_like(r->type, 'J', 'L')) - 75.0);
     rwords was = *w;
     long before = *work;
     int rc = find_with(g, r, w, ROUND_COST + wide, o, work, lang, err, cap);
     if (rc != 0 || wide <= 0.0 || o->c.err != 0 || *work < 2 * (before - *work) ||
-        !over_runway(g, o, last->kind == SBX_RUNWAY ? last->surf : -1, work))
+        !over_runway(g, o, to, work))
         return rc;
     route_free(o);
     *w = was;

@@ -399,6 +399,16 @@ void fms_vertical(sbx_sim *s, ac *c, want *w)
     w->vs = vs;
 }
 
+int fms_on_glide(sbx_sim *s, const ac *c)
+{
+    const fplan *p = c->plan;
+    double run;
+    if (c->nav != NAV_FMS || p == NULL || c->fms.vnav != VNAV_GLIDE || c->fms.around || c->fms.cleared != 1 || !(c->fms.told & FTOLD_ESTABLISHED))
+        return 0;
+    run = fms_to_runway(c);
+    return run >= 0.0 && fms_glide_at(s, c, run) < c->pub.alt_ft + 200.0;
+}
+
 void fms_goal(sbx_sim *s, ac *c)
 {
     want w;
@@ -552,6 +562,7 @@ void fms_off_plan(sbx_sim *s, ac *c, want *w)
 {
     fmsstate *f = &c->fms;
     fms_abeam(c);
+    f->given = 0;
     fms_adrift(s, c);
     if (c->nav == NAV_HEADING || c->nav == NAV_DIRECT) {
         w->vs = told_rate(c, w->vs);

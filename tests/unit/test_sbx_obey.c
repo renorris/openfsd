@@ -137,6 +137,29 @@ static void test_ground(void)
     OK(id, "pushback");
     sbx_sim_free(s);
     s = play_start(12);
+    id = play_add(s, "i l j @104 A320");
+    NO(id, "push m facing", TE(sweatbox_route_push_facing));
+    NO(id, "push m hs f", TE(sweatbox_route_push_how));
+    NO(id, "push m pull forward", TE(sweatbox_route_push_how));
+    NO(id, "push b7 28l", play_text(TE(sweatbox_route_push_runway), "28L"));
+    NO(id, "push 53.4270/-6.2500", TE(sweatbox_route_push_beside));
+    NO(id, "push k b", play_text(TE(sweatbox_route_push_room), "K")); /* onto K and back the way it came */
+    NO(id, "push k g1", play_text(TE(sweatbox_route_push_runway), "16"));
+    OK(id, "push onto f, tail north, pull forward abeam 200"); /* over M, past that place and forward to it */
+    T_ASSERT(play_at(s, id)->way > 0 && strstr(play_at(s, id)->todo, "F") != NULL);
+    for (i = 0; i < 5 * 600 && !play_like(play_at(s, id)->status, TE(sweatbox_status_pulling)); i++) {
+        T_ASSERT(play_at(s, id)->gs_kt < 3.5); /* as fast as somebody walks */
+        play_step(s);
+    }
+    T_ASSERT(play_like(play_at(s, id)->status, TE(sweatbox_status_pulling)));
+    UNTIL(id, SBX_ST_HOLD, 300);
+    T_ASSERT(fabs(sbx_angle(play_at(s, id)->hdg, 180.0)) < 10.0);
+    T_EQ_STR(play_at(s, id)->on, "F");
+    OK(id, "push m 98"); /* and on, from a taxiway */
+    UNTIL(id, SBX_ST_HOLD, 600);
+    T_EQ_STR(play_at(s, id)->on, "M");
+    sbx_sim_free(s);
+    s = play_start(12);
     id = play_add(s, "v s p @GA1 C172");
 
     T_CASE("hold, res, cross");
@@ -177,6 +200,7 @@ static void test_ground(void)
     OK(id, "hs");
     NO(id, "hs", TE(sweatbox_refused_hs_when));
     OK(id, "ph");
+    OK(id, "luaw");
     OK(id, "cto 140");
     OK(id, "pos"); /* takes the clearance back, but lines up */
     NO(id, "ctoc", TE(sweatbox_refused_not_cleared));
@@ -234,6 +258,19 @@ static void test_ground(void)
     NO(id, "res", play_text(TE(sweatbox_refused_waiting_behind), play_at(s, b)->callsign));
     play_run(s, 100);
     T_ASSERT(play_was_heard(TE(sweatbox_report_stopped_behind)));
+    snprintf(line, sizeof line, "follow %s", play_at(s, b)->callsign);
+    OK(id, line);
+    OK(id, "res"); /* that is over */
+    snprintf(line, sizeof line, "giveway %s", play_at(s, b)->callsign);
+    OK(id, line);
+    snprintf(line, sizeof line, "gw %s", play_at(s, b)->callsign);
+    OK(id, line);
+    snprintf(line, sizeof line, "yield %s", play_at(s, b)->callsign);
+    OK(id, line);
+    snprintf(line, sizeof line, "behind %s", play_at(s, b)->callsign);
+    OK(id, line);
+    NO(id, "giveway zz99", play_text(TE(sweatbox_refused_first_unknown), "zz99"));
+    NO(id, "follow zz99", play_text(TE(sweatbox_refused_first_unknown), "zz99"));
     OK(id, "pass");
     play_run(s, 60);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
@@ -1032,6 +1069,9 @@ static void test_landing(void)
     NO(id, "lahso", TE(sweatbox_refused_lahso_what));
     NO(id, "lahso 99", TE(sweatbox_refused_no_runway));
     NO(id, "lahso 28R", play_text(TE(sweatbox_refused_lahso_no_crossing), "10R", "28R"));
+    OK(id, "cl");
+    OK(id, "cl 10r");
+    NO(id, "cl 28r", play_text(TE(sweatbox_refused_other_runway), "10R", "28R"));
     OK(id, "lahso 34");
     UNTIL(id, SBX_ST_LANDING, 600);
     sbx_sim_delete_all(s);
@@ -1457,6 +1497,11 @@ static void test_others(void)
     T_EQ_INT(play_khz, 0);
     NO(id, "say", TE(sweatbox_refused_say_what));
     NO(id, "say 118.6", TE(sweatbox_refused_say_what));
+    OK(id, "contact tower 118.6");
+    OK(id, "say hello");
+    T_EQ_INT(play_khz, 118600);
+    OK(id, "monitor ground");
+    NO(id, "contact", TE(sweatbox_refused_contact));
 
     T_CASE("flight plan");
     OK(id, "fp a320/l 340 eidw nevri ul975 lifff egll");

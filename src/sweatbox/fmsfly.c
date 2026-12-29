@@ -154,6 +154,7 @@ static int leave_plan(sbx_sim *s, ac *c, size_t done)
             fms_take(s, c, q, (int)done + 1, FHOW_PLAN, 0.0, 1);
             sim_report(s, c, TL(s->cfg.lang, sweatbox_fmsreport_no_approach), z);
             c->fms.told |= FTOLD_HOLDS;
+            c->fms.loose = 1;
             return start_leg(s, c) == 0;
         }
     }

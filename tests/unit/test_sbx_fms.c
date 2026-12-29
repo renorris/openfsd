@@ -476,9 +476,9 @@ static void lists(void)
     T_EQ_INT(seen, 3);
     T_EQ_INT((long long)fms_procedures(s, "QQQQ", 0, NULL, keep_line, NULL), 0);
     nlines = 0;
-    T_EQ_INT(fms_chart(s, NULL, "ils28l", keep_line, NULL, &said), 0);
+    T_EQ_INT(fms_chart(s, NULL, "ils28l", NULL, keep_line, NULL, &said), 0);
     T_ASSERT(nlines > 6);
-    T_EQ_INT(fms_chart(s, NULL, "NIX", keep_line, NULL, &said), -1);
+    T_EQ_INT(fms_chart(s, NULL, "NIX", NULL, keep_line, NULL, &said), -1);
     T_ASSERT(play_like(said.err, play_text(TE(sweatbox_fms_no_procedure), "XXDB", "NIX")));
     sbx_sim_free(s);
 }

@@ -237,7 +237,7 @@ $(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(NATIVE_PURE_OBJ) $
 # would run alone at the end; most of their time is waiting, not work. A suite
 # that fails lets the others run, and `test` fails at the end (tests/unit/run.sh).
 SUITES := $(shell sed -n 's/^ *X(\([a-z0-9_]*\)).*/\1/p' tests/unit/suites.h 2>/dev/null)
-SUITES_SLOW = v2srv sbx_server adapter_voice cluster fsd_flush raft_sim web adapter udp http metar voice router sbx_fly
+SUITES_SLOW = v2srv v2srv_fsd adapter_voice sbx_chat sbx_crowd sbx_words1 sbx_words2 sbx_words3 cluster fsd_flush raft_sim web adapter udp http metar voice router sbx_fly
 RUN_SUITES = $(patsubst %,suite-%,$(filter $(SUITES),$(SUITES_SLOW)) $(filter-out $(SUITES_SLOW),$(SUITES)))
 .PHONY: suites-start $(RUN_SUITES)
 
@@ -387,7 +387,7 @@ CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD
 # The adapter library (src/adapter/adapter.h, docs/adapters.md). Only the oa_*
 # functions are exported from the shared library. The Windows DLLs need
 # nothing that Windows does not have (no mingw runtime DLLs).
-ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/% $(BUILD)/gen/text/adapter.o $(BUILD)/src/sweatbox/cmd.o,$(LIB_OBJ)) \
+ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/% $(BUILD)/gen/text/adapter.o $(BUILD)/src/sweatbox/cmd.o $(BUILD)/src/sweatbox/phrase.o,$(LIB_OBJ)) \
                   $(filter-out $(BUILD)/src/sweatbox/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ)) $(VOICE_LIB_OBJ)
 ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
 ADAPTER_LIBS ?= -lm -lpthread

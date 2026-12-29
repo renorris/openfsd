@@ -1781,6 +1781,10 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
             return refuse(x, "%s", TL(x->lang, server_sweatbox_notice_which_frequency));
     }
     x->b->said_khz = 0;
+    if (x->c->q->begun == 1) { /* all instructions of a line are one transmission */
+        x->c->q->begun = 2;
+        sbx_sim_next_line(ss->sim);
+    }
     sbx_sim_set_utc(ss->sim, (int)(v2s_wall_ms(x->b->v) / 1000 % 86400));
     sbx_sim_nav_private(ss->sim, ss->nav != NULL && !sb_nav_open(ss, x->c->cid), !ss->nav_shared);
     /* Asked on the frequency, where others listen: what only the owner of the data may know is not said there. */
@@ -1912,23 +1916,24 @@ static void one(sbox *b, sb_client *c)
     }
     (void)word(rest, w, sizeof w);
     cmd = sbx_cmd_read(rest, x.ac != 0, &x.arg); /* "on course" too */
-    if (cmd != NULL && strcmp(cmd->name, "go") == 0 && sb_same_n(x.arg, "around", 6)) {
-        cmd = NULL; /* `go` ends a stop and go */
-        v2s_strcpy(w, sizeof w, "go-around");
-    }
     was = c->cur;
     if (cmd == NULL && !sb_may_operate(b, c)) {
         rc = may_not(&x);
     } else if (cmd == NULL) {
         sb_text t;
+        char why[SB_WHY_MAX];
         sbt_init(&t);
-        if (x.ss != NULL && sbx_sim_find(x.ss->sim, w) != NULL)
-            sbt_put(&t, TL(x.lang, server_sweatbox_hint_callsign), w);
-        else
-            sb_hint(w, x.lang, &t);
-        rc = w[0] ? refuse(&x, TL(x.lang, server_sweatbox_answer_unknown_command), w)
-                  : refuse(&x, "%s", TL(x.lang, server_sweatbox_answer_unknown_long));
-        sentence(&x.err, t.s);
+        if (sbx_cmd_why(rest, x.lang, why, sizeof why))
+            rc = refuse(&x, "%s", why);
+        else {
+            if (x.ss != NULL && sbx_sim_find(x.ss->sim, w) != NULL)
+                sbt_put(&t, TL(x.lang, server_sweatbox_hint_callsign), w);
+            else
+                sb_hint(w, x.lang, &t);
+            rc = w[0] ? refuse(&x, TL(x.lang, server_sweatbox_answer_unknown_command), w)
+                      : refuse(&x, "%s", TL(x.lang, server_sweatbox_answer_unknown_long));
+            sentence(&x.err, t.s);
+        }
     } else if (cmd->flags & SBX_C_DESK) {
         for (i = 0; i < sizeof desk / sizeof desk[0] && strcmp(desk[i].name, cmd->name) != 0; i++) {
         }

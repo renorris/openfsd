@@ -48,6 +48,10 @@ typedef struct {
 typedef struct {             /* what else there is about an aircraft, each NULL: nothing yet */
     uint64_t session;
     v2_sbx_route *route;
+    v2_sbx_route *was;       /* the one before it: the server says first where it goes now, and then that it goes there, which may be
+                              * in the next snapshot */
+    int was_ok;              /* that has not been said yet */
+    uint32_t nroute;
     v2_sbx_fms *fms;
     v2_sbx_fms_line *line;
 } more;
@@ -511,6 +515,7 @@ static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
 static void more_free(more *m)
 {
     free(m->route);
+    free(m->was);
     free(m->fms);
     free(m->line);
 }
@@ -576,8 +581,16 @@ static void more_put(sbxc *s, const v2_sbx_record *r)
     more *m = more_of(s, route ? r->u.route.session : fms ? r->u.fms.session : r->u.line.session);
     if (m == NULL)
         return;
-    if (route)
+    if (route) {
+        if (!m->was_ok) { /* two in a row: the aircraft is still on the first of them */
+            v2_sbx_route *t = m->was;
+            m->was = m->route;
+            m->route = t;
+            m->was_ok = m->was != NULL;
+        }
         m->route = keep(m->route, &r->u.route, sizeof r->u.route);
+        m->nroute = m->nroute == UINT32_MAX ? 1u : m->nroute + 1u;
+    }
     else if (fms)
         m->fms = keep(m->fms, &r->u.fms, sizeof r->u.fms);
     else
@@ -643,6 +656,8 @@ static void on_record(sbxc *s, v2_sbx_record *r)
     case V2_SBX_K_AIRCRAFT:
         if (r->u.ac.fms == 0) /* an earlier server says nothing at all */
             r->u.ac.fms_leg = r->u.ac.next_nm10 = r->u.ac.next_s = -1;
+        if ((at = more_index(s, r->u.ac.session)) < s->nmore && s->more[at].route != NULL && s->more[at].route->way == r->u.ac.way)
+            s->more[at].was_ok = 0;
         /* By callsign, which it may have changed: out, and in at its place. */
         if ((at = ac_index(s, r->u.ac.session)) < s->v.nac) {
             if (strcmp(s->v.ac[at].callsign, r->u.ac.callsign) == 0) {
@@ -905,12 +920,34 @@ const v2_sbx_aircraft *sbxc_aircraft(const sbxc *s, uint64_t session)
     return i < s->v.nac ? &s->v.ac[i] : NULL;
 }
 
-const v2_sbx_route *sbxc_route(const sbxc *s, uint64_t session)
+/* The one that says where it is on now, or NULL. */
+static const v2_sbx_route *route_now(const sbxc *s, uint64_t session)
 {
     const v2_sbx_aircraft *a = sbxc_aircraft(s, session);
     size_t i = more_index(s, session);
-    const v2_sbx_route *r = i < s->nmore ? s->more[i].route : NULL;
-    return a != NULL && a->way != 0 && r != NULL && r->way == a->way && r->npoint >= 2u ? r : NULL;
+    const more *m = i < s->nmore ? &s->more[i] : NULL;
+    return a == NULL || m == NULL                       ? NULL
+           : m->route != NULL && m->route->way == a->way ? m->route
+           : m->was_ok && m->was->way == a->way          ? m->was
+                                                         : NULL;
+}
+
+const v2_sbx_route *sbxc_route(const sbxc *s, uint64_t session)
+{
+    const v2_sbx_route *r = route_now(s, session);
+    return r != NULL && r->way != 0 && r->npoint >= 2u ? r : NULL;
+}
+
+const v2_sbx_route *sbxc_route_then(const sbxc *s, uint64_t session)
+{
+    const v2_sbx_route *r = route_now(s, session);
+    return r != NULL && r->nthen >= 2u ? r : NULL;
+}
+
+uint32_t sbxc_routes(const sbxc *s, uint64_t session)
+{
+    size_t i = more_index(s, session);
+    return i < s->nmore ? s->more[i].nroute : 0;
 }
 
 int sbxc_has_nav(const v2_sbx_session *s) { return s != NULL && (s->navdata[0] != '\0' || s->nav_private); }

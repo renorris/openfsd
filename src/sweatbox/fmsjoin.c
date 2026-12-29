@@ -538,6 +538,8 @@ int fms_rejoin(sbx_sim *s, ac *c, const char *fix, fms_answer *a)
 double fms_settled(const ac *c)
 {
     double keep = floor(c->pub.alt_ft / 100.0 + 0.5) * 100.0, level = c->fms.level;
+    if (level > c->pub.alt_ft + 50.0 && (c->fms.given || c->pub.vs_fpm > 200.0)) /* on its way up to what it was told */
+        return level;
     return level > 0.0 && c->pub.alt_ft > level ? level : keep;
 }
 
