@@ -80,12 +80,27 @@ typedef struct {
 } ctl_stamp;
 
 enum { ADD_STAND = 0, ADD_FINAL, ADD_RADIAL, ADD_ROUTE };
-#define PRESS_S 0.35       /* a button that changed this short a time ago is not what was meant */
+#define PRESS_S 0.3        /* what was shown for less than this was not read yet when a button is pressed */
+#define DOUBLE_S 0.5       /* a second press in this time, with the mouse at rest, belongs to the first */
 enum { SIDE_AIRCRAFT = 0, SIDE_ADD };
 enum { MENU_SHUT = 0, MENU_BACK, MENU_SESSION, MENU_SORT };
 enum { FOLD_AUTO = 0, FOLD_SHUT, FOLD_OPEN }; /* the parked in the list: AUTO: shut when there are many */
 #define DESK_NAV_W 158.0f   /* the names of the pages, at the left of them */
 #define STRIP_H 62.0f      /* the messages as three lines */
+
+/* What could be pressed in a frame, and where. */
+typedef struct {
+    struct nk_rect r;
+    uint32_t is;             /* the command, and for whom */
+    char label[60];
+} ctl_place;
+typedef struct {
+    double from;             /* when it was shown first */
+    int own;                 /* the person made it so (selected, opened or typed something), and no news */
+    int n;
+    ctl_place at[160];
+} ctl_shown;
+#define SHOWN 24             /* a third of a second, also when something moves in each frame */
 
 /* The form for new aircraft while it is open, and what was sent from it. */
 typedef struct {
@@ -220,10 +235,17 @@ typedef struct {
     nk_uint side_y, side_x;
     char hdg[8], alt[8], spd[8];
     char runway[SBX_NAME_MAX + 1]; /* for joining a pattern */
-    uint32_t under, under_next; /* the button under the mouse, 0 none; and since when, if it came to a mouse that stood still */
-    double under_at, hit_at;
-    float under_x, under_y;
-    int under_still;         /* the mouse is where it was a frame ago */
+    /* what a press was for: see meant() */
+    ctl_shown shown[SHOWN];  /* [0] is this frame, the others what was on the screen before it, the last first */
+    uint32_t shown_gen;      /* sbxc_view.gen of the frame before, */
+    uint64_t shown_sel;      /* and at its end the aircraft selected, */
+    uint32_t shown_open;     /* and what was open in its panel, or typed there; */
+    int other, away;         /* the person has changed one of the two, which is still to be seen; the tab was not in front */
+    double drawn_at, lag;    /* the frame before; and so long a press can have waited for its frame, on a slow machine */
+    uint64_t whom;           /* the next button is for this aircraft, 0: for the one selected */
+    double hit_at;           /* the last press, */
+    float hit_x, hit_y;      /* there; x < 0: the mouse has moved since then */
+    uint32_t hit;            /* and on what, 0: it did not count */
     /* the form for new aircraft: ui_sbxadd.c. The map takes the first two */
     int add_how;             /* ADD_* */
     char add_alt[8];         /* feet, of one that is inbound */
@@ -316,9 +338,9 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
 #define CTL_STEP (CTL_CHOICE_H + CTL_GAP)
 void ctl_tip(ctl *t, struct nk_rect r, const char *cmd); /* the mouse is on r, and that stands for this command: said beside it after a moment */
 void ctl_tip_words(ctl *t, struct nk_rect r, const char *z); /* the mouse is where these words are cut: all of them, below r */
-/* For what can be pressed and is none of those: in each frame, hit: it was. 1: and this command was meant, it has not only just come
- * to where the mouse is. */
-int ctl_meant(ctl *t, struct nk_rect r, const char *cmd, int hit);
+/* For what can be pressed and is none of those: in each frame, hit: it was. 1: and this is what the person had read there. */
+int ctl_meant(ctl *t, struct nk_rect r, const char *label, const char *cmd, int hit);
+void ctl_changed(ctl *t, const char *before, const char *now); /* that a press was not taken: these are the words of what was there, "" nothing, and of what is */
 void ctl_text(ctl *t, float x, float y, float w, const char *z, const struct nk_user_font *f, struct nk_color c);
 void ctl_text_right(ctl *t, float right, float y, const char *z, const struct nk_user_font *f, struct nk_color c);
 void ctl_num(char *out, size_t cap, long long v, int width); /* width: with zeros in front, 0 none */

@@ -315,6 +315,8 @@ static void nearest_other(char *z, size_t cap, double from)
         z[k] = (char)(z[k] >= 'A' && z[k] <= 'Z' ? z[k] - 'A' + 'a' : z[k]);
 }
 
+static void click_row(const char *cs);
+
 static void dublin(void)
 {
     char z[60] = "giveway ";
@@ -379,7 +381,7 @@ static void dublin(void)
     CHECK(tab()->toast_on && ctl_map_mode(tab()) == MAP_OTHER && strncmp(tab()->line, "giveway ", 8) == 0);
     nearest_other(z, sizeof z, 0.0);
     gw_upper(z);
-    ctl_pick(tab(), desk_find(z + 8)->session);
+    click_row(z + 8);
     bn_wait(0.5);
     CHECK(tab()->bad[0] == '\0' && tab()->other_ac == desk_find(z + 8)->session && tab()->sel == desk_find(taxiing)->session);
     ctl_send_line(tab());

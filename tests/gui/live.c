@@ -177,6 +177,7 @@ int main(int argc, char **argv)
     bn_net(SBW_ONLINE, NULL);
     UNTIL(sbxc_get(box())->state != SBXC_UNKNOWN);
     CHECK(sbxc_get(box())->state == SBXC_READY);
+    bn_wait(0.5); /* the page came by itself, and is read first */
     shot("sessions");
 
     /* an airport from a file: sent, and a session with it */

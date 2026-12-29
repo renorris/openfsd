@@ -58,13 +58,6 @@ typedef struct ctl_act {
     int choosing;            /* in a low window: a list of procedures, or the flight plan being changed, has the panel nearly for itself */
     int cell;                /* SCA_*: the number that is being changed */
     int cell_new;            /* so many frames until its field has the keyboard */
-    struct {                 /* what can be pressed there, and since when: a press right after it came was meant for what was there before */
-        float x, y;
-        uint32_t is;
-        double since;
-        int here;            /* in this frame */
-    } spot[24];
-    uint64_t spot_ac;
     int controls;            /* what there is to press or type into in this frame, a row of choices as one, */
     int singles;             /* and each for itself */
     int take_off;            /* Enter in the field for the heading after it, in this frame */
@@ -78,6 +71,7 @@ typedef struct ctl_act {
     char find[40];
     int row;                 /* the instruction that Enter gives, from 0 */
     char row_line[200];      /* its command: what can be said changes while the menu is open */
+    char row_label[96], row_was[96]; /* its words, and of the one before when that went by itself */
     double row_since;        /* another one has come there by itself, then; < 0: it was chosen */
     int row_show;            /* bring it into view */
     float mouse_x, mouse_y;

@@ -1219,7 +1219,7 @@ static void test_states(void)
     CHECK(bn_sees(T(gui_sweatbox_nothing_off)) && !bn_sees(T(gui_sweatbox_nothing_switch_on)));
     desk_server.may_admin = 1;
     desk_tell();
-    bn_frames(5);
+    bn_wait(0.5); /* a button that came by itself is seen first */
     n = desk_sent();
     bn_click_on(T(gui_sweatbox_nothing_switch_on));
     CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "sweatbox on") == 0);
@@ -2817,7 +2817,7 @@ static const struct {
 } part[] = {{"control", control_tab}, {"ways", control_ways}, {"more", control_more}, {"apt", part_apt}, {"air", part_air},
             {"lost", part_lost}, {"xp", part_xp}, {"nav", navigation_data}, {"fms", part_fms}, {"manual", part_manual},
             {"draw", part_draw}, {"any", anything}, {"frame", part_frame}, {"panel", part_panel},
-            {"moment", at_the_wrong_moment}, {"map", part_map},
+            {"moment", at_the_wrong_moment}, {"map", part_map}, {"press", presses},
             {"along", part_along}};
 #define PARTS (int)(sizeof part / sizeof part[0])
 

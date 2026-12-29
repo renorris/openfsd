@@ -21,6 +21,7 @@ void the_map(const char *shots);      /* sbxui_map.c */
 void routes_to_begin_on(const char *shots); /* sbxui_along.c */
 void anything(void);                  /* sbxui_any.c */
 void at_the_wrong_moment(void);       /* sbxui_moment.c */
+void presses(void);                   /* sbxui_press.c */
 
 int control_in_line(void);            /* sbxui.c: the list, the panel or the page of the tab Control that is shown, the same */
 int editor_in_line(const char *begin_title); /* sbxui.c: equal columns, equal margins */

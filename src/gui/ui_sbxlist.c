@@ -132,6 +132,7 @@ static void draw_row(ctl *t, const part *p, struct nk_rect r, struct nk_rect all
             nk_fill_rect(cv, all, 0.0f, sel ? GW_ACCENT_DIM : GW_HOVER);
         if (sel) /* it is a button there, too */
             nk_fill_rect(cv, at, 5.0f, GW_BG);
+        t->whom = a->session;
         hit = ctl_button(t, at, act, p->act.line, LOOK_SMALL | LOOK_QUIET | ctl_off(t));
         if (hit)
             ctl_say(t, a->session, p->act.line);

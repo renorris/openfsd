@@ -127,6 +127,7 @@ static void row_is(ctl *t, int row, const sca_action *a)
     t->act->row = row;
     t->act->row_since = -1.0;
     gw_copy(t->act->row_line, sizeof t->act->row_line, a != NULL ? named(a) : "");
+    gw_copy(t->act->row_label, sizeof t->act->row_label, a != NULL ? a->label : "");
 }
 
 /* The aircraft does something else now, and other things can be said: the one that was chosen stays chosen, where it is now. When it cannot
@@ -143,6 +144,7 @@ static void row_stays(ctl *t, const entry *e, size_t n)
             p->row = k;
             return;
         }
+    gw_copy(p->row_was, sizeof p->row_was, p->row_label);
     row_is(t, likeliest(t, e, n), nth(e, n, likeliest(t, e, n)));
     p->row_show = 1;
     p->row_since = t->f->now;
@@ -254,11 +256,11 @@ int ctl_menu_begin(ctl *t, struct nk_rect area)
         }
         (void)key_taken(ctx, NK_KEY_TAB);
         if (key_taken(ctx, NK_KEY_ENTER) && (a = nth(e, n, p->row)) != NULL) {
-            if (p->row_since < 0.0 || t->f->now - p->row_since >= 2.0 * PRESS_S) {
+            if (p->row_since < 0.0 || t->f->now - p->row_since >= PRESS_S + t->lag) {
                 choose(t, a);
                 return 0;
             }
-            sbw_say(t->w, SBW_WARN, T(gui_sweatbox_aircraft_changed)); /* Enter was for the one that was there before */
+            ctl_changed(t, p->row_was, a->label); /* Enter was for the one that was there before */
         }
     }
     for (i = 0; i < n; i++)
@@ -352,7 +354,7 @@ void ctl_menu(ctl *t)
         st.border = 0.0f;
         st.rounding = 4.0f;
         gw_at(ctx, r);
-        if (ctl_meant(t, r, named(a), nk_button_label_styled(ctx, &st, "")) && !off) {
+        if (ctl_meant(t, r, a->label, named(a), nk_button_label_styled(ctx, &st, "")) && !off) {
             choose(t, a);
             break;
         }

@@ -126,44 +126,146 @@ const char *ctl_reason(int look)
     return why <= OFF_NOTHING || why >= OFF_REASONS ? "" : text_get(text_lang_now, why_off[why]);
 }
 
-/* What a button is: its command, else its words, else its place. */
-static uint32_t button_is(struct nk_rect r, const char *label, const char *cmd, int look)
+/* ---- what a press was for ----
+ * News come while somebody reads, and the button under their mouse becomes another one: "Hold position" was there, and now it is "Cleared
+ * for take-off". The finger is on its way, and they have not seen that yet. So a press counts for what was on the screen at that place
+ * PRESS_S ago: when that was another command, or none, nothing is sent. What the person did themselves is no such change: they selected
+ * another aircraft, opened or typed something, and look at what comes of it. The words of a button may change, and it may move, as long as
+ * the same command is under the mouse. */
+
+static uint32_t word_is(uint32_t h, const char *z)
 {
-    const char *z = cmd[0] != '\0' ? cmd : label;
-    uint32_t h = 2166136261u;
-    if (z[0] == '\0' || (look & LOOK_STAYS))
-        return 1u + (uint32_t)(r.x * 4.0f) * 65536u + (uint32_t)(r.y * 4.0f);
     for (; *z != '\0'; z++)
         h = (h ^ (unsigned char)*z) * 16777619u;
+    return h * 16777619u;
+}
+
+/* What a button is: its command, else its words, else its place; and for whom. */
+static uint32_t button_is(const ctl *t, struct nk_rect r, const char *label, const char *cmd, int look)
+{
+    const char *z = cmd[0] != '\0' ? cmd : label;
+    uint64_t whom = t->whom != 0 ? t->whom : t->sel;
+    uint32_t h = word_is(2166136261u, z);
+    if (z[0] == '\0' || (look & LOOK_STAYS))
+        return 1u + (uint32_t)(r.x * 4.0f) * 65536u + (uint32_t)(r.y * 4.0f);
+    for (; whom != 0; whom >>= 8)
+        h = (h ^ (uint32_t)(whom & 255u)) * 16777619u;
     return h != 0 ? h : 1u;
+}
+
+static int same_places(const ctl_shown *a, const ctl_shown *b)
+{
+    int i;
+    for (i = 0; i < a->n && a->n == b->n; i++) {
+        const struct nk_rect *p = &a->at[i].r, *q = &b->at[i].r;
+        if (a->at[i].is != b->at[i].is || fabsf(p->x - q->x) + fabsf(p->y - q->y) + fabsf(p->w - q->w) + fabsf(p->h - q->h) > 0.5f)
+            return 0;
+    }
+    return a->n == b->n;
 }
 
 /* Once for each frame, before the buttons. */
 static void buttons_begin(ctl *t)
 {
-    const struct nk_input *in = &t->f->ctx->input;
-    if (t->under_next != t->under) /* it came to the mouse, or the mouse to it */
-        t->under_at = t->under_still ? t->f->now : -10.0;
-    t->under_still = fabsf(in->mouse.pos.x - t->under_x) + fabsf(in->mouse.pos.y - t->under_y) < 4.0f;
-    if (!t->under_still)
-        t->under_at = -10.0;
-    t->under = t->under_next;
-    t->under_next = 0;
-    t->under_x = in->mouse.pos.x;
-    t->under_y = in->mouse.pos.y;
+    ctl_shown *q = t->shown;
+    const struct nk_vec2 m = t->f->ctx->input.mouse.pos;
+    const uint32_t open = (uint32_t)t->act->cell * 16u + (t->act->form != 0) * 2u + (t->act->menu != 0) + word_is(word_is(word_is(1u, t->hdg), t->alt), t->spd);
+    const int other = t->sel != t->shown_sel || (open != t->shown_open && t->hit_at < t->drawn_at), /* not what a command has shut */
+        same = same_places(&q[0], &q[1]);
+    const double gap = t->f->now - t->drawn_at;
+    if (fabsf(m.x - t->hit_x) + fabsf(m.y - t->hit_y) > 4.0f)
+        t->hit_x = -100.0f; /* another press there is no double click */
+    q[0].own |= other || t->other;
+    if (!same)
+        memmove(&q[1], &q[0], (SHOWN - 1) * sizeof *q);
+    q[0].n = 0;
+    q[0].from = t->f->now;
+    q[0].own = t->v->gen == t->shown_gen || t->away;
+    t->shown_gen = t->v->gen;
+    t->shown_sel = t->sel;
+    t->shown_open = open;
+    t->other = other && same; /* it shows in the next frame only */
+    t->away = 0;
+    t->lag = gap < t->lag ? gap : NK_MIN(gap, NK_MIN(t->lag + 0.02, 0.2)); /* few frames because nothing happens are not a slow machine */
+    t->drawn_at = t->f->now;
 }
 
-/* A press on it is meant for it: not when it has only just come to where the mouse is, as with the second press of a double
- * click, or when the aircraft did something at that moment. */
-static int meant(ctl *t, uint32_t is)
+/* It can be pressed in this frame, as far as it is in view. */
+static const ctl_place *place(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look)
 {
-    double before = t->hit_at;
-    t->hit_at = t->f->now;
-    if (!t->under_still || (is == t->under && t->f->now - t->under_at >= PRESS_S))
+    const struct nk_rect c = nk_window_get_canvas(t->f->ctx)->clip;
+    const v2_sbx_aircraft *a = t->whom != 0 ? sbxc_aircraft(sbw_box(t->w), t->whom) : NULL;
+    ctl_shown *q = &t->shown[0];
+    ctl_place *p = &q->at[q->n];
+    float x = NK_MAX(r.x, c.x), y = NK_MAX(r.y, c.y);
+    gm_str s;
+    p->r = nk_rect(x, y, NK_MIN(r.x + r.w, c.x + c.w) - x, NK_MIN(r.y + r.h, c.y + c.h) - y);
+    p->is = button_is(t, r, label, cmd, look);
+    gm_str_init(&s, p->label, sizeof p->label);
+    if (a != NULL) { /* two rows can have the same words */
+        gm_str_puts(&s, a->callsign);
+        gm_str_puts(&s, ": ");
+    }
+    gm_str_puts(&s, label);
+    if (p->r.w > 0.0f && p->r.h > 0.0f && q->n + 1 < (int)(sizeof q->at / sizeof q->at[0]))
+        q->n++;
+    return p;
+}
+
+void ctl_changed(ctl *t, const char *before, const char *now)
+{
+    char z[300];
+    if (before[0] != '\0')
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_aircraft_changed), before, now);
+    else
+        (void)text_snprintf(z, sizeof z, T(gui_sweatbox_aircraft_came), now);
+    sbw_say(t->w, SBW_WARN, z);
+}
+
+/* What was on that screen under the mouse, NULL nothing. */
+static const ctl_place *under(const ctl *t, const ctl_shown *q)
+{
+    int i;
+    for (i = q->n; i-- > 0;) /* the last one is on top */
+        if (gw_in_rect(q->at[i].r, t->f->ctx->input.mouse.pos.x, t->f->ctx->input.mouse.pos.y))
+            return &q->at[i];
+    return NULL;
+}
+
+/* A press at the place of the last one, with the mouse at rest: the second one of a double click does nothing. It may open the same again. */
+static int twice(const ctl *t, const ctl_place *p, const char *cmd)
+{
+    const double ago = t->f->now - t->hit_at;
+    size_t n = strlen(cmd);
+    if (t->hit_x < 0.0f || ago >= DOUBLE_S)
+        return 0;
+    return p->is != t->hit || (n > 0 && cmd[n - 1u] != ' ' && ago < PRESS_S + t->lag);
+}
+
+/* Somebody pressed p. 1: and that is what they had read there. */
+static int meant(ctl *t, const ctl_place *p, const char *cmd, int look)
+{
+    const double long_ago = t->f->now - t->lag - PRESS_S;
+    const ctl_shown *q = &t->shown[1];
+    const ctl_place *was = under(t, q), *older;
+    int ok;
+    if (look & LOOK_STAYS)
         return 1;
-    if (t->f->now - before >= 2.0 * PRESS_S) /* else it was a double click, and the first one did it */
-        sbw_say(t->w, SBW_WARN, T(gui_sweatbox_aircraft_changed));
-    return 0;
+    if (twice(t, p, cmd))
+        return 0;
+    for (; q < &t->shown[SHOWN - 1] && q->from > long_ago; q++, was = older) {
+        older = under(t, q + 1);
+        if (q->own && (was != NULL ? was->is : 0u) != (older != NULL ? older->is : 0u))
+            break; /* they have changed it themselves */
+    }
+    ok = (was != NULL && was->is == p->is) || p->label[0] == '\0';
+    if (!ok)
+        ctl_changed(t, was != NULL ? was->label : "", p->label);
+    t->hit_at = t->f->now;
+    t->hit_x = t->f->ctx->input.mouse.pos.x;
+    t->hit_y = t->f->ctx->input.mouse.pos.y;
+    t->hit = ok ? p->is : 0u;
+    return ok;
 }
 
 void ctl_tip(ctl *t, struct nk_rect r, const char *cmd)
@@ -179,12 +281,10 @@ void ctl_tip_words(ctl *t, struct nk_rect r, const char *z)
     t->tip_whole = 1;
 }
 
-int ctl_meant(ctl *t, struct nk_rect r, const char *cmd, int hit)
+int ctl_meant(ctl *t, struct nk_rect r, const char *label, const char *cmd, int hit)
 {
-    uint32_t is = button_is(r, "", cmd, 0);
-    if (gw_in_rect(r, t->f->ctx->input.mouse.pos.x, t->f->ctx->input.mouse.pos.y))
-        t->under_next = is;
-    return hit && meant(t, is);
+    const ctl_place *p = place(t, r, label, cmd, 0);
+    return hit && meant(t, p, cmd, 0);
 }
 
 int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int look)
@@ -195,6 +295,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
     const char *shown = look & LOOK_QUIET ? "" : cmd;
     struct nk_style_button b = ctx->style.button;
     int kind = look & 7, hit = 0;
+    const ctl_place *at;
     struct nk_color text = GW_TEXT, dim = GW_FAINT, fill = C_NONE, over = GW_HOVER, edge = GW_LINE;
     float lw, cw, room, tail = look & LOOK_DROP ? CTL_DROP_W : 0.0f, left;
     char z[160], q[80];
@@ -237,6 +338,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         if (tail > 0.0f)
             ctl_arrow(cv, left + fminf(lw, room) + tail - 4.0f, r.y + r.h / 2.0f, 0, nk_rgb(74, 84, 98));
         ctl_grey(t, r, look);
+        t->whom = 0;
         return 0;
     }
     if (nk_widget_is_hovered(ctx) && cmd[0] != '\0')
@@ -246,9 +348,9 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
     b.border_color = edge;
     b.border = 1.0f;
     b.rounding = 5.0f;
-    if (gw_in_rect(r, ctx->input.mouse.pos.x, ctx->input.mouse.pos.y))
-        t->under_next = button_is(r, label, cmd, look);
-    hit = nk_button_label_styled(ctx, &b, "") && meant(t, button_is(r, label, cmd, look));
+    at = place(t, r, label, cmd, look);
+    t->whom = 0;
+    hit = nk_button_label_styled(ctx, &b, "") && meant(t, at, cmd, look);
     if (r.h >= 36.0f && shown[0] != '\0') { /* two lines: there is room for all of the command */
         ctl_text(t, r.x + CTL_IN, r.y + 4.0f, room, z, ui, text);
         ctl_text(t, r.x + CTL_IN, r.y + 21.0f, room, shown, mono, dim);
@@ -1236,6 +1338,7 @@ static void ctl_poll(void *p)
     ctl *t = p;
     t->v = sbxc_get(sbw_box(t->w));
     t->s = sbxc_current(sbw_box(t->w));
+    t->away |= sbw_tab_shown(t->w) != SBW_CONTROL;
     news(t);
     ctl_nav_poll(t);
 }

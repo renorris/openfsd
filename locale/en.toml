@@ -8159,8 +8159,10 @@ bad_heading = "A heading is 0 to 360. Nothing was sent."
 bad_altitude = "An altitude is 300 to 60000 ft, or a level such as FL120. Nothing was sent."
 bad_speed = "A speed is 20 to 700 kt. Nothing was sent."
 
-# The aircraft did something, and other buttons came just as one was clicked.
-changed = "Not sent: the buttons changed just before your click. Check them and click again."
+# The aircraft did something, and a button became another one at the moment when it was pressed. {before}, {now}: what it said and says,
+# "Hold position". The second one: there was no button at that place before.
+changed = "Not sent: \"{before}\" changed to \"{now}\" at that moment. Press again to send the new one."
+came = "Not sent: \"{now}\" appeared at that moment. Press again to send it."
 
 # The panel at the right for new aircraft.
 [gui.sweatbox.add]

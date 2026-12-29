@@ -112,7 +112,7 @@ static void menu_and_time(void)
     bn_key(NK_KEY_ENTER);
     bn_frames(2);
     CHECK(desk_sent() == n && tab()->line[0] == '\0');
-    CHECK(bn_says(T(gui_sweatbox_aircraft_changed)));
+    CHECK(bn_says(bn_fill(T(gui_sweatbox_aircraft_changed), "%s", "%s")));
     bn_chord(GK_ESC, 0);
     CHECK(!menu_open());
 
@@ -174,6 +174,139 @@ static void menu_and_time(void)
     bn_key(NK_KEY_ENTER);
     bn_wait(6.0);
     CHECK(desk_sent() == n && tab()->sel == 0);
+    bn_close();
+}
+
+static void click_in_panel(const char *z)
+{
+    bn_text x;
+    int i;
+    for (i = 0; bn_find(z, 1, i, &x) && x.r.x < tab()->side_at.x; i++) {}
+    CHECK(x.r.x >= tab()->side_at.x);
+    bn_click(x.r.x + 4.0f, x.r.y + 6.0f);
+}
+
+/* A press where the mouse is, so long after. What it sent, "" nothing. */
+static const char *press_after(double s)
+{
+    int n = desk_sent();
+    bn_wait(s);
+    bn_press(0, 1);
+    bn_press(0, 0);
+    bn_frames(3);
+    return desk_sent() == n ? "" : desk_sent() == n + 1 ? desk_last() : "more than one";
+}
+
+/* That text in the list, or in the panel. */
+static int written(const char *z, int in_panel, bn_text *x)
+{
+    int i;
+    for (i = 0; bn_find(z, 1, i, x); i++)
+        if (in_panel ? x->r.x > tab()->side_at.x && x->r.y > 130.0f : x->r.x + x->r.w < 300.0f)
+            return 1;
+    return 0;
+}
+
+/* The mouse goes to that button of the panel, at once. */
+static void hand_to(const char *label)
+{
+    bn_text x;
+    CHECK(written(label, 1, &x));
+    bn_move(x.r.x + 10.0f, x.r.y + 6.0f);
+}
+
+/* It holds short of the runway, or it has lined up there: "Line up and wait" becomes "Leave the runway". */
+static void lines_up(int up)
+{
+    v2_sbx_aircraft *a = desk_find("EIN12A");
+    a->st = up ? SBX_ST_POSITION : SBX_ST_HOLD_SHORT;
+    gw_copy(a->status, sizeof a->status, up ? "Lined up 28R" : "Holding short of 28R");
+    desk_tell();
+}
+
+/* A press is for what was read there: a button that came by itself a moment ago was not, one that comes of what the person did was. With
+ * so long between two frames. sbxui_press.c does this at random with the real simulation. */
+static void what_was_read(double dt)
+{
+    const char *up = T(gui_sweatbox_action_line_up), *off = T(gui_sweatbox_action_leave_runway);
+    char go[80];
+    bn_text x, row;
+    int n;
+    scene(1360, 800, 15);
+    snprintf(go, sizeof go, "%s", bn_fill(T(gui_sweatbox_action_take_off), "28R"));
+    pick("EIN12A");
+    bn_frame_s(dt);
+
+    /* the mouse waits there, and it becomes another one: a moment before, or in the frame of the press */
+    hand_to(up);
+    bn_wait(1.0);
+    lines_up(1);
+    CHECK(strcmp(press_after(0.1), "") == 0 && tab()->line[0] == '\0');
+    CHECK(bn_says(bn_fill(T(gui_sweatbox_aircraft_changed), up, off)));
+    CHECK(dt > 0.1 || (strcmp(press_after(0.25), "") == 0 && tab()->line[0] == '\0')); /* that was a double click: still for the old one */
+    CHECK(strcmp(press_after(0.6), "") != 0 || tab()->line[0] != '\0'); /* it was read by now */
+    ctl_write(tab(), "");
+    lines_up(0);
+    bn_wait(1.0);
+    lines_up(1);
+    CHECK(strcmp(press_after(0.0), "") == 0 && tab()->line[0] == '\0');
+
+    /* the hand was on its way when it changed */
+    lines_up(0);
+    bn_wait(1.0);
+    bn_move(700.0f, 300.0f);
+    bn_wait(0.5);
+    lines_up(1);
+    for (n = 0; n < 10 && !written(bn_ask(off), 1, &x); n++)
+        bn_frames(1);
+    hand_to(bn_ask(off));
+    CHECK(strcmp(press_after(0.0), "") == 0 && tab()->line[0] == '\0');
+
+    /* others change, and this one says the same */
+    lines_up(0);
+    bn_wait(1.0);
+    hand_to(go);
+    bn_wait(0.5);
+    lines_up(1);
+    CHECK(strcmp(press_after(0.0), "EIN12A: cto") == 0);
+    bn_wait(1.0);
+
+    /* another one is selected, and told something at once */
+    lines_up(0);
+    bn_wait(1.0);
+    CHECK(written("EIN45P", 0, &x));
+    bn_click(x.r.x + 20.0f, x.r.y + 6.0f);
+    hand_to(go);
+    CHECK(strcmp(press_after(0.0), "EIN45P: cto") == 0);
+
+    /* a double click says it once */
+    bn_wait(1.0);
+    n = desk_sent();
+    bn_press(0, 1);
+    bn_press(0, 0);
+    bn_wait(0.1);
+    bn_press(0, 1);
+    bn_press(0, 0);
+    bn_frames(5);
+    CHECK(desk_sent() == n + 1);
+
+    /* a number is typed, and said with the button at once */
+    pick("DLH4WN");
+    click_in_panel("2150");
+    bn_type("6000");
+    hand_to(bn_fill(T(gui_sweatbox_action_feet), 6000));
+    CHECK(strcmp(press_after(0.0), "DLH4WN: cm 6000") == 0);
+
+    /* the row of another one comes to where its button was in the list */
+    bn_move(700.0f, 300.0f);
+    bn_wait(1.0);
+    CHECK(written("EIN12A", 0, &x) && written(go, 0, &x));
+    desk_forget(desk_find("EIN12A")->session);
+    for (n = 0; n < 200 && written("EIN12A", 0, &row); n++)
+        bn_frames(1);
+    bn_move(x.r.x + 10.0f, x.r.y + 6.0f);
+    CHECK(strcmp(press_after(0.0), "") == 0 && bn_says(bn_fill(T(gui_sweatbox_aircraft_changed), "EIN12A: %s", "EIN45P: %s")));
+    bn_frame_s(1.0 / 60.0);
     bn_close();
 }
 
@@ -326,15 +459,6 @@ static void numbers_in_the_menu(void)
 }
 
 /* 5. The numbers: what Enter sends, and what it says when one of them is none. */
-static void click_in_panel(const char *z)
-{
-    bn_text x;
-    int i;
-    for (i = 0; bn_find(z, 1, i, &x) && x.r.x < tab()->side_at.x; i++) {}
-    CHECK(x.r.x >= tab()->side_at.x);
-    bn_click(x.r.x + 4.0f, x.r.y + 6.0f);
-}
-
 static void numbers(void)
 {
     int n;
@@ -431,6 +555,8 @@ void at_the_wrong_moment(void)
 {
     enter_after_a_click();
     menu_and_time();
+    what_was_read(1.0 / 60.0);
+    what_was_read(0.2);
     back_in_time();
     runway_told_last();
     row_in_the_air();

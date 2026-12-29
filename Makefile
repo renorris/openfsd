@@ -635,7 +635,8 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 
 # The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
 SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air sbxui_lost sbxui_any sbxui_xp sbxui_nav sbxui_manual \
-                                               sbxui_draw sbxui_fms sbxui_along sbxui_frame sbxui_panel sbxui_map sbxui_moment bench desk) $(BUILD)/tests/unit/nav_world.o
+                                               sbxui_draw sbxui_fms sbxui_along sbxui_frame sbxui_panel sbxui_map sbxui_moment sbxui_press \
+                                               bench desk) $(BUILD)/tests/unit/nav_world.o
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxact sbxadd sbxroute sbxpose \
