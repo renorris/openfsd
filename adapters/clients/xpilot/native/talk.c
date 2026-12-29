@@ -32,6 +32,7 @@ static struct {
     int headset[TALK_RADIOS];
     float mic;
     int effects, squelch;
+    int as_given;            /* its volumes need no table */
     char name[TALK_DEVICES][256];
     char id[TALK_DEVICES][256]; /* of the device with that name, once it was seen; "" not yet */
     int renamed[TALK_DEVICES];  /* another one was chosen: the id is still that of the last one */
@@ -121,6 +122,7 @@ void talk_gain(uint32_t radio, float gain)
         g.radios_due = 1;
     }
 }
+void talk_volume_as_given(int on) { g.as_given = !!on; g.radios_due = 1; }
 void talk_on_headset(uint32_t radio, int on)
 {
     if (radio < TALK_RADIOS && g.headset[radio] != !!on) {
@@ -380,7 +382,7 @@ static void push_radios(void)
         q->rx = 1; /* the client turns a radio off that does not receive */
         q->tx = i == g.tx;
         q->speaker = !g.headset[i];
-        q->volume = talk_volume(g.gain[i], q->freq_khz, g.effects);
+        q->volume = g.as_given ? g.gain[i] : talk_volume(g.gain[i], q->freq_khz, g.effects);
         r.n++;
     }
     if (oa_set_radios(g.k, &r) != 0 && !g.bad_radios) {

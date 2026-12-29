@@ -48,10 +48,45 @@ static void copy_value(buf *out, const json_tok *t, int k)
 }
 static int is_object(const char *p, size_t n, json_tok *t) { return json_parse(slice_make(p, n), t, TOKS) > 0 && t[0].kind == JSON_OBJECT; }
 
+static void picked(const json_tok *t, const char *const *keep, size_t nkeep, int first, buf *out)
+{
+    size_t i;
+    for (i = 0; i < nkeep; i++) {
+        int k = json_get(t, 0, keep[i]);
+        if (k < 0)
+            continue;
+        buf_puts(out, first ? "\"" : ",\"");
+        buf_puts(out, keep[i]);
+        buf_puts(out, "\":");
+        copy_value(out, t, k);
+        first = 0;
+    }
+}
+static const char *after_mark(const char *in, size_t *n) /* the client reads past this mark too */
+{
+    if (in == NULL || *n < 3 || memcmp(in, "\xef\xbb\xbf", 3) != 0)
+        return in;
+    *n -= 3;
+    return in + 3;
+}
+int conf_pick(const char *in, size_t n, const char *const *keep, size_t nkeep, buf *out)
+{
+    json_tok *t = malloc(TOKS * sizeof *t);
+    int ok = 0;
+    in = after_mark(in, &n);
+    if (t != NULL && in != NULL && n <= CONF_MAX && is_object(in, n, t)) {
+        buf_putc(out, '{');
+        picked(t, keep, nkeep, 1, out);
+        buf_puts(out, "}\n");
+        ok = !out->err;
+    }
+    free(t);
+    return ok;
+}
+
 static void make(const char *in, json_tok *t, uint32_t cid, const char *name, buf *out)
 {
     char id[16];
-    size_t i;
     (void)snprintf(id, sizeof id, "%u", (unsigned)cid);
     buf_puts(out, "{\"VatsimId\":");
     json_put_string(out, id);
@@ -61,25 +96,15 @@ static void make(const char *in, json_tok *t, uint32_t cid, const char *name, bu
     buf_puts(out, ",\"MicrophoneCalibrated\":true,\"SilenceModelInstall\":true");
     if (in == NULL) /* the client's own defaults for a first start are only used without a file */
         buf_puts(out, ",\"WindowConfig\":{\"X\":100,\"Y\":100,\"Width\":840,\"Height\":250,\"Maximized\":false}");
-    for (i = 0; in != NULL && i < sizeof KEEP / sizeof KEEP[0]; i++) {
-        int k = json_get(t, 0, KEEP[i]);
-        if (k < 0)
-            continue;
-        buf_puts(out, ",\"");
-        buf_puts(out, KEEP[i]);
-        buf_puts(out, "\":");
-        copy_value(out, t, k);
-    }
+    if (in != NULL)
+        picked(t, KEEP, sizeof KEEP / sizeof KEEP[0], 0, out);
     buf_puts(out, "}\n");
 }
 int conf_make(const char *in, size_t n, uint32_t cid, const char *name, buf *out)
 {
     json_tok *t = malloc(TOKS * sizeof *t);
     int taken = 0;
-    if (in != NULL && n >= 3 && memcmp(in, "\xef\xbb\xbf", 3) == 0) { /* the client reads past this mark too */
-        in += 3;
-        n -= 3;
-    }
+    in = after_mark(in, &n);
     if (t != NULL && in != NULL && n <= CONF_MAX && is_object(in, n, t)) {
         make(in, t, cid, name, out);
         taken = !out->err && is_object(out->p, out->len, t); /* else the client would ask its first-run questions */

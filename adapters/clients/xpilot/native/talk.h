@@ -38,6 +38,7 @@ void talk_tune(uint32_t radio, uint32_t hz);                /* 0: off */
 void talk_transmit(uint32_t radio);                         /* the one radio that transmits */
 void talk_gain(uint32_t radio, float gain);                 /* 0..1 */
 float talk_volume(float gain, uint32_t khz, int effects);  /* that volume of the client as one of our radio, equally loud */
+void talk_volume_as_given(int on);                         /* after talk_begin: the client's volumes are ours already */
 void talk_on_headset(uint32_t radio, int on);
 void talk_mic(float db);
 void talk_effects(int on);

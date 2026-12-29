@@ -10940,6 +10940,25 @@ no_metar = "There is no weather report (METAR) for {station}."
 no_metar_unnamed = "There is no weather report (METAR) for that station."
 # From a controller. {callsign}: the controller, "EIDW_TWR". squawk: set the transponder to this code, "4321".
 squawk = "{callsign}: squawk {code:04d}."
+# The user is connected as somebody who only looks on. {network}: "Test Network". {callsign}: "EIN123A".
+online_observer = "Connected to {network} as {callsign}, as an observer."
+# "tower view" is xPilot's name for that: the user looks at an airport, and nobody sees them.
+online_tower_view = "Connected to {network} for tower view."
+# The user wants to send something.
+offline = "You are not connected. Connect first."
+tower_view_reads = "You cannot send messages in tower view."
+# An aircraft has two radios, and the user chooses the one to send on.
+radio_off = "Your message was not sent: the radio you send on is off. Turn it on, or choose the other one."
+# What others wrote. {callsign}: who, "EIDW_TWR". {text}: what they wrote. The first is to everybody on the network, the
+# others on a radio frequency, "118.605".
+broadcast = "Broadcast from {callsign}: {text}"
+radio = "{callsign}: {text}"
+radio_on = "{callsign} on {frequency}: {text}"
+radio_both = "{callsign} on {first} and {second}: {text}"
+# What the user wrote to the supervisors, the people who watch over the behaviour of others on the network.
+to_supervisors = "To the supervisors: {text}"
+# In a controller's information (ATIS): when they expect to stop. {time}: as they wrote it, "2200z".
+logoff_time = "Expected to stay until: {time}"
 nowhere = "X-Plane gives no position, so others do not see you, and you do not see them. Load a flight."
 # Aircraft models: how the aircraft of others look in the simulator. .downloadcsl is what the user types: leave it as it is.
 models = "To install aircraft models, start xPilot by itself, not from the openfsd client. Then enter .downloadcsl there."
@@ -10975,6 +10994,9 @@ stopped = "Stopped. Start xPilot again from the openfsd client"
 connect = "Connect"
 # The button of the main window while it connects: a verb.
 cancel = "Cancel"
+# In the main window, below the callsign: the network, and one of xpilot.state. {voice}: one of xpilot.voice.state.
+state_line = "{network}: {state}"
+state_line_voice = "{network}: {state}  ·  {voice}"
 # In the place of the user's name, when it is not known: "Test Network, your account (1234567)".
 your_account = "your account"
 # Three labels in xPilot's settings, each above what it names.
@@ -11024,6 +11046,15 @@ state_name_long = "the path of the adapter's folder is too long"
 no_directory = "could not create the folder for the client's data (error {error:lu})"
 settings_unreadable = "could not read the client's settings: starting with its defaults"
 settings_not_written = "could not write the client's settings for openfsd (error {error:lu})"
+# Not in adapter.log: the answer to somebody who writes to a user of tower view.
+tower_view_answer = "This user only looks on (tower view) and does not read messages."
+# {error}: what .NET says, several lines.
+failed = "a fault in the adapter, which goes on: {error}"
+window_differs = "xPilot's windows are not as expected"
+# Once a minute.
+rates_client = "own aircraft: {samples:d} samples, {sent:d} sent on, {replaced:d} replaced by newer ones, {bad:d} not usable"
+download_refused = "download: {url} is not from xPilot's own server: left out"
+download_failed = "download: {url} could not be read: {why}"
 
 # ---- voice --------------------------------------------------------------------------------------------------------
 
@@ -11061,17 +11092,19 @@ headset_gone = "Your headset cannot be used, so you hear nothing. Connect it, or
 headset_back = "Your headset works again."
 speaker_gone = "Your speaker cannot be used. Connect it, or choose another one in Settings, Audio."
 speaker_back = "Your speaker works again."
-# It is there, but gives no sound.
-microphone_silent = "Your microphone gives only silence. Check that it is turned on, and that the Windows privacy settings let programs use it."
+# It is there, but gives no sound. "privacy settings": those of Windows or macOS.
+microphone_silent = "Your microphone gives only silence. Check that it is turned on, and that the privacy settings of your computer let programs use it."
+# The first in the list of devices: the one that is set in the system or in the openfsd client.
+device_default = "Default device"
 # A device that the user has chosen in Settings, Audio is not there. {name}: "Headset (USB)". "It": the device. Three
 # devices, and two ways to go on: the adapter waits for one that it has seen before.
 microphone_waits = "The microphone \"{name:.200s}\" is not connected. It is used again once it is connected."
 headset_waits = "The headset \"{name:.200s}\" is not connected. It is used again once it is connected."
 speaker_waits = "The speaker \"{name:.200s}\" is not connected. It is used again once it is connected."
-# Another one is taken: the one that is set in Windows.
-microphone_replaced = "The microphone \"{name:.200s}\" is not connected. Until it is, the default microphone of Windows is used."
-headset_replaced = "The headset \"{name:.200s}\" is not connected. Until it is, the default headset of Windows is used."
-speaker_replaced = "The speaker \"{name:.200s}\" is not connected. Until it is, the default speaker of Windows is used."
+# Another one is taken: the one that is set in Windows or macOS.
+microphone_replaced = "The microphone \"{name:.200s}\" is not connected. Until it is, the default microphone of your computer is used."
+headset_replaced = "The headset \"{name:.200s}\" is not connected. Until it is, the default headset of your computer is used."
+speaker_replaced = "The speaker \"{name:.200s}\" is not connected. Until it is, the default speaker of your computer is used."
 
 # How voice stands, in the same line as xpilot.state, after a dot: "Test Network: Online  ·  voice on". What does not fit into
 # the window's width is cut off. While somebody is heard, their radio and callsign come first, and all but `on` after a

@@ -35,6 +35,22 @@ static int run(const char *in, size_t n)
                 "\"CachedServers\":[{\"Name\":\"SECRET-1\",\"Address\":\"SECRET\"}],"
 #define REST "\"Com1Volume\":37,\"InputDevice\":\"Mikrofon (Ger\xc3\xa4t) \xe2\x80\x93 \xf0\x9f\x8e\xa4\",\"VisualMachines\":[\"10.1.1.1\",\"b\"]," \
              "\"RecentConnection\":{\"Callsign\":\"INV123\",\"TypeCode\":\"B738\"},\"SpeakerDevice\":\"a\\\\b \\\"q\\\" \\u00e9\""
+/* the xPilot for macOS has another form for its file: it takes over what it names, and nothing is added */
+static int pick(const char *in, size_t n)
+{
+    static const char *const keep[] = {"Com1Volume", "Missing", "VisualMachines", "SpeakerDevice"};
+    buf b;
+    int r;
+    buf_init(&b, CONF_MAX);
+    r = conf_pick(in, n, keep, sizeof keep / sizeof keep[0], &b);
+    OK(!b.err && b.len < sizeof out && (r || b.len == 0));
+    if (b.len > 0)
+        memcpy(out, b.p, b.len);
+    out[b.len] = 0;
+    OK(strstr(out, "SECRET") == NULL && strstr(out, "7654321") == NULL && strstr(out, "Invented") == NULL);
+    buf_free(&b);
+    return r;
+}
 int main(void)
 {
     static const char good[] = "{" ACCOUNT REST "}", bom[] = "\xef\xbb\xbf{" ACCOUNT REST "}\r\n";
@@ -65,6 +81,13 @@ int main(void)
         c[i] = (char)(c[i] ^ 0x15);
         (void)run(c, sizeof good - 1);
     }
+    OK(pick(good, sizeof good - 1) == 1);
+    OK(strcmp(out, "{\"Com1Volume\":37,\"VisualMachines\":[\"10.1.1.1\",\"b\"],\"SpeakerDevice\":\"a\\\\b \\\"q\\\" \\u00e9\"}\n") == 0);
+    OK(pick(bom, sizeof bom - 1) == 1);
+    OK(pick("{}", 2) == 1 && strcmp(out, "{}\n") == 0);
+    OK(pick(NULL, 0) == 0 && pick("", 0) == 0 && pick("[]", 2) == 0 && pick(big, sizeof big) == 0);
+    for (i = 1; i < sizeof good - 1; i++)
+        OK(pick(good, i) == 0);
     puts(bad ? "conf_test FAILED" : "conf_test ok");
     return bad != 0;
 }

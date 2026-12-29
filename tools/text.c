@@ -959,8 +959,15 @@ static void put_cs(str *s, const char *t)
     putch(s, '"');
 }
 
+/* {name:.200s}: the 200, and 0 for any other conversion. */
+static int cut_at(const char *spec)
+{
+    size_t z = strlen(spec);
+    return spec[0] == '.' && z > 2 && spec[z - 1] == 's' && strspn(spec + 1, "0123456789") == z - 2 ? atoi(spec + 1) : 0;
+}
+
 /* What string.Format wants: {0}, {1:F1}. The arguments are those of the English text (its form "other"), in its order. */
-static char *cs_format(entry *e, int l, int f, const char *names[MAX_ARGS], const char *types[MAX_ARGS], int *nargs)
+static char *cs_format(entry *e, int l, int f, const char *names[MAX_ARGS], const char *types[MAX_ARGS], int cuts[MAX_ARGS], int *nargs)
 {
     static hole en[MAX_ARGS];
     entry *tr = l > 0 && l < nlangs && !is_log(e) ? find(&langs[l], e->key) : NULL;
@@ -977,6 +984,7 @@ static char *cs_format(entry *e, int l, int f, const char *names[MAX_ARGS], cons
             ;
         if (k < *nargs)
             continue;
+        cuts[*nargs] = cut_at(en[i].spec);
         names[*nargs] = en[i].name; /* an int and a uint go into a long as they are */
         types[(*nargs)++] = last == 's' ? "string" : last == 'c' ? "char" : last == 'f' ? "double" :
                             last != 'x' && last != 'X' ? "long" : z > 1 && en[i].spec[z - 2] == 'l' ? "ulong" : "uint";
@@ -1009,6 +1017,8 @@ static char *cs_format(entry *e, int l, int f, const char *names[MAX_ARGS], cons
             putf(&s, "{%d:D%c}", i, h.spec[1]);
         else if (strcmp(h.spec, "x") == 0)
             putf(&s, "{%d:x}", i);
+        else if (cut_at(h.spec) > 0)
+            putf(&s, "{%d}", i); /* the method cuts it */
         else
             problem(e->file, e->line, "%s: {%s:%s} has no form in C# yet (tools/text.c, cs_format)", e->key, h.name, h.spec);
     }
@@ -1073,7 +1083,8 @@ static void write_cs(const char *list, const char *path)
         putf(&s, "%s\"%s\"", l ? ", " : "", tag_of(l));
     putz(&s, " };\n");
     putz(&s, shared ? cs_shared : "        private static int Now => Openfsd.Adapters.Text.Now;\n");
-    putz(&s, "        private static string Put(string format, params object[] a) => string.Format(CultureInfo.InvariantCulture, format, a);\n");
+    putz(&s, "        private static string Put(string format, params object[] a) => string.Format(CultureInfo.InvariantCulture, format, a);\n"
+             "        private static string Cut(string s, int n) => s == null || s.Length <= n ? s : s.Substring(0, char.IsHighSurrogate(s[n - 1]) ? n - 1 : n);\n");
     for (l = 0; l < nlangs; l++)
         if (strcmp(langs[l].plural, "one_other") != 0 && strcmp(langs[l].plural, "other") != 0)
             problem(NULL, 0, "%s: tools/text.c does not have the plural rule \"%s\" for C# yet", langs[l].tag, langs[l].plural);
@@ -1086,7 +1097,7 @@ static void write_cs(const char *list, const char *path)
     for (i = 0; i < en->n; i++) {
         entry *e = &en->e[i];
         const char *names[MAX_ARGS], *types[MAX_ARGS], *name, *at = e->plural ? "Form(number)" : "Now";
-        int n = 0, k;
+        int cuts[MAX_ARGS], n = 0, k;
         if (!in_list(e->key, list))
             continue;
         if (is_log(e)) /* English for ever: one text, or its two forms */
@@ -1095,7 +1106,7 @@ static void write_cs(const char *list, const char *path)
         putf(&s, "        private static readonly string[] _%s = { ", name);
         for (l = 0; l < (is_log(e) ? 1 : all_langs()); l++)
             for (f = e->plural ? ONE : OTHER; f < FORMS; f += e->plural ? OTHER - ONE : 1) {
-                put_cs(&s, cs_format(e, l, f, names, types, &n));
+                put_cs(&s, cs_format(e, l, f, names, types, cuts, &n));
                 putz(&s, ", ");
             }
         putz(&s, "};\n");
@@ -1108,7 +1119,10 @@ static void write_cs(const char *list, const char *path)
             putf(&s, "%s%s @%s", k || e->plural ? ", " : "", types[k], names[k]);
         putf(&s, ") => Put(_%s[%s]", name, at);
         for (k = 0; k < n; k++)
-            putf(&s, ", @%s", names[k]);
+            if (cuts[k] > 0)
+                putf(&s, ", Cut(@%s, %d)", names[k], cuts[k]);
+            else
+                putf(&s, ", @%s", names[k]);
         putz(&s, ");\n");
     }
     putz(&s, "    }\n}\n");

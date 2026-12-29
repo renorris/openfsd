@@ -1,0 +1,792 @@
+# What the glue uses of .NET and xPilot, all of which is in the xPilot of supports. From tests/fits.sh --write.
+AFV.Sdk.Net.Domain.Audio.AudioDeviceInfo::.ctor instance System.Void (System.String, System.String, System.Boolean, AFV.Sdk.Net.Domain.Audio.AudioDeviceType)
+AFV.Sdk.Net.Domain.Audio.PlaybackOutputConfiguration::get_Gain instance System.Single ()
+AFV.Sdk.Net.Domain.Audio.PlaybackOutputConfiguration::get_PlaybackDeviceRoute instance AFV.Sdk.Net.Domain.Audio.PlaybackDeviceRoute ()
+AFV.Sdk.Net.Domain.Events.AudioBackendsChangedEventArgs::.ctor instance System.Void ()
+AFV.Sdk.Net.Domain.Events.AudioBackendsChangedEventArgs::set_Backends instance System.Void (System.Collections.Generic.IReadOnlyDictionary`2<AFV.Sdk.Net.Domain.Audio.AudioBackend,System.String>)
+AFV.Sdk.Net.Domain.Events.CaptureDevicesChangedEventArgs::.ctor instance System.Void ()
+AFV.Sdk.Net.Domain.Events.CaptureDevicesChangedEventArgs::set_Devices instance System.Void (System.Collections.Generic.IReadOnlyList`1<AFV.Sdk.Net.Domain.Audio.AudioDeviceInfo>)
+AFV.Sdk.Net.Domain.Events.FrequencyRxEventArgs::.ctor instance System.Void (System.UInt32)
+AFV.Sdk.Net.Domain.Events.PlaybackDevicesChangedEventArgs::.ctor instance System.Void ()
+AFV.Sdk.Net.Domain.Events.PlaybackDevicesChangedEventArgs::set_Devices instance System.Void (System.Collections.Generic.IReadOnlyList`1<AFV.Sdk.Net.Domain.Audio.AudioDeviceInfo>)
+AFV.Sdk.Net.Domain.Events.StationRxEventArgs::.ctor instance System.Void (System.UInt32, System.String, System.Collections.Generic.List`1<System.UInt32>)
+AFV.Sdk.Net.Domain.Events.VoiceServerConnectedEventArgs::.ctor instance System.Void ()
+AFV.Sdk.Net.Domain.Events.VoiceServerDisconnectedEventArgs::.ctor instance System.Void ()
+Avalonia.AvaloniaObject::SetValue instance System.IDisposable (Avalonia.StyledProperty`1<!!0>, !!0, Avalonia.Data.BindingPriority)
+Avalonia.Collections.AvaloniaList`1/Enumerator<Avalonia.Controls.Control>::MoveNext instance System.Boolean ()
+Avalonia.Collections.AvaloniaList`1/Enumerator<Avalonia.Controls.Control>::get_Current instance !0 ()
+Avalonia.Collections.AvaloniaList`1<Avalonia.Controls.Control>::Add instance System.Void (!0)
+Avalonia.Collections.AvaloniaList`1<Avalonia.Controls.Control>::GetEnumerator instance Avalonia.Collections.AvaloniaList`1/Enumerator<!0> ()
+Avalonia.Collections.AvaloniaList`1<Avalonia.Controls.Control>::Remove instance System.Boolean (!0)
+Avalonia.Controls.Button::CommandProperty Avalonia.StyledProperty`1<System.Windows.Input.ICommand>
+Avalonia.Controls.Button::get_Command instance System.Windows.Input.ICommand ()
+Avalonia.Controls.ContentControl::set_Content instance System.Void (System.Object)
+Avalonia.Controls.ControlExtensions::FindControl static !!0 (Avalonia.Controls.Control, System.String)
+Avalonia.Controls.Decorator::get_Child instance Avalonia.Controls.Control ()
+Avalonia.Controls.Grid::GetColumn static System.Int32 (Avalonia.Controls.Control)
+Avalonia.Controls.Grid::SetColumn static System.Void (Avalonia.Controls.Control, System.Int32)
+Avalonia.Controls.Panel::get_Children instance Avalonia.Controls.Controls ()
+Avalonia.Controls.StackPanel::.ctor instance System.Void ()
+Avalonia.Controls.StackPanel::set_Spacing instance System.Void (System.Double)
+Avalonia.Controls.TextBlock::.ctor instance System.Void ()
+Avalonia.Controls.TextBlock::get_Text instance System.String ()
+Avalonia.Controls.TextBlock::set_FontSize instance System.Void (System.Double)
+Avalonia.Controls.TextBlock::set_Foreground instance System.Void (Avalonia.Media.IBrush)
+Avalonia.Controls.TextBlock::set_Text instance System.Void (System.String)
+Avalonia.Controls.TextBlock::set_TextTrimming instance System.Void (Avalonia.Media.TextTrimming)
+Avalonia.Controls.TextBlock::set_TextWrapping instance System.Void (Avalonia.Media.TextWrapping)
+Avalonia.Controls.ToolTip::SetTip static System.Void (Avalonia.Controls.Control, System.Object)
+Avalonia.Controls.TopLevel::add_Closed instance System.Void (System.EventHandler)
+Avalonia.Controls.Window::set_Title instance System.Void (System.String)
+Avalonia.Layout.Layoutable::set_HorizontalAlignment instance System.Void (Avalonia.Layout.HorizontalAlignment)
+Avalonia.Layout.Layoutable::set_Margin instance System.Void (Avalonia.Thickness)
+Avalonia.Layout.Layoutable::set_VerticalAlignment instance System.Void (Avalonia.Layout.VerticalAlignment)
+Avalonia.LogicalTree.ILogical::get_LogicalChildren instance Avalonia.Collections.IAvaloniaReadOnlyList`1<Avalonia.LogicalTree.ILogical> ()
+Avalonia.Media.Color::FromRgb static Avalonia.Media.Color (System.Byte, System.Byte, System.Byte)
+Avalonia.Media.SolidColorBrush::.ctor instance System.Void (Avalonia.Media.Color, System.Double)
+Avalonia.Media.TextTrimming::get_CharacterEllipsis static Avalonia.Media.TextTrimming ()
+Avalonia.Thickness::.ctor instance System.Void (System.Double, System.Double, System.Double, System.Double)
+Avalonia.Threading.Dispatcher::CheckAccess instance System.Boolean ()
+Avalonia.Threading.Dispatcher::Post instance System.Void (System.Action, Avalonia.Threading.DispatcherPriority)
+Avalonia.Threading.Dispatcher::get_UIThread static Avalonia.Threading.Dispatcher ()
+Avalonia.Visual::set_IsVisible instance System.Void (System.Boolean)
+CommunityToolkit.Mvvm.ComponentModel.ObservableObject::add_PropertyChanged instance System.Void (System.ComponentModel.PropertyChangedEventHandler)
+CommunityToolkit.Mvvm.ComponentModel.ObservableObject::remove_PropertyChanged instance System.Void (System.ComponentModel.PropertyChangedEventHandler)
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_0`1<!!0>::.ctor instance System.Void ()
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_0`1<!!0>::<Listen>b__0 instance System.Void (System.Object)
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_0`1<!!0>::to System.Action`1<!0>
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_0`1<!0>::to System.Action`1<!0>
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_1`1<!0>::.ctor instance System.Void ()
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_1`1<!0>::<Listen>b__1 instance System.Void ()
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_1`1<!0>::CS$<>8__locals1 Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_0`1<!0>
+Openfsd.Adapter.XPilot.Adapter/<>c__DisplayClass15_1`1<!0>::o System.Object
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!!0,!!1>::.ctor instance System.Void ()
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!!0,!!1>::<Then>b__0 instance System.Void ()
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!!0,!!1>::end System.Threading.Tasks.TaskCompletionSource`1<!1>
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!!0,!!1>::first System.Threading.Tasks.Task`1<!0>
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!!0,!!1>::next System.Func`2<System.Threading.Tasks.Task`1<!0>,!1>
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!0,!1>::end System.Threading.Tasks.TaskCompletionSource`1<!1>
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!0,!1>::first System.Threading.Tasks.Task`1<!0>
+Openfsd.Adapter.XPilot.Downloads/<>c__DisplayClass3_0`2<!0,!1>::next System.Func`2<System.Threading.Tasks.Task`1<!0>,!1>
+System.Action::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action::Invoke instance System.Void ()
+System.Action`1<!0>::Invoke instance System.Void (!0)
+System.Action`1<Openfsd.Adapter.XPilot.Voice/Radio>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Openfsd.Adapter.XPilot.Voice/Radio>::Invoke instance System.Void (!0)
+System.Action`1<Openfsd.Adapters.OaEvent>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Openfsd.Adapters.OaEvent>::Invoke instance System.Void (!0)
+System.Action`1<Openfsd.Adapters.OaVoiceFrame>::Invoke instance System.Void (!0)
+System.Action`1<System.Object>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<System.String>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<System.String>::Invoke instance System.Void (!0)
+System.Action`1<Vatsim.Xpilot.Events.ForceDisconnect>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Vatsim.Xpilot.Events.PrivateMessageSent>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Vatsim.Xpilot.Events.RadioMessageSent>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Vatsim.Xpilot.Events.RadioStackStateChanged>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Vatsim.Xpilot.Events.RequestRealName>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Vatsim.Xpilot.Events.SimConnectionStateChanged>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`1<Vatsim.Xpilot.Events.SimDataChanged>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`2<System.Int32,System.String>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Action`2<System.Int32,System.String>::Invoke instance System.Void (!0, !1)
+System.AppDomain::add_ProcessExit instance System.Void (System.EventHandler)
+System.AppDomain::get_CurrentDomain static System.AppDomain ()
+System.ApplicationException::.ctor instance System.Void (System.String)
+System.ArgumentException::.ctor instance System.Void (System.String)
+System.ArgumentNullException::.ctor instance System.Void (System.String)
+System.Array::Clear static System.Void (System.Array, System.Int32, System.Int32)
+System.Array::Copy static System.Void (System.Array, System.Array, System.Int32)
+System.Buffer::BlockCopy static System.Void (System.Array, System.Int32, System.Array, System.Int32, System.Int32)
+System.Char::ConvertToUtf32 static System.Int32 (System.Char, System.Char)
+System.Char::IsAsciiLetterOrDigit static System.Boolean (System.Char)
+System.Char::IsHighSurrogate static System.Boolean (System.Char)
+System.Char::IsLowSurrogate static System.Boolean (System.Char)
+System.Char::IsSurrogate static System.Boolean (System.Char)
+System.Collections.Generic.Dictionary`2/Enumerator<System.String,System.Double>::MoveNext instance System.Boolean ()
+System.Collections.Generic.Dictionary`2/Enumerator<System.String,System.Double>::get_Current instance System.Collections.Generic.KeyValuePair`2<!0,!1> ()
+System.Collections.Generic.Dictionary`2<AFV.Sdk.Net.Domain.Audio.AudioBackend,System.String>::.ctor instance System.Void ()
+System.Collections.Generic.Dictionary`2<AFV.Sdk.Net.Domain.Audio.AudioBackend,System.String>::Add instance System.Void (!0, !1)
+System.Collections.Generic.Dictionary`2<System.String,System.Collections.Generic.List`1<System.String>>::.ctor instance System.Void (System.Collections.Generic.IEqualityComparer`1<!0>)
+System.Collections.Generic.Dictionary`2<System.String,System.Collections.Generic.List`1<System.String>>::Clear instance System.Void ()
+System.Collections.Generic.Dictionary`2<System.String,System.Collections.Generic.List`1<System.String>>::ContainsKey instance System.Boolean (!0)
+System.Collections.Generic.Dictionary`2<System.String,System.Collections.Generic.List`1<System.String>>::Remove instance System.Boolean (!0)
+System.Collections.Generic.Dictionary`2<System.String,System.Collections.Generic.List`1<System.String>>::TryGetValue instance System.Boolean (!0, !1&)
+System.Collections.Generic.Dictionary`2<System.String,System.Collections.Generic.List`1<System.String>>::get_Item instance !1 (!0)
+System.Collections.Generic.Dictionary`2<System.String,System.Collections.Generic.List`1<System.String>>::set_Item instance System.Void (!0, !1)
+System.Collections.Generic.Dictionary`2<System.String,System.Double>::.ctor instance System.Void (System.Collections.Generic.IEqualityComparer`1<!0>)
+System.Collections.Generic.Dictionary`2<System.String,System.Double>::Clear instance System.Void ()
+System.Collections.Generic.Dictionary`2<System.String,System.Double>::GetEnumerator instance System.Collections.Generic.Dictionary`2/Enumerator<!0,!1> ()
+System.Collections.Generic.Dictionary`2<System.String,System.Double>::Remove instance System.Boolean (!0)
+System.Collections.Generic.Dictionary`2<System.String,System.Double>::set_Item instance System.Void (!0, !1)
+System.Collections.Generic.Dictionary`2<System.String,System.String>::.ctor instance System.Void ()
+System.Collections.Generic.Dictionary`2<System.String,System.String>::TryGetValue instance System.Boolean (!0, !1&)
+System.Collections.Generic.Dictionary`2<System.String,System.String>::set_Item instance System.Void (!0, !1)
+System.Collections.Generic.Dictionary`2<System.UInt32,AFV.Sdk.Net.Domain.Events.StationRxEventArgs>::.ctor instance System.Void ()
+System.Collections.Generic.Dictionary`2<System.UInt32,AFV.Sdk.Net.Domain.Events.StationRxEventArgs>::Clear instance System.Void ()
+System.Collections.Generic.Dictionary`2<System.UInt32,AFV.Sdk.Net.Domain.Events.StationRxEventArgs>::ContainsKey instance System.Boolean (!0)
+System.Collections.Generic.Dictionary`2<System.UInt32,AFV.Sdk.Net.Domain.Events.StationRxEventArgs>::Remove instance System.Boolean (!0, !1&)
+System.Collections.Generic.Dictionary`2<System.UInt32,AFV.Sdk.Net.Domain.Events.StationRxEventArgs>::set_Item instance System.Void (!0, !1)
+System.Collections.Generic.Dictionary`2<System.UInt32,System.Collections.Generic.List`1<AFV.Sdk.Net.Domain.Radio.StationTransmitRecord>>::.ctor instance System.Void ()
+System.Collections.Generic.ICollection`1<Openfsd.Adapters.OaRadio>::get_Count instance System.Int32 ()
+System.Collections.Generic.ICollection`1<Openfsd.Adapters.OaSite>::get_Count instance System.Int32 ()
+System.Collections.Generic.ICollection`1<System.Byte[]>::get_Count instance System.Int32 ()
+System.Collections.Generic.IEnumerable`1<Avalonia.LogicalTree.ILogical>::GetEnumerator instance System.Collections.Generic.IEnumerator`1<!0> ()
+System.Collections.Generic.IEnumerable`1<Openfsd.Adapters.OaRadio>::GetEnumerator instance System.Collections.Generic.IEnumerator`1<!0> ()
+System.Collections.Generic.IEnumerable`1<Openfsd.Adapters.OaSite>::GetEnumerator instance System.Collections.Generic.IEnumerator`1<!0> ()
+System.Collections.Generic.IEnumerable`1<System.Byte[]>::GetEnumerator instance System.Collections.Generic.IEnumerator`1<!0> ()
+System.Collections.Generic.IEnumerator`1<Avalonia.LogicalTree.ILogical>::get_Current instance !0 ()
+System.Collections.Generic.IEnumerator`1<Openfsd.Adapters.OaRadio>::get_Current instance !0 ()
+System.Collections.Generic.IEnumerator`1<Openfsd.Adapters.OaSite>::get_Current instance !0 ()
+System.Collections.Generic.IEnumerator`1<System.Byte[]>::get_Current instance !0 ()
+System.Collections.Generic.IEnumerator`1<Vatsim.Xpilot.Ui.Settings.TabViewModel>::get_Current instance !0 ()
+System.Collections.Generic.IList`1<System.Byte[]>::get_Item instance !0 (System.Int32)
+System.Collections.Generic.IReadOnlyCollection`1<AFV.Sdk.Net.Domain.Audio.PlaybackOutputConfiguration>::get_Count instance System.Int32 ()
+System.Collections.Generic.IReadOnlyList`1<AFV.Sdk.Net.Domain.Audio.PlaybackOutputConfiguration>::get_Item instance !0 (System.Int32)
+System.Collections.Generic.KeyValuePair`2<System.String,System.Double>::get_Key instance !0 ()
+System.Collections.Generic.KeyValuePair`2<System.String,System.Double>::get_Value instance !1 ()
+System.Collections.Generic.List`1/Enumerator<Avalonia.Controls.Control>::MoveNext instance System.Boolean ()
+System.Collections.Generic.List`1/Enumerator<Avalonia.Controls.Control>::get_Current instance !0 ()
+System.Collections.Generic.List`1/Enumerator<Openfsd.Adapter.XPilot.Other>::MoveNext instance System.Boolean ()
+System.Collections.Generic.List`1/Enumerator<Openfsd.Adapter.XPilot.Other>::get_Current instance !0 ()
+System.Collections.Generic.List`1/Enumerator<System.Action>::MoveNext instance System.Boolean ()
+System.Collections.Generic.List`1/Enumerator<System.Action>::get_Current instance !0 ()
+System.Collections.Generic.List`1<AFV.Sdk.Net.Domain.Api.Station>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<AFV.Sdk.Net.Domain.Audio.AudioDeviceInfo>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<AFV.Sdk.Net.Domain.Audio.AudioDeviceInfo>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<Avalonia.Controls.Control>::.ctor instance System.Void (System.Collections.Generic.IEnumerable`1<!0>)
+System.Collections.Generic.List`1<Avalonia.Controls.Control>::GetEnumerator instance System.Collections.Generic.List`1/Enumerator<!0> ()
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Net/Report>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Net/Report>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Net/Report>::RemoveAt instance System.Void (System.Int32)
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Net/Report>::get_Count instance System.Int32 ()
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Net/Report>::get_Item instance !0 (System.Int32)
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Other>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Other>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Other>::Clear instance System.Void ()
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Other>::GetEnumerator instance System.Collections.Generic.List`1/Enumerator<!0> ()
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Other>::RemoveAt instance System.Void (System.Int32)
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Other>::get_Count instance System.Int32 ()
+System.Collections.Generic.List`1<Openfsd.Adapter.XPilot.Other>::get_Item instance !0 (System.Int32)
+System.Collections.Generic.List`1<System.Action>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<System.Action>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<System.Action>::GetEnumerator instance System.Collections.Generic.List`1/Enumerator<!0> ()
+System.Collections.Generic.List`1<System.Byte>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<System.Byte>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<System.Byte>::ToArray instance !0[] ()
+System.Collections.Generic.List`1<System.IDisposable>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<System.IDisposable>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<System.Int32>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<System.Int32>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<System.Int32>::Clear instance System.Void ()
+System.Collections.Generic.List`1<System.Int32>::ToArray instance !0[] ()
+System.Collections.Generic.List`1<System.Int32>::get_Item instance !0 (System.Int32)
+System.Collections.Generic.List`1<System.IntPtr>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<System.IntPtr>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<System.IntPtr>::Clear instance System.Void ()
+System.Collections.Generic.List`1<System.IntPtr>::get_Count instance System.Int32 ()
+System.Collections.Generic.List`1<System.IntPtr>::get_Item instance !0 (System.Int32)
+System.Collections.Generic.List`1<System.String>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<System.String>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<System.String>::get_Count instance System.Int32 ()
+System.Collections.Generic.List`1<System.UInt32>::.ctor instance System.Void ()
+System.Collections.Generic.List`1<System.UInt32>::Add instance System.Void (!0)
+System.Collections.Generic.List`1<System.UInt32>::Contains instance System.Boolean (!0)
+System.Collections.Generic.List`1<System.UInt32>::get_Count instance System.Int32 ()
+System.Collections.Generic.List`1<System.UInt32>::get_Item instance !0 (System.Int32)
+System.Collections.IEnumerator::MoveNext instance System.Boolean ()
+System.Collections.ObjectModel.Collection`1<Vatsim.Xpilot.Ui.Settings.TabViewModel>::GetEnumerator instance System.Collections.Generic.IEnumerator`1<!0> ()
+System.ComponentModel.PropertyChangedEventHandler::.ctor instance System.Void (System.Object, System.IntPtr)
+System.DateTime::ToString instance System.String (System.String)
+System.DateTime::get_Now static System.DateTime ()
+System.Diagnostics.DebuggableAttribute::.ctor instance System.Void (System.Diagnostics.DebuggableAttribute/DebuggingModes)
+System.Diagnostics.Stopwatch::StartNew static System.Diagnostics.Stopwatch ()
+System.Diagnostics.Stopwatch::get_Elapsed instance System.TimeSpan ()
+System.Diagnostics.Stopwatch::get_ElapsedMilliseconds instance System.Int64 ()
+System.Double::IsFinite static System.Boolean (System.Double)
+System.Double::ToString instance System.String (System.String, System.IFormatProvider)
+System.Environment::GetEnvironmentVariable static System.String (System.String)
+System.Environment::GetFolderPath static System.String (System.Environment/SpecialFolder)
+System.EventHandler::.ctor instance System.Void (System.Object, System.IntPtr)
+System.EventHandler`1<!!0>::Invoke instance System.Void (System.Object, !0)
+System.Exception::get_InnerException instance System.Exception ()
+System.Exception::get_Message instance System.String ()
+System.FlagsAttribute::.ctor instance System.Void ()
+System.Func`1<!!0>::Invoke instance !0 ()
+System.Func`1<System.Int32>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<System.Int32>::Invoke instance !0 ()
+System.Func`1<System.String>::Invoke instance !0 ()
+System.Func`1<Vatsim.Xpilot.Config.IAppConfigurationProvider>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Config.IXpilotConfig>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Io.IDownloader>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Networking.Aip.ICtafHandler>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Networking.IAuthTokenManager>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Networking.INetworkManager>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Updates.IUpdateExecutor>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Updates.IVersionChecker>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`1<Vatsim.Xpilot.Weather.IMetarRepository>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`2<System.Threading.Tasks.Task`1<!0>,!1>::Invoke instance !1 (!0)
+System.Func`2<System.Threading.Tasks.Task`1<System.String>,System.Boolean>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Func`2<System.Threading.Tasks.Task`1<System.String>,System.String>::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Globalization.CharUnicodeInfo::GetUnicodeCategory static System.Globalization.UnicodeCategory (System.Int32)
+System.Globalization.CultureInfo::get_InvariantCulture static System.Globalization.CultureInfo ()
+System.IDisposable::Dispose instance System.Void ()
+System.IO.Directory::CreateDirectory static System.IO.DirectoryInfo (System.String)
+System.IO.File::AppendAllText static System.Void (System.String, System.String)
+System.IO.File::Delete static System.Void (System.String)
+System.IO.File::Exists static System.Boolean (System.String)
+System.IO.File::ReadAllBytes static System.Byte[] (System.String)
+System.IO.File::ReadAllText static System.String (System.String)
+System.IO.FileInfo::.ctor instance System.Void (System.String)
+System.IO.FileInfo::CopyTo instance System.IO.FileInfo (System.String, System.Boolean)
+System.IO.FileStream::.ctor instance System.Void (System.String, System.IO.FileMode, System.IO.FileAccess, System.IO.FileShare)
+System.IO.Path::Combine static System.String (System.String, System.String)
+System.IO.Path::Combine static System.String (System.String, System.String, System.String, System.String)
+System.IO.Stream::get_Length instance System.Int64 ()
+System.IServiceProvider::GetService instance System.Object (System.Type)
+System.Int32::ToString instance System.String (System.IFormatProvider)
+System.Int32::TryParse static System.Boolean (System.String, System.Globalization.NumberStyles, System.IFormatProvider, System.Int32&)
+System.IntPtr::Zero System.IntPtr
+System.InvalidOperationException::.ctor instance System.Void (System.String)
+System.Math::Abs static System.Double (System.Double)
+System.Math::Cos static System.Double (System.Double)
+System.Math::Max static System.Int32 (System.Int32, System.Int32)
+System.Math::Min static System.Int32 (System.Int32, System.Int32)
+System.Math::Min static System.UInt32 (System.UInt32, System.UInt32)
+System.Math::Round static System.Double (System.Double)
+System.Math::Sqrt static System.Double (System.Double)
+System.MissingFieldException::.ctor instance System.Void (System.String, System.String)
+System.NotSupportedException::.ctor instance System.Void ()
+System.Nullable`1<System.Boolean>::.ctor instance System.Void (!0)
+System.Object::.ctor instance System.Void ()
+System.Object::GetType instance System.Type ()
+System.Object::ToString instance System.String ()
+System.ParamArrayAttribute::.ctor instance System.Void ()
+System.Reflection.AssemblyCompanyAttribute::.ctor instance System.Void (System.String)
+System.Reflection.AssemblyConfigurationAttribute::.ctor instance System.Void (System.String)
+System.Reflection.AssemblyFileVersionAttribute::.ctor instance System.Void (System.String)
+System.Reflection.AssemblyInformationalVersionAttribute::.ctor instance System.Void (System.String)
+System.Reflection.AssemblyProductAttribute::.ctor instance System.Void (System.String)
+System.Reflection.AssemblyTitleAttribute::.ctor instance System.Void (System.String)
+System.Reflection.FieldInfo::GetValue instance System.Object (System.Object)
+System.Reflection.MethodBase::Invoke instance System.Object (System.Object, System.Object[])
+System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor instance System.Void (System.Int32)
+System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor instance System.Void ()
+System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1/ConfiguredTaskAwaiter<!!0>::UnsafeOnCompleted instance System.Void (System.Action)
+System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1<!!0>::GetAwaiter instance System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1/ConfiguredTaskAwaiter<!0> ()
+System.Runtime.CompilerServices.FixedBufferAttribute::.ctor instance System.Void (System.Type, System.Int32)
+System.Runtime.CompilerServices.NullableAttribute::.ctor instance System.Void (System.Byte)
+System.Runtime.CompilerServices.NullableContextAttribute::.ctor instance System.Void (System.Byte)
+System.Runtime.CompilerServices.RefSafetyRulesAttribute::.ctor instance System.Void (System.Int32)
+System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor instance System.Void ()
+System.Runtime.CompilerServices.UnsafeValueTypeAttribute::.ctor instance System.Void ()
+System.Runtime.InteropServices.Marshal::AllocHGlobal static System.IntPtr (System.Int32)
+System.Runtime.InteropServices.Marshal::Copy static System.Void (System.Byte[], System.Int32, System.IntPtr, System.Int32)
+System.Runtime.InteropServices.Marshal::Copy static System.Void (System.IntPtr, System.Byte[], System.Int32, System.Int32)
+System.Runtime.InteropServices.Marshal::Copy static System.Void (System.IntPtr, System.Single[], System.Int32, System.Int32)
+System.Runtime.InteropServices.Marshal::FreeHGlobal static System.Void (System.IntPtr)
+System.Runtime.InteropServices.Marshal::GetFunctionPointerForDelegate static System.IntPtr (!!0)
+System.Runtime.InteropServices.Marshal::PtrToStringUTF8 static System.String (System.IntPtr)
+System.Runtime.InteropServices.SafeHandle::.ctor instance System.Void (System.IntPtr, System.Boolean)
+System.Runtime.InteropServices.SafeHandle::DangerousGetHandle instance System.IntPtr ()
+System.Runtime.InteropServices.SafeHandle::Dispose instance System.Void ()
+System.Runtime.InteropServices.SafeHandle::get_IsInvalid instance System.Boolean ()
+System.Runtime.InteropServices.SafeHandle::handle System.IntPtr
+System.Runtime.InteropServices.UnmanagedFunctionPointerAttribute::.ctor instance System.Void (System.Runtime.InteropServices.CallingConvention)
+System.Security.Permissions.SecurityPermissionAttribute::.ctor instance System.Void (System.Security.Permissions.SecurityAction)
+System.Security.UnverifiableCodeAttribute::.ctor instance System.Void ()
+System.String::Concat static System.String (System.String, System.String)
+System.String::Concat static System.String (System.String, System.String, System.String)
+System.String::Concat static System.String (System.String, System.String, System.String, System.String)
+System.String::Equals static System.Boolean (System.String, System.String, System.StringComparison)
+System.String::Format static System.String (System.IFormatProvider, System.String, System.Object[])
+System.String::IsNullOrEmpty static System.Boolean (System.String)
+System.String::IsNullOrWhiteSpace static System.Boolean (System.String)
+System.String::LastIndexOf instance System.Int32 (System.Char)
+System.String::LastIndexOf instance System.Int32 (System.Char, System.Int32)
+System.String::Replace instance System.String (System.Char, System.Char)
+System.String::Split instance System.String[] (System.Char, System.StringSplitOptions)
+System.String::StartsWith instance System.Boolean (System.String, System.StringComparison)
+System.String::Substring instance System.String (System.Int32)
+System.String::Substring instance System.String (System.Int32, System.Int32)
+System.String::ToUpperInvariant instance System.String ()
+System.String::Trim instance System.String ()
+System.String::TrimEnd instance System.String (System.Char)
+System.String::get_Chars instance System.Char (System.Int32)
+System.String::get_Length instance System.Int32 ()
+System.String::op_Equality static System.Boolean (System.String, System.String)
+System.String::op_Inequality static System.Boolean (System.String, System.String)
+System.StringComparer::get_OrdinalIgnoreCase static System.StringComparer ()
+System.Text.Encoding::GetBytes instance System.Byte[] (System.String)
+System.Text.Encoding::GetString instance System.String (System.Byte*, System.Int32)
+System.Text.Encoding::GetString instance System.String (System.Byte[])
+System.Text.Encoding::get_UTF8 static System.Text.Encoding ()
+System.Text.Json.JsonSerializer::Deserialize static !!0 (System.String, System.Text.Json.Serialization.Metadata.JsonTypeInfo`1<!!0>)
+System.Text.StringBuilder::.ctor instance System.Void ()
+System.Text.StringBuilder::.ctor instance System.Void (System.Int32)
+System.Text.StringBuilder::.ctor instance System.Void (System.String)
+System.Text.StringBuilder::Append instance System.Text.StringBuilder (System.Char)
+System.Text.StringBuilder::Append instance System.Text.StringBuilder (System.String)
+System.Text.StringBuilder::Append instance System.Text.StringBuilder (System.String, System.Int32, System.Int32)
+System.Text.StringBuilder::Insert instance System.Text.StringBuilder (System.Int32, System.String)
+System.Text.StringBuilder::get_Chars instance System.Char (System.Int32)
+System.Text.StringBuilder::get_Length instance System.Int32 ()
+System.Text.StringBuilder::set_Length instance System.Void (System.Int32)
+System.ThreadStaticAttribute::.ctor instance System.Void ()
+System.Threading.AutoResetEvent::.ctor instance System.Void (System.Boolean)
+System.Threading.EventWaitHandle::Set instance System.Boolean ()
+System.Threading.Interlocked::Exchange static System.Int32 (System.Int32&, System.Int32)
+System.Threading.Interlocked::Increment static System.Int32 (System.Int32&)
+System.Threading.ManualResetEvent::.ctor instance System.Void (System.Boolean)
+System.Threading.Monitor::Enter static System.Void (System.Object, System.Boolean&)
+System.Threading.Monitor::Exit static System.Void (System.Object)
+System.Threading.Monitor::Pulse static System.Void (System.Object)
+System.Threading.Monitor::Wait static System.Boolean (System.Object, System.Int32)
+System.Threading.SendOrPostCallback::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Threading.SendOrPostCallback::Invoke instance System.Void (System.Object)
+System.Threading.SynchronizationContext::.ctor instance System.Void ()
+System.Threading.SynchronizationContext::Post instance System.Void (System.Threading.SendOrPostCallback, System.Object)
+System.Threading.Tasks.Task::FromResult static System.Threading.Tasks.Task`1<!!0> (!!0)
+System.Threading.Tasks.Task::get_CompletedTask static System.Threading.Tasks.Task ()
+System.Threading.Tasks.Task::get_Exception instance System.AggregateException ()
+System.Threading.Tasks.Task::get_IsCompletedSuccessfully instance System.Boolean ()
+System.Threading.Tasks.TaskCompletionSource`1<!!1>::.ctor instance System.Void ()
+System.Threading.Tasks.TaskCompletionSource`1<!!1>::get_Task instance System.Threading.Tasks.Task`1<!0> ()
+System.Threading.Tasks.TaskCompletionSource`1<!1>::TrySetException instance System.Boolean (System.Exception)
+System.Threading.Tasks.TaskCompletionSource`1<!1>::TrySetResult instance System.Boolean (!0)
+System.Threading.Tasks.TaskCompletionSource`1<System.String>::.ctor instance System.Void ()
+System.Threading.Tasks.TaskCompletionSource`1<System.String>::TrySetResult instance System.Boolean (!0)
+System.Threading.Tasks.TaskCompletionSource`1<System.String>::get_Task instance System.Threading.Tasks.Task`1<!0> ()
+System.Threading.Tasks.Task`1<!!0>::ConfigureAwait instance System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1<!0> (System.Boolean)
+System.Threading.Tasks.Task`1<System.String>::get_Result instance !0 ()
+System.Threading.Thread::.ctor instance System.Void (System.Threading.ThreadStart)
+System.Threading.Thread::Join instance System.Boolean (System.Int32)
+System.Threading.Thread::Sleep static System.Void (System.Int32)
+System.Threading.Thread::Start instance System.Void ()
+System.Threading.Thread::get_CurrentThread static System.Threading.Thread ()
+System.Threading.Thread::set_IsBackground instance System.Void (System.Boolean)
+System.Threading.Thread::set_Name instance System.Void (System.String)
+System.Threading.Thread::set_Priority instance System.Void (System.Threading.ThreadPriority)
+System.Threading.ThreadStart::.ctor instance System.Void (System.Object, System.IntPtr)
+System.Threading.Volatile::Read static !!0 (!!0&)
+System.Threading.Volatile::Write static System.Void (!!0&, !!0)
+System.Threading.WaitHandle::WaitOne instance System.Boolean (System.Int32)
+System.TimeSpan::get_TotalSeconds instance System.Double ()
+System.Type::EmptyTypes System.Type[]
+System.Type::GetField instance System.Reflection.FieldInfo (System.String, System.Reflection.BindingFlags)
+System.Type::GetMethod instance System.Reflection.MethodInfo (System.String, System.Type[])
+System.Type::GetTypeFromHandle static System.Type (System.RuntimeTypeHandle)
+System.UInt32::ToString instance System.String (System.IFormatProvider)
+System.Uri::TryCreate static System.Boolean (System.String, System.UriKind, System.Uri&)
+System.Uri::get_Host instance System.String ()
+System.Uri::get_Port instance System.Int32 ()
+System.Uri::get_Scheme instance System.String ()
+System.Windows.Input.ICommand::Execute instance System.Void (System.Object)
+Vatsim.Xpilot.Config.AppConfiguration::get_AircraftTypesSerial instance System.Int32 ()
+Vatsim.Xpilot.Config.AppConfiguration::get_AircraftTypesUrl instance System.String ()
+Vatsim.Xpilot.Config.AppConfiguration::op_Inequality static System.Boolean (Vatsim.Xpilot.Config.AppConfiguration, Vatsim.Xpilot.Config.AppConfiguration)
+Vatsim.Xpilot.Config.IXpilotConfig::get_AlertDirectRadioMessage instance System.Boolean ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_AlertDisconnected instance System.Boolean ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_AlertNetworkBroadcast instance System.Boolean ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_AlertPrivateMessage instance System.Boolean ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_AlertRadioMessage instance System.Boolean ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_AlertSelcalNotification instance System.Boolean ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_HomeAirport instance System.String ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_IsConfigRequired instance System.Boolean ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_Name instance System.String ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_NameWithAirport instance System.String ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_Password instance System.String ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_PasswordDecrypted instance System.String ()
+Vatsim.Xpilot.Config.IXpilotConfig::get_UserId instance System.String ()
+Vatsim.Xpilot.Config.IXpilotConfig::set_HomeAirport instance System.Void (System.String)
+Vatsim.Xpilot.Config.IXpilotConfig::set_Name instance System.Void (System.String)
+Vatsim.Xpilot.Config.IXpilotConfig::set_PasswordDecrypted instance System.Void (System.String)
+Vatsim.Xpilot.Config.IXpilotConfig::set_UserId instance System.Void (System.String)
+Vatsim.Xpilot.Config.XpilotConfig::.ctor instance System.Void ()
+Vatsim.Xpilot.Events.AircraftConfigurationInfoReceived::.ctor instance System.Void (System.String, System.String)
+Vatsim.Xpilot.Events.AircraftInfoReceived::.ctor instance System.Void (System.String, System.String, System.String)
+Vatsim.Xpilot.Events.AtcPositionReceived::.ctor instance System.Void (System.String, System.Int32, System.Double, System.Double)
+Vatsim.Xpilot.Events.BroadcastMessageReceived::.ctor instance System.Void (System.String, System.String)
+Vatsim.Xpilot.Events.ClientCapabilitiesResponseReceived::.ctor instance System.Void (System.String, System.String)
+Vatsim.Xpilot.Events.ControllerAtisReceived::.ctor instance System.Void (System.String, System.Collections.Generic.List`1<System.String>)
+Vatsim.Xpilot.Events.DeleteAtcReceived::.ctor instance System.Void (System.String)
+Vatsim.Xpilot.Events.EventBus.EventBus::Notify instance System.Void (System.String, Vatsim.Xpilot.Ui.MessagesArea.MessageType, System.Boolean)
+Vatsim.Xpilot.Events.EventBus.EventBus::Publish instance System.Void (System.Object)
+Vatsim.Xpilot.Events.EventBus.EventBus::Subscribe instance System.IDisposable (System.Type, System.Action`1<System.Object>)
+Vatsim.Xpilot.Events.EventBus.EventBus::get_Instance static Vatsim.Xpilot.Events.EventBus.EventBus ()
+Vatsim.Xpilot.Events.FastPositionUpdateReceived::.ctor instance System.Void (System.String, Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState, Vatsim.Xpilot.Networking.Aircraft.VelocityVector, Vatsim.Xpilot.Networking.Aircraft.VelocityVector)
+Vatsim.Xpilot.Events.ForceDisconnect::get_Reason instance System.String ()
+Vatsim.Xpilot.Events.IncomingRadioMessageReceived::.ctor instance System.Void (System.Int32[], System.String, System.String)
+Vatsim.Xpilot.Events.MessagePosted::.ctor instance System.Void (System.String, Vatsim.Xpilot.Ui.MessagesArea.MessageType, System.Boolean)
+Vatsim.Xpilot.Events.MetarReceived::.ctor instance System.Void (System.String)
+Vatsim.Xpilot.Events.NetworkConnected::.ctor instance System.Void (System.String, System.Boolean, System.Boolean, System.String)
+Vatsim.Xpilot.Events.NetworkConnectionStateChanged::.ctor instance System.Void (Vatsim.Xpilot.Networking.NetworkConnectionStatus)
+Vatsim.Xpilot.Events.NetworkDisconnected::.ctor instance System.Void ()
+Vatsim.Xpilot.Events.PlaneDeleted::.ctor instance System.Void (System.String)
+Vatsim.Xpilot.Events.PrivateMessageReceived::.ctor instance System.Void (System.String, System.String)
+Vatsim.Xpilot.Events.PrivateMessageSent::get_Message instance System.String ()
+Vatsim.Xpilot.Events.PrivateMessageSent::get_To instance System.String ()
+Vatsim.Xpilot.Events.RadioMessageSent::get_Message instance System.String ()
+Vatsim.Xpilot.Events.RadioStackStateChanged::get_RadioStack instance Vatsim.Xpilot.Networking.Aircraft.RadioStackState ()
+Vatsim.Xpilot.Events.RealNameReceived::.ctor instance System.Void (System.String, System.String)
+Vatsim.Xpilot.Events.RequestRealName::get_Callsign instance System.String ()
+Vatsim.Xpilot.Events.SelcalAlertReceived::.ctor instance System.Void (System.String, System.Collections.Generic.List`1<System.Int32>)
+Vatsim.Xpilot.Events.ServerMessageReceived::.ctor instance System.Void (System.String)
+Vatsim.Xpilot.Events.SimConnectionStateChanged::get_Connected instance System.Boolean ()
+Vatsim.Xpilot.Events.SimDataChanged::get_Data instance Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto ()
+Vatsim.Xpilot.Events.SlowPositionUpdateReceived::.ctor instance System.Void (System.String, Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState, System.Double)
+Vatsim.Xpilot.Events.StartChatSession::.ctor instance System.Void (System.String)
+Vatsim.Xpilot.Io.Downloader::.ctor instance System.Void ()
+Vatsim.Xpilot.Io.Downloader::DownloadStringAsync instance System.Threading.Tasks.Task`1<System.String> (System.String)
+Vatsim.Xpilot.Io.IDownloader::DownloadStringAsync instance System.Threading.Tasks.Task`1<System.String> (System.String)
+Vatsim.Xpilot.Io.PathProvider::get_TypeCodesSerialPath static System.String ()
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::.ctor instance System.Void ()
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::set_Altitude instance System.Void (System.Double)
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::set_AltitudeAgl instance System.Void (System.Double)
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::set_Bank instance System.Void (System.Double)
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::set_Heading instance System.Void (System.Double)
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::set_Latitude instance System.Void (System.Double)
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::set_Longitude instance System.Void (System.Double)
+Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState::set_Pitch instance System.Void (System.Double)
+Vatsim.Xpilot.Networking.Aircraft.Configuration.AircraftConfigurationInfo::.ctor instance System.Void ()
+Vatsim.Xpilot.Networking.Aircraft.Configuration.AircraftConfigurationInfo::ToJson instance System.String ()
+Vatsim.Xpilot.Networking.Aircraft.Configuration.AircraftConfigurationInfo::set_Config instance System.Void (Vatsim.Xpilot.Networking.Aircraft.Configuration.AircraftConfiguration)
+Vatsim.Xpilot.Networking.Aircraft.Configuration.AircraftConfigurationInfo::set_Request instance System.Void (System.String)
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::.ctor instance System.Void ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_AvionicsPowerOn instance System.Boolean ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_Com1Frequency instance System.Int32 ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_Com1RxEnabled instance System.Boolean ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_Com1TxEnabled instance System.Boolean ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_Com2Frequency instance System.Int32 ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_Com2RxEnabled instance System.Boolean ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_Com2TxEnabled instance System.Boolean ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_OverrideRadioPower instance System.Boolean ()
+Vatsim.Xpilot.Networking.Aircraft.RadioStackState::get_SelcalMuteOverride instance System.Boolean ()
+Vatsim.Xpilot.Networking.Aircraft.VelocityVector::X System.Double
+Vatsim.Xpilot.Networking.Aircraft.VelocityVector::Y System.Double
+Vatsim.Xpilot.Networking.Aircraft.VelocityVector::Z System.Double
+Vatsim.Xpilot.Networking.ConnectInfo::.ctor instance System.Void ()
+Vatsim.Xpilot.Networking.ConnectInfo::get_Callsign instance System.String ()
+Vatsim.Xpilot.Networking.ConnectInfo::get_ObserverMode instance System.Boolean ()
+Vatsim.Xpilot.Networking.ConnectInfo::get_SelCalCode instance System.String ()
+Vatsim.Xpilot.Networking.ConnectInfo::get_TowerViewMode instance System.Boolean ()
+Vatsim.Xpilot.Networking.ConnectInfo::get_TypeCode instance System.String ()
+Vatsim.Xpilot.Networking.ConnectInfo::set_Callsign instance System.Void (System.String)
+Vatsim.Xpilot.Networking.ConnectInfo::set_ObserverMode instance System.Void (System.Boolean)
+Vatsim.Xpilot.Networking.ConnectInfo::set_SelCalCode instance System.Void (System.String)
+Vatsim.Xpilot.Networking.ConnectInfo::set_TowerViewMode instance System.Void (System.Boolean)
+Vatsim.Xpilot.Networking.ConnectInfo::set_TypeCode instance System.Void (System.String)
+Vatsim.Xpilot.Networking.SelcalCode::Normalize static System.String (System.String)
+Vatsim.Xpilot.Networking.SelcalCode::TryParseMessage static System.Boolean (System.String, System.String&)
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Agl instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_AltimeterTemperatureError instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_BarometerSeaLevel instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_BeaconLightsOn instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Elevation instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine1ReverseThrust instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine1Running instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine2ReverseThrust instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine2Running instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine3ReverseThrust instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine3Running instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine4ReverseThrust instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Engine4Running instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_EngineCount instance System.Int32 ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_FlapsRatio instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_GearDown instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_IsTransponderIdenting instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_LandingLightsOn instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Latitude instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_LocalVx instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_LocalVy instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_LocalVz instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Longitude instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_NavLightsOn instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_OnGround instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_PRad instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Paused instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Phi instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_PressureAltitude instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Psi instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_QRad instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_RRad instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_SpeedbrakeRatio instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_StrobeLightsOn instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_TaxiLightsOn instance System.Boolean ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_Theta instance System.Double ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_TransponderCode instance System.Int32 ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_TransponderMode instance System.Int32 ()
+Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto::get_XplaneVersionNumber instance System.Int32 ()
+Vatsim.Xpilot.Sounds.ISoundManager::Play instance System.Void (Vatsim.Xpilot.Sounds.SoundEvent)
+Vatsim.Xpilot.SourceGenerationContext::get_AppConfiguration instance System.Text.Json.Serialization.Metadata.JsonTypeInfo`1<Vatsim.Xpilot.Config.AppConfiguration> ()
+Vatsim.Xpilot.SourceGenerationContext::get_NewDefault static Vatsim.Xpilot.SourceGenerationContext ()
+Vatsim.Xpilot.Ui.MessagesArea.IChatSessionRegistry::Contains instance System.Boolean (System.String)
+Vatsim.Xpilot.Ui.Settings.TabViewModel::get_ViewModel instance System.Object ()
+Vatsim.Xpilot.Ui.Settings.TabViewModel::set_ViewModel instance System.Void (System.Object)
+Vatsim.Xpilot.Ui.ViewModels.MainWindowViewModel::get_ConnectToNetworkCommand instance CommunityToolkit.Mvvm.Input.IRelayCommand ()
+Vatsim.Xpilot.Ui.ViewModels.MainWindowViewModel::get_OpenFlightPlanWebsiteCommand instance CommunityToolkit.Mvvm.Input.IRelayCommand ()
+Vatsim.Xpilot.Ui.ViewModels.MainWindowViewModel::set_ConnectButtonText instance System.Void (System.String)
+Vatsim.Xpilot.Ui.ViewModels.MainWindowViewModel::set_IsNetworkConnecting instance System.Void (System.Boolean)
+Vatsim.Xpilot.Ui.ViewModels.SettingsWindowViewModel::get_SelectedTab instance Vatsim.Xpilot.Ui.Settings.TabViewModel ()
+Vatsim.Xpilot.Ui.ViewModels.SettingsWindowViewModel::get_Tabs instance System.Collections.ObjectModel.ObservableCollection`1<Vatsim.Xpilot.Ui.Settings.TabViewModel> ()
+Vatsim.Xpilot.Ui.Views.MainWindow::.ctor instance System.Void (Vatsim.Xpilot.Ui.ViewModels.MainWindowViewModel, Vatsim.Xpilot.Ui.ControllerList.ControllerListView, Vatsim.Xpilot.Ui.MessagesArea.MessagesAreaContent, Vatsim.Xpilot.Ui.RadioPanel.RadioPanel)
+Vatsim.Xpilot.Ui.Views.SettingsWindow::.ctor instance System.Void (Vatsim.Xpilot.Ui.ViewModels.SettingsWindowViewModel)
+Vatsim.Xpilot.Updates.UpdateCheckResult::.ctor instance System.Void (Vatsim.Xpilot.Updates.UpdateStatus, Vatsim.Xpilot.Updates.ChannelVersionInfo)
+[AFV.Sdk.Net] AFV.Sdk.Net.AfvClient
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Api.Station
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Audio.AudioBackend
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Audio.AudioDeviceInfo
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Audio.AudioDeviceType
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Audio.PlaybackChannel
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Audio.PlaybackDeviceRoute
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Audio.PlaybackOutputConfiguration
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Events.AudioBackendsChangedEventArgs
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Events.CaptureDevicesChangedEventArgs
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Events.FrequencyRxEventArgs
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Events.PlaybackDevicesChangedEventArgs
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Events.StationRxEventArgs
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Events.VoiceServerConnectedEventArgs
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Events.VoiceServerDisconnectedEventArgs
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Radio.StationTransmitRecord
+[AFV.Sdk.Net] AFV.Sdk.Net.Domain.Session.ClientType
+[Avalonia.Base] Avalonia.AvaloniaObject
+[Avalonia.Base] Avalonia.Collections.AvaloniaList`1
+[Avalonia.Base] Avalonia.Collections.IAvaloniaReadOnlyList`1
+[Avalonia.Base] Avalonia.Data.BindingPriority
+[Avalonia.Base] Avalonia.Layout.HorizontalAlignment
+[Avalonia.Base] Avalonia.Layout.Layoutable
+[Avalonia.Base] Avalonia.Layout.VerticalAlignment
+[Avalonia.Base] Avalonia.LogicalTree.ILogical
+[Avalonia.Base] Avalonia.Media.Color
+[Avalonia.Base] Avalonia.Media.IBrush
+[Avalonia.Base] Avalonia.Media.SolidColorBrush
+[Avalonia.Base] Avalonia.Media.TextTrimming
+[Avalonia.Base] Avalonia.Media.TextWrapping
+[Avalonia.Base] Avalonia.StyledProperty`1
+[Avalonia.Base] Avalonia.Thickness
+[Avalonia.Base] Avalonia.Threading.Dispatcher
+[Avalonia.Base] Avalonia.Threading.DispatcherPriority
+[Avalonia.Base] Avalonia.Visual
+[Avalonia.Controls] Avalonia.Controls.Border
+[Avalonia.Controls] Avalonia.Controls.Button
+[Avalonia.Controls] Avalonia.Controls.ContentControl
+[Avalonia.Controls] Avalonia.Controls.Control
+[Avalonia.Controls] Avalonia.Controls.ControlExtensions
+[Avalonia.Controls] Avalonia.Controls.Controls
+[Avalonia.Controls] Avalonia.Controls.Decorator
+[Avalonia.Controls] Avalonia.Controls.Grid
+[Avalonia.Controls] Avalonia.Controls.Panel
+[Avalonia.Controls] Avalonia.Controls.StackPanel
+[Avalonia.Controls] Avalonia.Controls.TextBlock
+[Avalonia.Controls] Avalonia.Controls.ToolTip
+[Avalonia.Controls] Avalonia.Controls.TopLevel
+[Avalonia.Controls] Avalonia.Controls.Window
+[CommunityToolkit.Mvvm] CommunityToolkit.Mvvm.ComponentModel.ObservableObject
+[CommunityToolkit.Mvvm] CommunityToolkit.Mvvm.Input.IRelayCommand
+[Microsoft.Extensions.Logging.Abstractions] Microsoft.Extensions.Logging.ILoggerFactory
+[System.ComponentModel] System.IServiceProvider
+[System.Net.Http] System.Net.Http.HttpResponseMessage
+[System.ObjectModel] System.Collections.ObjectModel.ObservableCollection`1
+[System.ObjectModel] System.ComponentModel.PropertyChangedEventArgs
+[System.ObjectModel] System.ComponentModel.PropertyChangedEventHandler
+[System.ObjectModel] System.Windows.Input.ICommand
+[System.Private.CoreLib] System.Action
+[System.Private.CoreLib] System.Action`1
+[System.Private.CoreLib] System.Action`2
+[System.Private.CoreLib] System.AggregateException
+[System.Private.CoreLib] System.AppDomain
+[System.Private.CoreLib] System.ApplicationException
+[System.Private.CoreLib] System.ArgumentException
+[System.Private.CoreLib] System.ArgumentNullException
+[System.Private.CoreLib] System.Array
+[System.Private.CoreLib] System.AsyncCallback
+[System.Private.CoreLib] System.Boolean
+[System.Private.CoreLib] System.Buffer
+[System.Private.CoreLib] System.Byte
+[System.Private.CoreLib] System.Char
+[System.Private.CoreLib] System.Collections.Generic.Dictionary`2
+[System.Private.CoreLib] System.Collections.Generic.ICollection`1
+[System.Private.CoreLib] System.Collections.Generic.IEnumerable`1
+[System.Private.CoreLib] System.Collections.Generic.IEnumerator`1
+[System.Private.CoreLib] System.Collections.Generic.IEqualityComparer`1
+[System.Private.CoreLib] System.Collections.Generic.IList`1
+[System.Private.CoreLib] System.Collections.Generic.IReadOnlyCollection`1
+[System.Private.CoreLib] System.Collections.Generic.IReadOnlyDictionary`2
+[System.Private.CoreLib] System.Collections.Generic.IReadOnlyList`1
+[System.Private.CoreLib] System.Collections.Generic.KeyValuePair`2
+[System.Private.CoreLib] System.Collections.Generic.List`1
+[System.Private.CoreLib] System.Collections.IEnumerator
+[System.Private.CoreLib] System.Collections.ObjectModel.Collection`1
+[System.Private.CoreLib] System.DateTime
+[System.Private.CoreLib] System.Diagnostics.DebuggableAttribute
+[System.Private.CoreLib] System.Diagnostics.Stopwatch
+[System.Private.CoreLib] System.Double
+[System.Private.CoreLib] System.Enum
+[System.Private.CoreLib] System.Environment
+[System.Private.CoreLib] System.EventArgs
+[System.Private.CoreLib] System.EventHandler
+[System.Private.CoreLib] System.EventHandler`1
+[System.Private.CoreLib] System.Exception
+[System.Private.CoreLib] System.FlagsAttribute
+[System.Private.CoreLib] System.Func`1
+[System.Private.CoreLib] System.Func`2
+[System.Private.CoreLib] System.Globalization.CharUnicodeInfo
+[System.Private.CoreLib] System.Globalization.CultureInfo
+[System.Private.CoreLib] System.Globalization.NumberStyles
+[System.Private.CoreLib] System.Globalization.UnicodeCategory
+[System.Private.CoreLib] System.IAsyncResult
+[System.Private.CoreLib] System.IDisposable
+[System.Private.CoreLib] System.IFormatProvider
+[System.Private.CoreLib] System.IO.Directory
+[System.Private.CoreLib] System.IO.DirectoryInfo
+[System.Private.CoreLib] System.IO.File
+[System.Private.CoreLib] System.IO.FileAccess
+[System.Private.CoreLib] System.IO.FileInfo
+[System.Private.CoreLib] System.IO.FileMode
+[System.Private.CoreLib] System.IO.FileShare
+[System.Private.CoreLib] System.IO.FileStream
+[System.Private.CoreLib] System.IO.Path
+[System.Private.CoreLib] System.IO.Stream
+[System.Private.CoreLib] System.IProgress`1
+[System.Private.CoreLib] System.Int16
+[System.Private.CoreLib] System.Int32
+[System.Private.CoreLib] System.Int64
+[System.Private.CoreLib] System.IntPtr
+[System.Private.CoreLib] System.InvalidOperationException
+[System.Private.CoreLib] System.Math
+[System.Private.CoreLib] System.MissingFieldException
+[System.Private.CoreLib] System.MulticastDelegate
+[System.Private.CoreLib] System.NotSupportedException
+[System.Private.CoreLib] System.Nullable`1
+[System.Private.CoreLib] System.Object
+[System.Private.CoreLib] System.ObjectDisposedException
+[System.Private.CoreLib] System.ParamArrayAttribute
+[System.Private.CoreLib] System.Reflection.AssemblyCompanyAttribute
+[System.Private.CoreLib] System.Reflection.AssemblyConfigurationAttribute
+[System.Private.CoreLib] System.Reflection.AssemblyFileVersionAttribute
+[System.Private.CoreLib] System.Reflection.AssemblyInformationalVersionAttribute
+[System.Private.CoreLib] System.Reflection.AssemblyProductAttribute
+[System.Private.CoreLib] System.Reflection.AssemblyTitleAttribute
+[System.Private.CoreLib] System.Reflection.BindingFlags
+[System.Private.CoreLib] System.Reflection.FieldInfo
+[System.Private.CoreLib] System.Reflection.MethodBase
+[System.Private.CoreLib] System.Reflection.MethodInfo
+[System.Private.CoreLib] System.Runtime.CompilerServices.CompilationRelaxationsAttribute
+[System.Private.CoreLib] System.Runtime.CompilerServices.CompilerGeneratedAttribute
+[System.Private.CoreLib] System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1
+[System.Private.CoreLib] System.Runtime.CompilerServices.FixedBufferAttribute
+[System.Private.CoreLib] System.Runtime.CompilerServices.IsExternalInit
+[System.Private.CoreLib] System.Runtime.CompilerServices.IsVolatile
+[System.Private.CoreLib] System.Runtime.CompilerServices.NullableAttribute
+[System.Private.CoreLib] System.Runtime.CompilerServices.NullableContextAttribute
+[System.Private.CoreLib] System.Runtime.CompilerServices.RefSafetyRulesAttribute
+[System.Private.CoreLib] System.Runtime.CompilerServices.RuntimeCompatibilityAttribute
+[System.Private.CoreLib] System.Runtime.CompilerServices.UnsafeValueTypeAttribute
+[System.Private.CoreLib] System.Runtime.InteropServices.CallingConvention
+[System.Private.CoreLib] System.Runtime.InteropServices.Marshal
+[System.Private.CoreLib] System.Runtime.InteropServices.SafeHandle
+[System.Private.CoreLib] System.Runtime.InteropServices.UnmanagedFunctionPointerAttribute
+[System.Private.CoreLib] System.RuntimeTypeHandle
+[System.Private.CoreLib] System.Single
+[System.Private.CoreLib] System.String
+[System.Private.CoreLib] System.StringComparer
+[System.Private.CoreLib] System.StringComparison
+[System.Private.CoreLib] System.StringSplitOptions
+[System.Private.CoreLib] System.Text.Encoding
+[System.Private.CoreLib] System.Text.StringBuilder
+[System.Private.CoreLib] System.ThreadStaticAttribute
+[System.Private.CoreLib] System.Threading.AutoResetEvent
+[System.Private.CoreLib] System.Threading.CancellationToken
+[System.Private.CoreLib] System.Threading.EventWaitHandle
+[System.Private.CoreLib] System.Threading.Interlocked
+[System.Private.CoreLib] System.Threading.ManualResetEvent
+[System.Private.CoreLib] System.Threading.Monitor
+[System.Private.CoreLib] System.Threading.SendOrPostCallback
+[System.Private.CoreLib] System.Threading.SynchronizationContext
+[System.Private.CoreLib] System.Threading.Tasks.Task
+[System.Private.CoreLib] System.Threading.Tasks.TaskCompletionSource`1
+[System.Private.CoreLib] System.Threading.Tasks.Task`1
+[System.Private.CoreLib] System.Threading.Thread
+[System.Private.CoreLib] System.Threading.ThreadPriority
+[System.Private.CoreLib] System.Threading.ThreadStart
+[System.Private.CoreLib] System.Threading.Volatile
+[System.Private.CoreLib] System.Threading.WaitHandle
+[System.Private.CoreLib] System.TimeSpan
+[System.Private.CoreLib] System.Type
+[System.Private.CoreLib] System.UInt16
+[System.Private.CoreLib] System.UInt32
+[System.Private.CoreLib] System.ValueType
+[System.Private.Uri] System.Uri
+[System.Private.Uri] System.UriKind
+[System.Text.Json] System.Text.Json.JsonException
+[System.Text.Json] System.Text.Json.JsonSerializer
+[System.Text.Json] System.Text.Json.Serialization.Metadata.JsonTypeInfo`1
+[xPilot] Vatsim.Xpilot.Config.AppConfiguration
+[xPilot] Vatsim.Xpilot.Config.IAppConfigurationProvider
+[xPilot] Vatsim.Xpilot.Config.IXpilotConfig
+[xPilot] Vatsim.Xpilot.Config.XpilotConfig
+[xPilot] Vatsim.Xpilot.Events.AircraftConfigurationInfoReceived
+[xPilot] Vatsim.Xpilot.Events.AircraftInfoReceived
+[xPilot] Vatsim.Xpilot.Events.AtcPositionReceived
+[xPilot] Vatsim.Xpilot.Events.BroadcastMessageReceived
+[xPilot] Vatsim.Xpilot.Events.ClientCapabilitiesResponseReceived
+[xPilot] Vatsim.Xpilot.Events.ControllerAtisReceived
+[xPilot] Vatsim.Xpilot.Events.DeleteAtcReceived
+[xPilot] Vatsim.Xpilot.Events.EventBus.EventBus
+[xPilot] Vatsim.Xpilot.Events.FastPositionUpdateReceived
+[xPilot] Vatsim.Xpilot.Events.ForceDisconnect
+[xPilot] Vatsim.Xpilot.Events.IncomingRadioMessageReceived
+[xPilot] Vatsim.Xpilot.Events.MessagePosted
+[xPilot] Vatsim.Xpilot.Events.MetarReceived
+[xPilot] Vatsim.Xpilot.Events.NetworkConnected
+[xPilot] Vatsim.Xpilot.Events.NetworkConnectionStateChanged
+[xPilot] Vatsim.Xpilot.Events.NetworkDisconnected
+[xPilot] Vatsim.Xpilot.Events.PlaneDeleted
+[xPilot] Vatsim.Xpilot.Events.PrivateMessageReceived
+[xPilot] Vatsim.Xpilot.Events.PrivateMessageSent
+[xPilot] Vatsim.Xpilot.Events.RadioMessageSent
+[xPilot] Vatsim.Xpilot.Events.RadioStackStateChanged
+[xPilot] Vatsim.Xpilot.Events.RealNameReceived
+[xPilot] Vatsim.Xpilot.Events.RequestRealName
+[xPilot] Vatsim.Xpilot.Events.SelcalAlertReceived
+[xPilot] Vatsim.Xpilot.Events.ServerMessageReceived
+[xPilot] Vatsim.Xpilot.Events.SimConnectionStateChanged
+[xPilot] Vatsim.Xpilot.Events.SimDataChanged
+[xPilot] Vatsim.Xpilot.Events.SlowPositionUpdateReceived
+[xPilot] Vatsim.Xpilot.Events.StartChatSession
+[xPilot] Vatsim.Xpilot.Io.Downloader
+[xPilot] Vatsim.Xpilot.Io.IDownloader
+[xPilot] Vatsim.Xpilot.Io.PathProvider
+[xPilot] Vatsim.Xpilot.Networking.Aip.ICtafHandler
+[xPilot] Vatsim.Xpilot.Networking.Aircraft.AircraftVisualState
+[xPilot] Vatsim.Xpilot.Networking.Aircraft.Configuration.AircraftConfiguration
+[xPilot] Vatsim.Xpilot.Networking.Aircraft.Configuration.AircraftConfigurationInfo
+[xPilot] Vatsim.Xpilot.Networking.Aircraft.RadioStackState
+[xPilot] Vatsim.Xpilot.Networking.Aircraft.VelocityVector
+[xPilot] Vatsim.Xpilot.Networking.ConnectInfo
+[xPilot] Vatsim.Xpilot.Networking.IAuthTokenManager
+[xPilot] Vatsim.Xpilot.Networking.INetworkManager
+[xPilot] Vatsim.Xpilot.Networking.NetworkConnectionStatus
+[xPilot] Vatsim.Xpilot.Networking.SelcalCode
+[xPilot] Vatsim.Xpilot.Networking.XplaneAdapter.Dto.SimDataDto
+[xPilot] Vatsim.Xpilot.Networking.XplaneAdapter.Types.PluginReloadCapability
+[xPilot] Vatsim.Xpilot.Sounds.ISoundManager
+[xPilot] Vatsim.Xpilot.Sounds.SoundEvent
+[xPilot] Vatsim.Xpilot.SourceGenerationContext
+[xPilot] Vatsim.Xpilot.Ui.Connect.ConnectDialog
+[xPilot] Vatsim.Xpilot.Ui.ControllerList.ControllerListView
+[xPilot] Vatsim.Xpilot.Ui.MessagesArea.IChatSessionRegistry
+[xPilot] Vatsim.Xpilot.Ui.MessagesArea.MessageType
+[xPilot] Vatsim.Xpilot.Ui.MessagesArea.MessagesAreaContent
+[xPilot] Vatsim.Xpilot.Ui.RadioPanel.RadioPanel
+[xPilot] Vatsim.Xpilot.Ui.Settings.AudioSettingsViewModel
+[xPilot] Vatsim.Xpilot.Ui.Settings.NetworkSettingsViewModel
+[xPilot] Vatsim.Xpilot.Ui.Settings.TabViewModel
+[xPilot] Vatsim.Xpilot.Ui.ViewModels.MainWindowViewModel
+[xPilot] Vatsim.Xpilot.Ui.ViewModels.SettingsWindowViewModel
+[xPilot] Vatsim.Xpilot.Ui.Views.MainWindow
+[xPilot] Vatsim.Xpilot.Ui.Views.SettingsWindow
+[xPilot] Vatsim.Xpilot.Updates.ChannelVersionInfo
+[xPilot] Vatsim.Xpilot.Updates.IUpdateExecutor
+[xPilot] Vatsim.Xpilot.Updates.IVersionChecker
+[xPilot] Vatsim.Xpilot.Updates.UpdateCheckResult
+[xPilot] Vatsim.Xpilot.Updates.UpdateStatus
+[xPilot] Vatsim.Xpilot.Weather.IMetarRepository

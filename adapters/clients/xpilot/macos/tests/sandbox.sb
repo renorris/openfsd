@@ -1,0 +1,18 @@
+; SPDX-FileCopyrightText: 2026 Reese Norris
+; SPDX-License-Identifier: MIT
+; For real.py: the client reaches nothing but this computer, and none of the user's own files that matter.
+(version 1)
+(allow default)
+; nothing leaves this Mac: loopback only, and no name lookups
+(deny network*)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-inbound network-bind (local ip "localhost:*"))
+(allow network-outbound (remote unix-socket))
+(allow network-inbound network-bind (local unix-socket))
+(deny network-outbound (literal "/private/var/run/mDNSResponder"))
+(deny mach-lookup (global-name "com.apple.dnssd.service"))
+; the user's own xPilot settings and anything else of theirs stay closed
+(deny file-read* file-write* (subpath (string-append (param "HOME") "/Library/Application Support/org.vatsim.xpilot")))
+(deny file-write* (subpath (param "HOME")) (subpath "/Applications"))
+(allow file-write* (subpath (string-append (param "HOME") "/Library/Caches")) (subpath (string-append (param "HOME") "/Library/Saved Application State")))
+(deny file-read* (subpath (string-append (param "HOME") "/.ssh")) (subpath (string-append (param "HOME") "/Library/Keychains")) (subpath (string-append (param "HOME") "/Library/Mail")))

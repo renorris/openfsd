@@ -370,6 +370,10 @@ static void test_radios(void)
     OK(fabsf(L.r.radio[1].volume - 0.25f) < 1e-6f); /* clear sound: as the client says, and told at once */
     talk_effects(1); run(0.05);
     OK(L.r.radio[1].volume > 1);
+    talk_volume_as_given(1); run(0.05);
+    OK(fabsf(L.r.radio[1].volume - 0.25f) < 1e-6f); /* a client whose volumes are ours already */
+    talk_volume_as_given(0); run(0.05);
+    OK(L.r.radio[1].volume > 1);
     talk_gain(0, NAN); talk_gain(7, 1); talk_tune(9, 1); talk_transmit(5); talk_on_headset(3, 0); run(0.05);
     OK(L.r.radio[0].volume <= 0 && L.r.radio[0].tx);
     n = L.sets;

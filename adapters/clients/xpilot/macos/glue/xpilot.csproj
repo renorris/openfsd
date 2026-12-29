@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The glue for xPilot on macOS, built by ../build.sh. Of the client it knows only declarations (../standin), made by
+       adapters/clients/vpilot/tools/refgen: names and signatures, no code. The open-source libraries that the client
+       has in it come from NuGet, in the client's versions; nothing of them is in the adapter. -->
+  <Import Project="$(OpenfsdCoreclr)/Glue.props" />
+  <ItemGroup>
+    <Compile Include="$(OpenfsdCoreclr)/../managed/src/Openfsd.Adapters/OaNative.cs" LinkBase="Shared" />
+    <Compile Include="$(OpenfsdCoreclr)/../managed/src/Openfsd.Adapters/OaSession.cs" LinkBase="Shared" />
+    <Compile Include="$(OpenfsdCoreclr)/../managed/src/Openfsd.Adapters/OaTypes.cs" LinkBase="Shared" />
+    <Compile Include="$(OpenfsdCoreclr)/../managed/src/Openfsd.Adapters/OaVoice.cs" LinkBase="Shared" />
+    <Compile Include="$(OpenfsdCoreclr)/../managed/src/Openfsd.Adapters/NetText.cs" LinkBase="Shared" />
+    <Compile Include="$(OpenfsdCoreclr)/../managed/src/Openfsd.Adapters/Log.cs" LinkBase="Shared" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageDownload Include="Avalonia" Version="[11.3.22]" />
+    <PackageDownload Include="CommunityToolkit.Mvvm" Version="[8.4.2]" />
+    <PackageDownload Include="Microsoft.Extensions.Logging.Abstractions" Version="[10.0.12]" />
+  </ItemGroup>
+  <Target Name="ClientLibraries" BeforeTargets="ResolveAssemblyReferences" DependsOnTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <Reference Include="$(ClientAssemblies)/xPilot.dll;$(ClientAssemblies)/AFV.Sdk.Net.dll"><Private>false</Private></Reference>
+      <Reference Include="$(NuGetPackageRoot)avalonia/11.3.22/lib/net8.0/Avalonia.Base.dll"><Private>false</Private></Reference>
+      <Reference Include="$(NuGetPackageRoot)avalonia/11.3.22/lib/net8.0/Avalonia.Controls.dll"><Private>false</Private></Reference>
+      <Reference Include="$(NuGetPackageRoot)communitytoolkit.mvvm/8.4.2/lib/net8.0/CommunityToolkit.Mvvm.dll"><Private>false</Private></Reference>
+      <Reference Include="$(NuGetPackageRoot)microsoft.extensions.logging.abstractions/10.0.12/lib/net10.0/Microsoft.Extensions.Logging.Abstractions.dll"><Private>false</Private></Reference>
+    </ItemGroup>
+  </Target>
+</Project>

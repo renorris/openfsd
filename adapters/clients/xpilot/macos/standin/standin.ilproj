@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.IL/8.0.0">
+  <!-- One of the .il files here as a library, to compile the glue against (../build.sh): -p:StandIn=NAME.
+       adapters/clients/vpilot/tools/refgen writes them (declare); they have declarations and no code, and are never shipped. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>$(StandIn)</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(StandIn).il" />
+  </ItemGroup>
+</Project>
