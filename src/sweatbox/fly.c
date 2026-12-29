@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 
-#include "sweatbox/internal.h"
+#include "sweatbox/fms.h"
 #include "text/sweatbox.h"
 
 double roll_rate(const ac *c)
@@ -119,7 +119,7 @@ double vs_for_alt(const ac *c, double alt)
 void fly_go(sbx_sim *s, ac *c, double bank_cmd, double kt_cmd, double vs_cmd, double va)
 {
     double v = c->pub.gs_kt, dv, v2, p = roll_rate(c) * DT, w, h0 = c->pub.hdg, vs = c->pub.vs_fpm / 60.0, vs2, aoa, pitch, mid, f;
-    double field = sim_field(s);
+    double field = fms_ground(s, c);
     sbx_pt q = c->pub.pos;
     kt_cmd = speed_limits(c, kt_cmd);
     dv = clampd((kt_cmd - v) / 1.5, -c->t->decel, c->t->accel) * DT;
@@ -175,6 +175,9 @@ void fly_heading(ac *c, double true_deg, int dir)
     c->want = sbx_norm360(true_deg);
     c->want_dir = dir;
     c->man = MAN_NONE;
+    c->fms.loose = 0;
+    if (c->fms.cleared == 0)
+        c->fms.join = 0; /* another heading: only for an approach it goes on to look for its course */
 }
 
 void fly_free(ac *c)
@@ -187,6 +190,7 @@ void fly_direct(ac *c, xy to)
     c->nav = NAV_DIRECT;
     c->aim = to;
     c->man = MAN_NONE;
+    c->fms.join = 0;
 }
 
 void fly_360(sbx_sim *s, ac *c, int dir, int n)
@@ -362,6 +366,9 @@ void fly_step(sbx_sim *s, ac *c)
     case NAV_PATH:
         pattern_path(s, c, &w);
         break;
+    case NAV_FMS:
+        fms_step(s, c, &w);
+        break;
     default:
         if (c->pub.st == SBX_ST_DEPARTING && c->dep_hdg >= 0.0 && c->pub.alt_ft - sim_field(s) > 400.0) {
             c->want = c->dep_hdg;
@@ -373,6 +380,9 @@ void fly_step(sbx_sim *s, ac *c)
         w.bank = fly_to_heading(c, c->want, c->want_dir, bank_limit(c, 3.0));
         break;
     }
+    fms_off_plan(s, c, &w);
+    if (c->fms.join && c->nav == NAV_HEADING)
+        fms_watch(s, c);
     if (c->pub.on_ground) { /* it has just touched down */
         ground_step(s, c);
         return;

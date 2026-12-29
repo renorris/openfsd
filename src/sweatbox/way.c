@@ -21,6 +21,7 @@
 #define MAX_CORNERS 6000u
 #define FAR 1e18
 #define PUSH_FT 5.0 /* ft/s: 3 knots */
+#define LEAD_IN_FT 15.0 /* ft/s: into a stand, 9 knots */
 
 static void say_why(text_lang lang, char *err, size_t cap, int why)
 {
@@ -71,7 +72,7 @@ static void curve_add(curve *c, xy p, double h, double v, int surf)
     c->n++;
 }
 
-#define TURN_RATE 0.6 /* radians a second: a small aircraft in its tightest turn would spin round faster */
+#define TURN_RATE (0.9 * TURN_MOST * RAD) /* a second: a small aircraft in its tightest turn would spin round faster */
 
 static double turn_speed(double r, double side, double most)
 {
@@ -378,34 +379,123 @@ static void curve_part(curve *out, const curve *c, double s0, double s1)
     curve_add(out, q.p, q.h, c->p[seg].v, c->p[seg].surf);
 }
 
+#define PAVED_HALF 45.0     /* half a taxiway's width and its shoulder, when the airport's file does not say */
+#define FAR_BESIDE 160.0    /* no pavement for so far: how far does not matter */
+#define GRASS_FT_COST 8.0   /* a foot over the grass, for one on a taxiway: it goes a long way round */
+#define GRASS_WIDE_COST 6.0 /* a foot further from the pavement at the worst place */
+#define GRASS_WORK 60000L   /* all that looking for it may take. Then it takes what is shortest */
+
+/* Where it can drive. */
+typedef struct {
+    const net *g;
+    double turn;            /* so near to where it is, it may need the grass to turn round: that costs little */
+    long work;              /* left */
+    rwview shut[8];         /* runways that its route does not lead onto: no place to turn round */
+    int nshut;
+} ground;
+
+static int on_strip(const rwview *v, xy p, double beside)
+{
+    double u = rw_u(v, p);
+    return fabs(rw_w(v, p)) < v->half + beside && u > -beside && u < v->len + beside;
+}
+
+/* Which runways are none of its business: it is not on them, and d does not lead onto them soon. */
+static void shut_runways(ground *g, xy from, const curve *d)
+{
+    size_t i;
+    for (i = 0; i < g->g->nrw && (size_t)g->nshut < sizeof g->shut / sizeof g->shut[0]; i++) {
+        rwview *v = &g->shut[g->nshut];
+        double s = 0.0, end = fmin(2500.0, d->p[d->n - 1].s);
+        if (rw_view(g->g, g->g->rw[i].surf, 0, v) != 0 || on_strip(v, from, 30.0))
+            continue;
+        while (s < end && !on_strip(v, curve_at(d, s, NULL).p, 0.0) && !spent(&g->work, 1u))
+            s += 30.0;
+        g->nshut += s >= end;
+    }
+}
+
+/* Feet from the edge of the nearest taxiway or runway, 0 on it. At most `most`. */
+static double beside_paved(const net *g, xy p, double most, long *work)
+{
+    double best = most;
+    net_iter it;
+    uint32_t k;
+    net_look(&it, p, p, best + 100.0, NET_WAYS, work);
+    while (best > 0.0 && net_next(g, &it, &k)) {
+        const sbx_surface *s = &g->apt->s[g->surf[k]];
+        double d;
+        if (k + 1u >= g->first[g->surf[k] + 1])
+            continue;
+        d = seg_dist(p, g->p[k], g->p[k + 1u], NULL) - (s->width_ft > 0.0 ? s->width_ft / 2.0 + 7.5 : PAVED_HALF);
+        if (d < best) {
+            best = fmax(d, 0.0);
+            net_closer(&it, p, best + 100.0);
+        }
+    }
+    return best;
+}
+
+/* What it costs that b leads over the grass; `enough`, or more: not less than that. turn: it turns round, or turns off late, where b begins. */
+static double over_grass(ground *g, const dubins *b, int turn, double enough)
+{
+    int i, n = (int)clampd(b->total / 45.0, 5.0, 24.0);
+    double wide = 0.0, ft = 0.0, step = b->total / n, off = FAR_BESIDE;
+    for (i = 1; i < n && GRASS_WIDE_COST * wide + GRASS_FT_COST * ft < enough && g->work >= 0; i++) {
+        xy p = dubins_at(b, step * i).p;
+        double k;
+        int q;
+        for (q = 0; q < g->nshut && !on_strip(&g->shut[q], p, 20.0); q++)
+            ;
+        if (q < g->nshut) { /* worse than any grass */
+            wide = 2.0 * FAR_BESIDE;
+            ft += 3.0 * step;
+            off = FAR_BESIDE;
+            continue;
+        }
+        off = beside_paved(g->g, p, fmin(FAR_BESIDE, off + step + 1.0), &g->work);
+        k = turn && sbx_xy_dist(p, b->from.p) < g->turn ? 0.1 : 1.0;
+        wide = fmax(wide, k * off);
+        ft += k * fmin(off / 20.0, 1.0) * step;
+    }
+    return GRASS_WIDE_COST * wide + GRASS_FT_COST * ft;
+}
+
 /* The best way from a pose onto a curve: where it joins, how, and what that
  * costs in feet. Each foot beside the curve costs `beside` more than one on it. */
-static double join_curve(pose from, const curve *c, double r, double beside, double least_s, double most_s, dubins *best,
+#define JOINS 153
+static double join_curve(ground *g, pose from, const curve *c, double r, double beside, double least_s, double most_s, dubins *best,
                          double *feet)
 {
-    double s, at = least_s, cost = FAR, len = c->p[c->n - 1].s, every;
-    int i;
+    double s[JOINS], q[JOINS], at = least_s, cost = FAR, len = c->p[c->n - 1].s, every;
+    dubins d;
+    int i, n = 0;
     if (most_s > len)
         most_s = len;
     every = fmax(0.33 * r, (most_s - least_s) / 150.0);
-    for (i = 0; i <= 152; i++) {
-        dubins d;
-        double q;
-        s = least_s + every * i;
-        if (s > most_s) {
-            if (i > 0 && least_s + every * (i - 1) >= most_s)
-                break;
-            s = most_s;
-        }
-        dubins_plan(from, curve_at(c, s, NULL), r, &d);
-        q = (1.0 + beside) * d.total + 0.4 * (d.a1 + d.a2) * RAD * r - s;
+    for (i = 0; i < JOINS && (i == 0 || s[i - 1] < most_s); i++) {
+        s[i] = i == 0 ? least_s : fmin(least_s + every * i, most_s);
+        dubins_plan(from, curve_at(c, s[i], NULL), r, &d);
+        q[i] = (1.0 + beside) * d.total + 0.6 * (d.a1 + d.a2) * RAD * r - s[i];
         if (d.a1 + d.a2 > 330.0)
-            q += 12.0 * r; /* a circle */
-        if (q < cost - 0.01) {
-            cost = q;
-            at = s;
+            q[i] += 12.0 * r; /* a circle */
+    }
+    for (n = i;;) { /* the cheapest one first: when it stays on the pavement, that is all */
+        int k = 0;
+        double grass;
+        for (i = 1; i < n; i++)
+            if (q[i] < q[k] - 0.01)
+                k = i;
+        if (q[k] >= cost - 0.01)
+            break;
+        dubins_plan(from, curve_at(c, s[k], NULL), r, &d);
+        grass = over_grass(g, &d, 1, cost - q[k]);
+        if (q[k] + grass < cost - 0.01) {
+            cost = q[k] + grass;
+            at = s[k];
             *best = d;
         }
+        q[k] = FAR;
     }
     *feet = cost;
     return at;
@@ -414,7 +504,7 @@ static double join_curve(pose from, const curve *c, double r, double beside, dou
 /* The same with a way ahead: it joins the first taxiway it was told, unless
  * that takes a loop. It skips the first `past` feet, and joins before `most`.
  * The way may begin behind it: it looks 11 radii beyond where it is itself. */
-static double join_way(pose from, const curve *d, double radius, double beside, double past, double most, dubins *j, double *feet)
+static double join_way(ground *g, pose from, const curve *d, double radius, double beside, double past, double most, dubins *j, double *feet)
 {
     double reach = fmin(most, past + sbx_xy_dist(from.p, d->p[0].p) + 11.0 * radius), end = reach, at, at2, feet2;
     dubins further;
@@ -424,9 +514,9 @@ static double join_way(pose from, const curve *d, double radius, double beside, 
             end = d->p[i].s;
             break;
         }
-    at = join_curve(from, d, radius, beside, past, end, j, feet);
+    at = join_curve(g, from, d, radius, beside, past, end, j, feet);
     if (end < reach && j->a1 + j->a2 > 200.0) {
-        at2 = join_curve(from, d, radius, beside, past, reach, &further, &feet2);
+        at2 = join_curve(g, from, d, radius, beside, past, reach, &further, &feet2);
         if (further.a1 + further.a2 < j->a1 + j->a2 - 60.0) {
             *j = further;
             *feet = feet2;
@@ -757,9 +847,25 @@ void way_drop(way *w)
     }
 }
 
+#define LATE_FT 7.0      /* ft/s2: so hard it brakes at the most for a turn that it is told late */
+#define LATE_SIDE_FT 6.5 /* and so firmly it turns */
+
 size_t way_bytes(const way *w)
 {
     return sizeof *w + w->n * sizeof *w->p;
+}
+
+/* Can it still slow down for every turn of that way? It has the speed it was planned for. */
+int way_in_time(const way *w)
+{
+    double v2 = w->req.v * w->req.v;
+    size_t i;
+    for (i = 0; i + 1 < w->n && v2 > 2.0 * LATE_FT * w->p[i].s; i++) {
+        double turn = fabs(sbx_angle(w->p[i].h, w->p[i + 1].h)) * RAD, ft = w->p[i + 1].s - w->p[i].s;
+        if (turn > 0.5 * RAD && v2 - 2.0 * LATE_FT * w->p[i].s > fmax(1.1 * w->p[i].v * w->p[i].v, LATE_SIDE_FT * ft / turn))
+            return 0;
+    }
+    return 1;
 }
 
 /* The piece s is on, from *i on, and how far along it (0..1): there are two points. */
@@ -858,8 +964,6 @@ static double too_fast(const curve *d, double v)
 {
     size_t i;
     double end = -1.0;
-    if (v > 40.0) /* on the landing roll: the exits were chosen for that */
-        return end;
     for (i = 0; i < d->n; i++) {
         double left = v * v - 2.0 * FIRM * TAXI_SLOW_FT * d->p[i].s, most = d->p[i].v;
         if (left > FIRM * most * most * 1.1)
@@ -904,12 +1008,13 @@ static int back_along(way *w, curve *out, const dubins *b, const manners *m, int
 /* Out of a parking space or from wherever it is onto the curve d; leaves in
  * *at how much of d it skips. through: a place it may not cut off, or NULL.
  * Returns -1 out of memory. */
-static int drive_on(way *w, curve *out, const curve *d, const manners *m, const sbx_type *t, const xy *through, double *at)
+static int drive_onto(ground *g, way *w, curve *out, const curve *d, const manners *m, const sbx_type *t, const xy *through, double *at)
 {
     const wayreq *r = &w->req;
     pose first = curve_at(d, 0.0, NULL);
     double off = sbx_xy_dist(r->from.p, first.p), radius = m->radius, past = 0.0, feet;
-    double beside = r->surf < 0 ? 1.0 : r->v > 1.0 && r->v <= 40.0 ? 0.3 : 0.0, len = d->p[d->n - 1].s, most = len;
+    int fast = r->v > 40.0 && r->rw_surf >= 0; /* on the landing roll */
+    double beside = r->surf < 0 ? 1.0 : r->v > 1.0 && !fast ? 0.3 : 0.0, len = d->p[d->n - 1].s, most = len;
     dubins j;
     *at = 0.0;
     if (through != NULL)
@@ -922,26 +1027,35 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
         return 0;
     }
     if (off < 3.0 && fabs(sbx_angle(r->from.h, first.h)) < 6.0) {
-        past = too_fast(d, r->v);
+        past = fast ? -1.0 : too_fast(d, r->v); /* fast: the exits were chosen for that */
         if (past < 0.0)
             return 0; /* on it already */
         radius = clampd(r->v * r->v / (FIRM * m->side), radius, 600.0);
     } else if (r->v > 1.0)
         radius = clampd(r->v * r->v / m->side, radius, 600.0);
     past = fmin(past, most);
-    *at = join_way(r->from, d, radius, beside, past, most, &j, &feet);
-    if (radius > 1.05 * m->radius && r->v <= 40.0) {
-        /* Rather slow down straight ahead and turn there than a wide curve over the grass? */
-        double v = turn_speed(m->radius, m->side, m->most), feet2, at2;
-        double ahead = fmax(0.0, r->v * r->v - v * v) / (2.0 * 1.5 * TAXI_SLOW_FT);
-        pose slow = r->from;
-        dubins tight;
-        slow.p = xy_go(slow.p, slow.h, ahead);
-        at2 = join_way(slow, d, m->radius, beside, past, most, &tight, &feet2);
-        if (ahead + feet2 < 0.8 * feet - 40.0) {
-            curve_add(out, r->from.p, r->from.h, m->most, r->surf);
-            *at = at2;
-            j = tight;
+    *at = join_way(g, r->from, d, radius, beside, past, most, &j, &feet);
+    if (radius > 1.05 * m->radius && !fast) {
+        /* Rather slow down straight ahead and turn there than a wide curve over the grass? As usual, or firmly when that is no
+         * place to go straight ahead. */
+        double v = turn_speed(m->radius, m->side, m->most), rate;
+        for (rate = 1.5; rate <= FIRM; rate += FIRM - 1.5) {
+            double feet2, at2, grass;
+            dubins on, tight;
+            pose slow = r->from;
+            slow.p = xy_go(slow.p, slow.h, fmax(0.0, r->v * r->v - v * v) / (2.0 * rate * TAXI_SLOW_FT));
+            dubins_plan(r->from, slow, m->radius, &on);
+            at2 = join_way(g, slow, d, m->radius, beside, past, most, &tight, &feet2);
+            grass = over_grass(g, &on, 0, FAR);
+            feet2 += on.total + grass;
+            if (feet2 < 0.8 * feet - 40.0) {
+                curve_add(out, r->from.p, r->from.h, m->most, r->surf);
+                *at = at2;
+                j = tight;
+                feet = feet2 / 0.8;
+            }
+            if (grass <= 0.0)
+                break;
         }
     }
     if (r->parked && j.a1 + j.a2 > 135.0 && (t->engine == 'J' || t->engine == 'T') && t->weight != 'S') {
@@ -950,6 +1064,31 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
         dubins b, best;
         double k, cost = FAR, kbest = 0.0, rb = 1.3 * m->radius;
         tail.h = sbx_norm360(tail.h + 180.0);
+        if (through != NULL && most > 8.0 * rb) { /* a point far behind it: out tail first and to one side, and there nose first */
+            int side;
+            for (side = -1; side <= 1; side += 2)
+                for (k = 2.0; k <= 4.0; k += 0.5) { /* no further than it has to be */
+                    double s, cost2;
+                    dubins on;
+                    to.h = sbx_norm360(tail.h + 90.0 * side);
+                    to.p = xy_go(xy_go(tail.p, tail.h, k * rb), to.h, rb);
+                    dubins_plan(tail, to, rb, &b);
+                    to.h = sbx_norm360(to.h + 180.0);
+                    s = join_way(g, to, d, m->radius, 1.0, 0.0, most, &on, &feet);
+                    cost2 = 3.0 * b.total + feet + (b.a1 + b.a2 + on.a1 + on.a2) * RAD * rb;
+                    if (cost2 < cost) {
+                        cost = cost2;
+                        best = b;
+                        j = on;
+                        *at = s;
+                    }
+                }
+            if (back_along(w, out, &best, m, -1) != 0)
+                return -1;
+            out->p[out->n - 1].v = m->most;
+            curve_dubins(out, &j, m->side, fmin(m->most, 17.0), -1);
+            return out->err ? -1 : 0;
+        }
         if (through != NULL) { /* a point behind it: back to there, and on from there if there is more */
             first = curve_at(d, fmin(most + m->radius, len), NULL);
             if (len - most < m->radius) {
@@ -963,8 +1102,11 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
             to.p = xy_go(first.p, first.h, -k * rb);
             to.h = sbx_norm360(first.h + 180.0);
             dubins_plan(tail, to, rb, &b);
-            if (b.total + 0.5 * (b.a1 + b.a2) * RAD * rb < cost) {
-                cost = b.total + 0.5 * (b.a1 + b.a2) * RAD * rb;
+            feet = b.total + 0.5 * (b.a1 + b.a2) * RAD * rb;
+            if (feet < cost)
+                feet += over_grass(g, &b, 0, cost - feet);
+            if (feet < cost) {
+                cost = feet;
                 best = b;
                 kbest = k;
             }
@@ -984,65 +1126,157 @@ static int drive_on(way *w, curve *out, const curve *d, const manners *m, const 
     return out->err ? -1 : 0;
 }
 
-/* Into a parking space whose heading is known. */
-static double into_stand(curve *tail, const curve *d, double s0, pose stand, const manners *m, const sbx_type *t)
+static int drive_on(const net *g, way *w, curve *out, const curve *d, const manners *m, const sbx_type *t, const xy *through, double *at)
+{
+    ground on;
+    long most = *w->work < 2 * GRASS_WORK ? *w->work / 2 : GRASS_WORK;
+    int rc;
+    on.g = g;
+    on.turn = 2.3 * m->radius;
+    on.work = most;
+    on.nshut = 0;
+    if (!w->req.any_heading)
+        shut_runways(&on, w->req.from.p, d);
+    rc = drive_onto(&on, w, out, d, m, t, through, at);
+    *w->work -= most - (on.work > 0 ? on.work : 0);
+    return rc;
+}
+
+/* The usual way into a stand: straight along the taxiways to where the line begins that leads into it, one turn, and along
+ * that line. 0 when there is no room for that turn. */
+static int lead_in(corners *c, xy lead, pose stand, const manners *m)
+{
+    size_t n = c->n;
+    double turn, before = 180.0, need, room;
+    xy from, was;
+    int beyond = sbx_xy_dist(c->v[n - 1u].p, lead) > 3.0; /* straight on from the end of a taxiway */
+    if (n < (beyond ? 1u : 2u))
+        return 0;
+    from = beyond ? c->v[n - 1u].p : c->v[n - 2u].p;
+    turn = fabs(sbx_angle(xy_bearing(from, lead), stand.h));
+    need = 1.02 * m->radius * tan(fmin(turn, 150.0) * 0.5 * RAD);
+    if (turn > 150.0 || sbx_xy_dist(lead, stand.p) < need)
+        return 0;
+    if (n >= (beyond ? 2u : 3u)) { /* the turn before that one takes some of the room */
+        was = beyond ? c->v[n - 2u].p : c->v[n - 3u].p;
+        before = fabs(sbx_angle(xy_bearing(was, from), xy_bearing(from, lead)));
+        room = sbx_xy_dist(from, lead) - (before <= 1.0 ? 0.0 : (turn > 100.0 ? fmax(corner_radius(before, m->cut), m->radius) : m->radius) *
+                                                                    tan(fmin(before, 100.0) * 0.5 * RAD));
+        if (before <= 1.0)
+            room += sbx_xy_dist(was, from);
+        if (room < need)
+            return 0;
+    }
+    if (beyond && before > 1.0)
+        corner_add(c, lead, -1);
+    else
+        c->v[n - 1u].p = lead; /* one piece with the last one */
+    corner_add(c, stand.p, -1);
+    return 1;
+}
+
+/* Everything else: where there is no room for the usual turn, or no such line. The turns that stay closest to the taxiway
+ * and to that line, and off other stands. Leaves in tail what comes after the place on d that it returns. */
+#define NEIGHBOURS 32u
+static double into_stand(const net *g, curve *tail, const curve *d, double s0, pose stand, const manners *m, const sbx_type *t, long *work)
 {
     double len = d->p[d->n - 1].s, cost = FAR, at = len, r = m->radius, best_lead = 0.0;
+    xy other[NEIGHBOURS], behind = xy_go(stand.p, stand.h, -3000.0);
+    unsigned nother = 0;
+    size_t first;
+    net_iter it;
+    uint32_t p;
     dubins best;
-    int i, k;
+    int i, k, tight;
     memset(&best, 0, sizeof best);
-    for (i = 0; i <= 24; i++) {
-        double s = len - 0.33 * r * i;
-        if (s < s0 && i > 0)
-            break;
-        for (k = 0; k <= 2; k++) {
-            double lead = 0.5 * k * t->length_ft, q;
-            pose to;
-            dubins b;
-            to.p = xy_go(stand.p, stand.h, -lead);
-            to.h = stand.h;
-            dubins_plan(curve_at(d, fmax(s, 0.0), NULL), to, r, &b);
-            q = b.total + 0.5 * (b.a1 + b.a2) * RAD * r + s + lead * 0.8;
-            if (q < cost) {
-                cost = q;
-                at = fmax(s, 0.0);
-                best = b;
-                best_lead = lead;
+    net_look(&it, stand.p, d->p[d->n - 1].p, 4.0 * r, 1u << SBX_PARKING, work);
+    while (nother < NEIGHBOURS && net_next(g, &it, &p))
+        if (sbx_xy_dist(g->p[p], stand.p) > SAME_STAND_FT)
+            other[nother++] = g->p[p];
+    (void)curve_at(d, fmax(len - 12.0 * r, 0.0), &first);
+    /* No room but for a circle: tighter. */
+    for (tight = 0; tight < 3 && (tight == 0 || best.a1 + best.a2 > 230.0); tight++, r *= 0.8)
+        for (i = 0; i <= 24; i++) {
+            double s = len - 0.33 * m->radius * i;
+            if (s < s0 && i > 0)
+                break;
+            for (k = 0; k <= 4 && !spent(work, 60u); k++) {
+                double lead = 0.25 * k * t->length_ft, q, off = 0.0, over = 0.0;
+                pose to;
+                dubins b;
+                int j;
+                to.p = xy_go(stand.p, stand.h, -lead);
+                to.h = stand.h;
+                dubins_plan(curve_at(d, fmax(s, 0.0), NULL), to, r, &b);
+                q = b.total + 0.5 * (b.a1 + b.a2) * RAD * m->radius + s + lead * 0.8 + 100.0 * tight;
+                for (j = 1; j < 12 && q + 6.0 * off + over < cost && !spent(work, 4u + (unsigned)(d->n - first) + nother); j++) {
+                    xy x = dubins_at(&b, b.total * j / 12.0).p;
+                    double one = seg_dist(x, stand.p, behind, NULL);
+                    size_t f;
+                    unsigned o;
+                    for (f = first; f + 1u < d->n; f++)
+                        one = fmin(one, seg_dist(x, d->p[f].p, d->p[f + 1u].p, NULL));
+                    off = fmax(off, one);
+                    for (o = 0; o < nother; o++)
+                        if (sbx_xy_dist(x, other[o]) < OVER_STAND_FT)
+                            over += 200.0;
+                }
+                q += 6.0 * off + over;
+                if (q < cost) {
+                    cost = q;
+                    at = fmax(s, 0.0);
+                    best = b;
+                    best_lead = lead;
+                }
             }
         }
-    }
-    curve_dubins(tail, &best, m->side, fmin(m->most, 13.0), -1);
+    if (cost >= FAR) /* there was no time for any */
+        dubins_plan(curve_at(d, at, NULL), stand, m->radius, &best);
+    curve_dubins(tail, &best, m->side, LEAD_IN_FT, -1);
     if (best_lead > 0.0)
-        curve_add(tail, stand.p, stand.h, 8.0, -1);
+        curve_add(tail, stand.p, stand.h, LEAD_IN_FT, -1);
     return at;
 }
 
-static void say_todo(way *w, const rwords *k, const taxiroute *o, text_lang l)
+/* With the first `most` names of the way. Returns whether all of it has room. */
+static int say_todo_to(way *w, const rwords *k, const taxiroute *o, unsigned most, text_lang l)
 {
     char place[SBX_NAME_MAX + 2] = "", path[200] = "", holds[SBX_MAX_HOLDS * (SBX_NAME_MAX + 1) + 1] = "";
     const rstep *last = &k->st[k->n - 1];
     unsigned i;
+    int n;
     char *out = w->todo;
     size_t cap = sizeof w->todo;
     if (last->kind == SBX_PARKING || last->kind == SBX_RUNWAY)
         snprintf(place, sizeof place, "%s%s", last->kind == SBX_PARKING ? "@" : "", last->name);
-    for (i = 0; i < o->nvia; i++)
+    for (i = 0; i < o->nvia && i < most; i++)
         add_name(path, sizeof path, " ", o->via[i][0] != '\0' ? o->via[i] : TL(l, sweatbox_todo_points));
+    if (most < o->nvia)
+        add_name(path, sizeof path, " ", SBXT_MORE);
     for (i = 0; i < k->nhs; i++)
         add_name(holds, sizeof holds, " ", k->hs[i].name);
     if (place[0] == '\0' && holds[0] == '\0')
-        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via), path);
+        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via), path);
     else if (place[0] == '\0')
-        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via_hold), path, holds);
+        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via_hold), path, holds);
     else if (path[0] == '\0' && holds[0] == '\0')
-        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to), place);
+        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to), place);
     else if (path[0] == '\0')
-        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_hold), place, holds);
+        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_hold), place, holds);
     else if (holds[0] == '\0')
-        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via), place, path);
+        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via), place, path);
     else
-        text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via_hold), place, path, holds);
+        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via_hold), place, path, holds);
     sbxt_mend(out, cap);
+    return n >= 0 && (size_t)n < cap;
+}
+
+/* When it is too long, names at the end of the way go: where it goes to and what it holds short of are what counts. */
+static void say_todo(way *w, const rwords *k, const taxiroute *o, text_lang l)
+{
+    unsigned most = o->nvia;
+    while (!say_todo_to(w, k, o, most, l) && most > 1u)
+        most--;
 }
 
 /* Feet of the way until the tail is clear of the runway it has landed on. */
@@ -1169,22 +1403,32 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
     if (d.err || d.n < 2)
         goto nomem;
     curve_measure(&d);
-    if (drive_on(w, &out, &d, m, t, NULL, &at) != 0)
+    if (drive_on(g, w, &out, &d, m, t, NULL, &at) != 0)
         goto nomem;
     curve_part(&out, &d, at, d.p[d.n - 1].s);
     if (finish(w, &out) != 0)
         goto nomem;
     {
-        double stop, sw;
+        double stop, sw, turn;
         size_t i, wi = 0;
         waypt p;
         for (i = 0; i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
             ;
-        w->s_off = i < w->n ? w->p[i].s : w->len;
-        stop = clear_of(g, w, &rv, t, w->s_off, w->len);
+        w->s_off = turn = i < w->n ? w->p[i].s : w->len;
+        if (i == 0) { /* it turns round first, and leaves the runway where it turns the next time */
+            double off = fabs(rw_w(&rv, w->p[0].p));
+            while (i + 1u < w->n && off < rv.half + 2.5 * m->radius && (off > rv.half || fabs(sbx_angle(w->p[i].h, rv.course)) >= 3.0))
+                off = fabs(rw_w(&rv, w->p[++i].p));
+            if (off < rv.half && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0) {
+                while (i + 1u < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0)
+                    i++;
+                turn = w->p[i].s;
+            }
+        }
+        stop = clear_of(g, w, &rv, t, turn, w->len);
         if (end_w > 0.0 && end_w - 45.0 - t->length_ft >= rv.half + 10.0) {
             /* room for it between the runway and the next taxiway */
-            for (sw = w->s_off; sw < stop; sw += 3.0) {
+            for (sw = turn; sw < stop; sw += 3.0) {
                 way_at(w, sw, &wi, &p);
                 if (fabs(rw_w(&rv, xy_go(p.p, p.h, t->length_ft / 2.0))) >= end_w - 45.0)
                     stop = sw;
@@ -1253,8 +1497,10 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     taxiroute o;
     curve d, out, tail;
     const rstep *last;
+    pose at_stand;
     double at = 0.0, end;
-    int rc = -1, stand = -1;
+    size_t i;
+    int rc = -1, stand = -1; /* one that it still has to be turned into */
     memset(&o, 0, sizeof o);
     memset(&d, 0, sizeof d);
     memset(&out, 0, sizeof out);
@@ -1277,12 +1523,23 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     }
     w->loose = o.loose;
     tidy(&o.c, 0.7 * m->radius + 8.0, w->work);
+    if (stand >= 0 && (!g->apt->s[stand].have_heading || o.straight))
+        stand = -1; /* it ends at its middle, and that is all */
+    if (stand >= 0) {
+        at_stand.p = g->p[g->first[stand]];
+        at_stand.h = sbx_norm360(g->apt->s[stand].heading);
+        if (o.led && lead_in(&o.c, o.lead, at_stand, m))
+            stand = -1;
+    }
     room_to_turn(&o.c, r, m);
     curve_corners(&d, &o.c, m, w->work);
     if (*w->work < 0)
         goto much;
     if (d.err || d.n == 0)
         goto nomem;
+    if (w->park >= 0)
+        for (i = d.n; i-- > 0 && d.p[i].surf < 0;) /* off the taxiways, slower */
+            d.p[i].v = fmin(d.p[i].v, LEAD_IN_FT);
     curve_measure(&d);
     if (d.p[d.n - 1].s < 1.0 && sbx_xy_dist(d.p[0].p, r->from.p) < 5.0) {
         copy_str(err, cap, TL(lang, sweatbox_route_already_there));
@@ -1293,23 +1550,17 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
         curve_measure(&d);
     }
     end = d.p[d.n - 1].s;
-    if (drive_on(w, &out, &d, m, t, o.by_points ? &o.first : NULL, &at) != 0)
+    if (drive_on(g, w, &out, &d, m, t, o.by_points ? &o.first : NULL, &at) != 0)
         goto nomem;
-    if (stand >= 0 && g->apt->s[stand].have_heading && !o.straight) {
-        pose q;
-        q.p = g->p[g->first[stand]];
-        q.h = sbx_norm360(g->apt->s[stand].heading);
-        end = into_stand(&tail, &d, at, q, m, t);
+    if (stand >= 0) {
+        end = into_stand(g, &tail, &d, at, at_stand, m, t, w->work);
         if (tail.err)
             goto nomem;
     }
     if (end > at + 0.1)
         curve_part(&out, &d, at, end);
-    {
-        size_t i;
-        for (i = 0; i < tail.n; i++)
-            curve_add(&out, tail.p[i].p, tail.p[i].h, tail.p[i].v, tail.p[i].surf);
-    }
+    for (i = 0; i < tail.n; i++)
+        curve_add(&out, tail.p[i].p, tail.p[i].h, tail.p[i].v, tail.p[i].surf);
     if (finish(w, &out) != 0)
         goto nomem;
     if (w->dep_surf >= 0) {
@@ -1319,10 +1570,9 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     }
     place_holds(g, w, &k, t, lang);
     if (r->rw_surf >= 0 && w->dep_surf != r->rw_surf) {
-        /* It has landed: clear of the runway it waits for a word (`nostop` or `res`). */
+        /* It has landed: clear of the runway it stops, unless it was told where to taxi. */
         rwview rv;
         if (rw_view(g, r->rw_surf, r->rw_end, &rv) == 0) {
-            size_t i;
             for (i = 0; r->surf == r->rw_surf && i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
                 ;
             w->s_off = i < w->n ? w->p[i].s : w->len; /* 0: on its way off already */
@@ -1565,7 +1815,7 @@ way *way_plan(const net *g, const wayreq *r, long *work, text_lang lang, char *e
     m.radius = turn_radius_ft(t);
     m.cut = 12.0 + 0.15 * t->length_ft;
     m.side = TAXI_SIDE_FT;
-    m.most = t->taxi_kt * KT;
+    m.most = SBX_TAXI_KT_MAX * KT; /* what it was told may be less: the aircraft sees to that as it drives */
     if (r->kind == W_EXIT) {
         m.cut = 60.0;
         m.side = 4.5;
@@ -1625,6 +1875,23 @@ static int route_of(const net *g, const way *w, sbx_route *out)
     return 0;
 }
 
+/* The runway that an aircraft on its way off one has landed on: the nearest. -1: none is near. */
+static int beside_runway(const net *g, xy p)
+{
+    double best = 1500.0;
+    int surf = -1;
+    size_t i, k;
+    for (i = 0; i < g->apt->ns; i++)
+        for (k = g->first[i]; g->apt->s[i].kind == SBX_RUNWAY && k + 1u < g->first[i + 1]; k++) {
+            double d = seg_dist(p, g->p[k], g->p[k + 1u], NULL);
+            if (d < best) {
+                best = d;
+                surf = (int)i;
+            }
+        }
+    return surf;
+}
+
 int sbx_route_plan(const sbx_apt *a, sbx_pt from, const sbx_route_ac *who, int back, const char *path, sbx_route *out,
                    text_lang lang, char *err, size_t cap)
 {
@@ -1665,9 +1932,19 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const sbx_route_ac *who, int b
                     }
                 }
         r.parked |= r.surf < 0 && r.v < 1.0;
+        if (who->landing) {
+            rwview rv;
+            r.rw_surf = r.surf >= 0 && a->s[r.surf].kind == SBX_RUNWAY ? r.surf : beside_runway(&g, r.from.p);
+            r.rw_end = r.rw_surf >= 0 && rw_view(&g, r.rw_surf, 0, &rv) == 0 && fabs(sbx_angle(rv.course, r.from.h)) > 90.0;
+        }
     }
     copy_str(r.path, sizeof r.path, path);
     w = way_plan(&g, &r, &work, lang, err, cap);
+    if (w != NULL && r.rw_surf >= 0 && !way_in_time(w)) {
+        way_drop(w);
+        w = NULL;
+        copy_str(err, cap, TL(lang, sweatbox_route_too_fast));
+    }
     rc = w == NULL ? -1 : route_of(&g, w, out);
     if (w != NULL && rc != 0)
         copy_str(err, cap, TL(lang, sweatbox_load_no_memory));

@@ -112,6 +112,19 @@ static void put_on_radial(sbx_acdef *d, const sbx_apt *a, sbx_pt centre)
     d->resolved = 1;
 }
 
+/* Where it is, only a session with navigation data knows: the middle of the field stands in, or 0 0. */
+static void put_on_fix(sbx_acdef *d, const sbx_apt *a, const sbx_pt *centre)
+{
+    if (centre != NULL)
+        d->pos = sbxt_round_pt(*centre);
+    if (!d->have_alt)
+        d->alt_ft = a->pattern_ft;
+    if (!d->have_speed)
+        d->speed_kt = area_speed(d->engine);
+    d->heading = 360;
+    d->resolved = 1;
+}
+
 /* What nobody gave, also when it was worked out before: for another airport, or none. */
 static void put_on_position(sbx_acdef *d, const sbx_apt *a)
 {
@@ -201,6 +214,23 @@ int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, 
     return 0;
 }
 
+int sbx_place_fix(sbx_acdef *d, const sbx_apt *a, const char *fix, double nm, double alt_ft, text_lang lang, char *err, size_t cap)
+{
+    sbx_pt centre;
+    int k = sbx_apt_centre(a, &centre) == 0;
+    if (!(nm >= 0 && nm <= 500))
+        return fail(err, cap, TL(lang, sweatbox_place_distance));
+    if (!(alt_ft <= 60000))
+        return fail(err, cap, TL(lang, sweatbox_place_altitude));
+    name_place(d, SBX_AT_FIX, fix, nm, 0);
+    if (alt_ft >= 0) {
+        d->alt_ft = sbxt_round(alt_ft, SBX_DEC_NUM);
+        d->have_alt = 1;
+    }
+    put_on_fix(d, a, k ? &centre : NULL);
+    return 0;
+}
+
 int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
 {
     double *turn = NULL; /* of each stand, once it was needed: many can name the same */
@@ -259,6 +289,7 @@ int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
             }
             put_on_radial(d, apt, centre);
             break;
+        case SBX_AT_FIX: put_on_fix(d, apt, have_centre ? &centre : NULL); break;
         default:
             put_on_position(d, apt);
             break;
@@ -448,7 +479,7 @@ static void check_commands(const sbx_air *a, int i, sbx_issues *is)
             n = strcspn(one, " \t");
             if (n == 0)
                 continue;
-            c = sbx_cmd_find(one, n);
+            c = sbx_cmd_read(one, 1, NULL);
             if (c == NULL || (c->flags & (SBX_C_DESK | SBX_C_ADMIN))) {
                 sbx_issue_add_code(is, SBX_I_COMMAND, SBX_WARN, a->e[i].line, i, (int)k, -1,
                                    c == NULL ? TL(sbxt_lang(is), sweatbox_scenario_no_command)

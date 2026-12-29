@@ -7,12 +7,13 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "sweatbox/internal.h"
+#include "sweatbox/fms.h"
 #include "text/sweatbox.h"
 
 #define SPEED_UP_FT 2.0   /* ft/s2 when taxiing */
 #define HARD_FT 8.0       /* ft/s2: as hard as it brakes when it has to */
 #define STILL 0.05        /* ft/s: stands */
+#define LANDS_S 4.4       /* so many seconds behind where the glide path ends it looks for a way off: it has floated, and rolled a second */
 
 double ac_fps(const ac *c)
 {
@@ -128,15 +129,132 @@ static size_t ways_bytes(const sbx_sim *s)
     return sum;
 }
 
+/* Has it landed, and is not clear of that runway yet? Also when it was told to stop on its way off, or waits for someone. */
+static int leaving(const ac *c)
+{
+    const way *w = c->way;
+    unsigned i;
+    if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_CLEARING)
+        return 1;
+    if (w == NULL || w->req.rw_surf < 0 || c->rw_surf < 0 || c->pub.st == SBX_ST_CLEAR)
+        return 0;
+    for (i = 0; i < w->nhold; i++)
+        if ((w->hold[i].flags & H_CLEAR) && (c->held & (1u << i)))
+            return 1;
+    return w->req.kind == W_EXIT;
+}
+
+/* Which ways off it was told no longer counts. */
+void ground_any_exit(ac *c)
+{
+    c->exit_side = 0;
+    c->exit_to = -1;
+}
+
+/* The way off the runway that is the first thing in that instruction, or -1. */
+static int names_exit(const sbx_sim *s, const ac *c, const char *path)
+{
+    rwords k;
+    rwview rv;
+    const rw_exit *e;
+    size_t n, i;
+    char err[400];
+    if (ground_rolling_view(s, c, &rv) != 0 || route_words(&s->g, path, &k, s->cfg.lang, err, sizeof err) != 0 || k.n == 0 ||
+        k.st[0].kind != SBX_TAXIWAY)
+        return -1;
+    n = net_exits(&s->g, &rv, &e);
+    for (i = 0; i < n; i++)
+        if (s->g.head[e[i].surf] == s->g.head[k.st[0].surf])
+            return s->g.head[k.st[0].surf];
+    return -1;
+}
+
+/* The same, but -1 for the one that it was told to take already (`exit`): for that it brakes harder than for a route, and it takes it
+ * whatever else the route says. */
+static int names_another(const sbx_sim *s, const ac *c, const char *path)
+{
+    int at = names_exit(s, c, path);
+    return at == c->exit_to ? -1 : at;
+}
+
+/* From where it is clear of the runway, then. */
+static void taxi_later(ac *c, const char *path)
+{
+    copy_str(c->pend, sizeof c->pend, path);
+    c->no_stop = 1;
+    c->stop = 0;
+}
+
+/* The same while it rolls: a route that it was told before counts no longer, and it chooses where to leave the runway. */
+static void choose_later(ac *c, const char *path)
+{
+    if (c->way != NULL && c->way->req.kind == W_TAXI) {
+        ground_no_way(c);
+        c->pause_s = 5.0;
+    }
+    taxi_later(c, path);
+}
+
+/* Is there such a way from the end of the one it drives along, or, end NULL, from where it is, once it stands there? */
+static int from_standing(sbx_sim *s, const wayreq *r, const way *end, char *note, size_t ncap, char *err, size_t cap)
+{
+    wayreq q = *r;
+    way *w;
+    if (end != NULL) {
+        waypt at;
+        size_t wi = 0;
+        way_at(end, end->len, &wi, &at);
+        q.from.p = at.p;
+        q.from.h = at.h;
+        q.surf = at.surf;
+    }
+    q.v = 0.0;
+    q.rw_surf = q.rw_end = -1;
+    w = way_plan(&s->g, &q, &s->work, s->cfg.lang, err, cap);
+    if (w == NULL)
+        return 0;
+    copy_str(note, ncap, w->note);
+    way_drop(w);
+    return 1;
+}
+
+static double usual_fps(const ac *c)
+{
+    return c->t->taxi_kt * KT;
+}
+
+/* So far along its way off the runway it still goes on without a stop, when it knows where to. */
+static double go_on_at(const ac *c)
+{
+    return fmax(c->way->s_off, c->way->len - stop_ft(usual_fps(c), TAXI_SLOW_FT) - 20.0);
+}
+
+static double stop_at(sbx_sim *s, ac *c, const rwview *rv);
+
+/* Does that way leave the runway only beyond the other one that it was told to hold short of? */
+static int beyond_lahso(sbx_sim *s, ac *c, const way *w)
+{
+    rwview rv;
+    waypt at;
+    size_t wi = 0;
+    double end;
+    if (c->lahso < 0 || ground_rolling_view(s, c, &rv) != 0)
+        return 0;
+    end = stop_at(s, c, &rv);
+    way_at(w, w->s_off, &wi, &at);
+    return c->lahso >= 0 && rw_u(&rv, at.p) > end;
+}
+
 int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap)
 {
     wayreq r;
     way *w;
-    int landed = c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_CLEARING;
-    int nostop = c->no_stop;
+    const way *old = c->way;
+    int landed = leaving(c), rolling = c->pub.st == SBX_ST_LANDING && c->surf == c->rw_surf;
+    int off = landed && old != NULL && old->req.kind == W_EXIT; /* it drives off the runway, and no further yet */
     ground_make_req(s, c, &r);
     copy_str(r.path, sizeof r.path, path);
-    if (c->pub.st == SBX_ST_CLEARING || (c->pub.st == SBX_ST_LANDING && c->surf == c->rw_surf)) {
+    if (rolling || (landed && c->pub.st != SBX_ST_LANDING)) {
         r.rw_surf = c->rw_surf;
         r.rw_end = c->rw_end;
     }
@@ -144,11 +262,11 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_many_routes));
         return -1;
     }
-    if (c->way != NULL && c->way->req.kind == W_PUSH && !c->stop && c->s < c->way->len - 0.1) {
+    if (old != NULL && old->req.kind == W_PUSH && !c->stop && c->s < old->len - 0.1) {
         /* Once it has been pushed back. */
         waypt end;
         size_t wi = 0;
-        way_at(c->way, c->way->len, &wi, &end);
+        way_at(old, old->len, &wi, &end);
         r.from.p = end.p;
         r.from.h = end.h;
         r.surf = end.surf;
@@ -163,47 +281,119 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         return 0;
     }
     w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
-    if (landed && (w == NULL || (w->loose && c->way != NULL))) {
+    if (w != NULL && rolling && beyond_lahso(s, c, w)) { /* first it stops there */
+        int at = names_another(s, c, path);
+        copy_str(note, ncap, w->note);
+        way_drop(w);
+        if (at >= 0) {
+            c->exit_to = at;
+            c->exit_side = 0;
+        }
+        choose_later(c, path);
+        return 0;
+    }
+    if (w != NULL && landed && !way_in_time(w)) {
+        way_drop(w);
+        w = NULL;
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_fast));
+    }
+    if (off && (w == NULL || (w->loose && c->s < go_on_at(c)))) {
         /* Not from here, or only by a way that it was not told, and it turns off already: from where it will be clear. */
-        wayreq q = r;
         char e2[400];
-        way *then;
-        if (c->way != NULL) {
-            waypt end;
-            size_t wi = 0;
-            way_at(c->way, c->way->len, &wi, &end);
-            q.from.p = end.p;
-            q.from.h = end.h;
-            q.surf = end.surf;
-            q.v = 0.0;
-            q.rw_surf = q.rw_end = -1;
-            then = way_plan(&s->g, &q, &s->work, s->cfg.lang, e2, sizeof e2);
-            if (then != NULL) {
-                copy_str(note, ncap, then->note);
-                way_drop(then);
-                way_drop(w);
-                copy_str(c->pend, sizeof c->pend, path);
-                return 0;
-            }
-            if (w == NULL)
-                copy_str(err, cap, e2);
+        if (from_standing(s, &r, old, note, ncap, e2, sizeof e2)) {
+            way_drop(w);
+            taxi_later(c, path);
+            return 0;
+        }
+        if (w == NULL)
+            copy_str(err, cap, e2);
+    } else if (w == NULL && rolling && (old == NULL || c->s < old->s_off - 60.0) && names_another(s, c, path) < 0) {
+        /* Too fast for every way there: it leaves the runway where it can, and taxies from there. */
+        char e2[400];
+        if (from_standing(s, &r, NULL, note, ncap, e2, sizeof e2)) {
+            choose_later(c, path);
+            return 0;
         }
     }
     if (w == NULL)
         return -1;
     copy_str(note, ncap, w->note);
+    if (rolling && (c->exit_side != 0 || c->exit_to >= 0)) {
+        if (names_another(s, c, path) < 0) { /* off the runway where it was told to leave it */
+            way_drop(w);
+            choose_later(c, path);
+            return 0;
+        }
+        ground_any_exit(c); /* it has been told another one */
+    }
     c->pend[0] = '\0';
     c->pub.cleared_takeoff = 0;
     c->line_up = 0;
     if (w->dep_surf >= 0)
         c->dep_hdg = -1.0;
     ground_drive(s, c, w);
-    c->no_stop = landed ? nostop : 0;
+    c->no_stop = landed; /* it knows where to go: it does not stop beside the runway */
     if (!landed) {
         c->pub.st = SBX_ST_TAXI;
         c->pub.landing = w->dep_surf >= 0 ? c->pub.landing : SBX_LAND_FULL_STOP;
-    }
+    } else if (c->pub.st != SBX_ST_LANDING)
+        c->pub.st = SBX_ST_CLEARING;
     return 0;
+}
+
+/* `taxi` on final. It is looked at now, and counts from the touchdown on: as if it stood on the runway already; or, when it names a way
+ * off, as it will roll there, a second after the touchdown. */
+int ground_taxi_then(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap)
+{
+    wayreq r;
+    rwview rv;
+    way *w;
+    int at = names_another(s, c, path), to = c->exit_to, side = c->exit_side;
+    if (ground_rolling_view(s, c, &rv) != 0) {
+        copy_str(err, cap, TL(s->cfg.lang, sweatbox_refused_not_landing));
+        return -1;
+    }
+    if (at >= 0) { /* can it leave the runway there? */
+        if (ground_exit(s, c, at, 0, err, cap) != 0)
+            return -1;
+        c->exit_to = to;
+        c->exit_side = side;
+    }
+    ground_make_req(s, c, &r);
+    r.from.p = rw_at(&rv, rv.thr + aim_ft(&rv, c->t), 0.0);
+    r.from.h = rv.course;
+    r.surf = rv.surf;
+    r.parked = 0;
+    copy_str(r.path, sizeof r.path, path);
+    if (at >= 0) {
+        r.v = 0.94 * c->t->final_kt * KT;
+        r.from.p = rw_at(&rv, rv.thr + aim_ft(&rv, c->t) + LANDS_S * r.v, 0.0);
+        r.rw_surf = c->rw_surf;
+        r.rw_end = c->rw_end;
+        w = way_plan(&s->g, &r, &s->work, s->cfg.lang, err, cap);
+        if (w == NULL || !way_in_time(w)) {
+            if (w != NULL)
+                copy_str(err, cap, TL(s->cfg.lang, sweatbox_route_too_fast));
+            way_drop(w);
+            return -1;
+        }
+        copy_str(note, ncap, w->note);
+        way_drop(w);
+        ground_any_exit(c); /* it has been told another one */
+    } else if (!from_standing(s, &r, NULL, note, ncap, err, cap))
+        return -1;
+    taxi_later(c, path);
+    return 0;
+}
+
+int ground_forgets_taxi(ac *c, int surf, int end)
+{
+    int lands = c->rw_surf >= 0 && c->rw_surf == surf && c->rw_end == end && c->pub.landing == SBX_LAND_FULL_STOP;
+    if (c->pend[0] == '\0' || lands || (c->pub.on_ground && (c->way != NULL || c->pub.st != SBX_ST_LANDING)))
+        return 0;
+    c->pend[0] = '\0';
+    c->no_stop = 0;
+    return 1;
 }
 
 int ground_push(sbx_sim *s, ac *c, const char *where, char *err, size_t cap)
@@ -286,10 +476,31 @@ static const char *surf_name(const sbx_sim *s, int surf)
 static void say_clear(sbx_sim *s, ac *c, int rw_surf, int rw_end)
 {
     const char *on = surf_name(s, c->surf);
+    if (c->rw_surf == rw_surf && c->rw_end >= 0) /* it is called as it landed on it, also when it turned round there */
+        rw_end = c->rw_end;
     if (on[0] != '\0' && s->apt.s[c->surf].kind == SBX_TAXIWAY)
         sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear_on), rw_name(&s->g, rw_surf, rw_end), on);
     else
         sim_report(s, c, TL(s->cfg.lang, sweatbox_report_clear), rw_name(&s->g, rw_surf, rw_end));
+}
+
+/* Is it at one end of a taxiway or runway, or somewhere in between? A taxiway can have several lines that go on one from the other. */
+static int at_an_end(const sbx_sim *s, int surf, xy p)
+{
+    const net *g = &s->g;
+    size_t i, k;
+    int last;
+    for (i = 0; i < g->apt->ns; i++)
+        for (last = 0; g->head[i] == g->head[surf] && g->first[i + 1] > g->first[i] && last < 2; last++) {
+            size_t q = last ? g->first[i + 1] - 1u : g->first[i];
+            if (sbx_xy_dist(p, g->p[q]) > 50.0)
+                continue;
+            for (k = g->lat[q]; k < g->lat[q + 1] && g->head[g->surf[g->link[k].to]] != g->head[surf]; k++)
+                ;
+            if (k == g->lat[q + 1])
+                return 1;
+        }
+    return 0;
 }
 
 static void way_ended(sbx_sim *s, ac *c)
@@ -301,20 +512,16 @@ static void way_ended(sbx_sim *s, ac *c)
         c->pub.st = SBX_ST_CLEAR;
         say_clear(s, c, rs, re);
         c->rw_surf = c->rw_end = -1;
-        c->exit_side = 0;
+        ground_any_exit(c);
         c->lahso = -1;
         c->pub.traffic = 0;
         c->pub.landing = SBX_LAND_FULL_STOP;
         if (c->pend[0] != '\0') {
             char path[SBX_LINE_MAX + 1], err[400], note[8];
-            int go = c->no_stop;
             copy_str(path, sizeof path, c->pend);
             if (ground_taxi(s, c, path, err, sizeof err, note, sizeof note) != 0) {
                 c->pend[0] = '\0';
                 sim_report(s, c, TL(s->cfg.lang, sweatbox_report_unable), err);
-            } else if (!go) {
-                c->stop = 1; /* `res` sends it on */
-                c->pub.st = SBX_ST_CLEAR;
             }
         }
         c->no_stop = 0;
@@ -349,7 +556,7 @@ static void way_ended(sbx_sim *s, ac *c)
         else if (surf < 0)
             sim_report(s, c, "%s", TL(s->cfg.lang, sweatbox_report_end_point));
         else
-            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_end), surf_name(s, surf));
+            sim_report(s, c, at_an_end(s, surf, c->p) ? TL(s->cfg.lang, sweatbox_report_end) : TL(s->cfg.lang, sweatbox_report_on), surf_name(s, surf));
     }
 }
 
@@ -381,7 +588,7 @@ static void way_state(sbx_sim *s, ac *c)
         c->pub.st = SBX_ST_FOLLOW;
         return;
     }
-    if (w->req.rw_surf >= 0 && c->s < w->s_off && was != SBX_ST_CLEARING) {
+    if (w->req.rw_surf >= 0 && c->s < w->s_off && was != SBX_ST_CLEARING && was != SBX_ST_HOLD) { /* hold: only on its way off */
         c->pub.st = SBX_ST_LANDING;
     } else if (w->req.kind == W_EXIT) {
         c->pub.st = SBX_ST_CLEARING;
@@ -399,10 +606,26 @@ static void way_state(sbx_sim *s, ac *c)
     }
 }
 
+/* How fast it taxies where nothing else is slower, ft/s. */
+static double taxi_fps(const sbx_sim *s, const ac *c)
+{
+    return (c->taxi_kt > 0 ? c->taxi_kt : s->st.taxi_kt > 0 ? s->st.taxi_kt : c->t->taxi_kt) * KT;
+}
+
+/* The most degrees its nose comes round while it rolls ds feet in a step: the nose wheel turns only so far,
+ * the tyres hold it only so well, and no pilot spins it round. */
+static double turn_most(const ac *c, double ds)
+{
+    double most = ds / (0.45 * turn_radius_ft(c->t)) / RAD;
+    if (ds > 0.0)
+        most = fmin(most, 2.0 * TAXI_SIDE_FT * DT * DT / ds / RAD);
+    return fmin(most, TURN_MOST * DT);
+}
+
 static void drive_step(sbx_sim *s, ac *c)
 {
     way *w = c->way;
-    double v = ac_fps(c), slow, v2, cap, ds, d = w->len - c->s, dh, most;
+    double v = ac_fps(c), slow, v2, cap, ds, d = w->len - c->s, dh, most, usual = usual_fps(c), was = c->s;
     int h = next_hold(c);
     unsigned k;
     size_t wi = c->wi;
@@ -440,9 +663,13 @@ static void drive_step(sbx_sim *s, ac *c)
         double left = w->p[wi + 1].s - (c->s + v * DT), a = rolling ? 5.0 : TAXI_SLOW_FT;
         cap = fmin(cap, sqrt(w->p[wi + 1].e * w->p[wi + 1].e + 2.0 * a * fmax(left, 0.0)));
     }
-    if (rolling && q.v > c->t->taxi_kt * KT - 1.0)
-        cap = fmax(cap, fmin(76.0, sqrt(w->p[wi + 1 < w->n ? wi + 1 : wi].e * w->p[wi + 1 < w->n ? wi + 1 : wi].e +
-                                        10.0 * fmax(w->s_off - c->s - v * DT, 0.0))));
+    if (rolling) {
+        cap = fmin(cap, usual);
+        if (q.v > usual - 1.0) {
+            double e = fmin(w->p[wi + 1 < w->n ? wi + 1 : wi].e, usual);
+            cap = fmax(cap, fmin(76.0, sqrt(e * e + 10.0 * fmax(w->s_off - c->s - v * DT, 0.0))));
+        }
+    }
     /* every stop on the way counts as the end */
     if (c->stop) {
         v2 = fmax(v - 4.0 * DT, 0.0);
@@ -451,6 +678,8 @@ static void drive_step(sbx_sim *s, ac *c)
         v2 = fmin(v + SPEED_UP_FT * DT, cap);
         if (v2 < v - slow * DT)
             v2 = fmax(v2, v - (v > cap + 1.0 ? HARD_FT : slow) * DT); /* told late: harder */
+        if (!rolling)
+            v2 = fmin(v2, fmax(taxi_fps(s, c), v - TAXI_SLOW_FT * DT)); /* a slower speed: without haste */
         if (stop < v2)
             v2 = fmax(stop, v - HARD_FT * DT);
     }
@@ -473,7 +702,7 @@ static void drive_step(sbx_sim *s, ac *c)
     p.x = q.p.x + c->off.x;
     p.y = q.p.y + c->off.y;
     dh = sbx_angle(c->pub.hdg, q.h) * (1.0 - exp(-DT / 0.35));
-    most = ds / (0.45 * turn_radius_ft(c->t)) / RAD; /* wheels only turn it while they roll */
+    most = turn_most(c, ds);
     dh = clampd(dh, -most, most);
     put(c, p, sbx_norm360(c->pub.hdg + dh), v2);
     if (ds < 0.02)
@@ -505,6 +734,18 @@ static void drive_step(sbx_sim *s, ac *c)
         if (k == w->nhold) {
             c->rw_surf = w->dep_surf;
             c->rw_end = w->dep_end;
+            ground_any_exit(c);
+        }
+    }
+    if (w->req.kind == W_EXIT && c->pend[0] != '\0' && !c->stop) {
+        /* It knows where it goes from here: without a stop, when there is a way from the taxiway it is on already. */
+        double there = go_on_at(c);
+        if (c->s >= there && (was < there || v < STILL)) {
+            char path[SBX_LINE_MAX + 1], err[400], note[8];
+            copy_str(path, sizeof path, c->pend);
+            (void)ground_taxi(s, c, path, err, sizeof err, note, sizeof note);
+            way_state(s, c);
+            return;
         }
     }
     if (c->s >= w->len - 0.05 && v2 < STILL) {
@@ -524,7 +765,7 @@ static void roll(ac *c, const rwview *rv, double v, double v2)
     ds = (v + v2) * 0.5 * DT;
     off = clampd(-w / fmax(v * 3.0, 60.0) / RAD, -4.0, 4.0);
     h = sbx_angle(c->pub.hdg, sbx_norm360(rv->course + off));
-    most = fmin(3.0 * DT, ds / (0.45 * turn_radius_ft(c->t)) / RAD);
+    most = fmin(3.0 * DT, turn_most(c, ds));
     h = clampd(h * 0.25, -most, most);
     h = sbx_norm360(c->pub.hdg + h);
     put(c, xy_go(c->p, h, ds), h, v2);
@@ -541,6 +782,7 @@ void ground_begin_roll(sbx_sim *s, ac *c)
     c->line_up = 0;
     c->abort = 0;
     c->waiting_go = 0;
+    c->pend[0] = '\0';
     c->pub.st = SBX_ST_TAKEOFF;
     c->pub.cleared_takeoff = 1;
     c->roll_acc = c->t->roll_accel * KT;
@@ -599,6 +841,7 @@ void ground_touchdown(sbx_sim *s, ac *c)
     c->abort = 0;
     c->pub.cleared_takeoff = 0;
     c->hold_kt = 0.0;
+    fms_landed(c);
     c->counted &= ~2; /* the next takeoff counts again */
     if (!(c->counted & 1)) {
         s->st.arrivals++;
@@ -645,6 +888,35 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
     }
     ground_drive(s, c, w);
     return 0;
+}
+
+/* Is it that taxiway, on that side? side 0: either. */
+static int is_exit(const sbx_sim *s, const rw_exit *e, int surf, int side)
+{
+    return s->g.head[e->surf] == s->g.head[surf] && (side == 0 || e->side == side);
+}
+
+/* From u along the runway, at v: does it still slow down for that way off, when it brakes hard? */
+static int can_exit(const ac *c, const rw_exit *e, double u, double v)
+{
+    return e->u - e->lead > u + fmax(0.0, v * v - e->v * e->v) / (2.0 * fmin(1.1 * c->t->brake * KT, 8.0));
+}
+
+/* The next way off of the taxiway it was told to leave at, or NULL: it cannot take one any more. *soon: it has to brake for it now. */
+static const rw_exit *told_exit(const sbx_sim *s, const ac *c, const rwview *rv, int *soon)
+{
+    const rw_exit *e;
+    size_t n = net_exits(&s->g, rv, &e), i;
+    double u = rw_u(rv, c->p), v = ac_fps(c), br = fmin(0.8 * c->t->brake * KT, 5.0);
+    *soon = 0;
+    if (c->exit_to < 0)
+        return NULL;
+    for (i = 0; i < n; i++)
+        if (is_exit(s, &e[i], c->exit_to, c->exit_side) && can_exit(c, &e[i], u, v)) {
+            *soon = v <= 80.0 || e[i].u - e[i].lead - u < 1.3 * (v * v - e[i].v * e[i].v) / (2.0 * br) + 400.0;
+            return &e[i];
+        }
+    return NULL;
 }
 
 /* Leave the runway at the next way off that it can take: on the side asked
@@ -707,9 +979,113 @@ static int back_track(sbx_sim *s, ac *c)
     return 0;
 }
 
+/* Where it has to stop on that runway: before the one it holds short of, or at the end. */
+static double stop_at(sbx_sim *s, ac *c, const rwview *rv)
+{
+    double end = rv->len - 60.0 - c->t->length_ft / 2.0, t;
+    const net_rwy *x = c->lahso >= 0 ? net_runway(&s->g, c->lahso) : NULL;
+    if (x != NULL && seg_cross(rv->o, rw_at(rv, rv->len, 0.0), x->a, x->b, &t)) {
+        double stop = t * rv->len - HOLD_RUNWAY_FT - c->t->length_ft / 2.0;
+        if (stop > rw_u(rv, c->p) - 1.0)
+            end = fmin(end, stop);
+        else
+            c->lahso = -1;
+    }
+    return end;
+}
+
+/* The names of ways off, for people: "E5, E6". */
+static void add_exit(const sbx_sim *s, const rw_exit *e, char *list, size_t cap)
+{
+    const char *name = s->apt.s[e->surf].name, *p = list;
+    size_t n = strlen(list), k = strlen(name);
+    while ((p = strstr(p, name)) != NULL) {
+        if ((p == list || p[-1] == ' ') && (p[k] == ',' || p[k] == '\0'))
+            return;
+        p += k;
+    }
+    if (k > 0 && n + k + 3u < cap)
+        text_snprintf(list + n, cap - n, "%s%s", n > 0 ? ", " : "", name);
+}
+
+/* `exit E6`: leaves the runway there. 0, or -1 with the reason in err. */
+int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap)
+{
+    text_lang l = s->cfg.lang;
+    rwview rv, back;
+    const rw_exit *e;
+    size_t n, i;
+    char all[160] = "", ahead[160] = "";
+    double u, v, end;
+    int meets = 0, can = 0, before = 0, stands = c->pub.st == SBX_ST_STOPPED;
+    if (ground_rolling_view(s, c, &rv) != 0) {
+        copy_str(err, cap, TL(l, sweatbox_refused_not_landing));
+        return -1;
+    }
+    /* What is accepted here is made: it counts from where it begins to brake, a second after the touchdown, and has some feet to spare. */
+    if (!c->pub.on_ground) {
+        v = 0.95 * c->t->final_kt * KT;
+        u = rv.thr + aim_ft(&rv, c->t) + 3.8 * c->t->final_kt * KT;
+    } else {
+        double wait = c->way == NULL && !stands ? fmax(0.0, 1.0 - c->pause_s) : 0.0;
+        v = ac_fps(c);
+        u = rw_u(&rv, c->p) + v * wait;
+        v = fmax(0.0, v - 1.5 * KT * wait);
+    }
+    u += 0.2 * v;
+    end = stop_at(s, c, &rv);
+    n = net_exits(&s->g, &rv, &e);
+    for (i = 0; i < n; i++) {
+        add_exit(s, &e[i], all, sizeof all);
+        if (can_exit(c, &e[i], u, v))
+            add_exit(s, &e[i], ahead, sizeof ahead);
+        if (is_exit(s, &e[i], surf, side)) {
+            meets = 1;
+            if (can_exit(c, &e[i], u, v)) {
+                can = 1;
+                before |= e[i].u < end;
+            }
+        }
+    }
+    if (!can && stands && rw_view(&s->g, c->rw_surf, !c->rw_end, &back) == 0) { /* behind it: it turns round */
+        n = net_exits(&s->g, &back, &e);
+        for (i = 0; i < n && !can; i++)
+            if (is_exit(s, &e[i], surf, side == 0 ? 0 : side == SBX_TURNOFF_LEFT ? SBX_TURNOFF_RIGHT : SBX_TURNOFF_LEFT)) {
+                meets = 1;
+                can = take_exit(s, c, &e[i], !c->rw_end) == 0;
+            }
+    }
+    if (!meets) {
+        if (all[0] != '\0')
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_not_there), s->apt.s[surf].name, rw_name(&s->g, c->rw_surf, c->rw_end), all);
+        else
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_none), rw_name(&s->g, c->rw_surf, c->rw_end));
+        return -1;
+    }
+    if (!can) {
+        if (ahead[0] != '\0')
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_late), s->apt.s[surf].name, ahead);
+        else
+            text_snprintf(err, cap, TL(l, sweatbox_refused_exit_too_late), s->apt.s[surf].name);
+        return -1;
+    }
+    c->exit_to = s->g.head[surf];
+    c->exit_side = side;
+    c->pub.landing = SBX_LAND_FULL_STOP;
+    if (stands && (c->way != NULL || c->lahso < 0 || before)) { /* else it goes on after `res` */
+        c->waiting_go = 0;
+        c->pub.st = SBX_ST_LANDING;
+        if (c->way == NULL)
+            c->pause_s = 5.0;
+    }
+    return 0;
+}
+
 static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
 {
-    double v = ac_fps(c), v2, u = rw_u(rv, c->p), br = c->t->brake * KT, end = rv->len - 60.0 - c->t->length_ft / 2.0;
+    double v = ac_fps(c), v2, u = rw_u(rv, c->p), br = c->t->brake * KT, end;
+    const rw_exit *told;
+    int soon;
     c->pub.pitch = toward(c->pub.pitch, 0.0, 2.0 * DT);
     c->pause_s += DT; /* since the touchdown */
     if (c->pub.landing == SBX_LAND_TOUCH_GO || (c->pub.landing == SBX_LAND_LOW_APP)) {
@@ -734,22 +1110,13 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
         }
         return;
     }
-    if (c->lahso >= 0) {
-        const net_rwy *x = net_runway(&s->g, c->lahso);
-        double t;
-        if (x != NULL && seg_cross(rv->o, rw_at(rv, rv->len, 0.0), x->a, x->b, &t)) {
-            double stop = t * rv->len - HOLD_RUNWAY_FT - c->t->length_ft / 2.0;
-            if (stop > u - 1.0)
-                end = fmin(end, stop);
-            else
-                c->lahso = -1;
-        }
-    }
+    end = stop_at(s, c, rv);
+    told = told_exit(s, c, rv, &soon);
     if (c->pause_s < 1.0) {
         v2 = v - 1.5 * KT * DT;
     } else {
         double stop;
-        v2 = v > 76.0 ? fmax(v - 0.8 * br * DT, 76.0) : v; /* 45 knots, until there is a way off */
+        v2 = v > 76.0 ? fmax(v - (soon ? 1.1 : 0.8) * br * DT, 76.0) : v; /* 45 knots, until there is a way off */
         stop = brake_to(v, end - u, 0.6 * br);
         if (stop < v2)
             v2 = fmax(stop, v - fmin(1.3 * br, 12.0) * DT);
@@ -759,8 +1126,35 @@ static void landing_step(sbx_sim *s, ac *c, const rwview *rv)
     roll(c, rv, v, v2);
     if (c->pause_s < 1.0)
         return;
-    if (choose_exit(s, c, rv, c->lahso >= 0 ? end : 1e9))
-        return;
+    if (c->pend[0] != '\0' && c->pause_s < 1.0 + DT && c->exit_to < 0 && c->exit_side == 0) { /* told on final */
+        char path[SBX_LINE_MAX + 1], err[400], note[8];
+        copy_str(path, sizeof path, c->pend);
+        if (ground_taxi(s, c, path, err, sizeof err, note, sizeof note) != 0) {
+            int at = names_exit(s, c, path);
+            char e2[400];
+            if (s->work < 0) { /* too many others have asked in this step: from where it has left the runway */
+                c->exit_to = at;
+            } else if (at >= 0 && ground_exit(s, c, at, 0, e2, sizeof e2) != 0) { /* else it brakes harder, as for `exit` */
+                c->pend[0] = '\0';
+                c->no_stop = 0;
+                sim_report(s, c, TL(s->cfg.lang, sweatbox_report_unable), err);
+            }
+        }
+        if (c->way != NULL)
+            return;
+        told = told_exit(s, c, rv, &soon);
+    }
+    if (told != NULL) {
+        if (soon && (c->lahso < 0 || told->u <= end) && take_exit(s, c, told, rv->end) == 0)
+            return;
+    } else {
+        if (c->exit_to >= 0) {
+            sim_report(s, c, TL(s->cfg.lang, sweatbox_report_exit_missed), s->apt.s[c->exit_to].name);
+            ground_any_exit(c);
+        }
+        if (choose_exit(s, c, rv, c->lahso >= 0 ? end : 1e9))
+            return;
+    }
     if (v2 < STILL && end - rw_u(rv, c->p) < 2.0) {
         if (c->lahso >= 0) {
             c->pub.st = SBX_ST_STOPPED;

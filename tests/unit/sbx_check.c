@@ -8,6 +8,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sweatbox/fms.h"
+
+#define OFF_KT 50.0      /* the fastest that a way off a runway allows is 49 */
+#define OFF_SIDE_FT 7.0  /* and the firmest turn onto one, ft/s2 */
+
 void sbx_check_init(sbx_check *k)
 {
     memset(k, 0, sizeof *k);
@@ -66,10 +71,26 @@ void sbx_check_text(sbx_check *k, const sbx_sim *s, uint32_t id)
             said(k, s, &s->st.a[i]);
 }
 
+/* It has landed: whatever it is told and when, it leaves the runway no faster than its turn there allows. */
+static void leaves(sbx_check *k, const sbx_sim *s, const ac *c)
+{
+    const way *w = c->way;
+    int landing = c->pub.st == SBX_ST_LANDING && c->rw_surf >= 0;
+    double v = c->pub.gs_kt * KT, side = fabs(c->pub.turn_dps) * RAD * v;
+    rwview rv;
+    if (!c->pub.on_ground || (!landing && (w == NULL || w->req.rw_surf < 0)) ||
+        rw_view(&s->g, landing ? c->rw_surf : w->req.rw_surf, landing ? c->rw_end : w->req.rw_end, &rv) != 0)
+        return;
+    if (fabs(rw_w(&rv, c->p)) > rv.half + 10.0 && c->pub.gs_kt > OFF_KT)
+        bad(k, s, c, "leaves the runway at %.0f kt", c->pub.gs_kt);
+    if (fabs(sbx_angle(rv.course, c->pub.hdg)) > 5.0 && side > OFF_SIDE_FT)
+        bad(k, s, c, "leaves the runway in a turn of %.1f ft/s2 at %.0f kt", side, c->pub.gs_kt);
+}
+
 static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
 {
     const sbx_ac *a = &c->pub, *b = &o->was;
-    double field = s->apt.field_ft, moved, v0, v1, dh, da, acc;
+    double field = fms_ground(s, c), moved, v0, v1, dh, da, acc;
     int heli = c->t->engine == 'H', i;
 
     if (!fine(a->pos.lat) || !fine(a->pos.lon) || !fine(a->alt_ft) || !fine(a->hdg) || !fine(a->bank) || !fine(a->pitch) ||
@@ -127,10 +148,13 @@ static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
         bad(k, s, c, "slides: nose %.1f, moves %.1f", a->hdg, a->track);
     if (a->on_ground && moved < 0.02 && fabs(dh) > 0.5)
         bad(k, s, c, "turns on the spot by %.2f", dh);
-    if (a->on_ground && fabs(a->turn_dps) > 36.0)
+    if (a->on_ground && fabs(a->turn_dps) > TURN_MOST + 0.1)
         bad(k, s, c, "turns %.1f degrees a second on the ground", a->turn_dps);
+    if (a->on_ground && fabs(dh) * RAD * 0.44 * turn_radius_ft(c->t) > moved + 0.05) /* its nose wheel */
+        bad(k, s, c, "turns by %.1f degrees while it rolls %.2f ft", dh, moved);
     if (a->on_ground && fabs(a->turn_dps) * RAD * v1 > (a->gs_kt > 60.0 ? 16.0 : 12.0)) /* fast: it lines up as it touches down */
         bad(k, s, c, "turns %.1f degrees a second at %.0f kt on the ground", a->turn_dps, a->gs_kt);
+    leaves(k, s, c);
     /* In a circle, back to where the turn began? Two sharp turns one after the other are none. */
     if (!a->on_ground || c->way != o->way || (fabs(dh) > 0.05 && dh * o->round < 0.0) || o->round_s > 60.0)
         o->round = o->round_s = 0.0;

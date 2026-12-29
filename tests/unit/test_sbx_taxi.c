@@ -421,6 +421,19 @@ static void test_manual(void)
     id = play_add(s, "i l j 28r 3");
     UNTIL(id, SBX_ST_CLEAR, 300);
     OK(id, "taxi n fo @311l hs 16");
+    id = play_add(s, "i l j 28r 6");
+    UNTIL(id, SBX_ST_FINAL, 60);
+    NO(id, "exit n4", play_text(TE(sweatbox_refused_exit_late), "N4", "N5, N6, N7"));
+    OK(id, "exit n6");
+    UNTIL(id, SBX_ST_LANDING, 300);
+    OK(id, "taxi @311l");
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_TAXI, 200);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "28R", "N6")));
+    OK(id, "tspd 15");
+    OK(id, "tspd normal");
+    OK(0, "taxispeed 15");
+    OK(0, "taxispeed normal");
     OK(0, "departures 6");
     OK(0, "arrivals 28r 6 5");
     id = play_add(s, "v s p @GA2 c172");
@@ -438,9 +451,642 @@ static void test_manual(void)
     free(file[1]);
 }
 
+/* ---- into the stands ---------------------------------------------------------- */
+
+/* A straight line leads into a stand from behind it. How long is it from the nearest taxiway there, or from up to 300 ft
+ * beyond the end of one? 0: there is none. */
+static double line_in(const net *g, int stand)
+{
+    xy p = g->p[g->first[stand]], ahead = xy_dir(g->apt->s[stand].heading);
+    double best = 1500.0;
+    uint32_t k;
+    for (k = 0; k + 1u < g->np; k++) {
+        int s = g->surf[k], first = k == g->first[s], last = k + 2u == g->first[s + 1];
+        xy a = g->p[k], b = g->p[k + 1u];
+        double len = sbx_xy_dist(a, b), wa, wb, t, behind, beyond;
+        if (g->apt->s[s].kind != SBX_TAXIWAY || k + 1u >= g->first[s + 1])
+            continue;
+        wa = (a.x - p.x) * ahead.y - (a.y - p.y) * ahead.x;
+        wb = (b.x - p.x) * ahead.y - (b.y - p.y) * ahead.x;
+        if (fabs(wa - wb) < 0.2 * len)
+            continue;
+        t = wa / (wa - wb);
+        beyond = t < 0.0 ? -t * len : t > 1.0 ? (t - 1.0) * len : 0.0;
+        if (beyond > 300.0 || (t < 0.0 && !first) || (t > 1.0 && !last))
+            continue;
+        behind = -((a.x + t * (b.x - a.x) - p.x) * ahead.x + (a.y + t * (b.y - a.y) - p.y) * ahead.y);
+        if (behind > 0.0)
+            best = fmin(best, behind + beyond);
+    }
+    return best < 1500.0 ? best : 0.0;
+}
+
+static int on_taxiway(const net *g, xy p)
+{
+    uint32_t k;
+    for (k = 0; k + 1u < g->np; k++)
+        if (g->apt->s[g->surf[k]].kind == SBX_TAXIWAY && k + 1u < g->first[g->surf[k] + 1] && seg_dist(p, g->p[k], g->p[k + 1u], NULL) < 4.0)
+            return 1;
+    return 0;
+}
+
+/* Every stand of the manual's airport, from two runways: along the taxiways, one turn, and straight in. */
+static void test_into_stands(void)
+{
+    static const struct {
+        const char *type;
+        double more;         /* feet off the taxiways, more than that line */
+        unsigned far, over;  /* so many ways are longer all the same, or come over another stand */
+    } fly[] = {{"C172", 150.0, 0, 45}, {"A320", 150.0, 0, 20}, {"B77W", 150.0, 30, 25}};
+    static const char *const from[] = {"28R", "34"};
+    char *file, err[400];
+    size_t n, i, k, r;
+    sbx_apt a;
+    sbx_issues is;
+    net g;
+    file = t_read_file("docs/examples/sweatbox/EIDW.airport.json", &n);
+    T_ASSERT(file != NULL);
+    if (file == NULL)
+        return;
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_airport_read(slice_make(file, n), &a, &is, NULL), 0);
+    T_EQ_INT(net_make(&g, &a), 0);
+    T_CASE("the last stretch into every stand");
+    for (k = 0; k < sizeof fly / sizeof fly[0]; k++) {
+        unsigned ways = 0, led = 0, far = 0, over = 0;
+        double off_all = 0.0, line_all = 0.0;
+        for (r = 0; r < 2; r++)
+            for (i = 0; i < a.ns; i++) {
+                const rw_exit *e;
+                rwview rv;
+                wayreq q;
+                long work = WAY_WORK_MAX;
+                way *w;
+                waypt end;
+                size_t wi = 0, j;
+                double s, line, near = 1e9, turned = 0.0;
+                xy at;
+                if (a.s[i].kind != SBX_PARKING || !a.s[i].have_heading)
+                    continue;
+                T_EQ_INT(rw_find(&g, from[r], &rv), 0);
+                j = net_exits(&g, &rv, &e);
+                e += j / 2u;
+                memset(&q, 0, sizeof q);
+                q.kind = W_TAXI;
+                q.surf = e->surf;
+                q.rw_surf = q.rw_end = -1;
+                q.from.p = g.p[e->step > 0 ? e->point + 1u : e->point - 1u];
+                q.from.h = xy_bearing(g.p[e->point], q.from.p);
+                snprintf(q.type, sizeof q.type, "%s", fly[k].type);
+                snprintf(q.path, sizeof q.path, "@%s", a.s[i].name);
+                w = way_plan(&g, &q, &work, TEXT_ENGLISH, err, sizeof err);
+                t_checks++;
+                if (w == NULL) {
+                    t_fail(__FILE__, __LINE__, "%s to %s: %s", fly[k].type, a.s[i].name, err);
+                    continue;
+                }
+                ways++;
+                at = g.p[g.first[i]];
+                way_at(w, w->len, &wi, &end);
+                t_checks++;
+                if (sbx_xy_dist(end.p, at) > 1.0 || fabs(sbx_angle(end.h, a.s[i].heading)) > 1.0)
+                    t_fail(__FILE__, __LINE__, "%s to %s: ends %.0f ft beside it, heading %.0f", fly[k].type, a.s[i].name, sbx_xy_dist(end.p, at), end.h);
+                for (s = w->len; s > 0.0 && !on_taxiway(&g, way_xy(w, s, &wi)); s -= 5.0) {}
+                line = line_in(&g, (int)i);
+                if (line > 0.0) {
+                    led++;
+                    off_all += w->len - s;
+                    line_all += line;
+                    far += w->len - s > line + fly[k].more;
+                }
+                for (; s < w->len; s += 5.0) {
+                    waypt p, before = end;
+                    way_at(w, fmax(s - 5.0, 0.0), &wi, &before);
+                    way_at(w, s, &wi, &p);
+                    turned += fabs(sbx_angle(before.h, p.h));
+                    for (j = 0; j < a.ns; j++) /* those that are not the same place */
+                        if (a.s[j].kind == SBX_PARKING && sbx_xy_dist(g.p[g.first[j]], at) > (fly[k].type[0] == 'C' ? 65.0 : 112.0))
+                            near = fmin(near, sbx_xy_dist(p.p, g.p[g.first[j]]));
+                }
+                over += near < 50.0;
+                t_checks++;
+                if (turned > 300.0)
+                    t_fail(__FILE__, __LINE__, "%s to %s: turns by %.0f degrees", fly[k].type, a.s[i].name, turned);
+                way_drop(w);
+            }
+        t_checks += 4;
+        if (ways < 300u || led < 300u)
+            t_fail(__FILE__, __LINE__, "%s: only %u ways, %u with a line", fly[k].type, ways, led);
+        if (far > fly[k].far || over > fly[k].over)
+            t_fail(__FILE__, __LINE__, "%s: %u of %u ways are far around, %u over other stands", fly[k].type, far, ways, over);
+        if (off_all > 1.1 * line_all)
+            t_fail(__FILE__, __LINE__, "%s: %.0f ft off the taxiways, the lines are %.0f ft", fly[k].type, off_all / led, line_all / led);
+    }
+    net_free(&g);
+    sbx_apt_free(&a);
+    sbx_issues_free(&is);
+    free(file);
+}
+
+/* A session saved by a server whose ways were a little different: what taxies goes on by the same instruction. */
+static void test_older_save(void)
+{
+    sbx_sim *s = play_start(5), *t;
+    uint32_t id = play_add(s, "i l j @103 A320"), b;
+    buf saved;
+    char err[200];
+    size_t i, changed = 0;
+    T_CASE("a saved way that is another one now");
+    OK(id, "taxi @ga3");
+    UNTIL(id, SBX_ST_TAXI, 5);
+    play_run(s, 100);
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
+    b = play_add(s, "v s p @GA1 C172");
+    OK(b, "taxi g1 m");
+    play_run(s, 20);
+    OK(b, "hold");
+    play_run(s, 5);
+    memset(&saved, 0, sizeof saved);
+    buf_init(&saved, 4u << 20);
+    T_EQ_INT(sbx_sim_save(s, &saved), 0);
+    for (i = 0; i + 24u < saved.len; i++)
+        if (memcmp(saved.p + i, "way.len=", 8) == 0) {
+            saved.p[i + 12u] = saved.p[i + 12u] == '0' ? '1' : '0';
+            changed++;
+        }
+    T_EQ_INT(changed, 2);
+    t = play_start(6);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&saved), err, sizeof err), 0);
+    sbx_sim_set_paused(t, 0);
+    T_EQ_INT(play_at(t, id)->st, SBX_ST_TAXI);
+    T_ASSERT(sim_get(t, id)->way != NULL && sim_get(t, id)->way->park >= 0);
+    T_ASSERT(sbx_xy_dist(sim_get(t, id)->p, sim_get(s, id)->p) < 0.1);
+    T_EQ_INT(play_at(t, b)->st, SBX_ST_HOLD);
+    sbx_check_init(&play_check);
+    play_run(t, 30);
+    T_EQ_INT(play_at(t, b)->st, SBX_ST_HOLD);
+    T_EQ_INT(play_cmd(t, b, "res"), 0);
+    play_run(t, 10);
+    T_EQ_INT(play_at(t, b)->st, SBX_ST_TAXI);
+    sbx_sim_free(t);
+    /* ... and with 262 kt, which only a damaged file says: it can stop at the end of that way all the same */
+    for (i = changed = 0; i + 24u < saved.len && changed == 0; i++)
+        if (memcmp(saved.p + i, " gs=", 4) == 0) {
+            memcpy(saved.p + i + 4u, "4070600000000000", 16);
+            changed++;
+        }
+    T_EQ_INT(changed, 1);
+    t = play_start(6);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&saved), err, sizeof err), 0);
+    T_ASSERT(play_at(t, id)->gs_kt > 60.0);
+    sbx_sim_set_paused(t, 0);
+    for (i = 0; i < 40; i++) {
+        sbx_sim *u = play_start(7);
+        buf x, y;
+        int k;
+        for (k = 0; k < 10; k++)
+            sbx_sim_step(t);
+        buf_init(&x, 4u << 20);
+        buf_init(&y, 4u << 20);
+        T_EQ_INT(sbx_sim_save(t, &x), 0);
+        T_EQ_INT(sbx_sim_load(u, buf_slice(&x), err, sizeof err), 0);
+        T_EQ_INT(sbx_sim_save(u, &y), 0);
+        t_checks++;
+        if (x.len != y.len || memcmp(x.p, y.p, x.len) != 0)
+            t_fail(__FILE__, __LINE__, "after %u s \"%s\" is \"%s\" when it is opened", 2u * (unsigned)(i + 1u), sbx_sim_at(t, 0)->status, sbx_sim_at(u, 0)->status);
+        buf_free(&x);
+        buf_free(&y);
+        sbx_sim_free(u);
+    }
+    sbx_sim_free(t);
+    sbx_sim_free(s);
+    buf_free(&saved);
+}
+
+/* ---- off the runway ----------------------------------------------------------- */
+
+static int the_manuals(sbx_apt *a)
+{
+    size_t n;
+    char *file = t_read_file("docs/examples/sweatbox/EIDW.airport.json", &n);
+    sbx_issues is;
+    int rc;
+    T_ASSERT(file != NULL);
+    if (file == NULL)
+        return 0;
+    sbx_issues_init(&is);
+    rc = sbx_airport_read(slice_make(file, n), a, &is, NULL);
+    T_EQ_INT(rc, 0);
+    sbx_issues_free(&is);
+    free(file);
+    return rc == 0;
+}
+
+/* Until it is parked: what it has to hold short of, it may cross. */
+static void to_the_stand(sbx_sim *s, uint32_t id, const char *stand, int line)
+{
+    int i;
+    for (i = 0; i < 5 * 2400 && play_at(s, id)->st != SBX_ST_PARKED; i++) {
+        if (play_at(s, id)->st == SBX_ST_HOLD_SHORT)
+            OK(id, "res");
+        play_step(s);
+    }
+    t_checks++;
+    if (play_at(s, id)->st != SBX_ST_PARKED || strcmp(play_at(s, id)->on, stand) != 0)
+        t_fail(__FILE__, line, "not at %s, but \"%s\", \"%s\"", stand, play_at(s, id)->status, play_at(s, id)->todo);
+}
+
+/* Whatever it is told and when, it slows down before it turns off (sbx_check.c looks at every step), and gets there. */
+static void test_told_on_the_roll(void)
+{
+    static const struct { const char *add; double secs; } land[] = {
+        {"i h j 34 2 B77W", 0.2}, {"i h j 34 2 B77W", 3.0}, {"i h j 16 2 B77W", 0.2}, {"i h j 16 2 B77W", 3.0},
+        {"i l j 28R 2 A320", 0.2}, {"i l j 34 2 B738", 0.2},
+    };
+    sbx_apt a;
+    size_t i, k;
+    if (!the_manuals(&a))
+        return;
+    T_CASE("told on the landing roll where to taxi: no faster off the runway than the turn allows");
+    for (i = 0; i < sizeof land / sizeof land[0]; i++) {
+        sbx_sim *l = play_start_on(&a, 7);
+        uint32_t id = play_add(l, land[i].add);
+        buf saved;
+        memset(&saved, 0, sizeof saved);
+        buf_init(&saved, 16u << 20);
+        t_checks++;
+        if (!play_until(l, id, SBX_ST_LANDING, 300))
+            t_fail(__FILE__, __LINE__, "%s: no landing", land[i].add);
+        play_run(l, land[i].secs);
+        T_EQ_INT(sbx_sim_save(l, &saved), 0);
+        for (k = i; k < a.ns; k += 9) {
+            sbx_sim *s;
+            char line[40], err[200];
+            int q;
+            if (a.s[k].kind != SBX_PARKING)
+                continue;
+            s = play_start_on(&a, 7);
+            T_EQ_INT(sbx_sim_load(s, buf_slice(&saved), err, sizeof err), 0);
+            sbx_sim_set_paused(s, 0);
+            sbx_check_init(&play_check);
+            snprintf(line, sizeof line, "taxi @%s", a.s[k].name);
+            OK(id, line);
+            for (q = 0; q < 5 * 200 && play_at(s, id)->st != SBX_ST_TAXI && play_at(s, id)->st != SBX_ST_HOLD_SHORT; q++)
+                play_step(s);
+            t_checks++;
+            if (q == 5 * 200 || play_check.bad > 0)
+                t_fail(__FILE__, __LINE__, "%s, after %.1f s \"%s\": %s %s", land[i].add, land[i].secs, line, play_at(s, id)->status, play_check.first);
+            sbx_sim_free(s);
+        }
+        buf_free(&saved);
+        sbx_sim_free(l);
+    }
+    sbx_apt_free(&a);
+}
+
+/* The last taxi instruction that was answered with success is the one that it follows. */
+static void test_last_one_counts(void)
+{
+    static const struct {
+        const char *add;
+        struct { double after; const char *line; } told[3]; /* seconds after the one before, the first after the touchdown */
+        const char *stand;
+    } t[] = {
+        {"i l j 28R 2 A320", {{13.0, "taxi n6 fo @200t"}, {2.0, "taxi @205l"}}, "205L"},
+        {"i l j 28R 2 A320", {{0.4, "taxi n6 m @311l"}, {3.0, "taxi @106"}, {4.0, "taxi n7 @200c"}}, "200C"},
+        {"i l j 28R 2 A320", {{0.0, "taxi @311l"}, {0.2, "taxi @106"}, {0.2, "taxi @311r"}}, "311R"},
+        {"i l j 28R 2 A320", {{5.0, "taxi @311l"}, {60.0, "taxi @106"}, {5.0, "taxi @200c"}}, "200C"},      /* as it turns off */
+        {"i l j 28R 2 A320", {{0.4, "taxi n6 m @311l"}, {70.0, "taxi @106"}, {6.0, "taxi n fo @200c"}}, "200C"},
+        {"i l j 28R 2 A320", {{0.4, "taxi n6 m @311l"}, {92.0, "taxi @106"}, {100.0, "taxi @200c"}}, "200C"}, /* on the taxiway */
+        {"i h j 34 2 B77W", {{0.2, "taxi @313l"}, {3.0, "taxi @311l"}, {25.0, "taxi @106"}}, "106"},
+        {"i h j 34 2 B77W", {{20.0, "taxi @313l"}, {15.0, "taxi @311l"}}, "311L"},
+        {"i l t 10R 2 AT76", {{0.4, "exit s1"}, {0.0, "taxi @200c"}, {30.0, "taxi @311l"}}, "311L"},
+    };
+    sbx_apt a;
+    size_t i, k;
+    if (!the_manuals(&a))
+        return;
+    T_CASE("one taxi instruction after the other");
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        sbx_sim *s = play_start_on(&a, 7);
+        uint32_t id = play_add(s, t[i].add);
+        OK(0, "autodel off");
+        UNTIL(id, SBX_ST_LANDING, 300);
+        for (k = 0; k < 3 && t[i].told[k].line != NULL; k++) {
+            play_run(s, t[i].told[k].after);
+            OK(id, t[i].told[k].line);
+        }
+        to_the_stand(s, id, t[i].stand, (int)i);
+        sbx_sim_free(s);
+    }
+    sbx_apt_free(&a);
+}
+
+/* Off the runway and on to the stand: how slow it gets before it taxies. */
+static double slowest(sbx_sim *s, uint32_t id)
+{
+    double v = 1e9;
+    int i;
+    for (i = 0; i < 5 * 200 && play_at(s, id)->st != SBX_ST_TAXI; i++) {
+        play_step(s);
+        v = fmin(v, play_at(s, id)->gs_kt);
+    }
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
+    return v;
+}
+
+static void test_exit_and_taxi(void)
+{
+    static const char *const path[] = {"taxi @311l", "taxi m", "taxi m n fo @311l"};
+    static sbx_way w;
+    sbx_apt a;
+    sbx_sim *s;
+    uint32_t id;
+    size_t i;
+    if (!the_manuals(&a))
+        return;
+    s = play_start_on(&a, 11);
+    for (i = 0; i < 2 * sizeof path / sizeof path[0]; i++) {
+        T_CASE("exit and taxi: it goes on without a stop");
+        id = play_add(s, "i l j 28R 4 A320");
+        if (i >= 3)
+            UNTIL(id, SBX_ST_LANDING, 300);
+        OK(id, "exit n6");
+        T_EQ_STR(play_at(s, id)->todo, play_text("%s, %s", TE(sweatbox_todo_full_stop), play_text(TE(sweatbox_remark_exit_at), "N6")));
+        OK(id, path[i % 3]);
+        T_EQ_STR(play_at(s, id)->todo, play_text("%s, %s, %s", TE(sweatbox_todo_full_stop), play_text(TE(sweatbox_remark_exit_at), "N6"),
+                                                 play_text(TE(sweatbox_remark_then_taxi), path[i % 3] + 5)));
+        UNTIL(id, SBX_ST_LANDING, 300);
+        play_run(s, 15);
+        T_EQ_STR(play_at(s, id)->todo, play_text("%s, %s", play_text(TE(sweatbox_todo_exiting), "N6"),
+                                                 play_text(TE(sweatbox_remark_then_taxi), path[i % 3] + 5)));
+        play_heard[0] = '\0';
+        T_ASSERT(slowest(s, id) > 3.0);
+        T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "28R", "N6")));
+        OK(id, "del");
+    }
+
+    T_CASE("a way off beyond the runway that it holds short of: it holds there first");
+    for (i = 0; i < 2; i++) {
+        id = play_add(s, "v s p 28R 4 C172");
+        OK(id, "lahso 16");
+        if (i == 1)
+            UNTIL(id, SBX_ST_LANDING, 300);
+        OK(id, "taxi n6 m");
+        UNTIL(id, SBX_ST_STOPPED, 300);
+        T_EQ_STR(play_at(s, id)->hold_short, "16");
+        T_ASSERT(sim_get(s, id)->pend[0] != '\0');
+        OK(id, "res");
+        play_heard[0] = '\0';
+        (void)slowest(s, id);
+        T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "28R", "N6")));
+        OK(id, "del");
+    }
+
+    T_CASE("no way off ahead: it turns round, and is clear where it is off the runway");
+    id = play_add(s, "i h j 28L 2 B77W");
+    UNTIL(id, SBX_ST_LANDING, 300);
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_CLEAR, 500);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "28L", "S4")));
+    {
+        const ac *c = (const ac *)(const void *)play_at(s, id);
+        rwview rv;
+        T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
+        T_ASSERT(fabs(rw_w(&rv, c->p)) > 200.0);
+    }
+    OK(id, "del");
+
+    T_CASE("to the middle of a taxiway, and to its end");
+    id = play_add(s, "i l j @311L A320");
+    OK(id, "taxi f1 e1 53.42122/-6.24813");
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_HOLD, 900);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_on), "E1")));
+    OK(id, "taxi e1");
+    UNTIL(id, SBX_ST_TAXI, 5);
+    UNTIL(id, SBX_ST_HOLD, 900);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_end), "E1")));
+    OK(id, "del");
+
+    T_CASE("to a point far behind the stand: back no further than it has to be");
+    id = play_add(s, "i l j @311L A320");
+    OK(id, "taxi 53.43327/-6.26055");
+    T_EQ_INT(sbx_sim_way(s, id, &w), 1);
+    T_ASSERT(w.length_ft > 4000.0 && w.back > 0);
+    T_ASSERT(sim_get(s, id)->way->back > 100.0 && sim_get(s, id)->way->back < 300.0);
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_HOLD, 600);
+    T_ASSERT(away(s, id, 53.43327, -6.26055) < 8.0);
+    sbx_sim_free(s);
+
+    T_CASE("a route shown for an aircraft on the landing roll");
+    {
+        const sbx_surface *rw = &a.s[sbx_apt_find(&a, SBX_RUNWAY, "28R", NULL)];
+        sbx_route_ac who;
+        sbx_route r;
+        char err[200];
+        memset(&who, 0, sizeof who);
+        who.from = rw->pt[rw->npt - 1u];
+        who.hdg_true = 275.3;
+        who.gs_kt = 120.0;
+        who.type = "A320";
+        who.on = "28R";
+        T_EQ_INT(sbx_route_plan(&a, who.from, &who, 0, "n2 m", &r, TEXT_ENGLISH, err, sizeof err), 0);
+        sbx_route_free(&r);
+        who.landing = 1;
+        T_EQ_INT(sbx_route_plan(&a, who.from, &who, 0, "n2 m", &r, TEXT_ENGLISH, err, sizeof err), -1);
+        T_EQ_STR(err, play_text(TE(sweatbox_route_behind), "N2"));
+        T_EQ_INT(sbx_route_plan(&a, who.from, &who, 0, "n6 m", &r, TEXT_ENGLISH, err, sizeof err), 0);
+        sbx_route_free(&r);
+    }
+    sbx_apt_free(&a);
+}
+
+/* On its way off the runway it is on a taxiway, and has landed still: the way that is shown is the way it takes. */
+static void test_shown_off_the_runway(void)
+{
+    static const char *const ADD[] = {"i h j 16 2 b77w", "i l j 16 2 a320", "i l t 28l 2 at76", "i h j 10r 2 b77w"};
+    static const char *const TO[] = {"@617L", "@L3", "@401R", "@133L", "s", "28R", "10R"};
+    size_t i, k;
+    sbx_apt a;
+    T_CASE("a route shown for an aircraft on its way off the runway");
+    play_manual_airport(&a);
+    for (i = 0; i < sizeof ADD / sizeof ADD[0]; i++)
+        for (k = 0; k < sizeof TO / sizeof TO[0]; k++) {
+            sbx_sim *s = play_start_on(&a, 271);
+            uint32_t id = play_add(s, ADD[i]);
+            char line[40], err[200];
+            const sbx_ac *c;
+            sbx_route_ac who;
+            sbx_route r;
+            int rc;
+            UNTIL(id, SBX_ST_CLEARING, 400);
+            c = play_at(s, id);
+            memset(&who, 0, sizeof who);
+            who.from = c->pos;
+            who.hdg_true = c->hdg;
+            who.gs_kt = c->gs_kt;
+            who.type = c->type;
+            who.on = c->on;
+            who.landing = 1;
+            rc = sbx_route_plan(&a, who.from, &who, 0, TO[k], &r, TEXT_ENGLISH, err, sizeof err);
+            snprintf(line, sizeof line, "taxi %s", TO[k]);
+            t_checks++;
+            if (rc != 0)
+                t_fail(__FILE__, __LINE__, "%s, \"%s\": %s", ADD[i], line, err);
+            else {
+                OK(id, line);
+                c = play_at(s, id); /* a way off that goes on later: from where it will be clear */
+                if (((const ac *)(const void *)c)->way->req.kind == W_TAXI && strcmp(c->todo, r.todo) != 0)
+                    t_fail(__FILE__, __LINE__, "%s, \"%s\": shown \"%s\", taxied \"%s\"", ADD[i], line, r.todo, c->todo);
+                sbx_route_free(&r);
+            }
+            sbx_sim_free(s);
+        }
+    sbx_apt_free(&a);
+}
+
+/* Feet from the middle of the nearest taxiway or runway; runway: of the nearest runway. */
+static double from_middle(const net *g, xy p, int runway)
+{
+    double best = 1e9;
+    size_t i, k;
+    for (i = 0; i < g->apt->ns; i++)
+        if (g->apt->s[i].kind == SBX_RUNWAY || (!runway && g->apt->s[i].kind == SBX_TAXIWAY))
+            for (k = g->first[i]; k + 1u < g->first[i + 1]; k++)
+                best = fmin(best, seg_dist(p, g->p[k], g->p[k + 1u], NULL));
+    return best;
+}
+
+/* However it stands or rolls on a taxiway, and wherever it is to go: it leaves the pavement by no more than a half turn takes. */
+static void test_on_the_pavement(void)
+{
+    static const char *const TYPES[] = {"B77W", "A320", "AT76", "C172"};
+    enum { WAYS = 700 };
+    unsigned r = 5, ways = 0, off = 0, i;
+    sbx_apt a;
+    sbx_sim *s;
+    T_CASE("a way over the grass, when there is one on the taxiways");
+    play_manual_airport(&a);
+    s = play_start_on(&a, 3);
+    for (i = 0; i < WAYS; i++) {
+        const net *g = &s->g;
+        const sbx_type *t = sbx_type_find(TYPES[i % 4u]);
+        double worst = 0.0, need, d;
+        long work = WAY_WORK_MAX;
+        size_t k, wi = 0;
+        int to, turns = 0;
+        char err[400];
+        wayreq q;
+        way *w;
+        memset(&q, 0, sizeof q);
+        q.kind = W_TAXI;
+        q.rw_surf = q.rw_end = -1;
+        snprintf(q.type, sizeof q.type, "%s", t->icao);
+        do {
+            r = r * 1664525u + 1013904223u;
+            q.surf = (int)((r >> 8) % a.ns);
+            k = g->first[q.surf] + (r >> 20) % (g->first[q.surf + 1] - g->first[q.surf]);
+        } while (a.s[q.surf].kind != SBX_TAXIWAY || k + 1u >= g->first[q.surf + 1] || from_middle(g, g->p[k], 1) < 350.0);
+        q.from.p = g->p[k];
+        q.from.h = xy_bearing(g->p[k], g->p[k + 1u]) + (i & 4u ? 180.0 : 0.0);
+        q.from.h = sbx_norm360(q.from.h);
+        q.v = i & 8u ? t->taxi_kt * KT : 0.0;
+        do {
+            r = r * 1664525u + 1013904223u;
+            to = (int)((r >> 8) % a.ns);
+        } while (a.s[to].kind != SBX_PARKING);
+        snprintf(q.path, sizeof q.path, "@%s", a.s[to].name);
+        w = way_plan(g, &q, &work, TEXT_ENGLISH, err, sizeof err);
+        T_ASSERT(w != NULL);
+        if (w == NULL)
+            continue;
+        ways++;
+        for (k = 0; k + 1u < w->n && w->p[k].s < 1200.0; k++)
+            turns |= fabs(sbx_angle(q.from.h, w->p[k].h)) > 100.0;
+        for (d = 0.0; d < w->len - 700.0; d += 20.0) /* the last piece, onto the stand, apart */
+            worst = fmax(worst, from_middle(g, way_xy(w, d, &wi), 0));
+        need = 37.5 + 50.0 + (turns ? fmax(0.0, 2.0 * turn_radius_ft(t) - 37.5) : 0.0);
+        off += worst > need;
+        way_drop(w);
+    }
+    t_checks++;
+    if (off > ways / 50u) /* it was one in nine */
+        t_fail(__FILE__, __LINE__, "%u of %u ways leave the pavement", off, ways);
+
+    T_CASE("nobody turns round on a runway that it was to hold short of");
+    {
+        const sbx_surface *rw = &a.s[sbx_apt_find(&a, SBX_RUNWAY, "16", NULL)];
+        uint32_t id = play_add(s, "i h j @205T b77w");
+        double u;
+        size_t wi = 0;
+        const ac *c;
+        OK(id, "taxi 10L");
+        UNTIL(id, SBX_ST_HOLD_SHORT, 900);
+        OK(id, "taxi n fo");
+        c = (const ac *)(const void *)play_at(s, id);
+        T_ASSERT(c->way != NULL && from_middle(&s->g, c->p, 1) < 500.0);
+        for (u = 0.0; u < c->way->len; u += 10.0)
+            T_ASSERT(from_middle(&s->g, way_xy(c->way, u, &wi), 1) > rw->width_ft / 2.0 + 20.0);
+    }
+
+    T_CASE("a small aircraft goes round its tightest turns as fast as people can stand it");
+    {
+        static const char *const FROM[] = {"411R", "317", "619L"};
+        int k;
+        for (i = 0; i < 3; i++) { /* the most that anything turns: sbx_check.c, after every step */
+            char add[40];
+            uint32_t id;
+            snprintf(add, sizeof add, "v s p @%s c172", FROM[i]);
+            id = play_add(s, add);
+            OK(id, "taxi @408L");
+            for (k = 0; k < 5 * 1500 && sbx_sim_get(s, id) != NULL; k++, play_step(s)) /* it goes when it has parked */
+                if (play_at(s, id)->st == SBX_ST_HOLD_SHORT)
+                    OK(id, "res");
+            T_ASSERT(sbx_sim_get(s, id) == NULL);
+        }
+    }
+    sbx_sim_free(s);
+    sbx_apt_free(&a);
+}
+
+static void test_shortened(void)
+{
+    char out[24];
+    sbx_sim *s;
+    uint32_t id;
+    size_t n;
+    const char *t;
+    T_CASE("a line that is too long for its place");
+    sbxt_fit(out, sizeof out, "Taxi via A B C");
+    T_EQ_STR(out, "Taxi via A B C");
+    sbxt_fit(out, sizeof out, "Taxi via A B C D EXIT11"); /* 23: that has room */
+    T_EQ_STR(out, "Taxi via A B C D EXIT11");
+    sbxt_fit(out, sizeof out, "Taxi via A B C D EXIT11 F"); /* never a part of a name */
+    T_EQ_STR(out, "Taxi via A B C D " SBXT_MORE);
+    sbxt_fit(out, sizeof out, "Taxi to 28L via A, hold short 16");
+    T_EQ_STR(out, "Taxi to 28L via A " SBXT_MORE);
+    s = play_start(7);
+    id = play_add(s, "i l j @GA1 a320");
+    OK(id, "taxi 53.4230/-6.2700 53.4236/-6.2750 53.4230/-6.2700 53.4236/-6.2750 53.4230/-6.2700 53.4236/-6.2750 f b 28l");
+    t = play_at(s, id)->todo;
+    n = strlen(t);
+    T_ASSERT(n > 0 && n < sizeof play_at(s, id)->todo && t[n - 1u] != ' ' && t[n - 1u] != ',');
+    sbx_sim_free(s);
+}
+
 void suite_sbx_taxi(void)
 {
+    test_on_the_pavement();
+    test_shown_off_the_runway();
+    test_shortened();
+    test_told_on_the_roll();
+    test_last_one_counts();
+    test_exit_and_taxi();
+    test_older_save();
     test_manual();
+    test_into_stands();
     test_push();
     test_push_everywhere();
     test_finds();

@@ -85,7 +85,7 @@ typedef struct {
     char hold_short[SBX_NAME_MAX + 1];  /* waiting at it now, "" */
     /* what it was told; < 0: nothing */
     double want_hdg;         /* magnetic */
-    double want_alt, want_kt;
+    double want_alt, want_kt; /* want_kt on the ground: the taxi speed (`tspd`) */
     int todo_told;           /* `todo` says want_alt and want_kt */
     int landing;             /* SBX_LAND_* */
     int cleared_takeoff;
@@ -96,6 +96,18 @@ typedef struct {
     uint32_t way;            /* its number, another one for each; 0: none */
     double way_ft;           /* so far along it */
     unsigned way_held;       /* bit by bit the holds that still hold it */
+    /* flying by a flight plan (sbx_sim_fms): */
+    uint32_t fms;            /* its number, another one for each plan; 0: none */
+    int fms_leg;             /* the leg it flies, an index into sbx_fms.leg; -1: not along the plan now */
+    int lnav, vnav;          /* LNAV_*, VNAV_* (fms.h) */
+    char next[12];           /* the fix it flies to, "" */
+    double next_nm, next_s;  /* how far, and seconds to go; < 0 not known */
+    char approach[8];        /* the approach in its plan, "" */
+    int app_cleared;         /* cleared for it: 1, for the localizer only: 2 */
+    int missed;              /* 1: it flies the missed approach of its plan */
+    /* where it leaves the runway after the landing, as it was told, until it has left it: */
+    char exit[SBX_NAME_MAX + 1]; /* along that taxiway, "": it was told none */
+    int exit_side;           /* to that side: -1 left, 1 right; 0: it was told none */
 } sbx_ac;
 
 /* Lines for the operators that no command asked for. */
@@ -173,6 +185,11 @@ size_t sbx_sim_due(const sbx_sim *s);    /* how many pieces of work there are no
  * refused ("Its first commands are still being carried out..."). */
 typedef void (*sbx_out_fn)(void *ctx, const char *line);
 int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx);
+/* The time of day, UTC, seconds since midnight, for commands with a time in them (`efc 1435z`); -1: not known, and then
+ * they are refused. Say it before a command. */
+void sbx_sim_set_utc(sbx_sim *s, int seconds);
+/* The commands that wait for an aircraft (`in`, `at`), a line for each: "At DUB: fh 120". How many; out can be NULL. */
+size_t sbx_sim_told_later(const sbx_sim *s, uint32_t id, sbx_out_fn out, void *ctx);
 
 size_t sbx_sim_count(const sbx_sim *s);
 const sbx_ac *sbx_sim_at(const sbx_sim *s, size_t i);  /* in order of coming; valid until the next call */
@@ -193,7 +210,10 @@ typedef struct {
     int delete_parked;       /* arrivals leave when they reach their parking space (1) */
     int spacing;             /* taxiing aircraft stop behind others (1) */
     int reports;             /* pilots report on the command frequency (1) */
+    int taxi_kt;             /* `taxispeed`: how fast aircraft taxi at most, 0: each type its own (0) */
 } sbx_sim_state;
+#define SBX_TAXI_KT_MIN 5    /* `taxispeed`, `tspd` */
+#define SBX_TAXI_KT_MAX 40
 void sbx_sim_get_state(const sbx_sim *s, sbx_sim_state *out);
 void sbx_sim_set_paused(sbx_sim *s, int paused);
 
@@ -208,7 +228,9 @@ int sbx_sim_rewind(sbx_sim *s, int seconds);
  * not given as a file, taxi routes may be some centimetres off.) Loading checks
  * everything first: -1 (err: why) and nothing has changed. Aircraft get new ids
  * when s has given some already; those whose callsign is no longer free are
- * left out, with a notice. */
+ * left out, with a notice. Flight plans are in it, the navigation data is not, only
+ * its name: when s has data of another name it has none afterwards, and
+ * sbx_sim_nav_name says which it wants (sbx_sim_set_nav). */
 int sbx_sim_save(const sbx_sim *s, buf *out);
 int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap);
 
@@ -226,6 +248,66 @@ typedef struct {
     double length_ft;
 } sbx_way;
 int sbx_sim_way(const sbx_sim *s, uint32_t id, sbx_way *out); /* 1, or 0: it drives along none */
+
+/* ---- navigation data and flight plans (navdata.h) ----------------------------- */
+
+/* From now on its aircraft fly by this data: a reference more. NULL: none. Those who fly along a plan already go on:
+ * a plan has all it needs in itself. */
+struct sbx_nav;
+void sbx_sim_set_nav(sbx_sim *s, const struct sbx_nav *n, const char *name); /* name: of its file, "" */
+const struct sbx_nav *sbx_sim_nav(const sbx_sim *s);   /* NULL: none */
+const char *sbx_sim_nav_name(const sbx_sim *s);        /* also of a session loaded whose data is not there: "" none */
+/* Data that not everybody may look into. asker: who gives the commands from now on may not; others: nor may somebody of those who
+ * hear what a command says that has waited, or is a scenario's. Then procs and chart are refused, and fix and where know only what
+ * the session shows anyway: the airport with its runways, and the fixes in the flight plans of its aircraft. Both 0 at first; not part of
+ * the state. */
+void sbx_sim_nav_private(sbx_sim *s, int asker, int others);
+
+#define SBX_FMS_LEGS 120
+#define SBX_FMS_POINTS 400
+enum { SBX_FL_DONE = 1, SBX_FL_ACTIVE = 2, SBX_FL_OVERFLY = 4, SBX_FL_HOLD = 8, SBX_FL_GAP = 16, SBX_FL_TOLD = 32 /* a limit is the operator's */,
+       SBX_FL_IAF = 64, SBX_FL_FAF = 128, SBX_FL_MAP = 256, SBX_FL_OPEN = 512 /* a heading or course without an end: "(VECT)" */,
+       /* what was done to the plan. Told instead of it: "on course" takes it out again. A place told in front of it */
+       SBX_FL_HERE = 1024, SBX_FL_PLACE = 2048,
+       SBX_FL_END = 4096 /* a GAP, and nothing is to follow */, SBX_FL_LEFT = 8192 /* DONE: passed over for the places told last. Else: flown once more after them */,
+       SBX_FL_LAST = 16384 /* one of the places told last: another "direct to" takes their place */ };
+typedef struct {
+    char name[12];           /* "NEVRI", "(3000)" for a leg that ends at an altitude, "28L" */
+    char via[8];             /* the procedure or airway, "" direct */
+    unsigned char sec;       /* 0 en route, 1 SID, 2 STAR, 3 approach, 4 missed approach */
+    unsigned flags;          /* SBX_FL_* */
+    sbx_pt pos;              /* where it ends, as far as that is known */
+    unsigned char alt;       /* SBX_ALT_* (navdata.h) */
+    int alt1, alt2;
+    unsigned char spd;       /* SBX_SPD_* */
+    int kt;
+    double crs;              /* magnetic, < 0 none */
+    double nm;               /* of the leg */
+    char turn;               /* 'L', 'R': the turns of a hold, or the turn onto the leg when that is published; else 0 */
+} sbx_fms_leg;
+typedef struct {             /* the flight plan of an aircraft, as others read it */
+    uint32_t no;             /* another one for each plan; 0: none */
+    char dep[5], arr[5], rwy_dep[4], rwy_arr[4];
+    char sid[8], sid_trans[6], star[8], star_trans[6], app[8], app_trans[6];
+    sbx_fms_leg leg[SBX_FMS_LEGS]; /* from the one it flies on, and a few before it */
+    size_t nleg;
+    sbx_pt pt[SBX_FMS_POINTS];     /* the line it will fly, turns, arcs and holds included */
+    size_t npt;
+} sbx_fms;
+int sbx_sim_fms(const sbx_sim *s, uint32_t id, sbx_fms *out); /* 1, or 0: it has no plan */
+/* The other way round: an aircraft of this simulation gets the plan that one of another has, as sbx_sim_fms said it there, whatever
+ * had been done to it, and is on it in the same way: so that a command can be tried. NULL: it has none. How procedures lead to
+ * their fixes is from the navigation data here; without it they are straight lines. 0 or -1. */
+typedef struct {
+    int lnav, vnav, app_cleared, missed; /* as in sbx_ac */
+    double want_hdg, want_alt; /* the same; < 0 not known */
+} sbx_fms_now;
+int sbx_sim_take_fms(sbx_sim *s, uint32_t id, const sbx_fms *f, const sbx_fms_now *now);
+/* What a command left in its plan although it is behind the aircraft already goes now, not in the next step. */
+void sbx_sim_look(sbx_sim *s, uint32_t id);
+/* 1: it has a flight plan, but was told something else, a heading or a circuit; fix: where it goes on along the plan when it is told
+ * "own navigation" (rejoin). 0: it flies along it, has none, or nothing of it is ahead. */
+int sbx_sim_off_route(const sbx_sim *s, uint32_t id, char fix[12]);
 
 /* ---- a taxi route by itself, before anyone drives along it ------------------ */
 
@@ -246,6 +328,7 @@ typedef struct {             /* who would taxi there */
     const char *type;        /* "A320" */
     const char *on;          /* the taxiway or runway it is on, "" */
     int parked;              /* it stands on a stand, or somewhere beside the pavement */
+    int landing;             /* 1: it has landed and rolls along the runway `on`, or is on its way off it, on the taxiway `on` */
 } sbx_route_ac;
 /* Where "taxi PATH" (or, push: "push PATH") would lead: 0, or -1 with the reason in err. ac NULL is for the airport
  * editor: from `from`, on or near a surface, by nothing but the names: each has to meet the next one ("A and C do not

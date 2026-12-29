@@ -74,7 +74,7 @@
       }
     },
     "place": {
-      "description": "Where it is when it appears: by one of \"stand\", \"final\", \"radial\" and \"position\".",
+      "description": "Where it is when it appears: by one of \"stand\", \"final\", \"radial\", \"position\" and \"fix\".",
       "type": "object",
       "oneOf": [
         {
@@ -119,6 +119,16 @@
             "altitude": {"description": "Missing: on the ground.", "$ref": "#/$defs/altitude"},
             "speed": {"description": "Missing: by engine as on a radial when \"altitude\" is more than 100 ft above the field, else 0.", "$ref": "#/$defs/speed"},
             "heading": {"description": "Missing: 360.", "$ref": "#/$defs/heading"}
+          }
+        },
+        {
+          "title": "At a fix of the navigation data",
+          "required": ["fix"],
+          "properties": {
+            "fix": {"description": "Its name. A session without navigation data does not add the aircraft.", "type": "string", "maxLength": 15},
+            "distance": {"description": "How far before it on the way that its route leads there, nm. Missing: over the fix.", "$ref": "#/$defs/distance"},
+            "altitude": {"description": "Missing: as the arrival in its route is flown there, else what fits its distance from the field.", "$ref": "#/$defs/altitude"},
+            "speed": {"description": "Missing: by type and altitude.", "$ref": "#/$defs/speed"}
           }
         }
       ]

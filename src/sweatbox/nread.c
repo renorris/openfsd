@@ -616,9 +616,10 @@ out:
 /* Where it is. 0, or -1: not said, or wrong. */
 static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
 {
-    static const char *const names[] = {"stand", "final", "radial", "position", "distance", "altitude", "speed", "heading"};
-    static const char goes_with[4][5] = {"---h", "das-", "das-", "-ash"}; /* the last four, by the first */
-    int at[8], k, ways = 0, way = -1, bad = 0;
+    static const char *const names[] = {"stand", "final", "radial", "position", "fix", "distance", "altitude", "speed", "heading"};
+    enum { WAYS = 5, DIST = WAYS, ALT, SPEED, HDG };
+    static const char goes_with[WAYS][5] = {"---h", "das-", "das-", "-ash", "das-"}; /* the last four, by the first */
+    int at[9], k, ways = 0, way = -1, bad = 0;
     double v;
     buf x;
     if (tok < 0) {
@@ -630,7 +631,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         return -1;
     nj_nest(extra, "at", &x);
     buf_free(&x);
-    for (k = 0; k < 4; k++) {
+    for (k = 0; k < WAYS; k++) {
         if (at[k] >= 0) {
             ways++;
             way = k;
@@ -641,20 +642,25 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         return -1;
     }
     for (k = 0; k < 4; k++)
-        if (at[4 + k] >= 0 && goes_with[way][k] == '-')
-            nj_say(d, SBX_WARN, at[4 + k], TL(d->lang, sweatbox_file_scenario_at_goes_with), names[4 + k], names[way]);
-    a->have_alt = nj_number(d, at[5], "altitude", -2000, 100000, SBX_DEC_NUM, &a->alt_ft) == 0;
-    a->have_speed = nj_number(d, at[6], "speed", 0, 2000, SBX_DEC_NUM, &a->speed_kt) == 0;
-    a->have_heading = nj_number(d, at[7], "heading", 0, 360, SBX_DEC_NUM, &a->heading) == 0;
+        if (at[WAYS + k] >= 0 && goes_with[way][k] == '-')
+            nj_say(d, SBX_WARN, at[WAYS + k], TL(d->lang, sweatbox_file_scenario_at_goes_with), names[WAYS + k], names[way]);
+    a->have_alt = nj_number(d, at[ALT], "altitude", -2000, 100000, SBX_DEC_NUM, &a->alt_ft) == 0;
+    a->have_speed = nj_number(d, at[SPEED], "speed", 0, 2000, SBX_DEC_NUM, &a->speed_kt) == 0;
+    a->have_heading = nj_number(d, at[HDG], "heading", 0, 360, SBX_DEC_NUM, &a->heading) == 0;
     if (a->heading <= 0)
         a->heading = 360;
     a->mode = 'N';
     if (way == 1 || way == 2) {
-        if (at[4] < 0)
+        if (at[DIST] < 0)
             nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_no_distance));
-        if (nj_number(d, at[4], "distance", 0.001, 500, SBX_DEC_NM, &a->at_nm) != 0)
+        if (nj_number(d, at[DIST], "distance", 0.001, 500, SBX_DEC_NM, &a->at_nm) != 0)
             return -1;
         a->have_heading = 0; /* to the runway, or the field */
+    }
+    if (way == 4) {
+        a->have_heading = 0;
+        if (at[DIST] >= 0 && nj_number(d, at[DIST], "distance", 0, 500, SBX_DEC_NM, &a->at_nm) != 0)
+            a->at_nm = 0;
     }
     switch (way) {
     case 0:
@@ -676,6 +682,12 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         bad = nj_number(d, at[2], "radial", 0, 360, SBX_DEC_NUM, &v);
         if (bad == 0)
             a->at_bearing = v <= 0 ? 360 : v;
+        break;
+    case 4:
+        a->at = SBX_AT_FIX;
+        bad = nj_text(d, at[4], "fix", a->at_name, sizeof a->at_name);
+        for (k = 0; a->at_name[k] != '\0'; k++)
+            a->at_name[k] = sbxt_up(a->at_name[k]);
         break;
     default:
         a->at = SBX_AT_POSITION;

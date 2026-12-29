@@ -14,15 +14,24 @@
 
 extern char play_said[SAY_MAX];  /* the last line a command answered */
 extern unsigned play_lines;      /* and how many */
+extern char play_answer[4u * SAY_MAX]; /* all of them, with a line feed behind each */
 extern char play_heard[4000];    /* what was reported since the last time it was cleared */
 extern uint32_t play_khz;
 extern sbx_check play_check;
 /* Which commands and aliases (0: the command's name) were done, and refused to an aircraft. */
 extern unsigned char play_done[200][8], play_refused[200];
 
+/* The commands of flying by navigation data: test_sbx_nav_cmd.c does them all, test_sbx_obey.c the others. */
+int play_of_nav(const sbx_cmd *c);
+void play_none_forgotten(int nav); /* every command of those was done by every name, and refused once */
+/* What the table says of a parameter is what the command does: the first one can be left out where it is in brackets,
+ * and only there. */
+void play_parameters(sbx_sim *s, uint32_t ground, uint32_t air, int nav);
+
 void play_hear(void *ud, int kind, uint32_t id, uint32_t khz, const char *text); /* sbx_sim_config.say */
 int play_cmd(sbx_sim *s, uint32_t id, const char *line);
 void play_airport(const char *file, sbx_apt *a);
+void play_manual_airport(sbx_apt *a);                         /* the one of the sweatbox's manual */
 sbx_sim *play_start_on(const sbx_apt *a, uint64_t seed);
 sbx_sim *play_start(uint64_t seed);
 void play_step(sbx_sim *s);

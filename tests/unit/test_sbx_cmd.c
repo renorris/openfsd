@@ -84,6 +84,36 @@ static void test_table(void)
     T_ASSERT(find("watch")->flags & SBX_C_HIDDEN);
 }
 
+static void test_said(void)
+{
+    static const struct {
+        const char *line, *cmd, *args;
+        int alone; /* also when it is for no aircraft */
+    } T[] = {{"on course", "rejoin", "", 1},           {"  On  Course  DUB", "rejoin", "DUB", 1},   {"proceed on course", "rejoin", "", 1},
+             {"proceed on course, dub", "rejoin", "dub", 1}, {"resume own navigation", "rejoin", "", 0}, {"resume nav", "rejoin", "", 0},
+             {"resume nav at dub", "rejoin", "at dub", 0}, {"RESUME FLIGHT PLAN", "rejoin", "", 0},     {"own navigation", "rejoin", "", 1},
+             {"cleared as filed", "asfiled", "", 1},   {"as filed", "asfiled", "", 1},              {"asfiled", "asfiled", "", 1},
+             {"onc", "rejoin", "", 1},                 {"oncourse dub", "rejoin", "dub", 1},        {"proceed dub on course", "dct", "dub on course", 1},
+             {"resume exam 3", "resume", "exam 3", 1}, {"resume nav exam", "resume", "nav exam", 1}, {"resume", "resume", "", 1}};
+    const char *rest;
+    size_t i;
+    T_CASE("said in several words");
+    for (i = 0; i < sizeof T / sizeof T[0]; i++) {
+        const sbx_cmd *c = sbx_cmd_read(T[i].line, 1, &rest);
+        t_checks++;
+        if (c == NULL || strcmp(c->name, T[i].cmd) != 0 || strcmp(rest, T[i].args) != 0)
+            t_fail(__FILE__, __LINE__, "\"%s\" is \"%s\" with \"%s\"", T[i].line, c != NULL ? c->name : "", rest);
+        c = sbx_cmd_read(T[i].line, 0, NULL);
+        t_checks++;
+        if (c == NULL || strcmp(c->name, T[i].alone ? T[i].cmd : "resume") != 0)
+            t_fail(__FILE__, __LINE__, "\"%s\" for no aircraft is \"%s\"", T[i].line, c != NULL ? c->name : "");
+    }
+    T_ASSERT(sbx_cmd_read("on", 1, &rest) == NULL && rest[0] == '\0');
+    T_ASSERT(sbx_cmd_read("nonsense on course", 1, &rest) == NULL && strcmp(rest, "on course") == 0);
+    T_ASSERT(sbx_cmd_read("", 1, NULL) == NULL && sbx_cmd_read("cleared", 1, NULL) == NULL && sbx_cmd_read("on coursework", 1, NULL) == NULL);
+    T_ASSERT(sbx_cmd_said("on course", "asfiled") == NULL);
+}
+
 static void test_address(void)
 {
     static const char *const none[] = {"", ",", "A, taxi", "taxi a b", "say hello, world", "EIN 123, taxi", "EIN12345678, p",
@@ -153,6 +183,7 @@ static void test_split(void)
 
 void suite_sbx_cmd(void)
 {
+    test_said();
     test_table();
     test_address();
     test_split();

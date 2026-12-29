@@ -26,8 +26,11 @@ char *sbxt_load(slice in, size_t max, size_t *n, sbx_issues *issues);
 size_t sbxt_char(slice s);
 /* UTF-8, and no control characters but tabs and line ends. */
 int sbxt_is_text(slice s);
-/* After snprintf into cap bytes: no part of a character is left at the end. */
+/* After snprintf into cap bytes: when that cut it, no part of a character is left at the end, and no blank or comma. */
 void sbxt_mend(char *text, size_t cap);
+#define SBXT_MORE "\xe2\x80\xa6" /* ... as one character: something was left out here */
+/* Copies a line for people; when it has no room, whole words of it and SBXT_MORE. */
+void sbxt_fit(char *out, size_t cap, const char *text);
 
 /* The next line, also an empty one, without its end (LF, CRLF or CR). 0: none left. */
 int sbxt_line(slice *rest, slice *line);

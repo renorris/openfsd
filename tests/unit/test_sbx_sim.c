@@ -672,6 +672,49 @@ static void test_back(void)
     sbx_sim_free(s);
 }
 
+/* Told a speed that nobody lands with, in every part of a circuit: it slows down for base and final, or goes around. */
+static void test_fast_circuits(void)
+{
+    static const char *const TYPE[] = {"JS32", "BE58", "PC12", "C56X", "A320", "C172"}, *const RUNWAY[] = {"34", "16", "28r"};
+    static const sbx_status WHEN[] = {SBX_ST_UPWIND, SBX_ST_CROSSWIND, SBX_ST_DOWNWIND, SBX_ST_BASE};
+    unsigned i, landed = 0;
+    T_CASE("a speed told in the circuit");
+    for (i = 0; i < 6u * 3u * 4u * 2u; i++) {
+        const char *type = TYPE[i % 6u];
+        double most = sbx_type_find(type)->final_kt * 1.2 + 5.0;
+        sbx_sim *s = play_start(3);
+        char z[80];
+        const sbx_ac *c;
+        uint32_t id;
+        int k, touched = 0;
+        snprintf(z, sizeof z, "v l t %s 4 %s", RUNWAY[i / 6u % 3u], type);
+        id = play_add(s, z);
+        OK(id, i / 72u != 0 ? "mlt" : "mrt");
+        OK(id, "ga");
+        for (k = 0; k < 5 * 1500 && !touched; k++) {
+            sbx_status st = play_at(s, id)->st;
+            double kt = play_at(s, id)->gs_kt, bank = play_at(s, id)->bank;
+            if (st == WHEN[i / 18u % 4u] && k > 0) {
+                snprintf(z, sizeof z, "spd %u", 200u + 40u * (i % 4u));
+                (void)play_cmd(s, id, z); /* more than it can fly: the most it can */
+                k = -5 * 3000;            /* once */
+            }
+            play_step(s);
+            c = play_at(s, id);
+            if (c->on_ground && st == SBX_ST_FINAL) {
+                touched = 1;
+                t_checks++;
+                if (kt > most || bank > 6.0 || bank < -6.0)
+                    t_fail(__FILE__, __LINE__, "%s on %s, %s when at %u: touches down with %.0f kt and a bank of %.0f", type, RUNWAY[i / 6u % 3u], z,
+                           (unsigned)WHEN[i / 18u % 4u], kt, bank);
+            }
+        }
+        landed += (unsigned)touched;
+        sbx_sim_free(s);
+    }
+    T_ASSERT(landed > 120u);
+}
+
 void suite_sbx_sim(void)
 {
     test_table();
@@ -683,4 +726,5 @@ void suite_sbx_sim(void)
     test_same();
     test_cost();
     test_back();
+    test_fast_circuits();
 }

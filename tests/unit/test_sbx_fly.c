@@ -5,7 +5,8 @@
  * and after every step what must be true of every aircraft (sbx_check.h).
  *
  * OPENFSD_SWEATBOX_CORPUS=DIR also flies every airport and scenario below
- * DIR. SBX_FLY_SEEDS=N flies more seeds, SBX_FLY_SEED=N only that one,
+ * DIR. SBX_FLY_SEEDS=N flies more seeds, SBX_FLY_SEED=N only that one
+ * (SBX_FLY_NAV_SEEDS, SBX_FLY_NAV_SEED: with navigation data),
  * SBX_FLY_MINUTES=M for longer. */
 #include <dirent.h>
 #include <limits.h>
@@ -14,9 +15,11 @@
 #include <string.h>
 
 #include "harness.h"
+#include "nav_world.h"
 #include "sbx_check.h"
 #include "sbx_play.h"
 #include "suites.h"
+#include "sweatbox/native.h"
 #include "v2/msg.h"
 
 typedef struct {
@@ -81,6 +84,54 @@ static void path(const sbx_sim *s, rnd *r, const ac *c, char *out, size_t cap)
         snprintf(out + n, cap - n, "hs %s", surface(s, r, any(r, 2) ? SBX_RUNWAY : SBX_TAXIWAY));
 }
 
+/* The same with navigation data: a pattern with a %f fix, %r runway, %a altitude, %d degrees, %n small number,
+ * %p approach, %s departure, %t arrival, %w airway. */
+static void nav_command(const sbx_sim *s, rnd *r, char *out, size_t cap)
+{
+    static const char *const say[] = {
+        "dct %f", "dct %f", "dct %f %d", "dct %f %f %f", "dct %f%d%n", "rte %t %f", "rte %f %w %f %t", "rte %f %f", "then %f", "then after %f %f",
+        "then %w %f", "via %w %f", "rejoin", "rejoin %f", "int %f %d", "int %f %d out", "radial %f %d in", "radial %f %d out", "offset l %n",
+        "offset r %n", "offset off", "arc %f %n l", "arc %f %n r until %d", "depart %f %d", "skipfix %f", "sid %s", "sid %s %r", "star %t", "star %t %r",
+        "star %t.%f %r", "rwy %r", "cvia", "cvia %a", "dvia", "dvia %a", "dvia", "cfix %f %a", "cfix %f above %a 210", "cfix %f below %a", "xalt",
+        "xalt %f", "xspd", "hfix %f", "hfix %f %d l %n", "hfix %f published", "hhere", "hhere r", "xhold", "xhold", "efc %n", "efc off", "where",
+        "at %f fh %d", "at %a tl %d", "at %nnm from %f cm %a", "at %nmin dct %f", "at established spd 160", "at %f at %f dct %f", "atx",
+        "on course", "asfiled", "cleared as filed", "resume own navigation", "proceed dct %f, proceed on course", "dct %f onc", "dct %f then %f",
+        "dct %f %f only", "dct %f only", "at %f on course", "rejoin", "asfiled", "fp b738 340 xxdb %f %w %f eidw", "fp b738 240 eidw %f %t xxdb",
+        "report %f", "app", "app", "app %r", "app %p", "app %p %f", "app %p vectors", "app %r straight", "expect %r", "expect %p", "expect %p vectors",
+        "ptac %d %a %r", "ptac %d %a %p", "loc %r", "visual %r", "circle %r", "sidestep %r", "capp", "missed", "missed", "cm %a by %f",
+        "cm %a in %n", "spd 210 until %f", "spd 180 until %n", "rns", "exp", "level", "tl %f", "tr %f", "fh %d", "fph", "tl 30 deg", "ga", "ga %d %a",
+        "block %a %a", "report %a", "procs", "chart %p", "fix %f", "in %n app %r", "slowest", "fastest", "fas", "msa", "ef %r", "eld %r"};
+    static const char *const fix[] = {"LUMIX", "TEVKA", "BANOR", "PELIX", "ROSDI", "KUGAN", "OSTIM", "VELBO", "SOKRA", "XDB", "BRV", "CAV", "XB",
+                                      "GERPA", "NOLDA", "DORUN", "FERGU", "KETUM", "ROMAG", "DB501", "DB701", "XDB28010", "5325N00620W", "NOWHERE"};
+    static const char *const app[] = {"ils28l", "I28R", "ils 10l", "10r ils", "i16", "rnav z 28l", "rnp16", "loc34", "vor 34", "ndb28l", "ils34"};
+    static const char *const sid[] = {"LUMI1A", "LUMI1A.TEVKA", "BANO1B", "ROSD2C", "KUGA1D", "OSTI1G", "VELB1V", "VELB1V.ROSDI", "NIDE1F"};
+    static const char *const star[] = {"LUMI2R", "LUMI2R.LUMIX", "TEVKA.LUMI2R", "BANO2K", "ROSD1N"};
+    static const char *const awy[] = {"UX14", "X7", "X21"};
+    const char *p = say[any(r, sizeof say / sizeof say[0])];
+    size_t n = 0;
+#define ONE(list) list[any(r, sizeof list / sizeof list[0])]
+    for (out[0] = '\0'; *p != '\0' && n + 24u < cap; p++) {
+        if (*p != '%') {
+            out[n++] = *p;
+            out[n] = '\0';
+            continue;
+        }
+        switch (*++p) {
+        case 'f': snprintf(out + n, cap - n, "%s", ONE(fix)); break;
+        case 'r': snprintf(out + n, cap - n, "%s", surface(s, r, SBX_RUNWAY)); break;
+        case 'a': snprintf(out + n, cap - n, any(r, 4) == 0 ? "FL%03u" : "%u00", 10u + any(r, 120)); break;
+        case 'd': snprintf(out + n, cap - n, "%03u", any(r, 361)); break;
+        case 'n': snprintf(out + n, cap - n, "%u", 1u + any(r, 15)); break;
+        case 'p': snprintf(out + n, cap - n, "%s", ONE(app)); break;
+        case 's': snprintf(out + n, cap - n, "%s", ONE(sid)); break;
+        case 't': snprintf(out + n, cap - n, "%s", ONE(star)); break;
+        default: snprintf(out + n, cap - n, "%s", ONE(awy)); break;
+        }
+        n += strlen(out + n);
+    }
+#undef ONE
+}
+
 /* Something to say to that aircraft. */
 static void command(const sbx_sim *s, rnd *r, const ac *c, char *out, size_t cap)
 {
@@ -92,6 +143,10 @@ static void command(const sbx_sim *s, rnd *r, const ac *c, char *out, size_t cap
                                       "ps 0.5", "ps 1", "ps 2.5", "land", "tc", "td", "tb", "msa", "fs", "fs", "mlt", "mrt"};
     static const char *const enter[] = {"erc", "erd", "erb", "elc", "eld", "elb", "ef", "app", "dct"};
     uint32_t k = any(r, 100);
+    if (sbx_sim_nav(s) != NULL && any(r, c->pub.on_ground ? 12 : 2) == 0) {
+        nav_command(s, r, out, cap);
+        return;
+    }
     if (c->pub.on_ground) {
         char p[SBX_LINE_MAX + 1];
         if (k < (c->way == NULL ? 60u : 8u)) {
@@ -142,7 +197,9 @@ static void add_some(sbx_sim *s, sbx_sim *twin, rnd *r, unsigned n)
     unsigned i;
     for (i = 0; i < n; i++) {
         const char *k = kind[any(r, 10)];
-        switch (any(r, 5)) {
+        switch (any(r, sbx_sim_nav(s) != NULL ? 9 : 5)) {
+        case 7: snprintf(line, sizeof line, "add i %s %s 9000", k, any(r, 2) ? "LUMIX" : "BANOR"); break;
+        case 8: snprintf(line, sizeof line, "add i %s %s", k, any(r, 2) ? "LUMI2R" : "ROSD1N"); break;
         case 0: snprintf(line, sizeof line, "add %c %s %s %u", any(r, 2) ? 'v' : 'i', k, surface(s, r, SBX_RUNWAY), 2u + any(r, 25)); break;
         case 1:
             snprintf(line, sizeof line, "add %c %s -%u %u %.0f", any(r, 2) ? 'v' : 'i', k, any(r, 361), 2u + any(r, 30),
@@ -288,6 +345,7 @@ static sbx_sim *twin_of(const sbx_sim *s)
     if (sbx_sim_load(b, buf_slice(&text), err, sizeof err) != 0)
         t_fail(__FILE__, __LINE__, "%s", err);
     T_ASSERT(b->st.paused);
+    sbx_sim_set_nav(b, sbx_sim_nav(s), sbx_sim_nav_name(s));
     sbx_sim_set_paused(b, s->st.paused);
     buf_free(&text);
     return b;
@@ -435,6 +493,31 @@ static unsigned env(const char *name, unsigned otherwise)
     return v != NULL && slice_to_int(slice_cstr(v), 0, 1000000000, &n) == 0 ? (unsigned)n : otherwise;
 }
 
+/* The invented airport with its navigation data. */
+static void one_nav_seed(uint64_t seed, double minutes, tally *t)
+{
+    const sbx_nav *n = nav_world();
+    sbx_apt a;
+    sbx_sim *s;
+    rnd r;
+    buf text;
+    buf_init(&text, SBX_FILE_MAX);
+    T_EQ_INT(nav_world_apt(&a), 0);
+    T_EQ_INT(sbx_airport_write(&a, &text), 0);
+    s = start(buf_slice(&text), seed, TEXT_ENGLISH, t);
+    t->nlast = 0;
+    if (s != NULL) {
+        sbx_sim_set_nav(s, n, "world");
+        r.x = seed * UINT64_C(0x9e3779b97f4a7c15) + 1u;
+        add_some(s, NULL, &r, 12);
+        fly(s, &r, t, minutes, 15, "XXDB", seed);
+    }
+    sbx_sim_free(s);
+    sbx_nav_drop(n);
+    sbx_apt_free(&a);
+    buf_free(&text);
+}
+
 static void one_seed(slice a, uint64_t seed, double minutes, const char *what, tally *t)
 {
     rnd r;
@@ -570,6 +653,13 @@ void suite_sbx_fly(void)
                 t.takeoffs, t.parked, t.circles);
     T_ASSERT(only != 0 || (t.landings > 20 && t.takeoffs > 20));
     T_ASSERT(t.circles <= 1u + t.done / 2000u); /* there and back on short taxiways, as random routes go */
+    T_CASE("random commands with navigation data");
+    memset(&t, 0, sizeof t);
+    for (i = 1; dir == NULL && i <= env("SBX_FLY_NAV_SEEDS", 6); i++)
+        if (env("SBX_FLY_NAV_SEED", i) == i)
+            one_nav_seed(i, minutes, &t);
+    if (getenv("SBX_FLY_NAV_SEEDS") != NULL)
+        fprintf(stderr, "sbx_fly: navigation: %u commands, %u done, %u landings, %u takeoffs\n", t.commands, t.done, t.landings, t.takeoffs);
     T_CASE("the same in every language");
     for (i = 1; only == 0 && dir == NULL && i <= 6; i++)
         two_languages(buf_slice(&a), i);

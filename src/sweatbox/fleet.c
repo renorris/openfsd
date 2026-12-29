@@ -143,7 +143,7 @@ static const char *fleet(const char *airline)
 {
     size_t i;
     for (i = 0; i < sizeof FLEET / sizeof FLEET[0]; i++)
-        if (strcmp(FLEET[i].airline, airline) == 0)
+        if (FLEET[i].airline[0] == airline[0] && strcmp(FLEET[i].airline, airline) == 0) /* the letter alone is quicker: asked for every type */
             return FLEET[i].types;
     return NULL;
 }

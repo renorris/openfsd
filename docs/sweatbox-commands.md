@@ -5,8 +5,9 @@ as a private message, or on the session's frequency.
 
 - In what follows, `RUNWAY` is one end of a runway (`28l`), `@STAND` a parking space (`@101`), `[...]` can be left out,
   and `A|B` is one or the other. Capital and small letters are the same.
-- Headings are magnetic, altitudes feet above sea level, speeds knots, distances nautical miles. Only `fp` and `vp` take
-  flight levels.
+- Headings, courses and radials are magnetic, altitudes feet above sea level, speeds knots, distances nautical miles.
+- An altitude can be `5000`, `5,000 ft` or a flight level, `fl120`. `120` alone is a flight level where 120 feet would be
+  below the airport and the session has [navigation data](#navigation), and the answer says so.
 - The commands marked *new* are openfsd's own. All others are those of TWRTrainer, with the same names, and mean the
   same.
 - `help` and a command's name show the short version anywhere.
@@ -15,36 +16,54 @@ A command that cannot be done is refused with the reason, and the aircraft goes 
 
 ## Adding aircraft
 
-- **`add v|i s|m|l|h p|t|j|h RUNWAY MILES|@STAND|-BEARING MILES ALTITUDE [TYPE]`**: adds one aircraft. First come its
+- **`add v|i s|m|l|h p|t|j|h RUNWAY MILES|@STAND|-BEARING MILES ALTITUDE|STAR|FIX [ALTITUDE] [TYPE]`**: adds one aircraft. First come its
   rules, VFR or IFR. Then its weight: small (up to 12,500 lb), small+ (up to 41,000 lb), large (up to 300,000 lb) or
   heavy. Then its engine: piston, turboprop, jet or helicopter. Last comes where it is: so many miles out on the final
   of a runway, on a stand, or on a bearing from the airport (`-270 10 2500` is 10 miles west at 2500 feet). Without
   `TYPE` it gets a common type of that kind, and one of the airport's airlines that flies it. Light aircraft, business
   jets and everything VFR go by a registration. One on final lands by itself. One on a bearing flies towards the airport
   and waits to be told more. Example: `add i l j 28r 12`.
-- **`arrivals RUNWAY COUNT [MILES] [MIX]`** (*new*): adds a stream of up to 50 arrivals, 2 to 50 miles apart, or 5 if you
+  - **On an arrival or at a fix**, with [navigation data](#navigation): `add i l j lumix2r.banor` begins at BANOR, where that
+    transition of the arrival begins, and flies the arrival. `add i l j dub 9000 b738` begins over DUB at 9000 feet, and
+    `add i l j lumix2r fl150 28l b738 via` also says the runway, and with `via` it descends with all the altitudes of the
+    arrival. Without an altitude it gets one that fits the arrival.
+  - **With a route**: `rte` and a route at the end, for any place. `add i l j @s1 b738 rte lumix1a lumix x7 dub` is a
+    departure that has filed this, and `cto` lets it fly it. A route that ends at another airport makes that one its destination:
+    `add i l j dub 9000 b738 rte dub x7 banor egll`.
+- **`arrivals RUNWAY|STAR|FIX COUNT [MILES] [MIX]`** (*new*): adds a stream of up to 50 arrivals, 2 to 50 miles apart, or 5 if you
   do not say. It begins behind those who are on their way to that runway already. Slow ones get more room, so that nobody
   catches up.
   `MIX` is what they are drawn from: `jjt` gives two jets for each turboprop. Without it the length of the runway
   decides. Example: `arrivals 28r 6 5 jjt`.
+  - **Along an arrival**, with [navigation data](#navigation): `arrivals lumix2r.banor 6 8` puts them one behind the other
+    before the first fix of the arrival, 8 miles apart. An altitude, a runway and `via` can follow, as in `add`. A fix
+    does as well: `arrivals dub 4 10 fl120`.
 - **`departures COUNT [MIX]`** (*new*): puts up to 50 aircraft on free stands, where they fit and where their airline
-  parks, ready to taxi. `MIX` is the same as in `arrivals`. Example: `departures 8 jjjt`.
+  parks, ready to taxi. `MIX` is the same as in `arrivals`. With [navigation data](#navigation) those that fly IFR have
+  one of the airport's departures in their route. Example: `departures 8 jjjt`.
 
 ## On the ground
 
 - **`taxi PATH [hs POINTS]`**: taxi along these taxiways and runways, one after the other. At the end there may be a
   departure runway, a stand with `@`, or nothing: then it stops where the last one ends. After `hs` come runways,
   taxiways and hold points to stop at on the way. Parked at a stand, it is deleted ([`autodel`](#simulation)). Given on
-  the landing roll or while it leaves the runway, it stops clear of the runway first and goes on after `res`. With
-  `nostop` it does not stop there. Example: `taxi k c d 27 hs 33l`.
+  final, on the landing roll or while it leaves the runway, it taxies on without stopping when it is clear of the runway. Without
+  taxi instructions by then, it stops there and waits for them. Example: `taxi k c d 27 hs 33l`.
+  - **Before it has landed.** The landing has to be a full stop. A way that begins with a taxiway off the runway says where to
+    leave it, as `exit` does, and is refused as that is. After `exit n6` it is the same with N6 at the beginning of the way and
+    without it: `taxi n6 m @200t`, `taxi m @200t`. The last taxi instruction counts. It stays through a go-around. With
+    another runway, a heading or a touch-and-go the aircraft forgets it, and the answer says so.
   - **What you leave out, it finds.** `taxi 27` is enough, and so is `taxi @101`. When two names do not meet, it looks for
     a way between them, and the answer says which one it took. It does not mention `LINK5` and `EXIT2`: these are taxiways
     without a name in [an airport from X-Plane's data](sweatbox-files.md#airports-from-x-planes-data).
+  - **Turning round.** It does that where it stands, off the edge of the taxiway if it has to. A large aircraft needs much room for
+    it, and goes a longer way round on the taxiways instead if there is one.
   - **Runways.** Before the departure runway it always stops. On the taxiways you named it crosses other runways without
     stopping, unless they are after `hs`. On a way it found by itself it holds short of every runway.
   - **Points.** `53.42134/-6.27011`, latitude and longitude, is a point to taxi to, on a taxiway or not. Up to there it goes
-    in a straight line. Points and names can be mixed: `taxi 53.42134/-6.27011 k 27`. It is for an aircraft that is stuck,
-    and easiest with the mouse ([the window](client.md#control)).
+    in a straight line. When the point is far behind its stand, it is pushed back a little and turns there. Points and
+    names can be mixed: `taxi 53.42134/-6.27011 k 27`. It is for an aircraft that is stuck, and easiest with the mouse
+    ([the window](client.md#control)).
 - **`push [TAXIWAY] [HEADING]`**, also `pushback` (*new*): a tug pushes the aircraft back, tail first, and then it stands on
   the taxiway, ready for `taxi`. Without `TAXIWAY` that is the nearest one. With `HEADING` its nose points about that
   way, along the taxiway. An aircraft that already stands on a taxiway goes straight back with `push` alone. `hold` stops
@@ -56,11 +75,14 @@ A command that cannot be done is refused with the reason, and the aircraft goes 
 - **`cross RUNWAY|TAXIWAY|HOLD`**: cross what it holds short of: a runway, a taxiway or a hold point of the airport file.
   Given before it is there, it does not stop at all.
   Example: `cross 27`.
-- **`nostop`**, also `nohold`: after landing, do not stop clear of the runway, but taxi on. It needs taxi instructions
-  by then. Example: `nostop`.
+- **`nostop`**, also `nohold`: after landing, do not stop clear of the runway, but taxi on. `taxi` on the landing roll
+  does that by itself, so this is needed only for a session saved by an older server. Example: `nostop`.
 - **`pass`** (*new*): taxi on past the aircraft in the way, as if it were not there. Aircraft wait behind others by
   themselves ([`spacing`](#simulation)). Two that meet nose to nose say so, and one of them needs this or another way.
   Example: `pass`.
+- **`tspd [KNOTS|normal]`** (*new*): the aircraft taxies at most that fast, 5 to 40 kt, at once or after it has landed.
+  Its own speed counts, also when [`taxispeed`](#simulation) says something else. It still slows down for turns and stands.
+  `normal`: as the others. Without a speed it says what is set. Example: `tspd 15`.
 
 ## Taking off
 
@@ -68,8 +90,11 @@ These work at any time from taxiing on. The aircraft remembers them.
 
 - **`pos`**, also `ph`: line up on the runway and wait. It also takes a takeoff clearance back. Example: `pos`.
 - **`hs`**: takes `pos` or `cto` back, and it holds short after all. Refused when it is past the line. Example: `hs`.
-- **`cto [HEADING]`**: cleared for takeoff. It climbs to the airport's initial climb altitude, on the runway's heading,
-  or turns to this one from 400 feet above the ground. `cm`, `spd` and `fh` can come during the takeoff roll.
+- **`cto [HEADING|rh]`**: cleared for takeoff. It climbs to the airport's initial climb altitude, on the runway's heading,
+  or turns to this one from 400 feet above the ground. `cm`, `spd` and `fh` can come during the takeoff roll. With
+  [navigation data](#navigation) and a departure in its route, it flies that departure, with the altitudes of it. When the
+  departure is not for this runway, it takes the one that is and leads to the same fix, and the answer says so. `rh`
+  (runway heading) or a heading means: not the departure.
   Example: `cto 140`.
 - **`ctomlt`**: cleared for takeoff, then left closed traffic. It makes a full stop after one time round, unless told
   `tg`, `sg` or `la`. Example: `ctomlt`.
@@ -81,25 +106,174 @@ These work at any time from taxiing on. The aircraft remembers them.
 
 ## In the air
 
-- **`fh HEADING`**: fly this heading, turning the shorter way. Except for `cm`, `spd` and `orbit`, the commands of this
-  group take an aircraft out of the pattern or off its final. Example: `fh 120`.
-- **`tl HEADING`**: turn left to it, however far that is. Example: `tl 060`.
-- **`tr HEADING`**: turn right to it, however far that is. Example: `tr 060`.
+- **`fh HEADING`**: fly this heading, turning the shorter way. The commands of this group that give it another
+  way, all but `orbit`, take an aircraft out of the pattern or off its final. Example: `fh 120`.
+- **`tl HEADING|FIX`**: turn left to it, however far that is. With a fix: turn left, and direct to the fix. Example: `tl 060`.
+- **`tr HEADING|FIX`**: turn right to it, however far that is. Example: `tr 060`.
 - **`fph`**, also `fch`: fly the present heading. It stops a turn. Example: `fph`.
-- **`cm ALTITUDE`**, also `dm`: climb or descend, and stay there. To climb, an aircraft on final leaves it, on the
-  runway's heading. Example: `cm 14000`.
-- **`spd KNOTS`**, also `ds`, `is`, `slow`, `sl`, `speed`: fly this speed, faster or slower. What the type cannot do is
-  answered with the nearest it can. On final a jet keeps it until 5 miles out, others until 2.5. Example: `spd 250`.
-- **`dct RUNWAY|@STAND|LAT LON`** (*new*): fly straight to the threshold of a runway, a stand, or coordinates in
-  degrees, and on from there on the same heading. Too close beside the point to turn to it, it flies on a little first.
-  Example: `dct 53.35 -6.1`.
-- **`app RUNWAY`** (*new*): fly this heading until the final, turn onto it, and land, as after radar vectors. It keeps
-  the altitude it was told until it is on the glide path. A heading that does not lead to the final is answered with that,
-  and it turns there at once.
-  Example: `app 28r`.
+- **`cm ALTITUDE [by|in|now] [FIX|MILES]`**, also `dm`: climb or descend, and stay there. To climb, an aircraft on final
+  leaves it, on the runway's heading. While it flies a departure or arrival with its altitudes (`cvia`, `dvia`), it still
+  keeps those that are in between. `now` or `by` and `in` change when: `cm 6000 now` does not wait for them, `cm 6000 by dub`
+  is there when it passes DUB, `cm 6000 in 20` within 20 miles, `cm 6000 in 5 min` in five minutes. Example: `cm 14000`.
+- **`spd KNOTS [until FIX|MILES]`**, also `ds`, `is`, `slow`, `sl`, `speed`: fly this speed, faster or slower. What the
+  type cannot do is answered with the nearest it can. On final a jet keeps it until 5 miles out, others until 2.5.
+  `spd +250` is 250 or more, `spd -210` 210 or less. `spd 180 until 5` ends 5 miles before the runway, and `until dub`
+  at that fix. `spd normal` is `rns`. In the pattern it slows down for base and final, whatever it was told. Example: `spd 250`.
+- **`dct FIX|RUNWAY|@STAND|LAT LON [COURSE|onc|only]`**, also `direct`, `proceed` (*new*): fly straight to a fix, and then on
+  along [its flight plan](#follow-the-flight-plan-and-back-onto-it). `dct dub 280` joins the course 280 to DUB, `dct dub lumix`
+  names several fixes, one after the other, and with `dct dub only` nothing comes after DUB. A runway is its threshold, a
+  stand and coordinates are as they are, and from there it flies on, on the same heading: these need no navigation data.
+  Too close beside the point to turn to it, it flies on a little first. Example: `dct dub`.
 - **`orbit l|r`** (*new*): circle to the left or right until told something else. Example: `orbit l`.
 - **`land [@STAND]`**: a helicopter lands ahead of where it is, or on a stand. From high above, it circles down.
   Example: `land @helipad`.
+- **`tld DEGREES`** (*new*): turn left by so many degrees. Example: `tld 30`.
+- **`trd DEGREES`** (*new*): the same to the right. Example: `trd 20`.
+- **`level`** (*new*): stop the climb or descent now, and stay at this altitude. Example: `level`.
+- **`exp [ALTITUDE]`**, also `expedite` (*new*): climb or descend as fast as it can. Without `ALTITUDE` to the one it was
+  given. Example: `exp fl120`.
+- **`rate FPM|normal|fast`** (*new*): climb or descend with so many feet a minute. Example: `rate 1500`.
+- **`pd ALTITUDE`** (*new*): descend at the pilot's discretion: it stays high as long as its way allows. Example: `pd 8000`.
+- **`block ALTITUDE ALTITUDE`** (*new*): stay between two altitudes. From outside it goes to the nearer one.
+  Example: `block fl180 fl200`.
+- **`mach MACH|off`** (*new*): fly this Mach number, `.78`, `0.78` or `78`. Only for jets. Example: `mach .78`.
+- **`rns`**, also `norm` (*new*): resume normal speed. Limits on the way and the usual 250 knots below 10,000 feet count
+  again. Example: `rns`.
+- **`slowest`**, also `smin` (*new*): as slowly as it can without flaps for landing. Example: `slowest`.
+- **`fastest`**, also `smax` (*new*): as fast as it can. Example: `fastest`.
+- **`fas`**, also `rfas` (*new*): slow down to the speed it has on final. Example: `fas`.
+
+## Navigation
+
+Aircraft can fly by fixes, airways, departures (SIDs), arrivals (STARs) and approaches, as with a flight management
+computer. For that the session needs [navigation data](sweatbox.md#navigation-data), which openfsd does not have and never
+fetches: you import it from files of your own. Without it these commands say so, and everything else works as before.
+
+- `FIX` is a fix, a VOR or an NDB: `lumix`, `dub`. It can also be a place from one, by radial and miles (`dub280012` is 12
+  miles from DUB on its radial 280), coordinates (`5325n00616w`) or a runway (`28l`). Of several with the same name it is
+  the one in its flight plan, or else the nearest.
+- `SID` and `STAR` can have a transition: `banor2r.lumix`, `lumix.banor2r` and `banor2r lumix` are the same.
+- What an aircraft flies now is in its status, and what comes next beside it. `info` lists the commands that wait.
+
+### Follow the flight plan, and back onto it
+
+An aircraft with a filed route follows it by itself: after a plain `cto`, when it is added with a route or by a scenario, and
+when you give it a new one with `fp`. The answer to `fp` says that the new route is taken. It flies the whole plan, also to
+another airport: there it lands by itself, is deleted, and a notice says so. At the airport of the session it waits for you to clear
+it for an approach.
+
+A heading, the traffic circuit and a hold interrupt the plan, and it keeps it. The status says where it would go back:
+`Heading 120, then BANOR when told`. It flies all that is left of its plan, from the first fix
+that it has not passed. If that needs a sharp turn, or leads it past a part of the route twice, it goes on at a later fix. It does so
+only when that leaves out fewer miles than the way to the first one and back. To begin at another fix, name it: `rejoin banor`.
+To send it back:
+
+| Say | It does |
+|---|---|
+| `on course`, `resume own navigation`, `rejoin` | goes back onto its route, ahead of where it is |
+| `rejoin banor` | the same, at BANOR |
+| `dct lumix` | LUMIX, and from there on along its route. When LUMIX is not on the route, the answer says where it is back on it: `Then on course again at BANOR.` That fix lies ahead for an aircraft that comes over LUMIX. |
+| `proceed dct lumix, proceed on course` | the same, as it is said on the radio. Also `dct lumix on course` and `dct lumix onc` |
+| `dct lumix then banor` | LUMIX, BANOR, and on from there |
+| `dct lumix sokra banor` | several fixes, then on |
+| `dct lumix only` | LUMIX, and then on the same heading until you say more |
+| `cleared as filed`, `asfiled` | everything to the pilot: the route it has filed, with all altitudes and speeds |
+
+`resume` alone belongs to [saved sessions](#files). `resume nav` and the like are for an aircraft only when one is selected or
+named in front: `EIN123, resume own navigation`.
+
+### Commands for the route
+
+- **`rte [ROUTE]`**, also `route`, `reroute` (*new*): fly another route from here on: fixes, airways, a departure and an
+  arrival, as in a flight plan. It joins the route ahead of it, and the answer says where when that is not the first fix; to fly to
+  the first one: `dct`. What the data does not have is left out, and the answer names it. An airport at its end is the new
+  destination. Without `ROUTE`: show the one it has.
+  Example: `rte lumix x7 dub`.
+- **`then [after FIX] ROUTE`** (*new*): more of the route behind the fix it flies to, or after another one. A second `then`
+  goes on behind the first. When its last fix is in the flight plan, what was in between falls away.
+  Example: `then x7 banor`.
+- **`via AIRWAY FIX`** (*new*): then along an airway to this fix. The last fix before has to be on the airway: `dct dub`,
+  then `via x7 banor`. Example: `via x7 banor`.
+- **`asfiled`** (*new*): everything to the pilot: the route it has filed, not one that you gave it since, with its altitudes
+  and speeds. What you said about heading, altitude and speed is over. On the ground: its departure, and then the level it has
+  filed. Also `as filed`, `cleared as filed`. Example: `asfiled`.
+- **`rejoin [FIX]`**, also `oncourse`, `onc`, `own`, `ron`, `lnav` (*new*): its own navigation again: back onto its flight plan,
+  ahead of where it is, or at `FIX`. Also in words: `on course`, `proceed on course`, `resume own navigation`, `resume nav`,
+  `resume flight plan`. An aircraft that never had a plan takes the route it has filed. Example: `rejoin lumix`.
+- **`int FIX COURSE [in|out]`**, also `intercept` (*new*): keep this heading until it meets the course 280 to DUB, and then
+  follow it: `fh 310`, then `int dub 280`. With `out` it is the course away from the fix. Example: `int dub 280`.
+- **`radial FIX RADIAL [in|out]`**, also `jrad` (*new*): the same with a radial, which always counts away from the fix. Without
+  `in` or `out` it takes the way that fits its heading, and the answer says which. Example: `radial dub 100 out`.
+- **`offset l|r|off [MILES]`** (*new*): fly beside its route, up to 20 miles to the left or right. `offset off` brings it back
+  onto it. It ends by itself before an approach. Example: `offset r 5`.
+- **`arc FIX MILES l|r [until RADIAL]`** (*new*): fly a DME arc around a fix, turning left or right, until a radial or
+  until told otherwise. Example: `arc dub 12 l until 190`.
+- **`depart FIX HEADING`** (*new*): fly to the fix, and from there a heading, until told otherwise. Example: `depart dub 280`.
+- **`skipfix FIX`** (*new*): leave a fix out of its flight plan. Example: `skipfix lumix`.
+- **`sid SID [RUNWAY]`** (*new*): fly this departure. On the ground it is the one that `cto` uses.
+  Example: `sid lumix1a.tevka 28l`.
+- **`star STAR [RUNWAY]`** (*new*): fly this arrival. In the air it goes direct to its first fix, or joins it where it is.
+  Example: `star banor2r.lumix 28l`.
+- **`rwy RUNWAY`** (*new*): another runway for the landing, or for the takeoff while it is on the ground. The part of the
+  procedures that is for the runway changes with it. Example: `rwy 28r`.
+- **`procs [sid|star|app] [RUNWAY]`**, also `procedures` (*new*): the procedures of the airport, with their transitions.
+  This and `chart` show what is in the navigation data: only to those who may see that, and only at once, not with `in` or
+  `at`. Example: `procs star 28l`.
+- **`chart SID|STAR|APPROACH`** (*new*): the legs of one of them, with courses, altitudes and speeds. Example: `chart ils28l`.
+- **`cvia [ALTITUDE]`** (*new*): climb via its departure, with all the altitudes and speeds of it. `ALTITUDE` is where the
+  climb ends. Example: `cvia fl120`.
+- **`dvia [ALTITUDE]`** (*new*): descend via its arrival in the same way. With `cm` alone an aircraft goes down to that
+  altitude and no lower. Example: `dvia 3000`.
+- **`cfix FIX [at|above|below] ALTITUDE [KNOTS]`** (*new*): cross a fix at an altitude, and at a speed. More ways to say it:
+  `cfix lumix 5000+` (or above), `cfix lumix 5000-` (or below), `cfix 10nm before lumix 4000`, `cfix lumix 250kt` (only
+  the speed), `cfix lumix 14:35z` or `12min` (to be there at that time). `cross` does the same in the air.
+  Example: `cfix lumix above fl100 250`.
+- **`xalt [FIX]`** (*new*): cancel the altitude limits of a fix, or all that are ahead. Example: `xalt lumix`.
+- **`xspd [FIX]`** (*new*): cancel the speed limits of a fix, or all that are ahead. Example: `xspd`.
+- **`hfix FIX [published|INBOUND] [l|r] [MINUTES|MILESnm]`** (*new*): hold at a fix. `hfix dub` holds as it is published
+  there. Otherwise say the inbound course, the turns, and the length of the legs: `1`, `1.5min` or `5nm`. Also `hfix north of
+  dub`, and `hold dub` in the air. How it enters the hold it finds by itself. Example: `hfix dub 280 l 1`.
+- **`hhere [l|r]`**, also `hpp` (*new*): hold where it is now, to the right if you do not say. Example: `hhere r`.
+- **`xhold`** (*new*): leave the hold: it flies to the fix once more and then on along its route. `dct` and `fh` leave it at
+  once. For a hold that is still ahead: do not hold there. Example: `xhold`.
+- **`efc TIME|off`** (*new*): leave the hold by itself, in so many minutes, or at a time in UTC (`1435z`). Example: `efc 10`.
+- **`fix FIX`** (*new*): what a fix is, and its bearing and distance from the aircraft or the airport. When the navigation data
+  is another account's and not shared, only for [what the flight plans have](sweatbox.md#navigation-data). Example: `fix dub`.
+- **`where`** (*new*): where the aircraft is, by miles and radial from the nearest navigation aid, and its next fix. This one
+  works without navigation data as well. With another account's that is not shared, it goes by the points of the flight plans.
+  Example: `where`.
+- **`at FIX|ALTITUDE|MILESnm|TIME COMMAND`** (*new*): give a command later. `at dub fh 120` when it passes DUB, `at 5000 spd 210`
+  when it passes 5000 feet, `at 10nm cm 3000` 10 miles from the airport, `at 10nm from dub cm 3000` from a fix, `at 5min fh 90`
+  or `at 1435z fh 90` at a time, `at established spd 160` once it is on final. Up to 20 can wait for one aircraft. All but
+  those with fixes work without navigation data. Example: `at dub fh 120`.
+- **`atx`** (*new*): forget all commands that wait for this aircraft, also those of `in`. Example: `atx`.
+- **`report FIX|ALTITUDE|MILESnm`** (*new*): the pilot reports to you when it passes a fix or an altitude, is so many miles
+  away, or is `established`. This comes also with `reports off`. Example: `report dub`.
+
+## Approaches
+
+- An approach is named as on the radio or as on a chart: `ils28l`, `ils 28l`, `28l ils`, `rnav z 28l`, `vor 34`. `28l` alone
+  is the best that the runway has: ILS, then RNAV, then the others. The answer says which one it took and where it begins.
+- Without [navigation data](#navigation), and for VFR, `app` and `visual` still bring an aircraft to the final of any runway.
+
+- **`app [RUNWAY|APPROACH] [FIX|vectors|straight]`** (*new*): cleared approach, and then it lands. Without a second word it
+  begins at the initial fix that fits its way best. `FIX` names another one. `vectors` means from its heading: it keeps the
+  heading until it meets the final, as after radar vectors, and its altitude until the glide path. `straight` leaves out a
+  turn around on the way. Alone, `app` clears the approach it expects. Without navigation data it is always the way with
+  `vectors`, and a heading that does not lead to the final is answered with that, and it turns there at once.
+  Example: `app 28r`.
+- **`expect RUNWAY|APPROACH [FIX|vectors]`**, also `eapp` (*new*): expect an approach. It flies the way to it, but goes no
+  lower than it was told, until `app`. Example: `expect ils28l`.
+- **`ptac HEADING ALTITUDE RUNWAY|APPROACH`** (*new*): turn, altitude and approach clearance in one, for the last vector.
+  Example: `ptac 250 3000 ils28l`.
+- **`loc RUNWAY`**, also `jloc` (*new*): join the localizer from this heading, and keep the altitude. `app` then clears the
+  rest. Example: `loc 28l`.
+- **`visual RUNWAY [behind CALLSIGN]`**, also `cva` (*new*): cleared visual approach, by its own way. With `behind` it waits
+  on its heading until there is room behind that aircraft. Example: `visual 28l behind ein123`.
+- **`circle RUNWAY`** (*new*): fly the approach it has, then circle to land on this runway. Example: `circle 34`.
+- **`sidestep RUNWAY`** (*new*): change to the runway beside, and land there. Example: `sidestep 28r`.
+- **`capp`** (*new*): cancel the approach clearance. It keeps its way and its altitude. Example: `capp`.
+- **`missed`** (*new*): go around, and fly the missed approach as it is published. Example: `missed`.
 
 ## Traffic circuit and landing
 
@@ -123,7 +297,9 @@ Jets fly wider, because they cannot turn that tightly.
   `SECONDS` it always waits for `go`. Example: `sg 15`.
 - **`la`**: make low approaches, 200 feet above the runway. Example: `la`.
 - **`go`**: take off again after stopping on the runway. Example: `go`.
-- **`ga`**: go around: climb to pattern altitude and fly the pattern back to final. Example: `ga`.
+- **`ga [HEADING ALTITUDE]`**: go around: climb to pattern altitude and fly the pattern back to final. On an approach by
+  [navigation data](#approaches) it flies the missed approach as published. `ga 180 3000` is a heading and an altitude for
+  after that, and `ga rh 3000` the runway heading. Example: `ga`.
 - **`ext`**: extend the upwind, crosswind or downwind until told to turn. Example: `ext`.
 - **`tc`**, also `tcn`: turn crosswind now, from the upwind. Example: `tc`.
 - **`td`**, also `tdn`: turn downwind now, from the crosswind. Example: `td`.
@@ -143,6 +319,12 @@ Jets fly wider, because they cannot turn that tightly.
 - **`el`**: leave the runway to the left after landing. Otherwise the airport file says which side. When there is no
   taxiway on that side, it takes the other. Example: `el`.
 - **`er`**: leave the runway to the right. Example: `er`.
+- **`exit TAXIWAY [l|r]`**, also `vacate` (*new*): leave the runway at that taxiway: on final, on the landing roll, or
+  where it has stopped on the runway. It brakes harder or rolls on, as needed. `l` or `r` says to which side, for a taxiway
+  that crosses the runway. It answers which taxiways it can take if this one does not lead off the runway, or is too close
+  to slow down for it. If it cannot make it after all, it takes the next one, and the pilot says so. The landing becomes a
+  full stop. The last one of `el`, `er` and `exit` counts, and a `taxi` that begins with another way off the runway.
+  Example: `exit e6`.
 
 ## Transponder and radio
 
@@ -159,7 +341,8 @@ Jets fly wider, because they cannot turn that tightly.
 
 - **`fp TYPE ALTITUDE ROUTE`**: file an IFR flight plan. The route begins with the airport of departure and ends with
   the destination. An altitude below 1000 is a flight level: `340` is FL340, `8500` is 8500 feet. There is no parameter for
-  the speed: controllers see the cruise speed of the type. What the aircraft is doing does not change. If it stands still
+  the speed: controllers see the cruise speed of the type. With [navigation data](#navigation) an aircraft that follows its
+  flight plan goes on along the new one. One that flies as you told it does so until `rejoin`. If it stands still
   on the ground, it flies like the new type from then on. Otherwise only the type in the plan changes.
   Example: `fp a320 340 eidw nevri ul975 lifff egll`.
 - **`vp TYPE ALTITUDE ROUTE`**: the same for a VFR flight plan. Example: `vp c172 2500 eidw dct eick`.
@@ -178,7 +361,10 @@ Jets fly wider, because they cannot turn that tightly.
   several hundred aircraft it is less: a session keeps 32 MB of its past. Example: `back 60`.
 - **`skip SECONDS`** (*new*): go forward at once, at most 30 minutes. Example: `skip 120`.
 - **`spacing [on|off]`** (*new*): on at first: aircraft on the ground wait behind others by themselves. Without `on` or
-  `off`, this command and the next two say what is set. Example: `spacing off`.
+  `off`, this command, `autodel` and `reports` say what is set. Example: `spacing off`.
+- **`taxispeed [KNOTS|normal]`** (*new*): how fast aircraft taxi at most, 5 to 40 kt, for all but those with a
+  [`tspd`](#on-the-ground) of their own. It applies at once, also to those that taxi already. `normal`, as at first: each
+  type its usual speed, 14 to 18 kt. Without a speed it says what is set. Example: `taxispeed 15`.
 - **`autodel [on|off]`** (*new*): on at first: arrivals are deleted once they are parked. Example: `autodel off`.
 - **`reports [on|off]`** (*new*): on at first: pilots report to the operators: holding short, midfield downwind, clear of
   the runway and so on. They never report to students. Example: `reports off`.
@@ -212,13 +398,25 @@ More about sessions is in [the guide](sweatbox.md#sessions).
 
 More about files is in [the guide](sweatbox.md#files).
 
-- **`files [airports|scenarios|saved]`** (*new*): the files on the server. Example: `files airports`.
+- **`files [airports|scenarios|saved|navdata]`** (*new*): the files on the server. Of navigation data it shows yours, and what
+  others share. Example: `files airports`.
 - **`airport [NAME]`** (*new*): load an airport, or say which one is loaded and its runways. Example: `airport EIDW`.
 - **`scenario NAME`** (*new*): add the aircraft of a scenario, and pause. Example: `scenario morning departures`.
+- **`navdata [NAME|off]`** (*new*): show which navigation data the session flies by, change it, or go on without. An airport
+  brings the newest there is for it, of yours and of what others share. Instead of a file's name, `navdata EIDW` takes the
+  newest for that airport. When its dates are over, the answer says so, and it is used all the same.
+  Example: `navdata EIDW 2601`.
 - **`save NAME`** (*new*): save the whole session as it is now. Example: `save exam 3`.
 - **`resume NAME`** (*new*): go on with a saved session. It begins paused, and `back` cannot go behind that moment.
   Example: `resume exam 3`.
-- **`rm airport|scenario|saved NAME`** (*new*): delete a file on the server. Example: `rm saved exam 3`.
+- **`share navdata NAME`** (*new*): let everybody who may use the sweatbox on this server use your navigation data, and get
+  a copy of it. Without this it is [yours alone](sweatbox.md#navigation-data). Share only data whose licence allows passing it
+  on. The licence of the FAA's data does. Navigraph's does not. The server refuses to share what comes from X-Plane's files,
+  and ARINC 424 data that [names a provider](sweatbox.md#navigation-data). Example: `share navdata KMIA 2601`.
+- **`unshare navdata NAME`** (*new*): keep it to yourself again. Sessions that use it go on with it, and copies that others
+  have stay with them. Example: `unshare navdata KMIA 2601`.
+- **`rm airport|scenario|saved|navdata NAME`** (*new*): delete a file on the server. For the navigation data of somebody else,
+  an administrator adds the number of the account: `rm navdata EIDW 2601 @1000001`. Example: `rm saved exam 3`.
 
 ## Debugging
 

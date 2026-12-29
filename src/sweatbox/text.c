@@ -4,6 +4,7 @@
 #include "sweatbox/text.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -57,6 +58,28 @@ void sbxt_mend(char *text, size_t cap)
         k--;
     if (k > 0 && (unsigned char)text[k - 1u] >= 0xC0 && sbxt_char(slice_make(text + k - 1u, n - k + 1u)) == 0)
         text[k - 1u] = '\0'; /* the last character begins there */
+    for (n = strlen(text); n > 0 && (text[n - 1u] == ' ' || text[n - 1u] == ','); n--) /* and a word or a list there */
+        text[n - 1u] = '\0';
+}
+
+void sbxt_fit(char *out, size_t cap, const char *text)
+{
+    size_t n = strlen(text), k;
+    if (cap < sizeof SBXT_MORE + 1u || n < cap) {
+        snprintf(out, cap, "%s", text);
+        sbxt_mend(out, cap);
+        return;
+    }
+    k = cap - sizeof SBXT_MORE - 1u; /* it, a blank before it, and the end */
+    for (n = k; n > 0 && text[n] != ' '; n--)
+        ;
+    if (n == 0) /* one long word */
+        for (n = k; n > 0 && ((unsigned char)text[n] & 0xC0) == 0x80; n--)
+            ;
+    while (n > 0 && (text[n - 1u] == ' ' || text[n - 1u] == ','))
+        n--;
+    memcpy(out, text, n);
+    snprintf(out + n, cap - n, " %s", SBXT_MORE);
 }
 
 text_lang sbxt_lang(const sbx_issues *is) { return is != NULL ? is->lang : TEXT_ENGLISH; }

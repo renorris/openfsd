@@ -42,7 +42,8 @@
  * openfsd's format can name the place, so a scenario still fits after the
  * airport was corrected: sbx_air_resolve works out pos, altitude, heading and
  * speed from it and the airport. */
-enum { SBX_AT_POSITION = 0, SBX_AT_PARKING = 1, SBX_AT_FINAL = 2, SBX_AT_RADIAL = 3 };
+enum { SBX_AT_POSITION = 0, SBX_AT_PARKING = 1, SBX_AT_FINAL = 2, SBX_AT_RADIAL = 3,
+       SBX_AT_FIX = 4 /* of the navigation data; only a session that has some knows where: until then pos is the airport's */ };
 
 /* What a file did not say, so that writing it does not say it either: there is
  * a value (what its absence means), but nobody gave it. sbx_acdef_unsaid. */
@@ -76,9 +77,9 @@ typedef struct {
     size_t ncmd;
     char note[SBX_NOTE_MAX + 1];     /* text after the heading, without the ';' */
     int at;                          /* SBX_AT_* */
-    char at_name[SBX_NAME_MAX + 1];  /* the parking space, or the runway of the final */
-    double at_nm, at_bearing;        /* final, radial: distance; radial: magnetic bearing from the field */
-    int have_alt, have_speed;        /* final, radial: alt_ft, speed_kt are given, not worked out.
+    char at_name[SBX_NAME_MAX + 1];  /* the parking space, the runway of the final, the fix */
+    double at_nm, at_bearing;        /* final, radial: distance; fix: miles before it; radial: magnetic bearing from the field */
+    int have_alt, have_speed;        /* final, radial, fix: alt_ft, speed_kt are given, not worked out.
                                       * Position: only looked at while it is not resolved */
     int have_heading;                /* parking: heading is given, not as the space says */
     int resolved;                    /* pos, alt_ft, speed_kt, heading are valid */
@@ -154,5 +155,7 @@ int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, text_la
 int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, text_lang lang, char *err, size_t cap);
 int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, double alt_ft, text_lang lang, char *err,
                      size_t cap);
+/* At a fix of the navigation data, or nm miles before it on the way along its route. alt_ft < 0: as it is published there. */
+int sbx_place_fix(sbx_acdef *d, const sbx_apt *a, const char *fix, double nm, double alt_ft, text_lang lang, char *err, size_t cap);
 
 #endif

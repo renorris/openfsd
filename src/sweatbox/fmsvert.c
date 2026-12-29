@@ -1,0 +1,592 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Altitude and speed along a plan. For every step it looks ahead along the plan: how
+ * high it may be here to make every limit ahead on a descent of about three degrees,
+ * how low, and how fast it may still be to have slowed down in time. */
+#include <math.h>
+#include <string.h>
+
+#include "sweatbox/fms.h"
+#include "text/sweatbox.h"
+
+#define TAN3 0.0524078
+#define LOOK_NM 180.0      /* it plans no further ahead */
+#define NO_CAP 1e9
+
+/* ---- how far ------------------------------------------------------------------------ */
+
+double fms_climb_fpm(const ac *c, double alt)
+{
+    double ceil = c->t->engine == 'J' ? 52000.0 : c->t->engine == 'T' ? 36000.0 : 24000.0;
+    return c->t->climb_fpm * clampd(1.0 - alt / ceil, 0.12, 1.0);
+}
+
+/* Feet to the end of the leg it flies. */
+static double this_leg(const ac *c)
+{
+    const fmsstate *f = &c->fms;
+    const fleg *l = &c->plan->v[f->leg];
+    double d = -f->s;
+    int i;
+    if (c->nav != NAV_FMS || f->way.n == 0)
+        return fleg_ends_at_fix(l) ? sbx_dist_ft(c->pub.pos, l->fix.pos) : 0.0;
+    if (f->way.end == FEND_ALT)
+        return fmax(0.0, f->way.alt - c->pub.alt_ft) / fmax(fms_climb_fpm(c, c->pub.alt_ft), 200.0) * 60.0 * ac_fps(c);
+    if (f->way.end == FEND_NEVER || (fleg_is_hold(l) && f->hold_n > 0))
+        return 0.0;
+    for (i = f->seg; i < f->way.n; i++)
+        d += f->way.v[i].len;
+    return fmax(d, 0.0);
+}
+
+/* Feet of leg i after the one before it: a turn that is flown by makes it shorter. */
+static double whole_leg(const ac *c, size_t i)
+{
+    const fleg *l = &c->plan->v[i];
+    double d = (double)l->nm * NM_FT, t = fabs((double)l->bend);
+    if (l->on_line && t > 2.0 && t <= 120.0 && !(c->plan->v[i - 1u].d.flags & SBX_NL_OVERFLY)) {
+        double r = fmax(ac_fps(c), 60.0), cut;
+        r = fmin(r, 420.0);
+        r = r * r / (G_FT * tan(c->t->bank * 0.84 * RAD));
+        cut = r * (2.0 * tan(t * 0.5 * RAD) - t * RAD);
+        d = fmax(d - cut, 0.3 * d);
+    }
+    return d;
+}
+
+/* Feet before the end of leg i where the turn to the next one begins, about. */
+static double turns_before(const ac *c, size_t i)
+{
+    const fplan *p = c->plan;
+    double t, v = fmax(ac_fps(c), 60.0);
+    if (i + 1u >= p->n || !p->v[i + 1u].on_line || (p->v[i].d.flags & SBX_NL_OVERFLY) || p->v[i].gap)
+        return 0.0;
+    t = fabs((double)p->v[i + 1u].bend);
+    if (t < 2.0 || t > 120.0)
+        return 0.0;
+    return v * v / (G_FT * tan(c->t->bank * 0.84 * RAD)) * tan(t * 0.5 * RAD) + v * 2.0;
+}
+
+double fms_ahead(const ac *c, size_t leg)
+{
+    double d;
+    size_t i;
+    if (c->plan == NULL || leg >= c->plan->n || c->fms.leg < 0 || (size_t)c->fms.leg > leg)
+        return 0.0;
+    d = this_leg(c);
+    for (i = (size_t)c->fms.leg + 1u; i <= leg; i++)
+        d += whole_leg(c, i);
+    return d;
+}
+
+double fms_nm_to(const sbx_sim *s, const ac *c, int leg)
+{
+    (void)s;
+    if (c->plan == NULL || leg < c->fms.leg || (size_t)leg >= c->plan->n)
+        return -1.0;
+    return fms_ahead(c, (size_t)leg) / NM_FT;
+}
+
+double fms_to_runway(const ac *c)
+{
+    const fplan *p = c->plan;
+    if (p == NULL || p->map >= p->n || c->fms.around || (size_t)c->fms.leg > p->map)
+        return -1.0;
+    return fms_ahead(c, p->map) + (double)p->to_rwy * NM_FT;
+}
+
+/* ---- the slope of the final ------------------------------------------------------------ */
+
+/* What the path ends at: the field, or, when the approach leads to no runway, the altitude where it ends. */
+static double base_of(const sbx_sim *s, const ac *c)
+{
+    const fplan *p = c->plan;
+    if (p->rwy.kind == 0 && p->map < p->n && p->v[p->map].d.alt != SBX_ALT_NONE && p->v[p->map].d.alt1 > fms_field(s, p))
+        return p->v[p->map].d.alt == SBX_ALT_BETWEEN ? p->v[p->map].d.alt2 : p->v[p->map].d.alt1;
+    return fms_field(s, p);
+}
+
+static double aim_of(const sbx_sim *s, const ac *c)
+{
+    rwview v;
+    if (c->plan->rwy.kind == 0)
+        return base_of(s, c) > fms_field(s, c->plan) ? 0.0 : 1000.0;
+    if (s->have_apt && !fms_elsewhere(s, c->plan) && c->plan->rwy_arr[0] != '\0' && rw_find(&s->g, c->plan->rwy_arr, &v) == 0)
+        return aim_ft(&v, c->t);
+    return 1000.0;
+}
+
+/* The one from the altitude at the final fix to the runway, if that is about what is published; and over every
+ * step-down fix on the way. */
+static double slope_of(const sbx_sim *s, const ac *c)
+{
+    const fplan *p = c->plan;
+    double field = base_of(s, c), aim = aim_of(s, c), told = 0.0, d = (double)p->to_rwy * NM_FT, best, faf = 0.0, steps = 0.0;
+    size_t i;
+    if (p->map >= p->n || p->faf >= p->n)
+        return TAN3;
+    for (i = p->map + 1u; i-- > p->faf;) {
+        const fleg *l = &p->v[i];
+        if (told == 0.0 && l->d.vangle < -1.5f && l->d.vangle > -9.0f)
+            told = tan(-(double)l->d.vangle * RAD);
+        if (told == 0.0 && l->rec.kind == SBX_NV_LOC && l->rec.gs > 1.5f && l->rec.gs < 9.0f)
+            told = tan((double)l->rec.gs * RAD);
+    }
+    for (i = p->map; i > p->faf; i--) {
+        d += (double)p->v[i].nm * NM_FT;
+        if (i - 1u > p->faf && p->v[i - 1u].d.alt != SBX_ALT_NONE && p->v[i - 1u].d.alt != SBX_ALT_BELOW && d > 2000.0) {
+            double h = (p->v[i - 1u].d.alt == SBX_ALT_BETWEEN ? p->v[i - 1u].d.alt2 : p->v[i - 1u].d.alt1) - field;
+            steps = fmax(steps, h / (d + aim));
+        }
+    }
+    if (p->v[p->faf].d.alt != SBX_ALT_NONE && d > 2.0 * NM_FT) {
+        const sbx_nav_leg *l = &p->v[p->faf].d;
+        double h = l->alt == SBX_ALT_GLIDE && l->alt2 > 0 ? l->alt2 : l->alt1;
+        faf = (h - field) / (d + aim);
+    }
+    best = told > 0.0 ? told : TAN3;
+    if (faf > 0.0 && fabs(atan(faf) - atan(best)) < (told > 0.0 ? 0.4 : 0.8) * RAD)
+        best = faf;
+    if (steps > best && steps < best * 1.35)
+        best = steps;
+    return clampd(best, tan(2.3 * RAD), tan(8.0 * RAD));
+}
+
+double fms_glide_at(const sbx_sim *s, const ac *c, double ft)
+{
+    double t = c->fms.tan_gp > 0.0 ? c->fms.tan_gp : slope_of(s, c);
+    return base_of(s, c) + fmax(ft + aim_of(s, c), 0.0) * t;
+}
+
+/* ---- altitude ------------------------------------------------------------------------------ */
+
+/* The limits a leg sets at its end: upper NO_CAP, lower 0: none. */
+static void limits_of(const fleg *l, double *up, double *low)
+{
+    *up = NO_CAP;
+    *low = 0.0;
+    if (l->d.term == SBX_PT_CA || l->d.term == SBX_PT_VA || l->d.term == SBX_PT_FA || l->d.term == SBX_PT_HA)
+        return; /* that is where the leg ends */
+    switch (l->d.alt) {
+    case SBX_ALT_AT: *up = *low = l->d.alt1; break;
+    case SBX_ALT_ABOVE: case SBX_ALT_GLIDE: *low = l->d.alt1; break;
+    case SBX_ALT_BELOW: *up = l->d.alt1; break;
+    case SBX_ALT_BETWEEN: *up = l->d.alt1; *low = l->d.alt2; break;
+    default: break;
+    }
+}
+
+static double told_rate(const ac *c, double vs)
+{
+    double r = c->fms.rate;
+    if (c->fms.alt_how == FALT_SLOW)
+        r = r > 0.0 ? r : (vs < 0.0 ? c->t->descend_fpm : fms_climb_fpm(c, c->pub.alt_ft)) * 0.5;
+    if (r > 0.0)
+        return clampd(vs, -r, r);
+    return vs;
+}
+
+static void cannot(sbx_sim *s, ac *c, size_t i, double alt)
+{
+    char z[16];
+    if (c->fms.unable > (int)i)
+        return;
+    c->fms.unable = (int)i + 1;
+    if (c->plan->v[i].sec >= FSEC_STAR && fms_elsewhere(s, c->plan)) /* nobody controls it there */
+        return;
+    fleg_name(&c->plan->v[i], z, sizeof z);
+    sim_report(s, c, TL(s->cfg.lang, sweatbox_fmsreport_cannot_cross), z, (int)alt);
+}
+
+/* Feet a second at that altitude on the way down, at v now: slower lower down, unless somebody told it how fast. */
+static double fps_at(const ac *c, double alt, double v)
+{
+    const sbx_type *t = c->t;
+    double k = t->cruise_kt;
+    if (c->fms.spd_kind != 0 || c->fms.mach > 0.0)
+        return alt < 10000.0 ? fmin(v, 250.0 * KT) : v;
+    if (t->engine == 'J' || t->engine == 'T')
+        k += (fmax(sbx_type_max_kt(t, alt) * 0.94, k) - k) * clampd((alt - 10000.0) / 14000.0, 0.0, 1.0);
+    if (alt < 10000.0)
+        k = fmin(k, 250.0);
+    return fmin(v, k * KT);
+}
+
+/* Seconds to a leg's end so many feet ahead, at v now: it is slower by then, because of a limit there or lower down. */
+static double time_to(const ac *c, const fleg *l, double up, double d, double v)
+{
+    double then = fps_at(c, up, v);
+    if (l->d.kt > 0 && (l->d.spd == SBX_SPD_MOST || l->d.spd == SBX_SPD_AT))
+        then = fmin(then, l->d.kt * KT);
+    if (up < 10000.0)
+        then = fmin(then, 250.0 * KT);
+    return d / fmax(0.5 * (v + then), 60.0);
+}
+
+/* Fixes on the way that must not be passed lower than this, the nearest first. */
+#define LOWS 24
+typedef struct {
+    double d, ft;
+} low_at;
+
+/* How high it may be now, to be at h after d feet: down the usual slope. Where that would pass a fix too low, it stays up
+ * until there and goes down more steeply after it, as far as it can. */
+static double way_down(const ac *c, const low_at *low, int n, double h, double d, double slope)
+{
+    double v = fmax(ac_fps(c), 60.0);
+    while (n-- > 0) {
+        double gap = fmax(0.0, d - low[n].d), x = h + gap * slope;
+        if (x < low[n].ft)
+            x = fmax(x, fmin(low[n].ft, h + gap * 0.92 * c->t->descend_fpm / 60.0 / fps_at(c, 0.5 * (h + low[n].ft), v)));
+        h = x;
+        d = fmin(d, low[n].d);
+    }
+    return h + fmax(0.0, d) * slope;
+}
+
+void fms_vertical(sbx_sim *s, ac *c, want *w)
+{
+    fmsstate *f = &c->fms;
+    const fplan *p = c->plan;
+    double alt = c->pub.alt_ft, v = fmax(ac_fps(c), 60.0), cap = NO_CAP, floor_ft = 0.0, ceiling = NO_CAP, d, slope, cap_slope = TAN3, end = c->hold_alt, vs, a;
+    double run = -1.0, first_up = NO_CAP; /* first_up: the lowest upper limit up to that fix */
+    low_at lows[LOWS];
+    size_t i;
+    int glide = f->vnav == VNAV_GLIDE && !f->around, nlow = 0;
+    f->goal = c->hold_alt;
+    if (f->vnav == VNAV_OFF || c->nav != NAV_FMS || (size_t)f->leg >= p->n) {
+        w->vs = told_rate(c, vs_for_alt(c, c->hold_alt));
+        return;
+    }
+    slope = fmin(TAN3, 0.8 * c->t->descend_fpm / 60.0 / v);
+    if (glide) {
+        if (f->tan_gp <= 0.0)
+            f->tan_gp = slope_of(s, c);
+        run = fms_to_runway(c);
+        end = fms_field(s, p);
+    }
+    if (f->over_ft > 0.0 && f->leg > 0 && (f->vnav != VNAV_CROSS || p->v[f->leg - 1].told_alt) &&
+        (p->v[f->leg - 1].sec != FSEC_APPROACH || glide) && !(glide && (size_t)f->leg > p->map)) {
+        double up, low; /* beside the last fix, on the way round it */
+        limits_of(&p->v[f->leg - 1], &up, &low);
+        first_up = up;
+        if (fms_climbing(&p->v[f->leg - 1]))
+            ceiling = up;
+        else {
+            if (up < NO_CAP) {
+                cap = up;
+                cap_slope = 0.0;
+            }
+            floor_ft = low;
+        }
+    }
+    d = this_leg(c);
+    for (i = (size_t)f->leg; i < p->n && d < LOOK_NM * NM_FT; i++) {
+        const fleg *l = &p->v[i];
+        double up, low;
+        if (i > (size_t)f->leg)
+            d += whole_leg(c, i);
+        if (l->sec == FSEC_MISSED && !f->around)
+            break;
+        if (l->sec == FSEC_APPROACH && !glide && !l->told_alt)
+            break; /* it has not been cleared for that */
+        if (fleg_open(l))
+            break;
+        if (f->vnav == VNAV_CROSS && !l->told_alt)
+            continue;
+        limits_of(l, &up, &low);
+        if (glide && i >= p->map) /* the runway's own */
+            up = NO_CAP, low = 0.0;
+        first_up = fmin(first_up, up);
+        if (fms_climbing(l) && !l->told_alt) {
+            ceiling = fmin(ceiling, up);
+            if (low > alt + 100.0 && c->hold_alt >= low - 50.0 && ceiling >= low - 50.0 && f->unable <= (int)i && c->pub.vs_fpm > 200.0 &&
+                alt + d / v / 60.0 * fms_climb_fpm(c, 0.5 * (alt + low)) < low - 200.0)
+                cannot(s, c, i, low);
+        } else {
+            if (up < NO_CAP) {
+                double early = 0.3 * NM_FT + turns_before(c, i), x = way_down(c, lows, nlow, up, fmax(0.0, d - early), slope);
+                if (x < cap) {
+                    cap = x;
+                    cap_slope = d > early ? slope : 0.0;
+                }
+                if (alt > up + 200.0 && f->unable <= (int)i && (glide || c->hold_alt <= up + 50.0) &&
+                    alt - up > time_to(c, l, up, d, v) / 60.0 * c->t->descend_fpm * 0.95 + 150.0)
+                    cannot(s, c, i, up);
+            }
+            if (low > alt + 100.0 && (l->told_alt || c->pub.vs_fpm > 200.0) && c->hold_alt >= low - 50.0 && f->unable <= (int)i &&
+                alt + d / v / 60.0 * fms_climb_fpm(c, 0.5 * (alt + low)) < low - 200.0)
+                cannot(s, c, i, low);
+            if (low > first_up + 100.0 && alt < low - 100.0 && c->hold_alt < low - 50.0 && f->unable <= (int)i)
+                cannot(s, c, i, low); /* a lower limit before it: it does not climb again */
+            floor_ft = fmax(floor_ft, fmin(low, first_up)); /* what it must be further on does not count before a lower limit */
+            if (low > 0.0 && nlow < LOWS) {
+                lows[nlow].d = d;
+                lows[nlow++].ft = low;
+            }
+        }
+        if (fleg_is_hold(l) && l->d.term == SBX_PT_HM)
+            break;
+    }
+    if (glide && run >= 0.0) {
+        /* the glide path itself, and before the final fix a usual descent to where it begins */
+        double at_faf = run, gp, x;
+        if ((size_t)f->leg < p->faf) {
+            at_faf = run - fms_ahead(c, p->faf);
+            gp = fms_glide_at(s, c, at_faf);
+            x = way_down(c, lows, nlow, gp, fmax(0.0, run - at_faf - 0.3 * NM_FT), slope);
+            if (x < cap) {
+                cap = x;
+                cap_slope = slope;
+            }
+        } else {
+            gp = fms_glide_at(s, c, run);
+            if (gp < cap) {
+                cap = gp;
+                cap_slope = f->tan_gp;
+            }
+            if (gp > floor_ft - 60.0 || p->app_type == 'I' || p->app_type == 'J' || p->app_type == 'G')
+                floor_ft = fmin(floor_ft, gp); /* the slope clears them */
+        }
+    } else if (!glide && c->hold_alt < alt && p->app_at < p->n && f->vnav == VNAV_VIA && !f->around && (size_t)f->leg <= p->app_at) {
+        /* nothing published says how high: a usual descent to where the approach begins */
+        double x = way_down(c, lows, nlow, c->hold_alt, fmax(0.0, fms_ahead(c, p->app_at < p->n ? p->app_at : p->n - 1u) - 2.0 * NM_FT), slope);
+        if (x < cap) {
+            cap = x;
+            cap_slope = slope;
+        }
+    } else if (!glide && c->hold_alt < alt && f->vnav == VNAV_VIA && !f->around) {
+        double x = way_down(c, lows, nlow, c->hold_alt, fmax(0.0, fms_ahead(c, p->n - 1u) - 2.0 * NM_FT), slope);
+        if (x < cap) {
+            cap = x;
+            cap_slope = slope;
+        }
+    }
+
+    if (!glide && c->hold_alt > alt - 50.0 && !(f->filed == FFILED_DOWN && f->level > c->hold_alt)) { /* up, or level */
+        a = fmin(fmin(c->hold_alt, ceiling), fmax(cap, 0.0));
+        f->goal = fmin(c->hold_alt, ceiling);
+        vs = vs_for_alt(c, a);
+        if (cap < c->hold_alt && a < alt && alt - a < 3000.0)
+            vs = clampd(-60.0 * v * cap_slope + 9.0 * (cap - alt), -c->t->descend_fpm, 0.0);
+        floor_ft = fmin(floor_ft, c->hold_alt);
+        if (vs < 0.0 && alt > floor_ft - 50.0)
+            vs = fmax(vs, vs_for_alt(c, floor_ft));
+        w->vs = told_rate(c, vs);
+        f->level = c->hold_alt;
+        return;
+    }
+    /* down */
+    end = fmax(end, floor_ft);
+    a = fmin(f->level, ceiling);
+    if (alt > end - 50.0)
+        a = fmax(a, end);
+    f->goal = cap >= a && (f->filed != FFILED_NO || fms_elsewhere(s, p)) ? a : end; /* it goes down later */
+    vs = vs_for_alt(c, a);
+    if (cap < a) {
+        double follow = -60.0 * v * cap_slope + 9.0 * (cap - alt); /* 0.15 of the difference each second */
+        vs = fmin(vs, clampd(follow, -c->t->descend_fpm, 0.0));
+        if (alt > end - 50.0)
+            vs = fmax(vs, vs_for_alt(c, end));
+        else
+            vs = fmax(vs, 0.0);
+        if (alt < f->level - 50.0 && vs < -200.0)
+            f->level = alt; /* never up again */
+    }
+    if (cap >= a || c->fms.alt_how != FALT_SLOW)
+        vs = cap < a ? vs : told_rate(c, vs);
+    w->vs = vs;
+}
+
+void fms_goal(sbx_sim *s, ac *c)
+{
+    want w;
+    memset(&w, 0, sizeof w);
+    if (c->nav == NAV_FMS && c->plan != NULL && (size_t)c->fms.leg < c->plan->n)
+        fms_vertical(s, c, &w);
+    else
+        c->fms.goal = c->hold_alt;
+}
+
+/* ---- speed ------------------------------------------------------------------------------------- */
+
+/* So fast it may be that far before a limit, to have slowed down there. */
+static double before_limit(const ac *c, double kt, double ft)
+{
+    double dec = c->t->decel * 0.8; /* knots a second */
+    return sqrt(kt * kt + 2.0 * dec * fmax(ft - 1.5 * ac_fps(c), 0.0) / KT);
+}
+
+double fms_holding_kt(const ac *c, const fleg *l, double alt)
+{
+    double m = alt <= 14000.0 ? 230.0 : alt <= 20000.0 ? 240.0 : 265.0;
+    if (l->d.spd == SBX_SPD_MOST || l->d.spd == SBX_SPD_AT)
+        m = fmin(m, fmax(l->d.kt, c->t->min_kt));
+    return m;
+}
+
+/* As fast as it flies by itself: by the altitude, and whether it climbs. */
+static double own_knots(const sbx_sim *s, const ac *c)
+{
+    const sbx_type *t = c->t;
+    double alt = c->pub.alt_ft, agl = alt - sim_field(s), fast, k;
+    int up = c->pub.vs_fpm > 500.0 || c->fms.goal > alt + 500.0;
+    if ((c->pub.st == SBX_ST_DEPARTING || c->fms.around) && agl < (t->engine == 'J' ? 1200.0 : 500.0))
+        return fmin(t->climb_kt, fmax(t->rotate_kt * 1.15 + 5.0, t->final_kt * 1.05));
+    k = up ? t->climb_kt : t->cruise_kt;
+    if (c->fms.around && agl < 6000.0)
+        return fmin(k, t->downwind_kt);
+    fast = sbx_type_max_kt(t, alt) * 0.94;
+    if (t->engine == 'J' || t->engine == 'T')
+        k += (fmax(fast, k) - k) * clampd((alt - 10000.0) / 14000.0, 0.0, 1.0);
+    if (alt < 10000.0)
+        k = fmin(k, 250.0);
+    else if (c->pub.vs_fpm < -300.0 && (c->hold_alt < 10000.0 || (c->plan != NULL && c->fms.goal < 10000.0))) /* slows down on its way through it */
+        k = fmin(k, 250.0 + t->decel * 0.7 * fmax(alt - 10300.0, 0.0) / (-c->pub.vs_fpm / 60.0));
+    return k;
+}
+
+double fms_knots(sbx_sim *s, const ac *c)
+{
+    const fmsstate *f = &c->fms;
+    const fplan *p = c->plan;
+    double k = own_knots(s, c), most = 1e9, steep = 1e9, least = 0.0, d, run = c->nav == NAV_FMS ? fms_to_runway(c) : -1.0, near_nm = c->t->engine == 'J' ? 5.0 : 2.5;
+    int kind = f->spd_kind, climb = 0, joins = c->nav == NAV_HEADING && f->join && f->cleared && p != NULL && p->rwy.kind != 0;
+    size_t i;
+    if (joins) /* on radar vectors to the final */
+        run = sbx_dist_ft(c->pub.pos, p->rwy.pos);
+    if (f->mach > 0.0) {
+        double a = 661.48 * sqrt(1.0 - 6.8756e-6 * fmin(c->pub.alt_ft, 36089.0));
+        k = f->mach * a;
+    }
+    if (p != NULL && c->nav == NAV_FMS && (size_t)f->leg < p->n) {
+        d = this_leg(c);
+        if (!f->no_limits && f->limit > 0.0)
+            most = f->limit;
+        if (!f->no_limits && f->over_ft > 0.0 && f->leg > 0 && (p->v[f->leg - 1].d.spd == SBX_SPD_MOST || p->v[f->leg - 1].d.spd == SBX_SPD_AT) &&
+            p->v[f->leg - 1].d.kt > 0)
+            most = fmin(most, p->v[f->leg - 1].d.kt);
+        for (i = (size_t)f->leg; i < p->n && d < 40.0 * NM_FT; i++) {
+            const fleg *l = &p->v[i];
+            if (i > (size_t)f->leg)
+                d += whole_leg(c, i);
+            if (l->sec == FSEC_MISSED && !f->around)
+                break;
+            if (fleg_is_hold(l))
+                most = fmin(most, before_limit(c, fms_holding_kt(c, l, c->pub.alt_ft), i == (size_t)f->leg && f->hold_n > 0 ? 0.0 : fmax(0.0, d - 1.0 * NM_FT)));
+            if (l->d.term == SBX_PT_RF && l->center.kind != 0) { /* tighter than it could turn */
+                double r = sbx_dist_ft(l->center.pos, l->fix.pos), kt = sqrt(G_FT * r * tan(c->t->bank * 0.86 * RAD)) / KT;
+                most = fmin(most, before_limit(c, fmax(kt, c->t->min_kt), i == (size_t)f->leg ? 0.0 : d - (double)l->nm * NM_FT - 0.3 * NM_FT));
+            }
+            if (l->fit > 0.0f && l->fit < 6.0f) { /* and where one turn follows soon after the other */
+                double kt = sqrt(G_FT * (double)l->fit * NM_FT * tan(c->t->bank * 0.84 * RAD)) / KT;
+                if (kt < 330.0)
+                    most = fmin(most, before_limit(c, fmax(kt, c->t->downwind_kt * 1.15), i == (size_t)f->leg ? 0.0 : d - (double)l->nm * NM_FT - 1.0 * NM_FT));
+            }
+            if (fms_climbing(l) && (l->d.alt == SBX_ALT_ABOVE || l->d.alt == SBX_ALT_AT || l->d.alt == SBX_ALT_BETWEEN) && fleg_ends_at_fix(l)) {
+                double low = l->d.alt == SBX_ALT_BETWEEN ? l->d.alt2 : l->d.alt1; /* slower is steeper */
+                if (low > c->pub.alt_ft + 300.0 && c->hold_alt >= low - 50.0 && d > 1000.0)
+                    steep = fmin(steep, d / (low - c->pub.alt_ft) * fms_climb_fpm(c, 0.5 * (low + c->pub.alt_ft)) * 0.9 / 60.0 / KT);
+            }
+            if (l->d.spd != SBX_SPD_NONE && l->d.kt > 0 && (!f->no_limits || l->told_spd)) {
+                if (fms_climbing(l) && !l->told_spd) {
+                    /* holds for all of the way there */
+                    if (!climb) {
+                        if (l->d.spd != SBX_SPD_LEAST)
+                            most = fmin(most, l->d.kt);
+                        if (l->d.spd != SBX_SPD_MOST)
+                            least = fmax(least, l->d.kt);
+                    } else if (l->d.spd != SBX_SPD_LEAST)
+                        most = fmin(most, before_limit(c, l->d.kt, d));
+                    climb = 1;
+                } else {
+                    if (l->d.spd != SBX_SPD_LEAST)
+                        most = fmin(most, before_limit(c, l->d.kt, d));
+                    if (l->d.spd != SBX_SPD_MOST && d < 5.0 * NM_FT)
+                        least = fmax(least, l->d.kt);
+                }
+            }
+            if (l->gap || fleg_open(l))
+                break;
+        }
+    }
+    if (steep < k)
+        k = fmin(k, fmax(steep, c->t->downwind_kt * 1.1));
+    k = clampd(k, fmin(least, most), most);
+    if (run >= 0.0 && (joins || (c->nav == NAV_FMS && (f->cleared == 1 || (size_t)f->leg >= p->app_at)))) {
+        double nm = run / NM_FT, x = final_speed(c, nm);
+        if (nm > 15.0)
+            x = before_limit(c, x, run - 15.0 * NM_FT);
+        k = fmin(k, x);
+        if (f->tan_gp > 0.06 && !joins) { /* steep: where it meets that slope no faster than it can come down on it */
+            double meets = fmax((c->pub.alt_ft - base_of(s, c)) / f->tan_gp - aim_of(s, c), (size_t)f->leg < p->faf ? run - fms_ahead(c, p->faf) : 0.0);
+            k = fmin(k, before_limit(c, fmax(c->t->final_kt, 0.85 * c->t->descend_fpm / 60.0 / f->tan_gp / KT), fmax(run - meets - 0.3 * NM_FT, 0.0)));
+        }
+    }
+    if (c->hold_kt > 0.0 && (run < 0.0 || run > near_nm * NM_FT || kind == FSPD_FINAL)) {
+        switch (kind) {
+        case FSPD_LEAST: k = fmin(fmax(k, c->hold_kt), fmax(most, 0.0)); break;
+        case FSPD_MOST: k = fmin(k, c->hold_kt); break;
+        case FSPD_SLOWEST: k = fmin(k, c->t->downwind_kt); break;
+        case FSPD_FASTEST: k = sbx_type_max_kt(c->t, c->pub.alt_ft); break;
+        case FSPD_FINAL: k = c->t->final_kt; break;
+        default: k = c->hold_kt; break;
+        }
+    }
+    if (c->pub.bank > 10.0 || c->pub.bank < -10.0) /* not too slow in a turn */
+        k = fmax(k, c->t->final_kt);
+    return k;
+}
+
+void fms_speed_until(ac *c, double ft)
+{
+    if (c->fms.spd_nm > 0.0 && ft >= 0.0 && ft < c->fms.spd_nm * NM_FT) {
+        fms_told_speed(c);
+        c->hold_kt = 0.0;
+    }
+}
+
+/* On a heading, or on its way to a final. Without a plan, and with nothing of this told, it flies as it always did. */
+void fms_off_plan(sbx_sim *s, ac *c, want *w)
+{
+    fmsstate *f = &c->fms;
+    fms_abeam(c);
+    fms_adrift(s, c);
+    if (c->nav == NAV_HEADING || c->nav == NAV_DIRECT) {
+        w->vs = told_rate(c, w->vs);
+        if (c->plan != NULL || f->mach > 0.0 || (f->spd_kind != FSPD_EXACT && c->hold_kt > 0.0))
+            w->kt = fms_knots(s, c);
+        return;
+    }
+    if (c->nav != NAV_LEG && c->nav != NAV_PATH)
+        return;
+    if (c->leg != SBX_ST_FINAL && c->leg != SBX_ST_BASE)
+        w->vs = told_rate(c, w->vs);
+    if (f->spd_nm > 0.0 || f->spd_kind == FSPD_LEAST || f->spd_kind == FSPD_MOST) {
+        rwview rv;
+        double ft = c->leg == SBX_ST_FINAL && ground_rolling_view(s, c, &rv) == 0 ? fmax(rv.thr - rw_u(&rv, c->p), 0.0) : -1.0;
+        double own = ft >= 0.0 ? final_speed(c, ft / NM_FT) : c->t->downwind_kt;
+        if (c->hold_kt > 0.0 && f->spd_kind == FSPD_LEAST)
+            w->kt = fmax(w->kt, own);
+        else if (c->hold_kt > 0.0 && f->spd_kind == FSPD_MOST)
+            w->kt = fmin(w->kt, own);
+        fms_speed_until(c, ft);
+    }
+}
+
+void fms_passed(ac *c, size_t leg)
+{
+    fmsstate *f = &c->fms;
+    const fleg *l = &c->plan->v[leg];
+    if (f->spd_leg == (int)leg + 1) {
+        fms_told_speed(c);
+        c->hold_kt = 0.0;
+    }
+    if (fms_climbing(l))
+        f->limit = 0.0;
+    else if ((l->d.spd == SBX_SPD_MOST || l->d.spd == SBX_SPD_AT) && l->d.kt > 0)
+        f->limit = l->d.kt;
+    else if (l->d.spd == SBX_SPD_LEAST)
+        f->limit = 0.0;
+}

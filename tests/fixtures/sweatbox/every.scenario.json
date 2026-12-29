@@ -69,6 +69,7 @@
       "callsign": "EIN4",
       "type": "C172",
       "at": {"position": [10.1, 20.1], "altitude": 1000, "speed": 95, "heading": 275}
-    }
+    },
+    {"callsign": "EIN5", "type": "A320", "at": {"fix": "LUMIX", "distance": 5, "altitude": 9000, "speed": 250}}
   ]
 }

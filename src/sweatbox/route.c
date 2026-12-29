@@ -34,11 +34,19 @@
 #define FAR_OFF 500.0         /* further than that is no apron: */
 #define FAR_OFF_COST 30.0
 #define ROUND_COST 1500.0     /* begins with turning round */
+#define WIDE_COST 30.0        /* a foot by which that turn is wider than a taxiway */
 #define SKIP_COST 1000.0      /* it is on a later step already, and leaves out those before it */
 #define NAME_COST 250.0       /* another taxiway, when it chooses itself */
 #define ALONG_COST 5.0        /* a foot along a runway, the same */
 #define RUNWAY_COST 3000.0    /* onto or over a runway, the same */
 #define FRONT_COST 1500.0     /* out of or into a stand through what is in front of it */
+/* Into a stand with a heading: */
+#define ASIDE_COST 2.0        /* a foot beside the line that leads into it, for one along that line */
+#define NOT_LED_COST 4000.0   /* from a place where that line does not begin */
+#define NOSE_COST 7000.0      /* from in front of it: it has to turn round there */
+#define OTHERS_COST 3000.0    /* over another stand */
+#define STRAIGHT_ON 300.0     /* so far it goes on beyond the end of a taxiway, or where that turns away */
+#define GRASS_COST 20000.0    /* off a runway straight to a stand, where taxiways lead there too */
 #define FULL_COST 3.0         /* a foot of the departure runway that is not used */
 #define BEYOND 6000.0         /* it looks so much further than the first place where the next taxiway begins */
 
@@ -277,6 +285,9 @@ typedef struct {
     double off;               /* how far that is */
     double cost;              /* of getting from or to it, without the foot itself */
     uint32_t a;               /* between this point and the next */
+    double turn[2];           /* a stand: what turning into it costs, coming FORTH and BACK */
+    int led;                  /* a stand: the line that leads into it begins there, or straight ahead of there: */
+    xy lead;                  /* where that is */
 } foot;
 
 #define FEET_MAX 48u
@@ -609,10 +620,12 @@ static void look_for_goal(search *s, unsigned k, uint32_t i)
         double left, cost;
         if (dir == FORTH ? t->a + 1u != p : t->a != p)
             continue;
+        if (s->rolling && g->surf[t->a] == s->rv.surf && rw_u(&s->rv, t->q) < s->umin + s->need)
+            continue; /* no room to slow down for the turn */
         left = sbx_xy_dist(t->q, g->p[p]);
         if (x->how == SEED && sbx_xy_dist(s->seed[x->from].q, g->p[p]) < left)
             continue; /* it begins beyond it */
-        cost = x->d - left + t->cost;
+        cost = x->d - left + t->cost + t->turn[dir];
         if (s->l[k].any && cost < s->best) { /* it does not get as far as p, nor onto a runway between */
             int rw = enters_from(s, t->q, p, 0);
             cost -= rw >= 0 ? RUNWAY_COST : 0.0;
@@ -753,6 +766,7 @@ static unsigned feet_around(const net *g, xy p, double stand, foot *out, unsigne
         foot *f = &out[n];
         if (k + 1u >= g->first[g->surf[k] + 1])
             continue;
+        memset(f, 0, sizeof *f);
         f->off = seg_dist(p, g->p[k], g->p[k + 1u], &t);
         if (f->off > near)
             continue;
@@ -769,6 +783,125 @@ static unsigned feet_around(const net *g, xy p, double stand, foot *out, unsigne
     return n;
 }
 
+/* Where to leave the piece from point k on for a stand with a heading. An aircraft gets into it along the line that comes
+ * from behind it, so that is where this line crosses the piece. A taxiway that ends or turns away before the line: straight
+ * on from there. Else the place that is nearest to the line and to the stand. off: as far as that is, more or less. */
+static void stand_foot(const net *g, xy p, double h, uint32_t k, foot *f)
+{
+    xy a = g->p[k], b = g->p[k + 1u], n = xy_dir(h);
+    int s = g->surf[k], i, dir;
+    double len = sbx_xy_dist(a, b), course = xy_bearing(a, b);
+    double back[2], side[2], try[4], best = FAR;
+    back[0] = -((a.x - p.x) * n.x + (a.y - p.y) * n.y); /* behind the stand */
+    back[1] = -((b.x - p.x) * n.x + (b.y - p.y) * n.y);
+    side[0] = (a.x - p.x) * n.y - (a.y - p.y) * n.x; /* beside the line */
+    side[1] = (b.x - p.x) * n.y - (b.y - p.y) * n.x;
+    memset(f, 0, sizeof *f);
+    f->a = k;
+    try[0] = side[0] * side[1] < 0.0 ? side[0] / (side[0] - side[1]) : 0.0; /* on the line */
+    try[1] = 0.0;
+    try[2] = 1.0;
+    try[3] = back[0] * back[1] < 0.0 ? back[0] / (back[0] - back[1]) : 0.0; /* right beside the stand */
+    for (i = 0; i < 4 && !(i > 0 && f->led); i++) {
+        double u = back[0] + try[i] * (back[1] - back[0]), w = fabs(side[0] + try[i] * (side[1] - side[0]));
+        if (fabs(u) + ASIDE_COST * w < best) {
+            best = fabs(u) + ASIDE_COST * w;
+            f->off = fabs(u) + w;
+            f->q.x = a.x + try[i] * (b.x - a.x);
+            f->q.y = a.y + try[i] * (b.y - a.y);
+            f->led = u > 0.0 && w < 3.0;
+            f->lead = f->led ? xy_go(p, h, -u) : f->q;
+        }
+    }
+    for (dir = 0; dir < 2; dir++)
+        f->turn[dir] = turn_cost(sbx_angle(dir == FORTH ? course : course + 180.0, h));
+    if (!f->led && len > 1.0 && fabs(side[0] - side[1]) > 0.05 * len) {
+        double at = side[0] / (side[0] - side[1]), u = back[0] + at * (back[1] - back[0]), on = at > 1.0 ? (at - 1.0) * len : -at * len;
+        int last = at > 1.0 ? k + 2u == g->first[s + 1] || fabs(sbx_angle(g->dir[k], g->dir[k + 1u])) > 30.0
+                            : k == g->first[s] || fabs(sbx_angle(g->dir[k - 1u], g->dir[k])) > 30.0;
+        if (last && u > 0.0 && on > 0.0 && on < STRAIGHT_ON && u + on < best) {
+            f->led = 1;
+            f->off = u + on;
+            f->q = at > 1.0 ? b : a;
+            f->lead = xy_go(p, h, -u);
+            f->turn[at > 1.0 ? BACK : FORTH] = turn_cost(180.0) + ROUND_COST;
+        }
+    }
+}
+
+/* Other stands that it would pass over from a to stand p. What is closer to it than an aircraft is wide is the same place
+ * with another name. */
+static unsigned stands_between(const net *g, xy a, xy p, long *work)
+{
+    net_iter it;
+    uint32_t k;
+    unsigned n = 0;
+    net_look(&it, a, p, OVER_STAND_FT, 1u << SBX_PARKING, work);
+    while (net_next(g, &it, &k))
+        n += sbx_xy_dist(g->p[k], p) > SAME_STAND_FT && seg_dist(g->p[k], a, p, NULL) < OVER_STAND_FT;
+    return n;
+}
+
+/* The places where the way to a stand with a heading may leave the taxiways: one on each piece that is not much further
+ * from it than the best one. head: only pieces of this taxiway or runway, or -1. The cheapest ones, when they are many. */
+static unsigned stand_feet(const net *g, xy p, double h, int head, foot *out, unsigned n, long *work)
+{
+    net_iter it;
+    uint32_t k;
+    double led = 4000.0, near = 4000.0, front = 4000.0; /* the best one with that line, of the others, in front of the nose */
+    unsigned first = n, most = head >= 0 ? n + FEET_MAX / 2u : FEET_MAX, i;
+    int round;
+    for (round = 0; round < 2; round++) {
+        double reach = round == 0 ? 4000.0 : near + 300.0;
+        if (round == 1 && near >= 4000.0)
+            break;
+        if (head >= 0)
+            net_look_at(g, &it, head, p, p, reach, work);
+        else
+            net_look(&it, p, p, reach, 1u << SBX_TAXIWAY, work);
+        while (net_next(g, &it, &k)) {
+            foot f;
+            int ahead;
+            if (k + 1u >= g->first[g->surf[k] + 1])
+                continue;
+            (void)spent(work, 4u);
+            stand_foot(g, p, h, k, &f);
+            ahead = f.off > 40.0 && fabs(sbx_angle(h, xy_bearing(p, f.q))) < 75.0;
+            if (round == 0) { /* how far the best one is */
+                if (f.led && f.off < led) {
+                    led = f.off;
+                    net_closer(&it, p, led);
+                } else if (!f.led && !ahead)
+                    near = fmin(near, f.off);
+                else if (!f.led)
+                    front = fmin(front, f.off);
+                continue;
+            }
+            if (f.off > near + 300.0)
+                continue;
+            f.cost = off_cost(f.off) + OTHERS_COST * stands_between(g, f.lead, p, work);
+            if (!f.led)
+                f.cost += ahead ? NOSE_COST : NOT_LED_COST;
+            if (crossed(g, p, f.q, work) >= 0)
+                f.cost += RUNWAY_COST;
+            if (n < most) {
+                out[n++] = f;
+                continue;
+            }
+            for (i = first; i + 1u < n; i++) /* the dearest one goes */
+                if (out[i].cost > out[n - 1u].cost) {
+                    foot t = out[i];
+                    out[i] = out[n - 1u];
+                    out[n - 1u] = t;
+                }
+            if (f.cost < out[n - 1u].cost)
+                out[n - 1u] = f;
+        }
+        near = led < 4000.0 ? led : near < 4000.0 ? near : front;
+    }
+    return n;
+}
+
 /* Where a leg begins. */
 typedef struct {
     xy p;
@@ -776,6 +909,7 @@ typedef struct {
     int surf;                 /* on, or -1 */
     int know_h;               /* it comes that way, and would have to turn round */
     double stand;             /* the heading of the stand it is on, if it is a large aircraft: else -1 */
+    double round;             /* what it costs to turn round where it is: a large aircraft cannot do that on a taxiway */
 } begin;
 
 static void plant(search *s, layer *l, const foot *f, const begin *b)
@@ -789,7 +923,7 @@ static void plant(search *s, layer *l, const foot *f, const begin *b)
         if (s->rolling && g->surf[p] == s->rv.surf && rw_u(&s->rv, g->p[p]) < s->umin - 1.0)
             continue;
         if (b->know_h && ft > 1.0 && fabs(sbx_angle(b->h, h)) > 100.0)
-            extra += ROUND_COST;
+            extra += b->round;
         if (l->any) {
             int rw = enters_from(s, f->q, p, 0);
             extra += rw >= 0 && g->rw[rw].surf != s->on_rw ? RUNWAY_COST : 0.0;
@@ -994,13 +1128,13 @@ static int trace(planner *q, search *s, const begin *b)
             const layer *l = &s->l[v[i].layer];
             int rw = own_choice(l) ? enters(s, z, a) : -1;
             ft = g->head[g->surf[z]] == g->head[f] ? ft + sbx_xy_dist(g->p[z], g->p[a]) : 0.0;
-            if (l->any && ft > 60.0)
+            if (l->any && ft > 60.0 && f != q->r->rw_surf) /* the runway it has landed on needs no name */
                 show(q->out, g->apt->s[f].name);
             if (rw >= 0 && g->rw[rw].surf != s->dep && g->rw[rw].surf != s->on_rw && hold_short(q, rw) != 0)
                 goto out;
         } else if (own_choice(&s->l[v[i].layer])) {
             int rw = enters_from(s, s->seed[seed].q, a, 0);
-            if (s->l[v[i].layer].any && sbx_xy_dist(s->seed[seed].q, g->p[a]) > 60.0)
+            if (s->l[v[i].layer].any && sbx_xy_dist(s->seed[seed].q, g->p[a]) > 60.0 && f != q->r->rw_surf)
                 show(q->out, g->apt->s[f].name);
             if (rw >= 0 && g->rw[rw].surf != s->dep && g->rw[rw].surf != s->on_rw && hold_short(q, rw) != 0)
                 goto out;
@@ -1041,6 +1175,8 @@ static int trace(planner *q, search *s, const begin *b)
     if (s->end_goal >= 0) {
         const foot *t = &s->goal[s->end_goal];
         corner_add(out, t->q, g->surf[t->a]);
+        q->out->led = t->led;
+        q->out->lead = t->lead;
         if (own_choice(&s->l[s->end_layer]) && out->n >= 2) {
             int rw = n > 0 ? enters_from(s, t->q, v[0].p, 1) : -1;
             if (s->l[s->end_layer].any && sbx_xy_dist(out->v[out->n - 2].p, t->q) > 60.0)
@@ -1053,6 +1189,25 @@ static int trace(planner *q, search *s, const begin *b)
 out:
     free(v);
     return rc;
+}
+
+/* From a runway straight over the grass to a stand: only where no taxiway leads there, and not at all while it rolls. */
+static void over_grass(search *s)
+{
+    const net *g = s->g;
+    unsigned i, n = 0, taxiways = 0;
+    for (i = 0; i < s->ngoal; i++)
+        taxiways += g->apt->s[g->surf[s->goal[i].a]].kind == SBX_TAXIWAY;
+    for (i = 0; i < s->ngoal; i++) {
+        foot f = s->goal[i];
+        if (taxiways > 0 && g->apt->s[g->surf[f.a]].kind == SBX_RUNWAY) {
+            if (s->rolling)
+                continue;
+            f.cost += GRASS_COST;
+        }
+        s->goal[n++] = f;
+    }
+    s->ngoal = n;
 }
 
 /* LINK5, EXIT2: what an airport made from X-Plane's data calls a taxiway that has no name (aptconv.c). */
@@ -1162,15 +1317,18 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
     if (tail) {
         xy at = end->kind == SBX_PARKING ? g->p[g->first[end->surf]] : end->at;
         double stand = end->kind == SBX_PARKING && g->apt->s[end->surf].have_heading ? sbx_norm360(g->apt->s[end->surf].heading) : -1.0;
-        if (nh > 0) {
+        if (nh > 0 && stand >= 0.0)
+            s.ngoal = stand_feet(g, at, stand, heads[nh - 1u], s.goal, 0, q->work);
+        if (nh > 0 && s.ngoal == 0) {
             s.goal[0] = nearest_foot(g, heads[nh - 1u], -1, at, q->work);
             s.goal[0].cost = off_cost(s.goal[0].off);
-            if (stand >= 0.0 && s.goal[0].off > 40.0 && fabs(sbx_angle(stand, xy_bearing(at, s.goal[0].q))) < 75.0)
-                s.goal[0].cost += FRONT_COST;
             s.ngoal = 1;
         }
         if (auto_ok)
-            s.ngoal = feet_around(g, at, stand, s.goal, s.ngoal, q->work);
+            s.ngoal = stand >= 0.0 ? stand_feet(g, at, stand, -1, s.goal, s.ngoal, q->work)
+                                   : feet_around(g, at, stand, s.goal, s.ngoal, q->work);
+        if (end->kind == SBX_PARKING)
+            over_grass(&s);
         for (k = 0; k < s.ngoal; k++)
             s.longest = fmax(s.longest, sbx_xy_dist(g->p[s.goal[k].a], g->p[s.goal[k].a + 1u]));
     }
@@ -1316,7 +1474,8 @@ void route_free(taxiroute *o)
     memset(o, 0, sizeof *o);
 }
 
-int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *work, text_lang lang, char *err, size_t cap)
+/* round: what it costs to begin with turning round. */
+static int find_with(const net *g, const wayreq *r, rwords *w, double round, taxiroute *o, long *work, text_lang lang, char *err, size_t cap)
 {
     const sbx_type *t = sbx_type_like(r->type, 'J', 'L');
     const rstep *last = &w->st[w->n - 1];
@@ -1337,6 +1496,7 @@ int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *wor
     b.h = r->from.h;
     b.surf = r->surf;
     b.know_h = r->surf >= 0 && !r->parked && !r->any_heading;
+    b.round = round;
     b.stand = r->parked && !r->any_heading && (t->engine == 'J' || t->engine == 'T') && t->weight != 'S' && on_stand(g, b.p) ? r->from.h : -1.0;
     while (at < w->n && *work >= 0 && o->c.err == 0) {
         unsigned n = 0;
@@ -1424,4 +1584,35 @@ int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *wor
             corner_add(&o->c, g->p[g->first[last->surf]], -1);
     }
     return 0;
+}
+
+/* Does it soon lead onto a runway that is not where it goes? */
+static int over_runway(const net *g, const taxiroute *o, int to, long *work)
+{
+    double ft = 0.0;
+    size_t i;
+    for (i = 0; i + 1u < o->c.n && ft < 3000.0; i++) {
+        int at = pavement_at(g, o->c.v[i + 1u].p, work), over = crossed(g, o->c.v[i].p, o->c.v[i + 1u].p, work);
+        if ((at >= 0 && g->rw[at].surf != to) || (over >= 0 && g->rw[over].surf != to))
+            return 1;
+        ft += sbx_xy_dist(o->c.v[i].p, o->c.v[i + 1u].p);
+    }
+    return 0;
+}
+
+/* What turns in a wide circle has to go over the grass for it: rather a long way round. But not round over a runway, which
+ * nobody has cleared it for: then it turns round where it is as if it were a small one. */
+int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *work, text_lang lang, char *err, size_t cap)
+{
+    const rstep *last = &w->st[w->n - 1];
+    double wide = WIDE_COST * fmax(0.0, 2.0 * turn_radius_ft(sbx_type_like(r->type, 'J', 'L')) - 75.0);
+    rwords was = *w;
+    long before = *work;
+    int rc = find_with(g, r, w, ROUND_COST + wide, o, work, lang, err, cap);
+    if (rc != 0 || wide <= 0.0 || o->c.err != 0 || *work < 2 * (before - *work) ||
+        !over_runway(g, o, last->kind == SBX_RUNWAY ? last->surf : -1, work))
+        return rc;
+    route_free(o);
+    *w = was;
+    return find_with(g, r, w, ROUND_COST, o, work, lang, err, cap);
 }

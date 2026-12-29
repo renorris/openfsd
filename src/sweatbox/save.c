@@ -7,6 +7,10 @@
  *   airport bytes=N      N bytes in openfsd's airport format, then a line end
  *   state ...
  *   wait ...             a scenario's aircraft still to come
+ *   wait.fix ...         the same, at a fix: servers from before there were flight plans go without it
+ *   place ...            a point of flight plans; they are counted from 1
+ *   leg ...              a leg of flight plans, with the numbers of its points; they are counted from 1 too
+ *   plan ...             a flight plan: which legs, "1-14,30"; and so are they
  *   aircraft ...         in order of their ids
  *   later ...            a command that waits for its time
  *   end
@@ -19,7 +23,11 @@
  *
  * One function per struct names its fields for both directions, so that what
  * is written is what is read. The way of a taxiing aircraft is saved as what it
- * was made from (wayreq) and made again.
+ * was made from (wayreq) and made again. A flight plan is saved in full, and so
+ * is the path of the leg that is flown: no navigation data is needed to go on.
+ * What several of them have in common, as aircraft for one airport do, is there once.
+ * A version that does not know flight plans reads such an aircraft as one that
+ * keeps its heading.
  *
  * What is read comes from a file: every value has its limits, every index is
  * checked, and nothing of the session there changes before all of it is good. */
@@ -28,7 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "sweatbox/internal.h"
+#include "sweatbox/fms.h"
 #include "text/sweatbox.h"
 
 #define SAVE_HEAD "openfsd sweatbox session "
@@ -131,6 +139,35 @@ static void f_dbl(io *f, const char *key, double *v, double min, double max)
     }
 }
 
+/* A float; `none` is the value that is not written. */
+static void f_flt(io *f, const char *key, float *v, double min, double max, float none)
+{
+    uint32_t bits;
+    if (f->out != NULL) {
+        memcpy(&bits, v, sizeof bits);
+        if (*v < none || *v > none) {
+            put_key(f, key);
+            put_hex(f->out, bits, 8);
+        }
+    } else {
+        slice s = field(f, key);
+        uint64_t u = 0;
+        *v = none;
+        if (s.n == 0)
+            return;
+        if (slice_to_u64(s, 16, &u) != 0 || u > UINT32_MAX) {
+            wrong(f, key);
+            return;
+        }
+        bits = (uint32_t)u;
+        memcpy(v, &bits, sizeof bits);
+        if (!((double)*v >= min && (double)*v <= max)) {
+            wrong(f, key);
+            *v = none;
+        }
+    }
+}
+
 static void f_i64(io *f, const char *key, int64_t *v, int64_t min, int64_t max)
 {
     if (f->out != NULL) {
@@ -167,6 +204,13 @@ static void f_uns(io *f, const char *key, unsigned *v, unsigned max)
     int64_t w = *v;
     f_i64(f, key, &w, 0, max);
     *v = (unsigned)w;
+}
+
+static void f_u8(io *f, const char *key, unsigned char *v, int max)
+{
+    int w = *v;
+    f_int(f, key, &w, 0, max);
+    *v = (unsigned char)w;
 }
 
 static void f_chr(io *f, const char *key, char *v, const char *allowed)
@@ -263,7 +307,7 @@ static void f_pt(io *f, const char *lat, const char *lon, sbx_pt *p)
     f_dbl(f, lon, &p->lon, -360.0, 360.0);
 }
 
-static void rec_state(io *f, state *st, uint32_t *next_id)
+static void rec_state(io *f, state *st, uint32_t *next_id, char *nav, size_t nav_cap)
 {
     f_u32(f, "ms", &st->ms, MS_MAX);
     f_int(f, "open", &st->open, 0, 1);
@@ -272,9 +316,11 @@ static void rec_state(io *f, state *st, uint32_t *next_id)
     f_int(f, "autodel", &st->delete_parked, 0, 1);
     f_int(f, "spacing", &st->spacing, 0, 1);
     f_int(f, "reports", &st->reports, 0, 1);
+    f_int(f, "taxi.kt", &st->taxi_kt, 0, SBX_TAXI_KT_MAX);
     f_str(f, "airline", st->airline, sizeof st->airline);
     f_uns(f, "arrivals", &st->arrivals, UINT32_MAX);
     f_uns(f, "departures", &st->departures, UINT32_MAX);
+    f_str(f, "nav", nav, nav_cap);
 }
 
 static void rec_wait(io *f, waiting *w, sbx_acdef *d)
@@ -302,7 +348,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     f_dbl(f, "speed", &d->speed_kt, 0.0, 2000.0);
     f_dbl(f, "heading", &d->heading, -360.0, 720.0);
     f_int(f, "delay", &d->delay_s, 0, INT32_MAX);
-    f_int(f, "place", &d->at, SBX_AT_POSITION, SBX_AT_RADIAL);
+    f_int(f, "place", &d->at, SBX_AT_POSITION, SBX_AT_FIX);
     f_str(f, "name", d->at_name, sizeof d->at_name);
     f_dbl(f, "nm", &d->at_nm, 0.0, 10000.0);
     f_dbl(f, "bearing", &d->at_bearing, -360.0, 720.0);
@@ -415,6 +461,7 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_int(f, "stand", &c->at_park, -1, ns - 1);
     f_int(f, "lineup", &c->line_up, 0, 1);
     f_int(f, "nostop", &c->no_stop, 0, 1);
+    f_int(f, "taxi.kt", &c->taxi_kt, 0, SBX_TAXI_KT_MAX);
     f_u32(f, "pass", &c->pass[0], ID_MAX);
     f_u32(f, "pass2", &c->pass[1], ID_MAX);
     f_u32(f, "pass3", &c->pass[2], ID_MAX);
@@ -432,15 +479,29 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_dbl(f, "dep.hdg", &c->dep_hdg, -1.0, 720.0);
     f_dbl(f, "dep.alt", &c->dep_alt, -5000.0, 100000.0);
     f_int(f, "exit", &c->exit_side, SBX_TURNOFF_NONE, SBX_TURNOFF_RIGHT);
+    c->exit_to++; /* 0, or not there: none */
+    f_int(f, "exit.at", &c->exit_to, 0, ns);
+    c->exit_to--;
     f_int(f, "lahso", &c->lahso, -1, ns - 1);
     f_int(f, "waits", &c->waiting_go, 0, 1);
     f_dbl(f, "stopgo", &c->sg_s, -1.0, 1e6);
     f_int(f, "abort", &c->abort, 0, 1);
     f_str(f, "then", c->pend, sizeof c->pend);
 
-    f_int(f, "nav", &c->nav, NAV_HEADING, NAV_LIFT);
-    f_dbl(f, "want", &c->want, -720.0, 720.0);
+    {
+        int plan = c->nav == NAV_FMS, nav = plan ? NAV_HEADING : c->nav;
+        double to = plan ? p->hdg : c->want;
+        f_int(f, "nav", &nav, NAV_HEADING, NAV_LIFT);
+        f_dbl(f, "want", &to, -720.0, 720.0);
+        f_int(f, "fms", &plan, 0, 1);
+        if (plan)
+            f_dbl(f, "fms.want", &c->want, -720.0, 720.0);
+        else
+            c->want = to;
+        c->nav = plan ? NAV_FMS : nav;
+    }
     f_int(f, "want.dir", &c->want_dir, -1, 1);
+    f_int(f, "want.told", &c->told_hdg, 0, 1);
     f_dbl(f, "want.alt", &c->hold_alt, -5000.0, 100000.0);
     f_dbl(f, "want.kt", &c->hold_kt, 0.0, 1000.0);
     f_dbl(f, "aim.x", &c->aim.x, -FAR_OUT, FAR_OUT);
@@ -478,11 +539,346 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_uns(f, "way.holds", way_holds, SBX_MAX_HOLDS + 1u);
 }
 
+/* ---- flight plans ---------------------------------------------------------------------- */
+
+#define PLACES_MAX 100000u
+#define LEGS_MAX 60000u
+
+/* A leg as it is saved: with the numbers of its points, 0 none. */
+typedef struct {
+    sbx_nav_leg d;
+    uint32_t fix, rec, center;
+    float crs_true;
+    unsigned char sec, gap, put, told_alt, told_spd;
+    char via[8];
+} legrec;
+
+/* Records that are written once and then named by their number, from 1. */
+typedef struct {
+    buf text;              /* all of them, as they are saved */
+    size_t *from;          /* where each begins, and the end of the last one */
+    size_t n, cap;
+    uint32_t *slot;        /* where a text would be by its hash, and behind that: its number, 0 free */
+    size_t slots;          /* a power of 2, at least twice n */
+    int bad;               /* there was no memory */
+} numbers;
+
+typedef struct {
+    fplan **v;             /* borrowed */
+    size_t n, cap;
+} plans;
+
+/* Room for n things of that size: 0 or -1. */
+static int room(void **v, size_t *cap, size_t n, size_t size)
+{
+    size_t more = *cap == 0 ? 64u : *cap;
+    void *w;
+    while (more < n)
+        more *= 2u;
+    if (more == *cap)
+        return 0;
+    w = realloc(*v, more * size);
+    if (w == NULL)
+        return -1;
+    *v = w;
+    *cap = more;
+    return 0;
+}
+
+static void numbers_init(numbers *q)
+{
+    memset(q, 0, sizeof *q);
+    buf_init(&q->text, 64u * SBX_FILE_MAX);
+}
+
+static void numbers_free(numbers *q)
+{
+    buf_free(&q->text);
+    free(q->from);
+    free(q->slot);
+}
+
+/* The slot of that text, or the free one it would have. */
+static size_t slot_of(const numbers *q, const char *p, size_t len)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+    for (i = 0; i < len; i++)
+        h = (h ^ (unsigned char)p[i]) * 16777619u;
+    for (i = (h ^ h >> 15) & (q->slots - 1u);; i = (i + 1u) & (q->slots - 1u)) {
+        uint32_t k = q->slot[i];
+        if (k == 0 || (q->from[k] - q->from[k - 1u] == len && memcmp(q->text.p + q->from[k - 1u], p, len) == 0))
+            return i;
+    }
+}
+
+/* What was put behind the others is one more, unless there is the same already: its number. */
+static uint32_t number(numbers *q)
+{
+    size_t begin = q->n > 0 ? q->from[q->n] : 0, i;
+    if (q->bad || q->text.err || room((void **)&q->from, &q->cap, q->n + 2u, sizeof *q->from) != 0) {
+        q->bad = 1;
+        return 0;
+    }
+    q->from[q->n] = begin;
+    if (q->slots < 2u * (q->n + 1u)) {
+        size_t slots = q->slots == 0 ? 256u : 2u * q->slots;
+        uint32_t *v = calloc(slots, sizeof *v);
+        if (v == NULL) {
+            q->bad = 1;
+            return 0;
+        }
+        free(q->slot);
+        q->slot = v;
+        q->slots = slots;
+        for (i = 0; i < q->n; i++)
+            v[slot_of(q, q->text.p + q->from[i], q->from[i + 1u] - q->from[i])] = (uint32_t)i + 1u;
+    }
+    i = slot_of(q, q->text.p + begin, q->text.len - begin);
+    if (q->slot[i] != 0) {
+        q->text.len = begin;
+        return q->slot[i];
+    }
+    q->from[++q->n] = q->text.len;
+    q->slot[i] = (uint32_t)q->n;
+    return (uint32_t)q->n;
+}
+
+static void rec_place(io *f, sbx_nav_pt *p)
+{
+    f_u8(f, "kind", &p->kind, SBX_NV_KINDS - 1);
+    f_str(f, "id", p->id, sizeof p->id);
+    f_str(f, "region", p->region, sizeof p->region);
+    f_str(f, "apt", p->apt, sizeof p->apt);
+    f_str(f, "name", p->name, sizeof p->name);
+    f_pt(f, "lat", "lon", &p->pos);
+    f_u8(f, "dme", &p->has_dme, 1);
+    f_u8(f, "gs", &p->has_gs, 1);
+    f_u32(f, "khz", &p->khz, 10000000u);
+    f_flt(f, "var", &p->var, -360.0, 360.0, 0.0f);
+    f_flt(f, "course", &p->course, -1.0, 360.0, 0.0f);
+    f_flt(f, "slope", &p->gs, 0.0, 30.0, 0.0f);
+    f_flt(f, "elev", &p->elev_ft, -5000.0, 100000.0, 0.0f);
+    f_flt(f, "length", &p->length_ft, 0.0, 100000.0, 0.0f);
+    f_flt(f, "tch", &p->tch_ft, 0.0, 1000.0, 0.0f);
+    f_int(f, "ta", &p->trans_alt, 0, 100000);
+    f_int(f, "tl", &p->trans_level, 0, 100000);
+    if (f->out == NULL && p->kind == 0)
+        wrong(f, "kind");
+}
+
+/* The numbers of a plan's legs, as "1-14,30": n of them, at most FMS_LEGS_MAX, none above most. */
+static void f_legs(io *f, uint32_t *v, size_t *n, size_t most)
+{
+    size_t i, k;
+    slice s;
+    int more;
+    if (f->out != NULL) {
+        put_key(f, "legs");
+        for (i = 0; i < *n; i = k) {
+            for (k = i + 1u; k < *n && v[k] == v[k - 1u] + 1u; k++)
+                ;
+            if (i > 0)
+                buf_putc(f->out, ',');
+            buf_put_u64(f->out, v[i]);
+            if (k > i + 1u) {
+                buf_putc(f->out, '-');
+                buf_put_u64(f->out, v[k - 1u]);
+            }
+        }
+        return;
+    }
+    s = field(f, "legs");
+    *n = 0;
+    do {
+        uint64_t a = 0, b = 0;
+        slice one;
+        for (i = 0; i < s.n && s.p[i] != ','; i++)
+            ;
+        one = slice_make(s.p, i);
+        more = i < s.n;
+        s = slice_drop(s, i + 1u);
+        for (k = 0; k < one.n && one.p[k] != '-'; k++)
+            ;
+        if (slice_to_u64(slice_make(one.p, k), 10, &a) != 0 || slice_to_u64(k < one.n ? slice_drop(one, k + 1u) : one, 10, &b) != 0 || a == 0 ||
+            b < a || b > most || b - a >= FMS_LEGS_MAX - *n)
+            wrong(f, "legs");
+        for (; f->bad == NULL && a <= b; a++)
+            v[(*n)++] = (uint32_t)a;
+    } while (f->bad == NULL && more);
+}
+
+static void rec_plan(io *f, fplan *p, uint32_t *rwy, uint32_t *there, size_t places)
+{
+    f_str(f, "dep", p->dep, sizeof p->dep);
+    f_str(f, "arr", p->arr, sizeof p->arr);
+    f_str(f, "sid", p->sid, sizeof p->sid);
+    f_str(f, "sid.trans", p->sid_trans, sizeof p->sid_trans);
+    f_str(f, "star", p->star, sizeof p->star);
+    f_str(f, "star.trans", p->star_trans, sizeof p->star_trans);
+    f_str(f, "app", p->app, sizeof p->app);
+    f_str(f, "app.trans", p->app_trans, sizeof p->app_trans);
+    f_chr(f, "app.type", &p->app_type, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+    f_str(f, "from", p->rwy_dep, sizeof p->rwy_dep);
+    f_str(f, "to", p->rwy_arr, sizeof p->rwy_arr);
+    f_flt(f, "var", &p->var, -360.0, 360.0, 0.0f);
+    f_u32(f, "rwy", rwy, (uint32_t)places);
+    f_u32(f, "there", there, (uint32_t)places);
+}
+
+/* What is worked out from the legs (fplan_finish) is not in it. */
+static void rec_leg(io *f, legrec *l, size_t places)
+{
+    sbx_nav_leg *d = &l->d;
+    uint32_t flags = d->flags;
+    char turn = (char)d->turn;
+    f_u8(f, "term", &d->term, SBX_PT_COUNT - 1);
+    f_u8(f, "sec", &l->sec, FSEC_COUNT - 1);
+    f_str(f, "via", l->via, sizeof l->via);
+    f_u32(f, "fix", &l->fix, (uint32_t)places);
+    f_u32(f, "rec", &l->rec, (uint32_t)places);
+    f_u32(f, "center", &l->center, (uint32_t)places);
+    f_chr(f, "turn", &turn, "LR");
+    f_u32(f, "flags", &flags, 2u * SBX_NL_STEP - 1u);
+    f_flt(f, "theta", &d->theta, -1.0, 360.0, -1.0f);
+    f_flt(f, "rho", &d->rho, -1.0, 10000.0, -1.0f);
+    f_flt(f, "course", &d->course, -1.0, 360.0, -1.0f);
+    f_flt(f, "true", &l->crs_true, -1.0, 360.0, -1.0f);
+    f_flt(f, "dist", &d->dist, -1.0, 10000.0, -1.0f);
+    f_flt(f, "radius", &d->radius, 0.0, 10000.0, 0.0f);
+    f_flt(f, "slope", &d->vangle, -30.0, 30.0, 0.0f);
+    f_flt(f, "rnp", &d->rnp, 0.0, 100.0, 0.0f);
+    f_u8(f, "alt", &d->alt, SBX_ALT_GLIDE);
+    f_int(f, "alt1", &d->alt1, -5000, 100000);
+    f_int(f, "alt2", &d->alt2, -5000, 100000);
+    f_u8(f, "put", &l->put, FPUT_ALL);
+    f_u8(f, "alt.told", &l->told_alt, 1);
+    f_u8(f, "spd", &d->spd, SBX_SPD_LEAST);
+    f_int(f, "kt", &d->kt, 0, 2000);
+    f_u8(f, "spd.told", &l->told_spd, 1);
+    f_u8(f, "gap", &l->gap, FGAP_TOLD);
+    if (f->out != NULL)
+        return;
+    if (d->term == 0)
+        wrong(f, "term");
+    d->turn = (unsigned char)turn;
+    d->flags = (uint16_t)flags;
+}
+
+/* A piece of the path: "lat,lon,course,length,radius,direction". */
+static void f_seg(io *f, const char *key, fseg *g)
+{
+    double *v[5];
+    size_t i;
+    v[0] = &g->p.lat, v[1] = &g->p.lon, v[2] = &g->h, v[3] = &g->len, v[4] = &g->r;
+    if (f->out != NULL) {
+        put_key(f, key);
+        for (i = 0; i < 5; i++) {
+            uint64_t bits;
+            memcpy(&bits, v[i], sizeof bits);
+            put_hex(f->out, bits, 16);
+            buf_putc(f->out, ',');
+        }
+        buf_putc(f->out, g->dir > 0 ? 'R' : g->dir < 0 ? 'L' : '0');
+    } else {
+        static const double most[5] = {90.0, 360.0, 720.0, 4.0 * FAR_OUT, 4.0 * FAR_OUT};
+        slice s = field(f, key);
+        if (s.n != 5u * 17u + 1u) {
+            wrong(f, key);
+            return;
+        }
+        for (i = 0; i < 5; i++) {
+            uint64_t bits = 0;
+            if (slice_to_u64(slice_make(s.p + 17u * i, 16), 16, &bits) != 0 || s.p[17u * i + 16u] != ',')
+                wrong(f, key);
+            memcpy(v[i], &bits, sizeof bits);
+            if (!(*v[i] >= (i < 3 ? -most[i] : 0.0) && *v[i] <= most[i])) {
+                wrong(f, key);
+                *v[i] = 0.0;
+            }
+        }
+        g->dir = s.p[85] == 'R' ? 1 : s.p[85] == 'L' ? -1 : 0;
+        if ((g->dir != 0) != (g->r > 0.0))
+            wrong(f, key);
+    }
+}
+
+/* What it keeps while it flies one, or of what it was told without one. */
+static void rec_fms(io *f, ac *c, const net *g, fplan *const *q, size_t nq)
+{
+    static const char *const seg[FSEG_MAX] = {"fms.p0", "fms.p1", "fms.p2", "fms.p3", "fms.p4", "fms.p5", "fms.p6", "fms.p7", "fms.p8", "fms.p9"};
+    fmsstate *m = &c->fms;
+    uint32_t plan = 0;
+    int i, n;
+    for (i = 0; f->out != NULL && c->plan != NULL && (size_t)i < nq; i++)
+        if (q[i] == c->plan)
+            plan = (uint32_t)i + 1u;
+    f_u32(f, "fms.plan", &plan, (uint32_t)nq);
+    if (f->out == NULL && plan > 0)
+        c->plan = fplan_keep(q[plan - 1u]);
+    n = c->plan != NULL ? (int)c->plan->n : 0;
+    f_int(f, "fms.leg", &m->leg, 0, n);
+    f_int(f, "fms.how", &m->how, 0, FHOW_COUNT - 1);
+    f_dbl(f, "fms.crs", &m->crs, -360.0, 720.0);
+    f_int(f, "fms.pieces", &m->way.n, 0, FSEG_MAX);
+    for (i = 0; i < m->way.n; i++)
+        f_seg(f, seg[i], &m->way.v[i]);
+    f_int(f, "fms.ends", &m->way.end, 0, FEND_NEVER);
+    f_int(f, "fms.skip", &m->way.skip, 0, 1);
+    f_int(f, "fms.before", &m->way.before, 0, 1);
+    f_dbl(f, "fms.to.alt", &m->way.alt, -5000.0, 100000.0);
+    f_int(f, "fms.piece", &m->seg, 0, m->way.n > 0 ? m->way.n - 1 : 0);
+    f_dbl(f, "fms.s", &m->s, -FAR_OUT, 4.0 * FAR_OUT);
+    f_dbl(f, "fms.off.s", &m->off_s, 0.0, 1e9);
+    f_int(f, "fms.put", &m->put, 0, n);
+    f_int(f, "fms.put.n", &m->put_n, 0, m->put);
+    f_int(f, "fms.chosen", &m->chosen, 0, n);
+    f_int(f, "fms.join", &m->join, 0, 1);
+    f_dbl(f, "fms.waited", &m->wait_s, 0.0, 1e9);
+    f_int(f, "fms.loose", &m->loose, 0, 1);
+    f_int(f, "fms.hold", &m->hold_n, 0, 1000000);
+    f_int(f, "fms.hold.out", &m->hold_out, 0, 2);
+    f_u32(f, "fms.efc", &m->efc_ms, UINT32_MAX);
+    f_dbl(f, "fms.over", &m->over_ft, 0.0, 1e6);
+    f_dbl(f, "fms.offset", &m->offset_ft, -1e6, 1e6);
+    f_dbl(f, "fms.off.now", &m->off_now, -1e6, 1e6);
+    f_int(f, "fms.vnav", &m->vnav, 0, VNAV_GLIDE);
+    f_dbl(f, "fms.level", &m->level, -5000.0, 100000.0);
+    f_dbl(f, "fms.goal", &m->goal, -5000.0, 100000.0);
+    f_int(f, "fms.filed", &m->filed, 0, FFILED_DOWN);
+    f_int(f, "fms.alt.how", &m->alt_how, 0, FALT_SLOW);
+    f_dbl(f, "fms.rate", &m->rate, 0.0, 10000.0);
+    f_int(f, "fms.unable", &m->unable, 0, n);
+    f_int(f, "fms.spd", &m->spd_kind, 0, FSPD_COUNT - 1);
+    f_int(f, "fms.spd.leg", &m->spd_leg, 0, n);
+    f_dbl(f, "fms.spd.nm", &m->spd_nm, 0.0, 10000.0);
+    f_dbl(f, "fms.mach", &m->mach, 0.0, 5.0);
+    f_dbl(f, "fms.limit", &m->limit, 0.0, 2000.0);
+    f_int(f, "fms.no.limits", &m->no_limits, 0, 1);
+    f_int(f, "fms.cleared", &m->cleared, 0, 2);
+    f_int(f, "fms.told", &m->told, 0, FTOLD_ALL);
+    f_dbl(f, "fms.slope", &m->tan_gp, 0.0, 0.6);
+    f_int(f, "fms.circle", &m->circle, 0, (int)g->apt->ns);
+    f_int(f, "fms.circle.end", &m->circle_end, 0, 1);
+    f_int(f, "fms.around", &m->around, 0, 1);
+    if (f->out == NULL && ((c->nav == NAV_FMS && (c->plan == NULL || c->pub.on_ground)) || (m->join && c->plan == NULL)))
+        wrong(f, "fms");
+    if (f->out == NULL && m->circle > 0 && net_runway(g, m->circle - 1) == NULL)
+        wrong(f, "fms.circle");
+}
+
 static void rec_later(io *f, later *l)
 {
     f_u32(f, "at", &l->at_ms, UINT32_MAX);
     f_u32(f, "id", &l->id, ID_MAX);
     f_int(f, "first", &l->first, 0, 1);
+    f_int(f, "wait", &l->on.kind, WAIT_TIME, WAIT_COUNT - 1); /* what `at` waits for */
+    f_int(f, "report", &l->on.report, 0, 1);
+    f_dbl(f, "value", &l->on.value, 0.0, 100000.0);
+    f_str(f, "name", l->on.name, sizeof l->on.name);
+    f_pt(f, "lat", "lon", &l->on.pos);
+    f_int(f, "side", &l->on.side, -1, 1);
+    f_dbl(f, "near", &l->on.near_nm, 0.0, 100000.0);
 }
 
 /* ---- writing ------------------------------------------------------------------------- */
@@ -567,11 +963,102 @@ static int write_airport(const sbx_sim *s, buf *out, rewritten *r)
     return rc;
 }
 
+/* The number of that point, which is written if it was not before. 0: none. */
+static uint32_t write_place(numbers *q, const sbx_nav_pt *p)
+{
+    io f;
+    sbx_nav_pt t;
+    if (p->kind == 0)
+        return 0;
+    memset(&f, 0, sizeof f);
+    f.out = &q->text;
+    t = *p;
+    buf_puts(&q->text, "\nplace");
+    rec_place(&f, &t);
+    return number(q);
+}
+
+static uint32_t write_leg(numbers *q, numbers *at, const fleg *l)
+{
+    io f;
+    legrec r;
+    memset(&f, 0, sizeof f);
+    memset(&r, 0, sizeof r);
+    f.out = &q->text;
+    r.d = l->d;
+    r.fix = write_place(at, &l->fix);
+    r.rec = write_place(at, &l->rec);
+    r.center = write_place(at, &l->center);
+    r.crs_true = l->crs_true;
+    r.sec = l->sec;
+    r.gap = l->gap;
+    r.put = l->put;
+    r.told_alt = l->told_alt;
+    r.told_spd = l->told_spd;
+    memcpy(r.via, l->via, sizeof r.via);
+    buf_puts(&q->text, "\nleg");
+    rec_leg(&f, &r, UINT32_MAX);
+    return number(q);
+}
+
+/* The flight plans of all aircraft, before those, and which is which. 0 or -1. */
+static int write_plans(buf *out, const sbx_sim *s, plans *q)
+{
+    numbers at, legs;
+    buf text;
+    io f;
+    size_t i, k;
+    int rc = 0;
+    memset(q, 0, sizeof *q);
+    memset(&f, 0, sizeof f);
+    numbers_init(&at);
+    numbers_init(&legs);
+    buf_init(&text, 64u * SBX_FILE_MAX);
+    f.out = &text;
+    for (i = 0; rc == 0 && i < s->st.n; i++) {
+        fplan *p = s->st.a[i].plan;
+        fplan h;
+        uint32_t v[FMS_LEGS_MAX], rwy, there;
+        if (p == NULL || s->st.a[i].dead)
+            continue;
+        for (k = 0; k < q->n && q->v[k] != p; k++)
+            ;
+        if (k < q->n)
+            continue;
+        rc = room((void **)&q->v, &q->cap, q->n + 1u, sizeof *q->v);
+        if (rc != 0)
+            break;
+        q->v[q->n++] = p;
+        for (k = 0; k < p->n; k++)
+            v[k] = write_leg(&legs, &at, &p->v[k]);
+        k = p->n;
+        h = *p;
+        rwy = write_place(&at, &p->rwy);
+        there = write_place(&at, &p->there);
+        buf_puts(&text, "\nplan");
+        f_legs(&f, v, &k, UINT32_MAX);
+        rec_plan(&f, &h, &rwy, &there, UINT32_MAX);
+    }
+    if (at.bad || legs.bad || text.err || at.n > PLACES_MAX || legs.n > LEGS_MAX)
+        rc = -1;
+    if (rc == 0) {
+        buf_put_slice(out, buf_slice(&at.text));
+        buf_put_slice(out, buf_slice(&legs.text));
+        buf_put_slice(out, buf_slice(&text));
+    }
+    numbers_free(&at);
+    numbers_free(&legs);
+    buf_free(&text);
+    return rc;
+}
+
 int sbx_sim_save(const sbx_sim *s, buf *out)
 {
     io f;
     size_t i;
     rewritten n;
+    plans q;
+    int rc;
     if (!s->have_apt)
         return -1;
     memset(&f, 0, sizeof f);
@@ -584,13 +1071,16 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
     {
         state st = s->st;
         uint32_t next = s->next_id;
-        rec_state(&f, &st, &next);
+        char nav[sizeof s->nav_name];
+        copy_str(nav, sizeof nav, s->nav_name);
+        rec_state(&f, &st, &next, nav, sizeof nav);
     }
     for (i = 0; i < s->st.nw; i++) {
         waiting w = s->st.w[i];
-        buf_puts(out, "\nwait");
+        buf_puts(out, w.def->d.at == SBX_AT_FIX ? "\nwait.fix" : "\nwait");
         rec_wait(&f, &w, &w.def->d);
     }
+    rc = write_plans(out, s, &q);
     for (i = 0; i < s->st.n; i++) {
         ac c = s->st.a[i];
         char flies[8];
@@ -606,7 +1096,9 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         c.at_park = new_surf(&s->g, &n, c.at_park);
         c.rw_surf = new_surf(&s->g, &n, c.rw_surf);
         c.lahso = new_surf(&s->g, &n, c.lahso);
+        c.exit_to = new_surf(&s->g, &n, c.exit_to);
         c.spot = new_surf(&s->g, &n, c.spot);
+        c.fms.circle = c.fms.circle > 0 ? new_surf(&s->g, &n, c.fms.circle - 1) + 1 : 0;
         r.surf = new_surf(&s->g, &n, r.surf);
         r.rw_surf = new_surf(&s->g, &n, r.rw_surf);
         if (r.kind == W_EXIT)
@@ -615,7 +1107,9 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         buf_puts(out, "\naircraft");
         rec_ac(&f, &c, &s->g, flies, &len, &holds);
         rec_way(&f, &r, &s->g);
+        rec_fms(&f, &c, &s->g, q.v, q.n);
     }
+    free(q.v);
     for (i = 0; i < s->st.nl; i++) {
         later l = s->st.l[i];
         buf_puts(out, "\nlater");
@@ -627,7 +1121,7 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         net_free(&n.g);
         sbx_apt_free(&n.a);
     }
-    return out->err ? -1 : 0;
+    return out->err || rc != 0 ? -1 : 0;
 }
 
 /* ---- reading ------------------------------------------------------------------------- */
@@ -667,10 +1161,12 @@ static const char *check_ac(const sbx_sim *s, const ac *c)
         return "rw";
     if (c->lahso >= 0 && net_runway(g, c->lahso) == NULL)
         return "lahso";
+    if (!is_kind(g, c->exit_to, SBX_TAXIWAY))
+        return "exit.at";
     if (rolling(p->st) && c->rw_surf < 0)
         return "rw";
     if (!p->on_ground) {
-        if (p->alt_ft < sim_field(s))
+        if (p->alt_ft < fmin(sim_field(s), fms_ground(s, c))) /* it may be landing at another airport */
             return "alt";
         if (c->nav == NAV_LEG || c->nav == NAV_PATH) {
             if (c->rw_surf < 0)
@@ -685,7 +1181,8 @@ static const char *check_ac(const sbx_sim *s, const ac *c)
 }
 
 /* The line it was driving along. One that cannot be made, or is another now
- * (made by another version), is not used: it stops where it is. */
+ * (made by another version), is not used: it takes the same instruction from
+ * where it is, or stops there. */
 static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned holds)
 {
     char err[400];
@@ -717,6 +1214,22 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
     c->s = 0.0;
     c->off.x = c->off.y = 0.0;
     c->gap_s = -1.0;
+    if (r->kind == W_TAXI && r->rw_surf < 0 && c->pub.on_ground &&
+        (c->pub.st == SBX_ST_TAXI || c->pub.st == SBX_ST_HOLD_SHORT || c->pub.st == SBX_ST_FOLLOW || (c->pub.st == SBX_ST_HOLD && c->stop))) {
+        wayreq now;
+        int stop = c->stop;
+        ground_make_req(s, c, &now);
+        copy_str(now.path, sizeof now.path, r->path);
+        work = WAY_WORK_MAX;
+        w = way_plan(&s->g, &now, &work, s->cfg.lang, err, sizeof err);
+        if (w != NULL) {
+            c->pub.gs_kt = fmin(c->pub.gs_kt, sqrt(2.0 * 8.0 * (w->len + 19.0)) / KT); /* a file can say any speed: it has to stop there, as above */
+            ground_drive(s, c, w);
+            c->stop = stop;
+            c->pub.st = stop ? SBX_ST_HOLD : SBX_ST_TAXI;
+            return;
+        }
+    }
     if (c->pub.on_ground && !rolling(c->pub.st) && !(c->pub.st == SBX_ST_PARKED && r->kind == 0) &&
         !(r->kind == 0 && (c->pub.st == SBX_ST_POSITION || c->pub.st == SBX_ST_CLEAR || c->pub.st == SBX_ST_HOLD))) {
         c->pub.st = SBX_ST_HOLD;
@@ -726,7 +1239,107 @@ static void way_again(sbx_sim *s, ac *c, const wayreq *r, double len, unsigned h
     }
 }
 
-static int read_ac(sbx_sim *s, io *f)
+/* The flight plans of a file. */
+typedef struct {
+    sbx_nav_pt *at;
+    legrec *leg;
+    fplan **v;             /* with a reference each */
+    size_t nat, nleg, n, cap_at, cap_leg, cap;
+} planning;
+
+static void planning_free(planning *g)
+{
+    size_t i;
+    for (i = 0; i < g->n; i++)
+        fplan_drop(g->v[i]);
+    free(g->v);
+    free(g->at);
+    free(g->leg);
+}
+
+static void read_place(io *f, planning *g)
+{
+    sbx_nav_pt p;
+    memset(&p, 0, sizeof p);
+    rec_place(f, &p);
+    if (f->bad != NULL)
+        return;
+    if (g->nat >= PLACES_MAX)
+        wrong_record(f, WHY_TOO_MANY);
+    else if (room((void **)&g->at, &g->cap_at, g->nat + 1u, sizeof *g->at) != 0)
+        wrong_record(f, WHY_MEMORY);
+    else
+        g->at[g->nat++] = p;
+}
+
+static void read_leg(io *f, planning *g)
+{
+    legrec l;
+    memset(&l, 0, sizeof l);
+    rec_leg(f, &l, g->nat);
+    if (f->bad != NULL)
+        return;
+    if (g->nleg >= LEGS_MAX)
+        wrong_record(f, WHY_TOO_MANY);
+    else if (room((void **)&g->leg, &g->cap_leg, g->nleg + 1u, sizeof *g->leg) != 0)
+        wrong_record(f, WHY_MEMORY);
+    else
+        g->leg[g->nleg++] = l;
+}
+
+static void use_place(const planning *g, uint32_t i, sbx_nav_pt *to)
+{
+    if (i > 0)
+        *to = g->at[i - 1u];
+}
+
+static void read_plan(sbx_sim *s, io *f, planning *g)
+{
+    fdraft d;
+    fplan *p = NULL;
+    uint32_t v[FMS_LEGS_MAX], rwy = 0, there = 0;
+    size_t i, n = 0;
+    fdraft_init(&d, NULL);
+    f_legs(f, v, &n, g->nleg);
+    rec_plan(f, &d.h, &rwy, &there, g->nat);
+    if (f->bad != NULL)
+        return;
+    if (g->n >= s->cfg.max_aircraft) { /* a few bytes make a long one */
+        wrong_record(f, WHY_TOO_MANY);
+        return;
+    }
+    use_place(g, rwy, &d.h.rwy);
+    use_place(g, there, &d.h.there);
+    for (i = 0; i < n; i++) {
+        const legrec *r = &g->leg[v[i] - 1u];
+        fleg *l = fdraft_add(&d, d.n);
+        if (l == NULL)
+            break;
+        l->d = r->d;
+        use_place(g, r->fix, &l->fix);
+        use_place(g, r->rec, &l->rec);
+        use_place(g, r->center, &l->center);
+        l->crs_true = r->crs_true;
+        l->sec = r->sec;
+        l->gap = r->gap;
+        l->put = r->put;
+        l->told_alt = r->told_alt;
+        l->told_spd = r->told_spd;
+        memcpy(l->via, r->via, sizeof l->via);
+    }
+    s->looks = NAV_WORK_MAX;
+    if (i == n)
+        p = fdraft_plan(s, &d);
+    fdraft_free(&d);
+    if (p == NULL || room((void **)&g->v, &g->cap, g->n + 1u, sizeof *g->v) != 0) {
+        fplan_drop(p);
+        wrong_record(f, WHY_MEMORY);
+        return;
+    }
+    g->v[g->n++] = p;
+}
+
+static int read_ac(sbx_sim *s, io *f, const planning *g)
 {
     ac *c = sim_new_ac(s);
     char flies[8] = "";
@@ -741,6 +1354,7 @@ static int read_ac(sbx_sim *s, io *f)
     memset(&r, 0, sizeof r);
     rec_ac(f, c, &s->g, flies, &len, &holds);
     rec_way(f, &r, &s->g);
+    rec_fms(f, c, &s->g, g->v, g->n);
     if (f->bad != NULL)
         return -1;
     c->t = sbx_type_like(flies, c->pub.engine, c->pub.weight);
@@ -795,6 +1409,8 @@ static int read_later(sbx_sim *s, io *f)
         wrong(f, "id");
     if (f->bad == NULL && sim_later(s, l.id, l.at_ms, line, l.first) != 0)
         wrong_record(f, WHY_TOO_MANY);
+    if (f->bad == NULL)
+        s->st.l[s->st.nl - 1u].on = l.on;
     return f->bad == NULL ? 0 : -1;
 }
 
@@ -836,7 +1452,7 @@ static void say_damaged(const io *f, const char *name, int number, text_lang l, 
     sbxt_mend(err, cap);
 }
 
-static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t cap)
+static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, char *err, size_t cap)
 {
     text_lang l = t->cfg.lang;
     slice line = {"", 0}, rest;
@@ -886,14 +1502,20 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t ca
         memset(&f, 0, sizeof f);
         f.rec = line;
         if (strcmp(name, "state") == 0) {
-            rec_state(&f, &t->st, next);
+            rec_state(&f, &t->st, next, t->nav_name, sizeof t->nav_name);
             if (t->st.ms % SBX_STEP_MS != 0)
                 wrong(&f, "ms");
             seen_state = 1;
-        } else if (strcmp(name, "wait") == 0)
+        } else if (strcmp(name, "wait") == 0 || strcmp(name, "wait.fix") == 0)
             read_wait(t, &f);
         else if (strcmp(name, "aircraft") == 0)
-            read_ac(t, &f);
+            read_ac(t, &f, g);
+        else if (strcmp(name, "place") == 0)
+            read_place(&f, g);
+        else if (strcmp(name, "plan") == 0)
+            read_plan(t, &f, g);
+        else if (strcmp(name, "leg") == 0)
+            read_leg(&f, g);
         else if (strcmp(name, "later") == 0)
             read_later(t, &f);
         if (f.bad != NULL) {
@@ -938,6 +1560,8 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
     uint32_t next = 1, shift, last = 0;
     size_t i, k;
     state st;
+    planning g;
+    int rc;
     if (cap > 0)
         err[0] = '\0';
     cfg.say = NULL;
@@ -946,7 +1570,11 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         copy_str(err, cap, TL(s->cfg.lang, sweatbox_load_no_memory));
         return -1;
     }
-    if (read_all(t, text, &next, err, cap) != 0) {
+    memset(&g, 0, sizeof g);
+    t->plans = s->plans; /* a number is not given again either */
+    rc = read_all(t, text, &next, &g, err, cap);
+    planning_free(&g);
+    if (rc != 0) {
         sbx_sim_free(t);
         return -1;
     }
@@ -981,10 +1609,13 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         t->st.l[i].id += t->st.l[i].id != 0 ? shift : 0;
     /* From here on nothing fails. */
     state_clear(&s->st);
+    s->plans = t->plans;
     st = t->st;
     memset(&t->st, 0, sizeof t->st);
     sbx_sim_take_airport(s, t, err, cap);
     s->st = st;
+    if (t->nav_name[0] != '\0' && strcmp(t->nav_name, s->nav_name) != 0)
+        sbx_sim_set_nav(s, NULL, t->nav_name); /* it was flown with other data: whoever has that gives it */
     sbx_sim_free(t);
     s->next_id = next + shift;
     s->st.paused = 1;

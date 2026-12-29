@@ -553,6 +553,11 @@ static void put_place(const sbx_acdef *d, buf *b)
             nj_put_number(b, "radial", d->at_bearing, SBX_DEC_NUM);
         nj_put_number(b, "distance", d->at_nm, SBX_DEC_NM);
         break;
+    case SBX_AT_FIX:
+        nj_put_text(b, "fix", d->at_name);
+        if (d->at_nm > 0)
+            nj_put_number(b, "distance", d->at_nm, SBX_DEC_NM);
+        break;
     default:
         nj_key(b, "position");
         nj_put_point(b, d->pos);

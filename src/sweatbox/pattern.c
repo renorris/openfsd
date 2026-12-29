@@ -9,10 +9,12 @@
 #include <math.h>
 #include <string.h>
 
-#include "sweatbox/internal.h"
+#include "sweatbox/fms.h"
 #include "text/sweatbox.h"
 
 #define TAN3 0.0524078
+#define SLOW_NM(c) ((c)->t->engine == 'J' ? 5.0 : 2.5) /* from there to the runway it slows down, whatever speed it was told */
+#define LOW_FT 300.0
 #define TURN_PART 0.88   /* legs are laid out for that part of the usual bank */
 
 int in_pattern(const ac *c)
@@ -186,6 +188,7 @@ static void go_leg(ac *c, int leg)
 
 void pattern_leave(ac *c)
 {
+    c->fms.tan_gp = 0.0;
     c->leg = 0;
     c->turning = c->turn_270 = c->extend = c->turn_now = c->want_270 = c->short_app = 0;
     c->going_around = 0;
@@ -193,6 +196,8 @@ void pattern_leave(ac *c)
     c->pub.traffic = 0;
     c->rw_surf = c->rw_end = -1;
     c->lahso = -1;
+    if (c->exit_to >= 0)
+        ground_any_exit(c);
     c->pub.cleared_takeoff = 0;
 }
 
@@ -216,6 +221,8 @@ int pattern_enter(sbx_sim *s, ac *c, const rwview *rv, int side, int leg)
     int i, j, found = 0;
     c->rw_surf = rv->surf;
     c->rw_end = rv->end;
+    c->fms.join = 0;
+    c->fms.tan_gp = 0.0;
     if (leg != SBX_ST_FINAL)
         c->pub.traffic = side;
     c->hold_alt = pattern_alt(s, c);
@@ -357,11 +364,11 @@ void pattern_final_from(sbx_sim *s, ac *c, const rwview *rv)
 }
 
 /* On the way down with dtg feet to go: straight to the aim point as soon as
- * that is 3 degrees steep, and steeper if it began too high. */
+ * that is 3 degrees steep (or what its approach has), and steeper if it began too high. */
 static void glide(sbx_sim *s, ac *c, const rwview *rv, double dtg, want *w)
 {
     double h = c->pub.alt_ft - sim_field(s), v = ac_fps(c), far_ft = fmax(dtg + aim_ft(rv, c->t), 60.0), angle = h / far_ft;
-    double vs = -60.0 * v * angle * clampd((angle / TAN3 - 0.9) / 0.1, 0.0, 1.0);
+    double vs = -60.0 * v * angle * clampd((angle / (c->fms.tan_gp > 0.0 ? c->fms.tan_gp : TAN3) - 0.9) / 0.1, 0.0, 1.0);
     vs = fmax(vs, -c->t->descend_fpm);
     /* sooner, if it was told to keep a lower altitude */
     if (c->hold_alt < c->pub.alt_ft - 20.0)
@@ -416,6 +423,8 @@ void pattern_path(sbx_sim *s, ac *c, want *w)
         if (c->leg == SBX_ST_BASE)
             w->kt = fmin(w->kt, fmax(c->t->base_kt, c->t->base_kt + (nm - 4.0) * 15.0));
         glide(s, c, &rv, dtg, w);
+        if (c->pub.alt_ft < sim_field(s) + LOW_FT && glide_ft(dtg, 0.0) > LOW_FT) /* told so over the runway: not all the way at that height */
+            w->vs = vs_for_alt(c, sim_field(s) + LOW_FT);
     } else {
         double slow = fmax(0.0, c->pub.gs_kt - c->t->downwind_kt) / c->t->decel * c->pub.gs_kt * KT + 4000.0;
         w->kt = c->hold_kt > 0.0 ? c->hold_kt : rest > slow ? c->pub.gs_kt : c->t->downwind_kt;
@@ -438,6 +447,10 @@ void pattern_climb_out(sbx_sim *s, ac *c)
         c->pub.st = SBX_ST_DEPARTING;
         return;
     }
+    if (fms_airborne(s, c)) {
+        c->dep_alt = -1.0;
+        return;
+    }
     if (c->pub.traffic != 0) {
         c->hold_alt = pattern_alt(s, c);
         pattern_geometry(s, c);
@@ -454,6 +467,7 @@ void pattern_climb_out(sbx_sim *s, ac *c)
 void pattern_go_around(sbx_sim *s, ac *c, int why)
 {
     text_lang l = s->cfg.lang;
+    int missed = fms_can_miss(c);
     if (c->pub.traffic == 0)
         c->pub.traffic = -1;
     c->man = MAN_NONE;
@@ -470,6 +484,8 @@ void pattern_go_around(sbx_sim *s, ac *c, int why)
     case AROUND_TOO_FAST: sim_report(s, c, "%s", TL(l, sweatbox_report_around_too_fast)); break;
     default: break; /* the operator said so */
     }
+    if (missed)
+        fms_around(s, c); /* it came along an approach: as that one says */
 }
 
 /* ---- along it ----------------------------------------------------------------------- */
@@ -547,6 +563,12 @@ static void short_approach(sbx_sim *s, ac *c, const rwview *rv)
     c->turning = 0;
 }
 
+/* It may be over the middle of the runway, but it flies across it. */
+static int across(const ac *c, const rwview *rv)
+{
+    return c->t->engine != 'H' && (fabs(sbx_angle(c->pub.hdg, rv->course)) > 15.0 || fabs(c->pub.bank) > 15.0);
+}
+
 static void final_step(sbx_sim *s, ac *c, const rwview *rv, want *w)
 {
     double field = sim_field(s), h = c->pub.alt_ft - field, u = rw_u(rv, c->p), x = rw_w(rv, c->p), v = ac_fps(c);
@@ -567,7 +589,7 @@ static void final_step(sbx_sim *s, ac *c, const rwview *rv, want *w)
         w->bank = fly_line(c, at, rv->course);
     near_ft = v * 6.0;
     w->kt = final_speed(c, fmax(nm, 0.0));
-    if (c->hold_kt > 0.0 && nm > (c->t->engine == 'J' ? 5.0 : 2.5))
+    if (c->hold_kt > 0.0 && nm > SLOW_NM(c))
         w->kt = c->hold_kt;
     if (c->pub.bank > 5.0 || c->pub.bank < -5.0)
         w->kt = fmax(w->kt, c->t->final_kt); /* not slower in a turn */
@@ -594,6 +616,10 @@ static void final_step(sbx_sim *s, ac *c, const rwview *rv, want *w)
     }
     glide(s, c, rv, dtg, w);
 
+    if (h < 60.0 && h > 5.0 && across(c, rv)) {
+        pattern_go_around(s, c, AROUND_NOT_LINED_UP);
+        return;
+    }
     /* It has to work out by the threshold, else around again. */
     if (dtg < near_ft && h > 12.0) {
         double down = fmax(0.0, h - 15.0) / (c->t->descend_fpm * 0.9 / 60.0) * v;
@@ -625,6 +651,19 @@ static void final_step(sbx_sim *s, ac *c, const rwview *rv, want *w)
             return;
         }
     }
+}
+
+/* What it was told where `usual` is the speed there. A faster one only while there is room to slow down for base and final behind it. */
+static double told_kt(const ac *c, const rwview *rv, pose me, double usual)
+{
+    double room = 1e9, base = c->t->base_kt;
+    if (c->hold_kt <= usual)
+        return c->hold_kt;
+    if (c->leg == SBX_ST_DOWNWIND && !c->extend)
+        room = rw_u(rv, c->p) - c->u_base - turn_lead_ft(c, base, TURN_PART);
+    else if (c->leg == SBX_ST_BASE || c->leg == SBX_ST_FINAL)
+        room = to_go(c, rv, c->leg, me) - SLOW_NM(c) * NM_FT;
+    return fmin(c->hold_kt, fmax(usual, sqrt(base * base + 2.0 * c->t->decel * 3600.0 * fmax(room, 0.0) / NM_FT)));
 }
 
 void pattern_step(sbx_sim *s, ac *c, want *w)
@@ -678,20 +717,19 @@ void pattern_step(sbx_sim *s, ac *c, want *w)
         w->bank = fly_line(c, at, course);
 
     /* speed */
+    switch (c->leg) {
+    case SBX_ST_UPWIND:
+        w->kt = agl < 400.0 ? fmin(c->t->downwind_kt, c->t->rotate_kt * 1.15 + 5.0) : c->t->downwind_kt;
+        if (c->going_around)
+            w->kt = fmax(w->kt, c->t->final_kt * 1.05);
+        break;
+    case SBX_ST_DOWNWIND: w->kt = u < rv.thr ? 0.5 * (c->t->downwind_kt + c->t->base_kt) : c->t->downwind_kt; break;
+    case SBX_ST_BASE: w->kt = c->t->base_kt; break;
+    case SBX_ST_FINAL: w->kt = fmax(c->t->final_kt, final_speed(c, (rv.thr - u) / NM_FT)); break;
+    default: w->kt = c->t->downwind_kt; break;
+    }
     if (c->hold_kt > 0.0)
-        w->kt = c->hold_kt;
-    else
-        switch (c->leg) {
-        case SBX_ST_UPWIND:
-            w->kt = agl < 400.0 ? fmin(c->t->downwind_kt, c->t->rotate_kt * 1.15 + 5.0) : c->t->downwind_kt;
-            if (c->going_around)
-                w->kt = fmax(w->kt, c->t->final_kt * 1.05);
-            break;
-        case SBX_ST_DOWNWIND: w->kt = u < rv.thr ? 0.5 * (c->t->downwind_kt + c->t->base_kt) : c->t->downwind_kt; break;
-        case SBX_ST_BASE: w->kt = c->t->base_kt; break;
-        case SBX_ST_FINAL: w->kt = fmax(c->t->final_kt, final_speed(c, (rv.thr - u) / NM_FT)); break;
-        default: w->kt = c->t->downwind_kt; break;
-        }
+        w->kt = told_kt(c, &rv, me, w->kt);
     /* height */
     w->vs = vs_for_alt(c, c->hold_alt);
     if ((c->leg == SBX_ST_DOWNWIND && u < rv.thr && !c->extend) || c->leg == SBX_ST_BASE || c->leg == SBX_ST_FINAL) {
@@ -700,6 +738,13 @@ void pattern_step(sbx_sim *s, ac *c, want *w)
         w->vs = c->leg == SBX_ST_DOWNWIND ? fmin(w->vs, g.vs) : g.vs;
         if (c->pub.landing == SBX_LAND_LOW_APP && agl < 260.0)
             w->vs = fmax(w->vs, 0.0);
+    }
+    if (c->leg == SBX_ST_FINAL && agl < 200.0) { /* still in its turn */
+        int fast = c->pub.gs_kt > c->t->final_kt * 1.2 + 5.0;
+        if (fast || (across(c, &rv) && agl < 60.0)) {
+            pattern_go_around(s, c, fast ? AROUND_TOO_FAST : AROUND_NOT_LINED_UP);
+            return;
+        }
     }
     if (c->leg == SBX_ST_DOWNWIND && !c->midfield && !c->turning && u < rv.len * 0.5 && u > 0.0) {
         c->midfield = 1;

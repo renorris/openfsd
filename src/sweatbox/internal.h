@@ -10,7 +10,8 @@
  *   ground.c   driving: taxi, spacing, takeoff roll, landing roll, exits
  *   fly.c      flying: headings, altitudes, speeds, helicopters
  *   pattern.c  legs, entries, final, landing, going around
- *   obey.c     the commands
+ *   fms*.c     flying by a flight plan and navigation data: fms.h
+ *   obey.c     the commands; obeynav.c those of navigation and approaches: obey.h
  *   gen.c      new aircraft: add, arrivals, departures, scenarios
  *   save.c     a session as text
  *   sim.c      the step, the rewind ring, what others read
@@ -26,6 +27,7 @@
 #define OPENFSD_SWEATBOX_INTERNAL_H
 
 #include "sweatbox/cmd.h"
+#include "sweatbox/fmstype.h"
 #include "sweatbox/geom.h"
 #include "sweatbox/native.h"
 #include "sweatbox/sim.h"
@@ -210,13 +212,6 @@ typedef struct {
     char path[SBX_LINE_MAX + 1]; /* W_TAXI: "A B 27 HS 33L"; W_PUSH: "F 270", "" */
 } wayreq;
 
-/* Things that never change once they are made are shared by the state and the
- * past ones: counted. */
-typedef struct {
-    int refs;
-    int past;             /* how many of them are states put away */
-} shared;
-
 typedef struct {
     shared by;
     uint32_t no;          /* another one for each that somebody drives along */
@@ -276,6 +271,8 @@ xy surfaces_meet(const xy *before, xy i, xy j, const xy *after);
 typedef struct {
     corners c;
     int straight;         /* from one stand to the next: no pavement between */
+    int led;              /* it ends where the line begins that leads into the stand, or a little before that: */
+    xy lead;              /* there */
     int by_points;        /* it begins with a point, and this is the first one */
     xy first;
     unsigned npoint;
@@ -290,9 +287,13 @@ typedef struct {
 int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *work, text_lang lang, char *err, size_t cap);
 void route_free(taxiroute *o);
 
+#define SAME_STAND_FT 65.0    /* two stands that are closer together are one place with two names */
+#define OVER_STAND_FT 50.0    /* so near to the middle of a stand is over it */
+
 #define WAY_WORK_MAX 300000L /* most things looked at for one way, about 2 ms: at the largest airports it needs a third */
 way *way_plan(const net *g, const wayreq *r, long *work, text_lang lang, char *err, size_t cap); /* counts *work down */
 size_t way_bytes(const way *w);
+int way_in_time(const way *w);
 way *way_keep(way *w);
 void way_drop(way *w);
 /* Where it is at s. *i: remembers the place, start with 0. */
@@ -305,6 +306,7 @@ double hold_taxiway_ft(const sbx_type *t);
 double turn_radius_ft(const sbx_type *t); /* tightest on the ground */
 #define TAXI_SLOW_FT 2.2  /* ft/s2: how taxiing aircraft slow down */
 #define TAXI_SIDE_FT 3.0  /* ft/s2 sideways in turns */
+#define TURN_MOST 25.0    /* degrees a second: the fastest the nose of any aircraft comes round on the ground */
 double corner_radius(double turn_deg, double cut_ft);
 
 /* The ways off a runway in that direction, in order; how many. */
@@ -312,7 +314,7 @@ size_t net_exits(const net *g, const rwview *rv, const rw_exit **out);
 
 /* ---- aircraft ------------------------------------------------------------- */
 
-enum { NAV_HEADING = 0, NAV_LEG, NAV_PATH, NAV_DIRECT, NAV_SPOT, NAV_LIFT };
+enum { NAV_HEADING = 0, NAV_LEG, NAV_PATH, NAV_DIRECT, NAV_SPOT, NAV_LIFT, NAV_FMS /* along its plan */ };
 enum { MAN_NONE = 0, MAN_360, MAN_ORBIT, MAN_S };
 
 #define PASS_MAX 4
@@ -332,6 +334,7 @@ typedef struct {
     int at_park;          /* the parking space it stands on, or -1 */
     int line_up;          /* told to go into position */
     int no_stop;          /* go on when clear of the runway */
+    int taxi_kt;          /* `tspd`: fastest when taxiing, 0: the session's */
     uint32_t pass[PASS_MAX]; /* goes past those aircraft, the last one first */
     uint32_t behind;      /* stopped for that aircraft */
     double gap_s;         /* spacing: stop at this place of the way, < 0 none */
@@ -345,6 +348,7 @@ typedef struct {
     double dep_hdg;       /* true, < 0: runway heading */
     double dep_alt;       /* told before it was airborne, < 0: the airport's */
     int exit_side;        /* SBX_TURNOFF_*, 0: the runway's */
+    int exit_to;          /* `exit`: leaves the runway at that taxiway (its first part), or -1 */
     int lahso;            /* hold short of this runway's surface after landing, or -1 */
     int waiting_go;       /* stop and go without a time */
     double sg_s;          /* seconds of a stop and go, < 0: until told */
@@ -354,6 +358,7 @@ typedef struct {
     int nav;
     double want;          /* NAV_HEADING: true */
     int want_dir;         /* 1 right, -1 left, 0 the shorter way */
+    int told_hdg;         /* the operator gave that heading: only `rejoin` and the like take it back onto its flight plan */
     double hold_alt;      /* the altitude it keeps when nothing says otherwise */
     double hold_kt;       /* assigned speed, 0 none */
     xy aim;               /* NAV_DIRECT, NAV_SPOT */
@@ -377,6 +382,9 @@ typedef struct {
     int midfield;         /* reported */
     int going_around;
     double enter_s;       /* seconds since the way into the pattern was worked out */
+    /* flying by a flight plan: fms.h */
+    fplan *plan;          /* counted; or NULL */
+    fmsstate fms;         /* all zero without one, and then nothing here is different from flying without */
     /* transponder */
     double ident_s;
     int counted;          /* bit 0: its landing is counted, bit 1: its takeoff */
@@ -400,10 +408,24 @@ typedef struct {
     char text[];
 } oneline;
 
+/* What `at` waits for: obeynav.c. */
+enum { WAIT_TIME = 0,     /* at_ms */
+       WAIT_FIX, WAIT_ALT, WAIT_MILES, WAIT_ESTABLISHED, WAIT_ROOM /* behind another aircraft */, WAIT_COUNT };
+typedef struct {
+    int kind;             /* WAIT_* */
+    int report;           /* the pilot says then that it is there; no command */
+    double value;         /* feet; miles */
+    char name[12];        /* of the fix or runway; of the other aircraft */
+    sbx_pt pos;           /* where that is */
+    int side;             /* where it was: -1 below or inside, 1 above or outside; of a fix 1: ahead in its flight plan */
+    double near_nm;       /* the nearest it has been to it */
+} waitfor;
+
 typedef struct {          /* a command that waits */
-    uint32_t at_ms;
+    uint32_t at_ms;       /* UINT32_MAX: not known yet, it waits for `on` */
     uint32_t id;          /* 0: no aircraft */
     int first;            /* one of the first commands of a scenario's aircraft */
+    waitfor on;
     oneline *line;        /* counted */
 } later;
 
@@ -423,6 +445,7 @@ typedef struct {
     int open;             /* the step to `ms` has begun, but nothing has moved yet */
     int paused;
     int delete_parked, spacing, reports;
+    int taxi_kt;          /* `taxispeed`: 0: the type's */
     char airline[4];      /* `setairline`: airliners added get it, "" the airport's lists */
     unsigned arrivals, departures;
 } state;
@@ -445,6 +468,10 @@ struct sbx_sim {
     state st;
     uint32_t next_id;
     uint32_t ways;        /* how many were given a number (way.no) */
+    uint32_t plans;       /* and of the flight plans (fplan.no) */
+    const sbx_nav *nav;   /* the navigation data, counted; or NULL */
+    char nav_name[64];    /* of its file, also when the data is not there; "" none */
+    uint8_t nav_shut[2];  /* sbx_sim_nav_private: to who gives a command, and to who hears one that has waited */
     snap ring[SNAPS];
     size_t nsnap, snap0;  /* snap0 is the oldest */
     size_t past;          /* bytes of all of them, with what they share */
@@ -452,15 +479,20 @@ struct sbx_sim {
     int queued;           /* the command is one that has waited */
     const char *about;    /* that command, or the callsign of who comes now: a notice may begin with it. NULL */
     long work;            /* things that may still be looked at for the command or the step */
+    long looks;           /* the same in the navigation data; < 0: it was too much, and nobody was told yet (nav_spend) */
+    int utc_s;            /* the time of day while a command is given, seconds; -1: not known. Not part of the state */
 };
 #define FIRST_WORK (WAY_WORK_MAX * 2 / 3) /* for the first commands an operator's command finds waiting */
 #define STEP_WORK (WAY_WORK_MAX * 2)      /* ways off the runway for all who land */
+/* For one command: 2 to 4 ms. Real data takes up to a sixth of it; a file that somebody made for it could take hours. */
+#define NAV_WORK_MAX 1000000L
 #define WAYS_BYTES (32u * 1024u * 1024u) /* all ways of a session */
 
 
 /* ---- sim.c ---------------------------------------------------------------- */
 
 ac *sim_get(sbx_sim *s, uint32_t id);
+int sim_nav_shut(const sbx_sim *s);      /* somebody hears the answer who may not look into the navigation data */
 ac *sim_find(sbx_sim *s, const char *callsign);
 ac *sim_new_ac(sbx_sim *s);              /* zeroed, with an id; NULL: full. Moves the others in memory */
 void sim_remove_dead(sbx_sim *s);
@@ -479,6 +511,7 @@ uint32_t sim_random(sbx_sim *s, uint32_t n);  /* 0 .. n - 1 */
 int sim_emit(sbx_sim *s, int kind, uint32_t id, uint32_t khz, const char *text);
 int sim_surface_at(const sbx_sim *s, xy p, double within, int kind); /* the nearest one, kind 0: any but holds; or -1 */
 int sim_later(sbx_sim *s, uint32_t id, uint32_t at_ms, const char *line, int first); /* 0, or -1: too many */
+void sim_forget_later(sbx_sim *s, size_t i); /* one that waits: the others move up */
 int sim_first_lines(sbx_sim *s, uint32_t id); /* those of that aircraft that are due: 0, or -1 when they take too long */
 int sim_wait_for(sbx_sim *s, waitdef *d, uint32_t at_ms); /* takes the reference; 0 or -1 */
 #define MS_MAX 3000000000u /* the longest a session runs: 34 days */
@@ -516,7 +549,12 @@ int at_hold(const ac *c);                /* standing at it: its index, or -1 */
 void ground_touchdown(sbx_sim *s, ac *c);
 void ground_make_req(const sbx_sim *s, const ac *c, wayreq *r);
 int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap);
+int ground_taxi_then(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap); /* on final: once it has landed */
+/* It does not land on that runway after all, not to a full stop: 1 when it was told where to taxi then. */
+int ground_forgets_taxi(ac *c, int surf, int end);
 int ground_push(sbx_sim *s, ac *c, const char *where, char *err, size_t cap); /* "F 270", "": 0 or -1 */
+int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap); /* off the runway there: 0 or -1 */
+void ground_any_exit(ac *c);             /* takes back `el`, `er` and `exit` */
 int ground_pushing(const ac *c);         /* tail first, or the tug is still there */
 void ground_begin_roll(sbx_sim *s, ac *c);
 void ground_parked(sbx_sim *s, ac *c, int park); /* arrived there */
@@ -582,6 +620,7 @@ int gen_add(sbx_sim *s, const char *args, char *text, size_t cap);
 int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 /* err: also what did not work of it, in that language */
+void plan_on_ground(sbx_sim *s, ac *c);     /* a departure with a filed route: what it flies after its take-off, if it has no plan yet */
 int gen_from_def(sbx_sim *s, const sbx_acdef *d, text_lang lang, char *err, size_t cap, uint32_t *id);
 double needs_ft(const sbx_type *t);      /* of a runway, to land and to take off again */
 const char *fleet_at(size_t i, const char **types); /* NULL: no more */

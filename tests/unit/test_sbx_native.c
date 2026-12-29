@@ -296,7 +296,7 @@ static void test_every(void)
     free(text);
     text = slurp("every.scenario.json", &n);
     T_EQ_INT(sbx_scenario_read(slice_make(text, n), &s, &is, NULL), 0);
-    T_ASSERT(is.n == 0 && s.extra == NULL && s.n == 5 && s.own_airport != NULL);
+    T_ASSERT(is.n == 0 && s.extra == NULL && s.n == 6 && s.own_airport != NULL);
     for (i = 0; i < s.n; i++)
         T_ASSERT(s.e[i].ac.extra == NULL);
     buf_reset(&out);

@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "sweatbox/internal.h"
+#include "sweatbox/obey.h"
 #include "text/sweatbox.h"
 
 /* ---- small things ------------------------------------------------------------- */
@@ -160,8 +160,10 @@ void state_clear(state *st)
     size_t i;
     for (i = 0; i < st->nl; i++)
         line_drop(st->l[i].line);
-    for (i = 0; i < st->n; i++)
+    for (i = 0; i < st->n; i++) {
         way_drop(st->a[i].way);
+        fplan_drop(st->a[i].plan);
+    }
     for (i = 0; i < st->nw; i++)
         waitdef_drop(st->w[i].def);
     free(st->a);
@@ -173,15 +175,27 @@ void state_clear(state *st)
     st->n = st->cap = st->nw = st->capw = st->nl = st->capl = 0;
 }
 
-/* The long texts of an aircraft, in the order they have in the struct. */
+/* The long texts of an aircraft, in the order they have in the struct, and what it keeps of a flight plan: few have one. */
 typedef struct {
     size_t at, cap;
+    int whole;            /* no text: all of it or, when it is all zero, nothing */
 } hole;
 static const hole AC_TEXT[] = {
-    {offsetof(ac, pub) + offsetof(sbx_ac, route), SBX_ROUTE_MAX + 1u},
-    {offsetof(ac, pub) + offsetof(sbx_ac, remarks), SBX_REMARKS_MAX + 1u},
-    {offsetof(ac, pend), SBX_LINE_MAX + 1u},
+    {offsetof(ac, pub) + offsetof(sbx_ac, route), SBX_ROUTE_MAX + 1u, 0},
+    {offsetof(ac, pub) + offsetof(sbx_ac, remarks), SBX_REMARKS_MAX + 1u, 0},
+    {offsetof(ac, pend), SBX_LINE_MAX + 1u, 0},
+    {offsetof(ac, fms), sizeof(fmsstate), 1},
 };
+#define AC_HOLES (sizeof AC_TEXT / sizeof *AC_TEXT)
+
+static int all_zero(const unsigned char *b, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (b[i] != 0)
+            return 0;
+    return 1;
+}
 
 /* Struct to packed bytes (out may be NULL: only the length) or back. */
 static size_t pack(unsigned char *out, const void *src, size_t size, const hole *h, size_t nh)
@@ -196,7 +210,13 @@ static size_t pack(unsigned char *out, const void *src, size_t size, const hole 
         at += k;
         if (i == nh)
             break;
-        k = strlen((const char *)b + at) + 1u;
+        if (h[i].whole) {
+            k = all_zero(b + at, h[i].cap) ? 0 : h[i].cap;
+            if (out != NULL)
+                out[n] = k != 0;
+            n++;
+        } else
+            k = strlen((const char *)b + at) + 1u;
         if (out != NULL)
             memcpy(out + n, b + at, k);
         n += k;
@@ -216,7 +236,10 @@ static size_t unpack(void *dst, const unsigned char *in, size_t size, const hole
         at += k;
         if (i == nh)
             break;
-        k = strlen((const char *)in + n) + 1u;
+        if (h[i].whole)
+            k = in[n++] ? h[i].cap : 0;
+        else
+            k = strlen((const char *)in + n) + 1u;
         memcpy(b + at, in + n, k);
         memset(b + at + k, 0, h[i].cap - k);
         n += k;
@@ -266,6 +289,13 @@ static void snap_free(sbx_sim *s, snap *p)
             s->past -= past_less(&w->by, way_bytes(w));
         way_drop(w);
     }
+    for (i = 0; i < p->st.n; i++, m += sizeof(fplan *)) {
+        fplan *w;
+        memcpy(&w, m, sizeof w);
+        if (w != NULL)
+            s->past -= past_less(&w->by, fplan_bytes(w));
+        fplan_drop(w);
+    }
     for (i = 0; i < p->st.nw; i++, m += sizeof(waiting)) {
         waiting w;
         memcpy(&w, m, sizeof w);
@@ -286,10 +316,10 @@ static void snap_free(sbx_sim *s, snap *p)
 static int snap_make(sbx_sim *s, snap *p)
 {
     const state *st = &s->st;
-    size_t i, n = st->n * sizeof(way *) + st->nw * sizeof(waiting) + st->nl * sizeof(later);
+    size_t i, n = st->n * (sizeof(way *) + sizeof(fplan *)) + st->nw * sizeof(waiting) + st->nl * sizeof(later);
     unsigned char *m;
     for (i = 0; i < st->n; i++)
-        n += pack(NULL, &st->a[i], sizeof(ac), AC_TEXT, 3);
+        n += pack(NULL, &st->a[i], sizeof(ac), AC_TEXT, AC_HOLES);
     m = malloc(n + 1u);
     if (m == NULL)
         return -1;
@@ -307,6 +337,13 @@ static int snap_make(sbx_sim *s, snap *p)
         memcpy(m, &w, sizeof w);
         m += sizeof w;
     }
+    for (i = 0; i < st->n; i++) {
+        fplan *w = st->a[i].plan;
+        if (w != NULL)
+            s->past += past_more(&w->by, fplan_bytes(w));
+        memcpy(m, &w, sizeof w);
+        m += sizeof w;
+    }
     for (i = 0; i < st->nw; i++) {
         s->past += past_more(&st->w[i].def->by, def_bytes(st->w[i].def));
         memcpy(m, &st->w[i], sizeof(waiting));
@@ -318,7 +355,7 @@ static int snap_make(sbx_sim *s, snap *p)
         m += sizeof(later);
     }
     for (i = 0; i < st->n; i++)
-        m += pack(m, &st->a[i], sizeof(ac), AC_TEXT, 3);
+        m += pack(m, &st->a[i], sizeof(ac), AC_TEXT, AC_HOLES);
     return 0;
 }
 
@@ -339,7 +376,7 @@ static int snap_open(const snap *p, state *st)
     o.cap = o.n + 1u;
     o.capw = o.nw + 1u;
     o.capl = o.nl + 1u;
-    m += o.n * sizeof(way *);
+    m += o.n * (sizeof(way *) + sizeof(fplan *));
     for (i = 0; i < o.nw; i++) {
         memcpy(&o.w[i], m, sizeof(waiting));
         o.w[i].def->by.refs++;
@@ -351,8 +388,9 @@ static int snap_open(const snap *p, state *st)
         m += sizeof(later);
     }
     for (i = 0; i < o.n; i++) {
-        m += unpack(&o.a[i], m, sizeof(ac), AC_TEXT, 3);
+        m += unpack(&o.a[i], m, sizeof(ac), AC_TEXT, AC_HOLES);
         way_keep(o.a[i].way);
+        fplan_keep(o.a[i].plan);
     }
     *st = o;
     return 0;
@@ -408,6 +446,8 @@ sbx_sim *sbx_sim_new(const sbx_sim_config *cfg)
     s->st.rng = cfg->seed;
     s->st.delete_parked = s->st.spacing = s->st.reports = 1;
     s->next_id = 1;
+    s->looks = NAV_WORK_MAX;
+    s->utc_s = -1;
     sbx_apt_init(&s->apt);
     buf_init(&s->apt_text, SBX_FILE_MAX);
     return s;
@@ -423,8 +463,32 @@ void sbx_sim_free(sbx_sim *s)
         net_free(&s->g);
     sbx_apt_free(&s->apt);
     buf_free(&s->apt_text);
+    sbx_nav_drop(s->nav);
     free(s);
 }
+
+/* ---- navigation data ------------------------------------------------------------------- */
+
+void sbx_sim_set_nav(sbx_sim *s, const sbx_nav *n, const char *name)
+{
+    if (n != NULL)
+        sbx_nav_keep(n);
+    sbx_nav_drop(s->nav);
+    s->nav = n;
+    copy_text(s->nav_name, sizeof s->nav_name, name != NULL ? name : "");
+}
+
+const sbx_nav *sbx_sim_nav(const sbx_sim *s) { return s->nav; }
+
+const char *sbx_sim_nav_name(const sbx_sim *s) { return s->nav_name; }
+
+void sbx_sim_nav_private(sbx_sim *s, int asker, int others)
+{
+    s->nav_shut[0] = asker != 0;
+    s->nav_shut[1] = others != 0;
+}
+
+int sim_nav_shut(const sbx_sim *s) { return s->nav != NULL && s->nav_shut[s->queued != 0]; }
 
 static int no_aircraft(const sbx_sim *s, char *err, size_t cap)
 {
@@ -599,11 +663,13 @@ void ac_init(sbx_sim *s, ac *c)
 {
     (void)s;
     c->t = sbx_type_like("C172", 'P', 'S');
-    c->surf = c->at_park = c->rw_surf = c->rw_end = c->spot = c->lahso = -1;
+    c->surf = c->at_park = c->rw_surf = c->rw_end = c->spot = c->lahso = c->exit_to = -1;
     c->gap_s = -1.0;
     c->dep_hdg = c->dep_alt = -1.0;
     c->sg_s = -1.0;
     c->nav = NAV_HEADING;
+    c->pub.fms_leg = -1;
+    c->pub.next_nm = c->pub.next_s = -1.0;
     c->pub.squawk = 1200;
     c->pub.xpdr = SBX_XPDR_NORMAL;
     c->pub.rules = 'V';
@@ -660,6 +726,8 @@ int sim_later(sbx_sim *s, uint32_t id, uint32_t at_ms, const char *line, int fir
     return 0;
 }
 
+void sim_forget_later(sbx_sim *s, size_t i) { later_remove(&s->st, i); }
+
 int sim_wait_for(sbx_sim *s, waitdef *d, uint32_t at_ms)
 {
     state *st = &s->st;
@@ -701,6 +769,7 @@ void sim_remove_dead(sbx_sim *s)
                 else
                     j++;
             way_drop(st->a[i].way);
+            fplan_drop(st->a[i].plan);
         } else {
             if (k != i)
                 st->a[k] = st->a[i];
@@ -754,6 +823,7 @@ void sbx_sim_get_state(const sbx_sim *s, sbx_sim_state *out)
     out->delete_parked = s->st.delete_parked;
     out->spacing = s->st.spacing;
     out->reports = s->st.reports;
+    out->taxi_kt = s->st.taxi_kt;
 }
 
 void sbx_sim_set_paused(sbx_sim *s, int paused)
@@ -820,9 +890,11 @@ int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, co
 {
     ac *c = sim_get(s, id);
     char clean[SBX_TYPE_MAX + 1];
-    int n = 0;
+    int n = 0, filed;
     if (c == NULL)
         return -1;
+    if (s->depth == 0)
+        s->looks = NAV_WORK_MAX;
     if (type != NULL) {
         copy_text(clean, sizeof clean, type);
         type = clean;
@@ -836,9 +908,10 @@ int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, co
             copy_upper(c->pub.type, sizeof c->pub.type, type);
         n++;
     }
-    n += change(c->pub.dep, sizeof c->pub.dep, dep, 1);
-    n += change(c->pub.arr, sizeof c->pub.arr, arr, 1);
-    n += change(c->pub.route, sizeof c->pub.route, route, 0);
+    filed = change(c->pub.dep, sizeof c->pub.dep, dep, 1);
+    filed += change(c->pub.arr, sizeof c->pub.arr, arr, 1);
+    filed += change(c->pub.route, sizeof c->pub.route, route, 0);
+    n += filed;
     n += change(c->pub.remarks, sizeof c->pub.remarks, remarks, 0);
     if (cruise_ft > SBX_CRUISE_MAX)
         cruise_ft = SBX_CRUISE_MAX;
@@ -849,6 +922,13 @@ int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, co
     if (rules != 0 && strchr("VIDS", upper(rules)) != NULL && upper(rules) != c->pub.rules) {
         c->pub.rules = upper(rules);
         n++;
+        filed++;
+    }
+    if (filed > 0 && c->pub.on_ground) { /* in the air it flies on as it was told */
+        fms_forget(s, c);
+        plan_on_ground(s, c);
+        if (s->depth == 0 && s->looks < 0)
+            sim_say(s, SBX_SAY_NOTICE, c, TL(s->cfg.lang, sweatbox_notice_route_too_much), c->pub.callsign);
     }
     if (n > 0)
         c->pub.plan_rev++;
@@ -1007,11 +1087,107 @@ static void on_leg(wording *t, const ac *c)
     }
 }
 
+/* A true course at a place, as people there say it: 001 to 360. */
+static int magnetic(const sbx_sim *s, const sbx_nav_pt *at, double crs)
+{
+    int h = (int)floor(sbx_norm360(crs - (at->kind == SBX_NV_VOR ? (double)at->var : fms_var(s))) + 0.5);
+    return h <= 0 ? 360 : h > 360 ? h - 360 : h;
+}
+
+static void approach_name(const fplan *p, char out[24]) { sbx_app_words(out, 24, p->app_type, p->app, p->rwy_arr); }
+
+/* Along its flight plan: to where, and as a part of what. */
+static void along_plan(const sbx_sim *s, wording *t, const ac *c)
+{
+    text_lang l = t->lang;
+    const fplan *p = c->plan;
+    const fleg *g;
+    char z[16], app[24], away[16];
+    int via = c->fms.vnav == VNAV_VIA, cleared = c->fms.cleared == 1 && p->app[0] != '\0';
+    double run;
+    if ((size_t)c->fms.leg >= p->n) {
+        put(t, TL(l, sweatbox_status_heading), degrees(s, c->pub.hdg));
+        return;
+    }
+    g = &p->v[c->fms.leg];
+    fleg_name(g, z, sizeof z);
+    approach_name(p, app);
+    if (c->fms.hold_n > 0 || (fleg_is_hold(g) && !c->fms.way.before)) {
+        int in = g->crs_true >= 0.0f ? magnetic(s, &g->fix, (double)g->crs_true) : (int)(g->d.course + 0.5f);
+        if (g->fix.id[0] == '\0' && strcmp(z, "PPOS") == 0) /* where it was, not at a fix */
+            put(t, g->d.turn == 'L' ? TL(l, sweatbox_status_holding_here_left) : TL(l, sweatbox_status_holding_here_right), in);
+        else
+            put(t, g->d.turn == 'L' ? TL(l, sweatbox_status_holding_left) : TL(l, sweatbox_status_holding_right), z, in);
+        if (c->fms.hold_out)
+            add_text(t, TL(l, sweatbox_remark_leaving_hold));
+        return;
+    }
+    if (c->fms.around)
+        put(t, TL(l, sweatbox_status_missed_to), z);
+    else if (g->sec == FSEC_APPROACH && cleared) {
+        run = fms_to_runway(c) / NM_FT;
+        if (run >= 0.0)
+            put(t, TL(l, sweatbox_status_approach_miles), app, (int)floor(run + 0.5));
+        else
+            put(t, TL(l, sweatbox_status_approach), app, z);
+        cleared = 0;
+    } else if (g->d.term == SBX_PT_AF && g->rec.kind != 0) {
+        copy_str(away, sizeof away, g->rec.id[0] != '\0' ? g->rec.id : g->rec.name);
+        put(t, TL(l, sweatbox_status_arc), (double)g->d.rho, away);
+    } else if (g->d.term == SBX_PT_FM && g->sec == FSEC_ENROUTE)
+        put(t, TL(l, sweatbox_status_outbound), g->fix.id[0] != '\0' ? g->fix.id : z, magnetic(s, &g->fix, (double)g->crs_true));
+    else if (fleg_open(g))
+        put(t, TL(l, sweatbox_status_vectors), degrees(s, c->pub.hdg));
+    else if (c->fms.how == FHOW_COURSE)
+        put(t, TL(l, sweatbox_status_course), magnetic(s, &g->fix, c->fms.crs), z);
+    else if (g->sec == FSEC_SID)
+        put(t, via ? TL(l, sweatbox_status_climb_via) : TL(l, sweatbox_status_on_departure), p->sid, z);
+    else if (g->sec == FSEC_STAR)
+        put(t, via ? TL(l, sweatbox_status_descend_via) : TL(l, sweatbox_status_on_arrival), p->star, z);
+    else if (c->fms.how != FHOW_PLAN)
+        put(t, TL(l, sweatbox_status_direct_to), z);
+    else
+        put(t, TL(l, sweatbox_status_to_fix), z);
+    if (cleared)
+        add(t, TL(l, sweatbox_remark_cleared_approach), app);
+    else if (c->fms.cleared == 0 && g->sec == FSEC_APPROACH && !c->fms.around)
+        add(t, TL(l, sweatbox_remark_expects), app);
+}
+
+/* On a heading, until it meets the line it was told to join. */
+static void joining(const sbx_sim *s, wording *t, const ac *c)
+{
+    text_lang l = t->lang;
+    const fplan *p = c->plan;
+    const fleg *g;
+    char z[24];
+    if (!c->fms.join || p == NULL || (size_t)c->fms.leg >= p->n)
+        return;
+    g = &p->v[c->fms.leg];
+    if (g->sec == FSEC_APPROACH) {
+        approach_name(p, z);
+        add(t, c->fms.cleared == 1 ? TL(l, sweatbox_remark_cleared_approach) : TL(l, sweatbox_remark_to_localizer), z);
+        return;
+    }
+    fleg_name(g, z, 16);
+    if (g->d.term == SBX_PT_FM)
+        add(t, TL(l, sweatbox_remark_to_outbound), z, magnetic(s, &g->fix, (double)g->crs_true));
+    else
+        add(t, TL(l, sweatbox_remark_to_course), magnetic(s, &g->fix, c->fms.crs), z);
+}
+
+static void off_plan(const sbx_sim *s, wording *t, const ac *c, size_t cap);
+
 static void status_line(sbx_sim *s, const ac *c, wording *t)
 {
     text_lang l = t->lang;
     const char *rw = c->pub.runway;
     sbx_status st = c->pub.st;
+    if (c->nav == NAV_FMS && c->plan != NULL && !c->pub.on_ground) {
+        along_plan(s, t, c);
+        maneuver(t, c);
+        return;
+    }
     switch (st) {
     case SBX_ST_HOLD_SHORT:
         put(t, TL(l, sweatbox_status_holding_short), c->pub.hold_short);
@@ -1051,7 +1227,9 @@ static void status_line(sbx_sim *s, const ac *c, wording *t)
             put_text(t, TL(l, sweatbox_status_direct));
         else
             put(t, TL(l, sweatbox_status_heading), degrees(s, c->want));
+        joining(s, t, c);
         maneuver(t, c);
+        off_plan(s, t, c, sizeof c->pub.status);
         return;
     case SBX_ST_UPWIND:
     case SBX_ST_CROSSWIND:
@@ -1097,16 +1275,102 @@ static void status_line(sbx_sim *s, const ac *c, wording *t)
         add_text(t, TL(l, sweatbox_remark_line_up));
 }
 
+int sbx_sim_off_route(const sbx_sim *s, uint32_t id, char fix[12])
+{
+    const ac *c = NULL;
+    size_t i;
+    fix[0] = '\0';
+    for (i = 0; i < s->st.n && c == NULL; i++)
+        if (s->st.a[i].pub.id == id)
+            c = &s->st.a[i];
+    return c != NULL && !c->pub.on_ground && c->plan != NULL && c->nav != NAV_FMS && !c->fms.join &&
+           /* on its way to land here: that is its plan too */
+           (c->nav == NAV_HEADING || c->nav == NAV_DIRECT || !sbxt_ieq(slice_cstr(c->plan->arr), s->apt.icao)) &&
+           fms_would_join(s, c, fix);
+}
+
+/* It has a flight plan, but flies something else that it was told: where it would go back onto it. Whole, or not at all. */
+static void off_plan(const sbx_sim *s, wording *t, const ac *c, size_t cap)
+{
+    char fix[12];
+    wording w = *t;
+    if (!sbx_sim_off_route(s, c->pub.id, fix))
+        return;
+    add(&w, TL(t->lang, sweatbox_remark_own_navigation), fix);
+    if (strlen(w.s) < cap)
+        *t = w;
+}
+
+/* The next altitude of its plan that it has to keep to. */
+static void next_limit(wording *t, const ac *c)
+{
+    text_lang l = t->lang;
+    const fplan *p = c->plan;
+    size_t i;
+    char z[16];
+    if (c->nav != NAV_FMS || p == NULL || c->fms.vnav == VNAV_OFF)
+        return;
+    for (i = c->fms.leg > 0 ? (size_t)c->fms.leg : 0; i < p->n; i++) {
+        const fleg *g = &p->v[i];
+        if (g->sec == FSEC_MISSED && !c->fms.around)
+            return;
+        if (g->d.alt == SBX_ALT_NONE || !fleg_ends_at_fix(g) || (c->fms.vnav == VNAV_CROSS && !g->told_alt))
+            continue;
+        if (g->fix.kind == SBX_NV_RUNWAY)
+            return;
+        fleg_name(g, z, sizeof z);
+        switch (g->d.alt) {
+        case SBX_ALT_ABOVE: add(t, TL(l, sweatbox_remark_limit_above), z, (int)g->d.alt1); break;
+        case SBX_ALT_BELOW: add(t, TL(l, sweatbox_remark_limit_below), z, (int)g->d.alt1); break;
+        case SBX_ALT_BETWEEN: add(t, TL(l, sweatbox_remark_limit_between), z, (int)g->d.alt2, (int)g->d.alt1); break;
+        default: add(t, TL(l, sweatbox_remark_limit_at), z, (int)g->d.alt1); break;
+        }
+        return;
+    }
+}
+
+/* What was said about speed, more than a number of knots. */
+static void told_speed(wording *t, const ac *c)
+{
+    text_lang l = t->lang;
+    if (c->fms.mach > 0.0)
+        add(t, TL(l, sweatbox_remark_mach), c->fms.mach);
+    else if (c->fms.spd_kind == FSPD_SLOWEST)
+        add_text(t, TL(l, sweatbox_remark_slowest));
+    else if (c->fms.spd_kind == FSPD_FASTEST)
+        add_text(t, TL(l, sweatbox_remark_fastest));
+    else if (c->fms.spd_kind == FSPD_FINAL)
+        add_text(t, TL(l, sweatbox_remark_final_speed));
+    else if (c->hold_kt > 0.0 && c->fms.spd_kind == FSPD_LEAST)
+        add_text(t, TL(l, sweatbox_remark_or_faster));
+    else if (c->hold_kt > 0.0 && c->fms.spd_kind == FSPD_MOST)
+        add_text(t, TL(l, sweatbox_remark_or_slower));
+}
+
 /* The altitude it flies, and the speed when it was given one. */
 static void altitude(wording *t, const ac *c)
 {
     text_lang l = t->lang;
-    int level = fabs(c->hold_alt - c->pub.alt_ft) < 50.0, up = c->hold_alt > c->pub.alt_ft;
-    int ft = (int)floor(c->hold_alt + 0.5), kt = (int)floor(c->hold_kt + 0.5);
+    double alt = c->nav == NAV_FMS && c->fms.vnav != VNAV_OFF ? c->fms.goal : c->hold_alt;
+    int level = fabs(alt - c->pub.alt_ft) < 50.0, up = alt > c->pub.alt_ft;
+    int ft = (int)floor(alt + 0.5), kt = (int)floor(c->hold_kt + 0.5);
     if (c->hold_kt > 0.0)
         put(t, level ? TL(l, sweatbox_todo_maintain_at) : up ? TL(l, sweatbox_todo_climb_at) : TL(l, sweatbox_todo_descend_at), ft, kt);
     else
         put(t, level ? TL(l, sweatbox_todo_maintain) : up ? TL(l, sweatbox_todo_climb) : TL(l, sweatbox_todo_descend), ft);
+}
+
+/* How it lands, and where it leaves the runway. */
+static void after_landing(const sbx_sim *s, wording *t, const ac *c)
+{
+    text_lang l = t->lang;
+    landing_word(t, c);
+    if (c->lahso >= 0)
+        add(t, TL(l, sweatbox_remark_hold_short), rw_name(&s->g, c->lahso, 0));
+    if (c->exit_to >= 0)
+        add(t, TL(l, sweatbox_remark_exit_at), s->apt.s[c->exit_to].name);
+    else if (c->exit_side != 0)
+        add_text(t, c->exit_side == SBX_TURNOFF_LEFT ? TL(l, sweatbox_remark_exit_left) : TL(l, sweatbox_remark_exit_right));
 }
 
 static void todo_line(const sbx_sim *s, const ac *c, wording *t)
@@ -1115,30 +1379,41 @@ static void todo_line(const sbx_sim *s, const ac *c, wording *t)
     if (c->pub.on_ground) {
         if (c->way != NULL && c->way->todo[0] != '\0' && !(c->way->req.kind == W_PUSH && c->pend[0] != '\0'))
             copy_str(t->s, sizeof t->s, c->way->todo);
+        else if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED)
+            after_landing(s, t, c);
         else if (c->pend[0] != '\0')
             put(t, TL(l, sweatbox_todo_then_taxi), c->pend);
-        else if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED)
-            landing_word(t, c);
+        if (c->pend[0] != '\0' && (c->way != NULL ? c->way->req.kind == W_EXIT : c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED))
+            add(t, TL(l, sweatbox_remark_then_taxi), c->pend);
         if ((c->pub.cleared_takeoff || c->pub.st == SBX_ST_TAKEOFF) && c->dep_hdg >= 0.0) {
             if (t->s[0] != '\0')
                 add(t, TL(l, sweatbox_remark_then_heading), degrees(s, c->dep_hdg));
             else
                 put(t, TL(l, sweatbox_todo_heading), degrees(s, c->dep_hdg));
+        } else if ((c->pub.cleared_takeoff || c->pub.st == SBX_ST_TAKEOFF) && c->pub.traffic == 0 && c->plan != NULL && c->plan->sid[0] != '\0') {
+            if (t->s[0] != '\0')
+                add(t, TL(l, sweatbox_remark_then_departure), c->plan->sid);
+            else
+                put(t, TL(l, sweatbox_todo_departure), c->plan->sid);
         }
         return;
     }
     if (c->nav == NAV_LEG || c->nav == NAV_PATH) {
-        landing_word(t, c);
-        if (c->lahso >= 0)
-            add(t, TL(l, sweatbox_remark_hold_short), rw_name(&s->g, c->lahso, 0));
+        after_landing(s, t, c);
         if (c->ps_nm > 0.0) /* 1.25 is 1.2: cut, not rounded */
             add(t, TL(l, sweatbox_remark_pattern), floor(c->ps_nm) + floor((c->ps_nm - floor(c->ps_nm)) * 10.0 + 0.01) / 10.0);
-        if (c->exit_side != 0)
-            add_text(t, c->exit_side == SBX_TURNOFF_LEFT ? TL(l, sweatbox_remark_exit_left) : TL(l, sweatbox_remark_exit_right));
+        if (c->pend[0] != '\0')
+            add(t, TL(l, sweatbox_remark_then_taxi), c->pend);
+        off_plan(s, t, c, sizeof c->pub.todo);
         return;
     }
-    if (c->nav != NAV_SPOT)
-        altitude(t, c);
+    if (c->nav == NAV_SPOT)
+        return;
+    altitude(t, c);
+    told_speed(t, c);
+    next_limit(t, c);
+    if (c->nav == NAV_FMS && fabs(c->fms.offset_ft) > 100.0)
+        add(t, c->fms.offset_ft < 0.0 ? TL(l, sweatbox_remark_offset_left) : TL(l, sweatbox_remark_offset_right), fabs(c->fms.offset_ft) / NM_FT);
 }
 
 static void write_status(sbx_sim *s, ac *c)
@@ -1147,7 +1422,7 @@ static void write_status(sbx_sim *s, ac *c)
     t.lang = s->cfg.lang;
     t.s[0] = '\0';
     status_line(s, c, &t);
-    copy_str(c->pub.status, sizeof c->pub.status, t.s);
+    sbxt_fit(c->pub.status, sizeof c->pub.status, t.s);
 }
 
 static void write_todo(sbx_sim *s, ac *c)
@@ -1156,7 +1431,7 @@ static void write_todo(sbx_sim *s, ac *c)
     t.lang = s->cfg.lang;
     t.s[0] = '\0';
     todo_line(s, c, &t);
-    copy_str(c->pub.todo, sizeof c->pub.todo, t.s);
+    sbxt_fit(c->pub.todo, sizeof c->pub.todo, t.s);
 }
 
 /* Gear, flaps, lights: what a pilot would have set by now. */
@@ -1219,6 +1494,9 @@ void ac_refresh(sbx_sim *s, ac *c)
         }
     } else
         c->pub.on[0] = '\0';
+    h = !c->pub.on_ground || c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED || c->pub.st == SBX_ST_CLEARING;
+    copy_str(c->pub.exit, sizeof c->pub.exit, h && c->exit_to >= 0 ? s->apt.s[c->exit_to].name : "");
+    c->pub.exit_side = !h || c->exit_side == 0 ? 0 : c->exit_side == SBX_TURNOFF_LEFT ? -1 : 1;
     c->pub.way = c->way != NULL ? c->way->no : 0;
     c->pub.way_ft = c->way != NULL ? c->s : 0.0;
     c->pub.way_held = 0;
@@ -1229,7 +1507,8 @@ void ac_refresh(sbx_sim *s, ac *c)
     }
     c->pub.want_hdg = !c->pub.on_ground && c->nav == NAV_HEADING ? to_mag(s, c->want) : c->dep_hdg >= 0.0 ? to_mag(s, c->dep_hdg) : -1.0;
     c->pub.want_alt = c->pub.on_ground ? -1.0 : c->hold_alt;
-    c->pub.want_kt = c->hold_kt > 0.0 ? c->hold_kt : -1.0;
+    c->pub.want_kt = c->pub.on_ground && c->taxi_kt > 0 ? c->taxi_kt : c->hold_kt > 0.0 ? c->hold_kt : -1.0;
+    fms_publish(c);
     c->pub.todo_told = !c->pub.on_ground && c->nav != NAV_LEG && c->nav != NAV_PATH && c->nav != NAV_SPOT;
     write_config(s, c);
     write_status(s, c);
@@ -1251,6 +1530,13 @@ static void run_line(sbx_sim *s, size_t i)
     int paused = s->st.paused, rc;
     l.line->by.refs++;
     later_remove(&s->st, i);
+    if (l.on.report) {
+        const ac *c = sim_get(s, l.id);
+        if (c != NULL)
+            nav_says(s, c, &l.on);
+        line_drop(l.line);
+        return;
+    }
     s->queued = 1;
     s->about = l.line->text;
     rc = sbx_sim_command(s, l.id, l.line->text, later_out, text);
@@ -1275,7 +1561,7 @@ int sim_first_lines(sbx_sim *s, uint32_t id)
         if (sum > FIRST_WORK)
             return -1;
         run_line(s, i);
-        sum += WAY_WORK_MAX - s->work;
+        sum += WAY_WORK_MAX - s->work + (NAV_WORK_MAX - s->looks) / 3;
         i = 0;
     }
     return sum > FIRST_WORK ? -1 : 0; /* the command itself takes time too */
@@ -1299,6 +1585,8 @@ static int do_next(sbx_sim *s)
 }
 
 void sbx_sim_set_lang(sbx_sim *s, text_lang lang) { s->cfg.lang = lang; }
+
+void sbx_sim_set_utc(sbx_sim *s, int seconds) { s->utc_s = seconds >= 0 && seconds < 86400 ? seconds : -1; }
 
 const char *sbx_sim_alike(const sbx_sim *s, const char *text)
 {
@@ -1328,11 +1616,12 @@ static void move(sbx_sim *s)
     state *st = &s->st;
     size_t i;
     s->work = STEP_WORK;
+    s->looks = NAV_WORK_MAX;
     if (s->have_apt)
         ground_spacing(s);
     for (i = 0; i < st->n; i++) {
         ac *c = &st->a[i];
-        int ground = c->pub.on_ground;
+        int ground = c->pub.on_ground, surf = c->rw_surf, end = c->rw_end;
         if (c->dead)
             continue;
         if (ground)
@@ -1346,14 +1635,17 @@ static void move(sbx_sim *s)
             if (c->ident_s <= 0.0 && c->pub.xpdr == SBX_XPDR_IDENT)
                 c->pub.xpdr = SBX_XPDR_NORMAL;
         }
-        if (!c->pub.on_ground && (fabs(c->p.x) > FAR_FT || fabs(c->p.y) > FAR_FT)) {
+        if (!c->dead && !c->pub.on_ground && (fabs(c->p.x) > FAR_FT || fabs(c->p.y) > FAR_FT)) {
             c->dead = 1;
             sim_say(s, SBX_SAY_NOTICE, c, "%s", TL(s->cfg.lang, sweatbox_notice_deleted_far));
         }
+        if (!c->dead && ground_forgets_taxi(c, surf, end))
+            sim_say(s, SBX_SAY_NOTICE, c, "%s", TL(s->cfg.lang, sweatbox_answer_taxi_forgotten));
         if (!c->dead)
             ac_refresh(s, c);
     }
     sim_remove_dead(s);
+    nav_watch(s);
 }
 
 int sim_advance(sbx_sim *s, sbx_more_fn more, void *ctx, int paused_too)

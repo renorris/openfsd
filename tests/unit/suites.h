@@ -38,6 +38,7 @@
     X(sbx_aptdat)   \
     X(sbx_nav)      \
     X(sbx_navimport) \
+    X(sbx_navwork)  \
     X(v2)           \
     X(transport)    \
     X(udp)          \
@@ -97,6 +98,12 @@
     X(sbx_obey)          \
     X(sbx_taxi)          \
     X(sbx_fly)          \
+    X(sbx_fms)          \
+    X(sbx_fmsfly)       \
+    X(sbx_fmstell)      \
+    X(sbx_fmssave)      \
+    X(sbx_nav_cmd)      \
+    X(sbx_fmsjoin)      \
     X(sbx_life)        \
     X(sbx_due)         \
     X(adapter_window)   \

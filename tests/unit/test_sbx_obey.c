@@ -247,8 +247,8 @@ static void test_ground(void)
 /* ---- in the air ------------------------------------------------------------------ */
 
 /* It rolls along B at taxi speed and is told F shortly before, at or after the
- * corner: it takes the corner when it can still slow down for it, else a wider
- * way. The checks of every step see to it that it does not swerve. */
+ * corner: it takes the corner when it can still slow down for it, else it turns
+ * back onto F from further on, and stays on the pavement if it can. The checks of every step see to it that it does not swerve. */
 static void test_late(void)
 {
     static const char *const TYPES[] = {"i s h @101 EC55", "i s p @101 C172", "i l j @101 A320", "i h j @101 B77W"};
@@ -287,7 +287,7 @@ static void test_late(void)
                 beside = fabs(p.x - a.x - (b.x - a.x) * (p.y - a.y) / (b.y - a.y));
             }
             t_checks++;
-            if (k == 1500 || beside > 3.0 || most > 9.0 || turned > (ft >= 30 ? 200.0 : 330.0)) /* no loop on the spot */
+            if (k == 1500 || beside > 3.0 || most > 9.0 || turned > (ft >= 30 ? 260.0 : 360.0)) /* no loop on the spot: 450 */
                 t_fail(__FILE__, __LINE__, "told %d ft before the corner: %.0f ft beside F, %.1f ft/s2 sideways, turned %.0f degrees",
                        ft, beside, most, turned);
             T_EQ_INT(play_check.circles, 0);
@@ -877,46 +877,163 @@ static void test_lahso(void)
     }
 }
 
+/* It gets clear of the runway and taxies on, without standing still and without another command. */
+static void goes_on(sbx_sim *s, uint32_t id, const char *rw, const char *on, int line)
+{
+    double slowest = 1e9;
+    int i;
+    play_heard[0] = '\0';
+    for (i = 0; i < 600 && play_at(s, id)->st != SBX_ST_TAXI; i++) {
+        play_step(s);
+        slowest = fmin(slowest, play_at(s, id)->gs_kt);
+        if (play_at(s, id)->st == SBX_ST_CLEAR)
+            break;
+    }
+    t_checks += 3;
+    if (play_at(s, id)->st != SBX_ST_TAXI)
+        t_fail(__FILE__, line, "\"%s\", not taxiing", play_at(s, id)->status);
+    if (slowest < 3.0)
+        t_fail(__FILE__, line, "slowed down to %.1f kt", slowest);
+    if (!play_was_heard(play_text(TE(sweatbox_report_clear_on), rw, on)))
+        t_fail(__FILE__, line, "not clear on %s, but: %s", on, play_heard);
+    play_run(s, 20);
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
+}
+
+static uint32_t another(sbx_sim *s, const char *args)
+{
+    sbx_sim_delete_all(s);
+    sbx_check_init(&play_check);
+    return play_add(s, args);
+}
+
+static void test_then_taxi(void)
+{
+    static const char *const path[] = {"taxi b2 b f m g1 @GA1", /* from where it is */
+                                       "taxi b f m g1 @GA1"};   /* from the taxiway it leaves the runway on */
+    sbx_sim *s = play_start(15), *t;
+    uint32_t id;
+    unsigned i;
+    buf saved;
+    char err[200];
+    OK(0, "autodel off");
+    for (i = 0; i < 2; i++) {
+        T_CASE("told to taxi on the landing roll");
+        id = another(s, "v s p 10R 6 C172");
+        UNTIL(id, SBX_ST_LANDING, 600);
+        OK(id, path[i]);
+        goes_on(s, id, "10R", i == 0 ? "B2" : "B4", __LINE__);
+        UNTIL(id, SBX_ST_PARKED, 1200);
+        T_CASE("told to taxi as it leaves the runway");
+        id = another(s, "v s p 10R 6 C172");
+        UNTIL(id, SBX_ST_CLEARING, 600);
+        OK(id, path[i]);
+        T_EQ_STR(play_at(s, id)->status, play_text(TE(sweatbox_status_leaving), "10R"));
+        goes_on(s, id, "10R", "B2", __LINE__);
+        UNTIL(id, SBX_ST_PARKED, 1200);
+
+        T_CASE("told to taxi, and to hold position on its way off");
+        id = another(s, "v s p 10R 6 C172");
+        UNTIL(id, SBX_ST_CLEARING, 600);
+        OK(id, path[i]);
+        OK(id, "hold");
+        play_run(s, 60);
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_HOLD);
+        T_ASSERT(play_at(s, id)->gs_kt < 0.1);
+        OK(id, "res");
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_CLEARING);
+        play_run(s, 3);
+        goes_on(s, id, "10R", "B2", __LINE__);
+
+        T_CASE("told to hold position on its way off, then to taxi");
+        id = another(s, "v s p 10R 6 C172");
+        UNTIL(id, SBX_ST_CLEARING, 600);
+        OK(id, "hold");
+        UNTIL(id, SBX_ST_HOLD, 60);
+        OK(id, path[i]);
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_CLEARING);
+        play_run(s, 3);
+        goes_on(s, id, "10R", "B2", __LINE__);
+    }
+    T_CASE("told to taxi on final: from the runway on");
+    for (i = 0; i < 2; i++) {
+        id = another(s, "v s p 10R 4 C172");
+        OK(id, path[i]);
+        T_EQ_STR(play_at(s, id)->todo, play_text("%s, %s", TE(sweatbox_todo_full_stop), play_text(TE(sweatbox_remark_then_taxi), path[i] + 5)));
+        UNTIL(id, SBX_ST_LANDING, 600);
+        T_ASSERT(sim_get(s, id)->pend[0] != '\0');
+        goes_on(s, id, "10R", i == 0 ? "B2" : "B4", __LINE__);
+        UNTIL(id, SBX_ST_PARKED, 1200);
+    }
+    T_CASE("told to taxi on final: what is refused");
+    id = another(s, "i l j 10R 6 B738");
+    NO(id, "taxi zz", play_text(TE(sweatbox_route_no_taxiway), "ZZ"));
+    NO(id, "taxi b2 b f", play_text(TE(sweatbox_refused_exit_late), "B2", "B7")); /* as `exit b2` */
+    T_ASSERT(sim_get(s, id)->pend[0] == '\0' && sim_get(s, id)->exit_to < 0);
+    OK(id, "tg");
+    NO(id, "taxi b", TE(sweatbox_refused_taxi_full_stop));
+    OK(id, "fs");
+    OK(id, "taxi b7 b");
+    T_CASE("told to taxi on final: saved with it");
+    memset(&saved, 0, sizeof saved);
+    buf_init(&saved, 4u << 20);
+    T_EQ_INT(sbx_sim_save(s, &saved), 0);
+    t = play_start(18);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&saved), err, sizeof err), 0);
+    T_EQ_STR(sim_get(t, id)->pend, "b7 b");
+    T_EQ_STR(play_at(t, id)->todo, play_at(s, id)->todo);
+    sbx_sim_free(t);
+    buf_free(&saved);
+    T_CASE("told to taxi on final: it stays through a go-around, as the exit does, and not for another landing");
+    OK(id, "exit b7");
+    OK(id, "ga");
+    T_ASSERT(sim_get(s, id)->pend[0] != '\0' && sim_get(s, id)->exit_to >= 0);
+    SAYS(id, "fh 200", TE(sweatbox_answer_taxi_forgotten));
+    T_ASSERT(sim_get(s, id)->pend[0] == '\0' && sim_get(s, id)->exit_to < 0);
+    NO(id, "taxi b", TE(sweatbox_refused_taxi_when));
+    id = another(s, "v s p 10R 4 C172");
+    OK(id, "taxi b f");
+    SAYS(id, "ef 28l", TE(sweatbox_answer_taxi_forgotten));
+    OK(id, "ef 10r");
+    OK(id, "taxi b f");
+    SAYS(id, "tg", TE(sweatbox_answer_taxi_forgotten));
+    T_CASE("told to taxi on final: that way off cannot be taken after all");
+    id = another(s, "i l j 10R 4 B738");
+    copy_str(sim_get(s, id)->pend, sizeof sim_get(s, id)->pend, "b2 b f");
+    UNTIL(id, SBX_ST_LANDING, 600);
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_CLEAR, 300);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_unable), play_text(TE(sweatbox_route_behind), "B2"))));
+
+    T_CASE("told nothing: it stops when it is clear of the runway");
+    id = another(s, "v s p 10R 6 C172");
+    UNTIL(id, SBX_ST_CLEARING, 600);
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_CLEAR, 60);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B2")));
+    play_run(s, 60);
+    T_ASSERT(play_at(s, id)->st == SBX_ST_CLEAR && play_at(s, id)->gs_kt < 0.1);
+    OK(id, "taxi b f m g1 @GA1");
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
+    T_CASE("nostop without taxi instructions");
+    id = another(s, "v s p 10R 6 C172");
+    OK(id, "nohold");
+    UNTIL(id, SBX_ST_CLEAR, 600);
+    sbx_sim_free(s);
+}
+
 static void test_landing(void)
 {
     sbx_sim *s = play_start(15);
     uint32_t id = play_add(s, "v s p 10R 6 C172");
     rwview rv;
-    unsigned i;
     T_CASE("land and hold short");
     T_EQ_INT(rw_find(&s->g, "10R", &rv), 0);
     NO(id, "lahso", TE(sweatbox_refused_lahso_what));
     NO(id, "lahso 99", TE(sweatbox_refused_no_runway));
     NO(id, "lahso 28R", play_text(TE(sweatbox_refused_lahso_no_crossing), "10R", "28R"));
     OK(id, "lahso 34");
-    OK(id, "nohold");
     UNTIL(id, SBX_ST_LANDING, 600);
-    OK(id, "taxi b2 b f m g1 @GA1");
-    play_run(s, 1);
-    sbx_sim_delete_all(s);
-    sbx_check_init(&play_check);
-    id = play_add(s, "v s p 10R 6 C172");
-    UNTIL(id, SBX_ST_CLEARING, 600);
-    OK(id, "taxi b2 b f m g1 @GA1");
-    T_EQ_STR(play_at(s, id)->status, play_text(TE(sweatbox_status_leaving), "10R"));
-    play_heard[0] = '\0';
-    UNTIL(id, SBX_ST_CLEAR, 60);
-    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B2")));
-    play_run(s, 60);
-    T_EQ_INT(play_at(s, id)->st, SBX_ST_CLEAR); /* until told */
-    OK(id, "res");
-    T_EQ_STR(play_at(s, id)->status, TE(sweatbox_status_taxiing));
-    sbx_sim_delete_all(s);
-    sbx_check_init(&play_check);
-    id = play_add(s, "v s p 10R 6 C172");
-    UNTIL(id, SBX_ST_CLEARING, 600);
-    OK(id, "taxi b f m g1 @GA1");
-    OK(id, "nostop");
-    play_heard[0] = '\0';
-    for (i = 0; i < 300 && play_heard[0] == '\0'; i++)
-        play_step(s);
-    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B2")));
-    UNTIL(id, SBX_ST_TAXI, 10);
     sbx_sim_delete_all(s);
     sbx_check_init(&play_check);
     id = play_add(s, "i l j 28L 6 B738");
@@ -925,7 +1042,6 @@ static void test_landing(void)
     T_CASE("which side to leave the runway");
     OK(id, "el"); /* there is nothing on that side of 28L: it takes the other */
     OK(id, "er");
-    NO(id, "taxi b", TE(sweatbox_refused_taxi_when));
     UNTIL(id, SBX_ST_LANDING, 300);
     NO(id, "la", TE(sweatbox_refused_landing_late));
     NO(id, "fh 200", TE(sweatbox_refused_not_flying));
@@ -946,6 +1062,364 @@ static void test_landing(void)
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
     play_run(s, 20);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
+    sbx_sim_free(s);
+}
+
+/* `exit`: the way off the runway that it is told, or why not. */
+static void test_exit(void)
+{
+    static const struct {
+        const char *add, *cmd, *rw, *on; /* the taxiway it is clear on */
+    } told[] = {
+        {"v s p 10R 4 C172", "exit b2", "10R", "B2"},
+        {"v s p 10R 4 C172", "vacate B4 l", "10R", "B4"},
+        {"v s p 10R 4 C172", "exit b7", "10R", "B7"},  /* past the others, to the end */
+        {"v s p 28L 4 C172", "exit b4 right", "28L", "B4"}, /* leads back */
+        {"i l j 28R 6 B738", "exit n4", "28R", "N4"},
+        {"i l j 28R 6 B738", "exit n1", "28R", "N1"},
+        {"v s p 34 4 C172", "exit n l", "34", "N"},
+        {"v s p 34 4 C172", "exit n r", "34", "N"},
+    };
+    sbx_sim *s = play_start(17), *t;
+    buf saved;
+    char err[200];
+    uint32_t id;
+    rwview rv;
+    unsigned i;
+    T_CASE("exit: on final");
+    for (i = 0; i < sizeof told / sizeof told[0]; i++) {
+        char side = told[i].cmd[strlen(told[i].cmd) - 1u];
+        id = another(s, told[i].add);
+        OK(id, told[i].cmd);
+        T_ASSERT(strstr(play_at(s, id)->todo, play_text(TE(sweatbox_remark_exit_at), told[i].on)) != NULL);
+        UNTIL(id, SBX_ST_LANDING, 600);
+        play_heard[0] = '\0';
+        UNTIL(id, SBX_ST_CLEAR, 400);
+        t_checks++;
+        if (!play_was_heard(play_text(TE(sweatbox_report_clear_on), told[i].rw, told[i].on)))
+            t_fail(__FILE__, __LINE__, "%s: %s", told[i].cmd, play_heard);
+        T_EQ_INT(sim_get(s, id)->exit_to, -1); /* not for the next landing */
+        T_EQ_INT(rw_find(&s->g, told[i].rw, &rv), 0);
+        if (side == 'l' || side == 'r')
+            T_ASSERT((rw_w(&rv, sim_get(s, id)->p) > 0.0) == (side == 'r'));
+    }
+
+    T_CASE("exit: what is refused");
+    id = another(s, "i l j 10R 6 B738");
+    NO(id, "exit", TE(sweatbox_refused_exit_what));
+    NO(id, "exit zz", play_text(TE(sweatbox_refused_exit_unknown), "zz"));
+    NO(id, "exit b4 up", play_text(TE(sweatbox_refused_exit_side), "B4", "B4"));
+    NO(id, "exit n4", play_text(TE(sweatbox_refused_exit_not_there), "N4", "10R", "A, B2, B4, B7"));
+    NO(id, "exit b4 r", play_text(TE(sweatbox_refused_exit_not_there), "B4", "10R", "A, B2, B4, B7"));
+    NO(id, "exit b2", play_text(TE(sweatbox_refused_exit_late), "B2", "B7"));
+    T_EQ_INT(sim_get(s, id)->exit_to, -1);
+    UNTIL(id, SBX_ST_LANDING, 300);
+    NO(id, "exit b4", play_text(TE(sweatbox_refused_exit_late), "B4", "B7"));
+    OK(id, "exit b7");
+    UNTIL(id, SBX_ST_CLEARING, 300);
+    NO(id, "exit b7", TE(sweatbox_refused_not_landing));
+    id = another(s, "i l j 16 6 B738");
+    NO(id, "exit n", play_text(TE(sweatbox_refused_exit_too_late), "N"));
+    id = another(s, "v s p @GA1");
+    NO(id, "exit b4", TE(sweatbox_refused_not_landing));
+
+    T_CASE("exit, el and er: the last one counts");
+    id = another(s, "v s p 10R 4 C172");
+    OK(id, "exit b7");
+    OK(id, "el");
+    T_ASSERT(sim_get(s, id)->exit_to < 0 && sim_get(s, id)->exit_side == SBX_TURNOFF_LEFT);
+    OK(id, "exit b4");
+    T_ASSERT(sim_get(s, id)->exit_to >= 0 && sim_get(s, id)->exit_side == 0);
+    OK(id, "ef 10r"); /* the same runway again */
+    T_ASSERT(sim_get(s, id)->exit_to >= 0);
+    OK(id, "ef 28l"); /* another, and another landing: that exit was not for them */
+    T_EQ_INT(sim_get(s, id)->exit_to, -1);
+    id = another(s, "v s p 10R 4 C172");
+    OK(id, "exit b4");
+    OK(id, "tg");
+    T_EQ_INT(sim_get(s, id)->exit_to, -1);
+    OK(id, "exit b4");
+    T_EQ_INT(play_at(s, id)->landing, SBX_LAND_FULL_STOP);
+
+    T_CASE("exit: saved, with a taxi instruction, and told anew on the roll");
+    memset(&saved, 0, sizeof saved);
+    buf_init(&saved, 4u << 20);
+    T_EQ_INT(sbx_sim_save(s, &saved), 0);
+    t = play_start(18);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&saved), err, sizeof err), 0);
+    T_EQ_INT(sim_get(t, id)->exit_to, sim_get(s, id)->exit_to);
+    sbx_sim_free(t);
+    buf_free(&saved);
+    UNTIL(id, SBX_ST_LANDING, 600);
+    OK(id, "taxi b f m g1 @GA1"); /* names no way off: it stays B4 */
+    goes_on(s, id, "10R", "B4", __LINE__);
+    id = another(s, "v s p 10R 4 C172");
+    OK(id, "exit b7");
+    UNTIL(id, SBX_ST_LANDING, 600);
+    OK(id, "taxi b2 b f m g1 @GA1"); /* names another */
+    T_ASSERT(sim_get(s, id)->exit_to < 0);
+    goes_on(s, id, "10R", "B2", __LINE__);
+    id = another(s, "v s p 10R 4 C172");
+    UNTIL(id, SBX_ST_LANDING, 600);
+    play_run(s, 2);
+    OK(id, "taxi b2 b f m g1 @GA1");
+    OK(id, "exit b4"); /* and from there */
+    T_ASSERT(sim_get(s, id)->pend[0] != '\0');
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_TAXI, 200);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B4")));
+
+    T_CASE("exit: it cannot make it after all");
+    id = another(s, "i l j 10R 4 B738");
+    sim_get(s, id)->exit_to = s->g.head[sbx_apt_find(&s->apt, SBX_TAXIWAY, "B2", NULL)];
+    UNTIL(id, SBX_ST_LANDING, 600);
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_CLEAR, 300);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_exit_missed), "B2")));
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B7")));
+
+    T_CASE("exit: from where it has stopped");
+    id = another(s, "v s p 10R 4 C172");
+    OK(id, "sg");
+    UNTIL(id, SBX_ST_STOPPED, 600);
+    OK(id, "exit b4");
+    T_ASSERT(play_at(s, id)->landing == SBX_LAND_FULL_STOP);
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_CLEAR, 300);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "10R", "B4")));
+    id = another(s, "v s p 28L 4 C172"); /* the way off is behind it */
+    OK(id, "sg");
+    UNTIL(id, SBX_ST_STOPPED, 600);
+    OK(id, "exit b7");
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_CLEAR, 400);
+    t_checks++;
+    if (strstr(play_heard, "B7") == NULL)
+        t_fail(__FILE__, __LINE__, "%s", play_heard);
+    sbx_sim_free(s);
+}
+
+/* Does this taxiway of the airport touch that runway? */
+static int touches(const sbx_apt *a, const sbx_surface *t, const char *runway)
+{
+    int r = sbx_apt_find(a, SBX_RUNWAY, runway, NULL);
+    size_t k;
+    for (k = 0; r >= 0 && t->kind == SBX_TAXIWAY && k < t->npt; k++) {
+        const sbx_surface *rw = &a->s[r];
+        double all = sbx_dist_ft(rw->pt[0], rw->pt[rw->npt - 1u]);
+        if (sbx_dist_ft(rw->pt[0], t->pt[k]) + sbx_dist_ft(t->pt[k], rw->pt[rw->npt - 1u]) < all + 1.0)
+            return 1;
+    }
+    return 0;
+}
+
+/* One that lands, told `exit` and then to taxi: on final (when < 0: so many seconds before it touches down) or on the roll. What was
+ * accepted is done. named: the taxi instruction names the way off too. 1, or 0: it cannot leave the runway at any taxiway by then. */
+static int exit_then_taxi(const sbx_apt *a, const char *add, const char *rw, double when, int named, uint32_t *x)
+{
+    sbx_sim *s = play_start_on(a, *x);
+    uint32_t id = play_add(s, add);
+    char line[80], on[SBX_NAME_MAX + 1] = "";
+    size_t i, k, stand;
+    int done = 0;
+    *x = *x * 1664525u + 1013904223u;
+    if (when < 0.0) /* it flies 4 miles, at about 2 miles a minute */
+        play_run(s, fmax(0.0, 100.0 + when));
+    else {
+        UNTIL(id, SBX_ST_LANDING, 400);
+        play_run(s, when);
+    }
+    for (i = 0, k = (*x >> 8) % a->ns; i < a->ns && !done; i++, k = (k + 1u) % a->ns) {
+        snprintf(line, sizeof line, "exit %s", a->s[k].name);
+        done = touches(a, &a->s[k], rw) && play_cmd(s, id, line) == 0;
+        snprintf(on, sizeof on, "%s", a->s[k].name);
+    }
+    if (done) {
+        do {
+            *x = *x * 1664525u + 1013904223u;
+            stand = (*x >> 8) % a->ns;
+        } while (a->s[stand].kind != SBX_PARKING);
+        T_EQ_STR(play_at(s, id)->exit, on);
+        play_run(s, (double)(*x >> 30) * 0.4); /* at once, or a moment later */
+        if (sim_get(s, id)->exit_to >= 0) {
+            snprintf(line, sizeof line, "taxi %s%s@%s", named ? on : "", named ? " " : "", a->s[stand].name);
+            play_heard[0] = '\0';
+            OK(id, line);
+            for (k = 0; k < 2500 && play_at(s, id)->st != SBX_ST_TAXI && play_at(s, id)->st != SBX_ST_HOLD_SHORT; k++)
+                play_step(s);
+            t_checks++;
+            if (k == 2500 || play_was_heard(play_text(TE(sweatbox_report_unable), "%s")))
+                t_fail(__FILE__, __LINE__, "%s, %g s, exit %s, then %s: %s, \"%s\"", add, when, on, line, play_at(s, id)->status, play_heard);
+            T_EQ_STR(play_at(s, id)->exit, "");
+        }
+    }
+    sbx_sim_free(s);
+    return done;
+}
+
+/* A way off that it cannot make it refuses at once. */
+static void test_exit_is_made(void)
+{
+    static const char *const TYPES[][2] = {{"i h j", "b77w"}, {"i h j", "b744"}, {"i l j", "a320"}};
+    static const char *const RWS[] = {"16", "10l", "10r"};
+    static const double AFTER[] = {-20.0, 0.2, 2.0, 5.0, 12.0};
+    unsigned taken = 0, i, k, m;
+    sbx_apt a;
+    T_CASE("exit: what was accepted is made, with any type and at any time");
+    play_manual_airport(&a);
+    for (i = 0; i < 9u; i++)
+        for (m = 0; m < sizeof AFTER / sizeof AFTER[0]; m++) {
+            const rw_exit *e;
+            rwview rv;
+            size_t n = 1;
+            for (k = 0; k < n; k++) {
+                char add[40], line[40];
+                sbx_sim *q = play_start_on(&a, 7);
+                uint32_t to;
+                snprintf(add, sizeof add, "%s %s 2 %s", TYPES[i % 3u][0], RWS[i / 3u], TYPES[i % 3u][1]);
+                to = play_add(q, add);
+                T_EQ_INT(rw_find(&q->g, RWS[i / 3u], &rv), 0);
+                n = net_exits(&q->g, &rv, &e);
+                if (AFTER[m] >= 0.0)
+                    T_ASSERT(play_until(q, to, SBX_ST_LANDING, 300));
+                play_run(q, fabs(AFTER[m]));
+                snprintf(line, sizeof line, "exit %s", a.s[e[k].surf].name);
+                play_heard[0] = '\0';
+                if (play_cmd(q, to, line) == 0) {
+                    taken++;
+                    while (play_at(q, to)->st == SBX_ST_FINAL || play_at(q, to)->st == SBX_ST_LANDING)
+                        play_step(q);
+                    t_checks++;
+                    if (play_was_heard(play_text(TE(sweatbox_report_exit_missed), a.s[e[k].surf].name)))
+                        t_fail(__FILE__, __LINE__, "%s, %g s after the touchdown: \"%s\" was accepted and missed", add, AFTER[m], line);
+                }
+                sbx_sim_free(q);
+            }
+        }
+    T_ASSERT(taken > 60);
+    sbx_apt_free(&a);
+}
+
+static void test_exit_and_taxi(void)
+{
+    static const char *const RW[] = {"28R", "28L", "10R", "10L", "16", "34"};
+    static const char *const TYPE[] = {"A320", "B77W", "AT76", "C172"}, *const HOW[] = {"l j", "h j", "l t", "s p"};
+    static const double WHEN[] = {-90.0, -30.0, 0.0, 1.4, 4.0};
+    sbx_apt a;
+    sbx_sim *s;
+    uint32_t id, x = 20261228u;
+    size_t r, t, w;
+    int n = 0;
+    play_manual_airport(&a);
+    T_CASE("exit, then taxi: a route that begins with the exit it was told");
+    s = play_start_on(&a, 23);
+    id = another(s, "i l j 28R 4 A320");
+    NO(id, "taxi n5 @401R", play_text(TE(sweatbox_route_behind), "N5")); /* only when it brakes harder than for a taxi instruction */
+    T_EQ_STR(play_at(s, id)->exit, "");
+    OK(id, "exit n5");
+    T_EQ_STR(play_at(s, id)->exit, "N5");
+    T_EQ_INT(play_at(s, id)->exit_side, 0);
+    OK(id, "taxi n5 @401R");
+    T_EQ_STR(play_at(s, id)->exit, "N5"); /* it is no other exit */
+    play_heard[0] = '\0';
+    UNTIL(id, SBX_ST_TAXI, 500);
+    T_ASSERT(!play_was_heard(play_text(TE(sweatbox_report_unable), "%s")));
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "28R", "N5")));
+    T_EQ_STR(play_at(s, id)->exit, "");
+    T_CASE("exit, then taxi: the side that it was told");
+    id = another(s, "i l j 28R 4 A320");
+    OK(id, "el");
+    T_EQ_INT(play_at(s, id)->exit_side, -1);
+    OK(id, "er");
+    T_EQ_INT(play_at(s, id)->exit_side, 1);
+    OK(id, "exit n6 l");
+    T_ASSERT(strcmp(play_at(s, id)->exit, "N6") == 0 && play_at(s, id)->exit_side == -1);
+    UNTIL(id, SBX_ST_LANDING, 500);
+    play_run(s, 2);
+    T_ASSERT(strcmp(play_at(s, id)->exit, "N6") == 0 && play_at(s, id)->exit_side == -1);
+    UNTIL(id, SBX_ST_CLEAR, 500);
+    T_ASSERT(play_at(s, id)->exit[0] == '\0' && play_at(s, id)->exit_side == 0);
+    sbx_sim_free(s);
+    T_CASE("exit, then taxi: what was accepted is done");
+    for (r = 0; r < sizeof RW / sizeof RW[0]; r++)
+        for (t = 0; t < sizeof TYPE / sizeof TYPE[0]; t++)
+            for (w = 0; w < sizeof WHEN / sizeof WHEN[0]; w++)
+                n += exit_then_taxi(&a, play_text("i %s %s 4 %s", HOW[t], RW[r], TYPE[t]), RW[r], WHEN[w], (x >> 9) % 4u != 0, &x);
+    T_ASSERT(n > 90);
+    sbx_apt_free(&a);
+}
+
+/* The fastest it taxies in so many seconds. */
+static double top_speed(sbx_sim *s, uint32_t id, int secs)
+{
+    double v = 0.0;
+    int i;
+    for (i = 0; i < 5 * secs; i++) {
+        play_step(s);
+        v = fmax(v, play_at(s, id)->gs_kt);
+    }
+    return v;
+}
+
+static void test_taxi_speed(void)
+{
+    sbx_sim *s = play_start(18), *t;
+    uint32_t id = play_add(s, "i l j @103 B738"), b;
+    double usual, v;
+    buf saved;
+    char err[200];
+    unsigned i;
+    sbx_sim_state st;
+    T_CASE("taxispeed and tspd");
+    usual = sim_get(s, id)->t->taxi_kt;
+    SAYS(0, "taxispeed", TE(sweatbox_answer_taxi_speed_normal));
+    SAYS(id, "tspd", play_text(TE(sweatbox_answer_own_taxi_speed_normal), (int)usual));
+    NO(0, "taxispeed 4", play_text(TE(sweatbox_refused_taxi_speed), SBX_TAXI_KT_MIN, SBX_TAXI_KT_MAX, "taxispeed"));
+    NO(id, "tspd 41", play_text(TE(sweatbox_refused_taxi_speed), SBX_TAXI_KT_MIN, SBX_TAXI_KT_MAX, "tspd"));
+    NO(id, "tspd fast", TE(sweatbox_refused_taxi_speed));
+    OK(id, "taxi b 28l");
+    NEAR(top_speed(s, id, 120), usual, 0.5); /* first it is pushed back */
+    v = play_at(s, id)->gs_kt;
+    SAYS(0, "taxispeed 10", play_text(TE(sweatbox_answer_taxi_speed), 10));
+    sbx_sim_get_state(s, &st);
+    T_EQ_INT(st.taxi_kt, 10);
+    play_run(s, 1);
+    T_ASSERT(play_at(s, id)->gs_kt > v - 3.0); /* it brakes, but not hard */
+    play_run(s, 15);
+    NEAR(top_speed(s, id, 5), 10.0, 0.1);
+    SAYS(id, "tspd", play_text(TE(sweatbox_answer_own_taxi_speed), 10));
+    OK(id, "tspd 30"); /* its own counts, whatever the session says */
+    T_ASSERT(play_at(s, id)->want_kt == 30.0);
+
+    T_CASE("the same after saving");
+    memset(&saved, 0, sizeof saved);
+    buf_init(&saved, 4u << 20);
+    T_EQ_INT(sbx_sim_save(s, &saved), 0);
+    t = sbx_sim_new(&s->cfg);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&saved), err, sizeof err), 0);
+    sbx_sim_set_paused(t, 0);
+    T_ASSERT(t->st.taxi_kt == 10 && sim_get(t, id)->taxi_kt == 30 && sim_get(t, id)->way != NULL);
+    for (i = 0; i < 300; i++) {
+        play_step(s);
+        sbx_sim_step(t);
+    }
+    T_ASSERT(sim_get(t, id)->s == sim_get(s, id)->s && play_at(t, id)->gs_kt == play_at(s, id)->gs_kt);
+    sbx_sim_free(t);
+    buf_free(&saved);
+
+    T_CASE("normal, and the others");
+    OK(id, "tspd normal");
+    T_ASSERT(play_at(s, id)->want_kt < 0.0);
+    OK(0, "taxispeed normal");
+    sbx_sim_get_state(s, &st);
+    T_EQ_INT(st.taxi_kt, 0);
+    OK(id, "tspd 30");
+    b = play_add(s, "v s p 10R 4 C172");
+    OK(b, "tspd 8"); /* before it has landed */
+    T_ASSERT(play_at(s, b)->want_kt < 0.0);
+    UNTIL(b, SBX_ST_CLEAR, 400);
+    OK(b, "taxi b f m");
+    NEAR(top_speed(s, b, 40), 8.0, 0.1);
     sbx_sim_free(s);
 }
 
@@ -1093,54 +1567,12 @@ static void test_others(void)
     sbx_sim_free(s);
 }
 
-/* Every name of every command was done above, and all that can be refused
- * were: these cannot. */
-static void test_none_forgotten(void)
-{
-    static const char *const always[] = {"id", "sn", "ss", "p", "un", "delall", "appmode", "getcoords"};
-    size_t i, k, n;
-    T_CASE("every command, by every name");
-    for (i = 0; i < sbx_cmd_count(); i++) {
-        const sbx_cmd *c = sbx_cmd_at(i);
-        const char *a = c->aliases;
-        if (c->flags & SBX_C_DESK)
-            continue;
-        t_checks++;
-        if (!play_done[i][0])
-            t_fail(__FILE__, __LINE__, "%s was not done", c->name);
-        for (k = 1; *a != '\0'; k++) {
-            n = strcspn(a, " ");
-            t_checks++;
-            if (k >= sizeof play_done[0] || !play_done[i][k])
-                t_fail(__FILE__, __LINE__, "%s: %.*s was not done", c->name, (int)n, a);
-            a += n + (a[n] == ' ');
-        }
-        for (k = 0; k < sizeof always / sizeof always[0] && strcmp(always[k], c->name) != 0; k++) {}
-        if (k == sizeof always / sizeof always[0] && !play_refused[i])
-            t_fail(__FILE__, __LINE__, "%s was not refused", c->name);
-    }
-}
-
-/* What the table says of a parameter is what the command does: the first one can be
- * left out where it is in brackets, and only there. */
 static void test_parameters(void)
 {
     sbx_sim *s = play_start(29);
     uint32_t ground = play_add(s, "v s p @GA1 C172"), air = play_add(s, "v s p -270 10 2500 C172");
-    size_t i;
     T_CASE("parameters that can be left out, and those that cannot");
-    for (i = 0; i < sbx_cmd_count(); i++) {
-        const sbx_cmd *c = sbx_cmd_at(i);
-        if ((c->flags & SBX_C_DESK) || c->params[0] == '\0')
-            continue;
-        t_checks++;
-        if (c->params[0] != '[') {
-            if (play_cmd(s, ground, c->name) == 0 || play_cmd(s, air, c->name) == 0)
-                t_fail(__FILE__, __LINE__, "%s was done without %s", c->name, c->params);
-        } else if (!(c->flags & SBX_C_AIRCRAFT) && play_cmd(s, 0, c->name) != 0) {
-            t_fail(__FILE__, __LINE__, "%s was refused without %s: %s", c->name, c->params, play_said);
-        }
-    }
+    play_parameters(s, ground, air, 0);
     sbx_sim_free(s);
 }
 
@@ -1210,12 +1642,18 @@ void suite_sbx_obey(void)
     test_air();
     test_entries();
     test_pattern();
+    test_then_taxi();
     test_landing();
+    test_exit();
+    test_exit_is_made();
+    test_exit_and_taxi();
+    test_taxi_speed();
     test_lahso();
     test_right_away();
     test_far_point();
     test_others();
-    test_none_forgotten();
+    T_CASE("every command, by every name");
+    play_none_forgotten(0);
     test_parameters();
     test_docs();
 }

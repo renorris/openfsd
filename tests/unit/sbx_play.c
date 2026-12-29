@@ -4,10 +4,14 @@
 #include "sbx_play.h"
 
 #include <stdarg.h>
+#include <stdlib.h>
 #include <string.h>
+
+#include "crypto_util.h"
 
 char play_said[SAY_MAX];   /* the last line a command answered */
 unsigned play_lines;       /* and how many */
+char play_answer[4u * SAY_MAX];
 char play_heard[4000];     /* what was reported since the last time it was cleared */
 uint32_t play_khz;
 sbx_check play_check;
@@ -61,7 +65,9 @@ int play_was_heard(const char *sentence)
 static void on_line(void *ctx, const char *line)
 {
     (void)ctx;
+    size_t n = strlen(play_answer);
     snprintf(play_said, sizeof play_said, "%s", line);
+    snprintf(play_answer + n, sizeof play_answer - n, "%s\n", line);
     play_lines++;
 }
 
@@ -110,7 +116,7 @@ static void play_told(sbx_sim *s, uint32_t id, const char *line)
 int play_cmd(sbx_sim *s, uint32_t id, const char *line)
 {
     int rc;
-    play_said[0] = '\0';
+    play_said[0] = play_answer[0] = '\0';
     play_lines = 0;
     rc = sbx_sim_command(s, id, line, on_line, NULL);
     note(id, line, rc);
@@ -132,6 +138,16 @@ void play_airport(const char *file, sbx_apt *a)
     n = fread(b, 1, sizeof b, f);
     fclose(f);
     T_EQ_INT(sbx_apt_read(slice_make(b, n), a, NULL), 0);
+}
+
+void play_manual_airport(sbx_apt *a)
+{
+    size_t n = 0;
+    char *z = t_read_file("docs/examples/sweatbox/EIDW.airport.json", &n);
+    sbx_issues is;
+    sbx_issues_init(&is);
+    T_ASSERT(z != NULL && sbx_airport_read(slice_make(z, n), a, &is, NULL) == 0);
+    free(z);
 }
 
 sbx_sim *play_start_on(const sbx_apt *a, uint64_t seed)
@@ -202,4 +218,57 @@ const sbx_ac *play_at(const sbx_sim *s, uint32_t id)
     static const sbx_ac none;
     const sbx_ac *c = sbx_sim_get(s, id);
     return c != NULL ? c : &none;
+}
+
+int play_of_nav(const sbx_cmd *c)
+{
+    static const char *const others[] = {"dct",  "tld",  "trd", "level",   "exp",     "rate", "pd",
+                                         "block", "mach", "rns", "slowest", "fastest", "fas"};
+    size_t i;
+    for (i = 0; i < sizeof others / sizeof others[0]; i++)
+        if (strcmp(others[i], c->name) == 0)
+            return 1;
+    return c->group == SBX_G_NAV || (c->group == SBX_G_APPROACH && strcmp(c->name, "app") != 0);
+}
+
+void play_none_forgotten(int nav)
+{
+    static const char *const always[] = {"id", "sn", "ss", "p", "un", "delall", "appmode", "getcoords", "where", "rns", "slowest", "fastest", "fas"};
+    size_t i, k, n;
+    for (i = 0; i < sbx_cmd_count(); i++) {
+        const sbx_cmd *c = sbx_cmd_at(i);
+        const char *a = c->aliases;
+        if ((c->flags & SBX_C_DESK) || play_of_nav(c) != nav)
+            continue;
+        t_checks++;
+        if (!play_done[i][0])
+            t_fail(__FILE__, __LINE__, "%s was not done", c->name);
+        for (k = 1; *a != '\0'; k++) {
+            n = strcspn(a, " ");
+            t_checks++;
+            if (k >= sizeof play_done[0] || !play_done[i][k])
+                t_fail(__FILE__, __LINE__, "%s: %.*s was not done", c->name, (int)n, a);
+            a += n + (a[n] == ' ');
+        }
+        for (k = 0; k < sizeof always / sizeof always[0] && strcmp(always[k], c->name) != 0; k++) {}
+        if (k == sizeof always / sizeof always[0] && !play_refused[i])
+            t_fail(__FILE__, __LINE__, "%s was not refused", c->name);
+    }
+}
+
+void play_parameters(sbx_sim *s, uint32_t ground, uint32_t air, int nav)
+{
+    size_t i;
+    for (i = 0; i < sbx_cmd_count(); i++) {
+        const sbx_cmd *c = sbx_cmd_at(i);
+        if ((c->flags & SBX_C_DESK) || c->params[0] == '\0' || play_of_nav(c) != nav)
+            continue;
+        t_checks++;
+        if (c->params[0] != '[') {
+            if (play_cmd(s, ground, c->name) == 0 || play_cmd(s, air, c->name) == 0)
+                t_fail(__FILE__, __LINE__, "%s was done without %s", c->name, c->params);
+        } else if (!(c->flags & SBX_C_AIRCRAFT) && play_cmd(s, 0, c->name) != 0) {
+            t_fail(__FILE__, __LINE__, "%s was refused without %s: %s", c->name, c->params, play_said);
+        }
+    }
 }
