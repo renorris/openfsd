@@ -1978,6 +1978,7 @@ static void test_planned_push(void)
     ins = w_client(w, CID_INS, "EIDW_I_CTR", V2_ROLE_ATC, 8, 1);
     run(w, 500);
     morning(w, ins);
+    T_EQ_INT(cmd(w, ins, "delall"), V2_SBX_R_OK); /* one that taxies there could meet it nose to nose, and both would stay */
     T_EQ_INT(cmd(w, ins, "add i l j @104 a320"), V2_SBX_R_OK);
     run(w, 1000);
     for (i = 0; ac_at(ins, i) != NULL; i++)
@@ -3056,7 +3057,7 @@ static void test_refused(void)
 {
     sw *w = w_new(34);
     ucl *ins;
-    int i, k, before;
+    int i, k, before, most;
     long more;
     T_CASE("sweatbox: what goes wrong with a scenario's first commands is a few lines");
     w->cfg.sweatbox = V2SRV_SBX_ON;
@@ -3073,18 +3074,19 @@ static void test_refused(void)
         run(w, 1000);
     run(w, 7000);
     k = notices(ins, "QQ", &more);
-    T_ASSERT(k >= 2 && k <= 8);
-    T_EQ_INT(more, 500 * 16 - 1); /* the first is told as it is */
-    {   /* all but the first name some of them */
+    most = 1 + i / 5; /* what is alike is told together for 5 s at the most: a slow machine needs that more than once */
+    T_ASSERT(k >= 2 && k <= 2 * most);
+    {   /* the first of each time is told as it is, and the line for the others names some of them */
         const sbxc_line *l[SBXC_LINES];
         size_t n = sbxc_lines(ins->s, 0, l, SBXC_LINES), at;
         int named = 0;
         for (at = 0; at < n; at++)
             named += l[at]->kind == V2_SBX_R_NOTICE && alike_named(l[at]->text) && strstr(l[at]->text, "BAD") != NULL;
-        T_EQ_INT(named, k - 1);
+        T_ASSERT(k - named >= 1 && k - named <= most);
+        T_EQ_INT(more + (k - named), 500 * 16); /* none is lost */
     }
     T_EQ_INT(left_out(ins), 0);
-    T_ASSERT(said(ins) - before < 20);
+    T_ASSERT(said(ins) - before < 18 + 2 * most);
 
     before = said(ins);
     refused_scenario(w, ins, 0);
@@ -3093,7 +3095,7 @@ static void test_refused(void)
     run(w, 7000);
     T_ASSERT(notices(ins, "QQ0X0", &more) > 0);
     T_ASSERT(left_out(ins) > 0);
-    T_ASSERT(said(ins) - before < 60);
+    T_ASSERT(said(ins) - before < 60 + 10 * i); /* ten lines a second, and some at once */
     if (getenv("OPENFSD_SBX_TIMES"))
         printf("8000 refusals, each another: %d lines\n", said(ins) - before);
     w_free(w);
