@@ -213,9 +213,9 @@ void sb_reply(sbox *b, sb_client *c, const sb_ask *a, int kind, uint64_t plane, 
     if (c->q != NULL && a == &c->q->ask)
         c->q->said = 1;
     /* The aircraft itself answers, as long as it is there. */
-    if ((p = sb_plane_find(b, plane != 0 ? plane : a->plane)) != NULL)
+    if ((p = a->own ? NULL : sb_plane_find(b, plane != 0 ? plane : a->plane)) != NULL)
         from = p->s;
-    if (a->way == SB_WAY_RADIO && p != NULL) { /* on the air */
+    if (a->way == SB_WAY_RADIO && p != NULL && !a->own) { /* on the air */
         size_t n = strlen(text);
         while (n > 0) {
             size_t k = chat_cut(text, n);
@@ -248,6 +248,7 @@ void sb_notice_text(const sb_notice *x, text_lang lang, sb_text *t)
         break;
     case SB_N_LEFT_OUT: sbt_put(t, TNL(lang, server_sweatbox_notice_left_out, x->n), x->n); break;
     case SB_N_PAUSED: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_paused_alone)); break;
+    case SB_N_UNSAVED: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_unsaved_alone)); break;
     case SB_N_ALONE: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_closed_alone)); break;
     case SB_N_CLOSED: sbt_put(t, TL(lang, server_sweatbox_notice_closed_by), who); break;
     case SB_N_OFF: sbt_put(t, "%s", TL(lang, server_sweatbox_notice_switched_off)); break;
@@ -332,7 +333,7 @@ void sb_echo(sb_sess *ss, const sb_client *by, const char *line)
 
 /* ---- records -------------------------------------------------------------------------- */
 
-void sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name)
+sb_tomb *sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name)
 {
     sb_tomb *t = &g->t[g->n++ % SB_TOMBS];
     memset(t, 0, sizeof *t);
@@ -341,6 +342,7 @@ void sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind
     t->id = id;
     t->fkind = fkind;
     v2s_strcpy(t->name, sizeof t->name, name);
+    return t;
 }
 
 /* Some that a client told up to seen should hear of are not there any more. */
@@ -368,6 +370,7 @@ void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r)
     r->delete_parked = st.delete_parked != 0;
     r->spacing = st.spacing != 0;
     r->reports = st.reports != 0;
+    r->taxi_kt = (uint32_t)st.taxi_kt;
     r->elapsed_s = st.elapsed_ms / 1000u;
     r->arrivals = st.arrivals;
     r->departures = st.departures;
@@ -376,6 +379,12 @@ void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r)
     r->next_s = next > 0 ? (uint32_t)next : 0;
     r->freq_khz = ss->khz;
     r->rewind_s = r->elapsed_s < SBX_REWIND_S ? r->elapsed_s : SBX_REWIND_S;
+    if (ss->nav != NULL) {
+        v2s_strcpy(r->navdata, sizeof r->navdata, ss->navdata);
+        v2s_strcpy(r->nav_cycle, sizeof r->nav_cycle, ss->nav->about.cycle);
+        v2s_strcpy(r->nav_to, sizeof r->nav_to, ss->nav->about.to);
+        r->nav_private = !ss->nav_shared; /* for all but its owner */
+    }
     for (i = 0; i < b->ncl; i++) {
         size_t n = strlen(b->cl[i]->label);
         if (b->cl[i]->cur != ss->id || k + n + 2u > sizeof r->operators)
@@ -422,7 +431,7 @@ static int put(writer *w, const v2_sbx_record *r)
 
 typedef struct {
     uint64_t seq;
-    uint8_t what;            /* 1 session, 2 file, 3 aircraft, 4 gone, 5 an aircraft's route */
+    uint8_t what;            /* 1 session, 2 file, 3 aircraft, 4 gone, 5 an aircraft's route, 6 its flight plan, 7 the line of that */
     const void *p;
 } item;
 
@@ -432,11 +441,23 @@ static int by_seq(const void *a, const void *b)
     return x->seq < y->seq ? -1 : x->seq > y->seq;
 }
 
-static size_t add_tombs(item *it, size_t n, const sb_tombs *g, uint64_t seen)
+/* What may a client know of a file? Navigation data is its owner's alone, unless they share it: administrators hear only
+ * that it is there. And a client that did not ask for such files would take one for a saved session. */
+enum { SEES_NOTHING, SEES_CLOSED, SEES_ALL };
+static int sees(const sb_client *c, int kind, int cid, int closed)
+{
+    if (kind != V2_SBX_F_NAVDATA)
+        return SEES_ALL;
+    if (!c->nav_files)
+        return SEES_NOTHING;
+    return !closed || (cid > 0 && cid == c->cid) ? SEES_ALL : c->max_rating >= SB_ADMIN ? SEES_CLOSED : SEES_NOTHING;
+}
+
+static size_t add_tombs(item *it, size_t n, const sb_tombs *g, uint64_t seen, const sb_client *c)
 {
     size_t i;
     for (i = 0; i < SB_TOMBS && i < g->n; i++)
-        if (g->t[i].seq > seen) {
+        if (g->t[i].seq > seen && sees(c, g->t[i].fkind, g->t[i].cid, g->t[i].closed) != SEES_NOTHING) {
             it[n].seq = g->t[i].seq;
             it[n].what = 4;
             it[n++].p = &g->t[i];
@@ -453,6 +474,16 @@ static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record
         r->kind = V2_SBX_K_SESSION;
         r->u.session = ss->rec;
         r->u.session.mine = (uint8_t)sb_may_steer(b, c, ss);
+        if (sb_nav_open(ss, c->cid)) {
+            r->u.session.nav_private = 0;
+        } else if (ss->nav != NULL) { /* another account's: what it is called is for that one only, and the rest for who is in the session */
+            memset(r->u.session.navdata, 0, sizeof r->u.session.navdata);
+            if (c->cur != ss->id) {
+                memset(r->u.session.nav_cycle, 0, sizeof r->u.session.nav_cycle);
+                memset(r->u.session.nav_to, 0, sizeof r->u.session.nav_to);
+                r->u.session.nav_private = 0;
+            }
+        }
         break;
     }
     case 2: {
@@ -460,13 +491,22 @@ static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record
         r->kind = V2_SBX_K_FILE;
         r->u.file.kind = f->kind;
         v2s_strcpy(r->u.file.name, sizeof r->u.file.name, f->name);
-        v2s_strcpy(r->u.file.icao, sizeof r->u.file.icao, f->icao);
         v2s_strcpy(r->u.file.owner, sizeof r->u.file.owner, f->owner);
         r->u.file.owner_cid = f->cid > 0 ? (uint32_t)f->cid : 0;
         r->u.file.mine = (uint8_t)sb_lib_mine(c, f);
         r->u.file.size = f->size;
+        if (sees(c, f->kind, f->cid, !f->shared) == SEES_CLOSED) {
+            r->u.file.closed = 1;
+            break;
+        }
+        v2s_strcpy(r->u.file.icao, sizeof r->u.file.icao, f->icao);
         r->u.file.aircraft = f->aircraft;
         r->u.file.changed = f->changed > 0 ? (uint64_t)f->changed : 0;
+        v2s_strcpy(r->u.file.cycle, sizeof r->u.file.cycle, f->cycle);
+        v2s_strcpy(r->u.file.from, sizeof r->u.file.from, f->from);
+        v2s_strcpy(r->u.file.to, sizeof r->u.file.to, f->to);
+        r->u.file.shared = f->shared;
+        v2s_strcpy(r->u.file.source, sizeof r->u.file.source, f->source);
         break;
     }
     case 3:
@@ -476,6 +516,14 @@ static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record
     case 5:
         r->kind = V2_SBX_K_ROUTE;
         r->u.route = *((const sb_plane *)it->p)->route;
+        break;
+    case 6:
+        r->kind = V2_SBX_K_FMS;
+        r->u.fms = *((const sb_plane *)it->p)->fms;
+        break;
+    case 7:
+        r->kind = V2_SBX_K_FMS_LINE;
+        r->u.line = *((const sb_plane *)it->p)->line;
         break;
     default: {
         const sb_tomb *t = it->p;
@@ -487,6 +535,7 @@ static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record
         } else {
             r->u.file.kind = t->fkind;
             v2s_strcpy(r->u.file.name, sizeof r->u.file.name, t->name);
+            r->u.file.owner_cid = t->cid > 0 ? (uint32_t)t->cid : 0;
         }
         break;
     }
@@ -518,18 +567,19 @@ static int put_global(writer *w, sb_client *c)
     int all;
     if (c->seen == b->seq)
         return 1;
-    it = malloc((b->nss + SB_SLOTS + SB_TOMBS) * sizeof *it);
+    it = malloc((b->nss + SB_ALL_SLOTS + SB_TOMBS) * sizeof *it);
     if (it == NULL)
         return 0;
-    n = add_tombs(it, n, &b->gone, c->seen);
+    n = add_tombs(it, n, &b->gone, c->seen, c);
     for (ss = b->ss; ss; ss = ss->next)
         if (ss->chg > c->seen) {
             it[n].seq = ss->chg;
             it[n].what = 1;
             it[n++].p = ss;
         }
-    for (i = 0; i < SB_SLOTS; i++)
-        if (b->files[i].used == 1 && b->files[i].chg > c->seen) {
+    for (i = 0; i < SB_ALL_SLOTS; i++)
+        if (b->files[i].used == 1 && b->files[i].chg > c->seen &&
+            sees(c, b->files[i].kind, b->files[i].cid, !b->files[i].shared) != SEES_NOTHING) {
             it[n].seq = b->files[i].chg;
             it[n].what = 2;
             it[n++].p = &b->files[i];
@@ -546,11 +596,11 @@ static int put_planes(writer *w, sb_client *c, sb_sess *ss)
     int all;
     if (c->ac_seen == ss->seq)
         return 1;
-    it = malloc((2u * ss->npl + SB_TOMBS) * sizeof *it);
+    it = malloc((4u * ss->npl + SB_TOMBS) * sizeof *it);
     if (it == NULL)
         return 0;
     if (c->ac_seen > 0)
-        n = add_tombs(it, n, &ss->gone, c->ac_seen);
+        n = add_tombs(it, n, &ss->gone, c->ac_seen, c);
     for (i = 0; i < ss->npl; i++) {
         if (ss->pl[i]->s == NULL)
             continue;
@@ -562,6 +612,16 @@ static int put_planes(writer *w, sb_client *c, sb_sess *ss)
         if (ss->pl[i]->route_chg > c->ac_seen) {
             it[n].seq = ss->pl[i]->route_chg;
             it[n].what = 5;
+            it[n++].p = ss->pl[i];
+        }
+        if (ss->pl[i]->fms_chg > c->ac_seen) {
+            it[n].seq = ss->pl[i]->fms_chg;
+            it[n].what = 6;
+            it[n++].p = ss->pl[i];
+        }
+        if (ss->pl[i]->line_chg > c->ac_seen) {
+            it[n].seq = ss->pl[i]->line_chg;
+            it[n].what = 7;
             it[n++].p = ss->pl[i];
         }
     }
@@ -588,12 +648,12 @@ void sb_view_free(sb_client *c)
     c->nout = 0;
 }
 
-static void out_add(sb_client *c, uint32_t id, uint8_t op, uint8_t kind, const char *name, sb_blob *blob)
+static sb_out *out_add(sb_client *c, uint32_t id, uint8_t op, uint8_t kind, const char *name, sb_blob *blob)
 {
     sb_out *o = calloc(1, sizeof *o), **at;
     if (o == NULL) {
         sb_blob_drop(blob);
-        return;
+        return NULL;
     }
     o->id = id;
     o->op = op;
@@ -604,24 +664,51 @@ static void out_add(sb_client *c, uint32_t id, uint8_t op, uint8_t kind, const c
     }
     *at = o;
     c->nout++;
+    return o;
 }
 
-void sb_send_file(sbox *b, sb_client *c, uint32_t id, uint8_t kind, const char *name, sb_blob *blob)
+void sb_send_file(sbox *b, sb_client *c, uint32_t id, const sb_file *f, sb_blob *blob)
 {
+    sb_out *o = out_add(c, id, V2_SBX_OP_DATA, f->kind, f->name, blob);
     (void)b;
-    out_add(c, id, V2_SBX_OP_DATA, kind, name, blob);
+    if (o != NULL && f->kind == V2_SBX_F_NAVDATA) {
+        o->cid = f->cid;
+        memcpy(o->digest, f->digest, sizeof o->digest);
+    }
 }
 
-/* The airport of the session it is in, once: LIVE with no bytes says there is
- * none. One still on its way for another airport ends where it is. */
-static void put_live(sb_client *c, sb_sess *ss)
+void sb_send_check(sbox *b, sb_client *c)
 {
     sb_out **at = &c->out;
-    if (c->live_told == ss->live_gen + 1u)
+    while (*at != NULL) {
+        sb_out *o = *at;
+        sb_file f;
+        memset(&f, 0, sizeof f);
+        v2s_strcpy(f.name, sizeof f.name, o->name);
+        memcpy(f.digest, o->digest, sizeof f.digest);
+        f.cid = o->cid;
+        if (o->op != V2_SBX_OP_DATA || o->kind != V2_SBX_F_NAVDATA || o->cid == c->cid || sb_lib_nav_ok(b, &f, c->cid)) {
+            at = &o->next;
+            continue;
+        }
+        v2_reply(b, c, o->id, V2_SBX_R_ERROR, 0, TL(c->lang, server_sweatbox_download_unknown));
+        *at = o->next;
+        c->nout--;
+        out_free(o);
+    }
+}
+
+/* The airport of the session it is in, and its navigation data, each once:
+ * LIVE with no bytes says there is none. One still on its way when there is
+ * another one ends where it is. */
+static void put_live(sb_client *c, uint8_t kind, const char *name, sb_blob *blob, uint32_t gen, uint32_t *told)
+{
+    sb_out **at = &c->out;
+    if (*told == gen)
         return;
     while (*at != NULL) {
         sb_out *o = *at;
-        if (o->op == V2_SBX_OP_LIVE) {
+        if (o->op == V2_SBX_OP_LIVE && o->kind == kind) {
             *at = o->next;
             c->nout--;
             out_free(o);
@@ -629,10 +716,10 @@ static void put_live(sb_client *c, sb_sess *ss)
             at = &o->next;
         }
     }
-    c->live_told = ss->live_gen + 1u;
-    if (ss->live != NULL)
-        ss->live->refs++;
-    out_add(c, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, ss->airport, ss->live);
+    *told = gen;
+    if (blob != NULL)
+        blob->refs++;
+    (void)out_add(c, 0, V2_SBX_OP_LIVE, kind, name, blob);
 }
 
 static void put_files(writer *w, sb_client *c)
@@ -698,12 +785,13 @@ void sb_view(sbox *b, sb_client *c)
         r.u.server.min_rating = (uint8_t)b->min_rating;
         r.u.server.max_sessions = b->v->cfg.sweatbox_sessions;
         r.u.server.max_aircraft = b->v->cfg.sweatbox_aircraft;
+        r.u.server.max_navdata = V2_SBX_NAVDATA_MAX;
         if (!put(&w, &r))
             return;
         c->full = 0;
         c->seen = c->ac_seen = 0;
         c->cur_told = 0;
-        c->live_told = 0;
+        c->live_told = c->nav_told = 0;
     }
     if (!sb_may_operate(b, c)) {
         flush_body(&w);
@@ -722,7 +810,7 @@ void sb_view(sbox *b, sb_client *c)
             return;
         c->cur_told = c->cur;
         c->ac_seen = 0;
-        c->live_told = 0;
+        c->live_told = c->nav_told = 0;
     }
     if (ss != NULL) {
         if (c->ac_seen > 0 && tombs_lost(&ss->gone, c->ac_seen)) {
@@ -733,7 +821,12 @@ void sb_view(sbox *b, sb_client *c)
             c->ac_seen = 0;
         }
         (void)put_planes(&w, c, ss);
-        put_live(c, ss);
+        put_live(c, V2_SBX_F_AIRPORT, ss->airport, ss->live, ss->live_gen + 1u, &c->live_told);
+        if (c->nav_live) { /* the same to its owner whether it is shared or not, to others nothing any more when it is not */
+            int open = sb_nav_open(ss, c->cid);
+            put_live(c, V2_SBX_F_NAVDATA, open ? ss->navdata : "", open ? ss->nav->file : NULL, 2u * ss->nav_gen + 1u + (unsigned)open,
+                     &c->nav_told);
+        }
     }
     flush_body(&w);
 files:
@@ -818,12 +911,13 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
             refuse_upload(b, c, f->id, b->on ? TL(lang, server_sweatbox_upload_account) : TL(lang, server_sweatbox_off));
             return;
         }
-        if (f->kind != V2_SBX_F_AIRPORT && f->kind != V2_SBX_F_SCENARIO) {
-            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_only_two));
+        if (f->kind != V2_SBX_F_AIRPORT && f->kind != V2_SBX_F_SCENARIO && f->kind != V2_SBX_F_NAVDATA) {
+            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_only_these));
             return;
         }
-        if (f->total == 0 || f->total > V2_SBX_FILE_MAX) {
-            refuse_upload(b, c, f->id, TL(lang, server_sweatbox_upload_size));
+        if (f->total == 0 || f->total > v2_sbx_file_max(f->kind)) {
+            refuse_upload(b, c, f->id, f->kind == V2_SBX_F_NAVDATA ? TL(lang, server_sweatbox_upload_size_navdata)
+                                                                  : TL(lang, server_sweatbox_upload_size));
             return;
         }
         if (sb_lib_name(f->name, name) != 0) {
@@ -859,7 +953,7 @@ static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
         uint32_t id = c->up.id;
         uint8_t kind = c->up.kind;
         v2s_strcpy(name, sizeof name, c->up.name);
-        b->up_bytes -= c->up.total; /* the job has it from here on */
+        b->up_bytes -= c->up.total; /* sb_lib_upload counts it until it is stored */
         memset(&c->up, 0, sizeof c->up);
         c->up_dead = id;
         c->storing = 1;

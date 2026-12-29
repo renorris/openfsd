@@ -20,9 +20,11 @@
 #ifndef OPENFSD_V2SRV_SWEATBOX_H
 #define OPENFSD_V2SRV_SWEATBOX_H
 
+#include "core/atomic.h"
 #include "core/text.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
+#include "sweatbox/navdata.h"
 #include "sweatbox/sim.h"
 #include "v2/sweatbox.h"
 #include "v2srv/internal.h"
@@ -46,18 +48,25 @@
 #define SB_CMD_US_BURST 250000.0
 #define SB_IDLE_PAUSE_MS 120000   /* without any of its operators a session is paused */
 #define SB_IDLE_CLOSE_MS 3600000  /* and closed */
-#define SB_SAVE_AGAIN_MS 600000u /* one that nobody is in and that could not be saved: tried again */
+#define SB_SAVE_AGAIN_MS 600000u /* one that nobody is in and that could not be saved: tried again, */
+#define SB_SAVE_DOUBLED 5u       /* and after twice as long each time, so often: 10 minutes to 5 h 20 min */
 #define SB_CHAT_LINES 12u         /* of a long answer in a text window */
 #define SB_CHAT_WIDTH 180u        /* bytes of such a line */
 #define SB_WHY_MAX 600u           /* of a reason, in any language */
 #define SB_SLOTS 1000u            /* places for files in the store, taken again after a file was deleted */
+#define SB_NAV_SLOTS 200u         /* and behind them those for navigation data: older servers of a group do not look there */
+#define SB_OWN_SLOTS 200u         /* and behind those the ones for saved sessions with private navigation data in them (plans_cid): */
+                                  /* an older server would list them, and give them to everybody */
+#define SB_ALL_SLOTS (SB_SLOTS + SB_NAV_SLOTS + SB_OWN_SLOTS)
+#define SB_FMS_MS 5000            /* so often a flight plan in use is looked at, when nothing says it changed */
+#define SB_LINE_FT 600.0          /* its line is sent again when it is so far from the one sent before */
 #define SB_CMDS_PER_S 30.0        /* an account's commands, */
 #define SB_CMDS_BURST 120.0
 #define SB_STORE_PER_S (64.0 * 1024.0) /* and the bytes it may write to the store in the long run, */
 #define SB_STORE_BURST (8.0 * 1024.0 * 1024.0)
 #define SB_CHUNK 8000u            /* bytes of a config value: a replicated one has room for 8191 */
 #define SB_UPLOAD_MS 30000        /* an upload of which nothing more comes is forgotten */
-#define SB_UPLOADS_BYTES (32u * 1024u * 1024u) /* of all unfinished uploads */
+#define SB_UPLOADS_BYTES (32u * 1024u * 1024u) /* of all uploads that are not in the store yet */
 #define SB_PIECES_PER_S 40.0      /* SWEATBOX_FILE of an upload (docs/protocol-v2.md) */
 #define SB_STREAM_FILL 49152u     /* reliable bytes under way to a client up to which the view and files go on */
 #define SB_KIND_RUN 0             /* sb_lib_*: a running session put away at a stop, no file of the library */
@@ -75,6 +84,26 @@ typedef struct {
 sb_blob *sb_blob_take(char *p, size_t n); /* p is the blob's (freed also on failure) */
 void sb_blob_drop(sb_blob *b);
 
+/* Navigation data in use: the same for all sessions with that file. Counted on the loop thread only, and so are the
+ * references to `nav`: a worker makes a set, but never has one that a session has (navdata.h). */
+typedef struct {
+    unsigned refs;
+    char digest[17];         /* of the file */
+    const sbx_nav *nav;
+    sb_blob *file;
+    sbx_nav_about about;
+} sb_navset;
+void sb_navset_drop(sb_navset *n); /* NULL is fine */
+
+/* An aircraft at the step before: the rates of the next state come from what changed. */
+typedef struct {
+    uint8_t have;
+    double gs_kt, vs_fpm, pitch, bank;
+} sb_last;
+/* The aircraft at network time t0 as a motion state, for everybody: the network's STATEs and the AIRCRAFT records of its
+ * operators have the same one. was: at the step before, NULL: it was somewhere else (jumped), or nothing is known of it. */
+void sb_motion(const sbx_ac *ac, const sb_last *was, uint32_t t0, int paused, int jumped, v2_motion *m);
+
 /* A simulated aircraft on the network. */
 typedef struct {
     sb_sess *ss;
@@ -83,15 +112,19 @@ typedef struct {
     v2_filter f;
     uint16_t seq;
     uint8_t seen;            /* mark of the sweep in sb_sync */
-    uint8_t have_last;
     uint8_t jump;            /* the next state is somewhere else at once */
     uint32_t jumps, plan_rev;
-    double gs_kt, vs_fpm, pitch, bank; /* at the step before */
+    sb_last last;
+    v2_motion m;             /* at its last step: what the network and its operators are told */
     v2_sbx_aircraft rec;     /* as told last */
     uint64_t chg;            /* sb_sess.seq when rec changed */
     uint32_t told_ms;
     v2_sbx_route *route;     /* where it taxies, for the operators; NULL: it never did */
     uint64_t route_chg;      /* the same for that; 0: it is over */
+    v2_sbx_fms *fms;         /* its flight plan, for the operators; NULL: it never had one */
+    v2_sbx_fms_line *line;   /* and the line it flies by that */
+    uint64_t fms_chg, line_chg; /* the same for those; 0: it has none */
+    uint32_t fms_ms;         /* when they were looked at */
     uint32_t spoken_khz;     /* where a controller spoke to it last, 0 */
 } sb_plane;
 
@@ -102,6 +135,8 @@ typedef struct {
     uint8_t fkind;
     uint64_t id;
     char name[V2_SBX_FILENAME_MAX + 1];
+    int cid;                 /* a file's owner; */
+    uint8_t closed;          /* 1: nobody but them and administrators knew of it */
 } sb_tomb;
 typedef struct {
     sb_tomb t[SB_TOMBS];
@@ -138,6 +173,15 @@ struct sb_sess {             /* a training session */
     char airport[V2_SBX_FILENAME_MAX + 1]; /* its name in the library, "" */
     sb_blob *live;           /* the airport's file, NULL: none */
     uint32_t live_gen;
+    sb_navset *nav;          /* its navigation data, NULL: none */
+    char navdata[V2_SBX_FILENAME_MAX + 1]; /* the name of that in the library, "" */
+    int nav_cid;             /* and whose file it is: they get it, */
+    uint8_t nav_shared;      /* the others only while it is in the library and shared (sb_nav_open) */
+    uint32_t nav_gen;
+    uint8_t nav_wait;        /* it had some before a stop: a worker reads that */
+    uint8_t nav_gone;        /* what it had is not there any more, or not for who resumed it: sb_nav_called says what */
+    int plans_cid;           /* whose private navigation data it flew by before: its aircraft may have plans from that. 0: */
+                             /* nobody's, SB_SEVERAL (sb_sess_plans says it with what it flies by now) */
     sbx_pt centre;           /* of the airport */
     sb_plane **pl;
     size_t npl, cappl;
@@ -159,7 +203,8 @@ struct sb_sess {             /* a training session */
     uint64_t chg;            /* sbox.seq when rec changed */
     int was[16];             /* accounts that were in it, newest last */
     uint8_t saving;          /* nobody is here any more: it is on its way to the library, then it closes */
-    uint8_t save_failed;     /* it did not get there: not before save_at again */
+    uint8_t save_tries;      /* so often it did not get there: not before save_at again */
+    uint8_t save_tell;       /* the first who is back hears that */
     uint32_t save_at;
     int kept;                /* 1 + the row it has in the database since a stop, 0: none */
     sb_sess *next;
@@ -175,6 +220,7 @@ typedef struct {
     uint32_t id;
     uint64_t plane;          /* the network session it is for, 0 */
     uint32_t khz;
+    uint8_t own;             /* on the frequency: this answer is for who asked, not for all who listen */
 } sb_ask;
 
 typedef struct sb_line sb_line;
@@ -202,6 +248,8 @@ struct sb_out {              /* a file on its way to a client */
     uint32_t id;
     uint8_t op, kind;        /* V2_SBX_OP_DATA (then REPLY OK), _LIVE */
     char name[V2_SBX_FILENAME_MAX + 1];
+    int cid;                 /* DATA of navigation data: whose that is, and which one: it may stop being shared on the way */
+    char digest[17];
     size_t off;
     uint8_t begun;
     sb_out *next;
@@ -236,6 +284,9 @@ struct sb_client {           /* someone's client: v2 or plaintext */
     uint64_t seen, ac_seen;
     uint32_t cur_told;
     uint32_t live_told;      /* live_gen of the airport sent, 0 */
+    uint8_t nav_files;       /* it knows navigation data: it hears of those files */
+    uint8_t nav_live;        /* and gets that of its session */
+    uint32_t nav_told;       /* nav_gen of what was sent, 0 */
     /* files */
     sb_out *out;
     unsigned nout;
@@ -256,7 +307,7 @@ struct sb_client {           /* someone's client: v2 or plaintext */
 };
 
 typedef struct {             /* a file of the library */
-    uint8_t used;            /* 1: there; 2: being written */
+    uint8_t used;            /* 1: there; 2: being written, or cleaned up */
     uint16_t slot;
     uint8_t kind;            /* V2_SBX_F_* */
     char name[V2_SBX_FILENAME_MAX + 1];
@@ -266,6 +317,11 @@ typedef struct {             /* a file of the library */
     uint32_t size, aircraft, chunks;
     long long changed;       /* Unix s */
     char digest[17];         /* hex, of the bytes */
+    char cycle[8], from[12], to[12]; /* navigation data: "2601", "2026-01-22", "" not known */
+    uint8_t shared;          /* navigation data: everybody may have it, not only its owner */
+    char source[48];         /* where that is from */
+    int plans_cid;           /* a saved session: only this account may have its bytes, because the plans of its aircraft are from */
+                             /* its private navigation data. 0: everybody, SB_SEVERAL: nobody */
     uint64_t chg;
 } sb_file;
 
@@ -293,9 +349,14 @@ struct v2s_sweatbox {
     sb_tombs gone;
     uint32_t next_second, next_index;
     uint8_t index_job, index_again, restored;
-    sb_file *files;          /* SB_SLOTS of them, or NULL */
-    size_t up_bytes;
+    uint32_t wrote;          /* +1 with each job that changed the library in the store */
+    sb_file *files;          /* SB_ALL_SLOTS of them, or NULL */
+    sbx_fms fms;             /* room to work in: too large for a stack */
+    v2_sbx_fms fms_rec;
+    v2_sbx_fms_line line_rec;
+    size_t up_bytes;         /* of uploads on their way, being checked or stored */
     sb_lane writes;          /* what changes the store */
+    a32 quit;                /* the server stops: workers give up a file that they are writing */
     sb_lane reads;           /* what works out an airport: seconds of a worker's time for a made-up one */
     uint64_t hush;           /* sb_tell leaves out this client: it hears it another way */
     buf body;                /* records for one client */
@@ -327,6 +388,7 @@ enum { SB_N_SAID = 0,        /* text as it is: the simulation's, in the language
        SB_N_ALIKE,           /* n more like it: text. who: some of them, "" none; some: not all */
        SB_N_LEFT_OUT,        /* n messages were too many */
        SB_N_PAUSED,          /* while nobody was there */
+       SB_N_UNSAVED,         /* it was to be saved then, and could not be */
        SB_N_ALONE,           /* it closes: nobody was there for an hour */
        SB_N_CLOSED,          /* who closed it */
        SB_N_OFF,             /* the sweatbox was switched off */
@@ -365,6 +427,8 @@ void sb_sess_free(sb_sess *ss);
 void sb_sess_close(sbox *b, sb_sess *ss, const sb_notice *why); /* NULL: nobody needs to hear of it */
 void sb_join(sbox *b, sb_client *c, sb_sess *ss);          /* NULL: leaves */
 void sb_sess_airport(sb_sess *ss, const char *name, sb_blob *live);
+/* Its navigation data from now on (a reference that becomes the session's), of the file f; both NULL: none. */
+void sb_sess_nav(sb_sess *ss, sb_navset *nav, const sb_file *f);
 void sb_sync(sb_sess *ss);                                 /* the network has what the simulation has */
 size_t sb_room(const sbox *b);                             /* aircraft that still fit */
 int sb_switch(sbox *b, int on);                            /* as stored: the options win */
@@ -400,29 +464,55 @@ void sb_radio(sbox *b, uint64_t from, uint32_t khz, slice text, uint64_t except)
 void sb_private(sbox *b, v2s_sess *from, uint64_t to, const char *text);
 void sb_view(sbox *b, sb_client *c);                       /* each tick */
 void sb_view_free(sb_client *c);
-void sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name);
+sb_tomb *sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name);
 void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r);
 void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f);
 int sb_piece_take(sbox *b, sb_client *c); /* 0: more pieces than an upload may have in this time */
-void sb_send_file(sbox *b, sb_client *c, uint32_t id, uint8_t kind, const char *name, sb_blob *blob);
+void sb_send_file(sbox *b, sb_client *c, uint32_t id, const sb_file *f, sb_blob *blob);
+void sb_send_check(sbox *b, sb_client *c); /* navigation data on its way that is not shared any more ends here */
 void sb_upload_drop(sbox *b, sb_client *c);
 void sb_uploads_expire(sbox *b);
 
 /* sweatbox_lib.c */
 void sb_lib_index(sbox *b);                                /* read what is in the store (again) */
-sb_file *sb_lib_find(sbox *b, int kind, const char *name); /* in any case */
+/* By its name, in upper or lower case; account cid's own before another's. Navigation data belongs to accounts, and each has
+ * its own names: for cid that is its own, or else a shared one. What is another's and not shared is not there for it. */
+sb_file *sb_lib_find(sbox *b, int kind, const char *name, int cid);
+sb_file *sb_lib_find_of(sbox *b, const char *name, int owner);     /* navigation data of this account */
+sb_file *sb_lib_find_other(sbox *b, const char *name);             /* of any, for administrators, who may delete it */
 int sb_lib_mine(const sb_client *c, const sb_file *f);
-/* The one of three texts for the kind of a file. */
-#define SB_BY_FILE(kind, airport, scenario, saved) \
-    ((kind) == V2_SBX_F_AIRPORT ? (airport) : (kind) == V2_SBX_F_SCENARIO ? (scenario) : (saved))
+/* The one of four texts for the kind of a file. */
+#define SB_BY_FILE(kind, airport, scenario, saved, navdata) \
+    ((kind) == V2_SBX_F_AIRPORT ? (airport) : (kind) == V2_SBX_F_SCENARIO ? (scenario) : (kind) == V2_SBX_F_NAVDATA ? (navdata) : (saved))
 int sb_kind_of(const char *word, size_t n);                /* "airport", "airports": 0 none */
 /* A name as given, without the extension of a file. 0, or -1: no name for a file. */
 int sb_lib_name(slice given, char out[V2_SBX_FILENAME_MAX + 1]);
 /* Read a file. why: SB_FOR_*. 0, or -1 with the reason in err. */
-enum { SB_FOR_GET = 1, SB_FOR_AIRPORT, SB_FOR_SCENARIO, SB_FOR_RESUME };
+enum { SB_FOR_GET = 1, SB_FOR_AIRPORT, SB_FOR_SCENARIO, SB_FOR_RESUME, SB_FOR_NAVDATA, SB_FOR_BACK /* of a session brought back */ };
 int sb_lib_read(sbox *b, sb_client *c, int why, uint32_t id, int kind, const char *name, char *err, size_t cap);
 /* The airport for the scenario of j, which is read already; takes j over. */
 int sb_lib_read_airport(sbox *b, struct sb_job *j, const char *name, char *err, size_t cap);
+/* The navigation data for the session that j is about to change: f, from a session that has it already (then it is in j now: 0)
+ * or by a worker, and sb_load_done comes again (1; j is taken over). */
+int sb_lib_read_nav(sbox *b, struct sb_job *j, const sb_file *f);
+/* The newest navigation data for an airport that account cid may use, NULL: none. */
+const sb_file *sb_lib_nav_for(const sbox *b, const char *icao, int cid);
+int sb_lib_nav_ok(const sbox *b, const sb_file *was, int cid);     /* it is there as it was, and account cid may have it */
+/* Share it, or not any more. An answer comes (the client's job). 0, or -1 and why not. */
+int sb_lib_share(sbox *b, sb_client *c, const sb_file *f, int shared, char *err, size_t cap);
+int sb_lib_nav_shared(const sbox *b, const sb_sess *ss);   /* the file it uses is in the library as it was, and shared */
+/* What the simulation keeps as the name of its navigation data, also in a saved session: "EIDW 2601@1000001", the
+ * file and its owner. With a '?' behind it the session does without, because who resumed it may not have that. */
+void sb_nav_ref(const char *name, int cid, int without, char out[64]);
+const sb_file *sb_nav_ref_file(sbox *b, const char *ref);
+int sb_nav_ref_cid(const char *ref);                       /* the account in it, 0: none */
+void sb_nav_called(const char *ref, char out[V2_SBX_FILENAME_MAX + 1]);
+#define SB_SEVERAL (-1)                                    /* private data of more than one account */
+int sb_sess_plans(const sb_sess *ss);                      /* whose private data may be in its aircraft's plans: see plans_cid */
+int sb_nav_open(const sb_sess *ss, int cid);               /* may this account have the file of the session's? */
+/* A session that was brought back has only the name of its navigation data: get it. */
+void sb_lib_nav_back(sbox *b, sb_sess *ss);
+int sb_nav_over(const sbox *b, const char *to);            /* the last day of a cycle was before today */
 /* Check an upload and store it (takes p over); its answer goes to command id. */
 void sb_lib_upload(sbox *b, sb_client *c, uint32_t id, int kind, const char *name, char *p, size_t n);
 /* Store a session (takes p over); c's command waits. 0 or -1. */
@@ -452,6 +542,7 @@ struct sb_job {              /* on a worker: it touches nothing else */
     uint8_t kind;
     char name[V2_SBX_FILENAME_MAX + 1];
     sb_file f, old;          /* old.used: replaced by f */
+    size_t held;             /* counted in sbox.up_bytes until it is over */
     char *text;
     size_t n;
     sbx_apt apt;
@@ -460,6 +551,15 @@ struct sb_job {              /* on a worker: it touches nothing else */
     char apt_name[V2_SBX_FILENAME_MAX + 1]; /* of the airport, "" the scenario's own */
     char *apt_text;          /* its file */
     size_t apt_n;
+    uint32_t wrote;          /* sbox.wrote when it began */
+    uint8_t nav_step;        /* 1: it is to read nav_f, 2: that is done, or there is none */
+    sb_file nav_f;
+    const sbx_nav *nav;      /* what the worker made of it, not in use yet */
+    char *nav_text;          /* its bytes */
+    size_t nav_n;
+    sbx_nav_about about;
+    sb_navset *navset;       /* a reference; NULL: none, */
+    char nav_err[SB_WHY_MAX]; /* and why, or "" */
     sbx_issues issues;
     sbx_format fmt;
     int named;               /* places of a scenario that got their name */
@@ -482,7 +582,8 @@ struct sb_job {              /* on a worker: it touches nothing else */
         char err[SB_WHY_MAX]; /* for the log */
     } *put;
     size_t nput;
-    unsigned slot;           /* the row that is to go */
+    const a32 *quit;         /* sbox.quit */
+    unsigned slot;           /* the row that is to go; of a file, the place to clean up */
     unsigned max_sessions;
     uint32_t on_n;
     int rc;

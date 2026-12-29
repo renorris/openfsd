@@ -53,7 +53,7 @@ static void gold_load(void)
         g_ngold++;
     }
     fclose(f);
-    T_ASSERT(g_ngold >= V2_SBX_K_ROUTE);
+    T_ASSERT(g_ngold >= V2_SBX_K_FMS_LINE);
 }
 
 static slice gold_of(const char *name)
@@ -96,7 +96,7 @@ static void test_golden(void)
             t_fail(__FILE__, __LINE__, "%s: other bytes", g_gold[i].name);
         T_EQ_INT(v2_sbx_next(s, &at, &r), 0);
     }
-    T_EQ_INT(seen, 0x7FEu); /* kinds 1 to 10 */
+    T_EQ_INT(seen, 0x1FFEu); /* kinds 1 to 12 */
     buf_free(&b);
 
     T_CASE("sweatbox records: values");
@@ -105,6 +105,7 @@ static void test_golden(void)
     T_EQ_INT(r.u.server.min_rating, 8);
     T_EQ_INT(r.u.server.max_sessions, 16);
     T_EQ_INT(r.u.server.max_aircraft, 200);
+    T_EQ_INT(r.u.server.max_navdata, V2_SBX_NAVDATA_MAX);
     r = rec_of("session-dublin");
     T_EQ_INT(r.u.session.id, 1);
     T_EQ_STR(r.u.session.name, "Evening class");
@@ -123,6 +124,11 @@ static void test_golden(void)
     T_EQ_INT(r.u.session.freq_khz, 136975);
     T_EQ_INT(r.u.session.rewind_s, 750);
     T_EQ_STR(r.u.session.operators, "EIDW_I_TWR ABC_SUP");
+    T_EQ_INT(r.u.session.taxi_kt, 15);
+    T_EQ_STR(r.u.session.navdata, "EIDW 2601");
+    T_EQ_STR(r.u.session.nav_cycle, "2601");
+    T_EQ_STR(r.u.session.nav_to, "2026-02-18");
+    T_EQ_INT(r.u.session.nav_private, 1);
     T_EQ_INT(rec_of("current").u.id, 1);
     T_EQ_INT(rec_of("session-gone").u.id, 300);
     r = rec_of("aircraft-pattern");
@@ -148,6 +154,44 @@ static void test_golden(void)
     T_EQ_INT(r.u.ac.want_kt, 70);
     T_EQ_INT(r.u.ac.landing, 1);
     T_EQ_INT(r.u.ac.traffic, -1);
+    T_ASSERT(r.u.ac.fms == 0 && r.u.ac.fms_leg == -1 && r.u.ac.next_nm10 == -1 && r.u.ac.next_s == -1);
+    T_ASSERT(r.u.ac.exit[0] == '\0' && r.u.ac.exit_side == 0);
+    r = rec_of("aircraft-arrival");
+    T_EQ_INT(r.u.ac.fms, 12);
+    T_EQ_INT(r.u.ac.fms_leg, 1);
+    T_ASSERT(r.u.ac.lnav == 1 && r.u.ac.vnav == 1 && r.u.ac.app_cleared == 1 && r.u.ac.missed == 0);
+    T_EQ_STR(r.u.ac.next, "BRAVI");
+    T_EQ_INT(r.u.ac.next_nm10, 74);
+    T_EQ_INT(r.u.ac.next_s, 92);
+    T_EQ_STR(r.u.ac.approach, "I28L");
+    T_EQ_INT(r.u.ac.motion, 0);
+    T_EQ_STR(r.u.ac.exit, "S6");
+    T_EQ_INT(r.u.ac.exit_side, -1);
+    r = rec_of("fms");
+    T_ASSERT(r.u.fms.session == v2fx_session("AAL365"));
+    T_EQ_INT(r.u.fms.fms, 12);
+    T_EQ_STR(r.u.fms.arr, "XXDB");
+    T_EQ_STR(r.u.fms.rwy_arr, "28L");
+    T_EQ_STR(r.u.fms.star, "ALPHO1X");
+    T_EQ_STR(r.u.fms.app_trans, "BRAVI");
+    T_EQ_INT(r.u.fms.nleg, 4);
+    T_EQ_INT(r.u.fms.leg[0].flags, V2_SBX_L_DONE);
+    T_EQ_INT(r.u.fms.leg[0].crs, -1);
+    T_EQ_STR(r.u.fms.leg[1].name, "BRAVI");
+    T_EQ_STR(r.u.fms.leg[1].via, "ALPHO1X");
+    T_EQ_INT(r.u.fms.leg[1].flags, V2_SBX_L_ACTIVE | V2_SBX_L_IAF);
+    T_EQ_INT(r.u.fms.leg[1].pos.lat_e7, 530500000);
+    T_EQ_INT(r.u.fms.leg[1].pos.lon_e7, -56500000);
+    T_ASSERT(r.u.fms.leg[1].alt == 4 && r.u.fms.leg[1].alt1 == 8000 && r.u.fms.leg[1].alt2 == 6000);
+    T_ASSERT(r.u.fms.leg[1].spd == 2 && r.u.fms.leg[1].kt == 220 && r.u.fms.leg[1].crs == 302 && r.u.fms.leg[1].nm10 == 187);
+    T_EQ_INT(r.u.fms.leg[1].turn, 0);
+    T_EQ_STR(r.u.fms.leg[2].name, "BRAVI"); /* and the hold there that it was told */
+    T_EQ_INT(r.u.fms.leg[2].flags, V2_SBX_L_HOLD | V2_SBX_L_HERE);
+    T_EQ_INT(r.u.fms.leg[2].turn, 'L');
+    T_EQ_INT(r.u.fms.leg[3].pos.lon_e7, -62400000);
+    r = rec_of("fms-line");
+    T_ASSERT(r.u.line.session == v2fx_session("AAL365") && r.u.line.fms == 12);
+    T_ASSERT(r.u.line.npoint >= 3 && r.u.line.point[0].lat_e7 == 530000000 && r.u.line.point[1].lon_e7 == -56230000);
     r = rec_of("aircraft-holding");
     T_EQ_STR(r.u.ac.dep, "EIDW");
     T_EQ_STR(r.u.ac.arr, "KJFK");
@@ -184,6 +228,65 @@ static void test_golden(void)
     r = rec_of("file-gone");
     T_EQ_INT(r.u.file.kind, V2_SBX_F_SCENARIO);
     T_EQ_STR(r.u.file.name, "EIDW morning (2)");
+    T_EQ_INT(r.u.file.owner_cid, 1000001);
+    r = rec_of("file-navdata");
+    T_EQ_INT(r.u.file.kind, V2_SBX_F_NAVDATA);
+    T_EQ_STR(r.u.file.cycle, "2601");
+    T_EQ_STR(r.u.file.from, "2026-01-22");
+    T_EQ_STR(r.u.file.to, "2026-02-18");
+    T_EQ_STR(r.u.file.source, "ARINC 424");
+    T_ASSERT(r.u.file.shared && !r.u.file.closed && !r.u.file.mine);
+    r = rec_of("file-closed");
+    T_ASSERT(!r.u.file.shared && r.u.file.closed && r.u.file.mine && r.u.file.icao[0] == '\0');
+}
+
+/* The motion of an aircraft: the fields of a FULL state, out of the record and in again. */
+static void test_motion(void)
+{
+    v2_sbx_record r = rec_of("aircraft-pattern"), q;
+    v2_motion m, n;
+    size_t at = 0;
+    buf b;
+    T_CASE("sweatbox records: motion");
+    T_ASSERT(v2_sbx_motion(&r.u.ac, &m) && v2_motion_valid(&m));
+    T_EQ_INT(m.kind, V2_MODEL_FULL);
+    T_EQ_INT(m.flags, 0);
+    T_ASSERT(m.t0 == 4294967295u);
+    T_ASSERT(m.lat == V2_LAT_EQUATOR - 1u && m.lon == 0x80000000u); /* 1e-7 degrees south, 180 west */
+    T_EQ_INT(m.alt, -335);
+    T_EQ_INT(m.hdg, 65535);
+    T_EQ_INT(m.pitch, -364);
+    T_EQ_INT(m.bank, -3641);
+    T_ASSERT(m.vn == 465 && m.ve == -3311 && m.vu == -356);
+    T_ASSERT(m.yaw_rate == -7646 && m.roll_rate == -10923 && m.pitch_rate == 1456);
+    T_ASSERT(m.acc_along == -51 && m.acc_vert == 20);
+    q = r;
+    v2_sbx_motion_put(&q.u.ac, &m);
+    T_ASSERT(memcmp(&q.u.ac, &r.u.ac, sizeof q.u.ac) == 0);
+    r = rec_of("aircraft-holding");
+    T_ASSERT(v2_sbx_motion(&r.u.ac, &m) && v2_motion_valid(&m));
+    T_ASSERT((m.flags & V2_MF_ON_GROUND) && m.vn == 0 && m.ve == 0 && m.t0 == 86400000u && m.hdg == 18386);
+
+    T_CASE("sweatbox records: motion from an older server, and out of range");
+    r = rec_of("aircraft-arrival");
+    T_ASSERT(!v2_sbx_motion(&r.u.ac, &m));
+    buf_init(&b, V2_SBX_BODY_MAX);
+    r = rec_of("aircraft-pattern");
+    r.u.ac.mflags = 0xFF;
+    r.u.ac.lat_e7 = INT32_MIN;
+    r.u.ac.lon_e7 = INT32_MIN;
+    r.u.ac.alt_cm = INT32_MAX;
+    r.u.ac.hdg16 = UINT32_MAX;
+    r.u.ac.pitch16 = r.u.ac.vn = r.u.ac.yaw_rate = INT32_MIN;
+    r.u.ac.bank16 = r.u.ac.ve = r.u.ac.acc_along = r.u.ac.roll_rate = INT32_MAX;
+    T_EQ_INT(v2_sbx_put(&b, &r), 0);
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &q), 1);
+    T_ASSERT(memcmp(&q.u.ac, &r.u.ac, sizeof q.u.ac) == 0);
+    T_ASSERT(v2_sbx_motion(&q.u.ac, &n) && v2_motion_valid(&n));
+    q.u.ac.mflags = 0;
+    q.u.ac.lat_e7 = q.u.ac.lon_e7 = INT32_MAX;
+    T_ASSERT(v2_sbx_motion(&q.u.ac, &n) && v2_motion_valid(&n) && n.lat == V2_LAT_MAX);
+    buf_free(&b);
 }
 
 static void test_lenient(void)
@@ -210,6 +313,18 @@ static void test_lenient(void)
     T_ASSERT(r.u.server.enabled && r.u.server.forced);
     T_EQ_INT(r.u.server.max_aircraft, 0);
     T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 0);
+
+    T_CASE("sweatbox records: an aircraft of a server that says nothing of an exit");
+    g = gold_of("aircraft-arrival");
+    T_ASSERT(g.n > 130 && ((unsigned char)g.p[1] & 0x7Fu) >= 4 && (unsigned char)g.p[1] > 0x80); /* two bytes of length */
+    buf_reset(&b);
+    buf_putc(&b, g.p[0]);
+    buf_putc(&b, (char)(g.p[1] - 4)); /* without "S6" and the side */
+    buf_put(&b, g.p + 2, g.n - 6);
+    at = 0;
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_EQ_STR(r.u.ac.approach, "I28L");
+    T_ASSERT(at == g.n - 4 && r.u.ac.exit[0] == '\0' && r.u.ac.exit_side == 0);
 
     T_CASE("sweatbox records: broken");
     /* cut anywhere: never a crash, and never a record longer than the body */
@@ -287,6 +402,81 @@ static void test_lenient(void)
     at = 0;
     T_EQ_INT(v2_sbx_next(slice_make("\x0A\x0E" "\0\0\0\0\0\0\0\0" "\x01\x02\x00\xFF\x7F\x00", 16), &at, &r), -1);
 
+    T_CASE("sweatbox records: a flight plan");
+    /* as long as it can be, with the longest words and the largest steps: it fits */
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_FMS;
+    r.u.fms.fms = UINT32_MAX;
+    memset(r.u.fms.dep, 'x', 7);
+    r.u.fms.nleg = V2_SBX_FMS_LEGS;
+    for (k = 0; k < V2_SBX_FMS_LEGS; k++) {
+        v2_sbx_leg *l = &r.u.fms.leg[k];
+        memset(l->name, 'n', sizeof l->name - 1u);
+        memset(l->via, 'v', sizeof l->via - 1u);
+        l->flags = 511;
+        l->pos.lat_e7 = k % 2u ? 100000000 : -100000000;
+        l->pos.lon_e7 = k % 2u ? 200000000 : -200000000;
+        l->alt1 = l->alt2 = 45000;
+        l->kt = 350;
+        l->crs = 360;
+        l->nm10 = 9999;
+    }
+    buf_reset(&b);
+    T_EQ_INT(v2_sbx_put(&b, &r), 0);
+    T_ASSERT(b.len <= V2_SBX_BODY_MAX);
+    at = 0;
+    memset(&r, 0, sizeof r);
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_EQ_INT(r.u.fms.nleg, V2_SBX_FMS_LEGS);
+    T_EQ_INT(r.u.fms.leg[V2_SBX_FMS_LEGS - 1u].pos.lat_e7, 100000000);
+    T_EQ_INT(r.u.fms.leg[V2_SBX_FMS_LEGS - 1u].nm10, 9999);
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_FMS_LINE;
+    r.u.line.npoint = V2_SBX_FMS_POINTS;
+    for (k = 0; k < V2_SBX_FMS_POINTS; k++) {
+        r.u.line.point[k].lat_e7 = k % 2u ? 10000049 : -10000049;
+        r.u.line.point[k].lon_e7 = k % 2u ? 20000051 : -20000051;
+    }
+    buf_reset(&b);
+    T_EQ_INT(v2_sbx_put(&b, &r), 0);
+    at = 0;
+    memset(&r, 0, sizeof r);
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_EQ_INT(r.u.line.npoint, V2_SBX_FMS_POINTS);
+    T_EQ_INT(r.u.line.point[V2_SBX_FMS_POINTS - 1u].lat_e7, 10000000); /* to a metre */
+    T_EQ_INT(r.u.line.point[V2_SBX_FMS_POINTS - 1u].lon_e7, 20000100);
+    /* a leg of a newer server, with more fields, and one of only a name */
+    at = 0;
+    T_EQ_INT(v2_sbx_next(slice_make("\x0B\x28" "\0\0\0\0\0\0\0\1" "\x05" "\0\0\0\0\0\0\0\0\0\0" "\x02"
+                                    "\x0F\x01" "A\0\x02\x01\x02\x04\0\0\0\0\0\0\0\x63" "\x02\x01" "B", 42), &at, &r), 1);
+    T_ASSERT(r.u.fms.fms == 5 && r.u.fms.nleg == 2);
+    T_EQ_STR(r.u.fms.leg[0].name, "A");
+    T_EQ_INT(r.u.fms.leg[0].pos.lat_e7, 100);
+    T_EQ_INT(r.u.fms.leg[0].pos.lon_e7, 200);
+    T_EQ_STR(r.u.fms.leg[1].name, "B");
+    T_EQ_INT(r.u.fms.leg[1].pos.lat_e7, 100); /* where the one before is */
+    /* a point that is not on the globe, and a count without its points */
+    at = 0;
+    T_EQ_INT(v2_sbx_next(slice_make("\x0C\x0F" "\0\0\0\0\0\0\0\1" "\x05\x01" "\x80\x80\x80\x0A" "\0", 17), &at, &r), -1);
+    at = 0;
+    T_EQ_INT(v2_sbx_next(slice_make("\x0C\x0C" "\0\0\0\0\0\0\0\1" "\x05\x7F" "\0\0", 14), &at, &r), -1);
+    /* one more point than anybody knows: left out */
+    buf_reset(&b);
+    {
+        size_t n = V2_SBX_FMS_POINTS + 1u, body = 8u + 1u + 2u + 2u * n;
+        buf_putc(&b, 0x0C);
+        buf_putc(&b, (char)(0x80u | (body & 0x7Fu)));
+        buf_putc(&b, (char)(body >> 7));
+        buf_put(&b, "\0\0\0\0\0\0\0\1" "\x05", 9);
+        buf_putc(&b, (char)(0x80u | (n & 0x7Fu)));
+        buf_putc(&b, (char)(n >> 7));
+        for (k = 0; k < 2u * n; k++)
+            buf_putc(&b, 0);
+    }
+    at = 0;
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_EQ_INT(r.u.line.npoint, V2_SBX_FMS_POINTS);
+
     T_CASE("sweatbox records: a body has a limit");
     r = rec_of("aircraft-holding");
     buf_reset(&b);
@@ -338,6 +528,17 @@ static void test_file_message(void)
     T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
     m.u.sbx_file.offset = V2_SBX_FILE_MAX;
     T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
+    m.u.sbx_file.offset = 0; /* only navigation data may be larger than the others */
+    m.u.sbx_file.total = V2_SBX_FILE_MAX + 1u;
+    T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
+    m.u.sbx_file.kind = V2_SBX_F_NAVDATA;
+    T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+    m.u.sbx_file.total = V2_SBX_NAVDATA_MAX + 1u;
+    T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
+    m.u.sbx_file.total = 10;
+    m.u.sbx_file.kind = V2_SBX_F_NAVDATA + 1;
+    T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
+    m.u.sbx_file.kind = V2_SBX_F_AIRPORT;
     m.u.sbx_file.op = V2_SBX_OP_GET;
     m.u.sbx_file.offset = m.u.sbx_file.total = 0;
     T_ASSERT(v2_msg_encode(&b, &m) != V2_MSG_OK);
@@ -362,6 +563,7 @@ typedef struct {
     uint64_t cmd_ac;
     char line[256];
     int watches;
+    char want[32];        /* the newest `watch` */
     uint32_t watch;
     char *put;            /* what PUT pieces brought */
     size_t put_n, put_total, pieces;
@@ -419,18 +621,36 @@ static void f_state(fake *f, const char *names)
     buf_free(&b);
 }
 
-static void f_file(fake *f, uint32_t id, uint8_t op, const char *name, const char *data, size_t total, size_t off, size_t n)
+static void f_kind(fake *f, uint32_t id, uint8_t op, uint8_t kind, const char *name, const char *data, size_t total, size_t off, size_t n)
 {
     v2_msg m;
     v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
     m.u.sbx_file.id = id;
     m.u.sbx_file.op = op;
-    m.u.sbx_file.kind = V2_SBX_F_AIRPORT;
+    m.u.sbx_file.kind = kind;
     m.u.sbx_file.name = slice_cstr(name);
     m.u.sbx_file.total = (uint32_t)total;
     m.u.sbx_file.offset = (uint32_t)off;
     m.u.sbx_file.data = slice_make(data + off, n);
     f_send(f, &m);
+}
+
+static void f_file(fake *f, uint32_t id, uint8_t op, const char *name, const char *data, size_t total, size_t off, size_t n)
+{
+    f_kind(f, id, op, V2_SBX_F_AIRPORT, name, data, total, off, n);
+}
+
+/* One record as the test makes it. */
+static void f_record(fake *f, const v2_sbx_record *r)
+{
+    v2_msg m;
+    buf b;
+    buf_init(&b, V2_SBX_BODY_MAX);
+    T_EQ_INT(v2_sbx_put(&b, r), 0);
+    v2_msg_init(&m, V2_MSG_SWEATBOX_STATE);
+    m.u.sbx_state.body = buf_slice(&b);
+    f_send(f, &m);
+    buf_free(&b);
 }
 
 static void f_message(fake *f, slice b)
@@ -458,7 +678,8 @@ static void f_message(fake *f, slice b)
         f_send(f, &r);
         break;
     case V2_MSG_SWEATBOX_COMMAND:
-        if (slice_eq_cstr(m.u.sbx_command.line, "watch")) {
+        if (slice_has_prefix(m.u.sbx_command.line, "watch")) {
+            snprintf(f->want, sizeof f->want, "%.*s", (int)m.u.sbx_command.line.n, m.u.sbx_command.line.p);
             f->watches++;
             f->watch = m.u.sbx_command.id;
             if (!f->mute) {
@@ -906,13 +1127,176 @@ static void test_transfers(void)
     free(big);
 }
 
+#define LIVE(name, data, total, off, n) f_kind(f, 0, V2_SBX_OP_LIVE, V2_SBX_F_NAVDATA, name, data, total, off, n)
+
+static void test_navdata(void)
+{
+    fake *f = calloc(1, sizeof *f);
+    char *big = malloc(V2_SBX_NAVDATA_MAX + 1u), *got = NULL;
+    const sbxc_view *v;
+    v2_sbx_record r;
+    uint64_t arr = v2fx_session("AAL365");
+    uint32_t id, gen;
+    size_t i, n = 0;
+    if (f == NULL || big == NULL) {
+        free(f);
+        free(big);
+        return;
+    }
+    for (i = 0; i < V2_SBX_NAVDATA_MAX; i++)
+        big[i] = (char)(i * 31u + (i >> 12));
+    f_init(f, V2_CAP_SWEATBOX, 5000);
+    v = sbxc_get(f->s);
+
+    T_CASE("sbxc: navigation data comes to who wants it");
+    T_EQ_STR(f->want, "watch");
+    T_EQ_INT(sbxc_nav(f->s), SBXC_NAVDATA_PRIVATE);
+    sbxc_want(f->s, f->c, SBXC_NAV_FILES, ms_of(f));
+    f_run(f, 200);
+    T_EQ_STR(f->want, "watch navdata");
+    sbxc_want(f->s, f->c, SBXC_NAV_ALL, ms_of(f));
+    sbxc_want(f->s, f->c, SBXC_NAV_ALL, ms_of(f));
+    f_run(f, 200);
+    T_EQ_STR(f->want, "watch navdata live");
+    T_ASSERT(f->watches == 3 && v->state == SBXC_READY && v->nac == 2);
+
+    T_CASE("sbxc: the navigation data of the session: private, on its way, here, another one, none");
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_SESSION;
+    r.u.session = *sbxc_current(f->s);
+    snprintf(r.u.session.navdata, sizeof r.u.session.navdata, "EIDW 2601");
+    snprintf(r.u.session.nav_cycle, sizeof r.u.session.nav_cycle, "2601");
+    r.u.session.nav_private = 1;
+    f_record(f, &r);
+    f_run(f, 100);
+    T_ASSERT(sbxc_nav(f->s) == SBXC_NAVDATA_PRIVATE && v->navdata == NULL);
+    T_EQ_STR(sbxc_current(f->s)->nav_cycle, "2601");
+    r.u.session.nav_private = 0;
+    f_record(f, &r);
+    f_run(f, 100);
+    T_EQ_INT(sbxc_nav(f->s), SBXC_NAVDATA_COMING);
+    gen = v->navdata_gen;
+    LIVE("EIDW 2601", big, 9000, 0, 7000);
+    f_run(f, 100);
+    T_ASSERT(sbxc_nav(f->s) == SBXC_NAVDATA_COMING && v->navdata_gen == gen);
+    LIVE("EIDW 2601", big, 9000, 7000, 2000);
+    f_run(f, 100);
+    T_ASSERT(sbxc_nav(f->s) == SBXC_NAVDATA_HERE && v->navdata_len == 9000 && v->navdata_gen == gen + 1u);
+    T_ASSERT(v->navdata != NULL && memcmp(v->navdata, big, 9000) == 0);
+    T_EQ_STR(v->airport, "{\"icao\": \"EIDW\"}"); /* that is another file */
+    LIVE("EIDW 2602", big + 100, 8000, 0, 7000); /* the one before is over with the first piece of the next */
+    f_run(f, 100);
+    T_ASSERT(sbxc_nav(f->s) == SBXC_NAVDATA_COMING && v->navdata == NULL);
+    LIVE("EIDW 2602", big + 100, 8000, 7001, 900); /* a hole */
+    f_run(f, 100);
+    T_ASSERT(v->navdata == NULL && f->online);
+    LIVE("EIDW 2602", big + 100, 500, 0, 500);
+    f_run(f, 100);
+    T_ASSERT(v->navdata_len == 500 && memcmp(v->navdata, big + 100, 500) == 0);
+    LIVE("", big, 0, 0, 0); /* not any more */
+    f_run(f, 100);
+    T_ASSERT(v->navdata == NULL && v->navdata_len == 0 && v->airport != NULL);
+    LIVE("EIDW 2602", big, 500, 0, 500);
+    f_run(f, 100);
+    T_ASSERT(v->navdata != NULL);
+    r.kind = V2_SBX_K_CURRENT; /* it left the session */
+    r.u.id = 0;
+    f_record(f, &r);
+    f_run(f, 100);
+    T_ASSERT(v->navdata == NULL && sbxc_nav(f->s) == SBXC_NAVDATA_NONE);
+
+    T_CASE("sbxc: files of one name of several accounts");
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_FILE;
+    r.u.file.kind = V2_SBX_F_NAVDATA;
+    snprintf(r.u.file.name, sizeof r.u.file.name, "EIDW 2601");
+    n = v->nfiles;
+    for (i = 0; i < 3; i++) {
+        r.u.file.owner_cid = i < 2 ? 1000002u - (uint32_t)i : 1000002u; /* the third is the first again */
+        r.u.file.size = 100u + (uint32_t)i;
+        f_record(f, &r);
+    }
+    f_run(f, 100);
+    T_ASSERT(v->nfiles == n + 2u && v->files[n].owner_cid == 1000001 && v->files[n + 1u].owner_cid == 1000002 &&
+             v->files[n + 1u].size == 102);
+    r.kind = V2_SBX_K_FILE_GONE;
+    r.u.file.owner_cid = 1000001;
+    f_record(f, &r);
+    f_run(f, 100);
+    T_ASSERT(v->nfiles == n + 1u && v->files[n].owner_cid == 1000002);
+
+    T_CASE("sbxc: the flight plan of an aircraft and its line");
+    f_state(f, "fms"); /* before it, too */
+    f_run(f, 100);
+    T_ASSERT(sbxc_fms(f->s, arr) == NULL);
+    f_state(f, "aircraft-arrival");
+    f_run(f, 100);
+    T_ASSERT(sbxc_fms(f->s, arr) != NULL && sbxc_fms(f->s, arr)->nleg == 4 && sbxc_fms_line(f->s, arr) == NULL);
+    f_state(f, "fms-line route");
+    f_run(f, 100);
+    T_ASSERT(sbxc_fms_line(f->s, arr) != NULL && sbxc_fms(f->s, arr) != NULL);
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_AIRCRAFT;
+    r.u.ac = *sbxc_aircraft(f->s, arr);
+    r.u.ac.fms++; /* it has another one, which is still to come */
+    f_record(f, &r);
+    f_run(f, 100);
+    T_ASSERT(sbxc_fms(f->s, arr) == NULL && sbxc_fms_line(f->s, arr) == NULL && sbxc_aircraft(f->s, arr)->fms_leg == 1);
+    r.u.ac.fms = 0;
+    f_record(f, &r);
+    f_run(f, 100);
+    T_ASSERT(sbxc_fms(f->s, arr) == NULL && sbxc_aircraft(f->s, arr)->fms_leg == -1);
+
+    T_CASE("sbxc: 4 MB there and back");
+    T_EQ_INT(sbxc_upload(f->s, f->c, V2_SBX_F_NAVDATA, "EIDW", big, V2_SBX_NAVDATA_MAX + 1u, ms_of(f)), 0);
+    id = sbxc_upload(f->s, f->c, V2_SBX_F_NAVDATA, "EIDW", big, V2_SBX_NAVDATA_MAX, ms_of(f));
+    T_ASSERT(id != 0);
+    f_run(f, 25000);
+    T_ASSERT(f->put_kind == V2_SBX_F_NAVDATA && f->put_n == V2_SBX_NAVDATA_MAX && memcmp(f->put, big, f->put_n) == 0);
+    f_run(f, 60000); /* the server writes it into its database: that takes a while */
+    T_ASSERT(sbxc_pending(f->s, id));
+    f_reply(f, id, V2_SBX_R_OK, 0, "Stored.");
+    f_run(f, 200);
+    T_ASSERT(!sbxc_pending(f->s, id));
+    id = sbxc_download(f->s, f->c, V2_SBX_F_NAVDATA, "EIDW", ms_of(f));
+    f_run(f, 100);
+    T_ASSERT(id != 0 && f->get_id == id);
+    for (i = 0; i < V2_SBX_NAVDATA_MAX; i += n) {
+        n = V2_SBX_NAVDATA_MAX - i < 7000u ? V2_SBX_NAVDATA_MAX - i : 7000u;
+        f_kind(f, id, V2_SBX_OP_DATA, V2_SBX_F_NAVDATA, "EIDW", big, V2_SBX_NAVDATA_MAX, i, n);
+        f_run(f, 20);
+    }
+    f_reply(f, id, V2_SBX_R_OK, 0, "");
+    f_run(f, 5000);
+    T_ASSERT(sbxc_take(f->s, id, &got, &n) && n == V2_SBX_NAVDATA_MAX && memcmp(got, big, n) == 0);
+    free(got);
+
+    T_CASE("sbxc: a server that knows no navigation data");
+    memset(&r, 0, sizeof r);
+    r.kind = V2_SBX_K_SERVER;
+    r.u.server = v->server;
+    r.u.server.max_navdata = 0; /* it does not say anything of it */
+    f_record(f, &r);
+    f_run(f, 100);
+    T_EQ_INT(v->state, SBXC_READY);
+    T_EQ_INT(sbxc_upload(f->s, f->c, V2_SBX_F_NAVDATA, "EIDW", big, 100, ms_of(f)), 0);
+    T_EQ_INT(sbxc_download(f->s, f->c, V2_SBX_F_NAVDATA, "EIDW", ms_of(f)), 0);
+    id = sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", big, 100, ms_of(f));
+    T_ASSERT(id != 0);
+    f_free(f);
+    free(f);
+    free(big);
+}
+
 void suite_v2_sweatbox(void)
 {
     gold_load();
     test_golden();
+    test_motion();
     test_lenient();
     test_names();
     test_file_message();
     test_view();
     test_transfers();
+    test_navdata();
 }

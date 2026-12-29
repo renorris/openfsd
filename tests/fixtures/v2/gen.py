@@ -119,6 +119,8 @@ def enc(ftype, v, sub=None):
         return struct.pack(">Q", sid(v))
     if kind in ("vu", "vu64"):
         return varint(v)
+    if kind == "svu":
+        return varint(2 * v if v >= 0 else -2 * v - 1)
     if kind == "str":
         cls, lo, hi = args[0], int(args[1]), int(args[2])
         b = as_bytes(v)
@@ -128,6 +130,9 @@ def enc(ftype, v, sub=None):
     if kind == "bytes":
         b = as_bytes(v)
         assert int(args[0]) <= len(b) <= int(args[1])
+        return varint(len(b)) + b
+    if kind == "sized":
+        b = encode_fields(sub, v)
         return varint(len(b)) + b
     if kind == "fix":
         b = as_bytes(v)
@@ -143,7 +148,15 @@ def enc(ftype, v, sub=None):
         lo, hi = int(args[0]), int(args[1])
         assert lo <= len(v) <= hi
         out = varint(len(v))
+        was = {}
         for item in v:
+            if len(args) > 2:  # numbers that are written as how far they are from the item before
+                item = dict(item)
+                for name in args[2].split("+"):
+                    item[name], was[name] = item[name] - was.get(name, 0), item[name]
+            if len(args) > 3:  # each item behind its length
+                out += enc("sized", item, sub)
+                continue
             if len(sub) == 1 and not isinstance(item, dict):
                 item = {sub[0].name: item}
             out += encode_fields(sub, item)
@@ -587,12 +600,12 @@ goes on with the one before."""),
         S("aircraft", "u64", "The aircraft it is about, 0 for none."),
         S("text", T(0, 1024), "The line."),
     ]),
-    Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
+    Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport or the navigation data of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
         S("id", "vu", "The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE."),
         S("op", "u8", "1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C)."),
-        S("kind", "u8", "1 airport, 2 scenario, 3 saved session."),
+        S("kind", "u8", "1 airport, 2 scenario, 3 saved session, 4 navigation data (only if the server's `SERVER` record has `max_navdata`, and LIVE only to a client that sent `watch navdata live`)."),
         S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library."),
-        S("total", "vu", "Bytes in the whole file, 0..1048576; 0 in a GET. LIVE with 0: there is no airport."),
+        S("total", "vu", "Bytes in the whole file, 0..1048576, navigation data 0..4194304; 0 in a GET. LIVE with 0: there is no airport, or no navigation data."),
         S("offset", "vu", "Where `data` goes: the pieces come in order, without gaps. 0 in a GET."),
         S("data", "bytes:0:7168", "The piece; `offset` and its length are at most `total` together."),
     ]),
@@ -621,7 +634,7 @@ class Record:
 
 
 SBX_FILE_ID = [
-    S("kind", "u8", "1 airport, 2 scenario, 3 saved session."),
+    S("kind", "u8", "1 airport, 2 scenario, 3 saved session, 4 navigation data (only to a client that sent `watch navdata`)."),
     S("name", T(0, 48), "Name in the library."),
 ]
 SBX_RECORDS = [
@@ -633,6 +646,7 @@ SBX_RECORDS = [
         S("min_rating", "u8", "The rating it takes to run sessions."),
         S("max_sessions", "vu", "Sessions at once."),
         S("max_aircraft", "vu", "Aircraft in one session."),
+        S("max_navdata", "vu", "Bytes that a file with navigation data may have; 0: this server knows no such files."),
     ]),
     Record(2, "SESSION", "One of the training sessions running: new, or changed.", [
         S("id", "vu", "Its number, 1.."),
@@ -655,6 +669,11 @@ SBX_RECORDS = [
         S("freq_khz", "vu", "The command frequency, kHz."),
         S("rewind_s", "vu", "How many seconds it can go back."),
         S("operators", T(0, 159), "Callsigns of the operators in it, a blank between."),
+        S("taxi_kt", "vu", "How fast aircraft taxi at most, knots. 0: each type its usual speed."),
+        S("navdata", T(0, 48), "The name of its navigation data in the library. Empty: none, or `nav_private`."),
+        S("nav_cycle", T(0, 7), "The cycle of that, such as `2601`, or empty."),
+        S("nav_to", T(0, 11), "The last day of that cycle, such as `2026-02-18`, or empty."),
+        S("nav_private", FLAG, "1: the session flies by another account's file that is not shared. This client gets its cycle and last day, not its name or bytes, and only while it is in the session: before that all four fields are empty."),
     ]),
     Record(3, "CURRENT", "The session this operator is in now.", [
         S("id", "vu", "Its number, 0: none."),
@@ -662,7 +681,7 @@ SBX_RECORDS = [
     Record(4, "SESSION_GONE", "A session was closed.", [
         S("id", "vu", "Its number."),
     ]),
-    Record(5, "AIRCRAFT", "An aircraft of the session the operator is in: new, or changed (its position once a second).", [
+    Record(5, "AIRCRAFT", "An aircraft of the session the operator is in: new, or changed (where it is and how it moves once a second).", [
         S("session", "u64", "Its session id on the network, as in `HANDLE_BIND`."),
         S("callsign", T(0, 10), "Callsign."),
         S("type", T(0, 15), "Type as filed, with prefix and equipment suffix."),
@@ -692,7 +711,7 @@ SBX_RECORDS = [
         S("on", T(0, 15), "Parking space, taxiway or runway it is on, or empty."),
         S("want_hdg", "i32", "Heading it was given, magnetic; -1: none."),
         S("want_alt", "i32", "Altitude it was given, feet; -1: none."),
-        S("want_kt", "i32", "Speed it was given, knots; -1: none."),
+        S("want_kt", "i32", "Speed it was given, knots; on the ground the most it taxies at. -1: none."),
         S("landing", "u8", "0 full stop, 1 touch and go, 2 stop and go, 3 low approach."),
         S("cleared_takeoff", FLAG, "1: cleared for takeoff."),
         S("traffic", "i32", "Pattern: -1 left, 1 right, 0 not in it."),
@@ -700,6 +719,33 @@ SBX_RECORDS = [
         S("way", "vu", "The number of the way it taxies along, as in `ROUTE`; 0: none."),
         S("way_ft", "vu", "How far along it, feet."),
         S("way_held", "vu", "The holds of that way that still hold it: bit 0 for the first."),
+        S("fms", "vu", "The number of the flight plan it has, as in `FMS`; 0: none, and the fields after this one say nothing."),
+        S("fms_leg", "svu", "The leg of that `FMS` it flies, 0 for the first; -1: it does not fly along its plan now."),
+        S("lnav", "u8", "Along the plan: 0 no, 1 yes, 2 on a heading until it meets a course or the localizer, 3 in a hold."),
+        S("vnav", "u8", "Altitudes: 0 as it was told, 1 as the procedure says, 2 as it was told, in time for a crossing restriction, 3 down an approach."),
+        S("next", T(0, 11), "The fix it flies to, or empty."),
+        S("next_nm10", "svu", "How far that is along the plan, tenths of a nautical mile; -1: not known."),
+        S("next_s", "svu", "Seconds until it is there; -1: not known."),
+        S("approach", T(0, 7), "The approach in its plan, or empty."),
+        S("app_cleared", "u8", "1: cleared for that approach; 2: for the localizer only."),
+        S("missed", FLAG, "1: it flies the missed approach of its plan."),
+        S("motion", FLAG, "1: the fields after this one, up to `acc_vert`, are its motion, a `FULL` state of [v2 motion](protocol-v2-motion.md) in the units used there, with `lat_e7` and `lon_e7` as its place; 0: an older server, they say nothing."),
+        S("mflags", "u8", "Bit 0 on the ground, bit 1 paused, bit 2 teleport: it was put there, and is not to be drawn on the way."),
+        S("t0", "vu", "Network time of that state, ms."),
+        S("alt_cm", "svu", "Altitude, cm."),
+        S("hdg16", "vu", "Heading, true, 16-bit binary angle."),
+        S("pitch16", "svu", "Pitch, nose up, 16-bit binary angle."),
+        S("bank16", "svu", "Bank, right wing down, 16-bit binary angle."),
+        S("vn", "svu", "Velocity north, cm/s."),
+        S("ve", "svu", "Velocity east, cm/s."),
+        S("vu", "svu", "Velocity up, cm/s."),
+        S("yaw_rate", "svu", "How fast the heading changes, 2^-19 turn/s."),
+        S("roll_rate", "svu", "How fast the bank changes, 2^-19 turn/s."),
+        S("pitch_rate", "svu", "How fast the pitch changes, 2^-19 turn/s."),
+        S("acc_along", "svu", "Acceleration along the way, cm/s²."),
+        S("acc_vert", "svu", "Acceleration up, cm/s²."),
+        S("exit", T(0, 15), "Taxiway along which it was told to leave the runway after the landing, or empty. Empty again when it has left it."),
+        S("exit_side", "svu", "Side to which it was told to leave the runway: -1 left, 1 right, 0 none."),
     ]),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
@@ -712,8 +758,16 @@ SBX_RECORDS = [
         S("size", "vu", "Bytes."),
         S("aircraft", "vu", "Aircraft in it (scenario, saved session)."),
         S("changed", "vu64", "Unix time, seconds."),
+        S("cycle", T(0, 7), "Navigation data: the cycle, such as `2601`, or empty."),
+        S("from", T(0, 11), "Its first day, such as `2026-01-22`, or empty."),
+        S("to", T(0, 11), "Its last day, or empty."),
+        S("shared", FLAG, "Navigation data: 0, only its owner may have it; 1, everybody who may use the sweatbox."),
+        S("closed", FLAG, "1: another account's navigation data that is not shared, shown to administrators. They can delete it, but not fetch or use it; the fields hold its name, size and owner, and are empty or 0 otherwise."),
+        S("source", T(0, 47), "Navigation data: where it is from, as the file says."),
     ]),
-    Record(8, "FILE_GONE", "A file was deleted.", SBX_FILE_ID),
+    Record(8, "FILE_GONE", "A file was deleted, or its owner does not share it any more.", SBX_FILE_ID + [
+        S("owner_cid", "vu", "Account. Navigation data is told apart by kind, name and account: each account has names of its own. Other files by kind and name."),
+    ]),
     Record(9, "RESET", "Forget the aircraft; all of them follow (the operator joined another session, or it went back in time).", []),
     Record(10, "ROUTE", "The way that an aircraft of the session taxies along: sent when it gets another one. It holds as long as `way` of its `AIRCRAFT` is the same number.", [
         S("session", "u64", "The aircraft's session id."),
@@ -727,6 +781,44 @@ SBX_RECORDS = [
         S("holds", "list:0:11", "Where it holds short, in their order.", [
             S("at", "vu", "The number of its point, 0 for the first."),
             S("name", T(0, 15), "What it holds short of; empty: clear of the runway that it leaves."),
+        ]),
+    ]),
+    Record(11, "FMS", "The flight plan that an aircraft of the session flies by, as it is now: sent when it gets another one, and when something about it changed, such as the leg it flies. It holds as long as `fms` of its `AIRCRAFT` is the same number.", [
+        S("session", "u64", "The aircraft's session id."),
+        S("fms", "vu", "The number of this plan."),
+        S("dep", T(0, 7), "Departure airport, or empty."),
+        S("arr", T(0, 7), "Destination, or empty."),
+        S("rwy_dep", T(0, 7), "Runway of the departure, or empty."),
+        S("rwy_arr", T(0, 7), "Runway of the arrival, or empty."),
+        S("sid", T(0, 7), "Departure procedure, or empty."),
+        S("sid_trans", T(0, 7), "Its transition, or empty."),
+        S("star", T(0, 7), "Arrival procedure, or empty."),
+        S("star_trans", T(0, 7), "Its transition, or empty."),
+        S("app", T(0, 7), "Approach, or empty."),
+        S("app_trans", T(0, 7), "Its transition, or empty."),
+        S("legs", "list:0:120:lat_e5+lon_e5:sized", "Its legs, from a few before the one it flies. Each is a length (`vu`) and that many bytes of fields: a reader skips what follows the last field it knows.", [
+            S("name", T(0, 11), "Where it ends: `NEVRI`, `28L`; `(3000)` where that is an altitude."),
+            S("via", T(0, 7), "The procedure or airway it belongs to; empty: direct."),
+            S("sec", "u8", "0 en route, 1 departure, 2 arrival, 3 approach, 4 missed approach."),
+            S("flags", "vu", "Bits: 0 flown already, 1 it flies this one, 2 fly over its end, 3 a hold, 4 nothing leads on from here, 5 a limit is the operator's, 6 initial approach fix, 7 final approach fix, 8 missed approach point, 9 a heading or course without an end. What the operator did to the plan: 10 told instead of it, and \"on course\" takes it out again, 11 a place put in front of it, 12 with bit 4: nothing is to follow, 13 with bit 0: passed over, not flown; without it: to be flown once more, 14 one of the places told last, which another \"direct to\" replaces."),
+            S("lat_e5", "svu", "Latitude of its end, degrees × 10^5, less that of the leg before (of the first: less 0)."),
+            S("lon_e5", "svu", "Longitude, the same."),
+            S("alt", "u8", "Altitude there: 0 any, 1 at, 2 at or above, 3 at or below, 4 between `alt1` and `alt2`, 5 `alt1` at the fix, and `alt2` where the leg meets the glide path."),
+            S("alt1", "svu", "Feet; of two the higher one."),
+            S("alt2", "svu", "Feet, the lower one."),
+            S("spd", "u8", "Speed there: 0 any, 1 at, 2 at most, 3 at least."),
+            S("kt", "vu", "Knots."),
+            S("crs", "svu", "Course of the leg, magnetic; -1: none."),
+            S("nm10", "vu", "Its length, tenths of a nautical mile."),
+            S("turn", "u8", "`L` or `R`: the turns of a hold, or the turn onto the leg where that is published; else 0."),
+        ]),
+    ]),
+    Record(12, "FMS_LINE", "The line that an aircraft will fly along its plan, with turns, arcs and holds, from about where it was at that time. Sent with `FMS`, and again when the line is another one now.", [
+        S("session", "u64", "The aircraft's session id."),
+        S("fms", "vu", "The number of the plan."),
+        S("points", "list:0:400:lat_e5+lon_e5", "Points of the line; between them it is straight. None: it is not known.", [
+            S("lat_e5", "svu", "Latitude, degrees × 10^5, less that of the point before (of the first: less 0)."),
+            S("lon_e5", "svu", "Longitude, the same."),
         ]),
     ]),
 ]
@@ -1177,42 +1269,71 @@ def build_sweatbox_fixtures():
        dict(id=11, op=3, kind=2, name="EIDW morning (2)", total=7178, offset=7168, data=b";@ delay=\n"))
     fx("SWEATBOX_FILE", "sweatbox-live", "The airport of the session the operator just joined.",
        dict(id=0, op=4, kind=1, name="EIDW", total=len(own), offset=0, data=own))
+    fx("SWEATBOX_FILE", "sweatbox-live-navdata", "The first bytes of its navigation data.",
+       dict(id=0, op=4, kind=4, name="EIDW 2601", total=312456, offset=0, data=bytes.fromhex("8f4f464e560d0a1a01000000")))
     fx("SWEATBOX_FILE", "sweatbox-live-none", "The session has no airport yet.",
        dict(id=0, op=4, kind=1, name="", total=0, offset=0, data=b""))
 
     sbx_fx("server-on", "An instructor on a network where the sweatbox is on.", "SERVER", dict(
-           enabled=1, forced=0, may_operate=1, may_admin=0, min_rating=8, max_sessions=16, max_aircraft=200))
+           enabled=1, forced=0, may_operate=1, may_admin=0, min_rating=8, max_sessions=16, max_aircraft=200,
+           max_navdata=4194304))
     sbx_fx("server-off", "An administrator; the server's options keep it off.", "SERVER", dict(
-           enabled=0, forced=1, may_operate=0, may_admin=1, min_rating=12, max_sessions=0, max_aircraft=0))
+           enabled=0, forced=1, may_operate=0, may_admin=1, min_rating=12, max_sessions=0, max_aircraft=0,
+           max_navdata=4194304))
     sbx_fx("session-dublin", "A session at Dublin with two operators.", "SESSION", dict(
            id=1, name="Evening class", icao="EIDW", airport="EIDW", owner="EIDW_I_TWR", owner_cid=1000001, paused=0,
            mine=1, delete_parked=1, spacing=1, reports=0, elapsed_s=754, arrivals=3, departures=5, aircraft=12,
-           waiting=4, next_s=46, freq_khz=136975, rewind_s=750, operators="EIDW_I_TWR ABC_SUP"))
+           waiting=4, next_s=46, freq_khz=136975, rewind_s=750, operators="EIDW_I_TWR ABC_SUP",
+           taxi_kt=15, navdata="EIDW 2601", nav_cycle="2601", nav_to="2026-02-18", nav_private=1))
     sbx_fx("session-new", "Just opened, paused, no airport.", "SESSION", dict(
            id=300, name="x", icao="", airport="", owner="ABC_SUP", owner_cid=2147483647, paused=1, mine=0,
            delete_parked=1, spacing=1, reports=1, elapsed_s=0, arrivals=0, departures=0, aircraft=0, waiting=0,
-           next_s=0, freq_khz=136975, rewind_s=0, operators=""))
+           next_s=0, freq_khz=136975, rewind_s=0, operators="",
+           taxi_kt=0, navdata="", nav_cycle="", nav_to="", nav_private=0))
     sbx_fx("current", "The operator is in session 1.", "CURRENT", dict(id=1))
     sbx_fx("current-none", "In none.", "CURRENT", dict(id=0))
     sbx_fx("session-gone", "Session 300 was closed.", "SESSION_GONE", dict(id=300))
+    no_fms = dict(fms=0, fms_leg=-1, lnav=0, vnav=0, next="", next_nm10=-1, next_s=-1, approach="", app_cleared=0, missed=0)
+    no_motion = dict(motion=0, mflags=0, t0=0, alt_cm=0, hdg16=0, pitch16=0, bank16=0, vn=0, ve=0, vu=0, yaw_rate=0,
+                     roll_rate=0, pitch_rate=0, acc_along=0, acc_vert=0)
+    no_exit = dict(exit="", exit_side=0)
     sbx_fx("aircraft-holding", "Holding short at Dublin.", "AIRCRAFT", dict(
            session="AAL123", callsign="AAL123", type="H/B772/L", engine=ord("J"), weight=ord("H"), rules=ord("I"),
            dep="EIDW", arr="KJFK", cruise_ft=35000, route="SUROX DCT 54N015W", remarks="/V/", squawk=2137, xpdr=1,
            lat_e7=534213000, lon_e7=-62701000, alt_ft=242, vs_fpm=0, gs_kt=0, hdg=103, track=101, on_ground=1, st=4,
            status="Holding short of 28L", todo="Taxi to 28L via A B", runway="28L", hold_short="28L", on="B",
            want_hdg=-1, want_alt=-1, want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0,
-           way=7, way_ft=2310, way_held=2))
+           way=7, way_ft=2310, way_held=2, **no_fms, **{**no_motion, **dict(motion=1, mflags=1, t0=86400000, alt_cm=7376,
+           hdg16=18386)}, **no_exit))
     sbx_fx("aircraft-pattern", "A trainer in the left pattern, descending; the remarks are not ASCII.", "AIRCRAFT", dict(
            session="GBOZI", callsign="GBOZI", type="C172/G", engine=ord("P"), weight=ord("S"), rules=ord("V"),
            dep="EIDW", arr="EIDW", cruise_ft=0, route="", remarks="Pilot Séan, 1º solo", squawk=1200, xpdr=2,
            lat_e7=-1, lon_e7=-1800000000, alt_ft=-11, vs_fpm=-700, gs_kt=65, hdg=360, track=278, on_ground=0, st=13,
            status="Left base for 28R", todo="", runway="28R", hold_short="", on="", want_hdg=250, want_alt=1000,
-           want_kt=70, landing=1, cleared_takeoff=0, traffic=-1, helo=0, way=0, way_ft=0, way_held=0))
+           want_kt=70, landing=1, cleared_takeoff=0, traffic=-1, helo=0, way=0, way_ft=0, way_held=0,
+           **no_fms, motion=1, mflags=0, t0=4294967295, alt_cm=-335, hdg16=65535, pitch16=-364, bank16=-3641, vn=465, ve=-3311,
+           vu=-356, yaw_rate=-7646, roll_rate=-10923, pitch_rate=1456, acc_along=-51, acc_vert=20,
+           **no_exit))
+    sbx_fx("aircraft-arrival", "On an arrival with made-up names, cleared for the approach.", "AIRCRAFT", dict(
+           session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
+           dep="EGLL", arr="XXDB", cruise_ft=24000, route="DCT ALPHO ALPHO1X", remarks="", squawk=2141, xpdr=1,
+           lat_e7=530000000, lon_e7=-55000000, alt_ft=9040, vs_fpm=-1500, gs_kt=290, hdg=305, track=302, on_ground=0, st=9,
+           status="Arrival ALPHO1X", todo="", runway="28L", hold_short="", on="", want_hdg=-1, want_alt=-1,
+           want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=0, way_ft=0, way_held=0,
+           fms=12, fms_leg=1, lnav=1, vnav=1, next="BRAVI", next_nm10=74, next_s=92, approach="I28L", app_cleared=1, missed=0,
+           **no_motion, exit="S6", exit_side=-1))
     sbx_fx("gone", "The first of them left.", "GONE", dict(session="AAL123"))
     sbx_fx("file-scenario", "A scenario in the library.", "FILE", dict(
            kind=2, name="EIDW morning (2)", icao="EIDW", owner="Jane Roe", owner_cid=1000001, mine=1, size=7178,
-           aircraft=23, changed=1798000000))
-    sbx_fx("file-gone", "It was deleted.", "FILE_GONE", dict(kind=2, name="EIDW morning (2)"))
+           aircraft=23, changed=1798000000, cycle="", shared=0, closed=0, source="", **{"from": "", "to": ""}))
+    sbx_fx("file-navdata", "Navigation data.", "FILE", dict(
+           kind=4, name="EIDW 2601", icao="EIDW", owner="Jane Roe", owner_cid=1000001, mine=0, size=312456,
+           aircraft=0, changed=1798000000, cycle="2601", shared=1, closed=0, source="ARINC 424",
+           **{"from": "2026-01-22", "to": "2026-02-18"}))
+    sbx_fx("file-closed", "Another account's, as an administrator is told of it.", "FILE", dict(
+           kind=4, name="EIDW 2601", icao="", owner="John Doe", owner_cid=1000002, mine=1, size=298000,
+           aircraft=0, changed=0, cycle="", shared=0, closed=1, source="", **{"from": "", "to": ""}))
+    sbx_fx("file-gone", "It was deleted.", "FILE_GONE", dict(kind=2, name="EIDW morning (2)", owner_cid=1000001))
     sbx_fx("reset", "Another session: forget the aircraft.", "RESET", {})
     sbx_fx("route", "Pushed back to the second point, then to runway 28L, with a hold short of 34 on the way.", "ROUTE", dict(
            session="AAL123", way=7, length_ft=2580, back=1,
@@ -1220,6 +1341,21 @@ def build_sweatbox_fixtures():
                    dict(lat_e7=534230000, lon_e7=-62650000), dict(lat_e7=534213000, lon_e7=-62701000),
                    dict(lat_e7=534211000, lon_e7=-62709000)],
            holds=[dict(at=2, name="34"), dict(at=3, name="28L")]))
+    leg = dict(via="", sec=0, flags=0, alt=0, alt1=0, alt2=0, spd=0, kt=0, crs=-1, nm10=0, turn=0)
+    sbx_fx("fms", "The plan of that arrival: made-up fixes, the second one is next, and it is to hold there with left turns.", "FMS", dict(
+           session="AAL365", fms=12, dep="EGLL", arr="XXDB", rwy_dep="", rwy_arr="28L", sid="", sid_trans="",
+           star="ALPHO1X", star_trans="", app="I28L", app_trans="BRAVI", legs=[
+               dict(leg, name="ALPHO", via="ALPHO1X", sec=2, flags=1, lat_e5=5290000, lon_e5=-520000, alt=2, alt1=9000,
+                    nm10=0),
+               dict(leg, name="BRAVI", via="ALPHO1X", sec=2, flags=2 + 64, lat_e5=5305000, lon_e5=-565000, alt=4,
+                    alt1=8000, alt2=6000, spd=2, kt=220, crs=302, nm10=187),
+               dict(leg, name="BRAVI", flags=8 + 1024, lat_e5=5305000, lon_e5=-565000, crs=302, turn=ord("L")),
+               dict(leg, name="28L", via="I28L", sec=3, flags=4 + 256, lat_e5=5342000, lon_e5=-624000, alt=1,
+                    alt1=250, crs=280, nm10=301)]))
+    sbx_fx("fms-line", "The line of that plan.", "FMS_LINE", dict(
+           session="AAL365", fms=12, points=[
+               dict(lat_e5=5300000, lon_e5=-550000), dict(lat_e5=5304100, lon_e5=-562300),
+               dict(lat_e5=5305600, lon_e5=-565800), dict(lat_e5=5342000, lon_e5=-624000)]))
     by = {n: b for n, b, _ in SBX_FIXTURES}
     fx("SWEATBOX_STATE", "sweatbox-state-off", "One record: the sweatbox is off, and the server's options say so.",
        dict(body=by["server-off"]))

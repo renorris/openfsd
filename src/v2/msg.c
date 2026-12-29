@@ -509,10 +509,10 @@ static const field f_sbx_reply[] = {
 static const field f_sbx_file[] = {
     D_VU(v2_sweatbox_file, id, 0, 0xFFFFFFFFu),
     D_U8(v2_sweatbox_file, op, V2_SBX_OP_PUT, V2_SBX_OP_LIVE),
-    D_U8(v2_sweatbox_file, kind, V2_SBX_F_AIRPORT, V2_SBX_F_SAVED),
+    D_U8(v2_sweatbox_file, kind, V2_SBX_F_AIRPORT, V2_SBX_F_NAVDATA),
     D_STR(v2_sweatbox_file, name, C_TEXT, 0, V2_SBX_FILENAME_MAX),
-    D_VU(v2_sweatbox_file, total, 0, V2_SBX_FILE_MAX),
-    D_VU(v2_sweatbox_file, offset, 0, V2_SBX_FILE_MAX),
+    D_VU(v2_sweatbox_file, total, 0, V2_SBX_NAVDATA_MAX), /* check_sbx_file: less for the other kinds */
+    D_VU(v2_sweatbox_file, offset, 0, V2_SBX_NAVDATA_MAX),
     D_BYTES(v2_sweatbox_file, data, 0, V2_SBX_BODY_MAX),
 };
 static const field f_sbx_state[] = {
@@ -628,6 +628,8 @@ static int check_loop_put(const void *u)
 static int check_sbx_file(const void *u)
 {
     const v2_sweatbox_file *m = u;
+    if (m->total > v2_sbx_file_max(m->kind))
+        return 0;
     if (m->op == V2_SBX_OP_GET)
         return m->total == 0 && m->offset == 0 && m->data.n == 0;
     return m->offset <= m->total && m->data.n <= m->total - m->offset;

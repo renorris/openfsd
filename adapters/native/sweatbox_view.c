@@ -680,6 +680,20 @@ static int is_word(const char *all, const char *w, size_t n)
     return 0;
 }
 
+/* "on course", "resume own navigation", "cleared as filed": what is said in several words, by the first two. The server decides
+ * what it is; here only whether the aircraft that is chosen goes with it. */
+static int said(const char *w, size_t k, const char *p)
+{
+    static const char *const two[][2] = {{"on", "course"}, {"continue", "on"}, {"as", "filed"}, {"cleared", "as"},
+                                         {"flight", "planned"}, {"resume", "own nav navigation flight flightplan"}};
+    const char *next;
+    size_t m = word(&p, &next), i;
+    for (i = 0; i < sizeof two / sizeof two[0]; i++)
+        if (is_word(two[i][0], w, k))
+            return m > 0 && is_word(two[i][1], next, m);
+    return 0;
+}
+
 int osw_for_aircraft(const oa_sbx_command *c, size_t n, const char *line)
 {
     const char *p = line, *w;
@@ -690,6 +704,8 @@ int osw_for_aircraft(const oa_sbx_command *c, size_t n, const char *line)
         (void)word(&p, &w);
         k = word(&p, &w);
     }
+    if (said(w, k, p))
+        return 1;
     for (i = 0; i < n; i++)
         if (is_word(c[i].name, w, k) || is_word(c[i].aliases, w, k))
             return (c[i].flags & OA_SBX_C_AIRCRAFT) != 0;

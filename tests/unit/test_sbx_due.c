@@ -87,6 +87,35 @@ static sbx_sim *again(const sbx_sim *s)
     return t;
 }
 
+/* What an arrival is to do after its landing can stand in the scenario: it is on final when it gets its commands. */
+static void test_arrival(void)
+{
+    sbx_sim *s = play_start(5);
+    T_CASE("an arrival whose first commands say where to leave the runway and where to park");
+    T_EQ_INT(add(s, "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [\n"
+                    "{\"callsign\": \"EIN1\", \"type\": \"A320\", \"at\": {\"final\": \"10R\", \"distance\": 4}, \"do\": [\"exit b7\", \"taxi @101\"]}]}\n"),
+             1);
+    OK(0, "autodel off");
+    OK(0, "un");
+    play_run(s, 1);
+    T_EQ_INT(sbx_sim_at(s, 0)->st, SBX_ST_FINAL);
+    T_EQ_STR(sbx_sim_at(s, 0)->todo, play_text("%s, %s, %s", TE(sweatbox_todo_full_stop), play_text(TE(sweatbox_remark_exit_at), "B7"),
+                                               play_text(TE(sweatbox_remark_then_taxi), "@101")));
+    T_EQ_STR(play_heard, "");
+    {
+        const uint32_t id = sbx_sim_at(s, 0)->id;
+        int i;
+        for (i = 0; i < 5 * 1500 && play_at(s, id)->st != SBX_ST_PARKED; i++) {
+            if (play_at(s, id)->st == SBX_ST_HOLD_SHORT)
+                OK(id, "res");
+            play_step(s);
+        }
+        T_EQ_INT(play_at(s, id)->st, SBX_ST_PARKED);
+        T_EQ_STR(play_at(s, id)->on, "101");
+    }
+    sbx_sim_free(s);
+}
+
 static void test_pieces(void)
 {
     sbx_sim *s = play_start(5), *t = play_start(5), *u;
@@ -784,6 +813,7 @@ static void test_runway_name(void)
 void suite_sbx_due(void)
 {
     test_pieces();
+    test_arrival();
     test_many();
     test_unplaced();
     test_waiting();

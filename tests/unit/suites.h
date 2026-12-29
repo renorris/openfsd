@@ -56,6 +56,7 @@
     X(v2srv_voice)  \
     X(client_voice) \
     X(sbx_server)   \
+    X(sbx_navserver) \
     X(roles)        \
     X(roles_voice)  \
     X(ctl_voice)    \

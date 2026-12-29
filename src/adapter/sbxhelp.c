@@ -92,16 +92,16 @@ static void ground(list *l)
     case OA_SBX_ST_LANDING:
         add(l, T(adapter_button_exit_left), "el", NULL);
         add(l, T(adapter_button_exit_right), "er", NULL);
+        add(l, T(adapter_button_exit_at), "exit ", NULL);
         add(l, T(adapter_button_taxi), "taxi ", NULL);
-        add(l, T(adapter_button_do_not_stop), "nostop", NULL);
         return;
     case OA_SBX_ST_STOPPED:
         add(l, T(adapter_button_go), "go", NULL);
+        add(l, T(adapter_button_exit_at), "exit ", NULL);
         add(l, T(adapter_button_taxi), "taxi ", NULL);
         return;
     case OA_SBX_ST_CLEARING:
         add(l, T(adapter_button_taxi), "taxi ", NULL);
-        add(l, T(adapter_button_do_not_stop), "nostop", NULL);
         return;
     default: break;
     }
@@ -168,13 +168,23 @@ static void airborne(list *l)
     case OA_SBX_ST_FINAL:
         add(l, T(adapter_button_go_around), "ga", NULL);
         add(l, T(adapter_button_s_turns), "mls", NULL);
+        add(l, T(adapter_button_exit_at), "exit ", NULL);
+        if (l->ac->landing == 0) /* a full stop: it keeps that until it has landed */
+            add(l, T(adapter_button_taxi), "taxi ", NULL);
         break;
     default: /* on its way */
         add(l, T(adapter_button_heading), "fh ", NULL);
         add(l, T(adapter_button_altitude), "cm ", NULL);
         add(l, T(adapter_button_speed), "spd ", NULL);
-        add(l, T(adapter_button_left_downwind), "eld ", NULL);
-        add(l, T(adapter_button_right_downwind), "erd ", NULL);
+        add(l, T(adapter_button_direct), "dct ", NULL);
+        add(l, T(adapter_button_approach), "app ", NULL);
+        if (l->ac->rules[0] == 'I') {
+            add(l, T(adapter_button_hold), "hfix ", NULL);
+            add(l, T(adapter_button_rejoin), "rejoin", NULL);
+        } else {
+            add(l, T(adapter_button_left_downwind), "eld ", NULL);
+            add(l, T(adapter_button_right_downwind), "erd ", NULL);
+        }
         add(l, T(adapter_button_final), "ef ", NULL);
         if (l->ac->helo)
             add(l, T(adapter_button_land_here), "land", NULL);
@@ -424,6 +434,27 @@ size_t sbxhelp_complete(const sbxhelp_ctx *x, const char *line, size_t n, oa_sbx
         return f.n;
     }
     c = sbx_cmd_find(p, k);
+    while (c != NULL && (strcmp(c->name, "in") == 0 || strcmp(c->name, "at") == 0)) { /* the command behind the time or place */
+        const char *q = p + k + strspn(p + k, " ");
+        if (strcmp(c->name, "at") == 0)
+            q = sbx_cmd_behind_when(q);
+        else {
+            q += strcspn(q, " ");
+            q += strspn(q, " ");
+        }
+        if (q > end || q[-1] != ' ')
+            break;
+        p = q;
+        k = strcspn(p, " ");
+        if (p + k == end) {
+            f.word = p;
+            f.at = (size_t)(p - t);
+            f.len = k;
+            commands(&f, &y);
+            return f.n;
+        }
+        c = sbx_cmd_find(p, k);
+    }
     if (c == NULL)
         return 0;
     p += k;

@@ -485,6 +485,11 @@ static void test_actions(void)
     n = sbxhelp_actions(&ac, a);
     T_EQ_STR(a[0].line, "ga");
     T_ASSERT(action(a, n, "fs") != NULL && action(a, n, "tg") == NULL);
+    T_ASSERT(action(a, n, "exit ") != NULL);
+    T_ASSERT(action(a, n, "taxi ") == NULL); /* it flies on after a touch-and-go */
+    ac.landing = 0;
+    n = sbxhelp_actions(&ac, a);
+    T_ASSERT(action(a, n, "taxi ") != NULL && action(a, n, "exit ") != NULL);
 }
 
 static oa_sbx_completion comp[16];

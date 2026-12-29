@@ -114,7 +114,7 @@ GUI_CORE_SRC += src/gui/input.c
 # voice settings, sound devices and their tests: what links the core files links VOICE_LIB_OBJ too
 GUI_CORE_SRC += src/gui/voiceset.c
 # the sweatbox window, the pure half: its map's geometry, file names
-GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c
+GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c src/gui/sbxpose.c
 # the sweatbox terminal, the pure half: its words and lines, the line being typed
 GUI_CORE_SRC += src/gui/sbxterm.c src/gui/lineedit.c
 # its editors without their screens

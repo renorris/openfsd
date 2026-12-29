@@ -14,6 +14,7 @@
 
 #include "fsd_client.h"
 #include "harness.h"
+#include "nav_world.h"
 #include "sbx_text.h"
 #include "sim.h"
 #include "suites.h"
@@ -23,8 +24,10 @@
 #include "client/sweatbox.h"
 #include "app/migrate.h"
 #include "core/text.h"
-#include "store/store.h"
-#include "text/server.h"
+#include "gui/sbxpose.h"
+#include "core/thread.h"
+#include "store/backend.h"
+#include "text/sweatbox.h"
 #include "v2srv/internal.h"
 #include "v2srv/sweatbox.h"
 
@@ -60,7 +63,83 @@ typedef struct {
     uint32_t reply_id;  /* the last SWEATBOX_REPLY, for a client without a sbxc */
     int reply_kind, reply_bytes;
     char reply[256];
+    int leaks;          /* messages with anything of g_secret in them */
+    int navpieces;      /* SWEATBOX_FILE of navigation data */
 } ucl;
+
+/* A file that an account keeps to itself: every message to a client is searched for any 16 bytes of it that are not in
+ * another file too, which they may have. */
+static struct {
+    const char *p, *open;
+    size_t n, nopen;
+    uint8_t *at;        /* one bit for the hash of each four bytes in it */
+} g_secret;
+
+static uint32_t four(const uint8_t *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return (v * 2654435761u) >> 12;
+}
+
+/* Bytes that say something: not zeros, or a few that repeat. */
+static int telling(const uint8_t *p)
+{
+    int i, k, n = 0;
+    for (i = 0; i < 16; i++) {
+        for (k = 0; k < i && p[k] != p[i]; k++) {
+        }
+        n += k == i;
+    }
+    return n >= 8;
+}
+
+static int in_file(const char *p, size_t n, const uint8_t *q)
+{
+    size_t k;
+    for (k = 0; k + 16 <= n; k++)
+        if (memcmp(p + k, q, 16) == 0)
+            return 1;
+    return 0;
+}
+
+static void secret(const char *p, size_t n, const char *open, size_t nopen)
+{
+    size_t i;
+    free(g_secret.at);
+    memset(&g_secret, 0, sizeof g_secret);
+    if (p == NULL)
+        return;
+    g_secret.p = p;
+    g_secret.n = n;
+    g_secret.open = open;
+    g_secret.nopen = nopen;
+    g_secret.at = calloc(1u << 17, 1);
+    T_ASSERT(g_secret.at != NULL);
+    for (i = 0; g_secret.at != NULL && i + 4 <= n; i++) {
+        uint32_t h = four((const uint8_t *)p + i);
+        g_secret.at[h >> 3] |= (uint8_t)(1u << (h & 7u));
+    }
+}
+
+static int leaks(const v2_msg *m)
+{
+    buf b;
+    size_t i;
+    int hit = 0;
+    if (g_secret.at == NULL)
+        return 0;
+    buf_init(&b, 1u << 20);
+    (void)v2_msg_encode(&b, m);
+    for (i = 0; !hit && i + 16 <= b.len; i++) {
+        const uint8_t *q = (const uint8_t *)b.p + i;
+        uint32_t h = four(q);
+        hit = (g_secret.at[h >> 3] & (1u << (h & 7u))) && telling(q) && in_file(g_secret.p, g_secret.n, q) &&
+              !in_file(g_secret.open, g_secret.nopen, q);
+    }
+    buf_free(&b);
+    return hit;
+}
 
 typedef struct sw {
     sim sm;
@@ -77,6 +156,76 @@ typedef struct sw {
     long long unix_ms;
     double worst_ms;    /* the longest the loop worked at one time */
 } sw;
+
+/* So long on the clock a step may take, on a machine that is busy with other things: only a test that hangs takes longer. */
+#define PATIENCE_MS 120000
+
+/* A gate in front of a test's store: the worker that has written a certain row waits behind it until the test lets it go on.
+ * So what a server does in the middle of a write is tested in the middle, however fast or slow the threads are. */
+static struct {
+    const store_ops *real;
+    store_ops ops;      /* the same, but for config_set */
+    mutex_t mu;
+    cond_t cv;
+    const char *prefix;
+    int at, rows, held; /* behind so many rows of that prefix; how many there were; a worker waits */
+} g_gate;
+
+static int gate_config_set(store *s, const char *key, const char *value)
+{
+    int rc = g_gate.real->config_set(s, key, value);
+    mutex_lock(&g_gate.mu);
+    if (value[0] != '\0' && strncmp(key, g_gate.prefix, strlen(g_gate.prefix)) == 0 && ++g_gate.rows == g_gate.at) {
+        g_gate.held = 1;
+        while (g_gate.held)
+            cond_wait(&g_gate.cv, &g_gate.mu);
+    }
+    mutex_unlock(&g_gate.mu);
+    return rc;
+}
+
+/* While no worker is at the store. */
+static void gate_on(store *s, const char *prefix, int at)
+{
+    mutex_init(&g_gate.mu);
+    cond_init(&g_gate.cv);
+    g_gate.prefix = prefix;
+    g_gate.at = at;
+    g_gate.rows = g_gate.held = 0;
+    g_gate.real = s->ops;
+    g_gate.ops = *s->ops;
+    g_gate.ops.config_set = gate_config_set;
+    s->ops = &g_gate.ops;
+}
+
+static int gate_held(void)
+{
+    int held;
+    if (g_gate.real == NULL)
+        return 0;
+    mutex_lock(&g_gate.mu);
+    held = g_gate.held;
+    mutex_unlock(&g_gate.mu);
+    return held;
+}
+
+static void gate_open(void)
+{
+    mutex_lock(&g_gate.mu);
+    g_gate.held = 0;
+    cond_broadcast(&g_gate.cv);
+    mutex_unlock(&g_gate.mu);
+}
+
+/* While no worker is at the store. Returns how many of the rows were written. */
+static int gate_off(store *s)
+{
+    s->ops = g_gate.real;
+    g_gate.real = NULL;
+    cond_destroy(&g_gate.cv);
+    mutex_destroy(&g_gate.mu);
+    return g_gate.rows;
+}
 
 #if defined(__SANITIZE_ADDRESS__)
 #define SLOW 10.0
@@ -229,6 +378,9 @@ static void on_ev(void *ud, v2c *c, const v2c_event *ev)
         t->unbind_reason = (uint8_t)ev->code;
         break;
     case V2C_EV_MESSAGE:
+        t->leaks += leaks(ev->msg);
+        t->navpieces += ev->msg->type == V2_MSG_SWEATBOX_FILE && ev->msg->u.sbx_file.kind == V2_SBX_F_NAVDATA &&
+                        ev->msg->u.sbx_file.data.n != 0;
         if (t->s != NULL && sbxc_message(t->s, ev->msg, w_ms(t->w)))
             break;
         c_message(t, c, ev->msg);
@@ -238,14 +390,14 @@ static void on_ev(void *ud, v2c *c, const v2c_event *ev)
 }
 
 /* One turn of the FSD server and the workers' answers. The store's work takes
- * no simulated time, however long it really is. */
+ * no simulated time, however long it really is, but for a worker that is held (g_gate). */
 static void turn(sw *w)
 {
-    long long until = loop_now_ms() + 10000;
+    long long until = loop_now_ms() + PATIENCE_MS;
     double t = w_worked();
     loop_run_once(w->e.l, 0);
     w_busy(w, t);
-    while (w->v != NULL && w->v->jobs > 0 && loop_now_ms() < until) {
+    while (w->v != NULL && w->v->jobs > 0 && !gate_held() && loop_now_ms() < until) {
         t = w_worked();
         loop_run_once(w->e.l, 1);
         w_busy(w, t);
@@ -352,7 +504,7 @@ static ucl *w_client(sw *w, int cid, const char *label, uint8_t role, int rating
     ucl *t = &w->cl[w->ncl];
     tp_addr a = sim_addr4(10, 0, 1, (uint8_t)(w->ncl + 1), 5000);
     v2c_config cc;
-    long long until = loop_now_ms() + 10000;
+    long long until = loop_now_ms() + PATIENCE_MS;
     memset(t, 0, sizeof *t);
     t->w = w;
     t->s = op ? sbxc_new() : NULL;
@@ -462,7 +614,7 @@ static int f_cut(tclient *c, const char *text)
 static void f_sync(sw *w, tclient *c)
 {
     static unsigned count;
-    long long until = loop_now_ms() + 10000;
+    long long until = loop_now_ms() + PATIENCE_MS;
     char b[64];
     size_t i;
     int got = 0;
@@ -893,7 +1045,7 @@ static int heard(ucl *t, int kind, const char *text)
 /* Until so many sessions run: files come from the store on a worker's time. */
 static int sessions(sw *w, size_t n)
 {
-    long long until = loop_now_ms() + 10000;
+    long long until = loop_now_ms() + PATIENCE_MS;
     while (w->v->sbx->nss != n && loop_now_ms() < until)
         run(w, 50);
     return w->v->sbx->nss == n;
@@ -913,6 +1065,49 @@ static void morning(sw *w, ucl *t)
     T_EQ_INT(cmd(w, t, "scenario eidw morning"), V2_SBX_R_OK);
 }
 
+/* The simulated aircraft with that session id, as the server has it. */
+static const sb_plane *plane_of(const sw *w, uint64_t id)
+{
+    const sbox *b = w->v->sbx;
+    size_t i, k;
+    for (i = 0; i < b->nss; i++)
+        for (k = 0; k < b->ss[i].npl; k++)
+            if (b->ss[i].pl[k]->s != NULL && b->ss[i].pl[k]->s->id == id)
+                return b->ss[i].pl[k];
+    return NULL;
+}
+
+/* Its operator's record has the motion of one of its last steps, the same as the network got; and a map that draws by it
+ * (gui/sbxpose.h) has it where it is. at: that map's last frame. */
+static void record_moves(sw *w, ucl *t, uint64_t id, sbp_pose *at, uint32_t *t0, int *records)
+{
+    const sb_plane *p = plane_of(w, id);
+    const v2_sbx_aircraft *a = sbxc_aircraft(t->s, id);
+    v2_motion m;
+    v2_pose now;
+    sbp_pose was = *at;
+    sbp_frame f;
+    int32_t old;
+    T_ASSERT(p != NULL && a != NULL && v2_sbx_motion(a, &m));
+    if (p == NULL || a == NULL)
+        return;
+    f.dt = 0.1;
+    f.net_ms = v2c_network_ms(t->c, w->sm.now);
+    f.magvar = 0.0;
+    f.paused = 0;
+    old = v2_time_diff(f.net_ms, m.t0);
+    T_ASSERT(old >= -50 && old < 1500);
+    if (m.t0 == p->m.t0) {
+        T_ASSERT(m.hdg == p->m.hdg && m.vn == p->m.vn && m.ve == p->m.ve && m.yaw_rate == p->m.yaw_rate &&
+                 m.acc_along == p->m.acc_along && m.flags == p->m.flags && m.alt == p->m.alt);
+    }
+    *records += m.t0 != *t0;
+    *t0 = m.t0;
+    (void)sbp_step(at, was.id == id ? &was : NULL, a, &f);
+    v2_model(&p->m, f.net_ms, &now);
+    T_ASSERT(sbx_dist_ft(at->at, (sbx_pt){now.lat * 360.0 / 4294967296.0 - 90.0, (int32_t)now.lon * 360.0 / 4294967296.0}) < 8.0);
+}
+
 static void test_session(void)
 {
     sw *w = w_new(21);
@@ -926,7 +1121,10 @@ static void test_session(void)
     sbx_apt apt;
     double d0, d1, la0 = 0.0, lo0 = 0.0;
     size_t i;
-    int moving = 0;
+    int moving = 0, records = 0;
+    uint32_t t0 = 0;
+    sbp_pose at;
+    memset(&at, 0, sizeof at);
     w->cfg.sweatbox = V2SRV_SBX_ON;
     w_server(w);
     ins = w_client(w, CID_INS, "EIDW_I_TWR", V2_ROLE_ATC, 8, 1);
@@ -991,6 +1189,7 @@ static void test_session(void)
         v2_pose q;
         double la, lo;
         run(w, 100);
+        record_moves(w, ins, id, &at, &t0, &records);
         a = v2c_find_session(stu->c, id);
         T_ASSERT(a != NULL);
         if (a == NULL || v2c_pose(stu->c, a, w->sm.now, &q) != 0)
@@ -1006,6 +1205,7 @@ static void test_session(void)
         lo0 = lo;
     }
     T_ASSERT(moving > 50);
+    T_ASSERT(records >= 25 && records <= 40); /* one each second, and when what it does changes */
     d1 = sbxc_by_callsign(ins->s, "EIN123")->lat_e7 / 1e7;
     T_ASSERT(d0 != d1);
     ac = sbxc_by_callsign(ins->s, "EIN123");
@@ -1080,6 +1280,22 @@ static void test_session(void)
     T_EQ_INT(cmd(w, ins, "add i l j 28l 8"), V2_SBX_R_OK);
     run(w, 300);
     T_EQ_INT((long long)sbxc_get(ins->s)->nac, (int)i + 1);
+    for (i = 0, ac = NULL; i < sbxc_get(ins->s)->nac; i++)
+        ac = strcmp(ac_at(ins, i)->runway, "28L") == 0 && !ac_at(ins, i)->on_ground ? ac_at(ins, i) : ac;
+    T_ASSERT(ac != NULL);
+    T_ASSERT(ac->exit[0] == '\0' && ac->exit_side == 0); /* where it was told to leave the runway */
+    snprintf(cs, sizeof cs, "%s", ac->callsign);
+    snprintf(line, sizeof line, "%s, er", cs);
+    T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
+    run(w, 1000);
+    ac = sbxc_by_callsign(ins->s, cs);
+    T_ASSERT(ac != NULL && ac->exit[0] == '\0' && ac->exit_side == 1);
+    snprintf(line, sizeof line, "%s, exit %s", cs, "b2");
+    T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
+    run(w, 1000);
+    ac = sbxc_by_callsign(ins->s, cs);
+    T_ASSERT(ac != NULL);
+    T_EQ_STR(ac->exit, "B2");
     T_EQ_INT(cmd(w, ins, "delall"), V2_SBX_R_OK);
     run(w, 1000);
     T_EQ_INT((long long)sbxc_get(ins->s)->nac, 0);
@@ -1100,6 +1316,13 @@ static void test_session(void)
     v = sbxc_get(ins->s);
     T_ASSERT(v->nsessions == 1 && v->nac == 2 && v->sessions[0].paused && v->airport != NULL);
     T_ASSERT(sbxc_by_callsign(ins->s, cs) != NULL);
+    T_CASE("sweatbox: resume, the word for saved sessions, and what is said to a pilot");
+    T_EQ_INT(cmd(w, ins, "resume own navigation"), V2_SBX_R_ERROR); /* no aircraft is meant, and no session has that name */
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_resume_pilot), "own navigation")) != NULL);
+    T_EQ_INT(cmd_ac(w, ins, ac_at(ins, 1)->session, "resume own navigation"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(sweatbox_fms_no_data)) != NULL || strstr(ans, T(sweatbox_refused_not_airborne)) != NULL);
+    T_EQ_INT(cmd_ac(w, ins, ac_at(ins, 1)->session, "resume exam 3"), V2_SBX_R_OK);
+    run(w, 500);
     T_EQ_INT(cmd(w, ins, "rm saved exam 3"), V2_SBX_R_OK);
     run(w, 500);
     T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 2);
@@ -1533,9 +1756,17 @@ static void test_languages(void)
     T_EQ_INT(cmd(w, ins, "taxi f"), V2_SBX_R_ERROR);
     T_ASSERT(strstr(ans, txt(TL(TEXT_ENGLISH, server_sweatbox_aircraft_which), "taxi f")) != NULL);
 
-    T_CASE("sweatbox: what everybody in a session is told each reads in their own");
     cs = w->v->sbx->ss->pl[0]->s->label;
     id = w->v->sbx->ss->pl[0]->s->id;
+    T_CASE("sweatbox: info says what waits for an aircraft");
+    T_EQ_INT(cmd(w, ins, txt("%s, at 5000 sq 4321", cs)), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, txt("%s, info", cs)), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "sq 4321") != NULL);
+    T_EQ_INT(cmd(w, ins, txt("%s, atx", cs)), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, txt("%s, info", cs)), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "sq 4321") == NULL);
+
+    T_CASE("sweatbox: what everybody in a session is told each reads in their own");
     c_atc(ear, 53.4264, -6.2499, 0, w->v->sbx->ss->khz); /* it listens to the session's frequency */
     run(w, 500);
     ear->texts[0] = '\0';
@@ -1702,7 +1933,7 @@ static void test_operators(void)
     run(w, 20000);
     T_EQ_INT((long long)w->v->sbx->nss, 0);
     T_EQ_INT(w->v->nvirtual, 1);
-    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave") != NULL);
+    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave", 0) != NULL);
     w_free(w);
 }
 
@@ -1766,6 +1997,7 @@ static void test_autosave(void)
     sw *w = w_new(30);
     ucl *ins, *in2, *sup;
     const sb_file *f;
+    sb_sess *ss;
     sbx_sim_state st;
     char line[64];
     int i;
@@ -1784,13 +2016,13 @@ static void test_autosave(void)
     T_EQ_INT((long long)w->v->sbx->nss, 3);
     run(w, 20000);
     T_EQ_INT((long long)w->v->sbx->nss, 0);
-    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave");
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave", 0);
     T_ASSERT(f != NULL && f->cid == CID_INS2);
-    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 2");
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 2", 0);
     T_ASSERT(f != NULL && f->cid == CID_INS);
-    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 3");
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 3", 0);
     T_ASSERT(f != NULL && f->cid == CID_INS && f->aircraft == 1);
-    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "bung 1_2 autosave");
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "bung 1_2 autosave", 0);
     T_ASSERT(f != NULL && f->cid == CID_INS);
     T_EQ_INT(cmd(w, in2, "resume bung 1_2 autosave; close"), V2_SBX_R_OK);
 
@@ -1817,7 +2049,7 @@ static void test_autosave(void)
     T_EQ_INT(cmd(w, sup, "rm saved EIDW morning autosave 7"), V2_SBX_R_OK);
     run(w, 700000);
     T_EQ_INT((long long)w->v->sbx->nss, 0);
-    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 7");
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 7", 0);
     T_ASSERT(f != NULL && f->cid == CID_INS);
 
     T_CASE("sweatbox autosave: the library is full; and one's own oldest gives way");
@@ -1832,8 +2064,39 @@ static void test_autosave(void)
     w->v->cfg.sweatbox_lib_mb = (unsigned)i;
     run(w, 700000);
     T_EQ_INT((long long)w->v->sbx->nss, 0);
-    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 7");
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "EIDW morning autosave 7", 0);
     T_ASSERT(f != NULL && f->cid == CID_INS);
+
+    T_CASE("sweatbox autosave: it is tried again after longer and longer, and the first who is back hears of it, once");
+    ins = w_client(w, CID_INS, "EIDW_I5", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "open late; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+    v2c_stop(ins->c, w->sm.now);
+    w->v->cfg.sweatbox_lib_mb = 0;
+    run(w, 3603000);
+    ss = w->v->sbx->ss;
+    T_ASSERT(ss != NULL && ss->save_tries == 1);
+    for (i = 0; ss != NULL && i < 8; i++) {
+        static const uint32_t mins[] = {10, 20, 40, 80, 160, 320, 320, 320};
+        int32_t left = v2_time_diff(ss->save_at, w->v->now_ms);
+        T_ASSERT(left <= (int32_t)(mins[i] * 60000u) && left > (int32_t)(mins[i] * 60000u) - 5000);
+        run(w, 5000);
+        T_EQ_INT(v2_time_diff(ss->save_at, w->v->now_ms), left - 5000); /* nothing before that */
+        ss->save_at = w->v->now_ms;
+        run(w, 2000);
+        T_EQ_INT((long long)w->v->sbx->nss, 1);
+    }
+    ins = w_client(w, CID_INS, "EIDW_I6", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, ins, "join late"), V2_SBX_R_OK);
+    run(w, 3000);
+    T_ASSERT(heard(ins, V2_SBX_R_NOTICE, T(server_sweatbox_notice_unsaved_alone)));
+    T_ASSERT(ss != NULL && ss->save_tries == 0);
+    in2 = w_client(w, CID_INS, "EIDW_I7", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, in2, "join late"), V2_SBX_R_OK);
+    run(w, 3000);
+    T_ASSERT(!heard(in2, V2_SBX_R_NOTICE, T(server_sweatbox_notice_unsaved_alone)));
     w_free(w);
 }
 
@@ -1859,7 +2122,7 @@ static void piece(ucl *t, int op, int kind, uint32_t id, const char *name, uint3
 /* The digest of what is stored, "" nothing. */
 static const char *stored(sw *w, int kind, const char *name)
 {
-    const sb_file *f = sb_lib_find(w->v->sbx, kind, name);
+    const sb_file *f = sb_lib_find(w->v->sbx, kind, name, 0);
     return f != NULL ? f->digest : "";
 }
 
@@ -1918,7 +2181,7 @@ static void test_files(void)
     T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 2);
     /* nothing in the name says where: most flights go from or to Dublin */
     T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "first wave.air", air, ns), V2_SBX_R_OK);
-    T_EQ_STR(sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "first wave")->icao, "EIDW");
+    T_EQ_STR(sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "first wave", 0)->icao, "EIDW");
     T_EQ_INT(cmd(w, ins, "scenario first wave; close; rm scenario first wave"), V2_SBX_R_OK);
     T_EQ_INT(answer(w, ins, sbxc_download(ins->s, ins->c, V2_SBX_F_AIRPORT, "LEMD", w_ms(w)), 10000), V2_SBX_R_ERROR);
 
@@ -2038,13 +2301,13 @@ static void test_files(void)
             printf("1 MB upload: %.1f s, a command meanwhile at most %.0f ms\n", (double)(w->sm.now - t0) / 1e6,
                    (double)worst / 1e3);
     }
-    T_EQ_INT((long long)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->used, 1);
+    T_EQ_INT((long long)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big", 0)->used, 1);
 
     T_CASE("sweatbox files: a client that only downloads gets the whole file");
     raw->reply_bytes = 0;
     piece(raw, V2_SBX_OP_GET, V2_SBX_F_AIRPORT, ++id, "Big", 0, 0, "", 0);
     run(w, 20000);
-    T_EQ_INT(raw->reply_bytes, (long long)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->size);
+    T_EQ_INT(raw->reply_bytes, (long long)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big", 0)->size);
     T_ASSERT(raw->reply_id == id && raw->reply_kind == V2_SBX_R_OK);
 
     T_CASE("sweatbox files: two at the same time");
@@ -2403,12 +2666,12 @@ static void test_library(void)
     T_EQ_INT(cmd(w, ins, "open; airport big"), V2_SBX_R_OK);
 
     T_CASE("sweatbox files: what another server of the group changed shows here");
-    snprintf(key, sizeof key, "sweatbox.file.%04u", (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own")->slot);
+    snprintf(key, sizeof key, "sweatbox.file.%04u", (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own", 0)->slot);
     T_ASSERT(store_config_get(w->db, key, b, sizeof b) == 0 && strstr(b, "Own") != NULL);
     T_EQ_INT(store_config_set(w->db, key, ""), 0); /* it was deleted there */
     v2srv_config_changed(w->v, key);
     run(w, 5000);
-    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own") == NULL && sbxc_get(ins->s)->nfiles == 2);
+    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own", 0) == NULL && sbxc_get(ins->s)->nfiles == 2);
     T_EQ_INT(store_config_set(w->db, key, b), 0); /* and is there again */
     v2srv_config_changed(w->v, NULL);
     run(w, 5000);
@@ -2424,7 +2687,7 @@ static void test_library(void)
 
     T_CASE("sweatbox files: one that was damaged in the store is refused, and nothing else suffers");
     snprintf(key, sizeof key, "sweatbox.data.%04u.%04u",
-             (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->slot, 3u);
+             (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big", 0)->slot, 3u);
     T_ASSERT(store_config_get(w->db, key, part, sizeof part) == 0 && part[0] != 0);
     T_EQ_INT(store_config_set(w->db, key, "{\"x\":"), 0);
     T_EQ_INT(cmd(w, ins, "open; airport big"), V2_SBX_R_ERROR);
@@ -3137,6 +3400,1064 @@ static void test_hostile(void)
         free(apt);
     }
     w_free(w);
+}
+
+/* ---- navigation data ------------------------------------------------------------------ */
+
+/* The invented world (nav_world.h) as a file, with n more points around it: the builder leaves out what is too far when
+ * that is too much. */
+static char *nav_file(const char *cycle, const char *from, const char *to, const char *source, unsigned more, size_t *n)
+{
+    sbx_navb *b = sbx_navb_new();
+    const sbx_nav *set = NULL;
+    sbx_navb_cut cut;
+    char err[300] = "";
+    unsigned i;
+    buf out;
+    memset(&cut, 0, sizeof cut);
+    cut.icao = "XXDB";
+    T_ASSERT(b != NULL && nav_world_fill(b) == 0);
+    sbx_navb_cycle(b, cycle, from, to, source);
+    for (i = 0; i < more; i++) {
+        static const char az[] = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
+        sbx_nav_pt p;
+        uint32_t r = (i + 1u) * 2654435761u, q = r ^ (r >> 15);
+        unsigned k = i, c;
+        memset(&p, 0, sizeof p);
+        for (c = 5; c > 1; c--, k /= 34u)
+            p.id[c - 1u] = az[k % 34u];
+        p.id[0] = 'Z';
+        snprintf(p.region, sizeof p.region, "XX");
+        snprintf(p.name, sizeof p.name, "INVENTED %u", i);
+        p.kind = SBX_NV_FIX;
+        p.var = -3.0f;
+        p.pos.lat = NAV_WORLD_LAT + ((double)(r >> 12) / 1048576.0 - 0.5) * 18.0;
+        p.pos.lon = NAV_WORLD_LON + ((double)((q * 40503u) >> 12) / 1048576.0 - 0.5) * 30.0;
+        T_EQ_INT(sbx_navb_point(b, &p), 0);
+    }
+    if (sbx_navb_make(b, &cut, &set, NULL, TEXT_ENGLISH, err, sizeof err) != 0)
+        t_fail(__FILE__, __LINE__, "%s", err);
+    buf_init(&out, SBX_NAV_FILE_MAX);
+    T_EQ_INT(set != NULL ? sbx_nav_write(set, &out) : -1, 0);
+    sbx_nav_drop(set);
+    sbx_navb_free(b);
+    *n = out.len;
+    return out.p;
+}
+
+/* XXDB on the ground, for everybody. */
+static void nav_airport(sw *w, ucl *t, const char *name)
+{
+    sbx_apt a;
+    buf b;
+    memset(&a, 0, sizeof a);
+    T_EQ_INT(nav_world_apt(&a), 0);
+    buf_init(&b, V2_SBX_FILE_MAX);
+    T_EQ_INT(sbx_airport_write(&a, &b), 0);
+    T_EQ_INT(put_file(w, t, V2_SBX_F_AIRPORT, name, b.p, b.len), V2_SBX_R_OK);
+    buf_free(&b);
+    sbx_apt_free(&a);
+}
+
+static const v2_sbx_file *listed(ucl *t, const char *name, int cid)
+{
+    const sbxc_view *v = sbxc_get(t->s);
+    size_t i;
+    for (i = 0; i < v->nfiles; i++)
+        if (v->files[i].kind == V2_SBX_F_NAVDATA && strcmp(v->files[i].name, name) == 0 && v->files[i].owner_cid == (uint32_t)cid)
+            return &v->files[i];
+    return NULL;
+}
+
+static size_t navfiles(ucl *t)
+{
+    const sbxc_view *v = sbxc_get(t->s);
+    size_t i, n = 0;
+    for (i = 0; i < v->nfiles; i++)
+        n += v->files[i].kind == V2_SBX_F_NAVDATA;
+    return n;
+}
+
+/* A window that wants all there is of navigation data. */
+static ucl *nav_client(sw *w, int cid, const char *label, int rating)
+{
+    ucl *t = w_client(w, cid, label, V2_ROLE_ATC, rating, 1);
+    sbxc_want(t->s, t->c, SBXC_NAV_ALL, w_ms(w));
+    run(w, 500);
+    return t;
+}
+
+/* 1: it has this file for the session it is in. */
+static int has_nav(ucl *t, const char *p, size_t n)
+{
+    const sbxc_view *v = sbxc_get(t->s);
+    return sbxc_nav(t->s) == SBXC_NAVDATA_HERE && v->navdata_len == n && memcmp(v->navdata, p, n) == 0;
+}
+
+static int nav_is(const ucl *t, int state, const char *name, const char *cycle)
+{
+    const v2_sbx_session *s = sbxc_current(t->s);
+    return s != NULL && sbxc_nav(t->s) == state && strcmp(s->navdata, name) == 0 && strcmp(s->nav_cycle, cycle) == 0;
+}
+
+static const v2_sbx_session *session_named(ucl *t, const char *name)
+{
+    const sbxc_view *v = sbxc_get(t->s);
+    size_t i;
+    for (i = 0; i < v->nsessions; i++)
+        if (strcmp(v->sessions[i].name, name) == 0)
+            return &v->sessions[i];
+    return NULL;
+}
+
+static int fetch(sw *w, ucl *t, const char *name, char **p, size_t *n)
+{
+    uint32_t id = sbxc_download(t->s, t->c, V2_SBX_F_NAVDATA, name, w_ms(w));
+    int rc = answer(w, t, id, 60000);
+    *p = NULL;
+    *n = 0;
+    (void)sbxc_take(t->s, id, p, n);
+    return rc;
+}
+
+static void test_navdata(void)
+{
+    sw *w = w_new(41);
+    ucl *own, *two;
+    char *a, *b, *old, *got, *bad;
+    size_t na, nb, nold, n, i;
+    const v2_sbx_file *f;
+    uint32_t gen;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    two = nav_client(w, CID_INS, "XXDB_I2", 8); /* the same account in another window */
+    a = nav_file("2613", "2026-12-24", "2027-01-20", "made up", 0, &na);
+    old = nav_file("2612", "2026-11-26", "2026-12-23", "made up", 0, &nold);
+    b = nav_file("2701", "2027-01-21", "2027-02-17", "made up", 3000, &nb);
+
+    T_CASE("sweatbox navdata: stored, listed and fetched as it was");
+    T_EQ_INT(sbxc_get(own->s)->server.max_navdata, SBX_NAV_FILE_MAX);
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(cmd(w, own, "airport XXDB"), V2_SBX_R_OK); /* before there is any */
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_none)) == NULL);
+    T_EQ_INT(sbxc_nav(own->s), SBXC_NAVDATA_NONE);
+    T_EQ_INT(cmd(w, own, "navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_none)) != NULL && strstr(ans, txt(T(server_sweatbox_nav_there_is_none), "XXDB")) != NULL);
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB 2612.navdata", old, nold), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_upload_stored_navdata), "XXDB 2612", "XXDB 2612")) != NULL);
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB 2613", a, na), V2_SBX_R_OK);
+    run(w, 500);
+    f = listed(two, "XXDB 2613", CID_INS);
+    T_ASSERT(f != NULL && f->mine && !f->shared && !f->closed && f->size == na);
+    if (f != NULL) {
+        T_EQ_STR(f->icao, "XXDB");
+        T_EQ_STR(f->cycle, "2613");
+        T_EQ_STR(f->from, "2026-12-24");
+        T_EQ_STR(f->to, "2027-01-20");
+        T_EQ_STR(f->source, "made up");
+    }
+    T_EQ_INT(fetch(w, two, "xxdb 2613", &got, &n), V2_SBX_R_OK);
+    T_ASSERT(got != NULL && n == na && memcmp(got, a, na) == 0);
+    free(got);
+    T_EQ_INT(cmd(w, own, "files navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_item_until), "XXDB 2613", "2613", "2027-01-20")) != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_item_over), "XXDB 2612", "2612", "2026-12-23")) != NULL);
+
+    T_CASE("sweatbox navdata: an airport takes the newest, and says so; the window gets it once");
+    T_EQ_INT(cmd(w, own, "airport XXDB"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_used_until), "XXDB 2613", "2613", "2027-01-20")) != NULL);
+    run(w, 5000);
+    T_ASSERT(has_nav(own, a, na) && nav_is(own, SBXC_NAVDATA_HERE, "XXDB 2613", "2613"));
+    gen = sbxc_get(own->s)->navdata_gen;
+    n = (size_t)own->navpieces;
+    T_EQ_INT(cmd(w, own, "un; navdata; pause"), V2_SBX_R_OK);
+    run(w, 5000);
+    T_ASSERT(sbxc_get(own->s)->navdata_gen == gen && (size_t)own->navpieces == n && two->navpieces > 0);
+    T_EQ_INT(cmd(w, two, "join XXDB"), V2_SBX_R_OK);
+    run(w, 5000);
+    T_ASSERT(has_nav(two, a, na));
+    T_ASSERT(w->v->sbx->ss != NULL && sbx_sim_nav(w->v->sbx->ss->sim) != NULL);
+
+    T_CASE("sweatbox navdata: another one, by name; one that is over is used all the same; off");
+    T_EQ_INT(cmd(w, own, "navdata XXDB 2612"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_used_over), "XXDB 2612", "2612", "2026-12-23")) != NULL);
+    run(w, 5000);
+    T_ASSERT(has_nav(own, old, nold) && has_nav(two, old, nold));
+    T_EQ_INT(cmd(w, own, "navdata none of this name"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_no_navdata), "none of this name")) != NULL && has_nav(own, old, nold));
+    T_EQ_INT(cmd(w, own, "navdata xxdb"), V2_SBX_R_OK); /* the airport: its newest */
+    T_ASSERT(nav_is(own, sbxc_nav(own->s), "XXDB 2613", "2613"));
+    T_EQ_INT(cmd(w, own, "navdata off"), V2_SBX_R_OK);
+    run(w, 1000);
+    T_ASSERT(nav_is(own, SBXC_NAVDATA_NONE, "", "") && nav_is(two, SBXC_NAVDATA_NONE, "", ""));
+    T_ASSERT(sbx_sim_nav(w->v->sbx->ss->sim) == NULL && heard(two, V2_SBX_R_COMMAND, "navdata off"));
+
+    T_CASE("sweatbox navdata: two sessions share one, and it goes with the last");
+    T_EQ_INT(cmd(w, own, "navdata XXDB 2613"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, two, "open other; airport XXDB"), V2_SBX_R_OK);
+    T_EQ_INT((long long)w->v->sbx->nss, 2);
+    if (w->v->sbx->ss != NULL && w->v->sbx->ss->next != NULL) {
+        T_ASSERT(w->v->sbx->ss->nav != NULL && w->v->sbx->ss->nav == w->v->sbx->ss->next->nav);
+        T_EQ_INT(w->v->sbx->ss->nav != NULL ? (long long)w->v->sbx->ss->nav->refs : 0, 2);
+    }
+    T_EQ_INT(cmd(w, two, "close"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, own, "rm navdata XXDB 2613"), V2_SBX_R_OK); /* who has it goes on with it */
+    T_ASSERT(nav_is(own, SBXC_NAVDATA_HERE, "XXDB 2613", "2613") && listed(own, "XXDB 2613", CID_INS) == NULL);
+
+    T_CASE("sweatbox navdata: a newer file with the name of the old one; the session keeps what it has until told");
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB 2612", b, nb), V2_SBX_R_OK);
+    run(w, 1000);
+    T_ASSERT(navfiles(own) == 1 && listed(own, "XXDB 2612", CID_INS) != NULL &&
+             strcmp(listed(own, "XXDB 2612", CID_INS)->cycle, "2701") == 0 && has_nav(own, a, na));
+    T_EQ_INT(cmd(w, own, "navdata XXDB 2612"), V2_SBX_R_OK);
+    run(w, 10000);
+    T_ASSERT(has_nav(own, b, nb));
+
+    T_CASE("sweatbox navdata: what is none of it, or damaged");
+    T_EQ_INT(put_fixture(w, own, V2_SBX_F_NAVDATA, "EIDW.apt", "XXDB x"), V2_SBX_R_ERROR);
+    T_EQ_INT(put_file(w, own, V2_SBX_F_AIRPORT, "XXDB x", a, na), V2_SBX_R_ERROR);
+    bad = malloc(na);
+    T_ASSERT(bad != NULL);
+    for (i = 0; bad != NULL && i < 60; i++) {
+        size_t cut = i % 3u == 0 ? 1u + (na * i) / 60u : na;
+        memcpy(bad, a, na);
+        bad[(i * 7919u) % na] = (char)(bad[(i * 7919u) % na] ^ (char)(1u << (i % 8u)));
+        (void)put_file(w, own, V2_SBX_F_NAVDATA, "XXDB x", bad, cut);
+        T_ASSERT(own->online);
+        if (cut < na)
+            T_ASSERT(listed(own, "XXDB x", CID_INS) == NULL || i > 0);
+    }
+    free(bad);
+    T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
+    T_ASSERT(has_nav(own, b, nb));
+    free(a);
+    free(b);
+    free(old);
+    w_free(w);
+}
+
+/* One as large as may be: there and back, in a session, and what an account may have of them. */
+static void test_navdata_large(void)
+{
+    sw *w = w_new(42);
+    ucl *own;
+    char *p, *got, name[32];
+    size_t n = 0, m;
+    const sb_file *f;
+    int i;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    p = nav_file("2613", "2026-12-24", "2027-01-20", "made up", 190000, &n);
+    T_CASE("sweatbox navdata: a file of almost 4 MB, there and back");
+    T_ASSERT(n > 3u * 1024u * 1024u && n <= SBX_NAV_FILE_MAX);
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(answer(w, own, sbxc_upload(own->s, own->c, V2_SBX_F_NAVDATA, "large", p, n, w_ms(w)), 600000), V2_SBX_R_OK);
+    f = sb_lib_find_of(w->v->sbx, "large", CID_INS);
+    T_ASSERT(f != NULL && f->size == n && f->slot >= SB_SLOTS);
+    T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
+    {
+        uint32_t id = sbxc_download(own->s, own->c, V2_SBX_F_NAVDATA, "large", w_ms(w));
+        T_EQ_INT(answer(w, own, id, 600000), V2_SBX_R_OK);
+        T_ASSERT(sbxc_take(own->s, id, &got, &m) == 1 && m == n && memcmp(got, p, n) == 0);
+        free(got);
+    }
+    T_EQ_INT(cmd(w, own, "airport XXDB"), V2_SBX_R_OK);
+    for (i = 0; i < 600 && sbxc_nav(own->s) != SBXC_NAVDATA_HERE; i++)
+        run(w, 1000);
+    T_ASSERT(has_nav(own, p, n));
+    T_ASSERT(w->worst_ms < 100.0 * SLOW);
+
+    T_CASE("sweatbox navdata: an account has its share of the library, in bytes");
+    for (i = 0; i < 4; i++) { /* it takes 5.4 MB in the store, and an eighth of 64 MB has room for one, of 100 for two */
+        snprintf(name, sizeof name, "large %d", i);
+        run(w, 200000);
+        w->v->cfg.sweatbox_lib_mb = i == 0 ? 64 : 100;
+        T_EQ_INT(answer(w, own, sbxc_upload(own->s, own->c, V2_SBX_F_NAVDATA, name, p, n, w_ms(w)), 600000),
+                 i == 1 || i == 3 ? V2_SBX_R_OK : V2_SBX_R_ERROR);
+        T_ASSERT(i == 1 || i == 3 || strstr(ans, T(server_sweatbox_upload_share_full)) != NULL);
+        T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
+        if (i == 2)
+            T_EQ_INT(cmd(w, own, "rm navdata large"), V2_SBX_R_OK);
+    }
+    T_EQ_INT((long long)navfiles(own), 2);
+
+    T_CASE("sweatbox navdata: a larger one is refused before it is sent, and by the server");
+    T_EQ_INT((long long)sbxc_upload(own->s, own->c, V2_SBX_F_NAVDATA, "x", p, SBX_NAV_FILE_MAX + 1u, w_ms(w)), 0);
+    T_EQ_INT((long long)sbxc_upload(own->s, own->c, V2_SBX_F_AIRPORT, "x", p, V2_SBX_FILE_MAX + 1u, w_ms(w)), 0);
+    T_EQ_INT((long long)w->v->sbx->up_bytes, 0);
+    free(p);
+    w_free(w);
+}
+
+/* Navigation data belongs to who uploaded it: what the others get of it, by any message. */
+static void test_navdata_private(void)
+{
+    sw *w = w_new(43);
+    ucl *own, *ins, *adm, *old, *stu, *raw;
+    char *p, *q, *got, line[128];
+    size_t n, nq, m;
+    const v2_sbx_file *f;
+    const v2_sbx_session *f1;
+    tclient fs;
+    int k;
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    p = nav_file("2613", "2026-12-24", "2027-01-20", "Navigraph (X-Plane 12)", 500, &n);
+    q = nav_file("2701", "2027-01-21", "2027-02-17", "ARINC 424", 300, &nq);
+    secret(p, n, q, nq);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    ins = nav_client(w, CID_INS2, "XXDB_I2", 8);
+    adm = nav_client(w, CID_ADMIN, "ADM", 12);
+    old = w_client(w, CID_SUP, "SUP", V2_ROLE_ATC, 11, 1);  /* a program that does not know navigation data, or the adapters */
+    raw = w_client(w, CID_STU, "XXDB_GND", V2_ROLE_ATC, 5, 1); /* may not operate the sweatbox, but asks */
+    stu = w_client(w, CID_STU2, "XXDB_OBS", V2_ROLE_OBSERVER, 1, 0);
+    login_atc(&w->e, &fs, "XXDB_DEL", 1007, 5);
+
+    T_CASE("sweatbox navdata: a private one is there for its owner only");
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB", p, n), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_upload_stored_navdata), "XXDB", "XXDB")) != NULL);
+    run(w, 1000);
+    T_ASSERT(navfiles(own) == 1 && navfiles(ins) == 0 && navfiles(old) == 0 && navfiles(raw) == 0);
+    T_EQ_INT(cmd(w, ins, "files navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "XXDB") == NULL);
+    T_EQ_INT(fetch(w, ins, "XXDB", &got, &m), V2_SBX_R_ERROR);
+    T_ASSERT(got == NULL && strstr(ans, txt(T(server_sweatbox_file_no_navdata), "XXDB")) != NULL);
+    T_EQ_INT(cmd(w, ins, "rm navdata XXDB"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(server_sweatbox_file_unknown)) != NULL);
+    snprintf(line, sizeof line, "rm navdata XXDB @%d", CID_INS);
+    T_EQ_INT(cmd(w, ins, line), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, ins, "share navdata XXDB"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_no_navdata), "XXDB")) != NULL);
+    T_EQ_INT(cmd(w, ins, "open theirs; airport XXDB; navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_there_is_none), "XXDB")) != NULL && strstr(ans, "2613") == NULL);
+    T_EQ_INT(cmd(w, ins, "navdata XXDB"), V2_SBX_R_ERROR);
+    T_EQ_INT(sbxc_nav(ins->s), SBXC_NAVDATA_NONE);
+
+    T_CASE("sweatbox navdata: an administrator sees that it is there, and cannot have it");
+    f = listed(adm, "XXDB", CID_INS);
+    T_ASSERT(f != NULL && f->closed && !f->shared && f->mine && f->size == n);
+    if (f != NULL)
+        T_ASSERT(f->icao[0] == '\0' && f->cycle[0] == '\0' && f->to[0] == '\0' && f->source[0] == '\0');
+    T_EQ_INT(cmd(w, adm, "files navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "XXDB @1008") != NULL && strstr(ans, "2613") == NULL && strstr(ans, "Navigraph") == NULL);
+    T_EQ_INT(fetch(w, adm, "XXDB", &got, &m), V2_SBX_R_ERROR);
+    T_ASSERT(got == NULL);
+    T_EQ_INT(cmd(w, adm, "open; airport XXDB"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, adm, "navdata XXDB"), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, adm, "share navdata XXDB"), V2_SBX_R_ERROR);
+
+    T_CASE("sweatbox navdata: a session with it: the others in it hear its cycle, and nobody its name");
+    T_EQ_INT(cmd(w, own, "airport XXDB; allow XXDB_I2 ADM SUP"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "join XXDB"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "2612") == NULL);
+    run(w, 1000);
+    f1 = session_named(adm, "XXDB"); /* it watches, and is in another one */
+    T_ASSERT(f1 != NULL && f1->navdata[0] == '\0' && f1->nav_cycle[0] == '\0' && f1->nav_to[0] == '\0' && !f1->nav_private);
+    f1 = session_named(ins, "XXDB");
+    T_ASSERT(f1 != NULL && f1->navdata[0] == '\0' && strcmp(f1->nav_cycle, "2613") == 0 && strcmp(f1->nav_to, "2027-01-20") == 0 &&
+             f1->nav_private && sbxc_has_nav(f1));
+    f1 = session_named(own, "XXDB");
+    T_ASSERT(f1 != NULL && strcmp(f1->navdata, "XXDB") == 0 && !f1->nav_private);
+    T_EQ_INT(cmd(w, ins, "leave"), V2_SBX_R_OK);
+    run(w, 1000);
+    f1 = session_named(ins, "XXDB");
+    T_ASSERT(f1 != NULL && !sbxc_has_nav(f1) && f1->nav_cycle[0] == '\0' && f1->nav_to[0] == '\0');
+    T_EQ_INT(cmd(w, ins, "join XXDB"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, adm, "join XXDB"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, old, "join XXDB; navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_private)) != NULL);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_private_until), "2613", "2027-01-20")) != NULL);
+    T_EQ_INT(cmd(w, own, "navdata XXDB"), V2_SBX_R_OK);
+    T_ASSERT(heard(ins, V2_SBX_R_COMMAND, "navdata ...") && !heard(ins, V2_SBX_R_COMMAND, "navdata XXDB"));
+    T_EQ_INT(cmd(w, own, "navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_private)) == NULL);
+    run(w, 10000);
+    T_ASSERT(has_nav(own, p, n));
+    T_ASSERT(nav_is(ins, SBXC_NAVDATA_PRIVATE, "", "2613") && sbxc_get(ins->s)->navdata == NULL);
+    T_ASSERT(nav_is(adm, SBXC_NAVDATA_PRIVATE, "", "2613") && nav_is(old, SBXC_NAVDATA_PRIVATE, "", "2613"));
+    T_EQ_INT(cmd(w, ins, "list; who; files; add i l j 28l 8; un"), V2_SBX_R_OK); /* it is flown with */
+    run(w, 5000);
+
+    T_CASE("sweatbox navdata: what the licence forbids is not shared; other data may be");
+    T_EQ_INT(cmd(w, own, "share navdata XXDB"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_share_licensed), "XXDB", "Navigraph (X-Plane 12)")) != NULL);
+    for (k = 0; k < 6; k++) { /* X-Plane's, whatever it says; a provider's; one that nobody knows; none */
+        static const char *const from[] = {"X-Plane 12", "X-Plane 11", "Jeppesen (ARINC 424)", "arinc 424 of somebody", "made up", ""};
+        size_t nx;
+        char *x = nav_file("2613", "2026-12-24", "2027-01-20", from[k], 0, &nx);
+        T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB x", x, nx), V2_SBX_R_OK);
+        T_EQ_INT(cmd(w, own, "share navdata XXDB x"), V2_SBX_R_ERROR);
+        T_ASSERT(strstr(ans, from[k][0] != '\0' ? txt(T(server_sweatbox_file_share_licensed), "XXDB x", from[k])
+                                               : txt(T(server_sweatbox_file_share_unknown), "XXDB x")) != NULL);
+        free(x);
+    }
+    T_EQ_INT(cmd(w, own, "rm navdata XXDB x"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, own, "share airport XXDB"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(server_sweatbox_file_share_how)) != NULL);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_NAVDATA, "XXDB", q, nq), V2_SBX_R_OK); /* the same name: a file of its own */
+    T_ASSERT(sb_lib_find_of(w->v->sbx, "XXDB", CID_INS) != NULL && sb_lib_find_of(w->v->sbx, "XXDB", CID_INS2) != NULL);
+    run(w, 1000);
+    T_ASSERT(navfiles(own) == 1 && navfiles(ins) == 1 && navfiles(adm) == 2);
+    T_EQ_INT(cmd(w, ins, "share navdata XXDB"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_shared), "XXDB", "XXDB")) != NULL);
+    run(w, 1000);
+    T_ASSERT(navfiles(own) == 2 && navfiles(old) == 0);
+    f = listed(own, "XXDB", CID_INS2);
+    T_ASSERT(f != NULL && f->shared && !f->mine && strcmp(f->source, "ARINC 424") == 0);
+    f = listed(adm, "XXDB", CID_INS2);
+    T_ASSERT(f != NULL && f->shared && !f->closed);
+    T_EQ_INT(fetch(w, adm, "XXDB", &got, &m), V2_SBX_R_OK); /* the one it may have */
+    T_ASSERT(got != NULL && m == nq && memcmp(got, q, nq) == 0);
+    free(got);
+    T_EQ_INT(fetch(w, own, "XXDB", &got, &m), V2_SBX_R_OK); /* one's own comes first */
+    T_ASSERT(got != NULL && m == n && memcmp(got, p, n) == 0);
+    free(got);
+    T_EQ_INT(cmd(w, own, "unshare navdata XXDB"), V2_SBX_R_OK); /* one's own: nothing to do */
+    T_ASSERT(sb_lib_find_of(w->v->sbx, "XXDB", CID_INS2)->shared);
+
+    T_CASE("sweatbox navdata: shared, it goes to everybody in the session; not any more, and it stays in use");
+    T_EQ_INT(cmd(w, adm, "open shared; airport XXDB; allow XXDB_I1 SUP"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "2701") != NULL);
+    T_EQ_INT(cmd(w, old, "leave"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, own, "join shared"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, old, "join shared"), V2_SBX_R_OK);
+    run(w, 10000);
+    T_ASSERT(has_nav(adm, q, nq) && has_nav(own, q, nq));
+    T_ASSERT(nav_is(old, SBXC_NAVDATA_COMING, "XXDB", "2701") && old->navpieces == 0); /* it did not ask */
+    T_EQ_INT(cmd(w, own, "unshare navdata XXDB"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, adm, "unshare navdata XXDB"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_share_not), "XXDB_I2")) != NULL);
+    k = ins->navpieces;
+    T_EQ_INT(cmd(w, ins, "unshare navdata XXDB"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_unshared), "XXDB")) != NULL);
+    run(w, 5000);
+    T_ASSERT(nav_is(adm, SBXC_NAVDATA_PRIVATE, "", "2701") && nav_is(own, SBXC_NAVDATA_PRIVATE, "", "2701"));
+    T_ASSERT(sbxc_get(adm->s)->navdata == NULL && sbxc_get(own->s)->navdata == NULL);
+    T_ASSERT(navfiles(own) == 1 && listed(own, "XXDB", CID_INS) != NULL && navfiles(adm) == 2 && navfiles(ins) == 1);
+    T_ASSERT(listed(adm, "XXDB", CID_INS2) != NULL && listed(adm, "XXDB", CID_INS2)->closed);
+    T_ASSERT(w->v->sbx->ss != NULL && ins->navpieces == k);
+    T_EQ_INT(cmd(w, adm, "add i l j 28l 8; un"), V2_SBX_R_OK); /* and it is flown with */
+    T_EQ_INT(cmd(w, adm, "navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_private)) != NULL);
+
+    T_CASE("sweatbox navdata: its owner deletes it, an administrator only by the owner's number");
+    T_EQ_INT(cmd(w, adm, "rm navdata XXDB"), V2_SBX_R_ERROR);
+    T_ASSERT(sb_lib_find_of(w->v->sbx, "XXDB", CID_INS) != NULL && sb_lib_find_of(w->v->sbx, "XXDB", CID_INS2) != NULL);
+    T_EQ_INT(cmd(w, adm, line), V2_SBX_R_OK);
+    run(w, 1000);
+    T_ASSERT(sb_lib_find_of(w->v->sbx, "XXDB", CID_INS) == NULL && navfiles(own) == 0 && navfiles(adm) == 1 && navfiles(ins) == 1);
+
+    T_CASE("sweatbox navdata: no byte of it came to anybody else");
+    T_ASSERT(own->leaks > 0); /* the search finds it */
+    T_ASSERT(ins->leaks == 0 && adm->leaks == 0 && old->leaks == 0 && raw->leaks == 0 && stu->leaks == 0);
+    T_ASSERT(raw->navpieces == 0 && stu->navpieces == 0);
+    {
+        size_t i;
+        int found = 0;
+        tc_drain(&fs);
+        for (i = 0; !found && i + 16 <= fs.n; i++)
+            found = telling((const uint8_t *)fs.in + i) && in_file(p, n, (const uint8_t *)fs.in + i);
+        T_ASSERT(!found);
+    }
+    f_close(&fs);
+    secret(NULL, 0, NULL, 0);
+    free(p);
+    free(q);
+    w_free(w);
+}
+
+/* The navigation data of a session over its life: put away and back, saved and resumed, by its owner and by others. */
+static void test_navdata_life(void)
+{
+    sw *w = w_new(44);
+    ucl *own, *ins, *adm;
+    char *p, *q;
+    size_t n, nq;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0);
+    w_server(w);
+    p = nav_file("2613", "2026-12-24", "2027-01-20", "ARINC 424", 100, &n);
+    q = nav_file("2612", "2026-11-26", "2026-12-23", "ARINC 424", 100, &nq);
+    secret(p, n, q, nq);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    ins = nav_client(w, CID_INS2, "XXDB_I2", 8);
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB 2613", p, n), V2_SBX_R_OK);
+
+    T_CASE("sweatbox navdata: there again after a restart, also for the others in the session");
+    T_EQ_INT(cmd(w, own, "airport XXDB; allow XXDB_I2; add i l j 28l 8"), V2_SBX_R_OK);
+    restart(w);
+    T_ASSERT(sessions(w, 1));
+    own = nav_client(w, CID_INS, "XXDB_I3", 8);
+    ins = nav_client(w, CID_INS2, "XXDB_I4", 8);
+    run(w, 5000);
+    T_EQ_INT(cmd(w, own, "join XXDB"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_gone), "XXDB 2613")) == NULL);
+    run(w, 5000);
+    T_ASSERT(has_nav(own, p, n) && sbx_sim_nav(w->v->sbx->ss->sim) != NULL);
+    T_EQ_INT(cmd(w, own, "allow XXDB_I4; save exam"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "join XXDB"), V2_SBX_R_OK);
+    run(w, 1000);
+    T_ASSERT(nav_is(ins, SBXC_NAVDATA_PRIVATE, "", "2613"));
+
+    T_CASE("sweatbox navdata: a saved session of somebody else goes on without theirs, and says so");
+    T_EQ_INT(cmd(w, ins, "leave; resume exam"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_private_gone)) != NULL && strstr(ans, "2613") == NULL);
+    T_EQ_INT(sbxc_nav(ins->s), SBXC_NAVDATA_NONE);
+    T_EQ_INT((long long)sbxc_get(ins->s)->nac, 1);
+    T_EQ_INT(cmd(w, ins, "navdata"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_private_gone)) != NULL && strstr(ans, "2027-01-20") == NULL);
+    restart(w); /* and does not get it then */
+    T_ASSERT(sessions(w, 2));
+    ins = nav_client(w, CID_INS2, "XXDB_I5", 8);
+    own = nav_client(w, CID_INS, "XXDB_I6", 8);
+    run(w, 5000);
+    {
+        sb_sess *s;
+        int with = 0, without = 0;
+        for (s = w->v->sbx->ss; s != NULL; s = s->next) {
+            with += s->nav != NULL && s->owner_cid == CID_INS;
+            without += s->nav == NULL && s->nav_gone && s->owner_cid == CID_INS2;
+        }
+        T_ASSERT(with == 1 && without == 1);
+    }
+
+    T_CASE("sweatbox navdata: its owner resumes it with it; when it is shared, everybody");
+    T_EQ_INT(cmd(w, own, "resume exam"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_nav_used_until), "XXDB 2613", "2613", "2027-01-20")) != NULL);
+    run(w, 5000);
+    T_ASSERT(has_nav(own, p, n) && ins->leaks == 0);
+    T_EQ_INT(cmd(w, own, "share navdata XXDB 2613"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "resume exam"), V2_SBX_R_OK);
+    run(w, 5000);
+    T_ASSERT(has_nav(ins, p, n) && ins->leaks > 0);
+
+    T_CASE("sweatbox navdata: who may have more than one of a name; a scenario takes the newest too");
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_NAVDATA, "XXDB 2613", q, nq), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "share navdata XXDB 2613"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_file_share_name), "XXDB_I1")) != NULL);
+    T_EQ_INT(cmd(w, ins, "navdata XXDB 2613"), V2_SBX_R_OK);
+    run(w, 5000);
+    T_ASSERT(has_nav(ins, q, nq));
+    T_EQ_INT(cmd(w, ins, "navdata XXDB"), V2_SBX_R_OK); /* by the airport: the newest of all it may have */
+    run(w, 5000);
+    T_ASSERT(has_nav(ins, p, n));
+
+    T_CASE("sweatbox navdata: another server of the group shares it, and does not any more");
+    T_EQ_INT(cmd(w, own, "unshare navdata XXDB 2613"), V2_SBX_R_OK);
+    run(w, 5000);
+    T_ASSERT(nav_is(ins, SBXC_NAVDATA_PRIVATE, "", "2613") && listed(ins, "XXDB 2613", CID_INS) == NULL);
+    {
+        char key[64], row[400], *at;
+        const sb_file *f = sb_lib_find_of(w->v->sbx, "XXDB 2613", CID_INS);
+        T_ASSERT(f != NULL);
+        snprintf(key, sizeof key, "sweatbox.file.%04u", f != NULL ? (unsigned)f->slot : 0u);
+        T_EQ_INT(store_config_get(w->db, key, row, sizeof row), 0);
+        at = strstr(row, "\t0\tARINC 424");
+        T_ASSERT(at != NULL);
+        if (at != NULL) {
+            at[1] = '1';
+            T_EQ_INT(store_config_set(w->db, key, row), 0);
+            v2srv_config_changed(w->v, key);
+            run(w, 10000);
+            T_ASSERT(has_nav(ins, p, n) && listed(ins, "XXDB 2613", CID_INS) != NULL && listed(ins, "XXDB 2613", CID_INS2) != NULL);
+            at[1] = '0';
+            T_EQ_INT(store_config_set(w->db, key, row), 0);
+            v2srv_config_changed(w->v, key);
+            run(w, 10000);
+            T_ASSERT(nav_is(ins, SBXC_NAVDATA_PRIVATE, "", "2613") && sbxc_get(ins->s)->navdata == NULL);
+            T_ASSERT(listed(ins, "XXDB 2613", CID_INS) == NULL && listed(ins, "XXDB 2613", CID_INS2) != NULL && navfiles(own) == 1);
+        }
+    }
+
+    T_CASE("sweatbox navdata: shared, it is shared after a restart");
+    T_EQ_INT(cmd(w, own, "share navdata XXDB 2613"), V2_SBX_R_OK);
+    restart(w);
+    run(w, 5000);
+    T_ASSERT(sb_lib_find_of(w->v->sbx, "XXDB 2613", CID_INS) != NULL && sb_lib_find_of(w->v->sbx, "XXDB 2613", CID_INS)->shared);
+    T_ASSERT(sb_lib_find_of(w->v->sbx, "XXDB 2613", CID_INS2) != NULL && !sb_lib_find_of(w->v->sbx, "XXDB 2613", CID_INS2)->shared);
+    run(w, 5000);
+    T_ASSERT(own->online && listed(ins, "XXDB 2613", CID_INS) != NULL);
+
+    T_CASE("sweatbox navdata: gone while the server was away");
+    T_EQ_INT(cmd(w, own, "rm navdata XXDB 2613"), V2_SBX_R_OK);
+    restart(w);
+    T_ASSERT(w->v->sbx != NULL);
+    run(w, 5000);
+    adm = nav_client(w, CID_ADMIN, "ADM", 12);
+    {
+        sb_sess *s;
+        for (s = w->v->sbx->ss; s != NULL; s = s->next)
+            T_ASSERT(s->nav == NULL && s->nav_gone);
+    }
+    T_ASSERT(navfiles(adm) == 1);
+    secret(NULL, 0, NULL, 0);
+    free(p);
+    free(q);
+    w_free(w);
+}
+
+/* The flight plans of aircraft in the windows of all who are in the session. Only with the commands that give plans: a tree
+ * without them has nothing to test here. */
+static void test_navdata_plans(void)
+{
+    sw *w;
+    ucl *own, *ins;
+    char *p, line[64], cs[16];
+    size_t n, k, sent;
+    uint64_t id;
+    uint32_t no;
+    const v2_sbx_fms *f, *g;
+    const v2_sbx_fms_line *l;
+    const v2_sbx_aircraft *a;
+    if (sbx_cmd_find("rte", 3) == NULL || sbx_cmd_find("procs", 5) == NULL)
+        return;
+    w = w_new(45);
+    w->cfg.sweatbox = V2SRV_SBX_ON;
+    w_server(w);
+    p = nav_file("2613", "2026-12-24", "2027-01-20", "ARINC 424", 100, &n);
+    secret(p, n, NULL, 0);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    ins = nav_client(w, CID_INS2, "XXDB_I2", 8);
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB 2613", p, n), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, own, "airport XXDB; allow XXDB_I2; add i l j -90 60 11000"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "join XXDB"), V2_SBX_R_OK);
+    a = ac_at(own, 0);
+    T_ASSERT(a != NULL);
+    if (a == NULL) {
+        w_free(w);
+        return;
+    }
+    id = a->session;
+    snprintf(cs, sizeof cs, "%s", a->callsign);
+    T_CASE("sweatbox navdata: an aircraft's flight plan and its line, for everybody in the session");
+    T_ASSERT(a->fms == 0 && sbxc_fms(own->s, id) == NULL);
+    snprintf(line, sizeof line, "%s, star lumi2r.lumix 28l; un", cs);
+    T_EQ_INT(cmd(w, own, line), V2_SBX_R_OK);
+    run(w, 3000);
+    a = sbxc_aircraft(own->s, id);
+    f = sbxc_fms(own->s, id);
+    g = sbxc_fms(ins->s, id);
+    l = sbxc_fms_line(ins->s, id);
+    T_ASSERT(a != NULL && a->fms != 0 && a->fms_leg >= 0 && a->next[0] != '\0' && a->next_nm10 > 0);
+    T_ASSERT(f != NULL && g != NULL && f->nleg > 1 && memcmp(f, g, sizeof *f) == 0);
+    T_ASSERT(l != NULL && l->npoint >= 2 && l->fms == a->fms);
+    if (f != NULL) {
+        T_EQ_STR(f->star, "LUMI2R");
+        T_EQ_STR(f->arr, "XXDB");
+        for (k = 0; k < f->nleg && strcmp(f->leg[k].name, "DB502") != 0; k++) {
+        }
+        T_ASSERT(k < f->nleg && f->leg[k].alt == SBX_ALT_ABOVE && f->leg[k].alt1 == 7000);
+    }
+    T_EQ_INT(sbxc_nav(ins->s), SBXC_NAVDATA_PRIVATE);
+
+    T_CASE("sweatbox navdata: a plan comes once, and again when it is another one");
+    no = a != NULL ? a->fms : 0;
+    sent = w->v->sbx->ss != NULL ? w->v->sbx->ss->pl[0]->fms_ms : 0;
+    run(w, 20000);
+    T_ASSERT(sbxc_aircraft(own->s, id) != NULL && sbxc_aircraft(own->s, id)->fms == no && w->v->sbx->ss->pl[0]->fms_ms >= sent);
+    snprintf(line, sizeof line, "%s, dct tevka", cs);
+    T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
+    run(w, 3000);
+    a = sbxc_aircraft(own->s, id);
+    T_ASSERT(a != NULL && a->fms != 0 && a->fms != no && strcmp(a->next, "TEVKA") == 0 && sbxc_fms(own->s, id) != NULL);
+    snprintf(line, sizeof line, "%s, fh 090", cs); /* off its plan, which it keeps */
+    T_EQ_INT(cmd(w, ins, line), V2_SBX_R_OK);
+    run(w, 3000);
+    a = sbxc_aircraft(own->s, id);
+    T_ASSERT(a != NULL && a->fms_leg == -1);
+
+    T_CASE("sweatbox navdata: lists of what is in private data are for its owner");
+    T_EQ_INT(cmd(w, own, "procs star"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "BANO2K") != NULL);
+    T_EQ_INT(cmd(w, own, "chart lumi2r"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "procs star"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(sweatbox_navcmd_private)) != NULL && strstr(ans, "BANO2K") == NULL);
+    T_EQ_INT(cmd(w, ins, "procedures"), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, ins, "chart lumi2r"), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, own, "in 5 procs star"), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, own, "at 5000 in 5 procs star"), V2_SBX_R_ERROR);
+    run(w, 6000);
+    T_ASSERT(!heard(ins, V2_SBX_R_NOTICE, "BANO2K") && !heard(ins, V2_SBX_R_REPORT, "BANO2K"));
+    T_ASSERT(ins->leaks == 0 && ins->navpieces == 0); /* the plan of one aircraft is not the file */
+
+    T_CASE("sweatbox navdata: so are single points, but for those in the plan of an aircraft");
+    T_EQ_INT(cmd(w, ins, "fix brv"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(sweatbox_navcmd_private)) != NULL);
+    T_EQ_INT(cmd(w, ins, "fix nowhere"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, T(sweatbox_navcmd_private)) != NULL);
+    T_EQ_INT(cmd(w, ins, "fix tevka; fix xxdb"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, own, "fix brv"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox navdata: what the owner asks for on the frequency is answered to them alone");
+    c_atc(own, NAV_WORLD_LAT, NAV_WORLD_LON, 0, 136975);
+    c_atc(ins, NAV_WORLD_LAT, NAV_WORLD_LON, 0, 136975);
+    run(w, 500);
+    own->texts[0] = ins->texts[0] = '\0';
+    snprintf(line, sizeof line, "%s, procs star", cs);
+    c_say(own, 0, 136975, line);
+    run(w, 2000);
+    snprintf(line, sizeof line, "%s, fix brv", cs);
+    c_say(own, 0, 136975, line);
+    run(w, 2000);
+    T_ASSERT(strstr(own->texts, "SWEATBOX>") != NULL && strstr(own->texts, "BANO2K") != NULL && strstr(own->texts, "BRAVEN") != NULL);
+    T_ASSERT(strstr(ins->texts, "fix brv") != NULL && strstr(ins->texts, "BANO2K") == NULL && strstr(ins->texts, "BRAVEN") == NULL);
+    snprintf(line, sizeof line, "%s, fix brv", cs);
+    c_say(ins, 0, 136975, line);
+    run(w, 2000);
+    T_ASSERT(strstr(ins->texts, "BRAVEN") == NULL);
+    T_EQ_INT(cmd(w, own, "share navdata XXDB 2613"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "procs star"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox navdata: plans go on when the session has other data, and after a restart");
+    snprintf(line, sizeof line, "%s, rejoin; navdata off", cs);
+    T_EQ_INT(cmd(w, own, line), V2_SBX_R_OK);
+    run(w, 2000);
+    T_ASSERT(sbxc_nav(own->s) == SBXC_NAVDATA_NONE && sbxc_fms(own->s, id) != NULL);
+    restart(w);
+    T_ASSERT(sessions(w, 1));
+    own = nav_client(w, CID_INS, "XXDB_I3", 8);
+    run(w, 3000);
+    a = ac_at(own, 0);
+    T_ASSERT(a != NULL && a->fms != 0 && sbxc_fms(own->s, a->session) != NULL && sbxc_fms_line(own->s, a->session) != NULL);
+    secret(NULL, 0, NULL, 0);
+    free(p);
+    w_free(w);
+}
+
+static int fetch_saved(sw *w, ucl *t, const char *name, char **p, size_t *n)
+{
+    uint32_t id = sbxc_download(t->s, t->c, V2_SBX_F_SAVED, name, w_ms(w));
+    int rc = answer(w, t, id, 60000);
+    *p = NULL;
+    *n = 0;
+    (void)sbxc_take(t->s, id, p, n);
+    return rc;
+}
+
+/* 1: this client gets the saved session; 0: it is refused, and why is said. */
+static int may_fetch(sw *w, ucl *t, const char *name)
+{
+    char *p;
+    size_t n;
+    int rc = fetch_saved(w, t, name, &p, &n), got = p != NULL && n > 0;
+    free(p);
+    T_ASSERT(got == (rc == V2_SBX_R_OK));
+    T_ASSERT(got || strstr(ans, txt(T(server_sweatbox_file_saved_private), name)) != NULL);
+    return got;
+}
+
+static int plans_of(sw *w, const char *name)
+{
+    const sb_file *f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, name, 0);
+    T_ASSERT(f != NULL);
+    return f != NULL ? f->plans_cid : 0;
+}
+
+/* The row about the first file of navigation data that is there or being written; "" when there is none. */
+static void nav_row(sw *w, char *row, size_t cap)
+{
+    unsigned i;
+    row[0] = '\0';
+    for (i = SB_SLOTS; i < SB_SLOTS + SB_NAV_SLOTS && row[0] == '\0'; i++) {
+        char key[64];
+        snprintf(key, sizeof key, "sweatbox.file.%04u", i);
+        if (store_config_get(w->db, key, row, cap) != 0)
+            row[0] = '\0';
+    }
+}
+
+static int rows_of(sw *w, const char *prefix)
+{
+    int n = 0;
+    T_EQ_INT(store_config_prefix(w->db, prefix, count_rows, &n), 0);
+    return n;
+}
+
+/* A server of the last release looks at 1000 places of the library, takes a row that it cannot read for an empty place, and does
+ * not know the mark of a saved session with private data in it. */
+static void test_navdata_older(void)
+{
+    sw *w = w_new(47);
+    ucl *own, *ins, *adm;
+    char *p, key[64], row[400], *at;
+    size_t n, i;
+    const sb_file *f;
+    int k, twins = 0;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0);
+    w_server(w);
+    p = nav_file("2613", "2026-12-24", "2027-01-20", "ARINC 424", 0, &n);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    ins = nav_client(w, CID_INS2, "XXDB_I2", 8);
+    adm = nav_client(w, CID_ADMIN, "ADM", 12);
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB 2613", p, n), V2_SBX_R_OK);
+    T_CASE("sweatbox navdata: a saved session with private data in it is where a server of the last release does not look");
+    T_EQ_INT(cmd(w, own, "airport XXDB; add i l j -90 60 11000; save exam"), V2_SBX_R_OK);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "exam", 0);
+    T_ASSERT(f != NULL && f->plans_cid == CID_INS && f->slot >= SB_SLOTS + SB_NAV_SLOTS && f->slot < SB_ALL_SLOTS);
+    for (i = 0, k = 0; i < SB_SLOTS; i++) {
+        snprintf(key, sizeof key, "sweatbox.file.%04u", (unsigned)i);
+        if (store_config_get(w->db, key, row, sizeof row) == 0 && row[0] != '\0')
+            k += strncmp(row, "1\t3\t", 4) == 0;
+    }
+    T_EQ_INT(k, 0);
+    T_EQ_INT(cmd(w, own, "share navdata xxdb 2613; save exam"), V2_SBX_R_OK); /* now it has nothing private: it moves */
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "exam", 0);
+    T_ASSERT(f != NULL && f->plans_cid == 0 && f->slot < SB_SLOTS);
+    T_EQ_INT(rows_of(w, "sweatbox.data.12") + rows_of(w, "sweatbox.data.13"), 0);
+    T_EQ_INT(cmd(w, own, "unshare navdata xxdb 2613; save exam"), V2_SBX_R_OK); /* and back */
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "exam", 0);
+    T_ASSERT(f != NULL && f->plans_cid == CID_INS && f->slot >= SB_SLOTS + SB_NAV_SLOTS);
+
+    T_CASE("sweatbox navdata: another account saves by that name on such a server: neither file is lost");
+    T_EQ_INT(cmd(w, ins, "open own; airport XXDB; navdata off; save mine"), V2_SBX_R_OK);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "mine", 0);
+    T_ASSERT(f != NULL && f->plans_cid == 0 && f->slot < SB_SLOTS);
+    snprintf(key, sizeof key, "sweatbox.file.%04u", f != NULL ? (unsigned)f->slot : 0u);
+    T_EQ_INT(store_config_get(w->db, key, row, sizeof row), 0);
+    at = strstr(row, "\tmine\t");
+    T_ASSERT(at != NULL);
+    if (at != NULL)
+        memcpy(at, "\texam\t", 6);
+    T_EQ_INT(store_config_set(w->db, key, row), 0);
+    v2srv_config_changed(w->v, key);
+    run(w, 5000);
+    for (i = 0; i < SB_ALL_SLOTS; i++)
+        twins += w->v->sbx->files[i].used == 1 && w->v->sbx->files[i].kind == V2_SBX_F_SAVED && strcmp(w->v->sbx->files[i].name, "exam") == 0;
+    T_EQ_INT(twins, 2);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "exam", CID_INS); /* each has their own */
+    T_ASSERT(f != NULL && f->cid == CID_INS && f->plans_cid == CID_INS);
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "exam", CID_INS2);
+    T_ASSERT(f != NULL && f->cid == CID_INS2 && f->plans_cid == 0);
+    T_ASSERT(may_fetch(w, own, "exam") && may_fetch(w, ins, "exam"));
+    T_EQ_INT(cmd(w, own, "save exam"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, txt(T(server_sweatbox_upload_name_taken), "XXDB_I2")) != NULL);
+    T_EQ_INT(cmd(w, ins, "rm saved exam"), V2_SBX_R_OK);
+    T_ASSERT(plans_of(w, "exam") == CID_INS && may_fetch(w, own, "exam") && !may_fetch(w, ins, "exam") && !may_fetch(w, adm, "exam"));
+    run(w, 1000);
+    for (i = 0, k = 0; i < sbxc_get(ins->s)->nfiles; i++)
+        k += sbxc_get(ins->s)->files[i].kind == V2_SBX_F_SAVED && strcmp(sbxc_get(ins->s)->files[i].name, "exam") == 0;
+    T_EQ_INT(k, 1); /* and its window shows the other one now */
+    free(p);
+    w_free(w);
+}
+
+/* A stop, or worse, while a large file is on its way into the store. */
+static void test_navdata_stop(void)
+{
+    sw *w = w_new(48);
+    ucl *own;
+    char *p, row[400], key[64];
+    unsigned slot[2];
+    size_t n;
+    uint32_t id;
+    int i, k;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0);
+    w_server(w);
+    p = nav_file("2613", "2026-12-24", "2027-01-20", "made up", 190000, &n);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(cmd(w, own, "airport XXDB; add i l j -90 60 11000; add i l j -90 50 9000"), V2_SBX_R_OK);
+    T_CASE("sweatbox navdata: a stop during an upload: the sessions are safe, and no half file stays");
+    T_ASSERT(w->v->jobs == 0);
+    gate_on(w->db, "sweatbox.data.1", 100);
+    id = sbxc_upload(own->s, own->c, V2_SBX_F_NAVDATA, "large", p, n, w_ms(w));
+    T_ASSERT(id != 0);
+    for (k = 0; k < 600000 && !gate_held(); k += 50)
+        run(w, 50);
+    T_ASSERT(gate_held()); /* a hundred rows of it are there, and the worker is at it */
+    nav_row(w, row, sizeof row);
+    T_EQ_STR(row, "0\t00001");
+    T_EQ_INT(rows_of(w, "sweatbox.data.1"), 100);
+    T_EQ_INT(rows_of(w, "sweatbox.run."), 0);
+    v2srv_drain(w->v, TR(server_notice_shutting_down));
+    gate_open();
+    run(w, 200);
+    T_ASSERT(rows_of(w, "sweatbox.run.") > 0); /* the session is safe */
+    w_stop(w);
+    T_EQ_INT(gate_off(w->db), 100); /* and not one row more was written of the file */
+    nav_row(w, row, sizeof row);
+    T_EQ_STR(row, "0\t00001");
+    w_server(w);
+    T_ASSERT(sessions(w, 1) && w->v->sbx->ss != NULL && sbx_sim_count(w->v->sbx->ss->sim) == 2);
+    own = nav_client(w, CID_INS, "XXDB_I2", 8);
+    run(w, 3000);
+    nav_row(w, row, sizeof row);
+    T_ASSERT(row[0] == '\0' && sb_lib_find_of(w->v->sbx, "large", CID_INS) == NULL);
+    T_EQ_INT(rows_of(w, "sweatbox.data.1"), 0);
+    run(w, 200000);
+    T_EQ_INT(answer(w, own, sbxc_upload(own->s, own->c, V2_SBX_F_NAVDATA, "large", p, n, w_ms(w)), 600000), V2_SBX_R_OK);
+    T_ASSERT(rows_of(w, "sweatbox.data.1") > 400);
+    T_EQ_INT(cmd(w, own, "rm navdata large"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox: what a breakdown left of a file is cleaned up by the server that wrote it");
+    for (i = 0, k = 0; k < 2; i++) /* the airport has one of them */
+        if (w->v->sbx->files[i].used == 0)
+            slot[k++] = (unsigned)i;
+    w_stop(w);
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < 40; i++) {
+            snprintf(key, sizeof key, "sweatbox.data.%04u.%04d", slot[k], i);
+            T_EQ_INT(store_config_set(w->db, key, "half a file"), 0);
+        }
+        snprintf(key, sizeof key, "sweatbox.file.%04u", slot[k]);
+        T_EQ_INT(store_config_set(w->db, key, k == 0 ? "0\t00001" : "0\t00002"), 0); /* another server's: it may be at it */
+    }
+    w_server(w);
+    run(w, 3000);
+    for (k = 0; k < 2; k++) {
+        snprintf(key, sizeof key, "sweatbox.file.%04u", slot[k]);
+        T_EQ_INT(store_config_get(w->db, key, row, sizeof row), 0);
+        T_EQ_STR(row, k == 0 ? "" : "0\t00002");
+        snprintf(key, sizeof key, "sweatbox.data.%04u.", slot[k]);
+        T_EQ_INT(rows_of(w, key), k == 0 ? 0 : 40);
+        T_ASSERT(w->v->sbx->files[slot[k]].used == 0);
+    }
+    free(p);
+    w_free(w);
+}
+
+/* Saved sessions with the points of private navigation data in their aircraft's plans: who may have the bytes. */
+static void test_navdata_saved(void)
+{
+    sw *w = w_new(46);
+    ucl *own, *ins, *adm;
+    char *p, *q, *saved, *live, key[64], row[400], line[96];
+    size_t n, nq, ns, nl;
+    int leaks_ins, leaks_adm, plans = sbx_cmd_find("star", 4) != NULL;
+    const v2_sbx_aircraft *a;
+    const sb_file *f;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0);
+    w_server(w);
+    p = nav_file("2613", "2026-12-24", "2027-01-20", "ARINC 424", 100, &n);
+    q = nav_file("2612", "2026-11-26", "2026-12-23", "ARINC 424", 0, &nq);
+    secret(p, n, q, nq);
+    own = nav_client(w, CID_INS, "XXDB_I1", 8);
+    ins = nav_client(w, CID_INS2, "XXDB_I2", 8);
+    adm = nav_client(w, CID_ADMIN, "ADM", 12);
+    nav_airport(w, own, "XXDB");
+    T_EQ_INT(put_file(w, own, V2_SBX_F_NAVDATA, "XXDB 2613", p, n), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, own, "airport XXDB; add i l j -90 60 11000"), V2_SBX_R_OK);
+    if (plans && (a = ac_at(own, 0)) != NULL) {
+        snprintf(line, sizeof line, "%s, star lumi2r.lumix 28l", a->callsign);
+        T_EQ_INT(cmd(w, own, line), V2_SBX_R_OK);
+    }
+    T_EQ_INT(cmd(w, own, "save exam"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox navdata: a saved session with private data: its bytes are for the data's owner");
+    T_EQ_INT(plans_of(w, "exam"), CID_INS);
+    T_EQ_INT(fetch_saved(w, own, "exam", &saved, &ns), V2_SBX_R_OK);
+    T_ASSERT(saved != NULL && ns > 0 && (!plans || strstr(saved, "DB502") != NULL));
+    live = NULL;
+    nl = sbxc_get(own->s)->airport_len;
+    if (sbxc_get(own->s)->airport != NULL && (live = malloc(nl)) != NULL)
+        memcpy(live, sbxc_get(own->s)->airport, nl);
+    T_ASSERT(live != NULL && saved != NULL && ins->leaks == 0 && adm->leaks == 0);
+    if (saved != NULL)
+        secret(saved, ns, live != NULL ? live : "", live != NULL ? nl : 0); /* now its bytes, but for the airport's */
+    leaks_ins = ins->leaks;
+    leaks_adm = adm->leaks;
+    own->leaks = 0;
+    T_ASSERT(!may_fetch(w, ins, "exam") && !may_fetch(w, adm, "exam") && may_fetch(w, own, "exam"));
+    T_EQ_INT(cmd(w, ins, "files saved"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "exam") != NULL); /* it is there for everybody */
+    T_ASSERT(own->leaks > 0 && ins->leaks == leaks_ins && adm->leaks == leaks_adm);
+
+    T_CASE("sweatbox navdata: somebody else goes on with it; what they save of it is not for them either");
+    T_EQ_INT(cmd(w, ins, "resume exam"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, T(server_sweatbox_nav_private_gone)) != NULL);
+    run(w, 3000);
+    a = ac_at(ins, 0);
+    T_ASSERT(sbxc_nav(ins->s) == SBXC_NAVDATA_NONE && a != NULL && (!plans || (a->fms != 0 && sbxc_fms(ins->s, a->session) != NULL)));
+    T_EQ_INT(cmd(w, ins, "save copy"), V2_SBX_R_OK);
+    T_EQ_INT(plans_of(w, "copy"), CID_INS);
+    T_ASSERT(!may_fetch(w, ins, "copy") && !may_fetch(w, adm, "copy") && may_fetch(w, own, "copy"));
+    T_EQ_INT(cmd(w, ins, "navdata off; save copy"), V2_SBX_R_OK);
+    T_EQ_INT(plans_of(w, "copy"), CID_INS);
+    T_ASSERT(ins->leaks == leaks_ins && adm->leaks == leaks_adm);
+    secret(NULL, 0, NULL, 0);
+
+    T_CASE("sweatbox navdata: data of two accounts: nobody gets the bytes, and who saved it or an administrator deletes it");
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_NAVDATA, "XXDB 2612", q, nq), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "navdata XXDB 2612; save both"), V2_SBX_R_OK);
+    T_EQ_INT(plans_of(w, "both"), SB_SEVERAL);
+    T_ASSERT(!may_fetch(w, ins, "both") && !may_fetch(w, own, "both") && !may_fetch(w, adm, "both"));
+    T_EQ_INT(cmd(w, own, "rm saved both"), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, adm, "rm saved both; rm saved copy"), V2_SBX_R_OK);
+    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "both", 0) == NULL);
+    T_EQ_INT(cmd(w, ins, "close"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox navdata: shared when it is saved, everybody gets it, also when it is not shared any more");
+    T_EQ_INT(cmd(w, own, "share navdata XXDB 2613; save open; unshare navdata XXDB 2613; save shut"), V2_SBX_R_OK);
+    T_ASSERT(plans_of(w, "open") == 0 && plans_of(w, "shut") == CID_INS && plans_of(w, "exam") == CID_INS);
+    T_ASSERT(may_fetch(w, ins, "open") && may_fetch(w, adm, "open") && !may_fetch(w, ins, "shut"));
+
+    T_CASE("sweatbox navdata: a session that did fly by it, also over a restart");
+    T_EQ_INT(cmd(w, own, "navdata off; save after"), V2_SBX_R_OK);
+    T_EQ_INT(plans_of(w, "after"), CID_INS);
+    T_EQ_INT(cmd(w, own, "allow XXDB_I2; open second; airport XXDB; add i l j 28l 8"), V2_SBX_R_OK);
+    restart(w);
+    T_ASSERT(sessions(w, 2));
+    own = nav_client(w, CID_INS, "XXDB_I3", 8);
+    ins = nav_client(w, CID_INS2, "XXDB_I4", 8);
+    adm = nav_client(w, CID_ADMIN, "ADM2", 12);
+    run(w, 5000);
+    T_ASSERT(plans_of(w, "exam") == CID_INS && plans_of(w, "open") == 0);
+    T_EQ_INT((long long)w->v->sbx->ss->nallowed, 1);
+    T_EQ_INT(cmd(w, own, "join XXDB; save later"), V2_SBX_R_OK);
+    T_EQ_INT(plans_of(w, "later"), CID_INS); /* it had none any more */
+    T_EQ_INT(cmd(w, own, "join second; save with; share navdata XXDB 2613; save with it"), V2_SBX_R_OK);
+    T_ASSERT(plans_of(w, "with") == CID_INS && plans_of(w, "with it") == 0); /* it is as before the restart */
+    T_EQ_INT(cmd(w, own, "join XXDB; delall; airport XXDB; save new"), V2_SBX_R_OK);
+    T_EQ_INT(plans_of(w, "new"), 0); /* nothing is left of before */
+
+    T_CASE("sweatbox navdata: the data was deleted while the server was away");
+    T_EQ_INT(cmd(w, own, "unshare navdata XXDB 2613; rm navdata XXDB 2613"), V2_SBX_R_OK);
+    restart(w);
+    T_ASSERT(sessions(w, 2));
+    own = nav_client(w, CID_INS, "XXDB_I5", 8);
+    run(w, 3000);
+    T_EQ_INT(cmd(w, own, "join second; save without"), V2_SBX_R_OK);
+    T_EQ_INT(plans_of(w, "without"), CID_INS);
+
+    T_CASE("sweatbox navdata: a saved session from before there was a mark is for everybody, as it was");
+    f = sb_lib_find(w->v->sbx, V2_SBX_F_SAVED, "exam", 0);
+    snprintf(key, sizeof key, "sweatbox.file.%04u", f != NULL ? (unsigned)f->slot : 0u);
+    T_EQ_INT(store_config_get(w->db, key, row, sizeof row), 0);
+    snprintf(line, sizeof line, "\t%d", CID_INS);
+    T_ASSERT(strlen(row) > strlen(line) && strcmp(row + strlen(row) - strlen(line), line) == 0);
+    row[strlen(row) - strlen(line)] = '\0';
+    T_EQ_INT(store_config_set(w->db, key, row), 0);
+    v2srv_config_changed(w->v, key);
+    run(w, 5000);
+    ins = nav_client(w, CID_INS2, "XXDB_I6", 8);
+    T_EQ_INT(plans_of(w, "exam"), 0);
+    T_ASSERT(may_fetch(w, ins, "exam") && !may_fetch(w, ins, "shut"));
+    free(saved);
+    free(live);
+    free(p);
+    free(q);
+    w_free(w);
+}
+
+void suite_sbx_navserver(void)
+{
+    test_navdata_saved();
+    test_navdata_older();
+    test_navdata_stop();
+    test_navdata_plans();
+    test_navdata();
+    test_navdata_large();
+    test_navdata_private();
+    test_navdata_life();
 }
 
 void suite_sbx_server(void)

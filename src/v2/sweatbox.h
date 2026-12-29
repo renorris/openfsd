@@ -20,17 +20,22 @@
 
 #include "core/buf.h"
 #include "core/slice.h"
+#include "v2/motion.h"
 
 #define V2_SBX_BODY_MAX 7168u    /* of one SWEATBOX_STATE, and the data of one SWEATBOX_FILE */
 #define V2_SBX_LINE_MAX 1024u    /* a command or reply line */
 #define V2_SBX_FILENAME_MAX 48u  /* letters, digits, space and . _ - ( ), not first or last a space or '.' */
 #define V2_SBX_FILE_MAX (1024u * 1024u)
+#define V2_SBX_NAVDATA_MAX (4u * 1024u * 1024u) /* of a file with navigation data */
 
-/* SWEATBOX_FILE.kind, v2_sbx_file.kind */
-enum { V2_SBX_F_AIRPORT = 1, V2_SBX_F_SCENARIO = 2, V2_SBX_F_SAVED = 3 };
+/* SWEATBOX_FILE.kind, v2_sbx_file.kind. A server that does not know navigation data says 0 in v2_sbx_server.max_navdata;
+ * a client that does says so with the command "watch navdata". */
+enum { V2_SBX_F_AIRPORT = 1, V2_SBX_F_SCENARIO = 2, V2_SBX_F_SAVED = 3, V2_SBX_F_NAVDATA = 4 };
+uint32_t v2_sbx_file_max(int kind); /* bytes a file of this kind may have; 0: there is no such kind */
 /* SWEATBOX_FILE.op */
 enum { V2_SBX_OP_PUT = 1 /* C>S: store it */, V2_SBX_OP_GET = 2 /* C>S: send it (no data) */,
-       V2_SBX_OP_DATA = 3 /* S>C: here it is */, V2_SBX_OP_LIVE = 4 /* S>C: the airport of the session joined */ };
+       V2_SBX_OP_DATA = 3 /* S>C: here it is */,
+       V2_SBX_OP_LIVE = 4 /* S>C: the airport, or the navigation data, of the session joined */ };
 /* SWEATBOX_REPLY.kind */
 enum { V2_SBX_R_LINE = 1 /* more follows */, V2_SBX_R_OK = 2 /* done; the last line, may be empty */,
        V2_SBX_R_ERROR = 3 /* refused, why */, V2_SBX_R_REPORT = 4 /* id 0: a pilot's report */,
@@ -38,7 +43,7 @@ enum { V2_SBX_R_LINE = 1 /* more follows */, V2_SBX_R_OK = 2 /* done; the last l
 
 enum { V2_SBX_K_SERVER = 1, V2_SBX_K_SESSION = 2, V2_SBX_K_CURRENT = 3, V2_SBX_K_SESSION_GONE = 4,
        V2_SBX_K_AIRCRAFT = 5, V2_SBX_K_GONE = 6, V2_SBX_K_FILE = 7, V2_SBX_K_FILE_GONE = 8, V2_SBX_K_RESET = 9,
-       V2_SBX_K_ROUTE = 10 };
+       V2_SBX_K_ROUTE = 10, V2_SBX_K_FMS = 11, V2_SBX_K_FMS_LINE = 12 };
 
 typedef struct {                 /* SERVER: what this operator may do here */
     uint8_t enabled;             /* the sweatbox is on */
@@ -46,6 +51,7 @@ typedef struct {                 /* SERVER: what this operator may do here */
     uint8_t may_operate, may_admin;
     uint8_t min_rating;          /* to operate */
     uint32_t max_sessions, max_aircraft;
+    uint32_t max_navdata;        /* bytes a file with navigation data may have; 0: this server knows none */
 } v2_sbx_server;
 
 typedef struct {                 /* SESSION: one of those running */
@@ -62,6 +68,11 @@ typedef struct {                 /* SESSION: one of those running */
     uint32_t freq_khz;           /* the command frequency */
     uint32_t rewind_s;           /* how far back it can go */
     char operators[160];         /* callsigns, blank between */
+    uint32_t taxi_kt;            /* taxispeed, 0: each type its own */
+    char navdata[V2_SBX_FILENAME_MAX + 1]; /* its navigation data in the library, "" none */
+    char nav_cycle[8];           /* "2601", "" not known */
+    char nav_to[12];             /* the last day of that, "2026-02-18", "" not known */
+    uint8_t nav_private;         /* 1: that file is another account's and not shared, so this client does not get it */
 } v2_sbx_session;
 
 typedef struct {                 /* AIRCRAFT of the session joined */
@@ -88,7 +99,34 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     uint32_t way;                /* the ROUTE it taxies along: its number, 0 none */
     uint32_t way_ft;             /* so far along it */
     uint32_t way_held;           /* bit by bit the holds of the ROUTE that still hold it */
+    /* flying by a plan; without one (fms 0) the rest of them says nothing */
+    uint32_t fms;                /* the FMS it has: its number, 0 none */
+    int32_t fms_leg;             /* the leg it flies, 0..; -1: not along the plan now */
+    uint8_t lnav, vnav;          /* LNAV_*, VNAV_* (sweatbox/fms.h) */
+    char next[12];               /* the fix it flies to, "" */
+    int32_t next_nm10, next_s;   /* tenths of a mile, and seconds to go; -1 not known */
+    char approach[8];            /* in its plan, "" */
+    uint8_t app_cleared;         /* cleared for it: 1, for the localizer only: 2 */
+    uint8_t missed;              /* 1: it flies the missed approach of its plan */
+    /* its motion as in a FULL state (v2/motion.h, and its units): v2_sbx_motion makes one of it, with lat_e7 and lon_e7 */
+    uint8_t motion;              /* 1: it is there; 0: an older server, the rest of them says nothing */
+    uint8_t mflags;              /* V2_MF_* */
+    uint32_t t0;                 /* network time it was there */
+    int32_t alt_cm;
+    uint32_t hdg16;              /* true */
+    int32_t pitch16, bank16;
+    int32_t vn, ve, vu;
+    int32_t yaw_rate, roll_rate, pitch_rate;
+    int32_t acc_along, acc_vert;
+    /* where it was told to leave the runway after the landing, until it has left it ("" and 0 from an older server too): */
+    char exit[16];               /* along that taxiway */
+    int32_t exit_side;           /* to that side: -1 left, 1 right */
 } v2_sbx_aircraft;
+
+/* The motion of an aircraft into its record, whose lat_e7 and lon_e7 the caller sets, and out of it again: 1, or 0 when it has
+ * none (an older server). What came over the network is put within the model's limits. */
+void v2_sbx_motion_put(v2_sbx_aircraft *a, const v2_motion *m);
+int v2_sbx_motion(const v2_sbx_aircraft *a, v2_motion *m);
 
 #define V2_SBX_ROUTE_POINTS 240u
 #define V2_SBX_ROUTE_HOLDS 11u
@@ -110,6 +148,41 @@ typedef struct {                 /* ROUTE: the way an aircraft taxies along */
     v2_sbx_hold hold[V2_SBX_ROUTE_HOLDS];
 } v2_sbx_route;
 
+#define V2_SBX_FMS_LEGS 120u
+#define V2_SBX_FMS_POINTS 400u
+typedef struct {
+    char name[12];               /* "NEVRI", "(3000)" where it ends at an altitude, "28L" */
+    char via[8];                 /* the procedure or airway, "" direct */
+    uint8_t sec;                 /* 0 en route, 1 SID, 2 STAR, 3 approach, 4 missed approach */
+    uint32_t flags;              /* V2_SBX_L_* */
+    v2_sbx_point pos;            /* where it ends; on the wire in 1e-5 degrees, from the leg before */
+    uint8_t alt;                 /* SBX_ALT_* (sweatbox/navdata.h) */
+    int32_t alt1, alt2;
+    uint8_t spd;                 /* SBX_SPD_* */
+    uint32_t kt;
+    int32_t crs;                 /* magnetic, -1 none */
+    uint32_t nm10;               /* its length, tenths of a mile */
+    uint8_t turn;                /* 'L', 'R': of a hold, or the turn onto the leg when that is published; else 0 */
+} v2_sbx_leg;
+/* v2_sbx_leg.flags, the same as SBX_FL_* (sweatbox/sim.h) */
+enum { V2_SBX_L_DONE = 1, V2_SBX_L_ACTIVE = 2, V2_SBX_L_OVERFLY = 4, V2_SBX_L_HOLD = 8, V2_SBX_L_GAP = 16,
+       V2_SBX_L_TOLD = 32, V2_SBX_L_IAF = 64, V2_SBX_L_FAF = 128, V2_SBX_L_MAP = 256, V2_SBX_L_OPEN = 512,
+       V2_SBX_L_HERE = 1024, V2_SBX_L_PLACE = 2048, V2_SBX_L_END = 4096, V2_SBX_L_LEFT = 8192, V2_SBX_L_LAST = 16384 };
+typedef struct {                 /* FMS: the flight plan an aircraft flies by, as it is now */
+    uint64_t session;            /* the aircraft */
+    uint32_t fms;                /* v2_sbx_aircraft.fms: with another number there, this one is over */
+    char dep[8], arr[8], rwy_dep[8], rwy_arr[8];
+    char sid[8], sid_trans[8], star[8], star_trans[8], app[8], app_trans[8];
+    uint32_t nleg;
+    v2_sbx_leg leg[V2_SBX_FMS_LEGS]; /* from a few before the one it flies */
+} v2_sbx_fms;
+typedef struct {                 /* FMS_LINE: the line it will fly along that, from about where it was then */
+    uint64_t session;
+    uint32_t fms;
+    uint32_t npoint;             /* 0: none is known */
+    v2_sbx_point point[V2_SBX_FMS_POINTS]; /* on the wire in 1e-5 degrees (a metre), from the point before */
+} v2_sbx_fms_line;
+
 typedef struct {                 /* FILE of the server's library */
     uint8_t kind;                /* V2_SBX_F_* */
     char name[V2_SBX_FILENAME_MAX + 1];
@@ -120,6 +193,12 @@ typedef struct {                 /* FILE of the server's library */
     uint32_t size;
     uint32_t aircraft;           /* scenario: how many */
     uint64_t changed;            /* Unix time, seconds */
+    char cycle[8];               /* navigation data: "2601", "" not known, */
+    char from[12], to[12];       /* and its first and last day, "2026-01-22", or "" */
+    uint8_t shared;              /* navigation data: 0, only its owner may have it; 1: whoever may use the sweatbox */
+    uint8_t closed;              /* 1: another account's, not shared, which an administrator can only delete. Not to be fetched
+                                  * or used, and there is nothing more here than its name, size and owner */
+    char source[48];             /* navigation data: where it is from, as the file says */
 } v2_sbx_file;
 
 typedef struct {
@@ -131,7 +210,9 @@ typedef struct {
         v2_sbx_aircraft ac;
         uint64_t gone;           /* GONE: the aircraft's session */
         v2_sbx_route route;
-        v2_sbx_file file;        /* FILE, FILE_GONE (kind and name) */
+        v2_sbx_fms fms;
+        v2_sbx_fms_line line;
+        v2_sbx_file file;        /* FILE, FILE_GONE (kind, name and owner_cid: each account has navigation data by its own names) */
         /* RESET: forget the aircraft; all of them follow (joined another session, or went back in time) */
     } u;
 } v2_sbx_record;

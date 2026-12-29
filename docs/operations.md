@@ -184,7 +184,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_sweatbox_due` | gauge | commands and aircraft of training sessions that wait for their turn, such as the first commands of a scenario that just came: 0 again after some seconds |
 | `openfsd_sweatbox_aircraft` | gauge | training aircraft on the network; they are not in `openfsd_v2_sessions` |
 | `openfsd_sweatbox_clients` | gauge | v2 clients of operators that follow the sweatbox |
-| `openfsd_sweatbox_files`, `openfsd_sweatbox_library_bytes` | gauge | airports, scenarios and saved sessions in the library, and their size |
+| `openfsd_sweatbox_files`, `openfsd_sweatbox_library_bytes` | gauge | airports, scenarios, saved sessions and navigation data in the library, and the size of all of them as they are stored |
 | `openfsd_sweatbox_commands_total{result="ok"\|"refused"}` | counter | commands of operators |
 | `openfsd_sweatbox_uploads_total{result="ok"\|"refused"}` | counter | files sent to the library |
 | `openfsd_sweatbox_steps_total`, `openfsd_sweatbox_busy_seconds_total` | counter | steps of 200 ms done, and the event-loop time they took |

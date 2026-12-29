@@ -10,16 +10,20 @@
 
 #include "text/server.h"
 
-const char *const sb_group_words[SBX_G_COUNT] = {
-    "", "adding aircraft", "ground", "takeoff departure", "air flying", "pattern landing",
-    "transponder radio xpdr", "plan flightplan", "simulation sim", "session sessions", "file files", "debugging debug"};
+#define GROUP_WORDS                                                                                       \
+    "", "adding aircraft", "ground", "takeoff departure", "air flying", "navigation nav",                 \
+    "approaches approach", "pattern landing", "transponder radio xpdr", "plan flightplan",                \
+    "simulation sim", "session sessions", "file files", "debugging debug"
+const char *const sb_group_words[SBX_G_COUNT] = {GROUP_WORDS};
+/* Does not compile when a group of sweatbox/cmd.h has no words here. */
+typedef char every_group_has_words[sizeof((const char *const[]){GROUP_WORDS}) == sizeof sb_group_words ? 1 : -1];
 
 static const sb_hint_row rows[] = {
-    {"status state show where look position report", "info", TR(server_sweatbox_hint_info)},
+    {"status state show look position", "info", TR(server_sweatbox_hint_info)},
     {"planes aircraft traffic all", "list", TR(server_sweatbox_hint_list)},
     {"delete remove kill despawn erase", "del", TR(server_sweatbox_hint_delete)},
     {"new create spawn insert", "add", TR(server_sweatbox_hint_add)},
-    {"takeoff depart departure cleared", "cto", TR(server_sweatbox_hint_takeoff)},
+    {"takeoff departure cleared", "cto", TR(server_sweatbox_hint_takeoff)},
     {"clear clearance", "app", TR(server_sweatbox_hint_clear)},
     {"landing", "app", TR(server_sweatbox_hint_land)},
     {"lineup line luaw", "pos", TR(server_sweatbox_hint_line_up)},
@@ -27,9 +31,16 @@ static const sb_hint_row rows[] = {
     {"heading hdg turn vector", "fh", TR(server_sweatbox_hint_heading)},
     {"left", "tl", TR(server_sweatbox_hint_left)},
     {"right", "tr", TR(server_sweatbox_hint_right)},
-    {"climb descend altitude alt level maintain", "cm", TR(server_sweatbox_hint_altitude)},
-    {"direct proceed", "dct", TR(server_sweatbox_hint_direct)},
-    {"approach ils final visual", "app", TR(server_sweatbox_hint_approach)},
+    {"climb descend altitude alt maintain", "cm", TR(server_sweatbox_hint_altitude)},
+    {"approach ils rnav rnp vor ndb gls final", "app", TR(server_sweatbox_hint_approach)},
+    {"localizer localiser", "loc", TR(server_sweatbox_hint_localizer)},
+    {"holding racetrack", "hfix", TR(server_sweatbox_hint_holding)},
+    {"airway airways", "via", TR(server_sweatbox_hint_airway)},
+    {"waypoint point intersection navaid", "fix", TR(server_sweatbox_hint_fix)},
+    {"dme", "arc", TR(server_sweatbox_hint_arc)},
+    {"procedure charts transition", "procs", TR(server_sweatbox_hint_procedures)},
+    {"when if after", "at", TR(server_sweatbox_hint_when)},
+    {"navigate navigation nav", "rejoin", TR(server_sweatbox_hint_navigation)},
     {"pattern circuit", "help", TR(server_sweatbox_hint_pattern)},
     {"wait halt", "hold", TR(server_sweatbox_hint_hold)},
     {"continue", "res", TR(server_sweatbox_hint_continue)},
@@ -40,13 +51,13 @@ static const sb_hint_row rows[] = {
     {"squawk code transponder", "sq", TR(server_sweatbox_hint_squawk)},
     {"ident", "id", TR(server_sweatbox_hint_ident)},
     {"tell speak radio text", "say", TR(server_sweatbox_hint_say)},
-    {"plan flightplan route", "help", TR(server_sweatbox_hint_plan)},
+    {"plan flightplan", "help", TR(server_sweatbox_hint_plan)},
     {"callsign", "rename", TR(server_sweatbox_hint_rename)},
     {"load", "airport", TR(server_sweatbox_hint_load)},
     {"runways runway", "airport", TR(server_sweatbox_hint_runways)},
     {"stand gate gates parking", "stands", TR(server_sweatbox_hint_stands)},
     {"library file", "files", TR(server_sweatbox_hint_files)},
-    {"quit exit bye", "leave", TR(server_sweatbox_hint_leave)},
+    {"quit bye", "leave", TR(server_sweatbox_hint_leave)},
     {"end finish", "close", TR(server_sweatbox_hint_close)},
     {"invite", "allow", TR(server_sweatbox_hint_allow)},
     {"operators users", "who", TR(server_sweatbox_hint_who)},

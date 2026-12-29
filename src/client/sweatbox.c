@@ -25,6 +25,8 @@
 /* Below what the server allows (docs/protocol-v2.md, "Sweatbox"). */
 #define PIECES_PER_S 32
 #define PIECES_BURST 8
+/* A server writes navigation data into its database in many small parts: so many bytes a millisecond more to wait. */
+#define STORE_PER_MS 64u
 
 typedef struct {
     uint32_t cmd;
@@ -43,11 +45,24 @@ typedef struct {
     long long t0;            /* when it started */
 } transfer;
 
+typedef struct {             /* what else there is about an aircraft, each NULL: nothing yet */
+    uint64_t session;
+    v2_sbx_route *route;
+    v2_sbx_fms *fms;
+    v2_sbx_fms_line *line;
+} more;
+
+typedef struct {             /* a file of the session on its way */
+    char *p;
+    size_t n, have;
+} live;
+
 struct sbxc {
     sbxc_view v;
     size_t capsessions, capac, capfiles;
-    v2_sbx_route **route;    /* of aircraft that taxi or did */
-    size_t nroute, caproute;
+    more *more;              /* of aircraft that taxi, fly by a plan, or did */
+    size_t nmore, capmore;
+    int nav;                 /* SBXC_NAV_* */
     int online, supported;
     int stale;               /* the view is of an earlier connection: the first SERVER clears it */
     uint32_t last_cmd;
@@ -59,8 +74,7 @@ struct sbxc {
     size_t nup, ndown, ntaken;
     uint32_t dropped[2u * TRANSFERS_MAX]; /* transfers given up: what still comes about them is nobody's */
     size_t ndropped;
-    char *live;              /* the airport on its way */
-    size_t live_n, live_have;
+    live apt, navdata;
     sbxc_line *line;         /* a ring once it is SBXC_LINES long */
     size_t nline, capline, first;
     uint64_t seq;
@@ -146,7 +160,10 @@ static int by_callsign(const void *a, const void *b)
 static int by_kind_name(const void *a, const void *b)
 {
     const v2_sbx_file *x = a, *y = b;
-    return x->kind != y->kind ? (x->kind < y->kind ? -1 : 1) : strcmp(x->name, y->name);
+    int k = x->kind != y->kind ? (x->kind < y->kind ? -1 : 1) : strcmp(x->name, y->name);
+    if (k == 0 && x->kind == V2_SBX_F_NAVDATA) /* each account has names of its own for that */
+        k = x->owner_cid < y->owner_cid ? -1 : x->owner_cid > y->owner_cid;
+    return k;
 }
 
 /* ---- the conversation --------------------------------------------------------- */
@@ -305,8 +322,8 @@ int sbxc_cancel(sbxc *s, uint32_t cmd, long long now)
 static uint32_t transfer_new(sbxc *s, transfer *t, size_t *count, int kind, const char *name)
 {
     transfer *x;
-    if (!s->online || !s->supported || *count == TRANSFERS_MAX || kind < V2_SBX_F_AIRPORT || kind > V2_SBX_F_SAVED ||
-        !v2_sbx_filename_ok(slice_cstr(name)))
+    if (!s->online || !s->supported || *count == TRANSFERS_MAX || v2_sbx_file_max(kind) == 0 ||
+        (kind == V2_SBX_F_NAVDATA && s->v.server.max_navdata == 0) || !v2_sbx_filename_ok(slice_cstr(name)))
         return 0;
     x = &t[(*count)++];
     memset(x, 0, sizeof *x);
@@ -321,7 +338,7 @@ uint32_t sbxc_upload(sbxc *s, v2c *c, int kind, const char *name, const char *da
 {
     char *copy;
     uint32_t cmd;
-    if (n == 0 || n > V2_SBX_FILE_MAX || (copy = malloc(n)) == NULL)
+    if (n == 0 || n > v2_sbx_file_max(kind) || (kind == V2_SBX_F_NAVDATA && n > s->v.server.max_navdata) || (copy = malloc(n)) == NULL)
         return 0;
     if ((cmd = transfer_new(s, s->up, &s->nup, kind, name)) == 0) {
         free(copy);
@@ -398,7 +415,7 @@ static int piece(char **p, size_t *total, size_t *have, const v2_sweatbox_file *
 {
     if (f->offset == 0) {
         char *np;
-        if (f->total > V2_SBX_FILE_MAX || (np = malloc((size_t)f->total + 1u)) == NULL)
+        if (f->total > v2_sbx_file_max(f->kind) || (np = malloc((size_t)f->total + 1u)) == NULL)
             return -1;
         free(*p);
         *p = np;
@@ -414,39 +431,65 @@ static int piece(char **p, size_t *total, size_t *have, const v2_sweatbox_file *
     return *have == *total;
 }
 
-static void live_forget(sbxc *s)
+static void live_forget(live *l)
 {
-    free(s->live);
-    s->live = NULL;
-    s->live_n = s->live_have = 0;
+    free(l->p);
+    memset(l, 0, sizeof *l);
+}
+
+static void live_set(char **have, size_t *len, uint32_t *gen, char *p, size_t n)
+{
+    if (p == NULL && *have == NULL)
+        return;
+    free(*have);
+    *have = p;
+    *len = p ? n : 0;
+    ++*gen;
 }
 
 static void airport_set(sbxc *s, char *p, size_t n)
 {
-    if (p == NULL && s->v.airport == NULL)
+    live_set(&s->v.airport, &s->v.airport_len, &s->v.airport_gen, p, n);
+}
+
+static void navdata_set(sbxc *s, char *p, size_t n)
+{
+    live_set(&s->v.navdata, &s->v.navdata_len, &s->v.navdata_gen, p, n);
+}
+
+/* The files of the session joined: there is none any more, or another one. */
+static void files_forget(sbxc *s)
+{
+    live_forget(&s->apt);
+    live_forget(&s->navdata);
+    airport_set(s, NULL, 0);
+    navdata_set(s, NULL, 0);
+}
+
+static void on_live(sbxc *s, const v2_sweatbox_file *f)
+{
+    live *l = f->kind == V2_SBX_F_NAVDATA ? &s->navdata : &s->apt;
+    int r = f->total != 0 ? piece(&l->p, &l->n, &l->have, f) : 1;
+    if (l == &s->navdata && f->offset == 0)
+        navdata_set(s, NULL, 0); /* what it had is over: nothing until all of the new one is there */
+    if (r == 0)
         return;
-    free(s->v.airport);
-    s->v.airport = p;
-    s->v.airport_len = p ? n : 0;
-    s->v.airport_gen++;
+    if (r == 1) {
+        char *p = f->total != 0 ? l->p : NULL;
+        if (l == &s->apt)
+            airport_set(s, p, l->n);
+        else
+            navdata_set(s, p, l->n);
+        if (p != NULL)
+            l->p = NULL;
+    }
+    live_forget(l);
 }
 
 static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
 {
     if (f->op == V2_SBX_OP_LIVE) {
-        int r;
-        if (f->total == 0) {
-            live_forget(s);
-            airport_set(s, NULL, 0);
-            return;
-        }
-        r = piece(&s->live, &s->live_n, &s->live_have, f);
-        if (r == 1) {
-            airport_set(s, s->live, s->live_n);
-            s->live = NULL;
-        }
-        if (r != 0)
-            live_forget(s);
+        on_live(s, f);
         return;
     }
     if (f->op == V2_SBX_OP_DATA && s->ndown > 0 && was_dropped(s, f->id))
@@ -465,48 +508,80 @@ static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
 
 /* ---- what the server says --------------------------------------------------------- */
 
+static void more_free(more *m)
+{
+    free(m->route);
+    free(m->fms);
+    free(m->line);
+}
+
 static void ac_clear(sbxc *s)
 {
     s->v.nac = 0;
-    while (s->nroute > 0)
-        free(s->route[--s->nroute]);
+    while (s->nmore > 0)
+        more_free(&s->more[--s->nmore]);
 }
 
-static size_t route_index(const sbxc *s, uint64_t session)
+static size_t more_index(const sbxc *s, uint64_t session)
 {
     size_t i;
-    for (i = 0; i < s->nroute && s->route[i]->session != session; i++) {}
+    for (i = 0; i < s->nmore && s->more[i].session != session; i++) {}
     return i;
 }
 
-static void route_gone(sbxc *s, uint64_t session)
+static void more_gone(sbxc *s, uint64_t session)
 {
-    size_t i = route_index(s, session);
-    if (i < s->nroute) {
-        free(s->route[i]);
-        s->route[i] = s->route[--s->nroute];
+    size_t i = more_index(s, session);
+    if (i < s->nmore) {
+        more_free(&s->more[i]);
+        s->more[i] = s->more[--s->nmore];
     }
 }
 
-static void route_put(sbxc *s, const v2_sbx_route *r)
+/* Where more about this aircraft goes, NULL: no room. */
+static more *more_of(sbxc *s, uint64_t session)
 {
-    size_t i = route_index(s, r->session);
-    if (i == s->nroute) {
-        if (s->nroute == AIRCRAFT_MAX)
-            return;
-        if (s->nroute == s->caproute) {
-            size_t cap = s->caproute ? 2u * s->caproute : 16u;
-            v2_sbx_route **q = realloc(s->route, cap * sizeof *q);
-            if (q == NULL)
-                return;
-            s->route = q;
-            s->caproute = cap;
-        }
-        if ((s->route[i] = malloc(sizeof **s->route)) == NULL)
-            return;
-        s->nroute++;
+    size_t i = more_index(s, session);
+    if (i < s->nmore)
+        return &s->more[i];
+    if (s->nmore == AIRCRAFT_MAX)
+        return NULL;
+    if (s->nmore == s->capmore) {
+        size_t cap = s->capmore ? 2u * s->capmore : 16u;
+        more *q = realloc(s->more, cap * sizeof *q);
+        if (q == NULL)
+            return NULL;
+        s->more = q;
+        s->capmore = cap;
     }
-    *s->route[i] = *r;
+    memset(&s->more[i], 0, sizeof s->more[i]);
+    s->more[i].session = session;
+    s->nmore++;
+    return &s->more[i];
+}
+
+/* *p is a copy of these n bytes from now on. No memory: it is what it was, and its number says that it is over. */
+static void *keep(void *p, const void *from, size_t n)
+{
+    if (p == NULL)
+        p = malloc(n);
+    if (p != NULL)
+        memcpy(p, from, n);
+    return p;
+}
+
+static void more_put(sbxc *s, const v2_sbx_record *r)
+{
+    int route = r->kind == V2_SBX_K_ROUTE, fms = r->kind == V2_SBX_K_FMS;
+    more *m = more_of(s, route ? r->u.route.session : fms ? r->u.fms.session : r->u.line.session);
+    if (m == NULL)
+        return;
+    if (route)
+        m->route = keep(m->route, &r->u.route, sizeof r->u.route);
+    else if (fms)
+        m->fms = keep(m->fms, &r->u.fms, sizeof r->u.fms);
+    else
+        m->line = keep(m->line, &r->u.line, sizeof r->u.line);
 }
 
 /* All that only an operator is told. */
@@ -516,8 +591,7 @@ static void clear_all(sbxc *s)
     s->v.nsessions = 0;
     s->v.nfiles = 0;
     s->v.current = 0;
-    live_forget(s);
-    airport_set(s, NULL, 0);
+    files_forget(s);
 }
 
 static size_t ac_index(const sbxc *s, uint64_t session)
@@ -529,7 +603,7 @@ static size_t ac_index(const sbxc *s, uint64_t session)
     return i;
 }
 
-static void on_record(sbxc *s, const v2_sbx_record *r)
+static void on_record(sbxc *s, v2_sbx_record *r)
 {
     void *p;
     size_t at;
@@ -555,8 +629,7 @@ static void on_record(sbxc *s, const v2_sbx_record *r)
     case V2_SBX_K_CURRENT:
         if (r->u.id != s->v.current) {
             ac_clear(s);
-            live_forget(s);
-            airport_set(s, NULL, 0);
+            files_forget(s);
         }
         s->v.current = r->u.id;
         break;
@@ -568,6 +641,8 @@ static void on_record(sbxc *s, const v2_sbx_record *r)
         break;
     }
     case V2_SBX_K_AIRCRAFT:
+        if (r->u.ac.fms == 0) /* an earlier server says nothing at all */
+            r->u.ac.fms_leg = r->u.ac.next_nm10 = r->u.ac.next_s = -1;
         /* By callsign, which it may have changed: out, and in at its place. */
         if ((at = ac_index(s, r->u.ac.session)) < s->v.nac) {
             if (strcmp(s->v.ac[at].callsign, r->u.ac.callsign) == 0) {
@@ -583,9 +658,11 @@ static void on_record(sbxc *s, const v2_sbx_record *r)
     case V2_SBX_K_GONE:
         if ((at = ac_index(s, r->u.gone)) < s->v.nac)
             remove_at(s->v.ac, &s->v.nac, sizeof *s->v.ac, at);
-        route_gone(s, r->u.gone);
+        more_gone(s, r->u.gone);
         break;
-    case V2_SBX_K_ROUTE: route_put(s, &r->u.route); break;
+    case V2_SBX_K_ROUTE:
+    case V2_SBX_K_FMS:
+    case V2_SBX_K_FMS_LINE: more_put(s, r); break;
     case V2_SBX_K_FILE:
         p = put_sorted(s->v.files, &s->v.nfiles, &s->capfiles, FILES_MAX, sizeof *s->v.files, &r->u.file, by_kind_name);
         if (p != NULL)
@@ -699,7 +776,26 @@ static void watch(sbxc *s, v2c *c, long long now)
 {
     s->watch = next_number(s);
     s->watch_at = now;
-    (void)send_line(c, s->watch, 0, slice_cstr("watch"));
+    (void)send_line(c, s->watch, 0, slice_cstr(s->nav == SBXC_NAV_ALL     ? "watch navdata live"
+                                               : s->nav == SBXC_NAV_FILES ? "watch navdata"
+                                                                          : "watch"));
+}
+
+void sbxc_want(sbxc *s, v2c *c, int nav, long long now)
+{
+    if (nav == s->nav)
+        return;
+    s->nav = nav;
+    if (s->online && s->supported && c != NULL && v2c_online(c)) {
+        s->stale = 1; /* all of it comes again */
+        watch(s, c, now);
+    }
+}
+
+/* So long may nothing be heard of an upload. */
+static long long upload_limit(const transfer *x, long long limit)
+{
+    return x->kind == V2_SBX_F_NAVDATA && x->complete ? limit + (long long)(x->n / STORE_PER_MS) : limit;
 }
 
 /* End what waits for an answer that will not come: older than limit (0: all). */
@@ -715,7 +811,7 @@ static void give_up(sbxc *s, long long now, long long limit, const char *why)
         (void)answered(s, cmd);
         add_error(s, cmd, why, now);
     }
-    while (s->nup > 0 && (limit == 0 || (s->up[0].started && now - s->up[0].at >= limit))) {
+    while (s->nup > 0 && (limit == 0 || (s->up[0].started && now - s->up[0].at >= upload_limit(&s->up[0], limit)))) {
         add_error(s, s->up[0].cmd, why, now);
         transfer_end(s->up, &s->nup, &s->up[0]);
     }
@@ -766,7 +862,8 @@ void sbxc_offline(sbxc *s)
     s->watch = 0;
     s->v.state = SBXC_UNKNOWN;
     s->v.gen++;
-    live_forget(s);
+    live_forget(&s->apt);
+    live_forget(&s->navdata);
     give_up(s, now, 0, T(client_sweatbox_connection_lost));
 }
 
@@ -781,11 +878,10 @@ void sbxc_free(sbxc *s)
     transfers_clear(s->up, &s->nup);
     transfers_clear(s->down, &s->ndown);
     transfers_clear(s->taken, &s->ntaken);
-    free(s->live);
-    free(s->v.airport);
+    files_forget(s);
     free(s->v.sessions);
     ac_clear(s);
-    free(s->route);
+    free(s->more);
     free(s->v.ac);
     free(s->v.files);
     free(s->line);
@@ -812,8 +908,36 @@ const v2_sbx_aircraft *sbxc_aircraft(const sbxc *s, uint64_t session)
 const v2_sbx_route *sbxc_route(const sbxc *s, uint64_t session)
 {
     const v2_sbx_aircraft *a = sbxc_aircraft(s, session);
-    size_t i = route_index(s, session);
-    return a != NULL && a->way != 0 && i < s->nroute && s->route[i]->way == a->way && s->route[i]->npoint >= 2u ? s->route[i] : NULL;
+    size_t i = more_index(s, session);
+    const v2_sbx_route *r = i < s->nmore ? s->more[i].route : NULL;
+    return a != NULL && a->way != 0 && r != NULL && r->way == a->way && r->npoint >= 2u ? r : NULL;
+}
+
+int sbxc_has_nav(const v2_sbx_session *s) { return s != NULL && (s->navdata[0] != '\0' || s->nav_private); }
+
+int sbxc_nav(const sbxc *s)
+{
+    const v2_sbx_session *ss = sbxc_current(s);
+    return s->v.navdata != NULL                     ? SBXC_NAVDATA_HERE
+           : !sbxc_has_nav(ss)                      ? SBXC_NAVDATA_NONE
+           : ss->nav_private                        ? SBXC_NAVDATA_PRIVATE
+                                                    : SBXC_NAVDATA_COMING;
+}
+
+const v2_sbx_fms *sbxc_fms(const sbxc *s, uint64_t session)
+{
+    const v2_sbx_aircraft *a = sbxc_aircraft(s, session);
+    size_t i = more_index(s, session);
+    const v2_sbx_fms *f = i < s->nmore ? s->more[i].fms : NULL;
+    return a != NULL && a->fms != 0 && f != NULL && f->fms == a->fms ? f : NULL;
+}
+
+const v2_sbx_fms_line *sbxc_fms_line(const sbxc *s, uint64_t session)
+{
+    const v2_sbx_aircraft *a = sbxc_aircraft(s, session);
+    size_t i = more_index(s, session);
+    const v2_sbx_fms_line *l = i < s->nmore ? s->more[i].line : NULL;
+    return a != NULL && a->fms != 0 && l != NULL && l->fms == a->fms && l->npoint >= 2u ? l : NULL;
 }
 
 const v2_sbx_aircraft *sbxc_by_callsign(const sbxc *s, const char *callsign)

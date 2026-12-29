@@ -20,6 +20,10 @@ hex      72 00 04 01 04 45 49 44 57 44 00 44 7b 0a 20 20 22 66 6f 72 6d 61 74 22
 hex      73 64 20 61 69 72 70 6f 72 74 22 2c 0a 20 20 22 76 65 72 73 69 6f 6e 22 3a 20 31 2c 0a 20 20 22
 hex      69 63 61 6f 22 3a 20 22 45 49 44 57 22 0a 7d 0a
 
+name     sweatbox-live-navdata
+desc     The first bytes of its navigation data.
+hex      72 00 04 04 09 45 49 44 57 20 32 36 30 31 88 89 13 00 0c 8f 4f 46 4e 56 0d 0a 1a 01 00 00 00
+
 name     sweatbox-live-none
 desc     The session has no airport yet.
 hex      72 00 04 01 00 00 00 00

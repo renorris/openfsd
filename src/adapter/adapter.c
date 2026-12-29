@@ -656,7 +656,7 @@ int oa_sweatbox_help(size_t i, oa_sbx_command *out, size_t item)
     c.example = t->example;
     c.group_name = sbx_group_name(t->group, text_lang_now);
     c.group = t->group;
-    c.flags = t->flags;
+    c.flags = t->flags & (SBX_C_AIRCRAFT | SBX_C_DESK | SBX_C_EXT | SBX_C_ADMIN); /* those of adapter.h */
     (void)sbx_copy_out(out, item, 1, &c, sizeof c, 1);
     return 0;
 }

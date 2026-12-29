@@ -434,14 +434,17 @@ static void test_conversation(void)
 
     T_CASE("sweatbox window: lines for the aircraft that is chosen");
     {
-        oa_sbx_command cmd[128];
-        for (i = 0; i < 128 && oa_sweatbox_help(i, &cmd[i], sizeof cmd[i]) == 0; i++) {
+        oa_sbx_command cmd[200]; /* what the window has room for: HELP in adapters/native/sweatbox_win.c */
+        for (i = 0; i < 200 && oa_sweatbox_help(i, &cmd[i], sizeof cmd[i]) == 0; i++) {
         }
-        T_ASSERT(i > 50 && i < 128);
+        T_ASSERT(i > 50 && i < 200);
         T_ASSERT(osw_for_aircraft(cmd, i, "cto") && osw_for_aircraft(cmd, i, " CTO 120") && osw_for_aircraft(cmd, i, "ph"));
         T_ASSERT(osw_for_aircraft(cmd, i, "in 30 cto") && osw_for_aircraft(cmd, i, "hold; p") && osw_for_aircraft(cmd, i, "slow 90"));
+        T_ASSERT(osw_for_aircraft(cmd, i, "at dub fh 120") && osw_for_aircraft(cmd, i, "in 30 at 5000 app 28l") && !osw_for_aircraft(cmd, i, "procs"));
         T_ASSERT(!osw_for_aircraft(cmd, i, "p") && !osw_for_aircraft(cmd, i, "open hold") && !osw_for_aircraft(cmd, i, ""));
         T_ASSERT(!osw_for_aircraft(cmd, i, "EIN123, cto") && !osw_for_aircraft(cmd, i, "nonsense") && !osw_for_aircraft(cmd, i, "in 30 p"));
+        T_ASSERT(osw_for_aircraft(cmd, i, "on course") && osw_for_aircraft(cmd, i, "Resume own navigation") && osw_for_aircraft(cmd, i, "in 5 as filed"));
+        T_ASSERT(!osw_for_aircraft(cmd, i, "resume exam") && !osw_for_aircraft(cmd, i, "on") && !osw_for_aircraft(cmd, i, "resume"));
         T_ASSERT(!osw_for_aircraft(cmd, i, "in 30") && !osw_for_aircraft(cmd, i, "in"));
     }
 

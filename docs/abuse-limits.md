@@ -154,15 +154,18 @@ can only ask whether it is on, and for `help`.
 | Commands that wait | 16 first ones for each aircraft, 1000 of `in` in a session | const `SBX_AIR_MAX_DO`, `SIM_MAX_LATER` | `src/sweatbox/sim.c:sim_later` | refused |
 | Aircraft that come later | 4000 in a session, with 2 MB of commands | const `SBX_AIR_MAX_ENTRIES`, `WAIT_TEXT_MAX` | `src/sweatbox/gen.c:sbx_sim_add_scenario` | not added, with a sentence |
 | How long a session runs | 34 days of its own time | const `MS_MAX` | `src/sweatbox/sim.c:sim_advance` | it pauses for good, with a notice |
-| Work for one command | 800,000 pieces of taxiway and the like looked at: 3 to 5 ms | const `WAY_WORK_MAX` | `src/sweatbox/way.c`, `src/sweatbox/gen.c:gen_departures` | refused with a sentence |
+| Work for one command | 300,000 pieces of taxiway and the like looked at: about 2 ms | const `WAY_WORK_MAX` | `src/sweatbox/way.c`, `src/sweatbox/gen.c:gen_departures` | refused with a sentence |
+| Navigation data looked through for one command, aircraft of a scenario, or flight plan from the network | 1,000,000 points, legs and the like: 2 to 4 ms | const `NAV_WORK_MAX` | `src/sweatbox/fmsplan.c:nav_spend`, `src/sweatbox/obey.c:too_much` | refused with a sentence, and nothing has changed; an aircraft of a scenario comes without its plan |
+| Navigation data of one kind | 800 points of one name, 2000 points of an airway; an airport 4000 parts of procedures, a procedure 150 of them with 1500 legs. The whole world has at most a fifth of each | const `NAV_NAMED_MAX`, `NAV_AIRWAY_MAX`, `NAV_APT_ROUTES_MAX`, `NAV_PROC_*` | `src/sweatbox/navfile.c` | the file is refused |
 | Airport of a session | 10,000 points of runways and taxiways together, those where they meet included | const `SBX_APT_MAX_WAY_POINTS`, and behind it `NET_POINTS_MAX`, `NET_LINKS_MAX` | the readers of `.airport.json` and `.apt`; `src/sweatbox/net.c:net_make` | refused with a sentence |
 | Taxi routes of a session | 32 MB | const `WAYS_BYTES` | `src/sweatbox/ground.c:ground_taxi` | refused |
 | Past of a session (`back`) | 15 minutes, 32 MB | const `SBX_REWIND_S`, `SBX_HISTORY_BYTES` | `src/sweatbox/sim.c:snap_push` | the oldest is forgotten |
-| File | 1 MB | const `V2_SBX_FILE_MAX` | `src/v2srv/sweatbox_view.c:on_put` | refused |
+| File | 1 MB; navigation data 4 MB | const `V2_SBX_FILE_MAX`, `V2_SBX_NAVDATA_MAX` | `src/v2srv/sweatbox_view.c:on_put` | refused |
+| Navigation data of somebody else | only its name and cycle in a session that uses it, unless its owner shares it | | `src/v2srv/sweatbox_lib.c:sb_lib_find`, `sb_nav_open`; `src/v2srv/sweatbox_view.c:sees` | answered as if it were not there |
 | Upload pieces of one client | 40/s, burst 40, for operators only and beside the limit of messages; above it each is a message like others | const `SB_PIECES_PER_S` | `src/v2srv/sweatbox.c:v2s_sbx_piece`, `src/v2srv/sweatbox_view.c:sb_piece_take` | the upload is refused; past the limit of messages RATE_LIMITED, a strike |
 | Unfinished uploads | one per client, 32 MB of all, forgotten after 30 s without a piece | const `SB_UPLOADS_BYTES`, `SB_UPLOAD_MS` | `src/v2srv/sweatbox_view.c` | refused; forgotten |
 | Checking files, loading airports | one at a time on the server | the lane `reads` | `src/v2srv/sweatbox_lib.c:submit_to` | they wait |
-| Library | 64 MB and 1000 files; an account below rating 12 an eighth of the bytes and a quarter of the places | `--sweatbox-library-mb`; const `SB_SLOTS`, `MAX_FILES_SHARE` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
+| Library | 64 MB and 1000 files; 200 more places for navigation data; an account below rating 12 an eighth of the bytes and a quarter of the places of each sort. Navigation data counts a third more than its size, as it is stored | `--sweatbox-library-mb`; const `SB_SLOTS`, `SB_NAV_SLOTS`, `MAX_FILES_SHARE` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
 | Bytes an account stores, whichever of its clients sends them | 64 KB/s, burst 8 MB | const `SB_STORE_*` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
 | Files and records to a client | as fast as it takes them: 48 KB under way | const `SB_STREAM_FILL` | `src/v2srv/sweatbox_view.c` | they wait; other messages go on |
 

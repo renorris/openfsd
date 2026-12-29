@@ -2104,6 +2104,8 @@ left_out = { one = "{n:u} more message was left out.", other = "{n:u} more messa
 # To the first instructor who is back.
 paused_alone = "The session was paused because nobody was here. To go on: un"
 closed_alone = "The session was closed because nobody was here for an hour."
+# To the first instructor who is back. save is a command, and NAME a name they think of.
+unsaved_alone = "Nobody was here for an hour. The session was not closed, because it could not be saved. To save it now, and see what is wrong: save NAME"
 # {who}: the callsign of an instructor.
 closed_by = "{who} closed the session."
 switched_off = "The sweatbox was turned off. This session is kept until it is on again."
@@ -2192,8 +2194,18 @@ heading = "For a heading: fh 180 (tl to the left, tr to the right)"
 left = "For a left turn: tl 180"
 right = "For a right turn: tr 180"
 altitude = "For an altitude: cm 6000"
-direct = "To fly direct: dct RUNWAY"
-approach = "To the final of a runway: app RUNWAY"
+approach = "For an approach: app RUNWAY, or app ils28l"
+# Radio beam to the runway, without the descent.
+localizer = "To join the localizer: loc 28l"
+holding = "To hold at a fix: hfix FIX. Here: hhere"
+airway = "To fly along an airway: via AIRWAY FIX"
+fix = "To see where a fix is: fix FIX. To fly to it: dct FIX"
+# Somebody wrote "dme", which is a kind of radio navigation aid and the distance to it.
+arc = "To fly an arc around a fix: arc FIX 12 l"
+procedures = "To see the departures, arrivals and approaches: procs"
+# Somebody wrote "when", "if" or "after".
+when = "To give a command for later: at FIX fh 120, or in 30 fh 120"
+navigation = "To follow its flight plan again: rejoin. All commands for this: help navigation"
 pattern = "For the traffic circuit: help pattern"
 hold = "To stop taxiing: hold"
 # Somebody wrote "continue": un after a pause of the session, res for an aircraft that was told to hold.
@@ -2252,6 +2264,8 @@ no_plan = "No flight plan"
 plan = "{rules} {from} to {to}, {altitude:d} ft"
 # Of its flight plan.
 route = "Route: {route}"
+# It has a flight plan, but was told a heading or something else. {fix}: where it goes back onto its route
+off_route = "It is off its route. To send it back at {fix}: on course"
 remarks = "Remarks: {remarks}"
 
 # Refused.
@@ -2385,11 +2399,12 @@ was_switched_off = "The sweatbox was turned off."
 # Files on the server: files, airport, scenario, save, resume and rm. "Saved session" is a whole session in a file.
 [server.sweatbox.file]
 
-how = "Write: files airports, files scenarios, or: files saved"
+how = "Write: files airports, files scenarios, files saved, or: files navdata"
 # In front of a list of names.
 airports = "Airports:"
 scenarios = "Scenarios:"
 saved = "Saved sessions:"
+navdata = "Navigation data:"
 none_such = "There are none on this server."
 # "put" is a command of the terminal program.
 none = """
@@ -2401,9 +2416,31 @@ unknown = "There is no such file. To see them: files"
 no_airport = "There is no airport \"{name}\" on this server. To see them: files airports"
 no_scenario = "There is no scenario \"{name}\" on this server. To see them: files scenarios"
 no_saved = "There is no saved session \"{name}\" on this server. To see them: files saved"
-delete_how = "Write: rm airport NAME, rm scenario NAME, or: rm saved NAME"
+no_navdata = "There is no navigation data \"{name}\" on this server. To see what there is: files navdata"
+# Behind no_saved, when the words behind "resume" are something to say to a pilot. {words}: own navigation
+resume_pilot = "To say it to an aircraft: EIN123, resume {words}"
+delete_how = "Write: rm airport NAME, rm scenario NAME, rm saved NAME, or: rm navdata NAME"
 delete_not = "Only {owner} or an administrator can delete this file."
+# For administrators, who can delete the navigation data of others. {cid}: the number of that account.
+delete_whose = "This navigation data belongs to {owner}, who does not share it. To delete it: rm navdata {name} @{cid:d}"
 deleted = "Deleted."
+
+# To who wants to download a saved session. They can still go on with it on the server. {name}: of the file.
+saved_private = "You cannot download {name}, because its aircraft have flight plans from another account's private navigation data."
+
+# Navigation data belongs to the account that uploaded it, because most providers do not allow passing it on. Its owner can
+# share it with everybody who may use the sweatbox on this server.
+share_how = "Write: share navdata NAME"
+unshare_how = "Write: unshare navdata NAME"
+# {name}: of the file, twice.
+shared = "All instructors on this server can now use {name}, and get a copy of it. Share only data whose licence allows passing it on, such as the data of the FAA. The licence of Navigraph does not allow it. To stop: unshare navdata {name}"
+unshared = "Only you can use {name} now. Sessions that use it already go on with it. Copies that others have stay with them."
+share_not = "{owner} shares this file. Only they can change that."
+# {source}: where the data comes from, as the file names it: "X-Plane 12", "Navigraph (X-Plane 12)", "Jeppesen (ARINC 424)".
+share_licensed = "You cannot share {name}, because it comes from {source}. Only ARINC 424 data that names no provider can be shared, such as the data of the FAA. Other instructors have to import data of their own."
+share_unknown = "You cannot share {name}, because the file does not say where its data comes from. Other instructors have to import data of their own."
+share_name = "{owner} shares navigation data with this name already. Upload yours with another name, then share it."
+share_failed = "This could not be saved, so nothing has changed. Try again in a moment."
 
 # Files are kept in the server's database.
 no_store = "This server has no database to keep files in."
@@ -2424,6 +2461,47 @@ resume_unreadable = "The saved session cannot be read."
 resume_no_room = { one = "The saved session has {n:u} aircraft, and this server has room for {room:u} more.", other = "The saved session has {n:u} aircraft, and this server has room for {room:u} more." }
 # A real aircraft has the callsign of a simulated one. {command}: what to write, "EIN123, rename XIN123".
 resume_twice = "There is another {callsign} on the network. To rename this one: {command}"
+
+# Navigation data in a session: a file with the waypoints, airways and procedures around an airport, for the aircraft's flight
+# plans. The authorities publish new data every 28 days: such a period is a cycle, and has a number.
+[server.sweatbox.nav]
+
+# {name}: of the file. {cycle}: "2601". {day}: its last day, "2026-02-18".
+used_until = "Navigation data: {name}, cycle {cycle}, until {day}."
+# After that day. The data can be used all the same.
+used_over = "Navigation data: {name}, cycle {cycle}. That cycle ended on {day}. You can still use it."
+used_cycle = "Navigation data: {name}, cycle {cycle}."
+used = "Navigation data: {name}."
+none = "This session has no navigation data."
+# {airport}, {loaded}: four letters, such as EIDW.
+other_airport = "This navigation data is for {airport}, but {loaded} is loaded."
+reading = "The navigation data \"{name}\" is being read from the database."
+# A saved session has only the name of its navigation data.
+gone = "The session goes on without its navigation data \"{name}\". It is not on this server, or belongs to an account that does not share it. To choose another: navdata NAME"
+# To an instructor who is in a session with somebody else's navigation data.
+private = "This file belongs to another account and is not shared, so your window does not get it. The aircraft fly by it all the same."
+# In front of that, in place of the first texts here: to others the owner's file is not named.
+private_until = "Navigation data of another account, cycle {cycle}, until {day}."
+private_over = "Navigation data of another account, cycle {cycle}. That cycle ended on {day}. You can still use it."
+private_cycle = "Navigation data of another account, cycle {cycle}."
+private_used = "Navigation data of another account."
+private_reading = "The navigation data is being read from the database."
+private_gone = "The session goes on without its navigation data. That is not on this server, or belongs to an account that does not share it. To choose another: navdata NAME"
+off = "The session has no navigation data any more. Aircraft that fly by a flight plan go on with it."
+# {problem}: one or more sentences.
+failed = "The navigation data \"{name}\" cannot be used: {problem}"
+# In front of a list of names. {airport}: four letters, such as EIDW.
+there_is = "For {airport} there is:"
+there_is_none = "You have no navigation data for {airport} on this server. Upload some in the sweatbox window."
+# In a list, with commas between these.
+item_until = "{name} (cycle {cycle}, until {day})"
+item_over = "{name} (cycle {cycle}, ended {day})"
+item_cycle = "{name} (cycle {cycle})"
+# {file}: one of the three above. The first is for its owner.
+item_shared_own = "{file} shared by you"
+item_shared = "{file} shared by {owner}"
+# Only administrators see this. {kb}: how large it is. {cid}: the number of the account.
+item_closed = "{name} @{cid:d} (of {owner}, {kb:u} kB, not shared)"
 
 # Loading a scenario: aircraft that are added to a session.
 [server.sweatbox.scenario]
@@ -2456,27 +2534,37 @@ read_apt = "Read as a TWRTrainer airport (.apt), and converted to openfsd's form
 read_air = "Read as a TWRTrainer scenario (.air), and converted to openfsd's format."
 # {n}: aircraft that were at a position in degrees, which is one of the airport's stands or its final.
 read_air_named = { one = "Read as a TWRTrainer scenario (.air), and converted to openfsd's format; {n:d} aircraft is now on a stand or final by name.", other = "Read as a TWRTrainer scenario (.air), and converted to openfsd's format; {n:d} aircraft are now on a stand or final by name." }
+# {airport}: four letters, such as EIDW. The numbers say how much is in the file.
+read_navdata = "Read as navigation data for {airport}. Points: {points:d}. Airways: {airways:d}. Airports with procedures: {airports:d}."
+# {cycle}: "2601", the period of 28 days that the data is for. {day}: its last day, "2026-02-18".
+navdata_over = "Cycle {cycle} ended on {day}. You can still use this data."
 # After the first remarks about the file.
 more_issues = { one = "{n:d} more thing to look at.", other = "{n:d} more things to look at." }
 stored_airport = "Airport {name} saved on the server."
 stored_scenario = "Scenario {name} saved on the server."
+stored_navdata = "Navigation data {name} saved on the server. Only you can use it. To use it in your session now: navdata {name}"
 
 # Refused.
 no_airport = "Not saved: this is not an airport file."
 no_scenario = "Not saved: this is not a scenario file."
 is_airport = "Not saved: this is an airport, not a scenario."
 is_scenario = "Not saved: this is a scenario, not an airport."
+no_navdata = "Not saved: this is not a navigation data file of openfsd. Import the data in the openfsd client first."
+is_navdata = "Not saved: this is navigation data. Upload it as that."
 unreadable = "Not saved: the file cannot be read."
 large_native = "Not saved: in openfsd's format it is larger than 1 MB."
 no_text = "Not saved: it has characters that are not text."
 write_failed = "Not saved: the database could not be written. Try again in a moment."
+# The server stops, or starts again.
+stopping = "Not saved: the server is shutting down. Try again when it is back."
 server_full = "Not saved: the server's space for sweatbox files is full."
 share_full = "Not saved: your files have used up your share of the server's space. Delete some first."
 name_taken = "Not saved: {owner} has a file with this name already. Use another name."
 too_fast = "Not saved: too much was saved in a short time. Try again in a minute."
 account = "Your account may not save files here."
-only_two = "Only airports and scenarios can be uploaded."
+only_these = "Only airports, scenarios and navigation data can be uploaded."
 size = "A file has at most 1 MB, and is not empty."
+size_navdata = "Navigation data has at most 4 MB, and is not empty."
 name_bad = "A file's name has at most {most:u} letters, digits, spaces and . _ - ( ), and no dot at the beginning or end."
 one_at_a_time = "The file before it is still being saved. Try again in a moment."
 server_busy = "The server is busy. Try again in a moment."
@@ -2519,9 +2607,16 @@ store = "sweatbox: the files could not be read from the database: trying again"
 stored_airport = "sweatbox: {who} stored airport \"{name}\" ({bytes:u} bytes)"
 stored_scenario = "sweatbox: {who} stored scenario \"{name}\" ({bytes:u} bytes)"
 stored_saved = "sweatbox: {who} stored saved session \"{name}\" ({bytes:u} bytes)"
+stored_navdata = "sweatbox: {who} stored navigation data \"{name}\" ({bytes:u} bytes)"
 deleted_airport = "sweatbox: {who} deleted airport \"{name}\""
 deleted_scenario = "sweatbox: {who} deleted scenario \"{name}\""
 deleted_saved = "sweatbox: {who} deleted saved session \"{name}\""
+deleted_navdata = "sweatbox: {who} deleted navigation data \"{name}\""
+shared = "sweatbox: {who} shares navigation data \"{name}\""
+unshared = "sweatbox: {who} does not share navigation data \"{name}\" any more"
+no_navdata = "sweatbox: session {id:u} ({name}) goes on without its navigation data \"{file}\": {reason}"
+# A reason for that.
+navdata_deleted = "there is no such file any more"
 
 # Sessions kept in the database while the server is stopped or the sweatbox off.
 keep_no_memory = "sweatbox: the sessions could not be kept: not enough memory"
@@ -10413,9 +10508,9 @@ cross = "Cross {runway}"
 exit_left = "Exit left"
 # max 23
 exit_right = "Exit right"
-# After landing: it goes on when it is off the runway, and does not wait there.
+# It leaves the runway at a taxiway, and the name of the taxiway goes behind it.
 # max 23
-do_not_stop = "Do not stop"
+exit_at = "Exit at…"
 # It stands on the runway after a landing, and takes off again.
 # max 23
 go = "Go"
@@ -10482,6 +10577,18 @@ heading = "Heading…"
 altitude = "Altitude…"
 # max 23
 speed = "Speed…"
+# Straight to a point; the user types its name.
+# max 23
+direct = "Direct to…"
+# Cleared to fly an approach to a runway and land; the user types which.
+# max 23
+approach = "Approach…"
+# It flies rounds at a point and waits; the user types its name.
+# max 23
+hold = "Hold at…"
+# It goes back to the route of its flight plan.
+# max 23
+rejoin = "On course"
 # It joins the rectangle around a runway there; the user types which runway.
 # max 23
 left_downwind = "Left downwind…"

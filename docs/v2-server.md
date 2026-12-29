@@ -104,7 +104,8 @@ server:
   the world, so everything that works with a pilot works with it. It has no resume token, no peer-to-peer, and nothing of it is
   written to the database. It counts against no limit of sessions, logins or addresses, and is not in `openfsd_v2_sessions`.
 - **Its motion** goes through the same [sender filter](protocol-v2-motion.md) as a client's own aircraft, so it moves just as smoothly.
-  Where it is moved at once (`back`, `moveto`), its state says so and clients do not glide there.
+  Where it is moved at once (`back`, `moveto`), its state says so and clients do not glide there. The operators' record of it, once
+  a second, has the same state with its rates (`sb_motion` in `src/v2srv/sweatbox.c` makes both).
 - **It answers** the queries a pilot's client answers (capabilities, COM1, real name, plane type, configuration, flight plan).
 - **The simulations** run on the event loop in steps of 200 ms, for 12 ms of a tick at most. Files are read, checked and
   written on worker threads.

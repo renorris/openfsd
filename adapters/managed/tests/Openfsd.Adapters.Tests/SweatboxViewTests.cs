@@ -277,9 +277,9 @@ namespace Openfsd.Adapters.Tests
         {
             Func<string, string, int, OaSbxCommand> c = (n, a, f) => new OaSbxCommand { Name = n, Aliases = a, Flags = f };
             var all = new[] { c("cto", "", 1), c("ph", "pos hold", 1), c("p", "pause", 0), c("open", "", 2), c("in", "", 0) };
-            foreach (string s in new[] { "cto", " CTO 120", "pos", "in 30 cto", "hold; p", "In  5  ph" })
+            foreach (string s in new[] { "cto", " CTO 120", "pos", "in 30 cto", "hold; p", "In  5  ph", "on course", "Resume own navigation", "in 5 as filed" })
                 Assert.True(SbxLine.ForAircraft(all, s), s);
-            foreach (string s in new[] { "p", "open hold", "", " ", "EIN123, cto", "nonsense", "in 30 p", "in 30", "in" })
+            foreach (string s in new[] { "p", "open hold", "", " ", "EIN123, cto", "nonsense", "in 30 p", "in 30", "in", "resume exam", "on" })
                 Assert.True(!SbxLine.ForAircraft(all, s), "not: " + s);
         }
 

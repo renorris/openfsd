@@ -414,7 +414,7 @@ static int d_help(ctx *x)
         say(b, TL(x->lang, server_sweatbox_help_command));
         return DONE;
     }
-    if ((cmd = sbx_cmd_find(w, n)) != NULL) {
+    if ((cmd = sbx_cmd_read(x->arg, 1, NULL)) != NULL) { /* "help on course" too */
         sbt_init(&usage);
         sbt_cat(&usage, cmd->flags & SBX_C_AIRCRAFT ? "CALLSIGN, " : "", cmd->name, *cmd->params ? " " : "", cmd->params,
                 (const char *)NULL);
@@ -555,6 +555,8 @@ static void put_remarks(sb_text *t, text_lang lang, const sbx_ac *ac)
     state(t, lang, one.s);
 }
 
+static void on_out(void *u, const char *line);
+
 static int d_info(ctx *x)
 {
     const sbx_ac *ac = sbx_sim_get(x->ss->sim, x->ac);
@@ -562,6 +564,7 @@ static int d_info(ctx *x)
     sbox *b = x->b;
     text_lang lang = x->lang;
     sb_text t, one;
+    char fix[12];
     int ft, heading, kt;
     if (ac == NULL)
         return refuse(x, "%s", TL(lang, server_sweatbox_aircraft_gone));
@@ -598,6 +601,12 @@ static int d_info(ctx *x)
     if (ac->remarks[0])
         sbt_put(&t, TL(lang, server_sweatbox_aircraft_remarks), ac->remarks);
     say_text(b, &t);
+    if (sbx_sim_off_route(x->ss->sim, ac->id, fix)) {
+        sbt_init(&t);
+        sbt_put(&t, TL(lang, server_sweatbox_aircraft_off_route), fix);
+        say_text(b, &t);
+    }
+    (void)sbx_sim_told_later(x->ss->sim, ac->id, on_out, b); /* what `at` and `in` have for it */
     return DONE;
 }
 
@@ -748,6 +757,91 @@ static void put_airport(ctx *x, const sb_sess *ss)
     say_text(x->b, &all);
 }
 
+/* What there is to say about navigation data: its cycle, and until when that holds. name NULL: another account's, and not
+ * shared. */
+static void nav_text(const sbox *b, text_lang lang, const char *name, const char *cycle, const char *to, int in_list, sb_text *t)
+{
+    sbt_init(t);
+    if (name == NULL) {
+        if (cycle[0] == '\0')
+            sbt_put(t, "%s", TL(lang, server_sweatbox_nav_private_used));
+        else if (to[0] == '\0')
+            sbt_put(t, TL(lang, server_sweatbox_nav_private_cycle), cycle);
+        else
+            sbt_put(t, sb_nav_over(b, to) ? TL(lang, server_sweatbox_nav_private_over) : TL(lang, server_sweatbox_nav_private_until), cycle, to);
+        return;
+    }
+    if (cycle[0] != '\0' && to[0] != '\0') {
+        int over = sb_nav_over(b, to);
+        sbt_put(t, in_list ? over ? TL(lang, server_sweatbox_nav_item_over) : TL(lang, server_sweatbox_nav_item_until)
+                   : over  ? TL(lang, server_sweatbox_nav_used_over)
+                           : TL(lang, server_sweatbox_nav_used_until), name, cycle, to);
+    } else if (cycle[0] != '\0') {
+        sbt_put(t, in_list ? TL(lang, server_sweatbox_nav_item_cycle) : TL(lang, server_sweatbox_nav_used_cycle), name, cycle);
+    } else if (in_list) {
+        sbt_cat(t, name, (const char *)NULL);
+    } else {
+        sbt_put(t, TL(lang, server_sweatbox_nav_used), name);
+    }
+}
+
+/* The navigation data of a session. */
+static void put_nav(ctx *x, const sb_sess *ss)
+{
+    const sbx_apt *apt = sbx_sim_airport(ss->sim);
+    sb_text t;
+    if (ss->nav != NULL) {
+        const sbx_nav_about *a = &ss->nav->about;
+        int open = sb_nav_open(ss, x->c->cid); /* else its name is not said either */
+        nav_text(x->b, x->lang, open ? ss->navdata : NULL, a->cycle, a->to, 0, &t);
+        say_text(x->b, &t);
+        if (!open)
+            say(x->b, TL(x->lang, server_sweatbox_nav_private));
+        if (apt == NULL || sb_same(a->icao, apt->icao))
+            return;
+        sbt_init(&t);
+        sbt_put(&t, TL(x->lang, server_sweatbox_nav_other_airport), a->icao, apt->icao);
+    } else if (ss->nav_wait || ss->nav_gone) {
+        char name[V2_SBX_FILENAME_MAX + 1];
+        const char *ref = sbx_sim_nav_name(ss->sim);
+        const sb_file *f = sb_nav_ref_file(x->b, ref);
+        sb_nav_called(ref, name);
+        sbt_init(&t);
+        if (sb_nav_ref_cid(ref) == x->c->cid || (f != NULL && f->shared))
+            sbt_put(&t, ss->nav_wait ? TL(x->lang, server_sweatbox_nav_reading) : TL(x->lang, server_sweatbox_nav_gone), name);
+        else
+            sbt_put(&t, "%s", ss->nav_wait ? TL(x->lang, server_sweatbox_nav_private_reading) : TL(x->lang, server_sweatbox_nav_private_gone));
+    } else {
+        say(x->b, TL(x->lang, server_sweatbox_nav_none));
+        return;
+    }
+    say_text(x->b, &t);
+}
+
+/* A file with navigation data in a list, for this client: 1, or 0: it is another account's. */
+static int nav_item(const ctx *x, const sb_file *f, sb_text *t)
+{
+    sb_text file;
+    int own = f->cid > 0 && f->cid == x->c->cid;
+    if (!own && !f->shared) {
+        if (x->c->max_rating < SB_ADMIN)
+            return 0;
+        sbt_init(t);
+        sbt_put(t, TL(x->lang, server_sweatbox_nav_item_closed), f->name, f->cid, f->owner, (f->size + 999u) / 1000u);
+        return 1;
+    }
+    nav_text(x->b, x->lang, f->name, f->cycle, f->to, 1, t);
+    if (!f->shared)
+        return 1;
+    file = *t;
+    sbt_init(t);
+    if (own)
+        sbt_put(t, TL(x->lang, server_sweatbox_nav_item_shared_own), file.s);
+    else
+        sbt_put(t, TL(x->lang, server_sweatbox_nav_item_shared), file.s, f->owner);
+    return 1;
+}
+
 static int d_files(ctx *x)
 {
     sbox *b = x->b;
@@ -757,17 +851,26 @@ static int d_files(ctx *x)
     (void)word(x->arg, w, sizeof w);
     if (*x->arg && (only = sb_kind_of(w, strlen(w))) == 0)
         return refuse(x, "%s", TL(x->lang, server_sweatbox_file_how));
-    for (kind = V2_SBX_F_AIRPORT; kind <= V2_SBX_F_SAVED; kind++) {
+    for (kind = V2_SBX_F_AIRPORT; kind <= V2_SBX_F_NAVDATA; kind++) {
         const char *head = SB_BY_FILE(kind, TL(x->lang, server_sweatbox_file_airports),
-                                      TL(x->lang, server_sweatbox_file_scenarios), TL(x->lang, server_sweatbox_file_saved));
+                                      TL(x->lang, server_sweatbox_file_scenarios), TL(x->lang, server_sweatbox_file_saved),
+                                      TL(x->lang, server_sweatbox_file_navdata));
         sb_text t;
         if (only != 0 && only != kind)
             continue;
         sbt_init(&t);
-        for (i = 0; i < SB_SLOTS; i++) {
+        for (i = 0; i < SB_ALL_SLOTS; i++) {
             const sb_file *f = &b->files[i];
             if (f->used != 1 || f->kind != kind)
                 continue;
+            if (kind == V2_SBX_F_NAVDATA) {
+                sb_text o;
+                if (nav_item(x, f, &o)) {
+                    n++;
+                    item(b, &t, head, o.s);
+                }
+                continue;
+            }
             n++;
             if (f->icao[0] && !has(f->name, f->icao)) {
                 sb_text o;
@@ -849,6 +952,8 @@ static int d_join(ctx *x)
         return refuse(x, TL(x->lang, server_sweatbox_session_join_not), ss->owner, x->c->label);
     sb_join(x->b, x->c, ss);
     put_session(x->b, x, ss);
+    if (ss->nav_gone) /* found out when nobody was here */
+        put_nav(x, ss);
     return DONE;
 }
 
@@ -1024,6 +1129,13 @@ static int d_watch(ctx *x)
         return refuse(x, "%s", TL(x->lang, server_sweatbox_answer_watch));
     x->c->watch = 1;
     x->c->full = 1;
+    {
+        char w[16], how[16];
+        const char *rest = word(x->arg, w, sizeof w);
+        (void)word(rest, how, sizeof how);
+        x->c->nav_files = (uint8_t)sb_same(w, "navdata");
+        x->c->nav_live = x->c->nav_files && sb_same(how, "live");
+    }
     x->c->was_may = (uint8_t)sb_may_operate(x->b, x->c);
     return DONE;
 }
@@ -1083,7 +1195,57 @@ static int d_scenario(ctx *x)
     return load(x, SB_FOR_SCENARIO, V2_SBX_F_SCENARIO);
 }
 
-static int d_resume(ctx *x) { return may_open(x) ? load(x, SB_FOR_RESUME, V2_SBX_F_SAVED) : REFUSED; }
+/* Which navigation data the session has; another one, or none. */
+static int d_navdata(ctx *x)
+{
+    sbox *b = x->b;
+    const sbx_apt *apt = sbx_sim_airport(x->ss->sim);
+    sb_text t, head;
+    size_t i;
+    if (apt == NULL)
+        return no_airport(x);
+    if (sb_same(x->arg, "off")) {
+        sb_sess_nav(x->ss, NULL, NULL);
+        say(b, TL(x->lang, server_sweatbox_nav_off));
+        sb_echo(x->ss, x->c, "navdata off");
+        return DONE;
+    }
+    if (*x->arg != '\0')
+        return load(x, SB_FOR_NAVDATA, V2_SBX_F_NAVDATA);
+    put_nav(x, x->ss);
+    sbt_init(&t);
+    sbt_init(&head);
+    sbt_put(&head, TL(x->lang, server_sweatbox_nav_there_is), apt->icao);
+    for (i = 0; i < SB_ALL_SLOTS; i++) {
+        const sb_file *f = &b->files[i];
+        sb_text o;
+        if (f->used == 1 && f->kind == V2_SBX_F_NAVDATA && sb_same(f->icao, apt->icao) &&
+            (f->shared || (f->cid > 0 && f->cid == x->c->cid)) && nav_item(x, f, &o))
+            item(b, &t, head.s, o.s);
+    }
+    if (t.n == 0)
+        sbt_put(&t, TL(x->lang, server_sweatbox_nav_there_is_none), apt->icao);
+    say_text(b, &t);
+    return DONE;
+}
+
+static int d_resume(ctx *x)
+{
+    int rc = may_open(x) ? load(x, SB_FOR_RESUME, V2_SBX_F_SAVED) : REFUSED;
+    sb_text t;
+    const sbx_cmd *c;
+    if (rc != REFUSED || x->ac != 0)
+        return rc;
+    sbt_init(&t); /* "resume own navigation", with no aircraft chosen */
+    sbt_cat(&t, "resume ", x->arg, (const char *)NULL);
+    c = sbx_cmd_read(t.s, 1, NULL);
+    if (c != NULL && (c->flags & SBX_C_AIRCRAFT)) {
+        sbt_init(&t);
+        sbt_put(&t, TL(x->lang, server_sweatbox_file_resume_pilot), x->arg);
+        sentence(&x->err, t.s);
+    }
+    return rc;
+}
 
 static int d_save(ctx *x)
 {
@@ -1108,17 +1270,36 @@ static int d_save(ctx *x)
     return WAIT;
 }
 
+/* An administrator may write whose navigation data they mean, "EIDW 2601 @1000001": 1, and *cid; the text without it. */
+static int with_owner(const ctx *x, const char *rest, char *name, size_t cap, int *cid)
+{
+    const char *at = strrchr(rest, '@');
+    size_t n = at != NULL ? (size_t)(at - rest) : strlen(rest);
+    int is = at != NULL && x->c->max_rating >= SB_ADMIN && slice_to_int(slice_cstr(at + 1), 1, 0x7fffffff, cid) == 0;
+    if (!is)
+        n = strlen(rest);
+    while (is && n > 0 && rest[n - 1u] == ' ')
+        n--;
+    sb_cut(name, cap, slice_make(rest, n));
+    return is;
+}
+
 static int d_rm(ctx *x)
 {
-    char w[16], name[V2_SBX_FILENAME_MAX + 1], err[SB_WHY_MAX];
+    char w[16], name[V2_SBX_FILENAME_MAX + 1], what[V2_SBX_LINE_MAX + 1], err[SB_WHY_MAX];
     const char *rest = word(x->arg, w, sizeof w);
-    int kind = sb_kind_of(w, strlen(w));
+    int kind = sb_kind_of(w, strlen(w)), whose, cid = 0;
     sb_file *f;
     if (kind == 0 || !*rest)
         return refuse(x, "%s", TL(x->lang, server_sweatbox_file_delete_how));
-    if (file_name(x, rest, name) != 0)
+    whose = with_owner(x, rest, what, sizeof what, &cid) && kind == V2_SBX_F_NAVDATA;
+    if (file_name(x, whose ? what : rest, name) != 0)
         return REFUSED;
-    if ((f = sb_lib_find(x->b, kind, name)) == NULL)
+    f = whose ? sb_lib_find_of(x->b, name, cid) : sb_lib_find(x->b, kind, name, x->c->cid);
+    if (f == NULL && !whose && kind == V2_SBX_F_NAVDATA && x->c->max_rating >= SB_ADMIN &&
+        (f = sb_lib_find_other(x->b, name)) != NULL) /* never by a slip */
+        return refuse(x, TL(x->lang, server_sweatbox_file_delete_whose), f->owner, f->name, f->cid);
+    if (f == NULL)
         return refuse(x, "%s", TL(x->lang, server_sweatbox_file_unknown));
     if (!sb_lib_mine(x->c, f))
         return refuse(x, TL(x->lang, server_sweatbox_file_delete_not), f->owner);
@@ -1129,6 +1310,49 @@ static int d_rm(ctx *x)
     }
     return WAIT;
 }
+
+/* Let others have navigation data, or not any more. */
+static int share(ctx *x, int on)
+{
+    char w[16], name[V2_SBX_FILENAME_MAX + 1], err[SB_WHY_MAX];
+    const char *rest = word(x->arg, w, sizeof w);
+    const sb_file *f, *other;
+    sb_text t;
+    if (sb_kind_of(w, strlen(w)) != V2_SBX_F_NAVDATA || !*rest)
+        return refuse(x, "%s", on ? TL(x->lang, server_sweatbox_file_share_how) : TL(x->lang, server_sweatbox_file_unshare_how));
+    if (file_name(x, rest, name) != 0)
+        return REFUSED;
+    f = sb_lib_find(x->b, V2_SBX_F_NAVDATA, name, x->c->cid);
+    if (f == NULL)
+        return refuse(x, TL(x->lang, server_sweatbox_file_no_navdata), name);
+    if (f->cid != x->c->cid)
+        return refuse(x, TL(x->lang, server_sweatbox_file_share_not), f->owner);
+    if (on && f->source[0] == '\0')
+        return refuse(x, TL(x->lang, server_sweatbox_file_share_unknown), f->name);
+    if (on && !sbx_nav_may_share(f->source))
+        return refuse(x, TL(x->lang, server_sweatbox_file_share_licensed), f->name, f->source);
+    if (f->shared == (on != 0)) {
+        sbt_init(&t);
+        if (on)
+            sbt_put(&t, TL(x->lang, server_sweatbox_file_shared), f->name, f->name);
+        else
+            sbt_put(&t, TL(x->lang, server_sweatbox_file_unshared), f->name);
+        say_text(x->b, &t);
+        return DONE;
+    }
+    other = on ? sb_lib_find(x->b, V2_SBX_F_NAVDATA, name, 0) : NULL; /* as somebody who has none sees it */
+    if (other != NULL && other != f)
+        return refuse(x, TL(x->lang, server_sweatbox_file_share_name), other->owner);
+    x->c->job = 1;
+    if (sb_lib_share(x->b, x->c, f, on, err, sizeof err) != 0) {
+        x->c->job = 0;
+        return refuse(x, "%s", err);
+    }
+    return WAIT;
+}
+
+static int d_share(ctx *x) { return share(x, 1); }
+static int d_unshare(ctx *x) { return share(x, 0); }
 
 /* Text to all operators of a session, and in the answer for the one who asked
  * if nothing else would show it to them. */
@@ -1150,6 +1374,93 @@ static void announce(ctx *x, const char *text, size_t n)
     x->b->hush = 0;
 }
 
+/* A session resumed without the navigation data it had, because it is not there or not theirs to have: also when the server
+ * comes back, until it gets some. */
+static void nav_without(sb_sess *ss)
+{
+    char name[V2_SBX_FILENAME_MAX + 1], ref[64];
+    const char *was = sbx_sim_nav_name(ss->sim), *at = strchr(was, '@');
+    int cid = 0;
+    ss->nav_gone = 1;
+    if (at != NULL)
+        (void)slice_to_int(slice_make(at + 1, strcspn(at + 1, "?")), 1, 0x7fffffff, &cid);
+    sb_nav_called(was, name);
+    sb_nav_ref(name, cid, 1, ref);
+    sbx_sim_set_nav(ss->sim, NULL, ref);
+}
+
+/* The navigation data that a job got for what it loads. A reason why there is none is told, and does not stop the rest. */
+static void take_nav(ctx *x, sb_sess *ss, sb_job *j)
+{
+    sb_text t;
+    int found = j->nav_f.used, had = sbx_sim_nav_name(ss->sim)[0] != '\0';
+    int told = found || had; /* a session without any is as it always was */
+    int ok = found && sb_lib_nav_ok(x->b, &j->nav_f, x->c->cid);
+    if (found && !ok) { /* it went while it was read */
+        sb_navset_drop(j->navset);
+        j->navset = NULL;
+        sbt_init(&t);
+        sbt_put(&t, TL(x->lang, server_sweatbox_file_no_navdata), j->nav_f.name);
+        v2s_strcpy(j->nav_err, sizeof j->nav_err, t.s);
+    }
+    if (j->navset != NULL) {
+        sb_sess_nav(ss, j->navset, &j->nav_f);
+        j->navset = NULL;
+    } else if (found) {
+        sbt_init(&t);
+        sbt_put(&t, TL(x->lang, server_sweatbox_nav_failed), j->nav_f.name, j->nav_err);
+        say_text(x->b, &t);
+        if (j->why == SB_FOR_RESUME && !ok)
+            nav_without(ss);
+        else if (j->why == SB_FOR_RESUME) /* its name stays: it may be read another time */
+            ss->nav_gone = 1;
+        else
+            sb_sess_nav(ss, NULL, NULL);
+        return;
+    } else if (j->why == SB_FOR_RESUME) {
+        if (had)
+            nav_without(ss);
+    } else {
+        sb_sess_nav(ss, NULL, NULL);
+    }
+    if (told)
+        put_nav(x, ss);
+}
+
+/* Does what was loaded want navigation data, too, that a worker has to read first? The newest of the airport, or that
+ * which a saved session had. */
+static int waits_for_nav(ctx *x, sb_job *j)
+{
+    const sbx_apt *apt = j->made != NULL ? sbx_sim_airport(j->made->sim) : NULL;
+    const sb_file *f = NULL;
+    if (j->nav_step != 0 || apt == NULL)
+        return 0;
+    if (j->why == SB_FOR_RESUME) { /* saved by whoever: only what the one who resumes it may have */
+        f = sb_nav_ref_file(x->b, sbx_sim_nav_name(j->made->sim));
+        if (f != NULL && !f->shared && f->cid != x->c->cid)
+            f = NULL;
+    } else if (j->why == SB_FOR_AIRPORT || x->ss == NULL || sbx_sim_airport(x->ss->sim) == NULL)
+        f = sb_lib_nav_for(x->b, apt->icao, x->c->cid);
+    j->nav_step = 2;
+    return f != NULL && sb_lib_read_nav(x->b, j, f);
+}
+
+static int no_session(ctx *x);
+
+static int loaded_nav(ctx *x, sb_job *j)
+{
+    if (x->ss == NULL)
+        return no_session(x);
+    if (sbx_sim_airport(x->ss->sim) == NULL)
+        return no_airport(x);
+    if (!sb_lib_nav_ok(x->b, &j->nav_f, x->c->cid))
+        return refuse(x, TL(x->lang, server_sweatbox_file_no_navdata), j->nav_f.name);
+    if (j->navset == NULL)
+        return refuse(x, "%s", j->nav_err);
+    take_nav(x, x->ss, j);
+    return DONE;
+}
+
 static int loaded_airport(ctx *x, sb_job *j)
 {
     char err[SB_WHY_MAX];
@@ -1168,6 +1479,8 @@ static int loaded_airport(ctx *x, sb_job *j)
     sb_sess_airport(ss, j->name, sb_blob_take(j->text, j->n));
     j->text = NULL;
     put_airport(x, ss);
+    take_nav(x, ss, j);
+    ss->plans_cid = 0; /* it had no aircraft, and cannot go back to when it had some */
     return DONE;
 }
 
@@ -1213,6 +1526,7 @@ static int loaded_scenario(ctx *x, sb_job *j)
         if (j->apt_name[0] == '\0')
             say(b, TL(lang, server_sweatbox_scenario_own_airport));
         put_airport(x, ss);
+        take_nav(x, ss, j); /* before its aircraft: their routes are looked up in it */
     } else if (j->air.airport[0] && !sb_same(j->air.airport, sbx_sim_airport(ss->sim)->icao)) {
         sbt_init(&t);
         sbt_put(&t, TL(lang, server_sweatbox_scenario_other_airport), j->air.airport, sbx_sim_airport(ss->sim)->icao);
@@ -1290,6 +1604,8 @@ static int loaded_saved(ctx *x, sb_job *j)
     sbx_sim_set_paused(ss->sim, 1);
     ss->more = 1;
     put_session(b, x, ss);
+    ss->plans_cid = j->f.plans_cid;
+    take_nav(x, ss, j);
     for (i = 0; i < sbx_sim_count(ss->sim); i++) {
         const char *cs = sbx_sim_at(ss->sim, i)->callsign;
         if (sb_callsign_taken(b, cs)) {
@@ -1331,6 +1647,10 @@ void sb_load_done(sbox *b, sb_job *j)
         rc = refuse(&x, "%s", TL(x.lang, server_sweatbox_power_was_switched_off));
     else if (j->ss != 0 && c->cur != j->ss)
         rc = refuse(&x, "%s", TL(x.lang, server_sweatbox_session_was_closed));
+    else if (waits_for_nav(&x, j))
+        return;
+    else if (j->why == SB_FOR_NAVDATA)
+        rc = loaded_nav(&x, j);
     else if (j->why == SB_FOR_AIRPORT)
         rc = loaded_airport(&x, j);
     else if (j->why == SB_FOR_RESUME)
@@ -1343,8 +1663,11 @@ void sb_load_done(sbox *b, sb_job *j)
     if (rc == DONE && x.ss != NULL) {
         sb_text t;
         sbt_init(&t);
-        sbt_cat(&t, j->why == SB_FOR_AIRPORT ? "airport " : j->why == SB_FOR_RESUME ? "resume " : "scenario ", j->name,
-                (const char *)NULL);
+        if (j->why == SB_FOR_NAVDATA && !x.ss->nav_shared)
+            sbt_cat(&t, "navdata ...", (const char *)NULL); /* what it is called is for its owner */
+        else
+            sbt_cat(&t, j->why == SB_FOR_AIRPORT ? "airport " : j->why == SB_FOR_RESUME ? "resume "
+                        : j->why == SB_FOR_NAVDATA ? "navdata " : "scenario ", j->name, (const char *)NULL);
         sb_echo(x.ss, c, t.s);
     }
     sb_job_free(j);
@@ -1367,7 +1690,8 @@ static const struct {
     {"leave", d_leave, F_SESSION},   {"close", d_close, F_SESSION},   {"allow", d_allow, F_SESSION | F_ECHO},
     {"who", d_who, F_SESSION},       {"freq", d_freq, F_SESSION},     {"files", d_files, 0},
     {"airport", d_airport, 0},       {"scenario", d_scenario, 0},     {"save", d_save, F_SESSION},
-    {"resume", d_resume, 0},         {"rm", d_rm, 0},
+    {"resume", d_resume, 0},         {"rm", d_rm, 0},                 {"navdata", d_navdata, F_SESSION},
+    {"share", d_share, 0},           {"unshare", d_unshare, 0},
 };
 
 static int may_not(ctx *x)
@@ -1389,8 +1713,31 @@ static int no_session(ctx *x)
 
 static void on_out(void *u, const char *line) { say(u, line); }
 
+static int one_of(const sbx_cmd *cmd, const char *const *names)
+{
+    for (; cmd != NULL && *names != NULL; names++)
+        if (strcmp(cmd->name, *names) == 0)
+            return 1;
+    return 0;
+}
+
+/* "6000", "fl120": feet, 0: something else. */
+static int feet_of(const char *arg)
+{
+    char w[12];
+    int level = arg[0] == 'f' || arg[0] == 'F', ft;
+    (void)word(arg, w, sizeof w);
+    if (slice_to_int(slice_cstr(w + (level ? (w[1] == 'l' || w[1] == 'L' ? 2 : 1) : 0)), 1, level ? 600 : 60000, &ft) != 0)
+        return 0;
+    return level ? ft * 100 : ft;
+}
+
 /* Does this only ask? Then the others need not hear of it. */
-static int asks(const sbx_cmd *cmd) { return strcmp(cmd->name, "ops") == 0 || strcmp(cmd->name, "getcoords") == 0; }
+static int asks(const sbx_cmd *cmd)
+{
+    static const char *const names[] = {"ops", "getcoords", "procs", "chart", "fix", "where", NULL};
+    return one_of(cmd, names);
+}
 
 static int skip(ctx *x)
 {
@@ -1434,6 +1781,11 @@ static int simulate(ctx *x, const sbx_cmd *cmd, const char *line, uint64_t *plan
             return refuse(x, "%s", TL(x->lang, server_sweatbox_notice_which_frequency));
     }
     x->b->said_khz = 0;
+    sbx_sim_set_utc(ss->sim, (int)(v2s_wall_ms(x->b->v) / 1000 % 86400));
+    sbx_sim_nav_private(ss->sim, ss->nav != NULL && !sb_nav_open(ss, x->c->cid), !ss->nav_shared);
+    /* Asked on the frequency, where others listen: what only the owner of the data may know is not said there. */
+    x->c->q->ask.own = x->a->way == SB_WAY_RADIO && (cmd->flags & (SBX_C_LISTS | SBX_C_LOOKS)) && ss->nav != NULL &&
+                       !ss->nav_shared && sb_nav_open(ss, x->c->cid);
     if (sbx_sim_command(ss->sim, x->ac, line, on_out, x->b) != 0) {
         /* The last line is the reason. */
         const char *q = x->b->lines.p, *last = NULL;
@@ -1502,6 +1854,7 @@ static void one(sbox *b, sb_client *c)
     x.c = c;
     x.lang = c->lang;
     x.a = &l->ask;
+    l->ask.own = 0; /* of the command before */
     if (!l->begun) {
         l->begun = 1;
         if (l->ask.way == SB_WAY_RADIO) /* on the air: the others with this frequency hear it */
@@ -1557,8 +1910,8 @@ static void one(sbox *b, sb_client *c)
         command_over(b, c, NULL, 0);
         return;
     }
-    x.arg = word(rest, w, sizeof w);
-    cmd = sbx_cmd_find(w, strlen(w));
+    (void)word(rest, w, sizeof w);
+    cmd = sbx_cmd_read(rest, x.ac != 0, &x.arg); /* "on course" too */
     if (cmd != NULL && strcmp(cmd->name, "go") == 0 && sb_same_n(x.arg, "around", 6)) {
         cmd = NULL; /* `go` ends a stop and go */
         v2s_strcpy(w, sizeof w, "go-around");
@@ -1610,11 +1963,12 @@ static void one(sbox *b, sb_client *c)
     if (rc == WAIT) /* it ends in sb_job_over, or did so already */
         return;
     if (rc == DONE && strcmp(cmd->name, "cm") == 0)
-        (void)slice_to_int(slice_cstr(x.arg), 1, 60000, &l->did_alt); /* on the runway it only makes a note */
+        l->did_alt = feet_of(x.arg); /* on the runway it only makes a note */
     if (rc == DONE)
         did(l, c->cur, cmd->flags & SBX_C_AIRCRAFT || strcmp(cmd->name, "in") == 0 ? x.ac : 0,
             cmd->group == SBX_G_XPDR && strcmp(cmd->name, "say") != 0 ? SB_DID_XPDR
-            : cmd->group == SBX_G_PLAN ? SB_DID_PLAN : cmd->group == SBX_G_AIR ? SB_DID_AIR : 0);
+            : cmd->group == SBX_G_PLAN ? SB_DID_PLAN
+            : cmd->group == SBX_G_AIR || cmd->group == SBX_G_NAV || cmd->group == SBX_G_APPROACH ? SB_DID_AIR : 0);
     if (rc == DONE && cmd != NULL && (cmd->flags & SBX_C_DESK) && (desk[i].flags & F_ECHO) && c->cur == was &&
         x.ss != NULL)
         sb_echo(x.ss, c, rest);

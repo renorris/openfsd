@@ -676,6 +676,7 @@ void sb_sess_free(sb_sess *ss)
     if (ss == NULL)
         return;
     sbx_sim_free(ss->sim);
+    sb_navset_drop(ss->nav);
     sb_blob_drop(ss->live);
     free(ss->pl);
     free(ss);
@@ -794,6 +795,8 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
 static void plane_free(sb_plane *p)
 {
     free(p->route);
+    free(p->fms);
+    free(p->line);
     free(p);
 }
 
@@ -839,6 +842,14 @@ static void sim_language(sb_sess *ss, const sb_client *c)
         sbx_sim_set_lang(ss->sim, c->lang);
 }
 
+/* Who is in a session with somebody else's navigation data sees that there is some, and who is not does not: its record goes out
+ * again. */
+static void nav_looks(sb_sess *ss)
+{
+    if (ss->nav != NULL && !ss->nav_shared)
+        ss->chg = ++ss->b->seq;
+}
+
 void sb_join(sbox *b, sb_client *c, sb_sess *ss)
 {
     sb_sess *old = sb_sess_find(b, c->cur);
@@ -855,9 +866,12 @@ void sb_join(sbox *b, sb_client *c, sb_sess *ss)
         ss->used_ms = b->v->now_ms;
         sim_language(ss, c);
         sb_sess_changed(ss);
+        nav_looks(ss);
     }
-    if (old != NULL)
+    if (old != NULL) {
         sb_sess_changed(old);
+        nav_looks(old);
+    }
 }
 
 void sb_sess_airport(sb_sess *ss, const char *name, sb_blob *live)
@@ -871,6 +885,27 @@ void sb_sess_airport(sb_sess *ss, const char *name, sb_blob *live)
         ss->centre.lat = ss->centre.lon = 0.0;
     if (ss->b != NULL)
         sb_sess_changed(ss);
+}
+
+void sb_sess_nav(sb_sess *ss, sb_navset *nav, const sb_file *f)
+{
+    sb_navset *old = ss->nav;
+    char ref[64] = "";
+    if (nav != NULL)
+        sb_nav_ref(f->name, f->cid, 0, ref);
+    /* Its aircraft keep the plans they have from the one before. The one that it had before a stop, or when it was saved, is
+     * not another one. */
+    if (old != NULL ? nav == NULL || strcmp(old->digest, nav->digest) != 0 : strcmp(sbx_sim_nav_name(ss->sim), ref) != 0)
+        ss->plans_cid = sb_sess_plans(ss);
+    ss->nav = nav;
+    v2s_strcpy(ss->navdata, sizeof ss->navdata, nav != NULL ? f->name : "");
+    ss->nav_cid = nav != NULL ? f->cid : 0;
+    ss->nav_shared = (uint8_t)sb_lib_nav_shared(ss->b, ss);
+    ss->nav_wait = ss->nav_gone = 0;
+    sbx_sim_set_nav(ss->sim, nav != NULL ? nav->nav : NULL, ref);
+    sb_navset_drop(old);
+    ss->nav_gen++;
+    sb_sess_changed(ss);
 }
 
 /* ---- aircraft on the network ------------------------------------------------------------ */
@@ -939,6 +974,57 @@ static uint16_t squawk_bin(int dec)
                       (d % 10u & 7u));
 }
 
+void sb_motion(const sbx_ac *ac, const sb_last *was, uint32_t t0, int paused, int jumped, v2_motion *m)
+{
+    /* The simulation's track is the way of the last step, from where it began to where it ended: half of its turn behind. */
+    double trk = (ac->track + ac->turn_dps * STEP_S / 2.0) * PI / 180.0;
+    memset(m, 0, sizeof *m);
+    m->t0 = t0;
+    m->kind = V2_MODEL_FULL;
+    m->lat = lat_bin(ac->pos.lat);
+    m->lon = lon_bin(ac->pos.lon);
+    m->alt = clamp(ac->alt_ft * 30.48, (double)V2_ALT_MAX);
+    m->hdg = ang_bin(ac->hdg);
+    m->pitch = (int16_t)ang_bin(ac->pitch);
+    m->bank = (int16_t)ang_bin(ac->bank);
+    if (ac->on_ground)
+        m->flags |= V2_MF_ON_GROUND;
+    if (jumped)
+        m->flags |= V2_MF_TELEPORT;
+    if (paused) {
+        m->flags |= V2_MF_PAUSED;
+    } else {
+        m->vn = clamp(ac->gs_kt * KT_CMS * cos(trk), V2_VEL_H_MAX);
+        m->ve = clamp(ac->gs_kt * KT_CMS * sin(trk), V2_VEL_H_MAX);
+        m->vu = clamp(ac->vs_fpm * FPM_CMS, V2_VEL_V_MAX);
+        m->yaw_rate = clamp(ac->turn_dps * 524288.0 / 360.0, V2_RATE_MAX);
+        if (was != NULL && was->have && !jumped) {
+            m->acc_along = clamp((ac->gs_kt - was->gs_kt) * KT_CMS / STEP_S, V2_ACC_MAX);
+            m->acc_vert = clamp((ac->vs_fpm - was->vs_fpm) * FPM_CMS / STEP_S, V2_ACC_MAX);
+            m->roll_rate = clamp((ac->bank - was->bank) / STEP_S * 524288.0 / 360.0, V2_RATE_MAX);
+            m->pitch_rate = clamp((ac->pitch - was->pitch) / STEP_S * 524288.0 / 360.0, V2_RATE_MAX);
+        }
+    }
+    if (ac->engines_on)
+        m->disc.lights |= V2_LIGHT_NAV | V2_LIGHT_BEACON;
+    if (ac->lights_strobe)
+        m->disc.lights |= V2_LIGHT_STROBE;
+    if (ac->lights_landing)
+        m->disc.lights |= V2_LIGHT_LANDING;
+    if (ac->on_ground && ac->engines_on && ac->gs_kt > 0.5)
+        m->disc.lights |= V2_LIGHT_TAXI;
+    m->disc.config = ac->gear_down ? V2_CFG_GEAR_DOWN : 0;
+    m->disc.flaps = (uint8_t)(ac->flaps < 0 ? 0 : ac->flaps > V2_FLAPS_MAX ? V2_FLAPS_MAX : ac->flaps);
+    m->disc.engines = !ac->engines_on ? 0 : ac->engine == 'J' || ac->engine == 'T' ? 3 : 1;
+    m->disc.xpdr_code = squawk_bin(ac->squawk);
+    m->disc.xpdr_mode = ac->xpdr == SBX_XPDR_IDENT    ? V2_XPDR_IDENT
+                        : ac->xpdr == SBX_XPDR_NORMAL ? V2_XPDR_MODE_C
+                                                      : V2_XPDR_STANDBY;
+    v2_motion_canon(m);
+}
+
+static int jumped(const sb_plane *p, const sbx_ac *ac) { return p->jump || ac->jumps != p->jumps; }
+
 /* The aircraft at network time t0, into the world if anyone should hear of
  * it: what a pilot's client does with each frame of its simulator. */
 static void plane_motion(sb_plane *p, const sbx_ac *ac, uint32_t t0, int paused)
@@ -946,67 +1032,24 @@ static void plane_motion(sb_plane *p, const sbx_ac *ac, uint32_t t0, int paused)
     v2srv *v = p->ss->b->v;
     const sbx_apt *apt = sbx_sim_airport(p->ss->sim);
     world_ent *e = p->s != NULL ? world_get(v->wd, p->s->slot) : NULL;
-    double trk = ac->track * PI / 180.0;
-    v2_motion m, out;
+    v2_motion out;
     int low;
     if (e == NULL)
         return;
-    memset(&m, 0, sizeof m);
-    m.t0 = t0;
-    m.kind = V2_MODEL_FULL;
-    m.lat = lat_bin(ac->pos.lat);
-    m.lon = lon_bin(ac->pos.lon);
-    m.alt = clamp(ac->alt_ft * 30.48, (double)V2_ALT_MAX);
-    m.hdg = ang_bin(ac->hdg);
-    m.pitch = (int16_t)ang_bin(ac->pitch);
-    m.bank = (int16_t)ang_bin(ac->bank);
-    if (ac->on_ground)
-        m.flags |= V2_MF_ON_GROUND;
-    if (p->jump || ac->jumps != p->jumps)
-        m.flags |= V2_MF_TELEPORT;
-    if (paused) {
-        m.flags |= V2_MF_PAUSED;
-    } else {
-        m.vn = clamp(ac->gs_kt * KT_CMS * cos(trk), V2_VEL_H_MAX);
-        m.ve = clamp(ac->gs_kt * KT_CMS * sin(trk), V2_VEL_H_MAX);
-        m.vu = clamp(ac->vs_fpm * FPM_CMS, V2_VEL_V_MAX);
-        m.yaw_rate = clamp(ac->turn_dps * 524288.0 / 360.0, V2_RATE_MAX);
-        if (p->have_last && !(m.flags & V2_MF_TELEPORT)) {
-            m.acc_along = clamp((ac->gs_kt - p->gs_kt) * KT_CMS / STEP_S, V2_ACC_MAX);
-            m.acc_vert = clamp((ac->vs_fpm - p->vs_fpm) * FPM_CMS / STEP_S, V2_ACC_MAX);
-            m.roll_rate = clamp((ac->bank - p->bank) / STEP_S * 524288.0 / 360.0, V2_RATE_MAX);
-            m.pitch_rate = clamp((ac->pitch - p->pitch) / STEP_S * 524288.0 / 360.0, V2_RATE_MAX);
-        }
-    }
+    sb_motion(ac, &p->last, t0, paused, jumped(p, ac), &p->m);
     p->jump = 0;
     p->jumps = ac->jumps;
-    p->gs_kt = ac->gs_kt;
-    p->vs_fpm = ac->vs_fpm;
-    p->bank = ac->bank;
-    p->pitch = ac->pitch;
-    p->have_last = 1;
-    if (ac->engines_on)
-        m.disc.lights |= V2_LIGHT_NAV | V2_LIGHT_BEACON;
-    if (ac->lights_strobe)
-        m.disc.lights |= V2_LIGHT_STROBE;
-    if (ac->lights_landing)
-        m.disc.lights |= V2_LIGHT_LANDING;
-    if (ac->on_ground && ac->engines_on && ac->gs_kt > 0.5)
-        m.disc.lights |= V2_LIGHT_TAXI;
-    m.disc.config = ac->gear_down ? V2_CFG_GEAR_DOWN : 0;
-    m.disc.flaps = (uint8_t)(ac->flaps < 0 ? 0 : ac->flaps > V2_FLAPS_MAX ? V2_FLAPS_MAX : ac->flaps);
-    m.disc.engines = !ac->engines_on ? 0 : ac->engine == 'J' || ac->engine == 'T' ? 3 : 1;
-    m.disc.xpdr_code = squawk_bin(ac->squawk);
-    m.disc.xpdr_mode = ac->xpdr == SBX_XPDR_IDENT    ? V2_XPDR_IDENT
-                       : ac->xpdr == SBX_XPDR_NORMAL ? V2_XPDR_MODE_C
-                                                     : V2_XPDR_STANDBY;
-    v2_motion_canon(&m);
+    p->last.gs_kt = ac->gs_kt;
+    p->last.vs_fpm = ac->vs_fpm;
+    p->last.bank = ac->bank;
+    p->last.pitch = ac->pitch;
+    p->last.have = 1;
     /* What is below it is known at the airport alone, which is flat. */
     low = apt != NULL && (ac->on_ground || (ac->alt_ft < apt->field_ft + 3000.0 &&
                                             sbx_dist_nm(ac->pos, p->ss->centre) < 5.0));
     v2s_ground_set(v, p->s->slot, low, low ? clamp(apt->field_ft, V2_GROUND_MAX_FT) : 0);
     v2_filter_set_demand(&p->f, &e->demand);
-    if (v2_filter_step(&p->f, &m, &out) != 0) {
+    if (v2_filter_step(&p->f, &p->m, &out) != 0) {
         out.seq = ++p->seq;
         v2_filter_commit(&p->f, &out);
         world_update(v->wd, p->s->slot, &out);
@@ -1095,9 +1138,26 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     r->cleared_takeoff = ac->cleared_takeoff != 0;
     r->traffic = ac->traffic;
     r->helo = ac->engine == 'H';
+    v2s_strcpy(r->exit, sizeof r->exit, ac->exit);
+    r->exit_side = ac->exit_side;
     r->way = p->route_chg != 0 ? ac->way : 0;
     r->way_ft = r->way != 0 ? (uint32_t)clamp(ac->way_ft + 0.5, 1e9) : 0;
     r->way_held = r->way != 0 ? ac->way_held : 0;
+    if (p->last.have)
+        v2_sbx_motion_put(r, &p->m);
+    r->fms_leg = r->next_nm10 = r->next_s = -1;
+    if (p->fms_chg == 0) /* no plan, or none that its operators could have been told */
+        return;
+    r->fms = ac->fms;
+    r->fms_leg = ac->fms_leg >= 0 && (uint32_t)ac->fms_leg < p->fms->nleg ? ac->fms_leg : -1;
+    r->lnav = (uint8_t)ac->lnav;
+    r->vnav = (uint8_t)ac->vnav;
+    v2s_strcpy(r->next, sizeof r->next, ac->next);
+    r->next_nm10 = ac->next_nm < 0 ? -1 : clamp(ac->next_nm * 10.0 + 0.5, 1e6);
+    r->next_s = ac->next_s < 0 ? -1 : clamp(ac->next_s + 0.5, 360000.0);
+    v2s_strcpy(r->approach, sizeof r->approach, ac->approach);
+    r->app_cleared = (uint8_t)ac->app_cleared;
+    r->missed = ac->missed != 0;
 }
 
 /* The way it taxies, when that is another one. */
@@ -1135,8 +1195,137 @@ static void plane_route(sb_plane *p, const sbx_ac *ac)
     p->route_chg = ++p->ss->seq;
 }
 
-/* What changed about it, for the operators: at once, but where it is once a
- * second. */
+static void put_point(v2_sbx_point *o, sbx_pt p)
+{
+    o->lat_e7 = clamp(p.lat * 1e7, 900000000.0);
+    o->lon_e7 = clamp(p.lon * 1e7, 1800000000.0);
+}
+
+/* From p to the line from a to b, in feet: flat, as good as it has to be for that. */
+static double off_line(v2_sbx_point p, v2_sbx_point a, v2_sbx_point b)
+{
+    const double ft = 6076.115 * 60.0 * 1e-7;
+    double k = ft * cos((double)p.lat_e7 * 1e-7 * (PI / 180.0)), u;
+    double ax = ((double)a.lon_e7 - p.lon_e7) * k, ay = ((double)a.lat_e7 - p.lat_e7) * ft;
+    double bx = ((double)b.lon_e7 - a.lon_e7) * k, by = ((double)b.lat_e7 - a.lat_e7) * ft, n = bx * bx + by * by;
+    u = n > 0.0 ? -(ax * bx + ay * by) / n : 0.0;
+    u = u < 0.0 ? 0.0 : u > 1.0 ? 1.0 : u;
+    return hypot(ax + u * bx, ay + u * by);
+}
+
+/* Do the points of a, from the one `from` on, lie on the line b, in its order? *first: the point of b before the first. */
+static int lies_on(const v2_sbx_fms_line *a, uint32_t from, const v2_sbx_fms_line *b, uint32_t *first)
+{
+    enum { AHEAD = 12 }; /* so many parts of b may be between two points: it crosses itself, and has to be followed */
+    uint32_t i, k = 0;
+    for (i = from; i < a->npoint; i++) {
+        uint32_t end = i == from ? b->npoint : k + AHEAD;
+        for (; k + 1u < b->npoint && k < end; k++)
+            if (off_line(a->point[i], b->point[k], b->point[k + 1u]) < SB_LINE_FT)
+                break;
+        if (k + 1u >= b->npoint || k >= end)
+            return 0;
+        if (i == from)
+            *first = k;
+    }
+    return 1;
+}
+
+/* Is the line still the one they have? It begins where the aircraft is, so it is always shorter than it was. */
+static int same_line(const v2_sbx_fms_line *now, const v2_sbx_fms_line *was)
+{
+    uint32_t at = 0, x;
+    v2_sbx_point e;
+    if (now->npoint < 2u || was->npoint < 2u)
+        return now->npoint == was->npoint;
+    e = now->point[now->npoint - 1u];
+    return off_line(e, was->point[was->npoint - 1u], was->point[was->npoint - 1u]) < SB_LINE_FT &&
+           lies_on(now, 0, was, &at) && lies_on(was, at + 1u, now, &x);
+}
+
+static void put_legs(v2_sbx_fms *r, const sbx_fms *f)
+{
+    size_t i;
+    v2s_strcpy(r->dep, sizeof r->dep, f->dep);
+    v2s_strcpy(r->arr, sizeof r->arr, f->arr);
+    v2s_strcpy(r->rwy_dep, sizeof r->rwy_dep, f->rwy_dep);
+    v2s_strcpy(r->rwy_arr, sizeof r->rwy_arr, f->rwy_arr);
+    v2s_strcpy(r->sid, sizeof r->sid, f->sid);
+    v2s_strcpy(r->sid_trans, sizeof r->sid_trans, f->sid_trans);
+    v2s_strcpy(r->star, sizeof r->star, f->star);
+    v2s_strcpy(r->star_trans, sizeof r->star_trans, f->star_trans);
+    v2s_strcpy(r->app, sizeof r->app, f->app);
+    v2s_strcpy(r->app_trans, sizeof r->app_trans, f->app_trans);
+    for (i = 0; i < f->nleg && i < V2_SBX_FMS_LEGS; i++) {
+        const sbx_fms_leg *l = &f->leg[i];
+        v2_sbx_leg *o = &r->leg[i];
+        v2s_strcpy(o->name, sizeof o->name, l->name);
+        v2s_strcpy(o->via, sizeof o->via, l->via);
+        o->sec = l->sec;
+        o->flags = l->flags;
+        put_point(&o->pos, l->pos);
+        o->alt = l->alt;
+        o->alt1 = clamp(l->alt1, 100000.0);
+        o->alt2 = clamp(l->alt2, 100000.0);
+        o->spd = l->spd;
+        o->kt = l->kt > 0 ? (uint32_t)l->kt : 0;
+        o->crs = l->crs < 0 ? -1 : clamp(l->crs + 0.5, 360.0);
+        o->nm10 = l->nm > 0 ? (uint32_t)clamp(l->nm * 10.0 + 0.5, 1e6) : 0;
+        o->turn = (uint8_t)l->turn;
+    }
+    r->nleg = (uint32_t)i;
+}
+
+/* The flight plan it flies by, and the line: what is another one than its operators have. Looked at when something about it
+ * changed, and now and then, for wind and speed move the line. */
+static void plane_fms(sb_plane *p, const sbx_ac *ac)
+{
+    sb_sess *ss = p->ss;
+    const v2_sbx_aircraft *was = &p->rec;
+    uint32_t now = ss->b->v->now_ms, age = ac->lnav != 0 ? SB_FMS_MS : 4u * SB_FMS_MS;
+    int had = p->fms_chg != 0;
+    v2_sbx_fms *r;
+    v2_sbx_fms_line *l;
+    sbx_fms *f = &ss->b->fms;
+    size_t i;
+    if (ac->fms == 0) {
+        p->fms_chg = p->line_chg = 0;
+        return;
+    }
+    if (had && was->fms == ac->fms && was->fms_leg == ac->fms_leg && was->lnav == ac->lnav && strcmp(was->next, ac->next) == 0 &&
+        strcmp(was->approach, ac->approach) == 0 && was->app_cleared == ac->app_cleared && was->missed == (ac->missed != 0) &&
+        v2_time_diff(now, p->fms_ms) < (int32_t)age)
+        return;
+    p->fms_ms = now;
+    if ((p->fms == NULL && (p->fms = calloc(1, sizeof *p->fms)) == NULL) ||
+        (p->line == NULL && (p->line = calloc(1, sizeof *p->line)) == NULL) || !sbx_sim_fms(ss->sim, ac->id, f)) {
+        p->fms_chg = p->line_chg = 0;
+        return;
+    }
+    r = &ss->b->fms_rec;
+    memset(r, 0, sizeof *r); /* compared as bytes */
+    r->session = p->s != NULL ? p->s->id : 0;
+    r->fms = ac->fms;
+    put_legs(r, f);
+    if (!had || memcmp(r, p->fms, sizeof *r) != 0) {
+        *p->fms = *r;
+        p->fms_chg = ++ss->seq;
+    }
+    l = &ss->b->line_rec;
+    memset(l, 0, sizeof *l);
+    l->session = r->session;
+    l->fms = r->fms;
+    for (i = 0; i < f->npt && i < V2_SBX_FMS_POINTS; i++)
+        put_point(&l->point[i], f->pt[i]);
+    l->npoint = (uint32_t)i;
+    if (!had || p->line_chg == 0 || p->line->fms != l->fms || p->line->session != l->session || !same_line(l, p->line)) {
+        *p->line = *l;
+        p->line_chg = ++ss->seq;
+    }
+}
+
+/* What changed about it, for the operators: at once, but where it is and how
+ * it moves once a second. */
 static void plane_told(sb_plane *p, const sbx_ac *ac, const sbx_apt *apt)
 {
     sb_sess *ss = p->ss;
@@ -1144,9 +1333,23 @@ static void plane_told(sb_plane *p, const sbx_ac *ac, const sbx_apt *apt)
     v2_sbx_aircraft r, q;
     plane_record(p, ac, apt, &r);
     if (p->chg != 0) {
-        if (memcmp(&r, &p->rec, sizeof r) == 0)
-            return;
         q = r;
+        q.t0 = p->rec.t0; /* one that stands still is where it was */
+        q.mflags |= p->rec.mflags & V2_MF_TELEPORT;
+        if (memcmp(&q, &p->rec, sizeof q) == 0)
+            return;
+        q.alt_cm = p->rec.alt_cm;
+        q.hdg16 = p->rec.hdg16;
+        q.pitch16 = p->rec.pitch16;
+        q.bank16 = p->rec.bank16;
+        q.vn = p->rec.vn;
+        q.ve = p->rec.ve;
+        q.vu = p->rec.vu;
+        q.yaw_rate = p->rec.yaw_rate;
+        q.roll_rate = p->rec.roll_rate;
+        q.pitch_rate = p->rec.pitch_rate;
+        q.acc_along = p->rec.acc_along;
+        q.acc_vert = p->rec.acc_vert;
         q.lat_e7 = p->rec.lat_e7;
         q.lon_e7 = p->rec.lon_e7;
         q.alt_ft = p->rec.alt_ft;
@@ -1155,6 +1358,8 @@ static void plane_told(sb_plane *p, const sbx_ac *ac, const sbx_apt *apt)
         q.hdg = p->rec.hdg;
         q.track = p->rec.track;
         q.way_ft = p->rec.way_ft;
+        q.next_nm10 = p->rec.next_nm10;
+        q.next_s = p->rec.next_s;
         if (memcmp(&q, &p->rec, sizeof q) == 0 && v2_time_diff(now, p->told_ms) < 1000)
             return;
     }
@@ -1201,7 +1406,9 @@ static sb_plane *plane_new(sb_sess *ss, const sbx_ac *ac)
     return p;
 }
 
-void sb_sync(sb_sess *ss)
+/* What the simulation has, onto the network and to the operators. moves: after a step of it (at ss->due), 1; 2: which stood
+ * still; 0: between two steps. */
+static void sync(sb_sess *ss, int moves)
 {
     const sbx_apt *apt = sbx_sim_airport(ss->sim);
     size_t n = sbx_sim_count(ss->sim), i;
@@ -1231,6 +1438,11 @@ void sb_sync(sb_sess *ss)
         if (p->plan_rev != ac->plan_rev)
             plane_plan(p, ac);
         plane_route(p, ac);
+        plane_fms(p, ac);
+        if (moves != 0)
+            plane_motion(p, ac, ss->due, moves == 2);
+        else if (jumped(p, ac))
+            continue; /* told with the next step: with its motion there */
         plane_told(p, ac, apt);
     }
     for (i = ss->npl; i > 0; i--)
@@ -1242,6 +1454,8 @@ void sb_sync(sb_sess *ss)
         ss->more = 1; /* swept the next time */
     sb_sess_changed(ss);
 }
+
+void sb_sync(sb_sess *ss) { sync(ss, 0); }
 
 /* ---- what the network does to them --------------------------------------------------------- */
 
@@ -1544,11 +1758,10 @@ int v2s_sbx_radio(v2srv *v, uint64_t from, const uint32_t *khz, size_t n, slice 
     if (ss == NULL)
         return 0;
     (void)sbx_cmd_split(rest, first, sizeof first);
-    i = strcspn(first, " \t");
     /* Without a callsign: a command if it begins like one, else what
      * instructors say to each other. The same with one when it goes out on
      * other frequencies too. */
-    if (!(to_plane && n == 1) && sbx_cmd_find(first, i) == NULL)
+    if (!(to_plane && n == 1) && sbx_cmd_read(first, 1, NULL) == NULL)
         return 0;
     if (to_plane && n > 1 && sbx_sim_find(ss->sim, cs) == NULL)
         return 0;
@@ -1681,7 +1894,7 @@ int v2s_sbx_start(v2srv *v)
         v->cfg.sweatbox_lib_mb > V2SRV_SBX_MAX_LIB_MB)
         return -1;
     b = calloc(1, sizeof *b);
-    if (b == NULL || (b->files = calloc(SB_SLOTS, sizeof *b->files)) == NULL) {
+    if (b == NULL || (b->files = calloc(SB_ALL_SLOTS, sizeof *b->files)) == NULL) {
         free(b);
         return -1;
     }
@@ -1702,6 +1915,7 @@ void v2s_sbx_drain(v2srv *v)
     sb_sess *ss;
     if (b == NULL || b->stopping)
         return;
+    a32_store(&b->quit, 1); /* a file that is being written could take longer than a stop may */
     if (b->on)
         sb_lib_put_away(b);
     b->stopping = 1; /* nothing moves or obeys from here on */
@@ -1770,6 +1984,8 @@ static void sess_run(sbox *b, sb_sess *ss, long long until)
         return;
     if (own > until)
         own = until;
+    sbx_sim_set_utc(ss->sim, (int)(v2s_wall_ms(v) / 1000 % 86400)); /* for commands that are due, */
+    sbx_sim_nav_private(ss->sim, 1, !ss->nav_shared);               /* of which everybody hears */
     sbx_sim_get_state(ss->sim, &st);
     if (ss->skip_steps > 0) {
         /* Forward in time, as fast as there is time for it. */
@@ -1810,14 +2026,7 @@ static void sess_run(sbox *b, sb_sess *ss, long long until)
         if (done && !st.paused)
             b->st.steps++;
         sbx_sim_get_state(ss->sim, &st);
-        sb_sync(ss);
-        if (!done && !stands)
-            break;
-        for (i = 0; i < ss->npl; i++) {
-            const sbx_ac *ac = ss->pl[i]->s != NULL ? sbx_sim_get(ss->sim, ss->pl[i]->id) : NULL;
-            if (ac != NULL)
-                plane_motion(ss->pl[i], ac, ss->due, st.paused || !done);
-        }
+        sync(ss, !done && !stands ? 0 : st.paused || !done ? 2 : 1);
         if (!done)
             break;
         ss->due += SBX_STEP_MS;
@@ -1846,10 +2055,11 @@ static void idle_close(sbox *b, sb_sess *ss)
 
 static void not_saved(sbox *b, sb_sess *ss, const char *err)
 {
-    if (!ss->save_failed) /* said once: it is tried again and again */
+    if (ss->save_tries == 0) /* said once: it is tried again and again */
         log_warn(TE(server_sweatbox_log_session_stays), (unsigned)ss->id, ss->name, ss->owner, err);
-    ss->save_failed = 1;
-    ss->save_at = b->v->now_ms + SB_SAVE_AGAIN_MS;
+    ss->save_at = b->v->now_ms + (SB_SAVE_AGAIN_MS << ss->save_tries);
+    ss->save_tries = (uint8_t)(ss->save_tries + (ss->save_tries < SB_SAVE_DOUBLED));
+    ss->save_tell = 1;
 }
 
 /* Nobody was there for an hour. It is not lost: it closes when it is in its
@@ -1861,7 +2071,7 @@ static int idle_over(sbox *b, sb_sess *ss)
         idle_close(b, ss);
         return 1;
     }
-    if (ss->saving || (ss->save_failed && v2_time_diff(b->v->now_ms, ss->save_at) < 0))
+    if (ss->saving || (ss->save_tries > 0 && v2_time_diff(b->v->now_ms, ss->save_at) < 0))
         return 0;
     if (sb_lib_autosave(b, ss, err, sizeof err) == 0)
         ss->saving = 1;
@@ -1933,12 +2143,17 @@ static void each_second(sbox *b)
         if (idle >= 2 * SB_IDLE_CLOSE_MS) /* the clock of milliseconds goes round after weeks */
             ss->used_ms = now - (uint32_t)SB_IDLE_CLOSE_MS;
         if (idle < SB_IDLE_PAUSE_MS)
-            ss->save_failed = 0;
+            ss->save_tries = 0;
         if (idle < SB_IDLE_PAUSE_MS && ss->idle_paused && listening(b, ss)) {
             ss->idle_paused = 0;
             x.what = SB_N_PAUSED;
             if (st.paused)
                 sb_tell(ss, V2_SBX_R_NOTICE, NULL, &x);
+        }
+        if (idle < SB_IDLE_PAUSE_MS && ss->save_tell && listening(b, ss)) {
+            ss->save_tell = 0;
+            x.what = SB_N_UNSAVED;
+            sb_tell(ss, V2_SBX_R_NOTICE, NULL, &x);
         }
         if (idle >= SB_IDLE_PAUSE_MS && !st.paused) {
             sbx_sim_set_paused(ss->sim, 1);

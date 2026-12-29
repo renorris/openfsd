@@ -518,6 +518,20 @@ namespace Openfsd.Adapters
             return line.Substring(from, p - from);
         }
 
+        // "on course", "resume own navigation", "cleared as filed": what is said in several words, by the first two.
+        // The server decides what it is; here only whether the aircraft that is chosen goes with it.
+        private static readonly string[][] Two =
+        {
+            new[] { "on", "course" }, new[] { "continue", "on" }, new[] { "as", "filed" }, new[] { "cleared", "as" },
+            new[] { "flight", "planned" }, new[] { "resume", "own", "nav", "navigation", "flight", "flightplan" },
+        };
+
+        private static bool Said(string w, string next)
+        {
+            var two = Two.FirstOrDefault(x => string.Equals(x[0], w, StringComparison.OrdinalIgnoreCase));
+            return two != null && two.Skip(1).Contains(next, StringComparer.OrdinalIgnoreCase);
+        }
+
         // Is this line for an aircraft, so that the one that is chosen has to go with it? Not when it names
         // one, or says nothing that is.
         public static bool ForAircraft(OaSbxCommand[] all, string line)
@@ -533,6 +547,8 @@ namespace Openfsd.Adapters
             }
             if (w.Length == 0)
                 return false;
+            if (Said(w, Word(line, ref p)))
+                return true;
             var c = all.FirstOrDefault(x => (x.Name + " " + x.Aliases).Split(' ').Contains(w, StringComparer.OrdinalIgnoreCase));
             return c != null && (c.Flags & OaNative.OA_SBX_C_AIRCRAFT) != 0;
         }
