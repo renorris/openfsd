@@ -331,6 +331,24 @@ Drag from the aircraft to a fix. The blue line is what it will fly, and what it 
 - **After the fix** it goes on along its flight plan, also when the fix is not in it.
 - **You gave it a heading?** Then **On course** brings it back to its flight plan. Rest the pointer on it to see where.
 
+### A session for center or approach
+
+Your student works a center or approach position? Then the aircraft should be on their way already.
+
+1. Press **Add**, then **On a route**.
+2. Paste the route, as it stands in a flight plan. The map shows it, and in blue the aircraft that will come.
+3. The aircraft begins at a place that fits: shortly before the arrival, or where it comes into your area. To move it, click the route on the map.
+4. For a stream, choose **How many** and **Spacing**.
+5. Press **Add**. They fly on by themselves, along the route, up and down as it was filed.
+
+![Three aircraft on an arrival, before they are added](images/sweatbox/onroute.png)
+
+- **The next time** your route is in the list **Used before**.
+- **By text** it is `add rte SOKRA UX14 LUMIX LUMI2R XXDB` for one, and `arrivals 4 8 rte ...` for four, 8 miles apart. There are
+  [more ways to say where](sweatbox-commands.md#in-the-middle-of-a-flight), such as `add lumix-20 rte ...`.
+- **To prepare such a session,** open **Edit scenario**. Give each aircraft a route, choose **Route** under **Where it is**, and write under
+  **Begins** where it is at the start: `LUMIX-20`. With **After** the next ones come later.
+
 ## Staying in your controller client
 
 You do not have to use our window.
@@ -472,6 +490,7 @@ too: `turn left heading 200, descend and maintain 4000`.
 | `p`, `un` | pause, go on |
 | `back 60`, `skip 60` | a minute back, a minute on |
 | `departures 6`, `arrivals 28r 6 5` | many aircraft at once |
+| `add rte ROUTE`, `arrivals 4 8 rte ROUTE` | on their way along a route: one, or four that are 8 miles apart |
 | `taxispeed 15`, `taxispeed normal` | all aircraft taxi at 15 knots at most, at their usual speeds |
 | `sq 2345`, `id` | squawk, ident |
 | `say 118.600 TEXT` | the pilot says this on 118.600 |

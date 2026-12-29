@@ -739,6 +739,66 @@ static int preview(ctl *t, const char *line, const sbx_pt *to)
     return is;
 }
 
+/* Aircraft that the form for new ones would put on a route: what is behind them, what they will fly, and who they are. */
+static void along(ctl *t)
+{
+    static sbv_xy p[SBX_ALONG_MAX + 1u];
+    nav_along *a = &t->nav->along;
+    const sbx_along *w = &a->adds.way;
+    size_t i, k = 0;
+    if (!a->shows || a->adds.n == 0)
+        return;
+    lay(t, &a->course, a->adds.fms.pt, a->adds.fms.npt, &a->plan, 0);
+    for (i = 0; i < w->n && w->p[i].nm < w->at; i++)
+        p[k++] = sbc_xy(t->c, w->p[i].pos);
+    if (k > 0) {
+        p[k++] = sbc_xy(t->c, a->adds.ac[0].pos);
+        sbc_dashed(t->c, SBC_UNDER, p, k, 1.6f, 0.0f, 0.0f, mix(NAV_LOOKED, 0.4f));
+        sbc_beside(t->c, p, k, 2.0f, 1);
+    }
+    draw_flight(t, &a->course, &a->plan, SHOW_NEW, 0.0, NULL, NULL, 0, V2_SBX_FMS_LEGS, 0, 0);
+    draw_fixes(t, &a->course, &a->plan, SHOW_NEW, NULL, 0, V2_SBX_FMS_LEGS, 0, 0);
+    for (i = 0; i < w->n; i++) { /* the fixes that it has passed: it could begin there as well */
+        sbv_xy at = sbc_xy(t->c, w->p[i].pos);
+        if (w->p[i].name[0] == '\0' || w->p[i].nm < w->least || is_said(t->nav, w->p[i].name, at))
+            continue;
+        sbc_sign(t->c, SBC_OVER, at, SBN_SIGN_WAYPOINT, 4.0f, 0.0, 1.2f, mix(NAV_LOOKED, 0.55f), C_MAP);
+        name_tag(t, w->p[i].name, NULL, at, KEY(K_NEXT, V2_SBX_FMS_LEGS + i), 50, 0, 4.0f, mix(NAV_LOOKED, 0.6f), NAV_LIMIT, 0.0f, 0.0f);
+        said(t, w->p[i].name, at);
+    }
+    for (i = a->adds.n; i-- > 0;) {
+        const sbt_one *o = &a->adds.ac[i];
+        char level[24];
+        double x, y;
+        gm_str s;
+        sbc_tag_def d;
+        sbv_xy at = sbc_xy(t->c, o->pos);
+        sbc_aircraft(t->c, SBC_OVER, at, sbc_dir(t->c, o->pos, o->hdg), (char)(o->engine | 0x20), o->length_ft, 16.0f, NAV_LOOKED, C_MAP);
+        sbv_screen(sbc_view(t->c), at, &x, &y);
+        sbc_avoid(t->c, nk_rect((float)x - 8.0f, (float)y - 8.0f, 16.0f, 16.0f));
+        gm_str_init(&s, level, sizeof level);
+        gm_str_zpad(&s, (uint64_t)(o->alt_ft / 100.0 + 0.5), 3); /* as the labels of those who are there */
+        gm_str_puts(&s, o->vs_fpm > 200.0 ? "\xe2\x86\x91" : o->vs_fpm < -200.0 ? "\xe2\x86\x93" : "");
+        gm_str_putc(&s, ' ');
+        gm_str_puts(&s, o->type);
+        memset(&d, 0, sizeof d);
+        d.key = KEY(K_NEXT, V2_SBX_FMS_LEGS + SBX_ALONG_MAX + i);
+        d.at = at;
+        d.gap = 14.0f;
+        d.must = i == 0;
+        d.prio = 97;
+        d.leader = 1;
+        d.far_out = 48.0f;
+        d.back = nk_rgba(24, 40, 62, 236);
+        d.edge = NAV_LOOKED;
+        d.line[0] = o->callsign;
+        d.col[0] = NAV_LOOKED;
+        d.line[1] = level;
+        d.col[1] = GW_DIM;
+        sbc_tag(t->c, &d);
+    }
+}
+
 #define SOON (10.0 * NM) /* so far from the runway a missed approach comes into view; a final approach fix can be 20 miles out */
 
 /* The missed approach is worth a line when it could be flown soon (it is on final), is being flown, or somebody looks at it. */
@@ -1014,6 +1074,8 @@ int ctl_nav_map(ctl *t, struct nk_rect map, int how, uint64_t over)
     }
     if (m.click)
         n->click_ok = put;
+    if (ctl_map_mode(t) == MAP_ADD && t->add_how == ADD_ROUTE)
+        along(t);
     /* its own plan: most of it goes while another one is shown */
     n->lead_x = n->lead_y = 0.0f;
     if (f != NULL) {

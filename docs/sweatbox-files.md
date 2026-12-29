@@ -223,7 +223,7 @@ An aircraft:
 
 ### Places
 
-`at` is one of these five:
+`at` is one of these six:
 
 | `at` | Where that is |
 |---|---|
@@ -231,7 +231,17 @@ An aircraft:
 | `{"final": "28L", "distance": 8}` | on the final of that runway, so far from the landing threshold. It lands by itself |
 | `{"radial": 340, "distance": 6.5}` | so far from the middle of the field, on that magnetic bearing, flying towards it |
 | `{"position": [53.42606, -6.25883]}` | at these coordinates |
-| `{"fix": "LUMIX", "distance": 5}` | at that fix of the [navigation data](sweatbox-commands.md#navigation), or so far before it on the way that the route in its plan leads there. Without `distance` it is over the fix. Without navigation data in the session the aircraft is not added, and the instructors get a notice |
+| `{"fix": "LUMIX", "distance": 5}` | at that fix of the [navigation data](sweatbox-commands.md#navigation), or so far before it on the way that the route in its plan leads there. With `beyond` in place of `distance` it is so far behind the fix. With neither it is over the fix |
+| `{"route": 40}` | on the route in its plan, with 40 percent of the way behind it |
+
+An aircraft at a `fix` or on its `route` needs navigation data in the session. Without it, the aircraft is not added, and
+the instructors get a notice.
+
+**In the middle of a flight.** With an IFR route in its plan, an aircraft begins at a `fix` or on its `route` as if it had
+flown there: it is on the heading of the route, what is behind it has been passed, and it follows its plan at once. Here
+`fix` can also be the name of an arrival or departure, which is where that begins, or the airport at either end:
+`{"fix": "KDEN", "distance": 60}` is 60 miles before the destination, along the route. Where another aircraft is in the
+way, it begins further back on its route, and the instructors get a notice.
 
 Because all but `position` name a place, a scenario still fits when the airport was corrected.
 
@@ -243,7 +253,7 @@ Each may have an `altitude`, a `speed` and a `heading` where the table has somet
 | `final` | on a glide path of 3 degrees, at most 10000 ft above the field for jets and turboprops, 3000 ft for others | by engine and distance, below | the runway's |
 | `radial` | that of the traffic pattern | by engine, below | towards the field |
 | `position` | on the ground | by engine if `altitude` is more than 100 ft above the field, else 0 | 360 |
-| `fix` | as the arrival in its route is flown there, else what fits its distance from the field | by type and altitude | along its route |
+| `fix`, `route` | the one that it has there by its plan: on its climb, at `plan.altitude`, or on its descent with the limits of the arrival. It goes on by its plan. With an `altitude` it keeps that one until it is told. Without a route: what fits its distance from the field | by type and altitude, with the limits of its route | along its route |
 
 | Engine | On final, up to 4 miles | On final, from 12 miles on | `radial`, or `position` in the air |
 |---|---|---|---|

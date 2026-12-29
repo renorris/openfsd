@@ -1340,6 +1340,21 @@ static void for_the_manual(void)
     picture_of("direct");
     bn_press(0, 0);
     bn_close();
+    /* three on their way to the airport, before they are added */
+    bn_open(1360, 800, 1.0f, "");
+    session(1.0);
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(1.0);
+    world(0);
+    bn_click_on(T(gui_sweatbox_control_add));
+    bn_click_on(T(gui_sweatbox_add_on_route));
+    bn_type("SOKRA UX14 LUMIX LUMI2R XXDB");
+    tab()->add.count = 3;
+    tab()->add.gap = 10.0;
+    bn_wait(1.5);
+    CHECK(tab()->nav->along.shows && tab()->nav->along.adds.n == 3);
+    picture_of("onroute");
+    bn_close();
 }
 
 /* A folder of its own for the settings and what is kept: gone afterwards. */

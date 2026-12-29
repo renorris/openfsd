@@ -54,7 +54,8 @@ def described(schema, value, root, seen, path=""):
             return  # an airport in a scenario: airport.schema.json has it
         for name, v in value.items():
             has = [s for s in parts if name in s.get("properties", {})]
-            if not has:
+            free = [s for s in parts if isinstance(s.get("additionalProperties"), dict)]  # any name: a departure's
+            if not has and not free:
                 fail(f"{path}/{name} is not in the schema")
             for s in has:
                 seen.add(id(s["properties"][name]))
@@ -103,6 +104,7 @@ WRONG = {
         (["aircraft", 2, "at", "distance"], None), (["aircraft", 2, "at", "stand"], "T-1"), (["aircraft", 4, "at"], {"altitude": 900}),
         (["aircraft", 1, "plan", "rules"], "I"), (["aircraft", 1, "do"], "ct"), (["aircraft", 0, "notes"], {}),
         (["aircraft", 0, "after"], 5), (["aircraft", 1, "notes"], "x" * 512), (["title"], "x" * 256),
+        (["top_altitudes", "LUMI"], 50), (["top_altitudes", "LUMI"], "FL140"), (["top_altitudes", "2"], 5000),
     ],
 }
 

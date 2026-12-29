@@ -2808,6 +2808,7 @@ static void part_frame(void) { control_frame(shots); }
 static void part_panel(void) { panel_of_one(shots); }
 
 static void part_map(void) { the_map(shots); }
+static void part_along(void) { routes_to_begin_on(shots); }
 
 /* All that there is. None needs what another did: they can run side by side. */
 static const struct {
@@ -2816,7 +2817,8 @@ static const struct {
 } part[] = {{"control", control_tab}, {"ways", control_ways}, {"more", control_more}, {"apt", part_apt}, {"air", part_air},
             {"lost", part_lost}, {"xp", part_xp}, {"nav", navigation_data}, {"fms", part_fms}, {"manual", part_manual},
             {"draw", part_draw}, {"any", anything}, {"frame", part_frame}, {"panel", part_panel},
-            {"moment", at_the_wrong_moment}, {"map", part_map}};
+            {"moment", at_the_wrong_moment}, {"map", part_map},
+            {"along", part_along}};
 #define PARTS (int)(sizeof part / sizeof part[0])
 
 int main(int argc, char **argv)

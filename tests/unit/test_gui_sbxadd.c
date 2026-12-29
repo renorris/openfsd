@@ -300,6 +300,103 @@ static void test_named(void)
     T_EQ_INT(sba_named("EIN12", ""), -1);
 }
 
+/* Routes as people paste them, places on them as people type them, and the command for that. */
+static void test_route(void)
+{
+    static const struct {
+        const char *typed, *is;
+    } R[] = {{"sokra ux14 lumix", "SOKRA UX14 LUMIX"},
+             {"  XXFA\tKUGAN\r\n X7  BANOR\n", "XXFA KUGAN X7 BANOR"},
+             {"-N0450F330 SOKRA UX14 LUMIX/N0420F290 LUMI2R XXDB0045", "N0450F330 SOKRA UX14 LUMIX/N0420F290 LUMI2R XXDB"},
+             {"XXFA0930 KUGAN XXDB", "XXFA KUGAN XXDB"},
+             {"XXFA/28L KUGAN DCT XXDB/10R", "XXFA/28L KUGAN DCT XXDB/10R"},
+             {"XXFA..KUGAN.X7.BANOR..XXDB", "XXFA KUGAN X7 BANOR XXDB"},
+             {"5330N01000W LUMIX", "5330N01000W LUMIX"},
+             {"", ""}};
+    static const struct {
+        const char *typed, *is, *name;
+        double nm;
+    } P[] = {{"lumix", "LUMIX", "LUMIX", 0},       {"lumix-20", "LUMIX-20", "LUMIX", -20}, {" lumix + 5.5", "LUMIX+5.5", "LUMIX", 5.5},
+             {"lumi2r", "LUMI2R", "LUMI2R", 0},    {"40%", "40%", "", 40},                 {"xxdb-60", "XXDB-60", "XXDB", -60},
+             {"100%", "100%", "", 100}};
+    static const char *const bad[] = {"", " ", "x", "-20", "+", "%", "140%", "lumix-", "lumix-900", "lumix?", "4%0", "a very long name of a place", "|", "a;b"};
+    sba_form f = form(SBA_ROUTE, SBA_AIRLINER, 1);
+    char z[SBA_WAY], place[SBA_PLACE], name[24], middle[24], list[SBA_USED * 40], line[SBX_LINE_MAX + 2];
+    double nm;
+    size_t i;
+    sbx_along w;
+    T_CASE("routes from anywhere");
+    for (i = 0; i < sizeof R / sizeof R[0]; i++) {
+        sba_route_clean(R[i].typed, z, sizeof z);
+        T_EQ_STR(z, R[i].is);
+    }
+    sba_route_clean("SOKRA UX14 LUMIX", z, 9); /* one that is too long is cut, and ends */
+    T_ASSERT(strlen(z) < 9u);
+    sba_route_name("N0450F330 SOKRA UX14 LUMIX XXDB", name, sizeof name, middle, sizeof middle);
+    T_EQ_STR(name, "SOKRA - XXDB");
+    T_EQ_STR(middle, "UX14 LUMIX");
+    T_CASE("places on it");
+    for (i = 0; i < sizeof P / sizeof P[0]; i++) {
+        T_EQ_INT(sba_place_read(P[i].typed, place), 1);
+        T_EQ_STR(place, P[i].is);
+        T_EQ_INT(sba_place_parts(place, name, &nm), 1);
+        T_EQ_STR(name, P[i].name);
+        T_ASSERT(fabs(nm - P[i].nm) < 1e-9);
+    }
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++)
+        T_EQ_INT(sba_place_read(bad[i], place), 0);
+    T_CASE("the place so many miles along");
+    memset(&w, 0, sizeof w);
+    w.n = 4;
+    snprintf(w.p[0].name, sizeof w.p[0].name, "SOKRA");
+    w.p[1].nm = 20.0; /* a bend without a name */
+    snprintf(w.p[2].name, sizeof w.p[2].name, "LUMIX");
+    w.p[2].nm = 50.0;
+    snprintf(w.p[3].name, sizeof w.p[3].name, "DB501");
+    w.p[3].nm = 76.0;
+    w.most = 76.0;
+    w.all = 110.0;
+    T_EQ_INT(sba_place_at(&w, 38.0, place), 0);
+    T_EQ_STR(place, "LUMIX-12");
+    T_EQ_INT(sba_place_at(&w, 50.0, place), 0);
+    T_EQ_STR(place, "LUMIX");
+    T_EQ_INT(sba_place_at(&w, 0.0, place), 0);
+    T_EQ_STR(place, "SOKRA");
+    T_CASE("the command");
+    snprintf(f.route, sizeof f.route, "SOKRA UX14 LUMIX LUMI2R XXDB");
+    f.fits = 1;
+    f.alt = -1;
+    T_EQ_INT(sba_route_line(&f, "", line, sizeof line), 1);
+    T_EQ_STR(line, "add rte sokra ux14 lumix lumi2r xxdb");
+    snprintf(f.place, sizeof f.place, "LUMIX-20");
+    f.alt = 24000;
+    T_EQ_INT(sba_route_line(&f, "EIN1/A320", line, sizeof line), 1);
+    T_EQ_STR(line, "add lumix-20 fl240 as ein1/a320 rte sokra ux14 lumix lumi2r xxdb");
+    f.count = 3;
+    f.gap = 10.0;
+    f.alt = -1;
+    T_EQ_INT(sba_route_line(&f, "", line, sizeof line), 1);
+    T_EQ_STR(line, "arrivals lumix-20 3 10 rte sokra ux14 lumix lumi2r xxdb");
+    T_EQ_INT(sba_route_line(&f, "", line, 30), 0); /* no room: never a part of it */
+    T_CASE("used before");
+    list[0] = '\0';
+    T_EQ_INT(sba_used_at(list, 0, z, sizeof z), 0);
+    sba_used_put(list, sizeof list, "A B");
+    sba_used_put(list, sizeof list, "C D");
+    sba_used_put(list, sizeof list, "A B"); /* again: it goes to the front, and is there once */
+    T_EQ_STR(list, "A B|C D");
+    for (i = 0; i < 9; i++) {
+        char r[24];
+        snprintf(r, sizeof r, "FIX%u X7 END", (unsigned)i);
+        sba_used_put(list, sizeof list, r);
+    }
+    T_EQ_INT(sba_used_at(list, 0, z, sizeof z), 1);
+    T_EQ_STR(z, "FIX8 X7 END");
+    T_EQ_INT(sba_used_at(list, SBA_USED - 1, z, sizeof z), 1);
+    T_EQ_STR(z, "FIX3 X7 END");
+    T_EQ_INT(sba_used_at(list, SBA_USED, z, sizeof z), 0);
+}
+
 void suite_gui_sbxadd(void)
 {
     test_kinds();
@@ -310,4 +407,5 @@ void suite_gui_sbxadd(void)
     test_stands();
     test_all();
     test_named();
+    test_route();
 }

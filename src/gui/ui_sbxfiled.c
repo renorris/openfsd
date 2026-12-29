@@ -152,8 +152,8 @@ static float line_w(const ctl *t, float w)
     return w - 2.0f * (e->padding.x + e->border) - e->scrollbar_size.x - 9.0f;
 }
 
-/* The route in so many rows at most. d NULL: nobody is changing it. text: it, and what was made of it. Returns the height; flags: Nuklear's. */
-static float route(ctl *t, char *text, size_t cap, int open, int bad, float x, float y, float w, int most, nk_flags *flags)
+/* text: it, and what was made of it. flags: Nuklear's. */
+float ctl_route_field(ctl *t, int id, char *text, size_t cap, const char *hint, int open, int bad, float x, float y, float w, int least, int most, nk_flags *flags)
 {
     struct nk_context *ctx = t->f->ctx;
     struct nk_style_edit was = ctx->style.edit;
@@ -166,7 +166,7 @@ static float route(ctl *t, char *text, size_t cap, int open, int bad, float x, f
     gw_copy(z, sizeof z, text);
     gw_wrap(f, z, wide);
     rows = rows_of(z);
-    rows = rows > most ? most : rows;
+    rows = rows > most ? most : rows < least ? least : rows;
     if (!open)
         (void)gw_wrap_cut(f, z, sizeof z, wide, rows);
     gw_copy(shown, sizeof shown, z);
@@ -180,7 +180,7 @@ static float route(ctl *t, char *text, size_t cap, int open, int bad, float x, f
     ctx->clip.paste = clip_was.paste != NULL ? paste_in : NULL;
     nk_style_push_font(ctx, f);
     gw_at(ctx, r);
-    *flags = sbw_edit(t->f, EDIT_ROUTE, z, (int)(cap < sizeof z ? cap : sizeof z), nk_filter_ascii, T(gui_sweatbox_plan_write),
+    *flags = sbw_edit(t->f, id, z, (int)(cap < sizeof z ? cap : sizeof z), nk_filter_ascii, hint,
                       (nk_flags)NK_EDIT_MULTILINE | (nk_flags)(ctl_off(t) ? NK_EDIT_READ_ONLY : 0));
     nk_style_pop_font(ctx);
     ctx->clip = clip_was;
@@ -265,7 +265,8 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
         rc = sbf_line(p, a, t->nav->set, here, line, sizeof line);
     most = (int)((room - 14.0f - (open ? 3.0f * CTL_GAP + FIELD_H + BUTTON_H + 20.0f : LEGS_H)) / row_h(t));
     most = most < 1 ? 1 : most > (open ? ROWS_OPEN : ROWS_IDLE) ? (open ? ROWS_OPEN : ROWS_IDLE) : most;
-    y += route(t, p->route, sizeof p->route, open, open && (rc == SBF_EMPTY || rc == SBF_LONG), x, y, w, most, &fl) + CTL_GAP;
+    y += ctl_route_field(t, EDIT_ROUTE, p->route, sizeof p->route, T(gui_sweatbox_plan_write), open, open && (rc == SBF_EMPTY || rc == SBF_LONG), x, y, w, 1,
+                         most, &fl) + CTL_GAP;
     if (!open) {
         if ((fl & NK_EDIT_ACTIVE) && !ctl_off(t)) {
             if (d != NULL)

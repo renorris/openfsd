@@ -8,6 +8,7 @@
  *   state ...
  *   wait ...             a scenario's aircraft still to come
  *   wait.fix ...         the same, at a fix: servers from before there were flight plans go without it
+ *   wait.route ...       the same, somewhere else on its route: and so do those that know only fixes
  *   place ...            a point of flight plans; they are counted from 1
  *   leg ...              a leg of flight plans, with the numbers of its points; they are counted from 1 too
  *   plan ...             a flight plan: which legs, "1-14,30"; and so are they
@@ -355,9 +356,9 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     f_dbl(f, "speed", &d->speed_kt, 0.0, 2000.0);
     f_dbl(f, "heading", &d->heading, -360.0, 720.0);
     f_int(f, "delay", &d->delay_s, 0, INT32_MAX);
-    f_int(f, "place", &d->at, SBX_AT_POSITION, SBX_AT_FIX);
+    f_int(f, "place", &d->at, SBX_AT_POSITION, SBX_AT_ROUTE);
     f_str(f, "name", d->at_name, sizeof d->at_name);
-    f_dbl(f, "nm", &d->at_nm, 0.0, 10000.0);
+    f_dbl(f, "nm", &d->at_nm, -10000.0, 10000.0);
     f_dbl(f, "bearing", &d->at_bearing, -360.0, 720.0);
     f_int(f, "have.alt", &d->have_alt, 0, 1);
     f_int(f, "have.speed", &d->have_speed, 0, 1);
@@ -1120,7 +1121,9 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
     }
     for (i = 0; i < s->st.nw; i++) {
         waiting w = s->st.w[i];
-        buf_puts(out, w.def->d.at == SBX_AT_FIX ? "\nwait.fix" : "\nwait");
+        buf_puts(out, w.def->d.at == SBX_AT_ROUTE || (w.def->d.at == SBX_AT_FIX && w.def->d.at_nm < 0.0) ? "\nwait.route"
+                      : w.def->d.at == SBX_AT_FIX                                                     ? "\nwait.fix"
+                                                                                                      : "\nwait");
         rec_wait(&f, &w, &w.def->d);
     }
     rc = write_plans(out, s, &q);
@@ -1571,7 +1574,7 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, char *e
             seen_state = 1;
         } else if (strcmp(name, "top") == 0)
             read_top(t, &f);
-        else if (strcmp(name, "wait") == 0 || strcmp(name, "wait.fix") == 0)
+        else if (strcmp(name, "wait") == 0 || strcmp(name, "wait.fix") == 0 || strcmp(name, "wait.route") == 0)
             read_wait(t, &f);
         else if (strcmp(name, "aircraft") == 0)
             read_ac(t, &f, g);

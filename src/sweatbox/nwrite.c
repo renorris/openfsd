@@ -557,7 +557,10 @@ static void put_place(const sbx_acdef *d, buf *b)
         nj_put_text(b, "fix", d->at_name);
         if (d->at_nm > 0)
             nj_put_number(b, "distance", d->at_nm, SBX_DEC_NM);
+        else if (d->at_nm < 0)
+            nj_put_number(b, "beyond", -d->at_nm, SBX_DEC_NM);
         break;
+    case SBX_AT_ROUTE: nj_put_number(b, "route", d->at_nm, SBX_DEC_NM); break;
     default:
         nj_key(b, "position");
         nj_put_point(b, d->pos);

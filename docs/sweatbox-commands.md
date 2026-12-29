@@ -62,7 +62,7 @@ You can type what a controller says instead of a command. Capital letters, comma
 
 ## Adding aircraft
 
-- **`add v|i s|m|l|h p|t|j|h RUNWAY MILES|@STAND|-BEARING MILES ALTITUDE|STAR|FIX [ALTITUDE] [TYPE]`**: adds one aircraft. First come its
+- **`add v|i s|m|l|h p|t|j|h RUNWAY MILES|@STAND|-BEARING MILES ALTITUDE|STAR|FIX [ALTITUDE] [TYPE] [rte ROUTE]`**: adds one aircraft. First come its
   rules, VFR or IFR. Then its weight: small (up to 12,500 lb), small+ (up to 41,000 lb), large (up to 300,000 lb) or
   heavy. Then its engine: piston, turboprop, jet or helicopter. Last comes where it is: so many miles out on the final
   of a runway, on a stand, or on a bearing from the airport (`-270 10 2500` is 10 miles west at 2500 feet). Without
@@ -76,7 +76,8 @@ You can type what a controller says instead of a command. Capital letters, comma
   - **With a route**: `rte` and a route at the end, for any place. `add i l j @s1 b738 rte lumix1a lumix x7 dub` is a
     departure that has filed this, and `cto` lets it fly it. A route that ends at another airport makes that one its destination:
     `add i l j dub 9000 b738 rte dub x7 banor egll`.
-- **`arrivals RUNWAY|STAR|FIX COUNT [MILES] [MIX]`** (*new*): adds a stream of up to 50 arrivals, 2 to 50 miles apart, or 5 if you
+  - **In the middle of a flight**: see [below](#in-the-middle-of-a-flight).
+- **`arrivals RUNWAY|STAR|FIX COUNT [MILES] [MIX] [rte ROUTE]`** (*new*): adds a stream of up to 50 arrivals, 2 to 50 miles apart, or 5 if you
   do not say. It begins behind those who are on their way to that runway already. Slow ones get more room, so that nobody
   catches up.
   `MIX` is what they are drawn from: `jjt` gives two jets for each turboprop. Without it the length of the runway
@@ -87,6 +88,42 @@ You can type what a controller says instead of a command. Capital letters, comma
 - **`departures COUNT [MIX]`** (*new*): puts up to 50 aircraft on free stands, where they fit and where their airline
   parks, ready to taxi. `MIX` is the same as in `arrivals`. With [navigation data](#navigation) those that fly IFR have
   one of the airport's departures in their route. Example: `departures 8 jjjt`.
+
+### In the middle of a flight
+
+*New.* For a center or an approach controller, aircraft can begin anywhere on a route. This needs [navigation data](#navigation).
+
+- **The short way** is `add rte ROUTE`: `add rte egll lumix x7 dub lumix2r eidw`. The route is written as it is filed, with the
+  airports at both ends, departure (SID), airways and arrival (STAR). The aircraft is there as if it had flown the whole way:
+  - It has the altitude, speed and heading that it would have at that place: on its climb, at its cruise altitude, or on its
+    descent with the limits of the arrival. It goes on by its flight plan, up and down by itself. What is behind it has been passed.
+    On a departure it climbs on to its cruise altitude, as after `asfiled`: the [top altitude](#simulation) of the departure does not stop it.
+  - Its cruise altitude and speed are those of the route: `n0450f350` at its beginning, or `lumix/n0450f350`. When a later fix has
+    another one, that counts from there on. Without them, a jet cruises at FL340, a turboprop at FL160 and a piston at 6000 feet.
+  - Its type, airline and callsign fit the route.
+- **Where it begins** can stand in front of `rte`. Without it, an arrival begins 10 miles before the first fix of its STAR, or
+  40 miles before its destination when there is no STAR. A departure begins where its SID ends. One that flies through
+  begins where it comes within 120 miles of the session's airport.
+
+| In front of `rte` | Where it begins |
+|---|---|
+| `add dub` | over that fix |
+| `add dub-20` | 20 miles before it, along the route |
+| `add dub+5` | 5 miles behind it |
+| `add lumix2r-15` | 15 miles before the first fix of that arrival |
+| `add eidw-60` | 60 miles before its destination, along the route |
+| `add egll+40` | 40 miles behind the airport that it took off from |
+| `add 40%` | with 40 percent of the way behind it |
+
+- **More words** can follow in any order: an altitude (`fl240`, `9000`), a speed (`250kt`), a type, the landing runway, and `as`
+  with a callsign: `add dub-20 fl240 b738 28l as ein123 rte ...`. With an altitude it keeps that one until you say
+  otherwise, or goes down with the arrival after `via`. The usual three words for rules, weight and engine can stand in front:
+  `add i h j dub-20 rte ...`.
+- **Several on one route**, one behind the other: `arrivals [PLACE] COUNT [MILES] rte ROUTE`. `arrivals 4 8 rte ...` is four
+  aircraft, 8 miles apart. The first one begins at the place. This is not only for arrivals: they can fly through as
+  well. The other words of `add` can follow, and a `MIX`. `as ein123/a320,ryr45p/b738` gives the callsigns and types.
+- **Room.** Nobody begins within 3 miles of another aircraft at about the same altitude. Where there is no room, the new one
+  begins further back on its route, and the answer says so. A new stream gets in line behind the one that is there.
 
 ## On the ground
 

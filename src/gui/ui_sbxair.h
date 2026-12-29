@@ -17,7 +17,7 @@ enum { AIR_TABLE = 0, AIR_TIMES };                                  /* what is b
 
 /* Fields. Those of an aircraft in the panel: AF_ONE + AED_C_*. */
 enum { AF_CELL = 1, AF_FIND, AF_TITLE, AF_AIRPORT, AF_BRIEF, AF_SERVER, AF_HEADING_TEXT, AF_NEW_CODE, AF_ONE = 20, AF_NM = 40, AF_EVERY_NM, AF_BEARING,
-       AF_ALT, AF_SPEED, AF_HDG, AF_POS, AF_FIRST_S, AF_EVERY_S, AF_CMD = 60, AF_CMD_END = AF_CMD + 16,
+       AF_ALT, AF_SPEED, AF_HDG, AF_POS, AF_FIRST_S, AF_EVERY_S, AF_WAY, AF_CMD = 60, AF_CMD_END = AF_CMD + 16,
        AF_GEN = 90, AG_COUNT = AF_GEN, AG_AIRLINES, AG_TYPES, AG_PLACES, AG_JETS, AG_TURBOPROPS, AG_PROPS, AG_FIRST_S, AG_EVERY_S,
        AG_FIRST_NM, AG_EVERY_NM, AG_SQUAWK, AG_HEADING };
 /* Who asks for a menu, or holds the mouse. */

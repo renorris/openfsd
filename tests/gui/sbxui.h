@@ -18,6 +18,7 @@ void navigation_plans(const char *shots); /* sbxui_fms.c */
 void control_frame(const char *shots);  /* sbxui_frame.c */
 void panel_of_one(const char *shots);         /* sbxui_panel.c */
 void the_map(const char *shots);      /* sbxui_map.c */
+void routes_to_begin_on(const char *shots); /* sbxui_along.c */
 void anything(void);                  /* sbxui_any.c */
 void at_the_wrong_moment(void);       /* sbxui_moment.c */
 

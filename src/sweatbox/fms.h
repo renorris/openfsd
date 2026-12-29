@@ -13,6 +13,7 @@
  *   fmspath.c  where a leg goes on the globe: turns, arcs, holds and their entries
  *   fmsfly.c   along it: which leg, the bank, joining, holds, the runway, going around
  *   fmsvert.c  altitude and speed for each step
+ *   fmsalong.c an aircraft that begins somewhere on the way, as if it had flown there
  *   fmsview.c  what others read of it
  *   fmsback.c  and a plan again of what was read: to try a command with the plan of an
  *              aircraft of another simulation
@@ -58,6 +59,10 @@ int fms_route(sbx_sim *s, ac *c, const char *route, const char *dep, const char 
  * waits for fms_rejoin. -1: refused, nothing has changed; so is a route in which nothing is known. */
 int fms_file(sbx_sim *s, ac *c, const char *route, const char *dep, const char *arr, fms_answer *a);
 int fms_route_to(sbx_sim *s, sbx_pt near, const char *route, char arr[5]); /* 1: the airport that a route ends at, also without data */
+int fms_route_from(sbx_sim *s, sbx_pt near, const char *route, char dep[5]); /* and the one that it begins at */
+/* The next speed and level in a route, "N0450F350", from p on: what is behind it, NULL: there is none. fix: where it is from there
+ * on, "BANOR" of "BANOR/N0440F370"; "": from the beginning. kt, ft: < 0 not said. */
+const char *fms_route_level(const char *p, char fix[12], double *kt, double *ft);
 int fms_route_says(const sbx_sim *s, const char *route); /* 0: only DCT and the session's airport */
 void fms_destination(ac *c);                           /* its route ends at an airport: that one is its destination, also in the record */
 void fms_forget(sbx_sim *s, ac *c);                   /* no plan any more; it flies on as it is */
@@ -386,6 +391,37 @@ double fms_sid_top(const sbx_sim *s, const ac *c, int *by); /* of the departure 
 double fms_departs_to(const sbx_sim *s, ac *c);            /* it takes off: so high it climbs */
 void fms_follow_top(sbx_sim *s, ac *c);                    /* another departure, or another altitude for it */
 double fms_climbs_to(const sbx_sim *s, const ac *c, int *by); /* on its departure or before it; < 0: neither */
+
+/* ---- on its way already: fmsalong.c ------------------------------------------------------------ */
+
+/* A place on the way of a plan. */
+enum { FSPOT_USUAL = 0,      /* where an instructor wants one, most of the time: fms_spot_at */
+       FSPOT_NAME, FSPOT_SHARE };
+typedef struct {
+    int kind;                /* FSPOT_* */
+    char name[12];           /* a fix of it, its departure or arrival (where that begins), or the airport at either end */
+    double nm;               /* so many miles behind that, < 0: before it */
+    double share;            /* 0..1 of the way */
+} fms_spot;
+#define FSPOT_BEFORE 10.0                                  /* miles before the first fix of its arrival; */
+#define FSPOT_OUT 40.0                                     /* without one before its destination; and after a departure without a SID */
+#define FMS_AREA_NM 120.0                                  /* so far around its airport is a session's area */
+int fms_spot_read(const char *w, fms_spot *o);             /* "LUMIX", "LUMIX-20", "XXDB-60", "LUMIX+5", "40%": 0, or -1: not such a word */
+
+/* The way of a plan: miles from where it begins. Behind its last fix there is no place. */
+typedef struct fms_line fms_line;
+fms_line *fms_line_of(sbx_sim *s, const ac *c);            /* NULL: no memory, too much looked at, or no fix in the plan */
+void fms_line_free(fms_line *o);
+double fms_line_least(const fms_line *o);                  /* the first place that there is */
+int fms_line_has(const fms_line *o, const ac *c, const char *name, double *x); /* the miles to that name: 1, or 0 */
+int fms_spot_at(sbx_sim *s, const ac *c, const fms_line *o, const fms_spot *w, double *x, fms_answer *a); /* 0; -1: err; 1: err, no such name on it */
+/* It is there now, as if it had flown there by itself, up to its filed level and down in time: altitude, speed, heading, and what is
+ * behind it is passed. alt >= 0: at that altitude, which it keeps until it is told. joins: the fix that it flies to. */
+int fms_begin(sbx_sim *s, ac *c, const fms_line *o, double x, double alt, fms_answer *a);
+#define FMS_ROOM_NM 3.0                                    /* nobody begins nearer to another one than that, */
+#define FMS_ROOM_FT 900.0                                  /* unless one of them is so much higher; */
+#define FMS_ROOM_UP_FT 4000.0                              /* on the same way, while the lower one climbs or the higher one descends, so much */
+double fms_room(const sbx_sim *s, const ac *c, const fms_line *o, double x, double gap, int in_trail, const ac **who);
 
 /* ---- fmsview.c -------------------------------------------------------------------------------- */
 

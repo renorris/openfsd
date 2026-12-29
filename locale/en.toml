@@ -3402,7 +3402,7 @@ worker_jobs_total = "Jobs that worker threads have finished."
 [sweatbox.cmd]
 
 # max 120
-add = "Add an aircraft: rules, weight, engine; on final, on a stand, on a bearing, on an arrival or at a fix."
+add = "Add an aircraft: rules, weight, engine; on final, on a stand, on a bearing, at a fix, or on a route."
 
 # RUNWAY, COUNT, MILES, MIX: parameters. j, t, p and h are letters to type.
 # max 120
@@ -4318,6 +4318,19 @@ add_no_data = "There is no runway \"{name}\" at this airport, and for arrivals a
 add_no_fix = "There is no runway, arrival or fix \"{name}\" at this airport."
 # An altitude, a runway, "via" (that word is to be typed), a type of aircraft
 add_fix_parameters = "After the arrival or fix come altitude, runway, type and via, for example: add i l j DUB 9000 B738"
+# add and arrivals with a route ("rte ..."). What stands after a colon are whole commands. DUB-20 is 20 NM before DUB, 40% a share of
+# the way. {word}: what was typed
+route_add = "It is not clear what \"{word}\" means here. For example: add DUB-20 FL240 B738 rte KORD ... KDEN"
+route_arrivals = "It is not clear what \"{word}\" means here. For example: arrivals DUB-20 4 8 rte KORD ... KDEN"
+route_count = "How many aircraft? 1 to 50, for example: arrivals 4 8 rte KORD ... KDEN"
+route_gap = "The miles between two aircraft are 2 to 50, for example: arrivals 4 8 rte KORD ... KDEN"
+route_rules = "An aircraft on a route flies IFR. For example: add i l j DUB rte KORD ... KDEN"
+# "as" is to be typed.
+route_as = "Which callsigns? For example: as EIN123,RYR4AB"
+# navdata is a command. "Session" and "Navigation data" are buttons in the sweatbox's window: [gui.sweatbox.desk.nav].
+route_no_data = """
+For a route, the session needs navigation data. To use some of the server: navdata NAME. \
+To import some: Session, then Navigation data."""
 # {most}: 15
 add_type = "A type of aircraft has at most {most:u} characters, for example: B738"
 # {stand}: B8, {callsign}: who is there. "stands free" is a command.
@@ -4406,6 +4419,12 @@ added_but = "Aircraft added: {callsign}, type {type}. {problem}"
 arrivals = { one = "{count:u} arrival for runway {runway}, {first:.0f} to {last:.0f} NM out: {callsigns}", other = "{count:u} arrivals for runway {runway}, {first:.0f} to {last:.0f} NM out: {callsigns}" }
 # arrivals to an arrival (STAR) or a fix. {arrival}: LUMI2R, {fix}: where they begin
 arrivals_by = { one = "{count:u} aircraft for {arrival}, from {fix}: {callsigns}", other = "{count:u} aircraft for {arrival}, from {fix}: {callsigns}" }
+# add with a route: where it is now. {fix}: the next one on its way
+added_before = "Aircraft added: {callsign}, type {type}, {miles:.0f} NM before {fix} at {feet:.0f} ft"
+added_over = "Aircraft added: {callsign}, type {type}, over {fix} at {feet:.0f} ft"
+# arrivals with a route: one behind the other, {gap} NM apart. {miles}, {fix}, {feet}: where the first of them is
+on_route_before = { one = "{count:u} aircraft on this route, {gap:.0f} NM apart, the first {miles:.0f} NM before {fix} at {feet:.0f} ft: {callsigns}", other = "{count:u} aircraft on this route, {gap:.0f} NM apart, the first {miles:.0f} NM before {fix} at {feet:.0f} ft: {callsigns}" }
+on_route_over = { one = "{count:u} aircraft on this route, {gap:.0f} NM apart, the first over {fix} at {feet:.0f} ft: {callsigns}", other = "{count:u} aircraft on this route, {gap:.0f} NM apart, the first over {fix} at {feet:.0f} ft: {callsigns}" }
 # departures: {aircraft}: each as below, with commas between them
 departures = { one = "{count:u} aircraft: {aircraft}", other = "{count:u} aircraft: {aircraft}" }
 # One of them in that list: EIN123 at B8
@@ -5023,6 +5042,19 @@ too_many_fixes = "It can take at most {max:u} fixes at once."
 # It was told to fly as filed, but its flight plan has no cruise altitude.
 no_level = "Its flight plan has no altitude, so it keeps the one it has."
 after_what = "Its flight plan has no fix that this could follow."
+# An aircraft begins somewhere on its route (add, arrivals). {name}: what was typed for the place
+not_on_route = "\"{name}\" is not on this route. Name one of its fixes or its destination, or a share of the way: 40%"
+no_place = "This route has no fix where an aircraft can begin."
+# Its destination is so near that it is about to land there. {miles}: from that place to the destination
+too_near = "That is too late on this route. An aircraft begins at least {miles:.0f} NM before its destination."
+# {fix}: the last one of the route that is known, {miles}: from there to the destination
+route_ends = "That is behind the last fix of this route, {fix}, which is {miles:.0f} NM before its destination."
+too_far_before = "That is more than 250 NM before the first fix of this route."
+# {airport}: where it departs
+still_taking_off = "That is too close to {airport}, where it takes off. An aircraft begins at least {miles:.0f} NM behind it."
+# {callsign}: another aircraft
+no_room = "There is no room behind {callsign} on this route."
+no_more_room = "There is no more room on this route."
 
 
 # Commands for navigation and approaches: what they answer, and why they are not obeyed. "It" is the aircraft. What stands after a
@@ -5305,6 +5337,10 @@ callsign_taken = "{callsign}: not added, because the callsign is taken."
 # {fix}: LUMIX. navdata is a command.
 fix_no_data = "{callsign}: not added, because its place {fix} needs navigation data: navdata NAME"
 no_fix = "{callsign}: not added, because there is no fix {fix} here."
+# Its place is a share of the way of its route.
+no_route = "{callsign}: not added, because it has no route to begin on."
+# It was to begin where another aircraft is: {other}
+moved_back = "{callsign}: begins {miles:.0f} NM further back, because of {other}."
 full = { one = "The session is full: it has {count:u} aircraft already.", other = "The session is full: it has {count:u} aircraft already." }
 # It was added all the same. {feet}: where it was to be, {instead}: where it is
 # Navigation data in which very much has the same name or belongs to one airport
@@ -5365,6 +5401,7 @@ no_stand = "There is no stand \"{stand}\" at this airport."
 # {runway}: 28L
 no_runway = "There is no runway \"{runway}\" at this airport."
 distance = "The distance is more than 0 and at most 500 NM."
+share = "The share of a route is 0 to 100 percent."
 # A bearing and a distance from the middle of the runways
 nothing_to_measure = "The airport has no runway to measure from."
 bearing = "A bearing is 0 to 360."
@@ -5871,7 +5908,7 @@ no_engine = "openfsd does not know the \"type\", and \"engine\" is missing. A pi
 squawk = "\"squawk\" must be four digits in quotation marks, such as \"2000\". The value was not used."
 
 no_at = "\"at\" (the position) is missing. The aircraft was left out."
-at_one = "\"at\" must have exactly one of \"stand\", \"final\", \"radial\", \"position\" and \"fix\". The aircraft was left out."
+at_one = "\"at\" must have exactly one of \"stand\", \"final\", \"radial\", \"position\", \"fix\" and \"route\". The aircraft was left out."
 # {member}: "speed". {other}: "stand".
 at_goes_with = "\"{member}\" cannot be used together with \"{other}\". It was not used."
 no_distance = "\"distance\" is missing. The aircraft was left out."
@@ -7572,6 +7609,8 @@ plan_level = "Enter a cruising level, such as FL340 or 8500."
 plan_type = "Enter an aircraft type, such as A320."
 plan_long = "The route is too long. Leave out some of its fixes."
 plan_same = "Change something in the flight plan first."
+# The form for new aircraft: a red text under the route says what is wrong.
+add_wrong = "This cannot be added yet. The red text says why."
 
 # The tab Control: the bar at the top and the command line at the bottom.
 [gui.sweatbox.control]
@@ -8010,6 +8049,10 @@ banner_final = "Click a final: an aircraft is added there."
 banner_final_short = "Click a final."
 banner_in = "Click where the aircraft starts."
 banner_in_short = "Click a place."
+# The blue line of a route is on the map. The next one: there is no route in the form yet.
+banner_route = "Click on the blue route where the aircraft begins."
+banner_route_short = "Click on the route."
+banner_no_route = "Write the route in the form."
 # Buttons: nothing is sent and what was clicked goes; `close`: while aircraft are added by clicking.
 cancel = "Cancel"
 close = "Close"
@@ -8099,10 +8142,11 @@ changed = "Not sent: the buttons changed just before your click. Check them and 
 [gui.sweatbox.add]
 title = "Add aircraft"
 
-# Where it begins: three choices in a row, about 13 characters each.
+# Where it begins: four choices, two in a row, about 18 characters each. The last one: in the middle of a flight.
 on_stand = "On a stand"
 on_final = "On final"
 inbound = "Inbound"
+on_route = "On a route"
 
 # Labels at the left of lists that hang down, about 11 characters: the stand; the runway; the direction it comes from; what kind
 # of aircraft; how many; how far the first one is from the runway or the airport; how far they are from each other.
@@ -8113,6 +8157,36 @@ kind = "Aircraft"
 count = "How many"
 distance = "Distance"
 apart = "Spacing"
+
+# The same for one that is on a route: the text of its route, over a field; where on it the aircraft begins; how high it is there.
+route = "Route"
+where = "Begins"
+level = "Altitude"
+# In place of a label's list: opens the routes that were used before.
+used = "Used before"
+# In the empty field, and under it. "EGLL LUMIX X7 DUB EIDW" is an example.
+route_hint = "Paste a route here"
+route_text = "Paste or type the route as it is filed, such as EGLL LUMIX X7 DUB EIDW."
+# Choices for where it begins. {name}: a fix, "LUMIX"
+before = "{miles:.0f} NM before {name}"
+after = "{miles:.0f} NM after {name}"
+over = "Over {name}"
+share = "{percent:.0f} % of the way"
+# Behind the first of these choices: that is where most people want it. And in its place, while that is not known.
+suggested = "suggested"
+usual = "At the usual place"
+# Behind a fix in the list: so far it is from there to the end of the route.
+to_go = "{miles:.0f} NM to go"
+# The hint in the field over that list.
+find_place = "Or type LUMIX-20"
+# In the field for the altitude, behind the altitude that the aircraft has there by its flight plan.
+by_route = "by the route"
+# Under it, when another altitude was typed.
+keeps = "It keeps this altitude until you change it."
+# The first choice for the aircraft: any type that suits the route.
+any_fits = "Any that fits"
+# In place of a preview.
+no_map = "The map cannot show this route, because the navigation data is private."
 
 # Choices in them. The first is for a stand, and behind it stands which one that is now. The second is for the distance on a final
 # where others are already, and stands behind it: "13 NM   behind the last one".
@@ -10448,7 +10522,8 @@ commands_too_long = "The commands are too long for one aircraft."
 commands = "An aircraft can have at most {max:d} first commands."
 
 # Where an aircraft is. The words final, radial and fix are typed as they are, in every language.
-place = "Enter a stand (101), \"final 28R 8\", \"radial 200 6 1500\", \"fix DUB 5 6000\" or coordinates."
+# DUB-20: 20 miles before DUB on its route. 40%: with 40 percent of the route behind it.
+place = "Enter a stand (101), \"final 28R 8\", \"radial 200 6 1500\", \"fix DUB-20\", \"route 40%\" or coordinates."
 # "With decimal points": 53.42, not 53,42.
 coordinates = "Enter latitude and longitude with decimal points: 53.42 -6.27. Numbers after them need a unit: 3000 ft 180 kt."
 # "3.000" was typed: three to some, three thousand to others. {small}: as in 3, {large}: as in 3000.
@@ -10461,6 +10536,8 @@ speed = "A speed is 0 to 700 kt."
 heading = "A heading is 0 to 360."
 # NM: nautical miles.
 distance = "The distance is 0.1 to 100 NM."
+# For one that begins on its route.
+far = "An aircraft can begin at most 500 NM before a fix."
 radial = "The bearing is 0 to 360 (magnetic), and the distance is at most 250 NM."
 no_stand = "There is no stand \"{stand}\" at this airport."
 # {runway}: what was typed, as in 28R.
@@ -10652,11 +10729,13 @@ one_place = "Only one aircraft can be put there."
 [gui.scenario.place]
 # In the panel, below "Where it is": how the aircraft is placed.
 
-# Four choices beside each other, in a row 270 pixels wide: on a stand, on final, on a radial, anywhere.
+# Five choices beside each other, in a row 270 pixels wide: on a stand, on final, on a radial, on its route, at a point.
 stand = "Stand"
 final = "Final"
 radial = "Radial"
-free = "Anywhere"
+route = "Route"
+# At any point of the map, by its coordinates.
+free = "Point"
 
 # ---- labels at the left of a field: about 11 characters fit ----
 stand_label = "Stand"
@@ -10672,6 +10751,11 @@ spacing = "Spacing"
 bearing = "Bearing"
 # Coordinates.
 position = "Position"
+# Where on its route it is at the start. Behind it a field with LUMIX-20.
+begins = "Begins"
+# Behind that field, in small space: the route is the one in its flight plan, or there is none.
+of_route = "on its route"
+no_route = "no route yet"
 
 # Hint of the button with the stand's name, which opens a menu.
 stand_hint = "Choose another stand. You can also drag the aircraft on the map."
@@ -10695,6 +10779,9 @@ miles_out = "NM out"
 feet = "ft"
 # The height on final, when it was not given: it is worked out.
 feet_auto = "ft, on the glide path"
+# The altitude and the speed of one on its route, when they were not given: its flight plan says how high and fast it is there.
+feet_route = "ft, by its plan"
+knots_route = "kt, by its plan"
 # The speed, when it was given, in knots.
 knots = "kt"
 # The speed, when it was not given: what is usual for the type.
@@ -10896,6 +10983,8 @@ heading = "The heading is 0 to 360 (magnetic)."
 # "With decimal points": 53.42, not 53,42.
 position = "Enter latitude and longitude with decimal points: 53.42 -6.27."
 time = "Enter the time after the start, for example 1:30, 2 min or 90 (seconds)."
+# Where on its route an aircraft is: 20 miles before a fix, 5 miles after it, with 40 percent of the way behind it.
+begins = "Enter a fix, or miles before or after it, or a share of the way: LUMIX, LUMIX-20, LUMIX+5, 40%."
 
 [gui.scenario.file]
 # The panel "Scenario": the file as a whole.

@@ -3,17 +3,19 @@
 
 /* What the form for new aircraft (ui_sbxadd.c) knows without a window: the
  * kinds of aircraft in the words that people use, the runway the traffic uses,
- * the next stand that suits, the way behind those on final, and the commands
- * that add one aircraft or several. PURE.
+ * the next stand that suits, the way behind those on final, a route as somebody
+ * pastes it and a place on it, and the commands that add one aircraft or
+ * several. PURE.
  */
 #ifndef OPENFSD_GUI_SBXADD_H
 #define OPENFSD_GUI_SBXADD_H
 
 #include "sweatbox/air.h"
 #include "sweatbox/apt.h"
+#include "sweatbox/sim.h"
 #include "v2/sweatbox.h"
 
-enum { SBA_STAND = 0, SBA_FINAL, SBA_INBOUND };
+enum { SBA_STAND = 0, SBA_FINAL, SBA_INBOUND, SBA_ROUTE };
 
 /* In the order of the list. Each but SBA_MIXED is one weight and engine of `add`. */
 enum { SBA_AIRLINER = 0, SBA_HEAVY, SBA_REGIONAL, SBA_BUSINESS, SBA_LIGHT, SBA_HELICOPTER, SBA_MIXED, SBA_LIGHT_JET, SBA_TURBOPROP,
@@ -21,6 +23,8 @@ enum { SBA_AIRLINER = 0, SBA_HEAVY, SBA_REGIONAL, SBA_BUSINESS, SBA_LIGHT, SBA_H
 
 #define SBA_MOST 50          /* aircraft at a time, as in sweatbox/gen.c */
 #define SBA_LINES 4096       /* room for the commands of so many */
+#define SBA_WAY 512          /* room for a route: a command is no longer than SBX_LINE_MAX */
+#define SBA_PLACE 20         /* for a place on it, "LUMIX-20" */
 
 typedef struct {
     int how;                 /* SBA_STAND.. */
@@ -33,7 +37,11 @@ typedef struct {
     char runway[SBX_NAME_MAX + 1]; /* its end, "28R" */
     double miles;            /* to go to the runway or the airport; on final 0: behind the last one there */
     int bearing;             /* it comes from there, magnetic, 1..360 */
-    int alt;                 /* inbound, feet */
+    int alt;                 /* inbound, feet; on a route < 0: what it has there by its plan */
+    /* on a route */
+    char route[SBA_WAY];     /* as somebody wrote or pasted it */
+    char place[SBA_PLACE];   /* "": where one mostly wants it; the simulation knows */
+    int fits;                /* any type that fits the route, whatever `kind` and `type` say */
 } sba_form;
 
 const char *sba_kind_name(int kind);                     /* "Light", in this program's language */
@@ -63,6 +71,26 @@ double sba_first(const sba_form *f, const sbx_apt *a, const v2_sbx_aircraft *ac,
 void sba_one(const sba_form *f, const char *where, char *out, size_t cap);
 /* The commands for all of them, ';' between two: how many commands. 0: there is no runway or no stand for that. */
 int sba_lines(const sba_form *f, const sbx_apt *a, const v2_sbx_aircraft *ac, size_t n, char *out, size_t cap);
+
+/* ---- on a route ---- */
+
+/* A route as `add` takes it, of one that was pasted from anywhere: capital letters, one blank between two words, no dots between
+ * names ("SOKRA..LUMIX.LUMI2R"), no times behind the airports. */
+void sba_route_clean(const char *typed, char *out, size_t cap);
+/* Its first and last word, "EGLL - EIDW", and what is between them. */
+void sba_route_name(const char *route, char *name, size_t cap, char *middle, size_t cap2);
+/* A place on it in the words of `add`: "lumix-20", "LUMIX", "40%": 1 and in capital letters, or 0: it is none. */
+int sba_place_read(const char *typed, char out[SBA_PLACE]);
+/* In two parts: the name, "" for a share of the way; miles behind it, < 0 before it; or the percent. */
+int sba_place_parts(const char *place, char name[12], double *nm);
+/* The place so many miles along the way, by the next fix: "LUMIX-12". 0, or -1: there is none there. */
+int sba_place_at(const sbx_along *w, double nm, char out[SBA_PLACE]);
+/* The command, all in small letters. as: "EIN123/A320,RYR45P/B738", "": the server chooses. 1, or 0: it is too long. */
+int sba_route_line(const sba_form *f, const char *as, char *out, size_t cap);
+/* The routes used before, one after another with a '|' between them, the newest first: this one is put in front. */
+#define SBA_USED 6
+void sba_used_put(char *list, size_t cap, const char *route);
+int sba_used_at(const char *list, int i, char *out, size_t cap); /* 1, or 0: there are no more */
 
 /* Is this callsign named in a text of the server? Where (0..), or -1. */
 long sba_named(const char *text, const char *callsign);

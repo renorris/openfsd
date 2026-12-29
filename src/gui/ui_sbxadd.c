@@ -2,9 +2,12 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The Control tab: the form for new aircraft. It asks where, what and how many, in lists that hang down; the rest is folded.
- * "Add" closes it and selects what is new; a click on the map (ui_sbxmap.c) adds one and leaves it open for the next. What it
- * knows without a window is in sbxadd.h; see ui_sbxctl.h. */
-#include "gui/ui_sbxctl.h"
+ * "Add" closes it and selects what is new; a click on the map (ui_sbxmap.c) adds one and leaves it open for the next. One on a
+ * route is on the map before it is added, and a click there says where it begins: ui_sbxalong.c. What the form knows without a
+ * window is in sbxadd.h; see ui_sbxctl.h. */
+#include "gui/sbxfiled.h"
+#include "gui/ui_sbxact.h"
+#include "gui/ui_sbxnav.h"
 
 #include <math.h>
 #include <string.h>
@@ -21,10 +24,11 @@
 
 /* ---- lists that hang down -------------------------------------------------------------------- */
 
-enum { L_NONE = 0, L_PLACE, L_KIND, L_COUNT, L_FAR, L_RULES };
+enum { L_NONE = 0, L_PLACE, L_KIND, L_COUNT, L_FAR, L_RULES, L_USED };
+#define ANY_FITS (-2)      /* choice.id: any type that fits the route */
 
 typedef struct {
-    char name[28], note[28]; /* the note at the right */
+    char name[40], note[40]; /* the note at the right */
     char value[SBX_NAME_MAX + 1];
     int id;                  /* a kind, a number; -1: the value counts */
     int on;                  /* it is the one that is chosen */
@@ -101,6 +105,44 @@ static int runway_used(const ctl *t, char out[SBX_NAME_MAX + 1])
     return by;
 }
 
+/* Where it can begin on its route: where one mostly wants it, what is typed, "LUMIX-20", and the fixes. */
+static int places_of(const ctl *t, choice *c)
+{
+    const sba_form *f = &t->add;
+    const nav_along *a = &t->nav->along;
+    const sbx_along *w = &a->adds.way;
+    const char *find = t->adding.find;
+    char z[40], q[40], place[SBA_PLACE], name[12];
+    double nm;
+    int n = 0, pass;
+    size_t i, k;
+    if (find[0] == '\0' && f->place[0] == '\0' && a->shows && sba_place_at(w, w->at, place) == 0) {
+        ctl_along_words(place, z, sizeof z);
+        (void)put(c, &n, z, T(gui_sweatbox_add_suggested), "", -1, 1);
+    } else if (find[0] == '\0')
+        (void)put(c, &n, T(gui_sweatbox_add_usual), "", "", -1, f->place[0] == '\0');
+    if (sba_place_read(find, place) && strpbrk(place, "-+%") != NULL && sba_place_parts(place, name, &nm)) {
+        for (i = 0; i < w->n && name[0] != '\0' && strcmp(w->p[i].name, name) != 0; i++) {}
+        if (i < w->n || strcmp(name, a->plan.arr) == 0 || strcmp(name, a->plan.star) == 0) {
+            ctl_along_words(place, z, sizeof z);
+            (void)put(c, &n, z, "", place, -1, 0);
+        }
+        return n;
+    }
+    for (pass = 2; pass > 0; pass--)
+        for (i = 0; i < w->n; i++) {
+            if (w->p[i].name[0] == '\0' || w->p[i].nm < w->least || w->p[i].nm > w->most || fits(w->p[i].name, find) != pass || !sba_place_read(w->p[i].name, place))
+                continue;
+            for (k = 0; k < i && strcmp(w->p[k].name, w->p[i].name) != 0; k++) {} /* one that comes twice is the first of them */
+            if (k < i)
+                continue;
+            ctl_along_words(place, z, sizeof z);
+            (void)text_snprintf(q, sizeof q, T(gui_sweatbox_add_to_go), w->all - w->p[i].nm);
+            (void)put(c, &n, z, q, place, -1, strcmp(place, f->place) == 0);
+        }
+    return n;
+}
+
 /* What a list has for the letters typed: how many rows. The numbers say what may be typed there, 0: any name. */
 static int rows_of(const ctl *t, int list, choice *c, int *least, int *most)
 {
@@ -113,10 +155,13 @@ static int rows_of(const ctl *t, int list, choice *c, int *least, int *most)
     double v;
     *least = *most = 0;
     if (list == L_KIND) {
+        const int route = t->add_how == ADD_ROUTE, any = route && f->fits;
+        if (route && find[0] == '\0')
+            (void)put(c, &n, T(gui_sweatbox_add_any_fits), T(gui_sweatbox_add_by_route), "", ANY_FITS, any);
         for (i = 0; i < SBA_KINDS; i++) {
             sba_kind_like(i, z, sizeof z);
-            if (find[0] == '\0' || fits(sba_kind_name(i), find) == 2)
-                (void)put(c, &n, sba_kind_name(i), i == SBA_MIXED ? T(gui_sweatbox_add_mixed_like) : z, "", i, f->type[0] == '\0' && f->kind == i);
+            if ((find[0] == '\0' || fits(sba_kind_name(i), find) == 2) && !(route && i == SBA_MIXED))
+                (void)put(c, &n, sba_kind_name(i), i == SBA_MIXED ? T(gui_sweatbox_add_mixed_like) : z, "", i, !any && f->type[0] == '\0' && f->kind == i);
         }
         for (pass = 2; pass > 0 && find[0] != '\0'; pass--)
             for (k = 0; k < sbx_type_count(); k++) {
@@ -124,7 +169,17 @@ static int rows_of(const ctl *t, int list, choice *c, int *least, int *most)
                 if (fits(y->icao, find) == pass && sba_kind_of(y->icao) >= 0)
                     (void)put(c, &n, y->icao, sba_kind_name(sba_kind_of(y->icao)), y->icao, -1, strcmp(y->icao, f->type) == 0);
             }
-    } else if (list == L_PLACE && t->add_how == ADD_STAND) {
+    } else if (list == L_USED) {
+        char route[SBA_WAY];
+        for (i = 0; ctl_along_used(t, i, route, sizeof route); i++) {
+            char name[sizeof c->name], middle[sizeof c->note];
+            sba_route_name(route, name, sizeof name, middle, sizeof middle);
+            if (fits(route, find))
+                (void)put(c, &n, name, middle, "", i, strcmp(route, f->route) == 0);
+        }
+    } else if (list == L_PLACE && t->add_how == ADD_ROUTE)
+        n = places_of(t, c);
+    else if (list == L_PLACE && t->add_how == ADD_STAND) {
         if (find[0] == '\0')
             (void)put(c, &n, T(gui_sweatbox_add_any_stand), f->count == 1 ? sba_next_stand(f, t->apt, t->v->ac, t->v->nac) : "", "", -1, f->stand[0] == '\0');
         for (pass = 2; pass > 0; pass--)
@@ -201,7 +256,8 @@ static void take(ctl *t, int list, const choice *c)
     double v = 0.0;
     if (list == L_KIND) {
         gw_copy(f->type, sizeof f->type, c->value);
-        f->kind = c->id >= 0 ? c->id : sba_kind_of(c->value);
+        f->fits = c->id == ANY_FITS;
+        f->kind = c->id >= 0 ? c->id : f->fits ? f->kind : sba_kind_of(c->value);
         f->rules = 0;
     } else if (list == L_COUNT)
         f->count = c->id;
@@ -213,7 +269,12 @@ static void take(ctl *t, int list, const choice *c)
             f->gap = v;
         else
             f->miles = v;
-    } else if (t->add_how == ADD_STAND)
+    } else if (list == L_USED) {
+        (void)ctl_along_used(t, c->id, f->route, sizeof f->route);
+        f->place[0] = t->adding.level[0] = '\0';
+    } else if (t->add_how == ADD_ROUTE)
+        gw_copy(f->place, sizeof f->place, c->value);
+    else if (t->add_how == ADD_STAND)
         gw_copy(f->stand, sizeof f->stand, c->value);
     else if (t->add_how == ADD_FINAL) {
         gw_copy(f->runway, sizeof f->runway, c->value);
@@ -238,7 +299,7 @@ static void hang(ctl *t, struct nk_rect at, struct nk_rect r)
     int i, n, least, most, list = a->list, by = 0;
     const char *hint;
     n = rows_of(t, list, c, &least, &most);
-    hint = list == L_KIND ? T(gui_sweatbox_add_find_kind) : most == 360 ? T(gui_sweatbox_add_find_degrees) : most > 0 ? T(gui_sweatbox_add_find_number)
+    hint = list == L_KIND ? T(gui_sweatbox_add_find_kind) : list == L_PLACE && t->add_how == ADD_ROUTE ? T(gui_sweatbox_add_find_place) : most == 360 ? T(gui_sweatbox_add_find_degrees) : most > 0 ? T(gui_sweatbox_add_find_number)
            : T(gui_sweatbox_add_find);
     tall = ROW_H * (float)(n > 0 ? n : 1);
     o = nk_rect(r.x + GW_EDGE, at.y + at.h + 3.0f, r.w - 2.0f * GW_EDGE, tall + 42.0f);
@@ -331,7 +392,8 @@ static float label_w(const gui_fonts *f)
 {
     static const text_ref label[] = {TR(gui_sweatbox_add_stand), TR(gui_sweatbox_add_runway), TR(gui_sweatbox_add_from),
                                      TR(gui_sweatbox_add_kind), TR(gui_sweatbox_add_count), TR(gui_sweatbox_add_distance),
-                                     TR(gui_sweatbox_add_apart), TR(gui_sweatbox_add_rules), TR(gui_sweatbox_add_altitude)};
+                                     TR(gui_sweatbox_add_apart), TR(gui_sweatbox_add_rules), TR(gui_sweatbox_add_altitude),
+                                     TR(gui_sweatbox_add_route), TR(gui_sweatbox_add_where), TR(gui_sweatbox_add_level)};
     float w = LABEL_W, k;
     size_t i;
     for (i = 0; i < sizeof label / sizeof label[0]; i++) {
@@ -408,6 +470,7 @@ static void begin(ctl *t)
         f->bearing = 360;
         f->gap = 5.0;
         f->kind = sba_usual_kind(t->apt);
+        f->fits = 1;
         a->own_runway = a->own_alt = 0;
         if (!a->used || a->session != t->s->id)
             t->add_how = t->v->nac > 0 ? ADD_FINAL : ADD_STAND;
@@ -418,7 +481,9 @@ static void begin(ctl *t)
     a->list = L_NONE;
     f->count = 1;
     f->miles = 0.0;
-    f->stand[0] = '\0';
+    f->stand[0] = f->place[0] = a->level[0] = '\0';
+    if (t->add_how == ADD_ROUTE && f->route[0] == '\0')
+        sbw_focus(t->w, EDIT_ADD_ROUTE, 0);
     gw_copy(chosen, sizeof chosen, f->runway);
     any = runway_used(t, used);
     for (i = 0; i < t->v->nac && a->own_runway; i++)
@@ -431,9 +496,170 @@ static void begin(ctl *t)
 
 void ctl_add_line(const ctl *t, const char *where, char *out, size_t cap) { sba_one(&t->add, where, out, cap); }
 
+/* Where it begins: in one row, or two in a row where the words of a language are too long for that. 1 when another one was taken; *y: that of
+ * the last row. */
+static int choices(ctl *t, float x, float *y, float w)
+{
+    const char *const how[] = {T(gui_sweatbox_add_on_stand), T(gui_sweatbox_add_on_final), T(gui_sweatbox_add_inbound), T(gui_sweatbox_add_on_route)};
+    const int n = (int)(sizeof how / sizeof how[0]);
+    int cols = n, i, hit = 0;
+    for (i = 0; i < n; i++)
+        cols = gw_text_w(t->f->f->small, how[i]) + 6.0f > (w - CTL_GAP * (float)(n - 1)) / (float)n ? 2 : cols;
+    for (i = 0; i < n; i += cols) {
+        int on = t->add_how - i;
+        *y += i > 0 ? CTL_STEP : 0.0f;
+        if (!ctl_choices(t, x, *y, w, how + i, cols, &on))
+            continue;
+        t->add_how = i + on;
+        hit = 1;
+    }
+    return hit;
+}
+
+/* Several lines under the route: what is wrong, or what is worth to know. Returns the height. */
+static float note_at(ctl *t, const char *z, float x, float y, float w, struct nk_color col)
+{
+    return z[0] == '\0' ? 0.0f : gw_lines(nk_window_get_canvas(t->f->ctx), t->f->f->small, z, x + 1.0f, y, w - 2.0f, col, 1) + 8.0f;
+}
+
+/* The altitude, which its flight plan gives it there unless somebody types another one. */
+static void level_row(ctl *t, float x, float y, float w, int why)
+{
+    const gui_fonts *fo = t->f->f;
+    ctl_adding *a = &t->adding;
+    const nav_along *n = &t->nav->along;
+    const float lw = label_w(fo);
+    struct nk_rect r = nk_rect(x + lw, y, w - lw, FIELD_H);
+    char is[16] = "", was[sizeof a->level];
+    if (n->shows && a->level[0] == '\0') {
+        const long ft = (long)(n->adds.ac[0].alt_ft / 100.0 + 0.5) * 100;
+        gm_str s;
+        gm_str_init(&s, is, sizeof is);
+        gm_str_puts(&s, ft >= 18000 ? "FL" : "");
+        gm_str_u64(&s, (uint64_t)(ft >= 18000 ? ft / 100 : ft > 0 ? ft : 0));
+    }
+    ctl_text(t, x, y + 6.0f, lw - 6.0f, T(gui_sweatbox_add_level), fo->ui, why ? nk_rgb(74, 84, 98) : GW_DIM);
+    if (why) {
+        nk_stroke_rect(nk_window_get_canvas(t->f->ctx), r, 4.0f, 1.0f, nk_rgb(32, 39, 49));
+        ctl_grey(t, r, why);
+        return;
+    }
+    gw_at(t->f->ctx, r);
+    gw_copy(was, sizeof was, a->level);
+    (void)sbw_edit(t->f, EDIT_ADD_LEVEL, a->level, (int)sizeof a->level, nk_filter_ascii, is, NK_EDIT_FIELD);
+    if (strcmp(was, a->level) != 0)
+        sbw_unsay(t->w); /* what was wrong with the last one is over */
+    if (a->level[0] == '\0' && sbw_focused(t->w) != EDIT_ADD_LEVEL)
+        ctl_text_right(t, r.x + r.w - 26.0f, r.y + 7.0f, T(gui_sweatbox_add_by_route), fo->small, GW_DIM);
+}
+
+/* The form for one that is on its way already. */
+static float route_form(ctl *t, float x, float y, float w)
+{
+    const gui_fonts *fo = t->f->f;
+    sba_form *f = &t->add;
+    ctl_adding *a = &t->adding;
+    nav_along *n = &t->nav->along;
+    char value[48], note[48], used[SBA_WAY], was[SBA_WAY];
+    const int writes = sbw_focused(t->w) == EDIT_ADD_ROUTE;
+    int why = ctl_off(t), rest, is, enter = 0;
+    float y0 = y, h;
+    long ft;
+    struct nk_rect r;
+    nk_flags fl;
+    if (t->s != NULL && !sbxc_has_nav(t->s)) { /* nothing goes without it: what to do about that */
+        n->shows = 0;
+        if (ctl_nav_offer_h(t, w) > 0.0f)
+            return y + ctl_nav_offer(t, x, y, w) - y0;
+        return y + note_at(t, T(gui_sweatbox_navigation_banner_none_why), x, y, w, GW_DIM) - y0;
+    }
+    if (ctl_along_used(t, 0, used, sizeof used)) {
+        line_of(t, nk_rect(x, y, w, FIELD_H), L_USED, T(gui_sweatbox_add_route), T(gui_sweatbox_add_used), "", 0);
+        y += STEP - 2.0f;
+    } else {
+        ctl_text(t, x, y, w, T(gui_sweatbox_add_route), fo->ui, GW_DIM);
+        y += 21.0f;
+    }
+    if (writes)
+        enter = ctl_key_taken(t->f->ctx, NK_KEY_ENTER);
+    gw_copy(was, sizeof was, f->route);
+    is = n->is;
+    y += ctl_route_field(t, EDIT_ADD_ROUTE, f->route, sizeof f->route, T(gui_sweatbox_add_route_hint), 1, f->route[0] != '\0' && (is == 0 || is == -2), x, y, w, 3, 6, &fl) + 6.0f;
+    if (strcmp(was, f->route) != 0) { /* another route: another place on it */
+        f->place[0] = a->level[0] = '\0';
+        a->list = L_NONE;
+        sbw_unsay(t->w); /* what was wrong with the last one is over */
+    }
+    f->alt = -1;
+    ft = a->level[0] != '\0' ? sbf_feet(a->level) : -1;
+    if (ft >= 0)
+        f->alt = (int)ft;
+    is = ctl_along(t);
+    ctl_along_look(t);
+    if (f->route[0] == '\0')
+        y += note_at(t, T(gui_sweatbox_add_route_text), x, y, w, GW_DIM);
+    else if (is == -1)
+        y += note_at(t, T(gui_sweatbox_add_no_map), x, y, w, GW_DIM);
+    else if (is >= 0)
+        y += note_at(t, n->adds.note, x, y, w, is > 0 ? GW_WARN : GW_ERR);
+    y += 2.0f;
+    rest = f->route[0] == '\0' ? LOOK_WHY(OFF_ROUTE) : is == -2 ? LOOK_WHY(OFF_LONG) : is == 0 && f->place[0] == '\0' && f->alt < 0 ? LOOK_WHY(OFF_WRONG) : 0;
+    value[0] = note[0] = '\0';
+    if (f->place[0] != '\0')
+        ctl_along_words(f->place, value, sizeof value);
+    else if (n->shows) {
+        char place[SBA_PLACE];
+        if (sba_place_at(&n->adds.way, n->adds.way.at, place) == 0)
+            ctl_along_words(place, value, sizeof value);
+    } else
+        gw_copy(value, sizeof value, T(gui_sweatbox_add_usual));
+    line_of(t, nk_rect(x, y, w, FIELD_H), L_PLACE, T(gui_sweatbox_add_where), value, "", rest);
+    y += STEP;
+    level_row(t, x, y, w, rest);
+    y += STEP;
+    if (f->alt >= 0 && n->shows)
+        y += note_at(t, T(gui_sweatbox_add_keeps), x, y - 4.0f, w, GW_DIM) - 4.0f;
+    if (f->fits) {
+        gw_copy(value, sizeof value, T(gui_sweatbox_add_any_fits));
+        gw_copy(note, sizeof note, n->shows && f->count == 1 ? n->adds.ac[0].type : "");
+    } else {
+        gw_copy(value, sizeof value, f->type[0] ? f->type : sba_kind_name(f->kind));
+        if (f->type[0])
+            gw_copy(note, sizeof note, sba_kind_name(f->kind));
+        else
+            sba_kind_like(f->kind, note, sizeof note);
+    }
+    line_of(t, nk_rect(x, y, w, FIELD_H), L_KIND, T(gui_sweatbox_add_kind), value, note, 0);
+    y += STEP;
+    number(value, sizeof value, f->count);
+    line_of(t, nk_rect(x, y, w, FIELD_H), L_COUNT, T(gui_sweatbox_add_count), value, "", 0);
+    y += STEP;
+    if (f->count > 1) {
+        miles(value, sizeof value, f->gap);
+        line_of(t, nk_rect(x, y, w, FIELD_H), L_FAR, T(gui_sweatbox_add_apart), value, "", 0);
+        y += STEP;
+    }
+    y += 6.0f;
+    if (!why)
+        why = rest ? rest : is == -2 ? LOOK_WHY(OFF_LONG) : a->level[0] != '\0' && ft < 0 ? LOOK_WHY(OFF_ALTITUDE) : is == 0 ? LOOK_WHY(OFF_WRONG) : 0;
+    (void)text_snprintf(value, sizeof value, TN(gui_sweatbox_add_add_many, f->count), f->count);
+    r = nk_rect(x, y, w, 34.0f);
+    h = 42.0f;
+    if (ctl_button(t, r, f->count > 1 ? value : T(gui_sweatbox_add_add), "", (why ? why : SCT_FIRST) | LOOK_STAYS) || (enter && !why)) {
+        a->by_button = 1;
+        ctl_say(t, 0, n->command);
+        ctl_along_keep(t);
+        ctl_along_new(t);
+        sbw_focus(t->w, 0, 0);
+    } else if (enter && why)
+        sbw_say(t->w, SBW_WARN, ctl_reason(why));
+    if (!why && gw_in_rect(r, t->f->ctx->input.mouse.pos.x, t->f->ctx->input.mouse.pos.y))
+        ctl_tip(t, r, n->command); /* what it stands for */
+    return y + h - y0;
+}
+
 static float form(ctl *t, float x, float y, float w)
 {
-    const char *const how[] = {T(gui_sweatbox_add_on_stand), T(gui_sweatbox_add_on_final), T(gui_sweatbox_add_inbound)};
     const gui_fonts *fo = t->f->f;
     sba_form *f = &t->add;
     ctl_adding *a = &t->adding;
@@ -442,9 +668,14 @@ static float form(ctl *t, float x, float y, float w)
     char lines[SBA_LINES], value[48], note[48];
     float y0 = y;
     int why = ctl_off(t), no_apt = t->apt == NULL ? LOOK_WHY(OFF_AIRPORT) : 0, place = no_apt, k, alt = 0;
-    if (ctl_choices(t, x, y, w, how, 3, &t->add_how))
+    if (choices(t, x, &y, w)) {
         a->list = L_NONE;
-    f->how = t->add_how == ADD_STAND ? SBA_STAND : t->add_how == ADD_FINAL ? SBA_FINAL : SBA_INBOUND;
+        if (t->add_how == ADD_ROUTE && f->route[0] == '\0')
+            sbw_focus(t->w, EDIT_ADD_ROUTE, 0);
+    }
+    f->how = t->add_how == ADD_STAND ? SBA_STAND : t->add_how == ADD_FINAL ? SBA_FINAL : t->add_how == ADD_ROUTE ? SBA_ROUTE : SBA_INBOUND;
+    if (f->how == SBA_ROUTE)
+        return y + 38.0f - y0 + route_form(t, x, y + 38.0f, w);
     usual(t);
     f->alt = slice_to_int(slice_cstr(t->add_alt), 0, 60000, &alt) == 0 ? alt : -1;
     y += 38.0f;

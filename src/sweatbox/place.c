@@ -218,7 +218,7 @@ int sbx_place_fix(sbx_acdef *d, const sbx_apt *a, const char *fix, double nm, do
 {
     sbx_pt centre;
     int k = sbx_apt_centre(a, &centre) == 0;
-    if (!(nm >= 0 && nm <= 500))
+    if (!(nm >= -500 && nm <= 500))
         return fail(err, cap, TL(lang, sweatbox_place_distance));
     if (!(alt_ft <= 60000))
         return fail(err, cap, TL(lang, sweatbox_place_altitude));
@@ -228,6 +228,16 @@ int sbx_place_fix(sbx_acdef *d, const sbx_apt *a, const char *fix, double nm, do
         d->have_alt = 1;
     }
     put_on_fix(d, a, k ? &centre : NULL);
+    return 0;
+}
+
+int sbx_place_route(sbx_acdef *d, const sbx_apt *a, double percent, double alt_ft, text_lang lang, char *err, size_t cap)
+{
+    if (!(percent >= 0 && percent <= 100))
+        return fail(err, cap, TL(lang, sweatbox_place_share));
+    if (sbx_place_fix(d, a, "", percent, alt_ft, lang, err, cap) != 0)
+        return -1;
+    d->at = SBX_AT_ROUTE;
     return 0;
 }
 
@@ -289,7 +299,8 @@ int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues)
             }
             put_on_radial(d, apt, centre);
             break;
-        case SBX_AT_FIX: put_on_fix(d, apt, have_centre ? &centre : NULL); break;
+        case SBX_AT_FIX:
+        case SBX_AT_ROUTE: put_on_fix(d, apt, have_centre ? &centre : NULL); break;
         default:
             put_on_position(d, apt);
             break;

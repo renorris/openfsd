@@ -26,7 +26,7 @@
 #include "sweatbox/sim.h"
 
 /* Text fields (sbw_edit): the keyboard stays where it is by these. */
-enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD };
+enum { EDIT_CMD = 1, EDIT_FILTER, EDIT_HDG, EDIT_ALT, EDIT_SPD, EDIT_ROUTE = 10, EDIT_LEVEL, EDIT_KIND /* of aircraft */, EDIT_TOP, EDIT_ADD_FIND = 20, EDIT_ADD_ALT, EDIT_ADD_ROUTE, EDIT_ADD_LEVEL, EDIT_NEW_NAME = 40, EDIT_SAVE_NAME, EDIT_FREQ, EDIT_ALLOW, EDIT_RATING, EDIT_TAXI, EDIT_FIND_CMD };
 
 /* What an answer is waited for, beyond showing it. */
 enum { FOR_NOTHING = 0, FOR_BRIEFING, FOR_EDIT, FOR_USE };
@@ -79,7 +79,7 @@ typedef struct {
     uint32_t s;
 } ctl_stamp;
 
-enum { ADD_STAND = 0, ADD_FINAL, ADD_RADIAL };
+enum { ADD_STAND = 0, ADD_FINAL, ADD_RADIAL, ADD_ROUTE };
 #define PRESS_S 0.35       /* a button that changed this short a time ago is not what was meant */
 enum { SIDE_AIRCRAFT = 0, SIDE_ADD };
 enum { MENU_SHUT = 0, MENU_BACK, MENU_SESSION, MENU_SORT };
@@ -100,6 +100,7 @@ typedef struct {
     int typing;
     int row;                 /* the row the keys are at, < 0: the one that is chosen */
     nk_uint x, y;
+    char level[12];          /* the altitude on a route as it was typed, "": what it has there by its plan */
     int sent_at;             /* so far ctl.sent was looked through */
     uint32_t cmd[SBA_MOST];  /* what was sent and is not over */
     int ncmd, by_button;
@@ -302,7 +303,7 @@ enum { LOOK_DANGER = 8, LOOK_OFF = 16, LOOK_ASK = 32, LOOK_STAYS = 64, LOOK_QUIE
  * look. Of two reasons the first one counts: `a ? a : b`, never `a | b`. */
 enum { OFF_NOTHING = 0, OFF_NET, OFF_JOIN, OFF_WATCH, OFF_HDG, OFF_LINE, OFF_BACK, OFF_NAME, OFF_BAD_NAME, OFF_OWNER,
        OFF_VALUE, OFF_AIRPORT, OFF_RUNWAY, OFF_STAND, OFF_ALTITUDE, OFF_EMPTY, OFF_BUSY, OFF_SENDING,
-       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_REASONS };
+       OFF_OLD_SERVER, OFF_OTHER_AIRPORT, OFF_ROUTE, OFF_LEVEL, OFF_TYPE, OFF_LONG, OFF_SAME, OFF_WRONG, OFF_REASONS };
 #define LOOK_WHY(n) (LOOK_OFF | (n) << 8)
 int ctl_off(const ctl *t);     /* 0, or why the session takes no command from here now */
 int ctl_off_net(const ctl *t); /* 0, or why the server takes none */

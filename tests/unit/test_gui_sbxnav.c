@@ -253,6 +253,7 @@ static void records(const sbx_sim *s, uint32_t id, v2_sbx_aircraft *o, v2_sbx_fm
     o->lat_e7 = (int32_t)lround(a->pos.lat * 1e7);
     o->lon_e7 = (int32_t)lround(a->pos.lon * 1e7);
     o->alt_ft = (int32_t)lround(a->alt_ft);
+    o->vs_fpm = (int32_t)lround(a->vs_fpm);
     o->gs_kt = (uint32_t)lround(a->gs_kt);
     o->hdg = (uint32_t)lround(sbx_norm360(a->hdg - NAV_WORLD_VAR)) % 360u; /* magnetic */
     o->motion = 1;
@@ -381,6 +382,61 @@ static void test_try(void)
     sbt_free(t);
     sbx_apt_free(&apt);
     sbx_nav_drop(n);
+}
+
+/* Aircraft on a route before they are added: who comes, and where, is what the session does with the same line. */
+static void test_adds(void)
+{
+    static const char *const LINE[] = {"add rte sokra ux14 lumix lumi2r xxdb", "add lumix-20 rte sokra ux14 lumix lumi2r xxdb",
+                                       "arrivals lumix 3 10 rte sokra ux14 lumix lumi2r xxdb", "add 40% rte xxdk kugan x7 cav xdb ostim xxfa",
+                                       "add i h j lumix+3 23000 rte sokra ux14 lumix lumi2r xxdb",
+                                       "add 40% rte xxdk kugan x7 cav xdb ostim xxfa"};
+    static sbt_adds o;
+    static v2_sbx_aircraft had[8];
+    static v2_sbx_fms f;
+    static sbx_fms w;
+    size_t i, k, n = 0;
+    sbt *t = sbt_new();
+    sbx_apt apt;
+    const sbx_nav *nav = nav_world();
+    sbx_sim *s = fly_world();
+    T_ASSERT(t != NULL && nav != NULL && s != NULL);
+    T_EQ_INT(nav_world_apt(&apt), 0);
+    T_EQ_INT(sbt_add(t, had, 0, LINE[0], &o), -1); /* nothing to try it with */
+    sbt_world(t, &apt, nav);
+    for (i = 0; i < sizeof LINE / sizeof LINE[0]; i++) {
+        char line[SBX_LINE_MAX + 2], as[200] = "";
+        const char *rte = strstr(LINE[i], " rte ");
+        T_EQ_INT(sbt_add(t, had, n, LINE[i], &o), 1);
+        T_EQ_INT(o.n, i == 2 ? 3 : 1);
+        T_ASSERT(o.fms.nleg > 0 && o.way.n > 2 && o.way.at >= o.way.least - 0.1 && o.way.at <= o.way.most + 0.1);
+        T_ASSERT(strstr(o.note, "Aircraft added") == NULL);
+        for (k = 0; k < o.n; k++)
+            snprintf(as + strlen(as), sizeof as - strlen(as), "%s%s/%s", k > 0 ? "," : "", o.ac[k].callsign, o.ac[k].type);
+        snprintf(line, sizeof line, "%.*s as %s%s", (int)(rte - LINE[i]), LINE[i], as, rte);
+        T_EQ_INT(sbx_sim_command(s, 0, line, NULL, NULL), 0);
+        T_EQ_INT(sbx_sim_count(s), n + o.n);
+        for (k = 0; k < o.n && n < 8; k++, n++) {
+            const sbx_ac *c = sbx_sim_find(s, o.ac[k].callsign);
+            T_ASSERT(c != NULL);
+            if (c == NULL)
+                continue;
+            T_EQ_STR(c->type, o.ac[k].type);
+            t_checks++;
+            if (sbx_dist_nm(c->pos, o.ac[k].pos) > 0.05 || fabs(c->alt_ft - o.ac[k].alt_ft) > 20.0 || fabs(sbx_angle(c->hdg, o.ac[k].hdg)) > 0.5)
+                t_fail(__FILE__, __LINE__, "\"%s\": %s is %.2f NM and %.0f ft from where it was shown, %s", line, c->callsign, sbx_dist_nm(c->pos, o.ac[k].pos),
+                       c->alt_ft - o.ac[k].alt_ft, o.note);
+            records(s, c->id, &had[n], &f, &w);
+        }
+    }
+    T_EQ_INT(sbt_add(t, had, n, "add rte qqqqq rrrrr", &o), 0);
+    T_ASSERT(strstr(o.note, "QQQQQ") != NULL && o.n == 0);
+    T_EQ_INT(sbt_add(t, had, n, "add lumix-20 rte sokra qqqqq lumix lumi2r xxdb", &o), 1);
+    T_ASSERT(strstr(o.note, "QQQQQ") != NULL);
+    sbx_sim_free(s);
+    sbt_free(t);
+    sbx_apt_free(&apt);
+    sbx_nav_drop(nav);
 }
 
 /* Whatever was done to a plan before: what is shown before the next command is what happens then. Commands by chance, with time
@@ -794,6 +850,7 @@ void suite_gui_sbxnav(void)
     test_words();
     T_CASE("sbxtry: what is shown is what happens");
     test_try();
+    test_adds();
     T_CASE("sbxtry: whatever was done before");
     test_try_any();
     T_CASE("sbxtry: whatever was done before");

@@ -1416,6 +1416,10 @@ static void add_mode(ctl *t)
     sbv_xy c;
     if (t->apt == NULL)
         return;
+    if (t->add_how == ADD_ROUTE) { /* a click only says where; the form adds it */
+        ctl_along_click(t);
+        return;
+    }
     gm_str_init(&s, where, sizeof where);
     gm_str_init(&q, miles, sizeof miles);
     if (t->add_how == ADD_STAND) {
@@ -1675,6 +1679,13 @@ static int what_to_do(const ctl *t, saying *o)
         break;
     }
     case MAP_ADD:
+        if (t->add_how == ADD_ROUTE) {
+            o->what = t->nav->along.shows ? T(gui_sweatbox_map_banner_route) : t->nav->set != NULL ? T(gui_sweatbox_map_banner_no_route)
+                      : T(gui_sweatbox_navigation_banner_none);
+            o->brief = t->nav->along.shows ? T(gui_sweatbox_map_banner_route_short) : o->what;
+            o->send = 0;
+            break;
+        }
         o->what = t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final)
                   : T(gui_sweatbox_map_banner_in);
         o->brief = t->add_how == ADD_STAND ? T(gui_sweatbox_map_banner_stand_short) : t->add_how == ADD_FINAL ? T(gui_sweatbox_map_banner_final_short)

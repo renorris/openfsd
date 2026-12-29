@@ -1240,6 +1240,21 @@ static void the_keyboard(void)
 
 static const char *const ONE[] = {"EIN101", "A320", "104", "IFR", "", "EGLL", "FL240", "PESIT UN16", NULL};
 
+/* The choice "Route" in the panel: beside "Radial", because the flight plan has a label of the same name. */
+static int on_route(void)
+{
+    bn_text radial, x;
+    int i;
+    if (!bn_find(T(gui_scenario_place_radial), 1, 0, &radial))
+        return 0;
+    for (i = 0; bn_find(T(gui_scenario_place_route), 1, i, &x); i++)
+        if (fabsf(x.r.y - radial.r.y) < 3.0f && x.r.x > radial.r.x) {
+            bn_click(x.r.x + 3.0f, x.r.y + 3.0f);
+            return 1;
+        }
+    return 0;
+}
+
 /* The panel of one aircraft: every field, headings, the first commands. */
 static void details(void)
 {
@@ -1270,6 +1285,21 @@ static void details(void)
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_RADIAL);
     shot("one-radial");
+    CHECK(on_route());
+    bn_wait(0.3);
+    d = aed_current(model());
+    CHECK(d->at == SBX_AT_FIX && fabs(d->at_nm - 60.0) < 0.01 && strcmp(d->at_name, "EGLL") == 0 && !d->have_alt);
+    fill(T(gui_scenario_place_begins), "pesit-20");
+    bn_key(NK_KEY_ENTER);
+    fill(T(gui_scenario_place_height), "fl200");
+    bn_key(NK_KEY_ENTER);
+    d = aed_current(model());
+    CHECK(d->at == SBX_AT_FIX && fabs(d->at_nm - 20.0) < 0.01 && strcmp(d->at_name, "PESIT") == 0 && d->have_alt && fabs(d->alt_ft - 20000.0) < 1.0);
+    CHECK(bn_sees(T(gui_scenario_place_of_route)) && bn_sees(T(gui_scenario_place_knots_route)));
+    shot("one-route");
+    fill(T(gui_scenario_place_begins), "40%");
+    bn_key(NK_KEY_ENTER);
+    CHECK(aed_current(model())->at == SBX_AT_ROUTE && fabs(aed_current(model())->at_nm - 40.0) < 0.01 && aed_current(model())->have_alt);
     CHECK(bn_click_on(T(gui_scenario_place_free)));
     bn_wait(0.3);
     CHECK(aed_current(model())->at == SBX_AT_POSITION);
@@ -1884,10 +1914,10 @@ static void sizes(void)
                  {2400, 1300, 1.0f, "2400"}};
     static const char *const PANEL[] = {"Aircraft", "Add many", "Scenario", "Problems"}; /* the names of the pictures */
     static const char *const MANY[] = {"Departures", "Arrivals", "Circuits"};
-    static const char *const PLACE[] = {"Stand", "Final", "Radial", "Free"};
+    static const char *const PLACE[] = {"Stand", "Final", "Radial", "Route", "Free"};
     const char *const panel_name[] = {T(gui_scenario_tab_aircraft), T(gui_scenario_add_many), T(gui_scenario_tab_scenario), T(gui_scenario_tab_problems)};
     const char *const many_name[] = {T(gui_scenario_many_departures), T(gui_scenario_many_arrivals), T(gui_scenario_many_circuits)};
-    const char *const place_name[] = {T(gui_scenario_place_stand), T(gui_scenario_place_final), T(gui_scenario_place_radial), T(gui_scenario_place_free)};
+    const char *const place_name[] = {T(gui_scenario_place_stand), T(gui_scenario_place_final), T(gui_scenario_place_radial), T(gui_scenario_place_route), T(gui_scenario_place_free)};
     size_t i, k;
     int down;
     char z[80];
@@ -1929,16 +1959,21 @@ static void sizes(void)
         panel(T(gui_scenario_tab_aircraft));
         bn_wait(0.6);
         /* one of each place, and several */
-        for (k = 0; k < 4; k++) {
-            static const char *const WHO[] = {"EIN101", "DLH404", "EIABC", "BAW303"};
+        for (k = 0; k < 5; k++) {
+            static const char *const WHO[] = {"EIN101", "DLH404", "EIABC", "EIN101", "BAW303"};
             click_cell(row_of(WHO[k]), AED_C_CALLSIGN);
-            in_panel(place_name[k]);
+            if (k == 3) {
+                CHECK(on_route());
+                bn_wait(0.6);
+            } else
+                in_panel(place_name[k]);
             PICTURE("%s-3-%s", SIZES[i].name, PLACE[k]);
             ALL_DOWN();
             bn_wheel(99.0f);
             bn_frames(2);
         }
         click_cell(row_of("EIN101"), AED_C_CALLSIGN);
+        in_panel(place_name[0]);
         rows_down(2);
         PICTURE("%s-3-several", SIZES[i].name);
         ALL_DOWN();

@@ -12,6 +12,7 @@
 
 #include "gui/aptedit.h"
 #include "gui/model.h"
+#include "gui/sbxadd.h"
 #include "sweatbox/cmd.h"
 #include "sweatbox/native.h"
 #include "sweatbox/types.h"
@@ -1228,7 +1229,15 @@ void aed_put_place(const sbx_acdef *d, char *out, size_t cap)
             gm_str_putc(&s, ' ');
             put_num(&s, d->at_nm, 2);
             gm_str_puts(&s, " NM");
+        } else if (d->at_nm < 0.0) { /* behind it */
+            gm_str_putc(&s, '+');
+            put_num(&s, -d->at_nm, 2);
         }
+        break;
+    case SBX_AT_ROUTE:
+        gm_str_puts(&s, "route ");
+        put_num(&s, d->at_nm, 2);
+        gm_str_putc(&s, '%');
         break;
     default:
         gm_str_fixed(&s, d->pos.lat, 5);
@@ -1411,6 +1420,21 @@ static int like_coordinates(const char *z)
     return 0;
 }
 
+/* On its route, in the words of `add`: "LUMIX-20", "LUMIX+5", "40%". 0: these are none. */
+static int way_place(const char *word, sbx_acdef *d)
+{
+    char z[SBA_PLACE], name[12];
+    double nm;
+    if (!sba_place_read(word, z) || !sba_place_parts(z, name, &nm))
+        return 0;
+    d->at = name[0] != '\0' ? SBX_AT_FIX : SBX_AT_ROUTE;
+    put(d->at_name, sizeof d->at_name, name, NULL, NULL);
+    d->at_nm = name[0] == '\0' ? nm : nm > 0.0 || nm < 0.0 ? -nm : 0.0;
+    d->at_bearing = 0.0;
+    d->resolved = 0;
+    return 1;
+}
+
 int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, size_t cap)
 {
     char z[AED_CELL], first[SBX_NAME_MAX + 1], *rest;
@@ -1443,6 +1467,19 @@ int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, siz
         first[k] = '\0';
         rest += k;
         goto final;
+    } else if (same(first, "route") || (same(first, "fix") && rest[strcspn(rest, " +-%")] > ' ') ||
+               (strpbrk(first, "+-%") != NULL && strchr("+-", first[0]) == NULL &&
+                (e->apt != NULL ? sbx_apt_find(e->apt, SBX_PARKING, first, NULL) < 0 : first[strlen(first) - 1u] == '%') && way_place(first, d))) {
+        char *more = same(first, "route") || same(first, "fix") ? rest : z;
+        k = strcspn(more, " ");
+        if (k == 0 || k >= sizeof first)
+            return refuse(why, cap, T(gui_scenario_why_place));
+        memcpy(first, more, k);
+        first[k] = '\0';
+        n = amounts(more + k, v, 8);
+        if (n < 0 || !way_place(first, d))
+            return refuse(why, cap, T(gui_scenario_why_place));
+        return given(e, d, v, &n, why, cap);
     } else if (same(first, "fix")) { /* of the navigation data: whether there is one is only known in a session */
         k = 0;
         while (rest[k] && rest[k] != ' ')
@@ -1450,8 +1487,8 @@ int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, siz
         n = amounts(rest + k, v, 8);
         if (k == 0 || k >= sizeof first || n < 0)
             return refuse(why, cap, T(gui_scenario_why_place));
-        if (take(v, &n, 'n', &b) && !(b > 0.0 && b <= 250.0))
-            return refuse(why, cap, T(gui_scenario_why_distance));
+        if (take(v, &n, 'n', &b) && !(b > 0.0 && b <= 500.0))
+            return refuse(why, cap, T(gui_scenario_why_far));
         if (given(e, d, v, &n, why, cap) != 0)
             return -1;
         d->at = SBX_AT_FIX;
@@ -2476,14 +2513,17 @@ int aed_new_heading(aed *e, const char *text, char *why, size_t cap)
     return 0;
 }
 
-/* On final behind the last one that is there at the same time, as far as that is behind the one before it. */
+/* On final, or before a fix on the same route, behind the last one that is there at the same time, as far as that is behind the one
+ * before it. */
 static double behind(const aed *e, const sbx_acdef *d)
 {
-    double last = d->at_nm, before = -1.0, step;
+    const double most = d->at == SBX_AT_FIX ? 500.0 : 100.0;
+    double last = d->at_nm, before = -1e9, step;
     size_t i;
     for (i = 0; i < e->d.n; i++) {
         const sbx_acdef *x = &e->d.e[i].ac;
-        if (!e->d.e[i].is_ac || x->at != SBX_AT_FINAL || x->delay_s != d->delay_s || !same(x->at_name, d->at_name))
+        if (!e->d.e[i].is_ac || x->at != d->at || x->delay_s != d->delay_s || !same(x->at_name, d->at_name) ||
+            (d->at == SBX_AT_FIX && !same(x->route, d->route)))
             continue;
         if (x->at_nm > last) {
             before = last;
@@ -2491,9 +2531,9 @@ static double behind(const aed *e, const sbx_acdef *d)
         } else if (x->at_nm < last && x->at_nm > before)
             before = x->at_nm;
     }
-    step = before >= 0.0 ? last - before : 5.0;
+    step = before > -1e8 ? last - before : 5.0;
     step = step < 2.0 || step > 20.0 ? 5.0 : step;
-    return last + step <= 100.0 ? last + step : d->at_nm;
+    return last + step <= most ? last + step : d->at_nm;
 }
 
 int aed_duplicate(aed *e, char *why, size_t cap)
@@ -2536,7 +2576,7 @@ int aed_duplicate(aed *e, char *why, size_t cap)
                 aed_next_stand(e, w[i].ac.at_name, w[i].ac.type, stand);
                 if (stand[0])
                     put(w[i].ac.at_name, sizeof w[i].ac.at_name, stand, NULL, NULL);
-            } else if (w[i].ac.at == SBX_AT_FINAL)
+            } else if (w[i].ac.at == SBX_AT_FINAL || w[i].ac.at == SBX_AT_FIX)
                 w[i].ac.at_nm = behind(e, &w[i].ac);
         }
         if (add_entries(e, last + i, &w[i], 1) != 0) {
@@ -3038,6 +3078,35 @@ int aed_place_radial(aed *e, double bearing, double nm, double alt, char *why, s
     return 0;
 }
 
+int aed_place_way(aed *e, const char *place, double every, char *why, size_t cap)
+{
+    size_t n, i;
+    size_t *v;
+    sbx_acdef p;
+    int bad;
+    sbx_acdef_init(&p);
+    bad = !way_place(place, &p);
+    v = targets(e, 0, &n);
+    if (bad || v == NULL || n == 0 || !(every >= 0.0 && p.at_nm + every * (double)(n - 1u) <= 500.0) || begin(e, T(gui_scenario_undo_place), K_PLACE) != 0) {
+        free(v);
+        return refuse(why, cap, bad ? T(gui_scenario_range_begins) : T(gui_scenario_why_far));
+    }
+    for (i = 0; i < n; i++) {
+        sbx_acdef *d = &e->d.e[v[i]].ac;
+        if (d->at != SBX_AT_FIX && d->at != SBX_AT_ROUTE)
+            d->have_alt = d->have_speed = 0; /* as it is there by its plan */
+        d->at = p.at;
+        put(d->at_name, sizeof d->at_name, p.at_name, NULL, NULL);
+        d->at_nm = p.at_nm + (p.at == SBX_AT_FIX ? every * (double)i : 0.0);
+        d->at_bearing = 0.0;
+        d->have_heading = 0;
+        d->resolved = 0;
+    }
+    free(v);
+    done(e);
+    return 0;
+}
+
 static void free_place(const aed *e, sbx_acdef *d, sbx_pt at)
 {
     if (d->at != SBX_AT_POSITION && !d->resolved) {
@@ -3118,7 +3187,7 @@ static int set_number(aed *e, const char *label, unsigned key, int what, double 
         } else if (d->at == SBX_AT_PARKING) {
             continue; /* it stands there */
         } else if (what == 0) {
-            d->have_alt = d->at == SBX_AT_RADIAL || ((d->at == SBX_AT_FINAL || d->at == SBX_AT_FIX) && !worked_out);
+            d->have_alt = d->at == SBX_AT_RADIAL || ((d->at == SBX_AT_FINAL || d->at == SBX_AT_FIX || d->at == SBX_AT_ROUTE) && !worked_out);
             if (!worked_out)
                 d->alt_ft = x;
             else if (d->at != SBX_AT_FINAL)

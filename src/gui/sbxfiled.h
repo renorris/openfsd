@@ -29,6 +29,7 @@ void sbf_of(const v2_sbx_aircraft *a, const v2_sbx_fms *f, sbf_plan *out);
 /* Do both say the same? Blanks and small letters do not count. */
 int sbf_same(const sbf_plan *a, const sbf_plan *b);
 
+long sbf_feet(const char *z); /* "FL340", "340", "34000", "F340", "A045": feet; -1: none that an aircraft flies at */
 enum { SBF_OK = 0, SBF_EMPTY /* no route */, SBF_LEVEL /* no level, or none that there is */, SBF_TYPE, SBF_LONG };
 /* The command for it, "fp a320 340 eidw nevri ul975 lifff egll". An airport that is not in the text is the one that the aircraft has
  * (a), or else `here`. n: which names are airports, NULL: each of four letters. SBF_*: what is wrong with it, and out is "". */

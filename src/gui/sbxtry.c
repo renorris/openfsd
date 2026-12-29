@@ -9,6 +9,7 @@
 
 #include "gui/model.h"
 #include "sweatbox/air.h"
+#include "sweatbox/types.h"
 
 struct sbt {
     sbx_sim *s;
@@ -176,6 +177,103 @@ int sbt_try(sbt *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, const char *l
     sbx_sim_look(t->s, c->id);
     t->missed = c->missed;
     return sbx_sim_fms(t->s, c->id, out) ? 1 : 0;
+}
+
+/* The lines that it says, one under the other. */
+static void hear_all(void *ud, const char *z)
+{
+    const heard *h = ud;
+    size_t n = strlen(h->out);
+    gm_str s;
+    if (n + 2u >= h->cap)
+        return;
+    gm_str_init(&s, h->out + n, h->cap - n);
+    if (n > 0)
+        gm_str_putc(&s, '\n');
+    gm_str_puts(&s, z);
+}
+
+/* Those who are there, as far as it matters for a new one: their names, and where they are. */
+static void there_are(sbt *t, const v2_sbx_aircraft *ac, size_t n)
+{
+    sbx_air air;
+    sbx_issues is;
+    size_t i;
+    sbx_sim_delete_all(t->s);
+    if (n == 0)
+        return;
+    sbx_air_init(&air);
+    air.e = calloc(n, sizeof *air.e);
+    if (air.e == NULL)
+        return;
+    for (i = 0; i < n; i++) {
+        sbx_acdef *d = &air.e[i].ac;
+        air.e[i].is_ac = 1;
+        sbx_acdef_init(d);
+        put(d->callsign, sizeof d->callsign, ac[i].callsign);
+        put(d->type, sizeof d->type, ac[i].type);
+        d->engine = (char)ac[i].engine;
+        d->rules = (char)ac[i].rules;
+        d->pos.lat = ac[i].lat_e7 * 1e-7;
+        d->pos.lon = ac[i].lon_e7 * 1e-7;
+        d->resolved = 1;
+        d->alt_ft = ac[i].alt_ft;
+        d->speed_kt = ac[i].on_ground ? 0.0 : (double)ac[i].gs_kt;
+        d->heading = ac[i].hdg == 0 ? 360.0 : (double)ac[i].hdg;
+        if (ac[i].on_ground)
+            d->unsaid |= SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED;
+        else
+            d->have_alt = d->have_speed = 1;
+    }
+    air.n = n;
+    sbx_issues_init(&is);
+    (void)sbx_sim_add_scenario(t->s, &air, &is);
+    for (i = 0; i < n; i++) {
+        const sbx_ac *c = sbx_sim_find(t->s, ac[i].callsign);
+        if (c != NULL)
+            sbx_sim_climbs(t->s, c->id, ac[i].vs_fpm);
+    }
+    sbx_issues_free(&is);
+    free(air.e);
+}
+
+int sbt_add(sbt *t, const v2_sbx_aircraft *ac, size_t n, const char *line, sbt_adds *out)
+{
+    heard h;
+    size_t was, i;
+    int rc;
+    memset(out, 0, sizeof *out);
+    if (t == NULL || t->nav == NULL)
+        return -1;
+    there_are(t, ac, n);
+    was = sbx_sim_count(t->s);
+    h.out = out->note;
+    h.cap = sizeof out->note;
+    rc = sbx_sim_command(t->s, 0, line, hear_all, &h);
+    if (rc != 0)
+        return 0;
+    i = strcspn(out->note, "\n"); /* the first line says who was added */
+    memmove(out->note, out->note + i + (out->note[i] != '\0'), strlen(out->note + i + (out->note[i] != '\0')) + 1u);
+    for (i = was; i < sbx_sim_count(t->s) && out->n < SBT_NEW; i++) {
+        const sbx_ac *c = sbx_sim_at(t->s, i);
+        sbt_one *o = &out->ac[out->n++];
+        const sbx_type *y = sbx_type_like(c->type, c->engine, c->weight);
+        put(o->callsign, sizeof o->callsign, c->callsign);
+        put(o->type, sizeof o->type, c->type);
+        o->engine = c->engine;
+        o->pos = c->pos;
+        o->alt_ft = c->alt_ft;
+        o->hdg = c->hdg;
+        o->vs_fpm = c->vs_fpm;
+        o->length_ft = y->length_ft;
+    }
+    if (out->n == 0)
+        return 0;
+    i = sbx_sim_at(t->s, was)->id;
+    if (!sbx_sim_fms(t->s, (uint32_t)i, &out->fms))
+        return 0;
+    (void)sbx_sim_along(t->s, (uint32_t)i, &out->way);
+    return 1;
 }
 
 int sbt_missed(const sbt *t) { return t != NULL && t->missed; }

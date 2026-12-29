@@ -1285,6 +1285,19 @@ static size_t add_param(const char *const *w, size_t at)
     return at == 4u ? MILES : TYPE;
 }
 
+/* Behind the "rte" of `add` and `arrivals` comes the route, their last parameter: which one that is, or 0. */
+static size_t route_param(const char *params, const char *const *word, const size_t *len, size_t nw)
+{
+    size_t i, k = 0, from, to;
+    for (i = 1; i + 1u < nw && !same("rte", word[i], len[i]); i++)
+        ;
+    if (i + 1u >= nw)
+        return 0;
+    while (param(params, k + 1u, &from, &to))
+        k++;
+    return k;
+}
+
 void sct_complete(const char *line, size_t cursor, const sct_names *x, sct_hint *h)
 {
     const char *word[64], *p = line, *q;
@@ -1365,8 +1378,10 @@ void sct_complete(const char *line, size_t cursor, const sct_names *x, sct_hint 
         return;
     }
     /* which parameter the cursor is at: the words before it use up those before that */
-    pi = 0;
-    if (same("add", h->cmd->name, strlen(h->cmd->name)))
+    pi = strstr(h->cmd->params, "[rte ROUTE]") != NULL ? route_param(h->cmd->params, word, len, nw) : 0;
+    if (pi != 0)
+        ;
+    else if (same("add", h->cmd->name, strlen(h->cmd->name)))
         pi = add_param(word + 1, nw - 2u);
     else if (same("then", h->cmd->name, strlen(h->cmd->name)) && nw > 2u && !same("after", word[1], len[1]))
         pi = 2; /* the route at once */

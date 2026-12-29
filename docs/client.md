@@ -639,8 +639,8 @@ It can then still leave the runway somewhere else. The route is drawn again from
 **To fly by fixes and procedures**, the session needs [navigation data](sweatbox.md#navigation-data) for its airport. See
 [navigation data](#navigation-data) and [routes on the map](#routes-on-the-map) below.
 
-**To add aircraft**, press *Add*. Choose where it begins: *On a stand*, *On final* or *Inbound*, which is anywhere in the air. Most of the
-time that is all, because the rest has values that fit: the runway that the traffic uses now, a stand that is free, and a place behind the
+**To add aircraft**, press *Add*. Choose where it begins: *On a stand*, *On final*, *Inbound*, which is anywhere in the air, or
+[*On a route*](#aircraft-in-the-middle-of-a-flight). Most of the time that is all, because the rest has values that fit: the runway that the traffic uses now, a stand that is free, and a place behind the
 last aircraft on that final. While nobody lands yet, it is the runway where most arrivals of the scenario will land.
 
 - *Aircraft* has kinds such as *Airliner*, *Regional* and *Light*. For an exact type, open the list and type it, such as `A320`.
@@ -687,6 +687,24 @@ or with *x*. Selecting an aircraft hides it until you let go of the aircraft. *S
 
 On a Mac it is Cmd in place of Ctrl. On keyboards with other letters (Cyrillic, Greek, Hebrew, Arabic) the
 shortcuts are on the keys where these letters are on a US keyboard.
+
+#### Aircraft in the middle of a flight
+
+*On a route*, in the form for new aircraft, is for center and approach sessions. The aircraft are on their way already: on the climb, at
+their cruise altitude or on the descent, as their flight plan has it at that place. It needs [navigation data](#navigation-data).
+
+1. Paste the route, or type it, as it is filed: `EGLL LUMIX X7 DUB EIDW`. Speeds and levels in it, such as `N0450F350`, count as well.
+2. The map shows the route, and in blue who will be there, with callsign, altitude and type. Nothing is added yet.
+3. Press *Add*, or Enter in the route.
+
+- **Begins** is where the first one is. It suggests a place: before the first fix of the arrival, or where the flight comes into the area
+  of the session. To choose another one, click the route on the map, or choose a fix from the list. In the list you can also type
+  `DUB-20` for 20 miles before DUB, `DUB+5` for 5 miles after it, or `40%` of the way.
+- **Altitude** shows what the flight plan gives it there. When you write another one, the aircraft keeps that until you change it.
+- **Aircraft** is *Any that fits*: type, airline and callsign go with the route. **How many** and **Spacing** put several one behind the other.
+- **Used before** has your last six routes.
+- Below the route it says which names the navigation data does not have, and when somebody else is in the way. The new aircraft then begins
+  further back.
 
 #### The map of the sweatbox
 

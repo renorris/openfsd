@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "gui/input.h"
+#include "gui/sbxadd.h"
 #include "gui/sbxeds.h"
 #include "gui/ui_sbxair.h"
 #include "sweatbox/cmd.h"
@@ -383,10 +384,27 @@ static int gen_field(airtab *t, aed_gen *g, int id, const char *text, char *why,
     return 0;
 }
 
+/* Its place on the route as `add` says it: "LUMIX-20", "40%". */
+static const char *way_of(const sbx_acdef *d, char *out, size_t cap)
+{
+    char z[16];
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    miles(z, sizeof z, fabs(d->at_nm));
+    gm_str_puts(&s, d->at_name);
+    if (d->at == SBX_AT_ROUTE || d->at_nm > 0.0 || d->at_nm < 0.0) {
+        gm_str_puts(&s, d->at == SBX_AT_ROUTE ? "" : d->at_nm > 0.0 ? "-" : "+");
+        gm_str_puts(&s, z);
+        gm_str_puts(&s, d->at == SBX_AT_ROUTE ? "%" : "");
+    }
+    return out;
+}
+
 static int place_field(airtab *t, int id, const char *text, int commit, char *why, size_t cap)
 {
     aed *e = &t->e;
     const sbx_acdef *d = shown(t);
+    char z[SBA_PLACE];
     double v = 0.0;
     int s = 0, rc = 0, dflt = text[strspn(text, " ")] == '\0';
     if (d == NULL)
@@ -403,8 +421,16 @@ static int place_field(airtab *t, int id, const char *text, int commit, char *wh
             return -1;
         if (commit) {
             t->every_nm = v;
-            rc = aed_place_final(e, d->at_name, d->at_nm, v, why, cap);
+            rc = d->at == SBX_AT_FINAL ? aed_place_final(e, d->at_name, d->at_nm, v, why, cap) : aed_place_way(e, way_of(d, z, sizeof z), v, why, cap);
         }
+        break;
+    case AF_WAY:
+        if (!sba_place_read(text, z)) {
+            gw_copy(why, cap, T(gui_scenario_range_begins));
+            return -1;
+        }
+        if (commit)
+            rc = aed_place_way(e, z, t->every_nm, why, cap);
         break;
     case AF_BEARING:
         if (numeric(text, 0, 360, &v, T(gui_scenario_range_bearing), why, cap) != 0)
@@ -1010,8 +1036,10 @@ static const char *some_runway(const airtab *t)
 /* How it is placed, always in three rows, whatever is chosen. */
 static void place(airtab *t)
 {
-    const char *const AT[] = {T(gui_scenario_place_stand), T(gui_scenario_place_final), T(gui_scenario_place_radial), T(gui_scenario_place_free)};
-    static const int KIND[] = {SBX_AT_PARKING, SBX_AT_FINAL, SBX_AT_RADIAL, SBX_AT_POSITION};
+    const char *const AT[] = {T(gui_scenario_place_stand), T(gui_scenario_place_final), T(gui_scenario_place_radial), T(gui_scenario_place_route),
+                              T(gui_scenario_place_free)};
+    enum { WAY = 3, FREE, WAYS };
+    static const int KIND[] = {SBX_AT_PARKING, SBX_AT_FINAL, SBX_AT_RADIAL, SBX_AT_FIX, SBX_AT_POSITION};
     edk *k = &t->k;
     aed *e = &t->e;
     const sbx_acdef *d = shown(t);
@@ -1021,12 +1049,12 @@ static void place(airtab *t)
     int i, now = 0, many = air_chosen(t) > 1u, id;
     aed_update(e);
     d = shown(t);
-    for (i = 0, now = -1; i < 4; i++) /* -1: at a fix */
-        now = d->at == KIND[i] ? i : now;
+    for (i = 0, now = -1; i < WAYS; i++) /* -1: in a way that this panel does not know */
+        now = d->at == KIND[i] || (i == WAY && d->at == SBX_AT_ROUTE) ? i : now;
     r = edk_line(k, 28.0f);
-    i = edk_choices(k, r, AT, 4, now);
+    i = edk_choices(k, r, AT, WAYS, now);
     why[0] = '\0';
-    if (i >= 0 && e->apt == NULL && i != 3)
+    if (i >= 0 && e->apt == NULL && i != FREE && i != WAY)
         air_refuse(t, r, T(gui_scenario_no_airport));
     else if (i >= 0 && (i != now || many)) {
         aed_seal(e);
@@ -1039,6 +1067,14 @@ static void place(airtab *t)
             if (aed_place_final(e, some_runway(t), 8.0, many ? 4.0 : 0.0, why, sizeof why) != 0)
                 air_refuse(t, r, why);
             t->every_nm = many ? 4.0 : 0.0;
+        } else if (i == WAY) { /* before the destination, or halfway */
+            gm_str s;
+            gm_str_init(&s, z, sizeof z);
+            gm_str_puts(&s, d->arr[0] != '\0' ? d->arr : "50%");
+            gm_str_puts(&s, d->arr[0] != '\0' ? "-60" : "");
+            t->every_nm = many ? 10.0 : 0.0;
+            if (aed_place_way(e, z, t->every_nm, why, sizeof why) != 0)
+                air_refuse(t, r, why);
         } else if (i == 2) {
             if (aed_place_radial(e, 360.0, 10.0, e->apt->pattern_ft > 0.0 ? e->apt->pattern_ft + 1000.0 : e->apt->field_ft + 2500.0, why, sizeof why) != 0)
                 air_refuse(t, r, why);
@@ -1048,8 +1084,8 @@ static void place(airtab *t)
         t->reveal = 2;
         aed_update(e);
         d = shown(t);
-        for (i = 0; i < 4; i++)
-            now = d->at == KIND[i] ? i : now;
+        for (i = 0; i < WAYS; i++)
+            now = d->at == KIND[i] || (i == WAY && d->at == SBX_AT_ROUTE) ? i : now;
     }
     if (now == 0) {
         r = edk_row(k, T(gui_scenario_place_stand_label));
@@ -1092,6 +1128,27 @@ static void place(airtab *t)
             number(z, sizeof z, d->speed_kt, 0);
             (void)edk_field(k, AF_SPEED, edk_part(r, 0, 3), d->have_speed ? z : "", z, 0);
             unit(t, edk_rest(r, 1, 3), d->have_speed ? T(gui_scenario_place_knots) : T(gui_scenario_place_knots_auto));
+        }
+    } else if (now == WAY) {
+        const int by_fix = d->at == SBX_AT_FIX;
+        r = edk_row(k, T(gui_scenario_place_begins));
+        (void)edk_field(k, AF_WAY, edk_part(r, 0, 2), way_of(d, z, sizeof z), "LUMIX-20", 0);
+        edk_label(k, edk_part(r, 1, 2), d->route[0] != '\0' ? T(gui_scenario_place_of_route) : T(gui_scenario_place_no_route),
+                  k->f.f->small, d->route[0] != '\0' ? GW_DIM : GW_WARN, 0);
+        r = edk_row(k, T(gui_scenario_place_height));
+        number(z, sizeof z, d->alt_ft, 0);
+        (void)edk_field(k, AF_ALT, edk_part(r, 0, 3), d->have_alt ? z : "", "", 0);
+        unit(t, edk_rest(r, 1, 3), d->have_alt ? T(gui_scenario_place_feet) : T(gui_scenario_place_feet_route));
+        if (many && by_fix) {
+            r = edk_row(k, T(gui_scenario_place_spacing));
+            miles(z, sizeof z, t->every_nm);
+            (void)edk_field(k, AF_EVERY_NM, edk_part(r, 0, 3), z, "10", 0);
+            unit(t, edk_rest(r, 1, 3), T(gui_scenario_place_miles_behind));
+        } else {
+            r = edk_row(k, T(gui_scenario_place_speed));
+            number(z, sizeof z, d->speed_kt, 0);
+            (void)edk_field(k, AF_SPEED, edk_part(r, 0, 3), d->have_speed ? z : "", "", 0);
+            unit(t, edk_rest(r, 1, 3), d->have_speed ? T(gui_scenario_place_knots) : T(gui_scenario_place_knots_route));
         }
     } else {
         char lat[24];

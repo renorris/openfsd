@@ -398,6 +398,258 @@ int sba_lines(const sba_form *in, const sbx_apt *a, const v2_sbx_aircraft *ac, s
     return k;
 }
 
+/* ---- on a route -------------------------------------------------------------------------------- */
+
+static char upper(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c; }
+static int digit(char c) { return c >= '0' && c <= '9'; }
+static int letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+static void route_name(const char *route, char *name, size_t cap, char *middle, size_t cap2)
+{
+    size_t first = strcspn(route, " "), n = strlen(route), last = n;
+    gm_str s, m;
+    gm_str_init(&s, name, cap);
+    gm_str_init(&m, middle, cap2);
+    while (last > 0 && route[last - 1u] != ' ')
+        last--;
+    if (last <= first) {
+        gm_str_puts(&s, route);
+        return;
+    }
+    gm_str_putn(&s, route, first);
+    gm_str_puts(&s, " - ");
+    gm_str_puts(&s, route + last);
+    if (last > first + 2u)
+        gm_str_putn(&m, route + first + 1u, last - first - 2u);
+}
+
+/* "EGLL0105": an airport and a time, as a flight plan has them at both ends. */
+static int timed(const char *w, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (i < 4u ? !letter(w[i]) : !digit(w[i]))
+            return 0;
+    return n == 8u;
+}
+
+void sba_route_clean(const char *typed, char *out, size_t cap)
+{
+    const char *p = typed, *q;
+    size_t n;
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    for (;;) {
+        while (*p != '\0' && !letter(*p) && !digit(*p)) /* blanks, line breaks, the '-' in front of a part of a flight plan */
+            p++;
+        if (*p == '\0')
+            return;
+        for (q = p; letter(*q) || digit(*q) || *q == '/' || *q == '+' || *q == '-' || *q == '*' || (*q == '.' && digit(q[1]) && q > p && digit(q[-1])); q++) {}
+        n = (size_t)(q - p);
+        if (timed(p, n)) {
+            const char *z = q + strspn(q, " \t\r\n)");
+            if (s.n == 0 || *z == '\0')
+                n = 4u;
+        }
+        if (s.n + n + 2u > cap)
+            return;
+        if (s.n > 0)
+            gm_str_putc(&s, ' ');
+        for (; n > 0; n--, p++)
+            gm_str_putc(&s, upper(*p));
+        p = q;
+    }
+}
+
+/* "N0450F350", "M078F370": a speed and a level, at the beginning of a route. */
+static int cruises(const char *w)
+{
+    size_t i, n = w[0] == 'M' ? 4u : 5u;
+    if (w[0] != 'N' && w[0] != 'K' && w[0] != 'M')
+        return 0;
+    for (i = 1; i < n; i++)
+        if (!digit(w[i]))
+            return 0;
+    return (w[n] == 'F' || w[n] == 'A' || w[n] == 'S' || w[n] == 'M') && digit(w[n + 1u]);
+}
+
+void sba_route_name(const char *route, char *name, size_t cap, char *middle, size_t cap2)
+{
+    route += cruises(route) ? strcspn(route, " ") : 0u;
+    route += *route == ' ';
+    route_name(route, name, cap, middle, cap2);
+}
+
+int sba_place_parts(const char *place, char name[12], double *nm)
+{
+    size_t n = strlen(place), k = n;
+    char z[8];
+    name[0] = '\0';
+    *nm = 0.0;
+    if (n > 1u && place[n - 1u] == '%') {
+        if (n > sizeof z)
+            return 0;
+        copy(z, n, place);
+        return slice_to_double(slice_cstr(z), nm) == 0 && *nm >= 0.0 && *nm <= 100.0;
+    }
+    while (k > 0 && (digit(place[k - 1u]) || place[k - 1u] == '.'))
+        k--;
+    if (k > 1u && k < n && (place[k - 1u] == '-' || place[k - 1u] == '+')) {
+        if (n - k >= sizeof z)
+            return 0;
+        copy(z, sizeof z, place + k);
+        if (slice_to_double(slice_cstr(z), nm) != 0 || *nm > 500.0)
+            return 0;
+        *nm = place[k - 1u] == '-' ? -*nm : *nm;
+        n = k - 1u;
+    }
+    if (n < 2u || n >= 12u)
+        return 0;
+    copy(name, n + 1u, place);
+    for (k = 0; k < n; k++)
+        if (!letter(name[k]) && !digit(name[k]))
+            return 0;
+    return 1;
+}
+
+int sba_place_read(const char *typed, char out[SBA_PLACE])
+{
+    char name[12];
+    double nm;
+    size_t i, n = 0;
+    out[0] = '\0';
+    for (i = 0; typed[i] != '\0'; i++) {
+        if (typed[i] == ' ')
+            continue; /* "LUMIX - 20" */
+        if (n + 1u >= SBA_PLACE)
+            return 0;
+        out[n++] = upper(typed[i]);
+    }
+    out[n] = '\0';
+    return sba_place_parts(out, name, &nm);
+}
+
+int sba_place_at(const sbx_along *w, double nm, char out[SBA_PLACE])
+{
+    size_t i, k;
+    double left;
+    gm_str s;
+    out[0] = '\0';
+    nm = nm < w->least ? w->least : nm > w->most ? w->most : nm;
+    for (i = 0; i < w->n; i++) {
+        const sbx_along_pt *p = &w->p[i];
+        char name[12];
+        double off;
+        if (p->name[0] == '\0' || p->nm < nm - 0.5 || p->nm < w->least || sba_place_parts(p->name, name, &off) == 0 || strcmp(name, p->name) != 0)
+            continue;
+        for (k = 0; k < i && strcmp(w->p[k].name, p->name) != 0; k++) {} /* one that comes twice is the first of them */
+        if (k == i)
+            break;
+    }
+    if (i == w->n)
+        return -1;
+    left = floor(w->p[i].nm - nm + 0.5);
+    gm_str_init(&s, out, SBA_PLACE);
+    gm_str_puts(&s, w->p[i].name);
+    if (left >= 1.0) {
+        gm_str_putc(&s, '-');
+        gm_str_fixed(&s, left, 0);
+    }
+    return 0;
+}
+
+int sba_route_line(const sba_form *f, const char *as, char *out, size_t cap)
+{
+    char way[SBA_WAY];
+    int many = f->count > 1;
+    gm_str s;
+    sba_route_clean(f->route, way, sizeof way);
+    gm_str_init(&s, out, cap);
+    gm_str_puts(&s, many ? "arrivals " : "add ");
+    if (!f->fits && !many) { /* one that flies by a route flies IFR */
+        char r, w, e;
+        what(f, &r, &w, &e);
+        gm_str_puts(&s, "i ");
+        gm_str_putc(&s, lower(w));
+        gm_str_putc(&s, ' ');
+        gm_str_putc(&s, lower(e));
+        gm_str_putc(&s, ' ');
+    }
+    if (f->place[0] != '\0') {
+        puts_lower(&s, f->place);
+        gm_str_putc(&s, ' ');
+    }
+    if (many) {
+        gm_str_u64(&s, (uint64_t)(f->count > SBA_MOST ? SBA_MOST : f->count));
+        gm_str_putc(&s, ' ');
+        miles(&s, f->gap);
+        gm_str_putc(&s, ' ');
+    }
+    if (f->alt >= 0) {
+        if (f->alt >= 18000 && f->alt % 100 == 0) {
+            gm_str_puts(&s, "fl");
+            gm_str_u64(&s, (uint64_t)(f->alt / 100));
+        } else
+            gm_str_u64(&s, (uint64_t)f->alt);
+        gm_str_putc(&s, ' ');
+    }
+    if (as[0] == '\0' && !f->fits) {
+        char r, w, e, mix = f->type[0] == '\0' && f->kind >= 0 && f->kind < SBA_KINDS ? KIND[f->kind].mix : 0;
+        what(f, &r, &w, &e);
+        if (many && mix != 0)
+            gm_str_putc(&s, mix);
+        else if (many || f->type[0] != '\0') /* there is no letter for that kind: one that is often seen */
+            puts_lower(&s, f->type[0] != '\0' ? f->type : sbx_type_like("", e, w)->icao);
+        if (many || f->type[0] != '\0')
+            gm_str_putc(&s, ' ');
+    }
+    if (as[0] != '\0') {
+        gm_str_puts(&s, "as ");
+        puts_lower(&s, as);
+        gm_str_putc(&s, ' ');
+    }
+    gm_str_puts(&s, "rte ");
+    puts_lower(&s, way);
+    if (s.n + 1u < cap && s.n <= SBX_LINE_MAX)
+        return 1;
+    out[0] = '\0';
+    return 0;
+}
+
+int sba_used_at(const char *list, int i, char *out, size_t cap)
+{
+    size_t n;
+    gm_str s;
+    gm_str_init(&s, out, cap);
+    for (; i > 0 && *list != '\0'; i--) {
+        list += strcspn(list, "|");
+        list += *list == '|';
+    }
+    n = strcspn(list, "|");
+    gm_str_putn(&s, list, n);
+    return n > 0;
+}
+
+void sba_used_put(char *list, size_t cap, const char *route)
+{
+    char was[SBA_USED * SBA_WAY], z[SBA_WAY], clean[SBA_WAY];
+    int i, k = 1;
+    gm_str s;
+    sba_route_clean(route, clean, sizeof clean);
+    if (clean[0] == '\0')
+        return;
+    copy(was, sizeof was, list);
+    gm_str_init(&s, list, cap);
+    gm_str_puts(&s, clean);
+    for (i = 0; k < SBA_USED && sba_used_at(was, i, z, sizeof z); i++) {
+        if (strcmp(z, clean) == 0 || s.n + strlen(z) + 2u > cap)
+            continue;
+        gm_str_putc(&s, '|');
+        gm_str_puts(&s, z);
+        k++;
+    }
+}
+
 static int in_name(char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'; }
 
 long sba_named(const char *text, const char *callsign)

@@ -2188,11 +2188,15 @@ static int do_setairline(call *k)
 
 static int do_add(call *k)
 {
-    char text[600] = "";
+    char text[1000] = "", *p, *end;
     int rc = gen_add(k->s, k->args, text, sizeof text);
     k->c = NULL; /* the others have moved in memory */
-    if (text[0] != '\0')
-        tell(k, "%s", text);
+    for (p = text; *p != '\0'; p = end) { /* a line can have more behind it */
+        end = p + strcspn(p, "\n");
+        if (*end != '\0')
+            *end++ = '\0';
+        tell(k, "%s", p);
+    }
     return rc;
 }
 

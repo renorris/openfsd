@@ -781,6 +781,51 @@ int fms_route_to(sbx_sim *s, sbx_pt near, const char *route, char arr[5])
     return 1;
 }
 
+int fms_route_from(sbx_sim *s, sbx_pt near, const char *route, char dep[5])
+{
+    char w[ROUTE_WORD], next[ROUTE_WORD];
+    const char *p = word_of(route, w, sizeof w);
+    (void)word_of(p, next, sizeof next);
+    w[strcspn(w, "/")] = '\0';
+    if (next[0] == '\0' || !airport_word(w) ||
+        (s->nav != NULL && fnav_find(s, w, near, NULL, 1u << SBX_NV_AIRPORT) == SBX_NAV_NONE && fnav_find(s, w, near, NULL, 0) != SBX_NAV_NONE))
+        return 0;
+    copy_str(dep, 5, w);
+    return 1;
+}
+
+/* "F350", "A050", "S1130" (tens of metres), as feet */
+static double level_ft(const char *w)
+{
+    double v = 0.0;
+    size_t i;
+    for (i = 1; w[i] >= '0' && w[i] <= '9'; i++)
+        v = v * 10.0 + (w[i] - '0');
+    return w[0] == 'F' || w[0] == 'A' ? v * 100.0 : floor(v * 10.0 / 0.3048 / 500.0 + 0.5) * 500.0;
+}
+
+const char *fms_route_level(const char *p, char fix[12], double *kt, double *ft)
+{
+    char w[ROUTE_WORD];
+    for (p = word_of(p, w, sizeof w); w[0] != '\0'; p = word_of(p, w, sizeof w)) {
+        char *cut = strchr(w, '/'), *g = cut != NULL ? cut + 1 : w;
+        size_t k = g[0] == 'N' || g[0] == 'K' ? 5u : g[0] == 'M' && strlen(g) >= 8u ? 4u : 0u;
+        double v = 0.0;
+        size_t i;
+        if (!speed_level(g) || same_word(g, "VFR") || same_word(g, "IFR"))
+            continue;
+        if (cut != NULL)
+            *cut = '\0';
+        copy_str(fix, 12, cut != NULL ? w : "");
+        for (i = 1; i < k; i++)
+            v = v * 10.0 + (g[i] - '0');
+        *kt = k == 0 ? -1.0 : g[0] == 'N' ? v : g[0] == 'K' ? v / 1.852 : v * 5.75; /* of M0.82, high up */
+        *ft = level_ft(g + k);
+        return p;
+    }
+    return NULL;
+}
+
 int fms_route_says(const sbx_sim *s, const char *route)
 {
     char w[ROUTE_WORD];

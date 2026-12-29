@@ -123,6 +123,7 @@
     X(sbx_words2)       \
     X(sbx_words3)       \
     X(sbx_fmsjoin)      \
+    X(sbx_along)        \
     X(sbx_return)       \
     X(sbx_phrase)       \
     X(sbx_told)         \

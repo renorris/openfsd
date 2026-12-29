@@ -616,10 +616,10 @@ out:
 /* Where it is. 0, or -1: not said, or wrong. */
 static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
 {
-    static const char *const names[] = {"stand", "final", "radial", "position", "fix", "distance", "altitude", "speed", "heading"};
-    enum { WAYS = 5, DIST = WAYS, ALT, SPEED, HDG };
-    static const char goes_with[WAYS][5] = {"---h", "das-", "das-", "-ash", "das-"}; /* the last four, by the first */
-    int at[9], k, ways = 0, way = -1, bad = 0;
+    static const char *const names[] = {"stand", "final", "radial", "position", "fix", "route", "distance", "altitude", "speed", "heading", "beyond"};
+    enum { WAYS = 6, DIST = WAYS, ALT, SPEED, HDG, BEYOND, WITH = 5 };
+    static const char goes_with[WAYS][WITH + 1] = {"---h-", "das--", "das--", "-ash-", "das-b", "-as--"}; /* the last five, by the first */
+    int at[WAYS + WITH], k, ways = 0, way = -1, bad = 0;
     double v;
     buf x;
     if (tok < 0) {
@@ -641,7 +641,7 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         nj_say(d, SBX_ERROR, tok, TL(d->lang, sweatbox_file_scenario_at_one));
         return -1;
     }
-    for (k = 0; k < 4; k++)
+    for (k = 0; k < WITH; k++)
         if (at[WAYS + k] >= 0 && goes_with[way][k] == '-')
             nj_say(d, SBX_WARN, at[WAYS + k], TL(d->lang, sweatbox_file_scenario_at_goes_with), names[WAYS + k], names[way]);
     a->have_alt = nj_number(d, at[ALT], "altitude", -2000, 100000, SBX_DEC_NUM, &a->alt_ft) == 0;
@@ -657,10 +657,15 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
             return -1;
         a->have_heading = 0; /* to the runway, or the field */
     }
-    if (way == 4) {
-        a->have_heading = 0;
-        if (at[DIST] >= 0 && nj_number(d, at[DIST], "distance", 0, 500, SBX_DEC_NM, &a->at_nm) != 0)
+    if (way == 4 || way == 5) {
+        a->have_heading = 0; /* along its route */
+        a->at_nm = 0;
+        if (way == 4 && at[DIST] >= 0 && nj_number(d, at[DIST], "distance", 0, 500, SBX_DEC_NM, &a->at_nm) != 0)
             a->at_nm = 0;
+        else if (way == 4 && at[DIST] >= 0 && at[BEYOND] >= 0)
+            nj_say(d, SBX_WARN, at[BEYOND], TL(d->lang, sweatbox_file_scenario_at_goes_with), names[BEYOND], names[DIST]);
+        else if (way == 4 && at[BEYOND] >= 0 && nj_number(d, at[BEYOND], "beyond", 0, 500, SBX_DEC_NM, &v) == 0)
+            a->at_nm = -v;
     }
     switch (way) {
     case 0:
@@ -688,6 +693,10 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         bad = nj_text(d, at[4], "fix", a->at_name, sizeof a->at_name);
         for (k = 0; a->at_name[k] != '\0'; k++)
             a->at_name[k] = sbxt_up(a->at_name[k]);
+        break;
+    case 5:
+        a->at = SBX_AT_ROUTE;
+        bad = nj_number(d, at[5], "route", 0, 100, SBX_DEC_NM, &a->at_nm);
         break;
     default:
         a->at = SBX_AT_POSITION;

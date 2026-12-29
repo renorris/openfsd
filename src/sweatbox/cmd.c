@@ -17,9 +17,9 @@
 /* In the order of the help: by group, and in it what is needed first. */
 static const sbx_cmd table[] = {
     /* ---- adding ---- */
-    {"add", "", "v|i s|m|l|h p|t|j|h RUNWAY MILES|@STAND|-BEARING MILES ALTITUDE|STAR|FIX [ALTITUDE] [TYPE]",
+    {"add", "", "v|i s|m|l|h p|t|j|h RUNWAY MILES|@STAND|-BEARING MILES ALTITUDE|STAR|FIX [ALTITUDE] [TYPE] [rte ROUTE]",
      TR(sweatbox_cmd_add), "add i l j 28r 12", SBX_G_ADD, 0},
-    {"arrivals", "", "RUNWAY|STAR|FIX COUNT [MILES] [MIX]", TR(sweatbox_cmd_arrivals), "arrivals 28r 6 5 jjt", SBX_G_ADD, EXT},
+    {"arrivals", "", "RUNWAY|STAR|FIX COUNT [MILES] [MIX] [rte ROUTE]", TR(sweatbox_cmd_arrivals), "arrivals 28r 6 5 jjt", SBX_G_ADD, EXT},
     {"departures", "", "COUNT [MIX]", TR(sweatbox_cmd_departures), "departures 8 jjjt", SBX_G_ADD, EXT},
 
     /* ---- on the ground ---- */

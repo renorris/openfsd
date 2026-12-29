@@ -159,11 +159,19 @@ It works like a spreadsheet. The arrows move, typing replaces a cell, and Enter 
 | `101` | on this stand |
 | `final 28L 8` | 8 nautical miles out on the final for 28L |
 | `radial 200 6 1500` | on the bearing 200° from the airport, 6 nautical miles out, at 1500 feet |
+| `fix DUB-20` | on the route in its flight plan, 20 nautical miles before DUB. `fix DUB` is over it, `fix DUB+5` 5 miles after it. In place of a fix, the name of an arrival or the destination can stand there |
+| `route 40%` | on that route, with 40 percent of the way behind it |
 | `53.42 -6.27` | there. A point goes in the numbers, and no comma |
 
 Or drag the aircraft on the map: stands and finals catch it, unless you hold Ctrl. The handle at its nose turns it.
 A place by name stays right when the airport is corrected later. *Use stand names*, in the panel *Scenario*, finds the names for
 aircraft that have only coordinates, as in every `.air` file.
+
+**In the middle of a flight.** *Route* in the panel is for aircraft of a center or approach session. Enter the route in the flight plan, and in
+*Begins* where the aircraft is at the start: `DUB-20`. Leave the altitude and the speed empty, and it has those that its flight plan gives it
+there. When several aircraft are selected, *Spacing* puts each so far behind the one before. *Duplicate* puts the copy behind the last one on the same
+route. The session needs navigation data for this. The map of this editor shows these aircraft in the middle of the airport, because
+only the session knows where the fixes are.
 
 ### Many aircraft at once
 

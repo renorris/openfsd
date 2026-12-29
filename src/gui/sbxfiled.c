@@ -183,8 +183,7 @@ int sbf_same(const sbf_plan *a, const sbf_plan *b)
 
 /* ---- as a command ---------------------------------------------------------------------------------- */
 
-/* Feet: "FL340", "340", "34000", "F340", "A045"; -1: none that an aircraft flies at. */
-static long feet(const char *z)
+long sbf_feet(const char *z)
 {
     char w[WORD];
     const char *p = z, *d;
@@ -257,7 +256,7 @@ int sbf_line(const sbf_plan *p, const v2_sbx_aircraft *a, const sbx_nav *n, cons
     char dep[8], arr[8], type[WORD], other[WORD], line[SBX_LINE_MAX + 200u];
     const char *z = p->type;
     size_t i, from, to;
-    long ft = feet(p->level);
+    long ft = sbf_feet(p->level);
     gm_str s;
     if (cap > 0)
         out[0] = '\0';

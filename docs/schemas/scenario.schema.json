@@ -82,7 +82,7 @@
       }
     },
     "place": {
-      "description": "Where it is when it appears: by one of \"stand\", \"final\", \"radial\", \"position\" and \"fix\".",
+      "description": "Where it is when it appears: by one of \"stand\", \"final\", \"radial\", \"position\", \"fix\" and \"route\".",
       "type": "object",
       "oneOf": [
         {
@@ -135,8 +135,18 @@
           "properties": {
             "fix": {"description": "Its name. A session without navigation data does not add the aircraft.", "type": "string", "maxLength": 15},
             "distance": {"description": "How far before it on the way that its route leads there, nm. Missing: over the fix.", "$ref": "#/$defs/distance"},
-            "altitude": {"description": "Missing: as the arrival in its route is flown there, else what fits its distance from the field.", "$ref": "#/$defs/altitude"},
-            "speed": {"description": "Missing: by type and altitude.", "$ref": "#/$defs/speed"}
+            "beyond": {"description": "How far behind it on the way of its route, nm. Not with distance.", "$ref": "#/$defs/distance"},
+            "altitude": {"description": "Missing: the one that it has there on its route by itself. Without a route: what fits its distance from the field.", "$ref": "#/$defs/altitude"},
+            "speed": {"description": "Missing: by type and altitude, with the limits of its route.", "$ref": "#/$defs/speed"}
+          }
+        },
+        {
+          "title": "At a share of the way of its route",
+          "required": ["route"],
+          "properties": {
+            "route": {"description": "How much of the way is behind it, percent. A session without navigation data does not add the aircraft.", "type": "number", "minimum": 0, "maximum": 100},
+            "altitude": {"description": "Missing: the one that it has there on its route by itself.", "$ref": "#/$defs/altitude"},
+            "speed": {"description": "Missing: by type and altitude, with the limits of its route.", "$ref": "#/$defs/speed"}
           }
         }
       ]

@@ -544,12 +544,27 @@ static void places(void)
     REFUSED(&e, 0, AED_C_PLACE, "final 27");
     REFUSED(&e, 0, AED_C_PLACE, "final 27 500");
     REFUSED(&e, 0, AED_C_PLACE, "radial 400 5");
+    SET(&e, 0, AED_C_PLACE, "fix lumix-20");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "fix LUMIX 20 NM");
+    SET(&e, 0, AED_C_PLACE, "LUMIX-20 9000ft");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "fix LUMIX 20 NM 9000 ft");
+    SET(&e, 0, AED_C_PLACE, "Route 40%");
+    d = aed_aircraft(&e, 0);
+    T_ASSERT(d->at == SBX_AT_ROUTE && fabs(d->at_nm - 40.0) < 1e-9 && !d->have_alt && !d->resolved && d->at_name[0] == '\0');
+    SET(&e, 0, AED_C_PLACE, "12.5% 250 kt");
+    T_EQ_STR(get(&e, 0, AED_C_PLACE), "route 12.5% 250 kt");
+    REFUSED(&e, 0, AED_C_PLACE, "route 140%");
+    REFUSED(&e, 0, AED_C_PLACE, "route");
+    REFUSED(&e, 0, AED_C_PLACE, "fix LUMIX-900");
+    REFUSED(&e, 0, AED_C_PLACE, "LUMIX+");
+    REFUSED(&e, 0, AED_C_PLACE, "-20");
     REFUSED(&e, 0, AED_C_PLACE, "fix");
     REFUSED(&e, 0, AED_C_PLACE, "over there");
     T_CASE("what it says is what it reads");
     {
         static const char *const words[] = {"final 9 12.5 NM", "final 27 8 NM 3000 ft 180 kt", "radial 45 10 NM 4000 ft 120 kt",
                                             "fix LUMIX", "fix LUMIX 5 NM 9000 ft 250 kt",
+                                            "fix LUMIX+5", "fix XXDB+30 9000 ft 250 kt", "fix LUMIX 480 NM", "route 40%", "route 7.5% 31000 ft",
                                             "53.40000 -6.20000 2000 ft 110 kt 45\xc2\xb0", "G1"};
         size_t i;
         for (i = 0; i < sizeof words / sizeof words[0]; i++) {
@@ -582,6 +597,37 @@ static void places(void)
             T_EQ_INT(aed_undo(&e), 0);
         T_EQ_INT(aed_undo(&e), 0);
         aed_go(&e, r, 0, 0);
+    }
+    T_CASE("on its route: a duplicate is behind it, and several are one behind the other");
+    {
+        size_t had = e.nview;
+        int k;
+        aed_go(&e, 0, AED_C_PLACE, 0);
+        SET(&e, 0, AED_C_ROUTE, "SOKRA UX14 LUMIX LUMI2R");
+        T_EQ_INT(aed_place_way(&e, "lumix+5", 0, no_why, sizeof no_why), 0);
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "fix LUMIX+5");
+        T_EQ_INT(aed_set_alt(&e, 24000), 0);
+        T_EQ_INT(aed_place_way(&e, "LUMIX-3", 0, no_why, sizeof no_why), 0); /* what was said about the altitude stays */
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "fix LUMIX 3 NM 24000 ft");
+        T_EQ_INT(aed_set_alt(&e, AED_AUTO), 0);
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "fix LUMIX 3 NM");
+        for (k = 0; k < 2; k++)
+            T_EQ_INT(aed_duplicate(&e, no_why, sizeof no_why), 0);
+        T_EQ_STR(get(&e, 1, AED_C_PLACE), "fix LUMIX 8 NM");
+        T_EQ_STR(get(&e, 2, AED_C_PLACE), "fix LUMIX 13 NM");
+        aed_go(&e, 0, AED_C_PLACE, 0);
+        aed_go(&e, 2, AED_C_PLACE, 1);
+        T_EQ_INT(aed_place_way(&e, "XXDB-60", 12, no_why, sizeof no_why), 0);
+        T_EQ_STR(get(&e, 0, AED_C_PLACE), "fix XXDB 60 NM");
+        T_EQ_STR(get(&e, 1, AED_C_PLACE), "fix XXDB 72 NM");
+        T_EQ_STR(get(&e, 2, AED_C_PLACE), "fix XXDB 84 NM");
+        T_EQ_INT(aed_place_way(&e, "XXDB-490", 12, no_why, sizeof no_why), -1);
+        T_EQ_INT(aed_place_way(&e, "LUMIX?", 0, no_why, sizeof no_why), -1);
+        while (e.nview > had)
+            T_EQ_INT(aed_undo(&e), 0);
+        aed_go(&e, 0, AED_C_PLACE, 0);
+        SET(&e, 0, AED_C_PLACE, "final 27 5");
+        aed_update(&e);
     }
     T_CASE("by the controls: distance is one step while it is dragged");
     aed_go(&e, 0, AED_C_PLACE, 0);

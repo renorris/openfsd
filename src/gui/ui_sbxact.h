@@ -115,7 +115,10 @@ void ctl_plan_part(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, struct n
 int ctl_say_button(ctl *t, struct nk_rect r, const sca_action *a, int look);
 /* The words of a route that it cannot fly to, in a line for the instructor: the height that takes. */
 float ctl_plan_unknown(ctl *t, const char *route, const char *dep, const char *arr, const v2_sbx_fms *f, float x, float y, float w);
-/* ui_sbxfiled.c: the flight plan as a text, in `room` at most: the height it takes. */
+/* ui_sbxfiled.c. A field for a route, id: EDIT_*, over as many rows as it needs, least..most: the height it takes. open: somebody
+ * writes in it, else it is cut to fit. What is typed comes back in capital letters. */
+float ctl_route_field(ctl *t, int id, char *text, size_t cap, const char *hint, int open, int bad, float x, float y, float w, int least, int most, nk_flags *flags);
+/* The flight plan as a text, in `room` at most: the height it takes. */
 float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, float y, float w, float room);
 int ctl_filed_open(const ctl *t, uint64_t ac); /* it is being changed */
 void ctl_filed_begin(ctl *t, uint64_t ac);     /* select it, and into the field */

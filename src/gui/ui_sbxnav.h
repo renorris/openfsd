@@ -5,6 +5,7 @@
  *   ui_sbxnavdata.c  the page "Navigation data": the user's files are read (navimport.h), cut out for the session's airport,
  *                    kept on this computer (navkeep.h) and sent to the server; and which data the window itself uses
  *   ui_sbxnavmap.c   the map: fixes, navaids, airways, procedures; the flight plan of the aircraft selected; fixes by clicking
+ *   ui_sbxalong.c    aircraft that begin on a route: what the form for new ones shows on the map before they are added
  *   ui_sbxplan.c     the flight plan panel: its legs, departures, arrivals and approaches to choose from
  * What needs no window is in sbxnav.h and sbxtry.h. Everything the user does here becomes a command line, as everywhere in
  * the tab (ui_sbxctl.h).
@@ -59,6 +60,23 @@ typedef struct {
     size_t over;             /* sbn_over */
     int lands;               /* sbn_lands: it flies the first leg that is not over, though no leg says so */
 } nav_course;
+
+/* What the form for new aircraft would put on its route: tried in the window's own simulation. */
+typedef struct {
+    char command[SBX_LINE_MAX + 2u]; /* what adds them, with their callsigns when they are known */
+    char line[SBX_LINE_MAX + 2u]; /* what was tried last, when, and what came of it (sbt_add; -2: too long) */
+    double at;
+    size_t others;           /* so many aircraft were there then */
+    int is;
+    int shows;               /* it is good, and on the map */
+    sbt_adds adds;
+    v2_sbx_fms plan;         /* of the first one */
+    nav_course course;
+    char names[SBX_LINE_MAX + 2u]; /* "EIN123/A320,RYR4/B738": the same ones until they are added */
+    char names_for[SBA_WAY + 32u];
+    char looked[SBA_PLACE], looked_route[SBA_WAY]; /* where the map went to by itself */
+    double typed_at;
+} nav_along;
 
 typedef struct ctl_nav {
     /* the user's files */
@@ -156,6 +174,7 @@ typedef struct ctl_nav {
     uint64_t panel_ac;
     sbn_proc proc[NAV_PROCS];
     size_t nproc;
+    nav_along along;
 } ctl_nav;
 
 /* ---- ui_sbxnavdata.c ---- */
@@ -190,5 +209,14 @@ int ctl_nav_esc(ctl *t);                       /* Esc: 1, something of this was 
 /* The commands for a fix, as buttons: two rows for "direct to", then rows of two: `leg` NULL, or the leg of the plan that ends there. Returns the
  * height; draw 0: only that. */
 float ctl_nav_actions(ctl *t, float x, float y, float w, const char *fix, const v2_sbx_leg *leg, int draw);
+
+/* ---- ui_sbxalong.c ---- */
+int ctl_along(ctl *t);                         /* once a frame while the form asks for a route: works it out; nav_along.is */
+void ctl_along_new(ctl *t);                    /* it was sent: the next ones have other callsigns */
+void ctl_along_look(ctl *t);
+void ctl_along_click(ctl *t);                  /* in ctl_map */
+void ctl_along_words(const char *place, char *out, size_t cap); /* "10 NM before LUMIX" */
+int ctl_along_used(const ctl *t, int i, char *out, size_t cap); /* a route that was used before, the newest first: 1, or 0 */
+void ctl_along_keep(ctl *t);
 
 #endif

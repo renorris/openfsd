@@ -373,7 +373,8 @@ static void test_complete_nav(void)
              {"chart lumi", "lumi1a "},      {"add i l j lu", "lumi2r "},     {"add i l j lu", "lumix "},   {"arrivals ro", "rosd1n "},
              {"at ku", "kugan "},            {"at kugan c", "cm "},           {"at kugan cfix lu", "lumix "}, {"at 5nm from kugan f", "fh "},
              {"at 5000 f", "fh "},            {"in 30 at kugan dct lu", "lumix "}, {"spd 180 until ku", "kugan "}, {"visual 28l b", "behind "},
-             {"visual 28l behind ei", "EIN12A "}, {"hfix kugan p", "published "}, {"fp b738 90 lumi1", "lumi1a "}, {"cm 5000 ", "by "}};
+             {"visual 28l behind ei", "EIN12A "}, {"hfix kugan p", "published "}, {"fp b738 90 lumi1", "lumi1a "}, {"cm 5000 ", "by "},
+             {"add rte ku", "kugan "},       {"add lumix 9000 rte x", "x7 "}, {"arrivals 4 8 rte lumi", "lumi2r "}};
     sbx_apt a;
     v2_sbx_aircraft ac, two[2];
     sbxc_view v;

@@ -319,6 +319,24 @@ typedef struct {             /* the flight plan of an aircraft, as others read i
     size_t npt;
 } sbx_fms;
 int sbx_sim_fms(const sbx_sim *s, uint32_t id, sbx_fms *out); /* 1, or 0: it has no plan */
+/* The whole way of its plan, also what is behind it, in the miles that `add` counts with ("LUMIX-20"): the fixes, in their order. */
+#define SBX_ALONG_MAX 240
+typedef struct {
+    char name[12];           /* what `add` calls it; "": only a bend of the way */
+    unsigned char sec;       /* as in sbx_fms_leg */
+    sbx_pt pos;
+    double nm;               /* miles from where the way begins; < 0: before its first fix, where it comes in from outside */
+} sbx_along_pt;
+typedef struct {
+    sbx_along_pt p[SBX_ALONG_MAX];
+    size_t n;
+    double least, most;      /* the first and the last place where one can begin */
+    double all;              /* miles to the destination */
+    double at;               /* the aircraft is there */
+} sbx_along;
+int sbx_sim_along(sbx_sim *s, uint32_t id, sbx_along *out); /* 1, or 0: it has no plan, or none with a fix in it */
+/* One that was put in from what somebody else knows of it climbs or descends at the moment: others that begin near it keep away. */
+void sbx_sim_climbs(sbx_sim *s, uint32_t id, double fpm);
 /* The other way round: an aircraft of this simulation gets the plan that one of another has, as sbx_sim_fms said it there, whatever
  * had been done to it, and is on it in the same way: so that a command can be tried. NULL: it has none. How procedures lead to
  * their fixes is from the navigation data here; without it they are straight lines. 0 or -1. */
