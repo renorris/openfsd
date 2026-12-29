@@ -27,7 +27,7 @@ internal static class Program
             double h = alt(s) - there(s);
             if (s - toldAt >= 3 || double.IsNaN(told)) { told = there(s); toldAt = s; }
             bool have = h < 500;
-            double o = g.Offset(alt(s), have ? alt(s) - told : (double?)null, here(s), told, s == from, t0 + (long)((s - from) * 1000));
+            double o = g.Offset(alt(s), have ? alt(s) - told : (double?)null, here(s), s == from, t0 + (long)((s - from) * 1000));
             if (!double.IsNaN(was)) fastest = Math.Max(fastest, Math.Abs(o - was) * 60);
             was = o;
             if (h < 100 && double.IsNaN(at100)) at100 = alt(s) + o - here(s) - h;
@@ -49,7 +49,16 @@ internal static class Program
         Func<double, double> coast = s => s < 45 ? 0 : 200, coastHere = s => s < 45 ? 0 : 243;
         Fly("a cliff before the runway", 0, 70, coastHere, coast, down, (s, h, o) => o < -1 || o > 44 ? "at " + s.ToString("0.0") + " s moved by " + o.ToString("0.0") : null, 7);
         // rising ground, 3 %, the same in both but for 20 ft
-        Fly("a slope", 0, 70, s => Math.Min(220, 220 - (45 - s) * 7), s => Math.Min(200, 200 - (45 - s) * 7), down, (s, h, o) => Math.Abs(o) > 30 ? "at " + s.ToString("0.0") + " s moved by " + o.ToString("0.0") : null, 5);
+        Fly("a slope", 0, 70, s => Math.Min(220, 220 - (45 - s) * 7), s => Math.Min(200, 200 - (45 - s) * 7), down, (s, h, o) => Math.Abs(o) > 30 ? "at " + s.ToString("0.0") + " s moved by " + o.ToString("0.0") : null, 6.1);
+        // 3 % again, and 40 ft between the two: what is left of them at the touchdown (47.7 s), the later the flat ground begins
+        foreach (var end in new[] { new[] { 36.0, 1 }, new[] { 42.0, 3 }, new[] { 45.0, 10 } })
+            foreach (double apart in new[] { 40.0, -40 })
+            {
+                double flat = end[0], most = end[1];
+                Func<double, double> hill = s => 200 - Math.Max(0, flat - s) * 7.2;
+                Fly((apart > 0 ? "higher" : "lower") + " here, a slope until " + (47.7 - flat).ToString("0.0") + " s before the touchdown", 0, 70, s => hill(s) + apart, hill, down,
+                    (s, h, o) => s > 47.7 && Math.Abs(o - apart) > most ? "at " + s.ToString("0.0") + " s off by " + (o - apart).ToString("0.0") : null, 6.6);
+            }
         Fly("take-off", 0, 60, s => 243, s => 200, s => 208 + Math.Max(0, s - 10) * 40, (s, h, o) => h > 560 && s > 40 && Math.Abs(o) > 0.5 ? "still moved by " + o.ToString("0.0") : null, 5);
         Console.WriteLine(bad + " failed");
         return bad;

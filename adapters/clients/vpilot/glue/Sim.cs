@@ -394,7 +394,7 @@ namespace Openfsd.Adapter.Vpilot
                 OaPose p;
                 if (traffic.Pose(a.Callsign, out p))
                 {
-                    var at = Shown(p, grounds.GetOrCreateValue(e).Offset(ShownAltitude(p.alt_ft), Above(p), e.LocalTerrainElevation, p.ground_alt_ft,
+                    var at = Shown(p, grounds.GetOrCreateValue(e).Offset(ShownAltitude(p.alt_ft), Above(p), e.LocalTerrainElevation,
                         e.IsFirstRenderPending || p.teleported != 0, now));
                     a.VisualState = at;
                     a.PositionalVelocities = WorldVelocity(p);
