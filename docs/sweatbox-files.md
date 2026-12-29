@@ -10,8 +10,9 @@ hand, with a program, or want to know what a window does with them.
 | `NAME.scenario.json` | the aircraft of a session | the same |
 | `NAME.apt`, `NAME.air` | an airport, its aircraft | [TWRTrainer's files](#twrtrainers-files), read and written as well |
 | `apt.dat` | every airport of X-Plane | [airports can be made from it](#airports-from-x-planes-data) |
+| `NAME.navdata` | fixes, navaids, airways and procedures around one airport | [openfsd's own binary format](#navigation-data) |
 
-What a file is, openfsd sees by what is in it, not by its name. It may be 1 MB.
+What a file is, openfsd sees by what is in it, not by its name. It may be 1 MB, and navigation data 4 MB.
 
 - [Airports](#airports)
 - [Where taxiways meet](#where-taxiways-meet)
@@ -20,6 +21,7 @@ What a file is, openfsd sees by what is in it, not by its name. It may be 1 MB.
 - [What is checked](#what-is-checked)
 - [TWRTrainer's files](#twrtrainers-files)
 - [Airports from X-Plane's data](#airports-from-x-planes-data)
+- [Navigation data](#navigation-data)
 
 ## Airports
 
@@ -220,7 +222,7 @@ An aircraft:
 
 ### Places
 
-`at` is one of these four:
+`at` is one of these five:
 
 | `at` | Where that is |
 |---|---|
@@ -228,8 +230,9 @@ An aircraft:
 | `{"final": "28L", "distance": 8}` | on the final of that runway, so far from the landing threshold. It lands by itself |
 | `{"radial": 340, "distance": 6.5}` | so far from the middle of the field, on that magnetic bearing, flying towards it |
 | `{"position": [53.42606, -6.25883]}` | at these coordinates |
+| `{"fix": "LUMIX", "distance": 5}` | at that fix of the [navigation data](sweatbox-commands.md#navigation), or so far before it on the way that the route in its plan leads there. Without `distance` it is over the fix. Without navigation data in the session the aircraft is not added, and the instructors get a notice |
 
-Because the first three name a place, a scenario still fits when the airport was corrected.
+Because all but `position` name a place, a scenario still fits when the airport was corrected.
 
 Each may have an `altitude`, a `speed` and a `heading` where the table has something for it. Without them it is this:
 
@@ -239,6 +242,7 @@ Each may have an `altitude`, a `speed` and a `heading` where the table has somet
 | `final` | on a glide path of 3 degrees, at most 10000 ft above the field for jets and turboprops, 3000 ft for others | by engine and distance, below | the runway's |
 | `radial` | that of the traffic pattern | by engine, below | towards the field |
 | `position` | on the ground | by engine if `altitude` is more than 100 ft above the field, else 0 | 360 |
+| `fix` | as the arrival in its route is flown there, else what fits its distance from the field | by type and altitude | along its route |
 
 | Engine | On final, up to 4 miles | On final, from 12 miles on | `radial`, or `position` in the air |
 |---|---|---|---|
@@ -429,3 +433,99 @@ build/aptdat-check -v -o . apt.dat EIDW
 ```
 
 It writes `EIDW.airport.json` to the folder given with `-o`. Without an airport it goes through all of the file.
+
+## Navigation data
+
+Navigation data is made by importing it from files that you have. openfsd has none of its own, and never downloads any.
+What is kept is not the world, but what is needed around one airport:
+
+- the points and airways within 600 NM of it,
+- the departures, arrivals and approaches of the airports within 600 NM of it, so that a flight has its arrival and approach where it goes,
+- every point that one of those needs, even when it is farther away.
+
+A file may be 4 MB. When that is not enough, both distances are made smaller until it fits, and the import says so.
+
+A procedure that uses a point the data does not have is left out, and the import names it. When only the navaid that a
+leg recommends is missing, and the leg can be flown without it, the procedure stays.
+
+### What can be imported
+
+| Data | Where people have it from |
+|---|---|
+| Navigation data for X-Plane 11 or 12 | Navigraph's downloads for its subscribers, "X-Plane 11" or "X-Plane 12" (native). Navigraph's own program puts the same files into the folder `Custom Data` of X-Plane |
+| The data that X-Plane comes with | the folder `Resources/default data` of X-Plane 11 or 12. It is older, and complete enough for training |
+| ARINC 424 records, 132 characters a line | the FAA's [Coded Instrument Flight Procedures](https://www.faa.gov/air_traffic/flight_info/aeronav/digital_products/cifp/download/): free of charge, new every 28 days, for the United States. The file is called `FAACIFP18` |
+
+The data belongs to whoever publishes it, and is licensed to you, the person who has it. An imported file holds a part of
+it. Read the licence before you give the data or an imported file to anybody. openfsd comes with none of it.
+An imported file says where it is from: `X-Plane 12`, `ARINC 424`, or with the name of a provider that the files mention, such as
+`Navigraph (X-Plane 12)`. Only `ARINC 424` alone [can be shared](sweatbox.md#navigation-data) with the instructors of a server.
+
+Choose any of these:
+
+- the folder with `earth_fix.dat`, the folder above it, or X-Plane's own folder. If X-Plane has data in `Custom Data`,
+  that is used, and otherwise its default data. An X-Plane that is installed is found without choosing,
+- the zip file as it was downloaded, without unpacking it,
+- the file with ARINC 424 records, its folder, or its zip file.
+
+Data for X-Plane 10 and older, databases for Little Navmap (`.sqlite`), and the data made for other simulators and
+aircraft cannot be imported.
+
+What is read of X-Plane's files:
+
+| File | Gives |
+|---|---|
+| `earth_fix.dat`, `earth_nav.dat` | fixes; VORs, NDBs, DMEs, localizers with their glide slopes, GLS. Without these two nothing is imported |
+| `earth_awy.dat`, `earth_hold.dat` | airways with their lowest and highest altitudes and directions; published holds |
+| `earth_mora.dat` | minimum altitudes by square degree |
+| `earth_aptmeta.dat` | where airports are, their elevation, transition altitude and transition level (X-Plane 12 only) |
+| `CIFP/ICAO.dat` | the runways and procedures of one airport. Only the files of the airports within 600 NM are read |
+| `cycle_info.txt`, `cycle.json` | the cycle, when no other file has it |
+
+Points that you made yourself in X-Plane (`user_fix.dat`, `user_nav.dat`) are not read.
+
+What is left out of either kind of data:
+
+- departures with an engine out, and procedures for helicopters: those in sections of their own (`HSID`, `HSTAR`,
+  `HAPPCH`), and approaches that aeroplanes have by the same name,
+- communication frequencies, airspace, minimum sector altitudes, marker beacons and parking positions,
+- whatever ARINC 424 puts into continuation records.
+
+Some data has runways without coordinates. Their places are taken from the approach paths in `earth_nav.dat`, or from
+the airport that is open in the window. When neither has them, the procedures that need the runway are left out.
+
+### The format
+
+The file is binary. A program that reads it has to know this:
+
+| Bytes | Holds |
+|---|---|
+| 8 | `8F 4F 46 4E 56 0D 0A 1A` |
+| 4 | the version, 1 |
+| 4 | the length of the whole file |
+| | sections: the name (4 letters), the length of what follows (4 bytes), and that |
+| 4 | the CRC-32 (as in PNG and zip) of everything before it |
+
+A number of 4 bytes has its lowest byte first. Every other number is a *varint*: seven bits in a byte, the lowest first,
+and the top bit is set when another byte follows. A *signed* one is a varint of `2n` for `n` from 0 up, and of `-2n - 1`
+for a negative `n`. A *text* is its length in one byte, and its bytes. Numbers with a fraction are signed ones, in
+hundredths unless it says otherwise.
+
+| Section | Holds |
+|---|---|
+| `ABOU` | texts: the airport, the cycle, its first and its last day, the source; then the two distances in NM, and how many points, airways, routes, legs, holds and airports with procedures there are |
+| `CODE` | how many, then as many texts: the codes of regions and airports, sorted. Elsewhere one is its number here, from 1; 0 is none |
+| `POIN` | how many, then the points |
+| `AIRW` | how many airways, how many points all of them have, then the airways |
+| `ROUT` | how many routes, how many legs all of them have, then the routes |
+| `HOLD` | how many, then the published holds |
+| `MORA` | minimum altitudes by square degree: the south-west corner's latitude and longitude (signed), rows, columns, then hundreds of feet, row by row from the south. This section may be missing |
+
+Points, airways, routes and holds are sorted, and nothing is there twice. A point is named by its place in the list,
+from 0. What each record has, bit by bit, is in `src/sweatbox/navfile.c`.
+
+A reader skips a section whose name it does not know, and whatever follows in `ABOU` behind the fields above. The
+version goes up only when an older reader would get a file wrong.
+
+openfsd uses nothing of a file before it is checked: the length, the checksum, every count, every number and every
+reference to a point. A file with one mistake is refused as a whole, with the reason.

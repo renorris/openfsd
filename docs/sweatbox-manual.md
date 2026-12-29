@@ -9,7 +9,7 @@ air traffic control, on the client they always use.
 | You are | Read |
 |---|---|
 | an **instructor** and new here | [What you need](#what-you-need), then [your first lesson](#your-first-lesson): about 15 minutes |
-| an instructor who has done that | [Exercises to try](#exercises-to-try), [your own airport](#your-own-airport), [your own scenario](#your-own-scenario) |
+| an instructor who has done that | [Exercises to try](#exercises-to-try), [your own airport](#your-own-airport), [your own scenario](#your-own-scenario), [routes and approaches](#routes-and-approaches) |
 | at home in **EuroScope, vatSys or VRC** | [Staying in your controller client](#staying-in-your-controller-client) |
 | a **student** | [For students](#for-students): it is short |
 | an **administrator** | [Switching it on](#switching-it-on) |
@@ -75,7 +75,7 @@ to look around.
 2. Click **EIN123**, on the list or on the map. It is parked at stand 401R, with its nose to the terminal.
 3. Turn the wheel over it to see more of the place around it.
 4. Press **Push back...**, and click the taxiway behind it, on the left side. That is where its nose will point, towards the runway. A
-   dashed line shows where the tug will push it.
+   dashed line shows where the tug will push it, also before you click.
 5. Press **Send**.
 
 ![Pushing back: the dashed line goes from the stand to the taxiway behind it](images/sweatbox/push.png)
@@ -89,7 +89,11 @@ After about a minute it says *Pushed back, ready to taxi*, and waits.
 3. Press **Send**.
 
 You can also choose the way yourself: click taxiways one after the other, and the runway last. In the picture that was **F1**, **E1**, then
-**28L**. openfsd fills in what is between them.
+**28L**. openfsd fills in what is between them. A light line shows what the next click will add.
+
+- **Or draw it:** press the button on the aircraft or on a taxiway, and drag along the taxiways.
+- **Not what you wanted?** Backspace takes back the last click. You can also drag a point you clicked to another place.
+- **Stop somewhere on the way?** The route ends where you clicked last. Send it, and the aircraft waits there.
 
 ![Choosing the way to the runway: it is blue, with a bar where the aircraft will stop](images/sweatbox/taxi.png)
 
@@ -122,6 +126,9 @@ You can also press **Take off** at once: then it lines up and goes without stopp
 A new aircraft appears on the approach, behind BAW834, which came with the scenario. Each lands by itself, leaves the runway and
 waits, amber, for you to say where to park. Press **Taxi...** and click a stand. If runway 16 is on the way, it stops before that and
 turns amber again: press **Cross 16**. Once it has parked it disappears, and its stand is free again.
+
+You can also say all of this before it has stopped. While it is on final, **Exit at...** and a click on a taxiway say where it leaves the
+runway, and **Then taxi...** and a click on a stand let it go there without waiting. Both also work while it rolls along the runway.
 
 ### 8. Go back in time
 
@@ -165,6 +172,7 @@ with Tab. Every button also shows the command it stands for, so you learn them a
 | **radar vectors** | `add i l j -90 20 5000` puts a jet 20 miles east at 5000 feet. Select it: `cm 3000`, `fh 260`, and when you like where it is heading, `app 28l` |
 | **going around** | select one on final and press **Go around** |
 | **a runway to cross** | `add i l j @618r` puts a jet on the west side. Select it: `taxi @311l`. It holds short of runway 16 until you say `cross 16` |
+| **leaving the runway** | select an arrival on final for 28R: `exit n6`. When it has landed: `taxi @311l`. It taxies on from N6 without stopping. When it is too fast for the taxiway you name, it says which ones it can take |
 | **a runway that is taken** | tell one to line up while another is on final, and see whether the student notices |
 | **an emergency** | select an aircraft: `sq 7700`, then `say 118.600 mayday, engine failure, request immediate return` |
 | **something that happens later** | `in 120 ga`: the selected aircraft goes around in two minutes, if it is on final then |
@@ -180,8 +188,8 @@ Sooner or later two of them meet nose to nose, or one stands where no taxiway is
 
 1. Select it, and press **Taxi...** or **Change taxi route...**.
 2. Press **Any point**, over the map.
-3. Click where it is to go, one point after the other. It goes straight from each to the next, on a taxiway or not. A right-click takes
-   the last point back.
+3. Click where it is to go, one point after the other. It goes straight from each to the next, on a taxiway or not. Backspace or a
+   right-click takes the last point back.
 4. To let it go on along the taxiways, press **Taxiways** and click the runway or a stand.
 5. Press **Send**.
 
@@ -229,6 +237,57 @@ It works like a spreadsheet, one row for each aircraft.
 5. **Load into session** starts it, paused.
 
 Your `.air` files from TWRTrainer open here too. Drop one on the window.
+
+## Routes and approaches
+
+Aircraft can fly departures, arrivals, airways and approaches, and go direct to any fix. For that the session needs **navigation data** for its
+airport. openfsd has none of its own: it takes what your flight simulator has.
+
+The airport in these pictures is invented, and so are its fixes.
+
+### Import navigation data
+
+1. Load your airport into the session.
+2. Press **Session** at the top right, then **Navigation data**. If X-Plane 11 or 12 is on this computer, it is in the list already. If not, press
+   **Choose file...**, or drop a folder, a zip or an ARINC 424 file on the window.
+3. Press **Import for** and your airport's code.
+
+That is all. When there is a new cycle, or for another airport, press **Import for** again.
+
+**It stays private.** No other account can download the data. Students and other instructors see how the aircraft fly, but not your data
+([who can see what](sweatbox.md#navigation-data)).
+
+### See where it flies
+
+Select an aircraft in the air, and press **Flight plan** at the right.
+
+![An arrival: the route on the map, and its legs in the list](images/sweatbox/flightplan.png)
+
+- **The bright line** is what it flies now, the calmer one is what comes. **Dashes** are what it is not cleared for yet.
+- **Amber dots** are a gap: the arrival ends there, and it waits for your heading or **Direct to...**.
+- **Under a name** are its limits. A line under the number is *at or above*, a line over it is *at or below*.
+
+### Choose an approach
+
+1. Press **No approach**, or the approach that is there.
+2. Choose the runway, and rest the pointer on an approach. The map shows in blue what it would add.
+3. Click it, and choose where it begins. **Vectors** means that you bring it to the final yourself.
+4. **Expect** tells it what is coming. When you want it to fly that, press **Cleared ILS 28L**.
+
+![Choosing an approach: what it adds to the route is blue](images/sweatbox/approach.png)
+
+Arrivals and departures work the same way. **Descend via** lets it descend as the arrival says.
+
+### Send it direct
+
+Drag from the aircraft to a fix. The blue line is what it will fly, and what it leaves out fades. Let go to send it.
+
+![Direct to a fix: the new way is blue, and what it replaces fades](images/sweatbox/direct.png)
+
+- **To see all fixes,** press **Navigation** over the map, and **Fixes**.
+- **More for a fix:** right-click it, for example to hold there.
+- **After the fix** it goes on along its flight plan, also when the fix is not in it.
+- **You gave it a heading?** Then **On course** brings it back to its flight plan. Rest the pointer on it to see where.
 
 ## Staying in your controller client
 
@@ -309,8 +368,11 @@ EIN123, taxi f1 e1 28l
 | *EIN123: not added, because the callsign is taken* | somebody online has this name: often an aircraft of an older session of yours that still runs | **Session > Sessions**, and close the old one |
 | two aircraft stand nose to nose | neither can get past the other | [lead one round it](#when-an-aircraft-is-stuck), push one back, or type `pass`: it goes through |
 | an aircraft stands in the grass, or between the taxiways | it was put there or stopped there | [lead it out](#when-an-aircraft-is-stuck) |
+| *It cannot slow down in time for taxiway N4* | it is too fast, or too close | choose one of the taxiways that the answer names |
+| aircraft taxi too fast or too slowly for your lesson | each type has its usual speed | **Session > Settings**, **Set taxi speed**. For one aircraft, use the field **SPD** |
 | an arrival disappeared | it reached its stand | that is meant to be. `autodel off` keeps them |
 | the connection is gone | the session goes on, on the server | wait: the window comes back by itself |
+| *There is no navigation data for this airport* | aircraft can only fly headings and patterns here | [import it](#import-navigation-data) |
 | you made a mistake | | **-1 min** |
 
 ## Cheat sheet
@@ -325,6 +387,7 @@ Select an aircraft and type. For another one, put its callsign and a comma in fr
 | `taxi n fo @311l hs 16` | taxi along N and FO to stand 311L, and stop before runway 16 on the way |
 | `hold`, `res` | stop, go on |
 | `cross 16` | cross runway 16 |
+| `tspd 15`, `tspd normal` | taxi at 15 knots at most, at its usual speed |
 | `pos` | line up and wait |
 | `cto`, `cto 280` | cleared for takeoff, and then heading 280 |
 | `ctoc` | cancel that |
@@ -337,7 +400,13 @@ Select an aircraft and type. For another one, put its callsign and a comma in fr
 | `app 28l` | turn onto the final of 28L from this heading, and land |
 | `eld 28l`, `erd 28l` | join the left or right downwind |
 | `ga` | go around |
+| `dct banor` | direct to BANOR, and from there on along its flight plan |
+| `rejoin` | back to its flight plan |
+| `star lumi2r 28l`, `dvia` | fly this arrival, descend as it says |
+| `expect ils 28l`, `app ils 28l` | expect this approach, cleared for it |
+| `hfix banor` | hold at BANOR |
 | `tg`, `fs` | touch and go, full stop |
+| `exit n6`, `el`, `er` | after landing leave the runway at taxiway N6, to the left, to the right |
 | `ext`, `tb` | extend this leg, turn base now |
 
 | The lesson | |
@@ -345,6 +414,7 @@ Select an aircraft and type. For another one, put its callsign and a comma in fr
 | `p`, `un` | pause, go on |
 | `back 60`, `skip 60` | a minute back, a minute on |
 | `departures 6`, `arrivals 28r 6 5` | many aircraft at once |
+| `taxispeed 15`, `taxispeed normal` | all aircraft taxi at 15 knots at most, at their usual speeds |
 | `sq 2345`, `id` | squawk, ident |
 | `say 118.600 TEXT` | the pilot says this on 118.600 |
 | `del`, `delall` | delete this aircraft, or all of them |

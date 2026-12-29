@@ -35,8 +35,8 @@ It needs a server that does everything itself (an *all-in-one* server). An edge 
 
 The commands are the same everywhere. Use what you like, also several at once.
 
-**The openfsd client.** Its sweatbox window has a map of the airport, a list of the aircraft, buttons for what an aircraft
-can do now, and a line to type commands in. It also has [editors for airports and scenarios](sweatbox-editors.md). Each button shows the
+**The openfsd client.** Its sweatbox window has a map of the airport on which the aircraft move as they fly and taxi, a list of
+the aircraft, buttons for what an aircraft can do now, and a line to type commands in. It also has [editors for airports and scenarios](sweatbox-editors.md). Each button shows the
 command it stands for, so you learn them on the way. [The client's page](client.md#the-sweatbox-window) describes it.
 
 **A terminal.** `openfsd-client --sweatbox-cli` takes the commands typed, from a file or from a script, and answers in
@@ -108,15 +108,23 @@ group, and `help COMMAND` explains one with an example.
 | Group | Some of it |
 |---|---|
 | `adding` | `add`, `arrivals 28l 6 5` (six, five miles apart), `departures 8` |
-| `ground` | `push F 280` (back from the stand), `taxi F B4 28L hs 34` (hold short of 34), `hold`, `res`, `cross 34`, `pass` |
+| `ground` | `push F 280` (back from the stand), `taxi F B4 28L hs 34` (hold short of 34), `hold`, `res`, `cross 34`, `pass`, `tspd 15` (this one taxies at 15 kt at most) |
 | `takeoff` | `pos`, `cto 280`, `ctomlt` (left closed traffic), `ctoc` |
-| `air` | `fh 120`, `cm 14000`, `spd 210`, `app 28r` |
-| `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `lahso 34` |
+| `air` | `fh 120`, `cm 14000`, `spd 210`, `dct 28r` |
+| `navigation` | `dct dub`, `on course`, `rte dub x7 banor`, `star banor2r 28l`, `dvia`, `hfix dub 280 l`, `at dub fh 120`: by [fixes and procedures](sweatbox-commands.md#navigation) |
+| `approaches` | `app ils28l`, `expect 28l`, `ptac 250 3000 28l`, `circle 34`, `missed` |
+| `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `lahso 34`, `exit e6` (leave the runway at E6) |
 | `radio` | `sq 3401`, `id`, `say 118.600 ready for departure` |
 | `plan` | `fp`, `vp`, `remarks`, `rename` |
-| `simulation` | `p`, `un`, `in 30 cto`, `back 60`, `skip 120`, `autodel off` |
+| `simulation` | `p`, `un`, `in 30 cto`, `back 60`, `skip 120`, `autodel off`, `taxispeed 15` (nobody taxies faster) |
 | `session` | `list`, `info`, `stands free`, `sessions`, `join 2`, `allow EIDW_I_GND`, `who` |
 | `files` | `files`, `airport`, `scenario`, `save`, `resume`, `rm` |
+
+With navigation data an aircraft follows its whole flight plan by itself. A heading, a hold or the traffic circuit interrupts
+the plan, and it does not forget it: `on course` or `resume own navigation` sends it back, always ahead of where it is. `dct lumix` leads
+to LUMIX and from there on along the route, also when LUMIX is not on it. `cleared as filed` gives everything back to the pilot, altitudes and
+speeds too. [Follow the flight plan, and back onto it](sweatbox-commands.md#follow-the-flight-plan-and-back-onto-it) has the
+rest.
 
 `back 60` is worth knowing: it takes the whole session a minute back (15 at most) and pauses, so that a student can try
 again.
@@ -135,16 +143,19 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
 - **Nobody there**: when all its operators are offline, a session is paused after two minutes, and closed after an hour. If it had
   aircraft it is saved first, among its owner's files, as `NAME autosave`, or `NAME autosave 2` and so on up to 9 if there
   is such a file already; then the owner's oldest of them gives way. A session that cannot be saved, because the library or
-  its owner's share of it is full for example, stays open and paused, and the server's log says so. It is tried again every ten
-  minutes. Come back in time and you are in it again.
+  its owner's share of it is full for example, stays open and paused, and the server's log says so once. It is tried again
+  after ten minutes, then after twice as long each time, up to a little over five hours. The first operator who is back
+  gets a notice. `save NAME` then says what is wrong. Come back in time and you are in it again.
 - **The server restarts**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.
   After a crash they are there as they were at the last such stop, and those opened since are gone. A session you close is
   gone for good. One that cannot be brought back, because it is damaged or there are too many now, stays in the database,
   and the server's log names it and says why. It is tried again at each start, and each time the sweatbox is switched on.
+  A file that is on its way to the server at that moment is given up, so that the sessions are safe in time. Send it again.
 
 ## Files
 
-Airports, scenarios and saved sessions are kept in the server's database, and everybody who may use the sweatbox sees them.
+Airports, scenarios, saved sessions and navigation data are kept in the server's database. Everybody who may use the sweatbox
+sees the first three. [Navigation data](#navigation-data) is for the account that uploaded it, unless that account shares it.
 Whoever stored a file, or an administrator, can replace or delete it.
 
 - Files may be openfsd's own (`NAME.airport.json`, `NAME.scenario.json`) or TWRTrainer's (`.apt`, `.air`). The server tells
@@ -157,8 +168,66 @@ Whoever stored a file, or an administrator, can replace or delete it.
   refused, you get a notice, and one line for all others of the same kind (`The same for 39 more (EIN1, EIN2, EIN3, ...): ...`).
   An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`), that
   of your session, or the one most of its flights go from or to.
-- A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft.
+- A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft, and its flight plan with every leg.
 - Sending files needs a window or the terminal. Everything else works as text.
+
+### Navigation data
+
+Navigation data is the waypoints, airways, departures, arrivals and approaches around an airport. openfsd has none of its own and
+never downloads any: you import it from files that you have, and upload the result, one file for each airport. The
+[sweatbox window](client.md#navigation-data) does both in one step, and so does `put` in [the terminal](client.md#the-sweatbox-in-a-terminal).
+[Sweatbox files](sweatbox-files.md#navigation-data) says what is in it.
+
+- **Loading an airport takes the newest** navigation data for it, of yours and of what others share, and the answer names it.
+  `navdata` shows what the session uses and what else there is, `navdata NAME` takes another file, and `navdata off` goes
+  on without.
+- **It has dates.** Navigation data is published every four weeks. When the dates of a file are over, lists and answers say
+  so, and you can use it all the same.
+- **The session keeps it** when the server restarts, and when its file is deleted or replaced meanwhile. Only the name goes
+  into a saved session: whoever resumes it gets the navigation data if they may use that file, and goes on without
+  otherwise. The answer says so.
+
+**Who can see it.** Most providers do not allow passing their data on. So a file with navigation data is private:
+
+| | A private file | A shared one |
+|---|---|---|
+| The account that uploaded it | uses it, fetches it, deletes it | the same, and `unshare` |
+| Other instructors | cannot see that it is there, also when they watch a session that uses it | use it and fetch it |
+| Administrators | see its name, its size and whose it is, and can delete it; cannot use or fetch it | as other instructors, and can delete it |
+| Instructors in a session that uses it | see its cycle and last day, not its name, and what the next list says | their window gets the file |
+
+What the other instructors in a session get of private navigation data:
+
+- **The flight plan of each aircraft**: its points with their places and limits, the names of its procedures, and the line that it flies.
+- **`fix NAME`** answers for a point in the flight plan of an aircraft of the session, for the session's airport and its runways, and
+  for coordinates that they type. For anything else the answer is that the data is not shared, also when there is no such point.
+- **`where`** names the nearest point of the flight plans, or else the airport.
+- **`procs` and `chart`** are refused.
+- **Commands with a name work**, such as `dct LUMIX` or `star LUMI2R`. The points that an aircraft gets by that are in its flight plan
+  from then on, so everybody in the session sees them.
+- Their window does not get the file, so it has no other points or procedures, on the map or while they type.
+
+What the owner asks with `fix`, `where`, `procs` or `chart` as text on the session's frequency is answered to the owner alone.
+
+`share navdata NAME` shares a file with everybody who may use the sweatbox on this server, and `unshare navdata NAME` ends that.
+Only data that was imported from ARINC 424 records can be shared, and only if their header does not name Navigraph, Jeppesen, Lido,
+Lufthansa Systems or Honeywell. What comes from X-Plane's files can never be shared. The server goes by what the file says about
+its source, and somebody can make a file that says something else. So **the licence is your responsibility**: read that of
+your data before you share it. The FAA's data for the United States may be passed on. Navigraph's may not.
+
+Each account has names of its own for navigation data: two instructors can both have `EIDW 2601`. If you have one of that
+name and somebody shares another, the name means yours. There is only one shared file of a name.
+
+**Saved sessions.** The flight plans of the aircraft are saved with their points. So when a session flies by private navigation
+data, or did so before, only the account that the data belongs to can download the saved session. Others see it in the list and
+can `resume` it: the aircraft keep their flight plans, and the session goes on without the navigation data. What they save of
+it is only for that account to download, too. If the session used private data of more than one account, nobody can download
+it. An administrator, or whoever saved it, can delete it. If the data was shared when the session was saved, everybody can
+download it. Sharing or `unshare` later does not change a session that is saved already.
+
+In a group with servers of an older release, those do not list such a saved session, and say that there is none of that name.
+So somebody can save another one by its name there. Both stay: each account gets its own, and everybody else one of the two until
+the other is deleted.
 
 ## What students see
 
@@ -187,9 +256,11 @@ The aircraft are also on the website's map and in the lists of who is online, un
 | `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all sessions, 1–2000 |
 | `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | size of all files together, 1–1024 |
 
-A file may be 1 MB. An account may use an eighth of the library, and a quarter of its 1000 places; an administrator's may
-use all of it. An account may store 8 MB at once and 64 KB a second after that, and send 120 commands at once and 30 a second
-after that. This is for all its clients together. The other limits are in [abuse limits](abuse-limits.md#sweatbox).
+A file may be 1 MB, and navigation data 4 MB; most of it is 1 to 2.5 MB. An account may use an eighth of the library, and a
+quarter of its 1000 places; an administrator's may use all of it. Navigation data has 200 places of its own, shared out in the
+same way, and counts a third more than its size, because that is what it takes in the database. Saved sessions with private
+navigation data in them have another 200. An account may store 8 MB at once and 64 KB a second after that, and send 120
+commands at once and 30 a second after that. This is for all its clients together. The other limits are in [abuse limits](abuse-limits.md#sweatbox).
 
 `sudo openfsdctl` has these settings under **Configuration**.
 
@@ -205,6 +276,10 @@ after that. This is for all its clients together. The other limits are in [abuse
   scenario: its time stands still until they are done, and the other sessions go on. 200 flying aircraft took 0.3 % of one
   core of an Apple M4 Pro, with an instructor and a student watching.
 - Files are rows of the settings table, and so are the sessions kept over a restart. So backups, copies to another database
-  and [clusters](clustering.md) have them. On a cluster the servers share the files, and each runs and keeps its own sessions.
+  and [clusters](clustering.md) have them, private navigation data included: whoever has the database or a backup can read it.
+  A file with navigation data is stored in parts of 6000 bytes, and on a cluster each part is a write of its own: 4 MB are
+  about 700. When the server stops during that, it gives the file up and keeps the sessions first. What is there of the file
+  is deleted at the next start of the same server, also after a crash. On a cluster the servers share the files, and each
+  runs and keeps its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.
   Nobody else can take that name: the server refuses it at every login, also while the sweatbox is off.

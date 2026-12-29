@@ -61,7 +61,8 @@ begin with [the manual](sweatbox-manual.md).
    *Use ... (model)* sets the variation from the World Magnetic Model. `W` means that the compass needle points west of true
    north there: headings on the compass are then larger than true ones.
 8. **Try a route.** Press W, click a stand, then click taxiways and a runway in the order to take them, or type the way: `F B4 28L`. The
-   map shows how an aircraft would go, or the card says why it cannot.
+   map shows how an aircraft would go, or the card says why it cannot. A light line shows what a click where the mouse is would make of
+   it. On a taxiway the route ends where you clicked, until you click the next one.
 9. *Save*.
 
 ### From X-Plane's data
