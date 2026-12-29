@@ -550,15 +550,23 @@ namespace Openfsd.Adapters.Tests
         {
             var b = new Bench().On("1=118600000", 1);
             var kept = typeof(VoiceBridge).GetField("kept", BindingFlags.Instance | BindingFlags.NonPublic);
-            b.Bridge.KeepMs = 10;
             foreach (int ago in new[] { 2000000000, int.MinValue, -2000000000 })
             {
-                kept.SetValue(b.Bridge, unchecked(Environment.TickCount - ago));
-                Assert.True(VoiceBridge.Passed((int)kept.GetValue(b.Bridge), 1000), "long ago: " + ago);
+                // The bridge's thread tells the choice too, and notes when. It must not do that between two lines of this
+                // test: never, and what it has begun is over after a few of its rounds.
+                b.Bridge.KeepMs = -1;
+                Thread.Sleep(300);
+                int then = unchecked(Environment.TickCount - ago);
+                Assert.True(VoiceBridge.Passed(then, 1000), "long ago: " + ago);
+                kept.SetValue(b.Bridge, then);
                 b.Bridge.Effects(false);
                 b.Voice.Radio = true;
-                Thread.Sleep(400);
-                Assert.True(!b.Voice.Radio, "told again: " + ago);
+                Thread.Sleep(300);
+                Assert.True(b.Voice.Radio && (int)kept.GetValue(b.Bridge) == then, "it leaves that alone: " + ago);
+                b.Bridge.KeepMs = 1000; // now it is up to the bridge, which has to see that this was long ago
+                for (int i = 0; i < 500 && (b.Voice.Radio || (int)kept.GetValue(b.Bridge) == then); i++)
+                    Thread.Sleep(10);
+                Assert.True(!b.Voice.Radio && (int)kept.GetValue(b.Bridge) != then, "told again: " + ago);
             }
             Assert.True(!VoiceBridge.Passed(Environment.TickCount, 1000), "just now");
         }
