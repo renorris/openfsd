@@ -1026,11 +1026,26 @@ static const char *behind_one(const char *p)
     return p + (*p == ' ');
 }
 
+/* Is w one of the words at p, "climb|descend"? Asked hundreds of times for every line. */
+static int one_of_these(const char *p, const char *w)
+{
+    for (;;) {
+        const char *z = w;
+        while (*z != '\0' && *p == *z && *p != '|' && *p != ')')
+            p++, z++;
+        while (*p != '|' && *p != ' ' && *p != ')' && *p != '\0')
+            p++, z = NULL;
+        if (z != NULL && *z == '\0')
+            return 1;
+        if (*p++ != '|')
+            return 0;
+    }
+}
+
 /* Everything that p can be from word i on. */
 static void match(search *s, const char *p, int i)
 {
     const word *w = &s->t->v[i];
-    size_t k;
     if (*p == '\0') {
         ends(s, i);
         return;
@@ -1093,22 +1108,8 @@ static void match(search *s, const char *p, int i)
         s->now.nv = had;
         return;
     }
-    if (i >= s->t->n)
-        return;
-    k = strcspn(p, " )");
-    {
-        size_t n = strlen(w->w), at = 0;
-        while (at < k) {
-            size_t z = 0;
-            while (at + z < k && p[at + z] != '|')
-                z++;
-            if (z == n && memcmp(p + at, w->w, n) == 0) {
-                match(s, behind_one(p), i + 1);
-                return;
-            }
-            at += z + 1u;
-        }
-    }
+    if (i < s->t->n && one_of_these(p, w->w))
+        match(s, behind_one(p), i + 1);
 }
 
 /* Is all from word i on said in these phrases? The best one to begin with is in best[i]. */
