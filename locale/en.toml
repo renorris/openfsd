@@ -3868,6 +3868,10 @@ spacing = "On: aircraft on the ground wait behind others by themselves."
 # max 120
 taxispeed = "All aircraft taxi no faster than KNOTS, except those with their own tspd. Normal: as usual."
 
+# SID is the parameter: the name of a published departure. The top altitude is where the climb on it ends.
+# max 120
+topalt = "The top altitude of a departure: aircraft on it climb to there. Without ALTITUDE: what it is."
+
 # "autodel on" does this, "autodel off" ends it.
 # max 120
 autodel = "On: arrivals are deleted once they are parked."
@@ -4045,6 +4049,8 @@ standing_already = "It is holding already."
 not_holding = "It is not holding. To give it a way: taxi PATH"
 # res and cross. "pos" and "cto" are commands.
 at_departure_runway = "This is its departure runway. To line up: pos. To take off: cto"
+# res and cross, after landing: the taxiway that it left its runway on ends on another runway. {runway}: that one. PATH: the taxiways and runways
+cross_no_way = "Its way ends on {runway}. Give it a route over it: taxi PATH, cross {runway}"
 # res. {callsign}: the aircraft in front. "pass" is a command.
 waiting_behind = "It waits behind {callsign} and goes on by itself. To taxi past: pass"
 # res, when the aircraft in front is gone
@@ -4466,6 +4472,8 @@ too_many_routes = "The aircraft have too many long taxi routes already. Try agai
 ask_runway = "Does it taxi to runway {runway}, or along it? To it: taxi {to}. Along it: taxi via {along}"
 # Not an error: the aircraft taxies, but was told to hold short of something that it does not come to. {names}: F, 16
 holds_not_crossed = "It will not hold short of {names}: the way does not lead there."
+# The same for "taxi m f 28l, cross 16". {names}: 16
+not_crossed = "It does not hold short of {names} on this way, so there is nothing to cross."
 
 
 # What an aircraft is doing: a column of the list of aircraft, about 20 characters wide, and the line under its callsign. The
@@ -4690,6 +4698,9 @@ turning_final = "turning final"
 extending = "extending"
 # max 30
 short_approach = "short approach"
+# Climbing on its departure: to its top altitude, where the climb ends by itself. {feet}: 14000
+# max 30
+top = "top {feet:d}"
 # max 30
 going_around = "going around"
 # Stopped on the runway. "go" is the command to take off again.
@@ -4781,6 +4792,9 @@ final_speed = "final approach speed"
 # A controller has cleared it to land
 # max 30
 cleared_land = "cleared to land"
+# It is on final, and no controller has cleared it to land yet
+# max 30
+not_cleared_land = "not cleared to land"
 # Beside its route
 # max 30
 offset_left = "{miles:.0f} NM left of its route"
@@ -5062,6 +5076,17 @@ sid_other = "It follows the departure {departure}, because {filed} is not for ru
 sid_none = "The departure {filed} is not for runway {runway}, so it flies the runway heading."
 # cvia on the ground
 no_sid = "Its flight plan has no departure. To give it one: sid NAME"
+# topalt: how high aircraft on a departure climb. {sid}: its name without the number: "LUMI" for LUMI1A and LUMI2B
+top_set = "{sid}: aircraft climb to {feet:d} ft, the top altitude that was set."
+top_path = "{sid}: aircraft climb to {feet:d} ft, where its path ends."
+# Its path is another one for each runway and transition: {low} for one of them, {high} for another.
+top_paths = "{sid}: aircraft climb to {low:d} to {high:d} ft. The runway and the transition decide."
+# The airport has an altitude that jets climb to first, and one for others.
+top_airport = "{sid} has no top altitude. Aircraft climb to the airport's initial altitude: jets {jets:d} ft, others {others:d} ft."
+top_none = "No top altitudes are set. To set one: {example}"
+top_name = "\"{sid}\" cannot be the name of a departure. For example: {example}"
+top_no_sid = "{airport} has no departure \"{sid}\"."
+top_many = "At most {max:u} departures can have a top altitude. To remove one: topalt SID off"
 # fp to an aircraft in the air
 filed_in_air = "The new route is taken, but it flies on as you told it before. To make it fly the route: rejoin"
 # fp with a route that the navigation data does not have. {why}: a whole sentence
@@ -5670,6 +5695,7 @@ colons = { one = "The text of {n:d} aircraft had colons. They are spaces in the 
 # In openfsd's scenario an aircraft can be at a stand or runway by its name.
 places = { one = "The position of {n:d} aircraft is given in coordinates in the .air file, not by name.", other = "The positions of {n:d} aircraft are given in coordinates in the .air file, not by name." }
 left_airport = "The airport was left out. It has a file of its own."
+left_tops = "The top altitudes of departures were left out."
 
 # An airport made from the airport data of the simulator X-Plane: what was changed or is missing. A "taxi route" is that data's
 # word for a piece of a taxiway.
@@ -5858,6 +5884,9 @@ command_cut = "A command was too long. It was cut."
 do_many = "\"do\" can have at most {max:u} commands. The rest was left out."
 # "Headings" are entries that are only text.
 too_many = "The scenario has more than {max:u} aircraft and headings. The rest was left out."
+# How high aircraft climb on a departure. {name}: what stands in the file for its name.
+tops_many = "At most {max:u} departures can have a top altitude. The rest was left out."
+top_name = "{name} cannot be the name of a departure. Its top altitude was left out."
 
 # Navigation data: waypoints, airways and the procedures of airports (departures, arrivals, approaches), which the instructor has
 # from a provider. openfsd cuts out what is around one airport and keeps it as a file of its own.

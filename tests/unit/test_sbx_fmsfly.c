@@ -466,6 +466,162 @@ NEAR(straight, 60, rounds > 1 ? 5 : 20); /* a minute inbound */
         }
 }
 
+/* One round of a hold, as it was flown. */
+typedef struct {
+    double out_s;            /* from abeam the fix or the end of the turn, whichever was later, until it turned back */
+    double in_s;             /* and along the inbound course, back to the fix */
+    double far_nm;           /* how far out from the fix it was when it turned back */
+    double off_nm;           /* the most beside its path */
+    double bank, dps, kt;    /* the most */
+} hold_round;
+
+/* A hold at here(0, 0) with a course of 100 to it and right turns, that the aircraft comes to with the heading `from`. leg: how it
+ * is published. v[0] is the first round, which begins with the entry. The seconds before the fix at which it began to slow down. */
+static double hold_flown(const char *type, double alt, double kt, double from, const fleg *leg, hold_round *v, int n)
+{
+    const double in = 100.0, out = 280.0;
+    trip t;
+    fleg *l;
+    sbx_pt fix = here(0, 0);
+    double u, w, off, crs, abeam = 0.0, level = 0.0, slows = -1.0;
+    int i = -1, phase = 0; /* 0: turns out, 1: flies out, 2: turns back, 3: on its way in */
+    memset(v, 0, (size_t)n * sizeof v[0]);
+    trip_begin(&t, type, here(from + 180.0, kt / 9.0), alt, from, kt);
+    fly_leg(&t.d, SBX_PT_DF, "HOLDN", fix);
+    l = fly_course(&t.d, leg->d.term, "HOLDN", fix, in);
+    l->d.turn = 'R';
+    l->d.dist = leg->d.dist;
+    l->d.flags |= leg->d.flags;
+    l->d.spd = leg->d.spd;
+    l->d.kt = leg->d.kt;
+    if (leg->d.term == SBX_PT_HA)
+        fly_alt(l, SBX_ALT_ABOVE, leg->d.alt1);
+    trip_fly(&t);
+    t.c->hold_alt = fmax(alt, leg->d.alt1);
+    while (t.f.t < 6000.0) {
+        const ac *c = t.c;
+        int was = c->fms.hold_n;
+        double kt_was = c->pub.gs_kt;
+        flown_step(&t.f);
+        if (i < 0 && slows < 0.0 && c->pub.gs_kt < kt_was - 0.05)
+            slows = sbx_dist_nm(c->pub.pos, fix) / kt_was * 3600.0;
+        if (c->nav != NAV_FMS)
+            break;
+        if (c->fms.hold_n != was) {
+            if (i >= 0)
+                v[i].in_s = t.f.t - fmin(level, t.f.t);
+            T_ASSERT(sbx_dist_nm(fix, c->pub.pos) < 0.08);
+            if (++i >= n)
+                break;
+            phase = 0;
+            abeam = t.f.t;
+        }
+        if (i < 0)
+            continue;
+        w = right_of(fix, in, c->pub.pos, &u);
+        (void)fseg_where(&c->fms.way.v[c->fms.seg], c->pub.pos, c->fms.s, &off, &crs);
+        v[i].off_nm = fmax(v[i].off_nm, fabs(off) / NM_FT);
+        v[i].bank = fmax(v[i].bank, fabs(c->pub.bank));
+        v[i].dps = fmax(v[i].dps, fabs(c->pub.turn_dps));
+        v[i].kt = fmax(v[i].kt, c->pub.gs_kt);
+        if (phase == 0 && fabs(c->pub.bank) < 2.0 && fabs(sbx_angle(out, c->pub.hdg)) < 33.0)
+            phase = 1;
+        if (phase == 0 || (phase == 1 && u > 0.0))
+            abeam = t.f.t;
+        if (phase == 1 && fabs(c->pub.bank) > 12.0) {
+            phase = 2;
+            v[i].out_s = t.f.t - abeam;
+            v[i].far_nm = -u;
+            level = 1e9;
+        }
+        if (phase == 2 && fabs(c->pub.bank) < 2.0 && fabs(sbx_angle(in, c->pub.hdg)) < 3.0 && fabs(w) < 0.1) {
+            phase = 3;
+            level = t.f.t;
+        }
+    }
+    if (i < n)
+        t_fail(__FILE__, __LINE__, "%s from %.0f: it flew %d rounds, not %d", type, from, i, n);
+    trip_end(&t);
+    return slows;
+}
+
+/* The FAA's rules (AIM 5-3-8): the speeds by altitude, or what is published; when it slows down for that; turns of 3 degrees a second
+ * or with 25 degrees of bank; the minute of the way in; and legs in minutes, a minute and a half above 14,000 ft, or in miles. */
+static void hold_rules(void)
+{
+    enum { ROUNDS = 3 };
+    static const struct {
+        const char *type;
+        double alt, kt;      /* it comes with that speed */
+        double most, leg_s;  /* and holds with that, and flies in for so long */
+    } v[] = {
+        {"A320", 5800, 250, 200, 60},  {"A320", 6200, 250, 230, 60},  {"B744", 13800, 290, 230, 60}, {"A320", 14200, 330, 265, 90},
+        {"B744", 31000, 480, 265, 90}, {"DH8D", 5800, 240, 200, 60}, {"C172", 4000, 110, 110, 60},
+    };
+    static const struct {
+        double from;
+        int direct;
+    } entry[] = {{100, 1}, {32, 1}, {168, 1}, {28, 0}, {212, 0}, {240, 0}, {280, 0}, {320, 0}, {5, 0}};
+    hold_round r[ROUNDS];
+    double slows;
+    size_t i, k;
+    int q;
+    fleg l;
+    for (i = 0; i < sizeof v / sizeof v[0]; i++)
+        for (k = 0; k < sizeof entry / sizeof entry[0]; k++) {
+            memset(&l, 0, sizeof l);
+            l.d.term = SBX_PT_HM;
+            l.d.dist = -1.0f;
+            slows = hold_flown(v[i].type, v[i].alt, v[i].kt, entry[k].from, &l, r, ROUNDS);
+            if (v[i].kt > v[i].most)
+                T_ASSERT(slows > 170.0 && slows < 200.0);
+            NEAR(r[0].out_s, entry[k].direct ? v[i].leg_s : 60, 8); /* its first way out; a parallel or a teardrop entry: one minute */
+            for (q = 0; q < ROUNDS; q++) {
+                T_ASSERT(r[q].kt < v[i].most + 2.0 && r[q].kt > v[i].most - 5.0);
+                T_ASSERT(r[q].bank < 25.5 && r[q].dps < 3.05);
+                T_ASSERT(r[q].off_nm < 0.1);
+                if (q > 0)
+                    T_ASSERT(r[q].bank > 24.0 || r[q].dps > 2.9);
+                if (q > 0)
+                    NEAR(r[q].out_s, v[i].leg_s, 3);
+            }
+            NEAR(r[ROUNDS - 1].in_s, v[i].leg_s, 3);
+        }
+    for (k = 0; k < sizeof entry / sizeof entry[0]; k++) {
+        /* minutes that are published; an entry is one minute anyway */
+        memset(&l, 0, sizeof l);
+        l.d.term = SBX_PT_HM;
+        l.d.dist = 2.0f;
+        l.d.flags = SBX_NL_MINUTES;
+        (void)hold_flown("A320", 9000, 230, entry[k].from, &l, r, ROUNDS);
+        NEAR(r[0].out_s, entry[k].direct ? 120 : 60, 8);
+        NEAR(r[1].out_s, 120, 3);
+        NEAR(r[2].in_s, 120, 3);
+        /* miles count from the fix, and a speed that is published comes first */
+        l.d.dist = 7.0f;
+        l.d.flags = 0;
+        l.d.spd = SBX_SPD_MOST;
+        l.d.kt = 185;
+        (void)hold_flown("A320", 9000, 230, entry[k].from, &l, r, ROUNDS);
+        if (sbx_norm360(entry[k].from - 210.0) > 70.0) /* a teardrop turns twice on its way out */
+            NEAR(r[0].far_nm, 7, 0.15);
+        for (q = 0; q < ROUNDS; q++) {
+            T_ASSERT(r[q].kt < 187.0);
+            if (q > 0)
+                NEAR(r[q].far_nm, 7, 0.15);
+        }
+    }
+    /* it climbs in the hold: up to 310 kt */
+    memset(&l, 0, sizeof l);
+    l.d.term = SBX_PT_HA;
+    l.d.dist = -1.0f;
+    l.d.alt1 = 38000;
+    (void)hold_flown("A320", 5000, 240, 100, &l, r, 2);
+    T_ASSERT(r[1].kt > 270.0 && r[1].kt < 312.0);
+    T_ASSERT(r[0].bank < 25.5 && r[0].off_nm < 0.1);
+    T_ASSERT(r[1].bank < 25.5 && r[1].off_nm < 0.1);
+}
+
 /* ---- every procedure of the world ---------------------------------------------------------------- */
 
 static const char *const TYPES[] = {"A320", "C172", "B744", "DH8D"};
@@ -987,6 +1143,7 @@ void suite_sbx_fmsfly(void)
     limits_on_the_way();
     one_limit_after_the_other();
     holds();
+    hold_rules();
     departures();
     arrivals();
     approaches();

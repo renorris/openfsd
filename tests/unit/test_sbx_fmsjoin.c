@@ -316,7 +316,7 @@ static void whole_departures(void)
     DOES(fms_route(s, c, "PELIX", "XXDB", "YYLO", &said));
     OK(id, "cto");
     UNTIL(id, SBX_ST_DEPARTING, 120);
-    while (sim_get(s, id)->fms.how != FHOW_DIRECT && sim_get(s, id)->pub.alt_ft < 4000.0) {
+    PLAY_WHILE(sim_get(s, id)->fms.how != FHOW_DIRECT && sim_get(s, id)->pub.alt_ft < 4000.0, 600) {
         T_ASSERT(fabs(sbx_angle(sim_get(s, id)->pub.hdg, 95.0)) < 2.0);
         play_step(s);
     }

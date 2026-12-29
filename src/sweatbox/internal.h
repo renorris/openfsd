@@ -86,6 +86,7 @@ typedef struct {
     double v;             /* ft/s in the turn */
     double lead;          /* feet before `u` where the turn begins */
     double turn;          /* degrees */
+    double over;          /* the taxiway leads onto another runway so many feet from the middle of this one, or 1e9: it does not soon */
 } rw_exit;
 
 typedef struct {          /* a runway as it is driven and flown */
@@ -185,7 +186,8 @@ typedef struct {
     int surf;             /* from here on, or -1 */
 } waypt;
 
-enum { H_ASKED = 1, H_DEPARTURE = 2, H_CLEAR = 4 };
+enum { H_ASKED = 1, H_DEPARTURE = 2, H_CLEAR = 4, H_LET = 8 /* it may cross there, as the instruction itself says */,
+       H_ENDS = 16 /* the way off a runway ends on that one: only a route leads over it */ };
 typedef struct {
     double s;             /* stop here... */
     double at;            /* ...because of what is there */
@@ -209,7 +211,7 @@ typedef struct {
     uint32_t point;       /* W_EXIT: the taxiway's point where it leaves the runway */
     int step;             /* ...and which way along the taxiway from there: 1 or -1 */
     char type[8];
-    char path[SBX_LINE_MAX + 1]; /* W_TAXI: "A B 27 HS 33L"; W_PUSH: "F 270", "A B FACING EAST", "" */
+    char path[SBX_LINE_MAX + 1]; /* W_TAXI: "A B 27 CROSS 16 HS 33L"; W_PUSH: "F 270", "A B FACING EAST", "" */
 } wayreq;
 
 typedef struct {
@@ -227,6 +229,7 @@ typedef struct {
     double s_off;         /* W_EXIT: where it begins to leave the runway */
     int loose;            /* W_TAXI: it was not told how to get from where it is to the first name */
     char todo[96];        /* what it was told, for people: worked out again after loading, like note */
+    char place[SBX_NAME_MAX + 2], via[200]; /* W_TAXI: where to and which way, as todo says it */
     char note[300];       /* something the operator should know, "" */
     long *work;           /* while it is made: how much more may be looked at */
 } way;
@@ -244,9 +247,10 @@ typedef struct {
 typedef struct {
     rstep st[SBX_TAXI_MAX_STEPS + 2];
     unsigned n;
-    rstep hs[SBX_MAX_HOLDS]; /* what to hold short of */
+    rstep hs[SBX_MAX_HOLDS]; /* what to hold short of, besides every runway on the way */
     unsigned nhs;
-    unsigned asked;       /* the first ones, which the instruction names. The rest are its own */
+    int cross[SBX_MAX_HOLDS]; /* the runways that it may cross, in that order: surfaces */
+    unsigned ncross;
     double nose;          /* W_PUSH: which way it faces in the end, true, or -1: as it likes */
 } rwords;
 int route_words(const net *g, const char *path, rwords *out, text_lang lang, char *err, size_t cap);
@@ -290,8 +294,7 @@ typedef struct {
     unsigned nvia;
     char gap[2][SBX_NAME_MAX + 1]; /* two names that do not meet, although one was said after the other; "" none */
 } taxiroute;
-/* The corners of the way that the words mean, from where the aircraft is. Runways that it crosses without
- * having been told to are added to w->hs. 0, or -1 with the reason in err. With work used up (< 0): 0, and
+/* The corners of the way that the words mean, from where the aircraft is. 0, or -1 with the reason in err. With work used up (< 0): 0, and
  * nothing is found. c.err says that there was no memory, or too many corners. */
 int route_find(const net *g, const wayreq *r, rwords *w, taxiroute *o, long *work, text_lang lang, char *err, size_t cap);
 void route_free(taxiroute *o);
@@ -318,6 +321,7 @@ int way_in_time(const way *w);
 way *way_join(const way *a, double from, double to, const way *b);
 way *way_keep(way *w);
 void way_drop(way *w);
+void way_todo(const way *w, unsigned held, text_lang l, char *out, size_t cap); /* held: the holds that still stop it, a bit each */
 /* Where it is at s. *i: remembers the place, start with 0. */
 xy way_xy(const way *w, double s, size_t *i);          /* where: the same as way_at, and quicker */
 void way_at(const way *w, double s, size_t *i, waypt *out);
@@ -361,6 +365,7 @@ typedef struct {
     int line_up;          /* told to go into position */
     int no_stop;          /* go on when clear of the runway */
     int taxi_kt;          /* `tspd`: fastest when taxiing, 0: the session's */
+    uint32_t pilot;       /* drawn once: how it differs from others of its type (ground_pace), 0: not at all */
     uint32_t pass[PASS_MAX]; /* goes past those aircraft, the last one first */
     uint32_t behind;      /* stopped for that aircraft */
     double gap_s;         /* spacing: stop at this place of the way, < 0 none */
@@ -406,6 +411,7 @@ typedef struct {
     double hold_kt;       /* assigned speed, 0 none */
     uint32_t kt_line, kt_ms; /* the transmission that it came with: sbx_sim.lines, and when. Not saved: then it is an old one */
     said_at way_said, cross_said; /* the same for the way it was given last, `dct` and the like, and for `cfix` */
+    said_at let_said;     /* ...and for `cross 16` on the ground */
     xy aim;               /* NAV_DIRECT, NAV_SPOT */
     int spot;             /* parking space to land on, or -1 */
     dubins path;          /* NAV_PATH */
@@ -483,6 +489,11 @@ typedef struct {          /* a command that waits */
 #define SBX_CRUISE_MAX 100000 /* feet */
 #define SIM_MAX_LATER 1000u /* without the first ones: those are at most SBX_AIR_MAX_DO for each aircraft */
 
+typedef struct {          /* the top altitude of a departure: fmstop.c */
+    char apt[8], sid[SBX_SID_STEM + 1]; /* without its number: all versions have it */
+    int ft;
+} sidtop;
+
 /* All that changes with time. */
 typedef struct {
     ac *a;
@@ -498,6 +509,8 @@ typedef struct {
     int delete_parked, spacing, reports;
     int taxi_kt;          /* `taxispeed`: 0: the type's */
     char airline[4];      /* `setairline`: airliners added get it, "" the airport's lists */
+    sidtop top[SBX_TOPS_MAX]; /* `topalt`, in the order of the names */
+    size_t ntop;
     unsigned arrivals, departures;
 } state;
 
@@ -548,6 +561,7 @@ ac *sim_get(sbx_sim *s, uint32_t id);
 const char *lands_at(const sbx_sim *s, const ac *c);       /* obey.c: the runway that it lines up on, takes off from or comes in to; "": none */
 double room_nm(const ac *front, const ac *c);              /* obeynav.c: so far it has to stay behind that one on final */
 int obey_cleared_to_land(const sbx_sim *s, const ac *c); /* obey.c: and still on its way down to that runway */
+int obey_wants_landing(const sbx_sim *s, const ac *c);   /* it is on final, and nobody has cleared it to land */
 const char *obey_lands_at(const sbx_sim *s, const ac *c); /* the runway that it lines up on, takes off from or comes in to; "": none */
 int sim_same_line(const sbx_sim *s, const said_at *w);    /* that came with the transmission which is carried out now */
 int sim_nav_shut(const sbx_sim *s);      /* somebody hears the answer who may not look into the navigation data */
@@ -604,6 +618,8 @@ void ground_no_way(ac *c);
 double ac_fps(const ac *c);
 /* Feet it needs to stop from now, at a rate of ft/s2. */
 double stop_ft(double fps, double rate);
+double ground_pace(const ac *c);                  /* its taxi speed is so many times the usual one of its type: 0.93 .. 1.06 */
+double ground_taxi_kt(const sbx_sim *s, const ac *c); /* now, where nothing else is slower */
 /* The next hold that still holds, or -1. */
 int next_hold(const ac *c);
 int at_hold(const ac *c);                /* standing at it: its index, or -1 */
@@ -619,6 +635,7 @@ int ground_push(sbx_sim *s, ac *c, const char *where, char *err, size_t cap); /*
 /* It keeps its way, and stops before those runways, taxiways and holding points on it. While it is pushed back, or lands: on the way
  * that it was told for after that. 0, or -1 and nothing has changed. */
 const char *ground_next_runway(const net *g, const way *w, double from); /* the next one on that way, NULL: none */
+int ground_cross_later(sbx_sim *s, ac *c, int surf, int *dep);
 int ground_hold_short(sbx_sim *s, ac *c, const char *names, char *err, size_t cap);
 int ground_exit(sbx_sim *s, ac *c, int surf, int side, char *err, size_t cap); /* off the runway there: 0 or -1 */
 void ground_any_exit(ac *c);             /* takes back `el`, `er` and `exit` */
@@ -666,6 +683,7 @@ void fly_direct(ac *c, xy to);
 void fly_spot(sbx_sim *s, ac *c, int parking, xy to);
 void fly_lift(sbx_sim *s, ac *c, double hdg_true);
 double initial_climb(const sbx_sim *s, const ac *c);
+double first_climb(const sbx_sim *s, int jet); /* the same for a jet, or any other type */
 double speed_limits(const ac *c, double kt);
 
 /* ---- pattern.c ------------------------------------------------------------ */

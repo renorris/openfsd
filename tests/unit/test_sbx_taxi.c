@@ -13,6 +13,14 @@
 #include "sweatbox/internal.h"
 #include "sweatbox/native.h"
 
+#define NEAR(got, want, within)                                                                  \
+    do {                                                                                         \
+        double g_ = (got), w_ = (want);                                                          \
+        t_checks++;                                                                              \
+        if (!(fabs(g_ - w_) <= (within)))                                                        \
+            t_fail(__FILE__, __LINE__, "%s is %g, want %g within %g", #got, g_, w_, (double)(within)); \
+    } while (0)
+
 static double mag(const sbx_sim *s, uint32_t id) { return sbx_norm360(play_at(s, id)->hdg + s->g.apt->magvar); }
 
 /* Straight back or onto the taxiway, and then it stands on one, along it. */
@@ -47,6 +55,7 @@ static void test_push_everywhere(void)
             char add[80];
             sbx_pt from;
             uint32_t id;
+            int over;
             if (st->kind != SBX_PARKING || st->name[0] == '\0')
                 continue;
             snprintf(add, sizeof add, "%s%s%s", TYPES[k][0], st->name, TYPES[k][1]);
@@ -67,8 +76,8 @@ static void test_push_everywhere(void)
             T_ASSERT(sbx_dist_ft(from, play_at(s, id)->pos) < 1500.0);
             OK(id, "taxi 28l");
             t_checks++;
-            for (;;) { /* over the runways on its way */
-                if (!play_until(s, id, SBX_ST_HOLD_SHORT, 1500)) {
+            for (over = 0;; over++) { /* over the runways on its way */
+                if (over == 12 || !play_until(s, id, SBX_ST_HOLD_SHORT, 1500)) {
                     t_fail(__FILE__, __LINE__, "%s: does not get to 28L: %s", add, play_at(s, id)->status);
                     break;
                 }
@@ -180,13 +189,14 @@ static void test_finds(void)
     UNTIL(b, SBX_ST_HOLD_SHORT, 1500);
     T_ASSERT(strcmp(play_at(s, b)->hold_short, "16") == 0 || strcmp(play_at(s, b)->hold_short, "34") == 0);
     OK(b, "res");
-    play_run(s, 400);
-    T_ASSERT(sbx_sim_get(s, b) == NULL); /* at the stand it is taken off */
+    UNTIL(b, SBX_ST_PARKED, 400);
 
-    T_CASE("named, the runway on the way is crossed as it was before");
+    sbx_sim_delete_all(s);
+    T_CASE("named, the runway on the way is one to hold short of too");
     b = play_add(s, "i l j @102 A320");
     OK(b, "taxi f m @GA10");
-    T_ASSERT(!play_until(s, b, SBX_ST_HOLD_SHORT, 200));
+    UNTIL(b, SBX_ST_HOLD_SHORT, 400);
+    T_EQ_STR(play_at(s, b)->hold_short, "16");
 
     T_CASE("the same way as somebody would name it");
     b = play_add(s, "i l j @103 A320");
@@ -284,8 +294,7 @@ static void test_points(void)
     T_CASE("stuck in the grass, it gets back");
     OK(id, "moveto 53.42480 -6.26200 10");
     OK(id, "taxi @200");
-    play_run(s, 900);
-    T_ASSERT(sbx_sim_get(s, id) == NULL); /* at the stand it is taken off */
+    UNTIL(id, SBX_ST_PARKED, 900);
     T_CASE("points that are none");
     id = play_add(s, "i l j @104 A320");
     NO(id, "taxi 99.0/-6.2", "");
@@ -462,17 +471,40 @@ static void test_manual(void)
     UNTIL(id, SBX_ST_HOLD_SHORT, 400);
     T_EQ_STR(play_at(s, id)->hold_short, "16");
     OK(id, "cross 16");
-    T_CASE("along 16 to 28L, which meet: one hold, before 16, and none while it is on 16");
-    id = play_add(s, "i l j @619c1 A320");
-    OK(id, "taxi 28l");
+    T_CASE("along 16 to 28L, which meet: before 16, and on 16 before 28L");
     {
-        sbx_way w;
-        T_EQ_INT(sbx_sim_way(s, id, &w), 1);
-        T_EQ_INT(w.nhold, 1);
-        T_EQ_STR(w.hold[0].name, "28L");
-        T_ASSERT(strstr(play_at(s, id)->todo, " 16 ") != NULL);
+        static const char *const TYPES[] = {"A320", "B77W", "C172"};
+        for (i = 0; i < 3; i++) {
+            char add[40];
+            sbx_way w;
+            rwview rv, on;
+            const ac *c;
+            xy nose;
+            snprintf(add, sizeof add, "i l j @619c1 %s", TYPES[i]);
+            id = play_add(s, add);
+            OK(id, "taxi 28l");
+            T_EQ_INT(sbx_sim_way(s, id, &w), 1);
+            T_EQ_INT(w.nhold, 2);
+            T_EQ_STR(w.hold[0].name, "16");
+            T_EQ_STR(w.hold[1].name, "28L");
+            T_ASSERT(strstr(play_at(s, id)->todo, " 16 ") != NULL);
+            UNTIL(id, SBX_ST_HOLD_SHORT, 900);
+            T_EQ_STR(play_at(s, id)->hold_short, "16");
+            NO(id, "pos", play_text(TE(sweatbox_refused_pos_not_there), "16", "16")); /* that alone does not let it onto 16 */
+            OK(id, "cross 16");
+            UNTIL(id, SBX_ST_TAXI, 5);
+            UNTIL(id, SBX_ST_HOLD_SHORT, 900);
+            T_EQ_STR(play_at(s, id)->hold_short, "28L");
+            c = sim_get(s, id);
+            T_ASSERT(rw_find(&s->g, "28L", &rv) == 0 && rw_find(&s->g, "16", &on) == 0);
+            nose = xy_go(c->p, c->pub.hdg, c->t->length_ft / 2.0);
+            T_ASSERT(fabs(rw_w(&on, c->p)) < 5.0 && fabs(sbx_angle(c->pub.hdg, on.course)) < 2.0); /* in the middle of 16, along it */
+            T_ASSERT(fabs(rw_w(&rv, nose)) > 150.0 && fabs(rw_w(&rv, nose)) < 260.0);
+            OK(id, "pos");
+            UNTIL(id, SBX_ST_POSITION, 200);
+            OK(id, "del");
+        }
     }
-    OK(id, "del");
 
     T_CASE("the manual: an arrival, and its way to the stand");
     if (called(s, "BAW834") != 0)
@@ -930,7 +962,7 @@ static void test_exit_and_taxi(void)
 
     T_CASE("to a point far behind the stand: back no further than it has to be");
     id = play_add(s, "i l j @311L A320");
-    OK(id, "taxi 53.43327/-6.26055");
+    OK(id, "taxi 53.43327/-6.26055 cross 16");
     T_EQ_INT(sbx_sim_way(s, id, &w), 1);
     T_ASSERT(w.length_ft > 4000.0 && w.back > 0);
     T_ASSERT(sim_get(s, id)->way->back > 100.0 && sim_get(s, id)->way->back < 300.0);
@@ -1186,10 +1218,11 @@ static void test_on_the_pavement(void)
             snprintf(add, sizeof add, "v s p @%s c172", FROM[i]);
             id = play_add(s, add);
             OK(id, "taxi @408L");
-            for (k = 0; k < 5 * 1500 && sbx_sim_get(s, id) != NULL; k++, play_step(s)) /* it goes when it has parked */
+            for (k = 0; k < 5 * 1500 && play_at(s, id)->st != SBX_ST_PARKED; k++, play_step(s))
                 if (play_at(s, id)->st == SBX_ST_HOLD_SHORT)
                     OK(id, "res");
-            T_ASSERT(sbx_sim_get(s, id) == NULL);
+            T_EQ_INT(play_at(s, id)->st, SBX_ST_PARKED);
+            OK(id, "del");
         }
     }
     sbx_sim_free(s);
@@ -1221,6 +1254,120 @@ static void test_shortened(void)
     sbx_sim_free(s);
 }
 
+/* ---- how fast each pilot taxies ---- */
+
+#define PILOTS 24
+
+/* How long it takes from the gate to 28L, s, and the fastest and slowest it was on the long straight, kt. */
+static double taxied(sbx_sim *s, uint32_t id, double *most)
+{
+    uint32_t from = s->st.ms;
+    *most = 0.0;
+    PLAY_WHILE(play_at(s, id)->st != SBX_ST_HOLD_SHORT, 1500) {
+        play_step(s);
+        *most = fmax(*most, play_at(s, id)->gs_kt);
+    }
+    return (s->st.ms - from) / 1000.0;
+}
+
+static void test_pace(void)
+{
+    sbx_sim *s = play_start(18), *t;
+    uint32_t id = play_add(s, "i l j @103 B738"), at, i, near = 0, pilot;
+    double usual = sim_get(s, id)->t->taxi_kt, sum = 0.0, none, most, took[PILOTS], x, was;
+    buf saved;
+    char err[200];
+    int went;
+    T_CASE("the pace of a pilot: 0.93 to 1.06 of the usual speed, most within 4 %, and a knot in half a minute at most");
+    for (i = 0; i < 4000; i++) {
+        ac one = *sim_get(s, id);
+        double pace;
+        one.pilot = (i + 1u) * 2654435761u | 1u;
+        pace = ground_pace(&one);
+        T_ASSERT(pace >= 0.93 && pace <= 1.06);
+        near += fabs(pace - 1.0) <= 0.04;
+        sum += pace;
+        if (i % 16u != 0)
+            continue;
+        at = s->st.ms;
+        for (; s->st.ms < at + 260000u; s->st.ms += 1000u) {
+            double v = ground_taxi_kt(s, &one), then, soon;
+            s->st.ms += 200u;
+            soon = ground_taxi_kt(s, &one);
+            s->st.ms += 29800u;
+            then = ground_taxi_kt(s, &one);
+            s->st.ms -= 30000u;
+            T_ASSERT(fabs(v - usual * pace) <= 0.5001 && fabs(then - v) <= 1.0 && fabs(soon - v) < 0.02);
+        }
+        s->st.ms = at;
+    }
+    T_ASSERT(near > 3200 && near < 3900);
+    NEAR(sum / 4000.0, 1.0, 0.005);
+
+    T_CASE("nobody is faster than told");
+    for (i = 0; i < 2000; i++) {
+        ac one = *sim_get(s, id);
+        one.pilot = (i + 1u) * 2654435761u | 1u;
+        one.taxi_kt = 5 + (int)(i % 36u);
+        x = ground_taxi_kt(s, &one);
+        T_ASSERT(x <= one.taxi_kt && x >= 0.93 * one.taxi_kt - 0.5);
+    }
+
+    T_CASE("the same way, each with a pace of their own");
+    sim_get(s, id)->pilot = 0; /* as in a session that was saved before there was this: as it was */
+    OK(id, "taxi b 28l cross 16");
+    none = taxied(s, id, &most);
+    NEAR(most, usual, 0.01);
+    sbx_sim_free(s);
+    for (sum = 0.0, x = 0.0, i = 0; i < PILOTS; i++) {
+        s = play_start(100u + i);
+        id = play_add(s, "i l j @103 B738");
+        OK(id, "taxi b 28l cross 16");
+        took[i] = taxied(s, id, &most);
+        T_ASSERT(most <= usual * 1.06 + 0.5 && most >= usual * 0.93 - 0.5);
+        T_ASSERT(took[i] > none * 0.92 && took[i] < none * 1.1);
+        sum += took[i];
+        x = fmax(x, fabs(took[i] - took[0]));
+        sbx_sim_free(s);
+    }
+    NEAR(sum / PILOTS / none, 1.0, 0.03);
+    T_ASSERT(x > 0.02 * none);
+
+    T_CASE("the same again after going back, and in a saved session");
+    s = play_start(7);
+    id = play_add(s, "i l j @103 B738");
+    OK(id, "taxi b 28l cross 16");
+    play_run(s, 200.0);
+    pilot = sim_get(s, id)->pilot;
+    T_ASSERT(pilot != 0);
+    buf_init(&saved, 4u << 20);
+    T_EQ_INT(sbx_sim_save(s, &saved), 0);
+    t = sbx_sim_new(&s->cfg);
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&saved), err, sizeof err), 0);
+    sbx_sim_set_paused(t, 0);
+    at = play_add(s, "i l j @104 B738");
+    T_ASSERT(sim_get(s, at)->pilot != 0 && sim_get(s, at)->pilot != pilot);
+    x = sim_get(s, at)->pilot;
+    play_run(s, 60.0);
+    was = sim_get(s, id)->s;
+    for (i = 0; i < 300; i++)
+        sbx_sim_step(t);
+    T_ASSERT(t->st.n == 1 && t->st.a[0].pilot == pilot && t->st.a[0].s == was);
+    sbx_sim_free(t);
+    buf_free(&saved);
+    went = sbx_sim_rewind(s, 60);
+    sbx_sim_set_paused(s, 0);
+    sbx_check_init(&play_check);
+    T_ASSERT(went >= 50 && went <= 70);
+    if (s->st.n == 1) { /* the other one again, at the same time: the same pilot */
+        at = play_add(s, "i l j @104 B738");
+        T_ASSERT(sim_get(s, at)->pilot == (uint32_t)x);
+    }
+    play_run(s, went);
+    T_ASSERT(sim_get(s, id)->pilot == pilot && sim_get(s, id)->s == was);
+    sbx_sim_free(s);
+}
+
 void suite_sbx_taxi(void)
 {
     test_on_the_pavement();
@@ -1240,4 +1387,5 @@ void suite_sbx_taxi(void)
     test_points();
     test_outline();
     test_many_points();
+    test_pace();
 }

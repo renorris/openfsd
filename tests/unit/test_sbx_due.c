@@ -414,7 +414,7 @@ static void test_ids(void)
     T_CASE("ids near the limit become small ones");
     a = play_add(s, "v s p @GA2 C152");
     b = play_add(s, "v s p @GA1 C172");
-    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "taxi g1 m f b b7 28l cross 16");
     OK(b, "in 60 remarks later");
     T_ASSERT(a == 1 && b == 2 && s->st.n == 2 && s->st.nl == 1);
     s->st.a[0].pub.id = 999999998u;

@@ -70,6 +70,8 @@ static uint64_t digest(void)
     id[8] = play_add(s, "i l j @101 A320");
     id[9] = play_add(s, "i l j @203 A320");
     id[10] = play_add(s, "v s p @GA1 C172");
+    for (k = 0; k < s->st.n; k++)
+        s->st.a[k].pilot = 0; /* all taxi as fast as is usual, as then */
     for (t = 0; t < 2400; t++) {
         for (i = 0; i < sizeof todo / sizeof todo[0]; i++)
             if (todo[i].at == t)
@@ -103,7 +105,7 @@ static void as_before(void)
 {
     uint64_t h = digest();
 #if defined(__APPLE__) && defined(__aarch64__) /* the last digits depend on the machine and its sin() */
-    T_ASSERT(h == UINT64_C(0x4f27fc8edf5488b5)); /* in the air as before there were any plans; since then two turn otherwise on the ground */
+    T_ASSERT(h == UINT64_C(0x6cbec5690e51da29)); /* in the air as before there were any plans; since then two turn and one stops otherwise on the ground */
 #else
     T_ASSERT(h == digest());
 #endif
@@ -467,13 +469,14 @@ static void lists(void)
     nlines = 0;
     all = fms_procedures(s, NULL, 0, NULL, keep_line, NULL);
     T_EQ_INT((long long)all, (long long)nlines);
-    T_EQ_INT((long long)all, 7 + 3 + 10);
+    T_EQ_INT((long long)all, 8 + 3 + 10);
     nlines = 0;
     fms_procedures(s, "xxdb", SBX_NP_SID, "28L", keep_line, NULL);
     for (i = 0; i < nlines; i++)
-        seen += strstr(lines[i], "LUMI1A") != NULL || strstr(lines[i], "NIDE1F") != NULL || strstr(lines[i], "VELB1V") != NULL;
-    T_EQ_INT((long long)nlines, 3);
-    T_EQ_INT(seen, 3);
+        seen += strstr(lines[i], "LUMI1A") != NULL || strstr(lines[i], "NIDE1F") != NULL || strstr(lines[i], "VELB1V") != NULL ||
+                strstr(lines[i], "TOPA2T") != NULL;
+    T_EQ_INT((long long)nlines, 4);
+    T_EQ_INT(seen, 4);
     T_EQ_INT((long long)fms_procedures(s, "QQQQ", 0, NULL, keep_line, NULL), 0);
     nlines = 0;
     T_EQ_INT(fms_chart(s, NULL, "ils28l", NULL, keep_line, NULL, &said), 0);

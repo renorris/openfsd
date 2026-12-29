@@ -404,6 +404,7 @@ static void fly(const char *name, const sbx_apt *a, const sbx_air *air, int tabl
     w.s = sbx_sim_new(&cfg);
     T_EQ_INT(sbx_sim_set_airport(w.s, a, err, sizeof err), 0);
     sbx_issues_init(&is);
+    T_EQ_INT(sbx_sim_command(w.s, 0, "autodel on", NULL, NULL), 0); /* who has parked makes room, and is counted by it */
     added = sbx_sim_add_scenario(w.s, air, &is);
     for (i = 0; i < air->n; i++)
         entries += air->e[i].is_ac;

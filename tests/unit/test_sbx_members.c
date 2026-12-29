@@ -410,7 +410,7 @@ static void try_value(run *r, int s, int v)
         return;
     props = word(&r->schema, s, "properties");
     required = word(&r->schema, s, "required");
-    {
+    if (props >= 0) {
         edit e = {ADD, 0, NULL, 0};
         char bare[200] = "";
         size_t k = 0;
@@ -429,7 +429,7 @@ static void try_value(run *r, int s, int v)
         char name[40];
         int p;
         snprintf(name, sizeof name, "%.*s", (int)f->t[i].raw.n, f->t[i].raw.p);
-        p = json_get(r->schema.t, props, name);
+        p = props >= 0 ? json_get(r->schema.t, props, name) : word(&r->schema, s, "additionalProperties"); /* any name */
         snprintf(r->path + was, sizeof r->path - was, "/%s", name);
         if (p < 0) {
             t_fail(__FILE__, __LINE__, "%s is not in the schema", r->path);

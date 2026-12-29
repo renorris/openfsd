@@ -1165,6 +1165,8 @@ static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt
     v2s_strcpy(r->approach, sizeof r->approach, ac->approach);
     r->app_cleared = (uint8_t)ac->app_cleared;
     r->missed = ac->missed != 0;
+    r->sid_top = (uint32_t)clamp(ac->sid_top + 0.5, 200000.0);
+    r->sid_top_by = (uint8_t)ac->sid_top_by;
 }
 
 static void put_point(v2_sbx_point *o, sbx_pt p)

@@ -163,7 +163,7 @@ static void test_ground(void)
     id = play_add(s, "v s p @GA1 C172");
 
     T_CASE("hold, res, cross");
-    OK(id, "taxi g1 m f b b7 28l hs f");
+    OK(id, "taxi g1 m f b b7 28l cross 16 hs f");
     T_ASSERT(strstr(play_at(s, id)->todo, "28L") != NULL);
     play_run(s, 40);
     T_ASSERT(play_at(s, id)->gs_kt > 5.0);
@@ -232,7 +232,7 @@ static void test_ground(void)
     T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_stopped), "28L")) && play_at(s, id)->gs_kt < 0.01);
     SAYS(id, "cto 999", TE(sweatbox_answer_cto_runway_heading));
     UNTIL(id, SBX_ST_TAKEOFF, 10);
-    while (play_at(s, id)->gs_kt < 50.0 && play_at(s, id)->st == SBX_ST_TAKEOFF)
+    PLAY_WHILE(play_at(s, id)->gs_kt < 50.0 && play_at(s, id)->st == SBX_ST_TAKEOFF, 60)
         play_step(s);
     NO(id, "ctoc", TE(sweatbox_refused_ctoc_too_fast));
     UNTIL(id, SBX_ST_DEPARTING, 30);
@@ -247,10 +247,10 @@ static void test_ground(void)
     sbx_check_init(&play_check);
     b = play_add(s, "v s p @GA2 C152");
     id = play_add(s, "v s p @GA1 C172");
-    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "taxi g1 m f b b7 28l cross 16");
     play_run(s, 45);
     OK(b, "hold");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_FOLLOW, 200);
     play_run(s, 20);
     T_ASSERT(play_at(s, id)->gs_kt < 0.01);
@@ -503,6 +503,7 @@ static void test_air(void)
     }
 
     T_CASE("helicopters");
+    OK(0, "autodel on");
     h = play_add(s, "v s h @GA3 R44");
     SAYS(h, "ctopp 400", TE(sweatbox_answer_ctopp_north));
     play_run(s, 90);
@@ -599,7 +600,7 @@ static uint32_t in_traffic(sbx_sim *s, const char *type)
     uint32_t id;
     snprintf(line, sizeof line, "v s p @GA1 %s", type);
     id = play_add(s, line);
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     OK(id, "ctomlt");
     OK(id, "tg");
     UNTIL(id, SBX_ST_UPWIND, 900);
@@ -666,7 +667,7 @@ static void test_pattern(void)
     NO(id, "tb", TE(sweatbox_refused_threshold));
     OK(id, "ps 1.5");
     OK(id, "ext");
-    while (rw_u(&rv, sim_get(s, id)->p) > -3.0 * NM_FT && play_at(s, id)->st == SBX_ST_DOWNWIND)
+    PLAY_WHILE(rw_u(&rv, sim_get(s, id)->p) > -3.0 * NM_FT && play_at(s, id)->st == SBX_ST_DOWNWIND, 600)
         play_step(s);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_DOWNWIND);
     OK(id, "tb");
@@ -682,7 +683,7 @@ static void test_pattern(void)
     UNTIL(id, SBX_ST_DOWNWIND, 60);
 
     T_CASE("360s and 270s");
-    play_run(s, 20);
+    play_run(s, 60); /* it has finished its turn and flies along the leg */
     last = play_at(s, id)->hdg;
     OK(id, "ml3");
     NO(id, "mr3", TE(sweatbox_refused_making_360));
@@ -799,7 +800,7 @@ static void test_pattern(void)
     UNTIL(id, SBX_ST_TAKEOFF, 5);
     NO(id, "go", TE(sweatbox_refused_not_stopped));
     UNTIL(id, SBX_ST_DOWNWIND, 900);
-    while (rw_u(&rv, sim_get(s, id)->p) > -0.2 * NM_FT)
+    PLAY_WHILE(rw_u(&rv, sim_get(s, id)->p) > -0.2 * NM_FT, 600)
         play_step(s);
     OK(id, "tbn");
     UNTIL(id, SBX_ST_BASE, 60);
@@ -842,7 +843,7 @@ static void test_right_away(void)
     uint32_t id = play_add(s, "v s p @GA1 C172"), other;
     unsigned i;
     T_CASE("the status right after a command");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     T_EQ_STR(play_at(s, id)->status, TE(sweatbox_status_taxiing));
     play_run(s, 30);
     OK(id, "hold");
@@ -859,7 +860,7 @@ static void test_right_away(void)
     }
     /* somebody stands behind it: no word of taxiing */
     other = play_add(s, "v s p @GA1 C172");
-    OK(other, "taxi g1 m f b b7 28l");
+    OK(other, "taxi g1 m f b b7 28l cross 16");
     UNTIL(other, SBX_ST_FOLLOW, 900);
     OK(other, "cto");
     behind = play_text(TE(sweatbox_status_waiting_behind), play_at(s, id)->callsign);
@@ -946,8 +947,8 @@ static uint32_t another(sbx_sim *s, const char *args)
 
 static void test_then_taxi(void)
 {
-    static const char *const path[] = {"taxi b2 b f m g1 @GA1", /* from where it is */
-                                       "taxi b f m g1 @GA1"};   /* from the taxiway it leaves the runway on */
+    static const char *const path[] = {"taxi b2 b f m g1 @GA1 CROSS 16", /* from where it is */
+                                       "taxi b f m g1 @GA1 CROSS 16"};   /* from the taxiway it leaves the runway on */
     sbx_sim *s = play_start(15), *t;
     uint32_t id;
     unsigned i;
@@ -1097,7 +1098,7 @@ static void test_landing(void)
     OK(id, "nostop");
     UNTIL(id, SBX_ST_LANDING, 400);
     OK(id, "taxi b4 b f m g1 @GA1");
-    while (play_at(s, id)->st == SBX_ST_LANDING || play_at(s, id)->st == SBX_ST_CLEARING)
+    PLAY_WHILE(play_at(s, id)->st == SBX_ST_LANDING || play_at(s, id)->st == SBX_ST_CLEARING, 300)
         play_step(s);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
     play_run(s, 20);
@@ -1327,7 +1328,7 @@ static void test_exit_is_made(void)
                 play_heard[0] = '\0';
                 if (play_cmd(q, to, line) == 0) {
                     taken++;
-                    while (play_at(q, to)->st == SBX_ST_FINAL || play_at(q, to)->st == SBX_ST_LANDING)
+                    PLAY_WHILE(play_at(q, to)->st == SBX_ST_FINAL || play_at(q, to)->st == SBX_ST_LANDING, 600)
                         play_step(q);
                     t_checks++;
                     if (play_was_heard(play_text(TE(sweatbox_report_exit_missed), a.s[e[k].surf].name)))
@@ -1401,6 +1402,15 @@ static double top_speed(sbx_sim *s, uint32_t id, int secs)
     return v;
 }
 
+static void test_top_altitude(void) /* what it does to aircraft: test_sbx_top.c */
+{
+    sbx_sim *s = play_start(18);
+    T_CASE("topalt");
+    SAYS(0, "topalt lumi 14000", play_text(TE(sweatbox_navcmd_top_set), "LUMI", 14000));
+    NO(0, "topalt 14000", play_text(TE(sweatbox_navcmd_top_name), "14000", "topalt lumi 14000"));
+    sbx_sim_free(s);
+}
+
 static void test_taxi_speed(void)
 {
     sbx_sim *s = play_start(18), *t;
@@ -1418,7 +1428,7 @@ static void test_taxi_speed(void)
     NO(id, "tspd 41", play_text(TE(sweatbox_refused_taxi_speed), SBX_TAXI_KT_MIN, SBX_TAXI_KT_MAX, "tspd"));
     NO(id, "tspd fast", TE(sweatbox_refused_taxi_speed));
     OK(id, "taxi b 28l");
-    NEAR(top_speed(s, id, 120), usual, 0.5); /* first it is pushed back */
+    NEAR(top_speed(s, id, 120), usual * ground_pace(sim_get(s, id)), 0.5); /* first it is pushed back; each pilot has a pace of their own */
     v = play_at(s, id)->gs_kt;
     SAYS(0, "taxispeed 10", play_text(TE(sweatbox_answer_taxi_speed), 10));
     sbx_sim_get_state(s, &st);
@@ -1426,7 +1436,8 @@ static void test_taxi_speed(void)
     play_run(s, 1);
     T_ASSERT(play_at(s, id)->gs_kt > v - 3.0); /* it brakes, but not hard */
     play_run(s, 15);
-    NEAR(top_speed(s, id, 5), 10.0, 0.1);
+    v = top_speed(s, id, 5);
+    T_ASSERT(v <= 10.0 && v >= 10.0 * fmin(1.0, ground_pace(sim_get(s, id))) - 0.3);
     SAYS(id, "tspd", play_text(TE(sweatbox_answer_own_taxi_speed), 10));
     OK(id, "tspd 30"); /* its own counts, whatever the session says */
     T_ASSERT(play_at(s, id)->want_kt == 30.0);
@@ -1459,7 +1470,8 @@ static void test_taxi_speed(void)
     T_ASSERT(play_at(s, b)->want_kt < 0.0);
     UNTIL(b, SBX_ST_CLEAR, 400);
     OK(b, "taxi b f m");
-    NEAR(top_speed(s, b, 40), 8.0, 0.1);
+    v = top_speed(s, b, 40);
+    T_ASSERT(v <= 8.0 && v >= 8.0 * fmin(1.0, ground_pace(sim_get(s, b))) - 0.3);
     sbx_sim_free(s);
 }
 
@@ -1693,6 +1705,7 @@ void suite_sbx_obey(void)
     test_exit_is_made();
     test_exit_and_taxi();
     test_taxi_speed();
+    test_top_altitude();
     test_lahso();
     test_right_away();
     test_far_point();

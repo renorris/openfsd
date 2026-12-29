@@ -484,7 +484,7 @@ void pattern_climb_out(sbx_sim *s, ac *c)
         pattern_geometry(s, c);
         go_leg(c, SBX_ST_UPWIND);
     } else {
-        c->hold_alt = c->dep_alt >= 0.0 ? c->dep_alt : initial_climb(s, c);
+        c->hold_alt = fms_departs_to(s, c);
         fly_heading(c, rv.course, 0);
         c->pub.st = SBX_ST_DEPARTING;
         c->leg = 0;

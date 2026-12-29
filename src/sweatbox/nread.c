@@ -856,10 +856,34 @@ done:
     buf_free(&x);
 }
 
+/* {"LUMI": 14000, ...} */
+static void read_tops(nj_doc *d, int tok, sbx_air *a)
+{
+    int i, none;
+    if (tok < 0)
+        return;
+    if (d->t[tok].kind != JSON_OBJECT) {
+        nj_members(d, tok, "top_altitudes", NULL, 0, &none, NULL); /* it says that */
+        return;
+    }
+    for (i = tok + 1; i < d->t[tok].end; i = d->t[i + 1].end) {
+        slice name = d->t[i].raw;
+        char sid[SBX_SID_STEM + 3], q[48];
+        double ft;
+        if (a->ntop == SBX_TOPS_MAX) {
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_scenario_tops_many), SBX_TOPS_MAX);
+            return;
+        }
+        text_snprintf(sid, sizeof sid, "%.*s", name.n < sizeof sid ? (int)name.n : 0, name.p);
+        if (nj_number(d, i + 1, sid, SBX_TOP_MIN, SBX_TOP_MAX, 0, &ft) == 0 && sbx_air_set_top(a, sid, (int)ft) != 0)
+            nj_say(d, SBX_ERROR, i, TL(d->lang, sweatbox_file_scenario_top_name), sbxt_quote(name, q, sizeof q));
+    }
+}
+
 int nf_read_scenario(nj_doc *d, sbx_air *a)
 {
-    enum { FORMAT, VERSION, TITLE, AIRPORT, BRIEFING, AIRCRAFT, COUNT_ };
-    static const char *const names[] = {"format", "version", "title", "airport", "briefing", "aircraft"};
+    enum { FORMAT, VERSION, TITLE, AIRPORT, BRIEFING, TOPS, AIRCRAFT, COUNT_ };
+    static const char *const names[] = {"format", "version", "title", "airport", "briefing", "top_altitudes", "aircraft"};
     int at[COUNT_], i, full = 0;
     buf x;
     sbx_air_init(a);
@@ -868,6 +892,7 @@ int nf_read_scenario(nj_doc *d, sbx_air *a)
     nj_members(d, 0, NULL, names, COUNT_, at, &x); /* it is an object: nj_open looked */
     nj_text(d, at[TITLE], "title", a->title, sizeof a->title);
     a->briefing = nj_lines(d, at[BRIEFING], "briefing");
+    read_tops(d, at[TOPS], a);
     a->extra = nj_extra(&x);
     buf_free(&x);
     if (at[AIRPORT] >= 0 && d->t[at[AIRPORT]].kind == JSON_OBJECT) {

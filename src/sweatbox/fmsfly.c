@@ -12,6 +12,9 @@
 #include "text/sweatbox.h"
 
 #define TURN_BANK 0.84     /* paths are laid out for that part of the usual bank: the rest is for keeping on them */
+#define HOLD_BANK 25.0     /* in holds: the FAA's AIM, 5-3-8, with a flight director... */
+#define HOLD_DPS 3.0       /* ...or so many degrees a second, when that needs less bank */
+#define HOLD_PART 0.91     /* their turns are laid out for that part of it: the rest is to keep on them */
 #define LOST_FT 2500.0     /* so far beside its path it works out another one */
 #define FIRST_TURN_FT 400.0 /* above the field, after a take-off */
 #define NO_SID_FT 1000.0   /* and without a departure that says so; jets half as much again */
@@ -34,6 +37,7 @@ fcond fms_cond(const ac *c, double kt)
     by_rate = v / (3.0 * RAD); /* standard rate */
     k.roll = v * atan(v * v / fmax(k.r, by_rate) / G_FT) / RAD / roll_rate(c) * 0.5;
     k.r = fmax(k.r, by_rate);
+    k.hold_r = fmax(v * v / (G_FT * tan(HOLD_BANK * RAD)), v / (HOLD_DPS * RAD)) / HOLD_PART;
     k.alt_ft = c->pub.alt_ft;
     return k;
 }
@@ -69,6 +73,8 @@ static double steer(ac *c, double *off)
     const fseg *g = &f->way.v[f->seg];
     double right, crs, v = fmax(ac_fps(c), 40.0), e, psi, most = bank_limit(c, 5.0), curve, ahead, a, side;
     const double k1 = 0.27, k2 = 0.085;
+    if (fleg_is_hold(&c->plan->v[f->leg]) && f->hold_n > 0)
+        most = fmin(atan(HOLD_DPS * RAD * v / G_FT) / RAD, HOLD_BANK);
     fseg_where(g, c->pub.pos, f->s, &right, &crs);
     if (f->off_now != f->offset_ft) /* 25 degrees across to the parallel line */
         f->off_now += clampd(f->offset_ft - f->off_now, -v * 0.42 * DT, v * 0.42 * DT);
@@ -181,6 +187,17 @@ static int leave_plan(sbx_sim *s, ac *c, size_t done)
     return 0;
 }
 
+/* ...for a hold: it may get slower on its way round, and then the minutes are those of that speed; or faster, and then its turns
+ * are wide enough for the end of them. */
+static fcond hold_cond(sbx_sim *s, const ac *c)
+{
+    double kt = c->pub.gs_kt, soon = fmin(fms_knots(s, c), fms_holding_kt(c, &c->plan->v[c->fms.leg], c->pub.alt_ft));
+    fcond k = fms_cond(c, soon > kt + 5.0 ? soon : kt);
+    if (soon < kt - 5.0)
+        k.kt = fmax(soon, c->t->min_kt);
+    return k;
+}
+
 /* The path of the leg from here. Where it turns far and gets faster on the way, the last of the turn is wider than the
  * first: then for that speed. */
 static void lay_out(sbx_sim *s, ac *c)
@@ -188,8 +205,8 @@ static void lay_out(sbx_sim *s, ac *c)
     fmsstate *f = &c->fms;
     gpose at = fms_pose(c); /* or, beside its route, where it would be on it */
     double kt = c->pub.gs_kt, soon, turns = 0.0;
-    fcond k = fms_cond(c, kt);
-    int i, level = fabs(c->pub.bank) <= 8.0;
+    int i, level = fabs(c->pub.bank) <= 8.0, hold = fleg_is_hold(&c->plan->v[f->leg]);
+    fcond k = hold ? hold_cond(s, c) : fms_cond(c, kt);
     if (f->off_now < 0.0 || f->off_now > 0.0)
         at.p = sbx_offset(at.p, sbx_norm360(at.h - 90.0), f->off_now / NM_FT);
     if (!level)
@@ -198,7 +215,7 @@ static void lay_out(sbx_sim *s, ac *c)
     for (i = 0; i < f->way.n; i++)
         if (f->way.v[i].r > 0.0)
             turns += f->way.v[i].len / f->way.v[i].r / RAD;
-    if (turns > 110.0 && c->plan->v[f->leg].d.term != SBX_PT_RF && c->plan->v[f->leg].d.term != SBX_PT_AF) {
+    if (turns > 110.0 && !hold && c->plan->v[f->leg].d.term != SBX_PT_RF && c->plan->v[f->leg].d.term != SBX_PT_AF) {
         ac high = *c; /* after a take-off it waits with that until it is higher */
         high.pub.alt_ft = fmax(high.pub.alt_ft, sim_field(s) + 1300.0);
         soon = fms_knots(s, &high);
@@ -276,7 +293,7 @@ static int hold_over(sbx_sim *s, ac *c)
     fmsstate *f = &c->fms;
     const fleg *l = &c->plan->v[f->leg];
     gpose at = fms_pose(c);
-    fcond k = fms_cond(c, c->pub.gs_kt);
+    fcond k = hold_cond(s, c);
     int first = f->hold_n == 0;
     if (!first) {
         if (l->d.term == SBX_PT_HF || f->hold_out)
@@ -797,7 +814,7 @@ int fms_airborne(sbx_sim *s, ac *c)
         if (p != NULL)
             fms_take(s, c, p, 0, FHOW_PLAN, 0.0, 0);
     }
-    c->hold_alt = c->dep_alt >= 0.0 ? c->dep_alt : initial_climb(s, c);
+    c->hold_alt = fms_departs_to(s, c);
     fly_heading(c, rv.course, 0);
     c->pub.st = SBX_ST_DEPARTING;
     c->leg = 0;
@@ -853,6 +870,7 @@ int fms_around(sbx_sim *s, ac *c)
     f->rate = 0.0;
     c->hold_alt = top;
     f->level = top;
+    f->top = 0.0;
     if (c->nav != NAV_FMS && c->nav != NAV_HEADING)
         pattern_leave(c);
     c->want = c->pub.hdg;
@@ -918,6 +936,7 @@ int fms_put(sbx_sim *s, ac *c, const char *fix, double alt, fms_answer *a)
     c->fms.leg = 0;
     ac_place(s, c, at.p, alt, at.h, c->pub.gs_kt);
     c->hold_alt = alt;
+    c->fms.top = 0.0;
     c->pub.on_ground = 0;
     c->pub.st = SBX_ST_FLYING;
     if (i + 1u < p->n && !p->v[i].gap) {

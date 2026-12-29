@@ -57,6 +57,7 @@ static int waits(sbx_sim *s, const ac *c)
     case SBX_ST_POSITION: return c->way == NULL && !c->pub.cleared_takeoff ? SBX_WAITS_YOU : SBX_WAITS_NO;
     case SBX_ST_STOPPED: return c->waiting_go ? SBX_WAITS_YOU : SBX_WAITS_NO;
     case SBX_ST_CLEAR: return c->stop ? SBX_WAITS_HELD : SBX_WAITS_YOU;
+    case SBX_ST_FINAL: return obey_wants_landing(s, c) ? SBX_WAITS_YOU : SBX_WAITS_NO; /* it lands without, too */
     case SBX_ST_DEPARTING:
     case SBX_ST_FLYING: return plan_over(c) ? SBX_WAITS_YOU : SBX_WAITS_NO;
     default: return SBX_WAITS_NO;

@@ -2149,11 +2149,95 @@ static int via(call *k, int up)
         return NO(k, sweatbox_navcmd_no_sid);
     if (a.note[0] != '\0')
         tell(k, "%s", a.note);
-    c->dep_alt = alt >= 0.0 ? alt : c->pub.cruise_ft > 0 ? (double)c->pub.cruise_ft : -1.0;
+    c->dep_alt = alt;
+    c->fms.filed = FFILED_NO; /* no higher than the top altitude of the departure */
     return 0;
 }
 
 static int do_cvia(call *k) { return via(k, 1); }
+
+/* How high aircraft on that departure climb by themselves, and why. */
+static void say_top(call *k, const char *sid)
+{
+    const char *apt = k->s->apt.icao;
+    int ft = fms_top_set(k->s, apt, sid), low, high;
+    if (ft >= 0)
+        tell(k, TL(lang(k), sweatbox_navcmd_top_set), sid, ft);
+    else if (!sim_nav_shut(k->s) && fms_sid_paths(k->s, apt, sid, &low, &high)) {
+        if (low == high)
+            tell(k, TL(lang(k), sweatbox_navcmd_top_path), sid, low);
+        else
+            tell(k, TL(lang(k), sweatbox_navcmd_top_paths), sid, low, high);
+    } else
+        tell(k, TL(lang(k), sweatbox_navcmd_top_airport), sid, rounded(first_climb(k->s, 1)), rounded(first_climb(k->s, 0)));
+}
+
+/* Is there a departure of that name, in any version? */
+static int leaves_by(call *k, const char *sid)
+{
+    const sbx_nav_route *r;
+    char its[SBX_SID_STEM + 1];
+    size_t n = sbx_nav_routes_from(k->s->nav, k->s->apt.icao, SBX_NP_SID, sid, &r), i;
+    for (i = 0; i < n && strncmp(r[i].id, sid, strlen(sid)) == 0 && !nav_spend(k->s, 1); i++) {
+        sbx_sid_stem(r[i].id, its);
+        if (strcmp(its, sid) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static int do_topalt(call *k)
+{
+    const char *apt = k->s->apt.icao;
+    char sid[SBX_SID_STEM + 1], one[WORD_CAP];
+    double alt = -1.0;
+    size_t i, some = 0;
+    words w;
+    split(&w, k->args);
+    skip(&w, "the sid departure");
+    if (w.i >= w.n) {
+        for (i = 0; i < k->s->st.ntop; i++)
+            if (strcmp(k->s->st.top[i].apt, apt) == 0) {
+                say_top(k, k->s->st.top[i].sid);
+                some++;
+            }
+        return some > 0 ? 0 : (tell(k, TL(lang(k), sweatbox_navcmd_top_none), k->cmd->example), 0);
+    }
+    copy_str(one, sizeof one, name(&w));
+    one[strcspn(one, ".")] = '\0'; /* its transition does not matter */
+    sbx_sid_stem(one, sid);
+    if (sid[0] == '\0') {
+        tell(k, TL(lang(k), sweatbox_navcmd_top_name), w.v[w.i], k->cmd->example);
+        return -1;
+    }
+    if (k->s->nav != NULL && fms_top_set(k->s, apt, sid) < 0 && !leaves_by(k, sid)) {
+        tell(k, TL(lang(k), sweatbox_navcmd_top_no_sid), apt, one);
+        return -1;
+    }
+    w.i++;
+    skip(&w, "top altitude departure sid at to is");
+    if (w.i >= w.n) {
+        say_top(k, sid);
+        return 0;
+    }
+    if (!take(&w, "off none normal")) {
+        if (!altitude(k, &w, &alt))
+            return NO(k, sweatbox_refused_altitude);
+        if (alt < sim_field(k->s) || alt < SBX_TOP_MIN) {
+            tell(k, TL(lang(k), sweatbox_refused_below_field), alt, sim_field(k->s));
+            return -1;
+        }
+    }
+    if (no_more(k, &w) != 0)
+        return -1;
+    if (fms_set_top(k->s, apt, sid, alt < 0.0 ? -1 : rounded(alt)) != 0) {
+        tell(k, TL(lang(k), sweatbox_navcmd_top_many), SBX_TOPS_MAX);
+        return -1;
+    }
+    say_top(k, sid);
+    return 0;
+}
+
 static int do_dvia(call *k) { return via(k, 0); }
 
 /* So fast it would have to climb or descend: a rate, and whether it can. */
@@ -3409,7 +3493,7 @@ static const struct {
     {"int", do_int, AIR},
     {"radial", do_radial, AIR}, {"offset", do_offset, AIR | PLAN}, {"arc", do_arc, AIR}, {"depart", do_depart, AIR}, {"skipfix", do_skipfix, PLAN},
     {"sid", do_sid, DATA}, {"star", do_star, DATA}, {"rwy", do_rwy, 0}, {"procs", do_procs, DATA}, {"chart", do_chart, DATA},
-    {"cvia", do_cvia, PLAN}, {"dvia", do_dvia, PLAN}, {"cfix", do_cfix, AIR | PLAN}, {"xalt", do_xalt, PLAN}, {"xspd", do_xspd, 0},
+    {"cvia", do_cvia, PLAN}, {"dvia", do_dvia, PLAN}, {"topalt", do_topalt, 0}, {"cfix", do_cfix, AIR | PLAN}, {"xalt", do_xalt, PLAN}, {"xspd", do_xspd, 0},
     {"hfix", do_hfix, AIR}, {"hhere", do_hhere, AIR}, {"xhold", do_xhold, AIR}, {"efc", do_efc, AIR},
     {"fix", do_fix, 0}, {"where", do_where, 0}, {"at", do_at, 0}, {"atx", do_atx, 0}, {"report", do_report, 0},
     {"expect", do_expect, 0}, {"ptac", do_ptac, AIR | DATA}, {"loc", do_loc, AIR}, {"visual", do_visual, AIR},

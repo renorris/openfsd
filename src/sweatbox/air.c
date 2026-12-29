@@ -250,6 +250,41 @@ int sbx_air_move(sbx_air *a, size_t from, size_t to)
     return 0;
 }
 
+void sbx_sid_stem(const char *id, char out[SBX_SID_STEM + 1])
+{
+    size_t i, n = strlen(id);
+    out[0] = '\0';
+    if (n < 2u || n > SBX_SID_STEM + 2u)
+        return;
+    for (i = 0; i < n; i++) {
+        char c = sbxt_up(id[i]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9' && i > 0)))
+            return;
+    }
+    n = strcspn(id, "0123456789");
+    if (n > SBX_SID_STEM)
+        return;
+    for (i = 0; i < n; i++)
+        out[i] = sbxt_up(id[i]);
+    out[n] = '\0';
+}
+
+int sbx_air_set_top(sbx_air *a, const char *sid, int ft)
+{
+    char stem[SBX_SID_STEM + 1];
+    size_t i;
+    sbx_sid_stem(sid, stem);
+    for (i = 0; i < a->ntop && strcmp(a->top[i].sid, stem) != 0; i++)
+        ;
+    if (stem[0] == '\0' || i == SBX_TOPS_MAX)
+        return -1;
+    if (i == a->ntop)
+        a->ntop++;
+    memcpy(a->top[i].sid, stem, sizeof stem);
+    a->top[i].ft = ft;
+    return 0;
+}
+
 size_t sbx_air_count(const sbx_air *a)
 {
     size_t i, n = 0;
@@ -264,6 +299,8 @@ int sbx_air_copy(sbx_air *dst, const sbx_air *src)
     sbx_air_init(dst);
     memcpy(dst->title, src->title, sizeof dst->title);
     memcpy(dst->airport, src->airport, sizeof dst->airport);
+    memcpy(dst->top, src->top, sizeof dst->top);
+    dst->ntop = src->ntop;
     if ((src->briefing != NULL && (dst->briefing = sbxt_dup(src->briefing, strlen(src->briefing))) == NULL) ||
         (src->extra != NULL && (dst->extra = sbxt_dup(src->extra, strlen(src->extra))) == NULL))
         goto fail;
@@ -294,6 +331,11 @@ fail:
 int sbx_air_equal(const sbx_air *a, const sbx_air *b)
 {
     size_t i;
+    if (a->ntop != b->ntop)
+        return 0;
+    for (i = 0; i < a->ntop; i++)
+        if (strcmp(a->top[i].sid, b->top[i].sid) != 0 || a->top[i].ft != b->top[i].ft)
+            return 0;
     if (a->n != b->n || strcmp(a->title, b->title) != 0 || strcmp(a->airport, b->airport) != 0 ||
         !sbxt_same(a->briefing, b->briefing) || !sbxt_same(a->extra, b->extra) ||
         (a->own_airport == NULL) != (b->own_airport == NULL) ||
@@ -813,6 +855,8 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
     }
     if (a->own_airport != NULL)
         sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TL(lang, sweatbox_air_write_left_airport));
+    if (a->ntop > 0)
+        sbx_issue_add(lost, SBX_INFO, 0, -1, -1, TL(lang, sweatbox_air_write_left_tops));
     if (out->len - start > SBX_FILE_MAX) {
         sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, TL(lang, sweatbox_air_write_too_large), SBX_FILE_MAX / 1024u);
         out->err = 1;

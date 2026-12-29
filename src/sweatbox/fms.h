@@ -322,6 +322,7 @@ int fapp_load(sbx_sim *s, ac *c, const char *name, const char *from, int cleared
 typedef struct {             /* who flies it */
     double kt;
     double r;                /* feet: of its usual turn at that speed */
+    double hold_r;           /* ...of its turns in a hold */
     double roll;             /* feet it flies before a turn really begins */
     double alt_ft;
 } fcond;
@@ -370,6 +371,21 @@ int fms_airborne(sbx_sim *s, ac *c);                       /* after the take-off
 int fms_around(sbx_sim *s, ac *c);                         /* going around: 1: along the published missed approach */
 void fms_landed(ac *c);                                    /* on the ground: the plan is done with, unless it takes off again */
 int fms_climbing(const fleg *l);                           /* of a departure or a missed approach */
+
+/* ---- fmstop.c --------------------------------------------------------------------------------- */
+
+enum { FTOP_NONE = 0,                                      /* it has no departure */
+       FTOP_TOLD,                                          /* the altitude it was told itself */
+       FTOP_SET,                                           /* `topalt`: the one set for that departure */
+       FTOP_PATH,                                          /* its path ends at, or at or below, that altitude */
+       FTOP_AIRPORT };                                     /* the airport's initial climb */
+int fms_top_set(const sbx_sim *s, const char *apt, const char *sid); /* feet, -1: none is set */
+int fms_set_top(sbx_sim *s, const char *apt, const char *sid, int ft); /* ft < 0: none. -1: there are too many */
+int fms_sid_paths(sbx_sim *s, const char *apt, const char *sid, int *low, int *high); /* where its paths end; 0: at no altitude */
+double fms_sid_top(const sbx_sim *s, const ac *c, int *by); /* of the departure in its plan, whatever it was told itself */
+double fms_departs_to(const sbx_sim *s, ac *c);            /* it takes off: so high it climbs */
+void fms_follow_top(sbx_sim *s, ac *c);                    /* another departure, or another altitude for it */
+double fms_climbs_to(const sbx_sim *s, const ac *c, int *by); /* on its departure or before it; < 0: neither */
 
 /* ---- fmsview.c -------------------------------------------------------------------------------- */
 

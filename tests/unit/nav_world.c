@@ -395,6 +395,21 @@ static int fill_sids(sbx_navb *b)
     alt(&l, SBX_ALT_ABOVE, 12000);
     bad |= route(b, SBX_NP_SID, "LUMI1A", SBX_NR_ENROUTE, "TEVKA", "", '\0', &l);
 
+    /* its path ends at 7000 or below, and at 14000 with the one transition; with the other one nothing is said */
+    course(&l, SBX_PT_CA, NULL, 278);
+    alt(&l, SBX_ALT_ABOVE, 750);
+    leg(&l, SBX_PT_DF, "DB402");
+    leg(&l, SBX_PT_TF, "DB403");
+    alt(&l, SBX_ALT_BELOW, 7000);
+    bad |= route(b, SBX_NP_SID, "TOPA2T", SBX_NR_RUNWAY, "28B", "", '\0', &l);
+    leg(&l, SBX_PT_IF, "DB403");
+    leg(&l, SBX_PT_TF, "LUMIX");
+    alt(&l, SBX_ALT_AT, 14000);
+    bad |= route(b, SBX_NP_SID, "TOPA2T", SBX_NR_ENROUTE, "LUMIX", "", '\0', &l);
+    leg(&l, SBX_PT_IF, "DB403");
+    leg(&l, SBX_PT_TF, "TEVKA");
+    bad |= route(b, SBX_NP_SID, "TOPA2T", SBX_NR_ENROUTE, "TEVKA", "", '\0', &l);
+
     /* to radial 060 of XDB from the south of it, and out along it */
     for (i = 0; i < 2; i++) {
         course(&l, i ? SBX_PT_CA : SBX_PT_VA, NULL, 98);

@@ -747,10 +747,10 @@ static int comes_to(const net *g, way *w, int head, double clear)
     return d > BESIDE_FT && group_dist(g, head, way_xy(w, fmin(w->back + 15.0, w->len), &wi), clear, w->work) < d - 5.0;
 }
 
-/* It holds at s before a runway that it reaches at `at`, and near there before the one it departs from: the two meet.
+/* It holds at s before a runway, and near there before the one it departs from: the two meet.
  * When it would stand on the first to wait for the second, it waits for both at s. Then 1:
  * whoever may line up on the second may cross the first (own), unless somebody asked for that hold. */
-static int both_runways(const net *g, way *w, int head, double s, double at, const sbx_type *t, double clear, int own)
+static int both_runways(const net *g, way *w, int head, double s, const sbx_type *t, double clear, int own)
 {
     const double SAME_LINE = 100.0;
     wayhold d;
@@ -764,16 +764,13 @@ static int both_runways(const net *g, way *w, int head, double s, double at, con
     d = w->hold[i];
     if (d.s < s - SAME_LINE)
         return 0;
-    if (d.s > s + 2.0 * HOLD_RUNWAY_FT + t->length_ft) {
-        if (d.s <= at || off_it(g, w, head, at, clear) < d.s)
-            return 0; /* it does not taxi along the first one all the way up to there */
-    } else {
-        for (k = -1; k <= 1 && d.s > s + SAME_LINE; k++) /* its tail, its middle, its nose */
-            if (group_dist(g, head, nose_at(w, d.s, k * t->length_ft / 2.0, &wi), clear, w->work) < clear)
-                break;
-        if (k == 2)
-            return 0; /* there is room for it between them */
-    }
+    if (d.s > s + 2.0 * HOLD_RUNWAY_FT + t->length_ft)
+        return 0; /* also when it taxies along the first one up to there: then it waits on that */
+    for (k = -1; k <= 1 && d.s > s + SAME_LINE; k++) /* its tail, its middle, its nose */
+        if (group_dist(g, head, nose_at(w, d.s, k * t->length_ft / 2.0, &wi), clear, w->work) < clear)
+            break;
+    if (k == 2)
+        return 0; /* there is room for it between them */
     if (d.s > s) {
         memmove(&w->hold[i], &w->hold[i + 1u], (w->nhold - i - 1u) * sizeof w->hold[0]);
         w->nhold--;
@@ -782,15 +779,120 @@ static int both_runways(const net *g, way *w, int head, double s, double at, con
     return 1;
 }
 
-static void place_holds(const net *g, way *w, rwords *k, const sbx_type *t, text_lang lang)
+#define LATE_FT 7.0      /* ft/s2: so hard it brakes at the most for a turn or a line that it is told late */
+#define LATE_SIDE_FT 6.5 /* and so firmly it turns */
+
+/* ---- the runways on the way ---- */
+
+/* So many feet that place is beside the runway, or beyond its end; 0: on it. */
+static double from_runway(const rwview *v, xy p)
 {
-    unsigned i, n = 0;
+    double u = rw_u(v, p), du = u < 0.0 ? -u : fmax(u - v->len, 0.0), dw = fmax(fabs(rw_w(v, p)) - v->half, 0.0);
+    return sqrt(du * du + dw * dw);
+}
+
+/* From s0 on: where its nose comes onto that runway, or -1. */
+static double comes_onto(way *w, const rwview *v, double s0, double half)
+{
+    size_t wi = 0;
+    double s = s0;
+    while (!spent(w->work, 3u)) {
+        waypt q;
+        double gap;
+        way_at(w, s, &wi, &q);
+        if (from_runway(v, xy_go(q.p, q.h, half)) <= 0.0)
+            return s;
+        if (s >= w->len)
+            break;
+        gap = from_runway(v, q.p) - half; /* it cannot be there any sooner than after so many feet */
+        s = fmin(w->len, s + fmax(gap, 4.0));
+    }
+    return -1.0;
+}
+
+/* From s0 on: where all of it is well clear of that runway. */
+static double leaves_runway(way *w, const rwview *v, double s0, double half)
+{
+    double clear = fmax(20.0, 0.6 * HOLD_RUNWAY_FT - v->half);
+    size_t wi = 0;
+    for (; s0 < w->len && !spent(w->work, 3u); s0 += 8.0) {
+        waypt q;
+        way_at(w, s0, &wi, &q);
+        if (from_runway(v, q.p) >= clear && from_runway(v, xy_go(q.p, q.h, half)) >= clear && from_runway(v, xy_go(q.p, q.h, -half)) >= clear)
+            break;
+    }
+    return s0;
+}
+
+/* So far along the way it stops before a runway that it comes onto at `at`. Told too late to stop at the line, it
+ * stops behind it, but still before the runway. */
+static double runway_line(const net *g, way *w, int rw, double from, double at, const sbx_type *t)
+{
+    double s = fmax(hold_place(g, w, rw, at, t), fmin(from, at));
+    if (w->req.rw_surf < 0)
+        s = fmax(s, fmin(stop_ft(w->req.v, LATE_FT) + 2.0, at - 5.0));
+    return s;
+}
+
+/* It holds short of every runway that it comes onto, each time it does, whatever it was told to taxi along: nobody has let it on yet.
+ * Not of the one that it is on at the start, until it has left that, nor of those that cross the one it still rolls out on: that it
+ * leaves at `off`. The last time onto its departure runway is H_DEPARTURE. -1: more often than it can hold. */
+static int runway_holds(const net *g, way *w, const rwords *k, const sbx_type *t, double off)
+{
+    double half = t->length_ft / 2.0, upto = w->len + 1.0;
+    size_t wi = 0;
+    xy begin;
+    int round;
+    size_t r;
+    unsigned i;
+    for (round = 0; round < 2; round++) /* first the departure runway: what comes after that does not count */
+        for (r = 0; r < g->nrw; r++) {
+            int rw = g->rw[r].surf, dep = rw == w->dep_surf, asked = 0;
+            double from = w->req.rw_surf >= 0 && rw != w->req.rw_surf ? off : 0.0, at;
+            rwview v;
+            if (dep != (round == 0) || (w->req.kind == W_EXIT && rw == w->req.rw_surf) || rw_view(g, rw, dep ? w->dep_end : 0, &v) != 0)
+                continue;
+            for (i = 0; i < k->nhs; i++)
+                asked |= k->hs[i].surf == rw;
+            begin = way_xy(w, from, &wi);
+            if ((from <= 0.0 && w->req.surf == rw) || from_runway(&v, begin) <= 0.0)
+                from = leaves_runway(w, &v, from, half);
+            at = comes_onto(w, &v, from, half);
+            while (at >= 0.0 && at < upto) {
+                double left = leaves_runway(w, &v, at, half), again = left < w->len ? comes_onto(w, &v, left, half) : -1.0, s;
+                const char *name = dep ? rw_name(g, rw, w->dep_end) : rw_name(g, rw, 0);
+                if (w->nhold >= SBX_MAX_HOLDS)
+                    return -1;
+                s = runway_line(g, w, rw, from, at, t);
+                if (dep && again < 0.0) {
+                    add_hold(w, s, at, rw, H_DEPARTURE, name);
+                    upto = at;
+                } else if (dep || !both_runways(g, w, rw, s, t, 0.6 * HOLD_RUNWAY_FT, !asked) || asked)
+                    add_hold(w, s, at, rw, H_ASKED, name);
+                from = left;
+                at = again;
+            }
+        }
+    return 0;
+}
+
+/* Those that it was told to hold short of, besides the runways that it comes onto (runway_holds). */
+static void place_holds(const net *g, way *w, const rwords *k, const sbx_type *t, text_lang lang)
+{
+    unsigned i, j;
     double half = t->length_ft / 2.0;
     char missed[SBX_MAX_HOLDS * (SBX_NAME_MAX + 2) + 1] = "";
     for (i = 0; i < k->nhs; i++) {
         const rstep *h = &k->hs[i];
         double at, s0 = 0.0;
-        int found = 0, own = i >= k->asked, kept = !own;
+        int found = 0;
+        for (j = 0; h->kind == SBX_RUNWAY && j < w->nhold; j++)
+            if (w->hold[j].surf == h->surf) {
+                found = 1;
+                w->hold[j].flags |= H_ASKED;
+                if (w->dep_surf != h->surf) /* "hs 34": not of 16 */
+                    copy_str(w->hold[j].name, sizeof w->hold[j].name, h->name);
+            }
         if (h->kind == SBX_HOLD) {
             double q, d = 150.0, dq = fmax(4.0, w->len / 20000.0);
             size_t wi = 0;
@@ -809,38 +911,43 @@ static void place_holds(const net *g, way *w, rwords *k, const sbx_type *t, text
             }
         } else if (w->dep_surf == h->surf) {
             found = 1; /* it holds there anyway */
-        } else {
+        } else if (!found) {
             double clear = h->kind == SBX_RUNWAY ? HOLD_RUNWAY_FT * 0.6 : hold_taxiway_ft(t) * 0.6;
-            int rounds = 0;
             /* On it now: hold where the way comes back to it. Not when it only stands near a taxiway and goes there: it holds at once. */
             if (group_dist(g, h->surf, w->p[0].p, clear, w->work) < clear && (h->kind == SBX_RUNWAY || !comes_to(g, w, h->surf, clear)))
                 s0 = off_it(g, w, h->surf, 0.0, clear);
-            while (rounds++ < 4) {
-                double s;
-                at = contact(g, w, h->surf, s0);
-                if (at < 0.0 && !found)
-                    at = contact_near(g, w, h->surf);
-                if (at < 0.0 || w->nhold >= SBX_MAX_HOLDS)
-                    break;
-                s = fmax(hold_place(g, w, h->surf, at, t), fmin(s0, at));
-                if (!(h->kind == SBX_RUNWAY && both_runways(g, w, h->surf, s, at, t, clear, own)) || !own) {
-                    add_hold(w, s, at, h->surf, H_ASKED, h->name);
-                    kept = 1;
-                }
+            at = contact(g, w, h->surf, s0);
+            if (at < 0.0)
+                at = contact_near(g, w, h->surf);
+            if (at >= 0.0 && w->nhold < SBX_MAX_HOLDS) {
+                add_hold(w, fmax(hold_place(g, w, h->surf, at, t), fmin(s0, at)), at, h->surf, H_ASKED, h->name);
                 found = 1;
-                if (h->kind != SBX_RUNWAY)
-                    break;
-                s0 = off_it(g, w, h->surf, at + 2.0 * HOLD_RUNWAY_FT, clear); /* a runway may be crossed again */
             }
         }
         if (!found)
             add_name(missed, sizeof missed, ", ", h->name);
-        if (kept || !found)
-            k->hs[n++] = *h;
     }
-    k->nhs = n;
     if (missed[0] != '\0') {
         text_snprintf(w->note, sizeof w->note, TL(lang, sweatbox_route_holds_not_crossed), missed);
+        sbxt_mend(w->note, sizeof w->note);
+    }
+}
+
+/* The runways that the instruction itself lets it cross ("taxi m f b, cross 16"): once for each time that is said, in the order of the way. */
+static void let_cross(const net *g, way *w, const rwords *k, text_lang lang)
+{
+    unsigned i, h;
+    char missed[SBX_MAX_HOLDS * (SBX_NAME_MAX + 2) + 1] = "";
+    for (i = 0; i < k->ncross; i++) {
+        for (h = 0; h < w->nhold && (w->hold[h].surf != k->cross[i] || (w->hold[h].flags & (H_DEPARTURE | H_LET))); h++)
+            ;
+        if (h < w->nhold)
+            w->hold[h].flags |= H_LET;
+        else
+            add_name(missed, sizeof missed, ", ", rw_name(g, k->cross[i], 0));
+    }
+    if (missed[0] != '\0' && w->note[0] == '\0') {
+        text_snprintf(w->note, sizeof w->note, TL(lang, sweatbox_route_not_crossed), missed);
         sbxt_mend(w->note, sizeof w->note);
     }
 }
@@ -864,16 +971,13 @@ void way_drop(way *w)
     }
 }
 
-#define LATE_FT 7.0      /* ft/s2: so hard it brakes at the most for a turn that it is told late */
-#define LATE_SIDE_FT 6.5 /* and so firmly it turns */
-
 size_t way_bytes(const way *w)
 {
     return sizeof *w + w->n * sizeof *w->p;
 }
 
 /* Can it still slow down for every turn of that way? It has the speed it was planned for. */
-int way_in_time(const way *w)
+static int turns_in_time(const way *w)
 {
     double v2 = w->req.v * w->req.v;
     size_t i;
@@ -883,6 +987,14 @@ int way_in_time(const way *w)
             return 0;
     }
     return 1;
+}
+
+int way_in_time(const way *w)
+{
+    unsigned h;
+    for (h = 0; h < w->nhold && (w->hold[h].flags & (H_CLEAR | H_LET)); h++) /* nor may it roll over the line of another runway */
+        ;
+    return turns_in_time(w) && (h == w->nhold || w->req.rw_surf < 0 || w->req.v * w->req.v <= 2.0 * LATE_FT * w->hold[h].s);
 }
 
 /* The piece s is on, from *i on, and how far along it (0..1): there are two points. */
@@ -1022,6 +1134,25 @@ static int back_along(way *w, curve *out, const dubins *b, const manners *m, int
     return 0;
 }
 
+/* Does it lead over a runway? Nobody is pushed over one: it cannot hold short of it tail first. */
+static int over_runway(const ground *g, const dubins *b)
+{
+    double q;
+    size_t r;
+    for (r = 0; r < g->g->nrw; r++) {
+        rwview v;
+        if (rw_view(g->g, g->g->rw[r].surf, 0, &v) != 0)
+            continue;
+        for (q = 0.0; q <= b->total; q += 30.0) {
+            xy p = dubins_at(b, q).p;
+            double u = rw_u(&v, p);
+            if (fabs(rw_w(&v, p)) <= v.half && u >= 0.0 && u <= v.len)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 /* Out of a parking space or from wherever it is onto the curve d; leaves in
  * *at how much of d it skips. through: a place it may not cut off, or NULL.
  * Returns -1 out of memory. */
@@ -1082,6 +1213,8 @@ static int drive_onto(ground *g, way *w, curve *out, const curve *d, const manne
         double k, cost = FAR, kbest = 0.0, rb = 1.3 * m->radius;
         tail.h = sbx_norm360(tail.h + 180.0);
         if (through != NULL && most > 8.0 * rb) { /* a point far behind it: out tail first and to one side, and there nose first */
+            const dubins ahead = j;
+            const double skip = *at;
             int side;
             for (side = -1; side <= 1; side += 2)
                 for (k = 2.0; k <= 4.0; k += 0.5) { /* no further than it has to be */
@@ -1100,6 +1233,11 @@ static int drive_onto(ground *g, way *w, curve *out, const curve *d, const manne
                         *at = s;
                     }
                 }
+            if (over_runway(g, &best)) {
+                *at = skip;
+                curve_dubins(out, &ahead, m->side, fmin(m->most, 17.0), r->surf);
+                return out->err ? -1 : 0;
+            }
             if (back_along(w, out, &best, m, -1) != 0)
                 return -1;
             out->p[out->n - 1].v = m->most;
@@ -1111,6 +1249,10 @@ static int drive_onto(ground *g, way *w, curve *out, const curve *d, const manne
             if (len - most < m->radius) {
                 first.p = d->p[d->n - 1].p;
                 dubins_plan(tail, first, rb, &b);
+                if (over_runway(g, &b)) {
+                    curve_dubins(out, &j, m->side, fmin(m->most, 17.0), r->surf);
+                    return out->err ? -1 : 0;
+                }
                 *at = len;
                 return back_along(w, out, &b, m, -1);
             }
@@ -1128,7 +1270,7 @@ static int drive_onto(ground *g, way *w, curve *out, const curve *d, const manne
                 kbest = k;
             }
         }
-        if (best.a1 + best.a2 < j.a1 + j.a2 - 45.0 || through != NULL) {
+        if ((best.a1 + best.a2 < j.a1 + j.a2 - 45.0 || through != NULL) && !over_runway(g, &best)) {
             if (back_along(w, out, &best, m, r->surf) != 0)
                 return -1;
             /* and forward again: the same place, but the other way */
@@ -1255,45 +1397,63 @@ static double into_stand(const net *g, curve *tail, const curve *d, double s0, p
     return at;
 }
 
-/* With the first `most` names of the way. Returns whether all of it has room. */
-static int say_todo_to(way *w, const rwords *k, const taxiroute *o, unsigned most, text_lang l)
+/* What it was told, for people, with those of its holds that still stop it: a bit each. A way that is too long loses names at its
+ * end: where it goes to and what it holds short of are what counts. */
+void way_todo(const way *w, unsigned held, text_lang l, char *out, size_t cap)
 {
-    char place[SBX_NAME_MAX + 2] = "", path[200] = "", holds[SBX_MAX_HOLDS * (SBX_NAME_MAX + 1) + 1] = "";
-    const rstep *last = &k->st[k->n - 1];
+    char via[sizeof w->via + sizeof SBXT_MORE + 1], holds[SBX_MAX_HOLDS * (SBX_NAME_MAX + 1) + 1] = "";
     unsigned i;
     int n;
-    char *out = w->todo;
-    size_t cap = sizeof w->todo;
-    if (last->kind == SBX_PARKING || last->kind == SBX_RUNWAY)
-        snprintf(place, sizeof place, "%s%s", last->kind == SBX_PARKING ? "@" : "", last->name);
-    for (i = 0; i < o->nvia && i < most; i++)
-        add_name(path, sizeof path, " ", o->via[i][0] != '\0' ? o->via[i] : TL(l, sweatbox_todo_points));
-    if (most < o->nvia)
-        add_name(path, sizeof path, " ", SBXT_MORE);
-    for (i = 0; i < k->nhs; i++)
-        add_name(holds, sizeof holds, " ", k->hs[i].name);
-    if (place[0] == '\0' && holds[0] == '\0')
-        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via), path);
-    else if (place[0] == '\0')
-        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via_hold), path, holds);
-    else if (path[0] == '\0' && holds[0] == '\0')
-        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to), place);
-    else if (path[0] == '\0')
-        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_hold), place, holds);
-    else if (holds[0] == '\0')
-        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via), place, path);
-    else
-        n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via_hold), place, path, holds);
+    if (w->req.kind != W_TAXI) {
+        copy_str(out, cap, w->todo);
+        return;
+    }
+    for (i = 0; i < w->nhold; i++) {
+        const wayhold *h = &w->hold[i];
+        if (!(held & (1u << i)) || !(h->flags & H_ASKED) || (i > 0 && (held & (1u << (i - 1u))) && w->hold[i - 1u].surf == h->surf))
+            continue;
+        add_name(holds, sizeof holds, " ", h->name);
+    }
+    copy_str(via, sizeof via, w->via);
+    for (;;) {
+        char *cut;
+        if (w->place[0] == '\0' && holds[0] == '\0')
+            n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via), via);
+        else if (w->place[0] == '\0')
+            n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_via_hold), via, holds);
+        else if (via[0] == '\0' && holds[0] == '\0')
+            n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to), w->place);
+        else if (via[0] == '\0')
+            n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_hold), w->place, holds);
+        else if (holds[0] == '\0')
+            n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via), w->place, via);
+        else
+            n = text_snprintf(out, cap, TL(l, sweatbox_todo_taxi_to_via_hold), w->place, via, holds);
+        if (n >= 0 && (size_t)n < cap)
+            break;
+        cut = strrchr(via, ' ');
+        if (cut != NULL && strcmp(cut + 1, SBXT_MORE) == 0) {
+            *cut = '\0';
+            cut = strrchr(via, ' ');
+        }
+        if (cut == NULL)
+            break;
+        snprintf(cut, sizeof via - (size_t)(cut - via), " %s", SBXT_MORE);
+    }
     sbxt_mend(out, cap);
-    return n >= 0 && (size_t)n < cap;
 }
 
-/* When it is too long, names at the end of the way go: where it goes to and what it holds short of are what counts. */
 static void say_todo(way *w, const rwords *k, const taxiroute *o, text_lang l)
 {
-    unsigned most = o->nvia;
-    while (!say_todo_to(w, k, o, most, l) && most > 1u)
-        most--;
+    const rstep *last = &k->st[k->n - 1];
+    unsigned i, held = 0;
+    if (last->kind == SBX_PARKING || last->kind == SBX_RUNWAY)
+        snprintf(w->place, sizeof w->place, "%s%s", last->kind == SBX_PARKING ? "@" : "", last->name);
+    for (i = 0; i < o->nvia; i++)
+        add_name(w->via, sizeof w->via, " ", o->via[i][0] != '\0' ? o->via[i] : TL(l, sweatbox_todo_points));
+    for (i = 0; i < w->nhold; i++)
+        held |= w->hold[i].flags & H_LET ? 0 : 1u << i;
+    way_todo(w, held, l, w->todo, sizeof w->todo);
 }
 
 /* Feet of the way until the tail is clear of the runway it has landed on. */
@@ -1333,6 +1493,31 @@ static double clear_of(const net *g, way *w, const rwview *rv, const sbx_type *t
     return upto;
 }
 
+/* The way off a runway ends at `stop`, where it is clear of that one. Not on another one: then it goes on until it is over that, once
+ * it may cross it. off: where it leaves the first one. */
+static double off_others(const net *g, way *w, const sbx_type *t, double off, double stop)
+{
+    double half = t->length_ft / 2.0;
+    int round, more = 1;
+    size_t r;
+    for (round = 0; more && round < 4; round++) /* a third one can be behind the second */
+        for (more = 0, r = 0; r < g->nrw; r++) {
+            double from = off, at;
+            size_t wi = 0;
+            rwview v;
+            if (g->rw[r].surf == w->req.rw_surf || rw_view(g, g->rw[r].surf, 0, &v) != 0)
+                continue;
+            if (from_runway(&v, way_xy(w, from, &wi)) <= 0.0)
+                from = leaves_runway(w, &v, from, half);
+            at = comes_onto(w, &v, from, half);
+            if (at >= 0.0 && at < stop && (at = leaves_runway(w, &v, at, half)) > stop) {
+                stop = at;
+                more = 1;
+            }
+        }
+    return stop;
+}
+
 static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, text_lang lang, char *err, size_t cap)
 {
     const wayreq *r = &w->req;
@@ -1341,11 +1526,13 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
     curve d, out;
     size_t q = r->point;
     int s, dir = r->step, hops = 0, first = 1, rc = -1;
-    double end_w = 0.0, at, walked = 0.0;
+    double end_w = 0.0, at, walked = 0.0, turned = 0.0; /* turned: where it leaves the runway */
+    rwords none;
     xy on, dirpt;
     memset(&k, 0, sizeof k);
     memset(&d, 0, sizeof d);
     memset(&out, 0, sizeof out);
+    memset(&none, 0, sizeof none);
     if (q >= g->np || (dir != 1 && dir != -1) || rw_view(g, r->rw_surf, r->rw_end, &rv) != 0) {
         copy_str(err, cap, TL(lang, sweatbox_route_invalid));
         return -1;
@@ -1451,6 +1638,8 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
                     stop = sw;
             }
         }
+        stop = off_others(g, w, t, turn, stop);
+        turned = turn;
         if (stop < w->len - 1.0) {
             curve cut;
             memset(&cut, 0, sizeof cut);
@@ -1467,6 +1656,18 @@ static int plan_exit(const net *g, way *w, const manners *m, const sbx_type *t, 
             }
         }
     }
+    if (runway_holds(g, w, &none, t, turned) != 0) {
+        text_snprintf(err, cap, TL(lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
+        goto out;
+    }
+    if (w->nhold > 0) {
+        wayhold *h = &w->hold[w->nhold - 1u];
+        rwview v;
+        if (rw_view(g, h->surf, 0, &v) == 0 && leaves_runway(w, &v, h->at, t->length_ft / 2.0) >= w->len)
+            h->flags |= H_ENDS;
+    }
+    if (*w->work < 0)
+        goto much;
     text_snprintf(w->todo, sizeof w->todo, TL(lang, sweatbox_todo_exiting), g->apt->s[g->surf[r->point]].name);
     sbxt_mend(w->todo, sizeof w->todo);
     rc = 0;
@@ -1517,7 +1718,8 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
     pose at_stand;
     double at = 0.0, end;
     size_t i;
-    int rc = -1, stand = -1; /* one that it still has to be turned into */
+    rwview rv;
+    int rc = -1, landed, stand = -1; /* one that it still has to be turned into */
     memset(&o, 0, sizeof o);
     memset(&d, 0, sizeof d);
     memset(&out, 0, sizeof out);
@@ -1580,22 +1782,20 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
         curve_add(&out, tail.p[i].p, tail.p[i].h, tail.p[i].v, tail.p[i].surf);
     if (finish(w, &out) != 0)
         goto nomem;
-    if (w->dep_surf >= 0) {
-        double q = contact(g, w, w->dep_surf, 0.0);
-        if (r->surf != w->dep_surf && q >= 0.0)
-            add_hold(w, hold_place(g, w, w->dep_surf, q, t), q, w->dep_surf, H_DEPARTURE, last->name);
+    landed = r->rw_surf >= 0 && w->dep_surf != r->rw_surf && rw_view(g, r->rw_surf, r->rw_end, &rv) == 0;
+    if (landed) {
+        for (i = 0; r->surf == r->rw_surf && i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
+            ;
+        w->s_off = i < w->n ? w->p[i].s : w->len; /* 0: on its way off already */
+    }
+    if (runway_holds(g, w, &k, t, w->s_off) != 0) {
+        text_snprintf(err, cap, TL(lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
+        goto out;
     }
     place_holds(g, w, &k, t, lang);
-    if (r->rw_surf >= 0 && w->dep_surf != r->rw_surf) {
-        /* It has landed: clear of the runway it stops, unless it was told where to taxi. */
-        rwview rv;
-        if (rw_view(g, r->rw_surf, r->rw_end, &rv) == 0) {
-            for (i = 0; r->surf == r->rw_surf && i < w->n && fabs(sbx_angle(w->p[i].h, rv.course)) < 3.0; i++)
-                ;
-            w->s_off = i < w->n ? w->p[i].s : w->len; /* 0: on its way off already */
-            add_hold(w, clear_of(g, w, &rv, t, w->s_off, fmin(w->len, w->s_off + 1200.0)), w->s_off, -1, H_CLEAR, "");
-        }
-    }
+    if (landed) /* clear of the runway it stops, unless it was told where to taxi */
+        add_hold(w, clear_of(g, w, &rv, t, w->s_off, fmin(w->len, w->s_off + 1200.0)), w->s_off, -1, H_CLEAR, "");
+    let_cross(g, w, &k, lang);
     if (*w->work < 0)
         goto much;
     say_todo(w, &k, &o, lang);
@@ -2080,9 +2280,6 @@ static int push_along(const net *g, way *w, const manners *m, const sbx_type *t,
             for (i = 0; i < f.c.n; i++)
                 corner_add(&pull, f.c.v[i].p, f.c.v[i].surf);
         }
-        k.back.nhs += k.fwd.nhs; /* runways */
-        if (k.fwd.nhs > 0)
-            k.back.hs[0] = k.fwd.hs[0];
         *r = all;
         if (rc != 0)
             goto out;
@@ -2131,8 +2328,8 @@ static int push_along(const net *g, way *w, const manners *m, const sbx_type *t,
         text_snprintf(err, cap, TL(lang, sweatbox_route_push_room), o.nvia > 0 ? o.via[o.nvia - 1u] : "");
         goto out;
     }
-    if (k.back.nhs > 0 || over_a_runway(g, w, r->from.p, &o.c, &rw) || over_a_runway(g, w, r->from.p, &pull, &rw)) {
-        text_snprintf(err, cap, TL(lang, sweatbox_route_push_runway), k.back.nhs > 0 ? k.back.hs[0].name : g->apt->s[g->rw[rw].surf].name);
+    if (over_a_runway(g, w, r->from.p, &o.c, &rw) || over_a_runway(g, w, r->from.p, &pull, &rw)) {
+        text_snprintf(err, cap, TL(lang, sweatbox_route_push_runway), g->apt->s[g->rw[rw].surf].name);
         goto out;
     }
     /* tail first */
@@ -2468,8 +2665,14 @@ way *way_join(const way *a, double from, double to, const way *b)
     w->n = n;
     w->len = w->p[n - 1u].s;
     w->back = w->back > 0.0 ? w->back + all : 0.0;
-    for (h = 0; h < w->nhold; h++) {
-        w->hold[k] = w->hold[h];
+    for (h = 0; b != NULL && h < a->nhold && k < SBX_MAX_HOLDS; h++) /* those of the first part */
+        if (a->hold[h].s >= from && a->hold[h].s < to - 1.0) {
+            w->hold[k] = a->hold[h];
+            w->hold[k].s -= from;
+            w->hold[k++].at -= from;
+        }
+    for (h = 0; h < (b != NULL ? b->nhold : a->nhold) && k <= SBX_MAX_HOLDS; h++) {
+        w->hold[k] = b != NULL ? b->hold[h] : a->hold[h];
         w->hold[k].s += all;
         w->hold[k].at += all;
         k += w->hold[k].s >= 0.0;
@@ -2491,7 +2694,7 @@ static int route_of(const net *g, const way *w, sbx_route *out)
             size_t wi = 0;
             waypt q;
             way_at(w, w->hold[h].s, &wi, &q);
-            if (!(w->hold[h].flags & H_CLEAR)) {
+            if (!(w->hold[h].flags & (H_CLEAR | H_LET))) {
                 out->hold[out->nhold].at = n;
                 copy_str(out->hold[out->nhold].name, sizeof out->hold[0].name, w->hold[h].name);
                 out->nhold++;
@@ -2526,10 +2729,10 @@ int way_read(const net *g, const wayreq *r, const char *said, char out[SBX_LINE_
 {
     static const char *const EMPTY[] = {"TO", "RUNWAY", "RWY", "TAXIWAY", "THEN", "AND", "THE", "OF"};
     char w[SBX_LINE_MAX + 1], u[SBX_LINE_MAX + 1], first[SBX_LINE_MAX + 1] = "", rest[SBX_LINE_MAX + 1] = "", hold[SBX_LINE_MAX + 1] = "",
-         other[SBX_LINE_MAX + 1], z[400];
+         over[SBX_LINE_MAX + 1] = "", other[SBX_LINE_MAX + 1], z[400];
     const char *p = said, *last = "";
     unsigned n = 0, before = 0; /* names; those in front of VIA */
-    int via = 0, hs = 0, rw, meets, there, near;
+    int via = 0, hs = 0, cross = 0, rw, meets, there, near;
     size_t i;
     rwords k;
     copy_str(out, SBX_LINE_MAX + 1u, said);
@@ -2558,6 +2761,15 @@ int way_read(const net *g, const wayreq *r, const char *said, char out[SBX_LINE_
                 if (strcspn(q, " \t,") == 5u && (q[0] == 's' || q[0] == 'S'))
                     continue;
             }
+            if (strcmp(u, "CROSS") == 0 && !cross) { /* "taxi a, cross 16, b": that one word is no part of the way */
+                cross = 1;
+                continue;
+            }
+        }
+        if (cross) {
+            cross = 0;
+            add_words(over, sizeof over, "CROSS", w);
+            continue;
         }
         if (hs) {
             add_words(hold, sizeof hold, w, "");
@@ -2573,7 +2785,12 @@ int way_read(const net *g, const wayreq *r, const char *said, char out[SBX_LINE_
         copy_str(hold, sizeof hold, " HS ");
         add_words(hold, sizeof hold, "", other);
     }
-    if (strlen(first) + strlen(rest) + strlen(hold) + 2u > SBX_LINE_MAX || n == 0)
+    if (over[0] != '\0' && !cross) { /* in front of that: behind HS come names */
+        add_words(over, sizeof over, "", hold);
+        copy_str(hold, sizeof hold, " ");
+        add_words(hold, sizeof hold, "", over);
+    }
+    if (strlen(first) + strlen(rest) + strlen(hold) + 2u > SBX_LINE_MAX || n == 0 || cross)
         return 0; /* what is wrong with it is said by the one who plans it */
     out[0] = other[0] = '\0';
     add_words(out, SBX_LINE_MAX + 1u, first, rest);
@@ -2611,16 +2828,19 @@ int way_read(const net *g, const wayreq *r, const char *said, char out[SBX_LINE_
     return 0;
 }
 
-/* The runway that an aircraft on its way off one has landed on: the nearest. -1: none is near. */
-static int beside_runway(const net *g, xy p)
+/* The runway that an aircraft on its way off one has landed on: the nearest, but none that it has its nose towards (h < 0: not known).
+ * -1: none is near. */
+static int beside_runway(const net *g, xy p, double h)
 {
     double best = 1500.0;
     int surf = -1;
     size_t i, k;
     for (i = 0; i < g->apt->ns; i++)
         for (k = g->first[i]; g->apt->s[i].kind == SBX_RUNWAY && k + 1u < g->first[i + 1]; k++) {
-            double d = seg_dist(p, g->p[k], g->p[k + 1u], NULL);
-            if (d < best) {
+            double u, d;
+            xy q;
+            d = sbx_seg_near(g->p[k], g->p[k + 1u], p, &u, &q);
+            if (d < best && (h < 0.0 || d < 1.0 || fabs(sbx_angle(h, xy_bearing(q, p))) < 90.0)) {
                 best = d;
                 surf = (int)i;
             }
@@ -2670,13 +2890,13 @@ int sbx_route_plan(const sbx_apt *a, sbx_pt from, const sbx_route_ac *who, int b
         r.parked |= r.surf < 0 && r.v < 1.0;
         if (who->landing) {
             rwview rv;
-            r.rw_surf = r.surf >= 0 && a->s[r.surf].kind == SBX_RUNWAY ? r.surf : beside_runway(&g, r.from.p);
+            r.rw_surf = r.surf >= 0 && a->s[r.surf].kind == SBX_RUNWAY ? r.surf : beside_runway(&g, r.from.p, who->hdg_true);
             r.rw_end = r.rw_surf >= 0 && rw_view(&g, r.rw_surf, 0, &rv) == 0 && fabs(sbx_angle(rv.course, r.from.h)) > 90.0;
         }
     }
     copy_str(r.path, sizeof r.path, path);
     w = who != NULL && !back && way_read(&g, &r, path, r.path, &work, lang, err, cap) != 0 ? NULL : way_plan(&g, &r, &work, lang, err, cap);
-    if (w != NULL && r.rw_surf >= 0 && !way_in_time(w)) {
+    if (w != NULL && r.rw_surf >= 0 && !turns_in_time(w)) { /* before another runway it stops already on its way off the first one */
         way_drop(w);
         w = NULL;
         copy_str(err, cap, TL(lang, sweatbox_route_too_fast));
@@ -2780,7 +3000,15 @@ int sbx_sim_way(const sbx_sim *s, uint32_t id, sbx_way *out)
 int sbx_sim_then(const sbx_sim *s, uint32_t id, sbx_way *out)
 {
     const ac *c = (const ac *)(const void *)sbx_sim_get(s, id);
-    return c != NULL && seen_way(s, c->then, out);
+    unsigned h;
+    size_t n = 0;
+    if (c == NULL || !seen_way(s, c->then, out))
+        return 0;
+    for (h = 0; h < out->nhold && h < c->then->nhold; h++) /* where it may cross it does not stop */
+        if (!(c->then->hold[h].flags & H_LET))
+            out->hold[n++] = out->hold[h];
+    out->nhold = n;
+    return 1;
 }
 
 void sbx_route_free(sbx_route *r)

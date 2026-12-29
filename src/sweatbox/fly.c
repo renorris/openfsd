@@ -204,13 +204,15 @@ void fly_360(sbx_sim *s, ac *c, int dir, int n)
     c->man_alt = c->pub.alt_ft;
 }
 
-double initial_climb(const sbx_sim *s, const ac *c)
+double first_climb(const sbx_sim *s, int jet)
 {
-    double a = c->t->engine == 'J' ? s->apt.climb_jets_ft : s->apt.climb_props_ft;
+    double a = jet ? s->apt.climb_jets_ft : s->apt.climb_props_ft;
     if (a < sim_field(s) + 300.0)
-        a = sim_field(s) + (c->t->engine == 'J' ? 5000.0 : 3000.0);
+        a = sim_field(s) + (jet ? 5000.0 : 3000.0);
     return a;
 }
+
+double initial_climb(const sbx_sim *s, const ac *c) { return first_climb(s, c->t->engine == 'J'); }
 
 /* ---- helicopters --------------------------------------------------------------- */
 
@@ -221,7 +223,7 @@ void fly_lift(sbx_sim *s, ac *c, double hdg_true)
     c->man = MAN_NONE;
     c->want = hdg_true;
     c->want_dir = 0;
-    c->hold_alt = initial_climb(s, c);
+    c->hold_alt = fms_departs_to(s, c);
     c->hold_kt = 0.0;
     c->pub.st = SBX_ST_DEPARTING;
     c->pub.on_ground = 0;

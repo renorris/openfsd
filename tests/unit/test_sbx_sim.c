@@ -73,7 +73,7 @@ static void test_flight(void)
     id = play_add(s, "v s p @GA1 C172");
     T_EQ_INT(play_at(s, id)->st, SBX_ST_PARKED);
     T_EQ_STR(play_at(s, id)->on, "GA1");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_HOLD_SHORT, 600);
     T_EQ_STR(play_at(s, id)->hold_short, "28L");
     T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_holding_short), "28L")));
@@ -110,10 +110,11 @@ static void test_flight(void)
     T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_clear_on), "28L", "B4")));
     c = sim_get(s, id);
     T_ASSERT(fabs(rw_w(&rv, c->p)) - c->t->length_ft / 2.0 > 60.0);
-    OK(id, "taxi b4 b f m g1 @GA2 hs 16");
+    OK(id, "taxi b4 b f m g1 @GA2");
     UNTIL(id, SBX_ST_HOLD_SHORT, 400);
     T_EQ_STR(play_at(s, id)->hold_short, "16");
     OK(id, "cross 34");
+    OK(0, "autodel on");
     for (i = 0; i < 2000 && sbx_sim_get(s, id) != NULL; i++)
         play_step(s);
     T_ASSERT(sbx_sim_get(s, id) == NULL); /* deleted at the stand */
@@ -131,7 +132,7 @@ static void test_flight(void)
     UNTIL(jet, SBX_ST_LANDING, 500);
     UNTIL(jet, SBX_ST_CLEAR, 200);
     NO(jet, "taxi q 10l", play_text(TE(sweatbox_route_no_taxiway), "Q"));
-    OK(jet, "taxi n4 n n1 10l");
+    OK(jet, "taxi n4 n n1 10l cross 16");
     OK(jet, "cto 250");
     UNTIL(jet, SBX_ST_DEPARTING, 900);
     play_run(s, 200);
@@ -250,7 +251,7 @@ static sbx_sim *busy(void)
     a = play_add(s, "v s p @GA1 C172");
     b = play_add(s, "i l j 28R 9");
     play_add(s, "i m t -200 12 4000");
-    OK(a, "taxi g1 m f b b7 28l hs b4");
+    OK(a, "taxi g1 m f b b7 28l cross 16 hs b4");
     OK(a, "in 200 cross b4");
     OK(b, "in 30 el");
     OK(0, "seed 99");
@@ -474,7 +475,7 @@ static void test_airport(void)
         T_EQ_STR(sbx_sim_airport(s)->icao, "EIDW");
         T_ASSERT(!s->st.spacing);
         id = play_add(s, "v s p @GA1 C172");
-        OK(id, "taxi g1 m f b b7 28l");
+        OK(id, "taxi g1 m f b b7 28l cross 16");
         play_run(s, 20);
         T_EQ_INT(sbx_sim_set_airport(from, sbx_sim_airport(s), err, sizeof err), 0);
         T_EQ_INT(sbx_sim_take_airport(s, from, err, sizeof err), -1);
@@ -505,7 +506,7 @@ static void test_airport(void)
     s = play_start_on(&a, 3);
     sbx_apt_free(&a);
     id = play_add(s, "v s p @GA1 C172");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     id = play_add(s, "i l j 28R 3");
     t = sbx_sim_new(&cfg);
     for (i = 0; i < 6; i++) {
@@ -555,7 +556,7 @@ static void test_drawn(void)
     buf_free(&text);
     s = play_start_on(&a, 6);
     id = play_add(s, "v s p @GA1 C172");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_HOLD_SHORT, 700);
     c = sim_get(s, id);
     T_EQ_INT(rw_find(&s->g, "28L", &rv), 0);
@@ -579,8 +580,8 @@ static void test_drawn(void)
             const char *add, *stand, *path;
             double hdg;
         } to[] = {{"v s p 28L 4 C172", "101", "taxi b4 b f @101", 176.0},
-                  {"v s p 28L 4 C172", "204", "taxi b4 b f m @204", 355.0},
-                  {"v s p 28R 4 C172", "102", "taxi n f @102", 176.0}}; /* F's second part comes from N */
+                  {"v s p 28L 4 C172", "204", "taxi b4 b f m @204 cross 16", 355.0},
+                  {"v s p 28R 4 C172", "102", "taxi n f @102 cross 16", 176.0}}; /* F's second part comes from N */
         int k;
         id = play_add(s, to[i].add);
         UNTIL(id, SBX_ST_CLEAR, 500);
@@ -774,6 +775,60 @@ static void test_fast_circuits(void)
     T_ASSERT(landed > 120u);
 }
 
+/* Who has parked stays, unless the session was told otherwise; and a saved one goes on as it was. */
+static void test_parked_stay(void)
+{
+    sbx_sim *s = play_start(43), *o = play_start(44);
+    sbx_sim_state st;
+    uint32_t id, other;
+    char err[200];
+    size_t i, k, n;
+    buf b;
+    T_CASE("an arrival stays where it has parked, and nobody else is put there");
+    sbx_sim_get_state(s, &st);
+    T_EQ_INT(st.delete_parked, 0);
+    id = play_add(s, "v s p 28L 4 C172");
+    UNTIL(id, SBX_ST_CLEAR, 600);
+    OK(id, "taxi b4 b f m g1 @GA2 cross 16");
+    UNTIL(id, SBX_ST_PARKED, 900);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_report_parked), "GA2")));
+    play_run(s, 60);
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_PARKED);
+    NO(0, "add v s p @GA2 C172", play_text(TE(sweatbox_refused_stand_taken), "GA2", play_at(s, id)->callsign));
+    for (k = 0; k < 40 && sbx_sim_command(s, 0, "departures 5 jp", NULL, NULL) == 0; k++) /* until all stands are full */
+        play_run(s, 5);
+    n = sbx_sim_count(s);
+    T_ASSERT(n > 2);
+    for (i = 0; i < n; i++)
+        for (k = 0; k < i; k++)
+            T_ASSERT(sbx_dist_ft(sbx_sim_at(s, i)->pos, sbx_sim_at(s, k)->pos) > 20.0);
+
+    T_CASE("a session keeps its own setting when it is saved, whatever the other one had");
+    for (i = 0; i < 2; i++) {
+        OK(0, i == 0 ? "autodel on" : "autodel off");
+        T_EQ_INT(sbx_sim_command(o, 0, i == 0 ? "autodel off" : "autodel on", NULL, NULL), 0);
+        buf_init(&b, 8u << 20);
+        T_EQ_INT(sbx_sim_save(s, &b), 0);
+        T_EQ_INT(sbx_sim_load(o, buf_slice(&b), err, sizeof err), 0);
+        sbx_sim_get_state(o, &st);
+        T_EQ_INT(st.delete_parked, i == 0);
+        buf_free(&b);
+    }
+    sbx_sim_free(o);
+
+    T_CASE("one that is on its way to its stand when that is switched on goes, who stands there stays");
+    other = play_add(s, "v s p 28L 4 C172");
+    UNTIL(other, SBX_ST_CLEAR, 900);
+    sbx_sim_delete(s, id);
+    id = sbx_sim_at(s, 0)->id;
+    OK(other, "taxi b4 b f m g1 @GA2 cross 16");
+    OK(0, "autodel on");
+    for (i = 0; i < 6000 && sbx_sim_get(s, other) != NULL; i++)
+        play_step(s);
+    T_ASSERT(sbx_sim_get(s, other) == NULL && sbx_sim_get(s, id) != NULL);
+    sbx_sim_free(s);
+}
+
 void suite_sbx_sim(void)
 {
     test_table();
@@ -787,4 +842,5 @@ void suite_sbx_sim(void)
     test_cost();
     test_back();
     test_fast_circuits();
+    test_parked_stay();
 }

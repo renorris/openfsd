@@ -799,6 +799,7 @@ void fms_filed(sbx_sim *s, ac *c)
         (p->v[i].sec >= FSEC_STAR || (!fms_elsewhere(s, p) && end > i && fms_ahead(c, end - 1u) < 150.0 * NM_FT)))
         level = fmax(alt, fmin(c->hold_alt, level));
     c->hold_alt = f->level = level;
+    f->top = 0.0;
     f->vnav = VNAV_VIA;
     fms_down_in_time(s, c);
     fms_goal(s, c);

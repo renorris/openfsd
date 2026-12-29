@@ -16,6 +16,14 @@
       ]
     },
     "briefing": {"description": "For the instructor.", "$ref": "#/$defs/notes"},
+    "top_altitudes": {
+      "description": "Feet, up to which aircraft climb by themselves on the departures of the airport. The name of a departure without its number, or with it: all its versions have the same. Missing: as the navigation data has it.",
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9]{1,8}$"},
+      "additionalProperties": {"type": "number", "minimum": 100, "maximum": 60000},
+      "examples": [{"LUMI": 14000}]
+    },
     "aircraft": {
       "description": "In the order they are listed. An entry with \"notes\" and nothing else of an aircraft is a heading.",
       "type": "array",

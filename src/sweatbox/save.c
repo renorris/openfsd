@@ -323,6 +323,13 @@ static void rec_state(io *f, state *st, uint32_t *next_id, char *nav, size_t nav
     f_str(f, "nav", nav, nav_cap);
 }
 
+static void rec_top(io *f, sidtop *t)
+{
+    f_str(f, "apt", t->apt, sizeof t->apt);
+    f_str(f, "sid", t->sid, sizeof t->sid);
+    f_int(f, "ft", &t->ft, SBX_TOP_MIN, SBX_TOP_MAX);
+}
+
 static void rec_wait(io *f, waiting *w, sbx_acdef *d)
 {
     static const char *const cmd[SBX_AIR_MAX_DO] = {"do0", "do1", "do2",  "do3",  "do4",  "do5",  "do6",  "do7",
@@ -462,6 +469,7 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_int(f, "lineup", &c->line_up, 0, 1);
     f_int(f, "nostop", &c->no_stop, 0, 1);
     f_int(f, "taxi.kt", &c->taxi_kt, 0, SBX_TAXI_KT_MAX);
+    f_u32(f, "pilot", &c->pilot, UINT32_MAX);
     f_u32(f, "pass", &c->pass[0], ID_MAX);
     f_u32(f, "pass2", &c->pass[1], ID_MAX);
     f_u32(f, "pass3", &c->pass[2], ID_MAX);
@@ -867,6 +875,7 @@ static void rec_fms(io *f, ac *c, const net *g, fplan *const *q, size_t nq)
     f_int(f, "fms.vnav", &m->vnav, 0, VNAV_GLIDE);
     f_dbl(f, "fms.level", &m->level, -5000.0, 100000.0);
     f_dbl(f, "fms.goal", &m->goal, -5000.0, 100000.0);
+    f_dbl(f, "fms.top", &m->top, 0.0, 100000.0);
     f_int(f, "fms.filed", &m->filed, 0, FFILED_DOWN);
     f_int(f, "fms.alt.how", &m->alt_how, 0, FALT_SLOW);
     f_dbl(f, "fms.rate", &m->rate, 0.0, 10000.0);
@@ -1103,6 +1112,11 @@ int sbx_sim_save(const sbx_sim *s, buf *out)
         char nav[sizeof s->nav_name];
         copy_str(nav, sizeof nav, s->nav_name);
         rec_state(&f, &st, &next, nav, sizeof nav);
+    }
+    for (i = 0; i < s->st.ntop; i++) {
+        sidtop t = s->st.top[i];
+        buf_puts(out, "\ntop");
+        rec_top(&f, &t);
     }
     for (i = 0; i < s->st.nw; i++) {
         waiting w = s->st.w[i];
@@ -1486,6 +1500,21 @@ static void say_damaged(const io *f, const char *name, int number, text_lang l, 
     sbxt_mend(err, cap);
 }
 
+static void read_top(sbx_sim *t, io *f)
+{
+    sidtop q;
+    char stem[SBX_SID_STEM + 1];
+    memset(&q, 0, sizeof q);
+    rec_top(f, &q);
+    sbx_sid_stem(q.sid, stem);
+    if (q.apt[0] == '\0')
+        wrong(f, "apt");
+    else if (stem[0] == '\0' || strcmp(stem, q.sid) != 0)
+        wrong(f, "sid");
+    if (f->bad == NULL && fms_set_top(t, q.apt, q.sid, q.ft) != 0)
+        wrong_record(f, WHY_TOO_MANY);
+}
+
 static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, char *err, size_t cap)
 {
     text_lang l = t->cfg.lang;
@@ -1540,7 +1569,9 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, planning *g, char *e
             if (t->st.ms % SBX_STEP_MS != 0)
                 wrong(&f, "ms");
             seen_state = 1;
-        } else if (strcmp(name, "wait") == 0 || strcmp(name, "wait.fix") == 0)
+        } else if (strcmp(name, "top") == 0)
+            read_top(t, &f);
+        else if (strcmp(name, "wait") == 0 || strcmp(name, "wait.fix") == 0)
             read_wait(t, &f);
         else if (strcmp(name, "aircraft") == 0)
             read_ac(t, &f, g);

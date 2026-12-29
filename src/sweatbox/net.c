@@ -390,6 +390,26 @@ int net_next(const net *g, net_iter *it, uint32_t *p)
 
 /* ---- ways off a runway ----------------------------------------------------- */
 
+/* From the point q on, that way along its taxiway: so far from the middle of the runway it comes onto another one, or 1e9. */
+static double other_runway(const net *g, const rwview *rv, size_t q, int dir)
+{
+    int s = g->surf[q];
+    for (; fabs(rw_w(rv, g->p[q])) < 800.0 && (dir < 0 ? q > g->first[s] : q + 1u < g->first[s + 1]); q = dir < 0 ? q - 1u : q + 1u) {
+        xy a = g->p[q], b = g->p[dir < 0 ? q - 1u : q + 1u];
+        double len = sbx_xy_dist(a, b), h = xy_bearing(a, b), d;
+        size_t r;
+        for (d = 0.0; d <= len; d += 25.0)
+            for (r = 0; r < g->nrw; r++) {
+                xy p = xy_go(a, h, d);
+                rwview v;
+                if (g->rw[r].surf != rv->surf && rw_view(g, g->rw[r].surf, 0, &v) == 0 && fabs(rw_w(&v, p)) <= v.half && rw_u(&v, p) >= 0.0 &&
+                    rw_u(&v, p) <= v.len)
+                    return fabs(rw_w(rv, p));
+            }
+    }
+    return 1e9;
+}
+
 static size_t find_exits(const net *g, const rwview *rv, rw_exit *out, size_t cap)
 {
     size_t i, k, n = 0, a, b;
@@ -431,6 +451,7 @@ static size_t find_exits(const net *g, const rwview *rv, rw_exit *out, size_t ca
                 e.v = sqrt(r * 4.5);
                 if (e.v < 14.0)
                     e.v = 14.0;
+                e.over = other_runway(g, rv, j, dir);
                 /* in order along the runway */
                 {
                     size_t at = n, m;

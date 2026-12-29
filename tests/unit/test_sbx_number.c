@@ -292,7 +292,8 @@ static void test_not(void)
     a = play_add(s, "v s p 28l 6 C172");
     b = play_add(s, "v s p 28l 3 C172");
     OK(a, after(s, b)); /* three miles between them */
-    T_EQ_STR(play_at(s, a)->status, play_text("%s, %s", play_text(TE(sweatbox_status_final), "28L"), play_text(TE(sweatbox_remark_lands_behind), name_of(s, b))));
+    T_EQ_STR(play_at(s, a)->status, play_text("%s, %s, %s", play_text(TE(sweatbox_status_final), "28L"), play_text(TE(sweatbox_remark_lands_behind), name_of(s, b)),
+                                              TE(sweatbox_remark_not_cleared_land)));
     NO(b, after(s, a), play_text(TE(sweatbox_refused_after_each_other), name_of(s, a)));
     OK(a, "ga");
     T_ASSERT(sim_get(s, a)->after == 0);

@@ -913,10 +913,12 @@ static fplan *past_all(sbx_sim *s, const ac *c, fplan *p)
 static void onto_plan(sbx_sim *s, ac *c, fplan *p, int amended, fms_answer *a)
 {
     fjoin j;
+    double top = c->fms.top;
     int filed = c->fms.filed != FFILED_NO, stays, on = amended ? goes_on(c, p) : -1;
     if (c->nav == NAV_FMS && (c->fms.vnav == VNAV_GLIDE || (c->fms.vnav == VNAV_VIA && c->hold_alt < c->pub.alt_ft)))
         c->hold_alt = fms_settled(c); /* the procedure that led it down is gone */
     memset(&c->fms, 0, sizeof c->fms);
+    c->fms.top = top;
     if (on >= 0 || fms_choose(s, c, p, 0, 0, &j, &stays) != 0) {
         j.leg = on >= 0 ? on : 0;
         j.how = fleg_ends_at_fix(&p->v[j.leg]) ? FHOW_DIRECT : FHOW_PLAN;

@@ -89,18 +89,18 @@ int ctl_choices(ctl *t, float x, float y, float w, const char *const *name, int 
     return ctl_choices_snug(t, x, y, w, name, n, sel, 0);
 }
 
-/* All runway ends, six in a row: the height it takes. */
+/* All runway ends, up to six in a row, all rows full where that can be: the height it takes. */
 float ctl_runways(ctl *t, float x, float y, float w, char names[][SBX_NAME_MAX + 1], int n, int *sel)
 {
-    int row;
-    for (row = 0; row * 6 < n; row++) {
+    int row, cols = n <= 6 ? n : n <= 8 ? 4 : n <= 10 ? 5 : 6;
+    for (row = 0; row * cols < n; row++) {
         const char *z[6];
-        int i, k = n - row * 6 > 6 ? 6 : n - row * 6, on = *sel - row * 6;
+        int i, k = n - row * cols > cols ? cols : n - row * cols, on = *sel - row * cols;
         for (i = 0; i < k; i++)
-            z[i] = names[row * 6 + i];
+            z[i] = names[row * cols + i];
         on = on < 0 || on >= k ? -1 : on;
-        if (ctl_choices(t, x, y + 28.0f * (float)row, w * (float)k / 6.0f - (k < 6 ? 1.5f : 0.0f), z, k, &on))
-            *sel = row * 6 + on;
+        if (ctl_choices(t, x, y + 28.0f * (float)row, (w + 3.0f) * (float)k / (float)cols - 3.0f, z, k, &on))
+            *sel = row * cols + on;
     }
     return 28.0f * (float)row;
 }

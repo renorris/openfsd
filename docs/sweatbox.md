@@ -110,7 +110,7 @@ group, and `help COMMAND` explains one with an example.
 | Group | Some of it |
 |---|---|
 | `adding` | `add`, `arrivals 28l 6 5` (six, five miles apart), `departures 8` |
-| `ground` | `push F 280` (back from the stand), `taxi F B4 28L hs 34` (hold short of 34), `hold`, `res`, `cross 34`, `pass`, `tspd 15` (this one taxies at 15 kt at most) |
+| `ground` | `push F 280` (back from the stand), `taxi F B4 28L` (it holds short of every runway on the way), `cross 34`, `hs F` (hold short of F), `hold`, `res`, `pass`, `tspd 15` (this one taxies at 15 kt at most) |
 | `takeoff` | `pos`, `cto 280`, `ctomlt` (left closed traffic), `ctoc` |
 | `air` | `fh 120`, `cm 14000`, `spd 210`, `dct 28r` |
 | `navigation` | `dct dub`, `on course`, `return 28l` (back to this airport), `rte dub x7 banor`, `star banor2r 28l`, `dvia`, `hfix dub 280 l`, `at dub fh 120`: by [fixes and procedures](sweatbox-commands.md#navigation) |
@@ -118,7 +118,7 @@ group, and `help COMMAND` explains one with an example.
 | `pattern` | `tg`, `ga`, `ext`, `msa`, `mls 3`, `cl 28l`, `lahso 34`, `exit e6` (leave the runway at E6) |
 | `radio` | `sq 3401`, `id`, `contact tower 118.6`, `say 118.600 ready for departure` |
 | `plan` | `fp`, `vp`, `remarks`, `rename` |
-| `simulation` | `p`, `un`, `in 30 cto`, `back 60`, `skip 120`, `autodel off`, `taxispeed 15` (nobody taxies faster) |
+| `simulation` | `p`, `un`, `in 30 cto`, `back 60`, `skip 120`, `autodel on`, `taxispeed 15` (nobody taxies faster) |
 | `session` | `list`, `info`, `stands free`, `sessions`, `join 2`, `allow EIDW_I_GND`, `who` |
 | `files` | `files`, `airport`, `scenario`, `save`, `resume`, `rm` |
 

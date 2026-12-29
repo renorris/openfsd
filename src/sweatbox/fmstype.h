@@ -142,6 +142,7 @@ typedef struct {
     int vnav;                /* VNAV_* */
     double level;            /* on the way down: what it keeps until it has to go lower */
     double goal;             /* the altitude it goes to now */
+    double top;              /* the top altitude of its departure, when it climbs to that by itself (fmstop.c); 0: it was told one */
     int given;               /* ac.hold_alt was told just now: it has not flown since. Not saved */
     int filed;               /* FFILED_*: altitudes and speeds are its own, up to the filed level and down in time */
     int alt_how;             /* FALT_* */

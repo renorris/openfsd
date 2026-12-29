@@ -337,7 +337,6 @@ void fms_take(sbx_sim *s, ac *c, fplan *p, int leg, int how, double crs, int on)
 {
     fmsstate *f = &c->fms;
     int joining = f->join;
-    (void)s;
     if (p != c->plan) {
         if (f->spd_leg > 0) { /* "until BANOR": that leg has another number now, or is gone */
             const fleg *until = c->plan != NULL && (size_t)f->spd_leg <= c->plan->n ? &c->plan->v[f->spd_leg - 1] : NULL;
@@ -384,6 +383,7 @@ void fms_take(sbx_sim *s, ac *c, fplan *p, int leg, int how, double crs, int on)
             f->level = c->hold_alt;
         }
     }
+    fms_follow_top(s, c);
 }
 
 void fms_forget(sbx_sim *s, ac *c)
@@ -1042,12 +1042,18 @@ double fms_via_end(const ac *c, int up)
 int fms_via(sbx_sim *s, ac *c, int up, double alt, fms_answer *a)
 {
     text_lang l = s->cfg.lang;
-    double end;
+    double end, top = 0.0;
+    int by;
     if (fms_flying(s, c, a) != 0 || fms_has_plan(s, c, a) != 0)
         return -1;
     if (c->nav != NAV_FMS)
         return fms_refuse(s, a, "%s", TL(l, sweatbox_fms_not_along));
     end = alt >= 0.0 ? alt : fms_via_end(c, up);
+    if (up && alt < 0.0 && fms_climbs_to(s, c, &by) >= 0.0) {
+        double t = fms_sid_top(s, c, &by);
+        if (by != FTOP_AIRPORT || t > end) /* else as high as the altitudes ahead lead it */
+            top = end = t;
+    }
     if (end < 0.0)
         return up ? fms_refuse(s, a, "%s", TL(l, sweatbox_fms_no_climb_via)) : fms_refuse(s, a, "%s", TL(l, sweatbox_fms_no_descend_via));
     if (up ? end < c->pub.alt_ft - 200.0 : end > c->pub.alt_ft + 200.0)
@@ -1057,6 +1063,7 @@ int fms_via(sbx_sim *s, ac *c, int up, double alt, fms_answer *a)
         c->fms.level = c->hold_alt; /* on its way down to there */
     c->fms.vnav = VNAV_VIA;
     c->fms.filed = FFILED_NO;
+    c->fms.top = top;
     c->hold_alt = end;
     c->fms.unable = 0;
     fms_goal(s, c);
@@ -1145,6 +1152,7 @@ int fms_cross(sbx_sim *s, ac *c, const char *fix, double before_nm, int alt_kind
             c->hold_alt = alt;
         if ((alt_kind == SBX_ALT_AT || alt_kind == SBX_ALT_ABOVE) && c->hold_alt < alt && c->pub.alt_ft < alt)
             c->hold_alt = alt;
+        c->fms.top = 0.0;
         fms_goal(s, c);
     }
     if (c->nav != NAV_FMS && !c->pub.on_ground)
@@ -1189,6 +1197,7 @@ int fms_discretion(sbx_sim *s, ac *c, double alt, fms_answer *a)
     c->fms.filed = FFILED_NO;
     c->fms.level = c->pub.alt_ft;
     c->hold_alt = alt;
+    c->fms.top = 0.0;
     fms_goal(s, c);
     return 0;
 }
@@ -1263,6 +1272,7 @@ void fms_rate(ac *c, int how, double fpm)
 void fms_told_altitude(ac *c, double alt)
 {
     c->hold_alt = alt;
+    c->fms.top = 0.0;
     c->fms.given = 1;
     c->fms.rate = 0.0;
     c->fms.alt_how = FALT_NORMAL;

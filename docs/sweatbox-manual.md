@@ -134,7 +134,7 @@ You can also press **Cleared for take-off 28L** at once: then it lines up and go
 
 A new aircraft appears on the approach, behind BAW834, which came with the scenario. The form closes, and the new one is selected. Each lands
 by itself, leaves the runway and waits, amber, for you to say where to park. Press **Taxi to a stand...** and click one. If runway 16 is on
-the way, it stops before that and turns amber again: press **Cross 16**. Once it has parked it disappears, and its stand is free again.
+the way, it stops before that and turns amber again: press **Cross 16**. Once it has parked it stays on its stand.
 
 You can also say all of this before it has stopped. While it is on final, press **Exit at...**: blue rings show where it can leave the
 runway, and you click one. **Then taxi...** and a click on a stand let it go there without waiting. Both also work while it rolls along the
@@ -415,7 +415,8 @@ EIN123, taxi f1 e1 28l
 | *its heading does not lead to the final* | cleared with vectors, but it flies past or away from the final | give it a heading that crosses the final, or `app 28l` without `vectors` |
 | *Is 20 the heading, or a number of degrees?* and other questions | what you typed can mean two things | type it as the question shows |
 | *It is free to choose its speed again* | an approach clearance ends the speed that you gave | give it again, with an end: `spd 180 until 5` |
-| an arrival disappeared | it reached its stand | that is meant to be. `autodel off` keeps them |
+| an arrival disappeared | it reached its stand, and arrivals are deleted then | `autodel off` keeps them, or **Session > Settings**, **Delete arrivals after they park** |
+| arrivals fill all the stands | they stay when they have parked | `autodel on` deletes them, or **Session > Settings**, **Delete arrivals after they park** |
 | the connection is gone | the session goes on, on the server | wait: the window comes back by itself |
 | *There is no navigation data for this airport* | aircraft can only fly headings and traffic circuits here | [import it](#import-navigation-data) |
 | you made a mistake | | **Back 30 s** |

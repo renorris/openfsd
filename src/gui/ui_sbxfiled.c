@@ -232,7 +232,7 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
     ctl_filing *d = draft_of(t, a->session);
     const char *here = t->s != NULL ? t->s->icao : "", *rules[2];
     int id = sbw_focused(t->w), in = id >= EDIT_ROUTE && id <= EDIT_KIND, open, enter = 0, rc = SBF_OK, most, vfr;
-    float y0 = y, wide = (w - 2.0f * GAP) / 3.0f;
+    float y0 = y, wide = (w - 2.0f * GAP) / 3.0f, half = (w - GAP) / 2.0f;
     char line[SBX_LINE_MAX + 1u] = "";
     static sbf_plan is, before;
     sbf_plan *p = &is;
@@ -298,10 +298,10 @@ float ctl_filed(ctl *t, const v2_sbx_aircraft *a, const v2_sbx_fms *f, float x, 
         t->nav->preview_id_next[0] = '\0';
     }
     ctl_count(t, 2);
-    if (ctl_button(t, nk_rect(x, y, w - wide - GAP, BUTTON_H), T(gui_sweatbox_plan_file), line,
+    if (ctl_button(t, nk_rect(x, y, half, BUTTON_H), T(gui_sweatbox_plan_file), line,
                    (ctl_off(t) ? ctl_off(t) : wrong(rc) ? wrong(rc) : sbf_same(&d->was, &d->now) ? LOOK_WHY(OFF_SAME) : SCT_FIRST) | LOOK_QUIET | LOOK_STAYS))
         enter = 1;
-    if (ctl_button(t, nk_rect(x + w - wide, y, wide, BUTTON_H), T(gui_sweatbox_plan_cancel), "", SCT_PLAIN | LOOK_QUIET | LOOK_STAYS))
+    if (ctl_button(t, nk_rect(x + half + GAP, y, half, BUTTON_H), T(gui_sweatbox_plan_cancel), "", SCT_PLAIN | LOOK_QUIET | LOOK_STAYS))
         forget(t, d);
     else if (enter)
         file(t, d, rc, line);

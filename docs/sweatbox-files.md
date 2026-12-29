@@ -201,6 +201,7 @@ they are spoken.
 | `title` | for people, up to 255 characters | none |
 | `airport` | the airport it is for: its code, or a whole airport (`{"format": "openfsd airport", ...}`), so that one file is enough | the airport that is loaded |
 | `briefing` | for the instructor: text, or a list of lines | none |
+| `top_altitudes` | how high aircraft climb on the departures of the airport, as [`topalt`](sweatbox-commands.md#simulation) says it: `{"LUMI": 14000}`, up to 64, each 100 to 60000. The name of a departure without its number, or with it: all its versions have the same | as the navigation data has it |
 | `aircraft` | up to 4000, in the order they are listed. An entry with `notes`, and nothing that belongs to an aircraft, is a heading | none |
 
 An aircraft:
@@ -379,6 +380,7 @@ When openfsd writes one of TWRTrainer's files, it says what did not fit. Aircraf
 | `heading`, `size`, `use`, `airlines` of stands | left out |
 | `runway` and `kind` of holds | left out: name the hold in the taxi command to have aircraft stop there |
 | `title`, `briefing` | comments at the top |
+| `top_altitudes` | left out |
 | A place by name | coordinates, altitude, speed and heading |
 | `after`, `do` | the two additions, which only openfsd understands |
 | An aircraft whose altitude was left out | the field's altitude, or 0 if its airport is not there |

@@ -428,9 +428,10 @@ static double before_limit(const ac *c, double kt, double ft)
     return sqrt(kt * kt + 2.0 * dec * fmax(ft - 1.5 * ac_fps(c), 0.0) / KT);
 }
 
+/* The FAA's limits: AIM 5-3-8. */
 double fms_holding_kt(const ac *c, const fleg *l, double alt)
 {
-    double m = alt <= 14000.0 ? 230.0 : alt <= 20000.0 ? 240.0 : 265.0;
+    double m = l->d.term == SBX_PT_HA ? 310.0 : alt <= 6000.0 ? 200.0 : alt <= 14000.0 ? 230.0 : 265.0; /* HA: it climbs in the hold */
     if (l->d.spd == SBX_SPD_MOST || l->d.spd == SBX_SPD_AT)
         m = fmin(m, fmax(l->d.kt, c->t->min_kt));
     return m;
@@ -483,8 +484,11 @@ double fms_knots(sbx_sim *s, const ac *c)
                 d += whole_leg(c, i);
             if (l->sec == FSEC_MISSED && !f->around)
                 break;
-            if (fleg_is_hold(l))
-                most = fmin(most, before_limit(c, fms_holding_kt(c, l, c->pub.alt_ft), i == (size_t)f->leg && f->hold_n > 0 ? 0.0 : fmax(0.0, d - 1.0 * NM_FT)));
+            if (fleg_is_hold(l)) { /* it slows down for it three minutes before the fix, or earlier if it has to */
+                double kt = fms_holding_kt(c, l, c->pub.alt_ft), fast = kind == FSPD_EXACT && c->hold_kt > 0.0 ? c->hold_kt : fmin(k, most);
+                int slow = (i == (size_t)f->leg && f->hold_n > 0) || d < 180.0 * fast * KT;
+                most = fmin(most, slow ? kt : before_limit(c, kt, d));
+            }
             if (l->d.term == SBX_PT_RF && l->center.kind != 0) { /* tighter than it could turn */
                 double r = sbx_dist_ft(l->center.pos, l->fix.pos), kt = sqrt(G_FT * r * tan(c->t->bank * 0.86 * RAD)) / KT;
                 most = fmin(most, before_limit(c, fmax(kt, c->t->min_kt), i == (size_t)f->leg ? 0.0 : d - (double)l->nm * NM_FT - 0.3 * NM_FT));

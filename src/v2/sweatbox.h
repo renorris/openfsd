@@ -131,7 +131,15 @@ typedef struct {                 /* AIRCRAFT of the session joined */
     char contact[24];            /* who its pilot talks to, as the operator wrote it: "TOWER 118.6" */
     char route_rest[257];        /* what goes on behind route where that is full, without a blank between ("" from an older server too) */
     uint8_t rerouted;            /* 1: an operator has given it another route since this one was filed (0 from an older server too) */
+    uint32_t sid_top;            /* feet: where its climb on the departure in its plan ends, until it has flown that; 0: none ahead */
+    uint8_t sid_top_by;          /* V2_SBX_TOP_* */
 } v2_sbx_aircraft;
+
+enum { V2_SBX_TOP_NONE = 0,      /* no departure ahead, or an older server */
+       V2_SBX_TOP_TOLD = 1,      /* the altitude that it was given itself */
+       V2_SBX_TOP_SET = 2,       /* set for that departure: `topalt`, or the scenario */
+       V2_SBX_TOP_PATH = 3,      /* the path of the departure ends there */
+       V2_SBX_TOP_AIRPORT = 4    /* the airport's initial climb */ };
 
 enum { V2_SBX_WAITS_NO = 0,
        V2_SBX_WAITS_BEHIND = 1,  /* it stands behind another aircraft */

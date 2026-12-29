@@ -1,9 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* From "A B 27 HS 33L" to the corners of a way over the airport.
+/* From "A B 27 CROSS 16 HS 33L" to the corners of a way over the airport.
  *
- * 1. The words: steps, and what to hold short of. A step is a taxiway or runway,
+ * 1. The words: steps, what to hold short of, and what it may cross. A step is a taxiway or runway,
  *    a stand, or a point anywhere: "53.42134/-6.27011".
  * 2. Points cut the way into legs. From point to point it is a straight line.
  * 3. Every other leg is a search over the points of the surfaces, layer by layer:
@@ -11,7 +11,7 @@
  *    next begins where a point of the one is within SBX_JOIN_FT of a point of the
  *    other. Where two names do not meet, where it does not stand on a taxiway and
  *    before a stand there is a layer of all taxiways between them, so that it finds
- *    the rest of the way itself. Runways cost a lot there, and it holds short of them.
+ *    the rest of the way itself. Runways cost a lot there. Where it holds: way.c.
  *
  * A place in the search is a point and how it was reached: along its surface in the
  * one direction, in the other, or from another surface. So a turn has its price: the
@@ -160,8 +160,8 @@ static int find_step(const net *g, const char *w, int hold, rstep *st, text_lang
 static int read_words(const net *g, const char *path, int hold, rwords *out, text_lang lang, char *err, size_t cap)
 {
     char w[WORD_MAX + 1u];
-    int rc;
-    out->n = out->nhs = 0;
+    int rc, cross = 0;
+    out->n = out->nhs = out->ncross = 0;
     out->nose = -1.0;
     while ((rc = path_word(&path, w)) != 0) {
         rstep st;
@@ -171,6 +171,22 @@ static int read_words(const net *g, const char *path, int hold, rwords *out, tex
         }
         if (strcmp(w, "HS") == 0) {
             hold = 1;
+            continue;
+        }
+        if (!cross && strcmp(w, "CROSS") == 0 && sbx_apt_find(g->apt, SBX_TAXIWAY, w, NULL) < 0) { /* the next word, and that alone */
+            cross = 1;
+            continue;
+        }
+        if (cross) {
+            cross = 0;
+            if (find_step(g, w, 0, &st, lang, err, cap) != 0)
+                return -1;
+            if (st.kind != SBX_RUNWAY) {
+                text_snprintf(err, cap, TL(lang, sweatbox_route_no_runway), w);
+                return -1;
+            }
+            if (out->ncross < SBX_MAX_HOLDS)
+                out->cross[out->ncross++] = st.surf;
             continue;
         }
         if (hold && w[0] == '@') {
@@ -205,7 +221,10 @@ static int read_words(const net *g, const char *path, int hold, rwords *out, tex
         }
         out->st[out->n++] = st;
     }
-    out->asked = out->nhs;
+    if (cross) {
+        copy_str(err, cap, TL(lang, sweatbox_refused_cross_what));
+        return -1;
+    }
     return 0;
 }
 
@@ -442,7 +461,6 @@ typedef struct {
 
 typedef struct {
     int any;                  /* all taxiways and runways, else the parts of `head` */
-    int unsaid;               /* the taxiway it is on, which the instruction does not name */
     int head;
     uint32_t n;               /* points */
     uint32_t *pt;             /* their numbers in the net; NULL: `any`, all of them */
@@ -1394,7 +1412,7 @@ static void cheapest(search *s)
 typedef struct {
     const net *g;
     const wayreq *r;
-    rwords *w;                /* holds are added */
+    rwords *w;
     long *work;
     text_lang lang;
     char *err;
@@ -1411,40 +1429,12 @@ static void show(taxiroute *o, const char *name)
         copy_str(o->via[o->nvia++], sizeof o->via[0], name);
 }
 
-/* It chose to cross that runway itself: it holds short of it. */
-static int hold_short(planner *q, int rw)
-{
-    rwords *w = q->w;
-    int surf = q->g->rw[rw].surf;
-    unsigned i;
-    rstep *h;
-    for (i = 0; i < w->n; i++)
-        if (w->st[i].surf == surf)
-            return 0;
-    for (i = 0; i < w->nhs; i++)
-        if (w->hs[i].surf == surf)
-            return 0;
-    if (w->nhs + (w->n > 0 && w->st[w->n - 1u].kind == SBX_RUNWAY) >= SBX_MAX_HOLDS) {
-        text_snprintf(q->err, q->cap, TL(q->lang, sweatbox_route_too_many_holds), SBX_MAX_HOLDS);
-        return -1;
-    }
-    h = &w->hs[w->nhs++];
-    memset(h, 0, sizeof *h);
-    h->kind = SBX_RUNWAY;
-    h->surf = surf;
-    copy_str(h->name, sizeof h->name, rw_name(q->g, surf, 0));
-    return 0;
-}
-
 typedef struct {
     uint32_t p;
     unsigned layer;
 } passed;
 
-/* Nobody named what it taxies on there: it holds short of runways. */
-static int own_choice(const layer *l) { return l->any || l->unsaid; }
-
-/* The corners of the way found, the names on it, and the runways. */
+/* The corners of the way found, and the names on it. */
 static int trace(planner *q, search *s, const begin *b)
 {
     const net *g = s->g;
@@ -1493,9 +1483,6 @@ static int trace(planner *q, search *s, const begin *b)
             corner_add(out, s->seed[seed].lead, -1);
     }
     corner_add(out, s->seed[seed].q, n > 0 ? g->surf[v[n - 1u].p] : g->surf[s->seed[seed].a]);
-    if (own_choice(&s->l[k]) && crossed(g, b->p, s->seed[seed].q, s->work) >= 0 &&
-        hold_short(q, crossed(g, b->p, s->seed[seed].q, s->work)) != 0)
-        goto out;
     for (i = n; i-- > 0;) {
         uint32_t a = v[i].p;
         int f = g->surf[a];
@@ -1503,19 +1490,11 @@ static int trace(planner *q, search *s, const begin *b)
         if (i + 1u < n) {
             uint32_t z = v[i + 1u].p;
             const layer *l = &s->l[v[i].layer];
-            int rw = own_choice(l) ? enters(s, z, a) : -1;
             ft = g->head[g->surf[z]] == g->head[f] ? ft + sbx_xy_dist(g->p[z], g->p[a]) : 0.0;
             if (l->any && ft > 60.0 && f != q->r->rw_surf) /* the runway it has landed on needs no name */
                 show(q->out, g->apt->s[f].name);
-            if (rw >= 0 && g->rw[rw].surf != s->dep && g->rw[rw].surf != s->on_rw && hold_short(q, rw) != 0)
-                goto out;
-        } else if (own_choice(&s->l[v[i].layer])) {
-            int rw = enters_from(s, s->seed[seed].q, a, 0);
-            if (s->l[v[i].layer].any && sbx_xy_dist(s->seed[seed].q, g->p[a]) > 60.0 && f != q->r->rw_surf)
-                show(q->out, g->apt->s[f].name);
-            if (rw >= 0 && g->rw[rw].surf != s->dep && g->rw[rw].surf != s->on_rw && hold_short(q, rw) != 0)
-                goto out;
-        }
+        } else if (s->l[v[i].layer].any && sbx_xy_dist(s->seed[seed].q, g->p[a]) > 60.0 && f != q->r->rw_surf)
+            show(q->out, g->apt->s[f].name);
         if (!s->l[v[i].layer].any && (g->apt->s[f].kind != SBX_RUNWAY || (int)f != s->dep)) {
             unsigned j;
             for (j = 0; j < q->w->n && q->w->st[j].surf != g->head[f]; j++) {}
@@ -1557,13 +1536,8 @@ static int trace(planner *q, search *s, const begin *b)
         corner_add(out, t->q, g->surf[t->a]);
         q->out->led = t->led;
         q->out->lead = t->lead;
-        if (own_choice(&s->l[s->end_layer]) && out->n >= 2) {
-            int rw = n > 0 ? enters_from(s, t->q, v[0].p, 1) : -1;
-            if (s->l[s->end_layer].any && sbx_xy_dist(out->v[out->n - 2].p, t->q) > 60.0)
-                show(q->out, g->apt->s[g->surf[t->a]].name);
-            if (rw >= 0 && g->rw[rw].surf != s->on_rw && hold_short(q, rw) != 0)
-                goto out;
-        }
+        if (s->l[s->end_layer].any && out->n >= 2 && sbx_xy_dist(out->v[out->n - 2].p, t->q) > 60.0)
+            show(q->out, g->apt->s[g->surf[t->a]].name);
     }
     for (i = 0; i < s->on.n; i++)
         corner_add(out, s->on.v[i].p, s->on.v[i].surf);
@@ -1767,7 +1741,6 @@ static int leg(planner *q, const begin *b, const rstep *st, unsigned n, const rs
             goto nomem;
         if (*q->work < 0)
             goto done;
-        l->unsaid = k == 0 && unsaid;
         if (k == 0 && b->line >= 0.0) { /* tail first: from the line that leads out of the stand. Before the others, which come there too */
             foot f[FEET_MAX + 2u];
             unsigned m = feet_behind(g, b->p, b->line, heads[0], f, q->work);

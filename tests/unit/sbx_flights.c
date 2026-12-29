@@ -79,6 +79,7 @@ int flight_fly(size_t i, flight *f)
         id = play_add(s, c->add);
     else
         id = fly_ac(s, c->type, sbx_offset(fly_pt(s, c->fix).pos, c->brg, c->nm), c->alt, c->hdg, c->kt)->pub.id;
+    sim_get(s, id)->pilot = 0; /* as fast as is usual: the limits in test_sbx_motion.c were measured with these flights */
     jumps = play_at(s, id)->jumps;
     for (k = 0; k <= n; k++) {
         flight_step *q = &f->v[f->n];

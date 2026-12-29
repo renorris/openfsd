@@ -133,7 +133,7 @@ static void test_procs(void)
     k = sbn_procs(n, "XXDB", SBX_NP_SID, "16", p, 32);
     T_ASSERT(in_procs(p, k, "ROSD2C") && !in_procs(p, k, "LUMI1A"));
     k = sbn_procs(n, "XXDB", SBX_NP_SID, "", p, 32);
-    T_EQ_INT(k, 7);
+    T_EQ_INT(k, 8);
     k = sbn_procs(n, "XXDB", SBX_NP_STAR, "10L", p, 32);
     T_ASSERT(in_procs(p, k, "LUMI2R") && !in_procs(p, k, "ROSD1N"));
     k = sbn_procs(n, "XXDB", SBX_NP_APPROACH, "28L", p, 32);

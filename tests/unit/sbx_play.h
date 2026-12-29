@@ -30,6 +30,7 @@ void play_parameters(sbx_sim *s, uint32_t ground, uint32_t air, int nav);
 
 void play_hear(void *ud, int kind, uint32_t id, uint32_t khz, const char *text); /* sbx_sim_config.say */
 int play_cmd(sbx_sim *s, uint32_t id, const char *line);
+int play_say(sbx_sim *s, uint32_t id, const char *line);       /* all that is said in one line, as a window sends it: how many commands were refused */
 void play_airport(const char *file, sbx_apt *a);
 void play_manual_airport(sbx_apt *a);                         /* the one of the sweatbox's manual */
 sbx_sim *play_start_on(const sbx_apt *a, uint64_t seed);
@@ -37,6 +38,9 @@ sbx_sim *play_start(uint64_t seed);
 void play_step(sbx_sim *s);
 void play_run(sbx_sim *s, double secs);
 int play_until(sbx_sim *s, uint32_t id, int st, double secs); /* until it is in that state: 1, or 0 after so many seconds */
+/* `while (cond)` around one step of the simulation, for so many seconds of its time at most: then the test has failed. */
+#define PLAY_WHILE(cond, secs) for (double left_ = (secs); (cond) && play_goes_on(&left_, __FILE__, __LINE__, #cond);)
+int play_goes_on(double *left, const char *file, int line, const char *cond);
 uint32_t play_add(sbx_sim *s, const char *args);              /* `add`, and which one that was */
 const sbx_ac *play_at(const sbx_sim *s, uint32_t id);         /* never NULL */
 

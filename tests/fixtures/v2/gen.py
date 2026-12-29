@@ -753,6 +753,8 @@ SBX_RECORDS = [
         S("contact", T(0, 23), "Who its pilot talks to, as an operator wrote it (`TOWER 118.6`), or empty."),
         S("route_rest", T(0, 256), "What follows `route` when the route is longer than that has room for, or empty."),
         S("rerouted", FLAG, "1: an operator has given it another route since the one in `route` was filed."),
+        S("sid_top", "vu", "With a departure in its flight plan, until it has flown that: the altitude its climb on it ends at, feet. 0: no departure ahead."),
+        S("sid_top_by", "u8", "Where `sid_top` is from. 0: there is none, or an older server. 1: the altitude that this aircraft was given. 2: the top altitude an operator or the scenario set for that departure. 3: the path of the departure ends at it. 4: the airport's initial climb altitude."),
     ]),
     Record(6, "GONE", "An aircraft of that session is gone.", [
         S("session", "u64", "Its session id."),
@@ -1318,7 +1320,7 @@ def build_sweatbox_fixtures():
                      roll_rate=0, pitch_rate=0, acc_along=0, acc_vert=0)
     no_exit = dict(exit="", exit_side=0)
     no_wait = dict(waits=0, waits_s=-1, behind="")
-    no_rest = dict(route_rest="", rerouted=0)
+    no_rest = dict(route_rest="", rerouted=0, sid_top=0, sid_top_by=0)
     no_note = dict(cleared_land=0, contact="", **no_rest)
     sbx_fx("aircraft-holding", "Holding short at Dublin.", "AIRCRAFT", dict(
            session="AAL123", callsign="AAL123", type="H/B772/L", engine=ord("J"), weight=ord("H"), rules=ord("I"),
@@ -1344,7 +1346,15 @@ def build_sweatbox_fixtures():
            status="Arrival ALPHO1X", todo="", runway="28L", hold_short="", on="", want_hdg=-1, want_alt=-1,
            want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=0, way_ft=0, way_held=0,
            fms=12, fms_leg=1, lnav=1, vnav=1, next="BRAVI", next_nm10=74, next_s=92, approach="I28L", app_cleared=1, missed=0,
-           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1))
+           **no_motion, exit="S6", exit_side=-1, **no_wait, cleared_land=0, contact="TOWER 118.6", route_rest="", rerouted=1, sid_top=0, sid_top_by=0))
+    sbx_fx("aircraft-departure", "It climbs on a departure with a made-up name, to the top altitude that was set for that.", "AIRCRAFT", dict(
+           session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),
+           dep="XXDB", arr="EGLL", cruise_ft=24000, route="ALPHO1X ALPHO", remarks="", squawk=2141, xpdr=1,
+           lat_e7=530000000, lon_e7=-55000000, alt_ft=3040, vs_fpm=2500, gs_kt=250, hdg=105, track=102, on_ground=0, st=9,
+           status="Climbing via ALPHO1X to BRAVI, top 14000", todo="", runway="", hold_short="", on="", want_hdg=-1, want_alt=14000,
+           want_kt=-1, landing=0, cleared_takeoff=0, traffic=0, helo=0, way=0, way_ft=0, way_held=0,
+           fms=13, fms_leg=1, lnav=1, vnav=1, next="BRAVI", next_nm10=74, next_s=92, approach="", app_cleared=0, missed=0,
+           **no_motion, **no_exit, **no_wait, cleared_land=0, contact="", route_rest="", rerouted=0, sid_top=14000, sid_top_by=2))
     LONG_ROUTE = " ".join(["DCT", "ALPHO"] + ["DCT", "BRAVI", "DCT", "ALPHO"] * 13)
     sbx_fx("aircraft-behind", "It stands behind another one. Its route goes on in `route_rest`.", "AIRCRAFT", dict(
            session="AAL365", callsign="AAL365", type="B738/L", engine=ord("J"), weight=ord("L"), rules=ord("I"),

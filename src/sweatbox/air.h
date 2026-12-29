@@ -30,6 +30,10 @@
 
 #define SBX_AIR_MAX_ENTRIES 4000u
 #define SBX_AIR_MAX_DO 16u
+#define SBX_TOPS_MAX 64u     /* top altitudes of departures */
+#define SBX_TOP_MIN 100      /* feet */
+#define SBX_TOP_MAX 60000
+#define SBX_SID_STEM 7       /* letters in the name of a departure, without its number */
 #define SBX_CALLSIGN_MAX 10u
 #define SBX_TYPE_MAX 15u      /* "H/B763/L" */
 #define SBX_ROUTE_MAX 511u
@@ -98,12 +102,19 @@ typedef struct {
 } sbx_air_entry;
 
 typedef struct {
+    char sid[SBX_SID_STEM + 1];      /* "LUMI": of LUMI1A, LUMI2B... */
+    int ft;
+} sbx_air_top;
+
+typedef struct {
     sbx_air_entry *e;
     size_t n, cap;
     /* only in openfsd's format */
     char title[SBX_TITLE_MAX + 1];
     char airport[SBX_NAME_MAX + 1];  /* "EIDW", "" */
     char *briefing;                  /* for the instructor, UTF-8, or NULL */
+    sbx_air_top top[SBX_TOPS_MAX];   /* top altitudes of the airport's departures (`topalt`) */
+    size_t ntop;
     sbx_apt *own_airport;            /* the airport travels in the same file, or NULL */
     char *extra;
 } sbx_air;
@@ -112,6 +123,9 @@ void sbx_air_init(sbx_air *a);
 void sbx_air_free(sbx_air *a);
 int sbx_air_copy(sbx_air *dst, const sbx_air *src);
 int sbx_air_equal(const sbx_air *a, const sbx_air *b);
+/* The name of a departure without its number, in capitals: "LUMI1A": "LUMI". "": that is no name of one. */
+void sbx_sid_stem(const char *id, char out[SBX_SID_STEM + 1]);
+int sbx_air_set_top(sbx_air *a, const char *sid, int ft); /* -1: no name of a departure, or there are too many */
 void sbx_acdef_init(sbx_acdef *d);   /* a parked C172 with nothing filed */
 void sbx_acdef_free(sbx_acdef *d);   /* its commands */
 int sbx_acdef_copy(sbx_acdef *dst, const sbx_acdef *src);

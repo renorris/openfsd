@@ -63,7 +63,7 @@ static void on_the_ground(void)
 
     T_CASE("cleared for take-off, but it holds short of something else on the way there");
     id = play_add(s, "v s p @GA1 C172");
-    OK(id, "taxi g1 m f b b7 28l hs f");
+    OK(id, "taxi g1 m f b b7 28l cross 16 hs f");
     OK(id, "cto");
     UNTIL(id, SBX_ST_HOLD_SHORT, 900);
     T_EQ_STR(play_at(s, id)->hold_short, "F");
@@ -81,7 +81,7 @@ static void at_the_runway(void)
 {
     sbx_sim *s = play_start(32);
     uint32_t id = play_add(s, "v s p @GA1 C172"), t, back;
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_HOLD_SHORT, 900);
     t = now_s(s);
     WAITS(id, SBX_WAITS_YOU, t, "");
@@ -155,6 +155,7 @@ static void short_of_the_other(void)
     T_EQ_INT(sbx_apt_read(slice_cstr(crossing), &a, NULL), 0);
     s = play_start_on(&a, 3);
     id = play_add(s, "v s p 9 5 C172");
+    OK(id, "cl");
     OK(id, "lahso 36");
     play_run(s, 10);
     GOES(id);
@@ -172,10 +173,10 @@ static void behind_others(void)
     uint32_t b = play_add(s, "v s p @GA2 C152"), id = play_add(s, "v s p @GA1 C172"), t;
     ac *c, *o;
     T_CASE("behind one that is held: whom, and not the instructor");
-    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "taxi g1 m f b b7 28l cross 16");
     play_run(s, 45);
     OK(b, "hold");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_FOLLOW, 200);
     t = now_s(s);
     WAITS(id, SBX_WAITS_BEHIND, t, play_at(s, b)->callsign);
@@ -351,6 +352,152 @@ static void departure_vectors(void)
     sbx_sim_free(s);
 }
 
+/* Its status as it says it, with "not cleared to land" at the end, or without. */
+#define FINAL_WAITS(id, rw, since)                                                                                  \
+    do {                                                                                                            \
+        char on_[64];                                                                                               \
+        snprintf(on_, sizeof on_, "%s", play_text(TE(sweatbox_status_final), rw));                                  \
+        WAITS(id, SBX_WAITS_YOU, since, "");                                                                        \
+        T_EQ_STR(play_at(s, id)->status, play_text("%s, %s", on_, TE(sweatbox_remark_not_cleared_land)));           \
+    } while (0)
+#define FINAL_GOES(id, more)                                                                                        \
+    do {                                                                                                            \
+        GOES(id);                                                                                                   \
+        T_ASSERT(strstr(play_at(s, id)->status, TE(sweatbox_remark_not_cleared_land)) == NULL);                     \
+        T_ASSERT((strstr(play_at(s, id)->status, TE(sweatbox_remark_cleared_land)) != NULL) == (more));             \
+    } while (0)
+
+/* On final, and no controller has cleared it to land: it waits for that, and lands without it. */
+static void on_the_final(void)
+{
+    static const char *const clears[] = {"cl", "cl 28r", "tg", "sg", "la", "cleared to land runway 28r"};
+    sbx_sim *s = play_start(38), *o;
+    uint32_t id, t;
+    size_t i;
+    char err[200];
+    buf b;
+    T_CASE("a circuit: it waits from the turn onto final on, until it is cleared");
+    id = play_add(s, "v s p -10 8 2000");
+    OK(id, "eld 28r");
+    for (i = 0; play_at(s, id)->st != SBX_ST_FINAL && i < 6000; i++) {
+        GOES(id);
+        play_step(s);
+    }
+    t = now_s(s);
+    FINAL_WAITS(id, "28R", t);
+    play_run(s, 7);
+    FINAL_WAITS(id, "28R", t); /* since when, not how long */
+    for (i = 0; i < sizeof clears / sizeof clears[0]; i++) {
+        T_EQ_INT(play_say(s, id, clears[i]), 0);
+        FINAL_GOES(id, 1); /* at once, not with the next step */
+        play_run(s, 1);
+        FINAL_GOES(id, 1);
+        OK(id, "cl off");
+        FINAL_WAITS(id, "28R", now_s(s));
+        play_run(s, 1);
+    }
+
+    T_CASE("a full stop is no clearance; going around ends it");
+    OK(id, "fs");
+    T_EQ_INT(play_at(s, id)->waits, SBX_WAITS_YOU);
+    OK(id, "ga");
+    FINAL_GOES(id, 0);
+    play_run(s, 1);
+    FINAL_GOES(id, 0);
+
+    T_CASE("the next time round it waits again, also when it was cleared the last time; and it lands without");
+    OK(id, "eld 28r");
+    OK(id, "tg"); /* for all rounds, and no clearance yet */
+    UNTIL(id, SBX_ST_FINAL, 900);
+    FINAL_WAITS(id, "28R", now_s(s));
+    OK(id, "cl");
+    FINAL_GOES(id, 1);
+    UNTIL(id, SBX_ST_LANDING, 300);
+    GOES(id);
+    UNTIL(id, SBX_ST_FINAL, 1200);
+    FINAL_WAITS(id, "28R", now_s(s));
+    UNTIL(id, SBX_ST_LANDING, 300);
+    GOES(id);
+    T_EQ_INT(play_at(s, id)->waits_s, 0);
+    sbx_sim_delete(s, id);
+
+    T_CASE("cleared before it is on final: it never waits");
+    id = play_add(s, "v s p -10 8 2000");
+    OK(id, "eld 28r");
+    OK(id, "cl");
+    for (i = 0; play_at(s, id)->st != SBX_ST_LANDING && i < 6000; i++) {
+        GOES(id);
+        play_step(s);
+    }
+    T_ASSERT(play_at(s, id)->st == SBX_ST_LANDING);
+    sbx_sim_delete(s, id);
+
+    T_CASE("an approach from far out, and one that is put on final");
+    id = play_add(s, "i l j -90 18 5000");
+    OK(id, "app 28L");
+    UNTIL(id, SBX_ST_FINAL, 1500);
+    FINAL_WAITS(id, "28L", now_s(s));
+    sbx_sim_delete(s, id);
+    id = play_add(s, "i l j 28l 6 A320");
+    FINAL_WAITS(id, "28L", now_s(s));
+    play_run(s, 20);
+
+    T_CASE("saved and loaded on final: since the same time, or cleared");
+    o = play_start(39);
+    t = now_s(s) - 20;
+    for (i = 0; i < 2; i++) {
+        buf_init(&b, 4u << 20);
+        T_EQ_INT(sbx_sim_save(s, &b), 0);
+        T_EQ_INT(sbx_sim_load(o, buf_slice(&b), err, sizeof err), 0);
+        T_EQ_INT(sbx_sim_at(o, 0)->waits, i == 0 ? SBX_WAITS_YOU : SBX_WAITS_NO);
+        T_EQ_INT((long long)sbx_sim_at(o, 0)->waits_s, i == 0 ? t : 0);
+        play_step(o);
+        T_EQ_INT(sbx_sim_at(o, 0)->waits, i == 0 ? SBX_WAITS_YOU : SBX_WAITS_NO);
+        T_EQ_INT((long long)sbx_sim_at(o, 0)->waits_s, i == 0 ? t : 0);
+        T_EQ_STR(sbx_sim_at(o, 0)->status, play_at(s, id)->status);
+        buf_free(&b);
+        OK(id, "cl");
+    }
+    sbx_sim_free(o);
+    sbx_sim_delete_all(s);
+
+    T_CASE("a helicopter that goes to a stand does not");
+    id = play_add(s, "v s h -270 3 1200 EC35");
+    OK(id, "land @GA3");
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_FINAL);
+    for (i = 0; !play_at(s, id)->on_ground && i < 3000; i++) {
+        FINAL_GOES(id, 0);
+        play_step(s);
+    }
+    T_ASSERT(play_at(s, id)->on_ground);
+    sbx_sim_free(s);
+}
+
+/* To another airport: who lands there is not on the list, nobody here clears it. */
+static void on_final_elsewhere(void)
+{
+    sbx_sim *s = fly_world();
+    ac *c = in_the_air(s, "PELIX", 330, 20, 12000, 150);
+    fms_answer said;
+    uint32_t id = c->pub.id;
+    int i;
+    T_CASE("landing at another airport: no");
+    memset(&said, 0, sizeof said);
+    T_EQ_INT(fms_route(s, c, "PELIX", "XXDB", "XXFA", &said), 0);
+    T_EQ_INT(fms_as_filed(s, c, &said), 0);
+    for (i = 0; i < 40000 && sbx_sim_get(s, id) != NULL; i++) {
+        const sbx_ac *a = play_at(s, id);
+        if (a->waits != SBX_WAITS_NO || strstr(a->status, TE(sweatbox_remark_not_cleared_land)) != NULL) {
+            t_fail(__FILE__, __LINE__, "after %d s: %s", i / 5, a->status);
+            break;
+        }
+        play_step(s);
+    }
+    T_ASSERT(sbx_sim_get(s, id) == NULL);
+    T_ASSERT(play_was_heard(play_text(TE(sweatbox_notice_landed_elsewhere), "XXFA")));
+    sbx_sim_free(s);
+}
+
 /* A session that is saved keeps since when; one saved by an older server begins when it is loaded. */
 static void saved(void)
 {
@@ -359,7 +506,7 @@ static void saved(void)
     char err[200];
     buf b;
     T_CASE("saved and loaded");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     UNTIL(id, SBX_ST_HOLD_SHORT, 900);
     t = now_s(s);
     play_run(s, 77);
@@ -396,6 +543,8 @@ void suite_sbx_waits(void)
     after_going_around();
     past_the_plan();
     departure_vectors();
+    on_the_final();
+    on_final_elsewhere();
     saved();
     T_CASE("the checks after every step");
     if (play_check.bad)

@@ -446,7 +446,7 @@ sbx_sim *sbx_sim_new(const sbx_sim_config *cfg)
     if (s->cfg.history_bytes == 0)
         s->cfg.history_bytes = SBX_HISTORY_BYTES;
     s->st.rng = cfg->seed;
-    s->st.delete_parked = s->st.spacing = s->st.reports = 1;
+    s->st.spacing = s->st.reports = 1;
     s->next_id = 1;
     s->looks = NAV_WORK_MAX;
     s->utc_s = -1;
@@ -1149,9 +1149,11 @@ static void along_plan(const sbx_sim *s, wording *t, const ac *c)
         put(t, TL(l, sweatbox_status_vectors), degrees(s, c->pub.hdg));
     else if (c->fms.how == FHOW_COURSE)
         put(t, TL(l, sweatbox_status_course), magnetic(s, &g->fix, c->fms.crs), z);
-    else if (g->sec == FSEC_SID)
+    else if (g->sec == FSEC_SID) {
         put(t, via ? TL(l, sweatbox_status_climb_via) : TL(l, sweatbox_status_on_departure), p->sid, z);
-    else if (g->sec == FSEC_STAR)
+        if (via && c->fms.top > 0.0 && fabs(c->hold_alt - c->fms.top) < 0.5 && c->pub.alt_ft < c->hold_alt - 100.0)
+            add(t, TL(l, sweatbox_remark_top), (int)floor(c->hold_alt + 0.5));
+    } else if (g->sec == FSEC_STAR)
         put(t, via ? TL(l, sweatbox_status_descend_via) : TL(l, sweatbox_status_on_arrival), p->star, z);
     else if (c->fms.how != FHOW_PLAN)
         put(t, TL(l, sweatbox_status_direct_to), z);
@@ -1412,7 +1414,7 @@ static void todo_line(const sbx_sim *s, const ac *c, wording *t)
     text_lang l = t->lang;
     if (c->pub.on_ground) {
         if (c->way != NULL && c->way->todo[0] != '\0' && !(c->way->req.kind == W_PUSH && c->pend[0] != '\0'))
-            copy_str(t->s, sizeof t->s, c->way->todo);
+            way_todo(c->way, c->pub.way_held, l, t->s, sizeof c->pub.todo);
         else if (c->pub.st == SBX_ST_LANDING || c->pub.st == SBX_ST_STOPPED)
             after_landing(s, t, c);
         else if (c->pend[0] != '\0')
@@ -1468,6 +1470,8 @@ static void told_landing(sbx_sim *s, const ac *c, wording *t)
         add(&w, TL(l, sweatbox_remark_lands_on), c->pub.runway);
     if (c->pub.cleared_land)
         add_text(&w, TL(l, sweatbox_remark_cleared_land));
+    else if (obey_wants_landing(s, c))
+        add_text(&w, TL(l, sweatbox_remark_not_cleared_land));
     else if (c->expects[0] == 'V' && c->expects[1] >= '0' && c->expects[1] <= '9')
         add(&w, TL(l, sweatbox_remark_expects_visual), c->expects + 1);
     else if (c->expects[0] != '\0') {
@@ -1589,6 +1593,7 @@ void ac_refresh(sbx_sim *s, ac *c)
     c->pub.want_alt = c->pub.on_ground ? -1.0 : c->hold_alt;
     c->pub.want_kt = c->pub.on_ground && c->taxi_kt > 0 ? c->taxi_kt : c->hold_kt > 0.0 ? c->hold_kt : -1.0;
     fms_publish(c);
+    c->pub.sid_top = fmax(fms_climbs_to(s, c, &c->pub.sid_top_by), 0.0);
     c->pub.todo_told = !c->pub.on_ground && c->nav != NAV_LEG && c->nav != NAV_PATH && c->nav != NAV_SPOT;
     c->pub.cleared_land = obey_cleared_to_land(s, c);
     if (!c->pub.cleared_land)

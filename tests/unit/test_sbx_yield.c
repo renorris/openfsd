@@ -21,20 +21,6 @@ static unsigned rnd(unsigned n)
     return (unsigned)((dice >> 11) % n);
 }
 
-/* All that is said in one line, as a window sends it. How many of its commands were refused. */
-static int say_line(sbx_sim *s, uint32_t id, const char *line)
-{
-    char one[900];
-    const char *p = line;
-    int no = 0;
-    while ((p = sbx_cmd_split(p, one, sizeof one)) != NULL || one[0] != '\0') {
-        no += one[0] != '\0' && play_cmd(s, id, one) != 0;
-        if (p == NULL)
-            break;
-    }
-    return no;
-}
-
 /* Steps until it stands at a line: which one, "" none within that time. */
 static const char *next_stop(sbx_sim *s, uint32_t id, double secs)
 {
@@ -62,10 +48,10 @@ static void test_hold_short(void)
     for (i = 0; i < sizeof AT_B / sizeof AT_B[0]; i++) {
         T_CASE(AT_B[i]);
         id = play_add(s, "v s p @GA1 C172");
-        OK(id, "taxi g1 m f b b7 28l");
+        OK(id, "taxi g1 m f b b7 28l cross 16");
         play_run(s, 50);
         snprintf(todo, sizeof todo, "%s", play_at(s, id)->todo);
-        T_EQ_INT(say_line(s, id, AT_B[i]), 0);
+        T_EQ_INT(play_say(s, id, AT_B[i]), 0);
         T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI); /* it goes on */
         T_ASSERT(play_at(s, id)->gs_kt > 5.0);
         T_ASSERT(strncmp(play_at(s, id)->todo, todo, strlen(todo)) == 0); /* along the same way */
@@ -80,7 +66,7 @@ static void test_hold_short(void)
     T_CASE("hold short: what cannot be, and nothing changes then");
     id = play_add(s, "v s p @GA1 C172");
     NO(id, "hold short of b", TE(sweatbox_refused_not_taxiing));
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     play_run(s, 60);
     snprintf(todo, sizeof todo, "%s", play_at(s, id)->todo);
     NO(id, "hold short of n", play_text(TE(sweatbox_refused_hs_not_there), "N"));
@@ -124,17 +110,17 @@ static void test_hold_short_alone(void)
     uint32_t id;
     T_CASE("hold short, and nothing else: of the next runway");
     id = play_add(s, "v s p @GA4 C172");
-    OK(id, "taxi g1 m f b b7 28l");
+    OK(id, "taxi g1 m f b b7 28l cross 16");
     play_run(s, 30);
     OK(id, "cto");
     OK(id, "hs"); /* that was about the take-off, as ever */
     T_ASSERT(!play_at(s, id)->cleared_takeoff);
     NO(id, "hs", TE(sweatbox_refused_hs_when));
-    T_EQ_INT(say_line(s, id, "hold short"), 0);
+    T_EQ_INT(play_say(s, id, "hold short"), 0);
     T_EQ_STR(play_said, play_text(TE(sweatbox_answer_short_of), "16"));
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
     T_EQ_STR(next_stop(s, id, 600), "16"); /* M crosses it, and it would not have stopped */
-    T_EQ_INT(say_line(s, id, "hold short"), 1);
+    T_EQ_INT(play_say(s, id, "hold short"), 1);
     OK(id, "res");
     play_run(s, 60);
     OK(id, "hold short");
@@ -172,22 +158,22 @@ static void test_hold_short_later(void)
 
     T_CASE("cross one, hold short of another: both, in one line");
     id = play_add(s, "v s p @GA4 C172");
-    T_EQ_INT(say_line(s, id, "runway 28L, taxi via G1, M, F, B, B7, hold short of runway 16"), 0);
+    T_EQ_INT(play_say(s, id, "runway 28L, taxi via G1, M, F, B, B7, hold short of runway 16"), 0);
     play_run(s, 20);
-    T_EQ_INT(say_line(s, id, "cross runway 16, hold short of taxiway B"), 0);
+    T_EQ_INT(play_say(s, id, "cross runway 16, hold short of taxiway B"), 0);
     T_EQ_INT(play_at(s, id)->st, SBX_ST_TAXI);
     T_EQ_STR(next_stop(s, id, 900), "B");
-    T_EQ_INT(say_line(s, id, "continue, hold short of runway 28L"), 0);
+    T_EQ_INT(play_say(s, id, "continue, hold short of runway 28L"), 0);
     T_EQ_STR(next_stop(s, id, 900), "28L");
     sbx_sim_delete_all(s);
 
     T_CASE("on a stand: taxi, cross, and hold short of the departure runway");
     id = play_add(s, "i l j @101 A320");
-    T_EQ_INT(say_line(s, id, "runway 34, taxi via M, hold short of runway 34"), 0);
+    T_EQ_INT(play_say(s, id, "runway 34, taxi via M, hold short of runway 34"), 0);
     T_EQ_STR(next_stop(s, id, 900), "34");
     sbx_sim_delete_all(s);
     id = play_add(s, "v s p @GA4 C172");
-    T_EQ_INT(say_line(s, id, "runway 28L, taxi via G1, M, F, B, B7, cross runway 16, hold short of runway 28L"), 1); /* it does not stop there */
+    T_EQ_INT(play_say(s, id, "runway 28L, taxi via G1, M, F, B, B7, cross runway 16, hold short of runway 28L"), 0);
     T_EQ_STR(next_stop(s, id, 1500), "28L");
     sbx_sim_delete_all(s);
 
@@ -195,7 +181,7 @@ static void test_hold_short_later(void)
     id = play_add(s, "v s p @GA4 C172");
     OK(id, "taxi g1 m f b b7 28l hs 16");
     T_EQ_STR(next_stop(s, id, 600), "16");
-    T_EQ_INT(say_line(s, id, "cross runway 16, hold short of runway 28L"), 0);
+    T_EQ_INT(play_say(s, id, "cross runway 16, hold short of runway 28L"), 0);
     play_run(s, 20);
     T_ASSERT(play_at(s, id)->gs_kt > 5.0); /* it crosses */
     T_EQ_STR(next_stop(s, id, 1500), "28L");
@@ -205,8 +191,8 @@ static void test_hold_short_later(void)
     play_manual_airport(&a);
     s = play_start_on(&a, 5);
     id = play_add(s, "i l j 28L 5 A320");
-    T_EQ_INT(say_line(s, id, "runway 28L, cleared to land"), 0);
-    T_EQ_INT(say_line(s, id, "exit S5, hold short of taxiway S"), 0);
+    T_EQ_INT(play_say(s, id, "runway 28L, cleared to land"), 0);
+    T_EQ_INT(play_say(s, id, "exit S5, hold short of taxiway S"), 0);
     T_EQ_STR(next_stop(s, id, 600), "S");
     T_ASSERT(is_before(s, id, "S"));
     sbx_sim_free(s);
@@ -410,7 +396,7 @@ static void test_runway_first(void)
         sbx_sim_delete_all(s);
         sbx_sim_step(s);
         id = play_add(s, "v s p @GA4 C172");
-        T_EQ_INT(say_line(s, id, V[i].said), 0);
+        T_EQ_INT(play_say(s, id, V[i].said), 0);
         T_ASSERT(sim_get(s, id)->way != NULL && fabs(sim_get(s, id)->way->len - w->len) < 0.01);
         T_EQ_INT((long long)sim_get(s, id)->way->nhold, (long long)w->nhold);
         way_drop(w);
@@ -452,10 +438,10 @@ static void test_runway_first(void)
     T_CASE("right beside the runway: which of the two is asked, and nothing is done");
     s = play_start(5);
     id = play_add(s, "v s p @GA4 C172");
-    OK(id, "taxi g1 m f b b4");
-    UNTIL(id, SBX_ST_HOLD, 1500);
+    OK(id, "taxi g1 m f b b4 cross 16");
+    UNTIL(id, SBX_ST_HOLD_SHORT, 1500);
     NO(id, "taxi 10r b2", play_text(TE(sweatbox_route_ask_runway), "10R", "b2 10r", "10r b2"));
-    T_EQ_INT(play_at(s, id)->st, SBX_ST_HOLD);
+    T_EQ_INT(play_at(s, id)->st, SBX_ST_HOLD_SHORT);
     OK(id, "taxi via 10r b2");
     T_ASSERT(strstr(play_at(s, id)->todo, "10R") != NULL);
     OK(id, "taxi b2 10r");
@@ -469,7 +455,7 @@ static void test_runway_first(void)
 static void two(sbx_sim *s, uint32_t *early, uint32_t *late)
 {
     *late = play_add(s, "v s p @GA1 C172");
-    OK(*late, "taxi g1 m f b b7 28l");
+    OK(*late, "taxi g1 m f b b7 28l cross 16");
     *early = play_add(s, "i l j @101 A320");
     OK(*early, "push");
     play_run(s, 100);
@@ -510,7 +496,7 @@ static void test_give_way(void)
         play_run(s, 2);
         snprintf(line, sizeof line, "%s%s", SAID[i], i == 1 ? callsign + 3 : callsign); /* the end of it is enough */
         play_heard[0] = '\0';
-        T_EQ_INT(say_line(s, a, line), 0);
+        T_EQ_INT(play_say(s, a, line), 0);
         T_ASSERT(strstr(play_at(s, a)->todo, i == 4 ? play_text(TE(sweatbox_remark_follows), callsign) : play_text(TE(sweatbox_remark_gives_way), callsign)) != NULL);
         T_ASSERT(strncmp(play_at(s, a)->todo, todo, strlen(todo)) == 0);
         UNTIL(a, SBX_ST_FOLLOW, 60);
@@ -535,14 +521,14 @@ static void test_give_way_with(void)
     const way *w;
     T_CASE("with a taxi route, in one line and in both orders");
     b = play_add(s, "v s p @GA1 C172");
-    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "taxi g1 m f b b7 28l cross 16");
     a = play_add(s, "i l j @101 A320");
     OK(a, "push");
     play_run(s, 100);
     snprintf(line, sizeof line, "give way to %s", name_of(s, b));
     NO(a, line, play_text(TE(sweatbox_refused_first_no_way), name_of(s, b)));
     snprintf(line, sizeof line, "behind %s, taxi via F, B, B7, runway 28L", name_of(s, b));
-    T_EQ_INT(say_line(s, a, line), 0);
+    T_EQ_INT(play_say(s, a, line), 0);
     T_EQ_INT((long long)sim_get(s, a)->gives_to, (long long)b);
     snprintf(line, sizeof line, "behind %s taxi f b b7 28l", name_of(s, b));
     OK(a, line);
@@ -550,10 +536,10 @@ static void test_give_way_with(void)
     OK(a, "taxi f b b7 28l"); /* that alone: it does not wait any more */
     T_EQ_INT((long long)sim_get(s, a)->gives_to, 0);
     snprintf(line, sizeof line, "after %s has passed, runway 28L, taxi via F B B7", name_of(s, b));
-    T_EQ_INT(say_line(s, a, line), 0);
+    T_EQ_INT(play_say(s, a, line), 0);
     T_EQ_INT((long long)sim_get(s, a)->gives_to, (long long)b);
     snprintf(line, sizeof line, "runway 28L, taxi via F B B7, give way to %s", name_of(s, b));
-    T_EQ_INT(say_line(s, a, line), 0);
+    T_EQ_INT(play_say(s, a, line), 0);
     T_EQ_INT((long long)sim_get(s, a)->gives_to, (long long)b);
     T_ASSERT(first_on(s, "B", a, b, 1200) == b);
 
@@ -570,9 +556,9 @@ static void test_give_way_with(void)
     T_CASE("pushed back behind one that passes");
     a = play_add(s, "i l j @103 A320");
     b = play_add(s, "v s p @GA1 C172");
-    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "taxi g1 m f b b7 28l cross 16");
     snprintf(line, sizeof line, "give way to %s, pushback approved", name_of(s, b));
-    T_EQ_INT(say_line(s, a, line), 0);
+    T_EQ_INT(play_say(s, a, line), 0);
     play_run(s, 60);
     T_ASSERT(sim_get(s, a)->giving && play_at(s, a)->gs_kt < 0.01);
     T_EQ_STR(play_at(s, a)->on, "");
@@ -605,7 +591,7 @@ static void test_give_way_not(void)
     OK(b, "taxi g1 k");
     snprintf(line, sizeof line, "giveway %s", name_of(s, b));
     NO(a, line, play_text(TE(sweatbox_refused_first_apart), name_of(s, b)));
-    OK(b, "taxi m f b b7 28l");
+    OK(b, "taxi m f b b7 28l cross 16");
     { /* a part that two have */
         size_t i, k;
         char part[3] = "";
@@ -630,11 +616,11 @@ static void test_give_way_not(void)
     T_CASE("give way: too late, and then a taxi instruction with it is not done either");
     a = play_add(s, "v s p @GA1 C172");
     b = play_add(s, "v s p @GA4 C172");
-    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "taxi g1 m f b b7 28l cross 16");
     play_run(s, 60);
     OK(b, "hold");
     play_run(s, 10);
-    OK(a, "taxi g1 m f b b7 28l"); /* it comes up behind b */
+    OK(a, "taxi g1 m f b b7 28l cross 16"); /* it comes up behind b */
     play_run(s, 90);
     w = sim_get(s, b)->way;
     OK(b, "res");
@@ -679,7 +665,7 @@ static void test_never_for_ever(void)
     T_EQ_STR(play_heard, "");
     sbx_sim_delete_all(s);
     let_wait(s, &a, &b);
-    T_EQ_INT(say_line(s, a, "continue taxi"), 0);
+    T_EQ_INT(play_say(s, a, "continue taxi"), 0);
     goes_on(s, a);
     sbx_sim_delete_all(s);
 
@@ -707,7 +693,7 @@ static void test_never_for_ever(void)
 
     T_CASE("the other one gets another route, which comes this way too");
     let_wait(s, &a, &b);
-    OK(b, "taxi m f b b4 b 28l");
+    OK(b, "taxi m f b b4 b 28l cross 16");
     play_run(s, 10);
     T_EQ_INT((long long)sim_get(s, a)->gives_to, (long long)b);
     T_EQ_STR(play_heard, "");
@@ -731,9 +717,9 @@ static void test_never_for_ever(void)
     T_CASE("the other one stands behind this one, and cannot pass");
     b = play_add(s, "v s p @GA1 C172");
     a = play_add(s, "v s p @GA4 C172");
-    OK(a, "taxi g1 m f b b7 28l");
+    OK(a, "taxi g1 m f b b7 28l cross 16");
     play_run(s, 60);
-    OK(b, "taxi g1 m f b b7 28l");
+    OK(b, "taxi g1 m f b b7 28l cross 16");
     {
         char line[100];
         snprintf(line, sizeof line, "giveway %s", name_of(s, b));
@@ -830,7 +816,11 @@ static void test_many(int manual)
                     at = rnd((unsigned)a.ns);
                 while (a.s[at].kind != SBX_PARKING);
                 snprintf(line, sizeof line, "add i l j @%s %s", a.s[at].name, TYPES[rnd(5)]);
-            } while (sbx_sim_command(s, 0, line, NULL, NULL) != 0);
+            } while (sbx_sim_command(s, 0, line, NULL, NULL) != 0 && tries++ < 1000);
+            T_EQ_INT((long long)s->st.n, i + 1);
+            if (s->st.n != (size_t)i + 1u)
+                break;
+            tries = 0;
             id[i] = s->st.a[s->st.n - 1u].pub.id;
             do {
                 do

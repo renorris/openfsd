@@ -267,24 +267,17 @@ static float part_w(ctl *t, const char *words, const char *apt)
     return 12.0f + gw_text_w(t->f->f->ui, words) + (strcmp(apt, t->s->icao) != 0 ? gw_text_w(t->f->f->mono, apt) + 8.0f : 0.0f) + 20.0f;
 }
 
-/* One of its procedures in the words of a clearance, "LUMI2R from LUMIX"; a click opens the list to choose another. As wide as its
- * words are; *x moves on, and to the next row where there is no room for it. */
-static void part(ctl *t, int pick, const char *apt, const char *words, struct nk_color col, const char *rwy, float x0, float *x, float *y, float w)
+/* One of its procedures in the words of a clearance, "LUMI2R from LUMIX"; a click opens the list to choose another. */
+static void part(ctl *t, int pick, const char *apt, const char *words, struct nk_color col, const char *rwy, float x, float y, float all)
 {
     ctl_nav *n = t->nav;
     const struct nk_user_font *ui = t->f->f->ui, *mono = t->f->f->mono;
     int open = n->pick == pick, off = ctl_off(t), other = strcmp(apt, t->s->icao) != 0; /* not the airport that everybody looks at */
-    float aw = other ? gw_text_w(mono, apt) + 8.0f : 0.0f, all = part_w(t, words, apt), k;
+    float aw = other ? gw_text_w(mono, apt) + 8.0f : 0.0f, k;
     const char *write = pick == PICK_SID ? "sid " : pick == PICK_STAR ? "star " : "expect ";
     struct nk_command_buffer *cv = nk_window_get_canvas(t->f->ctx);
-    if (all > w)
-        all = w;
-    if (*x > x0 && *x + all > x0 + w) {
-        *x = x0;
-        *y += 30.0f;
-    }
     ctl_count(t, 1);
-    if (ctl_button(t, nk_rect(*x, *y, all, SMALL_H), "", "", off ? off : open ? SCT_ON : SCT_PLAIN)) {
+    if (ctl_button(t, nk_rect(x, y, all, SMALL_H), "", "", off ? off : open ? SCT_ON : SCT_PLAIN)) {
         if (n->set == NULL)
             ctl_write(t, write); /* its names have to be known then: the data belongs to somebody else */
         else {
@@ -299,13 +292,12 @@ static void part(ctl *t, int pick, const char *apt, const char *words, struct nk
             }
         }
     }
-    ctl_text(t, *x + 10.0f, *y + (SMALL_H - ui->height) / 2.0f, all - 30.0f - aw, words, ui, col);
+    ctl_text(t, x + 10.0f, y + (SMALL_H - ui->height) / 2.0f, all - 30.0f - aw, words, ui, col);
     if (other)
-        ctl_text(t, *x + all - 20.0f - aw + 8.0f, *y + (SMALL_H - mono->height) / 2.0f, aw, apt, mono, GW_FAINT);
+        ctl_text(t, x + all - 20.0f - aw + 8.0f, y + (SMALL_H - mono->height) / 2.0f, aw, apt, mono, GW_FAINT);
     k = open ? -2.5f : 2.5f;
-    nk_stroke_line(cv, *x + all - 15.0f, *y + 13.0f - k / 2.0f, *x + all - 11.0f, *y + 13.0f + k / 2.0f + k / 2.0f, 1.3f, GW_FAINT);
-    nk_stroke_line(cv, *x + all - 11.0f, *y + 13.0f + k / 2.0f + k / 2.0f, *x + all - 7.0f, *y + 13.0f - k / 2.0f, 1.3f, GW_FAINT);
-    *x += all + 6.0f;
+    nk_stroke_line(cv, x + all - 15.0f, y + 13.0f - k / 2.0f, x + all - 11.0f, y + 13.0f + k / 2.0f + k / 2.0f, 1.3f, GW_FAINT);
+    nk_stroke_line(cv, x + all - 11.0f, y + 13.0f + k / 2.0f + k / 2.0f, x + all - 7.0f, y + 13.0f - k / 2.0f, 1.3f, GW_FAINT);
 }
 
 /* "LUMI2R from LUMIX", "ILS 28L via NOLDA"; brief: only "LUMI2R". */
@@ -330,7 +322,7 @@ static const char *spoken(int kind, const v2_sbx_fms *f, char *z, size_t cap) { 
 
 static int names_one(int kind, const v2_sbx_fms *f) { return f != NULL && (kind == PICK_SID ? f->sid[0] : kind == PICK_STAR ? f->star[0] : f->app[0]) != '\0'; }
 
-/* Those that matter now, in a line: the departure until it has left, the arrival while it follows it or is still far out, the
+/* Those that matter now: the departure until it has left, the arrival while it follows it or is still far out, the
  * approach until it is on final. */
 static float procedures(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, float x, float y, float w)
 {
@@ -338,8 +330,8 @@ static float procedures(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, flo
     ctl_nav *n = t->nav;
     const char *here = t->s->icao, *const none[] = {"", T(gui_sweatbox_plan_no_departure), T(gui_sweatbox_plan_no_arrival), T(gui_sweatbox_plan_no_approach)};
     int away = a->arr[0] != '\0' && strcmp(a->arr, here) != 0, /* the arrivals of another airport are for its controllers */
-        leaves = a->on_ground || (strcmp(a->dep, here) == 0 && strcmp(a->arr, here) != 0), climbs = 0, arrives = 0, comes, k, brief, shown = 0, show_it[PICK_APPROACH + 1] = {0};
-    float y0 = y, at = x, all = 0.0f;
+        leaves = a->on_ground || (strcmp(a->dep, here) == 0 && strcmp(a->arr, here) != 0), climbs = 0, arrives = 0, comes, k, last = 0, col = 0, show_it[PICK_APPROACH + 1] = {0};
+    float y0 = y, half = (w - 6.0f) / 2.0f;
     char z[80];
     size_t i;
     for (i = 0; f != NULL && i < f->nleg; i++)
@@ -357,18 +349,23 @@ static float procedures(ctl *t, const v2_sbx_aircraft *a, const sca_seen *s, flo
             continue;
         }
         show_it[k] = 1;
-        all += part_w(t, names_one(k, f) ? spoken(k, f, z, sizeof z) : none[k], airport_for(t, a, f, k)) + (shown++ ? 6.0f : 0.0f);
+        last = k;
     }
-    brief = all > w; /* beside each other rather than with where they begin: that is in the list below */
     n->named = 0;
     for (k = PICK_SID; k <= PICK_APPROACH; k++)
-        if (show_it[k]) {
-            int has = names_one(k, f);
+        if (show_it[k]) { /* halves; one that is alone in its row takes all of it */
+            const char *apt = airport_for(t, a, f, k);
+            int has = names_one(k, f), brief;
+            float wide = k == last && col == 0 ? w : half;
+            brief = has && part_w(t, spoken(k, f, z, sizeof z), apt) > wide; /* where it begins is in the list below, too */
             n->named |= 1u << k;
-            part(t, k, airport_for(t, a, f, k), has ? said_as(k, f, brief, z, sizeof z) : none[k], !has ? GW_FAINT : k == PICK_APPROACH && a->app_cleared ? GW_OK : GW_TEXT,
-                 f == NULL ? "" : k == PICK_SID ? f->rwy_dep : f->rwy_arr, x, &at, &y, w);
+            part(t, k, apt, has ? said_as(k, f, brief, z, sizeof z) : none[k], !has ? GW_FAINT : k == PICK_APPROACH && a->app_cleared ? GW_OK : GW_TEXT,
+                 f == NULL ? "" : k == PICK_SID ? f->rwy_dep : f->rwy_arr, x + (half + 6.0f) * (float)col, y, wide);
+            if (k == last || col == 1)
+                y += 32.0f;
+            col = !col;
         }
-    return y - y0 + (shown ? 32.0f : 0.0f);
+    return y - y0;
 }
 
 /* ---- the legs ------------------------------------------------------------------------------------------ */

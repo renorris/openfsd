@@ -125,6 +125,20 @@ int play_cmd(sbx_sim *s, uint32_t id, const char *line)
     return rc;
 }
 
+int play_say(sbx_sim *s, uint32_t id, const char *line)
+{
+    char one[900];
+    const char *p = line;
+    int no = 0;
+    sbx_sim_next_line(s);
+    while ((p = sbx_cmd_split(p, one, sizeof one)) != NULL || one[0] != '\0') {
+        no += one[0] != '\0' && play_cmd(s, id, one) != 0;
+        if (p == NULL)
+            break;
+    }
+    return no;
+}
+
 void play_airport(const char *file, sbx_apt *a)
 {
     FILE *f = fopen(file, "rb");
@@ -202,6 +216,15 @@ int play_until(sbx_sim *s, uint32_t id, int st, double secs)
             return 1;
         play_step(s);
     }
+    return 0;
+}
+
+int play_goes_on(double *left, const char *file, int line, const char *cond)
+{
+    *left -= DT;
+    if (*left >= 0.0)
+        return 1;
+    t_fail(file, line, "it goes on for ever: %s", cond);
     return 0;
 }
 

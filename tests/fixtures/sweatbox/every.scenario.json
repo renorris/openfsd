@@ -49,6 +49,7 @@
     "notes": "Every member of the format, for tests."
   },
   "briefing": ["For tests.", "", "Not to be flown."],
+  "top_altitudes": {"LUMI": 14000, "BANOR": 6500},
   "aircraft": [
     {"notes": ["A heading", "of two lines"]},
     {

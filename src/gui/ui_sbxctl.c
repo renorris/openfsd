@@ -230,7 +230,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         struct nk_rect x;
         (void)nk_widget(&x, ctx);
         nk_stroke_rect(cv, r, 5.0f, 1.0f, nk_rgb(32, 39, 49));
-        ctl_text(t, r.w < 46.0f || ((look & LOOK_QUIET) && lw < room) ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z,
+        ctl_text(t, r.w < 46.0f || (shown[0] == '\0' && lw < room) ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z,
                  ui, nk_rgb(74, 84, 98));
         ctl_grey(t, r, look);
         return 0;
@@ -250,7 +250,7 @@ int ctl_button(ctl *t, struct nk_rect r, const char *label, const char *cmd, int
         ctl_text(t, r.x + 10.0f, r.y + 21.0f, room, shown, mono, dim);
         return hit;
     }
-    ctl_text(t, r.w < 46.0f || ((look & LOOK_QUIET) && lw < room) ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z, ui,
+    ctl_text(t, r.w < 46.0f || (shown[0] == '\0' && lw < room) ? r.x + (r.w - lw) / 2.0f : r.x + 10.0f, r.y + (r.h - ui->height) / 2.0f, room, z, ui,
              text);
     room -= lw + 10.0f;
     if (cw > 0.0f && (room >= cw || room >= 80.0f)) { /* cut only when much of it is there */

@@ -112,6 +112,8 @@ typedef struct {
     char approach[8];        /* the approach in its plan, "" */
     int app_cleared;         /* cleared for it: 1, for the localizer only: 2 */
     int missed;              /* 1: it flies the missed approach of its plan */
+    double sid_top;          /* with a departure that it has not flown yet: feet, where its climb on it ends; 0: none */
+    int sid_top_by;          /* and why there: FTOP_* (fms.h) */
     /* where it leaves the runway after the landing, as it was told, until it has left it: */
     char exit[SBX_NAME_MAX + 1]; /* along that taxiway, "": it was told none */
     int exit_side;           /* to that side: -1 left, 1 right; 0: it was told none */
@@ -225,7 +227,7 @@ typedef struct {
     int paused;
     uint32_t elapsed_ms;     /* unpaused time */
     unsigned arrivals, departures; /* TWRTrainer's `ops` */
-    int delete_parked;       /* arrivals leave when they reach their parking space (1) */
+    int delete_parked;       /* arrivals leave when they reach their parking space (0) */
     int spacing;             /* taxiing aircraft stop behind others (1) */
     int reports;             /* pilots report on the command frequency (1) */
     int taxi_kt;             /* `taxispeed`: how fast aircraft taxi at most, 0: each type its own (0) */

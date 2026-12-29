@@ -106,7 +106,7 @@ static void altitudes(void)
     /* within 15 miles; at a rate; when it likes */
     begin("A320", 12000, 280);
     DOES(fms_altitude_by(s, c, 8000, NULL, 15, &said));
-    while (nm_past(0) < 15.0)
+    while (nm_past(0) < 15.0 && f.t < 1500)
         flown_step(&f);
     NEAR(c->pub.alt_ft, 8000, 150);
     end();
@@ -386,7 +386,7 @@ static void small_things(void)
     sbx_sim_free(s);
     /* straight to a fix it is over: no circle back to it, but on */
     begin("A320", 9000, 250);
-    while (nm_past(1) < 0.6)
+    while (nm_past(1) < 0.6 && f.t < 1500)
         flown_step(&f);
     DOES(fms_direct(s, c, "ONE", -1, &said));
     T_EQ_INT(c->fms.leg, 1);

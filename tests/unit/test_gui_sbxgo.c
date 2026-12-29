@@ -146,6 +146,11 @@ static int taxied(sbx_sim *s, uint32_t id, sbx_way *w, sbx_way *exit)
         int goes_on = 0;
         if (st == SBX_ST_FINAL || !sbx_sim_way(s, id, w))
             continue;
+        if (st == SBX_ST_HOLD_SHORT && play_at(s, id)->then != 0) { /* on its way off, before another runway */
+            OK(id, play_text("cross %s", play_at(s, id)->hold_short));
+            *exit = *w;
+            continue;
+        }
         for (k = 0; k < w->nhold; k++) /* without a stop beside the runway */
             goes_on |= w->hold[k].name[0] == '\0';
         if (goes_on || st == SBX_ST_TAXI || st == SBX_ST_HOLD_SHORT || st == SBX_ST_HOLD)
@@ -204,7 +209,7 @@ static void test_begins(void)
     w = who(s, id, "taxi ");
     T_ASSERT(w.rolls && w.latest.type == NULL && sbx_dist_ft(w.ac.from, play_at(s, id)->pos) < 30.0);
     T_ASSERT(sbx_dist_ft(w.ac.from, w.ahead) > 1000.0); /* that much it needs to be slow enough */
-    while (play_at(s, id)->st == SBX_ST_LANDING && play_at(s, id)->way == 0)
+    PLAY_WHILE(play_at(s, id)->st == SBX_ST_LANDING && play_at(s, id)->way == 0, 120)
         play_step(s);
     w = who(s, id, "taxi "); /* it has chosen */
     T_ASSERT(!w.rolls && w.exit[0] != '\0');
@@ -238,7 +243,7 @@ static void test_lesson(void)
         sbr_piece pc;
         sbr_who from;
         UNTIL(id, SBX_ST_LANDING, 300);
-        while (play_at(s, id)->gs_kt > KTS[i])
+        PLAY_WHILE(play_at(s, id)->gs_kt > KTS[i], 120)
             play_step(s);
         from = who(s, id, "taxi ");
         memset(&r, 0, sizeof r);

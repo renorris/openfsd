@@ -82,11 +82,13 @@ void ground_no_way(ac *c)
 
 void ground_drive(sbx_sim *s, ac *c, way *w)
 {
+    unsigned i;
     ground_no_way(c);
     c->way = w;
     if (w->no == 0) /* else it has its number since it was looked for: ground_ahead */
         w->no = ++s->ways;
-    c->held = (1u << w->nhold) - 1u;
+    for (i = 0; i < w->nhold; i++)
+        c->held |= w->hold[i].flags & H_LET ? 0 : 1u << i;
     c->off.x = c->p.x - w->p[0].p.x;
     c->off.y = c->p.y - w->p[0].p.y;
     c->stop = 0;
@@ -263,15 +265,37 @@ static int beyond_lahso(sbx_sim *s, ac *c, const way *w)
     return c->lahso >= 0 && rw_u(&rv, at.p) > end;
 }
 
+/* It was let onto a runway, and is at its line or past it but not on it yet, when it gets another way across: it does not
+ * stop there again. Which of the new way's holds those are, bit by bit. */
+static unsigned let_on(const ac *c, const way *w)
+{
+    const way *old = c->way;
+    unsigned i, k, bits = 0;
+    if (old == NULL || old == w || old->req.kind == W_PUSH)
+        return 0;
+    for (i = 0; i < old->nhold; i++) {
+        const wayhold *h = &old->hold[i];
+        if (h->surf < 0 || (h->flags & (H_CLEAR | H_DEPARTURE)) || (c->held & (1u << i)) || c->s < h->s - 1.0 || c->s > h->at)
+            continue;
+        for (k = 0; k < w->nhold && w->hold[k].surf != h->surf; k++)
+            ;
+        if (k < w->nhold && !(w->hold[k].flags & H_DEPARTURE) && w->hold[k].at < h->at - c->s + 60.0)
+            bits |= 1u << k;
+    }
+    return bits;
+}
+
 /* Off it goes. Takes the reference. landed: it comes from the runway. */
 static void taxi_along(sbx_sim *s, ac *c, way *w, int landed)
 {
+    unsigned on = let_on(c, w);
     c->pend[0] = '\0';
     c->pub.cleared_takeoff = 0;
     c->line_up = 0;
     if (w->dep_surf >= 0)
         c->dep_hdg = -1.0;
     ground_drive(s, c, w);
+    c->held &= ~on;
     c->no_stop = landed; /* it knows where to go: it does not stop beside the runway */
     if (!landed) {
         c->pub.st = SBX_ST_TAXI;
@@ -336,6 +360,35 @@ int ground_read(sbx_sim *s, const ac *c, const char *said, char path[SBX_LINE_MA
     return way_read(&s->g, &r, said, path, &s->work, s->cfg.lang, err, cap);
 }
 
+/* Does the route for later say that it may cross that runway? Then that is used up: 1. */
+static int let_later(const sbx_sim *s, ac *c, int surf)
+{
+    static const char word[] = " CROSS ";
+    char *p = c->pend, name[SBX_NAME_MAX + 1];
+    for (; (p = strstr(p, word)) != NULL; p++) {
+        const char *q = p + sizeof word - 1u;
+        size_t n = strcspn(q, " ");
+        if (n > SBX_NAME_MAX)
+            continue;
+        memcpy(name, q, n);
+        name[n] = '\0';
+        if (sbx_apt_find(&s->apt, SBX_RUNWAY, name[0] == '0' ? name + 1 : name, NULL) != surf)
+            continue;
+        memmove(p, q + n, strlen(q + n) + 1u);
+        return 1;
+    }
+    return 0;
+}
+
+/* On its way off the runway another one comes first, and its route says that it may cross that. */
+static void let_off(const sbx_sim *s, ac *c)
+{
+    unsigned i;
+    for (i = 0; c->way->req.kind == W_EXIT && i < c->way->nhold; i++)
+        if ((c->held & (1u << i)) && c->way->hold[i].surf >= 0 && let_later(s, c, c->way->hold[i].surf))
+            c->held &= ~(1u << i);
+}
+
 int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap)
 {
     wayreq r;
@@ -381,6 +434,7 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         if (from_standing(s, &r, old, note, ncap, e2, sizeof e2)) {
             way_drop(w);
             ground_taxi_later(c, path);
+            let_off(s, c);
             return 0;
         }
         if (w == NULL)
@@ -611,6 +665,7 @@ static int hold_later(sbx_sim *s, ac *c, rwords *x, char *err, size_t cap)
 {
     way *n;
     unsigned i, k, keep = 0;
+    int again = 0;
     ground_ahead(s, c);
     if (c->then == NULL) {
         text_snprintf(err, cap, TL(s->cfg.lang, sweatbox_refused_hs_not_there), x->hs[0].name);
@@ -621,10 +676,22 @@ static int hold_later(sbx_sim *s, ac *c, rwords *x, char *err, size_t cap)
             ;
         if (k == c->then->nhold)
             x->hs[keep++] = x->hs[i];
+        else if (c->then->hold[k].flags & H_LET) /* it might cross there: not any more */
+            again |= let_later(s, c, c->then->hold[k].surf);
     }
     x->nhs = keep;
+    if (again) {
+        char path[SBX_LINE_MAX + 1];
+        copy_str(path, sizeof path, c->pend);
+        set_pend(c, path);
+        ground_ahead(s, c);
+    }
     if (keep == 0)
         return 0;
+    if (c->then == NULL) {
+        text_snprintf(err, cap, TL(s->cfg.lang, sweatbox_refused_hs_not_there), x->hs[0].name);
+        return -1;
+    }
     n = way_plan(&s->g, &c->then->req, &s->work, s->cfg.lang, err, cap); /* `then` may begin with what comes before it */
     if (n != NULL) {
         way *w = with_holds(s, n, x, 0.0, 0.0, err, cap);
@@ -638,36 +705,55 @@ static int hold_later(sbx_sim *s, ac *c, rwords *x, char *err, size_t cap)
     return 0;
 }
 
-/* The next runway on that way, from there on: the one that it holds short of already, or one that it crosses without stopping
- * before that. NULL: none. */
+/* The next runway on that way, from there on: there is a line for each, also where it may cross. NULL: none. */
 const char *ground_next_runway(const net *g, const way *w, double from)
 {
-    const char *name = NULL;
-    double upto = w->len, at;
     unsigned k;
-    size_t i;
-    for (k = 0; k < w->nhold && name == NULL; k++)
-        if (w->hold[k].surf >= 0 && !(w->hold[k].flags & H_CLEAR) && w->hold[k].s >= from - 1.0 &&
-            g->apt->s[g->head[w->hold[k].surf]].kind == SBX_RUNWAY) {
-            name = w->hold[k].name;
-            upto = w->hold[k].s;
+    for (k = 0; k < w->nhold; k++)
+        if (w->hold[k].surf >= 0 && w->hold[k].s >= from - 1.0 && g->apt->s[g->head[w->hold[k].surf]].kind == SBX_RUNWAY)
+            return w->hold[k].name;
+    return NULL;
+}
+
+/* `cross 16`, when it comes there only on the route for later: behind the pushback or the landing. 0, or -1: not on that route, or
+ * it may cross there already. *dep: only at its departure runway. */
+int ground_cross_later(sbx_sim *s, ac *c, int surf, int *dep)
+{
+    char path[SBX_LINE_MAX + 1];
+    unsigned k;
+    if (c->pend[0] == '\0')
+        return -1;
+    ground_ahead(s, c);
+    for (k = 0; c->then != NULL && k < c->then->nhold; k++) {
+        const wayhold *h = &c->then->hold[k];
+        if (h->surf != surf || (h->flags & H_LET))
+            continue;
+        if (h->flags & H_DEPARTURE) {
+            *dep = 1;
+            continue;
         }
-    for (i = 0; i < g->nrw; i++) {
-        const net_rwy *r = &g->rw[i];
-        double dx = r->b.x - r->a.x, dy = r->b.y - r->a.y, was = 0.0;
-        size_t wi = 0;
-        for (at = from; at <= upto; at += 20.0) {
-            xy p = way_xy(w, at, &wi);
-            double side = (p.x - r->a.x) * dy - (p.y - r->a.y) * dx, along = (p.x - r->a.x) * dx + (p.y - r->a.y) * dy;
-            if (was * side < 0.0 && along > 0.0 && along < dx * dx + dy * dy) {
-                upto = at;
-                name = g->apt->s[r->surf].name;
-                break;
-            }
-            was = side;
-        }
+        if ((size_t)snprintf(path, sizeof path, "%s CROSS %s", c->pend, rw_name(&s->g, surf, 0)) >= sizeof path)
+            return -1;
+        set_pend(c, path);
+        return 0;
     }
-    return name;
+    return -1;
+}
+
+/* Leaving a runway: it holds short of another one that it comes onto before it is clear. Takes those out of the list, and says how many
+ * are left. */
+static unsigned on_way_off(const sbx_sim *s, ac *c, rwords *x)
+{
+    unsigned i, k, keep = 0;
+    for (i = 0; i < x->nhs; i++) {
+        for (k = 0; k < c->way->nhold && !(is_for(&s->g, &c->way->hold[k], &x->hs[i]) && c->way->hold[k].s - c->s >= stop_ft(ac_fps(c), HOLD_FT)); k++)
+            ;
+        if (k == c->way->nhold)
+            x->hs[keep++] = x->hs[i];
+        else
+            c->held |= 1u << k;
+    }
+    return x->nhs = keep;
 }
 
 int ground_hold_short(sbx_sim *s, ac *c, const char *names, char *err, size_t cap)
@@ -676,6 +762,8 @@ int ground_hold_short(sbx_sim *s, ac *c, const char *names, char *err, size_t ca
     int rc;
     if (route_holds(&s->g, names, &x, s->cfg.lang, err, cap) != 0)
         return -1;
+    if (c->way != NULL && c->way->req.kind == W_EXIT && on_way_off(s, c, &x) == 0)
+        return 0;
     if (c->pend[0] == '\0' && c->exit_to >= 0 && (c->way == NULL || c->way->req.kind == W_EXIT)) {
         /* "exit c, hold short of 28r": on along that taxiway up to there */
         int no_stop = c->no_stop, stop = c->stop;
@@ -883,10 +971,21 @@ static void way_state(sbx_sim *s, ac *c)
     }
 }
 
-/* How fast it taxies where nothing else is slower, ft/s. */
-static double taxi_fps(const sbx_sim *s, const ac *c)
+/* No two pilots taxi alike. The sum of two numbers of ten bits: most are near the middle. */
+double ground_pace(const ac *c)
 {
-    return (c->taxi_kt > 0 ? c->taxi_kt : s->st.taxi_kt > 0 ? s->st.taxi_kt : c->t->taxi_kt) * KT;
+    double z = ((c->pilot >> 1 & 1023u) + (c->pilot >> 11 & 1023u)) / 1023.0 - 1.0;
+    return c->pilot == 0 ? 1.0 : 1.0 + z * (z < 0.0 ? 0.07 : 0.06);
+}
+
+/* And none holds it exactly: half a knot up and down at most, once in 70 to 130 seconds. Nobody is faster than told. */
+double ground_taxi_kt(const sbx_sim *s, const ac *c)
+{
+    int told = c->taxi_kt > 0 ? c->taxi_kt : s->st.taxi_kt;
+    double kt = told > 0 ? told : c->t->taxi_kt, round = 70.0 + 4.0 * (c->pilot >> 21 & 15u), v = kt * ground_pace(c);
+    if (c->pilot != 0)
+        v += fmin(0.5, 0.03 * kt) * sin(360.0 * RAD * (s->st.ms / 1000.0 / round + (c->pilot >> 25) / 128.0));
+    return told > 0 ? fmin(v, kt) : v;
 }
 
 /* The most degrees its nose comes round while it rolls ds feet in a step: the nose wheel turns only so far,
@@ -947,6 +1046,8 @@ static void drive_step(sbx_sim *s, ac *c)
             cap = fmax(cap, fmin(76.0, sqrt(e * e + 10.0 * fmax(w->s_off - c->s - v * DT, 0.0))));
         }
     }
+    if (!rolling && w->req.kind != W_PUSH && c->s >= w->back) /* in turns those that are slower are so by half as much, and nobody is faster */
+        cap *= fmin(1.0, 0.5 + 0.5 * ground_pace(c));
     /* every stop on the way counts as the end */
     if (c->stop) {
         v2 = fmax(v - 4.0 * DT, 0.0);
@@ -956,7 +1057,7 @@ static void drive_step(sbx_sim *s, ac *c)
         if (v2 < v - slow * DT)
             v2 = fmax(v2, v - (v > cap + 1.0 ? HARD_FT : slow) * DT); /* told late: harder */
         if (!rolling)
-            v2 = fmin(v2, fmax(taxi_fps(s, c), v - TAXI_SLOW_FT * DT)); /* a slower speed: without haste */
+            v2 = fmin(v2, fmax(ground_taxi_kt(s, c) * KT, v - TAXI_SLOW_FT * DT)); /* a slower speed: without haste */
         if (stop < v2)
             v2 = fmax(stop, v - HARD_FT * DT);
     }
@@ -1017,7 +1118,7 @@ static void drive_step(sbx_sim *s, ac *c)
     if (w->req.kind == W_EXIT && c->pend[0] != '\0' && !c->stop) {
         /* It knows where it goes from here: without a stop, when there is a way from the taxiway it is on already. */
         double there = go_on_at(c);
-        if (c->s >= there && (was < there || v < STILL)) {
+        if (c->s >= there && (was < there || v < STILL) && at_hold(c) < 0) {
             char path[SBX_LINE_MAX + 1], err[400], note[8];
             copy_str(path, sizeof path, c->pend);
             (void)ground_taxi(s, c, path, err, sizeof err, note, sizeof note);
@@ -1159,11 +1260,12 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
     if (w == NULL)
         return -1;
     /* Too fast for it, or not on that runway at all: a damaged session can do that. */
-    if (stop_ft(ac_fps(c), 7.0) > w->len + 20.0 || sbx_xy_dist(c->p, w->p[0].p) > 500.0) {
+    if (stop_ft(ac_fps(c), 7.0) > w->len + 20.0 || sbx_xy_dist(c->p, w->p[0].p) > 500.0 || !way_in_time(w)) {
         way_drop(w);
         return -1;
     }
     ground_drive(s, c, w);
+    let_off(s, c);
     return 0;
 }
 
@@ -1199,9 +1301,9 @@ static const rw_exit *told_exit(const sbx_sim *s, const ac *c, const rwview *rv,
 /* Leave the runway at the next way off that it can take: on the side asked
  * for or the runway's own, else on the other. */
 /* The best of them, from u along the runway at v, but for those tried already; n: none. pass: that side, then the other; in each the
- * free ones before those where someone stands. A way that leads back is taken when it saves enough of the runway: a small aircraft
- * turns off there, an airliner rolls on. */
-#define EXIT_PASSES 4
+ * free ones before those where someone stands. And all that before one that leads onto another runway before it is clear of this one. A way
+ * that leads back is taken when it saves enough of the runway: a small aircraft turns off there, an airliner rolls on. */
+#define EXIT_PASSES 8
 static size_t best_exit(const sbx_sim *s, const ac *c, const rwview *rv, const rw_exit *e, size_t n, double u, double v, double limit,
                         int pass, const unsigned char *tried)
 {
@@ -1215,7 +1317,7 @@ static size_t best_exit(const sbx_sim *s, const ac *c, const rwview *rv, const r
     }
     for (i = 0; i < n; i++) {
         double need = fmax(0.0, (v * v - e[i].v * e[i].v) / (2.0 * fmin(br, 5.0))) + v * 0.6 + e[i].lead + 10.0;
-        if (tried[i] || (side != 0 && (pass < 2) != (e[i].side == side)))
+        if (tried[i] || (side != 0 && ((pass & 2) == 0) != (e[i].side == side)) || (pass < 4 && e[i].over < HOLD_RUNWAY_FT + c->t->length_ft))
             continue;
         if (e[i].u < u + need || e[i].u > limit || (!(pass & 1) && exit_taken(s, c, rv, &e[i])))
             continue;

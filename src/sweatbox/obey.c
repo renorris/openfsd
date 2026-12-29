@@ -177,6 +177,7 @@ static int do_taxi(call *k)
 {
     ac *c = k->c;
     char note[sizeof c->way->note] = "", path[SBX_LINE_MAX + 1];
+    unsigned i;
     if (airborne(c) && !to_land(c))
         return no_now(k, TR(sweatbox_refused_taxi_when));
     if (c->pub.st == SBX_ST_TAKEOFF)
@@ -187,6 +188,14 @@ static int do_taxi(call *k)
         return too_long(k);
     if (ground_read(k->s, c, k->args, path, k->err, sizeof k->err) != 0)
         return no_because(k, k->err);
+    if (!airborne(c) && c->way != NULL && sim_same_line(k->s, &c->let_said)) /* "cross runway 16, taxi via b" */
+        for (i = 0; i < c->way->nhold; i++) {
+            const wayhold *h = &c->way->hold[i];
+            size_t n = strlen(path);
+            if (h->surf >= 0 && !(h->flags & H_DEPARTURE) && !(c->held & (1u << i)) && h->s >= c->s - 1.0 && n + strlen(h->name) + 8u < sizeof path &&
+                k->s->apt.s[h->surf].kind == SBX_RUNWAY)
+                snprintf(path + n, sizeof path - n, " CROSS %s", h->name);
+        }
     if (airborne(c)) {
         if (ground_taxi_then(k->s, c, path, k->err, sizeof k->err, note, sizeof note) != 0)
             return no_because(k, k->err);
@@ -323,6 +332,15 @@ static int do_hold(call *k)
     return 0;
 }
 
+/* It holds short of a runway, and its way off the one it landed on goes no further than onto that. */
+static int no_way_over(call *k, const wayhold *h)
+{
+    if (!(h->flags & H_ENDS) || k->c->way->req.kind != W_EXIT || k->c->pend[0] != '\0')
+        return 0;
+    tell(k, TL(lang(k), sweatbox_refused_cross_no_way), h->name, h->name);
+    return 1;
+}
+
 static int do_res(call *k)
 {
     ac *c = k->c;
@@ -343,6 +361,8 @@ static int do_res(call *k)
     if (h >= 0) {
         if (c->way->hold[h].flags & H_DEPARTURE)
             return no(k, TR(sweatbox_refused_at_departure_runway));
+        if (no_way_over(k, &c->way->hold[h]))
+            return -1;
         c->held &= ~(1u << h);
         return 0;
     }
@@ -391,9 +411,14 @@ static int do_cross(call *k)
                 dep = 1;
                 continue;
             }
+            if (no_way_over(k, h))
+                return -1;
             c->held &= ~(1u << i);
+            obey_said(k, &c->let_said);
             return 0;
         }
+    if (ground_cross_later(k->s, c, surf, &dep) == 0)
+        return 0;
     if (dep)
         return no(k, TR(sweatbox_refused_at_departure_runway));
     tell(k, TL(lang(k), sweatbox_refused_cross_not_there), w);
@@ -707,6 +732,11 @@ int obey_cleared_to_land(const sbx_sim *s, const ac *c)
 {
     return c->land_rw > 0 && !c->pub.on_ground && !c->going_around &&
            strcmp(lands_at(s, c), rw_name(&s->g, (c->land_rw - 1) / 2, (c->land_rw - 1) % 2)) == 0;
+}
+
+int obey_wants_landing(const sbx_sim *s, const ac *c)
+{
+    return on_final(c) && c->pub.st == SBX_ST_FINAL && !c->going_around && lands_at(s, c)[0] != '\0' && !obey_cleared_to_land(s, c);
 }
 
 /* The runway that a clearance names ("cto 140 runway 28l") has to be the one it uses: the words are cut off the parameters. */
@@ -1251,6 +1281,8 @@ static int landing_type(call *k, int type)
         c->pause_s = 5.0;
     }
     c->pub.landing = type;
+    if (type != SBX_LAND_FULL_STOP && on_final(c) && c->rw_surf >= 0) /* "cleared touch and go" */
+        c->land_rw = 1 + 2 * c->rw_surf + c->rw_end;
     return 0;
 }
 

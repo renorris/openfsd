@@ -92,7 +92,7 @@ You can type what a controller says instead of a command. Capital letters, comma
 
 - **`taxi PATH [hs POINTS]`**: taxi along these taxiways and runways, one after the other. At the end there may be a
   departure runway, a stand with `@`, or nothing: then it stops where the last one ends. After `hs` come runways,
-  taxiways and hold points to stop at on the way. Parked at a stand, it is deleted ([`autodel`](#simulation)). Given on
+  taxiways and hold points to stop at on the way. Parked at a stand, it stays there, unless [`autodel`](#simulation) is on. Given on
   final, on the landing roll or while it leaves the runway, it taxies on without stopping when it is clear of the runway. Without
   taxi instructions by then, it stops there and waits for them. Example: `taxi k c d 27 hs 33l`.
   - **Before it has landed.** The landing has to be a full stop. A way that begins with a taxiway off the runway says where to
@@ -106,8 +106,9 @@ You can type what a controller says instead of a command. Capital letters, comma
     without a name in [an airport from X-Plane's data](sweatbox-files.md#airports-from-x-planes-data).
   - **Turning round.** It does that where it stands, off the edge of the taxiway if it has to. A large aircraft needs much room for
     it, and goes a longer way round on the taxiways instead if there is one.
-  - **Runways.** Before the departure runway it always stops. On the taxiways you named it crosses other runways without
-    stopping, unless they are after `hs`. On a way it found by itself it holds short of every runway.
+  - **Runways.** It holds short of every runway on its way, each time it comes to one, also on taxiways that you named and on
+    a way drawn with points. `cross 16` lets it go on, once. That can come at any time, and in the same line: `taxi m f b b7 28l, cross 16`.
+    To cross the same runway twice, say it twice. Before the departure runway it waits for `pos` or `cto`.
   - **Points.** `53.42134/-6.27011`, latitude and longitude, is a point to taxi to, on a taxiway or not. Up to there it goes
     in a straight line. When the point is far behind its stand, it is pushed back a little and turns there. Points and
     names can be mixed: `taxi 53.42134/-6.27011 k 27`. It is for an aircraft that is stuck, and easiest with the mouse
@@ -137,10 +138,12 @@ You can type what a controller says instead of a command. Capital letters, comma
   - **`hold short` alone**: before the next runway on its way. Without one it stops right here. The answer says which.
   - While it is pushed back or rolls out after its landing, this is about the taxi route that comes after it. `exit c, hold short of 28r`:
     it leaves the runway along C, and goes on along it up to that line.
-- **`res`**: go on after `hold`, or cross what it holds short of. For the departure runway use `pos` or `cto`.
+- **`res`**: go on after `hold`, or cross what it holds short of, a runway too. For the departure runway use `pos` or `cto`.
   Example: `res`.
 - **`cross RUNWAY|TAXIWAY|HOLD`**: cross what it holds short of: a runway, a taxiway or a hold point of the airport file.
-  Given before it is there, it does not stop at all.
+  Given before it is there, it does not stop at all: while it taxies, while it is pushed back, and on final too, when it has taxi
+  instructions for later. It counts for the next time it comes to that runway, and for the route that it has now. With a new
+  route it holds short again, unless it is past the line already.
   Example: `cross 27`.
 - **`nostop`**, also `nohold`: after landing, do not stop clear of the runway, but taxi on. `taxi` on the landing roll
   does that by itself, so this is needed only for a session saved by an older server. Example: `nostop`.
@@ -169,8 +172,10 @@ These work at any time from taxiing on. The aircraft remembers them.
 
 - **`pos`**, also `ph`, `luaw`: line up on the runway and wait. It also takes a takeoff clearance back. Example: `pos`.
 - **`hs [POINTS]`**: takes `pos` or `cto` back, and it holds short after all. Refused when it is past the line. With a runway or taxiway it is
-  [`hold short`](#on-the-ground) of that. Example: `hs 16`.
-- **`cto [[l|r] HEADING|rh]`**: cleared for takeoff. It climbs to the airport's initial climb altitude, on the runway's heading,
+  [`hold short`](#on-the-ground) of that, also of a runway that you let it cross before. Example: `hs 16`.
+- **`cto [[l|r] HEADING|rh]`**: cleared for takeoff. It climbs to the airport's initial climb altitude, or to the
+  [top altitude](#simulation) of the departure in its route, unless you give it another one: `cvia ALTITUDE`
+  before, or `cm` from the takeoff roll on. It flies the runway's heading,
   or turns to this one from 400 feet above the ground, the shorter way or to the side that you name. `cm`, `spd` and `fh` can come during the takeoff roll. With
   [navigation data](#navigation) and a departure in its route, it flies that departure, with the altitudes of it. When the
   departure is not for this runway, it takes the one that is and leads to the same fix, and the answer says so. `rh`
@@ -282,7 +287,7 @@ named in front: `EIN123, resume own navigation`.
   then `via x7 banor`. Example: `via x7 banor`.
 - **`asfiled`** (*new*): everything to the pilot: the route it has filed, not one that you gave it since, with its altitudes
   and speeds. What you said about heading, altitude and speed is over. On the ground: its departure, and then the level it has
-  filed. Also `as filed`, `cleared as filed`. Example: `asfiled`.
+  filed. With this the climb does not end at the top altitude of the departure. Also `as filed`, `cleared as filed`. Example: `asfiled`.
 - **`return [RUNWAY|APPROACH] [FIX] [at ALTITUDE]`**, also `rtb` (*new*): give up its route and come back to the airport of the session, wherever
   it was to go. It flies to where the approach begins, at an altitude that suits that place, and holds there until `app`. The
   answer says which approach, where it waits and how high. Without `RUNWAY` it is the runway in use: the one that it has taken off
@@ -320,7 +325,9 @@ named in front: `EIN123, resume own navigation`.
 - **`chart SID|STAR|APPROACH`** (*new*): the legs of one of them, with courses, altitudes and speeds. A transition behind the name
   shows that part alone, as `procs` lists them: `chart i28l lumix`. Example: `chart ils28l`.
 - **`cvia [ALTITUDE]`** (*new*): climb via its departure, with all the altitudes and speeds of it. `ALTITUDE` is where the
-  climb ends. The name of its departure can stand in front. With another name it is refused. Example: `cvia fl120`.
+  climb ends. Without it the climb ends at the [top altitude](#simulation) of the departure. If it has none: before
+  take-off at the airport's initial climb altitude, in the air at the highest altitude of the departure that is still ahead. The name of its departure can stand in front. With another name it is refused.
+  Example: `cvia fl120`.
 - **`dvia [ALTITUDE]`** (*new*): descend via its arrival in the same way. With `cm` alone an aircraft goes down to that
   altitude and no lower. Example: `dvia 3000`.
 - **`cfix FIX [at|above|below] ALTITUDE [KNOTS]`** (*new*): cross a fix at an altitude, and at a speed. More ways to say it:
@@ -333,7 +340,10 @@ named in front: `EIN123, resume own navigation`.
   250 knots below 10,000 feet still count. Example: `xspd`.
 - **`hfix FIX [published|INBOUND] [l|r] [MINUTES|MILESnm]`** (*new*): hold at a fix. `hfix dub` holds as it is published
   there. Otherwise say the inbound course, the turns, and the length of the legs: `1`, `1.5min` or `5nm`. Also `hfix north of
-  dub`, and `hold dub` in the air. How it enters the hold it finds by itself. Example: `hfix dub 280 l 1`.
+  dub`, and `hold dub` in the air. It flies the hold as the FAA's rules say (AIM 5-3-8), and finds by itself how to enter it:
+  direct, or one minute out for a parallel or teardrop entry. Without `MINUTES` or `MILES` the way in takes one minute, above
+  14,000 feet one and a half. Miles count from the fix. It holds with 200 knots at most up to 6000 feet, 230 up to 14,000 and 265 above,
+  or less if that is published, and slows down three minutes before the fix. Example: `hfix dub 280 l 1`.
 - **`hhere [l|r]`**, also `hpp` (*new*): hold where it is now, to the right if you do not say. Example: `hhere r`.
 - **`xhold`** (*new*): leave the hold: it flies to the fix once more and then on along its route. `dct` and `fh` leave it at
   once. For a hold that is still ahead: do not hold there. Example: `xhold`.
@@ -419,9 +429,10 @@ Jets fly wider, because they cannot turn that tightly.
 - **`mls [COUNT]`**, also `sturn`, `sturns`: make this many S-turns on final, 1 to 20, the first to the left. Without
   `COUNT` it makes one. Refused when there is not enough of the final left. Example: `mls 3`.
 - **`mrs [COUNT]`**: the same, the first to the right. Example: `mrs`.
-- **`cl [RUNWAY|off]`** (*new*): cleared to land. The list says so until it has landed, goes around or gets another approach. It is only
-  a note for you: aircraft land without it too. With a runway that it does not come in to, it is refused. `cl off` takes it back.
-  Example: `cl 28l`.
+- **`cl [RUNWAY|off]`** (*new*): cleared to land. The list says so until it has landed, goes around or gets another approach. An
+  aircraft on final that is not cleared counts as waiting for you, and its status says `not cleared to land`. `tg`, `sg` and `la` on
+  final clear it too. Aircraft land without a clearance as well. With a runway that it does not come in to, it is refused.
+  `cl off` takes it back. Example: `cl 28l`.
 - **`lahso RUNWAY`**: land and hold short of this crossing runway. Refused when it cannot stop in time. Then `cross` or
   `res`. Example: `lahso 34`.
 - **`el`**: leave the runway to the left after landing. Otherwise the airport file says which side. When there is no
@@ -430,8 +441,9 @@ Jets fly wider, because they cannot turn that tightly.
 - **`exit TAXIWAY [l|r]`**, also `vacate` (*new*): leave the runway at that taxiway: on final, on the landing roll, or
   where it has stopped on the runway. It brakes harder or rolls on, as needed. `l` or `r` says to which side, for a taxiway
   that crosses the runway. It answers which taxiways it can take if this one does not lead off the runway, or is too close
-  to slow down for it. If it cannot make it after all, it takes the next one, and the pilot says so. The landing becomes a
-  full stop. The last one of `el`, `er` and `exit` counts, and a `taxi` that begins with another way off the runway.
+  to slow down for it. If it cannot make it after all, it takes the next one, and the pilot says so. When that taxiway leads
+  over another runway before it is clear of this one, it holds short of that. By itself it takes such a taxiway only when there is no
+  other. The landing becomes a full stop. The last one of `el`, `er` and `exit` counts, and a `taxi` that begins with another way off the runway.
   Example: `exit e6`.
 
 ### Behind another aircraft
@@ -498,8 +510,17 @@ helps. Its status says *Right downwind 28L, follows EIN123*.
   `off`, this command, `autodel` and `reports` say what is set. Example: `spacing off`.
 - **`taxispeed [KNOTS|normal]`** (*new*): how fast aircraft taxi at most, 5 to 40 kt, for all but those with a
   [`tspd`](#on-the-ground) of their own. It applies at once, also to those that taxi already. `normal`, as at first: each
-  type its usual speed, 14 to 18 kt. Without a speed it says what is set. Example: `taxispeed 15`.
-- **`autodel [on|off]`** (*new*): on at first: arrivals are deleted once they are parked. Example: `autodel off`.
+  type its usual speed, 14 to 18 kt, and each pilot a little faster or slower than that. With a speed nobody is faster, but some are a
+  little slower. Without a speed it says what is set. Example: `taxispeed 15`.
+- **`topalt [SID [ALTITUDE|off]]`** (*new*): the top altitude of a departure of this airport. An aircraft on it climbs to there by itself
+  and no higher, also when the departure is over: only an altitude that you give it takes it higher (`cm`, `cvia ALTITUDE`,
+  `asfiled`). The altitudes at the fixes on the way count as well. The name goes without its number, or with it: `lumi` is LUMI1A, LUMI2B
+  and all others. For a departure without one it is the altitude at which its path in the navigation data ends, if that is "at" or
+  "at or below", else the airport's initial climb altitude. Aircraft that climb on it follow a change, but do not descend for it.
+  `off`: as at first. Without an altitude it says what counts, and `topalt` alone lists those that are set. Scenarios can
+  [set them too](sweatbox-files.md#scenarios). Example: `topalt lumi 14000`.
+- **`autodel [on|off]`** (*new*): off at first. On: arrivals are deleted once they are parked, which keeps stands free.
+  Example: `autodel on`.
 - **`reports [on|off]`** (*new*): on at first: pilots report to the operators: holding short, midfield downwind, clear of
   the runway and so on. They never report to students. Example: `reports off`.
 - **`ops`**, also `stats`: arrivals and departures so far, and per minute. Pauses do not count. Example: `ops`.

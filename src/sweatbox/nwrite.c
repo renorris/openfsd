@@ -656,6 +656,13 @@ int nf_put_scenario(const sbx_air *a, buf *b)
     }
     if (a->briefing != NULL && a->briefing[0] != '\0')
         nj_put_lines(b, "briefing", a->briefing);
+    if (a->ntop > 0) {
+        nj_key(b, "top_altitudes");
+        buf_putc(b, '{');
+        for (i = 0; i < a->ntop; i++)
+            nj_put_number(b, a->top[i].sid, a->top[i].ft, 0);
+        buf_putc(b, '}');
+    }
     while (first < a->n && !is_said(&a->e[first]))
         first++;
     if (first < a->n) {

@@ -606,7 +606,7 @@ static void test_routes(const sbx_nav *n)
             t_fail(__FILE__, __LINE__, "\"%s\" for \"%s\"", serves[i].trans, serves[i].runway);
     }
     k = sbx_nav_routes(n, "xxdb", &r);
-    T_EQ_INT(k, 47);
+    T_EQ_INT(k, 50);
     for (i = 0; i < k; i++)
         T_EQ_STR(id_of(n, r[i].apt), "XXDB");
     T_EQ_INT(sbx_nav_routes(n, "XXDK", &r), 1);

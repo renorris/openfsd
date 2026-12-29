@@ -336,13 +336,13 @@ static void test_lenient(void)
 
     T_CASE("sweatbox records: an aircraft of an older server, which says nothing of what is at the end");
     for (k = 0; k < 5; k++) {
-        /* From the end: the rest of the route and whether it is another one, 2 bytes; "TOWER 118.6" and the clearance to land, 13;
+        /* From the end: how high its departure leads, 2 bytes; the rest of the route and whether it is another one, 2; "TOWER 118.6" and the clearance to land, 13;
          * whether it waits, 3; "S6" and the side, 4. And of one that waits: 2, 2 and 4. */
         static const struct {
             const char *of;
             size_t less;
             int exit;
-        } old[5] = {{"aircraft-arrival", 15, 1}, {"aircraft-arrival", 18, 1}, {"aircraft-arrival", 22, 0}, {"aircraft-holding", 4, 0}, {"aircraft-holding", 8, 0}};
+        } old[5] = {{"aircraft-arrival", 17, 1}, {"aircraft-arrival", 20, 1}, {"aircraft-arrival", 24, 0}, {"aircraft-holding", 6, 0}, {"aircraft-holding", 10, 0}};
         size_t less = old[k].less;
         g = gold_of(old[k].of);
         T_ASSERT(g.n > 130 && ((unsigned char)g.p[1] & 0x7Fu) >= less && (unsigned char)g.p[1] > 0x80); /* two bytes of length */
@@ -360,6 +360,21 @@ static void test_lenient(void)
         T_EQ_INT(r.u.ac.waits, k == 3 ? V2_SBX_WAITS_YOU : 0);
         T_EQ_INT(r.u.ac.waits_s, k == 0 ? -1 : k == 3 ? 714 : 0);
     }
+
+    g = gold_of("aircraft-departure"); /* 14000 is two bytes */
+    at = 0;
+    T_EQ_INT(v2_sbx_next(g, &at, &r), 1);
+    T_EQ_INT(r.u.ac.sid_top, 14000);
+    T_EQ_INT(r.u.ac.sid_top_by, V2_SBX_TOP_SET);
+    buf_reset(&b);
+    buf_putc(&b, g.p[0]);
+    buf_putc(&b, (char)(g.p[1] - 3));
+    buf_put(&b, g.p + 2, g.n - 5);
+    at = 0;
+    T_EQ_INT(v2_sbx_next(buf_slice(&b), &at, &r), 1);
+    T_EQ_INT(r.u.ac.want_alt, 14000);
+    T_EQ_INT(r.u.ac.sid_top, 0);
+    T_EQ_INT(r.u.ac.sid_top_by, V2_SBX_TOP_NONE);
 
     T_CASE("sweatbox records: broken");
     /* cut anywhere: never a crash, and never a record longer than the body */

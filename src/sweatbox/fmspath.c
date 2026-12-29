@@ -566,26 +566,46 @@ double fpath_hold_leg(const fleg *l, const fcond *k)
     return (d > 0.0 ? clampd(d, 0.3, 10.0) * 60.0 : hold_time(k)) * v;
 }
 
+/* So many feet out from the fix, as the outbound leg goes, it is now. */
+static double outbound_ft(const maker *m, sbx_pt fix, double out)
+{
+    return sbx_dist_ft(fix, m->at.p) * cos(sbx_angle(out, sbx_bearing(fix, m->at.p)) * RAD);
+}
+
 /* From the fix, once round and back to it. The first time round this is the entry: which one the
- * course over the fix says. */
+ * course over the fix says. As the FAA has it (AIM 5-3-8): from 70 degrees to the holding side of the
+ * outbound course a teardrop, from 110 degrees to the other side parallel, else direct. A minute out for the first two.
+ * The time of an outbound leg counts from abeam the fix or from the end of the turn, whichever is later;
+ * miles count from the fix, whatever the entry. */
 static void round_hold(maker *m, const fleg *l)
 {
-    int side = l->d.turn == 'L' ? -1 : 1;
+    int side = l->d.turn == 'L' ? -1 : 1, miles = l->d.dist > 0.0f && !(l->d.flags & SBX_NL_MINUTES);
     double in = l->crs_true >= 0.0f ? (double)l->crs_true : m->at.h, out = back_of(in), leg = fpath_hold_leg(l, m->k);
     double rel = side * sbx_angle(in, m->at.h); /* as if it turned right */
+    double minute = fmin(leg, 60.0 * m->k->kt * KT), r = m->k->r;
     sbx_pt fix = l->fix.pos;
     int back = side;
-    if (rel > 110.0) { /* offset: 30 degrees into the holding side */
-        put_turn(m, turn_to(m->at.h, sbx_norm360(out - side * 30.0), 0), m->k->r);
-        put_line(m, fmin(leg, m->k->kt * KT * 90.0));
+    if (rel > 110.0) { /* teardrop: 30 degrees into the holding side */
+        put_turn(m, turn_to(m->at.h, sbx_norm360(out - side * 30.0), 0), r);
+        if (!miles)
+            put_line(m, minute);
+        else { /* as wide as the pattern at most, and then beside the inbound course */
+            double far = fmax(leg - outbound_ft(m, fix, out), 0.0) / cos(30.0 * RAD), wide = 2.0 * r / sin(30.0 * RAD) - r * tan(15.0 * RAD);
+            put_line(m, fmin(far, wide));
+            if (far > wide + r) {
+                put_turn(m, side * 30.0, r);
+                put_line(m, leg - outbound_ft(m, fix, out));
+            }
+        }
     } else if (rel < -70.0) { /* parallel: beside the inbound course, and back the other way round */
-        put_turn(m, turn_to(m->at.h, out, 0), m->k->r);
-        put_line(m, leg);
+        put_turn(m, turn_to(m->at.h, out, 0), r);
+        put_line(m, miles ? leg - outbound_ft(m, fix, out) : minute);
         back = -side;
     } else {
-        double a = side * sbx_norm360(side * (out - m->at.h));
-        put_turn(m, a, m->k->r);
-        put_line(m, leg);
+        double past;
+        put_turn(m, side * sbx_norm360(side * (out - m->at.h)), r);
+        past = outbound_ft(m, fix, out);
+        put_line(m, leg - (miles ? past : fmin(past, 0.0)));
     }
     m->rolled = 1;
     if (!join_line(m, fix, in, &fix, back) && !join_line(m, fix, in, &fix, 0)) {
@@ -608,7 +628,9 @@ static void begin(maker *m, const gpose *from, const fcond *k, fway *out)
 void fpath_hold(const fplan *p, size_t i, const gpose *from, const fcond *k, fway *out)
 {
     maker m;
-    begin(&m, from, k, out);
+    fcond h = *k;
+    h.r = k->hold_r;
+    begin(&m, from, &h, out);
     m.rolled = 1;
     if (p->v[i].fix.kind != 0)
         round_hold(&m, &p->v[i]);
@@ -619,7 +641,9 @@ void fpath_hold_end(const fplan *p, size_t i, const gpose *from, const fcond *k,
     const fleg *l = &p->v[i];
     maker m;
     double t;
-    begin(&m, from, k, out);
+    fcond h = *k;
+    h.r = k->hold_r;
+    begin(&m, from, &h, out);
     if (l->fix.kind == 0)
         return;
     if (l->crs_true >= 0.0f && join_line(&m, l->fix.pos, (double)l->crs_true, &l->fix.pos, l->d.turn == 'L' ? -1 : 1))

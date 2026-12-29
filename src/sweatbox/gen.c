@@ -282,6 +282,17 @@ static int too_much(sbx_sim *s, uint32_t id, text_lang lang, char *err, size_t c
     return -1;
 }
 
+/* From the state of the generator, which it leaves alone, and the callsign: the same again after a rewind, and after a save. Not 0. */
+static uint32_t pilot_of(const sbx_sim *s, const char *cs)
+{
+    uint64_t z = s->st.rng;
+    while (*cs != '\0')
+        z = (z ^ (unsigned char)*cs++) * UINT64_C(0x100000001b3);
+    z = (z ^ (z >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return (uint32_t)(z >> 32) | 1u;
+}
+
 int gen_from_def(sbx_sim *s, const sbx_acdef *d, text_lang lang, char *err, size_t cap, uint32_t *id)
 {
     char cs[SBX_CALLSIGN_MAX + 1];
@@ -302,6 +313,7 @@ int gen_from_def(sbx_sim *s, const sbx_acdef *d, text_lang lang, char *err, size
     }
     *id = c->pub.id;
     copy_str(c->pub.callsign, sizeof c->pub.callsign, cs);
+    c->pilot = pilot_of(s, cs);
     ac_set_type(c, d->type, d->engine, weight_of(d));
     c->pub.rules = d->rules != 0 ? upper(d->rules) : 'V';
     copy_upper(c->pub.dep, sizeof c->pub.dep, d->dep);
@@ -1387,6 +1399,11 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
         return 0;
     }
     s->st.paused = 1;
+    for (i = 0; i < air->ntop; i++)
+        if (fms_set_top(s, s->apt.icao, air->top[i].sid, air->top[i].ft) != 0) {
+            sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, TL(lang, sweatbox_file_scenario_tops_many), SBX_TOPS_MAX);
+            break;
+        }
     for (i = 0; i < s->st.nw; i++)
         text += waitdef_text(s->st.w[i].def);
     for (i = 0; i < air->n; i++) {
@@ -1451,6 +1468,9 @@ int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out)
     sbx_air_init(out);
     copy_str(out->airport, sizeof out->airport, s->have_apt ? s->apt.icao : "");
     copy_str(out->title, sizeof out->title, s->have_apt ? s->apt.icao : "");
+    for (i = 0; i < s->st.ntop; i++)
+        if (strcmp(s->st.top[i].apt, out->airport) == 0)
+            (void)sbx_air_set_top(out, s->st.top[i].sid, s->st.top[i].ft);
     for (i = 0; i < s->st.n; i++) {
         const ac *c = &s->st.a[i];
         int rc;

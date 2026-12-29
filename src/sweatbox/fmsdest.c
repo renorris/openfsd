@@ -376,6 +376,7 @@ void fms_down_in_time(sbx_sim *s, ac *c)
         return;
     f->level = c->hold_alt;
     c->hold_alt = low;
+    f->top = 0.0;
     f->vnav = VNAV_VIA;
 }
 

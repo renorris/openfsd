@@ -1134,7 +1134,7 @@ void desk_scene(int n)
     gw_copy(s->airport, sizeof s->airport, "EIZZ");
     gw_copy(s->owner, sizeof s->owner, "SBX1");
     gw_copy(s->operators, sizeof s->operators, "SBX1");
-    s->mine = s->delete_parked = s->spacing = s->reports = 1;
+    s->mine = s->spacing = s->reports = 1;
     s->elapsed_s = 1834;
     s->arrivals = 7;
     s->departures = 5;
