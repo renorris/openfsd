@@ -5,8 +5,8 @@ name: release
 # install.sh, SHA256SUMS and release.json; and the GUI client for Windows
 # (installer and exe), macOS (universal: .dmg and .zip) and Linux (x86_64,
 # aarch64), each with the signed manifest its updates check (docs/client.md).
-# And the client adapters (Windows) with their signed list, which the GUI
-# client of that release installs.
+# And the client adapters (Windows; xPilot's for macOS too) with their signed
+# list, which the GUI client of that release installs.
 # Nothing is published until every one of them is built, all of them on Linux.
 # The container image for x86_64 and aarch64, ghcr.io/OWNER/openfsd, goes out
 # with it, from the same binaries; tools/image-tags.sh decides its tags.
@@ -254,6 +254,8 @@ jobs:
           JOBS: 4
         run: |
           [ -n "$OPENFSD_RELEASE_SIGNING_KEY" ] || { echo "::error::no OPENFSD_RELEASE_SIGNING_KEY secret"; exit 1; }
+          settings=$(tools/macos/tools.sh "$RUNNER_TEMP/macos-tools")
+          eval "$settings"
           tools/adapters-build.sh "$VERSION" dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -393,7 +395,8 @@ jobs:
             openfsd-client-macos.dmg openfsd-client-macos.zip \
             openfsd-client-linux-{x86_64,aarch64} openfsd-client-linux-{x86_64,aarch64}.tar.gz \
             openfsd-client-{windows-x86_64,macos,linux-x86_64,linux-aarch64}.manifest{,.sig} \
-            openfsd-adapter-{vpilot,xpilot,swift,euroscope,vatsys,vrc}-windows-x86_64.zip openfsd-adapters.manifest{,.sig}; do
+            openfsd-adapter-{vpilot,xpilot,swift,euroscope,vatsys,vrc}-windows-x86_64.zip \
+            openfsd-adapter-xpilot-macos.zip openfsd-adapters.manifest{,.sig}; do
             [ -s "dist/$f" ] || { echo "::error::the release would go out without $f"; exit 1; }
           done
           . deploy/release.conf

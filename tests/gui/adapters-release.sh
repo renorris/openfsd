@@ -7,9 +7,24 @@
 # of its own, and the openfsd client's code that installs them, from a release
 # server on loopback. Nothing leaves this computer.
 #   make build/release-sign build/clients-test && tests/gui/adapters-release.sh
+# PART=windows, macos or client is one of its parts; without it all three run side by side.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$here"
+if [ -z "${PART:-}" ]; then
+    said=$(mktemp -d)
+    trap 'rm -rf "$said"' EXIT
+    pids=() bad=0
+    for p in windows macos client; do
+        PART=$p bash "$0" >"$said/$p" 2>&1 &
+        pids+=("$p:$!")
+    done
+    for p in "${pids[@]}"; do
+        wait "${p#*:}" || bad=1
+        cat "$said/${p%%:*}"
+    done
+    exit $bad
+fi
 t=$(mktemp -d)
 server=
 trap '[ -z "$server" ] || kill "$server"; rm -rf "$t"' EXIT
@@ -45,7 +60,37 @@ b[600:600 + len(sys.argv[1].encode())] = b"\0" * len(sys.argv[1].encode())
 open(sys.argv[1], "wb").write(b)
 PY
 
-# package ID: a package.sh that ships what $t/ship.ID says, one "NAME KIND" a line
+# the same for macOS, for both processors: mach FILE [symbols|section|unsigned|arm|lib:NAME|path:NAME]
+cat >"$t/mach.py" <<'PY'
+import struct, sys
+kind = sys.argv[2] if len(sys.argv) > 2 else ""
+def named(cmd, head, name):
+    body = head + name.encode() + b"\0"
+    body += b"\0" * (-len(body) % 8)
+    return struct.pack("<II", cmd, 8 + len(body)) + body
+def one(cpu):
+    cmds = [named(0x0C, struct.pack("<IIII", 24, 0, 0, 0), kind[4:] if kind[:4] == "lib:" else "/usr/lib/libSystem.B.dylib"),
+            named(0x8000001C, struct.pack("<I", 12), kind[5:] if kind[:5] == "path:" else "@loader_path"),
+            struct.pack("<IIIIII", 0x02, 24, 2048, 2, 2080, 0)]
+    if kind != "unsigned":
+        cmds.append(struct.pack("<IIII", 0x1D, 16, 2080, 0))
+    if kind == "section":
+        cmds.append(struct.pack("<II16s48x", 0x19, 72, b"__DWARF"))
+    b = struct.pack("<IIIIIIII", 0xFEEDFACF, cpu, 0, 2, len(cmds), sum(map(len, cmds)), 0, 0) + b"".join(cmds)
+    b += b"\0" * (2048 - len(b))
+    return b + struct.pack("<IBBHQ", 0, 0x3C, 0, 0, 0) + struct.pack("<IBBHQ", 0, 0x66 if kind == "symbols" else 0x0F, 0, 0, 0) + b"\0" * 16
+cpus = [0x0100000C] if kind == "arm" else [0x01000007, 0x0100000C]
+parts = [one(c) for c in cpus]
+head = struct.pack(">II", 0xCAFEBABE, len(cpus))
+for i, (c, p) in enumerate(zip(cpus, parts)):
+    head += struct.pack(">IIIII", c, 0, 4096 * (i + 1), len(p), 12)
+out = head
+for i, p in enumerate(parts):
+    out += b"\0" * (4096 * (i + 1) - len(out)) + p
+open(sys.argv[1], "wb").write(out)
+PY
+
+# package ID[/macos]: a package.sh that ships what $t/ship.ID says, one "NAME KIND" a line
 package() {
     mkdir -p "$OPENFSD_ADAPTERS_DIR/$1"
     echo "1.0  1.1" >"$OPENFSD_ADAPTERS_DIR/$1/supports"
@@ -65,12 +110,13 @@ while read -r name kind; do
         esac ;;
     text) echo "text \$2" >"\$1/\$name" ;;
     harmony) cp "$harmony" "\$1/\$name" ;;
+    mach*) kind=\${kind#mach}; python3 "$t/mach.py" "\$1/\$name" \${kind#=} ;;
     home) python3 "$t/pe.py" "\$1/\$name"; printf %s "$HOME/src" >>"\$1/\$name" ;;
     has:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#has:}" >>"\$1/\$name" ;;
     wide:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#wide:}" | iconv -f UTF-8 -t UTF-16LE >>"\$1/\$name" ;;
     *) python3 "$t/pe.py" "\$1/\$name" \$kind; printf %s "\$2" >>"\$1/\$name" ;;
     esac
-done <"$t/ship.$1"
+done <"$t/ship.${1%/macos}"
 SH
     chmod +x "$OPENFSD_ADAPTERS_DIR/$1/package.sh"
 }
@@ -79,11 +125,17 @@ list=openfsd-adapters.manifest
 release=v1.0.0 # the next build's
 build() { rm -rf "$t/out"; tools/adapters-build.sh "$release" "$t/out" "$@"; }
 
-echo "adapters-build: what a package may hold"
 package vrc
 package vpilot
 mine="LICENSE.txt licence"
 inside=("LICENSE-Monocypher.txt licence" "LICENSE-Opus.txt licence" "LICENSE-miniaudio.txt licence") # the adapter library
+dotnet=("licenses/openfsd.txt licence" "licenses/Harmony.txt licence" "licenses/monocypher.txt licence"
+    "licenses/opus.txt licence" "licenses/miniaudio.txt licence")
+both=("openfsd-xpilot mach" "libopenfsd_host.dylib mach" "libopenfsd_adapter.dylib mach" "Openfsd.Adapter.xpilot.dll"
+    "licenses/openfsd.txt licence" "licenses/monocypher.txt licence" "licenses/opus.txt licence" "licenses/miniaudio.txt licence")
+
+if [ "$PART" = windows ]; then
+echo "adapters-build: what a package may hold"
 ship vrc "openfsd-vrc.exe" "openfsd-vrc.dll" "openfsd_adapter.dll" "$mine" "${inside[@]}"
 ok "a good package" build vrc
 ok "its zip" test -s "$t/out/openfsd-adapter-vrc-windows-x86_64.zip"
@@ -119,8 +171,6 @@ for form in has wide; do # as ASCII and as UTF-16
     bad "a WAV file for a microphone ($form)" "openfsd-vrc.test.dll $form:TEST BUILD, never publish this file: a WAV file" "a test build"
 done
 bad "a test module" "test/Openfsd.Vatsys.Test.dll" "a test module"
-dotnet=("licenses/openfsd.txt licence" "licenses/Harmony.txt licence" "licenses/monocypher.txt licence"
-    "licenses/opus.txt licence" "licenses/miniaudio.txt licence")
 native=("$mine" "LICENSE-MinHook.txt licence" "${inside[@]}")
 ship vrc "openfsd-vrc.exe" "${dotnet[@]}" "${native[@]}"
 ok "every licence text the builds add" build vrc
@@ -181,7 +231,41 @@ release=v1.0.0
 ok "a build" build vrc
 refused "another build over it" "is not empty" tools/adapters-build.sh v1.0.0 "$t/out" vrc
 
+fi
+
+if [ "$PART" = macos ]; then
+echo "adapters-build: what a package for macOS may hold"
+package xpilot/macos
+ship xpilot "${both[@]}"
+ok "a good package" build xpilot
+ok "its zip" test -s "$t/out/openfsd-adapter-xpilot-macos.zip"
+ok "what it works with" grep -qx "supports xpilot macos 1.0 1.1" "$t/out/$list"
+modes() { python3 -I -c 'import sys, zipfile
+print(*(i.filename for i in zipfile.ZipFile(sys.argv[1]).infolist() if i.external_attr >> 16 & 0o111))' "$1"; }
+ok "what can be started in it" test "$(modes "$t/out/openfsd-adapter-xpilot-macos.zip")" = "libopenfsd_adapter.dylib libopenfsd_host.dylib openfsd-xpilot"
+badm() { ship xpilot "$2" "${both[@]:1}"; refused "$1" "$3" build xpilot/macos; }
+badm "a program with a debugger's symbols" "openfsd-xpilot mach=symbols" "debugger's symbols"
+badm "a program with debug sections" "openfsd-xpilot mach=section" "debug sections"
+badm "a program nobody signed" "openfsd-xpilot mach=unsigned" "not signed"
+badm "a program for one processor" "openfsd-xpilot mach=arm" "for arm64 only"
+badm "a program that needs a library of its build's" "openfsd-xpilot mach=lib:/opt/homebrew/lib/libssl.dylib" "it needs /opt/homebrew/lib/libssl.dylib"
+badm "a program that looks elsewhere for its libraries" "openfsd-xpilot mach=path:/opt/lib" "it needs /opt/lib"
+badm "text in a program's clothes" "openfsd-xpilot text" "not a macOS program"
+badm "a program for Windows" "openfsd-xpilot.exe" "not a file an adapter ships"
+badm "no program to start" "licenses/openfsd.txt licence" "openfsd-xpilot: missing"
+ship xpilot "openfsd-xpilot mach" "libopenfsd_adapter.dylib mach" "licenses/openfsd.txt licence"
+refused "no licence text of what is inside" "the licence text of Opus is missing" build xpilot/macos
+refused "one that is not there" "no xpilot/package.sh" build xpilot/windows
+ship xpilot "openfsd-xpilot.exe" "$mine" # both kinds: each gets what is wrong for the other
+package xpilot
+ok "for Windows alone" build xpilot/windows
+ship xpilot "${both[@]}"
+refused "both of them" "not a file an adapter ships" build xpilot
+fi
+
+if [ "$PART" = client ]; then
 echo "adapters-build: the signed list"
+ship vrc "openfsd-vrc.exe" "$mine"
 eval "$(build/release-sign keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
 ok "no key, no signature" test ! -e "$t/out/$list.sig"
 export CLIENT_VERIFY_KEY=$pub
@@ -247,11 +331,26 @@ PY
     rm -r "$t/cfg/update" # the good one, kept from before
     says "a list that was changed" "$(ours list_damaged)" v1.3.0 vrc
     ok "nothing of these was installed" here vpilot 1.0.0 OpenfsdVpilot.exe
+    if [ "$(uname -s)" = Darwin ]; then # what this computer runs itself
+        package xpilot/macos
+        ship xpilot "${both[@]}"
+        ok "a release with an adapter for macOS" put v1.5.0
+        wine=$OPENFSD_CLIENT_WINE
+        unset OPENFSD_CLIENT_WINE
+        says "an adapter for macOS" "installed 1.5.0, works with 1.0 1.1" v1.5.0 xpilot
+        ok "it is there" here xpilot 1.5.0 openfsd-xpilot
+        ok "it can be started" test -x "$t/adapters/xpilot/1.5.0/openfsd-xpilot"
+        ok "nothing else is a program" test ! -x "$t/adapters/xpilot/1.5.0/Openfsd.Adapter.xpilot.dll"
+        says "one that is for Windows only" "$(ours none_here)" v1.5.0 vrc
+        export OPENFSD_CLIENT_WINE=$wine
+    fi
     kill "$server"; wait "$server" 2>/dev/null || true; server=
     says "no network" "$(ours unreachable)" v1.1.0-rc.1.dev.7 vrc
 else
     echo "FAIL no build/clients-test"; fails=$((fails + 1))
 fi
 
-echo "adapters-release: $checks checks, $fails failures"
+fi
+
+echo "adapters-release: $PART: $checks checks, $fails failures"
 [ "$fails" = 0 ]

@@ -203,7 +203,10 @@ jobs:
         with:
           persist-credentials: false
       - run: tools/ci-apt.sh mingw-w64
-      - run: tools/adapters-build.sh "$VERSION" dist/adapters
+      - run: | # with the tools for macOS, as macos-cross
+          settings=$(tools/macos/tools.sh "$RUNNER_TEMP/macos-tools")
+          eval "$settings"
+          tools/adapters-build.sh "$VERSION" dist/adapters
         env: # as in release.yml, VERSION too
           VERSION: v0.0.0-ci
           JOBS: 4

@@ -13,4 +13,4 @@ line macOS openfsd-client-macos.dmg
 line "Linux (x86_64)" openfsd-client-linux-x86_64.tar.gz
 line "Linux (aarch64)" openfsd-client-linux-aarch64.tar.gz
 [ ! -f "$dist/openfsd-adapters.manifest" ] ||
-    printf '\nIt gets the adapters for vPilot, xPilot, swift, EuroScope, vatSys and VRC (`openfsd-adapter-*`) by itself.\n'
+    printf '\nIt gets the adapters (`openfsd-adapter-*`) by itself: for vPilot, xPilot, swift, EuroScope, vatSys and VRC on Windows, and for xPilot on macOS.\n'

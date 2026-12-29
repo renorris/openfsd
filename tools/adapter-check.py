@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Is a built client adapter fit to publish? And the zip it is published as.
 
-  adapter-check.py dir DIR ID [--allow FILE] [--clients DIR]
+  adapter-check.py dir DIR ID [--platform windows-x86_64|macos] [--allow FILE] [--clients DIR]
       the files of one adapter, as its package.sh left them
   adapter-check.py pack DIR ZIP
       DIR as a zip the openfsd client unpacks itself (stored entries, sorted,
@@ -16,7 +16,8 @@ Refused: anything else (FILE may allow more names, one per line), anything
 named like one of the six clients' own files or equal to a file under the
 --clients directory, debug symbols (separate, or still inside a program),
 a path below anyone's home directory anywhere in a file, and what only a test build has
-(adapters/native/build.sh --stub and --test-faults, adapters/managed/build.sh --test-module).
+(adapters/native/build.sh --stub and --test-faults, adapters/managed/build.sh --test-module, adapters/coreclr/build.sh
+--driver). On macOS a program or library has to be for both processors, signed, and to need nothing but the system.
 """
 import argparse
 import os
@@ -27,7 +28,10 @@ import zipfile
 
 LAUNCHER = {"vpilot": "OpenfsdVpilot.exe"}  # the others: openfsd-ID.exe
 CLIENTS = ("vpilot", "xpilot", "swift", "euroscope", "vatsys", "vrc")
-OURS = re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I)
+OURS = {
+    "windows-x86_64": re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I),
+    "macos": re.compile(r"openfsd-[a-z]+|libopenfsd_[a-z]+\.dylib|Openfsd\.Adapter\.[a-z]+\.dll|openfsd\.txt"),
+}
 TEXTS = re.compile(r"(licen[cs]e|copying|notice|readme)[a-z0-9._-]*", re.I)
 OTHERS = {"harmony.txt", "monocypher.txt", "opus.txt", "miniaudio.txt"}
 # whose text: its names in native and in .NET packages, words of it, and what in a program shows that it is inside
@@ -39,7 +43,8 @@ LICENCES = {
     "Opus": (("license-opus.txt", "licenses/opus.txt"), b"Xiph.Org", b"libopus "),
     "miniaudio": (("license-miniaudio.txt", "licenses/miniaudio.txt"), b"David Reid", b"[WASAPI] "),
 }
-CARRIERS = {"openfsd.harmony.dll": ("Harmony",), "openfsd_adapter.dll": ("Monocypher", "Opus", "miniaudio")}
+LIBRARY = ("Monocypher", "Opus", "miniaudio")
+CARRIERS = {"openfsd.harmony.dll": ("Harmony",), "openfsd_adapter.dll": LIBRARY, "libopenfsd_adapter.dylib": LIBRARY}
 SYMBOLS = (".pdb", ".dbg", ".debug", ".map", ".sym", ".lib", ".exp", ".obj", ".o", ".a", ".ilk", ".mdb", ".idb", ".i64")
 HOMES = (r"/Users/[\w.-]", r"/home/[\w.-]", r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+[\w.-]")
 TEST_BUILD = "never publish this file"
@@ -90,6 +95,47 @@ def symbols(path, data):
     return None
 
 
+CPUS = {0x0100000C: "arm64", 0x01000007: "x86_64"}
+SYSTEM = re.compile(r"/usr/lib/lib[\w.+-]+|/System/Library/Frameworks/[\w./]+|@rpath/libopenfsd_[a-z]+\.dylib")
+
+
+def mach(path, data):
+    """What is wrong with a program or library for macOS (tools/macos/macho.py looks at the client's)."""
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        raise Refused(f"{path}: not a macOS program or library for both processors")
+    seen, bad = [], set()
+    for i in range(struct.unpack_from(">I", data, 4)[0]):
+        cpu, _, base, _, _ = struct.unpack_from(">IIIII", data, 8 + 20 * i)
+        seen.append(CPUS.get(cpu, hex(cpu)))
+        magic, _, _, _, n = struct.unpack_from("<IIIII", data, base)
+        if magic != 0xFEEDFACF:
+            raise Refused(f"{path}: not a macOS program or library for both processors")
+        at, signed = base + 32, False
+        for _ in range(n):
+            cmd, size = struct.unpack_from("<II", data, at)
+            cmd &= 0x7FFFFFFF
+            if cmd == 0x1D:
+                signed = True
+            elif cmd == 0x02:  # the symbols: 16 bytes each; a debugger's have one of the upper three bits of the type
+                # (0x3C: Apple's strip notes that it was there)
+                off, count = struct.unpack_from("<II", data, at + 8)
+                if any(t & 0xE0 and t != 0x3C for t in data[base + off + 4:base + off + 16 * count:16]):
+                    bad.add("a debugger's symbols (strip it)")
+            elif cmd == 0x19 and data[at + 8:at + 24].startswith(b"__DWARF"):
+                bad.add("debug sections (strip it)")
+            elif cmd in (0x0C, 0x18, 0x1F, 0x1C):  # a library it needs, in three ways, and where it looks
+                start = at + struct.unpack_from("<I", data, at + 8)[0]
+                name = data[start:data.index(b"\0", start)].decode()
+                if name != "@loader_path" if cmd == 0x1C else not SYSTEM.fullmatch(name):
+                    bad.add(f"it needs {name}")
+            at += size
+        if not signed:
+            bad.add("not signed, Apple silicon would not start it")
+    if sorted(seen) != sorted(CPUS.values()):
+        bad.add(f"for {', '.join(seen)} only")
+    return "; ".join(sorted(bad))
+
+
 def wide(text):
     return text.encode("utf-16-le")
 
@@ -123,7 +169,7 @@ def client_files(root):
     return by
 
 
-def check_dir(root, ident, allow=(), clients=None):
+def check_dir(root, ident, allow=(), clients=None, platform="windows-x86_64"):
     if ident not in CLIENTS:
         raise Refused(f"{ident}: not one of {', '.join(CLIENTS)}")
     forbidden = leaks()
@@ -153,7 +199,7 @@ def check_dir(root, ident, allow=(), clients=None):
             if low.startswith(CLIENTS):
                 bad.append(f"{rel}: named like a client's own file")
                 continue
-            if not (OURS.fullmatch(n) or TEXTS.fullmatch(n) or low in OTHERS or n in allow):
+            if not (OURS[platform].fullmatch(n) or TEXTS.fullmatch(n) or low in OTHERS or n in allow):
                 bad.append(f"{rel}: not a file an adapter ships")
                 continue
             with open(p, "rb") as f:
@@ -166,19 +212,20 @@ def check_dir(root, ident, allow=(), clients=None):
             for who, (called, words, _) in LICENCES.items():
                 if rel.lower() in called and words in data:
                     texts.add(who)
-            if low.endswith((".exe", ".dll")):
+            theirs = platform == "macos" and (low.endswith(".dylib") or "." not in n)  # a program has no ending there
+            if low.endswith((".exe", ".dll")) or (theirs and OURS[platform].fullmatch(n)):
                 for who, (_, _, mark) in LICENCES.items():
                     if who in CARRIERS.get(low, ()) or (mark and mark in data):
                         inside.setdefault(who, rel)
                 try:
-                    why = symbols(rel, data)
+                    why = mach(rel, data) if theirs else symbols(rel, data)
                 except (Refused, struct.error) as e:
                     why = str(e) if isinstance(e, Refused) else "a damaged program"
                 if why:
                     bad.append(f"{rel}: {why}")
             for what in sorted({what for pattern, what in forbidden if pattern.search(data)}):
                 bad.append(f"{rel}: {what}")
-    want = LAUNCHER.get(ident, f"openfsd-{ident}.exe")
+    want = LAUNCHER.get(ident, f"openfsd-{ident}.exe") if platform != "macos" else f"openfsd-{ident}"
     if not os.path.isfile(os.path.join(root, want)):
         bad.append(f"{want}: missing (the adapter's program, at the top level)")
     for who, where in inside.items():
@@ -198,9 +245,10 @@ def pack(root, dst):
             for n in sorted(names):
                 p = os.path.join(base, n)
                 info = zipfile.ZipInfo(os.path.relpath(p, root).replace(os.sep, "/"), (2026, 1, 1, 0, 0, 0))
-                info.external_attr = 0o644 << 16
                 with open(p, "rb") as f:
-                    z.writestr(info, f.read())
+                    data = f.read()
+                info.external_attr = (0o755 if data[:4] == b"\xca\xfe\xba\xbe" else 0o644) << 16
+                z.writestr(info, data)
 
 
 def main():
@@ -209,6 +257,7 @@ def main():
     d = sub.add_parser("dir")
     d.add_argument("dir")
     d.add_argument("id")
+    d.add_argument("--platform", choices=tuple(OURS), default="windows-x86_64")
     d.add_argument("--allow")
     d.add_argument("--clients")
     k = sub.add_parser("pack")
@@ -223,7 +272,7 @@ def main():
         if a.allow and os.path.isfile(a.allow):
             with open(a.allow, encoding="utf-8") as f:
                 allow = [x.strip() for x in f if x.strip()]
-        n, size = check_dir(a.dir, a.id, allow, a.clients)
+        n, size = check_dir(a.dir, a.id, allow, a.clients, a.platform)
     except (Refused, OSError) as e:
         for line in str(e).splitlines():
             print(f"adapter-check: {line}", file=sys.stderr)
