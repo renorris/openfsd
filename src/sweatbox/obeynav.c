@@ -2287,7 +2287,7 @@ int nav_cm(call *k)
 {
     fms_answer a = nothing();
     words w;
-    double alt, v, level;
+    double alt, v, level = 0.0;
     ac *c = k->c;
     int updown, is_level;
     split(&w, k->args);

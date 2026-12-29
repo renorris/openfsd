@@ -2022,7 +2022,7 @@ static int past_the_end(const net *g, const way *w, const sbx_type *t, const cor
 {
     xy p = c->v[c->n - 1u].p;
     int head = g->head[c->v[c->n - 1u].surf], k;
-    double line = line_at(g, head, p, w->work), in = last_leg(c), skew = fabs(sbx_angle(line, in)), turn, left = 0.0;
+    double line = line_at(g, head, p, w->work), in = last_leg(c), skew = fabs(sbx_angle(line, in)), turn = 0.0, left = 0.0;
     skew = fmin(skew, 180.0 - skew);
     if (skew < 35.0) {
         left = last_straight(c, &turn);
