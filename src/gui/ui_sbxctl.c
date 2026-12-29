@@ -1141,7 +1141,7 @@ static void *ctl_open(sbw *w)
     t->list_w = slice_to_double(slice_cstr(sbw_conf(w, "control.list")), &v) == 0 && v >= 100.0 && v <= 2000.0 ? (float)v : 0.0f;
     t->log_h = slice_to_double(slice_cstr(sbw_conf(w, "control.messages")), &v) == 0 && v >= 50.0 && v <= 2000.0 ? (float)v : STRIP_H;
     t->log_full = t->log_h > STRIP_H ? t->log_h : 200.0f;
-    t->list.by = slice_to_double(slice_cstr(sbw_conf(w, "control.sort")), &v) == 0 && v >= 0.0 && v < SCT_BY_COUNT ? (int)v : SCT_BY_SITUATION;
+    t->list.by = slice_to_double(slice_cstr(sbw_conf(w, "control.sort")), &v) == 0 && v >= 0.0 && v < (double)SCT_BY_COUNT ? (int)v : SCT_BY_SITUATION;
     t->list.down = t->list.by == SCT_BY_ALT || t->list.by == SCT_BY_SPEED;
     t->menu_on = -1;
     t->act->folded = strcmp(sbw_conf(w, "control.plan"), "closed") == 0;
