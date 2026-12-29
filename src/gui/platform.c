@@ -1605,14 +1605,6 @@ int plat_installed(const char *listed, int i, char *dir, size_t cap)
     return -1;
 }
 
-int plat_file_version(const char *path, char *out, size_t cap)
-{
-    (void)path;
-    (void)out;
-    (void)cap;
-    return -1;
-}
-
 /* A record lock: the programs this one starts do not inherit it. */
 static int lock_fd = -1;
 
@@ -1652,6 +1644,20 @@ void plat_allow_front(void) {}
 #include <CoreServices/CoreServices.h>
 #pragma clang diagnostic pop
 
+int plat_file_version(const char *path, char *out, size_t cap)
+{
+    CFURLRef u = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), 1);
+    CFDictionaryRef info = u != NULL ? CFBundleCopyInfoDictionaryInDirectory(u) : NULL;
+    CFTypeRef v = info != NULL ? CFDictionaryGetValue(info, CFSTR("CFBundleShortVersionString")) : NULL;
+    int ok = v != NULL && CFGetTypeID(v) == CFStringGetTypeID() &&
+             CFStringGetCString((CFStringRef)v, out, (CFIndex)cap, kCFStringEncodingUTF8) && out[0] != '\0';
+    if (info != NULL)
+        CFRelease(info);
+    if (u != NULL)
+        CFRelease(u);
+    return ok ? 0 : -1;
+}
+
 static void (*url_fn)(void *ud, const char *url);
 static void *url_ud;
 
@@ -1682,6 +1688,14 @@ void plat_on_url(void (*fn)(void *ud, const char *url), void *ud)
 void plat_register_links(void) {} /* the app's Info.plist says it */
 
 #else
+
+int plat_file_version(const char *path, char *out, size_t cap)
+{
+    (void)path;
+    (void)out;
+    (void)cap;
+    return -1;
+}
 
 void plat_on_url(void (*fn)(void *ud, const char *url), void *ud)
 {

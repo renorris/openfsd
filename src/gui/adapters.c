@@ -16,7 +16,8 @@ static const gad_info known[GAD_COUNT] = {
     {"xpilot", "xPilot", TR(gui_clients_xpilot_about), GAD_PILOT, "openfsd-xpilot", 0, 1,
      {"xPilot.exe", NULL, NULL}, NULL, NULL, "xPilot",
      {"%ProgramFiles%\\xPilot", "%ProgramFiles(x86)%\\xPilot", "%LOCALAPPDATA%\\xPilot", NULL},
-     {"/Applications/xPilot/xPilot.app", "/Applications/xPilot.app", "~/Applications/xPilot.app"},
+     /* 4 and later; 3 and older were in a directory of their own */
+     {"/Applications/xPilot.app", "~/Applications/xPilot.app", "/Applications/xPilot/xPilot.app"},
      {"~/xPilot/xPilot.AppImage", "/opt/xPilot/xPilot.AppImage", NULL}},
     {"swift", "swift", TR(gui_clients_swift_about), GAD_PILOT, "openfsd-swift", 0, 1,
      {"bin\\swiftguistd.exe", "swiftguistd.exe", NULL}, NULL, NULL, "swift",
@@ -86,6 +87,14 @@ static int expand(const gad_probe *p, const char *path, char *out, size_t cap)
     return p->env(p->ud, name, val, sizeof val) == 0 && val[0] ? join3(out, cap, val, end + 1, "") : -1;
 }
 
+static void take(const gad_probe *p, const char *dir, const char *program, gad_found *out)
+{
+    out->found = 1;
+    memcpy(out->dir, dir, strlen(dir) + 1u);
+    if (p->version == NULL || p->version(p->ud, program, out->version, sizeof out->version) != 0)
+        out->version[0] = '\0';
+}
+
 /* Whether the client's program is in dir; takes its version along. */
 static int in_dir(const gad_info *a, const gad_probe *p, const char *dir, gad_found *out)
 {
@@ -96,10 +105,7 @@ static int in_dir(const gad_info *a, const gad_probe *p, const char *dir, gad_fo
     for (i = 0; i < sizeof a->exe / sizeof a->exe[0] && a->exe[i] != NULL; i++) {
         if (join3(path, sizeof path, clean, "\\", a->exe[i]) != 0 || !p->exists(p->ud, path))
             continue;
-        out->found = 1;
-        memcpy(out->dir, clean, sizeof out->dir);
-        if (p->version == NULL || p->version(p->ud, path, out->version, sizeof out->version) != 0)
-            out->version[0] = '\0';
+        take(p, clean, path, out);
         return 1;
     }
     return 0;
@@ -114,14 +120,12 @@ void gad_detect(const gad_info *a, const gad_probe *p, const char *chosen, gad_f
     if (p->os != GAD_WINDOWS) {
         const char *const *app = p->os == GAD_MACOS ? a->mac_app : a->linux_app;
         if (chosen != NULL && chosen[0] && strlen(chosen) < sizeof out->dir && p->exists(p->ud, chosen)) {
-            out->found = 1;
-            memcpy(out->dir, chosen, strlen(chosen) + 1u);
+            take(p, chosen, chosen, out);
             return;
         }
         for (i = 0; i < 3 && app[i] != NULL; i++) {
             if (expand(p, app[i], dir, sizeof dir) == 0 && p->exists(p->ud, dir)) {
-                out->found = 1;
-                memcpy(out->dir, dir, sizeof out->dir);
+                take(p, dir, dir, out);
                 return;
             }
         }

@@ -227,10 +227,17 @@ static void test_detect(void)
     {
         static const pc c = {{"/Applications/xPilot/xPilot.app", "/home/zoe/xPilot/xPilot.AppImage", "/opt/other", NULL},
                              {NULL}, {{NULL}}, NULL};
+        static const pc both = {{"/Applications/xPilot/xPilot.app", "/Applications/xPilot.app", NULL}, {NULL}, {{NULL}},
+                                "4.0.0-beta.9"};
         T_EQ_STR(look(&c, GAD_MACOS, "xpilot", NULL).dir, "/Applications/xPilot/xPilot.app");
         T_EQ_STR(look(&c, GAD_LINUX, "xpilot", NULL).dir, "/home/zoe/xPilot/xPilot.AppImage");
         T_EQ_STR(look(&c, GAD_LINUX, "xpilot", "/opt/other").dir, "/opt/other");
         T_ASSERT(!look(&c, GAD_MACOS, "vpilot", NULL).found);
+        /* an old one beside the new one */
+        T_EQ_STR(look(&both, GAD_MACOS, "xpilot", NULL).dir, "/Applications/xPilot.app");
+        T_EQ_STR(look(&both, GAD_MACOS, "xpilot", NULL).version, "4.0.0-beta.9");
+        T_EQ_STR(look(&both, GAD_MACOS, "xpilot", "/Applications/xPilot/xPilot.app").dir, "/Applications/xPilot/xPilot.app");
+        T_EQ_STR(look(&c, GAD_MACOS, "xpilot", NULL).version, "");
     }
 }
 

@@ -70,7 +70,7 @@ typedef struct {
     /* the i-th installed program whose name begins with `listed` (any
      * case): its directory; -1 after the last */
     int (*installed)(void *ud, const char *listed, int i, char *dir, size_t cap);
-    /* a program file's version ("3.12.1"), or "#" and its size in bytes when it has none */
+    /* a program file's version ("3.12.1"), or "#" and its size in bytes when it has none; an application's on macOS */
     int (*version)(void *ud, const char *path, char *out, size_t cap);
 } gad_probe;
 

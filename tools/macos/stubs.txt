@@ -14,14 +14,14 @@ libobjc /usr/lib/libobjc.A.dylib 1
 
 CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation 150
     _CFArrayAppendValue _CFArrayCreateMutable _CFArrayGetCount _CFArrayGetValueAtIndex
-    _CFArraySortValues _CFBundleCopyPrivateFrameworksURL _CFBundleCopyResourcesDirectoryURL
+    _CFArraySortValues _CFBundleCopyInfoDictionaryInDirectory _CFBundleCopyPrivateFrameworksURL _CFBundleCopyResourcesDirectoryURL
     _CFBundleGetBundleWithIdentifier _CFBundleGetDataPointerForName _CFBundleGetFunctionPointerForName
     _CFBundleGetMainBundle _CFDataCreate _CFDataGetBytePtr _CFDataGetLength _CFDataGetTypeID
     _CFDictionaryCreateMutable _CFDictionaryGetValue _CFDictionaryGetValueIfPresent
     _CFDictionarySetValue _CFGetTypeID _CFLocaleCopyPreferredLanguages _CFNumberCreate _CFNumberGetValue _CFRelease _CFRunLoopGetMain
     _CFRunLoopRunInMode _CFStringCompare _CFStringCreateWithCString _CFStringCreateWithCharactersNoCopy
-    _CFStringGetCString _CFStringGetLength _CFStringGetMaximumSizeForEncoding
-    _CFURLCopyLastPathComponent _CFURLCreateCopyAppendingPathComponent _CFURLGetFileSystemRepresentation
+    _CFStringGetCString _CFStringGetLength _CFStringGetMaximumSizeForEncoding _CFStringGetTypeID
+    _CFURLCopyLastPathComponent _CFURLCreateCopyAppendingPathComponent _CFURLCreateFromFileSystemRepresentation _CFURLGetFileSystemRepresentation
     _NSDefaultRunLoopMode _OBJC_CLASS_$_NSArray _OBJC_CLASS_$_NSDate _OBJC_CLASS_$_NSDictionary
     _OBJC_CLASS_$_NSURL _OBJC_CLASS_$_NSUserDefaults ___CFConstantStringClassReference
     ___kCFBooleanFalse ___kCFBooleanTrue _kCFAllocatorDefault _kCFAllocatorNull _kCFBooleanTrue

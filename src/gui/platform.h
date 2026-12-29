@@ -157,9 +157,11 @@ int plat_term_stopped(void);
 int plat_env(const char *name, char *out, size_t cap);
 /* Windows; elsewhere they find nothing. A string in the registry (HKCU, then
  * HKLM and its 32-bit half); the directory of the i-th installed program
- * whose name begins with `listed`; a program file's version. 0 or -1. */
+ * whose name begins with `listed`. 0 or -1. */
 int plat_reg_string(const char *key, const char *value, char *out, size_t cap);
 int plat_installed(const char *listed, int i, char *dir, size_t cap);
+/* The version of a program file (Windows) or an application (macOS: the
+ * bundle, "4.0.0-beta.9"). 0 or -1. */
 int plat_file_version(const char *path, char *out, size_t cap);
 
 /* ---- one launcher, and the links that open it ---- */

@@ -199,6 +199,15 @@ static int mkdirs(const char *path)
     return plat_mkdir(p);
 }
 
+/* A zip does not say here which file is a program (elsewhere than on Windows it has to be marked): the adapter's is. */
+static void mark_program(const gadc *c, const char *dir)
+{
+    char prog[64], path[GFT_PATH];
+    if (!plat_is_windows() && gad_program(gad_at((size_t)c->cur), gadc_platform(), prog, sizeof prog) == 0 &&
+        gft_join(path, sizeof path, dir, PLAT_SEP, prog) == 0 && plat_exists(path, NULL))
+        (void)plat_make_exec(path);
+}
+
 /* Unpack a stored zip (unzip.h) into dest. 0, or -1 with why set. */
 static int unpack(const char *zip, const char *dest, text_ref *why)
 {
@@ -466,6 +475,7 @@ static void zip_here(gadc *c)
         return;
     }
     (void)plat_remove(c->zip);
+    mark_program(c, part);
     if (drop_tree(dest) != 0 || plat_rename(part, dest) != 0) {
         (void)plat_remove_tree(part);
         zip_done(c, 0, TR(gui_adapters_in_use));

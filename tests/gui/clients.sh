@@ -140,5 +140,17 @@ rm -r "$t/adapters/vpilot"
 run vpilot
 has "no adapter" "not started: $(ours gui.clients.not_installed client=vPilot)"
 
+if [ "$(uname -s)" = Darwin ]; then # an application says its version itself
+    app=$t/With\ space/xPilot.app
+    mkdir -p "$app/Contents"
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict><key>CFBundleShortVersionString</key>' \
+        '<string>4.0.0-beta.9</string></dict></plist>' >"$app/Contents/Info.plist"
+    (cd "$t" && unset OPENFSD_CLIENT_FIND && "$clients_test" --look xpilot "$app" >"$t/log")
+    has "an application's version" "$app|4.0.0-beta.9"
+    rm "$app/Contents/Info.plist"
+    (cd "$t" && unset OPENFSD_CLIENT_FIND && "$clients_test" --look xpilot "$app" >"$t/log")
+    has "an application without one" "$app|#"
+fi
+
 echo "clients: $checks checks, $fails failures"
 [ "$fails" = 0 ]
